@@ -22,8 +22,8 @@ backends, runtime for compiled programs, Tier 0, optimizer, check/build/run). Te
 - Not converted: test assertions that are not about program results (timing, ulimit, fuzz
   generators, Rust-side API invariants). They are listed with the reason in the rows below.
 
-Counts so far (batches 1-5): 405 programs green, 69 unsupported by the Rul toolchain (gate:
-`conv: 405 same, 0 different, 69 unsupported`); 21 red (`red.txt`, `--red`); 4 non-deterministic
+Counts so far (batches 1-6): 412 programs green, 69 unsupported by the Rul toolchain (gate:
+`conv: 412 same, 0 different, 69 unsupported`); 21 red (`red.txt`, `--red`); 4 non-deterministic
 (`nondet.txt`), not compared.
 
 ## Fixes made during P11 (each with its commit)
@@ -103,22 +103,22 @@ programs converted; the rest has a reason), **not converted** (reason given),
 | 22 | src/v09_rul50_tests.rs | bench corpus | RUL-50 corpus and oracle integrity | check_x64 (bench/rul50) | out of scope | bench track (WP-bench) |
 | 23 | src/v10_aarch64_tests.rs | compiler (AArch64 backend) | check_conv (golden/conv, batch 4), check_aarch64 (structure) | partial, batch 4 | 22 programs: 14 green, 7 unsupported (x64 opcodes 27, 1b, 02; vfy opcode 143), 1 non-deterministic (004). Execution PENDING-CI. | execution PENDING-CI |
 | 24 | src/v10_conformance_tests.rs | compiler (conformance, both arches) | 64-program cross-arch conformance, .rl v1.0 freeze | check_x64, check_aarch64 | partial, batch 3 | 4 literal programs: 3 green, 1 unsupported (opcode 0x1D, 003). Not converted: 164 `format!` programs (the 64-program suite is generated in Rust); the AArch64 side is structure only (PENDING-CI) |
-| 25 | src/v10_fuzz_tests.rs | compiler (verifier, reader, Tier 0) | adversarial byte fuzzing, differential structured fuzzing | check_vfy, check_reader | queued | fuzz generators (Rust RNG) need porting |
+| 25 | src/v10_fuzz_tests.rs | compiler (verifier, reader, Tier 0) | check_vfy, check_reader, check_conv (golden/conv, batch 6) | partial, batch 6 | 1 literal program, green. Not converted: the byte and structured fuzz generators (Rust RNG) need porting. queued | fuzz generators (Rust RNG) need porting |
 | 26 | src/v10_mcp_rc2_tests.rs | MCP | rul-mcp server onboarding | check_mcp (not in gate) | out of scope | tools track (WP-mcp) |
 | 27 | src/v11_proof_window_record_slab_tests.rs | compiler (verifier, proof window, record, slab) | FuncProofBase, RUL-E093, record schema, slab ABA | check_vfy (partial) | partial, batch 3 | 25 literal programs: 21 green, 4 unsupported (x64 program shape 0x0E: 011, 012, 024; vfy proof rule 1: 021). Not converted: 63 `format!` programs (proof-window and slab sweeps) |
 | 28 | src/v11_rlfx_shared_lib_tests.rs | compiler (shared library, RLFX) | check_conv (golden/conv, batch 4), check_m7 (not in gate) | partial, batch 4 | 14 programs: 6 green, 6 unsupported (vfy c_export buffer parameter), 2 red (009 entry arity mode; 011 ET_DYN mode). | |
 | 29 | src/v11_worker_ffi_pthread_tests.rs | compiler (FFI worker, pthread, AArch64 ELF64) | check_conv (golden/conv, batch 4), check_m8 (partial) | partial, batch 4 | 13 programs: 11 green, 2 unsupported (x64 opcode 02 at 012; program shape 1f at 010). | |
-| 30 | src/v12_client_protocols_tls_tests.rs | compiler (stdlib under runtime: json, http client, tls) | RFC 8259 tape, chunked, websocket, TLS loopback | none | queued | |
+| 30 | src/v12_client_protocols_tls_tests.rs | compiler (stdlib under runtime: json, http client, tls) | check_conv (golden/conv, batch 6) | partial, batch 6 | 2 programs, both green. queued | |
 | 31 | src/v12_macos_macho_kqueue_tests.rs | compiler (macOS backend) + CLI/MCP | check_macos (not in gate), check_conv (golden/conv, batch 5) | partial, batch 5 | 20 programs: 13 green, 7 unsupported (vfy opcodes 139, 144; vfy c_export buffer parameter; x64 opcode 02; x64 program shape 28). queued | MCP/CLI-fuzz part out (tools) |
 | 32 | src/v12_mcp_paths_lint_tests.rs | MCP and lint | MCP file paths, lint advisors, optimize rewrite | check_mcp (not in gate) | out of scope | tools track: lint needs decompile (WP-opt lint, WP-tools) |
 | 33 | src/v12_sqlite_stmt_stdlib_tests.rs | compiler (stdlib under runtime: sqlite_stmt) | sqlite statements, WAL, blob/NULL guards | check_m8 (partial) | queued | |
-| 34 | src/v12_stdlib_codecs_and_caps_tests.rs | compiler (stdlib: hex, base64, sha256; caps) | RFC vectors, large SQL and blobs, http client multi-MiB | check_x64 (partial) | queued | |
+| 34 | src/v12_stdlib_codecs_and_caps_tests.rs | compiler (stdlib: hex, base64, sha256; caps) | check_x64 (partial), check_conv (golden/conv, batch 6) | partial, batch 6 | 2 programs, both green. queued | |
 | 35 | src/v12_windows_pe64_wsapoll_tests.rs | compiler (Windows PE64 backend) + CLI/MCP | check_windows (not in gate), check_conv (golden/conv, batch 5) | partial, batch 5 | 18 programs: 10 green, 6 unsupported (x64 opcode 02; x64 program shape 28; vfy opcodes 139), 1 red (011: ET_DYN mode), 1 non-deterministic (017). queued | MCP/CLI-fuzz part out (tools) |
 | 36 | src/v13_multicolumn_zonemap_tests.rs | compiler (engine: zone maps, multi-column) | zone-map pruning soundness, IEEE-754 edges, differential fuzz | none | queued | Tier 2 / engine.rs (WP-runtime, not in the Rul scope) |
 | 37 | src/v13_verified_program_tests.rs | compiler (VerifiedProgram, engine) | fail-closed verification, columnar parity, concurrency | none | partial, batch 3 | 4 literal programs, all green. Not converted: 14 `format!` programs; concurrency, zero-verify-tax and multi-core parts are threading and timing asserts with no program output |
-| 38 | tests/cli_aarch64_v10.rs | compiler CLI (build --target) + installer | build target flags and rejection; install.sh extraction | none | queued | install.sh part is distribution, out |
+| 38 | tests/cli_aarch64_v10.rs | compiler CLI (build --target) + installer | check_conv (golden/conv, batch 6) | partial, batch 6 | 1 literal program, green. queued | install.sh part is distribution, out |
 | 39 | tests/cli_autotune_cost_model.rs | autotune | RUL_TEST_COST_MODEL policy choice | check_tools (autotune) | out of scope | tools track |
-| 40 | tests/cli_chan_v08.rs | compiler CLI (channels, run --diff-ro, check) | scalar channels, Tier 0 vs AOT | check_m8 (channels) | queued | |
+| 40 | tests/cli_chan_v08.rs | compiler CLI (channels, run --diff-ro, check) | check_m8 (channels), check_conv (golden/conv, batch 6) | partial, batch 6 | 1 literal program, green. queued | |
 | 41 | tests/cli_check_v06.rs | compiler CLI (check) | check inline static cost and --json; new scaffold | check_cli (partial) | queued | `new` is WP-cli, not in gate |
 | 42 | tests/cli_compact_rul.rs | decompile CLI + MCP | rul decompile --compact, MCP compact modes | none | out of scope | decompile and MCP (WP-tools) |
 | 43 | tests/cli_diagnostics_v09.rs | compiler CLI (check --module/--json, link JSON) | diagnostics JSON for check and link | none | queued | link part out of list |
