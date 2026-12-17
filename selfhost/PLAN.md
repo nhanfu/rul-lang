@@ -10,7 +10,6 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   AOT targets in `src/aot.rs`.
 - Shared libraries are in scope: `.so` (ELF ET_DYN), `.dylib` (Mach-O MH_DYLIB), `.dll` (PE
   export table), plus the generated C header. Format: RLFX v1 (`docs/rul_v1_1_v1_2_rfc.md`, section 5d).
-- Wasm is out of scope. A later plan will cover it.
 - Runtime: written in Rul. Each backend lowers the system opcodes (`SysRead`, `SysWrite`,
   `SysOpenAt`, `SysClockGettime`, ...) to its own OS calls:
   - Linux: direct syscall instruction.
@@ -28,6 +27,8 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
    and export metadata (RLFX). Golden outputs for `asm` and `vfy` do not depend on the target.
 2. **Code generation per ISA.**
    - x86_64: `selfhost/x64.rul` (exists, Linux only; needs the same opcode coverage).
+     **`selfhost/x64.rul` is canonical** (decision D5). The split parts and `gen.sh` were archived
+     to `selfhost/archive/x64-parts/` and are not a source; do not run `gen.sh`.
    - AArch64: new A64 encoder and NEON lowering in Rul.
 3. **Container writers per OS.**
    - ELF: exists for x86_64; add `e_machine = 183` for aarch64; add ET_DYN with dynamic
@@ -82,7 +83,8 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
       M3 scope list above, so they are M8 too.
     - RegionColumn (0x6A) and RegionColumnStore (0x6B): `RUL50-40` and `selfhost/tests/x64/colfunc_seq.rul`
       match the Rust output byte for byte (stdout, stderr, exit 0). The columnar Func is emitted by
-      `selfhost/x64/5_colfunc.rul`; RUL50-40 is the only golden program that uses these opcodes.
+      the columnar Func code in `selfhost/x64.rul` (the old `selfhost/x64/5_colfunc.rul` part is archived);
+      RUL50-40 is the only golden program that uses these opcodes.
     - Also fixed in this pass: i64 to f64 `Cast`, and f64 `Add`, `Sub`, `Mul`, `Div` in plain Funcs
       (`addsd` etc.). Before the fix a plain f64 add printed the bit pattern of an integer sum with exit 0;
       `f64_plain_add` and `f64_plain_ops` now match Rust.
@@ -184,6 +186,22 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   - WP-mcp: blocked on owner decisions D-1 (process spawn) and D-2 (path confinement), see
     `selfhost/design/mcp.md` section 8.
 
+- **Unfinished-run audit (branch final-pr3, base 04f4f04; P0 of the final run):**
+  | Run | Branch @ commit | Commits not in final-pr3 | Worktree | State |
+  |---|---|---|---|---|
+  | M4 AArch64 | m4-track @ 8c440c1 | 0 | removed | all in final-pr3 |
+  | WP-issue | wp-issue2 @ d953275 | 4 (f5f2934..d953275) | rul-wt/issue2 kept | NOT merged; P5 |
+  | WP-opt | wp-opt2 @ b18a83e | 0 | rul-wt/opt2 kept | in final-pr3; worktree has uncommitted changes |
+  | M8 runtime | m8-runtime @ b59d2f5 | 7 (a5219b8..b59d2f5) | rul-wt/m8 kept | NOT merged; P3 |
+  | WP-tools | wp-tools / m8b-wp @ 97beb2e | 0 | removed | in final-pr3 |
+  | M6 Windows | m56-platforms @ 6a839bc | 4 (fd05c9d, d0377f5, 1bdb0e3, 6a839bc) | rul-wt/m56 kept | NOT merged; P2 |
+  | WP-mcp | m8b-mcp @ 1ca230a | 0 | rul-wt/m8b-mcp kept | in final-pr3; worktree has 6 uncommitted paths |
+  | M7 shared | m7-shared | 12 | rul-wt/m7 | not touched (another agent) |
+
+  Worktrees removed (all commits reachable from final-pr3 and no uncommitted changes): arm, ci, cli,
+  m3, m3-land, m4, m8b, mcp, merge-origin, pr3, tier0, tools, verify, wasm2. Kept: final, issue
+  (dirty), issue2, m56, m7, m8, m8b-mcp (dirty), opt (dirty), opt2 (dirty), x64b (dirty). Branches
+  are not deleted.
 - **M9:** Remove Rust (only after every M8b work package is done): `src/`, `Cargo.toml`, `Cargo.lock`, `tests/*.rs`. Replace
   `.github/workflows/ci.yml` and `release.yml` (cargo-based today) with a selfhost pipeline
   first. `selfhost/golden/regen.sh` may keep using the Rust binary as a one-off tool; delete it
@@ -207,6 +225,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   `check_x64.sh` reports 0 different.
 - Reduction order for f64 sums must match the Rust AOT bit for bit, or the comparison must
   define a tolerance explicitly.
-- `selfhost/x64.rul` is 2606 lines. Split it when M3 starts.
+- `selfhost/x64.rul` is about 5800 lines and is the only x86_64 source (D5). Splitting it is optional
+  and must keep `check_x64.sh` at 0 different.
 - Mach-O code signature and PE import tables are the largest unknowns. Read `src/aot_macos.rs`
   and `src/aot_windows.rs` before estimating M5 and M6.
