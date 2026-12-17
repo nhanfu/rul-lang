@@ -40,22 +40,31 @@ Counts so far (batches 1-8): 440 programs green, 69 unsupported by the Rul toolc
   check (`export/import chan references non-existent channel slot`), duplicate import check, and
   `cannot export an imported channel slot`, as in src/verifier.rs. A program whose imports are
   unresolved reports `UnresolvedImport` as Rust does.
+- Verifier arena versions across If/Else/End (v06_ownership 020, 021, 028, 029): control frames
+  keep the arena versions at entry (F_AE) and at the first exit (F_AX), as Rust's entry and exit
+  roots. Else restores the entry versions; End joins the branch exits and reports the lowest arena
+  that differs (`StaleOrConsumedToken`). Loop frames keep their own check (`loop_inv`), unchanged.
+- `vf::scan_link` (selfhost/vfy.rul): `%imc` shared slot 0 with the loop index `%e`, so an exported
+  chan after another export was rejected as an imported chan (v09_ffi_format 042). The mask has
+  its own slot now. Its run is still unsupported in x64 (FFI, M8).
+- asm (selfhost/asm.rul `dir_chan`): channel slot > 63 and capacity > 65536 are parse-level
+  errors no more; vfy reports `InvalidChanDecl` for them as Rust does (v08_chan 002, 005).
+- x64 channel values (v08_chan 035, 039, 041): the runtime (selfhost/rt/sys.S) clears CLV and CLL on
+  entry to the receive routines (0 on EAGAIN and closed), a region send that succeeds zeroes the
+  source length (A7 names its cell), and x64.rul stores the region receive status before it loads
+  the received length.
 
 ## Open red items (not in the gate, see red.txt and red_cases.txt)
 
-- Verifier arena versions across If/Else/End (v06_ownership 020, 021, 028, 029): the Rul verifier
-  does not restore or join arena versions per control frame (Rust uses an ArenaVersionTrie with
-  exit and entry roots). Needs a per-frame arena snapshot in selfhost/vfy/5_state.rul and
-  7_control.rul, and the same error order as Rust.
 - Entry arity with an export table (v12_optimizer_bulk 003): the Rul verifier skips the entry arity
   rule whenever an export table exists (shared-library mode). Rust `rul check` runs Program mode
   and rejects. The Rul verifier has no mode input, so this needs a mode argument.
-- Export of an exported func followed by an exported chan (v09_ffi_format 042): the Rul verifier
-  reports `cannot export an imported channel slot` with no import entries. The import mask
-  `%imc` reads nonzero after the first loop of `vf::scan_link`. Root cause not found; a
-  synthetic large-function test did not reproduce it.
-- Channel values (v08_chan 035, 039, 041) and task exits 75 (v08_task_epoll 027, 032, 037) in the
-  x64 binaries; asm parse-level channel checks (v08_chan 002, 005).
+- Task exits 75 (v08_task_epoll 027, 032, 037): tasks run inline. `TaskSpawn` is a direct call of
+  the worker (x64.rul `cg::g_call`), so a worker that blocks on a channel (full on send, empty on
+  receive) exits 75 before the task that would unblock it has started. Rust runs the tasks on
+  threads (027 needs a producer and a consumer that interleave; 032 needs the join of the trapping
+  task before the blocked one). A fix needs a task scheduler (per-task stacks, a switch at a blocked
+  channel op) and per-task region storage (regions are fixed offsets in the r15 block now). Not done.
 
 ## Gate and existing coverage (before P11)
 
