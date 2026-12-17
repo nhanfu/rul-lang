@@ -125,3 +125,9 @@ binary (`rul build`, then run, as in `regen.sh`). `x64/SHA256SUMS` was regenerat
 `x64/cases.txt` gained rows for `selfhost/tests/m3-x64/call_indirect.rul` (two call_table targets chosen by
 `SysArgc & 1`) and `selfhost/tests/m3-x64/call_indirect_oob.rul` (index `SysArgc`, out of range for 2 and more
 arguments: exit 76). Outputs are from the Rust AOT binary as above. `x64/SHA256SUMS` regenerated; no existing row changed.
+
+### M3 x64: RegionMove test
+
+`x64/cases.txt` gained five rows for `selfhost/tests/m3-x64/region_move.rul` (an i64 region moved into another
+slot, then read back and its length taken; 4230 on stdout). Output from the Rust AOT binary as above. This row
+set also turns `bench/rul50/ref/RUL50-25` from unsupported to same. `x64/SHA256SUMS` regenerated.
