@@ -11,6 +11,7 @@ trap 'rm -rf "$T"' EXIT
 same=0; diff=0
 while read -r rel want; do
   stem=$(basename "$rel" .rul)
+  chmod +x "$DIR/$stem.elf"
   "$DIR/$stem.elf" < /dev/null > "$T/o" 2> "$T/e"; got=$?
   if [ "$got" = "$want" ] && cmp -s "$T/o" "$G/out/$stem.stdout" && cmp -s "$T/e" "$G/out/$stem.stderr"; then
     same=$((same+1))
