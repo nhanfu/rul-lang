@@ -6,6 +6,8 @@
 # 2. verifier: every output must be accepted by selfhost/build/vfy (exit 2 = unsupported, counted apart).
 # 3. semantics: for each output the Rul backend can build, the optimized and the unoptimized
 #    executable must print the same stdout and exit with the same code (stdin: golden/x64/stdin.txt).
+# 4. JSON report: `OPT --json <label>` prints the `rul optimize --json` line of the same input
+#    (golden/opt/json, from the Rust oracle). elapsed_ns is wall-clock and is removed on both sides.
 # Usage: selfhost/opt/check_opt.sh   (OPT=path to an existing optimizer binary skips the build)
 set -u
 S=$(cd "$(dirname "$0")/.." && pwd)
@@ -53,7 +55,21 @@ for rel in $inputs; do
     semskip=$((semskip+1))
   fi
 done
+jsame=0; jdiff=0; jfail=0
+for rel in $inputs; do
+  case $rel in
+    asm/*) src=$S/golden/asm/${rel#asm/}; label=$rel ;;
+    in/*) src=$G/$rel; label=opt/$rel ;;
+  esac
+  name=$(echo "$rel" | tr '/' '_')
+  if ! timeout 120 "$OPT" --json "$label" < "$src" > "$T/$name.jraw" 2> "$T/$name.jerr"; then
+    jfail=$((jfail+1)); echo "FAIL json on $rel: $(head -c 200 "$T/$name.jerr")"; continue
+  fi
+  sed 's/,"elapsed_ns":[0-9]*//' "$T/$name.jraw" > "$T/$name.json"
+  if cmp -s "$T/$name.json" "$S/golden/opt/json/$label.json"; then jsame=$((jsame+1)); else jdiff=$((jdiff+1)); echo "JSON DIFF $rel"; fi
+done
 echo "bytes: same=$same diff=$diff optimizer-fail=$ofail"
 echo "verifier on output: accepted=$vok unsupported=$vunsup rejected=$vrej"
 echo "semantics: compared=$sem different=$semdiff skipped=$semskip"
-[ $diff -eq 0 ] && [ $ofail -eq 0 ] && [ $vrej -eq 0 ] && [ $semdiff -eq 0 ]
+echo "json report: same=$jsame diff=$jdiff fail=$jfail"
+[ $diff -eq 0 ] && [ $ofail -eq 0 ] && [ $vrej -eq 0 ] && [ $semdiff -eq 0 ] && [ $jdiff -eq 0 ] && [ $jfail -eq 0 ]
