@@ -50,23 +50,22 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
 - **M2:** platform-neutral front end: f64 arenas, `br_table`, `call_table`, `RegionMove`,
   `record`, float constants. Source of truth: Rust `rul build` on the same program. Test each
   feature with a small program first (red, then green), then the corpus. Linux x86_64 only.
-  - M2 gate status (checked by running the scripts at 4bbaf98):
+  - M2 gate status (checked by running the scripts at 5db0868):
     - `sh selfhost/bootstrap.sh`: `stage 2 == stage 3`.
-    - `check_vfy.sh`: corpus same=82 diff=0 unsupported=6; mutants same=270 diff=0 unsupported=18.
-      All 24 unsupported entries are the verifier's `unsupported ffi_meta section` (FFI, M8). They
-      are listed in `selfhost/golden/vfy/UNSUPPORTED.md`. M2-in-scope unsupported: 0.
+    - `check_vfy.sh`: corpus same=88 diff=0 unsupported=0; mutants same=288 diff=0 unsupported=0.
+      The `ffi_meta` section is verified (`4_ffi.rul`, `6_ffi.rul`); the 24 former
+      `unsupported ffi_meta section` entries now match the Rust error text.
+      Golden for the FFI error paths is limited to RUL50-45..50 and their mutants; aliasing, mode
+      mismatch, arity, CallArg proof_idx and FfiInTaskWorker have no golden yet.
     - `check_x64.sh`: programs 163 same, 0 different, 13 unsupported (the `chan` and `ffi` directives,
       and some opcodes; these are M3 or M8 work, not M2 gate items).
     - `tests/m2-vfy/check_table.sh`: mutants same=51 diff=0 unsupported=0.
     - Gather in Func, RegionColumn maskx outside a Func, and RegionColumn footprint violation:
       `tests/m2-gather-rc/check.sh` gives same=30 diff=0 unsupported=0 on HEAD. Red on the verifier
       before the fix (9ba046f): same=3 diff=0 unsupported=27. Verdicts come from `gen.sh` (Rust oracle).
-  - **Decision: `optimize` (`-O`) is not an M2 gate.** It is WP-opt, a separate package outside the
-    M2 list above. `selfhost/opt/check_opt.sh` is red on 9ba046f and still red at HEAD: bytes
-    same=148 diff=56; verifier on output accepted=198 unsupported=6 rejected=0; semantics
-    compared=183 different=0. The gap is byte-level only (the Rul optimizer's output differs from
-    the Rust optimizer's output), so M2 does not depend on it. Fixing it belongs to WP-opt; it was
-    not changed here.
+  - **Decision (owner): `optimize` (`-O`) byte parity is part of M2.** `selfhost/opt/check_opt.sh`
+    at 5db0868: bytes same=204 diff=0; verifier on output accepted=204 rejected=0; semantics
+    compared=183 different=0 skipped=21. The owner also decided `ffi_meta` verification is M2.
 - **M3:** Linux x86_64 coverage of the same opcodes in `x64.rul`. Golden: `selfhost/golden/x64`.
   Programs that need FFI, sockets, channels, tasks or `c_export` stay as blockers until
   scheduled (see M8).
