@@ -1,0 +1,232 @@
+
+# putc(c): append one byte to the stdout/stderr buffer, writing it out first when it is full
+Func rl::putc
+local %c = 0
+local %p = 1
+%p = RegionLoad i64x1 2 0
+$full = CmpEq %p OUT_CAP
+If $full
+  _ = Call rl::flush()
+  %p = 0
+End
+$cb = Cast u8x1 %c
+RegionStore u8x1 1 %p $cb
+$p1 = Add %p 1
+RegionStore i64x1 2 0 $p1
+End 0
+
+# flush(): write the buffer to the fd stored in G_FD, retrying partial writes
+Func rl::flush
+local %p = 0
+local %o = 1
+local %w = 2
+%p = RegionLoad i64x1 2 0
+$fd = RegionLoad i64x1 2 8
+%o = 0
+Block
+Loop
+$more = CmpLt %o %p
+$stop = MaskNot $more
+BrIf $stop 1
+$len = Sub %p %o
+%w = SysWrite $fd 1 %o $len
+$bad = CmpLt %w 1
+If $bad
+  SysExit 3
+End
+%o = Add %o %w
+Br 0
+End
+End
+RegionStore i64x1 2 0 0
+End 0
+
+# to_fd(fd): choose the fd of the next flush (1 = stdout, 2 = stderr)
+Func rl::to_fd
+local %fd = 0
+$fv = Add %fd 0
+RegionStore i64x1 2 8 $fv
+End 0
+
+# puts_const(off, len): write `len` bytes of constant data starting at `off`
+Func rl::puts_const
+local %off = 0
+local %len = 1
+local %i = 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$ch = ConstDataLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call rl::putc($chi)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# puts_heap(off, len): write `len` heap bytes starting at `off`
+Func rl::puts_heap
+local %off = 0
+local %len = 1
+local %i = 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$ch = RegionLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call rl::putc($chi)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# app_byte(c): append one byte to the heap (SysExit 2 with a message when the heap is full)
+Func rl::app_byte
+local %c = 0
+local %hp = 1
+%hp = RegionLoad i64x1 2 2
+$full = CmpLt %hp HEAP_CAP
+$room = MaskNot $full
+If $room
+  _ = Call rl::to_fd(2)
+  _ = Call rl::puts_const(K_LIMIT.off, K_LIMIT.len)
+  _ = Call rl::flush()
+  SysExit 2
+End
+$cb = Cast u8x1 %c
+RegionStore u8x1 0 %hp $cb
+$hp1 = Add %hp 1
+RegionStore i64x1 2 2 $hp1
+End 0
+
+# app_const(off, len): append constant data to the heap; returns the heap offset of the copy
+Func rl::app_const
+local %off = 0
+local %len = 1
+local %start = 2
+local %i = 3
+%start = RegionLoad i64x1 2 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$ch = ConstDataLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call rl::app_byte($chi)
+%i = Add %i 1
+Br 0
+End
+End
+$rv = Add %start 0
+End $rv
+
+# app_heap(off, len): append `len` heap bytes at `off` to the heap; returns the new copy's offset
+Func rl::app_heap
+local %off = 0
+local %len = 1
+local %start = 2
+local %i = 3
+%start = RegionLoad i64x1 2 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$ch = RegionLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call rl::app_byte($chi)
+%i = Add %i 1
+Br 0
+End
+End
+$rv = Add %start 0
+End $rv
+
+# app_dec(n): append the decimal form of n (n >= 0); returns the heap offset of the digits
+Func rl::app_dec
+local %n = 0
+local %start = 1
+local %p = 2
+local %q = 3
+local %d = 4
+%start = RegionLoad i64x1 2 2
+%p = 1
+Block
+Loop
+%q = Div %n %p
+$big = CmpGt %q 9
+$stop = MaskNot $big
+BrIf $stop 1
+%p = Mul %p 10
+Br 0
+End
+End
+Block
+Loop
+$zero = CmpEq %p 0
+BrIf $zero 1
+%q = Div %n %p
+%d = Rem %q 10
+$dc = Add %d 48
+$dch = Cast u8x1 $dc
+$dci = Cast $dch
+_ = Call rl::app_byte($dci)
+%p = Div %p 10
+Br 0
+End
+End
+$rv = Add %start 0
+End $rv
+
+# eq_hc(off, len, koff, klen): 1 when the heap bytes [off, off+len) equal constant [koff, koff+klen)
+Func rl::eq_hc
+local %off = 0
+local %len = 1
+local %koff = 2
+local %klen = 3
+local %r = 4
+local %i = 5
+%r = 0
+$same_len = CmpEq %len %klen
+If $same_len
+  %r = 1
+  %i = 0
+  Block
+  Loop
+  $more = CmpLt %i %len
+  $stop = MaskNot $more
+  BrIf $stop 1
+  $ix = Add %off %i
+  $ab = RegionLoad u8x1 0 $ix
+  $ac = Cast $ab
+  $jx = Add %koff %i
+  $bb = ConstDataLoad u8x1 0 $jx
+  $bc = Cast $bb
+  $eqb = CmpEq $ac $bc
+  $ne = MaskNot $eqb
+  If $ne
+    %r = 0
+    %i = %len
+  End
+  %i = Add %i 1
+  Br 0
+  End
+  End
+End
+$rv = Add %r 0
+End $rv

@@ -1,0 +1,2375 @@
+# selfhost/issue/report_issue.rul: `rul report-issue` in Rul (port of src/issue_report.rs and the
+# report-issue part of src/bin/rul.rs). Source parts are in selfhost/issue/parts/ and are joined
+# by selfhost/issue/gen.sh; edit the parts, not the joined file.
+#
+# Ported so far (see selfhost/issue/README.md for the full status): argument parsing, help,
+# argument and repository validation, the submit gates (CONFIRMATION_REQUIRED and
+# CONFIRM_TOKEN_MISMATCH) and the JSON / text error output.
+# Not ported: anything that runs a process (`git remote get-url origin`, `gh issue list`,
+# `gh issue create`), so the preview path and the duplicate check stay unsupported. Also
+# not ported: `--file` reproducers (they need the verifier and the transpiler), and the
+# secret/home-path redaction, which is a later step.
+#
+# Regions: slot 0 = heap (u8): argv copies and every derived string, bump-allocated.
+#          slot 1 = stdout/stderr buffer (u8).
+#          slot 2 = globals (i64 words, see the G_* constants).
+
+const OUT_CAP = 8192
+const HEAP_CAP = 4194304
+const GW = 4096
+
+# global word indexes (region 2)
+const G_OUTLEN = 0
+const G_HP = 2
+const G_ARGC = 3
+const G_FD = 8
+const G_R = 120
+const G_FIELD = 16
+const G_ARG = 64
+const G_FLAG = 2100
+const G_ERR = 2110
+const G_TARGET = 2106
+const G_ERRKIND = 2119
+
+# field indexes (G_FIELD + 2k = offset, + 1 = length, -1 = absent)
+const F_CATEGORY = 0
+const F_TITLE = 1
+const F_SUMMARY = 2
+const F_EXPECTED = 3
+const F_ACTUAL = 4
+const F_LOG = 5
+const F_REPO = 6
+const F_TARGET = 7
+const F_PROJECT_DIR = 8
+const F_CONFIRM = 9
+const F_FILE = 10
+
+# flag words (G_FLAG + k)
+const FL_SUBMIT = 0
+const FL_YES = 1
+const FL_ALLOW = 2
+const FL_JSON = 3
+const FL_HELP = 4
+
+# error record words (G_ERR + k): status off/len, message off/len, repo off/len, category, fp off/len
+const E_STATUS = 0
+const E_MSG = 2
+const E_REPO = 4
+const E_CAT = 6
+const E_FP = 7
+
+cap STDIO|FS_READ|DIVERGE
+default fg=0 pol=l1
+
+proof 1 rule=region_decl target=0 lo=HEAP_CAP hi=HEAP_CAP witness=u8:plain
+proof 2 rule=region_decl target=1 lo=OUT_CAP hi=OUT_CAP witness=u8:plain
+proof 3 rule=region_decl target=2 lo=GW hi=GW witness=i64:plain
+
+export func rl::putc 0
+export func rl::flush 1
+export func rl::to_fd 2
+export func rl::puts_const 3
+export func rl::puts_heap 4
+export func rl::app_byte 5
+export func rl::app_const 6
+export func rl::app_heap 7
+export func rl::app_dec 8
+export func rl::eq_hc 9
+export func rl::utf8_len 10
+export func rl::cp_at 11
+export func rl::is_ws 12
+export func rl::trim 13
+export func rl::arg_at 14
+export func rl::find_eq 15
+export func rl::starts_dd 16
+export func rl::flag_code 17
+export func rl::err_set 18
+export func rl::parse_args 19
+export func rl::err_req 20
+export func rl::err_unknown 21
+export func rl::err_missing 22
+export func rl::err_target 23
+export func rl::err_cat 24
+export func rl::cat_parse 25
+export func rl::target_code 26
+export func rl::copy_args 27
+export func rl::init_fields 28
+export func rl::any_json 29
+export func rl::putx 30
+export func rl::json_out 31
+export func rl::has_control 32
+export func rl::char_count 33
+export func rl::err_plain 34
+export func rl::err_nonempty 35
+export func rl::err_bytes 36
+export func rl::err_title_chars 37
+export func rl::check_title 38
+export func rl::check_text 39
+export func rl::find_byte 40
+export func rl::is_alnum 41
+export func rl::app_latin1 42
+export func rl::seg_begin 43
+export func rl::seg_end 44
+export func rl::seg_check 45
+export func rl::validate_slug 46
+export func rl::err_repo_plain 47
+export func rl::seg_end_plain 48
+export func rl::eq_ci 49
+export func rl::lower 50
+export func rl::resolve_target 51
+export func rl::put_cat 52
+export func rl::emit_parse_err 53
+export func rl::emit_exec_err 54
+export func rl::emit_unsupported 55
+export func rl::execute 56
+export func rl::main 57
+proof 4 rule=func_sig target=rl::putc lo=1 hi=i64 witness=i64
+proof 5 rule=func_sig target=rl::flush lo=0 hi=0 witness=i64
+proof 6 rule=func_sig target=rl::to_fd lo=1 hi=i64 witness=i64
+proof 7 rule=func_sig target=rl::puts_const lo=2 hi=i64,i64 witness=i64
+proof 8 rule=func_sig target=rl::puts_heap lo=2 hi=i64,i64 witness=i64
+proof 9 rule=func_sig target=rl::app_byte lo=1 hi=i64 witness=i64
+proof 10 rule=func_sig target=rl::app_const lo=2 hi=i64,i64 witness=i64
+proof 11 rule=func_sig target=rl::app_heap lo=2 hi=i64,i64 witness=i64
+proof 12 rule=func_sig target=rl::app_dec lo=1 hi=i64 witness=i64
+proof 13 rule=func_sig target=rl::eq_hc lo=4 hi=i64,i64,i64,i64 witness=i64
+proof 14 rule=func_sig target=rl::utf8_len lo=1 hi=i64 witness=i64
+proof 15 rule=func_sig target=rl::cp_at lo=2 hi=i64,i64 witness=i64
+proof 16 rule=func_sig target=rl::is_ws lo=1 hi=i64 witness=i64
+proof 17 rule=func_sig target=rl::trim lo=2 hi=i64,i64 witness=i64
+proof 18 rule=func_sig target=rl::arg_at lo=1 hi=i64 witness=i64
+proof 19 rule=func_sig target=rl::find_eq lo=2 hi=i64,i64 witness=i64
+proof 20 rule=func_sig target=rl::starts_dd lo=2 hi=i64,i64 witness=i64
+proof 21 rule=func_sig target=rl::flag_code lo=2 hi=i64,i64 witness=i64
+proof 22 rule=func_sig target=rl::err_set lo=4 hi=i64,i64,i64,i64 witness=i64
+proof 23 rule=func_sig target=rl::parse_args lo=0 hi=0 witness=i64
+proof 24 rule=func_sig target=rl::err_req lo=2 hi=i64,i64 witness=i64
+proof 25 rule=func_sig target=rl::err_unknown lo=2 hi=i64,i64 witness=i64
+proof 26 rule=func_sig target=rl::err_missing lo=2 hi=i64,i64 witness=i64
+proof 27 rule=func_sig target=rl::err_target lo=2 hi=i64,i64 witness=i64
+proof 28 rule=func_sig target=rl::err_cat lo=2 hi=i64,i64 witness=i64
+proof 29 rule=func_sig target=rl::cat_parse lo=2 hi=i64,i64 witness=i64
+proof 30 rule=func_sig target=rl::target_code lo=2 hi=i64,i64 witness=i64
+proof 31 rule=func_sig target=rl::copy_args lo=0 hi=0 witness=i64
+proof 32 rule=func_sig target=rl::init_fields lo=0 hi=0 witness=i64
+proof 33 rule=func_sig target=rl::any_json lo=0 hi=0 witness=i64
+proof 34 rule=func_sig target=rl::putx lo=1 hi=i64 witness=i64
+proof 35 rule=func_sig target=rl::json_out lo=2 hi=i64,i64 witness=i64
+proof 36 rule=func_sig target=rl::has_control lo=2 hi=i64,i64 witness=i64
+proof 37 rule=func_sig target=rl::char_count lo=2 hi=i64,i64 witness=i64
+proof 38 rule=func_sig target=rl::err_plain lo=2 hi=i64,i64 witness=i64
+proof 39 rule=func_sig target=rl::err_nonempty lo=2 hi=i64,i64 witness=i64
+proof 40 rule=func_sig target=rl::err_bytes lo=3 hi=i64,i64,i64 witness=i64
+proof 41 rule=func_sig target=rl::err_title_chars lo=1 hi=i64 witness=i64
+proof 42 rule=func_sig target=rl::check_title lo=0 hi=0 witness=i64
+proof 43 rule=func_sig target=rl::check_text lo=4 hi=i64,i64,i64,i64 witness=i64
+proof 44 rule=func_sig target=rl::find_byte lo=3 hi=i64,i64,i64 witness=i64
+proof 45 rule=func_sig target=rl::is_alnum lo=1 hi=i64 witness=i64
+proof 46 rule=func_sig target=rl::app_latin1 lo=1 hi=i64 witness=i64
+proof 47 rule=func_sig target=rl::seg_begin lo=3 hi=i64,i64,i64 witness=i64
+proof 48 rule=func_sig target=rl::seg_end lo=1 hi=i64 witness=i64
+proof 49 rule=func_sig target=rl::seg_check lo=4 hi=i64,i64,i64,i64 witness=i64
+proof 50 rule=func_sig target=rl::validate_slug lo=2 hi=i64,i64 witness=i64
+proof 51 rule=func_sig target=rl::err_repo_plain lo=2 hi=i64,i64 witness=i64
+proof 52 rule=func_sig target=rl::seg_end_plain lo=1 hi=i64 witness=i64
+proof 53 rule=func_sig target=rl::eq_ci lo=4 hi=i64,i64,i64,i64 witness=i64
+proof 54 rule=func_sig target=rl::lower lo=1 hi=i64 witness=i64
+proof 55 rule=func_sig target=rl::resolve_target lo=0 hi=0 witness=i64
+proof 56 rule=func_sig target=rl::put_cat lo=1 hi=i64 witness=i64
+proof 57 rule=func_sig target=rl::emit_parse_err lo=1 hi=i64 witness=i64
+proof 58 rule=func_sig target=rl::emit_exec_err lo=0 hi=0 witness=i64
+proof 59 rule=func_sig target=rl::emit_unsupported lo=1 hi=i64 witness=i64
+proof 60 rule=func_sig target=rl::execute lo=0 hi=0 witness=i64
+proof 61 rule=func_sig target=rl::main lo=0 hi=0 witness=i64
+func_region_effect func=rl::putc slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::flush slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::to_fd slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::puts_const slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::puts_heap slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::app_byte slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::app_const slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::app_heap slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::app_dec slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::eq_hc slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::utf8_len slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::cp_at slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::is_ws slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::trim slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::arg_at slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::find_eq slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::starts_dd slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::flag_code slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::err_set slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::parse_args slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::err_req slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::err_unknown slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::err_missing slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::err_target slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::err_cat slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::cat_parse slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::target_code slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::copy_args slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::init_fields slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::any_json slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::putx slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::json_out slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::has_control slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::char_count slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::err_plain slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::err_nonempty slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::err_bytes slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::err_title_chars slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::check_title slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::check_text slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::find_byte slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::is_alnum slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::app_latin1 slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::seg_begin slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::seg_end slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::seg_check slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::validate_slug slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::err_repo_plain slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::seg_end_plain slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::eq_ci slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::lower slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::resolve_target slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::put_cat slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::emit_parse_err slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::emit_exec_err slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::emit_unsupported slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::execute slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::main slots=0..=2 pre=owned post=owned
+
+data seg 0 {
+  K_HELP = "USAGE:\n    rul report-issue --category <cat> --title <text> --summary <text> [OPTIONS]\n\nOPTIONS:\n    --target <auto|rul|project>  Destination repository routing (default: auto)\n    --repo <owner/repo>          Explicit GitHub repository override for project target\n    --project-dir <dir>          Git checkout directory for resolving origin (default: .)\n    --category <cat>             differential_mismatch | aot_codegen_error | linker_internal_error |\n                                 roundtrip_mismatch | stdlib_bug | project_runtime_error |\n                                 project_test_failure | project_logic_bug\n    --title <text>               Concise issue title (<= 200 chars)\n    --summary <text>             Problem summary (<= 8192 bytes)\n    --expected <text>            Optional expected behavior (<= 8192 bytes)\n    --actual <text>              Optional observed behavior (<= 8192 bytes)\n    --log <text>                 Optional diagnostic or log excerpt (<= 8192 bytes)\n    --file <path.rul|path.rl>    Optional .rul or .rl reproducer file\n    --submit                     Submit to GitHub (defaults to safe preview when omitted)\n    --confirm-token <token>      Exact confirm_token from preview (required with --submit)\n    --yes                        Confirm explicit user approval (required with --submit)\n    --allow-duplicate            Allow submitting even when a matching fingerprint issue exists\n    --json                       Emit machine-readable JSON output\n    -h, --help                   Show this help message\n"
+  K_CAT0 = "differential_mismatch"
+  K_CAT1 = "aot_codegen_error"
+  K_CAT2 = "linker_internal_error"
+  K_CAT3 = "roundtrip_mismatch"
+  K_CAT4 = "stdlib_bug"
+  K_CAT5 = "project_runtime_error"
+  K_CAT6 = "project_test_failure"
+  K_CAT7 = "project_logic_bug"
+  K_LIMIT = "rul-selfhost: unsupported: input exceeds the Rul port heap (4 MiB)\n"
+  K_DASH_H = "-h"
+  K_DASH_HELP = "--help"
+  K_F_CATEGORY = "--category"
+  K_F_TITLE = "--title"
+  K_F_SUMMARY = "--summary"
+  K_F_EXPECTED = "--expected"
+  K_F_ACTUAL = "--actual"
+  K_F_LOG = "--log"
+  K_F_REPO = "--repo"
+  K_F_TARGET = "--target"
+  K_F_PROJECT_DIR = "--project-dir"
+  K_F_CONFIRM = "--confirm-token"
+  K_F_FILE = "--file"
+  K_F_SUBMIT = "--submit"
+  K_F_YES = "--yes"
+  K_F_ALLOW = "--allow-duplicate"
+  K_F_JSON = "--json"
+  K_M_UNK_A = "unknown argument `"
+  K_M_UNK_B = "` for `rul report-issue` (run `rul report-issue --help`)"
+  K_M_MISS_A = "missing value for `"
+  K_M_MISS_B = "` in `rul report-issue`"
+  K_M_TGT_A = "Invalid '--target' argument '"
+  K_M_TGT_B = "' (expected 'auto', 'rul', or 'project')"
+  K_M_CAT_A = "Invalid 'category' argument '"
+  K_M_CAT_B = "' (expected one of: 'differential_mismatch', 'aot_codegen_error', 'linker_internal_error', 'roundtrip_mismatch', 'stdlib_bug', 'project_runtime_error', 'project_test_failure', 'project_logic_bug')"
+  K_M_REQ_CAT = "missing required `--category <cat>` for `rul report-issue`"
+  K_M_REQ_TITLE = "missing required `--title <text>` for `rul report-issue`"
+  K_M_REQ_SUMMARY = "missing required `--summary <text>` for `rul report-issue`"
+  K_S_INVALID = "INVALID_REQUEST"
+  K_S_REPO = "REPO_RESOLUTION_FAILED"
+  K_M_TITLE_CTL = "Argument 'title' must not contain control characters (e.g. NUL, ESC, newlines, or tabs)"
+  K_N_TITLE = "title"
+  K_N_SUMMARY = "summary"
+  K_N_EXPECTED = "expected"
+  K_N_ACTUAL = "actual"
+  K_N_LOG = "diagnostic_or_log"
+  K_M_NE_A = "Argument '"
+  K_M_NE_B = "' must be a non-empty string"
+  K_M_TL_A = "Argument '"
+  K_M_TL_B = "' exceeds 8192-byte limit (got "
+  K_M_BYTES = " bytes)"
+  K_M_TTL_A = "Argument 'title' exceeds 200-character limit (got "
+  K_M_TTL_B = " chars)"
+  K_M_CONFL_A = "Conflicting 'repo' override '"
+  K_M_CONFL_B = "' for upstream target 'rul-lang/rul' (use target='current_project' to report to another repository)"
+  K_UPSTREAM = "rul-lang/rul"
+  K_M_SEG_A = "Invalid GitHub "
+  K_M_SEG_B = " '"
+  K_M_SEG_C = "' ("
+  K_M_CLOSE = ")"
+  K_R_LEN = "length must be 1..=100"
+  K_R_DASH = "cannot start with '-'"
+  K_R_TRAV = "path traversal is forbidden"
+  K_R_ENDDOT = "cannot end with '.'"
+  K_R_ALNUM = "must start with an ASCII letter or digit"
+  K_R_CSTART = "cannot start with '"
+  K_R_DIS = "contains disallowed character '"
+  K_Q1 = "'"
+  K_M_SLUG_EMPTY = "Repository identifier cannot be empty (expected 'owner/name')"
+  K_M_SLUG_MAL_A = "Malformed repository identifier '"
+  K_M_SLUG_MAL_B = "' (expected 'owner/name')"
+  K_M_SLUG_ONE = "' (must contain exactly one '/')"
+  K_L_OWNER = "owner"
+  K_L_NAME = "repository name"
+  K_T_AUTO = "auto"
+  K_T_RUL = "rul"
+  K_T_RUL_UP = "rul_upstream"
+  K_T_PROJECT = "project"
+  K_T_CUR = "current_project"
+  K_U_A = "rul-selfhost: unsupported: "
+  K_U1 = "--file reproducers need the verifier and the transpiler (not ported yet)"
+  K_U2 = "the fingerprint, markdown body and submit gates are not ported yet"
+  K_U3 = "origin lookup needs `git`, and the Rul runtime cannot spawn processes yet"
+  K_U4 = "`gh` needs process spawn, which the Rul runtime does not have yet"
+  K_U5 = "too many arguments, or an argument larger than the heap"
+  K_E_ERROR = "Error: "
+  K_E_OPEN = "Error: ["
+  K_E_CLOSE = "] "
+  K_J_STATUS = "{\"status\":\""
+  K_J_ERROR = "\",\"error\":\""
+  K_J_TREPO = ",\"target_repo\":\""
+  K_J_CAT = ",\"category\":\""
+  K_J_FP = ",\"fingerprint\":\""
+}
+
+
+# putc(c): append one byte to the stdout/stderr buffer, writing it out first when it is full
+Func rl::putc
+local %c = 0
+local %p = 1
+%p = RegionLoad i64x1 2 0
+$full = CmpEq %p OUT_CAP
+If $full
+  _ = Call rl::flush()
+  %p = 0
+End
+$cb = Cast u8x1 %c
+RegionStore u8x1 1 %p $cb
+$p1 = Add %p 1
+RegionStore i64x1 2 0 $p1
+End 0
+
+# flush(): write the buffer to the fd stored in G_FD, retrying partial writes
+Func rl::flush
+local %p = 0
+local %o = 1
+local %w = 2
+%p = RegionLoad i64x1 2 0
+$fd = RegionLoad i64x1 2 8
+%o = 0
+Block
+Loop
+$more = CmpLt %o %p
+$stop = MaskNot $more
+BrIf $stop 1
+$len = Sub %p %o
+%w = SysWrite $fd 1 %o $len
+$bad = CmpLt %w 1
+If $bad
+  SysExit 3
+End
+%o = Add %o %w
+Br 0
+End
+End
+RegionStore i64x1 2 0 0
+End 0
+
+# to_fd(fd): choose the fd of the next flush (1 = stdout, 2 = stderr)
+Func rl::to_fd
+local %fd = 0
+$fv = Add %fd 0
+RegionStore i64x1 2 8 $fv
+End 0
+
+# puts_const(off, len): write `len` bytes of constant data starting at `off`
+Func rl::puts_const
+local %off = 0
+local %len = 1
+local %i = 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$ch = ConstDataLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call rl::putc($chi)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# puts_heap(off, len): write `len` heap bytes starting at `off`
+Func rl::puts_heap
+local %off = 0
+local %len = 1
+local %i = 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$ch = RegionLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call rl::putc($chi)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# app_byte(c): append one byte to the heap (SysExit 2 with a message when the heap is full)
+Func rl::app_byte
+local %c = 0
+local %hp = 1
+%hp = RegionLoad i64x1 2 2
+$full = CmpLt %hp HEAP_CAP
+$room = MaskNot $full
+If $room
+  _ = Call rl::to_fd(2)
+  _ = Call rl::puts_const(K_LIMIT.off, K_LIMIT.len)
+  _ = Call rl::flush()
+  SysExit 2
+End
+$cb = Cast u8x1 %c
+RegionStore u8x1 0 %hp $cb
+$hp1 = Add %hp 1
+RegionStore i64x1 2 2 $hp1
+End 0
+
+# app_const(off, len): append constant data to the heap; returns the heap offset of the copy
+Func rl::app_const
+local %off = 0
+local %len = 1
+local %start = 2
+local %i = 3
+%start = RegionLoad i64x1 2 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$ch = ConstDataLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call rl::app_byte($chi)
+%i = Add %i 1
+Br 0
+End
+End
+$rv = Add %start 0
+End $rv
+
+# app_heap(off, len): append `len` heap bytes at `off` to the heap; returns the new copy's offset
+Func rl::app_heap
+local %off = 0
+local %len = 1
+local %start = 2
+local %i = 3
+%start = RegionLoad i64x1 2 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$ch = RegionLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call rl::app_byte($chi)
+%i = Add %i 1
+Br 0
+End
+End
+$rv = Add %start 0
+End $rv
+
+# app_dec(n): append the decimal form of n (n >= 0); returns the heap offset of the digits
+Func rl::app_dec
+local %n = 0
+local %start = 1
+local %p = 2
+local %q = 3
+local %d = 4
+%start = RegionLoad i64x1 2 2
+%p = 1
+Block
+Loop
+%q = Div %n %p
+$big = CmpGt %q 9
+$stop = MaskNot $big
+BrIf $stop 1
+%p = Mul %p 10
+Br 0
+End
+End
+Block
+Loop
+$zero = CmpEq %p 0
+BrIf $zero 1
+%q = Div %n %p
+%d = Rem %q 10
+$dc = Add %d 48
+$dch = Cast u8x1 $dc
+$dci = Cast $dch
+_ = Call rl::app_byte($dci)
+%p = Div %p 10
+Br 0
+End
+End
+$rv = Add %start 0
+End $rv
+
+# eq_hc(off, len, koff, klen): 1 when the heap bytes [off, off+len) equal constant [koff, koff+klen)
+Func rl::eq_hc
+local %off = 0
+local %len = 1
+local %koff = 2
+local %klen = 3
+local %r = 4
+local %i = 5
+%r = 0
+$same_len = CmpEq %len %klen
+If $same_len
+  %r = 1
+  %i = 0
+  Block
+  Loop
+  $more = CmpLt %i %len
+  $stop = MaskNot $more
+  BrIf $stop 1
+  $ix = Add %off %i
+  $ab = RegionLoad u8x1 0 $ix
+  $ac = Cast $ab
+  $jx = Add %koff %i
+  $bb = ConstDataLoad u8x1 0 $jx
+  $bc = Cast $bb
+  $eqb = CmpEq $ac $bc
+  $ne = MaskNot $eqb
+  If $ne
+    %r = 0
+    %i = %len
+  End
+  %i = Add %i 1
+  Br 0
+  End
+  End
+End
+$rv = Add %r 0
+End $rv
+
+# utf8_len(b0): byte length of the UTF-8 sequence that starts with b0 (1..4)
+Func rl::utf8_len
+local %b0 = 0
+local %n = 1
+%n = 4
+$lt_f0 = CmpLt %b0 240
+If $lt_f0
+  %n = 3
+End
+$lt_e0 = CmpLt %b0 224
+If $lt_e0
+  %n = 2
+End
+$lt_80 = CmpLt %b0 128
+If $lt_80
+  %n = 1
+End
+$rv = Add %n 0
+End $rv
+
+# cp_at(off, pos): code point of the UTF-8 character at heap[pos]; G_R+1 = its byte length
+Func rl::cp_at
+local %off = 0
+local %pos = 1
+local %b0 = 2
+local %n = 3
+local %cp = 4
+local %b1 = 5
+local %b2 = 6
+local %b3 = 7
+$r0 = RegionLoad u8x1 0 %pos
+$c0 = Cast $r0
+%b0 = Add $c0 0
+%n = Call rl::utf8_len(%b0)
+%cp = Add %b0 0
+$is2 = CmpEq %n 2
+If $is2
+  $p1 = Add %pos 1
+  $r1 = RegionLoad u8x1 0 $p1
+  $c1 = Cast $r1
+  %b1 = Add $c1 0
+  $x0 = BitAnd %b0 31
+  $x0s = Shl $x0 6
+  $x1 = BitAnd %b1 63
+  $cp2 = BitOr $x0s $x1
+  %cp = Add $cp2 0
+End
+$is3 = CmpEq %n 3
+If $is3
+  $p1b = Add %pos 1
+  $r1b = RegionLoad u8x1 0 $p1b
+  $c1b = Cast $r1b
+  %b1 = Add $c1b 0
+  $p2b = Add %pos 2
+  $r2b = RegionLoad u8x1 0 $p2b
+  $c2b = Cast $r2b
+  %b2 = Add $c2b 0
+  $x0b = BitAnd %b0 15
+  $x0bs = Shl $x0b 12
+  $x1b = BitAnd %b1 63
+  $x1bs = Shl $x1b 6
+  $x2b = BitAnd %b2 63
+  $t1 = BitOr $x0bs $x1bs
+  $cp3 = BitOr $t1 $x2b
+  %cp = Add $cp3 0
+End
+$is4 = CmpEq %n 4
+If $is4
+  $p1c = Add %pos 1
+  $r1c = RegionLoad u8x1 0 $p1c
+  $c1c = Cast $r1c
+  %b1 = Add $c1c 0
+  $p2c = Add %pos 2
+  $r2c = RegionLoad u8x1 0 $p2c
+  $c2c = Cast $r2c
+  %b2 = Add $c2c 0
+  $p3c = Add %pos 3
+  $r3c = RegionLoad u8x1 0 $p3c
+  $c3c = Cast $r3c
+  %b3 = Add $c3c 0
+  $x0c = BitAnd %b0 7
+  $x0cs = Shl $x0c 18
+  $x1c = BitAnd %b1 63
+  $x1cs = Shl $x1c 12
+  $x2c = BitAnd %b2 63
+  $x2cs = Shl $x2c 6
+  $x3c = BitAnd %b3 63
+  $t2 = BitOr $x0cs $x1cs
+  $t3 = BitOr $t2 $x2cs
+  $cp4 = BitOr $t3 $x3c
+  %cp = Add $cp4 0
+End
+RegionStore i64x1 2 121 %n
+$rv = Add %cp 0
+End $rv
+
+# is_ws(cp): 1 when cp has the Unicode White_Space property (what Rust's str::trim strips)
+Func rl::is_ws
+local %cp = 0
+local %r = 1
+%r = 0
+$a1 = CmpGt %cp 8
+$a2 = CmpLt %cp 14
+$a = MaskAnd $a1 $a2
+If $a
+  %r = 1
+End
+$b = CmpEq %cp 32
+If $b
+  %r = 1
+End
+$c = CmpEq %cp 133
+If $c
+  %r = 1
+End
+$d = CmpEq %cp 160
+If $d
+  %r = 1
+End
+$e = CmpEq %cp 5760
+If $e
+  %r = 1
+End
+$f1 = CmpGt %cp 8191
+$f2 = CmpLt %cp 8203
+$f = MaskAnd $f1 $f2
+If $f
+  %r = 1
+End
+$g1 = CmpEq %cp 8232
+$g2 = CmpEq %cp 8233
+$g3 = CmpEq %cp 8239
+$g4 = CmpEq %cp 8287
+$g5 = CmpEq %cp 12288
+$g = MaskOr $g1 $g2
+$gg = MaskOr $g $g3
+$gg2 = MaskOr $gg $g4
+$gg3 = MaskOr $gg2 $g5
+If $gg3
+  %r = 1
+End
+$rv = Add %r 0
+End $rv
+
+# trim(off, len): Rust str::trim over heap[off, off+len); result in G_R+0 (off) and G_R+1 (len)
+Func rl::trim
+local %off = 0
+local %len = 1
+local %s = 2
+local %e = 3
+local %cp = 4
+local %n = 5
+local %p = 6
+local %go = 7
+%s = Add %off 0
+$e0 = Add %off %len
+%e = Add $e0 0
+%go = 1
+Block
+Loop
+$more = CmpLt %s %e
+$stop = MaskNot $more
+BrIf $stop 1
+%cp = Call rl::cp_at(%off, %s)
+%n = RegionLoad i64x1 2 121
+$ws = Call rl::is_ws(%cp)
+$isws = CmpEq $ws 1
+$nws = MaskNot $isws
+BrIf $nws 1
+%s = Add %s %n
+Br 0
+End
+End
+Block
+Loop
+$more2 = CmpLt %s %e
+$stop2 = MaskNot $more2
+BrIf $stop2 1
+%p = Sub %e 1
+Block
+Loop
+$gt = CmpLt %s %p
+$cont_b = RegionLoad u8x1 0 %p
+$cont_c = Cast $cont_b
+$cont_m = BitAnd $cont_c 192
+$iscont = CmpEq $cont_m 128
+$mc = MaskAnd $gt $iscont
+$stopc = MaskNot $mc
+BrIf $stopc 1
+%p = Sub %p 1
+Br 0
+End
+End
+%cp = Call rl::cp_at(%off, %p)
+$ws2 = Call rl::is_ws(%cp)
+$isws2 = CmpEq $ws2 1
+$nws2 = MaskNot $isws2
+BrIf $nws2 1
+%e = Add %p 0
+Br 0
+End
+End
+RegionStore i64x1 2 120 %s
+$l = Sub %e %s
+RegionStore i64x1 2 121 $l
+End 0
+
+# arg_at(i): copy argument i's heap offset and length to G_R+0 and G_R+1
+Func rl::arg_at
+local %i = 0
+$m = Mul %i 2
+$gi = Add $m 64
+$o = RegionLoad i64x1 2 $gi
+RegionStore i64x1 2 120 $o
+$gi1 = Add $gi 1
+$l = RegionLoad i64x1 2 $gi1
+RegionStore i64x1 2 121 $l
+$rv = Add 0 0
+End $rv
+
+# find_eq(off, len): index of the first '=' in heap[off, off+len), or -1
+Func rl::find_eq
+local %off = 0
+local %len = 1
+local %i = 2
+local %r = 3
+%r = -1
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$b = RegionLoad u8x1 0 $ix
+$bc = Cast $b
+$iseq = CmpEq $bc 61
+If $iseq
+  $ti = Add %i 0
+  %r = $ti
+  %i = %len
+End
+%i = Add %i 1
+Br 0
+End
+End
+$rv = Add %r 0
+End $rv
+
+# starts_dd(off, k): 1 when the k bytes at heap[off] are "--" followed by more text (k >= 2)
+Func rl::starts_dd
+local %off = 0
+local %k = 1
+local %r = 2
+%r = 0
+$big = CmpLt 1 %k
+If $big
+  $b0 = RegionLoad u8x1 0 %off
+  $c0 = Cast $b0
+  $e0 = CmpEq $c0 45
+  $o1 = Add %off 1
+  $b1 = RegionLoad u8x1 0 $o1
+  $c1 = Cast $b1
+  $e1 = CmpEq $c1 45
+  $both = MaskAnd $e0 $e1
+  If $both
+    %r = 1
+  End
+End
+$rv = Add %r 0
+End $rv
+
+# flag_code(fo, fl): 1..11 value flags, 12..15 boolean flags, 0 unknown
+Func rl::flag_code
+local %fo = 0
+local %fl = 1
+local %r = 2
+%r = 0
+$e1 = Call rl::eq_hc(%fo, %fl, K_F_CATEGORY.off, K_F_CATEGORY.len)
+$m1 = CmpEq $e1 1
+If $m1
+  %r = 1
+End
+$e2 = Call rl::eq_hc(%fo, %fl, K_F_TITLE.off, K_F_TITLE.len)
+$m2 = CmpEq $e2 1
+If $m2
+  %r = 2
+End
+$e3 = Call rl::eq_hc(%fo, %fl, K_F_SUMMARY.off, K_F_SUMMARY.len)
+$m3 = CmpEq $e3 1
+If $m3
+  %r = 3
+End
+$e4 = Call rl::eq_hc(%fo, %fl, K_F_EXPECTED.off, K_F_EXPECTED.len)
+$m4 = CmpEq $e4 1
+If $m4
+  %r = 4
+End
+$e5 = Call rl::eq_hc(%fo, %fl, K_F_ACTUAL.off, K_F_ACTUAL.len)
+$m5 = CmpEq $e5 1
+If $m5
+  %r = 5
+End
+$e6 = Call rl::eq_hc(%fo, %fl, K_F_LOG.off, K_F_LOG.len)
+$m6 = CmpEq $e6 1
+If $m6
+  %r = 6
+End
+$e7 = Call rl::eq_hc(%fo, %fl, K_F_REPO.off, K_F_REPO.len)
+$m7 = CmpEq $e7 1
+If $m7
+  %r = 7
+End
+$e8 = Call rl::eq_hc(%fo, %fl, K_F_TARGET.off, K_F_TARGET.len)
+$m8 = CmpEq $e8 1
+If $m8
+  %r = 8
+End
+$e9 = Call rl::eq_hc(%fo, %fl, K_F_PROJECT_DIR.off, K_F_PROJECT_DIR.len)
+$m9 = CmpEq $e9 1
+If $m9
+  %r = 9
+End
+$e10 = Call rl::eq_hc(%fo, %fl, K_F_CONFIRM.off, K_F_CONFIRM.len)
+$m10 = CmpEq $e10 1
+If $m10
+  %r = 10
+End
+$e11 = Call rl::eq_hc(%fo, %fl, K_F_FILE.off, K_F_FILE.len)
+$m11 = CmpEq $e11 1
+If $m11
+  %r = 11
+End
+$e12 = Call rl::eq_hc(%fo, %fl, K_F_SUBMIT.off, K_F_SUBMIT.len)
+$m12 = CmpEq $e12 1
+If $m12
+  %r = 12
+End
+$e13 = Call rl::eq_hc(%fo, %fl, K_F_YES.off, K_F_YES.len)
+$m13 = CmpEq $e13 1
+If $m13
+  %r = 13
+End
+$e14 = Call rl::eq_hc(%fo, %fl, K_F_ALLOW.off, K_F_ALLOW.len)
+$m14 = CmpEq $e14 1
+If $m14
+  %r = 14
+End
+$e15 = Call rl::eq_hc(%fo, %fl, K_F_JSON.off, K_F_JSON.len)
+$m15 = CmpEq $e15 1
+If $m15
+  %r = 15
+End
+$rv = Add %r 0
+End $rv
+
+# err_set(status_off, status_len, msg_start, msg_len): record an error (status copied to the heap)
+# G_ERRKIND tells the caller the form to print: 0 = parse error, 1 = execute error (set by the caller).
+Func rl::err_set
+local %so = 0
+local %sl = 1
+local %mo = 2
+local %ml = 3
+$st = Call rl::app_const(%so, %sl)
+RegionStore i64x1 2 2110 $st
+$st_l = Add %sl 0
+RegionStore i64x1 2 2111 $st_l
+RegionStore i64x1 2 2112 %mo
+RegionStore i64x1 2 2113 %ml
+RegionStore i64x1 2 2114 -1
+RegionStore i64x1 2 2115 -1
+RegionStore i64x1 2 2116 -1
+RegionStore i64x1 2 2117 -1
+RegionStore i64x1 2 2118 -1
+End 0
+
+# parse_args(): reads the argument table (G_ARG) and fills the fields, flags and target.
+# Returns 0 ok, 1 error (recorded with err_set), 2 help requested, 3 unsupported (--file).
+Func rl::parse_args
+local %argc = 0
+local %i = 1
+local %off = 2
+local %len = 3
+local %k = 4
+local %fo = 5
+local %fl = 6
+local %inl = 7
+local %vo = 8
+local %vl = 9
+local %code = 10
+local %fidx = 11
+local %tcode = 12
+%argc = RegionLoad i64x1 2 3
+%i = 0
+Block
+Loop
+$more = CmpLt %i %argc
+$stop = MaskNot $more
+BrIf $stop 1
+_ = Call rl::arg_at(%i)
+%off = RegionLoad i64x1 2 120
+%len = RegionLoad i64x1 2 121
+$h1 = Call rl::eq_hc(%off, %len, K_DASH_H.off, K_DASH_H.len)
+$h1m = CmpEq $h1 1
+$h2 = Call rl::eq_hc(%off, %len, K_DASH_HELP.off, K_DASH_HELP.len)
+$h2m = CmpEq $h2 1
+$hm = MaskOr $h1m $h2m
+If $hm
+  Return 2
+End
+%k = Call rl::find_eq(%off, %len)
+$fo0 = Add %off 0
+%fo = Add $fo0 0
+$fl0 = Add %len 0
+%fl = Add $fl0 0
+%inl = 0
+%vo = 0
+%vl = 0
+$haseq = CmpGt %k -1
+If $haseq
+  $dd = Call rl::starts_dd(%off, %k)
+  $ddm = CmpEq $dd 1
+  If $ddm
+    $fl1 = Add %k 0
+    %fl = Add $fl1 0
+    %inl = 1
+    $vo1 = Add %off %k
+    $vo2 = Add $vo1 1
+    %vo = Add $vo2 0
+    $vl1 = Sub %len %k
+    $vl2 = Sub $vl1 1
+    %vl = Add $vl2 0
+  End
+End
+%code = Call rl::flag_code(%fo, %fl)
+$isbad = CmpEq %code 0
+If $isbad
+  _ = Call rl::err_unknown(%fo, %fl)
+  Return 1
+End
+$isval1 = CmpLt 0 %code
+$isval2 = CmpLt %code 12
+$isval = MaskAnd $isval1 $isval2
+If $isval
+  $noinl = CmpEq %inl 0
+  If $noinl
+    $ip1 = Add %i 1
+    $havearg = CmpLt $ip1 %argc
+    $nomore = MaskNot $havearg
+    If $nomore
+      _ = Call rl::err_missing(%fo, %fl)
+      Return 1
+    End
+    _ = Call rl::arg_at($ip1)
+    $nvo = RegionLoad i64x1 2 120
+    %vo = Add $nvo 0
+    $nvl = RegionLoad i64x1 2 121
+    %vl = Add $nvl 0
+    %i = Add $ip1 0
+  End
+  $is_target = CmpEq %code 8
+  If $is_target
+    $tc = Call rl::target_code(%vo, %vl)
+    $tbad = CmpEq $tc -1
+    If $tbad
+      _ = Call rl::err_target(%vo, %vl)
+      Return 1
+    End
+    RegionStore i64x1 2 2106 $tc
+  End
+  $cm1 = Sub %code 1
+  $fi2 = Mul $cm1 2
+  %fidx = Add $fi2 16
+  RegionStore i64x1 2 %fidx %vo
+  $fidx1 = Add %fidx 1
+  RegionStore i64x1 2 $fidx1 %vl
+End
+$isbool1 = CmpLt 11 %code
+$isbool2 = CmpLt %code 16
+$isbool = MaskAnd $isbool1 $isbool2
+If $isbool
+  $inl_m = CmpEq %inl 1
+  If $inl_m
+    _ = Call rl::err_unknown(%fo, %fl)
+    Return 1
+  End
+  $bi = Sub %code 12
+  $bidx = Add $bi 2100
+  RegionStore i64x1 2 $bidx 1
+End
+%i = Add %i 1
+Br 0
+End
+End
+$cat_present = RegionLoad i64x1 2 17
+$catlen_ok = CmpGt $cat_present -1
+$nocat = MaskNot $catlen_ok
+If $nocat
+  _ = Call rl::err_req(K_M_REQ_CAT.off, K_M_REQ_CAT.len)
+  Return 1
+End
+$t_off = RegionLoad i64x1 2 16
+$t_len = RegionLoad i64x1 2 17
+$cidx = Call rl::cat_parse($t_off, $t_len)
+$cbad = CmpEq $cidx -1
+If $cbad
+  _ = Call rl::err_cat($t_off, $t_len)
+  Return 1
+End
+$tl = RegionLoad i64x1 2 19
+$tlok = CmpGt $tl -1
+$tno = MaskNot $tlok
+If $tno
+  _ = Call rl::err_req(K_M_REQ_TITLE.off, K_M_REQ_TITLE.len)
+  Return 1
+End
+$sl = RegionLoad i64x1 2 21
+$slok = CmpGt $sl -1
+$sno = MaskNot $slok
+If $sno
+  _ = Call rl::err_req(K_M_REQ_SUMMARY.off, K_M_REQ_SUMMARY.len)
+  Return 1
+End
+$fl2 = RegionLoad i64x1 2 37
+$fok = CmpGt $fl2 -1
+If $fok
+  Return 3
+End
+End 0
+
+# err_req(koff, klen): a required argument is missing; the message is constant data
+Func rl::err_req
+local %mo = 0
+local %ml = 1
+$s = Call rl::app_const(%mo, %ml)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+_ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $s, $l)
+$rv = Add 0 0
+End $rv
+
+# err_unknown(fo, fl): unknown argument `flag`
+Func rl::err_unknown
+local %fo = 0
+local %fl = 1
+$s = Call rl::app_const(K_M_UNK_A.off, K_M_UNK_A.len)
+_ = Call rl::app_heap(%fo, %fl)
+_ = Call rl::app_const(K_M_UNK_B.off, K_M_UNK_B.len)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+_ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $s, $l)
+$rv = Add 0 0
+End $rv
+
+# err_missing(fo, fl): missing value for `flag`
+Func rl::err_missing
+local %fo = 0
+local %fl = 1
+$s = Call rl::app_const(K_M_MISS_A.off, K_M_MISS_A.len)
+_ = Call rl::app_heap(%fo, %fl)
+_ = Call rl::app_const(K_M_MISS_B.off, K_M_MISS_B.len)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+_ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $s, $l)
+$rv = Add 0 0
+End $rv
+
+# err_target(vo, vl): Invalid '--target' argument
+Func rl::err_target
+local %vo = 0
+local %vl = 1
+$s = Call rl::app_const(K_M_TGT_A.off, K_M_TGT_A.len)
+_ = Call rl::app_heap(%vo, %vl)
+_ = Call rl::app_const(K_M_TGT_B.off, K_M_TGT_B.len)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+_ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $s, $l)
+$rv = Add 0 0
+End $rv
+
+# err_cat(vo, vl): Invalid 'category' argument
+Func rl::err_cat
+local %vo = 0
+local %vl = 1
+$s = Call rl::app_const(K_M_CAT_A.off, K_M_CAT_A.len)
+_ = Call rl::app_heap(%vo, %vl)
+_ = Call rl::app_const(K_M_CAT_B.off, K_M_CAT_B.len)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+_ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $s, $l)
+$rv = Add 0 0
+End $rv
+
+# cat_parse(off, len): category index 0..7 (the order of K_CAT0..K_CAT7), or -1
+Func rl::cat_parse
+local %off = 0
+local %len = 1
+local %r = 2
+%r = -1
+$c0 = Call rl::eq_hc(%off, %len, K_CAT0.off, K_CAT0.len)
+$m0 = CmpEq $c0 1
+If $m0
+  %r = 0
+End
+$c1 = Call rl::eq_hc(%off, %len, K_CAT1.off, K_CAT1.len)
+$m1 = CmpEq $c1 1
+If $m1
+  %r = 1
+End
+$c2 = Call rl::eq_hc(%off, %len, K_CAT2.off, K_CAT2.len)
+$m2 = CmpEq $c2 1
+If $m2
+  %r = 2
+End
+$c3 = Call rl::eq_hc(%off, %len, K_CAT3.off, K_CAT3.len)
+$m3 = CmpEq $c3 1
+If $m3
+  %r = 3
+End
+$c4 = Call rl::eq_hc(%off, %len, K_CAT4.off, K_CAT4.len)
+$m4 = CmpEq $c4 1
+If $m4
+  %r = 4
+End
+$c5 = Call rl::eq_hc(%off, %len, K_CAT5.off, K_CAT5.len)
+$m5 = CmpEq $c5 1
+If $m5
+  %r = 5
+End
+$c6 = Call rl::eq_hc(%off, %len, K_CAT6.off, K_CAT6.len)
+$m6 = CmpEq $c6 1
+If $m6
+  %r = 6
+End
+$c7 = Call rl::eq_hc(%off, %len, K_CAT7.off, K_CAT7.len)
+$m7 = CmpEq $c7 1
+If $m7
+  %r = 7
+End
+$rv = Add %r 0
+End $rv
+
+# target_code(off, len): 0 = auto, 1 = rul (rul_upstream), 2 = project (current_project), -1 unknown
+Func rl::target_code
+local %off = 0
+local %len = 1
+local %r = 2
+%r = -1
+$t0 = Call rl::eq_hc(%off, %len, K_T_AUTO.off, K_T_AUTO.len)
+$n0 = CmpEq $t0 1
+If $n0
+  %r = 0
+End
+$t1 = Call rl::eq_hc(%off, %len, K_T_RUL.off, K_T_RUL.len)
+$n1 = CmpEq $t1 1
+If $n1
+  %r = 1
+End
+$t2 = Call rl::eq_hc(%off, %len, K_T_RUL_UP.off, K_T_RUL_UP.len)
+$n2 = CmpEq $t2 1
+If $n2
+  %r = 1
+End
+$t3 = Call rl::eq_hc(%off, %len, K_T_PROJECT.off, K_T_PROJECT.len)
+$n3 = CmpEq $t3 1
+If $n3
+  %r = 2
+End
+$t4 = Call rl::eq_hc(%off, %len, K_T_CUR.off, K_T_CUR.len)
+$n4 = CmpEq $t4 1
+If $n4
+  %r = 2
+End
+$rv = Add %r 0
+End $rv
+
+# copy_args(): copy every argv entry into the heap and record (offset, length) in G_ARG.
+# Returns 0 ok, 2 unsupported (too many arguments, or one larger than the heap).
+Func rl::copy_args
+local %argc = 0
+local %i = 1
+local %hp = 2
+local %n = 3
+%argc = SysArgc
+RegionStore i64x1 2 3 %argc
+$big = CmpLt 1000 %argc
+If $big
+  Return 2
+End
+%i = 0
+%hp = 0
+Block
+Loop
+$more = CmpLt %i %argc
+$stop = MaskNot $more
+BrIf $stop 1
+$room = Sub HEAP_CAP %hp
+%n = SysArgv %i 0 %hp $room
+$neg = CmpLt %n 0
+If $neg
+  Return 2
+End
+$gm = Mul %i 2
+$gidx = Add $gm 64
+RegionStore i64x1 2 $gidx %hp
+$gidx1 = Add $gidx 1
+RegionStore i64x1 2 $gidx1 %n
+%hp = Add %hp %n
+%i = Add %i 1
+Br 0
+End
+End
+RegionStore i64x1 2 2 %hp
+End 0
+
+# init_fields(): every field starts absent (length -1)
+Func rl::init_fields
+RegionStore i64x1 2 17 -1
+RegionStore i64x1 2 19 -1
+RegionStore i64x1 2 21 -1
+RegionStore i64x1 2 23 -1
+RegionStore i64x1 2 25 -1
+RegionStore i64x1 2 27 -1
+RegionStore i64x1 2 29 -1
+RegionStore i64x1 2 31 -1
+RegionStore i64x1 2 33 -1
+RegionStore i64x1 2 35 -1
+RegionStore i64x1 2 37 -1
+End 0
+
+# any_json(): 1 when some raw argument is exactly "--json" (the parse-error form of cmd_report_issue)
+Func rl::any_json
+local %argc = 0
+local %i = 1
+local %r = 2
+%r = 0
+%argc = RegionLoad i64x1 2 3
+%i = 0
+Block
+Loop
+$more = CmpLt %i %argc
+$stop = MaskNot $more
+BrIf $stop 1
+_ = Call rl::arg_at(%i)
+$ao = RegionLoad i64x1 2 120
+$al = RegionLoad i64x1 2 121
+$jm = Call rl::eq_hc($ao, $al, K_F_JSON.off, K_F_JSON.len)
+$jmm = CmpEq $jm 1
+If $jmm
+  %r = 1
+End
+%i = Add %i 1
+Br 0
+End
+End
+$rv = Add %r 0
+End $rv
+
+# putx(v): one lowercase hex digit (0..15)
+Func rl::putx
+local %v = 0
+$lt10 = CmpLt %v 10
+If $lt10
+  $d = Add %v 48
+  $dc = Cast u8x1 $d
+  $di = Cast $dc
+  _ = Call rl::putc($di)
+End
+$ge10 = CmpLt 9 %v
+If $ge10
+  $h = Add %v 87
+  $hc = Cast u8x1 $h
+  $hi = Cast $hc
+  _ = Call rl::putc($hi)
+End
+End 0
+
+# json_out(off, len): write heap[off, off+len) escaped like escape_json_string
+Func rl::json_out
+local %off = 0
+local %len = 1
+local %p = 2
+local %n = 3
+local %cp = 4
+local %j = 5
+local %pos = 6
+local %esc = 7
+%p = 0
+Block
+Loop
+$more = CmpLt %p %len
+$stop = MaskNot $more
+BrIf $stop 1
+$pos0 = Add %off %p
+%pos = Add $pos0 0
+%cp = Call rl::cp_at(%off, %pos)
+$nn = RegionLoad i64x1 2 121
+%n = Add $nn 0
+%esc = 0
+$isq = CmpEq %cp 34
+If $isq
+  _ = Call rl::putc(92)
+  _ = Call rl::putc(34)
+  %esc = 1
+End
+$isbs = CmpEq %cp 92
+If $isbs
+  _ = Call rl::putc(92)
+  _ = Call rl::putc(92)
+  %esc = 1
+End
+$isbb = CmpEq %cp 8
+If $isbb
+  _ = Call rl::putc(92)
+  _ = Call rl::putc(98)
+  %esc = 1
+End
+$isbf = CmpEq %cp 12
+If $isbf
+  _ = Call rl::putc(92)
+  _ = Call rl::putc(102)
+  %esc = 1
+End
+$isnl = CmpEq %cp 10
+If $isnl
+  _ = Call rl::putc(92)
+  _ = Call rl::putc(110)
+  %esc = 1
+End
+$iscr = CmpEq %cp 13
+If $iscr
+  _ = Call rl::putc(92)
+  _ = Call rl::putc(114)
+  %esc = 1
+End
+$istab = CmpEq %cp 9
+If $istab
+  _ = Call rl::putc(92)
+  _ = Call rl::putc(116)
+  %esc = 1
+End
+$lo = CmpLt %cp 32
+$c1 = CmpLt 126 %cp
+$c2 = CmpLt %cp 160
+$c12 = MaskAnd $c1 $c2
+$ctl = MaskOr $lo $c12
+If $ctl
+  _ = Call rl::putc(92)
+  _ = Call rl::putc(117)
+  _ = Call rl::putc(48)
+  _ = Call rl::putc(48)
+  $hiv = ShrU %cp 4
+  _ = Call rl::putx($hiv)
+  $lov = BitAnd %cp 15
+  _ = Call rl::putx($lov)
+  %esc = 1
+End
+$noesc = CmpEq %esc 0
+If $noesc
+  %j = 0
+  Block
+  Loop
+  $jm = CmpLt %j %n
+  $jstop = MaskNot $jm
+  BrIf $jstop 1
+  $bp = Add %pos %j
+  $byte = RegionLoad u8x1 0 $bp
+  $bc = Cast $byte
+  _ = Call rl::putc($bc)
+  %j = Add %j 1
+  Br 0
+  End
+  End
+End
+%p = Add %p %n
+Br 0
+End
+End
+End 0
+
+# has_control(off, len): 1 when a character of heap[off, off+len) is a control character
+# (Rust char::is_control: U+0000..U+001F and U+007F..U+009F)
+Func rl::has_control
+local %off = 0
+local %len = 1
+local %p = 2
+local %cp = 3
+local %n = 4
+local %r = 5
+%r = 0
+%p = 0
+Block
+Loop
+$more = CmpLt %p %len
+$stop = MaskNot $more
+BrIf $stop 1
+$pos = Add %off %p
+%cp = Call rl::cp_at(%off, $pos)
+$nn = RegionLoad i64x1 2 121
+%n = Add $nn 0
+$lo = CmpLt %cp 32
+$c1 = CmpLt 126 %cp
+$c2 = CmpLt %cp 160
+$c12 = MaskAnd $c1 $c2
+$ctl = MaskOr $lo $c12
+If $ctl
+  %r = 1
+  %p = %len
+End
+%p = Add %p %n
+Br 0
+End
+End
+$rv = Add %r 0
+End $rv
+
+# char_count(off, len): number of UTF-8 characters in heap[off, off+len)
+Func rl::char_count
+local %off = 0
+local %len = 1
+local %p = 2
+local %c = 3
+local %b = 4
+%c = 0
+%p = 0
+Block
+Loop
+$more = CmpLt %p %len
+$stop = MaskNot $more
+BrIf $stop 1
+$pos = Add %off %p
+$rb = RegionLoad u8x1 0 $pos
+$cb = Cast $rb
+$m = BitAnd $cb 192
+$cont = CmpEq $m 128
+$notcont = MaskNot $cont
+If $notcont
+  %c = Add %c 1
+End
+%p = Add %p 1
+Br 0
+End
+End
+$rv = Add %c 0
+End $rv
+
+# err_plain(koff, klen): an execute-stage error whose message is constant data
+Func rl::err_plain
+local %mo = 0
+local %ml = 1
+$s = Call rl::app_const(%mo, %ml)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+_ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $s, $l)
+$rv = Add 0 0
+End $rv
+
+# err_nonempty(name_off, name_len): Argument '<name>' must be a non-empty string
+Func rl::err_nonempty
+local %no = 0
+local %nl = 1
+$s = Call rl::app_const(K_M_NE_A.off, K_M_NE_A.len)
+_ = Call rl::app_heap(%no, %nl)
+_ = Call rl::app_const(K_M_NE_B.off, K_M_NE_B.len)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+_ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $s, $l)
+$rv = Add 0 0
+End $rv
+
+# err_bytes(name_off, name_len, n): Argument '<name>' exceeds 8192-byte limit (got <n> bytes)
+Func rl::err_bytes
+local %no = 0
+local %nl = 1
+local %n = 2
+$s = Call rl::app_const(K_M_TL_A.off, K_M_TL_A.len)
+_ = Call rl::app_heap(%no, %nl)
+_ = Call rl::app_const(K_M_TL_B.off, K_M_TL_B.len)
+_ = Call rl::app_dec(%n)
+_ = Call rl::app_const(K_M_BYTES.off, K_M_BYTES.len)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+_ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $s, $l)
+$rv = Add 0 0
+End $rv
+
+# err_title_chars(n): Argument 'title' exceeds 200-character limit (got <n> chars)
+Func rl::err_title_chars
+local %n = 0
+$s = Call rl::app_const(K_M_TTL_A.off, K_M_TTL_A.len)
+_ = Call rl::app_dec(%n)
+_ = Call rl::app_const(K_M_TTL_B.off, K_M_TTL_B.len)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+_ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $s, $l)
+$rv = Add 0 0
+End $rv
+
+# check_title(): validate the title field (control characters, trim, 200 characters). Stores the
+# trimmed value back into the field. Returns 0 ok, 1 error recorded.
+Func rl::check_title
+local %o = 0
+local %l = 1
+local %to = 2
+local %tl = 3
+local %n = 4
+%o = RegionLoad i64x1 2 18
+%l = RegionLoad i64x1 2 19
+$cc = Call rl::has_control(%o, %l)
+$ccm = CmpEq $cc 1
+If $ccm
+  _ = Call rl::err_plain(K_M_TITLE_CTL.off, K_M_TITLE_CTL.len)
+  Return 1
+End
+_ = Call rl::trim(%o, %l)
+$a = RegionLoad i64x1 2 120
+%to = Add $a 0
+$b = RegionLoad i64x1 2 121
+%tl = Add $b 0
+$e = CmpEq %tl 0
+If $e
+  _ = Call rl::err_nonempty(K_N_TITLE.off, K_N_TITLE.len)
+  Return 1
+End
+%n = Call rl::char_count(%to, %tl)
+$big = CmpLt 200 %n
+If $big
+  _ = Call rl::err_title_chars(%n)
+  Return 1
+End
+RegionStore i64x1 2 18 %to
+RegionStore i64x1 2 19 %tl
+$rv = Add 0 0
+End $rv
+
+# check_text(fk, name_off, name_len, required): validate a text field (summary, expected, actual,
+# diagnostic_or_log; fk is its field index). Required (1): the trimmed value must be non-empty, and
+# only then the raw length is checked. Optional (0): the raw length is checked first, and an empty
+# trim makes the field absent. Limit 8192 bytes. Stores the trimmed value. Returns 0 ok, 1 error.
+Func rl::check_text
+local %fk = 0
+local %no = 1
+local %nl = 2
+local %req = 3
+local %o = 4
+local %l = 5
+local %fidx = 6
+local %fi = 7
+%fi = Mul %fk 2
+%fidx = Add %fi 16
+%o = RegionLoad i64x1 2 %fidx
+$fidx1 = Add %fidx 1
+%l = RegionLoad i64x1 2 $fidx1
+$absent = CmpLt %l 0
+If $absent
+  Return 0
+End
+$rq = CmpEq %req 1
+If $rq
+  _ = Call rl::trim(%o, %l)
+  $ta = RegionLoad i64x1 2 120
+  $tb = RegionLoad i64x1 2 121
+  $emp = CmpEq $tb 0
+  If $emp
+    _ = Call rl::err_nonempty(%no, %nl)
+    Return 1
+  End
+  $big = CmpLt 8192 %l
+  If $big
+    _ = Call rl::err_bytes(%no, %nl, %l)
+    Return 1
+  End
+  RegionStore i64x1 2 %fidx $ta
+  RegionStore i64x1 2 $fidx1 $tb
+  Return 0
+End
+$big2 = CmpLt 8192 %l
+If $big2
+  _ = Call rl::err_bytes(%no, %nl, %l)
+  Return 1
+End
+_ = Call rl::trim(%o, %l)
+$tc = RegionLoad i64x1 2 120
+$td = RegionLoad i64x1 2 121
+$emp2 = CmpEq $td 0
+If $emp2
+  RegionStore i64x1 2 $fidx1 -1
+  Return 0
+End
+RegionStore i64x1 2 %fidx $tc
+RegionStore i64x1 2 $fidx1 $td
+$rv = Add 0 0
+End $rv
+
+# find_byte(off, len, c): index of the first byte c in heap[off, off+len), or -1
+Func rl::find_byte
+local %off = 0
+local %len = 1
+local %c = 2
+local %i = 3
+local %r = 4
+%r = -1
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$b = RegionLoad u8x1 0 $ix
+$bc = Cast $b
+$hit = CmpEq $bc %c
+If $hit
+  $ti = Add %i 0
+  %r = $ti
+  %i = %len
+End
+%i = Add %i 1
+Br 0
+End
+End
+$rv = Add %r 0
+End $rv
+
+# is_alnum(b): 1 for ASCII letters and digits
+Func rl::is_alnum
+local %b = 0
+local %r = 1
+%r = 0
+$d1 = CmpLt 47 %b
+$d2 = CmpLt %b 58
+$dig = MaskAnd $d1 $d2
+If $dig
+  %r = 1
+End
+$u1 = CmpLt 64 %b
+$u2 = CmpLt %b 91
+$up = MaskAnd $u1 $u2
+If $up
+  %r = 1
+End
+$l1 = CmpLt 96 %b
+$l2 = CmpLt %b 123
+$lo = MaskAnd $l1 $l2
+If $lo
+  %r = 1
+End
+$rv = Add %r 0
+End $rv
+
+# app_latin1(b): append char::from(b) as UTF-8 (Rust formats a byte as a Latin-1 character)
+Func rl::app_latin1
+local %b = 0
+$lt = CmpLt %b 128
+If $lt
+  _ = Call rl::app_byte(%b)
+End
+$ge = CmpLt 127 %b
+If $ge
+  $h = ShrU %b 6
+  $h2 = BitOr $h 192
+  _ = Call rl::app_byte($h2)
+  $l = BitAnd %b 63
+  $l2 = BitOr $l 128
+  _ = Call rl::app_byte($l2)
+End
+$rv = Add 0 0
+End $rv
+
+# seg_begin(lbl, so, sl): starts "Invalid GitHub <label> '<seg>' (" in the heap; returns its offset.
+# lbl 0 = owner, 1 = repository name
+Func rl::seg_begin
+local %lbl = 0
+local %so = 1
+local %sl = 2
+$s = Call rl::app_const(K_M_SEG_A.off, K_M_SEG_A.len)
+$isown = CmpEq %lbl 0
+If $isown
+  _ = Call rl::app_const(K_L_OWNER.off, K_L_OWNER.len)
+End
+$isname = CmpEq %lbl 1
+If $isname
+  _ = Call rl::app_const(K_L_NAME.off, K_L_NAME.len)
+End
+_ = Call rl::app_const(K_M_SEG_B.off, K_M_SEG_B.len)
+_ = Call rl::app_heap(%so, %sl)
+_ = Call rl::app_const(K_M_SEG_C.off, K_M_SEG_C.len)
+$rv = Add $s 0
+End $rv
+
+# seg_end(start): closes the reason with ")" and records REPO_RESOLUTION_FAILED; returns 1
+Func rl::seg_end
+local %s = 0
+_ = Call rl::app_const(K_M_CLOSE.off, K_M_CLOSE.len)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e %s
+_ = Call rl::err_set(K_S_REPO.off, K_S_REPO.len, %s, $l)
+$rv = Add 1 0
+End $rv
+
+# seg_check(off, len, allow_dot, lbl): Rust validate_repo_segment (lbl 0 = owner, 1 = name).
+# Returns 0 when valid, 1 with the error recorded.
+Func rl::seg_check
+local %off = 0
+local %len = 1
+local %dot = 2
+local %lbl = 3
+local %b0 = 5
+local %i = 6
+local %s = 7
+local %ok = 8
+local %bi = 9
+local %lastp = 10
+$tooshort = CmpEq %len 0
+$toolong = CmpLt 100 %len
+$badlen = MaskOr $tooshort $toolong
+If $badlen
+  $s1 = Call rl::seg_begin(%lbl, %off, %len)
+  _ = Call rl::app_const(K_R_LEN.off, K_R_LEN.len)
+  _ = Call rl::seg_end($s1)
+  Return 1
+End
+$r0 = RegionLoad u8x1 0 %off
+$c0 = Cast $r0
+%b0 = Add $c0 0
+$isdash = CmpEq %b0 45
+If $isdash
+  $s2 = Call rl::seg_begin(%lbl, %off, %len)
+  _ = Call rl::app_const(K_R_DASH.off, K_R_DASH.len)
+  _ = Call rl::seg_end($s2)
+  Return 1
+End
+%ok = 0
+$isdot1 = CmpEq %b0 46
+$one = CmpEq %len 1
+$dotone = MaskAnd $isdot1 $one
+If $dotone
+  %ok = 1
+End
+%i = 0
+Block
+Loop
+$lim = Sub %len 1
+$more = CmpLt %i $lim
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$ra = RegionLoad u8x1 0 $ix
+$ca = Cast $ra
+$ix1 = Add $ix 1
+$rb = RegionLoad u8x1 0 $ix1
+$cb = Cast $rb
+$da = CmpEq $ca 46
+$db = CmpEq $cb 46
+$dd = MaskAnd $da $db
+If $dd
+  %ok = 1
+End
+%i = Add %i 1
+Br 0
+End
+End
+$istrav = CmpEq %ok 1
+If $istrav
+  $s3 = Call rl::seg_begin(%lbl, %off, %len)
+  _ = Call rl::app_const(K_R_TRAV.off, K_R_TRAV.len)
+  _ = Call rl::seg_end($s3)
+  Return 1
+End
+$lp0 = Sub %len 1
+$lp1 = Add %off $lp0
+%lastp = Add $lp1 0
+$rl = RegionLoad u8x1 0 %lastp
+$cl = Cast $rl
+$enddot = CmpEq $cl 46
+If $enddot
+  $s4 = Call rl::seg_begin(%lbl, %off, %len)
+  _ = Call rl::app_const(K_R_ENDDOT.off, K_R_ENDDOT.len)
+  _ = Call rl::seg_end($s4)
+  Return 1
+End
+$alf = Call rl::is_alnum(%b0)
+$alfm = CmpEq $alf 1
+$nodot = CmpEq %dot 0
+$nalf = MaskNot $alfm
+$firstbad1 = MaskAnd $nodot $nalf
+If $firstbad1
+  $s5 = Call rl::seg_begin(%lbl, %off, %len)
+  _ = Call rl::app_const(K_R_ALNUM.off, K_R_ALNUM.len)
+  _ = Call rl::seg_end($s5)
+  Return 1
+End
+$isdot = CmpEq %dot 1
+$fd2 = CmpEq %b0 46
+$fu2 = CmpEq %b0 95
+$fok1 = MaskOr $fd2 $fu2
+$fok2 = MaskOr $fok1 $alfm
+$fnok = MaskNot $fok2
+$firstbad2 = MaskAnd $isdot $fnok
+If $firstbad2
+  $s6 = Call rl::seg_begin(%lbl, %off, %len)
+  _ = Call rl::app_const(K_R_CSTART.off, K_R_CSTART.len)
+  _ = Call rl::app_latin1(%b0)
+  _ = Call rl::app_const(K_Q1.off, K_Q1.len)
+  _ = Call rl::seg_end($s6)
+  Return 1
+End
+%i = 0
+Block
+Loop
+$more2 = CmpLt %i %len
+$stop2 = MaskNot $more2
+BrIf $stop2 1
+$jx = Add %off %i
+$rc = RegionLoad u8x1 0 $jx
+$cc = Cast $rc
+%bi = Add $cc 0
+$ai = Call rl::is_alnum(%bi)
+$aim = CmpEq $ai 1
+$hy = CmpEq %bi 45
+$us = CmpEq %bi 95
+$dt = CmpEq %bi 46
+$dtm = MaskAnd $isdot $dt
+$g1 = MaskOr $aim $hy
+$g2 = MaskOr $g1 $us
+$okb = MaskOr $g2 $dtm
+$badb = MaskNot $okb
+If $badb
+  $s7 = Call rl::seg_begin(%lbl, %off, %len)
+  _ = Call rl::app_const(K_R_DIS.off, K_R_DIS.len)
+  _ = Call rl::app_latin1(%bi)
+  _ = Call rl::app_const(K_Q1.off, K_Q1.len)
+  _ = Call rl::seg_end($s7)
+  Return 1
+End
+%i = Add %i 1
+Br 0
+End
+End
+$rv = Add 0 0
+End $rv
+
+# validate_slug(off, len): Rust validate_github_repo_slug on the trimmed value.
+# Returns 0 ok (trimmed value in G_R+0/+1), 1 error recorded (REPO_RESOLUTION_FAILED).
+Func rl::validate_slug
+local %off = 0
+local %len = 1
+local %to = 2
+local %tl = 3
+local %sl = 4
+local %no = 5
+local %nl = 6
+local %s = 7
+_ = Call rl::trim(%off, %len)
+$ta = RegionLoad i64x1 2 120
+%to = Add $ta 0
+$tb = RegionLoad i64x1 2 121
+%tl = Add $tb 0
+$emp = CmpEq %tl 0
+If $emp
+  _ = Call rl::err_repo_plain(K_M_SLUG_EMPTY.off, K_M_SLUG_EMPTY.len)
+  Return 1
+End
+%sl = Call rl::find_byte(%to, %tl, 47)
+$nos = CmpEq %sl -1
+If $nos
+  %s = Call rl::app_const(K_M_SLUG_MAL_A.off, K_M_SLUG_MAL_A.len)
+  _ = Call rl::app_heap(%to, %tl)
+  _ = Call rl::app_const(K_M_SLUG_MAL_B.off, K_M_SLUG_MAL_B.len)
+  _ = Call rl::seg_end_plain(%s)
+  Return 1
+End
+$name_o0 = Add %to %sl
+%no = Add $name_o0 1
+$name_l0 = Sub %tl %sl
+%nl = Sub $name_l0 1
+$nslash = Call rl::find_byte(%no, %nl, 47)
+$hasslash = CmpLt -1 $nslash
+If $hasslash
+  %s = Call rl::app_const(K_M_SLUG_MAL_A.off, K_M_SLUG_MAL_A.len)
+  _ = Call rl::app_heap(%to, %tl)
+  _ = Call rl::app_const(K_M_SLUG_ONE.off, K_M_SLUG_ONE.len)
+  _ = Call rl::seg_end_plain(%s)
+  Return 1
+End
+$ownl = Add %sl 0
+$r1 = Call rl::seg_check(%to, $ownl, 0, 0)
+$r1m = CmpEq $r1 1
+If $r1m
+  Return 1
+End
+$r2 = Call rl::seg_check(%no, %nl, 1, 1)
+$r2m = CmpEq $r2 1
+If $r2m
+  Return 1
+End
+RegionStore i64x1 2 120 %to
+RegionStore i64x1 2 121 %tl
+$rv = Add 0 0
+End $rv
+
+# err_repo_plain(koff, klen): REPO_RESOLUTION_FAILED with constant message
+Func rl::err_repo_plain
+local %mo = 0
+local %ml = 1
+$s = Call rl::app_const(%mo, %ml)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+_ = Call rl::err_set(K_S_REPO.off, K_S_REPO.len, $s, $l)
+$rv = Add 0 0
+End $rv
+
+# seg_end_plain(start): closes "Malformed ..." messages (no reason suffix) and records the error
+Func rl::seg_end_plain
+local %s = 0
+$e = RegionLoad i64x1 2 2
+$l = Sub $e %s
+_ = Call rl::err_set(K_S_REPO.off, K_S_REPO.len, %s, $l)
+$rv = Add 1 0
+End $rv
+
+# eq_ci(off, len, koff, klen): 1 when heap[off, off+len) equals constant [koff, koff+klen) ignoring
+# ASCII case (Rust eq_ignore_ascii_case)
+Func rl::eq_ci
+local %off = 0
+local %len = 1
+local %koff = 2
+local %klen = 3
+local %r = 4
+local %i = 5
+local %a = 6
+local %b = 7
+%r = 0
+$same = CmpEq %len %klen
+If $same
+  %r = 1
+  %i = 0
+  Block
+  Loop
+  $more = CmpLt %i %len
+  $stop = MaskNot $more
+  BrIf $stop 1
+  $ix = Add %off %i
+  $ra = RegionLoad u8x1 0 $ix
+  $ca = Cast $ra
+  $ka = Add %koff %i
+  $rb = ConstDataLoad u8x1 0 $ka
+  $cb = Cast $rb
+  $la = Call rl::lower($ca)
+  %a = Add $la 0
+  $lb = Call rl::lower($cb)
+  %b = Add $lb 0
+  $eq = CmpEq %a %b
+  $ne = MaskNot $eq
+  If $ne
+    %r = 0
+    %i = %len
+  End
+  %i = Add %i 1
+  Br 0
+  End
+  End
+End
+$rv = Add %r 0
+End $rv
+
+# lower(b): ASCII lowercase of one byte value
+Func rl::lower
+local %b = 0
+local %r = 1
+$b0 = Add %b 0
+%r = $b0
+$up1 = CmpLt 64 %b
+$up2 = CmpLt %b 91
+$up = MaskAnd $up1 $up2
+If $up
+  $add = Add %b 32
+  %r = Add $add 0
+End
+$rv = Add %r 0
+End $rv
+
+# resolve_target(): Rust resolve_target_repo. 0 ok (G_R+0/+1 = repository), 1 error recorded,
+# 3 unsupported (origin lookup needs git; G_UNSUP = 3)
+Func rl::resolve_target
+local %tgt = 0
+local %cat = 1
+local %eff = 2
+local %uo = 3
+local %ul = 4
+%tgt = RegionLoad i64x1 2 2106
+%cat = RegionLoad i64x1 2 2120
+%eff = Add %tgt 0
+$isauto = CmpEq %tgt 0
+If $isauto
+  %eff = 2
+  $toolchain = CmpLt %cat 5
+  If $toolchain
+    %eff = 1
+  End
+End
+$ro = RegionLoad i64x1 2 28
+$rl0 = RegionLoad i64x1 2 29
+$haverepo = CmpLt -1 $rl0
+$isrul = CmpEq %eff 1
+If $isrul
+  If $haverepo
+    _ = Call rl::trim($ro, $rl0)
+    $tt = RegionLoad i64x1 2 121
+    $tempty = CmpEq $tt 0
+    $tne = MaskNot $tempty
+    If $tne
+      $vs = Call rl::validate_slug($ro, $rl0)
+      $vsm = CmpEq $vs 1
+      If $vsm
+        Return 1
+      End
+      $vo = RegionLoad i64x1 2 120
+      %uo = Add $vo 0
+      $vl = RegionLoad i64x1 2 121
+      %ul = Add $vl 0
+            $isup = Call rl::eq_ci(%uo, %ul, K_UPSTREAM.off, K_UPSTREAM.len)
+      $isupm = CmpEq $isup 1
+      $nup = MaskNot $isupm
+      If $nup
+        $s = Call rl::app_const(K_M_CONFL_A.off, K_M_CONFL_A.len)
+        _ = Call rl::app_heap(%uo, %ul)
+        _ = Call rl::app_const(K_M_CONFL_B.off, K_M_CONFL_B.len)
+        $e = RegionLoad i64x1 2 2
+        $l = Sub $e $s
+        _ = Call rl::err_set(K_S_REPO.off, K_S_REPO.len, $s, $l)
+        Return 1
+      End
+    End
+  End
+  $upc = Call rl::app_const(K_UPSTREAM.off, K_UPSTREAM.len)
+  RegionStore i64x1 2 120 $upc
+  RegionStore i64x1 2 121 K_UPSTREAM.len
+  Return 0
+End
+If $haverepo
+  _ = Call rl::trim($ro, $rl0)
+  $tt2 = RegionLoad i64x1 2 121
+  $tempty2 = CmpEq $tt2 0
+  $tne2 = MaskNot $tempty2
+  If $tne2
+    $vs2 = Call rl::validate_slug($ro, $rl0)
+    $vsm2 = CmpEq $vs2 1
+    If $vsm2
+      Return 1
+    End
+    $vo2 = RegionLoad i64x1 2 120
+    %uo = Add $vo2 0
+    $vl2 = RegionLoad i64x1 2 121
+    %ul = Add $vl2 0
+    $isup2 = Call rl::eq_ci(%uo, %ul, K_UPSTREAM.off, K_UPSTREAM.len)
+    $isupm2 = CmpEq $isup2 1
+    If $isupm2
+      $upc2 = Call rl::app_const(K_UPSTREAM.off, K_UPSTREAM.len)
+      RegionStore i64x1 2 120 $upc2
+      RegionStore i64x1 2 121 K_UPSTREAM.len
+    End
+    Return 0
+  End
+End
+RegionStore i64x1 2 2121 3
+Return 3
+End 0
+
+# put_cat(idx): writes the category name for index 0..7
+Func rl::put_cat
+local %idx = 0
+$i0 = CmpEq %idx 0
+If $i0
+  _ = Call rl::puts_const(K_CAT0.off, K_CAT0.len)
+End
+$i1 = CmpEq %idx 1
+If $i1
+  _ = Call rl::puts_const(K_CAT1.off, K_CAT1.len)
+End
+$i2 = CmpEq %idx 2
+If $i2
+  _ = Call rl::puts_const(K_CAT2.off, K_CAT2.len)
+End
+$i3 = CmpEq %idx 3
+If $i3
+  _ = Call rl::puts_const(K_CAT3.off, K_CAT3.len)
+End
+$i4 = CmpEq %idx 4
+If $i4
+  _ = Call rl::puts_const(K_CAT4.off, K_CAT4.len)
+End
+$i5 = CmpEq %idx 5
+If $i5
+  _ = Call rl::puts_const(K_CAT5.off, K_CAT5.len)
+End
+$i6 = CmpEq %idx 6
+If $i6
+  _ = Call rl::puts_const(K_CAT6.off, K_CAT6.len)
+End
+$i7 = CmpEq %idx 7
+If $i7
+  _ = Call rl::puts_const(K_CAT7.off, K_CAT7.len)
+End
+End 0
+
+# emit_parse_err(json): the parse error (G_ERR) as JSON on stdout or "Error: msg" on stderr; exit 1
+Func rl::emit_parse_err
+local %json = 0
+$jm = CmpEq %json 1
+If $jm
+  _ = Call rl::to_fd(1)
+  _ = Call rl::puts_const(K_J_STATUS.off, K_J_STATUS.len)
+  $so = RegionLoad i64x1 2 2110
+  $sl = RegionLoad i64x1 2 2111
+  _ = Call rl::puts_heap($so, $sl)
+  _ = Call rl::puts_const(K_J_ERROR.off, K_J_ERROR.len)
+  $mo = RegionLoad i64x1 2 2112
+  $ml = RegionLoad i64x1 2 2113
+  _ = Call rl::json_out($mo, $ml)
+  _ = Call rl::putc(34)
+  _ = Call rl::putc(125)
+  _ = Call rl::putc(10)
+  _ = Call rl::flush()
+  SysExit 1
+End
+_ = Call rl::to_fd(2)
+_ = Call rl::puts_const(K_E_ERROR.off, K_E_ERROR.len)
+$mo2 = RegionLoad i64x1 2 2112
+$ml2 = RegionLoad i64x1 2 2113
+_ = Call rl::puts_heap($mo2, $ml2)
+_ = Call rl::putc(10)
+_ = Call rl::flush()
+SysExit 1
+End 0
+
+# emit_exec_err(): the execute error as JSON (--json) or "Error: [STATUS] msg" on stderr; exit 1
+Func rl::emit_exec_err
+$jf = RegionLoad i64x1 2 2103
+$jm = CmpEq $jf 1
+If $jm
+  _ = Call rl::to_fd(1)
+  _ = Call rl::puts_const(K_J_STATUS.off, K_J_STATUS.len)
+  $so = RegionLoad i64x1 2 2110
+  $sl = RegionLoad i64x1 2 2111
+  _ = Call rl::puts_heap($so, $sl)
+  _ = Call rl::puts_const(K_J_ERROR.off, K_J_ERROR.len)
+  $mo = RegionLoad i64x1 2 2112
+  $ml = RegionLoad i64x1 2 2113
+  _ = Call rl::json_out($mo, $ml)
+  _ = Call rl::putc(34)
+  $ro = RegionLoad i64x1 2 2115
+  $rhas = CmpLt -1 $ro
+  If $rhas
+    _ = Call rl::puts_const(K_J_TREPO.off, K_J_TREPO.len)
+    $rso = RegionLoad i64x1 2 2114
+    _ = Call rl::json_out($rso, $ro)
+    _ = Call rl::putc(34)
+  End
+  $cidx = RegionLoad i64x1 2 2116
+  $chas = CmpLt -1 $cidx
+  If $chas
+    _ = Call rl::puts_const(K_J_CAT.off, K_J_CAT.len)
+    _ = Call rl::put_cat($cidx)
+    _ = Call rl::putc(34)
+  End
+  $fl3 = RegionLoad i64x1 2 2118
+  $fhas = CmpLt -1 $fl3
+  If $fhas
+    _ = Call rl::puts_const(K_J_FP.off, K_J_FP.len)
+    $fo3 = RegionLoad i64x1 2 2117
+    _ = Call rl::json_out($fo3, $fl3)
+    _ = Call rl::putc(34)
+  End
+  _ = Call rl::putc(125)
+  _ = Call rl::putc(10)
+  _ = Call rl::flush()
+  SysExit 1
+End
+_ = Call rl::to_fd(2)
+_ = Call rl::puts_const(K_E_OPEN.off, K_E_OPEN.len)
+$so2 = RegionLoad i64x1 2 2110
+$sl2 = RegionLoad i64x1 2 2111
+_ = Call rl::puts_heap($so2, $sl2)
+_ = Call rl::puts_const(K_E_CLOSE.off, K_E_CLOSE.len)
+$mo3 = RegionLoad i64x1 2 2112
+$ml3 = RegionLoad i64x1 2 2113
+_ = Call rl::puts_heap($mo3, $ml3)
+_ = Call rl::putc(10)
+_ = Call rl::flush()
+SysExit 1
+End 0
+
+# emit_unsupported(code): the port cannot do this part; exit 2 with a line the harness reads
+Func rl::emit_unsupported
+local %code = 0
+_ = Call rl::to_fd(2)
+_ = Call rl::puts_const(K_U_A.off, K_U_A.len)
+$c1 = CmpEq %code 1
+If $c1
+  _ = Call rl::puts_const(K_U1.off, K_U1.len)
+End
+$c2 = CmpEq %code 2
+If $c2
+  _ = Call rl::puts_const(K_U2.off, K_U2.len)
+End
+$c3 = CmpEq %code 3
+If $c3
+  _ = Call rl::puts_const(K_U3.off, K_U3.len)
+End
+$c4 = CmpEq %code 4
+If $c4
+  _ = Call rl::puts_const(K_U4.off, K_U4.len)
+End
+$c5 = CmpEq %code 5
+If $c5
+  _ = Call rl::puts_const(K_U5.off, K_U5.len)
+End
+_ = Call rl::putc(10)
+_ = Call rl::flush()
+SysExit 2
+End 0
+
+# execute(): validation and target resolution. 0 ok (not reached yet), 1 error recorded,
+# 3 unsupported (G_UNSUP is the reason for emit_unsupported)
+Func rl::execute
+$ct = Call rl::check_title()
+$ctm = CmpEq $ct 1
+If $ctm
+  Return 1
+End
+$cs = Call rl::check_text(2, K_N_SUMMARY.off, K_N_SUMMARY.len, 1)
+$csm = CmpEq $cs 1
+If $csm
+  Return 1
+End
+$ce = Call rl::check_text(3, K_N_EXPECTED.off, K_N_EXPECTED.len, 0)
+$cem = CmpEq $ce 1
+If $cem
+  Return 1
+End
+$ca = Call rl::check_text(4, K_N_ACTUAL.off, K_N_ACTUAL.len, 0)
+$cam = CmpEq $ca 1
+If $cam
+  Return 1
+End
+$cl = Call rl::check_text(5, K_N_LOG.off, K_N_LOG.len, 0)
+$clm = CmpEq $cl 1
+If $clm
+  Return 1
+End
+$ci = Call rl::cat_parse(16, 17)
+RegionStore i64x1 2 2120 $ci
+$rt = Call rl::resolve_target()
+$rtm = CmpEq $rt 1
+If $rtm
+  Return 1
+End
+$rtu = CmpEq $rt 3
+If $rtu
+  Return 3
+End
+RegionStore i64x1 2 2121 2
+Return 3
+End 0
+
+# main(): entry point
+$entry = Func rl::main
+_ = Call rl::init_fields()
+$cpy = Call rl::copy_args()
+$cpyu = CmpEq $cpy 2
+If $cpyu
+  _ = Call rl::emit_unsupported(5)
+End
+$pa = Call rl::parse_args()
+$pah = CmpEq $pa 2
+If $pah
+  _ = Call rl::to_fd(1)
+  _ = Call rl::puts_const(K_HELP.off, K_HELP.len)
+  _ = Call rl::flush()
+  SysExit 0
+End
+$pae = CmpEq $pa 1
+If $pae
+  $jh = Call rl::any_json()
+  _ = Call rl::emit_parse_err($jh)
+End
+$pau = CmpEq $pa 3
+If $pau
+  _ = Call rl::emit_unsupported(1)
+End
+$ex = Call rl::execute()
+$exe = CmpEq $ex 1
+If $exe
+  _ = Call rl::emit_exec_err()
+End
+$exu = CmpEq $ex 3
+If $exu
+  $ureason = RegionLoad i64x1 2 2121
+  _ = Call rl::emit_unsupported($ureason)
+End
+_ = Call rl::emit_unsupported(2)
+End 0
+output $entry

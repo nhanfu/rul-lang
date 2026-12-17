@@ -1,0 +1,214 @@
+
+# has_control(off, len): 1 when a character of heap[off, off+len) is a control character
+# (Rust char::is_control: U+0000..U+001F and U+007F..U+009F)
+Func rl::has_control
+local %off = 0
+local %len = 1
+local %p = 2
+local %cp = 3
+local %n = 4
+local %r = 5
+%r = 0
+%p = 0
+Block
+Loop
+$more = CmpLt %p %len
+$stop = MaskNot $more
+BrIf $stop 1
+$pos = Add %off %p
+%cp = Call rl::cp_at(%off, $pos)
+$nn = RegionLoad i64x1 2 121
+%n = Add $nn 0
+$lo = CmpLt %cp 32
+$c1 = CmpLt 126 %cp
+$c2 = CmpLt %cp 160
+$c12 = MaskAnd $c1 $c2
+$ctl = MaskOr $lo $c12
+If $ctl
+  %r = 1
+  %p = %len
+End
+%p = Add %p %n
+Br 0
+End
+End
+$rv = Add %r 0
+End $rv
+
+# char_count(off, len): number of UTF-8 characters in heap[off, off+len)
+Func rl::char_count
+local %off = 0
+local %len = 1
+local %p = 2
+local %c = 3
+local %b = 4
+%c = 0
+%p = 0
+Block
+Loop
+$more = CmpLt %p %len
+$stop = MaskNot $more
+BrIf $stop 1
+$pos = Add %off %p
+$rb = RegionLoad u8x1 0 $pos
+$cb = Cast $rb
+$m = BitAnd $cb 192
+$cont = CmpEq $m 128
+$notcont = MaskNot $cont
+If $notcont
+  %c = Add %c 1
+End
+%p = Add %p 1
+Br 0
+End
+End
+$rv = Add %c 0
+End $rv
+
+# err_plain(koff, klen): an execute-stage error whose message is constant data
+Func rl::err_plain
+local %mo = 0
+local %ml = 1
+$s = Call rl::app_const(%mo, %ml)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+_ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $s, $l)
+$rv = Add 0 0
+End $rv
+
+# err_nonempty(name_off, name_len): Argument '<name>' must be a non-empty string
+Func rl::err_nonempty
+local %no = 0
+local %nl = 1
+$s = Call rl::app_const(K_M_NE_A.off, K_M_NE_A.len)
+_ = Call rl::app_heap(%no, %nl)
+_ = Call rl::app_const(K_M_NE_B.off, K_M_NE_B.len)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+_ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $s, $l)
+$rv = Add 0 0
+End $rv
+
+# err_bytes(name_off, name_len, n): Argument '<name>' exceeds 8192-byte limit (got <n> bytes)
+Func rl::err_bytes
+local %no = 0
+local %nl = 1
+local %n = 2
+$s = Call rl::app_const(K_M_TL_A.off, K_M_TL_A.len)
+_ = Call rl::app_heap(%no, %nl)
+_ = Call rl::app_const(K_M_TL_B.off, K_M_TL_B.len)
+_ = Call rl::app_dec(%n)
+_ = Call rl::app_const(K_M_BYTES.off, K_M_BYTES.len)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+_ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $s, $l)
+$rv = Add 0 0
+End $rv
+
+# err_title_chars(n): Argument 'title' exceeds 200-character limit (got <n> chars)
+Func rl::err_title_chars
+local %n = 0
+$s = Call rl::app_const(K_M_TTL_A.off, K_M_TTL_A.len)
+_ = Call rl::app_dec(%n)
+_ = Call rl::app_const(K_M_TTL_B.off, K_M_TTL_B.len)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+_ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $s, $l)
+$rv = Add 0 0
+End $rv
+
+# check_title(): validate the title field (control characters, trim, 200 characters). Stores the
+# trimmed value back into the field. Returns 0 ok, 1 error recorded.
+Func rl::check_title
+local %o = 0
+local %l = 1
+local %to = 2
+local %tl = 3
+local %n = 4
+%o = RegionLoad i64x1 2 18
+%l = RegionLoad i64x1 2 19
+$cc = Call rl::has_control(%o, %l)
+$ccm = CmpEq $cc 1
+If $ccm
+  _ = Call rl::err_plain(K_M_TITLE_CTL.off, K_M_TITLE_CTL.len)
+  Return 1
+End
+_ = Call rl::trim(%o, %l)
+$a = RegionLoad i64x1 2 120
+%to = Add $a 0
+$b = RegionLoad i64x1 2 121
+%tl = Add $b 0
+$e = CmpEq %tl 0
+If $e
+  _ = Call rl::err_nonempty(K_N_TITLE.off, K_N_TITLE.len)
+  Return 1
+End
+%n = Call rl::char_count(%to, %tl)
+$big = CmpLt 200 %n
+If $big
+  _ = Call rl::err_title_chars(%n)
+  Return 1
+End
+RegionStore i64x1 2 18 %to
+RegionStore i64x1 2 19 %tl
+$rv = Add 0 0
+End $rv
+
+# check_text(fk, name_off, name_len, required): validate a text field (summary, expected, actual,
+# diagnostic_or_log; fk is its field index). Required (1): the trimmed value must be non-empty, and
+# only then the raw length is checked. Optional (0): the raw length is checked first, and an empty
+# trim makes the field absent. Limit 8192 bytes. Stores the trimmed value. Returns 0 ok, 1 error.
+Func rl::check_text
+local %fk = 0
+local %no = 1
+local %nl = 2
+local %req = 3
+local %o = 4
+local %l = 5
+local %fidx = 6
+local %fi = 7
+%fi = Mul %fk 2
+%fidx = Add %fi 16
+%o = RegionLoad i64x1 2 %fidx
+$fidx1 = Add %fidx 1
+%l = RegionLoad i64x1 2 $fidx1
+$absent = CmpLt %l 0
+If $absent
+  Return 0
+End
+$rq = CmpEq %req 1
+If $rq
+  _ = Call rl::trim(%o, %l)
+  $ta = RegionLoad i64x1 2 120
+  $tb = RegionLoad i64x1 2 121
+  $emp = CmpEq $tb 0
+  If $emp
+    _ = Call rl::err_nonempty(%no, %nl)
+    Return 1
+  End
+  $big = CmpLt 8192 %l
+  If $big
+    _ = Call rl::err_bytes(%no, %nl, %l)
+    Return 1
+  End
+  RegionStore i64x1 2 %fidx $ta
+  RegionStore i64x1 2 $fidx1 $tb
+  Return 0
+End
+$big2 = CmpLt 8192 %l
+If $big2
+  _ = Call rl::err_bytes(%no, %nl, %l)
+  Return 1
+End
+_ = Call rl::trim(%o, %l)
+$tc = RegionLoad i64x1 2 120
+$td = RegionLoad i64x1 2 121
+$emp2 = CmpEq $td 0
+If $emp2
+  RegionStore i64x1 2 $fidx1 -1
+  Return 0
+End
+RegionStore i64x1 2 %fidx $tc
+RegionStore i64x1 2 $fidx1 $td
+$rv = Add 0 0
+End $rv

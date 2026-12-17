@@ -4,7 +4,7 @@
 # Each case in cases.txt is run with the same stub `gh` and synthetic fixture as the golden capture.
 # Output: NAME.out and NAME.code must both match. If the Rul program is missing or a case cannot run
 # (for example a path that needs the network or a process spawn the Rul runtime does not have yet),
-# the case is UNSUPPORTED. Prints `cases: N same, M different, K unsupported`.
+# the port prints `rul-selfhost: unsupported: <reason>` and exits 2; the case is UNSUPPORTED with that reason. Prints `cases: N same, M different, K unsupported`.
 # Exit status: 1 if any case differs, else 0. UNSUPPORTED alone does not fail the check.
 R=$(cd "$(dirname "$0")/.." && pwd)
 RUL=${RUL:-$R/target/release/rul}
@@ -34,6 +34,9 @@ while IFS= read -r line; do
   for ((i = 1; i < ${#fields[@]}; i++)); do args+=("${fields[i]//@FIX@/$W/fixture}"); done
   (cd "$W/fixture" && "$W/port" "${args[@]}") > "$W/$name.out" 2>&1
   echo $? > "$W/$name.code"
+  if [ "$(cat "$W/$name.code")" = 2 ] && grep -q '^rul-selfhost: unsupported: ' "$W/$name.out"; then
+    unsup=$((unsup+1)); echo "UNSUPPORTED $name: $(sed -n 's/^rul-selfhost: unsupported: //p' "$W/$name.out" | head -1)"; continue
+  fi
   if cmp -s "$W/$name.out" "$G/$name.out" && cmp -s "$W/$name.code" "$G/$name.code"; then
     same=$((same+1))
   else
