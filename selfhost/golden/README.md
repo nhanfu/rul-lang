@@ -84,3 +84,14 @@ were recomputed with the Rust reader (`RulProgram::from_rl_bytes` and the `rust_
 code changed in exactly those 70 rows; the other 410 rows are unchanged, which checks the dumper
 against the old goldens. `reader/SHA256SUMS` was regenerated. Old and new values are in each row
 (`reader/cases.txt`); the old file is not kept.
+
+### M2 verifier: arena tables (item a)
+
+`selfhost/vfy.rul` changed (generated from `selfhost/vfy/`): the verifier checks arena tables and
+ArenaInput / ArenaSlice / ReduceSum / ReduceMax / ReduceMin with f64 column shapes, read-lease tokens
+and SliceBounds proofs. Rebuilt from the Rust oracle (`rul build vfy.rul`, copied to a scratch dir;
+`build/vfy.rl`), and the selfhost assembler output of `selfhost/vfy.rul` is byte-identical to it.
+`asm/selfhost/vfy.rl` is replaced (sha256 `ae40485b...` -> `9d90a4f9...`); `asm/SHA256SUMS` updated.
+Reader row `reader/cases.txt` for `asm/selfhost/vfy.rl`: sha256 of the Rust dump
+(`readerdump`) changed `332a3a5c...` -> `763f8a0b...`; `reader/SHA256SUMS` updated for `cases.txt`.
+The mutants of this image (`vfy/mutants/selfhost/vfy.{1,2,3}.rl`) are stored files and are unchanged.

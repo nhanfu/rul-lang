@@ -143,35 +143,51 @@ End 0
 # s_arith(): Add / Sub / Mul / Div
 Func vf::s_arith  # (0)
 $ra = Call vf::ina()
-$a = Call vf::ge($ra)
+$a = Call vf::gv($ra)
 $rb = Call vf::inb()
-$b = Call vf::ge($rb)
-$ia = Call vf::is_int($a)
-$same = CmpEq $a $b
+$b = Call vf::gv($rb)
+$ea = Call vf::m_elem($a)
+$eb = Call vf::m_elem($b)
+$ia = Call vf::is_int($ea)
+$same = CmpEq $ea $eb
 $i1 = CmpEq $ia 1
 $int = MaskAnd $i1 $same
 If $int
-  _ = Call vf::lane($a)
-  Return $a
+  _ = Call vf::scalar_only($a)
+  _ = Call vf::scalar_only($b)
+  _ = Call vf::lane($ea)
+  Return $ea
 End
-_ = Call vf::f64_pair($a, $b)
+_ = Call vf::f64_pair($ea, $eb)
+$sa = Call vf::m_shape($a)
+$sb = Call vf::m_shape($b)
+$sr = Call vf::unify($sa, $sb)
+RegionStore i64x1 2 G_MSHP $sr
 End E_F64
 
 # s_cmp(): CmpGt / CmpLt / CmpEq
 Func vf::s_cmp  # (0)
 $ra = Call vf::ina()
-$a = Call vf::ge($ra)
+$a = Call vf::gv($ra)
 $rb = Call vf::inb()
-$b = Call vf::ge($rb)
-$ia = Call vf::is_int($a)
-$same = CmpEq $a $b
+$b = Call vf::gv($rb)
+$ea = Call vf::m_elem($a)
+$eb = Call vf::m_elem($b)
+$ia = Call vf::is_int($ea)
+$same = CmpEq $ea $eb
 $i1 = CmpEq $ia 1
 $int = MaskAnd $i1 $same
 If $int
+  _ = Call vf::scalar_only($a)
+  _ = Call vf::scalar_only($b)
   _ = Call vf::lane(E_MASK)
   Return E_MASK
 End
-_ = Call vf::f64_pair($a, $b)
+_ = Call vf::f64_pair($ea, $eb)
+$sa = Call vf::m_shape($a)
+$sb = Call vf::m_shape($b)
+$sr = Call vf::unify($sa, $sb)
+RegionStore i64x1 2 G_MSHP $sr
 End E_MASK
 
 # both(a, b, e): ElementTypeMismatch { e, first operand that is not `e` }
@@ -198,35 +214,197 @@ $b = Call vf::ge($rb)
 _ = Call vf::both($a, $b, %0)
 End 0
 
+# s_binv(e): Min / Max / MaskAnd / MaskOr: both operands must be `e`; the shapes unify
+Func vf::s_binv  # (1)
+$ra = Call vf::ina()
+$a = Call vf::gv($ra)
+$rb = Call vf::inb()
+$b = Call vf::gv($rb)
+$ea = Call vf::m_elem($a)
+$eb = Call vf::m_elem($b)
+_ = Call vf::both($ea, $eb, %0)
+$sa = Call vf::m_shape($a)
+$sb = Call vf::m_shape($b)
+$sr = Call vf::unify($sa, $sb)
+RegionStore i64x1 2 G_MSHP $sr
+End 0
+
+# s_arin(): ArenaInput: the arena must exist, the token must be a read lease of it, and the
+# arena must not be u8; the value is a column of the arena's length (ported outside Func only)
+Func vf::s_arin  # (0)
+local %exp = 0
+$hf = RegionLoad i64x1 2 G_HASFN
+$cf = RegionLoad i64x1 2 G_CURF
+$h1 = CmpLt 0 $hf
+$h2 = CmpLt 0 $cf
+$hx = MaskOr $h1 $h2
+If $hx
+  _ = Call vf::unsup(@"arena access inside Func", -1)
+End
+$ina = Call vf::ina()
+$na = RegionLoad i64x1 2 G_NA
+$ok = CmpLt $ina $na
+$bad = MaskNot $ok
+If $bad
+  $n = Call vf::node()
+  _ = Call vf::e_n1($n, K_N_UARENA.off, K_N_UARENA.len, $ina)
+End
+%exp = Add $ina 0
+$big = CmpLt 65535 $ina
+If $big
+  %exp = Add 65535 0
+End
+$tok = RegionLoad i64x1 2 G_TOK
+$tm = ShrU $tok 30
+$pure = CmpEq $tm 0
+$tid = ShrU $tok 16
+$tid2 = BitAnd $tid 16383
+$tidok = CmpEq $tid2 %exp
+$tbad = MaskNot $tidok
+$tmiss = MaskOr $pure $tbad
+If $tmiss
+  $n2 = Call vf::node()
+  _ = Call vf::e_n1($n2, K_N_MTOK.off, K_N_MTOK.len, %exp)
+End
+$lane = Call vf::arena_lane($ina)
+$el = ShrU $lane 4
+$isu = CmpEq $el E_U8
+If $isu
+  $n3 = Call vf::node()
+  _ = Call vf::e_elem($n3, E_F64, E_U8)
+End
+$cnt = Call vf::arena_cnt($ina)
+$sh = Add $cnt 1
+RegionStore i64x1 2 G_MSHP $sh
+$og = Add %exp 1
+RegionStore i64x1 2 G_MORG $og
+End $el
+
+# s_arsl(): ArenaSlice: the SliceBounds proof must bound the source arena (top-level only)
+Func vf::s_arsl  # (0)
+local %eff = 0
+local %wl = 0
+$hf = RegionLoad i64x1 2 G_HASFN
+$cf = RegionLoad i64x1 2 G_CURF
+$h1 = CmpLt 0 $hf
+$h2 = CmpLt 0 $cf
+$hx = MaskOr $h1 $h2
+If $hx
+  _ = Call vf::unsup(@"arena access inside Func", -1)
+End
+$ra = Call vf::ina()
+$a = Call vf::gv($ra)
+$se = Call vf::m_elem($a)
+$ss = Call vf::m_shape($a)
+$so1 = Call vf::m_orgr($a)
+$pi = Call vf::proof()
+$z = CmpEq $pi 0
+If $z
+  $n = Call vf::node()
+  _ = Call vf::e_noproof($n)
+End
+$np = RegionLoad i64x1 2 G_NP
+$wl0 = CmpLt 255 $np
+%wl = Add $np 0
+If $wl0
+  %wl = Add 255 0
+End
+$past = CmpLt %wl $pi
+If $past
+  $n2 = Call vf::node()
+  _ = Call vf::e_noproof($n2)
+End
+$pk = Sub $pi 1
+$rule = Call vf::p_rule($pk)
+$rule1 = CmpEq $rule R_SLICE
+$nr = MaskNot $rule1
+$lo = Call vf::p_lo($pk)
+$hi = Call vf::p_hi($pk)
+$tgt = Call vf::p_target($pk)
+$inv = CmpLt $hi $lo
+$pb = MaskOr $nr $inv
+If $pb
+  $n3 = Call vf::node()
+  _ = Call vf::e_noproof($n3)
+End
+$so = Sub $so1 1
+$same = CmpEq $so $tgt
+$diff = MaskNot $same
+If $diff
+  $n4 = Call vf::node()
+  _ = Call vf::e_ptam($n4, $tgt, $so)
+End
+$tc = Call vf::arena_cnt($tgt)
+%eff = Add $tc 0
+$sk = CmpLt 0 $ss
+If $sk
+  $sn = Sub $ss 1
+  $sm = CmpLt $sn $tc
+  If $sm
+    %eff = Add $sn 0
+  End
+End
+$over = CmpLt %eff $hi
+If $over
+  $n5 = Call vf::node()
+  _ = Call vf::e_rp($n5, $pi, $hi, %eff)
+End
+$len = Sub $hi $lo
+$sl = Add $len 1
+RegionStore i64x1 2 G_MSHP $sl
+$tg = Add $tgt 1
+RegionStore i64x1 2 G_MORG $tg
+End $se
+
+# s_reduce(): ReduceSum / ReduceMax / ReduceMin: an F64 column reduces to an F64 scalar
+Func vf::s_reduce  # (0)
+$ra = Call vf::ina()
+$a = Call vf::gv($ra)
+$ea = Call vf::m_elem($a)
+_ = Call vf::need($ea, E_F64)
+End E_F64
+
 # s_minmax(): Min / Max
 Func vf::s_minmax  # (0)
-_ = Call vf::s_bin(E_F64)
+_ = Call vf::s_binv(E_F64)
 End E_F64
 
 # s_maskbin(): MaskAnd / MaskOr
 Func vf::s_maskbin  # (0)
-_ = Call vf::s_bin(E_MASK)
+_ = Call vf::s_binv(E_MASK)
 End E_MASK
 
 # s_fma(): Fma, with b and c packed in in_b
 Func vf::s_fma  # (0)
 $ra = Call vf::ina()
-$a = Call vf::ge($ra)
+$a = Call vf::gv($ra)
 $ib = Call vf::inb()
 $rb = BitAnd $ib 65535
-$b = Call vf::ge($rb)
+$b = Call vf::gv($rb)
 $rc = ShrU $ib 16
-$c = Call vf::ge($rc)
-_ = Call vf::need($a, E_F64)
-_ = Call vf::need($b, E_F64)
-_ = Call vf::need($c, E_F64)
+$c = Call vf::gv($rc)
+$ea = Call vf::m_elem($a)
+$eb = Call vf::m_elem($b)
+$ec = Call vf::m_elem($c)
+_ = Call vf::need($ea, E_F64)
+_ = Call vf::need($eb, E_F64)
+_ = Call vf::need($ec, E_F64)
+$sa = Call vf::m_shape($a)
+$sb = Call vf::m_shape($b)
+$sc = Call vf::m_shape($c)
+$s1 = Call vf::unify($sa, $sb)
+$s2 = Call vf::unify($s1, $sc)
+RegionStore i64x1 2 G_MSHP $s2
 End E_F64
 
 # s_unary(): Abs / Sqrt / Floor / Ceil / Ln / Exp
 Func vf::s_unary  # (0)
 $ra = Call vf::ina()
-$a = Call vf::ge($ra)
-_ = Call vf::need($a, E_F64)
+$a = Call vf::gv($ra)
+$ea = Call vf::m_elem($a)
+_ = Call vf::need($ea, E_F64)
+$sa = Call vf::m_shape($a)
+RegionStore i64x1 2 G_MSHP $sa
 End E_F64
 
 Func vf::s_cmpltu  # (0)
@@ -359,16 +537,27 @@ End $d
 
 Func vf::s_selzero  # (0)
 $ra = Call vf::ina()
-$m = Call vf::ge($ra)
+$m = Call vf::gv($ra)
 $rb = Call vf::inb()
-$v = Call vf::ge($rb)
-_ = Call vf::need($m, E_MASK)
-End $v
+$v = Call vf::gv($rb)
+$em = Call vf::m_elem($m)
+$ev = Call vf::m_elem($v)
+_ = Call vf::need($em, E_MASK)
+$sm = Call vf::m_shape($m)
+$sv = Call vf::m_shape($v)
+$sr = Call vf::unify($sm, $sv)
+RegionStore i64x1 2 G_MSHP $sr
+End $ev
 
 Func vf::s_assert  # (0)
 $ra = Call vf::ina()
-$v = Call vf::ge($ra)
-End $v
+$v = Call vf::gv($ra)
+$ev = Call vf::m_elem($v)
+$sv = Call vf::m_shape($v)
+RegionStore i64x1 2 G_MSHP $sv
+$ov = Call vf::m_orgr($v)
+RegionStore i64x1 2 G_MORG $ov
+End $ev
 
 # ---------------------------------------------------------------- constant data
 

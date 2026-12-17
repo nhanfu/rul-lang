@@ -2,8 +2,8 @@
 # Usage: python3 -I mkmut.py dump IMG            print proofs, const data and node count
 #        python3 -I mkmut.py edit IMG DST SPEC   apply SPEC edits, rehash, write DST
 # SPEC: comma-separated edits: p<k>.<field>=<v> (field rule|target|lo|hi|wit), c<off>=<byte>
-# (const data byte at section offset off), n<k>.<field>=<v> (node field op|a|b|c, in bytes via
-# the node layout), with the graph hash recomputed so the image still loads.
+# (const data byte at section offset off), n<k>.<field>=<v> (node field op|a|b|c|proof|tok),
+# a<k>.<field>=<v> (arena descriptor field id|count|lane|mutable|version), with the graph hash recomputed so the image still loads.
 import struct, sys
 P = 0x100000001b3; B = 0xcbf29ce484222325; M = (1 << 64) - 1
 def fnv(h, bs):
@@ -57,7 +57,14 @@ def main():
             elif f == 'op': b[o] = int(v)
             elif f == 'a': struct.pack_into('<I', b, o + 8, int(v))
             elif f == 'b': struct.pack_into('<I', b, o + 12, int(v))
+            elif f == 'tok': struct.pack_into('<I', b, o + 4, int(v))
             else: raise SystemExit('bad node field ' + f)
+        elif e[0] == 'a':
+            k, rest = e[1:].split('.', 1); f, v = rest.split('=')
+            o = 64 + 16 * int(k)
+            fmt = {'id': ('<I', o), 'count': ('<I', o + 4), 'lane': ('<B', o + 8), 'mutable': ('<B', o + 9),
+                   'version': ('<I', o + 12)}[f]
+            struct.pack_into(fmt[0], b, fmt[1], int(v))
         else:
             raise SystemExit('bad edit ' + e)
     rehash(b)
