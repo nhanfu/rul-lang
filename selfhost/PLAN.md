@@ -65,6 +65,34 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
 - **M8:** Remaining runtime features: sockets (epoll, kqueue, WSAPoll), channels, tasks, FFI
   (`ffi`, `FfiCall`, `FfiBuf`). Required before Rust can be removed if the golden set uses
   them. Check the golden set first; the blockers are listed in the last report.
+- **M8b (Rust CLI and tools, before M9):** every `rul` command and binary the Rust side ships must be
+  either ported to selfhost or dropped by an explicit decision. Inventory (from `rul --help` and `src/bin/`):
+
+  | Tool | What it does | Proposal |
+  |---|---|---|
+  | `rul check` (`--json`, `--module`, `--shared`) | verifier verdicts | Port: vfy exists. Add `--json` and module/shared modes. |
+  | `rul build` (`--target`, `--optimize`) | pack `.rul` to `.rl` and emit native binary | Port with M4–M6 targets. `--optimize` is later. |
+  | `rul run` (`--tier0`, `--diff-ro`) | execute; Tier 0 interpreter is the oracle | Port the Tier 0 interpreter; tests need it after Rust is gone. |
+  | `rul link` (`--shared`, `--entry`, `--cap`) | link modules into one `.rl` | Port with M7 (shared libraries). |
+  | `rul new` | scaffold a project | Port (small), or drop. |
+  | `rul inspect` | audit table of `.rl` / `.rul` | Port (developer tool). |
+  | `rul decompile [--compact]` | `.rl` to readable `.rul` text | Port. Needed for reading compiled code. |
+  | `rul optimize` (`-O`, `--compact`) | peephole optimizer | Defer; perf only. |
+  | `rul graph` (dot, mermaid, json) | export program DAG | Defer; optional. |
+  | `rul trace` | node-by-node telemetry | Defer; optional. |
+  | `rul autotune` | hardware schedule tuning | Decision needed. Currently fails without its input. |
+  | `rul report-issue` | drafts and submits GitHub issues | Drop from selfhost. It is a Rust-host tool. |
+  | `rul version` | print version | Port (trivial). |
+  | `rul-bench` (`src/bin/rul_bench.rs`) | benchmark harness | Defer until after M9. |
+  | `rul-mcp` (`src/bin/rul_mcp.rs`) | MCP server (19 resources, 12 tools) | Decision needed: drop, or keep as a separate project. |
+
+  Also the Rust test suites (`tests/*.rs`, `src/*_tests.rs`, `src/kani_proofs.rs`, `src/fuzz_harness.rs`):
+  each behaviour they cover must have a selfhost check script, golden file, or an explicit drop decision
+  before M9.
+
+  Done when: every row above is "ported", "dropped by decision", or "deferred by decision", and every
+  Rust test suite is mapped to a selfhost check.
+
 - **M9:** Remove Rust: `src/`, `Cargo.toml`, `Cargo.lock`, `tests/*.rs`. Replace
   `.github/workflows/ci.yml` and `release.yml` (cargo-based today) with a selfhost pipeline
   first. `selfhost/golden/regen.sh` may keep using the Rust binary as a one-off tool; delete it
