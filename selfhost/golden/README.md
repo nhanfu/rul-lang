@@ -158,3 +158,11 @@ The asm check file list excludes `selfhost/x64/*` parts, which are not standalon
 
 Added `asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl`, each the `rul build` image of the source
 (same method as regen.sh). `asm/SHA256SUMS` updated for these files.
+
+### WP-tools: inspect goldens (`golden/tools/inspect/`)
+
+`golden/tools/inspect/<name>.rl.out` is the stdout of `rul inspect <name>.rl` (Rust oracle, rul 1.3.1) for every `.rl` under `golden/asm/` (106 images), and
+`golden/tools/inspect/wp-tools/inspect_small.rl.out` for `selfhost/tests/wp-tools/inspect_small.rl`.
+The Rul tool `selfhost/tools/inspect/inspect.rul` must match them byte for byte:
+`selfhost/tools/check_tools.sh inspect` (107 same, 0 different). The outputs are not part of
+`golden/SHA256SUMS`; they are regenerated with `rul inspect` only.
