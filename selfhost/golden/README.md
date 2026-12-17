@@ -309,3 +309,28 @@ from the Rust oracle in `asm/<same path>.rl` (SHA256SUMS updated). Fragment file
 parts that gen.sh joins) are not programs and are not checked on their own.
 `check_asm.sh` now reports `NOGOLDEN` for a source with no golden instead of treating it as Rust-rejected, and a
 source Rust rejects needs an empty `.rustfail` marker next to where its golden would be.
+
+### M2 round 2: Gather and RegionColumn cases, unsupported entries
+
+`selfhost/tests/m2-gather-rc/` holds 30 source cases (`src/*.src`, stored as `.src` so that
+`regen.sh` does not add them to the corpus and shift its mutation seeds). `expected.txt` is
+written by `gen.sh` from the Rust oracle only (`rul check` on each source: `accept`, or the first
+error line). `check.sh` runs `selfhost/build/asm` and `selfhost/build/vfy` without Rust and
+compares. Result when written: 30 same, 0 diff, 0 unsupported. Cases: Gather flat (accept, and
+proof rejects), Gather inside a Func (token rules, proof target, index, proof index), RegionColumn
+and RegionColumnStore with `maskx` lanes outside a Func (rejected), inside a Func (accept), with a
+footprint violation (`RegionOutsideFootprint`), wrong slot element, wrong lane width and a
+non-I64 length node, and FilterCompact (accept and a swapped-operand reject).
+
+No case was red when first run: the Rul verifier already gave the Rust first error line for all
+of them. Rust does not accept a Gather inside a Func in any form tried, because every arena origin
+needs a token and token ops are forbidden in a program with a Func.
+
+The unsupported entries are all `ERR unsupported ffi_meta section` (`vfy/3_load.rul`, exit 2):
+6 in `corpus.txt` (`bench/rul50/ref/RUL50-45`..`50`, accepted by Rust) and 18 of their mutants
+(`mutants.txt`, `RUL50-45.1`..`50.3`). The programs import C functions (`ffi`, `FfiCall`,
+`FfiBuf`) and sqlite3 / libc / libcrypto / libm. FFI is M8 scope in `selfhost/PLAN.md`, so these
+stay unsupported until M8. `check_x64` has the same 6 programs as `ffi` (`ERR line N: unsupported
+directive: 'ffi'`), plus `RUL50-38`, `-39` (opcode 0x79, SysSocket, M8), `-41`, `-42`, `-44` (`chan`,
+M8), `-43` (opcode 0x8D, TaskSpawn, M8). `RUL50-40` stops at opcode 0x02 (ConstF64) in the x86_64
+backend: that is M3 coverage, not M2.
