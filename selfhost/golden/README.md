@@ -172,3 +172,14 @@ selfhost reader (`selfhost/rl_reader.rul`, built with `rulc`), not of the Rust d
 row. The selfhost reader gives the frozen Rust dump on the other 479 rows, so the value is expected to match the Rust
 dump; re-run the Rust dumper once to confirm. `reader/SHA256SUMS` updated for `cases.txt`.
 Corpus and mutant verdicts are unchanged (they are Rust verdicts): RUL50-38 and RUL50-39 and their mutants now match.
+
+### WP-verify: ChanDecl and channel opcodes in the verifier (asm/vfy goldens)
+
+`selfhost/vfy.rul` regenerated (new part `6_chan.rul`: ChanDecl proof rule 13 validated at load into region 15,
+ChanSend / ChanTrySend / ChanRecv / ChanTryRecv with the region-channel move and fill, ChanRecvVal, ChanClose, and the
+TASK / DIVERGE capability checks). Every function's region footprint now includes region 15 (`gen.py`).
+`asm/selfhost/vfy.rl` rebuilt from the Rust oracle (selfhost assembler output byte-identical). The `asm/SHA256SUMS`
+line and the `reader/cases.txt` row for it changed; the reader row again comes from the selfhost reader (see the
+socket entry above). Corpus RUL50-41 and RUL50-42 and their mutants now match the Rust verdicts.
+Red tests for this item: `selfhost/tests/wp-verify/img/chan_scalar.rl` and `chan_region.rl` (oracle images, because the
+selfhost assembler does not take the `chan` directive yet; the `.rul` sources are next to them).
