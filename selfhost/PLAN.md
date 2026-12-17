@@ -115,6 +115,21 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   every `rul` command has a Rul implementation (or an explicit decision to drop it, recorded here); and
   every Rust test has a Rul golden or check equivalent.
 
+  M8b status (track m8b-wp, checked on this commit; "not done" lists the Rust still needed):
+  - WP-tier0: done for its check. `selfhost/tier0/check_tier0.sh`: 26 same, 0 different, exit 0. The
+    golden set is the 26 programs of `selfhost/tests/wp-tier0`. Sockets, channels, tasks and FFI are
+    unsupported in `tier0.rul` (M8) and this set does not exercise them.
+  - WP-tools: partly done. `selfhost/tools/check_tools.sh inspect graph`: 218 same, 0 different for
+    each variant, exit 0. The goldens come from the Rust oracle (`selfhost/golden/tools/regen.sh`).
+    Not done: `decompile` (`program_to_rul` and `program_to_compact_rul`, src/transpiler.rs, about
+    2.5k lines; no Rul source, no check in check_tools.sh), `trace` (`trace_program`, not checked
+    for determinism) and `autotune` (measures timings, so no fixed golden).
+  - WP-opt: partly done. `selfhost/opt/check_opt.sh`: bytes same=222 diff=0, semantics different=0,
+    exit 0. Not done: `lint_program` (src/optimizer.rs, `lint_ssa_unit`) and the JSON optimize report.
+  - WP-tests, WP-bench, WP-issue: not started.
+  - WP-mcp: blocked on owner decisions D-1 (process spawn) and D-2 (path confinement), see
+    `selfhost/design/mcp.md` section 8.
+
 - **M9:** Remove Rust (only after every M8b work package is done): `src/`, `Cargo.toml`, `Cargo.lock`, `tests/*.rs`. Replace
   `.github/workflows/ci.yml` and `release.yml` (cargo-based today) with a selfhost pipeline
   first. `selfhost/golden/regen.sh` may keep using the Rust binary as a one-off tool; delete it
