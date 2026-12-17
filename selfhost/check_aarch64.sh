@@ -9,6 +9,9 @@
 # 3. Behaviour: only on an AArch64 Linux host (uname -m aarch64): the program runs with empty
 #    stdin and its stdout, stderr and exit code must match selfhost/golden/aarch64. Elsewhere
 #    this step is reported as PENDING-CI (ubuntu-24.04-arm). Nothing is run under emulation.
+#    A row with an args column (a relative path, e.g. arena/a16.bin) runs with that argument; its
+#    golden is out/<stem>.<basename without .bin>.{stdout,stderr}. The arena files are made in the
+#    temporary directory by golden/aarch64/mkarena.py (fixed seed, no oracle synthetic data).
 # Usage: selfhost/check_aarch64.sh
 set -u
 R=$(cd "$(dirname "$0")/.." && pwd)
@@ -18,6 +21,7 @@ G=$S/golden/aarch64
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cd "$T" || exit 1
+python3 -I "$G/mkarena.py" "$T" || { echo "arena inputs failed"; exit 1; }
 "$ASM" < "$S/aarch64.rul" > a64.rl && "$VFY" < a64.rl > a64.vrl && "$X64" < a64.vrl > a64 && chmod +x a64 \
   || { echo "backend build failed"; exit 1; }
 "$ASM" < "$S/aarch64.rul" > a64b.rl && "$VFY" < a64b.rl > a64b.vrl && "$X64" < a64b.vrl > a64b && cmp -s a64 a64b \
@@ -25,8 +29,10 @@ cd "$T" || exit 1
 echo "backend: ok ($(wc -c < a64) bytes)"
 bad=0; ok=0; pend=0
 host=$(uname -m)
-while read -r rel want; do
+while read -r rel want args; do
   stem=$(basename "$rel" .rul)
+  key=$stem
+  if [ -n "$args" ]; then key=$stem.$(basename "$args" .bin); fi
   if ! "$ASM" < "$R/$rel" > p.rl 2> p.err || ! "$VFY" < p.rl > p.vrl 2>> p.err || ! ./a64 < p.vrl > p.elf 2>> p.err; then
     bad=$((bad+1)); echo "FAIL $rel: compile: $(head -n 1 p.err)"; continue
   fi
@@ -43,16 +49,16 @@ while read -r rel want; do
   fi
   if [ "$host" = aarch64 ] || [ "$host" = arm64 ]; then
     chmod +x p.elf
-    (cd "$T" && timeout 20 "$T/p.elf" < /dev/null > o 2> e); got=$?
-    if [ "$got" = "$want" ] && cmp -s "$T/o" "$G/out/$stem.stdout" && cmp -s "$T/e" "$G/out/$stem.stderr"; then
+    (cd "$T" && timeout 20 "$T/p.elf" $args < /dev/null > o 2> e); got=$?
+    if [ "$got" = "$want" ] && cmp -s "$T/o" "$G/out/$key.stdout" && cmp -s "$T/e" "$G/out/$key.stderr"; then
       ok=$((ok+1))
     else
-      bad=$((bad+1)); echo "DIFF $rel (exit $got, golden $want)"
+      bad=$((bad+1)); echo "DIFF $rel $args (exit $got, golden $want)"
     fi
   else
     pend=$((pend+1))
   fi
-  echo "structure: $rel ok (entry $entry)"
+  echo "structure: $rel${args:+ $args} ok (entry $entry)"
 done < "$G/cases.txt"
 if [ "$host" = aarch64 ] || [ "$host" = arm64 ]; then
   echo "execution: $ok same, $bad failing"

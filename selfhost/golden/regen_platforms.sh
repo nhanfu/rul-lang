@@ -12,8 +12,9 @@ RUL=$R/target/release/rul
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$G/aarch64-macos" "$G/x86_64-windows"
-while read -r rel _want; do
+while read -r rel _want args; do
   stem=$(basename "$rel" .rul)
+  grep -q ArenaInput "$R/$rel" && continue   # arena programs need the Linux arena path (M5/M6 pending)
   cp "$R/$rel" "$T/$stem.rul"
   (cd "$T" && "$RUL" build --target aarch64-macos "$stem.rul" > /dev/null 2>&1 && \
     python3 -I "$R/selfhost/check_macho.py" summary "$T/build/$stem" > "$G/aarch64-macos/$stem.summary")
