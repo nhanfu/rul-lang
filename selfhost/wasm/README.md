@@ -1,0 +1,74 @@
+# WebAssembly backend (`wasm.rul`)
+
+Status: new track, not part of the first self-hosting plan (`selfhost/PLAN.md` put wasm out of scope).
+Added on request. W1 (scalar core) and W2 (fixed-size regions, SysWrite, SysExit) are done.
+
+## What it does
+
+`wasm.rul` reads one verified `.rl` image on stdin and writes a WebAssembly 1.0 binary module on
+stdout. It follows the same structure as `selfhost/x64.rul`: it reads the image, checks the opcodes,
+and stops with `ERR unsupported opcode <op> at node <index>` on stderr with exit code 2 for anything it
+does not cover (`<op>` is 2 hex digits, `<index>` 8 hex digits, as in `x64.rul`).
+
+Mapping:
+
+- Every Rul function is a wasm function; its wasm index is its function id (the ids must follow the
+  `Func` order, as in `x64.rul`). All parameters and results are i64; a void function returns 0 at the
+  `End` (the `func_sig` witness `i64` is used for every function).
+- Block, Loop, If, Else and End become wasm `block`, `loop`, `if`, `else` and `end`. Br and BrIf keep
+  their depth (both count If as a label). Every wasm block is void: a value-producing End or Else stores
+  its value into the header node's local before the wasm `end`, and the End node copies it after it.
+- Every SSA node is an i64 wasm local at index `64 + <node index relative to its Func>`; every Rul local
+  slot is a wasm local at index `<slot>`. Masks are 0 or 1 in an i64 local; conditions use `i64.ne 0`.
+- Node operands are relative to the enclosing `Func` node (verified with `rul inspect`).
+- Call args: `in_b` packs arg0 (low 16 bits) and arg1 (high 16 bits); arg2 and arg3 come from a
+  preceding CallArg. Sentinel 0xFFFF means none.
+- The entry (the `output` node) is exported as `main` and returns its i64 result.
+- Sizes: section and body sizes are written as 5-byte padded LEB128 placeholders and patched afterwards,
+  so the module is written in one pass. The output buffer is a fixed-size region with an explicit length.
+
+## Supported opcodes
+
+W1 (done): ConstI64 (0x05), LocalGet (0x06), LocalSet (0x07), Add (0x10), Sub (0x11), Mul (0x12),
+BitAnd (0x2A), BitOr (0x2B), BitXor (0x2C), Shl (0x2D), ShrU (0x2E), ShrS (0x38), CmpGt (0x14),
+CmpLt (0x18), CmpEq (0x19), CmpLtU (0x39), MaskAnd (0x25), MaskOr (0x26), MaskNot (0x28), Block (0x50),
+Loop (0x51), If (0x52), Else (0x53), End (0x54), Br (0x55), BrIf (0x56), Func (0x57), Return (0x58),
+Call (0x59), CallArg (0x5A).
+
+W2 (done): Cast (0x29, to u8 masks, to i64 is a no-op), RegionLen (0x62), RegionLoad (0x63),
+RegionStore (0x64) on fixed-size regions (`lo == hi`, role `plain`, elem `u8` or `i64`), SysWrite (0x74)
+on fd 1 and 2 through WASI `fd_write`, SysExit (0x78, clamped to 0..63 as in the reference).
+Out-of-bounds region access calls `proc_exit(71)`, as the reference traps with 71.
+
+Not yet (remaining): Div (0x13) and Rem (0x2F) (trap 72), loop bound checks (trap 70), growable
+regions (RegionNew, RegionGrow), `u8:input` and `u8:output` regions (stdin pre-fill and the flush on return),
+SysRead, SysArgc, SysArgv, SysOpenAt, SysClose, SysStat, SysClockGettime, sockets, channels, tasks,
+FFI, RegionMove, RegionDrop, RegionLease, RegionEndLease, BrTable, CallIndirect, ConstDataLen/Load,
+f64 and SIMD opcodes, c_export and shared libraries.
+
+## Tests
+
+```sh
+selfhost/wasm/check_wasm.sh                 # RUL=... NODE=... to override the tools
+```
+
+The script builds `wasm.rul` with `rul build`, then for each `tests/*.rul` builds the `.rl` image and runs
+the backend. `w1_*` programs (no I/O, `cap NONE` or `DIVERGE`) must return the same i64 as
+`rul run` prints as `Output_i64`. The node harness `run.js` runs the module with
+`WebAssembly.Module`; with `--result` it prints `Output_i64=<n>`.
+
+Harness: `run.js` provides a minimal WASI preview1 import object written by hand (`fd_write`, `fd_read`,
+`proc_exit`, `args_*`, `environ_*`) because no npm package is available (`node:wasi` was not used).
+`proc_exit` is thrown as an exception and turned into the process exit code. The module imports only
+`fd_write` and `proc_exit` (indices 0 and 1; Rul function `f` is wasm function `f + 2`) and exports
+`main` and `memory`.
+
+`w2_*` programs are compared on stdout and exit code with the native binary from `rul build`.
+
+## Known behaviour of the reference
+
+A `cap STDIO` program that returns normally makes the native AOT binary append the i64 result as 8
+little-endian bytes to stdout (see the `io` golden outputs). A program that ends with `SysExit` writes
+no such bytes. The W2 tests therefore all end with `SysExit`. `wasm.rul` ends with `SysExit 0`, so the
+module it writes is exact. The backend does not emit the 8 result bytes on a normal return; that is a
+remaining item. Writing to a growable region with SysWrite is not used by the tests.

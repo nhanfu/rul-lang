@@ -1,0 +1,1318 @@
+# selfhost/wasm/wasm.rul: WebAssembly backend of the Rul toolchain, written in Rul (reads .rl on stdin, writes .wasm).
+
+cap STDIO|DIVERGE
+default fg=0 pol=l1
+
+proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
+proof 2 rule=region_decl target=1 lo=8388608 hi=8388608 witness=u8:plain
+proof 3 rule=region_decl target=2 lo=64 hi=64 witness=i64:plain
+proof 4 rule=region_decl target=3 lo=0 hi=2097152 witness=i64:plain
+proof 5 rule=region_decl target=4 lo=0 hi=1048576 witness=i64:plain
+proof 6 rule=region_decl target=5 lo=0 hi=256 witness=u8:plain
+proof 7 rule=region_decl target=6 lo=192 hi=192 witness=i64:plain
+
+const G_CTL = 0
+const G_START = 1
+const G_ARITY = 2
+const G_RET = 3
+const G_SIZEPOS = 4
+const G_CNTPOS = 5
+const G_NN = 6
+const G_NBASE = 7
+const G_PBASE = 8
+const G_NP = 9
+const G_NFUNC = 10
+const G_ERRLEN = 11
+const G_PA2 = 12
+const G_PA3 = 13
+const G_NFUNCS = 14
+const G_OUT = 15
+const G_CSIZE = 16
+const G_MODLEN = 17
+const G_MEMEND = 18
+
+data seg 0 {
+  K_ERR_OP = "ERR unsupported opcode "
+  K_ERR_SIG = "ERR unsupported signature of function "
+  K_AT = " at node "
+  K_HEX = "0123456789abcdef"
+  K_ERR_REG = "ERR unsupported region "
+  K_WASI = "wasi_snapshot_preview1"
+  K_FDW = "fd_write"
+  K_PEXIT = "proc_exit"
+  K_MEMORY = "memory"
+  K_MAIN = "main"
+}
+
+export func wg::rtab 31
+export func wg::dstr 32
+export func wg::name 33
+export func wg::bounds 34
+export func wg::addr 35
+export func wg::rload 36
+export func wg::rstore 37
+export func wg::rlen 38
+export func wg::syswrite 39
+export func wg::sysexit 40
+export func wg::cast 41
+export func wg::bad_region 42
+
+export func wg::b8 0
+proof auto rule=func_sig target=wg::b8 lo=1 hi=i64 witness=i64
+func_region_effect func=wg::b8 slots=0..=6 pre=owned post=owned
+Func wg::b8
+$b = RegionLoad u8x1 0 %0
+$v = Cast $b
+End $v
+
+export func wg::b16 1
+proof auto rule=func_sig target=wg::b16 lo=1 hi=i64 witness=i64
+func_region_effect func=wg::b16 slots=0..=6 pre=owned post=owned
+Func wg::b16
+$lo = Call wg::b8(%0)
+$o1 = Add %0 1
+$hi = Call wg::b8($o1)
+$sh = Shl $hi 8
+$v = BitOr $lo $sh
+End $v
+
+export func wg::b32 2
+proof auto rule=func_sig target=wg::b32 lo=1 hi=i64 witness=i64
+func_region_effect func=wg::b32 slots=0..=6 pre=owned post=owned
+Func wg::b32
+$lo = Call wg::b16(%0)
+$o2 = Add %0 2
+$hi = Call wg::b16($o2)
+$sh = Shl $hi 16
+$v = BitOr $lo $sh
+End $v
+
+export func wg::nbase 3
+proof auto rule=func_sig target=wg::nbase lo=1 hi=i64 witness=i64
+func_region_effect func=wg::nbase slots=0..=6 pre=owned post=owned
+Func wg::nbase
+$nb = RegionLoad i64x1 2 G_NBASE
+$r = Mul %0 16
+$b = Add $nb $r
+End $b
+
+export func wg::emit 4
+proof auto rule=func_sig target=wg::emit lo=1 hi=i64 witness=i64
+func_region_effect func=wg::emit slots=0..=6 pre=owned post=owned
+Func wg::emit
+$n = RegionLoad i64x1 2 G_MODLEN
+$c = Cast u8x1 %0
+RegionStore u8x1 1 $n $c
+$n1 = Add $n 1
+RegionStore i64x1 2 G_MODLEN $n1
+End 0
+
+export func wg::st 5
+proof auto rule=func_sig target=wg::st lo=2 hi=i64,i64 witness=i64
+func_region_effect func=wg::st slots=0..=6 pre=owned post=owned
+Func wg::st
+$c = Cast u8x1 %1
+RegionStore u8x1 1 %0 $c
+End 0
+
+export func wg::uleb 6
+proof auto rule=func_sig target=wg::uleb lo=1 hi=i64 witness=i64
+func_region_effect func=wg::uleb slots=0..=6 pre=owned post=owned
+Func wg::uleb
+local %v = 0
+%v = %0
+Block
+Loop
+$low = BitAnd %v 127
+%v = ShrU %v 7
+$more = CmpGt %v 0
+$stop = MaskNot $more
+If $stop
+_ = Call wg::emit($low)
+Br 2
+End
+$hb = BitOr $low 128
+_ = Call wg::emit($hb)
+Br 0
+End
+End
+End 0
+
+export func wg::sleb 7
+proof auto rule=func_sig target=wg::sleb lo=1 hi=i64 witness=i64
+func_region_effect func=wg::sleb slots=0..=6 pre=owned post=owned
+Func wg::sleb
+local %v = 0
+%v = %0
+Block
+Loop
+$low = BitAnd %v 127
+%v = ShrS %v 7
+$sgn = BitAnd $low 64
+$z = CmpEq %v 0
+$m1 = CmpEq %v -1
+$pos = CmpEq $sgn 0
+$neg = MaskNot $pos
+$t1 = MaskAnd $z $pos
+$t2 = MaskAnd $m1 $neg
+$stop = MaskOr $t1 $t2
+If $stop
+_ = Call wg::emit($low)
+Br 2
+End
+$hb = BitOr $low 128
+_ = Call wg::emit($hb)
+Br 0
+End
+End
+End 0
+
+export func wg::patch 8
+proof auto rule=func_sig target=wg::patch lo=2 hi=i64,i64 witness=i64
+func_region_effect func=wg::patch slots=0..=6 pre=owned post=owned
+Func wg::patch
+$b0 = BitAnd %1 127
+$c0 = BitOr $b0 128
+_ = Call wg::st(%0, $c0)
+$v1 = ShrU %1 7
+$b1 = BitAnd $v1 127
+$c1 = BitOr $b1 128
+$p1 = Add %0 1
+_ = Call wg::st($p1, $c1)
+$v2 = ShrU %1 14
+$b2 = BitAnd $v2 127
+$c2 = BitOr $b2 128
+$p2 = Add %0 2
+_ = Call wg::st($p2, $c2)
+$v3 = ShrU %1 21
+$b3 = BitAnd $v3 127
+$c3 = BitOr $b3 128
+$p3 = Add %0 3
+_ = Call wg::st($p3, $c3)
+$v4 = ShrU %1 28
+$b4 = BitAnd $v4 127
+$p4 = Add %0 4
+_ = Call wg::st($p4, $b4)
+End 0
+
+export func wg::lebslot 9
+proof auto rule=func_sig target=wg::lebslot lo=0 hi=0 witness=i64
+func_region_effect func=wg::lebslot slots=0..=6 pre=owned post=owned
+Func wg::lebslot
+$p = RegionLoad i64x1 2 G_MODLEN
+_ = Call wg::emit(0)
+_ = Call wg::emit(0)
+_ = Call wg::emit(0)
+_ = Call wg::emit(0)
+_ = Call wg::emit(0)
+End $p
+
+export func wg::lget 10
+proof auto rule=func_sig target=wg::lget lo=1 hi=i64 witness=i64
+func_region_effect func=wg::lget slots=0..=6 pre=owned post=owned
+Func wg::lget
+_ = Call wg::emit(32)
+$ix = Add %0 64
+_ = Call wg::uleb($ix)
+End 0
+
+export func wg::lset 11
+proof auto rule=func_sig target=wg::lset lo=1 hi=i64 witness=i64
+func_region_effect func=wg::lset slots=0..=6 pre=owned post=owned
+Func wg::lset
+_ = Call wg::emit(33)
+$ix = Add %0 64
+_ = Call wg::uleb($ix)
+End 0
+
+export func wg::bin 12
+proof auto rule=func_sig target=wg::bin lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=wg::bin slots=0..=6 pre=owned post=owned
+Func wg::bin
+_ = Call wg::lget(%1)
+_ = Call wg::lget(%2)
+_ = Call wg::emit(%0)
+_ = Call wg::lset(%3)
+End 0
+
+export func wg::cmp 13
+proof auto rule=func_sig target=wg::cmp lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=wg::cmp slots=0..=6 pre=owned post=owned
+Func wg::cmp
+_ = Call wg::lget(%1)
+_ = Call wg::lget(%2)
+_ = Call wg::emit(%0)
+_ = Call wg::emit(173)
+_ = Call wg::lset(%3)
+End 0
+
+export func wg::ldbool 14
+proof auto rule=func_sig target=wg::ldbool lo=1 hi=i64 witness=i64
+func_region_effect func=wg::ldbool slots=0..=6 pre=owned post=owned
+Func wg::ldbool
+_ = Call wg::lget(%0)
+_ = Call wg::emit(66)
+_ = Call wg::emit(0)
+_ = Call wg::emit(82)
+End 0
+
+export func wg::ctl_push 15
+proof auto rule=func_sig target=wg::ctl_push lo=1 hi=i64 witness=i64
+func_region_effect func=wg::ctl_push slots=0..=6 pre=owned post=owned
+Func wg::ctl_push
+local %d = 1
+%d = RegionLoad i64x1 2 G_CTL
+$need = Add %d 1
+$len = RegionLen 4
+$short = CmpLt $len $need
+If $short
+$g = Sub $need $len
+_ = RegionGrow 4 $g
+End
+RegionStore i64x1 4 %d %0
+RegionStore i64x1 2 G_CTL $need
+End 0
+
+export func wg::ctl_pop 16
+proof auto rule=func_sig target=wg::ctl_pop lo=0 hi=0 witness=i64
+func_region_effect func=wg::ctl_pop slots=0..=6 pre=owned post=owned
+Func wg::ctl_pop
+$d = RegionLoad i64x1 2 G_CTL
+$d1 = Sub $d 1
+RegionStore i64x1 2 G_CTL $d1
+$h = RegionLoad i64x1 4 $d1
+End $h
+
+export func wg::ctl_top 17
+proof auto rule=func_sig target=wg::ctl_top lo=0 hi=0 witness=i64
+func_region_effect func=wg::ctl_top slots=0..=6 pre=owned post=owned
+Func wg::ctl_top
+$d = RegionLoad i64x1 2 G_CTL
+$d1 = Sub $d 1
+$h = RegionLoad i64x1 4 $d1
+End $h
+
+export func wg::begin_func 18
+proof auto rule=func_sig target=wg::begin_func lo=0 hi=0 witness=i64
+func_region_effect func=wg::begin_func slots=0..=6 pre=owned post=owned
+Func wg::begin_func
+$sp = Call wg::lebslot()
+RegionStore i64x1 2 G_SIZEPOS $sp
+_ = Call wg::emit(1)
+$cp = Call wg::lebslot()
+RegionStore i64x1 2 G_CNTPOS $cp
+_ = Call wg::emit(126)
+End 0
+
+export func wg::end_func 19
+proof auto rule=func_sig target=wg::end_func lo=1 hi=i64 witness=i64
+func_region_effect func=wg::end_func slots=0..=6 pre=owned post=owned
+Func wg::end_func
+_ = Call wg::emit(11)
+$end = RegionLoad i64x1 2 G_MODLEN
+$ar = RegionLoad i64x1 2 G_ARITY
+$cr = Sub 64 $ar
+$cnt = Add $cr %0
+$cnt1 = Add $cnt 1
+$cp = RegionLoad i64x1 2 G_CNTPOS
+_ = Call wg::patch($cp, $cnt1)
+$sp = RegionLoad i64x1 2 G_SIZEPOS
+$sp5 = Add $sp 5
+$sz = Sub $end $sp5
+_ = Call wg::patch($sp, $sz)
+End 0
+
+export func wg::mputc 20
+proof auto rule=func_sig target=wg::mputc lo=1 hi=i64 witness=i64
+func_region_effect func=wg::mputc slots=0..=6 pre=owned post=owned
+Func wg::mputc
+local %p = 1
+%p = RegionLoad i64x1 2 G_ERRLEN
+$room = CmpLt %p 250
+If $room
+_ = RegionGrow 5 1
+$b = Cast u8x1 %0
+RegionStore u8x1 5 %p $b
+$p1 = Add %p 1
+RegionStore i64x1 2 G_ERRLEN $p1
+End
+End 0
+
+export func wg::mstr 21
+proof auto rule=func_sig target=wg::mstr lo=2 hi=i64,i64 witness=i64
+func_region_effect func=wg::mstr slots=0..=6 pre=owned post=owned
+Func wg::mstr
+local %i = 2
+%i = 0
+Block
+Loop
+$done = CmpEq %i %1
+BrIf $done 1
+$ix = Add %0 %i
+$c = ConstDataLoad u8x1 0 $ix
+$ci = Cast $c
+_ = Call wg::mputc($ci)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+export func wg::mhex 22
+proof auto rule=func_sig target=wg::mhex lo=2 hi=i64,i64 witness=i64
+func_region_effect func=wg::mhex slots=0..=6 pre=owned post=owned
+Func wg::mhex
+local %i = 2
+%i = Sub %1 1
+Block
+Loop
+$neg = CmpLt %i 0
+BrIf $neg 1
+$s = Shl %i 2
+$d = ShrU %0 $s
+$d4 = BitAnd $d 15
+$ix = Add $d4 K_HEX.off
+$c = ConstDataLoad u8x1 0 $ix
+$ci = Cast $c
+_ = Call wg::mputc($ci)
+%i = Sub %i 1
+Br 0
+End
+End
+End 0
+
+export func wg::die 23
+proof auto rule=func_sig target=wg::die lo=0 hi=0 witness=i64
+func_region_effect func=wg::die slots=0..=6 pre=owned post=owned
+Func wg::die
+_ = Call wg::mputc(10)
+$n = RegionLoad i64x1 2 G_ERRLEN
+_ = SysWrite 2 5 0 $n
+SysExit 2
+End 0
+
+export func wg::unsupported 24
+proof auto rule=func_sig target=wg::unsupported lo=2 hi=i64,i64 witness=i64
+func_region_effect func=wg::unsupported slots=0..=6 pre=owned post=owned
+Func wg::unsupported
+_ = Call wg::mstr(K_ERR_OP.off, K_ERR_OP.len)
+_ = Call wg::mhex(%0, 2)
+_ = Call wg::mstr(K_AT.off, K_AT.len)
+_ = Call wg::mhex(%1, 8)
+_ = Call wg::die()
+End 0
+
+export func wg::bad_sig 25
+proof auto rule=func_sig target=wg::bad_sig lo=1 hi=i64 witness=i64
+func_region_effect func=wg::bad_sig slots=0..=6 pre=owned post=owned
+Func wg::bad_sig
+_ = Call wg::mstr(K_ERR_SIG.off, K_ERR_SIG.len)
+_ = Call wg::mhex(%0, 8)
+_ = Call wg::die()
+End 0
+
+export func wg::scan 26
+proof auto rule=func_sig target=wg::scan lo=0 hi=0 witness=i64
+func_region_effect func=wg::scan slots=0..=6 pre=owned post=owned
+Func wg::scan
+local %i = 0
+local %k = 1
+local %max = 2
+local %np = 3
+%np = RegionLoad i64x1 2 G_NP
+%max = 0
+$two = Mul %np 2
+$need = Add $two 2
+_ = RegionGrow 3 $need
+%i = 0
+Block
+Loop
+$more = CmpLt %i %np
+$stop = MaskNot $more
+BrIf $stop 1
+$pr = Mul %i 16
+$pbase = RegionLoad i64x1 2 G_PBASE
+$pb = Add $pbase $pr
+$rule = Call wg::b16($pb)
+$isf = CmpEq $rule 5
+If $isf
+$pf2 = Add $pb 2
+$fid = Call wg::b16($pf2)
+$pf4 = Add $pb 4
+$lo = Call wg::b32($pf4)
+$pf8 = Add $pb 8
+$hi = Call wg::b32($pf8)
+$pf12 = Add $pb 12
+$ret = Call wg::b32($pf12)
+$big = CmpGt $lo 4
+If $big
+_ = Call wg::bad_sig($fid)
+End
+%k = 0
+Block
+Loop
+$kd = CmpEq %k $lo
+BrIf $kd 1
+$sh = Mul %k 4
+$nb = ShrU $hi $sh
+$nib = BitAnd $nb 15
+$isi64 = CmpEq $nib 2
+$notok = MaskNot $isi64
+If $notok
+_ = Call wg::bad_sig($fid)
+End
+%k = Add %k 1
+Br 0
+End
+End
+$ret0 = CmpEq $ret 0
+$ret2 = CmpEq $ret 2
+$retok = MaskOr $ret0 $ret2
+$retbad = MaskNot $retok
+If $retbad
+_ = Call wg::bad_sig($fid)
+End
+$f2 = Mul $fid 2
+RegionStore i64x1 3 $f2 $lo
+$f21 = Add $f2 1
+$isres = CmpEq $ret 2
+$resv = Cast i64x1 $isres
+RegionStore i64x1 3 $f21 $resv
+$fid1 = Add $fid 1
+$bigger = CmpGt $fid1 %max
+If $bigger
+%max = Add $fid 1
+End
+End
+$isr = CmpEq $rule 6
+If $isr
+$pb2 = Add $pb 2
+$rs = Call wg::b16($pb2)
+$pb4 = Add $pb 4
+$rl = Call wg::b32($pb4)
+$pb8 = Add $pb 8
+$rh = Call wg::b32($pb8)
+$pb12 = Add $pb 12
+$rw = Call wg::b32($pb12)
+$rsame = CmpEq $rl $rh
+$rrole = ShrU $rw 8
+$rplain = CmpEq $rrole 0
+$relem = BitAnd $rw 255
+$e2 = CmpEq $relem 2
+$e5 = CmpEq $relem 5
+$eok = MaskOr $e2 $e5
+$ok1 = MaskAnd $rsame $rplain
+$rok = MaskAnd $ok1 $eok
+$rbad = MaskNot $rok
+If $rbad
+_ = Call wg::bad_region($rs)
+End
+$u8i = Cast i64x1 $e5
+$m7 = Mul $u8i 7
+$resz = Sub 8 $m7
+$rbase = RegionLoad i64x1 2 G_MEMEND
+$tix = Mul $rs 3
+RegionStore i64x1 6 $tix $rbase
+$tix1 = Add $tix 1
+RegionStore i64x1 6 $tix1 $rl
+$tix2 = Add $tix 2
+RegionStore i64x1 6 $tix2 $resz
+$rbytes = Mul $rl $resz
+$rend0 = Add $rbase $rbytes
+$rend1 = Add $rend0 7
+$rendal = BitAnd $rend1 -8
+RegionStore i64x1 2 G_MEMEND $rendal
+End
+%i = Add %i 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_NFUNCS %max
+End 0
+
+export func wg::sections 27
+proof auto rule=func_sig target=wg::sections lo=0 hi=0 witness=i64
+func_region_effect func=wg::sections slots=0..=6 pre=owned post=owned
+Func wg::sections
+local %i = 0
+local %n = 1
+local %sp = 2
+local %st = 3
+local %k = 4
+local %ar = 5
+local %rt = 6
+%n = RegionLoad i64x1 2 G_NFUNCS
+_ = Call wg::emit(0)
+_ = Call wg::emit(97)
+_ = Call wg::emit(115)
+_ = Call wg::emit(109)
+_ = Call wg::emit(1)
+_ = Call wg::emit(0)
+_ = Call wg::emit(0)
+_ = Call wg::emit(0)
+_ = Call wg::emit(1)
+%sp = Call wg::lebslot()
+%st = RegionLoad i64x1 2 G_MODLEN
+$tcount = Add %n 2
+_ = Call wg::uleb($tcount)
+_ = Call wg::emit(96)
+_ = Call wg::uleb(4)
+_ = Call wg::emit(127)
+_ = Call wg::emit(127)
+_ = Call wg::emit(127)
+_ = Call wg::emit(127)
+_ = Call wg::uleb(1)
+_ = Call wg::emit(127)
+_ = Call wg::emit(96)
+_ = Call wg::uleb(1)
+_ = Call wg::emit(127)
+_ = Call wg::uleb(0)
+%i = 0
+Block
+Loop
+$more = CmpLt %i %n
+$stop = MaskNot $more
+BrIf $stop 1
+_ = Call wg::emit(96)
+$f2 = Mul %i 2
+%ar = RegionLoad i64x1 3 $f2
+_ = Call wg::uleb(%ar)
+%k = 0
+Block
+Loop
+$kd = CmpEq %k %ar
+BrIf $kd 1
+_ = Call wg::emit(126)
+%k = Add %k 1
+Br 0
+End
+End
+$f21 = Add $f2 1
+%rt = RegionLoad i64x1 3 $f21
+$isres = CmpEq %rt 1
+If $isres
+_ = Call wg::uleb(1)
+_ = Call wg::emit(126)
+Else
+_ = Call wg::uleb(0)
+End
+%i = Add %i 1
+Br 0
+End
+End
+$tend = RegionLoad i64x1 2 G_MODLEN
+$tsz = Sub $tend %st
+_ = Call wg::patch(%sp, $tsz)
+_ = Call wg::emit(2)
+%sp = Call wg::lebslot()
+%st = RegionLoad i64x1 2 G_MODLEN
+_ = Call wg::uleb(2)
+_ = Call wg::name(K_WASI.off, K_WASI.len)
+_ = Call wg::name(K_FDW.off, K_FDW.len)
+_ = Call wg::emit(0)
+_ = Call wg::uleb(0)
+_ = Call wg::name(K_WASI.off, K_WASI.len)
+_ = Call wg::name(K_PEXIT.off, K_PEXIT.len)
+_ = Call wg::emit(0)
+_ = Call wg::uleb(1)
+$iend = RegionLoad i64x1 2 G_MODLEN
+$isz = Sub $iend %st
+_ = Call wg::patch(%sp, $isz)
+_ = Call wg::emit(3)
+%sp = Call wg::lebslot()
+%st = RegionLoad i64x1 2 G_MODLEN
+_ = Call wg::uleb(%n)
+%i = 0
+Block
+Loop
+$more2 = CmpLt %i %n
+$stop2 = MaskNot $more2
+BrIf $stop2 1
+$ti = Add %i 2
+_ = Call wg::uleb($ti)
+%i = Add %i 1
+Br 0
+End
+End
+$fend = RegionLoad i64x1 2 G_MODLEN
+$fsz = Sub $fend %st
+_ = Call wg::patch(%sp, $fsz)
+_ = Call wg::emit(5)
+%sp = Call wg::lebslot()
+%st = RegionLoad i64x1 2 G_MODLEN
+_ = Call wg::uleb(1)
+_ = Call wg::emit(0)
+$me = RegionLoad i64x1 2 G_MEMEND
+$me1 = Add $me 65535
+$pages = ShrU $me1 16
+_ = Call wg::uleb($pages)
+$mend = RegionLoad i64x1 2 G_MODLEN
+$msz = Sub $mend %st
+_ = Call wg::patch(%sp, $msz)
+_ = Call wg::emit(7)
+%sp = Call wg::lebslot()
+%st = RegionLoad i64x1 2 G_MODLEN
+_ = Call wg::uleb(2)
+_ = Call wg::name(K_MAIN.off, K_MAIN.len)
+_ = Call wg::emit(0)
+$ent = RegionLoad i64x1 2 G_OUT
+$eidx = Add $ent 2
+_ = Call wg::uleb($eidx)
+_ = Call wg::name(K_MEMORY.off, K_MEMORY.len)
+_ = Call wg::emit(2)
+_ = Call wg::uleb(0)
+$eend = RegionLoad i64x1 2 G_MODLEN
+$esz = Sub $eend %st
+_ = Call wg::patch(%sp, $esz)
+End 0
+
+export func wg::func_begin 28
+proof auto rule=func_sig target=wg::func_begin lo=2 hi=i64,i64 witness=i64
+func_region_effect func=wg::func_begin slots=0..=6 pre=owned post=owned
+Func wg::func_begin
+RegionStore i64x1 2 G_START %0
+$nf = RegionLoad i64x1 2 G_NFUNC
+$ok = CmpEq %1 $nf
+$bad = MaskNot $ok
+If $bad
+_ = Call wg::unsupported(87, %0)
+End
+$ar2 = Mul %1 2
+$arity = RegionLoad i64x1 3 $ar2
+RegionStore i64x1 2 G_ARITY $arity
+$rt = Add $ar2 1
+$ret = RegionLoad i64x1 3 $rt
+RegionStore i64x1 2 G_RET $ret
+$nf1 = Add $nf 1
+RegionStore i64x1 2 G_NFUNC $nf1
+_ = Call wg::begin_func()
+End 0
+
+export func wg::translate 29
+proof auto rule=func_sig target=wg::translate lo=0 hi=0 witness=i64
+func_region_effect func=wg::translate slots=0..=6 pre=owned post=owned
+Func wg::translate
+local %i = 0
+local %nn = 1
+local %base = 2
+local %op = 3
+local %a = 4
+local %b = 5
+local %rel = 6
+local %hit = 7
+local %st = 8
+local %depth = 9
+local %lane = 11
+%nn = RegionLoad i64x1 2 G_NN
+%i = 0
+Block
+Loop
+$more = CmpLt %i %nn
+$stop = MaskNot $more
+BrIf $stop 1
+%base = Call wg::nbase(%i)
+%op = Call wg::b8(%base)
+$a8 = Add %base 8
+%a = Call wg::b32($a8)
+$b12 = Add %base 12
+%b = Call wg::b32($b12)
+%st = RegionLoad i64x1 2 G_START
+%rel = Sub %i %st
+%hit = 0
+%depth = RegionLoad i64x1 2 G_CTL
+$lnx = Add %base 1
+%lane = Call wg::b8($lnx)
+$at0 = CmpEq %depth 0
+$atn = CmpGt %depth 0
+$isend = CmpEq %op 84
+$fnend = MaskAnd $isend $at0
+$scend = MaskAnd $isend $atn
+
+$kfunc = CmpEq %op 87
+If $kfunc
+%hit = 1
+_ = Call wg::func_begin(%i, %a)
+End
+
+$k5 = CmpEq %op 5
+If $k5
+%hit = 1
+$sh = Shl %b 32
+$v = BitOr %a $sh
+_ = Call wg::emit(66)
+_ = Call wg::sleb($v)
+_ = Call wg::lset(%rel)
+End
+
+$k6 = CmpEq %op 6
+If $k6
+%hit = 1
+_ = Call wg::emit(32)
+_ = Call wg::uleb(%a)
+_ = Call wg::lset(%rel)
+End
+$k7 = CmpEq %op 7
+If $k7
+%hit = 1
+_ = Call wg::lget(%b)
+_ = Call wg::emit(33)
+_ = Call wg::uleb(%a)
+End
+
+$k16 = CmpEq %op 16
+If $k16
+%hit = 1
+_ = Call wg::bin(124, %a, %b, %rel)
+End
+$k17 = CmpEq %op 17
+If $k17
+%hit = 1
+_ = Call wg::bin(125, %a, %b, %rel)
+End
+$k18 = CmpEq %op 18
+If $k18
+%hit = 1
+_ = Call wg::bin(126, %a, %b, %rel)
+End
+$k42 = CmpEq %op 42
+If $k42
+%hit = 1
+_ = Call wg::bin(131, %a, %b, %rel)
+End
+$k43 = CmpEq %op 43
+If $k43
+%hit = 1
+_ = Call wg::bin(132, %a, %b, %rel)
+End
+$k44 = CmpEq %op 44
+If $k44
+%hit = 1
+_ = Call wg::bin(133, %a, %b, %rel)
+End
+$k45 = CmpEq %op 45
+If $k45
+%hit = 1
+_ = Call wg::bin(134, %a, %b, %rel)
+End
+$k46 = CmpEq %op 46
+If $k46
+%hit = 1
+_ = Call wg::bin(136, %a, %b, %rel)
+End
+$k56 = CmpEq %op 56
+If $k56
+%hit = 1
+_ = Call wg::bin(135, %a, %b, %rel)
+End
+
+$k20 = CmpEq %op 20
+If $k20
+%hit = 1
+_ = Call wg::cmp(85, %a, %b, %rel)
+End
+$k24 = CmpEq %op 24
+If $k24
+%hit = 1
+_ = Call wg::cmp(83, %a, %b, %rel)
+End
+$k25 = CmpEq %op 25
+If $k25
+%hit = 1
+_ = Call wg::cmp(81, %a, %b, %rel)
+End
+$k57 = CmpEq %op 57
+If $k57
+%hit = 1
+_ = Call wg::cmp(84, %a, %b, %rel)
+End
+$k37 = CmpEq %op 37
+If $k37
+%hit = 1
+_ = Call wg::bin(131, %a, %b, %rel)
+End
+$k38 = CmpEq %op 38
+If $k38
+%hit = 1
+_ = Call wg::bin(132, %a, %b, %rel)
+End
+$k40 = CmpEq %op 40
+If $k40
+%hit = 1
+_ = Call wg::lget(%a)
+_ = Call wg::emit(80)
+_ = Call wg::emit(173)
+_ = Call wg::lset(%rel)
+End
+
+$k80 = CmpEq %op 80
+If $k80
+%hit = 1
+_ = Call wg::emit(2)
+_ = Call wg::emit(64)
+_ = Call wg::ctl_push(%rel)
+End
+$k81 = CmpEq %op 81
+If $k81
+%hit = 1
+_ = Call wg::emit(3)
+_ = Call wg::emit(64)
+_ = Call wg::ctl_push(%rel)
+End
+$k82 = CmpEq %op 82
+If $k82
+%hit = 1
+_ = Call wg::ldbool(%a)
+_ = Call wg::emit(4)
+_ = Call wg::emit(64)
+_ = Call wg::ctl_push(%rel)
+End
+$k83 = CmpEq %op 83
+If $k83
+%hit = 1
+$elv = CmpEq %b 1
+If $elv
+$eh = Call wg::ctl_top()
+_ = Call wg::lget(%a)
+_ = Call wg::lset($eh)
+End
+_ = Call wg::emit(5)
+End
+If $scend
+%hit = 1
+$bv = CmpEq %b 1
+$h = Call wg::ctl_pop()
+If $bv
+_ = Call wg::lget(%a)
+_ = Call wg::lset($h)
+End
+_ = Call wg::emit(11)
+If $bv
+_ = Call wg::lget($h)
+_ = Call wg::lset(%rel)
+End
+End
+
+If $fnend
+%hit = 1
+$rq = RegionLoad i64x1 2 G_RET
+$isr = CmpEq $rq 1
+If $isr
+_ = Call wg::lget(%a)
+End
+_ = Call wg::end_func(%rel)
+End
+
+$k85 = CmpEq %op 85
+If $k85
+%hit = 1
+_ = Call wg::emit(12)
+_ = Call wg::uleb(%a)
+End
+$k86 = CmpEq %op 86
+If $k86
+%hit = 1
+_ = Call wg::ldbool(%a)
+_ = Call wg::emit(13)
+_ = Call wg::uleb(%b)
+End
+$k88 = CmpEq %op 88
+If $k88
+%hit = 1
+$rq2 = RegionLoad i64x1 2 G_RET
+$isr2 = CmpEq $rq2 1
+If $isr2
+_ = Call wg::lget(%a)
+End
+_ = Call wg::emit(15)
+End
+
+$k89 = CmpEq %op 89
+If $k89
+%hit = 1
+$cf2 = Mul %a 2
+$nar = RegionLoad i64x1 3 $cf2
+$cf21 = Add $cf2 1
+$crt = RegionLoad i64x1 3 $cf21
+$ca0 = BitAnd %b 65535
+$ca1 = ShrU %b 16
+$cg0 = CmpGt $nar 0
+If $cg0
+_ = Call wg::lget($ca0)
+End
+$cg1 = CmpGt $nar 1
+If $cg1
+_ = Call wg::lget($ca1)
+End
+$cg2 = CmpGt $nar 2
+If $cg2
+$cpa2 = RegionLoad i64x1 2 G_PA2
+_ = Call wg::lget($cpa2)
+End
+$cg3 = CmpGt $nar 3
+If $cg3
+$cpa3 = RegionLoad i64x1 2 G_PA3
+_ = Call wg::lget($cpa3)
+End
+_ = Call wg::emit(16)
+$cfi = Add %a 2
+_ = Call wg::uleb($cfi)
+$crn = CmpEq $crt 1
+If $crn
+_ = Call wg::lset(%rel)
+End
+End
+$k90 = CmpEq %op 90
+If $k90
+%hit = 1
+RegionStore i64x1 2 G_PA2 %a
+RegionStore i64x1 2 G_PA3 %b
+End
+
+$k29 = CmpEq %op 41
+If $k29
+%hit = 1
+$lh = ShrU %lane 4
+$tou8 = CmpEq $lh 5
+$tou8i = Cast i64x1 $tou8
+_ = Call wg::cast(%a, %rel, $tou8i)
+End
+
+$k98 = CmpEq %op 98
+If $k98
+%hit = 1
+_ = Call wg::rlen(%a, %rel)
+End
+$k99 = CmpEq %op 99
+If $k99
+%hit = 1
+_ = Call wg::rload(%a, %b, %rel)
+End
+$k100 = CmpEq %op 100
+If $k100
+%hit = 1
+$sidx = BitAnd %b 65535
+$sval = ShrU %b 16
+_ = Call wg::rstore(%a, $sidx, $sval)
+End
+
+$k116 = CmpEq %op 116
+If $k116
+%hit = 1
+_ = Call wg::syswrite(%a, %b, %rel)
+End
+$k120 = CmpEq %op 120
+If $k120
+%hit = 1
+_ = Call wg::sysexit(%a, %rel)
+End
+
+$nohit = CmpEq %hit 0
+If $nohit
+_ = Call wg::unsupported(%op, %i)
+End
+
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+export func wg::writeout 30
+proof auto rule=func_sig target=wg::writeout lo=0 hi=0 witness=i64
+func_region_effect func=wg::writeout slots=0..=6 pre=owned post=owned
+Func wg::writeout
+local %o = 0
+local %p = 1
+local %w = 2
+%p = RegionLoad i64x1 2 G_MODLEN
+%o = 0
+Block
+Loop
+$more = CmpLt %o %p
+$stop = MaskNot $more
+BrIf $stop 1
+$len = Sub %p %o
+%w = SysWrite 1 1 %o $len
+$bad = CmpLt %w 1
+If $bad
+SysExit 3
+End
+%o = Add %o %w
+Br 0
+End
+End
+End 0
+
+proof auto rule=func_sig target=wg::rtab lo=2 hi=i64,i64 witness=i64
+func_region_effect func=wg::rtab slots=0..=6 pre=owned post=owned
+Func wg::rtab
+$s3 = Mul %0 3
+$ix = Add $s3 %1
+$v = RegionLoad i64x1 6 $ix
+End $v
+
+proof auto rule=func_sig target=wg::dstr lo=2 hi=i64,i64 witness=i64
+func_region_effect func=wg::dstr slots=0..=6 pre=owned post=owned
+Func wg::dstr
+local %i = 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %1
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %0 %i
+$c = ConstDataLoad u8x1 0 $ix
+$ci = Cast $c
+_ = Call wg::emit($ci)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+proof auto rule=func_sig target=wg::name lo=2 hi=i64,i64 witness=i64
+func_region_effect func=wg::name slots=0..=6 pre=owned post=owned
+Func wg::name
+_ = Call wg::uleb(%1)
+_ = Call wg::dstr(%0, %1)
+End 0
+
+proof auto rule=func_sig target=wg::bounds lo=2 hi=i64,i64 witness=i64
+func_region_effect func=wg::bounds slots=0..=6 pre=owned post=owned
+Func wg::bounds
+_ = Call wg::lget(%0)
+_ = Call wg::emit(66)
+_ = Call wg::sleb(%1)
+_ = Call wg::emit(90)
+_ = Call wg::emit(4)
+_ = Call wg::emit(64)
+_ = Call wg::emit(65)
+_ = Call wg::sleb(71)
+_ = Call wg::emit(16)
+_ = Call wg::emit(1)
+_ = Call wg::emit(11)
+End 0
+
+proof auto rule=func_sig target=wg::addr lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=wg::addr slots=0..=6 pre=owned post=owned
+Func wg::addr
+_ = Call wg::lget(%0)
+_ = Call wg::emit(66)
+_ = Call wg::sleb(%2)
+_ = Call wg::emit(126)
+_ = Call wg::emit(66)
+_ = Call wg::sleb(%1)
+_ = Call wg::emit(124)
+_ = Call wg::emit(167)
+End 0
+
+proof auto rule=func_sig target=wg::rload lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=wg::rload slots=0..=6 pre=owned post=owned
+Func wg::rload
+$rbase = Call wg::rtab(%0, 0)
+$rlen = Call wg::rtab(%0, 1)
+$resz = Call wg::rtab(%0, 2)
+_ = Call wg::bounds(%1, $rlen)
+_ = Call wg::addr(%1, $rbase, $resz)
+$isu8 = CmpEq $resz 1
+If $isu8
+_ = Call wg::emit(45)
+_ = Call wg::emit(0)
+_ = Call wg::emit(0)
+_ = Call wg::emit(173)
+Else
+_ = Call wg::emit(41)
+_ = Call wg::emit(3)
+_ = Call wg::emit(0)
+End
+_ = Call wg::lset(%2)
+End 0
+
+proof auto rule=func_sig target=wg::rstore lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=wg::rstore slots=0..=6 pre=owned post=owned
+Func wg::rstore
+$rbase = Call wg::rtab(%0, 0)
+$rlen = Call wg::rtab(%0, 1)
+$resz = Call wg::rtab(%0, 2)
+_ = Call wg::bounds(%1, $rlen)
+_ = Call wg::addr(%1, $rbase, $resz)
+$isu8 = CmpEq $resz 1
+If $isu8
+_ = Call wg::lget(%2)
+_ = Call wg::emit(167)
+_ = Call wg::emit(58)
+_ = Call wg::emit(0)
+_ = Call wg::emit(0)
+Else
+_ = Call wg::lget(%2)
+_ = Call wg::emit(55)
+_ = Call wg::emit(3)
+_ = Call wg::emit(0)
+End
+End 0
+
+proof auto rule=func_sig target=wg::rlen lo=2 hi=i64,i64 witness=i64
+func_region_effect func=wg::rlen slots=0..=6 pre=owned post=owned
+Func wg::rlen
+$rl = Call wg::rtab(%0, 1)
+_ = Call wg::emit(66)
+_ = Call wg::sleb($rl)
+_ = Call wg::lset(%1)
+End 0
+
+proof auto rule=func_sig target=wg::syswrite lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=wg::syswrite slots=0..=6 pre=owned post=owned
+Func wg::syswrite
+$fdn = BitAnd %0 65535
+$slot = ShrU %0 16
+$offn = BitAnd %1 65535
+$lenn = ShrU %1 16
+$rbase = Call wg::rtab($slot, 0)
+_ = Call wg::emit(65)
+_ = Call wg::sleb(0)
+_ = Call wg::lget($offn)
+_ = Call wg::emit(66)
+_ = Call wg::sleb($rbase)
+_ = Call wg::emit(124)
+_ = Call wg::emit(167)
+_ = Call wg::emit(54)
+_ = Call wg::emit(2)
+_ = Call wg::emit(0)
+_ = Call wg::emit(65)
+_ = Call wg::sleb(4)
+_ = Call wg::lget($lenn)
+_ = Call wg::emit(167)
+_ = Call wg::emit(54)
+_ = Call wg::emit(2)
+_ = Call wg::emit(0)
+_ = Call wg::lget($fdn)
+_ = Call wg::emit(167)
+_ = Call wg::emit(65)
+_ = Call wg::sleb(0)
+_ = Call wg::emit(65)
+_ = Call wg::sleb(1)
+_ = Call wg::emit(65)
+_ = Call wg::sleb(8)
+_ = Call wg::emit(16)
+_ = Call wg::emit(0)
+_ = Call wg::emit(173)
+_ = Call wg::lset(%2)
+_ = Call wg::lget(%2)
+_ = Call wg::emit(80)
+_ = Call wg::emit(4)
+_ = Call wg::emit(64)
+_ = Call wg::emit(65)
+_ = Call wg::sleb(8)
+_ = Call wg::emit(40)
+_ = Call wg::emit(2)
+_ = Call wg::emit(0)
+_ = Call wg::emit(173)
+_ = Call wg::lset(%2)
+_ = Call wg::emit(5)
+_ = Call wg::emit(66)
+_ = Call wg::sleb(0)
+_ = Call wg::lget(%2)
+_ = Call wg::emit(125)
+_ = Call wg::lset(%2)
+_ = Call wg::emit(11)
+End 0
+
+proof auto rule=func_sig target=wg::sysexit lo=2 hi=i64,i64 witness=i64
+func_region_effect func=wg::sysexit slots=0..=6 pre=owned post=owned
+Func wg::sysexit
+_ = Call wg::lget(%0)
+_ = Call wg::lset(%1)
+_ = Call wg::emit(66)
+_ = Call wg::sleb(63)
+_ = Call wg::lget(%1)
+_ = Call wg::lget(%1)
+_ = Call wg::emit(66)
+_ = Call wg::sleb(63)
+_ = Call wg::emit(85)
+_ = Call wg::emit(27)
+_ = Call wg::lset(%1)
+_ = Call wg::emit(66)
+_ = Call wg::sleb(0)
+_ = Call wg::lget(%1)
+_ = Call wg::lget(%1)
+_ = Call wg::emit(66)
+_ = Call wg::sleb(0)
+_ = Call wg::emit(83)
+_ = Call wg::emit(27)
+_ = Call wg::lset(%1)
+_ = Call wg::lget(%1)
+_ = Call wg::emit(167)
+_ = Call wg::emit(16)
+_ = Call wg::emit(1)
+End 0
+
+proof auto rule=func_sig target=wg::cast lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=wg::cast slots=0..=6 pre=owned post=owned
+Func wg::cast
+_ = Call wg::lget(%0)
+$tt = CmpEq %2 1
+If $tt
+_ = Call wg::emit(66)
+_ = Call wg::sleb(255)
+_ = Call wg::emit(131)
+End
+_ = Call wg::lset(%1)
+End 0
+
+proof auto rule=func_sig target=wg::bad_region lo=1 hi=i64 witness=i64
+func_region_effect func=wg::bad_region slots=0..=6 pre=owned post=owned
+Func wg::bad_region
+_ = Call wg::mstr(K_ERR_REG.off, K_ERR_REG.len)
+_ = Call wg::mhex(%0, 2)
+_ = Call wg::die()
+End 0
+
+export func wg::main 43
+proof auto rule=func_sig target=wg::main lo=0 hi=0 witness=i64
+func_region_effect func=wg::main slots=0..=6 pre=owned post=owned
+$entry = Func wg::main
+$ac = Call wg::b32(24)
+$pc = Call wg::b32(28)
+$nc = Call wg::b32(32)
+$out = Call wg::b32(36)
+RegionStore i64x1 2 G_NN $nc
+RegionStore i64x1 2 G_NP $pc
+$acn = Mul $ac 16
+$pbase = Add $acn 64
+RegionStore i64x1 2 G_PBASE $pbase
+$pcn = Mul $pc 16
+$nbase = Add $pbase $pcn
+RegionStore i64x1 2 G_NBASE $nbase
+$obase = Mul $out 16
+$ofr = Add $nbase $obase
+$ofr8 = Add $ofr 8
+$ofid = Call wg::b32($ofr8)
+RegionStore i64x1 2 G_OUT $ofid
+RegionStore i64x1 2 G_NFUNC 0
+RegionStore i64x1 2 G_CTL 0
+RegionStore i64x1 2 G_ERRLEN 0
+RegionStore i64x1 2 G_MEMEND 16
+_ = Call wg::scan()
+_ = Call wg::sections()
+_ = Call wg::emit(10)
+$csp = Call wg::lebslot()
+RegionStore i64x1 2 G_CSIZE $csp
+$cst = RegionLoad i64x1 2 G_MODLEN
+$nf = RegionLoad i64x1 2 G_NFUNCS
+_ = Call wg::uleb($nf)
+_ = Call wg::translate()
+$nf2 = RegionLoad i64x1 2 G_NFUNC
+$same = CmpEq $nf2 $nf
+$diff = MaskNot $same
+If $diff
+_ = Call wg::unsupported(0, 0)
+End
+$cend = RegionLoad i64x1 2 G_MODLEN
+$csz = Sub $cend $cst
+_ = Call wg::patch($csp, $csz)
+_ = Call wg::writeout()
+SysExit 0
+End 0
+
+output $entry
