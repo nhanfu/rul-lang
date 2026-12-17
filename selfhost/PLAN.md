@@ -69,6 +69,25 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
 - **M3:** Linux x86_64 coverage of the same opcodes in `x64.rul`. Golden: `selfhost/golden/x64`.
   Programs that need FFI, sockets, channels, tasks or `c_export` stay as blockers until
   scheduled (see M8).
+  - M3 status (branch m3-x64-2, run on the worktree; base c01372f):
+    - `sh selfhost/bootstrap.sh`: `stage 2 == stage 3`.
+    - `check_x64.sh`: programs 167 same, 0 different, 12 unsupported (base: 163, 0, 13).
+      The 12 are M8 blockers: `chan` (RUL50-41, -42, -44), `ffi` (RUL50-45..-50), opcode 0x79
+      SysSocket (RUL50-38, -39), opcode 0x8D TaskSpawn (RUL50-43). Socket and task are not in the
+      M3 scope list above, so they are M8 too.
+    - RegionColumn (0x6A) and RegionColumnStore (0x6B): `RUL50-40` and `selfhost/tests/x64/colfunc_seq.rul`
+      match the Rust output byte for byte (stdout, stderr, exit 0). The columnar Func is emitted by
+      `selfhost/x64/5_colfunc.rul`; RUL50-40 is the only golden program that uses these opcodes.
+    - Also fixed in this pass: i64 to f64 `Cast`, and f64 `Add`, `Sub`, `Mul`, `Div` in plain Funcs
+      (`addsd` etc.). Before the fix a plain f64 add printed the bit pattern of an integer sum with exit 0;
+      `f64_plain_add` and `f64_plain_ops` now match Rust.
+    - Still `unsupported` in x64 (stop with an error, not wrong output): f64 min, max, abs, sqrt, floor,
+      ceil, fma, compares and masks in a columnar Func, the max and min reductions, control flow in a
+      columnar Func, and f64 compares or other f64 operations outside a columnar Func.
+    - `check_vfy.sh`: corpus same=88 diff=0; mutants same=288 diff=0. The verifier is not changed.
+    - `check_asm.sh selfhost/x64.rul`: same=1 diff=0 (asm golden rebuilt with the Rust oracle).
+    - Not refreshed: the `reader/cases.txt` row for `asm/selfhost/x64.rl` (the Rust readerdump is not
+      in this repo). `reader/cases.txt` already failed its manifest at c01372f.
 - **M4:** AArch64 Linux: A64 encoder, NEON lowering, ELF `e_machine = 183`. Test on CI
   `ubuntu-24.04-arm`. Golden: behaviour only (stdout, stderr, exit code), not bytes.
 - **M5:** AArch64 macOS: Mach-O writer, libSystem binding, ad-hoc code signature, and

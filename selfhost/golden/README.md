@@ -335,3 +335,13 @@ stay unsupported until M8. `check_x64` has the same 6 programs as `ffi` (`ERR li
 directive: 'ffi'`), plus `RUL50-38`, `-39` (opcode 0x79, SysSocket, M8), `-41`, `-42`, `-44` (`chan`,
 M8), `-43` (opcode 0x8D, TaskSpawn, M8). `RUL50-40` stops at opcode 0x02 (ConstF64) in the x86_64
 backend: that is M3 coverage, not M2.
+
+### M3 x86_64: RegionColumn and f64 cases
+
+`x64/cases.txt` gained three rows, each from the Rust oracle `rul build` and run (stdout, stderr, exit):
+`selfhost/tests/x64/colfunc_seq.rul` (a columnar Func after a plain Func, called twice with lengths 19 and 5:
+stdout 2128.0), `selfhost/tests/x64/f64_plain_add.rul` (7.0) and `selfhost/tests/x64/f64_plain_ops.rul`
+(5.666666666666667). `RUL50-40` is unchanged and now matches. `x64/SHA256SUMS` regenerated.
+`asm/selfhost/x64.rl` rebuilt with the Rust oracle because `selfhost/x64.rul` changed; only that line of
+`asm/SHA256SUMS` changed. `reader/cases.txt` row for `asm/selfhost/x64.rl` is not refreshed (no Rust readerdump
+in this repo).
