@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use crate::aot::{
     compile_rl_to_executable, detect_int_map_loop, run_compiled_scalar_executable, sc_analyze_unit,
     AotDispatchTables, AotError, AotRegionDecl, ScProgramFlags, ScUnitScratch,
+    INTLOOP_AVX512_TEST_MODE,
 };
 use crate::bytecode::{ElemType, FfiMetadata, Opcode, RegionRole, RulProgram};
 use crate::engine::{execute_tier0_interpreter_with_input, ExecError, RuntimeValue};
@@ -294,8 +295,9 @@ fn empty_tables() -> AotDispatchTables {
     }
 }
 
-/// Number of loops in `prog` that the fast-path detector accepts.
-fn detected_loops(prog: &RulProgram) -> Result<usize, String> {
+/// Number of loops in `prog` that the fast-path detector accepts, and how many of those
+/// qualify for the AVX-512 row path.
+fn detected_loops(prog: &RulProgram) -> Result<(usize, usize), String> {
     let scan = ScProgramFlags::scan_program(prog).map_err(|e| e.to_string())?;
     let mut scratch = ScUnitScratch::new(scan.flags);
     let mut regions: [Option<AotRegionDecl>; 64] = [None; 64];
@@ -323,15 +325,17 @@ fn detected_loops(prog: &RulProgram) -> Result<usize, String> {
     )
     .map_err(|e| e.to_string())?;
     let mut count = 0;
+    let mut vec = 0;
     for (idx, f) in prog.nodes.iter().enumerate() {
         if f.opcode == Opcode::Loop {
             let end_idx = scratch.nodes.get(idx).map_or(0, |n| n.aux as usize);
-            if detect_int_map_loop(&prog.nodes, &scratch, &regions, idx, end_idx).is_some() {
+            if let Some(lp) = detect_int_map_loop(&prog.nodes, &scratch, &regions, idx, end_idx) {
                 count += 1;
+                vec += usize::from(lp.vectorizable());
             }
         }
     }
-    Ok(count)
+    Ok((count, vec))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -359,18 +363,28 @@ fn run_both(c: Case, tag: &str) -> Result<Outcome, String> {
         Err(ExecError::RegionBoundsOutOfRange { .. }) => Outcome::Oob,
         Err(e) => return Err(format!("{tag}: Tier 0 error {e:?}")),
     };
-    let exe = std::env::temp_dir().join(format!("rul_intloop_{tag}_{}", std::process::id()));
-    compile_rl_to_executable(&prog, &exe).map_err(|e| format!("{tag}: compile: {e}"))?;
-    let res = run_compiled_scalar_executable(&exe);
-    let _ = std::fs::remove_file(&exe);
-    let aot = match res {
-        Ok(v) => Outcome::Ok(v.to_bits().cast_signed()),
-        Err(AotError::ContractAssertionFailed) => Outcome::LoopBound,
-        Err(AotError::GatherOutOfBounds) => Outcome::Oob,
-        Err(e) => return Err(format!("{tag}: AOT error {e:?}")),
-    };
-    if t0 != aot {
-        return Err(format!("{tag}: Tier 0 {t0:?} != AOT {aot:?}"));
+    // Three AOT builds: with the AVX-512 row path (taken when the CPU has it), without it,
+    // and with it but the CPU probe forced to "unavailable" (the fallback taken on older CPUs).
+    for mode in [0u8, 1, 2] {
+        let exe =
+            std::env::temp_dir().join(format!("rul_intloop_{tag}_{mode}_{}", std::process::id()));
+        INTLOOP_AVX512_TEST_MODE.with(|f| f.set(mode));
+        let built = compile_rl_to_executable(&prog, &exe);
+        INTLOOP_AVX512_TEST_MODE.with(|f| f.set(0));
+        built.map_err(|e| format!("{tag}: compile: {e}"))?;
+        let res = run_compiled_scalar_executable(&exe);
+        let _ = std::fs::remove_file(&exe);
+        let aot = match res {
+            Ok(v) => Outcome::Ok(v.to_bits().cast_signed()),
+            Err(AotError::ContractAssertionFailed) => Outcome::LoopBound,
+            Err(AotError::GatherOutOfBounds) => Outcome::Oob,
+            Err(e) => return Err(format!("{tag}: AOT error {e:?}")),
+        };
+        if t0 != aot {
+            return Err(format!(
+                "{tag} (avx512 mode {mode}): Tier 0 {t0:?} != AOT {aot:?}"
+            ));
+        }
     }
     Ok(t0)
 }
@@ -404,9 +418,13 @@ fn intloop_detects_canonical_shapes_and_bails_on_others() -> Result<(), String> 
                     };
                     let prog = assemble_rul(&build(c)).map_err(|e| e.to_string())?;
                     // The fill and checksum loops are not map loops, so only the target loop is taken.
-                    let want = 1;
-                    let got = detected_loops(&prog)?;
-                    assert_eq!(got, want, "{shape:?} {body:?} step={step} pre={limit_pre}");
+                    let (got, vec) = detected_loops(&prog)?;
+                    assert_eq!(got, 1, "{shape:?} {body:?} step={step} pre={limit_pre}");
+                    // The row path needs every copy of the body to touch only its own row:
+                    // Murmur always does; Mix reads row `i` from every copy and Alias reverses
+                    // the rows of a group, so those two only qualify with step 1.
+                    let want_vec = usize::from(matches!(body, Body::Murmur) || step == 1);
+                    assert_eq!(vec, want_vec, "vec: {shape:?} {body:?} step={step}");
                 }
             }
         }
@@ -419,7 +437,7 @@ fn intloop_detects_canonical_shapes_and_bails_on_others() -> Result<(), String> 
         ..base(Shape::AddGt, Body::Murmur, 3)
     };
     let prog = assemble_rul(&build(c)).map_err(|e| e.to_string())?;
-    assert_eq!(detected_loops(&prog)?, 0);
+    assert_eq!(detected_loops(&prog)?.0, 0);
     Ok(())
 }
 
@@ -428,7 +446,7 @@ fn intloop_results_match_tier0_across_lengths() -> Result<(), String> {
     let mut checked = 0usize;
     for shape in [Shape::AddGt, Shape::LtNot] {
         for body in [Body::Murmur, Body::Mix, Body::Alias] {
-            for step in [1, 2, 4] {
+            for step in [1, 2, 4, 8] {
                 for (start, n) in [
                     (0, 0),
                     (0, 1),
@@ -444,13 +462,18 @@ fn intloop_results_match_tier0_across_lengths() -> Result<(), String> {
                     (3, 50),
                     (5, 5),
                     (9, 4),
+                    // Long enough for the 8- and 16-row vector loop plus a scalar tail.
+                    (0, 128),
+                    (1, 160),
+                    (8, 203),
+                    (2, 210),
                 ] {
                     let limit_pre = n % 2 == 1;
                     let c = Case {
                         start,
                         n,
-                        src_len: 80,
-                        dst_len: 80,
+                        src_len: 220,
+                        dst_len: 220,
                         limit_pre,
                         ..base(shape, body, step)
                     };
@@ -489,7 +512,7 @@ fn intloop_trap_parity_bounds_and_loop_bound() -> Result<(), String> {
     ];
     for shape in [Shape::AddGt, Shape::LtNot] {
         for body in [Body::Murmur, Body::Mix] {
-            for step in [1, 4] {
+            for step in [1, 4, 8] {
                 for (ci, (start, n, src_len, dst_len, bound, want)) in cases.iter().enumerate() {
                     // Scale rows by the step so every case runs the same number of iterations.
                     let c = Case {

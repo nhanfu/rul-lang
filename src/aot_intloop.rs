@@ -35,7 +35,7 @@ use super::{
     emit_push_gpr, emit_store_rbp_gpr, patch_rel32, sc_region_off, sc_rex, sc_spill_disp, AotError,
     AotRegionDecl, ElemType, Opcode, ScHome, ScLocalHome, ScUnitScratch, MAX_REGION_SLOTS, REG_R10,
     REG_R11, REG_R12, REG_R13, REG_R15, REG_R8, REG_R9, REG_RAX, REG_RBX, REG_RCX, REG_RDI,
-    REG_RDX, REG_RSI,
+    REG_RDX, REG_RSI, SC_CPU_FEAT_OFF,
 };
 
 /// GPRs the prefix may use as scratch. All of them are pushed before use and popped after,
@@ -138,6 +138,16 @@ pub(crate) struct IntMapLoop {
     limit: LimitVal,
     ops: Vec<BodyOp>,
     slots: Vec<usize>,
+    /// The per-row computation when the body is `step` identical copies of it (see [`row_body`]).
+    row: Option<Vec<BodyOp>>,
+}
+
+#[cfg(test)]
+impl IntMapLoop {
+    /// Whether the body qualifies for the AVX-512 row path (before the CPU check).
+    pub(crate) fn vectorizable(&self) -> bool {
+        self.row.as_deref().and_then(vplan).is_some()
+    }
 }
 
 /// What each body node is, while scanning.
@@ -451,13 +461,546 @@ pub(crate) fn detect(
             return None;
         }
     }
+    let row = row_body(&ops, step);
     Some(IntMapLoop {
         i_slot,
         step,
         limit,
         ops,
         slots,
+        row,
     })
+}
+
+// ---------------------------------------------------------------------------------------------
+// AVX-512 path: 8 rows per `zmm` register.
+// ---------------------------------------------------------------------------------------------
+
+/// Rows one vector body copy handles.
+const VEC_LANES: i64 = 8;
+
+/// First `zmm` register the vector path uses. `zmm16..zmm31` exist only with EVEX encoding, so
+/// the AVX2 code around the loop never keeps values there, and they are volatile on both the
+/// System V and the Win64 ABI.
+const ZMM_FIRST: u8 = 16;
+const ZMM_COUNT: u8 = 16;
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook for the AVX-512 path: `0` = normal, `1` = do not emit it, `2` = emit it but
+    /// make the CPU probe report "unavailable" (exercises the fallback on any machine).
+    pub(crate) static AVX512_TEST_MODE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+fn avx512_test_mode() -> u8 {
+    #[cfg(test)]
+    {
+        AVX512_TEST_MODE.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        0
+    }
+}
+
+/// Splits the body by row: copy `k` of a body with step `C` may only touch row `i + k`
+/// (every load and store at index `i + k`, every operand from the same copy or a constant).
+/// When all `C` copies are the same computation, returns copy 0. Running copy 0 on each row
+/// `i, i+1, ..., i+C-1` in turn then does exactly what one iteration does, as long as two
+/// different regions never share memory (checked at run time before the vector loop).
+fn row_body(ops: &[BodyOp], step: i64) -> Option<Vec<BodyOp>> {
+    // A vector iteration covers 8 rows, which must be whole scalar iterations.
+    if !matches!(step, 1 | 2 | 4 | 8) {
+        return None;
+    }
+    let mut node_k: Vec<(usize, i64)> = Vec::new();
+    let k_of = |node_k: &[(usize, i64)], o: Operand| -> Option<Option<i64>> {
+        match o {
+            Operand::Const(_) => Some(None),
+            Operand::Node(n) => node_k.iter().find(|(m, _)| *m == n).map(|&(_, k)| Some(k)),
+        }
+    };
+    let mut parts: Vec<Vec<BodyOp>> = vec![Vec::new(); usize::try_from(step).ok()?];
+    for o in ops {
+        let k = match *o {
+            BodyOp::Load { node, k, .. } => {
+                node_k.push((node, k));
+                k
+            }
+            BodyOp::Alu { node, a, b, .. } => {
+                let k = match (k_of(&node_k, a)?, k_of(&node_k, b)?) {
+                    (Some(x), Some(y)) if x == y => x,
+                    (Some(x), None) | (None, Some(x)) => x,
+                    _ => return None,
+                };
+                node_k.push((node, k));
+                k
+            }
+            BodyOp::Store { k, val, .. } => {
+                if let Some(kv) = k_of(&node_k, val)? {
+                    if kv != k {
+                        return None;
+                    }
+                }
+                k
+            }
+        };
+        parts.get_mut(usize::try_from(k).ok()?)?.push(*o);
+    }
+    let p0 = parts.first()?;
+    if p0.is_empty() {
+        return None;
+    }
+    let pos = |part: &[BodyOp], n: usize| {
+        part.iter().position(|o| match *o {
+            BodyOp::Load { node, .. } | BodyOp::Alu { node, .. } => node == n,
+            BodyOp::Store { .. } => false,
+        })
+    };
+    for p in parts.iter().skip(1) {
+        if p.len() != p0.len() {
+            return None;
+        }
+        let same = |a: Operand, b: Operand| match (a, b) {
+            (Operand::Const(x), Operand::Const(y)) => x == y,
+            (Operand::Node(m), Operand::Node(n)) => pos(p0, m).is_some() && pos(p0, m) == pos(p, n),
+            _ => false,
+        };
+        for (x, y) in p0.iter().zip(p) {
+            let ok = match (*x, *y) {
+                (BodyOp::Load { slot: s1, .. }, BodyOp::Load { slot: s2, .. }) => s1 == s2,
+                (
+                    BodyOp::Alu {
+                        op: o1,
+                        a: a1,
+                        b: b1,
+                        ..
+                    },
+                    BodyOp::Alu {
+                        op: o2,
+                        a: a2,
+                        b: b2,
+                        ..
+                    },
+                ) => o1 == o2 && same(a1, a2) && same(b1, b2),
+                (
+                    BodyOp::Store {
+                        slot: s1, val: v1, ..
+                    },
+                    BodyOp::Store {
+                        slot: s2, val: v2, ..
+                    },
+                ) => s1 == s2 && same(v1, v2),
+                _ => false,
+            };
+            if !ok {
+                return None;
+            }
+        }
+    }
+    Some(p0.clone())
+}
+
+#[derive(Debug, Clone, Copy)]
+enum VIns {
+    /// `vmovdqu64 zdst, [base + idx*8 + row*8]`
+    Load { dst: u8, base: u8 },
+    /// `vmovdqu64 [base + idx*8 + row*8], zsrc`
+    Store { src: u8, base: u8 },
+    /// `vp<op>q zdst, za, zb`
+    Op { op: AluOp, dst: u8, a: u8, b: u8 },
+    /// `vps{ll,rl,ra}q zdst, zsrc, imm8`
+    ShiftI {
+        op: AluOp,
+        dst: u8,
+        src: u8,
+        cnt: u8,
+    },
+}
+
+struct VPlan {
+    /// One copy of the row body over value registers `0..vals` (relative numbers).
+    ins: Vec<VIns>,
+    /// Broadcast constants: `(relative register, value)`, numbered after the values.
+    consts: Vec<(u8, i64)>,
+    vals: u8,
+    /// Copies per vector iteration (1 or 2).
+    copies: u8,
+}
+
+/// Value register `v` of copy `u`, or constant register `c`, as a physical `zmm` number.
+fn vreg(vp: &VPlan, u: u8, r: u8) -> u8 {
+    if r >= vp.vals {
+        // constant: after all copies of the values
+        ZMM_FIRST + vp.vals * vp.copies + (r - vp.vals)
+    } else {
+        ZMM_FIRST + u * vp.vals + r
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear-scan allocator over one row body"
+)]
+fn vplan(row: &[BodyOp]) -> Option<VPlan> {
+    // Constants that need a broadcast register (shift counts are immediates).
+    let mut const_vals: Vec<i64> = Vec::new();
+    let mut need = |c: i64| {
+        if !const_vals.contains(&c) {
+            const_vals.push(c);
+        }
+    };
+    for o in row {
+        match *o {
+            BodyOp::Alu { op, a, b, .. } => {
+                if op.is_shift() {
+                    match (a, b) {
+                        (Operand::Node(_), Operand::Const(_)) => {}
+                        _ => return None, // variable or constant-left shift
+                    }
+                } else {
+                    for x in [a, b] {
+                        if let Operand::Const(c) = x {
+                            need(c);
+                        }
+                    }
+                }
+            }
+            BodyOp::Store {
+                val: Operand::Const(c),
+                ..
+            } => need(c),
+            _ => {}
+        }
+    }
+    let n_consts = u8::try_from(const_vals.len()).ok()?;
+
+    // Last op that reads each node.
+    let mut last_read: Vec<(usize, usize)> = Vec::new();
+    for (oi, o) in row.iter().enumerate() {
+        let mut note = |op: Operand| {
+            if let Operand::Node(n) = op {
+                if let Some(e) = last_read.iter_mut().find(|(m, _)| *m == n) {
+                    e.1 = oi;
+                } else {
+                    last_read.push((n, oi));
+                }
+            }
+        };
+        match *o {
+            BodyOp::Alu { a, b, .. } => {
+                note(a);
+                note(b);
+            }
+            BodyOp::Store { val, .. } => note(val),
+            BodyOp::Load { .. } => {}
+        }
+    }
+    let is_read = |n: usize| last_read.iter().any(|&(m, _)| m == n);
+    let dies_at = |n: usize, oi: usize| last_read.iter().any(|&(m, l)| m == n && l == oi);
+
+    // Relative value registers 0.. ; constants get `vals + index` once `vals` is known, so
+    // record them symbolically as `CONST_TAG + index` and fix up afterwards.
+    const CONST_TAG: u8 = 0x80;
+    let const_reg = |c: i64| -> Option<u8> {
+        let i = const_vals.iter().position(|&v| v == c)?;
+        Some(CONST_TAG + u8::try_from(i).ok()?)
+    };
+    let mut free: Vec<u8> = Vec::new();
+    let mut next: u8 = 0;
+    let mut take = |free: &mut Vec<u8>| -> u8 {
+        free.pop().unwrap_or_else(|| {
+            let r = next;
+            next += 1;
+            r
+        })
+    };
+    let mut reg_of: Vec<(usize, u8)> = Vec::new();
+    let find =
+        |reg_of: &[(usize, u8)], n: usize| reg_of.iter().find(|(m, _)| *m == n).map(|(_, r)| *r);
+    let mut ins: Vec<VIns> = Vec::new();
+    for (oi, o) in row.iter().enumerate() {
+        match *o {
+            BodyOp::Load { node, slot, .. } => {
+                if !is_read(node) {
+                    continue;
+                }
+                let dst = take(&mut free);
+                ins.push(VIns::Load {
+                    dst,
+                    base: u8::try_from(slot).ok()?,
+                });
+                reg_of.push((node, dst));
+            }
+            BodyOp::Store { slot, val, .. } => {
+                let src = match val {
+                    Operand::Node(n) => {
+                        let r = find(&reg_of, n)?;
+                        if dies_at(n, oi) {
+                            free.push(r);
+                        }
+                        r
+                    }
+                    Operand::Const(c) => const_reg(c)?,
+                };
+                ins.push(VIns::Store {
+                    src,
+                    base: u8::try_from(slot).ok()?,
+                });
+            }
+            BodyOp::Alu { node, op, a, b } => {
+                let opnd = |x: Operand, reg_of: &[(usize, u8)]| -> Option<u8> {
+                    match x {
+                        Operand::Node(n) => find(reg_of, n),
+                        Operand::Const(c) => const_reg(c),
+                    }
+                };
+                // Read operands, then free the ones that die here, then pick the result register
+                // (EVEX is three-operand, so the result may reuse a dying operand's register).
+                let ra = opnd(a, &reg_of)?;
+                let shift_cnt = if op.is_shift() {
+                    match b {
+                        #[expect(clippy::cast_sign_loss, reason = "masked")]
+                        Operand::Const(c) => Some((c & 63) as u8),
+                        Operand::Node(_) => return None,
+                    }
+                } else {
+                    None
+                };
+                let rb = if shift_cnt.is_some() {
+                    0
+                } else {
+                    opnd(b, &reg_of)?
+                };
+                for x in [a, b] {
+                    if let Operand::Node(n) = x {
+                        if dies_at(n, oi) {
+                            if let Some(r) = find(&reg_of, n) {
+                                if !free.contains(&r) {
+                                    free.push(r);
+                                }
+                            }
+                        }
+                    }
+                }
+                if !is_read(node) {
+                    continue;
+                }
+                let dst = take(&mut free);
+                if let Some(cnt) = shift_cnt {
+                    ins.push(VIns::ShiftI {
+                        op,
+                        dst,
+                        src: ra,
+                        cnt,
+                    });
+                } else {
+                    ins.push(VIns::Op {
+                        op,
+                        dst,
+                        a: ra,
+                        b: rb,
+                    });
+                }
+                reg_of.push((node, dst));
+            }
+        }
+    }
+    let vals = next;
+    let total1 = u16::from(vals) + u16::from(n_consts);
+    if total1 > u16::from(ZMM_COUNT) || vals == 0 {
+        return None;
+    }
+    let copies: u8 = if 2 * u16::from(vals) + u16::from(n_consts) <= u16::from(ZMM_COUNT) {
+        2
+    } else {
+        1
+    };
+    // Fix up constant tags to relative numbers `vals + i`.
+    let fix = |r: u8| {
+        if r >= CONST_TAG {
+            vals + (r - CONST_TAG)
+        } else {
+            r
+        }
+    };
+    for i in &mut ins {
+        match i {
+            VIns::Load { dst, .. } => *dst = fix(*dst),
+            VIns::Store { src, .. } => *src = fix(*src),
+            VIns::Op { dst, a, b, .. } => {
+                *dst = fix(*dst);
+                *a = fix(*a);
+                *b = fix(*b);
+            }
+            VIns::ShiftI { dst, src, .. } => {
+                *dst = fix(*dst);
+                *src = fix(*src);
+            }
+        }
+    }
+    let consts = const_vals
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| (vals + u8::try_from(i).unwrap_or(0), c))
+        .collect();
+    Some(VPlan {
+        ins,
+        consts,
+        vals,
+        copies,
+    })
+}
+
+/// EVEX.512.W1 prefix. `reg` and `vvvv` are 5-bit register numbers (`vvvv = 0` when unused);
+/// `x` and `b` are the 4th bits (or 4th/5th for a vector `rm`) per the operand kind.
+fn evex(out: &mut Vec<u8>, map: u8, pp: u8, reg: u8, vvvv: u8, x: bool, b: bool) {
+    let r = (reg >> 3) & 1;
+    let r2 = (reg >> 4) & 1;
+    let p0 = ((r ^ 1) << 7)
+        | ((u8::from(x) ^ 1) << 6)
+        | ((u8::from(b) ^ 1) << 5)
+        | ((r2 ^ 1) << 4)
+        | (map & 3);
+    let p1 = 0x80 | (((!vvvv) & 0xF) << 3) | 0x04 | (pp & 3);
+    let v2 = (vvvv >> 4) & 1;
+    let p2 = (0b10 << 5) | ((v2 ^ 1) << 3); // L'L = 512, no mask, no broadcast
+    out.extend_from_slice(&[0x62, p0, p1, p2]);
+}
+
+/// `vmovdqu64` (EVEX.512.F3.0F.W1 `opc`) between `zmm(zreg)` and `[base + idx*8 + disp32]`.
+fn vmovdqu64_mem(out: &mut Vec<u8>, opc: u8, zreg: u8, base: u8, idx: u8, disp: i32) {
+    evex(out, 1, 2, zreg, 0, idx >= 8, base >= 8);
+    out.push(opc);
+    out.push(0x84 | ((zreg & 7) << 3));
+    out.push(0xC0 | ((idx & 7) << 3) | (base & 7));
+    out.extend_from_slice(&disp.to_le_bytes());
+}
+
+/// `op zmm(reg), zmm(vvvv), zmm(rm)`
+fn evex_rrr(out: &mut Vec<u8>, map: u8, opc: u8, reg: u8, vvvv: u8, rm: u8) {
+    evex(
+        out,
+        map,
+        1,
+        reg,
+        vvvv,
+        (rm >> 4) & 1 == 1,
+        (rm >> 3) & 1 == 1,
+    );
+    out.push(opc);
+    out.push(0xC0 | ((reg & 7) << 3) | (rm & 7));
+}
+
+/// `vpbroadcastq zmm, r64`
+fn vpbroadcastq_gpr(out: &mut Vec<u8>, z: u8, gpr: u8) {
+    evex(out, 2, 1, z, 0, false, gpr >= 8);
+    out.push(0x7C);
+    out.push(0xC0 | ((z & 7) << 3) | (gpr & 7));
+}
+
+fn emit_vins(
+    out: &mut Vec<u8>,
+    vp: &VPlan,
+    u: u8,
+    bases: &[(usize, u8)],
+    idx: u8,
+    row0: i64,
+) -> Option<()> {
+    let disp = i32::try_from(row0.checked_mul(8)?).ok()?;
+    let base_of = |slot: u8| {
+        bases
+            .iter()
+            .find(|(s, _)| *s == usize::from(slot))
+            .map(|(_, r)| *r)
+    };
+    for i in &vp.ins {
+        match *i {
+            VIns::Load { dst, base } => {
+                // vmovdqu64 zmm, m512: EVEX.512.F3.0F.W1 6F
+                vmovdqu64_mem(out, 0x6F, vreg(vp, u, dst), base_of(base)?, idx, disp);
+            }
+            VIns::Store { src, base } => {
+                // vmovdqu64 m512, zmm: EVEX.512.F3.0F.W1 7F
+                vmovdqu64_mem(out, 0x7F, vreg(vp, u, src), base_of(base)?, idx, disp);
+            }
+            VIns::Op { op, dst, a, b } => {
+                let (map, opc) = match op {
+                    AluOp::Add => (1, 0xD4),
+                    AluOp::Sub => (1, 0xFB),
+                    AluOp::And => (1, 0xDB),
+                    AluOp::Or => (1, 0xEB),
+                    AluOp::Xor => (1, 0xEF),
+                    AluOp::Mul => (2, 0x40), // vpmullq (AVX-512DQ)
+                    AluOp::Shl | AluOp::ShrU | AluOp::ShrS => return None,
+                };
+                evex_rrr(
+                    out,
+                    map,
+                    opc,
+                    vreg(vp, u, dst),
+                    vreg(vp, u, a),
+                    vreg(vp, u, b),
+                );
+            }
+            VIns::ShiftI { op, dst, src, cnt } => {
+                let (opc, ext) = match op {
+                    AluOp::Shl => (0x73, 6),
+                    AluOp::ShrU => (0x73, 2),
+                    AluOp::ShrS => (0x72, 4),
+                    _ => return None,
+                };
+                // EVEX.NDD: vvvv = destination, rm = source, reg = opcode extension.
+                evex_rrr(out, 1, opc, ext, vreg(vp, u, dst), vreg(vp, u, src));
+                out.push(cnt);
+            }
+        }
+    }
+    Some(())
+}
+
+/// `cmp qword [r15 + disp32], imm8`
+fn cmp_r15_imm8(out: &mut Vec<u8>, disp: i32, imm: i8) {
+    out.extend_from_slice(&[0x49, 0x83, 0xBF]);
+    out.extend_from_slice(&disp.to_le_bytes());
+    out.push(imm.to_le_bytes()[0]);
+}
+
+/// `mov qword [r15 + disp32], imm32`
+fn mov_r15_imm32(out: &mut Vec<u8>, disp: i32, imm: i32) {
+    out.extend_from_slice(&[0x49, 0xC7, 0x87]);
+    out.extend_from_slice(&disp.to_le_bytes());
+    out.extend_from_slice(&imm.to_le_bytes());
+}
+
+/// Probes AVX-512 F + DQ once per context (`[r15 + SC_CPU_FEAT_OFF]`: 1 = no, 2 = yes).
+/// Must run where RAX is free; saves RBX, RCX and RDX itself.
+fn emit_cpu_probe(out: &mut Vec<u8>) -> Result<(), AotError> {
+    if avx512_test_mode() == 2 {
+        mov_r15_imm32(out, SC_CPU_FEAT_OFF, 1);
+    }
+    cmp_r15_imm8(out, SC_CPU_FEAT_OFF, 0);
+    let have = jcc(out, JNE);
+    out.extend_from_slice(&[0x53, 0x51, 0x52]); // push rbx; push rcx; push rdx
+    mov_r15_imm32(out, SC_CPU_FEAT_OFF, 1);
+    out.extend_from_slice(&[0xB8, 1, 0, 0, 0, 0x31, 0xC9, 0x0F, 0xA2]); // eax=1; ecx=0; cpuid
+    out.extend_from_slice(&[0x0F, 0xBA, 0xE1, 27]); // bt ecx, 27 (OSXSAVE)
+    let no1 = jcc(out, 0x83); // jnc
+    out.extend_from_slice(&[0x31, 0xC9, 0x0F, 0x01, 0xD0]); // ecx=0; xgetbv
+    out.extend_from_slice(&[0x25, 0xE6, 0, 0, 0, 0x3D, 0xE6, 0, 0, 0]); // and/cmp eax, 0xE6
+    let no2 = jcc(out, JNE); // SSE, AVX, opmask, ZMM_Hi256, Hi16_ZMM state enabled
+    out.extend_from_slice(&[0xB8, 7, 0, 0, 0, 0x31, 0xC9, 0x0F, 0xA2]); // eax=7; ecx=0; cpuid
+    out.extend_from_slice(&[0x81, 0xE3, 0, 0, 3, 0, 0x81, 0xFB, 0, 0, 3, 0]); // ebx & F|DQ
+    let no3 = jcc(out, JNE);
+    mov_r15_imm32(out, SC_CPU_FEAT_OFF, 2);
+    let done = out.len();
+    for p in [no1, no2, no3] {
+        patch_rel32(out, p, done)?;
+    }
+    out.extend_from_slice(&[0x5A, 0x59, 0x5B]); // pop rdx; pop rcx; pop rbx
+    let have_pos = out.len();
+    patch_rel32(out, have, have_pos)?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -988,6 +1531,11 @@ pub(super) fn emit(
     let Some(pl) = plan(lp, &excluded) else {
         return Ok(false);
     };
+    let vp = if avx512_test_mode() == 1 {
+        None
+    } else {
+        lp.row.as_deref().and_then(vplan)
+    };
 
     let step = lp.step;
     let log2_step = u8::try_from(step.trailing_zeros()).unwrap_or(0);
@@ -1021,6 +1569,9 @@ pub(super) fn emit(
 
     for &r in &saved {
         emit_push_gpr(out, r);
+    }
+    if vp.is_some() {
+        emit_cpu_probe(out)?; // RAX is saved above and not staged yet
     }
 
     // Stage i, n and fuel through RAX (RAX and R11 never hold a home across nodes).
@@ -1120,6 +1671,10 @@ pub(super) fn emit(
         emit_mov_gpr_imm64(out, r, c as u64);
     }
 
+    if let Some(vp) = &vp {
+        emit_vector_loop(out, lp, &pl, vp, log2_unroll + log2_step)?;
+    }
+
     // Main loop: `unroll` copies of the body per iteration.
     rr(out, &[0x39], pl.end, pl.idx); // cmp idx, end
     let main_skip = jcc(out, JE);
@@ -1170,4 +1725,105 @@ pub(super) fn emit(
         emit_pop_gpr(out, r);
     }
     Ok(true)
+}
+
+/// Emits the AVX-512 loop over rows `idx..` (a multiple of 8 rows, so whole scalar iterations)
+/// when the CPU has AVX-512 F + DQ and no two touched regions overlap in memory, then
+/// recomputes the scalar unrolled loop's `end` from the new `idx`.
+fn emit_vector_loop(
+    out: &mut Vec<u8>,
+    lp: &IntMapLoop,
+    pl: &Plan,
+    vp: &VPlan,
+    log2_scalar_rows: u8,
+) -> Result<(), AotError> {
+    let rows = VEC_LANES * i64::from(vp.copies);
+    let rows_i32 = i32::try_from(rows).unwrap_or(8);
+    let mut novec: Vec<usize> = Vec::new();
+
+    // Rows are reordered against each other, so regions written in the loop must not share
+    // memory with any other touched region (caller buffers of a shared library may alias).
+    let stored = |slot: usize| {
+        lp.ops
+            .iter()
+            .any(|o| matches!(*o, BodyOp::Store { slot: s, .. } if s == slot))
+    };
+    let end_into_rax = |out: &mut Vec<u8>, slot: usize| {
+        out.push(sc_rex(true, REG_RAX, 0, REG_R15));
+        out.push(0x8B); // mov rax, [r15 + len]
+        mem_r15(out, REG_RAX, sc_region_off(slot, 8));
+        shift_ri(out, 4, REG_RAX, 3); // shl rax, 3
+        out.push(sc_rex(true, REG_RAX, 0, REG_R15));
+        out.push(0x03); // add rax, [r15 + base]
+        mem_r15(out, REG_RAX, sc_region_off(slot, 0));
+    };
+    emit_push_gpr(out, REG_RAX);
+    for (i, &s) in lp.slots.iter().enumerate() {
+        for &t in lp.slots.iter().skip(i + 1) {
+            if !stored(s) && !stored(t) {
+                continue;
+            }
+            let mut ok = Vec::new();
+            end_into_rax(out, s);
+            out.push(sc_rex(true, REG_RAX, 0, REG_R15));
+            out.push(0x3B); // cmp rax, [r15 + base t]
+            mem_r15(out, REG_RAX, sc_region_off(t, 0));
+            ok.push(jcc(out, 0x86)); // jbe ok: s ends before t starts
+            end_into_rax(out, t);
+            out.push(sc_rex(true, REG_RAX, 0, REG_R15));
+            out.push(0x3B); // cmp rax, [r15 + base s]
+            mem_r15(out, REG_RAX, sc_region_off(s, 0));
+            ok.push(jcc(out, 0x86));
+            emit_pop_gpr(out, REG_RAX);
+            out.extend_from_slice(&[0xE9, 0, 0, 0, 0]); // jmp novec
+            novec.push(out.len() - 4);
+            let ok_pos = out.len();
+            for p in ok {
+                patch_rel32(out, p, ok_pos)?;
+            }
+        }
+    }
+    cmp_r15_imm8(out, SC_CPU_FEAT_OFF, 2);
+    emit_pop_gpr(out, REG_RAX); // flags survive
+    novec.push(jcc(out, JNE));
+
+    // vend = idx + ((fin - idx) & -rows), held in `end`.
+    emit_mov_gpr_gpr(out, pl.end, pl.fin);
+    rr(out, &[0x29], pl.idx, pl.end); // sub end, idx
+    ri32(out, 4, pl.end, -rows_i32); // and end, -rows
+    rr(out, &[0x01], pl.idx, pl.end); // add end, idx
+    rr(out, &[0x39], pl.end, pl.idx); // cmp idx, end
+    novec.push(jcc(out, JE));
+
+    emit_push_gpr(out, REG_RAX);
+    for &(r, c) in &vp.consts {
+        #[expect(clippy::cast_sign_loss, reason = "bit pattern")]
+        emit_mov_gpr_imm64(out, REG_RAX, c as u64);
+        vpbroadcastq_gpr(out, vreg(vp, 0, r), REG_RAX);
+    }
+    emit_pop_gpr(out, REG_RAX);
+
+    let top = out.len();
+    for u in 0..vp.copies {
+        emit_vins(out, vp, u, &pl.bases, pl.idx, VEC_LANES * i64::from(u))
+            .ok_or(AotError::UnsupportedGraph("int map loop vector encode"))?;
+    }
+    ri32(out, 0, pl.idx, rows_i32); // add idx, rows
+    rr(out, &[0x39], pl.end, pl.idx);
+    let p = jcc(out, JNE);
+    patch_rel32(out, p, top)?;
+
+    let novec_pos = out.len();
+    for p in novec {
+        patch_rel32(out, p, novec_pos)?;
+    }
+    // Scalar `end` for the rows left: idx + ((fin - idx) >> s << s).
+    emit_mov_gpr_gpr(out, pl.end, pl.fin);
+    rr(out, &[0x29], pl.idx, pl.end);
+    if log2_scalar_rows > 0 {
+        shift_ri(out, 5, pl.end, log2_scalar_rows);
+        shift_ri(out, 4, pl.end, log2_scalar_rows);
+    }
+    rr(out, &[0x01], pl.idx, pl.end);
+    Ok(())
 }
