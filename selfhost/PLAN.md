@@ -64,35 +64,42 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
 - **M8:** Remaining runtime features: sockets (epoll, kqueue, WSAPoll), channels, tasks, FFI
   (`ffi`, `FfiCall`, `FfiBuf`). Required before Rust can be removed if the golden set uses
   them. Check the golden set first; the blockers are listed in the last report.
-- **M8b (Rust CLI and tools, before M9):** every `rul` command and binary the Rust side ships must be
-  either ported to selfhost or dropped by an explicit decision. Inventory (from `rul --help` and `src/bin/`):
+- **W (WebAssembly backend, now in the main plan):** `selfhost/wasm/wasm.rul` (W1 scalar core, W2 I/O
+  and regions) is done on branch `wasm-backend`. Remaining: full opcode coverage, the same golden
+  comparison as the other targets, and a WASI or host ABI decision for every `Sys*` op. There is no Rust
+  oracle for wasm bytes; behaviour is checked against `rul run` (Tier 0) and native stdout and exit code.
 
-  | Tool | What it does | Proposal |
+- **M8b (port ALL Rust to Rul, then M9 deletes it):** the goal is no Rust code left in the build,
+  tools, or tests. Size (lines): non-test Rust 122,420 in 63 files; tests 70,411 (src/*_tests.rs) and
+  5,667 (tests/*.rs). Work packages (WP) below are independent, each in its own directory under
+  `selfhost/` and its own git worktree and branch. A package is done when its Rust source is no longer
+  needed for its behaviour, and its tests are golden or check scripts in Rul.
+
+  | WP | Rust source (lines) | Target in Rul |
   |---|---|---|
-  | `rul check` (`--json`, `--module`, `--shared`) | verifier verdicts | Port: vfy exists. Add `--json` and module/shared modes. |
-  | `rul build` (`--target`, `--optimize`) | pack `.rul` to `.rl` and emit native binary | Port with M4–M6 targets. `--optimize` is later. |
-  | `rul run` (`--tier0`, `--diff-ro`) | execute; Tier 0 interpreter is the oracle | Port the Tier 0 interpreter; tests need it after Rust is gone. |
-  | `rul link` (`--shared`, `--entry`, `--cap`) | link modules into one `.rl` | Port with M7 (shared libraries). |
-  | `rul new` | scaffold a project | Port (small), or drop. |
-  | `rul inspect` | audit table of `.rl` / `.rul` | Port (developer tool). |
-  | `rul decompile [--compact]` | `.rl` to readable `.rul` text | Port. Needed for reading compiled code. |
-  | `rul optimize` (`-O`, `--compact`) | peephole optimizer | Defer; perf only. |
-  | `rul graph` (dot, mermaid, json) | export program DAG | Defer; optional. |
-  | `rul trace` | node-by-node telemetry | Defer; optional. |
-  | `rul autotune` | hardware schedule tuning | Decision needed. Currently fails without its input. |
-  | `rul report-issue` | drafts and submits GitHub issues | Drop from selfhost. It is a Rust-host tool. |
-  | `rul version` | print version | Port (trivial). |
-  | `rul-bench` (`src/bin/rul_bench.rs`) | benchmark harness | Defer until after M9. |
-  | `rul-mcp` (`src/bin/rul_mcp.rs`) | MCP server (19 resources, 12 tools) | Decision needed: drop, or keep as a separate project. |
+  | WP-verify | verifier.rs (10,717) | M2 rest: ffi_meta, rule 13, opcodes 121/106/141 (in progress) |
+  | WP-x64 | aot.rs x86_64 part (24,351 shared) | M3 rest: arena, RegionColumn, remaining opcodes |
+  | WP-arm | aot_aarch64.rs (18,668) | M4 AArch64 Linux |
+  | WP-mac | aot_macos.rs (2,169) | M5 Mach-O + libSystem + code signature |
+  | WP-win | aot_windows.rs (2,697), aot_windows_rt.rs (5,979) | M6 PE32+ and Win64 runtime |
+  | WP-shared | linker.rs (2,261), aot shared-lib parts | M7 .so, .dylib, .dll, C header |
+  | WP-runtime | ffi.rs, engine.rs (12,229), graph.rs, cas.rs | M8 sockets, channels, tasks, FFI |
+  | WP-tier0 | engine.rs (Tier 0 interpreter part) | Tier 0 oracle used by `rul run` and tests |
+  | WP-front | transpiler.rs (9,633), bytecode.rs (4,135) | `.rul` parse and `.rl` pack; asm/reader exist, finish gaps |
+  | WP-opt | optimizer.rs (3,547) | `optimize`, `-O` |
+  | WP-tools | inspect, decompile, graph, trace, autotune (lib.rs and bin parts) | developer CLI |
+  | WP-cli | src/bin/rul.rs, lib.rs (5,644) | command dispatch: check, build, run, link, new, version |
+  | WP-mcp | mcp.rs (3,233), mcp_catalog.rs, src/bin/rul_mcp.rs | MCP server |
+  | WP-bench | src/bin/rul_bench.rs, perf harness | benchmarks (after the rest) |
+  | WP-issue | issue_report.rs (4,366) | report-issue (network; use Rul net caps) |
+  | WP-tests | src/*_tests.rs (70,411), tests/*.rs (5,667), kani_proofs.rs, fuzz_harness.rs | converted to golden or check scripts; each behaviour kept |
+  | WP-wasm | (new) | wasm backend, W track above |
 
-  Also the Rust test suites (`tests/*.rs`, `src/*_tests.rs`, `src/kani_proofs.rs`, `src/fuzz_harness.rs`):
-  each behaviour they cover must have a selfhost check script, golden file, or an explicit drop decision
-  before M9.
+  Done when: no `.rs` file is needed by any build, run, or test script; `cargo` is not called anywhere;
+  every `rul` command has a Rul implementation (or an explicit decision to drop it, recorded here); and
+  every Rust test has a Rul golden or check equivalent.
 
-  Done when: every row above is "ported", "dropped by decision", or "deferred by decision", and every
-  Rust test suite is mapped to a selfhost check.
-
-- **M9:** Remove Rust: `src/`, `Cargo.toml`, `Cargo.lock`, `tests/*.rs`. Replace
+- **M9:** Remove Rust (only after every M8b work package is done): `src/`, `Cargo.toml`, `Cargo.lock`, `tests/*.rs`. Replace
   `.github/workflows/ci.yml` and `release.yml` (cargo-based today) with a selfhost pipeline
   first. `selfhost/golden/regen.sh` may keep using the Rust binary as a one-off tool; delete it
   with the rest once the golden set is frozen. Deletion needs a separate, explicit confirmation.
