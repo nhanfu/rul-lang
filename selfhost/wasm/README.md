@@ -131,3 +131,14 @@ little-endian bytes to stdout (see the `io` golden outputs). A program that ends
 no such bytes. The W2 tests therefore all end with `SysExit`. `wasm.rul` ends with `SysExit 0`, so the
 module it writes is exact. The backend does not emit the 8 result bytes on a normal return; that is a
 remaining item. Writing to a growable region with SysWrite is not used by the tests.
+
+## Check status (WP-wasm, P9)
+
+`selfhost/wasm/check_wasm.sh` builds the backend and the test images with the selfhost toolchain
+(no Rust) and compares each run with the Rust oracle goldens in `selfhost/golden/wasm`
+(recorded by `selfhost/golden/wasm/regen.sh` from `target/release/rul` only). Result: 50 same,
+0 different, 0 not ported.
+
+Not covered yet: `SysStat` (0x76); the f64 and columnar opcodes; channels, tasks, sockets and FFI (not
+in the wasm backend). There is no Rust oracle for wasm bytes, so the golden set compares behaviour
+(stdout, exit code, `rul run` result), not bytes.
