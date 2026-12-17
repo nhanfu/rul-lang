@@ -1,0 +1,101 @@
+# selfhost/opt/opt.rul: the single-pass SSA optimizer of the Rul compiler, written in Rul.
+#
+# Port of src/optimizer.rs (`optimize_program`, `optimize_ssa_unit`, `remap_frame_operands`,
+# `for_each_ssa_operand`, `is_dce_eligible`, `infer_unit_elems`). It reads one verified `.rl`
+# image on stdin and writes the optimized `.rl` image on stdout, byte for byte what
+# `rul optimize in.rl -o out.rl` writes. Passes per SSA unit (a `Func .. End` unit, or the whole
+# program when it has no Func): dead-code elimination (backward liveness), constant pooling
+# (ConstI64 and bit-identical ConstF64; duplicates at function entry or depth 0 are shared),
+# and sinking of single-use Cmp / MaskNot(Cmp) to the If or BrIf that consumes them.
+#
+# Operands are unit-relative (node 0 of a Func unit is the Func header), as in the Rust code.
+# The input must already verify (selfhost/build/vfy); the output is not verified here, the check
+# script runs the verifier on it. Errors print `ERR opt <what>` and exit 1.
+#
+# Regions: 0 = input image (stdin), 1 = output image, 2 = globals, 3 = frames (4 sets of 8 words
+# per node: IN, STAGE2, STAGE3, OUT; word 0 opcode, 1 type-lane byte, 2 schedule byte,
+# 3 proof_idx, 4 token word, 5 in_a, 6 in_b), 4 = per-node scratch arrays (9 arrays of CAPN),
+# 5 = constant-pool hash table (stamp, entry pairs), 6 = constant-pool entries (5 arrays).
+#
+# Generated parts: 1_data.rul (opcode tables, from gen_tables.py). gen.py assembles the parts
+# and writes the function declarations (ids, arities, footprints) into opt.rul.
+
+cap STDIO|DIVERGE
+default fg=0 pol=l1
+
+proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
+proof 2 rule=region_decl target=1 lo=0 hi=268435456 witness=u8:plain
+proof 3 rule=region_decl target=2 lo=0 hi=512 witness=i64:plain
+proof 4 rule=region_decl target=3 lo=0 hi=8388608 witness=i64:plain
+proof 5 rule=region_decl target=4 lo=0 hi=2359296 witness=i64:plain
+proof 6 rule=region_decl target=5 lo=0 hi=1048576 witness=i64:plain
+proof 7 rule=region_decl target=6 lo=0 hi=1310720 witness=i64:plain
+
+const CAPN = 262144
+const S2B = 262144
+const S3B = 524288
+const OUTB = 786432
+const HT = 524288
+const HT_MASK = 524287
+const SC_LIVE = 0
+const SC_ELEM = 262144
+const SC_MAP1 = 524288
+const SC_USE = 786432
+const SC_ORD = 1048576
+const SC_MAP2 = 1310720
+const SC_GMAP = 1572864
+const SC_COMP = 1835008
+const SC_ENTOF = 2097152
+const EN_COUNT = 0
+const EN_SRC = 262144
+const EN_DEPTH = 524288
+const EN_CANON = 786432
+const EN_SEEN = 1048576
+const G_N = 0
+const G_NA = 1
+const G_NP = 2
+const G_OUTNODE = 3
+const G_OUTN = 4
+const G_SERIAL = 5
+const G_NENT = 6
+const G_HASFUNC = 7
+const G_PROOF = 9
+const G_NODE = 10
+const G_CONST = 11
+const G_LINK = 12
+const G_FFI = 13
+const G_EXP = 14
+const G_CB = 15
+const G_LB = 16
+const G_FB = 17
+const G_EB = 18
+const G_MINOR = 19
+const G_CHAN = 64
+const G_RN = 20
+const OP_CONSTF64 = 0x02
+const OP_CONSTI64 = 0x05
+const OP_LOCALGET = 0x06
+const OP_CMPGT = 0x14
+const OP_CMPLT = 0x18
+const OP_CMPEQ = 0x19
+const OP_MASKNOT = 0x28
+const OP_CMPLTU = 0x39
+const OP_BLOCK = 0x50
+const OP_LOOP = 0x51
+const OP_IF = 0x52
+const OP_END = 0x54
+const OP_BRIF = 0x56
+const OP_FUNC = 0x57
+const OP_CALLARG = 0x5A
+const OP_SYSOPENAT = 0x72
+const OP_SYSSTAT = 0x76
+const OP_SYSSENDTO = 0x80
+const OP_SYSRECVFROM = 0x81
+const SENT = 0xFFFF
+const FNV_BASIS = -3750763034362895579
+const FNV_PRIME = 0x100000001b3
+const MAXN = 262144
+const K_NOOP = -1
+const OPT_DCE = 1
+const OPT_POOL = 0
+const OPT_SINK = 0

@@ -1,0 +1,2578 @@
+# selfhost/opt/opt.rul: the single-pass SSA optimizer of the Rul compiler, written in Rul.
+#
+# Port of src/optimizer.rs (`optimize_program`, `optimize_ssa_unit`, `remap_frame_operands`,
+# `for_each_ssa_operand`, `is_dce_eligible`, `infer_unit_elems`). It reads one verified `.rl`
+# image on stdin and writes the optimized `.rl` image on stdout, byte for byte what
+# `rul optimize in.rl -o out.rl` writes. Passes per SSA unit (a `Func .. End` unit, or the whole
+# program when it has no Func): dead-code elimination (backward liveness), constant pooling
+# (ConstI64 and bit-identical ConstF64; duplicates at function entry or depth 0 are shared),
+# and sinking of single-use Cmp / MaskNot(Cmp) to the If or BrIf that consumes them.
+#
+# Operands are unit-relative (node 0 of a Func unit is the Func header), as in the Rust code.
+# The input must already verify (selfhost/build/vfy); the output is not verified here, the check
+# script runs the verifier on it. Errors print `ERR opt <what>` and exit 1.
+#
+# Regions: 0 = input image (stdin), 1 = output image, 2 = globals, 3 = frames (4 sets of 8 words
+# per node: IN, STAGE2, STAGE3, OUT; word 0 opcode, 1 type-lane byte, 2 schedule byte,
+# 3 proof_idx, 4 token word, 5 in_a, 6 in_b), 4 = per-node scratch arrays (9 arrays of CAPN),
+# 5 = constant-pool hash table (stamp, entry pairs), 6 = constant-pool entries (5 arrays).
+#
+# Generated parts: 1_data.rul (opcode tables, from gen_tables.py). gen.py assembles the parts
+# and writes the function declarations (ids, arities, footprints) into opt.rul.
+
+cap STDIO|DIVERGE
+default fg=0 pol=l1
+
+proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
+proof 2 rule=region_decl target=1 lo=0 hi=268435456 witness=u8:plain
+proof 3 rule=region_decl target=2 lo=0 hi=512 witness=i64:plain
+proof 4 rule=region_decl target=3 lo=0 hi=8388608 witness=i64:plain
+proof 5 rule=region_decl target=4 lo=0 hi=2359296 witness=i64:plain
+proof 6 rule=region_decl target=5 lo=0 hi=1048576 witness=i64:plain
+proof 7 rule=region_decl target=6 lo=0 hi=1310720 witness=i64:plain
+
+const CAPN = 262144
+const S2B = 262144
+const S3B = 524288
+const OUTB = 786432
+const HT = 524288
+const HT_MASK = 524287
+const SC_LIVE = 0
+const SC_ELEM = 262144
+const SC_MAP1 = 524288
+const SC_USE = 786432
+const SC_ORD = 1048576
+const SC_MAP2 = 1310720
+const SC_GMAP = 1572864
+const SC_COMP = 1835008
+const SC_ENTOF = 2097152
+const EN_COUNT = 0
+const EN_SRC = 262144
+const EN_DEPTH = 524288
+const EN_CANON = 786432
+const EN_SEEN = 1048576
+const G_N = 0
+const G_NA = 1
+const G_NP = 2
+const G_OUTNODE = 3
+const G_OUTN = 4
+const G_SERIAL = 5
+const G_NENT = 6
+const G_HASFUNC = 7
+const G_PROOF = 9
+const G_NODE = 10
+const G_CONST = 11
+const G_LINK = 12
+const G_FFI = 13
+const G_EXP = 14
+const G_CB = 15
+const G_LB = 16
+const G_FB = 17
+const G_EB = 18
+const G_MINOR = 19
+const G_CHAN = 64
+const G_RN = 20
+const OP_CONSTF64 = 0x02
+const OP_CONSTI64 = 0x05
+const OP_LOCALGET = 0x06
+const OP_CMPGT = 0x14
+const OP_CMPLT = 0x18
+const OP_CMPEQ = 0x19
+const OP_MASKNOT = 0x28
+const OP_CMPLTU = 0x39
+const OP_BLOCK = 0x50
+const OP_LOOP = 0x51
+const OP_IF = 0x52
+const OP_END = 0x54
+const OP_BRIF = 0x56
+const OP_FUNC = 0x57
+const OP_CALLARG = 0x5A
+const OP_SYSOPENAT = 0x72
+const OP_SYSSTAT = 0x76
+const OP_SYSSENDTO = 0x80
+const OP_SYSRECVFROM = 0x81
+const SENT = 0xFFFF
+const FNV_BASIS = -3750763034362895579
+const FNV_PRIME = 0x100000001b3
+const MAXN = 262144
+const K_NOOP = -1
+const OPT_DCE = 1
+const OPT_POOL = 0
+const OPT_SINK = 0
+export func opt::b8 0
+export func opt::b16 1
+export func opt::b32 2
+export func opt::fget 3
+export func opt::fset 4
+export func opt::put8 5
+export func opt::fail 6
+export func opt::puts 7
+export func opt::putc 8
+export func opt::putnl 9
+export func opt::hx 10
+export func opt::scget 11
+export func opt::scset 12
+export func opt::vis 13
+export func opt::visns 14
+export func opt::nextop 15
+export func opt::visit 16
+export func opt::chanscalar 17
+export func opt::pk 18
+export func opt::mapv 19
+export func opt::mp16 20
+export func opt::mp16s 21
+export func opt::mp32s 22
+export func opt::remap 23
+export func opt::gget 24
+export func opt::gset 25
+export func opt::cpf 26
+export func opt::infer 27
+export func opt::elems 28
+export func opt::elig 29
+export func opt::live 30
+export func opt::enget 31
+export func opt::enset 32
+export func opt::ckey 33
+export func opt::samekey 34
+export func opt::hashkey 35
+export func opt::cins 36
+export func opt::cpass 37
+export func opt::hoistall 38
+export func opt::s2node 39
+export func opt::stage2 40
+export func opt::uses 41
+export func opt::pure1 42
+export func opt::iscmp 43
+export func opt::allpure 44
+export func opt::rot 45
+export func opt::cmpmove 46
+export func opt::sinkcond 47
+export func opt::sink 48
+export func opt::emit 49
+export func opt::put32 50
+export func opt::put64 51
+export func opt::fnvb 52
+export func opt::fnvq 53
+export func opt::fnvr 54
+export func opt::flush 55
+export func opt::hdr 56
+export func opt::loadn 57
+export func opt::chans 58
+export func opt::hasfunc 59
+export func opt::unit 60
+export func opt::remapall 61
+export func opt::run 62
+export func opt::cpyb 63
+export func opt::wrnodes 64
+export func opt::wrproofs 65
+export func opt::secfold 66
+export func opt::wrhash 67
+export func opt::write 68
+export func opt::ginit 69
+export func opt::outmap 70
+export func opt::main 71
+
+proof auto rule=func_sig target=opt::b8 lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::b16 lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::b32 lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::fget lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::fset lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::put8 lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::fail lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::puts lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::putc lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::putnl lo=0 hi=0 witness=i64
+proof auto rule=func_sig target=opt::hx lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::scget lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::scset lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::vis lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::visns lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::nextop lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::visit lo=4 hi=i64,i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::chanscalar lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::pk lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::mapv lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::mp16 lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::mp16s lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::mp32s lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::remap lo=4 hi=i64,i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::gget lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::gset lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::cpf lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::infer lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::elems lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::elig lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::live lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::enget lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::enset lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::ckey lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::samekey lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::hashkey lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::cins lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::cpass lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::hoistall lo=4 hi=i64,i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::s2node lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::stage2 lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::uses lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::pure1 lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::iscmp lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::allpure lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::rot lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::cmpmove lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::sinkcond lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::sink lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::emit lo=4 hi=i64,i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::put32 lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::put64 lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::fnvb lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::fnvq lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::fnvr lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::flush lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::hdr lo=0 hi=0 witness=i64
+proof auto rule=func_sig target=opt::loadn lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::chans lo=0 hi=0 witness=i64
+proof auto rule=func_sig target=opt::hasfunc lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::unit lo=4 hi=i64,i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::remapall lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::run lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::cpyb lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::wrnodes lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::wrproofs lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::secfold lo=4 hi=i64,i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::wrhash lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::write lo=2 hi=i64,i64 witness=i64
+proof auto rule=func_sig target=opt::ginit lo=1 hi=i64 witness=i64
+proof auto rule=func_sig target=opt::outmap lo=3 hi=i64,i64,i64 witness=i64
+proof auto rule=func_sig target=opt::main lo=0 hi=0 witness=i64
+
+func_region_effect func=opt::b8 slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::b16 slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::b32 slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::fget slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::fset slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::put8 slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::fail slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::puts slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::putc slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::putnl slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::hx slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::scget slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::scset slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::vis slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::visns slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::nextop slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::visit slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::chanscalar slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::pk slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::mapv slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::mp16 slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::mp16s slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::mp32s slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::remap slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::gget slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::gset slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::cpf slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::infer slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::elems slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::elig slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::live slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::enget slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::enset slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::ckey slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::samekey slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::hashkey slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::cins slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::cpass slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::hoistall slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::s2node slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::stage2 slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::uses slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::pure1 slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::iscmp slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::allpure slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::rot slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::cmpmove slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::sinkcond slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::sink slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::emit slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::put32 slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::put64 slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::fnvb slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::fnvq slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::fnvr slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::flush slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::hdr slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::loadn slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::chans slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::hasfunc slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::unit slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::remapall slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::run slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::cpyb slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::wrnodes slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::wrproofs slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::secfold slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::wrhash slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::write slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::ginit slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::outmap slots=0..=6 pre=owned post=owned
+func_region_effect func=opt::main slots=0..=6 pre=owned post=owned
+# Generated by selfhost/opt/gen_tables.py from src/optimizer.rs. One byte per opcode value.
+#   K_CLS: operand-visit class (for_each_ssa_operand arm, 0..20).
+#   K_DCE: 0 never eliminable, 1 always, 2 Div (F64 only), 3 Cast (see is_dce_eligible).
+#   K_ELEM: element inference class (infer_unit_elems arm): 1 f64, 2 i64, 3 mask, 4 arena,
+#           5 inherit in_a, 6 inherit in_b, 7 End, 8 own lane.
+data seg 0 {
+  K_ERR = "ERR opt "
+  K_HEXDIGITS = "0123456789abcdef"
+  K_CLS = hex "000000121000001000100000000000001414141414141414141412121212121214121214121414011212141414141414120000000000000014140000000000001200000000000000000000000000000000001213130012000f0507120600000010100010020000000000030400000000000a120a0a120e12120b0b0a140c0a0a0a0a120b0d111100000000141005120000080900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  K_DCE = hex "00000100000101000000000000000000010101020101010101010101010101010101010001010101010301010101010000000000000000000101000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  K_ELEM = hex "00040105060208060208000000000000050505050306010103030101010101010601010501030301030805050505050505000000000000000503000000000000050000000000000000000000000000000808080807080808080808080800000008020208080808080808080800000000020202020202020208020202020202020202020202020202020202020202020202080800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+}
+# ---------------------------------------------------------------- input bytes (region 0)
+
+# b8(off) -> byte at `off` of the input image
+Func opt::b8   # arity 1
+$b = RegionLoad u8x1 0 %0
+$v = Cast $b
+End $v
+
+# b16(off) -> little-endian u16 at `off`
+Func opt::b16   # arity 1
+$lo = Call opt::b8(%0)
+$o1 = Add %0 1
+$hi = Call opt::b8($o1)
+$sh = Shl $hi 8
+$v = BitOr $lo $sh
+End $v
+
+# b32(off) -> little-endian u32 at `off`
+Func opt::b32   # arity 1
+$lo = Call opt::b16(%0)
+$o2 = Add %0 2
+$hi = Call opt::b16($o2)
+$sh = Shl $hi 16
+$v = BitOr $lo $sh
+End $v
+
+# ---------------------------------------------------------------- frame words (region 3)
+
+# fget(i, f) -> word f of frame i
+Func opt::fget   # arity 2
+$m = Mul %0 8
+$x = Add $m %1
+$v = RegionLoad i64x1 3 $x
+End $v
+
+# fset(i, f, v): store word f of frame i
+Func opt::fset   # arity 3
+$m = Mul %0 8
+$x = Add $m %1
+RegionStore i64x1 3 $x %2
+End 0
+
+# ---------------------------------------------------------------- output bytes (region 1)
+
+# put8(pos, v): store the low byte of v at `pos` of the output image
+Func opt::put8   # arity 2
+$c = Cast u8x1 %1
+RegionStore u8x1 1 %0 $c
+End 0
+
+# fail(code): print `ERR opt <code>` on stderr and exit 1
+Func opt::fail   # arity 1
+RegionStore i64x1 2 128 0
+_ = Call opt::puts(K_ERR.off, K_ERR.len)
+_ = Call opt::hx(%0)
+_ = Call opt::putnl()
+$len = RegionLoad i64x1 2 128
+_ = SysWrite 2 1 0 $len
+SysExit 1
+End 0
+
+# puts(off, len): append `len` bytes of constant data at `off` to the output buffer
+Func opt::puts   # arity 2
+local %i = 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %1
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %0 %i
+$ch = ConstDataLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call opt::putc($chi)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# putc(c): append one byte to the output buffer (region 1; position in region 2 word 128)
+Func opt::putc   # arity 1
+$p = RegionLoad i64x1 2 128
+$cb = Cast u8x1 %0
+RegionStore u8x1 1 $p $cb
+$p1 = Add $p 1
+RegionStore i64x1 2 128 $p1
+End 0
+
+# putnl(): one newline
+Func opt::putnl   # arity 0
+_ = Call opt::putc(10)
+End 0
+
+# hx(v): 16 lowercase hex digits of v
+Func opt::hx   # arity 1
+local %i = 1
+%i = 15
+Block
+Loop
+$neg = CmpLt %i 0
+BrIf $neg 1
+$s = Mul %i 4
+$d = ShrU %0 $s
+$d4 = BitAnd $d 15
+$ix = Add $d4 K_HEXDIGITS.off
+$ch = ConstDataLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call opt::putc($chi)
+%i = Sub %i 1
+Br 0
+End
+End
+End 0
+# ---------------------------------------------------------------- scratch arrays (region 4)
+
+# scget(base, k): scratch word base+k
+Func opt::scget   # arity 2
+$ix = Add %0 %1
+$v = RegionLoad i64x1 4 $ix
+End $v
+
+# scset(base, k, v): store scratch word base+k
+Func opt::scset   # arity 3
+$ix = Add %0 %1
+RegionStore i64x1 4 $ix %2
+End 0
+
+# vis(mode, o, n): one operand o of the current node. mode 1 marks o live, mode 2 counts a use.
+# An o >= n is ignored, as the Rust code ignores an index outside its array.
+Func opt::vis   # arity 3
+$inr = CmpLt %1 %2
+If $inr
+  $m1 = CmpEq %0 1
+  If $m1
+    _ = Call opt::scset(SC_LIVE, %1, 1)
+  End
+  $m2 = CmpEq %0 2
+  If $m2
+    $u = Call opt::scget(SC_USE, %1)
+    $u1 = Add $u 1
+    _ = Call opt::scset(SC_USE, %1, $u1)
+  End
+End
+End 0
+
+# visns(mode, o, n): vis unless o is the CallArg sentinel
+Func opt::visns   # arity 3
+$ns = CmpEq %1 SENT
+$nn = MaskNot $ns
+If $nn
+  _ = Call opt::vis(%0, %1, %2)
+End
+End 0
+
+# nextop(sb, k, n): opcode of node k+1 of the unit, or K_NOOP past its end
+Func opt::nextop   # arity 3
+local %r = 3
+%r = K_NOOP
+$nx = Add %1 1
+$nxl = CmpLt $nx %2
+If $nxl
+  $nxi = Add %0 $nx
+  %r = Call opt::fget($nxi, 0)
+End
+End %r
+
+# ---------------------------------------------------------------- operand visit (for_each_ssa_operand)
+
+# visit(mode, sb, k, n): visit the SSA operands of node k of the set at sb (unit size n).
+# The arm is K_CLS[opcode] (21 arms, same order as for_each_ssa_operand); fields as in the Rust code.
+Func opt::visit   # arity 4
+local %ina = 4
+local %inb = 5
+local %nop = 6
+local %op = 7
+local %pidx = 8
+local %sel = 9
+$fi = Add %1 %2
+%op = Call opt::fget($fi, 0)
+%pidx = Call opt::fget($fi, 3)
+%ina = Call opt::fget($fi, 5)
+%inb = Call opt::fget($fi, 6)
+%nop = Call opt::nextop(%1, %2, %3)
+$ci = Add K_CLS.off %op
+$cb = ConstDataLoad u8x1 0 $ci
+$cls = Cast $cb
+$k1 = CmpEq $cls 1
+If $k1
+  $fb = BitAnd %5 65535
+  $fc = ShrU %5 16
+  _ = Call opt::vis(%0, %4, %3)
+  _ = Call opt::vis(%0, $fb, %3)
+  _ = Call opt::vis(%0, $fc, %3)
+End
+$k2 = CmpEq $cls 2
+If $k2
+  $i2 = BitAnd %5 65535
+  $v2 = ShrU %5 16
+  _ = Call opt::vis(%0, $i2, %3)
+  _ = Call opt::vis(%0, $v2, %3)
+End
+$k3 = CmpEq $cls 3
+If $k3
+  _ = Call opt::visns(%0, %5, %3)
+End
+$k4 = CmpEq $cls 4
+If $k4
+  $l4 = ShrU %4 16
+  _ = Call opt::visns(%0, $l4, %3)
+  _ = Call opt::vis(%0, %5, %3)
+End
+$k5 = CmpEq $cls 5
+If $k5
+  $a5 = BitAnd %5 65535
+  $b5 = ShrU %5 16
+  _ = Call opt::visns(%0, $a5, %3)
+  _ = Call opt::visns(%0, $b5, %3)
+End
+$k6 = CmpEq $cls 6
+If $k6
+  $idx6 = ShrU %4 16
+  _ = Call opt::vis(%0, $idx6, %3)
+  $a6 = BitAnd %5 65535
+  $b6 = ShrU %5 16
+  _ = Call opt::visns(%0, $a6, %3)
+  _ = Call opt::visns(%0, $b6, %3)
+End
+$k7 = CmpEq $cls 7
+If $k7
+  %sel = 0
+  $o7 = CmpEq %6 OP_SYSOPENAT
+  If $o7
+    %sel = 1
+  End
+  $s7 = CmpEq %6 OP_SYSSTAT
+  If $s7
+    %sel = 2
+  End
+  $r7a = CmpEq %6 OP_SYSSENDTO
+  $r7b = CmpEq %6 OP_SYSRECVFROM
+  $r7 = MaskOr $r7a $r7b
+  If $r7
+    %sel = 3
+  End
+  $p7 = CmpEq %8 1
+  If $p7
+    $a7 = BitAnd %4 65535
+    $b7 = ShrU %4 16
+    $c7 = BitAnd %5 65535
+    $d7 = ShrU %5 16
+    _ = Call opt::visns(%0, $a7, %3)
+    _ = Call opt::visns(%0, $b7, %3)
+    _ = Call opt::visns(%0, $c7, %3)
+    _ = Call opt::visns(%0, $d7, %3)
+  End
+  $np7 = MaskNot $p7
+  $e7 = CmpEq %9 1
+  $q7 = MaskAnd $np7 $e7
+  If $q7
+    $a8 = BitAnd %4 65535
+    $b8 = ShrU %4 16
+    $c8 = BitAnd %5 65535
+    $d8 = ShrU %5 16
+    _ = Call opt::vis(%0, $a8, %3)
+    _ = Call opt::vis(%0, $b8, %3)
+    _ = Call opt::vis(%0, $c8, %3)
+    _ = Call opt::vis(%0, $d8, %3)
+  End
+  $e9 = CmpEq %9 2
+  $q9 = MaskAnd $np7 $e9
+  If $q9
+    $a9 = BitAnd %4 65535
+    $b9 = ShrU %4 16
+    _ = Call opt::visns(%0, $a9, %3)
+    _ = Call opt::visns(%0, $b9, %3)
+    _ = Call opt::visns(%0, %5, %3)
+  End
+  $e10 = CmpEq %9 3
+  $q10 = MaskAnd $np7 $e10
+  If $q10
+    $aoff = ShrU %4 16
+    _ = Call opt::visns(%0, $aoff, %3)
+    _ = Call opt::visns(%0, %5, %3)
+  End
+  $e11 = CmpEq %9 0
+  $q11 = MaskAnd $np7 $e11
+  If $q11
+    _ = Call opt::visns(%0, %4, %3)
+    _ = Call opt::visns(%0, %5, %3)
+  End
+End
+$k8 = CmpEq $cls 8
+If $k8
+  $a12 = BitAnd %5 65535
+  $b12 = ShrU %5 16
+  _ = Call opt::vis(%0, $a12, %3)
+  _ = Call opt::vis(%0, $b12, %3)
+End
+$k9 = CmpEq $cls 9
+If $k9
+  $a13 = BitAnd %4 65535
+  $b13 = ShrU %4 16
+  $c13 = BitAnd %5 65535
+  $d13 = ShrU %5 16
+  _ = Call opt::visns(%0, $b13, %3)
+  _ = Call opt::visns(%0, $c13, %3)
+  _ = Call opt::visns(%0, $d13, %3)
+End
+$k10 = CmpEq $cls 10
+If $k10
+  $a14 = BitAnd %4 65535
+  $b14 = ShrU %4 16
+  $c14 = BitAnd %5 65535
+  $d14 = ShrU %5 16
+  _ = Call opt::vis(%0, $a14, %3)
+  _ = Call opt::vis(%0, $c14, %3)
+  _ = Call opt::vis(%0, $d14, %3)
+End
+$k11 = CmpEq $cls 11
+If $k11
+  $a15 = BitAnd %4 65535
+  $b15 = ShrU %4 16
+  _ = Call opt::vis(%0, $a15, %3)
+  _ = Call opt::vis(%0, $b15, %3)
+  _ = Call opt::vis(%0, %5, %3)
+End
+$k12 = CmpEq $cls 12
+If $k12
+  $fd12 = BitAnd %4 65535
+  _ = Call opt::vis(%0, $fd12, %3)
+  $ao12 = BitAnd %5 65535
+  $fl12 = ShrU %5 16
+  _ = Call opt::visns(%0, $ao12, %3)
+  _ = Call opt::vis(%0, $fl12, %3)
+End
+$k13 = CmpEq $cls 13
+If $k13
+  $ep13 = BitAnd %4 65535
+  _ = Call opt::vis(%0, $ep13, %3)
+  _ = Call opt::vis(%0, %5, %3)
+End
+$k14 = CmpEq $cls 14
+If $k14
+  $fd14 = BitAnd %4 65535
+  _ = Call opt::vis(%0, $fd14, %3)
+  $oo14 = ShrU %5 16
+  _ = Call opt::vis(%0, $oo14, %3)
+End
+$k15 = CmpEq $cls 15
+If $k15
+  $nz15 = CmpEq %4 0
+  $nn15 = MaskNot $nz15
+  If $nn15
+    _ = Call opt::vis(%0, %4, %3)
+  End
+End
+$k16 = CmpEq $cls 16
+If $k16
+  _ = Call opt::vis(%0, %5, %3)
+End
+$k17 = CmpEq $cls 17
+If $k17
+  $ch17 = Call opt::chanscalar(%4)
+  $chm17 = CmpEq $ch17 1
+  If $chm17
+    _ = Call opt::vis(%0, %5, %3)
+  End
+End
+$k18 = CmpEq $cls 18
+If $k18
+  _ = Call opt::vis(%0, %4, %3)
+End
+$k19 = CmpEq $cls 19
+If $k19
+  $nz19 = CmpEq %5 0
+  $nn19 = MaskNot $nz19
+  If $nn19
+    _ = Call opt::vis(%0, %4, %3)
+  End
+End
+$k20 = CmpEq $cls 20
+If $k20
+  _ = Call opt::vis(%0, %4, %3)
+  _ = Call opt::vis(%0, %5, %3)
+End
+End 0
+
+# chanscalar(slot): 1 when channel slot is a scalar channel (region 2 words 64..127), else 0
+Func opt::chanscalar   # arity 1
+local %r = 1
+%r = 0
+$inr = CmpLt %0 64
+If $inr
+  $ix = Add 64 %0
+  %r = RegionLoad i64x1 2 $ix
+End
+End %r
+# ---------------------------------------------------------------- operand remap (remap_frame_operands)
+
+# pk(lo, hi) = lo | hi << 16
+Func opt::pk   # arity 2
+$s = Shl %1 16
+$v = BitOr %0 $s
+End $v
+
+# mapv(mb, o, rn): new index of operand o through the map at scratch base mb (rn = map length).
+# Fails when o is out of range or was eliminated (Rust: OperandIndexOverflow).
+Func opt::mapv   # arity 3
+local %r = 3
+%r = K_NOOP
+$inr = CmpLt %1 %2
+If $inr
+  %r = Call opt::scget(%0, %1)
+End
+$bad = CmpLt %r 0
+If $bad
+  _ = Call opt::fail(1)
+End
+End %r
+
+# mp16(mb, o, rn): mapv, and the result must stay below the 16-bit sentinel
+Func opt::mp16   # arity 3
+$v = Call opt::mapv(%0, %1, %2)
+$big = CmpLt $v SENT
+$nb = MaskNot $big
+If $nb
+  _ = Call opt::fail(2)
+End
+End $v
+
+# mp16s(mb, o, rn): mp16 unless o is the sentinel (kept as is)
+Func opt::mp16s   # arity 3
+local %r = 3
+%r = SENT
+$ns = CmpEq %1 SENT
+$nn = MaskNot $ns
+If $nn
+  %r = Call opt::mp16(%0, %1, %2)
+End
+End %r
+
+# mp32s(mb, o, rn): mapv unless o is the sentinel (kept as is)
+Func opt::mp32s   # arity 3
+local %r = 3
+%r = SENT
+$ns = CmpEq %1 SENT
+$nn = MaskNot $ns
+If $nn
+  %r = Call opt::mapv(%0, %1, %2)
+End
+End %r
+
+# remap(sb, k, m, mb): rewrite the operands of node k of the set at sb (set length m) through the
+# map at scratch base mb; the map length (operand range) is G_RN. Next opcode from the same set.
+Func opt::remap   # arity 4
+local %ina = 4
+local %inb = 5
+local %ina2 = 6
+local %inb2 = 7
+local %nop = 8
+local %op = 9
+local %pidx = 10
+local %sel = 11
+$rn = Call opt::gget(G_RN)
+$fi = Add %0 %1
+%op = Call opt::fget($fi, 0)
+%pidx = Call opt::fget($fi, 3)
+%ina = Call opt::fget($fi, 5)
+%inb = Call opt::fget($fi, 6)
+%ina2 = %ina
+%inb2 = %inb
+%nop = Call opt::nextop(%0, %1, %2)
+$ci = Add K_CLS.off %op
+$cb = ConstDataLoad u8x1 0 $ci
+$cls = Cast $cb
+$k1 = CmpEq $cls 1
+If $k1
+  $lb = BitAnd %inb 65535
+  $hc = ShrU %inb 16
+  $nb = Call opt::mp16(%3, $lb, $rn)
+  $nc = Call opt::mp16(%3, $hc, $rn)
+  %ina2 = Call opt::mapv(%3, %ina, $rn)
+  %inb2 = Call opt::pk($nb, $nc)
+End
+$k2 = CmpEq $cls 2
+If $k2
+  $li = BitAnd %inb 65535
+  $hv = ShrU %inb 16
+  $ni = Call opt::mp16(%3, $li, $rn)
+  $nv = Call opt::mp16(%3, $hv, $rn)
+  %inb2 = Call opt::pk($ni, $nv)
+End
+$k3 = CmpEq $cls 3
+If $k3
+  $ns3 = CmpEq %inb SENT
+  $nn3 = MaskNot $ns3
+  If $nn3
+    %inb2 = Call opt::mapv(%3, %inb, $rn)
+  End
+End
+$k4 = CmpEq $cls 4
+If $k4
+  $sl4 = BitAnd %ina 65535
+  $hl4 = ShrU %ina 16
+  $nl4 = Call opt::mp16s(%3, $hl4, $rn)
+  %ina2 = Call opt::pk($sl4, $nl4)
+  %inb2 = Call opt::mapv(%3, %inb, $rn)
+End
+$k5 = CmpEq $cls 5
+If $k5
+  $l5 = BitAnd %inb 65535
+  $h5 = ShrU %inb 16
+  $n5a = Call opt::mp16s(%3, $l5, $rn)
+  $n5b = Call opt::mp16s(%3, $h5, $rn)
+  %inb2 = Call opt::pk($n5a, $n5b)
+End
+$k6 = CmpEq $cls 6
+If $k6
+  $t6 = BitAnd %ina 65535
+  $i6 = ShrU %ina 16
+  $ni6 = Call opt::mp16(%3, $i6, $rn)
+  %ina2 = Call opt::pk($t6, $ni6)
+  $l6 = BitAnd %inb 65535
+  $h6 = ShrU %inb 16
+  $n6a = Call opt::mp16s(%3, $l6, $rn)
+  $n6b = Call opt::mp16s(%3, $h6, $rn)
+  %inb2 = Call opt::pk($n6a, $n6b)
+End
+$k7 = CmpEq $cls 7
+If $k7
+  %sel = 0
+  $o7 = CmpEq %nop OP_SYSOPENAT
+  If $o7
+    %sel = 1
+  End
+  $s7 = CmpEq %nop OP_SYSSTAT
+  If $s7
+    %sel = 2
+  End
+  $r7a = CmpEq %nop OP_SYSSENDTO
+  $r7b = CmpEq %nop OP_SYSRECVFROM
+  $r7 = MaskOr $r7a $r7b
+  If $r7
+    %sel = 3
+  End
+  $p7 = CmpEq %pidx 1
+  $np7 = MaskNot $p7
+  If $p7
+    $a7 = BitAnd %ina 65535
+    $b7 = ShrU %ina 16
+    $c7 = BitAnd %inb 65535
+    $d7 = ShrU %inb 16
+    $na7 = Call opt::mp16s(%3, $a7, $rn)
+    $nb7 = Call opt::mp16s(%3, $b7, $rn)
+    $nc7 = Call opt::mp16s(%3, $c7, $rn)
+    $nd7 = Call opt::mp16s(%3, $d7, $rn)
+    %ina2 = Call opt::pk($na7, $nb7)
+    %inb2 = Call opt::pk($nc7, $nd7)
+  End
+  $e7a = CmpEq %sel 0
+  $q7a = MaskAnd $np7 $e7a
+  If $q7a
+    %ina2 = Call opt::mp32s(%3, %ina, $rn)
+    %inb2 = Call opt::mp32s(%3, %inb, $rn)
+  End
+  $e7b = CmpEq %sel 1
+  $q7b = MaskAnd $np7 $e7b
+  If $q7b
+    $a8 = BitAnd %ina 65535
+    $b8 = ShrU %ina 16
+    $c8 = BitAnd %inb 65535
+    $d8 = ShrU %inb 16
+    $na8 = Call opt::mp16(%3, $a8, $rn)
+    $nb8 = Call opt::mp16(%3, $b8, $rn)
+    $nc8 = Call opt::mp16(%3, $c8, $rn)
+    $nd8 = Call opt::mp16(%3, $d8, $rn)
+    %ina2 = Call opt::pk($na8, $nb8)
+    %inb2 = Call opt::pk($nc8, $nd8)
+  End
+  $e7c = CmpEq %sel 2
+  $q7c = MaskAnd $np7 $e7c
+  If $q7c
+    $a9 = BitAnd %ina 65535
+    $b9 = ShrU %ina 16
+    $na9 = Call opt::mp16s(%3, $a9, $rn)
+    $nb9 = Call opt::mp16s(%3, $b9, $rn)
+    %ina2 = Call opt::pk($na9, $nb9)
+    %inb2 = Call opt::mp32s(%3, %inb, $rn)
+  End
+  $e7d = CmpEq %sel 3
+  $q7d = MaskAnd $np7 $e7d
+  If $q7d
+    $sl10 = BitAnd %ina 65535
+    $hb10 = ShrU %ina 16
+    $nh10 = Call opt::mp16s(%3, $hb10, $rn)
+    %ina2 = Call opt::pk($sl10, $nh10)
+    %inb2 = Call opt::mp32s(%3, %inb, $rn)
+  End
+End
+$k8 = CmpEq $cls 8
+If $k8
+  $l8 = BitAnd %inb 65535
+  $h8 = ShrU %inb 16
+  $n8a = Call opt::mp16(%3, $l8, $rn)
+  $n8b = Call opt::mp16(%3, $h8, $rn)
+  %inb2 = Call opt::pk($n8a, $n8b)
+End
+$k9 = CmpEq $cls 9
+If $k9
+  $f9 = BitAnd %ina 65535
+  $h9 = ShrU %ina 16
+  $nh9 = Call opt::mp16s(%3, $h9, $rn)
+  %ina2 = Call opt::pk($f9, $nh9)
+  $l9 = BitAnd %inb 65535
+  $m9 = ShrU %inb 16
+  $n9a = Call opt::mp16s(%3, $l9, $rn)
+  $n9b = Call opt::mp16s(%3, $m9, $rn)
+  %inb2 = Call opt::pk($n9a, $n9b)
+End
+$k10 = CmpEq $cls 10
+If $k10
+  $l10 = BitAnd %ina 65535
+  $h10 = ShrU %ina 16
+  $n10a = Call opt::mp16(%3, $l10, $rn)
+  %ina2 = Call opt::pk($n10a, $h10)
+  $c10 = BitAnd %inb 65535
+  $d10 = ShrU %inb 16
+  $n10c = Call opt::mp16(%3, $c10, $rn)
+  $n10d = Call opt::mp16(%3, $d10, $rn)
+  %inb2 = Call opt::pk($n10c, $n10d)
+End
+$k11 = CmpEq $cls 11
+If $k11
+  $l11 = BitAnd %ina 65535
+  $h11 = ShrU %ina 16
+  $n11a = Call opt::mp16(%3, $l11, $rn)
+  $n11b = Call opt::mp16(%3, $h11, $rn)
+  %ina2 = Call opt::pk($n11a, $n11b)
+  %inb2 = Call opt::mapv(%3, %inb, $rn)
+End
+$k12 = CmpEq $cls 12
+If $k12
+  $fd12 = BitAnd %ina 65535
+  $sl12 = ShrU %ina 16
+  $nf12 = Call opt::mp16(%3, $fd12, $rn)
+  %ina2 = Call opt::pk($nf12, $sl12)
+  $ao12 = BitAnd %inb 65535
+  $fl12 = ShrU %inb 16
+  $na12 = Call opt::mp16s(%3, $ao12, $rn)
+  $nl12 = Call opt::mp16(%3, $fl12, $rn)
+  %inb2 = Call opt::pk($na12, $nl12)
+End
+$k13 = CmpEq $cls 13
+If $k13
+  $ep13 = BitAnd %ina 65535
+  $sl13 = ShrU %ina 16
+  $nep13 = Call opt::mp16(%3, $ep13, $rn)
+  %ina2 = Call opt::pk($nep13, $sl13)
+  %inb2 = Call opt::mapv(%3, %inb, $rn)
+End
+$k14 = CmpEq $cls 14
+If $k14
+  $fd14 = BitAnd %ina 65535
+  $ps14 = ShrU %ina 16
+  $nfd14 = Call opt::mp16(%3, $fd14, $rn)
+  %ina2 = Call opt::pk($nfd14, $ps14)
+  $os14 = BitAnd %inb 65535
+  $oo14 = ShrU %inb 16
+  $noo14 = Call opt::mp16(%3, $oo14, $rn)
+  %inb2 = Call opt::pk($os14, $noo14)
+End
+$k15 = CmpEq $cls 15
+If $k15
+  $nz15 = CmpEq %ina 0
+  $nn15 = MaskNot $nz15
+  If $nn15
+    %ina2 = Call opt::mapv(%3, %ina, $rn)
+  End
+End
+$k16 = CmpEq $cls 16
+If $k16
+  %inb2 = Call opt::mapv(%3, %inb, $rn)
+End
+$k17 = CmpEq $cls 17
+If $k17
+  $ch17 = Call opt::chanscalar(%ina)
+  $chm17 = CmpEq $ch17 1
+  If $chm17
+    %inb2 = Call opt::mapv(%3, %inb, $rn)
+  End
+End
+$k18 = CmpEq $cls 18
+If $k18
+  %ina2 = Call opt::mapv(%3, %ina, $rn)
+End
+$k19 = CmpEq $cls 19
+If $k19
+  $nz19 = CmpEq %inb 0
+  $nn19 = MaskNot $nz19
+  If $nn19
+    %ina2 = Call opt::mapv(%3, %ina, $rn)
+  End
+End
+$k20 = CmpEq $cls 20
+If $k20
+  %ina2 = Call opt::mapv(%3, %ina, $rn)
+  %inb2 = Call opt::mapv(%3, %inb, $rn)
+End
+_ = Call opt::fset($fi, 5, %ina2)
+_ = Call opt::fset($fi, 6, %inb2)
+End 0
+# ---------------------------------------------------------------- globals (region 2)
+
+# gget(i) / gset(i, v): global word i
+Func opt::gget   # arity 1
+$v = RegionLoad i64x1 2 %0
+End $v
+
+Func opt::gset   # arity 2
+RegionStore i64x1 2 %0 %1
+End 0
+
+# cpf(src, dst): copy the seven words of frame src (set-relative index) to frame dst
+Func opt::cpf   # arity 2
+$o0 = Call opt::fget(%0, 0)
+_ = Call opt::fset(%1, 0, $o0)
+$o1 = Call opt::fget(%0, 1)
+_ = Call opt::fset(%1, 1, $o1)
+$o2 = Call opt::fget(%0, 2)
+_ = Call opt::fset(%1, 2, $o2)
+$o3 = Call opt::fget(%0, 3)
+_ = Call opt::fset(%1, 3, $o3)
+$o4 = Call opt::fget(%0, 4)
+_ = Call opt::fset(%1, 4, $o4)
+$o5 = Call opt::fget(%0, 5)
+_ = Call opt::fset(%1, 5, $o5)
+$o6 = Call opt::fget(%0, 6)
+_ = Call opt::fset(%1, 6, $o6)
+End 0
+
+# ---------------------------------------------------------------- element types (infer_unit_elems)
+
+# infer(s, k): element type of node k of the unit at frame s, using the entries already in SC_ELEM
+Func opt::infer   # arity 2
+local %r = 2
+$fi = Add %0 %1
+$op = Call opt::fget($fi, 0)
+$ln = Call opt::fget($fi, 1)
+$own = ShrU $ln 4
+%r = $own
+$ci = Add K_ELEM.off $op
+$cb = ConstDataLoad u8x1 0 $ci
+$cls = Cast $cb
+$ina = Call opt::fget($fi, 5)
+$inb = Call opt::fget($fi, 6)
+local %ea = 3
+%ea = $own
+local %eb = 4
+%eb = $own
+$ial = CmpLt $ina %1
+If $ial
+  %ea = Call opt::scget(SC_ELEM, $ina)
+End
+$ibl = CmpLt $inb %1
+If $ibl
+  %eb = Call opt::scget(SC_ELEM, $inb)
+End
+$k1 = CmpEq $cls 1
+If $k1
+  %r = 1
+End
+$k2 = CmpEq $cls 2
+If $k2
+  %r = 2
+End
+$k3 = CmpEq $cls 3
+If $k3
+  %r = 3
+End
+$k4 = CmpEq $cls 4
+If $k4
+  %r = 1
+  $nar = Call opt::gget(G_NA)
+  $ina4 = CmpLt $ina $nar
+  If $ina4
+    $am = Mul $ina 16
+    $ao = Add $am 72
+    $al = Call opt::b8($ao)
+    %r = ShrU $al 4
+  End
+End
+$k5 = CmpEq $cls 5
+If $k5
+  %r = %ea
+End
+$k6 = CmpEq $cls 6
+If $k6
+  %r = %eb
+End
+$k7 = CmpEq $cls 7
+If $k7
+  $nz7 = CmpEq $inb 0
+  $nn7 = MaskNot $nz7
+  If $nn7
+    %r = %ea
+  End
+End
+_ = Call opt::scset(SC_ELEM, %1, %r)
+End 0
+
+# elems(s, n): element types of the whole unit
+Func opt::elems   # arity 2
+local %k = 2
+%k = 0
+Block
+Loop
+$c = CmpLt %k %1
+$st = MaskNot $c
+BrIf $st 1
+$e = Call opt::infer(%0, %k)
+%k = Add %k 1
+Br 0
+End
+End
+End 0
+
+# ---------------------------------------------------------------- dead-code elimination (is_dce_eligible)
+
+# elig(sb, k, n): 1 when node k of the set at sb is pure, non-trapping and has no proof or token
+Func opt::elig   # arity 3
+local %r = 3
+%r = 0
+$fi = Add %0 %1
+$tok = Call opt::fget($fi, 4)
+$pidx = Call opt::fget($fi, 3)
+$t0 = CmpEq $tok 0
+$p0 = CmpEq $pidx 0
+$pure = MaskAnd $t0 $p0
+If $pure
+  $op = Call opt::fget($fi, 0)
+  $di = Add K_DCE.off $op
+  $db = ConstDataLoad u8x1 0 $di
+  $dce = Cast $db
+  $d1 = CmpEq $dce 1
+  If $d1
+    %r = 1
+  End
+  $d2 = CmpEq $dce 2
+  If $d2
+    $ek = Call opt::scget(SC_ELEM, %1)
+    $ekf = CmpEq $ek 1
+    If $ekf
+      %r = 1
+    End
+  End
+  $d3 = CmpEq $dce 3
+  If $d3
+    $ln = Call opt::fget($fi, 1)
+    $own = ShrU $ln 4
+    $ownf = CmpEq $own 1
+    If $ownf
+      %r = 1
+    End
+    $ina = Call opt::fget($fi, 5)
+    $il = CmpLt $ina %2
+    If $il
+      $sel = Call opt::scget(SC_ELEM, $ina)
+      $sne = CmpEq $sel 1
+      $snn = MaskNot $sne
+      If $snn
+        %r = 1
+      End
+    End
+  End
+End
+End %r
+
+# live(s, n, root): backward liveness over the unit (SC_LIVE)
+Func opt::live   # arity 3
+local %k = 3
+%k = 0
+Block
+Loop
+$c = CmpLt %k %1
+$st = MaskNot $c
+BrIf $st 1
+_ = Call opt::scset(SC_LIVE, %k, 0)
+%k = Add %k 1
+Br 0
+End
+End
+$rl = CmpLt %2 %1
+$rnn = CmpLt K_NOOP %2
+$rok = MaskAnd $rl $rnn
+If $rok
+  _ = Call opt::scset(SC_LIVE, %2, 1)
+End
+%k = 0
+Block
+Loop
+$c2 = CmpLt %k %1
+$st2 = MaskNot $c2
+BrIf $st2 1
+$e = Call opt::elig(%0, %k, %1)
+$ne = CmpEq $e 0
+$doff = CmpEq OPT_DCE 0
+$ne2 = MaskOr $ne $doff
+If $ne2
+  _ = Call opt::scset(SC_LIVE, %k, 1)
+End
+%k = Add %k 1
+Br 0
+End
+End
+%k = %1
+Block
+Loop
+$c3 = CmpLt 0 %k
+$st3 = MaskNot $c3
+BrIf $st3 1
+%k = Sub %k 1
+$lv = Call opt::scget(SC_LIVE, %k)
+$lvn = CmpEq $lv 1
+If $lvn
+  _ = Call opt::visit(1, %0, %k, %1)
+End
+Br 0
+End
+End
+End 0
+# ---------------------------------------------------------------- constant pooling (pass 2)
+
+# enget(f, e) / enset(f, e, v): entry word f + e (f = EN_COUNT, EN_SRC, EN_DEPTH, EN_CANON, EN_SEEN)
+Func opt::enget   # arity 2
+$ix = Add %0 %1
+$v = RegionLoad i64x1 6 $ix
+End $v
+
+Func opt::enset   # arity 3
+$ix = Add %0 %1
+RegionStore i64x1 6 $ix %2
+End 0
+
+# ckey(s, k): 1 when node k is a ConstI64 or ConstF64 with proof 0 and the PURE token
+Func opt::ckey   # arity 2
+local %r = 2
+%r = 0
+$fi = Add %0 %1
+$op = Call opt::fget($fi, 0)
+$c1 = CmpEq $op OP_CONSTI64
+$c2 = CmpEq $op OP_CONSTF64
+$cc = MaskOr $c1 $c2
+$pidx = Call opt::fget($fi, 3)
+$tok = Call opt::fget($fi, 4)
+$p0 = CmpEq $pidx 0
+$t0 = CmpEq $tok 0
+$a = MaskAnd $cc $p0
+$b0 = MaskAnd $a $t0
+$pool = CmpEq OPT_POOL 1
+$b = MaskAnd $b0 $pool
+If $b
+  %r = 1
+End
+End %r
+
+# samekey(i, j): 1 when frames i and j have the same opcode, type lane, schedule and operands
+Func opt::samekey   # arity 2
+local %r = 2
+%r = 0
+$o1 = Call opt::fget(%0, 0)
+$o2 = Call opt::fget(%1, 0)
+$e0 = CmpEq $o1 $o2
+$l1 = Call opt::fget(%0, 1)
+$l2 = Call opt::fget(%1, 1)
+$e1 = CmpEq $l1 $l2
+$s1 = Call opt::fget(%0, 2)
+$s2 = Call opt::fget(%1, 2)
+$e2 = CmpEq $s1 $s2
+$a1 = Call opt::fget(%0, 5)
+$a2 = Call opt::fget(%1, 5)
+$e3 = CmpEq $a1 $a2
+$b1 = Call opt::fget(%0, 6)
+$b2 = Call opt::fget(%1, 6)
+$e4 = CmpEq $b1 $b2
+$m1 = MaskAnd $e0 $e1
+$m2 = MaskAnd $m1 $e2
+$m3 = MaskAnd $m2 $e3
+$m4 = MaskAnd $m3 $e4
+If $m4
+  %r = 1
+End
+End %r
+
+# hashkey(s, k): hash slot of the constant key of node k, masked to the table size
+Func opt::hashkey   # arity 2
+$fi = Add %0 %1
+$op = Call opt::fget($fi, 0)
+$ln = Call opt::fget($fi, 1)
+$sc = Call opt::fget($fi, 2)
+$a = Call opt::fget($fi, 5)
+$b = Call opt::fget($fi, 6)
+$h1 = Mul $op 7919
+$h2 = Mul $ln 104729
+$h3 = Mul $sc 1299709
+$h4 = Mul $a 40503
+$h5 = Mul $b 2654435761
+$s1 = Add $h1 $h2
+$s2 = Add $s1 $h3
+$s3 = Add $s2 $h4
+$s4 = Add $s3 $h5
+$h = BitAnd $s4 HT_MASK
+End $h
+
+# cins(s, k, depth): entry of the constant key of node k in this unit; a new entry when unseen.
+# Table region 5: slot h holds (stamp, entry); a slot whose stamp is not the unit serial is empty.
+Func opt::cins   # arity 3
+local %h = 3
+local %e = 4
+%e = 0
+%h = Call opt::hashkey(%0, %1)
+$serial = Call opt::gget(G_SERIAL)
+$ik = Add %0 %1
+Block
+Loop
+$si = Mul %h 2
+$stamp = RegionLoad i64x1 5 $si
+$occ = CmpEq $stamp $serial
+$empty = MaskNot $occ
+BrIf $empty 1
+$ei = Add $si 1
+$ent = RegionLoad i64x1 5 $ei
+$src = Call opt::enget(EN_SRC, $ent)
+$ii = Add %0 $src
+$same = Call opt::samekey($ii, $ik)
+$sm = CmpEq $same 1
+BrIf $sm 1
+%h = Add %h 1
+%h = BitAnd %h HT_MASK
+Br 0
+End
+End
+$si2 = Mul %h 2
+$st2 = RegionLoad i64x1 5 $si2
+$f2 = CmpEq $st2 $serial
+If $f2
+  $ei2 = Add $si2 1
+  $e2 = RegionLoad i64x1 5 $ei2
+  %e = $e2
+  $cnt = Call opt::enget(EN_COUNT, %e)
+  $cnt1 = Add $cnt 1
+  _ = Call opt::enset(EN_COUNT, %e, $cnt1)
+End
+$nf2 = MaskNot $f2
+If $nf2
+  $ne = Call opt::gget(G_NENT)
+  %e = $ne
+  $ne1 = Add $ne 1
+  _ = Call opt::gset(G_NENT, $ne1)
+  RegionStore i64x1 5 $si2 $serial
+  $ei3 = Add $si2 1
+  RegionStore i64x1 5 $ei3 %e
+  _ = Call opt::enset(EN_COUNT, %e, 1)
+  _ = Call opt::enset(EN_SRC, %e, %1)
+  _ = Call opt::enset(EN_DEPTH, %e, %2)
+  _ = Call opt::enset(EN_CANON, %e, K_NOOP)
+  _ = Call opt::enset(EN_SEEN, %e, 0)
+End
+End %e
+
+# cpass(s, n): pass 2 over the live nodes of the unit: entries per constant key, ENTOF per node
+Func opt::cpass   # arity 2
+local %k = 2
+local %depth = 3
+local %e = 4
+_ = Call opt::gset(G_NENT, 0)
+$sr = Call opt::gget(G_SERIAL)
+$sr1 = Add $sr 1
+_ = Call opt::gset(G_SERIAL, $sr1)
+%k = 0
+%depth = 0
+Block
+Loop
+$c = CmpLt %k %1
+$st = MaskNot $c
+BrIf $st 1
+$lv = Call opt::scget(SC_LIVE, %k)
+$lvm = CmpEq $lv 1
+If $lvm
+  $ck = Call opt::ckey(%0, %k)
+  $ckm = CmpEq $ck 1
+  If $ckm
+    %e = Call opt::cins(%0, %k, %depth)
+    _ = Call opt::scset(SC_ENTOF, %k, %e)
+  End
+End
+$fi = Add %0 %k
+$op = Call opt::fget($fi, 0)
+$ob = CmpEq $op OP_BLOCK
+$ol = CmpEq $op OP_LOOP
+$oi = CmpEq $op OP_IF
+$oo1 = MaskOr $ob $ol
+$oo = MaskOr $oo1 $oi
+If $oo
+  %depth = Add %depth 1
+End
+$oe = CmpEq $op OP_END
+If $oe
+  %depth = Sub %depth 1
+End
+%k = Add %k 1
+Br 0
+End
+End
+End 0
+
+# ---------------------------------------------------------------- stage 2: keep live nodes, share constants
+
+# hoistall(s, isf, n, m): hoisted duplicate constants (count >= 2, and at depth > 0 or in a
+# function), each copied to stage 2 at m. Done only when n + hoist count <= 65000.
+Func opt::hoistall   # arity 4
+local %hc = 4
+local %e = 5
+local %m = 6
+local %cnt = 7
+%hc = 0
+%m = %3
+%e = 0
+$ne0 = Call opt::gget(G_NENT)
+Block
+Loop
+$c = CmpLt %e $ne0
+$st = MaskNot $c
+BrIf $st 1
+$cnt0 = Call opt::enget(EN_COUNT, %e)
+$two = CmpLt 1 $cnt0
+$dep = Call opt::enget(EN_DEPTH, %e)
+$d1 = CmpLt 0 $dep
+$isf1 = CmpEq %1 1
+$dd = MaskOr $d1 $isf1
+$hm = MaskAnd $two $dd
+If $hm
+  %hc = Add %hc 1
+End
+%e = Add %e 1
+Br 0
+End
+End
+$tot = Add %2 %hc
+$allow = CmpLt $tot 65001
+If $allow
+  %e = 0
+  Block
+  Loop
+  $c2 = CmpLt %e $ne0
+  $st2 = MaskNot $c2
+  BrIf $st2 1
+  $cnt1 = Call opt::enget(EN_COUNT, %e)
+  $two1 = CmpLt 1 $cnt1
+  $dep1 = Call opt::enget(EN_DEPTH, %e)
+  $d11 = CmpLt 0 $dep1
+  $isf2 = CmpEq %1 1
+  $dd1 = MaskOr $d11 $isf2
+  $hm1 = MaskAnd $two1 $dd1
+  If $hm1
+    _ = Call opt::enset(EN_CANON, %e, %m)
+    $src1 = Call opt::enget(EN_SRC, %e)
+    $ab = Add %0 $src1
+    $dst1 = Add S2B %m
+    _ = Call opt::cpf($ab, $dst1)
+    %m = Add %m 1
+  End
+  %e = Add %e 1
+  Br 0
+  End
+  End
+End
+End %m
+
+# s2node(s, k, m): stage 2 for node k of the unit at s; returns the new stage 2 length
+Func opt::s2node   # arity 3
+local %dn = 3
+local %r = 4
+%dn = 0
+%r = %2
+$lv = Call opt::scget(SC_LIVE, %1)
+$lvm = CmpEq $lv 1
+$ck = Call opt::ckey(%0, %1)
+$ckm = CmpEq $ck 1
+$lk = MaskAnd $lvm $ckm
+If $lk
+  $e = Call opt::scget(SC_ENTOF, %1)
+  $cnt = Call opt::enget(EN_COUNT, $e)
+  $two = CmpLt 1 $cnt
+  If $two
+    $canon = Call opt::enget(EN_CANON, $e)
+    $hascanon = CmpLt K_NOOP $canon
+    If $hascanon
+      _ = Call opt::scset(SC_MAP1, %1, $canon)
+      %dn = 1
+    End
+    $nocanon = CmpEq $canon K_NOOP
+    $dep = Call opt::enget(EN_DEPTH, $e)
+    $dep0 = CmpEq $dep 0
+    $cz = MaskAnd $nocanon $dep0
+    If $cz
+      _ = Call opt::enset(EN_CANON, $e, %2)
+      _ = Call opt::scset(SC_MAP1, %1, %2)
+      $src = Add %0 %1
+      $dst = Add S2B %2
+      _ = Call opt::cpf($src, $dst)
+      %r = Add %2 1
+      %dn = 1
+    End
+  End
+End
+$dnz = CmpEq %dn 0
+$push = MaskAnd $lvm $dnz
+If $push
+  _ = Call opt::scset(SC_MAP1, %1, %2)
+  $src2 = Add %0 %1
+  $dst2 = Add S2B %2
+  _ = Call opt::cpf($src2, $dst2)
+  %r = Add %2 1
+End
+End %r
+
+# stage2(s, isf, n): build stage 2 of the unit (Func header first when isf); returns its length
+Func opt::stage2   # arity 3
+local %m = 3
+local %k = 4
+%m = 0
+%k = 0
+Block
+Loop
+$c = CmpLt %k %2
+$st = MaskNot $c
+BrIf $st 1
+_ = Call opt::scset(SC_MAP1, %k, K_NOOP)
+%k = Add %k 1
+Br 0
+End
+End
+$isf = CmpEq %1 1
+If $isf
+  _ = Call opt::cpf(%0, S2B)
+  _ = Call opt::scset(SC_MAP1, 0, 0)
+  %m = 1
+End
+%m = Call opt::hoistall(%0, %1, %2, %m)
+%k = 0
+If $isf
+  %k = 1
+End
+Block
+Loop
+$c2 = CmpLt %k %2
+$st2 = MaskNot $c2
+BrIf $st2 1
+%m = Call opt::s2node(%0, %k, %m)
+%k = Add %k 1
+Br 0
+End
+End
+End %m
+
+# uses(m, root, n): use counts over stage 2 (SC_USE); the output root counts once
+Func opt::uses   # arity 3
+local %i = 3
+%i = 0
+Block
+Loop
+$c = CmpLt %i %0
+$st = MaskNot $c
+BrIf $st 1
+_ = Call opt::scset(SC_USE, %i, 0)
+%i = Add %i 1
+Br 0
+End
+End
+$rl = CmpLt %1 %2
+$rn = CmpLt K_NOOP %1
+$rok = MaskAnd $rl $rn
+If $rok
+  $r = Call opt::scget(SC_MAP1, %1)
+  $rr = CmpLt $r %0
+  $rr2 = CmpLt K_NOOP $r
+  $rok2 = MaskAnd $rr $rr2
+  If $rok2
+    $u = Call opt::scget(SC_USE, $r)
+    $u1 = Add $u 1
+    _ = Call opt::scset(SC_USE, $r, $u1)
+  End
+End
+%i = 0
+Block
+Loop
+$c2 = CmpLt %i %0
+$st2 = MaskNot $c2
+BrIf $st2 1
+_ = Call opt::visit(2, S2B, %i, %0)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# pure1(i): 1 when the stage 2 node at index i is a pure intervening node (const or LocalGet, PURE, proof 0)
+Func opt::pure1   # arity 1
+local %r = 1
+%r = 0
+$fi = Add S2B %0
+$op = Call opt::fget($fi, 0)
+$tok = Call opt::fget($fi, 4)
+$pidx = Call opt::fget($fi, 3)
+$t0 = CmpEq $tok 0
+$p0 = CmpEq $pidx 0
+$tp = MaskAnd $t0 $p0
+$c1 = CmpEq $op OP_CONSTI64
+$c2 = CmpEq $op OP_CONSTF64
+$c3 = CmpEq $op OP_LOCALGET
+$c12 = MaskOr $c1 $c2
+$c123 = MaskOr $c12 $c3
+$okp = MaskAnd $tp $c123
+If $okp
+  %r = 1
+End
+End %r
+
+# iscmp(op): 1 for CmpGt, CmpLt, CmpEq, CmpLtU
+Func opt::iscmp   # arity 1
+local %r = 1
+%r = 0
+$a = CmpEq %0 OP_CMPGT
+$b = CmpEq %0 OP_CMPLT
+$c = CmpEq %0 OP_CMPEQ
+$d = CmpEq %0 OP_CMPLTU
+$ab = MaskOr $a $b
+$cd = MaskOr $c $d
+$any = MaskOr $ab $cd
+If $any
+  %r = 1
+End
+End %r
+
+# allpure(lo, hi, skip): 1 when every stage 2 node in [lo, hi) is skip or pure1
+Func opt::allpure   # arity 3
+local %r = 3
+local %j = 4
+%r = 1
+%j = %0
+Block
+Loop
+$c = CmpLt %j %1
+$st = MaskNot $c
+BrIf $st 1
+$eq = CmpEq %j %2
+$p = Call opt::pure1(%j)
+$pm = CmpEq $p 1
+$ok = MaskOr $eq $pm
+$nok = MaskNot $ok
+If $nok
+  %r = 0
+End
+%j = Add %j 1
+Br 0
+End
+End
+End %r
+
+# rot(cond, idx): move ORD[cond] to idx-1, shifting ORD[cond+1..idx) down by one (slice rotate_left)
+Func opt::rot   # arity 2
+local %t = 2
+local %j = 3
+%t = Call opt::scget(SC_ORD, %0)
+%j = %0
+$im1 = Sub %1 1
+Block
+Loop
+$c = CmpLt %j $im1
+$st = MaskNot $c
+BrIf $st 1
+$jn = Add %j 1
+$v = Call opt::scget(SC_ORD, $jn)
+_ = Call opt::scset(SC_ORD, %j, $v)
+%j = Add %j 1
+Br 0
+End
+End
+_ = Call opt::scset(SC_ORD, $im1, %t)
+End 0
+
+# cmpmove(cmp, cond, idx): pure nodes of (cmp, idx) keep their order, then cmp, then cond
+Func opt::cmpmove   # arity 3
+local %wp = 3
+local %j = 4
+%wp = %0
+%j = Add %0 1
+Block
+Loop
+$c = CmpLt %j %2
+$st = MaskNot $c
+BrIf $st 1
+$ne = CmpEq %j %1
+$nn = MaskNot $ne
+If $nn
+  _ = Call opt::scset(SC_ORD, %wp, %j)
+  %wp = Add %wp 1
+End
+%j = Add %j 1
+Br 0
+End
+End
+_ = Call opt::scset(SC_ORD, %wp, %0)
+$wp1 = Add %wp 1
+_ = Call opt::scset(SC_ORD, $wp1, %1)
+End 0
+
+# sinkcond(cond, idx): the If/BrIf at idx consumes cond (single use); returns 1 when it was moved
+Func opt::sinkcond   # arity 2
+local %r = 2
+%r = 0
+$fc = Add S2B %0
+$cop = Call opt::fget($fc, 0)
+$ctok = Call opt::fget($fc, 4)
+$cp = Call opt::fget($fc, 3)
+$ct0 = CmpEq $ctok 0
+$cp0 = CmpEq $cp 0
+$ctp = MaskAnd $ct0 $cp0
+$isc = Call opt::iscmp($cop)
+$iscm = CmpEq $isc 1
+$cmpok = MaskAnd $iscm $ctp
+If $cmpok
+  $adj = Add %0 1
+  $notadj = CmpEq $adj %1
+  $nadj = MaskNot $notadj
+  If $nadj
+    $ap = Call opt::allpure($adj, %1, K_NOOP)
+    $apm = CmpEq $ap 1
+    If $apm
+      _ = Call opt::rot(%0, %1)
+      %r = 1
+    End
+  End
+End
+$isn = CmpEq $cop OP_MASKNOT
+$nt = MaskAnd $isn $ctp
+If $nt
+  $cmp = Call opt::fget($fc, 5)
+  $cl = CmpLt $cmp %0
+  If $cl
+    $cu = Call opt::scget(SC_USE, $cmp)
+    $cu1 = CmpEq $cu 1
+    If $cu1
+      $fm = Add S2B $cmp
+      $mop = Call opt::fget($fm, 0)
+      $mtok = Call opt::fget($fm, 4)
+      $mp = Call opt::fget($fm, 3)
+      $mt0 = CmpEq $mtok 0
+      $mp0 = CmpEq $mp 0
+      $mtp = MaskAnd $mt0 $mp0
+      $misc = Call opt::iscmp($mop)
+      $misc1 = CmpEq $misc 1
+      $mok = MaskAnd $misc1 $mtp
+      If $mok
+        $a1 = Add $cmp 1
+        $adj1 = CmpEq $a1 %0
+        $b1 = Add %0 1
+        $adj2 = CmpEq $b1 %1
+        $adjboth = MaskAnd $adj1 $adj2
+        $nboth = MaskNot $adjboth
+        If $nboth
+          $ap2 = Call opt::allpure($a1, %1, %0)
+          $ap2m = CmpEq $ap2 1
+          If $ap2m
+            _ = Call opt::cmpmove($cmp, %0, %1)
+            %r = 1
+          End
+        End
+      End
+    End
+  End
+End
+End %r
+
+# sink(m): branch sinking over stage 2 (SC_ORD is the new order); returns the number of moves
+Func opt::sink   # arity 1
+local %sunk = 1
+local %i = 2
+local %bop = 3
+%sunk = 0
+$son = CmpEq OPT_SINK 1
+If $son
+%i = 0
+Block
+Loop
+$c = CmpLt %i %0
+$st = MaskNot $c
+BrIf $st 1
+_ = Call opt::scset(SC_ORD, %i, %i)
+%i = Add %i 1
+Br 0
+End
+End
+%i = 0
+Block
+Loop
+$c2 = CmpLt %i %0
+$st2 = MaskNot $c2
+BrIf $st2 1
+$fi = Add S2B %i
+%bop = Call opt::fget($fi, 0)
+$b1 = CmpEq %bop OP_IF
+$b2 = CmpEq %bop OP_BRIF
+$isb = MaskOr $b1 $b2
+If $isb
+  $cond = Call opt::fget($fi, 5)
+  $cl = CmpLt $cond %i
+  If $cl
+    $cu = Call opt::scget(SC_USE, $cond)
+    $cu1 = CmpEq $cu 1
+    If $cu1
+      $d = Call opt::sinkcond($cond, %i)
+      %sunk = Add %sunk $d
+    End
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+End
+End %sunk
+
+# emit(s, n, m, sunk): append the unit's stage 2 (or stage 3, after the sink permutation) to OUT
+# and map the unit's nodes through GMAP
+Func opt::emit   # arity 4
+local %nb = 4
+local %i = 5
+local %mp = 6
+local %cc = 7
+$nbv = Call opt::gget(G_OUTN)
+%nb = $nbv
+%i = 0
+$sk = CmpEq %3 0
+If $sk
+  Block
+  Loop
+  $c = CmpLt %i %2
+  $st = MaskNot $c
+  BrIf $st 1
+  $src = Add S2B %i
+  $dst = Add OUTB %nb
+  $dst2 = Add $dst %i
+  _ = Call opt::cpf($src, $dst2)
+  %i = Add %i 1
+  Br 0
+  End
+  End
+  %i = 0
+  Block
+  Loop
+  $c2 = CmpLt %i %1
+  $st2 = MaskNot $c2
+  BrIf $st2 1
+  $mp0 = Call opt::scget(SC_MAP1, %i)
+  $mpl = CmpLt K_NOOP $mp0
+  If $mpl
+    $gi = Add %0 %i
+    $gv = Add %nb $mp0
+    _ = Call opt::scset(SC_GMAP, $gi, $gv)
+  End
+  %i = Add %i 1
+  Br 0
+  End
+  End
+End
+$nsk = CmpEq %3 0
+$skm = MaskNot $nsk
+If $skm
+  Block
+  Loop
+  $c3 = CmpLt %i %2
+  $st3 = MaskNot $c3
+  BrIf $st3 1
+  $s2i = Call opt::scget(SC_ORD, %i)
+  _ = Call opt::scset(SC_MAP2, $s2i, %i)
+  $src3 = Add S2B $s2i
+  $dst3 = Add S3B %i
+  _ = Call opt::cpf($src3, $dst3)
+  %i = Add %i 1
+  Br 0
+  End
+  End
+  _ = Call opt::gset(G_RN, %2)
+  %i = 0
+  Block
+  Loop
+  $c4 = CmpLt %i %2
+  $st4 = MaskNot $c4
+  BrIf $st4 1
+  _ = Call opt::remap(S3B, %i, %2, SC_MAP2)
+  %i = Add %i 1
+  Br 0
+  End
+  End
+  %i = 0
+  Block
+  Loop
+  $c5 = CmpLt %i %1
+  $st5 = MaskNot $c5
+  BrIf $st5 1
+  $mp5 = Call opt::scget(SC_MAP1, %i)
+  $ml = CmpLt K_NOOP $mp5
+  If $ml
+    $c5v = Call opt::scget(SC_MAP2, $mp5)
+    $gi5 = Add %0 %i
+    $gv5 = Add %nb $c5v
+    _ = Call opt::scset(SC_GMAP, $gi5, $gv5)
+  End
+  %i = Add %i 1
+  Br 0
+  End
+  End
+  %i = 0
+  Block
+  Loop
+  $c6 = CmpLt %i %2
+  $st6 = MaskNot $c6
+  BrIf $st6 1
+  $src6 = Add S3B %i
+  $dst6 = Add OUTB %nb
+  $dst62 = Add $dst6 %i
+  _ = Call opt::cpf($src6, $dst62)
+  %i = Add %i 1
+  Br 0
+  End
+  End
+End
+$newn = Add %nb %2
+_ = Call opt::gset(G_OUTN, $newn)
+End 0
+# ---------------------------------------------------------------- hashing and output words
+
+# put32(pos, v) / put64(pos, v): little-endian words at output position pos
+Func opt::put32   # arity 2
+_ = Call opt::put8(%0, %1)
+$p1 = Add %0 1
+$v1 = ShrU %1 8
+_ = Call opt::put8($p1, $v1)
+$p2 = Add %0 2
+$v2 = ShrU %1 16
+_ = Call opt::put8($p2, $v2)
+$p3 = Add %0 3
+$v3 = ShrU %1 24
+_ = Call opt::put8($p3, $v3)
+End 0
+
+Func opt::put64   # arity 2
+_ = Call opt::put32(%0, %1)
+$p4 = Add %0 4
+$v4 = ShrU %1 32
+_ = Call opt::put32($p4, $v4)
+End 0
+
+# fnvb(h, v): fold one byte (low 8 bits of v) into the FNV-1a state h
+Func opt::fnvb   # arity 2
+$bv = BitAnd %1 255
+$x = BitXor %0 $bv
+$h = Mul $x FNV_PRIME
+End $h
+
+# fnvq(h, v): fold the eight little-endian bytes of v
+Func opt::fnvq   # arity 2
+local %h = 2
+%h = %0
+local %i = 3
+%i = 0
+Block
+Loop
+$done = CmpEq %i 8
+BrIf $done 1
+$s = Mul %i 8
+$sv = ShrU %1 $s
+$h2 = Call opt::fnvb(%h, $sv)
+%h = $h2
+%i = Add %i 1
+Br 0
+End
+End
+End %h
+
+# fnvr(h, lo, hi): fold output bytes [lo, hi)
+Func opt::fnvr   # arity 3
+local %h = 3
+%h = %0
+local %i = 4
+%i = %1
+Block
+Loop
+$more = CmpLt %i %2
+$st = MaskNot $more
+BrIf $st 1
+$b = RegionLoad u8x1 1 %i
+$bi = Cast $b
+$h2 = Call opt::fnvb(%h, $bi)
+%h = $h2
+%i = Add %i 1
+Br 0
+End
+End
+End %h
+
+# flush(n): write the first n bytes of the output buffer to stdout, retrying partial writes
+Func opt::flush   # arity 1
+local %o = 1
+local %w = 2
+%o = 0
+Block
+Loop
+$more = CmpLt %o %0
+$stop = MaskNot $more
+BrIf $stop 1
+$len = Sub %0 %o
+%w = SysWrite 1 1 %o $len
+$bad = CmpLt %w 1
+If $bad
+  SysExit 3
+End
+%o = Add %o %w
+Br 0
+End
+End
+End 0
+
+# ---------------------------------------------------------------- reading the input image
+
+# hdr(): globals from the 64-byte header and the section offsets; returns the node count
+Func opt::hdr   # arity 0
+$na = Call opt::b32(24)
+$np = Call opt::b32(28)
+$nn = Call opt::b32(32)
+$on = Call opt::b32(36)
+$cb = Call opt::b32(40)
+$lb = Call opt::b32(44)
+$fb = Call opt::b32(48)
+$mi = Call opt::b8(5)
+$m1 = CmpEq $mi 1
+_ = Call opt::gset(G_MINOR, $mi)
+_ = Call opt::gset(G_NA, $na)
+_ = Call opt::gset(G_NP, $np)
+_ = Call opt::gset(G_N, $nn)
+_ = Call opt::gset(G_OUTNODE, $on)
+_ = Call opt::gset(G_CB, $cb)
+_ = Call opt::gset(G_LB, $lb)
+_ = Call opt::gset(G_FB, $fb)
+If $m1
+  $eb = Call opt::b32(52)
+  _ = Call opt::gset(G_EB, $eb)
+End
+$eo = Call opt::gget(G_EB)
+$pa = Mul $na 16
+$pr = Add 64 $pa
+_ = Call opt::gset(G_PROOF, $pr)
+$pp = Mul $np 16
+$nd = Add $pr $pp
+_ = Call opt::gset(G_NODE, $nd)
+$pn = Mul $nn 16
+$cs = Add $nd $pn
+_ = Call opt::gset(G_CONST, $cs)
+$ls = Add $cs $cb
+_ = Call opt::gset(G_LINK, $ls)
+$fs = Add $ls $lb
+_ = Call opt::gset(G_FFI, $fs)
+$xs = Add $fs $fb
+_ = Call opt::gset(G_EXP, $xs)
+End $nn
+
+# loadn(): the input nodes into frame set IN (frame k = node k)
+Func opt::loadn   # arity 1
+local %k = 1
+%k = 0
+Block
+Loop
+$c = CmpLt %k %0
+$st = MaskNot $c
+BrIf $st 1
+$nd = Call opt::gget(G_NODE)
+$rk = Mul %k 16
+$off = Add $nd $rk
+$f0 = Call opt::b8($off)
+_ = Call opt::fset(%k, 0, $f0)
+$o1 = Add $off 1
+$f1 = Call opt::b8($o1)
+_ = Call opt::fset(%k, 1, $f1)
+$o2 = Add $off 2
+$f2 = Call opt::b8($o2)
+_ = Call opt::fset(%k, 2, $f2)
+$o3 = Add $off 3
+$f3 = Call opt::b8($o3)
+_ = Call opt::fset(%k, 3, $f3)
+$o4 = Add $off 4
+$f4 = Call opt::b32($o4)
+_ = Call opt::fset(%k, 4, $f4)
+$o5 = Add $off 8
+$f5 = Call opt::b32($o5)
+_ = Call opt::fset(%k, 5, $f5)
+$o6 = Add $off 12
+$f6 = Call opt::b32($o6)
+_ = Call opt::fset(%k, 6, $f6)
+%k = Add %k 1
+Br 0
+End
+End
+End 0
+
+# chans(): scalar channel slots from the ChanDecl proofs (slot 0..63 -> region 2 word 64+slot)
+Func opt::chans   # arity 0
+local %p = 0
+%p = 0
+$np = Call opt::gget(G_NP)
+$pb = Call opt::gget(G_PROOF)
+Block
+Loop
+$c = CmpLt %p $np
+$st = MaskNot $c
+BrIf $st 1
+$po = Mul %p 16
+$off = Add $pb $po
+$rule = Call opt::b16($off)
+$isc = CmpEq $rule 13
+If $isc
+  $wo = Add $off 12
+  $w = Call opt::b32($wo)
+  $wh = ShrU $w 16
+  $whz = CmpEq $wh 0
+  If $whz
+    $kind = BitAnd $w 255
+    $elem = ShrU $w 8
+    $el = BitAnd $elem 255
+    $e1 = CmpEq $el 1
+    $e2 = CmpEq $el 2
+    $e3 = CmpEq $el 3
+    $e5 = CmpEq $el 5
+    $ea = MaskOr $e1 $e2
+    $eb2 = MaskOr $e3 $e5
+    $eok = MaskOr $ea $eb2
+    $k0 = CmpEq $kind 0
+    $k1 = CmpEq $kind 1
+    $kok = MaskOr $k0 $k1
+    $okk = MaskAnd $eok $kok
+    If $okk
+      $so = Add $off 2
+      $slot = Call opt::b16($so)
+      $sl = CmpLt $slot 64
+      If $sl
+        $gi = Add G_CHAN $slot
+        $ksc = CmpEq $kind 0
+        If $ksc
+          _ = Call opt::gset($gi, 1)
+        End
+        $kreg = CmpEq $kind 1
+        If $kreg
+          _ = Call opt::gset($gi, 0)
+        End
+      End
+    End
+  End
+End
+%p = Add %p 1
+Br 0
+End
+End
+End 0
+
+# hasfunc(): 1 when some node is a Func
+Func opt::hasfunc   # arity 1
+local %r = 1
+local %i = 2
+%r = 0
+%i = 0
+Block
+Loop
+$c = CmpLt %i %0
+$st = MaskNot $c
+BrIf $st 1
+$op = Call opt::fget(%i, 0)
+$isf = CmpEq $op OP_FUNC
+If $isf
+  %r = 1
+End
+%i = Add %i 1
+Br 0
+End
+End
+End %r
+
+# ---------------------------------------------------------------- the units
+
+# unit(s, n, isf, root): optimize the unit of n nodes at frame s (root: output node or K_NOOP)
+Func opt::unit   # arity 4
+local %m = 4
+$nz = CmpLt 0 %1
+If $nz
+  _ = Call opt::elems(%0, %1)
+  _ = Call opt::live(%0, %1, %3)
+  _ = Call opt::cpass(%0, %1)
+  %m = Call opt::stage2(%0, %2, %1)
+  _ = Call opt::remapall(%m, %1)
+  _ = Call opt::uses(%m, %3, %1)
+  $sunk = Call opt::sink(%m)
+  _ = Call opt::emit(%0, %1, %m, $sunk)
+End
+End 0
+
+# remapall(m, n): remap every stage 2 node through MAP1 (operand range n)
+Func opt::remapall   # arity 2
+local %i = 2
+_ = Call opt::gset(G_RN, %1)
+%i = 0
+Block
+Loop
+$c = CmpLt %i %0
+$st = MaskNot $c
+BrIf $st 1
+_ = Call opt::remap(S2B, %i, %0, SC_MAP1)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# run(n): every top-level unit in input order: a Func .. End unit is optimized, any other
+# top-level node is copied as it is (Rust: defensive pass-through)
+Func opt::run   # arity 1
+local %i = 1
+local %start = 2
+local %depth = 3
+%i = 0
+%start = 0
+%depth = 0
+Block
+Loop
+$c = CmpLt %i %0
+$st = MaskNot $c
+BrIf $st 1
+$op = Call opt::fget(%i, 0)
+$isf = CmpEq $op OP_FUNC
+$nf = MaskNot $isf
+If $isf
+  %start = %i
+  %depth = 1
+  %i = Add %i 1
+  Block
+  Loop
+  $c2 = CmpLt %i %0
+  $dp = CmpLt 0 %depth
+  $cont = MaskAnd $c2 $dp
+  $st2 = MaskNot $cont
+  BrIf $st2 1
+  $f = Call opt::fget(%i, 0)
+  $fb1 = CmpEq $f OP_BLOCK
+  $fb2 = CmpEq $f OP_LOOP
+  $fb3 = CmpEq $f OP_IF
+  $fb4 = CmpEq $f OP_FUNC
+  $fo1 = MaskOr $fb1 $fb2
+  $fo2 = MaskOr $fo1 $fb3
+  $fo = MaskOr $fo2 $fb4
+  If $fo
+    %depth = Add %depth 1
+  End
+  $fe = CmpEq $f OP_END
+  If $fe
+    %depth = Sub %depth 1
+  End
+  %i = Add %i 1
+  Br 0
+  End
+  End
+  $ln = Sub %i %start
+  _ = Call opt::unit(%start, $ln, 1, K_NOOP)
+End
+If $nf
+  $og = Call opt::gget(G_OUTN)
+  _ = Call opt::scset(SC_GMAP, %i, $og)
+  $dst = Add OUTB $og
+  _ = Call opt::cpf(%i, $dst)
+  $og1 = Add $og 1
+  _ = Call opt::gset(G_OUTN, $og1)
+  %i = Add %i 1
+End
+Br 0
+End
+End
+End 0
+# ---------------------------------------------------------------- writing the output image
+
+# cpyb(src, dst, len): copy len input bytes at src to the output at dst
+Func opt::cpyb   # arity 3
+local %i = 3
+%i = 0
+Block
+Loop
+$c = CmpLt %i %2
+$st = MaskNot $c
+BrIf $st 1
+$si = Add %0 %i
+$v = Call opt::b8($si)
+$di = Add %1 %i
+_ = Call opt::put8($di, $v)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# wrnodes(dst, outn): the optimized frames as 16-byte node records at dst
+Func opt::wrnodes   # arity 2
+local %j = 2
+%j = 0
+Block
+Loop
+$c = CmpLt %j %1
+$st = MaskNot $c
+BrIf $st 1
+$fi = Add OUTB %j
+$r0 = Mul %j 16
+$p0 = Add %0 $r0
+$f0 = Call opt::fget($fi, 0)
+_ = Call opt::put8($p0, $f0)
+$p1 = Add $p0 1
+$f1 = Call opt::fget($fi, 1)
+_ = Call opt::put8($p1, $f1)
+$p2 = Add $p0 2
+$f2 = Call opt::fget($fi, 2)
+_ = Call opt::put8($p2, $f2)
+$p3 = Add $p0 3
+$f3 = Call opt::fget($fi, 3)
+_ = Call opt::put8($p3, $f3)
+$p4 = Add $p0 4
+$f4 = Call opt::fget($fi, 4)
+_ = Call opt::put32($p4, $f4)
+$p5 = Add $p0 8
+$f5 = Call opt::fget($fi, 5)
+_ = Call opt::put32($p5, $f5)
+$p6 = Add $p0 12
+$f6 = Call opt::fget($fi, 6)
+_ = Call opt::put32($p6, $f6)
+%j = Add %j 1
+Br 0
+End
+End
+End 0
+
+# wrproofs(dst, np, hf): proof records. GatherIndexInBounds witnesses map through GMAP, but only
+# in a program without Func units (hf == 0), as in the Rust code.
+Func opt::wrproofs   # arity 3
+local %j = 3
+%j = 0
+$pin = Call opt::gget(G_PROOF)
+$n = Call opt::gget(G_N)
+Block
+Loop
+$c = CmpLt %j %1
+$st = MaskNot $c
+BrIf $st 1
+$r0 = Mul %j 16
+$si = Add $pin $r0
+$di = Add %0 $r0
+_ = Call opt::cpyb($si, $di, 16)
+$rule = Call opt::b16($si)
+$isg = CmpEq $rule 2
+$nh = CmpEq %2 0
+$pm = MaskAnd $isg $nh
+If $pm
+  $wo = Add $si 12
+  $w = Call opt::b32($wo)
+  $wl = CmpLt $w $n
+  If $wl
+    $g = Call opt::scget(SC_GMAP, $w)
+    $gl = CmpLt K_NOOP $g
+    If $gl
+      $wd = Add $di 12
+      _ = Call opt::put32($wd, $g)
+    End
+  End
+End
+%j = Add %j 1
+Br 0
+End
+End
+End 0
+
+# secfold(h, tag, len, start): fold one optional section (tag, 8-byte length, bytes) into h
+Func opt::secfold   # arity 4
+local %h = 0
+%h = %0
+$pos = CmpLt 0 %2
+If $pos
+  %h = Call opt::fnvb(%h, %1)
+  %h = Call opt::fnvq(%h, %2)
+  $end = Add %3 %2
+  %h = Call opt::fnvr(%h, %3, $end)
+End
+End %h
+
+# wrhash(bodyend): header hash = FNV-1a over arenas, proofs, nodes, then each optional section
+# (tag 0xD5 const, 0xD6 link, 0xD7 ffi, 0xD8 export) as tag, u64 length, bytes; stored at word 8
+Func opt::wrhash   # arity 1
+local %h = 1
+%h = FNV_BASIS
+%h = Call opt::fnvr(%h, 64, %0)
+$cb = Call opt::gget(G_CB)
+$lb = Call opt::gget(G_LB)
+$fb = Call opt::gget(G_FB)
+$eb = Call opt::gget(G_EB)
+$ol = Add %0 $cb
+$of = Add $ol $lb
+$ox = Add $of $fb
+%h = Call opt::secfold(%h, 213, $cb, %0)
+%h = Call opt::secfold(%h, 214, $lb, $ol)
+%h = Call opt::secfold(%h, 215, $fb, $of)
+%h = Call opt::secfold(%h, 216, $eb, $ox)
+_ = Call opt::put64(8, %h)
+End 0
+
+# write(newout, hf): the whole image; returns its length
+Func opt::write   # arity 2
+local %t = 2
+local %on = 3
+%on = Call opt::gget(G_OUTN)
+$na = Call opt::gget(G_NA)
+$np = Call opt::gget(G_NP)
+$cb = Call opt::gget(G_CB)
+$lb = Call opt::gget(G_LB)
+$fb = Call opt::gget(G_FB)
+$eb = Call opt::gget(G_EB)
+$pin = Call opt::gget(G_PROOF)
+$oc0 = Call opt::gget(G_CONST)
+$ol0 = Call opt::gget(G_LINK)
+$of0 = Call opt::gget(G_FFI)
+$ox0 = Call opt::gget(G_EXP)
+$pa = Mul $na 16
+$pout = Add 64 $pa
+$pp = Mul $np 16
+$nout = Add $pout $pp
+$pn = Mul %on 16
+$cout = Add $nout $pn
+$lout = Add $cout $cb
+$fout = Add $lout $lb
+$xout = Add $fout $fb
+%t = Add $xout $eb
+$big = CmpLt 65536 %t
+If $big
+  $grow = Sub %t 65536
+  _ = RegionGrow 1 $grow
+End
+_ = Call opt::cpyb(0, 0, 64)
+_ = Call opt::put32(32, %on)
+_ = Call opt::put32(36, %0)
+_ = Call opt::cpyb(64, 64, $pa)
+_ = Call opt::wrproofs($pout, $np, %1)
+_ = Call opt::wrnodes($nout, %on)
+_ = Call opt::cpyb($oc0, $cout, $cb)
+_ = Call opt::cpyb($ol0, $lout, $lb)
+_ = Call opt::cpyb($of0, $fout, $fb)
+_ = Call opt::cpyb($ox0, $xout, $eb)
+_ = Call opt::wrhash($cout)
+End %t
+# ---------------------------------------------------------------- entry
+
+# ginit(n): GMAP[k] = -1 for k < n
+Func opt::ginit   # arity 1
+local %k = 1
+%k = 0
+Block
+Loop
+$c = CmpLt %k %0
+$st = MaskNot $c
+BrIf $st 1
+_ = Call opt::scset(SC_GMAP, %k, K_NOOP)
+%k = Add %k 1
+Br 0
+End
+End
+End 0
+
+# outmap(out, n, hf): the output node in the new numbering. A Func program keeps the old index when
+# the node was not mapped; a program without Func units must map it (Rust: map_u32).
+Func opt::outmap   # arity 3
+local %r = 3
+%r = %0
+$nz = CmpLt 0 %1
+If $nz
+  $inr = CmpLt %0 %1
+  If $inr
+    $g = Call opt::scget(SC_GMAP, %0)
+    $gl = CmpLt K_NOOP $g
+    If $gl
+      %r = $g
+    End
+    $nf = CmpEq %2 0
+    $gno = MaskNot $gl
+    $bad = MaskAnd $nf $gno
+    If $bad
+      _ = Call opt::fail(4)
+    End
+  End
+End
+End %r
+
+# main: read the image on stdin, optimize it, write the image on stdout
+$entry = Func opt::main   # arity 0
+_ = RegionGrow 1 65536
+_ = RegionGrow 2 512
+_ = RegionGrow 3 8388608
+_ = RegionGrow 4 2359296
+_ = RegionGrow 5 1048576
+_ = RegionGrow 6 1310720
+$n = Call opt::hdr()
+$okn = CmpLt $n 262145
+$badn = MaskNot $okn
+If $badn
+  _ = Call opt::fail(3)
+End
+_ = Call opt::loadn($n)
+_ = Call opt::chans()
+$hf = Call opt::hasfunc($n)
+_ = Call opt::ginit($n)
+$out = Call opt::gget(G_OUTNODE)
+$isf = CmpEq $hf 1
+If $isf
+  _ = Call opt::run($n)
+End
+$nf = CmpEq $hf 0
+$nzn = CmpLt 0 $n
+$whole = MaskAnd $nf $nzn
+If $whole
+  _ = Call opt::unit(0, $n, 0, $out)
+End
+$newout = Call opt::outmap($out, $n, $hf)
+$total = Call opt::write($newout, $hf)
+_ = Call opt::flush($total)
+SysExit 0
+End 0
+
+output $entry

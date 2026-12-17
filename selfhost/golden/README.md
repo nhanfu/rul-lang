@@ -158,3 +158,9 @@ The asm check file list excludes `selfhost/x64/*` parts, which are not standalon
 
 Added `asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl`, each the `rul build` image of the source
 (same method as regen.sh). `asm/SHA256SUMS` updated for these files.
+
+### optimizer goldens, pass 1: read/write and dead code elimination (selfhost/opt)
+
+`golden/opt/in/dce.rl` is the `rul build` image of `tests/wp-opt/dce.rul`. `golden/opt/out/dce.rl` is the Rust
+`rul optimize` output of it (the expected output of `opt/opt.rul`). Pass 1 test: `opt.rul` with the DCE gate on.
+

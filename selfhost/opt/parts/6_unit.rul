@@ -1,0 +1,711 @@
+# ---------------------------------------------------------------- constant pooling (pass 2)
+
+# enget(f, e) / enset(f, e, v): entry word f + e (f = EN_COUNT, EN_SRC, EN_DEPTH, EN_CANON, EN_SEEN)
+Func opt::enget   # arity 2
+$ix = Add %0 %1
+$v = RegionLoad i64x1 6 $ix
+End $v
+
+Func opt::enset   # arity 3
+$ix = Add %0 %1
+RegionStore i64x1 6 $ix %2
+End 0
+
+# ckey(s, k): 1 when node k is a ConstI64 or ConstF64 with proof 0 and the PURE token
+Func opt::ckey   # arity 2
+local %r = 2
+%r = 0
+$fi = Add %0 %1
+$op = Call opt::fget($fi, 0)
+$c1 = CmpEq $op OP_CONSTI64
+$c2 = CmpEq $op OP_CONSTF64
+$cc = MaskOr $c1 $c2
+$pidx = Call opt::fget($fi, 3)
+$tok = Call opt::fget($fi, 4)
+$p0 = CmpEq $pidx 0
+$t0 = CmpEq $tok 0
+$a = MaskAnd $cc $p0
+$b0 = MaskAnd $a $t0
+$pool = CmpEq OPT_POOL 1
+$b = MaskAnd $b0 $pool
+If $b
+  %r = 1
+End
+End %r
+
+# samekey(i, j): 1 when frames i and j have the same opcode, type lane, schedule and operands
+Func opt::samekey   # arity 2
+local %r = 2
+%r = 0
+$o1 = Call opt::fget(%0, 0)
+$o2 = Call opt::fget(%1, 0)
+$e0 = CmpEq $o1 $o2
+$l1 = Call opt::fget(%0, 1)
+$l2 = Call opt::fget(%1, 1)
+$e1 = CmpEq $l1 $l2
+$s1 = Call opt::fget(%0, 2)
+$s2 = Call opt::fget(%1, 2)
+$e2 = CmpEq $s1 $s2
+$a1 = Call opt::fget(%0, 5)
+$a2 = Call opt::fget(%1, 5)
+$e3 = CmpEq $a1 $a2
+$b1 = Call opt::fget(%0, 6)
+$b2 = Call opt::fget(%1, 6)
+$e4 = CmpEq $b1 $b2
+$m1 = MaskAnd $e0 $e1
+$m2 = MaskAnd $m1 $e2
+$m3 = MaskAnd $m2 $e3
+$m4 = MaskAnd $m3 $e4
+If $m4
+  %r = 1
+End
+End %r
+
+# hashkey(s, k): hash slot of the constant key of node k, masked to the table size
+Func opt::hashkey   # arity 2
+$fi = Add %0 %1
+$op = Call opt::fget($fi, 0)
+$ln = Call opt::fget($fi, 1)
+$sc = Call opt::fget($fi, 2)
+$a = Call opt::fget($fi, 5)
+$b = Call opt::fget($fi, 6)
+$h1 = Mul $op 7919
+$h2 = Mul $ln 104729
+$h3 = Mul $sc 1299709
+$h4 = Mul $a 40503
+$h5 = Mul $b 2654435761
+$s1 = Add $h1 $h2
+$s2 = Add $s1 $h3
+$s3 = Add $s2 $h4
+$s4 = Add $s3 $h5
+$h = BitAnd $s4 HT_MASK
+End $h
+
+# cins(s, k, depth): entry of the constant key of node k in this unit; a new entry when unseen.
+# Table region 5: slot h holds (stamp, entry); a slot whose stamp is not the unit serial is empty.
+Func opt::cins   # arity 3
+local %h = 3
+local %e = 4
+%e = 0
+%h = Call opt::hashkey(%0, %1)
+$serial = Call opt::gget(G_SERIAL)
+$ik = Add %0 %1
+Block
+Loop
+$si = Mul %h 2
+$stamp = RegionLoad i64x1 5 $si
+$occ = CmpEq $stamp $serial
+$empty = MaskNot $occ
+BrIf $empty 1
+$ei = Add $si 1
+$ent = RegionLoad i64x1 5 $ei
+$src = Call opt::enget(EN_SRC, $ent)
+$ii = Add %0 $src
+$same = Call opt::samekey($ii, $ik)
+$sm = CmpEq $same 1
+BrIf $sm 1
+%h = Add %h 1
+%h = BitAnd %h HT_MASK
+Br 0
+End
+End
+$si2 = Mul %h 2
+$st2 = RegionLoad i64x1 5 $si2
+$f2 = CmpEq $st2 $serial
+If $f2
+  $ei2 = Add $si2 1
+  $e2 = RegionLoad i64x1 5 $ei2
+  %e = $e2
+  $cnt = Call opt::enget(EN_COUNT, %e)
+  $cnt1 = Add $cnt 1
+  _ = Call opt::enset(EN_COUNT, %e, $cnt1)
+End
+$nf2 = MaskNot $f2
+If $nf2
+  $ne = Call opt::gget(G_NENT)
+  %e = $ne
+  $ne1 = Add $ne 1
+  _ = Call opt::gset(G_NENT, $ne1)
+  RegionStore i64x1 5 $si2 $serial
+  $ei3 = Add $si2 1
+  RegionStore i64x1 5 $ei3 %e
+  _ = Call opt::enset(EN_COUNT, %e, 1)
+  _ = Call opt::enset(EN_SRC, %e, %1)
+  _ = Call opt::enset(EN_DEPTH, %e, %2)
+  _ = Call opt::enset(EN_CANON, %e, K_NOOP)
+  _ = Call opt::enset(EN_SEEN, %e, 0)
+End
+End %e
+
+# cpass(s, n): pass 2 over the live nodes of the unit: entries per constant key, ENTOF per node
+Func opt::cpass   # arity 2
+local %k = 2
+local %depth = 3
+local %e = 4
+_ = Call opt::gset(G_NENT, 0)
+$sr = Call opt::gget(G_SERIAL)
+$sr1 = Add $sr 1
+_ = Call opt::gset(G_SERIAL, $sr1)
+%k = 0
+%depth = 0
+Block
+Loop
+$c = CmpLt %k %1
+$st = MaskNot $c
+BrIf $st 1
+$lv = Call opt::scget(SC_LIVE, %k)
+$lvm = CmpEq $lv 1
+If $lvm
+  $ck = Call opt::ckey(%0, %k)
+  $ckm = CmpEq $ck 1
+  If $ckm
+    %e = Call opt::cins(%0, %k, %depth)
+    _ = Call opt::scset(SC_ENTOF, %k, %e)
+  End
+End
+$fi = Add %0 %k
+$op = Call opt::fget($fi, 0)
+$ob = CmpEq $op OP_BLOCK
+$ol = CmpEq $op OP_LOOP
+$oi = CmpEq $op OP_IF
+$oo1 = MaskOr $ob $ol
+$oo = MaskOr $oo1 $oi
+If $oo
+  %depth = Add %depth 1
+End
+$oe = CmpEq $op OP_END
+If $oe
+  %depth = Sub %depth 1
+End
+%k = Add %k 1
+Br 0
+End
+End
+End 0
+
+# ---------------------------------------------------------------- stage 2: keep live nodes, share constants
+
+# hoistall(s, isf, n, m): hoisted duplicate constants (count >= 2, and at depth > 0 or in a
+# function), each copied to stage 2 at m. Done only when n + hoist count <= 65000.
+Func opt::hoistall   # arity 4
+local %hc = 4
+local %e = 5
+local %m = 6
+local %cnt = 7
+%hc = 0
+%m = %3
+%e = 0
+$ne0 = Call opt::gget(G_NENT)
+Block
+Loop
+$c = CmpLt %e $ne0
+$st = MaskNot $c
+BrIf $st 1
+$cnt0 = Call opt::enget(EN_COUNT, %e)
+$two = CmpLt 1 $cnt0
+$dep = Call opt::enget(EN_DEPTH, %e)
+$d1 = CmpLt 0 $dep
+$isf1 = CmpEq %1 1
+$dd = MaskOr $d1 $isf1
+$hm = MaskAnd $two $dd
+If $hm
+  %hc = Add %hc 1
+End
+%e = Add %e 1
+Br 0
+End
+End
+$tot = Add %2 %hc
+$allow = CmpLt $tot 65001
+If $allow
+  %e = 0
+  Block
+  Loop
+  $c2 = CmpLt %e $ne0
+  $st2 = MaskNot $c2
+  BrIf $st2 1
+  $cnt1 = Call opt::enget(EN_COUNT, %e)
+  $two1 = CmpLt 1 $cnt1
+  $dep1 = Call opt::enget(EN_DEPTH, %e)
+  $d11 = CmpLt 0 $dep1
+  $isf2 = CmpEq %1 1
+  $dd1 = MaskOr $d11 $isf2
+  $hm1 = MaskAnd $two1 $dd1
+  If $hm1
+    _ = Call opt::enset(EN_CANON, %e, %m)
+    $src1 = Call opt::enget(EN_SRC, %e)
+    $ab = Add %0 $src1
+    $dst1 = Add S2B %m
+    _ = Call opt::cpf($ab, $dst1)
+    %m = Add %m 1
+  End
+  %e = Add %e 1
+  Br 0
+  End
+  End
+End
+End %m
+
+# s2node(s, k, m): stage 2 for node k of the unit at s; returns the new stage 2 length
+Func opt::s2node   # arity 3
+local %dn = 3
+local %r = 4
+%dn = 0
+%r = %2
+$lv = Call opt::scget(SC_LIVE, %1)
+$lvm = CmpEq $lv 1
+$ck = Call opt::ckey(%0, %1)
+$ckm = CmpEq $ck 1
+$lk = MaskAnd $lvm $ckm
+If $lk
+  $e = Call opt::scget(SC_ENTOF, %1)
+  $cnt = Call opt::enget(EN_COUNT, $e)
+  $two = CmpLt 1 $cnt
+  If $two
+    $canon = Call opt::enget(EN_CANON, $e)
+    $hascanon = CmpLt K_NOOP $canon
+    If $hascanon
+      _ = Call opt::scset(SC_MAP1, %1, $canon)
+      %dn = 1
+    End
+    $nocanon = CmpEq $canon K_NOOP
+    $dep = Call opt::enget(EN_DEPTH, $e)
+    $dep0 = CmpEq $dep 0
+    $cz = MaskAnd $nocanon $dep0
+    If $cz
+      _ = Call opt::enset(EN_CANON, $e, %2)
+      _ = Call opt::scset(SC_MAP1, %1, %2)
+      $src = Add %0 %1
+      $dst = Add S2B %2
+      _ = Call opt::cpf($src, $dst)
+      %r = Add %2 1
+      %dn = 1
+    End
+  End
+End
+$dnz = CmpEq %dn 0
+$push = MaskAnd $lvm $dnz
+If $push
+  _ = Call opt::scset(SC_MAP1, %1, %2)
+  $src2 = Add %0 %1
+  $dst2 = Add S2B %2
+  _ = Call opt::cpf($src2, $dst2)
+  %r = Add %2 1
+End
+End %r
+
+# stage2(s, isf, n): build stage 2 of the unit (Func header first when isf); returns its length
+Func opt::stage2   # arity 3
+local %m = 3
+local %k = 4
+%m = 0
+%k = 0
+Block
+Loop
+$c = CmpLt %k %2
+$st = MaskNot $c
+BrIf $st 1
+_ = Call opt::scset(SC_MAP1, %k, K_NOOP)
+%k = Add %k 1
+Br 0
+End
+End
+$isf = CmpEq %1 1
+If $isf
+  _ = Call opt::cpf(%0, S2B)
+  _ = Call opt::scset(SC_MAP1, 0, 0)
+  %m = 1
+End
+%m = Call opt::hoistall(%0, %1, %2, %m)
+%k = 0
+If $isf
+  %k = 1
+End
+Block
+Loop
+$c2 = CmpLt %k %2
+$st2 = MaskNot $c2
+BrIf $st2 1
+%m = Call opt::s2node(%0, %k, %m)
+%k = Add %k 1
+Br 0
+End
+End
+End %m
+
+# uses(m, root, n): use counts over stage 2 (SC_USE); the output root counts once
+Func opt::uses   # arity 3
+local %i = 3
+%i = 0
+Block
+Loop
+$c = CmpLt %i %0
+$st = MaskNot $c
+BrIf $st 1
+_ = Call opt::scset(SC_USE, %i, 0)
+%i = Add %i 1
+Br 0
+End
+End
+$rl = CmpLt %1 %2
+$rn = CmpLt K_NOOP %1
+$rok = MaskAnd $rl $rn
+If $rok
+  $r = Call opt::scget(SC_MAP1, %1)
+  $rr = CmpLt $r %0
+  $rr2 = CmpLt K_NOOP $r
+  $rok2 = MaskAnd $rr $rr2
+  If $rok2
+    $u = Call opt::scget(SC_USE, $r)
+    $u1 = Add $u 1
+    _ = Call opt::scset(SC_USE, $r, $u1)
+  End
+End
+%i = 0
+Block
+Loop
+$c2 = CmpLt %i %0
+$st2 = MaskNot $c2
+BrIf $st2 1
+_ = Call opt::visit(2, S2B, %i, %0)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# pure1(i): 1 when the stage 2 node at index i is a pure intervening node (const or LocalGet, PURE, proof 0)
+Func opt::pure1   # arity 1
+local %r = 1
+%r = 0
+$fi = Add S2B %0
+$op = Call opt::fget($fi, 0)
+$tok = Call opt::fget($fi, 4)
+$pidx = Call opt::fget($fi, 3)
+$t0 = CmpEq $tok 0
+$p0 = CmpEq $pidx 0
+$tp = MaskAnd $t0 $p0
+$c1 = CmpEq $op OP_CONSTI64
+$c2 = CmpEq $op OP_CONSTF64
+$c3 = CmpEq $op OP_LOCALGET
+$c12 = MaskOr $c1 $c2
+$c123 = MaskOr $c12 $c3
+$okp = MaskAnd $tp $c123
+If $okp
+  %r = 1
+End
+End %r
+
+# iscmp(op): 1 for CmpGt, CmpLt, CmpEq, CmpLtU
+Func opt::iscmp   # arity 1
+local %r = 1
+%r = 0
+$a = CmpEq %0 OP_CMPGT
+$b = CmpEq %0 OP_CMPLT
+$c = CmpEq %0 OP_CMPEQ
+$d = CmpEq %0 OP_CMPLTU
+$ab = MaskOr $a $b
+$cd = MaskOr $c $d
+$any = MaskOr $ab $cd
+If $any
+  %r = 1
+End
+End %r
+
+# allpure(lo, hi, skip): 1 when every stage 2 node in [lo, hi) is skip or pure1
+Func opt::allpure   # arity 3
+local %r = 3
+local %j = 4
+%r = 1
+%j = %0
+Block
+Loop
+$c = CmpLt %j %1
+$st = MaskNot $c
+BrIf $st 1
+$eq = CmpEq %j %2
+$p = Call opt::pure1(%j)
+$pm = CmpEq $p 1
+$ok = MaskOr $eq $pm
+$nok = MaskNot $ok
+If $nok
+  %r = 0
+End
+%j = Add %j 1
+Br 0
+End
+End
+End %r
+
+# rot(cond, idx): move ORD[cond] to idx-1, shifting ORD[cond+1..idx) down by one (slice rotate_left)
+Func opt::rot   # arity 2
+local %t = 2
+local %j = 3
+%t = Call opt::scget(SC_ORD, %0)
+%j = %0
+$im1 = Sub %1 1
+Block
+Loop
+$c = CmpLt %j $im1
+$st = MaskNot $c
+BrIf $st 1
+$jn = Add %j 1
+$v = Call opt::scget(SC_ORD, $jn)
+_ = Call opt::scset(SC_ORD, %j, $v)
+%j = Add %j 1
+Br 0
+End
+End
+_ = Call opt::scset(SC_ORD, $im1, %t)
+End 0
+
+# cmpmove(cmp, cond, idx): pure nodes of (cmp, idx) keep their order, then cmp, then cond
+Func opt::cmpmove   # arity 3
+local %wp = 3
+local %j = 4
+%wp = %0
+%j = Add %0 1
+Block
+Loop
+$c = CmpLt %j %2
+$st = MaskNot $c
+BrIf $st 1
+$ne = CmpEq %j %1
+$nn = MaskNot $ne
+If $nn
+  _ = Call opt::scset(SC_ORD, %wp, %j)
+  %wp = Add %wp 1
+End
+%j = Add %j 1
+Br 0
+End
+End
+_ = Call opt::scset(SC_ORD, %wp, %0)
+$wp1 = Add %wp 1
+_ = Call opt::scset(SC_ORD, $wp1, %1)
+End 0
+
+# sinkcond(cond, idx): the If/BrIf at idx consumes cond (single use); returns 1 when it was moved
+Func opt::sinkcond   # arity 2
+local %r = 2
+%r = 0
+$fc = Add S2B %0
+$cop = Call opt::fget($fc, 0)
+$ctok = Call opt::fget($fc, 4)
+$cp = Call opt::fget($fc, 3)
+$ct0 = CmpEq $ctok 0
+$cp0 = CmpEq $cp 0
+$ctp = MaskAnd $ct0 $cp0
+$isc = Call opt::iscmp($cop)
+$iscm = CmpEq $isc 1
+$cmpok = MaskAnd $iscm $ctp
+If $cmpok
+  $adj = Add %0 1
+  $notadj = CmpEq $adj %1
+  $nadj = MaskNot $notadj
+  If $nadj
+    $ap = Call opt::allpure($adj, %1, K_NOOP)
+    $apm = CmpEq $ap 1
+    If $apm
+      _ = Call opt::rot(%0, %1)
+      %r = 1
+    End
+  End
+End
+$isn = CmpEq $cop OP_MASKNOT
+$nt = MaskAnd $isn $ctp
+If $nt
+  $cmp = Call opt::fget($fc, 5)
+  $cl = CmpLt $cmp %0
+  If $cl
+    $cu = Call opt::scget(SC_USE, $cmp)
+    $cu1 = CmpEq $cu 1
+    If $cu1
+      $fm = Add S2B $cmp
+      $mop = Call opt::fget($fm, 0)
+      $mtok = Call opt::fget($fm, 4)
+      $mp = Call opt::fget($fm, 3)
+      $mt0 = CmpEq $mtok 0
+      $mp0 = CmpEq $mp 0
+      $mtp = MaskAnd $mt0 $mp0
+      $misc = Call opt::iscmp($mop)
+      $misc1 = CmpEq $misc 1
+      $mok = MaskAnd $misc1 $mtp
+      If $mok
+        $a1 = Add $cmp 1
+        $adj1 = CmpEq $a1 %0
+        $b1 = Add %0 1
+        $adj2 = CmpEq $b1 %1
+        $adjboth = MaskAnd $adj1 $adj2
+        $nboth = MaskNot $adjboth
+        If $nboth
+          $ap2 = Call opt::allpure($a1, %1, %0)
+          $ap2m = CmpEq $ap2 1
+          If $ap2m
+            _ = Call opt::cmpmove($cmp, %0, %1)
+            %r = 1
+          End
+        End
+      End
+    End
+  End
+End
+End %r
+
+# sink(m): branch sinking over stage 2 (SC_ORD is the new order); returns the number of moves
+Func opt::sink   # arity 1
+local %sunk = 1
+local %i = 2
+local %bop = 3
+%sunk = 0
+$son = CmpEq OPT_SINK 1
+If $son
+%i = 0
+Block
+Loop
+$c = CmpLt %i %0
+$st = MaskNot $c
+BrIf $st 1
+_ = Call opt::scset(SC_ORD, %i, %i)
+%i = Add %i 1
+Br 0
+End
+End
+%i = 0
+Block
+Loop
+$c2 = CmpLt %i %0
+$st2 = MaskNot $c2
+BrIf $st2 1
+$fi = Add S2B %i
+%bop = Call opt::fget($fi, 0)
+$b1 = CmpEq %bop OP_IF
+$b2 = CmpEq %bop OP_BRIF
+$isb = MaskOr $b1 $b2
+If $isb
+  $cond = Call opt::fget($fi, 5)
+  $cl = CmpLt $cond %i
+  If $cl
+    $cu = Call opt::scget(SC_USE, $cond)
+    $cu1 = CmpEq $cu 1
+    If $cu1
+      $d = Call opt::sinkcond($cond, %i)
+      %sunk = Add %sunk $d
+    End
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+End
+End %sunk
+
+# emit(s, n, m, sunk): append the unit's stage 2 (or stage 3, after the sink permutation) to OUT
+# and map the unit's nodes through GMAP
+Func opt::emit   # arity 4
+local %nb = 4
+local %i = 5
+local %mp = 6
+local %cc = 7
+$nbv = Call opt::gget(G_OUTN)
+%nb = $nbv
+%i = 0
+$sk = CmpEq %3 0
+If $sk
+  Block
+  Loop
+  $c = CmpLt %i %2
+  $st = MaskNot $c
+  BrIf $st 1
+  $src = Add S2B %i
+  $dst = Add OUTB %nb
+  $dst2 = Add $dst %i
+  _ = Call opt::cpf($src, $dst2)
+  %i = Add %i 1
+  Br 0
+  End
+  End
+  %i = 0
+  Block
+  Loop
+  $c2 = CmpLt %i %1
+  $st2 = MaskNot $c2
+  BrIf $st2 1
+  $mp0 = Call opt::scget(SC_MAP1, %i)
+  $mpl = CmpLt K_NOOP $mp0
+  If $mpl
+    $gi = Add %0 %i
+    $gv = Add %nb $mp0
+    _ = Call opt::scset(SC_GMAP, $gi, $gv)
+  End
+  %i = Add %i 1
+  Br 0
+  End
+  End
+End
+$nsk = CmpEq %3 0
+$skm = MaskNot $nsk
+If $skm
+  Block
+  Loop
+  $c3 = CmpLt %i %2
+  $st3 = MaskNot $c3
+  BrIf $st3 1
+  $s2i = Call opt::scget(SC_ORD, %i)
+  _ = Call opt::scset(SC_MAP2, $s2i, %i)
+  $src3 = Add S2B $s2i
+  $dst3 = Add S3B %i
+  _ = Call opt::cpf($src3, $dst3)
+  %i = Add %i 1
+  Br 0
+  End
+  End
+  _ = Call opt::gset(G_RN, %2)
+  %i = 0
+  Block
+  Loop
+  $c4 = CmpLt %i %2
+  $st4 = MaskNot $c4
+  BrIf $st4 1
+  _ = Call opt::remap(S3B, %i, %2, SC_MAP2)
+  %i = Add %i 1
+  Br 0
+  End
+  End
+  %i = 0
+  Block
+  Loop
+  $c5 = CmpLt %i %1
+  $st5 = MaskNot $c5
+  BrIf $st5 1
+  $mp5 = Call opt::scget(SC_MAP1, %i)
+  $ml = CmpLt K_NOOP $mp5
+  If $ml
+    $c5v = Call opt::scget(SC_MAP2, $mp5)
+    $gi5 = Add %0 %i
+    $gv5 = Add %nb $c5v
+    _ = Call opt::scset(SC_GMAP, $gi5, $gv5)
+  End
+  %i = Add %i 1
+  Br 0
+  End
+  End
+  %i = 0
+  Block
+  Loop
+  $c6 = CmpLt %i %2
+  $st6 = MaskNot $c6
+  BrIf $st6 1
+  $src6 = Add S3B %i
+  $dst6 = Add OUTB %nb
+  $dst62 = Add $dst6 %i
+  _ = Call opt::cpf($src6, $dst62)
+  %i = Add %i 1
+  Br 0
+  End
+  End
+End
+$newn = Add %nb %2
+_ = Call opt::gset(G_OUTN, $newn)
+End 0
