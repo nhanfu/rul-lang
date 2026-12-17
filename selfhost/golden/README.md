@@ -158,3 +158,16 @@ The asm check file list excludes `selfhost/x64/*` parts, which are not standalon
 
 Added `asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl`, each the `rul build` image of the source
 (same method as regen.sh). `asm/SHA256SUMS` updated for these files.
+
+### M4 AArch64 Linux backend: scalar core (WP-arm, branch wp-arm)
+
+`golden/aarch64/` holds the behaviour goldens for `selfhost/check_aarch64.sh`: `cases.txt`
+(`<rel> <exit code>`, no arguments, empty stdin) and `out/<stem>.stdout` / `.stderr` for the four
+programs of `selfhost/tests/wp-arm/` (`const42`, `add`, `loop`, `call`). Expected stdout is the
+8-byte little-endian result (42, 47, 55, 42), exit 0.
+
+These are PROVISIONAL. No AArch64 host was available: the bytes were taken from the Rust x86_64
+binaries (`rul build` and run on this machine), not from the Rust AArch64 binary that the plan
+names as the source of truth. The CI runner `ubuntu-24.04-arm` must rebuild each program with
+`rul build --target aarch64 -o <bin>`, run it, and compare with these files; a difference there
+replaces the golden with the AArch64 output (and is a finding, not a golden update).
