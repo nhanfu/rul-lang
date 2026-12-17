@@ -22,8 +22,8 @@ backends, runtime for compiled programs, Tier 0, optimizer, check/build/run). Te
 - Not converted: test assertions that are not about program results (timing, ulimit, fuzz
   generators, Rust-side API invariants). They are listed with the reason in the rows below.
 
-Counts so far (batches 1-6): 412 programs green, 69 unsupported by the Rul toolchain (gate:
-`conv: 412 same, 0 different, 69 unsupported`); 21 red (`red.txt`, `--red`); 4 non-deterministic
+Counts so far (batches 1-7): 424 programs green, 69 unsupported by the Rul toolchain (gate:
+`conv: 424 same, 0 different, 69 unsupported`); 21 red (`red.txt`, `--red`); 5 non-deterministic
 (`nondet.txt`), not compared.
 
 ## Fixes made during P11 (each with its commit)
@@ -119,15 +119,15 @@ programs converted; the rest has a reason), **not converted** (reason given),
 | 38 | tests/cli_aarch64_v10.rs | compiler CLI (build --target) + installer | check_conv (golden/conv, batch 6) | partial, batch 6 | 1 literal program, green. queued | install.sh part is distribution, out |
 | 39 | tests/cli_autotune_cost_model.rs | autotune | RUL_TEST_COST_MODEL policy choice | check_tools (autotune) | out of scope | tools track |
 | 40 | tests/cli_chan_v08.rs | compiler CLI (channels, run --diff-ro, check) | check_m8 (channels), check_conv (golden/conv, batch 6) | partial, batch 6 | 1 literal program, green. queued | |
-| 41 | tests/cli_check_v06.rs | compiler CLI (check) | check inline static cost and --json; new scaffold | check_cli (partial) | queued | `new` is WP-cli, not in gate |
+| 41 | tests/cli_check_v06.rs | compiler CLI (check) | check_conv (golden/conv, batch 7) | partial, batch 7 | 3 literal programs, all green. queued | `new` is WP-cli, not in gate |
 | 42 | tests/cli_compact_rul.rs | decompile CLI + MCP | rul decompile --compact, MCP compact modes | none | out of scope | decompile and MCP (WP-tools) |
-| 43 | tests/cli_diagnostics_v09.rs | compiler CLI (check --module/--json, link JSON) | diagnostics JSON for check and link | none | queued | link part out of list |
-| 44 | tests/cli_exit_v07.rs | compiler CLI (run of linked exit programs) | four exit programs, diff-ro | check_x64 (partial) | queued | link step out of list |
+| 43 | tests/cli_diagnostics_v09.rs | compiler CLI (check --module/--json, link JSON) | check_conv (golden/conv, batch 7) | partial, batch 7 | 5 programs: 4 green, 1 non-deterministic (not compared). queued | link part out of list |
+| 44 | tests/cli_exit_v07.rs | compiler CLI (run of linked exit programs) | check_vfy (source-only corpus), check_x64 (perf/v0_7_exit) | not converted, batch 7 | The four programs are files under perf/v0_7_exit/, not literals, and they run only after `rul link --cap 0x118` (link is out of the owner's list). Their golden entries are source-only rejects (UnresolvedImport), so they cannot run standalone. queued | link step out of list |
 | 45 | tests/cli_exit_v08.rs | compiler CLI (build and run of HTTP KV server) | build and run of the server | check_m8 (partial) | queued | link step out of list |
 | 46 | tests/cli_exit_v09.rs | compiler CLI (check, build, run of sqlite service) | check, build, run | check_m8 (partial) | queued | link step out of list |
-| 47 | tests/cli_fs_v07.rs | compiler CLI (check --json capability_mask, run) | fs capability mask, run modes | check_cli (partial) | queued | |
+| 47 | tests/cli_fs_v07.rs | compiler CLI (check --json capability_mask, run) | check_conv (golden/conv, batch 7) | partial, batch 7 | 4 literal programs, all green. queued | |
 | 48 | tests/cli_graph.rs | graph | DOT, Mermaid, JSON exporter | check_tools (graph) | out of scope | tools track |
-| 49 | tests/cli_io_regions.rs | compiler CLI (run with I/O regions) | stdin and stdout forwarding through regions | check_cli (partial) | queued | |
+| 49 | tests/cli_io_regions.rs | compiler CLI (run with I/O regions) | check_conv (golden/conv, batch 7) | partial, batch 7 | 1 literal program, green. queued | |
 | 50 | tests/cli_link_v06.rs | link (run and check in scope) | link end to end, capability escalation | none | queued | link is not in the owner's list; run and check parts in scope |
 | 51 | tests/cli_optimize.rs | compiler CLI (optimize, build -O, link -O) | optimize flags, dead verify errors | check_opt (partial) | queued | |
 | 52 | tests/cli_report_issue.rs | issue | report-issue preview and submit | check_issue (not in gate) | out of scope | tools track (WP-issue) |
