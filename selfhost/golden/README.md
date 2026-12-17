@@ -1,0 +1,86 @@
+# Golden outputs of the Rust oracle
+
+Frozen outputs of the Rust toolchain (`target/release/rul`, rul 1.3.1 at commit `4d72640`,
+from `git rev-parse --short HEAD`) so that the selfhost checks can run without Rust.
+Produced by `selfhost/golden/regen.sh`; a second run gives identical files.
+
+| Set | Files | What it is |
+|-----|-------|------------|
+| `asm/` | 80 `.rl`, 28 `.inspect`, `skipped.txt` | For each `.rul` in the repo (outside `target/`, 129 files): the exact bytes of `rul build` output (`<path>.rl`) when Rust builds it, or `rul inspect` output (`<path>.inspect`) when only inspect works, as `check_asm.sh` does. `skipped.txt`: 21 files where neither works (modules). |
+| `vfy/corpus.txt` | 129 lines | `<relpath> accept` for the 80 built images (verdict of `rul check` on the `.rl`); `<relpath> source-only reject: <first error line>` for the 49 files Rust cannot build (verdict of `rul check` on the `.rul` source; no image exists). |
+| `vfy/mutants/`, `vfy/mutants.txt` | 240 `.rl`, 240 lines | 3 deterministic mutants per built image (`mutate.sh`, seed `10*N+k` for corpus index N, k=1..3) and the `rul check` verdict of each: 94 accept, 146 reject. |
+| `x64/out/` | 151 runs (302 files) | stdout and stderr of the Rust-built binary for each program in `selfhost/tests/x64` (5 argument lists each, as in `check_x64.sh`) and each `perf`/`bench`/`examples` program that builds (no arguments). |
+| `x64/cases.txt` | 151 lines | `<relpath> <argset> <exit code> <args>`; stdin is always `x64/stdin.txt` (same as `check_x64.sh`). Exit codes: 95 runs exit 0, 56 non-zero (63, 64, 70, 71, 72, 74, 75). |
+| `x64/skipped.txt` | 13 lines | Programs the Rust stage-0 build rejects; the check script also skips them. |
+
+Each set has a `SHA256SUMS` manifest. Total size is about 5.5 MB, mostly the images and mutants.
+
+## Tools
+
+- `regen.sh`: rebuilds everything from the Rust oracle (needs `target/release/rul`, about 15 s).
+  Scratch files go under `target/golden-tmp` (override with `GOLDEN_TMP`).
+- `check.sh`: compare-only, never runs `rul`. `check.sh` checks the manifests; `check.sh DIR`
+  compares every golden file with `DIR/<same path>`. Passes with `PATH=/usr/bin:/bin`.
+- `mutate.sh SRC DST SEED`: POSIX sh mutator. Same mutation kinds and FNV rehash as
+  `selfhost/vfy/mutate.py`, with its own deterministic generator. `SEED -` only rehashes, which
+  reproduces the stored hash of every image.
+
+## Not covered
+
+- Mutants: `check_vfy.sh` draws its 1,880 mutants from `vfy/mutate.py` (Python RNG). The
+  goldens use `mutate.sh` instead, so they are not the same mutants. Their verdicts are still
+  Rust verdicts on frozen images.
+- Only the 80 Rust-buildable files have images. The 49 rejected files have only source-level
+  verdicts, and no mutants were made from them. `check_vfy.sh` would mutate images from
+  `selfhost/build/asm` for those.
+- `check_vfy.sh` counts "unsupported" (Rul verifier exit 2). The goldens have no such column.
+- Verdict lines keep only the first error line, and accepted lines are just `accept`, because
+  the OK line has a timing field that changes between runs.
+- `check_asm.sh` `ASMFAIL` cases: no golden; the 21 files where Rust build and inspect both
+  fail are listed in `asm/skipped.txt`.
+- x64: 13 programs fail the stage-0 build (`x64/skipped.txt`). Runs use the 20 s timeout of the
+  check script. Runs are deterministic on this machine (second regen identical), but
+  clock-based programs may not be on other machines.
+- Only the Rust binaries' results are frozen. The x86_64 fixpoint and stage checks are not
+  covered here.
+
+## Changes
+
+### Step 0 (M2): arena runs get their input file
+
+The standalone binary of an arena program reads its f64 columns from `argv[1]` (the raw
+little-endian columns, concatenated in arena index order; exit 66 if the file is smaller than
+the arenas). The first freeze ran these programs with no argument, so each exited 64 (usage).
+Re-frozen from the Rust oracle with the input from `mkarena.sh` (`arena/a8.bin`: 8 values,
+`arena/a16.bin`: 16 values, `arena/a8M.bin`: 8,388,608 values). `regen.sh` and
+`check_x64.sh` pass the same arguments. Only arena programs (`^arena ` in the source) take an
+argument; no other entry changed. Stderr is unchanged for all of them.
+
+| File | Argument | Exit (old -> new) | Stdout (old -> new) |
+|------|----------|-------------------|---------------------|
+| `bench/rul50/ref/RUL50-01.rul` | `arena/a8.bin` | 64 -> 0 | 0 bytes -> 8 bytes, f64 610 |
+| `bench/rul50/ref/RUL50-02.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 600 |
+| `bench/rul50/ref/RUL50-03.rul` (two arenas) | `arena/a16.bin` | 64 -> 0 | 0 -> 8 bytes, f64 90025 |
+| `bench/rul50/ref/RUL50-04.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 610 |
+| `bench/rul50/ref/RUL50-05.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 100 |
+| `bench/rul50/ref/RUL50-06.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 1533 |
+| `bench/rul50/ref/RUL50-07.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 10 |
+| `bench/rul50/ref/RUL50-08.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 300.04166377354994 |
+| `bench/rul50/ref/RUL50-09.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 608 |
+| `bench/rul50/ref/RUL50-10.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 305 |
+| `perf/c-vs-rul/main.rul` | `arena/a8M.bin` | 64 -> 0 | 0 -> 8 bytes, f64 94371840000 |
+
+The `.rl` images, `vfy` verdicts and `asm` goldens are unchanged. `x64/cases.txt` has the new
+argument column for these 11 lines. The `arena/` inputs are created at check time (`mkarena.sh`,
+about 64 MiB for `a8M.bin`), not stored.
+
+### M2: reader rows renumbered by the corpus change
+
+Adding corpus files (`selfhost/tests/m2/*`, `selfhost/asm/4_float.rul`, `6_record.rul`, `7_table.rul`)
+shifts the corpus index that `regen.sh` uses as the mutation seed, so 66 mutant images changed
+content, and `selfhost/asm.rul` changed with its source. `reader/cases.txt` rows for those 70 files
+were recomputed with the Rust reader (`RulProgram::from_rl_bytes` and the `rust_dump` format of
+`tests/selfhost_rl_reader.rs`, built as a scratch crate outside the repo). Stdout sha256 and exit
+code changed in exactly those 70 rows; the other 410 rows are unchanged, which checks the dumper
+against the old goldens. `reader/SHA256SUMS` was regenerated. Old and new values are in each row
+(`reader/cases.txt`); the old file is not kept.

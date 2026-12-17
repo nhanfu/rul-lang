@@ -1,39 +1,38 @@
-#!/bin/bash
-# selfhost/check_vfy.sh [mutants_per_image]: compare the Rul verifier (selfhost/build/vfy)
-# with `rul check` (the Rust verifier, used only as the oracle: no Rust build needed).
-# 1. every corpus .rul the Rul assembler can build: same verdict, same error text;
-# 2. random mutants of every accepted image (vfy/mutate.py): same verdict, same error text.
-# Images the Rul verifier reports as unsupported (exit 2) are counted apart.
+#!/bin/sh
+# selfhost/check_vfy.sh: check the Rul verifier (selfhost/build/vfy) against the frozen Rust verdicts in
+# selfhost/golden/vfy, without Rust. 1. every corpus image that Rust builds (golden/asm/*.rl): accept, and
+# the verifier copies it unchanged; 2. every golden mutant (golden/vfy/mutants): same verdict and error text.
+# Source-only corpus entries have no image, so they are not checked. Exit 2 (unsupported) is counted apart.
 R=$(cd "$(dirname "$0")/.." && pwd)
-RUL=${RUL:-$R/target/release/rul}
-S=$R/selfhost
-VFY=${VFY:-$S/build/vfy}
-ASM=${ASM:-$S/build/asm}
-N=${1:-40}
+VFY=${VFY:-$R/selfhost/build/vfy}
+G=$R/selfhost/golden/vfy
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-same=0; diff=0; unsup=0; ok=()
-cmp1() { # image label -> counts; prints DIFF lines
-  local mine mrc rust rrc
-  mine=$("$VFY" < "$1" 2>&1 >/dev/null); mrc=$?
-  rust=$("$RUL" check "$1" 2>&1); rrc=$?
-  rust=$(echo "$rust" | head -1 | sed 's/^Error: //')
-  if [ $mrc = 2 ]; then unsup=$((unsup+1)); return 2; fi
-  if [ $mrc = 0 ] && [ $rrc = 0 ]; then same=$((same+1)); return 0; fi
-  if [ $mrc != 0 ] && [ $rrc != 0 ] && [ "$mine" = "$rust" ]; then same=$((same+1)); return 1; fi
-  diff=$((diff+1)); echo "DIFF $2: rul-vfy=[$mine] rust=[$rust]"; return 1
+verdict() { # image -> V: "accept", "reject: <first error line>", or "unsupported"
+  "$VFY" < "$1" > "$T/vout" 2> "$T/verr"; rc=$?
+  case $rc in
+    0) if cmp -s "$T/vout" "$1"; then V=accept; else V="copy differs"; fi ;;
+    2) V=unsupported ;;
+    *) V="reject: $(head -n 1 "$T/verr")" ;;
+  esac
 }
-i=0
-for f in $(cd "$R" && find . -name '*.rul' -not -path './target/*' | sort); do
-  i=$((i+1)); "$ASM" < "$R/$f" > "$T/c$i.rl" 2>/dev/null || continue
-  cmp1 "$T/c$i.rl" "$f" && ok+=("$T/c$i.rl")
-done
-echo "corpus: same=$same diff=$diff unsupported=$unsup"
-same=0; diff=0; unsup=0; s=0
-for img in "${ok[@]}"; do
-  for _ in $(seq 1 "$N"); do
-    s=$((s+1)); python3 "$S/vfy/mutate.py" "$img" "$T/m.rl" $s
-    cmp1 "$T/m.rl" "mutant $s of $img"
-  done
-done
+same=0; diff=0; unsup=0; src=0
+while read -r rel want; do
+  case $want in
+    source-only*) src=$((src+1)); continue ;;
+  esac
+  verdict "$R/selfhost/golden/asm/${rel%.rul}.rl"
+  if [ "$V" = "$want" ]; then same=$((same+1))
+  elif [ "$V" = unsupported ]; then unsup=$((unsup+1))
+  else echo "DIFF corpus $rel: rul-vfy=[$V] golden=[$want]"; diff=$((diff+1)); fi
+done < "$G/corpus.txt"
+echo "corpus: same=$same diff=$diff unsupported=$unsup source-only=$src"
+same=0; diff=0; unsup=0
+while read -r rel want; do
+  verdict "$G/mutants/$rel"
+  if [ "$V" = "$want" ]; then same=$((same+1))
+  elif [ "$V" = unsupported ]; then unsup=$((unsup+1))
+  else echo "DIFF mutant $rel: rul-vfy=[$V] golden=[$want]"; diff=$((diff+1)); fi
+done < "$G/mutants.txt"
 echo "mutants: same=$same diff=$diff unsupported=$unsup"
+[ $diff -eq 0 ]
