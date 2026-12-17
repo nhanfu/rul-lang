@@ -4,9 +4,8 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
 
 ## Decisions (confirmed)
 
-- Source file size limit for rul-lang selfhost: 5000 lines per `.rul` file (confirmed by the user). The
-  generated checked-in `selfhost/x64.rul` (2900 lines) and `selfhost/vfy.rul` (6200+ lines) are within
-  or near this limit; `vfy.rul` must be brought under 5000 lines or split.
+- No line limit for rul-lang selfhost `.rul` files (confirmed by the user). The user will refactor the
+  long files (`selfhost/vfy.rul`, `selfhost/x64.rul`) later.
 - Targets: `X86_64Linux`, `AArch64Linux`, `AArch64Macos`, `X86_64Windows`. These match the Rust
   AOT targets in `src/aot.rs`.
 - Shared libraries are in scope: `.so` (ELF ET_DYN), `.dylib` (Mach-O MH_DYLIB), `.dll` (PE
