@@ -1,7 +1,7 @@
 #!/bin/sh
 # selfhost/check_macos.sh: AArch64 macOS (Mach-O 64) images from the Rul backend (M5).
 #
-# 1. Build: the backend is compiled from selfhost/aarch64.rul with asm, vfy and x64 (selfhost/build).
+# 1. Build: the macOS variant selfhost/aarch64_macos.rul is compiled with asm, vfy and x64 (selfhost/build).
 # 2. Structure: every program in golden/aarch64/cases.txt is compiled with asm, vfy and the
 #    backend in `macos` mode. The image must parse as MH_EXECUTE for CPU_TYPE_ARM64, its ad-hoc
 #    code signature must hash every page correctly (check_macho.py verify), and its summary
@@ -18,15 +18,15 @@ G=$S/golden
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cd "$T" || exit 1
-"$ASM" < "$S/aarch64.rul" > a64.rl && "$VFY" < a64.rl > a64.vrl && "$X64" < a64.vrl > a64 && chmod +x a64 \
+"$ASM" < "$S/aarch64_macos.rul" > m.rl && "$VFY" < m.rl > m.vrl && "$X64" < m.vrl > a64m && chmod +x a64m \
   || { echo "backend build failed"; exit 1; }
-echo "backend: ok ($(wc -c < a64) bytes)"
+echo "backend: ok ($(wc -c < a64m) bytes)"
 bad=0; ok=0; pend=0
 host="$(uname -s)/$(uname -m)"
 while read -r rel want; do
   stem=$(basename "$rel" .rul)
   if ! "$ASM" < "$R/$rel" > p.rl 2> p.err || ! "$VFY" < p.rl > p.vrl 2>> p.err || \
-     ! ./a64 macos < p.vrl > p.macho 2>> p.err; then
+     ! ./a64m < p.vrl > p.macho 2>> p.err; then
     bad=$((bad+1)); echo "FAIL $rel: compile: $(head -n 1 p.err)"; continue
   fi
   if ! python3 -I "$S/check_macho.py" verify p.macho > v.out 2>&1; then

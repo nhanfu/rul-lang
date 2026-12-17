@@ -67,7 +67,14 @@ const G_RTSYS = 28
 const G_CAP = 29
 const G_VFD = 30
 const G_NTAB = 31
+const G_DARWIN = 32
+const G_NGOT = 33
+const G_STARTPOS = 34
 
+
+# target switch: 0 = Linux ELF (selfhost/aarch64.rul), 1 = macOS Mach-O (generated
+# selfhost/aarch64_macos.rul by gen.sh, which sets this constant to 1)
+const TARGET_DARWIN = 0
 
 # AArch64 layout: ELF header (64) + two program headers (2 x 56), then code
 const ELF_BASE = 0x400000
@@ -101,6 +108,25 @@ const TRAP_LOOP = 70
 
 data seg 0 {
   K_HEX = "0123456789abcdef"
+  K_N_PAGEZERO = "__PAGEZERO"
+  K_N_TEXT = "__TEXT"
+  K_N_TEXTSEC = "__text"
+  K_N_CONST = "__const"
+  K_N_DATA = "__DATA"
+  K_N_GOT = "__got"
+  K_N_LINKEDIT = "__LINKEDIT"
+  K_S_DYLD = "/usr/lib/dyld"
+  K_S_LIBSYS = "/usr/lib/libSystem.B.dylib"
+  K_S_MAIN = "_main"
+  K_S_MMAP = "_mmap"
+  K_S_MPROT = "_mprotect"
+  K_S_WRITE = "_write"
+  K_S_EXIT = "__exit"
+  K_S_ERRNO = "___error"
+  K_S_UUID = "rul-aarch64-mach"
+  K_S_IDENT = "rul_out"
+  K_SHA_K = "\x42\x8a\x2f\x98\x71\x37\x44\x91\xb5\xc0\xfb\xcf\xe9\xb5\xdb\xa5\x39\x56\xc2\x5b\x59\xf1\x11\xf1\x92\x3f\x82\xa4\xab\x1c\x5e\xd5\xd8\x07\xaa\x98\x12\x83\x5b\x01\x24\x31\x85\xbe\x55\x0c\x7d\xc3\x72\xbe\x5d\x74\x80\xde\xb1\xfe\x9b\xdc\x06\xa7\xc1\x9b\xf1\x74\xe4\x9b\x69\xc1\xef\xbe\x47\x86\x0f\xc1\x9d\xc6\x24\x0c\xa1\xcc\x2d\xe9\x2c\x6f\x4a\x74\x84\xaa\x5c\xb0\xa9\xdc\x76\xf9\x88\xda\x98\x3e\x51\x52\xa8\x31\xc6\x6d\xb0\x03\x27\xc8\xbf\x59\x7f\xc7\xc6\xe0\x0b\xf3\xd5\xa7\x91\x47\x06\xca\x63\x51\x14\x29\x29\x67\x27\xb7\x0a\x85\x2e\x1b\x21\x38\x4d\x2c\x6d\xfc\x53\x38\x0d\x13\x65\x0a\x73\x54\x76\x6a\x0a\xbb\x81\xc2\xc9\x2e\x92\x72\x2c\x85\xa2\xbf\xe8\xa1\xa8\x1a\x66\x4b\xc2\x4b\x8b\x70\xc7\x6c\x51\xa3\xd1\x92\xe8\x19\xd6\x99\x06\x24\xf4\x0e\x35\x85\x10\x6a\xa0\x70\x19\xa4\xc1\x16\x1e\x37\x6c\x08\x27\x48\x77\x4c\x34\xb0\xbc\xb5\x39\x1c\x0c\xb3\x4e\xd8\xaa\x4a\x5b\x9c\xca\x4f\x68\x2e\x6f\xf3\x74\x8f\x82\xee\x78\xa5\x63\x6f\x84\xc8\x78\x14\x8c\xc7\x02\x08\x90\xbe\xff\xfa\xa4\x50\x6c\xeb\xbe\xf9\xa3\xf7\xc6\x71\x78\xf2"
+  K_SHA_H = "\x6a\x09\xe6\x67\xbb\x67\xae\x85\x3c\x6e\xf3\x72\xa5\x4f\xf5\x3a\x51\x0e\x52\x7f\x9b\x05\x68\x8c\x1f\x83\xd9\xab\x5b\xe0\xcd\x19"
   K_ERR_OP = "ERR unsupported opcode "
   K_AT = " at node "
   K_ERR_RL = "ERR input is not a valid .rl image"
@@ -1211,20 +1237,53 @@ $d = Shl %1 3
 _ = Call cg::stsp(%0, $d)
 End 0
 
+# gotcall(c): call the libSystem function with GOT code `c` (see macho_finish): adrp x16, ldr x16,
+# blr x16. The record (position, code) goes to region 9 for macho_finish to patch the adrp and ldr.
+export func cg::gotcall 66
+proof auto rule=func_sig target=cg::gotcall lo=1 hi=i64 witness=i64
+func_region_effect func=cg::gotcall slots=1,2,9 pre=owned post=owned
+Func cg::gotcall
+local %k = 1
+%k = RegionLoad i64x1 2 G_NGOT
+$b = Mul %k 2
+$need = Add $b 2
+$len = RegionLen 9
+$short = CmpLt $len $need
+If $short
+  $g = Sub $need $len
+  _ = RegionGrow 9 $g
+End
+$p = Call cg::pos()
+RegionStore i64x1 9 $b $p
+$b1 = Add $b 1
+RegionStore i64x1 9 $b1 %0
+$k1 = Add %k 1
+RegionStore i64x1 2 G_NGOT $k1
+_ = Call cg::e4(0x90000010)
+_ = Call cg::e4(0xF9400210)
+_ = Call cg::e4(0xD63F0200)
+End 0
+
 # trap(code): exit_group(code) with the Linux system call
-export func cg::trap 66
+export func cg::trap 67
 proof auto rule=func_sig target=cg::trap lo=1 hi=i64 witness=i64
-func_region_effect func=cg::trap slots=1,2 pre=owned post=owned
+func_region_effect func=cg::trap slots=1,2,9 pre=owned post=owned
 Func cg::trap
 _ = Call cg::movi(X0, %0)
-_ = Call cg::movi(X8, 94)
-_ = Call cg::svc0()
+$dw = RegionLoad i64x1 2 G_DARWIN
+$dwm = CmpEq $dw 1
+If $dwm
+  _ = Call cg::gotcall(3)
+Else
+  _ = Call cg::movi(X8, 94)
+  _ = Call cg::svc0()
+End
 End 0
 
 # trap_if_zero(reg is x10, code): exit with `code` when x10 is zero
-export func cg::trap_if_zero 67
+export func cg::trap_if_zero 68
 proof auto rule=func_sig target=cg::trap_if_zero lo=1 hi=i64 witness=i64
-func_region_effect func=cg::trap_if_zero slots=1,2 pre=owned post=owned
+func_region_effect func=cg::trap_if_zero slots=1,2,9 pre=owned post=owned
 Func cg::trap_if_zero
 $skip = Call cg::cbnz10()
 _ = Call cg::trap(%0)
@@ -1233,7 +1292,7 @@ End 0
 
 # prologue(n): frame for a function body of `n` nodes, then parameters x0..x3 into locals 0..3.
 # Frame = 8*(64+n) bytes rounded up to 16, after stp x29, x30, [sp, #-16]! and mov x29, sp.
-export func cg::prologue 68
+export func cg::prologue 69
 proof auto rule=func_sig target=cg::prologue lo=1 hi=i64 witness=i64
 func_region_effect func=cg::prologue slots=1,2 pre=owned post=owned
 Func cg::prologue
@@ -1252,7 +1311,7 @@ _ = Call cg::stl(X3, 3)
 End 0
 
 # epilogue(): mov sp, x29; ldp x29, x30, [sp], #16; ret. The result is already in x0.
-export func cg::epilogue 69
+export func cg::epilogue 70
 proof auto rule=func_sig target=cg::epilogue lo=0 hi=0 witness=i64
 func_region_effect func=cg::epilogue slots=1,2 pre=owned post=owned
 Func cg::epilogue
@@ -1260,9 +1319,117 @@ _ = Call cg::e4(0x910003BF)
 _ = Call cg::e4(0xA8C17BFD)
 _ = Call cg::ret()
 End 0
+# ---------------------------------------------------------------- emit helpers (output buffer)
+
+# estr(off, len): append `len` bytes of the data segment string at `off`
+export func cg::estr 71
+proof auto rule=func_sig target=cg::estr lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::estr slots=1,2 pre=owned post=owned
+Func cg::estr
+local %i = 2
+%i = 0
+Block
+Loop
+$done = CmpEq %i %1
+BrIf $done 1
+$ix = Add %0 %i
+$c = ConstDataLoad u8x1 0 $ix
+$ci = Cast $c
+_ = Call cg::e1($ci)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# zeros(n): append n zero bytes
+export func cg::zeros 72
+proof auto rule=func_sig target=cg::zeros lo=1 hi=i64 witness=i64
+func_region_effect func=cg::zeros slots=1,2 pre=owned post=owned
+Func cg::zeros
+local %i = 1
+%i = 0
+Block
+Loop
+$done = CmpEq %i %0
+BrIf $done 1
+_ = Call cg::e1(0)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# zero_to(t): append zero bytes until the output position is t
+export func cg::zero_to 73
+proof auto rule=func_sig target=cg::zero_to lo=1 hi=i64 witness=i64
+func_region_effect func=cg::zero_to slots=1,2 pre=owned post=owned
+Func cg::zero_to
+Block
+Loop
+$p = Call cg::pos()
+$lt = CmpLt $p %0
+$ge = MaskNot $lt
+BrIf $ge 1
+_ = Call cg::e1(0)
+Br 0
+End
+End
+End 0
+
+# name16(off, len): a 16-byte, NUL padded name (segname and sectname fields)
+export func cg::name16 74
+proof auto rule=func_sig target=cg::name16 lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::name16 slots=1,2 pre=owned post=owned
+Func cg::name16
+_ = Call cg::estr(%0, %1)
+$z = Sub 16 %1
+_ = Call cg::zeros($z)
+End 0
+
+# be4(v): append v as 4 big-endian bytes (code signature fields)
+export func cg::be4 75
+proof auto rule=func_sig target=cg::be4 lo=1 hi=i64 witness=i64
+func_region_effect func=cg::be4 slots=1,2 pre=owned post=owned
+Func cg::be4
+$a = ShrU %0 24
+$a1 = BitAnd $a 255
+_ = Call cg::e1($a1)
+$b = ShrU %0 16
+$b1 = BitAnd $b 255
+_ = Call cg::e1($b1)
+$c = ShrU %0 8
+$c1 = BitAnd $c 255
+_ = Call cg::e1($c1)
+$d1 = BitAnd %0 255
+_ = Call cg::e1($d1)
+End 0
+
+# uleb(v): append v as an unsigned LEB128 (bind and export streams)
+export func cg::uleb 76
+proof auto rule=func_sig target=cg::uleb lo=1 hi=i64 witness=i64
+func_region_effect func=cg::uleb slots=1,2 pre=owned post=owned
+Func cg::uleb
+local %v = 1
+local %last = 2
+%v = %0
+Block
+Loop
+$lo = BitAnd %v 127
+%v = ShrU %v 7
+%last = $lo
+$z = CmpEq %v 0
+BrIf $z 1
+$lo2 = BitOr $lo 128
+_ = Call cg::e1($lo2)
+Br 0
+End
+End
+_ = Call cg::e1(%last)
+End 0
 # ---------------------------------------------------------------- program tables (host side)
 
-export func cg::is_bin 70
+export func cg::is_bin 77
 proof auto rule=func_sig target=cg::is_bin lo=1 hi=i64 witness=i64
 func_region_effect func=cg::is_bin slot=none pre=owned post=owned
 Func cg::is_bin
@@ -1298,7 +1465,7 @@ End
 End %r
 
 
-export func cg::pad 71
+export func cg::pad 78
 proof auto rule=func_sig target=cg::pad lo=1 hi=i64 witness=i64
 func_region_effect func=cg::pad slots=1,2 pre=owned post=owned
 Func cg::pad
@@ -1321,7 +1488,7 @@ End 0
 # loaded into x10 (left) and x11 (right); the result is stored in the node slot of `r`.
 
 # g_bin(i, r): two-operand integer, mask and shift operations
-export func cg::g_bin 72
+export func cg::g_bin 79
 proof auto rule=func_sig target=cg::g_bin lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::g_bin slots=0,1,2,8 pre=owned post=owned
 Func cg::g_bin
@@ -1439,9 +1606,9 @@ End 0
 
 # g_divrem(i, r, op): signed Div (OP_DIV) and Rem (OP_REM). A zero divisor and MIN / -1 exit with
 # code 72, as the Rust AOT and x64.rul do. Rem is a - (a / b) * b.
-export func cg::g_divrem 73
+export func cg::g_divrem 80
 proof auto rule=func_sig target=cg::g_divrem lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=cg::g_divrem slots=0,1,2 pre=owned post=owned
+func_region_effect func=cg::g_divrem slots=0,1,2,9 pre=owned post=owned
 Func cg::g_divrem
 local %a = 3
 local %b = 4
@@ -1473,7 +1640,7 @@ End 0
 
 # g_cast(i, r): Cast between i64, u8 and mask, as g_cast in x64.rul. i64 to u8 keeps the low byte;
 # an integer to mask is (value != 0); widening is a no-op. Other pairs stop with `unsupported`.
-export func cg::g_cast 74
+export func cg::g_cast 81
 proof auto rule=func_sig target=cg::g_cast lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::g_cast slots=0,1,2,8 pre=owned post=owned
 Func cg::g_cast
@@ -1524,9 +1691,9 @@ _ = Call cg::stn(X10, %1)
 End 0
 
 # g_exit(i): SysExit: the code clamped to 0..63 (as x64.rul), then exit_group
-export func cg::g_exit 75
+export func cg::g_exit 82
 proof auto rule=func_sig target=cg::g_exit lo=1 hi=i64 witness=i64
-func_region_effect func=cg::g_exit slots=0,1,2 pre=owned post=owned
+func_region_effect func=cg::g_exit slots=0,1,2,9 pre=owned post=owned
 Func cg::g_exit
 $a = Call cg::na(%0)
 _ = Call cg::ldn(X10, $a)
@@ -1537,12 +1704,18 @@ _ = Call cg::movi(X12, 63)
 _ = Call cg::alu3(0xEB000000, SP, X10, X12)
 _ = Call cg::csel(X10, X12, X10, CC_GT)
 _ = Call cg::alu3(0xAA000000, X0, SP, X10)
-_ = Call cg::movi(X8, 94)
-_ = Call cg::svc0()
+$dw = RegionLoad i64x1 2 G_DARWIN
+$dwm = CmpEq $dw 1
+If $dwm
+  _ = Call cg::gotcall(3)
+Else
+  _ = Call cg::movi(X8, 94)
+  _ = Call cg::svc0()
+End
 End 0
 
 # g_loop(i, r): Loop header; a loop with a proof gets its fuel (bound_hi) stored in its slot
-export func cg::g_loop 76
+export func cg::g_loop 83
 proof auto rule=func_sig target=cg::g_loop lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::g_loop slots=0,1,2,5,8 pre=owned post=owned
 Func cg::g_loop
@@ -1565,7 +1738,7 @@ _ = Call cg::ctl_push(1, %0)
 End 0
 
 # g_func(i): function entry (frame, parameters, control level 3)
-export func cg::g_func 77
+export func cg::g_func 84
 proof auto rule=func_sig target=cg::g_func lo=1 hi=i64 witness=i64
 func_region_effect func=cg::g_func slots=0,1,2,3,5 pre=owned post=owned
 Func cg::g_func
@@ -1587,7 +1760,7 @@ _ = Call cg::ctl_push(3, %0)
 End 0
 
 # g_end(i, r): End of a Block, Loop, If or of a function (returns its value in x0)
-export func cg::g_end 78
+export func cg::g_end 85
 proof auto rule=func_sig target=cg::g_end lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::g_end slots=0,1,2,5,6,8 pre=owned post=owned
 Func cg::g_end
@@ -1626,9 +1799,9 @@ End 0
 
 # g_br(depth): unconditional branch to the level `depth` (a loop goes back, others forward).
 # A loop with a proof spends one unit of its fuel per back edge; zero fuel traps 70.
-export func cg::g_br 79
+export func cg::g_br 86
 proof auto rule=func_sig target=cg::g_br lo=1 hi=i64 witness=i64
-func_region_effect func=cg::g_br slots=0,1,2,5,6 pre=owned post=owned
+func_region_effect func=cg::g_br slots=0,1,2,5,6,9 pre=owned post=owned
 Func cg::g_br
 local %node = 2
 $kind = Call cg::ctl(%0, 0)
@@ -1656,7 +1829,7 @@ End
 End 0
 
 # g_else(i): Else of the innermost If (a value on Else is not supported yet)
-export func cg::g_else 80
+export func cg::g_else 87
 proof auto rule=func_sig target=cg::g_else lo=1 hi=i64 witness=i64
 func_region_effect func=cg::g_else slots=0,1,2,5,6,8 pre=owned post=owned
 Func cg::g_else
@@ -1673,7 +1846,7 @@ _ = Call cg::ctl_set(0, 3, -1)
 End 0
 
 # g_call(i, r): direct call; args 0..1 in this node, 2..3 in the CallArg before it
-export func cg::g_call 81
+export func cg::g_call 88
 proof auto rule=func_sig target=cg::g_call lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::g_call slots=0,1,2,4 pre=owned post=owned
 Func cg::g_call
@@ -1708,9 +1881,9 @@ _ = Call cg::stn(X0, %1)
 End 0
 
 # node(i): generate code for absolute node `i` (supported opcodes only)
-export func cg::node 82
+export func cg::node 89
 proof auto rule=func_sig target=cg::node lo=1 hi=i64 witness=i64
-func_region_effect func=cg::node slots=0,1,2,3,4,5,6,8 pre=owned post=owned
+func_region_effect func=cg::node slots=0,1,2,3,4,5,6,8,9 pre=owned post=owned
 Func cg::node
 local %op = 1
 local %r = 2
@@ -1862,15 +2035,839 @@ If $missing
   _ = Call cg::unsupported(%op, %0)
 End
 End 0
+# ---------------------------------------------------------------- SHA-256 (FIPS 180-4)
+#
+# Used by the Mach-O writer for the ad-hoc code signature (one digest per 4 KiB page).
+# Working state lives in region 9 (the same region as the GOT records, at fixed high indices):
+# W[0..63] at SHA_W, the chaining value H[0..7] at SHA_H. Constants K and H0 are in the data
+# segment (K_SHA_K, K_SHA_H, big-endian words). 32-bit words are kept in i64 values, masked with
+# M32 after each addition. Checked against hashlib by selfhost/check_macho.py verify.
+
+const SHA_W = 65536
+const SHA_H = 65600
+const M32 = 4294967295
+
+# sha_init(): size region 9 for W and H, and set H to H0
+export func cg::sha_init 90
+proof auto rule=func_sig target=cg::sha_init lo=0 hi=0 witness=i64
+func_region_effect func=cg::sha_init slots=9 pre=owned post=owned
+Func cg::sha_init
+local %i = 0
+$len = RegionLen 9
+$short = CmpLt $len 65608
+If $short
+  $g = Sub 65608 $len
+  _ = RegionGrow 9 $g
+End
+%i = 0
+Block
+Loop
+$done = CmpEq %i 8
+BrIf $done 1
+$ix = Mul %i 4
+$ix2 = Add $ix K_SHA_H.off
+$b0 = ConstDataLoad u8x1 0 $ix2
+$ix3 = Add $ix2 1
+$b1 = ConstDataLoad u8x1 0 $ix3
+$ix4 = Add $ix2 2
+$b2 = ConstDataLoad u8x1 0 $ix4
+$ix5 = Add $ix2 3
+$b3 = ConstDataLoad u8x1 0 $ix5
+$v0 = Cast $b0
+$v1 = Cast $b1
+$v2 = Cast $b2
+$v3 = Cast $b3
+$s0 = Shl $v0 24
+$s1 = Shl $v1 16
+$s2 = Shl $v2 8
+$w01 = BitOr $s0 $s1
+$w23 = BitOr $s2 $v3
+$w = BitOr $w01 $w23
+$hi = Add SHA_H %i
+RegionStore i64x1 9 $hi $w
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# sha_k(t): the round constant K[t]
+export func cg::sha_k 91
+proof auto rule=func_sig target=cg::sha_k lo=1 hi=i64 witness=i64
+func_region_effect func=cg::sha_k slot=none pre=owned post=owned
+Func cg::sha_k
+$ix = Mul %0 4
+$ix2 = Add $ix K_SHA_K.off
+$b0 = ConstDataLoad u8x1 0 $ix2
+$ix3 = Add $ix2 1
+$b1 = ConstDataLoad u8x1 0 $ix3
+$ix4 = Add $ix2 2
+$b2 = ConstDataLoad u8x1 0 $ix4
+$ix5 = Add $ix2 3
+$b3 = ConstDataLoad u8x1 0 $ix5
+$v0 = Cast $b0
+$v1 = Cast $b1
+$v2 = Cast $b2
+$v3 = Cast $b3
+$s0 = Shl $v0 24
+$s1 = Shl $v1 16
+$s2 = Shl $v2 8
+$w01 = BitOr $s0 $s1
+$w23 = BitOr $s2 $v3
+$w = BitOr $w01 $w23
+End $w
+
+# sha_rotr(x, n): 32-bit rotate right; x is a 32-bit value
+export func cg::sha_rotr 92
+proof auto rule=func_sig target=cg::sha_rotr lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::sha_rotr slot=none pre=owned post=owned
+Func cg::sha_rotr
+$a = ShrU %0 %1
+$s = Sub 32 %1
+$b = Shl %0 $s
+$c = BitOr $a $b
+$d = BitAnd $c M32
+End $d
+
+# sha_be32(off): the big-endian 32-bit word at region 1 offset `off`
+export func cg::sha_be32 93
+proof auto rule=func_sig target=cg::sha_be32 lo=1 hi=i64 witness=i64
+func_region_effect func=cg::sha_be32 slots=1 pre=owned post=owned
+Func cg::sha_be32
+$p1 = Add %0 1
+$p2 = Add %0 2
+$p3 = Add %0 3
+$b0 = RegionLoad u8x1 1 %0
+$b1 = RegionLoad u8x1 1 $p1
+$b2 = RegionLoad u8x1 1 $p2
+$b3 = RegionLoad u8x1 1 $p3
+$v0 = Cast $b0
+$v1 = Cast $b1
+$v2 = Cast $b2
+$v3 = Cast $b3
+$s0 = Shl $v0 24
+$s1 = Shl $v1 16
+$s2 = Shl $v2 8
+$w01 = BitOr $s0 $s1
+$w23 = BitOr $s2 $v3
+$w = BitOr $w01 $w23
+End $w
+
+# sha_block(off): the compression function over the 64 bytes of region 1 at `off`
+export func cg::sha_block 94
+proof auto rule=func_sig target=cg::sha_block lo=1 hi=i64 witness=i64
+func_region_effect func=cg::sha_block slots=1,9 pre=owned post=owned
+Func cg::sha_block
+local %a = 1
+local %b = 2
+local %c = 3
+local %d = 4
+local %e = 5
+local %f = 6
+local %g = 7
+local %h = 8
+local %t = 9
+local %t1 = 10
+local %t2 = 11
+local %s = 12
+%t = 0
+Block
+Loop
+$done = CmpEq %t 16
+BrIf $done 1
+$bo = Mul %t 4
+$ao = Add %0 $bo
+$w = Call cg::sha_be32($ao)
+$wi = Add SHA_W %t
+RegionStore i64x1 9 $wi $w
+%t = Add %t 1
+Br 0
+End
+End
+%t = 16
+Block
+Loop
+$done2 = CmpEq %t 64
+BrIf $done2 1
+$i15 = Sub %t 15
+$j15 = Add SHA_W $i15
+$w15 = RegionLoad i64x1 9 $j15
+$i2 = Sub %t 2
+$j2 = Add SHA_W $i2
+$w2 = RegionLoad i64x1 9 $j2
+$i16 = Sub %t 16
+$j16 = Add SHA_W $i16
+$w16 = RegionLoad i64x1 9 $j16
+$i7 = Sub %t 7
+$j7 = Add SHA_W $i7
+$w7 = RegionLoad i64x1 9 $j7
+$r7 = Call cg::sha_rotr($w15, 7)
+$r18 = Call cg::sha_rotr($w15, 18)
+$sh3 = ShrU $w15 3
+$x0 = BitXor $r7 $r18
+$s0 = BitXor $x0 $sh3
+$r17 = Call cg::sha_rotr($w2, 17)
+$r19 = Call cg::sha_rotr($w2, 19)
+$sh10 = ShrU $w2 10
+$y0 = BitXor $r17 $r19
+$s1 = BitXor $y0 $sh10
+$m0 = Add $w16 $s0
+$m1 = Add $m0 $w7
+$m2 = Add $m1 $s1
+$m = BitAnd $m2 M32
+$wj = Add SHA_W %t
+RegionStore i64x1 9 $wj $m
+%t = Add %t 1
+Br 0
+End
+End
+$ha = Add SHA_H 0
+%a = RegionLoad i64x1 9 $ha
+$hb = Add SHA_H 1
+%b = RegionLoad i64x1 9 $hb
+$hc = Add SHA_H 2
+%c = RegionLoad i64x1 9 $hc
+$hd = Add SHA_H 3
+%d = RegionLoad i64x1 9 $hd
+$he = Add SHA_H 4
+%e = RegionLoad i64x1 9 $he
+$hf = Add SHA_H 5
+%f = RegionLoad i64x1 9 $hf
+$hg = Add SHA_H 6
+%g = RegionLoad i64x1 9 $hg
+$hh = Add SHA_H 7
+%h = RegionLoad i64x1 9 $hh
+%t = 0
+Block
+Loop
+$done3 = CmpEq %t 64
+BrIf $done3 1
+$e6 = Call cg::sha_rotr(%e, 6)
+$e11 = Call cg::sha_rotr(%e, 11)
+$e25 = Call cg::sha_rotr(%e, 25)
+$S1a = BitXor $e6 $e11
+$S1 = BitXor $S1a $e25
+$ef = BitAnd %e %f
+$ne = BitXor %e M32
+$neg = BitAnd $ne %g
+$ch = BitXor $ef $neg
+$kt = Call cg::sha_k(%t)
+$wj2 = Add SHA_W %t
+$wt = RegionLoad i64x1 9 $wj2
+$q0 = Add %h $S1
+$q1 = Add $q0 $ch
+$q2 = Add $q1 $kt
+$q3 = Add $q2 $wt
+%t1 = BitAnd $q3 M32
+$a2 = Call cg::sha_rotr(%a, 2)
+$a13 = Call cg::sha_rotr(%a, 13)
+$a22 = Call cg::sha_rotr(%a, 22)
+$S0a = BitXor $a2 $a13
+$S0 = BitXor $S0a $a22
+$ab = BitAnd %a %b
+$ac = BitAnd %a %c
+$bc = BitAnd %b %c
+$mj0 = BitXor $ab $ac
+$maj = BitXor $mj0 $bc
+$u2 = Add $S0 $maj
+%t2 = BitAnd $u2 M32
+%h = %g
+%g = %f
+%f = %e
+$de = Add %d %t1
+%e = BitAnd $de M32
+%d = %c
+%c = %b
+%b = %a
+$an = Add %t1 %t2
+%a = BitAnd $an M32
+%t = Add %t 1
+Br 0
+End
+End
+# H[i] = (H[i] + v) mod 2^32
+%s = RegionLoad i64x1 9 $ha
+$v0 = Add %s %a
+$v0m = BitAnd $v0 M32
+RegionStore i64x1 9 $ha $v0m
+%s = RegionLoad i64x1 9 $hb
+$v1 = Add %s %b
+$v1m = BitAnd $v1 M32
+RegionStore i64x1 9 $hb $v1m
+%s = RegionLoad i64x1 9 $hc
+$v2 = Add %s %c
+$v2m = BitAnd $v2 M32
+RegionStore i64x1 9 $hc $v2m
+%s = RegionLoad i64x1 9 $hd
+$v3 = Add %s %d
+$v3m = BitAnd $v3 M32
+RegionStore i64x1 9 $hd $v3m
+%s = RegionLoad i64x1 9 $he
+$v4 = Add %s %e
+$v4m = BitAnd $v4 M32
+RegionStore i64x1 9 $he $v4m
+%s = RegionLoad i64x1 9 $hf
+$v5 = Add %s %f
+$v5m = BitAnd $v5 M32
+RegionStore i64x1 9 $hf $v5m
+%s = RegionLoad i64x1 9 $hg
+$v6 = Add %s %g
+$v6m = BitAnd $v6 M32
+RegionStore i64x1 9 $hg $v6m
+%s = RegionLoad i64x1 9 $hh
+$v7 = Add %s %h
+$v7m = BitAnd $v7 M32
+RegionStore i64x1 9 $hh $v7m
+End 0
+
+# sha_range(s, n): SHA-256 of the `n` bytes of region 1 at `s`, into H. The padded tail is
+# built at the output position (which is restored afterwards) and must lie beyond `s + n`.
+export func cg::sha_range 95
+proof auto rule=func_sig target=cg::sha_range lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::sha_range slots=1,2,9 pre=owned post=owned
+Func cg::sha_range
+local %t = 2
+local %full = 3
+local %i = 4
+local %r = 5
+local %nb = 6
+local %fb = 7
+%t = Call cg::pos()
+_ = Call cg::sha_init()
+%full = ShrU %1 6
+%fb = Mul %full 64
+%i = 0
+Block
+Loop
+$done = CmpEq %i %full
+BrIf $done 1
+$bo = Mul %i 64
+$bs = Add %0 $bo
+_ = Call cg::sha_block($bs)
+%i = Add %i 1
+Br 0
+End
+End
+%r = Sub %1 %fb
+$tb = Add %0 %fb
+RegionStore i64x1 2 G_POS %t
+%i = 0
+Block
+Loop
+$rd = CmpEq %i %r
+BrIf $rd 1
+$ti = Add $tb %i
+$c = RegionLoad u8x1 1 $ti
+$cc = Cast $c
+_ = Call cg::e1($cc)
+%i = Add %i 1
+Br 0
+End
+End
+_ = Call cg::e1(128)
+$r9 = Add %r 9
+$one = CmpLt $r9 65
+%nb = 2
+If $one
+  %nb = 1
+End
+$nbb = Mul %nb 64
+$tg0 = Add %t $nbb
+$tg = Sub $tg0 8
+_ = Call cg::zero_to($tg)
+_ = Call cg::be4(0)
+$bits = Mul %1 8
+_ = Call cg::be4($bits)
+_ = Call cg::sha_block(%t)
+If $one
+Else
+  $t64 = Add %t 64
+  _ = Call cg::sha_block($t64)
+End
+RegionStore i64x1 2 G_POS %t
+End 0
+
+# sha_out(dst): the 32-byte digest in H, big-endian, to region 1 at `dst`
+export func cg::sha_out 96
+proof auto rule=func_sig target=cg::sha_out lo=1 hi=i64 witness=i64
+func_region_effect func=cg::sha_out slots=1,9 pre=owned post=owned
+Func cg::sha_out
+local %k = 1
+%k = 0
+Block
+Loop
+$done = CmpEq %k 32
+BrIf $done 1
+$wi0 = ShrU %k 2
+$hw = Add SHA_H $wi0
+$word = RegionLoad i64x1 9 $hw
+$j = BitAnd %k 3
+$jj = Sub 3 $j
+$sh = Mul $jj 8
+$byte0 = ShrU $word $sh
+$byte = BitAnd $byte0 255
+$dk = Add %0 %k
+$bb = Cast u8x1 $byte
+RegionStore u8x1 1 $dk $bb
+%k = Add %k 1
+Br 0
+End
+End
+End 0
+# ---------------------------------------------------------------- Mach-O 64 writer (macOS variant)
+#
+# Used only when G_DARWIN = 1 (the generated selfhost/aarch64_macos.rul). Layout, file offsets:
+#   0      mach_header_64 (32 bytes) and 13 load commands (856 bytes), end at 888
+#   896    __text: the code, from the entry `start` (LC_MAIN entryoff)
+#   ro     __const: the program's constant data (cl bytes); __TEXT is padded to 16 KiB
+#   DATA   __DATA,__got: 8 bytes per import (bound by dyld), one 16 KiB segment
+#   LE     __LINKEDIT: bind info, export trie (_main), symtab (empty), strtab (1 byte),
+#          and the ad-hoc code signature (SuperBlob, CodeDirectory, SHA-256 of each page)
+# libSystem is called through the GOT: adrp x16 / ldr x16 / blr x16 (gotcall). The adrp and the
+# ldr offset are patched in macho_finish once the GOT address is known.
+# Imports and their order follow the Rust oracle (src/aot_macos.rs and its output): _mmap and
+# _mprotect in function mode, then _write, __exit and ___error. GOT codes: 0 _mmap, 1 _mprotect,
+# 2 _write, 3 __exit, 4 ___error; the slot is code (function mode) or code - 2 (no functions).
+
+const MACHO_CODE_START = 896
+const MACHO_TEXT_VA = 0x100000000
+const MACHO_HDR_LEN = 888
+
+
+
+# cstart(): offset of the first code byte (after the reserved header area)
+export func cg::cstart 97
+proof auto rule=func_sig target=cg::cstart lo=0 hi=0 witness=i64
+func_region_effect func=cg::cstart slots=2 pre=owned post=owned
+Func cg::cstart
+local %r = 0
+%r = CODE_START
+$dw = RegionLoad i64x1 2 G_DARWIN
+$dwm = CmpEq $dw 1
+If $dwm
+  %r = MACHO_CODE_START
+End
+End %r
+
+# imp_name(code): the libSystem symbol name of GOT code `code`, with its NUL
+export func cg::imp_name 98
+proof auto rule=func_sig target=cg::imp_name lo=1 hi=i64 witness=i64
+func_region_effect func=cg::imp_name slots=1,2 pre=owned post=owned
+Func cg::imp_name
+$c0 = CmpEq %0 0
+If $c0
+  _ = Call cg::estr(K_S_MMAP.off, K_S_MMAP.len)
+End
+$c1 = CmpEq %0 1
+If $c1
+  _ = Call cg::estr(K_S_MPROT.off, K_S_MPROT.len)
+End
+$c2 = CmpEq %0 2
+If $c2
+  _ = Call cg::estr(K_S_WRITE.off, K_S_WRITE.len)
+End
+$c3 = CmpEq %0 3
+If $c3
+  _ = Call cg::estr(K_S_EXIT.off, K_S_EXIT.len)
+End
+$c4 = CmpEq %0 4
+If $c4
+  _ = Call cg::estr(K_S_ERRNO.off, K_S_ERRNO.len)
+End
+_ = Call cg::e1(0)
+End 0
+
+# bind_one(code, slot): one BIND_OPCODE sequence for the GOT slot `slot` (ordinal 1, libSystem)
+export func cg::bind_one 99
+proof auto rule=func_sig target=cg::bind_one lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::bind_one slots=1,2 pre=owned post=owned
+Func cg::bind_one
+_ = Call cg::e1(0x11)
+_ = Call cg::e1(0x40)
+_ = Call cg::imp_name(%0)
+_ = Call cg::e1(0x51)
+_ = Call cg::e1(0x72)
+$so = Mul %1 8
+_ = Call cg::uleb($so)
+_ = Call cg::e1(0x90)
+End 0
+
+# blob_write(codesig, nslots, blob, text): the SuperBlob and CodeDirectory (big-endian) at
+# `codesig`, identifier "rul_out", and `nslots` zero hash slots. The output position ends at
+# codesig + blob. codeLimit is codesig; execSegLimit is the __TEXT size `text`.
+export func cg::blob_write 100
+proof auto rule=func_sig target=cg::blob_write lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=cg::blob_write slots=1,2 pre=owned post=owned
+Func cg::blob_write
+RegionStore i64x1 2 G_POS %0
+_ = Call cg::be4(0xFADE0CC0)
+_ = Call cg::be4(%2)
+_ = Call cg::be4(1)
+_ = Call cg::be4(0)
+_ = Call cg::be4(20)
+_ = Call cg::be4(0xFADE0C02)
+$cdl = Sub %2 20
+_ = Call cg::be4($cdl)
+_ = Call cg::be4(0x00020400)
+_ = Call cg::be4(0x00020002)
+_ = Call cg::be4(96)
+_ = Call cg::be4(88)
+_ = Call cg::be4(0)
+_ = Call cg::be4(%1)
+_ = Call cg::be4(%0)
+_ = Call cg::e1(32)
+_ = Call cg::e1(2)
+_ = Call cg::e1(0)
+_ = Call cg::e1(12)
+_ = Call cg::be4(0)
+_ = Call cg::be4(0)
+_ = Call cg::be4(0)
+_ = Call cg::be4(0)
+_ = Call cg::be4(0)
+_ = Call cg::be4(0)
+_ = Call cg::be4(0)
+_ = Call cg::be4(0)
+_ = Call cg::be4(0)
+_ = Call cg::be4(%3)
+_ = Call cg::be4(0)
+_ = Call cg::be4(1)
+_ = Call cg::estr(K_S_IDENT.off, K_S_IDENT.len)
+_ = Call cg::e1(0)
+$hz = Mul %1 32
+_ = Call cg::zeros($hz)
+End 0
+
+# sign_pages(codesig, nslots, text): the SHA-256 of each 4 KiB page of the file before `codesig`,
+# into the CodeDirectory hash slots (offset codesig + 20 + 96 + 32 * page)
+export func cg::sign_pages 101
+proof auto rule=func_sig target=cg::sign_pages lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::sign_pages slots=1,2,9 pre=owned post=owned
+Func cg::sign_pages
+local %i = 3
+local %n = 4
+%i = 0
+Block
+Loop
+$done = CmpEq %i %1
+BrIf $done 1
+$start = Mul %i 4096
+$rem = Sub %0 $start
+%n = 4096
+$short = CmpLt $rem 4096
+If $short
+  %n = $rem
+End
+_ = Call cg::sha_range($start, %n)
+$hp = Add %0 116
+$hs = Mul %i 32
+$hp2 = Add $hp $hs
+_ = Call cg::sha_out($hp2)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# macho_finish(code_end, ro): the Mach-O image. The code is at 896..code_end and the constant
+# data (cl bytes) at ro; the bytes are already in the output buffer. Appends the segments, the
+# link-edit data and the code signature, then writes the header at offset 0. Leaves the output
+# position at the end of the file.
+export func cg::macho_finish 102
+proof auto rule=func_sig target=cg::macho_finish lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::macho_finish slots=1,2,9 pre=owned post=owned
+Func cg::macho_finish
+local %cl = 2
+local %text = 3
+local %dfile = 4
+local %lefile = 5
+local %bind = 6
+local %bsize = 7
+local %exp = 8
+local %esize = 9
+local %symoff = 10
+local %codesig = 11
+local %nslots = 12
+local %blob = 13
+local %save = 14
+local %lesz = 15
+local %fm = 16
+local %nimp = 17
+local %k = 18
+local %s = 19
+%cl = RegionLoad i64x1 2 G_CDLEN
+%fm = RegionLoad i64x1 2 G_FUNCMODE
+$f2 = Mul %fm 2
+%nimp = Add 3 $f2
+# __TEXT is padded to 16 KiB; __DATA (the GOT) follows as one 16 KiB segment
+$t0 = Add %1 %cl
+$t1 = Add $t0 16383
+%text = BitAnd $t1 -16384
+_ = Call cg::zero_to(%text)
+%dfile = %text
+_ = Call cg::zeros(16384)
+%lefile = Call cg::pos()
+# bind info (dyld fills the GOT)
+%bind = Call cg::pos()
+%s = 0
+Block
+Loop
+$sd = CmpEq %s %nimp
+BrIf $sd 1
+$code0 = Add %s 2
+$code1 = Sub $code0 $f2
+_ = Call cg::bind_one($code1, %s)
+%s = Add %s 1
+Br 0
+End
+End
+_ = Call cg::e1(0)
+%bsize = Call cg::pos()
+%bsize = Sub %bsize %bind
+# export trie: one terminal node, _main at MACHO_CODE_START
+%exp = Call cg::pos()
+_ = Call cg::e1(0)
+_ = Call cg::e1(1)
+_ = Call cg::estr(K_S_MAIN.off, K_S_MAIN.len)
+_ = Call cg::e1(0)
+_ = Call cg::e1(9)
+_ = Call cg::e1(3)
+_ = Call cg::e1(0)
+_ = Call cg::e1(0x80)
+_ = Call cg::e1(0x07)
+_ = Call cg::e1(0)
+%esize = Call cg::pos()
+%esize = Sub %esize %exp
+# symtab (empty) and a one-byte strtab
+%symoff = Call cg::pos()
+_ = Call cg::e1(0)
+# code signature at a 16-byte boundary
+$p = Call cg::pos()
+$p1 = Add $p 15
+$p2 = BitAnd $p1 -16
+_ = Call cg::zero_to($p2)
+%codesig = Call cg::pos()
+$n1 = Add %codesig 4095
+%nslots = ShrU $n1 12
+$cdb = Mul %nslots 32
+$cdb2 = Add $cdb 96
+%blob = Add $cdb2 20
+$lz = Add %codesig %blob
+%lesz = Sub $lz %lefile
+# GOT references: the adrp and ldr of each call site (region 9 pairs: position, code)
+%k = 0
+Block
+Loop
+$ng = RegionLoad i64x1 2 G_NGOT
+$kd = CmpEq %k $ng
+BrIf $kd 1
+$b = Mul %k 2
+$p0 = RegionLoad i64x1 9 $b
+$b1 = Add $b 1
+$c0 = RegionLoad i64x1 9 $b1
+$c2 = Add $c0 $f2
+$slot = Sub $c2 2
+$so = Mul $slot 8
+$dva0 = Add MACHO_TEXT_VA %text
+$gva = Add $dva0 $so
+$pva = Add MACHO_TEXT_VA $p0
+$gp = ShrU $gva 12
+$pp = ShrU $pva 12
+$d = Sub $gp $pp
+$lo = BitAnd $d 3
+$lo29 = Shl $lo 29
+$hi0 = ShrU $d 2
+$hi1 = BitAnd $hi0 524287
+$hi5 = Shl $hi1 5
+$w1a = BitOr 0x90000010 $lo29
+$w1 = BitOr $w1a $hi5
+_ = Call cg::w4at($p0, $w1)
+$off12 = BitAnd $gva 4095
+$o3 = ShrU $off12 3
+$o10 = Shl $o3 10
+$w2 = BitOr 0xF9400210 $o10
+$p4 = Add $p0 4
+_ = Call cg::w4at($p4, $w2)
+%k = Add %k 1
+Br 0
+End
+End
+# code signature blob, with zero page hashes (filled in by the hashing step)
+_ = Call cg::blob_write(%codesig, %nslots, %blob, %text)
+%save = Call cg::pos()
+# header, written in place at 0 (the code starts at 896, so it does not overlap)
+RegionStore i64x1 2 G_POS 0
+_ = Call cg::e4(0xFEEDFACF)
+_ = Call cg::e4(0x0100000C)
+_ = Call cg::e4(0)
+_ = Call cg::e4(2)
+_ = Call cg::e4(13)
+_ = Call cg::e4(856)
+_ = Call cg::e4(0x00200085)
+_ = Call cg::e4(0)
+# __PAGEZERO
+_ = Call cg::e4(0x19)
+_ = Call cg::e4(72)
+_ = Call cg::name16(K_N_PAGEZERO.off, K_N_PAGEZERO.len)
+_ = Call cg::e8(0)
+_ = Call cg::e8(0x100000000)
+_ = Call cg::e8(0)
+_ = Call cg::e8(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+# __TEXT with __text and __const
+_ = Call cg::e4(0x19)
+_ = Call cg::e4(232)
+_ = Call cg::name16(K_N_TEXT.off, K_N_TEXT.len)
+_ = Call cg::e8(MACHO_TEXT_VA)
+_ = Call cg::e8(%text)
+_ = Call cg::e8(0)
+_ = Call cg::e8(%text)
+_ = Call cg::e4(5)
+_ = Call cg::e4(5)
+_ = Call cg::e4(2)
+_ = Call cg::e4(0)
+_ = Call cg::name16(K_N_TEXTSEC.off, K_N_TEXTSEC.len)
+_ = Call cg::name16(K_N_TEXT.off, K_N_TEXT.len)
+$tva = Add MACHO_TEXT_VA MACHO_CODE_START
+_ = Call cg::e8($tva)
+$tsz = Sub %0 MACHO_CODE_START
+_ = Call cg::e8($tsz)
+_ = Call cg::e4(MACHO_CODE_START)
+_ = Call cg::e4(4)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0x80000400)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::name16(K_N_CONST.off, K_N_CONST.len)
+_ = Call cg::name16(K_N_TEXT.off, K_N_TEXT.len)
+$cva = Add MACHO_TEXT_VA %1
+_ = Call cg::e8($cva)
+_ = Call cg::e8(%cl)
+_ = Call cg::e4(%1)
+_ = Call cg::e4(4)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+# __DATA with __got
+_ = Call cg::e4(0x19)
+_ = Call cg::e4(152)
+_ = Call cg::name16(K_N_DATA.off, K_N_DATA.len)
+$dva = Add MACHO_TEXT_VA %text
+_ = Call cg::e8($dva)
+_ = Call cg::e8(16384)
+_ = Call cg::e8(%text)
+_ = Call cg::e8(16384)
+_ = Call cg::e4(3)
+_ = Call cg::e4(3)
+_ = Call cg::e4(1)
+_ = Call cg::e4(0)
+_ = Call cg::name16(K_N_GOT.off, K_N_GOT.len)
+_ = Call cg::name16(K_N_DATA.off, K_N_DATA.len)
+_ = Call cg::e8($dva)
+$gsz = Mul %nimp 8
+_ = Call cg::e8($gsz)
+_ = Call cg::e4(%text)
+_ = Call cg::e4(3)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+# __LINKEDIT
+$lva = Add $dva 16384
+$lvm = Add %lesz 16383
+$lvm2 = BitAnd $lvm -16384
+_ = Call cg::e4(0x19)
+_ = Call cg::e4(72)
+_ = Call cg::name16(K_N_LINKEDIT.off, K_N_LINKEDIT.len)
+_ = Call cg::e8($lva)
+_ = Call cg::e8($lvm2)
+_ = Call cg::e8(%lefile)
+_ = Call cg::e8(%lesz)
+_ = Call cg::e4(1)
+_ = Call cg::e4(1)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+# LC_LOAD_DYLINKER, LC_UUID, LC_BUILD_VERSION, LC_MAIN
+_ = Call cg::e4(0xE)
+_ = Call cg::e4(32)
+_ = Call cg::e4(12)
+_ = Call cg::estr(K_S_DYLD.off, K_S_DYLD.len)
+_ = Call cg::zeros(7)
+_ = Call cg::e4(0x1B)
+_ = Call cg::e4(24)
+_ = Call cg::estr(K_S_UUID.off, K_S_UUID.len)
+_ = Call cg::e4(0x32)
+_ = Call cg::e4(24)
+_ = Call cg::e4(1)
+_ = Call cg::e4(0x000B0000)
+_ = Call cg::e4(0x000E0000)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0x80000028)
+_ = Call cg::e4(24)
+_ = Call cg::e8(MACHO_CODE_START)
+_ = Call cg::e8(0)
+# LC_LOAD_DYLIB libSystem, LC_DYLD_INFO_ONLY, LC_SYMTAB, LC_DYSYMTAB, LC_CODE_SIGNATURE
+_ = Call cg::e4(0xC)
+_ = Call cg::e4(56)
+_ = Call cg::e4(24)
+_ = Call cg::e4(2)
+_ = Call cg::e4(0x00010000)
+_ = Call cg::e4(0x00010000)
+_ = Call cg::estr(K_S_LIBSYS.off, K_S_LIBSYS.len)
+_ = Call cg::zeros(6)
+_ = Call cg::e4(0x80000022)
+_ = Call cg::e4(48)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(%bind)
+_ = Call cg::e4(%bsize)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e4(%exp)
+_ = Call cg::e4(%esize)
+_ = Call cg::e4(2)
+_ = Call cg::e4(24)
+_ = Call cg::e4(%symoff)
+_ = Call cg::e4(0)
+_ = Call cg::e4(%symoff)
+_ = Call cg::e4(1)
+_ = Call cg::e4(0xB)
+_ = Call cg::e4(80)
+_ = Call cg::zeros(72)
+_ = Call cg::e4(0x1D)
+_ = Call cg::e4(16)
+_ = Call cg::e4(%codesig)
+_ = Call cg::e4(%blob)
+_ = Call cg::zero_to(MACHO_CODE_START)
+RegionStore i64x1 2 G_POS %save
+_ = Call cg::sign_pages(%codesig, %nslots, %text)
+End 0
 # ---------------------------------------------------------------- entry and ELF
 
 # start(len): the process entry. Calls the program body (patched by finish), then writes the
 # 8-byte result from x0 to stdout and exits 0. `len` is the byte count written.
-export func cg::start 83
+export func cg::start 103
 proof auto rule=func_sig target=cg::start lo=1 hi=i64 witness=i64
-func_region_effect func=cg::start slots=1,2 pre=owned post=owned
+func_region_effect func=cg::start slots=1,2,9 pre=owned post=owned
 Func cg::start
-# x28 keeps the entry sp (argc at [x28], argv[k] at [x28 + 8 + 8k]); the program never writes it
+# x28 keeps the entry sp (argc at [x28], argv[k] at [x28 + 8 + 8k]); the program never writes it.
+# macOS (LC_MAIN) passes argc in x0: it is stored at [sp] first, so [x28] reads it as on Linux.
+$dw = RegionLoad i64x1 2 G_DARWIN
+$dwm = CmpEq $dw 1
+If $dwm
+  _ = Call cg::e4(0xF81F0FE0)
+End
 _ = Call cg::e4(0x910003FC)
 _ = Call cg::prologue(0)
 $bp = Call cg::bl()
@@ -1879,13 +2876,17 @@ _ = Call cg::stsp(X0, 0)
 _ = Call cg::movi(X0, 1)
 _ = Call cg::e4(0x910003E1)
 _ = Call cg::movi(X2, %0)
-_ = Call cg::movi(X8, 64)
-_ = Call cg::svc0()
+If $dwm
+  _ = Call cg::gotcall(2)
+Else
+  _ = Call cg::movi(X8, 64)
+  _ = Call cg::svc0()
+End
 _ = Call cg::trap(0)
 End 0
 
 # finish(code_end, rodata): ELF header, program headers (e_machine 183), entry and call patches
-export func cg::finish 84
+export func cg::finish 104
 proof auto rule=func_sig target=cg::finish lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::finish slots=0,1,2,3,4,8 pre=owned post=owned
 Func cg::finish
@@ -1963,9 +2964,9 @@ End
 End 0
 
 # main: .rl image on stdin, ELF executable on stdout
-export func cg::main 85
+export func cg::main 105
 proof auto rule=func_sig target=cg::main lo=0 hi=0 witness=i64
-func_region_effect func=cg::main slots=0,1,2,3,4,5,6,7,8 pre=owned post=owned
+func_region_effect func=cg::main slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
 $entry = Func cg::main
 local %nn = 0
 local %i = 1
@@ -1974,6 +2975,7 @@ local %cl = 3
 local %code_end = 4
 local %ro = 5
 local %fm = 6
+RegionStore i64x1 2 G_DARWIN TARGET_DARWIN
 $len = RegionLen 0
 $short = CmpLt $len 64
 If $short
@@ -2016,13 +3018,16 @@ End
 %i = 0
 Block
 Loop
-$hdone = CmpEq %i CODE_START
+$cs = Call cg::cstart()
+$hdone = CmpEq %i $cs
 BrIf $hdone 1
 _ = Call cg::e1(0)
 %i = Add %i 1
 Br 0
 End
 End
+$sp0 = Call cg::pos()
+RegionStore i64x1 2 G_STARTPOS $sp0
 _ = Call cg::start(8)
 $plain = MaskNot $is_fm
 If $plain
@@ -2071,7 +3076,13 @@ _ = Call cg::e1($c)
 Br 0
 End
 End
-_ = Call cg::finish(%code_end, %ro)
+$dw = RegionLoad i64x1 2 G_DARWIN
+$dwm = CmpEq $dw 1
+If $dwm
+  _ = Call cg::macho_finish(%code_end, %ro)
+Else
+  _ = Call cg::finish(%code_end, %ro)
+End
 $total = Call cg::pos()
 _ = SysWrite 1 1 0 $total
 SysExit 0
