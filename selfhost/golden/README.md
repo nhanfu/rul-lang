@@ -183,3 +183,13 @@ line and the `reader/cases.txt` row for it changed; the reader row again comes f
 socket entry above). Corpus RUL50-41 and RUL50-42 and their mutants now match the Rust verdicts.
 Red tests for this item: `selfhost/tests/wp-verify/img/chan_scalar.rl` and `chan_region.rl` (oracle images, because the
 selfhost assembler does not take the `chan` directive yet; the `.rul` sources are next to them).
+
+### WP-verify: TaskSpawn and TaskJoin in the verifier (asm/vfy goldens)
+
+`selfhost/vfy.rul` regenerated (new part `6_task.rul`: TaskSpawn with its CallArg pair (arg2 / arg3), the worker
+FuncSig checks, and the worker footprint check (Input/Output regions, pre-leased, owned min_len > 0); TaskJoin).
+`asm/selfhost/vfy.rl` rebuilt from the Rust oracle (selfhost assembler output byte-identical); `asm/SHA256SUMS` and the
+`reader/cases.txt` row for it updated as in the entries above (reader row from the selfhost reader).
+Not ported in this step: `has_main_only_ffi` (FfiInTaskWorker), because FfiCall is still unsupported.
+Corpus RUL50-43 and RUL50-44 and their mutants now match the Rust verdicts (RUL50-44 also needed the channel ops).
+Red test: `selfhost/tests/wp-verify/task_spawn.rul` (copy of RUL50-43; unsupported before, accept now).
