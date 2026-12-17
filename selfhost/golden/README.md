@@ -242,3 +242,39 @@ golden (`selfhost/golden/asm/selfhost/vfy.rl`, 11,683 nodes) is about 7 MB of JS
 compares `opt.rul` output with these files byte for byte, runs the verifier on each output, and compares the run
 result (stdout and exit code) before and after optimization for every image the Rul backend can build.
 
+
+### WP-wasm2 group 1: wasm scalar opcodes (Div, Rem, loop bound, U8 arithmetic)
+
+`asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl` were rebuilt from their sources with the
+Rust `rul build` (same method as regen.sh) because `selfhost/wasm/wasm.rul` changed: functions are
+renumbered in body order, the control stack encoding changed, and the group 1 tests were added (`w3_divrem`,
+`w3_u8arith`, `w3x_div_zero`, `w3x_rem_zero`, `w3x_rem_overflow`, `w3x_div_overflow`, `w3x_loop_bound`,
+`w3x_loop_bound_ok`, `w3x_loop_nested`, `w3x_loop_brif_bound`). `asm/SHA256SUMS` lines for `selfhost/wasm/` were
+regenerated; all other lines are unchanged.
+
+### WP-wasm2 group 2: wasm syscalls through WASI (argv, stdin, files, clock)
+
+`asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl` rebuilt from their sources (method as
+regen.sh): the module gained imports, the VFD table, the errno data section, and the group 2 tests
+(`w4x_argc`, `w4x_argv`, `w4x_clock`, `w4x_read_stdin`, `w4x_file`, `w4x_errs`). `asm/SHA256SUMS` lines for
+`selfhost/wasm/` regenerated; other lines unchanged.
+
+### WP-wasm2 group 3: growable regions and u8 input/output regions
+
+`asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl` rebuilt. The module gained RegionNew,
+RegionGrow, the length cells, the stdin pre-fill at entry, and the output flush at a normal return. Tests
+added: `w5x_grow`, `w5x_grow_oob`, `w5x_input`, `w5x_input_big`, `w5x_output`, `w5x_result`,
+`w5x_renew_zero`. `asm/SHA256SUMS` lines for `selfhost/wasm/` regenerated.
+
+### WP-wasm2 group 4: BrTable, CallIndirect, ConstDataLen and ConstDataLoad
+
+`asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl` rebuilt. The module gained the br_table
+emission, the table and element sections, the data segments for `data seg` declarations, and the length
+and load of constant data. Tests added: `w6_brtable_{add,sub,mul,default}` (stdin selects the case),
+`w6_calli_{0,1,2}`, `w6x_calli_oob` (exit 76), `w6_constdata`, `w6_constdata_i64`. `asm/SHA256SUMS` lines for
+`selfhost/wasm/` regenerated.
+
+### WP-wasm2 group 5: RegionFree, RegionDrop, RegionLease, RegionEndLease, RegionMove
+
+`asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl` rebuilt. Tests added: `w7_free`, `w7_drop`,
+`w7_lease`, `w7_move`, `w7_move_fixed`. `asm/SHA256SUMS` lines for `selfhost/wasm/` regenerated.

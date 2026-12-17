@@ -40,11 +40,65 @@ RegionStore (0x64) on fixed-size regions (`lo == hi`, role `plain`, elem `u8` or
 on fd 1 and 2 through WASI `fd_write`, SysExit (0x78, clamped to 0..63 as in the reference).
 Out-of-bounds region access calls `proc_exit(71)`, as the reference traps with 71.
 
-Not yet (remaining): Div (0x13) and Rem (0x2F) (trap 72), loop bound checks (trap 70), growable
-regions (RegionNew, RegionGrow), `u8:input` and `u8:output` regions (stdin pre-fill and the flush on return),
-SysRead, SysArgc, SysArgv, SysOpenAt, SysClose, SysStat, SysClockGettime, sockets, channels, tasks,
-FFI, RegionMove, RegionDrop, RegionLease, RegionEndLease, BrTable, CallIndirect, ConstDataLen/Load,
-f64 and SIMD opcodes, c_export and shared libraries.
+W3 (WP-wasm2 group 1, done): Div (0x13) and Rem (0x2F) on I64 and U8 (signed divide; U8 values are
+never negative). Division by zero and `i64::MIN / -1` (or `% -1`) call `proc_exit(72)`, as the reference
+traps with 72. Loop bounds: a Loop whose `proof_idx > 0` (`loop_bound`, the proof at index `proof_idx - 1`)
+sets its fuel to `bound_hi` on entry; every Br or BrIf that targets it spends one unit, and the back-edge
+with no fuel left calls `proc_exit(70)`. The fuel lives in the Loop node's own wasm local (`64 + rel`),
+which no value uses. The control stack stores `rel * 4 + kind` (kind 1 = bounded loop), so a branch can
+tell a bounded loop from a block. U8 Add, Sub, Mul and Shl are masked to 8 bits (the reference wraps); U8
+Shl and ShrU use the count `& 7` (I64 uses `& 63` through wasm).
+
+W4 (WP-wasm2 group 2, done): SysArgc (0x70) and SysArgv (0x71) through `args_sizes_get` and `args_get`;
+SysRead (0x73) and SysWrite (0x74) on stdin, stdout, stderr and file fds; SysOpenAt (0x72) and SysClose
+(0x75); SysClockGettime (0x77) through `clock_time_get` (ids 0 and 1; any other id gives -22). Errors are
+returned as the Linux `-errno` the reference returns: `fd_*` and `path_open` return a WASI errno, which the
+module maps through a 256-byte table (`K_ERRTAB` in the translator, emitted as the data section at
+`ERRTAB = 8336`).
+
+Imports (indices): 0 fd_write, 1 proc_exit, 2 fd_read, 3 args_sizes_get, 4 args_get, 5 clock_time_get,
+6 path_open, 7 fd_close. The module uses bulk memory (`memory.fill`) for zeroing regions; node 22 runs it. Rul function `f` is wasm function `f + 8`; function types 0..5 are the imports'
+signatures and Rul function `f` has type `f + 6`.
+
+Memory: `[0, 16)` WASI scratch (iovec, nread, out pointers); `TBL = 16` is the VFD table, 8 bytes per VFD
+number `v` (`16 + 8 * v`, `3 <= v < 1024`), holding the WASI fd (0 when free); `TMP = 8208` holds 10 i64
+temporaries; `ERRTAB = 8336` the errno table; regions start at 8592. The argv pointers and strings are
+placed past the end of memory with `memory.grow` at each SysArgv call.
+
+Known deviations: `path_open` has no mode argument, so files created by the program get the harness
+default mode (0o666 and the umask) instead of the mode the program passes. Absolute paths are refused by
+the WASI preopen (ENOTCAPABLE, reported as -1), where the reference opens them. Clock values differ (not
+comparable). Not yet: SysStat (0x76).
+
+W5 (WP-wasm2 group 3, done): growable regions. RegionNew (0x60) sets the length and zeroes the region,
+RegionGrow (0x61) adds to the length and zeroes the new elements; both trap with exit 74 outside the
+declared `[lo, hi]` range, as the reference does. RegionLen (0x62), RegionLoad and RegionStore check
+against the runtime length. A region whose `lo` differs from `hi` keeps its length in an 8-byte cell
+placed before the region data; a fixed region keeps its length as a constant. `u8:input` regions are
+pre-filled from stdin before the entry function runs (exit 74 when stdin is longer than `hi`), and
+`u8:output` regions replace the result on a normal return: the module writes the region's bytes to
+stdout. A normal return with no output region writes the 8-byte little-endian result, as the native
+binary does. SysExit does not flush.
+
+W6 (WP-wasm2 group 4, done): BrTable (0x5B) becomes a wasm `br_table` whose labels are the depths from the
+br_table spec in const_data; the selector is clamped to the case count so out-of-range values take the
+default. A target that is a bounded loop is refused (it needs a fuel check per target). CallIndirect (0x5C)
+uses table 0, a funcref table and an active element segment holding the call_table entries (`fid + 8`);
+the callee type is the first entry's type. An index outside the table exits 76, as the native binary does.
+Only table 0 and at most two call arguments are supported. ConstDataLen (0x08) and ConstDataLoad (0x09) read
+a `data seg` copied into target memory by the data section; the element size is 8 bytes for an I64 lane,
+otherwise 1 byte. ConstDataLoad trusts the ConstDataInBounds proof (no runtime check).
+
+W7 (WP-wasm2 group 5, done): RegionFree (0x65) and RegionDrop (0x69) set the length to 0 (a fixed region
+with `lo == hi == 0` is already empty, so nothing is emitted for it). RegionLease (0x66) and RegionEndLease
+(0x67) do nothing at run time; the verifier checks the typestate. RegionMove (0x68) copies the source's
+bytes into the destination with `memory.copy`, gives the destination the source's length and sets the
+source length to 0. The verifier requires the destination min_len 0 and the source max_len no larger than
+the destination's, so the copy always fits.
+
+Not yet (remaining): SysStat (0x76). The reference returns the file mode, uid and gid; WASI preview1
+exposes neither (`fd_filestat_get` gives only the file type), so a WASI version would report different
+values. Also not done: sockets, channels, tasks, FFI, f64 and SIMD opcodes, c_export and shared libraries.
 
 ## Tests
 
@@ -58,12 +112,17 @@ the backend. `w1_*` programs (no I/O, `cap NONE` or `DIVERGE`) must return the s
 `WebAssembly.Module`; with `--result` it prints `Output_i64=<n>`.
 
 Harness: `run.js` provides a minimal WASI preview1 import object written by hand (`fd_write`, `fd_read`,
-`proc_exit`, `args_*`, `environ_*`) because no npm package is available (`node:wasi` was not used).
+`fd_close`, `path_open`, `clock_time_get`, `proc_exit`, `args_*`, `environ_*`) because no npm package is
+available (`node:wasi` was not used). It preopens the current directory as fd 3 and hands out fds from 4.
+A test may have `<name>.args` (program arguments, one line) and `<name>.stdin` (standard input); both the
+native binary and the node run get them.
 `proc_exit` is thrown as an exception and turned into the process exit code. The module imports only
 `fd_write` and `proc_exit` (indices 0 and 1; Rul function `f` is wasm function `f + 2`) and exports
 `main` and `memory`.
 
-`w2_*` programs are compared on stdout and exit code with the native binary from `rul build`.
+`w3_*` programs are value tests like `w1_*`. Every other program (`w2_*`, `w3x_*`, ...) is compared on
+stdout and exit code with the native binary from `rul build`; the `w3x_*` tests end with `SysExit` and
+cover the trap exit codes (72, 70).
 
 ## Known behaviour of the reference
 
