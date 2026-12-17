@@ -86,6 +86,7 @@ _ = Call vf::block_sig($t)
 End 0
 
 Func vf::s_loop  # (0)
+local %lb = 0
 _ = Call vf::pure()
 _ = Call vf::hdr_ab(@"Loop header requires in_a == 0 and in_b == 0")
 $k = Call vf::proof()
@@ -123,8 +124,11 @@ Else
   If $bad
     _ = Call vf::e_rp($n, $k, $hi, 1000000)
   End
+  %lb = Add $hi 0
 End
 _ = Call vf::push_frame(K_LOOP)
+$lt = Call vf::top()
+_ = Call vf::cf_set($lt, F_LOOPB, %lb)
 $n2 = Call vf::node()
 $h = Add $n2 1
 RegionStore i64x1 2 G_INLOOP $h
@@ -769,31 +773,264 @@ End 0
 # call_state(callee): pre / post region contract of a reachable call
 Func vf::call_state  # (1)
 $dom = Call vf::fn_get(%0, FN_DOM)
-$o = RegionLoad i64x1 2 G_ROWN
-$l = RegionLoad i64x1 2 G_RLEASE
-$oo = BitAnd $o $dom
-$ol = BitAnd $l $dom
 $po = Call vf::fn_get(%0, FN_PREO)
 $pl = Call vf::fn_get(%0, FN_PREL)
-$so = CmpEq $oo $po
-$sl = CmpEq $ol $pl
+$qo = Call vf::fn_get(%0, FN_POSTO)
+$ql = Call vf::fn_get(%0, FN_POSTL)
+RegionStore i64x1 2 G_PQO $qo
+RegionStore i64x1 2 G_PQL $ql
+_ = Call vf::call_v($dom, $po, $pl)
+End 0
+
+# call_v(dom, po, pl): pre / post region contract of a reachable call with footprint `dom`,
+# pre masks po (owned) and pl (leased); the post masks are in G_PQO / G_PQL
+Func vf::call_v  # (3)
+$o = RegionLoad i64x1 2 G_ROWN
+$l = RegionLoad i64x1 2 G_RLEASE
+$oo = BitAnd $o %0
+$ol = BitAnd $l %0
+$so = CmpEq $oo %1
+$sl = CmpEq $ol %2
 $same = MaskAnd $so $sl
 $diff = MaskNot $same
 If $diff
-  RegionStore i64x1 2 G_E1 $po
-  RegionStore i64x1 2 G_E2 $pl
+  RegionStore i64x1 2 G_E1 %1
+  RegionStore i64x1 2 G_E2 %2
   RegionStore i64x1 2 G_E3 $oo
   RegionStore i64x1 2 G_E4 $ol
   $n = Call vf::node()
   _ = Call vf::e_ts($n, 0)
 End
-$nd = BitXor $dom -1
-$qo = Call vf::fn_get(%0, FN_POSTO)
-$ql = Call vf::fn_get(%0, FN_POSTL)
+$nd = BitXor %0 -1
 $ko = BitAnd $o $nd
+$qo = RegionLoad i64x1 2 G_PQO
+$ql = RegionLoad i64x1 2 G_PQL
 $ko2 = BitOr $ko $qo
 RegionStore i64x1 2 G_ROWN $ko2
 $kl = BitAnd $l $nd
 $kl2 = BitOr $kl $ql
 RegionStore i64x1 2 G_RLEASE $kl2
 End 0
+
+# ---------------------------------------------------------------- tables (BrTable, CallIndirect)
+
+# bt_get(id, field): field of the dense BrTable `id` (BT_SIZE words per id in region 12)
+Func vf::bt_get  # (2)
+$o = Mul %0 BT_SIZE
+$a = Add $o %1
+$v = RegionLoad i64x1 12 $a
+End $v
+
+# ct_get(id, field): field of the dense CallTable `id` (CT_SIZE words per id in region 13)
+Func vf::ct_get  # (2)
+$o = Mul %0 CT_SIZE
+$a = Add $o %1
+$v = RegionLoad i64x1 13 $a
+End $v
+
+# brt_target(depth): one target of a BrTable, with the checks of `check_depth` in verifier.rs
+Func vf::brt_target  # (1)
+$csp = RegionLoad i64x1 2 G_CSP
+$in = CmpLt %0 $csp
+$out = MaskNot $in
+If $out
+  _ = Call vf::cf(@"BrTable relative depth exceeds open control stack")
+End
+$c1 = Sub $csp 1
+$t = Sub $c1 %0
+$kind = Call vf::cf_get($t, F_KIND)
+$isf = CmpEq $kind K_FUNC
+If $isf
+  _ = Call vf::cf(@"BrTable cannot target a Func scope; use Return")
+End
+$res = Call vf::cf_get($t, F_RES)
+$hr = CmpLt 0 $res
+If $hr
+  _ = Call vf::cf(@"BrTable cannot target value-returning block; use typed locals for early exits")
+End
+$isl = CmpEq $kind K_LOOP
+$lb = Call vf::cf_get($t, F_LOOPB)
+$bounded = CmpLt 0 $lb
+$cap = RegionLoad i64x1 2 G_CAP
+$cdv = BitAnd $cap CAP_DIVERGE
+$nod = CmpEq $cdv 0
+$lbad0 = MaskOr $bounded $nod
+$lbad = MaskAnd $isl $lbad0
+If $lbad
+  _ = Call vf::cf(@"BrTable cannot target a bounded Loop or any Loop without CAP_DIVERGE")
+End
+$r = Call vf::reach()
+$re = CmpEq $r 1
+If $re
+  If $isl
+    _ = Call vf::loop_inv($t)
+  Else
+    _ = Call vf::cf_set($t, F_BRJOIN, 1)
+    _ = Call vf::join_cur($t)
+  End
+End
+End 0
+
+# s_brtable(): BrTable: in_a = selector (i64 or u8), in_b = BrTableSpec id; every case target
+# and then the default depth must be a valid branch target
+Func vf::s_brtable  # (0)
+local %j = 0
+_ = Call vf::pure()
+_ = Call vf::noproof(@"BrTable requires proof_idx == 0")
+$n = Call vf::node()
+$sel = Call vf::ina()
+$se = Call vf::ge($sel)
+$sok = Call vf::is_int($se)
+$sbad = CmpEq $sok 0
+If $sbad
+  _ = Call vf::e_elem($n, E_I64, $se)
+End
+$bid = Call vf::inb()
+$nbr = RegionLoad i64x1 2 G_NBR
+$inr = CmpLt $bid $nbr
+$outr = MaskNot $inr
+If $outr
+  _ = Call vf::e_n1($n, K_N_UBT.off, K_N_UBT.len, $bid)
+End
+$used = Call vf::bt_get($bid, 4)
+$isu = CmpEq $used 1
+If $isu
+  _ = Call vf::e_f1($n, K_N_DBT.off, K_N_DBT.len, $bid)
+End
+$ub = Mul $bid BT_SIZE
+$ub4 = Add $ub 4
+RegionStore i64x1 12 $ub4 1
+$off = Call vf::bt_get($bid, 1)
+$cnt = Call vf::bt_get($bid, 2)
+$def = Call vf::bt_get($bid, 3)
+$cdoff = RegionLoad i64x1 2 G_CDOFF
+$obase = Add $cdoff $off
+Block
+Loop
+$jgo = CmpLt %j $cnt
+$jst = MaskNot $jgo
+BrIf $jst 1
+$jb = Mul %j 4
+$ja = Add $obase $jb
+$dep = Call vf::u32($ja)
+_ = Call vf::brt_target($dep)
+%j = Add %j 1
+Br 0
+End
+End
+_ = Call vf::brt_target($def)
+RegionStore i64x1 2 G_REACH 0
+End 0
+
+# s_calli(): CallIndirect: in_a = CallTable id | index node << 16, in_b = arg0 | arg1 << 16
+# (0xFFFF: no argument); the callee is any function of the table
+Func vf::s_calli  # (0)
+local %argc = 0
+local %e0 = 1
+local %e1 = 2
+_ = Call vf::pure()
+_ = Call vf::noproof(@"CallIndirect requires proof_idx == 0")
+$cf = RegionLoad i64x1 2 G_CURF
+$nofn = CmpEq $cf 0
+If $nofn
+  _ = Call vf::cf(@"CallIndirect is only valid inside a Func")
+End
+$me = Sub $cf 1
+$n = Call vf::node()
+$ia = Call vf::ina()
+$tid = BitAnd $ia 65535
+$tix = ShrU $ia 16
+$nct = RegionLoad i64x1 2 G_NCT
+$tinr = CmpLt $tid $nct
+$toutr = MaskNot $tinr
+If $toutr
+  _ = Call vf::e_n1($n, K_N_UCT.off, K_N_UCT.len, $tid)
+End
+_ = Call vf::gx($tix, E_I64)
+$cap = RegionLoad i64x1 2 G_CAP
+$cdv = BitAnd $cap CAP_DIVERGE
+$nod = CmpEq $cdv 0
+$mp = Call vf::ct_get($tid, 12)
+$big = CmpLt $me $mp
+$capbad = MaskAnd $nod $big
+If $capbad
+  _ = Call vf::e_cap($n, CAP_DIVERGE)
+End
+$pend = RegionLoad i64x1 2 G_PEND
+RegionStore i64x1 2 G_PEND 0
+$b = Call vf::inb()
+$r0 = BitAnd $b 65535
+$r1 = ShrU $b 16
+%argc = Add 0 0
+%e0 = Add 0 0
+%e1 = Add 0 0
+$h0 = CmpEq $r0 SENT
+$has0 = MaskNot $h0
+If $has0
+  %e0 = Call vf::ge($r0)
+  %argc = Add 1 0
+End
+$h1 = CmpEq $r1 SENT
+$has1 = MaskNot $h1
+If $has1
+  $no0 = CmpEq %argc 0
+  If $no0
+    _ = Call vf::cf(@"CallIndirect arg1 provided without arg0")
+  End
+  %e1 = Call vf::ge($r1)
+  %argc = Add 2 0
+End
+$pe = CmpEq $pend 1
+If $pe
+  $two = CmpEq %argc 2
+  $ntwo = MaskNot $two
+  If $ntwo
+    _ = Call vf::cf(@"CallArg provided when CallIndirect has fewer than 2 arguments")
+  End
+  %argc = Add 3 0
+  $a3 = RegionLoad i64x1 2 G_PA3
+  $h3 = CmpLt 0 $a3
+  If $h3
+    %argc = Add 4 0
+  End
+End
+$ar = Call vf::ct_get($tid, 4)
+$same = CmpEq %argc $ar
+$adiff = MaskNot $same
+If $adiff
+  _ = Call vf::cf(@"CallIndirect argument count does not match CallTable FuncSig arity")
+End
+$ps = Call vf::ct_get($tid, 5)
+_ = Call vf::call_param($ps, 0, %e0, $ar)
+_ = Call vf::call_param($ps, 1, %e1, $ar)
+$a2 = RegionLoad i64x1 2 G_PA2
+_ = Call vf::call_param($ps, 2, $a2, $ar)
+$a3b = RegionLoad i64x1 2 G_PA3
+_ = Call vf::call_param($ps, 3, $a3b, $ar)
+$cdom = Call vf::ct_get($tid, 7)
+$mdom = Call vf::fn_get($me, FN_DOM)
+$nm = BitXor $mdom -1
+$extra = BitAnd $cdom $nm
+$hx = CmpEq $extra 0
+$hasx = MaskNot $hx
+If $hasx
+  $rep = Call vf::ct_get($tid, 1)
+  _ = Call vf::e_cfe($n, $rep, $extra)
+End
+$r = Call vf::reach()
+$re = CmpEq $r 1
+If $re
+  $cpo = Call vf::ct_get($tid, 8)
+  $cpl = Call vf::ct_get($tid, 9)
+  $cqo = Call vf::ct_get($tid, 10)
+  $cql = Call vf::ct_get($tid, 11)
+  RegionStore i64x1 2 G_PQO $cqo
+  RegionStore i64x1 2 G_PQL $cql
+  _ = Call vf::call_v($cdom, $cpo, $cpl)
+End
+$ret = Call vf::ct_get($tid, 6)
+$hr = CmpLt 0 $ret
+If $hr
+  _ = Call vf::lane($ret)
+End
+End $ret
