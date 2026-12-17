@@ -16,8 +16,11 @@ S=$(cd "$(dirname "$0")" && pwd)
 SEED=${1:-$S/seed}
 O=$S/build
 mkdir -p "$O"
+src_of() { # the Rul source of tool $1: asm, vfy, x64 (selfhost/<name>.rul) or hdr (selfhost/hdr/hdr.rul)
+  case $1 in hdr) echo "$S/hdr/hdr.rul" ;; *) echo "$S/$1.rul" ;; esac
+}
 step() { # asm vfy x64 name stage -> $O/name.<stage>; vfy may be "-" (no verifier)
-  "$1" < "$S/$4.rul" > "$O/$4.rl"
+  "$1" < "$(src_of "$4")" > "$O/$4.rl"
   if [ "$2" != - ]; then
     "$2" < "$O/$4.rl" > "$O/$4.vrl" || { echo "bootstrap: $4 does not verify"; exit 1; }
     mv "$O/$4.vrl" "$O/$4.rl"
@@ -25,13 +28,13 @@ step() { # asm vfy x64 name stage -> $O/name.<stage>; vfy may be "-" (no verifie
   "$3" < "$O/$4.rl" > "$O/$4.$5"
   chmod +x "$O/$4.$5"
 }
-for t in asm vfy x64; do step "$SEED/asm" - "$SEED/x64" $t s1; done
-for t in asm vfy x64; do step "$O/asm.s1" "$O/vfy.s1" "$O/x64.s1" $t s2; done
-for t in asm vfy x64; do step "$O/asm.s2" "$O/vfy.s2" "$O/x64.s2" $t s3; done
-for t in asm vfy x64; do
+for t in asm vfy x64 hdr; do step "$SEED/asm" - "$SEED/x64" $t s1; done
+for t in asm vfy x64 hdr; do step "$O/asm.s1" "$O/vfy.s1" "$O/x64.s1" $t s2; done
+for t in asm vfy x64 hdr; do step "$O/asm.s2" "$O/vfy.s2" "$O/x64.s2" $t s3; done
+for t in asm vfy x64 hdr; do
   cmp -s "$O/$t.s2" "$O/$t.s3" || { echo "bootstrap: $t stage 2 and stage 3 differ"; exit 1; }
 done
-for t in asm vfy x64; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
+for t in asm vfy x64 hdr; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
 cat > "$O/rulc" <<'SH'
 #!/bin/sh
 # rulc prog.rul out: compile a Rul program to an x86_64 Linux executable
