@@ -1,0 +1,399 @@
+# WP-mcp: design for the Rul MCP server
+
+Status: analysis only. No Rul code written. Source of truth: the Rust server at base commit `af189e5`.
+
+Sources read: `src/mcp.rs` (3,233 lines), `src/mcp_catalog.rs` (1,514), `src/bin/rul_mcp.rs` (37),
+and `src/issue_report.rs` only for the `rul_report_issue` contract (WP-issue owns it).
+
+**UNKNOWN** marks anything not verified in this pass. Field names are copied from source where shown.
+
+---
+
+## 1. Transport
+
+- **stdio, newline-delimited JSON-RPC 2.0.** One request per line on stdin, one response per line on
+  stdout, flushed after each. No HTTP, SSE, Content-Length framing, or batch arrays (**UNKNOWN** what a
+  batch returns, U-9).
+- Blank lines and notifications (`notifications/initialized`, `initialized`) produce no output.
+  Lines over `MAX_MCP_LINE_BYTES` (1,048,576) return `-32600` with id `null`, checked after the whole
+  line is read (R-3). A stdin or stdout error ends the loop.
+- Stateless except `workspace_root: Option<PathBuf>`. Single-threaded.
+- Response id: a string id is re-emitted through `escape_json_string`; an integer or `null` is copied
+  verbatim; any other type becomes `null` (`extract_json_id`, mcp.rs:2931).
+
+### 1.1 Methods
+
+| Method | Result |
+|---|---|
+| `initialize` | `protocolVersion` "2024-11-05"; `capabilities` {tools, resources, prompts}; `serverInfo` {name "rul-mcp", version from Cargo}; `instructions` (`MCP_INITIALIZE_INSTRUCTIONS`) |
+| `ping` | `{}` |
+| `resources/list`, `resources/templates/list` | section 3 |
+| `resources/read` | params `uri`; result `contents[0]` = {uri, mimeType, text} |
+| `prompts/list`, `prompts/get` | section 3; `get` takes `name` and optional `arguments.goal` |
+| `tools/list` | section 2 |
+| `tools/call` | params `name`, `arguments`; result is an MCP tool result (1.2) |
+| other | `-32601` "Unsupported JSON-RPC method" |
+
+Error codes: `-32600` (no `method`, or oversize line), `-32601` (unknown method), `-32602` (missing
+`uri`, `name`, or tool `name`), `-32002` (unknown resource URI).
+
+**UNKNOWN:** the Rust `version` value in `initialize` is a Cargo build value. Rul needs its own constant
+and a choice of version string.
+
+### 1.2 Tool result envelope
+
+Success: `{content:[{type:"text", text}], isError:false}`; failure: `isError:true`, with plain text or a
+JSON error object. Unknown tool: `Unknown Rul MCP tool: <name>` (`build_tool_call_response`, U-12).
+
+---
+
+## 2. Tools (12)
+
+Schemas are from `tools_list_json()` (mcp.rs:2848). "Req" = in the schema's `required` list.
+Enum values are exact. Unless noted, all fields are strings.
+
+**T1 `rul_isa_reference`** (no required fields)
+- Inputs: `topic` (enum: isa_card, headers, columnar, structured, ownership_dispatch, syscalls_net,
+  tasks_ffi, linking, diagnostics, stdlib_catalog, examples, overview, quickstart, intro, summary, all);
+  `opcode` (case-insensitive filter); `stdlib_module` (enum: vec, string, str_buf, hashmap, io, http,
+  sqlite, sqlite_stmt, slab, json_tape, http_client, ws_frame, tls, hex, base64, sha256);
+  `include_source` (bool, default false).
+- Output: text (Markdown slice, with a "Resource URI" line). Output keys: **UNKNOWN**.
+
+**T2 `rul_assemble_and_verify`** (no required fields)
+- Inputs: `rul_source` | `rul_path` (exactly one); `mode` (executable|module|shared, default executable);
+  `format` (text|json, default text); `output_rl_path`; `include_rl_hex` (bool); `perf_hints` (bool).
+- JSON ok: `status` "VERIFIED_OK", `mode`, `rl_binary_bytes`, `assemble_ns`, `verify_ns`, `node_count`,
+  `fusion_groups`, `output_shape`, `output_elem`, `zero_runtime_bounds_checks`, `ffi_import_count`,
+  `static_cost` (object: `worst_case_steps`, `max_call_depth`, `max_stack_units`, `max_stack_bytes`,
+  `max_region_bytes`; or null), `diagnostic` (null), `output_rl_path` (when given), `rl_hex_omitted`,
+  `rl_hex` (when included), `perf_hints` (when requested).
+- JSON error: `status` "error", `mode`, `error`, `diagnostic`, `line_snippet`.
+- Text ok: lines including `VERIFY_NS: <n>` and a disassembly audit. Other fields: **UNKNOWN**.
+
+**T3 `rul_diagnose_and_repair_hint`**
+- Inputs: `rul_source` | `rul_path` (exactly one; `rl_path` and `rl_hex` are rejected); `mode`.
+- Output: always JSON, same ok and error shapes as T2. The diagnostic object comes from `diagnostics.rs`
+  (keys **UNKNOWN**).
+
+**T4 `rul_link_modules`** (no required fields)
+- Inputs: `module_paths` (string array) and/or `modules` (string array of inline sources), 1..=256 total;
+  `stdlib` (string array, max 32); `entry` (string); `shared` (bool; mutually exclusive with `entry`);
+  `cap` (string, parsed by `parse_cap_mask`); `format` (json|text, default json);
+  `include_linked_rul` (bool; default inlines when node count <= 4096); `output_rl_path`.
+- JSON ok: `status` "LINKED_OK", `capability_mask` (hex string), `capability_symbolic`, `graph_hash`,
+  `rl_binary_bytes`, `link_ns`, `module_count`, `stdlib_modules`, `func_count`, `region_count`,
+  `const_data_bytes`, `node_count`, `fusion_groups`, `output_shape`, `output_elem`,
+  `zero_runtime_bounds_checks`, `ffi_import_count`, `static_cost`, `output_rl_path` (or null),
+  `linked_rul_included` (bool), `linked_rul` (string or null).
+- JSON error: `status` "error", `module_index` (int or null), `error`, `diagnostic`, `line_snippet`.
+
+**T5 `rul_decompile_and_inspect`** (no required fields)
+- Inputs: exactly one of `rl_hex`, `rl_path`, `rul_source`, `rul_path`; `mode` (decompile|inspect,
+  default decompile); `verify_mode` (default executable); `format` (text|json|compact_rul);
+  `compact` (bool; forced true by `compact_rul`).
+- JSON ok: `status` (the inspect value is "INSPECTED_OK"; decompile value **UNKNOWN**), `mode`,
+  `verify_mode`, `verified`, `graph_hash`, `rl_binary_bytes`, `capability_mask`,
+  `capability_symbolic`, `arena_count`, `proof_count`, `node_count`, `const_data_bytes`,
+  `ffi_import_count`, `output_shape`, `output_elem`, `static_cost`, `diagnostic`, `rul_source`,
+  `disassembly`. Which keys appear depends on mode (**UNKNOWN** exactly).
+- JSON error: `status` "error", `mode`, `verify_mode`, `error`, `diagnostic`, `line_snippet`.
+
+**T6 `rul_lint_and_optimize`** (no required fields)
+- Inputs: exactly one of `rul_path`, `rul_source`, `rl_path`, `rl_hex`; `mode`; `output_rl_path`;
+  `output_rul_path` (confined, section 4); `emit_compact_rul` (bool, default true); `optimize` (bool,
+  default false).
+- JSON: `status` "LINT_OK", `applied`, `output_rl_path`, `output_rul_path`, `emit_compact_rul`,
+  `rl_binary_bytes`, `output_rul_bytes`, `original_nodes`, `optimized_nodes`, `pooled_constants`,
+  `eliminated_dead_nodes`, `sunk_branch_cmps`, `optimize_ns`, plus lint report fields (**UNKNOWN**;
+  `LintReport::to_json` is in `optimizer.rs`).
+
+**T7 `rul_test_differential`** (no required fields)
+- Inputs: one program source; `sample_size` (integer); `stdin_utf8` (max 256 KiB); `stdin_hex` (max
+  256 KiB decoded); `args` (string array, max 64 items and 64 KiB total).
+- Behaviour: runs Tier 0 (`execute_tier0_with_io`), builds a native AOT executable into the temp dir
+  (`rul_mcp_diff_<pid>_<seq><ext>`), runs it, deletes it, and compares output bits. Output: text,
+  keys **UNKNOWN**. Mismatch text: `AOT_EQUIVALENCE_ERROR (<type>): Tier0=0x... != AOT=0x...`.
+
+**T8 `rul_autotune_schedule`** (no required fields)
+- Inputs: one program source; `sample_size`.
+- Output: tuned `.rul` text (`program_to_rul`) plus a report. Keys **UNKNOWN**.
+
+**T9 `rul_compile_standalone`** (no required fields)
+- Inputs: one program source; `output_path` (raw; default under temp dir: `rul_mcp_standalone.elf|.macho|.exe`
+  or `rul_mcp_shared.<ext>`); `shared` (bool); `header_path` (requires `shared: true`); `target` (enum:
+  host, x86_64, aarch64, aarch64-macos, x86_64-windows; default host).
+- Output (executable): text lines `STATUS: AOT_ELF64_COMPILED`, `TARGET`, `EXECUTABLE_PATH`,
+  `ELF_BYTES`, `MACHINE_CODE_BYTES`, `SIMD_VECTORIZED`, `VERIFY_NS`, `CODEGEN_NS`, `TOTAL_COMPILE_NS`.
+  Shared-library text: **UNKNOWN**.
+- `output_path` is NOT confined (section 4.4).
+
+**T10 `rul_trace`** (no required fields)
+- Inputs: one program source; `sample_size`.
+- Output: text table from `format_trace_table` (layout **UNKNOWN**). Errors begin `TRACE_ERROR:`.
+
+**T11 `rul_cas_intrinsics`** (no inputs)
+- Output: text listing `builtin_intrinsics()` (`cas.rs`). Format **UNKNOWN**.
+
+**T12 `rul_report_issue`** (required: `category`, `title`, `summary`)
+- Inputs: `category` (enum: differential_mismatch, aot_codegen_error, linker_internal_error,
+  roundtrip_mismatch, stdlib_bug, project_runtime_error, project_test_failure, project_logic_bug);
+  `title` (max 200 chars); `summary`; `action` (preview|submit); `target` (auto|rul_upstream|
+  current_project); `repo`; `project_dir`; `expected`; `actual`; `diagnostic_or_log`; at most one of
+  `rul_source`/`rul_path`/`rl_path`/`rl_hex`; `confirm_token`; `user_confirmed` (bool);
+  `allow_duplicate` (bool).
+- Output: JSON; keys seen in source: `status`, `message`, `confirm_token` (rest **UNKNOWN**).
+  Error codes: `INVALID_REQUEST`, plus `CONFIRMATION_REQUIRED` and `CONFIRM_TOKEN_MISMATCH` named in
+  `issue_report.rs` (full list **UNKNOWN**).
+- `submit` runs `gh issue create` .
+
+### 2.1 Shared input rules
+
+- Program source: exactly one of `rul_source`, `rul_path`, `rl_path`, `rl_hex`. T2 and T3 accept only
+  `rul_*`. T12 accepts at most one. Error texts are in `resolve_program_input`.
+- Caps: `rul_path` file <= 16 MiB; `rl_hex` decoded <= 512 KiB; link total `.rul` <= 64 MiB; link modules
+  <= 256; stdlib names <= 32; args <= 64 items and 64 KiB; stdin <= 256 KiB; issue `.rul` <= 32 KiB;
+  issue title <= 200 chars; issue body <= 65,536 chars. `rl_path` file limit: `MAX_RL_FILE_BYTES`
+  (**UNKNOWN** value, `suite10.rs`).
+- `mode`: executable | module | shared. `format`: text | json (plus `compact_rul` on T5).
+- `*_ns` fields come from `Instant`. They are not deterministic; golden tests must mask them.
+
+---
+
+## 3. Resources and prompts
+
+**Resources (19 fixed):**
+
+| URI | MIME | Source |
+|---|---|---|
+| `rul://spec/isa-card` | text/markdown | `docs/rul_isa_card_v1.md` (compile-time include) |
+| `rul://spec/diagnostics` | text/markdown | inline `DIAGNOSTICS_GUIDE_MD` |
+| `rul://stdlib/catalog` | text/markdown | inline `STDLIB_CATALOG_MD` |
+| `rul://stdlib/<m>` (16) | text/plain | `stdlib/<m>.rul` (compile-time include) |
+
+The 16 modules: vec, string, str_buf, hashmap, io, http, sqlite, sqlite_stmt, slab, json_tape, http_client,
+ws_frame, tls, hex, base64, sha256. Listing descriptions include each module's `cap` text.
+
+**Resource template (1):** `rul://stdlib/{module}`, text/plain. Same lookup table; unknown module gives
+`-32002`.
+
+**Prompt (1):** `write_verified_rul_program`, optional argument `goal`. Returns the embedded onboarding
+text, with `goal` appended (exact layout **UNKNOWN**).
+
+`resources/read` text is the full embedded document. Its size is **UNKNOWN** (the ISA card and stdlib
+sources are large).
+
+---
+
+## 4. Workspace confinement
+
+### 4.1 Root
+
+1. `RulMcpServer::with_workspace_root(p)` if set (the binary does not use it; it calls `new()`).
+2. Else env `RUL_MCP_WORKSPACE_ROOT`, when set and not blank.
+3. Else `current_dir()`.
+
+The root is canonicalized and must be a directory (`RUL_LOAD_ERROR` or `RUL_WRITE_ERROR` otherwise).
+
+### 4.2 Read (`resolve_confined_rul_read_path`, prefix `RUL_LOAD_ERROR`)
+
+1. Syntax: non-empty after trim; no NUL; not ending in `/` or `\`; extension `.rul` (case-insensitive).
+2. Relative paths join the canonical root; absolute paths are used as given.
+3. The target must exist; symlinks are followed (canonicalize).
+4. The canonical target must start with the canonical root.
+5. Not a directory; canonical extension must be `.rul`.
+6. Opened; must be a regular file; read with `take(max+1)`; must be valid UTF-8.
+
+### 4.3 Write (`resolve_confined_rul_write_path`, prefix `RUL_WRITE_ERROR`)
+
+1. Same syntax check as 4.2.
+2. Parent: canonicalized if it exists. If not, walk up to the nearest existing ancestor (symlink-aware),
+   check it is under the root, and rebuild from the tail segments; `..` in the tail is rejected.
+3. The rebuilt parent must be under the root.
+4. Target exists: a symlink must canonicalize under the root, not be a directory, and have `.rul`; a
+   directory is an error; a non-regular file is an error; a regular file is allowed.
+5. Target absent: allowed.
+6. Write uses `write_file_with_parent_dirs` (`create_dir_all` for the parent). Check-then-write has a
+   TOCTOU gap (R-1).
+
+### 4.4 Where each rule applies
+
+| Path input | Rule | Confined? |
+|---|---|---|
+| `rul_path` (T2, T3, T5-T10, T12), and link `module_paths` | 4.2 | yes |
+| `output_rul_path` (T6) | 4.3 | yes |
+| `rl_path` input (T5-T10, T12) | `suite10::load_rl_file(path)` directly | **NO**: no root check, no extension check |
+| `output_rl_path` (T2, T4, T6) | `write_file_with_parent_dirs` | **NO** |
+| `output_path`, `header_path` (T9) | used as given | **NO** |
+| `project_dir` (T12) | base for `git` and `gh` | **NO** (**UNKNOWN** how used) |
+| temp executable (T7) | `std::env::temp_dir()`, removed after | not under root |
+
+The `v12` tests write `.rl` outputs into temp dirs, so the `.rl` and binary outputs look intentionally
+unconfined. No test was read to confirm intent (**D-2**).
+
+---
+
+## 5. External dependencies
+
+| Dependency | Used by | Notes |
+|---|---|---|
+| Rust std only | all | `#![forbid(unsafe_code)]`; no crates |
+| filesystem | section 4 | canonicalize, symlink metadata, `create_dir_all`, `remove_file` (T7) |
+| `temp_dir()` | T7, T9 defaults | writes native executables |
+| env: `RUL_MCP_WORKSPACE_ROOT`, `PATH`, `PATHEXT` (Windows) | root, binary lookup | |
+| `current_dir()` | root fallback; `project_dir` defaults to `"."` | |
+| `std::process::Command` | `gh issue list`, `gh issue create`, `git` remote (T12); run native executable (T7) | **process spawn needed** (D-1) |
+| `gh` CLI and GitHub | T12 `submit` and duplicate check | network only through `gh` |
+| `include_str!` | ISA card and 16 stdlib sources | compile-time embedding |
+| FNV-1a 64 | `confirm_token` (`issue_report.rs:1407`) | not cryptographic; fingerprint hash **UNKNOWN** |
+| `cas::builtin_intrinsics` | T11 | WP-runtime |
+
+---
+
+## 6. Dependencies on other work packages
+
+"UNASSIGNED" means no WP row in `selfhost/PLAN.md` covers the file.
+
+| Capability | Rust symbols | File | Owner |
+|---|---|---|---|
+| Verify | `verify_program`, `verify_module`, `verify_shared_library`, `VerifiedSummary`, `VerifyDiagnostic`, `StaticCostSummary` | `verifier.rs` | WP-verify |
+| `.rul` assemble | `assemble_rul`, `assemble_rul_with_node_lines`, `RulError` | `transpiler.rs` | WP-front |
+| `.rul` render | `program_to_rul`, `program_to_compact_rul`, `disassemble_rl` | `transpiler.rs` | WP-front |
+| `.rl` read and write | `RulProgram::from_rl_bytes`, `RulFormatError`, `CAP_*` | `bytecode.rs` | WP-front |
+| `.rl` file load | `load_rl_file`, `SuiteError` | `suite10.rs` | **UNASSIGNED** (677 lines) |
+| Diagnostics, JSON escape | `diagnose_*`, `StructuredDiagnostic`, `format_cap_mask_symbolic`, `escape_json_string` | `diagnostics.rs` | **UNASSIGNED** (2,295 lines) |
+| Lint, optimize | `lint_program`, `LintReport`, `optimize_program_with_mode`, `OptimizeReport` | `optimizer.rs` | WP-opt |
+| Link | `link_modules`, `link_shared_modules`, `LinkOptions`, `LinkReport`, `LinkError` | `linker.rs` | WP-shared |
+| AOT executable | `compile_rl_to_executable(_for_target)`, `AotTarget`, `AotError` | `aot*.rs` | WP-x64, WP-arm, WP-mac, WP-win |
+| AOT shared object, C header | `compile_shared_lib_elf64_for_target`, `generate_c_header` | `aot.rs` | WP-shared |
+| Run AOT executable | `run_compiled_executable_with_io` | `aot.rs` | WP-x64 plus process spawn (D-1) |
+| Tier 0 | `execute_tier0_with_io`, `execute_tier0_interpreter`, `Tier0IoEnv` | `engine.rs` | WP-tier0 |
+| Tier 1, Tier 2 | `execute_tier1_stencil`, `execute_tier2_with_zonemap`, `ArenaZoneMap` | `engine.rs` | **UNASSIGNED** (WP-tier0 names only the interpreter) |
+| Trace, autotune | `trace_program`, `format_trace_table`, `autotune_schedule` | `engine.rs` | WP-tools |
+| CAS intrinsics | `builtin_intrinsics` | `cas.rs` | WP-runtime |
+| Issue report | `execute_issue_report`, `redact_sensitive_text`, `redact_rul_reproducer` | `issue_report.rs` | WP-issue |
+
+Consequences:
+
+1. `redact_sensitive_text` from `issue_report.rs` is used by MCP path errors (`validate_raw_rul_path_syntax`).
+   WP-issue must land it before MCP error text can match byte for byte.
+2. `diagnostics.rs` and `suite10.rs` have no owner. Add them to a WP row before scheduling WP-mcp.
+
+### 6.1 Work that depends on nothing
+
+stdio loop and envelope; `initialize`, `ping`, the list methods; `resources/read` and `prompts/get`
+(needs D-6); T1; path confinement, limits, and the bounded reader. T11 needs WP-runtime data.
+
+---
+
+## 7. Rul features needed
+
+Checked against Sys op names in `docs/rul_isa_card_v1.md`, `stdlib/*.rul`, and `selfhost/*.rul`.
+
+### 7.1 JSON
+
+- The Rust server scans raw text for keys (`find_json_field_value_start`, `extract_json_string_field`,
+  `extract_json_bool_field`, `extract_json_u64_field`, `extract_json_string_array_field`,
+  `extract_params_slice`, `extract_arguments_slice`, `slice_json_object`). It does not parse JSON.
+  **UNKNOWN:** which occurrence wins when a key appears at more than one depth (U-7).
+- `stdlib/json_tape.rul` exports `json::parse`, `json::obj_find_key`, `json::arr_get`,
+  `json::read_i64`, `json::unescape_str`, `json::node_*`. Fit for full JSON-RPC input is **UNKNOWN**.
+- **D-3:** port the scanner exactly, or use `json_tape`. The test-side JSON reader in
+  `src/v12_mcp_paths_lint_tests.rs` (lines 53-330) can serve as an oracle.
+- Output escaping needs `escape_json_string`; its escape set is **UNKNOWN** (`diagnostics.rs`).
+
+### 7.2 Strings and bytes
+
+- Byte search, substring, ASCII trim, UTF-8 validation: `stdlib/string.rul` (`str::utf8_validate`,
+  `str::eq_span`, `str::find_substr`, `str::parse_i64`, `str::fmt_i64`, `str::append_input_span`).
+- Growing output buffer: `stdlib/str_buf.rul`; `io::write_all_buf` in `stdlib/io.rul`.
+- Hex encode and decode: `stdlib/hex.rul`. Base64 and SHA-256 (`stdlib/sha256.rul`) are present; whether
+  the MCP path needs them is **UNKNOWN**.
+- Rust `trim()` is Unicode-aware; Rul trim must match at each call site (**UNKNOWN** per site).
+
+### 7.3 File I/O gaps
+
+Available Sys ops: `SysOpenAt`, `SysRead`, `SysWrite`, `SysClose`, `SysStat`, `SysArgc`, `SysArgv`,
+`SysExit`, `SysClockGettime`, `SysCpuCount`, plus socket and epoll ops.
+
+- **G-1 canonicalize:** no `realpath`, `readlink`, or `getcwd` op. Section 4 needs canonical paths. (D-4)
+- **G-2 mkdir:** `create_dir_all` in `write_file_with_parent_dirs`. No mkdir op. (D-5)
+- **G-3 unlink:** T7 removes its temp executable. No unlink op.
+- **G-4 open flags:** writes need create and truncate; whether `SysOpenAt` takes flags and mode is **UNKNOWN** (U-8).
+- **G-5 environment:** `RUL_MCP_WORKSPACE_ROOT`, `PATH`, `PATHEXT`, `TMPDIR`. No getenv op. Whether
+  `SysArgv` or an envp op exposes env is **UNKNOWN**.
+- **G-6 metadata:** `symlink_metadata`, is_file, is_dir, size. `SysStat` exists; mode bits, size, and
+  link-following behaviour are **UNKNOWN**.
+
+### 7.4 Embedded text
+
+The Rust server embeds 17 text files with `include_str!`. No data-embedding facility is known in Rul
+(**UNKNOWN**). Recommended: a generator script (not Rust) that writes a `.rul` file of string constants
+from `docs/rul_isa_card_v1.md` and `stdlib/*.rul`. Reading from the repo at runtime would break the
+workspace model.
+
+### 7.5 Stdio and processes
+
+stdin: `SysRead(0, ...)`, split on `\n`, cap at 1 MiB at read time (R-3), and refuse with `-32600`.
+stdout: `SysWrite(1, ...)` plus `\n`, looping on partial writes (**UNKNOWN** whether it returns the count;
+`selfhost/asm.rul` uses it). No spawn op is in the Sys list (D-1). `SysClockGettime` serves `*_ns`.
+
+---
+
+## 8. Decisions and risks
+
+| ID | Question | Why it matters |
+|---|---|---|
+| D-1 | How does Rul spawn processes (gh, git, native binaries)? | T7, T9 run, T12 submit |
+| D-2 | Should `rl_path`, `output_rl_path`, `output_path`, `header_path`, `project_dir` be confined? | Current code is inconsistent (4.4). A confining change needs a failing test first. |
+| D-3 | Port the JSON scanner exactly, or use `json_tape`? | Every tool's argument handling |
+| D-4 | Canonicalize without `realpath`/`readlink`? | Confinement (G-1) |
+| D-5 | Keep parent directory creation? | G-2 |
+| D-6 | How is embedded text generated? | 8.4 |
+| R-1 | TOCTOU between check and write in 4.3 | Same as Rust; document, do not fix without a test |
+| R-2 | `*_ns` fields are nondeterministic; `Instant` is the source | Golden tests mask them |
+| R-3 | Rust reads a full line before checking 1 MiB | Rul caps at read time; error path differs only |
+| R-4 | `initialize` version is the Cargo version | Golden output differs by design |
+
+---
+
+## 9. Implementation order (Rul)
+
+Each step: failing golden or check first, then code (PLAN test rules). Oracle: the Rust `rul-mcp` binary
+on the same input (a regen script may use Rust, as `selfhost/golden/regen.sh` may).
+
+0. **Golden corpus, no Rul code.** Record Rust responses for `initialize`, `ping`, `tools/list`,
+   `resources/list`, `resources/templates/list`, `prompts/list`, `resources/read` (all 19), `prompts/get`,
+   and each error code. Record a few `rul_source` tool calls. Store under `selfhost/golden/mcp/`. Mask `*_ns`.
+1. **stdio loop and envelope.** Line read with 1 MiB cap, id extraction, dispatch, notifications, errors.
+   Check: pipe step-0 requests and diff with goldens.
+2. **Static resources and prompts** (D-6). Generated constants. Check: `resources/read` and `prompts/get`.
+3. **JSON scanner and escaping** (D-3). Port each `extract_*` case, starting from the 4 tests in
+   `src/v10_mcp_rc2_tests.rs` and the 6 in `src/v12_mcp_paths_lint_tests.rs`.
+4. **Confinement and bounded read** (D-2, D-4, D-5). Port 4.2, 4.3, and the error strings. Tests first.
+5. **T1 and T11** (T11 needs WP-runtime data).
+6. **T2 and T3** (WP-front, WP-verify, `diagnostics.rs` owner).
+7. **T5 and T6** (WP-front, WP-opt, WP-tools).
+8. **T4** (WP-shared; D-2 for `output_rl_path`).
+9. **T7, T8, T9, T10** (WP-tier0, WP-tools, per-target AOT WPs, D-1).
+10. **T12** (WP-issue; D-1).
+
+Steps 0 to 5 can run before other WPs finish, except the intrinsics data for T11.
+
+---
+
+## 10. Unknowns
+
+U-1 output key sets for T5, T6, T7, T8, T10, T11, T12 (partial in section 2). U-2 `initialize`
+instructions text (`mcp_catalog.rs`). U-3 `LintReport`, `OptimizeReport`, `StructuredDiagnostic`
+JSON keys (`optimizer.rs`, `diagnostics.rs`). U-4 `escape_json_string` escape set. U-5
+`MAX_RL_FILE_BYTES`. U-6 fingerprint hash in `issue_report.rs`. U-7 `extract_json_string_field` on
+repeated or nested keys. U-8 `SysOpenAt`, `SysStat`, `SysWrite` flags and return values. U-9 batch
+arrays. U-10 root precedence in tests using `with_workspace_root`. U-11 embedded text fits one string
+constant each. U-12 `build_tool_call_response` content shape beyond `text`.
+
+## 11. Recommended first step
+
+Step 0: capture the golden corpus from the Rust binary for the methods that have no dependencies, under
+`selfhost/golden/mcp/`. This needs no Rul code and fixes the byte contract before D-1 to D-6 are decided.
+Settle D-2 before Step 4, because it changes what the goldens must assert.
