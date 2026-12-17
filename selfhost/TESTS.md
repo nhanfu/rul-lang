@@ -22,12 +22,14 @@ backends, runtime for compiled programs, Tier 0, optimizer, check/build/run). Te
 - Not converted: test assertions that are not about program results (timing, ulimit, fuzz
   generators, Rust-side API invariants). They are listed with the reason in the rows below.
 
-Counts so far (batches 1-3): 282 programs green, 35 unsupported by the Rul toolchain (gate:
-`conv: 282 same, 0 different, 35 unsupported`); 16 red (`red_cases.txt`); 2 non-deterministic
+Counts so far (batches 1-4): 369 programs green, 54 unsupported by the Rul toolchain (gate:
+`conv: 369 same, 0 different, 54 unsupported`); 20 red (`red.txt`, `--red`); 3 non-deterministic
 (`nondet.txt`), not compared.
 
 ## Fixes made during P11 (each with its commit)
 
+- Verifier export message (selfhost/vfy/4_export.rul `vf::e_exp`): prints `InvalidExportMetadata { reason: "..." }`
+  without func_id, the Rust variant's shape; the unused `N_EXP` message was removed from msgs.txt. Batch 4.
 - x64 `RegionMove` (selfhost/x64.rul `cg::g_rmove`): zeroed the source base, so a later `RegionNew`
   on that slot wrote to address 0 (SIGSEGV). Now base and max are swapped and the source length
   is 0. Converted programs 005 and 033 of v06_ownership_tests were red and are green.
@@ -82,9 +84,9 @@ programs converted; the rest has a reason), **not converted** (reason given),
 | 3 | src/tc_core3_tests.rs | compiler (front end, x64, Tier 0) | fn table, arity 0..4, call depth guard, Brainf*ck, exit suite, stack budget under ulimit | check_x64 (perf/v0_5_exit: brainfuck, fib, quicksort, sha256, sieve), check_tier0 | partial, batch 1 | 15 literal programs converted and green. Not converted: 64 `format!` templates (function-table and layout rejection cases built in Rust); the ulimit 64 stack check (host-dependent, not a program result) |
 | 4 | src/v13_intloop_tests.rs | compiler (AOT fast path) | counted map loop fast path, results equal Tier 0 over lengths, trap parity | check_x64 (loop_bound), check_tier0 | not converted, batch 1 | Programs come from a Rust builder (`Shape`, `Body`, `Case`) over 2 x 3 x 4 x 18 parameters; the builder is not ported. The fast-path detection itself is a Rust AOT detail with no Rul equivalent |
 | 5 | src/v06_data_dispatch_tests.rs | compiler (.rl format, const data, BrTable, CallIndirect, verifier) | .rl section codec, CAS, const data segments, dense BrTable, CallIndirect DoS checks | check_vfy (mutants), check_x64 (cdata, call_indirect) | not converted, batch 1 | 0 literal programs; 64 `format!` templates with `{sel}`-style parameters (BrTable selectors, index bounds) and the `.rl` byte-level codec/CAS asserts (hash and section layout, not a program result) |
-| 6 | src/compact_rul_tests.rs | compiler front end (compact syntax) + decompile | compact shorthand desugaring, lossless round-trip, Tier 0 == AOT | none | queued | mixed: decompile output format (WP-tools) is out; shorthand parsing and Tier 0/AOT parts are in |
+| 6 | src/compact_rul_tests.rs | compiler front end (compact syntax) + decompile | check_conv (golden/conv, batch 4) | partial, batch 4 | 40 programs: 34 green, 4 unsupported (x64 opcode 02; vfy opcode 144), 2 red (entry arity mode 012; ET_DYN mode 022). Decompile part is out (WP-tools). | mixed: decompile output format (WP-tools) is out; shorthand parsing and Tier 0/AOT parts are in |
 | 7 | src/tc_core4_tests.rs | compiler (x64, verifier) | 500+ program differential torture, keep-in-rax window, spilled frames, stack budget | check_x64 (partial) | queued | 87 `format!` generators; the torture suite needs a generator port |
-| 8 | src/v06_linker_tests.rs | link (verifier part in scope) | link_meta codec, verify_module, multi-module relocation | none | queued | linker is not in the owner's scope list (check/build/run); only verify_module rules are in scope |
+| 8 | src/v06_linker_tests.rs | link (verifier part in scope) | check_conv (golden/conv, batch 4) | partial, batch 4 | 22 literal programs, all green. Link-only parts outside the owner's list are not converted. | linker is not in the owner's scope list (check/build/run); only verify_module rules are in scope |
 | 9 | src/v06_stdlib_tests.rs | compiler (stdlib under verifier and runtime) | stdlib vec and str_buf modules, exit programs linked | check_x64 (partial) | queued | |
 | 10 | src/v07_columnar_bridge_tests.rs | compiler (verifier, AOT AVX2) | RegionColumn bridge, Tier 0 == AOT AVX2, boolmask page boundary | check_x64 (col), check_vfy | partial, batch 3 | 28 programs: 20 green, 6 unsupported in x64 (opcodes 0x1B, 0x28, 0x0F, `ConstF64`; 002 and 023 refuse with no message), 2 red: 021, 022 (RegionColumn index outside the region does not trap in the x64 scalar path). Not converted: 88 `format!` programs (the AVX2 parameter sweeps) and the Tier 0 comparison, which has no Rul side |
 | 11 | src/v07_exit_tests.rs | compiler (exit programs, opcode catalog) | cat, wc, grep, csv_agg exit programs; opcode catalog vs spec | check_asm (opcode numbering) | queued | |
@@ -99,13 +101,13 @@ programs converted; the rest has a reason), **not converted** (reason given),
 | 20 | src/v09_ffi_aot_tier0_tests.rs | compiler (FFI, AOT, Tier 0) | libc/libm FFI bridge, Tier 0 vs AOT | check_m8 (ffi) | queued | |
 | 21 | src/v09_ffi_format_tests.rs | compiler (verifier, RLFF format, FFI opcodes) | CAP_FFI, RLFF v1, FfiBuf/FfiCall bounds | check_vfy (ffi_meta mutants) | partial, batch 2 | 48 programs: 44 green, 2 unsupported (`ConstF64`), 1 red (042: export chan false positive), 1 non-deterministic (clock, nondet.txt). The FFI calls run only as error paths: both sides fail with the same undefined-symbol message (the binary path in stderr is written as BIN). Not converted: 35 `format!` programs and the FFI calls that need the real libraries |
 | 22 | src/v09_rul50_tests.rs | bench corpus | RUL-50 corpus and oracle integrity | check_x64 (bench/rul50) | out of scope | bench track (WP-bench) |
-| 23 | src/v10_aarch64_tests.rs | compiler (AArch64 backend) | AArch64 ELF64 static and dynamic, NEON columnar | check_aarch64 (structure) | queued | execution PENDING-CI |
+| 23 | src/v10_aarch64_tests.rs | compiler (AArch64 backend) | check_conv (golden/conv, batch 4), check_aarch64 (structure) | partial, batch 4 | 22 programs: 14 green, 7 unsupported (x64 opcodes 27, 1b, 02; vfy opcode 143), 1 non-deterministic (004). Execution PENDING-CI. | execution PENDING-CI |
 | 24 | src/v10_conformance_tests.rs | compiler (conformance, both arches) | 64-program cross-arch conformance, .rl v1.0 freeze | check_x64, check_aarch64 | partial, batch 3 | 4 literal programs: 3 green, 1 unsupported (opcode 0x1D, 003). Not converted: 164 `format!` programs (the 64-program suite is generated in Rust); the AArch64 side is structure only (PENDING-CI) |
 | 25 | src/v10_fuzz_tests.rs | compiler (verifier, reader, Tier 0) | adversarial byte fuzzing, differential structured fuzzing | check_vfy, check_reader | queued | fuzz generators (Rust RNG) need porting |
 | 26 | src/v10_mcp_rc2_tests.rs | MCP | rul-mcp server onboarding | check_mcp (not in gate) | out of scope | tools track (WP-mcp) |
 | 27 | src/v11_proof_window_record_slab_tests.rs | compiler (verifier, proof window, record, slab) | FuncProofBase, RUL-E093, record schema, slab ABA | check_vfy (partial) | partial, batch 3 | 25 literal programs: 21 green, 4 unsupported (x64 program shape 0x0E: 011, 012, 024; vfy proof rule 1: 021). Not converted: 63 `format!` programs (proof-window and slab sweeps) |
-| 28 | src/v11_rlfx_shared_lib_tests.rs | compiler (shared library, RLFX) | RLFX codec, verifier, linker, dlopen traps, AArch64 ET_DYN | check_m7 (not in gate) | queued | |
-| 29 | src/v11_worker_ffi_pthread_tests.rs | compiler (FFI worker, pthread, AArch64 ELF64) | RLFF v2 worker_safe codec, ET_DYN epilogue ABA | check_m8 (partial) | queued | |
+| 28 | src/v11_rlfx_shared_lib_tests.rs | compiler (shared library, RLFX) | check_conv (golden/conv, batch 4), check_m7 (not in gate) | partial, batch 4 | 14 programs: 6 green, 6 unsupported (vfy c_export buffer parameter), 2 red (009 entry arity mode; 011 ET_DYN mode). | |
+| 29 | src/v11_worker_ffi_pthread_tests.rs | compiler (FFI worker, pthread, AArch64 ELF64) | check_conv (golden/conv, batch 4), check_m8 (partial) | partial, batch 4 | 13 programs: 11 green, 2 unsupported (x64 opcode 02 at 012; program shape 1f at 010). | |
 | 30 | src/v12_client_protocols_tls_tests.rs | compiler (stdlib under runtime: json, http client, tls) | RFC 8259 tape, chunked, websocket, TLS loopback | none | queued | |
 | 31 | src/v12_macos_macho_kqueue_tests.rs | compiler (macOS backend) + CLI/MCP | arm64 Mach-O, no svc, kqueue ABI | check_macos (not in gate) | queued | MCP/CLI-fuzz part out (tools) |
 | 32 | src/v12_mcp_paths_lint_tests.rs | MCP and lint | MCP file paths, lint advisors, optimize rewrite | check_mcp (not in gate) | out of scope | tools track: lint needs decompile (WP-opt lint, WP-tools) |
