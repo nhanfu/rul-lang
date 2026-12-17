@@ -1,0 +1,2758 @@
+# selfhost/tier0/tier0.rul: the Tier 0 reference interpreter of the Rul compiler, written in Rul.
+#
+# Reads one verified `.rl` image on stdin and runs it with the semantics of `execute_tier0_with_io`
+# (src/engine.rs). It prints what `rul run --tier0 prog.rul` prints for the same program:
+#   - stdout bytes written with SysWrite(1, ...) and the output region (if any), in that order;
+#   - for a scalar result with no OS capability and no program arguments, one line
+#     `[RUL RUN OK] Output_<ty>=<value> (bits=0x<16 hex>)` (the native timing is left out);
+#   - the exit code: 0 on return, the clamped SysExit code, 1 on a runtime error (message on stderr).
+# An opcode without an implementation stops with `ERR unsupported opcode <op> at node <index>`
+# (hex, as the x86_64 backend prints it) and exit code 2.
+#
+# The program's stdin comes from the file named by the first argument (`-` means empty); the
+# remaining arguments are the program's arguments (SysArgc, SysArgv).
+#
+# Values are i64 words: u8 and mask values are stored as their numeric value (0..255, 0/1).
+# Frames live in the value stack V: a frame of function `fs..fe` at base `fb` holds 64 locals at
+# V[fb..fb+64) and the value of node `i` at V[fb+64+(i-fs)]. Node operands (in_a, in_b, call
+# arguments, return and branch-condition values) are relative to `fs`, as in src/engine.rs.
+# Calls push (pc, fs, fe, fb, fid) on the call stack CS (no native recursion). Branch targets
+# and loop bounds are precomputed per node in region 6 (3 words per node: end / else / target).
+#
+# Regions: 0 = input image, 1 = stdout of the interpreted program (written at exit), 2 = globals, 3 = function table (5 words per
+# function: start, end, proof window base, window length, arity), 4 = value stack, 5 = call
+# stack (5 words per frame), 6 = node tables, 7 = interpreted region descriptors (5 words per
+# slot: base, len, max, elem, role), 8 = interpreted region words, 9 = scan stack, 10 = our
+# error message buffer, 11 = stderr of the interpreted program (written at exit).
+
+cap STDIO|DIVERGE
+default fg=0 pol=l1
+
+proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:plain
+proof 2 rule=region_decl target=1 lo=0 hi=268435456 witness=u8:plain
+proof 3 rule=region_decl target=2 lo=64 hi=64 witness=i64:plain
+proof 4 rule=region_decl target=3 lo=0 hi=1310720 witness=i64:plain
+proof 5 rule=region_decl target=4 lo=0 hi=16777216 witness=i64:plain
+proof 6 rule=region_decl target=5 lo=0 hi=32768 witness=i64:plain
+proof 7 rule=region_decl target=6 lo=0 hi=16777216 witness=i64:plain
+proof 8 rule=region_decl target=7 lo=512 hi=512 witness=i64:plain
+proof 9 rule=region_decl target=8 lo=0 hi=16777216 witness=i64:plain
+proof 10 rule=region_decl target=9 lo=0 hi=16777216 witness=i64:plain
+proof 11 rule=region_decl target=10 lo=0 hi=1048576 witness=u8:plain
+proof 12 rule=region_decl target=11 lo=0 hi=268435456 witness=u8:plain
+proof 13 rule=region_decl target=12 lo=0 hi=16777216 witness=i64:plain
+
+# globals (region 2)
+const G_NN = 0
+const G_NP = 1
+const G_NODES = 2
+const G_PROOFS = 3
+const G_CAP = 4
+const G_OUT = 5
+const G_NFUNC = 6
+const G_ENTRY = 7
+const G_DEPTH = 8
+const G_PENDA = 9
+const G_PENDB = 10
+const G_HEAP = 11
+const G_OUTSLOT = 12
+const G_OLEN = 13
+const G_ELEN = 14
+const G_ILEN = 15
+const G_RESULT = 16
+const G_SERR = 17
+const G_CURPC = 18
+const G_BOK = 19
+const G_BSLOT = 20
+const G_BIDX = 21
+const G_BLEN = 22
+const G_LOOPN = 23
+const G_LOOPL = 24
+
+# opcodes (src/bytecode.rs)
+const OP_CONSTI64 = 0x05
+const OP_LOCALGET = 0x06
+const OP_LOCALSET = 0x07
+const OP_ADD = 0x10
+const OP_SUB = 0x11
+const OP_MUL = 0x12
+const OP_DIV = 0x13
+const OP_CMPGT = 0x14
+const OP_CMPLT = 0x18
+const OP_CMPEQ = 0x19
+const OP_MASKAND = 0x25
+const OP_MASKOR = 0x26
+const OP_MASKNOT = 0x28
+const OP_CAST = 0x29
+const OP_BITAND = 0x2A
+const OP_BITOR = 0x2B
+const OP_BITXOR = 0x2C
+const OP_SHL = 0x2D
+const OP_SHRU = 0x2E
+const OP_REM = 0x2F
+const OP_SHRS = 0x38
+const OP_CMPLTU = 0x39
+const OP_BLOCK = 0x50
+const OP_LOOP = 0x51
+const OP_IF = 0x52
+const OP_ELSE = 0x53
+const OP_END = 0x54
+const OP_BR = 0x55
+const OP_BRIF = 0x56
+const OP_FUNC = 0x57
+const OP_RETURN = 0x58
+const OP_CALL = 0x59
+const OP_CALLARG = 0x5A
+const OP_SYSEXIT = 0x78
+
+# Rust Tier 0 limits (src/bytecode.rs)
+const MAX_CALL_DEPTH = 4096
+const ERR_DIV = 1
+const ERR_LOOP = 2
+const ERR_DEPTH = 3
+const ERR_STATE = 4
+const ERR_REGION = 5
+const ERR_BOUNDS = 6
+
+data seg 0 {
+  K_HEX = "0123456789abcdef"
+  K_ERR_OP = "ERR unsupported opcode "
+  K_AT = " at node "
+  K_ERR_RL = "ERR input is not a valid .rl image"
+  K_E_PRE = "Error: "
+  K_E_DIV = "integer division or remainder error"
+  K_E_LOOP = "loop bound exceeded"
+  K_E_DEPTH = "call stack guard exceeded"
+  K_E_STATE = "invalid operand state"
+  K_E_REGION = "region allocation or lifetime error"
+  K_E_BOUNDS = "region index out of bounds"
+  K_OUT_I64 = "[RUL RUN OK] Output_i64="
+  K_OUT_U8 = "[RUL RUN OK] Output_u8="
+  K_OUT_BOOL = "[RUL RUN OK] Output_bool="
+  K_BITS = " (bits=0x"
+  K_NL = "\n"
+  K_CLOSE = ")\n"
+  K_TRUE = "true"
+  K_FALSE = "false"
+  K_MAG = "9223372036854775808"
+  K_D4 = ".0000"
+  K_D3 = ".000"
+  K_YES = "yes   "
+  K_KI64 = "ScalarI64   "
+  K_KMASK = "ScalarMask  "
+  K_KU8 = "ScalarU8    "
+  K_KUNU = "Unused      "
+  K_EMPTYS = "[]"
+  K_T1 = "=== RUL (.rl) WHITE-BOX EXECUTION TRACE ("
+  K_T2 = " SSA Nodes) ===\n"
+  K_T3 = "NODE   OPCODE          LIVE  KIND             LEN          MIN          MAX      SUM/TRUES NAN/INF  SAMPLE[0..4]\n"
+  K_TFAIL = "Error: invalid operand state at node #"
+  K_TF_DIV = "integer division or remainder error at node #"
+  K_TF_STATE = "invalid operand state at node #"
+  K_TF_BND1 = "region bounds out of range at node #"
+  K_TF_BND2 = " (slot #"
+  K_TF_BND3 = "): index="
+  K_TF_BND4 = ", len="
+  K_TF_LOOP1 = "loop bound exceeded at Loop node #"
+  K_TF_LOOP2 = ": back-edge limit "
+  K_TF_LOOP3 = " exhausted"
+  K_AS = "Error: structured control flow and typed scalar locals are unsupported in columnar Tier 1 / Tier 2"
+  K_NP = "NOT PORTED: this trace needs a value or an error that the tool does not port (f64 value, |value| > 2^53, arena data, or an error outside the ported set)"
+  K_OPN = hex "0000000000000000000000000000000000000000000000000a4172656e61496e7075740000000000000000000000000008436f6e73744636340000000000000000000000000000000a4172656e61536c696365000000000000000000000000000b4172656e614d757461746500000000000000000000000008436f6e7374493634000000000000000000000000000000084c6f63616c476574000000000000000000000000000000084c6f63616c5365740000000000000000000000000000000c436f6e7374446174614c656e00000000000000000000000d436f6e7374446174614c6f616400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000034164640000000000000000000000000000000000000000035375620000000000000000000000000000000000000000034d756c000000000000000000000000000000000000000003446976000000000000000000000000000000000000000005436d7047740000000000000000000000000000000000000a53656c6563745a65726f00000000000000000000000000034d696e0000000000000000000000000000000000000000034d6178000000000000000000000000000000000000000005436d704c7400000000000000000000000000000000000005436d70457100000000000000000000000000000000000003416273000000000000000000000000000000000000000004537172740000000000000000000000000000000000000005466c6f6f72000000000000000000000000000000000000044365696c00000000000000000000000000000000000000024c6e0000000000000000000000000000000000000000000345787000000000000000000000000000000000000000000d46696c746572436f6d70616374000000000000000000000952656475636553756d0000000000000000000000000000095265647563654d61780000000000000000000000000000064761746865720000000000000000000000000000000000095265647563654d696e0000000000000000000000000000074d61736b416e6400000000000000000000000000000000064d61736b4f72000000000000000000000000000000000003466d610000000000000000000000000000000000000000074d61736b4e6f740000000000000000000000000000000004436173740000000000000000000000000000000000000006426974416e640000000000000000000000000000000000054269744f7200000000000000000000000000000000000006426974586f7200000000000000000000000000000000000353686c00000000000000000000000000000000000000000453687255000000000000000000000000000000000000000352656d00000000000000000000000000000000000000000b52696e67456e717565756500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004536872530000000000000000000000000000000000000006436d704c745500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e417373657274436f6e747261637400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005426c6f636b000000000000000000000000000000000000044c6f6f700000000000000000000000000000000000000002496600000000000000000000000000000000000000000004456c73650000000000000000000000000000000000000003456e6400000000000000000000000000000000000000000242720000000000000000000000000000000000000000000442724966000000000000000000000000000000000000000446756e63000000000000000000000000000000000000000652657475726e00000000000000000000000000000000000443616c6c000000000000000000000000000000000000000743616c6c417267000000000000000000000000000000000742725461626c65000000000000000000000000000000000c43616c6c496e646972656374000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009526567696f6e4e657700000000000000000000000000000a526567696f6e47726f770000000000000000000000000009526567696f6e4c656e00000000000000000000000000000a526567696f6e4c6f6164000000000000000000000000000b526567696f6e53746f72650000000000000000000000000a526567696f6e46726565000000000000000000000000000b526567696f6e4c656173650000000000000000000000000e526567696f6e456e644c656173650000000000000000000a526567696f6e4d6f7665000000000000000000000000000a526567696f6e44726f70000000000000000000000000000c526567696f6e436f6c756d6e000000000000000000000011526567696f6e436f6c756d6e53746f7265000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000075379734172676300000000000000000000000000000000075379734172677600000000000000000000000000000000095379734f70656e4174000000000000000000000000000007537973526561640000000000000000000000000000000008537973577269746500000000000000000000000000000008537973436c6f73650000000000000000000000000000000753797353746174000000000000000000000000000000000f537973436c6f636b47657474696d65000000000000000007537973457869740000000000000000000000000000000009537973536f636b657400000000000000000000000000000d537973536574736f636b6f7074000000000000000000000753797342696e6400000000000000000000000000000000095379734c697374656e00000000000000000000000000000953797341636365707400000000000000000000000000000a537973436f6e6e656374000000000000000000000000000e537973476574736f636b6e616d650000000000000000000953797353656e64546f00000000000000000000000000000b5379735265637646726f6d0000000000000000000000000e53797345706f6c6c4372656174650000000000000000000b53797345706f6c6c43746c0000000000000000000000000c53797345706f6c6c576169740000000000000000000000084368616e53656e640000000000000000000000000000000b4368616e54727953656e64000000000000000000000000084368616e526563760000000000000000000000000000000b4368616e547279526563760000000000000000000000000b4368616e5265637656616c000000000000000000000000094368616e436c6f736500000000000000000000000000000a5379734576656e746664000000000000000000000000000f4368616e42696e644576656e7466640000000000000000095461736b537061776e0000000000000000000000000000085461736b4a6f696e000000000000000000000000000000085461736b53656c660000000000000000000000000000000b537973437075436f756e740000000000000000000000000646666942756600000000000000000000000000000000000746666943616c6c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  K_VALOP = hex "00000100000101010000000000000000010101010100000001010000000000000000000000010100010101010101010100000000000000000101000000000000000000000000000000000000000000000000000000000001000000000000000000010101000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  K_STROP = hex "00000000000101010101000000000000000000000000000000000000000000000000000000000000010101010101010100000000000000000101000000000000000000000000000000000000000000000101010101010101010101010100000001010101010101010101010100000000010101010101010101010101010101010101010101010101010101010101010101010100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  K_PRK = hex "00000000000101010101010101010100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+}
+
+# ---------------------------------------------------------------- image bytes (region 0)
+
+export func tr::in8 0
+proof auto rule=func_sig target=tr::in8 lo=1 hi=i64 witness=i64
+func_region_effect func=tr::in8 slots=0..=12 pre=owned post=owned
+Func tr::in8
+$b = RegionLoad u8x1 0 %0
+$v = Cast $b
+End $v
+
+export func tr::in16 1
+proof auto rule=func_sig target=tr::in16 lo=1 hi=i64 witness=i64
+func_region_effect func=tr::in16 slots=0..=12 pre=owned post=owned
+Func tr::in16
+$lo = Call tr::in8(%0)
+$o1 = Add %0 1
+$hi = Call tr::in8($o1)
+$sh = Shl $hi 8
+$v = BitOr $lo $sh
+End $v
+
+export func tr::in32 2
+proof auto rule=func_sig target=tr::in32 lo=1 hi=i64 witness=i64
+func_region_effect func=tr::in32 slots=0..=12 pre=owned post=owned
+Func tr::in32
+$lo = Call tr::in16(%0)
+$o2 = Add %0 2
+$hi = Call tr::in16($o2)
+$sh = Shl $hi 16
+$v = BitOr $lo $sh
+End $v
+
+# ---------------------------------------------------------------- node and proof fields
+
+# absolute byte offset of node `i`
+export func tr::nbase 3
+proof auto rule=func_sig target=tr::nbase lo=1 hi=i64 witness=i64
+func_region_effect func=tr::nbase slots=0..=12 pre=owned post=owned
+Func tr::nbase
+$n = RegionLoad i64x1 2 G_NODES
+$o = Shl %0 4
+$v = Add $n $o
+End $v
+
+export func tr::nop 4
+proof auto rule=func_sig target=tr::nop lo=1 hi=i64 witness=i64
+func_region_effect func=tr::nop slots=0..=12 pre=owned post=owned
+Func tr::nop
+$b = Call tr::nbase(%0)
+$v = Call tr::in8($b)
+End $v
+
+# lane byte: high nibble element (1 f64, 2 i64, 3 mask, 5 u8), low nibble width
+export func tr::nlane 5
+proof auto rule=func_sig target=tr::nlane lo=1 hi=i64 witness=i64
+func_region_effect func=tr::nlane slots=0..=12 pre=owned post=owned
+Func tr::nlane
+$b = Call tr::nbase(%0)
+$o = Add $b 1
+$v = Call tr::in8($o)
+End $v
+
+export func tr::npidx 6
+proof auto rule=func_sig target=tr::npidx lo=1 hi=i64 witness=i64
+func_region_effect func=tr::npidx slots=0..=12 pre=owned post=owned
+Func tr::npidx
+$b = Call tr::nbase(%0)
+$o = Add $b 3
+$v = Call tr::in8($o)
+End $v
+
+# in_a: u32 at +8
+export func tr::na 7
+proof auto rule=func_sig target=tr::na lo=1 hi=i64 witness=i64
+func_region_effect func=tr::na slots=0..=12 pre=owned post=owned
+Func tr::na
+$b = Call tr::nbase(%0)
+$o = Add $b 8
+$v = Call tr::in32($o)
+End $v
+
+# in_b: u32 at +12
+export func tr::nbb 8
+proof auto rule=func_sig target=tr::nbb lo=1 hi=i64 witness=i64
+func_region_effect func=tr::nbb slots=0..=12 pre=owned post=owned
+Func tr::nbb
+$b = Call tr::nbase(%0)
+$o = Add $b 12
+$v = Call tr::in32($o)
+End $v
+
+# ConstI64 value of node `i`: in_a low half, in_b high half
+export func tr::nconst 9
+proof auto rule=func_sig target=tr::nconst lo=1 hi=i64 witness=i64
+func_region_effect func=tr::nconst slots=0..=12 pre=owned post=owned
+Func tr::nconst
+$lo = Call tr::na(%0)
+$hi = Call tr::nbb(%0)
+$sh = Shl $hi 32
+$v = BitOr $lo $sh
+End $v
+
+# proof entry `k` (0-based) field f: 0 rule, 1 target, 2 lo, 3 hi, 4 witness
+export func tr::pf 10
+proof auto rule=func_sig target=tr::pf lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::pf slots=0..=12 pre=owned post=owned
+Func tr::pf
+local %r = 2
+%r = 0
+%r = 0
+$pb = RegionLoad i64x1 2 G_PROOFS
+$o = Shl %0 4
+$base = Add $pb $o
+$is0 = CmpEq %1 0
+If $is0
+  %r = Call tr::in16($base)
+End
+$is1 = CmpEq %1 1
+If $is1
+  $o2 = Add $base 2
+  %r = Call tr::in16($o2)
+End
+$f2 = CmpLt 1 %1
+If $f2
+  $fo = Shl %1 2
+  $o3 = Add $base $fo
+  $o4 = Sub $o3 4
+  %r = Call tr::in32($o4)
+End
+End %r
+
+# ---------------------------------------------------------------- frames and errors
+
+# nv(fb, fs, r): value of the operand `r` of a node of the frame at base `fb`. Operands inside a
+# function body are relative to its first node (`fs` is unused; a top-level program has fs = 0)
+export func tr::nv 11
+proof auto rule=func_sig target=tr::nv lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::nv slots=0..=12 pre=owned post=owned
+Func tr::nv
+$d = Add %2 64
+$ix = Add %0 $d
+$v = RegionLoad i64x1 4 $ix
+End $v
+
+# setv(fb, fs, j, v): store `v` as the value of node `j`
+export func tr::setv 12
+proof auto rule=func_sig target=tr::setv lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=tr::setv slots=0..=12 pre=owned post=owned
+Func tr::setv
+$d = Sub %2 %1
+$d2 = Add $d 64
+$ix = Add %0 $d2
+RegionStore i64x1 4 $ix %3
+$tf = Mul %2 2
+$tv = Add $tf 1
+RegionStore i64x1 12 $tf 1
+RegionStore i64x1 12 $tv %3
+End 0
+
+# grow the value stack so that words below `need` exist
+export func tr::vneed 13
+proof auto rule=func_sig target=tr::vneed lo=1 hi=i64 witness=i64
+func_region_effect func=tr::vneed slots=0..=12 pre=owned post=owned
+Func tr::vneed
+local %len = 1
+%len = 0
+%len = RegionLen 4
+$short = CmpLt %len %0
+If $short
+  $d = Sub %0 %len
+  $d2 = Add $d 4096
+  _ = RegionGrow 4 $d2
+End
+End 0
+
+# eputc(b): append one byte to the stderr buffer (region 10)
+export func tr::eputc 14
+proof auto rule=func_sig target=tr::eputc lo=1 hi=i64 witness=i64
+func_region_effect func=tr::eputc slots=0..=12 pre=owned post=owned
+Func tr::eputc
+local %p = 1
+%p = 0
+%p = RegionLoad i64x1 2 G_ELEN
+$len = RegionLen 10
+$room = CmpLt %p $len
+$full = MaskNot $room
+If $full
+  _ = RegionGrow 10 4096
+End
+$b = Cast u8x1 %0
+RegionStore u8x1 10 %p $b
+$p1 = Add %p 1
+RegionStore i64x1 2 G_ELEN $p1
+End 0
+
+# emsg(off, len): append constant data bytes to the stderr buffer
+export func tr::emsg 15
+proof auto rule=func_sig target=tr::emsg lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::emsg slots=0..=12 pre=owned post=owned
+Func tr::emsg
+local %i = 2
+%i = 0
+%i = 0
+Block
+Loop
+$done = CmpEq %i %1
+BrIf $done 1
+$ix = Add %0 %i
+$c = ConstDataLoad u8x1 0 $ix
+$ci = Cast $c
+_ = Call tr::eputc($ci)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# fail(code): report a runtime error the way `rul run --tier0` does and exit 1
+export func tr::fail 16
+proof auto rule=func_sig target=tr::fail lo=1 hi=i64 witness=i64
+func_region_effect func=tr::fail slots=0..=12 pre=owned post=owned
+Func tr::fail
+RegionStore i64x1 2 G_ELEN 0
+_ = Call tr::emsg(K_E_PRE.off, K_E_PRE.len)
+$d = CmpEq %0 ERR_DIV
+If $d
+  _ = Call tr::emsg(K_E_DIV.off, K_E_DIV.len)
+End
+$l = CmpEq %0 ERR_LOOP
+If $l
+  _ = Call tr::emsg(K_E_LOOP.off, K_E_LOOP.len)
+End
+$dp = CmpEq %0 ERR_DEPTH
+If $dp
+  _ = Call tr::emsg(K_E_DEPTH.off, K_E_DEPTH.len)
+End
+$rg = CmpEq %0 ERR_REGION
+If $rg
+  _ = Call tr::emsg(K_E_REGION.off, K_E_REGION.len)
+End
+$bd = CmpEq %0 ERR_BOUNDS
+If $bd
+  _ = Call tr::emsg(K_E_BOUNDS.off, K_E_BOUNDS.len)
+End
+$st = CmpEq %0 ERR_STATE
+If $st
+  _ = Call tr::emsg(K_E_STATE.off, K_E_STATE.len)
+End
+_ = Call tr::eputc(10)
+$n = RegionLoad i64x1 2 G_ELEN
+_ = SysWrite 2 10 0 $n
+SysExit 1
+End 0
+
+# ---------------------------------------------------------------- value opcodes
+
+# ehex(v, n): hex digits of v to the stderr buffer
+export func tr::ehex 17
+proof auto rule=func_sig target=tr::ehex lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::ehex slots=0..=12 pre=owned post=owned
+Func tr::ehex
+local %i = 2
+%i = 0
+%i = %1
+Block
+Loop
+$done = CmpLt %i 1
+BrIf $done 1
+$i1 = Sub %i 1
+$sh = Shl $i1 2
+$d = ShrU %0 $sh
+$d2 = BitAnd $d 15
+$big = CmpLt 9 $d2
+$c = Add $d2 48
+If $big
+  $c2 = Add $d2 87
+  _ = Call tr::eputc($c2)
+End
+$small = MaskNot $big
+If $small
+  _ = Call tr::eputc($c)
+End
+%i = Sub %i 1
+Br 0
+End
+End
+End 0
+
+# unsupported(op, pc): an opcode without an implementation (exit 2, as the x86_64 backend)
+export func tr::unsupported 18
+proof auto rule=func_sig target=tr::unsupported lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::unsupported slots=0..=12 pre=owned post=owned
+Func tr::unsupported
+_ = Call tr::emsg(K_ERR_OP.off, K_ERR_OP.len)
+_ = Call tr::ehex(%0, 2)
+_ = Call tr::emsg(K_AT.off, K_AT.len)
+_ = Call tr::ehex(%1, 8)
+_ = Call tr::eputc(10)
+$n = RegionLoad i64x1 2 G_ELEN
+_ = SysWrite 2 10 0 $n
+SysExit 2
+End 0
+# ---------------------------------------------------------------- SysExit in the trace (before run)
+
+# edecp(v): decimal digits of a non-negative value, to the stderr buffer (region 10)
+export func tr::edecp 19
+proof auto rule=func_sig target=tr::edecp lo=1 hi=i64 witness=i64
+func_region_effect func=tr::edecp slots=0..=12 pre=owned post=owned
+Func tr::edecp
+$big = CmpLt 9 %0
+If $big
+  $q = Div %0 10
+  _ = Call tr::edecp($q)
+End
+$r = Rem %0 10
+$c = Add $r 48
+_ = Call tr::eputc($c)
+End 0
+
+# texit(): a SysExit executed by the program. The Rust trace takes the early exit and then finds no
+# value of the output node, so it fails with InvalidOperandState at the output node.
+export func tr::texit 20
+proof auto rule=func_sig target=tr::texit lo=0 hi=0 witness=i64
+func_region_effect func=tr::texit slots=0..=12 pre=owned post=owned
+Func tr::texit
+RegionStore i64x1 2 G_ELEN 0
+_ = Call tr::emsg(K_TFAIL.off, K_TFAIL.len)
+$on = RegionLoad i64x1 2 G_OUT
+_ = Call tr::edecp($on)
+_ = Call tr::eputc(10)
+$en = RegionLoad i64x1 2 G_ELEN
+_ = SysWrite 2 10 0 $en
+SysExit 1
+End 0
+
+# tfin(): end the trace after an error: the message is in the stderr buffer (region 10)
+export func tr::tfin 21
+proof auto rule=func_sig target=tr::tfin lo=0 hi=0 witness=i64
+func_region_effect func=tr::tfin slots=0..=12 pre=owned post=owned
+Func tr::tfin
+_ = Call tr::eputc(10)
+$en = RegionLoad i64x1 2 G_ELEN
+_ = SysWrite 2 10 0 $en
+SysExit 1
+End 0
+
+# tnp(): an error that this tool does not reproduce with the Rust message
+export func tr::tnp 22
+proof auto rule=func_sig target=tr::tnp lo=0 hi=0 witness=i64
+func_region_effect func=tr::tnp slots=0..=12 pre=owned post=owned
+Func tr::tnp
+RegionStore i64x1 2 G_ELEN 0
+_ = Call tr::emsg(K_NP.off, K_NP.len)
+_ = Call tr::eputc(10)
+$en = RegionLoad i64x1 2 G_ELEN
+_ = SysWrite 2 10 0 $en
+SysExit 2
+End 0
+
+# tesd(v): signed decimal to the stderr buffer
+export func tr::tesd 23
+proof auto rule=func_sig target=tr::tesd lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tesd slots=0..=12 pre=owned post=owned
+Func tr::tesd
+$neg = CmpLt %0 0
+If $neg
+  _ = Call tr::eputc(45)
+  $pv = Sub 0 %0
+  _ = Call tr::edecp($pv)
+End
+$pos = MaskNot $neg
+If $pos
+  _ = Call tr::edecp(%0)
+End
+End 0
+
+# tfail(code): the error of the Tier 0 run (replaces `fail` in the trace build). The messages are
+# the Rust ExecError ones: node = the node being run (G_CURPC), bounds details from the region
+# access (G_BOK/G_BSLOT/G_BIDX/G_BLEN), loop bound from tfloop (G_LOOPN/G_LOOPL).
+export func tr::tfail 24
+proof auto rule=func_sig target=tr::tfail lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tfail slots=0..=12 pre=owned post=owned
+Func tr::tfail
+RegionStore i64x1 2 G_ELEN 0
+_ = Call tr::emsg(K_E_PRE.off, K_E_PRE.len)
+$cur = RegionLoad i64x1 2 G_CURPC
+$cd = CmpEq %0 ERR_DIV
+If $cd
+  _ = Call tr::emsg(K_TF_DIV.off, K_TF_DIV.len)
+  _ = Call tr::edecp($cur)
+  _ = Call tr::tfin()
+End
+$cs = CmpEq %0 ERR_STATE
+If $cs
+  _ = Call tr::emsg(K_TF_STATE.off, K_TF_STATE.len)
+  _ = Call tr::edecp($cur)
+  _ = Call tr::tfin()
+End
+$cb = CmpEq %0 ERR_BOUNDS
+If $cb
+  $bok = RegionLoad i64x1 2 G_BOK
+  $bk1 = CmpEq $bok 1
+  If $bk1
+    _ = Call tr::emsg(K_TF_BND1.off, K_TF_BND1.len)
+    _ = Call tr::edecp($cur)
+    _ = Call tr::emsg(K_TF_BND2.off, K_TF_BND2.len)
+    $bs = RegionLoad i64x1 2 G_BSLOT
+    _ = Call tr::edecp($bs)
+    _ = Call tr::emsg(K_TF_BND3.off, K_TF_BND3.len)
+    $bi = RegionLoad i64x1 2 G_BIDX
+    _ = Call tr::tesd($bi)
+    _ = Call tr::emsg(K_TF_BND4.off, K_TF_BND4.len)
+    $bl = RegionLoad i64x1 2 G_BLEN
+    _ = Call tr::tesd($bl)
+    _ = Call tr::tfin()
+  End
+  _ = Call tr::tnp()
+End
+$cl = CmpEq %0 ERR_LOOP
+If $cl
+  $ln = RegionLoad i64x1 2 G_LOOPN
+  $lnok = CmpLt -1 $ln
+  If $lnok
+    _ = Call tr::emsg(K_TF_LOOP1.off, K_TF_LOOP1.len)
+    _ = Call tr::edecp($ln)
+    _ = Call tr::emsg(K_TF_LOOP2.off, K_TF_LOOP2.len)
+    $ll = RegionLoad i64x1 2 G_LOOPL
+    _ = Call tr::edecp($ll)
+    _ = Call tr::emsg(K_TF_LOOP3.off, K_TF_LOOP3.len)
+    _ = Call tr::tfin()
+  End
+  _ = Call tr::tnp()
+End
+_ = Call tr::tnp()
+End 0
+
+# tfloop(tgt, lim): the loop bound of the Loop node tgt was exhausted (brto in 6_run)
+export func tr::tfloop 25
+proof auto rule=func_sig target=tr::tfloop lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::tfloop slots=0..=12 pre=owned post=owned
+Func tr::tfloop
+RegionStore i64x1 2 G_LOOPN %0
+RegionStore i64x1 2 G_LOOPL %1
+_ = Call tr::tfail(ERR_LOOP)
+End 0
+
+# ---------------------------------------------------------------- stdout and stderr of the program
+
+# obyte(b): append one byte to the stdout buffer (region 1); the buffer is written at the end
+export func tr::obyte 26
+proof auto rule=func_sig target=tr::obyte lo=1 hi=i64 witness=i64
+func_region_effect func=tr::obyte slots=0..=12 pre=owned post=owned
+Func tr::obyte
+local %p = 1
+%p = 0
+%p = RegionLoad i64x1 2 G_OLEN
+$len = RegionLen 1
+$room = CmpLt %p $len
+$full = MaskNot $room
+If $full
+  _ = RegionGrow 1 4096
+End
+$b = Cast u8x1 %0
+RegionStore u8x1 1 %p $b
+$p1 = Add %p 1
+RegionStore i64x1 2 G_OLEN $p1
+End 0
+
+# ostr(off, len): append constant data bytes to the stdout buffer
+export func tr::ostr 27
+proof auto rule=func_sig target=tr::ostr lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::ostr slots=0..=12 pre=owned post=owned
+Func tr::ostr
+local %i = 2
+%i = 0
+%i = 0
+Block
+Loop
+$done = CmpEq %i %1
+BrIf $done 1
+$ix = Add %0 %i
+$c = ConstDataLoad u8x1 0 $ix
+$ci = Cast $c
+_ = Call tr::obyte($ci)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# serrb(b): append one byte to the stderr buffer of the interpreted program (region 11)
+export func tr::serrb 28
+proof auto rule=func_sig target=tr::serrb lo=1 hi=i64 witness=i64
+func_region_effect func=tr::serrb slots=0..=12 pre=owned post=owned
+Func tr::serrb
+local %p = 1
+%p = 0
+%p = RegionLoad i64x1 2 G_SERR
+$len = RegionLen 11
+$room = CmpLt %p $len
+$full = MaskNot $room
+If $full
+  _ = RegionGrow 11 4096
+End
+$b = Cast u8x1 %0
+RegionStore u8x1 11 %p $b
+$p1 = Add %p 1
+RegionStore i64x1 2 G_SERR $p1
+End 0
+
+# ---------------------------------------------------------------- region descriptors (region 7)
+# 8 words per slot: 0 base, 1 len, 2 cap (words reserved at base), 3 min_len, 4 max_len,
+# 5 elem, 6 role, 7 declared (1 when the program declares the slot)
+
+export func tr::dget 29
+proof auto rule=func_sig target=tr::dget lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::dget slots=0..=12 pre=owned post=owned
+Func tr::dget
+$s8 = Mul %0 8
+$ix = Add $s8 %1
+$v = RegionLoad i64x1 7 $ix
+End $v
+
+export func tr::dset 30
+proof auto rule=func_sig target=tr::dset lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::dset slots=0..=12 pre=owned post=owned
+Func tr::dset
+$s8 = Mul %0 8
+$ix = Add $s8 %1
+RegionStore i64x1 7 $ix %2
+End 0
+
+# rchk(slot): the slot must be declared by the program (else the region access fails)
+export func tr::rchk 31
+proof auto rule=func_sig target=tr::rchk lo=1 hi=i64 witness=i64
+func_region_effect func=tr::rchk slots=0..=12 pre=owned post=owned
+Func tr::rchk
+$dec = Call tr::dget(%0, 7)
+$none = CmpEq $dec 0
+If $none
+  _ = Call tr::tfail(ERR_REGION)
+End
+End 0
+
+# halloc(n): base of `n` fresh words in the region heap (region 8); the heap is never reused
+export func tr::halloc 32
+proof auto rule=func_sig target=tr::halloc lo=1 hi=i64 witness=i64
+func_region_effect func=tr::halloc slots=0..=12 pre=owned post=owned
+Func tr::halloc
+$base = RegionLoad i64x1 2 G_HEAP
+$nh = Add $base %0
+RegionStore i64x1 2 G_HEAP $nh
+$len = RegionLen 8
+$short = CmpLt $len $nh
+If $short
+  $d = Sub $nh $len
+  $d2 = Add $d 4096
+  _ = RegionGrow 8 $d2
+End
+End $base
+
+# hzero(base, n): zero `n` heap words from `base`
+export func tr::hzero 33
+proof auto rule=func_sig target=tr::hzero lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::hzero slots=0..=12 pre=owned post=owned
+Func tr::hzero
+local %i = 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %1
+$done = MaskNot $more
+BrIf $done 1
+$ix = Add %0 %i
+RegionStore i64x1 8 $ix 0
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# Region operations with their Rust Tier 0 errors (src/engine.rs): any failure exits 1.
+
+# rnew(slot, n): RegionNew
+export func tr::rnew 34
+proof auto rule=func_sig target=tr::rnew lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::rnew slots=0..=12 pre=owned post=owned
+Func tr::rnew
+_ = Call tr::rchk(%0)
+$mn = Call tr::dget(%0, 3)
+$mx = Call tr::dget(%0, 4)
+$lo = CmpLt %1 $mn
+If $lo
+  _ = Call tr::tfail(ERR_REGION)
+End
+$hi = CmpLt $mx %1
+If $hi
+  _ = Call tr::tfail(ERR_REGION)
+End
+$cap = Call tr::dget(%0, 2)
+$big = CmpLt $cap %1
+If $big
+  $nb = Call tr::halloc(%1)
+  _ = Call tr::dset(%0, 0, $nb)
+  _ = Call tr::dset(%0, 2, %1)
+End
+$base = Call tr::dget(%0, 0)
+_ = Call tr::hzero($base, %1)
+_ = Call tr::dset(%0, 1, %1)
+End 0
+
+# rgrow(slot, add): RegionGrow, returns the new length
+export func tr::rgrow 35
+proof auto rule=func_sig target=tr::rgrow lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::rgrow slots=0..=12 pre=owned post=owned
+Func tr::rgrow
+local %nl = 2
+local %nc = 3
+local %len = 4
+local %i = 5
+%nl = 0
+%nc = 0
+%len = 0
+%i = 0
+_ = Call tr::rchk(%0)
+%len = Call tr::dget(%0, 1)
+$neg = CmpLt %1 0
+If $neg
+  _ = Call tr::tfail(ERR_REGION)
+End
+%nl = Add %len %1
+$mn = Call tr::dget(%0, 3)
+$mx = Call tr::dget(%0, 4)
+$lo = CmpLt %nl $mn
+If $lo
+  _ = Call tr::tfail(ERR_REGION)
+End
+$hi = CmpLt $mx %nl
+If $hi
+  _ = Call tr::tfail(ERR_REGION)
+End
+$cap = Call tr::dget(%0, 2)
+$over = CmpLt $cap %nl
+If $over
+  %nc = Mul $cap 2
+  $twice_small = CmpLt %nc %nl
+  If $twice_small
+    %nc = Add %nl 0
+  End
+  $nb = Call tr::halloc(%nc)
+  $old = Call tr::dget(%0, 0)
+  %i = 0
+  Block
+  Loop
+  $more = CmpLt %i %len
+  $done = MaskNot $more
+  BrIf $done 1
+  $src = Add $old %i
+  $dst = Add $nb %i
+  $w = RegionLoad i64x1 8 $src
+  RegionStore i64x1 8 $dst $w
+  %i = Add %i 1
+  Br 0
+  End
+  End
+  _ = Call tr::dset(%0, 0, $nb)
+  _ = Call tr::dset(%0, 2, %nc)
+End
+$base = Call tr::dget(%0, 0)
+$zb = Add $base %len
+_ = Call tr::hzero($zb, %1)
+_ = Call tr::dset(%0, 1, %nl)
+End %nl
+
+# rload(slot, idx) and rstore(slot, idx, v)
+export func tr::rload 36
+proof auto rule=func_sig target=tr::rload lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::rload slots=0..=12 pre=owned post=owned
+Func tr::rload
+local %v = 2
+%v = 0
+_ = Call tr::rchk(%0)
+$len = Call tr::dget(%0, 1)
+RegionStore i64x1 2 G_BOK 1
+RegionStore i64x1 2 G_BSLOT %0
+RegionStore i64x1 2 G_BIDX %1
+RegionStore i64x1 2 G_BLEN $len
+$neg = CmpLt %1 0
+If $neg
+  _ = Call tr::tfail(ERR_BOUNDS)
+End
+$inb = CmpLt %1 $len
+$outb = MaskNot $inb
+If $outb
+  _ = Call tr::tfail(ERR_BOUNDS)
+End
+$base = Call tr::dget(%0, 0)
+$ix = Add $base %1
+%v = RegionLoad i64x1 8 $ix
+End %v
+
+export func tr::rstore 37
+proof auto rule=func_sig target=tr::rstore lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::rstore slots=0..=12 pre=owned post=owned
+Func tr::rstore
+_ = Call tr::rchk(%0)
+$len = Call tr::dget(%0, 1)
+RegionStore i64x1 2 G_BOK 1
+RegionStore i64x1 2 G_BSLOT %0
+RegionStore i64x1 2 G_BIDX %1
+RegionStore i64x1 2 G_BLEN $len
+$neg = CmpLt %1 0
+If $neg
+  _ = Call tr::tfail(ERR_BOUNDS)
+End
+$inb = CmpLt %1 $len
+$outb = MaskNot $inb
+If $outb
+  _ = Call tr::tfail(ERR_BOUNDS)
+End
+$base = Call tr::dget(%0, 0)
+$ix = Add $base %1
+RegionStore i64x1 8 $ix %2
+End 0
+
+# rfree(slot): RegionFree and RegionDrop release the words
+export func tr::rfree 38
+proof auto rule=func_sig target=tr::rfree lo=1 hi=i64 witness=i64
+func_region_effect func=tr::rfree slots=0..=12 pre=owned post=owned
+Func tr::rfree
+_ = Call tr::rchk(%0)
+_ = Call tr::dset(%0, 0, 0)
+_ = Call tr::dset(%0, 1, 0)
+_ = Call tr::dset(%0, 2, 0)
+End 0
+
+# rmove(src, dst): RegionMove hands the storage of `src` to `dst`
+export func tr::rmove 39
+proof auto rule=func_sig target=tr::rmove lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::rmove slots=0..=12 pre=owned post=owned
+Func tr::rmove
+$same = CmpEq %0 %1
+If $same
+  _ = Call tr::tfail(ERR_REGION)
+End
+_ = Call tr::rchk(%0)
+_ = Call tr::rchk(%1)
+$b = Call tr::dget(%0, 0)
+$l = Call tr::dget(%0, 1)
+$c = Call tr::dget(%0, 2)
+_ = Call tr::dset(%1, 0, $b)
+_ = Call tr::dset(%1, 1, $l)
+_ = Call tr::dset(%1, 2, $c)
+_ = Call tr::dset(%0, 0, 0)
+_ = Call tr::dset(%0, 1, 0)
+_ = Call tr::dset(%0, 2, 0)
+End 0
+
+# rinit(): declare the regions of the program (RegionDecl proofs); the minimum length is zeroed
+export func tr::rinit 40
+proof auto rule=func_sig target=tr::rinit lo=0 hi=0 witness=i64
+func_region_effect func=tr::rinit slots=0..=12 pre=owned post=owned
+Func tr::rinit
+local %k = 0
+local %np = 1
+local %sl = 2
+local %mn = 3
+local %mx = 4
+local %w = 5
+local %el = 6
+local %ro = 7
+local %nb = 8
+%np = RegionLoad i64x1 2 G_NP
+%k = 0
+Block
+Loop
+$done = CmpEq %k %np
+BrIf $done 1
+$rule = Call tr::pf(%k, 0)
+$isdecl = CmpEq $rule 6
+If $isdecl
+  %sl = Call tr::pf(%k, 1)
+  %mn = Call tr::pf(%k, 2)
+  %mx = Call tr::pf(%k, 3)
+  %w = Call tr::pf(%k, 4)
+  %el = BitAnd %w 255
+  $wr = ShrU %w 8
+  %ro = BitAnd $wr 255
+  _ = Call tr::dset(%sl, 7, 1)
+  _ = Call tr::dset(%sl, 3, %mn)
+  _ = Call tr::dset(%sl, 4, %mx)
+  _ = Call tr::dset(%sl, 5, %el)
+  _ = Call tr::dset(%sl, 6, %ro)
+  %nb = Call tr::halloc(%mn)
+  _ = Call tr::dset(%sl, 0, %nb)
+  _ = Call tr::dset(%sl, 1, %mn)
+  _ = Call tr::dset(%sl, 2, %mn)
+  $isout = CmpEq %ro 2
+  If $isout
+    RegionStore i64x1 2 G_OUTSLOT %sl
+  End
+End
+%k = Add %k 1
+Br 0
+End
+End
+End 0
+
+# syswrite(fb, fs, pc): SysWrite(fd, slot, off, len) of an interpreted region (u8); the result
+# is the number of bytes written, or -errno as in src/engine.rs
+export func tr::syswrite 41
+proof auto rule=func_sig target=tr::syswrite lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::syswrite slots=0..=12 pre=owned post=owned
+Func tr::syswrite
+local %r = 3
+local %k = 4
+%r = 0
+%k = 0
+$a = Call tr::na(%2)
+$b = Call tr::nbb(%2)
+$fdr = BitAnd $a 65535
+$sl = ShrU $a 16
+$offr = BitAnd $b 65535
+$lenr = ShrU $b 16
+$fd = Call tr::nv(%0, %1, $fdr)
+$off = Call tr::nv(%0, %1, $offr)
+$len = Call tr::nv(%0, %1, $lenr)
+_ = Call tr::rchk($sl)
+$el = Call tr::dget($sl, 5)
+$isu8 = CmpEq $el 5
+$notu8 = MaskNot $isu8
+If $notu8
+  _ = Call tr::tfail(ERR_STATE)
+End
+$rlen = Call tr::dget($sl, 1)
+$oneg = CmpLt $off 0
+$lneg = CmpLt $len 0
+$ol = Add $off $len
+$oob = CmpLt $rlen $ol
+$bad1 = MaskOr $oneg $lneg
+$bad = MaskOr $bad1 $oob
+If $bad
+  _ = Call tr::tfail(ERR_BOUNDS)
+End
+$fdle = CmpLt $fd 1
+If $fdle
+  %r = -9
+End
+$fdok = CmpLt 0 $fd
+$fd12 = CmpLt $fd 3
+$isstd = MaskAnd $fdok $fd12
+If $isstd
+  $cap = RegionLoad i64x1 2 G_CAP
+  $cs = BitAnd $cap 256
+  $nostdio = CmpEq $cs 0
+  If $nostdio
+    %r = -1
+  End
+  $hasstd = MaskNot $nostdio
+  If $hasstd
+    $base = Call tr::dget($sl, 0)
+    %k = 0
+    Block
+    Loop
+    $kmore = CmpLt %k $len
+    $kd = MaskNot $kmore
+    BrIf $kd 1
+    $kk = Add $off %k
+    $kb = Add $base $kk
+    $w = RegionLoad i64x1 8 $kb
+    $is1 = CmpEq $fd 1
+    If $is1
+      _ = Call tr::obyte($w)
+    End
+    $is2 = CmpEq $fd 2
+    If $is2
+      _ = Call tr::serrb($w)
+    End
+    %k = Add %k 1
+    Br 0
+    End
+    End
+    %r = Add $len 0
+  End
+End
+$fdbig = CmpLt 2 $fd
+If $fdbig
+  _ = Call tr::unsupported(116, %2)
+End
+End %r
+
+# routput(): the bytes of a u8 output region are appended to the stdout buffer (src/engine.rs
+# `take_output_region_bytes`; other element types write nothing)
+export func tr::routput 42
+proof auto rule=func_sig target=tr::routput lo=0 hi=0 witness=i64
+func_region_effect func=tr::routput slots=0..=12 pre=owned post=owned
+Func tr::routput
+local %i = 0
+%i = 0
+$os = RegionLoad i64x1 2 G_OUTSLOT
+$none = CmpEq $os -1
+If $none
+  %i = 0
+End
+$some = MaskNot $none
+If $some
+  $el = Call tr::dget($os, 5)
+  $isu8 = CmpEq $el 5
+  If $isu8
+    $len = Call tr::dget($os, 1)
+    $base = Call tr::dget($os, 0)
+    %i = 0
+    Block
+    Loop
+    $more = CmpLt %i $len
+    $done = MaskNot $more
+    BrIf $done 1
+    $ob = Add $base %i
+    $w = RegionLoad i64x1 8 $ob
+    _ = Call tr::obyte($w)
+    %i = Add %i 1
+    Br 0
+    End
+    End
+  End
+End
+End 0
+
+# isrgn(op): 1 for the region opcodes and SysWrite (handled by rnode)
+export func tr::isrgn 43
+proof auto rule=func_sig target=tr::isrgn lo=1 hi=i64 witness=i64
+func_region_effect func=tr::isrgn slots=none pre=owned post=owned
+Func tr::isrgn
+local %r = 1
+%r = 0
+$a1 = CmpEq %0 0x60
+$a2 = CmpEq %0 0x61
+$a3 = CmpEq %0 0x62
+$a4 = CmpEq %0 0x63
+$a5 = CmpEq %0 0x64
+$a6 = CmpEq %0 0x65
+$a7 = CmpEq %0 0x66
+$a8 = CmpEq %0 0x67
+$a9 = CmpEq %0 0x68
+$b1 = CmpEq %0 0x69
+$b2 = CmpEq %0 0x74
+$c1 = MaskOr $a1 $a2
+$c2 = MaskOr $a3 $a4
+$c3 = MaskOr $a5 $a6
+$c4 = MaskOr $a7 $a8
+$c5 = MaskOr $a9 $b1
+$c6 = MaskOr $c1 $c2
+$c7 = MaskOr $c3 $c4
+$c8 = MaskOr $c5 $b2
+$d1 = MaskOr $c6 $c7
+$d2 = MaskOr $d1 $c8
+If $d2
+  %r = 1
+End
+End %r
+
+# rnode(fb, fs, pc): value of a region opcode or SysWrite node (0 when it has no value)
+export func tr::rnode 44
+proof auto rule=func_sig target=tr::rnode lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::rnode slots=0..=12 pre=owned post=owned
+Func tr::rnode
+local %r = 3
+%r = 0
+$op = Call tr::nop(%2)
+$a = Call tr::na(%2)
+$b = Call tr::nbb(%2)
+$isnew = CmpEq $op 0x60
+If $isnew
+  $x = Call tr::nv(%0, %1, $b)
+  _ = Call tr::rnew($a, $x)
+End
+$isgrow = CmpEq $op 0x61
+If $isgrow
+  $x2 = Call tr::nv(%0, %1, $b)
+  %r = Call tr::rgrow($a, $x2)
+End
+$islen = CmpEq $op 0x62
+If $islen
+  %r = Call tr::dget($a, 1)
+  _ = Call tr::rchk($a)
+End
+$isload = CmpEq $op 0x63
+If $isload
+  $x3 = Call tr::nv(%0, %1, $b)
+  %r = Call tr::rload($a, $x3)
+End
+$isstore = CmpEq $op 0x64
+If $isstore
+  $ir = BitAnd $b 65535
+  $vr = ShrU $b 16
+  $ix = Call tr::nv(%0, %1, $ir)
+  $vx = Call tr::nv(%0, %1, $vr)
+  _ = Call tr::rstore($a, $ix, $vx)
+End
+$isfree = CmpEq $op 0x65
+$isdrop = CmpEq $op 0x69
+$isrelease = MaskOr $isfree $isdrop
+If $isrelease
+  _ = Call tr::rfree($a)
+End
+$ismove = CmpEq $op 0x68
+If $ismove
+  _ = Call tr::rmove($a, $b)
+End
+$iswrite = CmpEq $op 0x74
+If $iswrite
+  %r = Call tr::syswrite(%0, %1, %2)
+End
+End %r
+
+# handled(op): 1 when `val` implements the opcode
+export func tr::handled 45
+proof auto rule=func_sig target=tr::handled lo=1 hi=i64 witness=i64
+func_region_effect func=tr::handled slots=0..=12 pre=owned post=owned
+Func tr::handled
+local %r = 1
+%r = 0
+%r = 0
+$a1 = CmpEq %0 OP_CONSTI64
+$a2 = CmpEq %0 OP_LOCALGET
+$a3 = CmpEq %0 OP_LOCALSET
+$a4 = CmpEq %0 OP_ADD
+$a5 = CmpEq %0 OP_SUB
+$a6 = CmpEq %0 OP_MUL
+$a7 = CmpEq %0 OP_DIV
+$a8 = CmpEq %0 OP_REM
+$a9 = CmpEq %0 OP_CMPGT
+$b1 = CmpEq %0 OP_CMPLT
+$b2 = CmpEq %0 OP_CMPEQ
+$b3 = CmpEq %0 OP_CMPLTU
+$b4 = CmpEq %0 OP_MASKAND
+$b5 = CmpEq %0 OP_MASKOR
+$b6 = CmpEq %0 OP_MASKNOT
+$b7 = CmpEq %0 OP_CAST
+$b8 = CmpEq %0 OP_BITAND
+$b9 = CmpEq %0 OP_BITOR
+$c1 = CmpEq %0 OP_BITXOR
+$c2 = CmpEq %0 OP_SHL
+$c3 = CmpEq %0 OP_SHRU
+$c4 = CmpEq %0 OP_SHRS
+$m1 = MaskOr $a1 $a2
+$m2 = MaskOr $a3 $a4
+$m3 = MaskOr $a5 $a6
+$m4 = MaskOr $a7 $a8
+$m5 = MaskOr $a9 $b1
+$m6 = MaskOr $b2 $b3
+$m7 = MaskOr $b4 $b5
+$m8 = MaskOr $b6 $b7
+$m9 = MaskOr $b8 $b9
+$n1 = MaskOr $c1 $c2
+$n2 = MaskOr $c3 $c4
+$o1 = MaskOr $m1 $m2
+$o2 = MaskOr $m3 $m4
+$o3 = MaskOr $m5 $m6
+$o4 = MaskOr $m7 $m8
+$o5 = MaskOr $m9 $n1
+$p1 = MaskOr $n2 $o1
+$p2 = MaskOr $o2 $o3
+$p3 = MaskOr $o4 $o5
+$q1 = MaskOr $p1 $p2
+$q2 = MaskOr $p3 $q1
+$hr = Call tr::isrgn(%0)
+$hrm = CmpEq $hr 1
+$q3 = MaskOr $q2 $hrm
+If $q3
+  %r = 1
+End
+End %r
+
+# divi(x, y, u8, rem): x / y or x % y as Rust checked division; traps on zero and on MIN / -1 (i64)
+export func tr::divi 46
+proof auto rule=func_sig target=tr::divi lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=tr::divi slots=0..=12 pre=owned post=owned
+Func tr::divi
+local %r = 4
+%r = 0
+%r = 0
+$z = CmpEq %1 0
+If $z
+  _ = Call tr::tfail(ERR_DIV)
+End
+$m1 = ConstI64 -9223372036854775808
+$xmin = CmpEq %0 $m1
+$ym1 = CmpEq %1 -1
+$ov = MaskAnd $xmin $ym1
+$isu8 = CmpEq %2 1
+$ovi = MaskNot $isu8
+$trap = MaskAnd $ov $ovi
+If $trap
+  _ = Call tr::tfail(ERR_DIV)
+End
+$isrem = CmpEq %3 1
+If $isrem
+  %r = Rem %0 %1
+End
+$isdiv = MaskNot $isrem
+If $isdiv
+  %r = Div %0 %1
+End
+End %r
+
+# val(fb, fs, pc): the value of node `pc` for an opcode that `handled` accepts
+export func tr::val 47
+proof auto rule=func_sig target=tr::val lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::val slots=0..=12 pre=owned post=owned
+Func tr::val
+local %op = 3
+local %a = 4
+local %b = 5
+local %r = 6
+local %x = 7
+local %y = 8
+local %sh = 9
+local %lix = 10
+%op = 0
+%a = 0
+%b = 0
+%r = 0
+%x = 0
+%y = 0
+%sh = 0
+%lix = 0
+%op = Call tr::nop(%2)
+%r = 0
+$ln = Call tr::nlane(%2)
+$el = ShrU $ln 4
+$u8 = CmpEq $el 5
+$u8c = Cast i64x1 $u8
+%a = Call tr::na(%2)
+%b = Call tr::nbb(%2)
+
+$isc = CmpEq %op OP_CONSTI64
+If $isc
+  %r = Call tr::nconst(%2)
+End
+
+$isget = CmpEq %op OP_LOCALGET
+If $isget
+  %lix = Add %0 %a
+  %r = RegionLoad i64x1 4 %lix
+End
+
+$isset = CmpEq %op OP_LOCALSET
+If $isset
+  %x = Call tr::nv(%0, %1, %b)
+  %lix = Add %0 %a
+  RegionStore i64x1 4 %lix %x
+  %r = Add %x 0
+End
+
+$isnot = CmpEq %op OP_MASKNOT
+If $isnot
+  %x = Call tr::nv(%0, %1, %a)
+  $z = CmpEq %x 0
+  %r = Cast i64x1 $z
+End
+
+$iscast = CmpEq %op OP_CAST
+If $iscast
+  %x = Call tr::nv(%0, %1, %a)
+  %r = Add %x 0
+  If $u8
+    %r = BitAnd %x 255
+  End
+End
+
+$t0 = CmpEq %op OP_ADD
+$t1 = CmpEq %op OP_SUB
+$t2 = CmpEq %op OP_MUL
+$t3 = CmpEq %op OP_DIV
+$t4 = CmpEq %op OP_REM
+$t5 = CmpEq %op OP_CMPGT
+$t6 = CmpEq %op OP_CMPLT
+$t7 = CmpEq %op OP_CMPEQ
+$t8 = CmpEq %op OP_CMPLTU
+$t9 = CmpEq %op OP_MASKAND
+$ua = CmpEq %op OP_MASKOR
+$ub = CmpEq %op OP_BITAND
+$uc = CmpEq %op OP_BITOR
+$ud = CmpEq %op OP_BITXOR
+$ue = CmpEq %op OP_SHL
+$uf = CmpEq %op OP_SHRU
+$ug = CmpEq %op OP_SHRS
+$v1 = MaskOr $t0 $t1
+$v2 = MaskOr $t2 $t3
+$v3 = MaskOr $t4 $t5
+$v4 = MaskOr $t6 $t7
+$v5 = MaskOr $t8 $t9
+$v6 = MaskOr $ua $ub
+$v7 = MaskOr $uc $ud
+$v8 = MaskOr $ue $uf
+$v9 = MaskOr $ug $v1
+$w1 = MaskOr $v2 $v3
+$w2 = MaskOr $v4 $v5
+$w3 = MaskOr $v6 $v7
+$w4 = MaskOr $v8 $v9
+$w5 = MaskOr $w1 $w2
+$w6 = MaskOr $w3 $w4
+$isbinop = MaskOr $w5 $w6
+If $isbinop
+  %x = Call tr::nv(%0, %1, %a)
+  %y = Call tr::nv(%0, %1, %b)
+  %sh = BitAnd %y 63
+  If $u8
+    %sh = BitAnd %y 7
+  End
+  If $t0
+    %r = Add %x %y
+  End
+  If $t1
+    %r = Sub %x %y
+  End
+  If $t2
+    %r = Mul %x %y
+  End
+  If $t3
+    %r = Call tr::divi(%x, %y, $u8c, 0)
+  End
+  If $t4
+    %r = Call tr::divi(%x, %y, $u8c, 1)
+  End
+  If $t5
+    $c1 = CmpGt %x %y
+    %r = Cast i64x1 $c1
+  End
+  If $t6
+    $c2 = CmpLt %x %y
+    %r = Cast i64x1 $c2
+  End
+  If $t7
+    $c3 = CmpEq %x %y
+    %r = Cast i64x1 $c3
+  End
+  If $t8
+    $c4 = CmpLtU %x %y
+    %r = Cast i64x1 $c4
+  End
+  If $t9
+    %r = BitAnd %x %y
+  End
+  If $ua
+    %r = BitOr %x %y
+  End
+  If $ub
+    %r = BitAnd %x %y
+  End
+  If $uc
+    %r = BitOr %x %y
+  End
+  If $ud
+    %r = BitXor %x %y
+  End
+  If $ue
+    %r = Shl %x %sh
+  End
+  If $uf
+    %r = ShrU %x %sh
+  End
+  If $ug
+    %r = ShrS %x %sh
+  End
+  $wa = MaskOr $t0 $t1
+  $wb = MaskOr $t2 $ue
+  $wc = MaskOr $wa $wb
+  $wr = MaskAnd $u8 $wc
+  If $wr
+    %r = BitAnd %r 255
+  End
+End
+$hrg = Call tr::isrgn(%op)
+$hrgm = CmpEq $hrg 1
+If $hrgm
+  %r = Call tr::rnode(%0, %1, %2)
+End
+End %r
+
+# ---------------------------------------------------------------- precomputed structure
+
+# ensure region `slot` (used by the caller) can hold `need` words: grows it by the missing amount
+export func tr::prep 48
+proof auto rule=func_sig target=tr::prep lo=0 hi=0 witness=i64
+func_region_effect func=tr::prep slots=0..=12 pre=owned post=owned
+Func tr::prep
+local %nn = 0
+local %np = 1
+local %len = 2
+%nn = 0
+%np = 0
+%len = 0
+%nn = RegionLoad i64x1 2 G_NN
+%np = RegionLoad i64x1 2 G_NP
+%len = RegionLen 3
+$need3 = Mul %nn 5
+$need3b = Add $need3 5
+$short3 = CmpLt %len $need3b
+If $short3
+  $d3 = Sub $need3b %len
+  _ = RegionGrow 3 $d3
+End
+%len = RegionLen 6
+$need6 = Mul %nn 3
+$short6 = CmpLt %len $need6
+If $short6
+  $d6 = Sub $need6 %len
+  _ = RegionGrow 6 $d6
+End
+%len = RegionLen 9
+$need9 = Add %nn 1
+$short9 = CmpLt %len $need9
+If $short9
+  $d9 = Sub $need9 %len
+  _ = RegionGrow 9 $d9
+End
+%len = RegionLen 5
+$short5 = CmpLt %len 20485
+If $short5
+  $d5 = Sub 20485 %len
+  _ = RegionGrow 5 $d5
+End
+End 0
+
+# scan(): fill the function table (region 3), the end / else / branch-target table (region 6)
+# and record the function count and entry. Mirrors `compile_tier0_funcs` in src/engine.rs.
+export func tr::scan 49
+proof auto rule=func_sig target=tr::scan lo=0 hi=0 witness=i64
+func_region_effect func=tr::scan slots=0..=12 pre=owned post=owned
+Func tr::scan
+local %i = 0
+local %sp = 1
+local %nn = 2
+local %np = 3
+local %w = 4
+local %op = 5
+local %sb = 6
+local %h = 7
+local %t = 8
+%i = 0
+%sp = 0
+%nn = 0
+%np = 0
+%w = 0
+%op = 0
+%sb = 0
+%h = 0
+%t = 0
+%nn = RegionLoad i64x1 2 G_NN
+%np = RegionLoad i64x1 2 G_NP
+_ = Call tr::prep()
+%w = %np
+$wbig = CmpLt 255 %np
+If $wbig
+  %w = 255
+End
+%sp = 0
+RegionStore i64x1 2 G_NFUNC 0
+%i = 0
+Block
+Loop
+$done = CmpEq %i %nn
+BrIf $done 1
+%op = Call tr::nop(%i)
+%sb = Mul %i 3
+$isfunc = CmpEq %op OP_FUNC
+If $isfunc
+  $fid = Call tr::na(%i)
+  $fb = Mul $fid 5
+  RegionStore i64x1 3 $fb %i
+  $f1 = Add $fb 1
+  RegionStore i64x1 3 $f1 -1
+  $f2 = Add $fb 2
+  RegionStore i64x1 3 $f2 0
+  $f3 = Add $fb 3
+  RegionStore i64x1 3 $f3 %w
+  $f4 = Add $fb 4
+  RegionStore i64x1 3 $f4 0
+  $nf = Add $fid 1
+  $cur = RegionLoad i64x1 2 G_NFUNC
+  $grow = CmpLt $cur $nf
+  If $grow
+    RegionStore i64x1 2 G_NFUNC $nf
+  End
+  RegionStore i64x1 9 %sp %i
+  %sp = Add %sp 1
+End
+$isblk = CmpEq %op OP_BLOCK
+$islp = CmpEq %op OP_LOOP
+$isif = CmpEq %op OP_IF
+$isopen = MaskOr $isblk $islp
+$isopen2 = MaskOr $isopen $isif
+If $isopen2
+  RegionStore i64x1 9 %sp %i
+  %sp = Add %sp 1
+End
+If $isif
+  $e1 = Add %sb 1
+  RegionStore i64x1 6 $e1 -1
+End
+$iselse = CmpEq %op OP_ELSE
+If $iselse
+  $tm = Sub %sp 1
+  %h = RegionLoad i64x1 9 $tm
+  $eh = Mul %h 3
+  $eh1 = Add $eh 1
+  RegionStore i64x1 6 $eh1 %i
+End
+$isend = CmpEq %op OP_END
+If $isend
+  %sp = Sub %sp 1
+  %h = RegionLoad i64x1 9 %sp
+  $hb = Mul %h 3
+  RegionStore i64x1 6 $hb %i
+  $hop = Call tr::nop(%h)
+  $hif = CmpEq $hop OP_IF
+  If $hif
+    $hbe = Add $hb 1
+    $ee = RegionLoad i64x1 6 $hbe
+    $hasel = CmpLt -1 $ee
+    If $hasel
+      $eb = Mul $ee 3
+      RegionStore i64x1 6 $eb %i
+    End
+  End
+  $hfn = CmpEq $hop OP_FUNC
+  If $hfn
+    $hfid = Call tr::na(%h)
+    $hfb = Mul $hfid 5
+    $hf1 = Add $hfb 1
+    RegionStore i64x1 3 $hf1 %i
+  End
+End
+$isbr = CmpEq %op OP_BR
+If $isbr
+  %t = Call tr::na(%i)
+  %t = Sub %sp %t
+  %t = Sub %t 1
+  $neg = CmpLt %t 0
+  If $neg
+    _ = Call tr::tfail(ERR_STATE)
+  End
+  %h = RegionLoad i64x1 9 %t
+  $tb = Mul %i 3
+  $tb2 = Add $tb 2
+  RegionStore i64x1 6 $tb2 %h
+End
+$isbrif = CmpEq %op OP_BRIF
+If $isbrif
+  %t = Call tr::nbb(%i)
+  %t = Sub %sp %t
+  %t = Sub %t 1
+  $neg2 = CmpLt %t 0
+  If $neg2
+    _ = Call tr::tfail(ERR_STATE)
+  End
+  %h = RegionLoad i64x1 9 %t
+  $tb3 = Mul %i 3
+  $tb4 = Add $tb3 2
+  RegionStore i64x1 6 $tb4 %h
+End
+%i = Add %i 1
+Br 0
+End
+End
+# proof windows and arities
+%i = 0
+Block
+Loop
+$pdone = CmpEq %i %np
+BrIf $pdone 1
+%op = Call tr::pf(%i, 0)
+$isfs = CmpEq %op 5
+If $isfs
+  %h = Call tr::pf(%i, 1)
+  %t = Call tr::pf(%i, 2)
+  $fb5 = Mul %h 5
+  $fa = Add $fb5 4
+  RegionStore i64x1 3 $fa %t
+End
+$isw = CmpEq %op 14
+If $isw
+  %h = Call tr::pf(%i, 1)
+  %t = Call tr::pf(%i, 2)
+  $wd = Call tr::pf(%i, 3)
+  $fb6 = Mul %h 5
+  $fw = Add $fb6 2
+  RegionStore i64x1 3 $fw %t
+  $fw2 = Add $fb6 3
+  RegionStore i64x1 3 $fw2 $wd
+End
+%i = Add %i 1
+Br 0
+End
+End
+$nfn = RegionLoad i64x1 2 G_NFUNC
+$hasf = CmpLt 0 $nfn
+If $hasf
+  $entry = Sub $nfn 1
+  RegionStore i64x1 2 G_ENTRY $entry
+End
+End 0
+
+# oflush(): write the stdout buffer (region 1) to fd 1
+export func tr::oflush 50
+proof auto rule=func_sig target=tr::oflush lo=0 hi=0 witness=i64
+func_region_effect func=tr::oflush slots=0..=12 pre=owned post=owned
+Func tr::oflush
+local %off = 0
+local %n = 1
+local %len = 2
+%len = RegionLoad i64x1 2 G_OLEN
+%off = 0
+Block
+Loop
+$done = CmpLt %len 1
+BrIf $done 1
+%n = SysWrite 1 1 %off %len
+$bad = CmpLt %n 1
+BrIf $bad 1
+%off = Add %off %n
+%len = Sub %len %n
+Br 0
+End
+End
+End 0
+
+# eflush(): write the stderr buffer of the interpreted program (region 11) to fd 2
+export func tr::eflush 51
+proof auto rule=func_sig target=tr::eflush lo=0 hi=0 witness=i64
+func_region_effect func=tr::eflush slots=0..=12 pre=owned post=owned
+Func tr::eflush
+local %off = 0
+local %n = 1
+local %len = 2
+%len = RegionLoad i64x1 2 G_SERR
+%off = 0
+Block
+Loop
+$done = CmpLt %len 1
+BrIf $done 1
+%n = SysWrite 2 11 %off %len
+$bad = CmpLt %n 1
+BrIf $bad 1
+%off = Add %off %n
+%len = Sub %len %n
+Br 0
+End
+End
+End 0
+
+# exitp(code): end the interpreted program with SysExit semantics: its stdout and stderr are
+# written, and the exit code is clamped to 0..63 (src/engine.rs `clamp_sys_exit_code`)
+export func tr::exitp 52
+proof auto rule=func_sig target=tr::exitp lo=1 hi=i64 witness=i64
+func_region_effect func=tr::exitp slots=0..=12 pre=owned post=owned
+Func tr::exitp
+local %c = 1
+%c = %0
+$neg = CmpLt %0 1
+If $neg
+  %c = 0
+End
+$big = CmpLt 63 %0
+If $big
+  %c = 63
+End
+_ = Call tr::oflush()
+_ = Call tr::eflush()
+$cc = Add %c 0
+SysExit $cc
+End 0
+
+# vaddr(fb, fs, j): address in the value stack of node `j` of the frame (fb, fs)
+export func tr::vaddr 53
+proof auto rule=func_sig target=tr::vaddr lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::vaddr slots=0..=12 pre=owned post=owned
+Func tr::vaddr
+$d = Sub %2 %1
+$d2 = Add $d 64
+$ix = Add %0 $d2
+End $ix
+
+# wbase(fid) and wlen(fid): proof window of a function (fid < 0: the top level)
+export func tr::wbase 54
+proof auto rule=func_sig target=tr::wbase lo=1 hi=i64 witness=i64
+func_region_effect func=tr::wbase slots=0..=12 pre=owned post=owned
+Func tr::wbase
+local %r = 1
+%r = 0
+%r = 0
+$neg = CmpLt %0 0
+$pos = MaskNot $neg
+If $pos
+  $f5 = Mul %0 5
+  $ix = Add $f5 2
+  %r = RegionLoad i64x1 3 $ix
+End
+End %r
+
+export func tr::wlen 55
+proof auto rule=func_sig target=tr::wlen lo=1 hi=i64 witness=i64
+func_region_effect func=tr::wlen slots=0..=12 pre=owned post=owned
+Func tr::wlen
+local %r = 1
+%r = 0
+%r = RegionLoad i64x1 2 G_NP
+$big = CmpLt 255 %r
+If $big
+  %r = 255
+End
+$neg = CmpLt %0 0
+$pos = MaskNot $neg
+If $pos
+  $f5 = Mul %0 5
+  $ix = Add $f5 3
+  %r = RegionLoad i64x1 3 $ix
+End
+End %r
+
+# bound(fid, pidx): the declared bound (bound_hi) of the proof `pidx` of function `fid`
+export func tr::bound 56
+proof auto rule=func_sig target=tr::bound lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::bound slots=0..=12 pre=owned post=owned
+Func tr::bound
+$wb = Call tr::wbase(%0)
+$k = Add $wb %1
+$k2 = Sub $k 1
+$hi = Call tr::pf($k2, 3)
+End $hi
+
+# brto(fb, fs, fid, tgt): next pc after a branch to header `tgt`; a Loop checks and spends one
+# unit of its fuel (src/engine.rs `step_branch_target`)
+export func tr::brto 57
+proof auto rule=func_sig target=tr::brto lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=tr::brto slots=0..=12 pre=owned post=owned
+Func tr::brto
+local %r = 4
+%r = 0
+%r = 0
+$op = Call tr::nop(%3)
+$isloop = CmpEq $op OP_LOOP
+If $isloop
+  $hp = Call tr::npidx(%3)
+  $hasp = CmpLt 0 $hp
+  If $hasp
+    $sl = Call tr::vaddr(%0, %1, %3)
+    $fuel = RegionLoad i64x1 4 $sl
+    $dry = CmpEq $fuel 0
+    If $dry
+      $tlpz = Call tr::npidx(%3)
+$tlimz = Call tr::bound(%2, $tlpz)
+_ = Call tr::tfloop(%3, $tlimz)
+    End
+    $fuel1 = Sub $fuel 1
+    RegionStore i64x1 4 $sl $fuel1
+  End
+  %r = Add %3 1
+End
+$notloop = MaskNot $isloop
+If $notloop
+  $eb = Mul %3 3
+  $endn = RegionLoad i64x1 6 $eb
+  %r = Add $endn 1
+End
+End %r
+
+# run(): execute the entry function (or the top level of a program without functions). The
+# result of a function program is left in G_RESULT. Frames: see the header comment.
+export func tr::run 58
+proof auto rule=func_sig target=tr::run lo=0 hi=0 witness=i64
+func_region_effect func=tr::run slots=0..=12 pre=owned post=owned
+Func tr::run
+local %pc = 0
+local %fs = 1
+local %fe = 2
+local %fb = 3
+local %fid = 4
+local %done = 5
+local %op = 6
+local %ap = 7
+local %bp = 8
+local %cs = 9
+local %ar = 10
+local %cst = 11
+local %cen = 12
+local %nfb = 13
+local %rv = 14
+local %dr = 15
+local %ix = 16
+local %lp = 17
+local %tg = 18
+local %v = 19
+%pc = 0
+%fs = 0
+%fe = 0
+%fb = 0
+%fid = 0
+%done = 0
+%op = 0
+%ap = 0
+%bp = 0
+%cs = 0
+%ar = 0
+%cst = 0
+%cen = 0
+%nfb = 0
+%rv = 0
+%dr = 0
+%ix = 0
+%lp = 0
+%tg = 0
+%v = 0
+%done = 0
+%fb = 0
+%rv = 0
+RegionStore i64x1 2 G_DEPTH 0
+RegionStore i64x1 2 G_PENDA -1
+RegionStore i64x1 2 G_PENDB -1
+$nf = RegionLoad i64x1 2 G_NFUNC
+$hasf = CmpLt 0 $nf
+If $hasf
+  $e = RegionLoad i64x1 2 G_ENTRY
+  %fid = Add $e 0
+  $eb = Mul $e 5
+  %fs = RegionLoad i64x1 3 $eb
+  $eb1 = Add $eb 1
+  %fe = RegionLoad i64x1 3 $eb1
+  %pc = Add %fs 1
+End
+$nohas = MaskNot $hasf
+If $nohas
+  %fid = Sub 0 1
+  %fs = 0
+  $nn = RegionLoad i64x1 2 G_NN
+  %fe = Sub $nn 1
+  %pc = 0
+End
+$span = Sub %fe %fs
+$span2 = Add $span 65
+_ = Call tr::vneed($span2)
+
+Block
+Loop
+$past1 = CmpLt %fe %pc
+$past2 = CmpEq %done 1
+$past = MaskOr $past1 $past2
+BrIf $past 1
+%dr = 0
+%op = Call tr::nop(%pc)
+RegionStore i64x1 2 G_CURPC %pc
+RegionStore i64x1 2 G_BOK 0
+RegionStore i64x1 2 G_LOOPN -1
+
+$c_blk = CmpEq %op OP_BLOCK
+$c_loop = CmpEq %op OP_LOOP
+$c_if = CmpEq %op OP_IF
+$c_else = CmpEq %op OP_ELSE
+$c_end = CmpEq %op OP_END
+$c_br = CmpEq %op OP_BR
+$c_brif = CmpEq %op OP_BRIF
+$c_ret = CmpEq %op OP_RETURN
+$c_call = CmpEq %op OP_CALL
+$c_carg = CmpEq %op OP_CALLARG
+$c_func = CmpEq %op OP_FUNC
+$c_exit = CmpEq %op OP_SYSEXIT
+$k1 = MaskOr $c_blk $c_loop
+$k2 = MaskOr $c_if $c_else
+$k3 = MaskOr $c_end $c_br
+$k4 = MaskOr $c_brif $c_ret
+$k5 = MaskOr $c_call $c_carg
+$k6 = MaskOr $k1 $k2
+$k7 = MaskOr $k3 $k4
+$k8a = MaskOr $k5 $c_func
+$k8 = MaskOr $k8a $c_exit
+$k9 = MaskOr $k6 $k7
+$ctl = MaskOr $k9 $k8
+$hd = Call tr::handled(%op)
+$hdm = CmpEq $hd 1
+$known = MaskOr $ctl $hdm
+$unk = MaskNot $known
+
+If $c_blk
+  %pc = Add %pc 1
+End
+
+If $c_loop
+  $lp1 = Call tr::npidx(%pc)
+  $lhas = CmpLt 0 $lp1
+  If $lhas
+    %lp = Call tr::bound(%fid, $lp1)
+    %ix = Call tr::vaddr(%fb, %fs, %pc)
+    RegionStore i64x1 4 %ix %lp
+  End
+  %pc = Add %pc 1
+End
+
+If $c_if
+  $ca = Call tr::na(%pc)
+  $cv = Call tr::nv(%fb, %fs, $ca)
+  $cz = CmpEq $cv 0
+  $cnz = MaskNot $cz
+  If $cnz
+    %pc = Add %pc 1
+  End
+  If $cz
+    $ti = Mul %pc 3
+    $ti1 = Add $ti 1
+    $elsei = RegionLoad i64x1 6 $ti1
+    $noel = CmpEq $elsei -1
+    $hasel = MaskNot $noel
+    If $hasel
+      %pc = Add $elsei 1
+    End
+    If $noel
+      $endi = RegionLoad i64x1 6 $ti
+      %pc = Add $endi 1
+    End
+  End
+End
+
+If $c_else
+  $te = Mul %pc 3
+  $endn = RegionLoad i64x1 6 $te
+  $bb = Call tr::nbb(%pc)
+  $hv = CmpEq $bb 0
+  $hasv = MaskNot $hv
+  If $hasv
+    $av = Call tr::na(%pc)
+    $xv = Call tr::nv(%fb, %fs, $av)
+    _ = Call tr::setv(%fb, %fs, $endn, $xv)
+  End
+  %pc = Add $endn 1
+End
+
+If $c_end
+  $ebb = Call tr::nbb(%pc)
+  $ehv = CmpEq $ebb 0
+  $ehasv = MaskNot $ehv
+  $ea = Call tr::na(%pc)
+  If $ehasv
+    $exv = Call tr::nv(%fb, %fs, $ea)
+    _ = Call tr::setv(%fb, %fs, %pc, $exv)
+  End
+  $isfe = CmpEq %pc %fe
+  If $isfe
+    %rv = 0
+    If $ehasv
+      %rv = Call tr::nv(%fb, %fs, $ea)
+    End
+    %dr = 1
+  End
+  $notfe = MaskNot $isfe
+  If $notfe
+    %pc = Add %pc 1
+  End
+End
+
+If $c_br
+  $tb = Mul %pc 3
+  $tb2 = Add $tb 2
+  $tgt = RegionLoad i64x1 6 $tb2
+  %pc = Call tr::brto(%fb, %fs, %fid, $tgt)
+End
+
+If $c_brif
+  $cn = Call tr::na(%pc)
+  $cw = Call tr::nv(%fb, %fs, $cn)
+  $cwz = CmpEq $cw 0
+  $cwnz = MaskNot $cwz
+  If $cwnz
+    $tbi = Mul %pc 3
+    $tbi2 = Add $tbi 2
+    $tgti = RegionLoad i64x1 6 $tbi2
+    %pc = Call tr::brto(%fb, %fs, %fid, $tgti)
+  End
+  If $cwz
+    %pc = Add %pc 1
+  End
+End
+
+If $c_ret
+  $ra = Call tr::na(%pc)
+  %rv = 0
+  $hasr = CmpLt 0 $ra
+  If $hasr
+    %rv = Call tr::nv(%fb, %fs, $ra)
+  End
+  %dr = 1
+End
+
+If $c_call
+  %cs = Call tr::na(%pc)
+  $bn = Call tr::nbb(%pc)
+  %ap = BitAnd $bn 65535
+  %bp = ShrU $bn 16
+  $pa = RegionLoad i64x1 2 G_PENDA
+  $pbv = RegionLoad i64x1 2 G_PENDB
+  $cbase = Mul %cs 5
+  %cst = RegionLoad i64x1 3 $cbase
+  $cb1 = Add $cbase 1
+  %cen = RegionLoad i64x1 3 $cb1
+  $cb4 = Add $cbase 4
+  %ar = RegionLoad i64x1 3 $cb4
+  $cur = Sub %fe %fs
+  $cur2 = Add $cur 65
+  %nfb = Add %fb $cur2
+  $csp = Sub %cen %cst
+  $csp2 = Add $csp 65
+  $need = Add %nfb $csp2
+  _ = Call tr::vneed($need)
+  $dep = RegionLoad i64x1 2 G_DEPTH
+  $full = CmpLt 4095 $dep
+  If $full
+    _ = Call tr::tfail(ERR_DEPTH)
+  End
+  $a0 = CmpLt 0 %ar
+  If $a0
+    $v0 = Call tr::nv(%fb, %fs, %ap)
+    $i0 = Add %nfb 0
+    RegionStore i64x1 4 $i0 $v0
+  End
+  $a1 = CmpLt 1 %ar
+  If $a1
+    $v1 = Call tr::nv(%fb, %fs, %bp)
+    $i1 = Add %nfb 1
+    RegionStore i64x1 4 $i1 $v1
+  End
+  $a2 = CmpLt 2 %ar
+  If $a2
+    $v2 = Call tr::nv(%fb, %fs, $pa)
+    $i2 = Add %nfb 2
+    RegionStore i64x1 4 $i2 $v2
+  End
+  $a3 = CmpLt 3 %ar
+  If $a3
+    $v3 = Call tr::nv(%fb, %fs, $pbv)
+    $i3 = Add %nfb 3
+    RegionStore i64x1 4 $i3 $v3
+  End
+  $sb = Mul $dep 5
+  RegionStore i64x1 5 $sb %pc
+  $sb1 = Add $sb 1
+  RegionStore i64x1 5 $sb1 %fs
+  $sb2 = Add $sb 2
+  RegionStore i64x1 5 $sb2 %fe
+  $sb3 = Add $sb 3
+  RegionStore i64x1 5 $sb3 %fb
+  $sb4 = Add $sb 4
+  RegionStore i64x1 5 $sb4 %fid
+  $dep1 = Add $dep 1
+  RegionStore i64x1 2 G_DEPTH $dep1
+  %fs = Add %cst 0
+  %fe = Add %cen 0
+  %fb = Add %nfb 0
+  %fid = Add %cs 0
+  %pc = Add %cst 1
+  RegionStore i64x1 2 G_PENDA -1
+  RegionStore i64x1 2 G_PENDB -1
+End
+
+If $c_carg
+  $xa = Call tr::na(%pc)
+  $xb = Call tr::nbb(%pc)
+  RegionStore i64x1 2 G_PENDA $xa
+  RegionStore i64x1 2 G_PENDB $xb
+  %pc = Add %pc 1
+End
+
+If $c_func
+  _ = Call tr::tfail(ERR_STATE)
+End
+
+If $c_exit
+  $exa = Call tr::na(%pc)
+  $xc = Call tr::nv(%fb, %fs, $exa)
+  _ = Call tr::texit()
+End
+
+If $hdm
+  %v = Call tr::val(%fb, %fs, %pc)
+  _ = Call tr::setv(%fb, %fs, %pc, %v)
+  %pc = Add %pc 1
+End
+
+If $unk
+  _ = Call tr::unsupported(%op, %pc)
+End
+
+$drm = CmpEq %dr 1
+If $drm
+  $dq = RegionLoad i64x1 2 G_DEPTH
+  $top = CmpLt 0 $dq
+  $notop = MaskNot $top
+  If $notop
+    %done = 1
+    RegionStore i64x1 2 G_RESULT %rv
+  End
+  If $top
+    $dq1 = Sub $dq 1
+    RegionStore i64x1 2 G_DEPTH $dq1
+    $rb = Mul $dq1 5
+    $rpc = RegionLoad i64x1 5 $rb
+    $rb1 = Add $rb 1
+    $rfs = RegionLoad i64x1 5 $rb1
+    $rb2 = Add $rb 2
+    $rfe = RegionLoad i64x1 5 $rb2
+    $rb3 = Add $rb 3
+    $rfb = RegionLoad i64x1 5 $rb3
+    $rb4 = Add $rb 4
+    $rfid = RegionLoad i64x1 5 $rb4
+    _ = Call tr::setv($rfb, $rfs, $rpc, %rv)
+    %pc = Add $rpc 1
+    %fs = Add $rfs 0
+    %fe = Add $rfe 0
+    %fb = Add $rfb 0
+    %fid = Add $rfid 0
+  End
+End
+
+Br 0
+End
+End
+End 0
+
+# ---------------------------------------------------------------- stdout buffer and printing
+
+# odecp(v): decimal digits of a non-negative value
+export func tr::odecp 59
+proof auto rule=func_sig target=tr::odecp lo=1 hi=i64 witness=i64
+func_region_effect func=tr::odecp slots=0..=12 pre=owned post=owned
+Func tr::odecp
+$big = CmpLt 9 %0
+If $big
+  $q = Div %0 10
+  _ = Call tr::odecp($q)
+End
+$r = Rem %0 10
+$c = Add $r 48
+_ = Call tr::obyte($c)
+End 0
+
+# odec(v): signed decimal; the minimum value is printed from its digits
+export func tr::odec 60
+proof auto rule=func_sig target=tr::odec lo=1 hi=i64 witness=i64
+func_region_effect func=tr::odec slots=0..=12 pre=owned post=owned
+Func tr::odec
+$neg = CmpLt %0 0
+If $neg
+  _ = Call tr::obyte(45)
+  $ismin = CmpEq %0 -9223372036854775808
+  If $ismin
+    _ = Call tr::ostr(K_MAG.off, K_MAG.len)
+  End
+  $notmin = MaskNot $ismin
+  If $notmin
+    $pv = Sub 0 %0
+    _ = Call tr::odecp($pv)
+  End
+End
+$pos = MaskNot $neg
+If $pos
+  _ = Call tr::odecp(%0)
+End
+End 0
+
+# ohex(v, n): low n hex digits of v, most significant first, to the stdout buffer
+export func tr::ohex 61
+proof auto rule=func_sig target=tr::ohex lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::ohex slots=0..=12 pre=owned post=owned
+Func tr::ohex
+local %i = 2
+%i = 0
+%i = %1
+Block
+Loop
+$done = CmpLt %i 1
+BrIf $done 1
+$i1 = Sub %i 1
+$sh = Shl $i1 2
+$d = ShrU %0 $sh
+$d2 = BitAnd $d 15
+$big = CmpLt 9 $d2
+$c = Add $d2 48
+If $big
+  $c2 = Add $d2 87
+  _ = Call tr::obyte($c2)
+End
+$small = MaskNot $big
+If $small
+  _ = Call tr::obyte($c)
+End
+%i = Sub %i 1
+Br 0
+End
+End
+End 0
+
+# ---------------------------------------------------------------- trace table (added to the Tier 0 interpreter)
+#
+# The table is printed after the run, from region 12: two words per node, word 2*j = 1 when
+# node j produced a value (setv was called for it), word 2*j+1 = that value (the last one).
+# The kind of a node comes from its lane (element nibble: 2 i64, 3 mask, 5 u8); a node without a
+# value prints as Unused (LEN 0, zeros, empty sample). Output matches `rul trace` (Rust
+# format_trace_table in src/engine.rs) for the programs of selfhost/golden/tools/trace that this
+# tool accepts; tcheck refuses the rest (f64 values, or |value| > 2^53, whose decimal digits
+# differ from the integer ones) with a NOT PORTED line and exit 2.
+
+# tsp(n): n spaces (none when n <= 0)
+export func tr::tsp 62
+proof auto rule=func_sig target=tr::tsp lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tsp slots=0..=12 pre=owned post=owned
+Func tr::tsp
+local %i = 1
+%i = 0
+Block
+Loop
+$more = CmpLt %i %0
+$done = MaskNot $more
+BrIf $done 1
+_ = Call tr::obyte(32)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# tdig(a): number of decimal digits of a non-negative value
+export func tr::tdig 63
+proof auto rule=func_sig target=tr::tdig lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tdig slots=0..=12 pre=owned post=owned
+Func tr::tdig
+local %r = 1
+%r = 1
+$big = CmpLt 9 %0
+If $big
+  $q = Div %0 10
+  $dq = Call tr::tdig($q)
+  %r = Add $dq 1
+End
+End %r
+
+# tnumw(v, w): v with 4 decimals, right-justified in w columns (Rust {:>w.4})
+export func tr::tnumw 64
+proof auto rule=func_sig target=tr::tnumw lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::tnumw slots=0..=12 pre=owned post=owned
+Func tr::tnumw
+local %a = 2
+%a = %0
+$neg = CmpLt %0 0
+If $neg
+  %a = Sub 0 %0
+End
+$nd = Call tr::tdig(%a)
+local %ng = 4
+%ng = 0
+If $neg
+  %ng = 1
+End
+$len0 = Add $nd %ng
+$len = Add $len0 5
+$sp = Sub %1 $len
+_ = Call tr::tsp($sp)
+If $neg
+  _ = Call tr::obyte(45)
+End
+_ = Call tr::odecp(%a)
+_ = Call tr::ostr(K_D4.off, K_D4.len)
+End 0
+
+# tnum3(v): v with 3 decimals (Rust {:.3}, no padding)
+export func tr::tnum3 65
+proof auto rule=func_sig target=tr::tnum3 lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tnum3 slots=0..=12 pre=owned post=owned
+Func tr::tnum3
+local %a = 1
+%a = %0
+$neg = CmpLt %0 0
+If $neg
+  %a = Sub 0 %0
+  _ = Call tr::obyte(45)
+End
+_ = Call tr::odecp(%a)
+_ = Call tr::ostr(K_D3.off, K_D3.len)
+End 0
+
+# tname(base, op): the Debug name of opcode `op` from the name table at `base`; returns its length
+export func tr::tname 66
+proof auto rule=func_sig target=tr::tname lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::tname slots=0..=12 pre=owned post=owned
+Func tr::tname
+$rb = Mul %1 24
+$ra = Add %0 $rb
+$ln0 = ConstDataLoad u8x1 0 $ra
+$ln = Cast $ln0
+$ap = Add $ra 1
+_ = Call tr::ostr($ap, $ln)
+End $ln
+
+# tvop(base, op): 1 when opcode `op` produces a value in the Rust trace (table K_VALOP at base)
+export func tr::tvop 67
+proof auto rule=func_sig target=tr::tvop lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::tvop slots=0..=12 pre=owned post=owned
+Func tr::tvop
+$ix = Add %0 %1
+$b = ConstDataLoad u8x1 0 $ix
+$c = Cast $b
+End $c
+
+# tbad(j): 1 when node j is a value that this tool cannot print exactly (f64, or |v| > 2^53)
+export func tr::tbad 68
+proof auto rule=func_sig target=tr::tbad lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tbad slots=0..=12 pre=owned post=owned
+Func tr::tbad
+local %bad = 1
+local %a = 2
+%bad = 0
+$jx = Mul %0 2
+$f = RegionLoad i64x1 12 $jx
+$jx1 = Add $jx 1
+$v = RegionLoad i64x1 12 $jx1
+$lane = Call tr::nlane(%0)
+$el = ShrU $lane 4
+$op = Call tr::nop(%0)
+$vop = Call tr::tvop(K_VALOP.off, $op)
+$vm = CmpEq $vop 1
+$isex0 = CmpEq $f 1
+$isex = MaskAnd $isex0 $vm
+$e1 = CmpEq $el 1
+$f1 = MaskAnd $isex $e1
+If $f1
+  %bad = 1
+End
+%a = $v
+$neg = CmpLt $v 0
+If $neg
+  %a = Sub 0 $v
+End
+$hp = CmpLt 9007199254740992 $v
+$hn = CmpLt $v -9007199254740992
+$hb = MaskOr $hp $hn
+$typed = MaskAnd $isex $hb
+If $typed
+  %bad = 1
+End
+End %bad
+
+# tfunc(nn): a program with functions shows values only for its entry function: the Func node of
+# the entry gets the result of the run, every other node is Unused (as in the Rust trace)
+export func tr::tfunc 69
+proof auto rule=func_sig target=tr::tfunc lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tfunc slots=0..=12 pre=owned post=owned
+Func tr::tfunc
+local %j = 1
+%j = 0
+Block
+Loop
+$more = CmpLt %j %0
+$done = MaskNot $more
+BrIf $done 1
+$jx = Mul %j 2
+RegionStore i64x1 12 $jx 0
+%j = Add %j 1
+Br 0
+End
+End
+$e = RegionLoad i64x1 2 G_ENTRY
+$eb = Mul $e 5
+$fs = RegionLoad i64x1 3 $eb
+$res = RegionLoad i64x1 2 G_RESULT
+$fx = Mul $fs 2
+$fx1 = Add $fx 1
+RegionStore i64x1 12 $fx 1
+RegionStore i64x1 12 $fx1 $res
+End 0
+
+# tcheck(nn): 1 when every node of the program can be printed by tprint
+export func tr::tcheck 70
+proof auto rule=func_sig target=tr::tcheck lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tcheck slots=0..=12 pre=owned post=owned
+Func tr::tcheck
+local %j = 1
+local %ok = 2
+%j = 0
+%ok = 1
+Block
+Loop
+$more = CmpLt %j %0
+$done = MaskNot $more
+BrIf $done 1
+$b = Call tr::tbad(%j)
+$bm = CmpEq $b 1
+If $bm
+  %ok = 0
+End
+%j = Add %j 1
+Br 0
+End
+End
+End %ok
+
+# trow(j): one row of the table (node j)
+export func tr::trow 71
+proof auto rule=func_sig target=tr::trow lo=1 hi=i64 witness=i64
+func_region_effect func=tr::trow slots=0..=12 pre=owned post=owned
+Func tr::trow
+local %vv = 2
+%vv = 0
+$jx = Mul %0 2
+$f = RegionLoad i64x1 12 $jx
+$jx1 = Add $jx 1
+$v = RegionLoad i64x1 12 $jx1
+$lane = Call tr::nlane(%0)
+$el = ShrU $lane 4
+$opv = Call tr::nop(%0)
+$vop = Call tr::tvop(K_VALOP.off, $opv)
+$vm = CmpEq $vop 1
+$isex0 = CmpEq $f 1
+$isex = MaskAnd $isex0 $vm
+$k2 = CmpEq $el 2
+$k3 = CmpEq $el 3
+$k5 = CmpEq $el 5
+$k23 = MaskOr $k2 $k3
+$k235 = MaskOr $k23 $k5
+$typed = MaskAnd $isex $k235
+If $typed
+  %vv = $v
+End
+# "#" then the node index in 5 columns, then one space
+_ = Call tr::obyte(35)
+_ = Call tr::odecp(%0)
+$dj = Call tr::tdig(%0)
+$sj = Sub 5 $dj
+_ = Call tr::tsp($sj)
+_ = Call tr::obyte(32)
+# opcode name in 15 columns
+$op = Call tr::nop(%0)
+$lnm = Call tr::tname(K_OPN.off, $op)
+$sop = Sub 15 $lnm
+_ = Call tr::tsp($sop)
+_ = Call tr::obyte(32)
+# LIVE: every node is live (the trace reports all nodes of programs with structured control)
+_ = Call tr::ostr(K_YES.off, K_YES.len)
+# KIND in 11 columns, then one space
+$t2 = MaskAnd $typed $k2
+$t3 = MaskAnd $typed $k3
+$t5 = MaskAnd $typed $k5
+If $t2
+  _ = Call tr::ostr(K_KI64.off, K_KI64.len)
+End
+If $t3
+  _ = Call tr::ostr(K_KMASK.off, K_KMASK.len)
+End
+If $t5
+  _ = Call tr::ostr(K_KU8.off, K_KU8.len)
+End
+$nok = MaskNot $typed
+If $nok
+  _ = Call tr::ostr(K_KUNU.off, K_KUNU.len)
+End
+# LEN (8 columns), MIN (12), MAX (12), SUM (14), NAN/INF (7)
+If $typed
+  _ = Call tr::tsp(7)
+  _ = Call tr::obyte(49)
+End
+If $nok
+  _ = Call tr::tsp(7)
+  _ = Call tr::obyte(48)
+End
+_ = Call tr::obyte(32)
+_ = Call tr::tnumw(%vv, 12)
+_ = Call tr::obyte(32)
+_ = Call tr::tnumw(%vv, 12)
+_ = Call tr::obyte(32)
+_ = Call tr::tnumw(%vv, 14)
+_ = Call tr::obyte(32)
+_ = Call tr::tsp(6)
+_ = Call tr::obyte(48)
+_ = Call tr::obyte(32)
+_ = Call tr::obyte(32)
+# SAMPLE[0..4]
+If $typed
+  _ = Call tr::obyte(91)
+  _ = Call tr::tnum3(%vv)
+  _ = Call tr::obyte(93)
+End
+If $nok
+  _ = Call tr::ostr(K_EMPTYS.off, K_EMPTYS.len)
+End
+_ = Call tr::obyte(10)
+End 0
+
+# tprint(nn): the header and one row per node
+export func tr::tprint 72
+proof auto rule=func_sig target=tr::tprint lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tprint slots=0..=12 pre=owned post=owned
+Func tr::tprint
+local %j = 1
+_ = Call tr::ostr(K_T1.off, K_T1.len)
+_ = Call tr::odecp(%0)
+_ = Call tr::ostr(K_T2.off, K_T2.len)
+_ = Call tr::ostr(K_T3.off, K_T3.len)
+%j = 0
+Block
+Loop
+$more = CmpLt %j %0
+$done = MaskNot $more
+BrIf $done 1
+_ = Call tr::trow(%j)
+%j = Add %j 1
+Br 0
+End
+End
+End 0
+# ---------------------------------------------------------------- autotune (added to the Tier 0 interpreter)
+#
+# `rul autotune` runs the Tier 0 baseline, then one Tier 2 run per schedule candidate. Tier 2 refuses
+# structured programs (control flow, locals, region or table proofs) with the columnar error, so for
+# those the Rust autotune fails right after the baseline with that message. The other programs run on
+# the columnar Tier 2 engine (src/engine.rs, WP-runtime), which this tool does not port: it exits 2
+# with NOT PORTED. The candidate list and the timings are therefore not produced here.
+
+# tstruct(): 1 when the program uses structured control or locals (uses_structured_control_or_locals,
+# src/bytecode.rs): a const data, FFI or export section, a node of a structured opcode (K_STROP) or of
+# the u8 element, or a proof of a structured rule (K_PRK)
+export func tr::tstruct 73
+proof auto rule=func_sig target=tr::tstruct lo=0 hi=0 witness=i64
+func_region_effect func=tr::tstruct slots=0..=12 pre=owned post=owned
+Func tr::tstruct
+local %r = 1
+local %j = 2
+%r = 0
+$cd = Call tr::in32(40)
+$cf = Call tr::in32(48)
+$ce = Call tr::in32(52)
+$hs = CmpLt 0 $cd
+$hf = CmpLt 0 $cf
+$he = CmpLt 0 $ce
+$h1 = MaskOr $hs $hf
+$h2 = MaskOr $h1 $he
+If $h2
+  %r = 1
+End
+$nn = RegionLoad i64x1 2 G_NN
+$np = RegionLoad i64x1 2 G_NP
+%j = 0
+Block
+Loop
+$more = CmpLt %j $nn
+$done = MaskNot $more
+BrIf $done 1
+$op = Call tr::nop(%j)
+$so = Call tr::tvop(K_STROP.off, $op)
+$sm = CmpEq $so 1
+If $sm
+  %r = 1
+End
+$lane = Call tr::nlane(%j)
+$el = ShrU $lane 4
+$eu = CmpEq $el 5
+If $eu
+  %r = 1
+End
+%j = Add %j 1
+Br 0
+End
+End
+%j = 0
+Block
+Loop
+$morep = CmpLt %j $np
+$donep = MaskNot $morep
+BrIf $donep 1
+$rule = Call tr::pf(%j, 0)
+$rk = Call tr::tvop(K_PRK.off, $rule)
+$rm = CmpEq $rk 1
+If $rm
+  %r = 1
+End
+%j = Add %j 1
+Br 0
+End
+End
+End %r
+
+# tstructerr(): the Rust autotune error of a structured program (Tier 2 refuses it)
+export func tr::tstructerr 74
+proof auto rule=func_sig target=tr::tstructerr lo=0 hi=0 witness=i64
+func_region_effect func=tr::tstructerr slots=0..=12 pre=owned post=owned
+Func tr::tstructerr
+RegionStore i64x1 2 G_ELEN 0
+_ = Call tr::emsg(K_AS.off, K_AS.len)
+_ = Call tr::tfin()
+End 0
+
+# ---------------------------------------------------------------- entry
+
+# ---------------------------------------------------------------- entry
+
+export func tr::main 75
+proof auto rule=func_sig target=tr::main lo=0 hi=0 witness=i64
+func_region_effect func=tr::main slots=0..=12 pre=owned post=owned
+$entry = Func tr::main
+local %off = 0
+local %n = 1
+local %len0 = 2
+local %v = 3
+local %nf = 4
+%off = 0
+%n = 0
+%len0 = 0
+%v = 0
+%nf = 0
+Block
+Loop
+$l0 = RegionLen 0
+$need = Add %off 65536
+$short = CmpLt $l0 $need
+If $short
+  $dg = Sub $need $l0
+  _ = RegionGrow 0 $dg
+End
+%n = SysRead 0 0 %off 65536
+$eof = CmpLt %n 1
+BrIf $eof 1
+%off = Add %off %n
+Br 0
+End
+End
+RegionStore i64x1 2 G_ILEN %off
+
+$magic = Call tr::in32(0)
+$badm = CmpEq $magic 0x004C5552
+$bad = MaskNot $badm
+If $bad
+  RegionStore i64x1 2 G_ELEN 0
+  _ = Call tr::emsg(K_ERR_RL.off, K_ERR_RL.len)
+  _ = Call tr::eputc(10)
+  $en = RegionLoad i64x1 2 G_ELEN
+  _ = SysWrite 2 10 0 $en
+  SysExit 1
+End
+
+$na = Call tr::in32(24)
+$np = Call tr::in32(28)
+$nn = Call tr::in32(32)
+$out = Call tr::in32(36)
+$cl = Call tr::in32(16)
+$ch = Call tr::in32(20)
+$csh = Shl $ch 32
+$cap = BitOr $cl $csh
+$pa16 = Shl $na 4
+$proofs = Add 64 $pa16
+$p16 = Shl $np 4
+$nodes = Add $proofs $p16
+RegionStore i64x1 2 G_PROOFS $proofs
+RegionStore i64x1 2 G_NODES $nodes
+RegionStore i64x1 2 G_NP $np
+RegionStore i64x1 2 G_NN $nn
+RegionStore i64x1 2 G_OUT $out
+RegionStore i64x1 2 G_CAP $cap
+RegionStore i64x1 2 G_OLEN 0
+
+$t12a = Mul $nn 2
+$t12 = Add $t12a 2
+_ = RegionGrow 12 $t12
+_ = Call tr::scan()
+RegionStore i64x1 2 G_OUTSLOT -1
+_ = Call tr::rinit()
+$nab = CmpLt 0 $na
+If $nab
+  _ = Call tr::tnp()
+End
+_ = Call tr::run()
+$nfn = RegionLoad i64x1 2 G_NFUNC
+$hasfn = CmpLt 0 $nfn
+If $hasfn
+  _ = Call tr::tfunc($nn)
+End
+RegionStore i64x1 2 G_OLEN 0
+$okp = Call tr::tcheck($nn)
+$badp = CmpEq $okp 0
+If $badp
+  _ = Call tr::tnp()
+End
+_ = Call tr::tprint($nn)
+_ = Call tr::oflush()
+SysExit 0
+End 0
+output $entry
