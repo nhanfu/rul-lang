@@ -42,8 +42,9 @@ for dir in wp-tier0 tier0; do
   done
 done
 echo "check_tier0: $same same, $diff different"
-if [ -n "$unsup" ]; then
-  echo "unsupported opcodes (hex):$(printf '%s\n' $unsup | sort -u | tr '\n' ' ')"
+list=$(printf '%s\n' $unsup | sort -u | tr '\n' ' ')
+if [ -n "$list" ]; then
+  echo "unsupported opcodes (hex): $list"
 else
   echo "unsupported opcodes (hex): none"
 fi
