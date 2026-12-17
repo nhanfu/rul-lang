@@ -22,8 +22,8 @@ backends, runtime for compiled programs, Tier 0, optimizer, check/build/run). Te
 - Not converted: test assertions that are not about program results (timing, ulimit, fuzz
   generators, Rust-side API invariants). They are listed with the reason in the rows below.
 
-Counts so far (batches 1-2): 220 programs green, 23 unsupported by the Rul toolchain (gate:
-`conv: 220 same, 0 different, 23 unsupported`); 14 red (`red_cases.txt`); 2 non-deterministic
+Counts so far (batches 1-3): 282 programs green, 35 unsupported by the Rul toolchain (gate:
+`conv: 282 same, 0 different, 35 unsupported`); 16 red (`red_cases.txt`); 2 non-deterministic
 (`nondet.txt`), not compared.
 
 ## Fixes made during P11 (each with its commit)
@@ -86,7 +86,7 @@ programs converted; the rest has a reason), **not converted** (reason given),
 | 7 | src/tc_core4_tests.rs | compiler (x64, verifier) | 500+ program differential torture, keep-in-rax window, spilled frames, stack budget | check_x64 (partial) | queued | 87 `format!` generators; the torture suite needs a generator port |
 | 8 | src/v06_linker_tests.rs | link (verifier part in scope) | link_meta codec, verify_module, multi-module relocation | none | queued | linker is not in the owner's scope list (check/build/run); only verify_module rules are in scope |
 | 9 | src/v06_stdlib_tests.rs | compiler (stdlib under verifier and runtime) | stdlib vec and str_buf modules, exit programs linked | check_x64 (partial) | queued | |
-| 10 | src/v07_columnar_bridge_tests.rs | compiler (verifier, AOT AVX2) | RegionColumn bridge, Tier 0 == AOT AVX2, boolmask page boundary | check_x64 (col), check_vfy | queued | 28 literal programs; 88 `format!` |
+| 10 | src/v07_columnar_bridge_tests.rs | compiler (verifier, AOT AVX2) | RegionColumn bridge, Tier 0 == AOT AVX2, boolmask page boundary | check_x64 (col), check_vfy | partial, batch 3 | 28 programs: 20 green, 6 unsupported in x64 (opcodes 0x1B, 0x28, 0x0F, `ConstF64`; 002 and 023 refuse with no message), 2 red: 021, 022 (RegionColumn index outside the region does not trap in the x64 scalar path). Not converted: 88 `format!` programs (the AVX2 parameter sweeps) and the Tier 0 comparison, which has no Rul side |
 | 11 | src/v07_exit_tests.rs | compiler (exit programs, opcode catalog) | cat, wc, grep, csv_agg exit programs; opcode catalog vs spec | check_asm (opcode numbering) | queued | |
 | 12 | src/v07_fs_clock_args_tests.rs | compiler (runtime: fs, clock, args, codegen scaling) | capability bits, SysArgc/SysArgv, SysExit clamp, linear codegen | check_x64 (files, sys_exit, argc) | partial, batch 2 | 33 programs: 30 green, 2 unsupported (`ConstF64` in scalar code), 1 non-deterministic (clock, not compared: nondet.txt). Not converted: 46 `format!` programs (capability and argument cases) and the codegen scaling assert (timing) |
 | 13 | src/v07_net_epoll_tests.rs | compiler (runtime: sockets, epoll) | IPv4/IPv6 TCP and UDP opcodes, epoll | check_m8 (sockets) | partial, batch 2 | 32 programs, all green. Not converted: 73 `format!` programs (socket and epoll parameter sweeps, run in Rust with the loopback address) |
@@ -94,16 +94,16 @@ programs converted; the rest has a reason), **not converted** (reason given),
 | 15 | src/v08_exit_tests.rs | compiler (runtime, HTTP server) | thread-per-core HTTP KV server, opcode catalog | check_m8 (partial) | queued | benchmark gate (Go/Axum) is a tools/bench item |
 | 16 | src/v08_stdlib_http_tests.rs | compiler (stdlib under runtime) | HTTP/1.1 parser, formatter, shard envelope | none | queued | |
 | 17 | src/v08_task_epoll_tests.rs | compiler (runtime: tasks, epoll) | TaskSpawn/Join/Self, SysCpuCount, epoll | check_m8 (tasks) | partial, batch 2 | 38 programs: 21 green, 14 unsupported in the Rul verifier (opcodes 139-144, the channel and task ops), 3 red: 027, 032, 037 (x64 binary exits 75, Rust exits 0 or 71). Not converted: 98 `format!` programs |
-| 18 | src/v09_diagnostics_tests.rs | compiler (check diagnostics) + MCP | structured diagnostics codes and hints; MCP closed loop | none | queued | MCP part out of scope (tools) |
+| 18 | src/v09_diagnostics_tests.rs | compiler (check diagnostics) + MCP | structured diagnostics codes and hints; MCP closed loop | check_cli (partial) | partial, batch 3 | 15 programs: 14 green, 1 unsupported (vfy: column operand, 011). Not converted: 59 `format!` programs (the exhaustive code table is built in Rust); the MCP closed loop is tools track |
 | 19 | src/v09_exit_tests.rs | compiler (runtime, sqlite service) | sqlite HTTP service, close window, lock contention | check_m8 (partial) | queued | |
 | 20 | src/v09_ffi_aot_tier0_tests.rs | compiler (FFI, AOT, Tier 0) | libc/libm FFI bridge, Tier 0 vs AOT | check_m8 (ffi) | queued | |
 | 21 | src/v09_ffi_format_tests.rs | compiler (verifier, RLFF format, FFI opcodes) | CAP_FFI, RLFF v1, FfiBuf/FfiCall bounds | check_vfy (ffi_meta mutants) | partial, batch 2 | 48 programs: 44 green, 2 unsupported (`ConstF64`), 1 red (042: export chan false positive), 1 non-deterministic (clock, nondet.txt). The FFI calls run only as error paths: both sides fail with the same undefined-symbol message (the binary path in stderr is written as BIN). Not converted: 35 `format!` programs and the FFI calls that need the real libraries |
 | 22 | src/v09_rul50_tests.rs | bench corpus | RUL-50 corpus and oracle integrity | check_x64 (bench/rul50) | out of scope | bench track (WP-bench) |
 | 23 | src/v10_aarch64_tests.rs | compiler (AArch64 backend) | AArch64 ELF64 static and dynamic, NEON columnar | check_aarch64 (structure) | queued | execution PENDING-CI |
-| 24 | src/v10_conformance_tests.rs | compiler (conformance, both arches) | 64-program cross-arch conformance, .rl v1.0 freeze | check_x64, check_aarch64 | queued | |
+| 24 | src/v10_conformance_tests.rs | compiler (conformance, both arches) | 64-program cross-arch conformance, .rl v1.0 freeze | check_x64, check_aarch64 | partial, batch 3 | 4 literal programs: 3 green, 1 unsupported (opcode 0x1D, 003). Not converted: 164 `format!` programs (the 64-program suite is generated in Rust); the AArch64 side is structure only (PENDING-CI) |
 | 25 | src/v10_fuzz_tests.rs | compiler (verifier, reader, Tier 0) | adversarial byte fuzzing, differential structured fuzzing | check_vfy, check_reader | queued | fuzz generators (Rust RNG) need porting |
 | 26 | src/v10_mcp_rc2_tests.rs | MCP | rul-mcp server onboarding | check_mcp (not in gate) | out of scope | tools track (WP-mcp) |
-| 27 | src/v11_proof_window_record_slab_tests.rs | compiler (verifier, proof window, record, slab) | FuncProofBase, RUL-E093, record schema, slab ABA | check_vfy (partial) | queued | 25 literal programs; 63 `format!` |
+| 27 | src/v11_proof_window_record_slab_tests.rs | compiler (verifier, proof window, record, slab) | FuncProofBase, RUL-E093, record schema, slab ABA | check_vfy (partial) | partial, batch 3 | 25 literal programs: 21 green, 4 unsupported (x64 program shape 0x0E: 011, 012, 024; vfy proof rule 1: 021). Not converted: 63 `format!` programs (proof-window and slab sweeps) |
 | 28 | src/v11_rlfx_shared_lib_tests.rs | compiler (shared library, RLFX) | RLFX codec, verifier, linker, dlopen traps, AArch64 ET_DYN | check_m7 (not in gate) | queued | |
 | 29 | src/v11_worker_ffi_pthread_tests.rs | compiler (FFI worker, pthread, AArch64 ELF64) | RLFF v2 worker_safe codec, ET_DYN epilogue ABA | check_m8 (partial) | queued | |
 | 30 | src/v12_client_protocols_tls_tests.rs | compiler (stdlib under runtime: json, http client, tls) | RFC 8259 tape, chunked, websocket, TLS loopback | none | queued | |
@@ -113,7 +113,7 @@ programs converted; the rest has a reason), **not converted** (reason given),
 | 34 | src/v12_stdlib_codecs_and_caps_tests.rs | compiler (stdlib: hex, base64, sha256; caps) | RFC vectors, large SQL and blobs, http client multi-MiB | check_x64 (partial) | queued | |
 | 35 | src/v12_windows_pe64_wsapoll_tests.rs | compiler (Windows PE64 backend) + CLI/MCP | PE32+ structure, imports, reuseport, host parity | check_windows (not in gate) | queued | MCP/CLI-fuzz part out (tools) |
 | 36 | src/v13_multicolumn_zonemap_tests.rs | compiler (engine: zone maps, multi-column) | zone-map pruning soundness, IEEE-754 edges, differential fuzz | none | queued | Tier 2 / engine.rs (WP-runtime, not in the Rul scope) |
-| 37 | src/v13_verified_program_tests.rs | compiler (VerifiedProgram, engine) | fail-closed verification, columnar parity, concurrency | none | queued | 4 literal programs; concurrency and zero-verify-tax parts are timing and threading asserts |
+| 37 | src/v13_verified_program_tests.rs | compiler (VerifiedProgram, engine) | fail-closed verification, columnar parity, concurrency | none | partial, batch 3 | 4 literal programs, all green. Not converted: 14 `format!` programs; concurrency, zero-verify-tax and multi-core parts are threading and timing asserts with no program output |
 | 38 | tests/cli_aarch64_v10.rs | compiler CLI (build --target) + installer | build target flags and rejection; install.sh extraction | none | queued | install.sh part is distribution, out |
 | 39 | tests/cli_autotune_cost_model.rs | autotune | RUL_TEST_COST_MODEL policy choice | check_tools (autotune) | out of scope | tools track |
 | 40 | tests/cli_chan_v08.rs | compiler CLI (channels, run --diff-ro, check) | scalar channels, Tier 0 vs AOT | check_m8 (channels) | queued | |
