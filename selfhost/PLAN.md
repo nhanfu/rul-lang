@@ -183,8 +183,12 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     `program_to_rul` and `program_to_compact_rul` (optimizer.rs:3247-3251), which are the WP-tools
     decompile code (src/transpiler.rs 703-1691 and 3317-3988), not yet in Rul. lint_ns is wall-clock.
   - WP-tests, WP-bench, WP-issue: not started.
-  - WP-mcp: blocked on owner decisions D-1 (process spawn) and D-2 (path confinement), see
-    `selfhost/design/mcp.md` section 8.
+  - WP-mcp: partly done (track m8b-mcp). `selfhost/mcp/check_mcp.sh`: 68 same, 0 different, exit 0 (goldens from
+    the Rust oracle, `selfhost/golden/mcp`). Done: stdio envelope, the list methods, `tools/call` name check,
+    T11 `rul_cas_intrinsics`. Not done: T1-T10, T12, `resources/read`, `prompts/get`, JSON string escapes,
+    D-2 (path confinement; D-4 still open). D-1 (process spawn) is NOT possible yet: Rul has no spawn
+    opcode (the Sys list has none), so T7, T9 and T12 need a new opcode in every backend first.
+    Decisions and divergences: `selfhost/design/mcp.md` sections 8, 9, 12.
 
 - **Unfinished-run audit (branch final-pr3, base 04f4f04; P0 of the final run):**
   | Run | Branch @ commit | Commits not in final-pr3 | Worktree | State |

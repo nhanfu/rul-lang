@@ -1,0 +1,984 @@
+# ---------------------------------------------------------------- input bytes (region 0)
+
+#! mcp::rd 1 all
+# rd(i) -> byte at input offset i (trap 71 when out of range)
+Func mcp::rd
+$b = RegionLoad u8x1 0 %0
+$v = Cast $b
+End $v
+
+#! mcp::isws 1 none
+# isws(c) -> 1 for ASCII white space (space, \t \n \v \f \r), else 0
+Func mcp::isws
+local %r = 1
+%r = 0
+$a = CmpEq %0 32
+$lo = CmpGt %0 8
+$hi = CmpLt %0 14
+$rg = MaskAnd $lo $hi
+$m = MaskOr $a $rg
+If $m
+  %r = 1
+End
+End %r
+
+#! mcp::trim_s 2 all
+# trim_s(a, t) -> first index in [a, t) that is not white space (t if none)
+Func mcp::trim_s
+local %i = 2
+%i = %0
+Block
+Loop
+$more = CmpLt %i %1
+$stop = MaskNot $more
+BrIf $stop 1
+$c = Call mcp::rd(%i)
+$w = Call mcp::isws($c)
+$nw = CmpEq $w 0
+BrIf $nw 1
+%i = Add %i 1
+Br 0
+End
+End
+End %i
+
+#! mcp::trim_e 2 all
+# trim_e(a, t) -> end of [a, t) without trailing white space (never below a)
+Func mcp::trim_e
+local %t = 2
+%t = %1
+Block
+Loop
+$more = CmpGt %t %0
+$stop = MaskNot $more
+BrIf $stop 1
+$p = Sub %t 1
+$c = Call mcp::rd($p)
+$w = Call mcp::isws($c)
+$nw = CmpEq $w 0
+BrIf $nw 1
+%t = Sub %t 1
+Br 0
+End
+End
+End %t
+
+#! mcp::eqseg 4 all
+# eqseg(a, n, so, sl) -> 1 when input [a, a+n) equals data segment 0 bytes [so, so+sl), else 0
+Func mcp::eqseg
+local %i = 4
+local %ok = 5
+%ok = 0
+$ln = CmpEq %1 %3
+If $ln
+  %ok = 1
+  %i = 0
+  Block
+  Loop
+    $more = CmpLt %i %1
+    $stop = MaskNot $more
+    BrIf $stop 1
+    $pa = Add %0 %i
+    $cb = Call mcp::rd($pa)
+    $ps = Add %2 %i
+    $ck = ConstDataLoad u8x1 0 $ps
+    $ckv = Cast $ck
+    $df = CmpEq $cb $ckv
+    $nd = MaskNot $df
+    If $nd
+      %ok = 0
+      %i = %1
+    End
+    %i = Add %i 1
+    Br 0
+  End
+  End
+End
+End %ok
+
+#! mcp::puthex1 1 all
+# puthex1(v): one lowercase hex digit of v (0..15)
+Func mcp::puthex1
+$ix = Add %0 K_HEX.off
+$ch = ConstDataLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call mcp::putc($chi)
+End 0
+
+#! mcp::putesc 2 all
+# putesc(a, b): copy input [a, b) as the body of a JSON string, escaped as escape_json_string does
+# (\b \f \n \r \t, other controls and DEL as \u00xx, U+0080..U+009F as \u008x..\u009x)
+Func mcp::putesc
+local %i = 2
+local %c = 3
+local %h = 4
+%i = %0
+Block
+Loop
+$more = CmpLt %i %1
+$stop = MaskNot $more
+BrIf $stop 1
+%c = Call mcp::rd(%i)
+%h = 0
+$a8 = CmpEq %c 8
+$ha8 = CmpEq %h 0
+$m8 = MaskAnd $a8 $ha8
+If $m8
+  _ = Call mcp::putc(92)
+  _ = Call mcp::putc(98)
+  %h = 1
+End
+$a12 = CmpEq %c 12
+$ha12 = CmpEq %h 0
+$m12 = MaskAnd $a12 $ha12
+If $m12
+  _ = Call mcp::putc(92)
+  _ = Call mcp::putc(102)
+  %h = 1
+End
+$a10 = CmpEq %c 10
+$ha10 = CmpEq %h 0
+$m10 = MaskAnd $a10 $ha10
+If $m10
+  _ = Call mcp::putc(92)
+  _ = Call mcp::putc(110)
+  %h = 1
+End
+$a13 = CmpEq %c 13
+$ha13 = CmpEq %h 0
+$m13 = MaskAnd $a13 $ha13
+If $m13
+  _ = Call mcp::putc(92)
+  _ = Call mcp::putc(114)
+  %h = 1
+End
+$a9 = CmpEq %c 9
+$ha9 = CmpEq %h 0
+$m9 = MaskAnd $a9 $ha9
+If $m9
+  _ = Call mcp::putc(92)
+  _ = Call mcp::putc(116)
+  %h = 1
+End
+$lo = CmpLt %c 32
+$del = CmpEq %c 127
+$ctl = MaskOr $lo $del
+$hctl = CmpEq %h 0
+$mctl = MaskAnd $ctl $hctl
+If $mctl
+  _ = Call mcp::putc(92)
+  _ = Call mcp::putc(117)
+  _ = Call mcp::putc(48)
+  _ = Call mcp::putc(48)
+  $hi1 = ShrU %c 4
+  _ = Call mcp::puthex1($hi1)
+  $lo1 = BitAnd %c 15
+  _ = Call mcp::puthex1($lo1)
+  %h = 1
+End
+$c2 = CmpEq %c 194
+$hc2 = CmpEq %h 0
+$mc2 = MaskAnd $c2 $hc2
+If $mc2
+  $ni = Add %i 1
+  $nin = CmpLt $ni %1
+  If $nin
+    $nb = Call mcp::rd($ni)
+    $g1 = CmpGt $nb 127
+    $g2 = CmpLt $nb 160
+    $c1r = MaskAnd $g1 $g2
+    If $c1r
+      _ = Call mcp::putc(92)
+      _ = Call mcp::putc(117)
+      _ = Call mcp::putc(48)
+      _ = Call mcp::putc(48)
+      $hi2 = ShrU $nb 4
+      _ = Call mcp::puthex1($hi2)
+      $lo2 = BitAnd $nb 15
+      _ = Call mcp::puthex1($lo2)
+      %h = 1
+      %i = Add %i 1
+    End
+  End
+End
+$hraw = CmpEq %h 0
+If $hraw
+  _ = Call mcp::putc(%c)
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# ---------------------------------------------------------------- JSON scanning (port of mcp.rs)
+
+#! mcp::strend 2 all
+# strend(j, e): j is just after an opening quote. Returns the index of the closing quote, -1 when
+# the string is unterminated, -2 when it contains a backslash (escapes are not ported yet).
+Func mcp::strend
+local %k = 2
+local %st = 3
+local %res = 4
+%k = %0
+%st = 0
+%res = -1
+Block
+Loop
+$more = CmpLt %k %1
+$run = CmpEq %st 0
+$cont = MaskAnd $more $run
+$stop = MaskNot $cont
+BrIf $stop 1
+$c = Call mcp::rd(%k)
+$bs = CmpEq $c 92
+If $bs
+  %st = 2
+Else
+  $qq = CmpEq $c 34
+  If $qq
+    %st = 1
+    %res = %k
+  End
+End
+%k = Add %k 1
+Br 0
+End
+End
+$isbs = CmpEq %st 2
+If $isbs
+  %res = -2
+End
+End %res
+
+#! mcp::findf 4 all
+# findf(s, e, ko, kl): port of find_json_field_value_start on input [s, e). Returns the index of the
+# value of the first depth-1 key equal to data bytes [ko, ko+kl), or -1 when there is none.
+# Unterminated strings give -1 too; backslashes inside strings are skipped as in Rust.
+Func mcp::findf
+local %i = 4
+local %d = 5
+local %j = 6
+local %res = 7
+local %st = 8
+local %esc = 9
+local %cl2 = 10
+local %c = 11
+%i = Call mcp::trim_s(%0, %1)
+%d = 0
+%res = -1
+%st = 0
+Block
+Loop
+$more = CmpLt %i %1
+$run = CmpEq %st 0
+$cont = MaskAnd $more $run
+$stop = MaskNot $cont
+BrIf $stop 1
+%c = Call mcp::rd(%i)
+$o1 = CmpEq %c 123
+$o2 = CmpEq %c 91
+$op = MaskOr $o1 $o2
+If $op
+  %d = Add %d 1
+  %i = Add %i 1
+Else
+  $c1 = CmpEq %c 125
+  $c2 = CmpEq %c 93
+  $cb = MaskOr $c1 $c2
+  If $cb
+    $dp = CmpGt %d 0
+    If $dp
+      %d = Sub %d 1
+    End
+    %i = Add %i 1
+  Else
+    $q = CmpEq %c 34
+    If $q
+      %j = Add %i 1
+      %esc = 0
+      %cl2 = 0
+      Block
+      Loop
+        $jm = CmpLt %j %1
+        $jr = CmpEq %cl2 0
+        $jc = MaskAnd $jm $jr
+        $js = MaskNot $jc
+        BrIf $js 1
+        %c = Call mcp::rd(%j)
+        $ce = CmpEq %esc 1
+        If $ce
+          %esc = 0
+        Else
+          $bs = CmpEq %c 92
+          If $bs
+            %esc = 1
+          Else
+            $qq = CmpEq %c 34
+            If $qq
+              %cl2 = 1
+            End
+          End
+        End
+        $still = CmpEq %cl2 0
+        If $still
+          %j = Add %j 1
+        End
+        Br 0
+      End
+      End
+      $closed = CmpEq %cl2 1
+      If $closed
+        $d1 = CmpEq %d 1
+        If $d1
+          $ks = Add %i 1
+          $kn = Sub %j $ks
+          $km0 = Call mcp::eqseg($ks, $kn, %2, %3)
+          $km = CmpEq $km0 1
+          If $km
+            $aq0 = Add %j 1
+            $aq = Call mcp::trim_s($aq0, %1)
+            $inb = CmpLt $aq %1
+            If $inb
+              $cc = Call mcp::rd($aq)
+              $col = CmpEq $cc 58
+              If $col
+                $vs0 = Add $aq 1
+                %res = Call mcp::trim_s($vs0, %1)
+                %st = 1
+              End
+            End
+          End
+        End
+      End
+      %i = Add %j 1
+    Else
+      %i = Add %i 1
+    End
+  End
+End
+Br 0
+End
+End
+End %res
+
+#! mcp::getstr 4 all
+# getstr(s, e, ko, kl): content start of the string value of key [ko, ko+kl) in [s, e); -1 when the
+# key is missing, the value is not a string, or the string is unterminated; -2 when it has a backslash.
+Func mcp::getstr
+local %v = 4
+local %q = 5
+local %res = 6
+%res = -1
+%v = Call mcp::findf(%0, %1, %2, %3)
+$has = CmpGt %v -1
+If $has
+  $vl = CmpLt %v %1
+  If $vl
+    $c = Call mcp::rd(%v)
+    $isq = CmpEq $c 34
+    If $isq
+      $cs = Add %v 1
+      %q = Call mcp::strend($cs, %1)
+      $bs = CmpEq %q -2
+      If $bs
+        %res = -2
+      Else
+        $okq = CmpGt %q -1
+        If $okq
+          %res = $cs
+        End
+      End
+    End
+  End
+End
+End %res
+
+#! mcp::sliceobj 2 all
+# sliceobj(s, e): end (exclusive) of the JSON object that starts at s, or -1 (port of slice_json_object).
+Func mcp::sliceobj
+local %i = 2
+local %d = 3
+local %in = 4
+local %esc = 5
+local %res = 6
+local %st = 7
+local %c = 8
+%i = %0
+%d = 0
+%in = 0
+%esc = 0
+%res = -1
+%st = 0
+$ok0 = CmpLt %0 %1
+$ok1 = CmpGt %0 -1
+$okb = MaskAnd $ok0 $ok1
+$okn = MaskNot $okb
+If $okn
+  %st = 2
+Else
+  $f = Call mcp::rd(%0)
+  $fb = CmpEq $f 123
+  $fn = MaskNot $fb
+  If $fn
+    %st = 2
+  End
+End
+Block
+Loop
+$more = CmpLt %i %1
+$run = CmpEq %st 0
+$cont = MaskAnd $more $run
+$stop = MaskNot $cont
+BrIf $stop 1
+%c = Call mcp::rd(%i)
+$ins = CmpEq %in 1
+If $ins
+  $ce = CmpEq %esc 1
+  If $ce
+    %esc = 0
+  Else
+    $bs = CmpEq %c 92
+    If $bs
+      %esc = 1
+    Else
+      $qq = CmpEq %c 34
+      If $qq
+        %in = 0
+      End
+    End
+  End
+Else
+  $q2 = CmpEq %c 34
+  If $q2
+    %in = 1
+  Else
+    $o = CmpEq %c 123
+    If $o
+      %d = Add %d 1
+    Else
+      $cl = CmpEq %c 125
+      If $cl
+        %d = Sub %d 1
+        $z = CmpEq %d 0
+        If $z
+          %res = Add %i 1
+          %st = 1
+        End
+      End
+    End
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+End %res
+
+#! mcp::tokend 2 all
+# tokend(v, e): end of a bare JSON token that starts at v (stops at ',', '}', or white space).
+Func mcp::tokend
+local %k = 2
+%k = %0
+Block
+Loop
+$more = CmpLt %k %1
+$stop = MaskNot $more
+BrIf $stop 1
+$c = Call mcp::rd(%k)
+$c1 = CmpEq $c 44
+$c2 = CmpEq $c 125
+$c3 = Call mcp::isws($c)
+$c3m = CmpEq $c3 1
+$o1 = MaskOr $c1 $c2
+$o2 = MaskOr $o1 $c3m
+BrIf $o2 1
+%k = Add %k 1
+Br 0
+End
+End
+End %k
+
+#! mcp::tokok 2 all
+# tokok(v, n): 1 when the bare token [v, v+n) is `null` or a valid JSON integer (is_valid_json_integer).
+Func mcp::tokok
+local %p = 2
+local %m = 3
+local %i = 4
+local %ok = 5
+%ok = 0
+$nz = CmpGt %1 0
+If $nz
+  $isnull = Call mcp::eqseg(%0, %1, K_NULL.off, K_NULL.len)
+  $nn = CmpEq $isnull 1
+  If $nn
+    %ok = 1
+  Else
+    %p = %0
+    %m = %1
+    $cd = Call mcp::rd(%0)
+    $minus = CmpEq $cd 45
+    If $minus
+      %p = Add %0 1
+      %m = Sub %1 1
+    End
+    $mz = CmpGt %m 0
+    If $mz
+      $c0 = Call mcp::rd(%p)
+      $one = CmpEq %m 1
+      $zero = CmpEq $c0 48
+      $z1 = MaskAnd $one $zero
+      If $z1
+        %ok = 1
+      Else
+        $ge1 = CmpGt $c0 48
+        $le9 = CmpLt $c0 58
+        $dg = MaskAnd $ge1 $le9
+        If $dg
+          %ok = 1
+          %i = 1
+          Block
+          Loop
+            $im = CmpLt %i %m
+            $istop = MaskNot $im
+            BrIf $istop 1
+            $pi = Add %p %i
+            $ci = Call mcp::rd($pi)
+            $g = CmpGt $ci 47
+            $l = CmpLt $ci 58
+            $dd = MaskAnd $g $l
+            $nd = MaskNot $dd
+            If $nd
+              %ok = 0
+              %i = %m
+            End
+            %i = Add %i 1
+            Br 0
+          End
+          End
+        End
+      End
+    End
+  End
+End
+End %ok
+
+# ---------------------------------------------------------------- output (regions 1, 2)
+
+#! mcp::flush 0 all
+# flush(): write the stdout buffer to fd 1, retrying partial writes; resets the buffer
+Func mcp::flush
+local %p = 0
+local %o = 1
+local %w = 2
+%p = RegionLoad i64x1 2 0
+%o = 0
+Block
+Loop
+$more = CmpLt %o %p
+$stop = MaskNot $more
+BrIf $stop 1
+$len = Sub %p %o
+%w = SysWrite 1 1 %o $len
+$bad = CmpLt %w 1
+If $bad
+  SysExit 3
+End
+%o = Add %o %w
+Br 0
+End
+End
+RegionStore i64x1 2 0 0
+End 0
+
+#! mcp::putc 1 all
+# putc(c): append one byte to the stdout buffer, flushing when it is full
+Func mcp::putc
+local %c = 0
+local %p = 1
+%p = RegionLoad i64x1 2 0
+$full = CmpEq %p OUT_CAP
+If $full
+  _ = Call mcp::flush()
+  %p = 0
+End
+$cb = Cast u8x1 %c
+RegionStore u8x1 1 %p $cb
+$p1 = Add %p 1
+RegionStore i64x1 2 0 $p1
+End 0
+
+#! mcp::puts 2 all
+# puts(off, len): append `len` bytes of data segment 0 starting at `off`
+Func mcp::puts
+local %i = 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %1
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %0 %i
+$ch = ConstDataLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call mcp::putc($chi)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+#! mcp::putr 2 all
+# putr(a, n): append `n` input bytes starting at `a`
+Func mcp::putr
+local %i = 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %1
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %0 %i
+$ch = Call mcp::rd($ix)
+_ = Call mcp::putc($ch)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+#! mcp::unsup 0 all
+# unsup(): a request this build does not handle yet. Prints one ERR line and exits 4.
+Func mcp::unsup
+_ = Call mcp::puts(K_ERR_UNSUP.off, K_ERR_UNSUP.len)
+_ = Call mcp::putc(10)
+_ = Call mcp::flush()
+SysExit 4
+End 0
+
+#! mcp::put_id 2 all
+# put_id(s, e): the request id as JSON (null, a number/null token copied as is, or a plain string)
+Func mcp::put_id
+local %v = 2
+local %k = 3
+local %q = 4
+local %n = 5
+%v = Call mcp::findf(%0, %1, K_KEY_ID.off, K_KEY_ID.len)
+$nov = CmpLt %v 0
+If $nov
+  _ = Call mcp::puts(K_NULL.off, K_NULL.len)
+Else
+  $c0 = Call mcp::rd(%v)
+  $isq = CmpEq $c0 34
+  If $isq
+    $v1 = Add %v 1
+    %q = Call mcp::strend($v1, %1)
+    $qbs = CmpEq %q -2
+    If $qbs
+      _ = Call mcp::unsup()
+    End
+    $qun = CmpEq %q -1
+    If $qun
+      _ = Call mcp::puts(K_NULL.off, K_NULL.len)
+    Else
+      %n = Sub %q $v1
+      _ = Call mcp::putc(34)
+      _ = Call mcp::putesc($v1, %q)
+      _ = Call mcp::putc(34)
+    End
+  Else
+    %k = Call mcp::tokend(%v, %1)
+    %n = Sub %k %v
+    $ok = Call mcp::tokok(%v, %n)
+    $isok = CmpEq $ok 1
+    If $isok
+      _ = Call mcp::putr(%v, %n)
+    Else
+      _ = Call mcp::puts(K_NULL.off, K_NULL.len)
+    End
+  End
+End
+End 0
+
+#! mcp::emit_res 4 all
+# emit_res(s, e, off, len): {"jsonrpc":"2.0","id":ID,"result":<data>}\n
+Func mcp::emit_res
+_ = Call mcp::puts(K_PRE.off, K_PRE.len)
+_ = Call mcp::put_id(%0, %1)
+_ = Call mcp::puts(K_MID.off, K_MID.len)
+_ = Call mcp::puts(%2, %3)
+_ = Call mcp::puts(K_RCLOSE.off, K_RCLOSE.len)
+End 0
+
+#! mcp::emit_err 4 all
+# emit_err(s, e, off, len): {"jsonrpc":"2.0","id":ID,<error suffix from data>
+Func mcp::emit_err
+_ = Call mcp::puts(K_PRE.off, K_PRE.len)
+_ = Call mcp::put_id(%0, %1)
+_ = Call mcp::puts(%2, %3)
+End 0
+
+#! mcp::emit_err_null 2 all
+# emit_err_null(off, len): an error response whose id is null (oversize line)
+Func mcp::emit_err_null
+_ = Call mcp::puts(K_PRE.off, K_PRE.len)
+_ = Call mcp::puts(K_NULL.off, K_NULL.len)
+_ = Call mcp::puts(%0, %1)
+End 0
+
+# ---------------------------------------------------------------- requests
+
+#! mcp::check_id 2 all
+# check_id(s, e): refuse (before anything is written) a string id that has a backslash
+Func mcp::check_id
+local %v = 2
+%v = Call mcp::findf(%0, %1, K_KEY_ID.off, K_KEY_ID.len)
+$hv = CmpGt %v -1
+If $hv
+  $c0 = Call mcp::rd(%v)
+  $isq = CmpEq $c0 34
+  If $isq
+    $v1 = Add %v 1
+    $q = Call mcp::strend($v1, %1)
+    $bs = CmpEq $q -2
+    If $bs
+      _ = Call mcp::unsup()
+    End
+  End
+End
+End 0
+
+#! mcp::line 2 all
+# line(s, e): one trimmed, non-empty request in input [s, e)
+Func mcp::line
+local %cs = 2
+local %q = 3
+local %n = 4
+local %op = 5
+local %pv = 6
+local %po = 7
+local %nn = 8
+local %nm = 9
+local %cas = 10
+%cs = Call mcp::getstr(%0, %1, K_KEY_METHOD.off, K_KEY_METHOD.len)
+$unsup_m = CmpEq %cs -2
+If $unsup_m
+  _ = Call mcp::unsup()
+End
+$nomethod = CmpEq %cs -1
+If $nomethod
+  _ = Call mcp::emit_err(%0, %1, K_E_NOMETHOD.off, K_E_NOMETHOD.len)
+Else
+  %q = Call mcp::strend(%cs, %1)
+  %n = Sub %q %cs
+  %op = 0
+  $e1 = Call mcp::eqseg(%cs, %n, K_M_NOTIF.off, K_M_NOTIF.len)
+  $e1m = CmpEq $e1 1
+  $e1g = CmpEq %op 0
+  $e1a = MaskAnd $e1m $e1g
+  If $e1a
+    %op = 1
+  End
+  $e2 = Call mcp::eqseg(%cs, %n, K_M_INITIALIZED.off, K_M_INITIALIZED.len)
+  $e2m = CmpEq $e2 1
+  $e2g = CmpEq %op 0
+  $e2a = MaskAnd $e2m $e2g
+  If $e2a
+    %op = 1
+  End
+  $e3 = Call mcp::eqseg(%cs, %n, K_M_PING.off, K_M_PING.len)
+  $e3m = CmpEq $e3 1
+  $e3g = CmpEq %op 0
+  $e3a = MaskAnd $e3m $e3g
+  If $e3a
+    %op = 2
+  End
+  $e4 = Call mcp::eqseg(%cs, %n, K_M_INIT.off, K_M_INIT.len)
+  $e4m = CmpEq $e4 1
+  $e4g = CmpEq %op 0
+  $e4a = MaskAnd $e4m $e4g
+  If $e4a
+    %op = 3
+  End
+  $e5 = Call mcp::eqseg(%cs, %n, K_M_TOOLS_LIST.off, K_M_TOOLS_LIST.len)
+  $e5m = CmpEq $e5 1
+  $e5g = CmpEq %op 0
+  $e5a = MaskAnd $e5m $e5g
+  If $e5a
+    %op = 4
+  End
+  $e6 = Call mcp::eqseg(%cs, %n, K_M_RES_LIST.off, K_M_RES_LIST.len)
+  $e6m = CmpEq $e6 1
+  $e6g = CmpEq %op 0
+  $e6a = MaskAnd $e6m $e6g
+  If $e6a
+    %op = 5
+  End
+  $e7 = Call mcp::eqseg(%cs, %n, K_M_RES_TMPL.off, K_M_RES_TMPL.len)
+  $e7m = CmpEq $e7 1
+  $e7g = CmpEq %op 0
+  $e7a = MaskAnd $e7m $e7g
+  If $e7a
+    %op = 6
+  End
+  $e8 = Call mcp::eqseg(%cs, %n, K_M_PROMPTS_LIST.off, K_M_PROMPTS_LIST.len)
+  $e8m = CmpEq $e8 1
+  $e8g = CmpEq %op 0
+  $e8a = MaskAnd $e8m $e8g
+  If $e8a
+    %op = 7
+  End
+  $e9 = Call mcp::eqseg(%cs, %n, K_M_TOOLS_CALL.off, K_M_TOOLS_CALL.len)
+  $e9m = CmpEq $e9 1
+  $e9g = CmpEq %op 0
+  $e9a = MaskAnd $e9m $e9g
+  If $e9a
+    %op = 8
+  End
+  $e10 = Call mcp::eqseg(%cs, %n, K_M_RES_READ.off, K_M_RES_READ.len)
+  $e10m = CmpEq $e10 1
+  $e10g = CmpEq %op 0
+  $e10a = MaskAnd $e10m $e10g
+  If $e10a
+    %op = 9
+  End
+  $e11 = Call mcp::eqseg(%cs, %n, K_M_PROMPTS_GET.off, K_M_PROMPTS_GET.len)
+  $e11m = CmpEq $e11 1
+  $e11g = CmpEq %op 0
+  $e11a = MaskAnd $e11m $e11g
+  If $e11a
+    %op = 10
+  End
+
+  $notif = CmpEq %op 1
+  $emit = MaskNot $notif
+  If $emit
+    _ = Call mcp::check_id(%0, %1)
+  End
+  $is_none = CmpEq %op 0
+  If $is_none
+    _ = Call mcp::emit_err(%0, %1, K_E_UNSUP.off, K_E_UNSUP.len)
+  End
+  $is_ping = CmpEq %op 2
+  If $is_ping
+    _ = Call mcp::emit_res(%0, %1, K_R_PING.off, K_R_PING.len)
+  End
+  $is_init = CmpEq %op 3
+  If $is_init
+    _ = Call mcp::emit_res(%0, %1, K_R_INIT.off, K_R_INIT.len)
+  End
+  $is_tl = CmpEq %op 4
+  If $is_tl
+    _ = Call mcp::emit_res(%0, %1, K_R_TOOLS.off, K_R_TOOLS.len)
+  End
+  $is_rl = CmpEq %op 5
+  If $is_rl
+    _ = Call mcp::emit_res(%0, %1, K_R_RES.off, K_R_RES.len)
+  End
+  $is_rt = CmpEq %op 6
+  If $is_rt
+    _ = Call mcp::emit_res(%0, %1, K_R_TMPL.off, K_R_TMPL.len)
+  End
+  $is_pl = CmpEq %op 7
+  If $is_pl
+    _ = Call mcp::emit_res(%0, %1, K_R_PROMPTS.off, K_R_PROMPTS.len)
+  End
+  $is_tc = CmpEq %op 8
+  If $is_tc
+    # tools/call: a missing `name` is -32602; a present name would dispatch a tool (not ported yet)
+    %nn = 1
+    %pv = Call mcp::findf(%0, %1, K_KEY_PARAMS.off, K_KEY_PARAMS.len)
+    $pv_ok = CmpGt %pv -1
+    If $pv_ok
+      %po = Call mcp::sliceobj(%pv, %1)
+      $po_ok = CmpGt %po -1
+      If $po_ok
+        %nm = Call mcp::getstr(%pv, %po, K_KEY_NAME.off, K_KEY_NAME.len)
+        $nm_bad = CmpEq %nm -2
+        If $nm_bad
+          _ = Call mcp::unsup()
+        End
+        $nm_has = CmpGt %nm -1
+        If $nm_has
+          %nn = 0
+          %q = Call mcp::strend(%nm, %po)
+          %n = Sub %q %nm
+          %cas = Call mcp::eqseg(%nm, %n, K_T_CAS.off, K_T_CAS.len)
+          $is_cas = CmpEq %cas 1
+          If $is_cas
+            _ = Call mcp::emit_res(%0, %1, K_R_CAS.off, K_R_CAS.len)
+          Else
+            _ = Call mcp::unsup()
+          End
+        End
+      End
+    End
+    $nn_go = CmpEq %nn 1
+    If $nn_go
+      _ = Call mcp::emit_err(%0, %1, K_E_NONAME.off, K_E_NONAME.len)
+    End
+  End
+  $is_ur = CmpEq %op 9
+  If $is_ur
+    _ = Call mcp::unsup()
+  End
+  $is_pg = CmpEq %op 10
+  If $is_pg
+    _ = Call mcp::unsup()
+  End
+End
+End 0
+
+# ---------------------------------------------------------------- entry
+
+#! mcp::main 0 all
+# main(): every line of stdin, trimmed; oversize lines get an error; blank lines are skipped
+$entry = Func mcp::main
+local %n = 0
+local %pos = 1
+local %e = 2
+local %s = 3
+local %t = 4
+local %ln = 5
+local %c = 6
+%n = RegionLen 0
+%pos = 0
+Block
+Loop
+$more = CmpLt %pos %n
+$stop = MaskNot $more
+BrIf $stop 1
+%e = %pos
+Block
+Loop
+$em = CmpLt %e %n
+$sx = MaskNot $em
+BrIf $sx 1
+%c = Call mcp::rd(%e)
+$isnl = CmpEq %c 10
+BrIf $isnl 1
+%e = Add %e 1
+Br 0
+End
+End
+%s = Call mcp::trim_s(%pos, %e)
+%t = Call mcp::trim_e(%s, %e)
+%ln = Sub %t %s
+$long = CmpGt %ln MAX_LINE
+If $long
+  _ = Call mcp::emit_err_null(K_E_OVER.off, K_E_OVER.len)
+Else
+  $empty = CmpEq %ln 0
+  $ne = MaskNot $empty
+  If $ne
+    _ = Call mcp::line(%s, %t)
+  End
+End
+%pos = Add %e 1
+Br 0
+End
+End
+_ = Call mcp::flush()
+SysExit 0
+End 0
+output $entry
