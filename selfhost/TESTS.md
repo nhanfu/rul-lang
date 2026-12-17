@@ -1,0 +1,105 @@
+# P11 WP-tests: conversion record of the Rust test files
+
+Scope (owner decision, PLAN.md): only tests that cover the compiler (front end, verifier, all
+backends, runtime for compiled programs, Tier 0, optimizer, check/build/run). Tests for tools
+(inspect, graph, trace, autotune, decompile, mcp, issue, bench) stay in place and are out of scope.
+
+## Method
+
+- Programs: every complete Rul program that a Rust test file embeds as a string literal
+  (`cap` header and a `node` or `output` line, no `{`/`}` format placeholders) is copied to
+  `selfhost/tests/conv/<test file stem>/<stem>_NNN.rul` by `selfhost/tests/conv/extract.py`.
+  Programs built at run time (`format!` templates, builder functions, parameter sweeps) are
+  not copied; each such file is marked partial or not converted below.
+- Expected results come only from the Rust oracle (`target/release/rul`), written by
+  `selfhost/golden/conv/make_cases.py`:
+  `cases.txt` (verdict of `rul check`; exit code and stdout/stderr of the `rul build` binary
+  run with empty stdin) and `red_cases.txt` (divergences, with the reason, from `red.txt`).
+- Gate: `selfhost/check_conv.py` runs the same programs through `asm`, `vfy` and `x64` (no Rust)
+  and compares verdict, exit code, stdout and stderr. It is part of the gate for each commit.
+- A divergence is recorded red first (`red.txt`), not in `cases.txt`, so the gate stays green
+  until the Rul side is fixed. `python3 -I selfhost/check_conv.py --red` shows each red row.
+- Not converted: test assertions that are not about program results (timing, ulimit, fuzz
+  generators, Rust-side API invariants). They are listed with the reason in the rows below.
+
+Counts so far: 58 programs in `cases.txt`: 55 green and 3 unsupported by the Rul toolchain
+(gate: `conv: 55 same, 0 different, 3 unsupported`). Red: 7 (`red_cases.txt`).
+
+## Gate and existing coverage (before P11)
+
+| Check | Covers (existing goldens) |
+|---|---|
+| `check_x64.sh` | x64 backend: `selfhost/tests/x64`, `m3-x64`, `col`, and `perf`/`bench`/`examples` (271 runs) |
+| `check_m8.sh` | runtime: sockets, channels, tasks, FFI (`selfhost/golden/m8`, 26 runs) |
+| `tier0/check_tier0.sh` | Tier 0 interpreter (26 programs `selfhost/tests/wp-tier0`) |
+| `check_vfy.sh` | verifier: 220 corpus images + 693 mutants (verdicts of `rul check`) |
+| `opt/check_opt.sh` | optimizer: 222 output images byte-exact, semantics, `optimize --json` |
+| `check_asm.sh` | assembler (not in gate): byte-exact `.rl` of the repo `.rul` corpus |
+| `check_cli.sh` | dispatcher (not in gate): 13 of 46 CLI cases |
+| `check_aarch64.sh` | AArch64 structure only; execution is PENDING-CI |
+| `check_windows.sh`, `check_macos.sh`, `check_m7.sh` | structure only; not in gate |
+
+## Per-file record
+
+Status: **converted** (all extractable programs green or red-recorded), **partial** (some
+programs converted; the rest has a reason), **not converted** (reason given),
+**out of scope** (tools track; left in place), **queued** (batch not yet run).
+
+| # | Test file | Scope | Behaviour | Covered by (existing) | Status | Reason / notes |
+|---|---|---|---|---|---|---|
+| 1 | src/v06_ownership_tests.rs | compiler (verifier, x64) | region typestate, frame rule, arena versions, RegionMove/Drop, Tier 0 == AOT | check_vfy (corpus), check_x64 (partial) | partial, batch 1 | 37 programs extracted: 31 green (verdict, and exit and output where Rust builds), 6 red (arena versions at If/Else/End: 020, 021, 028, 029; x64 SIGSEGV: 005, 033). Not converted: 3 `format!` programs (lines 133, 183, 1649), the `static_cost` and round-trip asserts (not program results), temp-dir paths |
+| 2 | src/v12_optimizer_bulk_tests.rs | compiler (optimizer, verifier, x64) | const pooling, DCE, remap, invalid input rejection, bulk u8 copy, branch fusion, loop bound | check_opt (222 images), check_x64 | partial, batch 1 | 13 literal programs: 9 green, 3 unsupported in x64 (opcode 02, 006-008), 1 red (003: entry arity under export table, mode issue). Not converted: parameterised bulk/loop programs built with `format!` and the timing/benchmark asserts |
+| 3 | src/tc_core3_tests.rs | compiler (front end, x64, Tier 0) | fn table, arity 0..4, call depth guard, Brainf*ck, exit suite, stack budget under ulimit | check_x64 (perf/v0_5_exit: brainfuck, fib, quicksort, sha256, sieve), check_tier0 | partial, batch 1 | 15 literal programs converted and green. Not converted: 64 `format!` templates (function-table and layout rejection cases built in Rust); the ulimit 64 stack check (host-dependent, not a program result) |
+| 4 | src/v13_intloop_tests.rs | compiler (AOT fast path) | counted map loop fast path, results equal Tier 0 over lengths, trap parity | check_x64 (loop_bound), check_tier0 | not converted, batch 1 | Programs come from a Rust builder (`Shape`, `Body`, `Case`) over 2 x 3 x 4 x 18 parameters; the builder is not ported. The fast-path detection itself is a Rust AOT detail with no Rul equivalent |
+| 5 | src/v06_data_dispatch_tests.rs | compiler (.rl format, const data, BrTable, CallIndirect, verifier) | .rl section codec, CAS, const data segments, dense BrTable, CallIndirect DoS checks | check_vfy (mutants), check_x64 (cdata, call_indirect) | not converted, batch 1 | 0 literal programs; 64 `format!` templates with `{sel}`-style parameters (BrTable selectors, index bounds) and the `.rl` byte-level codec/CAS asserts (hash and section layout, not a program result) |
+| 6 | src/compact_rul_tests.rs | compiler front end (compact syntax) + decompile | compact shorthand desugaring, lossless round-trip, Tier 0 == AOT | none | queued | mixed: decompile output format (WP-tools) is out; shorthand parsing and Tier 0/AOT parts are in |
+| 7 | src/tc_core4_tests.rs | compiler (x64, verifier) | 500+ program differential torture, keep-in-rax window, spilled frames, stack budget | check_x64 (partial) | queued | 87 `format!` generators; the torture suite needs a generator port |
+| 8 | src/v06_linker_tests.rs | link (verifier part in scope) | link_meta codec, verify_module, multi-module relocation | none | queued | linker is not in the owner's scope list (check/build/run); only verify_module rules are in scope |
+| 9 | src/v06_stdlib_tests.rs | compiler (stdlib under verifier and runtime) | stdlib vec and str_buf modules, exit programs linked | check_x64 (partial) | queued | |
+| 10 | src/v07_columnar_bridge_tests.rs | compiler (verifier, AOT AVX2) | RegionColumn bridge, Tier 0 == AOT AVX2, boolmask page boundary | check_x64 (col), check_vfy | queued | 28 literal programs; 88 `format!` |
+| 11 | src/v07_exit_tests.rs | compiler (exit programs, opcode catalog) | cat, wc, grep, csv_agg exit programs; opcode catalog vs spec | check_asm (opcode numbering) | queued | |
+| 12 | src/v07_fs_clock_args_tests.rs | compiler (runtime: fs, clock, args, codegen scaling) | capability bits, SysArgc/SysArgv, SysExit clamp, linear codegen | check_x64 (files, sys_exit, argc) | queued | codegen scaling is a timing assert, not converted |
+| 13 | src/v07_net_epoll_tests.rs | compiler (runtime: sockets, epoll) | IPv4/IPv6 TCP and UDP opcodes, epoll | check_m8 (sockets) | queued | |
+| 14 | src/v08_chan_tests.rs | compiler (runtime: channels) | bounded MPMC channels, close, Tier 0 == AOT | check_m8 (channels) | queued | |
+| 15 | src/v08_exit_tests.rs | compiler (runtime, HTTP server) | thread-per-core HTTP KV server, opcode catalog | check_m8 (partial) | queued | benchmark gate (Go/Axum) is a tools/bench item |
+| 16 | src/v08_stdlib_http_tests.rs | compiler (stdlib under runtime) | HTTP/1.1 parser, formatter, shard envelope | none | queued | |
+| 17 | src/v08_task_epoll_tests.rs | compiler (runtime: tasks, epoll) | TaskSpawn/Join/Self, SysCpuCount, epoll | check_m8 (tasks) | queued | |
+| 18 | src/v09_diagnostics_tests.rs | compiler (check diagnostics) + MCP | structured diagnostics codes and hints; MCP closed loop | none | queued | MCP part out of scope (tools) |
+| 19 | src/v09_exit_tests.rs | compiler (runtime, sqlite service) | sqlite HTTP service, close window, lock contention | check_m8 (partial) | queued | |
+| 20 | src/v09_ffi_aot_tier0_tests.rs | compiler (FFI, AOT, Tier 0) | libc/libm FFI bridge, Tier 0 vs AOT | check_m8 (ffi) | queued | |
+| 21 | src/v09_ffi_format_tests.rs | compiler (verifier, RLFF format, FFI opcodes) | CAP_FFI, RLFF v1, FfiBuf/FfiCall bounds | check_vfy (ffi_meta mutants) | queued | |
+| 22 | src/v09_rul50_tests.rs | bench corpus | RUL-50 corpus and oracle integrity | check_x64 (bench/rul50) | out of scope | bench track (WP-bench) |
+| 23 | src/v10_aarch64_tests.rs | compiler (AArch64 backend) | AArch64 ELF64 static and dynamic, NEON columnar | check_aarch64 (structure) | queued | execution PENDING-CI |
+| 24 | src/v10_conformance_tests.rs | compiler (conformance, both arches) | 64-program cross-arch conformance, .rl v1.0 freeze | check_x64, check_aarch64 | queued | |
+| 25 | src/v10_fuzz_tests.rs | compiler (verifier, reader, Tier 0) | adversarial byte fuzzing, differential structured fuzzing | check_vfy, check_reader | queued | fuzz generators (Rust RNG) need porting |
+| 26 | src/v10_mcp_rc2_tests.rs | MCP | rul-mcp server onboarding | check_mcp (not in gate) | out of scope | tools track (WP-mcp) |
+| 27 | src/v11_proof_window_record_slab_tests.rs | compiler (verifier, proof window, record, slab) | FuncProofBase, RUL-E093, record schema, slab ABA | check_vfy (partial) | queued | 25 literal programs; 63 `format!` |
+| 28 | src/v11_rlfx_shared_lib_tests.rs | compiler (shared library, RLFX) | RLFX codec, verifier, linker, dlopen traps, AArch64 ET_DYN | check_m7 (not in gate) | queued | |
+| 29 | src/v11_worker_ffi_pthread_tests.rs | compiler (FFI worker, pthread, AArch64 ELF64) | RLFF v2 worker_safe codec, ET_DYN epilogue ABA | check_m8 (partial) | queued | |
+| 30 | src/v12_client_protocols_tls_tests.rs | compiler (stdlib under runtime: json, http client, tls) | RFC 8259 tape, chunked, websocket, TLS loopback | none | queued | |
+| 31 | src/v12_macos_macho_kqueue_tests.rs | compiler (macOS backend) + CLI/MCP | arm64 Mach-O, no svc, kqueue ABI | check_macos (not in gate) | queued | MCP/CLI-fuzz part out (tools) |
+| 32 | src/v12_mcp_paths_lint_tests.rs | MCP and lint | MCP file paths, lint advisors, optimize rewrite | check_mcp (not in gate) | out of scope | tools track: lint needs decompile (WP-opt lint, WP-tools) |
+| 33 | src/v12_sqlite_stmt_stdlib_tests.rs | compiler (stdlib under runtime: sqlite_stmt) | sqlite statements, WAL, blob/NULL guards | check_m8 (partial) | queued | |
+| 34 | src/v12_stdlib_codecs_and_caps_tests.rs | compiler (stdlib: hex, base64, sha256; caps) | RFC vectors, large SQL and blobs, http client multi-MiB | check_x64 (partial) | queued | |
+| 35 | src/v12_windows_pe64_wsapoll_tests.rs | compiler (Windows PE64 backend) + CLI/MCP | PE32+ structure, imports, reuseport, host parity | check_windows (not in gate) | queued | MCP/CLI-fuzz part out (tools) |
+| 36 | src/v13_multicolumn_zonemap_tests.rs | compiler (engine: zone maps, multi-column) | zone-map pruning soundness, IEEE-754 edges, differential fuzz | none | queued | Tier 2 / engine.rs (WP-runtime, not in the Rul scope) |
+| 37 | src/v13_verified_program_tests.rs | compiler (VerifiedProgram, engine) | fail-closed verification, columnar parity, concurrency | none | queued | 4 literal programs; concurrency and zero-verify-tax parts are timing and threading asserts |
+| 38 | tests/cli_aarch64_v10.rs | compiler CLI (build --target) + installer | build target flags and rejection; install.sh extraction | none | queued | install.sh part is distribution, out |
+| 39 | tests/cli_autotune_cost_model.rs | autotune | RUL_TEST_COST_MODEL policy choice | check_tools (autotune) | out of scope | tools track |
+| 40 | tests/cli_chan_v08.rs | compiler CLI (channels, run --diff-ro, check) | scalar channels, Tier 0 vs AOT | check_m8 (channels) | queued | |
+| 41 | tests/cli_check_v06.rs | compiler CLI (check) | check inline static cost and --json; new scaffold | check_cli (partial) | queued | `new` is WP-cli, not in gate |
+| 42 | tests/cli_compact_rul.rs | decompile CLI + MCP | rul decompile --compact, MCP compact modes | none | out of scope | decompile and MCP (WP-tools) |
+| 43 | tests/cli_diagnostics_v09.rs | compiler CLI (check --module/--json, link JSON) | diagnostics JSON for check and link | none | queued | link part out of list |
+| 44 | tests/cli_exit_v07.rs | compiler CLI (run of linked exit programs) | four exit programs, diff-ro | check_x64 (partial) | queued | link step out of list |
+| 45 | tests/cli_exit_v08.rs | compiler CLI (build and run of HTTP KV server) | build and run of the server | check_m8 (partial) | queued | link step out of list |
+| 46 | tests/cli_exit_v09.rs | compiler CLI (check, build, run of sqlite service) | check, build, run | check_m8 (partial) | queued | link step out of list |
+| 47 | tests/cli_fs_v07.rs | compiler CLI (check --json capability_mask, run) | fs capability mask, run modes | check_cli (partial) | queued | |
+| 48 | tests/cli_graph.rs | graph | DOT, Mermaid, JSON exporter | check_tools (graph) | out of scope | tools track |
+| 49 | tests/cli_io_regions.rs | compiler CLI (run with I/O regions) | stdin and stdout forwarding through regions | check_cli (partial) | queued | |
+| 50 | tests/cli_link_v06.rs | link (run and check in scope) | link end to end, capability escalation | none | queued | link is not in the owner's list; run and check parts in scope |
+| 51 | tests/cli_optimize.rs | compiler CLI (optimize, build -O, link -O) | optimize flags, dead verify errors | check_opt (partial) | queued | |
+| 52 | tests/cli_report_issue.rs | issue | report-issue preview and submit | check_issue (not in gate) | out of scope | tools track (WP-issue) |
+| 53 | tests/cli_shared_lib_v11.rs | compiler CLI (shared library check, build, dlopen) + MCP | shared library check, build and dlopen; toolchain version | check_m7 (not in gate) | queued | MCP part out (tools); version is WP-cli |
+| 54 | tests/desktop_host_v12.rs | example desktop host app | builds desktop core and plugins, runs a Rust host | none | out of scope | example application harness (examples/desktop_host), not a compiler test; its compile step is covered by the shared-library rows |
+| 55 | tests/mcp_stdio_v10.rs | MCP | stdio server end to end, report-issue preview | check_mcp (not in gate) | out of scope | tools track (WP-mcp) |
+| 56 | tests/selfhost_rl_reader.rs | compiler front end (.rl reader) | selfhost reader equals Rust reader byte for byte | check_reader (483 images) | queued | this is the Rust test of the reader; check_reader is its Rul counterpart |
