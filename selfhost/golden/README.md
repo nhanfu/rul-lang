@@ -149,3 +149,7 @@ The mutants of this image (`vfy/mutants/selfhost/vfy.{1,2,3}.rl`) are stored fil
 (`selfhost/x64/gen.sh`). Added `asm/selfhost/tests/m3-x64/*.rl` (br_table, br_table_loop, call_indirect,
 call_indirect_oob, region_move), each `rul build` image. `asm/SHA256SUMS` updated for these six files.
 The asm check file list excludes `selfhost/x64/*` parts, which are not standalone programs.
+
+### reader row for the regenerated x64.rl
+
+`reader/cases.txt` row `asm/selfhost/x64.rl` set to 79b72299eae126bb14d6145b9035574daa07bff7a48446e5a23fb2b716ba44b4 (Rust dumper, readerdump), after the x64 golden was rebuilt.
