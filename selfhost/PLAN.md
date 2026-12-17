@@ -50,6 +50,23 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
 - **M2:** platform-neutral front end: f64 arenas, `br_table`, `call_table`, `RegionMove`,
   `record`, float constants. Source of truth: Rust `rul build` on the same program. Test each
   feature with a small program first (red, then green), then the corpus. Linux x86_64 only.
+  - M2 gate status (checked by running the scripts at 4bbaf98):
+    - `sh selfhost/bootstrap.sh`: `stage 2 == stage 3`.
+    - `check_vfy.sh`: corpus same=82 diff=0 unsupported=6; mutants same=270 diff=0 unsupported=18.
+      All 24 unsupported entries are the verifier's `unsupported ffi_meta section` (FFI, M8). They
+      are listed in `selfhost/golden/vfy/UNSUPPORTED.md`. M2-in-scope unsupported: 0.
+    - `check_x64.sh`: programs 163 same, 0 different, 13 unsupported (the `chan` and `ffi` directives,
+      and some opcodes; these are M3 or M8 work, not M2 gate items).
+    - `tests/m2-vfy/check_table.sh`: mutants same=51 diff=0 unsupported=0.
+    - Gather in Func, RegionColumn maskx outside a Func, and RegionColumn footprint violation:
+      `tests/m2-gather-rc/check.sh` gives same=30 diff=0 unsupported=0 on HEAD. Red on the verifier
+      before the fix (9ba046f): same=3 diff=0 unsupported=27. Verdicts come from `gen.sh` (Rust oracle).
+  - **Decision: `optimize` (`-O`) is not an M2 gate.** It is WP-opt, a separate package outside the
+    M2 list above. `selfhost/opt/check_opt.sh` is red on 9ba046f and still red at HEAD: bytes
+    same=148 diff=56; verifier on output accepted=198 unsupported=6 rejected=0; semantics
+    compared=183 different=0. The gap is byte-level only (the Rul optimizer's output differs from
+    the Rust optimizer's output), so M2 does not depend on it. Fixing it belongs to WP-opt; it was
+    not changed here.
 - **M3:** Linux x86_64 coverage of the same opcodes in `x64.rul`. Golden: `selfhost/golden/x64`.
   Programs that need FFI, sockets, channels, tasks or `c_export` stay as blockers until
   scheduled (see M8).
@@ -77,7 +94,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
 
   | WP | Rust source (lines) | Target in Rul |
   |---|---|---|
-  | WP-verify | verifier.rs (10,717) | M2 rest: ffi_meta, rule 13, opcodes 121/106/141 (in progress) |
+  | WP-verify | verifier.rs (10,717) | M2 rest: rule 13, opcodes 121/106/141 (in progress). `ffi_meta` is FFI, so M8 (see `selfhost/golden/vfy/UNSUPPORTED.md`) |
   | WP-x64 | aot.rs x86_64 part (24,351 shared) | M3 rest: arena, RegionColumn, remaining opcodes |
   | WP-arm | aot_aarch64.rs (18,668) | M4 AArch64 Linux |
   | WP-mac | aot_macos.rs (2,169) | M5 Mach-O + libSystem + code signature |
@@ -115,8 +132,11 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
 
 ## Open risks
 
-- Arena programs in the golden set are run without a data argument (expected exit 64). The real
-  path reads a data file from argv[1]. Fix the golden runs before M2 is judged complete.
+- Resolved for M2: the arena golden runs pass a data file as argv[1]. `selfhost/golden/x64/cases.txt`
+  rows for arena programs carry it (e.g. `bench/rul50/ref/RUL50-01.rul 1 0 arena/a8.bin`), and no row
+  exits 64 (exit codes present: 0, 63, 70-72, 74-76). Evidence: RUL50-01 built by Rul, run with no
+  argument, exits 64 with no output; run with `arena/a8.bin`, exits 0 and stdout equals the golden.
+  `check_x64.sh` reports 0 different.
 - Reduction order for f64 sums must match the Rust AOT bit for bit, or the comparison must
   define a tolerance explicitly.
 - `selfhost/x64.rul` is 2606 lines. Split it when M3 starts.
