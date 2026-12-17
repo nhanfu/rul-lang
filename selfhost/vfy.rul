@@ -177,8 +177,12 @@ const K_LOOP = 3
 const K_IF = 4
 const K_IFELSE = 5
 
-# control frame fields (F_SIZE words per frame in region 5)
-const F_SIZE = 16
+# control frame fields (F_SIZE words per frame in region 5). F_AE / F_AX: the arena versions at the
+# entry of the frame and at its first control exit (one word per arena, 64 arenas at most), so that
+# an Else or End joins the arena versions of both branches like verify_token_transition does in Rust.
+const F_SIZE = 144
+const F_AE = 16
+const F_AX = 80
 const F_KIND = 0
 const F_HDR = 1
 const F_RES = 2
@@ -1530,9 +1534,18 @@ func_region_effect func=vf::finish slots=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,1
 export func vf::emit 282
 proof auto rule=func_sig target=vf::emit lo=0 hi=0 witness=i64
 func_region_effect func=vf::emit slots=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18 pre=owned post=owned
-export func vf::main 283
+export func vf::main 286
 proof auto rule=func_sig target=vf::main lo=0 hi=0 witness=i64
 func_region_effect func=vf::main slots=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18 pre=owned post=owned
+export func vf::arena_save 283
+proof auto rule=func_sig target=vf::arena_save lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::arena_save slots=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18 pre=owned post=owned
+export func vf::arena_load 284
+proof auto rule=func_sig target=vf::arena_load lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::arena_load slots=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18 pre=owned post=owned
+export func vf::arena_check 285
+proof auto rule=func_sig target=vf::arena_check lo=1 hi=i64 witness=i64
+func_region_effect func=vf::arena_check slots=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18 pre=owned post=owned
 
 # ---------------------------------------------------------------- message output
 
@@ -5578,6 +5591,7 @@ _ = Call vf::cf_set($t, F_PREVLOOP, $pl)
 $s = RegionLoad i64x1 2 G_SSP
 _ = Call vf::cf_set($t, F_SCOPE, $s)
 _ = Call vf::cf_set($t, F_LOOPB, 0)
+_ = Call vf::arena_save($t, F_AE)
 RegionStore i64x1 2 G_CSP $need
 End $t
 
@@ -5590,6 +5604,7 @@ If $first
   _ = Call vf::cf_set(%0, F_XINIT, %1)
   _ = Call vf::cf_set(%0, F_XOWN, %2)
   _ = Call vf::cf_set(%0, F_XLEASE, %3)
+  _ = Call vf::arena_save(%0, F_AX)
   Return 0
 End
 $xi = Call vf::cf_get(%0, F_XINIT)
@@ -5609,6 +5624,7 @@ If $diff
   $n = Call vf::node()
   _ = Call vf::e_ts($n, 0)
 End
+_ = Call vf::arena_check(%0)
 End 0
 
 # join_cur(t): join frame `t` with the current state
@@ -5643,6 +5659,7 @@ $o = Call vf::cf_get(%0, F_EOWN)
 RegionStore i64x1 2 G_ROWN $o
 $l = Call vf::cf_get(%0, F_ELEASE)
 RegionStore i64x1 2 G_RLEASE $l
+_ = Call vf::arena_load(%0, F_AE)
 End 0
 
 # post_check(fid): a reachable Func exit must match the function's post state
@@ -8784,6 +8801,13 @@ If $yes
   RegionStore i64x1 2 G_ROWN $xo
   $xl = Call vf::cf_get(%0, F_XLEASE)
   RegionStore i64x1 2 G_RLEASE $xl
+  # the arena versions of the exit when the frame was entered reachable, else the entry versions
+  $er1 = CmpEq $er 1
+  If $er1
+    _ = Call vf::arena_load(%0, F_AX)
+  Else
+    _ = Call vf::arena_load(%0, F_AE)
+  End
   Return 0
 End
 RegionStore i64x1 2 G_REACH 0
@@ -8851,6 +8875,7 @@ If $both
   $ei = Call vf::cf_get($t, F_EINIT)
   $eo = Call vf::cf_get($t, F_EOWN)
   $el = Call vf::cf_get($t, F_ELEASE)
+  _ = Call vf::arena_load($t, F_AE)
   _ = Call vf::join($t, $ei, $eo, $el)
 End
 _ = Call vf::exit_state($t)
@@ -10313,6 +10338,81 @@ If $fail
   SysExit 4
 End
 %off = Add %off $w
+Br 0
+End
+End
+End 0
+
+# arena_save(t, base): the live arena versions (region 2, G_AVER + arena) into frame `t` at word `base` + arena
+Func vf::arena_save  # (2)
+local %a = 2
+%a = 0
+$na = RegionLoad i64x1 2 G_NA
+$fo = Mul %0 F_SIZE
+$fb = Add $fo %1
+Block
+Loop
+$go = CmpLt %a $na
+$st = MaskNot $go
+BrIf $st 1
+$src = Add %a G_AVER
+$v = RegionLoad i64x1 2 $src
+$dst = Add $fb %a
+RegionStore i64x1 5 $dst $v
+%a = Add %a 1
+Br 0
+End
+End
+End 0
+
+# arena_load(t, base): the live arena versions become the ones saved in frame `t` at word `base` + arena
+Func vf::arena_load  # (2)
+local %a = 2
+%a = 0
+$na = RegionLoad i64x1 2 G_NA
+$fo = Mul %0 F_SIZE
+$fb = Add $fo %1
+Block
+Loop
+$go = CmpLt %a $na
+$st = MaskNot $go
+BrIf $st 1
+$src = Add $fb %a
+$v = RegionLoad i64x1 5 $src
+$dst = Add %a G_AVER
+RegionStore i64x1 2 $dst $v
+%a = Add %a 1
+Br 0
+End
+End
+End 0
+
+# arena_check(t): the live arena versions must equal the exit versions saved in frame `t`; the first
+# arena (lowest index) that differs is StaleOrConsumedToken { arena_id, provided = live, expected = saved }
+Func vf::arena_check  # (1)
+local %a = 1
+%a = 0
+$na = RegionLoad i64x1 2 G_NA
+$fo = Mul %0 F_SIZE
+$fb = Add $fo F_AX
+Block
+Loop
+$go = CmpLt %a $na
+$st = MaskNot $go
+BrIf $st 1
+$ls = Add %a G_AVER
+$cur = RegionLoad i64x1 2 $ls
+$xs = Add $fb %a
+$exp = RegionLoad i64x1 5 $xs
+$cv = BitAnd $cur 65535
+$ev = BitAnd $exp 65535
+$same = CmpEq $cv $ev
+$diff = MaskNot $same
+If $diff
+  $n = Call vf::node()
+  _ = Call vf::e_stale($n, %a, $cv, $ev)
+End
+%a = Add %a 1
 Br 0
 End
 End
