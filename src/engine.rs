@@ -532,6 +532,8 @@ pub enum ExecError {
     UnsupportedOpcode(Opcode),
     /// Out-of-process `Tier 0` FFI bridge worker failed to spawn, link, or complete a foreign call.
     FfiBridgeFailed(String),
+    /// Malformed `RUL_TEST_COST_MODEL` value (test-only cost model of `autotune_schedule`).
+    CostModelInvalid(String),
 }
 
 impl fmt::Display for ExecError {
@@ -616,6 +618,7 @@ impl fmt::Display for ExecError {
                 write!(f, "opcode {op:?} is not yet supported in this execution tier")
             }
             Self::FfiBridgeFailed(msg) => write!(f, "Tier 0 FFI bridge failure: {msg}"),
+            Self::CostModelInvalid(msg) => write!(f, "invalid cost model: {msg}"),
         }
     }
 }
@@ -11718,6 +11721,39 @@ fn values_approx_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
     }
 }
 
+/// Test-only cost model of [`autotune_schedule`]: `RUL_TEST_COST_MODEL=Policy=ns,...` (for example
+/// `AutoL1Tile=400,SimdStream=100,MultiCore=900`) sets the exec time of every candidate of that
+/// policy, so the policy choice is deterministic. Unset (the default): the measured timings are used.
+const COST_MODEL_ENV: &str = "RUL_TEST_COST_MODEL";
+
+/// Reads [`COST_MODEL_ENV`]: `Ok(None)` when unset, otherwise the `(policy, exec_ns)` table.
+fn read_autotune_cost_model() -> Result<Option<Vec<(ExecPolicy, u64)>>, ExecError> {
+    let raw = match std::env::var(COST_MODEL_ENV) {
+        Ok(raw) => raw,
+        Err(std::env::VarError::NotPresent) => return Ok(None),
+        Err(e) => return Err(ExecError::CostModelInvalid(format!("{COST_MODEL_ENV}: {e}"))),
+    };
+    let mut table = Vec::new();
+    for item in raw.split(',') {
+        let bad = || {
+            ExecError::CostModelInvalid(format!(
+                "{COST_MODEL_ENV}: bad entry {item:?}, want Policy=ns"
+            ))
+        };
+        let (name, ns) = item.split_once('=').ok_or_else(bad)?;
+        let policy = match name.trim() {
+            "AutoL1Tile" => ExecPolicy::AutoL1Tile,
+            "SimdStream" => ExecPolicy::SimdStream,
+            "MultiCore" => ExecPolicy::MultiCore,
+            "GpuDma" => ExecPolicy::GpuDma,
+            _ => return Err(bad()),
+        };
+        let ns: u64 = ns.trim().parse().map_err(|_| bad())?;
+        table.push((policy, ns));
+    }
+    Ok(Some(table))
+}
+
 /// Automatically sweeps `ScheduleHint` policies (`AutoL1Tile`, `SimdStream`, `MultiCore`)
 /// against `execute_tier2_with_zonemap`, verifies differential equivalence against
 /// `execute_tier0_interpreter`, mutates `program` in-place with the winning schedule,
@@ -11727,6 +11763,7 @@ pub fn autotune_schedule(
     inputs: &[&[f64]],
     zonemap_a0: Option<&ArenaZoneMap>,
 ) -> Result<AutotuneReport, ExecError> {
+    let cost_model = read_autotune_cost_model()?;
     let baseline = execute_tier0_interpreter(program, inputs)?;
 
     let schedule_space = [
@@ -11763,25 +11800,44 @@ pub fn autotune_schedule(
                 observed: f64::NAN,
             });
         }
+        let mut telemetry = rep.telemetry;
+        if let Some(table) = &cost_model {
+            let exec_ns = table
+                .iter()
+                .find(|(p, _)| *p == sched.policy)
+                .map(|(_, ns)| *ns)
+                .ok_or_else(|| {
+                    ExecError::CostModelInvalid(format!(
+                        "{COST_MODEL_ENV}: no entry for {:?}",
+                        sched.policy
+                    ))
+                })?;
+            telemetry = build_telemetry(
+                telemetry.verify_ns,
+                exec_ns,
+                telemetry.elements_processed,
+                telemetry.intermediate_bytes_allocated,
+            );
+        }
 
         let is_better = match &best_telemetry {
             None => true,
             Some(prev) => {
-                rep.telemetry.reward_score > prev.reward_score
-                    || ((rep.telemetry.reward_score - prev.reward_score).abs() <= f64::EPSILON
-                        && rep.telemetry.exec_ns < prev.exec_ns)
+                telemetry.reward_score > prev.reward_score
+                    || ((telemetry.reward_score - prev.reward_score).abs() <= f64::EPSILON
+                        && telemetry.exec_ns < prev.exec_ns)
             }
         };
 
         if is_better {
             best_schedule = sched;
-            best_telemetry = Some(rep.telemetry);
+            best_telemetry = Some(telemetry);
         }
 
         candidates.push(AutotuneCandidate {
             policy: sched.policy,
             fusion_group: sched.fusion_group,
-            telemetry: rep.telemetry,
+            telemetry,
         });
     }
 
