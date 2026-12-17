@@ -1466,3 +1466,469 @@ Br 0
 End
 End
 End 0
+
+# ---------------------------------------------------------------- c_export (Section 5d, RLFX v1)
+
+# cx_u8(p, v): store the low 8 bits of `v` at offset `p` of the export table (region 16)
+Func as::cx_u8  # (2)
+$lo = BitAnd %1 255
+$lb = Cast u8x1 $lo
+RegionStore u8x1 16 %0 $lb
+End 0
+
+# cx_u16(p, v): store the low 16 bits of `v` little-endian at offset `p` of region 16
+Func as::cx_u16  # (2)
+$lo = BitAnd %1 255
+$lb = Cast u8x1 $lo
+RegionStore u8x1 16 %0 $lb
+$hi0 = ShrU %1 8
+$hi = BitAnd $hi0 255
+$hb = Cast u8x1 $hi
+$p1 = Add %0 1
+RegionStore u8x1 16 $p1 $hb
+End 0
+
+# cx_room(n): make region 16 at least `n` bytes long
+Func as::cx_room  # (1)
+$len = RegionLen 16
+$short = CmpLt $len %0
+If $short
+  _ = RegionGrow 16 65536
+End
+End 0
+
+# cx_same(p, s, n): 1 when export table bytes [p, p+n) equal source bytes [s, s+n)
+Func as::cx_same  # (3)
+local %k = 3
+%k = 0
+Block
+Loop
+$idone = CmpEq %k %2
+BrIf $idone 1
+$pa = Add %0 %k
+$sa = Add %1 %k
+$a = RegionLoad u8x1 16 $pa
+$b = RegionLoad u8x1 0 $sa
+$eq = CmpEq $a $b
+$ne = MaskNot $eq
+If $ne
+  Return 0
+End
+%k = Add %k 1
+Br 0
+End
+End
+End 1
+
+# cx_param(s, e): one c_export parameter `[s, e)`: i64 (0), f64 (1), buf_ro(<n>) (2) or
+# buf_mut(<n>) (3), region slot n in 0..=63. Returns kind | slot<<8, or -1.
+Func as::cx_param  # (2)
+local %st = 2
+local %sl = 3
+%st = 0
+%sl = 0
+$is64 = Call as::seq(%0, %1, K_CX_I64.off, K_CX_I64.len)
+$is64b = CmpEq $is64 1
+If $is64b
+  Return 0
+End
+$isf = Call as::seq(%0, %1, K_CX_F64.off, K_CX_F64.len)
+$isfb = CmpEq $isf 1
+If $isfb
+  Return 1
+End
+$ln = Sub %1 %0
+$short = CmpLt $ln 9
+If $short
+  Return -1
+End
+$ro = Add %0 7
+$isro = Call as::seq(%0, $ro, K_CX_BRO.off, K_CX_BRO.len)
+$isrob = CmpEq $isro 1
+If $isrob
+  %st = Add %0 7
+  %sl = 2
+End
+$mu = Add %0 8
+$ismu = Call as::seq(%0, $mu, K_CX_BMU.off, K_CX_BMU.len)
+$ismub = CmpEq $ismu 1
+If $ismub
+  %st = Add %0 8
+  %sl = 3
+End
+$nokind = CmpEq %sl 0
+If $nokind
+  Return -1
+End
+$cl = Sub %1 1
+$cc0 = RegionLoad u8x1 0 $cl
+$cc = Cast $cc0
+$cok = CmpEq $cc 41
+$cbad = MaskNot $cok
+If $cbad
+  Return -1
+End
+$slot = Call as::pu8(%st, $cl)
+$pok = RegionLoad i64x1 2 G_OK
+$pbad = CmpEq $pok 0
+If $pbad
+  Return -1
+End
+$big = CmpLt 63 $slot
+If $big
+  Return -1
+End
+$sh = Shl $slot 8
+$kr = BitOr %sl $sh
+End $kr
+
+# cx_ret(s, e): return kind of a c_export: void (0), i64 (1), f64 (2), or -1
+Func as::cx_ret  # (2)
+$v0 = Call as::seq(%0, %1, K_CX_VOID.off, K_CX_VOID.len)
+$v0b = CmpEq $v0 1
+If $v0b
+  Return 0
+End
+$v1 = Call as::seq(%0, %1, K_CX_I64.off, K_CX_I64.len)
+$v1b = CmpEq $v1 1
+If $v1b
+  Return 1
+End
+$v2 = Call as::seq(%0, %1, K_CX_F64.off, K_CX_F64.len)
+$v2b = CmpEq $v2 1
+If $v2b
+  Return 2
+End
+End -1
+
+# cx_params(v, e, base): the params value `[v, e)` of a c_export: `void`, `none`, `0` or an empty
+# value (no parameters), or comma-separated kinds. Writes the parameter kinds and buffer slots of
+# the record at `base` (params at base+4+i, bound slots at base+10+i). Returns the count, or -1.
+Func as::cx_params  # (3)
+local %c = 3
+local %a = 4
+local %b = 5
+local %q = 6
+local %k = 7
+local %mask = 8
+local %sl = 9
+local %pa = 10
+%c = 0
+%a = 0
+%b = 0
+%q = 0
+%k = 0
+%mask = 0
+%sl = 0
+%pa = 0
+$nv = Call as::seq(%0, %1, K_CX_VOID.off, K_CX_VOID.len)
+$nvb = CmpEq $nv 1
+If $nvb
+  Return 0
+End
+$nn = Call as::seq(%0, %1, K_CX_NONE.off, K_CX_NONE.len)
+$nnb = CmpEq $nn 1
+If $nnb
+  Return 0
+End
+$nz = Call as::seq(%0, %1, K_CX_ZERO.off, K_CX_ZERO.len)
+$nzb = CmpEq $nz 1
+If $nzb
+  Return 0
+End
+$empty = CmpEq %0 %1
+If $empty
+  Return 0
+End
+%a = %0
+Block
+Loop
+%q = Call as::find_ch(%a, %1, 44)
+$last = CmpLt %q 0
+If $last
+  %b = %1
+Else
+  %b = %q
+End
+$full = CmpLt 5 %c
+If $full
+  Return -1
+End
+%k = Call as::cx_param(%a, %b)
+$bad = CmpLt %k 0
+If $bad
+  Return -1
+End
+$kind = BitAnd %k 255
+$slot = ShrU %k 8
+$kb = Cast u8x1 $kind
+$pa = Add %2 4
+$pc = Add $pa %c
+RegionStore u8x1 16 $pc $kb
+$isbuf = CmpLt 1 $kind
+If $isbuf
+  $bit = Shl 1 $slot
+  $dup0 = BitAnd %mask $bit
+  $dup = CmpLt 0 $dup0
+  If $dup
+    Return -1
+  End
+  %mask = BitOr %mask $bit
+  $sb = Cast u8x1 $slot
+  $pb = Add %2 10
+  $pbc = Add $pb %c
+  RegionStore u8x1 16 $pbc $sb
+End
+%c = Add %c 1
+$more = CmpLt %b %1
+$stop = MaskNot $more
+BrIf $stop 1
+%a = Add %b 1
+Br 0
+End
+End
+End %c
+
+# dir_cexp(): `c_export <id> func=<n> sym="<c_symbol>" params=<void|p0,...> ret=<void|i64|f64>`.
+# The id is the next dense export index. The record (18 bytes + symbol, Section 5d) goes to
+# region 16 after the 12-byte RLFX header, which cx_finish writes. The image becomes RLFX v1
+# (minor = 1). The func id is numeric; a func name is not accepted yet.
+Func as::dir_cexp  # (0)
+local %nt = 0
+local %i = 1
+local %s = 2
+local %e = 3
+local %q = 4
+local %v = 5
+local %id = 6
+local %nx = 7
+local %hf = 8
+local %hs = 9
+local %hp = 10
+local %hr = 11
+local %fid = 12
+local %ss = 13
+local %se = 14
+local %base = 15
+local %cl = 16
+local %ret = 17
+local %j = 18
+local %pos = 19
+local %sl = 20
+local %lj = 21
+local %kk = 22
+%nt = RegionLoad i64x1 2 G_NT
+$few = CmpLt %nt 2
+If $few
+  _ = Call as::fail(K_E_CEXP.off, K_E_CEXP.len)
+End
+%s = Call as::ts(1)
+%e = Call as::te(1)
+%id = Call as::pu16(%s, %e)
+$iok = RegionLoad i64x1 2 G_OK
+$ibad = CmpEq $iok 0
+If $ibad
+  _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %e)
+End
+%nx = RegionLoad i64x1 2 G_NCX
+$dense = CmpEq %id %nx
+$nodense = MaskNot $dense
+If $nodense
+  _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %e)
+End
+$maxed = CmpLt 4095 %nx
+If $maxed
+  _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %e)
+End
+%base = RegionLoad i64x1 2 G_CXL
+$nob = CmpEq %base 0
+If $nob
+  %base = 12
+End
+$room = Add %base 146
+_ = Call as::cx_room($room)
+%hf = 0
+%hs = 0
+%hp = 0
+%hr = 0
+%fid = 0
+%ss = 0
+%se = 0
+%cl = 0
+%ret = 0
+%i = 2
+Block
+Loop
+$idone = CmpEq %i %nt
+BrIf $idone 1
+%s = Call as::ts(%i)
+%e = Call as::te(%i)
+%q = Call as::find_ch(%s, %e, 61)
+$noq = CmpLt %q 0
+If $noq
+  _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %e)
+End
+%v = Add %q 1
+$kf = Call as::seq(%s, %q, K_CX_FUNC.off, K_CX_FUNC.len)
+$kfb = CmpEq $kf 1
+If $kfb
+  %fid = Call as::pu16(%v, %e)
+  $fok = RegionLoad i64x1 2 G_OK
+  $fbad = CmpEq $fok 0
+  If $fbad
+    _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %e)
+  End
+  %hf = 1
+Else
+  $ks = Call as::seq(%s, %q, K_CX_SYM.off, K_CX_SYM.len)
+  $ksb = CmpEq $ks 1
+  If $ksb
+    $oks = Call as::ffi_str(%v, %e, 0)
+    $oks1 = CmpEq $oks 1
+    $bads = MaskNot $oks1
+    If $bads
+      _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %e)
+    End
+    %ss = Add %v 1
+    %se = Sub %e 1
+    %hs = 1
+  Else
+    $kp = Call as::seq(%s, %q, K_CX_PARAMS.off, K_CX_PARAMS.len)
+    $kpb = CmpEq $kp 1
+    If $kpb
+      %cl = Call as::cx_params(%v, %e, %base)
+      $badp = CmpLt %cl 0
+      If $badp
+        _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %e)
+      End
+      %hp = 1
+    Else
+      $kr = Call as::seq(%s, %q, K_CX_RET.off, K_CX_RET.len)
+      $krb = CmpEq $kr 1
+      If $krb
+        %ret = Call as::cx_ret(%v, %e)
+        $badr = CmpLt %ret 0
+        If $badr
+          _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %e)
+        End
+        %hr = 1
+      Else
+        _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %q)
+      End
+    End
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+$nf0 = CmpEq %hf 0
+$ns0 = CmpEq %hs 0
+$np0 = CmpEq %hp 0
+$nr0 = CmpEq %hr 0
+$m1 = MaskOr $nf0 $ns0
+$m2 = MaskOr $np0 $nr0
+$miss = MaskOr $m1 $m2
+If $miss
+  _ = Call as::fail(K_E_CEXP.off, K_E_CEXP.len)
+End
+%sl = Sub %se %ss
+$sl0 = CmpLt %sl 1
+$sl1 = CmpLt 128 %sl
+$slbad = MaskOr $sl0 $sl1
+If $slbad
+  _ = Call as::fail(K_E_CEXP.off, K_E_CEXP.len)
+End
+# no two exports may share a symbol name: walk the records written so far
+%j = 0
+%pos = 12
+Block
+Loop
+$jdone = CmpEq %j %nx
+BrIf $jdone 1
+$p16 = Add %pos 16
+$p17 = Add %pos 17
+$b0 = RegionLoad u8x1 16 $p16
+$b1 = RegionLoad u8x1 16 $p17
+$c0 = Cast $b0
+$c1 = Cast $b1
+$c1s = Shl $c1 8
+%lj = BitOr $c0 $c1s
+$samelen = CmpEq %lj %sl
+If $samelen
+  $pp = Add %pos 18
+  $dup = Call as::cx_same($pp, %ss, %sl)
+  $isdup = CmpEq $dup 1
+  If $isdup
+    _ = Call as::fail(K_E_CEXP.off, K_E_CEXP.len)
+  End
+End
+$np18 = Add %pos 18
+%pos = Add $np18 %lj
+%j = Add %j 1
+Br 0
+End
+End
+# record: symbol bytes, then the fixed fields
+%kk = 0
+Block
+Loop
+$kd = CmpEq %kk %sl
+BrIf $kd 1
+$src = Add %ss %kk
+$dst0 = Add %base 18
+$dst = Add $dst0 %kk
+$byte = RegionLoad u8x1 0 $src
+RegionStore u8x1 16 $dst $byte
+%kk = Add %kk 1
+Br 0
+End
+End
+_ = Call as::cx_u16(%base, %fid)
+$b2 = Add %base 2
+_ = Call as::cx_u8($b2, %cl)
+$b3 = Add %base 3
+_ = Call as::cx_u8($b3, %ret)
+$b16 = Add %base 16
+_ = Call as::cx_u16($b16, %sl)
+$nb = Add %base 18
+$nbl = Add $nb %sl
+RegionStore i64x1 2 G_CXL $nbl
+$nx1 = Add %nx 1
+RegionStore i64x1 2 G_NCX $nx1
+RegionStore i64x1 2 G_VER 1
+End 0
+
+# cx_finish(): the 12-byte RLFX v1 header at the start of region 16 (magic, version 1, flags 0,
+# export count, reserved zeros)
+Func as::cx_finish  # (0)
+_ = Call as::cx_u8(0, 82)
+_ = Call as::cx_u8(1, 76)
+_ = Call as::cx_u8(2, 70)
+_ = Call as::cx_u8(3, 88)
+_ = Call as::cx_u8(4, 1)
+_ = Call as::cx_u8(5, 0)
+$n = RegionLoad i64x1 2 G_NCX
+_ = Call as::cx_u16(6, $n)
+_ = Call as::cx_u8(8, 0)
+_ = Call as::cx_u8(9, 0)
+_ = Call as::cx_u8(10, 0)
+_ = Call as::cx_u8(11, 0)
+End 0
+
+# ins_cexp(p, n): copy the first `n` bytes of the export table (region 16) to output offset `p`
+Func as::ins_cexp  # (2)
+local %k = 2
+%k = 0
+Block
+Loop
+$kd = CmpEq %k %1
+BrIf $kd 1
+$src = RegionLoad u8x1 16 %k
+$dst = Add %0 %k
+RegionStore u8x1 1 $dst $src
+%k = Add %k 1
+Br 0
+End
+End
+End 0
