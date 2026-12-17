@@ -124,8 +124,13 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     Not done: `decompile` (`program_to_rul` and `program_to_compact_rul`, src/transpiler.rs, about
     2.5k lines; no Rul source, no check in check_tools.sh), `trace` (`trace_program`, not checked
     for determinism) and `autotune` (measures timings, so no fixed golden).
-  - WP-opt: partly done. `selfhost/opt/check_opt.sh`: bytes same=222 diff=0, semantics different=0,
-    exit 0. Not done: `lint_program` (src/optimizer.rs, `lint_ssa_unit`) and the JSON optimize report.
+  - WP-opt: partly done. `selfhost/opt/check_opt.sh`: bytes same=222 diff=0, verifier accepted=221
+    unsupported=1 rejected=0, semantics different=0, json report same=222 diff=0 fail=0, exit 0. The
+    JSON report (`optimize --json`) is done: golden `selfhost/golden/opt/json` (222 cases from the
+    Rust oracle, elapsed_ns removed; 62 with pooled>0, 26 with dead>0, 4 with sunk>0). Not done:
+    `lint_program` (src/optimizer.rs, `lint_ssa_unit`). Blocked: advisor 5 always calls
+    `program_to_rul` and `program_to_compact_rul` (optimizer.rs:3247-3251), which are the WP-tools
+    decompile code (src/transpiler.rs 703-1691 and 3317-3988), not yet in Rul. lint_ns is wall-clock.
   - WP-tests, WP-bench, WP-issue: not started.
   - WP-mcp: blocked on owner decisions D-1 (process spawn) and D-2 (path confinement), see
     `selfhost/design/mcp.md` section 8.
