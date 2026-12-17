@@ -604,3 +604,125 @@ RegionStore i64x1 12 $j1 $w1
 $na1 = Add %na 1
 RegionStore i64x1 2 G_NA $na1
 End 0
+
+# ch_num(s, e, max): a chan number (decimal, at most `max`), or fail
+Func as::ch_num  # (3)
+$v = Call as::pdig(%0, %1, 10)
+$ok = RegionLoad i64x1 2 G_OK
+$bad = CmpEq $ok 0
+$big = CmpLtU %2 $v
+$no = MaskOr $bad $big
+If $no
+  _ = Call as::fail_tok(K_E_CHAN.off, K_E_CHAN.len, %0, %1)
+End
+End $v
+
+# dir_chan(): `chan <slot> cap=<C> kind=i64|scalar|region:<elem> [max=<M>]`. One ChanDecl proof
+# entry (rule 13: target slot, lo capacity, hi max length, witness kind | elem << 8), appended in
+# file order like every proof. A region channel needs max=; a scalar channel's max is 0.
+Func as::dir_chan  # (0)
+local %nt = 0
+local %i = 1
+local %s = 2
+local %e = 3
+local %q = 4
+local %v = 5
+local %slot = 6
+local %cap = 7
+local %kind = 8
+local %elem = 9
+local %max = 10
+local %hascap = 11
+local %haskind = 12
+local %hasmax = 13
+local %cp = 14
+%nt = RegionLoad i64x1 2 G_NT
+$few = CmpLt %nt 2
+If $few
+  _ = Call as::fail(K_E_CHAN.off, K_E_CHAN.len)
+End
+%s = Call as::ts(1)
+%e = Call as::te(1)
+%slot = Call as::ch_num(%s, %e, 63)
+%hascap = 0
+%haskind = 0
+%hasmax = 0
+%cap = 0
+%kind = 0
+%elem = 0
+%max = 0
+%i = 2
+Block
+Loop
+$done = CmpEq %i %nt
+BrIf $done 1
+%s = Call as::ts(%i)
+%e = Call as::te(%i)
+%q = Call as::find_ch(%s, %e, 61)
+$noq = CmpLt %q 0
+If $noq
+  _ = Call as::fail_tok(K_E_CHAN.off, K_E_CHAN.len, %s, %e)
+End
+%v = Add %q 1
+$kcap = Call as::seq(%s, %q, K_CH_CAP.off, K_CH_CAP.len)
+$kc = CmpEq $kcap 1
+If $kc
+  %cap = Call as::ch_num(%v, %e, 65536)
+  %hascap = 1
+Else
+  $kkind = Call as::seq(%s, %q, K_CH_KIND.off, K_CH_KIND.len)
+  $kk = CmpEq $kkind 1
+  If $kk
+    $ki = Call as::seq(%v, %e, K_CH_I64.off, K_CH_I64.len)
+    $ks = Call as::seq(%v, %e, K_CH_SCALAR.off, K_CH_SCALAR.len)
+    $isi = BitOr $ki $ks
+    $isim = CmpLt 0 $isi
+    If $isim
+      %kind = 0
+      %elem = 2
+    Else
+      %cp = Call as::find_ch(%v, %e, 58)
+      $nocol = CmpLt %cp 0
+      If $nocol
+        _ = Call as::fail_tok(K_E_CHAN.off, K_E_CHAN.len, %v, %e)
+      End
+      $krg = Call as::seq(%v, %cp, K_CH_REGION.off, K_CH_REGION.len)
+      $norg = CmpEq $krg 0
+      If $norg
+        _ = Call as::fail_tok(K_E_CHAN.off, K_E_CHAN.len, %v, %e)
+      End
+      $ep = Add %cp 1
+      %kind = 1
+      %elem = Call as::elem($ep, %e)
+    End
+    %haskind = 1
+  Else
+    $kmax = Call as::seq(%s, %q, K_CH_MAX.off, K_CH_MAX.len)
+    $km = CmpEq $kmax 1
+    If $km
+      %max = Call as::ch_num(%v, %e, U32MAX)
+      %hasmax = 1
+    Else
+      _ = Call as::fail_tok(K_E_CHAN.off, K_E_CHAN.len, %s, %q)
+    End
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+$nocap = CmpEq %hascap 0
+$nokind = CmpEq %haskind 0
+$regnomax = CmpEq %hasmax 0
+$isreg = CmpEq %kind 1
+$badreg = MaskAnd $isreg $regnomax
+$bad1 = MaskOr $nocap $nokind
+$bad2 = MaskOr $bad1 $badreg
+If $bad2
+  _ = Call as::fail(K_E_CHAN.off, K_E_CHAN.len)
+End
+%elem = Shl %elem 8
+$wit = BitOr %kind %elem
+$w = Call as::hw(%max, $wit)
+_ = Call as::proof_push(13, %slot, %cap, $w)
+End 0
