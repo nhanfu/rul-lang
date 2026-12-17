@@ -5,7 +5,9 @@
 #   red_cases.txt: the same for the programs in red.txt, with the reason as a 4th column
 #     verdict: accept | verify: <first verify error line> | parse   (rul check, Rust)
 #     exit:    exit code of the Rust AOT binary (rul build, run with empty stdin), or - (not accept, or no binary)
-#   out/<stem>/<name>.stdout and .stderr: the output of that binary (only when exit is not -)
+#   out/<stem>/<name>.stdout and .stderr: the output of that binary (only when exit is not -).
+#     The binary path in stderr is written as BIN (the loader and panics name the path).
+#   nondet.txt: programs whose binary gives different output in two runs (clock, addresses); not compared.
 # Programs listed in red.txt (known divergences, see TESTS.md) are written to red_cases.txt, not cases.txt.
 # Usage: python3 -I selfhost/golden/conv/make_cases.py   (needs target/release/rul; run with the repo as cwd)
 import glob, os, shutil, subprocess, sys, tempfile
@@ -30,6 +32,7 @@ if os.path.isdir(out_root):
     shutil.rmtree(out_root)
 lines = []
 red_lines = []
+nondet = []
 n_accept = n_parse = n_verify = n_run = 0
 for src in sorted(glob.glob(os.path.join(R, 'selfhost', 'tests', 'conv', '*', '*.rul'))):
     rel = os.path.relpath(src, R)
@@ -51,6 +54,11 @@ for src in sorted(glob.glob(os.path.join(R, 'selfhost', 'tests', 'conv', '*', '*
             brc, _, _ = run([RUST, 'build', 'p.rul'], d)
             if brc == 0:
                 xrc, xo, xe = run(['./build/p'], d, stdin=b'')
+                yrc, yo, ye = run(['./build/p'], d, stdin=b'')
+                if (xrc, xo, xe) != (yrc, yo, ye):
+                    nondet.append(f'{rel}\toutput differs between two runs of the Rust binary')
+                    continue
+                xe = xe.replace(b'./build/p', b'BIN')
                 if xrc != 'timeout':
                     exit_col = str(xrc); n_run += 1
                     od = os.path.join(out_root, stem)
@@ -63,6 +71,9 @@ for src in sorted(glob.glob(os.path.join(R, 'selfhost', 'tests', 'conv', '*', '*
         lines.append(f'{rel}\t{verdict}\t{exit_col}')
 with open(os.path.join(G, 'cases.txt'), 'w', encoding='utf-8') as f:
     f.write('\n'.join(lines) + '\n')
+with open(os.path.join(G, 'nondet.txt'), 'w', encoding='utf-8') as f:
+    f.write('# Programs whose Rust binary output differs between two runs. Not compared. Columns: <relpath> TAB reason\n')
+    f.write(''.join(x + '\n' for x in nondet))
 with open(os.path.join(G, 'red_cases.txt'), 'w', encoding='utf-8') as f:
     f.write('\n'.join(red_lines) + ('\n' if red_lines else ''))
-print(f'cases: {len(lines)} (accept {n_accept}, verify {n_verify}, parse {n_parse}; with binary {n_run}); red: {len(red_lines)}')
+print(f'cases: {len(lines)} (accept {n_accept}, verify {n_verify}, parse {n_parse}; with binary {n_run}); red: {len(red_lines)}; nondet: {len(nondet)}')

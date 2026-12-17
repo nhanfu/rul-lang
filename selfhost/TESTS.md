@@ -22,8 +22,38 @@ backends, runtime for compiled programs, Tier 0, optimizer, check/build/run). Te
 - Not converted: test assertions that are not about program results (timing, ulimit, fuzz
   generators, Rust-side API invariants). They are listed with the reason in the rows below.
 
-Counts so far: 60 programs in `cases.txt`: 57 green and 3 unsupported by the Rul toolchain
-(gate: `conv: 57 same, 0 different, 3 unsupported`). Red: 5 (`red_cases.txt`).
+Counts so far (batches 1-2): 220 programs green, 23 unsupported by the Rul toolchain (gate:
+`conv: 220 same, 0 different, 23 unsupported`); 14 red (`red_cases.txt`); 2 non-deterministic
+(`nondet.txt`), not compared.
+
+## Fixes made during P11 (each with its commit)
+
+- x64 `RegionMove` (selfhost/x64.rul `cg::g_rmove`): zeroed the source base, so a later `RegionNew`
+  on that slot wrote to address 0 (SIGSEGV). Now base and max are swapped and the source length
+  is 0. Converted programs 005 and 033 of v06_ownership_tests were red and are green.
+- Verifier `UnknownFfiImport` text (selfhost/vfy/msgs.txt): the text ended with `(`, which
+  `e_n1` adds too, so the message was `UnknownFfiImport((1)`. Now `UnknownFfiImport(1)`.
+- Verifier channel link checks (selfhost/vfy/4_scan.rul `vf::scan_link`): an exported chan was
+  always rejected, and an imported chan was always rejected with the wrong error. Now: presence
+  check (`export/import chan references non-existent channel slot`), duplicate import check, and
+  `cannot export an imported channel slot`, as in src/verifier.rs. A program whose imports are
+  unresolved reports `UnresolvedImport` as Rust does.
+
+## Open red items (not in the gate, see red.txt and red_cases.txt)
+
+- Verifier arena versions across If/Else/End (v06_ownership 020, 021, 028, 029): the Rul verifier
+  does not restore or join arena versions per control frame (Rust uses an ArenaVersionTrie with
+  exit and entry roots). Needs a per-frame arena snapshot in selfhost/vfy/5_state.rul and
+  7_control.rul, and the same error order as Rust.
+- Entry arity with an export table (v12_optimizer_bulk 003): the Rul verifier skips the entry arity
+  rule whenever an export table exists (shared-library mode). Rust `rul check` runs Program mode
+  and rejects. The Rul verifier has no mode input, so this needs a mode argument.
+- Export of an exported func followed by an exported chan (v09_ffi_format 042): the Rul verifier
+  reports `cannot export an imported channel slot` with no import entries. The import mask
+  `%imc` reads nonzero after the first loop of `vf::scan_link`. Root cause not found; a
+  synthetic large-function test did not reproduce it.
+- Channel values (v08_chan 035, 039, 041) and task exits 75 (v08_task_epoll 027, 032, 037) in the
+  x64 binaries; asm parse-level channel checks (v08_chan 002, 005).
 
 ## Gate and existing coverage (before P11)
 
@@ -58,16 +88,16 @@ programs converted; the rest has a reason), **not converted** (reason given),
 | 9 | src/v06_stdlib_tests.rs | compiler (stdlib under verifier and runtime) | stdlib vec and str_buf modules, exit programs linked | check_x64 (partial) | queued | |
 | 10 | src/v07_columnar_bridge_tests.rs | compiler (verifier, AOT AVX2) | RegionColumn bridge, Tier 0 == AOT AVX2, boolmask page boundary | check_x64 (col), check_vfy | queued | 28 literal programs; 88 `format!` |
 | 11 | src/v07_exit_tests.rs | compiler (exit programs, opcode catalog) | cat, wc, grep, csv_agg exit programs; opcode catalog vs spec | check_asm (opcode numbering) | queued | |
-| 12 | src/v07_fs_clock_args_tests.rs | compiler (runtime: fs, clock, args, codegen scaling) | capability bits, SysArgc/SysArgv, SysExit clamp, linear codegen | check_x64 (files, sys_exit, argc) | queued | codegen scaling is a timing assert, not converted |
-| 13 | src/v07_net_epoll_tests.rs | compiler (runtime: sockets, epoll) | IPv4/IPv6 TCP and UDP opcodes, epoll | check_m8 (sockets) | queued | |
-| 14 | src/v08_chan_tests.rs | compiler (runtime: channels) | bounded MPMC channels, close, Tier 0 == AOT | check_m8 (channels) | queued | |
+| 12 | src/v07_fs_clock_args_tests.rs | compiler (runtime: fs, clock, args, codegen scaling) | capability bits, SysArgc/SysArgv, SysExit clamp, linear codegen | check_x64 (files, sys_exit, argc) | partial, batch 2 | 33 programs: 30 green, 2 unsupported (`ConstF64` in scalar code), 1 non-deterministic (clock, not compared: nondet.txt). Not converted: 46 `format!` programs (capability and argument cases) and the codegen scaling assert (timing) |
+| 13 | src/v07_net_epoll_tests.rs | compiler (runtime: sockets, epoll) | IPv4/IPv6 TCP and UDP opcodes, epoll | check_m8 (sockets) | partial, batch 2 | 32 programs, all green. Not converted: 73 `format!` programs (socket and epoll parameter sweeps, run in Rust with the loopback address) |
+| 14 | src/v08_chan_tests.rs | compiler (runtime: channels) | bounded MPMC channels, close, Tier 0 == AOT | check_m8 (channels) | partial, batch 2 | 43 programs: 36 green, 2 unsupported (`ConstF64`; an x64 compile failure with exit 71 and no message on the region-u8 channel), 5 red: 002 and 005 (asm rejects channel slot and capacity at parse level, Rust reports InvalidChanDecl from the verifier), 035, 039, 041 (channel values differ). Not converted: 37 `format!` programs |
 | 15 | src/v08_exit_tests.rs | compiler (runtime, HTTP server) | thread-per-core HTTP KV server, opcode catalog | check_m8 (partial) | queued | benchmark gate (Go/Axum) is a tools/bench item |
 | 16 | src/v08_stdlib_http_tests.rs | compiler (stdlib under runtime) | HTTP/1.1 parser, formatter, shard envelope | none | queued | |
-| 17 | src/v08_task_epoll_tests.rs | compiler (runtime: tasks, epoll) | TaskSpawn/Join/Self, SysCpuCount, epoll | check_m8 (tasks) | queued | |
+| 17 | src/v08_task_epoll_tests.rs | compiler (runtime: tasks, epoll) | TaskSpawn/Join/Self, SysCpuCount, epoll | check_m8 (tasks) | partial, batch 2 | 38 programs: 21 green, 14 unsupported in the Rul verifier (opcodes 139-144, the channel and task ops), 3 red: 027, 032, 037 (x64 binary exits 75, Rust exits 0 or 71). Not converted: 98 `format!` programs |
 | 18 | src/v09_diagnostics_tests.rs | compiler (check diagnostics) + MCP | structured diagnostics codes and hints; MCP closed loop | none | queued | MCP part out of scope (tools) |
 | 19 | src/v09_exit_tests.rs | compiler (runtime, sqlite service) | sqlite HTTP service, close window, lock contention | check_m8 (partial) | queued | |
 | 20 | src/v09_ffi_aot_tier0_tests.rs | compiler (FFI, AOT, Tier 0) | libc/libm FFI bridge, Tier 0 vs AOT | check_m8 (ffi) | queued | |
-| 21 | src/v09_ffi_format_tests.rs | compiler (verifier, RLFF format, FFI opcodes) | CAP_FFI, RLFF v1, FfiBuf/FfiCall bounds | check_vfy (ffi_meta mutants) | queued | |
+| 21 | src/v09_ffi_format_tests.rs | compiler (verifier, RLFF format, FFI opcodes) | CAP_FFI, RLFF v1, FfiBuf/FfiCall bounds | check_vfy (ffi_meta mutants) | partial, batch 2 | 48 programs: 44 green, 2 unsupported (`ConstF64`), 1 red (042: export chan false positive), 1 non-deterministic (clock, nondet.txt). The FFI calls run only as error paths: both sides fail with the same undefined-symbol message (the binary path in stderr is written as BIN). Not converted: 35 `format!` programs and the FFI calls that need the real libraries |
 | 22 | src/v09_rul50_tests.rs | bench corpus | RUL-50 corpus and oracle integrity | check_x64 (bench/rul50) | out of scope | bench track (WP-bench) |
 | 23 | src/v10_aarch64_tests.rs | compiler (AArch64 backend) | AArch64 ELF64 static and dynamic, NEON columnar | check_aarch64 (structure) | queued | execution PENDING-CI |
 | 24 | src/v10_conformance_tests.rs | compiler (conformance, both arches) | 64-program cross-arch conformance, .rl v1.0 freeze | check_x64, check_aarch64 | queued | |

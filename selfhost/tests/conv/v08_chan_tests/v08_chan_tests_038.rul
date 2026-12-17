@@ -1,0 +1,113 @@
+
+cap TASK|DIVERGE
+chan 0 cap=4 kind=region:u8 max=32
+chan 1 cap=4 kind=region:i64 max=32
+chan 2 cap=4 kind=region:f64 max=32
+chan 3 cap=4 kind=region:mask max=32
+proof 5 rule=region_decl target=0 lo=0 hi=16 witness=u8:plain
+proof 6 rule=region_decl target=1 lo=0 hi=64 witness=u8:plain
+proof 7 rule=region_decl target=2 lo=0 hi=16 witness=i64:plain
+proof 8 rule=region_decl target=3 lo=0 hi=64 witness=i64:plain
+proof 9 rule=region_decl target=4 lo=0 hi=16 witness=f64:plain
+proof 10 rule=region_decl target=5 lo=0 hi=64 witness=f64:plain
+proof 11 rule=region_decl target=6 lo=0 hi=16 witness=bool:plain
+proof 12 rule=region_decl target=7 lo=0 hi=64 witness=bool:plain
+proof 13 rule=func_sig target=0 lo=0 hi=0 witness=f64
+proof 14 rule=func_sig target=1 lo=0 hi=0 witness=i64
+proof 15 rule=func_region_effect func=0 slot=5 pre=owned post=owned
+proof 16 rule=func_region_effect func=1 slot=0 pre=owned post=moved
+proof 17 rule=func_region_effect func=1 slot=1 pre=owned post=moved
+proof 18 rule=func_region_effect func=1 slot=2 pre=owned post=moved
+proof 19 rule=func_region_effect func=1 slot=3 pre=owned post=owned
+proof 20 rule=func_region_effect func=1 slot=4 pre=owned post=moved
+proof 21 rule=func_region_effect func=1 slot=5 pre=owned post=owned
+proof 22 rule=func_region_effect func=1 slot=6 pre=owned post=moved
+proof 23 rule=func_region_effect func=1 slot=7 pre=owned post=owned
+# Func 0: AVX2 Columnar Kernel doubling every f64 in received region 5 and returning ReduceSum
+node $kern = Func f64x1 a=0 b=0
+node $col = RegionColumn f64x4 a=5 b=none
+node $two_f = ConstF64 f64x1 const=2.0
+node $dbl = Mul f64x4 a=$col b=$two_f
+node $wst = RegionColumnStore f64x4 a=5 b=none c=$dbl
+node $sum = ReduceSum f64x1 a=$dbl b=0
+node $kret = Return f64x1 a=$sum b=0
+node $kend = End f64x1 a=0 b=0
+# Func 1: entry function transferring U8, I64, F64, BoolMask regions through channels
+node $main = Func i64x1 a=1 b=0
+node $i0 = ConstI64 i64x1 const_i64=0
+node $i1 = ConstI64 i64x1 const_i64=1
+node $i2 = ConstI64 i64x1 const_i64=2
+node $i3 = ConstI64 i64x1 const_i64=3
+node $i4 = ConstI64 i64x1 const_i64=4
+node $i8 = ConstI64 i64x1 const_i64=8
+# U8 region 0 -> chan 0 -> region 1, grow +4, load, drop
+node $u8_new = RegionNew u8x1 a=0 b=$i2
+node $u8_v0 = Cast u8x1 a=$i4 b=0
+node $u8_v1 = Cast u8x1 a=$i8 b=0
+node $u8_s0 = RegionStore u8x1 a=0 b=$i0 c=$u8_v0
+node $u8_s1 = RegionStore u8x1 a=0 b=$i1 c=$u8_v1
+node $u8_send = ChanSend i64x1 a=0 b=0
+node $u8_drop_dst = RegionDrop u8x1 a=1 b=0
+node $u8_recv = ChanRecv i64x1 a=0 b=1
+node $u8_grow = RegionGrow i64x1 a=1 b=$i4
+node $u8_l0 = RegionLoad u8x1 a=1 b=$i0
+node $u8_l1 = RegionLoad u8x1 a=1 b=$i1
+node $u8_l0i = Cast i64x1 a=$u8_l0 b=0
+node $u8_l1i = Cast i64x1 a=$u8_l1 b=0
+node $u8_drop_fin = RegionDrop u8x1 a=1 b=0
+# I64 region 2 -> chan 1 -> region 3, grow +30 (beyond src max_len=16 up to dst max_len=64!)
+node $i64_new = RegionNew i64x1 a=2 b=$i2
+node $i64_val = ConstI64 i64x1 const_i64=1000
+node $i64_s0 = RegionStore i64x1 a=2 b=$i0 c=$i64_val
+node $i64_send = ChanSend i64x1 a=1 b=2
+node $i64_drop_dst = RegionDrop i64x1 a=3 b=0
+node $i64_recv = ChanTryRecv i64x1 a=1 b=3
+node $add30 = ConstI64 i64x1 const_i64=30
+node $i64_grow = RegionGrow i64x1 a=3 b=$add30
+node $idx31 = ConstI64 i64x1 const_i64=31
+node $val77 = ConstI64 i64x1 const_i64=77
+node $i64_s31 = RegionStore i64x1 a=3 b=$idx31 c=$val77
+node $i64_l0 = RegionLoad i64x1 a=3 b=$i0
+node $i64_l31 = RegionLoad i64x1 a=3 b=$idx31
+# F64 region 4 (len=8) -> chan 2 -> region 5, run AVX2 columnar kernel Func 0!
+node $f64_new = RegionNew f64x1 a=4 b=$i8
+node $fv0 = ConstF64 f64x1 const=3.0
+node $fv1 = ConstF64 f64x1 const=7.0
+node $f64_s0 = RegionStore f64x1 a=4 b=$i0 c=$fv0
+node $f64_s1 = RegionStore f64x1 a=4 b=$i1 c=$fv1
+node $f64_send = ChanSend i64x1 a=2 b=4
+node $f64_drop_dst = RegionDrop f64x1 a=5 b=0
+node $f64_recv = ChanRecv i64x1 a=2 b=5
+node $ksum = Call f64x1 a=0 b=none c=none
+node $ksum_i = Cast i64x1 a=$ksum b=0
+node $f64_after0 = RegionLoad f64x1 a=5 b=$i0
+node $f64_after0_i = Cast i64x1 a=$f64_after0 b=0
+# BoolMask region 6 -> chan 3 -> region 7
+node $m_new = RegionNew maskx1 a=6 b=$i2
+node $tmask = CmpEq maskx1 a=$i1 b=$i1
+node $m_s1 = RegionStore maskx1 a=6 b=$i1 c=$tmask
+node $m_send = ChanSend i64x1 a=3 b=6
+node $m_drop_dst = RegionDrop maskx1 a=7 b=0
+node $m_recv = ChanRecv i64x1 a=3 b=7
+node $m_l0 = RegionLoad maskx1 a=7 b=$i0
+node $m_l1 = RegionLoad maskx1 a=7 b=$i1
+node $m_l0i = Cast i64x1 a=$m_l0 b=0
+node $m_l1i = Cast i64x1 a=$m_l1 b=0
+# Sum everything:
+# u8: 4 + 8 + grow_len(6) = 18
+# i64: 1000 + 77 + grow_len(32) = 1109
+# f64: ksum((3+7)*2 = 20) + after0(6) = 26
+# mask: 0 + 1 = 1
+# Total = 18 + 1109 + 26 + 1 = 1154
+node $t0 = Add i64x1 a=$u8_l0i b=$u8_l1i
+node $t1 = Add i64x1 a=$t0 b=$u8_grow
+node $t2 = Add i64x1 a=$i64_l0 b=$i64_l31
+node $t3 = Add i64x1 a=$t2 b=$i64_grow
+node $t4 = Add i64x1 a=$ksum_i b=$f64_after0_i
+node $t5 = Add i64x1 a=$m_l0i b=$m_l1i
+node $s01 = Add i64x1 a=$t1 b=$t3
+node $s23 = Add i64x1 a=$t4 b=$t5
+node $tot = Add i64x1 a=$s01 b=$s23
+node $ret = Return i64x1 a=$tot b=0
+node $end = End i64x1 a=0 b=0
+output $main

@@ -59,6 +59,7 @@ for rel, want, want_exit in entries:
             unsup += 1; print(f'UNSUP {rel}: x64: {first(xerr)}'); continue
         xb = os.path.join(d, 'bin'); open(xb, 'wb').write(xbin); os.chmod(xb, 0o755)
         rrc, ro, re_ = run([xb], d, stdin=b'')
+        re_ = re_.replace(xb.encode(), b'BIN')
         od = os.path.join(G, 'out', stem)
         eo = open(os.path.join(od, name + '.stdout'), 'rb').read()
         ee = open(os.path.join(od, name + '.stderr'), 'rb').read()
