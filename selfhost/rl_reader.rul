@@ -1,0 +1,840 @@
+# selfhost/rl_reader.rul: the `.rl` reader of the Rul compiler, written in Rul.
+#
+# Port of `RulProgram::from_rl_bytes` (src/bytecode.rs) and the frame decoders it calls
+# (`ArenaDescriptor`, `ProofEntry`, `NodeFrame`, `TypeLane`, `ScheduleHint`, `TokenOp`,
+# `Opcode`, `ProofRuleKind`). It reads one `.rl` image on stdin, checks it exactly like the
+# Rust reader (same accept/reject decision, same first error, same error values, same
+# canonical FNV-1a graph hash), and prints a text dump of the decoded program on stdout.
+# The Rust reference that prints the same dump is `tests/selfhost_rl_reader.rs`; both
+# outputs must match byte for byte.
+#
+# Dump format (all numbers are fixed-width lowercase hex):
+#   rl 01 <minor:2>
+#   hash <graph_hash:16> cap <capability_mask:16> output <output_node:8>
+#   counts <arenas:8> <proofs:8> <nodes:8>
+#   bytes <const:8> <link:8> <ffi:8> <export:8>
+#   A <arena_id:8> <element_count:8> <elem:2> <width:2> <mutable:2> <alignment:4> <initial_version:4>
+#   P <rule_kind:4> <target_arena:4> <bound_lo:8> <bound_hi:8> <witness_node:8>
+#   N <opcode:2> <elem:2> <width:2> <fusion_group:2> <policy:2> <proof_idx:2> <token_mode:2> <token_arena:4> <token_version:4> <in_a:8> <in_b:8>
+#   S const|link|ffi|export <len:8>, then the section bytes, 32 per line
+#   end
+# On a rejected image the only output is one line `ERR <RulFormatError variant> [values:16]`
+# and the exit code is 1.
+#
+# Regions: slot 0 = stdin image (u8:input), slot 1 = stdout buffer, slot 2 = globals
+# ([0] = bytes used in the stdout buffer).
+
+cap STDIO|DIVERGE
+default fg=0 pol=l1
+const OUT_CAP = 65536
+const FNV_BASIS = -3750763034362895579
+const FNV_PRIME = 0x100000001b3
+
+export func rl::b8 0
+export func rl::b16 1
+export func rl::b32 2
+export func rl::b64 3
+export func rl::flush 4
+export func rl::putc 5
+export func rl::hx 6
+export func rl::puts 7
+export func rl::hexdump 8
+export func rl::section 9
+export func rl::err0 10
+export func rl::err1 11
+export func rl::err2 12
+export func rl::fnv 13
+export func rl::fnvq 14
+export func rl::main 15
+
+proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
+proof 2 rule=region_decl target=1 lo=OUT_CAP hi=OUT_CAP witness=u8:plain
+proof 3 rule=region_decl target=2 lo=8 hi=8 witness=i64:plain
+proof 4 rule=func_sig target=rl::b8 lo=1 hi=i64 witness=i64
+proof 5 rule=func_sig target=rl::b16 lo=1 hi=i64 witness=i64
+proof 6 rule=func_sig target=rl::b32 lo=1 hi=i64 witness=i64
+proof 7 rule=func_sig target=rl::b64 lo=1 hi=i64 witness=i64
+proof 8 rule=func_sig target=rl::flush lo=0 hi=0 witness=i64
+proof 9 rule=func_sig target=rl::putc lo=1 hi=i64 witness=i64
+proof 10 rule=func_sig target=rl::hx lo=2 hi=i64,i64 witness=i64
+proof 11 rule=func_sig target=rl::puts lo=2 hi=i64,i64 witness=i64
+proof 12 rule=func_sig target=rl::hexdump lo=2 hi=i64,i64 witness=i64
+proof 13 rule=func_sig target=rl::section lo=4 hi=i64,i64,i64,i64 witness=i64
+proof 14 rule=func_sig target=rl::err0 lo=2 hi=i64,i64 witness=i64
+proof 15 rule=func_sig target=rl::err1 lo=3 hi=i64,i64,i64 witness=i64
+proof 16 rule=func_sig target=rl::err2 lo=4 hi=i64,i64,i64,i64 witness=i64
+proof 17 rule=func_sig target=rl::fnv lo=3 hi=i64,i64,i64 witness=i64
+proof 18 rule=func_sig target=rl::fnvq lo=2 hi=i64,i64 witness=i64
+proof 19 rule=func_sig target=rl::main lo=0 hi=0 witness=i64
+func_region_effect func=rl::b8 slots=0 pre=owned post=owned
+func_region_effect func=rl::b16 slots=0 pre=owned post=owned
+func_region_effect func=rl::b32 slots=0 pre=owned post=owned
+func_region_effect func=rl::b64 slots=0 pre=owned post=owned
+func_region_effect func=rl::flush slots=1,2 pre=owned post=owned
+func_region_effect func=rl::putc slots=1,2 pre=owned post=owned
+func_region_effect func=rl::hx slots=1,2 pre=owned post=owned
+func_region_effect func=rl::puts slots=1,2 pre=owned post=owned
+func_region_effect func=rl::hexdump slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::section slots=0..=2 pre=owned post=owned
+func_region_effect func=rl::err0 slots=1,2 pre=owned post=owned
+func_region_effect func=rl::err1 slots=1,2 pre=owned post=owned
+func_region_effect func=rl::err2 slots=1,2 pre=owned post=owned
+func_region_effect func=rl::fnv slots=0 pre=owned post=owned
+func_region_effect func=rl::fnvq slot=none pre=owned post=owned
+func_region_effect func=rl::main slots=0..=2 pre=owned post=owned
+
+data seg 0 {
+  K_HEX = "0123456789abcdef"
+  # 1 where the byte is one of the 105 opcodes of `Opcode::from_u8`.
+  K_OPS = hex "00010101010101010101000000000000010101010101010101010101010101010101010101010101010101010101010101000000000000000101000000000000010000000000000000000000000000000101010101010101010101010100000001010101010101010101010100000000010101010101010101010101010101010101010101010101010101010101010101010100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  # 1 where the byte is a valid `TypeLane` (elem 1,2,3,5 x width 1,4,8).
+  K_LANES = hex "00000000000000000000000000000000000100000100000001000000000000000001000001000000010000000000000000010000010000000100000000000000000000000000000000000000000000000001000001000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  K_RL = "rl 01 "
+  K_HASH = "hash "
+  K_CAP = " cap "
+  K_OUTPUT = " output "
+  K_COUNTS = "counts "
+  K_BYTES = "bytes "
+  K_A = "A "
+  K_P = "P "
+  K_N = "N "
+  K_S_CONST = "S const "
+  K_S_LINK = "S link "
+  K_S_FFI = "S ffi "
+  K_S_EXPORT = "S export "
+  K_END = "end\n"
+  K_ERR = "ERR "
+  E_TRUNC = "TruncatedSection RulHeader"
+  E_MAGIC = "BadMagic"
+  E_RESERVED = "InvalidReservedHeader"
+  E_TOO_LARGE = "SectionTooLarge"
+  E_LENGTH = "LengthMismatch"
+  E_HASH = "HashMismatch"
+  E_OPCODE = "UnknownOpcode"
+  E_LANE = "InvalidTypeLane"
+  E_SCHED = "InvalidScheduleHint"
+  E_TOKEN = "InvalidTokenMode"
+  E_RULE = "InvalidProofRule"
+}
+
+# ---------------------------------------------------------------- input bytes (slot 0)
+
+# b8(off) -> byte at `off`
+Func rl::b8
+$b = RegionLoad u8x1 0 %0
+$v = Cast $b
+End $v
+
+# b16(off) -> little-endian u16 at `off`
+Func rl::b16
+$lo = Call rl::b8(%0)
+$o1 = Add %0 1
+$hi = Call rl::b8($o1)
+$sh = Shl $hi 8
+$v = BitOr $lo $sh
+End $v
+
+# b32(off) -> little-endian u32 at `off`
+Func rl::b32
+$lo = Call rl::b16(%0)
+$o2 = Add %0 2
+$hi = Call rl::b16($o2)
+$sh = Shl $hi 16
+$v = BitOr $lo $sh
+End $v
+
+# b64(off) -> little-endian u64 at `off` (as i64 bits)
+Func rl::b64
+$lo = Call rl::b32(%0)
+$o4 = Add %0 4
+$hi = Call rl::b32($o4)
+$sh = Shl $hi 32
+$v = BitOr $lo $sh
+End $v
+
+# ---------------------------------------------------------------- output (slots 1, 2)
+
+# flush(): write the whole stdout buffer to fd 1, retrying partial writes
+Func rl::flush
+local %p = 0
+local %o = 1
+local %w = 2
+%p = RegionLoad i64x1 2 0
+%o = 0
+Block
+Loop
+$more = CmpLt %o %p
+$stop = MaskNot $more
+BrIf $stop 1
+$len = Sub %p %o
+%w = SysWrite 1 1 %o $len
+$bad = CmpLt %w 1
+If $bad
+  SysExit 3
+End
+%o = Add %o %w
+Br 0
+End
+End
+RegionStore i64x1 2 0 0
+End 0
+
+# putc(c): append one byte to the stdout buffer, flushing when it is full
+Func rl::putc
+local %c = 0
+local %p = 1
+%p = RegionLoad i64x1 2 0
+$full = CmpEq %p OUT_CAP
+If $full
+  _ = Call rl::flush()
+  %p = 0
+End
+$cb = Cast u8x1 %c
+RegionStore u8x1 1 %p $cb
+$p1 = Add %p 1
+RegionStore i64x1 2 0 $p1
+End 0
+
+# hx(v, n): print the low `n` hex digits of `v`, most significant first
+Func rl::hx
+local %v = 0
+local %n = 1
+local %i = 2
+%i = Sub %n 1
+Block
+Loop
+$neg = CmpLt %i 0
+BrIf $neg 1
+$s = Mul %i 4
+$d = ShrU %v $s
+$d4 = BitAnd $d 15
+$ix = Add $d4 K_HEX.off
+$ch = ConstDataLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call rl::putc($chi)
+%i = Sub %i 1
+Br 0
+End
+End
+End 0
+
+# puts(off, len): print `len` bytes of constant data starting at `off`
+Func rl::puts
+local %off = 0
+local %len = 1
+local %i = 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$ch = ConstDataLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call rl::putc($chi)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# hexdump(off, len): print input bytes [off, off+len) as hex, 32 bytes per line
+Func rl::hexdump
+local %off = 0
+local %len = 1
+local %i = 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$col = BitAnd %i 31
+$c0 = CmpEq $col 0
+$i0 = CmpGt %i 0
+$wrap = MaskAnd $c0 $i0
+If $wrap
+  _ = Call rl::putc(10)
+End
+$ix = Add %off %i
+$b = Call rl::b8($ix)
+_ = Call rl::hx($b, 2)
+%i = Add %i 1
+Br 0
+End
+End
+$any = CmpGt %len 0
+If $any
+  _ = Call rl::putc(10)
+End
+End 0
+
+# section(name_off, name_len, off, len): print one `S` block
+Func rl::section
+_ = Call rl::puts(%0, %1)
+_ = Call rl::hx(%3, 8)
+_ = Call rl::putc(10)
+_ = Call rl::hexdump(%2, %3)
+End 0
+
+# ---------------------------------------------------------------- errors
+
+# err0(name_off, name_len): print `ERR <name>` and exit 1
+Func rl::err0
+_ = Call rl::puts(K_ERR.off, K_ERR.len)
+_ = Call rl::puts(%0, %1)
+_ = Call rl::putc(10)
+_ = Call rl::flush()
+SysExit 1
+End 0
+
+# err1(name_off, name_len, a): print `ERR <name> <a:16>` and exit 1
+Func rl::err1
+_ = Call rl::puts(K_ERR.off, K_ERR.len)
+_ = Call rl::puts(%0, %1)
+_ = Call rl::putc(32)
+_ = Call rl::hx(%2, 16)
+_ = Call rl::putc(10)
+_ = Call rl::flush()
+SysExit 1
+End 0
+
+# err2(name_off, name_len, a, b): print `ERR <name> <a:16> <b:16>` and exit 1
+Func rl::err2
+_ = Call rl::puts(K_ERR.off, K_ERR.len)
+_ = Call rl::puts(%0, %1)
+_ = Call rl::putc(32)
+_ = Call rl::hx(%2, 16)
+_ = Call rl::putc(32)
+_ = Call rl::hx(%3, 16)
+_ = Call rl::putc(10)
+_ = Call rl::flush()
+SysExit 1
+End 0
+
+# ---------------------------------------------------------------- FNV-1a graph hash
+
+# fnv(h, off, len) -> h folded with input bytes [off, off+len)
+Func rl::fnv
+local %h = 0
+local %off = 1
+local %len = 2
+local %i = 3
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$b = RegionLoad u8x1 0 $ix
+$bi = Cast $b
+$x = BitXor %h $bi
+%h = Mul $x FNV_PRIME
+%i = Add %i 1
+Br 0
+End
+End
+End %h
+
+# fnvq(h, v) -> h folded with the 8 little-endian bytes of `v`
+Func rl::fnvq
+local %h = 0
+local %v = 1
+local %i = 2
+%i = 0
+Block
+Loop
+$done = CmpEq %i 8
+BrIf $done 1
+$s = Mul %i 8
+$sv = ShrU %v $s
+$b = BitAnd $sv 255
+$x = BitXor %h $b
+%h = Mul $x FNV_PRIME
+%i = Add %i 1
+Br 0
+End
+End
+End %h
+
+# ---------------------------------------------------------------- reader
+
+$entry = Func rl::main
+local %n = 0
+local %minor = 1
+local %hash = 2
+local %cap = 3
+local %ac = 4
+local %pc = 5
+local %nc = 6
+local %out = 7
+local %cb = 8
+local %lb = 9
+local %fb = 10
+local %eb = 11
+local %i = 12
+local %base = 13
+local %v = 14
+local %w = 15
+local %any14 = 16
+local %req = 17
+local %h = 18
+local %poff = 19
+local %soff = 20
+local %loff = 21
+local %foff = 22
+local %xoff = 23
+
+# 1. Header: 64 bytes, magic "RUL\0", major 1, minor 0 or 1, bytes 6..8 zero.
+%n = RegionLen 0
+$short = CmpLt %n 64
+If $short
+  _ = Call rl::err0(E_TRUNC.off, E_TRUNC.len)
+End
+$magic = Call rl::b32(0)
+$magic_ok = CmpEq $magic 0x004c5552
+$ver = Call rl::b32(4)
+$ver_mask = BitAnd $ver 0xffff00ff
+$major_ok = CmpEq $ver_mask 1
+%minor = Call rl::b8(5)
+$minor_ok = CmpLt %minor 2
+$ok_a = MaskAnd $magic_ok $major_ok
+$ok_b = MaskAnd $ok_a $minor_ok
+$bad_magic = MaskNot $ok_b
+If $bad_magic
+  _ = Call rl::err0(E_MAGIC.off, E_MAGIC.len)
+End
+
+%hash = Call rl::b64(8)
+%cap = Call rl::b64(16)
+%ac = Call rl::b32(24)
+%pc = Call rl::b32(28)
+%nc = Call rl::b32(32)
+%out = Call rl::b32(36)
+%cb = Call rl::b32(40)
+%lb = Call rl::b32(44)
+%fb = Call rl::b32(48)
+
+# 2. Reserved bytes: [52..64) for v1.0; v1.1 keeps export_meta_bytes at [52..56).
+$r56 = Call rl::b64(56)
+$r52 = Call rl::b32(52)
+%eb = 0
+$is_v10 = CmpEq %minor 0
+If $is_v10
+  $r_all = BitOr $r56 $r52
+  $r_bad2 = CmpEq $r_all 0
+  $r_nz = MaskNot $r_bad2
+  If $r_nz
+    _ = Call rl::err0(E_RESERVED.off, E_RESERVED.len)
+  End
+Else
+  $r56_zero = CmpEq $r56 0
+  $r56_nz = MaskNot $r56_zero
+  If $r56_nz
+    _ = Call rl::err0(E_RESERVED.off, E_RESERVED.len)
+  End
+  %eb = $r52
+End
+
+# 3. Section limits.
+$big_a = CmpGt %ac 1000000
+$big_p = CmpGt %pc 1000000
+$big_n = CmpGt %nc 1000000
+$big_c = CmpGt %cb 8388608
+$big_l = CmpGt %lb 2097152
+$big_f = CmpGt %fb 2097152
+$big_e = CmpGt %eb 2097152
+$big1 = MaskOr $big_a $big_p
+$big2 = MaskOr $big1 $big_n
+$big3 = MaskOr $big2 $big_c
+$big4 = MaskOr $big3 $big_l
+$big5 = MaskOr $big4 $big_f
+$big6 = MaskOr $big5 $big_e
+If $big6
+  _ = Call rl::err0(E_TOO_LARGE.off, E_TOO_LARGE.len)
+End
+
+# 4. Exact total length.
+$frames_a = Add %ac %pc
+$frames = Add $frames_a %nc
+$frame_bytes = Mul $frames 16
+%soff = Add $frame_bytes 64
+%loff = Add %soff %cb
+%foff = Add %loff %lb
+%xoff = Add %foff %fb
+$expected = Add %xoff %eb
+$len_eq = CmpEq %n $expected
+$len_bad = MaskNot $len_eq
+If $len_bad
+  _ = Call rl::err2(E_LENGTH.off, E_LENGTH.len, $expected, %n)
+End
+
+# 5. Arena descriptors: TypeLane, then initial_version must fit in u16.
+%i = 0
+Block
+Loop
+$a_more = CmpLt %i %ac
+$a_stop = MaskNot $a_more
+BrIf $a_stop 1
+$a_rel = Mul %i 16
+%base = Add $a_rel 64
+$a_lo = Add %base 8
+%v = Call rl::b8($a_lo)
+$a_lix = Add %v K_LANES.off
+$a_lane = ConstDataLoad u8x1 0 $a_lix
+$a_lane_i = Cast $a_lane
+$a_lane_bad = CmpEq $a_lane_i 0
+If $a_lane_bad
+  _ = Call rl::err1(E_LANE.off, E_LANE.len, %v)
+End
+$a_vo = Add %base 12
+%w = Call rl::b32($a_vo)
+$a_ver_bad = CmpGt %w 0xffff
+If $a_ver_bad
+  _ = Call rl::err1(E_TOKEN.off, E_TOKEN.len, %w)
+End
+%i = Add %i 1
+Br 0
+End
+End
+
+# 6. Proof entries: rule_kind in 1..=14; remember FuncProofBase (14) for the v1.1 check.
+%poff = Mul %ac 16
+%poff = Add %poff 64
+%any14 = 0
+%i = 0
+Block
+Loop
+$p_more = CmpLt %i %pc
+$p_stop = MaskNot $p_more
+BrIf $p_stop 1
+$p_rel = Mul %i 16
+%base = Add %poff $p_rel
+%v = Call rl::b16(%base)
+$p_zero = CmpEq %v 0
+$p_high = CmpGt %v 14
+$p_bad = MaskOr $p_zero $p_high
+If $p_bad
+  _ = Call rl::err1(E_RULE.off, E_RULE.len, %v)
+End
+$p_fpb = CmpEq %v 14
+If $p_fpb
+  %any14 = 1
+End
+%i = Add %i 1
+Br 0
+End
+End
+
+# 7. Node frames: Opcode, TypeLane, ScheduleHint policy nibble, TokenMode.
+%i = 0
+Block
+Loop
+$n_more = CmpLt %i %nc
+$n_stop = MaskNot $n_more
+BrIf $n_stop 1
+$n_idx = Add %ac %pc
+$n_idx2 = Add $n_idx %i
+$n_rel = Mul $n_idx2 16
+%base = Add $n_rel 64
+%v = Call rl::b8(%base)
+$n_oix = Add %v K_OPS.off
+$n_op = ConstDataLoad u8x1 0 $n_oix
+$n_op_i = Cast $n_op
+$n_op_bad = CmpEq $n_op_i 0
+If $n_op_bad
+  _ = Call rl::err1(E_OPCODE.off, E_OPCODE.len, %v)
+End
+$n_lo = Add %base 1
+%v = Call rl::b8($n_lo)
+$n_lix = Add %v K_LANES.off
+$n_lane = ConstDataLoad u8x1 0 $n_lix
+$n_lane_i = Cast $n_lane
+$n_lane_bad = CmpEq $n_lane_i 0
+If $n_lane_bad
+  _ = Call rl::err1(E_LANE.off, E_LANE.len, %v)
+End
+$n_so = Add %base 2
+%v = Call rl::b8($n_so)
+$n_pol = BitAnd %v 15
+$n_pol_bad = CmpGt $n_pol 3
+If $n_pol_bad
+  _ = Call rl::err1(E_SCHED.off, E_SCHED.len, %v)
+End
+$n_to = Add %base 4
+%v = Call rl::b32($n_to)
+$n_mode = ShrU %v 30
+$n_mode_bad = CmpEq $n_mode 3
+If $n_mode_bad
+  _ = Call rl::err1(E_TOKEN.off, E_TOKEN.len, %v)
+End
+%i = Add %i 1
+Br 0
+End
+End
+
+# 8. Container version: minor 1 iff export_meta, RLFF v2 ffi_meta, or FuncProofBase.
+%req = %any14
+$x_any = CmpGt %eb 0
+If $x_any
+  %req = 1
+End
+$f_long = CmpGt %fb 4
+If $f_long
+  $f_magic = Call rl::b32(%foff)
+  $f_rlff = CmpEq $f_magic 0x46464c52
+  $f_vo = Add %foff 4
+  $f_ver = Call rl::b8($f_vo)
+  $f_v2 = CmpEq $f_ver 2
+  $f_both = MaskAnd $f_rlff $f_v2
+  If $f_both
+    %req = 1
+  End
+End
+$req_eq = CmpEq %req %minor
+$req_bad = MaskNot $req_eq
+If $req_bad
+  _ = Call rl::err0(E_MAGIC.off, E_MAGIC.len)
+End
+
+# 9. Canonical graph hash: arenas re-encoded (mutable byte becomes 0/1), then the proof and
+#    node frames, then each non-empty section as tag || len_u64_le || bytes.
+%h = FNV_BASIS
+%i = 0
+Block
+Loop
+$h_more = CmpLt %i %ac
+$h_stop = MaskNot $h_more
+BrIf $h_stop 1
+$h_rel = Mul %i 16
+%base = Add $h_rel 64
+%h = Call rl::fnv(%h, %base, 9)
+$h_mo = Add %base 9
+$h_mut = Call rl::b8($h_mo)
+$h_mut_z = CmpEq $h_mut 0
+%v = 1
+If $h_mut_z
+  %v = 0
+End
+$h_x = BitXor %h %v
+%h = Mul $h_x FNV_PRIME
+$h_to = Add %base 10
+%h = Call rl::fnv(%h, $h_to, 6)
+%i = Add %i 1
+Br 0
+End
+End
+$pn = Add %pc %nc
+$pn_bytes = Mul $pn 16
+%h = Call rl::fnv(%h, %poff, $pn_bytes)
+$c_any = CmpGt %cb 0
+If $c_any
+  $c_x = BitXor %h 0xd5
+  %h = Mul $c_x FNV_PRIME
+  %h = Call rl::fnvq(%h, %cb)
+  %h = Call rl::fnv(%h, %soff, %cb)
+End
+$l_any = CmpGt %lb 0
+If $l_any
+  $l_x = BitXor %h 0xd6
+  %h = Mul $l_x FNV_PRIME
+  %h = Call rl::fnvq(%h, %lb)
+  %h = Call rl::fnv(%h, %loff, %lb)
+End
+$f_any = CmpGt %fb 0
+If $f_any
+  $f_x = BitXor %h 0xd7
+  %h = Mul $f_x FNV_PRIME
+  %h = Call rl::fnvq(%h, %fb)
+  %h = Call rl::fnv(%h, %foff, %fb)
+End
+$e_any = CmpGt %eb 0
+If $e_any
+  $e_x = BitXor %h 0xd8
+  %h = Mul $e_x FNV_PRIME
+  %h = Call rl::fnvq(%h, %eb)
+  %h = Call rl::fnv(%h, %xoff, %eb)
+End
+$hash_eq = CmpEq %h %hash
+$hash_bad = MaskNot $hash_eq
+If $hash_bad
+  _ = Call rl::err2(E_HASH.off, E_HASH.len, %hash, %h)
+End
+
+# 10. Dump the decoded program.
+_ = Call rl::puts(K_RL.off, K_RL.len)
+_ = Call rl::hx(%minor, 2)
+_ = Call rl::putc(10)
+_ = Call rl::puts(K_HASH.off, K_HASH.len)
+_ = Call rl::hx(%hash, 16)
+_ = Call rl::puts(K_CAP.off, K_CAP.len)
+_ = Call rl::hx(%cap, 16)
+_ = Call rl::puts(K_OUTPUT.off, K_OUTPUT.len)
+_ = Call rl::hx(%out, 8)
+_ = Call rl::putc(10)
+_ = Call rl::puts(K_COUNTS.off, K_COUNTS.len)
+_ = Call rl::hx(%ac, 8)
+_ = Call rl::putc(32)
+_ = Call rl::hx(%pc, 8)
+_ = Call rl::putc(32)
+_ = Call rl::hx(%nc, 8)
+_ = Call rl::putc(10)
+_ = Call rl::puts(K_BYTES.off, K_BYTES.len)
+_ = Call rl::hx(%cb, 8)
+_ = Call rl::putc(32)
+_ = Call rl::hx(%lb, 8)
+_ = Call rl::putc(32)
+_ = Call rl::hx(%fb, 8)
+_ = Call rl::putc(32)
+_ = Call rl::hx(%eb, 8)
+_ = Call rl::putc(10)
+
+%i = 0
+Block
+Loop
+$da_more = CmpLt %i %ac
+$da_stop = MaskNot $da_more
+BrIf $da_stop 1
+$da_rel = Mul %i 16
+%base = Add $da_rel 64
+_ = Call rl::puts(K_A.off, K_A.len)
+$da_id = Call rl::b32(%base)
+_ = Call rl::hx($da_id, 8)
+_ = Call rl::putc(32)
+$da_co = Add %base 4
+$da_count = Call rl::b32($da_co)
+_ = Call rl::hx($da_count, 8)
+_ = Call rl::putc(32)
+$da_lo = Add %base 8
+$da_lane = Call rl::b8($da_lo)
+$da_elem = ShrU $da_lane 4
+_ = Call rl::hx($da_elem, 2)
+_ = Call rl::putc(32)
+$da_width = BitAnd $da_lane 15
+_ = Call rl::hx($da_width, 2)
+_ = Call rl::putc(32)
+$da_mo = Add %base 9
+$da_mut = Call rl::b8($da_mo)
+$da_mut_z = CmpEq $da_mut 0
+%v = 1
+If $da_mut_z
+  %v = 0
+End
+_ = Call rl::hx(%v, 2)
+_ = Call rl::putc(32)
+$da_alo = Add %base 10
+$da_align = Call rl::b16($da_alo)
+_ = Call rl::hx($da_align, 4)
+_ = Call rl::putc(32)
+$da_vo = Add %base 12
+$da_ver = Call rl::b32($da_vo)
+_ = Call rl::hx($da_ver, 4)
+_ = Call rl::putc(10)
+%i = Add %i 1
+Br 0
+End
+End
+
+%i = 0
+Block
+Loop
+$dp_more = CmpLt %i %pc
+$dp_stop = MaskNot $dp_more
+BrIf $dp_stop 1
+$dp_rel = Mul %i 16
+%base = Add %poff $dp_rel
+_ = Call rl::puts(K_P.off, K_P.len)
+$dp_rule = Call rl::b16(%base)
+_ = Call rl::hx($dp_rule, 4)
+_ = Call rl::putc(32)
+$dp_to = Add %base 2
+$dp_target = Call rl::b16($dp_to)
+_ = Call rl::hx($dp_target, 4)
+_ = Call rl::putc(32)
+$dp_lo_o = Add %base 4
+$dp_lo = Call rl::b32($dp_lo_o)
+_ = Call rl::hx($dp_lo, 8)
+_ = Call rl::putc(32)
+$dp_hi_o = Add %base 8
+$dp_hi = Call rl::b32($dp_hi_o)
+_ = Call rl::hx($dp_hi, 8)
+_ = Call rl::putc(32)
+$dp_wo = Add %base 12
+$dp_wit = Call rl::b32($dp_wo)
+_ = Call rl::hx($dp_wit, 8)
+_ = Call rl::putc(10)
+%i = Add %i 1
+Br 0
+End
+End
+
+%i = 0
+Block
+Loop
+$dn_more = CmpLt %i %nc
+$dn_stop = MaskNot $dn_more
+BrIf $dn_stop 1
+$dn_rel = Mul %i 16
+$dn_pn = Mul %pc 16
+$dn_pb = Add %poff $dn_pn
+%base = Add $dn_pb $dn_rel
+_ = Call rl::puts(K_N.off, K_N.len)
+$dn_op = Call rl::b8(%base)
+_ = Call rl::hx($dn_op, 2)
+_ = Call rl::putc(32)
+$dn_lo = Add %base 1
+$dn_lane = Call rl::b8($dn_lo)
+$dn_elem = ShrU $dn_lane 4
+_ = Call rl::hx($dn_elem, 2)
+_ = Call rl::putc(32)
+$dn_width = BitAnd $dn_lane 15
+_ = Call rl::hx($dn_width, 2)
+_ = Call rl::putc(32)
+$dn_so = Add %base 2
+$dn_sch = Call rl::b8($dn_so)
+$dn_fg = ShrU $dn_sch 4
+_ = Call rl::hx($dn_fg, 2)
+_ = Call rl::putc(32)
+$dn_pol = BitAnd $dn_sch 15
+_ = Call rl::hx($dn_pol, 2)
+_ = Call rl::putc(32)
+$dn_po = Add %base 3
+$dn_proof = Call rl::b8($dn_po)
+_ = Call rl::hx($dn_proof, 2)
+_ = Call rl::putc(32)
+$dn_to = Add %base 4
+$dn_tok = Call rl::b32($dn_to)
+$dn_mode = ShrU $dn_tok 30
+_ = Call rl::hx($dn_mode, 2)
+_ = Call rl::putc(32)
+$dn_ta = ShrU $dn_tok 16
+$dn_tarena = BitAnd $dn_ta 0x3fff
+_ = Call rl::hx($dn_tarena, 4)
+_ = Call rl::putc(32)
+$dn_tver = BitAnd $dn_tok 0xffff
+_ = Call rl::hx($dn_tver, 4)
+_ = Call rl::putc(32)
+$dn_ao = Add %base 8
+$dn_a = Call rl::b32($dn_ao)
+_ = Call rl::hx($dn_a, 8)
+_ = Call rl::putc(32)
+$dn_bo = Add %base 12
+$dn_b = Call rl::b32($dn_bo)
+_ = Call rl::hx($dn_b, 8)
+_ = Call rl::putc(10)
+%i = Add %i 1
+Br 0
+End
+End
+
+_ = Call rl::section(K_S_CONST.off, K_S_CONST.len, %soff, %cb)
+_ = Call rl::section(K_S_LINK.off, K_S_LINK.len, %loff, %lb)
+_ = Call rl::section(K_S_FFI.off, K_S_FFI.len, %foff, %fb)
+_ = Call rl::section(K_S_EXPORT.off, K_S_EXPORT.len, %xoff, %eb)
+_ = Call rl::puts(K_END.off, K_END.len)
+_ = Call rl::flush()
+SysExit 0
+End 0
+output $entry
