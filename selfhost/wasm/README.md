@@ -49,10 +49,31 @@ which no value uses. The control stack stores `rel * 4 + kind` (kind 1 = bounded
 tell a bounded loop from a block. U8 Add, Sub, Mul and Shl are masked to 8 bits (the reference wraps); U8
 Shl and ShrU use the count `& 7` (I64 uses `& 63` through wasm).
 
+W4 (WP-wasm2 group 2, done): SysArgc (0x70) and SysArgv (0x71) through `args_sizes_get` and `args_get`;
+SysRead (0x73) and SysWrite (0x74) on stdin, stdout, stderr and file fds; SysOpenAt (0x72) and SysClose
+(0x75); SysClockGettime (0x77) through `clock_time_get` (ids 0 and 1; any other id gives -22). Errors are
+returned as the Linux `-errno` the reference returns: `fd_*` and `path_open` return a WASI errno, which the
+module maps through a 256-byte table (`K_ERRTAB` in the translator, emitted as the data section at
+`ERRTAB = 8336`).
+
+Imports (indices): 0 fd_write, 1 proc_exit, 2 fd_read, 3 args_sizes_get, 4 args_get, 5 clock_time_get,
+6 path_open, 7 fd_close. Rul function `f` is wasm function `f + 8`; function types 0..5 are the imports'
+signatures and Rul function `f` has type `f + 6`.
+
+Memory: `[0, 16)` WASI scratch (iovec, nread, out pointers); `TBL = 16` is the VFD table, 8 bytes per VFD
+number `v` (`16 + 8 * v`, `3 <= v < 1024`), holding the WASI fd (0 when free); `TMP = 8208` holds 10 i64
+temporaries; `ERRTAB = 8336` the errno table; regions start at 8592. The argv pointers and strings are
+placed past the end of memory with `memory.grow` at each SysArgv call.
+
+Known deviations: `path_open` has no mode argument, so files created by the program get the harness
+default mode (0o666 and the umask) instead of the mode the program passes. Absolute paths are refused by
+the WASI preopen (ENOTCAPABLE, reported as -1), where the reference opens them. Clock values differ (not
+comparable). Not yet: SysStat (0x76).
+
 Not yet (remaining): growable regions (RegionNew, RegionGrow), `u8:input` and `u8:output` regions
-(stdin pre-fill and the flush on return), SysRead, SysArgc, SysArgv, SysOpenAt, SysClose, SysStat,
-SysClockGettime, sockets, channels, tasks, FFI, RegionMove, RegionDrop, RegionLease, RegionEndLease,
-BrTable, CallIndirect, ConstDataLen/Load, f64 and SIMD opcodes, c_export and shared libraries.
+(stdin pre-fill and the flush on return), SysStat, sockets, channels, tasks, FFI, RegionMove, RegionDrop,
+RegionLease, RegionEndLease, BrTable, CallIndirect, ConstDataLen/Load, f64 and SIMD opcodes, c_export and
+shared libraries.
 
 ## Tests
 
@@ -66,7 +87,10 @@ the backend. `w1_*` programs (no I/O, `cap NONE` or `DIVERGE`) must return the s
 `WebAssembly.Module`; with `--result` it prints `Output_i64=<n>`.
 
 Harness: `run.js` provides a minimal WASI preview1 import object written by hand (`fd_write`, `fd_read`,
-`proc_exit`, `args_*`, `environ_*`) because no npm package is available (`node:wasi` was not used).
+`fd_close`, `path_open`, `clock_time_get`, `proc_exit`, `args_*`, `environ_*`) because no npm package is
+available (`node:wasi` was not used). It preopens the current directory as fd 3 and hands out fds from 4.
+A test may have `<name>.args` (program arguments, one line) and `<name>.stdin` (standard input); both the
+native binary and the node run get them.
 `proc_exit` is thrown as an exception and turned into the process exit code. The module imports only
 `fd_write` and `proc_exit` (indices 0 and 1; Rul function `f` is wasm function `f + 2`) and exports
 `main` and `memory`.

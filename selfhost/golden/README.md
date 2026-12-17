@@ -167,3 +167,10 @@ renumbered in body order, the control stack encoding changed, and the group 1 te
 `w3_u8arith`, `w3x_div_zero`, `w3x_rem_zero`, `w3x_rem_overflow`, `w3x_div_overflow`, `w3x_loop_bound`,
 `w3x_loop_bound_ok`, `w3x_loop_nested`, `w3x_loop_brif_bound`). `asm/SHA256SUMS` lines for `selfhost/wasm/` were
 regenerated; all other lines are unchanged.
+
+### WP-wasm2 group 2: wasm syscalls through WASI (argv, stdin, files, clock)
+
+`asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl` rebuilt from their sources (method as
+regen.sh): the module gained imports, the VFD table, the errno data section, and the group 2 tests
+(`w4x_argc`, `w4x_argv`, `w4x_clock`, `w4x_read_stdin`, `w4x_file`, `w4x_errs`). `asm/SHA256SUMS` lines for
+`selfhost/wasm/` regenerated; other lines unchanged.
