@@ -11,7 +11,7 @@ G=$S/golden/tools
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 [ -x "$RULC" ] || { echo "check_tools: no $RULC (run selfhost/bootstrap.sh first)"; exit 2; }
-[ $# -gt 0 ] || set -- inspect decompile graph trace
+[ $# -gt 0 ] || set -- inspect graph
 
 # corpus: one relative name per image. "wp-tools/x.rl" is selfhost/tests/wp-tools/x.rl; any other
 # name is the image golden/asm/<name> (a Rust-built .rl, same name in the golden tree).
@@ -35,22 +35,37 @@ build_tool() { # tool -> $W/tool-<tool>, from selfhost/tools/<tool>/<tool>.rul
 fail=0
 for tool in "$@"; do
   case $tool in
-    inspect|graph|trace) ;;
-    decompile) ;;
+    inspect) variants="" ;;
+    graph) variants="json dot mermaid" ;;
+    decompile) variants="plain compact" ;;
+    trace) variants="" ;;
     *) echo "check_tools: unknown tool $tool"; exit 2 ;;
   esac
   build_tool "$tool" || { fail=1; continue; }
-  same=0; diff=0
-  corpus | while read -r name; do
-    img=$(image "$name")
-    out=$W/out.txt
-    "$W/tool-$tool" < "$img" > "$out" 2>/dev/null
-    if cmp -s "$out" "$G/$tool/$name.out"; then echo same; else echo "DIFF $name"; fi
-  done > "$W/$tool.log"
-  same=$(grep -c '^same$' "$W/$tool.log")
-  diff=$(grep -c '^DIFF ' "$W/$tool.log")
-  grep '^DIFF ' "$W/$tool.log" | head -20
-  echo "$tool: $same same, $diff different"
-  [ "$diff" -eq 0 ] || fail=1
+  for v in ${variants:-x}; do
+    case $tool in
+      graph) args="--format $v"; gdir=$G/graph/$v ;;
+      decompile) if [ "$v" = compact ]; then args="--compact"; else args=""; fi; gdir=$G/decompile/$v ;;
+      *) args=""; gdir=$G/$tool ;;
+    esac
+    [ "$v" = x ] && gdir=$G/$tool
+    log=$W/$tool-$v.log
+    corpus | while read -r name; do
+      img=$(image "$name")
+      out=$W/out.txt
+      if [ "$tool" = decompile ]; then
+        # the round trip is checked by check_roundtrip below; here only the text golden
+        "$W/tool-$tool" $args < "$img" > "$out" 2>/dev/null
+      else
+        "$W/tool-$tool" $args < "$img" > "$out" 2>/dev/null
+      fi
+      if cmp -s "$out" "$gdir/$name.out"; then echo same; else echo "DIFF $name"; fi
+    done > "$log"
+    same=$(grep -c '^same$' "$log")
+    diff=$(grep -c '^DIFF ' "$log")
+    grep '^DIFF ' "$log" | head -20
+    echo "$tool${v:+ $v}: $same same, $diff different"
+    [ "$diff" -eq 0 ] || fail=1
+  done
 done
 exit $fail

@@ -166,3 +166,11 @@ Added `asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl`, each the `
 The Rul tool `selfhost/tools/inspect/inspect.rul` must match them byte for byte:
 `selfhost/tools/check_tools.sh inspect` (107 same, 0 different). The outputs are not part of
 `golden/SHA256SUMS`; they are regenerated with `rul inspect` only.
+
+### WP-tools: graph goldens (`golden/tools/graph/<json|dot|mermaid>/`)
+
+`golden/tools/graph/<fmt>/<name>.rl.out` is the stdout of `rul graph --format <fmt> <name>.rl` (Rust oracle,
+rul 1.3.1) for the same 107 images as the inspect goldens. The Rul tool `selfhost/tools/graph/graph.rul` must
+match them byte for byte: `selfhost/tools/check_tools.sh graph` (321 same, 0 different: 107 images in each of
+three formats). The stderr notice of `rul graph` for more than 200 nodes is not reproduced. The largest
+golden (`selfhost/golden/asm/selfhost/vfy.rl`, 11,683 nodes) is about 7 MB of JSON.
