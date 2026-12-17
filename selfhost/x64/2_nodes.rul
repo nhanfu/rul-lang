@@ -23,6 +23,44 @@ If $notnot
 Else
   _ = Call cg::ldn(RCX, $b)
 End
+# f64 operands (the result or the first operand is f64): addsd, subsd, mulsd, divsd on the bits in
+# RAX and RCX; the integer chain below then sees op 127 and does nothing. Other f64 operations stop.
+$fsb = RegionLoad i64x1 2 G_FSTART
+$fsa = Add $fsb $a
+$fea = Call cg::nelem($fsa)
+$f_a = CmpEq $fea 1
+$f_r = CmpEq $e 1
+$isf = MaskOr $f_a $f_r
+If $isf
+  $fo_add = CmpEq %op OP_ADD
+  $fo_sub = CmpEq %op OP_SUB
+  $fo_mul = CmpEq %op OP_MUL
+  $fo_div = CmpEq %op OP_DIV
+  $fo_1 = MaskOr $fo_add $fo_sub
+  $fo_2 = MaskOr $fo_mul $fo_div
+  $fo_any = MaskOr $fo_1 $fo_2
+  If $fo_any
+    _ = Call cg::eh(0x66480F6EC0, 5)
+    _ = Call cg::eh(0x66480F6EC9, 5)
+    If $fo_add
+      _ = Call cg::eh(0xF20F58C1, 4)
+    End
+    If $fo_sub
+      _ = Call cg::eh(0xF20F5CC1, 4)
+    End
+    If $fo_mul
+      _ = Call cg::eh(0xF20F59C1, 4)
+    End
+    If $fo_div
+      _ = Call cg::eh(0xF20F5EC1, 4)
+    End
+    _ = Call cg::eh(0x66480F7EC0, 5)
+    %op = 127
+    %done = 1
+  Else
+    _ = Call cg::unsupported(%op, %0)
+  End
+End
 $is_add = CmpEq %op OP_ADD
 If $is_add
   _ = Call cg::eh(0x4801C8, 3)
@@ -182,6 +220,14 @@ If $to_mask
   _ = Call cg::eh(0x4885C0, 3)
   _ = Call cg::eh(0x0F95C0, 3)
   _ = Call cg::eh(0x0FB6C0, 3)
+  %ok = 1
+End
+# i64 -> f64: cvtsi2sd xmm0, rax; movq rax, xmm0 (the result stays in its bits)
+$de_f64 = CmpEq %de 1
+$i64_f64 = MaskAnd $se_i64 $de_f64
+If $i64_f64
+  _ = Call cg::eh(0xF2480F2AC0, 5)
+  _ = Call cg::eh(0x66480F7EC0, 5)
   %ok = 1
 End
 $bad = CmpEq %ok 0
@@ -645,258 +691,3 @@ _ = Call cg::call_add($at, $fid)
 _ = Call cg::stn(RAX, %1)
 End 0
 
-
-# brt_proof(id): proof index of the BrTableSpec proof (rule 11) of br_table `id`
-export func cg::brt_proof 78
-proof auto rule=func_sig target=cg::brt_proof lo=1 hi=i64 witness=i64
-func_region_effect func=cg::brt_proof slots=0,2 pre=owned post=owned
-Func cg::brt_proof
-local %k = 1
-local %np = 2
-local %r = 3
-%r = 0
-%k = 0
-%np = RegionLoad i64x1 2 G_NP
-Block
-Loop
-$done = CmpEq %k %np
-BrIf $done 1
-$rule = Call cg::pf(%k, 0)
-$isb = CmpEq $rule 11
-If $isb
-  $w = Call cg::pf(%k, 4)
-  $hit = CmpEq $w %0
-  If $hit
-    %r = %k
-  End
-End
-%k = Add %k 1
-Br 0
-End
-End
-End %r
-
-# g_brtable(i): BrTable selector a, br_table id b. Inline jump table (rel32 from the table base)
-# and one jump per entry, each compiled as a Br to its depth; out of range goes to the default
-export func cg::g_brtable 79
-proof auto rule=func_sig target=cg::g_brtable lo=1 hi=i64 witness=i64
-func_region_effect func=cg::g_brtable slots=0,1,2,5,6 pre=owned post=owned
-Func cg::g_brtable
-local %k = 1
-local %cnt = 2
-local %j = 3
-local %tb = 4
-local %base = 5
-local %def = 6
-local %pdef = 7
-$a = Call cg::na(%0)
-$id = Call cg::nb(%0)
-%k = Call cg::brt_proof($id)
-%def = Call cg::pf(%k, 1)
-%cnt = Call cg::pf(%k, 3)
-%base = Call cg::pf(%k, 2)
-$cdo = RegionLoad i64x1 2 G_CDOFF
-%base = Add $cdo %base
-_ = Call cg::ldn(RAX, $a)
-_ = Call cg::eh(0x483D, 2)
-_ = Call cg::e4(%cnt)
-%pdef = Call cg::jcc(0x83)
-_ = Call cg::eh(0x4C8D1D0A000000, 7)
-_ = Call cg::eh(0x49630483, 4)
-_ = Call cg::eh(0x4901C3, 3)
-_ = Call cg::eh(0x41FFE3, 3)
-%tb = Call cg::pos()
-%j = 0
-Block
-Loop
-$jd = CmpEq %j %cnt
-BrIf $jd 1
-_ = Call cg::e4(0)
-%j = Add %j 1
-Br 0
-End
-End
-%j = 0
-Block
-Loop
-$sd = CmpEq %j %cnt
-BrIf $sd 1
-$o = Mul %j 4
-$at = Add %tb $o
-$sp = Call cg::pos()
-$rel = Sub $sp %tb
-_ = Call cg::w4at($at, $rel)
-$ia = Add %base $o
-$d = Call cg::in32($ia)
-_ = Call cg::g_br($d)
-%j = Add %j 1
-Br 0
-End
-End
-_ = Call cg::patch_here(%pdef)
-_ = Call cg::g_br(%def)
-End 0
-
-# ct_proof(id): proof index of the CallTable proof (rule 12) of call_table `id`
-export func cg::ct_proof 80
-proof auto rule=func_sig target=cg::ct_proof lo=1 hi=i64 witness=i64
-func_region_effect func=cg::ct_proof slots=0,2 pre=owned post=owned
-Func cg::ct_proof
-local %k = 1
-local %np = 2
-local %r = 3
-%r = 0
-%k = 0
-%np = RegionLoad i64x1 2 G_NP
-Block
-Loop
-$done = CmpEq %k %np
-BrIf $done 1
-$rule = Call cg::pf(%k, 0)
-$isc = CmpEq $rule 12
-If $isc
-  $t = Call cg::pf(%k, 1)
-  $hit = CmpEq $t %0
-  If $hit
-    %r = %k
-  End
-End
-%k = Add %k 1
-Br 0
-End
-End
-End %r
-
-# tab_add(at, fid, base): remember that the rel32 at `at` must hold function `fid` minus table base `base`
-export func cg::tab_add 81
-proof auto rule=func_sig target=cg::tab_add lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=cg::tab_add slots=2,9 pre=owned post=owned
-Func cg::tab_add
-local %k = 3
-local %need = 4
-local %len = 5
-local %b = 6
-%k = RegionLoad i64x1 2 G_NTAB
-%b = Mul %k 3
-%need = Add %b 3
-%len = RegionLen 9
-$short = CmpLt %len %need
-If $short
-  $g = Sub %need %len
-  _ = RegionGrow 9 $g
-End
-RegionStore i64x1 9 %b %0
-$b1 = Add %b 1
-RegionStore i64x1 9 $b1 %1
-$b2 = Add %b 2
-RegionStore i64x1 9 $b2 %2
-$k1 = Add %k 1
-RegionStore i64x1 2 G_NTAB $k1
-End 0
-
-# g_callind(i, r): CallIndirect; a = table | index << 16, b = arg0 | arg1 << 16 (args as g_call).
-# Index check traps 76. The table (one i32 per entry) follows the call, jumped over.
-export func cg::g_callind 82
-proof auto rule=func_sig target=cg::g_callind lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::g_callind slots=0,1,2,4,9 pre=owned post=owned
-Func cg::g_callind
-local %pca = 2
-local %k = 3
-local %cnt = 4
-local %base = 5
-local %lea = 6
-local %tb = 7
-local %j = 8
-local %jo = 9
-local %dp = 10
-local %dv = 11
-$ta = Call cg::na(%0)
-$tid = BitAnd $ta 0xFFFF
-$ix = ShrU $ta 16
-$b = Call cg::nb(%0)
-$a0 = BitAnd $b 0xFFFF
-$a1 = ShrU $b 16
-$h0 = CmpLt $a0 0xFFFF
-If $h0
-  _ = Call cg::ldn(RDI, $a0)
-End
-$h1 = CmpLt $a1 0xFFFF
-If $h1
-  _ = Call cg::ldn(RSI, $a1)
-End
-%pca = RegionLoad i64x1 2 G_PCA
-$hp = CmpLt -1 %pca
-If $hp
-  $ca = Call cg::na(%pca)
-  _ = Call cg::ldn(RDX, $ca)
-  $cb = Call cg::nb(%pca)
-  $h3 = CmpLt $cb 0xFFFF
-  If $h3
-    _ = Call cg::ldn(RCX, $cb)
-  End
-  RegionStore i64x1 2 G_PCA -1
-End
-%k = Call cg::ct_proof($tid)
-%cnt = Call cg::pf(%k, 3)
-%base = Call cg::pf(%k, 2)
-$cdo = RegionLoad i64x1 2 G_CDOFF
-%base = Add $cdo %base
-_ = Call cg::ldn(RAX, $ix)
-_ = Call cg::eh(0x483D, 2)
-_ = Call cg::e4(%cnt)
-_ = Call cg::trap_if(0x83, 76)
-%lea = Call cg::pos()
-_ = Call cg::eh(0x4C8D1D, 3)
-_ = Call cg::e4(0)
-_ = Call cg::eh(0x49630483, 4)
-_ = Call cg::eh(0x4901C3, 3)
-_ = Call cg::eh(0x41FFD3, 3)
-%jo = Call cg::jmp()
-%tb = Call cg::pos()
-%dp = Add %lea 3
-%dv = Sub %tb %lea
-%dv = Sub %dv 7
-_ = Call cg::w4at(%dp, %dv)
-%j = 0
-Block
-Loop
-$jd = CmpEq %j %cnt
-BrIf $jd 1
-$o = Mul %j 4
-$ia = Add %base $o
-$fid = Call cg::in32($ia)
-$ep = Call cg::pos()
-_ = Call cg::e4(0)
-_ = Call cg::tab_add($ep, $fid, %tb)
-%j = Add %j 1
-Br 0
-End
-End
-_ = Call cg::patch_here(%jo)
-_ = Call cg::stn(RAX, %1)
-End 0
-
-# g_rmove(i): RegionMove slot a into slot b: b takes a's base, length and max, a becomes empty
-export func cg::g_rmove 83
-proof auto rule=func_sig target=cg::g_rmove lo=1 hi=i64 witness=i64
-func_region_effect func=cg::g_rmove slots=0,1,2 pre=owned post=owned
-Func cg::g_rmove
-$src = Call cg::na(%0)
-$dst = Call cg::nb(%0)
-$sb = Call cg::rdisp($src, 0)
-$sl = Call cg::rdisp($src, 1)
-$sm = Call cg::rdisp($src, 2)
-$db = Call cg::rdisp($dst, 0)
-$dl = Call cg::rdisp($dst, 1)
-$dm = Call cg::rdisp($dst, 2)
-_ = Call cg::ldg(RAX, $sb)
-_ = Call cg::stg(RAX, $db)
-_ = Call cg::ldg(RAX, $sl)
-_ = Call cg::stg(RAX, $dl)
-_ = Call cg::ldg(RAX, $sm)
-_ = Call cg::stg(RAX, $dm)
-_ = Call cg::eh(0x31C0, 2)
-_ = Call cg::stg(RAX, $sb)
-_ = Call cg::stg(RAX, $sl)
-_ = Call cg::stg(RAX, $sm)
-End 0

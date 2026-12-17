@@ -356,3 +356,41 @@ backend: that is M3 coverage, not M2.
 - `asm/skipped.txt` lists 59 corpus files that neither Rust build nor inspect accepts (part files of
   `selfhost/tier0`, `opt/parts`, `aarch64`, `vfy`, `asm`, `x64`). Most of them were added after the goldens were
   first frozen at 4d72640, so the old `skipped.txt` did not list them.
+
+### M3 x86_64: RegionColumn and f64 cases
+
+`x64/cases.txt` gained three rows, each from the Rust oracle `rul build` and run (stdout, stderr, exit):
+`selfhost/tests/x64/colfunc_seq.rul` (a columnar Func after a plain Func, called twice with lengths 19 and 5:
+stdout 2128.0), `selfhost/tests/x64/f64_plain_add.rul` (7.0) and `selfhost/tests/x64/f64_plain_ops.rul`
+(5.666666666666667). `RUL50-40` is unchanged and now matches. `x64/SHA256SUMS` regenerated.
+`asm/selfhost/x64.rl` rebuilt with the Rust oracle because `selfhost/x64.rul` changed; only that line of
+`asm/SHA256SUMS` changed. `reader/cases.txt` row for `asm/selfhost/x64.rl` is not refreshed (no Rust readerdump
+in this repo).
+
+### merge of M3 (m3-x64-2) onto 7ed5d92: columnar Funcs in x64
+
+- `selfhost/x64.rul` is the merge of 7ed5d92 (the `c_*` columnar engine of bb83cad, which runs the arena programs)
+  and M3 (70e533e). The `c_*` engine is kept for arena programs. M3's columnar Func path is added: `sdld`..`sdrr`,
+  `col_acc`..`col_node`, `colfn_*`, `colfn` and `step` (function ids 135..153), and `main` is 154. The M3 path
+  `col_main`/`arena_open` (the earlier arena engine, replaced by `c_*` in bb83cad) is not carried. The M3 f64
+  `g_bin` path and the i64 to f64 cast are applied to the merged `g_bin`. `RT_SIZE` is 20480 so that the column
+  slots RT_COLK, RT_COLN and RT_ACC (16392..16960) are mapped.
+- `selfhost/x64/` is split again into `0_head.rul` .. `6_main.rul` at the section headers of the monolith, and
+  `gen.sh` joins them into `selfhost/x64.rul` byte for byte (checked). Before the merge the parts did not match
+  the monolith, so `gen.sh` could not rebuild it.
+- Goldens come from `regen.sh` (Rust oracle), run in a scratch copy, and only these files were copied over:
+  `asm/` (`selfhost/x64.rl`, its inspect dump, the three M3 tests `selfhost/tests/x64/{colfunc_seq,f64_plain_add,f64_plain_ops}.rl`),
+  `asm/SHA256SUMS`, `asm/skipped.txt`, `vfy/corpus.txt` (three `accept` rows), `x64/` (cases: 256 -> 271 rows, the
+  three new tests have 5 argument sets each, `out/`, `SHA256SUMS`), and `opt/out/corpus/` for the four changed or
+  new images (`rul optimize -o`). `vfy/mutants/`, `vfy/mutants.txt` and the hand-made M2 mutant sets are unchanged
+  from 7ed5d92: `regen.sh` would renumber them, so they were not taken from it.
+- `reader/cases.txt`: the row of `asm/selfhost/x64.rl` is recomputed, and three rows for the new images are added.
+  The values come from the Rust reader dump (`readerdump <file>`, which takes a path, not stdin). Before use it
+  reproduced all 480 rows of 7ed5d92 byte for byte. `reader/SHA256SUMS` is regenerated.
+- Checks after the merge: bootstrap stage 2 == stage 3; `check_vfy` corpus 219 same, 0 different, mutants 690 same,
+  0 different; `check_reader` 483 same; `check_x64` 249 same, 0 different (RUL50-40 is now same; it was
+  `unsupported opcode 02` on 7ed5d92); `check_opt` 0 different; `check_cli` 0 different; `check_asm` over the 257
+  golden-backed sources: 238 same, 0 different, 19 unsupported (ffi and chan, as on 7ed5d92).
+- `tools/check_tools.sh inspect graph` reports 80 different outputs on 7ed5d92 as well, with the same list. This merge
+  does not change that result.
+

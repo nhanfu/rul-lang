@@ -90,8 +90,12 @@ const RT_CAP = 48
 const RT_VFD = 56
 const RT_REGIONS = 64
 const RT_ARG0 = 2304
-const RT_SIZE = 16384
+const RT_SIZE = 20480
 const RT_VFDTAB = 8192
+# columnar Func (5_colfunc): runtime slots of the element loop, the element count and the reduction accumulators
+const RT_COLK = 16392
+const RT_COLN = 16400
+const RT_ACC = 16448
 
 # opcodes used by the code generator
 const OP_CONSTI64 = 0x05
@@ -150,6 +154,21 @@ const OP_EXIT = 0x78
 const OP_BRTABLE = 0x5B
 const OP_CALLIND = 0x5C
 const OP_RMOVE = 0x68
+const OP_RCOL = 0x6A
+const OP_RCOLST = 0x6B
+const OP_CONSTF64 = 0x02
+const OP_SELECTZERO = 0x15
+const OP_MIN = 0x16
+const OP_MAX = 0x17
+const OP_ABS = 0x1A
+const OP_SQRT = 0x1B
+const OP_FLOOR = 0x1C
+const OP_CEIL = 0x1D
+const OP_REDSUM = 0x21
+const OP_REDMAX = 0x22
+const OP_REDMIN = 0x24
+const OP_FMA = 0x27
+const OP_ASSERT = 0x40
 
 # syscall runtime routine entries (selfhost/rt/sys.S, offsets in K_RTSYS)
 const RTE_CLOCK = 1537
@@ -1200,6 +1219,44 @@ If $notnot
 Else
   _ = Call cg::ldn(RCX, $b)
 End
+# f64 operands (the result or the first operand is f64): addsd, subsd, mulsd, divsd on the bits in
+# RAX and RCX; the integer chain below then sees op 127 and does nothing. Other f64 operations stop.
+$fsb = RegionLoad i64x1 2 G_FSTART
+$fsa = Add $fsb $a
+$fea = Call cg::nelem($fsa)
+$f_a = CmpEq $fea 1
+$f_r = CmpEq $e 1
+$isf = MaskOr $f_a $f_r
+If $isf
+  $fo_add = CmpEq %op OP_ADD
+  $fo_sub = CmpEq %op OP_SUB
+  $fo_mul = CmpEq %op OP_MUL
+  $fo_div = CmpEq %op OP_DIV
+  $fo_1 = MaskOr $fo_add $fo_sub
+  $fo_2 = MaskOr $fo_mul $fo_div
+  $fo_any = MaskOr $fo_1 $fo_2
+  If $fo_any
+    _ = Call cg::eh(0x66480F6EC0, 5)
+    _ = Call cg::eh(0x66480F6EC9, 5)
+    If $fo_add
+      _ = Call cg::eh(0xF20F58C1, 4)
+    End
+    If $fo_sub
+      _ = Call cg::eh(0xF20F5CC1, 4)
+    End
+    If $fo_mul
+      _ = Call cg::eh(0xF20F59C1, 4)
+    End
+    If $fo_div
+      _ = Call cg::eh(0xF20F5EC1, 4)
+    End
+    _ = Call cg::eh(0x66480F7EC0, 5)
+    %op = 127
+    %done = 1
+  Else
+    _ = Call cg::unsupported(%op, %0)
+  End
+End
 $is_add = CmpEq %op OP_ADD
 If $is_add
   _ = Call cg::eh(0x4801C8, 3)
@@ -1359,6 +1416,14 @@ If $to_mask
   _ = Call cg::eh(0x4885C0, 3)
   _ = Call cg::eh(0x0F95C0, 3)
   _ = Call cg::eh(0x0FB6C0, 3)
+  %ok = 1
+End
+# i64 -> f64: cvtsi2sd xmm0, rax; movq rax, xmm0 (the result stays in its bits)
+$de_f64 = CmpEq %de 1
+$i64_f64 = MaskAnd $se_i64 $de_f64
+If $i64_f64
+  _ = Call cg::eh(0xF2480F2AC0, 5)
+  _ = Call cg::eh(0x66480F7EC0, 5)
   %ok = 1
 End
 $bad = CmpEq %ok 0
@@ -4775,8 +4840,828 @@ Else
 End
 End 0
 
+# ---------------------------------------------------------------- columnar Func in the plain path
+#
+# sdld(x, disp): movsd xmm<x>, [rbp+disp]
+export func cg::sdld 135
+proof auto rule=func_sig target=cg::sdld lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::sdld slots=1,2 pre=owned post=owned
+Func cg::sdld
+$c95_m = Shl %0 3
+$c95_mr = BitOr $c95_m 0x85
+_ = Call cg::e1(0xF2)
+_ = Call cg::e1(0x0F)
+_ = Call cg::e1(0x10)
+_ = Call cg::e1($c95_mr)
+_ = Call cg::e4(%1)
+End 0
+
+# sdst(x, disp): movsd [rbp+disp], xmm<x>
+export func cg::sdst 136
+proof auto rule=func_sig target=cg::sdst lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::sdst slots=1,2 pre=owned post=owned
+Func cg::sdst
+$c96_m = Shl %0 3
+$c96_mr = BitOr $c96_m 0x85
+_ = Call cg::e1(0xF2)
+_ = Call cg::e1(0x0F)
+_ = Call cg::e1(0x11)
+_ = Call cg::e1($c96_mr)
+_ = Call cg::e4(%1)
+End 0
+
+# sdop(opc, x, disp): sd<opc> xmm<x>, [rbp+disp] (58 add, 59 mul, 5C sub, 5E div, 5D min, 5F max, 51 sqrt)
+export func cg::sdop 137
+proof auto rule=func_sig target=cg::sdop lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::sdop slots=1,2 pre=owned post=owned
+Func cg::sdop
+$c97_m = Shl %1 3
+$c97_mr = BitOr $c97_m 0x85
+_ = Call cg::e1(0xF2)
+_ = Call cg::e1(0x0F)
+_ = Call cg::e1(%0)
+_ = Call cg::e1($c97_mr)
+_ = Call cg::e4(%2)
+End 0
+
+# rsdop(opc, x, disp): sd<opc> xmm<x>, [r15+disp] (opc 10 is movsd load)
+export func cg::rsdop 138
+proof auto rule=func_sig target=cg::rsdop lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::rsdop slots=1,2 pre=owned post=owned
+Func cg::rsdop
+$c98_m = Shl %1 3
+$c98_mr = BitOr $c98_m 0x87
+_ = Call cg::e1(0xF2)
+_ = Call cg::e1(0x41)
+_ = Call cg::e1(0x0F)
+_ = Call cg::e1(%0)
+_ = Call cg::e1($c98_mr)
+_ = Call cg::e4(%2)
+End 0
+
+# sdrr(opc, dst, src): sd<opc> xmm<dst>, xmm<src>
+export func cg::sdrr 139
+proof auto rule=func_sig target=cg::sdrr lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::sdrr slots=1,2 pre=owned post=owned
+Func cg::sdrr
+$c99_m = Shl %1 3
+$c99_mr = BitOr $c99_m %2
+$c99_mr2 = BitOr $c99_mr 0xC0
+_ = Call cg::e1(0xF2)
+_ = Call cg::e1(0x0F)
+_ = Call cg::e1(%0)
+_ = Call cg::e1($c99_mr2)
+End 0
+
+# col_acc(rk, a, opc): lane k&7 of reduction rk: acc = acc <opc> node a (opc 58 add, 5F max, 5D min)
+export func cg::col_acc 140
+proof auto rule=func_sig target=cg::col_acc lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::col_acc slots=0,1,2 pre=owned post=owned
+Func cg::col_acc
+$c112_ao = Mul %0 64
+$c112_acc = Add $c112_ao RT_ACC
+_ = Call cg::r15op(0x8B, 1, RT_COLK)
+_ = Call cg::eh(0x4883E107, 4)
+_ = Call cg::eh(0x48C1E103, 4)
+_ = Call cg::movi(RDX, $c112_acc)
+_ = Call cg::eh(0x4801D1, 3)
+_ = Call cg::eh(0x4C01F9, 3)
+_ = Call cg::eh(0xF20F1001, 4)
+$c112_da = Call cg::nd(%1)
+_ = Call cg::sdop(%2, 0, $c112_da)
+_ = Call cg::eh(0xF20F1101, 4)
+End 0
+
+# col_fold(rk, opc, i): node i = fold of reduction rk (sum: the Rust tree; max/min: a chain)
+export func cg::col_fold 141
+proof auto rule=func_sig target=cg::col_fold lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::col_fold slots=0,1,2 pre=owned post=owned
+Func cg::col_fold
+$c113_ao = Mul %0 64
+$c113_base = Add $c113_ao RT_ACC
+$c113_d0 = Add $c113_base 0
+$c113_d1 = Add $c113_base 8
+$c113_d2 = Add $c113_base 16
+$c113_d3 = Add $c113_base 24
+$c113_d4 = Add $c113_base 32
+$c113_d5 = Add $c113_base 40
+$c113_d6 = Add $c113_base 48
+$c113_d7 = Add $c113_base 56
+$c113_dr = Call cg::nd(%2)
+$c113_is_sum = CmpEq %1 0x58
+If $c113_is_sum
+  _ = Call cg::rsdop(0x10, 0, $c113_d0)
+  _ = Call cg::rsdop(0x58, 0, $c113_d1)
+  _ = Call cg::rsdop(0x10, 1, $c113_d2)
+  _ = Call cg::rsdop(0x58, 1, $c113_d3)
+  _ = Call cg::sdrr(0x58, 0, 1)
+  _ = Call cg::rsdop(0x10, 1, $c113_d4)
+  _ = Call cg::rsdop(0x58, 1, $c113_d5)
+  _ = Call cg::sdrr(0x58, 0, 1)
+  _ = Call cg::rsdop(0x10, 1, $c113_d6)
+  _ = Call cg::rsdop(0x58, 1, $c113_d7)
+  _ = Call cg::sdrr(0x58, 0, 1)
+Else
+  _ = Call cg::rsdop(0x10, 0, $c113_d0)
+  _ = Call cg::rsdop(%1, 0, $c113_d1)
+  _ = Call cg::rsdop(%1, 0, $c113_d2)
+  _ = Call cg::rsdop(%1, 0, $c113_d3)
+  _ = Call cg::rsdop(%1, 0, $c113_d4)
+  _ = Call cg::rsdop(%1, 0, $c113_d5)
+  _ = Call cg::rsdop(%1, 0, $c113_d6)
+  _ = Call cg::rsdop(%1, 0, $c113_d7)
+End
+_ = Call cg::sdst(0, $c113_dr)
+End 0
+
+# col_bin(opc, dst, a, b): dst = a <opc> b (f64, as the SSE2 scalar instruction)
+export func cg::col_bin 142
+proof auto rule=func_sig target=cg::col_bin lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=cg::col_bin slots=1,2 pre=owned post=owned
+Func cg::col_bin
+$c114_da = Call cg::nd(%2)
+$c114_db = Call cg::nd(%3)
+$c114_dr = Call cg::nd(%1)
+_ = Call cg::sdld(0, $c114_da)
+_ = Call cg::sdop(%0, 0, $c114_db)
+_ = Call cg::sdst(0, $c114_dr)
+End 0
+
+# col_cmpgt(dst, x, y): dst = (x > y) as 0/1 (ordered: NaN gives 0)
+export func cg::col_cmpgt 143
+proof auto rule=func_sig target=cg::col_cmpgt lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::col_cmpgt slots=0,1,2 pre=owned post=owned
+Func cg::col_cmpgt
+$c115_dx = Call cg::nd(%1)
+$c115_dy = Call cg::nd(%2)
+_ = Call cg::sdld(0, $c115_dx)
+_ = Call cg::eh(0x660F2F85, 4)
+_ = Call cg::e4($c115_dy)
+_ = Call cg::eh(0x0F97C0, 3)
+_ = Call cg::eh(0x0FB6C0, 3)
+_ = Call cg::stn(RAX, %0)
+End 0
+
+# col_round(mode, dst, a): dst = roundsd(a, mode) (9 floor, 10 ceil)
+export func cg::col_round 144
+proof auto rule=func_sig target=cg::col_round lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::col_round slots=0,1,2 pre=owned post=owned
+Func cg::col_round
+$c116_da = Call cg::nd(%2)
+$c116_dr = Call cg::nd(%1)
+_ = Call cg::sdld(0, $c116_da)
+_ = Call cg::eh(0x660F3A0BC0, 5)
+_ = Call cg::e1(%0)
+_ = Call cg::sdst(0, $c116_dr)
+End 0
+
+# col_initacc(rk, bits): the eight accumulators of reduction rk start at `bits`
+export func cg::col_initacc 145
+proof auto rule=func_sig target=cg::col_initacc lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::col_initacc slots=1,2 pre=owned post=owned
+Func cg::col_initacc
+local %c118_l = 2
+%c118_l = 0
+Block
+Loop
+$c118_done = CmpEq %c118_l 8
+BrIf $c118_done 1
+_ = Call cg::movi(RAX, %1)
+$c118_ao = Mul %0 64
+$c118_lo8 = Shl %c118_l 3
+$c118_d = Add $c118_ao $c118_lo8
+$c118_dd = Add $c118_d RT_ACC
+_ = Call cg::r15op(0x89, 0, $c118_dd)
+%c118_l = Add %c118_l 1
+Br 0
+End
+End
+End 0
+
+# col_node(i, mode, rk): evaluate node i for the current element. mode 0 runs in the loop, mode 1
+# after it (only reductions behave differently: accumulate in the loop, fold after it).
+export func cg::col_node 146
+proof auto rule=func_sig target=cg::col_node lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::col_node slots=0,1,2,8 pre=owned post=owned
+Func cg::col_node
+local %c117_pi = 0
+local %c117_m = 1
+local %c117_rk = 2
+local %c117_bb = 3
+local %c117_cc = 4
+local %c117_done = 5
+%c117_done = 0
+# pi is function-relative (frame slots); the node table is read at the absolute index pi + G_FSTART
+$c117_fs = RegionLoad i64x1 2 G_FSTART
+$c117_ai = Add %c117_pi $c117_fs
+$c117_op = Call cg::nop($c117_ai)
+$c117_a = Call cg::na($c117_ai)
+$c117_b = Call cg::nb($c117_ai)
+$c117_isfma = CmpEq $c117_op OP_FMA
+$c117_bl = BitAnd $c117_b 65535
+$c117_bh = ShrU $c117_b 16
+%c117_bb = $c117_b
+%c117_cc = $c117_bh
+If $c117_isfma
+  %c117_bb = $c117_bl
+End
+$c117_da = Call cg::nd($c117_a)
+$c117_db = Call cg::nd(%c117_bb)
+$c117_dc = Call cg::nd(%c117_cc)
+$c117_dr = Call cg::nd(%c117_pi)
+$c117_m0 = CmpEq %c117_m 0
+$c117_m1 = CmpEq %c117_m 1
+# leaves
+$c117_is_cf = CmpEq $c117_op OP_CONSTF64
+If $c117_is_cf
+  $c117_hi = Shl $c117_b 32
+  $c117_bits = BitOr $c117_a $c117_hi
+  _ = Call cg::movi(RAX, $c117_bits)
+  _ = Call cg::stn(RAX, %c117_pi)
+  %c117_done = 1
+End
+# binary f64
+$c117_is_add = CmpEq $c117_op OP_ADD
+$c117_is_sub = CmpEq $c117_op OP_SUB
+$c117_is_mul = CmpEq $c117_op OP_MUL
+$c117_is_div = CmpEq $c117_op OP_DIV
+$c117_is_min = CmpEq $c117_op OP_MIN
+$c117_is_max = CmpEq $c117_op OP_MAX
+If $c117_is_add
+  _ = Call cg::col_bin(0x58, %c117_pi, $c117_a, $c117_b)
+  %c117_done = 1
+End
+If $c117_is_sub
+  _ = Call cg::col_bin(0x5C, %c117_pi, $c117_a, $c117_b)
+  %c117_done = 1
+End
+If $c117_is_mul
+  _ = Call cg::col_bin(0x59, %c117_pi, $c117_a, $c117_b)
+  %c117_done = 1
+End
+If $c117_is_div
+  _ = Call cg::col_bin(0x5E, %c117_pi, $c117_a, $c117_b)
+  %c117_done = 1
+End
+If $c117_is_min
+  _ = Call cg::col_bin(0x5D, %c117_pi, $c117_a, $c117_b)
+  %c117_done = 1
+End
+If $c117_is_max
+  _ = Call cg::col_bin(0x5F, %c117_pi, $c117_a, $c117_b)
+  %c117_done = 1
+End
+# comparisons (mask 0/1)
+$c117_is_gt = CmpEq $c117_op OP_CMPGT
+If $c117_is_gt
+  _ = Call cg::col_cmpgt(%c117_pi, $c117_a, $c117_b)
+  %c117_done = 1
+End
+$c117_is_lt = CmpEq $c117_op OP_CMPLT
+If $c117_is_lt
+  _ = Call cg::col_cmpgt(%c117_pi, $c117_b, $c117_a)
+  %c117_done = 1
+End
+# selection and mask logic
+$c117_is_sz = CmpEq $c117_op OP_SELECTZERO
+If $c117_is_sz
+  _ = Call cg::ldn(RAX, $c117_a)
+  _ = Call cg::eh(0x48F7D8, 3)
+  _ = Call cg::ldn(RCX, $c117_b)
+  _ = Call cg::eh(0x4821C8, 3)
+  _ = Call cg::stn(RAX, %c117_pi)
+  %c117_done = 1
+End
+$c117_is_ma = CmpEq $c117_op OP_MASKAND
+If $c117_is_ma
+  _ = Call cg::ldn(RAX, $c117_a)
+  _ = Call cg::ldn(RCX, $c117_b)
+  _ = Call cg::eh(0x4821C8, 3)
+  _ = Call cg::stn(RAX, %c117_pi)
+  %c117_done = 1
+End
+$c117_is_mo = CmpEq $c117_op OP_MASKOR
+If $c117_is_mo
+  _ = Call cg::ldn(RAX, $c117_a)
+  _ = Call cg::ldn(RCX, $c117_b)
+  _ = Call cg::eh(0x4809C8, 3)
+  _ = Call cg::stn(RAX, %c117_pi)
+  %c117_done = 1
+End
+$c117_is_mn = CmpEq $c117_op OP_MASKNOT
+If $c117_is_mn
+  _ = Call cg::ldn(RAX, $c117_a)
+  _ = Call cg::eh(0x4883F001, 4)
+  _ = Call cg::stn(RAX, %c117_pi)
+  %c117_done = 1
+End
+# unary f64
+$c117_is_abs = CmpEq $c117_op OP_ABS
+If $c117_is_abs
+  _ = Call cg::ldn(RAX, $c117_a)
+  _ = Call cg::eh(0x480FBAF03F, 5)
+  _ = Call cg::stn(RAX, %c117_pi)
+  %c117_done = 1
+End
+$c117_is_sqrt = CmpEq $c117_op OP_SQRT
+If $c117_is_sqrt
+  _ = Call cg::sdop(0x51, 0, $c117_da)
+  _ = Call cg::sdst(0, $c117_dr)
+  %c117_done = 1
+End
+$c117_is_fl = CmpEq $c117_op OP_FLOOR
+If $c117_is_fl
+  _ = Call cg::col_round(9, %c117_pi, $c117_a)
+  %c117_done = 1
+End
+$c117_is_ce = CmpEq $c117_op OP_CEIL
+If $c117_is_ce
+  _ = Call cg::col_round(10, %c117_pi, $c117_a)
+  %c117_done = 1
+End
+$c117_is_fma = CmpEq $c117_op OP_FMA
+If $c117_is_fma
+  _ = Call cg::sdld(0, $c117_da)
+  _ = Call cg::sdld(1, $c117_db)
+  _ = Call cg::eh(0xC4E2F1A985, 5)
+  _ = Call cg::e4($c117_dc)
+  _ = Call cg::sdst(0, $c117_dr)
+  %c117_done = 1
+End
+# reductions: accumulate in the loop (mode 0), fold after it (mode 1)
+$c117_is_rs = CmpEq $c117_op OP_REDSUM
+$c117_is_rx = CmpEq $c117_op OP_REDMAX
+$c117_is_rn = CmpEq $c117_op OP_REDMIN
+$c117_is_red1 = MaskOr $c117_is_rs $c117_is_rx
+$c117_is_red = MaskOr $c117_is_red1 $c117_is_rn
+If $c117_is_red
+  If $c117_m0
+    If $c117_is_rs
+      _ = Call cg::col_acc(%c117_rk, $c117_a, 0x58)
+    End
+    If $c117_is_rx
+      _ = Call cg::col_acc(%c117_rk, $c117_a, 0x5F)
+    End
+    If $c117_is_rn
+      _ = Call cg::col_acc(%c117_rk, $c117_a, 0x5D)
+    End
+  End
+  If $c117_m1
+    If $c117_is_rs
+      _ = Call cg::col_fold(%c117_rk, 0x58, %c117_pi)
+    End
+    If $c117_is_rx
+      _ = Call cg::col_fold(%c117_rk, 0x5F, %c117_pi)
+    End
+    If $c117_is_rn
+      _ = Call cg::col_fold(%c117_rk, 0x5D, %c117_pi)
+    End
+  End
+  %c117_done = 1
+End
+# contract check: NaN or Inf exits with 70, the value passes through
+$c117_is_as = CmpEq $c117_op OP_ASSERT
+If $c117_is_as
+  _ = Call cg::ldn(RAX, $c117_a)
+  _ = Call cg::movi(RCX, 0x7FF0000000000000)
+  _ = Call cg::eh(0x4821C8, 3)
+  _ = Call cg::eh(0x4839C8, 3)
+  _ = Call cg::trap_if(0x84, 70)
+  _ = Call cg::ldn(RAX, $c117_a)
+  _ = Call cg::stn(RAX, %c117_pi)
+  %c117_done = 1
+End
+# RegionColumn: element k of region slot a (f64 bits); RegionColumnStore: value b to element k of slot a
+$c117_is_rc = CmpEq $c117_op OP_RCOL
+If $c117_is_rc
+  $c117_rdb = Call cg::rdisp($c117_a, 0)
+  _ = Call cg::r15op(0x8B, 0, RT_COLK)
+  _ = Call cg::eh(0x48C1E003, 4)
+  _ = Call cg::r15op(0x03, 0, $c117_rdb)
+  _ = Call cg::eh(0x488B00, 3)
+  _ = Call cg::stn(RAX, %c117_pi)
+  %c117_done = 1
+End
+$c117_is_rcs = CmpEq $c117_op OP_RCOLST
+If $c117_is_rcs
+  $c117_sl = BitAnd $c117_a 65535
+  $c117_rdb2 = Call cg::rdisp($c117_sl, 0)
+  _ = Call cg::ldn(RCX, $c117_b)
+  _ = Call cg::r15op(0x8B, 0, RT_COLK)
+  _ = Call cg::eh(0x48C1E003, 4)
+  _ = Call cg::r15op(0x03, 0, $c117_rdb2)
+  _ = Call cg::eh(0x488908, 3)
+  %c117_done = 1
+End
+$c117_missing = CmpEq %c117_done 0
+If $c117_missing
+  _ = Call cg::unsupported($c117_op, $c117_ai)
+End
+End 0
+
+# colfn_has(i): 1 when the Func at node `i` has a RegionColumn or RegionColumnStore in its body
+export func cg::colfn_has 147
+proof auto rule=func_sig target=cg::colfn_has lo=1 hi=i64 witness=i64
+func_region_effect func=cg::colfn_has slots=0,2,3 pre=owned post=owned
+Func cg::colfn_has
+local %j = 1
+local %hit = 2
+%hit = 0
+$fid = Call cg::na(%0)
+$end = Call cg::ft($fid, 1)
+%j = Add %0 1
+Block
+Loop
+$jlt = CmpLt %j $end
+$jge = MaskNot $jlt
+BrIf $jge 1
+$op = Call cg::nop(%j)
+$is_rc = CmpEq $op OP_RCOL
+$is_rcs = CmpEq $op OP_RCOLST
+$either = MaskOr $is_rc $is_rcs
+If $either
+  %hit = 1
+End
+%j = Add %j 1
+Br 0
+End
+End
+End %hit
+
+# columnar Func (5_colfunc.rul): body nodes are kind 0 scalar (node()), 1 element (col_node in the
+# element loop), 2 ReduceSum (accumulates in the loop, folds after it). Kind 3 (unsupported): control
+# flow, masks, and f64 min/max/abs/sqrt/floor/ceil/fma/compare; they stop with `unsupported`.
+
+export func cg::colfn_kind 148
+proof auto rule=func_sig target=cg::colfn_kind lo=1 hi=i64 witness=i64
+func_region_effect func=cg::colfn_kind slots=0,2,8 pre=owned post=owned
+Func cg::colfn_kind
+local %kind = 1
+%kind = 0
+$op = Call cg::nop(%0)
+$nel = Call cg::nelem(%0)
+$f64 = CmpEq $nel 1
+$is_cf = CmpEq $op OP_CONSTF64
+$is_rc = CmpEq $op OP_RCOL
+$is_rcs = CmpEq $op OP_RCOLST
+$e1 = MaskOr $is_cf $is_rc
+$e2 = MaskOr $e1 $is_rcs
+$is_add = CmpEq $op OP_ADD
+$is_sub = CmpEq $op OP_SUB
+$is_mul = CmpEq $op OP_MUL
+$is_div = CmpEq $op OP_DIV
+$a1 = MaskOr $is_add $is_sub
+$a2 = MaskOr $is_mul $is_div
+$arith = MaskOr $a1 $a2
+$arith_f = MaskAnd $arith $f64
+$elem = MaskOr $e2 $arith_f
+If $elem
+  %kind = 1
+End
+$is_rs = CmpEq $op OP_REDSUM
+If $is_rs
+  %kind = 2
+End
+$cb0 = CmpEq $op OP_REDMAX
+$cb1 = CmpEq $op OP_REDMIN
+$cb2 = CmpEq $op OP_MIN
+$cb3 = CmpEq $op OP_MAX
+$cb4 = CmpEq $op OP_ABS
+$cb5 = CmpEq $op OP_SQRT
+$cb6 = CmpEq $op OP_FLOOR
+$cb7 = CmpEq $op OP_CEIL
+$cb8 = CmpEq $op OP_FMA
+$cb9 = CmpEq $op OP_ASSERT
+$cb10 = CmpEq $op OP_CMPGT
+$cb11 = CmpEq $op OP_CMPLT
+$cb12 = CmpEq $op OP_SELECTZERO
+$cb13 = CmpEq $op OP_MASKAND
+$cb14 = CmpEq $op OP_MASKOR
+$cb15 = CmpEq $op OP_MASKNOT
+$cb16 = CmpEq $op OP_BLOCK
+$cb17 = CmpEq $op OP_LOOP
+$cb18 = CmpEq $op OP_IF
+$cb19 = CmpEq $op OP_ELSE
+$cb20 = CmpEq $op OP_END
+$cb21 = CmpEq $op OP_BR
+$cb22 = CmpEq $op OP_BRIF
+$cb23 = CmpEq $op OP_CALL
+$cb24 = CmpEq $op OP_CALLARG
+$cbo1 = MaskOr $cb0 $cb1
+$cbo2 = MaskOr $cbo1 $cb2
+$cbo3 = MaskOr $cbo2 $cb3
+$cbo4 = MaskOr $cbo3 $cb4
+$cbo5 = MaskOr $cbo4 $cb5
+$cbo6 = MaskOr $cbo5 $cb6
+$cbo7 = MaskOr $cbo6 $cb7
+$cbo8 = MaskOr $cbo7 $cb8
+$cbo9 = MaskOr $cbo8 $cb9
+$cbo10 = MaskOr $cbo9 $cb10
+$cbo11 = MaskOr $cbo10 $cb11
+$cbo12 = MaskOr $cbo11 $cb12
+$cbo13 = MaskOr $cbo12 $cb13
+$cbo14 = MaskOr $cbo13 $cb14
+$cbo15 = MaskOr $cbo14 $cb15
+$cbo16 = MaskOr $cbo15 $cb16
+$cbo17 = MaskOr $cbo16 $cb17
+$cbo18 = MaskOr $cbo17 $cb18
+$cbo19 = MaskOr $cbo18 $cb19
+$cbo20 = MaskOr $cbo19 $cb20
+$cbo21 = MaskOr $cbo20 $cb21
+$cbo22 = MaskOr $cbo21 $cb22
+$cbo23 = MaskOr $cbo22 $cb23
+$cbo24 = MaskOr $cbo23 $cb24
+If $cbo24
+  %kind = 3
+  _ = Call cg::unsupported($op, %0)
+End
+End %kind
+
+# colfn_opok(x, first): 1 when absolute node x is a scalar before `first` or an element value
+export func cg::colfn_opok 149
+proof auto rule=func_sig target=cg::colfn_opok lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::colfn_opok slots=0,2,8 pre=owned post=owned
+Func cg::colfn_opok
+local %r = 2
+%r = 0
+$lt = CmpLt %0 %1
+If $lt
+  %r = 1
+End
+$k = Call cg::colfn_kind(%0)
+$kp = CmpLt 0 $k
+If $kp
+  %r = 1
+End
+End %r
+
+# colfn_need(x, fs, first): operand x (function-relative, 0xFFFF = none) must pass colfn_opok
+export func cg::colfn_need 150
+proof auto rule=func_sig target=cg::colfn_need lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::colfn_need slots=0,2,8 pre=owned post=owned
+Func cg::colfn_need
+$ab = Add %0 %1
+$good = Call cg::colfn_opok($ab, %2)
+$goodm = CmpEq $good 1
+$nil = CmpEq %0 65535
+$fine = MaskOr $goodm $nil
+$bad = MaskNot $fine
+If $bad
+  _ = Call cg::bad_shape(22)
+End
+End 0
+
+# colfn_check(j, fs, first): the operands of element and reduction node j
+export func cg::colfn_check 151
+proof auto rule=func_sig target=cg::colfn_check lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::colfn_check slots=0,2,8 pre=owned post=owned
+Func cg::colfn_check
+$k = Call cg::colfn_kind(%0)
+$kp = CmpLt 0 $k
+If $kp
+  $op = Call cg::nop(%0)
+  $a = Call cg::na(%0)
+  $b = Call cg::nb(%0)
+  $ab = ShrU $a 16
+  $c_add = CmpEq $op OP_ADD
+  $c_sub = CmpEq $op OP_SUB
+  $c_mul = CmpEq $op OP_MUL
+  $c_div = CmpEq $op OP_DIV
+  $c_b1 = MaskOr $c_add $c_sub
+  $c_b2 = MaskOr $c_mul $c_div
+  $c_bin = MaskOr $c_b1 $c_b2
+  $c_rs = CmpEq $op OP_REDSUM
+  $c_rc = CmpEq $op OP_RCOL
+  $c_rcs = CmpEq $op OP_RCOLST
+  $c_a = MaskOr $c_bin $c_rs
+  If $c_a
+    _ = Call cg::colfn_need($a, %1, %2)
+  End
+  If $c_bin
+    _ = Call cg::colfn_need($b, %1, %2)
+  End
+  If $c_rc
+    _ = Call cg::colfn_need($b, %1, %2)
+  End
+  If $c_rcs
+    _ = Call cg::colfn_need($ab, %1, %2)
+    _ = Call cg::colfn_need($b, %1, %2)
+  End
+End
+End 0
+
+# colfn(i): body and End of the columnar Func at node `i` (its Func node is already emitted)
+export func cg::colfn 152
+proof auto rule=func_sig target=cg::colfn lo=1 hi=i64 witness=i64
+func_region_effect func=cg::colfn slots=0,1,2,3,4,5,6,7,8,9,10 pre=owned post=owned
+Func cg::colfn
+local %j = 1
+local %first = 2
+local %rk = 3
+local %kind = 4
+local %got = 5
+local %lo = 6
+local %sl = 7
+local %top = 8
+local %ex = 9
+$fid = Call cg::na(%0)
+$end = Call cg::ft($fid, 1)
+# pass 1: the first element or reduction node
+%first = $end
+%j = Add %0 1
+Block
+Loop
+$j1 = CmpLt %j $end
+$j1n = MaskNot $j1
+BrIf $j1n 1
+%kind = Call cg::colfn_kind(%j)
+$kp1 = CmpLt 0 %kind
+If $kp1
+  $isf = CmpLt %j %first
+  If $isf
+    %first = %j
+  End
+End
+%j = Add %j 1
+Br 0
+End
+End
+# pass 2: operands
+%j = Add %0 1
+Block
+Loop
+$j2 = CmpLt %j $end
+$j2n = MaskNot $j2
+BrIf $j2n 1
+_ = Call cg::colfn_check(%j, %0, %first)
+%j = Add %j 1
+Br 0
+End
+End
+# pass 3: scalars before the first element node run before the loop
+%j = Add %0 1
+Block
+Loop
+$j3 = CmpLt %j %first
+$j3n = MaskNot $j3
+BrIf $j3n 1
+_ = Call cg::node(%j)
+%j = Add %j 1
+Br 0
+End
+End
+# pass 4: loop length from the first RegionColumn or RegionColumnStore
+%got = 0
+%lo = 0
+%sl = 0
+%j = Add %0 1
+Block
+Loop
+$j4 = CmpLt %j $end
+$j4n = MaskNot $j4
+BrIf $j4n 1
+$op4 = Call cg::nop(%j)
+$r4 = CmpEq $op4 OP_RCOL
+$s4 = CmpEq $op4 OP_RCOLST
+$rs4 = MaskOr $r4 $s4
+$ng = CmpEq %got 0
+$doit = MaskAnd $rs4 $ng
+If $doit
+  $aw = Call cg::na(%j)
+  $bw = Call cg::nb(%j)
+  If $r4
+    %lo = $bw
+    %sl = $aw
+  Else
+    %lo = ShrU $aw 16
+    %sl = BitAnd $aw 65535
+  End
+  %got = 1
+End
+%j = Add %j 1
+Br 0
+End
+End
+$has = CmpEq %got 1
+If $has
+  $wl = CmpEq %lo 65535
+  If $wl
+    $rdl = Call cg::rdisp(%sl, 1)
+    _ = Call cg::r15op(0x8B, 0, $rdl)
+  Else
+    _ = Call cg::ldn(RAX, %lo)
+  End
+  _ = Call cg::stg(RAX, RT_COLN)
+End
+# pass 5: the accumulators of each reduction start at +0.0
+%rk = 0
+%j = Add %0 1
+Block
+Loop
+$j5 = CmpLt %j $end
+$j5n = MaskNot $j5
+BrIf $j5n 1
+%kind = Call cg::colfn_kind(%j)
+$is2 = CmpEq %kind 2
+If $is2
+  _ = Call cg::col_initacc(%rk, 0)
+  %rk = Add %rk 1
+End
+%j = Add %j 1
+Br 0
+End
+End
+# pass 6: the element loop, k = 0 .. len-1
+_ = Call cg::movi(RAX, 0)
+_ = Call cg::r15op(0x89, 0, RT_COLK)
+%top = Call cg::pos()
+_ = Call cg::r15op(0x8B, 0, RT_COLK)
+_ = Call cg::r15op(0x3B, 0, RT_COLN)
+%ex = Call cg::jcc(0x8D)
+%rk = 0
+%j = Add %0 1
+Block
+Loop
+$j6 = CmpLt %j $end
+$j6n = MaskNot $j6
+BrIf $j6n 1
+%kind = Call cg::colfn_kind(%j)
+$rel6 = Sub %j %0
+$is1 = CmpEq %kind 1
+If $is1
+  _ = Call cg::col_node($rel6, 0, 0)
+End
+$is2b = CmpEq %kind 2
+If $is2b
+  _ = Call cg::col_node($rel6, 0, %rk)
+  %rk = Add %rk 1
+End
+%j = Add %j 1
+Br 0
+End
+End
+_ = Call cg::r15op(0x8B, 0, RT_COLK)
+_ = Call cg::eh(0x4883C001, 4)
+_ = Call cg::r15op(0x89, 0, RT_COLK)
+$jb = Call cg::jmp()
+_ = Call cg::patch($jb, %top)
+_ = Call cg::patch_here(%ex)
+# pass 7: after the loop, from the first element node on: folds and the scalars that use them
+%rk = 0
+%j = %first
+Block
+Loop
+$j7 = CmpLt %j $end
+$j7n = MaskNot $j7
+BrIf $j7n 1
+%kind = Call cg::colfn_kind(%j)
+$rel7 = Sub %j %0
+$is7_2 = CmpEq %kind 2
+If $is7_2
+  _ = Call cg::col_node($rel7, 1, %rk)
+  %rk = Add %rk 1
+End
+$is7_0 = CmpEq %kind 0
+If $is7_0
+  _ = Call cg::node(%j)
+End
+%j = Add %j 1
+Br 0
+End
+End
+# the End of the Func
+_ = Call cg::node($end)
+End 0
+
+# step(i): emit node i, or a whole columnar Func from its Func node; returns the next node index
+export func cg::step 153
+proof auto rule=func_sig target=cg::step lo=1 hi=i64 witness=i64
+func_region_effect func=cg::step slots=0,1,2,3,4,5,6,7,8,9,10 pre=owned post=owned
+Func cg::step
+local %nx = 1
+%nx = Add %0 1
+$op = Call cg::nop(%0)
+$is_f = CmpEq $op OP_FUNC
+If $is_f
+  $hc = Call cg::colfn_has(%0)
+  $hcm = CmpEq $hc 1
+  If $hcm
+    _ = Call cg::node(%0)
+    _ = Call cg::colfn(%0)
+    $fid = Call cg::na(%0)
+    $end = Call cg::ft($fid, 1)
+    %nx = Add $end 1
+  Else
+    _ = Call cg::node(%0)
+  End
+Else
+  _ = Call cg::node(%0)
+End
+End %nx
+
+# ---------------------------------------------------------------- program driver
 # main: .rl image on stdin, ELF executable on stdout
-export func cg::main 135
+export func cg::main 154
 proof auto rule=func_sig target=cg::main lo=0 hi=0 witness=i64
 func_region_effect func=cg::main slots=0,1,2,3,4,5,6,7,8,9,10 pre=owned post=owned
 $entry = Func cg::main
@@ -4884,8 +5769,7 @@ Block
 Loop
 $done = CmpEq %i %nn
 BrIf $done 1
-_ = Call cg::node(%i)
-%i = Add %i 1
+%i = Call cg::step(%i)
 Br 0
 End
 End

@@ -66,9 +66,33 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   - **Decision (owner): `optimize` (`-O`) byte parity is part of M2.** `selfhost/opt/check_opt.sh`
     at 5db0868: bytes same=204 diff=0; verifier on output accepted=204 rejected=0; semantics
     compared=183 different=0 skipped=21. The owner also decided `ffi_meta` verification is M2.
-- **M3:** Linux x86_64 coverage of the same opcodes in `x64.rul`. Golden: `selfhost/golden/x64`.
+- **M3: DONE.** Linux x86_64 coverage of the same opcodes in `x64.rul`. Golden: `selfhost/golden/x64`.
   Programs that need FFI, sockets, channels, tasks or `c_export` stay as blockers until
   scheduled (see M8).
+  - M3 status after the merge onto 7ed5d92 (branch m3-land; the numbers below are from the merged tree):
+    `check_x64.sh` 249 same, 0 different, 22 unsupported (12 M8 blockers: ffi, chan, socket, task; and the 10 runs of `selfhost/tests/col/slices.rul`, opcode 0x48, which 7ed5d92 also leaves unsupported; RUL50-40 is now same);
+    `check_vfy` corpus 219 same, mutants 690 same; `check_reader` 483 same; `check_asm` 238 same, 0 different.
+    The arena programs run on the `c_*` engine of 7ed5d92; the RegionColumn path is in `5_colfunc.rul`.
+    The branch-only numbers that follow are from before the merge.
+  - M3 status (branch m3-x64-2, run on the worktree; base c01372f):
+    - `sh selfhost/bootstrap.sh`: `stage 2 == stage 3`.
+    - `check_x64.sh`: programs 167 same, 0 different, 12 unsupported (base: 163, 0, 13).
+      The 12 are M8 blockers: `chan` (RUL50-41, -42, -44), `ffi` (RUL50-45..-50), opcode 0x79
+      SysSocket (RUL50-38, -39), opcode 0x8D TaskSpawn (RUL50-43). Socket and task are not in the
+      M3 scope list above, so they are M8 too.
+    - RegionColumn (0x6A) and RegionColumnStore (0x6B): `RUL50-40` and `selfhost/tests/x64/colfunc_seq.rul`
+      match the Rust output byte for byte (stdout, stderr, exit 0). The columnar Func is emitted by
+      `selfhost/x64/5_colfunc.rul`; RUL50-40 is the only golden program that uses these opcodes.
+    - Also fixed in this pass: i64 to f64 `Cast`, and f64 `Add`, `Sub`, `Mul`, `Div` in plain Funcs
+      (`addsd` etc.). Before the fix a plain f64 add printed the bit pattern of an integer sum with exit 0;
+      `f64_plain_add` and `f64_plain_ops` now match Rust.
+    - Still `unsupported` in x64 (stop with an error, not wrong output): f64 min, max, abs, sqrt, floor,
+      ceil, fma, compares and masks in a columnar Func, the max and min reductions, control flow in a
+      columnar Func, and f64 compares or other f64 operations outside a columnar Func.
+    - `check_vfy.sh`: corpus same=88 diff=0; mutants same=288 diff=0. The verifier is not changed.
+    - `check_asm.sh selfhost/x64.rul`: same=1 diff=0 (asm golden rebuilt with the Rust oracle).
+    - Not refreshed: the `reader/cases.txt` row for `asm/selfhost/x64.rl` (the Rust readerdump is not
+      in this repo). `reader/cases.txt` already failed its manifest at c01372f.
 - **M4:** AArch64 Linux: A64 encoder, NEON lowering, ELF `e_machine = 183`. Test on CI
   `ubuntu-24.04-arm`. Golden: behaviour only (stdout, stderr, exit code), not bytes.
 - **M5:** AArch64 macOS: Mach-O writer, libSystem binding, ad-hoc code signature, and
@@ -77,9 +101,11 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   XMM6–XMM15), `VirtualAlloc`, and `.dll` export. Test on CI `windows-latest`.
 - **M7:** Shared libraries on Linux x86_64 and AArch64 (`.so`, RLFX v1, C header). Then macOS
   and Windows as M5 and M6 land.
-- **M8:** Remaining runtime features: sockets (epoll, kqueue, WSAPoll), channels, tasks, FFI
-  (`ffi`, `FfiCall`, `FfiBuf`). Required before Rust can be removed if the golden set uses
-  them. Check the golden set first; the blockers are listed in the last report.
+- **M8 (next, after M3 DONE):** Remaining runtime features: sockets (epoll, kqueue, WSAPoll), channels,
+  tasks, FFI (`ffi`, `FfiCall`, `FfiBuf`), and `c_export`. Required before Rust can be removed if the golden
+  set uses them. The 12 x64 blockers at M3 close are the M8 work list:
+  `chan` (RUL50-41, -42, -44), `ffi` (RUL50-45..-50), SysSocket 0x79 (RUL50-38, -39), TaskSpawn 0x8D (RUL50-43).
+  Also unsupported in the verifier corpus: `ffi_meta` verification is done (M2), but FFI runtime is not.
 - **W (WebAssembly backend, now in the main plan):** `selfhost/wasm/wasm.rul` (W1 scalar core, W2 I/O
   and regions) is done on branch `wasm-backend`. Remaining: full opcode coverage, the same golden
   comparison as the other targets, and a WASI or host ABI decision for every `Sys*` op. There is no Rust
