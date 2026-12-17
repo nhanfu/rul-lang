@@ -138,6 +138,43 @@ $w = BitOr 0xB5000000 X10
 _ = Call cg::e4($w)
 End $p
 
+# cbnz11(): CBNZ x11 with a zero offset; returns its position
+export func cg::cbnz11 0
+proof auto rule=func_sig target=cg::cbnz11 lo=0 hi=0 witness=i64
+Func cg::cbnz11
+$p = Call cg::pos()
+$w = BitOr 0xB5000000 X11
+_ = Call cg::e4($w)
+End $p
+
+# msub(rd, rn, rm, ra): MSUB xd, xn, xm, xa (xd = xa - xn * xm); used for the remainder
+export func cg::msub 0
+proof auto rule=func_sig target=cg::msub lo=4 hi=i64,i64,i64,i64 witness=i64
+Func cg::msub
+$m = Shl %2 16
+$a = Shl %3 10
+$n = Shl %1 5
+$o1 = BitOr 0x9B008000 $m
+$o2 = BitOr $o1 $a
+$o3 = BitOr $o2 $n
+$o4 = BitOr $o3 %0
+_ = Call cg::e4($o4)
+End 0
+
+# csel(rd, rn, rm, cc): CSEL xd, xn, xm, cond (xd = cond ? xn : xm)
+export func cg::csel 0
+proof auto rule=func_sig target=cg::csel lo=4 hi=i64,i64,i64,i64 witness=i64
+Func cg::csel
+$m = Shl %2 16
+$c = Shl %3 12
+$n = Shl %1 5
+$o1 = BitOr 0x9A800000 $m
+$o2 = BitOr $o1 $c
+$o3 = BitOr $o2 $n
+$o4 = BitOr $o3 %0
+_ = Call cg::e4($o4)
+End 0
+
 # bcond(cc): B.cond with a zero offset; returns its position
 export func cg::bcond 0
 proof auto rule=func_sig target=cg::bcond lo=1 hi=i64 witness=i64
@@ -190,14 +227,47 @@ $d = Shl %1 3
 _ = Call cg::stsp(%0, $d)
 End 0
 
+# gotcall(c): call the libSystem function with GOT code `c` (see macho_finish): adrp x16, ldr x16,
+# blr x16. The record (position, code) goes to region 9 for macho_finish to patch the adrp and ldr.
+export func cg::gotcall 0
+proof auto rule=func_sig target=cg::gotcall lo=1 hi=i64 witness=i64
+func_region_effect func=cg::gotcall slots=1,2,9 pre=owned post=owned
+Func cg::gotcall
+local %k = 1
+%k = RegionLoad i64x1 2 G_NGOT
+$b = Mul %k 2
+$need = Add $b 2
+$len = RegionLen 9
+$short = CmpLt $len $need
+If $short
+  $g = Sub $need $len
+  _ = RegionGrow 9 $g
+End
+$p = Call cg::pos()
+RegionStore i64x1 9 $b $p
+$b1 = Add $b 1
+RegionStore i64x1 9 $b1 %0
+$k1 = Add %k 1
+RegionStore i64x1 2 G_NGOT $k1
+_ = Call cg::e4(0x90000010)
+_ = Call cg::e4(0xF9400210)
+_ = Call cg::e4(0xD63F0200)
+End 0
+
 # trap(code): exit_group(code) with the Linux system call
 export func cg::trap 0
 proof auto rule=func_sig target=cg::trap lo=1 hi=i64 witness=i64
-func_region_effect func=cg::trap slots=1,2 pre=owned post=owned
+func_region_effect func=cg::trap slots=1,2,9 pre=owned post=owned
 Func cg::trap
 _ = Call cg::movi(X0, %0)
-_ = Call cg::movi(X8, 94)
-_ = Call cg::svc0()
+$dw = RegionLoad i64x1 2 G_DARWIN
+$dwm = CmpEq $dw 1
+If $dwm
+  _ = Call cg::gotcall(3)
+Else
+  _ = Call cg::movi(X8, 94)
+  _ = Call cg::svc0()
+End
 End 0
 
 # trap_if_zero(reg is x10, code): exit with `code` when x10 is zero

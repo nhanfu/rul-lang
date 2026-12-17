@@ -1,0 +1,379 @@
+# ---------------------------------------------------------------- SHA-256 (FIPS 180-4)
+#
+# Used by the Mach-O writer for the ad-hoc code signature (one digest per 4 KiB page).
+# Working state lives in region 9 (the same region as the GOT records, at fixed high indices):
+# W[0..63] at SHA_W, the chaining value H[0..7] at SHA_H. Constants K and H0 are in the data
+# segment (K_SHA_K, K_SHA_H, big-endian words). 32-bit words are kept in i64 values, masked with
+# M32 after each addition. Checked against hashlib by selfhost/check_macho.py verify.
+
+const SHA_W = 65536
+const SHA_H = 65600
+const M32 = 4294967295
+
+# sha_init(): size region 9 for W and H, and set H to H0
+export func cg::sha_init 0
+proof auto rule=func_sig target=cg::sha_init lo=0 hi=0 witness=i64
+func_region_effect func=cg::sha_init slots=2,9 pre=owned post=owned
+Func cg::sha_init
+local %i = 0
+$len = RegionLen 9
+$short = CmpLt $len 65608
+If $short
+  $g = Sub 65608 $len
+  _ = RegionGrow 9 $g
+End
+%i = 0
+Block
+Loop
+$done = CmpEq %i 8
+BrIf $done 1
+$ix = Mul %i 4
+$ix2 = Add $ix K_SHA_H.off
+$b0 = ConstDataLoad u8x1 0 $ix2
+$ix3 = Add $ix2 1
+$b1 = ConstDataLoad u8x1 0 $ix3
+$ix4 = Add $ix2 2
+$b2 = ConstDataLoad u8x1 0 $ix4
+$ix5 = Add $ix2 3
+$b3 = ConstDataLoad u8x1 0 $ix5
+$v0 = Cast $b0
+$v1 = Cast $b1
+$v2 = Cast $b2
+$v3 = Cast $b3
+$s0 = Shl $v0 24
+$s1 = Shl $v1 16
+$s2 = Shl $v2 8
+$w01 = BitOr $s0 $s1
+$w23 = BitOr $s2 $v3
+$w = BitOr $w01 $w23
+$hi = Add SHA_H %i
+RegionStore i64x1 9 $hi $w
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# sha_k(t): the round constant K[t]
+export func cg::sha_k 0
+proof auto rule=func_sig target=cg::sha_k lo=1 hi=i64 witness=i64
+func_region_effect func=cg::sha_k slots=1,2 pre=owned post=owned
+Func cg::sha_k
+$ix = Mul %0 4
+$ix2 = Add $ix K_SHA_K.off
+$b0 = ConstDataLoad u8x1 0 $ix2
+$ix3 = Add $ix2 1
+$b1 = ConstDataLoad u8x1 0 $ix3
+$ix4 = Add $ix2 2
+$b2 = ConstDataLoad u8x1 0 $ix4
+$ix5 = Add $ix2 3
+$b3 = ConstDataLoad u8x1 0 $ix5
+$v0 = Cast $b0
+$v1 = Cast $b1
+$v2 = Cast $b2
+$v3 = Cast $b3
+$s0 = Shl $v0 24
+$s1 = Shl $v1 16
+$s2 = Shl $v2 8
+$w01 = BitOr $s0 $s1
+$w23 = BitOr $s2 $v3
+$w = BitOr $w01 $w23
+End $w
+
+# sha_rotr(x, n): 32-bit rotate right; x is a 32-bit value
+export func cg::sha_rotr 0
+proof auto rule=func_sig target=cg::sha_rotr lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::sha_rotr slots=1,2 pre=owned post=owned
+Func cg::sha_rotr
+$a = ShrU %0 %1
+$s = Sub 32 %1
+$b = Shl %0 $s
+$c = BitOr $a $b
+$d = BitAnd $c M32
+End $d
+
+# sha_be32(off): the big-endian 32-bit word at region 1 offset `off`
+export func cg::sha_be32 0
+proof auto rule=func_sig target=cg::sha_be32 lo=1 hi=i64 witness=i64
+func_region_effect func=cg::sha_be32 slots=1 pre=owned post=owned
+Func cg::sha_be32
+$p1 = Add %0 1
+$p2 = Add %0 2
+$p3 = Add %0 3
+$b0 = RegionLoad u8x1 1 %0
+$b1 = RegionLoad u8x1 1 $p1
+$b2 = RegionLoad u8x1 1 $p2
+$b3 = RegionLoad u8x1 1 $p3
+$v0 = Cast $b0
+$v1 = Cast $b1
+$v2 = Cast $b2
+$v3 = Cast $b3
+$s0 = Shl $v0 24
+$s1 = Shl $v1 16
+$s2 = Shl $v2 8
+$w01 = BitOr $s0 $s1
+$w23 = BitOr $s2 $v3
+$w = BitOr $w01 $w23
+End $w
+
+# sha_block(off): the compression function over the 64 bytes of region 1 at `off`
+export func cg::sha_block 0
+proof auto rule=func_sig target=cg::sha_block lo=1 hi=i64 witness=i64
+func_region_effect func=cg::sha_block slots=1,2,9 pre=owned post=owned
+Func cg::sha_block
+local %a = 1
+local %b = 2
+local %c = 3
+local %d = 4
+local %e = 5
+local %f = 6
+local %g = 7
+local %h = 8
+local %t = 9
+local %t1 = 10
+local %t2 = 11
+local %s = 12
+%t = 0
+Block
+Loop
+$done = CmpEq %t 16
+BrIf $done 1
+$bo = Mul %t 4
+$ao = Add %0 $bo
+$w = Call cg::sha_be32($ao)
+$wi = Add SHA_W %t
+RegionStore i64x1 9 $wi $w
+%t = Add %t 1
+Br 0
+End
+End
+%t = 16
+Block
+Loop
+$done2 = CmpEq %t 64
+BrIf $done2 1
+$i15 = Sub %t 15
+$j15 = Add SHA_W $i15
+$w15 = RegionLoad i64x1 9 $j15
+$i2 = Sub %t 2
+$j2 = Add SHA_W $i2
+$w2 = RegionLoad i64x1 9 $j2
+$i16 = Sub %t 16
+$j16 = Add SHA_W $i16
+$w16 = RegionLoad i64x1 9 $j16
+$i7 = Sub %t 7
+$j7 = Add SHA_W $i7
+$w7 = RegionLoad i64x1 9 $j7
+$r7 = Call cg::sha_rotr($w15, 7)
+$r18 = Call cg::sha_rotr($w15, 18)
+$sh3 = ShrU $w15 3
+$x0 = BitXor $r7 $r18
+$s0 = BitXor $x0 $sh3
+$r17 = Call cg::sha_rotr($w2, 17)
+$r19 = Call cg::sha_rotr($w2, 19)
+$sh10 = ShrU $w2 10
+$y0 = BitXor $r17 $r19
+$s1 = BitXor $y0 $sh10
+$m0 = Add $w16 $s0
+$m1 = Add $m0 $w7
+$m2 = Add $m1 $s1
+$m = BitAnd $m2 M32
+$wj = Add SHA_W %t
+RegionStore i64x1 9 $wj $m
+%t = Add %t 1
+Br 0
+End
+End
+$ha = Add SHA_H 0
+%a = RegionLoad i64x1 9 $ha
+$hb = Add SHA_H 1
+%b = RegionLoad i64x1 9 $hb
+$hc = Add SHA_H 2
+%c = RegionLoad i64x1 9 $hc
+$hd = Add SHA_H 3
+%d = RegionLoad i64x1 9 $hd
+$he = Add SHA_H 4
+%e = RegionLoad i64x1 9 $he
+$hf = Add SHA_H 5
+%f = RegionLoad i64x1 9 $hf
+$hg = Add SHA_H 6
+%g = RegionLoad i64x1 9 $hg
+$hh = Add SHA_H 7
+%h = RegionLoad i64x1 9 $hh
+%t = 0
+Block
+Loop
+$done3 = CmpEq %t 64
+BrIf $done3 1
+$e6 = Call cg::sha_rotr(%e, 6)
+$e11 = Call cg::sha_rotr(%e, 11)
+$e25 = Call cg::sha_rotr(%e, 25)
+$S1a = BitXor $e6 $e11
+$S1 = BitXor $S1a $e25
+$ef = BitAnd %e %f
+$ne = BitXor %e M32
+$neg = BitAnd $ne %g
+$ch = BitXor $ef $neg
+$kt = Call cg::sha_k(%t)
+$wj2 = Add SHA_W %t
+$wt = RegionLoad i64x1 9 $wj2
+$q0 = Add %h $S1
+$q1 = Add $q0 $ch
+$q2 = Add $q1 $kt
+$q3 = Add $q2 $wt
+%t1 = BitAnd $q3 M32
+$a2 = Call cg::sha_rotr(%a, 2)
+$a13 = Call cg::sha_rotr(%a, 13)
+$a22 = Call cg::sha_rotr(%a, 22)
+$S0a = BitXor $a2 $a13
+$S0 = BitXor $S0a $a22
+$ab = BitAnd %a %b
+$ac = BitAnd %a %c
+$bc = BitAnd %b %c
+$mj0 = BitXor $ab $ac
+$maj = BitXor $mj0 $bc
+$u2 = Add $S0 $maj
+%t2 = BitAnd $u2 M32
+%h = %g
+%g = %f
+%f = %e
+$de = Add %d %t1
+%e = BitAnd $de M32
+%d = %c
+%c = %b
+%b = %a
+$an = Add %t1 %t2
+%a = BitAnd $an M32
+%t = Add %t 1
+Br 0
+End
+End
+# H[i] = (H[i] + v) mod 2^32
+%s = RegionLoad i64x1 9 $ha
+$v0 = Add %s %a
+$v0m = BitAnd $v0 M32
+RegionStore i64x1 9 $ha $v0m
+%s = RegionLoad i64x1 9 $hb
+$v1 = Add %s %b
+$v1m = BitAnd $v1 M32
+RegionStore i64x1 9 $hb $v1m
+%s = RegionLoad i64x1 9 $hc
+$v2 = Add %s %c
+$v2m = BitAnd $v2 M32
+RegionStore i64x1 9 $hc $v2m
+%s = RegionLoad i64x1 9 $hd
+$v3 = Add %s %d
+$v3m = BitAnd $v3 M32
+RegionStore i64x1 9 $hd $v3m
+%s = RegionLoad i64x1 9 $he
+$v4 = Add %s %e
+$v4m = BitAnd $v4 M32
+RegionStore i64x1 9 $he $v4m
+%s = RegionLoad i64x1 9 $hf
+$v5 = Add %s %f
+$v5m = BitAnd $v5 M32
+RegionStore i64x1 9 $hf $v5m
+%s = RegionLoad i64x1 9 $hg
+$v6 = Add %s %g
+$v6m = BitAnd $v6 M32
+RegionStore i64x1 9 $hg $v6m
+%s = RegionLoad i64x1 9 $hh
+$v7 = Add %s %h
+$v7m = BitAnd $v7 M32
+RegionStore i64x1 9 $hh $v7m
+End 0
+
+# sha_range(s, n): SHA-256 of the `n` bytes of region 1 at `s`, into H. The padded tail is
+# built at the output position (which is restored afterwards) and must lie beyond `s + n`.
+export func cg::sha_range 0
+proof auto rule=func_sig target=cg::sha_range lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::sha_range slots=1,2,9 pre=owned post=owned
+Func cg::sha_range
+local %t = 2
+local %full = 3
+local %i = 4
+local %r = 5
+local %nb = 6
+local %fb = 7
+%t = Call cg::pos()
+_ = Call cg::sha_init()
+%full = ShrU %1 6
+%fb = Mul %full 64
+%i = 0
+Block
+Loop
+$done = CmpEq %i %full
+BrIf $done 1
+$bo = Mul %i 64
+$bs = Add %0 $bo
+_ = Call cg::sha_block($bs)
+%i = Add %i 1
+Br 0
+End
+End
+%r = Sub %1 %fb
+$tb = Add %0 %fb
+RegionStore i64x1 2 G_POS %t
+%i = 0
+Block
+Loop
+$rd = CmpEq %i %r
+BrIf $rd 1
+$ti = Add $tb %i
+$c = RegionLoad u8x1 1 $ti
+$cc = Cast $c
+_ = Call cg::e1($cc)
+%i = Add %i 1
+Br 0
+End
+End
+_ = Call cg::e1(128)
+$r9 = Add %r 9
+$one = CmpLt $r9 65
+%nb = 2
+If $one
+  %nb = 1
+End
+$nbb = Mul %nb 64
+$tg0 = Add %t $nbb
+$tg = Sub $tg0 8
+_ = Call cg::zero_to($tg)
+_ = Call cg::be4(0)
+$bits = Mul %1 8
+_ = Call cg::be4($bits)
+_ = Call cg::sha_block(%t)
+If $one
+Else
+  $t64 = Add %t 64
+  _ = Call cg::sha_block($t64)
+End
+RegionStore i64x1 2 G_POS %t
+End 0
+
+# sha_out(dst): the 32-byte digest in H, big-endian, to region 1 at `dst`
+export func cg::sha_out 0
+proof auto rule=func_sig target=cg::sha_out lo=1 hi=i64 witness=i64
+func_region_effect func=cg::sha_out slots=1,2,9 pre=owned post=owned
+Func cg::sha_out
+local %k = 1
+%k = 0
+Block
+Loop
+$done = CmpEq %k 32
+BrIf $done 1
+$wi0 = ShrU %k 2
+$hw = Add SHA_H $wi0
+$word = RegionLoad i64x1 9 $hw
+$j = BitAnd %k 3
+$jj = Sub 3 $j
+$sh = Mul $jj 8
+$byte0 = ShrU $word $sh
+$byte = BitAnd $byte0 255
+$dk = Add %0 %k
+$bb = Cast u8x1 $byte
+RegionStore u8x1 1 $dk $bb
+%k = Add %k 1
+Br 0
+End
+End
+End 0
