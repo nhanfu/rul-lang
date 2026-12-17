@@ -164,3 +164,8 @@ Added `asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl`, each the `
 `golden/opt/in/dce.rl` is the `rul build` image of `tests/wp-opt/dce.rul`. `golden/opt/out/dce.rl` is the Rust
 `rul optimize` output of it (the expected output of `opt/opt.rul`). Pass 1 test: `opt.rul` with the DCE gate on.
 
+### optimizer goldens, pass 2: constant pooling (selfhost/opt)
+
+`golden/opt/in/pool.rl` and `pool_func.rl` are the `rul build` images of `tests/wp-opt/pool.rul` and `pool_func.rul`;
+`golden/opt/out/` holds the Rust `rul optimize` outputs. Pass 2 test: `opt.rul` with the pool gate on, sink off.
+
