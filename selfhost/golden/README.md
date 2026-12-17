@@ -112,3 +112,10 @@ new sha256 70fd589726719c36118f4ed5f362ce95d822cde1d2715b0c431c0141c17018dd. The
 
 `reader/cases.txt` row `asm/selfhost/vfy.rl` changed from `332a3a5c...` to `21360a6b...`, the dump hash of the new
 image computed with the Rust reader dumper (scratch crate outside the repo). Only that row changed.
+
+### M3 x64: BrTable tests
+
+`x64/cases.txt` gained rows for `selfhost/tests/m3-x64/br_table.rul` (BrTable into Blocks, default to a Block)
+and `selfhost/tests/m3-x64/br_table_loop.rul` (BrTable back-edge to an unbounded Loop, default to the Loop),
+five argument sets each. Their `x64/out/selfhost/tests/m3-x64/` files are the stdout and stderr of the Rust AOT
+binary (`rul build`, then run, as in `regen.sh`). `x64/SHA256SUMS` was regenerated; no existing row or file changed.
