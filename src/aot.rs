@@ -19,6 +19,11 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+#[path = "aot_intloop.rs"]
+mod intloop;
+#[cfg(test)]
+pub(crate) use intloop::detect as detect_int_map_loop;
+
 use crate::bytecode::{
     chan_block_bytes, columnar_func_frame_units, func_frame_units, resolve_func_proof_table_index,
     ChanKind, ElemType, ExportMetadata, ExportParamKind, ExportRetKind, ExportSymbol, FfiBufMode,
@@ -14216,6 +14221,7 @@ fn sc_emit_unit(
                             }
                         }
                     }
+                    let mut loop_fuel_home: Option<ScHome> = None;
                     let bounded = if frame.proof_idx > 0 {
                         let proof_count = u32::try_from(program.proofs.len()).unwrap_or(u32::MAX);
                         let (proof_base, window_len) = cur_sig
@@ -14251,10 +14257,22 @@ fn sc_emit_unit(
                             _ => {}
                         }
                         scratch.set_home(idx, fuel_home)?;
+                        loop_fuel_home = Some(fuel_home);
                         true
                     } else {
                         false
                     };
+                    if let Some(lp) = intloop::detect(unit_nodes, scratch, regions, idx, end_idx) {
+                        intloop::emit(
+                            out,
+                            &lp,
+                            unit_nodes,
+                            scratch,
+                            &local_home,
+                            spill_base_slot,
+                            loop_fuel_home,
+                        )?;
+                    }
                     let body_start_offset = out.len();
                     scratch.ctrl_stack.push(AotCtrlFrame {
                         kind: AotCtrlKind::Loop {
