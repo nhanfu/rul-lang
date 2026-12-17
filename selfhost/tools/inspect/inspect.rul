@@ -17,7 +17,7 @@ const FNV_PRIME = 0x100000001b3
 
 proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
 proof 2 rule=region_decl target=1 lo=OUT_CAP hi=OUT_CAP witness=u8:plain
-proof 3 rule=region_decl target=2 lo=8 hi=8 witness=i64:plain
+proof 3 rule=region_decl target=2 lo=320 hi=320 witness=i64:plain
 export func rl::b8 0
 export func rl::b16 1
 export func rl::b32 2
@@ -40,15 +40,16 @@ export func rl::fld 18
 export func rl::cfld 19
 export func rl::name 20
 export func rl::hxmin 21
-export func rl::fx4n 22
-export func rl::fx4 23
-export func rl::ctxt 24
-export func rl::inputs 25
-export func rl::putin 26
-export func rl::libpos 27
-export func rl::ffi_line 28
-export func rl::ffi 29
-export func rl::main 30
+export func rl::bigdec 22
+export func rl::fx4n 23
+export func rl::fx4 24
+export func rl::ctxt 25
+export func rl::inputs 26
+export func rl::putin 27
+export func rl::libpos 28
+export func rl::ffi_line 29
+export func rl::ffi 30
+export func rl::main 31
 proof 4 rule=func_sig target=rl::b8 lo=1 hi=i64 witness=i64
 proof 5 rule=func_sig target=rl::b16 lo=1 hi=i64 witness=i64
 proof 6 rule=func_sig target=rl::b32 lo=1 hi=i64 witness=i64
@@ -80,6 +81,7 @@ proof 31 rule=func_sig target=rl::libpos lo=2 hi=i64,i64 witness=i64
 proof 32 rule=func_sig target=rl::ffi_line lo=4 hi=i64,i64,i64,i64 witness=i64
 proof 33 rule=func_sig target=rl::ffi lo=2 hi=i64,i64 witness=i64
 proof 34 rule=func_sig target=rl::main lo=0 hi=0 witness=i64
+proof 35 rule=func_sig target=rl::bigdec lo=2 hi=i64,i64 witness=i64
 func_region_effect func=rl::b8 slots=0 pre=owned post=owned
 func_region_effect func=rl::b16 slots=0 pre=owned post=owned
 func_region_effect func=rl::b32 slots=0 pre=owned post=owned
@@ -102,6 +104,7 @@ func_region_effect func=rl::fld slots=1,2 pre=owned post=owned
 func_region_effect func=rl::cfld slots=1,2 pre=owned post=owned
 func_region_effect func=rl::name slots=1,2 pre=owned post=owned
 func_region_effect func=rl::hxmin slots=1,2 pre=owned post=owned
+func_region_effect func=rl::bigdec slots=1,2 pre=owned post=owned
 func_region_effect func=rl::fx4n slots=1,2 pre=owned post=owned
 func_region_effect func=rl::fx4 slots=1,2 pre=owned post=owned
 func_region_effect func=rl::ctxt slots=1,2 pre=owned post=owned
@@ -251,7 +254,6 @@ data seg 0 {
   K_NAN = "NaN"
   K_INF = "inf"
   K_I64MIN = "9223372036854775808"
-  K_FXBIG = "fx4 magnitude"
   K_FFI1 = "FFI["
   K_FFI2 = hex "5d3a204c69623d22"
   K_FFI3 = hex "22207c2053796d3d22"
@@ -636,10 +638,100 @@ End
 End
 End 0
 
+# bigdec(m, e): the decimal digits of m * 2^e for m < 2^53 and 11 <= e <= 971 (at most 309 digits).
+# Base-10^9 limbs live in the global region (slot 2) from byte offset 8, one i64 each, least
+# significant first; the region holds 39 limbs. Limb count n, carry c, loop counters i and j.
+Func rl::bigdec
+local %m = 0
+local %e = 1
+local %n = 2
+local %i = 3
+local %c = 4
+local %j = 5
+local %q = 6
+local %p = 7
+$bd_lo = Rem %m 1000000000
+$bd_hi = Div %m 1000000000
+RegionStore i64x1 2 8 $bd_lo
+RegionStore i64x1 2 16 $bd_hi
+%n = 1
+$bd_hz = CmpGt $bd_hi 0
+If $bd_hz
+  %n = 2
+End
+%i = 0
+Block
+Loop
+$bd_more = CmpLt %i %e
+$bd_stop = MaskNot $bd_more
+BrIf $bd_stop 1
+%c = 0
+%j = 0
+Block
+Loop
+$bd_jmore = CmpLt %j %n
+$bd_jstop = MaskNot $bd_jmore
+BrIf $bd_jstop 1
+$bd_joff = Mul %j 8
+$bd_ob = Add $bd_joff 8
+$bd_l = RegionLoad i64x1 2 $bd_ob
+$bd_l2 = Mul $bd_l 2
+$bd_v = Add $bd_l2 %c
+$bd_nl = Rem $bd_v 1000000000
+%c = Div $bd_v 1000000000
+RegionStore i64x1 2 $bd_ob $bd_nl
+%j = Add %j 1
+Br 0
+End
+End
+$bd_cz = CmpGt %c 0
+If $bd_cz
+  $bd_noff = Mul %n 8
+  $bd_nob = Add $bd_noff 8
+  RegionStore i64x1 2 $bd_nob %c
+  %n = Add %n 1
+End
+%i = Add %i 1
+Br 0
+End
+End
+$bd_tn = Sub %n 1
+$bd_toff = Mul $bd_tn 8
+$bd_tob = Add $bd_toff 8
+%q = RegionLoad i64x1 2 $bd_tob
+_ = Call rl::dec(%q)
+%j = Sub %n 2
+Block
+Loop
+$bd_jneg = CmpLt %j 0
+BrIf $bd_jneg 1
+$bd_yoff = Mul %j 8
+$bd_yob = Add $bd_yoff 8
+%q = RegionLoad i64x1 2 $bd_yob
+%p = 100000000
+Block
+Loop
+$bd_pdone = CmpLt %p 1
+BrIf $bd_pdone 1
+$bd_dq = Div %q %p
+$bd_dr = Rem $bd_dq 10
+$bd_dc = Add $bd_dr 48
+_ = Call rl::putc($bd_dc)
+%p = Div %p 10
+Br 0
+End
+End
+%j = Sub %j 1
+Br 0
+End
+End
+End 0
+
 # fx4n(bits, ex, mt): `{:.4}` of a finite f64 with a sign, exponent field ex and fraction mt.
 # value = m * 2^e. Integer part and the four fraction digits are computed with 64-bit words:
 # r = fraction bits as rh:rl (32-bit low word), each digit is r * 10 >> kc; the rest rounds half to even.
-# Supported range: integer part below 2^63 (e <= 10 when e >= 0). Smaller values than 2^-68 print as 0.
+# Integer parts from 2^63 up (e > 10) are exact decimals from rl::bigdec, the fraction is 0000.
+# Smaller values than 2^-68 print as 0.
 Func rl::fx4n
 local %bits = 0
 local %ex = 1
@@ -657,6 +749,8 @@ local %d = 12
 local %up = 13
 local %hh = 14
 local %hl = 15
+local %bg = 16
+%bg = 0
 $fn_negb = CmpLt %bits 0
 If $fn_negb
   _ = Call rl::putc(45)
@@ -763,29 +857,40 @@ If $fn_eneg
 Else
   $fn_big = CmpGt %e 10
   If $fn_big
-    _ = Call rl::err0(K_FXBIG.off, K_FXBIG.len)
+    %bg = 1
+    %ip = 0
+    _ = Call rl::bigdec(%m, %e)
+    _ = Call rl::putc(46)
+    _ = Call rl::putc(48)
+    _ = Call rl::putc(48)
+    _ = Call rl::putc(48)
+    _ = Call rl::putc(48)
+  Else
+    $fn_ishl = Shl %m %e
+    %ip = $fn_ishl
   End
-  $fn_ishl = Shl %m %e
-  %ip = $fn_ishl
   %fr = 0
 End
-_ = Call rl::dec(%ip)
-_ = Call rl::putc(46)
-$fn_q1 = Div %fr 1000
-$fn_d1 = Rem $fn_q1 10
-$fn_c1 = Add $fn_d1 48
-_ = Call rl::putc($fn_c1)
-$fn_q2 = Div %fr 100
-$fn_d2 = Rem $fn_q2 10
-$fn_c2 = Add $fn_d2 48
-_ = Call rl::putc($fn_c2)
-$fn_q3 = Div %fr 10
-$fn_d3 = Rem $fn_q3 10
-$fn_c3 = Add $fn_d3 48
-_ = Call rl::putc($fn_c3)
-$fn_d4 = Rem %fr 10
-$fn_c4 = Add $fn_d4 48
-_ = Call rl::putc($fn_c4)
+$fn_small = CmpEq %bg 0
+If $fn_small
+  _ = Call rl::dec(%ip)
+  _ = Call rl::putc(46)
+  $fn_q1 = Div %fr 1000
+  $fn_d1 = Rem $fn_q1 10
+  $fn_c1 = Add $fn_d1 48
+  _ = Call rl::putc($fn_c1)
+  $fn_q2 = Div %fr 100
+  $fn_d2 = Rem $fn_q2 10
+  $fn_c2 = Add $fn_d2 48
+  _ = Call rl::putc($fn_c2)
+  $fn_q3 = Div %fr 10
+  $fn_d3 = Rem $fn_q3 10
+  $fn_c3 = Add $fn_d3 48
+  _ = Call rl::putc($fn_c3)
+  $fn_d4 = Rem %fr 10
+  $fn_c4 = Add $fn_d4 48
+  _ = Call rl::putc($fn_c4)
+End
 End 0
 
 # fx4(bits): `{:.4}` of the f64 with these bits (NaN, inf, -inf, else fx4n)
