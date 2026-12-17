@@ -17,8 +17,8 @@ n=0
 while read -r p; do
   rel=${p#./}; stem=${rel%.rul}; base=$(basename "$rel" .rul); n=$((n + 1))
   d=$W/a/$n; mkdir -p "$d" "$G/asm/$(dirname "$stem")"; cp "$R/$rel" "$d/$base.rul"
-  # M2 tests: the image is written before the AOT step, so an AOT-rejected build still gives the image
-  if (cd "$d" && "$RUL" build "$base.rul" >/dev/null 2>&1 </dev/null) || { case $rel in selfhost/tests/m2/*) [ -f "$d/build/$base.rl" ];; *) false;; esac; }; then
+  # M2, asm and col tests: the image is written before the AOT step, so an AOT-rejected build still gives the image
+  if (cd "$d" && "$RUL" build "$base.rul" >/dev/null 2>&1 </dev/null) || { case $rel in selfhost/tests/m2/*|selfhost/tests/asm/*|selfhost/tests/col/*) [ -f "$d/build/$base.rl" ];; *) false;; esac; }; then
     cp "$d/build/$base.rl" "$G/asm/$stem.rl"
     echo "$rel $(verdict "$G/asm/$stem.rl")" >> "$G/vfy/corpus.txt"
     for k in 1 2 3; do
@@ -28,12 +28,14 @@ while read -r p; do
     done
   else
     if ! (cd "$d" && "$RUL" inspect "$base.rul" > "$G/asm/$stem.inspect" 2>/dev/null </dev/null); then
-      rm -f "$G/asm/$stem.inspect"; echo "$rel (rust build and inspect both fail)" >> "$G/asm/skipped.txt"
+      rm -f "$G/asm/$stem.inspect"
+      # asm tests of arena directives: negative tests are rejected by Rust at parse time; the assembler must reject them too
+      case $rel in selfhost/tests/asm/*) : > "$G/asm/$stem.rustfail" ;; *) echo "$rel (rust build and inspect both fail)" >> "$G/asm/skipped.txt" ;; esac
     fi
     echo "$rel source-only $(verdict "$d/$base.rul")" >> "$G/vfy/corpus.txt"
   fi
 done < "$W/corpus.txt"
-(cd "$R" && find selfhost/tests/x64 -name '*.rul' | sort; find perf bench examples -name '*.rul' | sort) > "$W/x64.txt"
+(cd "$R" && find selfhost/tests/x64 selfhost/tests/m3-x64 selfhost/tests/col -name '*.rul' | sort; find perf bench examples -name '*.rul' | sort) > "$W/x64.txt"
 sh "$G/mkarena.sh" "$W" || exit 1
 arena_args() { # the f64 arena input (mkarena.sh) that an arena program reads from argv[1]; nothing for other programs
   grep -q '^arena ' "$R/$1" 2>/dev/null || return 0
@@ -50,13 +52,24 @@ while read -r rel; do
     echo "$rel (stage-0 build failed)" >> "$G/x64/skipped.txt"; continue
   fi
   mkdir -p "$G/x64/out/$stem"; k=0; aa=$(arena_args "$rel")
-  for args in "" "a" "a b" "abc defghijkl xy" "a b c d e"; do
+  run_case() { # argument words of one run: stdout, stderr and exit code go to the golden of case k
     k=$((k + 1))
-    if [ -n "$aa" ]; then [ $k -gt 1 ] && break; args=$aa; fi
-    case $rel in selfhost/tests/x64/*) ;; *) [ $k -gt 1 ] && break ;; esac
-    (cd "$W" && timeout 20 "$d/build/p" $args < "$G/x64/stdin.txt" > "$G/x64/out/$stem/$k.stdout" 2> "$G/x64/out/$stem/$k.stderr"); rc=$?
-    echo "$rel $k $rc $args" >> "$G/x64/cases.txt"
-  done
+    (cd "$W" && timeout 20 "$d/build/p" "$@" < "$G/x64/stdin.txt" > "$G/x64/out/$stem/$k.stdout" 2> "$G/x64/out/$stem/$k.stderr"); rc=$?
+    echo "$rel $k $rc $*" >> "$G/x64/cases.txt"
+  }
+  case $rel in
+    selfhost/tests/col/*) # columnar programs read their data file (argv[1]): each data file, a missing one, none
+      for f in dA dB dBad dFr dI dNeg dS dX nope; do run_case "col/$f"; done
+      run_case ;;
+    *)
+      if [ -n "$aa" ]; then run_case $aa
+      else
+        run_case
+        case $rel in selfhost/tests/x64/*|selfhost/tests/m3-x64/*)
+          run_case a; run_case a b; run_case abc defghijkl xy; run_case a b c d e ;;
+        esac
+      fi ;;
+  esac
 done < "$W/x64.txt"
 for s in asm vfy x64; do
   (cd "$G/$s" && find . -type f ! -name SHA256SUMS | sort | xargs sha256sum > SHA256SUMS) || exit 1

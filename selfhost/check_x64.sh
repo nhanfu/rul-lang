@@ -4,7 +4,8 @@
 # 1. Fixpoint: the backend compiles its own image (asm, vfy, then x64 of selfhost/x64.rul); the binary
 #    it makes compiles that image again; both binaries must match.
 # 2. Every run in selfhost/golden/x64/cases.txt (the Rust AOT binaries of selfhost/tests/x64 with five
-#    argument lists, and of the perf/bench/examples corpus): the program is compiled with asm, vfy, x64
+#    argument lists, of selfhost/tests/m3-x64, of selfhost/tests/col with each data file, a missing file and
+#    none, and of the perf/bench/examples corpus): the program is compiled with asm, vfy, x64
 #    and run with the same stdin and arguments; stdout, stderr and exit code must match the golden.
 # Usage: selfhost/check_x64.sh
 set -u

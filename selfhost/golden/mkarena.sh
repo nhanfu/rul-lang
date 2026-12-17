@@ -10,3 +10,5 @@ cat "$d/block.tmp" "$d/block.tmp" > "$d/a16.bin"
 cp "$d/block.tmp" "$d/a8M.bin"
 i=0; while [ $i -lt 20 ]; do cat "$d/a8M.bin" "$d/a8M.bin" > "$d/t.tmp" && mv "$d/t.tmp" "$d/a8M.bin"; i=$((i + 1)); done
 rm -f "$d/block.tmp"
+# the columnar tests read their data files (selfhost/tests/col/d*) from col/ (argv[1] is col/<name>)
+mkdir -p "$1/col" && cp "$(dirname "$0")/../tests/col"/d* "$1/col/"

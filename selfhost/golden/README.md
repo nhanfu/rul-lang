@@ -335,3 +335,24 @@ stay unsupported until M8. `check_x64` has the same 6 programs as `ffi` (`ERR li
 directive: 'ffi'`), plus `RUL50-38`, `-39` (opcode 0x79, SysSocket, M8), `-41`, `-42`, `-44` (`chan`,
 M8), `-43` (opcode 0x8D, TaskSpawn, M8). `RUL50-40` stops at opcode 0x02 (ConstF64) in the x86_64
 backend: that is M3 coverage, not M2.
+
+### merge of origin/selfhost (bb83cad): goldens regenerated from the merged tree
+
+- `regen.sh` rebuilt `asm/`, `vfy/` and `x64/` from the Rust oracle of the merged tree. `asm/` now has 217
+  images and 30 inspect dumps. `tests/asm/arena_6`, `7`, `8`, `9`, `10`, `12` and `13` are negative tests that Rust rejects at
+  parse time: they get an empty `.rustfail` marker, as `check_asm.sh` expects. `tests/asm` and `tests/col`
+  images are taken before the AOT step, as `tests/m2` already was (Rust writes the image first).
+- `x64/cases.txt`: `selfhost/tests/col` gains 10 cases per program (each of the 8 data files in `col/`, `col/nope`, and no
+  argument). `mkarena.sh` copies `selfhost/tests/col/d*` into `col/`. `selfhost/tests/m3-x64` is now listed by
+  `regen.sh` explicitly: its 25 rows were in `cases.txt` but not produced by the previous `regen.sh`.
+- `vfy/`: `regen.sh` deletes the directory first, so the hand-made M2 mutant sets `mutants/m2-arena`,
+  `m2-filter`, `m2-gather`, `m2-kernel` and `UNSUPPORTED.md` were restored from HEAD, with their 42
+  `mutants.txt` lines appended. `regen.sh` does not produce them; `check_vfy.sh` passes with them (690 same).
+- `reader/cases.txt`: the 480 rows were recomputed with the Rust reader dump (`rust_dump` of
+  `tests/selfhost_rl_reader.rs`, built as a scratch crate outside the repo). The same harness first reproduced
+  all 480 rows of the previous file. 69 rows changed (the rows of the regenerated `asm`, `vfy` and mutant files).
+- `opt/out/corpus/`: regenerated with `rul optimize` (Rust) for each of the 217 images under `asm/`. The same
+  command first reproduced 60 of the previous outputs byte for byte.
+- `asm/skipped.txt` lists 59 corpus files that neither Rust build nor inspect accepts (part files of
+  `selfhost/tier0`, `opt/parts`, `aarch64`, `vfy`, `asm`, `x64`). Most of them were added after the goldens were
+  first frozen at 4d72640, so the old `skipped.txt` did not list them.
