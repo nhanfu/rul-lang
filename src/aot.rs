@@ -19,6 +19,13 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+#[path = "aot_intloop.rs"]
+mod intloop;
+#[cfg(test)]
+pub(crate) use intloop::detect as detect_int_map_loop;
+#[cfg(test)]
+pub(crate) use intloop::AVX512_TEST_MODE as INTLOOP_AVX512_TEST_MODE;
+
 use crate::bytecode::{
     chan_block_bytes, columnar_func_frame_units, func_frame_units, resolve_func_proof_table_index,
     ChanKind, ElemType, ExportMetadata, ExportParamKind, ExportRetKind, ExportSymbol, FfiBufMode,
@@ -1863,6 +1870,11 @@ pub(crate) const SC_SHARED_ZERO_ARGC_OFF: i32 = 3624;
 pub(crate) const SC_WORKER_SLOT_PTR_OFF: i32 = 3632;
 const SC_WIN_TEB_STACK_BASE_OFF: i32 = 3640;
 const SC_WIN_TEB_STACK_LIMIT_OFF: i32 = 3648;
+/// Cached CPU feature probe for the AVX-512 integer loop path (`src/aot_intloop.rs`):
+/// `0` = not probed yet, `1` = unavailable, `2` = AVX-512 F + DQ usable (OS saves `zmm` state).
+/// The metadata page is zero on `mmap` / `VirtualAlloc`; the shared-lib context pool keeps this
+/// field when it zeroes a reused page.
+pub(crate) const SC_CPU_FEAT_OFF: i32 = 3656;
 pub(crate) const SC_PATH_SCRATCH_OFF: i32 = 4096;
 const SC_VFD_TABLE_OFF: i32 = 8192;
 const SC_VFD_MAX_FDS: i32 = 1024;
@@ -14216,6 +14228,7 @@ fn sc_emit_unit(
                             }
                         }
                     }
+                    let mut loop_fuel_home: Option<ScHome> = None;
                     let bounded = if frame.proof_idx > 0 {
                         let proof_count = u32::try_from(program.proofs.len()).unwrap_or(u32::MAX);
                         let (proof_base, window_len) = cur_sig
@@ -14251,10 +14264,22 @@ fn sc_emit_unit(
                             _ => {}
                         }
                         scratch.set_home(idx, fuel_home)?;
+                        loop_fuel_home = Some(fuel_home);
                         true
                     } else {
                         false
                     };
+                    if let Some(lp) = intloop::detect(unit_nodes, scratch, regions, idx, end_idx) {
+                        intloop::emit(
+                            out,
+                            &lp,
+                            unit_nodes,
+                            scratch,
+                            &local_home,
+                            spill_base_slot,
+                            loop_fuel_home,
+                        )?;
+                    }
                     let body_start_offset = out.len();
                     scratch.ctrl_stack.push(AotCtrlFrame {
                         kind: AotCtrlKind::Loop {
@@ -22026,8 +22051,8 @@ fn emit_win64_shared_dll_main(code: &mut Vec<u8>) -> Result<(), AotError> {
 ///
 /// Probes up to 64 cache-line-padded slots starting at `((rsp >> 12) ^ (rsp >> 21)) & 63` using
 /// load-before-`xchg`. On hit, zeroes `[meta .. meta + meta_bytes)` in user space while preserving
-/// `[meta + SC_STACK_BASE_OFF]` and `[meta + SC_META_BYTES_OFF]` and returns `rax = meta`. On miss,
-/// returns `rax = 0`.
+/// `[meta + SC_STACK_BASE_OFF]`, `[meta + SC_META_BYTES_OFF]` and `[meta + SC_CPU_FEAT_OFF]` and
+/// returns `rax = meta`. On miss, returns `rax = 0`. Clobbers `rcx`, `rdx`, `rdi`, `r8`..`r11`.
 fn emit_sc_shared_ctx_pool_acquire(
     code: &mut Vec<u8>,
     patches: &mut AotPatchLists,
@@ -22078,11 +22103,15 @@ fn emit_sc_shared_ctx_pool_acquire(
 
     let got_ctx = code.len();
     patch_rel32(code, hit_patch, got_ctx)?;
-    // Preserve `SC_STACK_BASE_OFF` in `r8` and `SC_META_BYTES_OFF` in `r9`.
+    // Preserve `SC_STACK_BASE_OFF` in `r8`, `SC_META_BYTES_OFF` in `r9` and the cached CPU
+    // feature probe `SC_CPU_FEAT_OFF` in `r11` (re-probing per call would cost a `cpuid`,
+    // which traps to the hypervisor in most VMs).
     code.extend_from_slice(&[0x4D, 0x8B, 0x82]); // mov r8, [r10 + SC_STACK_BASE_OFF]
     code.extend_from_slice(&SC_STACK_BASE_OFF.to_le_bytes());
     code.extend_from_slice(&[0x4D, 0x8B, 0x8A]); // mov r9, [r10 + SC_META_BYTES_OFF]
     code.extend_from_slice(&SC_META_BYTES_OFF.to_le_bytes());
+    code.extend_from_slice(&[0x4D, 0x8B, 0x9A]); // mov r11, [r10 + SC_CPU_FEAT_OFF]
+    code.extend_from_slice(&SC_CPU_FEAT_OFF.to_le_bytes());
     // Zero `[r10 .. r10 + r9)` in user space via `rep stosq`.
     code.extend_from_slice(&[0x4C, 0x89, 0xD7]); // mov rdi, r10
     code.extend_from_slice(&[0x4C, 0x89, 0xC9]); // mov rcx, r9
@@ -22093,6 +22122,8 @@ fn emit_sc_shared_ctx_pool_acquire(
     code.extend_from_slice(&SC_STACK_BASE_OFF.to_le_bytes());
     code.extend_from_slice(&[0x4D, 0x89, 0x8A]); // mov [r10 + SC_META_BYTES_OFF], r9
     code.extend_from_slice(&SC_META_BYTES_OFF.to_le_bytes());
+    code.extend_from_slice(&[0x4D, 0x89, 0x9A]); // mov [r10 + SC_CPU_FEAT_OFF], r11
+    code.extend_from_slice(&SC_CPU_FEAT_OFF.to_le_bytes());
     code.extend_from_slice(&[0x4C, 0x89, 0xD0, 0xC3]); // mov rax, r10; ret
     Ok(())
 }
