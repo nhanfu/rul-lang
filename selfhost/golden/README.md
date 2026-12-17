@@ -174,3 +174,10 @@ regenerated; all other lines are unchanged.
 regen.sh): the module gained imports, the VFD table, the errno data section, and the group 2 tests
 (`w4x_argc`, `w4x_argv`, `w4x_clock`, `w4x_read_stdin`, `w4x_file`, `w4x_errs`). `asm/SHA256SUMS` lines for
 `selfhost/wasm/` regenerated; other lines unchanged.
+
+### WP-wasm2 group 3: growable regions and u8 input/output regions
+
+`asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl` rebuilt. The module gained RegionNew,
+RegionGrow, the length cells, the stdin pre-fill at entry, and the output flush at a normal return. Tests
+added: `w5x_grow`, `w5x_grow_oob`, `w5x_input`, `w5x_input_big`, `w5x_output`, `w5x_result`,
+`w5x_renew_zero`. `asm/SHA256SUMS` lines for `selfhost/wasm/` regenerated.

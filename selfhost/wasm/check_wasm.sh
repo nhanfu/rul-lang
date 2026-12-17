@@ -27,7 +27,7 @@ for t in "$S"/tests/*.rul; do
   case $name in
     w1_*|w3_*)
       want=$(cd "$d" && "$RUL" run p.rul 2>/dev/null | sed -n 's/.*Output_i64=\(-\?[0-9]*\).*/\1/p')
-      got=$("$NODE" "$S/run.js" "$d/p.wasm" --result 2>"$d/nerr" | sed -n 's/^Output_i64=\(-\?[0-9]*\)$/\1/p')
+      got=$("$NODE" "$S/run.js" "$d/p.wasm" --result 2>"$d/nerr" | grep -a -o 'Output_i64=-\?[0-9]*' | sed 's/Output_i64=//')
       if [ -n "$want" ] && [ "$want" = "$got" ]; then same=$((same+1)); echo "ok   $name: $got"
       else diff=$((diff+1)); echo "DIFF $name: rul run=$want node=$got $(head -n 1 "$d/nerr")"; fi ;;
     *)

@@ -57,7 +57,7 @@ module maps through a 256-byte table (`K_ERRTAB` in the translator, emitted as t
 `ERRTAB = 8336`).
 
 Imports (indices): 0 fd_write, 1 proc_exit, 2 fd_read, 3 args_sizes_get, 4 args_get, 5 clock_time_get,
-6 path_open, 7 fd_close. Rul function `f` is wasm function `f + 8`; function types 0..5 are the imports'
+6 path_open, 7 fd_close. The module uses bulk memory (`memory.fill`) for zeroing regions; node 22 runs it. Rul function `f` is wasm function `f + 8`; function types 0..5 are the imports'
 signatures and Rul function `f` has type `f + 6`.
 
 Memory: `[0, 16)` WASI scratch (iovec, nread, out pointers); `TBL = 16` is the VFD table, 8 bytes per VFD
@@ -70,8 +70,17 @@ default mode (0o666 and the umask) instead of the mode the program passes. Absol
 the WASI preopen (ENOTCAPABLE, reported as -1), where the reference opens them. Clock values differ (not
 comparable). Not yet: SysStat (0x76).
 
-Not yet (remaining): growable regions (RegionNew, RegionGrow), `u8:input` and `u8:output` regions
-(stdin pre-fill and the flush on return), SysStat, sockets, channels, tasks, FFI, RegionMove, RegionDrop,
+W5 (WP-wasm2 group 3, done): growable regions. RegionNew (0x60) sets the length and zeroes the region,
+RegionGrow (0x61) adds to the length and zeroes the new elements; both trap with exit 74 outside the
+declared `[lo, hi]` range, as the reference does. RegionLen (0x62), RegionLoad and RegionStore check
+against the runtime length. A region whose `lo` differs from `hi` keeps its length in an 8-byte cell
+placed before the region data; a fixed region keeps its length as a constant. `u8:input` regions are
+pre-filled from stdin before the entry function runs (exit 74 when stdin is longer than `hi`), and
+`u8:output` regions replace the result on a normal return: the module writes the region's bytes to
+stdout. A normal return with no output region writes the 8-byte little-endian result, as the native
+binary does. SysExit does not flush.
+
+Not yet (remaining): RegionFree (0x65), SysStat, sockets, channels, tasks, FFI, RegionMove, RegionDrop,
 RegionLease, RegionEndLease, BrTable, CallIndirect, ConstDataLen/Load, f64 and SIMD opcodes, c_export and
 shared libraries.
 

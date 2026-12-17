@@ -9,7 +9,7 @@ proof 3 rule=region_decl target=2 lo=64 hi=64 witness=i64:plain
 proof 4 rule=region_decl target=3 lo=0 hi=2097152 witness=i64:plain
 proof 5 rule=region_decl target=4 lo=0 hi=1048576 witness=i64:plain
 proof 6 rule=region_decl target=5 lo=0 hi=256 witness=u8:plain
-proof 7 rule=region_decl target=6 lo=192 hi=192 witness=i64:plain
+proof 7 rule=region_decl target=6 lo=384 hi=384 witness=i64:plain
 
 const G_CTL = 0
 const G_START = 1
@@ -30,6 +30,8 @@ const G_OUT = 15
 const G_CSIZE = 16
 const G_MODLEN = 17
 const G_MEMEND = 18
+const G_INSLOT = 19
+const G_OUTSLOT = 20
 
 data seg 0 {
   K_ERR_OP = "ERR unsupported opcode "
@@ -85,6 +87,12 @@ export func wg::sys_write 56
 export func wg::sys_argv 57
 export func wg::sys_openat 58
 export func wg::datasec 59
+export func wg::lenemit 73
+export func wg::rnew 74
+export func wg::rgrow 75
+export func wg::entry_init 76
+export func wg::entry_flush 78
+export func wg::prefill 77
 
 export func wg::b8 0
 proof auto rule=func_sig target=wg::b8 lo=1 hi=i64 witness=i64
@@ -629,30 +637,56 @@ $pb8 = Add $pb 8
 $rh = Call wg::b32($pb8)
 $pb12 = Add $pb 12
 $rw = Call wg::b32($pb12)
-$rsame = CmpEq $rl $rh
 $rrole = ShrU $rw 8
 $rplain = CmpEq $rrole 0
+$risin = CmpEq $rrole 1
+$risout = CmpEq $rrole 2
+$rolok0 = MaskOr $rplain $risin
+$rolok = MaskOr $rolok0 $risout
+$rlehi = CmpGt $rl $rh
+$rlebad = MaskNot $rlehi
 $relem = BitAnd $rw 255
 $e2 = CmpEq $relem 2
 $e5 = CmpEq $relem 5
 $eok = MaskOr $e2 $e5
-$ok1 = MaskAnd $rsame $rplain
+$ok1 = MaskAnd $rolok $rlebad
 $rok = MaskAnd $ok1 $eok
 $rbad = MaskNot $rok
 If $rbad
 _ = Call wg::bad_region($rs)
 End
+$rs1 = Add $rs 1
+If $risin
+RegionStore i64x1 2 G_INSLOT $rs1
+End
+If $risout
+RegionStore i64x1 2 G_OUTSLOT $rs1
+End
+$rfix = CmpEq $rl $rh
+$rgro = MaskNot $rfix
+$gi = Cast i64x1 $rgro
+$fi = Cast i64x1 $rfix
+$rbase0 = RegionLoad i64x1 2 G_MEMEND
+$cell = Mul $gi $rbase0
+$g8 = Mul $gi 8
+$rbase = Add $rbase0 $g8
+$lenconst = Mul $fi $rl
 $u8i = Cast i64x1 $e5
 $m7 = Mul $u8i 7
 $resz = Sub 8 $m7
-$rbase = RegionLoad i64x1 2 G_MEMEND
-$tix = Mul $rs 3
+$tix = Mul $rs 6
 RegionStore i64x1 6 $tix $rbase
 $tix1 = Add $tix 1
-RegionStore i64x1 6 $tix1 $rl
+RegionStore i64x1 6 $tix1 $lenconst
 $tix2 = Add $tix 2
 RegionStore i64x1 6 $tix2 $resz
-$rbytes = Mul $rl $resz
+$tix3 = Add $tix 3
+RegionStore i64x1 6 $tix3 $rl
+$tix4 = Add $tix 4
+RegionStore i64x1 6 $tix4 $rh
+$tix5 = Add $tix 5
+RegionStore i64x1 6 $tix5 $cell
+$rbytes = Mul $rh $resz
 $rend0 = Add $rbase $rbytes
 $rend1 = Add $rend0 7
 $rendal = BitAnd $rend1 -8
@@ -876,6 +910,10 @@ RegionStore i64x1 2 G_RET $ret
 $nf1 = Add $nf 1
 RegionStore i64x1 2 G_NFUNC $nf1
 _ = Call wg::begin_func()
+$isent0 = CmpEq %1 0
+If $isent0
+_ = Call wg::entry_init()
+End
 End 0
 
 export func wg::translate 37
@@ -1130,6 +1168,12 @@ If $fnend
 %hit = 1
 $rq = RegionLoad i64x1 2 G_RET
 $isr = CmpEq $rq 1
+$nfc = RegionLoad i64x1 2 G_NFUNC
+$isent = CmpEq $nfc 1
+$isri = Cast i64x1 $isr
+If $isent
+_ = Call wg::entry_flush(%a, $isri)
+End
 If $isr
 _ = Call wg::lget(%a)
 End
@@ -1176,6 +1220,12 @@ If $k88
 %hit = 1
 $rq2 = RegionLoad i64x1 2 G_RET
 $isr2 = CmpEq $rq2 1
+$nfc2 = RegionLoad i64x1 2 G_NFUNC
+$isent2 = CmpEq $nfc2 1
+$isr2i = Cast i64x1 $isr2
+If $isent2
+_ = Call wg::entry_flush(%a, $isr2i)
+End
 If $isr2
 _ = Call wg::lget(%a)
 End
@@ -1233,6 +1283,16 @@ $tou8i = Cast i64x1 $tou8
 _ = Call wg::cast(%a, %rel, $tou8i)
 End
 
+$k96 = CmpEq %op 96
+If $k96
+%hit = 1
+_ = Call wg::rnew(%a, %b, %rel)
+End
+$k97 = CmpEq %op 97
+If $k97
+%hit = 1
+_ = Call wg::rgrow(%a, %b, %rel)
+End
 $k98 = CmpEq %op 98
 If $k98
 %hit = 1
@@ -1468,11 +1528,11 @@ _ = Call wg::i64c(0)
 _ = Call wg::emit(83)
 _ = Call wg::emit(114)
 _ = Call wg::lget(%0)
-_ = Call wg::i64c(%2)
+_ = Call wg::lenemit(%2)
 _ = Call wg::emit(85)
 _ = Call wg::emit(114)
 _ = Call wg::lget(%1)
-_ = Call wg::i64c(%2)
+_ = Call wg::lenemit(%2)
 _ = Call wg::lget(%0)
 _ = Call wg::emit(125)
 _ = Call wg::emit(85)
@@ -1601,8 +1661,7 @@ proof auto rule=func_sig target=wg::sys_read lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=wg::sys_read slots=0..=6 pre=owned post=owned
 Func wg::sys_read
 $rb = Call wg::rtab(%1, 0)
-$rl = Call wg::rtab(%1, 1)
-_ = Call wg::slice_check(%2, %3, $rl)
+_ = Call wg::slice_check(%2, %3, %1)
 _ = Call wg::valid_fd(%0)
 _ = Call wg::emit(4)
 _ = Call wg::emit(126)
@@ -1647,8 +1706,7 @@ proof auto rule=func_sig target=wg::sys_write lo=4 hi=i64,i64,i64,i64 witness=i6
 func_region_effect func=wg::sys_write slots=0..=6 pre=owned post=owned
 Func wg::sys_write
 $rb = Call wg::rtab(%1, 0)
-$rl = Call wg::rtab(%1, 1)
-_ = Call wg::slice_check(%2, %3, $rl)
+_ = Call wg::slice_check(%2, %3, %1)
 _ = Call wg::std_fd(%0)
 _ = Call wg::vfd_val(%0)
 _ = Call wg::i64c(0)
@@ -1700,8 +1758,7 @@ proof auto rule=func_sig target=wg::sys_argv lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=wg::sys_argv slots=0..=6 pre=owned post=owned
 Func wg::sys_argv
 $rb = Call wg::rtab(%1, 0)
-$rl = Call wg::rtab(%1, 1)
-_ = Call wg::slice_check(%2, %3, $rl)
+_ = Call wg::slice_check(%2, %3, %1)
 _ = Call wg::i32c(0)
 _ = Call wg::i32c(8)
 _ = Call wg::emit(16)
@@ -1960,11 +2017,10 @@ proof auto rule=func_sig target=wg::sys_openat lo=4 hi=i64,i64,i64,i64 witness=i
 func_region_effect func=wg::sys_openat slots=0..=6 pre=owned post=owned
 Func wg::sys_openat
 $rb = Call wg::rtab(%1, 0)
-$rl = Call wg::rtab(%1, 1)
 $po = BitAnd %2 65535
 $pl = ShrU %2 16
 $fn = BitAnd %3 65535
-_ = Call wg::slice_check($po, $pl, $rl)
+_ = Call wg::slice_check($po, $pl, %1)
 _ = Call wg::lget($fn)
 _ = Call wg::i64c(-593604)
 _ = Call wg::emit(131)
@@ -2337,7 +2393,7 @@ End 0
 proof auto rule=func_sig target=wg::rtab lo=2 hi=i64,i64 witness=i64
 func_region_effect func=wg::rtab slots=0..=6 pre=owned post=owned
 Func wg::rtab
-$s3 = Mul %0 3
+$s3 = Mul %0 6
 $ix = Add $s3 %1
 $v = RegionLoad i64x1 6 $ix
 End $v
@@ -2373,8 +2429,7 @@ proof auto rule=func_sig target=wg::bounds lo=2 hi=i64,i64 witness=i64
 func_region_effect func=wg::bounds slots=0..=6 pre=owned post=owned
 Func wg::bounds
 _ = Call wg::lget(%0)
-_ = Call wg::emit(66)
-_ = Call wg::sleb(%1)
+_ = Call wg::lenemit(%1)
 _ = Call wg::emit(90)
 _ = Call wg::emit(4)
 _ = Call wg::emit(64)
@@ -2402,9 +2457,8 @@ proof auto rule=func_sig target=wg::rload lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=wg::rload slots=0..=6 pre=owned post=owned
 Func wg::rload
 $rbase = Call wg::rtab(%0, 0)
-$rlen = Call wg::rtab(%0, 1)
 $resz = Call wg::rtab(%0, 2)
-_ = Call wg::bounds(%1, $rlen)
+_ = Call wg::bounds(%1, %0)
 _ = Call wg::addr(%1, $rbase, $resz)
 $isu8 = CmpEq $resz 1
 If $isu8
@@ -2424,9 +2478,8 @@ proof auto rule=func_sig target=wg::rstore lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=wg::rstore slots=0..=6 pre=owned post=owned
 Func wg::rstore
 $rbase = Call wg::rtab(%0, 0)
-$rlen = Call wg::rtab(%0, 1)
 $resz = Call wg::rtab(%0, 2)
-_ = Call wg::bounds(%1, $rlen)
+_ = Call wg::bounds(%1, %0)
 _ = Call wg::addr(%1, $rbase, $resz)
 $isu8 = CmpEq $resz 1
 If $isu8
@@ -2446,9 +2499,7 @@ End 0
 proof auto rule=func_sig target=wg::rlen lo=2 hi=i64,i64 witness=i64
 func_region_effect func=wg::rlen slots=0..=6 pre=owned post=owned
 Func wg::rlen
-$rl = Call wg::rtab(%0, 1)
-_ = Call wg::emit(66)
-_ = Call wg::sleb($rl)
+_ = Call wg::lenemit(%0)
 _ = Call wg::lset(%1)
 End 0
 
@@ -2513,7 +2564,277 @@ _ = Call wg::mhex(%0, 2)
 _ = Call wg::die()
 End 0
 
-export func wg::main 73
+proof auto rule=func_sig target=wg::lenemit lo=1 hi=i64 witness=i64
+func_region_effect func=wg::lenemit slots=0..=6 pre=owned post=owned
+Func wg::lenemit
+$cell = Call wg::rtab(%0, 5)
+$nocell = CmpEq $cell 0
+If $nocell
+$cl = Call wg::rtab(%0, 1)
+_ = Call wg::emit(66)
+_ = Call wg::sleb($cl)
+Else
+_ = Call wg::emit(65)
+_ = Call wg::sleb($cell)
+_ = Call wg::emit(41)
+_ = Call wg::emit(3)
+_ = Call wg::emit(0)
+End
+End 0
+
+proof auto rule=func_sig target=wg::rnew lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=wg::rnew slots=0..=6 pre=owned post=owned
+Func wg::rnew
+$base = Call wg::rtab(%0, 0)
+$esz = Call wg::rtab(%0, 2)
+$mn = Call wg::rtab(%0, 3)
+$mx = Call wg::rtab(%0, 4)
+$cell = Call wg::rtab(%0, 5)
+_ = Call wg::lget(%1)
+_ = Call wg::i64c($mn)
+_ = Call wg::emit(84)
+_ = Call wg::lget(%1)
+_ = Call wg::i64c($mx)
+_ = Call wg::emit(86)
+_ = Call wg::emit(114)
+_ = Call wg::exit_if(74)
+_ = Call wg::i32c($base)
+_ = Call wg::i32c(0)
+_ = Call wg::lget(%1)
+_ = Call wg::i64c($esz)
+_ = Call wg::emit(126)
+_ = Call wg::emit(167)
+_ = Call wg::emit(252)
+_ = Call wg::uleb(11)
+_ = Call wg::emit(0)
+$nocell = CmpEq $cell 0
+$hascell = MaskNot $nocell
+If $hascell
+_ = Call wg::i32c($cell)
+_ = Call wg::lget(%1)
+_ = Call wg::emit(55)
+_ = Call wg::emit(3)
+_ = Call wg::emit(0)
+End
+_ = Call wg::lget(%1)
+_ = Call wg::lset(%2)
+End 0
+
+proof auto rule=func_sig target=wg::rgrow lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=wg::rgrow slots=0..=6 pre=owned post=owned
+Func wg::rgrow
+$base = Call wg::rtab(%0, 0)
+$esz = Call wg::rtab(%0, 2)
+$mn = Call wg::rtab(%0, 3)
+$mx = Call wg::rtab(%0, 4)
+$cell = Call wg::rtab(%0, 5)
+_ = Call wg::lget(%1)
+_ = Call wg::i64c(0)
+_ = Call wg::emit(83)
+_ = Call wg::lenemit(%0)
+_ = Call wg::lget(%1)
+_ = Call wg::emit(124)
+_ = Call wg::i64c($mn)
+_ = Call wg::emit(83)
+_ = Call wg::emit(114)
+_ = Call wg::lenemit(%0)
+_ = Call wg::lget(%1)
+_ = Call wg::emit(124)
+_ = Call wg::i64c($mx)
+_ = Call wg::emit(85)
+_ = Call wg::emit(114)
+_ = Call wg::exit_if(74)
+_ = Call wg::i32c($base)
+_ = Call wg::lenemit(%0)
+_ = Call wg::i64c($esz)
+_ = Call wg::emit(126)
+_ = Call wg::emit(167)
+_ = Call wg::emit(106)
+_ = Call wg::i32c(0)
+_ = Call wg::lget(%1)
+_ = Call wg::i64c($esz)
+_ = Call wg::emit(126)
+_ = Call wg::emit(167)
+_ = Call wg::emit(252)
+_ = Call wg::uleb(11)
+_ = Call wg::emit(0)
+$nocell = CmpEq $cell 0
+$hascell = MaskNot $nocell
+If $hascell
+_ = Call wg::i32c($cell)
+_ = Call wg::lenemit(%0)
+_ = Call wg::lget(%1)
+_ = Call wg::emit(124)
+_ = Call wg::emit(55)
+_ = Call wg::emit(3)
+_ = Call wg::emit(0)
+End
+_ = Call wg::lenemit(%0)
+_ = Call wg::lget(%1)
+_ = Call wg::emit(124)
+_ = Call wg::lset(%2)
+End 0
+
+proof auto rule=func_sig target=wg::entry_init lo=0 hi=0 witness=i64
+func_region_effect func=wg::entry_init slots=0..=6 pre=owned post=owned
+Func wg::entry_init
+local %i = 0
+%i = 0
+Block
+Loop
+$more = CmpLt %i 8
+$stop = MaskNot $more
+BrIf $stop 1
+$cell = Call wg::rtab(%i, 5)
+$hascell = CmpGt $cell 0
+If $hascell
+$mn = Call wg::rtab(%i, 3)
+_ = Call wg::i32c($cell)
+_ = Call wg::i64c($mn)
+_ = Call wg::emit(55)
+_ = Call wg::emit(3)
+_ = Call wg::emit(0)
+End
+%i = Add %i 1
+Br 0
+End
+End
+$inslot = RegionLoad i64x1 2 G_INSLOT
+$hasin = CmpGt $inslot 0
+If $hasin
+$sl = Sub $inslot 1
+_ = Call wg::prefill($sl)
+End
+End 0
+
+proof auto rule=func_sig target=wg::prefill lo=1 hi=i64 witness=i64
+func_region_effect func=wg::prefill slots=0..=6 pre=owned post=owned
+Func wg::prefill
+$base = Call wg::rtab(%0, 0)
+$mx = Call wg::rtab(%0, 4)
+$cell = Call wg::rtab(%0, 5)
+$mx1 = Add $mx 1
+_ = Call wg::emit(2)
+_ = Call wg::emit(64)
+_ = Call wg::emit(3)
+_ = Call wg::emit(64)
+_ = Call wg::i32c(0)
+_ = Call wg::i64c($base)
+_ = Call wg::i32c($cell)
+_ = Call wg::emit(41)
+_ = Call wg::emit(3)
+_ = Call wg::emit(0)
+_ = Call wg::emit(124)
+_ = Call wg::emit(167)
+_ = Call wg::emit(54)
+_ = Call wg::emit(2)
+_ = Call wg::emit(0)
+_ = Call wg::i32c(4)
+_ = Call wg::i64c($mx1)
+_ = Call wg::i32c($cell)
+_ = Call wg::emit(41)
+_ = Call wg::emit(3)
+_ = Call wg::emit(0)
+_ = Call wg::emit(125)
+_ = Call wg::emit(167)
+_ = Call wg::emit(54)
+_ = Call wg::emit(2)
+_ = Call wg::emit(0)
+_ = Call wg::i32c(0)
+_ = Call wg::i32c(0)
+_ = Call wg::i32c(1)
+_ = Call wg::i32c(16)
+_ = Call wg::emit(16)
+_ = Call wg::uleb(2)
+_ = Call wg::emit(26)
+_ = Call wg::i32c(16)
+_ = Call wg::emit(40)
+_ = Call wg::emit(2)
+_ = Call wg::emit(0)
+_ = Call wg::emit(69)
+_ = Call wg::emit(13)
+_ = Call wg::uleb(1)
+_ = Call wg::i32c($cell)
+_ = Call wg::i32c($cell)
+_ = Call wg::emit(41)
+_ = Call wg::emit(3)
+_ = Call wg::emit(0)
+_ = Call wg::i32c(16)
+_ = Call wg::emit(40)
+_ = Call wg::emit(2)
+_ = Call wg::emit(0)
+_ = Call wg::emit(173)
+_ = Call wg::emit(124)
+_ = Call wg::emit(55)
+_ = Call wg::emit(3)
+_ = Call wg::emit(0)
+_ = Call wg::i32c($cell)
+_ = Call wg::emit(41)
+_ = Call wg::emit(3)
+_ = Call wg::emit(0)
+_ = Call wg::i64c($mx)
+_ = Call wg::emit(85)
+_ = Call wg::exit_if(74)
+_ = Call wg::emit(12)
+_ = Call wg::uleb(0)
+_ = Call wg::emit(11)
+_ = Call wg::emit(11)
+End 0
+
+proof auto rule=func_sig target=wg::entry_flush lo=2 hi=i64,i64 witness=i64
+func_region_effect func=wg::entry_flush slots=0..=6 pre=owned post=owned
+Func wg::entry_flush
+$outslot = RegionLoad i64x1 2 G_OUTSLOT
+$hasout = CmpGt $outslot 0
+If $hasout
+$so = Sub $outslot 1
+$obase = Call wg::rtab($so, 0)
+$oesz = Call wg::rtab($so, 2)
+_ = Call wg::i32c(0)
+_ = Call wg::i32c($obase)
+_ = Call wg::emit(54)
+_ = Call wg::emit(2)
+_ = Call wg::emit(0)
+_ = Call wg::i32c(4)
+_ = Call wg::lenemit($so)
+_ = Call wg::i64c($oesz)
+_ = Call wg::emit(126)
+_ = Call wg::emit(167)
+_ = Call wg::emit(54)
+_ = Call wg::emit(2)
+_ = Call wg::emit(0)
+Else
+_ = Call wg::i32c(8)
+$hasret = CmpEq %1 1
+If $hasret
+_ = Call wg::lget(%0)
+Else
+_ = Call wg::i64c(0)
+End
+_ = Call wg::emit(55)
+_ = Call wg::emit(3)
+_ = Call wg::emit(0)
+_ = Call wg::i32c(0)
+_ = Call wg::i32c(8)
+_ = Call wg::emit(54)
+_ = Call wg::emit(2)
+_ = Call wg::emit(0)
+_ = Call wg::i32c(4)
+_ = Call wg::i32c(8)
+_ = Call wg::emit(54)
+_ = Call wg::emit(2)
+_ = Call wg::emit(0)
+End
+_ = Call wg::i32c(1)
+_ = Call wg::i32c(0)
+_ = Call wg::i32c(1)
+_ = Call wg::i32c(16)
+_ = Call wg::emit(16)
+_ = Call wg::uleb(0)
+_ = Call wg::emit(26)
+End 0
+
+export func wg::main 79
 proof auto rule=func_sig target=wg::main lo=0 hi=0 witness=i64
 func_region_effect func=wg::main slots=0..=6 pre=owned post=owned
 $entry = Func wg::main
