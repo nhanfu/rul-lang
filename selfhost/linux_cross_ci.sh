@@ -1,0 +1,38 @@
+#!/bin/sh
+# selfhost/linux_cross_ci.sh: CI job linux-cross (ubuntu-latest). No Rust: the seed binaries in
+# selfhost/seed build the Rul toolchain (bootstrap.sh), which then compiles every golden program
+# (golden/aarch64/cases.txt) to an AArch64 Mach-O image (the macOS variant of the AArch64 backend)
+# and, when SELFHOST_PE=1, to an x86_64 PE32+ image (M6, not done yet). Each image must pass
+# the structure checks; the images are left in $1 (default: ci-images) for the run jobs.
+# Usage: sh selfhost/linux_cross_ci.sh [outdir]
+set -eu
+R=$(cd "$(dirname "$0")/.." && pwd)
+S=$R/selfhost
+OUT=${1:-ci-images}
+case "$OUT" in /*) ;; *) OUT=$(pwd)/$OUT ;; esac
+mkdir -p "$OUT/macho"
+: > "$OUT/expected.txt"
+sh "$S/bootstrap.sh" < /dev/null
+ASM=$S/build/asm; VFY=$S/build/vfy; X64=$S/build/x64
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+cd "$T"
+"$ASM" < "$S/aarch64_macos.rul" > m.rl && "$VFY" < m.rl > m.vrl && "$X64" < m.vrl > a64m && chmod +x a64m
+if [ "${SELFHOST_PE:-0}" = 1 ]; then
+sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rul" > w.rul
+"$ASM" < w.rul > w.rl && "$VFY" < w.rl > w.vrl && "$X64" < w.vrl > wpe && chmod +x wpe
+fi
+fail=0
+while read -r rel want; do
+  stem=$(basename "$rel" .rul)
+  "$ASM" < "$R/$rel" > p.rl && "$VFY" < p.rl > p.vrl
+  ./a64m < p.vrl > "$OUT/macho/$stem" && chmod +x "$OUT/macho/$stem"
+  python3 -I "$S/check_macho.py" verify "$OUT/macho/$stem" > /dev/null || { echo "FAIL macho $stem"; fail=1; }
+  if [ "${SELFHOST_PE:-0}" = 1 ]; then
+    ./wpe < p.vrl > "$OUT/pe/$stem.exe"
+    python3 -I "$S/check_pe.py" verify "$OUT/pe/$stem.exe" > /dev/null || { echo "FAIL pe $stem"; fail=1; }
+  fi
+  echo "$stem $want" >> "$OUT/expected.txt"
+done < "$S/golden/aarch64/cases.txt"
+cp "$S/golden/aarch64/cases.txt" "$OUT/cases.txt"
+exit $fail
