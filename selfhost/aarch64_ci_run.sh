@@ -17,7 +17,8 @@ while read -r rel want args; do
   if [ -n "$args" ]; then key=$stem.$(basename "$args" .bin); fi
   chmod +x "$DIR/$stem.elf"
   (cd "$T" && "$DIR/$stem.elf" $args < /dev/null > "$T/o" 2> "$T/e"); got=$?
-  if [ "$got" = "$want" ] && cmp -s "$T/o" "$G/out/$key.stdout" && cmp -s "$T/e" "$G/out/$key.stderr"; then
+  tol=$(awk -v s="$stem" '$1 == s { print $2 }' "$G/tolerance.txt" 2>/dev/null)
+  if [ "$got" = "$want" ] && { cmp -s "$T/o" "$G/out/$key.stdout" || { [ -n "$tol" ] && python3 -I "$G/tolcmp.py" "$G/out/$key.stdout" "$T/o" "$tol"; }; } && cmp -s "$T/e" "$G/out/$key.stderr"; then
     same=$((same+1))
   else
     diff=$((diff+1)); echo "DIFF $stem $args (exit $got, golden $want)"

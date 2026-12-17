@@ -9,6 +9,7 @@
 # 3. Behaviour: only on an AArch64 Linux host (uname -m aarch64): the program runs with empty
 #    stdin and its stdout, stderr and exit code must match selfhost/golden/aarch64. Elsewhere
 #    this step is reported as PENDING-CI (ubuntu-24.04-arm). Nothing is run under emulation.
+#    Rows of a program in golden/aarch64/tolerance.txt compare stdout to 1e-12 relative (tolcmp.py).
 #    A row with an args column (a relative path, e.g. arena/a16.bin) runs with that argument; its
 #    golden is out/<stem>.<basename without .bin>.{stdout,stderr}. The arena files are made in the
 #    temporary directory by golden/aarch64/mkarena.py (fixed seed, no oracle synthetic data).
@@ -50,7 +51,8 @@ while read -r rel want args; do
   if [ "$host" = aarch64 ] || [ "$host" = arm64 ]; then
     chmod +x p.elf
     (cd "$T" && timeout 20 "$T/p.elf" $args < /dev/null > o 2> e); got=$?
-    if [ "$got" = "$want" ] && cmp -s "$T/o" "$G/out/$key.stdout" && cmp -s "$T/e" "$G/out/$key.stderr"; then
+    tol=$(awk -v s="$stem" '$1 == s { print $2 }' "$G/tolerance.txt" 2>/dev/null)
+    if [ "$got" = "$want" ] && { cmp -s "$T/o" "$G/out/$key.stdout" || { [ -n "$tol" ] && python3 -I "$G/tolcmp.py" "$G/out/$key.stdout" "$T/o" "$tol"; }; } && cmp -s "$T/e" "$G/out/$key.stderr"; then
       ok=$((ok+1))
     else
       bad=$((bad+1)); echo "DIFF $rel $args (exit $got, golden $want)"

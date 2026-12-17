@@ -17,6 +17,44 @@ const X21 = 21
 const X22 = 22
 const OP_ARENAINPUT = 0x01
 const OP_CONSTF64 = 0x02
+const OP_LN = 0x1E
+const OP_EXP = 0x1F
+const M_ZERO = 0
+const M_ONE = 4607182418800017408
+const M_EXP_MASK = 9218868437227405312
+const M_MANT_MASK = 4503599627370495
+const M_HALF_EXP = 4602678819172646912
+const M_SQRT_HALF = 4604544271217802189
+const M_TWO52_BITS = 4841369599423283200
+const M_TWO52_PLUS_1022 = 4841369599423284222
+const M_TWO52_PLUS_1023 = 4841369599423284223
+const M_LN2_HI = 4604418534311723008
+const M_LN2_LO = 4461442080421002358
+const M_LOG2_E = 4609176140021203710
+const M_NEG_INF = -4503599627370496
+const M_QNAN = 9221120237041090560
+const M_LG1 = 4604180019048437139
+const M_LG2 = 4600877379321592324
+const M_LG3 = 4598818590951641945
+const M_LG4 = 4597174411056806063
+const M_LG5 = 4595719342595441630
+const M_LG6 = 4594685411790997151
+const M_LG7 = 4594499633228436036
+const M_EXP_CLAMP_LO = -4573606559926636462
+const M_EXP_CLAMP_HI = 4649454530587146735
+const M_DBL_MIN = 4503599627370496
+const M_TWO54 = 4850376798678024192
+const M_FIFTY_FOUR = 4632796641680687104
+const M_EXP_C3 = 4595172819793696085
+const M_EXP_C4 = 4586165620538955093
+const M_EXP_C5 = 4575957461383581969
+const M_EXP_C6 = 4564047942368979991
+const M_EXP_C7 = 4551452160554016794
+const M_EXP_C8 = 4537941361671905306
+const M_EXP_C9 = 4523617214285662004
+const M_EXP_C10 = 4508805057796939612
+const M_EXP_C11 = 4493156764026750180
+const M_EXP_C12 = 4477122120089393304
 const OP_FMA = 0x27
 const OP_REDMAX = 0x22
 const LANE_F64X8 = 0x18
@@ -229,6 +267,171 @@ Else
 End
 End 0
 
+# vop2(base, d, n): NEON two-register form base | n<<5 | d (dup .2d from x<n>, frintn/frintm, shifts)
+export func cg::vop2 0
+proof auto rule=func_sig target=cg::vop2 lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::vop2 slot=none pre=owned post=owned
+Func cg::vop2
+$n = Shl %2 5
+$o1 = BitOr %0 $n
+$o2 = BitOr $o1 %1
+_ = Call cg::e4($o2)
+End 0
+
+# dupc(vt, bits): v<vt>.2d = the f64 with the given bits (movi x10, bits; dup .2d, x10)
+export func cg::dupc 0
+proof auto rule=func_sig target=cg::dupc lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::dupc slots=1,2 pre=owned post=owned
+Func cg::dupc
+_ = Call cg::movi(X10, %1)
+_ = Call cg::vop2(0x4E080C00, %0, 10)
+End 0
+
+# neon_ln(in, out): one 2-lane chunk, out = ln(in) (in and out are frame offsets). A transcription of
+# emit_neon_ln_subroutine (src/aot_aarch64.rs:2441): fdlibm s = (m-1)/(m+1) series, Cody-Waite ln2,
+# IEEE special cases. Uses v0..v4; the constants come from dupc (no rodata).
+# alu3 with a NEON base is the three-register form base | m<<16 | n<<5 | d.
+export func cg::neon_ln 0
+proof auto rule=func_sig target=cg::neon_ln lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::neon_ln slots=1,2 pre=owned post=owned
+Func cg::neon_ln
+_ = Call cg::qld(0, %0)
+_ = Call cg::dupc(4, M_DBL_MIN)
+_ = Call cg::alu3(0x6EE0E400, 3, 4, 0)
+_ = Call cg::dupc(4, M_TWO54)
+_ = Call cg::alu3(0x6E60DC00, 2, 0, 4)
+_ = Call cg::alu3(0x6EA01C00, 0, 2, 3)
+_ = Call cg::dupc(4, M_EXP_MASK)
+_ = Call cg::alu3(0x4E201C00, 1, 0, 4)
+_ = Call cg::vop2(0x6F4C0400, 1, 1)
+_ = Call cg::dupc(4, M_TWO52_BITS)
+_ = Call cg::alu3(0x4EA01C00, 1, 1, 4)
+_ = Call cg::dupc(4, M_TWO52_PLUS_1022)
+_ = Call cg::alu3(0x4EE0D400, 1, 1, 4)
+_ = Call cg::dupc(4, M_FIFTY_FOUR)
+_ = Call cg::alu3(0x4E201C00, 3, 3, 4)
+_ = Call cg::alu3(0x4EE0D400, 1, 1, 3)
+_ = Call cg::dupc(4, M_MANT_MASK)
+_ = Call cg::alu3(0x4E201C00, 2, 0, 4)
+_ = Call cg::dupc(4, M_HALF_EXP)
+_ = Call cg::alu3(0x4EA01C00, 2, 2, 4)
+_ = Call cg::dupc(4, M_SQRT_HALF)
+_ = Call cg::alu3(0x6EE0E400, 3, 4, 2)
+_ = Call cg::alu3(0x4E201C00, 0, 2, 3)
+_ = Call cg::alu3(0x4E60D400, 2, 2, 0)
+_ = Call cg::dupc(4, M_ONE)
+_ = Call cg::alu3(0x4E201C00, 3, 3, 4)
+_ = Call cg::alu3(0x4EE0D400, 1, 1, 3)
+_ = Call cg::alu3(0x4EE0D400, 0, 2, 4)
+_ = Call cg::alu3(0x4E60D400, 2, 2, 4)
+_ = Call cg::alu3(0x6E60FC00, 2, 0, 2)
+_ = Call cg::alu3(0x6E60DC00, 3, 2, 2)
+_ = Call cg::dupc(0, M_LG7)
+_ = Call cg::dupc(4, M_LG6)
+_ = Call cg::alu3(0x4E60CC00, 4, 0, 3)
+_ = Call cg::dupc(0, M_LG5)
+_ = Call cg::alu3(0x4E60CC00, 0, 4, 3)
+_ = Call cg::dupc(4, M_LG4)
+_ = Call cg::alu3(0x4E60CC00, 4, 0, 3)
+_ = Call cg::dupc(0, M_LG3)
+_ = Call cg::alu3(0x4E60CC00, 0, 4, 3)
+_ = Call cg::dupc(4, M_LG2)
+_ = Call cg::alu3(0x4E60CC00, 4, 0, 3)
+_ = Call cg::dupc(0, M_LG1)
+_ = Call cg::alu3(0x4E60CC00, 0, 4, 3)
+_ = Call cg::alu3(0x6E60DC00, 0, 0, 3)
+_ = Call cg::alu3(0x4E60D400, 3, 2, 2)
+_ = Call cg::alu3(0x4E60CC00, 3, 0, 2)
+_ = Call cg::dupc(4, M_LN2_LO)
+_ = Call cg::alu3(0x4E60CC00, 3, 1, 4)
+_ = Call cg::dupc(4, M_LN2_HI)
+_ = Call cg::alu3(0x4E60CC00, 3, 1, 4)
+_ = Call cg::alu3(0x4EA01C00, 0, 3, 3)
+_ = Call cg::qld(1, %0)
+_ = Call cg::dupc(4, M_ZERO)
+_ = Call cg::alu3(0x4E60E400, 2, 1, 4)
+_ = Call cg::dupc(3, M_NEG_INF)
+_ = Call cg::alu3(0x6EA01C00, 0, 3, 2)
+_ = Call cg::dupc(3, M_EXP_MASK)
+_ = Call cg::alu3(0x4E60E400, 2, 1, 3)
+_ = Call cg::alu3(0x6EA01C00, 0, 3, 2)
+_ = Call cg::alu3(0x6E60E400, 2, 1, 4)
+_ = Call cg::dupc(3, M_QNAN)
+_ = Call cg::alu3(0x6EE01C00, 0, 3, 2)
+_ = Call cg::qst(0, %1)
+End 0
+
+# neon_exp(in, out): one 2-lane chunk, out = exp(in): a transcription of emit_neon_exp_subroutine
+# (src/aot_aarch64.rs:2537): clamp, Cody-Waite range reduction with frintn, 2^k from two shifted halves,
+# 12-term Horner series with fmla, IEEE special cases.
+export func cg::neon_exp 0
+proof auto rule=func_sig target=cg::neon_exp lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::neon_exp slots=1,2 pre=owned post=owned
+Func cg::neon_exp
+_ = Call cg::qld(0, %0)
+_ = Call cg::dupc(4, M_EXP_CLAMP_LO)
+_ = Call cg::alu3(0x4E60C400, 0, 0, 4)
+_ = Call cg::dupc(4, M_EXP_CLAMP_HI)
+_ = Call cg::alu3(0x4EE0C400, 0, 0, 4)
+_ = Call cg::dupc(4, M_LOG2_E)
+_ = Call cg::alu3(0x6E60DC00, 1, 0, 4)
+_ = Call cg::vop2(0x4E618800, 1, 1)
+_ = Call cg::dupc(4, M_LN2_HI)
+_ = Call cg::alu3(0x6E60DC00, 2, 1, 4)
+_ = Call cg::alu3(0x4EE0D400, 0, 0, 2)
+_ = Call cg::dupc(4, M_LN2_LO)
+_ = Call cg::alu3(0x6E60DC00, 2, 1, 4)
+_ = Call cg::alu3(0x4EE0D400, 0, 0, 2)
+_ = Call cg::dupc(4, M_HALF_EXP)
+_ = Call cg::alu3(0x6E60DC00, 3, 1, 4)
+_ = Call cg::vop2(0x4E619800, 3, 3)
+_ = Call cg::alu3(0x4EE0D400, 1, 1, 3)
+_ = Call cg::dupc(4, M_TWO52_PLUS_1023)
+_ = Call cg::alu3(0x4E60D400, 3, 3, 4)
+_ = Call cg::vop2(0x4F745400, 3, 3)
+_ = Call cg::alu3(0x4E60D400, 1, 1, 4)
+_ = Call cg::vop2(0x4F745400, 1, 1)
+_ = Call cg::dupc(2, M_EXP_C12)
+_ = Call cg::dupc(4, M_EXP_C11)
+_ = Call cg::alu3(0x4E60CC00, 4, 2, 0)
+_ = Call cg::dupc(2, M_EXP_C10)
+_ = Call cg::alu3(0x4E60CC00, 2, 4, 0)
+_ = Call cg::dupc(4, M_EXP_C9)
+_ = Call cg::alu3(0x4E60CC00, 4, 2, 0)
+_ = Call cg::dupc(2, M_EXP_C8)
+_ = Call cg::alu3(0x4E60CC00, 2, 4, 0)
+_ = Call cg::dupc(4, M_EXP_C7)
+_ = Call cg::alu3(0x4E60CC00, 4, 2, 0)
+_ = Call cg::dupc(2, M_EXP_C6)
+_ = Call cg::alu3(0x4E60CC00, 2, 4, 0)
+_ = Call cg::dupc(4, M_EXP_C5)
+_ = Call cg::alu3(0x4E60CC00, 4, 2, 0)
+_ = Call cg::dupc(2, M_EXP_C4)
+_ = Call cg::alu3(0x4E60CC00, 2, 4, 0)
+_ = Call cg::dupc(4, M_EXP_C3)
+_ = Call cg::alu3(0x4E60CC00, 4, 2, 0)
+_ = Call cg::dupc(2, M_HALF_EXP)
+_ = Call cg::alu3(0x4E60CC00, 2, 4, 0)
+_ = Call cg::dupc(4, M_ONE)
+_ = Call cg::alu3(0x4E60CC00, 4, 2, 0)
+_ = Call cg::dupc(2, M_ONE)
+_ = Call cg::alu3(0x4E60CC00, 2, 4, 0)
+_ = Call cg::alu3(0x6E60DC00, 0, 2, 3)
+_ = Call cg::alu3(0x6E60DC00, 0, 0, 1)
+_ = Call cg::qld(1, %0)
+_ = Call cg::dupc(4, M_EXP_CLAMP_LO)
+_ = Call cg::alu3(0x6EE0E400, 2, 4, 1)
+_ = Call cg::alu3(0x4E601C00, 0, 0, 2)
+_ = Call cg::dupc(4, M_EXP_CLAMP_HI)
+_ = Call cg::alu3(0x6EE0E400, 2, 1, 4)
+_ = Call cg::dupc(3, M_EXP_MASK)
+_ = Call cg::alu3(0x6EA01C00, 0, 3, 2)
+_ = Call cg::alu3(0x4E60E400, 2, 1, 1)
+_ = Call cg::dupc(3, M_QNAN)
+_ = Call cg::alu3(0x6EE01C00, 0, 3, 2)
+_ = Call cg::qst(0, %1)
+End 0
+
 # col_node(i): the code of one node inside the element loop
 export func cg::col_node 0
 proof auto rule=func_sig target=cg::col_node lo=1 hi=i64 witness=i64
@@ -359,6 +562,64 @@ If $is_rm
   _ = Call cg::qld(1, $os1)
   _ = Call cg::e4(0x4E60C421)
   _ = Call cg::qst(1, $os1)
+  %k = Add %k 1
+  Br 0
+  End
+  End
+  %done = 1
+End
+$is_ln = CmpEq %op OP_LN
+If $is_ln
+  $lo_ln = CmpEq %lane LANE_F64X8
+  $lom_ln = MaskNot $lo_ln
+  If $lom_ln
+    _ = Call cg::bad_shape(%op)
+  End
+  $la_ln = Call cg::nlane(%a)
+  $lav_ln = CmpEq $la_ln LANE_F64X8
+  $lavm_ln = MaskNot $lav_ln
+  If $lavm_ln
+    _ = Call cg::bad_shape(%op)
+  End
+  $sa_ln = Call cg::col_slot(%a)
+  %k = 0
+  Block
+  Loop
+  $kd_ln = CmpEq %k 4
+  BrIf $kd_ln 1
+  %o = Shl %k 4
+  $ia_ln = Add $sa_ln %o
+  $oo_ln = Add %s %o
+  _ = Call cg::neon_ln($ia_ln, $oo_ln)
+  %k = Add %k 1
+  Br 0
+  End
+  End
+  %done = 1
+End
+$is_exp = CmpEq %op OP_EXP
+If $is_exp
+  $lo_exp = CmpEq %lane LANE_F64X8
+  $lom_exp = MaskNot $lo_exp
+  If $lom_exp
+    _ = Call cg::bad_shape(%op)
+  End
+  $la_exp = Call cg::nlane(%a)
+  $lav_exp = CmpEq $la_exp LANE_F64X8
+  $lavm_exp = MaskNot $lav_exp
+  If $lavm_exp
+    _ = Call cg::bad_shape(%op)
+  End
+  $sa_exp = Call cg::col_slot(%a)
+  %k = 0
+  Block
+  Loop
+  $kd_exp = CmpEq %k 4
+  BrIf $kd_exp 1
+  %o = Shl %k 4
+  $ia_exp = Add $sa_exp %o
+  $oo_exp = Add %s %o
+  _ = Call cg::neon_exp($ia_exp, $oo_exp)
   %k = Add %k 1
   Br 0
   End
