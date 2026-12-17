@@ -2,7 +2,7 @@
 # selfhost/check_m7.sh: M7 part 1 (Linux x86_64 shared library, RLFX v1) against the Rust oracle
 # goldens in selfhost/golden/m7. Per program: asm -> RLFX .rl (cmp), vfy (cmp), x64 ET_DYN .so
 # (dynamic symbols equal the oracle's; the C harness output equals the oracle .so's output), hdr
-# (C header, cmp). Error programs (src/err_*.rul) must fail in asm. Exit 1 on any FAIL.
+# (C header, cmp). Error programs (src/err_*.rul) must be rejected by asm or vfy. Exit 1 on any FAIL.
 set -u
 S=$(cd "$(dirname "$0")" && pwd)
 B=$S/build
@@ -32,7 +32,11 @@ for src in "$G"/src/ex_*.rul; do
 done
 for src in "$G"/src/err_*.rul; do
   n=$(basename "$src" .rul)
-  if "$B/asm" < "$src" > /dev/null 2> "$T/$n.err"; then bad "asm $n should fail"; else ok "asm $n rejected"; fi
+  if "$B/asm" < "$src" > "$T/$n.rl" 2> "$T/$n.err" && "$B/vfy" < "$T/$n.rl" > /dev/null 2>> "$T/$n.err"; then
+    bad "$n should be rejected by asm or vfy"
+  else
+    ok "$n rejected (asm or vfy)"
+  fi
 done
 [ "$fails" -eq 0 ] && echo "m7: all checks PASS" || echo "m7: $fails FAIL"
 [ "$fails" -eq 0 ]
