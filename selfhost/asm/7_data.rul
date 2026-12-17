@@ -1,0 +1,480 @@
+# ---------------------------------------------------------------- const data and proofs
+
+# cd_put(b): append byte `b` to the output's constant data
+Func as::cd_put  # (1)
+$n = RegionLoad i64x1 2 G_CDL
+$len = RegionLen 5
+$need = Add $n 1
+$short = CmpLt $len $need
+If $short
+  _ = RegionGrow 5 65536
+End
+$b = Cast u8x1 %0
+RegionStore u8x1 5 $n $b
+RegionStore i64x1 2 G_CDL $need
+End 0
+
+# proof_push(rule, target, lo, hi_wit): append a proof; hi_wit = hi | witness << 32
+Func as::proof_push  # (4)
+local %n = 4
+%n = RegionLoad i64x1 2 G_NP
+$big = CmpLt 999999 %n
+If $big
+  _ = Call as::fail(K_E_NODES.off, K_E_NODES.len)
+End
+$len = RegionLen 4
+$i = Shl %n 1
+$need = Add $i 2
+$short = CmpLt $len $need
+If $short
+  _ = RegionGrow 4 65536
+End
+$t = Shl %1 16
+$lo = Shl %2 32
+$x = BitOr %0 $t
+$w0 = BitOr $x $lo
+RegionStore i64x1 4 $i $w0
+$i1 = Add $i 1
+RegionStore i64x1 4 $i1 %3
+$n1 = Add %n 1
+RegionStore i64x1 2 G_NP $n1
+$fpb = CmpEq %0 14
+If $fpb
+  RegionStore i64x1 2 G_VER 1
+End
+End 0
+
+# hw(hi, wit): hi | witness << 32
+Func as::hw  # (2)
+$lo = BitAnd %0 U32MAX
+$h = Shl %1 32
+$v = BitOr $lo $h
+End $v
+
+# skip_sep(p, e, extra): skip whitespace, and `;` / `,` too when extra = 1
+Func as::skip_sep  # (3)
+local %p = 3
+%p = %0
+Block
+Loop
+$at = CmpLt %p %1
+$end = MaskNot $at
+BrIf $end 1
+$c = Call as::src(%p)
+$w = Call as::isws($c)
+$ws = CmpEq $w 1
+$sc = CmpEq $c 59
+$cm = CmpEq $c 44
+$sx = MaskOr $sc $cm
+$ex = CmpEq %2 1
+$sxe = MaskAnd $sx $ex
+$skip = MaskOr $ws $sxe
+$stop = MaskNot $skip
+BrIf $stop 1
+%p = Add %p 1
+Br 0
+End
+End
+End %p
+
+# scan_quote(p, e): index after the closing quote of the string starting at `p`
+Func as::scan_quote  # (2)
+local %i = 2
+local %esc = 3
+$c0 = Call as::srcx(%0, %1)
+$q = CmpEq $c0 34
+$nq = MaskNot $q
+If $nq
+  _ = Call as::fail(K_E_STR.off, K_E_STR.len)
+End
+%i = Add %0 1
+%esc = 0
+Block
+Loop
+$at = CmpLt %i %1
+$end = MaskNot $at
+BrIf $end 1
+$c = Call as::src(%i)
+$was = CmpEq %esc 1
+If $was
+  %esc = 0
+Else
+  $bs = CmpEq $c 92
+  If $bs
+    %esc = 1
+  Else
+    $cq = CmpEq $c 34
+    If $cq
+      $r = Add %i 1
+      Return $r
+    End
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+_ = Call as::fail(K_E_STR.off, K_E_STR.len)
+End 0
+
+# put_string(s, e): decode the quoted string [s, e) into constant data; returns its length
+Func as::put_string  # (2)
+local %i = 2
+local %n = 3
+local %e = 4
+$c0 = Call as::srcx(%0, %1)
+$q0 = CmpEq $c0 34
+$l = Sub %1 1
+$c1 = Call as::srcx($l, %1)
+$q1 = CmpEq $c1 34
+$two = Sub %1 %0
+$long = CmpLt 1 $two
+$a = MaskAnd $q0 $q1
+$ok = MaskAnd $a $long
+$bad = MaskNot $ok
+If $bad
+  _ = Call as::fail(K_E_STR.off, K_E_STR.len)
+End
+%i = Add %0 1
+%e = $l
+%n = 0
+Block
+Loop
+$at = CmpLt %i %e
+$end = MaskNot $at
+BrIf $end 1
+$c = Call as::src(%i)
+$quote = CmpEq $c 34
+If $quote
+  _ = Call as::fail(K_E_STR.off, K_E_STR.len)
+End
+$bs = CmpEq $c 92
+If $bs
+  $i1 = Add %i 1
+  $has = CmpLt $i1 %e
+  $no = MaskNot $has
+  If $no
+    _ = Call as::fail(K_E_STR.off, K_E_STR.len)
+  End
+  $x = Call as::src($i1)
+  $v = Call as::esc_val($x)
+  $hx = CmpEq $v -2
+  If $hx
+    $i3 = Add %i 3
+    $fits = CmpLt $i3 %e
+    $nf = MaskNot $fits
+    If $nf
+      _ = Call as::fail(K_E_STR.off, K_E_STR.len)
+    End
+    $i2 = Add %i 2
+    $h1 = Call as::src($i2)
+    $h2 = Call as::src($i3)
+    $n1 = Call as::hexval($h1)
+    $n2 = Call as::hexval($h2)
+    $b1 = CmpLt $n1 0
+    $b2 = CmpLt $n2 0
+    $bb = MaskOr $b1 $b2
+    If $bb
+      _ = Call as::fail(K_E_STR.off, K_E_STR.len)
+    End
+    $hi = Shl $n1 4
+    $byte = BitOr $hi $n2
+    _ = Call as::cd_put($byte)
+    %i = Add %i 4
+  Else
+    $unk = CmpEq $v -1
+    If $unk
+      _ = Call as::fail(K_E_STR.off, K_E_STR.len)
+    End
+    _ = Call as::cd_put($v)
+    %i = Add %i 2
+  End
+Else
+  _ = Call as::cd_put($c)
+  %i = Add %i 1
+End
+%n = Add %n 1
+Br 0
+End
+End
+End %n
+
+# esc_val(c): byte of escape `\c`, -2 for `\x`, -1 when unknown
+Func as::esc_val  # (1)
+$bs = CmpEq %0 92
+If $bs
+  Return 92
+End
+$q = CmpEq %0 34
+If $q
+  Return 34
+End
+$n = CmpEq %0 110
+If $n
+  Return 10
+End
+$r = CmpEq %0 114
+If $r
+  Return 13
+End
+$t = CmpEq %0 116
+If $t
+  Return 9
+End
+$z = CmpEq %0 48
+If $z
+  Return 0
+End
+$x = CmpEq %0 120
+If $x
+  Return -2
+End
+End -1
+
+# put_hex(s, e): decode hex digits in [s, e) (whitespace and `_` skipped) into constant data;
+# returns the byte count
+Func as::put_hex  # (2)
+local %i = 2
+local %n = 3
+local %hi = 4
+local %half = 5
+%i = %0
+%n = 0
+%half = 0
+Block
+Loop
+$at = CmpLt %i %1
+$end = MaskNot $at
+BrIf $end 1
+$c = Call as::src(%i)
+$w = Call as::isws($c)
+$ws = CmpEq $w 1
+$us = CmpEq $c 95
+$skip = MaskOr $ws $us
+$take = MaskNot $skip
+If $take
+  $v = Call as::hexval($c)
+  $bad = CmpLt $v 0
+  If $bad
+    _ = Call as::fail(K_E_HEX.off, K_E_HEX.len)
+  End
+  $first = CmpEq %half 0
+  If $first
+    %hi = $v
+    %half = 1
+  Else
+    $h = Shl %hi 4
+    $b = BitOr $h $v
+    _ = Call as::cd_put($b)
+    %n = Add %n 1
+    %half = 0
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+$odd = CmpEq %half 1
+If $odd
+  _ = Call as::fail(K_E_HEX.off, K_E_HEX.len)
+End
+End %n
+
+# dir_data(): `data seg <id|name> "str"`, `data seg <id> hex "..."` or `data seg <id> { ... }`
+Func as::dir_data  # (0)
+local %nt = 0
+local %id = 1
+local %s = 2
+local %e = 3
+local %rs = 4
+local %le = 5
+local %off = 6
+local %n = 7
+%nt = RegionLoad i64x1 2 G_NT
+%le = RegionLoad i64x1 2 G_LE
+$few = CmpLt %nt 3
+If $few
+  _ = Call as::fail(K_E_DATA.off, K_E_DATA.len)
+End
+$seg = Call as::tok_is(1, K_SEG.off, K_SEG.len)
+$noseg = CmpEq $seg 0
+If $noseg
+  _ = Call as::fail(K_E_DATA.off, K_E_DATA.len)
+End
+%s = Call as::ts(2)
+%e = Call as::te(2)
+%id = Call as::pu16(%s, %e)
+$ok = RegionLoad i64x1 2 G_OK
+$num = CmpEq $ok 1
+$next = RegionLoad i64x1 2 G_NEXTSEG
+If $num
+  %n = Add %id 1
+  $cap = CmpLt 65535 %n
+  If $cap
+    %n = 65535
+  End
+  $more = CmpLt $next %n
+  If $more
+    RegionStore i64x1 2 G_NEXTSEG %n
+  End
+Else
+  _ = Call as::get(NS_SEG, %s, %e)
+  $dok = RegionLoad i64x1 2 G_OK
+  $dup = CmpEq $dok 1
+  If $dup
+    _ = Call as::fail_tok(K_E_DUP.off, K_E_DUP.len, %s, %e)
+  End
+  %id = $next
+  %n = Add $next 1
+  $sat = CmpLt 65535 %n
+  If $sat
+    %n = 65535
+  End
+  RegionStore i64x1 2 G_NEXTSEG %n
+  _ = Call as::put(NS_SEG, %s, %e, %id)
+End
+%rs = %le
+$hasrest = CmpLt 3 %nt
+If $hasrest
+  %rs = Call as::ts(3)
+End
+%off = RegionLoad i64x1 2 G_CDL
+$c = Call as::srcx(%rs, %le)
+$open = CmpEq $c 123
+If $open
+  RegionStore i64x1 2 G_SEGOPEN 1
+  RegionStore i64x1 2 G_SEGID %id
+  RegionStore i64x1 2 G_SEGSTART %off
+  $rs1 = Add %rs 1
+  _ = Call as::seg_chunk($rs1, %le)
+  Return 0
+End
+$hx = Call as::pre(%rs, %le, K_HEX.off, K_HEX.len)
+$ishex = CmpEq $hx 1
+If $ishex
+  $ah = Add %rs 3
+  $ca = Call as::srcx($ah, %le)
+  $wa = Call as::isws($ca)
+  $nw = CmpEq $wa 0
+  If $nw
+    _ = Call as::fail(K_E_HEX.off, K_E_HEX.len)
+  End
+  $ts = Call as::trim_s($ah, %le)
+  $te = Call as::trim_e($ts, %le)
+  $q0 = Call as::srcx($ts, $te)
+  $tl = Sub $te 1
+  $q1 = Call as::srcx($tl, $te)
+  $iq0 = CmpEq $q0 34
+  $iq1 = CmpEq $q1 34
+  $two = Sub $te $ts
+  $long = CmpLt 1 $two
+  $qa = MaskAnd $iq0 $iq1
+  $qok = MaskAnd $qa $long
+  $qbad = MaskNot $qok
+  If $qbad
+    _ = Call as::fail(K_E_HEX.off, K_E_HEX.len)
+  End
+  $is = Add $ts 1
+  %n = Call as::put_hex($is, $tl)
+Else
+  $ss = Call as::trim_s(%rs, %le)
+  $se = Call as::trim_e($ss, %le)
+  %n = Call as::put_string($ss, $se)
+End
+$w = Call as::hw(%n, 0)
+_ = Call as::proof_push(9, %id, %off, $w)
+End 0
+
+# seg_chunk(s, e): entries of an open data seg block; closes the block at `}`
+Func as::seg_chunk  # (2)
+local %p = 2
+local %ns = 3
+local %ne = 4
+local %off = 5
+local %n = 6
+local %q = 7
+%p = %0
+Block
+Loop
+%p = Call as::skip_sep(%p, %1, 1)
+$at = CmpLt %p %1
+$end = MaskNot $at
+BrIf $end 1
+$c = Call as::src(%p)
+$close = CmpEq $c 125
+If $close
+  $p1 = Add %p 1
+  $t = Call as::trim_s($p1, %1)
+  $more = CmpLt $t %1
+  If $more
+    _ = Call as::fail(K_E_DATA.off, K_E_DATA.len)
+  End
+  $start = RegionLoad i64x1 2 G_SEGSTART
+  $cdl = RegionLoad i64x1 2 G_CDL
+  $len = Sub $cdl $start
+  $id = RegionLoad i64x1 2 G_SEGID
+  $w = Call as::hw($len, 0)
+  _ = Call as::proof_push(9, $id, $start, $w)
+  RegionStore i64x1 2 G_SEGOPEN 0
+  Return 0
+End
+$ob = CmpEq $c 123
+If $ob
+  _ = Call as::fail(K_E_DATA.off, K_E_DATA.len)
+End
+%ns = %p
+Block
+Loop
+$at2 = CmpLt %p %1
+$end2 = MaskNot $at2
+BrIf $end2 1
+$c2 = Call as::src(%p)
+$al = Call as::isalnum($c2)
+$na = CmpEq $al 0
+BrIf $na 1
+%p = Add %p 1
+Br 0
+End
+End
+%ne = %p
+_ = Call as::new_const_name(%ns, %ne)
+%p = Call as::skip_sep(%p, %1, 0)
+$c3 = Call as::srcx(%p, %1)
+$eq = CmpEq $c3 61
+$neq = MaskNot $eq
+If $neq
+  _ = Call as::fail(K_E_DATA.off, K_E_DATA.len)
+End
+%p = Add %p 1
+%p = Call as::skip_sep(%p, %1, 0)
+$start2 = RegionLoad i64x1 2 G_SEGSTART
+$cdl2 = RegionLoad i64x1 2 G_CDL
+%off = Sub $cdl2 $start2
+$hx = Call as::pre(%p, %1, K_HEX.off, K_HEX.len)
+$ishex = CmpEq $hx 1
+If $ishex
+  $ah = Add %p 3
+  $ca = Call as::srcx($ah, %1)
+  $wa = Call as::isws($ca)
+  $nw = CmpEq $wa 0
+  If $nw
+    _ = Call as::fail(K_E_HEX.off, K_E_HEX.len)
+  End
+  %p = Call as::skip_sep($ah, %1, 0)
+  %q = Call as::scan_quote(%p, %1)
+  $is = Add %p 1
+  $ie = Sub %q 1
+  %n = Call as::put_hex($is, $ie)
+Else
+  %q = Call as::scan_quote(%p, %1)
+  %n = Call as::put_string(%p, %q)
+End
+%p = %q
+RegionStore i64x1 2 G_V2 %off
+_ = Call as::put_sfx(%ns, %ne, K_DOTOFF.off, K_DOTOFF.len)
+RegionStore i64x1 2 G_V2 %n
+_ = Call as::put_sfx(%ns, %ne, K_DOTLEN.off, K_DOTLEN.len)
+Br 0
+End
+End
+End 0

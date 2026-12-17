@@ -1,0 +1,460 @@
+# ---------------------------------------------------------------- directives
+
+# tok_is(t, off, len): 1 when token `t` equals the constant bytes
+Func as::tok_is  # (3)
+$s = Call as::ts(%0)
+$e = Call as::te(%0)
+$r = Call as::seq($s, $e, %1, %2)
+End $r
+
+# sfx_key(s, e, off, len): stage source name [s, e) followed by constant bytes; returns the pool
+# offset (the key is (e - s) + len bytes long)
+Func as::sfx_key  # (4)
+local %k = 4
+local %n = 5
+local %i = 6
+%k = Call as::stage(%0, %1)
+%n = Sub %1 %0
+%i = 0
+Block
+Loop
+$done = CmpEq %i %3
+BrIf $done 1
+$ci = Add %2 %i
+$c = Call as::cd($ci)
+$d0 = Add %k %n
+$d = Add $d0 %i
+_ = Call as::str_set($d, $c)
+%i = Add %i 1
+Br 0
+End
+End
+End %k
+
+# has_sfx(s, e, off, len): 1 when const NAME<suffix> exists
+Func as::has_sfx  # (4)
+$k = Call as::sfx_key(%0, %1, %2, %3)
+$n0 = Sub %1 %0
+$n = Add $n0 %3
+_ = Call as::ht_get(NS_CONST, $k, $n)
+$ok = RegionLoad i64x1 2 G_OK
+End $ok
+
+# put_sfx(s, e, off, len): define const NAME<suffix> = G_V2
+Func as::put_sfx  # (4)
+$k = Call as::sfx_key(%0, %1, %2, %3)
+$n0 = Sub %1 %0
+$n = Add $n0 %3
+$v = RegionLoad i64x1 2 G_V2
+_ = Call as::ht_put(NS_CONST, $k, $n, $v)
+End 0
+
+# is_ident(s, e): 1 for [A-Za-z_][A-Za-z0-9_]*
+Func as::is_ident  # (2)
+local %i = 2
+$empty = CmpEq %0 %1
+If $empty
+  Return 0
+End
+$c = Call as::src(%0)
+$d = Call as::isdigit($c)
+$isd = CmpEq $d 1
+If $isd
+  Return 0
+End
+%i = %0
+Block
+Loop
+$done = CmpEq %i %1
+BrIf $done 1
+$ci = Call as::src(%i)
+$a = Call as::isalnum($ci)
+$no = CmpEq $a 0
+If $no
+  Return 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 1
+
+# new_const_name(s, e): fail unless [s, e) can name a new constant
+Func as::new_const_name  # (2)
+$id = Call as::is_ident(%0, %1)
+$bad = CmpEq $id 0
+If $bad
+  _ = Call as::fail_tok(K_E_IDENT.off, K_E_IDENT.len, %0, %1)
+End
+$r = Call as::has(NS_RES, %0, %1)
+$isr = CmpEq $r 1
+If $isr
+  _ = Call as::fail_tok(K_E_RESERVED.off, K_E_RESERVED.len, %0, %1)
+End
+$h = Call as::has(NS_CONST, %0, %1)
+$ho = Call as::has_sfx(%0, %1, K_DOTOFF.off, K_DOTOFF.len)
+$hl = Call as::has_sfx(%0, %1, K_DOTLEN.off, K_DOTLEN.len)
+$x = BitOr $h $ho
+$y = BitOr $x $hl
+$dup = CmpEq $y 1
+If $dup
+  _ = Call as::fail_tok(K_E_DUP.off, K_E_DUP.len, %0, %1)
+End
+End 0
+
+# dir_const(): `const NAME = expr`
+Func as::dir_const  # (0)
+local %ls = 0
+local %le = 1
+local %p = 2
+local %ns = 3
+local %ne = 4
+local %xs = 5
+local %xe = 6
+%ls = RegionLoad i64x1 2 G_LS
+%le = RegionLoad i64x1 2 G_LE
+$b = Add %ls 5
+%p = Call as::find_ch($b, %le, 61)
+$noeq = CmpLt %p 0
+If $noeq
+  _ = Call as::fail(K_E_CONSTEQ.off, K_E_CONSTEQ.len)
+End
+%ns = Call as::trim_s($b, %p)
+%ne = Call as::trim_e(%ns, %p)
+_ = Call as::new_const_name(%ns, %ne)
+$pe = Add %p 1
+%xs = Call as::trim_s($pe, %le)
+%xe = Call as::trim_e(%xs, %le)
+$empty = CmpEq %xs %xe
+If $empty
+  _ = Call as::fail(K_E_CONST.off, K_E_CONST.len)
+End
+$v = Call as::cx(%xs, %xe)
+$ok = RegionLoad i64x1 2 G_OK
+$bad = CmpEq $ok 0
+If $bad
+  _ = Call as::fail_tok(K_E_CONST.off, K_E_CONST.len, %xs, %xe)
+End
+_ = Call as::put(NS_CONST, %ns, %ne, $v)
+End 0
+
+# dir_default(): `default fg=<u8> pol=<policy>`
+Func as::dir_default  # (0)
+local %t = 0
+local %nt = 1
+local %s = 2
+local %e = 3
+local %p = 4
+%nt = RegionLoad i64x1 2 G_NT
+$none = CmpLt %nt 2
+If $none
+  _ = Call as::fail(K_E_DEFAULT.off, K_E_DEFAULT.len)
+End
+%t = 1
+Block
+Loop
+$done = CmpEq %t %nt
+BrIf $done 1
+%s = Call as::ts(%t)
+%e = Call as::te(%t)
+%p = Call as::find_ch(%s, %e, 61)
+$noeq = CmpLt %p 0
+If $noeq
+  _ = Call as::fail_tok(K_E_DEFAULT.off, K_E_DEFAULT.len, %s, %e)
+End
+$vs = Add %p 1
+$isfg = Call as::seq(%s, %p, K_FGW.off, K_FGW.len)
+$fg1 = CmpEq $isfg 1
+$ispol = Call as::seq(%s, %p, K_POLW.off, K_POLW.len)
+$pol1 = CmpEq $ispol 1
+$known = MaskOr $fg1 $pol1
+$unk = MaskNot $known
+If $unk
+  _ = Call as::fail_tok(K_E_DEFAULT.off, K_E_DEFAULT.len, %s, %e)
+End
+If $fg1
+  $fg = Call as::u8v($vs, %e)
+  $fgm = BitAnd $fg 15
+  RegionStore i64x1 2 G_DFG $fgm
+End
+If $pol1
+  $pol = Call as::polv($vs, %e)
+  RegionStore i64x1 2 G_DPOL $pol
+End
+%t = Add %t 1
+Br 0
+End
+End
+End 0
+
+# dir_local(): `local %name = <slot>`
+Func as::dir_local  # (0)
+local %ls = 0
+local %le = 1
+local %p = 2
+local %ns = 3
+local %ne = 4
+local %xs = 5
+local %xe = 6
+local %v = 7
+%ls = RegionLoad i64x1 2 G_LS
+%le = RegionLoad i64x1 2 G_LE
+$b = Add %ls 5
+%p = Call as::find_ch($b, %le, 61)
+$noeq = CmpLt %p 0
+If $noeq
+  _ = Call as::fail(K_E_LOCALDIR.off, K_E_LOCALDIR.len)
+End
+%ns = Call as::trim_s($b, %p)
+%ne = Call as::trim_e(%ns, %p)
+$c = Call as::src(%ns)
+$pct = CmpEq $c 37
+$hasn = CmpLt %ns %ne
+$okp = MaskAnd $pct $hasn
+$nop = MaskNot $okp
+If $nop
+  _ = Call as::fail(K_E_LOCALDIR.off, K_E_LOCALDIR.len)
+End
+%ns = Add %ns 1
+$id = Call as::is_ident(%ns, %ne)
+$bad = CmpEq $id 0
+If $bad
+  _ = Call as::fail(K_E_LOCALDIR.off, K_E_LOCALDIR.len)
+End
+_ = Call as::getg(NS_LOCAL, %ns, %ne)
+$dok = RegionLoad i64x1 2 G_OK
+$dup = CmpEq $dok 1
+If $dup
+  _ = Call as::fail_tok(K_E_DUP.off, K_E_DUP.len, %ns, %ne)
+End
+$pe = Add %p 1
+%xs = Call as::trim_s($pe, %le)
+%xe = Call as::trim_e(%xs, %le)
+$empty = CmpEq %xs %xe
+If $empty
+  _ = Call as::fail(K_E_LOCALDIR.off, K_E_LOCALDIR.len)
+End
+%v = Call as::pu64auto(%xs, %xe)
+$nok = RegionLoad i64x1 2 G_OK
+$isnum = CmpEq $nok 1
+If $isnum
+  $big = CmpLtU U32MAX %v
+  If $big
+    _ = Call as::fail(K_E_LOCALDIR.off, K_E_LOCALDIR.len)
+  End
+Else
+  %v = Call as::imm32(%xs, %xe)
+End
+$out = CmpLtU 63 %v
+If $out
+  _ = Call as::fail(K_E_LOCALDIR.off, K_E_LOCALDIR.len)
+End
+_ = Call as::putg(NS_LOCAL, %ns, %ne, %v)
+End 0
+
+# dir_cap(): `cap <mask>` (number or names joined by | + ,)
+Func as::dir_cap  # (0)
+local %s = 0
+local %e = 1
+local %m = 2
+local %i = 3
+local %st = 4
+$nt = RegionLoad i64x1 2 G_NT
+$none = CmpLt $nt 2
+If $none
+  _ = Call as::fail(K_E_CAP.off, K_E_CAP.len)
+End
+%s = Call as::ts(1)
+%e = Call as::te(1)
+%m = Call as::pu64auto(%s, %e)
+$ok = RegionLoad i64x1 2 G_OK
+$num = CmpEq $ok 1
+If $num
+  RegionStore i64x1 2 G_CAP %m
+  Return 0
+End
+%m = 0
+%st = %s
+%i = %s
+Block
+Loop
+$c = Call as::srcx(%i, %e)
+$at = CmpEq %i %e
+$bar = CmpEq $c 124
+$plus = CmpEq $c 43
+$comma = CmpEq $c 44
+$x = MaskOr $bar $plus
+$y = MaskOr $x $comma
+$sep = MaskOr $y $at
+If $sep
+  $ps = Call as::trim_s(%st, %i)
+  $pe = Call as::trim_e($ps, %i)
+  $bit = Call as::get(NS_CAP, $ps, $pe)
+  $bok = RegionLoad i64x1 2 G_OK
+  $miss = CmpEq $bok 0
+  If $miss
+    _ = Call as::fail_tok(K_E_CAP.off, K_E_CAP.len, %s, %e)
+  End
+  %m = BitOr %m $bit
+  %st = Add %i 1
+End
+BrIf $at 1
+%i = Add %i 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_CAP %m
+End 0
+
+# dir_output(): `output <symbol or index>`
+Func as::dir_output  # (0)
+$nt = RegionLoad i64x1 2 G_NT
+$none = CmpLt $nt 2
+If $none
+  _ = Call as::fail(K_E_OUTPUT.off, K_E_OUTPUT.len)
+End
+$s = Call as::ts(1)
+$e = Call as::te(1)
+RegionStore i64x1 2 G_OUTS $s
+RegionStore i64x1 2 G_OUTE $e
+RegionStore i64x1 2 G_HASOUT 1
+End 0
+
+# dir_link(dir): `export|import <func|region|chan> <name> <id>`
+Func as::dir_link  # (1)
+local %ks = 1
+local %ke = 2
+local %ns = 3
+local %ne = 4
+local %kind = 5
+local %id = 6
+local %n = 7
+local %p = 8
+local %i = 9
+$nt = RegionLoad i64x1 2 G_NT
+$bad = CmpEq $nt 4
+$nb = MaskNot $bad
+If $nb
+  _ = Call as::fail(K_E_LINK.off, K_E_LINK.len)
+End
+%ks = Call as::ts(1)
+%ke = Call as::te(1)
+%kind = Call as::get(NS_LKIND, %ks, %ke)
+$kok = RegionLoad i64x1 2 G_OK
+$kbad = CmpEq $kok 0
+If $kbad
+  _ = Call as::fail_tok(K_E_LINK.off, K_E_LINK.len, %ks, %ke)
+End
+%ns = Call as::ts(2)
+%ne = Call as::te(2)
+$vn = Call as::link_name_ok(%ns, %ne)
+$nbad = CmpEq $vn 0
+If $nbad
+  _ = Call as::fail_tok(K_E_LINK.off, K_E_LINK.len, %ns, %ne)
+End
+$is = Call as::ts(3)
+$ie = Call as::te(3)
+%id = Call as::pu16($is, $ie)
+$iok = RegionLoad i64x1 2 G_OK
+$ibad = CmpEq $iok 0
+If $ibad
+  _ = Call as::fail_tok(K_E_LINK.off, K_E_LINK.len, $is, $ie)
+End
+$fn = CmpEq %kind 0
+If $fn
+  _ = Call as::put(NS_FNAME, %ns, %ne, %id)
+End
+%n = RegionLoad i64x1 2 G_LNKN
+$full = CmpLt 4095 %n
+If $full
+  _ = Call as::fail(K_E_LINK.off, K_E_LINK.len)
+End
+$n1 = Add %n 1
+RegionStore i64x1 2 G_LNKN $n1
+%p = RegionLoad i64x1 2 G_LNK
+$len = Sub %ne %ns
+_ = Call as::lnk_put(%p, %0)
+$p1 = Add %p 1
+_ = Call as::lnk_put($p1, %kind)
+$p2 = Add %p 2
+$il = BitAnd %id 255
+_ = Call as::lnk_put($p2, $il)
+$p3 = Add %p 3
+$ih = ShrU %id 8
+_ = Call as::lnk_put($p3, $ih)
+$p4 = Add %p 4
+_ = Call as::lnk_put($p4, $len)
+$p5 = Add %p 5
+_ = Call as::lnk_put($p5, 0)
+%p = Add %p 6
+%i = %ns
+Block
+Loop
+$done = CmpEq %i %ne
+BrIf $done 1
+$c = Call as::src(%i)
+_ = Call as::lnk_put(%p, $c)
+%p = Add %p 1
+%i = Add %i 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_LNK %p
+End 0
+
+# lnk_put(i, b): byte `b` at offset `i` of the link_meta section (entries start at 8)
+Func as::lnk_put  # (2)
+$len = RegionLen 9
+$need = Add %0 1
+$short = CmpLt $len $need
+If $short
+  _ = RegionGrow 9 65536
+End
+$b = Cast u8x1 %1
+RegionStore u8x1 9 %0 $b
+End 0
+
+# link_name_ok(s, e): 1..=128 bytes of [A-Za-z0-9_.:/-]
+Func as::link_name_ok  # (2)
+local %i = 2
+$n = Sub %1 %0
+$empty = CmpEq $n 0
+$long = CmpLt 128 $n
+$bad = MaskOr $empty $long
+If $bad
+  Return 0
+End
+%i = %0
+Block
+Loop
+$done = CmpEq %i %1
+BrIf $done 1
+$c = Call as::src(%i)
+$a = Call as::isalnum($c)
+$dot = CmpEq $c 46
+$col = CmpEq $c 58
+$sl = CmpEq $c 47
+$da = CmpEq $c 45
+$x = MaskOr $dot $col
+$y = MaskOr $sl $da
+$z = MaskOr $x $y
+$al = CmpEq $a 1
+$okc = MaskOr $z $al
+$no = MaskNot $okc
+If $no
+  Return 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 1
+
+# srcx(i, e): source byte at `i`, or -1 when i >= e
+Func as::srcx  # (2)
+$in = CmpLt %0 %1
+If $in
+  $c = Call as::src(%0)
+  Return $c
+End
+End -1

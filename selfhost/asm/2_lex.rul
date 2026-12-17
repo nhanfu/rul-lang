@@ -1,0 +1,832 @@
+# ---------------------------------------------------------------- lines and tokens
+
+# next_line(): find the next source line; sets G_LS / G_LE to its trimmed text without
+# comment and bumps G_LINE. Returns 0 at end of input.
+Func as::next_line  # (0)
+local %p = 0
+local %n = 1
+local %e = 2
+local %s = 3
+local %q = 4
+local %esc = 5
+local %i = 6
+%p = RegionLoad i64x1 2 G_POS
+%n = RegionLoad i64x1 2 G_SRCLEN
+$eof = CmpLt %p %n
+$none = MaskNot $eof
+If $none
+  Return 0
+End
+$ln = RegionLoad i64x1 2 G_LINE
+$ln1 = Add $ln 1
+RegionStore i64x1 2 G_LINE $ln1
+%e = %p
+Block
+Loop
+$at_end = CmpEq %e %n
+BrIf $at_end 1
+$c = Call as::src(%e)
+$nl = CmpEq $c 10
+BrIf $nl 1
+%e = Add %e 1
+Br 0
+End
+End
+$more = CmpLt %e %n
+If $more
+  $nx = Add %e 1
+  RegionStore i64x1 2 G_POS $nx
+Else
+  RegionStore i64x1 2 G_POS %n
+End
+# a trailing carriage return belongs to the line break
+$has = CmpLt %p %e
+If $has
+  $lastp = Sub %e 1
+  $last = Call as::src($lastp)
+  $cr = CmpEq $last 13
+  If $cr
+    %e = $lastp
+  End
+End
+# cut a `#` comment that is outside a double-quoted string
+%q = 0
+%esc = 0
+%i = %p
+Block
+Loop
+$idone = CmpEq %i %e
+BrIf $idone 1
+$ch = Call as::src(%i)
+$inq = CmpEq %q 1
+If $inq
+  $wasesc = CmpEq %esc 1
+  If $wasesc
+    %esc = 0
+  Else
+    $bs = CmpEq $ch 92
+    If $bs
+      %esc = 1
+    Else
+      $dq = CmpEq $ch 34
+      If $dq
+        %q = 0
+      End
+    End
+  End
+Else
+  $dq2 = CmpEq $ch 34
+  If $dq2
+    %q = 1
+  Else
+    $hash = CmpEq $ch 35
+    If $hash
+      %e = %i
+      Br 4
+    End
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+# trim
+%s = %p
+Block
+Loop
+$sdone = CmpEq %s %e
+BrIf $sdone 1
+$c1 = Call as::src(%s)
+$w1 = Call as::isws($c1)
+$nw1 = CmpEq $w1 0
+BrIf $nw1 1
+%s = Add %s 1
+Br 0
+End
+End
+Block
+Loop
+$edone = CmpEq %s %e
+BrIf $edone 1
+$ep = Sub %e 1
+$c2 = Call as::src($ep)
+$w2 = Call as::isws($c2)
+$nw2 = CmpEq $w2 0
+BrIf $nw2 1
+%e = $ep
+Br 0
+End
+End
+RegionStore i64x1 2 G_LS %s
+RegionStore i64x1 2 G_LE %e
+End 1
+
+# tokenize(s, e): split source [s, e) at whitespace into the token table; returns the count
+Func as::tokenize  # (2)
+local %i = 2
+local %n = 3
+local %t = 4
+%i = %0
+%n = 0
+Block
+Loop
+Block
+Loop
+$d1 = CmpLt %i %1
+$s1 = MaskNot $d1
+BrIf $s1 1
+$c1 = Call as::src(%i)
+$w1 = Call as::isws($c1)
+$nw1 = CmpEq $w1 0
+BrIf $nw1 1
+%i = Add %i 1
+Br 0
+End
+End
+$d2 = CmpLt %i %1
+$s2 = MaskNot $d2
+BrIf $s2 1
+%t = %i
+Block
+Loop
+$d3 = CmpLt %i %1
+$s3 = MaskNot $d3
+BrIf $s3 1
+$c3 = Call as::src(%i)
+$w3 = Call as::isws($c3)
+$ws3 = CmpEq $w3 1
+BrIf $ws3 1
+%i = Add %i 1
+Br 0
+End
+End
+$len = RegionLen 8
+$slot = Shl %n 1
+$need = Add $slot 2
+$short = CmpLt $len $need
+If $short
+  _ = RegionGrow 8 1024
+End
+RegionStore i64x1 8 $slot %t
+$slot1 = Add $slot 1
+RegionStore i64x1 8 $slot1 %i
+%n = Add %n 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_NT %n
+End %n
+
+# ts(t), te(t): start and end of token `t`
+Func as::ts  # (1)
+$i = Shl %0 1
+$v = RegionLoad i64x1 8 $i
+End $v
+
+Func as::te  # (1)
+$i = Shl %0 1
+$i1 = Add $i 1
+$v = RegionLoad i64x1 8 $i1
+End $v
+
+# skipws(p, e): first non-whitespace index at or after `p`
+Func as::skipws  # (2)
+local %p = 2
+%p = %0
+Block
+Loop
+$d = CmpLt %p %1
+$s = MaskNot $d
+BrIf $s 1
+$c = Call as::src(%p)
+$w = Call as::isws($c)
+$nw = CmpEq $w 0
+BrIf $nw 1
+%p = Add %p 1
+Br 0
+End
+End
+End %p
+
+# ---------------------------------------------------------------- numbers
+
+# pdig(s, e, base): unsigned digits in base 10 or 16 (an optional leading `+`); G_OK = 1 when
+# the text is a valid number that fits in 64 bits
+Func as::pdig  # (3)
+local %p = 3
+local %v = 4
+RegionStore i64x1 2 G_OK 0
+%p = %0
+%v = 0
+$empty = CmpEq %0 %1
+If $empty
+  Return 0
+End
+$c0 = Call as::src(%0)
+$plus = CmpEq $c0 43
+If $plus
+  %p = Add %0 1
+  $only = CmpEq %p %1
+  If $only
+    Return 0
+  End
+End
+$hex = CmpEq %2 16
+Block
+Loop
+$done = CmpEq %p %1
+BrIf $done 1
+$c = Call as::src(%p)
+If $hex
+  $hv = Call as::hexval($c)
+  $bad = CmpLt $hv 0
+  If $bad
+    Return 0
+  End
+  $top = ShrU %v 60
+  $ovf = CmpEq $top 0
+  $ovf2 = MaskNot $ovf
+  If $ovf2
+    Return 0
+  End
+  $sh = Shl %v 4
+  %v = BitOr $sh $hv
+Else
+  $isd = Call as::isdigit($c)
+  $nd = CmpEq $isd 0
+  If $nd
+    Return 0
+  End
+  $dv = Sub $c 48
+  # v * 10 + d must stay below 2^64
+  $lim = CmpLtU 1844674407370955161 %v
+  If $lim
+    Return 0
+  End
+  $eq = CmpEq %v 1844674407370955161
+  $dbig = CmpLt 5 $dv
+  $ovf3 = MaskAnd $eq $dbig
+  If $ovf3
+    Return 0
+  End
+  $m10 = Mul %v 10
+  %v = Add $m10 $dv
+End
+%p = Add %p 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_OK 1
+End %v
+
+# pu64(s, e): Rust `str::parse::<u64>`
+Func as::pu64  # (2)
+$v = Call as::pdig(%0, %1, 10)
+End $v
+
+# phex_pfx(s, e): 1 when [s, e) starts with `0x` or `0X`
+Func as::phex_pfx  # (2)
+$n = Sub %1 %0
+$short = CmpLt $n 2
+If $short
+  Return 0
+End
+$c0 = Call as::src(%0)
+$z = CmpEq $c0 48
+$nz = MaskNot $z
+If $nz
+  Return 0
+End
+$p1 = Add %0 1
+$c1 = Call as::src($p1)
+$x = CmpEq $c1 120
+$xx = CmpEq $c1 88
+$isx = MaskOr $x $xx
+If $isx
+  Return 1
+End
+End 0
+
+# pu64auto(s, e): `0x` hex or decimal u64
+Func as::pu64auto  # (2)
+$h = Call as::phex_pfx(%0, %1)
+$ish = CmpEq $h 1
+If $ish
+  $s2 = Add %0 2
+  $v = Call as::pdig($s2, %1, 16)
+  Return $v
+End
+$d = Call as::pdig(%0, %1, 10)
+End $d
+
+# pu32(s, e) / pu16(s, e) / pu8(s, e): Rust `str::parse` into a narrower unsigned type
+Func as::pu32  # (2)
+$v = Call as::pdig(%0, %1, 10)
+$big = CmpLtU U32MAX $v
+If $big
+  RegionStore i64x1 2 G_OK 0
+End
+End $v
+
+Func as::pu16  # (2)
+$v = Call as::pdig(%0, %1, 10)
+$big = CmpLtU 65535 $v
+If $big
+  RegionStore i64x1 2 G_OK 0
+End
+End $v
+
+Func as::pu8  # (2)
+$v = Call as::pdig(%0, %1, 10)
+$big = CmpLtU 255 $v
+If $big
+  RegionStore i64x1 2 G_OK 0
+End
+End $v
+
+# pi64(s, e): Rust `str::parse::<i64>` (optional sign, decimal digits)
+Func as::pi64  # (2)
+local %neg = 2
+local %p = 3
+%neg = 0
+%p = %0
+$empty = CmpEq %0 %1
+If $empty
+  RegionStore i64x1 2 G_OK 0
+  Return 0
+End
+$c0 = Call as::src(%0)
+$minus = CmpEq $c0 45
+If $minus
+  %neg = 1
+  %p = Add %0 1
+End
+$plus = CmpEq $c0 43
+If $plus
+  %p = Add %0 1
+End
+$only = CmpEq %p %1
+If $only
+  RegionStore i64x1 2 G_OK 0
+  Return 0
+End
+$c1 = Call as::src(%p)
+$sign2 = CmpEq $c1 43
+If $sign2
+  RegionStore i64x1 2 G_OK 0
+  Return 0
+End
+$m = Call as::pdig(%p, %1, 10)
+$ok = RegionLoad i64x1 2 G_OK
+$bad = CmpEq $ok 0
+If $bad
+  Return 0
+End
+$isneg = CmpEq %neg 1
+If $isneg
+  $min = CmpEq $m 0x8000000000000000
+  If $min
+    Return $m
+  End
+  $over = CmpLt $m 0
+  If $over
+    RegionStore i64x1 2 G_OK 0
+    Return 0
+  End
+  $r = Sub 0 $m
+  Return $r
+End
+$over2 = CmpLt $m 0
+If $over2
+  RegionStore i64x1 2 G_OK 0
+  Return 0
+End
+End $m
+
+# pi64auto(s, e): `-0x` / `0x` hex bit patterns, else a decimal i64
+Func as::pi64auto  # (2)
+$empty = CmpEq %0 %1
+If $empty
+  RegionStore i64x1 2 G_OK 0
+  Return 0
+End
+$n = Sub %1 %0
+$c0 = Call as::src(%0)
+$minus = CmpEq $c0 45
+$long = CmpLt 0 $n
+$neg = MaskAnd $minus $long
+If $neg
+  $s1 = Add %0 1
+  $h = Call as::phex_pfx($s1, %1)
+  $ish = CmpEq $h 1
+  If $ish
+    $s3 = Add %0 3
+    $mag = Call as::pdig($s3, %1, 16)
+    $ok = RegionLoad i64x1 2 G_OK
+    $bad = CmpEq $ok 0
+    If $bad
+      Return 0
+    End
+    $min = CmpEq $mag 0x8000000000000000
+    If $min
+      Return $mag
+    End
+    $over = CmpLt $mag 0
+    If $over
+      RegionStore i64x1 2 G_OK 0
+      Return 0
+    End
+    $r = Sub 0 $mag
+    Return $r
+  End
+End
+$h2 = Call as::phex_pfx(%0, %1)
+$ish2 = CmpEq $h2 1
+If $ish2
+  $s2 = Add %0 2
+  $bits = Call as::pdig($s2, %1, 16)
+  Return $bits
+End
+$d = Call as::pi64(%0, %1)
+End $d
+
+# ---------------------------------------------------------------- constant expressions
+
+# cx(s, e): evaluate the constant expression [s, e) (+ - * unary minus, parentheses,
+# literals, const symbols); G_OK = 1 on success
+Func as::cx  # (2)
+RegionStore i64x1 2 G_CXPOS %0
+RegionStore i64x1 2 G_CXEND %1
+RegionStore i64x1 2 G_CXERR 0
+$v = Call as::cx_expr(0)
+_ = Call as::cx_ws()
+$err = RegionLoad i64x1 2 G_CXERR
+$p = RegionLoad i64x1 2 G_CXPOS
+$tail = CmpLt $p %1
+$isbad = CmpEq $err 1
+$fail = MaskOr $tail $isbad
+If $fail
+  RegionStore i64x1 2 G_OK 0
+  Return 0
+End
+RegionStore i64x1 2 G_OK 1
+End $v
+
+# cx_err(): mark the expression as invalid
+Func as::cx_err  # (0)
+RegionStore i64x1 2 G_CXERR 1
+End 0
+
+# cx_ws(): skip whitespace
+Func as::cx_ws  # (0)
+$p = RegionLoad i64x1 2 G_CXPOS
+$e = RegionLoad i64x1 2 G_CXEND
+$q = Call as::skipws($p, $e)
+RegionStore i64x1 2 G_CXPOS $q
+End 0
+
+# cx_peek(): current byte, or -1 at the end
+Func as::cx_peek  # (0)
+$p = RegionLoad i64x1 2 G_CXPOS
+$e = RegionLoad i64x1 2 G_CXEND
+$in = CmpLt $p $e
+If $in
+  $c = Call as::src($p)
+  Return $c
+End
+End -1
+
+Func as::cx_adv  # (0)
+$p = RegionLoad i64x1 2 G_CXPOS
+$p1 = Add $p 1
+RegionStore i64x1 2 G_CXPOS $p1
+End 0
+
+# cx_failed(): 1 when an error was already found
+Func as::cx_failed  # (0)
+$e = RegionLoad i64x1 2 G_CXERR
+End $e
+
+Func as::cx_expr  # (1)
+local %lhs = 1
+$deep = CmpLt 64 %0
+If $deep
+  _ = Call as::cx_err()
+  Return 0
+End
+%lhs = Call as::cx_term(%0)
+Block
+Loop
+$f = Call as::cx_failed()
+$isf = CmpEq $f 1
+If $isf
+  Return 0
+End
+_ = Call as::cx_ws()
+$c = Call as::cx_peek()
+$add = CmpEq $c 43
+$sub = CmpEq $c 45
+$any = MaskOr $add $sub
+$none = MaskNot $any
+BrIf $none 1
+_ = Call as::cx_adv()
+$rhs = Call as::cx_term(%0)
+$f2 = Call as::cx_failed()
+$isf2 = CmpEq $f2 1
+If $isf2
+  Return 0
+End
+If $add
+  $r = Add %lhs $rhs
+  $x1 = BitXor %lhs $r
+  $x2 = BitXor $rhs $r
+  $xa = BitAnd $x1 $x2
+  $ov = CmpLt $xa 0
+  If $ov
+    _ = Call as::cx_err()
+    Return 0
+  End
+  %lhs = $r
+Else
+  $r2 = Sub %lhs $rhs
+  $y1 = BitXor %lhs $rhs
+  $y2 = BitXor %lhs $r2
+  $ya = BitAnd $y1 $y2
+  $ov2 = CmpLt $ya 0
+  If $ov2
+    _ = Call as::cx_err()
+    Return 0
+  End
+  %lhs = $r2
+End
+Br 0
+End
+End
+End %lhs
+
+Func as::cx_term  # (1)
+local %lhs = 1
+%lhs = Call as::cx_unary(%0)
+Block
+Loop
+$f = Call as::cx_failed()
+$isf = CmpEq $f 1
+If $isf
+  Return 0
+End
+_ = Call as::cx_ws()
+$c = Call as::cx_peek()
+$div = CmpEq $c 47
+$mod = CmpEq $c 37
+$dm = MaskOr $div $mod
+If $dm
+  _ = Call as::cx_err()
+  Return 0
+End
+$mul = CmpEq $c 42
+$nm = MaskNot $mul
+BrIf $nm 1
+_ = Call as::cx_adv()
+$rhs = Call as::cx_unary(%0)
+$f2 = Call as::cx_failed()
+$isf2 = CmpEq $f2 1
+If $isf2
+  Return 0
+End
+$r = Call as::mul_chk(%lhs, $rhs)
+%lhs = $r
+Br 0
+End
+End
+End %lhs
+
+# mul_chk(a, b): a * b, flagging i64 overflow as an expression error
+Func as::mul_chk  # (2)
+$az = CmpEq %0 0
+$bz = CmpEq %1 0
+$z = MaskOr $az $bz
+If $z
+  Return 0
+End
+$am = CmpEq %0 -1
+$bmin = CmpEq %1 0x8000000000000000
+$o1 = MaskAnd $am $bmin
+$bm = CmpEq %1 -1
+$amin = CmpEq %0 0x8000000000000000
+$o2 = MaskAnd $bm $amin
+$o = MaskOr $o1 $o2
+If $o
+  _ = Call as::cx_err()
+  Return 0
+End
+$r = Mul %0 %1
+$q = Div $r %0
+$ok = CmpEq $q %1
+$bad = MaskNot $ok
+If $bad
+  _ = Call as::cx_err()
+  Return 0
+End
+End $r
+
+Func as::cx_unary  # (1)
+$deep = CmpLt 64 %0
+If $deep
+  _ = Call as::cx_err()
+  Return 0
+End
+_ = Call as::cx_ws()
+$c = Call as::cx_peek()
+$neg = CmpEq $c 45
+If $neg
+  _ = Call as::cx_adv()
+  $c2 = Call as::cx_peek()
+  $d = Call as::isdigit($c2)
+  $isd = CmpEq $d 1
+  If $isd
+    $mag = Call as::cx_ulit()
+    $f = Call as::cx_failed()
+    $isf = CmpEq $f 1
+    If $isf
+      Return 0
+    End
+    $min = CmpEq $mag 0x8000000000000000
+    If $min
+      Return $mag
+    End
+    $over = CmpLt $mag 0
+    If $over
+      _ = Call as::cx_err()
+      Return 0
+    End
+    $r = Sub 0 $mag
+    Return $r
+  End
+  $d1 = Add %0 1
+  $inner = Call as::cx_unary($d1)
+  $minv = CmpEq $inner 0x8000000000000000
+  If $minv
+    _ = Call as::cx_err()
+    Return 0
+  End
+  $r2 = Sub 0 $inner
+  Return $r2
+End
+$p = Call as::cx_primary(%0)
+End $p
+
+Func as::cx_primary  # (1)
+local %s = 1
+_ = Call as::cx_ws()
+$c = Call as::cx_peek()
+$open = CmpEq $c 40
+If $open
+  _ = Call as::cx_adv()
+  $d1 = Add %0 1
+  $v = Call as::cx_expr($d1)
+  $f = Call as::cx_failed()
+  $isf = CmpEq $f 1
+  If $isf
+    Return 0
+  End
+  _ = Call as::cx_ws()
+  $c2 = Call as::cx_peek()
+  $close = CmpEq $c2 41
+  $nc = MaskNot $close
+  If $nc
+    _ = Call as::cx_err()
+    Return 0
+  End
+  _ = Call as::cx_adv()
+  Return $v
+End
+$dg = Call as::isdigit($c)
+$isd = CmpEq $dg 1
+If $isd
+  $mag = Call as::cx_ulit()
+  $neg = CmpLt $mag 0
+  If $neg
+    _ = Call as::cx_err()
+    Return 0
+  End
+  Return $mag
+End
+$al = Call as::isalnum($c)
+$isal = CmpEq $al 1
+$notd = MaskNot $isd
+$ident = MaskAnd $isal $notd
+If $ident
+  %s = RegionLoad i64x1 2 G_CXPOS
+  _ = Call as::cx_ident()
+  $c3 = Call as::cx_peek()
+  $dot = CmpEq $c3 46
+  If $dot
+    _ = Call as::cx_adv()
+    $fs = RegionLoad i64x1 2 G_CXPOS
+    _ = Call as::cx_ident()
+    $fe = RegionLoad i64x1 2 G_CXPOS
+    $nofield = CmpEq $fs $fe
+    If $nofield
+      _ = Call as::cx_err()
+      Return 0
+    End
+  End
+  $e = RegionLoad i64x1 2 G_CXPOS
+  $val = Call as::get(NS_CONST, %s, $e)
+  $ok = RegionLoad i64x1 2 G_OK
+  $miss = CmpEq $ok 0
+  If $miss
+    _ = Call as::cx_err()
+    Return 0
+  End
+  Return $val
+End
+_ = Call as::cx_err()
+End 0
+
+# cx_ident(): skip identifier bytes
+Func as::cx_ident  # (0)
+Block
+Loop
+$c = Call as::cx_peek()
+$a = Call as::isalnum($c)
+$no = CmpEq $a 0
+BrIf $no 1
+_ = Call as::cx_adv()
+Br 0
+End
+End
+End 0
+
+# cx_ulit(): unsigned literal (decimal or 0x hex) at the cursor
+Func as::cx_ulit  # (0)
+local %s = 0
+local %p = 1
+local %e = 2
+%s = RegionLoad i64x1 2 G_CXPOS
+%e = RegionLoad i64x1 2 G_CXEND
+%p = %s
+$c0 = Call as::src(%s)
+$z = CmpEq $c0 48
+$p1 = Add %s 1
+$room = CmpLt $p1 %e
+$zr = MaskAnd $z $room
+If $zr
+  $c1 = Call as::src($p1)
+  $x = CmpEq $c1 120
+  $xx = CmpEq $c1 88
+  $isx = MaskOr $x $xx
+  If $isx
+    $hs = Add %s 2
+    %p = $hs
+    Block
+    Loop
+    $hd = CmpLt %p %e
+    $hstop = MaskNot $hd
+    BrIf $hstop 1
+    $hc = Call as::src(%p)
+    $hv = Call as::hexval($hc)
+    $nh = CmpLt $hv 0
+    BrIf $nh 1
+    %p = Add %p 1
+    Br 0
+    End
+    End
+    RegionStore i64x1 2 G_CXPOS %p
+    $empty = CmpEq %p $hs
+    If $empty
+      _ = Call as::cx_err()
+      Return 0
+    End
+    $hval = Call as::pdig($hs, %p, 16)
+    $hok = RegionLoad i64x1 2 G_OK
+    $hbad = CmpEq $hok 0
+    If $hbad
+      _ = Call as::cx_err()
+      Return 0
+    End
+    Return $hval
+  End
+End
+Block
+Loop
+$dd = CmpLt %p %e
+$dstop = MaskNot $dd
+BrIf $dstop 1
+$dc = Call as::src(%p)
+$isd = Call as::isdigit($dc)
+$nd = CmpEq $isd 0
+BrIf $nd 1
+%p = Add %p 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_CXPOS %p
+$dval = Call as::pdig(%s, %p, 10)
+$dok = RegionLoad i64x1 2 G_OK
+$dbad = CmpEq $dok 0
+If $dbad
+  _ = Call as::cx_err()
+  Return 0
+End
+End $dval

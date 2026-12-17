@@ -7,6 +7,10 @@ reference: each ported part must produce the same bytes as its Rust counterpart.
 |------|------------|----------------|-------|
 | `.rl` reader | `rl_reader.rul` | `RulProgram::from_rl_bytes` in `src/bytecode.rs` | `tests/selfhost_rl_reader.rs` |
 | x86_64 Linux backend | `x64.rul` | `src/aot.rs` (behaviour of the built binaries) | `selfhost/check_x64.sh` |
+| `.rul` assembler | `asm.rul` (from `asm/`) | `src/transpiler.rs` (`rul build` packing) | `selfhost/check_asm.sh` |
+
+With the assembler and the backend in Rul, `selfhost/bootstrap.sh` builds both from source with
+no Rust at all (see the end of this file). The verifier is not ported yet.
 
 ## `.rl` reader
 
@@ -54,3 +58,43 @@ Current result: 100 runs identical, 0 different; 31 corpus programs use opcodes 
 yet (f64 arenas, BrTable, CallIndirect, RegionMove, files, clock, sockets, channels, tasks, FFI).
 Binaries from this backend run about 2x slower than Rust AOT binaries on the reader and the
 backend itself.
+
+## `.rul` assembler
+
+`asm.rul` reads one `.rul` source on stdin and writes the `.rl` image on stdout, byte for byte
+the image that `rul build` packs (assembly only: the verifier is a separate pass, not ported
+yet). Errors print `ERR line <n>: <message>` on stderr with exit code 1.
+
+The file is generated from the parts in `asm/` by `asm/gen.sh` (it adds the keyword and opcode
+tables, the function table and local initialisation; see the script). The generated file is
+checked in, so building it needs neither the script nor Python.
+
+Supported: everything the selfhost sources and most of the corpus use (const, default, local,
+cap, data segments, export/import, proof, func_region_effect, node lines, `%x = ...`, call
+syntax, operand classes of every opcode). Not yet: `record`, `arena`, `br_table`, `call_table`,
+`chan`, `ffi`, `c_export`, raw section directives, and float constants.
+
+```sh
+selfhost/check_asm.sh selfhost/*.rul selfhost/tests/x64/*.rul   # compare with the Rust packer
+```
+
+Current result: identical `.rl` for all 18 selfhost files (the assembler included) and for all
+48 corpus files that avoid the directives above; the other 37 corpus files stop with a clear
+`unsupported directive` error.
+
+## Bootstrap without Rust
+
+`seed/asm` and `seed/x64` are x86_64 Linux binaries of the two tools, built by the tools
+themselves. `bootstrap.sh` rebuilds both from their Rul sources with the seeds (stage 1), then
+again with the stage 1 tools (stage 2), and checks that stage 1 and stage 2 are identical. It
+also writes `build/rulc`, which compiles a program with the two tools:
+
+```sh
+selfhost/bootstrap.sh
+selfhost/build/rulc program.rul program && ./program
+```
+
+The seeds are a fixpoint: the bootstrap reproduces them byte for byte. To refresh them after a
+change to `asm.rul` or `x64.rul`, run the bootstrap and copy `build/asm` and `build/x64` over
+`seed/`. Programs built by `rulc` are not verified yet, so only verified programs (or programs
+checked with `rul check`) should be trusted until the verifier is ported.

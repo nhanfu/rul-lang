@@ -1,0 +1,503 @@
+# ---------------------------------------------------------------- errors
+
+# mputc(c): append byte `c` to the stderr message
+Func as::mputc  # (1)
+$n = RegionLoad i64x1 2 G_ERRL
+$full = CmpLt 8000 $n
+If $full
+  Return 0
+End
+_ = RegionGrow 10 1
+$b = Cast u8x1 %0
+RegionStore u8x1 10 $n $b
+$n1 = Add $n 1
+RegionStore i64x1 2 G_ERRL $n1
+End 0
+
+# mstr(off, len): append constant data bytes
+Func as::mstr  # (2)
+local %i = 2
+%i = 0
+Block
+Loop
+$done = CmpLt %i %1
+$stop = MaskNot $done
+BrIf $stop 1
+$ix = Add %0 %i
+$c = ConstDataLoad u8x1 0 $ix
+$ci = Cast $c
+_ = Call as::mputc($ci)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# msrc(s, e): append source bytes
+Func as::msrc  # (2)
+local %i = 2
+%i = %0
+Block
+Loop
+$done = CmpLt %i %1
+$stop = MaskNot $done
+BrIf $stop 1
+$c = Call as::src(%i)
+_ = Call as::mputc($c)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# mdec(v): append `v` (>= 0) in decimal
+Func as::mdec  # (1)
+$big = CmpLt 9 %0
+If $big
+  $q = Div %0 10
+  _ = Call as::mdec($q)
+End
+$r = Rem %0 10
+$c = Add $r 48
+_ = Call as::mputc($c)
+End 0
+
+# fail(off, len): print `ERR line <n>: <message>` and exit 1
+Func as::fail  # (2)
+_ = Call as::mstr(K_ERR.off, K_ERR.len)
+$ln = RegionLoad i64x1 2 G_LINE
+_ = Call as::mdec($ln)
+_ = Call as::mputc(58)
+_ = Call as::mputc(32)
+_ = Call as::mstr(%0, %1)
+_ = Call as::mputc(10)
+$n = RegionLoad i64x1 2 G_ERRL
+_ = SysWrite 2 10 0 $n
+SysExit 1
+End 0
+
+# fail_tok(off, len, s, e): like fail, followed by ` '<source text>'`
+Func as::fail_tok  # (4)
+_ = Call as::mstr(K_ERR.off, K_ERR.len)
+$ln = RegionLoad i64x1 2 G_LINE
+_ = Call as::mdec($ln)
+_ = Call as::mputc(58)
+_ = Call as::mputc(32)
+_ = Call as::mstr(%0, %1)
+_ = Call as::mputc(32)
+_ = Call as::mputc(39)
+_ = Call as::msrc(%2, %3)
+_ = Call as::mputc(39)
+_ = Call as::mputc(10)
+$n = RegionLoad i64x1 2 G_ERRL
+_ = SysWrite 2 10 0 $n
+SysExit 1
+End 0
+
+# ---------------------------------------------------------------- bytes
+
+# src(i): source byte at `i`
+Func as::src  # (1)
+$b = RegionLoad u8x1 0 %0
+$v = Cast $b
+End $v
+
+# cd(i): byte `i` of this program's constant data
+Func as::cd  # (1)
+$b = ConstDataLoad u8x1 0 %0
+$v = Cast $b
+End $v
+
+# str(i): byte `i` of the string pool
+Func as::str  # (1)
+$b = RegionLoad u8x1 6 %0
+$v = Cast $b
+End $v
+
+# str_set(i, c): store byte `c` at string pool index `i`, growing the pool
+Func as::str_set  # (2)
+$len = RegionLen 6
+$short = CmpLt %0 $len
+$grow = MaskNot $short
+If $grow
+  _ = RegionGrow 6 65536
+End
+$b = Cast u8x1 %1
+RegionStore u8x1 6 %0 $b
+End 0
+
+# isws(c): 1 when `c` is ASCII whitespace (tab, newline, vertical tab, form feed, return, space)
+Func as::isws  # (1)
+$sp = CmpEq %0 32
+If $sp
+  Return 1
+End
+$lo = CmpLt 8 %0
+$hi = CmpLt %0 14
+$in = MaskAnd $lo $hi
+If $in
+  Return 1
+End
+End 0
+
+# isalnum(c): 1 for ASCII letters, digits and `_`
+Func as::isalnum  # (1)
+$us = CmpEq %0 95
+If $us
+  Return 1
+End
+$d0 = CmpLt 47 %0
+$d1 = CmpLt %0 58
+$dg = MaskAnd $d0 $d1
+If $dg
+  Return 1
+End
+$a0 = CmpLt 64 %0
+$a1 = CmpLt %0 91
+$up = MaskAnd $a0 $a1
+If $up
+  Return 1
+End
+$b0 = CmpLt 96 %0
+$b1 = CmpLt %0 123
+$lw = MaskAnd $b0 $b1
+If $lw
+  Return 1
+End
+End 0
+
+# isdigit(c)
+Func as::isdigit  # (1)
+$d0 = CmpLt 47 %0
+$d1 = CmpLt %0 58
+$dg = MaskAnd $d0 $d1
+If $dg
+  Return 1
+End
+End 0
+
+# hexval(c): value of hex digit `c`, or -1
+Func as::hexval  # (1)
+$d = Call as::isdigit(%0)
+$isd = CmpEq $d 1
+If $isd
+  $v = Sub %0 48
+  Return $v
+End
+$a0 = CmpLt 96 %0
+$a1 = CmpLt %0 103
+$lw = MaskAnd $a0 $a1
+If $lw
+  $v2 = Sub %0 87
+  Return $v2
+End
+$b0 = CmpLt 64 %0
+$b1 = CmpLt %0 71
+$up = MaskAnd $b0 $b1
+If $up
+  $v3 = Sub %0 55
+  Return $v3
+End
+End -1
+
+# seq(s, e, off, len): 1 when source bytes [s, e) equal constant data bytes [off, off+len)
+Func as::seq  # (4)
+local %i = 4
+%i = 0
+$n = Sub %1 %0
+$same = CmpEq $n %3
+$diff = MaskNot $same
+If $diff
+  Return 0
+End
+Block
+Loop
+$done = CmpEq %i %3
+BrIf $done 1
+$si = Add %0 %i
+$a = Call as::src($si)
+$ci = Add %2 %i
+$b = Call as::cd($ci)
+$ne = CmpEq $a $b
+$bad = MaskNot $ne
+If $bad
+  Return 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 1
+
+# find_ch(s, e, c): first index of byte `c` in source [s, e), or -1
+Func as::find_ch  # (3)
+local %i = 3
+%i = %0
+Block
+Loop
+$done = CmpLt %i %1
+$stop = MaskNot $done
+BrIf $stop 1
+$b = Call as::src(%i)
+$hit = CmpEq $b %2
+If $hit
+  Return %i
+End
+%i = Add %i 1
+Br 0
+End
+End
+End -1
+
+# ---------------------------------------------------------------- symbol table
+
+# stage(s, e): copy source [s, e) to the free end of the string pool; returns its offset
+Func as::stage  # (2)
+local %i = 2
+local %k = 3
+local %d = 4
+%k = RegionLoad i64x1 2 G_STRL
+%i = %0
+%d = %k
+Block
+Loop
+$done = CmpLt %i %1
+$stop = MaskNot $done
+BrIf $stop 1
+$c = Call as::src(%i)
+_ = Call as::str_set(%d, $c)
+%i = Add %i 1
+%d = Add %d 1
+Br 0
+End
+End
+End %k
+
+# stage_cd(off, len): copy constant data bytes to the free end of the string pool
+Func as::stage_cd  # (2)
+local %i = 2
+local %k = 3
+%k = RegionLoad i64x1 2 G_STRL
+%i = 0
+Block
+Loop
+$done = CmpEq %i %1
+BrIf $done 1
+$ci = Add %0 %i
+$c = Call as::cd($ci)
+$d = Add %k %i
+_ = Call as::str_set($d, $c)
+%i = Add %i 1
+Br 0
+End
+End
+End %k
+
+# hkey(nsg, k, n): hash of the key with namespace+generation `nsg` and pool bytes [k, k+n)
+Func as::hkey  # (3)
+local %h = 3
+local %i = 4
+%h = 0xcbf29ce484222325
+%i = 0
+Block
+Loop
+$done = CmpEq %i %2
+BrIf $done 1
+$ix = Add %1 %i
+$c = Call as::str($ix)
+%h = BitXor %h $c
+%h = Mul %h FNV_PRIME
+%i = Add %i 1
+Br 0
+End
+End
+$m = Mul %0 0x9E3779B97F4A7C15
+$hv = BitXor %h $m
+End $hv
+
+# ht_find(nsg, k, n): table slot of the key, or -1 (then G_V1 holds the empty slot to use)
+Func as::ht_find  # (3)
+local %h = 3
+local %slot = 4
+local %j = 5
+%h = Call as::hkey(%0, %1, %2)
+RegionStore i64x1 2 G_HASH %h
+$sh = ShrU %h 29
+$mx = BitXor %h $sh
+%slot = BitAnd $mx HT_MASK
+$sg = Shl %0 16
+$want = BitOr %2 $sg
+Block
+Loop
+$base = Shl %slot 2
+$w0 = RegionLoad i64x1 7 $base
+$empty = CmpEq $w0 0
+If $empty
+  RegionStore i64x1 2 G_V1 %slot
+  Return -1
+End
+$i3 = Add $base 3
+$w3 = RegionLoad i64x1 7 $i3
+$i1 = Add $base 1
+$w1 = RegionLoad i64x1 7 $i1
+$hs = CmpEq $w3 %h
+$ks = CmpEq $w1 $want
+$cand = MaskAnd $hs $ks
+If $cand
+  %j = 0
+  Block
+  Loop
+  $all = CmpEq %j %2
+  If $all
+    Return %slot
+  End
+  $ka = Sub $w0 1
+  $pa = Add $ka %j
+  $ca = Call as::str($pa)
+  $pb = Add %1 %j
+  $cb = Call as::str($pb)
+  $neq = CmpEq $ca $cb
+  $miss = MaskNot $neq
+  BrIf $miss 1
+  %j = Add %j 1
+  Br 0
+  End
+  End
+End
+$nx = Add %slot 1
+%slot = BitAnd $nx HT_MASK
+Br 0
+End
+End
+End -1
+
+# ht_get(nsg, k, n): value of the key; sets G_OK to 1 when found, else 0
+Func as::ht_get  # (3)
+$f = Call as::ht_find(%0, %1, %2)
+$miss = CmpLt $f 0
+If $miss
+  RegionStore i64x1 2 G_OK 0
+  Return 0
+End
+RegionStore i64x1 2 G_OK 1
+$b = Shl $f 2
+$i2 = Add $b 2
+$v = RegionLoad i64x1 7 $i2
+End $v
+
+# ht_put(nsg, k, n, v): define or overwrite the key; keys staged at the pool end are kept
+Func as::ht_put  # (4)
+local %slot = 4
+$big = CmpLt 65535 %2
+If $big
+  _ = Call as::fail(K_E_LONGNAME.off, K_E_LONGNAME.len)
+End
+$f = Call as::ht_find(%0, %1, %2)
+$hit = CmpLt -1 $f
+If $hit
+  $fb = Shl $f 2
+  $f2 = Add $fb 2
+  RegionStore i64x1 7 $f2 %3
+  Return 0
+End
+$cnt = RegionLoad i64x1 2 G_HTN
+$full = CmpLt HT_MAX $cnt
+If $full
+  _ = Call as::fail(K_E_FULL.off, K_E_FULL.len)
+End
+$cnt1 = Add $cnt 1
+RegionStore i64x1 2 G_HTN $cnt1
+$sl = RegionLoad i64x1 2 G_STRL
+$scratch = CmpEq %1 $sl
+If $scratch
+  $nl = Add $sl %2
+  RegionStore i64x1 2 G_STRL $nl
+End
+%slot = RegionLoad i64x1 2 G_V1
+$b = Shl %slot 2
+$k1 = Add %1 1
+RegionStore i64x1 7 $b $k1
+$i1 = Add $b 1
+$sg = Shl %0 16
+$w1 = BitOr %2 $sg
+RegionStore i64x1 7 $i1 $w1
+$i2 = Add $b 2
+RegionStore i64x1 7 $i2 %3
+$i3 = Add $b 3
+$h = RegionLoad i64x1 2 G_HASH
+RegionStore i64x1 7 $i3 $h
+End 0
+
+# nsg(ns, scoped): namespace key; scoped names carry the current generation
+Func as::nsg  # (2)
+$sc = CmpEq %1 0
+If $sc
+  Return %0
+End
+$g = RegionLoad i64x1 2 G_GEN
+$gs = Shl $g 8
+$v = Add %0 $gs
+End $v
+
+# get(ns, s, e): value of source name [s, e) in namespace `ns`; G_OK says whether it exists
+Func as::get  # (3)
+$k = Call as::stage(%1, %2)
+$n = Sub %2 %1
+$v = Call as::ht_get(%0, $k, $n)
+End $v
+
+# getg(ns, s, e): like get, in the current function scope
+Func as::getg  # (3)
+$g = Call as::nsg(%0, 1)
+$k = Call as::stage(%1, %2)
+$n = Sub %2 %1
+$v = Call as::ht_get($g, $k, $n)
+End $v
+
+# put(ns, s, e, v): define source name [s, e)
+Func as::put  # (4)
+$k = Call as::stage(%1, %2)
+$n = Sub %2 %1
+_ = Call as::ht_put(%0, $k, $n, %3)
+End 0
+
+# putg(ns, s, e, v): define source name [s, e) in the current function scope
+Func as::putg  # (4)
+$g = Call as::nsg(%0, 1)
+$k = Call as::stage(%1, %2)
+$n = Sub %2 %1
+_ = Call as::ht_put($g, $k, $n, %3)
+End 0
+
+# has(ns, s, e): 1 when the name exists in namespace `ns`
+Func as::has  # (3)
+_ = Call as::get(%0, %1, %2)
+$ok = RegionLoad i64x1 2 G_OK
+End $ok
+
+# load_words(): enter the keyword tables of K_WORDS (namespace, value lo, value hi, length, name)
+Func as::load_words  # (0)
+local %p = 0
+%p = K_WORDS.off
+Block
+Loop
+$ns = Call as::cd(%p)
+$end = CmpEq $ns 0
+BrIf $end 1
+$p1 = Add %p 1
+$vlo = Call as::cd($p1)
+$p2 = Add %p 2
+$vhi = Call as::cd($p2)
+$p3 = Add %p 3
+$len = Call as::cd($p3)
+$p4 = Add %p 4
+$k = Call as::stage_cd($p4, $len)
+$vh = Shl $vhi 8
+$v = BitOr $vlo $vh
+_ = Call as::ht_put($ns, $k, $len, $v)
+$p5 = Add $p4 $len
+%p = $p5
+Br 0
+End
+End
+End 0
