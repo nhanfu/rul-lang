@@ -158,3 +158,11 @@ The asm check file list excludes `selfhost/x64/*` parts, which are not standalon
 
 Added `asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl`, each the `rul build` image of the source
 (same method as regen.sh). `asm/SHA256SUMS` updated for these files.
+
+### tier0 goldens: scalar core (WP-tier0)
+
+`selfhost/golden/tier0/<name>.out` and `<name>.exit` hold the Rust Tier 0 results (`rul run --tier0`, stdout
+and exit code) of `selfhost/tests/wp-tier0/*.rul`, made by `selfhost/golden/tier0/regen.sh`. The scalar line
+has its native timing removed (`, Native ELF64 in N us` dropped). Checked by `selfhost/tier0/check_tier0.sh`.
+Programs: constants, div/rem, shifts, compares and masks, bit ops, u8 wrap, loops with a bound, nested
+Br, calls and recursion (`s01`..`s11`). Exit-code programs (SysExit) come with that group.

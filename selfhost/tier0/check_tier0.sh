@@ -1,0 +1,50 @@
+#!/bin/sh
+# selfhost/tier0/check_tier0.sh: the Tier 0 interpreter (selfhost/tier0/tier0.rul) against the
+# stored Rust Tier 0 results (selfhost/golden/tier0/<name>.out and .exit, made by
+# selfhost/golden/tier0/regen.sh from `rul run --tier0`). For every program in
+# selfhost/tests/wp-tier0 and selfhost/tests/tier0 the image is assembled and verified with the
+# bootstrap tools, run through the tier0 binary, and its stdout and exit code are compared.
+# Prints one line per program that differs, then the counts and the unsupported opcodes seen.
+# Needs only selfhost/build (run selfhost/bootstrap.sh first).
+set -eu
+S=$(cd "$(dirname "$0")/.." && pwd)
+B=$S/build
+G=$S/golden/tier0
+W=$(mktemp -d)
+trap 'rm -rf "$W"' EXIT
+"$B/rulc" "$S/tier0/tier0.rul" "$W/tier0"
+"$B/rulc" "$S/tier0/tier0.rul" "$W/tier0.again"
+cmp -s "$W/tier0" "$W/tier0.again" || { echo "check_tier0: tier0 build is not deterministic"; exit 1; }
+same=0
+diff=0
+unsup=""
+for dir in wp-tier0 tier0; do
+  for p in "$S"/tests/$dir/*.rul; do
+    [ -f "$p" ] || continue
+    n=$(basename "$p" .rul)
+    if [ ! -f "$G/$n.exit" ]; then
+      echo "MISSING golden $n"; diff=$((diff + 1)); continue
+    fi
+    "$B/asm" < "$p" > "$W/p.rl" && "$B/vfy" < "$W/p.rl" > "$W/v.rl"
+    set +e
+    "$W/tier0" - < "$W/v.rl" > "$W/out" 2> "$W/err"
+    e=$?
+    set -e
+    if [ "$e" = 2 ]; then
+      unsup="$unsup $(sed -n 's/^ERR unsupported opcode \([0-9a-f]*\) at node.*/\1/p' "$W/err")"
+    fi
+    if cmp -s "$W/out" "$G/$n.out" && [ "$e" = "$(cat "$G/$n.exit")" ]; then
+      same=$((same + 1))
+    else
+      diff=$((diff + 1))
+      echo "DIFF $dir/$n: exit $e (want $(cat "$G/$n.exit"))"
+    fi
+  done
+done
+echo "check_tier0: $same same, $diff different"
+if [ -n "$unsup" ]; then
+  echo "unsupported opcodes (hex):$(printf '%s\n' $unsup | sort -u | tr '\n' ' ')"
+else
+  echo "unsupported opcodes (hex): none"
+fi
+[ "$diff" = 0 ]

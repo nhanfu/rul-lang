@@ -1,0 +1,123 @@
+# selfhost/tier0/tier0.rul: the Tier 0 reference interpreter of the Rul compiler, written in Rul.
+#
+# Reads one verified `.rl` image on stdin and runs it with the semantics of `execute_tier0_with_io`
+# (src/engine.rs). It prints what `rul run --tier0 prog.rul` prints for the same program:
+#   - stdout bytes written with SysWrite(1, ...) and the output region (if any), in that order;
+#   - for a scalar result with no OS capability and no program arguments, one line
+#     `[RUL RUN OK] Output_<ty>=<value> (bits=0x<16 hex>)` (the native timing is left out);
+#   - the exit code: 0 on return, the clamped SysExit code, 1 on a runtime error (message on stderr).
+# An opcode without an implementation stops with `ERR unsupported opcode <op> at node <index>`
+# (hex, as the x86_64 backend prints it) and exit code 2.
+#
+# The program's stdin comes from the file named by the first argument (`-` means empty); the
+# remaining arguments are the program's arguments (SysArgc, SysArgv).
+#
+# Values are i64 words: u8 and mask values are stored as their numeric value (0..255, 0/1).
+# Frames live in the value stack V: a frame of function `fs..fe` at base `fb` holds 64 locals at
+# V[fb..fb+64) and the value of node `i` at V[fb+64+(i-fs)]. Node operands (in_a, in_b, call
+# arguments, return and branch-condition values) are relative to `fs`, as in src/engine.rs.
+# Calls push (pc, fs, fe, fb, fid) on the call stack CS (no native recursion). Branch targets
+# and loop bounds are precomputed per node in region 6 (3 words per node: end / else / target).
+#
+# Regions: 0 = input image, 1 = stdout buffer, 2 = globals, 3 = function table (5 words per
+# function: start, end, proof window base, window length, arity), 4 = value stack, 5 = call
+# stack (5 words per frame), 6 = node tables, 7 = interpreted region descriptors (5 words per
+# slot: base, len, max, elem, role), 8 = interpreted region words, 9 = scan stack, 10 = stderr.
+
+cap STDIO|DIVERGE
+default fg=0 pol=l1
+
+proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:plain
+proof 2 rule=region_decl target=1 lo=0 hi=268435456 witness=u8:plain
+proof 3 rule=region_decl target=2 lo=64 hi=64 witness=i64:plain
+proof 4 rule=region_decl target=3 lo=0 hi=1310720 witness=i64:plain
+proof 5 rule=region_decl target=4 lo=0 hi=16777216 witness=i64:plain
+proof 6 rule=region_decl target=5 lo=0 hi=32768 witness=i64:plain
+proof 7 rule=region_decl target=6 lo=0 hi=16777216 witness=i64:plain
+proof 8 rule=region_decl target=7 lo=320 hi=320 witness=i64:plain
+proof 9 rule=region_decl target=8 lo=0 hi=16777216 witness=i64:plain
+proof 10 rule=region_decl target=9 lo=0 hi=16777216 witness=i64:plain
+proof 11 rule=region_decl target=10 lo=0 hi=1048576 witness=u8:plain
+
+# globals (region 2)
+const G_NN = 0
+const G_NP = 1
+const G_NODES = 2
+const G_PROOFS = 3
+const G_CAP = 4
+const G_OUT = 5
+const G_NFUNC = 6
+const G_ENTRY = 7
+const G_DEPTH = 8
+const G_PENDA = 9
+const G_PENDB = 10
+const G_HEAP = 11
+const G_OUTSLOT = 12
+const G_OLEN = 13
+const G_ELEN = 14
+const G_ILEN = 15
+const G_RESULT = 16
+
+# opcodes (src/bytecode.rs)
+const OP_CONSTI64 = 0x05
+const OP_LOCALGET = 0x06
+const OP_LOCALSET = 0x07
+const OP_ADD = 0x10
+const OP_SUB = 0x11
+const OP_MUL = 0x12
+const OP_DIV = 0x13
+const OP_CMPGT = 0x14
+const OP_CMPLT = 0x18
+const OP_CMPEQ = 0x19
+const OP_MASKAND = 0x25
+const OP_MASKOR = 0x26
+const OP_MASKNOT = 0x28
+const OP_CAST = 0x29
+const OP_BITAND = 0x2A
+const OP_BITOR = 0x2B
+const OP_BITXOR = 0x2C
+const OP_SHL = 0x2D
+const OP_SHRU = 0x2E
+const OP_REM = 0x2F
+const OP_SHRS = 0x38
+const OP_CMPLTU = 0x39
+const OP_BLOCK = 0x50
+const OP_LOOP = 0x51
+const OP_IF = 0x52
+const OP_ELSE = 0x53
+const OP_END = 0x54
+const OP_BR = 0x55
+const OP_BRIF = 0x56
+const OP_FUNC = 0x57
+const OP_RETURN = 0x58
+const OP_CALL = 0x59
+const OP_CALLARG = 0x5A
+const OP_SYSEXIT = 0x78
+
+# Rust Tier 0 limits (src/bytecode.rs)
+const MAX_CALL_DEPTH = 4096
+const ERR_DIV = 1
+const ERR_LOOP = 2
+const ERR_DEPTH = 3
+const ERR_STATE = 4
+
+data seg 0 {
+  K_HEX = "0123456789abcdef"
+  K_ERR_OP = "ERR unsupported opcode "
+  K_AT = " at node "
+  K_ERR_RL = "ERR input is not a valid .rl image"
+  K_E_PRE = "Error: "
+  K_E_DIV = "integer division or remainder error"
+  K_E_LOOP = "loop bound exceeded"
+  K_E_DEPTH = "call stack guard exceeded"
+  K_E_STATE = "invalid operand state"
+  K_OUT_I64 = "[RUL RUN OK] Output_i64="
+  K_OUT_U8 = "[RUL RUN OK] Output_u8="
+  K_OUT_BOOL = "[RUL RUN OK] Output_bool="
+  K_BITS = " (bits=0x"
+  K_NL = "\n"
+  K_CLOSE = ")\n"
+  K_TRUE = "true"
+  K_FALSE = "false"
+  K_MAG = "9223372036854775808"
+}
