@@ -1128,7 +1128,10 @@ rt_epoll_wait:
 # Arguments: A0 header address, A1 value (scalar) or source address (region), A2 cap (scalar) or
 # length in bytes (region send) or destination capacity (region receive), A3 cap, A4 max bytes,
 # A5 mode (1: non-blocking), A6 slot stride. Results in rax: 0 ok / closed; 1 got; -11 EAGAIN;
-# -32 EPIPE. The received value goes to CLV, the received length to CLL.
+# -32 EPIPE. The received value goes to CLV, the received length to CLL; both are 0 unless the
+# receive got an item (Rust: last_chan_val and the destination length are 0 on EAGAIN and on closed).
+# A region send (rt_chan_send_r) gets the offset (from r15) of the source region's length cell in
+# A7 and sets that cell to 0 when the send succeeds (the region is moved).
 
         .set CHB, 2400
         .set CLV, 2408
@@ -1157,6 +1160,7 @@ rt_chan_send:
         ret
 
 rt_chan_recv:
+        mov qword ptr [r15 + CLV], 0
         mov rbx, [r15 + A0]
         cmp qword ptr [rbx + 8], 0
         jne 1f
@@ -1205,10 +1209,14 @@ rt_chan_send_r:
         mov rsi, [r15 + A1]
         rep movsb
         inc qword ptr [rbx + 8]
+        # the source region is moved: its length (the cell at offset A7 from r15) becomes 0
+        mov rcx, [r15 + A7]
+        mov qword ptr [r15 + rcx], 0
         xor eax, eax
         ret
 
 rt_chan_recv_r:
+        mov qword ptr [r15 + CLL], 0
         mov rbx, [r15 + A0]
         cmp qword ptr [rbx + 8], 0
         jne 1f
