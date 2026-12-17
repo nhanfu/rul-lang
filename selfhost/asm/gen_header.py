@@ -2,7 +2,7 @@ import re,sys
 body=sys.stdin.read()
 out=[]
 fid=0
-slots=','.join(str(i) for i in range(13))
+slots=','.join(str(i) for i in range(14))
 for m in re.finditer(r'^(?:\$entry = )?Func (as::\w+)(?:\s+#\s*\((\d+)\))?\s*$',body,re.M):
     name,ar=m.group(1),int(m.group(2) or 0)
     hi='0' if ar==0 else ','.join(['i64']*ar)
