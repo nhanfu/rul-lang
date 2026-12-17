@@ -10,7 +10,7 @@ R=$(cd "$(dirname "$0")/.." && pwd)
 S=$R/selfhost
 OUT=${1:-ci-images}
 case "$OUT" in /*) ;; *) OUT=$(pwd)/$OUT ;; esac
-mkdir -p "$OUT/macho"
+mkdir -p "$OUT/macho" "$OUT/pe"
 : > "$OUT/expected.txt"
 sh "$S/bootstrap.sh" < /dev/null
 ASM=$S/build/asm; VFY=$S/build/vfy; X64=$S/build/x64

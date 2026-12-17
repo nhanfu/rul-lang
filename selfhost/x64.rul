@@ -32,6 +32,7 @@ proof 8 rule=region_decl target=7 lo=320 hi=320 witness=i64:plain
 proof 9 rule=region_decl target=8 lo=0 hi=256 witness=u8:plain
 proof 10 rule=region_decl target=9 lo=0 hi=524288 witness=i64:plain
 proof 11 rule=region_decl target=10 lo=0 hi=8388608 witness=i64:plain
+proof 12 rule=region_decl target=11 lo=0 hi=8388608 witness=i64:plain
 
 # globals (region 2)
 const G_POS = 0
@@ -70,6 +71,8 @@ const G_FILT = 32
 const G_GATH = 33
 const G_DEND = 34
 const G_NTAB = 35
+const G_PE = 36
+const G_NIAT = 37
 
 # x86_64 registers
 const RAX = 0
@@ -180,6 +183,11 @@ const RTE_WRITE = 463
 
 const ELF_BASE = 0x400000
 const CODE_START = 176
+
+# target switch: 0 = Linux ELF, 1 = Windows PE32+ (x64_win.rul is this file with TARGET_WIN = 1)
+const TARGET_WIN = 0
+const PE_CODE_START = 1024
+const PE_IMAGE_BASE = 0x140000000
 
 data seg 0 {
   K_HEX = "0123456789abcdef"
@@ -574,19 +582,145 @@ _ = Call cg::e1($op)
 _ = Call cg::e8(%1)
 End 0
 
+# pe_ok(op): 1 if the Windows target implements opcode op, else 0. Refused: arena, region,
+# file/clock and table-call opcodes (they need mmap, a file system or a call table this target lacks).
+export func cg::pe_ok 32
+proof auto rule=func_sig target=cg::pe_ok lo=1 hi=i64 witness=i64
+func_region_effect func=cg::pe_ok slots=0 pre=owned post=owned
+Func cg::pe_ok
+local %ok = 1
+%ok = 0
+$a1 = CmpLt %0 5
+$b1 = CmpLt %0 30
+$n1 = MaskNot $a1
+$t1 = MaskAnd $b1 $n1
+If $t1
+  %ok = 1
+End
+$a2 = CmpLt %0 33
+$b2 = CmpLt %0 48
+$n2 = MaskNot $a2
+$t2 = MaskAnd $b2 $n2
+If $t2
+  %ok = 1
+End
+$a3 = CmpLt %0 56
+$b3 = CmpLt %0 65
+$n3 = MaskNot $a3
+$t3 = MaskAnd $b3 $n3
+If $t3
+  %ok = 1
+End
+$a4 = CmpLt %0 80
+$b4 = CmpLt %0 91
+$n4 = MaskNot $a4
+$t4 = MaskAnd $b4 $n4
+If $t4
+  %ok = 1
+End
+$s1 = CmpEq %0 112
+$s2 = CmpEq %0 113
+$s3 = CmpEq %0 120
+$s12 = MaskOr $s1 $s2
+$s = MaskOr $s12 $s3
+If $s
+  %ok = 1
+End
+End %ok
+
+# ---------------------------------------------------------------- Win64 calls (PE target)
+#
+# The caller sets the register arguments (rcx, rdx, r8, r9) before win_call; win_in and win_out
+# do not change them. win_in aligns rsp to 16 and reserves 48 bytes: 32 bytes of shadow space,
+# the fifth argument at [rsp+32] and the caller's rsp at [rsp+40]. win_iat emits
+# `call qword ptr [rip + disp32]` for import `id`; pe_finish patches the disp32 to the import
+# address table slot. The record (position of disp32, id) goes to region 11.
+
+export func cg::win_in 33
+proof auto rule=func_sig target=cg::win_in lo=0 hi=0 witness=i64
+func_region_effect func=cg::win_in slots=1,2,11 pre=owned post=owned
+Func cg::win_in
+_ = Call cg::eh(0x4989E3, 3)
+_ = Call cg::eh(0x4883E4F0, 4)
+_ = Call cg::eh(0x4883EC30, 4)
+_ = Call cg::eh(0x4C895C2428, 5)
+End 0
+
+export func cg::win_out 34
+proof auto rule=func_sig target=cg::win_out lo=0 hi=0 witness=i64
+func_region_effect func=cg::win_out slots=1,2,11 pre=owned post=owned
+Func cg::win_out
+_ = Call cg::eh(0x488B642428, 5)
+End 0
+
+export func cg::win_iat 35
+proof auto rule=func_sig target=cg::win_iat lo=1 hi=i64 witness=i64
+func_region_effect func=cg::win_iat slots=1,2,11 pre=owned post=owned
+Func cg::win_iat
+local %k = 1
+%k = RegionLoad i64x1 2 G_NIAT
+$b = Mul %k 2
+$need = Add $b 2
+$len = RegionLen 11
+$short = CmpLt $len $need
+If $short
+  $g = Sub $need $len
+  _ = RegionGrow 11 $g
+End
+_ = Call cg::e1(0xFF)
+_ = Call cg::e1(0x15)
+$p = Call cg::pos()
+RegionStore i64x1 11 $b $p
+$b1 = Add $b 1
+RegionStore i64x1 11 $b1 %0
+$k1 = Add %k 1
+RegionStore i64x1 2 G_NIAT $k1
+_ = Call cg::e4(0)
+End 0
+
+# win_call(id): win_in, call the import, win_out
+export func cg::win_call 36
+proof auto rule=func_sig target=cg::win_call lo=1 hi=i64 witness=i64
+func_region_effect func=cg::win_call slots=1,2,11 pre=owned post=owned
+Func cg::win_call
+_ = Call cg::win_in()
+_ = Call cg::win_iat(%0)
+_ = Call cg::win_out()
+End 0
+
+# win_call5(id): as win_call, with the fifth argument (lpOverlapped) set to 0
+export func cg::win_call5 37
+proof auto rule=func_sig target=cg::win_call5 lo=1 hi=i64 witness=i64
+func_region_effect func=cg::win_call5 slots=1,2,11 pre=owned post=owned
+Func cg::win_call5
+_ = Call cg::win_in()
+_ = Call cg::eh(0x48C7442420, 5)
+_ = Call cg::e4(0)
+_ = Call cg::win_iat(%0)
+_ = Call cg::win_out()
+End 0
+
 # trap(code): exit(code) via the exit syscall
-export func cg::trap 32
+export func cg::trap 38
 proof auto rule=func_sig target=cg::trap lo=1 hi=i64 witness=i64
-func_region_effect func=cg::trap slots=1,2 pre=owned post=owned
+func_region_effect func=cg::trap slots=1,2,11 pre=owned post=owned
 Func cg::trap
-_ = Call cg::e1(0xBF)
-_ = Call cg::e4(%0)
-_ = Call cg::eh(0xB83C000000, 5)
-_ = Call cg::eh(0x0F05, 2)
+$pe = RegionLoad i64x1 2 G_PE
+$pem = CmpEq $pe 1
+If $pem
+  _ = Call cg::e1(0xB9)
+  _ = Call cg::e4(%0)
+  _ = Call cg::win_call(0)
+Else
+  _ = Call cg::e1(0xBF)
+  _ = Call cg::e4(%0)
+  _ = Call cg::eh(0xB83C000000, 5)
+  _ = Call cg::eh(0x0F05, 2)
+End
 End 0
 
 # jcc(cc): emit `0F cc rel32` with a zero rel32; returns the rel32 position
-export func cg::jcc 33
+export func cg::jcc 39
 proof auto rule=func_sig target=cg::jcc lo=1 hi=i64 witness=i64
 func_region_effect func=cg::jcc slots=1,2 pre=owned post=owned
 Func cg::jcc
@@ -597,7 +731,7 @@ _ = Call cg::e4(0)
 End $p
 
 # jmp(): emit `E9 rel32` with a zero rel32; returns the rel32 position
-export func cg::jmp 34
+export func cg::jmp 40
 proof auto rule=func_sig target=cg::jmp lo=0 hi=0 witness=i64
 func_region_effect func=cg::jmp slots=1,2 pre=owned post=owned
 Func cg::jmp
@@ -607,9 +741,9 @@ _ = Call cg::e4(0)
 End $p
 
 # trap_if(cc, code): if condition `cc` holds, exit with `code`
-export func cg::trap_if 35
+export func cg::trap_if 41
 proof auto rule=func_sig target=cg::trap_if lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::trap_if slots=1,2 pre=owned post=owned
+func_region_effect func=cg::trap_if slots=1,2,11 pre=owned post=owned
 Func cg::trap_if
 local %cc = 0
 local %code = 1
@@ -624,7 +758,7 @@ End 0
 # ---------------------------------------------------------------- errors (slot 8, stderr)
 
 # mputc(c): append one byte to the stderr message
-export func cg::mputc 36
+export func cg::mputc 42
 proof auto rule=func_sig target=cg::mputc lo=1 hi=i64 witness=i64
 func_region_effect func=cg::mputc slots=2,8 pre=owned post=owned
 Func cg::mputc
@@ -641,7 +775,7 @@ End
 End 0
 
 # mstr(off, len): append constant data bytes
-export func cg::mstr 37
+export func cg::mstr 43
 proof auto rule=func_sig target=cg::mstr lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::mstr slots=2,8 pre=owned post=owned
 Func cg::mstr
@@ -662,7 +796,7 @@ End
 End 0
 
 # mhex(v, n): append the low `n` hex digits of `v`
-export func cg::mhex 38
+export func cg::mhex 44
 proof auto rule=func_sig target=cg::mhex lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::mhex slots=2,8 pre=owned post=owned
 Func cg::mhex
@@ -686,7 +820,7 @@ End
 End 0
 
 # die(): write the message and a newline to stderr, exit 2
-export func cg::die 39
+export func cg::die 45
 proof auto rule=func_sig target=cg::die lo=0 hi=0 witness=i64
 func_region_effect func=cg::die slots=2,8 pre=owned post=owned
 Func cg::die
@@ -697,7 +831,7 @@ SysExit 2
 End 0
 
 # unsupported(op, node): report an opcode this generator does not handle
-export func cg::unsupported 40
+export func cg::unsupported 46
 proof auto rule=func_sig target=cg::unsupported lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::unsupported slots=2,8 pre=owned post=owned
 Func cg::unsupported
@@ -709,7 +843,7 @@ _ = Call cg::die()
 End 0
 
 # bad_shape(code): report a program shape this generator does not handle
-export func cg::bad_shape 41
+export func cg::bad_shape 47
 proof auto rule=func_sig target=cg::bad_shape lo=1 hi=i64 witness=i64
 func_region_effect func=cg::bad_shape slots=2,8 pre=owned post=owned
 Func cg::bad_shape
@@ -721,7 +855,7 @@ End 0
 # ---------------------------------------------------------------- program tables
 
 # rd(slot, field): read field 0 present, 1 elem, 2 role, 3 min_len, 4 max_len of region `slot`
-export func cg::rd 42
+export func cg::rd 48
 proof auto rule=func_sig target=cg::rd lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::rd slots=7 pre=owned post=owned
 Func cg::rd
@@ -731,7 +865,7 @@ $v = RegionLoad i64x1 7 $ix
 End $v
 
 # res(slot): element size in bytes of region `slot` (u8 and mask 1, i64 and f64 8)
-export func cg::res 43
+export func cg::res 49
 proof auto rule=func_sig target=cg::res lo=1 hi=i64 witness=i64
 func_region_effect func=cg::res slots=7 pre=owned post=owned
 Func cg::res
@@ -747,7 +881,7 @@ End
 End %r
 
 # rdisp(slot, field): runtime block offset of descriptor field 0 base, 1 len, 2 max, 3 elem size
-export func cg::rdisp 44
+export func cg::rdisp 50
 proof auto rule=func_sig target=cg::rdisp lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::rdisp slot=none pre=owned post=owned
 Func cg::rdisp
@@ -758,7 +892,7 @@ $v = Add $a RT_REGIONS
 End $v
 
 # scan_regions(): fill the region declaration table from region_decl proofs
-export func cg::scan_regions 45
+export func cg::scan_regions 51
 proof auto rule=func_sig target=cg::scan_regions lo=0 hi=0 witness=i64
 func_region_effect func=cg::scan_regions slots=0 pre=owned post=owned
 func_region_effect func=cg::scan_regions slots=2 pre=owned post=owned
@@ -823,7 +957,7 @@ End
 End 0
 
 # seg(seg_id, field): constant data segment `seg_id` field 2 offset or 3 length (-1 if absent)
-export func cg::seg 46
+export func cg::seg 52
 proof auto rule=func_sig target=cg::seg lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::seg slots=0 pre=owned post=owned
 func_region_effect func=cg::seg slots=2 pre=owned post=owned
@@ -856,7 +990,7 @@ End %r
 
 # ft(fid, field): function table field 0 start node, 1 end node, 2 code offset,
 # 3 proof window base, 4 proof window length
-export func cg::ft 47
+export func cg::ft 53
 proof auto rule=func_sig target=cg::ft lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::ft slots=3 pre=owned post=owned
 Func cg::ft
@@ -865,7 +999,7 @@ $ix = Add $b %1
 $v = RegionLoad i64x1 3 $ix
 End $v
 
-export func cg::ft_set 48
+export func cg::ft_set 54
 proof auto rule=func_sig target=cg::ft_set lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::ft_set slots=3 pre=owned post=owned
 Func cg::ft_set
@@ -884,7 +1018,7 @@ RegionStore i64x1 3 $ix %2
 End 0
 
 # scan_funcs(): find each Func..End span; sets G_FUNCMODE and G_NFUNC
-export func cg::scan_funcs 49
+export func cg::scan_funcs 55
 proof auto rule=func_sig target=cg::scan_funcs lo=0 hi=0 witness=i64
 func_region_effect func=cg::scan_funcs slots=0 pre=owned post=owned
 func_region_effect func=cg::scan_funcs slots=2,3 pre=owned post=owned
@@ -963,7 +1097,7 @@ End
 End 0
 
 # scan_windows(): apply func_proof_base entries (rule 14) to the function table
-export func cg::scan_windows 50
+export func cg::scan_windows 56
 proof auto rule=func_sig target=cg::scan_windows lo=0 hi=0 witness=i64
 func_region_effect func=cg::scan_windows slots=0,2,3 pre=owned post=owned
 Func cg::scan_windows
@@ -995,7 +1129,7 @@ End 0
 # 2 pending forward jump list head, 3 If false-jump position, 4 Else value store position,
 # 5 header node index (absolute)
 
-export func cg::ctl_idx 51
+export func cg::ctl_idx 57
 proof auto rule=func_sig target=cg::ctl_idx lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::ctl_idx slots=2 pre=owned post=owned
 Func cg::ctl_idx
@@ -1006,7 +1140,7 @@ $b = Mul $l 6
 $ix = Add $b %1
 End $ix
 
-export func cg::ctl 52
+export func cg::ctl 58
 proof auto rule=func_sig target=cg::ctl lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::ctl slots=2,5 pre=owned post=owned
 Func cg::ctl
@@ -1014,7 +1148,7 @@ $ix = Call cg::ctl_idx(%0, %1)
 $v = RegionLoad i64x1 5 $ix
 End $v
 
-export func cg::ctl_set 53
+export func cg::ctl_set 59
 proof auto rule=func_sig target=cg::ctl_set lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::ctl_set slots=2,5 pre=owned post=owned
 Func cg::ctl_set
@@ -1023,7 +1157,7 @@ RegionStore i64x1 5 $ix %2
 End 0
 
 # ctl_push(kind, node): open a control level at the current code position
-export func cg::ctl_push 54
+export func cg::ctl_push 60
 proof auto rule=func_sig target=cg::ctl_push lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::ctl_push slots=1,2,5 pre=owned post=owned
 Func cg::ctl_push
@@ -1056,7 +1190,7 @@ $d1 = Add %d 1
 RegionStore i64x1 2 G_CTL $d1
 End 0
 
-export func cg::ctl_pop 55
+export func cg::ctl_pop 61
 proof auto rule=func_sig target=cg::ctl_pop lo=0 hi=0 witness=i64
 func_region_effect func=cg::ctl_pop slots=2 pre=owned post=owned
 Func cg::ctl_pop
@@ -1066,7 +1200,7 @@ RegionStore i64x1 2 G_CTL $d1
 End 0
 
 # pend_add(depth, at): remember a forward jump rel32 at `at` that targets level `depth`
-export func cg::pend_add 56
+export func cg::pend_add 62
 proof auto rule=func_sig target=cg::pend_add lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::pend_add slots=2,5,6 pre=owned post=owned
 Func cg::pend_add
@@ -1092,7 +1226,7 @@ RegionStore i64x1 2 G_NPEND $k1
 End 0
 
 # pend_patch(depth): point every pending jump of level `depth` at the current position
-export func cg::pend_patch 57
+export func cg::pend_patch 63
 proof auto rule=func_sig target=cg::pend_patch lo=1 hi=i64 witness=i64
 func_region_effect func=cg::pend_patch slots=1,2,5,6 pre=owned post=owned
 Func cg::pend_patch
@@ -1113,7 +1247,7 @@ End
 End 0
 
 # call_add(at, fid): remember a call rel32 at `at` to function `fid`
-export func cg::call_add 58
+export func cg::call_add 64
 proof auto rule=func_sig target=cg::call_add lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::call_add slots=2,4 pre=owned post=owned
 Func cg::call_add
@@ -1139,9 +1273,9 @@ End 0
 # ---------------------------------------------------------------- frames
 
 # prologue(n): frame for a function body of `n` nodes; parameters go to locals 0..3
-export func cg::prologue 59
+export func cg::prologue 65
 proof auto rule=func_sig target=cg::prologue lo=1 hi=i64 witness=i64
-func_region_effect func=cg::prologue slots=1,2 pre=owned post=owned
+func_region_effect func=cg::prologue slots=1,2,11 pre=owned post=owned
 Func cg::prologue
 local %units = 1
 %units = Add %0 72
@@ -1167,7 +1301,7 @@ _ = Call cg::stl(RDX, 2)
 _ = Call cg::stl(RCX, 3)
 End 0
 
-export func cg::epilogue 60
+export func cg::epilogue 66
 proof auto rule=func_sig target=cg::epilogue lo=0 hi=0 witness=i64
 func_region_effect func=cg::epilogue slots=1,2 pre=owned post=owned
 Func cg::epilogue
@@ -1179,9 +1313,9 @@ _ = Call cg::eh(0xC9C3, 2)
 End 0
 
 # slice_chk(slot): with rax = offset and rdx = length, trap 71 unless the slice fits region `slot`
-export func cg::slice_chk 61
+export func cg::slice_chk 67
 proof auto rule=func_sig target=cg::slice_chk lo=1 hi=i64 witness=i64
-func_region_effect func=cg::slice_chk slots=1,2 pre=owned post=owned
+func_region_effect func=cg::slice_chk slots=1,2,11 pre=owned post=owned
 Func cg::slice_chk
 _ = Call cg::eh(0x4885C0, 3)
 _ = Call cg::trap_if(0x88, 71)
@@ -1198,9 +1332,9 @@ End 0
 # Each takes the absolute node index `i` and its function-relative index `r`.
 
 # g_bin(i, r): two-operand integer and mask operations
-export func cg::g_bin 62
+export func cg::g_bin 68
 proof auto rule=func_sig target=cg::g_bin lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::g_bin slots=0,1,2,8 pre=owned post=owned
+func_region_effect func=cg::g_bin slots=0,1,2,8,11 pre=owned post=owned
 Func cg::g_bin
 local %op = 2
 local %u8 = 3
@@ -1375,7 +1509,7 @@ _ = Call cg::stn(RAX, %1)
 End 0
 
 # g_cast(i, r): conversions between i64, u8 and mask values
-export func cg::g_cast 63
+export func cg::g_cast 69
 proof auto rule=func_sig target=cg::g_cast lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::g_cast slots=0,1,2,8 pre=owned post=owned
 Func cg::g_cast
@@ -1434,9 +1568,9 @@ _ = Call cg::stn(RAX, %1)
 End 0
 
 # g_rnew(i): RegionNew slot, length: check min..max, zero the new contents
-export func cg::g_rnew 64
+export func cg::g_rnew 70
 proof auto rule=func_sig target=cg::g_rnew lo=1 hi=i64 witness=i64
-func_region_effect func=cg::g_rnew slots=0,1,2,7 pre=owned post=owned
+func_region_effect func=cg::g_rnew slots=0,1,2,7,11 pre=owned post=owned
 Func cg::g_rnew
 local %slot = 1
 %slot = Call cg::na(%0)
@@ -1465,9 +1599,9 @@ _ = Call cg::eh(0xF3AA, 2)
 End 0
 
 # g_rgrow(i, r): RegionGrow slot, added length: returns the new length
-export func cg::g_rgrow 65
+export func cg::g_rgrow 71
 proof auto rule=func_sig target=cg::g_rgrow lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::g_rgrow slots=0,1,2,7 pre=owned post=owned
+func_region_effect func=cg::g_rgrow slots=0,1,2,7,11 pre=owned post=owned
 Func cg::g_rgrow
 local %slot = 2
 %slot = Call cg::na(%0)
@@ -1500,9 +1634,9 @@ _ = Call cg::eh(0xF3AA, 2)
 End 0
 
 # g_rload(i, r): RegionLoad slot, index
-export func cg::g_rload 66
+export func cg::g_rload 72
 proof auto rule=func_sig target=cg::g_rload lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::g_rload slots=0,1,2,7 pre=owned post=owned
+func_region_effect func=cg::g_rload slots=0,1,2,7,11 pre=owned post=owned
 Func cg::g_rload
 local %slot = 2
 %slot = Call cg::na(%0)
@@ -1524,9 +1658,9 @@ _ = Call cg::stn(RAX, %1)
 End 0
 
 # g_rstore(i): RegionStore slot, index | value << 16
-export func cg::g_rstore 67
+export func cg::g_rstore 73
 proof auto rule=func_sig target=cg::g_rstore lo=1 hi=i64 witness=i64
-func_region_effect func=cg::g_rstore slots=0,1,2,7 pre=owned post=owned
+func_region_effect func=cg::g_rstore slots=0,1,2,7,11 pre=owned post=owned
 Func cg::g_rstore
 local %slot = 1
 %slot = Call cg::na(%0)
@@ -1550,9 +1684,9 @@ End
 End 0
 
 # g_rw(i, r, w): SysRead (w = 0) or SysWrite (w = 1) fd, slot, offset, length
-export func cg::g_rw 68
+export func cg::g_rw 74
 proof auto rule=func_sig target=cg::g_rw lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=cg::g_rw slots=0,1,2,7 pre=owned post=owned
+func_region_effect func=cg::g_rw slots=0,1,2,7,11 pre=owned post=owned
 Func cg::g_rw
 local %slot = 3
 local %p1 = 4
@@ -1603,9 +1737,9 @@ _ = Call cg::stn(RAX, %1)
 End 0
 
 # g_argv(i, r): SysArgv index, slot, offset, max length (argv[0] is skipped)
-export func cg::g_argv 69
+export func cg::g_argv 75
 proof auto rule=func_sig target=cg::g_argv lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::g_argv slots=0,1,2,7 pre=owned post=owned
+func_region_effect func=cg::g_argv slots=0,1,2,7,11 pre=owned post=owned
 Func cg::g_argv
 local %slot = 2
 local %top = 3
@@ -1650,9 +1784,9 @@ _ = Call cg::stn(RAX, %1)
 End 0
 
 # g_exit(i): SysExit code, clamped to 0..63
-export func cg::g_exit 70
+export func cg::g_exit 76
 proof auto rule=func_sig target=cg::g_exit lo=1 hi=i64 witness=i64
-func_region_effect func=cg::g_exit slots=0,1,2 pre=owned post=owned
+func_region_effect func=cg::g_exit slots=0,1,2,11 pre=owned post=owned
 Func cg::g_exit
 $a = Call cg::na(%0)
 _ = Call cg::ldn(RDI, $a)
@@ -1662,14 +1796,21 @@ _ = Call cg::eh(0x480F4EF8, 4)
 _ = Call cg::eh(0xB83F000000, 5)
 _ = Call cg::eh(0x4839C7, 3)
 _ = Call cg::eh(0x480F4FF8, 4)
-_ = Call cg::eh(0xB83C000000, 5)
-_ = Call cg::eh(0x0F05, 2)
+$pe = RegionLoad i64x1 2 G_PE
+$pem = CmpEq $pe 1
+If $pem
+  _ = Call cg::eh(0x4889F9, 3)
+  _ = Call cg::win_call(0)
+Else
+  _ = Call cg::eh(0xB83C000000, 5)
+  _ = Call cg::eh(0x0F05, 2)
+End
 End 0
 
 # g_cdata(i, r, load): ConstDataLen (load = 0) or ConstDataLoad (load = 1) of a segment
-export func cg::g_cdata 71
+export func cg::g_cdata 77
 proof auto rule=func_sig target=cg::g_cdata lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=cg::g_cdata slots=0,1,2,8 pre=owned post=owned
+func_region_effect func=cg::g_cdata slots=0,1,2,8,11 pre=owned post=owned
 Func cg::g_cdata
 local %seg = 3
 local %off = 4
@@ -1716,9 +1857,9 @@ _ = Call cg::stn(RAX, %1)
 End 0
 
 # g_br(depth): jump to the level `depth` out (Loop: back to its header, else past its End)
-export func cg::g_br 72
+export func cg::g_br 78
 proof auto rule=func_sig target=cg::g_br lo=1 hi=i64 witness=i64
-func_region_effect func=cg::g_br slots=0,1,2,5,6 pre=owned post=owned
+func_region_effect func=cg::g_br slots=0,1,2,5,6,11 pre=owned post=owned
 Func cg::g_br
 $kind = Call cg::ctl(%0, 0)
 $is_loop = CmpEq $kind 1
@@ -1745,7 +1886,7 @@ End
 End 0
 
 # g_loop(i, r): Loop header; a loop with a proof gets its fuel (bound_hi) before the header
-export func cg::g_loop 73
+export func cg::g_loop 79
 proof auto rule=func_sig target=cg::g_loop lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::g_loop slots=0,1,2,5,8 pre=owned post=owned
 Func cg::g_loop
@@ -1768,9 +1909,9 @@ _ = Call cg::ctl_push(1, %0)
 End 0
 
 # g_func(i): function entry
-export func cg::g_func 74
+export func cg::g_func 80
 proof auto rule=func_sig target=cg::g_func lo=1 hi=i64 witness=i64
-func_region_effect func=cg::g_func slots=0,1,2,3,5 pre=owned post=owned
+func_region_effect func=cg::g_func slots=0,1,2,3,5,11 pre=owned post=owned
 Func cg::g_func
 local %fid = 1
 %fid = Call cg::na(%0)
@@ -1790,7 +1931,7 @@ _ = Call cg::ctl_push(3, %0)
 End 0
 
 # g_end(i, r): End of a Block/Loop/If (optional result value) or of a function (return)
-export func cg::g_end 75
+export func cg::g_end 81
 proof auto rule=func_sig target=cg::g_end lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::g_end slots=0,1,2,5,6 pre=owned post=owned
 Func cg::g_end
@@ -1829,7 +1970,7 @@ _ = Call cg::ctl_pop()
 End 0
 
 # g_else(i): Else of the innermost If (optional then-value goes to the matching End slot)
-export func cg::g_else 76
+export func cg::g_else 82
 proof auto rule=func_sig target=cg::g_else lo=1 hi=i64 witness=i64
 func_region_effect func=cg::g_else slots=0,1,2,5,6 pre=owned post=owned
 Func cg::g_else
@@ -1851,7 +1992,7 @@ _ = Call cg::ctl_set(0, 3, -1)
 End 0
 
 # g_call(i, r): direct call; args 0..1 in this node, 2..3 in the CallArg before it
-export func cg::g_call 77
+export func cg::g_call 83
 proof auto rule=func_sig target=cg::g_call lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::g_call slots=0,1,2,4 pre=owned post=owned
 Func cg::g_call
@@ -1890,7 +2031,7 @@ End 0
 # ---------------------------------------------------------------- syscall runtime routines
 
 # eblob(off, len): append constant data bytes to the code
-export func cg::eblob 78
+export func cg::eblob 84
 proof auto rule=func_sig target=cg::eblob lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::eblob slots=1,2 pre=owned post=owned
 Func cg::eblob
@@ -1911,7 +2052,7 @@ End
 End 0
 
 # sarg(k, rel): store the value of function-relative node `rel` in runtime argument `k`
-export func cg::sarg 79
+export func cg::sarg 85
 proof auto rule=func_sig target=cg::sarg lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::sarg slots=1,2 pre=owned post=owned
 Func cg::sarg
@@ -1922,7 +2063,7 @@ _ = Call cg::stg(RAX, $d)
 End 0
 
 # sargi(k, v): store the constant `v` in runtime argument `k`
-export func cg::sargi 80
+export func cg::sargi 86
 proof auto rule=func_sig target=cg::sargi lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::sargi slots=1,2 pre=owned post=owned
 Func cg::sargi
@@ -1933,7 +2074,7 @@ _ = Call cg::stg(RAX, $d)
 End 0
 
 # g_sys(i, r, op): file, stdio and clock syscalls through the runtime routines (selfhost/rt/sys.S)
-export func cg::g_sys 81
+export func cg::g_sys 87
 proof auto rule=func_sig target=cg::g_sys lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::g_sys slots=0,1,2,7,8 pre=owned post=owned
 Func cg::g_sys
@@ -2039,7 +2180,7 @@ _ = Call cg::stn(RAX, %1)
 End 0
 
 # is_bin(op): opcodes handled by g_bin
-export func cg::is_bin 82
+export func cg::is_bin 88
 proof auto rule=func_sig target=cg::is_bin lo=1 hi=i64 witness=i64
 func_region_effect func=cg::is_bin slot=none pre=owned post=owned
 Func cg::is_bin
@@ -2072,7 +2213,7 @@ End
 End %r
 
 # brt_proof(id): proof index of the BrTableSpec proof (rule 11) of br_table `id`
-export func cg::brt_proof 83
+export func cg::brt_proof 89
 proof auto rule=func_sig target=cg::brt_proof lo=1 hi=i64 witness=i64
 func_region_effect func=cg::brt_proof slots=0,2 pre=owned post=owned
 Func cg::brt_proof
@@ -2103,9 +2244,9 @@ End %r
 
 # g_brtable(i): BrTable selector a, br_table id b. Inline jump table (rel32 from the table base)
 # and one jump per entry, each compiled as a Br to its depth; out of range goes to the default
-export func cg::g_brtable 84
+export func cg::g_brtable 90
 proof auto rule=func_sig target=cg::g_brtable lo=1 hi=i64 witness=i64
-func_region_effect func=cg::g_brtable slots=0,1,2,5,6 pre=owned post=owned
+func_region_effect func=cg::g_brtable slots=0,1,2,5,6,11 pre=owned post=owned
 Func cg::g_brtable
 local %k = 1
 local %cnt = 2
@@ -2163,7 +2304,7 @@ _ = Call cg::g_br(%def)
 End 0
 
 # ct_proof(id): proof index of the CallTable proof (rule 12) of call_table `id`
-export func cg::ct_proof 85
+export func cg::ct_proof 91
 proof auto rule=func_sig target=cg::ct_proof lo=1 hi=i64 witness=i64
 func_region_effect func=cg::ct_proof slots=0,2 pre=owned post=owned
 Func cg::ct_proof
@@ -2193,7 +2334,7 @@ End
 End %r
 
 # tab_add(at, fid, base): remember that the rel32 at `at` must hold function `fid` minus table base `base`
-export func cg::tab_add 86
+export func cg::tab_add 92
 proof auto rule=func_sig target=cg::tab_add lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::tab_add slots=2,10 pre=owned post=owned
 Func cg::tab_add
@@ -2221,9 +2362,9 @@ End 0
 
 # g_callind(i, r): CallIndirect; a = table | index << 16, b = arg0 | arg1 << 16 (args as g_call).
 # Index check traps 76. The table (one i32 per entry) follows the call, jumped over.
-export func cg::g_callind 87
+export func cg::g_callind 93
 proof auto rule=func_sig target=cg::g_callind lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::g_callind slots=0,1,2,4,10 pre=owned post=owned
+func_region_effect func=cg::g_callind slots=0,1,2,4,10,11 pre=owned post=owned
 Func cg::g_callind
 local %pca = 2
 local %k = 3
@@ -2302,7 +2443,7 @@ _ = Call cg::stn(RAX, %1)
 End 0
 
 # g_rmove(i): RegionMove slot a into slot b: b takes a's base, length and max, a becomes empty
-export func cg::g_rmove 88
+export func cg::g_rmove 94
 proof auto rule=func_sig target=cg::g_rmove lo=1 hi=i64 witness=i64
 func_region_effect func=cg::g_rmove slots=0,1,2 pre=owned post=owned
 Func cg::g_rmove
@@ -2328,9 +2469,9 @@ End 0
 
 
 # node(i): generate code for absolute node `i`
-export func cg::node 89
+export func cg::node 95
 proof auto rule=func_sig target=cg::node lo=1 hi=i64 witness=i64
-func_region_effect func=cg::node slots=0,1,2,3,4,5,6,7,8,10 pre=owned post=owned
+func_region_effect func=cg::node slots=0,1,2,3,4,5,6,7,8,10,11 pre=owned post=owned
 Func cg::node
 local %op = 1
 local %r = 2
@@ -2339,6 +2480,15 @@ local %a = 4
 local %b = 5
 %op = Call cg::nop(%0)
 %done = 0
+$pe = RegionLoad i64x1 2 G_PE
+$pem = CmpEq $pe 1
+If $pem
+  $pok = Call cg::pe_ok(%op)
+  $pnot = CmpEq $pok 0
+  If $pnot
+    _ = Call cg::unsupported(%op, %0)
+  End
+End
 $is_func = CmpEq %op OP_FUNC
 If $is_func
   _ = Call cg::g_func(%0)
@@ -2570,7 +2720,7 @@ End 0
 # length, 5 evaluated in the loop, 6 reduction index.
 
 # c_get(i, f): column table field `f` of node `i` (0 when `i` is not a node)
-export func cg::c_get 90
+export func cg::c_get 96
 proof auto rule=func_sig target=cg::c_get lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::c_get slots=2,9 pre=owned post=owned
 Func cg::c_get
@@ -2586,7 +2736,7 @@ End
 End %v
 
 # c_set(i, f, v): set column table field `f` of node `i`
-export func cg::c_set 91
+export func cg::c_set 97
 proof auto rule=func_sig target=cg::c_set lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::c_set slots=2,9 pre=owned post=owned
 Func cg::c_set
@@ -2596,7 +2746,7 @@ RegionStore i64x1 9 $k %2
 End 0
 
 # c_ph(i): phase of node `i`
-export func cg::c_ph 92
+export func cg::c_ph 98
 proof auto rule=func_sig target=cg::c_ph lo=1 hi=i64 witness=i64
 func_region_effect func=cg::c_ph slots=2,9 pre=owned post=owned
 Func cg::c_ph
@@ -2604,7 +2754,7 @@ $v = Call cg::c_get(%0, 1)
 End $v
 
 # c_mark(i, f): set field `f` of node `i` to 1 when `i` is a node
-export func cg::c_mark 93
+export func cg::c_mark 99
 proof auto rule=func_sig target=cg::c_mark lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::c_mark slots=2,9 pre=owned post=owned
 Func cg::c_mark
@@ -2616,7 +2766,7 @@ End
 End 0
 
 # c_col(i, org, soff, len): node `i` is a column with this origin (+1), slice offset and length
-export func cg::c_col 94
+export func cg::c_col 100
 proof auto rule=func_sig target=cg::c_col lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::c_col slots=2,9 pre=owned post=owned
 Func cg::c_col
@@ -2626,7 +2776,7 @@ _ = Call cg::c_set(%0, 4, %3)
 End 2
 
 # c_alen(k): element count of arena `k` (0 when there is no such arena)
-export func cg::c_alen 95
+export func cg::c_alen 101
 proof auto rule=func_sig target=cg::c_alen lo=1 hi=i64 witness=i64
 func_region_effect func=cg::c_alen slots=0 pre=owned post=owned
 Func cg::c_alen
@@ -2642,7 +2792,7 @@ End
 End %v
 
 # c_aoff(k): byte offset of arena `k` in the data file
-export func cg::c_aoff 96
+export func cg::c_aoff 102
 proof auto rule=func_sig target=cg::c_aoff lo=1 hi=i64 witness=i64
 func_region_effect func=cg::c_aoff slots=0 pre=owned post=owned
 Func cg::c_aoff
@@ -2667,7 +2817,7 @@ End
 End %s
 
 # c_nd(i): frame slot of node `i` (32 bytes, room for 4 lanes)
-export func cg::c_nd 97
+export func cg::c_nd 103
 proof auto rule=func_sig target=cg::c_nd lo=1 hi=i64 witness=i64
 func_region_effect func=cg::c_nd slot=none pre=owned post=owned
 Func cg::c_nd
@@ -2676,7 +2826,7 @@ $d = Sub -128 $m
 End $d
 
 # c_rd(k, lane): frame slot of accumulator lane `lane` (0..7) of reduction `k`
-export func cg::c_rd 98
+export func cg::c_rd 104
 proof auto rule=func_sig target=cg::c_rd lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::c_rd slots=2 pre=owned post=owned
 Func cg::c_rd
@@ -2690,7 +2840,7 @@ $d = Add $r $l8
 End $d
 
 # c_md(s): frame slot of math constant / scratch slot `s`
-export func cg::c_md 99
+export func cg::c_md 105
 proof auto rule=func_sig target=cg::c_md lo=1 hi=i64 witness=i64
 func_region_effect func=cg::c_md slots=2 pre=owned post=owned
 Func cg::c_md
@@ -2707,7 +2857,7 @@ End $d
 # ---- AVX / SSE instruction forms (registers 0..7 only)
 
 # yld(r, d) / yst(r, d): vmovupd ymm_r, [rbp+d] / vmovupd [rbp+d], ymm_r
-export func cg::yld 100
+export func cg::yld 106
 proof auto rule=func_sig target=cg::yld lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::yld slots=1,2 pre=owned post=owned
 Func cg::yld
@@ -2718,7 +2868,7 @@ _ = Call cg::e1($m)
 _ = Call cg::e4(%1)
 End 0
 
-export func cg::yst 101
+export func cg::yst 107
 proof auto rule=func_sig target=cg::yst lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::yst slots=1,2 pre=owned post=owned
 Func cg::yst
@@ -2730,7 +2880,7 @@ _ = Call cg::e4(%1)
 End 0
 
 # vvex(map, w, s1): the VEX3 prefix C4, R/X/B set, map, W, vvvv = ~s1, L = 1, pp = 66
-export func cg::vvex 102
+export func cg::vvex 108
 proof auto rule=func_sig target=cg::vvex lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::vvex slots=1,2 pre=owned post=owned
 Func cg::vvex
@@ -2746,7 +2896,7 @@ _ = Call cg::e1($b2)
 End 0
 
 # vrr(op, dst, s1, s2): 256-bit op dst, s1, s2 (map 0F)
-export func cg::vrr 103
+export func cg::vrr 109
 proof auto rule=func_sig target=cg::vrr lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::vrr slots=1,2 pre=owned post=owned
 Func cg::vrr
@@ -2759,7 +2909,7 @@ _ = Call cg::e1($m)
 End 0
 
 # vrm(op, dst, s1, d): 256-bit op dst, s1, [rbp+d] (map 0F)
-export func cg::vrm 104
+export func cg::vrm 110
 proof auto rule=func_sig target=cg::vrm lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::vrm slots=1,2 pre=owned post=owned
 Func cg::vrm
@@ -2772,7 +2922,7 @@ _ = Call cg::e4(%3)
 End 0
 
 # vfrr(op, dst, s1, s2) / vfrm(op, dst, s1, d): FMA3 forms (map 0F38, W = 1)
-export func cg::vfrr 105
+export func cg::vfrr 111
 proof auto rule=func_sig target=cg::vfrr lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::vfrr slots=1,2 pre=owned post=owned
 Func cg::vfrr
@@ -2784,7 +2934,7 @@ $m = BitOr $m1 %3
 _ = Call cg::e1($m)
 End 0
 
-export func cg::vfrm 106
+export func cg::vfrm 112
 proof auto rule=func_sig target=cg::vfrm lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::vfrm slots=1,2 pre=owned post=owned
 Func cg::vfrm
@@ -2797,7 +2947,7 @@ _ = Call cg::e4(%3)
 End 0
 
 # vround(dst, src, imm) / vroundm(dst, d, imm): vroundpd
-export func cg::vround 107
+export func cg::vround 113
 proof auto rule=func_sig target=cg::vround lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::vround slots=1,2 pre=owned post=owned
 Func cg::vround
@@ -2809,7 +2959,7 @@ _ = Call cg::e1($m)
 _ = Call cg::e1(%2)
 End 0
 
-export func cg::vroundm 108
+export func cg::vroundm 114
 proof auto rule=func_sig target=cg::vroundm lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::vroundm slots=1,2 pre=owned post=owned
 Func cg::vroundm
@@ -2822,7 +2972,7 @@ _ = Call cg::e1(%2)
 End 0
 
 # vshq(ext, dst, src, imm): vpsrlq (ext 2) / vpsllq (ext 6) dst, src, imm
-export func cg::vshq 109
+export func cg::vshq 115
 proof auto rule=func_sig target=cg::vshq lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::vshq slots=1,2 pre=owned post=owned
 Func cg::vshq
@@ -2836,7 +2986,7 @@ _ = Call cg::e1(%3)
 End 0
 
 # sd(op, reg, d): scalar double F2 0F op xmm_reg, [rbp+d]
-export func cg::sd 110
+export func cg::sd 116
 proof auto rule=func_sig target=cg::sd lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::sd slots=1,2 pre=owned post=owned
 Func cg::sd
@@ -2849,7 +2999,7 @@ _ = Call cg::e4(%2)
 End 0
 
 # fma213x(d): vfmadd213sd xmm0, xmm1, [rbp+d] (xmm0 = xmm1 * xmm0 + [d])
-export func cg::fma213x 111
+export func cg::fma213x 117
 proof auto rule=func_sig target=cg::fma213x lo=1 hi=i64 witness=i64
 func_region_effect func=cg::fma213x slots=1,2 pre=owned post=owned
 Func cg::fma213x
@@ -2858,7 +3008,7 @@ _ = Call cg::e4(%0)
 End 0
 
 # bcast(bits, d): store `bits` in the 4 lanes of the frame slot at `d`
-export func cg::bcast 112
+export func cg::bcast 118
 proof auto rule=func_sig target=cg::bcast lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::bcast slots=1,2 pre=owned post=owned
 Func cg::bcast
@@ -2878,7 +3028,7 @@ End
 End 0
 
 # cd8(off): 8 little-endian bytes of constant data at `off`
-export func cg::cd8 113
+export func cg::cd8 119
 proof auto rule=func_sig target=cg::cd8 lo=1 hi=i64 witness=i64
 func_region_effect func=cg::cd8 slot=none pre=owned post=owned
 Func cg::cd8
@@ -2903,7 +3053,7 @@ End %v
 
 # ---- vector ln / exp (fdlibm-style, ymm0 -> ymm0; `x` is saved at `sd`)
 
-export func cg::vln 114
+export func cg::vln 120
 proof auto rule=func_sig target=cg::vln lo=1 hi=i64 witness=i64
 func_region_effect func=cg::vln slots=1,2 pre=owned post=owned
 Func cg::vln
@@ -2993,7 +3143,7 @@ _ = Call cg::yld(2, $sy2)
 _ = Call cg::yld(3, $sy3)
 End 0
 
-export func cg::vexp 115
+export func cg::vexp 121
 proof auto rule=func_sig target=cg::vexp lo=1 hi=i64 witness=i64
 func_region_effect func=cg::vexp slots=1,2 pre=owned post=owned
 Func cg::vexp
@@ -3067,7 +3217,7 @@ _ = Call cg::yld(3, $sy3)
 End 0
 
 # x87ln(s, d) / x87exp(s, d): scalar ln / exp of [rbp+s] into [rbp+d] with the x87 unit
-export func cg::x87ln 116
+export func cg::x87ln 122
 proof auto rule=func_sig target=cg::x87ln lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::x87ln slots=1,2 pre=owned post=owned
 Func cg::x87ln
@@ -3077,7 +3227,7 @@ _ = Call cg::eh(0xD9F1DD9D, 4)
 _ = Call cg::e4(%1)
 End 0
 
-export func cg::x87exp 117
+export func cg::x87exp 123
 proof auto rule=func_sig target=cg::x87exp lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::x87exp slots=1,2 pre=owned post=owned
 Func cg::x87exp
@@ -3095,7 +3245,7 @@ End 0
 # ---- analysis
 
 # c_is(): 1 when the program is a columnar program
-export func cg::c_is 118
+export func cg::c_is 124
 proof auto rule=func_sig target=cg::c_is lo=0 hi=0 witness=i64
 func_region_effect func=cg::c_is slots=0,2 pre=owned post=owned
 Func cg::c_is
@@ -3157,7 +3307,7 @@ End
 End %r
 
 # c_live(): mark the nodes the output depends on
-export func cg::c_live 119
+export func cg::c_live 125
 proof auto rule=func_sig target=cg::c_live lo=0 hi=0 witness=i64
 func_region_effect func=cg::c_live slots=0,2,9 pre=owned post=owned
 Func cg::c_live
@@ -3229,7 +3379,7 @@ End
 End 0
 
 # c_sc(p): phase `p` is a scalar phase (const, reduce or post-reduce)
-export func cg::c_sc 120
+export func cg::c_sc 126
 proof auto rule=func_sig target=cg::c_sc lo=1 hi=i64 witness=i64
 func_region_effect func=cg::c_sc slot=none pre=owned post=owned
 Func cg::c_sc
@@ -3246,7 +3396,7 @@ End
 End %r
 
 # c_cc(p): phase `p` is column or const
-export func cg::c_cc 121
+export func cg::c_cc 127
 proof auto rule=func_sig target=cg::c_cc lo=1 hi=i64 witness=i64
 func_region_effect func=cg::c_cc slot=none pre=owned post=owned
 Func cg::c_cc
@@ -3261,7 +3411,7 @@ End
 End %r
 
 # c_len2(a, b): column length of an elementwise node over `a` and `b`
-export func cg::c_len2 122
+export func cg::c_len2 128
 proof auto rule=func_sig target=cg::c_len2 lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::c_len2 slots=2,9 pre=owned post=owned
 Func cg::c_len2
@@ -3274,7 +3424,7 @@ End
 End %r
 
 # c_phase(): phases, column lengths, reductions, filter and gather (shape errors 30..49)
-export func cg::c_phase 123
+export func cg::c_phase 129
 proof auto rule=func_sig target=cg::c_phase lo=0 hi=0 witness=i64
 func_region_effect func=cg::c_phase slots=0,2,8,9 pre=owned post=owned
 Func cg::c_phase
@@ -3575,7 +3725,7 @@ End
 End 0
 
 # c_eval(): mark the column nodes evaluated in the element loop; loop length (shape error 52)
-export func cg::c_eval 124
+export func cg::c_eval 130
 proof auto rule=func_sig target=cg::c_eval lo=0 hi=0 witness=i64
 func_region_effect func=cg::c_eval slots=0,2,8,9 pre=owned post=owned
 Func cg::c_eval
@@ -3688,7 +3838,7 @@ End 0
 
 # c_base(i, r8): rax = start of the column of arena node `i` in the mapped data file
 # (scratch register rdx, or r8 when `r8` is 1)
-export func cg::c_base 125
+export func cg::c_base 131
 proof auto rule=func_sig target=cg::c_base lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::c_base slots=0,1,2,9 pre=owned post=owned
 Func cg::c_base
@@ -3721,7 +3871,7 @@ End
 End 0
 
 # c_vnode(i): AVX2 code of loop column node `i` (4 elements at rcx)
-export func cg::c_vnode 126
+export func cg::c_vnode 132
 proof auto rule=func_sig target=cg::c_vnode lo=1 hi=i64 witness=i64
 func_region_effect func=cg::c_vnode slots=0,1,2,9 pre=owned post=owned
 Func cg::c_vnode
@@ -3856,7 +4006,7 @@ End
 End 0
 
 # c_bin2(op, da, db, d): movsd xmm0, [da]; op xmm0, [db]; movsd [d], xmm0
-export func cg::c_bin2 127
+export func cg::c_bin2 133
 proof auto rule=func_sig target=cg::c_bin2 lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::c_bin2 slots=1,2 pre=owned post=owned
 Func cg::c_bin2
@@ -3866,7 +4016,7 @@ _ = Call cg::sd(0x11, 0, %3)
 End 0
 
 # c_x01(da, db, tail, d): movsd xmm0, [da]; movsd xmm1, [db]; `tail` (4 bytes); movsd [d], xmm0
-export func cg::c_x01 128
+export func cg::c_x01 134
 proof auto rule=func_sig target=cg::c_x01 lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::c_x01 slots=1,2 pre=owned post=owned
 Func cg::c_x01
@@ -3877,9 +4027,9 @@ _ = Call cg::sd(0x11, 0, %3)
 End 0
 
 # c_snode(i, post): scalar code of node `i` (loop tail element at rcx, or post-reduce scalar)
-export func cg::c_snode 129
+export func cg::c_snode 135
 proof auto rule=func_sig target=cg::c_snode lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::c_snode slots=0,1,2,8,9 pre=owned post=owned
+func_region_effect func=cg::c_snode slots=0,1,2,8,9,11 pre=owned post=owned
 Func cg::c_snode
 $op = Call cg::nop(%0)
 $a = Call cg::na(%0)
@@ -4088,9 +4238,9 @@ End
 End 0
 
 # c_main(): code and ELF image of a columnar program
-export func cg::c_main 130
+export func cg::c_main 136
 proof auto rule=func_sig target=cg::c_main lo=0 hi=0 witness=i64
-func_region_effect func=cg::c_main slots=0,1,2,8,9 pre=owned post=owned
+func_region_effect func=cg::c_main slots=0,1,2,8,9,11 pre=owned post=owned
 Func cg::c_main
 local %i = 0
 local %nn = 1
@@ -4563,9 +4713,9 @@ End 0
 # ---------------------------------------------------------------- program entry and ELF
 
 # mmap(size, flags): emit an anonymous read/write mmap of `size` bytes; result in rax, trap 74
-export func cg::mmap 131
+export func cg::mmap 137
 proof auto rule=func_sig target=cg::mmap lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::mmap slots=1,2 pre=owned post=owned
+func_region_effect func=cg::mmap slots=1,2,11 pre=owned post=owned
 Func cg::mmap
 _ = Call cg::eh(0x31FF, 2)
 _ = Call cg::movi(RSI, %0)
@@ -4582,9 +4732,9 @@ End 0
 
 # start(): the `_start` runtime: runtime block, stack, constant base, regions, stdin
 # input, call of the entry function, result output, exit 0
-export func cg::start 132
+export func cg::start 138
 proof auto rule=func_sig target=cg::start lo=0 hi=0 witness=i64
-func_region_effect func=cg::start slots=1,2,7,8 pre=owned post=owned
+func_region_effect func=cg::start slots=1,2,7,8,11 pre=owned post=owned
 Func cg::start
 local %s = 0
 local %in = 1
@@ -4726,7 +4876,7 @@ _ = Call cg::eblob(K_RTSYS.off, K_RTSYS.len)
 End 0
 
 # pad(align): append zero bytes up to a multiple of `align`
-export func cg::pad 133
+export func cg::pad 139
 proof auto rule=func_sig target=cg::pad lo=1 hi=i64 witness=i64
 func_region_effect func=cg::pad slots=1,2 pre=owned post=owned
 Func cg::pad
@@ -4744,7 +4894,7 @@ End
 End 0
 
 # finish(code_end, rodata): ELF header, program headers, call and entry patches
-export func cg::finish 134
+export func cg::finish 140
 proof auto rule=func_sig target=cg::finish lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::finish slots=0,1,2,3,4,8,10 pre=owned post=owned
 Func cg::finish
@@ -4843,7 +4993,7 @@ End 0
 # ---------------------------------------------------------------- columnar Func in the plain path
 #
 # sdld(x, disp): movsd xmm<x>, [rbp+disp]
-export func cg::sdld 135
+export func cg::sdld 141
 proof auto rule=func_sig target=cg::sdld lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::sdld slots=1,2 pre=owned post=owned
 Func cg::sdld
@@ -4857,7 +5007,7 @@ _ = Call cg::e4(%1)
 End 0
 
 # sdst(x, disp): movsd [rbp+disp], xmm<x>
-export func cg::sdst 136
+export func cg::sdst 142
 proof auto rule=func_sig target=cg::sdst lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::sdst slots=1,2 pre=owned post=owned
 Func cg::sdst
@@ -4871,7 +5021,7 @@ _ = Call cg::e4(%1)
 End 0
 
 # sdop(opc, x, disp): sd<opc> xmm<x>, [rbp+disp] (58 add, 59 mul, 5C sub, 5E div, 5D min, 5F max, 51 sqrt)
-export func cg::sdop 137
+export func cg::sdop 143
 proof auto rule=func_sig target=cg::sdop lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::sdop slots=1,2 pre=owned post=owned
 Func cg::sdop
@@ -4885,7 +5035,7 @@ _ = Call cg::e4(%2)
 End 0
 
 # rsdop(opc, x, disp): sd<opc> xmm<x>, [r15+disp] (opc 10 is movsd load)
-export func cg::rsdop 138
+export func cg::rsdop 144
 proof auto rule=func_sig target=cg::rsdop lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::rsdop slots=1,2 pre=owned post=owned
 Func cg::rsdop
@@ -4900,7 +5050,7 @@ _ = Call cg::e4(%2)
 End 0
 
 # sdrr(opc, dst, src): sd<opc> xmm<dst>, xmm<src>
-export func cg::sdrr 139
+export func cg::sdrr 145
 proof auto rule=func_sig target=cg::sdrr lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::sdrr slots=1,2 pre=owned post=owned
 Func cg::sdrr
@@ -4914,7 +5064,7 @@ _ = Call cg::e1($c99_mr2)
 End 0
 
 # col_acc(rk, a, opc): lane k&7 of reduction rk: acc = acc <opc> node a (opc 58 add, 5F max, 5D min)
-export func cg::col_acc 140
+export func cg::col_acc 146
 proof auto rule=func_sig target=cg::col_acc lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::col_acc slots=0,1,2 pre=owned post=owned
 Func cg::col_acc
@@ -4933,7 +5083,7 @@ _ = Call cg::eh(0xF20F1101, 4)
 End 0
 
 # col_fold(rk, opc, i): node i = fold of reduction rk (sum: the Rust tree; max/min: a chain)
-export func cg::col_fold 141
+export func cg::col_fold 147
 proof auto rule=func_sig target=cg::col_fold lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::col_fold slots=0,1,2 pre=owned post=owned
 Func cg::col_fold
@@ -4975,7 +5125,7 @@ _ = Call cg::sdst(0, $c113_dr)
 End 0
 
 # col_bin(opc, dst, a, b): dst = a <opc> b (f64, as the SSE2 scalar instruction)
-export func cg::col_bin 142
+export func cg::col_bin 148
 proof auto rule=func_sig target=cg::col_bin lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::col_bin slots=1,2 pre=owned post=owned
 Func cg::col_bin
@@ -4988,7 +5138,7 @@ _ = Call cg::sdst(0, $c114_dr)
 End 0
 
 # col_cmpgt(dst, x, y): dst = (x > y) as 0/1 (ordered: NaN gives 0)
-export func cg::col_cmpgt 143
+export func cg::col_cmpgt 149
 proof auto rule=func_sig target=cg::col_cmpgt lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::col_cmpgt slots=0,1,2 pre=owned post=owned
 Func cg::col_cmpgt
@@ -5003,7 +5153,7 @@ _ = Call cg::stn(RAX, %0)
 End 0
 
 # col_round(mode, dst, a): dst = roundsd(a, mode) (9 floor, 10 ceil)
-export func cg::col_round 144
+export func cg::col_round 150
 proof auto rule=func_sig target=cg::col_round lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::col_round slots=0,1,2 pre=owned post=owned
 Func cg::col_round
@@ -5016,7 +5166,7 @@ _ = Call cg::sdst(0, $c116_dr)
 End 0
 
 # col_initacc(rk, bits): the eight accumulators of reduction rk start at `bits`
-export func cg::col_initacc 145
+export func cg::col_initacc 151
 proof auto rule=func_sig target=cg::col_initacc lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::col_initacc slots=1,2 pre=owned post=owned
 Func cg::col_initacc
@@ -5040,9 +5190,9 @@ End 0
 
 # col_node(i, mode, rk): evaluate node i for the current element. mode 0 runs in the loop, mode 1
 # after it (only reductions behave differently: accumulate in the loop, fold after it).
-export func cg::col_node 146
+export func cg::col_node 152
 proof auto rule=func_sig target=cg::col_node lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=cg::col_node slots=0,1,2,8 pre=owned post=owned
+func_region_effect func=cg::col_node slots=0,1,2,8,11 pre=owned post=owned
 Func cg::col_node
 local %c117_pi = 0
 local %c117_m = 1
@@ -5260,7 +5410,7 @@ End
 End 0
 
 # colfn_has(i): 1 when the Func at node `i` has a RegionColumn or RegionColumnStore in its body
-export func cg::colfn_has 147
+export func cg::colfn_has 153
 proof auto rule=func_sig target=cg::colfn_has lo=1 hi=i64 witness=i64
 func_region_effect func=cg::colfn_has slots=0,2,3 pre=owned post=owned
 Func cg::colfn_has
@@ -5292,7 +5442,7 @@ End %hit
 # element loop), 2 ReduceSum (accumulates in the loop, folds after it). Kind 3 (unsupported): control
 # flow, masks, and f64 min/max/abs/sqrt/floor/ceil/fma/compare; they stop with `unsupported`.
 
-export func cg::colfn_kind 148
+export func cg::colfn_kind 154
 proof auto rule=func_sig target=cg::colfn_kind lo=1 hi=i64 witness=i64
 func_region_effect func=cg::colfn_kind slots=0,2,8 pre=owned post=owned
 Func cg::colfn_kind
@@ -5378,7 +5528,7 @@ End
 End %kind
 
 # colfn_opok(x, first): 1 when absolute node x is a scalar before `first` or an element value
-export func cg::colfn_opok 149
+export func cg::colfn_opok 155
 proof auto rule=func_sig target=cg::colfn_opok lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::colfn_opok slots=0,2,8 pre=owned post=owned
 Func cg::colfn_opok
@@ -5396,7 +5546,7 @@ End
 End %r
 
 # colfn_need(x, fs, first): operand x (function-relative, 0xFFFF = none) must pass colfn_opok
-export func cg::colfn_need 150
+export func cg::colfn_need 156
 proof auto rule=func_sig target=cg::colfn_need lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::colfn_need slots=0,2,8 pre=owned post=owned
 Func cg::colfn_need
@@ -5412,7 +5562,7 @@ End
 End 0
 
 # colfn_check(j, fs, first): the operands of element and reduction node j
-export func cg::colfn_check 151
+export func cg::colfn_check 157
 proof auto rule=func_sig target=cg::colfn_check lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::colfn_check slots=0,2,8 pre=owned post=owned
 Func cg::colfn_check
@@ -5451,9 +5601,9 @@ End
 End 0
 
 # colfn(i): body and End of the columnar Func at node `i` (its Func node is already emitted)
-export func cg::colfn 152
+export func cg::colfn 158
 proof auto rule=func_sig target=cg::colfn lo=1 hi=i64 witness=i64
-func_region_effect func=cg::colfn slots=0,1,2,3,4,5,6,7,8,9,10 pre=owned post=owned
+func_region_effect func=cg::colfn slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
 Func cg::colfn
 local %j = 1
 local %first = 2
@@ -5634,9 +5784,9 @@ _ = Call cg::node($end)
 End 0
 
 # step(i): emit node i, or a whole columnar Func from its Func node; returns the next node index
-export func cg::step 153
+export func cg::step 159
 proof auto rule=func_sig target=cg::step lo=1 hi=i64 witness=i64
-func_region_effect func=cg::step slots=0,1,2,3,4,5,6,7,8,9,10 pre=owned post=owned
+func_region_effect func=cg::step slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
 Func cg::step
 local %nx = 1
 %nx = Add %0 1
@@ -5661,9 +5811,9 @@ End %nx
 
 # ---------------------------------------------------------------- program driver
 # main: .rl image on stdin, ELF executable on stdout
-export func cg::main 154
+export func cg::main 160
 proof auto rule=func_sig target=cg::main lo=0 hi=0 witness=i64
-func_region_effect func=cg::main slots=0,1,2,3,4,5,6,7,8,9,10 pre=owned post=owned
+func_region_effect func=cg::main slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
 $entry = Func cg::main
 local %nn = 0
 local %i = 1
