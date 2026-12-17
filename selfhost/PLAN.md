@@ -206,6 +206,28 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   m3, m3-land, m4, m8b, mcp, merge-origin, pr3, tier0, tools, verify, wasm2. Kept: final, issue
   (dirty), issue2, m56, m7, m8, m8b-mcp (dirty), opt (dirty), opt2 (dirty), x64b (dirty). Branches
   are not deleted.
+- **Final run status (branch final-pr3; work order P0-P11):**
+  | Item | State | Commits | Evidence and what is missing |
+  |---|---|---|---|
+  | P0 hygiene | DONE | d7c29d0 | D2 and D5 applied; audit recorded above |
+  | P1 M4 AArch64 | PARTIAL | (no change) | Structure: 12/12 rows OK. Execution: PENDING-CI (ubuntu-24.04-arm). NOT done: NEON columnar lowering (`v*.2d`, `fmla`, Ln/Exp, ReduceSum); the scalar backend has none |
+  | P2 M6 Windows | NOT DONE | eb9743e (groundwork) | `check_windows.sh` is red: 12 of 12 images are ELF, no PE writer. Missing: PE32+ writer, Win64 runtime (a Win64 port of `rt/sys.S`), `start_win` with UTF-16 argv, VirtualAlloc regions. SELFHOST_PE stays 0 |
+  | P3 M8 | DONE for the gate | de91b38 | m8-runtime merged (sockets, channels, tasks, FFI). `x64` 271 same, 0 different, 0 unsupported (was 249 / 22). `check_m8` 26 same. RUL50-40 is in the 271 |
+  | P4 WP-mcp | PARTIAL | d9ec6ac | `check_mcp` 68 same, 0 different. Missing: T1-T10, T12, `resources/read`, `prompts/get`, JSON escapes. D-1 blocked: no spawn opcode. D-2 blocked: no path-taking tool yet, and no Rust confinement behaviour to take a golden from |
+  | P5 WP-issue | PARTIAL | ea4c205, ca06381 | `check_issue` (no Rust) 53 same, 0 different, 10 unsupported. 9 need `gh` spawn, 1 needs `git` origin lookup. `err_no_origin` needs a directory check. `--file` needs P6. README written. The owner's `SysStat` item: there is no SysStat opcode; a directory check can use `SysOpenAt` with `O_DIRECTORY` |
+  | P6 WP-decompile | NOT DONE | 5dac847 | Goldens from the oracle (221 plain, 221 compact) and a stub: 0 same, 442 not ported. `program_to_rul` is 989 Rust lines, `program_to_compact_rul` 672 |
+  | P7 WP-opt lint | NOT STARTED | - | Needs P6 (`program_to_rul` is called by `lint_program`) |
+  | P8 WP-tier2 | NOT STARTED | - | Depends on P3 tasks and channels, which now exist. Not started in this run |
+  | P9 WP-wasm | DONE for the corpus | 47720d1 | `check_wasm` (no Rust) 50 same, 0 different, 0 not ported. Missing: SysStat (0x76), f64 and columnar opcodes, channels, tasks, sockets, FFI. No oracle for wasm bytes |
+  | P10 WP-verify, WP-cli | PARTIAL | 5a99548 | verifier: `check_vfy` mutants 693 same, 0 diff (was 692 + 1 unsupported). Rule 13 and opcodes 121/106/141: not covered by any golden here. CLI: 13 of 46 cases ported (`check_cli`). `new` needs a directory-create opcode (none). `link` is the linker, WP-shared (M7), out of scope |
+  | P11 WP-bench, WP-tests | NOT STARTED | - | 37 `src/*_tests.rs` and 19 `tests/*.rs` remain. None converted in this run |
+  | D1 CI | DONE as a file | (not pushed) | `selfhost/ci_final.yml.txt`: the x86-build job without the Rust install and `cargo build` steps. The workflow file itself is not pushed (token scope) |
+  | M9 | NOT READY | - | First failing item: P2 (M6). `check_windows.sh` red |
+
+  CI runs still needed (owner): macOS (`macos-latest`, `selfhost/macos_run_ci.sh`), Windows
+  (`windows-latest`, `selfhost/windows_run_ci.sh`; needs P2 first), ARM (`ubuntu-24.04-arm`,
+  `selfhost/aarch64_ci_run.sh`, 12 behaviour rows).
+
 - **M9:** Remove Rust (only after every M8b work package is done): `src/`, `Cargo.toml`, `Cargo.lock`, `tests/*.rs`. Replace
   `.github/workflows/ci.yml` and `release.yml` (cargo-based today) with a selfhost pipeline
   first. `selfhost/golden/regen.sh` may keep using the Rust binary as a one-off tool; delete it
