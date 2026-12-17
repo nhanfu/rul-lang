@@ -21,6 +21,7 @@ rows = [
  ("RANGE 0x2A 0x2F", "%e = Call vf::s_bits()"),
  ("CmpEq $op OP_SHRS", "%e = Call vf::s_shrs()"),
  ("CmpEq $op OP_CMPLTU", "%e = Call vf::s_cmpltu()"),
+ ("CmpEq $op 0x30", "%e = Call vf::s_ringenq()"),
  ("CmpEq $op OP_ASSERT", "%e = Call vf::s_assert()"),
  ("CmpEq $op OP_ARENAIN", "%e = Call vf::s_arin()"),
  ("CmpEq $op OP_ARENASL", "%e = Call vf::s_arsl()"),
