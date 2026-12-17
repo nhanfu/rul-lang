@@ -28,7 +28,7 @@ for t in "$S"/tests/*.rul; do
       else diff=$((diff+1)); echo "DIFF $name: rul run=$want node=$got $(head -n 1 "$d/nerr")"; fi ;;
     w2_*)
       ( cd "$d" && ./build/p < /dev/null > native.out 2>/dev/null ); want=$?
-      "$NODE" "$S/run.js" "$d/p.wasm" < /dev/null > node.out 2> "$d/nerr"; got=$?
+      "$NODE" "$S/run.js" "$d/p.wasm" < /dev/null > "$d/node.out" 2> "$d/nerr"; got=$?
       if [ "$want" = "$got" ] && cmp -s "$d/native.out" "$d/node.out"; then same=$((same+1)); echo "ok   $name: exit $got"
       else diff=$((diff+1)); echo "DIFF $name: native exit=$want node exit=$got"; fi ;;
   esac

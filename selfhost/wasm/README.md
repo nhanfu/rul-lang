@@ -1,7 +1,7 @@
 # WebAssembly backend (`wasm.rul`)
 
 Status: new track, not part of the first self-hosting plan (`selfhost/PLAN.md` put wasm out of scope).
-Added on request. W1 (scalar core) is done; W2 (I/O and regions) is in progress, see the status below.
+Added on request. W1 (scalar core) and W2 (fixed-size regions, SysWrite, SysExit) are done.
 
 ## What it does
 
@@ -35,8 +35,16 @@ CmpLt (0x18), CmpEq (0x19), CmpLtU (0x39), MaskAnd (0x25), MaskOr (0x26), MaskNo
 Loop (0x51), If (0x52), Else (0x53), End (0x54), Br (0x55), BrIf (0x56), Func (0x57), Return (0x58),
 Call (0x59), CallArg (0x5A).
 
-Not yet: Div (0x13), Rem (0x2F) (trap 72), Cast (0x29), loop bound checks (trap 70), regions, SysRead,
-SysWrite, SysExit, SysArgc, SysArgv, and every other opcode (see the W2 list in the status file).
+W2 (done): Cast (0x29, to u8 masks, to i64 is a no-op), RegionLen (0x62), RegionLoad (0x63),
+RegionStore (0x64) on fixed-size regions (`lo == hi`, role `plain`, elem `u8` or `i64`), SysWrite (0x74)
+on fd 1 and 2 through WASI `fd_write`, SysExit (0x78, clamped to 0..63 as in the reference).
+Out-of-bounds region access calls `proc_exit(71)`, as the reference traps with 71.
+
+Not yet (remaining): Div (0x13) and Rem (0x2F) (trap 72), loop bound checks (trap 70), growable
+regions (RegionNew, RegionGrow), `u8:input` and `u8:output` regions (stdin pre-fill and the flush on return),
+SysRead, SysArgc, SysArgv, SysOpenAt, SysClose, SysStat, SysClockGettime, sockets, channels, tasks,
+FFI, RegionMove, RegionDrop, RegionLease, RegionEndLease, BrTable, CallIndirect, ConstDataLen/Load,
+f64 and SIMD opcodes, c_export and shared libraries.
 
 ## Tests
 
@@ -50,11 +58,17 @@ the backend. `w1_*` programs (no I/O, `cap NONE` or `DIVERGE`) must return the s
 `WebAssembly.Module`; with `--result` it prints `Output_i64=<n>`.
 
 Harness: `run.js` provides a minimal WASI preview1 import object written by hand (`fd_write`, `fd_read`,
-`proc_exit`, `args_*`, `environ_*`) because no npm package is available. `proc_exit` is thrown as an
-exception and turned into the process exit code.
+`proc_exit`, `args_*`, `environ_*`) because no npm package is available (`node:wasi` was not used).
+`proc_exit` is thrown as an exception and turned into the process exit code. The module imports only
+`fd_write` and `proc_exit` (indices 0 and 1; Rul function `f` is wasm function `f + 2`) and exports
+`main` and `memory`.
+
+`w2_*` programs are compared on stdout and exit code with the native binary from `rul build`.
 
 ## Known behaviour of the reference
 
 A `cap STDIO` program that returns normally makes the native AOT binary append the i64 result as 8
-little-endian bytes to stdout (see `tests/` and the `io` golden outputs). A program that ends with
-`SysExit` writes no such bytes. `wasm.rul` ends with `SysExit 0` so its own module output is exact.
+little-endian bytes to stdout (see the `io` golden outputs). A program that ends with `SysExit` writes
+no such bytes. The W2 tests therefore all end with `SysExit`. `wasm.rul` ends with `SysExit 0`, so the
+module it writes is exact. The backend does not emit the 8 result bytes on a normal return; that is a
+remaining item. Writing to a growable region with SysWrite is not used by the tests.
