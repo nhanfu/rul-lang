@@ -344,8 +344,8 @@ stdout: `SysWrite(1, ...)` plus `\n`, looping on partial writes (**UNKNOWN** whe
 
 | ID | Question | Why it matters |
 |---|---|---|
-| D-1 | How does Rul spawn processes (gh, git, native binaries)? | T7, T9 run, T12 submit |
-| D-2 | Should `rl_path`, `output_rl_path`, `output_path`, `header_path`, `project_dir` be confined? | Current code is inconsistent (4.4). A confining change needs a failing test first. |
+| D-1 | **DECIDED (owner): allowed.** Spawn only a fixed allowlist (`gh`, `git`, `rul`), never through a shell; argv is an array. | How does Rul spawn processes (gh, git, native binaries)? | T7, T9 run, T12 submit |
+| D-2 | **DECIDED (owner delegated to the implementer): confine.** Every path argument (`rl_path`, `output_rl_path`, `output_path`, `header_path`, `project_dir`) is canonicalized and must stay inside `project_dir`. A failing test comes first. | Current code is inconsistent (4.4). A confining change needs a failing test first. |
 | D-3 | Port the JSON scanner exactly, or use `json_tape`? | Every tool's argument handling |
 | D-4 | Canonicalize without `realpath`/`readlink`? | Confinement (G-1) |
 | D-5 | Keep parent directory creation? | G-2 |
