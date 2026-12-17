@@ -58,7 +58,7 @@ for o in [0x01, 0x03, 0x04, 0x08, 0x09, 0x23, 0x30] + list(range(0x50, 0x54)) + 
 data.append('  K_KFRB = "%s"' % esc(bytes(kfrb)))
 
 fns = []
-slots = ','.join(str(i) for i in range(16))
+slots = ','.join(str(i) for i in range(19))  # 0..15 plus the FFI regions 16..18
 for fid, m in enumerate(re.finditer(r'^(?:\$entry = )?Func (vf::\w+)(?:\s+#\s*\((\d+)\))?\s*$', body, re.M)):
     name, ar = m.group(1), int(m.group(2) or 0)
     hi = '0' if ar == 0 else ','.join(['i64'] * ar)

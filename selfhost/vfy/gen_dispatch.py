@@ -81,6 +81,8 @@ rows = [
  ("CmpEq $op 0x89", "%e = Call vf::s_chrecvval()"),
  ("CmpEq $op 0x8A", "%e = Call vf::s_chclose()"),
  ("CmpEq $op 0x8D", "%e = Call vf::s_tspawn()"),
+ ("CmpEq $op 0x91", "%e = Call vf::s_ffibuf()"),
+ ("CmpEq $op 0x92", "%e = Call vf::s_ffical()"),
  ("CmpEq $op 0x8E", "%e = Call vf::s_tjoin()"),
 ]
 out = ["# dispatch(): run the semantics of the current node; returns its element type (0: void)",
