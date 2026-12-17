@@ -66,7 +66,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   - **Decision (owner): `optimize` (`-O`) byte parity is part of M2.** `selfhost/opt/check_opt.sh`
     at 5db0868: bytes same=204 diff=0; verifier on output accepted=204 rejected=0; semantics
     compared=183 different=0 skipped=21. The owner also decided `ffi_meta` verification is M2.
-- **M3:** Linux x86_64 coverage of the same opcodes in `x64.rul`. Golden: `selfhost/golden/x64`.
+- **M3: DONE.** Linux x86_64 coverage of the same opcodes in `x64.rul`. Golden: `selfhost/golden/x64`.
   Programs that need FFI, sockets, channels, tasks or `c_export` stay as blockers until
   scheduled (see M8).
   - M3 status (branch m3-x64-2, run on the worktree; base c01372f):
@@ -96,9 +96,11 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   XMM6–XMM15), `VirtualAlloc`, and `.dll` export. Test on CI `windows-latest`.
 - **M7:** Shared libraries on Linux x86_64 and AArch64 (`.so`, RLFX v1, C header). Then macOS
   and Windows as M5 and M6 land.
-- **M8:** Remaining runtime features: sockets (epoll, kqueue, WSAPoll), channels, tasks, FFI
-  (`ffi`, `FfiCall`, `FfiBuf`). Required before Rust can be removed if the golden set uses
-  them. Check the golden set first; the blockers are listed in the last report.
+- **M8 (next, after M3 DONE):** Remaining runtime features: sockets (epoll, kqueue, WSAPoll), channels,
+  tasks, FFI (`ffi`, `FfiCall`, `FfiBuf`), and `c_export`. Required before Rust can be removed if the golden
+  set uses them. The 12 x64 blockers at M3 close are the M8 work list:
+  `chan` (RUL50-41, -42, -44), `ffi` (RUL50-45..-50), SysSocket 0x79 (RUL50-38, -39), TaskSpawn 0x8D (RUL50-43).
+  Also unsupported in the verifier corpus: `ffi_meta` verification is done (M2), but FFI runtime is not.
 - **W (WebAssembly backend, now in the main plan):** `selfhost/wasm/wasm.rul` (W1 scalar core, W2 I/O
   and regions) is done on branch `wasm-backend`. Remaining: full opcode coverage, the same golden
   comparison as the other targets, and a WASI or host ABI decision for every `Sys*` op. There is no Rust
