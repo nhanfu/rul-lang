@@ -2433,6 +2433,7 @@ const X21 = 21
 const X22 = 22
 const OP_ARENAINPUT = 0x01
 const OP_CONSTF64 = 0x02
+const OP_FMA = 0x27
 const OP_REDMAX = 0x22
 const LANE_F64X8 = 0x18
 const LANE_F64X1 = 0x11
@@ -2615,8 +2616,37 @@ End
 End
 End 0
 
+# col_dup(vt): broadcast the low f64 of v<vt> to both lanes (dup .2d, d<vt>)
+export func cg::col_dup 105
+proof auto rule=func_sig target=cg::col_dup lo=1 hi=i64 witness=i64
+func_region_effect func=cg::col_dup slots=1,2 pre=owned post=owned
+Func cg::col_dup
+$sh = Shl %0 5
+$w = BitOr 0x4E080400 $sh
+$w2 = BitOr $w %0
+_ = Call cg::e4($w2)
+End 0
+
+# col_opnd(vt, n, o): v<vt> = chunk o (bytes, 0 or 16 or 32 or 48) of node n: a vector operand is
+# loaded (2 lanes), a scalar one is loaded and broadcast
+export func cg::col_opnd 106
+proof auto rule=func_sig target=cg::col_opnd lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::col_opnd slots=0,1,2 pre=owned post=owned
+Func cg::col_opnd
+$s = Call cg::col_slot(%1)
+$ln = Call cg::nlane(%1)
+$isv = CmpEq $ln LANE_F64X8
+If $isv
+  $so = Add $s %2
+  _ = Call cg::qld(%0, $so)
+Else
+  _ = Call cg::dld(%0, $s)
+  _ = Call cg::col_dup(%0)
+End
+End 0
+
 # col_node(i): the code of one node inside the element loop
-export func cg::col_node 105
+export func cg::col_node 107
 proof auto rule=func_sig target=cg::col_node lo=1 hi=i64 witness=i64
 func_region_effect func=cg::col_node slots=0,1,2,8 pre=owned post=owned
 Func cg::col_node
@@ -2675,12 +2705,6 @@ If $is_cf
 End
 $is_mul = CmpEq %op OP_MUL
 If $is_mul
-  $sa0 = Call cg::col_slot(%a)
-  $sb0 = Call cg::col_slot(%b)
-  $la = Call cg::nlane(%a)
-  $lb = Call cg::nlane(%b)
-  $va = CmpEq $la LANE_F64X8
-  $vb = CmpEq $lb LANE_F64X8
   $nov = CmpEq %lane LANE_F64X8
   $novm = MaskNot $nov
   If $novm
@@ -2692,23 +2716,38 @@ If $is_mul
   $kd2 = CmpEq %k 4
   BrIf $kd2 1
   %o = Shl %k 4
-  $oa = Add $sa0 %o
-  $ob = Add $sb0 %o
   $os = Add %s %o
-  If $va
-    _ = Call cg::qld(0, $oa)
-  Else
-    _ = Call cg::dld(0, $sa0)
-    _ = Call cg::e4(0x4E080400)
-  End
-  If $vb
-    _ = Call cg::qld(1, $ob)
-  Else
-    _ = Call cg::dld(1, $sb0)
-    _ = Call cg::e4(0x4E080421)
-  End
+  _ = Call cg::col_opnd(0, %a, %o)
+  _ = Call cg::col_opnd(1, %b, %o)
   _ = Call cg::e4(0x6E61DC00)
   _ = Call cg::qst(0, $os)
+  %k = Add %k 1
+  Br 0
+  End
+  End
+  %done = 1
+End
+$is_fma = CmpEq %op OP_FMA
+If $is_fma
+  $nov_f = CmpEq %lane LANE_F64X8
+  $novf = MaskNot $nov_f
+  If $novf
+    _ = Call cg::bad_shape(%op)
+  End
+  $fb = BitAnd %b 0xFFFF
+  $fc = ShrU %b 16
+  %k = 0
+  Block
+  Loop
+  $kd4 = CmpEq %k 4
+  BrIf $kd4 1
+  %o = Shl %k 4
+  $os4 = Add %s %o
+  _ = Call cg::col_opnd(0, $fc, %o)
+  _ = Call cg::col_opnd(1, %a, %o)
+  _ = Call cg::col_opnd(2, $fb, %o)
+  _ = Call cg::e4(0x4E62CC20)
+  _ = Call cg::qst(0, $os4)
   %k = Add %k 1
   Br 0
   End
@@ -2749,7 +2788,7 @@ End
 End 0
 
 # col_loop(nn): the element loop: the body is the nodes in order, x20 += 8 until x20 >= x21
-export func cg::col_loop 106
+export func cg::col_loop 108
 proof auto rule=func_sig target=cg::col_loop lo=1 hi=i64 witness=i64
 func_region_effect func=cg::col_loop slots=0,1,2,8 pre=owned post=owned
 Func cg::col_loop
@@ -2774,7 +2813,7 @@ End 0
 
 # col_fold(nn): ReduceMax folds its 8 lanes into lane 0 (fmaxnm tree, then fmaxnmp); the output word
 # is loaded into x0 for start
-export func cg::col_fold 107
+export func cg::col_fold 109
 proof auto rule=func_sig target=cg::col_fold lo=1 hi=i64 witness=i64
 func_region_effect func=cg::col_fold slots=0,1,2,8 pre=owned post=owned
 Func cg::col_fold
@@ -2819,7 +2858,7 @@ _ = Call cg::ldsp(X0, $os)
 End 0
 
 # col_body(nn): the columnar body of a program with an arena (called by main in place of the node loop)
-export func cg::col_body 108
+export func cg::col_body 110
 proof auto rule=func_sig target=cg::col_body lo=1 hi=i64 witness=i64
 func_region_effect func=cg::col_body slots=0,1,2,8,9 pre=owned post=owned
 Func cg::col_body
@@ -2858,7 +2897,7 @@ const MACHO_HDR_LEN = 888
 
 
 # cstart(): offset of the first code byte (after the reserved header area)
-export func cg::cstart 109
+export func cg::cstart 111
 proof auto rule=func_sig target=cg::cstart lo=0 hi=0 witness=i64
 func_region_effect func=cg::cstart slots=2 pre=owned post=owned
 Func cg::cstart
@@ -2872,7 +2911,7 @@ End
 End %r
 
 # imp_name(code): the libSystem symbol name of GOT code `code`, with its NUL
-export func cg::imp_name 110
+export func cg::imp_name 112
 proof auto rule=func_sig target=cg::imp_name lo=1 hi=i64 witness=i64
 func_region_effect func=cg::imp_name slots=1,2 pre=owned post=owned
 Func cg::imp_name
@@ -2900,7 +2939,7 @@ _ = Call cg::e1(0)
 End 0
 
 # bind_one(code, slot): one BIND_OPCODE sequence for the GOT slot `slot` (ordinal 1, libSystem)
-export func cg::bind_one 111
+export func cg::bind_one 113
 proof auto rule=func_sig target=cg::bind_one lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::bind_one slots=1,2 pre=owned post=owned
 Func cg::bind_one
@@ -2917,7 +2956,7 @@ End 0
 # blob_write(codesig, nslots, blob, text): the SuperBlob and CodeDirectory (big-endian) at
 # `codesig`, identifier "rul_out", and `nslots` zero hash slots. The output position ends at
 # codesig + blob. codeLimit is codesig; execSegLimit is the __TEXT size `text`.
-export func cg::blob_write 112
+export func cg::blob_write 114
 proof auto rule=func_sig target=cg::blob_write lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::blob_write slots=1,2 pre=owned post=owned
 Func cg::blob_write
@@ -2961,7 +3000,7 @@ End 0
 
 # sign_pages(codesig, nslots, text): the SHA-256 of each 4 KiB page of the file before `codesig`,
 # into the CodeDirectory hash slots (offset codesig + 20 + 96 + 32 * page)
-export func cg::sign_pages 113
+export func cg::sign_pages 115
 proof auto rule=func_sig target=cg::sign_pages lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::sign_pages slots=1,2,9 pre=owned post=owned
 Func cg::sign_pages
@@ -2994,7 +3033,7 @@ End 0
 # data (cl bytes) at ro; the bytes are already in the output buffer. Appends the segments, the
 # link-edit data and the code signature, then writes the header at offset 0. Leaves the output
 # position at the end of the file.
-export func cg::macho_finish 114
+export func cg::macho_finish 116
 proof auto rule=func_sig target=cg::macho_finish lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::macho_finish slots=1,2,9 pre=owned post=owned
 Func cg::macho_finish
@@ -3279,7 +3318,7 @@ End 0
 
 # start(len): the process entry. Calls the program body (patched by finish), then writes the
 # 8-byte result from x0 to stdout and exits 0. `len` is the byte count written.
-export func cg::start 115
+export func cg::start 117
 proof auto rule=func_sig target=cg::start lo=1 hi=i64 witness=i64
 func_region_effect func=cg::start slots=1,2,9 pre=owned post=owned
 Func cg::start
@@ -3308,7 +3347,7 @@ _ = Call cg::trap(0)
 End 0
 
 # finish(code_end, rodata): ELF header, program headers (e_machine 183), entry and call patches
-export func cg::finish 116
+export func cg::finish 118
 proof auto rule=func_sig target=cg::finish lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::finish slots=0,1,2,3,4,8 pre=owned post=owned
 Func cg::finish
@@ -3386,7 +3425,7 @@ End
 End 0
 
 # main: .rl image on stdin, ELF executable on stdout
-export func cg::main 117
+export func cg::main 119
 proof auto rule=func_sig target=cg::main lo=0 hi=0 witness=i64
 func_region_effect func=cg::main slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
 $entry = Func cg::main

@@ -17,6 +17,7 @@ const X21 = 21
 const X22 = 22
 const OP_ARENAINPUT = 0x01
 const OP_CONSTF64 = 0x02
+const OP_FMA = 0x27
 const OP_REDMAX = 0x22
 const LANE_F64X8 = 0x18
 const LANE_F64X1 = 0x11
@@ -199,6 +200,35 @@ End
 End
 End 0
 
+# col_dup(vt): broadcast the low f64 of v<vt> to both lanes (dup .2d, d<vt>)
+export func cg::col_dup 0
+proof auto rule=func_sig target=cg::col_dup lo=1 hi=i64 witness=i64
+func_region_effect func=cg::col_dup slot=none pre=owned post=owned
+Func cg::col_dup
+$sh = Shl %0 5
+$w = BitOr 0x4E080400 $sh
+$w2 = BitOr $w %0
+_ = Call cg::e4($w2)
+End 0
+
+# col_opnd(vt, n, o): v<vt> = chunk o (bytes, 0 or 16 or 32 or 48) of node n: a vector operand is
+# loaded (2 lanes), a scalar one is loaded and broadcast
+export func cg::col_opnd 0
+proof auto rule=func_sig target=cg::col_opnd lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::col_opnd slots=1,2 pre=owned post=owned
+Func cg::col_opnd
+$s = Call cg::col_slot(%1)
+$ln = Call cg::nlane(%1)
+$isv = CmpEq $ln LANE_F64X8
+If $isv
+  $so = Add $s %2
+  _ = Call cg::qld(%0, $so)
+Else
+  _ = Call cg::dld(%0, $s)
+  _ = Call cg::col_dup(%0)
+End
+End 0
+
 # col_node(i): the code of one node inside the element loop
 export func cg::col_node 0
 proof auto rule=func_sig target=cg::col_node lo=1 hi=i64 witness=i64
@@ -259,12 +289,6 @@ If $is_cf
 End
 $is_mul = CmpEq %op OP_MUL
 If $is_mul
-  $sa0 = Call cg::col_slot(%a)
-  $sb0 = Call cg::col_slot(%b)
-  $la = Call cg::nlane(%a)
-  $lb = Call cg::nlane(%b)
-  $va = CmpEq $la LANE_F64X8
-  $vb = CmpEq $lb LANE_F64X8
   $nov = CmpEq %lane LANE_F64X8
   $novm = MaskNot $nov
   If $novm
@@ -276,23 +300,38 @@ If $is_mul
   $kd2 = CmpEq %k 4
   BrIf $kd2 1
   %o = Shl %k 4
-  $oa = Add $sa0 %o
-  $ob = Add $sb0 %o
   $os = Add %s %o
-  If $va
-    _ = Call cg::qld(0, $oa)
-  Else
-    _ = Call cg::dld(0, $sa0)
-    _ = Call cg::e4(0x4E080400)
-  End
-  If $vb
-    _ = Call cg::qld(1, $ob)
-  Else
-    _ = Call cg::dld(1, $sb0)
-    _ = Call cg::e4(0x4E080421)
-  End
+  _ = Call cg::col_opnd(0, %a, %o)
+  _ = Call cg::col_opnd(1, %b, %o)
   _ = Call cg::e4(0x6E61DC00)
   _ = Call cg::qst(0, $os)
+  %k = Add %k 1
+  Br 0
+  End
+  End
+  %done = 1
+End
+$is_fma = CmpEq %op OP_FMA
+If $is_fma
+  $nov_f = CmpEq %lane LANE_F64X8
+  $novf = MaskNot $nov_f
+  If $novf
+    _ = Call cg::bad_shape(%op)
+  End
+  $fb = BitAnd %b 0xFFFF
+  $fc = ShrU %b 16
+  %k = 0
+  Block
+  Loop
+  $kd4 = CmpEq %k 4
+  BrIf $kd4 1
+  %o = Shl %k 4
+  $os4 = Add %s %o
+  _ = Call cg::col_opnd(0, $fc, %o)
+  _ = Call cg::col_opnd(1, %a, %o)
+  _ = Call cg::col_opnd(2, $fb, %o)
+  _ = Call cg::e4(0x4E62CC20)
+  _ = Call cg::qst(0, $os4)
   %k = Add %k 1
   Br 0
   End
