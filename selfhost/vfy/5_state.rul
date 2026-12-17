@@ -1,0 +1,421 @@
+# ---------------------------------------------------------------- verifier state helpers
+
+# m_elem(i): element type of node `i` (0 for a void node)
+Func vf::m_elem  # (1)
+$f = Call vf::m_flags(%0)
+$e = ShrU $f 8
+End $e
+
+# m_put(i, elem): record the metadata of node `i` from the semantics result and the
+# G_MFLAGS / G_MCONST / G_MUB globals
+Func vf::m_put  # (2)
+local %f = 2
+$o = Mul %0 3
+$x = RegionLoad i64x1 2 G_MFLAGS
+$hi = Shl %1 8
+%f = BitOr $x $hi
+$v = CmpEq %1 0
+If $v
+  %f = BitOr %f M_VOID
+Else
+  %f = BitOr %f M_VIS
+End
+RegionStore i64x1 3 $o %f
+$o1 = Add $o 1
+$c = RegionLoad i64x1 2 G_MCONST
+RegionStore i64x1 3 $o1 $c
+$o2 = Add $o 2
+$u = RegionLoad i64x1 2 G_MUB
+RegionStore i64x1 3 $o2 $u
+End 0
+
+# node(): index of the node being verified
+Func vf::node  # (0)
+$v = RegionLoad i64x1 2 G_NODE
+End $v
+
+# cf(off, len): InvalidControlFlow("<msg>") at the current node
+Func vf::cf  # (2)
+$n = Call vf::node()
+_ = Call vf::e_cf($n, %0, %1)
+End 0
+
+# nz(v): 1 when v != 0
+Func vf::nz  # (1)
+$z = CmpEq %0 0
+$m = MaskNot $z
+$v = Cast i64x1 $m
+End $v
+
+# pure(): the node must carry a pure token
+Func vf::pure  # (0)
+$t = RegionLoad i64x1 2 G_TOK
+$m = ShrU $t 30
+$ok = CmpEq $m 0
+$bad = MaskNot $ok
+If $bad
+  _ = Call vf::cf(@"structured control-flow and local instructions must carry pure token mode")
+End
+End 0
+
+# need(actual, expected): ElementTypeMismatch { expected, actual } unless equal
+Func vf::need  # (2)
+$ok = CmpEq %0 %1
+$bad = MaskNot $ok
+If $bad
+  $n = Call vf::node()
+  _ = Call vf::e_elem($n, %1, %0)
+End
+End 0
+
+# wid(): the node's lane must be scalar
+Func vf::wid  # (0)
+$w = RegionLoad i64x1 2 G_WIDTH
+$ok = CmpEq $w 1
+$bad = MaskNot $ok
+If $bad
+  $n = Call vf::node()
+  _ = Call vf::e_col($n)
+End
+End 0
+
+# lane(e): the node's lane must be scalar `e` (element checked first)
+Func vf::lane  # (1)
+$l = RegionLoad i64x1 2 G_ELEM
+_ = Call vf::need($l, %0)
+_ = Call vf::wid()
+End 0
+
+# opnd(raw): resolve operand `raw` of the current node to an absolute node index, the way
+# `get_prior_meta` does
+Func vf::opnd  # (1)
+local %abs = 1
+%abs = Add %0 0
+$node = Call vf::node()
+$cf = RegionLoad i64x1 2 G_CURF
+$infn = CmpLt 0 $cf
+If $infn
+  $z = CmpEq %0 0
+  If $z
+    _ = Call vf::cf(@"relative operand 0 names the enclosing Func node and is not a value")
+  End
+  $fs = RegionLoad i64x1 2 G_FSTART
+  %abs = Add $fs %0
+End
+$lt = CmpLt %abs $node
+$ge = MaskNot $lt
+If $ge
+  _ = Call vf::e_f1($node, K_N_NTE.off, K_N_NTE.len, %0)
+End
+$f = Call vf::m_flags(%abs)
+$v = BitAnd $f M_VOID
+$isv = CmpEq $v M_VOID
+If $isv
+  _ = Call vf::cf(@"void control-flow instruction cannot be used as an SSA value operand")
+End
+$s = BitAnd $f M_VIS
+$hid = CmpEq $s 0
+If $hid
+  _ = Call vf::e_f1($node, K_N_SVE.off, K_N_SVE.len, %0)
+End
+End %abs
+
+# ge(raw): element type of operand `raw`
+Func vf::ge  # (1)
+$a = Call vf::opnd(%0)
+$e = Call vf::m_elem($a)
+End $e
+
+# gx(raw, e): operand `raw` must have element type `e`; returns its absolute index
+Func vf::gx  # (2)
+$a = Call vf::opnd(%0)
+$e = Call vf::m_elem($a)
+_ = Call vf::need($e, %1)
+End $a
+
+# is_int(e): 1 for I64 and U8
+Func vf::is_int  # (1)
+$a = CmpEq %0 E_I64
+$b = CmpEq %0 E_U8
+$m = MaskOr $a $b
+$v = Cast i64x1 $m
+End $v
+
+# reach(): 1 when the current point is reachable
+Func vf::reach  # (0)
+$v = RegionLoad i64x1 2 G_REACH
+End $v
+
+# ---------------------------------------------------------------- regions
+
+# rdecl(slot): the region slot must be declared; returns the slot
+Func vf::rdecl  # (1)
+$lo = CmpLt %0 64
+If $lo
+  $p = Call vf::rd_get(%0, 0)
+  $ok = CmpEq $p 1
+  If $ok
+    Return %0
+  End
+End
+$n = Call vf::node()
+_ = Call vf::e_n1($n, K_N_UREG.off, K_N_UREG.len, %0)
+End %0
+
+# foot(slot): inside a Func the slot must be in the function's footprint
+Func vf::foot  # (1)
+$cf = RegionLoad i64x1 2 G_CURF
+$infn = CmpLt 0 $cf
+If $infn
+  $fid = Sub $cf 1
+  $dom = Call vf::fn_get($fid, FN_DOM)
+  $b = Call vf::bit(%0)
+  $x = BitAnd $dom $b
+  $out = CmpEq $x 0
+  If $out
+    $n = Call vf::node()
+    _ = Call vf::e_slot($n, 5, %0)
+  End
+End
+End 0
+
+# rread(slot): a reachable read needs the region owned or leased
+Func vf::rread  # (1)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+$o = RegionLoad i64x1 2 G_ROWN
+$l = RegionLoad i64x1 2 G_RLEASE
+$ol = BitOr $o $l
+$b = Call vf::bit(%0)
+$x = BitAnd $ol $b
+$gone = CmpEq $x 0
+If $gone
+  $n = Call vf::node()
+  _ = Call vf::e_slot($n, 4, %0)
+End
+End 0
+
+# mut_bits(slot): the region must not be leased and must be owned
+Func vf::mut_bits  # (1)
+$b = Call vf::bit(%0)
+$l = RegionLoad i64x1 2 G_RLEASE
+$xl = BitAnd $l $b
+$isl = CmpEq $xl 0
+$leased = MaskNot $isl
+If $leased
+  $n = Call vf::node()
+  _ = Call vf::e_slot($n, 3, %0)
+End
+$o = RegionLoad i64x1 2 G_ROWN
+$xo = BitAnd $o $b
+$gone = CmpEq $xo 0
+If $gone
+  $n2 = Call vf::node()
+  _ = Call vf::e_slot($n2, 4, %0)
+End
+End 0
+
+# rmut(slot): a reachable mutation needs the region owned and not leased
+Func vf::rmut  # (1)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+_ = Call vf::mut_bits(%0)
+End 0
+
+# ---------------------------------------------------------------- proofs
+
+# rproof(k): table index of node-relative proof `k` in the active window, or -1
+Func vf::rproof  # (1)
+local %base = 1
+local %wl = 2
+$cf = RegionLoad i64x1 2 G_CURF
+$np = RegionLoad i64x1 2 G_NP
+$infn = CmpLt 0 $cf
+If $infn
+  $fid = Sub $cf 1
+  %base = Call vf::fn_get($fid, FN_WBASE)
+  %wl = Call vf::fn_get($fid, FN_WLEN)
+Else
+  %wl = Add $np 0
+  $big = CmpLt 255 $np
+  If $big
+    %wl = Add 255 0
+  End
+End
+$z = CmpEq %0 0
+$over = CmpLt %wl %0
+$no = MaskOr $z $over
+If $no
+  Return -1
+End
+$i = Add %base %0
+$idx = Sub $i 1
+$in = CmpLt $idx $np
+$out = MaskNot $in
+If $out
+  Return -1
+End
+End $idx
+
+# ---------------------------------------------------------------- scopes and frames
+
+# scope_push(i): record value node `i` in the innermost open block
+Func vf::scope_push  # (1)
+$csp = RegionLoad i64x1 2 G_CSP
+$none = CmpEq $csp 0
+If $none
+  Return 0
+End
+$s = RegionLoad i64x1 2 G_SSP
+RegionStore i64x1 4 $s %0
+$s1 = Add $s 1
+RegionStore i64x1 2 G_SSP $s1
+End 0
+
+# seal(t): hide the values defined in frame `t` since it opened (or since its Else)
+Func vf::seal  # (1)
+local %j = 1
+%j = Call vf::cf_get(%0, F_SCOPE)
+$end = RegionLoad i64x1 2 G_SSP
+Block
+Loop
+$go = CmpLt %j $end
+$st = MaskNot $go
+BrIf $st 1
+$i = RegionLoad i64x1 4 %j
+$f = Call vf::m_flags($i)
+$keep = BitAnd $f -9
+_ = Call vf::m_set_flags($i, $keep)
+%j = Add %j 1
+Br 0
+End
+End
+$s = Call vf::cf_get(%0, F_SCOPE)
+RegionStore i64x1 2 G_SSP $s
+End 0
+
+# push_frame(kind): open a control frame at the current node; returns its stack index
+Func vf::push_frame  # (1)
+$t = RegionLoad i64x1 2 G_CSP
+$need = Add $t 1
+$words = Mul $need F_SIZE
+$have = RegionLen 5
+$short = CmpLt $have $words
+If $short
+  _ = RegionGrow 5 F_SIZE
+End
+$n = Call vf::node()
+_ = Call vf::cf_set($t, F_KIND, %0)
+_ = Call vf::cf_set($t, F_HDR, $n)
+_ = Call vf::cf_set($t, F_RES, 0)
+_ = Call vf::cf_set($t, F_RLANE, 0)
+$init = RegionLoad i64x1 2 G_LINIT
+_ = Call vf::cf_set($t, F_EINIT, $init)
+$r = RegionLoad i64x1 2 G_REACH
+_ = Call vf::cf_set($t, F_EREACH, $r)
+$o = RegionLoad i64x1 2 G_ROWN
+_ = Call vf::cf_set($t, F_EOWN, $o)
+$l = RegionLoad i64x1 2 G_RLEASE
+_ = Call vf::cf_set($t, F_ELEASE, $l)
+_ = Call vf::cf_set($t, F_BRJOIN, 0)
+_ = Call vf::cf_set($t, F_HASEXIT, 0)
+_ = Call vf::cf_set($t, F_XINIT, 0)
+_ = Call vf::cf_set($t, F_XOWN, 0)
+_ = Call vf::cf_set($t, F_XLEASE, 0)
+$pl = RegionLoad i64x1 2 G_INLOOP
+_ = Call vf::cf_set($t, F_PREVLOOP, $pl)
+$s = RegionLoad i64x1 2 G_SSP
+_ = Call vf::cf_set($t, F_SCOPE, $s)
+RegionStore i64x1 2 G_CSP $need
+End $t
+
+# join(t, init, own, lease): `join_control_exit` of frame `t` with the given state
+Func vf::join  # (4)
+$has = Call vf::cf_get(%0, F_HASEXIT)
+$first = CmpEq $has 0
+If $first
+  _ = Call vf::cf_set(%0, F_HASEXIT, 1)
+  _ = Call vf::cf_set(%0, F_XINIT, %1)
+  _ = Call vf::cf_set(%0, F_XOWN, %2)
+  _ = Call vf::cf_set(%0, F_XLEASE, %3)
+  Return 0
+End
+$xi = Call vf::cf_get(%0, F_XINIT)
+$ni = BitAnd $xi %1
+_ = Call vf::cf_set(%0, F_XINIT, $ni)
+$xo = Call vf::cf_get(%0, F_XOWN)
+$xl = Call vf::cf_get(%0, F_XLEASE)
+$so = CmpEq $xo %2
+$sl = CmpEq $xl %3
+$same = MaskAnd $so $sl
+$diff = MaskNot $same
+If $diff
+  RegionStore i64x1 2 G_E1 $xo
+  RegionStore i64x1 2 G_E2 $xl
+  RegionStore i64x1 2 G_E3 %2
+  RegionStore i64x1 2 G_E4 %3
+  $n = Call vf::node()
+  _ = Call vf::e_ts($n, 0)
+End
+End 0
+
+# join_cur(t): join frame `t` with the current state
+Func vf::join_cur  # (1)
+$i = RegionLoad i64x1 2 G_LINIT
+$o = RegionLoad i64x1 2 G_ROWN
+$l = RegionLoad i64x1 2 G_RLEASE
+_ = Call vf::join(%0, $i, $o, $l)
+End 0
+
+# loop_inv(t): the region state must match the loop entry of frame `t`
+Func vf::loop_inv  # (1)
+$eo = Call vf::cf_get(%0, F_EOWN)
+$el = Call vf::cf_get(%0, F_ELEASE)
+$o = RegionLoad i64x1 2 G_ROWN
+$l = RegionLoad i64x1 2 G_RLEASE
+$so = CmpEq $eo $o
+$sl = CmpEq $el $l
+$same = MaskAnd $so $sl
+$diff = MaskNot $same
+If $diff
+  $n = Call vf::node()
+  _ = Call vf::ts4($n, 1, $eo, $el)
+End
+End 0
+
+# restore(t): go back to the entry state of frame `t` (locals, regions)
+Func vf::restore  # (1)
+$i = Call vf::cf_get(%0, F_EINIT)
+RegionStore i64x1 2 G_LINIT $i
+$o = Call vf::cf_get(%0, F_EOWN)
+RegionStore i64x1 2 G_ROWN $o
+$l = Call vf::cf_get(%0, F_ELEASE)
+RegionStore i64x1 2 G_RLEASE $l
+End 0
+
+# post_check(fid): a reachable Func exit must match the function's post state
+Func vf::post_check  # (1)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+$po = Call vf::fn_get(%0, FN_POSTO)
+$pl = Call vf::fn_get(%0, FN_POSTL)
+$o = RegionLoad i64x1 2 G_ROWN
+$l = RegionLoad i64x1 2 G_RLEASE
+$so = CmpEq $po $o
+$sl = CmpEq $pl $l
+$same = MaskAnd $so $sl
+$diff = MaskNot $same
+If $diff
+  $n = Call vf::node()
+  _ = Call vf::ts4($n, 0, $po, $pl)
+End
+End 0

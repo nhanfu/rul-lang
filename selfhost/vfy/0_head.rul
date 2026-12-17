@@ -1,0 +1,225 @@
+# selfhost/vfy.rul: the verifier of the Rul compiler, written in Rul.
+#
+# Port of `verify_program` (src/verifier.rs) for the scalar core that the selfhost sources
+# use: function programs and top-level programs without arenas, with i64 / u8 / mask / f64
+# scalars, locals, Block / Loop / If / Else / Br / BrIf, Func / Call / CallArg / Return,
+# growable regions, constant data, and SysArgc / SysArgv / SysRead / SysWrite / SysExit.
+#
+# Reads one `.rl` image on stdin. When the image verifies, it is copied unchanged to stdout
+# (exit code 0), so the verifier can sit in a pipe between the assembler and the backend.
+# Otherwise the first error is printed on stderr exactly like the Rust verifier prints it,
+# `verify error at node #<n>: <VerifyErrorKind as Debug>`, and the exit code is 1.
+# Images that use a feature outside the ported core print `ERR unsupported <what>` and exit
+# with code 2; a malformed image prints `ERR malformed image` and exits with code 3.
+#
+# Regions: 0 = input image, 1 = message buffer, 2 = globals and per-local slot types,
+# 3 = node metadata (3 words per node: flags, constant value, non-negative upper bound),
+# 4 = scope stack (node indices of values defined in open blocks), 5 = control stack
+# (F_SIZE words per frame), 6 = functions (FN_SIZE words per func id), 7 = region
+# declarations (4 words per slot, then max_len per slot), 8 = constant data segments (3 words per seg id),
+# 9 = link_meta entries (4 words per entry).
+
+cap STDIO|DIVERGE
+default fg=0 pol=l1
+
+proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
+proof 2 rule=region_decl target=1 lo=0 hi=65536 witness=u8:plain
+proof 3 rule=region_decl target=2 lo=256 hi=256 witness=i64:plain
+proof 4 rule=region_decl target=3 lo=0 hi=3000000 witness=i64:plain
+proof 5 rule=region_decl target=4 lo=0 hi=1000000 witness=i64:plain
+proof 6 rule=region_decl target=5 lo=0 hi=1048576 witness=i64:plain
+proof 7 rule=region_decl target=6 lo=0 hi=1048576 witness=i64:plain
+proof 8 rule=region_decl target=7 lo=320 hi=320 witness=i64:plain
+proof 9 rule=region_decl target=8 lo=0 hi=1000000 witness=i64:plain
+proof 10 rule=region_decl target=9 lo=0 hi=16384 witness=i64:plain
+
+# element types and capabilities
+const E_F64 = 1
+const E_I64 = 2
+const E_MASK = 3
+const E_U8 = 5
+const CAP_DIVERGE = 8
+const CAP_FS_READ = 16
+const CAP_FS_WRITE = 32
+const CAP_NET = 64
+const CAP_STDIO = 256
+const SENT = 65535
+const MAGIC = 5002578
+const LINK_MAGIC = 1263357010
+const FNV_BASIS = -3750763034362895579
+const FNV_PRIME = 1099511628211
+const G_NIMP = 19
+const G_FIMP = 49
+const G_IMPREG = 54
+
+# opcodes
+const OP_CONSTF64 = 0x02
+const OP_CONSTI64 = 0x05
+const OP_LOCALGET = 0x06
+const OP_LOCALSET = 0x07
+const OP_CDLEN = 0x08
+const OP_CDLOAD = 0x09
+const OP_ADD = 0x10
+const OP_DIV = 0x13
+const OP_CMPGT = 0x14
+const OP_SELZERO = 0x15
+const OP_MIN = 0x16
+const OP_MAX = 0x17
+const OP_CMPLT = 0x18
+const OP_CMPEQ = 0x19
+const OP_ABS = 0x1A
+const OP_EXP = 0x1F
+const OP_MASKAND = 0x25
+const OP_MASKOR = 0x26
+const OP_FMA = 0x27
+const OP_MASKNOT = 0x28
+const OP_CAST = 0x29
+const OP_BITAND = 0x2A
+const OP_SHRU = 0x2E
+const OP_REM = 0x2F
+const OP_SHRS = 0x38
+const OP_CMPLTU = 0x39
+const OP_ASSERT = 0x40
+const OP_BLOCK = 0x50
+const OP_LOOP = 0x51
+const OP_IF = 0x52
+const OP_ELSE = 0x53
+const OP_END = 0x54
+const OP_BR = 0x55
+const OP_BRIF = 0x56
+const OP_FUNC = 0x57
+const OP_RETURN = 0x58
+const OP_CALL = 0x59
+const OP_CALLARG = 0x5A
+const OP_RNEW = 0x60
+const OP_RGROW = 0x61
+const OP_RLEN = 0x62
+const OP_RLOAD = 0x63
+const OP_RSTORE = 0x64
+const OP_RFREE = 0x65
+const OP_RLEASE = 0x66
+const OP_RENDLEASE = 0x67
+const OP_RMOVE = 0x68
+const OP_RDROP = 0x69
+const OP_ARGC = 0x70
+const OP_ARGV = 0x71
+const OP_READ = 0x73
+const OP_WRITE = 0x74
+const OP_EXIT = 0x78
+
+# proof rules
+const R_BLOCKSIG = 3
+const R_LOOPBOUND = 4
+const R_FUNCSIG = 5
+const R_REGIONDECL = 6
+const R_RIDX = 7
+const R_EFFECT = 8
+const R_CDSEG = 9
+const R_CDIDX = 10
+const R_PROOFBASE = 14
+
+# control frame kinds
+const K_FUNC = 1
+const K_BLOCK = 2
+const K_LOOP = 3
+const K_IF = 4
+const K_IFELSE = 5
+
+# control frame fields (F_SIZE words per frame in region 5)
+const F_SIZE = 16
+const F_KIND = 0
+const F_HDR = 1
+const F_RES = 2
+const F_EINIT = 3
+const F_EREACH = 4
+const F_EOWN = 5
+const F_ELEASE = 6
+const F_BRJOIN = 7
+const F_HASEXIT = 8
+const F_XINIT = 9
+const F_XOWN = 10
+const F_XLEASE = 11
+const F_PREVLOOP = 12
+const F_SCOPE = 13
+const F_RLANE = 14
+
+# function table fields (FN_SIZE words per func id in region 6)
+const FN_SIZE = 16
+const FN_SIG = 0
+const FN_ARITY = 1
+const FN_PARAMS = 2
+const FN_RET = 3
+const FN_ANY = 4
+const FN_NONE = 5
+const FN_DOM = 6
+const FN_PREO = 7
+const FN_PREL = 8
+const FN_POSTO = 9
+const FN_POSTL = 10
+const FN_WBASE = 11
+const FN_WLEN = 12
+const FN_WSEEN = 13
+const FN_IMPORT = 14
+
+# node metadata flags (word 0 of 3 in region 3)
+const M_VOID = 1
+const M_CONST = 2
+const M_UB = 4
+const M_VIS = 8
+
+# globals (region 2); local slot types live at G_LT + slot
+const G_ERRL = 0
+const G_LEN = 1
+const G_CAP = 2
+const G_NA = 3
+const G_NP = 4
+const G_NN = 5
+const G_OUT = 6
+const G_CDL = 7
+const G_LKL = 8
+const G_FFL = 9
+const G_EXL = 10
+const G_POFF = 11
+const G_NOFF = 12
+const G_CDOFF = 13
+const G_LKOFF = 14
+const G_NF = 15
+const G_NSEG = 16
+const G_DECL = 17
+const G_NLK = 18
+const G_NODE = 20
+const G_OP = 21
+const G_ELEM = 22
+const G_WIDTH = 23
+const G_PROOF = 24
+const G_TOK = 25
+const G_INA = 26
+const G_INB = 27
+const G_LINIT = 30
+const G_REACH = 31
+const G_ROWN = 32
+const G_RLEASE = 33
+const G_CURF = 34
+const G_FSTART = 35
+const G_NEXTF = 36
+const G_CSP = 37
+const G_SSP = 38
+const G_PEND = 39
+const G_PNODE = 40
+const G_PA2 = 41
+const G_PA3 = 42
+const G_DONE = 43
+const G_LASTF = 44
+const G_LASTS = 45
+const G_HASFN = 46
+const G_SEENTOP = 47
+const G_INLOOP = 48
+const G_MELEM = 50
+const G_MFLAGS = 51
+const G_MCONST = 52
+const G_MUB = 53
+const G_E1 = 60
+const G_E2 = 61
+const G_E3 = 62
+const G_E4 = 63
+const G_LT = 64

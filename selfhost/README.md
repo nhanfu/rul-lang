@@ -8,9 +8,10 @@ reference: each ported part must produce the same bytes as its Rust counterpart.
 | `.rl` reader | `rl_reader.rul` | `RulProgram::from_rl_bytes` in `src/bytecode.rs` | `tests/selfhost_rl_reader.rs` |
 | x86_64 Linux backend | `x64.rul` | `src/aot.rs` (behaviour of the built binaries) | `selfhost/check_x64.sh` |
 | `.rul` assembler | `asm.rul` (from `asm/`) | `src/transpiler.rs` (`rul build` packing) | `selfhost/check_asm.sh` |
+| Verifier | `vfy.rul` (from `vfy/`) | `verify_program` in `src/verifier.rs` | `selfhost/check_vfy.sh` |
 
-With the assembler and the backend in Rul, `selfhost/bootstrap.sh` builds both from source with
-no Rust at all (see the end of this file). The verifier is not ported yet.
+With the assembler, the verifier and the backend in Rul, `selfhost/bootstrap.sh` builds all
+three from source with no Rust at all (see the end of this file).
 
 ## `.rl` reader
 
@@ -82,12 +83,45 @@ Current result: identical `.rl` for all 18 selfhost files (the assembler include
 48 corpus files that avoid the directives above; the other 37 corpus files stop with a clear
 `unsupported directive` error.
 
+## Verifier
+
+`vfy.rul` reads one `.rl` image on stdin and checks it like `verify_program` (the default
+mode of `rul check` and `rul build`). When the image verifies it is copied unchanged to
+stdout with exit code 0, so the verifier sits in a pipe between the assembler and the
+backend. Otherwise the first error goes to stderr in the Rust format,
+`verify error at node #<n>: <VerifyErrorKind as Debug>`, with exit code 1.
+
+It covers the same scalar core as the backend: function programs and top-level programs
+without arenas; i64, u8, mask and f64 scalars; locals; Block, Loop, If, Else, Br, BrIf; Func,
+Call, CallArg, Return with FuncSig, region effect and proof window checks; region typestate
+(new, grow, load, store, free, lease, end lease, move, drop) with index proofs; constant data
+with segment and index proofs; link metadata (imports and exports); and SysArgc, SysArgv,
+SysRead, SysWrite, SysExit with their capability gates. Anything else (arenas, columns,
+BrTable, CallIndirect, other system calls, channels, tasks, FFI, export_meta) stops with
+`ERR unsupported <what>` and exit code 2; a malformed image stops with exit code 3.
+
+The file is generated from the parts in `vfy/` by `vfy/gen.py` (it collects the `@"text"`
+strings and `msgs.txt` into the data segment, adds the opcode table, the function table and
+local initialisation). The generated file is checked in.
+
+```sh
+selfhost/check_vfy.sh      # compare verdicts with `rul check` on the corpus and on mutants
+```
+
+Current result: on the 60 corpus images the assembler can build, every verdict matches
+`rul check` (45 accepted, 15 with the same error text); 7 use system calls outside the core.
+On 1,880 random mutants of the accepted images (changed operands, types, opcodes, proofs,
+capabilities, output node; hash recomputed) the verdict and the error text match in every
+case.
+
 ## Bootstrap without Rust
 
-`seed/asm` and `seed/x64` are x86_64 Linux binaries of the two tools, built by the tools
-themselves. `bootstrap.sh` rebuilds both from their Rul sources with the seeds (stage 1), then
-again with the stage 1 tools (stage 2), and checks that stage 1 and stage 2 are identical. It
-also writes `build/rulc`, which compiles a program with the two tools:
+`seed/asm` and `seed/x64` are x86_64 Linux binaries of the assembler and the backend, built
+by the tools themselves. `bootstrap.sh` builds the assembler, the verifier and the backend
+from their Rul sources with the seeds (stage 1, not verified since the seeds have no
+verifier), then again with the stage 1 tools (stage 2, every image verified by the stage 1
+verifier), and checks that stage 1 and stage 2 are identical. It also writes `build/rulc`,
+which compiles a program with the three tools (asm, then vfy, then x64):
 
 ```sh
 selfhost/bootstrap.sh
@@ -96,5 +130,4 @@ selfhost/build/rulc program.rul program && ./program
 
 The seeds are a fixpoint: the bootstrap reproduces them byte for byte. To refresh them after a
 change to `asm.rul` or `x64.rul`, run the bootstrap and copy `build/asm` and `build/x64` over
-`seed/`. Programs built by `rulc` are not verified yet, so only verified programs (or programs
-checked with `rul check`) should be trusted until the verifier is ported.
+`seed/`. `rulc` refuses any program the verifier rejects or cannot check yet.

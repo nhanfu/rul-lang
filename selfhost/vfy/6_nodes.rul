@@ -1,0 +1,848 @@
+# ---------------------------------------------------------------- value instructions
+#
+# Each `s_*` function checks the current node (G_NODE .. G_INB) the way the matching arm of
+# `verify_node_semantics` does and returns the element type of its value (0 for void).
+# A constant value or a non-negative upper bound goes in G_MCONST / G_MUB with the
+# M_CONST / M_UB bits in G_MFLAGS.
+
+# ina() / inb() / proof(): fields of the current node
+Func vf::ina  # (0)
+$v = RegionLoad i64x1 2 G_INA
+End $v
+
+Func vf::inb  # (0)
+$v = RegionLoad i64x1 2 G_INB
+End $v
+
+Func vf::proof  # (0)
+$v = RegionLoad i64x1 2 G_PROOF
+End $v
+
+# noproof(off, len): InvalidControlFlow(msg) unless proof_idx == 0
+Func vf::noproof  # (2)
+$p = Call vf::proof()
+$bad = CmpLt 0 $p
+If $bad
+  _ = Call vf::cf(%0, %1)
+End
+End 0
+
+# nobp(off, len): InvalidControlFlow(msg) unless in_b == 0 and proof_idx == 0
+Func vf::nobp  # (2)
+$p = Call vf::proof()
+$b = Call vf::inb()
+$x = BitOr $p $b
+$bad = CmpLt 0 $x
+If $bad
+  _ = Call vf::cf(%0, %1)
+End
+End 0
+
+# set_const(c): the node's value is the constant `c` (and `c` bounds it when c >= 0)
+Func vf::set_const  # (1)
+RegionStore i64x1 2 G_MCONST %0
+$neg = CmpLt %0 0
+If $neg
+  RegionStore i64x1 2 G_MFLAGS M_CONST
+  Return 0
+End
+RegionStore i64x1 2 G_MUB %0
+$f = BitOr M_CONST M_UB
+RegionStore i64x1 2 G_MFLAGS $f
+End 0
+
+Func vf::s_consti64  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(@"ConstI64 requires proof_idx == 0")
+_ = Call vf::lane(E_I64)
+$a = Call vf::ina()
+$b = Call vf::inb()
+$hb = Shl $b 32
+$c = BitOr $a $hb
+_ = Call vf::set_const($c)
+End E_I64
+
+Func vf::s_localget  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(@"LocalGet requires in_b == 0 and proof_idx == 0")
+$slot = Call vf::ina()
+$n = Call vf::node()
+$in = CmpLt $slot 64
+$out = MaskNot $in
+If $out
+  _ = Call vf::e_slot($n, 1, $slot)
+End
+$init = RegionLoad i64x1 2 G_LINIT
+$b = Call vf::bit($slot)
+$x = BitAnd $init $b
+$un = CmpEq $x 0
+If $un
+  _ = Call vf::e_slot($n, 2, $slot)
+End
+$ta = Add $slot G_LT
+$ty = RegionLoad i64x1 2 $ta
+$none = CmpEq $ty 0
+If $none
+  _ = Call vf::e_slot($n, 2, $slot)
+End
+_ = Call vf::lane($ty)
+End $ty
+
+Func vf::s_localset  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(@"LocalSet requires proof_idx == 0")
+$b = Call vf::inb()
+$v = Call vf::ge($b)
+_ = Call vf::lane($v)
+$slot = Call vf::ina()
+$n = Call vf::node()
+$in = CmpLt $slot 64
+$out = MaskNot $in
+If $out
+  _ = Call vf::e_slot($n, 1, $slot)
+End
+$ta = Add $slot G_LT
+$ty = RegionLoad i64x1 2 $ta
+$none = CmpEq $ty 0
+If $none
+  RegionStore i64x1 2 $ta $v
+Else
+  $same = CmpEq $ty $v
+  $diff = MaskNot $same
+  If $diff
+    _ = Call vf::e_lt($n, $slot, $ty, $v)
+  End
+End
+$init = RegionLoad i64x1 2 G_LINIT
+$bt = Call vf::bit($slot)
+$ni = BitOr $init $bt
+RegionStore i64x1 2 G_LINIT $ni
+End $v
+
+# f64_pair(a, b): the operand types of the F64 path of Add / CmpGt (the error
+# names the integer type when the first operand is an integer)
+Func vf::f64_pair  # (2)
+$fa = CmpEq %0 E_F64
+$fb = CmpEq %1 E_F64
+$ok = MaskAnd $fa $fb
+If $ok
+  Return 0
+End
+$n = Call vf::node()
+$ia = Call vf::is_int(%0)
+$isi = CmpEq $ia 1
+If $isi
+  _ = Call vf::e_elem($n, %0, %1)
+End
+If $fa
+  _ = Call vf::e_elem($n, E_F64, %1)
+End
+_ = Call vf::e_elem($n, E_F64, %0)
+End 0
+
+# s_arith(): Add / Sub / Mul / Div
+Func vf::s_arith  # (0)
+$ra = Call vf::ina()
+$a = Call vf::ge($ra)
+$rb = Call vf::inb()
+$b = Call vf::ge($rb)
+$ia = Call vf::is_int($a)
+$same = CmpEq $a $b
+$i1 = CmpEq $ia 1
+$int = MaskAnd $i1 $same
+If $int
+  _ = Call vf::lane($a)
+  Return $a
+End
+_ = Call vf::f64_pair($a, $b)
+End E_F64
+
+# s_cmp(): CmpGt / CmpLt / CmpEq
+Func vf::s_cmp  # (0)
+$ra = Call vf::ina()
+$a = Call vf::ge($ra)
+$rb = Call vf::inb()
+$b = Call vf::ge($rb)
+$ia = Call vf::is_int($a)
+$same = CmpEq $a $b
+$i1 = CmpEq $ia 1
+$int = MaskAnd $i1 $same
+If $int
+  _ = Call vf::lane(E_MASK)
+  Return E_MASK
+End
+_ = Call vf::f64_pair($a, $b)
+End E_MASK
+
+# both(a, b, e): ElementTypeMismatch { e, first operand that is not `e` }
+Func vf::both  # (3)
+$n = Call vf::node()
+$oa = CmpEq %0 %2
+$na = MaskNot $oa
+If $na
+  _ = Call vf::e_elem($n, %2, %0)
+End
+$ob = CmpEq %1 %2
+$nb = MaskNot $ob
+If $nb
+  _ = Call vf::e_elem($n, %2, %1)
+End
+End 0
+
+# s_bin(e): both operands must be `e`
+Func vf::s_bin  # (1)
+$ra = Call vf::ina()
+$a = Call vf::ge($ra)
+$rb = Call vf::inb()
+$b = Call vf::ge($rb)
+_ = Call vf::both($a, $b, %0)
+End 0
+
+# s_minmax(): Min / Max
+Func vf::s_minmax  # (0)
+_ = Call vf::s_bin(E_F64)
+End E_F64
+
+# s_maskbin(): MaskAnd / MaskOr
+Func vf::s_maskbin  # (0)
+_ = Call vf::s_bin(E_MASK)
+End E_MASK
+
+# s_fma(): Fma, with b and c packed in in_b
+Func vf::s_fma  # (0)
+$ra = Call vf::ina()
+$a = Call vf::ge($ra)
+$ib = Call vf::inb()
+$rb = BitAnd $ib 65535
+$b = Call vf::ge($rb)
+$rc = ShrU $ib 16
+$c = Call vf::ge($rc)
+_ = Call vf::need($a, E_F64)
+_ = Call vf::need($b, E_F64)
+_ = Call vf::need($c, E_F64)
+End E_F64
+
+# s_unary(): Abs / Sqrt / Floor / Ceil / Ln / Exp
+Func vf::s_unary  # (0)
+$ra = Call vf::ina()
+$a = Call vf::ge($ra)
+_ = Call vf::need($a, E_F64)
+End E_F64
+
+Func vf::s_cmpltu  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(@"CmpLtU requires proof_idx == 0")
+_ = Call vf::s_bin(E_I64)
+_ = Call vf::lane(E_MASK)
+End E_MASK
+
+# s_bits(): Rem / BitAnd / BitOr / BitXor / Shl / ShrU
+Func vf::s_bits  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(@"integer bitwise/shift/rem opcode requires proof_idx == 0")
+$ra = Call vf::ina()
+$pa = Call vf::opnd($ra)
+$a = Call vf::m_elem($pa)
+$rb = Call vf::inb()
+$pb = Call vf::opnd($rb)
+$b = Call vf::m_elem($pb)
+$ia = Call vf::is_int($a)
+$i1 = CmpEq $ia 1
+$same = CmpEq $a $b
+$ok = MaskAnd $i1 $same
+$bad = MaskNot $ok
+If $bad
+  $n = Call vf::node()
+  If $i1
+    _ = Call vf::e_elem($n, $a, $b)
+  End
+  _ = Call vf::e_elem($n, E_I64, $a)
+End
+_ = Call vf::lane($a)
+$op = RegionLoad i64x1 2 G_OP
+$isand = CmpEq $op OP_BITAND
+$isi64 = CmpEq $a E_I64
+$and64 = MaskAnd $isand $isi64
+If $and64
+  _ = Call vf::and_bound($pa, $pb)
+End
+End $a
+
+# and_bound(a, b): BitAnd with a non-negative constant operand is bounded by it
+Func vf::and_bound  # (2)
+local %ub = 2
+local %has = 3
+%ub = Add 0 0
+%has = Add 0 0
+$fa = Call vf::m_flags(%0)
+$ca = BitAnd $fa M_CONST
+$hca = CmpEq $ca M_CONST
+If $hca
+  $va = Call vf::m_const(%0)
+  $nna = CmpLt -1 $va
+  If $nna
+    %ub = Add $va 0
+    %has = Add 1 0
+  End
+End
+$fb = Call vf::m_flags(%1)
+$cb = BitAnd $fb M_CONST
+$hcb = CmpEq $cb M_CONST
+If $hcb
+  $vb = Call vf::m_const(%1)
+  $nnb = CmpLt -1 $vb
+  If $nnb
+    $first = CmpEq %has 0
+    $less = CmpLt $vb %ub
+    $take = MaskOr $first $less
+    If $take
+      %ub = Add $vb 0
+    End
+    %has = Add 1 0
+  End
+End
+$set = CmpEq %has 1
+If $set
+  RegionStore i64x1 2 G_MUB %ub
+  RegionStore i64x1 2 G_MFLAGS M_UB
+End
+End 0
+
+Func vf::s_shrs  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(@"ShrS requires proof_idx == 0")
+_ = Call vf::s_bin(E_I64)
+_ = Call vf::lane(E_I64)
+End E_I64
+
+Func vf::s_masknot  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(@"MaskNot requires in_b == 0 and proof_idx == 0")
+$ra = Call vf::ina()
+_ = Call vf::gx($ra, E_MASK)
+_ = Call vf::lane(E_MASK)
+End E_MASK
+
+Func vf::s_cast  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(@"Cast requires in_b == 0 and proof_idx == 0")
+$ra = Call vf::ina()
+$s = Call vf::ge($ra)
+_ = Call vf::wid()
+$d = RegionLoad i64x1 2 G_ELEM
+$si = CmpEq $s E_I64
+$su = CmpEq $s E_U8
+$sf = CmpEq $s E_F64
+$sm = CmpEq $s E_MASK
+$di = CmpEq $d E_I64
+$du = CmpEq $d E_U8
+$df = CmpEq $d E_F64
+$p1 = MaskAnd $si $du
+$p2 = MaskAnd $su $di
+$p3 = MaskAnd $sf $di
+$p4 = MaskAnd $sf $du
+$p5 = MaskAnd $si $df
+$p6 = MaskAnd $su $df
+$p7 = MaskAnd $sm $di
+$q1 = MaskOr $p1 $p2
+$q2 = MaskOr $p3 $p4
+$q3 = MaskOr $p5 $p6
+$q4 = MaskOr $q1 $q2
+$q5 = MaskOr $q3 $p7
+$good = MaskOr $q4 $q5
+$bad = MaskNot $good
+If $bad
+  $n = Call vf::node()
+  _ = Call vf::e_elem($n, $d, $s)
+End
+End $d
+
+Func vf::s_selzero  # (0)
+$ra = Call vf::ina()
+$m = Call vf::ge($ra)
+$rb = Call vf::inb()
+$v = Call vf::ge($rb)
+_ = Call vf::need($m, E_MASK)
+End $v
+
+Func vf::s_assert  # (0)
+$ra = Call vf::ina()
+$v = Call vf::ge($ra)
+End $v
+
+# ---------------------------------------------------------------- constant data
+
+# cdseg(): the segment named by in_a; returns its length
+Func vf::cdseg  # (0)
+$s = Call vf::ina()
+$n = RegionLoad i64x1 2 G_NSEG
+$in = CmpLt $s $n
+$out = MaskNot $in
+If $out
+  $nd = Call vf::node()
+  _ = Call vf::e_n1($nd, K_N_UCDS.off, K_N_UCDS.len, $s)
+End
+$l = Call vf::sg_get($s, 2)
+End $l
+
+Func vf::s_cdlen  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(@"ConstDataLen requires in_b == 0 and proof_idx == 0")
+$l = Call vf::cdseg()
+_ = Call vf::lane(E_I64)
+_ = Call vf::set_const($l)
+End E_I64
+
+Func vf::s_cdload  # (0)
+_ = Call vf::pure()
+$len = Call vf::cdseg()
+$rb = Call vf::inb()
+$ix = Call vf::gx($rb, E_I64)
+$e = RegionLoad i64x1 2 G_ELEM
+$isu = CmpEq $e E_U8
+$isi = CmpEq $e E_I64
+$ok = MaskOr $isu $isi
+$bad = MaskNot $ok
+$n = Call vf::node()
+If $bad
+  _ = Call vf::e_elem($n, E_U8, $e)
+End
+_ = Call vf::wid()
+$k = Call vf::proof()
+$none = CmpEq $k 0
+If $none
+  Return $e
+End
+$pi = Call vf::rproof($k)
+$miss = CmpLt $pi 0
+If $miss
+  _ = Call vf::e_rp($n, $k, 0, $len)
+End
+$hi = Call vf::p_hi($pi)
+$rule = Call vf::p_rule($pi)
+$tg = Call vf::p_target($pi)
+$lo = Call vf::p_lo($pi)
+$w = Call vf::p_wit($pi)
+$seg = Call vf::ina()
+$c1 = CmpEq $rule R_CDIDX
+$c2 = CmpEq $tg $seg
+$lw = BitOr $lo $w
+$c3 = CmpEq $lw 0
+$c4 = CmpLt 0 $hi
+$over = CmpLt $len $hi
+$c5 = MaskNot $over
+$a1 = MaskAnd $c1 $c2
+$a2 = MaskAnd $c3 $c4
+$a3 = MaskAnd $a1 $a2
+$good = MaskAnd $a3 $c5
+$bp = MaskNot $good
+If $bp
+  _ = Call vf::e_rp($n, $k, $hi, $len)
+End
+$f = Call vf::m_flags($ix)
+$hu = BitAnd $f M_UB
+$noub = CmpEq $hu 0
+If $noub
+  _ = Call vf::e_rp($n, $k, $hi, $len)
+End
+$ub = Call vf::m_ub($ix)
+$eb = Call vf::elem_bytes($e)
+$end = Add $ub $eb
+$o1 = CmpLt $ub $hi
+$f1 = MaskNot $o1
+$f2 = CmpLt $hi $end
+$fail = MaskOr $f1 $f2
+If $fail
+  _ = Call vf::e_rp($n, $k, $hi, $len)
+End
+End $e
+
+# ---------------------------------------------------------------- regions
+
+# rbase(raw): region slot `raw` must be declared and in the function's footprint
+Func vf::rbase  # (1)
+$s = Call vf::rdecl(%0)
+_ = Call vf::foot($s)
+End $s
+
+# relem(slot): element type of region `slot`
+Func vf::relem  # (1)
+$e = Call vf::rd_get(%0, 1)
+End $e
+
+# ridx_proof(slot, idx_node): RegionIndexInBounds proof check for Load / Store
+Func vf::ridx_proof  # (2)
+$k = Call vf::proof()
+$none = CmpEq $k 0
+If $none
+  Return 0
+End
+$min = Call vf::rd_get(%0, 3)
+$n = Call vf::node()
+$pi = Call vf::rproof($k)
+$miss = CmpLt $pi 0
+If $miss
+  _ = Call vf::e_rp($n, $k, 0, $min)
+End
+$hi = Call vf::p_hi($pi)
+$rule = Call vf::p_rule($pi)
+$tg = Call vf::p_target($pi)
+$lo = Call vf::p_lo($pi)
+$w = Call vf::p_wit($pi)
+$c1 = CmpEq $rule R_RIDX
+$c2 = CmpEq $tg %0
+$lw = BitOr $lo $w
+$c3 = CmpEq $lw 0
+$c4 = CmpLt 0 $hi
+$over = CmpLt $min $hi
+$c5 = MaskNot $over
+$a1 = MaskAnd $c1 $c2
+$a2 = MaskAnd $c3 $c4
+$a3 = MaskAnd $a1 $a2
+$good = MaskAnd $a3 $c5
+$bp = MaskNot $good
+If $bp
+  _ = Call vf::e_rp($n, $k, $hi, $min)
+End
+$f = Call vf::m_flags(%1)
+$hu = BitAnd $f M_UB
+$noub = CmpEq $hu 0
+If $noub
+  _ = Call vf::e_rp($n, $k, $hi, $min)
+End
+$ub = Call vf::m_ub(%1)
+$o1 = CmpLt $ub $hi
+$f1 = MaskNot $o1
+If $f1
+  _ = Call vf::e_rp($n, $k, $hi, $min)
+End
+End 0
+
+Func vf::s_rnew  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(@"RegionNew requires proof_idx == 0")
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+$rb = Call vf::inb()
+_ = Call vf::gx($rb, E_I64)
+$e = Call vf::relem($s)
+_ = Call vf::lane($e)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+$b = Call vf::bit($s)
+$l = RegionLoad i64x1 2 G_RLEASE
+$xl = BitAnd $l $b
+$fl = CmpEq $xl 0
+$leased = MaskNot $fl
+$n = Call vf::node()
+If $leased
+  _ = Call vf::e_slot($n, 3, $s)
+End
+$o = RegionLoad i64x1 2 G_ROWN
+$xo = BitAnd $o $b
+$notown = CmpEq $xo 0
+If $notown
+  $role = Call vf::rd_get($s, 2)
+  $plain = CmpEq $role 0
+  $np = MaskNot $plain
+  If $np
+    _ = Call vf::e_slot($n, 4, $s)
+  End
+  $no = BitOr $o $b
+  RegionStore i64x1 2 G_ROWN $no
+End
+End 0
+
+Func vf::s_rgrow  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(@"RegionGrow requires proof_idx == 0")
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+$rb = Call vf::inb()
+_ = Call vf::gx($rb, E_I64)
+_ = Call vf::lane(E_I64)
+_ = Call vf::rmut($s)
+End E_I64
+
+Func vf::s_rlen  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(@"RegionLen requires in_b == 0 and proof_idx == 0")
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+_ = Call vf::lane(E_I64)
+_ = Call vf::rread($s)
+End E_I64
+
+Func vf::s_rload  # (0)
+_ = Call vf::pure()
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+$rb = Call vf::inb()
+$ix = Call vf::gx($rb, E_I64)
+$e = Call vf::relem($s)
+_ = Call vf::lane($e)
+_ = Call vf::rread($s)
+_ = Call vf::ridx_proof($s, $ix)
+End $e
+
+Func vf::s_rstore  # (0)
+_ = Call vf::pure()
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+$b = Call vf::inb()
+$ri = BitAnd $b 65535
+$ix = Call vf::gx($ri, E_I64)
+$e = Call vf::relem($s)
+$rv = ShrU $b 16
+_ = Call vf::gx($rv, $e)
+_ = Call vf::lane($e)
+_ = Call vf::rmut($s)
+_ = Call vf::ridx_proof($s, $ix)
+End 0
+
+Func vf::s_rfree  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(@"RegionFree requires in_b == 0 and proof_idx == 0")
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+$min = Call vf::rd_get($s, 3)
+$nz = CmpLt 0 $min
+If $nz
+  $n = Call vf::node()
+  _ = Call vf::e_rdecl($n, $s, @"RegionFree is only permitted when min_len == 0")
+End
+$e = Call vf::relem($s)
+_ = Call vf::lane($e)
+_ = Call vf::rmut($s)
+End 0
+
+Func vf::s_rlease  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(@"RegionLease requires in_b == 0 and proof_idx == 0")
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+$e = Call vf::relem($s)
+_ = Call vf::lane($e)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+_ = Call vf::mut_bits($s)
+$b = Call vf::bit($s)
+$nb = BitXor $b -1
+$o = RegionLoad i64x1 2 G_ROWN
+$no = BitAnd $o $nb
+RegionStore i64x1 2 G_ROWN $no
+$l = RegionLoad i64x1 2 G_RLEASE
+$nl = BitOr $l $b
+RegionStore i64x1 2 G_RLEASE $nl
+End 0
+
+Func vf::s_rendlease  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(@"RegionEndLease requires in_b == 0 and proof_idx == 0")
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+$e = Call vf::relem($s)
+_ = Call vf::lane($e)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+$b = Call vf::bit($s)
+$nb = BitXor $b -1
+$o = RegionLoad i64x1 2 G_ROWN
+$l = RegionLoad i64x1 2 G_RLEASE
+$ol = BitOr $o $l
+$x = BitAnd $ol $b
+$gone = CmpEq $x 0
+$n = Call vf::node()
+If $gone
+  _ = Call vf::e_slot($n, 4, $s)
+End
+$xl = BitAnd $l $b
+$notl = CmpEq $xl 0
+If $notl
+  $eo = BitAnd $o $nb
+  $el = BitOr $l $b
+  _ = Call vf::ts4($n, 0, $eo, $el)
+End
+$nl = BitAnd $l $nb
+RegionStore i64x1 2 G_RLEASE $nl
+$no = BitOr $o $b
+RegionStore i64x1 2 G_ROWN $no
+End 0
+
+Func vf::s_rmove  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(@"RegionMove requires proof_idx == 0")
+$ra = Call vf::ina()
+$s = Call vf::rdecl($ra)
+$rb = Call vf::inb()
+$d = Call vf::rdecl($rb)
+_ = Call vf::foot($s)
+_ = Call vf::foot($d)
+$n = Call vf::node()
+$same = CmpEq $s $d
+If $same
+  _ = Call vf::cf(@"RegionMove requires distinct source and destination region slots")
+End
+$rs = Call vf::rd_get($s, 2)
+$ps = CmpEq $rs 0
+$nps = MaskNot $ps
+If $nps
+  _ = Call vf::e_rdecl($n, $s, @"RegionMove requires Plain role on source region")
+End
+$rd = Call vf::rd_get($d, 2)
+$pd = CmpEq $rd 0
+$npd = MaskNot $pd
+If $npd
+  _ = Call vf::e_rdecl($n, $d, @"RegionMove requires Plain role on destination region")
+End
+$es = Call vf::relem($s)
+$ed = Call vf::relem($d)
+$se = CmpEq $es $ed
+$de = MaskNot $se
+If $de
+  _ = Call vf::e_elem($n, $es, $ed)
+End
+$ms = Call vf::rd_max($s)
+$md = Call vf::rd_max($d)
+$big = CmpLt $md $ms
+If $big
+  _ = Call vf::e_rdecl($n, $d, @"RegionMove source max_len exceeds destination max_len")
+End
+$mn = Call vf::rd_get($d, 3)
+$nzm = CmpLt 0 $mn
+If $nzm
+  _ = Call vf::e_rdecl($n, $d, @"RegionMove requires destination min_len == 0")
+End
+_ = Call vf::lane($es)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+_ = Call vf::mut_bits($s)
+$bd = Call vf::bit($d)
+$l = RegionLoad i64x1 2 G_RLEASE
+$xl = BitAnd $l $bd
+$fl = CmpEq $xl 0
+$dl = MaskNot $fl
+If $dl
+  _ = Call vf::e_slot($n, 3, $d)
+End
+$o = RegionLoad i64x1 2 G_ROWN
+$xo = BitAnd $o $bd
+$fo = CmpEq $xo 0
+$dow = MaskNot $fo
+If $dow
+  $nbd = BitXor $bd -1
+  $eo = BitAnd $o $nbd
+  _ = Call vf::ts4($n, 0, $eo, $l)
+End
+$bs = Call vf::bit($s)
+$nbs = BitXor $bs -1
+$o1 = BitAnd $o $nbs
+$o2 = BitOr $o1 $bd
+RegionStore i64x1 2 G_ROWN $o2
+End 0
+
+Func vf::s_rdrop  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(@"RegionDrop requires in_b == 0 and proof_idx == 0")
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+$n = Call vf::node()
+$role = Call vf::rd_get($s, 2)
+$pl = CmpEq $role 0
+$np = MaskNot $pl
+If $np
+  _ = Call vf::e_rdecl($n, $s, @"RegionDrop requires Plain role")
+End
+$min = Call vf::rd_get($s, 3)
+$nz = CmpLt 0 $min
+If $nz
+  _ = Call vf::e_rdecl($n, $s, @"RegionDrop is only permitted when min_len == 0")
+End
+$e = Call vf::relem($s)
+_ = Call vf::lane($e)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+_ = Call vf::mut_bits($s)
+$b = Call vf::bit($s)
+$nb = BitXor $b -1
+$o = RegionLoad i64x1 2 G_ROWN
+$no = BitAnd $o $nb
+RegionStore i64x1 2 G_ROWN $no
+End 0
+
+# ---------------------------------------------------------------- system calls
+
+Func vf::s_argc  # (0)
+_ = Call vf::pure()
+$a = Call vf::ina()
+$b = Call vf::inb()
+$p = Call vf::proof()
+$ab = BitOr $a $b
+$x = BitOr $ab $p
+$bad = CmpLt 0 $x
+If $bad
+  _ = Call vf::cf(@"SysArgc requires in_a == 0, in_b == 0, and proof_idx == 0")
+End
+_ = Call vf::lane(E_I64)
+End E_I64
+
+# s_io(w): SysArgv (w = 0, mutates), SysRead (w = 1, mutates), SysWrite (w = 2, reads);
+# in_a = first operand | slot << 16, in_b = offset | length << 16
+Func vf::s_io  # (1)
+_ = Call vf::pure()
+$a0 = CmpEq %0 0
+If $a0
+  _ = Call vf::noproof(@"SysArgv requires proof_idx == 0")
+End
+$a1 = CmpEq %0 1
+If $a1
+  _ = Call vf::noproof(@"SysRead requires proof_idx == 0")
+End
+$a2 = CmpEq %0 2
+If $a2
+  _ = Call vf::noproof(@"SysWrite requires proof_idx == 0")
+End
+_ = Call vf::lane(E_I64)
+$ia = Call vf::ina()
+$ib = Call vf::inb()
+$r0 = BitAnd $ia 65535
+_ = Call vf::gx($r0, E_I64)
+$r1 = BitAnd $ib 65535
+_ = Call vf::gx($r1, E_I64)
+$r2 = ShrU $ib 16
+_ = Call vf::gx($r2, E_I64)
+$rs = ShrU $ia 16
+$s = Call vf::rdecl($rs)
+$e = Call vf::relem($s)
+_ = Call vf::need($e, E_U8)
+_ = Call vf::foot($s)
+If $a2
+  _ = Call vf::rread($s)
+  Return E_I64
+End
+_ = Call vf::rmut($s)
+End E_I64
+
+Func vf::s_exit  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(@"SysExit requires in_b == 0 and proof_idx == 0")
+_ = Call vf::lane(E_I64)
+$ra = Call vf::ina()
+_ = Call vf::gx($ra, E_I64)
+RegionStore i64x1 2 G_REACH 0
+End 0

@@ -1,0 +1,5427 @@
+# selfhost/vfy.rul: the verifier of the Rul compiler, written in Rul.
+#
+# Port of `verify_program` (src/verifier.rs) for the scalar core that the selfhost sources
+# use: function programs and top-level programs without arenas, with i64 / u8 / mask / f64
+# scalars, locals, Block / Loop / If / Else / Br / BrIf, Func / Call / CallArg / Return,
+# growable regions, constant data, and SysArgc / SysArgv / SysRead / SysWrite / SysExit.
+#
+# Reads one `.rl` image on stdin. When the image verifies, it is copied unchanged to stdout
+# (exit code 0), so the verifier can sit in a pipe between the assembler and the backend.
+# Otherwise the first error is printed on stderr exactly like the Rust verifier prints it,
+# `verify error at node #<n>: <VerifyErrorKind as Debug>`, and the exit code is 1.
+# Images that use a feature outside the ported core print `ERR unsupported <what>` and exit
+# with code 2; a malformed image prints `ERR malformed image` and exits with code 3.
+#
+# Regions: 0 = input image, 1 = message buffer, 2 = globals and per-local slot types,
+# 3 = node metadata (3 words per node: flags, constant value, non-negative upper bound),
+# 4 = scope stack (node indices of values defined in open blocks), 5 = control stack
+# (F_SIZE words per frame), 6 = functions (FN_SIZE words per func id), 7 = region
+# declarations (4 words per slot, then max_len per slot), 8 = constant data segments (3 words per seg id),
+# 9 = link_meta entries (4 words per entry).
+
+cap STDIO|DIVERGE
+default fg=0 pol=l1
+
+proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
+proof 2 rule=region_decl target=1 lo=0 hi=65536 witness=u8:plain
+proof 3 rule=region_decl target=2 lo=256 hi=256 witness=i64:plain
+proof 4 rule=region_decl target=3 lo=0 hi=3000000 witness=i64:plain
+proof 5 rule=region_decl target=4 lo=0 hi=1000000 witness=i64:plain
+proof 6 rule=region_decl target=5 lo=0 hi=1048576 witness=i64:plain
+proof 7 rule=region_decl target=6 lo=0 hi=1048576 witness=i64:plain
+proof 8 rule=region_decl target=7 lo=320 hi=320 witness=i64:plain
+proof 9 rule=region_decl target=8 lo=0 hi=1000000 witness=i64:plain
+proof 10 rule=region_decl target=9 lo=0 hi=16384 witness=i64:plain
+
+# element types and capabilities
+const E_F64 = 1
+const E_I64 = 2
+const E_MASK = 3
+const E_U8 = 5
+const CAP_DIVERGE = 8
+const CAP_FS_READ = 16
+const CAP_FS_WRITE = 32
+const CAP_NET = 64
+const CAP_STDIO = 256
+const SENT = 65535
+const MAGIC = 5002578
+const LINK_MAGIC = 1263357010
+const FNV_BASIS = -3750763034362895579
+const FNV_PRIME = 1099511628211
+const G_NIMP = 19
+const G_FIMP = 49
+const G_IMPREG = 54
+
+# opcodes
+const OP_CONSTF64 = 0x02
+const OP_CONSTI64 = 0x05
+const OP_LOCALGET = 0x06
+const OP_LOCALSET = 0x07
+const OP_CDLEN = 0x08
+const OP_CDLOAD = 0x09
+const OP_ADD = 0x10
+const OP_DIV = 0x13
+const OP_CMPGT = 0x14
+const OP_SELZERO = 0x15
+const OP_MIN = 0x16
+const OP_MAX = 0x17
+const OP_CMPLT = 0x18
+const OP_CMPEQ = 0x19
+const OP_ABS = 0x1A
+const OP_EXP = 0x1F
+const OP_MASKAND = 0x25
+const OP_MASKOR = 0x26
+const OP_FMA = 0x27
+const OP_MASKNOT = 0x28
+const OP_CAST = 0x29
+const OP_BITAND = 0x2A
+const OP_SHRU = 0x2E
+const OP_REM = 0x2F
+const OP_SHRS = 0x38
+const OP_CMPLTU = 0x39
+const OP_ASSERT = 0x40
+const OP_BLOCK = 0x50
+const OP_LOOP = 0x51
+const OP_IF = 0x52
+const OP_ELSE = 0x53
+const OP_END = 0x54
+const OP_BR = 0x55
+const OP_BRIF = 0x56
+const OP_FUNC = 0x57
+const OP_RETURN = 0x58
+const OP_CALL = 0x59
+const OP_CALLARG = 0x5A
+const OP_RNEW = 0x60
+const OP_RGROW = 0x61
+const OP_RLEN = 0x62
+const OP_RLOAD = 0x63
+const OP_RSTORE = 0x64
+const OP_RFREE = 0x65
+const OP_RLEASE = 0x66
+const OP_RENDLEASE = 0x67
+const OP_RMOVE = 0x68
+const OP_RDROP = 0x69
+const OP_ARGC = 0x70
+const OP_ARGV = 0x71
+const OP_READ = 0x73
+const OP_WRITE = 0x74
+const OP_EXIT = 0x78
+
+# proof rules
+const R_BLOCKSIG = 3
+const R_LOOPBOUND = 4
+const R_FUNCSIG = 5
+const R_REGIONDECL = 6
+const R_RIDX = 7
+const R_EFFECT = 8
+const R_CDSEG = 9
+const R_CDIDX = 10
+const R_PROOFBASE = 14
+
+# control frame kinds
+const K_FUNC = 1
+const K_BLOCK = 2
+const K_LOOP = 3
+const K_IF = 4
+const K_IFELSE = 5
+
+# control frame fields (F_SIZE words per frame in region 5)
+const F_SIZE = 16
+const F_KIND = 0
+const F_HDR = 1
+const F_RES = 2
+const F_EINIT = 3
+const F_EREACH = 4
+const F_EOWN = 5
+const F_ELEASE = 6
+const F_BRJOIN = 7
+const F_HASEXIT = 8
+const F_XINIT = 9
+const F_XOWN = 10
+const F_XLEASE = 11
+const F_PREVLOOP = 12
+const F_SCOPE = 13
+const F_RLANE = 14
+
+# function table fields (FN_SIZE words per func id in region 6)
+const FN_SIZE = 16
+const FN_SIG = 0
+const FN_ARITY = 1
+const FN_PARAMS = 2
+const FN_RET = 3
+const FN_ANY = 4
+const FN_NONE = 5
+const FN_DOM = 6
+const FN_PREO = 7
+const FN_PREL = 8
+const FN_POSTO = 9
+const FN_POSTL = 10
+const FN_WBASE = 11
+const FN_WLEN = 12
+const FN_WSEEN = 13
+const FN_IMPORT = 14
+
+# node metadata flags (word 0 of 3 in region 3)
+const M_VOID = 1
+const M_CONST = 2
+const M_UB = 4
+const M_VIS = 8
+
+# globals (region 2); local slot types live at G_LT + slot
+const G_ERRL = 0
+const G_LEN = 1
+const G_CAP = 2
+const G_NA = 3
+const G_NP = 4
+const G_NN = 5
+const G_OUT = 6
+const G_CDL = 7
+const G_LKL = 8
+const G_FFL = 9
+const G_EXL = 10
+const G_POFF = 11
+const G_NOFF = 12
+const G_CDOFF = 13
+const G_LKOFF = 14
+const G_NF = 15
+const G_NSEG = 16
+const G_DECL = 17
+const G_NLK = 18
+const G_NODE = 20
+const G_OP = 21
+const G_ELEM = 22
+const G_WIDTH = 23
+const G_PROOF = 24
+const G_TOK = 25
+const G_INA = 26
+const G_INB = 27
+const G_LINIT = 30
+const G_REACH = 31
+const G_ROWN = 32
+const G_RLEASE = 33
+const G_CURF = 34
+const G_FSTART = 35
+const G_NEXTF = 36
+const G_CSP = 37
+const G_SSP = 38
+const G_PEND = 39
+const G_PNODE = 40
+const G_PA2 = 41
+const G_PA3 = 42
+const G_DONE = 43
+const G_LASTF = 44
+const G_LASTS = 45
+const G_HASFN = 46
+const G_SEENTOP = 47
+const G_INLOOP = 48
+const G_MELEM = 50
+const G_MFLAGS = 51
+const G_MCONST = 52
+const G_MUB = 53
+const G_E1 = 60
+const G_E2 = 61
+const G_E3 = 62
+const G_E4 = 63
+const G_LT = 64
+
+# ---------------------------------------------------------------- constant data
+
+data seg 0 {
+  K_F64 = "F64"
+  K_I64 = "I64"
+  K_BOOLMASK = "BoolMask"
+  K_U8 = "U8"
+  K_UNSUP = "ERR unsupported "
+  K_MALFORMED = "ERR malformed image"
+  K_VERR = "verify error at node #"
+  K_COLSP = ": "
+  K_CLOSE = " }"
+  K_N_CF = "InvalidControlFlow("
+  K_N_ELEM = "ElementTypeMismatch { expected: "
+  K_F_ACTUAL = ", actual: "
+  K_F_EXP = ", expected: "
+  K_N_COL = "ShapeMismatch { left: Scalar, right: Column(0) }"
+  K_N_CAP = "MissingCapability { required: "
+  K_N_LSOOR = "LocalSlotOutOfRange { slot: "
+  K_N_ULR = "UninitializedLocalRead { slot: "
+  K_N_MULL = "MutationUnderLiveLease { slot: "
+  K_N_UOMR = "UseOfMovedRegion { slot: "
+  K_N_ROF = "RegionOutsideFootprint { slot: "
+  K_F_REASON = ", reason: \x22"
+  K_F_REASON0 = " { reason: \x22"
+  K_N_RDECL = "InvalidRegionDecl { slot: "
+  K_N_FSIG = "InvalidFuncSig { func_id: "
+  K_N_REFF = "InvalidRegionEffect { func_id: "
+  K_N_FPB = "InvalidFuncProofBase { func_id: "
+  K_N_CDT = "InvalidConstDataTable"
+  K_N_LINK = "InvalidLinkMetadata"
+  K_N_RTS = "RegionTypestateMismatch { expected_owned: "
+  K_N_LTS = "LoopTypestateInvariantViolation { expected_owned: "
+  K_F_EL = ", expected_leased: "
+  K_F_AO = ", actual_owned: "
+  K_F_AL = ", actual_leased: "
+  K_N_LTM = "LocalTypeMismatch { slot: "
+  K_N_IRP = "InvalidRefinementProof { proof_idx: "
+  K_F_BHI = ", bound_hi: "
+  K_F_ALEN = ", arena_len: "
+  K_N_CFE = "CalleeFootprintExceedsCaller { callee_func_id: "
+  K_F_EXTRA = ", extra_mask: "
+  K_N_FTL = "FunctionTooLarge { func_id: "
+  K_F_NCOUNT = ", node_count: "
+  K_N_MRP = "MissingRefinementProof"
+  K_N_ION = "InvalidOutputNode"
+  K_N_UREG = "UnknownRegion"
+  K_N_UFN = "UnknownFunction"
+  K_N_UCDS = "UnknownConstDataSeg"
+  K_N_UARENA = "UnknownArena"
+  K_N_NTE = "NonTopologicalEdge { input_node: "
+  K_N_SVE = "ScopedValueEscaped { input_node: "
+  K_S0 = "arena table"
+  K_S1 = "ffi_meta section"
+  K_S2 = "export_meta section"
+  K_S3 = "proof rule "
+  K_S4 = "region slot must be < 64"
+  K_S5 = "duplicate RegionDecl for slot"
+  K_S6 = "unsupported region element type or role"
+  K_S7 = "region min_len exceeds max_len"
+  K_S8 = "region max_len bytes exceeds MAX_REGION_BYTES (256 MiB)"
+  K_S9 = "input region must have element type U8"
+  K_S10 = "input region must have min_len == 0"
+  K_S11 = "at most one input region may be declared"
+  K_S12 = "output region must have element type U8"
+  K_S13 = "at most one output region may be declared"
+  K_S14 = "malformed FuncSig proof entry"
+  K_S15 = "FuncSig count exceeds u16 func_id space (65,536)"
+  K_S16 = "FuncSig func_id is out of dense 0..N range"
+  K_S17 = "duplicate FuncSig for func_id"
+  K_S18 = "truncated link_meta header"
+  K_S19 = "invalid link_meta magic (expected RLMK)"
+  K_S20 = "unsupported link_meta version (expected 1)"
+  K_S21 = "link_meta entry count exceeds 4096"
+  K_S22 = "truncated link_meta entry header"
+  K_S23 = "invalid link symbol direction byte"
+  K_S24 = "invalid link symbol kind byte"
+  K_S25 = "link_meta symbol name length must be in 1..=128"
+  K_S26 = "truncated link_meta symbol name"
+  K_S27 = "non-UTF8 link_meta symbol name"
+  K_S28 = "invalid link_meta symbol name characters"
+  K_S29 = "trailing bytes after link_meta entries"
+  K_S30 = "duplicate export symbol name in module"
+  K_S31 = "export func references non-existent func_id"
+  K_S32 = "export region references non-existent region slot"
+  K_S33 = "export chan references non-existent channel slot"
+  K_S34 = "duplicate import symbol name in module"
+  K_S35 = "import func references non-existent FuncSig func_id"
+  K_S36 = "duplicate import func targeting the same func_id"
+  K_S37 = "import region references non-existent region slot"
+  K_S38 = "duplicate import region targeting the same slot"
+  K_S39 = "import chan references non-existent channel slot"
+  K_S40 = "symbol name cannot be both imported and exported by the same module"
+  K_S41 = "cannot export an imported func_id"
+  K_S42 = "cannot export an imported region slot"
+  K_S43 = "UnresolvedImport { kind: "
+  K_S44 = "Func"
+  K_S45 = "Region"
+  K_S46 = "Chan"
+  K_S47 = ", local_id: "
+  K_S48 = ", name: "
+  K_S49 = "FuncRegionEffect requires FuncSig declarations"
+  K_S50 = "malformed FuncRegionEffect proof entry"
+  K_S51 = "cannot combine empty-footprint sentinel with region slot effects"
+  K_S52 = "duplicate FuncRegionEffect for same function and region slot"
+  K_S53 = "duplicate empty-footprint FuncRegionEffect sentinel"
+  K_S54 = "entry function precondition must be Owned for every region in its footprint"
+  K_S55 = "FuncProofBase requires a function program with FuncSig entries"
+  K_S56 = "FuncProofBase targets unknown func_id"
+  K_S57 = "FuncProofBase cannot target an imported function"
+  K_S58 = "duplicate FuncProofBase entry for func_id"
+  K_S59 = "FuncProofBase witness_node must be 0"
+  K_S60 = "FuncProofBase window_len must be in 1..=255"
+  K_S61 = "FuncProofBase proof_base + window_len overflows u32"
+  K_S62 = "FuncProofBase window exceeds proof table length"
+  K_S63 = "ConstDataSeg requires witness_node == 0"
+  K_S64 = "ConstDataSeg range is out of bounds, unordered, or overlaps a previous table"
+  K_S65 = "ConstDataSeg seg_id is out of dense 0..N range"
+  K_S66 = "duplicate ConstDataSeg seg_id"
+  K_S67 = "structured control-flow and local instructions must carry pure token mode"
+  K_S68 = "relative operand 0 names the enclosing Func node and is not a value"
+  K_S69 = "void control-flow instruction cannot be used as an SSA value operand"
+  K_S70 = "ConstI64 requires proof_idx == 0"
+  K_S71 = "LocalGet requires in_b == 0 and proof_idx == 0"
+  K_S72 = "LocalSet requires proof_idx == 0"
+  K_S73 = "CmpLtU requires proof_idx == 0"
+  K_S74 = "integer bitwise/shift/rem opcode requires proof_idx == 0"
+  K_S75 = "ShrS requires proof_idx == 0"
+  K_S76 = "MaskNot requires in_b == 0 and proof_idx == 0"
+  K_S77 = "Cast requires in_b == 0 and proof_idx == 0"
+  K_S78 = "ConstDataLen requires in_b == 0 and proof_idx == 0"
+  K_S79 = "RegionNew requires proof_idx == 0"
+  K_S80 = "RegionGrow requires proof_idx == 0"
+  K_S81 = "RegionLen requires in_b == 0 and proof_idx == 0"
+  K_S82 = "RegionFree requires in_b == 0 and proof_idx == 0"
+  K_S83 = "RegionFree is only permitted when min_len == 0"
+  K_S84 = "RegionLease requires in_b == 0 and proof_idx == 0"
+  K_S85 = "RegionEndLease requires in_b == 0 and proof_idx == 0"
+  K_S86 = "RegionMove requires proof_idx == 0"
+  K_S87 = "RegionMove requires distinct source and destination region slots"
+  K_S88 = "RegionMove requires Plain role on source region"
+  K_S89 = "RegionMove requires Plain role on destination region"
+  K_S90 = "RegionMove source max_len exceeds destination max_len"
+  K_S91 = "RegionMove requires destination min_len == 0"
+  K_S92 = "RegionDrop requires in_b == 0 and proof_idx == 0"
+  K_S93 = "RegionDrop requires Plain role"
+  K_S94 = "RegionDrop is only permitted when min_len == 0"
+  K_S95 = "SysArgc requires in_a == 0, in_b == 0, and proof_idx == 0"
+  K_S96 = "SysArgv requires proof_idx == 0"
+  K_S97 = "SysRead requires proof_idx == 0"
+  K_S98 = "SysWrite requires proof_idx == 0"
+  K_S99 = "SysExit requires in_b == 0 and proof_idx == 0"
+  K_S100 = "Block header requires in_a == 0 and in_b == 0"
+  K_S101 = "Loop header requires in_a == 0 and in_b == 0"
+  K_S102 = "If header requires in_b == 0"
+  K_S103 = "Else requires proof_idx == 0"
+  K_S104 = "Else without matching If"
+  K_S105 = "duplicate Else in If block"
+  K_S106 = "Else is only valid inside an If block"
+  K_S107 = "Else for value-returning If requires in_b == 1 and in_a == then_result"
+  K_S108 = "void Else requires in_a == 0 and in_b == 0"
+  K_S109 = "End for void Func requires in_a == 0 and in_b == 0"
+  K_S110 = "End for non-void Func requires in_b == 1 and in_a == result, or unreachable void End"
+  K_S111 = "non-void Func may fall through without returning a value"
+  K_S112 = "value-returning If requires an Else branch"
+  K_S113 = "End for value-returning block requires in_b == 1 and in_a == result"
+  K_S114 = "void End requires in_a == 0 and in_b == 0"
+  K_S115 = "End requires proof_idx == 0"
+  K_S116 = "End without matching open block"
+  K_S117 = "Br relative depth exceeds open control stack"
+  K_S118 = "BrIf relative depth exceeds open control stack"
+  K_S119 = "Br cannot target a Func scope; use Return"
+  K_S120 = "BrIf cannot target a Func scope; use Return"
+  K_S121 = "Br cannot target value-returning block; use typed locals for early exits"
+  K_S122 = "BrIf cannot target value-returning block; use typed locals for early exits"
+  K_S123 = "Br requires in_b == 0 and proof_idx == 0"
+  K_S124 = "BrIf requires proof_idx == 0"
+  K_S125 = "Func node must have proof_idx == 0"
+  K_S126 = "Func requires in_b == 0"
+  K_S127 = "Func cannot be nested inside an open control scope"
+  K_S128 = "imported function cannot define a Func body"
+  K_S129 = "Func ids must be dense and declared in ascending order 0..N"
+  K_S130 = "Return requires in_b == 0 and proof_idx == 0"
+  K_S131 = "Return is only valid inside a Func"
+  K_S132 = "void Return requires in_a == 0"
+  K_S133 = "FfiCall at node "
+  K_S134 = "CallArg requires proof_idx == 0"
+  K_S135 = "CallArg is only valid inside a Func"
+  K_S136 = "CallArg requires a valid relative operand in in_a (arg2)"
+  K_S137 = "CallArg in_b (arg3) must be a valid relative operand or 0xFFFF sentinel"
+  K_S138 = "opcode "
+  K_S139 = "CallArg must immediately precede Call, CallIndirect, TaskSpawn, FfiCall, SysOpenAt, SysStat, SysSendTo, SysRecvFrom, SysEpollCtl, or SysEpollWait"
+  K_S140 = "Call requires proof_idx == 0"
+  K_S141 = "Call is only valid inside a Func"
+  K_S142 = "Call arg1 provided without arg0"
+  K_S143 = "CallArg provided when Call has fewer than 2 arguments"
+  K_S144 = "Call argument count does not match callee FuncSig arity"
+  K_S145 = "node outside Func scope in function program"
+  K_S146 = "non-pure token_op is forbidden in programs containing Func"
+  K_S147 = "unclosed structured control block at end of program"
+  K_S148 = "Func count does not match FuncSig proof count"
+  K_S149 = "function program must declare at least one Func"
+  K_S150 = "entry function must have arity 0"
+  K_S151 = "entry function must have a non-void return type"
+  K_OPV = "\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+}
+
+# ---------------------------------------------------------------- function table
+
+export func vf::putc 0
+proof auto rule=func_sig target=vf::putc lo=1 hi=i64 witness=i64
+func_region_effect func=vf::putc slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::puts 1
+proof auto rule=func_sig target=vf::puts lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::puts slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::putin 2
+proof auto rule=func_sig target=vf::putin lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::putin slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::dec 3
+proof auto rule=func_sig target=vf::dec lo=1 hi=i64 witness=i64
+func_region_effect func=vf::dec slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::elem 4
+proof auto rule=func_sig target=vf::elem lo=1 hi=i64 witness=i64
+func_region_effect func=vf::elem slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::flush 5
+proof auto rule=func_sig target=vf::flush lo=1 hi=i64 witness=i64
+func_region_effect func=vf::flush slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::unsup 6
+proof auto rule=func_sig target=vf::unsup lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::unsup slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::malformed 7
+proof auto rule=func_sig target=vf::malformed lo=0 hi=0 witness=i64
+func_region_effect func=vf::malformed slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::eb 8
+proof auto rule=func_sig target=vf::eb lo=1 hi=i64 witness=i64
+func_region_effect func=vf::eb slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::ee 9
+proof auto rule=func_sig target=vf::ee lo=0 hi=0 witness=i64
+func_region_effect func=vf::ee slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_cf 10
+proof auto rule=func_sig target=vf::e_cf lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::e_cf slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_elem 11
+proof auto rule=func_sig target=vf::e_elem lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::e_elem slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_col 12
+proof auto rule=func_sig target=vf::e_col lo=1 hi=i64 witness=i64
+func_region_effect func=vf::e_col slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_cap 13
+proof auto rule=func_sig target=vf::e_cap lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::e_cap slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_n1 14
+proof auto rule=func_sig target=vf::e_n1 lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=vf::e_n1 slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_f1 15
+proof auto rule=func_sig target=vf::e_f1 lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=vf::e_f1 slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_slot 16
+proof auto rule=func_sig target=vf::e_slot lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::e_slot slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_reason 17
+proof auto rule=func_sig target=vf::e_reason lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=vf::e_reason slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_rdecl 18
+proof auto rule=func_sig target=vf::e_rdecl lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=vf::e_rdecl slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_fsig 19
+proof auto rule=func_sig target=vf::e_fsig lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=vf::e_fsig slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_reff 20
+proof auto rule=func_sig target=vf::e_reff lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=vf::e_reff slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_fpb 21
+proof auto rule=func_sig target=vf::e_fpb lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::e_fpb slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_r0 22
+proof auto rule=func_sig target=vf::e_r0 lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::e_r0 slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_cdt 23
+proof auto rule=func_sig target=vf::e_cdt lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::e_cdt slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_link 24
+proof auto rule=func_sig target=vf::e_link lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::e_link slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_ts 25
+proof auto rule=func_sig target=vf::e_ts lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::e_ts slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::ts4 26
+proof auto rule=func_sig target=vf::ts4 lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=vf::ts4 slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_lt 27
+proof auto rule=func_sig target=vf::e_lt lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=vf::e_lt slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_rp 28
+proof auto rule=func_sig target=vf::e_rp lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=vf::e_rp slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_2 29
+proof auto rule=func_sig target=vf::e_2 lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::e_2 slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_cfe 30
+proof auto rule=func_sig target=vf::e_cfe lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::e_cfe slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_ftl 31
+proof auto rule=func_sig target=vf::e_ftl lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::e_ftl slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_noproof 32
+proof auto rule=func_sig target=vf::e_noproof lo=1 hi=i64 witness=i64
+func_region_effect func=vf::e_noproof slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::b8 33
+proof auto rule=func_sig target=vf::b8 lo=1 hi=i64 witness=i64
+func_region_effect func=vf::b8 slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::u16 34
+proof auto rule=func_sig target=vf::u16 lo=1 hi=i64 witness=i64
+func_region_effect func=vf::u16 slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::u32 35
+proof auto rule=func_sig target=vf::u32 lo=1 hi=i64 witness=i64
+func_region_effect func=vf::u32 slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::u64 36
+proof auto rule=func_sig target=vf::u64 lo=1 hi=i64 witness=i64
+func_region_effect func=vf::u64 slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::g 37
+proof auto rule=func_sig target=vf::g lo=1 hi=i64 witness=i64
+func_region_effect func=vf::g slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::gs 38
+proof auto rule=func_sig target=vf::gs lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::gs slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::bit 39
+proof auto rule=func_sig target=vf::bit lo=1 hi=i64 witness=i64
+func_region_effect func=vf::bit slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::p_rule 40
+proof auto rule=func_sig target=vf::p_rule lo=1 hi=i64 witness=i64
+func_region_effect func=vf::p_rule slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::p_target 41
+proof auto rule=func_sig target=vf::p_target lo=1 hi=i64 witness=i64
+func_region_effect func=vf::p_target slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::p_lo 42
+proof auto rule=func_sig target=vf::p_lo lo=1 hi=i64 witness=i64
+func_region_effect func=vf::p_lo slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::p_hi 43
+proof auto rule=func_sig target=vf::p_hi lo=1 hi=i64 witness=i64
+func_region_effect func=vf::p_hi slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::p_wit 44
+proof auto rule=func_sig target=vf::p_wit lo=1 hi=i64 witness=i64
+func_region_effect func=vf::p_wit slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::n_op 45
+proof auto rule=func_sig target=vf::n_op lo=1 hi=i64 witness=i64
+func_region_effect func=vf::n_op slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::load_node 46
+proof auto rule=func_sig target=vf::load_node lo=1 hi=i64 witness=i64
+func_region_effect func=vf::load_node slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::m_flags 47
+proof auto rule=func_sig target=vf::m_flags lo=1 hi=i64 witness=i64
+func_region_effect func=vf::m_flags slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::m_const 48
+proof auto rule=func_sig target=vf::m_const lo=1 hi=i64 witness=i64
+func_region_effect func=vf::m_const slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::m_ub 49
+proof auto rule=func_sig target=vf::m_ub lo=1 hi=i64 witness=i64
+func_region_effect func=vf::m_ub slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::m_set_flags 50
+proof auto rule=func_sig target=vf::m_set_flags lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::m_set_flags slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::fn_get 51
+proof auto rule=func_sig target=vf::fn_get lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::fn_get slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::fn_set 52
+proof auto rule=func_sig target=vf::fn_set lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::fn_set slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::fn_or 53
+proof auto rule=func_sig target=vf::fn_or lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::fn_or slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::rd_get 54
+proof auto rule=func_sig target=vf::rd_get lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::rd_get slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::rd_set 55
+proof auto rule=func_sig target=vf::rd_set lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::rd_set slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::rd_max 56
+proof auto rule=func_sig target=vf::rd_max lo=1 hi=i64 witness=i64
+func_region_effect func=vf::rd_max slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::cf_get 57
+proof auto rule=func_sig target=vf::cf_get lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::cf_get slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::cf_set 58
+proof auto rule=func_sig target=vf::cf_set lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::cf_set slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::top 59
+proof auto rule=func_sig target=vf::top lo=0 hi=0 witness=i64
+func_region_effect func=vf::top slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::valid_elem 60
+proof auto rule=func_sig target=vf::valid_elem lo=1 hi=i64 witness=i64
+func_region_effect func=vf::valid_elem slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::elem_bytes 61
+proof auto rule=func_sig target=vf::elem_bytes lo=1 hi=i64 witness=i64
+func_region_effect func=vf::elem_bytes slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::fnv 62
+proof auto rule=func_sig target=vf::fnv lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::fnv slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::fnv_byte 63
+proof auto rule=func_sig target=vf::fnv_byte lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::fnv_byte slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::fnv_sec 64
+proof auto rule=func_sig target=vf::fnv_sec lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=vf::fnv_sec slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::bad 65
+proof auto rule=func_sig target=vf::bad lo=1 hi=i64 witness=i64
+func_region_effect func=vf::bad slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::load 66
+proof auto rule=func_sig target=vf::load lo=0 hi=0 witness=i64
+func_region_effect func=vf::load slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::scan_regions 67
+proof auto rule=func_sig target=vf::scan_regions lo=0 hi=0 witness=i64
+func_region_effect func=vf::scan_regions slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::sig_ok 68
+proof auto rule=func_sig target=vf::sig_ok lo=1 hi=i64 witness=i64
+func_region_effect func=vf::sig_ok slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::scan_sigs 69
+proof auto rule=func_sig target=vf::scan_sigs lo=0 hi=0 witness=i64
+func_region_effect func=vf::scan_sigs slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::lk_get 70
+proof auto rule=func_sig target=vf::lk_get lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::lk_get slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::lk_set 71
+proof auto rule=func_sig target=vf::lk_set lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::lk_set slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::name_ok 72
+proof auto rule=func_sig target=vf::name_ok lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::name_ok slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::same_name 73
+proof auto rule=func_sig target=vf::same_name lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::same_name slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::name_in 74
+proof auto rule=func_sig target=vf::name_in lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::name_in slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::parse_link 75
+proof auto rule=func_sig target=vf::parse_link lo=0 hi=0 witness=i64
+func_region_effect func=vf::parse_link slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::region_present 76
+proof auto rule=func_sig target=vf::region_present lo=1 hi=i64 witness=i64
+func_region_effect func=vf::region_present slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::scan_link 77
+proof auto rule=func_sig target=vf::scan_link lo=0 hi=0 witness=i64
+func_region_effect func=vf::scan_link slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::e_import 78
+proof auto rule=func_sig target=vf::e_import lo=1 hi=i64 witness=i64
+func_region_effect func=vf::e_import slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::scan_effects 79
+proof auto rule=func_sig target=vf::scan_effects lo=0 hi=0 witness=i64
+func_region_effect func=vf::scan_effects slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::scan_bases 80
+proof auto rule=func_sig target=vf::scan_bases lo=0 hi=0 witness=i64
+func_region_effect func=vf::scan_bases slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::sg_get 81
+proof auto rule=func_sig target=vf::sg_get lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::sg_get slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::sg_set 82
+proof auto rule=func_sig target=vf::sg_set lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::sg_set slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::scan_consts 83
+proof auto rule=func_sig target=vf::scan_consts lo=0 hi=0 witness=i64
+func_region_effect func=vf::scan_consts slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::m_elem 84
+proof auto rule=func_sig target=vf::m_elem lo=1 hi=i64 witness=i64
+func_region_effect func=vf::m_elem slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::m_put 85
+proof auto rule=func_sig target=vf::m_put lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::m_put slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::node 86
+proof auto rule=func_sig target=vf::node lo=0 hi=0 witness=i64
+func_region_effect func=vf::node slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::cf 87
+proof auto rule=func_sig target=vf::cf lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::cf slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::nz 88
+proof auto rule=func_sig target=vf::nz lo=1 hi=i64 witness=i64
+func_region_effect func=vf::nz slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::pure 89
+proof auto rule=func_sig target=vf::pure lo=0 hi=0 witness=i64
+func_region_effect func=vf::pure slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::need 90
+proof auto rule=func_sig target=vf::need lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::need slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::wid 91
+proof auto rule=func_sig target=vf::wid lo=0 hi=0 witness=i64
+func_region_effect func=vf::wid slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::lane 92
+proof auto rule=func_sig target=vf::lane lo=1 hi=i64 witness=i64
+func_region_effect func=vf::lane slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::opnd 93
+proof auto rule=func_sig target=vf::opnd lo=1 hi=i64 witness=i64
+func_region_effect func=vf::opnd slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::ge 94
+proof auto rule=func_sig target=vf::ge lo=1 hi=i64 witness=i64
+func_region_effect func=vf::ge slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::gx 95
+proof auto rule=func_sig target=vf::gx lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::gx slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::is_int 96
+proof auto rule=func_sig target=vf::is_int lo=1 hi=i64 witness=i64
+func_region_effect func=vf::is_int slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::reach 97
+proof auto rule=func_sig target=vf::reach lo=0 hi=0 witness=i64
+func_region_effect func=vf::reach slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::rdecl 98
+proof auto rule=func_sig target=vf::rdecl lo=1 hi=i64 witness=i64
+func_region_effect func=vf::rdecl slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::foot 99
+proof auto rule=func_sig target=vf::foot lo=1 hi=i64 witness=i64
+func_region_effect func=vf::foot slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::rread 100
+proof auto rule=func_sig target=vf::rread lo=1 hi=i64 witness=i64
+func_region_effect func=vf::rread slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::mut_bits 101
+proof auto rule=func_sig target=vf::mut_bits lo=1 hi=i64 witness=i64
+func_region_effect func=vf::mut_bits slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::rmut 102
+proof auto rule=func_sig target=vf::rmut lo=1 hi=i64 witness=i64
+func_region_effect func=vf::rmut slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::rproof 103
+proof auto rule=func_sig target=vf::rproof lo=1 hi=i64 witness=i64
+func_region_effect func=vf::rproof slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::scope_push 104
+proof auto rule=func_sig target=vf::scope_push lo=1 hi=i64 witness=i64
+func_region_effect func=vf::scope_push slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::seal 105
+proof auto rule=func_sig target=vf::seal lo=1 hi=i64 witness=i64
+func_region_effect func=vf::seal slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::push_frame 106
+proof auto rule=func_sig target=vf::push_frame lo=1 hi=i64 witness=i64
+func_region_effect func=vf::push_frame slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::join 107
+proof auto rule=func_sig target=vf::join lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=vf::join slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::join_cur 108
+proof auto rule=func_sig target=vf::join_cur lo=1 hi=i64 witness=i64
+func_region_effect func=vf::join_cur slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::loop_inv 109
+proof auto rule=func_sig target=vf::loop_inv lo=1 hi=i64 witness=i64
+func_region_effect func=vf::loop_inv slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::restore 110
+proof auto rule=func_sig target=vf::restore lo=1 hi=i64 witness=i64
+func_region_effect func=vf::restore slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::post_check 111
+proof auto rule=func_sig target=vf::post_check lo=1 hi=i64 witness=i64
+func_region_effect func=vf::post_check slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::ina 112
+proof auto rule=func_sig target=vf::ina lo=0 hi=0 witness=i64
+func_region_effect func=vf::ina slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::inb 113
+proof auto rule=func_sig target=vf::inb lo=0 hi=0 witness=i64
+func_region_effect func=vf::inb slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::proof 114
+proof auto rule=func_sig target=vf::proof lo=0 hi=0 witness=i64
+func_region_effect func=vf::proof slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::noproof 115
+proof auto rule=func_sig target=vf::noproof lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::noproof slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::nobp 116
+proof auto rule=func_sig target=vf::nobp lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::nobp slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::set_const 117
+proof auto rule=func_sig target=vf::set_const lo=1 hi=i64 witness=i64
+func_region_effect func=vf::set_const slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_consti64 118
+proof auto rule=func_sig target=vf::s_consti64 lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_consti64 slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_localget 119
+proof auto rule=func_sig target=vf::s_localget lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_localget slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_localset 120
+proof auto rule=func_sig target=vf::s_localset lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_localset slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::f64_pair 121
+proof auto rule=func_sig target=vf::f64_pair lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::f64_pair slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_arith 122
+proof auto rule=func_sig target=vf::s_arith lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_arith slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_cmp 123
+proof auto rule=func_sig target=vf::s_cmp lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_cmp slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::both 124
+proof auto rule=func_sig target=vf::both lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=vf::both slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_bin 125
+proof auto rule=func_sig target=vf::s_bin lo=1 hi=i64 witness=i64
+func_region_effect func=vf::s_bin slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_minmax 126
+proof auto rule=func_sig target=vf::s_minmax lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_minmax slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_maskbin 127
+proof auto rule=func_sig target=vf::s_maskbin lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_maskbin slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_fma 128
+proof auto rule=func_sig target=vf::s_fma lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_fma slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_unary 129
+proof auto rule=func_sig target=vf::s_unary lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_unary slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_cmpltu 130
+proof auto rule=func_sig target=vf::s_cmpltu lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_cmpltu slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_bits 131
+proof auto rule=func_sig target=vf::s_bits lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_bits slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::and_bound 132
+proof auto rule=func_sig target=vf::and_bound lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::and_bound slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_shrs 133
+proof auto rule=func_sig target=vf::s_shrs lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_shrs slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_masknot 134
+proof auto rule=func_sig target=vf::s_masknot lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_masknot slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_cast 135
+proof auto rule=func_sig target=vf::s_cast lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_cast slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_selzero 136
+proof auto rule=func_sig target=vf::s_selzero lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_selzero slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_assert 137
+proof auto rule=func_sig target=vf::s_assert lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_assert slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::cdseg 138
+proof auto rule=func_sig target=vf::cdseg lo=0 hi=0 witness=i64
+func_region_effect func=vf::cdseg slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_cdlen 139
+proof auto rule=func_sig target=vf::s_cdlen lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_cdlen slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_cdload 140
+proof auto rule=func_sig target=vf::s_cdload lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_cdload slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::rbase 141
+proof auto rule=func_sig target=vf::rbase lo=1 hi=i64 witness=i64
+func_region_effect func=vf::rbase slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::relem 142
+proof auto rule=func_sig target=vf::relem lo=1 hi=i64 witness=i64
+func_region_effect func=vf::relem slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::ridx_proof 143
+proof auto rule=func_sig target=vf::ridx_proof lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::ridx_proof slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_rnew 144
+proof auto rule=func_sig target=vf::s_rnew lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_rnew slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_rgrow 145
+proof auto rule=func_sig target=vf::s_rgrow lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_rgrow slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_rlen 146
+proof auto rule=func_sig target=vf::s_rlen lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_rlen slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_rload 147
+proof auto rule=func_sig target=vf::s_rload lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_rload slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_rstore 148
+proof auto rule=func_sig target=vf::s_rstore lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_rstore slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_rfree 149
+proof auto rule=func_sig target=vf::s_rfree lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_rfree slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_rlease 150
+proof auto rule=func_sig target=vf::s_rlease lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_rlease slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_rendlease 151
+proof auto rule=func_sig target=vf::s_rendlease lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_rendlease slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_rmove 152
+proof auto rule=func_sig target=vf::s_rmove lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_rmove slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_rdrop 153
+proof auto rule=func_sig target=vf::s_rdrop lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_rdrop slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_argc 154
+proof auto rule=func_sig target=vf::s_argc lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_argc slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_io 155
+proof auto rule=func_sig target=vf::s_io lo=1 hi=i64 witness=i64
+func_region_effect func=vf::s_io slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_exit 156
+proof auto rule=func_sig target=vf::s_exit lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_exit slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::block_sig 157
+proof auto rule=func_sig target=vf::block_sig lo=1 hi=i64 witness=i64
+func_region_effect func=vf::block_sig slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::hdr_ab 158
+proof auto rule=func_sig target=vf::hdr_ab lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::hdr_ab slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_block 159
+proof auto rule=func_sig target=vf::s_block lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_block slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_loop 160
+proof auto rule=func_sig target=vf::s_loop lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_loop slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_if 161
+proof auto rule=func_sig target=vf::s_if lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_if slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_else 162
+proof auto rule=func_sig target=vf::s_else lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_else slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::end_value 163
+proof auto rule=func_sig target=vf::end_value lo=1 hi=i64 witness=i64
+func_region_effect func=vf::end_value slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::exit_state 164
+proof auto rule=func_sig target=vf::exit_state lo=1 hi=i64 witness=i64
+func_region_effect func=vf::exit_state slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_end 165
+proof auto rule=func_sig target=vf::s_end lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_end slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::func_done 166
+proof auto rule=func_sig target=vf::func_done lo=1 hi=i64 witness=i64
+func_region_effect func=vf::func_done slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::br_target 167
+proof auto rule=func_sig target=vf::br_target lo=2 hi=i64,i64 witness=i64
+func_region_effect func=vf::br_target slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_br 168
+proof auto rule=func_sig target=vf::s_br lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_br slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_brif 169
+proof auto rule=func_sig target=vf::s_brif lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_brif slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_func 170
+proof auto rule=func_sig target=vf::s_func lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_func slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::advance_next 171
+proof auto rule=func_sig target=vf::advance_next lo=1 hi=i64 witness=i64
+func_region_effect func=vf::advance_next slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_return 172
+proof auto rule=func_sig target=vf::s_return lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_return slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_callarg 173
+proof auto rule=func_sig target=vf::s_callarg lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_callarg slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::s_call 174
+proof auto rule=func_sig target=vf::s_call lo=0 hi=0 witness=i64
+func_region_effect func=vf::s_call slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::call_param 175
+proof auto rule=func_sig target=vf::call_param lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=vf::call_param slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::call_state 176
+proof auto rule=func_sig target=vf::call_state lo=1 hi=i64 witness=i64
+func_region_effect func=vf::call_state slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::dispatch 177
+proof auto rule=func_sig target=vf::dispatch lo=0 hi=0 witness=i64
+func_region_effect func=vf::dispatch slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::gate 178
+proof auto rule=func_sig target=vf::gate lo=0 hi=0 witness=i64
+func_region_effect func=vf::gate slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::step 179
+proof auto rule=func_sig target=vf::step lo=1 hi=i64 witness=i64
+func_region_effect func=vf::step slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::finish 180
+proof auto rule=func_sig target=vf::finish lo=0 hi=0 witness=i64
+func_region_effect func=vf::finish slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::emit 181
+proof auto rule=func_sig target=vf::emit lo=0 hi=0 witness=i64
+func_region_effect func=vf::emit slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+export func vf::main 182
+proof auto rule=func_sig target=vf::main lo=0 hi=0 witness=i64
+func_region_effect func=vf::main slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
+
+# ---------------------------------------------------------------- message output
+
+# putc(c): append byte `c` to the message buffer
+Func vf::putc  # (1)
+$n = RegionLoad i64x1 2 G_ERRL
+$full = CmpLt 60000 $n
+If $full
+  Return 0
+End
+_ = RegionGrow 1 1
+$b = Cast u8x1 %0
+RegionStore u8x1 1 $n $b
+$n1 = Add $n 1
+RegionStore i64x1 2 G_ERRL $n1
+End 0
+
+# puts(off, len): append constant data bytes
+Func vf::puts  # (2)
+local %i = 2
+%i = 0
+Block
+Loop
+$done = CmpLt %i %1
+$stop = MaskNot $done
+BrIf $stop 1
+$ix = Add %0 %i
+$c = ConstDataLoad u8x1 0 $ix
+$ci = Cast $c
+_ = Call vf::putc($ci)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# putin(off, len): append bytes of the input image
+Func vf::putin  # (2)
+local %i = 2
+%i = 0
+Block
+Loop
+$done = CmpLt %i %1
+$stop = MaskNot $done
+BrIf $stop 1
+$ix = Add %0 %i
+$c = Call vf::b8($ix)
+_ = Call vf::putc($c)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# dec(v): append `v` in decimal, read as an unsigned 64-bit number
+Func vf::dec  # (1)
+local %q = 1
+%q = 0
+local %r = 2
+%r = 0
+$neg = CmpLt %0 0
+If $neg
+  $h = ShrU %0 1
+  %q = Div $h 5
+  $t = Mul %q 10
+  %r = Sub %0 $t
+Else
+  %q = Div %0 10
+  $t2 = Mul %q 10
+  %r = Sub %0 $t2
+End
+$more = CmpLt 0 %q
+If $more
+  _ = Call vf::dec(%q)
+End
+$c = Add %r 48
+_ = Call vf::putc($c)
+End 0
+
+# elem(e): append the Debug name of element type `e`
+Func vf::elem  # (1)
+$f = CmpEq %0 E_F64
+If $f
+  _ = Call vf::puts(K_F64.off, K_F64.len)
+  Return 0
+End
+$i = CmpEq %0 E_I64
+If $i
+  _ = Call vf::puts(K_I64.off, K_I64.len)
+  Return 0
+End
+$m = CmpEq %0 E_MASK
+If $m
+  _ = Call vf::puts(K_BOOLMASK.off, K_BOOLMASK.len)
+  Return 0
+End
+_ = Call vf::puts(K_U8.off, K_U8.len)
+End 0
+
+# flush(fd): write the message buffer to `fd` and empty it
+Func vf::flush  # (1)
+$n = RegionLoad i64x1 2 G_ERRL
+_ = SysWrite %0 1 0 $n
+RegionStore i64x1 2 G_ERRL 0
+End 0
+
+# unsup(off, len, v): print `ERR unsupported <text><v>` and exit 2 (v < 0: no number)
+Func vf::unsup  # (3)
+_ = Call vf::puts(K_UNSUP.off, K_UNSUP.len)
+_ = Call vf::puts(%0, %1)
+$has = CmpLt -1 %2
+If $has
+  _ = Call vf::dec(%2)
+End
+_ = Call vf::putc(10)
+_ = Call vf::flush(2)
+SysExit 2
+End 0
+
+# malformed(): print `ERR malformed image` and exit 3
+Func vf::malformed  # (0)
+_ = Call vf::puts(K_MALFORMED.off, K_MALFORMED.len)
+_ = Call vf::putc(10)
+_ = Call vf::flush(2)
+SysExit 3
+End 0
+
+# ---------------------------------------------------------------- verify errors
+
+# eb(node): start `verify error at node #<node>: `
+Func vf::eb  # (1)
+_ = Call vf::puts(K_VERR.off, K_VERR.len)
+_ = Call vf::dec(%0)
+_ = Call vf::puts(K_COLSP.off, K_COLSP.len)
+End 0
+
+# ee(): finish the error line, print it on stderr, exit 1
+Func vf::ee  # (0)
+_ = Call vf::putc(10)
+_ = Call vf::flush(2)
+SysExit 1
+End 0
+
+# e_cf(node, off, len): InvalidControlFlow("<msg>")
+Func vf::e_cf  # (3)
+_ = Call vf::eb(%0)
+_ = Call vf::puts(K_N_CF.off, K_N_CF.len)
+_ = Call vf::putc(34)
+_ = Call vf::puts(%1, %2)
+_ = Call vf::putc(34)
+_ = Call vf::putc(41)
+_ = Call vf::ee()
+End 0
+
+# e_elem(node, expected, actual): ElementTypeMismatch { expected: X, actual: Y }
+Func vf::e_elem  # (3)
+_ = Call vf::eb(%0)
+_ = Call vf::puts(K_N_ELEM.off, K_N_ELEM.len)
+_ = Call vf::elem(%1)
+_ = Call vf::puts(K_F_ACTUAL.off, K_F_ACTUAL.len)
+_ = Call vf::elem(%2)
+_ = Call vf::puts(K_CLOSE.off, K_CLOSE.len)
+_ = Call vf::ee()
+End 0
+
+# e_col(node): ShapeMismatch { left: Scalar, right: Column(0) }
+Func vf::e_col  # (1)
+_ = Call vf::eb(%0)
+_ = Call vf::puts(K_N_COL.off, K_N_COL.len)
+_ = Call vf::ee()
+End 0
+
+# e_cap(node, required): MissingCapability { required: R, actual: <cap> }
+Func vf::e_cap  # (2)
+_ = Call vf::eb(%0)
+_ = Call vf::puts(K_N_CAP.off, K_N_CAP.len)
+_ = Call vf::dec(%1)
+_ = Call vf::puts(K_F_ACTUAL.off, K_F_ACTUAL.len)
+$c = RegionLoad i64x1 2 G_CAP
+_ = Call vf::dec($c)
+_ = Call vf::puts(K_CLOSE.off, K_CLOSE.len)
+_ = Call vf::ee()
+End 0
+
+# e_n1(node, off, len, v): <Name>(v)
+Func vf::e_n1  # (4)
+_ = Call vf::eb(%0)
+_ = Call vf::puts(%1, %2)
+_ = Call vf::putc(40)
+_ = Call vf::dec(%3)
+_ = Call vf::putc(41)
+_ = Call vf::ee()
+End 0
+
+# e_f1(node, off, len, v): <Name> { <field>: v }, with the name and field in one string
+Func vf::e_f1  # (4)
+_ = Call vf::eb(%0)
+_ = Call vf::puts(%1, %2)
+_ = Call vf::dec(%3)
+_ = Call vf::puts(K_CLOSE.off, K_CLOSE.len)
+_ = Call vf::ee()
+End 0
+
+# e_slot(node, sel, slot): sel 1 LocalSlotOutOfRange, 2 UninitializedLocalRead,
+# 3 MutationUnderLiveLease, 4 UseOfMovedRegion, 5 RegionOutsideFootprint
+Func vf::e_slot  # (3)
+$a = CmpEq %1 1
+If $a
+  _ = Call vf::e_f1(%0, K_N_LSOOR.off, K_N_LSOOR.len, %2)
+End
+$b = CmpEq %1 2
+If $b
+  _ = Call vf::e_f1(%0, K_N_ULR.off, K_N_ULR.len, %2)
+End
+$c = CmpEq %1 3
+If $c
+  _ = Call vf::e_f1(%0, K_N_MULL.off, K_N_MULL.len, %2)
+End
+$d = CmpEq %1 4
+If $d
+  _ = Call vf::e_f1(%0, K_N_UOMR.off, K_N_UOMR.len, %2)
+End
+_ = Call vf::e_f1(%0, K_N_ROF.off, K_N_ROF.len, %2)
+End 0
+
+# e_reason(node, v, off, len): <Name> { <field>: v, reason: "<msg>" }, name and field
+# taken from G_E1 (offset) and G_E2 (length)
+Func vf::e_reason  # (4)
+_ = Call vf::eb(%0)
+$no = RegionLoad i64x1 2 G_E1
+$nl = RegionLoad i64x1 2 G_E2
+_ = Call vf::puts($no, $nl)
+_ = Call vf::dec(%1)
+_ = Call vf::puts(K_F_REASON.off, K_F_REASON.len)
+_ = Call vf::puts(%2, %3)
+_ = Call vf::putc(34)
+_ = Call vf::puts(K_CLOSE.off, K_CLOSE.len)
+_ = Call vf::ee()
+End 0
+
+# e_rdecl(node, slot, off, len): InvalidRegionDecl { slot, reason }
+Func vf::e_rdecl  # (4)
+RegionStore i64x1 2 G_E1 K_N_RDECL.off
+RegionStore i64x1 2 G_E2 K_N_RDECL.len
+_ = Call vf::e_reason(%0, %1, %2, %3)
+End 0
+
+# e_fsig(node, fid, off, len): InvalidFuncSig { func_id, reason }
+Func vf::e_fsig  # (4)
+RegionStore i64x1 2 G_E1 K_N_FSIG.off
+RegionStore i64x1 2 G_E2 K_N_FSIG.len
+_ = Call vf::e_reason(%0, %1, %2, %3)
+End 0
+
+# e_reff(node, fid, off, len): InvalidRegionEffect { func_id, reason }
+Func vf::e_reff  # (4)
+RegionStore i64x1 2 G_E1 K_N_REFF.off
+RegionStore i64x1 2 G_E2 K_N_REFF.len
+_ = Call vf::e_reason(%0, %1, %2, %3)
+End 0
+
+# e_fpb(fid, off, len): InvalidFuncProofBase { func_id, reason } at node 0
+Func vf::e_fpb  # (3)
+RegionStore i64x1 2 G_E1 K_N_FPB.off
+RegionStore i64x1 2 G_E2 K_N_FPB.len
+_ = Call vf::e_reason(0, %0, %1, %2)
+End 0
+
+# e_r0(node, off, len): <Name> { reason: "<msg>" } with the name in G_E1 / G_E2
+Func vf::e_r0  # (3)
+_ = Call vf::eb(%0)
+$no = RegionLoad i64x1 2 G_E1
+$nl = RegionLoad i64x1 2 G_E2
+_ = Call vf::puts($no, $nl)
+_ = Call vf::puts(K_F_REASON0.off, K_F_REASON0.len)
+_ = Call vf::puts(%1, %2)
+_ = Call vf::putc(34)
+_ = Call vf::puts(K_CLOSE.off, K_CLOSE.len)
+_ = Call vf::ee()
+End 0
+
+# e_cdt(off, len): InvalidConstDataTable { reason } at node 0
+Func vf::e_cdt  # (2)
+RegionStore i64x1 2 G_E1 K_N_CDT.off
+RegionStore i64x1 2 G_E2 K_N_CDT.len
+_ = Call vf::e_r0(0, %0, %1)
+End 0
+
+# e_link(off, len): InvalidLinkMetadata { reason } at node 0
+Func vf::e_link  # (2)
+RegionStore i64x1 2 G_E1 K_N_LINK.off
+RegionStore i64x1 2 G_E2 K_N_LINK.len
+_ = Call vf::e_r0(0, %0, %1)
+End 0
+
+# e_ts(node, loop): RegionTypestateMismatch (loop == 0) or LoopTypestateInvariantViolation,
+# with the four masks in G_E1..G_E4
+Func vf::e_ts  # (2)
+_ = Call vf::eb(%0)
+$l = CmpEq %1 0
+If $l
+  _ = Call vf::puts(K_N_RTS.off, K_N_RTS.len)
+Else
+  _ = Call vf::puts(K_N_LTS.off, K_N_LTS.len)
+End
+$a = RegionLoad i64x1 2 G_E1
+_ = Call vf::dec($a)
+_ = Call vf::puts(K_F_EL.off, K_F_EL.len)
+$b = RegionLoad i64x1 2 G_E2
+_ = Call vf::dec($b)
+_ = Call vf::puts(K_F_AO.off, K_F_AO.len)
+$c = RegionLoad i64x1 2 G_E3
+_ = Call vf::dec($c)
+_ = Call vf::puts(K_F_AL.off, K_F_AL.len)
+$d = RegionLoad i64x1 2 G_E4
+_ = Call vf::dec($d)
+_ = Call vf::puts(K_CLOSE.off, K_CLOSE.len)
+_ = Call vf::ee()
+End 0
+
+# ts4(node, loop, eo, el): store expected masks, actual masks from the current state, fail
+Func vf::ts4  # (4)
+RegionStore i64x1 2 G_E1 %2
+RegionStore i64x1 2 G_E2 %3
+$o = RegionLoad i64x1 2 G_ROWN
+$l = RegionLoad i64x1 2 G_RLEASE
+RegionStore i64x1 2 G_E3 $o
+RegionStore i64x1 2 G_E4 $l
+_ = Call vf::e_ts(%0, %1)
+End 0
+
+# e_lt(node, slot, expected, actual): LocalTypeMismatch { slot, expected, actual }
+Func vf::e_lt  # (4)
+_ = Call vf::eb(%0)
+_ = Call vf::puts(K_N_LTM.off, K_N_LTM.len)
+_ = Call vf::dec(%1)
+_ = Call vf::puts(K_F_EXP.off, K_F_EXP.len)
+_ = Call vf::elem(%2)
+_ = Call vf::puts(K_F_ACTUAL.off, K_F_ACTUAL.len)
+_ = Call vf::elem(%3)
+_ = Call vf::puts(K_CLOSE.off, K_CLOSE.len)
+_ = Call vf::ee()
+End 0
+
+# e_rp(node, proof_idx, bound_hi, arena_len): InvalidRefinementProof { .. }
+Func vf::e_rp  # (4)
+_ = Call vf::eb(%0)
+_ = Call vf::puts(K_N_IRP.off, K_N_IRP.len)
+_ = Call vf::dec(%1)
+_ = Call vf::puts(K_F_BHI.off, K_F_BHI.len)
+_ = Call vf::dec(%2)
+_ = Call vf::puts(K_F_ALEN.off, K_F_ALEN.len)
+_ = Call vf::dec(%3)
+_ = Call vf::puts(K_CLOSE.off, K_CLOSE.len)
+_ = Call vf::ee()
+End 0
+
+# e_2(node, off, len): a message with two numbers in G_E1 and G_E2, where the string holds
+# `Name { a: ` and the field separator string K_SEP2 sits in G_E3 / G_E4
+Func vf::e_2  # (3)
+_ = Call vf::eb(%0)
+_ = Call vf::puts(%1, %2)
+$a = RegionLoad i64x1 2 G_E1
+_ = Call vf::dec($a)
+$so = RegionLoad i64x1 2 G_E3
+$sl = RegionLoad i64x1 2 G_E4
+_ = Call vf::puts($so, $sl)
+$b = RegionLoad i64x1 2 G_E2
+_ = Call vf::dec($b)
+_ = Call vf::puts(K_CLOSE.off, K_CLOSE.len)
+_ = Call vf::ee()
+End 0
+
+# e_cfe(node, callee, extra): CalleeFootprintExceedsCaller { callee_func_id, extra_mask }
+Func vf::e_cfe  # (3)
+RegionStore i64x1 2 G_E1 %1
+RegionStore i64x1 2 G_E2 %2
+RegionStore i64x1 2 G_E3 K_F_EXTRA.off
+RegionStore i64x1 2 G_E4 K_F_EXTRA.len
+_ = Call vf::e_2(%0, K_N_CFE.off, K_N_CFE.len)
+End 0
+
+# e_ftl(node, fid, count): FunctionTooLarge { func_id, node_count }
+Func vf::e_ftl  # (3)
+RegionStore i64x1 2 G_E1 %1
+RegionStore i64x1 2 G_E2 %2
+RegionStore i64x1 2 G_E3 K_F_NCOUNT.off
+RegionStore i64x1 2 G_E4 K_F_NCOUNT.len
+_ = Call vf::e_2(%0, K_N_FTL.off, K_N_FTL.len)
+End 0
+
+# e_noproof(node): MissingRefinementProof
+Func vf::e_noproof  # (1)
+_ = Call vf::eb(%0)
+_ = Call vf::puts(K_N_MRP.off, K_N_MRP.len)
+_ = Call vf::ee()
+End 0
+# ---------------------------------------------------------------- image bytes
+
+# b8(i): input byte `i`
+Func vf::b8  # (1)
+$b = RegionLoad u8x1 0 %0
+$v = Cast $b
+End $v
+
+# u16(i): little-endian u16 at input offset `i`
+Func vf::u16  # (1)
+$a = Call vf::b8(%0)
+$i1 = Add %0 1
+$b = Call vf::b8($i1)
+$hb = Shl $b 8
+$v = BitOr $a $hb
+End $v
+
+# u32(i): little-endian u32 at input offset `i`
+Func vf::u32  # (1)
+$a = Call vf::u16(%0)
+$i2 = Add %0 2
+$b = Call vf::u16($i2)
+$hb = Shl $b 16
+$v = BitOr $a $hb
+End $v
+
+# u64(i): little-endian u64 at input offset `i`
+Func vf::u64  # (1)
+$a = Call vf::u32(%0)
+$i4 = Add %0 4
+$b = Call vf::u32($i4)
+$hb = Shl $b 32
+$v = BitOr $a $hb
+End $v
+
+# g(i) / gs(i, v): globals
+Func vf::g  # (1)
+$v = RegionLoad i64x1 2 %0
+End $v
+
+Func vf::gs  # (2)
+RegionStore i64x1 2 %0 %1
+End 0
+
+# bit(slot): 1 << slot
+Func vf::bit  # (1)
+$v = Shl 1 %0
+End $v
+
+# ---------------------------------------------------------------- proofs
+
+# Proof `p` (0-based table index) fields
+Func vf::p_rule  # (1)
+$base = RegionLoad i64x1 2 G_POFF
+$o = Mul %0 16
+$a = Add $base $o
+$v = Call vf::u16($a)
+End $v
+
+Func vf::p_target  # (1)
+$base = RegionLoad i64x1 2 G_POFF
+$o = Mul %0 16
+$a = Add $base $o
+$a2 = Add $a 2
+$v = Call vf::u16($a2)
+End $v
+
+Func vf::p_lo  # (1)
+$base = RegionLoad i64x1 2 G_POFF
+$o = Mul %0 16
+$a = Add $base $o
+$a4 = Add $a 4
+$v = Call vf::u32($a4)
+End $v
+
+Func vf::p_hi  # (1)
+$base = RegionLoad i64x1 2 G_POFF
+$o = Mul %0 16
+$a = Add $base $o
+$a8 = Add $a 8
+$v = Call vf::u32($a8)
+End $v
+
+Func vf::p_wit  # (1)
+$base = RegionLoad i64x1 2 G_POFF
+$o = Mul %0 16
+$a = Add $base $o
+$a12 = Add $a 12
+$v = Call vf::u32($a12)
+End $v
+
+# ---------------------------------------------------------------- nodes
+
+# n_op(i): opcode of node `i`
+Func vf::n_op  # (1)
+$base = RegionLoad i64x1 2 G_NOFF
+$o = Mul %0 16
+$a = Add $base $o
+$v = Call vf::b8($a)
+End $v
+
+# load_node(i): decode node `i` into G_NODE.. G_INB
+Func vf::load_node  # (1)
+$base = RegionLoad i64x1 2 G_NOFF
+$o = Mul %0 16
+$a = Add $base $o
+RegionStore i64x1 2 G_NODE %0
+$op = Call vf::b8($a)
+RegionStore i64x1 2 G_OP $op
+$a1 = Add $a 1
+$lane = Call vf::b8($a1)
+$el = ShrU $lane 4
+$wd = BitAnd $lane 15
+RegionStore i64x1 2 G_ELEM $el
+RegionStore i64x1 2 G_WIDTH $wd
+$a3 = Add $a 3
+$pr = Call vf::b8($a3)
+RegionStore i64x1 2 G_PROOF $pr
+$a4 = Add $a 4
+$tk = Call vf::u32($a4)
+RegionStore i64x1 2 G_TOK $tk
+$a8 = Add $a 8
+$ia = Call vf::u32($a8)
+RegionStore i64x1 2 G_INA $ia
+$a12 = Add $a 12
+$ib = Call vf::u32($a12)
+RegionStore i64x1 2 G_INB $ib
+End 0
+
+# ---------------------------------------------------------------- node metadata
+
+# m_flags(i) / m_const(i) / m_ub(i): metadata of node `i`
+Func vf::m_flags  # (1)
+$o = Mul %0 3
+$v = RegionLoad i64x1 3 $o
+End $v
+
+Func vf::m_const  # (1)
+$o = Mul %0 3
+$o1 = Add $o 1
+$v = RegionLoad i64x1 3 $o1
+End $v
+
+Func vf::m_ub  # (1)
+$o = Mul %0 3
+$o2 = Add $o 2
+$v = RegionLoad i64x1 3 $o2
+End $v
+
+# m_set_flags(i, flags): overwrite the flags word of node `i`
+Func vf::m_set_flags  # (2)
+$o = Mul %0 3
+RegionStore i64x1 3 $o %1
+End 0
+
+# ---------------------------------------------------------------- functions table
+
+# fn_get(fid, field) / fn_set(fid, field, v)
+Func vf::fn_get  # (2)
+$o = Mul %0 FN_SIZE
+$a = Add $o %1
+$v = RegionLoad i64x1 6 $a
+End $v
+
+Func vf::fn_set  # (3)
+$o = Mul %0 FN_SIZE
+$a = Add $o %1
+RegionStore i64x1 6 $a %2
+End 0
+
+# fn_or(fid, field, bits): field |= bits
+Func vf::fn_or  # (3)
+$v = Call vf::fn_get(%0, %1)
+$n = BitOr $v %2
+_ = Call vf::fn_set(%0, %1, $n)
+End 0
+
+# ---------------------------------------------------------------- region declarations
+
+# rd_get(slot, field): field 0 present, 1 elem, 2 role, 3 min_len; max_len lives in
+# region 7 at 256 + slot
+Func vf::rd_get  # (2)
+$o = Mul %0 4
+$a = Add $o %1
+$v = RegionLoad i64x1 7 $a
+End $v
+
+Func vf::rd_set  # (3)
+$o = Mul %0 4
+$a = Add $o %1
+RegionStore i64x1 7 $a %2
+End 0
+
+Func vf::rd_max  # (1)
+$a = Add %0 256
+$v = RegionLoad i64x1 7 $a
+End $v
+
+# ---------------------------------------------------------------- control frames
+
+# cf_get(depth_index, field) / cf_set(depth_index, field, v): frame at stack index
+Func vf::cf_get  # (2)
+$o = Mul %0 F_SIZE
+$a = Add $o %1
+$v = RegionLoad i64x1 5 $a
+End $v
+
+Func vf::cf_set  # (3)
+$o = Mul %0 F_SIZE
+$a = Add $o %1
+RegionStore i64x1 5 $a %2
+End 0
+
+# top(): index of the innermost open frame (-1 when none)
+Func vf::top  # (0)
+$n = RegionLoad i64x1 2 G_CSP
+$t = Sub $n 1
+End $t
+# ---------------------------------------------------------------- loading the image
+
+# valid_elem(e): 1 when `e` is an ElemType tag (F64, I64, BoolMask, U8)
+Func vf::valid_elem  # (1)
+$a = CmpEq %0 E_F64
+$b = CmpEq %0 E_I64
+$c = CmpEq %0 E_MASK
+$d = CmpEq %0 E_U8
+$ab = MaskOr $a $b
+$cd = MaskOr $c $d
+$m = MaskOr $ab $cd
+$v = Cast i64x1 $m
+End $v
+
+# elem_bytes(e): bytes per region element
+Func vf::elem_bytes  # (1)
+$w = CmpEq %0 E_F64
+$i = CmpEq %0 E_I64
+$m = MaskOr $w $i
+If $m
+  Return 8
+End
+End 1
+
+# fnv(h, off, len): FNV-1a hash of input bytes [off, off + len), continuing from `h`
+Func vf::fnv  # (3)
+local %h = 3
+%h = 0
+local %i = 4
+%i = 0
+%h = Add %0 0
+Block
+Loop
+$go = CmpLt %i %2
+$st = MaskNot $go
+BrIf $st 1
+$ix = Add %1 %i
+$b = Call vf::b8($ix)
+$x = BitXor %h $b
+%h = Mul $x FNV_PRIME
+%i = Add %i 1
+Br 0
+End
+End
+End %h
+
+# fnv_byte(h, b)
+Func vf::fnv_byte  # (2)
+$x = BitXor %0 %1
+$v = Mul $x FNV_PRIME
+End $v
+
+# fnv_sec(h, tag, off, len): mix one trailing section (tag, u64 length, bytes) when non-empty
+Func vf::fnv_sec  # (4)
+local %h = 4
+%h = 0
+local %k = 5
+%k = 0
+%h = Add %0 0
+$empty = CmpEq %3 0
+If $empty
+  Return %h
+End
+%h = Call vf::fnv_byte(%h, %1)
+Block
+Loop
+$go = CmpLt %k 8
+$st = MaskNot $go
+BrIf $st 1
+$sh = Mul %k 8
+$s = ShrU %3 $sh
+$b = BitAnd $s 255
+%h = Call vf::fnv_byte(%h, $b)
+%k = Add %k 1
+Br 0
+End
+End
+%h = Call vf::fnv(%h, %2, %3)
+End %h
+
+# bad(m): stop with `ERR malformed image` when mask `m` is set
+Func vf::bad  # (1)
+$z = CmpEq %0 0
+$m = MaskNot $z
+If $m
+  _ = Call vf::malformed()
+End
+End 0
+
+# load(): check the header, the section sizes, every frame and the graph hash, the way
+# `RulProgram::from_rl_bytes` does, and record the section offsets in the globals
+Func vf::load  # (0)
+local %i = 0
+%i = 0
+local %ur = 1
+%ur = 0
+local %h14 = 2
+%h14 = 0
+local %h = 3
+%h = 0
+$len = RegionLen 0
+RegionStore i64x1 2 G_LEN $len
+$short = CmpLt $len 64
+$sh = Cast i64x1 $short
+_ = Call vf::bad($sh)
+$mg = Call vf::u32(0)
+$bm = CmpEq $mg MAGIC
+$v4 = Call vf::b8(4)
+$b4 = CmpEq $v4 1
+$minor = Call vf::b8(5)
+$b5 = CmpLt $minor 2
+$v6 = Call vf::u16(6)
+$b6 = CmpEq $v6 0
+$m1 = MaskAnd $bm $b4
+$m2 = MaskAnd $b5 $b6
+$okh = MaskAnd $m1 $m2
+$badh = MaskNot $okh
+$bh = Cast i64x1 $badh
+_ = Call vf::bad($bh)
+$cap = Call vf::u64(16)
+RegionStore i64x1 2 G_CAP $cap
+$na = Call vf::u32(24)
+RegionStore i64x1 2 G_NA $na
+$np = Call vf::u32(28)
+RegionStore i64x1 2 G_NP $np
+$nn = Call vf::u32(32)
+RegionStore i64x1 2 G_NN $nn
+$out = Call vf::u32(36)
+RegionStore i64x1 2 G_OUT $out
+$cdl = Call vf::u32(40)
+RegionStore i64x1 2 G_CDL $cdl
+$lkl = Call vf::u32(44)
+RegionStore i64x1 2 G_LKL $lkl
+$ffl = Call vf::u32(48)
+RegionStore i64x1 2 G_FFL $ffl
+$exl = Call vf::u32(52)
+RegionStore i64x1 2 G_EXL $exl
+$r56 = Call vf::u64(56)
+$v0 = CmpEq $minor 0
+$z52 = CmpEq $exl 0
+$n52 = MaskNot $z52
+$b52 = MaskAnd $v0 $n52
+$z56 = CmpEq $r56 0
+$n56 = MaskNot $z56
+$brs = MaskOr $b52 $n56
+$br = Cast i64x1 $brs
+_ = Call vf::bad($br)
+# section limits (SectionTooLarge)
+$l1 = CmpLt 1000000 $na
+$l2 = CmpLt 1000000 $np
+$l3 = CmpLt 1000000 $nn
+$l4 = CmpLt 8388608 $cdl
+$l5 = CmpLt 2097152 $lkl
+$l12 = MaskOr $l1 $l2
+$l34 = MaskOr $l3 $l4
+$l15 = MaskOr $l12 $l5
+$lall = MaskOr $l15 $l34
+$bl = Cast i64x1 $lall
+_ = Call vf::bad($bl)
+# total length
+$nf = Add $na $np
+$nf2 = Add $nf $nn
+$fb = Mul $nf2 16
+$e1 = Add $fb 64
+$e2 = Add $e1 $cdl
+$e3 = Add $e2 $lkl
+$e4 = Add $e3 $ffl
+$e5 = Add $e4 $exl
+$lm = CmpEq $e5 $len
+$nlm = MaskNot $lm
+$bln = Cast i64x1 $nlm
+_ = Call vf::bad($bln)
+$ao = Mul $na 16
+$poff = Add $ao 64
+RegionStore i64x1 2 G_POFF $poff
+$po = Mul $np 16
+$noff = Add $poff $po
+RegionStore i64x1 2 G_NOFF $noff
+$no = Mul $nn 16
+$cdoff = Add $noff $no
+RegionStore i64x1 2 G_CDOFF $cdoff
+$lkoff = Add $cdoff $cdl
+RegionStore i64x1 2 G_LKOFF $lkoff
+$ffoff = Add $lkoff $lkl
+$exoff = Add $ffoff $ffl
+# proof frames: known rule kinds only
+Block
+Loop
+$pgo = CmpLt %i $np
+$pst = MaskNot $pgo
+BrIf $pst 1
+$rule = Call vf::p_rule(%i)
+$rlo = CmpLt $rule 1
+$rhi = CmpLt 14 $rule
+$rb = MaskOr $rlo $rhi
+$rbi = Cast i64x1 $rb
+_ = Call vf::bad($rbi)
+$is14 = CmpEq $rule R_PROOFBASE
+If $is14
+  %h14 = Add 1 0
+End
+$u1 = CmpLt $rule 3
+$u2 = CmpLt 10 $rule
+$u3 = CmpLt $rule 14
+$u23 = MaskAnd $u2 $u3
+$un = MaskOr $u1 $u23
+$first = CmpEq %ur 0
+$rec = MaskAnd $un $first
+If $rec
+  %ur = Add $rule 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+# node frames: opcode, type lane, schedule hint and token mode must decode
+%i = Add 0 0
+Block
+Loop
+$ngo = CmpLt %i $nn
+$nst = MaskNot $ngo
+BrIf $nst 1
+$nb = Mul %i 16
+$na0 = Add $noff $nb
+$op = Call vf::b8($na0)
+$tix = Add K_OPV.off $op
+$tv = ConstDataLoad u8x1 0 $tix
+$tvi = Cast $tv
+$opbad = CmpEq $tvi 0
+$na1 = Add $na0 1
+$lane = Call vf::b8($na1)
+$el = ShrU $lane 4
+$elok = Call vf::valid_elem($el)
+$elbad = CmpEq $elok 0
+$wd = BitAnd $lane 15
+$w1 = CmpEq $wd 1
+$w4 = CmpEq $wd 4
+$w8 = CmpEq $wd 8
+$w14 = MaskOr $w1 $w4
+$wok = MaskOr $w14 $w8
+$wbad = MaskNot $wok
+$na2 = Add $na0 2
+$sch = Call vf::b8($na2)
+$pol = BitAnd $sch 15
+$sbad = CmpLt 3 $pol
+$na4 = Add $na0 4
+$tok = Call vf::u32($na4)
+$tm = ShrU $tok 30
+$tbad = CmpEq $tm 3
+$f1 = MaskOr $opbad $elbad
+$f2 = MaskOr $wbad $sbad
+$f3 = MaskOr $f1 $f2
+$f4 = MaskOr $f3 $tbad
+$fb4 = Cast i64x1 $f4
+_ = Call vf::bad($fb4)
+%i = Add %i 1
+Br 0
+End
+End
+# `.rl` v1.1 (minor 1) exactly when the image needs it
+$m14 = CmpEq %h14 1
+$mv1 = CmpEq $minor 1
+$m14i = Cast i64x1 $m14
+$mv1i = Cast i64x1 $mv1
+$mxi = BitXor $m14i $mv1i
+$fxl = BitOr $ffl $exl
+$nofx = CmpEq $fxl 0
+If $nofx
+  _ = Call vf::bad($mxi)
+End
+# graph hash
+$hl = Sub $cdoff 64
+%h = Call vf::fnv(FNV_BASIS, 64, $hl)
+%h = Call vf::fnv_sec(%h, 213, $cdoff, $cdl)
+%h = Call vf::fnv_sec(%h, 214, $lkoff, $lkl)
+%h = Call vf::fnv_sec(%h, 215, $ffoff, $ffl)
+%h = Call vf::fnv_sec(%h, 216, $exoff, $exl)
+$hx = Call vf::u64(8)
+$hm = CmpEq %h $hx
+$hn = MaskNot $hm
+$hb = Cast i64x1 $hn
+_ = Call vf::bad($hb)
+# outside the ported core
+$ua = CmpLt 0 $na
+If $ua
+  _ = Call vf::unsup(K_S0.off, K_S0.len, -1)
+End
+$uf = CmpLt 0 $ffl
+If $uf
+  _ = Call vf::unsup(K_S1.off, K_S1.len, -1)
+End
+$ue = CmpLt 0 $exl
+If $ue
+  _ = Call vf::unsup(K_S2.off, K_S2.len, -1)
+End
+$ur = CmpLt 0 %ur
+If $ur
+  _ = Call vf::unsup(K_S3.off, K_S3.len, %ur)
+End
+End 0
+# ---------------------------------------------------------------- pre-scans of the proof table
+
+# scan_regions(): RegionDecl proofs, in table order (`scan_region_decls`)
+Func vf::scan_regions  # (0)
+local %i = 0
+%i = 0
+local %hin = 1
+%hin = 0
+local %hout = 2
+%hout = 0
+$np = RegionLoad i64x1 2 G_NP
+Block
+Loop
+$go = CmpLt %i $np
+$st = MaskNot $go
+BrIf $st 1
+$rule = Call vf::p_rule(%i)
+$is = CmpEq $rule R_REGIONDECL
+If $is
+  $slot = Call vf::p_target(%i)
+  $big = CmpLt 63 $slot
+  If $big
+    _ = Call vf::e_rdecl(0, $slot, K_S4.off, K_S4.len)
+  End
+  $pres = Call vf::rd_get($slot, 0)
+  $dup = CmpEq $pres 1
+  If $dup
+    _ = Call vf::e_rdecl(0, $slot, K_S5.off, K_S5.len)
+  End
+  $w = Call vf::p_wit(%i)
+  $el = BitAnd $w 255
+  $wr = ShrU $w 8
+  $role = BitAnd $wr 255
+  $whi = ShrU $w 16
+  $ev = Call vf::valid_elem($el)
+  $eb = CmpEq $ev 0
+  $rb = CmpLt 2 $role
+  $hb = CmpLt 0 $whi
+  $b1 = MaskOr $eb $rb
+  $b2 = MaskOr $b1 $hb
+  If $b2
+    _ = Call vf::e_rdecl(0, $slot, K_S6.off, K_S6.len)
+  End
+  $lo = Call vf::p_lo(%i)
+  $hi = Call vf::p_hi(%i)
+  $mm = CmpLt $hi $lo
+  If $mm
+    _ = Call vf::e_rdecl(0, $slot, K_S7.off, K_S7.len)
+  End
+  $ebytes = Call vf::elem_bytes($el)
+  $mb = Mul $hi $ebytes
+  $tb = CmpLt 268435456 $mb
+  If $tb
+    _ = Call vf::e_rdecl(0, $slot, K_S8.off, K_S8.len)
+  End
+  $notu8 = CmpEq $el E_U8
+  $nu8 = MaskNot $notu8
+  $isin = CmpEq $role 1
+  If $isin
+    If $nu8
+      _ = Call vf::e_rdecl(0, $slot, K_S9.off, K_S9.len)
+    End
+    $lonz = CmpLt 0 $lo
+    If $lonz
+      _ = Call vf::e_rdecl(0, $slot, K_S10.off, K_S10.len)
+    End
+    $hin2 = CmpEq %hin 1
+    If $hin2
+      _ = Call vf::e_rdecl(0, $slot, K_S11.off, K_S11.len)
+    End
+    %hin = Add 1 0
+  End
+  $isout = CmpEq $role 2
+  If $isout
+    If $nu8
+      _ = Call vf::e_rdecl(0, $slot, K_S12.off, K_S12.len)
+    End
+    $hout2 = CmpEq %hout 1
+    If $hout2
+      _ = Call vf::e_rdecl(0, $slot, K_S13.off, K_S13.len)
+    End
+    %hout = Add 1 0
+  End
+  _ = Call vf::rd_set($slot, 0, 1)
+  _ = Call vf::rd_set($slot, 1, $el)
+  _ = Call vf::rd_set($slot, 2, $role)
+  _ = Call vf::rd_set($slot, 3, $lo)
+  $ma = Add $slot 256
+  RegionStore i64x1 7 $ma $hi
+  $bit = Call vf::bit($slot)
+  $dm = RegionLoad i64x1 2 G_DECL
+  $dm2 = BitOr $dm $bit
+  RegionStore i64x1 2 G_DECL $dm2
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# sig_ok(i): 1 when FuncSig proof `i` decodes (`ProofEntry::decode_func_sig`)
+Func vf::sig_ok  # (1)
+local %k = 1
+%k = 0
+$ar = Call vf::p_lo(%0)
+$big = CmpLt 4 $ar
+If $big
+  Return 0
+End
+$hi = Call vf::p_hi(%0)
+$sh = Mul $ar 4
+$rest = ShrU $hi $sh
+$rnz = CmpLt 0 $rest
+If $rnz
+  Return 0
+End
+Block
+Loop
+$go = CmpLt %k $ar
+$st = MaskNot $go
+BrIf $st 1
+$ks = Mul %k 4
+$ps = ShrU $hi $ks
+$pe = BitAnd $ps 15
+$pv = Call vf::valid_elem($pe)
+$pb = CmpEq $pv 0
+If $pb
+  Return 0
+End
+%k = Add %k 1
+Br 0
+End
+End
+$w = Call vf::p_wit(%0)
+$wz = CmpEq $w 0
+If $wz
+  Return 1
+End
+$wbig = CmpLt 255 $w
+If $wbig
+  Return 0
+End
+$wv = Call vf::valid_elem($w)
+End $wv
+
+# scan_sigs(): FuncSig proofs into the function table (`scan_func_sigs`)
+Func vf::scan_sigs  # (0)
+local %i = 0
+%i = 0
+local %n = 1
+%n = 0
+$np = RegionLoad i64x1 2 G_NP
+Block
+Loop
+$go = CmpLt %i $np
+$st = MaskNot $go
+BrIf $st 1
+$rule = Call vf::p_rule(%i)
+$is = CmpEq $rule R_FUNCSIG
+If $is
+  $ok = Call vf::sig_ok(%i)
+  $bad = CmpEq $ok 0
+  If $bad
+    $t = Call vf::p_target(%i)
+    _ = Call vf::e_fsig(0, $t, K_S14.off, K_S14.len)
+  End
+  %n = Add %n 1
+End
+%i = Add %i 1
+Br 0
+End
+End
+$many = CmpLt 65536 %n
+If $many
+  _ = Call vf::e_fsig(0, %n, K_S15.off, K_S15.len)
+End
+RegionStore i64x1 2 G_NF %n
+$words = Mul %n FN_SIZE
+_ = RegionGrow 6 $words
+%i = Add 0 0
+Block
+Loop
+$go2 = CmpLt %i $np
+$st2 = MaskNot $go2
+BrIf $st2 1
+$rule2 = Call vf::p_rule(%i)
+$is2 = CmpEq $rule2 R_FUNCSIG
+If $is2
+  $fid = Call vf::p_target(%i)
+  $out = CmpLt $fid %n
+  $nout = MaskNot $out
+  If $nout
+    _ = Call vf::e_fsig(0, $fid, K_S16.off, K_S16.len)
+  End
+  $seen = Call vf::fn_get($fid, FN_SIG)
+  $dup = CmpEq $seen 1
+  If $dup
+    _ = Call vf::e_fsig(0, $fid, K_S17.off, K_S17.len)
+  End
+  _ = Call vf::fn_set($fid, FN_SIG, 1)
+  $ar = Call vf::p_lo(%i)
+  _ = Call vf::fn_set($fid, FN_ARITY, $ar)
+  $ps = Call vf::p_hi(%i)
+  _ = Call vf::fn_set($fid, FN_PARAMS, $ps)
+  $rt = Call vf::p_wit(%i)
+  _ = Call vf::fn_set($fid, FN_RET, $rt)
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# ---------------------------------------------------------------- link_meta (Section 5b)
+
+# lk_get(e, field) / lk_set(e, field, v): entry fields 0 direction, 1 kind, 2 local id,
+# 3 name (absolute input offset << 8 | length)
+Func vf::lk_get  # (2)
+$o = Mul %0 4
+$a = Add $o %1
+$v = RegionLoad i64x1 9 $a
+End $v
+
+Func vf::lk_set  # (3)
+$o = Mul %0 4
+$a = Add $o %1
+RegionStore i64x1 9 $a %2
+End 0
+
+# name_ok(off, len): 0 when a byte is outside [A-Za-z0-9_.:/-], 2 when a byte is >= 0x80
+Func vf::name_ok  # (2)
+local %i = 2
+%i = 0
+local %r = 3
+%r = 0
+%r = Add 1 0
+Block
+Loop
+$go = CmpLt %i %1
+$st = MaskNot $go
+BrIf $st 1
+$ix = Add %0 %i
+$c = Call vf::b8($ix)
+$hi = CmpLt 127 $c
+If $hi
+  Return 2
+End
+$c0 = CmpLt 47 $c
+$c1 = CmpLt $c 58
+$dg = MaskAnd $c0 $c1
+$a0 = CmpLt 64 $c
+$a1 = CmpLt $c 91
+$up = MaskAnd $a0 $a1
+$b0 = CmpLt 96 $c
+$b1 = CmpLt $c 123
+$lw = MaskAnd $b0 $b1
+$us = CmpEq $c 95
+$dt = CmpEq $c 46
+$cl = CmpEq $c 58
+$sl = CmpEq $c 47
+$ds = CmpEq $c 45
+$m1 = MaskOr $dg $up
+$m2 = MaskOr $lw $us
+$m3 = MaskOr $dt $cl
+$m4 = MaskOr $sl $ds
+$m12 = MaskOr $m1 $m2
+$m34 = MaskOr $m3 $m4
+$ok = MaskOr $m12 $m34
+$no = MaskNot $ok
+If $no
+  %r = Add 0 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+End %r
+
+# same_name(a, b): 1 when link entries `a` and `b` carry the same name
+Func vf::same_name  # (2)
+local %i = 2
+%i = 0
+$na = Call vf::lk_get(%0, 3)
+$nb = Call vf::lk_get(%1, 3)
+$la = BitAnd $na 255
+$lb = BitAnd $nb 255
+$ne = CmpEq $la $lb
+$nn = MaskNot $ne
+If $nn
+  Return 0
+End
+$oa = ShrU $na 8
+$ob = ShrU $nb 8
+Block
+Loop
+$go = CmpLt %i $la
+$st = MaskNot $go
+BrIf $st 1
+$ia = Add $oa %i
+$ib = Add $ob %i
+$ca = Call vf::b8($ia)
+$cb = Call vf::b8($ib)
+$d = CmpEq $ca $cb
+$nd = MaskNot $d
+If $nd
+  Return 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 1
+
+# name_in(e, dir, upto): 1 when an entry before `upto` with direction `dir` has the name of `e`
+Func vf::name_in  # (3)
+local %j = 3
+%j = 0
+Block
+Loop
+$go = CmpLt %j %2
+$st = MaskNot $go
+BrIf $st 1
+$d = Call vf::lk_get(%j, 0)
+$sd = CmpEq $d %1
+If $sd
+  $s = Call vf::same_name(%0, %j)
+  $hit = CmpEq $s 1
+  If $hit
+    Return 1
+  End
+End
+%j = Add %j 1
+Br 0
+End
+End
+End 0
+
+# parse_link(): decode Section 5b (`LinkMetadata::from_bytes`) into region 9
+Func vf::parse_link  # (0)
+local %e = 0
+%e = 0
+local %off = 1
+%off = 0
+$lkl = RegionLoad i64x1 2 G_LKL
+$base = RegionLoad i64x1 2 G_LKOFF
+$short = CmpLt $lkl 8
+If $short
+  _ = Call vf::e_link(K_S18.off, K_S18.len)
+End
+$mg = Call vf::u32($base)
+$mok = CmpEq $mg LINK_MAGIC
+$mbad = MaskNot $mok
+If $mbad
+  _ = Call vf::e_link(K_S19.off, K_S19.len)
+End
+$b4 = Add $base 4
+$ver = Call vf::u16($b4)
+$vok = CmpEq $ver 1
+$vbad = MaskNot $vok
+If $vbad
+  _ = Call vf::e_link(K_S20.off, K_S20.len)
+End
+$b6 = Add $base 6
+$cnt = Call vf::u16($b6)
+$many = CmpLt 4096 $cnt
+If $many
+  _ = Call vf::e_link(K_S21.off, K_S21.len)
+End
+$words = Mul $cnt 4
+_ = RegionGrow 9 $words
+%off = Add 8 0
+Block
+Loop
+$go = CmpLt %e $cnt
+$st = MaskNot $go
+BrIf $st 1
+$fe = Add %off 6
+$tr = CmpLt $lkl $fe
+If $tr
+  _ = Call vf::e_link(K_S22.off, K_S22.len)
+End
+$a = Add $base %off
+$dir = Call vf::b8($a)
+$dbad = CmpLt 1 $dir
+If $dbad
+  _ = Call vf::e_link(K_S23.off, K_S23.len)
+End
+$a1 = Add $a 1
+$kind = Call vf::b8($a1)
+$kbad = CmpLt 2 $kind
+If $kbad
+  _ = Call vf::e_link(K_S24.off, K_S24.len)
+End
+$a2 = Add $a 2
+$lid = Call vf::u16($a2)
+$a4 = Add $a 4
+$nl = Call vf::u16($a4)
+$nz = CmpEq $nl 0
+$nbig = CmpLt 128 $nl
+$nlb = MaskOr $nz $nbig
+If $nlb
+  _ = Call vf::e_link(K_S25.off, K_S25.len)
+End
+%off = Add $fe 0
+$ne = Add %off $nl
+$ntr = CmpLt $lkl $ne
+If $ntr
+  _ = Call vf::e_link(K_S26.off, K_S26.len)
+End
+$na = Add $base %off
+$ok = Call vf::name_ok($na, $nl)
+$u8bad = CmpEq $ok 2
+If $u8bad
+  _ = Call vf::e_link(K_S27.off, K_S27.len)
+End
+$cbad = CmpEq $ok 0
+If $cbad
+  _ = Call vf::e_link(K_S28.off, K_S28.len)
+End
+_ = Call vf::lk_set(%e, 0, $dir)
+_ = Call vf::lk_set(%e, 1, $kind)
+_ = Call vf::lk_set(%e, 2, $lid)
+$nm = Shl $na 8
+$nm2 = BitOr $nm $nl
+_ = Call vf::lk_set(%e, 3, $nm2)
+%off = Add $ne 0
+%e = Add %e 1
+Br 0
+End
+End
+$trail = CmpEq %off $lkl
+$tb = MaskNot $trail
+If $tb
+  _ = Call vf::e_link(K_S29.off, K_S29.len)
+End
+RegionStore i64x1 2 G_NLK $cnt
+End 0
+
+# region_present(slot): 1 when `slot` < 64 holds a RegionDecl
+Func vf::region_present  # (1)
+$big = CmpLt 63 %0
+If $big
+  Return 0
+End
+$p = Call vf::rd_get(%0, 0)
+End $p
+
+# scan_link(): symbol checks of `scan_link_meta` (Executable mode)
+Func vf::scan_link  # (0)
+local %e = 0
+%e = 0
+local %imr = 1
+%imr = 0
+$lkl = RegionLoad i64x1 2 G_LKL
+$empty = CmpEq $lkl 0
+If $empty
+  Return 0
+End
+_ = Call vf::parse_link()
+$n = RegionLoad i64x1 2 G_NLK
+$nf = RegionLoad i64x1 2 G_NF
+Block
+Loop
+$go = CmpLt %e $n
+$st = MaskNot $go
+BrIf $st 1
+$dir = Call vf::lk_get(%e, 0)
+$kind = Call vf::lk_get(%e, 1)
+$lid = Call vf::lk_get(%e, 2)
+$kf = CmpEq $kind 0
+$kr = CmpEq $kind 1
+$kc = CmpEq $kind 2
+$isx = CmpEq $dir 0
+If $isx
+  $dx = Call vf::name_in(%e, 0, %e)
+  $dxb = CmpEq $dx 1
+  If $dxb
+    _ = Call vf::e_link(K_S30.off, K_S30.len)
+  End
+  If $kf
+    $fin = CmpLt $lid $nf
+    $fout = MaskNot $fin
+    If $fout
+      _ = Call vf::e_link(K_S31.off, K_S31.len)
+    End
+  End
+  If $kr
+    $rp = Call vf::region_present($lid)
+    $rno = CmpEq $rp 0
+    If $rno
+      _ = Call vf::e_link(K_S32.off, K_S32.len)
+    End
+  End
+  If $kc
+    _ = Call vf::e_link(K_S33.off, K_S33.len)
+  End
+Else
+  $fi = RegionLoad i64x1 2 G_FIMP
+  $fz = CmpEq $fi 0
+  If $fz
+    $e1 = Add %e 1
+    RegionStore i64x1 2 G_FIMP $e1
+  End
+  $di = Call vf::name_in(%e, 1, %e)
+  $dib = CmpEq $di 1
+  If $dib
+    _ = Call vf::e_link(K_S34.off, K_S34.len)
+  End
+  If $kf
+    $fin2 = CmpLt $lid $nf
+    $fout2 = MaskNot $fin2
+    If $fout2
+      _ = Call vf::e_link(K_S35.off, K_S35.len)
+    End
+    $was = Call vf::fn_get($lid, FN_IMPORT)
+    $wasb = CmpEq $was 1
+    If $wasb
+      _ = Call vf::e_link(K_S36.off, K_S36.len)
+    End
+    _ = Call vf::fn_set($lid, FN_IMPORT, 1)
+    $ni = RegionLoad i64x1 2 G_NIMP
+    $ni1 = Add $ni 1
+    RegionStore i64x1 2 G_NIMP $ni1
+  End
+  If $kr
+    $rp2 = Call vf::region_present($lid)
+    $rno2 = CmpEq $rp2 0
+    If $rno2
+      _ = Call vf::e_link(K_S37.off, K_S37.len)
+    End
+    $rbit = Call vf::bit($lid)
+    $rhas = BitAnd %imr $rbit
+    $rz = CmpEq $rhas 0
+    $rdup = MaskNot $rz
+    If $rdup
+      _ = Call vf::e_link(K_S38.off, K_S38.len)
+    End
+    %imr = BitOr %imr $rbit
+  End
+  If $kc
+    _ = Call vf::e_link(K_S39.off, K_S39.len)
+  End
+End
+%e = Add %e 1
+Br 0
+End
+End
+# a name both imported and exported
+%e = Add 0 0
+Block
+Loop
+$go2 = CmpLt %e $n
+$st2 = MaskNot $go2
+BrIf $st2 1
+$d2 = Call vf::lk_get(%e, 0)
+$x2 = CmpEq $d2 0
+If $x2
+  $both = Call vf::name_in(%e, 1, $n)
+  $bb = CmpEq $both 1
+  If $bb
+    _ = Call vf::e_link(K_S40.off, K_S40.len)
+  End
+End
+%e = Add %e 1
+Br 0
+End
+End
+# exported funcs, then exported regions, that are also imported
+%e = Add 0 0
+Block
+Loop
+$go3 = CmpLt %e $n
+$st3 = MaskNot $go3
+BrIf $st3 1
+$d3 = Call vf::lk_get(%e, 0)
+$k3 = Call vf::lk_get(%e, 1)
+$x3 = CmpEq $d3 0
+$f3 = CmpEq $k3 0
+$xf = MaskAnd $x3 $f3
+If $xf
+  $l3 = Call vf::lk_get(%e, 2)
+  $imp = Call vf::fn_get($l3, FN_IMPORT)
+  $ib = CmpEq $imp 1
+  If $ib
+    _ = Call vf::e_link(K_S41.off, K_S41.len)
+  End
+End
+%e = Add %e 1
+Br 0
+End
+End
+%e = Add 0 0
+Block
+Loop
+$go4 = CmpLt %e $n
+$st4 = MaskNot $go4
+BrIf $st4 1
+$d4 = Call vf::lk_get(%e, 0)
+$k4 = Call vf::lk_get(%e, 1)
+$x4 = CmpEq $d4 0
+$r4 = CmpEq $k4 1
+$xr = MaskAnd $x4 $r4
+If $xr
+  $l4 = Call vf::lk_get(%e, 2)
+  $b4 = Call vf::bit($l4)
+  $h4 = BitAnd %imr $b4
+  $hz4 = CmpEq $h4 0
+  $ih = MaskNot $hz4
+  If $ih
+    _ = Call vf::e_link(K_S42.off, K_S42.len)
+  End
+End
+%e = Add %e 1
+Br 0
+End
+End
+# an executable resolves every import
+$fi2 = RegionLoad i64x1 2 G_FIMP
+$hasi = CmpLt 0 $fi2
+If $hasi
+  $ie = Sub $fi2 1
+  _ = Call vf::e_import($ie)
+End
+End 0
+
+# e_import(e): UnresolvedImport { kind, local_id, name } for link entry `e`, at node 0
+Func vf::e_import  # (1)
+_ = Call vf::eb(0)
+_ = Call vf::puts(K_S43.off, K_S43.len)
+$k = Call vf::lk_get(%0, 1)
+$kf = CmpEq $k 0
+If $kf
+  _ = Call vf::puts(K_S44.off, K_S44.len)
+End
+$kr = CmpEq $k 1
+If $kr
+  _ = Call vf::puts(K_S45.off, K_S45.len)
+End
+$kc = CmpEq $k 2
+If $kc
+  _ = Call vf::puts(K_S46.off, K_S46.len)
+End
+_ = Call vf::puts(K_S47.off, K_S47.len)
+$l = Call vf::lk_get(%0, 2)
+_ = Call vf::dec($l)
+_ = Call vf::puts(K_S48.off, K_S48.len)
+_ = Call vf::putc(34)
+$nm = Call vf::lk_get(%0, 3)
+$no = ShrU $nm 8
+$nl = BitAnd $nm 255
+_ = Call vf::putin($no, $nl)
+_ = Call vf::putc(34)
+_ = Call vf::puts(K_CLOSE.off, K_CLOSE.len)
+_ = Call vf::ee()
+End 0
+
+# ---------------------------------------------------------------- region contracts
+
+# scan_effects(): FuncRegionEffect proofs (`scan_func_region_contracts`, Executable mode)
+Func vf::scan_effects  # (0)
+local %i = 0
+%i = 0
+local %f = 1
+%f = 0
+$np = RegionLoad i64x1 2 G_NP
+$nf = RegionLoad i64x1 2 G_NF
+$decl = RegionLoad i64x1 2 G_DECL
+Block
+Loop
+$go = CmpLt %i $np
+$st = MaskNot $go
+BrIf $st 1
+$rule = Call vf::p_rule(%i)
+$is = CmpEq $rule R_EFFECT
+If $is
+  $fid = Call vf::p_target(%i)
+  $nofn = CmpEq $nf 0
+  If $nofn
+    _ = Call vf::e_reff(0, $fid, K_S49.off, K_S49.len)
+  End
+  $lo = Call vf::p_lo(%i)
+  $hi = Call vf::p_hi(%i)
+  $w = Call vf::p_wit(%i)
+  $sent = CmpEq $lo 65535
+  $hw = BitOr $hi $w
+  $hwnz = CmpLt 0 $hw
+  $bs = MaskAnd $sent $hwnz
+  $nsent = MaskNot $sent
+  $lbig = CmpLt 63 $lo
+  $hbig = CmpLt 2 $hi
+  $wbig = CmpLt 2 $w
+  $sb1 = MaskOr $lbig $hbig
+  $sb2 = MaskOr $sb1 $wbig
+  $bslot = MaskAnd $nsent $sb2
+  $bad = MaskOr $bs $bslot
+  If $bad
+    _ = Call vf::e_reff(0, $fid, K_S50.off, K_S50.len)
+  End
+  $known = CmpLt $fid $nf
+  $unk = MaskNot $known
+  If $unk
+    _ = Call vf::e_n1(0, K_N_UFN.off, K_N_UFN.len, $fid)
+  End
+  $none = Call vf::fn_get($fid, FN_NONE)
+  $hasnone = CmpEq $none 1
+  $dom = Call vf::fn_get($fid, FN_DOM)
+  If $nsent
+    If $hasnone
+      _ = Call vf::e_reff(0, $fid, K_S51.off, K_S51.len)
+    End
+    $rp = Call vf::region_present($lo)
+    $rno = CmpEq $rp 0
+    If $rno
+      _ = Call vf::e_n1(0, K_N_UREG.off, K_N_UREG.len, $lo)
+    End
+    $bit = Call vf::bit($lo)
+    $have = BitAnd $dom $bit
+    $hz = CmpEq $have 0
+    $dup = MaskNot $hz
+    If $dup
+      _ = Call vf::e_reff(0, $fid, K_S52.off, K_S52.len)
+    End
+    _ = Call vf::fn_set($fid, FN_ANY, 1)
+    _ = Call vf::fn_or($fid, FN_DOM, $bit)
+    $po = CmpEq $hi 0
+    If $po
+      _ = Call vf::fn_or($fid, FN_PREO, $bit)
+    End
+    $pl = CmpEq $hi 1
+    If $pl
+      _ = Call vf::fn_or($fid, FN_PREL, $bit)
+    End
+    $qo = CmpEq $w 0
+    If $qo
+      _ = Call vf::fn_or($fid, FN_POSTO, $bit)
+    End
+    $ql = CmpEq $w 1
+    If $ql
+      _ = Call vf::fn_or($fid, FN_POSTL, $bit)
+    End
+  Else
+    If $hasnone
+      _ = Call vf::e_reff(0, $fid, K_S53.off, K_S53.len)
+    End
+    $dz = CmpEq $dom 0
+    $dn = MaskNot $dz
+    If $dn
+      _ = Call vf::e_reff(0, $fid, K_S51.off, K_S51.len)
+    End
+    _ = Call vf::fn_set($fid, FN_ANY, 1)
+    _ = Call vf::fn_set($fid, FN_NONE, 1)
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+# functions without any effect entry get every declared region, owned before and after
+Block
+Loop
+$go2 = CmpLt %f $nf
+$st2 = MaskNot $go2
+BrIf $st2 1
+$any = Call vf::fn_get(%f, FN_ANY)
+$noany = CmpEq $any 0
+If $noany
+  _ = Call vf::fn_set(%f, FN_DOM, $decl)
+  _ = Call vf::fn_set(%f, FN_PREO, $decl)
+  _ = Call vf::fn_set(%f, FN_POSTO, $decl)
+End
+%f = Add %f 1
+Br 0
+End
+End
+$hasf = CmpLt 0 $nf
+If $hasf
+  $last = Sub $nf 1
+  $edom = Call vf::fn_get($last, FN_DOM)
+  $epo = Call vf::fn_get($last, FN_PREO)
+  $epl = Call vf::fn_get($last, FN_PREL)
+  $cov = BitAnd $epo $edom
+  $full = CmpEq $cov $edom
+  $nfull = MaskNot $full
+  $plz = CmpEq $epl 0
+  $pln = MaskNot $plz
+  $eb = MaskOr $nfull $pln
+  If $eb
+    _ = Call vf::e_reff(0, $last, K_S54.off, K_S54.len)
+  End
+End
+End 0
+
+# ---------------------------------------------------------------- proof windows
+
+# scan_bases(): FuncProofBase proofs (`scan_func_proof_bases`); every function starts with
+# the window (0, min(proof_count, 255))
+Func vf::scan_bases  # (0)
+local %i = 0
+%i = 0
+local %f = 1
+%f = 0
+local %dw = 2
+%dw = 0
+$np = RegionLoad i64x1 2 G_NP
+$nf = RegionLoad i64x1 2 G_NF
+%dw = Add 255 0
+$dl = CmpLt $np 255
+If $dl
+  %dw = Add $np 0
+End
+Block
+Loop
+$go0 = CmpLt %f $nf
+$st0 = MaskNot $go0
+BrIf $st0 1
+_ = Call vf::fn_set(%f, FN_WLEN, %dw)
+%f = Add %f 1
+Br 0
+End
+End
+Block
+Loop
+$go = CmpLt %i $np
+$st = MaskNot $go
+BrIf $st 1
+$rule = Call vf::p_rule(%i)
+$is = CmpEq $rule R_PROOFBASE
+If $is
+  $fid = Call vf::p_target(%i)
+  $nofn = CmpEq $nf 0
+  If $nofn
+    _ = Call vf::e_fpb($fid, K_S55.off, K_S55.len)
+  End
+  $known = CmpLt $fid $nf
+  $unk = MaskNot $known
+  If $unk
+    _ = Call vf::e_fpb($fid, K_S56.off, K_S56.len)
+  End
+  $imp = Call vf::fn_get($fid, FN_IMPORT)
+  $ib = CmpEq $imp 1
+  If $ib
+    _ = Call vf::e_fpb($fid, K_S57.off, K_S57.len)
+  End
+  $seen = Call vf::fn_get($fid, FN_WSEEN)
+  $sb = CmpEq $seen 1
+  If $sb
+    _ = Call vf::e_fpb($fid, K_S58.off, K_S58.len)
+  End
+  $w = Call vf::p_wit(%i)
+  $wnz = CmpLt 0 $w
+  If $wnz
+    _ = Call vf::e_fpb($fid, K_S59.off, K_S59.len)
+  End
+  $base = Call vf::p_lo(%i)
+  $wl = Call vf::p_hi(%i)
+  $wz = CmpEq $wl 0
+  $wbig = CmpLt 255 $wl
+  $wb = MaskOr $wz $wbig
+  If $wb
+    _ = Call vf::e_fpb($fid, K_S60.off, K_S60.len)
+  End
+  $end = Add $base $wl
+  $ovf = CmpLt 4294967295 $end
+  If $ovf
+    _ = Call vf::e_fpb($fid, K_S61.off, K_S61.len)
+  End
+  $ex = CmpLt $np $end
+  If $ex
+    _ = Call vf::e_fpb($fid, K_S62.off, K_S62.len)
+  End
+  _ = Call vf::fn_set($fid, FN_WBASE, $base)
+  _ = Call vf::fn_set($fid, FN_WLEN, $wl)
+  _ = Call vf::fn_set($fid, FN_WSEEN, 1)
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# ---------------------------------------------------------------- constant data tables
+
+# sg_get(seg, field) / sg_set(seg, field, v): 0 present, 1 offset, 2 length
+Func vf::sg_get  # (2)
+$o = Mul %0 3
+$a = Add $o %1
+$v = RegionLoad i64x1 8 $a
+End $v
+
+Func vf::sg_set  # (3)
+$o = Mul %0 3
+$a = Add $o %1
+RegionStore i64x1 8 $a %2
+End 0
+
+# scan_consts(): ConstDataSeg proofs (`scan_const_data_tables`)
+Func vf::scan_consts  # (0)
+local %i = 0
+%i = 0
+local %prev = 1
+%prev = 0
+local %n = 2
+%n = 0
+$np = RegionLoad i64x1 2 G_NP
+$cdl = RegionLoad i64x1 2 G_CDL
+Block
+Loop
+$go = CmpLt %i $np
+$st = MaskNot $go
+BrIf $st 1
+$rule = Call vf::p_rule(%i)
+$is = CmpEq $rule R_CDSEG
+If $is
+  $w = Call vf::p_wit(%i)
+  $wnz = CmpLt 0 $w
+  If $wnz
+    _ = Call vf::e_cdt(K_S63.off, K_S63.len)
+  End
+  $lo = Call vf::p_lo(%i)
+  $len = Call vf::p_hi(%i)
+  $hi = Add $lo $len
+  $b1 = CmpLt $lo %prev
+  $b2 = CmpLt $cdl $hi
+  $bb = MaskOr $b1 $b2
+  If $bb
+    _ = Call vf::e_cdt(K_S64.off, K_S64.len)
+  End
+  %prev = Add $hi 0
+  %n = Add %n 1
+End
+%i = Add %i 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_NSEG %n
+$words = Mul %n 3
+_ = RegionGrow 8 $words
+%i = Add 0 0
+Block
+Loop
+$go2 = CmpLt %i $np
+$st2 = MaskNot $go2
+BrIf $st2 1
+$rule2 = Call vf::p_rule(%i)
+$is2 = CmpEq $rule2 R_CDSEG
+If $is2
+  $sid = Call vf::p_target(%i)
+  $in = CmpLt $sid %n
+  $out = MaskNot $in
+  If $out
+    _ = Call vf::e_cdt(K_S65.off, K_S65.len)
+  End
+  $p = Call vf::sg_get($sid, 0)
+  $dup = CmpEq $p 1
+  If $dup
+    _ = Call vf::e_cdt(K_S66.off, K_S66.len)
+  End
+  _ = Call vf::sg_set($sid, 0, 1)
+  $off = Call vf::p_lo(%i)
+  _ = Call vf::sg_set($sid, 1, $off)
+  $ln = Call vf::p_hi(%i)
+  _ = Call vf::sg_set($sid, 2, $ln)
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+# ---------------------------------------------------------------- verifier state helpers
+
+# m_elem(i): element type of node `i` (0 for a void node)
+Func vf::m_elem  # (1)
+$f = Call vf::m_flags(%0)
+$e = ShrU $f 8
+End $e
+
+# m_put(i, elem): record the metadata of node `i` from the semantics result and the
+# G_MFLAGS / G_MCONST / G_MUB globals
+Func vf::m_put  # (2)
+local %f = 2
+%f = 0
+$o = Mul %0 3
+$x = RegionLoad i64x1 2 G_MFLAGS
+$hi = Shl %1 8
+%f = BitOr $x $hi
+$v = CmpEq %1 0
+If $v
+  %f = BitOr %f M_VOID
+Else
+  %f = BitOr %f M_VIS
+End
+RegionStore i64x1 3 $o %f
+$o1 = Add $o 1
+$c = RegionLoad i64x1 2 G_MCONST
+RegionStore i64x1 3 $o1 $c
+$o2 = Add $o 2
+$u = RegionLoad i64x1 2 G_MUB
+RegionStore i64x1 3 $o2 $u
+End 0
+
+# node(): index of the node being verified
+Func vf::node  # (0)
+$v = RegionLoad i64x1 2 G_NODE
+End $v
+
+# cf(off, len): InvalidControlFlow("<msg>") at the current node
+Func vf::cf  # (2)
+$n = Call vf::node()
+_ = Call vf::e_cf($n, %0, %1)
+End 0
+
+# nz(v): 1 when v != 0
+Func vf::nz  # (1)
+$z = CmpEq %0 0
+$m = MaskNot $z
+$v = Cast i64x1 $m
+End $v
+
+# pure(): the node must carry a pure token
+Func vf::pure  # (0)
+$t = RegionLoad i64x1 2 G_TOK
+$m = ShrU $t 30
+$ok = CmpEq $m 0
+$bad = MaskNot $ok
+If $bad
+  _ = Call vf::cf(K_S67.off, K_S67.len)
+End
+End 0
+
+# need(actual, expected): ElementTypeMismatch { expected, actual } unless equal
+Func vf::need  # (2)
+$ok = CmpEq %0 %1
+$bad = MaskNot $ok
+If $bad
+  $n = Call vf::node()
+  _ = Call vf::e_elem($n, %1, %0)
+End
+End 0
+
+# wid(): the node's lane must be scalar
+Func vf::wid  # (0)
+$w = RegionLoad i64x1 2 G_WIDTH
+$ok = CmpEq $w 1
+$bad = MaskNot $ok
+If $bad
+  $n = Call vf::node()
+  _ = Call vf::e_col($n)
+End
+End 0
+
+# lane(e): the node's lane must be scalar `e` (element checked first)
+Func vf::lane  # (1)
+$l = RegionLoad i64x1 2 G_ELEM
+_ = Call vf::need($l, %0)
+_ = Call vf::wid()
+End 0
+
+# opnd(raw): resolve operand `raw` of the current node to an absolute node index, the way
+# `get_prior_meta` does
+Func vf::opnd  # (1)
+local %abs = 1
+%abs = 0
+%abs = Add %0 0
+$node = Call vf::node()
+$cf = RegionLoad i64x1 2 G_CURF
+$infn = CmpLt 0 $cf
+If $infn
+  $z = CmpEq %0 0
+  If $z
+    _ = Call vf::cf(K_S68.off, K_S68.len)
+  End
+  $fs = RegionLoad i64x1 2 G_FSTART
+  %abs = Add $fs %0
+End
+$lt = CmpLt %abs $node
+$ge = MaskNot $lt
+If $ge
+  _ = Call vf::e_f1($node, K_N_NTE.off, K_N_NTE.len, %0)
+End
+$f = Call vf::m_flags(%abs)
+$v = BitAnd $f M_VOID
+$isv = CmpEq $v M_VOID
+If $isv
+  _ = Call vf::cf(K_S69.off, K_S69.len)
+End
+$s = BitAnd $f M_VIS
+$hid = CmpEq $s 0
+If $hid
+  _ = Call vf::e_f1($node, K_N_SVE.off, K_N_SVE.len, %0)
+End
+End %abs
+
+# ge(raw): element type of operand `raw`
+Func vf::ge  # (1)
+$a = Call vf::opnd(%0)
+$e = Call vf::m_elem($a)
+End $e
+
+# gx(raw, e): operand `raw` must have element type `e`; returns its absolute index
+Func vf::gx  # (2)
+$a = Call vf::opnd(%0)
+$e = Call vf::m_elem($a)
+_ = Call vf::need($e, %1)
+End $a
+
+# is_int(e): 1 for I64 and U8
+Func vf::is_int  # (1)
+$a = CmpEq %0 E_I64
+$b = CmpEq %0 E_U8
+$m = MaskOr $a $b
+$v = Cast i64x1 $m
+End $v
+
+# reach(): 1 when the current point is reachable
+Func vf::reach  # (0)
+$v = RegionLoad i64x1 2 G_REACH
+End $v
+
+# ---------------------------------------------------------------- regions
+
+# rdecl(slot): the region slot must be declared; returns the slot
+Func vf::rdecl  # (1)
+$lo = CmpLt %0 64
+If $lo
+  $p = Call vf::rd_get(%0, 0)
+  $ok = CmpEq $p 1
+  If $ok
+    Return %0
+  End
+End
+$n = Call vf::node()
+_ = Call vf::e_n1($n, K_N_UREG.off, K_N_UREG.len, %0)
+End %0
+
+# foot(slot): inside a Func the slot must be in the function's footprint
+Func vf::foot  # (1)
+$cf = RegionLoad i64x1 2 G_CURF
+$infn = CmpLt 0 $cf
+If $infn
+  $fid = Sub $cf 1
+  $dom = Call vf::fn_get($fid, FN_DOM)
+  $b = Call vf::bit(%0)
+  $x = BitAnd $dom $b
+  $out = CmpEq $x 0
+  If $out
+    $n = Call vf::node()
+    _ = Call vf::e_slot($n, 5, %0)
+  End
+End
+End 0
+
+# rread(slot): a reachable read needs the region owned or leased
+Func vf::rread  # (1)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+$o = RegionLoad i64x1 2 G_ROWN
+$l = RegionLoad i64x1 2 G_RLEASE
+$ol = BitOr $o $l
+$b = Call vf::bit(%0)
+$x = BitAnd $ol $b
+$gone = CmpEq $x 0
+If $gone
+  $n = Call vf::node()
+  _ = Call vf::e_slot($n, 4, %0)
+End
+End 0
+
+# mut_bits(slot): the region must not be leased and must be owned
+Func vf::mut_bits  # (1)
+$b = Call vf::bit(%0)
+$l = RegionLoad i64x1 2 G_RLEASE
+$xl = BitAnd $l $b
+$isl = CmpEq $xl 0
+$leased = MaskNot $isl
+If $leased
+  $n = Call vf::node()
+  _ = Call vf::e_slot($n, 3, %0)
+End
+$o = RegionLoad i64x1 2 G_ROWN
+$xo = BitAnd $o $b
+$gone = CmpEq $xo 0
+If $gone
+  $n2 = Call vf::node()
+  _ = Call vf::e_slot($n2, 4, %0)
+End
+End 0
+
+# rmut(slot): a reachable mutation needs the region owned and not leased
+Func vf::rmut  # (1)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+_ = Call vf::mut_bits(%0)
+End 0
+
+# ---------------------------------------------------------------- proofs
+
+# rproof(k): table index of node-relative proof `k` in the active window, or -1
+Func vf::rproof  # (1)
+local %base = 1
+%base = 0
+local %wl = 2
+%wl = 0
+$cf = RegionLoad i64x1 2 G_CURF
+$np = RegionLoad i64x1 2 G_NP
+$infn = CmpLt 0 $cf
+If $infn
+  $fid = Sub $cf 1
+  %base = Call vf::fn_get($fid, FN_WBASE)
+  %wl = Call vf::fn_get($fid, FN_WLEN)
+Else
+  %wl = Add $np 0
+  $big = CmpLt 255 $np
+  If $big
+    %wl = Add 255 0
+  End
+End
+$z = CmpEq %0 0
+$over = CmpLt %wl %0
+$no = MaskOr $z $over
+If $no
+  Return -1
+End
+$i = Add %base %0
+$idx = Sub $i 1
+$in = CmpLt $idx $np
+$out = MaskNot $in
+If $out
+  Return -1
+End
+End $idx
+
+# ---------------------------------------------------------------- scopes and frames
+
+# scope_push(i): record value node `i` in the innermost open block
+Func vf::scope_push  # (1)
+$csp = RegionLoad i64x1 2 G_CSP
+$none = CmpEq $csp 0
+If $none
+  Return 0
+End
+$s = RegionLoad i64x1 2 G_SSP
+RegionStore i64x1 4 $s %0
+$s1 = Add $s 1
+RegionStore i64x1 2 G_SSP $s1
+End 0
+
+# seal(t): hide the values defined in frame `t` since it opened (or since its Else)
+Func vf::seal  # (1)
+local %j = 1
+%j = 0
+%j = Call vf::cf_get(%0, F_SCOPE)
+$end = RegionLoad i64x1 2 G_SSP
+Block
+Loop
+$go = CmpLt %j $end
+$st = MaskNot $go
+BrIf $st 1
+$i = RegionLoad i64x1 4 %j
+$f = Call vf::m_flags($i)
+$keep = BitAnd $f -9
+_ = Call vf::m_set_flags($i, $keep)
+%j = Add %j 1
+Br 0
+End
+End
+$s = Call vf::cf_get(%0, F_SCOPE)
+RegionStore i64x1 2 G_SSP $s
+End 0
+
+# push_frame(kind): open a control frame at the current node; returns its stack index
+Func vf::push_frame  # (1)
+$t = RegionLoad i64x1 2 G_CSP
+$need = Add $t 1
+$words = Mul $need F_SIZE
+$have = RegionLen 5
+$short = CmpLt $have $words
+If $short
+  _ = RegionGrow 5 F_SIZE
+End
+$n = Call vf::node()
+_ = Call vf::cf_set($t, F_KIND, %0)
+_ = Call vf::cf_set($t, F_HDR, $n)
+_ = Call vf::cf_set($t, F_RES, 0)
+_ = Call vf::cf_set($t, F_RLANE, 0)
+$init = RegionLoad i64x1 2 G_LINIT
+_ = Call vf::cf_set($t, F_EINIT, $init)
+$r = RegionLoad i64x1 2 G_REACH
+_ = Call vf::cf_set($t, F_EREACH, $r)
+$o = RegionLoad i64x1 2 G_ROWN
+_ = Call vf::cf_set($t, F_EOWN, $o)
+$l = RegionLoad i64x1 2 G_RLEASE
+_ = Call vf::cf_set($t, F_ELEASE, $l)
+_ = Call vf::cf_set($t, F_BRJOIN, 0)
+_ = Call vf::cf_set($t, F_HASEXIT, 0)
+_ = Call vf::cf_set($t, F_XINIT, 0)
+_ = Call vf::cf_set($t, F_XOWN, 0)
+_ = Call vf::cf_set($t, F_XLEASE, 0)
+$pl = RegionLoad i64x1 2 G_INLOOP
+_ = Call vf::cf_set($t, F_PREVLOOP, $pl)
+$s = RegionLoad i64x1 2 G_SSP
+_ = Call vf::cf_set($t, F_SCOPE, $s)
+RegionStore i64x1 2 G_CSP $need
+End $t
+
+# join(t, init, own, lease): `join_control_exit` of frame `t` with the given state
+Func vf::join  # (4)
+$has = Call vf::cf_get(%0, F_HASEXIT)
+$first = CmpEq $has 0
+If $first
+  _ = Call vf::cf_set(%0, F_HASEXIT, 1)
+  _ = Call vf::cf_set(%0, F_XINIT, %1)
+  _ = Call vf::cf_set(%0, F_XOWN, %2)
+  _ = Call vf::cf_set(%0, F_XLEASE, %3)
+  Return 0
+End
+$xi = Call vf::cf_get(%0, F_XINIT)
+$ni = BitAnd $xi %1
+_ = Call vf::cf_set(%0, F_XINIT, $ni)
+$xo = Call vf::cf_get(%0, F_XOWN)
+$xl = Call vf::cf_get(%0, F_XLEASE)
+$so = CmpEq $xo %2
+$sl = CmpEq $xl %3
+$same = MaskAnd $so $sl
+$diff = MaskNot $same
+If $diff
+  RegionStore i64x1 2 G_E1 $xo
+  RegionStore i64x1 2 G_E2 $xl
+  RegionStore i64x1 2 G_E3 %2
+  RegionStore i64x1 2 G_E4 %3
+  $n = Call vf::node()
+  _ = Call vf::e_ts($n, 0)
+End
+End 0
+
+# join_cur(t): join frame `t` with the current state
+Func vf::join_cur  # (1)
+$i = RegionLoad i64x1 2 G_LINIT
+$o = RegionLoad i64x1 2 G_ROWN
+$l = RegionLoad i64x1 2 G_RLEASE
+_ = Call vf::join(%0, $i, $o, $l)
+End 0
+
+# loop_inv(t): the region state must match the loop entry of frame `t`
+Func vf::loop_inv  # (1)
+$eo = Call vf::cf_get(%0, F_EOWN)
+$el = Call vf::cf_get(%0, F_ELEASE)
+$o = RegionLoad i64x1 2 G_ROWN
+$l = RegionLoad i64x1 2 G_RLEASE
+$so = CmpEq $eo $o
+$sl = CmpEq $el $l
+$same = MaskAnd $so $sl
+$diff = MaskNot $same
+If $diff
+  $n = Call vf::node()
+  _ = Call vf::ts4($n, 1, $eo, $el)
+End
+End 0
+
+# restore(t): go back to the entry state of frame `t` (locals, regions)
+Func vf::restore  # (1)
+$i = Call vf::cf_get(%0, F_EINIT)
+RegionStore i64x1 2 G_LINIT $i
+$o = Call vf::cf_get(%0, F_EOWN)
+RegionStore i64x1 2 G_ROWN $o
+$l = Call vf::cf_get(%0, F_ELEASE)
+RegionStore i64x1 2 G_RLEASE $l
+End 0
+
+# post_check(fid): a reachable Func exit must match the function's post state
+Func vf::post_check  # (1)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+$po = Call vf::fn_get(%0, FN_POSTO)
+$pl = Call vf::fn_get(%0, FN_POSTL)
+$o = RegionLoad i64x1 2 G_ROWN
+$l = RegionLoad i64x1 2 G_RLEASE
+$so = CmpEq $po $o
+$sl = CmpEq $pl $l
+$same = MaskAnd $so $sl
+$diff = MaskNot $same
+If $diff
+  $n = Call vf::node()
+  _ = Call vf::ts4($n, 0, $po, $pl)
+End
+End 0
+# ---------------------------------------------------------------- value instructions
+#
+# Each `s_*` function checks the current node (G_NODE .. G_INB) the way the matching arm of
+# `verify_node_semantics` does and returns the element type of its value (0 for void).
+# A constant value or a non-negative upper bound goes in G_MCONST / G_MUB with the
+# M_CONST / M_UB bits in G_MFLAGS.
+
+# ina() / inb() / proof(): fields of the current node
+Func vf::ina  # (0)
+$v = RegionLoad i64x1 2 G_INA
+End $v
+
+Func vf::inb  # (0)
+$v = RegionLoad i64x1 2 G_INB
+End $v
+
+Func vf::proof  # (0)
+$v = RegionLoad i64x1 2 G_PROOF
+End $v
+
+# noproof(off, len): InvalidControlFlow(msg) unless proof_idx == 0
+Func vf::noproof  # (2)
+$p = Call vf::proof()
+$bad = CmpLt 0 $p
+If $bad
+  _ = Call vf::cf(%0, %1)
+End
+End 0
+
+# nobp(off, len): InvalidControlFlow(msg) unless in_b == 0 and proof_idx == 0
+Func vf::nobp  # (2)
+$p = Call vf::proof()
+$b = Call vf::inb()
+$x = BitOr $p $b
+$bad = CmpLt 0 $x
+If $bad
+  _ = Call vf::cf(%0, %1)
+End
+End 0
+
+# set_const(c): the node's value is the constant `c` (and `c` bounds it when c >= 0)
+Func vf::set_const  # (1)
+RegionStore i64x1 2 G_MCONST %0
+$neg = CmpLt %0 0
+If $neg
+  RegionStore i64x1 2 G_MFLAGS M_CONST
+  Return 0
+End
+RegionStore i64x1 2 G_MUB %0
+$f = BitOr M_CONST M_UB
+RegionStore i64x1 2 G_MFLAGS $f
+End 0
+
+Func vf::s_consti64  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(K_S70.off, K_S70.len)
+_ = Call vf::lane(E_I64)
+$a = Call vf::ina()
+$b = Call vf::inb()
+$hb = Shl $b 32
+$c = BitOr $a $hb
+_ = Call vf::set_const($c)
+End E_I64
+
+Func vf::s_localget  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(K_S71.off, K_S71.len)
+$slot = Call vf::ina()
+$n = Call vf::node()
+$in = CmpLt $slot 64
+$out = MaskNot $in
+If $out
+  _ = Call vf::e_slot($n, 1, $slot)
+End
+$init = RegionLoad i64x1 2 G_LINIT
+$b = Call vf::bit($slot)
+$x = BitAnd $init $b
+$un = CmpEq $x 0
+If $un
+  _ = Call vf::e_slot($n, 2, $slot)
+End
+$ta = Add $slot G_LT
+$ty = RegionLoad i64x1 2 $ta
+$none = CmpEq $ty 0
+If $none
+  _ = Call vf::e_slot($n, 2, $slot)
+End
+_ = Call vf::lane($ty)
+End $ty
+
+Func vf::s_localset  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(K_S72.off, K_S72.len)
+$b = Call vf::inb()
+$v = Call vf::ge($b)
+_ = Call vf::lane($v)
+$slot = Call vf::ina()
+$n = Call vf::node()
+$in = CmpLt $slot 64
+$out = MaskNot $in
+If $out
+  _ = Call vf::e_slot($n, 1, $slot)
+End
+$ta = Add $slot G_LT
+$ty = RegionLoad i64x1 2 $ta
+$none = CmpEq $ty 0
+If $none
+  RegionStore i64x1 2 $ta $v
+Else
+  $same = CmpEq $ty $v
+  $diff = MaskNot $same
+  If $diff
+    _ = Call vf::e_lt($n, $slot, $ty, $v)
+  End
+End
+$init = RegionLoad i64x1 2 G_LINIT
+$bt = Call vf::bit($slot)
+$ni = BitOr $init $bt
+RegionStore i64x1 2 G_LINIT $ni
+End $v
+
+# f64_pair(a, b): the operand types of the F64 path of Add / CmpGt (the error
+# names the integer type when the first operand is an integer)
+Func vf::f64_pair  # (2)
+$fa = CmpEq %0 E_F64
+$fb = CmpEq %1 E_F64
+$ok = MaskAnd $fa $fb
+If $ok
+  Return 0
+End
+$n = Call vf::node()
+$ia = Call vf::is_int(%0)
+$isi = CmpEq $ia 1
+If $isi
+  _ = Call vf::e_elem($n, %0, %1)
+End
+If $fa
+  _ = Call vf::e_elem($n, E_F64, %1)
+End
+_ = Call vf::e_elem($n, E_F64, %0)
+End 0
+
+# s_arith(): Add / Sub / Mul / Div
+Func vf::s_arith  # (0)
+$ra = Call vf::ina()
+$a = Call vf::ge($ra)
+$rb = Call vf::inb()
+$b = Call vf::ge($rb)
+$ia = Call vf::is_int($a)
+$same = CmpEq $a $b
+$i1 = CmpEq $ia 1
+$int = MaskAnd $i1 $same
+If $int
+  _ = Call vf::lane($a)
+  Return $a
+End
+_ = Call vf::f64_pair($a, $b)
+End E_F64
+
+# s_cmp(): CmpGt / CmpLt / CmpEq
+Func vf::s_cmp  # (0)
+$ra = Call vf::ina()
+$a = Call vf::ge($ra)
+$rb = Call vf::inb()
+$b = Call vf::ge($rb)
+$ia = Call vf::is_int($a)
+$same = CmpEq $a $b
+$i1 = CmpEq $ia 1
+$int = MaskAnd $i1 $same
+If $int
+  _ = Call vf::lane(E_MASK)
+  Return E_MASK
+End
+_ = Call vf::f64_pair($a, $b)
+End E_MASK
+
+# both(a, b, e): ElementTypeMismatch { e, first operand that is not `e` }
+Func vf::both  # (3)
+$n = Call vf::node()
+$oa = CmpEq %0 %2
+$na = MaskNot $oa
+If $na
+  _ = Call vf::e_elem($n, %2, %0)
+End
+$ob = CmpEq %1 %2
+$nb = MaskNot $ob
+If $nb
+  _ = Call vf::e_elem($n, %2, %1)
+End
+End 0
+
+# s_bin(e): both operands must be `e`
+Func vf::s_bin  # (1)
+$ra = Call vf::ina()
+$a = Call vf::ge($ra)
+$rb = Call vf::inb()
+$b = Call vf::ge($rb)
+_ = Call vf::both($a, $b, %0)
+End 0
+
+# s_minmax(): Min / Max
+Func vf::s_minmax  # (0)
+_ = Call vf::s_bin(E_F64)
+End E_F64
+
+# s_maskbin(): MaskAnd / MaskOr
+Func vf::s_maskbin  # (0)
+_ = Call vf::s_bin(E_MASK)
+End E_MASK
+
+# s_fma(): Fma, with b and c packed in in_b
+Func vf::s_fma  # (0)
+$ra = Call vf::ina()
+$a = Call vf::ge($ra)
+$ib = Call vf::inb()
+$rb = BitAnd $ib 65535
+$b = Call vf::ge($rb)
+$rc = ShrU $ib 16
+$c = Call vf::ge($rc)
+_ = Call vf::need($a, E_F64)
+_ = Call vf::need($b, E_F64)
+_ = Call vf::need($c, E_F64)
+End E_F64
+
+# s_unary(): Abs / Sqrt / Floor / Ceil / Ln / Exp
+Func vf::s_unary  # (0)
+$ra = Call vf::ina()
+$a = Call vf::ge($ra)
+_ = Call vf::need($a, E_F64)
+End E_F64
+
+Func vf::s_cmpltu  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(K_S73.off, K_S73.len)
+_ = Call vf::s_bin(E_I64)
+_ = Call vf::lane(E_MASK)
+End E_MASK
+
+# s_bits(): Rem / BitAnd / BitOr / BitXor / Shl / ShrU
+Func vf::s_bits  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(K_S74.off, K_S74.len)
+$ra = Call vf::ina()
+$pa = Call vf::opnd($ra)
+$a = Call vf::m_elem($pa)
+$rb = Call vf::inb()
+$pb = Call vf::opnd($rb)
+$b = Call vf::m_elem($pb)
+$ia = Call vf::is_int($a)
+$i1 = CmpEq $ia 1
+$same = CmpEq $a $b
+$ok = MaskAnd $i1 $same
+$bad = MaskNot $ok
+If $bad
+  $n = Call vf::node()
+  If $i1
+    _ = Call vf::e_elem($n, $a, $b)
+  End
+  _ = Call vf::e_elem($n, E_I64, $a)
+End
+_ = Call vf::lane($a)
+$op = RegionLoad i64x1 2 G_OP
+$isand = CmpEq $op OP_BITAND
+$isi64 = CmpEq $a E_I64
+$and64 = MaskAnd $isand $isi64
+If $and64
+  _ = Call vf::and_bound($pa, $pb)
+End
+End $a
+
+# and_bound(a, b): BitAnd with a non-negative constant operand is bounded by it
+Func vf::and_bound  # (2)
+local %ub = 2
+%ub = 0
+local %has = 3
+%has = 0
+%ub = Add 0 0
+%has = Add 0 0
+$fa = Call vf::m_flags(%0)
+$ca = BitAnd $fa M_CONST
+$hca = CmpEq $ca M_CONST
+If $hca
+  $va = Call vf::m_const(%0)
+  $nna = CmpLt -1 $va
+  If $nna
+    %ub = Add $va 0
+    %has = Add 1 0
+  End
+End
+$fb = Call vf::m_flags(%1)
+$cb = BitAnd $fb M_CONST
+$hcb = CmpEq $cb M_CONST
+If $hcb
+  $vb = Call vf::m_const(%1)
+  $nnb = CmpLt -1 $vb
+  If $nnb
+    $first = CmpEq %has 0
+    $less = CmpLt $vb %ub
+    $take = MaskOr $first $less
+    If $take
+      %ub = Add $vb 0
+    End
+    %has = Add 1 0
+  End
+End
+$set = CmpEq %has 1
+If $set
+  RegionStore i64x1 2 G_MUB %ub
+  RegionStore i64x1 2 G_MFLAGS M_UB
+End
+End 0
+
+Func vf::s_shrs  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(K_S75.off, K_S75.len)
+_ = Call vf::s_bin(E_I64)
+_ = Call vf::lane(E_I64)
+End E_I64
+
+Func vf::s_masknot  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(K_S76.off, K_S76.len)
+$ra = Call vf::ina()
+_ = Call vf::gx($ra, E_MASK)
+_ = Call vf::lane(E_MASK)
+End E_MASK
+
+Func vf::s_cast  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(K_S77.off, K_S77.len)
+$ra = Call vf::ina()
+$s = Call vf::ge($ra)
+_ = Call vf::wid()
+$d = RegionLoad i64x1 2 G_ELEM
+$si = CmpEq $s E_I64
+$su = CmpEq $s E_U8
+$sf = CmpEq $s E_F64
+$sm = CmpEq $s E_MASK
+$di = CmpEq $d E_I64
+$du = CmpEq $d E_U8
+$df = CmpEq $d E_F64
+$p1 = MaskAnd $si $du
+$p2 = MaskAnd $su $di
+$p3 = MaskAnd $sf $di
+$p4 = MaskAnd $sf $du
+$p5 = MaskAnd $si $df
+$p6 = MaskAnd $su $df
+$p7 = MaskAnd $sm $di
+$q1 = MaskOr $p1 $p2
+$q2 = MaskOr $p3 $p4
+$q3 = MaskOr $p5 $p6
+$q4 = MaskOr $q1 $q2
+$q5 = MaskOr $q3 $p7
+$good = MaskOr $q4 $q5
+$bad = MaskNot $good
+If $bad
+  $n = Call vf::node()
+  _ = Call vf::e_elem($n, $d, $s)
+End
+End $d
+
+Func vf::s_selzero  # (0)
+$ra = Call vf::ina()
+$m = Call vf::ge($ra)
+$rb = Call vf::inb()
+$v = Call vf::ge($rb)
+_ = Call vf::need($m, E_MASK)
+End $v
+
+Func vf::s_assert  # (0)
+$ra = Call vf::ina()
+$v = Call vf::ge($ra)
+End $v
+
+# ---------------------------------------------------------------- constant data
+
+# cdseg(): the segment named by in_a; returns its length
+Func vf::cdseg  # (0)
+$s = Call vf::ina()
+$n = RegionLoad i64x1 2 G_NSEG
+$in = CmpLt $s $n
+$out = MaskNot $in
+If $out
+  $nd = Call vf::node()
+  _ = Call vf::e_n1($nd, K_N_UCDS.off, K_N_UCDS.len, $s)
+End
+$l = Call vf::sg_get($s, 2)
+End $l
+
+Func vf::s_cdlen  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(K_S78.off, K_S78.len)
+$l = Call vf::cdseg()
+_ = Call vf::lane(E_I64)
+_ = Call vf::set_const($l)
+End E_I64
+
+Func vf::s_cdload  # (0)
+_ = Call vf::pure()
+$len = Call vf::cdseg()
+$rb = Call vf::inb()
+$ix = Call vf::gx($rb, E_I64)
+$e = RegionLoad i64x1 2 G_ELEM
+$isu = CmpEq $e E_U8
+$isi = CmpEq $e E_I64
+$ok = MaskOr $isu $isi
+$bad = MaskNot $ok
+$n = Call vf::node()
+If $bad
+  _ = Call vf::e_elem($n, E_U8, $e)
+End
+_ = Call vf::wid()
+$k = Call vf::proof()
+$none = CmpEq $k 0
+If $none
+  Return $e
+End
+$pi = Call vf::rproof($k)
+$miss = CmpLt $pi 0
+If $miss
+  _ = Call vf::e_rp($n, $k, 0, $len)
+End
+$hi = Call vf::p_hi($pi)
+$rule = Call vf::p_rule($pi)
+$tg = Call vf::p_target($pi)
+$lo = Call vf::p_lo($pi)
+$w = Call vf::p_wit($pi)
+$seg = Call vf::ina()
+$c1 = CmpEq $rule R_CDIDX
+$c2 = CmpEq $tg $seg
+$lw = BitOr $lo $w
+$c3 = CmpEq $lw 0
+$c4 = CmpLt 0 $hi
+$over = CmpLt $len $hi
+$c5 = MaskNot $over
+$a1 = MaskAnd $c1 $c2
+$a2 = MaskAnd $c3 $c4
+$a3 = MaskAnd $a1 $a2
+$good = MaskAnd $a3 $c5
+$bp = MaskNot $good
+If $bp
+  _ = Call vf::e_rp($n, $k, $hi, $len)
+End
+$f = Call vf::m_flags($ix)
+$hu = BitAnd $f M_UB
+$noub = CmpEq $hu 0
+If $noub
+  _ = Call vf::e_rp($n, $k, $hi, $len)
+End
+$ub = Call vf::m_ub($ix)
+$eb = Call vf::elem_bytes($e)
+$end = Add $ub $eb
+$o1 = CmpLt $ub $hi
+$f1 = MaskNot $o1
+$f2 = CmpLt $hi $end
+$fail = MaskOr $f1 $f2
+If $fail
+  _ = Call vf::e_rp($n, $k, $hi, $len)
+End
+End $e
+
+# ---------------------------------------------------------------- regions
+
+# rbase(raw): region slot `raw` must be declared and in the function's footprint
+Func vf::rbase  # (1)
+$s = Call vf::rdecl(%0)
+_ = Call vf::foot($s)
+End $s
+
+# relem(slot): element type of region `slot`
+Func vf::relem  # (1)
+$e = Call vf::rd_get(%0, 1)
+End $e
+
+# ridx_proof(slot, idx_node): RegionIndexInBounds proof check for Load / Store
+Func vf::ridx_proof  # (2)
+$k = Call vf::proof()
+$none = CmpEq $k 0
+If $none
+  Return 0
+End
+$min = Call vf::rd_get(%0, 3)
+$n = Call vf::node()
+$pi = Call vf::rproof($k)
+$miss = CmpLt $pi 0
+If $miss
+  _ = Call vf::e_rp($n, $k, 0, $min)
+End
+$hi = Call vf::p_hi($pi)
+$rule = Call vf::p_rule($pi)
+$tg = Call vf::p_target($pi)
+$lo = Call vf::p_lo($pi)
+$w = Call vf::p_wit($pi)
+$c1 = CmpEq $rule R_RIDX
+$c2 = CmpEq $tg %0
+$lw = BitOr $lo $w
+$c3 = CmpEq $lw 0
+$c4 = CmpLt 0 $hi
+$over = CmpLt $min $hi
+$c5 = MaskNot $over
+$a1 = MaskAnd $c1 $c2
+$a2 = MaskAnd $c3 $c4
+$a3 = MaskAnd $a1 $a2
+$good = MaskAnd $a3 $c5
+$bp = MaskNot $good
+If $bp
+  _ = Call vf::e_rp($n, $k, $hi, $min)
+End
+$f = Call vf::m_flags(%1)
+$hu = BitAnd $f M_UB
+$noub = CmpEq $hu 0
+If $noub
+  _ = Call vf::e_rp($n, $k, $hi, $min)
+End
+$ub = Call vf::m_ub(%1)
+$o1 = CmpLt $ub $hi
+$f1 = MaskNot $o1
+If $f1
+  _ = Call vf::e_rp($n, $k, $hi, $min)
+End
+End 0
+
+Func vf::s_rnew  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(K_S79.off, K_S79.len)
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+$rb = Call vf::inb()
+_ = Call vf::gx($rb, E_I64)
+$e = Call vf::relem($s)
+_ = Call vf::lane($e)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+$b = Call vf::bit($s)
+$l = RegionLoad i64x1 2 G_RLEASE
+$xl = BitAnd $l $b
+$fl = CmpEq $xl 0
+$leased = MaskNot $fl
+$n = Call vf::node()
+If $leased
+  _ = Call vf::e_slot($n, 3, $s)
+End
+$o = RegionLoad i64x1 2 G_ROWN
+$xo = BitAnd $o $b
+$notown = CmpEq $xo 0
+If $notown
+  $role = Call vf::rd_get($s, 2)
+  $plain = CmpEq $role 0
+  $np = MaskNot $plain
+  If $np
+    _ = Call vf::e_slot($n, 4, $s)
+  End
+  $no = BitOr $o $b
+  RegionStore i64x1 2 G_ROWN $no
+End
+End 0
+
+Func vf::s_rgrow  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(K_S80.off, K_S80.len)
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+$rb = Call vf::inb()
+_ = Call vf::gx($rb, E_I64)
+_ = Call vf::lane(E_I64)
+_ = Call vf::rmut($s)
+End E_I64
+
+Func vf::s_rlen  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(K_S81.off, K_S81.len)
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+_ = Call vf::lane(E_I64)
+_ = Call vf::rread($s)
+End E_I64
+
+Func vf::s_rload  # (0)
+_ = Call vf::pure()
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+$rb = Call vf::inb()
+$ix = Call vf::gx($rb, E_I64)
+$e = Call vf::relem($s)
+_ = Call vf::lane($e)
+_ = Call vf::rread($s)
+_ = Call vf::ridx_proof($s, $ix)
+End $e
+
+Func vf::s_rstore  # (0)
+_ = Call vf::pure()
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+$b = Call vf::inb()
+$ri = BitAnd $b 65535
+$ix = Call vf::gx($ri, E_I64)
+$e = Call vf::relem($s)
+$rv = ShrU $b 16
+_ = Call vf::gx($rv, $e)
+_ = Call vf::lane($e)
+_ = Call vf::rmut($s)
+_ = Call vf::ridx_proof($s, $ix)
+End 0
+
+Func vf::s_rfree  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(K_S82.off, K_S82.len)
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+$min = Call vf::rd_get($s, 3)
+$nz = CmpLt 0 $min
+If $nz
+  $n = Call vf::node()
+  _ = Call vf::e_rdecl($n, $s, K_S83.off, K_S83.len)
+End
+$e = Call vf::relem($s)
+_ = Call vf::lane($e)
+_ = Call vf::rmut($s)
+End 0
+
+Func vf::s_rlease  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(K_S84.off, K_S84.len)
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+$e = Call vf::relem($s)
+_ = Call vf::lane($e)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+_ = Call vf::mut_bits($s)
+$b = Call vf::bit($s)
+$nb = BitXor $b -1
+$o = RegionLoad i64x1 2 G_ROWN
+$no = BitAnd $o $nb
+RegionStore i64x1 2 G_ROWN $no
+$l = RegionLoad i64x1 2 G_RLEASE
+$nl = BitOr $l $b
+RegionStore i64x1 2 G_RLEASE $nl
+End 0
+
+Func vf::s_rendlease  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(K_S85.off, K_S85.len)
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+$e = Call vf::relem($s)
+_ = Call vf::lane($e)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+$b = Call vf::bit($s)
+$nb = BitXor $b -1
+$o = RegionLoad i64x1 2 G_ROWN
+$l = RegionLoad i64x1 2 G_RLEASE
+$ol = BitOr $o $l
+$x = BitAnd $ol $b
+$gone = CmpEq $x 0
+$n = Call vf::node()
+If $gone
+  _ = Call vf::e_slot($n, 4, $s)
+End
+$xl = BitAnd $l $b
+$notl = CmpEq $xl 0
+If $notl
+  $eo = BitAnd $o $nb
+  $el = BitOr $l $b
+  _ = Call vf::ts4($n, 0, $eo, $el)
+End
+$nl = BitAnd $l $nb
+RegionStore i64x1 2 G_RLEASE $nl
+$no = BitOr $o $b
+RegionStore i64x1 2 G_ROWN $no
+End 0
+
+Func vf::s_rmove  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(K_S86.off, K_S86.len)
+$ra = Call vf::ina()
+$s = Call vf::rdecl($ra)
+$rb = Call vf::inb()
+$d = Call vf::rdecl($rb)
+_ = Call vf::foot($s)
+_ = Call vf::foot($d)
+$n = Call vf::node()
+$same = CmpEq $s $d
+If $same
+  _ = Call vf::cf(K_S87.off, K_S87.len)
+End
+$rs = Call vf::rd_get($s, 2)
+$ps = CmpEq $rs 0
+$nps = MaskNot $ps
+If $nps
+  _ = Call vf::e_rdecl($n, $s, K_S88.off, K_S88.len)
+End
+$rd = Call vf::rd_get($d, 2)
+$pd = CmpEq $rd 0
+$npd = MaskNot $pd
+If $npd
+  _ = Call vf::e_rdecl($n, $d, K_S89.off, K_S89.len)
+End
+$es = Call vf::relem($s)
+$ed = Call vf::relem($d)
+$se = CmpEq $es $ed
+$de = MaskNot $se
+If $de
+  _ = Call vf::e_elem($n, $es, $ed)
+End
+$ms = Call vf::rd_max($s)
+$md = Call vf::rd_max($d)
+$big = CmpLt $md $ms
+If $big
+  _ = Call vf::e_rdecl($n, $d, K_S90.off, K_S90.len)
+End
+$mn = Call vf::rd_get($d, 3)
+$nzm = CmpLt 0 $mn
+If $nzm
+  _ = Call vf::e_rdecl($n, $d, K_S91.off, K_S91.len)
+End
+_ = Call vf::lane($es)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+_ = Call vf::mut_bits($s)
+$bd = Call vf::bit($d)
+$l = RegionLoad i64x1 2 G_RLEASE
+$xl = BitAnd $l $bd
+$fl = CmpEq $xl 0
+$dl = MaskNot $fl
+If $dl
+  _ = Call vf::e_slot($n, 3, $d)
+End
+$o = RegionLoad i64x1 2 G_ROWN
+$xo = BitAnd $o $bd
+$fo = CmpEq $xo 0
+$dow = MaskNot $fo
+If $dow
+  $nbd = BitXor $bd -1
+  $eo = BitAnd $o $nbd
+  _ = Call vf::ts4($n, 0, $eo, $l)
+End
+$bs = Call vf::bit($s)
+$nbs = BitXor $bs -1
+$o1 = BitAnd $o $nbs
+$o2 = BitOr $o1 $bd
+RegionStore i64x1 2 G_ROWN $o2
+End 0
+
+Func vf::s_rdrop  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(K_S92.off, K_S92.len)
+$ra = Call vf::ina()
+$s = Call vf::rbase($ra)
+$n = Call vf::node()
+$role = Call vf::rd_get($s, 2)
+$pl = CmpEq $role 0
+$np = MaskNot $pl
+If $np
+  _ = Call vf::e_rdecl($n, $s, K_S93.off, K_S93.len)
+End
+$min = Call vf::rd_get($s, 3)
+$nz = CmpLt 0 $min
+If $nz
+  _ = Call vf::e_rdecl($n, $s, K_S94.off, K_S94.len)
+End
+$e = Call vf::relem($s)
+_ = Call vf::lane($e)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+_ = Call vf::mut_bits($s)
+$b = Call vf::bit($s)
+$nb = BitXor $b -1
+$o = RegionLoad i64x1 2 G_ROWN
+$no = BitAnd $o $nb
+RegionStore i64x1 2 G_ROWN $no
+End 0
+
+# ---------------------------------------------------------------- system calls
+
+Func vf::s_argc  # (0)
+_ = Call vf::pure()
+$a = Call vf::ina()
+$b = Call vf::inb()
+$p = Call vf::proof()
+$ab = BitOr $a $b
+$x = BitOr $ab $p
+$bad = CmpLt 0 $x
+If $bad
+  _ = Call vf::cf(K_S95.off, K_S95.len)
+End
+_ = Call vf::lane(E_I64)
+End E_I64
+
+# s_io(w): SysArgv (w = 0, mutates), SysRead (w = 1, mutates), SysWrite (w = 2, reads);
+# in_a = first operand | slot << 16, in_b = offset | length << 16
+Func vf::s_io  # (1)
+_ = Call vf::pure()
+$a0 = CmpEq %0 0
+If $a0
+  _ = Call vf::noproof(K_S96.off, K_S96.len)
+End
+$a1 = CmpEq %0 1
+If $a1
+  _ = Call vf::noproof(K_S97.off, K_S97.len)
+End
+$a2 = CmpEq %0 2
+If $a2
+  _ = Call vf::noproof(K_S98.off, K_S98.len)
+End
+_ = Call vf::lane(E_I64)
+$ia = Call vf::ina()
+$ib = Call vf::inb()
+$r0 = BitAnd $ia 65535
+_ = Call vf::gx($r0, E_I64)
+$r1 = BitAnd $ib 65535
+_ = Call vf::gx($r1, E_I64)
+$r2 = ShrU $ib 16
+_ = Call vf::gx($r2, E_I64)
+$rs = ShrU $ia 16
+$s = Call vf::rdecl($rs)
+$e = Call vf::relem($s)
+_ = Call vf::need($e, E_U8)
+_ = Call vf::foot($s)
+If $a2
+  _ = Call vf::rread($s)
+  Return E_I64
+End
+_ = Call vf::rmut($s)
+End E_I64
+
+Func vf::s_exit  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(K_S99.off, K_S99.len)
+_ = Call vf::lane(E_I64)
+$ra = Call vf::ina()
+_ = Call vf::gx($ra, E_I64)
+RegionStore i64x1 2 G_REACH 0
+End 0
+# ---------------------------------------------------------------- structured control flow
+
+# block_sig(t): BlockSig proof of a Block / If header into frame `t` (F_RES / F_RLANE)
+Func vf::block_sig  # (1)
+$k = Call vf::proof()
+$none = CmpEq $k 0
+If $none
+  Return 0
+End
+$n = Call vf::node()
+$pi = Call vf::rproof($k)
+$miss = CmpLt $pi 0
+If $miss
+  _ = Call vf::e_noproof($n)
+End
+$hi = Call vf::p_hi($pi)
+$rule = Call vf::p_rule($pi)
+$isb = CmpEq $rule R_BLOCKSIG
+$notb = MaskNot $isb
+If $notb
+  _ = Call vf::e_rp($n, $k, $hi, 0)
+End
+$w = Call vf::p_wit($pi)
+$wnz = CmpLt 0 $w
+If $wnz
+  $big = CmpLt 255 $w
+  If $big
+    _ = Call vf::e_rp($n, $k, $w, 0)
+  End
+  $we = ShrU $w 4
+  $ww = BitAnd $w 15
+  $ve = Call vf::valid_elem($we)
+  $w1 = CmpEq $ww 1
+  $w4 = CmpEq $ww 4
+  $w8 = CmpEq $ww 8
+  $w14 = MaskOr $w1 $w4
+  $vw = MaskOr $w14 $w8
+  $bade = CmpEq $ve 0
+  $badw = MaskNot $vw
+  $bad = MaskOr $bade $badw
+  If $bad
+    _ = Call vf::e_rp($n, $k, $w, 0)
+  End
+  $ns = MaskNot $w1
+  If $ns
+    _ = Call vf::e_rp($n, $k, $w, 1)
+  End
+  $le = RegionLoad i64x1 2 G_ELEM
+  $lw = RegionLoad i64x1 2 G_WIDTH
+  $ls = Shl $le 4
+  $lane = BitOr $ls $lw
+  $same = CmpEq $lane $w
+  $diff = MaskNot $same
+  If $diff
+    _ = Call vf::e_elem($n, $we, $le)
+  End
+  _ = Call vf::cf_set(%0, F_RES, $we)
+  _ = Call vf::cf_set(%0, F_RLANE, $w)
+End
+$tg = Call vf::p_target($pi)
+$lo = Call vf::p_lo($pi)
+$t1 = BitOr $tg $lo
+$tr = BitOr $t1 $hi
+$tracks = CmpLt 0 $tr
+If $tracks
+  _ = Call vf::e_n1($n, K_N_UARENA.off, K_N_UARENA.len, $tg)
+End
+End 0
+
+# hdr_ab(off, len): InvalidControlFlow(msg) unless in_a == 0 and in_b == 0
+Func vf::hdr_ab  # (2)
+$a = Call vf::ina()
+$b = Call vf::inb()
+$x = BitOr $a $b
+$bad = CmpLt 0 $x
+If $bad
+  _ = Call vf::cf(%0, %1)
+End
+End 0
+
+Func vf::s_block  # (0)
+_ = Call vf::pure()
+_ = Call vf::hdr_ab(K_S100.off, K_S100.len)
+$t = Call vf::push_frame(K_BLOCK)
+_ = Call vf::block_sig($t)
+End 0
+
+Func vf::s_loop  # (0)
+_ = Call vf::pure()
+_ = Call vf::hdr_ab(K_S101.off, K_S101.len)
+$k = Call vf::proof()
+$n = Call vf::node()
+$none = CmpEq $k 0
+If $none
+  $cap = RegionLoad i64x1 2 G_CAP
+  $d = BitAnd $cap CAP_DIVERGE
+  $nod = CmpEq $d 0
+  If $nod
+    _ = Call vf::e_cap($n, CAP_DIVERGE)
+  End
+Else
+  $pi = Call vf::rproof($k)
+  $miss = CmpLt $pi 0
+  If $miss
+    _ = Call vf::e_rp($n, $k, 0, 1000000)
+  End
+  $hi = Call vf::p_hi($pi)
+  $rule = Call vf::p_rule($pi)
+  $tg = Call vf::p_target($pi)
+  $lo = Call vf::p_lo($pi)
+  $w = Call vf::p_wit($pi)
+  $c1 = CmpEq $rule R_LOOPBOUND
+  $tlw = BitOr $tg $lo
+  $tlw2 = BitOr $tlw $w
+  $c2 = CmpEq $tlw2 0
+  $c3 = CmpLt 0 $hi
+  $over = CmpLt 1000000 $hi
+  $c4 = MaskNot $over
+  $a1 = MaskAnd $c1 $c2
+  $a2 = MaskAnd $c3 $c4
+  $good = MaskAnd $a1 $a2
+  $bad = MaskNot $good
+  If $bad
+    _ = Call vf::e_rp($n, $k, $hi, 1000000)
+  End
+End
+_ = Call vf::push_frame(K_LOOP)
+$n2 = Call vf::node()
+$h = Add $n2 1
+RegionStore i64x1 2 G_INLOOP $h
+End 0
+
+Func vf::s_if  # (0)
+_ = Call vf::pure()
+$b = Call vf::inb()
+$bnz = CmpLt 0 $b
+If $bnz
+  _ = Call vf::cf(K_S102.off, K_S102.len)
+End
+$ra = Call vf::ina()
+_ = Call vf::gx($ra, E_MASK)
+$t = Call vf::push_frame(K_IF)
+_ = Call vf::cf_set($t, F_BRJOIN, 1)
+_ = Call vf::block_sig($t)
+End 0
+
+Func vf::s_else  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(K_S103.off, K_S103.len)
+$t = Call vf::top()
+$empty = CmpLt $t 0
+If $empty
+  _ = Call vf::cf(K_S104.off, K_S104.len)
+End
+$kind = Call vf::cf_get($t, F_KIND)
+$dup = CmpEq $kind K_IFELSE
+If $dup
+  _ = Call vf::cf(K_S105.off, K_S105.len)
+End
+$isif = CmpEq $kind K_IF
+$notif = MaskNot $isif
+If $notif
+  _ = Call vf::cf(K_S106.off, K_S106.len)
+End
+$res = Call vf::cf_get($t, F_RES)
+$a = Call vf::ina()
+$b = Call vf::inb()
+$hasres = CmpLt 0 $res
+If $hasres
+  $b1 = CmpEq $b 1
+  $nb1 = MaskNot $b1
+  If $nb1
+    _ = Call vf::cf(K_S107.off, K_S107.len)
+  End
+  _ = Call vf::gx($a, $res)
+Else
+  $ab = BitOr $a $b
+  $abnz = CmpLt 0 $ab
+  If $abnz
+    _ = Call vf::cf(K_S108.off, K_S108.len)
+  End
+End
+_ = Call vf::seal($t)
+$r = Call vf::reach()
+$re = CmpEq $r 1
+If $re
+  _ = Call vf::join_cur($t)
+End
+_ = Call vf::cf_set($t, F_KIND, K_IFELSE)
+_ = Call vf::restore($t)
+$er = Call vf::cf_get($t, F_EREACH)
+RegionStore i64x1 2 G_REACH $er
+End 0
+
+# end_value(t): result checks of an End that closes frame `t`; returns the End's type
+Func vf::end_value  # (1)
+$kind = Call vf::cf_get(%0, F_KIND)
+$res = Call vf::cf_get(%0, F_RES)
+$a = Call vf::ina()
+$b = Call vf::inb()
+$ab = BitOr $a $b
+$abnz = CmpLt 0 $ab
+$isf = CmpEq $kind K_FUNC
+If $isf
+  $void = CmpEq $res 0
+  If $void
+    If $abnz
+      _ = Call vf::cf(K_S109.off, K_S109.len)
+    End
+    Return 0
+  End
+  $b1 = CmpEq $b 1
+  If $b1
+    _ = Call vf::lane($res)
+    _ = Call vf::gx($a, $res)
+    Return 0
+  End
+  If $abnz
+    _ = Call vf::cf(K_S110.off, K_S110.len)
+  End
+  $r = Call vf::reach()
+  $re = CmpEq $r 1
+  If $re
+    _ = Call vf::cf(K_S111.off, K_S111.len)
+  End
+  Return 0
+End
+$hasres = CmpLt 0 $res
+If $hasres
+  $noelse = CmpEq $kind K_IF
+  If $noelse
+    _ = Call vf::cf(K_S112.off, K_S112.len)
+  End
+  $c1 = CmpEq $b 1
+  $nc1 = MaskNot $c1
+  If $nc1
+    _ = Call vf::cf(K_S113.off, K_S113.len)
+  End
+  $tl = Call vf::cf_get(%0, F_RLANE)
+  $le = RegionLoad i64x1 2 G_ELEM
+  $lw = RegionLoad i64x1 2 G_WIDTH
+  $ls = Shl $le 4
+  $lane = BitOr $ls $lw
+  $same = CmpEq $lane $tl
+  $diff = MaskNot $same
+  If $diff
+    $n = Call vf::node()
+    _ = Call vf::e_elem($n, $res, $le)
+  End
+  _ = Call vf::gx($a, $res)
+  Return $res
+End
+If $abnz
+  _ = Call vf::cf(K_S114.off, K_S114.len)
+End
+End 0
+
+# exit_state(t): leave a Block / If frame through its recorded exits
+Func vf::exit_state  # (1)
+$has = Call vf::cf_get(%0, F_HASEXIT)
+$yes = CmpEq $has 1
+If $yes
+  $er = Call vf::cf_get(%0, F_EREACH)
+  RegionStore i64x1 2 G_REACH $er
+  $xi = Call vf::cf_get(%0, F_XINIT)
+  RegionStore i64x1 2 G_LINIT $xi
+  $xo = Call vf::cf_get(%0, F_XOWN)
+  RegionStore i64x1 2 G_ROWN $xo
+  $xl = Call vf::cf_get(%0, F_XLEASE)
+  RegionStore i64x1 2 G_RLEASE $xl
+  Return 0
+End
+RegionStore i64x1 2 G_REACH 0
+_ = Call vf::restore(%0)
+End 0
+
+Func vf::s_end  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(K_S115.off, K_S115.len)
+$t = Call vf::top()
+$empty = CmpLt $t 0
+If $empty
+  _ = Call vf::cf(K_S116.off, K_S116.len)
+End
+$out = Call vf::end_value($t)
+RegionStore i64x1 2 G_CSP $t
+_ = Call vf::seal($t)
+$kind = Call vf::cf_get($t, F_KIND)
+$r = Call vf::reach()
+$re = CmpEq $r 1
+$un = CmpEq $r 0
+$isb = CmpEq $kind K_BLOCK
+If $isb
+  $bj = Call vf::cf_get($t, F_BRJOIN)
+  $nj = CmpEq $bj 0
+  If $nj
+    If $un
+      _ = Call vf::restore($t)
+    End
+    Return $out
+  End
+  If $re
+    _ = Call vf::join_cur($t)
+  End
+  _ = Call vf::exit_state($t)
+  Return $out
+End
+$isl = CmpEq $kind K_LOOP
+If $isl
+  $pl = Call vf::cf_get($t, F_PREVLOOP)
+  RegionStore i64x1 2 G_INLOOP $pl
+  If $re
+    _ = Call vf::loop_inv($t)
+  Else
+    _ = Call vf::restore($t)
+  End
+  Return $out
+End
+$isf = CmpEq $kind K_FUNC
+If $isf
+  $cf = RegionLoad i64x1 2 G_CURF
+  $fid = Sub $cf 1
+  _ = Call vf::post_check($fid)
+  _ = Call vf::func_done($fid)
+  Return $out
+End
+If $re
+  _ = Call vf::join_cur($t)
+End
+$isif = CmpEq $kind K_IF
+$entr = Call vf::cf_get($t, F_EREACH)
+$er1 = CmpEq $entr 1
+$both = MaskAnd $isif $er1
+If $both
+  $ei = Call vf::cf_get($t, F_EINIT)
+  $eo = Call vf::cf_get($t, F_EOWN)
+  $el = Call vf::cf_get($t, F_ELEASE)
+  _ = Call vf::join($t, $ei, $eo, $el)
+End
+_ = Call vf::exit_state($t)
+End $out
+
+# func_done(fid): close the current function
+Func vf::func_done  # (1)
+local %i = 1
+%i = 0
+RegionStore i64x1 2 G_CURF 0
+Block
+Loop
+$go = CmpLt %i 64
+$st = MaskNot $go
+BrIf $st 1
+$a = Add %i G_LT
+RegionStore i64x1 2 $a 0
+%i = Add %i 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_LINIT 0
+RegionStore i64x1 2 G_ROWN 0
+RegionStore i64x1 2 G_RLEASE 0
+RegionStore i64x1 2 G_INLOOP 0
+RegionStore i64x1 2 G_REACH 1
+$d = RegionLoad i64x1 2 G_DONE
+$d1 = Add $d 1
+RegionStore i64x1 2 G_DONE $d1
+$f1 = Add %0 1
+RegionStore i64x1 2 G_LASTF $f1
+$s = RegionLoad i64x1 2 G_FSTART
+RegionStore i64x1 2 G_LASTS $s
+End 0
+
+# br_target(depth, which): frame index of a Br / BrIf target (which 0 = Br, 1 = BrIf)
+Func vf::br_target  # (2)
+$csp = RegionLoad i64x1 2 G_CSP
+$in = CmpLt %0 $csp
+$out = MaskNot $in
+$isbr = CmpEq %1 0
+If $out
+  If $isbr
+    _ = Call vf::cf(K_S117.off, K_S117.len)
+  End
+  _ = Call vf::cf(K_S118.off, K_S118.len)
+End
+$c1 = Sub $csp 1
+$t = Sub $c1 %0
+$kind = Call vf::cf_get($t, F_KIND)
+$isf = CmpEq $kind K_FUNC
+If $isf
+  If $isbr
+    _ = Call vf::cf(K_S119.off, K_S119.len)
+  End
+  _ = Call vf::cf(K_S120.off, K_S120.len)
+End
+$res = Call vf::cf_get($t, F_RES)
+$hr = CmpLt 0 $res
+If $hr
+  If $isbr
+    _ = Call vf::cf(K_S121.off, K_S121.len)
+  End
+  _ = Call vf::cf(K_S122.off, K_S122.len)
+End
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return $t
+End
+$isl = CmpEq $kind K_LOOP
+If $isl
+  _ = Call vf::loop_inv($t)
+  Return $t
+End
+_ = Call vf::cf_set($t, F_BRJOIN, 1)
+_ = Call vf::join_cur($t)
+End $t
+
+Func vf::s_br  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(K_S123.off, K_S123.len)
+$d = Call vf::ina()
+_ = Call vf::br_target($d, 0)
+RegionStore i64x1 2 G_REACH 0
+End 0
+
+Func vf::s_brif  # (0)
+_ = Call vf::pure()
+_ = Call vf::noproof(K_S124.off, K_S124.len)
+$ra = Call vf::ina()
+_ = Call vf::gx($ra, E_MASK)
+$d = Call vf::inb()
+_ = Call vf::br_target($d, 1)
+End 0
+
+# ---------------------------------------------------------------- functions
+
+Func vf::s_func  # (0)
+local %i = 0
+%i = 0
+_ = Call vf::pure()
+$fid = Call vf::ina()
+$n = Call vf::node()
+$k = Call vf::proof()
+$knz = CmpLt 0 $k
+If $knz
+  _ = Call vf::e_fsig($n, $fid, K_S125.off, K_S125.len)
+End
+$b = Call vf::inb()
+$bnz = CmpLt 0 $b
+If $bnz
+  _ = Call vf::cf(K_S126.off, K_S126.len)
+End
+$csp = RegionLoad i64x1 2 G_CSP
+$cf = RegionLoad i64x1 2 G_CURF
+$open = BitOr $csp $cf
+$nested = CmpLt 0 $open
+If $nested
+  _ = Call vf::cf(K_S127.off, K_S127.len)
+End
+$nf = RegionLoad i64x1 2 G_NF
+$known = CmpLt $fid $nf
+If $known
+  $imp = Call vf::fn_get($fid, FN_IMPORT)
+  $isimp = CmpEq $imp 1
+  If $isimp
+    _ = Call vf::e_fsig($n, $fid, K_S128.off, K_S128.len)
+  End
+End
+$next = RegionLoad i64x1 2 G_NEXTF
+$ok = CmpEq $fid $next
+$bad = MaskNot $ok
+If $bad
+  _ = Call vf::e_fsig($n, $fid, K_S129.off, K_S129.len)
+End
+$unk = MaskNot $known
+If $unk
+  _ = Call vf::e_n1($n, K_N_UFN.off, K_N_UFN.len, $fid)
+End
+$ret = Call vf::fn_get($fid, FN_RET)
+$hasret = CmpLt 0 $ret
+If $hasret
+  _ = Call vf::lane($ret)
+End
+$ar = Call vf::fn_get($fid, FN_ARITY)
+$ps = Call vf::fn_get($fid, FN_PARAMS)
+RegionStore i64x1 2 G_LINIT 0
+Block
+Loop
+$go = CmpLt %i 64
+$st = MaskNot $go
+BrIf $st 1
+$a = Add %i G_LT
+RegionStore i64x1 2 $a 0
+%i = Add %i 1
+Br 0
+End
+End
+%i = Add 0 0
+Block
+Loop
+$go2 = CmpLt %i $ar
+$st2 = MaskNot $go2
+BrIf $st2 1
+$sh = Mul %i 4
+$pv = ShrU $ps $sh
+$pe = BitAnd $pv 15
+$a2 = Add %i G_LT
+RegionStore i64x1 2 $a2 $pe
+$init = RegionLoad i64x1 2 G_LINIT
+$bt = Call vf::bit(%i)
+$ni = BitOr $init $bt
+RegionStore i64x1 2 G_LINIT $ni
+%i = Add %i 1
+Br 0
+End
+End
+$po = Call vf::fn_get($fid, FN_PREO)
+RegionStore i64x1 2 G_ROWN $po
+$pl = Call vf::fn_get($fid, FN_PREL)
+RegionStore i64x1 2 G_RLEASE $pl
+RegionStore i64x1 2 G_INLOOP 0
+RegionStore i64x1 2 G_REACH 1
+$f1 = Add $fid 1
+RegionStore i64x1 2 G_CURF $f1
+RegionStore i64x1 2 G_FSTART $n
+_ = Call vf::advance_next($f1)
+$t = Call vf::push_frame(K_FUNC)
+_ = Call vf::cf_set($t, F_RES, $ret)
+End 0
+
+# advance_next(id): G_NEXTF = first id >= `id` that is not imported
+Func vf::advance_next  # (1)
+local %id = 1
+%id = 0
+%id = Add %0 0
+$nf = RegionLoad i64x1 2 G_NF
+Block
+Loop
+$in = CmpLt %id $nf
+$out = MaskNot $in
+BrIf $out 1
+$imp = Call vf::fn_get(%id, FN_IMPORT)
+$no = CmpEq $imp 0
+BrIf $no 1
+%id = Add %id 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_NEXTF %id
+End 0
+
+Func vf::s_return  # (0)
+_ = Call vf::pure()
+_ = Call vf::nobp(K_S130.off, K_S130.len)
+$cf = RegionLoad i64x1 2 G_CURF
+$none = CmpEq $cf 0
+If $none
+  _ = Call vf::cf(K_S131.off, K_S131.len)
+End
+$fid = Sub $cf 1
+$ret = Call vf::fn_get($fid, FN_RET)
+$a = Call vf::ina()
+$hasret = CmpLt 0 $ret
+If $hasret
+  _ = Call vf::gx($a, $ret)
+Else
+  $anz = CmpLt 0 $a
+  If $anz
+    _ = Call vf::cf(K_S132.off, K_S132.len)
+  End
+End
+_ = Call vf::post_check($fid)
+RegionStore i64x1 2 G_REACH 0
+End 0
+
+Func vf::s_callarg  # (0)
+_ = Call vf::pure()
+$n = Call vf::node()
+$nn = RegionLoad i64x1 2 G_NN
+$n1 = Add $n 1
+$has = CmpLt $n1 $nn
+RegionStore i64x1 2 G_E1 0
+If $has
+  $o = Call vf::n_op($n1)
+  RegionStore i64x1 2 G_E1 $o
+End
+$nx = RegionLoad i64x1 2 G_E1
+$ffi = CmpEq $nx 0x92
+If $ffi
+  _ = Call vf::unsup(K_S133.off, K_S133.len, $n1)
+End
+_ = Call vf::noproof(K_S134.off, K_S134.len)
+$c1 = CmpEq $nx OP_CALL
+$c2 = CmpEq $nx 0x5C
+$c3 = CmpEq $nx 0x8D
+$c12 = MaskOr $c1 $c2
+$isc = MaskOr $c12 $c3
+If $isc
+  $cf = RegionLoad i64x1 2 G_CURF
+  $nofn = CmpEq $cf 0
+  If $nofn
+    _ = Call vf::cf(K_S135.off, K_S135.len)
+  End
+  $a = Call vf::ina()
+  $az = CmpEq $a 0
+  $abig = CmpLt 65534 $a
+  $abad = MaskOr $az $abig
+  If $abad
+    _ = Call vf::cf(K_S136.off, K_S136.len)
+  End
+  $e2 = Call vf::ge($a)
+  RegionStore i64x1 2 G_PA2 $e2
+  RegionStore i64x1 2 G_PA3 0
+  $b = Call vf::inb()
+  $bs = CmpEq $b SENT
+  $bns = MaskNot $bs
+  If $bns
+    $bz = CmpEq $b 0
+    $bbig = CmpLt SENT $b
+    $bbad = MaskOr $bz $bbig
+    If $bbad
+      _ = Call vf::cf(K_S137.off, K_S137.len)
+    End
+    $e3 = Call vf::ge($b)
+    RegionStore i64x1 2 G_PA3 $e3
+  End
+  RegionStore i64x1 2 G_PEND 1
+  RegionStore i64x1 2 G_PNODE $n
+  Return 0
+End
+$s1 = CmpEq $nx 0x72
+$s2 = CmpEq $nx 0x76
+$s3 = CmpEq $nx 0x80
+$s4 = CmpEq $nx 0x81
+$s5 = CmpEq $nx 0x83
+$s6 = CmpEq $nx 0x84
+$t1 = MaskOr $s1 $s2
+$t2 = MaskOr $s3 $s4
+$t3 = MaskOr $s5 $s6
+$t4 = MaskOr $t1 $t2
+$sys = MaskOr $t4 $t3
+If $sys
+  _ = Call vf::unsup(K_S138.off, K_S138.len, $nx)
+End
+_ = Call vf::cf(K_S139.off, K_S139.len)
+End 0
+
+Func vf::s_call  # (0)
+local %argc = 0
+%argc = 0
+local %e0 = 1
+%e0 = 0
+local %e1 = 2
+%e1 = 0
+_ = Call vf::pure()
+_ = Call vf::noproof(K_S140.off, K_S140.len)
+$cf = RegionLoad i64x1 2 G_CURF
+$nofn = CmpEq $cf 0
+If $nofn
+  _ = Call vf::cf(K_S141.off, K_S141.len)
+End
+$me = Sub $cf 1
+$n = Call vf::node()
+$tg = Call vf::ina()
+$nf = RegionLoad i64x1 2 G_NF
+$known = CmpLt $tg $nf
+$unk = MaskNot $known
+If $unk
+  _ = Call vf::e_n1($n, K_N_UFN.off, K_N_UFN.len, $tg)
+End
+$imp = Call vf::fn_get($tg, FN_IMPORT)
+$local = CmpEq $imp 0
+$back = CmpLt $tg $me
+$fwd = MaskNot $back
+$cap = RegionLoad i64x1 2 G_CAP
+$d = BitAnd $cap CAP_DIVERGE
+$nod = CmpEq $d 0
+$x1 = MaskAnd $local $fwd
+$x2 = MaskAnd $x1 $nod
+If $x2
+  _ = Call vf::e_cap($n, CAP_DIVERGE)
+End
+$pend = RegionLoad i64x1 2 G_PEND
+RegionStore i64x1 2 G_PEND 0
+$b = Call vf::inb()
+$r0 = BitAnd $b 65535
+$r1 = ShrU $b 16
+%argc = Add 0 0
+%e0 = Add 0 0
+%e1 = Add 0 0
+$h0 = CmpEq $r0 SENT
+$has0 = MaskNot $h0
+If $has0
+  %e0 = Call vf::ge($r0)
+  %argc = Add 1 0
+End
+$h1 = CmpEq $r1 SENT
+$has1 = MaskNot $h1
+If $has1
+  $no0 = CmpEq %argc 0
+  If $no0
+    _ = Call vf::cf(K_S142.off, K_S142.len)
+  End
+  %e1 = Call vf::ge($r1)
+  %argc = Add 2 0
+End
+$pe = CmpEq $pend 1
+If $pe
+  $two = CmpEq %argc 2
+  $ntwo = MaskNot $two
+  If $ntwo
+    _ = Call vf::cf(K_S143.off, K_S143.len)
+  End
+  %argc = Add 3 0
+  $a3 = RegionLoad i64x1 2 G_PA3
+  $h3 = CmpLt 0 $a3
+  If $h3
+    %argc = Add 4 0
+  End
+End
+$ar = Call vf::fn_get($tg, FN_ARITY)
+$same = CmpEq %argc $ar
+$diff = MaskNot $same
+If $diff
+  _ = Call vf::cf(K_S144.off, K_S144.len)
+End
+$ps = Call vf::fn_get($tg, FN_PARAMS)
+_ = Call vf::call_param($ps, 0, %e0, $ar)
+_ = Call vf::call_param($ps, 1, %e1, $ar)
+$a2 = RegionLoad i64x1 2 G_PA2
+_ = Call vf::call_param($ps, 2, $a2, $ar)
+$a3b = RegionLoad i64x1 2 G_PA3
+_ = Call vf::call_param($ps, 3, $a3b, $ar)
+$cdom = Call vf::fn_get($tg, FN_DOM)
+$mdom = Call vf::fn_get($me, FN_DOM)
+$nm = BitXor $mdom -1
+$extra = BitAnd $cdom $nm
+$hx = CmpEq $extra 0
+$hasx = MaskNot $hx
+If $hasx
+  _ = Call vf::e_cfe($n, $tg, $extra)
+End
+$r = Call vf::reach()
+$re = CmpEq $r 1
+If $re
+  _ = Call vf::call_state($tg)
+End
+$ret = Call vf::fn_get($tg, FN_RET)
+$hr = CmpLt 0 $ret
+If $hr
+  _ = Call vf::lane($ret)
+End
+End $ret
+
+# call_param(params, i, actual, arity): argument `i` must match the callee's param type
+Func vf::call_param  # (4)
+$in = CmpLt %1 %3
+If $in
+  $sh = Mul %1 4
+  $pv = ShrU %0 $sh
+  $pe = BitAnd $pv 15
+  $ok = CmpEq $pe %2
+  $bad = MaskNot $ok
+  If $bad
+    $n = Call vf::node()
+    _ = Call vf::e_elem($n, $pe, %2)
+  End
+End
+End 0
+
+# call_state(callee): pre / post region contract of a reachable call
+Func vf::call_state  # (1)
+$dom = Call vf::fn_get(%0, FN_DOM)
+$o = RegionLoad i64x1 2 G_ROWN
+$l = RegionLoad i64x1 2 G_RLEASE
+$oo = BitAnd $o $dom
+$ol = BitAnd $l $dom
+$po = Call vf::fn_get(%0, FN_PREO)
+$pl = Call vf::fn_get(%0, FN_PREL)
+$so = CmpEq $oo $po
+$sl = CmpEq $ol $pl
+$same = MaskAnd $so $sl
+$diff = MaskNot $same
+If $diff
+  RegionStore i64x1 2 G_E1 $po
+  RegionStore i64x1 2 G_E2 $pl
+  RegionStore i64x1 2 G_E3 $oo
+  RegionStore i64x1 2 G_E4 $ol
+  $n = Call vf::node()
+  _ = Call vf::e_ts($n, 0)
+End
+$nd = BitXor $dom -1
+$qo = Call vf::fn_get(%0, FN_POSTO)
+$ql = Call vf::fn_get(%0, FN_POSTL)
+$ko = BitAnd $o $nd
+$ko2 = BitOr $ko $qo
+RegionStore i64x1 2 G_ROWN $ko2
+$kl = BitAnd $l $nd
+$kl2 = BitOr $kl $ql
+RegionStore i64x1 2 G_RLEASE $kl2
+End 0
+# ---------------------------------------------------------------- main loop
+
+# dispatch(): run the semantics of the current node; returns its element type (0: void)
+Func vf::dispatch  # (0)
+local %e = 0
+%e = 0
+$op = RegionLoad i64x1 2 G_OP
+$c0 = CmpEq $op OP_CONSTF64
+If $c0
+  %e = Add E_F64 0
+  Return %e
+End
+$c1 = CmpEq $op OP_CONSTI64
+If $c1
+  %e = Call vf::s_consti64()
+  Return %e
+End
+$c2 = CmpEq $op OP_LOCALGET
+If $c2
+  %e = Call vf::s_localget()
+  Return %e
+End
+$c3 = CmpEq $op OP_LOCALSET
+If $c3
+  %e = Call vf::s_localset()
+  Return %e
+End
+$c4 = CmpEq $op OP_CDLEN
+If $c4
+  %e = Call vf::s_cdlen()
+  Return %e
+End
+$c5 = CmpEq $op OP_CDLOAD
+If $c5
+  %e = Call vf::s_cdload()
+  Return %e
+End
+$l6 = CmpLt $op 0x10
+$h6 = CmpLt 0x13 $op
+$o6 = MaskOr $l6 $h6
+$c6 = MaskNot $o6
+If $c6
+  %e = Call vf::s_arith()
+  Return %e
+End
+$c7 = CmpEq $op OP_CMPGT
+If $c7
+  %e = Call vf::s_cmp()
+  Return %e
+End
+$c8 = CmpEq $op OP_CMPLT
+If $c8
+  %e = Call vf::s_cmp()
+  Return %e
+End
+$c9 = CmpEq $op OP_CMPEQ
+If $c9
+  %e = Call vf::s_cmp()
+  Return %e
+End
+$c10 = CmpEq $op OP_SELZERO
+If $c10
+  %e = Call vf::s_selzero()
+  Return %e
+End
+$l11 = CmpLt $op 0x16
+$h11 = CmpLt 0x17 $op
+$o11 = MaskOr $l11 $h11
+$c11 = MaskNot $o11
+If $c11
+  %e = Call vf::s_minmax()
+  Return %e
+End
+$l12 = CmpLt $op 0x1A
+$h12 = CmpLt 0x1F $op
+$o12 = MaskOr $l12 $h12
+$c12 = MaskNot $o12
+If $c12
+  %e = Call vf::s_unary()
+  Return %e
+End
+$l13 = CmpLt $op 0x25
+$h13 = CmpLt 0x26 $op
+$o13 = MaskOr $l13 $h13
+$c13 = MaskNot $o13
+If $c13
+  %e = Call vf::s_maskbin()
+  Return %e
+End
+$c14 = CmpEq $op OP_FMA
+If $c14
+  %e = Call vf::s_fma()
+  Return %e
+End
+$c15 = CmpEq $op OP_MASKNOT
+If $c15
+  %e = Call vf::s_masknot()
+  Return %e
+End
+$c16 = CmpEq $op OP_CAST
+If $c16
+  %e = Call vf::s_cast()
+  Return %e
+End
+$l17 = CmpLt $op 0x2A
+$h17 = CmpLt 0x2F $op
+$o17 = MaskOr $l17 $h17
+$c17 = MaskNot $o17
+If $c17
+  %e = Call vf::s_bits()
+  Return %e
+End
+$c18 = CmpEq $op OP_SHRS
+If $c18
+  %e = Call vf::s_shrs()
+  Return %e
+End
+$c19 = CmpEq $op OP_CMPLTU
+If $c19
+  %e = Call vf::s_cmpltu()
+  Return %e
+End
+$c20 = CmpEq $op OP_ASSERT
+If $c20
+  %e = Call vf::s_assert()
+  Return %e
+End
+$c21 = CmpEq $op OP_BLOCK
+If $c21
+  %e = Call vf::s_block()
+  Return %e
+End
+$c22 = CmpEq $op OP_LOOP
+If $c22
+  %e = Call vf::s_loop()
+  Return %e
+End
+$c23 = CmpEq $op OP_IF
+If $c23
+  %e = Call vf::s_if()
+  Return %e
+End
+$c24 = CmpEq $op OP_ELSE
+If $c24
+  %e = Call vf::s_else()
+  Return %e
+End
+$c25 = CmpEq $op OP_END
+If $c25
+  %e = Call vf::s_end()
+  Return %e
+End
+$c26 = CmpEq $op OP_BR
+If $c26
+  %e = Call vf::s_br()
+  Return %e
+End
+$c27 = CmpEq $op OP_BRIF
+If $c27
+  %e = Call vf::s_brif()
+  Return %e
+End
+$c28 = CmpEq $op OP_FUNC
+If $c28
+  %e = Call vf::s_func()
+  Return %e
+End
+$c29 = CmpEq $op OP_RETURN
+If $c29
+  %e = Call vf::s_return()
+  Return %e
+End
+$c30 = CmpEq $op OP_CALL
+If $c30
+  %e = Call vf::s_call()
+  Return %e
+End
+$c31 = CmpEq $op OP_CALLARG
+If $c31
+  %e = Call vf::s_callarg()
+  Return %e
+End
+$c32 = CmpEq $op 0x60
+If $c32
+  %e = Call vf::s_rnew()
+  Return %e
+End
+$c33 = CmpEq $op 0x61
+If $c33
+  %e = Call vf::s_rgrow()
+  Return %e
+End
+$c34 = CmpEq $op 0x62
+If $c34
+  %e = Call vf::s_rlen()
+  Return %e
+End
+$c35 = CmpEq $op 0x63
+If $c35
+  %e = Call vf::s_rload()
+  Return %e
+End
+$c36 = CmpEq $op 0x64
+If $c36
+  %e = Call vf::s_rstore()
+  Return %e
+End
+$c37 = CmpEq $op 0x65
+If $c37
+  %e = Call vf::s_rfree()
+  Return %e
+End
+$c38 = CmpEq $op 0x66
+If $c38
+  %e = Call vf::s_rlease()
+  Return %e
+End
+$c39 = CmpEq $op 0x67
+If $c39
+  %e = Call vf::s_rendlease()
+  Return %e
+End
+$c40 = CmpEq $op 0x68
+If $c40
+  %e = Call vf::s_rmove()
+  Return %e
+End
+$c41 = CmpEq $op 0x69
+If $c41
+  %e = Call vf::s_rdrop()
+  Return %e
+End
+$c42 = CmpEq $op OP_ARGC
+If $c42
+  %e = Call vf::s_argc()
+  Return %e
+End
+$c43 = CmpEq $op OP_ARGV
+If $c43
+  %e = Call vf::s_io(0)
+  Return %e
+End
+$c44 = CmpEq $op OP_READ
+If $c44
+  %e = Call vf::s_io(1)
+  Return %e
+End
+$c45 = CmpEq $op OP_WRITE
+If $c45
+  %e = Call vf::s_io(2)
+  Return %e
+End
+$c46 = CmpEq $op OP_EXIT
+If $c46
+  %e = Call vf::s_exit()
+  Return %e
+End
+_ = Call vf::unsup(K_S138.off, K_S138.len, $op)
+End 0
+
+# gate(): capability gate of the system opcodes in the ported core
+Func vf::gate  # (0)
+local %need = 0
+%need = 0
+$op = RegionLoad i64x1 2 G_OP
+$cap = RegionLoad i64x1 2 G_CAP
+$a1 = CmpEq $op OP_ARGC
+$a2 = CmpEq $op OP_ARGV
+$a3 = CmpEq $op OP_EXIT
+$a12 = MaskOr $a1 $a2
+$std = MaskOr $a12 $a3
+If $std
+  %need = Add CAP_STDIO 0
+End
+$rd = CmpEq $op OP_READ
+If $rd
+  %need = Add 336 0
+End
+$wr = CmpEq $op OP_WRITE
+If $wr
+  %need = Add 352 0
+End
+$has = BitAnd $cap %need
+$none = CmpEq $has 0
+$some = CmpLt 0 %need
+$bad = MaskAnd $none $some
+If $bad
+  $n = Call vf::node()
+  _ = Call vf::e_cap($n, %need)
+End
+End 0
+
+# step(i): verify node `i`
+Func vf::step  # (1)
+_ = Call vf::load_node(%0)
+RegionStore i64x1 2 G_MFLAGS 0
+RegionStore i64x1 2 G_MCONST 0
+RegionStore i64x1 2 G_MUB 0
+$op = RegionLoad i64x1 2 G_OP
+$cf = RegionLoad i64x1 2 G_CURF
+$hf = RegionLoad i64x1 2 G_HASFN
+$isf = CmpEq $op OP_FUNC
+If $isf
+  $seen = RegionLoad i64x1 2 G_SEENTOP
+  $sn = CmpEq $seen 1
+  If $sn
+    _ = Call vf::cf(K_S145.off, K_S145.len)
+  End
+  RegionStore i64x1 2 G_HASFN 1
+Else
+  $nofn = CmpEq $cf 0
+  If $nofn
+    $inf = CmpEq $hf 1
+    If $inf
+      _ = Call vf::cf(K_S145.off, K_S145.len)
+    End
+    RegionStore i64x1 2 G_SEENTOP 1
+  End
+End
+$hf2 = RegionLoad i64x1 2 G_HASFN
+$tok = RegionLoad i64x1 2 G_TOK
+$tm = ShrU $tok 30
+$np = CmpLt 0 $tm
+$fm = CmpEq $hf2 1
+$npf = MaskAnd $np $fm
+If $npf
+  _ = Call vf::cf(K_S146.off, K_S146.len)
+End
+$inside = CmpLt 0 $cf
+If $inside
+  $st = RegionLoad i64x1 2 G_FSTART
+  $d = Sub %0 $st
+  $cnt = Add $d 1
+  $big = CmpLt 65535 $cnt
+  If $big
+    $fid = Sub $cf 1
+    _ = Call vf::e_ftl(%0, $fid, $cnt)
+  End
+End
+If $np
+  $ar = ShrU $tok 16
+  $aid = BitAnd $ar 0x3FFF
+  _ = Call vf::e_n1(%0, K_N_UARENA.off, K_N_UARENA.len, $aid)
+End
+_ = Call vf::gate()
+$e = Call vf::dispatch()
+_ = Call vf::m_put(%0, $e)
+$val = CmpLt 0 $e
+If $val
+  _ = Call vf::scope_push(%0)
+End
+End 0
+
+# finish(): end-of-program checks
+Func vf::finish  # (0)
+$out = RegionLoad i64x1 2 G_OUT
+$csp = RegionLoad i64x1 2 G_CSP
+$open = CmpLt 0 $csp
+If $open
+  $t = Sub $csp 1
+  $h = Call vf::cf_get($t, F_HDR)
+  _ = Call vf::e_cf($h, K_S147.off, K_S147.len)
+End
+$hf = RegionLoad i64x1 2 G_HASFN
+$fm = CmpEq $hf 1
+If $fm
+  $nf = RegionLoad i64x1 2 G_NF
+  $ni = RegionLoad i64x1 2 G_NIMP
+  $want = Sub $nf $ni
+  $done = RegionLoad i64x1 2 G_DONE
+  $ok = CmpEq $done $want
+  $bad = MaskNot $ok
+  If $bad
+    $nx = RegionLoad i64x1 2 G_NEXTF
+    _ = Call vf::e_fsig(0, $nx, K_S148.off, K_S148.len)
+  End
+  $lf = RegionLoad i64x1 2 G_LASTF
+  $nol = CmpEq $lf 0
+  If $nol
+    _ = Call vf::e_fsig(0, 0, K_S149.off, K_S149.len)
+  End
+  $fid = Sub $lf 1
+  $ls = RegionLoad i64x1 2 G_LASTS
+  $ar = Call vf::fn_get($fid, FN_ARITY)
+  $arb = CmpLt 0 $ar
+  If $arb
+    _ = Call vf::e_fsig($ls, $fid, K_S150.off, K_S150.len)
+  End
+  $rt = Call vf::fn_get($fid, FN_RET)
+  $vd = CmpEq $rt 0
+  If $vd
+    _ = Call vf::e_fsig($ls, $fid, K_S151.off, K_S151.len)
+  End
+  $same = CmpEq $out $ls
+  $diff = MaskNot $same
+  If $diff
+    _ = Call vf::e_n1($out, K_N_ION.off, K_N_ION.len, $out)
+  End
+  Return 0
+End
+$f = Call vf::m_flags($out)
+$v = BitAnd $f M_VOID
+$isv = CmpLt 0 $v
+If $isv
+  _ = Call vf::e_n1($out, K_N_ION.off, K_N_ION.len, $out)
+End
+$vi = BitAnd $f M_VIS
+$hid = CmpEq $vi 0
+If $hid
+  _ = Call vf::e_f1($out, K_N_SVE.off, K_N_SVE.len, $out)
+End
+End 0
+
+# emit(): copy the verified image to stdout
+Func vf::emit  # (0)
+local %off = 0
+%off = 0
+$len = RegionLen 0
+Block
+Loop
+$go = CmpLt %off $len
+$st = MaskNot $go
+BrIf $st 1
+$rem = Sub $len %off
+$w = SysWrite 1 0 %off $rem
+$fail = CmpLt $w 1
+If $fail
+  SysExit 4
+End
+%off = Add %off $w
+Br 0
+End
+End
+End 0
+
+$entry = Func vf::main  # (0)
+local %i = 0
+%i = 0
+_ = Call vf::load()
+$nn = RegionLoad i64x1 2 G_NN
+$out = RegionLoad i64x1 2 G_OUT
+$empty = CmpEq $nn 0
+$past = CmpLt $out $nn
+$inr = MaskNot $past
+$bo = MaskOr $empty $inr
+If $bo
+  _ = Call vf::e_n1($out, K_N_ION.off, K_N_ION.len, $out)
+End
+_ = Call vf::scan_regions()
+_ = Call vf::scan_sigs()
+_ = Call vf::scan_link()
+_ = Call vf::scan_effects()
+_ = Call vf::scan_bases()
+_ = Call vf::scan_consts()
+$mw = Mul $nn 3
+_ = RegionGrow 3 $mw
+_ = RegionGrow 4 $nn
+$nf = RegionLoad i64x1 2 G_NF
+$fm = CmpLt 0 $nf
+$fmi = Cast i64x1 $fm
+RegionStore i64x1 2 G_HASFN $fmi
+RegionStore i64x1 2 G_REACH 1
+$dm = RegionLoad i64x1 2 G_DECL
+RegionStore i64x1 2 G_ROWN $dm
+If $fm
+  RegionStore i64x1 2 G_ROWN 0
+End
+RegionStore i64x1 2 G_RLEASE 0
+_ = Call vf::advance_next(0)
+Block
+Loop
+$go = CmpLt %i $nn
+$st = MaskNot $go
+BrIf $st 1
+_ = Call vf::step(%i)
+%i = Add %i 1
+Br 0
+End
+End
+_ = Call vf::finish()
+_ = Call vf::emit()
+SysExit 0
+End 0
+output $entry
