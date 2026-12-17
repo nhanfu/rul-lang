@@ -2351,12 +2351,18 @@ fn validate_export_meta(
                             },
                         });
                     }
-                    if !matches!(decl.elem, ElemType::U8 | ElemType::I64 | ElemType::F64) {
+                    // `BoolMask` is one byte per element (`0` or `1`), the same layout as a
+                    // C `bool` array or a DuckDB `BOOLEAN` vector. It is accepted only for
+                    // mutable caller buffers, so a kernel can hand back a filter mask without
+                    // widening every row to 8 bytes; read-only inputs stay u8/i64/f64 so the
+                    // 0/1 invariant never depends on caller-supplied bytes.
+                    let elem_ok = matches!(decl.elem, ElemType::U8 | ElemType::I64 | ElemType::F64)
+                        || (p == ExportParamKind::CallerBufMut && decl.elem == ElemType::BoolMask);
+                    if !elem_ok {
                         return Err(VerifyDiagnostic {
                             node_idx: 0,
                             kind: VerifyErrorKind::InvalidExportMetadata {
-                                reason:
-                                    "c_export CallerBuf region element type must be u8, i64, or f64",
+                                reason: "c_export CallerBuf region element type must be u8, i64, or f64 (bool mask allowed for mutable buffers)",
                             },
                         });
                     }

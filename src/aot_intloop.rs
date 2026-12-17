@@ -1,4 +1,5 @@
-//! Fast path for counted `i64x1` map loops in the x86_64 scalar backend.
+//! Fast path for counted `i64x1` map loops in the x86_64 scalar backend. The loop detector
+//! ([`detect`]) is shared with the `AArch64` backend (`src/aot_aarch64_intloop.rs`).
 //!
 //! A loop of the shape
 //!
@@ -54,14 +55,14 @@ const MAX_BODY_NODES: usize = 400;
 const UNROLL_ROWS: i64 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LimitVal {
+pub(crate) enum LimitVal {
     Const(i64),
     PreNode(usize),
     Local(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AluOp {
+pub(crate) enum AluOp {
     Add,
     Sub,
     Mul,
@@ -74,14 +75,14 @@ enum AluOp {
 }
 
 impl AluOp {
-    const fn commutative(self) -> bool {
+    pub(crate) const fn commutative(self) -> bool {
         matches!(
             self,
             Self::Add | Self::Mul | Self::And | Self::Or | Self::Xor
         )
     }
 
-    const fn is_shift(self) -> bool {
+    pub(crate) const fn is_shift(self) -> bool {
         matches!(self, Self::Shl | Self::ShrU | Self::ShrS)
     }
 
@@ -105,13 +106,13 @@ impl AluOp {
 
 /// A value inside the loop body: an SSA node computed in the body, or a constant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Operand {
+pub(crate) enum Operand {
     Node(usize),
     Const(i64),
 }
 
 #[derive(Debug, Clone, Copy)]
-enum BodyOp {
+pub(crate) enum BodyOp {
     Load {
         node: usize,
         slot: usize,
@@ -133,11 +134,11 @@ enum BodyOp {
 /// Recognized counted `i64x1` map loop.
 #[derive(Debug)]
 pub(crate) struct IntMapLoop {
-    i_slot: usize,
-    step: i64,
-    limit: LimitVal,
-    ops: Vec<BodyOp>,
-    slots: Vec<usize>,
+    pub(crate) i_slot: usize,
+    pub(crate) step: i64,
+    pub(crate) limit: LimitVal,
+    pub(crate) ops: Vec<BodyOp>,
+    pub(crate) slots: Vec<usize>,
     /// The per-row computation when the body is `step` identical copies of it (see [`row_body`]).
     row: Option<Vec<BodyOp>>,
 }

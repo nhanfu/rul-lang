@@ -2,14 +2,16 @@
 //!
 //! Every case runs the same program through the Tier 0 interpreter and through the
 //! x86_64 AOT executable, and compares the output region bit for bit, the returned
-//! induction variable, and the trap kind (loop bound 70, region bounds 71).
+//! induction variable, and the trap kind (loop bound 70, region bounds 71). The AArch64
+//! port (`src/aot_aarch64_intloop.rs`) is checked the same way, natively on an AArch64
+//! Linux machine or under `qemu-aarch64` when it is installed.
 
 use std::fmt::Write as _;
 
 use crate::aot::{
-    compile_rl_to_executable, detect_int_map_loop, run_compiled_scalar_executable, sc_analyze_unit,
-    AotDispatchTables, AotError, AotRegionDecl, ScProgramFlags, ScUnitScratch,
-    INTLOOP_AVX512_TEST_MODE,
+    compile_rl_to_executable, compile_rl_to_executable_for_target, detect_int_map_loop,
+    run_compiled_scalar_executable, sc_analyze_unit, AotDispatchTables, AotError, AotRegionDecl,
+    AotTarget, ScProgramFlags, ScUnitScratch, INTLOOP_AVX512_TEST_MODE,
 };
 use crate::bytecode::{ElemType, FfiMetadata, Opcode, RegionRole, RulProgram};
 use crate::engine::{execute_tier0_interpreter_with_input, ExecError, RuntimeValue};
@@ -386,7 +388,54 @@ fn run_both(c: Case, tag: &str) -> Result<Outcome, String> {
             ));
         }
     }
+    // The AArch64 port of the fast path, under qemu when this is not an AArch64 machine.
+    if let Some(runner) = aarch64_runner() {
+        let exe =
+            std::env::temp_dir().join(format!("rul_intloop_{tag}_a64_{}", std::process::id()));
+        compile_rl_to_executable_for_target(&prog, &exe, AotTarget::AArch64Linux)
+            .map_err(|e| format!("{tag}: aarch64 compile: {e}"))?;
+        let mut cmd = match runner.split_first() {
+            Some((prog, args)) => {
+                let mut c = std::process::Command::new(prog);
+                c.args(args).arg(&exe);
+                c
+            }
+            None => std::process::Command::new(&exe),
+        };
+        let out = cmd
+            .output()
+            .map_err(|e| format!("{tag}: run aarch64: {e}"))?;
+        let _ = std::fs::remove_file(&exe);
+        let a64 = match out.status.code() {
+            Some(0) => {
+                let bytes: [u8; 8] =
+                    out.stdout.as_slice().try_into().map_err(|_e| {
+                        format!("{tag}: aarch64 stdout is {} bytes", out.stdout.len())
+                    })?;
+                Outcome::Ok(i64::from_le_bytes(bytes))
+            }
+            Some(70) => Outcome::LoopBound,
+            Some(71) => Outcome::Oob,
+            other => return Err(format!("{tag}: aarch64 exit {other:?}")),
+        };
+        if t0 != a64 {
+            return Err(format!("{tag} (aarch64): Tier 0 {t0:?} != AOT {a64:?}"));
+        }
+    }
     Ok(t0)
+}
+
+/// How to run an AArch64 Linux executable here: directly on an AArch64 Linux machine,
+/// through `qemu-aarch64` elsewhere, or not at all when neither is possible.
+fn aarch64_runner() -> Option<&'static [&'static str]> {
+    if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        return Some(&[]);
+    }
+    let has_qemu = std::process::Command::new("qemu-aarch64")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    (cfg!(target_os = "linux") && has_qemu).then_some(&["qemu-aarch64"])
 }
 
 fn base(shape: Shape, body: Body, step: i64) -> Case {
