@@ -169,3 +169,11 @@ Added `asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl`, each the `
 `golden/opt/in/pool.rl` and `pool_func.rl` are the `rul build` images of `tests/wp-opt/pool.rul` and `pool_func.rul`;
 `golden/opt/out/` holds the Rust `rul optimize` outputs. Pass 2 test: `opt.rul` with the pool gate on, sink off.
 
+### optimizer goldens, pass 3: branch sinking, and the corpus (selfhost/opt)
+
+`golden/opt/in/sink.rl` and `sink_not.rl` are the `rul build` images of `tests/wp-opt/sink.rul` and `sink_not.rul`
+(single-use Cmp / MaskNot(Cmp) moved into the If / BrIf that consumes it). `golden/opt/out/corpus/` holds the Rust
+`rul optimize` output of the 106 images under `golden/asm/`, with the same relative paths. `selfhost/opt/check_opt.sh`
+compares `opt.rul` output with these files byte for byte, runs the verifier on each output, and compares the run
+result (stdout and exit code) before and after optimization for every image the Rul backend can build.
+
