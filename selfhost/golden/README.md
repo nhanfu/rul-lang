@@ -12,6 +12,7 @@ Produced by `selfhost/golden/regen.sh`; a second run gives identical files.
 | `x64/out/` | 151 runs (302 files) | stdout and stderr of the Rust-built binary for each program in `selfhost/tests/x64` (5 argument lists each, as in `check_x64.sh`) and each `perf`/`bench`/`examples` program that builds (no arguments). |
 | `x64/cases.txt` | 151 lines | `<relpath> <argset> <exit code> <args>`; stdin is always `x64/stdin.txt` (same as `check_x64.sh`). Exit codes: 95 runs exit 0, 56 non-zero (63, 64, 70, 71, 72, 74, 75). |
 | `x64/skipped.txt` | 13 lines | Programs the Rust stage-0 build rejects; the check script also skips them. |
+| `cli/` | 46 cases | `cases.txt` (`<name> <args>`, run with `fixtures/main.rul` as `./main.rul`), `out/` and `err/` (stdout, stderr after timing normalization), `exit.txt`, `ported.txt` (cases the Rul dispatcher must match). Made by `cli/regen.sh`; `../../check_cli.sh` checks the dispatcher against it. |
 
 Each set has a `SHA256SUMS` manifest. Total size is about 5.5 MB, mostly the images and mutants.
 
