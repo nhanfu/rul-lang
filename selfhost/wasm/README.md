@@ -80,9 +80,17 @@ pre-filled from stdin before the entry function runs (exit 74 when stdin is long
 stdout. A normal return with no output region writes the 8-byte little-endian result, as the native
 binary does. SysExit does not flush.
 
-Not yet (remaining): RegionFree (0x65), SysStat, sockets, channels, tasks, FFI, RegionMove, RegionDrop,
-RegionLease, RegionEndLease, BrTable, CallIndirect, ConstDataLen/Load, f64 and SIMD opcodes, c_export and
-shared libraries.
+W6 (WP-wasm2 group 4, done): BrTable (0x5B) becomes a wasm `br_table` whose labels are the depths from the
+br_table spec in const_data; the selector is clamped to the case count so out-of-range values take the
+default. A target that is a bounded loop is refused (it needs a fuel check per target). CallIndirect (0x5C)
+uses table 0, a funcref table and an active element segment holding the call_table entries (`fid + 8`);
+the callee type is the first entry's type. An index outside the table exits 76, as the native binary does.
+Only table 0 and at most two call arguments are supported. ConstDataLen (0x08) and ConstDataLoad (0x09) read
+a `data seg` copied into target memory by the data section; the element size is 8 bytes for an I64 lane,
+otherwise 1 byte. ConstDataLoad trusts the ConstDataInBounds proof (no runtime check).
+
+Not yet (remaining): RegionFree (0x65), SysStat (0x76), RegionMove, RegionDrop, RegionLease, RegionEndLease,
+sockets, channels, tasks, FFI, f64 and SIMD opcodes, c_export and shared libraries.
 
 ## Tests
 

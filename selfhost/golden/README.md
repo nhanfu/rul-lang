@@ -181,3 +181,11 @@ regen.sh): the module gained imports, the VFD table, the errno data section, and
 RegionGrow, the length cells, the stdin pre-fill at entry, and the output flush at a normal return. Tests
 added: `w5x_grow`, `w5x_grow_oob`, `w5x_input`, `w5x_input_big`, `w5x_output`, `w5x_result`,
 `w5x_renew_zero`. `asm/SHA256SUMS` lines for `selfhost/wasm/` regenerated.
+
+### WP-wasm2 group 4: BrTable, CallIndirect, ConstDataLen and ConstDataLoad
+
+`asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl` rebuilt. The module gained the br_table
+emission, the table and element sections, the data segments for `data seg` declarations, and the length
+and load of constant data. Tests added: `w6_brtable_{add,sub,mul,default}` (stdin selects the case),
+`w6_calli_{0,1,2}`, `w6x_calli_oob` (exit 76), `w6_constdata`, `w6_constdata_i64`. `asm/SHA256SUMS` lines for
+`selfhost/wasm/` regenerated.
