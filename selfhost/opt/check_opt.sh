@@ -1,0 +1,59 @@
+#!/bin/sh
+# selfhost/opt/check_opt.sh: check the Rul optimizer (opt.rul) without Rust.
+# Builds opt from opt.rul with selfhost/build (asm, vfy, x64; run selfhost/bootstrap.sh first).
+# Inputs: the 106 corpus images in golden/asm and the 5 pass tests in golden/opt/in.
+# 1. byte check: the output must equal the frozen Rust output in golden/opt/out (0 different).
+# 2. verifier: every output must be accepted by selfhost/build/vfy (exit 2 = unsupported, counted apart).
+# 3. semantics: for each output the Rul backend can build, the optimized and the unoptimized
+#    executable must print the same stdout and exit with the same code (stdin: golden/x64/stdin.txt).
+# Usage: selfhost/opt/check_opt.sh   (OPT=path to an existing optimizer binary skips the build)
+set -u
+S=$(cd "$(dirname "$0")/.." && pwd)
+B=$S/build
+G=$S/golden/opt
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+if [ -z "${OPT:-}" ]; then
+  "$B/asm" < "$S/opt/opt.rul" > "$T/opt.rl" || { echo "check_opt: asm failed"; exit 1; }
+  "$B/vfy" < "$T/opt.rl" > "$T/opt.vrl" || { echo "check_opt: optimizer does not verify"; exit 1; }
+  "$B/x64" < "$T/opt.vrl" > "$T/opt.bin" || { echo "check_opt: optimizer does not build"; exit 1; }
+  chmod +x "$T/opt.bin"
+  OPT=$T/opt.bin
+fi
+inputs=$( (cd "$S/golden/asm" && find . -name '*.rl' | sed 's|^\./||' | sort | sed 's|^|asm/|'; cd "$G/in" && ls *.rl | sed 's|^|in/|') )
+same=0; diff=0; ofail=0; vok=0; vunsup=0; vrej=0; sem=0; semdiff=0; semskip=0
+for rel in $inputs; do
+  case $rel in
+    asm/*) src=$S/golden/asm/${rel#asm/}; want=$G/out/corpus/${rel#asm/} ;;
+    in/*) src=$G/$rel; want=$G/out/${rel#in/} ;;
+  esac
+  name=$(echo "$rel" | tr '/' '_')
+  if ! timeout 120 "$OPT" < "$src" > "$T/$name.out" 2> "$T/$name.err"; then
+    ofail=$((ofail+1)); echo "FAIL optimizer exit $? on $rel: $(head -c 200 "$T/$name.err")"; continue
+  fi
+  if cmp -s "$T/$name.out" "$want"; then same=$((same+1)); else diff=$((diff+1)); echo "DIFF $rel"; fi
+  "$B/vfy" < "$T/$name.out" > /dev/null 2>&1; rc=$?
+  case $rc in
+    0) vok=$((vok+1)) ;;
+    2) vunsup=$((vunsup+1)) ;;
+    *) vrej=$((vrej+1)); echo "REJECT verifier on optimized $rel (exit $rc)" ;;
+  esac
+  if [ $rc -eq 2 ] || [ $rc -eq 0 ]; then
+    if "$B/x64" < "$src" > /dev/null 2>&1 && timeout 60 "$B/vfy" < "$src" > "$T/$name.vin" 2>/dev/null \
+       && "$B/x64" < "$T/$name.vin" > "$T/$name.exe0" 2>/dev/null && chmod +x "$T/$name.exe0" \
+       && "$B/x64" < "$T/$name.out" > "$T/$name.exe1" 2>/dev/null && chmod +x "$T/$name.exe1"; then
+      timeout 20 "$T/$name.exe0" < "$S/golden/x64/stdin.txt" > "$T/$name.o0" 2>/dev/null; r0=$?
+      timeout 20 "$T/$name.exe1" < "$S/golden/x64/stdin.txt" > "$T/$name.o1" 2>/dev/null; r1=$?
+      sem=$((sem+1))
+      if [ $r0 -eq $r1 ] && cmp -s "$T/$name.o0" "$T/$name.o1"; then :; else semdiff=$((semdiff+1)); echo "SEMANTIC DIFF $rel (exit $r0 vs $r1)"; fi
+    else
+      semskip=$((semskip+1))
+    fi
+  else
+    semskip=$((semskip+1))
+  fi
+done
+echo "bytes: same=$same diff=$diff optimizer-fail=$ofail"
+echo "verifier on output: accepted=$vok unsupported=$vunsup rejected=$vrej"
+echo "semantics: compared=$sem different=$semdiff skipped=$semskip"
+[ $diff -eq 0 ] && [ $ofail -eq 0 ] && [ $vrej -eq 0 ] && [ $semdiff -eq 0 ]

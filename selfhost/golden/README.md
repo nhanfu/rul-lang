@@ -223,3 +223,22 @@ rul 1.3.1) for the same 107 images as the inspect goldens. The Rul tool `selfhos
 match them byte for byte: `selfhost/tools/check_tools.sh graph` (321 same, 0 different: 107 images in each of
 three formats). The stderr notice of `rul graph` for more than 200 nodes is not reproduced. The largest
 golden (`selfhost/golden/asm/selfhost/vfy.rl`, 11,683 nodes) is about 7 MB of JSON.
+
+### optimizer goldens, pass 1: read/write and dead code elimination (selfhost/opt)
+
+`golden/opt/in/dce.rl` is the `rul build` image of `tests/wp-opt/dce.rul`. `golden/opt/out/dce.rl` is the Rust
+`rul optimize` output of it (the expected output of `opt/opt.rul`). Pass 1 test: `opt.rul` with the DCE gate on.
+
+### optimizer goldens, pass 2: constant pooling (selfhost/opt)
+
+`golden/opt/in/pool.rl` and `pool_func.rl` are the `rul build` images of `tests/wp-opt/pool.rul` and `pool_func.rul`;
+`golden/opt/out/` holds the Rust `rul optimize` outputs. Pass 2 test: `opt.rul` with the pool gate on, sink off.
+
+### optimizer goldens, pass 3: branch sinking, and the corpus (selfhost/opt)
+
+`golden/opt/in/sink.rl` and `sink_not.rl` are the `rul build` images of `tests/wp-opt/sink.rul` and `sink_not.rul`
+(single-use Cmp / MaskNot(Cmp) moved into the If / BrIf that consumes it). `golden/opt/out/corpus/` holds the Rust
+`rul optimize` output of the 106 images under `golden/asm/`, with the same relative paths. `selfhost/opt/check_opt.sh`
+compares `opt.rul` output with these files byte for byte, runs the verifier on each output, and compares the run
+result (stdout and exit code) before and after optimization for every image the Rul backend can build.
+
