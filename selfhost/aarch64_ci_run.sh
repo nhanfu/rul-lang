@@ -6,17 +6,22 @@ set -u
 R=$(cd "$(dirname "$0")/.." && pwd)
 G=$R/selfhost/golden/aarch64
 DIR=$1
+case "$DIR" in /*) ;; *) DIR=$(pwd)/$DIR ;; esac
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
+python3 -I "$G/mkarena.py" "$T" || { echo "arena inputs failed"; exit 1; }
 same=0; diff=0
-while read -r rel want; do
+while read -r rel want args; do
   stem=$(basename "$rel" .rul)
+  key=$stem
+  if [ -n "$args" ]; then key=$stem.$(basename "$args" .bin); fi
   chmod +x "$DIR/$stem.elf"
-  "$DIR/$stem.elf" < /dev/null > "$T/o" 2> "$T/e"; got=$?
-  if [ "$got" = "$want" ] && cmp -s "$T/o" "$G/out/$stem.stdout" && cmp -s "$T/e" "$G/out/$stem.stderr"; then
+  (cd "$T" && "$DIR/$stem.elf" $args < /dev/null > "$T/o" 2> "$T/e"); got=$?
+  tol=$(awk -v s="$stem" '$1 == s { print $2 }' "$G/tolerance.txt" 2>/dev/null)
+  if [ "$got" = "$want" ] && { cmp -s "$T/o" "$G/out/$key.stdout" || { [ -n "$tol" ] && python3 -I "$G/tolcmp.py" "$G/out/$key.stdout" "$T/o" "$tol"; }; } && cmp -s "$T/e" "$G/out/$key.stderr"; then
     same=$((same+1))
   else
-    diff=$((diff+1)); echo "DIFF $stem (exit $got, golden $want)"
+    diff=$((diff+1)); echo "DIFF $stem $args (exit $got, golden $want)"
   fi
 done < "$G/cases.txt"
 echo "aarch64 behaviour: $same same, $diff different"

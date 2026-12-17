@@ -23,8 +23,10 @@ sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rul" > w.rul
 "$ASM" < w.rul > w.rl && "$VFY" < w.rl > w.vrl && "$X64" < w.vrl > wpe && chmod +x wpe
 fi
 fail=0
-while read -r rel want; do
+while read -r rel want args; do
   stem=$(basename "$rel" .rul)
+  # arena programs (ArenaInput) are Linux-only until M5 (macOS) and M6 (PE) have the arena path
+  grep -q ArenaInput "$R/$rel" && continue
   "$ASM" < "$R/$rel" > p.rl && "$VFY" < p.rl > p.vrl
   ./a64m < p.vrl > "$OUT/macho/$stem" && chmod +x "$OUT/macho/$stem"
   python3 -I "$S/check_macho.py" verify "$OUT/macho/$stem" > /dev/null || { echo "FAIL macho $stem"; fail=1; }

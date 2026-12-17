@@ -23,8 +23,9 @@ cd "$T" || exit 1
 echo "backend: ok ($(wc -c < a64m) bytes)"
 bad=0; ok=0; pend=0
 host="$(uname -s)/$(uname -m)"
-while read -r rel want; do
+while read -r rel want args; do
   stem=$(basename "$rel" .rul)
+  grep -q ArenaInput "$R/$rel" && continue   # arena programs need the Linux arena path (M5/M6 pending)
   if ! "$ASM" < "$R/$rel" > p.rl 2> p.err || ! "$VFY" < p.rl > p.vrl 2>> p.err || \
      ! ./a64m < p.vrl > p.macho 2>> p.err; then
     bad=$((bad+1)); echo "FAIL $rel: compile: $(head -n 1 p.err)"; continue

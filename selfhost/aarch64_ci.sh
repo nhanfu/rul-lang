@@ -14,10 +14,11 @@ cd "$T"
 "$S/build/vfy" < a64.rl > a64.vrl
 "$S/build/x64" < a64.vrl > a64
 chmod +x a64
-while read -r rel want; do
+while read -r rel want args; do
   stem=$(basename "$rel" .rul)
   "$S/build/asm" < "$R/$rel" > p.rl
   "$S/build/vfy" < p.rl > p.vrl
   ./a64 < p.vrl > "$OUT/$stem.elf"
   chmod +x "$OUT/$stem.elf"
 done < "$S/golden/aarch64/cases.txt"
+cp "$S/golden/aarch64/cases.txt" "$OUT/cases.txt"

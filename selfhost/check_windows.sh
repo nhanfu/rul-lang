@@ -24,8 +24,9 @@ sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rul" > w.rul
 echo "backend: ok ($(wc -c < wpe) bytes)"
 bad=0; ok=0; pend=0
 host="$(uname -s)"
-while read -r rel want; do
+while read -r rel want args; do
   stem=$(basename "$rel" .rul)
+  grep -q ArenaInput "$R/$rel" && continue   # arena programs need the Linux arena path (M5/M6 pending)
   if ! "$ASM" < "$R/$rel" > p.rl 2> p.err || ! "$VFY" < p.rl > p.vrl 2>> p.err || \
      ! ./wpe < p.vrl > p.exe 2>> p.err; then
     bad=$((bad+1)); echo "FAIL $rel: compile: $(head -n 1 p.err)"; continue

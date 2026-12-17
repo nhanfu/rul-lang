@@ -294,6 +294,24 @@ names as the source of truth. The CI runner `ubuntu-24.04-arm` must rebuild each
 `rul build --target aarch64 -o <bin>`, run it, and compare with these files; a difference there
 replaces the golden with the AArch64 output (and is a finding, not a golden update).
 
+### M4 S1: arena program with argv[1] data (golden/aarch64)
+
+`golden/aarch64/cases.txt` has an optional third column, `<rel> <exit code> [<args>]`, following the
+`x64/cases.txt` convention: `<args>` is a path relative to the run directory (the temporary directory of
+`check_aarch64.sh`). The arena files come from `mkarena.py` (fixed 64-bit LCG seed, no oracle synthetic data):
+`arena/a16.bin` (16 f64 values) and `arena/a8.bin` (the first 8). The golden of a row with arguments is
+`out/<stem>.<basename of args without .bin>.{stdout,stderr}`; a row without arguments keeps `out/<stem>.*`.
+
+`selfhost/tests/m4-a64/arena_max.rul` (one f64 arena of 16 values, `Mul` by 2.0, `ReduceMax`): exit 0 with
+the 8-byte f64 word of 2*max on `a16.bin`, exit 66 on `a8.bin` (short) and `nope.bin` (missing), exit 64
+with no argument. The goldens were made with the Rust oracle (`rul build` for x86_64, then the binary run
+with the same files; the oracle's synthetic-data mode is not used). The oracle rejects an arena program whose
+output is not a reduction (`Cast`, `ConstI64`), so the S1 output is the reduction word itself.
+
+Arena programs (`ArenaInput`) are Linux-only for now: `linux_cross_ci.sh`, `check_macos.sh`,
+`check_windows.sh` and `regen_platforms.sh` skip them until M5 and M6 have the arena path. The
+ARM CI (`aarch64_ci.sh`, `aarch64_ci_run.sh`) runs them with the arguments above.
+
 ### golden refresh after the merge of the work packages
 
 The merged sources changed some images without refreshing their goldens, so the checks disagreed. Refreshed from
