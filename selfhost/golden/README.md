@@ -189,3 +189,8 @@ emission, the table and element sections, the data segments for `data seg` decla
 and load of constant data. Tests added: `w6_brtable_{add,sub,mul,default}` (stdin selects the case),
 `w6_calli_{0,1,2}`, `w6x_calli_oob` (exit 76), `w6_constdata`, `w6_constdata_i64`. `asm/SHA256SUMS` lines for
 `selfhost/wasm/` regenerated.
+
+### WP-wasm2 group 5: RegionFree, RegionDrop, RegionLease, RegionEndLease, RegionMove
+
+`asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl` rebuilt. Tests added: `w7_free`, `w7_drop`,
+`w7_lease`, `w7_move`, `w7_move_fixed`. `asm/SHA256SUMS` lines for `selfhost/wasm/` regenerated.

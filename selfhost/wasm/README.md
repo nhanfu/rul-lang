@@ -89,8 +89,16 @@ Only table 0 and at most two call arguments are supported. ConstDataLen (0x08) a
 a `data seg` copied into target memory by the data section; the element size is 8 bytes for an I64 lane,
 otherwise 1 byte. ConstDataLoad trusts the ConstDataInBounds proof (no runtime check).
 
-Not yet (remaining): RegionFree (0x65), SysStat (0x76), RegionMove, RegionDrop, RegionLease, RegionEndLease,
-sockets, channels, tasks, FFI, f64 and SIMD opcodes, c_export and shared libraries.
+W7 (WP-wasm2 group 5, done): RegionFree (0x65) and RegionDrop (0x69) set the length to 0 (a fixed region
+with `lo == hi == 0` is already empty, so nothing is emitted for it). RegionLease (0x66) and RegionEndLease
+(0x67) do nothing at run time; the verifier checks the typestate. RegionMove (0x68) copies the source's
+bytes into the destination with `memory.copy`, gives the destination the source's length and sets the
+source length to 0. The verifier requires the destination min_len 0 and the source max_len no larger than
+the destination's, so the copy always fits.
+
+Not yet (remaining): SysStat (0x76). The reference returns the file mode, uid and gid; WASI preview1
+exposes neither (`fd_filestat_get` gives only the file type), so a WASI version would report different
+values. Also not done: sockets, channels, tasks, FFI, f64 and SIMD opcodes, c_export and shared libraries.
 
 ## Tests
 
