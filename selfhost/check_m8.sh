@@ -10,6 +10,7 @@ ASM=${ASM:-$S/build/asm}; VFY=${VFY:-$S/build/vfy}; X64=${X64:-$S/build/x64}
 G=$S/golden/m8
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
+sh "$G/mkdata.sh" "$T" || exit 1
 same=0; diff=0; unsup=0
 while read -r rel k want rest; do
   stem=${rel%.rul}
@@ -17,8 +18,10 @@ while read -r rel k want rest; do
     unsup=$((unsup+1)); echo "UNSUPPORTED $rel $k: $(head -n 1 "$T/cgerr")"; continue
   fi
   chmod +x "$T/p"
-  set -- $rest
-  (cd "$T" && timeout 20 "$T/p" "$@" < "$S/golden/x64/stdin.txt" > "$T/o" 2> "$T/e"); got=$?
+  sin=$S/golden/x64/stdin.txt; args=""
+  for a in $rest; do case $a in stdin=*) sin=$T/${a#stdin=} ;; *) args="$args $a" ;; esac; done
+  set -- $args
+  (cd "$T" && timeout 20 "$T/p" "$@" < "$sin" > "$T/o" 2> "$T/e"); got=$?
   if [ "$got" = "$want" ] && cmp -s "$T/o" "$G/out/$stem/$k.stdout" && cmp -s "$T/e" "$G/out/$stem/$k.stderr"; then
     same=$((same+1))
   else

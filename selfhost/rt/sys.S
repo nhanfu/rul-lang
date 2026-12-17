@@ -1115,3 +1115,147 @@ rt_epoll_wait:
         jmp 5b
 6:      mov rax, r8
 9:      ret
+
+# ---------------------------------------------------------------- channels (single thread)
+#
+# A bounded channel is a header and a ring of `cap` slots in the channel block of the program
+# (r15 + CHB holds its base): [hdr] head index, [hdr+8] count, [hdr+16] closed flag, [hdr+24]
+# the slots. A scalar slot is 8 bytes; a region slot is a length word and `max` bytes, `stride`
+# bytes in all. Tasks run inline (see selfhost/x64.rul), so one thread owns every channel: an
+# operation that would wait for another thread (a blocking send to a full channel or a
+# blocking receive from an empty open one) cannot finish, and exits with status 75.
+#
+# Arguments: A0 header address, A1 value (scalar) or source address (region), A2 cap (scalar) or
+# length in bytes (region send) or destination capacity (region receive), A3 cap, A4 max bytes,
+# A5 mode (1: non-blocking), A6 slot stride. Results in rax: 0 ok / closed; 1 got; -11 EAGAIN;
+# -32 EPIPE. The received value goes to CLV, the received length to CLL.
+
+        .set CHB, 2400
+        .set CLV, 2408
+        .set CLL, 2416
+
+rt_chan_send:
+        mov rbx, [r15 + A0]
+        cmp qword ptr [rbx + 16], 0
+        jne .Lc_epipe
+        mov rcx, [r15 + A3]
+        mov rax, [rbx + 8]
+        cmp rax, rcx
+        jb 1f
+        cmp qword ptr [r15 + A5], 0
+        jne .Lc_eagain
+        jmp .Lc_block
+1:      mov rdx, [rbx]
+        add rdx, rax
+        cmp rdx, rcx
+        jb 2f
+        sub rdx, rcx
+2:      mov rsi, [r15 + A1]
+        mov [rbx + rdx*8 + 24], rsi
+        inc qword ptr [rbx + 8]
+        xor eax, eax
+        ret
+
+rt_chan_recv:
+        mov rbx, [r15 + A0]
+        cmp qword ptr [rbx + 8], 0
+        jne 1f
+        cmp qword ptr [rbx + 16], 0
+        jne .Lc_closed
+        cmp qword ptr [r15 + A5], 0
+        jne .Lc_eagain
+        jmp .Lc_block
+1:      mov rcx, [r15 + A3]
+        mov rdx, [rbx]
+        mov rsi, [rbx + rdx*8 + 24]
+        mov [r15 + CLV], rsi
+        inc rdx
+        cmp rdx, rcx
+        jb 2f
+        xor edx, edx
+2:      mov [rbx], rdx
+        dec qword ptr [rbx + 8]
+        mov eax, 1
+        ret
+
+rt_chan_send_r:
+        mov rbx, [r15 + A0]
+        cmp qword ptr [rbx + 16], 0
+        jne .Lc_epipe
+        mov rcx, [r15 + A3]
+        mov rax, [rbx + 8]
+        cmp rax, rcx
+        jb 1f
+        cmp qword ptr [r15 + A5], 0
+        jne .Lc_eagain
+        jmp .Lc_block
+1:      mov rdx, [rbx]
+        add rdx, rax
+        cmp rdx, rcx
+        jb 2f
+        sub rdx, rcx
+2:      imul rdx, qword ptr [r15 + A6]
+        lea rdi, [rbx + rdx + 24]
+        mov rcx, [r15 + A2]
+        cmp rcx, [r15 + A4]
+        jbe 3f
+        mov rcx, [r15 + A4]
+3:      mov [rdi], rcx
+        add rdi, 8
+        mov rsi, [r15 + A1]
+        rep movsb
+        inc qword ptr [rbx + 8]
+        xor eax, eax
+        ret
+
+rt_chan_recv_r:
+        mov rbx, [r15 + A0]
+        cmp qword ptr [rbx + 8], 0
+        jne 1f
+        cmp qword ptr [rbx + 16], 0
+        jne .Lc_closed
+        cmp qword ptr [r15 + A5], 0
+        jne .Lc_eagain
+        jmp .Lc_block
+1:      mov rsi, [rbx]
+        imul rsi, qword ptr [r15 + A6]
+        lea rsi, [rbx + rsi + 24]
+        mov rcx, [rsi]
+        mov [r15 + CLL], rcx
+        add rsi, 8
+        mov rdx, [r15 + A2]
+        cmp rcx, rdx
+        jbe 2f
+        mov rcx, rdx
+2:      mov rdi, [r15 + A1]
+        rep movsb
+        mov rcx, [r15 + A3]
+        mov rdx, [rbx]
+        inc rdx
+        cmp rdx, rcx
+        jb 3f
+        xor edx, edx
+3:      mov [rbx], rdx
+        dec qword ptr [rbx + 8]
+        mov eax, 1
+        ret
+
+rt_chan_close:
+        mov rbx, [r15 + A0]
+        mov qword ptr [rbx + 16], 1
+        xor eax, eax
+        ret
+
+.Lc_closed:
+        xor eax, eax
+        ret
+.Lc_eagain:
+        mov rax, -11
+        ret
+.Lc_epipe:
+        mov rax, -32
+        ret
+.Lc_block:
+        mov edi, 75
+        mov eax, 231
+        syscall
