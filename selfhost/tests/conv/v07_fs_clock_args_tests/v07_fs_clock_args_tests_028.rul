@@ -1,0 +1,72 @@
+cap STDIO|FS_READ|FS_WRITE
+proof 1 rule=region_decl target=0 lo=128 hi=128 witness=u8:plain
+proof 2 rule=region_decl target=1 lo=16 hi=16 witness=i64:plain
+node $z = ConstI64 i64x1 const_i64=0
+node $one = ConstI64 i64x1 const_i64=1
+node $three = ConstI64 i64x1 const_i64=3
+node $four = ConstI64 i64x1 const_i64=4
+node $fd1024 = ConstI64 i64x1 const_i64=1024
+node $atcwd = ConstI64 i64x1 const_i64=-100
+node $flags_w = ConstI64 i64x1 const_i64=577
+node $mode644 = ConstI64 i64x1 const_i64=420
+node $max32 = ConstI64 i64x1 const_i64=32
+node $off32 = ConstI64 i64x1 const_i64=32
+node $off64 = ConstI64 i64x1 const_i64=64
+node $off96 = ConstI64 i64x1 const_i64=96
+node $plen = SysArgv i64x1 a=$z b=0 c=$z d=$max32
+node $ch_h = ConstI64 i64x1 const_i64=72
+node $u8_h = Cast u8x1 a=$ch_h
+node $st_h = RegionStore u8x1 a=0 b=$off32 c=$u8_h
+
+# Attempt to access inherited host fd 3 (and out-of-range vfd 1024) before opening any file:
+node $e_r3 = SysRead i64x1 a=$three b=0 c=$off64 d=$four
+node $e_w3 = SysWrite i64x1 a=$three b=0 c=$off32 d=$four
+node $e_c3 = SysClose i64x1 a=$three b=0
+node $e_sf3 = SysStat i64x1 a=$three b=none c=1 d=$z
+node $ca_sp3 = CallArg i64x1 a=$z b=$plen c=$z
+node $e_sp3 = SysStat i64x1 a=$three b=0 c=1 d=$z
+node $ca_op3 = CallArg i64x1 a=$z b=$plen c=$z d=$z
+node $e_op3 = SysOpenAt i64x1 a=$three b=0
+node $e_c1024 = SysClose i64x1 a=$fd1024 b=0
+node $rd_before_u8 = RegionLoad u8x1 a=0 b=$off64
+node $rd_before = Cast i64x1 a=$rd_before_u8
+
+# Open own.txt -> must allocate vfd == 3 even when host os_fd 3 is occupied!
+node $ca_w = CallArg i64x1 a=$z b=$plen c=$flags_w d=$mode644
+node $vfd_w = SysOpenAt i64x1 a=$atcwd b=0
+node $nw = SysWrite i64x1 a=$vfd_w b=0 c=$z d=$plen
+node $cl_w = SysClose i64x1 a=$vfd_w b=0
+node $e_after_cl = SysRead i64x1 a=$three b=0 c=$off64 d=$four
+
+# Reopen own.txt -> must reuse vfd == 3, read its contents, echo to stdout, fstat, and close!
+node $ca_r = CallArg i64x1 a=$z b=$plen c=$z d=$z
+node $vfd_r = SysOpenAt i64x1 a=$atcwd b=0
+node $nr = SysRead i64x1 a=$vfd_r b=0 c=$off96 d=$max32
+node $echo = SysWrite i64x1 a=$one b=0 c=$off96 d=$nr
+node $st_own = SysStat i64x1 a=$vfd_r b=none c=1 d=$z
+node $sz_own = RegionLoad i64x1 a=1 b=$z
+node $cl_r = SysClose i64x1 a=$vfd_r b=0
+
+# Pack results with distinct multipliers so every individual value is verified:
+node $k1000 = ConstI64 i64x1 const_i64=1000
+node $k100 = ConstI64 i64x1 const_i64=100
+node $err_sum1 = Add i64x1 a=$e_r3 b=$e_w3
+node $err_sum2 = Add i64x1 a=$e_c3 b=$e_sf3
+node $err_sum3 = Add i64x1 a=$e_sp3 b=$e_op3
+node $err_sum4 = Add i64x1 a=$e_c1024 b=$e_after_cl
+node $err_a = Add i64x1 a=$err_sum1 b=$err_sum2
+node $err_b = Add i64x1 a=$err_sum3 b=$err_sum4
+node $err_tot = Add i64x1 a=$err_a b=$err_b
+node $vfd_sum = Add i64x1 a=$vfd_w b=$vfd_r
+node $vfd_scaled = Mul i64x1 a=$vfd_sum b=$k1000
+node $io_sum1 = Add i64x1 a=$nw b=$nr
+node $io_sum2 = Add i64x1 a=$echo b=$sz_own
+node $io_sum3 = Add i64x1 a=$cl_w b=$cl_r
+node $io_sum4 = Add i64x1 a=$st_own b=$rd_before
+node $io_a = Add i64x1 a=$io_sum1 b=$io_sum2
+node $io_b = Add i64x1 a=$io_sum3 b=$io_sum4
+node $io_tot = Add i64x1 a=$io_a b=$io_b
+node $io_scaled = Mul i64x1 a=$io_tot b=$k100
+node $t1 = Add i64x1 a=$vfd_scaled b=$io_scaled
+node $res = Add i64x1 a=$t1 b=$err_tot
+output $res

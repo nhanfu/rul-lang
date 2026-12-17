@@ -1,0 +1,77 @@
+
+cap STDIO|FS_READ|FS_WRITE|CLOCK|TASK
+proof 1 rule=region_decl target=0 lo=256 hi=256 witness=u8:plain
+proof 2 rule=region_decl target=1 lo=16 hi=16 witness=u8:plain
+proof 3 rule=region_decl target=2 lo=8 hi=8 witness=i64:plain
+node $c0 = ConstI64 i64x1 const_i64=0
+node $c1 = ConstI64 i64x1 const_i64=1
+node $c2 = ConstI64 i64x1 const_i64=2
+node $c3 = ConstI64 i64x1 const_i64=3
+node $c4 = ConstI64 i64x1 const_i64=4
+node $c5 = ConstI64 i64x1 const_i64=5
+node $c250 = ConstI64 i64x1 const_i64=250
+node $at_fdcwd = ConstI64 i64x1 const_i64=-100
+node $o_wronly_creat_trunc = ConstI64 i64x1 const_i64=577
+node $o_rdonly = ConstI64 i64x1 const_i64=0
+node $mode600 = ConstI64 i64x1 const_i64=384
+
+# 1. Read user arg 0 (argv[1]) path into region 0 and verify argc >= 1
+node $argc = SysArgc i64x1 a=0 b=0
+node $plen = SysArgv i64x1 a=$c0 b=0 c=$c0 d=$c250
+
+# 2. Populate "hello" (5 bytes) in region 1[0..5) and write via SysOpenAt + SysWrite + SysClose
+node $ch_h = ConstI64 i64x1 const_i64=104
+node $ch_e = ConstI64 i64x1 const_i64=101
+node $ch_l = ConstI64 i64x1 const_i64=108
+node $ch_o = ConstI64 i64x1 const_i64=111
+node $uh = Cast u8x1 a=$ch_h b=0
+node $ue = Cast u8x1 a=$ch_e b=0
+node $ul = Cast u8x1 a=$ch_l b=0
+node $uo = Cast u8x1 a=$ch_o b=0
+node $w0 = RegionStore u8x1 a=1 b=$c0 c=$uh
+node $w1 = RegionStore u8x1 a=1 b=$c1 c=$ue
+node $w2 = RegionStore u8x1 a=1 b=$c2 c=$ul
+node $w3 = RegionStore u8x1 a=1 b=$c3 c=$ul
+node $w4 = RegionStore u8x1 a=1 b=$c4 c=$uo
+node $ca_open_w = CallArg i64x1 a=$c0 b=$plen c=$o_wronly_creat_trunc d=$mode600
+node $fd_w = SysOpenAt i64x1 a=$at_fdcwd b=0
+node $nw = SysWrite i64x1 a=$fd_w b=1 c=$c0 d=$c5
+node $cl_w = SysClose i64x1 a=$fd_w b=0
+
+# 3. Stat the written file -> st_size at slot 0 must equal 5
+node $ca_st = CallArg i64x1 a=$c0 b=$plen c=$c0
+node $st_rc = SysStat i64x1 a=$at_fdcwd b=0 c=2 d=$c0
+node $st_sz = RegionLoad i64x1 a=2 b=$c0
+
+# 4. Re-open O_RDONLY, read back 5 bytes, verify first byte == 'h' (104)
+node $ca_open_r = CallArg i64x1 a=$c0 b=$plen c=$o_rdonly d=$c0
+node $fd_r = SysOpenAt i64x1 a=$at_fdcwd b=0
+node $nr = SysRead i64x1 a=$fd_r b=1 c=$c5 d=$c5
+node $cl_r = SysClose i64x1 a=$fd_r b=0
+node $b0_u8 = RegionLoad u8x1 a=1 b=$c5
+node $b0 = Cast i64x1 a=$b0_u8 b=0
+
+# 5. Monotonic clock (`t1 - t0 >= 0` using `$c0`) + `SysCpuCount >= 1` + `SysArgc >= 1`
+node $t0 = SysClockGettime i64x1 a=$c1 b=0
+node $cpus = SysCpuCount i64x1 a=0 b=0
+node $t1 = SysClockGettime i64x1 a=$c1 b=0
+node $dt = Sub i64x1 a=$t1 b=$t0
+node $lt_t = CmpLt maskx1 a=$dt b=$c0
+node $ok_t = MaskNot maskx1 a=$lt_t b=0
+node $lt_c = CmpLt maskx1 a=$cpus b=$c1
+node $ok_c = MaskNot maskx1 a=$lt_c b=0
+node $lt_a = CmpLt maskx1 a=$argc b=$c1
+node $ok_a = MaskNot maskx1 a=$lt_a b=0
+node $m1 = MaskAnd maskx1 a=$ok_t b=$ok_c
+node $m2 = MaskAnd maskx1 a=$m1 b=$ok_a
+node $ok_i = Cast i64x1 a=$m2 b=0
+
+# Deterministic checksum: nw(5) + st_rc(0) + st_sz(5) + nr(5) + b0(104) + ok_i(1) + cl_w(0) + cl_r(0) = 120
+node $s1 = Add i64x1 a=$nw b=$st_rc
+node $s2 = Add i64x1 a=$s1 b=$st_sz
+node $s3 = Add i64x1 a=$s2 b=$nr
+node $s4 = Add i64x1 a=$s3 b=$b0
+node $s5 = Add i64x1 a=$s4 b=$ok_i
+node $s6 = Add i64x1 a=$s5 b=$cl_w
+node $out = Add i64x1 a=$s6 b=$cl_r
+output $out

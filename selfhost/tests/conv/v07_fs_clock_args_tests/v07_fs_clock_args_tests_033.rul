@@ -1,0 +1,107 @@
+cap STDIO|FS_READ|FS_WRITE|DIVERGE
+proof 1 rule=region_decl target=0 lo=128 hi=128 witness=u8:plain
+proof 2 rule=func_sig target=0 lo=4 hi=i64,i64,i64,i64 witness=i64
+proof 3 rule=func_sig target=1 lo=0 hi=0 witness=i64
+proof 4 rule=func_region_effect func=1 slot=0 pre=owned post=owned
+
+# func 0: mix(p0, p1, p2, p3) -> (p0 * 3 + p1) ^ (p2 + p3 * 5)
+node $f0 = Func i64x1 a=0 b=0
+node $p0 = LocalGet i64x1 a=0 b=0
+node $p1_arg = LocalGet i64x1 a=1 b=0
+node $p2_arg = LocalGet i64x1 a=2 b=0
+node $p3_arg = LocalGet i64x1 a=3 b=0
+node $k3 = ConstI64 i64x1 const_i64=3
+node $k5 = ConstI64 i64x1 const_i64=5
+node $a3 = Mul i64x1 a=$p0 b=$k3
+node $lhs = Add i64x1 a=$a3 b=$p1_arg
+node $d5 = Mul i64x1 a=$p3_arg b=$k5
+node $rhs = Add i64x1 a=$p2_arg b=$d5
+node $mixed = BitXor i64x1 a=$lhs b=$rhs
+node $e0 = End i64x1 a=$mixed b=1
+
+# func 1 (entry): main() -> i64
+node $f1 = Func i64x1 a=1 b=0
+node $z = ConstI64 i64x1 const_i64=0
+node $one = ConstI64 i64x1 const_i64=1
+node $max = ConstI64 i64x1 const_i64=32
+node $off64 = ConstI64 i64x1 const_i64=64
+node $atcwd = ConstI64 i64x1 const_i64=-100
+node $flags_w = ConstI64 i64x1 const_i64=577
+node $mode644 = ConstI64 i64x1 const_i64=420
+
+node $c1 = ConstI64 i64x1 const_i64=11
+node $c2 = ConstI64 i64x1 const_i64=23
+node $c3 = ConstI64 i64x1 const_i64=37
+node $c4 = ConstI64 i64x1 const_i64=53
+
+# 12 distinct live I64 values (exceeding the 6 callee-saved GPRs in Func mode)
+node $v1 = Add i64x1 a=$c1 b=$one
+node $v2 = Add i64x1 a=$v1 b=$c2
+node $v3 = Add i64x1 a=$v2 b=$c3
+node $v4 = Add i64x1 a=$v3 b=$c4
+node $v5 = Add i64x1 a=$v4 b=$c1
+node $v6 = Add i64x1 a=$v5 b=$c2
+node $v7 = Add i64x1 a=$v6 b=$c3
+node $v8 = Add i64x1 a=$v7 b=$c4
+node $v9 = Add i64x1 a=$v8 b=$c1
+node $v10 = Add i64x1 a=$v9 b=$c2
+node $v11 = Add i64x1 a=$v10 b=$c3
+node $v12 = Add i64x1 a=$v11 b=$c4
+
+# 4 live F64 values spanning Call + all file syscalls
+node $fa = ConstF64 f64x1 const=1.5
+node $fb = ConstF64 f64x1 const=2.25
+node $fc = Add f64x1 a=$fa b=$fb
+node $fd_f = Mul f64x1 a=$fc b=$fb
+
+# First Call before syscalls
+node $ca_call1 = CallArg i64x1 a=$v3 b=$v4
+node $mix1 = Call i64x1 a=0 b=$v1 c=$v2
+
+# File roundtrip via SysArgv + SysOpenAt + SysWrite + SysClose + SysOpenAt + SysRead + SysClose
+node $plen = SysArgv i64x1 a=$z b=0 c=$z d=$max
+node $ca_ow = CallArg i64x1 a=$z b=$plen c=$flags_w d=$mode644
+node $fd_w = SysOpenAt i64x1 a=$atcwd b=0
+node $nw = SysWrite i64x1 a=$fd_w b=0 c=$z d=$plen
+node $cl_w = SysClose i64x1 a=$fd_w b=0
+
+node $ca_or = CallArg i64x1 a=$z b=$plen c=$z d=$z
+node $fd_r = SysOpenAt i64x1 a=$atcwd b=0
+node $nr = SysRead i64x1 a=$fd_r b=0 c=$off64 d=$max
+node $echo = SysWrite i64x1 a=$one b=0 c=$off64 d=$nr
+node $cl_r = SysClose i64x1 a=$fd_r b=0
+
+# Second Call after all syscalls, consuming middle live values
+node $ca_call2 = CallArg i64x1 a=$v7 b=$v8
+node $mix2 = Call i64x1 a=0 b=$v5 c=$v6
+
+# Combine ALL 12 live I64 values, 4 live F64 values, both Call results, and syscall returns
+node $s1 = Add i64x1 a=$v1 b=$v2
+node $s2 = Add i64x1 a=$v3 b=$v4
+node $s3 = Add i64x1 a=$v5 b=$v6
+node $s4 = Add i64x1 a=$v7 b=$v8
+node $s5 = Add i64x1 a=$v9 b=$v10
+node $s6 = Add i64x1 a=$v11 b=$v12
+node $p1 = Add i64x1 a=$s1 b=$s2
+node $p2 = Add i64x1 a=$s3 b=$s4
+node $p3 = Add i64x1 a=$s5 b=$s6
+node $pall = Add i64x1 a=$p1 b=$p2
+node $vtot = Add i64x1 a=$pall b=$p3
+
+node $fsum1 = Add f64x1 a=$fa b=$fb
+node $fsum2 = Add f64x1 a=$fc b=$fd_f
+node $ftot = Add f64x1 a=$fsum1 b=$fsum2
+node $ftot_i = Cast i64x1 a=$ftot
+
+node $m1 = Add i64x1 a=$mix1 b=$mix2
+node $m2 = Add i64x1 a=$fd_w b=$fd_r
+node $m3 = Add i64x1 a=$nw b=$nr
+node $m4 = Add i64x1 a=$echo b=$cl_w
+node $m5 = Add i64x1 a=$cl_r b=$ftot_i
+node $q1 = Add i64x1 a=$m1 b=$m2
+node $q2 = Add i64x1 a=$m3 b=$m4
+node $q3 = Add i64x1 a=$q1 b=$q2
+node $q4 = Add i64x1 a=$q3 b=$m5
+node $out = Add i64x1 a=$vtot b=$q4
+node $e1 = End i64x1 a=$out b=1
+output $f1

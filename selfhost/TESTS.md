@@ -1,0 +1,137 @@
+# P11 WP-tests: conversion record of the Rust test files
+
+Scope (owner decision, PLAN.md): only tests that cover the compiler (front end, verifier, all
+backends, runtime for compiled programs, Tier 0, optimizer, check/build/run). Tests for tools
+(inspect, graph, trace, autotune, decompile, mcp, issue, bench) stay in place and are out of scope.
+
+## Method
+
+- Programs: every complete Rul program that a Rust test file embeds as a string literal
+  (`cap` header and a `node` or `output` line, no `{`/`}` format placeholders) is copied to
+  `selfhost/tests/conv/<test file stem>/<stem>_NNN.rul` by `selfhost/tests/conv/extract.py`.
+  Programs built at run time (`format!` templates, builder functions, parameter sweeps) are
+  not copied; each such file is marked partial or not converted below.
+- Expected results come only from the Rust oracle (`target/release/rul`), written by
+  `selfhost/golden/conv/make_cases.py`:
+  `cases.txt` (verdict of `rul check`; exit code and stdout/stderr of the `rul build` binary
+  run with empty stdin) and `red_cases.txt` (divergences, with the reason, from `red.txt`).
+- Gate: `selfhost/check_conv.py` runs the same programs through `asm`, `vfy` and `x64` (no Rust)
+  and compares verdict, exit code, stdout and stderr. It is part of the gate for each commit.
+- A divergence is recorded red first (`red.txt`), not in `cases.txt`, so the gate stays green
+  until the Rul side is fixed. `python3 -I selfhost/check_conv.py --red` shows each red row.
+- Not converted: test assertions that are not about program results (timing, ulimit, fuzz
+  generators, Rust-side API invariants). They are listed with the reason in the rows below.
+
+Counts so far (batches 1-8): 440 programs green, 69 unsupported by the Rul toolchain (gate:
+`conv: 440 same, 0 different, 69 unsupported`); 21 red (`red.txt`, `--red`); 5 non-deterministic
+(`nondet.txt`), not compared.
+
+## Fixes made during P11 (each with its commit)
+
+- Verifier export message (selfhost/vfy/4_export.rul `vf::e_exp`): prints `InvalidExportMetadata { reason: "..." }`
+  without func_id, the Rust variant's shape; the unused `N_EXP` message was removed from msgs.txt. Batch 4.
+- x64 `RegionMove` (selfhost/x64.rul `cg::g_rmove`): zeroed the source base, so a later `RegionNew`
+  on that slot wrote to address 0 (SIGSEGV). Now base and max are swapped and the source length
+  is 0. Converted programs 005 and 033 of v06_ownership_tests were red and are green.
+- Verifier `UnknownFfiImport` text (selfhost/vfy/msgs.txt): the text ended with `(`, which
+  `e_n1` adds too, so the message was `UnknownFfiImport((1)`. Now `UnknownFfiImport(1)`.
+- Verifier channel link checks (selfhost/vfy/4_scan.rul `vf::scan_link`): an exported chan was
+  always rejected, and an imported chan was always rejected with the wrong error. Now: presence
+  check (`export/import chan references non-existent channel slot`), duplicate import check, and
+  `cannot export an imported channel slot`, as in src/verifier.rs. A program whose imports are
+  unresolved reports `UnresolvedImport` as Rust does.
+
+## Open red items (not in the gate, see red.txt and red_cases.txt)
+
+- Verifier arena versions across If/Else/End (v06_ownership 020, 021, 028, 029): the Rul verifier
+  does not restore or join arena versions per control frame (Rust uses an ArenaVersionTrie with
+  exit and entry roots). Needs a per-frame arena snapshot in selfhost/vfy/5_state.rul and
+  7_control.rul, and the same error order as Rust.
+- Entry arity with an export table (v12_optimizer_bulk 003): the Rul verifier skips the entry arity
+  rule whenever an export table exists (shared-library mode). Rust `rul check` runs Program mode
+  and rejects. The Rul verifier has no mode input, so this needs a mode argument.
+- Export of an exported func followed by an exported chan (v09_ffi_format 042): the Rul verifier
+  reports `cannot export an imported channel slot` with no import entries. The import mask
+  `%imc` reads nonzero after the first loop of `vf::scan_link`. Root cause not found; a
+  synthetic large-function test did not reproduce it.
+- Channel values (v08_chan 035, 039, 041) and task exits 75 (v08_task_epoll 027, 032, 037) in the
+  x64 binaries; asm parse-level channel checks (v08_chan 002, 005).
+
+## Gate and existing coverage (before P11)
+
+| Check | Covers (existing goldens) |
+|---|---|
+| `check_x64.sh` | x64 backend: `selfhost/tests/x64`, `m3-x64`, `col`, and `perf`/`bench`/`examples` (271 runs) |
+| `check_m8.sh` | runtime: sockets, channels, tasks, FFI (`selfhost/golden/m8`, 26 runs) |
+| `tier0/check_tier0.sh` | Tier 0 interpreter (26 programs `selfhost/tests/wp-tier0`) |
+| `check_vfy.sh` | verifier: 220 corpus images + 693 mutants (verdicts of `rul check`) |
+| `opt/check_opt.sh` | optimizer: 222 output images byte-exact, semantics, `optimize --json` |
+| `check_asm.sh` | assembler (not in gate): byte-exact `.rl` of the repo `.rul` corpus |
+| `check_cli.sh` | dispatcher (not in gate): 13 of 46 CLI cases |
+| `check_aarch64.sh` | AArch64 structure only; execution is PENDING-CI |
+| `check_windows.sh`, `check_macos.sh`, `check_m7.sh` | structure only; not in gate |
+
+## Per-file record
+
+Status: **converted** (all extractable programs green or red-recorded), **partial** (some
+programs converted; the rest has a reason), **not converted** (reason given),
+**out of scope** (tools track; left in place), **queued** (batch not yet run).
+
+| # | Test file | Scope | Behaviour | Covered by (existing) | Status | Reason / notes |
+|---|---|---|---|---|---|---|
+| 1 | src/v06_ownership_tests.rs | compiler (verifier, x64) | region typestate, frame rule, arena versions, RegionMove/Drop, Tier 0 == AOT | check_vfy (corpus), check_x64 (partial) | partial, batch 1 | 37 programs extracted: 33 green (verdict, and exit and output where Rust builds), 4 red (arena versions at If/Else/End: 020, 021, 028, 029). 005 and 033 were red (x64 SIGSEGV from RegionMove zeroing the source base) and are green after the fix in x64.rul. Not converted: 3 `format!` programs (lines 133, 183, 1649), the `static_cost` and round-trip asserts (not program results), temp-dir paths |
+| 2 | src/v12_optimizer_bulk_tests.rs | compiler (optimizer, verifier, x64) | const pooling, DCE, remap, invalid input rejection, bulk u8 copy, branch fusion, loop bound | check_opt (222 images), check_x64 | partial, batch 1 | 13 literal programs: 9 green, 3 unsupported in x64 (opcode 02, 006-008), 1 red (003: entry arity under export table, mode issue). 006-008 are unsupported: `ConstF64` in scalar code (the x64 scalar path has none), and a Rust run would trap with exit 73 on the dead float-to-int `Cast`, which the Rul backend does not implement either. Enabling `ConstF64` alone gave exit 0 (a silent miscompile), so it was not kept. Not converted: parameterised bulk/loop programs built with `format!` and the timing/benchmark asserts |
+| 3 | src/tc_core3_tests.rs | compiler (front end, x64, Tier 0) | fn table, arity 0..4, call depth guard, Brainf*ck, exit suite, stack budget under ulimit | check_x64 (perf/v0_5_exit: brainfuck, fib, quicksort, sha256, sieve), check_tier0 | partial, batch 1 | 15 literal programs converted and green. Not converted: 64 `format!` templates (function-table and layout rejection cases built in Rust); the ulimit 64 stack check (host-dependent, not a program result) |
+| 4 | src/v13_intloop_tests.rs | compiler (AOT fast path) | counted map loop fast path, results equal Tier 0 over lengths, trap parity | none | not converted, batch 8 | 0 literal programs: 18 `format!` templates generate the loop programs. Programs come from a Rust builder (`Shape`, `Body`, `Case`) over 2 x 3 x 4 x 18 parameters; the builder is not ported. The fast-path detection itself is a Rust AOT detail with no Rul equivalent |
+| 5 | src/v06_data_dispatch_tests.rs | compiler (.rl format, const data, BrTable, CallIndirect, verifier) | .rl section codec, CAS, const data segments, dense BrTable, CallIndirect DoS checks | none | not converted, batch 8 | 0 literal programs: 64 `format!` templates (28 `cap` lines are inside templates). 0 literal programs; 64 `format!` templates with `{sel}`-style parameters (BrTable selectors, index bounds) and the `.rl` byte-level codec/CAS asserts (hash and section layout, not a program result) |
+| 6 | src/compact_rul_tests.rs | compiler front end (compact syntax) + decompile | compact shorthand desugaring, lossless round-trip, Tier 0 == AOT | check_conv (golden/conv, batch 4) | partial, batch 4 | 40 programs: 34 green, 4 unsupported (x64 opcode 02; vfy opcode 144), 2 red (entry arity mode 012; ET_DYN mode 022). Decompile part is out (WP-tools). |
+| 7 | src/tc_core4_tests.rs | compiler (x64, verifier) | 500+ program differential torture, keep-in-rax window, spilled frames, stack budget | none | not converted, batch 8 | 0 literal programs: 87 `format!` generators make the 500+ program torture suite. 87 `format!` generators; the torture suite needs a generator port |
+| 8 | src/v06_linker_tests.rs | link (verifier part in scope) | link_meta codec, verify_module, multi-module relocation | check_conv (golden/conv, batch 4) | partial, batch 4 | 22 literal programs, all green. Link-only parts outside the owner's list are not converted. |
+| 9 | src/v06_stdlib_tests.rs | compiler (stdlib under verifier and runtime) | stdlib vec and str_buf modules, exit programs linked | check_x64 (partial), check_conv (golden/conv, batch 5) | partial, batch 5 | 4 programs, all green. |
+| 10 | src/v07_columnar_bridge_tests.rs | compiler (verifier, AOT AVX2) | RegionColumn bridge, Tier 0 == AOT AVX2, boolmask page boundary | check_x64 (col), check_vfy | partial, batch 3 | 28 programs: 20 green, 6 unsupported in x64 (opcodes 0x1B, 0x28, 0x0F, `ConstF64`; 002 and 023 refuse with no message), 2 red: 021, 022 (RegionColumn index outside the region does not trap in the x64 scalar path). Not converted: 88 `format!` programs (the AVX2 parameter sweeps) and the Tier 0 comparison, which has no Rul side |
+| 11 | src/v07_exit_tests.rs | compiler (exit programs, opcode catalog) | cat, wc, grep, csv_agg exit programs; opcode catalog vs spec | none | not converted, batch 8 | 0 literal programs: 70 `format!` templates; the four exit programs come from perf/v0_7_exit and need link. |
+| 12 | src/v07_fs_clock_args_tests.rs | compiler (runtime: fs, clock, args, codegen scaling) | capability bits, SysArgc/SysArgv, SysExit clamp, linear codegen | check_x64 (files, sys_exit, argc) | partial, batch 2 | 33 programs: 30 green, 2 unsupported (`ConstF64` in scalar code), 1 non-deterministic (clock, not compared: nondet.txt). Not converted: 46 `format!` programs (capability and argument cases) and the codegen scaling assert (timing) |
+| 13 | src/v07_net_epoll_tests.rs | compiler (runtime: sockets, epoll) | IPv4/IPv6 TCP and UDP opcodes, epoll | check_m8 (sockets) | partial, batch 2 | 32 programs, all green. Not converted: 73 `format!` programs (socket and epoll parameter sweeps, run in Rust with the loopback address) |
+| 14 | src/v08_chan_tests.rs | compiler (runtime: channels) | bounded MPMC channels, close, Tier 0 == AOT | check_m8 (channels) | partial, batch 2 | 43 programs: 36 green, 2 unsupported (`ConstF64`; an x64 compile failure with exit 71 and no message on the region-u8 channel), 5 red: 002 and 005 (asm rejects channel slot and capacity at parse level, Rust reports InvalidChanDecl from the verifier), 035, 039, 041 (channel values differ). Not converted: 37 `format!` programs |
+| 15 | src/v08_exit_tests.rs | compiler (runtime, HTTP server) | thread-per-core HTTP KV server, opcode catalog | none | not converted, batch 8 | 0 literal programs: 140 `format!` templates; the HTTP KV server is a long-running service, not a program result. benchmark gate (Go/Axum) is a tools/bench item |
+| 16 | src/v08_stdlib_http_tests.rs | compiler (stdlib under runtime) | HTTP/1.1 parser, formatter, shard envelope | check_conv (golden/conv, batch 5) | partial, batch 5 | 5 programs, all green. |
+| 17 | src/v08_task_epoll_tests.rs | compiler (runtime: tasks, epoll) | TaskSpawn/Join/Self, SysCpuCount, epoll | check_m8 (tasks) | partial, batch 2 | 38 programs: 21 green, 14 unsupported in the Rul verifier (opcodes 139-144, the channel and task ops), 3 red: 027, 032, 037 (x64 binary exits 75, Rust exits 0 or 71). Not converted: 98 `format!` programs |
+| 18 | src/v09_diagnostics_tests.rs | compiler (check diagnostics) + MCP | structured diagnostics codes and hints; MCP closed loop | check_cli (partial) | partial, batch 3 | 15 programs: 14 green, 1 unsupported (vfy: column operand, 011). Not converted: 59 `format!` programs (the exhaustive code table is built in Rust); the MCP closed loop is tools track |
+| 19 | src/v09_exit_tests.rs | compiler (runtime, sqlite service) | sqlite HTTP service, close window, lock contention | none | not converted, batch 8 | 0 literal programs: 118 `format!` templates; the sqlite HTTP service is a long-running process. |
+| 20 | src/v09_ffi_aot_tier0_tests.rs | compiler (FFI, AOT, Tier 0) | libc/libm FFI bridge, Tier 0 vs AOT | check_m8 (ffi), check_conv (golden/conv, batch 5) | partial, batch 5 | 6 programs: 4 green, 2 unsupported (x64 opcode 02). |
+| 21 | src/v09_ffi_format_tests.rs | compiler (verifier, RLFF format, FFI opcodes) | CAP_FFI, RLFF v1, FfiBuf/FfiCall bounds | check_vfy (ffi_meta mutants) | partial, batch 2 | 48 programs: 44 green, 2 unsupported (`ConstF64`), 1 red (042: export chan false positive), 1 non-deterministic (clock, nondet.txt). The FFI calls run only as error paths: both sides fail with the same undefined-symbol message (the binary path in stderr is written as BIN). Not converted: 35 `format!` programs and the FFI calls that need the real libraries |
+| 22 | src/v09_rul50_tests.rs | bench corpus | RUL-50 corpus and oracle integrity | check_x64 (bench/rul50) | out of scope | bench track (WP-bench) |
+| 23 | src/v10_aarch64_tests.rs | compiler (AArch64 backend) | AArch64 ELF64 static and dynamic, NEON columnar | check_conv (golden/conv, batch 4), check_aarch64 (structure) | partial, batch 4 | 22 programs: 14 green, 7 unsupported (x64 opcodes 27, 1b, 02; vfy opcode 143), 1 non-deterministic (004). Execution PENDING-CI. |
+| 24 | src/v10_conformance_tests.rs | compiler (conformance, both arches) | 64-program cross-arch conformance, .rl v1.0 freeze | check_x64, check_aarch64 | partial, batch 3 | 4 literal programs: 3 green, 1 unsupported (opcode 0x1D, 003). Not converted: 164 `format!` programs (the 64-program suite is generated in Rust); the AArch64 side is structure only (PENDING-CI) |
+| 25 | src/v10_fuzz_tests.rs | compiler (verifier, reader, Tier 0) | adversarial byte fuzzing, differential structured fuzzing | check_vfy, check_reader, check_conv (golden/conv, batch 6) | partial, batch 6 | 1 literal program, green. Not converted: the byte and structured fuzz generators (Rust RNG) need porting. fuzz generators (Rust RNG) need porting |
+| 26 | src/v10_mcp_rc2_tests.rs | MCP | rul-mcp server onboarding | check_mcp (not in gate) | out of scope | tools track (WP-mcp) |
+| 27 | src/v11_proof_window_record_slab_tests.rs | compiler (verifier, proof window, record, slab) | FuncProofBase, RUL-E093, record schema, slab ABA | check_vfy (partial) | partial, batch 3 | 25 literal programs: 21 green, 4 unsupported (x64 program shape 0x0E: 011, 012, 024; vfy proof rule 1: 021). Not converted: 63 `format!` programs (proof-window and slab sweeps) |
+| 28 | src/v11_rlfx_shared_lib_tests.rs | compiler (shared library, RLFX) | RLFX codec, verifier, linker, dlopen traps, AArch64 ET_DYN | check_conv (golden/conv, batch 4), check_m7 (not in gate) | partial, batch 4 | 14 programs: 6 green, 6 unsupported (vfy c_export buffer parameter), 2 red (009 entry arity mode; 011 ET_DYN mode). |
+| 29 | src/v11_worker_ffi_pthread_tests.rs | compiler (FFI worker, pthread, AArch64 ELF64) | RLFF v2 worker_safe codec, ET_DYN epilogue ABA | check_conv (golden/conv, batch 4), check_m8 (partial) | partial, batch 4 | 13 programs: 11 green, 2 unsupported (x64 opcode 02 at 012; program shape 1f at 010). |
+| 30 | src/v12_client_protocols_tls_tests.rs | compiler (stdlib under runtime: json, http client, tls) | RFC 8259 tape, chunked, websocket, TLS loopback | check_conv (golden/conv, batch 6) | partial, batch 6 | 2 programs, both green. |
+| 31 | src/v12_macos_macho_kqueue_tests.rs | compiler (macOS backend) + CLI/MCP | arm64 Mach-O, no svc, kqueue ABI | check_macos (not in gate), check_conv (golden/conv, batch 5) | partial, batch 5 | 20 programs: 13 green, 7 unsupported (vfy opcodes 139, 144; vfy c_export buffer parameter; x64 opcode 02; x64 program shape 28). MCP/CLI-fuzz part out (tools) |
+| 32 | src/v12_mcp_paths_lint_tests.rs | MCP and lint | MCP file paths, lint advisors, optimize rewrite | check_mcp (not in gate) | out of scope | tools track: lint needs decompile (WP-opt lint, WP-tools) |
+| 33 | src/v12_sqlite_stmt_stdlib_tests.rs | compiler (stdlib under runtime: sqlite_stmt) | sqlite statements, WAL, blob/NULL guards | none | not converted, batch 8 | 0 literal programs: 27 `format!` statements; the three `cap` lines are inside templates. |
+| 34 | src/v12_stdlib_codecs_and_caps_tests.rs | compiler (stdlib: hex, base64, sha256; caps) | RFC vectors, large SQL and blobs, http client multi-MiB | check_x64 (partial), check_conv (golden/conv, batch 6) | partial, batch 6 | 2 programs, both green. |
+| 35 | src/v12_windows_pe64_wsapoll_tests.rs | compiler (Windows PE64 backend) + CLI/MCP | PE32+ structure, imports, reuseport, host parity | check_windows (not in gate), check_conv (golden/conv, batch 5) | partial, batch 5 | 18 programs: 10 green, 6 unsupported (x64 opcode 02; x64 program shape 28; vfy opcodes 139), 1 red (011: ET_DYN mode), 1 non-deterministic (017). MCP/CLI-fuzz part out (tools) |
+| 36 | src/v13_multicolumn_zonemap_tests.rs | compiler (engine: zone maps, multi-column) | zone-map pruning soundness, IEEE-754 edges, differential fuzz | none | not converted, batch 8 | 0 literal programs: 11 `format!` generators and differential fuzz (Rust RNG); engine parts are out of the Rul list. Tier 2 / engine.rs (WP-runtime, not in the Rul scope) |
+| 37 | src/v13_verified_program_tests.rs | compiler (VerifiedProgram, engine) | fail-closed verification, columnar parity, concurrency | none | partial, batch 3 | 4 literal programs, all green. Not converted: 14 `format!` programs; concurrency, zero-verify-tax and multi-core parts are threading and timing asserts with no program output |
+| 38 | tests/cli_aarch64_v10.rs | compiler CLI (build --target) + installer | build target flags and rejection; install.sh extraction | check_conv (golden/conv, batch 6) | partial, batch 6 | 1 literal program, green. install.sh part is distribution, out |
+| 39 | tests/cli_autotune_cost_model.rs | autotune | RUL_TEST_COST_MODEL policy choice | check_tools (autotune) | out of scope | tools track |
+| 40 | tests/cli_chan_v08.rs | compiler CLI (channels, run --diff-ro, check) | scalar channels, Tier 0 vs AOT | check_m8 (channels), check_conv (golden/conv, batch 6) | partial, batch 6 | 1 literal program, green. |
+| 41 | tests/cli_check_v06.rs | compiler CLI (check) | check inline static cost and --json; new scaffold | check_conv (golden/conv, batch 7) | partial, batch 7 | 3 literal programs, all green. `new` is WP-cli, not in gate |
+| 42 | tests/cli_compact_rul.rs | decompile CLI + MCP | rul decompile --compact, MCP compact modes | none | out of scope | decompile and MCP (WP-tools) |
+| 43 | tests/cli_diagnostics_v09.rs | compiler CLI (check --module/--json, link JSON) | diagnostics JSON for check and link | check_conv (golden/conv, batch 7) | partial, batch 7 | 5 programs: 4 green, 1 non-deterministic (not compared). link part out of list |
+| 44 | tests/cli_exit_v07.rs | compiler CLI (run of linked exit programs) | four exit programs, diff-ro | check_vfy (source-only corpus), check_x64 (perf/v0_7_exit) | not converted, batch 7 | The four programs are files under perf/v0_7_exit/, not literals, and they run only after `rul link --cap 0x118` (link is out of the owner's list). Their golden entries are source-only rejects (UnresolvedImport), so they cannot run standalone. link step out of list |
+| 45 | tests/cli_exit_v08.rs | compiler CLI (build and run of HTTP KV server) | build and run of the server | none | not converted, batch 8 | 0 literal programs: 16 `format!` templates; the test builds and runs a long-running HTTP server. link step out of list |
+| 46 | tests/cli_exit_v09.rs | compiler CLI (check, build, run of sqlite service) | check, build, run | none | not converted, batch 8 | 0 literal programs: 20 `format!` templates; the test builds and runs a long-running sqlite service. link step out of list |
+| 47 | tests/cli_fs_v07.rs | compiler CLI (check --json capability_mask, run) | fs capability mask, run modes | check_conv (golden/conv, batch 7) | partial, batch 7 | 4 literal programs, all green. |
+| 48 | tests/cli_graph.rs | graph | DOT, Mermaid, JSON exporter | check_tools (graph) | out of scope | tools track |
+| 49 | tests/cli_io_regions.rs | compiler CLI (run with I/O regions) | stdin and stdout forwarding through regions | check_conv (golden/conv, batch 7) | partial, batch 7 | 1 literal program, green. |
+| 50 | tests/cli_link_v06.rs | link (run and check in scope) | link end to end, capability escalation | check_conv (golden/conv, batch 8) | partial, batch 8 | 5 literal programs, all green. Link end to end is outside the owner's list. link is not in the owner's list; run and check parts in scope |
+| 51 | tests/cli_optimize.rs | compiler CLI (optimize, build -O, link -O) | optimize flags, dead verify errors | check_opt (partial), check_conv (golden/conv, batch 8) | partial, batch 8 | 6 literal programs, all green. |
+| 52 | tests/cli_report_issue.rs | issue | report-issue preview and submit | check_issue (not in gate) | out of scope | tools track (WP-issue) |
+| 53 | tests/cli_shared_lib_v11.rs | compiler CLI (shared library check, build, dlopen) + MCP | shared library check, build and dlopen; toolchain version | check_m7 (not in gate), check_conv (golden/conv, batch 8) | partial, batch 8 | 2 literal programs, green. MCP part out (tools). MCP part out (tools); version is WP-cli |
+| 54 | tests/desktop_host_v12.rs | example desktop host app | builds desktop core and plugins, runs a Rust host | none | out of scope | example application harness (examples/desktop_host), not a compiler test; its compile step is covered by the shared-library rows |
+| 55 | tests/mcp_stdio_v10.rs | MCP | stdio server end to end, report-issue preview | check_mcp (not in gate) | out of scope | tools track (WP-mcp) |
+| 56 | tests/selfhost_rl_reader.rs | compiler front end (.rl reader) | selfhost reader equals Rust reader byte for byte | check_reader (483 images), check_conv (golden/conv, batch 8) | partial, batch 8 | 3 literal programs, green. this is the Rust test of the reader; check_reader is its Rul counterpart |

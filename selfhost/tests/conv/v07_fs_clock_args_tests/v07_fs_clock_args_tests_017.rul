@@ -1,0 +1,128 @@
+cap STDIO|FS_READ|FS_WRITE
+proof 1 rule=region_decl target=0 lo=256 hi=256 witness=u8:plain
+proof 2 rule=region_decl target=1 lo=32 hi=32 witness=i64:plain
+node $z = ConstI64 i64x1 const_i64=0
+node $one = ConstI64 i64x1 const_i64=1
+node $two = ConstI64 i64x1 const_i64=2
+node $three = ConstI64 i64x1 const_i64=3
+node $four = ConstI64 i64x1 const_i64=4
+node $atcwd = ConstI64 i64x1 const_i64=-100
+node $flags_w = ConstI64 i64x1 const_i64=577
+node $flags_dir = ConstI64 i64x1 const_i64=65536
+node $flags_nofollow = ConstI64 i64x1 const_i64=256
+node $mode644 = ConstI64 i64x1 const_i64=420
+node $max32 = ConstI64 i64x1 const_i64=32
+node $off32 = ConstI64 i64x1 const_i64=32
+node $off64 = ConstI64 i64x1 const_i64=64
+node $off96 = ConstI64 i64x1 const_i64=96
+node $off128 = ConstI64 i64x1 const_i64=128
+node $off160 = ConstI64 i64x1 const_i64=160
+node $off8 = ConstI64 i64x1 const_i64=8
+node $off16 = ConstI64 i64x1 const_i64=16
+node $badfd = ConstI64 i64x1 const_i64=99
+
+# Live GPR + XMM values that MUST survive SysOpenAt/SysStat/SysRead/SysWrite/SysClose intact:
+node $g1 = Add i64x1 a=$one b=$two
+node $g2 = Add i64x1 a=$g1 b=$three
+node $g3 = Add i64x1 a=$g2 b=$four
+node $g4 = Add i64x1 a=$g3 b=$off8
+node $g5 = Add i64x1 a=$g4 b=$off16
+node $g6 = Add i64x1 a=$g5 b=$max32
+node $g7 = Add i64x1 a=$g6 b=$off64
+node $g8 = Add i64x1 a=$g7 b=$off96
+node $f1 = ConstF64 f64x1 const=1.25
+node $f2 = ConstF64 f64x1 const=2.5
+node $f3 = Add f64x1 a=$f1 b=$f2
+node $f4 = Mul f64x1 a=$f3 b=$f2
+node $f5 = Add f64x1 a=$f4 b=$f1
+node $f6 = Add f64x1 a=$f5 b=$f3
+
+# Copy all 5 path args into region 0 at offsets 0, 32, 64, 96, 128
+node $l0 = SysArgv i64x1 a=$z b=0 c=$z d=$max32
+node $l1 = SysArgv i64x1 a=$one b=0 c=$off32 d=$max32
+node $l2 = SysArgv i64x1 a=$two b=0 c=$off64 d=$max32
+node $l3 = SysArgv i64x1 a=$three b=0 c=$off96 d=$max32
+node $l4 = SysArgv i64x1 a=$four b=0 c=$off128 d=$max32
+
+# Create created.txt, write its name bytes (11B), close, reopen -> FD reuse (must be 3 again!)
+node $ca_w = CallArg i64x1 a=$z b=$l0 c=$flags_w d=$mode644
+node $fd_w = SysOpenAt i64x1 a=$atcwd b=0
+node $nw = SysWrite i64x1 a=$fd_w b=0 c=$z d=$l0
+node $cl_w = SysClose i64x1 a=$fd_w b=0
+
+node $ca_r = CallArg i64x1 a=$z b=$l0 c=$z d=$z
+node $fd_r = SysOpenAt i64x1 a=$atcwd b=0
+node $nr1 = SysRead i64x1 a=$fd_r b=0 c=$off160 d=$max32
+node $nr2 = SysRead i64x1 a=$fd_r b=0 c=$off160 d=$max32
+node $w_echo = SysWrite i64x1 a=$one b=0 c=$off160 d=$nr1
+node $st_fd = SysStat i64x1 a=$fd_r b=none c=1 d=$z
+node $sz_created = RegionLoad i64x1 a=1 b=$z
+node $cl_r = SysClose i64x1 a=$fd_r b=0
+
+# Open directory 'sub' with O_RDONLY | O_DIRECTORY, open & read 'target.txt' relative to dirfd,
+# stat 'link.txt' with AT_SYMLINK_NOFOLLOW vs follow-symlink!
+node $ca_dir = CallArg i64x1 a=$off32 b=$l1 c=$flags_dir d=$z
+node $dirfd = SysOpenAt i64x1 a=$atcwd b=0
+node $ca_sub = CallArg i64x1 a=$off64 b=$l2 c=$z d=$z
+node $fd_sub = SysOpenAt i64x1 a=$dirfd b=0
+node $nr_sub = SysRead i64x1 a=$fd_sub b=0 c=$off160 d=$max32
+node $w_sub = SysWrite i64x1 a=$one b=0 c=$off160 d=$nr_sub
+node $cl_sub = SysClose i64x1 a=$fd_sub b=0
+
+node $ca_lstat = CallArg i64x1 a=$off96 b=$l3 c=$flags_nofollow
+node $st_link = SysStat i64x1 a=$dirfd b=0 c=1 d=$off8
+node $sz_link = RegionLoad i64x1 a=1 b=$off8
+
+node $ca_fstat = CallArg i64x1 a=$off96 b=$l3 c=$z
+node $st_follow = SysStat i64x1 a=$dirfd b=0 c=1 d=$off16
+node $sz_follow = RegionLoad i64x1 a=1 b=$off16
+
+node $cl_dir = SysClose i64x1 a=$dirfd b=0
+
+# Error checks: missing file (-2), bad fd close (-9), close fd 0/1/2 (-1), read bad fd (-9)
+node $ca_miss = CallArg i64x1 a=$off128 b=$l4 c=$z d=$z
+node $e_miss = SysOpenAt i64x1 a=$atcwd b=0
+node $e_cl_bad = SysClose i64x1 a=$badfd b=0
+node $e_cl_0 = SysClose i64x1 a=$z b=0
+node $e_cl_1 = SysClose i64x1 a=$one b=0
+node $e_cl_2 = SysClose i64x1 a=$two b=0
+node $e_rd_bad = SysRead i64x1 a=$badfd b=0 c=$off160 d=$one
+
+# Combine live GPRs & XMMs after all syscalls to prove zero register clobber!
+node $fsum1 = Add f64x1 a=$f3 b=$f4
+node $fsum2 = Add f64x1 a=$f5 b=$f6
+node $fsum = Add f64x1 a=$fsum1 b=$fsum2
+node $fsum_i = Cast i64x1 a=$fsum
+node $gsum1 = Add i64x1 a=$g1 b=$g2
+node $gsum2 = Add i64x1 a=$g3 b=$g4
+node $gsum3 = Add i64x1 a=$g5 b=$g6
+node $gsum4 = Add i64x1 a=$g7 b=$g8
+node $gsum_a = Add i64x1 a=$gsum1 b=$gsum2
+node $gsum_b = Add i64x1 a=$gsum3 b=$gsum4
+node $gsum = Add i64x1 a=$gsum_a b=$gsum_b
+
+node $r1 = Add i64x1 a=$fd_w b=$fd_r
+node $r2 = Add i64x1 a=$nw b=$nr1
+node $r3 = Add i64x1 a=$nr2 b=$sz_created
+node $r4 = Add i64x1 a=$sz_link b=$sz_follow
+node $r5 = Add i64x1 a=$e_miss b=$e_cl_bad
+node $r6 = Add i64x1 a=$e_cl_0 b=$e_cl_1
+node $r7 = Add i64x1 a=$e_cl_2 b=$e_rd_bad
+node $r8 = Add i64x1 a=$st_fd b=$st_link
+node $r9 = Add i64x1 a=$st_follow b=$cl_w
+node $r10 = Add i64x1 a=$cl_r b=$cl_sub
+node $r11 = Add i64x1 a=$cl_dir b=$w_echo
+node $r12 = Add i64x1 a=$w_sub b=$fsum_i
+node $t1 = Add i64x1 a=$r1 b=$r2
+node $t2 = Add i64x1 a=$r3 b=$r4
+node $t3 = Add i64x1 a=$r5 b=$r6
+node $t4 = Add i64x1 a=$r7 b=$r8
+node $t5 = Add i64x1 a=$r9 b=$r10
+node $t6 = Add i64x1 a=$r11 b=$r12
+node $u1 = Add i64x1 a=$t1 b=$t2
+node $u2 = Add i64x1 a=$t3 b=$t4
+node $u3 = Add i64x1 a=$t5 b=$t6
+node $v1 = Add i64x1 a=$u1 b=$u2
+node $v2 = Add i64x1 a=$u3 b=$gsum
+node $final = Add i64x1 a=$v1 b=$v2
+output $final
