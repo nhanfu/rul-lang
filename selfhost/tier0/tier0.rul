@@ -19,10 +19,11 @@
 # Calls push (pc, fs, fe, fb, fid) on the call stack CS (no native recursion). Branch targets
 # and loop bounds are precomputed per node in region 6 (3 words per node: end / else / target).
 #
-# Regions: 0 = input image, 1 = stdout buffer, 2 = globals, 3 = function table (5 words per
+# Regions: 0 = input image, 1 = stdout of the interpreted program (written at exit), 2 = globals, 3 = function table (5 words per
 # function: start, end, proof window base, window length, arity), 4 = value stack, 5 = call
 # stack (5 words per frame), 6 = node tables, 7 = interpreted region descriptors (5 words per
-# slot: base, len, max, elem, role), 8 = interpreted region words, 9 = scan stack, 10 = stderr.
+# slot: base, len, max, elem, role), 8 = interpreted region words, 9 = scan stack, 10 = our
+# error message buffer, 11 = stderr of the interpreted program (written at exit).
 
 cap STDIO|DIVERGE
 default fg=0 pol=l1
@@ -38,6 +39,7 @@ proof 8 rule=region_decl target=7 lo=320 hi=320 witness=i64:plain
 proof 9 rule=region_decl target=8 lo=0 hi=16777216 witness=i64:plain
 proof 10 rule=region_decl target=9 lo=0 hi=16777216 witness=i64:plain
 proof 11 rule=region_decl target=10 lo=0 hi=1048576 witness=u8:plain
+proof 12 rule=region_decl target=11 lo=0 hi=268435456 witness=u8:plain
 
 # globals (region 2)
 const G_NN = 0
@@ -57,6 +59,7 @@ const G_OLEN = 13
 const G_ELEN = 14
 const G_ILEN = 15
 const G_RESULT = 16
+const G_SERR = 17
 
 # opcodes (src/bytecode.rs)
 const OP_CONSTI64 = 0x05
@@ -126,7 +129,7 @@ data seg 0 {
 
 export func tr::in8 0
 proof auto rule=func_sig target=tr::in8 lo=1 hi=i64 witness=i64
-func_region_effect func=tr::in8 slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::in8 slots=0..=11 pre=owned post=owned
 Func tr::in8
 $b = RegionLoad u8x1 0 %0
 $v = Cast $b
@@ -134,7 +137,7 @@ End $v
 
 export func tr::in16 1
 proof auto rule=func_sig target=tr::in16 lo=1 hi=i64 witness=i64
-func_region_effect func=tr::in16 slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::in16 slots=0..=11 pre=owned post=owned
 Func tr::in16
 $lo = Call tr::in8(%0)
 $o1 = Add %0 1
@@ -145,7 +148,7 @@ End $v
 
 export func tr::in32 2
 proof auto rule=func_sig target=tr::in32 lo=1 hi=i64 witness=i64
-func_region_effect func=tr::in32 slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::in32 slots=0..=11 pre=owned post=owned
 Func tr::in32
 $lo = Call tr::in16(%0)
 $o2 = Add %0 2
@@ -159,7 +162,7 @@ End $v
 # absolute byte offset of node `i`
 export func tr::nbase 3
 proof auto rule=func_sig target=tr::nbase lo=1 hi=i64 witness=i64
-func_region_effect func=tr::nbase slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::nbase slots=0..=11 pre=owned post=owned
 Func tr::nbase
 $n = RegionLoad i64x1 2 G_NODES
 $o = Shl %0 4
@@ -168,7 +171,7 @@ End $v
 
 export func tr::nop 4
 proof auto rule=func_sig target=tr::nop lo=1 hi=i64 witness=i64
-func_region_effect func=tr::nop slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::nop slots=0..=11 pre=owned post=owned
 Func tr::nop
 $b = Call tr::nbase(%0)
 $v = Call tr::in8($b)
@@ -177,7 +180,7 @@ End $v
 # lane byte: high nibble element (1 f64, 2 i64, 3 mask, 5 u8), low nibble width
 export func tr::nlane 5
 proof auto rule=func_sig target=tr::nlane lo=1 hi=i64 witness=i64
-func_region_effect func=tr::nlane slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::nlane slots=0..=11 pre=owned post=owned
 Func tr::nlane
 $b = Call tr::nbase(%0)
 $o = Add $b 1
@@ -186,7 +189,7 @@ End $v
 
 export func tr::npidx 6
 proof auto rule=func_sig target=tr::npidx lo=1 hi=i64 witness=i64
-func_region_effect func=tr::npidx slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::npidx slots=0..=11 pre=owned post=owned
 Func tr::npidx
 $b = Call tr::nbase(%0)
 $o = Add $b 3
@@ -196,7 +199,7 @@ End $v
 # in_a: u32 at +8
 export func tr::na 7
 proof auto rule=func_sig target=tr::na lo=1 hi=i64 witness=i64
-func_region_effect func=tr::na slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::na slots=0..=11 pre=owned post=owned
 Func tr::na
 $b = Call tr::nbase(%0)
 $o = Add $b 8
@@ -206,7 +209,7 @@ End $v
 # in_b: u32 at +12
 export func tr::nbb 8
 proof auto rule=func_sig target=tr::nbb lo=1 hi=i64 witness=i64
-func_region_effect func=tr::nbb slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::nbb slots=0..=11 pre=owned post=owned
 Func tr::nbb
 $b = Call tr::nbase(%0)
 $o = Add $b 12
@@ -216,7 +219,7 @@ End $v
 # ConstI64 value of node `i`: in_a low half, in_b high half
 export func tr::nconst 9
 proof auto rule=func_sig target=tr::nconst lo=1 hi=i64 witness=i64
-func_region_effect func=tr::nconst slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::nconst slots=0..=11 pre=owned post=owned
 Func tr::nconst
 $lo = Call tr::na(%0)
 $hi = Call tr::nbb(%0)
@@ -227,7 +230,7 @@ End $v
 # proof entry `k` (0-based) field f: 0 rule, 1 target, 2 lo, 3 hi, 4 witness
 export func tr::pf 10
 proof auto rule=func_sig target=tr::pf lo=2 hi=i64,i64 witness=i64
-func_region_effect func=tr::pf slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::pf slots=0..=11 pre=owned post=owned
 Func tr::pf
 local %r = 2
 %r = 0
@@ -259,7 +262,7 @@ End %r
 # function body are relative to its first node (`fs` is unused; a top-level program has fs = 0)
 export func tr::nv 11
 proof auto rule=func_sig target=tr::nv lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=tr::nv slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::nv slots=0..=11 pre=owned post=owned
 Func tr::nv
 $d = Add %2 64
 $ix = Add %0 $d
@@ -269,7 +272,7 @@ End $v
 # setv(fb, fs, j, v): store `v` as the value of node `j`
 export func tr::setv 12
 proof auto rule=func_sig target=tr::setv lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=tr::setv slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::setv slots=0..=11 pre=owned post=owned
 Func tr::setv
 $d = Sub %2 %1
 $d2 = Add $d 64
@@ -280,7 +283,7 @@ End 0
 # grow the value stack so that words below `need` exist
 export func tr::vneed 13
 proof auto rule=func_sig target=tr::vneed lo=1 hi=i64 witness=i64
-func_region_effect func=tr::vneed slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::vneed slots=0..=11 pre=owned post=owned
 Func tr::vneed
 local %len = 1
 %len = 0
@@ -296,7 +299,7 @@ End 0
 # eputc(b): append one byte to the stderr buffer (region 10)
 export func tr::eputc 14
 proof auto rule=func_sig target=tr::eputc lo=1 hi=i64 witness=i64
-func_region_effect func=tr::eputc slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::eputc slots=0..=11 pre=owned post=owned
 Func tr::eputc
 local %p = 1
 %p = 0
@@ -316,7 +319,7 @@ End 0
 # emsg(off, len): append constant data bytes to the stderr buffer
 export func tr::emsg 15
 proof auto rule=func_sig target=tr::emsg lo=2 hi=i64,i64 witness=i64
-func_region_effect func=tr::emsg slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::emsg slots=0..=11 pre=owned post=owned
 Func tr::emsg
 local %i = 2
 %i = 0
@@ -338,7 +341,7 @@ End 0
 # fail(code): report a runtime error the way `rul run --tier0` does and exit 1
 export func tr::fail 16
 proof auto rule=func_sig target=tr::fail lo=1 hi=i64 witness=i64
-func_region_effect func=tr::fail slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::fail slots=0..=11 pre=owned post=owned
 Func tr::fail
 RegionStore i64x1 2 G_ELEN 0
 _ = Call tr::emsg(K_E_PRE.off, K_E_PRE.len)
@@ -369,7 +372,7 @@ End 0
 # handled(op): 1 when `val` implements the opcode
 export func tr::handled 17
 proof auto rule=func_sig target=tr::handled lo=1 hi=i64 witness=i64
-func_region_effect func=tr::handled slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::handled slots=0..=11 pre=owned post=owned
 Func tr::handled
 local %r = 1
 %r = 0
@@ -425,7 +428,7 @@ End %r
 # ehex(v, n): hex digits of v to the stderr buffer
 export func tr::ehex 18
 proof auto rule=func_sig target=tr::ehex lo=2 hi=i64,i64 witness=i64
-func_region_effect func=tr::ehex slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::ehex slots=0..=11 pre=owned post=owned
 Func tr::ehex
 local %i = 2
 %i = 0
@@ -457,7 +460,7 @@ End 0
 # unsupported(op, pc): an opcode without an implementation (exit 2, as the x86_64 backend)
 export func tr::unsupported 19
 proof auto rule=func_sig target=tr::unsupported lo=2 hi=i64,i64 witness=i64
-func_region_effect func=tr::unsupported slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::unsupported slots=0..=11 pre=owned post=owned
 Func tr::unsupported
 _ = Call tr::emsg(K_ERR_OP.off, K_ERR_OP.len)
 _ = Call tr::ehex(%0, 2)
@@ -472,7 +475,7 @@ End 0
 # divi(x, y, u8, rem): x / y or x % y as Rust checked division; traps on zero and on MIN / -1 (i64)
 export func tr::divi 20
 proof auto rule=func_sig target=tr::divi lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=tr::divi slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::divi slots=0..=11 pre=owned post=owned
 Func tr::divi
 local %r = 4
 %r = 0
@@ -504,7 +507,7 @@ End %r
 # val(fb, fs, pc): the value of node `pc` for an opcode that `handled` accepts
 export func tr::val 21
 proof auto rule=func_sig target=tr::val lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=tr::val slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::val slots=0..=11 pre=owned post=owned
 Func tr::val
 local %op = 3
 local %a = 4
@@ -676,7 +679,7 @@ End %r
 # ensure region `slot` (used by the caller) can hold `need` words: grows it by the missing amount
 export func tr::prep 22
 proof auto rule=func_sig target=tr::prep lo=0 hi=0 witness=i64
-func_region_effect func=tr::prep slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::prep slots=0..=11 pre=owned post=owned
 Func tr::prep
 local %nn = 0
 local %np = 1
@@ -720,7 +723,7 @@ End 0
 # and record the function count and entry. Mirrors `compile_tier0_funcs` in src/engine.rs.
 export func tr::scan 23
 proof auto rule=func_sig target=tr::scan lo=0 hi=0 witness=i64
-func_region_effect func=tr::scan slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::scan slots=0..=11 pre=owned post=owned
 Func tr::scan
 local %i = 0
 local %sp = 1
@@ -895,10 +898,80 @@ If $hasf
 End
 End 0
 
+# oflush(): write the stdout buffer (region 1) to fd 1
+export func tr::oflush 24
+proof auto rule=func_sig target=tr::oflush lo=0 hi=0 witness=i64
+func_region_effect func=tr::oflush slots=0..=11 pre=owned post=owned
+Func tr::oflush
+local %off = 0
+local %n = 1
+local %len = 2
+%len = RegionLoad i64x1 2 G_OLEN
+%off = 0
+Block
+Loop
+$done = CmpLt %len 1
+BrIf $done 1
+%n = SysWrite 1 1 %off %len
+$bad = CmpLt %n 1
+BrIf $bad 1
+%off = Add %off %n
+%len = Sub %len %n
+Br 0
+End
+End
+End 0
+
+# eflush(): write the stderr buffer of the interpreted program (region 11) to fd 2
+export func tr::eflush 25
+proof auto rule=func_sig target=tr::eflush lo=0 hi=0 witness=i64
+func_region_effect func=tr::eflush slots=0..=11 pre=owned post=owned
+Func tr::eflush
+local %off = 0
+local %n = 1
+local %len = 2
+%len = RegionLoad i64x1 2 G_SERR
+%off = 0
+Block
+Loop
+$done = CmpLt %len 1
+BrIf $done 1
+%n = SysWrite 2 11 %off %len
+$bad = CmpLt %n 1
+BrIf $bad 1
+%off = Add %off %n
+%len = Sub %len %n
+Br 0
+End
+End
+End 0
+
+# exitp(code): end the interpreted program with SysExit semantics: its stdout and stderr are
+# written, and the exit code is clamped to 0..63 (src/engine.rs `clamp_sys_exit_code`)
+export func tr::exitp 26
+proof auto rule=func_sig target=tr::exitp lo=1 hi=i64 witness=i64
+func_region_effect func=tr::exitp slots=0..=11 pre=owned post=owned
+Func tr::exitp
+local %c = 1
+%c = %0
+$neg = CmpLt %0 1
+If $neg
+  %c = 0
+End
+$big = CmpLt 63 %0
+If $big
+  %c = 63
+End
+_ = Call tr::oflush()
+_ = Call tr::eflush()
+$cc = Add %c 0
+SysExit $cc
+End 0
+
 # vaddr(fb, fs, j): address in the value stack of node `j` of the frame (fb, fs)
-export func tr::vaddr 24
+export func tr::vaddr 27
 proof auto rule=func_sig target=tr::vaddr lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=tr::vaddr slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::vaddr slots=0..=11 pre=owned post=owned
 Func tr::vaddr
 $d = Sub %2 %1
 $d2 = Add $d 64
@@ -906,9 +979,9 @@ $ix = Add %0 $d2
 End $ix
 
 # wbase(fid) and wlen(fid): proof window of a function (fid < 0: the top level)
-export func tr::wbase 25
+export func tr::wbase 28
 proof auto rule=func_sig target=tr::wbase lo=1 hi=i64 witness=i64
-func_region_effect func=tr::wbase slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::wbase slots=0..=11 pre=owned post=owned
 Func tr::wbase
 local %r = 1
 %r = 0
@@ -922,9 +995,9 @@ If $pos
 End
 End %r
 
-export func tr::wlen 26
+export func tr::wlen 29
 proof auto rule=func_sig target=tr::wlen lo=1 hi=i64 witness=i64
-func_region_effect func=tr::wlen slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::wlen slots=0..=11 pre=owned post=owned
 Func tr::wlen
 local %r = 1
 %r = 0
@@ -943,9 +1016,9 @@ End
 End %r
 
 # bound(fid, pidx): the declared bound (bound_hi) of the proof `pidx` of function `fid`
-export func tr::bound 27
+export func tr::bound 30
 proof auto rule=func_sig target=tr::bound lo=2 hi=i64,i64 witness=i64
-func_region_effect func=tr::bound slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::bound slots=0..=11 pre=owned post=owned
 Func tr::bound
 $wb = Call tr::wbase(%0)
 $k = Add $wb %1
@@ -955,9 +1028,9 @@ End $hi
 
 # brto(fb, fs, fid, tgt): next pc after a branch to header `tgt`; a Loop checks and spends one
 # unit of its fuel (src/engine.rs `step_branch_target`)
-export func tr::brto 28
+export func tr::brto 31
 proof auto rule=func_sig target=tr::brto lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=tr::brto slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::brto slots=0..=11 pre=owned post=owned
 Func tr::brto
 local %r = 4
 %r = 0
@@ -989,9 +1062,9 @@ End %r
 
 # run(): execute the entry function (or the top level of a program without functions). The
 # result of a function program is left in G_RESULT. Frames: see the header comment.
-export func tr::run 29
+export func tr::run 32
 proof auto rule=func_sig target=tr::run lo=0 hi=0 witness=i64
-func_region_effect func=tr::run slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::run slots=0..=11 pre=owned post=owned
 Func tr::run
 local %pc = 0
 local %fs = 1
@@ -1082,6 +1155,7 @@ $c_ret = CmpEq %op OP_RETURN
 $c_call = CmpEq %op OP_CALL
 $c_carg = CmpEq %op OP_CALLARG
 $c_func = CmpEq %op OP_FUNC
+$c_exit = CmpEq %op OP_SYSEXIT
 $k1 = MaskOr $c_blk $c_loop
 $k2 = MaskOr $c_if $c_else
 $k3 = MaskOr $c_end $c_br
@@ -1089,7 +1163,8 @@ $k4 = MaskOr $c_brif $c_ret
 $k5 = MaskOr $c_call $c_carg
 $k6 = MaskOr $k1 $k2
 $k7 = MaskOr $k3 $k4
-$k8 = MaskOr $k5 $c_func
+$k8a = MaskOr $k5 $c_func
+$k8 = MaskOr $k8a $c_exit
 $k9 = MaskOr $k6 $k7
 $ctl = MaskOr $k9 $k8
 $hd = Call tr::handled(%op)
@@ -1288,6 +1363,12 @@ If $c_func
   _ = Call tr::fail(ERR_STATE)
 End
 
+If $c_exit
+  $exa = Call tr::na(%pc)
+  $xc = Call tr::nv(%fb, %fs, $exa)
+  _ = Call tr::exitp($xc)
+End
+
 If $hdm
   %v = Call tr::val(%fb, %fs, %pc)
   _ = Call tr::setv(%fb, %fs, %pc, %v)
@@ -1337,9 +1418,9 @@ End 0
 # ---------------------------------------------------------------- stdout buffer and printing
 
 # obyte(b): append one byte to the stdout buffer (region 1); the buffer is written at the end
-export func tr::obyte 30
+export func tr::obyte 33
 proof auto rule=func_sig target=tr::obyte lo=1 hi=i64 witness=i64
-func_region_effect func=tr::obyte slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::obyte slots=0..=11 pre=owned post=owned
 Func tr::obyte
 local %p = 1
 %p = 0
@@ -1357,9 +1438,9 @@ RegionStore i64x1 2 G_OLEN $p1
 End 0
 
 # ostr(off, len): append constant data bytes to the stdout buffer
-export func tr::ostr 31
+export func tr::ostr 34
 proof auto rule=func_sig target=tr::ostr lo=2 hi=i64,i64 witness=i64
-func_region_effect func=tr::ostr slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::ostr slots=0..=11 pre=owned post=owned
 Func tr::ostr
 local %i = 2
 %i = 0
@@ -1379,9 +1460,9 @@ End
 End 0
 
 # odecp(v): decimal digits of a non-negative value
-export func tr::odecp 32
+export func tr::odecp 35
 proof auto rule=func_sig target=tr::odecp lo=1 hi=i64 witness=i64
-func_region_effect func=tr::odecp slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::odecp slots=0..=11 pre=owned post=owned
 Func tr::odecp
 $big = CmpLt 9 %0
 If $big
@@ -1394,9 +1475,9 @@ _ = Call tr::obyte($c)
 End 0
 
 # odec(v): signed decimal; the minimum value is printed from its digits
-export func tr::odec 33
+export func tr::odec 36
 proof auto rule=func_sig target=tr::odec lo=1 hi=i64 witness=i64
-func_region_effect func=tr::odec slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::odec slots=0..=11 pre=owned post=owned
 Func tr::odec
 $neg = CmpLt %0 0
 If $neg
@@ -1418,9 +1499,9 @@ End
 End 0
 
 # ohex(v, n): low n hex digits of v, most significant first, to the stdout buffer
-export func tr::ohex 34
+export func tr::ohex 37
 proof auto rule=func_sig target=tr::ohex lo=2 hi=i64,i64 witness=i64
-func_region_effect func=tr::ohex slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::ohex slots=0..=11 pre=owned post=owned
 Func tr::ohex
 local %i = 2
 %i = 0
@@ -1449,38 +1530,12 @@ End
 End
 End 0
 
-# oflush(): write the stdout buffer (region 1) to fd 1
-export func tr::oflush 35
-proof auto rule=func_sig target=tr::oflush lo=0 hi=0 witness=i64
-func_region_effect func=tr::oflush slots=0..=10 pre=owned post=owned
-Func tr::oflush
-local %off = 0
-local %n = 1
-local %len = 2
-%off = 0
-%n = 0
-%len = 0
-%len = RegionLoad i64x1 2 G_OLEN
-%off = 0
-Block
-Loop
-$done = CmpLt %len 1
-BrIf $done 1
-%n = SysWrite 1 1 %off %len
-$bad = CmpLt %n 1
-BrIf $bad 1
-%off = Add %off %n
-%len = Sub %len %n
-Br 0
-End
-End
-End 0
 
 # ---------------------------------------------------------------- entry
 
-export func tr::main 36
+export func tr::main 38
 proof auto rule=func_sig target=tr::main lo=0 hi=0 witness=i64
-func_region_effect func=tr::main slots=0..=10 pre=owned post=owned
+func_region_effect func=tr::main slots=0..=11 pre=owned post=owned
 $entry = Func tr::main
 local %off = 0
 local %n = 1

@@ -165,4 +165,4 @@ Added `asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl`, each the `
 and exit code) of `selfhost/tests/wp-tier0/*.rul`, made by `selfhost/golden/tier0/regen.sh`. The scalar line
 has its native timing removed (`, Native ELF64 in N us` dropped). Checked by `selfhost/tier0/check_tier0.sh`.
 Programs: constants, div/rem, shifts, compares and masks, bit ops, u8 wrap, loops with a bound, nested
-Br, calls and recursion (`s01`..`s11`). Exit-code programs (SysExit) come with that group.
+Br, calls and recursion (`s01`..`s11`); SysExit with clamping (`s12`, `s12b`, `s12c`).
