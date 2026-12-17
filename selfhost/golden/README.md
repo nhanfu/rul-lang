@@ -193,3 +193,17 @@ FuncSig checks, and the worker footprint check (Input/Output regions, pre-leased
 Not ported in this step: `has_main_only_ffi` (FfiInTaskWorker), because FfiCall is still unsupported.
 Corpus RUL50-43 and RUL50-44 and their mutants now match the Rust verdicts (RUL50-44 also needed the channel ops).
 Red test: `selfhost/tests/wp-verify/task_spawn.rul` (copy of RUL50-43; unsupported before, accept now).
+
+### tier0 goldens: scalar core (WP-tier0)
+
+`selfhost/golden/tier0/<name>.out` and `<name>.exit` hold the Rust Tier 0 results (`rul run --tier0`, stdout
+and exit code) of `selfhost/tests/wp-tier0/*.rul`, made by `selfhost/golden/tier0/regen.sh`. The scalar line
+has its native timing removed (`, Native ELF64 in N us` dropped). Checked by `selfhost/tier0/check_tier0.sh`.
+Programs: constants, div/rem, shifts, compares and masks, bit ops, u8 wrap, loops with a bound, nested
+Br, calls and recursion (`s01`..`s11`); SysExit with clamping (`s12`, `s12b`, `s12c`).
+
+### tier0 goldens: regions and SysWrite (WP-tier0)
+
+`selfhost/tests/wp-tier0/r*.rul` (region new, grow, load, store, drop, move, lease; output region bytes;
+SysWrite of a region to fd 1 and fd 2; bounds errors) with goldens in `selfhost/golden/tier0/` as above.
+`r11_syswrite_stderr` exits 2 by its own SysExit, not by an unsupported opcode.

@@ -1,0 +1,168 @@
+
+# ---------------------------------------------------------------- frames and errors
+
+# nv(fb, fs, r): value of the operand `r` of a node of the frame at base `fb`. Operands inside a
+# function body are relative to its first node (`fs` is unused; a top-level program has fs = 0)
+export func tr::nv 15
+proof auto rule=func_sig target=tr::nv lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::nv slots=0..=11 pre=owned post=owned
+Func tr::nv
+$d = Add %2 64
+$ix = Add %0 $d
+$v = RegionLoad i64x1 4 $ix
+End $v
+
+# setv(fb, fs, j, v): store `v` as the value of node `j`
+export func tr::setv 16
+proof auto rule=func_sig target=tr::setv lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=tr::setv slots=0..=11 pre=owned post=owned
+Func tr::setv
+$d = Sub %2 %1
+$d2 = Add $d 64
+$ix = Add %0 $d2
+RegionStore i64x1 4 $ix %3
+End 0
+
+# grow the value stack so that words below `need` exist
+export func tr::vneed 17
+proof auto rule=func_sig target=tr::vneed lo=1 hi=i64 witness=i64
+func_region_effect func=tr::vneed slots=0..=11 pre=owned post=owned
+Func tr::vneed
+local %len = 1
+%len = 0
+%len = RegionLen 4
+$short = CmpLt %len %0
+If $short
+  $d = Sub %0 %len
+  $d2 = Add $d 4096
+  _ = RegionGrow 4 $d2
+End
+End 0
+
+# eputc(b): append one byte to the stderr buffer (region 10)
+export func tr::eputc 18
+proof auto rule=func_sig target=tr::eputc lo=1 hi=i64 witness=i64
+func_region_effect func=tr::eputc slots=0..=11 pre=owned post=owned
+Func tr::eputc
+local %p = 1
+%p = 0
+%p = RegionLoad i64x1 2 G_ELEN
+$len = RegionLen 10
+$room = CmpLt %p $len
+$full = MaskNot $room
+If $full
+  _ = RegionGrow 10 4096
+End
+$b = Cast u8x1 %0
+RegionStore u8x1 10 %p $b
+$p1 = Add %p 1
+RegionStore i64x1 2 G_ELEN $p1
+End 0
+
+# emsg(off, len): append constant data bytes to the stderr buffer
+export func tr::emsg 19
+proof auto rule=func_sig target=tr::emsg lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::emsg slots=0..=11 pre=owned post=owned
+Func tr::emsg
+local %i = 2
+%i = 0
+%i = 0
+Block
+Loop
+$done = CmpEq %i %1
+BrIf $done 1
+$ix = Add %0 %i
+$c = ConstDataLoad u8x1 0 $ix
+$ci = Cast $c
+_ = Call tr::eputc($ci)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# fail(code): report a runtime error the way `rul run --tier0` does and exit 1
+export func tr::fail 20
+proof auto rule=func_sig target=tr::fail lo=1 hi=i64 witness=i64
+func_region_effect func=tr::fail slots=0..=11 pre=owned post=owned
+Func tr::fail
+RegionStore i64x1 2 G_ELEN 0
+_ = Call tr::emsg(K_E_PRE.off, K_E_PRE.len)
+$d = CmpEq %0 ERR_DIV
+If $d
+  _ = Call tr::emsg(K_E_DIV.off, K_E_DIV.len)
+End
+$l = CmpEq %0 ERR_LOOP
+If $l
+  _ = Call tr::emsg(K_E_LOOP.off, K_E_LOOP.len)
+End
+$dp = CmpEq %0 ERR_DEPTH
+If $dp
+  _ = Call tr::emsg(K_E_DEPTH.off, K_E_DEPTH.len)
+End
+$rg = CmpEq %0 ERR_REGION
+If $rg
+  _ = Call tr::emsg(K_E_REGION.off, K_E_REGION.len)
+End
+$bd = CmpEq %0 ERR_BOUNDS
+If $bd
+  _ = Call tr::emsg(K_E_BOUNDS.off, K_E_BOUNDS.len)
+End
+$st = CmpEq %0 ERR_STATE
+If $st
+  _ = Call tr::emsg(K_E_STATE.off, K_E_STATE.len)
+End
+_ = Call tr::eputc(10)
+$n = RegionLoad i64x1 2 G_ELEN
+_ = SysWrite 2 10 0 $n
+SysExit 1
+End 0
+
+# ---------------------------------------------------------------- value opcodes
+
+# ehex(v, n): hex digits of v to the stderr buffer
+export func tr::ehex 40
+proof auto rule=func_sig target=tr::ehex lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::ehex slots=0..=11 pre=owned post=owned
+Func tr::ehex
+local %i = 2
+%i = 0
+%i = %1
+Block
+Loop
+$done = CmpLt %i 1
+BrIf $done 1
+$i1 = Sub %i 1
+$sh = Shl $i1 2
+$d = ShrU %0 $sh
+$d2 = BitAnd $d 15
+$big = CmpLt 9 $d2
+$c = Add $d2 48
+If $big
+  $c2 = Add $d2 87
+  _ = Call tr::eputc($c2)
+End
+$small = MaskNot $big
+If $small
+  _ = Call tr::eputc($c)
+End
+%i = Sub %i 1
+Br 0
+End
+End
+End 0
+
+# unsupported(op, pc): an opcode without an implementation (exit 2, as the x86_64 backend)
+export func tr::unsupported 39
+proof auto rule=func_sig target=tr::unsupported lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::unsupported slots=0..=11 pre=owned post=owned
+Func tr::unsupported
+_ = Call tr::emsg(K_ERR_OP.off, K_ERR_OP.len)
+_ = Call tr::ehex(%0, 2)
+_ = Call tr::emsg(K_AT.off, K_AT.len)
+_ = Call tr::ehex(%1, 8)
+_ = Call tr::eputc(10)
+$n = RegionLoad i64x1 2 G_ELEN
+_ = SysWrite 2 10 0 $n
+SysExit 2
+End 0

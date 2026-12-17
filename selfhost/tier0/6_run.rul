@@ -1,0 +1,162 @@
+
+# oflush(): write the stdout buffer (region 1) to fd 1
+export func tr::oflush 41
+proof auto rule=func_sig target=tr::oflush lo=0 hi=0 witness=i64
+func_region_effect func=tr::oflush slots=0..=11 pre=owned post=owned
+Func tr::oflush
+local %off = 0
+local %n = 1
+local %len = 2
+%len = RegionLoad i64x1 2 G_OLEN
+%off = 0
+Block
+Loop
+$done = CmpLt %len 1
+BrIf $done 1
+%n = SysWrite 1 1 %off %len
+$bad = CmpLt %n 1
+BrIf $bad 1
+%off = Add %off %n
+%len = Sub %len %n
+Br 0
+End
+End
+End 0
+
+# eflush(): write the stderr buffer of the interpreted program (region 11) to fd 2
+export func tr::eflush 42
+proof auto rule=func_sig target=tr::eflush lo=0 hi=0 witness=i64
+func_region_effect func=tr::eflush slots=0..=11 pre=owned post=owned
+Func tr::eflush
+local %off = 0
+local %n = 1
+local %len = 2
+%len = RegionLoad i64x1 2 G_SERR
+%off = 0
+Block
+Loop
+$done = CmpLt %len 1
+BrIf $done 1
+%n = SysWrite 2 11 %off %len
+$bad = CmpLt %n 1
+BrIf $bad 1
+%off = Add %off %n
+%len = Sub %len %n
+Br 0
+End
+End
+End 0
+
+# exitp(code): end the interpreted program with SysExit semantics: its stdout and stderr are
+# written, and the exit code is clamped to 0..63 (src/engine.rs `clamp_sys_exit_code`)
+export func tr::exitp 43
+proof auto rule=func_sig target=tr::exitp lo=1 hi=i64 witness=i64
+func_region_effect func=tr::exitp slots=0..=11 pre=owned post=owned
+Func tr::exitp
+local %c = 1
+%c = %0
+$neg = CmpLt %0 1
+If $neg
+  %c = 0
+End
+$big = CmpLt 63 %0
+If $big
+  %c = 63
+End
+_ = Call tr::oflush()
+_ = Call tr::eflush()
+$cc = Add %c 0
+SysExit $cc
+End 0
+
+# vaddr(fb, fs, j): address in the value stack of node `j` of the frame (fb, fs)
+export func tr::vaddr 27
+proof auto rule=func_sig target=tr::vaddr lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::vaddr slots=0..=11 pre=owned post=owned
+Func tr::vaddr
+$d = Sub %2 %1
+$d2 = Add $d 64
+$ix = Add %0 $d2
+End $ix
+
+# wbase(fid) and wlen(fid): proof window of a function (fid < 0: the top level)
+export func tr::wbase 28
+proof auto rule=func_sig target=tr::wbase lo=1 hi=i64 witness=i64
+func_region_effect func=tr::wbase slots=0..=11 pre=owned post=owned
+Func tr::wbase
+local %r = 1
+%r = 0
+%r = 0
+$neg = CmpLt %0 0
+$pos = MaskNot $neg
+If $pos
+  $f5 = Mul %0 5
+  $ix = Add $f5 2
+  %r = RegionLoad i64x1 3 $ix
+End
+End %r
+
+export func tr::wlen 29
+proof auto rule=func_sig target=tr::wlen lo=1 hi=i64 witness=i64
+func_region_effect func=tr::wlen slots=0..=11 pre=owned post=owned
+Func tr::wlen
+local %r = 1
+%r = 0
+%r = RegionLoad i64x1 2 G_NP
+$big = CmpLt 255 %r
+If $big
+  %r = 255
+End
+$neg = CmpLt %0 0
+$pos = MaskNot $neg
+If $pos
+  $f5 = Mul %0 5
+  $ix = Add $f5 3
+  %r = RegionLoad i64x1 3 $ix
+End
+End %r
+
+# bound(fid, pidx): the declared bound (bound_hi) of the proof `pidx` of function `fid`
+export func tr::bound 30
+proof auto rule=func_sig target=tr::bound lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::bound slots=0..=11 pre=owned post=owned
+Func tr::bound
+$wb = Call tr::wbase(%0)
+$k = Add $wb %1
+$k2 = Sub $k 1
+$hi = Call tr::pf($k2, 3)
+End $hi
+
+# brto(fb, fs, fid, tgt): next pc after a branch to header `tgt`; a Loop checks and spends one
+# unit of its fuel (src/engine.rs `step_branch_target`)
+export func tr::brto 31
+proof auto rule=func_sig target=tr::brto lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=tr::brto slots=0..=11 pre=owned post=owned
+Func tr::brto
+local %r = 4
+%r = 0
+%r = 0
+$op = Call tr::nop(%3)
+$isloop = CmpEq $op OP_LOOP
+If $isloop
+  $hp = Call tr::npidx(%3)
+  $hasp = CmpLt 0 $hp
+  If $hasp
+    $sl = Call tr::vaddr(%0, %1, %3)
+    $fuel = RegionLoad i64x1 4 $sl
+    $dry = CmpEq $fuel 0
+    If $dry
+      _ = Call tr::fail(ERR_LOOP)
+    End
+    $fuel1 = Sub $fuel 1
+    RegionStore i64x1 4 $sl $fuel1
+  End
+  %r = Add %3 1
+End
+$notloop = MaskNot $isloop
+If $notloop
+  $eb = Mul %3 3
+  $endn = RegionLoad i64x1 6 $eb
+  %r = Add $endn 1
+End
+End %r
