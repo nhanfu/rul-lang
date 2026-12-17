@@ -158,3 +158,12 @@ The asm check file list excludes `selfhost/x64/*` parts, which are not standalon
 
 Added `asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl`, each the `rul build` image of the source
 (same method as regen.sh). `asm/SHA256SUMS` updated for these files.
+
+### WP-wasm2 group 1: wasm scalar opcodes (Div, Rem, loop bound, U8 arithmetic)
+
+`asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl` were rebuilt from their sources with the
+Rust `rul build` (same method as regen.sh) because `selfhost/wasm/wasm.rul` changed: functions are
+renumbered in body order, the control stack encoding changed, and the group 1 tests were added (`w3_divrem`,
+`w3_u8arith`, `w3x_div_zero`, `w3x_rem_zero`, `w3x_rem_overflow`, `w3x_div_overflow`, `w3x_loop_bound`,
+`w3x_loop_bound_ok`, `w3x_loop_nested`, `w3x_loop_brif_bound`). `asm/SHA256SUMS` lines for `selfhost/wasm/` were
+regenerated; all other lines are unchanged.

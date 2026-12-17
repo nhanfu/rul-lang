@@ -40,11 +40,19 @@ RegionStore (0x64) on fixed-size regions (`lo == hi`, role `plain`, elem `u8` or
 on fd 1 and 2 through WASI `fd_write`, SysExit (0x78, clamped to 0..63 as in the reference).
 Out-of-bounds region access calls `proc_exit(71)`, as the reference traps with 71.
 
-Not yet (remaining): Div (0x13) and Rem (0x2F) (trap 72), loop bound checks (trap 70), growable
-regions (RegionNew, RegionGrow), `u8:input` and `u8:output` regions (stdin pre-fill and the flush on return),
-SysRead, SysArgc, SysArgv, SysOpenAt, SysClose, SysStat, SysClockGettime, sockets, channels, tasks,
-FFI, RegionMove, RegionDrop, RegionLease, RegionEndLease, BrTable, CallIndirect, ConstDataLen/Load,
-f64 and SIMD opcodes, c_export and shared libraries.
+W3 (WP-wasm2 group 1, done): Div (0x13) and Rem (0x2F) on I64 and U8 (signed divide; U8 values are
+never negative). Division by zero and `i64::MIN / -1` (or `% -1`) call `proc_exit(72)`, as the reference
+traps with 72. Loop bounds: a Loop whose `proof_idx > 0` (`loop_bound`, the proof at index `proof_idx - 1`)
+sets its fuel to `bound_hi` on entry; every Br or BrIf that targets it spends one unit, and the back-edge
+with no fuel left calls `proc_exit(70)`. The fuel lives in the Loop node's own wasm local (`64 + rel`),
+which no value uses. The control stack stores `rel * 4 + kind` (kind 1 = bounded loop), so a branch can
+tell a bounded loop from a block. U8 Add, Sub, Mul and Shl are masked to 8 bits (the reference wraps); U8
+Shl and ShrU use the count `& 7` (I64 uses `& 63` through wasm).
+
+Not yet (remaining): growable regions (RegionNew, RegionGrow), `u8:input` and `u8:output` regions
+(stdin pre-fill and the flush on return), SysRead, SysArgc, SysArgv, SysOpenAt, SysClose, SysStat,
+SysClockGettime, sockets, channels, tasks, FFI, RegionMove, RegionDrop, RegionLease, RegionEndLease,
+BrTable, CallIndirect, ConstDataLen/Load, f64 and SIMD opcodes, c_export and shared libraries.
 
 ## Tests
 
@@ -63,7 +71,9 @@ Harness: `run.js` provides a minimal WASI preview1 import object written by hand
 `fd_write` and `proc_exit` (indices 0 and 1; Rul function `f` is wasm function `f + 2`) and exports
 `main` and `memory`.
 
-`w2_*` programs are compared on stdout and exit code with the native binary from `rul build`.
+`w3_*` programs are value tests like `w1_*`. Every other program (`w2_*`, `w3x_*`, ...) is compared on
+stdout and exit code with the native binary from `rul build`; the `w3x_*` tests end with `SysExit` and
+cover the trap exit codes (72, 70).
 
 ## Known behaviour of the reference
 
