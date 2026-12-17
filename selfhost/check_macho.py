@@ -70,13 +70,15 @@ def uleb(data, off):
             return result, off
 
 
-def parse_bind(data):
-    """Return the list of (dylib_ordinal, symbol, bind_type) from a bind opcode stream."""
+def parse_bind(data, slots=None):
+    """Return the list of (dylib_ordinal, symbol, bind_type) from a bind opcode stream.
+    When `slots` is a dict, it is filled with {segment offset of each bound pointer: symbol}."""
     imports = []
     ordinal = 0
     sym = None
     btype = 0
     off = 0
+    seg_off = 0
     while off < len(data):
         op = data[off]
         off += 1
@@ -98,21 +100,33 @@ def parse_bind(data):
         elif opcode == 0x60:  # SET_ADDEND_SLEB
             _, off = uleb(data, off)
         elif opcode == 0x70:  # SET_SEGMENT_AND_OFFSET_ULEB
-            _, off = uleb(data, off)
+            seg_off, off = uleb(data, off)
         elif opcode in (0x80, 0xA0, 0x90):  # ADD_ADDR_ULEB, DO_BIND_ADD_ADDR_ULEB, DO_BIND
+            extra = 0
             if opcode == 0x80:
-                _, off = uleb(data, off)
+                extra, off = uleb(data, off)
             elif opcode == 0xA0:
-                _, off = uleb(data, off)
+                extra, off = uleb(data, off)
             if opcode in (0x90, 0xA0):
                 imports.append((ordinal, sym, btype))
+                if slots is not None:
+                    slots[seg_off] = sym
+                seg_off += 8 + extra
+            else:
+                seg_off += extra
         elif opcode == 0xB0:  # DO_BIND_ADD_ADDR_IMMSCALED
             imports.append((ordinal, sym, btype))
+            if slots is not None:
+                slots[seg_off] = sym
+            seg_off += 8 + imm * 8
         elif opcode == 0xC0:  # DO_BIND_ULEB_TIMES_SKIPPING_ULEB
             count, off = uleb(data, off)
-            _, off = uleb(data, off)
+            skip, off = uleb(data, off)
             for _ in range(count):
                 imports.append((ordinal, sym, btype))
+                if slots is not None:
+                    slots[seg_off] = sym
+                seg_off += 8 + skip
         else:
             raise CheckError("unknown bind opcode 0x%02x at offset %d" % (op, off - 1))
     return imports
@@ -156,6 +170,7 @@ class Image:
         self.lc_names = []
         self.entryoff = None
         self.codesig = None  # (dataoff, datasize)
+        self.slots = {}      # GOT slot offset (in its segment) -> bound symbol
         self.dyld_info = None
         off = 32
         end = 32 + self.sizeofcmds
@@ -216,12 +231,49 @@ class Image:
         if bind_size:
             raw = self.data[bind_off:bind_off + bind_size]
             ords = [n for c, n in self.dylibs if c == LC_LOAD_DYLIB]
-            for ordinal, sym, _btype in parse_bind(raw):
+            self.slots = {}
+            for ordinal, sym, _btype in parse_bind(raw, self.slots):
                 dl = ords[ordinal - 1] if 0 < ordinal <= len(ords) else "?"
                 self.imports.append((dl, sym))
         if export_size:
             raw = self.data[export_off:export_off + export_size]
             self.exports = walk_export_trie(raw, 0, "")
+
+    def call_sites(self):
+        """Decode every `adrp x16, got; ldr x16, [x16, #o]; blr x16` triple in __text and return
+        [(pc, symbol)] where symbol is the libSystem symbol bound to that GOT slot."""
+        text = [s for g in self.segments for s in g["sections"]
+                if s["segname"] == "__TEXT" and s["sectname"] == "__text"]
+        data = [s for g in self.segments for s in g["sections"]
+                if s["segname"] == "__DATA" and s["sectname"] == "__got"]
+        if not text or not data:
+            raise CheckError("no __text or no __got section")
+        t = text[0]
+        got = data[0]
+        seg = [g for g in self.segments if g["segname"] == "__DATA"][0]
+        out = []
+        code = self.data[t["offset"]:t["offset"] + t["size"]]
+        for i in range(0, len(code) - 11, 4):
+            w0, w1, w2 = struct.unpack_from("<3I", code, i)
+            if (w0 & 0x9F00001F) != 0x90000010:
+                continue
+            if (w1 & 0xFFC003FF) != 0xF9400210 or w2 != 0xD63F0200:
+                continue
+            immlo = (w0 >> 29) & 3
+            immhi = (w0 >> 5) & 0x7FFFF
+            imm = (immhi << 2) | immlo
+            if imm & (1 << 20):
+                imm -= 1 << 21
+            pc = t["addr"] + i
+            page = (pc & ~0xFFF) + (imm << 12)
+            gva = page + (((w1 >> 10) & 0xFFF) << 3)
+            slot = gva - seg["vmaddr"]
+            if not (got["addr"] <= gva < got["addr"] + got["size"]):
+                raise CheckError("call at 0x%x: GOT address 0x%x outside __got" % (pc, gva))
+            if slot not in self.slots:
+                raise CheckError("call at 0x%x: GOT slot %d is not bound" % (pc, slot))
+            out.append((pc, self.slots[slot]))
+        return out
 
     def signature_problem(self):
         """Return None when the embedded ad-hoc signature is well-formed and its page hashes match."""
@@ -352,7 +404,16 @@ def main(argv):
         if sp is not None:
             print("FAIL %s: %s" % (argv[2], sp))
             return 1
-        print("OK %s: signature %s valid" % (argv[2], img.ident))
+        try:
+            calls = img.call_sites()
+        except CheckError as e:
+            print("FAIL %s: %s" % (argv[2], e))
+            return 1
+        counts = {}
+        for _pc, sym in calls:
+            counts[sym] = counts.get(sym, 0) + 1
+        print("OK %s: signature %s valid; libSystem calls %s" %
+              (argv[2], img.ident, ", ".join("%s x%d" % (k, counts[k]) for k in sorted(counts))))
         return 0
     if len(argv) == 4 and argv[1] == "compare":
         return cmd_compare(argv[2], argv[3])
