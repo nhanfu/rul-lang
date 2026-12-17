@@ -40,8 +40,8 @@ match becomes a 256-byte table). With declarations, data and the dump printer th
 stdout. It is a simple, non-optimizing code generator: every value and local lives in a stack
 slot, and each node loads its operands, computes, and stores its result. It covers the
 scalar core (i64, u8 and mask values; locals; Block, Loop, If, Else, Br, BrIf; functions and
-calls; growable regions; constant data; SysRead, SysWrite, SysExit, SysArgc, SysArgv) with
-the same trap exit codes as the Rust AOT backend (70 loop bound, 71 bounds, 72 division,
+calls; growable regions; constant data; SysRead, SysWrite, SysExit, SysArgc, SysArgv,
+SysOpenAt, SysClose, SysStat, SysClockGettime) with the same trap exit codes as the Rust AOT backend (70 loop bound, 71 bounds, 72 division,
 74 region allocation, 75 call depth or stack budget). Any other opcode stops with
 `ERR unsupported opcode <op> at node <index>` and exit code 2.
 
@@ -55,10 +55,23 @@ selfhost/check_x64.sh                            # fixpoint + behaviour checks
 compiles its own `.rl` to a fixpoint (stage 1 and stage 2 binaries are byte-identical), then
 runs every program in `selfhost/tests/x64` (with several argument lists) and the
 `perf`/`bench`/`examples` corpus both ways and compares stdout, stderr and exit code.
-Current result: 100 runs identical, 0 different; 31 corpus programs use opcodes not covered
-yet (f64 arenas, BrTable, CallIndirect, RegionMove, files, clock, sockets, channels, tasks, FFI).
+Current result: 124 runs identical, 0 different; 27 corpus programs use opcodes not covered
+yet (f64 arenas, BrTable, CallIndirect, RegionMove, sockets, channels, tasks, FFI).
 Binaries from this backend run about 2x slower than Rust AOT binaries on the reader and the
 backend itself.
+
+The system calls other than SysExit, SysArgc and SysArgv go through small runtime routines
+that every executable carries: `rt/sys.S` is their assembly source and `rt/mkblob.sh` turns it
+into the `K_RTSYS` byte string and the `RTE_*` entry offsets in `x64.rul` (the checked-in
+bytes are what the backend uses; GNU `as` is needed only to change the routines). They give
+the same results as the Rust AOT runtime, error codes included: per-program virtual file
+descriptors (1024 entries), capability checks (`FS_READ`, `FS_WRITE`, `STDIO`, `NET`), path
+copy and checks, `EINTR` retry. `tests/x64/files*.rul` cover the normal and error paths under
+four capability masks.
+
+`x64.rul` declares its functions with explicit ids that must follow the order of the `Func`
+definitions; after adding a function, `python3 selfhost/renumber.py selfhost/x64.rul` fixes
+the ids.
 
 ## `.rul` assembler
 
@@ -96,7 +109,8 @@ without arenas; i64, u8, mask and f64 scalars; locals; Block, Loop, If, Else, Br
 Call, CallArg, Return with FuncSig, region effect and proof window checks; region typestate
 (new, grow, load, store, free, lease, end lease, move, drop) with index proofs; constant data
 with segment and index proofs; link metadata (imports and exports); and SysArgc, SysArgv,
-SysRead, SysWrite, SysExit with their capability gates. Anything else (arenas, columns,
+SysRead, SysWrite, SysExit, SysOpenAt, SysClose, SysStat, SysClockGettime with their
+capability gates and CallArg forms. Anything else (arenas, columns,
 BrTable, CallIndirect, other system calls, channels, tasks, FFI, export_meta) stops with
 `ERR unsupported <what>` and exit code 2; a malformed image stops with exit code 3.
 
@@ -120,7 +134,8 @@ case.
 by the tools themselves. `bootstrap.sh` builds the assembler, the verifier and the backend
 from their Rul sources with the seeds (stage 1, not verified since the seeds have no
 verifier), then again with the stage 1 tools (stage 2, every image verified by the stage 1
-verifier), and checks that stage 1 and stage 2 are identical. It also writes `build/rulc`,
+verifier) and with the stage 2 tools (stage 3), and checks that stage 2 and stage 3 are
+identical. It also writes `build/rulc`,
 which compiles a program with the three tools (asm, then vfy, then x64):
 
 ```sh

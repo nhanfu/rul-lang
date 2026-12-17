@@ -5,7 +5,9 @@
 # Stage 1 builds the assembler, the verifier and the backend from source with the seeds
 # (the seeds have no verifier, so stage 1 images are not verified). Stage 2 builds all three
 # again with the stage 1 tools, now with every image going through the stage 1 verifier,
-# and checks that stage 1 and stage 2 are byte for byte the same. The tools land in
+# and stage 3 does the same with the stage 2 tools. Stage 2 and stage 3 must be byte for
+# byte the same (stage 1 can differ when the sources generate different code than the
+# seeds; selfhost/seed can then be refreshed from selfhost/build). The tools land in
 # selfhost/build. `selfhost/build/rulc prog.rul out` then compiles a program:
 # asm | vfy | x64.
 # Usage: selfhost/bootstrap.sh [seed_dir]
@@ -25,10 +27,11 @@ step() { # asm vfy x64 name stage -> $O/name.<stage>; vfy may be "-" (no verifie
 }
 for t in asm vfy x64; do step "$SEED/asm" - "$SEED/x64" $t s1; done
 for t in asm vfy x64; do step "$O/asm.s1" "$O/vfy.s1" "$O/x64.s1" $t s2; done
+for t in asm vfy x64; do step "$O/asm.s2" "$O/vfy.s2" "$O/x64.s2" $t s3; done
 for t in asm vfy x64; do
-  cmp -s "$O/$t.s1" "$O/$t.s2" || { echo "bootstrap: $t stage 1 and stage 2 differ"; exit 1; }
+  cmp -s "$O/$t.s2" "$O/$t.s3" || { echo "bootstrap: $t stage 2 and stage 3 differ"; exit 1; }
 done
-for t in asm vfy x64; do mv "$O/$t.s2" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.rl"; done
+for t in asm vfy x64; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
 cat > "$O/rulc" <<'SH'
 #!/bin/sh
 # rulc prog.rul out: compile a Rul program to an x86_64 Linux executable
@@ -44,4 +47,4 @@ trap 'rm -f "$T" "$V"' EXIT
 chmod +x "$2"
 SH
 chmod +x "$O/rulc"
-echo "bootstrap: ok, asm $(wc -c < "$O/asm") bytes, vfy $(wc -c < "$O/vfy") bytes, x64 $(wc -c < "$O/x64") bytes, stage 1 == stage 2"
+echo "bootstrap: ok, asm $(wc -c < "$O/asm") bytes, vfy $(wc -c < "$O/vfy") bytes, x64 $(wc -c < "$O/x64") bytes, stage 2 == stage 3"
