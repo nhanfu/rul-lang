@@ -219,7 +219,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   |---|---|---|---|
   | P0 hygiene | DONE | d7c29d0 | D2 and D5 applied; audit recorded above |
   | P1 M4 AArch64 | PARTIAL | (no change) | Structure: 12/12 rows OK. Execution: PENDING-CI (ubuntu-24.04-arm). NOT done: NEON columnar lowering (`v*.2d`, `fmla`, Ln/Exp, ReduceSum); the scalar backend has none |
-  | P2 M6 Windows | NOT DONE | eb9743e (groundwork) | `check_windows.sh` is red: 12 of 12 images are ELF, no PE writer. Missing: PE32+ writer, Win64 runtime (a Win64 port of `rt/sys.S`), `start_win` with UTF-16 argv, VirtualAlloc regions. SELFHOST_PE stays 0 |
+  | P2 M6 Windows | PENDING-CI (structure DONE) | 'selfhost: M6 PE32+ writer ...' (this branch, m6-pe) | `check_windows.sh` 12 of 12 structure OK (imports, sections, dirs, reloc, entry = oracle summaries). `check_windows_regions.sh` 2 of 2 OK. Execution needs `windows-latest` (`windows_run_ci.sh`): stdout, stderr, exit code vs golden/aarch64/out. Not done: `.dll` export (M7), SysRead/OpenAt/Stat/Clock/Close, columnar RCOL, channels, tasks, sockets, FFI on Windows; XMM6-15 save is not needed (the entry never returns) |
   | P3 M8 | DONE for the gate | de91b38 | m8-runtime merged (sockets, channels, tasks, FFI). `x64` 271 same, 0 different, 0 unsupported (was 249 / 22). `check_m8` 26 same. RUL50-40 is in the 271 |
   | P4 WP-mcp | PARTIAL | d9ec6ac | `check_mcp` 68 same, 0 different. Missing: T1-T10, T12, `resources/read`, `prompts/get`, JSON escapes. D-1 blocked: no spawn opcode. D-2 blocked: no path-taking tool yet, and no Rust confinement behaviour to take a golden from |
   | P5 WP-issue | PARTIAL | ea4c205, ca06381 | `check_issue` (no Rust) 53 same, 0 different, 10 unsupported. 9 need `gh` spawn, 1 needs `git` origin lookup. `err_no_origin` needs a directory check. `--file` needs P6. README written. The owner's `SysStat` item: there is no SysStat opcode; a directory check can use `SysOpenAt` with `O_DIRECTORY` |
@@ -230,7 +230,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   | P10 WP-verify, WP-cli | PARTIAL | 5a99548 | verifier: `check_vfy` mutants 693 same, 0 diff (was 692 + 1 unsupported). Rule 13 and opcodes 121/106/141: not covered by any golden here. CLI: 13 of 46 cases ported (`check_cli`). `new` needs a directory-create opcode (none). `link` is the linker, WP-shared (M7), out of scope |
   | P11 WP-bench, WP-tests | NOT STARTED | - | 37 `src/*_tests.rs` and 19 `tests/*.rs` remain. None converted in this run |
   | D1 CI | DONE as a file | (not pushed) | `selfhost/ci_final.yml.txt`: the x86-build job without the Rust install and `cargo build` steps. The workflow file itself is not pushed (token scope) |
-  | M9 | NOT READY | - | First failing item: P2 (M6). `check_windows.sh` red |
+  | M9 | NOT READY | - | P2 structure is green; blocked by the Windows execution run (PENDING-CI) and the open items above |
 
   CI runs still needed (owner): macOS (`macos-latest`, `selfhost/macos_run_ci.sh`), Windows
   (`windows-latest`, `selfhost/windows_run_ci.sh`; needs P2 first), ARM (`ubuntu-24.04-arm`,
