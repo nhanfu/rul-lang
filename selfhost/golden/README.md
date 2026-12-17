@@ -153,3 +153,8 @@ The asm check file list excludes `selfhost/x64/*` parts, which are not standalon
 ### reader row for the regenerated x64.rl
 
 `reader/cases.txt` row `asm/selfhost/x64.rl` set to 79b72299eae126bb14d6145b9035574daa07bff7a48446e5a23fb2b716ba44b4 (Rust dumper, readerdump), after the x64 golden was rebuilt.
+
+### asm goldens for the wasm backend and its tests (merged checkpoint)
+
+Added `asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl`, each the `rul build` image of the source
+(same method as regen.sh). `asm/SHA256SUMS` updated for these files.
