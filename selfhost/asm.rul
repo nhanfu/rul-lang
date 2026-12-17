@@ -10,7 +10,8 @@
 # 5 = constant data, 6 = string pool of symbol names, 7 = symbol hash table (4 words per
 # entry: key offset + 1, key length | namespace<<16 | generation<<24, value, hash),
 # 8 = tokens of the current line (start, end), 9 = link_meta entries, 10 = stderr message,
-# 11 = function signatures by function id (1 + arity | params<<8, 0 when undeclared).
+# 11 = function signatures by function id (1 + arity | params<<8, 0 when undeclared),
+# 12 = arena descriptors (4 words each: id, len, lane | mut<<8 | align<<16, initial version).
 #
 # Symbols of every kind share one table; a symbol's key is (namespace, generation, name).
 # Function-scoped names (node labels, local aliases) use the current generation, which
@@ -31,6 +32,7 @@ proof 9 rule=region_decl target=8 lo=0 hi=1048576 witness=i64:plain
 proof 10 rule=region_decl target=9 lo=0 hi=4194304 witness=u8:plain
 proof 11 rule=region_decl target=10 lo=0 hi=8192 witness=u8:plain
 proof 12 rule=region_decl target=11 lo=65536 hi=65536 witness=i64:plain
+proof 13 rule=region_decl target=12 lo=0 hi=65536 witness=i64:plain
 
 # globals (region 2)
 const G_LINE = 0
@@ -91,6 +93,7 @@ const G_RECCUR = 174
 const G_RECAL = 175
 const G_RECN = 176
 const G_RECOPEN = 177
+const G_NARENA = 178
 
 # operand slots: 6 operands (a, b, c, d, table, idx), 3 words each (kind, start, end);
 # kind 0 = absent, 1 = positional token, 2 = keyed (`a=...`) value
@@ -303,6 +306,15 @@ data seg 0 {
   K_HEX = "hex"
   K_EQ = "="
   K_US = "_"
+  K_A_LEN = "len"
+  K_A_LANE = "lane"
+  K_A_MUT = "mut"
+  K_A_ALIGN = "align"
+  K_A_VER = "ver"
+  K_TRUE = "true"
+  K_FALSE = "false"
+  K_E_ARENA = "bad arena directive"
+  K_E_ARENAID = "arena ids must count up from 0"
   K_WORDS = "\x07\x01\x00\x0aArenaInput\x07\x02\x00\x08ConstF64\x07\x03\x00\x0aArenaSlice\x07\x04\x00\x0bArenaMutate\x07\x05\x00\x08ConstI64\x07\x06\x00\x08LocalGet\x07\x07\x00\x08LocalSet\x07\x08\x00\x0cConstDataLen\x07\x09\x00\x0dConstDataLoad\x07\x10\x00\x03Add\x07\x11\x00\x03Sub\x07\x12\x00\x03Mul\x07\x13\x00\x03Div\x07\x14\x00\x05CmpGt\x07\x15\x00\x0aSelectZero\x07\x16\x00\x03Min\x07\x17\x00\x03Max\x07\x18\x00\x05CmpLt\x07\x19\x00\x05CmpEq\x07\x1a\x00\x03Abs\x07\x1b\x00\x04Sqrt\x07\x1c\x00\x05Floor\x07\x1d\x00\x04Ceil\x07\x1e\x00\x02Ln\x07\x1f\x00\x03Exp\x07 \x00\x0dFilterCompact\x07!\x00\x09ReduceSum\x07\x22\x00\x09ReduceMax\x07#\x00\x06Gather\x07$\x00\x09ReduceMin\x07%\x00\x07MaskAnd\x07&\x00\x06MaskOr\x07'\x00\x03Fma\x07(\x00\x07MaskNot\x07)\x00\x04Cast\x07*\x00\x06BitAnd\x07+\x00\x05BitOr\x07,\x00\x06BitXor\x07-\x00\x03Shl\x07.\x00\x04ShrU\x07/\x00\x03Rem\x070\x00\x0bRingEnqueue\x078\x00\x04ShrS\x079\x00\x06CmpLtU\x07@\x00\x0eAssertContract\x07P\x00\x05Block\x07Q\x00\x04Loop\x07R\x00\x02If\x07S\x00\x04Else\x07T\x00\x03End\x07U\x00\x02Br\x07V\x00\x04BrIf\x07W\x00\x04Func\x07X\x00\x06Return\x07Y\x00\x04Call\x07Z\x00\x07CallArg\x07[\x00\x07BrTable\x07\x5c\x00\x0cCallIndirect\x07`\x00\x09RegionNew\x07a\x00\x0aRegionGrow\x07b\x00\x09RegionLen\x07c\x00\x0aRegionLoad\x07d\x00\x0bRegionStore\x07e\x00\x0aRegionFree\x07f\x00\x0bRegionLease\x07g\x00\x0eRegionEndLease\x07h\x00\x0aRegionMove\x07i\x00\x0aRegionDrop\x07j\x00\x0cRegionColumn\x07k\x00\x11RegionColumnStore\x07p\x00\x07SysArgc\x07q\x00\x07SysArgv\x07r\x00\x09SysOpenAt\x07s\x00\x07SysRead\x07t\x00\x08SysWrite\x07u\x00\x08SysClose\x07v\x00\x07SysStat\x07w\x00\x0fSysClockGettime\x07x\x00\x07SysExit\x07y\x00\x09SysSocket\x07z\x00\x0dSysSetsockopt\x07{\x00\x07SysBind\x07|\x00\x09SysListen\x07}\x00\x09SysAccept\x07~\x00\x0aSysConnect\x07\x7f\x00\x0eSysGetsockname\x07\x80\x00\x09SysSendTo\x07\x81\x00\x0bSysRecvFrom\x07\x82\x00\x0eSysEpollCreate\x07\x83\x00\x0bSysEpollCtl\x07\x84\x00\x0cSysEpollWait\x07\x85\x00\x08ChanSend\x07\x86\x00\x0bChanTrySend\x07\x87\x00\x08ChanRecv\x07\x88\x00\x0bChanTryRecv\x07\x89\x00\x0bChanRecvVal\x07\x8a\x00\x09ChanClose\x07\x8b\x00\x0aSysEventfd\x07\x8c\x00\x0fChanBindEventfd\x07\x8d\x00\x09TaskSpawn\x07\x8e\x00\x08TaskJoin\x07\x8f\x00\x08TaskSelf\x07\x90\x00\x0bSysCpuCount\x07\x91\x00\x06FfiBuf\x07\x92\x00\x07FfiCall\x08\x11\x00\x05f64x1\x08\x11\x00\x03f64\x08\x11\x00\x06scalar\x08\x14\x00\x05f64x4\x08\x18\x00\x05f64x8\x08!\x00\x05i64x1\x08!\x00\x03i64\x08$\x00\x05i64x4\x08(\x00\x05i64x8\x081\x00\x06maskx1\x081\x00\x04bool\x084\x00\x06maskx4\x088\x00\x06maskx8\x08Q\x00\x04u8x1\x08Q\x00\x02u8\x08T\x00\x04u8x4\x08X\x00\x04u8x8\x09\x01\x00\x0cslice_bounds\x09\x01\x00\x0bSliceBounds\x09\x01\x00\x011\x09\x02\x00\x0dgather_bounds\x09\x02\x00\x13GatherIndexInBounds\x09\x02\x00\x012\x09\x03\x00\x09block_sig\x09\x03\x00\x08BlockSig\x09\x03\x00\x013\x09\x04\x00\x0aloop_bound\x09\x04\x00\x09LoopBound\x09\x04\x00\x014\x09\x05\x00\x08func_sig\x09\x05\x00\x07FuncSig\x09\x05\x00\x015\x09\x06\x00\x0bregion_decl\x09\x06\x00\x0aRegionDecl\x09\x06\x00\x016\x09\x07\x00\x16region_index_in_bounds\x09\x07\x00\x13RegionIndexInBounds\x09\x07\x00\x017\x09\x08\x00\x12func_region_effect\x09\x08\x00\x10FuncRegionEffect\x09\x08\x00\x018\x09\x09\x00\x0econst_data_seg\x09\x09\x00\x0cConstDataSeg\x09\x09\x00\x019\x09\x0a\x00\x14const_data_in_bounds\x09\x0a\x00\x11ConstDataInBounds\x09\x0a\x00\x0210\x09\x0b\x00\x0dbr_table_spec\x09\x0b\x00\x0bBrTableSpec\x09\x0b\x00\x0211\x09\x0c\x00\x0acall_table\x09\x0c\x00\x09CallTable\x09\x0c\x00\x0212\x09\x0d\x00\x09chan_decl\x09\x0d\x00\x08ChanDecl\x09\x0d\x00\x0213\x09\x0e\x00\x0ffunc_proof_base\x09\x0e\x00\x0dFuncProofBase\x09\x0e\x00\x0214\x0a\x00\x00\x04none\x0a\x00\x00\x04NONE\x0a\x00\x00\x08CAP_NONE\x0a\x01\x00\x08net_ring\x0a\x01\x00\x08NET_RING\x0a\x01\x00\x0cCAP_NET_RING\x0a\x02\x00\x0bstorage_dma\x0a\x02\x00\x0bSTORAGE_DMA\x0a\x02\x00\x0fCAP_STORAGE_DMA\x0a\x04\x00\x0cgpu_dispatch\x0a\x04\x00\x0cGPU_DISPATCH\x0a\x04\x00\x10CAP_GPU_DISPATCH\x0a\x08\x00\x07diverge\x0a\x08\x00\x07DIVERGE\x0a\x08\x00\x0bCAP_DIVERGE\x0a\x10\x00\x07fs_read\x0a\x10\x00\x07FS_READ\x0a\x10\x00\x0bCAP_FS_READ\x0a \x00\x08fs_write\x0a \x00\x08FS_WRITE\x0a \x00\x0cCAP_FS_WRITE\x0a@\x00\x03net\x0a@\x00\x03NET\x0a@\x00\x07CAP_NET\x0a\x80\x00\x05clock\x0a\x80\x00\x05CLOCK\x0a\x80\x00\x09CAP_CLOCK\x0a\x00\x01\x05stdio\x0a\x00\x01\x05STDIO\x0a\x00\x01\x09CAP_STDIO\x0a\x00\x02\x04task\x0a\x00\x02\x04TASK\x0a\x00\x02\x08CAP_TASK\x0a\x00\x04\x03ffi\x0a\x00\x04\x03FFI\x0a\x00\x04\x07CAP_FFI\x0b\x00\x00\x02l1\x0b\x00\x00\x0aAutoL1Tile\x0b\x01\x00\x04simd\x0b\x01\x00\x0aSimdStream\x0b\x01\x00\x06scalar\x0b\x01\x00\x06Scalar\x0b\x02\x00\x09multicore\x0b\x02\x00\x09MultiCore\x0b\x03\x00\x06gpudma\x0b\x03\x00\x06GpuDma\x0c\x00\x00\x05owned\x0c\x00\x00\x05Owned\x0c\x01\x00\x06leased\x0c\x01\x00\x06Leased\x0c\x02\x00\x05moved\x0c\x02\x00\x05Moved\x0d\x01\x00\x03f64\x0d\x01\x00\x03F64\x0d\x02\x00\x03i64\x0d\x02\x00\x03I64\x0d\x03\x00\x04bool\x0d\x03\x00\x08BoolMask\x0d\x03\x00\x04mask\x0d\x05\x00\x02u8\x0d\x05\x00\x02U8\x0e\x01\x00\x02fg\x0e\x02\x00\x03pol\x0e\x03\x00\x05proof\x0e\x04\x00\x03tok\x0e\x05\x00\x05const\x0e\x06\x00\x09const_i64\x0e\x07\x00\x01a\x0e\x08\x00\x01b\x0e\x09\x00\x01c\x0e\x0a\x00\x01d\x0e\x0b\x00\x05table\x0e\x0c\x00\x03idx\x0f\x01\x00\x05const\x0f\x02\x00\x06record\x0f\x03\x00\x07default\x0f\x04\x00\x05local\x0f\x05\x00\x03cap\x0f\x06\x00\x05arena\x0f\x07\x00\x04data\x0f\x08\x00\x0aconst_data\x0f\x09\x00\x09link_meta\x0f\x0a\x00\x06export\x0f\x0b\x00\x06import\x0f\x0c\x00\x08ffi_meta\x0f\x0d\x00\x03ffi\x0f\x0e\x00\x0bexport_meta\x0f\x0f\x00\x08c_export\x0f\x10\x00\x08br_table\x0f\x11\x00\x0acall_table\x0f\x12\x00\x04chan\x0f\x13\x00\x05proof\x0f\x14\x00\x12func_region_effect\x0f\x15\x00\x04node\x0f\x16\x00\x06output\x10\x01\x00\x04rule\x10\x02\x00\x06target\x10\x02\x00\x04func\x10\x03\x00\x02lo\x10\x04\x00\x04slot\x10\x05\x00\x04base\x10\x06\x00\x05slots\x10\x07\x00\x02hi\x10\x07\x00\x03pre\x10\x07\x00\x03len\x10\x08\x00\x07witness\x10\x08\x00\x04post\x11\x00\x00\x05plain\x11\x00\x00\x05Plain\x11\x01\x00\x05input\x11\x01\x00\x05Input\x11\x02\x00\x06output\x11\x02\x00\x06Output\x13\x01\x00\x04none\x13\x01\x00\x04None\x13\x01\x00\x04true\x13\x01\x00\x05false\x13\x01\x00\x04void\x13\x01\x00\x05owned\x13\x01\x00\x05Owned\x13\x01\x00\x06leased\x13\x01\x00\x06Leased\x13\x01\x00\x05moved\x13\x01\x00\x05Moved\x13\x01\x00\x03cap\x13\x01\x00\x05arena\x13\x01\x00\x04data\x13\x01\x00\x05const\x13\x01\x00\x06record\x13\x01\x00\x05proof\x13\x01\x00\x04node\x13\x01\x00\x06output\x13\x01\x00\x06export\x13\x01\x00\x06import\x13\x01\x00\x03ffi\x13\x01\x00\x08c_export\x13\x01\x00\x04chan\x13\x01\x00\x08br_table\x13\x01\x00\x0acall_table\x13\x01\x00\x0aconst_data\x13\x01\x00\x09link_meta\x13\x01\x00\x08ffi_meta\x13\x01\x00\x0bexport_meta\x13\x01\x00\x03i64\x13\x01\x00\x03I64\x13\x01\x00\x03f64\x13\x01\x00\x03F64\x13\x01\x00\x02u8\x13\x01\x00\x02U8\x13\x01\x00\x04mask\x13\x01\x00\x04Mask\x13\x01\x00\x04bool\x13\x01\x00\x04Bool\x13\x01\x00\x08BoolMask\x13\x01\x00\x05plain\x13\x01\x00\x05Plain\x13\x01\x00\x05input\x13\x01\x00\x05Input\x13\x01\x00\x06Output\x13\x01\x00\x06scalar\x13\x01\x00\x06region\x13\x01\x00\x06ptr_ro\x13\x01\x00\x07ptr_nul\x13\x01\x00\x07ptr_mut\x14\x00\x00\x06ptr_ro\x14\x00\x00\x05PtrRo\x14\x00\x00\x05ptrro\x14\x01\x00\x07ptr_nul\x14\x01\x00\x06PtrNul\x14\x01\x00\x06ptrnul\x14\x02\x00\x07ptr_mut\x14\x02\x00\x06PtrMut\x14\x02\x00\x06ptrmut\x15\x00\x00\x04func\x15\x01\x00\x06region\x15\x02\x00\x04chan\x16\x08\x00\x12func_region_effect\x16\x08\x00\x10FuncRegionEffect\x16\x0e\x00\x0ffunc_proof_base\x16\x0e\x00\x0dFuncProofBase\x00"
   K_OPINFO = "\x00\x00!\x15\xb1\x1a!\x18\x22\x17!\x1b!\x12\x22\x121\x132\x13\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x22\x00\x22\x00\x22\x00\x22\x00b\x00\x22\x00\x22\x00\x22\x00b\x00b\x00!\x18!\x18!\x18!\x18!\x18!\x18\x22\x00!\x18!\x18\x22\x00!\x18b\x00b\x00#\x0ba\x18!\x18\x22\x00\x22\x00\x22\x00\x22\x00\x22\x00\x22\x00!\x18\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x22\x00b\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00!\x18\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x000\x160\x16!\x19\x22\x10\x22\x10!\x16\x22\x191\x14!\x0f3\x0e$\x02\x22\x194\x01\x00\x00\x00\x00\x00\x00\x22\x17\x22\x17!\x16\x22\x17#\x0c!\x16!\x16!\x16\x22\x16!\x16\x22\x0d#\x0a\x00\x00\x00\x00\x00\x00\x00\x000\x16$\x03\x22\x19$\x03$\x03!\x19$\x07!\x19!\x19#\x05#\x05$\x03\x22\x00$\x06$\x03$\x03$\x03$\x03!\x19#\x05#\x04\x22\x11\x22\x11\x22\x16\x22\x160\x16!\x16\x22\x00\x22\x173\x0e!\x190\x160\x16$\x084\x09\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
 }
@@ -311,604 +323,613 @@ data seg 0 {
 
 export func as::mputc 0
 proof auto rule=func_sig target=as::mputc lo=1 hi=i64 witness=i64
-func_region_effect func=as::mputc slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::mputc slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::mstr 1
 proof auto rule=func_sig target=as::mstr lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::mstr slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::mstr slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::msrc 2
 proof auto rule=func_sig target=as::msrc lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::msrc slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::msrc slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::mdec 3
 proof auto rule=func_sig target=as::mdec lo=1 hi=i64 witness=i64
-func_region_effect func=as::mdec slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::mdec slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::fail 4
 proof auto rule=func_sig target=as::fail lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::fail slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::fail slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::fail_tok 5
 proof auto rule=func_sig target=as::fail_tok lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::fail_tok slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::fail_tok slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::src 6
 proof auto rule=func_sig target=as::src lo=1 hi=i64 witness=i64
-func_region_effect func=as::src slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::src slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::cd 7
 proof auto rule=func_sig target=as::cd lo=1 hi=i64 witness=i64
-func_region_effect func=as::cd slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::cd slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::str 8
 proof auto rule=func_sig target=as::str lo=1 hi=i64 witness=i64
-func_region_effect func=as::str slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::str slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::str_set 9
 proof auto rule=func_sig target=as::str_set lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::str_set slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::str_set slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::isws 10
 proof auto rule=func_sig target=as::isws lo=1 hi=i64 witness=i64
-func_region_effect func=as::isws slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::isws slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::isalnum 11
 proof auto rule=func_sig target=as::isalnum lo=1 hi=i64 witness=i64
-func_region_effect func=as::isalnum slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::isalnum slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::isdigit 12
 proof auto rule=func_sig target=as::isdigit lo=1 hi=i64 witness=i64
-func_region_effect func=as::isdigit slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::isdigit slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::hexval 13
 proof auto rule=func_sig target=as::hexval lo=1 hi=i64 witness=i64
-func_region_effect func=as::hexval slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::hexval slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::seq 14
 proof auto rule=func_sig target=as::seq lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::seq slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::seq slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::find_ch 15
 proof auto rule=func_sig target=as::find_ch lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::find_ch slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::find_ch slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::stage 16
 proof auto rule=func_sig target=as::stage lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::stage slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::stage slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::stage_cd 17
 proof auto rule=func_sig target=as::stage_cd lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::stage_cd slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::stage_cd slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::hkey 18
 proof auto rule=func_sig target=as::hkey lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::hkey slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::hkey slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::ht_find 19
 proof auto rule=func_sig target=as::ht_find lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::ht_find slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::ht_find slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::ht_get 20
 proof auto rule=func_sig target=as::ht_get lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::ht_get slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::ht_get slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::ht_put 21
 proof auto rule=func_sig target=as::ht_put lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::ht_put slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::ht_put slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::nsg 22
 proof auto rule=func_sig target=as::nsg lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::nsg slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::nsg slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::get 23
 proof auto rule=func_sig target=as::get lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::get slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::get slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::getg 24
 proof auto rule=func_sig target=as::getg lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::getg slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::getg slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::put 25
 proof auto rule=func_sig target=as::put lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::put slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::put slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::putg 26
 proof auto rule=func_sig target=as::putg lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::putg slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::putg slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::has 27
 proof auto rule=func_sig target=as::has lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::has slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::has slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::load_words 28
 proof auto rule=func_sig target=as::load_words lo=0 hi=0 witness=i64
-func_region_effect func=as::load_words slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::load_words slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::next_line 29
 proof auto rule=func_sig target=as::next_line lo=0 hi=0 witness=i64
-func_region_effect func=as::next_line slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::next_line slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::tokenize 30
 proof auto rule=func_sig target=as::tokenize lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::tokenize slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::tokenize slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::ts 31
 proof auto rule=func_sig target=as::ts lo=1 hi=i64 witness=i64
-func_region_effect func=as::ts slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::ts slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::te 32
 proof auto rule=func_sig target=as::te lo=1 hi=i64 witness=i64
-func_region_effect func=as::te slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::te slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::skipws 33
 proof auto rule=func_sig target=as::skipws lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::skipws slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::skipws slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::pdig 34
 proof auto rule=func_sig target=as::pdig lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::pdig slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::pdig slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::pu64 35
 proof auto rule=func_sig target=as::pu64 lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::pu64 slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::pu64 slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::phex_pfx 36
 proof auto rule=func_sig target=as::phex_pfx lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::phex_pfx slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::phex_pfx slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::pu64auto 37
 proof auto rule=func_sig target=as::pu64auto lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::pu64auto slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::pu64auto slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::pu32 38
 proof auto rule=func_sig target=as::pu32 lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::pu32 slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::pu32 slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::pu16 39
 proof auto rule=func_sig target=as::pu16 lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::pu16 slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::pu16 slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::pu8 40
 proof auto rule=func_sig target=as::pu8 lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::pu8 slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::pu8 slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::pi64 41
 proof auto rule=func_sig target=as::pi64 lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::pi64 slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::pi64 slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::pi64auto 42
 proof auto rule=func_sig target=as::pi64auto lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::pi64auto slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::pi64auto slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::cx 43
 proof auto rule=func_sig target=as::cx lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::cx slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::cx slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::cx_err 44
 proof auto rule=func_sig target=as::cx_err lo=0 hi=0 witness=i64
-func_region_effect func=as::cx_err slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::cx_err slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::cx_ws 45
 proof auto rule=func_sig target=as::cx_ws lo=0 hi=0 witness=i64
-func_region_effect func=as::cx_ws slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::cx_ws slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::cx_peek 46
 proof auto rule=func_sig target=as::cx_peek lo=0 hi=0 witness=i64
-func_region_effect func=as::cx_peek slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::cx_peek slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::cx_adv 47
 proof auto rule=func_sig target=as::cx_adv lo=0 hi=0 witness=i64
-func_region_effect func=as::cx_adv slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::cx_adv slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::cx_failed 48
 proof auto rule=func_sig target=as::cx_failed lo=0 hi=0 witness=i64
-func_region_effect func=as::cx_failed slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::cx_failed slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::cx_expr 49
 proof auto rule=func_sig target=as::cx_expr lo=1 hi=i64 witness=i64
-func_region_effect func=as::cx_expr slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::cx_expr slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::cx_term 50
 proof auto rule=func_sig target=as::cx_term lo=1 hi=i64 witness=i64
-func_region_effect func=as::cx_term slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::cx_term slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::mul_chk 51
 proof auto rule=func_sig target=as::mul_chk lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::mul_chk slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::mul_chk slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::cx_unary 52
 proof auto rule=func_sig target=as::cx_unary lo=1 hi=i64 witness=i64
-func_region_effect func=as::cx_unary slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::cx_unary slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::cx_primary 53
 proof auto rule=func_sig target=as::cx_primary lo=1 hi=i64 witness=i64
-func_region_effect func=as::cx_primary slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::cx_primary slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::cx_ident 54
 proof auto rule=func_sig target=as::cx_ident lo=0 hi=0 witness=i64
-func_region_effect func=as::cx_ident slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::cx_ident slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::cx_ulit 55
 proof auto rule=func_sig target=as::cx_ulit lo=0 hi=0 witness=i64
-func_region_effect func=as::cx_ulit slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::cx_ulit slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::dsched 56
 proof auto rule=func_sig target=as::dsched lo=0 hi=0 witness=i64
-func_region_effect func=as::dsched slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::dsched slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::push_raw 57
 proof auto rule=func_sig target=as::push_raw lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::push_raw slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::push_raw slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::rel 58
 proof auto rule=func_sig target=as::rel lo=1 hi=i64 witness=i64
-func_region_effect func=as::rel slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::rel slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::synth 59
 proof auto rule=func_sig target=as::synth lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::synth slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::synth slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::synth_const 60
 proof auto rule=func_sig target=as::synth_const lo=1 hi=i64 witness=i64
-func_region_effect func=as::synth_const slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::synth_const slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::exp_lane 61
 proof auto rule=func_sig target=as::exp_lane lo=1 hi=i64 witness=i64
-func_region_effect func=as::exp_lane slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::exp_lane slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::synth_lget 62
 proof auto rule=func_sig target=as::synth_lget lo=1 hi=i64 witness=i64
-func_region_effect func=as::synth_lget slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::synth_lget slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::lane_of 63
 proof auto rule=func_sig target=as::lane_of lo=1 hi=i64 witness=i64
-func_region_effect func=as::lane_of slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::lane_of slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::reset_lanes 64
 proof auto rule=func_sig target=as::reset_lanes lo=0 hi=0 witness=i64
-func_region_effect func=as::reset_lanes slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::reset_lanes slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::set_lane 65
 proof auto rule=func_sig target=as::set_lane lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::set_lane slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::set_lane slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::new_scope 66
 proof auto rule=func_sig target=as::new_scope lo=0 hi=0 witness=i64
-func_region_effect func=as::new_scope slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::new_scope slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::def_label 67
 proof auto rule=func_sig target=as::def_label lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::def_label slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::def_label slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::push_node 68
 proof auto rule=func_sig target=as::push_node lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::push_node slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::push_node slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::param_lanes 69
 proof auto rule=func_sig target=as::param_lanes lo=1 hi=i64 witness=i64
-func_region_effect func=as::param_lanes slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::param_lanes slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::op_set 70
 proof auto rule=func_sig target=as::op_set lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::op_set slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::op_set slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::op_kind 71
 proof auto rule=func_sig target=as::op_kind lo=1 hi=i64 witness=i64
-func_region_effect func=as::op_kind slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::op_kind slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::op_s 72
 proof auto rule=func_sig target=as::op_s lo=1 hi=i64 witness=i64
-func_region_effect func=as::op_s slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::op_s slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::op_e 73
 proof auto rule=func_sig target=as::op_e lo=1 hi=i64 witness=i64
-func_region_effect func=as::op_e slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::op_e slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::has_op 74
 proof auto rule=func_sig target=as::has_op lo=1 hi=i64 witness=i64
-func_region_effect func=as::has_op slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::has_op slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::op_is 75
 proof auto rule=func_sig target=as::op_is lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::op_is slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::op_is slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::need_op 76
 proof auto rule=func_sig target=as::need_op lo=1 hi=i64 witness=i64
-func_region_effect func=as::need_op slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::need_op slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::sym_active 77
 proof auto rule=func_sig target=as::sym_active lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::sym_active slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::sym_active slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::rsym 78
 proof auto rule=func_sig target=as::rsym lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::rsym slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::rsym slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::local_slot 79
 proof auto rule=func_sig target=as::local_slot lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::local_slot slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::local_slot slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::all_digits 80
 proof auto rule=func_sig target=as::all_digits lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::all_digits slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::all_digits slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::rval 81
 proof auto rule=func_sig target=as::rval lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::rval slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::rval slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::rv 82
 proof auto rule=func_sig target=as::rv lo=1 hi=i64 witness=i64
-func_region_effect func=as::rv slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::rv slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::chk16 83
 proof auto rule=func_sig target=as::chk16 lo=1 hi=i64 witness=i64
-func_region_effect func=as::chk16 slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::chk16 slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::rv16 84
 proof auto rule=func_sig target=as::rv16 lo=1 hi=i64 witness=i64
-func_region_effect func=as::rv16 slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::rv16 slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::ropt16 85
 proof auto rule=func_sig target=as::ropt16 lo=1 hi=i64 witness=i64
-func_region_effect func=as::ropt16 slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::ropt16 slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::imm32_try 86
 proof auto rule=func_sig target=as::imm32_try lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::imm32_try slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::imm32_try slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::imm32 87
 proof auto rule=func_sig target=as::imm32 lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::imm32 slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::imm32 slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::imm16 88
 proof auto rule=func_sig target=as::imm16 lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::imm16 slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::imm16 slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::imm32k 89
 proof auto rule=func_sig target=as::imm32k lo=1 hi=i64 witness=i64
-func_region_effect func=as::imm32k slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::imm32k slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::imm16k 90
 proof auto rule=func_sig target=as::imm16k lo=1 hi=i64 witness=i64
-func_region_effect func=as::imm16k slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::imm16k slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::symimm 91
 proof auto rule=func_sig target=as::symimm lo=1 hi=i64 witness=i64
-func_region_effect func=as::symimm slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::symimm slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::rfid 92
 proof auto rule=func_sig target=as::rfid lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::rfid slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::rfid slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::rfidk 93
 proof auto rule=func_sig target=as::rfidk lo=1 hi=i64 witness=i64
-func_region_effect func=as::rfidk slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::rfidk slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::pair 94
 proof auto rule=func_sig target=as::pair lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::pair slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::pair slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::ab 95
 proof auto rule=func_sig target=as::ab lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::ab slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::ab slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::opt_rv 96
 proof auto rule=func_sig target=as::opt_rv lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::opt_rv slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::opt_rv slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::opt_imm 97
 proof auto rule=func_sig target=as::opt_imm lo=1 hi=i64 witness=i64
-func_region_effect func=as::opt_imm slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::opt_imm slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::opt_none_rv 98
 proof auto rule=func_sig target=as::opt_none_rv lo=1 hi=i64 witness=i64
-func_region_effect func=as::opt_none_rv slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::opt_none_rv slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::opt_slot16 99
 proof auto rule=func_sig target=as::opt_slot16 lo=1 hi=i64 witness=i64
-func_region_effect func=as::opt_slot16 slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::opt_slot16 slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::f64v 100
 proof auto rule=func_sig target=as::f64v lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::f64v slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::f64v slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::opinfo 101
 proof auto rule=func_sig target=as::opinfo lo=1 hi=i64 witness=i64
-func_region_effect func=as::opinfo slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::opinfo slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::opclass 102
 proof auto rule=func_sig target=as::opclass lo=1 hi=i64 witness=i64
-func_region_effect func=as::opclass slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::opclass slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::tok_eq 103
 proof auto rule=func_sig target=as::tok_eq lo=1 hi=i64 witness=i64
-func_region_effect func=as::tok_eq slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::tok_eq slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::trim_s 104
 proof auto rule=func_sig target=as::trim_s lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::trim_s slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::trim_s slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::trim_e 105
 proof auto rule=func_sig target=as::trim_e lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::trim_e slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::trim_e slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::pre 106
 proof auto rule=func_sig target=as::pre lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::pre slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::pre slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::i64v 107
 proof auto rule=func_sig target=as::i64v lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::i64v slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::i64v slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::u8v 108
 proof auto rule=func_sig target=as::u8v lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::u8v slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::u8v slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::polv 109
 proof auto rule=func_sig target=as::polv lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::polv slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::polv slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::tokv 110
 proof auto rule=func_sig target=as::tokv lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::tokv slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::tokv slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::word0 111
 proof auto rule=func_sig target=as::word0 lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::word0 slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::word0 slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::sched 112
 proof auto rule=func_sig target=as::sched lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::sched slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::sched slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::clear_ops 113
 proof auto rule=func_sig target=as::clear_ops lo=0 hi=0 witness=i64
-func_region_effect func=as::clear_ops slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::clear_ops slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::lane_scan 114
 proof auto rule=func_sig target=as::lane_scan lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::lane_scan slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::lane_scan slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::node_body 115
 proof auto rule=func_sig target=as::node_body lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::node_body slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::node_body slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::dtok 116
 proof auto rule=func_sig target=as::dtok lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::dtok slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::dtok slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::map_pos 117
 proof auto rule=func_sig target=as::map_pos lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::map_pos slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::map_pos slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::call_paren 118
 proof auto rule=func_sig target=as::call_paren lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::call_paren slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::call_paren slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::clear_cattr 119
 proof auto rule=func_sig target=as::clear_cattr lo=0 hi=0 witness=i64
-func_region_effect func=as::clear_cattr slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::clear_cattr slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::set_attr 120
 proof auto rule=func_sig target=as::set_attr lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::set_attr slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::set_attr slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::split_args 121
 proof auto rule=func_sig target=as::split_args lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::split_args slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::split_args slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::add_arg 122
 proof auto rule=func_sig target=as::add_arg lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::add_arg slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::add_arg slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::setb 123
 proof auto rule=func_sig target=as::setb lo=1 hi=i64 witness=i64
-func_region_effect func=as::setb slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::setb slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::req 124
 proof auto rule=func_sig target=as::req lo=1 hi=i64 witness=i64
-func_region_effect func=as::req slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::req slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::is_none 125
 proof auto rule=func_sig target=as::is_none lo=1 hi=i64 witness=i64
-func_region_effect func=as::is_none slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::is_none slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::opt_imm32 126
 proof auto rule=func_sig target=as::opt_imm32 lo=1 hi=i64 witness=i64
-func_region_effect func=as::opt_imm32 slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::opt_imm32 slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::opt_val 127
 proof auto rule=func_sig target=as::opt_val lo=1 hi=i64 witness=i64
-func_region_effect func=as::opt_val slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::opt_val slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::opt_symimm 128
 proof auto rule=func_sig target=as::opt_symimm lo=1 hi=i64 witness=i64
-func_region_effect func=as::opt_symimm slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::opt_symimm slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::opt_fid 129
 proof auto rule=func_sig target=as::opt_fid lo=1 hi=i64 witness=i64
-func_region_effect func=as::opt_fid slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::opt_fid slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::resolve 130
 proof auto rule=func_sig target=as::resolve lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::resolve slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::resolve slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::ffimode 131
 proof auto rule=func_sig target=as::ffimode lo=1 hi=i64 witness=i64
-func_region_effect func=as::ffimode slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::ffimode slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::res_callarg 132
 proof auto rule=func_sig target=as::res_callarg lo=1 hi=i64 witness=i64
-func_region_effect func=as::res_callarg slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::res_callarg slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 export func as::res_elseend 133
 proof auto rule=func_sig target=as::res_elseend lo=0 hi=0 witness=i64
-func_region_effect func=as::res_elseend slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::tok_is 134
+func_region_effect func=as::res_elseend slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::arena_bool 134
+proof auto rule=func_sig target=as::arena_bool lo=2 hi=i64,i64 witness=i64
+func_region_effect func=as::arena_bool slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::dir_arena 135
+proof auto rule=func_sig target=as::dir_arena lo=0 hi=0 witness=i64
+func_region_effect func=as::dir_arena slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::ins_arenas 136
+proof auto rule=func_sig target=as::ins_arenas lo=2 hi=i64,i64 witness=i64
+func_region_effect func=as::ins_arenas slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::tok_is 137
 proof auto rule=func_sig target=as::tok_is lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::tok_is slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::sfx_key 135
+func_region_effect func=as::tok_is slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::sfx_key 138
 proof auto rule=func_sig target=as::sfx_key lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::sfx_key slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::has_sfx 136
+func_region_effect func=as::sfx_key slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::has_sfx 139
 proof auto rule=func_sig target=as::has_sfx lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::has_sfx slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::put_sfx 137
+func_region_effect func=as::has_sfx slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::put_sfx 140
 proof auto rule=func_sig target=as::put_sfx lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::put_sfx slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::is_ident 138
+func_region_effect func=as::put_sfx slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::is_ident 141
 proof auto rule=func_sig target=as::is_ident lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::is_ident slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::new_const_name 139
+func_region_effect func=as::is_ident slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::new_const_name 142
 proof auto rule=func_sig target=as::new_const_name lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::new_const_name slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::dir_const 140
+func_region_effect func=as::new_const_name slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::dir_const 143
 proof auto rule=func_sig target=as::dir_const lo=0 hi=0 witness=i64
-func_region_effect func=as::dir_const slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::dir_default 141
+func_region_effect func=as::dir_const slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::dir_default 144
 proof auto rule=func_sig target=as::dir_default lo=0 hi=0 witness=i64
-func_region_effect func=as::dir_default slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::dir_local 142
+func_region_effect func=as::dir_default slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::dir_local 145
 proof auto rule=func_sig target=as::dir_local lo=0 hi=0 witness=i64
-func_region_effect func=as::dir_local slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::dir_cap 143
+func_region_effect func=as::dir_local slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::dir_cap 146
 proof auto rule=func_sig target=as::dir_cap lo=0 hi=0 witness=i64
-func_region_effect func=as::dir_cap slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::dir_output 144
+func_region_effect func=as::dir_cap slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::dir_output 147
 proof auto rule=func_sig target=as::dir_output lo=0 hi=0 witness=i64
-func_region_effect func=as::dir_output slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::dir_link 145
+func_region_effect func=as::dir_output slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::dir_link 148
 proof auto rule=func_sig target=as::dir_link lo=1 hi=i64 witness=i64
-func_region_effect func=as::dir_link slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::lnk_put 146
+func_region_effect func=as::dir_link slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::lnk_put 149
 proof auto rule=func_sig target=as::lnk_put lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::lnk_put slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::link_name_ok 147
+func_region_effect func=as::lnk_put slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::link_name_ok 150
 proof auto rule=func_sig target=as::link_name_ok lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::link_name_ok slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::srcx 148
+func_region_effect func=as::link_name_ok slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::srcx 151
 proof auto rule=func_sig target=as::srcx lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::srcx slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::rec_key 149
+func_region_effect func=as::srcx slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::rec_key 152
 proof auto rule=func_sig target=as::rec_key lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::rec_key slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::rec_ty 150
+func_region_effect func=as::rec_key slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::rec_ty 153
 proof auto rule=func_sig target=as::rec_ty lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::rec_ty slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::rec_put 151
+func_region_effect func=as::rec_ty slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::rec_put 154
 proof auto rule=func_sig target=as::rec_put lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::rec_put slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::rec_has 152
+func_region_effect func=as::rec_put slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::rec_has 155
 proof auto rule=func_sig target=as::rec_has lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::rec_has slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::rec_fields 153
+func_region_effect func=as::rec_has slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::rec_fields 156
 proof auto rule=func_sig target=as::rec_fields lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::rec_fields slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::rec_body 154
+func_region_effect func=as::rec_fields slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::rec_body 157
 proof auto rule=func_sig target=as::rec_body lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::rec_body slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::dir_record 155
+func_region_effect func=as::rec_body slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::dir_record 158
 proof auto rule=func_sig target=as::dir_record lo=0 hi=0 witness=i64
-func_region_effect func=as::dir_record slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::cd_put 156
+func_region_effect func=as::dir_record slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::cd_put 159
 proof auto rule=func_sig target=as::cd_put lo=1 hi=i64 witness=i64
-func_region_effect func=as::cd_put slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::proof_push 157
+func_region_effect func=as::cd_put slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::proof_push 160
 proof auto rule=func_sig target=as::proof_push lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::proof_push slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::hw 158
+func_region_effect func=as::proof_push slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::hw 161
 proof auto rule=func_sig target=as::hw lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::hw slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::skip_sep 159
+func_region_effect func=as::hw slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::skip_sep 162
 proof auto rule=func_sig target=as::skip_sep lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::skip_sep slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::scan_quote 160
+func_region_effect func=as::skip_sep slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::scan_quote 163
 proof auto rule=func_sig target=as::scan_quote lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::scan_quote slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::put_string 161
+func_region_effect func=as::scan_quote slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::put_string 164
 proof auto rule=func_sig target=as::put_string lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::put_string slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::esc_val 162
+func_region_effect func=as::put_string slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::esc_val 165
 proof auto rule=func_sig target=as::esc_val lo=1 hi=i64 witness=i64
-func_region_effect func=as::esc_val slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::put_hex 163
+func_region_effect func=as::esc_val slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::put_hex 166
 proof auto rule=func_sig target=as::put_hex lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::put_hex slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::dir_data 164
+func_region_effect func=as::put_hex slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::dir_data 167
 proof auto rule=func_sig target=as::dir_data lo=0 hi=0 witness=i64
-func_region_effect func=as::dir_data slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::seg_chunk 165
+func_region_effect func=as::dir_data slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::seg_chunk 168
 proof auto rule=func_sig target=as::seg_chunk lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::seg_chunk slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::cd_u32 166
+func_region_effect func=as::seg_chunk slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::cd_u32 169
 proof auto rule=func_sig target=as::cd_u32 lo=1 hi=i64 witness=i64
-func_region_effect func=as::cd_u32 slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::table_list 167
+func_region_effect func=as::cd_u32 slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::table_list 170
 proof auto rule=func_sig target=as::table_list lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::table_list slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::dir_br_table 168
+func_region_effect func=as::table_list slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::dir_br_table 171
 proof auto rule=func_sig target=as::dir_br_table lo=0 hi=0 witness=i64
-func_region_effect func=as::dir_br_table slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::dir_call_table 169
+func_region_effect func=as::dir_br_table slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::dir_call_table 172
 proof auto rule=func_sig target=as::dir_call_table lo=0 hi=0 witness=i64
-func_region_effect func=as::dir_call_table slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::u32auto 170
+func_region_effect func=as::dir_call_table slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::u32auto 173
 proof auto rule=func_sig target=as::u32auto lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::u32auto slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::is_none_txt 171
+func_region_effect func=as::u32auto slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::is_none_txt 174
 proof auto rule=func_sig target=as::is_none_txt lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::is_none_txt slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::elem 172
+func_region_effect func=as::is_none_txt slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::elem 175
 proof auto rule=func_sig target=as::elem lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::elem slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::rstate 173
+func_region_effect func=as::elem slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::rstate 176
 proof auto rule=func_sig target=as::rstate lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::rstate slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::valid_elem 174
+func_region_effect func=as::rstate slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::valid_elem 177
 proof auto rule=func_sig target=as::valid_elem lo=1 hi=i64 witness=i64
-func_region_effect func=as::valid_elem slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::record_sig 175
+func_region_effect func=as::valid_elem slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::record_sig 178
 proof auto rule=func_sig target=as::record_sig lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::record_sig slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::proof_line 176
+func_region_effect func=as::record_sig slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::proof_line 179
 proof auto rule=func_sig target=as::proof_line lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::proof_line slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::kv_val 177
+func_region_effect func=as::proof_line slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::kv_val 180
 proof auto rule=func_sig target=as::kv_val lo=1 hi=i64 witness=i64
-func_region_effect func=as::kv_val slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::proof_target 178
+func_region_effect func=as::kv_val slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::proof_target 181
 proof auto rule=func_sig target=as::proof_target lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::proof_target slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::proof_hi 179
+func_region_effect func=as::proof_target slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::proof_hi 182
 proof auto rule=func_sig target=as::proof_hi lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::proof_hi slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::proof_wit 180
+func_region_effect func=as::proof_hi slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::proof_wit 183
 proof auto rule=func_sig target=as::proof_wit lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::proof_wit slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::fre_push 181
+func_region_effect func=as::proof_wit slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::fre_push 184
 proof auto rule=func_sig target=as::fre_push lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::fre_push slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::slot_ep 182
+func_region_effect func=as::fre_push slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::slot_ep 185
 proof auto rule=func_sig target=as::slot_ep lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::slot_ep slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::slot_list 183
+func_region_effect func=as::slot_ep slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::slot_list 186
 proof auto rule=func_sig target=as::slot_list lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::slot_list slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::find_dots 184
+func_region_effect func=as::slot_list slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::find_dots 187
 proof auto rule=func_sig target=as::find_dots lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::find_dots slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::constish 185
+func_region_effect func=as::find_dots slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::constish 188
 proof auto rule=func_sig target=as::constish lo=1 hi=i64 witness=i64
-func_region_effect func=as::constish slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::local_set 186
+func_region_effect func=as::constish slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::local_set 189
 proof auto rule=func_sig target=as::local_set lo=0 hi=0 witness=i64
-func_region_effect func=as::local_set slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::assigned 187
+func_region_effect func=as::local_set slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::assigned 190
 proof auto rule=func_sig target=as::assigned lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::assigned slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::do_line 188
+func_region_effect func=as::assigned slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::do_line 191
 proof auto rule=func_sig target=as::do_line lo=0 hi=0 witness=i64
-func_region_effect func=as::do_line slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::ob 189
+func_region_effect func=as::do_line slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::ob 192
 proof auto rule=func_sig target=as::ob lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::ob slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::o32 190
+func_region_effect func=as::ob slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::o32 193
 proof auto rule=func_sig target=as::o32 lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::o32 slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::o64 191
+func_region_effect func=as::o32 slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::o64 194
 proof auto rule=func_sig target=as::o64 lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::o64 slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::ins_nodes 192
+func_region_effect func=as::o64 slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::ins_nodes 195
 proof auto rule=func_sig target=as::ins_nodes lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::ins_nodes slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::ins_proofs 193
+func_region_effect func=as::ins_nodes slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::ins_proofs 196
 proof auto rule=func_sig target=as::ins_proofs lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::ins_proofs slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::ins_cdata 194
+func_region_effect func=as::ins_proofs slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::ins_cdata 197
 proof auto rule=func_sig target=as::ins_cdata lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::ins_cdata slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::ins_link 195
+func_region_effect func=as::ins_cdata slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::ins_link 198
 proof auto rule=func_sig target=as::ins_link lo=2 hi=i64,i64 witness=i64
-func_region_effect func=as::ins_link slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::fnv 196
+func_region_effect func=as::ins_link slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::fnv 199
 proof auto rule=func_sig target=as::fnv lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=as::fnv slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::fnv_sec 197
+func_region_effect func=as::fnv slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::fnv_sec 200
 proof auto rule=func_sig target=as::fnv_sec lo=4 hi=i64,i64,i64,i64 witness=i64
-func_region_effect func=as::fnv_sec slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::write_rl 198
+func_region_effect func=as::fnv_sec slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::write_rl 201
 proof auto rule=func_sig target=as::write_rl lo=0 hi=0 witness=i64
-func_region_effect func=as::write_rl slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
-export func as::main 199
+func_region_effect func=as::write_rl slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
+export func as::main 202
 proof auto rule=func_sig target=as::main lo=0 hi=0 witness=i64
-func_region_effect func=as::main slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=as::main slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 
 # ---------------------------------------------------------------- errors
 
@@ -4577,6 +4598,225 @@ End
 %a = Call as::rv(OP_A)
 _ = Call as::setb(1)
 End %a
+# ---------------------------------------------------------------- arena declarations
+
+# arena_bool(s, e): 1 for `true` or `1`, 0 for `false` or `0`, 2 for anything else
+Func as::arena_bool  # (2)
+$t = Call as::seq(%0, %1, K_TRUE.off, K_TRUE.len)
+$t1 = CmpEq $t 1
+If $t1
+  Return 1
+End
+$f = Call as::seq(%0, %1, K_FALSE.off, K_FALSE.len)
+$f1 = CmpEq $f 1
+If $f1
+  Return 0
+End
+$n = Call as::pu64auto(%0, %1)
+$ok = RegionLoad i64x1 2 G_OK
+$bad = CmpEq $ok 0
+If $bad
+  Return 2
+End
+$one = CmpEq $n 1
+If $one
+  Return 1
+End
+$zero = CmpEq $n 0
+If $zero
+  Return 0
+End
+End 2
+
+# dir_arena(): `arena <id> len=<N> [lane=<lane>] [mut=true|false] [align=<A>] [ver=<V>]`; the
+# id must be the next dense index. Stores four words in region 12: id, len,
+# lane | mut << 8 | align << 16, initial version (defaults: f64x8, immutable, 64, 1).
+Func as::dir_arena  # (0)
+local %t = 0
+%t = 0
+local %nt = 1
+%nt = 0
+local %s = 2
+%s = 0
+local %e = 3
+%e = 0
+local %p = 4
+%p = 0
+local %vs = 5
+%vs = 0
+local %id = 6
+%id = 0
+local %len = 7
+%len = 0
+local %lane = 8
+%lane = 0
+local %mut = 9
+%mut = 0
+local %al = 10
+%al = 0
+local %ver = 11
+%ver = 0
+local %b = 12
+%b = 0
+%nt = RegionLoad i64x1 2 G_NT
+$few = CmpLt %nt 3
+If $few
+  _ = Call as::fail(K_E_ARENA.off, K_E_ARENA.len)
+End
+%s = Call as::ts(1)
+%e = Call as::te(1)
+%id = Call as::pu64auto(%s, %e)
+$idok = RegionLoad i64x1 2 G_OK
+$idmiss = CmpEq $idok 0
+If $idmiss
+  _ = Call as::fail_tok(K_E_ARENA.off, K_E_ARENA.len, %s, %e)
+End
+$nar = RegionLoad i64x1 2 G_NARENA
+$dense = CmpEq %id $nar
+$notdense = MaskNot $dense
+If $notdense
+  _ = Call as::fail_tok(K_E_ARENAID.off, K_E_ARENAID.len, %s, %e)
+End
+%len = -1
+%lane = 24
+%mut = 0
+%al = 64
+%ver = 1
+%t = 2
+Block
+Loop
+$done = CmpEq %t %nt
+BrIf $done 1
+%s = Call as::ts(%t)
+%e = Call as::te(%t)
+%p = Call as::find_ch(%s, %e, 61)
+$nokv = CmpLt %p 0
+If $nokv
+  _ = Call as::fail_tok(K_E_ARENA.off, K_E_ARENA.len, %s, %e)
+End
+%vs = Add %p 1
+$k1 = Call as::seq(%s, %p, K_A_LEN.off, K_A_LEN.len)
+$h1 = CmpEq $k1 1
+If $h1
+  %len = Call as::pu64auto(%vs, %e)
+  $ok1 = RegionLoad i64x1 2 G_OK
+  $bad1 = CmpEq $ok1 0
+  $big1 = CmpLt 4294967295 %len
+  $fail1 = MaskOr $bad1 $big1
+  If $fail1
+    _ = Call as::fail_tok(K_E_ARENA.off, K_E_ARENA.len, %s, %e)
+  End
+End
+$k2 = Call as::seq(%s, %p, K_A_LANE.off, K_A_LANE.len)
+$h2 = CmpEq $k2 1
+If $h2
+  %lane = Call as::get(NS_LANE, %vs, %e)
+  $ok2 = RegionLoad i64x1 2 G_OK
+  $bad2 = CmpEq $ok2 0
+  If $bad2
+    _ = Call as::fail_tok(K_E_ARENA.off, K_E_ARENA.len, %s, %e)
+  End
+End
+$k3 = Call as::seq(%s, %p, K_A_MUT.off, K_A_MUT.len)
+$h3 = CmpEq $k3 1
+If $h3
+  %mut = Call as::arena_bool(%vs, %e)
+  $bad3 = CmpLt 1 %mut
+  If $bad3
+    _ = Call as::fail_tok(K_E_ARENA.off, K_E_ARENA.len, %s, %e)
+  End
+End
+$k4 = Call as::seq(%s, %p, K_A_ALIGN.off, K_A_ALIGN.len)
+$h4 = CmpEq $k4 1
+If $h4
+  %al = Call as::pu16(%vs, %e)
+  $ok4 = RegionLoad i64x1 2 G_OK
+  $bad4 = CmpEq $ok4 0
+  If $bad4
+    _ = Call as::fail_tok(K_E_ARENA.off, K_E_ARENA.len, %s, %e)
+  End
+End
+$k5 = Call as::seq(%s, %p, K_A_VER.off, K_A_VER.len)
+$h5 = CmpEq $k5 1
+If $h5
+  %ver = Call as::pu16(%vs, %e)
+  $ok5 = RegionLoad i64x1 2 G_OK
+  $bad5 = CmpEq $ok5 0
+  If $bad5
+    _ = Call as::fail_tok(K_E_ARENA.off, K_E_ARENA.len, %s, %e)
+  End
+End
+$known1 = MaskOr $h1 $h2
+$known2 = MaskOr $h3 $h4
+$known3 = MaskOr $known1 $known2
+$known = MaskOr $known3 $h5
+$unknown = MaskNot $known
+If $unknown
+  _ = Call as::fail_tok(K_E_ARENA.off, K_E_ARENA.len, %s, %e)
+End
+%t = Add %t 1
+Br 0
+End
+End
+$nolen = CmpLt %len 0
+If $nolen
+  _ = Call as::fail_tok(K_E_ARENA.off, K_E_ARENA.len, %s, %e)
+End
+$cap = RegionLen 12
+%b = Shl %id 2
+$need = Add %b 4
+$short = CmpLt $cap $need
+If $short
+  _ = RegionGrow 12 65536
+End
+$m8 = Shl %mut 8
+$a16 = Shl %al 16
+$w2a = BitOr %lane $m8
+$w2 = BitOr $w2a $a16
+RegionStore i64x1 12 %b %id
+$b1 = Add %b 1
+RegionStore i64x1 12 $b1 %len
+$b2 = Add %b 2
+RegionStore i64x1 12 $b2 $w2
+$b3 = Add %b 3
+RegionStore i64x1 12 $b3 %ver
+$n1 = Add %id 1
+RegionStore i64x1 2 G_NARENA $n1
+End 0
+
+# ins_arenas(i, n): the `n` arena descriptors (16 bytes each, as in `ArenaDescriptor::to_bytes`)
+# from region 12 to output offset `i`
+Func as::ins_arenas  # (2)
+local %k = 2
+%k = 0
+%k = 0
+Block
+Loop
+$done = CmpEq %k %1
+BrIf $done 1
+$b = Shl %k 2
+$w0 = RegionLoad i64x1 12 $b
+$b1 = Add $b 1
+$w1 = RegionLoad i64x1 12 $b1
+$b2 = Add $b 2
+$w2 = RegionLoad i64x1 12 $b2
+$b3 = Add $b 3
+$w3 = RegionLoad i64x1 12 $b3
+$o = Shl %k 4
+$i = Add %0 $o
+_ = Call as::o32($i, $w0)
+$i1 = Add $i 4
+_ = Call as::o32($i1, $w1)
+$i2 = Add $i 8
+_ = Call as::o32($i2, $w2)
+$i3 = Add $i 12
+_ = Call as::o32($i3, $w3)
+%k = Add %k 1
+Br 0
+End
+End
+End 0
+
 # ---------------------------------------------------------------- directives
 
 # tok_is(t, off, len): 1 when token `t` equals the constant bytes
@@ -6972,6 +7212,11 @@ If $isd
     _ = Call as::dir_br_table()
     Return 0
   End
+  $darn = CmpEq %d D_ARENA
+  If $darn
+    _ = Call as::dir_arena()
+    Return 0
+  End
   $dct = CmpEq %d D_CALLTABLE
   If $dct
     _ = Call as::dir_call_table()
@@ -7241,7 +7486,10 @@ local %out = 8
 %out = 0
 local %v1 = 9
 %v1 = 0
+local %na = 10
+%na = 0
 %np = RegionLoad i64x1 2 G_NP
+%na = RegionLoad i64x1 2 G_NARENA
 %nn = RegionLoad i64x1 2 G_NN
 %cdl = RegionLoad i64x1 2 G_CDL
 %ln = RegionLoad i64x1 2 G_LNKN
@@ -7286,7 +7534,8 @@ If $ho
     End
   End
 End
-$pn = Add %np %nn
+$pn0 = Add %np %nn
+$pn = Add $pn0 %na
 $fr = Shl $pn 4
 $t0 = Add 64 $fr
 $t1 = Add $t0 %cdl
@@ -7305,7 +7554,7 @@ $mag = BitOr 1 $minor
 _ = Call as::o32(4, $mag)
 $cap = RegionLoad i64x1 2 G_CAP
 _ = Call as::o64(16, $cap)
-_ = Call as::o32(24, 0)
+_ = Call as::o32(24, %na)
 _ = Call as::o32(28, %np)
 _ = Call as::o32(32, %nn)
 _ = Call as::o32(36, %out)
@@ -7316,6 +7565,9 @@ _ = Call as::o32(52, 0)
 _ = Call as::o64(56, 0)
 # sections
 %p = 64
+_ = Call as::ins_arenas(64, %na)
+$ab = Shl %na 4
+%p = Add %p $ab
 $pw = Shl %np 1
 _ = Call as::ins_proofs(%p, $pw)
 $pb = Shl %np 4
