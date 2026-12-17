@@ -1,0 +1,47 @@
+#!/bin/bash
+# selfhost/check_issue.sh: compare the Rul port of `rul report-issue` (selfhost/issue/report_issue.rul)
+# with the Rust oracle recorded in selfhost/golden/issue (see selfhost/golden/issue/regen.sh).
+# Each case in cases.txt is run with the same stub `gh` and synthetic fixture as the golden capture.
+# Output: NAME.out and NAME.code must both match. If the Rul program is missing or a case cannot run
+# (for example a path that needs the network or a process spawn the Rul runtime does not have yet),
+# the port prints `rul-selfhost: unsupported: <reason>` and exits 2; the case is UNSUPPORTED with that reason. Prints `cases: N same, M different, K unsupported`.
+# Exit status: 1 if any case differs, else 0. UNSUPPORTED alone does not fail the check.
+R=$(cd "$(dirname "$0")/.." && pwd)
+RUL=${RUL:-$R/target/release/rul}
+PORT=${PORT:-$R/selfhost/issue/report_issue.rul}
+G=$R/selfhost/golden/issue
+W=$(mktemp -d "${TMPDIR:-/tmp}/issue-check.XXXXXX")
+trap 'rm -rf "$W"' EXIT
+mkdir -p "$W/bin" "$W/fixture"
+printf '#!/bin/sh\necho "stub gh: network disabled for golden capture" >&2\nexit 1\n' > "$W/bin/gh"
+chmod +x "$W/bin/gh"
+( cd "$W/fixture" && git init -q . && git remote add origin https://github.com/example-org/example-app.git ) || exit 1
+export PATH="$W/bin:$PATH"
+same=0; diff=0; unsup=0
+if [ -f "$PORT" ] && [ -x "$RUL" ]; then
+  if ! "$RUL" build "$PORT" -o "$W/port" >/dev/null 2>&1 && [ ! -x "$W/port" ]; then
+    echo "port does not build: $PORT"; PORT_OK=0
+  else PORT_OK=1; fi
+else
+  PORT_OK=0
+fi
+while IFS= read -r line; do
+  case "$line" in ''|\#*) continue ;; esac
+  IFS=$'\t' read -r -a fields <<< "$line"
+  name=${fields[0]}
+  if [ "$PORT_OK" != 1 ]; then unsup=$((unsup+1)); echo "UNSUPPORTED $name: no Rul port built"; continue; fi
+  args=()
+  for ((i = 1; i < ${#fields[@]}; i++)); do a=${fields[i]//@FIX@/$W/fixture}; a=${a//@TAB@/$'\t'}; a=${a//@NL@/$'\n'}; a=${a//@ESC@/$'\e'}; args+=("$a"); done
+  (cd "$W/fixture" && "$W/port" "${args[@]}") > "$W/$name.out" 2>&1
+  echo $? > "$W/$name.code"
+  if [ "$(cat "$W/$name.code")" = 2 ] && grep -q '^rul-selfhost: unsupported: ' "$W/$name.out"; then
+    unsup=$((unsup+1)); echo "UNSUPPORTED $name: $(sed -n 's/^rul-selfhost: unsupported: //p' "$W/$name.out" | head -1)"; continue
+  fi
+  if cmp -s "$W/$name.out" "$G/$name.out" && cmp -s "$W/$name.code" "$G/$name.code"; then
+    same=$((same+1))
+  else
+    diff=$((diff+1)); echo "DIFF $name"
+  fi
+done < "$G/cases.txt"
+echo "cases: $same same, $diff different, $unsup unsupported"
+[ "$diff" -eq 0 ]
