@@ -31,7 +31,7 @@ while IFS= read -r line; do
   name=${fields[0]}
   if [ "$PORT_OK" != 1 ]; then unsup=$((unsup+1)); echo "UNSUPPORTED $name: no Rul port built"; continue; fi
   args=()
-  for ((i = 1; i < ${#fields[@]}; i++)); do args+=("${fields[i]//@FIX@/$W/fixture}"); done
+  for ((i = 1; i < ${#fields[@]}; i++)); do a=${fields[i]//@FIX@/$W/fixture}; a=${a//@TAB@/$'\t'}; a=${a//@NL@/$'\n'}; a=${a//@ESC@/$'\e'}; args+=("$a"); done
   (cd "$W/fixture" && "$W/port" "${args[@]}") > "$W/$name.out" 2>&1
   echo $? > "$W/$name.code"
   if [ "$(cat "$W/$name.code")" = 2 ] && grep -q '^rul-selfhost: unsupported: ' "$W/$name.out"; then

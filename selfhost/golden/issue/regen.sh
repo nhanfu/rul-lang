@@ -23,7 +23,7 @@ while IFS= read -r line; do
   IFS=$'\t' read -r -a fields <<< "$line"
   name=${fields[0]}
   args=()
-  for ((i = 1; i < ${#fields[@]}; i++)); do args+=("${fields[i]//@FIX@/$W/fixture}"); done
+  for ((i = 1; i < ${#fields[@]}; i++)); do a=${fields[i]//@FIX@/$W/fixture}; a=${a//@TAB@/$'\t'}; a=${a//@NL@/$'\n'}; a=${a//@ESC@/$'\e'}; args+=("$a"); done
   (cd "$W/fixture" && "$RUL" report-issue "${args[@]}") > "$G/$name.out" 2>&1
   echo $? > "$G/$name.code"
   n=$((n+1))
