@@ -3,7 +3,7 @@
 #
 # 1. Builds selfhost/x64.rul with an existing `rul` (stage 0).
 # 2. Fixpoint: x64 compiles its own .rl; that binary compiles the .rl again; both must match.
-# 3. For every program in selfhost/tests/x64 and the perf/bench/examples corpus that the
+# 3. For every program in selfhost/tests/x64, selfhost/tests/col (with each data file) and the perf/bench/examples corpus that the
 #    stage 0 `rul` can build, runs the stage 0 binary and the x64-built binary with the same
 #    stdin and arguments; stdout, stderr and exit code must match. Programs that use opcodes
 #    the backend does not cover yet are counted as "unsupported".
@@ -33,6 +33,11 @@ run() { # file, stdin, args...
 }
 for f in "$ROOT"/selfhost/tests/x64/*.rul; do
   for args in "" "a" "a b" "abc defghijkl xy" "a b c d e"; do run "$f" in1 $args; done
+done
+# columnar (arena) programs: the data file is argv[1]; also a short file, a missing file and none
+for f in "$ROOT"/selfhost/tests/col/*.rul; do
+  for d in "$ROOT"/selfhost/tests/col/d*; do run "$f" in1 "$d"; done
+  run "$f" in1 nope; run "$f" in1
 done
 for f in $(cd "$ROOT" && find perf bench examples -name '*.rul' | sort); do run "$ROOT/$f" in1; done
 echo "programs: $ok same, $diff different, $unsup unsupported opcodes, $skip not buildable by stage 0"

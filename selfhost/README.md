@@ -42,8 +42,13 @@ slot, and each node loads its operands, computes, and stores its result. It cove
 scalar core (i64, u8 and mask values; locals; Block, Loop, If, Else, Br, BrIf; functions and
 calls; growable regions; constant data; SysRead, SysWrite, SysExit, SysArgc, SysArgv,
 SysOpenAt, SysClose, SysStat, SysClockGettime) with the same trap exit codes as the Rust AOT backend (70 loop bound, 71 bounds, 72 division,
-74 region allocation, 75 call depth or stack budget). Any other opcode stops with
-`ERR unsupported opcode <op> at node <index>` and exit code 2.
+74 region allocation, 75 call depth or stack budget). It also covers columnar programs (f64
+arenas with no functions): the binary maps the data file named by its first argument, runs
+an AVX2 loop of 4 lanes plus a scalar tail over the arena nodes (arithmetic, compares,
+masks, Fma, Sqrt, Floor, Ceil, Ln, Exp, FilterCompact, Gather, reductions, ArenaSlice,
+ArenaMutate, RingEnqueue, AssertContract) and writes the 8-byte f64 result, with the same exit
+codes as Rust (64 no argument, 66 bad file, 70 contract, 71 gather index). Any other opcode
+stops with `ERR unsupported opcode <op> at node <index>` and exit code 2.
 
 ```sh
 target/release/rul build selfhost/x64.rul        # stage 0, built by the Rust compiler
@@ -53,10 +58,11 @@ selfhost/check_x64.sh                            # fixpoint + behaviour checks
 
 `check_x64.sh` needs only an existing `rul` binary, no Rust build. It checks that the backend
 compiles its own `.rl` to a fixpoint (stage 1 and stage 2 binaries are byte-identical), then
-runs every program in `selfhost/tests/x64` (with several argument lists) and the
+runs every program in `selfhost/tests/x64` (with several argument lists), every program in
+`selfhost/tests/col` (with each data file there, a missing file and no argument) and the
 `perf`/`bench`/`examples` corpus both ways and compares stdout, stderr and exit code.
-Current result: 124 runs identical, 0 different; 27 corpus programs use opcodes not covered
-yet (f64 arenas, BrTable, CallIndirect, RegionMove, sockets, channels, tasks, FFI).
+Current result: 215 runs identical, 0 different; 16 corpus programs use opcodes not covered
+yet (f64 in functions, BrTable, CallIndirect, RegionMove, sockets, channels, tasks, FFI).
 Binaries from this backend run about 2x slower than Rust AOT binaries on the reader and the
 backend itself.
 
@@ -85,16 +91,17 @@ checked in, so building it needs neither the script nor Python.
 
 Supported: everything the selfhost sources and most of the corpus use (const, default, local,
 cap, data segments, export/import, proof, func_region_effect, node lines, `%x = ...`, call
-syntax, operand classes of every opcode). Not yet: `record`, `arena`, `br_table`, `call_table`,
-`chan`, `ffi`, `c_export`, raw section directives, and float constants.
+syntax, operand classes of every opcode, `arena`, and float constants correctly rounded like
+Rust's `str::parse::<f64>`, up to 768 significant digits). Not yet: `record`, `br_table`,
+`call_table`, `chan`, `ffi`, `c_export` and raw section directives.
 
 ```sh
-selfhost/check_asm.sh selfhost/*.rul selfhost/tests/x64/*.rul   # compare with the Rust packer
+selfhost/check_asm.sh selfhost/*.rul selfhost/tests/*/*.rul   # compare with the Rust packer
 ```
 
-Current result: identical `.rl` for all 18 selfhost files (the assembler included) and for all
-48 corpus files that avoid the directives above; the other 37 corpus files stop with a clear
-`unsupported directive` error.
+Current result: identical `.rl` for the selfhost files (the assembler included), the
+`tests/col` programs, 474 float literals (edge cases and random ones) and 56 corpus files; the
+other 17 corpus files stop with a clear `unsupported directive` error.
 
 ## Verifier
 
