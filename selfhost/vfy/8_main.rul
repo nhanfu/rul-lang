@@ -54,11 +54,10 @@ If $bad
 End
 End 0
 
-# arena_init(a): the initial version of arena `a` (the arena table lies after the header)
-Func vf::arena_init  # (1)
-$o = Mul %0 16
-$a = Add $o 76
-$v = Call vf::u32($a)
+# avw(a): the live state of arena `a` (region 2): live version + 65536 * mutable flag
+Func vf::avw  # (1)
+$i = Add %0 G_AVER
+$v = RegionLoad i64x1 2 $i
 End $v
 
 # arena_cnt(a) / arena_lane(a): element count (u32) and TypeLane byte of arena `a`
@@ -152,6 +151,23 @@ If $inside
     _ = Call vf::e_ftl(%0, $fid, $cnt)
   End
 End
+# check_active_func_frame: an opcode of the kernel list (K_KFRB) in a Func that is already a columnar
+# kernel fails; otherwise the Func is marked as holding a non-columnar op
+If $inside
+  $kq_op = RegionLoad i64x1 2 G_OP
+  $kq_ix = Add K_KFRB.off $kq_op
+  $kq_t = ConstDataLoad u8x1 0 $kq_ix
+  $kq_ti = Cast $kq_t
+  $kq_f = CmpEq $kq_ti 1
+  If $kq_f
+    $kq_c = RegionLoad i64x1 2 G_KCOL
+    $kq_cm = CmpEq $kq_c 1
+    If $kq_cm
+      _ = Call vf::cf(@"Columnar Kernel Func cannot mix RegionColumn/RegionColumnStore with structured control-flow, call, syscall, or region-resize/scalar-access opcodes")
+    End
+    RegionStore i64x1 2 G_KNCOL 1
+  End
+End
 If $np
   $ar = ShrU $tok 16
   $aid = BitAnd $ar 0x3FFF
@@ -161,20 +177,44 @@ If $np
   If $abad
     _ = Call vf::e_n1(%0, K_N_UARENA.off, K_N_UARENA.len, $aid)
   End
+  # verify_token_transition_on_arenas: a consume needs a mutable arena; a reachable token must be
+  # the live version; a consume at version 65535 overflows; a reachable consume advances the version
   $tm2 = ShrU $tok 30
+  $tm3 = CmpEq $tm2 3
+  If $tm3
+    _ = Call vf::unsup(@"token mode 0b11", -1)
+  End
   $aff = CmpEq $tm2 2
+  $aw = Call vf::avw($aid)
+  $lv = BitAnd $aw 65535
+  $mut = ShrU $aw 16
+  $ver = BitAnd $tok 65535
   If $aff
-    _ = Call vf::unsup(@"affine arena token", -1)
+    $imm = CmpEq $mut 0
+    If $imm
+      _ = Call vf::e_n1(%0, K_N_IMMUT.off, K_N_IMMUT.len, $aid)
+    End
   End
   $reach = RegionLoad i64x1 2 G_REACH
   $reachm = CmpEq $reach 1
   If $reachm
-    $ver = BitAnd $tok 65535
-    $ini = Call vf::arena_init($aid)
-    $same = CmpEq $ver $ini
+    $same = CmpEq $ver $lv
     $diff = MaskNot $same
     If $diff
-      _ = Call vf::e_stale(%0, $aid, $ver, $ini)
+      _ = Call vf::e_stale(%0, $aid, $ver, $lv)
+    End
+  End
+  If $aff
+    $top = CmpEq $ver 65535
+    If $top
+      _ = Call vf::e_n1(%0, K_N_OVF.off, K_N_OVF.len, $aid)
+    End
+    If $reachm
+      $nv = Add $ver 1
+      $mbs = Shl $mut 16
+      $nw = BitOr $nv $mbs
+      $ga = Add $aid G_AVER
+      RegionStore i64x1 2 $ga $nw
     End
   End
 End

@@ -49,6 +49,13 @@ for l in open(os.path.join(D, '..', 'asm', 'opcodes.txt')):
     if '=' in l:
         valid[int(l.split('=')[1].strip().rstrip(','), 16)] = 1
 data.append('  K_OPV = "%s"' % esc(bytes(valid)))
+# opcodes not allowed in a columnar kernel Func (verifier.rs check_active_func_frame: the matches! list
+# plus the sys / chan / task / ffi classes); 61 opcodes
+kfrb = bytearray(256)
+for o in [0x01, 0x03, 0x04, 0x08, 0x09, 0x23, 0x30] + list(range(0x50, 0x54)) + [0x55, 0x56] \
+        + list(range(0x59, 0x5D)) + [0x60, 0x61] + list(range(0x63, 0x6A)) + list(range(0x70, 0x93)):
+    kfrb[o] = 1
+data.append('  K_KFRB = "%s"' % esc(bytes(kfrb)))
 
 fns = []
 slots = ','.join(str(i) for i in range(16))

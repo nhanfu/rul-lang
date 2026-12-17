@@ -230,17 +230,9 @@ RegionStore i64x1 2 G_MSHP $sr
 End 0
 
 # s_arin(): ArenaInput: the arena must exist, the token must be a read lease of it, and the
-# arena must not be u8; the value is a column of the arena's length (ported outside Func only)
+# arena must not be u8; the value is a column of the arena's length
 Func vf::s_arin  # (0)
 local %exp = 0
-$hf = RegionLoad i64x1 2 G_HASFN
-$cf = RegionLoad i64x1 2 G_CURF
-$h1 = CmpLt 0 $hf
-$h2 = CmpLt 0 $cf
-$hx = MaskOr $h1 $h2
-If $hx
-  _ = Call vf::unsup(@"arena access inside Func", -1)
-End
 $ina = Call vf::ina()
 $na = RegionLoad i64x1 2 G_NA
 $ok = CmpLt $ina $na
@@ -280,18 +272,10 @@ $og = Add %exp 1
 RegionStore i64x1 2 G_MORG $og
 End $el
 
-# s_arsl(): ArenaSlice: the SliceBounds proof must bound the source arena (top-level only)
+# s_arsl(): ArenaSlice: the SliceBounds proof must bound the source arena
 Func vf::s_arsl  # (0)
 local %eff = 0
 local %wl = 0
-$hf = RegionLoad i64x1 2 G_HASFN
-$cf = RegionLoad i64x1 2 G_CURF
-$h1 = CmpLt 0 $hf
-$h2 = CmpLt 0 $cf
-$hx = MaskOr $h1 $h2
-If $hx
-  _ = Call vf::unsup(@"arena access inside Func", -1)
-End
 $ra = Call vf::ina()
 $a = Call vf::gv($ra)
 $se = Call vf::m_elem($a)
@@ -355,6 +339,139 @@ RegionStore i64x1 2 G_MSHP $sl
 $tg = Add $tgt 1
 RegionStore i64x1 2 G_MORG $tg
 End $se
+
+# s_arm(): ArenaMutate: the arena must exist, the token must be a consume of that arena (its
+# mutability and version are checked in step()), the value must have the arena's element type
+# and its shape must unify with the arena's column; the node's value is the new arena contents
+# (origin: the arena). A program with a Func never reaches here with a token (step() rejects it).
+Func vf::s_arm  # (0)
+$n = Call vf::node()
+$ina = Call vf::ina()
+$na = RegionLoad i64x1 2 G_NA
+$ok = CmpLt $ina $na
+$bad = MaskNot $ok
+If $bad
+  _ = Call vf::e_n1($n, K_N_UARENA.off, K_N_UARENA.len, $ina)
+End
+$tok = RegionLoad i64x1 2 G_TOK
+$tm = ShrU $tok 30
+$tid = ShrU $tok 16
+$tid2 = BitAnd $tid 16383
+$t1 = CmpEq $tm 2
+$t2 = CmpEq $tid2 $ina
+$t3 = MaskAnd $t1 $t2
+$tmiss = MaskNot $t3
+If $tmiss
+  _ = Call vf::e_n1($n, K_N_MTOK.off, K_N_MTOK.len, $ina)
+End
+$lane = Call vf::arena_lane($ina)
+$ael = ShrU $lane 4
+$rb = Call vf::inb()
+$b = Call vf::gv($rb)
+$eb = Call vf::m_elem($b)
+$same = CmpEq $ael $eb
+$diff = MaskNot $same
+If $diff
+  _ = Call vf::e_elem($n, $ael, $eb)
+End
+$cnt = Call vf::arena_cnt($ina)
+$sa = Add $cnt 1
+$sb = Call vf::m_shape($b)
+$sr = Call vf::unify($sa, $sb)
+RegionStore i64x1 2 G_MSHP $sr
+$og = Add $ina 1
+RegionStore i64x1 2 G_MORG $og
+End $eb
+
+# s_fc(): FilterCompact: the mask (in_a) must be a BoolMask; its shape and the value's (in_b) unify;
+# the value is compacted over the mask node (no origin)
+Func vf::s_fc  # (0)
+$n = Call vf::node()
+$ra = Call vf::ina()
+$a = Call vf::gv($ra)
+$rb = Call vf::inb()
+$b = Call vf::gv($rb)
+$ea = Call vf::m_elem($a)
+$mk = CmpEq $ea E_MASK
+$mkn = MaskNot $mk
+If $mkn
+  _ = Call vf::e_elem($n, E_MASK, $ea)
+End
+$sa = Call vf::m_shape($a)
+$sb = Call vf::m_shape($b)
+$su = Call vf::unify($sa, $sb)
+$so = Call vf::fc_shape($su, $ra)
+RegionStore i64x1 2 G_MSHP $so
+RegionStore i64x1 2 G_MORG 0
+$eb = Call vf::m_elem($b)
+End $eb
+
+# s_gather(): Gather (target[index]): the node's GatherIndexInBounds proof (node-relative, in the
+# active window) must exist and be of that rule with bound_hi > 0; its target must be the origin
+# arena of the source, its witness the index node, and bound_hi must not exceed the source's
+# length (its column length, at most the arena's). The value has the index's shape and the
+# source's element type, and no origin.
+Func vf::s_gather  # (0)
+$n = Call vf::node()
+$ra = Call vf::ina()
+$a = Call vf::gv($ra)
+$rb = Call vf::inb()
+$b = Call vf::gv($rb)
+$k = Call vf::proof()
+$z = CmpEq $k 0
+If $z
+  _ = Call vf::e_noproof($n)
+End
+$pi = Call vf::rproof($k)
+$miss = CmpLt $pi 0
+If $miss
+  _ = Call vf::e_noproof($n)
+End
+$rule = Call vf::p_rule($pi)
+$rg = CmpEq $rule R_GATHER
+$rgn = MaskNot $rg
+$hi = Call vf::p_hi($pi)
+$hz = CmpEq $hi 0
+$pbad = MaskOr $rgn $hz
+If $pbad
+  _ = Call vf::e_noproof($n)
+End
+$tg = Call vf::p_target($pi)
+$og = Call vf::m_orgr($a)
+$tg1 = Add $tg 1
+$same = CmpEq $og $tg1
+$diff = MaskNot $same
+If $diff
+  $act = Sub $og 1
+  _ = Call vf::e_ptam($n, $tg, $act)
+End
+$w = Call vf::p_wit($pi)
+$wsame = CmpEq $w $rb
+$wd = MaskNot $wsame
+If $wd
+  _ = Call vf::e_pwit($n, $w, $rb)
+End
+local %eff = 0
+$tc = Call vf::arena_cnt($tg)
+%eff = Add $tc 0
+$sa = Call vf::m_shape($a)
+$sk = CmpLt 0 $sa
+If $sk
+  $sn = Sub $sa 1
+  $sm = CmpLt $sn $tc
+  If $sm
+    %eff = Add $sn 0
+  End
+End
+$over = CmpLt %eff $hi
+If $over
+  _ = Call vf::e_rp($n, $k, $hi, %eff)
+End
+$sb = Call vf::m_shape($b)
+RegionStore i64x1 2 G_MSHP $sb
+RegionStore i64x1 2 G_MORG 0
+$el = Call vf::m_elem($a)
+End $el
 
 # s_reduce(): ReduceSum / ReduceMax / ReduceMin: an F64 column reduces to an F64 scalar
 Func vf::s_reduce  # (0)
