@@ -207,3 +207,19 @@ Br, calls and recursion (`s01`..`s11`); SysExit with clamping (`s12`, `s12b`, `s
 `selfhost/tests/wp-tier0/r*.rul` (region new, grow, load, store, drop, move, lease; output region bytes;
 SysWrite of a region to fd 1 and fd 2; bounds errors) with goldens in `selfhost/golden/tier0/` as above.
 `r11_syswrite_stderr` exits 2 by its own SysExit, not by an unsupported opcode.
+
+### WP-tools: inspect goldens (`golden/tools/inspect/`)
+
+`golden/tools/inspect/<name>.rl.out` is the stdout of `rul inspect <name>.rl` (Rust oracle, rul 1.3.1) for every `.rl` under `golden/asm/` (106 images), and
+`golden/tools/inspect/wp-tools/inspect_small.rl.out` for `selfhost/tests/wp-tools/inspect_small.rl`.
+The Rul tool `selfhost/tools/inspect/inspect.rul` must match them byte for byte:
+`selfhost/tools/check_tools.sh inspect` (107 same, 0 different). The outputs are not part of
+`golden/SHA256SUMS`; they are regenerated with `rul inspect` only.
+
+### WP-tools: graph goldens (`golden/tools/graph/<json|dot|mermaid>/`)
+
+`golden/tools/graph/<fmt>/<name>.rl.out` is the stdout of `rul graph --format <fmt> <name>.rl` (Rust oracle,
+rul 1.3.1) for the same 107 images as the inspect goldens. The Rul tool `selfhost/tools/graph/graph.rul` must
+match them byte for byte: `selfhost/tools/check_tools.sh graph` (321 same, 0 different: 107 images in each of
+three formats). The stderr notice of `rul graph` for more than 200 nodes is not reproduced. The largest
+golden (`selfhost/golden/asm/selfhost/vfy.rl`, 11,683 nodes) is about 7 MB of JSON.
