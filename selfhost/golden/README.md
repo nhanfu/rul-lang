@@ -46,6 +46,23 @@ Each set has a `SHA256SUMS` manifest. Total size is about 5.5 MB, mostly the ima
 
 ## Changes
 
+### M2 assembler: arena directive, RegionMove test
+
+`asm/selfhost/tests/m2-arena/` holds six new asm goldens, each the Rust `rul build` image of a small
+test program: `arena_sum`, `arena_select`, `arena_ops`, `arena_mut` and `arena_attrs` (arena
+directive with f64x8 nodes, defaults and `mut=`/`align=`/`ver=`), and `region_move` (RegionMove
+between two f64 regions; it already matched before the assembler change). `asm/selfhost/asm.rl`
+changed with its source (new arena section, region 12 and one more function footprint slot), so
+its golden was rebuilt from the Rust oracle. `reader/cases.txt` row `asm/selfhost/asm.rl` changed to
+the sha256 of the Rust reader dump of the new image; the old sha was reproduced first with the same
+dumper (`rust_dump` of `tests/selfhost_rl_reader.rs`, scratch crate), so only that row moved.
+`asm/SHA256SUMS` and `reader/SHA256SUMS` were regenerated and diffed: only these lines changed.
+The corpus entries for the 11 arena programs (`RUL50-01`..`10`, `perf/c-vs-rul/main.rul`) are
+unchanged; they now assemble to the golden images. No `x64/` entry changed: `x64` and `vfy` still
+stop at arenas (`unsupported`), as before. Adding the new test files shifts the corpus index that
+`regen.sh` uses for mutation seeds, so a later full `regen.sh` run will change mutant images
+(`vfy/mutants`, reader inputs) as in the step above.
+
 ### Step 0 (M2): arena runs get their input file
 
 The standalone binary of an arena program reads its f64 columns from `argv[1]` (the raw
