@@ -480,3 +480,782 @@ rt_clock:
         imul rax, rax, 1000000000
         add rax, [r15 + STB + 8]
         ret
+
+# ---- sockets, epoll (mirrors src/aot.rs emit_sc_sys_* on Linux; same checks, order and errno)
+# Argument block: A0..A7 (2304..2360). Scratch: EVB (epoll events, 64 x 12 bytes), NSC (16 bytes:
+# sockaddr length, poll and getsockopt buffers; NSC+16 address pointer, +24 send flag, +32 payload).
+
+        .set A7, 2360
+        .set EVB, 2560
+        .set NSC, 3584
+
+.Lr_enotsock:
+        mov rax, -88
+        ret
+.Lr_eafn:
+        mov rax, -97
+        ret
+.Lr_emfile:
+        mov rax, -24
+        ret
+.Lr_enoprotoopt:
+        mov rax, -92
+        ret
+.Lr_eopnotsupp:
+        mov rax, -95
+        ret
+
+# rt_region: rax = slot, r12 = offset, r13 = length -> rbx = region base; exit 71 unless it fits
+rt_region:
+        call rt_desc
+        call rt_slice
+        ret
+
+# rt_ent: r14 = guest fd >= 3 -> rax = 0 with rdi = os fd, r11d = tag, edx = kind, rcx = &entry;
+# rax = -9 when the fd is not allocated
+rt_ent:
+        mov rcx, [r15 + VFD]
+        test rcx, rcx
+        jz 1f
+        cmp r14, 1024
+        jae 1f
+        lea rcx, [rcx + r14*8]
+        mov r11d, [rcx + 4]
+        test r11d, r11d
+        jle 1f
+        mov edx, r11d
+        and edx, 15
+        movsxd rdi, dword ptr [rcx]
+        xor eax, eax
+        ret
+1:      mov rax, -9
+        ret
+
+# rt_valloc: claim the lowest free guest fd in 3..1023 -> r8 (rax = 0), or rax = -24
+rt_valloc:
+        mov r8d, 3
+        mov rcx, [r15 + VFD]
+        add rcx, 24
+1:      mov eax, [rcx + 4]
+        test eax, eax
+        jnz 2f
+        mov edx, 0x80000000
+        lock cmpxchg dword ptr [rcx + 4], edx
+        jz 3f
+2:      add rcx, 8
+        inc r8
+        cmp r8, 1024
+        jb 1b
+        mov rax, -24
+        ret
+3:      xor eax, eax
+        ret
+
+# rt_vfree: release the claimed guest fd in r8 (rax preserved)
+rt_vfree:
+        mov rcx, [r15 + VFD]
+        lea rcx, [rcx + r8*8]
+        mov dword ptr [rcx + 4], 0
+        ret
+
+# rt_relocate: os fd in rax; a descriptor below 3 moves to >= 3 (F_DUPFD_CLOEXEC), old one closed
+rt_relocate:
+        cmp rax, 3
+        jae 1f
+        mov r9, rax
+        mov rdi, r9
+        mov esi, 1030
+        mov edx, 3
+        mov eax, 72
+        syscall
+        mov r10, rax
+        mov rdi, r9
+        mov eax, 3
+        syscall
+        mov rax, r10
+1:      ret
+
+# rt_sockaddr_chk: rsi = address, rdx = length, r11d = tag -> rax = 0, or -22 (EINVAL)
+rt_sockaddr_chk:
+        test r11d, 0x40
+        jnz 1f
+        cmp rdx, 16
+        jne 2f
+        movzx ecx, word ptr [rsi]
+        cmp ecx, 2
+        jne 2f
+        xor eax, eax
+        ret
+1:      cmp rdx, 28
+        jne 2f
+        movzx ecx, word ptr [rsi]
+        cmp ecx, 10
+        jne 2f
+        xor eax, eax
+        ret
+2:      mov rax, -22
+        ret
+
+# SysSocket: A0 domain, A1 type, A2 flags
+        .globl rt_socket
+rt_socket:
+        mov r12, [r15 + A0]
+        cmp r12, 2
+        je 1f
+        cmp r12, 10
+        jne .Lr_eafn
+1:      mov r14, [r15 + A2]
+        mov rax, -526337
+        test r14, rax
+        jnz .Lr_einval
+        mov r13, [r15 + A1]
+        mov rbx, r13
+        and rbx, rax
+        cmp rbx, 1
+        je 2f
+        cmp rbx, 2
+        jne .Lr_einval
+2:      call rt_valloc
+        test rax, rax
+        js .Lr_ret
+        mov rdi, r12
+        mov rsi, r13
+        or rsi, r14
+        or rsi, 0x80000
+        xor edx, edx
+        mov eax, 41
+        syscall
+        test rax, rax
+        js 3f
+        call rt_relocate
+        test rax, rax
+        js .Lr_ret
+        mov edx, 0x32
+        cmp r12, 10
+        jne 4f
+        or edx, 0x40
+4:      cmp rbx, 2
+        jne 5f
+        or edx, 0x80
+5:      mov rcx, [r15 + VFD]
+        lea rcx, [rcx + r8*8]
+        mov [rcx], eax
+        mov [rcx + 4], edx
+        mov rax, r8
+        ret
+3:      call rt_vfree
+        ret
+
+# SysSetsockopt: A0 fd, A1 option (1 SO_REUSEADDR, 2 TCP_NODELAY, 3 SO_REUSEPORT), A2 value
+        .globl rt_setsockopt
+rt_setsockopt:
+        mov r14, [r15 + A0]
+        test r14, r14
+        js .Lr_ebadf
+        cmp r14, 2
+        jbe .Lr_enotsock
+        call rt_ent
+        test rax, rax
+        js .Lr_ret
+        cmp edx, 2
+        jne .Lr_enotsock
+        mov rcx, [r15 + A1]
+        cmp rcx, 1
+        jne 1f
+        mov esi, 1
+        mov edx, 2
+        jmp 3f
+1:      cmp rcx, 2
+        jne 2f
+        test r11d, 0x80
+        jnz .Lr_eopnotsupp
+        mov esi, 6
+        mov edx, 1
+        jmp 3f
+2:      cmp rcx, 3
+        jne .Lr_enoprotoopt
+        mov esi, 1
+        mov edx, 15
+3:      mov rax, [r15 + A2]
+        xor ecx, ecx
+        test rax, rax
+        setne cl
+        lea r10, [r15 + NSC]
+        mov [r10], ecx
+        mov r8d, 4
+        mov eax, 54
+        syscall
+        ret
+
+# SysBind / SysConnect: A0 fd, A1 address offset, A2 length, A3 address slot
+        .globl rt_bind
+rt_bind:
+        mov rax, [r15 + A3]
+        mov r12, [r15 + A1]
+        mov r13, [r15 + A2]
+        call rt_region
+        mov r14, [r15 + A0]
+        test r14, r14
+        js .Lr_ebadf
+        cmp r14, 2
+        jbe .Lr_enotsock
+        call rt_ent
+        test rax, rax
+        js .Lr_ret
+        cmp edx, 2
+        jne .Lr_enotsock
+        mov rsi, rbx
+        add rsi, r12
+        mov rdx, r13
+        call rt_sockaddr_chk
+        test rax, rax
+        jnz .Lr_ret
+        mov rsi, rbx
+        add rsi, r12
+        mov rdx, r13
+        mov eax, 49
+        syscall
+        ret
+
+        .globl rt_connect
+rt_connect:
+        mov rax, [r15 + A3]
+        mov r12, [r15 + A1]
+        mov r13, [r15 + A2]
+        call rt_region
+        mov r14, [r15 + A0]
+        test r14, r14
+        js .Lr_ebadf
+        cmp r14, 2
+        jbe .Lr_enotsock
+        call rt_ent
+        test rax, rax
+        js .Lr_ret
+        cmp edx, 2
+        jne .Lr_enotsock
+        mov rsi, rbx
+        add rsi, r12
+        mov rdx, r13
+        call rt_sockaddr_chk
+        test rax, rax
+        jnz .Lr_ret
+        mov rsi, rbx
+        add rsi, r12
+        mov rdx, r13
+1:      mov eax, 42
+        syscall
+        cmp rax, -4
+        je 1b
+        cmp rax, -115
+        jne 9f
+        # EINPROGRESS: wait for POLLOUT (poll, retry on EINTR), then SO_ERROR decides the result
+        mov r12, rdi
+        lea rdi, [r15 + NSC]
+        mov [rdi], r12d
+        mov dword ptr [rdi + 4], 4
+        mov esi, 1
+        mov rdx, -1
+2:      mov eax, 7
+        syscall
+        cmp rax, -4
+        je 2b
+        test rax, rax
+        js 9f
+        mov rdi, r12
+        mov esi, 1
+        mov edx, 4
+        lea r10, [r15 + NSC + 8]
+        lea r8, [r15 + NSC + 12]
+        mov dword ptr [r10], 0
+        mov dword ptr [r8], 4
+        mov eax, 55
+        syscall
+        test rax, rax
+        js 9f
+        movsxd rax, dword ptr [r10]
+        neg rax
+9:      ret
+
+# SysListen: A0 fd, A1 backlog
+        .globl rt_listen
+rt_listen:
+        mov r14, [r15 + A0]
+        test r14, r14
+        js .Lr_ebadf
+        cmp r14, 2
+        jbe .Lr_enotsock
+        call rt_ent
+        test rax, rax
+        js .Lr_ret
+        cmp edx, 2
+        jne .Lr_enotsock
+        mov rsi, [r15 + A1]
+        mov eax, 50
+        syscall
+        ret
+
+# SysGetsockname: A0 fd, A1 address offset, A2 max length, A3 address slot
+        .globl rt_getsockname
+rt_getsockname:
+        mov rax, [r15 + A3]
+        mov r12, [r15 + A1]
+        mov r13, [r15 + A2]
+        call rt_region
+        mov r14, [r15 + A0]
+        test r14, r14
+        js .Lr_ebadf
+        cmp r14, 2
+        jbe .Lr_enotsock
+        call rt_ent
+        test rax, rax
+        js .Lr_ret
+        cmp edx, 2
+        jne .Lr_enotsock
+        mov ecx, 16
+        test r11d, 0x40
+        jz 1f
+        mov ecx, 28
+1:      cmp r13, rcx
+        jb .Lr_einval
+        mov rsi, rbx
+        add rsi, r12
+        lea rdx, [r15 + NSC]
+        mov [rdx], ecx
+        mov eax, 51
+        syscall
+        test rax, rax
+        js .Lr_ret
+        lea rcx, [r15 + NSC]
+        mov eax, [rcx]
+        ret
+
+# SysAccept: A0 listening fd, A1 address offset, A2 flags, A3 address slot, A4 1 when the address is given
+        .globl rt_accept
+rt_accept:
+        cmp qword ptr [r15 + A4], 0
+        je 1f
+        mov rax, [r15 + A3]
+        mov r12, [r15 + A1]
+        mov r13, 28
+        call rt_region
+        lea rax, [rbx + r12]
+        mov [r15 + NSC + 16], rax
+1:      mov r14, [r15 + A2]
+        mov rax, -526337
+        test r14, rax
+        jnz .Lr_einval
+        mov r14, [r15 + A0]
+        test r14, r14
+        js .Lr_ebadf
+        cmp r14, 2
+        jbe .Lr_enotsock
+        call rt_ent
+        test rax, rax
+        js .Lr_ret
+        cmp edx, 2
+        jne .Lr_enotsock
+        mov r13d, r11d
+        mov r14, rdi
+        call rt_valloc
+        test rax, rax
+        js .Lr_ret
+        mov rdi, r14
+        cmp qword ptr [r15 + A4], 0
+        je 2f
+        mov rsi, [r15 + NSC + 16]
+        lea rdx, [r15 + NSC]
+        mov dword ptr [rdx], 28
+        jmp 3f
+2:      xor esi, esi
+        xor edx, edx
+3:      mov r10, [r15 + A2]
+        or r10, 0x80000
+        mov eax, 288
+        syscall
+        cmp rax, -4
+        je 3b
+        test rax, rax
+        js 5f
+        cmp qword ptr [r15 + A4], 0
+        je 4f
+        cmp dword ptr [r15 + NSC], 28
+        jae 4f
+        mov rdx, [r15 + NSC + 16]
+        mov qword ptr [rdx + 16], 0
+        mov dword ptr [rdx + 24], 0
+4:      call rt_relocate
+        test rax, rax
+        js .Lr_ret
+        mov edx, r13d
+        and edx, 0x40
+        or edx, 0x32
+        mov rcx, [r15 + VFD]
+        lea rcx, [rcx + r8*8]
+        mov [rcx], eax
+        mov [rcx + 4], edx
+        mov rax, r8
+        ret
+5:      call rt_vfree
+        ret
+
+# SysSendTo (flag 1) / SysRecvFrom (flag 0): A0 fd, A1 payload offset, A2 payload length, A3 payload
+# slot, A4 1 when the address is given, A5 address slot, A6 address offset, A7 address length
+        .globl rt_sendto
+rt_sendto:
+        mov qword ptr [r15 + NSC + 24], 1
+        jmp rt_sr
+        .globl rt_recvfrom
+rt_recvfrom:
+        mov qword ptr [r15 + NSC + 24], 0
+rt_sr:
+        mov rax, [r15 + A3]
+        mov r12, [r15 + A1]
+        mov r13, [r15 + A2]
+        call rt_region
+        lea rax, [rbx + r12]
+        mov [r15 + NSC + 32], rax
+        cmp qword ptr [r15 + A4], 0
+        je 1f
+        mov rax, [r15 + A5]
+        mov r12, [r15 + A6]
+        mov r13, [r15 + A7]
+        call rt_region
+        lea rax, [rbx + r12]
+        mov [r15 + NSC + 16], rax
+1:      mov r14, [r15 + A0]
+        test r14, r14
+        js .Lr_ebadf
+        cmp r14, 2
+        jbe .Lr_enotsock
+        call rt_ent
+        test rax, rax
+        js .Lr_ret
+        cmp edx, 2
+        jne .Lr_enotsock
+        cmp qword ptr [r15 + A4], 0
+        je 4f
+        mov rsi, [r15 + NSC + 16]
+        mov rdx, [r15 + A7]
+        cmp qword ptr [r15 + NSC + 24], 0
+        je 2f
+        # send: validate the destination, then pass it as (addr, addrlen)
+        call rt_sockaddr_chk
+        test rax, rax
+        jnz .Lr_ret
+        mov r8, [r15 + NSC + 16]
+        mov r9, [r15 + A7]
+        jmp 5f
+2:      # recv: the buffer must hold the expected length; the kernel writes the length into NSC
+        mov ecx, 16
+        test r11d, 0x40
+        jz 3f
+        mov ecx, 28
+3:      cmp rdx, rcx
+        jb .Lr_einval
+        mov r8, [r15 + NSC + 16]
+        lea r9, [r15 + NSC]
+        mov [r9], ecx
+        jmp 5f
+4:      xor r8d, r8d
+        xor r9d, r9d
+5:      mov rsi, [r15 + NSC + 32]
+        mov rdx, [r15 + A2]
+        xor r10d, r10d
+        mov eax, 45
+        cmp qword ptr [r15 + NSC + 24], 0
+        je 6f
+        mov r10d, 0x4000
+        mov eax, 44
+6:      syscall
+        cmp rax, -4
+        je 6b
+        ret
+
+# SysEpollCreate: A0 flags
+        .globl rt_epoll_create
+rt_epoll_create:
+        mov r14, [r15 + A0]
+        mov rax, -524289
+        test r14, rax
+        jnz .Lr_einval
+        call rt_valloc
+        test rax, rax
+        js .Lr_ret
+        mov rdi, r14
+        or rdi, 0x80000
+        mov eax, 291
+        syscall
+        test rax, rax
+        js 1f
+        call rt_relocate
+        test rax, rax
+        js .Lr_ret
+        mov rcx, [r15 + VFD]
+        lea rcx, [rcx + r8*8]
+        mov [rcx], eax
+        mov dword ptr [rcx + 4], 3
+        mov rax, r8
+        ret
+1:      call rt_vfree
+        ret
+
+# SysEpollCtl: A0 epoll fd, A1 op (1 ADD, 2 DEL, 3 MOD), A2 fd, A3 events, A4 token
+        .globl rt_epoll_ctl
+rt_epoll_ctl:
+        mov r14, [r15 + A0]
+        test r14, r14
+        js .Lr_ebadf
+        cmp r14, 2
+        jbe .Lr_einval
+        call rt_ent
+        test rax, rax
+        js .Lr_ret
+        cmp edx, 3
+        jne .Lr_einval
+        mov r9, rdi
+        mov r12, r14
+        mov r14, [r15 + A2]
+        test r14, r14
+        js .Lr_ebadf
+        cmp r14, 2
+        jbe .Lr_einval
+        cmp r14, r12
+        je .Lr_einval
+        cmp r14, 1024
+        jae .Lr_ebadf
+        mov rcx, [r15 + VFD]
+        lea rcx, [rcx + r14*8]
+        mov eax, [rcx + 4]
+        test eax, eax
+        jle .Lr_ebadf
+        and eax, 15
+        cmp eax, 2
+        je 1f
+        cmp eax, 4
+        jne .Lr_einval
+1:      movsxd rdx, dword ptr [rcx]
+        mov rsi, [r15 + A1]
+        cmp rsi, 1
+        jl .Lr_einval
+        cmp rsi, 3
+        jg .Lr_einval
+        cmp rsi, 2
+        je 2f
+        mov rcx, [r15 + A3]
+        mov rax, -30
+        test rcx, rax
+        jnz .Lr_einval
+        lea r10, [r15 + NSC]
+        mov [r10], ecx
+        mov rax, [r15 + A4]
+        mov [r10 + 4], rax
+        jmp 3f
+2:      xor r10d, r10d
+3:      mov rdi, r9
+        mov eax, 233
+        syscall
+        ret
+
+# SysEpollWait: A0 epoll fd, A1 output offset (i64 units, 2 per event), A2 max events,
+# A3 timeout ms, A4 output slot
+        .globl rt_epoll_wait
+rt_epoll_wait:
+        mov r13, [r15 + A2]
+        cmp r13, 1
+        jl .Lr_einval
+        cmp r13, 1024
+        jg .Lr_einval
+        mov r12, [r15 + A1]
+        shl r13, 1
+        mov rax, [r15 + A4]
+        call rt_region
+        lea rax, [rbx + r12*8]
+        mov [r15 + NSC + 16], rax
+        mov r14, [r15 + A0]
+        test r14, r14
+        js .Lr_ebadf
+        cmp r14, 2
+        jbe .Lr_einval
+        call rt_ent
+        test rax, rax
+        js .Lr_ret
+        cmp edx, 3
+        jne .Lr_einval
+        mov rdx, [r15 + A2]
+        cmp rdx, 64
+        jle 1f
+        mov edx, 64
+1:      mov r10, [r15 + A3]
+        cmp r10, -1
+        jge 2f
+        mov r10, -1
+2:      cmp r10, 0x7fffffff
+        jle 3f
+        mov r10d, 0x7fffffff
+3:      lea rsi, [r15 + EVB]
+4:      mov eax, 232
+        syscall
+        cmp rax, -4
+        je 4b
+        test rax, rax
+        jle 9f
+        mov r8, rax
+        mov rdi, [r15 + NSC + 16]
+        lea rsi, [r15 + EVB]
+        xor ecx, ecx
+5:      cmp rcx, r8
+        jae 6f
+        mov eax, [rsi]
+        mov [rdi], rax
+        mov rax, [rsi + 4]
+        mov [rdi + 8], rax
+        add rsi, 12
+        add rdi, 16
+        inc rcx
+        jmp 5b
+6:      mov rax, r8
+9:      ret
+
+# ---------------------------------------------------------------- channels (single thread)
+#
+# A bounded channel is a header and a ring of `cap` slots in the channel block of the program
+# (r15 + CHB holds its base): [hdr] head index, [hdr+8] count, [hdr+16] closed flag, [hdr+24]
+# the slots. A scalar slot is 8 bytes; a region slot is a length word and `max` bytes, `stride`
+# bytes in all. Tasks run inline (see selfhost/x64.rul), so one thread owns every channel: an
+# operation that would wait for another thread (a blocking send to a full channel or a
+# blocking receive from an empty open one) cannot finish, and exits with status 75.
+#
+# Arguments: A0 header address, A1 value (scalar) or source address (region), A2 cap (scalar) or
+# length in bytes (region send) or destination capacity (region receive), A3 cap, A4 max bytes,
+# A5 mode (1: non-blocking), A6 slot stride. Results in rax: 0 ok / closed; 1 got; -11 EAGAIN;
+# -32 EPIPE. The received value goes to CLV, the received length to CLL.
+
+        .set CHB, 2400
+        .set CLV, 2408
+        .set CLL, 2416
+
+rt_chan_send:
+        mov rbx, [r15 + A0]
+        cmp qword ptr [rbx + 16], 0
+        jne .Lc_epipe
+        mov rcx, [r15 + A3]
+        mov rax, [rbx + 8]
+        cmp rax, rcx
+        jb 1f
+        cmp qword ptr [r15 + A5], 0
+        jne .Lc_eagain
+        jmp .Lc_block
+1:      mov rdx, [rbx]
+        add rdx, rax
+        cmp rdx, rcx
+        jb 2f
+        sub rdx, rcx
+2:      mov rsi, [r15 + A1]
+        mov [rbx + rdx*8 + 24], rsi
+        inc qword ptr [rbx + 8]
+        xor eax, eax
+        ret
+
+rt_chan_recv:
+        mov rbx, [r15 + A0]
+        cmp qword ptr [rbx + 8], 0
+        jne 1f
+        cmp qword ptr [rbx + 16], 0
+        jne .Lc_closed
+        cmp qword ptr [r15 + A5], 0
+        jne .Lc_eagain
+        jmp .Lc_block
+1:      mov rcx, [r15 + A3]
+        mov rdx, [rbx]
+        mov rsi, [rbx + rdx*8 + 24]
+        mov [r15 + CLV], rsi
+        inc rdx
+        cmp rdx, rcx
+        jb 2f
+        xor edx, edx
+2:      mov [rbx], rdx
+        dec qword ptr [rbx + 8]
+        mov eax, 1
+        ret
+
+rt_chan_send_r:
+        mov rbx, [r15 + A0]
+        cmp qword ptr [rbx + 16], 0
+        jne .Lc_epipe
+        mov rcx, [r15 + A3]
+        mov rax, [rbx + 8]
+        cmp rax, rcx
+        jb 1f
+        cmp qword ptr [r15 + A5], 0
+        jne .Lc_eagain
+        jmp .Lc_block
+1:      mov rdx, [rbx]
+        add rdx, rax
+        cmp rdx, rcx
+        jb 2f
+        sub rdx, rcx
+2:      imul rdx, qword ptr [r15 + A6]
+        lea rdi, [rbx + rdx + 24]
+        mov rcx, [r15 + A2]
+        cmp rcx, [r15 + A4]
+        jbe 3f
+        mov rcx, [r15 + A4]
+3:      mov [rdi], rcx
+        add rdi, 8
+        mov rsi, [r15 + A1]
+        rep movsb
+        inc qword ptr [rbx + 8]
+        xor eax, eax
+        ret
+
+rt_chan_recv_r:
+        mov rbx, [r15 + A0]
+        cmp qword ptr [rbx + 8], 0
+        jne 1f
+        cmp qword ptr [rbx + 16], 0
+        jne .Lc_closed
+        cmp qword ptr [r15 + A5], 0
+        jne .Lc_eagain
+        jmp .Lc_block
+1:      mov rsi, [rbx]
+        imul rsi, qword ptr [r15 + A6]
+        lea rsi, [rbx + rsi + 24]
+        mov rcx, [rsi]
+        mov [r15 + CLL], rcx
+        add rsi, 8
+        mov rdx, [r15 + A2]
+        cmp rcx, rdx
+        jbe 2f
+        mov rcx, rdx
+2:      mov rdi, [r15 + A1]
+        rep movsb
+        mov rcx, [r15 + A3]
+        mov rdx, [rbx]
+        inc rdx
+        cmp rdx, rcx
+        jb 3f
+        xor edx, edx
+3:      mov [rbx], rdx
+        dec qword ptr [rbx + 8]
+        mov eax, 1
+        ret
+
+rt_chan_close:
+        mov rbx, [r15 + A0]
+        mov qword ptr [rbx + 16], 1
+        xor eax, eax
+        ret
+
+.Lc_closed:
+        xor eax, eax
+        ret
+.Lc_eagain:
+        mov rax, -11
+        ret
+.Lc_epipe:
+        mov rax, -32
+        ret
+.Lc_block:
+        mov edi, 75
+        mov eax, 231
+        syscall

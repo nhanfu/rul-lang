@@ -3,7 +3,8 @@
 # Reads one verified `.rl` image on stdin and writes a static ELF64 executable on stdout.
 # It covers the scalar structured core: i64/u8/mask values, locals, Block/Loop/If/Br/BrIf,
 # functions and calls, growable regions, read-only constant data, and the stdio syscalls
-# (SysRead, SysWrite, SysExit, SysArgc, SysArgv). Any other opcode stops with
+# (SysRead, SysWrite, SysExit, SysArgc, SysArgv), and sockets and epoll (SysSocket..SysEpollWait, via
+# the runtime routines of selfhost/rt/sys.S). Any other opcode stops with
 # `ERR unsupported opcode <op> at node <index>` on stderr and exit code 2.
 #
 # Code shape: every SSA value and every local lives in an 8-byte stack slot of its
@@ -32,7 +33,8 @@ proof 8 rule=region_decl target=7 lo=320 hi=320 witness=i64:plain
 proof 9 rule=region_decl target=8 lo=0 hi=256 witness=u8:plain
 proof 10 rule=region_decl target=9 lo=0 hi=524288 witness=i64:plain
 proof 11 rule=region_decl target=10 lo=0 hi=8388608 witness=i64:plain
-proof 12 rule=region_decl target=11 lo=0 hi=8388608 witness=i64:plain
+proof 12 rule=region_decl target=11 lo=0 hi=4194304 witness=i64:plain
+proof 13 rule=region_decl target=12 lo=0 hi=8388608 witness=i64:plain
 
 # globals (region 2)
 const G_POS = 0
@@ -71,8 +73,27 @@ const G_FILT = 32
 const G_GATH = 33
 const G_DEND = 34
 const G_NTAB = 35
-const G_PE = 36
-const G_NIAT = 37
+const G_PE = 55
+const G_NIAT = 56
+const G_FFIOFF = 36
+const G_FFIV = 37
+const G_NGOT = 38
+const G_GOTOFF = 39
+const G_DYNOFF = 40
+const G_DYNSZ = 41
+const G_R2END = 42
+const G_RWEND = 43
+const G_INTERPOFF = 44
+const G_DYNMODE = 45
+const G_CODESTART = 46
+const G_FIP = 47
+const G_FFP = 48
+const G_FA0 = 49
+const G_FA1 = 50
+const G_FA2 = 51
+const G_FA3 = 52
+const G_FA4 = 53
+const G_FA5 = 54
 
 # x86_64 registers
 const RAX = 0
@@ -93,6 +114,15 @@ const RT_CAP = 48
 const RT_VFD = 56
 const RT_REGIONS = 64
 const RT_ARG0 = 2304
+const RT_ARG1 = 2312
+const RT_ARG2 = 2320
+const RT_ARG3 = 2328
+const RT_ARG4 = 2336
+const RT_ARG5 = 2344
+const RT_ARG6 = 2352
+const RT_CHAN = 2400
+const RT_CLV = 2408
+const RT_CLL = 2416
 const RT_SIZE = 20480
 const RT_VFDTAB = 8192
 # columnar Func (5_colfunc): runtime slots of the element loop, the element count and the reduction accumulators
@@ -172,17 +202,39 @@ const OP_REDMAX = 0x22
 const OP_REDMIN = 0x24
 const OP_FMA = 0x27
 const OP_ASSERT = 0x40
+const OP_CHANCLOSE = 0x8A
+const OP_CHANRECVVAL = 0x89
+const OP_TASKSPAWN = 0x8D
+const OP_TASKJOIN = 0x8E
 
 # syscall runtime routine entries (selfhost/rt/sys.S, offsets in K_RTSYS)
+const RTE_CHAN_CLOSE = 4403
+const RTE_CHAN_RECV = 4068
+const RTE_CHAN_RECV_R = 4283
+const RTE_CHAN_SEND = 3982
+const RTE_CHAN_SEND_R = 4157
+const RTE_ACCEPT = 2779
+const RTE_BIND = 2220
 const RTE_CLOCK = 1537
 const RTE_CLOSE = 1058
+const RTE_CONNECT = 2335
+const RTE_EPOLL_CREATE = 3403
+const RTE_EPOLL_CTL = 3503
+const RTE_EPOLL_WAIT = 3738
+const RTE_GETSOCKNAME = 2635
+const RTE_LISTEN = 2571
 const RTE_OPENAT = 690
 const RTE_READ = 263
+const RTE_RECVFROM = 3090
+const RTE_SENDTO = 3077
+const RTE_SETSOCKOPT = 2056
+const RTE_SOCKET = 1874
 const RTE_STAT = 1160
 const RTE_WRITE = 463
 
 const ELF_BASE = 0x400000
 const CODE_START = 176
+const CODE_START_DYN = 4096
 
 # target switch: 0 = Linux ELF, 1 = Windows PE32+ (x64_win.rul is this file with TARGET_WIN = 1)
 const TARGET_WIN = 0
@@ -193,10 +245,12 @@ data seg 0 {
   K_HEX = "0123456789abcdef"
   K_ERR_OP = "ERR unsupported opcode "
   K_AT = " at node "
+  K_INTERP = "/lib64/ld-linux-x86-64.so.2\x00"
+  K_SYSV = "\x07\x06\x02\x01\x08\x09"
   K_ERR_RL = "ERR input is not a valid .rl image"
   K_ERR_SHAPE = "ERR unsupported program shape "
   K_MATH = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0\x3f\x00\x00\x00\x00\x00\x00\xf0\x7f\xff\xff\xff\xff\xff\xff\x0f\x00\x00\x00\x00\x00\x00\x00\xe0\x3f\xcd\x3b\x7f\x66\x9e\xa0\xe6\x3f\x00\x00\x00\x00\x00\x00\x30\x43\xfe\x03\x00\x00\x00\x00\x30\x43\xff\x03\x00\x00\x00\x00\x30\x43\x00\x00\xe0\xfe\x42\x2e\xe6\x3f\x76\x3c\x79\x35\xef\x39\xea\x3d\xfe\x82\x2b\x65\x47\x15\xf7\x3f\x00\x00\x00\x00\x00\x00\xf0\xff\x00\x00\x00\x00\x00\x00\xf8\x7f\x93\x55\x55\x55\x55\x55\xe5\x3f\x04\xfa\x97\x99\x99\x99\xd9\x3f\x59\x93\x22\x94\x24\x49\xd2\x3f\xaf\x78\x8e\x1d\xc5\x71\xcc\x3f\xde\x03\xcb\x96\x64\x46\xc7\x3f\x9f\xc6\x78\xd0\x09\x9a\xc3\x3f\x44\x52\x3e\xdf\x12\xf1\xc2\x3f\x52\x30\x2d\xd5\x10\x49\x87\xc0\xef\x39\xfa\xfe\x42\x2e\x86\x40\x55\x55\x55\x55\x55\x55\xc5\x3f\x55\x55\x55\x55\x55\x55\xa5\x3f\x11\x11\x11\x11\x11\x11\x81\x3f\x17\x6c\xc1\x16\x6c\xc1\x56\x3f\x1a\xa0\x01\x1a\xa0\x01\x2a\x3f\x1a\xa0\x01\x1a\xa0\x01\xfa\x3e\x34\xc7\x56\xa5\xe3\x1d\xc7\x3e\x5c\x9f\x78\xb7\x4f\x7e\x92\x3e\xe4\x44\xf5\x67\x45\xe6\x5a\x3e\x98\xd8\xf8\xef\xd8\xee\x21\x3e\x00\x00\x00\x00\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x50\x43\x00\x00\x00\x00\x00\x00\x4b\x40"
-  K_RTSYS = "\x48\xc1\xe0\x05\x4d\x8d\x4c\x07\x40\x49\x8b\x19\x4d\x8b\x41\x08\xc3\x4d\x85\xe4\x78\x13\x4d\x85\xed\x78\x0e\x4d\x89\xe1\x4d\x01\xe9\x72\x06\x4d\x39\xc1\x77\x01\xc3\xbf\x47\x00\x00\x00\xb8\x3c\x00\x00\x00\x0f\x05\x4d\x85\xed\x74\x34\x49\x81\xfd\x00\x10\x00\x00\x73\x33\x48\x89\xde\x4c\x01\xe6\x49\x8d\xbf\x00\x10\x00\x00\x31\xc9\x4c\x39\xe9\x73\x10\x0f\xb6\x04\x0e\x84\xc0\x74\x1f\x88\x04\x0f\x48\xff\xc1\xeb\xeb\xc6\x04\x0f\x00\x31\xc0\xc3\x48\xc7\xc0\xfe\xff\xff\xff\xc3\x48\xc7\xc0\xdc\xff\xff\xff\xc3\x48\xc7\xc0\xea\xff\xff\xff\xc3\x41\x80\xbf\x00\x10\x00\x00\x2f\x74\x39\x48\x83\xff\x9c\x74\x33\x48\x85\xff\x78\x31\x48\x83\xff\x02\x76\x33\x49\x8b\x4f\x38\x48\x85\xc9\x74\x22\x48\x81\xff\x00\x04\x00\x00\x73\x19\x48\x8d\x0c\xf9\x8b\x41\x04\x85\xc0\x7e\x0e\x83\xe0\x0f\x83\xf8\x01\x75\x0e\x48\x63\x39\x31\xc0\xc3\x48\xc7\xc0\xf7\xff\xff\xff\xc3\x48\xc7\xc0\xec\xff\xff\xff\xc3\x49\x8b\x4f\x38\x48\x85\xc9\x74\x1a\x49\x81\xfe\x00\x04\x00\x00\x73\x11\x4a\x8d\x0c\xf1\x8b\x41\x04\x85\xc0\x7e\x06\x89\xc2\x83\xe2\x0f\xc3\x48\xc7\xc0\xf7\xff\xff\xff\xc3\x49\x8b\x87\x18\x09\x00\x00\xe8\xed\xfe\xff\xff\x4d\x8b\xa7\x08\x09\x00\x00\x4d\x8b\xaf\x10\x09\x00\x00\xe8\xeb\xfe\xff\xff\x4d\x8b\xb7\x00\x09\x00\x00\x4d\x85\xf6\x0f\x88\x81\x00\x00\x00\x49\x83\xfe\x01\x74\x7b\x49\x83\xfe\x02\x74\x75\x4d\x85\xf6\x75\x0e\x49\xf7\x47\x30\x00\x01\x00\x00\x74\x76\x31\xff\xeb\x4e\x49\xf7\x47\x30\x50\x00\x00\x00\x74\x68\xe8\x78\xff\xff\xff\x85\xc0\x78\x4e\x49\xf7\x47\x30\x10\x00\x00\x00\x75\x05\x83\xfa\x01\x74\x50\x49\xf7\x47\x30\x40\x00\x00\x00\x75\x0a\x83\xfa\x02\x74\x41\x83\xfa\x04\x74\x3c\x83\xfa\x03\x75\x0c\x49\xf7\x47\x30\x40\x00\x00\x00\x74\x2d\xeb\x23\xa8\x10\x74\x17\x48\x63\x39\x48\x89\xde\x4c\x01\xe6\x4c\x89\xea\x31\xc0\x0f\x05\x48\x83\xf8\xfc\x74\xf6\xc3\x48\xc7\xc0\xf7\xff\xff\xff\xc3\x48\xc7\xc0\xea\xff\xff\xff\xc3\x48\xc7\xc0\xff\xff\xff\xff\xc3\x49\x8b\x87\x18\x09\x00\x00\xe8\x25\xfe\xff\xff\x4d\x8b\xa7\x08\x09\x00\x00\x4d\x8b\xaf\x10\x09\x00\x00\xe8\x23\xfe\xff\xff\x4d\x8b\xb7\x00\x09\x00\x00\x49\x83\xfe\x00\x7e\xbc\x49\x83\xfe\x02\x7f\x0f\x49\xf7\x47\x30\x00\x01\x00\x00\x74\xbc\x4c\x89\xf7\xeb\x68\x49\xf7\x47\x30\x60\x00\x00\x00\x74\xad\xe8\xbd\xfe\xff\xff\x85\xc0\x78\x93\x49\xf7\x47\x30\x20\x00\x00\x00\x75\x05\x83\xfa\x01\x74\x95\x49\xf7\x47\x30\x40\x00\x00\x00\x75\x0a\x83\xfa\x02\x74\x86\x83\xfa\x04\x74\x81\x83\xfa\x03\x75\x13\x49\xf7\x47\x30\x40\x00\x00\x00\x0f\x84\x6e\xff\xff\xff\xe9\x61\xff\xff\xff\xa8\x20\x0f\x84\x51\xff\xff\xff\x48\x63\x39\x49\xf7\x47\x30\x40\x00\x00\x00\x74\x05\x83\xfa\x02\x74\x17\x48\x89\xde\x4c\x01\xe6\x4c\x89\xea\xb8\x01\x00\x00\x00\x0f\x05\x48\x83\xf8\xfc\x74\xf3\xc3\x48\x89\xde\x4c\x01\xe6\x4c\x89\xea\x41\xba\x00\x40\x00\x00\x45\x31\xc0\x45\x31\xc9\xb8\x2c\x00\x00\x00\x0f\x05\x48\x83\xf8\xfc\x74\xf3\xc3\x49\x8b\x87\x28\x09\x00\x00\xe8\x42\xfd\xff\xff\x4d\x8b\xa7\x08\x09\x00\x00\x4d\x8b\xaf\x10\x09\x00\x00\xe8\x40\xfd\xff\xff\x4d\x8b\xb7\x18\x09\x00\x00\x48\xc7\xc0\x3c\xf1\xf6\xff\x49\x85\xc6\x0f\x85\xd7\xfe\xff\xff\x4c\x89\xf0\x83\xe0\x03\x83\xf8\x03\x0f\x84\xc8\xfe\xff\xff\x49\xf7\x47\x30\x10\x00\x00\x00\x75\x08\xa8\x01\x0f\x84\xbe\xfe\xff\xff\x49\xf7\x47\x30\x20\x00\x00\x00\x75\x15\x85\xc0\x0f\x85\xac\xfe\xff\xff\x49\xf7\xc6\x40\x06\x00\x00\x0f\x85\x9f\xfe\xff\xff\xe8\x08\xfd\xff\xff\x48\x85\xc0\x0f\x85\x80\xfe\xff\xff\x49\x8b\xbf\x00\x09\x00\x00\xe8\x44\xfd\xff\xff\x48\x85\xc0\x0f\x85\x6b\xfe\xff\xff\x49\x8d\xb7\x00\x10\x00\x00\x41\xb8\x03\x00\x00\x00\x49\x8b\x4f\x38\x48\x83\xc1\x18\x8b\x41\x04\x85\xc0\x75\x0c\xba\x00\x00\x00\x80\xf0\x0f\xb1\x51\x04\x74\x18\x48\x83\xc1\x08\x49\xff\xc0\x49\x81\xf8\x00\x04\x00\x00\x72\xdd\x48\xc7\xc0\xe8\xff\xff\xff\xc3\x4c\x89\xf2\x48\x81\xca\x00\x00\x08\x00\x4d\x8b\x97\x20\x09\x00\x00\x49\x81\xe2\xff\x0f\x00\x00\xb8\x01\x01\x00\x00\x0f\x05\x48\x83\xf8\xfc\x74\xf3\x48\x85\xc0\x78\x5d\x48\x83\xf8\x03\x73\x2c\x49\x89\xc1\x4c\x89\xcf\xbe\x06\x04\x00\x00\xba\x03\x00\x00\x00\xb8\x48\x00\x00\x00\x0f\x05\x49\x89\xc2\x4c\x89\xcf\xb8\x03\x00\x00\x00\x0f\x05\x4c\x89\xd0\x48\x85\xc0\x78\x2b\xba\x01\x00\x00\x00\x4c\x89\xf1\x83\xe1\x03\xf6\xc1\x01\x75\x03\x83\xca\x10\x85\xc9\x74\x03\x83\xca\x20\x49\x8b\x4f\x38\x4a\x8d\x0c\xc1\x89\x01\x89\x51\x04\x4c\x89\xc0\xc3\x49\x8b\x4f\x38\x4a\x8d\x0c\xc1\xc7\x41\x04\x00\x00\x00\x00\xc3\x49\x8b\xbf\x00\x09\x00\x00\x48\x85\xff\x0f\x88\x85\xfd\xff\xff\x48\x83\xff\x02\x0f\x86\x8b\xfd\xff\xff\x49\x8b\x4f\x38\x48\x85\xc9\x0f\x84\x6e\xfd\xff\xff\x48\x81\xff\x00\x04\x00\x00\x0f\x83\x61\xfd\xff\xff\x48\x8d\x0c\xf9\x48\x8b\x01\x48\x89\xc2\x48\xc1\xfa\x20\x85\xd2\x0f\x8e\x4b\xfd\xff\xff\x31\xf6\xf0\x48\x0f\xb1\x31\x75\xe5\x48\x63\xf8\xb8\x03\x00\x00\x00\x0f\x05\x48\x83\xf8\xfc\x75\x02\x31\xc0\xc3\x49\x8b\x87\x28\x09\x00\x00\x48\x85\xc0\x78\x18\xe8\x67\xfb\xff\xff\x4d\x8b\xa7\x10\x09\x00\x00\x4d\x8b\xaf\x18\x09\x00\x00\xe8\x65\xfb\xff\xff\x49\x8b\x87\x30\x09\x00\x00\xe8\x48\xfb\xff\xff\x4d\x8b\xa7\x08\x09\x00\x00\x41\xbd\x08\x00\x00\x00\xe8\x47\xfb\xff\xff\x49\x8b\x87\x28\x09\x00\x00\x48\x85\xc0\x78\x6d\xe8\x25\xfb\xff\xff\x4d\x8b\xa7\x10\x09\x00\x00\x4d\x8b\xaf\x18\x09\x00\x00\x4d\x8b\xb7\x20\x09\x00\x00\x48\xc7\xc0\xff\xfe\xff\xff\x49\x85\xc6\x0f\x85\xbf\xfc\xff\xff\xe8\x30\xfb\xff\xff\x48\x85\xc0\x0f\x85\xa8\xfc\xff\xff\x49\x8b\xbf\x00\x09\x00\x00\xe8\x6c\xfb\xff\xff\x48\x85\xc0\x0f\x85\x93\xfc\xff\xff\x49\x8d\xb7\x00\x10\x00\x00\x49\x8d\x97\x40\x09\x00\x00\x4d\x89\xf2\xb8\x06\x01\x00\x00\x0f\x05\x48\x83\xf8\xfc\x74\xf3\xeb\x4e\x49\x8b\x87\x20\x09\x00\x00\x48\x85\xc0\x0f\x85\x6c\xfc\xff\xff\x4d\x8b\xb7\x00\x09\x00\x00\x49\x83\xfe\x03\x0f\x8c\x53\xfc\xff\xff\xe8\x73\xfb\xff\xff\x85\xc0\x0f\x88\x45\xfc\xff\xff\x83\xfa\x01\x0f\x85\x3d\xfc\xff\xff\x48\x63\x39\x49\x8d\xb7\x40\x09\x00\x00\xb8\x05\x00\x00\x00\x0f\x05\x48\x83\xf8\xfc\x74\xf3\x48\x85\xc0\x0f\x88\x1c\xfc\xff\xff\x49\x8b\x87\x30\x09\x00\x00\xe8\x5a\xfa\xff\xff\x49\x8b\x8f\x08\x09\x00\x00\x48\x8d\x3c\xcb\x49\x8d\xb7\x40\x09\x00\x00\x48\x8b\x46\x30\x48\x89\x07\x8b\x46\x18\x48\x89\x47\x08\x48\x8b\x46\x58\x48\x89\x47\x10\x48\x8b\x46\x60\x48\x89\x47\x18\x48\x8b\x46\x08\x48\x89\x47\x20\x48\x8b\x06\x48\x89\x47\x28\x48\x8b\x46\x10\x48\x89\x47\x30\x8b\x46\x1c\x48\xc1\xe0\x20\x8b\x56\x20\x48\x09\xd0\x48\x89\x47\x38\x31\xc0\xc3\x49\x8b\xbf\x00\x09\x00\x00\x48\x83\xff\x01\x0f\x87\xad\xfb\xff\xff\x49\x8d\xb7\x40\x09\x00\x00\xb8\xe4\x00\x00\x00\x0f\x05\x48\x85\xc0\x0f\x88\x8d\xfb\xff\xff\x49\x8b\x87\x40\x09\x00\x00\x48\x69\xc0\x00\xca\x9a\x3b\x49\x03\x87\x48\x09\x00\x00\xc3"
+  K_RTSYS = "\x48\xc1\xe0\x05\x4d\x8d\x4c\x07\x40\x49\x8b\x19\x4d\x8b\x41\x08\xc3\x4d\x85\xe4\x78\x13\x4d\x85\xed\x78\x0e\x4d\x89\xe1\x4d\x01\xe9\x72\x06\x4d\x39\xc1\x77\x01\xc3\xbf\x47\x00\x00\x00\xb8\x3c\x00\x00\x00\x0f\x05\x4d\x85\xed\x74\x34\x49\x81\xfd\x00\x10\x00\x00\x73\x33\x48\x89\xde\x4c\x01\xe6\x49\x8d\xbf\x00\x10\x00\x00\x31\xc9\x4c\x39\xe9\x73\x10\x0f\xb6\x04\x0e\x84\xc0\x74\x1f\x88\x04\x0f\x48\xff\xc1\xeb\xeb\xc6\x04\x0f\x00\x31\xc0\xc3\x48\xc7\xc0\xfe\xff\xff\xff\xc3\x48\xc7\xc0\xdc\xff\xff\xff\xc3\x48\xc7\xc0\xea\xff\xff\xff\xc3\x41\x80\xbf\x00\x10\x00\x00\x2f\x74\x39\x48\x83\xff\x9c\x74\x33\x48\x85\xff\x78\x31\x48\x83\xff\x02\x76\x33\x49\x8b\x4f\x38\x48\x85\xc9\x74\x22\x48\x81\xff\x00\x04\x00\x00\x73\x19\x48\x8d\x0c\xf9\x8b\x41\x04\x85\xc0\x7e\x0e\x83\xe0\x0f\x83\xf8\x01\x75\x0e\x48\x63\x39\x31\xc0\xc3\x48\xc7\xc0\xf7\xff\xff\xff\xc3\x48\xc7\xc0\xec\xff\xff\xff\xc3\x49\x8b\x4f\x38\x48\x85\xc9\x74\x1a\x49\x81\xfe\x00\x04\x00\x00\x73\x11\x4a\x8d\x0c\xf1\x8b\x41\x04\x85\xc0\x7e\x06\x89\xc2\x83\xe2\x0f\xc3\x48\xc7\xc0\xf7\xff\xff\xff\xc3\x49\x8b\x87\x18\x09\x00\x00\xe8\xed\xfe\xff\xff\x4d\x8b\xa7\x08\x09\x00\x00\x4d\x8b\xaf\x10\x09\x00\x00\xe8\xeb\xfe\xff\xff\x4d\x8b\xb7\x00\x09\x00\x00\x4d\x85\xf6\x0f\x88\x81\x00\x00\x00\x49\x83\xfe\x01\x74\x7b\x49\x83\xfe\x02\x74\x75\x4d\x85\xf6\x75\x0e\x49\xf7\x47\x30\x00\x01\x00\x00\x74\x76\x31\xff\xeb\x4e\x49\xf7\x47\x30\x50\x00\x00\x00\x74\x68\xe8\x78\xff\xff\xff\x85\xc0\x78\x4e\x49\xf7\x47\x30\x10\x00\x00\x00\x75\x05\x83\xfa\x01\x74\x50\x49\xf7\x47\x30\x40\x00\x00\x00\x75\x0a\x83\xfa\x02\x74\x41\x83\xfa\x04\x74\x3c\x83\xfa\x03\x75\x0c\x49\xf7\x47\x30\x40\x00\x00\x00\x74\x2d\xeb\x23\xa8\x10\x74\x17\x48\x63\x39\x48\x89\xde\x4c\x01\xe6\x4c\x89\xea\x31\xc0\x0f\x05\x48\x83\xf8\xfc\x74\xf6\xc3\x48\xc7\xc0\xf7\xff\xff\xff\xc3\x48\xc7\xc0\xea\xff\xff\xff\xc3\x48\xc7\xc0\xff\xff\xff\xff\xc3\x49\x8b\x87\x18\x09\x00\x00\xe8\x25\xfe\xff\xff\x4d\x8b\xa7\x08\x09\x00\x00\x4d\x8b\xaf\x10\x09\x00\x00\xe8\x23\xfe\xff\xff\x4d\x8b\xb7\x00\x09\x00\x00\x49\x83\xfe\x00\x7e\xbc\x49\x83\xfe\x02\x7f\x0f\x49\xf7\x47\x30\x00\x01\x00\x00\x74\xbc\x4c\x89\xf7\xeb\x68\x49\xf7\x47\x30\x60\x00\x00\x00\x74\xad\xe8\xbd\xfe\xff\xff\x85\xc0\x78\x93\x49\xf7\x47\x30\x20\x00\x00\x00\x75\x05\x83\xfa\x01\x74\x95\x49\xf7\x47\x30\x40\x00\x00\x00\x75\x0a\x83\xfa\x02\x74\x86\x83\xfa\x04\x74\x81\x83\xfa\x03\x75\x13\x49\xf7\x47\x30\x40\x00\x00\x00\x0f\x84\x6e\xff\xff\xff\xe9\x61\xff\xff\xff\xa8\x20\x0f\x84\x51\xff\xff\xff\x48\x63\x39\x49\xf7\x47\x30\x40\x00\x00\x00\x74\x05\x83\xfa\x02\x74\x17\x48\x89\xde\x4c\x01\xe6\x4c\x89\xea\xb8\x01\x00\x00\x00\x0f\x05\x48\x83\xf8\xfc\x74\xf3\xc3\x48\x89\xde\x4c\x01\xe6\x4c\x89\xea\x41\xba\x00\x40\x00\x00\x45\x31\xc0\x45\x31\xc9\xb8\x2c\x00\x00\x00\x0f\x05\x48\x83\xf8\xfc\x74\xf3\xc3\x49\x8b\x87\x28\x09\x00\x00\xe8\x42\xfd\xff\xff\x4d\x8b\xa7\x08\x09\x00\x00\x4d\x8b\xaf\x10\x09\x00\x00\xe8\x40\xfd\xff\xff\x4d\x8b\xb7\x18\x09\x00\x00\x48\xc7\xc0\x3c\xf1\xf6\xff\x49\x85\xc6\x0f\x85\xd7\xfe\xff\xff\x4c\x89\xf0\x83\xe0\x03\x83\xf8\x03\x0f\x84\xc8\xfe\xff\xff\x49\xf7\x47\x30\x10\x00\x00\x00\x75\x08\xa8\x01\x0f\x84\xbe\xfe\xff\xff\x49\xf7\x47\x30\x20\x00\x00\x00\x75\x15\x85\xc0\x0f\x85\xac\xfe\xff\xff\x49\xf7\xc6\x40\x06\x00\x00\x0f\x85\x9f\xfe\xff\xff\xe8\x08\xfd\xff\xff\x48\x85\xc0\x0f\x85\x80\xfe\xff\xff\x49\x8b\xbf\x00\x09\x00\x00\xe8\x44\xfd\xff\xff\x48\x85\xc0\x0f\x85\x6b\xfe\xff\xff\x49\x8d\xb7\x00\x10\x00\x00\x41\xb8\x03\x00\x00\x00\x49\x8b\x4f\x38\x48\x83\xc1\x18\x8b\x41\x04\x85\xc0\x75\x0c\xba\x00\x00\x00\x80\xf0\x0f\xb1\x51\x04\x74\x18\x48\x83\xc1\x08\x49\xff\xc0\x49\x81\xf8\x00\x04\x00\x00\x72\xdd\x48\xc7\xc0\xe8\xff\xff\xff\xc3\x4c\x89\xf2\x48\x81\xca\x00\x00\x08\x00\x4d\x8b\x97\x20\x09\x00\x00\x49\x81\xe2\xff\x0f\x00\x00\xb8\x01\x01\x00\x00\x0f\x05\x48\x83\xf8\xfc\x74\xf3\x48\x85\xc0\x78\x5d\x48\x83\xf8\x03\x73\x2c\x49\x89\xc1\x4c\x89\xcf\xbe\x06\x04\x00\x00\xba\x03\x00\x00\x00\xb8\x48\x00\x00\x00\x0f\x05\x49\x89\xc2\x4c\x89\xcf\xb8\x03\x00\x00\x00\x0f\x05\x4c\x89\xd0\x48\x85\xc0\x78\x2b\xba\x01\x00\x00\x00\x4c\x89\xf1\x83\xe1\x03\xf6\xc1\x01\x75\x03\x83\xca\x10\x85\xc9\x74\x03\x83\xca\x20\x49\x8b\x4f\x38\x4a\x8d\x0c\xc1\x89\x01\x89\x51\x04\x4c\x89\xc0\xc3\x49\x8b\x4f\x38\x4a\x8d\x0c\xc1\xc7\x41\x04\x00\x00\x00\x00\xc3\x49\x8b\xbf\x00\x09\x00\x00\x48\x85\xff\x0f\x88\x85\xfd\xff\xff\x48\x83\xff\x02\x0f\x86\x8b\xfd\xff\xff\x49\x8b\x4f\x38\x48\x85\xc9\x0f\x84\x6e\xfd\xff\xff\x48\x81\xff\x00\x04\x00\x00\x0f\x83\x61\xfd\xff\xff\x48\x8d\x0c\xf9\x48\x8b\x01\x48\x89\xc2\x48\xc1\xfa\x20\x85\xd2\x0f\x8e\x4b\xfd\xff\xff\x31\xf6\xf0\x48\x0f\xb1\x31\x75\xe5\x48\x63\xf8\xb8\x03\x00\x00\x00\x0f\x05\x48\x83\xf8\xfc\x75\x02\x31\xc0\xc3\x49\x8b\x87\x28\x09\x00\x00\x48\x85\xc0\x78\x18\xe8\x67\xfb\xff\xff\x4d\x8b\xa7\x10\x09\x00\x00\x4d\x8b\xaf\x18\x09\x00\x00\xe8\x65\xfb\xff\xff\x49\x8b\x87\x30\x09\x00\x00\xe8\x48\xfb\xff\xff\x4d\x8b\xa7\x08\x09\x00\x00\x41\xbd\x08\x00\x00\x00\xe8\x47\xfb\xff\xff\x49\x8b\x87\x28\x09\x00\x00\x48\x85\xc0\x78\x6d\xe8\x25\xfb\xff\xff\x4d\x8b\xa7\x10\x09\x00\x00\x4d\x8b\xaf\x18\x09\x00\x00\x4d\x8b\xb7\x20\x09\x00\x00\x48\xc7\xc0\xff\xfe\xff\xff\x49\x85\xc6\x0f\x85\xbf\xfc\xff\xff\xe8\x30\xfb\xff\xff\x48\x85\xc0\x0f\x85\xa8\xfc\xff\xff\x49\x8b\xbf\x00\x09\x00\x00\xe8\x6c\xfb\xff\xff\x48\x85\xc0\x0f\x85\x93\xfc\xff\xff\x49\x8d\xb7\x00\x10\x00\x00\x49\x8d\x97\x40\x09\x00\x00\x4d\x89\xf2\xb8\x06\x01\x00\x00\x0f\x05\x48\x83\xf8\xfc\x74\xf3\xeb\x4e\x49\x8b\x87\x20\x09\x00\x00\x48\x85\xc0\x0f\x85\x6c\xfc\xff\xff\x4d\x8b\xb7\x00\x09\x00\x00\x49\x83\xfe\x03\x0f\x8c\x53\xfc\xff\xff\xe8\x73\xfb\xff\xff\x85\xc0\x0f\x88\x45\xfc\xff\xff\x83\xfa\x01\x0f\x85\x3d\xfc\xff\xff\x48\x63\x39\x49\x8d\xb7\x40\x09\x00\x00\xb8\x05\x00\x00\x00\x0f\x05\x48\x83\xf8\xfc\x74\xf3\x48\x85\xc0\x0f\x88\x1c\xfc\xff\xff\x49\x8b\x87\x30\x09\x00\x00\xe8\x5a\xfa\xff\xff\x49\x8b\x8f\x08\x09\x00\x00\x48\x8d\x3c\xcb\x49\x8d\xb7\x40\x09\x00\x00\x48\x8b\x46\x30\x48\x89\x07\x8b\x46\x18\x48\x89\x47\x08\x48\x8b\x46\x58\x48\x89\x47\x10\x48\x8b\x46\x60\x48\x89\x47\x18\x48\x8b\x46\x08\x48\x89\x47\x20\x48\x8b\x06\x48\x89\x47\x28\x48\x8b\x46\x10\x48\x89\x47\x30\x8b\x46\x1c\x48\xc1\xe0\x20\x8b\x56\x20\x48\x09\xd0\x48\x89\x47\x38\x31\xc0\xc3\x49\x8b\xbf\x00\x09\x00\x00\x48\x83\xff\x01\x0f\x87\xad\xfb\xff\xff\x49\x8d\xb7\x40\x09\x00\x00\xb8\xe4\x00\x00\x00\x0f\x05\x48\x85\xc0\x0f\x88\x8d\xfb\xff\xff\x49\x8b\x87\x40\x09\x00\x00\x48\x69\xc0\x00\xca\x9a\x3b\x49\x03\x87\x48\x09\x00\x00\xc3\x48\xc7\xc0\xa8\xff\xff\xff\xc3\x48\xc7\xc0\x9f\xff\xff\xff\xc3\x48\xc7\xc0\xe8\xff\xff\xff\xc3\x48\xc7\xc0\xa4\xff\xff\xff\xc3\x48\xc7\xc0\xa1\xff\xff\xff\xc3\xe8\x94\xf9\xff\xff\xe8\xa0\xf9\xff\xff\xc3\x49\x8b\x4f\x38\x48\x85\xc9\x74\x22\x49\x81\xfe\x00\x04\x00\x00\x73\x19\x4a\x8d\x0c\xf1\x44\x8b\x59\x04\x45\x85\xdb\x7e\x0c\x44\x89\xda\x83\xe2\x0f\x48\x63\x39\x31\xc0\xc3\x48\xc7\xc0\xf7\xff\xff\xff\xc3\x41\xb8\x03\x00\x00\x00\x49\x8b\x4f\x38\x48\x83\xc1\x18\x8b\x41\x04\x85\xc0\x75\x0c\xba\x00\x00\x00\x80\xf0\x0f\xb1\x51\x04\x74\x18\x48\x83\xc1\x08\x49\xff\xc0\x49\x81\xf8\x00\x04\x00\x00\x72\xdd\x48\xc7\xc0\xe8\xff\xff\xff\xc3\x31\xc0\xc3\x49\x8b\x4f\x38\x4a\x8d\x0c\xc1\xc7\x41\x04\x00\x00\x00\x00\xc3\x48\x83\xf8\x03\x73\x27\x49\x89\xc1\x4c\x89\xcf\xbe\x06\x04\x00\x00\xba\x03\x00\x00\x00\xb8\x48\x00\x00\x00\x0f\x05\x49\x89\xc2\x4c\x89\xcf\xb8\x03\x00\x00\x00\x0f\x05\x4c\x89\xd0\xc3\x41\xf7\xc3\x40\x00\x00\x00\x75\x11\x48\x83\xfa\x10\x75\x1c\x0f\xb7\x0e\x83\xf9\x02\x75\x14\x31\xc0\xc3\x48\x83\xfa\x1c\x75\x0b\x0f\xb7\x0e\x83\xf9\x0a\x75\x03\x31\xc0\xc3\x48\xc7\xc0\xea\xff\xff\xff\xc3\x4d\x8b\xa7\x00\x09\x00\x00\x49\x83\xfc\x02\x74\x0a\x49\x83\xfc\x0a\x0f\x85\xde\xfe\xff\xff\x4d\x8b\xb7\x10\x09\x00\x00\x48\xc7\xc0\xff\xf7\xf7\xff\x49\x85\xc6\x0f\x85\x3f\xfa\xff\xff\x4d\x8b\xaf\x08\x09\x00\x00\x4c\x89\xeb\x48\x21\xc3\x48\x83\xfb\x01\x74\x0a\x48\x83\xfb\x02\x0f\x85\x22\xfa\xff\xff\xe8\x03\xff\xff\xff\x48\x85\xc0\x0f\x88\x0b\xfa\xff\xff\x4c\x89\xe7\x4c\x89\xee\x4c\x09\xf6\x48\x81\xce\x00\x00\x08\x00\x31\xd2\xb8\x29\x00\x00\x00\x0f\x05\x48\x85\xc0\x78\x39\xe8\x23\xff\xff\xff\x48\x85\xc0\x0f\x88\xdf\xf9\xff\xff\xba\x32\x00\x00\x00\x49\x83\xfc\x0a\x75\x03\x83\xca\x40\x48\x83\xfb\x02\x75\x06\x81\xca\x80\x00\x00\x00\x49\x8b\x4f\x38\x4a\x8d\x0c\xc1\x89\x01\x89\x51\x04\x4c\x89\xc0\xc3\xe8\xda\xfe\xff\xff\xc3\x4d\x8b\xb7\x00\x09\x00\x00\x4d\x85\xf6\x0f\x88\x9f\xf9\xff\xff\x49\x83\xfe\x02\x0f\x86\x1d\xfe\xff\xff\xe8\x4b\xfe\xff\xff\x48\x85\xc0\x0f\x88\x86\xf9\xff\xff\x83\xfa\x02\x0f\x85\x06\xfe\xff\xff\x49\x8b\x8f\x08\x09\x00\x00\x48\x83\xf9\x01\x75\x0c\xbe\x01\x00\x00\x00\xba\x02\x00\x00\x00\xeb\x33\x48\x83\xf9\x02\x75\x19\x41\xf7\xc3\x80\x00\x00\x00\x0f\x85\xfa\xfd\xff\xff\xbe\x06\x00\x00\x00\xba\x01\x00\x00\x00\xeb\x14\x48\x83\xf9\x03\x0f\x85\xdc\xfd\xff\xff\xbe\x01\x00\x00\x00\xba\x0f\x00\x00\x00\x49\x8b\x87\x10\x09\x00\x00\x31\xc9\x48\x85\xc0\x0f\x95\xc1\x4d\x8d\x97\x00\x0e\x00\x00\x41\x89\x0a\x41\xb8\x04\x00\x00\x00\xb8\x36\x00\x00\x00\x0f\x05\xc3\x49\x8b\x87\x18\x09\x00\x00\x4d\x8b\xa7\x08\x09\x00\x00\x4d\x8b\xaf\x10\x09\x00\x00\xe8\xa1\xfd\xff\xff\x4d\x8b\xb7\x00\x09\x00\x00\x4d\x85\xf6\x0f\x88\xe1\xf8\xff\xff\x49\x83\xfe\x02\x0f\x86\x5f\xfd\xff\xff\xe8\x8d\xfd\xff\xff\x48\x85\xc0\x0f\x88\xc8\xf8\xff\xff\x83\xfa\x02\x0f\x85\x48\xfd\xff\xff\x48\x89\xde\x4c\x01\xe6\x4c\x89\xea\xe8\x1a\xfe\xff\xff\x48\x85\xc0\x0f\x85\xa8\xf8\xff\xff\x48\x89\xde\x4c\x01\xe6\x4c\x89\xea\xb8\x31\x00\x00\x00\x0f\x05\xc3\x49\x8b\x87\x18\x09\x00\x00\x4d\x8b\xa7\x08\x09\x00\x00\x4d\x8b\xaf\x10\x09\x00\x00\xe8\x2e\xfd\xff\xff\x4d\x8b\xb7\x00\x09\x00\x00\x4d\x85\xf6\x0f\x88\x6e\xf8\xff\xff\x49\x83\xfe\x02\x0f\x86\xec\xfc\xff\xff\xe8\x1a\xfd\xff\xff\x48\x85\xc0\x0f\x88\x55\xf8\xff\xff\x83\xfa\x02\x0f\x85\xd5\xfc\xff\xff\x48\x89\xde\x4c\x01\xe6\x4c\x89\xea\xe8\xa7\xfd\xff\xff\x48\x85\xc0\x0f\x85\x35\xf8\xff\xff\x48\x89\xde\x4c\x01\xe6\x4c\x89\xea\xb8\x2a\x00\x00\x00\x0f\x05\x48\x83\xf8\xfc\x74\xf3\x48\x83\xf8\x8d\x75\x6d\x49\x89\xfc\x49\x8d\xbf\x00\x0e\x00\x00\x44\x89\x27\xc7\x47\x04\x04\x00\x00\x00\xbe\x01\x00\x00\x00\x48\xc7\xc2\xff\xff\xff\xff\xb8\x07\x00\x00\x00\x0f\x05\x48\x83\xf8\xfc\x74\xf3\x48\x85\xc0\x78\x3b\x4c\x89\xe7\xbe\x01\x00\x00\x00\xba\x04\x00\x00\x00\x4d\x8d\x97\x08\x0e\x00\x00\x4d\x8d\x87\x0c\x0e\x00\x00\x41\xc7\x02\x00\x00\x00\x00\x41\xc7\x00\x04\x00\x00\x00\xb8\x37\x00\x00\x00\x0f\x05\x48\x85\xc0\x78\x06\x49\x63\x02\x48\xf7\xd8\xc3\x4d\x8b\xb7\x00\x09\x00\x00\x4d\x85\xf6\x0f\x88\x9c\xf7\xff\xff\x49\x83\xfe\x02\x0f\x86\x1a\xfc\xff\xff\xe8\x48\xfc\xff\xff\x48\x85\xc0\x0f\x88\x83\xf7\xff\xff\x83\xfa\x02\x0f\x85\x03\xfc\xff\xff\x49\x8b\xb7\x08\x09\x00\x00\xb8\x32\x00\x00\x00\x0f\x05\xc3\x49\x8b\x87\x18\x09\x00\x00\x4d\x8b\xa7\x08\x09\x00\x00\x4d\x8b\xaf\x10\x09\x00\x00\xe8\x02\xfc\xff\xff\x4d\x8b\xb7\x00\x09\x00\x00\x4d\x85\xf6\x0f\x88\x42\xf7\xff\xff\x49\x83\xfe\x02\x0f\x86\xc0\xfb\xff\xff\xe8\xee\xfb\xff\xff\x48\x85\xc0\x0f\x88\x29\xf7\xff\xff\x83\xfa\x02\x0f\x85\xa9\xfb\xff\xff\xb9\x10\x00\x00\x00\x41\xf7\xc3\x40\x00\x00\x00\x74\x05\xb9\x1c\x00\x00\x00\x49\x39\xcd\x0f\x82\x0d\xf7\xff\xff\x48\x89\xde\x4c\x01\xe6\x49\x8d\x97\x00\x0e\x00\x00\x89\x0a\xb8\x33\x00\x00\x00\x0f\x05\x48\x85\xc0\x0f\x88\xe5\xf6\xff\xff\x49\x8d\x8f\x00\x0e\x00\x00\x8b\x01\xc3\x49\x83\xbf\x20\x09\x00\x00\x00\x74\x25\x49\x8b\x87\x18\x09\x00\x00\x4d\x8b\xa7\x08\x09\x00\x00\x49\xc7\xc5\x1c\x00\x00\x00\xe8\x68\xfb\xff\xff\x4a\x8d\x04\x23\x49\x89\x87\x10\x0e\x00\x00\x4d\x8b\xb7\x10\x09\x00\x00\x48\xc7\xc0\xff\xf7\xf7\xff\x49\x85\xc6\x0f\x85\x9e\xf6\xff\xff\x4d\x8b\xb7\x00\x09\x00\x00\x4d\x85\xf6\x0f\x88\x86\xf6\xff\xff\x49\x83\xfe\x02\x0f\x86\x04\xfb\xff\xff\xe8\x32\xfb\xff\xff\x48\x85\xc0\x0f\x88\x6d\xf6\xff\xff\x83\xfa\x02\x0f\x85\xed\xfa\xff\xff\x45\x89\xdd\x49\x89\xfe\xe8\x48\xfb\xff\xff\x48\x85\xc0\x0f\x88\x50\xf6\xff\xff\x4c\x89\xf7\x49\x83\xbf\x20\x09\x00\x00\x00\x74\x16\x49\x8b\xb7\x10\x0e\x00\x00\x49\x8d\x97\x00\x0e\x00\x00\xc7\x02\x1c\x00\x00\x00\xeb\x04\x31\xf6\x31\xd2\x4d\x8b\x97\x10\x09\x00\x00\x49\x81\xca\x00\x00\x08\x00\xb8\x20\x01\x00\x00\x0f\x05\x48\x83\xf8\xfc\x74\xe5\x48\x85\xc0\x78\x52\x49\x83\xbf\x20\x09\x00\x00\x00\x74\x20\x41\x83\xbf\x00\x0e\x00\x00\x1c\x73\x16\x49\x8b\x97\x10\x0e\x00\x00\x48\xc7\x42\x10\x00\x00\x00\x00\xc7\x42\x18\x00\x00\x00\x00\xe8\x15\xfb\xff\xff\x48\x85\xc0\x0f\x88\xd1\xf5\xff\xff\x44\x89\xea\x83\xe2\x40\x83\xca\x32\x49\x8b\x4f\x38\x4a\x8d\x0c\xc1\x89\x01\x89\x51\x04\x4c\x89\xc0\xc3\xe8\xdd\xfa\xff\xff\xc3\x49\xc7\x87\x18\x0e\x00\x00\x01\x00\x00\x00\xeb\x0b\x49\xc7\x87\x18\x0e\x00\x00\x00\x00\x00\x00\x49\x8b\x87\x18\x09\x00\x00\x4d\x8b\xa7\x08\x09\x00\x00\x4d\x8b\xaf\x10\x09\x00\x00\xe8\x30\xfa\xff\xff\x4a\x8d\x04\x23\x49\x89\x87\x20\x0e\x00\x00\x49\x83\xbf\x20\x09\x00\x00\x00\x74\x25\x49\x8b\x87\x28\x09\x00\x00\x4d\x8b\xa7\x30\x09\x00\x00\x4d\x8b\xaf\x38\x09\x00\x00\xe8\x01\xfa\xff\xff\x4a\x8d\x04\x23\x49\x89\x87\x10\x0e\x00\x00\x4d\x8b\xb7\x00\x09\x00\x00\x4d\x85\xf6\x0f\x88\x36\xf5\xff\xff\x49\x83\xfe\x02\x0f\x86\xb4\xf9\xff\xff\xe8\xe2\xf9\xff\xff\x48\x85\xc0\x0f\x88\x1d\xf5\xff\xff\x83\xfa\x02\x0f\x85\x9d\xf9\xff\xff\x49\x83\xbf\x20\x09\x00\x00\x00\x74\x65\x49\x8b\xb7\x10\x0e\x00\x00\x49\x8b\x97\x38\x09\x00\x00\x49\x83\xbf\x18\x0e\x00\x00\x00\x74\x1e\xe8\x56\xfa\xff\xff\x48\x85\xc0\x0f\x85\xe4\xf4\xff\xff\x4d\x8b\x87\x10\x0e\x00\x00\x4d\x8b\x8f\x38\x09\x00\x00\xeb\x35\xb9\x10\x00\x00\x00\x41\xf7\xc3\x40\x00\x00\x00\x74\x05\xb9\x1c\x00\x00\x00\x48\x39\xca\x0f\x82\xc1\xf4\xff\xff\x4d\x8b\x87\x10\x0e\x00\x00\x4d\x8d\x8f\x00\x0e\x00\x00\x41\x89\x09\xeb\x06\x45\x31\xc0\x45\x31\xc9\x49\x8b\xb7\x20\x0e\x00\x00\x49\x8b\x97\x10\x09\x00\x00\x45\x31\xd2\xb8\x2d\x00\x00\x00\x49\x83\xbf\x18\x0e\x00\x00\x00\x74\x0b\x41\xba\x00\x40\x00\x00\xb8\x2c\x00\x00\x00\x0f\x05\x48\x83\xf8\xfc\x74\xf8\xc3\x4d\x8b\xb7\x00\x09\x00\x00\x48\xc7\xc0\xff\xff\xf7\xff\x49\x85\xc6\x0f\x85\x5d\xf4\xff\xff\xe8\x3e\xf9\xff\xff\x48\x85\xc0\x0f\x88\x46\xf4\xff\xff\x4c\x89\xf7\x48\x81\xcf\x00\x00\x08\x00\xb8\x23\x01\x00\x00\x0f\x05\x48\x85\xc0\x78\x23\xe8\x66\xf9\xff\xff\x48\x85\xc0\x0f\x88\x22\xf4\xff\xff\x49\x8b\x4f\x38\x4a\x8d\x0c\xc1\x89\x01\xc7\x41\x04\x03\x00\x00\x00\x4c\x89\xc0\xc3\xe8\x33\xf9\xff\xff\xc3\x4d\x8b\xb7\x00\x09\x00\x00\x4d\x85\xf6\x0f\x88\xf8\xf3\xff\xff\x49\x83\xfe\x02\x0f\x86\xf6\xf3\xff\xff\xe8\xa4\xf8\xff\xff\x48\x85\xc0\x0f\x88\xdf\xf3\xff\xff\x83\xfa\x03\x0f\x85\xdf\xf3\xff\xff\x49\x89\xf9\x4d\x89\xf4\x4d\x8b\xb7\x10\x09\x00\x00\x4d\x85\xf6\x0f\x88\xc1\xf3\xff\xff\x49\x83\xfe\x02\x0f\x86\xbf\xf3\xff\xff\x4d\x39\xe6\x0f\x84\xb6\xf3\xff\xff\x49\x81\xfe\x00\x04\x00\x00\x0f\x83\xa1\xf3\xff\xff\x49\x8b\x4f\x38\x4a\x8d\x0c\xf1\x8b\x41\x04\x85\xc0\x0f\x8e\x8e\xf3\xff\xff\x83\xe0\x0f\x83\xf8\x02\x74\x09\x83\xf8\x04\x0f\x85\x85\xf3\xff\xff\x48\x63\x11\x49\x8b\xb7\x08\x09\x00\x00\x48\x83\xfe\x01\x0f\x8c\x71\xf3\xff\xff\x48\x83\xfe\x03\x0f\x8f\x67\xf3\xff\xff\x48\x83\xfe\x02\x74\x2e\x49\x8b\x8f\x18\x09\x00\x00\x48\xc7\xc0\xe2\xff\xff\xff\x48\x85\xc1\x0f\x85\x4a\xf3\xff\xff\x4d\x8d\x97\x00\x0e\x00\x00\x41\x89\x0a\x49\x8b\x87\x20\x09\x00\x00\x49\x89\x42\x04\xeb\x03\x45\x31\xd2\x4c\x89\xcf\xb8\xe9\x00\x00\x00\x0f\x05\xc3\x4d\x8b\xaf\x10\x09\x00\x00\x49\x83\xfd\x01\x0f\x8c\x14\xf3\xff\xff\x49\x81\xfd\x00\x04\x00\x00\x0f\x8f\x07\xf3\xff\xff\x4d\x8b\xa7\x08\x09\x00\x00\x49\xd1\xe5\x49\x8b\x87\x20\x09\x00\x00\xe8\x99\xf7\xff\xff\x4a\x8d\x04\xe3\x49\x89\x87\x10\x0e\x00\x00\x4d\x8b\xb7\x00\x09\x00\x00\x4d\x85\xf6\x0f\x88\xce\xf2\xff\xff\x49\x83\xfe\x02\x0f\x86\xcc\xf2\xff\xff\xe8\x7a\xf7\xff\xff\x48\x85\xc0\x0f\x88\xb5\xf2\xff\xff\x83\xfa\x03\x0f\x85\xb5\xf2\xff\xff\x49\x8b\x97\x10\x09\x00\x00\x48\x83\xfa\x40\x7e\x05\xba\x40\x00\x00\x00\x4d\x8b\x97\x18\x09\x00\x00\x49\x83\xfa\xff\x7d\x07\x49\xc7\xc2\xff\xff\xff\xff\x49\x81\xfa\xff\xff\xff\x7f\x7e\x06\x41\xba\xff\xff\xff\x7f\x49\x8d\xb7\x00\x0a\x00\x00\xb8\xe8\x00\x00\x00\x0f\x05\x48\x83\xf8\xfc\x74\xf3\x48\x85\xc0\x7e\x35\x49\x89\xc0\x49\x8b\xbf\x10\x0e\x00\x00\x49\x8d\xb7\x00\x0a\x00\x00\x31\xc9\x4c\x39\xc1\x73\x1a\x8b\x06\x48\x89\x07\x48\x8b\x46\x04\x48\x89\x47\x08\x48\x83\xc6\x0c\x48\x83\xc7\x10\x48\xff\xc1\xeb\xe1\x4c\x89\xc0\xc3\x49\x8b\x9f\x00\x09\x00\x00\x48\x83\x7b\x10\x00\x0f\x85\xb0\x01\x00\x00\x49\x8b\x8f\x18\x09\x00\x00\x48\x8b\x43\x08\x48\x39\xc8\x72\x13\x49\x83\xbf\x28\x09\x00\x00\x00\x0f\x85\x8a\x01\x00\x00\xe9\x95\x01\x00\x00\x48\x8b\x13\x48\x01\xc2\x48\x39\xca\x72\x03\x48\x29\xca\x49\x8b\xb7\x08\x09\x00\x00\x48\x89\x74\xd3\x18\x48\xff\x43\x08\x31\xc0\xc3\x49\x8b\x9f\x00\x09\x00\x00\x48\x83\x7b\x08\x00\x75\x1e\x48\x83\x7b\x10\x00\x0f\x85\x48\x01\x00\x00\x49\x83\xbf\x28\x09\x00\x00\x00\x0f\x85\x3d\x01\x00\x00\xe9\x48\x01\x00\x00\x49\x8b\x8f\x18\x09\x00\x00\x48\x8b\x13\x48\x8b\x74\xd3\x18\x49\x89\xb7\x68\x09\x00\x00\x48\xff\xc2\x48\x39\xca\x72\x02\x31\xd2\x48\x89\x13\x48\xff\x4b\x08\xb8\x01\x00\x00\x00\xc3\x49\x8b\x9f\x00\x09\x00\x00\x48\x83\x7b\x10\x00\x0f\x85\x01\x01\x00\x00\x49\x8b\x8f\x18\x09\x00\x00\x48\x8b\x43\x08\x48\x39\xc8\x72\x13\x49\x83\xbf\x28\x09\x00\x00\x00\x0f\x85\xdb\x00\x00\x00\xe9\xe6\x00\x00\x00\x48\x8b\x13\x48\x01\xc2\x48\x39\xca\x72\x03\x48\x29\xca\x49\x0f\xaf\x97\x30\x09\x00\x00\x48\x8d\x7c\x13\x18\x49\x8b\x8f\x10\x09\x00\x00\x49\x3b\x8f\x20\x09\x00\x00\x76\x07\x49\x8b\x8f\x20\x09\x00\x00\x48\x89\x0f\x48\x83\xc7\x08\x49\x8b\xb7\x08\x09\x00\x00\xf3\xa4\x48\xff\x43\x08\x31\xc0\xc3\x49\x8b\x9f\x00\x09\x00\x00\x48\x83\x7b\x08\x00\x75\x13\x48\x83\x7b\x10\x00\x75\x75\x49\x83\xbf\x28\x09\x00\x00\x00\x75\x6e\xeb\x7c\x48\x8b\x33\x49\x0f\xaf\xb7\x30\x09\x00\x00\x48\x8d\x74\x33\x18\x48\x8b\x0e\x49\x89\x8f\x70\x09\x00\x00\x48\x83\xc6\x08\x49\x8b\x97\x10\x09\x00\x00\x48\x39\xd1\x76\x03\x48\x89\xd1\x49\x8b\xbf\x08\x09\x00\x00\xf3\xa4\x49\x8b\x8f\x18\x09\x00\x00\x48\x8b\x13\x48\xff\xc2\x48\x39\xca\x72\x02\x31\xd2\x48\x89\x13\x48\xff\x4b\x08\xb8\x01\x00\x00\x00\xc3\x49\x8b\x9f\x00\x09\x00\x00\x48\xc7\x43\x10\x01\x00\x00\x00\x31\xc0\xc3\x31\xc0\xc3\x48\xc7\xc0\xf5\xff\xff\xff\xc3\x48\xc7\xc0\xe0\xff\xff\xff\xc3\xbf\x4b\x00\x00\x00\xb8\xe7\x00\x00\x00\x0f\x05"
 }
 
 # ---------------------------------------------------------------- input image (slot 0)
@@ -638,7 +692,7 @@ End %ok
 
 export func cg::win_in 33
 proof auto rule=func_sig target=cg::win_in lo=0 hi=0 witness=i64
-func_region_effect func=cg::win_in slots=1,2,11 pre=owned post=owned
+func_region_effect func=cg::win_in slots=1,2,12 pre=owned post=owned
 Func cg::win_in
 _ = Call cg::eh(0x4989E3, 3)
 _ = Call cg::eh(0x4883E4F0, 4)
@@ -648,31 +702,31 @@ End 0
 
 export func cg::win_out 34
 proof auto rule=func_sig target=cg::win_out lo=0 hi=0 witness=i64
-func_region_effect func=cg::win_out slots=1,2,11 pre=owned post=owned
+func_region_effect func=cg::win_out slots=1,2,12 pre=owned post=owned
 Func cg::win_out
 _ = Call cg::eh(0x488B642428, 5)
 End 0
 
 export func cg::win_iat 35
 proof auto rule=func_sig target=cg::win_iat lo=1 hi=i64 witness=i64
-func_region_effect func=cg::win_iat slots=1,2,11 pre=owned post=owned
+func_region_effect func=cg::win_iat slots=1,2,12 pre=owned post=owned
 Func cg::win_iat
 local %k = 1
 %k = RegionLoad i64x1 2 G_NIAT
 $b = Mul %k 2
 $need = Add $b 2
-$len = RegionLen 11
+$len = RegionLen 12
 $short = CmpLt $len $need
 If $short
   $g = Sub $need $len
-  _ = RegionGrow 11 $g
+  _ = RegionGrow 12 $g
 End
 _ = Call cg::e1(0xFF)
 _ = Call cg::e1(0x15)
 $p = Call cg::pos()
-RegionStore i64x1 11 $b $p
+RegionStore i64x1 12 $b $p
 $b1 = Add $b 1
-RegionStore i64x1 11 $b1 %0
+RegionStore i64x1 12 $b1 %0
 $k1 = Add %k 1
 RegionStore i64x1 2 G_NIAT $k1
 _ = Call cg::e4(0)
@@ -681,7 +735,7 @@ End 0
 # win_call(id): win_in, call the import, win_out
 export func cg::win_call 36
 proof auto rule=func_sig target=cg::win_call lo=1 hi=i64 witness=i64
-func_region_effect func=cg::win_call slots=1,2,11 pre=owned post=owned
+func_region_effect func=cg::win_call slots=1,2,12 pre=owned post=owned
 Func cg::win_call
 _ = Call cg::win_in()
 _ = Call cg::win_iat(%0)
@@ -691,7 +745,7 @@ End 0
 # win_call5(id): as win_call, with the fifth argument (lpOverlapped) set to 0
 export func cg::win_call5 37
 proof auto rule=func_sig target=cg::win_call5 lo=1 hi=i64 witness=i64
-func_region_effect func=cg::win_call5 slots=1,2,11 pre=owned post=owned
+func_region_effect func=cg::win_call5 slots=1,2,12 pre=owned post=owned
 Func cg::win_call5
 _ = Call cg::win_in()
 _ = Call cg::eh(0x48C7442420, 5)
@@ -703,7 +757,7 @@ End 0
 # trap(code): exit(code) via the exit syscall
 export func cg::trap 38
 proof auto rule=func_sig target=cg::trap lo=1 hi=i64 witness=i64
-func_region_effect func=cg::trap slots=1,2,11 pre=owned post=owned
+func_region_effect func=cg::trap slots=1,2,11,12 pre=owned post=owned
 Func cg::trap
 $pe = RegionLoad i64x1 2 G_PE
 $pem = CmpEq $pe 1
@@ -743,7 +797,7 @@ End $p
 # trap_if(cc, code): if condition `cc` holds, exit with `code`
 export func cg::trap_if 41
 proof auto rule=func_sig target=cg::trap_if lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::trap_if slots=1,2,11 pre=owned post=owned
+func_region_effect func=cg::trap_if slots=1,2,11,12 pre=owned post=owned
 Func cg::trap_if
 local %cc = 0
 local %code = 1
@@ -1275,7 +1329,7 @@ End 0
 # prologue(n): frame for a function body of `n` nodes; parameters go to locals 0..3
 export func cg::prologue 65
 proof auto rule=func_sig target=cg::prologue lo=1 hi=i64 witness=i64
-func_region_effect func=cg::prologue slots=1,2,11 pre=owned post=owned
+func_region_effect func=cg::prologue slots=1,2,11,12 pre=owned post=owned
 Func cg::prologue
 local %units = 1
 %units = Add %0 72
@@ -1315,7 +1369,7 @@ End 0
 # slice_chk(slot): with rax = offset and rdx = length, trap 71 unless the slice fits region `slot`
 export func cg::slice_chk 67
 proof auto rule=func_sig target=cg::slice_chk lo=1 hi=i64 witness=i64
-func_region_effect func=cg::slice_chk slots=1,2,11 pre=owned post=owned
+func_region_effect func=cg::slice_chk slots=1,2,11,12 pre=owned post=owned
 Func cg::slice_chk
 _ = Call cg::eh(0x4885C0, 3)
 _ = Call cg::trap_if(0x88, 71)
@@ -1334,7 +1388,7 @@ End 0
 # g_bin(i, r): two-operand integer and mask operations
 export func cg::g_bin 68
 proof auto rule=func_sig target=cg::g_bin lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::g_bin slots=0,1,2,8,11 pre=owned post=owned
+func_region_effect func=cg::g_bin slots=0,1,2,8,11,12 pre=owned post=owned
 Func cg::g_bin
 local %op = 2
 local %u8 = 3
@@ -1570,7 +1624,7 @@ End 0
 # g_rnew(i): RegionNew slot, length: check min..max, zero the new contents
 export func cg::g_rnew 70
 proof auto rule=func_sig target=cg::g_rnew lo=1 hi=i64 witness=i64
-func_region_effect func=cg::g_rnew slots=0,1,2,7,11 pre=owned post=owned
+func_region_effect func=cg::g_rnew slots=0,1,2,7,11,12 pre=owned post=owned
 Func cg::g_rnew
 local %slot = 1
 %slot = Call cg::na(%0)
@@ -1601,7 +1655,7 @@ End 0
 # g_rgrow(i, r): RegionGrow slot, added length: returns the new length
 export func cg::g_rgrow 71
 proof auto rule=func_sig target=cg::g_rgrow lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::g_rgrow slots=0,1,2,7,11 pre=owned post=owned
+func_region_effect func=cg::g_rgrow slots=0,1,2,7,11,12 pre=owned post=owned
 Func cg::g_rgrow
 local %slot = 2
 %slot = Call cg::na(%0)
@@ -1636,7 +1690,7 @@ End 0
 # g_rload(i, r): RegionLoad slot, index
 export func cg::g_rload 72
 proof auto rule=func_sig target=cg::g_rload lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::g_rload slots=0,1,2,7,11 pre=owned post=owned
+func_region_effect func=cg::g_rload slots=0,1,2,7,11,12 pre=owned post=owned
 Func cg::g_rload
 local %slot = 2
 %slot = Call cg::na(%0)
@@ -1660,7 +1714,7 @@ End 0
 # g_rstore(i): RegionStore slot, index | value << 16
 export func cg::g_rstore 73
 proof auto rule=func_sig target=cg::g_rstore lo=1 hi=i64 witness=i64
-func_region_effect func=cg::g_rstore slots=0,1,2,7,11 pre=owned post=owned
+func_region_effect func=cg::g_rstore slots=0,1,2,7,11,12 pre=owned post=owned
 Func cg::g_rstore
 local %slot = 1
 %slot = Call cg::na(%0)
@@ -1686,7 +1740,7 @@ End 0
 # g_rw(i, r, w): SysRead (w = 0) or SysWrite (w = 1) fd, slot, offset, length
 export func cg::g_rw 74
 proof auto rule=func_sig target=cg::g_rw lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=cg::g_rw slots=0,1,2,7,11 pre=owned post=owned
+func_region_effect func=cg::g_rw slots=0,1,2,7,11,12 pre=owned post=owned
 Func cg::g_rw
 local %slot = 3
 local %p1 = 4
@@ -1739,7 +1793,7 @@ End 0
 # g_argv(i, r): SysArgv index, slot, offset, max length (argv[0] is skipped)
 export func cg::g_argv 75
 proof auto rule=func_sig target=cg::g_argv lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::g_argv slots=0,1,2,7,11 pre=owned post=owned
+func_region_effect func=cg::g_argv slots=0,1,2,7,11,12 pre=owned post=owned
 Func cg::g_argv
 local %slot = 2
 local %top = 3
@@ -1786,7 +1840,7 @@ End 0
 # g_exit(i): SysExit code, clamped to 0..63
 export func cg::g_exit 76
 proof auto rule=func_sig target=cg::g_exit lo=1 hi=i64 witness=i64
-func_region_effect func=cg::g_exit slots=0,1,2,11 pre=owned post=owned
+func_region_effect func=cg::g_exit slots=0,1,2,11,12 pre=owned post=owned
 Func cg::g_exit
 $a = Call cg::na(%0)
 _ = Call cg::ldn(RDI, $a)
@@ -1810,7 +1864,7 @@ End 0
 # g_cdata(i, r, load): ConstDataLen (load = 0) or ConstDataLoad (load = 1) of a segment
 export func cg::g_cdata 77
 proof auto rule=func_sig target=cg::g_cdata lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=cg::g_cdata slots=0,1,2,8,11 pre=owned post=owned
+func_region_effect func=cg::g_cdata slots=0,1,2,8,11,12 pre=owned post=owned
 Func cg::g_cdata
 local %seg = 3
 local %off = 4
@@ -1859,7 +1913,7 @@ End 0
 # g_br(depth): jump to the level `depth` out (Loop: back to its header, else past its End)
 export func cg::g_br 78
 proof auto rule=func_sig target=cg::g_br lo=1 hi=i64 witness=i64
-func_region_effect func=cg::g_br slots=0,1,2,5,6,11 pre=owned post=owned
+func_region_effect func=cg::g_br slots=0,1,2,5,6,11,12 pre=owned post=owned
 Func cg::g_br
 $kind = Call cg::ctl(%0, 0)
 $is_loop = CmpEq $kind 1
@@ -1911,7 +1965,7 @@ End 0
 # g_func(i): function entry
 export func cg::g_func 80
 proof auto rule=func_sig target=cg::g_func lo=1 hi=i64 witness=i64
-func_region_effect func=cg::g_func slots=0,1,2,3,5,11 pre=owned post=owned
+func_region_effect func=cg::g_func slots=0,1,2,3,5,11,12 pre=owned post=owned
 Func cg::g_func
 local %fid = 1
 %fid = Call cg::na(%0)
@@ -2179,8 +2233,176 @@ _ = Call cg::patch($at, $tgt)
 _ = Call cg::stn(RAX, %1)
 End 0
 
+# rtcall(e): call the runtime routine at offset `e` of the blob (selfhost/rt/sys.S); result in rax
+export func cg::rtcall 88
+proof auto rule=func_sig target=cg::rtcall lo=1 hi=i64 witness=i64
+func_region_effect func=cg::rtcall slots=1,2 pre=owned post=owned
+Func cg::rtcall
+$base = RegionLoad i64x1 2 G_RTSYS
+$tgt = Add $base %0
+_ = Call cg::e1(0xE8)
+$at = Call cg::pos()
+_ = Call cg::e4(0)
+_ = Call cg::patch($at, $tgt)
+End 0
+
+# g_net(i, r, op): sockets, epoll, sendto/recvfrom through the runtime routines (selfhost/rt/sys.S).
+# Operands as in src/aot.rs: SysSocket a = domain|type<<16, b = flags; SysSetsockopt a = fd|opt<<16, b = value;
+# SysBind/SysConnect/SysGetsockname a = fd|slot<<16, b = off|len<<16; SysListen a = fd, b = backlog;
+# SysAccept a = fd|slot<<16, b = off|flags<<16 (slot 0xFFFF: no address); SysSendTo/SysRecvFrom: the CallArg
+# before holds addr slot|addr off<<16 (slot 0xFFFF: none) and addr len; a = fd|slot<<16, b = off|len<<16;
+# SysEpollCreate a = flags; SysEpollCtl a = epfd|op<<16, b = fd, CallArg before = events, token;
+# SysEpollWait a = epfd|slot<<16, b = out off, CallArg before = max events, timeout.
+export func cg::g_net 89
+proof auto rule=func_sig target=cg::g_net lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::g_net slots=0,1,2,7,8 pre=owned post=owned
+Func cg::g_net
+local %a = 3
+local %b = 4
+local %pca = 5
+local %ca_a = 6
+local %ca_b = 7
+%a = Call cg::na(%0)
+%b = Call cg::nb(%0)
+%pca = -1
+%ca_a = 0
+%ca_b = 0
+$a_lo = BitAnd %a 0xFFFF
+$a_hi = ShrU %a 16
+$b_lo = BitAnd %b 0xFFFF
+$b_hi = ShrU %b 16
+$prev = Sub %0 1
+%pca = RegionLoad i64x1 2 G_PCA
+$same = CmpEq %pca $prev
+$real = CmpLt -1 %pca
+$has_ca = MaskAnd $same $real
+$no_ca = MaskNot $has_ca
+$ck_sr = CmpEq %2 0x80
+$ck_rf = CmpEq %2 0x81
+$ck_ctl = CmpEq %2 0x83
+$ck_ew = CmpEq %2 0x84
+$ck_s1 = MaskOr $ck_sr $ck_rf
+$ck_s2 = MaskOr $ck_ctl $ck_ew
+$ck_ca = MaskOr $ck_s1 $ck_s2
+If $ck_ca
+  If $no_ca
+    _ = Call cg::bad_shape(16)
+  End
+  %ca_a = Call cg::na(%pca)
+  %ca_b = Call cg::nb(%pca)
+End
+$o_sock = CmpEq %2 0x79
+If $o_sock
+  _ = Call cg::sarg(0, $a_lo)
+  _ = Call cg::sarg(1, $a_hi)
+  _ = Call cg::sarg(2, %b)
+  _ = Call cg::rtcall(RTE_SOCKET)
+End
+$o_sso = CmpEq %2 0x7A
+If $o_sso
+  _ = Call cg::sarg(0, $a_lo)
+  _ = Call cg::sarg(1, $a_hi)
+  _ = Call cg::sarg(2, %b)
+  _ = Call cg::rtcall(RTE_SETSOCKOPT)
+End
+$o_bind = CmpEq %2 0x7B
+If $o_bind
+  _ = Call cg::sarg(0, $a_lo)
+  _ = Call cg::sarg(1, $b_lo)
+  _ = Call cg::sarg(2, $b_hi)
+  _ = Call cg::sargi(3, $a_hi)
+  _ = Call cg::rtcall(RTE_BIND)
+End
+$o_lis = CmpEq %2 0x7C
+If $o_lis
+  _ = Call cg::sarg(0, %a)
+  _ = Call cg::sarg(1, %b)
+  _ = Call cg::rtcall(RTE_LISTEN)
+End
+$o_acc = CmpEq %2 0x7D
+If $o_acc
+  $absent = CmpEq $a_hi 0xFFFF
+  _ = Call cg::sarg(0, $a_lo)
+  _ = Call cg::sargi(3, $a_hi)
+  If $absent
+    _ = Call cg::sargi(1, 0)
+    _ = Call cg::sargi(2, 0)
+    _ = Call cg::sargi(4, 0)
+  Else
+    _ = Call cg::sarg(1, $b_lo)
+    _ = Call cg::sarg(2, $b_hi)
+    _ = Call cg::sargi(4, 1)
+  End
+  _ = Call cg::rtcall(RTE_ACCEPT)
+End
+$o_conn = CmpEq %2 0x7E
+If $o_conn
+  _ = Call cg::sarg(0, $a_lo)
+  _ = Call cg::sarg(1, $b_lo)
+  _ = Call cg::sarg(2, $b_hi)
+  _ = Call cg::sargi(3, $a_hi)
+  _ = Call cg::rtcall(RTE_CONNECT)
+End
+$o_gsn = CmpEq %2 0x7F
+If $o_gsn
+  _ = Call cg::sarg(0, $a_lo)
+  _ = Call cg::sarg(1, $b_lo)
+  _ = Call cg::sarg(2, $b_hi)
+  _ = Call cg::sargi(3, $a_hi)
+  _ = Call cg::rtcall(RTE_GETSOCKNAME)
+End
+If $ck_s1
+  $ca_slot = BitAnd %ca_a 0xFFFF
+  $ca_off = ShrU %ca_a 16
+  $absent_a = CmpEq $ca_slot 0xFFFF
+  _ = Call cg::sarg(0, $a_lo)
+  _ = Call cg::sarg(1, $b_lo)
+  _ = Call cg::sarg(2, $b_hi)
+  _ = Call cg::sargi(3, $a_hi)
+  If $absent_a
+    _ = Call cg::sargi(4, 0)
+    _ = Call cg::sargi(5, 0)
+    _ = Call cg::sargi(6, 0)
+    _ = Call cg::sargi(7, 0)
+  Else
+    _ = Call cg::sargi(4, 1)
+    _ = Call cg::sargi(5, $ca_slot)
+    _ = Call cg::sarg(6, $ca_off)
+    _ = Call cg::sarg(7, %ca_b)
+  End
+  If $ck_sr
+    _ = Call cg::rtcall(RTE_SENDTO)
+  End
+  If $ck_rf
+    _ = Call cg::rtcall(RTE_RECVFROM)
+  End
+End
+$o_ecr = CmpEq %2 0x82
+If $o_ecr
+  _ = Call cg::sarg(0, %a)
+  _ = Call cg::rtcall(RTE_EPOLL_CREATE)
+End
+If $ck_ctl
+  _ = Call cg::sarg(0, $a_lo)
+  _ = Call cg::sarg(1, $a_hi)
+  _ = Call cg::sarg(2, %b)
+  _ = Call cg::sarg(3, %ca_a)
+  _ = Call cg::sarg(4, %ca_b)
+  _ = Call cg::rtcall(RTE_EPOLL_CTL)
+End
+If $ck_ew
+  _ = Call cg::sarg(0, $a_lo)
+  _ = Call cg::sarg(1, %b)
+  _ = Call cg::sarg(2, %ca_a)
+  _ = Call cg::sarg(3, %ca_b)
+  _ = Call cg::sargi(4, $a_hi)
+  _ = Call cg::rtcall(RTE_EPOLL_WAIT)
+End
+_ = Call cg::stn(RAX, %1)
+End 0
+
 # is_bin(op): opcodes handled by g_bin
-export func cg::is_bin 88
+export func cg::is_bin 90
 proof auto rule=func_sig target=cg::is_bin lo=1 hi=i64 witness=i64
 func_region_effect func=cg::is_bin slot=none pre=owned post=owned
 Func cg::is_bin
@@ -2213,7 +2435,7 @@ End
 End %r
 
 # brt_proof(id): proof index of the BrTableSpec proof (rule 11) of br_table `id`
-export func cg::brt_proof 89
+export func cg::brt_proof 91
 proof auto rule=func_sig target=cg::brt_proof lo=1 hi=i64 witness=i64
 func_region_effect func=cg::brt_proof slots=0,2 pre=owned post=owned
 Func cg::brt_proof
@@ -2244,9 +2466,9 @@ End %r
 
 # g_brtable(i): BrTable selector a, br_table id b. Inline jump table (rel32 from the table base)
 # and one jump per entry, each compiled as a Br to its depth; out of range goes to the default
-export func cg::g_brtable 90
+export func cg::g_brtable 92
 proof auto rule=func_sig target=cg::g_brtable lo=1 hi=i64 witness=i64
-func_region_effect func=cg::g_brtable slots=0,1,2,5,6,11 pre=owned post=owned
+func_region_effect func=cg::g_brtable slots=0,1,2,5,6,11,12 pre=owned post=owned
 Func cg::g_brtable
 local %k = 1
 local %cnt = 2
@@ -2304,7 +2526,7 @@ _ = Call cg::g_br(%def)
 End 0
 
 # ct_proof(id): proof index of the CallTable proof (rule 12) of call_table `id`
-export func cg::ct_proof 91
+export func cg::ct_proof 93
 proof auto rule=func_sig target=cg::ct_proof lo=1 hi=i64 witness=i64
 func_region_effect func=cg::ct_proof slots=0,2 pre=owned post=owned
 Func cg::ct_proof
@@ -2334,7 +2556,7 @@ End
 End %r
 
 # tab_add(at, fid, base): remember that the rel32 at `at` must hold function `fid` minus table base `base`
-export func cg::tab_add 92
+export func cg::tab_add 94
 proof auto rule=func_sig target=cg::tab_add lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::tab_add slots=2,10 pre=owned post=owned
 Func cg::tab_add
@@ -2362,9 +2584,9 @@ End 0
 
 # g_callind(i, r): CallIndirect; a = table | index << 16, b = arg0 | arg1 << 16 (args as g_call).
 # Index check traps 76. The table (one i32 per entry) follows the call, jumped over.
-export func cg::g_callind 93
+export func cg::g_callind 95
 proof auto rule=func_sig target=cg::g_callind lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::g_callind slots=0,1,2,4,10,11 pre=owned post=owned
+func_region_effect func=cg::g_callind slots=0,1,2,4,10,11,12 pre=owned post=owned
 Func cg::g_callind
 local %pca = 2
 local %k = 3
@@ -2443,7 +2665,7 @@ _ = Call cg::stn(RAX, %1)
 End 0
 
 # g_rmove(i): RegionMove slot a into slot b: b takes a's base, length and max, a becomes empty
-export func cg::g_rmove 94
+export func cg::g_rmove 96
 proof auto rule=func_sig target=cg::g_rmove lo=1 hi=i64 witness=i64
 func_region_effect func=cg::g_rmove slots=0,1,2 pre=owned post=owned
 Func cg::g_rmove
@@ -2468,10 +2690,917 @@ _ = Call cg::stg(RAX, $sm)
 End 0
 
 
+# ---------------------------------------------------------------- channels and tasks
+#
+# A ChanDecl proof (rule 13: target slot, lo capacity, hi max length, witness kind | elem << 8)
+# sizes the channel block of the program: 24 header bytes and `cap` slots of `stride` bytes, the
+# channels laid out in proof order. Tasks run inline: TaskSpawn is a direct call of the worker and
+# TaskJoin returns the value the spawn node already holds (see selfhost/rt/sys.S for the ring).
+
+# chan_decl(slot): proof index of the ChanDecl of `slot`, or -1
+export func cg::chan_decl 97
+proof auto rule=func_sig target=cg::chan_decl lo=1 hi=i64 witness=i64
+func_region_effect func=cg::chan_decl slots=0,2 pre=owned post=owned
+Func cg::chan_decl
+local %k = 1
+local %np = 2
+local %res = 3
+%np = RegionLoad i64x1 2 G_NP
+%res = -1
+%k = 0
+Block
+Loop
+$done = CmpEq %k %np
+BrIf $done 1
+$rule = Call cg::pf(%k, 0)
+$isc = CmpEq $rule 13
+If $isc
+  $tg = Call cg::pf(%k, 1)
+  $same = CmpEq $tg %0
+  If $same
+    %res = %k
+  End
+End
+%k = Add %k 1
+Br 0
+End
+End
+End %res
+
+# chan_stride(k): bytes of one slot of the ChanDecl at proof k: 8 for a scalar; 8 + max * element
+# size for a region (element size 8 for f64 and i64, 1 for u8 and mask)
+export func cg::chan_stride 98
+proof auto rule=func_sig target=cg::chan_stride lo=1 hi=i64 witness=i64
+func_region_effect func=cg::chan_stride slots=0,2 pre=owned post=owned
+Func cg::chan_stride
+local %w = 1
+local %kind = 2
+local %elem = 3
+local %es = 4
+local %st = 5
+%w = Call cg::pf(%0, 4)
+%kind = BitAnd %w 255
+$ew = ShrU %w 8
+%elem = BitAnd $ew 255
+%es = 1
+$e1 = CmpEq %elem 1
+$e2 = CmpEq %elem 2
+$wide = MaskOr $e1 $e2
+If $wide
+  %es = 8
+End
+%st = 8
+$isreg = CmpEq %kind 1
+If $isreg
+  $mx = Call cg::pf(%0, 3)
+  $bytes = Mul $mx %es
+  %st = Add $bytes 8
+End
+End %st
+
+# chan_bytes(k): bytes of the channel block of the ChanDecl at proof k (24 header bytes, then cap slots)
+export func cg::chan_bytes 99
+proof auto rule=func_sig target=cg::chan_bytes lo=1 hi=i64 witness=i64
+func_region_effect func=cg::chan_bytes slots=0,2 pre=owned post=owned
+Func cg::chan_bytes
+$cap = Call cg::pf(%0, 2)
+$st = Call cg::chan_stride(%0)
+$m = Mul $cap $st
+$t = Add $m 24
+End $t
+
+# chan_off(slot): byte offset of the channel block of `slot` in the channel block (the sum of the
+# blocks of the channels before it in proof order); with slot -1, the size of the whole block
+export func cg::chan_off 100
+proof auto rule=func_sig target=cg::chan_off lo=1 hi=i64 witness=i64
+func_region_effect func=cg::chan_off slots=0,2 pre=owned post=owned
+Func cg::chan_off
+local %k = 1
+local %np = 2
+local %acc = 3
+local %res = 4
+local %found = 5
+%np = RegionLoad i64x1 2 G_NP
+%k = 0
+%acc = 0
+%res = 0
+%found = 0
+Block
+Loop
+$done = CmpEq %k %np
+BrIf $done 1
+$rule = Call cg::pf(%k, 0)
+$isc = CmpEq $rule 13
+If $isc
+  $tg = Call cg::pf(%k, 1)
+  $same = CmpEq $tg %0
+  $nf = CmpEq %found 0
+  $take = MaskAnd $same $nf
+  If $take
+    %res = %acc
+    %found = 1
+  End
+  $sz = Call cg::chan_bytes(%k)
+  $nf2 = CmpEq %found 0
+  If $nf2
+    %acc = Add %acc $sz
+  End
+End
+%k = Add %k 1
+Br 0
+End
+End
+$nf3 = CmpEq %found 0
+If $nf3
+  %res = %acc
+End
+End %res
+
+# g_chan(i, r, op): ChanSend, ChanTrySend, ChanRecv, ChanTryRecv, ChanRecvVal, ChanClose. A scalar
+# channel takes a value node (b) and yields the status; a region channel takes the source or
+# destination region slot in b. The runtime routines (selfhost/rt/sys.S) get the header address in
+# A0, the cap in A3, the max bytes in A4, the mode (1: non-blocking) in A5 and the stride in A6.
+export func cg::g_chan 101
+proof auto rule=func_sig target=cg::g_chan lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::g_chan slots=0,1,2,3,4 pre=owned post=owned
+Func cg::g_chan
+local %slot = 3
+local %kd = 4
+local %kind = 5
+local %off = 6
+local %cap = 7
+local %mx = 8
+local %es = 9
+local %st = 10
+local %mode = 11
+local %w = 12
+local %bytes = 13
+local %src = 14
+local %ee = 15
+$is_rv = CmpEq %2 OP_CHANRECVVAL
+If $is_rv
+  _ = Call cg::ldg(RAX, RT_CLV)
+  _ = Call cg::stn(RAX, %1)
+Else
+  %slot = Call cg::na(%0)
+  %src = Call cg::nb(%0)
+  %kd = Call cg::chan_decl(%slot)
+  %off = Call cg::chan_off(%slot)
+  %cap = Call cg::pf(%kd, 2)
+  %w = Call cg::pf(%kd, 4)
+  %kind = BitAnd %w 255
+  %ee = ShrU %w 8
+  %ee = BitAnd %ee 255
+  %mx = Call cg::pf(%kd, 3)
+  %st = Call cg::chan_stride(%kd)
+  %es = 1
+  $e1 = CmpEq %ee 1
+  $e2 = CmpEq %ee 2
+  $wide = MaskOr $e1 $e2
+  If $wide
+    %es = 8
+  End
+  %bytes = Mul %mx %es
+  %mode = 0
+  $t1 = CmpEq %2 0x86
+  $t2 = CmpEq %2 0x88
+  $tr = MaskOr $t1 $t2
+  If $tr
+    %mode = 1
+  End
+  $sc = CmpEq %kind 0
+  $rg = CmpEq %kind 1
+  $is_close = CmpEq %2 OP_CHANCLOSE
+  $is_send = CmpLt %2 0x87
+  $is_recv0 = CmpLt 0x86 %2
+  $is_recv1 = CmpLt %2 0x89
+  $is_recv = MaskAnd $is_recv0 $is_recv1
+  _ = Call cg::ldg(RAX, RT_CHAN)
+  _ = Call cg::eh(0x4805, 2)
+  _ = Call cg::e4(%off)
+  _ = Call cg::stg(RAX, RT_ARG0)
+  _ = Call cg::movi(RAX, %cap)
+  _ = Call cg::stg(RAX, RT_ARG3)
+  _ = Call cg::movi(RAX, %st)
+  _ = Call cg::stg(RAX, RT_ARG6)
+  _ = Call cg::movi(RAX, %mode)
+  _ = Call cg::stg(RAX, RT_ARG5)
+  _ = Call cg::movi(RAX, %bytes)
+  _ = Call cg::stg(RAX, RT_ARG4)
+  $ss = MaskAnd $is_send $sc
+  If $ss
+    _ = Call cg::ldn(RAX, %src)
+    _ = Call cg::stg(RAX, RT_ARG1)
+    _ = Call cg::rtcall(RTE_CHAN_SEND)
+    _ = Call cg::stn(RAX, %1)
+  End
+  $sr = MaskAnd $is_send $rg
+  If $sr
+    $sd = Call cg::rdisp(%src, 0)
+    _ = Call cg::ldg(RAX, $sd)
+    _ = Call cg::stg(RAX, RT_ARG1)
+    $sl = Call cg::rdisp(%src, 1)
+    _ = Call cg::ldg(RAX, $sl)
+    _ = Call cg::stg(RAX, RT_ARG2)
+    _ = Call cg::rtcall(RTE_CHAN_SEND_R)
+    _ = Call cg::stn(RAX, %1)
+  End
+  $rs = MaskAnd $is_recv $sc
+  If $rs
+    _ = Call cg::rtcall(RTE_CHAN_RECV)
+    _ = Call cg::stn(RAX, %1)
+  End
+  $rr = MaskAnd $is_recv $rg
+  If $rr
+    $dd = Call cg::rdisp(%src, 0)
+    _ = Call cg::ldg(RAX, $dd)
+    _ = Call cg::stg(RAX, RT_ARG1)
+    _ = Call cg::movi(RAX, %bytes)
+    _ = Call cg::stg(RAX, RT_ARG2)
+    _ = Call cg::rtcall(RTE_CHAN_RECV_R)
+    $dl = Call cg::rdisp(%src, 1)
+    _ = Call cg::ldg(RAX, RT_CLL)
+    _ = Call cg::stg(RAX, $dl)
+    _ = Call cg::stn(RAX, %1)
+  End
+  If $is_close
+    _ = Call cg::rtcall(RTE_CHAN_CLOSE)
+    _ = Call cg::stn(RAX, %1)
+  End
+End
+End 0
+
+# ---------------------------------------------------------------- FFI: FfiBuf (0x91), FfiCall (0x92)
+#
+# The RLFF import table of the input image (Section 5c, offset G_FFIOFF): a 12-byte header (magic, version
+# at +4, SONAME count at +6, import count at +8), the SONAMEs (u16 length, bytes), then the import records:
+# lib index u16, arity u8, ret u8, six parameter kinds u8, [RLFF v2: flags u16], symbol length u16, symbol.
+# FfiBuf: in_a = slot | mode << 16 (mode 0 ptr_ro, 1 ptr_nul, 2 ptr_mut), in_b = off node | len node << 16.
+# FfiCall: in_a = ffi_id | arg0 << 16, in_b = arg1 | arg2 << 16, arg3..arg5 in the CallArg before it.
+# The machine code follows src/aot.rs emit_sc_ffi_buf and emit_sc_ffi_call (System V AMD64).
+
+# ffi_imp0(): input offset of the first import record
+export func cg::ffi_imp0 102
+proof auto rule=func_sig target=cg::ffi_imp0 lo=0 hi=0 witness=i64
+func_region_effect func=cg::ffi_imp0 slots=0,2 pre=owned post=owned
+Func cg::ffi_imp0
+local %p = 0
+local %j = 1
+$fo = RegionLoad i64x1 2 G_FFIOFF
+$p0 = Add $fo 12
+$o6 = Add $fo 6
+$nl = Call cg::in16($o6)
+%p = $p0
+%j = 0
+Block
+Loop
+$done = CmpEq %j $nl
+BrIf $done 1
+$ln = Call cg::in16(%p)
+$step = Add $ln 2
+%p = Add %p $step
+%j = Add %j 1
+Br 0
+End
+End
+End %p
+
+# ffi_fixed(): bytes before the symbol length in an import record (12 for RLFF v1, 14 for v2)
+export func cg::ffi_fixed 103
+proof auto rule=func_sig target=cg::ffi_fixed lo=0 hi=0 witness=i64
+func_region_effect func=cg::ffi_fixed slots=2 pre=owned post=owned
+Func cg::ffi_fixed
+local %f = 0
+%f = 12
+$v = RegionLoad i64x1 2 G_FFIV
+$is2 = CmpEq $v 2
+If $is2
+  %f = 14
+End
+End %f
+
+# ffi_symlen(p): symbol length of the import record at `p`
+export func cg::ffi_symlen 104
+proof auto rule=func_sig target=cg::ffi_symlen lo=1 hi=i64 witness=i64
+func_region_effect func=cg::ffi_symlen slots=0,2 pre=owned post=owned
+Func cg::ffi_symlen
+$f = Call cg::ffi_fixed()
+$pf = Add %0 $f
+$pl = Sub $pf 2
+$v = Call cg::in16($pl)
+End $v
+
+# ffi_symat(p): input offset of the symbol name of the import record at `p`
+export func cg::ffi_symat 105
+proof auto rule=func_sig target=cg::ffi_symat lo=1 hi=i64 witness=i64
+func_region_effect func=cg::ffi_symat slots=2 pre=owned post=owned
+Func cg::ffi_symat
+$f = Call cg::ffi_fixed()
+$v = Add %0 $f
+End $v
+
+# ffi_next(p): input offset of the import record after the one at `p`
+export func cg::ffi_next 106
+proof auto rule=func_sig target=cg::ffi_next lo=1 hi=i64 witness=i64
+func_region_effect func=cg::ffi_next slots=0,2 pre=owned post=owned
+Func cg::ffi_next
+$sl = Call cg::ffi_symlen(%0)
+$f = Call cg::ffi_fixed()
+$pf = Add %0 $f
+$v = Add $pf $sl
+End $v
+
+# ffi_rec(k): input offset of import record `k`
+export func cg::ffi_rec 107
+proof auto rule=func_sig target=cg::ffi_rec lo=1 hi=i64 witness=i64
+func_region_effect func=cg::ffi_rec slots=0,2 pre=owned post=owned
+Func cg::ffi_rec
+local %p = 1
+local %j = 2
+%p = Call cg::ffi_imp0()
+%j = 0
+Block
+Loop
+$done = CmpEq %j %0
+BrIf $done 1
+%p = Call cg::ffi_next(%p)
+%j = Add %j 1
+Br 0
+End
+End
+End %p
+
+# ffi_arity(rec), ffi_ret(rec), ffi_kind(rec, i): fields of an import record
+export func cg::ffi_arity 108
+proof auto rule=func_sig target=cg::ffi_arity lo=1 hi=i64 witness=i64
+func_region_effect func=cg::ffi_arity slots=0 pre=owned post=owned
+Func cg::ffi_arity
+$o = Add %0 2
+$v = Call cg::in8($o)
+End $v
+
+export func cg::ffi_ret 109
+proof auto rule=func_sig target=cg::ffi_ret lo=1 hi=i64 witness=i64
+func_region_effect func=cg::ffi_ret slots=0 pre=owned post=owned
+Func cg::ffi_ret
+$o = Add %0 3
+$v = Call cg::in8($o)
+End $v
+
+export func cg::ffi_kind 110
+proof auto rule=func_sig target=cg::ffi_kind lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::ffi_kind slots=0 pre=owned post=owned
+Func cg::ffi_kind
+$o = Add %0 4
+$o2 = Add $o %1
+$v = Call cg::in8($o2)
+End $v
+
+# ldb(reg, raw): mov reg, [rbp+disp] for any register (REX.R for r8..r15)
+export func cg::ldb 111
+proof auto rule=func_sig target=cg::ldb lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::ldb slots=1,2 pre=owned post=owned
+Func cg::ldb
+$d = Call cg::nd(%1)
+$hi = ShrU %0 3
+$rx = Shl $hi 2
+$rex = BitOr $rx 0x48
+$lo = BitAnd %0 7
+$lr = Shl $lo 3
+$m = BitOr $lr 0x85
+_ = Call cg::e1($rex)
+_ = Call cg::e1(0x8B)
+_ = Call cg::e1($m)
+_ = Call cg::e4($d)
+End 0
+
+# ffi_arg(kind, raw): pass one FfiCall argument (f64 in the next xmm, other kinds in the next SysV GPR)
+export func cg::ffi_arg 112
+proof auto rule=func_sig target=cg::ffi_arg lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::ffi_arg slots=1,2 pre=owned post=owned
+Func cg::ffi_arg
+$isf = CmpEq %0 1
+If $isf
+  $fp = RegionLoad i64x1 2 G_FFP
+  _ = Call cg::ldn(RAX, %1)
+  _ = Call cg::eh(0x66480F6E, 4)
+  $m0 = Shl $fp 3
+  $m = BitOr $m0 0xC0
+  _ = Call cg::e1($m)
+  $fp1 = Add $fp 1
+  RegionStore i64x1 2 G_FFP $fp1
+Else
+  $ip = RegionLoad i64x1 2 G_FIP
+  $ix = Add $ip K_SYSV.off
+  $rg0 = ConstDataLoad u8x1 0 $ix
+  $rg = Cast $rg0
+  _ = Call cg::ldb($rg, %1)
+  $ip1 = Add $ip 1
+  RegionStore i64x1 2 G_FIP $ip1
+End
+End 0
+
+# ffi_copy(src, n): append `n` input bytes from offset `src`
+export func cg::ffi_copy 113
+proof auto rule=func_sig target=cg::ffi_copy lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::ffi_copy slots=0,1,2 pre=owned post=owned
+Func cg::ffi_copy
+local %i = 2
+%i = 0
+Block
+Loop
+$done = CmpEq %i %1
+BrIf $done 1
+$ix = Add %0 %i
+$c = Call cg::in8($ix)
+_ = Call cg::e1($c)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# ffi_bcommon(slot): check_bounds of check_ffi_buf: rdi = off, rsi = len; leaves rcx = base, rdx = region len,
+# r11 = off + len. Traps with 71 on a negative or overflowing range, or a range past the region end.
+export func cg::ffi_bcommon 114
+proof auto rule=func_sig target=cg::ffi_bcommon lo=1 hi=i64 witness=i64
+func_region_effect func=cg::ffi_bcommon slots=1,2,11,12 pre=owned post=owned
+Func cg::ffi_bcommon
+_ = Call cg::eh(0x4885FF, 3)
+_ = Call cg::trap_if(0x88, 71)
+_ = Call cg::eh(0x4885F6, 3)
+_ = Call cg::trap_if(0x88, 71)
+$bo = Call cg::rdisp(%0, 0)
+_ = Call cg::ldg(RCX, $bo)
+$lo = Call cg::rdisp(%0, 1)
+_ = Call cg::ldg(RDX, $lo)
+_ = Call cg::eh(0x4989FB, 3)
+_ = Call cg::eh(0x4901F3, 3)
+_ = Call cg::trap_if(0x82, 71)
+_ = Call cg::eh(0x4939D3, 3)
+_ = Call cg::trap_if(0x87, 71)
+End 0
+
+# ffi_bnul(slot): FfiBuf ptr_nul: len >= 1, region[off + len - 1] == 0, no interior NUL; result rax = base + off
+export func cg::ffi_bnul 115
+proof auto rule=func_sig target=cg::ffi_bnul lo=1 hi=i64 witness=i64
+func_region_effect func=cg::ffi_bnul slots=1,2,11,12 pre=owned post=owned
+Func cg::ffi_bnul
+_ = Call cg::ffi_bcommon(%0)
+_ = Call cg::eh(0x4885F6, 3)
+_ = Call cg::trap_if(0x84, 71)
+_ = Call cg::eh(0x4889CA, 3)
+_ = Call cg::eh(0x4801FA, 3)
+_ = Call cg::eh(0x4C8D5EFF, 4)
+_ = Call cg::eh(0x42803C1A00, 5)
+_ = Call cg::trap_if(0x85, 71)
+_ = Call cg::eh(0x31C9, 2)
+$top = Call cg::pos()
+_ = Call cg::eh(0x4C39D9, 3)
+$jae = Call cg::jcc(0x83)
+_ = Call cg::eh(0x803C0A00, 4)
+_ = Call cg::trap_if(0x84, 71)
+_ = Call cg::eh(0x48FFC1, 3)
+$jb = Call cg::jmp()
+_ = Call cg::patch($jb, $top)
+_ = Call cg::patch_here($jae)
+_ = Call cg::eh(0x4889D0, 3)
+End 0
+
+# ffi_bptr(slot, elem): FfiBuf ptr_ro / ptr_mut: C NULL sentinel (off -1, len 0), bounds, base + off * elem;
+# a zero base gives the runtime scratch address (never NULL)
+export func cg::ffi_bptr 116
+proof auto rule=func_sig target=cg::ffi_bptr lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::ffi_bptr slots=1,2,11,12 pre=owned post=owned
+Func cg::ffi_bptr
+_ = Call cg::eh(0x4883FFFF, 4)
+$jnn = Call cg::jcc(0x85)
+_ = Call cg::eh(0x4885F6, 3)
+_ = Call cg::trap_if(0x85, 71)
+_ = Call cg::eh(0x31C0, 2)
+$jd1 = Call cg::jmp()
+_ = Call cg::patch_here($jnn)
+_ = Call cg::ffi_bcommon(%0)
+_ = Call cg::eh(0x4885C9, 3)
+$jh = Call cg::jcc(0x85)
+_ = Call cg::r15op(0x8D, RAX, RT_SCRATCH)
+$jd2 = Call cg::jmp()
+_ = Call cg::patch_here($jh)
+$is8 = CmpEq %1 8
+If $is8
+  _ = Call cg::eh(0x48C1E703, 4)
+End
+_ = Call cg::eh(0x4889C8, 3)
+_ = Call cg::eh(0x4801F8, 3)
+_ = Call cg::patch_here($jd1)
+_ = Call cg::patch_here($jd2)
+End 0
+
+# g_ffibuf(i, r): FfiBuf node `i` -> node value `r` = slice address
+export func cg::g_ffibuf 117
+proof auto rule=func_sig target=cg::g_ffibuf lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::g_ffibuf slots=0,1,2,7,11,12 pre=owned post=owned
+Func cg::g_ffibuf
+$ia = Call cg::na(%0)
+$ib = Call cg::nb(%0)
+$slot = BitAnd $ia 0xFFFF
+$mode = ShrU $ia 16
+$offr = BitAnd $ib 0xFFFF
+$lenr = ShrU $ib 16
+_ = Call cg::ldn(RDI, $offr)
+_ = Call cg::ldn(RSI, $lenr)
+$el = Call cg::res($slot)
+$isnul = CmpEq $mode 1
+If $isnul
+  _ = Call cg::ffi_bnul($slot)
+Else
+  _ = Call cg::ffi_bptr($slot, $el)
+End
+_ = Call cg::stn(RAX, %1)
+End 0
+
+# ffi_pad(n): append zero bytes up to a multiple of `n` (cg::pad is declared later)
+export func cg::ffi_pad 118
+proof auto rule=func_sig target=cg::ffi_pad lo=1 hi=i64 witness=i64
+func_region_effect func=cg::ffi_pad slots=1,2 pre=owned post=owned
+Func cg::ffi_pad
+local %p = 1
+Block
+Loop
+%p = Call cg::pos()
+$m = Rem %p %0
+$ok = CmpEq $m 0
+BrIf $ok 1
+_ = Call cg::e1(0)
+Br 0
+End
+End
+End 0
+
+# ffi_emit(ro): RLFF metadata after the constant data at `ro`: the PT_INTERP string, .dynstr (SONAMEs then
+# symbols), .dynsym, DT_HASH (one bucket, every chain empty), .rela.dyn (one R_X86_64_GLOB_DAT per import,
+# GOT slot i at G_GOTOFF + 8 i), then the page-aligned RW segment: .dynamic and the GOT
+export func cg::ffi_emit 119
+proof auto rule=func_sig target=cg::ffi_emit lo=1 hi=i64 witness=i64
+func_region_effect func=cg::ffi_emit slots=0,1,2 pre=owned post=owned
+Func cg::ffi_emit
+local %p = 1
+local %j = 2
+local %ds = 3
+local %sym0 = 4
+local %so = 5
+local %dsym = 6
+local %rela = 7
+local %lo = 8
+local %hash = 9
+local %nl = 10
+local %ni = 11
+local %dsl = 12
+local %dfile = 13
+local %dsz = 14
+local %gotoff = 15
+local %r2e = 16
+local %rsz = 17
+$fo = RegionLoad i64x1 2 G_FFIOFF
+$o6 = Add $fo 6
+%nl = Call cg::in16($o6)
+$o8 = Add $fo 8
+%ni = Call cg::in16($o8)
+$ip0 = Call cg::pos()
+RegionStore i64x1 2 G_INTERPOFF $ip0
+_ = Call cg::eblob(K_INTERP.off, K_INTERP.len)
+_ = Call cg::ffi_pad(8)
+%ds = Call cg::pos()
+_ = Call cg::e1(0)
+%p = Add $fo 12
+%j = 0
+Block
+Loop
+$ldone = CmpEq %j %nl
+BrIf $ldone 1
+$ln = Call cg::in16(%p)
+$ps = Add %p 2
+_ = Call cg::ffi_copy($ps, $ln)
+_ = Call cg::e1(0)
+$lstep = Add $ln 2
+%p = Add %p $lstep
+%j = Add %j 1
+Br 0
+End
+End
+$ds0 = Call cg::pos()
+%sym0 = Sub $ds0 %ds
+%p = Call cg::ffi_imp0()
+%j = 0
+Block
+Loop
+$sdone = CmpEq %j %ni
+BrIf $sdone 1
+$sl = Call cg::ffi_symlen(%p)
+$sa = Call cg::ffi_symat(%p)
+_ = Call cg::ffi_copy($sa, $sl)
+_ = Call cg::e1(0)
+%p = Call cg::ffi_next(%p)
+%j = Add %j 1
+Br 0
+End
+End
+$ds1 = Call cg::pos()
+%dsl = Sub $ds1 %ds
+_ = Call cg::ffi_pad(8)
+%dsym = Call cg::pos()
+_ = Call cg::e8(0)
+_ = Call cg::e8(0)
+_ = Call cg::e8(0)
+%so = %sym0
+%p = Call cg::ffi_imp0()
+%j = 0
+Block
+Loop
+$ydone = CmpEq %j %ni
+BrIf $ydone 1
+$ys = Call cg::ffi_symlen(%p)
+_ = Call cg::e4(%so)
+_ = Call cg::e4(0x12)
+_ = Call cg::e8(0)
+_ = Call cg::e8(0)
+$sn = Add %so $ys
+%so = Add $sn 1
+%p = Call cg::ffi_next(%p)
+%j = Add %j 1
+Br 0
+End
+End
+_ = Call cg::ffi_pad(8)
+%hash = Call cg::pos()
+_ = Call cg::e4(1)
+$nch = Add %ni 1
+_ = Call cg::e4($nch)
+_ = Call cg::e4(0)
+%j = 0
+Block
+Loop
+$cdone = CmpEq %j $nch
+BrIf $cdone 1
+_ = Call cg::e4(0)
+%j = Add %j 1
+Br 0
+End
+End
+_ = Call cg::ffi_pad(8)
+%rela = Call cg::pos()
+%rsz = Mul %ni 24
+%r2e = Add %rela %rsz
+$dd0 = Add %r2e 4095
+%dfile = BitAnd $dd0 -4096
+$nl9 = Add %nl 9
+%dsz = Mul $nl9 16
+%gotoff = Add %dfile %dsz
+%j = 0
+Block
+Loop
+$rdone = CmpEq %j %ni
+BrIf $rdone 1
+$g8 = Mul %j 8
+$gx = Add %gotoff $g8
+$gv = Add $gx ELF_BASE
+_ = Call cg::e8($gv)
+$j1 = Add %j 1
+$ri0 = Shl $j1 32
+$ri = BitOr $ri0 6
+_ = Call cg::e8($ri)
+_ = Call cg::e8(0)
+%j = Add %j 1
+Br 0
+End
+End
+_ = Call cg::ffi_pad(4096)
+# .dynamic: DT_NEEDED per SONAME (name offsets in .dynstr), then the fixed entries
+%p = Add $fo 12
+%lo = 1
+%j = 0
+Block
+Loop
+$ndone = CmpEq %j %nl
+BrIf $ndone 1
+$nn = Call cg::in16(%p)
+_ = Call cg::e8(1)
+_ = Call cg::e8(%lo)
+%lo = Add %lo $nn
+%lo = Add %lo 1
+$nstep = Add $nn 2
+%p = Add %p $nstep
+%j = Add %j 1
+Br 0
+End
+End
+$hva = Add ELF_BASE %hash
+_ = Call cg::e8(4)
+_ = Call cg::e8($hva)
+$sva = Add ELF_BASE %ds
+_ = Call cg::e8(5)
+_ = Call cg::e8($sva)
+$yva = Add ELF_BASE %dsym
+_ = Call cg::e8(6)
+_ = Call cg::e8($yva)
+_ = Call cg::e8(10)
+_ = Call cg::e8(%dsl)
+_ = Call cg::e8(11)
+_ = Call cg::e8(24)
+$rva = Add ELF_BASE %rela
+_ = Call cg::e8(7)
+_ = Call cg::e8($rva)
+_ = Call cg::e8(8)
+_ = Call cg::e8(%rsz)
+_ = Call cg::e8(9)
+_ = Call cg::e8(24)
+_ = Call cg::e8(0)
+_ = Call cg::e8(0)
+%j = 0
+Block
+Loop
+$gdone = CmpEq %j %ni
+BrIf $gdone 1
+_ = Call cg::e8(0)
+%j = Add %j 1
+Br 0
+End
+End
+$gend8 = Mul %ni 8
+$rwe = Add %gotoff $gend8
+RegionStore i64x1 2 G_DYNOFF %dfile
+RegionStore i64x1 2 G_DYNSZ %dsz
+RegionStore i64x1 2 G_GOTOFF %gotoff
+RegionStore i64x1 2 G_R2END %r2e
+RegionStore i64x1 2 G_RWEND $rwe
+End 0
+
+# ffi_phdr(i, tfa, off, filesz): program header `i` (vaddr = ELF_BASE + off); tfa = type | flags << 32 | align << 40
+export func cg::ffi_phdr 120
+proof auto rule=func_sig target=cg::ffi_phdr lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=cg::ffi_phdr slots=1,2 pre=owned post=owned
+Func cg::ffi_phdr
+$at0 = Mul %0 56
+$at = Add $at0 64
+$tf = BitAnd %1 0xFFFFFFFFFF
+_ = Call cg::w8at($at, $tf)
+$oa = Add $at 8
+_ = Call cg::w8at($oa, %2)
+$va = Add ELF_BASE %2
+$va2 = Add $at 16
+_ = Call cg::w8at($va2, $va)
+$pa = Add $at 24
+_ = Call cg::w8at($pa, $va)
+$fa = Add $at 32
+_ = Call cg::w8at($fa, %3)
+$ma = Add $at 40
+_ = Call cg::w8at($ma, %3)
+$al = ShrU %1 40
+$aa = Add $at 48
+_ = Call cg::w8at($aa, $al)
+End 0
+
+# hdr_dyn(code_end, ro): the ELF header and seven program headers of a dynamic image: PT_PHDR, PT_INTERP,
+# PT_LOAD (headers and code), PT_LOAD (constant data, RLFF metadata), PT_LOAD (RW: .dynamic and GOT),
+# PT_DYNAMIC, PT_GNU_STACK (non-executable stack)
+export func cg::hdr_dyn 121
+proof auto rule=func_sig target=cg::hdr_dyn lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::hdr_dyn slots=1,2 pre=owned post=owned
+Func cg::hdr_dyn
+$ip = RegionLoad i64x1 2 G_INTERPOFF
+$dofs = RegionLoad i64x1 2 G_DYNOFF
+$dsz = RegionLoad i64x1 2 G_DYNSZ
+$r2e = RegionLoad i64x1 2 G_R2END
+$rwe = RegionLoad i64x1 2 G_RWEND
+$cst = RegionLoad i64x1 2 G_CODESTART
+$entry = Add ELF_BASE $cst
+_ = Call cg::w8at(0, 0x00010102464C457F)
+_ = Call cg::w8at(8, 0)
+_ = Call cg::w8at(16, 0x00000001003E0002)
+_ = Call cg::w8at(24, $entry)
+_ = Call cg::w8at(32, 64)
+_ = Call cg::w8at(40, 0)
+_ = Call cg::w8at(48, 0x0038004000000000)
+_ = Call cg::w8at(56, 0x400007)
+
+$rlen = Sub $r2e %1
+$rwlen = Sub $rwe $dofs
+_ = Call cg::ffi_phdr(0, 0x80400000006, 64, 392)
+_ = Call cg::ffi_phdr(1, 0x10400000003, $ip, 28)
+_ = Call cg::ffi_phdr(2, 0x10000500000001, 0, %0)
+_ = Call cg::ffi_phdr(3, 0x10000400000001, %1, $rlen)
+_ = Call cg::ffi_phdr(4, 0x10000600000001, $dofs, $rwlen)
+_ = Call cg::ffi_phdr(5, 0x80600000002, $dofs, $dsz)
+_ = Call cg::ffi_phdr(6, 0x10066474e551, 0, 0)
+End 0
+
+# g_ffi_call(i, r): FfiCall node `i` -> node value `r` (i64 result, f64 bits from xmm0, or 0 for void).
+# Arguments 0..2 come from the node, 3..5 from the CallArg before it (G_PCA). The C stack is aligned
+# to 16 bytes around the call (the old rsp is saved on the stack), al = number of xmm arguments.
+export func cg::g_ffi_call 122
+proof auto rule=func_sig target=cg::g_ffi_call lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::g_ffi_call slots=0,1,2,11 pre=owned post=owned
+Func cg::g_ffi_call
+local %s = 2
+$na = Call cg::na(%0)
+$nb = Call cg::nb(%0)
+$fid = BitAnd $na 0xFFFF
+$a0 = ShrU $na 16
+$a1 = BitAnd $nb 0xFFFF
+$a2 = ShrU $nb 16
+RegionStore i64x1 2 G_FA0 $a0
+RegionStore i64x1 2 G_FA1 $a1
+RegionStore i64x1 2 G_FA2 $a2
+RegionStore i64x1 2 G_FA3 -1
+RegionStore i64x1 2 G_FA4 -1
+RegionStore i64x1 2 G_FA5 -1
+$pca = RegionLoad i64x1 2 G_PCA
+$hp = CmpLt -1 $pca
+If $hp
+  $ca = Call cg::na($pca)
+  $cb = Call cg::nb($pca)
+  $c3 = BitAnd $ca 0xFFFF
+  $c4 = ShrU $ca 16
+  $c5 = BitAnd $cb 0xFFFF
+  RegionStore i64x1 2 G_FA3 $c3
+  RegionStore i64x1 2 G_FA4 $c4
+  RegionStore i64x1 2 G_FA5 $c5
+  RegionStore i64x1 2 G_PCA -1
+End
+$rec = Call cg::ffi_rec($fid)
+$ar = Call cg::ffi_arity($rec)
+$rt = Call cg::ffi_ret($rec)
+RegionStore i64x1 2 G_FIP 0
+RegionStore i64x1 2 G_FFP 0
+%s = 0
+Block
+Loop
+$sdone = CmpEq %s 6
+BrIf $sdone 1
+$has = CmpLt %s $ar
+If $has
+  $kind = Call cg::ffi_kind($rec, %s)
+  $fro = Add G_FA0 %s
+  $raw = RegionLoad i64x1 2 $fro
+  _ = Call cg::ffi_arg($kind, $raw)
+End
+%s = Add %s 1
+Br 0
+End
+End
+$nf = RegionLoad i64x1 2 G_FFP
+_ = Call cg::movi(RAX, $nf)
+_ = Call cg::eh(0x4989E3, 3)
+_ = Call cg::eh(0x4883E4F0, 4)
+_ = Call cg::eh(0x4883EC08, 4)
+_ = Call cg::eh(0x4153, 2)
+_ = Call cg::eh(0xFF15, 2)
+$at = Call cg::pos()
+_ = Call cg::e4(0)
+$ng = RegionLoad i64x1 2 G_NGOT
+$gi = Mul $ng 2
+$gneed = Add $gi 2
+$glen = RegionLen 11
+$gshort = CmpLt $glen $gneed
+If $gshort
+  $gg = Sub $gneed $glen
+  _ = RegionGrow 11 $gg
+End
+RegionStore i64x1 11 $gi $at
+$gi1 = Add $gi 1
+RegionStore i64x1 11 $gi1 $fid
+$ng1 = Add $ng 1
+RegionStore i64x1 2 G_NGOT $ng1
+_ = Call cg::eh(0x5C, 1)
+$isf = CmpEq $rt 2
+If $isf
+  _ = Call cg::eh(0x66480F7EC0, 5)
+End
+$isv = CmpEq $rt 0
+If $isv
+  _ = Call cg::eh(0x31C0, 2)
+End
+_ = Call cg::stn(RAX, %1)
+End 0
+
+# g_ffi(i, r, op): FfiBuf (0x91) or FfiCall (0x92)
+export func cg::g_ffi 123
+proof auto rule=func_sig target=cg::g_ffi lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::g_ffi slots=0,1,2,7,11,12 pre=owned post=owned
+Func cg::g_ffi
+$isb = CmpEq %2 0x91
+If $isb
+  _ = Call cg::g_ffibuf(%0, %1)
+Else
+  _ = Call cg::g_ffi_call(%0, %1)
+End
+End 0
+
+
 # node(i): generate code for absolute node `i`
-export func cg::node 95
+export func cg::node 124
 proof auto rule=func_sig target=cg::node lo=1 hi=i64 witness=i64
-func_region_effect func=cg::node slots=0,1,2,3,4,5,6,7,8,10,11 pre=owned post=owned
+func_region_effect func=cg::node slots=0,1,2,3,4,5,6,7,8,10,11,12 pre=owned post=owned
 Func cg::node
 local %op = 1
 local %r = 2
@@ -2684,6 +3813,31 @@ If $is_sys
   _ = Call cg::g_sys(%0, %r, %op)
   %done = 1
 End
+$net_lo = CmpLt 0x78 %op
+$net_hi = CmpLt %op 0x85
+$is_net = MaskAnd $net_lo $net_hi
+If $is_net
+  _ = Call cg::g_net(%0, %r, %op)
+  %done = 1
+End
+$ch_lo = CmpLt 0x84 %op
+$ch_hi = CmpLt %op 0x8B
+$is_chan = MaskAnd $ch_lo $ch_hi
+If $is_chan
+  _ = Call cg::g_chan(%0, %r, %op)
+  %done = 1
+End
+$is_tspawn = CmpEq %op OP_TASKSPAWN
+If $is_tspawn
+  _ = Call cg::g_call(%0, %r)
+  %done = 1
+End
+$is_tjoin = CmpEq %op OP_TASKJOIN
+If $is_tjoin
+  _ = Call cg::ldn(RAX, %a)
+  _ = Call cg::stn(RAX, %r)
+  %done = 1
+End
 $is_exit = CmpEq %op OP_EXIT
 If $is_exit
   _ = Call cg::g_exit(%0)
@@ -2697,6 +3851,13 @@ End
 $is_callind = CmpEq %op OP_CALLIND
 If $is_callind
   _ = Call cg::g_callind(%0, %r)
+  %done = 1
+End
+$ffi_lo = CmpLt 0x90 %op
+$ffi_hi = CmpLt %op 0x93
+$is_ffi = MaskAnd $ffi_lo $ffi_hi
+If $is_ffi
+  _ = Call cg::g_ffi(%0, %r, %op)
   %done = 1
 End
 $missing = CmpEq %done 0
@@ -2720,7 +3881,7 @@ End 0
 # length, 5 evaluated in the loop, 6 reduction index.
 
 # c_get(i, f): column table field `f` of node `i` (0 when `i` is not a node)
-export func cg::c_get 96
+export func cg::c_get 125
 proof auto rule=func_sig target=cg::c_get lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::c_get slots=2,9 pre=owned post=owned
 Func cg::c_get
@@ -2736,7 +3897,7 @@ End
 End %v
 
 # c_set(i, f, v): set column table field `f` of node `i`
-export func cg::c_set 97
+export func cg::c_set 126
 proof auto rule=func_sig target=cg::c_set lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::c_set slots=2,9 pre=owned post=owned
 Func cg::c_set
@@ -2746,7 +3907,7 @@ RegionStore i64x1 9 $k %2
 End 0
 
 # c_ph(i): phase of node `i`
-export func cg::c_ph 98
+export func cg::c_ph 127
 proof auto rule=func_sig target=cg::c_ph lo=1 hi=i64 witness=i64
 func_region_effect func=cg::c_ph slots=2,9 pre=owned post=owned
 Func cg::c_ph
@@ -2754,7 +3915,7 @@ $v = Call cg::c_get(%0, 1)
 End $v
 
 # c_mark(i, f): set field `f` of node `i` to 1 when `i` is a node
-export func cg::c_mark 99
+export func cg::c_mark 128
 proof auto rule=func_sig target=cg::c_mark lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::c_mark slots=2,9 pre=owned post=owned
 Func cg::c_mark
@@ -2766,7 +3927,7 @@ End
 End 0
 
 # c_col(i, org, soff, len): node `i` is a column with this origin (+1), slice offset and length
-export func cg::c_col 100
+export func cg::c_col 129
 proof auto rule=func_sig target=cg::c_col lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::c_col slots=2,9 pre=owned post=owned
 Func cg::c_col
@@ -2776,7 +3937,7 @@ _ = Call cg::c_set(%0, 4, %3)
 End 2
 
 # c_alen(k): element count of arena `k` (0 when there is no such arena)
-export func cg::c_alen 101
+export func cg::c_alen 130
 proof auto rule=func_sig target=cg::c_alen lo=1 hi=i64 witness=i64
 func_region_effect func=cg::c_alen slots=0 pre=owned post=owned
 Func cg::c_alen
@@ -2792,7 +3953,7 @@ End
 End %v
 
 # c_aoff(k): byte offset of arena `k` in the data file
-export func cg::c_aoff 102
+export func cg::c_aoff 131
 proof auto rule=func_sig target=cg::c_aoff lo=1 hi=i64 witness=i64
 func_region_effect func=cg::c_aoff slots=0 pre=owned post=owned
 Func cg::c_aoff
@@ -2817,7 +3978,7 @@ End
 End %s
 
 # c_nd(i): frame slot of node `i` (32 bytes, room for 4 lanes)
-export func cg::c_nd 103
+export func cg::c_nd 132
 proof auto rule=func_sig target=cg::c_nd lo=1 hi=i64 witness=i64
 func_region_effect func=cg::c_nd slot=none pre=owned post=owned
 Func cg::c_nd
@@ -2826,7 +3987,7 @@ $d = Sub -128 $m
 End $d
 
 # c_rd(k, lane): frame slot of accumulator lane `lane` (0..7) of reduction `k`
-export func cg::c_rd 104
+export func cg::c_rd 133
 proof auto rule=func_sig target=cg::c_rd lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::c_rd slots=2 pre=owned post=owned
 Func cg::c_rd
@@ -2840,7 +4001,7 @@ $d = Add $r $l8
 End $d
 
 # c_md(s): frame slot of math constant / scratch slot `s`
-export func cg::c_md 105
+export func cg::c_md 134
 proof auto rule=func_sig target=cg::c_md lo=1 hi=i64 witness=i64
 func_region_effect func=cg::c_md slots=2 pre=owned post=owned
 Func cg::c_md
@@ -2857,7 +4018,7 @@ End $d
 # ---- AVX / SSE instruction forms (registers 0..7 only)
 
 # yld(r, d) / yst(r, d): vmovupd ymm_r, [rbp+d] / vmovupd [rbp+d], ymm_r
-export func cg::yld 106
+export func cg::yld 135
 proof auto rule=func_sig target=cg::yld lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::yld slots=1,2 pre=owned post=owned
 Func cg::yld
@@ -2868,7 +4029,7 @@ _ = Call cg::e1($m)
 _ = Call cg::e4(%1)
 End 0
 
-export func cg::yst 107
+export func cg::yst 136
 proof auto rule=func_sig target=cg::yst lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::yst slots=1,2 pre=owned post=owned
 Func cg::yst
@@ -2880,7 +4041,7 @@ _ = Call cg::e4(%1)
 End 0
 
 # vvex(map, w, s1): the VEX3 prefix C4, R/X/B set, map, W, vvvv = ~s1, L = 1, pp = 66
-export func cg::vvex 108
+export func cg::vvex 137
 proof auto rule=func_sig target=cg::vvex lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::vvex slots=1,2 pre=owned post=owned
 Func cg::vvex
@@ -2896,7 +4057,7 @@ _ = Call cg::e1($b2)
 End 0
 
 # vrr(op, dst, s1, s2): 256-bit op dst, s1, s2 (map 0F)
-export func cg::vrr 109
+export func cg::vrr 138
 proof auto rule=func_sig target=cg::vrr lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::vrr slots=1,2 pre=owned post=owned
 Func cg::vrr
@@ -2909,7 +4070,7 @@ _ = Call cg::e1($m)
 End 0
 
 # vrm(op, dst, s1, d): 256-bit op dst, s1, [rbp+d] (map 0F)
-export func cg::vrm 110
+export func cg::vrm 139
 proof auto rule=func_sig target=cg::vrm lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::vrm slots=1,2 pre=owned post=owned
 Func cg::vrm
@@ -2922,7 +4083,7 @@ _ = Call cg::e4(%3)
 End 0
 
 # vfrr(op, dst, s1, s2) / vfrm(op, dst, s1, d): FMA3 forms (map 0F38, W = 1)
-export func cg::vfrr 111
+export func cg::vfrr 140
 proof auto rule=func_sig target=cg::vfrr lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::vfrr slots=1,2 pre=owned post=owned
 Func cg::vfrr
@@ -2934,7 +4095,7 @@ $m = BitOr $m1 %3
 _ = Call cg::e1($m)
 End 0
 
-export func cg::vfrm 112
+export func cg::vfrm 141
 proof auto rule=func_sig target=cg::vfrm lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::vfrm slots=1,2 pre=owned post=owned
 Func cg::vfrm
@@ -2947,7 +4108,7 @@ _ = Call cg::e4(%3)
 End 0
 
 # vround(dst, src, imm) / vroundm(dst, d, imm): vroundpd
-export func cg::vround 113
+export func cg::vround 142
 proof auto rule=func_sig target=cg::vround lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::vround slots=1,2 pre=owned post=owned
 Func cg::vround
@@ -2959,7 +4120,7 @@ _ = Call cg::e1($m)
 _ = Call cg::e1(%2)
 End 0
 
-export func cg::vroundm 114
+export func cg::vroundm 143
 proof auto rule=func_sig target=cg::vroundm lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::vroundm slots=1,2 pre=owned post=owned
 Func cg::vroundm
@@ -2972,7 +4133,7 @@ _ = Call cg::e1(%2)
 End 0
 
 # vshq(ext, dst, src, imm): vpsrlq (ext 2) / vpsllq (ext 6) dst, src, imm
-export func cg::vshq 115
+export func cg::vshq 144
 proof auto rule=func_sig target=cg::vshq lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::vshq slots=1,2 pre=owned post=owned
 Func cg::vshq
@@ -2986,7 +4147,7 @@ _ = Call cg::e1(%3)
 End 0
 
 # sd(op, reg, d): scalar double F2 0F op xmm_reg, [rbp+d]
-export func cg::sd 116
+export func cg::sd 145
 proof auto rule=func_sig target=cg::sd lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::sd slots=1,2 pre=owned post=owned
 Func cg::sd
@@ -2999,7 +4160,7 @@ _ = Call cg::e4(%2)
 End 0
 
 # fma213x(d): vfmadd213sd xmm0, xmm1, [rbp+d] (xmm0 = xmm1 * xmm0 + [d])
-export func cg::fma213x 117
+export func cg::fma213x 146
 proof auto rule=func_sig target=cg::fma213x lo=1 hi=i64 witness=i64
 func_region_effect func=cg::fma213x slots=1,2 pre=owned post=owned
 Func cg::fma213x
@@ -3008,7 +4169,7 @@ _ = Call cg::e4(%0)
 End 0
 
 # bcast(bits, d): store `bits` in the 4 lanes of the frame slot at `d`
-export func cg::bcast 118
+export func cg::bcast 147
 proof auto rule=func_sig target=cg::bcast lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::bcast slots=1,2 pre=owned post=owned
 Func cg::bcast
@@ -3028,7 +4189,7 @@ End
 End 0
 
 # cd8(off): 8 little-endian bytes of constant data at `off`
-export func cg::cd8 119
+export func cg::cd8 148
 proof auto rule=func_sig target=cg::cd8 lo=1 hi=i64 witness=i64
 func_region_effect func=cg::cd8 slot=none pre=owned post=owned
 Func cg::cd8
@@ -3053,7 +4214,7 @@ End %v
 
 # ---- vector ln / exp (fdlibm-style, ymm0 -> ymm0; `x` is saved at `sd`)
 
-export func cg::vln 120
+export func cg::vln 149
 proof auto rule=func_sig target=cg::vln lo=1 hi=i64 witness=i64
 func_region_effect func=cg::vln slots=1,2 pre=owned post=owned
 Func cg::vln
@@ -3143,7 +4304,7 @@ _ = Call cg::yld(2, $sy2)
 _ = Call cg::yld(3, $sy3)
 End 0
 
-export func cg::vexp 121
+export func cg::vexp 150
 proof auto rule=func_sig target=cg::vexp lo=1 hi=i64 witness=i64
 func_region_effect func=cg::vexp slots=1,2 pre=owned post=owned
 Func cg::vexp
@@ -3217,7 +4378,7 @@ _ = Call cg::yld(3, $sy3)
 End 0
 
 # x87ln(s, d) / x87exp(s, d): scalar ln / exp of [rbp+s] into [rbp+d] with the x87 unit
-export func cg::x87ln 122
+export func cg::x87ln 151
 proof auto rule=func_sig target=cg::x87ln lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::x87ln slots=1,2 pre=owned post=owned
 Func cg::x87ln
@@ -3227,7 +4388,7 @@ _ = Call cg::eh(0xD9F1DD9D, 4)
 _ = Call cg::e4(%1)
 End 0
 
-export func cg::x87exp 123
+export func cg::x87exp 152
 proof auto rule=func_sig target=cg::x87exp lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::x87exp slots=1,2 pre=owned post=owned
 Func cg::x87exp
@@ -3245,7 +4406,7 @@ End 0
 # ---- analysis
 
 # c_is(): 1 when the program is a columnar program
-export func cg::c_is 124
+export func cg::c_is 153
 proof auto rule=func_sig target=cg::c_is lo=0 hi=0 witness=i64
 func_region_effect func=cg::c_is slots=0,2 pre=owned post=owned
 Func cg::c_is
@@ -3307,7 +4468,7 @@ End
 End %r
 
 # c_live(): mark the nodes the output depends on
-export func cg::c_live 125
+export func cg::c_live 154
 proof auto rule=func_sig target=cg::c_live lo=0 hi=0 witness=i64
 func_region_effect func=cg::c_live slots=0,2,9 pre=owned post=owned
 Func cg::c_live
@@ -3379,7 +4540,7 @@ End
 End 0
 
 # c_sc(p): phase `p` is a scalar phase (const, reduce or post-reduce)
-export func cg::c_sc 126
+export func cg::c_sc 155
 proof auto rule=func_sig target=cg::c_sc lo=1 hi=i64 witness=i64
 func_region_effect func=cg::c_sc slot=none pre=owned post=owned
 Func cg::c_sc
@@ -3396,7 +4557,7 @@ End
 End %r
 
 # c_cc(p): phase `p` is column or const
-export func cg::c_cc 127
+export func cg::c_cc 156
 proof auto rule=func_sig target=cg::c_cc lo=1 hi=i64 witness=i64
 func_region_effect func=cg::c_cc slot=none pre=owned post=owned
 Func cg::c_cc
@@ -3411,7 +4572,7 @@ End
 End %r
 
 # c_len2(a, b): column length of an elementwise node over `a` and `b`
-export func cg::c_len2 128
+export func cg::c_len2 157
 proof auto rule=func_sig target=cg::c_len2 lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::c_len2 slots=2,9 pre=owned post=owned
 Func cg::c_len2
@@ -3424,7 +4585,7 @@ End
 End %r
 
 # c_phase(): phases, column lengths, reductions, filter and gather (shape errors 30..49)
-export func cg::c_phase 129
+export func cg::c_phase 158
 proof auto rule=func_sig target=cg::c_phase lo=0 hi=0 witness=i64
 func_region_effect func=cg::c_phase slots=0,2,8,9 pre=owned post=owned
 Func cg::c_phase
@@ -3725,7 +4886,7 @@ End
 End 0
 
 # c_eval(): mark the column nodes evaluated in the element loop; loop length (shape error 52)
-export func cg::c_eval 130
+export func cg::c_eval 159
 proof auto rule=func_sig target=cg::c_eval lo=0 hi=0 witness=i64
 func_region_effect func=cg::c_eval slots=0,2,8,9 pre=owned post=owned
 Func cg::c_eval
@@ -3838,7 +4999,7 @@ End 0
 
 # c_base(i, r8): rax = start of the column of arena node `i` in the mapped data file
 # (scratch register rdx, or r8 when `r8` is 1)
-export func cg::c_base 131
+export func cg::c_base 160
 proof auto rule=func_sig target=cg::c_base lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::c_base slots=0,1,2,9 pre=owned post=owned
 Func cg::c_base
@@ -3871,7 +5032,7 @@ End
 End 0
 
 # c_vnode(i): AVX2 code of loop column node `i` (4 elements at rcx)
-export func cg::c_vnode 132
+export func cg::c_vnode 161
 proof auto rule=func_sig target=cg::c_vnode lo=1 hi=i64 witness=i64
 func_region_effect func=cg::c_vnode slots=0,1,2,9 pre=owned post=owned
 Func cg::c_vnode
@@ -4006,7 +5167,7 @@ End
 End 0
 
 # c_bin2(op, da, db, d): movsd xmm0, [da]; op xmm0, [db]; movsd [d], xmm0
-export func cg::c_bin2 133
+export func cg::c_bin2 162
 proof auto rule=func_sig target=cg::c_bin2 lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::c_bin2 slots=1,2 pre=owned post=owned
 Func cg::c_bin2
@@ -4016,7 +5177,7 @@ _ = Call cg::sd(0x11, 0, %3)
 End 0
 
 # c_x01(da, db, tail, d): movsd xmm0, [da]; movsd xmm1, [db]; `tail` (4 bytes); movsd [d], xmm0
-export func cg::c_x01 134
+export func cg::c_x01 163
 proof auto rule=func_sig target=cg::c_x01 lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::c_x01 slots=1,2 pre=owned post=owned
 Func cg::c_x01
@@ -4027,9 +5188,9 @@ _ = Call cg::sd(0x11, 0, %3)
 End 0
 
 # c_snode(i, post): scalar code of node `i` (loop tail element at rcx, or post-reduce scalar)
-export func cg::c_snode 135
+export func cg::c_snode 164
 proof auto rule=func_sig target=cg::c_snode lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::c_snode slots=0,1,2,8,9,11 pre=owned post=owned
+func_region_effect func=cg::c_snode slots=0,1,2,8,9,11,12 pre=owned post=owned
 Func cg::c_snode
 $op = Call cg::nop(%0)
 $a = Call cg::na(%0)
@@ -4238,9 +5399,9 @@ End
 End 0
 
 # c_main(): code and ELF image of a columnar program
-export func cg::c_main 136
+export func cg::c_main 165
 proof auto rule=func_sig target=cg::c_main lo=0 hi=0 witness=i64
-func_region_effect func=cg::c_main slots=0,1,2,8,9,11 pre=owned post=owned
+func_region_effect func=cg::c_main slots=0,1,2,8,9,11,12 pre=owned post=owned
 Func cg::c_main
 local %i = 0
 local %nn = 1
@@ -4713,9 +5874,9 @@ End 0
 # ---------------------------------------------------------------- program entry and ELF
 
 # mmap(size, flags): emit an anonymous read/write mmap of `size` bytes; result in rax, trap 74
-export func cg::mmap 137
+export func cg::mmap 166
 proof auto rule=func_sig target=cg::mmap lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::mmap slots=1,2,11 pre=owned post=owned
+func_region_effect func=cg::mmap slots=1,2,11,12 pre=owned post=owned
 Func cg::mmap
 _ = Call cg::eh(0x31FF, 2)
 _ = Call cg::movi(RSI, %0)
@@ -4732,9 +5893,9 @@ End 0
 
 # start(): the `_start` runtime: runtime block, stack, constant base, regions, stdin
 # input, call of the entry function, result output, exit 0
-export func cg::start 138
+export func cg::start 167
 proof auto rule=func_sig target=cg::start lo=0 hi=0 witness=i64
-func_region_effect func=cg::start slots=1,2,7,8,11 pre=owned post=owned
+func_region_effect func=cg::start slots=0,1,2,7,8,11,12 pre=owned post=owned
 Func cg::start
 local %s = 0
 local %in = 1
@@ -4752,6 +5913,14 @@ If $has_vfd
   _ = Call cg::eh(0x498D87, 3)
   _ = Call cg::e4(RT_VFDTAB)
   _ = Call cg::stg(RAX, RT_VFD)
+End
+$chtot = Call cg::chan_off(-1)
+$has_ch = CmpLt 0 $chtot
+If $has_ch
+  $chpg = Add $chtot 4095
+  $chpages = BitAnd $chpg -4096
+  _ = Call cg::mmap($chpages, 0x22)
+  _ = Call cg::stg(RAX, RT_CHAN)
 End
 _ = Call cg::eh(0x488B03, 3)
 _ = Call cg::eh(0x31D2, 2)
@@ -4876,7 +6045,7 @@ _ = Call cg::eblob(K_RTSYS.off, K_RTSYS.len)
 End 0
 
 # pad(align): append zero bytes up to a multiple of `align`
-export func cg::pad 139
+export func cg::pad 168
 proof auto rule=func_sig target=cg::pad lo=1 hi=i64 witness=i64
 func_region_effect func=cg::pad slots=1,2 pre=owned post=owned
 Func cg::pad
@@ -4894,14 +6063,19 @@ End
 End 0
 
 # finish(code_end, rodata): ELF header, program headers, call and entry patches
-export func cg::finish 140
+export func cg::finish 169
 proof auto rule=func_sig target=cg::finish lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::finish slots=0,1,2,3,4,8,10 pre=owned post=owned
+func_region_effect func=cg::finish slots=0,1,2,3,4,8,10,11 pre=owned post=owned
 Func cg::finish
 local %cl = 2
 local %k = 3
 local %n = 4
 %cl = RegionLoad i64x1 2 G_CDLEN
+$dynf = RegionLoad i64x1 2 G_DYNMODE
+$isdynf = CmpEq $dynf 1
+If $isdynf
+  _ = Call cg::hdr_dyn(%0, %1)
+Else
 _ = Call cg::w8at(0, 0x00010102464C457F)
 _ = Call cg::w8at(8, 0)
 _ = Call cg::w8at(16, 0x00000001003E0002)
@@ -4933,6 +6107,7 @@ _ = Call cg::w8at(144, $rv)
 _ = Call cg::w8at(152, %cl)
 _ = Call cg::w8at(160, %cl)
 _ = Call cg::w8at(168, 0x1000)
+End
 $lp = RegionLoad i64x1 2 G_LEAPOS
 _ = Call cg::patch($lp, %1)
 %n = RegionLoad i64x1 2 G_NCALL
@@ -4988,12 +6163,32 @@ Else
   $mp = RegionLoad i64x1 2 G_MAINPOS
   _ = Call cg::patch($ep, $mp)
 End
+%n = RegionLoad i64x1 2 G_NGOT
+%k = 0
+Block
+Loop
+$gdone = CmpEq %k %n
+BrIf $gdone 1
+$gb = Mul %k 2
+$gat = RegionLoad i64x1 11 $gb
+$gb1 = Add $gb 1
+$gfid = RegionLoad i64x1 11 $gb1
+$gfo = Mul $gfid 8
+$gbase = RegionLoad i64x1 2 G_GOTOFF
+$gtgt = Add $gbase $gfo
+$gnext = Add $gat 4
+$gdisp = Sub $gtgt $gnext
+_ = Call cg::w4at($gat, $gdisp)
+%k = Add %k 1
+Br 0
+End
+End
 End 0
 
 # ---------------------------------------------------------------- columnar Func in the plain path
 #
 # sdld(x, disp): movsd xmm<x>, [rbp+disp]
-export func cg::sdld 141
+export func cg::sdld 170
 proof auto rule=func_sig target=cg::sdld lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::sdld slots=1,2 pre=owned post=owned
 Func cg::sdld
@@ -5007,7 +6202,7 @@ _ = Call cg::e4(%1)
 End 0
 
 # sdst(x, disp): movsd [rbp+disp], xmm<x>
-export func cg::sdst 142
+export func cg::sdst 171
 proof auto rule=func_sig target=cg::sdst lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::sdst slots=1,2 pre=owned post=owned
 Func cg::sdst
@@ -5021,7 +6216,7 @@ _ = Call cg::e4(%1)
 End 0
 
 # sdop(opc, x, disp): sd<opc> xmm<x>, [rbp+disp] (58 add, 59 mul, 5C sub, 5E div, 5D min, 5F max, 51 sqrt)
-export func cg::sdop 143
+export func cg::sdop 172
 proof auto rule=func_sig target=cg::sdop lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::sdop slots=1,2 pre=owned post=owned
 Func cg::sdop
@@ -5035,7 +6230,7 @@ _ = Call cg::e4(%2)
 End 0
 
 # rsdop(opc, x, disp): sd<opc> xmm<x>, [r15+disp] (opc 10 is movsd load)
-export func cg::rsdop 144
+export func cg::rsdop 173
 proof auto rule=func_sig target=cg::rsdop lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::rsdop slots=1,2 pre=owned post=owned
 Func cg::rsdop
@@ -5050,7 +6245,7 @@ _ = Call cg::e4(%2)
 End 0
 
 # sdrr(opc, dst, src): sd<opc> xmm<dst>, xmm<src>
-export func cg::sdrr 145
+export func cg::sdrr 174
 proof auto rule=func_sig target=cg::sdrr lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::sdrr slots=1,2 pre=owned post=owned
 Func cg::sdrr
@@ -5064,7 +6259,7 @@ _ = Call cg::e1($c99_mr2)
 End 0
 
 # col_acc(rk, a, opc): lane k&7 of reduction rk: acc = acc <opc> node a (opc 58 add, 5F max, 5D min)
-export func cg::col_acc 146
+export func cg::col_acc 175
 proof auto rule=func_sig target=cg::col_acc lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::col_acc slots=0,1,2 pre=owned post=owned
 Func cg::col_acc
@@ -5083,7 +6278,7 @@ _ = Call cg::eh(0xF20F1101, 4)
 End 0
 
 # col_fold(rk, opc, i): node i = fold of reduction rk (sum: the Rust tree; max/min: a chain)
-export func cg::col_fold 147
+export func cg::col_fold 176
 proof auto rule=func_sig target=cg::col_fold lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::col_fold slots=0,1,2 pre=owned post=owned
 Func cg::col_fold
@@ -5125,7 +6320,7 @@ _ = Call cg::sdst(0, $c113_dr)
 End 0
 
 # col_bin(opc, dst, a, b): dst = a <opc> b (f64, as the SSE2 scalar instruction)
-export func cg::col_bin 148
+export func cg::col_bin 177
 proof auto rule=func_sig target=cg::col_bin lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=cg::col_bin slots=1,2 pre=owned post=owned
 Func cg::col_bin
@@ -5138,7 +6333,7 @@ _ = Call cg::sdst(0, $c114_dr)
 End 0
 
 # col_cmpgt(dst, x, y): dst = (x > y) as 0/1 (ordered: NaN gives 0)
-export func cg::col_cmpgt 149
+export func cg::col_cmpgt 178
 proof auto rule=func_sig target=cg::col_cmpgt lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::col_cmpgt slots=0,1,2 pre=owned post=owned
 Func cg::col_cmpgt
@@ -5153,7 +6348,7 @@ _ = Call cg::stn(RAX, %0)
 End 0
 
 # col_round(mode, dst, a): dst = roundsd(a, mode) (9 floor, 10 ceil)
-export func cg::col_round 150
+export func cg::col_round 179
 proof auto rule=func_sig target=cg::col_round lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::col_round slots=0,1,2 pre=owned post=owned
 Func cg::col_round
@@ -5166,7 +6361,7 @@ _ = Call cg::sdst(0, $c116_dr)
 End 0
 
 # col_initacc(rk, bits): the eight accumulators of reduction rk start at `bits`
-export func cg::col_initacc 151
+export func cg::col_initacc 180
 proof auto rule=func_sig target=cg::col_initacc lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::col_initacc slots=1,2 pre=owned post=owned
 Func cg::col_initacc
@@ -5190,9 +6385,9 @@ End 0
 
 # col_node(i, mode, rk): evaluate node i for the current element. mode 0 runs in the loop, mode 1
 # after it (only reductions behave differently: accumulate in the loop, fold after it).
-export func cg::col_node 152
+export func cg::col_node 181
 proof auto rule=func_sig target=cg::col_node lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=cg::col_node slots=0,1,2,8,11 pre=owned post=owned
+func_region_effect func=cg::col_node slots=0,1,2,8,11,12 pre=owned post=owned
 Func cg::col_node
 local %c117_pi = 0
 local %c117_m = 1
@@ -5410,7 +6605,7 @@ End
 End 0
 
 # colfn_has(i): 1 when the Func at node `i` has a RegionColumn or RegionColumnStore in its body
-export func cg::colfn_has 153
+export func cg::colfn_has 182
 proof auto rule=func_sig target=cg::colfn_has lo=1 hi=i64 witness=i64
 func_region_effect func=cg::colfn_has slots=0,2,3 pre=owned post=owned
 Func cg::colfn_has
@@ -5442,7 +6637,7 @@ End %hit
 # element loop), 2 ReduceSum (accumulates in the loop, folds after it). Kind 3 (unsupported): control
 # flow, masks, and f64 min/max/abs/sqrt/floor/ceil/fma/compare; they stop with `unsupported`.
 
-export func cg::colfn_kind 154
+export func cg::colfn_kind 183
 proof auto rule=func_sig target=cg::colfn_kind lo=1 hi=i64 witness=i64
 func_region_effect func=cg::colfn_kind slots=0,2,8 pre=owned post=owned
 Func cg::colfn_kind
@@ -5528,7 +6723,7 @@ End
 End %kind
 
 # colfn_opok(x, first): 1 when absolute node x is a scalar before `first` or an element value
-export func cg::colfn_opok 155
+export func cg::colfn_opok 184
 proof auto rule=func_sig target=cg::colfn_opok lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::colfn_opok slots=0,2,8 pre=owned post=owned
 Func cg::colfn_opok
@@ -5546,7 +6741,7 @@ End
 End %r
 
 # colfn_need(x, fs, first): operand x (function-relative, 0xFFFF = none) must pass colfn_opok
-export func cg::colfn_need 156
+export func cg::colfn_need 185
 proof auto rule=func_sig target=cg::colfn_need lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::colfn_need slots=0,2,8 pre=owned post=owned
 Func cg::colfn_need
@@ -5562,7 +6757,7 @@ End
 End 0
 
 # colfn_check(j, fs, first): the operands of element and reduction node j
-export func cg::colfn_check 157
+export func cg::colfn_check 186
 proof auto rule=func_sig target=cg::colfn_check lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::colfn_check slots=0,2,8 pre=owned post=owned
 Func cg::colfn_check
@@ -5601,9 +6796,9 @@ End
 End 0
 
 # colfn(i): body and End of the columnar Func at node `i` (its Func node is already emitted)
-export func cg::colfn 158
+export func cg::colfn 187
 proof auto rule=func_sig target=cg::colfn lo=1 hi=i64 witness=i64
-func_region_effect func=cg::colfn slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=cg::colfn slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 Func cg::colfn
 local %j = 1
 local %first = 2
@@ -5784,9 +6979,9 @@ _ = Call cg::node($end)
 End 0
 
 # step(i): emit node i, or a whole columnar Func from its Func node; returns the next node index
-export func cg::step 159
+export func cg::step 188
 proof auto rule=func_sig target=cg::step lo=1 hi=i64 witness=i64
-func_region_effect func=cg::step slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=cg::step slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 Func cg::step
 local %nx = 1
 %nx = Add %0 1
@@ -5811,9 +7006,9 @@ End %nx
 
 # ---------------------------------------------------------------- program driver
 # main: .rl image on stdin, ELF executable on stdout
-export func cg::main 160
+export func cg::main 189
 proof auto rule=func_sig target=cg::main lo=0 hi=0 witness=i64
-func_region_effect func=cg::main slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=cg::main slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 $entry = Func cg::main
 local %nn = 0
 local %i = 1
@@ -5852,6 +7047,24 @@ RegionStore i64x1 2 G_NODES $nodes
 RegionStore i64x1 2 G_NN %nn
 RegionStore i64x1 2 G_CDOFF $cdoff
 RegionStore i64x1 2 G_CDLEN %cl
+$ffl = Call cg::in32(48)
+$lmb = Call cg::in32(44)
+$ffo0 = Add $cdoff %cl
+$ffoff = Add $ffo0 $lmb
+$hasf = CmpLt 0 $ffl
+If $hasf
+  RegionStore i64x1 2 G_FFIOFF $ffoff
+  $fvo = Add $ffoff 4
+  $fver = Call cg::in8($fvo)
+  RegionStore i64x1 2 G_FFIV $fver
+  RegionStore i64x1 2 G_DYNMODE 1
+  RegionStore i64x1 2 G_CODESTART CODE_START_DYN
+Else
+  RegionStore i64x1 2 G_DYNMODE 0
+  RegionStore i64x1 2 G_CODESTART CODE_START
+End
+$isdyn1 = RegionLoad i64x1 2 G_DYNMODE
+$isdyn2 = CmpEq $isdyn1 1
 RegionStore i64x1 2 G_OUT $out
 RegionStore i64x1 2 G_PCA -1
 $cap_lo = Call cg::in32(16)
@@ -5877,6 +7090,12 @@ $is_open = CmpEq $vop OP_OPENAT
 If $is_open
   RegionStore i64x1 2 G_VFD 1
 End
+$vnet_lo = CmpLt 0x78 $vop
+$vnet_hi = CmpLt $vop 0x85
+$vnet = MaskAnd $vnet_lo $vnet_hi
+If $vnet
+  RegionStore i64x1 2 G_VFD 1
+End
 %i = Add %i 1
 Br 0
 End
@@ -5891,7 +7110,8 @@ End
 %i = 0
 Block
 Loop
-$hdone = CmpEq %i CODE_START
+$cst0 = RegionLoad i64x1 2 G_CODESTART
+$hdone = CmpEq %i $cst0
 BrIf $hdone 1
 _ = Call cg::e1(0)
 %i = Add %i 1
@@ -5932,6 +7152,9 @@ $has_cd = CmpLt 0 %cl
 If $has_cd
   _ = Call cg::pad(4096)
 End
+If $isdyn2
+  _ = Call cg::pad(4096)
+End
 %ro = Call cg::pos()
 %i = 0
 Block
@@ -5944,6 +7167,9 @@ _ = Call cg::e1($c)
 %i = Add %i 1
 Br 0
 End
+End
+If $isdyn2
+  _ = Call cg::ffi_emit(%ro)
 End
 _ = Call cg::finish(%code_end, %ro)
 $total = Call cg::pos()
