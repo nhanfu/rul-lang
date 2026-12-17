@@ -8,15 +8,18 @@ local %r = 1
 %r = 0
 $ge10 = CmpLt 0x0F %0
 $le14 = CmpLt %0 0x15
-$arith = MaskAnd $ge10 $le14
+$arith0 = MaskAnd $ge10 $le14
+$not_div = CmpEq %0 OP_DIV
+$not_div2 = MaskNot $not_div
+$arith = MaskAnd $arith0 $not_div2
 $c18 = CmpEq %0 OP_CMPLT
 $c19 = CmpEq %0 OP_CMPEQ
 $c25 = CmpEq %0 OP_MASKAND
 $c26 = CmpEq %0 OP_MASKOR
 $c28 = CmpEq %0 OP_MASKNOT
 $ge2a = CmpLt 0x29 %0
-$le2f = CmpLt %0 0x30
-$bits = MaskAnd $ge2a $le2f
+$le2e = CmpLt %0 0x2F
+$bits = MaskAnd $ge2a $le2e
 $c38 = CmpEq %0 OP_SHRS
 $c39 = CmpEq %0 OP_CMPLTU
 $m1 = MaskOr $arith $c18
@@ -170,6 +173,90 @@ If $ok
 Else
   _ = Call cg::unsupported(%op, %0)
 End
+End 0
+
+# g_divrem(i, r, op): signed Div (OP_DIV) and Rem (OP_REM). A zero divisor and MIN / -1 exit with
+# code 72, as the Rust AOT and x64.rul do. Rem is a - (a / b) * b.
+export func cg::g_divrem 0
+proof auto rule=func_sig target=cg::g_divrem lo=3 hi=i64,i64,i64 witness=i64
+Func cg::g_divrem
+local %a = 3
+local %b = 4
+%a = Call cg::na(%0)
+%b = Call cg::nb(%0)
+_ = Call cg::ldn(X10, %a)
+_ = Call cg::ldn(X11, %b)
+$nz = Call cg::cbnz11()
+_ = Call cg::trap(72)
+_ = Call cg::patch_here($nz)
+_ = Call cg::movi(X12, -1)
+_ = Call cg::alu3(0xEB000000, SP, X11, X12)
+$ne1 = Call cg::bcond(CC_NE)
+_ = Call cg::movi(X12, -9223372036854775808)
+_ = Call cg::alu3(0xEB000000, SP, X10, X12)
+$ne2 = Call cg::bcond(CC_NE)
+_ = Call cg::trap(72)
+_ = Call cg::patch_here($ne1)
+_ = Call cg::patch_here($ne2)
+_ = Call cg::alu3(0x9AC00C00, X12, X10, X11)
+$isrem = CmpEq %2 OP_REM
+If $isrem
+  _ = Call cg::msub(X10, X12, X11, X10)
+Else
+  _ = Call cg::alu3(0xAA000000, X10, SP, X12)
+End
+_ = Call cg::stn(X10, %1)
+End 0
+
+# g_cast(i, r): Cast between i64, u8 and mask, as g_cast in x64.rul. i64 to u8 keeps the low byte;
+# an integer to mask is (value != 0); widening is a no-op. Other pairs stop with `unsupported`.
+export func cg::g_cast 0
+proof auto rule=func_sig target=cg::g_cast lo=2 hi=i64,i64 witness=i64
+Func cg::g_cast
+local %se = 2
+local %de = 3
+local %ok = 4
+%ok = 0
+$a = Call cg::na(%0)
+$fs = RegionLoad i64x1 2 G_FSTART
+$src = Add $fs $a
+%se = Call cg::nelem($src)
+%de = Call cg::nelem(%0)
+_ = Call cg::ldn(X10, $a)
+$same = CmpEq %se %de
+If $same
+  %ok = 1
+End
+$de_u8 = CmpEq %de 5
+$se_i64 = CmpEq %se 2
+$i64_u8 = MaskAnd $se_i64 $de_u8
+If $i64_u8
+  _ = Call cg::movi(X12, 255)
+  _ = Call cg::alu3(0x8A000000, X10, X10, X12)
+  %ok = 1
+End
+$se_u8 = CmpEq %se 5
+$se_mask = CmpEq %se 3
+$from_small = MaskOr $se_u8 $se_mask
+$de_i64 = CmpEq %de 2
+$to_wide = MaskOr $de_i64 $de_u8
+$widen = MaskAnd $from_small $to_wide
+If $widen
+  %ok = 1
+End
+$from_int = MaskOr $se_i64 $se_u8
+$de_mask = CmpEq %de 3
+$to_mask = MaskAnd $from_int $de_mask
+If $to_mask
+  _ = Call cg::alu3(0xEB000000, SP, X10, SP)
+  _ = Call cg::cset10(CC_NE)
+  %ok = 1
+End
+$bad = CmpEq %ok 0
+If $bad
+  _ = Call cg::unsupported(OP_CAST, %0)
+End
+_ = Call cg::stn(X10, %1)
 End 0
 
 # g_loop(i, r): Loop header; a loop with a proof gets its fuel (bound_hi) stored in its slot
@@ -461,6 +548,18 @@ End
 $is_ca = CmpEq %op OP_CALLARG
 If $is_ca
   RegionStore i64x1 2 G_PCA %0
+  %done = 1
+End
+$is_div = CmpEq %op OP_DIV
+$is_rem = CmpEq %op OP_REM
+$any_dr = MaskOr $is_div $is_rem
+If $any_dr
+  _ = Call cg::g_divrem(%0, %r, %op)
+  %done = 1
+End
+$is_cast = CmpEq %op OP_CAST
+If $is_cast
+  _ = Call cg::g_cast(%0, %r)
   %done = 1
 End
 $missing = CmpEq %done 0
