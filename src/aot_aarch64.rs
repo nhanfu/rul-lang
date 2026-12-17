@@ -23,10 +23,11 @@ use std::time::Instant;
 
 use crate::aot::{
     align_up_4096, analyze_columnar_program, append_shared_lib_section_headers,
-    build_pthread_augmented_ffi_meta, build_sysv_dt_hash, detect_bulk_u8_loop, sc_analyze_unit,
-    sc_region_off, AotBrTable, AotCallTable, AotChanDecl, AotColMeta, AotCompileReport,
-    AotConstSeg, AotDispatchTables, AotError, AotNodePhase, AotReduction, AotRegionDecl, AotTarget,
-    BulkByteSrc, BulkLoopVal, BulkU8LoopInfo, BulkU8LoopKind, ColumnarAnalysis, ScHome,
+    build_pthread_augmented_ffi_meta, build_sysv_dt_hash, detect_bulk_u8_loop, detect_int_map_loop,
+    sc_analyze_unit, sc_region_off, AotBrTable, AotCallTable, AotChanDecl, AotColMeta,
+    AotCompileReport, AotConstSeg, AotDispatchTables, AotError, AotNodePhase, AotReduction,
+    AotRegionDecl, AotTarget, BulkByteSrc, BulkLoopVal, BulkU8LoopInfo, BulkU8LoopKind,
+    ColumnarAnalysis, IntLoopAlu, IntLoopLimit, IntLoopOp, IntLoopOperand, IntMapLoop, ScHome,
     ScLocalHome, ScProgramFlags, ScUnitMeta, ScUnitScratch, AOT_EXIT_CAST_ERR,
     AOT_EXIT_CONTRACT_FAILED, AOT_EXIT_GATHER_OOB, AOT_EXIT_INDIRECT_CALL_OOB,
     AOT_EXIT_INT_DIV_ERR, AOT_EXIT_REGION_OOM, AOT_EXIT_STACK_OVERFLOW, ELF_BASE_VADDR,
@@ -66,6 +67,9 @@ use crate::bytecode::{
     SYS_O_CLOEXEC, SYS_O_CREAT, SYS_O_DIRECTORY, SYS_O_TRUNC, SYS_SOCK_CLOEXEC,
 };
 use crate::verifier::{ValueShape, VerifiedSummary};
+
+#[path = "aot_aarch64_intloop.rs"]
+mod intloop;
 
 // =========================================================================
 // Linux AArch64 Syscall Numbers (`asm-generic/unistd.h`) & ABI Constants
@@ -297,6 +301,9 @@ const A64_CALLEE_SAVED_MASK: u32 =
 const A64_ALLOC_GPR_MASK: u32 = A64_CALLER_SAVED_MASK | A64_CALLEE_SAVED_MASK;
 /// Allocatable scalar `d` / vector `v` register pool (`d4..=d27`, 24 registers; `d0..=d3` scratch).
 const A64_ALLOC_FP_MASK: u32 = 0x0FFF_FFF0;
+
+/// Copies of the 2-row NEON body per trip of the unrolled columnar loop (8 rows per trip).
+const A64_COL_UNROLL: usize = 4;
 
 /// Condition codes for AArch64 `B.cond`, `CSEL`, `CSET`, `CSETM`, `FCSEL`.
 const CC_EQ: u8 = 0x0;
@@ -14122,6 +14129,18 @@ fn sc_emit_unit_aarch64(
                 } else {
                     false
                 };
+                let loop_fuel_home = bounded.then(|| scratch.get_home(idx, unit_nodes));
+                intloop::try_emit(
+                    &mut body,
+                    unit_nodes,
+                    scratch,
+                    regions,
+                    idx,
+                    end_idx,
+                    &local_home,
+                    spill_base_slot,
+                    loop_fuel_home,
+                )?;
                 let body_start_offset = body.pos();
                 ctrl_stack.push(A64CtrlFrame {
                     kind: A64CtrlKind::Loop {
@@ -16914,386 +16933,461 @@ fn emit_sc_columnar_func_aarch64(
             asm.ldr_q_uoff(31, SP, col_fn_red_acc_off(node_count, 0, 6));
         }
 
-        let mut free_v_mask: u32 = A64_ALLOC_FP_MASK;
+        // Unrolled main loop: `A64_COL_UNROLL` independent copies of the 2-row body per trip
+        // (8 rows), then the original 2-row loop for what is left. Copies address their rows with
+        // constant offsets from `x24`, so register renaming overlaps them; row order, per-lane
+        // results and the accumulator each 2-row step feeds match the 2-row loop exactly, so
+        // results stay bit-identical to Tier 0. Kernels with more than one reduction keep the
+        // 2-row loop only.
+        let unroll_stages: &[usize] = if reductions.len() <= 1 {
+            &[A64_COL_UNROLL, 1]
+        } else {
+            &[1]
+        };
+        let mut free_v_mask: u32;
         let mut node_v: Vec<Option<u8>> = vec![None; node_count];
+        for &stage_unroll in unroll_stages {
+            let stage_rows = u16::try_from(stage_unroll.saturating_mul(2)).unwrap_or(2);
+            let vec_loop_top = asm.pos();
+            asm.add_imm(X9, X24, stage_rows);
+            asm.cmp_x(X9, X25);
+            let vec_exit_patch = asm.b_cond_placeholder(CC_HI);
 
-        let vec_loop_top = asm.pos();
-        asm.add_imm(X9, X24, 2);
-        asm.cmp_x(X9, X25);
-        let vec_exit_patch = asm.b_cond_placeholder(CC_HI);
+            for copy in 0..stage_unroll {
+                free_v_mask = A64_ALLOC_FP_MASK;
+                node_v.fill(None);
+                // Row offset of this copy: 2 rows = 16 bytes of f64, or 2 bytes of a 1-byte mask.
+                let copy_f64_off = u32::try_from(copy.saturating_mul(16)).unwrap_or(0);
+                let copy_rows = u16::try_from(copy.saturating_mul(2)).unwrap_or(0);
+                for (idx, frame) in unit_nodes.iter().enumerate() {
+                    if !eval_in_loop.get(idx).copied().unwrap_or(false)
+                        || phases.get(idx).copied() != Some(A64ColFuncPhase::Column)
+                    {
+                        continue;
+                    }
+                    let a = frame.in_a as usize;
+                    let b = frame.in_b as usize;
+                    let off = col_fn_node_off(idx);
+                    let off_a = col_fn_node_off(a);
+                    let off_b = col_fn_node_off(b);
 
-        for (idx, frame) in unit_nodes.iter().enumerate() {
-            if !eval_in_loop.get(idx).copied().unwrap_or(false)
-                || phases.get(idx).copied() != Some(A64ColFuncPhase::Column)
-            {
-                continue;
-            }
-            let a = frame.in_a as usize;
-            let b = frame.in_b as usize;
-            let off = col_fn_node_off(idx);
-            let off_a = col_fn_node_off(a);
-            let off_b = col_fn_node_off(b);
-
-            match frame.opcode {
-                Opcode::RegionColumn => {
-                    let slot = a;
-                    let base_gpr = if let Some(g) = slot_base_gpr.get(slot).copied().flatten() {
-                        g
-                    } else {
-                        asm.ldr_x_uoff(X9, X28_META, sc_region_off(slot, 0) as u32);
-                        X9
-                    };
-                    let dst = neon_alloc_v_slot(idx, &mut free_v_mask, &mut node_v);
-                    if elems.get(idx).copied() == Some(ElemType::BoolMask) {
-                        // Load 2 `BoolMask` bytes and expand each to `0` or `0xFFFF_FFFF_FFFF_FFFF`.
-                        asm.ldrh_reg(X10, base_gpr, X24);
-                        asm.and_low_bits(X11, X10, 8);
-                        asm.cmp_imm(X11, 0);
-                        asm.csetm_x(X11, CC_NE);
-                        asm.ins_vd_x(dst, 0, X11);
-                        asm.lsr_imm(X10, X10, 8);
-                        asm.cmp_imm(X10, 0);
-                        asm.csetm_x(X10, CC_NE);
-                        asm.ins_vd_x(dst, 1, X10);
-                    } else {
-                        asm.add_x_lsl(X10, base_gpr, X24, 3);
-                        asm.ldr_q_uoff(dst, X10, 0);
-                    }
-                    if dst == 0 {
-                        asm.str_q_uoff(0, SP, off);
-                    }
-                }
-                Opcode::RegionColumnStore => {
-                    let (slot_raw, _) = frame.decode_in_a_u16_pair();
-                    let slot = slot_raw as usize;
-                    let rv = if let Some(r) = node_v.get(b).copied().flatten() {
-                        r
-                    } else {
-                        asm.ldr_q_uoff(0, SP, off_b);
-                        0
-                    };
-                    neon_free_if_dying(b, idx, &last_use, &mut free_v_mask, &mut node_v);
-                    let base_gpr = if let Some(g) = slot_base_gpr.get(slot).copied().flatten() {
-                        g
-                    } else {
-                        asm.ldr_x_uoff(X9, X28_META, sc_region_off(slot, 0) as u32);
-                        X9
-                    };
-                    if elems.get(idx).copied() == Some(ElemType::BoolMask) {
-                        asm.umov_x_vd(X10, rv, 0);
-                        asm.cmp_imm(X10, 0);
-                        asm.cset_x(X10, CC_NE);
-                        asm.umov_x_vd(X11, rv, 1);
-                        asm.cmp_imm(X11, 0);
-                        asm.cset_x(X11, CC_NE);
-                        asm.orr_x_lsl(X10, X10, X11, 8);
-                        asm.strh_reg(X10, base_gpr, X24);
-                    } else {
-                        asm.add_x_lsl(X10, base_gpr, X24, 3);
-                        asm.str_q_uoff(rv, X10, 0);
-                    }
-                }
-                Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div => {
-                    let ra = if let Some(r) = node_v.get(a).copied().flatten() {
-                        r
-                    } else {
-                        asm.ldr_q_uoff(0, SP, off_a);
-                        0
-                    };
-                    let rb = if let Some(r) = node_v.get(b).copied().flatten() {
-                        r
-                    } else if b == a {
-                        ra
-                    } else {
-                        asm.ldr_q_uoff(1, SP, off_b);
-                        1
-                    };
-                    neon_free_if_dying(a, idx, &last_use, &mut free_v_mask, &mut node_v);
-                    if b != a {
-                        neon_free_if_dying(b, idx, &last_use, &mut free_v_mask, &mut node_v);
-                    }
-                    let dst = neon_alloc_v_slot(idx, &mut free_v_mask, &mut node_v);
                     match frame.opcode {
-                        Opcode::Add => asm.fadd_v2d(dst, ra, rb),
-                        Opcode::Sub => asm.fsub_v2d(dst, ra, rb),
-                        Opcode::Mul => asm.fmul_v2d(dst, ra, rb),
-                        _ => asm.fdiv_v2d(dst, ra, rb),
-                    }
-                    if dst == 0 {
-                        asm.str_q_uoff(0, SP, off);
+                        Opcode::RegionColumn => {
+                            let slot = a;
+                            let base_gpr =
+                                if let Some(g) = slot_base_gpr.get(slot).copied().flatten() {
+                                    g
+                                } else {
+                                    asm.ldr_x_uoff(X9, X28_META, sc_region_off(slot, 0) as u32);
+                                    X9
+                                };
+                            let dst = neon_alloc_v_slot(idx, &mut free_v_mask, &mut node_v);
+                            if elems.get(idx).copied() == Some(ElemType::BoolMask) {
+                                // Load 2 `BoolMask` bytes and expand each to `0` or `0xFFFF_FFFF_FFFF_FFFF`.
+                                if copy_rows == 0 {
+                                    asm.ldrh_reg(X10, base_gpr, X24);
+                                } else {
+                                    asm.add_imm(X12, X24, copy_rows);
+                                    asm.ldrh_reg(X10, base_gpr, X12);
+                                }
+                                asm.and_low_bits(X11, X10, 8);
+                                asm.cmp_imm(X11, 0);
+                                asm.csetm_x(X11, CC_NE);
+                                asm.ins_vd_x(dst, 0, X11);
+                                asm.lsr_imm(X10, X10, 8);
+                                asm.cmp_imm(X10, 0);
+                                asm.csetm_x(X10, CC_NE);
+                                asm.ins_vd_x(dst, 1, X10);
+                            } else {
+                                asm.add_x_lsl(X10, base_gpr, X24, 3);
+                                asm.ldr_q_uoff(dst, X10, copy_f64_off);
+                            }
+                            if dst == 0 {
+                                asm.str_q_uoff(0, SP, off);
+                            }
+                        }
+                        Opcode::RegionColumnStore => {
+                            let (slot_raw, _) = frame.decode_in_a_u16_pair();
+                            let slot = slot_raw as usize;
+                            let rv = if let Some(r) = node_v.get(b).copied().flatten() {
+                                r
+                            } else {
+                                asm.ldr_q_uoff(0, SP, off_b);
+                                0
+                            };
+                            neon_free_if_dying(b, idx, &last_use, &mut free_v_mask, &mut node_v);
+                            let base_gpr =
+                                if let Some(g) = slot_base_gpr.get(slot).copied().flatten() {
+                                    g
+                                } else {
+                                    asm.ldr_x_uoff(X9, X28_META, sc_region_off(slot, 0) as u32);
+                                    X9
+                                };
+                            if elems.get(idx).copied() == Some(ElemType::BoolMask) {
+                                // Mask lanes are all-ones or zero: the top bit of each lane is
+                                // the row's 0/1 byte.
+                                asm.ushr_v2d(0, rv, 63);
+                                asm.umov_x_vd(X10, 0, 0);
+                                asm.umov_x_vd(X11, 0, 1);
+                                asm.orr_x_lsl(X10, X10, X11, 8);
+                                if copy_rows == 0 {
+                                    asm.strh_reg(X10, base_gpr, X24);
+                                } else {
+                                    asm.add_imm(X12, X24, copy_rows);
+                                    asm.strh_reg(X10, base_gpr, X12);
+                                }
+                            } else {
+                                asm.add_x_lsl(X10, base_gpr, X24, 3);
+                                asm.str_q_uoff(rv, X10, copy_f64_off);
+                            }
+                        }
+                        Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div => {
+                            let ra = if let Some(r) = node_v.get(a).copied().flatten() {
+                                r
+                            } else {
+                                asm.ldr_q_uoff(0, SP, off_a);
+                                0
+                            };
+                            let rb = if let Some(r) = node_v.get(b).copied().flatten() {
+                                r
+                            } else if b == a {
+                                ra
+                            } else {
+                                asm.ldr_q_uoff(1, SP, off_b);
+                                1
+                            };
+                            neon_free_if_dying(a, idx, &last_use, &mut free_v_mask, &mut node_v);
+                            if b != a {
+                                neon_free_if_dying(
+                                    b,
+                                    idx,
+                                    &last_use,
+                                    &mut free_v_mask,
+                                    &mut node_v,
+                                );
+                            }
+                            let dst = neon_alloc_v_slot(idx, &mut free_v_mask, &mut node_v);
+                            match frame.opcode {
+                                Opcode::Add => asm.fadd_v2d(dst, ra, rb),
+                                Opcode::Sub => asm.fsub_v2d(dst, ra, rb),
+                                Opcode::Mul => asm.fmul_v2d(dst, ra, rb),
+                                _ => asm.fdiv_v2d(dst, ra, rb),
+                            }
+                            if dst == 0 {
+                                asm.str_q_uoff(0, SP, off);
+                            }
+                        }
+                        Opcode::Min | Opcode::Max => {
+                            let ra = if let Some(r) = node_v.get(a).copied().flatten() {
+                                r
+                            } else {
+                                asm.ldr_q_uoff(0, SP, off_a);
+                                0
+                            };
+                            let rb = if let Some(r) = node_v.get(b).copied().flatten() {
+                                r
+                            } else if b == a {
+                                ra
+                            } else {
+                                asm.ldr_q_uoff(1, SP, off_b);
+                                1
+                            };
+                            neon_free_if_dying(a, idx, &last_use, &mut free_v_mask, &mut node_v);
+                            if b != a {
+                                neon_free_if_dying(
+                                    b,
+                                    idx,
+                                    &last_use,
+                                    &mut free_v_mask,
+                                    &mut node_v,
+                                );
+                            }
+                            let dst = neon_alloc_v_slot(idx, &mut free_v_mask, &mut node_v);
+                            if frame.opcode == Opcode::Min {
+                                asm.fcmgt_v2d(2, rb, ra);
+                            } else {
+                                asm.fcmgt_v2d(2, ra, rb);
+                            }
+                            asm.bsl_v16b(2, ra, rb);
+                            if dst == 0 {
+                                asm.str_q_uoff(2, SP, off);
+                            } else {
+                                asm.mov_v16b(dst, 2);
+                            }
+                        }
+                        Opcode::Fma => {
+                            let (in_b, in_c) = frame.decode_fma_bc();
+                            let b_idx = in_b as usize;
+                            let c_idx = in_c as usize;
+                            let ra = if let Some(r) = node_v.get(a).copied().flatten() {
+                                r
+                            } else {
+                                asm.ldr_q_uoff(0, SP, off_a);
+                                0
+                            };
+                            let rb = if let Some(r) = node_v.get(b_idx).copied().flatten() {
+                                r
+                            } else if b_idx == a {
+                                ra
+                            } else {
+                                asm.ldr_q_uoff(1, SP, col_fn_node_off(b_idx));
+                                1
+                            };
+                            let rc = if let Some(r) = node_v.get(c_idx).copied().flatten() {
+                                r
+                            } else if c_idx == a {
+                                ra
+                            } else if c_idx == b_idx {
+                                rb
+                            } else {
+                                asm.ldr_q_uoff(2, SP, col_fn_node_off(c_idx));
+                                2
+                            };
+                            neon_free_if_dying(a, idx, &last_use, &mut free_v_mask, &mut node_v);
+                            if b_idx != a {
+                                neon_free_if_dying(
+                                    b_idx,
+                                    idx,
+                                    &last_use,
+                                    &mut free_v_mask,
+                                    &mut node_v,
+                                );
+                            }
+                            if c_idx != a && c_idx != b_idx {
+                                neon_free_if_dying(
+                                    c_idx,
+                                    idx,
+                                    &last_use,
+                                    &mut free_v_mask,
+                                    &mut node_v,
+                                );
+                            }
+                            let dst = neon_alloc_v_slot(idx, &mut free_v_mask, &mut node_v);
+                            if dst == rc && dst != 0 {
+                                asm.fmla_v2d(dst, ra, rb);
+                            } else if dst != 0 && dst != ra && dst != rb {
+                                asm.mov_v16b(dst, rc);
+                                asm.fmla_v2d(dst, ra, rb);
+                            } else {
+                                asm.mov_v16b(3, rc);
+                                asm.fmla_v2d(3, ra, rb);
+                                if dst == 0 {
+                                    asm.str_q_uoff(3, SP, off);
+                                } else {
+                                    asm.mov_v16b(dst, 3);
+                                }
+                            }
+                        }
+                        Opcode::CmpGt | Opcode::CmpLt | Opcode::CmpEq => {
+                            let ra = if let Some(r) = node_v.get(a).copied().flatten() {
+                                r
+                            } else {
+                                asm.ldr_q_uoff(0, SP, off_a);
+                                0
+                            };
+                            let rb = if let Some(r) = node_v.get(b).copied().flatten() {
+                                r
+                            } else if b == a {
+                                ra
+                            } else {
+                                asm.ldr_q_uoff(1, SP, off_b);
+                                1
+                            };
+                            neon_free_if_dying(a, idx, &last_use, &mut free_v_mask, &mut node_v);
+                            if b != a {
+                                neon_free_if_dying(
+                                    b,
+                                    idx,
+                                    &last_use,
+                                    &mut free_v_mask,
+                                    &mut node_v,
+                                );
+                            }
+                            let dst = neon_alloc_v_slot(idx, &mut free_v_mask, &mut node_v);
+                            match frame.opcode {
+                                Opcode::CmpGt => asm.fcmgt_v2d(dst, ra, rb),
+                                Opcode::CmpLt => asm.fcmgt_v2d(dst, rb, ra),
+                                _ => asm.fcmeq_v2d(dst, ra, rb),
+                            }
+                            if dst == 0 {
+                                asm.str_q_uoff(0, SP, off);
+                            }
+                        }
+                        Opcode::SelectZero | Opcode::MaskAnd | Opcode::MaskOr => {
+                            let ra = if let Some(r) = node_v.get(a).copied().flatten() {
+                                r
+                            } else {
+                                asm.ldr_q_uoff(0, SP, off_a);
+                                0
+                            };
+                            let rb = if let Some(r) = node_v.get(b).copied().flatten() {
+                                r
+                            } else if b == a {
+                                ra
+                            } else {
+                                asm.ldr_q_uoff(1, SP, off_b);
+                                1
+                            };
+                            neon_free_if_dying(a, idx, &last_use, &mut free_v_mask, &mut node_v);
+                            if b != a {
+                                neon_free_if_dying(
+                                    b,
+                                    idx,
+                                    &last_use,
+                                    &mut free_v_mask,
+                                    &mut node_v,
+                                );
+                            }
+                            let dst = neon_alloc_v_slot(idx, &mut free_v_mask, &mut node_v);
+                            if frame.opcode == Opcode::MaskOr {
+                                asm.orr_v16b(dst, ra, rb);
+                            } else {
+                                asm.and_v16b(dst, ra, rb);
+                            }
+                            if dst == 0 {
+                                asm.str_q_uoff(0, SP, off);
+                            }
+                        }
+                        Opcode::Abs | Opcode::Sqrt | Opcode::Floor | Opcode::Ceil => {
+                            let ra = if let Some(r) = node_v.get(a).copied().flatten() {
+                                r
+                            } else {
+                                asm.ldr_q_uoff(0, SP, off_a);
+                                0
+                            };
+                            neon_free_if_dying(a, idx, &last_use, &mut free_v_mask, &mut node_v);
+                            let dst = neon_alloc_v_slot(idx, &mut free_v_mask, &mut node_v);
+                            match frame.opcode {
+                                Opcode::Abs => asm.fabs_v2d(dst, ra),
+                                Opcode::Sqrt => asm.fsqrt_v2d(dst, ra),
+                                Opcode::Floor => asm.frintm_v2d(dst, ra),
+                                _ => asm.frintp_v2d(dst, ra),
+                            }
+                            if dst == 0 {
+                                asm.str_q_uoff(0, SP, off);
+                            }
+                        }
+                        Opcode::Ln | Opcode::Exp => {
+                            if let Some(ra) = node_v.get(a).copied().flatten() {
+                                asm.mov_v16b(0, ra);
+                            } else {
+                                asm.ldr_q_uoff(0, SP, off_a);
+                            }
+                            neon_free_if_dying(a, idx, &last_use, &mut free_v_mask, &mut node_v);
+                            let bl_pos = asm.bl_placeholder();
+                            patches.stub_patches.push((
+                                bl_pos,
+                                if frame.opcode == Opcode::Ln {
+                                    A64StubKind::NeonLn
+                                } else {
+                                    A64StubKind::NeonExp
+                                },
+                                false,
+                            ));
+                            let dst = neon_alloc_v_slot(idx, &mut free_v_mask, &mut node_v);
+                            if dst == 0 {
+                                asm.str_q_uoff(0, SP, off);
+                            } else {
+                                asm.mov_v16b(dst, 0);
+                            }
+                        }
+                        _ => {}
                     }
                 }
-                Opcode::Min | Opcode::Max => {
-                    let ra = if let Some(r) = node_v.get(a).copied().flatten() {
+
+                if let [spec] = reductions.as_slice() {
+                    let r_in = if let Some(r) = node_v.get(spec.reduce_input_idx).copied().flatten()
+                    {
                         r
                     } else {
-                        asm.ldr_q_uoff(0, SP, off_a);
+                        asm.ldr_q_uoff(0, SP, col_fn_node_off(spec.reduce_input_idx));
                         0
                     };
-                    let rb = if let Some(r) = node_v.get(b).copied().flatten() {
-                        r
-                    } else if b == a {
-                        ra
-                    } else {
-                        asm.ldr_q_uoff(1, SP, off_b);
-                        1
-                    };
-                    neon_free_if_dying(a, idx, &last_use, &mut free_v_mask, &mut node_v);
-                    if b != a {
-                        neon_free_if_dying(b, idx, &last_use, &mut free_v_mask, &mut node_v);
+                    match spec.reduction {
+                        AotReduction::Sum if stage_unroll > 1 => {
+                            // The unrolled stage starts at a step count divisible by 4 (`x26` grows by
+                            // `A64_COL_UNROLL` per trip), so copy `k` feeds accumulator `k % 4` statically.
+                            let acc = 28 + u8::try_from(copy % 4).unwrap_or(0);
+                            asm.fadd_v2d(acc, acc, r_in);
+                            asm.add_imm(X26, X26, 1);
+                        }
+                        AotReduction::Sum => {
+                            asm.and_low_bits(X9, X26, 2);
+                            asm.cmp_imm(X9, 1);
+                            let p_eq1 = asm.b_cond_placeholder(CC_EQ);
+                            let p_hi1 = asm.b_cond_placeholder(CC_HI);
+                            asm.fadd_v2d(28, 28, r_in);
+                            let p_done0 = asm.b_placeholder();
+                            let pos1 = asm.pos();
+                            asm.patch_b_cond(p_eq1, pos1)?;
+                            asm.fadd_v2d(29, 29, r_in);
+                            let p_done1 = asm.b_placeholder();
+                            let pos_hi = asm.pos();
+                            asm.patch_b_cond(p_hi1, pos_hi)?;
+                            asm.cmp_imm(X9, 2);
+                            let p_eq3 = asm.b_cond_placeholder(CC_NE);
+                            asm.fadd_v2d(30, 30, r_in);
+                            let p_done2 = asm.b_placeholder();
+                            let pos3 = asm.pos();
+                            asm.patch_b_cond(p_eq3, pos3)?;
+                            asm.fadd_v2d(31, 31, r_in);
+                            let pos_done = asm.pos();
+                            asm.patch_b(p_done0, pos_done)?;
+                            asm.patch_b(p_done1, pos_done)?;
+                            asm.patch_b(p_done2, pos_done)?;
+                            asm.add_imm(X26, X26, 1);
+                        }
+                        AotReduction::Max => {
+                            asm.fmaxnm_v2d(28, 28, r_in);
+                            asm.add_imm(X26, X26, 1);
+                        }
+                        AotReduction::Min => {
+                            asm.fminnm_v2d(28, 28, r_in);
+                            asm.add_imm(X26, X26, 1);
+                        }
                     }
-                    let dst = neon_alloc_v_slot(idx, &mut free_v_mask, &mut node_v);
-                    if frame.opcode == Opcode::Min {
-                        asm.fcmgt_v2d(2, rb, ra);
-                    } else {
-                        asm.fcmgt_v2d(2, ra, rb);
+                } else if !reductions.is_empty() {
+                    for spec in &reductions {
+                        if let Some(r) = node_v.get(spec.reduce_input_idx).copied().flatten() {
+                            asm.str_q_uoff(r, SP, col_fn_node_off(spec.reduce_input_idx));
+                        }
                     }
-                    asm.bsl_v16b(2, ra, rb);
-                    if dst == 0 {
-                        asm.str_q_uoff(2, SP, off);
-                    } else {
-                        asm.mov_v16b(dst, 2);
-                    }
-                }
-                Opcode::Fma => {
-                    let (in_b, in_c) = frame.decode_fma_bc();
-                    let b_idx = in_b as usize;
-                    let c_idx = in_c as usize;
-                    let ra = if let Some(r) = node_v.get(a).copied().flatten() {
-                        r
-                    } else {
-                        asm.ldr_q_uoff(0, SP, off_a);
-                        0
-                    };
-                    let rb = if let Some(r) = node_v.get(b_idx).copied().flatten() {
-                        r
-                    } else if b_idx == a {
-                        ra
-                    } else {
-                        asm.ldr_q_uoff(1, SP, col_fn_node_off(b_idx));
-                        1
-                    };
-                    let rc = if let Some(r) = node_v.get(c_idx).copied().flatten() {
-                        r
-                    } else if c_idx == a {
-                        ra
-                    } else if c_idx == b_idx {
-                        rb
-                    } else {
-                        asm.ldr_q_uoff(2, SP, col_fn_node_off(c_idx));
-                        2
-                    };
-                    neon_free_if_dying(a, idx, &last_use, &mut free_v_mask, &mut node_v);
-                    if b_idx != a {
-                        neon_free_if_dying(b_idx, idx, &last_use, &mut free_v_mask, &mut node_v);
-                    }
-                    if c_idx != a && c_idx != b_idx {
-                        neon_free_if_dying(c_idx, idx, &last_use, &mut free_v_mask, &mut node_v);
-                    }
-                    let dst = neon_alloc_v_slot(idx, &mut free_v_mask, &mut node_v);
-                    if dst == rc && dst != 0 {
-                        asm.fmla_v2d(dst, ra, rb);
-                    } else if dst != 0 && dst != ra && dst != rb {
-                        asm.mov_v16b(dst, rc);
-                        asm.fmla_v2d(dst, ra, rb);
-                    } else {
-                        asm.mov_v16b(3, rc);
-                        asm.fmla_v2d(3, ra, rb);
-                        if dst == 0 {
-                            asm.str_q_uoff(3, SP, off);
-                        } else {
-                            asm.mov_v16b(dst, 3);
+                    asm.and_low_bits(X9, X26, 2);
+                    asm.lsl_imm(X9, X9, 4);
+                    asm.add_imm(X26, X26, 1);
+                    for (red_k, spec) in reductions.iter().enumerate() {
+                        let off_in = col_fn_node_off(spec.reduce_input_idx);
+                        let acc0 = col_fn_red_acc_off(node_count, red_k, 0);
+                        asm.ldr_q_uoff(0, SP, off_in);
+                        match spec.reduction {
+                            AotReduction::Sum => {
+                                asm.addr_uoff(X10, SP, acc0);
+                                asm.add_x(X10, X10, X9);
+                                asm.ldr_q_uoff(1, X10, 0);
+                                asm.fadd_v2d(1, 1, 0);
+                                asm.str_q_uoff(1, X10, 0);
+                            }
+                            AotReduction::Max => {
+                                asm.ldr_q_uoff(1, SP, acc0);
+                                asm.fmaxnm_v2d(1, 1, 0);
+                                asm.str_q_uoff(1, SP, acc0);
+                            }
+                            AotReduction::Min => {
+                                asm.ldr_q_uoff(1, SP, acc0);
+                                asm.fminnm_v2d(1, 1, 0);
+                                asm.str_q_uoff(1, SP, acc0);
+                            }
                         }
                     }
                 }
-                Opcode::CmpGt | Opcode::CmpLt | Opcode::CmpEq => {
-                    let ra = if let Some(r) = node_v.get(a).copied().flatten() {
-                        r
-                    } else {
-                        asm.ldr_q_uoff(0, SP, off_a);
-                        0
-                    };
-                    let rb = if let Some(r) = node_v.get(b).copied().flatten() {
-                        r
-                    } else if b == a {
-                        ra
-                    } else {
-                        asm.ldr_q_uoff(1, SP, off_b);
-                        1
-                    };
-                    neon_free_if_dying(a, idx, &last_use, &mut free_v_mask, &mut node_v);
-                    if b != a {
-                        neon_free_if_dying(b, idx, &last_use, &mut free_v_mask, &mut node_v);
-                    }
-                    let dst = neon_alloc_v_slot(idx, &mut free_v_mask, &mut node_v);
-                    match frame.opcode {
-                        Opcode::CmpGt => asm.fcmgt_v2d(dst, ra, rb),
-                        Opcode::CmpLt => asm.fcmgt_v2d(dst, rb, ra),
-                        _ => asm.fcmeq_v2d(dst, ra, rb),
-                    }
-                    if dst == 0 {
-                        asm.str_q_uoff(0, SP, off);
-                    }
-                }
-                Opcode::SelectZero | Opcode::MaskAnd | Opcode::MaskOr => {
-                    let ra = if let Some(r) = node_v.get(a).copied().flatten() {
-                        r
-                    } else {
-                        asm.ldr_q_uoff(0, SP, off_a);
-                        0
-                    };
-                    let rb = if let Some(r) = node_v.get(b).copied().flatten() {
-                        r
-                    } else if b == a {
-                        ra
-                    } else {
-                        asm.ldr_q_uoff(1, SP, off_b);
-                        1
-                    };
-                    neon_free_if_dying(a, idx, &last_use, &mut free_v_mask, &mut node_v);
-                    if b != a {
-                        neon_free_if_dying(b, idx, &last_use, &mut free_v_mask, &mut node_v);
-                    }
-                    let dst = neon_alloc_v_slot(idx, &mut free_v_mask, &mut node_v);
-                    if frame.opcode == Opcode::MaskOr {
-                        asm.orr_v16b(dst, ra, rb);
-                    } else {
-                        asm.and_v16b(dst, ra, rb);
-                    }
-                    if dst == 0 {
-                        asm.str_q_uoff(0, SP, off);
-                    }
-                }
-                Opcode::Abs | Opcode::Sqrt | Opcode::Floor | Opcode::Ceil => {
-                    let ra = if let Some(r) = node_v.get(a).copied().flatten() {
-                        r
-                    } else {
-                        asm.ldr_q_uoff(0, SP, off_a);
-                        0
-                    };
-                    neon_free_if_dying(a, idx, &last_use, &mut free_v_mask, &mut node_v);
-                    let dst = neon_alloc_v_slot(idx, &mut free_v_mask, &mut node_v);
-                    match frame.opcode {
-                        Opcode::Abs => asm.fabs_v2d(dst, ra),
-                        Opcode::Sqrt => asm.fsqrt_v2d(dst, ra),
-                        Opcode::Floor => asm.frintm_v2d(dst, ra),
-                        _ => asm.frintp_v2d(dst, ra),
-                    }
-                    if dst == 0 {
-                        asm.str_q_uoff(0, SP, off);
-                    }
-                }
-                Opcode::Ln | Opcode::Exp => {
-                    if let Some(ra) = node_v.get(a).copied().flatten() {
-                        asm.mov_v16b(0, ra);
-                    } else {
-                        asm.ldr_q_uoff(0, SP, off_a);
-                    }
-                    neon_free_if_dying(a, idx, &last_use, &mut free_v_mask, &mut node_v);
-                    let bl_pos = asm.bl_placeholder();
-                    patches.stub_patches.push((
-                        bl_pos,
-                        if frame.opcode == Opcode::Ln {
-                            A64StubKind::NeonLn
-                        } else {
-                            A64StubKind::NeonExp
-                        },
-                        false,
-                    ));
-                    let dst = neon_alloc_v_slot(idx, &mut free_v_mask, &mut node_v);
-                    if dst == 0 {
-                        asm.str_q_uoff(0, SP, off);
-                    } else {
-                        asm.mov_v16b(dst, 0);
-                    }
-                }
-                _ => {}
             }
+
+            asm.add_imm(X24, X24, stage_rows);
+            asm.b_to(vec_loop_top)?;
+
+            let vec_exit_pos = asm.pos();
+            asm.patch_b_cond(vec_exit_patch, vec_exit_pos)?;
         }
-
-        if let [spec] = reductions.as_slice() {
-            let r_in = if let Some(r) = node_v.get(spec.reduce_input_idx).copied().flatten() {
-                r
-            } else {
-                asm.ldr_q_uoff(0, SP, col_fn_node_off(spec.reduce_input_idx));
-                0
-            };
-            match spec.reduction {
-                AotReduction::Sum => {
-                    asm.and_low_bits(X9, X26, 2);
-                    asm.cmp_imm(X9, 1);
-                    let p_eq1 = asm.b_cond_placeholder(CC_EQ);
-                    let p_hi1 = asm.b_cond_placeholder(CC_HI);
-                    asm.fadd_v2d(28, 28, r_in);
-                    let p_done0 = asm.b_placeholder();
-                    let pos1 = asm.pos();
-                    asm.patch_b_cond(p_eq1, pos1)?;
-                    asm.fadd_v2d(29, 29, r_in);
-                    let p_done1 = asm.b_placeholder();
-                    let pos_hi = asm.pos();
-                    asm.patch_b_cond(p_hi1, pos_hi)?;
-                    asm.cmp_imm(X9, 2);
-                    let p_eq3 = asm.b_cond_placeholder(CC_NE);
-                    asm.fadd_v2d(30, 30, r_in);
-                    let p_done2 = asm.b_placeholder();
-                    let pos3 = asm.pos();
-                    asm.patch_b_cond(p_eq3, pos3)?;
-                    asm.fadd_v2d(31, 31, r_in);
-                    let pos_done = asm.pos();
-                    asm.patch_b(p_done0, pos_done)?;
-                    asm.patch_b(p_done1, pos_done)?;
-                    asm.patch_b(p_done2, pos_done)?;
-                    asm.add_imm(X26, X26, 1);
-                }
-                AotReduction::Max => {
-                    asm.fmaxnm_v2d(28, 28, r_in);
-                    asm.add_imm(X26, X26, 1);
-                }
-                AotReduction::Min => {
-                    asm.fminnm_v2d(28, 28, r_in);
-                    asm.add_imm(X26, X26, 1);
-                }
-            }
-        } else if !reductions.is_empty() {
-            for spec in &reductions {
-                if let Some(r) = node_v.get(spec.reduce_input_idx).copied().flatten() {
-                    asm.str_q_uoff(r, SP, col_fn_node_off(spec.reduce_input_idx));
-                }
-            }
-            asm.and_low_bits(X9, X26, 2);
-            asm.lsl_imm(X9, X9, 4);
-            asm.add_imm(X26, X26, 1);
-            for (red_k, spec) in reductions.iter().enumerate() {
-                let off_in = col_fn_node_off(spec.reduce_input_idx);
-                let acc0 = col_fn_red_acc_off(node_count, red_k, 0);
-                asm.ldr_q_uoff(0, SP, off_in);
-                match spec.reduction {
-                    AotReduction::Sum => {
-                        asm.addr_uoff(X10, SP, acc0);
-                        asm.add_x(X10, X10, X9);
-                        asm.ldr_q_uoff(1, X10, 0);
-                        asm.fadd_v2d(1, 1, 0);
-                        asm.str_q_uoff(1, X10, 0);
-                    }
-                    AotReduction::Max => {
-                        asm.ldr_q_uoff(1, SP, acc0);
-                        asm.fmaxnm_v2d(1, 1, 0);
-                        asm.str_q_uoff(1, SP, acc0);
-                    }
-                    AotReduction::Min => {
-                        asm.ldr_q_uoff(1, SP, acc0);
-                        asm.fminnm_v2d(1, 1, 0);
-                        asm.str_q_uoff(1, SP, acc0);
-                    }
-                }
-            }
-        }
-
-        asm.add_imm(X24, X24, 2);
-        asm.b_to(vec_loop_top)?;
-
-        let vec_exit_pos = asm.pos();
-        asm.patch_b_cond(vec_exit_patch, vec_exit_pos)?;
 
         if reductions.len() == 1 {
             asm.str_q_uoff(28, SP, col_fn_red_acc_off(node_count, 0, 0));

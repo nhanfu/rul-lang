@@ -6312,8 +6312,12 @@ fn install_caller_bytes_into_region(
                 v.push(f64::from_le_bytes(*chunk));
             }
         }
-        RegionStorage::BoolMask(_) => {
-            return Err(ExecError::RegionAllocationFailed { slot });
+        RegionStorage::BoolMask(v) => {
+            // One byte per element, as in a C `bool` array: any nonzero byte reads as true.
+            v.clear();
+            v.try_reserve_exact(bytes.len())
+                .map_err(|_e| ExecError::RegionAllocationFailed { slot })?;
+            v.extend(bytes.iter().map(|&b| b != 0));
         }
     }
     region.pinned = true;
@@ -6338,7 +6342,11 @@ fn write_back_region_to_caller_bytes(region: &Tier0Region, dst: &mut [u8]) {
                 *chunk = val.to_le_bytes();
             }
         }
-        RegionStorage::BoolMask(_) => {}
+        RegionStorage::BoolMask(v) => {
+            for (val, byte) in v.iter().zip(dst.iter_mut()) {
+                *byte = u8::from(*val);
+            }
+        }
     }
 }
 

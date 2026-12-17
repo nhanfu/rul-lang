@@ -110,6 +110,8 @@ mod v12_windows_pe64_wsapoll_tests;
 #[cfg(test)]
 mod v13_intloop_tests;
 #[cfg(test)]
+mod v13_mask_unroll_tests;
+#[cfg(test)]
 mod v13_multicolumn_zonemap_tests;
 #[cfg(test)]
 mod v13_verified_program_tests;

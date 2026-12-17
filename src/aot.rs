@@ -21,10 +21,13 @@ use std::time::Instant;
 
 #[path = "aot_intloop.rs"]
 mod intloop;
-#[cfg(test)]
 pub(crate) use intloop::detect as detect_int_map_loop;
 #[cfg(test)]
 pub(crate) use intloop::AVX512_TEST_MODE as INTLOOP_AVX512_TEST_MODE;
+pub(crate) use intloop::{
+    AluOp as IntLoopAlu, BodyOp as IntLoopOp, IntMapLoop, LimitVal as IntLoopLimit,
+    Operand as IntLoopOperand,
+};
 
 use crate::bytecode::{
     chan_block_bytes, columnar_func_frame_units, func_frame_units, resolve_func_proof_table_index,
@@ -16768,6 +16771,7 @@ fn emit_vex_vmovupd_mem(
     base_gpr: u8,
     index_gpr: u8,
     scale_bits: u8,
+    disp8: i8,
 ) {
     let r_inv = if (ymm_reg & 8) == 0 { 0x80 } else { 0x00 };
     let x_inv = if (index_gpr & 8) == 0 { 0x40 } else { 0x00 };
@@ -16775,27 +16779,37 @@ fn emit_vex_vmovupd_mem(
     let byte1 = r_inv | x_inv | b_inv | 0x01; // mmmmm = 0F
     let byte2 = 0x7D; // W=0, ~vvvv=1111, L=1 (256-bit), pp=01 (66)
     let op = if is_store { 0x11 } else { 0x10 };
-    let mod_bits = if (base_gpr & 7) == 5 { 0x40 } else { 0x00 };
+    let mod_bits = sib_disp8_mod(base_gpr, disp8);
     let modrm = mod_bits | ((ymm_reg & 7) << 3) | 0x04;
     let sib = ((scale_bits & 3) << 6) | ((index_gpr & 7) << 3) | (base_gpr & 7);
     code.extend_from_slice(&[0xC4, byte1, byte2, op, modrm, sib]);
     if mod_bits == 0x40 {
-        code.push(0x00);
+        code.push(disp8.to_le_bytes()[0]);
     }
 }
 
-fn emit_avx2_load_boolmask4_ymm(code: &mut Vec<u8>, dst_ymm: u8, base_gpr: u8) {
+/// `ModRM.mod` for a `[base + index*scale + disp8]` operand: `0b01` (disp8 follows) when the
+/// displacement is nonzero or the base is `rbp`/`r13` (which cannot be encoded with `mod = 0b00`).
+const fn sib_disp8_mod(base_gpr: u8, disp8: i8) -> u8 {
+    if disp8 != 0 || (base_gpr & 7) == 5 {
+        0x40
+    } else {
+        0x00
+    }
+}
+
+fn emit_avx2_load_boolmask4_ymm(code: &mut Vec<u8>, dst_ymm: u8, base_gpr: u8, disp8: i8) {
     let r_inv = if (dst_ymm & 8) == 0 { 0x80 } else { 0x00 };
     let b_inv = if (base_gpr & 8) == 0 { 0x20 } else { 0x00 };
-    // vpmovzxbq ymm_dst, dword ptr [base_gpr + rcx]
+    // vpmovzxbq ymm_dst, dword ptr [base_gpr + rcx + disp8]
     let byte1 = r_inv | 0x40 | b_inv | 0x02; // ~X=1, mmmmm=0F38
     let byte2 = 0x7D; // W=0, ~vvvv=1111, L=1, pp=01
-    let mod_bits = if (base_gpr & 7) == 5 { 0x40 } else { 0x00 };
+    let mod_bits = sib_disp8_mod(base_gpr, disp8);
     let modrm = mod_bits | ((dst_ymm & 7) << 3) | 0x04;
     let sib = (1 << 3) | (base_gpr & 7); // scale=1, index=rcx, base=base_gpr
     code.extend_from_slice(&[0xC4, byte1, byte2, 0x32, modrm, sib]);
     if mod_bits == 0x40 {
-        code.push(0x00);
+        code.push(disp8.to_le_bytes()[0]);
     }
     // vpxor ymm1, ymm1, ymm1
     code.extend_from_slice(&[0xC5, 0xF5, 0xEF, 0xC9]);
@@ -16806,7 +16820,7 @@ fn emit_avx2_load_boolmask4_ymm(code: &mut Vec<u8>, dst_ymm: u8, base_gpr: u8) {
     code.extend_from_slice(&[0xC4, cmp_b1, cmp_b2, 0x37, cmp_modrm]);
 }
 
-fn emit_avx2_store_boolmask4_ymm(code: &mut Vec<u8>, src_ymm: u8, base_gpr: u8) {
+fn emit_avx2_store_boolmask4_ymm(code: &mut Vec<u8>, src_ymm: u8, base_gpr: u8, disp8: i8) {
     // vmovmskpd edx, ymm_src
     let b_inv = if (src_ymm & 8) == 0 { 0x20 } else { 0x00 };
     let byte1 = 0xC0 | b_inv | 0x01; // ~R=1, ~X=1, mmmmm=0F
@@ -16818,14 +16832,14 @@ fn emit_avx2_store_boolmask4_ymm(code: &mut Vec<u8>, src_ymm: u8, base_gpr: u8) 
     code.extend_from_slice(&[0x69, 0xD2, 0x81, 0x40, 0x20, 0x00]);
     // and edx, 0x0101_0101
     code.extend_from_slice(&[0x81, 0xE2, 0x01, 0x01, 0x01, 0x01]);
-    // mov dword ptr [base_gpr + rcx], edx
+    // mov dword ptr [base_gpr + rcx + disp8], edx
     if base_gpr >= 8 {
         code.push(0x41);
     }
-    let mod_bits = if (base_gpr & 7) == 5 { 0x40 } else { 0x00 };
+    let mod_bits = sib_disp8_mod(base_gpr, disp8);
     code.extend_from_slice(&[0x89, mod_bits | (2 << 3) | 0x04, (1 << 3) | (base_gpr & 7)]);
     if mod_bits == 0x40 {
-        code.push(0x00);
+        code.push(disp8.to_le_bytes()[0]);
     }
 }
 
@@ -17174,6 +17188,9 @@ fn emit_col_scalar_node(
     }
     Ok(())
 }
+
+/// Copies of the 4-row AVX2 body per trip of the unrolled columnar loop (16 rows per trip).
+const AVX2_COL_UNROLL: usize = 4;
 
 /// Compiles a verified **Columnar Kernel `Func`** (`RegionColumn` / `RegionColumnStore`) into
 /// native `x86_64` 256-bit AVX2 `YMM` machine code conforming to Rul's internal `Func` ABI
@@ -18011,373 +18028,443 @@ fn emit_sc_columnar_func(
             emit_load_ymm_rbp(code, 15, red_acc_disp(node_count, 0, 4));
         }
 
-        let mut free_ymm_mask: u16 = 0x3FFC;
+        // Unrolled main loop: `AVX2_COL_UNROLL` independent copies of the 4-row body per trip
+        // (16 rows), then the original 4-row loop for what is left. Each copy addresses its rows
+        // through a constant displacement off `rcx`, so copies share no registers or memory slots
+        // except the `rbp` spill slots, and register renaming runs them in parallel. Row order,
+        // per-lane results and the reduction accumulator each 4-row step feeds are exactly those
+        // of the 4-row loop, so results stay bit-identical to Tier 0. Kernels with more than one
+        // reduction keep the 4-row loop only (their accumulators live in memory).
+        let unroll_stages: &[usize] = if reductions.len() <= 1 {
+            &[AVX2_COL_UNROLL, 1]
+        } else {
+            &[1]
+        };
+        let mut free_ymm_mask: u16;
         let mut node_ymm: Vec<Option<u8>> = vec![None; node_count];
-
-        let avx2_loop_top = code.len();
-        // lea rax, [rcx + 4]; cmp rax, rbx; ja avx2_exit
-        code.extend_from_slice(&[
-            0x48, 0x8D, 0x41, 0x04, 0x48, 0x39, 0xD8, 0x0F, 0x87, 0, 0, 0, 0,
-        ]);
-        let ja_avx2_exit_patch = code.len() - 4;
-
-        for (idx, frame) in unit_nodes.iter().enumerate() {
-            if !eval_in_loop.get(idx).copied().unwrap_or(false)
-                || phases.get(idx).copied() != Some(ColFuncPhase::Column)
-            {
-                continue;
-            }
-            let a = frame.in_a as usize;
-            let b = frame.in_b as usize;
-            let disp = node_disp(idx);
-            let disp_a = node_disp(a);
-            let disp_b = node_disp(b);
-
-            match frame.opcode {
-                Opcode::RegionColumn => {
-                    let slot = a;
-                    let base_gpr = if let Some(g) = slot_base_gpr.get(slot).copied().flatten() {
-                        g
-                    } else {
-                        emit_load_reg_r15(code, REG_RAX, sc_region_off(slot, 0));
-                        REG_RAX
-                    };
-                    let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
-                    let el = elems.get(idx).copied().unwrap_or(ElemType::F64);
-                    if el == ElemType::BoolMask {
-                        emit_avx2_load_boolmask4_ymm(code, dst_reg, base_gpr);
-                    } else {
-                        emit_vex_vmovupd_mem(code, false, dst_reg, base_gpr, REG_RCX, 3);
-                    }
-                    if dst_reg == 0 {
-                        emit_store_ymm_rbp(code, 0, disp);
-                    }
-                }
-                Opcode::RegionColumnStore => {
-                    let (slot_raw, _) = frame.decode_in_a_u16_pair();
-                    let slot = slot_raw as usize;
-                    let reg_val = if let Some(rv) = node_ymm.get(b).copied().flatten() {
-                        rv
-                    } else {
-                        emit_load_ymm_rbp(code, 0, disp_b);
-                        0
-                    };
-                    free_if_dying(b, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
-                    let base_gpr = if let Some(g) = slot_base_gpr.get(slot).copied().flatten() {
-                        g
-                    } else {
-                        emit_load_reg_r15(code, REG_RAX, sc_region_off(slot, 0));
-                        REG_RAX
-                    };
-                    let el = elems.get(idx).copied().unwrap_or(ElemType::F64);
-                    if el == ElemType::BoolMask {
-                        emit_avx2_store_boolmask4_ymm(code, reg_val, base_gpr);
-                    } else {
-                        emit_vex_vmovupd_mem(code, true, reg_val, base_gpr, REG_RCX, 3);
-                    }
-                }
-                Opcode::Add
-                | Opcode::Sub
-                | Opcode::Mul
-                | Opcode::Div
-                | Opcode::Min
-                | Opcode::Max => {
-                    let vex_op = match frame.opcode {
-                        Opcode::Add => 0x58,
-                        Opcode::Sub => 0x5C,
-                        Opcode::Mul => 0x59,
-                        Opcode::Div => 0x5E,
-                        Opcode::Min => 0x5D,
-                        _ => 0x5F,
-                    };
-                    let reg_a = if let Some(ra) = node_ymm.get(a).copied().flatten() {
-                        ra
-                    } else {
-                        emit_load_ymm_rbp(code, 0, disp_a);
-                        0
-                    };
-                    let opt_rb = node_ymm.get(b).copied().flatten();
-                    free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
-                    if b != a {
-                        free_if_dying(b, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
-                    }
-                    let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
-                    if let Some(rb) = opt_rb {
-                        emit_vex_ymm_rr(code, vex_op, dst_reg, reg_a, rb);
-                    } else {
-                        emit_vex_ymm_rm_rbp(code, vex_op, dst_reg, reg_a, disp_b);
-                    }
-                    if dst_reg == 0 {
-                        emit_store_ymm_rbp(code, 0, disp);
-                    }
-                }
-                Opcode::Fma => {
-                    let (in_b, in_c) = frame.decode_fma_bc();
-                    let b_idx = in_b as usize;
-                    let c_idx = in_c as usize;
-                    let disp_b_fma = node_disp(b_idx);
-                    let disp_c_fma = node_disp(c_idx);
-
-                    let reg_a = if let Some(ra) = node_ymm.get(a).copied().flatten() {
-                        ra
-                    } else {
-                        emit_load_ymm_rbp(code, 0, disp_a);
-                        0
-                    };
-                    let reg_b = if let Some(rb) = node_ymm.get(b_idx).copied().flatten() {
-                        rb
-                    } else if b_idx == a {
-                        reg_a
-                    } else {
-                        emit_load_ymm_rbp(code, 1, disp_b_fma);
-                        1
-                    };
-                    let opt_rc = if c_idx == a {
-                        Some(reg_a)
-                    } else if c_idx == b_idx {
-                        Some(reg_b)
-                    } else {
-                        node_ymm.get(c_idx).copied().flatten()
-                    };
-
-                    free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
-                    if b_idx != a {
-                        free_if_dying(b_idx, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
-                    }
-                    if c_idx != a && c_idx != b_idx {
-                        free_if_dying(c_idx, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
-                    }
-                    let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
-
-                    if dst_reg == reg_a {
-                        if let Some(rc) = opt_rc {
-                            emit_vex_fma_ymm_rr(code, 0xA8, dst_reg, reg_b, rc);
-                        } else {
-                            emit_vex_fma_ymm_rm_rbp(code, 0xA8, dst_reg, reg_b, disp_c_fma);
-                        }
-                    } else if dst_reg == reg_b {
-                        if let Some(rc) = opt_rc {
-                            emit_vex_fma_ymm_rr(code, 0xA8, dst_reg, reg_a, rc);
-                        } else {
-                            emit_vex_fma_ymm_rm_rbp(code, 0xA8, dst_reg, reg_a, disp_c_fma);
-                        }
-                    } else if Some(dst_reg) == opt_rc {
-                        emit_vex_fma_ymm_rr(code, 0xB8, dst_reg, reg_a, reg_b);
-                    } else {
-                        emit_vex_ymm_rr(code, 0x28, dst_reg, 0, reg_a);
-                        if let Some(rc) = opt_rc {
-                            emit_vex_fma_ymm_rr(code, 0xA8, dst_reg, reg_b, rc);
-                        } else {
-                            emit_vex_fma_ymm_rm_rbp(code, 0xA8, dst_reg, reg_b, disp_c_fma);
-                        }
-                    }
-                    if dst_reg == 0 {
-                        emit_store_ymm_rbp(code, 0, disp);
-                    }
-                }
-                Opcode::CmpGt | Opcode::CmpLt | Opcode::CmpEq => {
-                    let (lhs, disp_lhs, rhs, disp_rhs, imm8) = match frame.opcode {
-                        Opcode::CmpGt => (b, disp_b, a, disp_a, 0x01u8),
-                        Opcode::CmpLt => (a, disp_a, b, disp_b, 0x01u8),
-                        _ => (a, disp_a, b, disp_b, 0x00u8),
-                    };
-                    let reg_lhs = if let Some(rl) = node_ymm.get(lhs).copied().flatten() {
-                        rl
-                    } else {
-                        emit_load_ymm_rbp(code, 0, disp_lhs);
-                        0
-                    };
-                    let reg_rhs = if let Some(rr) = node_ymm.get(rhs).copied().flatten() {
-                        rr
-                    } else {
-                        emit_load_ymm_rbp(code, 1, disp_rhs);
-                        1
-                    };
-                    free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
-                    if b != a {
-                        free_if_dying(b, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
-                    }
-                    let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
-                    emit_vex_ymm_rr(code, 0xC2, dst_reg, reg_lhs, reg_rhs);
-                    code.push(imm8);
-                    if dst_reg == 0 {
-                        emit_store_ymm_rbp(code, 0, disp);
-                    }
-                }
-                Opcode::SelectZero | Opcode::MaskAnd | Opcode::MaskOr => {
-                    let vex_op = if frame.opcode == Opcode::MaskOr {
-                        0x56
-                    } else {
-                        0x54
-                    };
-                    let reg_a = if let Some(ra) = node_ymm.get(a).copied().flatten() {
-                        ra
-                    } else {
-                        emit_load_ymm_rbp(code, 0, disp_a);
-                        0
-                    };
-                    let opt_rb = node_ymm.get(b).copied().flatten();
-                    free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
-                    if b != a {
-                        free_if_dying(b, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
-                    }
-                    let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
-                    if let Some(rb) = opt_rb {
-                        emit_vex_ymm_rr(code, vex_op, dst_reg, reg_a, rb);
-                    } else {
-                        emit_vex_ymm_rm_rbp(code, vex_op, dst_reg, reg_a, disp_b);
-                    }
-                    if dst_reg == 0 {
-                        emit_store_ymm_rbp(code, 0, disp);
-                    }
-                }
-                Opcode::Sqrt => {
-                    let opt_ra = node_ymm.get(a).copied().flatten();
-                    free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
-                    let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
-                    if let Some(ra) = opt_ra {
-                        emit_vex_ymm_rr(code, 0x51, dst_reg, 0, ra);
-                    } else {
-                        emit_vex_ymm_rm_rbp(code, 0x51, dst_reg, 0, disp_a);
-                    }
-                    if dst_reg == 0 {
-                        emit_store_ymm_rbp(code, 0, disp);
-                    }
-                }
-                Opcode::Floor | Opcode::Ceil => {
-                    let imm8 = if frame.opcode == Opcode::Floor {
-                        0x09u8
-                    } else {
-                        0x0Au8
-                    };
-                    let opt_ra = node_ymm.get(a).copied().flatten();
-                    free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
-                    let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
-                    if let Some(ra) = opt_ra {
-                        emit_vex_roundpd_rr(code, dst_reg, ra, imm8);
-                    } else {
-                        emit_vex_roundpd_rm_rbp(code, dst_reg, disp_a, imm8);
-                    }
-                    if dst_reg == 0 {
-                        emit_store_ymm_rbp(code, 0, disp);
-                    }
-                }
-                Opcode::Abs => {
-                    let reg_a = if let Some(ra) = node_ymm.get(a).copied().flatten() {
-                        ra
-                    } else {
-                        emit_load_ymm_rbp(code, 0, disp_a);
-                        0
-                    };
-                    free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
-                    let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
-                    emit_vex_ymm_rm_rbp(code, 0x54, dst_reg, reg_a, -64);
-                    if dst_reg == 0 {
-                        emit_store_ymm_rbp(code, 0, disp);
-                    }
-                }
-                Opcode::Ln => {
-                    if let Some(ra) = node_ymm.get(a).copied().flatten() {
-                        emit_vex_ymm_rr(code, 0x28, 0, 0, ra);
-                    } else {
-                        emit_load_ymm_rbp(code, 0, disp_a);
-                    }
-                    free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
-                    emit_avx2_ln_ymm(code, node_count, reductions.len(), disp);
-                    let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
-                    if dst_reg == 0 {
-                        emit_store_ymm_rbp(code, 0, disp);
-                    } else {
-                        emit_vex_ymm_rr(code, 0x28, dst_reg, 0, 0);
-                    }
-                }
-                Opcode::Exp => {
-                    if let Some(ra) = node_ymm.get(a).copied().flatten() {
-                        emit_vex_ymm_rr(code, 0x28, 0, 0, ra);
-                    } else {
-                        emit_load_ymm_rbp(code, 0, disp_a);
-                    }
-                    free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
-                    emit_avx2_exp_ymm(code, node_count, reductions.len(), disp);
-                    let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
-                    if dst_reg == 0 {
-                        emit_store_ymm_rbp(code, 0, disp);
-                    } else {
-                        emit_vex_ymm_rr(code, 0x28, dst_reg, 0, 0);
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        if let [spec] = reductions.as_slice() {
-            let reg_in = if let Some(r) = node_ymm.get(spec.reduce_input_idx).copied().flatten() {
-                r
-            } else {
-                emit_load_ymm_rbp(code, 0, node_disp(spec.reduce_input_idx));
-                0
-            };
-            match spec.reduction {
-                AotReduction::Sum => {
-                    code.extend_from_slice(&[0x41, 0xF6, 0xC3, 0x01, 0x75, 0x07]);
-                    emit_vex_ymm_rr(code, 0x58, 14, 14, reg_in);
-                    code.extend_from_slice(&[0xEB, 0x05]);
-                    emit_vex_ymm_rr(code, 0x58, 15, 15, reg_in);
-                    code.extend_from_slice(&[0x49, 0xFF, 0xC3]);
-                }
-                AotReduction::Max => {
-                    emit_vex_ymm_rr(code, 0x5F, 14, reg_in, 14);
-                    code.extend_from_slice(&[0x49, 0xFF, 0xC3]);
-                }
-                AotReduction::Min => {
-                    emit_vex_ymm_rr(code, 0x5D, 14, reg_in, 14);
-                    code.extend_from_slice(&[0x49, 0xFF, 0xC3]);
-                }
-            }
-        } else if !reductions.is_empty() {
-            for spec in &reductions {
-                if let Some(r) = node_ymm.get(spec.reduce_input_idx).copied().flatten() {
-                    emit_store_ymm_rbp(code, r, node_disp(spec.reduce_input_idx));
-                }
-            }
+        for &stage_unroll in unroll_stages {
+            let stage_rows = u8::try_from(stage_unroll.saturating_mul(4)).unwrap_or(4);
+            let avx2_loop_top = code.len();
+            // lea rax, [rcx + rows]; cmp rax, rbx; ja stage_exit
             code.extend_from_slice(&[
-                0x4C, 0x89, 0xDA, 0x83, 0xE2, 0x01, 0x48, 0xC1, 0xE2, 0x05, 0x49, 0xFF, 0xC3,
+                0x48, 0x8D, 0x41, stage_rows, 0x48, 0x39, 0xD8, 0x0F, 0x87, 0, 0, 0, 0,
             ]);
-            for (red_k, spec) in reductions.iter().enumerate() {
-                let disp_red_in = node_disp(spec.reduce_input_idx);
-                let acc0 = red_acc_disp(node_count, red_k, 0);
-                match spec.reduction {
-                    AotReduction::Sum => {
-                        code.extend_from_slice(&[0xC5, 0xFD, 0x10, 0x84, 0x15]);
-                        code.extend_from_slice(&acc0.to_le_bytes());
-                        code.extend_from_slice(&[0xC5, 0xFD, 0x58, 0x85]);
-                        code.extend_from_slice(&disp_red_in.to_le_bytes());
-                        code.extend_from_slice(&[0xC5, 0xFD, 0x11, 0x84, 0x15]);
-                        code.extend_from_slice(&acc0.to_le_bytes());
+            let ja_avx2_exit_patch = code.len() - 4;
+
+            for copy in 0..stage_unroll {
+                free_ymm_mask = 0x3FFC;
+                node_ymm.fill(None);
+                // Row offset of this copy: 4 rows = 32 bytes of f64, or 4 bytes of a 1-byte mask.
+                let copy_f64_disp = i8::try_from(copy.saturating_mul(32)).unwrap_or(0);
+                let copy_mask_disp = i8::try_from(copy.saturating_mul(4)).unwrap_or(0);
+                for (idx, frame) in unit_nodes.iter().enumerate() {
+                    if !eval_in_loop.get(idx).copied().unwrap_or(false)
+                        || phases.get(idx).copied() != Some(ColFuncPhase::Column)
+                    {
+                        continue;
                     }
-                    AotReduction::Max => {
-                        emit_load_ymm0_rbp(code, disp_red_in);
-                        code.extend_from_slice(&[0xC5, 0xFD, 0x5F, 0x85]);
-                        code.extend_from_slice(&acc0.to_le_bytes());
-                        emit_store_ymm0_rbp(code, acc0);
+                    let a = frame.in_a as usize;
+                    let b = frame.in_b as usize;
+                    let disp = node_disp(idx);
+                    let disp_a = node_disp(a);
+                    let disp_b = node_disp(b);
+
+                    match frame.opcode {
+                        Opcode::RegionColumn => {
+                            let slot = a;
+                            let base_gpr =
+                                if let Some(g) = slot_base_gpr.get(slot).copied().flatten() {
+                                    g
+                                } else {
+                                    emit_load_reg_r15(code, REG_RAX, sc_region_off(slot, 0));
+                                    REG_RAX
+                                };
+                            let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
+                            let el = elems.get(idx).copied().unwrap_or(ElemType::F64);
+                            if el == ElemType::BoolMask {
+                                emit_avx2_load_boolmask4_ymm(
+                                    code,
+                                    dst_reg,
+                                    base_gpr,
+                                    copy_mask_disp,
+                                );
+                            } else {
+                                emit_vex_vmovupd_mem(
+                                    code,
+                                    false,
+                                    dst_reg,
+                                    base_gpr,
+                                    REG_RCX,
+                                    3,
+                                    copy_f64_disp,
+                                );
+                            }
+                            if dst_reg == 0 {
+                                emit_store_ymm_rbp(code, 0, disp);
+                            }
+                        }
+                        Opcode::RegionColumnStore => {
+                            let (slot_raw, _) = frame.decode_in_a_u16_pair();
+                            let slot = slot_raw as usize;
+                            let reg_val = if let Some(rv) = node_ymm.get(b).copied().flatten() {
+                                rv
+                            } else {
+                                emit_load_ymm_rbp(code, 0, disp_b);
+                                0
+                            };
+                            free_if_dying(b, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
+                            let base_gpr =
+                                if let Some(g) = slot_base_gpr.get(slot).copied().flatten() {
+                                    g
+                                } else {
+                                    emit_load_reg_r15(code, REG_RAX, sc_region_off(slot, 0));
+                                    REG_RAX
+                                };
+                            let el = elems.get(idx).copied().unwrap_or(ElemType::F64);
+                            if el == ElemType::BoolMask {
+                                emit_avx2_store_boolmask4_ymm(
+                                    code,
+                                    reg_val,
+                                    base_gpr,
+                                    copy_mask_disp,
+                                );
+                            } else {
+                                emit_vex_vmovupd_mem(
+                                    code,
+                                    true,
+                                    reg_val,
+                                    base_gpr,
+                                    REG_RCX,
+                                    3,
+                                    copy_f64_disp,
+                                );
+                            }
+                        }
+                        Opcode::Add
+                        | Opcode::Sub
+                        | Opcode::Mul
+                        | Opcode::Div
+                        | Opcode::Min
+                        | Opcode::Max => {
+                            let vex_op = match frame.opcode {
+                                Opcode::Add => 0x58,
+                                Opcode::Sub => 0x5C,
+                                Opcode::Mul => 0x59,
+                                Opcode::Div => 0x5E,
+                                Opcode::Min => 0x5D,
+                                _ => 0x5F,
+                            };
+                            let reg_a = if let Some(ra) = node_ymm.get(a).copied().flatten() {
+                                ra
+                            } else {
+                                emit_load_ymm_rbp(code, 0, disp_a);
+                                0
+                            };
+                            let opt_rb = node_ymm.get(b).copied().flatten();
+                            free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
+                            if b != a {
+                                free_if_dying(b, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
+                            }
+                            let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
+                            if let Some(rb) = opt_rb {
+                                emit_vex_ymm_rr(code, vex_op, dst_reg, reg_a, rb);
+                            } else {
+                                emit_vex_ymm_rm_rbp(code, vex_op, dst_reg, reg_a, disp_b);
+                            }
+                            if dst_reg == 0 {
+                                emit_store_ymm_rbp(code, 0, disp);
+                            }
+                        }
+                        Opcode::Fma => {
+                            let (in_b, in_c) = frame.decode_fma_bc();
+                            let b_idx = in_b as usize;
+                            let c_idx = in_c as usize;
+                            let disp_b_fma = node_disp(b_idx);
+                            let disp_c_fma = node_disp(c_idx);
+
+                            let reg_a = if let Some(ra) = node_ymm.get(a).copied().flatten() {
+                                ra
+                            } else {
+                                emit_load_ymm_rbp(code, 0, disp_a);
+                                0
+                            };
+                            let reg_b = if let Some(rb) = node_ymm.get(b_idx).copied().flatten() {
+                                rb
+                            } else if b_idx == a {
+                                reg_a
+                            } else {
+                                emit_load_ymm_rbp(code, 1, disp_b_fma);
+                                1
+                            };
+                            let opt_rc = if c_idx == a {
+                                Some(reg_a)
+                            } else if c_idx == b_idx {
+                                Some(reg_b)
+                            } else {
+                                node_ymm.get(c_idx).copied().flatten()
+                            };
+
+                            free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
+                            if b_idx != a {
+                                free_if_dying(
+                                    b_idx,
+                                    idx,
+                                    &last_use,
+                                    &mut free_ymm_mask,
+                                    &mut node_ymm,
+                                );
+                            }
+                            if c_idx != a && c_idx != b_idx {
+                                free_if_dying(
+                                    c_idx,
+                                    idx,
+                                    &last_use,
+                                    &mut free_ymm_mask,
+                                    &mut node_ymm,
+                                );
+                            }
+                            let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
+
+                            if dst_reg == reg_a {
+                                if let Some(rc) = opt_rc {
+                                    emit_vex_fma_ymm_rr(code, 0xA8, dst_reg, reg_b, rc);
+                                } else {
+                                    emit_vex_fma_ymm_rm_rbp(code, 0xA8, dst_reg, reg_b, disp_c_fma);
+                                }
+                            } else if dst_reg == reg_b {
+                                if let Some(rc) = opt_rc {
+                                    emit_vex_fma_ymm_rr(code, 0xA8, dst_reg, reg_a, rc);
+                                } else {
+                                    emit_vex_fma_ymm_rm_rbp(code, 0xA8, dst_reg, reg_a, disp_c_fma);
+                                }
+                            } else if Some(dst_reg) == opt_rc {
+                                emit_vex_fma_ymm_rr(code, 0xB8, dst_reg, reg_a, reg_b);
+                            } else {
+                                emit_vex_ymm_rr(code, 0x28, dst_reg, 0, reg_a);
+                                if let Some(rc) = opt_rc {
+                                    emit_vex_fma_ymm_rr(code, 0xA8, dst_reg, reg_b, rc);
+                                } else {
+                                    emit_vex_fma_ymm_rm_rbp(code, 0xA8, dst_reg, reg_b, disp_c_fma);
+                                }
+                            }
+                            if dst_reg == 0 {
+                                emit_store_ymm_rbp(code, 0, disp);
+                            }
+                        }
+                        Opcode::CmpGt | Opcode::CmpLt | Opcode::CmpEq => {
+                            let (lhs, disp_lhs, rhs, disp_rhs, imm8) = match frame.opcode {
+                                Opcode::CmpGt => (b, disp_b, a, disp_a, 0x01u8),
+                                Opcode::CmpLt => (a, disp_a, b, disp_b, 0x01u8),
+                                _ => (a, disp_a, b, disp_b, 0x00u8),
+                            };
+                            let reg_lhs = if let Some(rl) = node_ymm.get(lhs).copied().flatten() {
+                                rl
+                            } else {
+                                emit_load_ymm_rbp(code, 0, disp_lhs);
+                                0
+                            };
+                            let reg_rhs = if let Some(rr) = node_ymm.get(rhs).copied().flatten() {
+                                rr
+                            } else {
+                                emit_load_ymm_rbp(code, 1, disp_rhs);
+                                1
+                            };
+                            free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
+                            if b != a {
+                                free_if_dying(b, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
+                            }
+                            let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
+                            emit_vex_ymm_rr(code, 0xC2, dst_reg, reg_lhs, reg_rhs);
+                            code.push(imm8);
+                            if dst_reg == 0 {
+                                emit_store_ymm_rbp(code, 0, disp);
+                            }
+                        }
+                        Opcode::SelectZero | Opcode::MaskAnd | Opcode::MaskOr => {
+                            let vex_op = if frame.opcode == Opcode::MaskOr {
+                                0x56
+                            } else {
+                                0x54
+                            };
+                            let reg_a = if let Some(ra) = node_ymm.get(a).copied().flatten() {
+                                ra
+                            } else {
+                                emit_load_ymm_rbp(code, 0, disp_a);
+                                0
+                            };
+                            let opt_rb = node_ymm.get(b).copied().flatten();
+                            free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
+                            if b != a {
+                                free_if_dying(b, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
+                            }
+                            let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
+                            if let Some(rb) = opt_rb {
+                                emit_vex_ymm_rr(code, vex_op, dst_reg, reg_a, rb);
+                            } else {
+                                emit_vex_ymm_rm_rbp(code, vex_op, dst_reg, reg_a, disp_b);
+                            }
+                            if dst_reg == 0 {
+                                emit_store_ymm_rbp(code, 0, disp);
+                            }
+                        }
+                        Opcode::Sqrt => {
+                            let opt_ra = node_ymm.get(a).copied().flatten();
+                            free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
+                            let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
+                            if let Some(ra) = opt_ra {
+                                emit_vex_ymm_rr(code, 0x51, dst_reg, 0, ra);
+                            } else {
+                                emit_vex_ymm_rm_rbp(code, 0x51, dst_reg, 0, disp_a);
+                            }
+                            if dst_reg == 0 {
+                                emit_store_ymm_rbp(code, 0, disp);
+                            }
+                        }
+                        Opcode::Floor | Opcode::Ceil => {
+                            let imm8 = if frame.opcode == Opcode::Floor {
+                                0x09u8
+                            } else {
+                                0x0Au8
+                            };
+                            let opt_ra = node_ymm.get(a).copied().flatten();
+                            free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
+                            let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
+                            if let Some(ra) = opt_ra {
+                                emit_vex_roundpd_rr(code, dst_reg, ra, imm8);
+                            } else {
+                                emit_vex_roundpd_rm_rbp(code, dst_reg, disp_a, imm8);
+                            }
+                            if dst_reg == 0 {
+                                emit_store_ymm_rbp(code, 0, disp);
+                            }
+                        }
+                        Opcode::Abs => {
+                            let reg_a = if let Some(ra) = node_ymm.get(a).copied().flatten() {
+                                ra
+                            } else {
+                                emit_load_ymm_rbp(code, 0, disp_a);
+                                0
+                            };
+                            free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
+                            let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
+                            emit_vex_ymm_rm_rbp(code, 0x54, dst_reg, reg_a, -64);
+                            if dst_reg == 0 {
+                                emit_store_ymm_rbp(code, 0, disp);
+                            }
+                        }
+                        Opcode::Ln => {
+                            if let Some(ra) = node_ymm.get(a).copied().flatten() {
+                                emit_vex_ymm_rr(code, 0x28, 0, 0, ra);
+                            } else {
+                                emit_load_ymm_rbp(code, 0, disp_a);
+                            }
+                            free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
+                            emit_avx2_ln_ymm(code, node_count, reductions.len(), disp);
+                            let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
+                            if dst_reg == 0 {
+                                emit_store_ymm_rbp(code, 0, disp);
+                            } else {
+                                emit_vex_ymm_rr(code, 0x28, dst_reg, 0, 0);
+                            }
+                        }
+                        Opcode::Exp => {
+                            if let Some(ra) = node_ymm.get(a).copied().flatten() {
+                                emit_vex_ymm_rr(code, 0x28, 0, 0, ra);
+                            } else {
+                                emit_load_ymm_rbp(code, 0, disp_a);
+                            }
+                            free_if_dying(a, idx, &last_use, &mut free_ymm_mask, &mut node_ymm);
+                            emit_avx2_exp_ymm(code, node_count, reductions.len(), disp);
+                            let dst_reg = alloc_ymm_slot(idx, &mut free_ymm_mask, &mut node_ymm);
+                            if dst_reg == 0 {
+                                emit_store_ymm_rbp(code, 0, disp);
+                            } else {
+                                emit_vex_ymm_rr(code, 0x28, dst_reg, 0, 0);
+                            }
+                        }
+                        _ => {}
                     }
-                    AotReduction::Min => {
-                        emit_load_ymm0_rbp(code, disp_red_in);
-                        code.extend_from_slice(&[0xC5, 0xFD, 0x5D, 0x85]);
-                        code.extend_from_slice(&acc0.to_le_bytes());
-                        emit_store_ymm0_rbp(code, acc0);
+                }
+
+                if let [spec] = reductions.as_slice() {
+                    let reg_in =
+                        if let Some(r) = node_ymm.get(spec.reduce_input_idx).copied().flatten() {
+                            r
+                        } else {
+                            emit_load_ymm_rbp(code, 0, node_disp(spec.reduce_input_idx));
+                            0
+                        };
+                    match spec.reduction {
+                        AotReduction::Sum if stage_unroll > 1 => {
+                            // The unrolled stage starts at an even step (`r11` advances by an even
+                            // count per trip), so copy `k` feeds accumulator `k % 2` statically.
+                            let acc = if copy % 2 == 0 { 14 } else { 15 };
+                            emit_vex_ymm_rr(code, 0x58, acc, acc, reg_in);
+                            code.extend_from_slice(&[0x49, 0xFF, 0xC3]);
+                        }
+                        AotReduction::Sum => {
+                            code.extend_from_slice(&[0x41, 0xF6, 0xC3, 0x01, 0x75, 0x07]);
+                            emit_vex_ymm_rr(code, 0x58, 14, 14, reg_in);
+                            code.extend_from_slice(&[0xEB, 0x05]);
+                            emit_vex_ymm_rr(code, 0x58, 15, 15, reg_in);
+                            code.extend_from_slice(&[0x49, 0xFF, 0xC3]);
+                        }
+                        AotReduction::Max => {
+                            emit_vex_ymm_rr(code, 0x5F, 14, reg_in, 14);
+                            code.extend_from_slice(&[0x49, 0xFF, 0xC3]);
+                        }
+                        AotReduction::Min => {
+                            emit_vex_ymm_rr(code, 0x5D, 14, reg_in, 14);
+                            code.extend_from_slice(&[0x49, 0xFF, 0xC3]);
+                        }
+                    }
+                } else if !reductions.is_empty() {
+                    for spec in &reductions {
+                        if let Some(r) = node_ymm.get(spec.reduce_input_idx).copied().flatten() {
+                            emit_store_ymm_rbp(code, r, node_disp(spec.reduce_input_idx));
+                        }
+                    }
+                    code.extend_from_slice(&[
+                        0x4C, 0x89, 0xDA, 0x83, 0xE2, 0x01, 0x48, 0xC1, 0xE2, 0x05, 0x49, 0xFF,
+                        0xC3,
+                    ]);
+                    for (red_k, spec) in reductions.iter().enumerate() {
+                        let disp_red_in = node_disp(spec.reduce_input_idx);
+                        let acc0 = red_acc_disp(node_count, red_k, 0);
+                        match spec.reduction {
+                            AotReduction::Sum => {
+                                code.extend_from_slice(&[0xC5, 0xFD, 0x10, 0x84, 0x15]);
+                                code.extend_from_slice(&acc0.to_le_bytes());
+                                code.extend_from_slice(&[0xC5, 0xFD, 0x58, 0x85]);
+                                code.extend_from_slice(&disp_red_in.to_le_bytes());
+                                code.extend_from_slice(&[0xC5, 0xFD, 0x11, 0x84, 0x15]);
+                                code.extend_from_slice(&acc0.to_le_bytes());
+                            }
+                            AotReduction::Max => {
+                                emit_load_ymm0_rbp(code, disp_red_in);
+                                code.extend_from_slice(&[0xC5, 0xFD, 0x5F, 0x85]);
+                                code.extend_from_slice(&acc0.to_le_bytes());
+                                emit_store_ymm0_rbp(code, acc0);
+                            }
+                            AotReduction::Min => {
+                                emit_load_ymm0_rbp(code, disp_red_in);
+                                code.extend_from_slice(&[0xC5, 0xFD, 0x5D, 0x85]);
+                                code.extend_from_slice(&acc0.to_le_bytes());
+                                emit_store_ymm0_rbp(code, acc0);
+                            }
+                        }
                     }
                 }
             }
+
+            // add rcx, rows; jmp avx2_loop_top
+            code.extend_from_slice(&[0x48, 0x83, 0xC1, stage_rows, 0xE9, 0, 0, 0, 0]);
+            let jmp_avx2_back = code.len() - 4;
+            patch_rel32(code, jmp_avx2_back, avx2_loop_top)?;
+
+            let avx2_exit_pos = code.len();
+            patch_rel32(code, ja_avx2_exit_patch, avx2_exit_pos)?;
         }
-
-        // add rcx, 4; jmp avx2_loop_top
-        code.extend_from_slice(&[0x48, 0x83, 0xC1, 0x04, 0xE9, 0, 0, 0, 0]);
-        let jmp_avx2_back = code.len() - 4;
-        patch_rel32(code, jmp_avx2_back, avx2_loop_top)?;
-
-        let avx2_exit_pos = code.len();
-        patch_rel32(code, ja_avx2_exit_patch, avx2_exit_pos)?;
 
         if reductions.len() == 1 {
             emit_store_ymm_rbp(code, 14, red_acc_disp(node_count, 0, 0));
