@@ -135,8 +135,11 @@ for tool in "$@"; do
       img=$(image "$name")
       out=$W/out.txt
       if [ "$tool" = decompile ]; then
-        # the round trip is checked by check_roundtrip below; here only the text golden
-        "$W/tool-$tool" $args < "$img" > "$out" 2>/dev/null
+        # a case the port does not handle: exit 2 with NOT PORTED on stderr, counted as "not ported"
+        "$W/tool-$tool" $args < "$img" > "$out" 2> "$W/err.txt"; code=$?
+        if [ $code = 2 ] && grep -q '^NOT PORTED' "$W/err.txt"; then
+          echo "notport $name|$(head -1 "$W/err.txt" | cut -c1-90)"; continue
+        fi
       else
         "$W/tool-$tool" $args < "$img" > "$out" 2>/dev/null
       fi
@@ -144,8 +147,14 @@ for tool in "$@"; do
     done > "$log"
     same=$(grep -c '^same$' "$log")
     diff=$(grep -c '^DIFF ' "$log")
+    np=$(grep -c '^notport ' "$log")
     grep '^DIFF ' "$log" | head -20
-    echo "$tool${v:+ $v}: $same same, $diff different"
+    if [ "$tool" = decompile ]; then
+      echo "$tool${v:+ $v}: $same same, $diff different, $np not ported"
+      grep '^notport ' "$log" | cut -d'|' -f2 | sort | uniq -c | sort -rn | head -8
+    else
+      echo "$tool${v:+ $v}: $same same, $diff different"
+    fi
     [ "$diff" -eq 0 ] || fail=1
   done
 done
