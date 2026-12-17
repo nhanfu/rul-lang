@@ -2417,8 +2417,9 @@ End 0
 # ---------------------------------------------------------------- columnar programs (M4 S1)
 # A program with an ArenaInput node runs as one loop over its arena (argv[1] is the raw f64 file).
 # Scope of this slice: one arena (len a multiple of 8, lane f64x8), the nodes ArenaInput, ConstF64,
-# Mul (f64x8 by f64x8 or by a broadcast f64x1) and ReduceMax (f64x8 -> f64x1); the output must be the
-# ReduceMax. Any other node stops the generator with `ERR unsupported opcode`.
+# Mul (f64x8 by f64x8 or by a broadcast f64x1), ReduceMax and ReduceSum (f64x8 -> f64x1); the output
+# must be a reduction. ReduceSum keeps 8 accumulators (element k goes to lane k & 7, from +0.0) and folds
+# them as (((a0+a1)+(a2+a3))+(a4+a5))+(a6+a7), the order of the oracle's stencil_reduce_sum_f64x8. Any other node stops the generator with `ERR unsupported opcode`.
 # Frame: [sp + 0, 128) struct stat for newfstatat, [sp + 128] the NUL for AT_EMPTY_PATH, node slot i
 # at [sp + 256 + 64*i] (64 bytes: 8 f64 lanes as four v registers, or one f64 in the low lane).
 # Registers: x19 arena base (mmap), x20 element index, x21 element count, x22 fd, x28 entry sp
@@ -2473,6 +2474,7 @@ const M_EXP_C11 = 4493156764026750180
 const M_EXP_C12 = 4477122120089393304
 const OP_FMA = 0x27
 const OP_REDMAX = 0x22
+const OP_REDSUM = 0x21
 const LANE_F64X8 = 0x18
 const LANE_F64X1 = 0x11
 const COL_STAT = 0
@@ -2643,6 +2645,23 @@ If $isr
   $jo = Shl %j 3
   $jp = Add %s $jo
   _ = Call cg::stsp(X10, $jp)
+  %j = Add %j 1
+  Br 0
+  End
+  End
+End
+$isrs = CmpEq %op OP_REDSUM
+If $isrs
+  _ = Call cg::movi(X10, 0)
+  %s = Call cg::col_slot(%i)
+  %j = 0
+  Block
+  Loop
+  $jd2 = CmpEq %j 8
+  BrIf $jd2 1
+  $jo2 = Shl %j 3
+  $jp2 = Add %s $jo2
+  _ = Call cg::stsp(X10, $jp2)
   %j = Add %j 1
   Br 0
   End
@@ -3042,6 +3061,33 @@ If $is_exp
   End
   %done = 1
 End
+$is_rs = CmpEq %op OP_REDSUM
+If $is_rs
+  $sa_rs = Call cg::col_slot(%a)
+  $la_rs = Call cg::nlane(%a)
+  $va_rs = CmpEq $la_rs LANE_F64X8
+  $va_rsm = MaskNot $va_rs
+  If $va_rsm
+    _ = Call cg::bad_shape(%op)
+  End
+  %k = 0
+  Block
+  Loop
+  $kd_rs = CmpEq %k 4
+  BrIf $kd_rs 1
+  %o = Shl %k 4
+  $oa_rs = Add $sa_rs %o
+  $os_rs = Add %s %o
+  _ = Call cg::qld(0, $oa_rs)
+  _ = Call cg::qld(1, $os_rs)
+  _ = Call cg::e4(0x4E60D421)
+  _ = Call cg::qst(1, $os_rs)
+  %k = Add %k 1
+  Br 0
+  End
+  End
+  %done = 1
+End
 $nd = CmpEq %done 0
 If $nd
   _ = Call cg::unsupported(%op, %0)
@@ -3103,6 +3149,25 @@ If $isr
   _ = Call cg::e4(0x7E70C800)
   _ = Call cg::dst(0, %s)
 End
+$isrs_f = CmpEq %op OP_REDSUM
+If $isrs_f
+  %s = Call cg::col_slot(%i)
+  _ = Call cg::qld(0, %s)
+  $s16s = Add %s 16
+  _ = Call cg::qld(1, $s16s)
+  $s32s = Add %s 32
+  _ = Call cg::qld(2, $s32s)
+  $s48s = Add %s 48
+  _ = Call cg::qld(3, $s48s)
+  _ = Call cg::e4(0x7E70D800)
+  _ = Call cg::e4(0x7E70D821)
+  _ = Call cg::e4(0x7E70D842)
+  _ = Call cg::e4(0x7E70D863)
+  _ = Call cg::e4(0x1E612800)
+  _ = Call cg::e4(0x1E622800)
+  _ = Call cg::e4(0x1E632800)
+  _ = Call cg::dst(0, %s)
+End
 %i = Add %i 1
 Br 0
 End
@@ -3110,7 +3175,9 @@ End
 $out = Call cg::in32(36)
 $oop = Call cg::nop($out)
 $oisr = CmpEq $oop OP_REDMAX
-$oisn = MaskNot $oisr
+$oisr2 = CmpEq $oop OP_REDSUM
+$oisa = MaskOr $oisr $oisr2
+$oisn = MaskNot $oisa
 If $oisn
   _ = Call cg::bad_shape($oop)
 End
