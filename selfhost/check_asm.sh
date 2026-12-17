@@ -1,7 +1,8 @@
 #!/bin/sh
 # selfhost/check_asm.sh FILE...: assemble each .rul with the Rul assembler (selfhost/build/asm) and
-# compare with the frozen Rust output in selfhost/golden/asm (byte-exact .rl, or the size and hash
-# in the header of the .inspect dump, or a failure where Rust failed too). No Rust needed.
+# compare with the frozen Rust output in selfhost/golden/asm: byte-exact .rl, or the size and hash in the
+# header of the .inspect dump, or an empty .rustfail marker where Rust rejects the source (asm must reject too).
+# A source with none of these is NOGOLDEN (fail). No Rust needed.
 R=$(cd "$(dirname "$0")/.." && pwd)
 ASM=${ASM:-$R/selfhost/build/asm}
 G=$R/selfhost/golden/asm
@@ -29,8 +30,10 @@ for f in "$@"; do
     else
       echo "DIFF(header) $rel: size $(wc -c < "$T/out") want $want_size, hash $(hash_of "$T/out") want $want_hash"; diff=$((diff+1))
     fi
+  elif [ -f "$G/$stem.rustfail" ]; then
+    if "$ASM" < "$f" > "$T/out" 2>/dev/null; then echo "DIFF(rustfail) $rel: Rust rejects it, asm accepts"; diff=$((diff+1)); else same=$((same+1)); fi
   else
-    if "$ASM" < "$f" > "$T/out" 2>/dev/null; then echo "RUSTFAIL-ASMOK $rel"; fail=$((fail+1)); else same=$((same+1)); fi
+    echo "NOGOLDEN $rel"; fail=$((fail+1))
   fi
 done
 echo "same=$same diff=$diff unsupported=$unsup fail=$fail"

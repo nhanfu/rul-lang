@@ -301,3 +301,11 @@ the Rust oracle (`rul build`, `rul optimize`, `rul graph`, `rul inspect`), overw
 - `tools/graph/{json,dot,mermaid}/` for the same 41 images, `tools/inspect/` for the same 41 images.
 `SHA256SUMS` updated for `asm/selfhost/x64.rl` only. Checks after the refresh: asm 0 diff, opt 0 diff, graph 0 diff,
 inspect 0 diff, reader 480 same.
+
+### asm goldens for the work-package test sources (selfhost/tests/wp-*, tools, tier0, opt, aarch64)
+
+55 standalone sources had no golden, so `check_asm.sh` could not compare them. Each now has the `rul build` image
+from the Rust oracle in `asm/<same path>.rl` (SHA256SUMS updated). Fragment files (`parts/`, the numbered `N_*.rul`
+parts that gen.sh joins) are not programs and are not checked on their own.
+`check_asm.sh` now reports `NOGOLDEN` for a source with no golden instead of treating it as Rust-rejected, and a
+source Rust rejects needs an empty `.rustfail` marker next to where its golden would be.
