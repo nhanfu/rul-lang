@@ -1,6 +1,8 @@
 # selfhost/x64.rul: x86_64 Linux code generator of the Rul compiler, written in Rul.
 #
 # Reads one verified `.rl` image on stdin and writes a static ELF64 executable on stdout.
+# An image with an export table (RLFX v1, in32(52) > 0) writes an x86_64 ELF shared object instead
+# (ET_DYN, one wrapper per export with the C ABI of rul_abi_result_t; see the shared library section).
 # It covers the scalar structured core: i64/u8/mask values, locals, Block/Loop/If/Br/BrIf,
 # functions and calls, growable regions, read-only constant data, and the stdio syscalls
 # (SysRead, SysWrite, SysExit, SysArgc, SysArgv), and sockets and epoll (SysSocket..SysEpollWait, via
@@ -34,6 +36,7 @@ proof 9 rule=region_decl target=8 lo=0 hi=256 witness=u8:plain
 proof 10 rule=region_decl target=9 lo=0 hi=524288 witness=i64:plain
 proof 11 rule=region_decl target=10 lo=0 hi=8388608 witness=i64:plain
 proof 12 rule=region_decl target=11 lo=0 hi=4194304 witness=i64:plain
+proof 13 rule=region_decl target=12 lo=0 hi=8388608 witness=i64:plain
 
 # globals (region 2)
 const G_POS = 0
@@ -91,6 +94,11 @@ const G_FA2 = 51
 const G_FA3 = 52
 const G_FA4 = 53
 const G_FA5 = 54
+const G_SHARED = 55
+const G_SHEPI = 56
+const G_SHINIT = 57
+const G_SHEXO = 58
+const G_SHNEXP = 59
 
 # x86_64 registers
 const RAX = 0
@@ -213,6 +221,11 @@ const RTE_WRITE = 463
 const ELF_BASE = 0x400000
 const CODE_START = 176
 const CODE_START_DYN = 4096
+# shared object: data slots at file offsets, code starts at SH_HDRSZ
+const SH_LAND = 240
+const SH_RT = 248
+const SH_STK = 256
+const SH_HDRSZ = 264
 
 data seg 0 {
   K_HEX = "0123456789abcdef"
@@ -614,10 +627,33 @@ export func cg::trap 32
 proof auto rule=func_sig target=cg::trap lo=1 hi=i64 witness=i64
 func_region_effect func=cg::trap slots=1,2 pre=owned post=owned
 Func cg::trap
-_ = Call cg::e1(0xBF)
-_ = Call cg::e4(%0)
-_ = Call cg::eh(0xB83C000000, 5)
-_ = Call cg::eh(0x0F05, 2)
+$sh = RegionLoad i64x1 2 G_SHARED
+$shm = CmpEq $sh 1
+If $shm
+  # shared object: mov rbp,[rip+LAND]; lea rsp,[rbp-40]; mov eax,code; xor edx,edx; jmp epilogue
+  _ = Call cg::e1(0x48)
+  _ = Call cg::e1(0x8B)
+  _ = Call cg::e1(0x2D)
+  $tp1 = Call cg::pos()
+  $tn1 = Add $tp1 4
+  $td1 = Sub SH_LAND $tn1
+  _ = Call cg::e4($td1)
+  _ = Call cg::eh(0x488D65D8, 4)
+  _ = Call cg::e1(0xB8)
+  _ = Call cg::e4(%0)
+  _ = Call cg::eh(0x31D2, 2)
+  _ = Call cg::e1(0xE9)
+  $tp2 = Call cg::pos()
+  $tn2 = Add $tp2 4
+  $tep = RegionLoad i64x1 2 G_SHEPI
+  $td2 = Sub $tep $tn2
+  _ = Call cg::e4($td2)
+Else
+  _ = Call cg::e1(0xBF)
+  _ = Call cg::e4(%0)
+  _ = Call cg::eh(0xB83C000000, 5)
+  _ = Call cg::eh(0x0F05, 2)
+End
 End 0
 
 # jcc(cc): emit `0F cc rel32` with a zero rel32; returns the rel32 position
@@ -5977,10 +6013,572 @@ End
 End
 End 0
 
+# ---------------------------------------------------------------- shared library (ET_DYN, RLFX v1)
+#
+# A program with an export table (in32(52) > 0) is emitted as a x86_64 ELF shared object instead
+# of an executable. Scope: function mode, no declared regions, no arenas, scalar parameters (at
+# most 4). File layout, vaddr == file offset, one RWX PT_LOAD at 0:
+#   0..64 ELF header, 64..232 three program headers (PT_LOAD, PT_DYNAMIC, PT_GNU_STACK),
+#   232..240 zero, 240 LAND (saved rbp of the innermost export wrapper, for traps),
+#   248 RT (runtime block pointer), 256 STK (top of the Rul stack), 264 shared epilogue,
+#   then init, the Rul functions, one wrapper per export, rodata, DT_HASH, .dynsym, .dynstr,
+#   .dynamic, .shstrtab and the section header table.
+# Each export wrapper is a SysV function returning rul_abi_result_t in rax:rdx (status|reserved<<32
+# in rax, bits in rdx). It saves the C callee-saved registers, initialises the runtime once
+# (init), switches to the Rul stack, calls the Rul function and returns. A trap in shared mode
+# jumps to the shared epilogue with rax = trap code and rdx = 0.
+# Wrapper positions are kept in region 12 as (position, name offset, name length) triples. Section
+# headers (.text, .hash, .dynsym, .dynstr, .dynamic, .shstrtab) follow the dynamic section.
+
+# shared epilogue: pop r15, r14, r13, r12, rbx, rbp; ret (rsp must be rbp-40 on entry)
+export func cg::sh_epi 164
+proof auto rule=func_sig target=cg::sh_epi lo=0 hi=0 witness=i64
+func_region_effect func=cg::sh_epi slots=1,2 pre=owned post=owned
+Func cg::sh_epi
+$p = Call cg::pos()
+RegionStore i64x1 2 G_SHEPI $p
+_ = Call cg::eh(0x415F415E415D415C, 8)
+_ = Call cg::eh(0x5B5DC3, 3)
+End 0
+
+# sh_rip(slot, extra): rel32 to the data slot at file offset `slot`; the instruction ends `extra`
+# bytes after the rel32
+export func cg::sh_rip 165
+proof auto rule=func_sig target=cg::sh_rip lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::sh_rip slots=1,2 pre=owned post=owned
+Func cg::sh_rip
+$p = Call cg::pos()
+$n = Add $p 4
+$n2 = Add $n %1
+$d = Sub %0 $n2
+_ = Call cg::e4($d)
+End 0
+
+# sh_mrbp(op, reg, disp): <rex> op modrm(10 reg 101) disp32, i.e. a 64-bit access to [rbp+disp]
+export func cg::sh_mrbp 166
+proof auto rule=func_sig target=cg::sh_mrbp lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::sh_mrbp slots=1,2 pre=owned post=owned
+Func cg::sh_mrbp
+$hi = ShrU %1 3
+$pre0 = Mul $hi 4
+$pre = Add $pre0 0x48
+_ = Call cg::e1($pre)
+_ = Call cg::e1(%0)
+$lo = BitAnd %1 7
+$shl = Shl $lo 3
+$modrm = BitOr $shl 0x85
+_ = Call cg::e1($modrm)
+_ = Call cg::e4(%2)
+End 0
+
+# sh_xmm(j, disp): movsd [rbp+disp], xmm<j>
+export func cg::sh_xmm 167
+proof auto rule=func_sig target=cg::sh_xmm lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::sh_xmm slots=1,2 pre=owned post=owned
+Func cg::sh_xmm
+_ = Call cg::eh(0xF20F11, 3)
+$shl = Shl %0 3
+$modrm = BitOr $shl 0x85
+_ = Call cg::e1($modrm)
+_ = Call cg::e4(%1)
+End 0
+
+# sh_jmp_epi(): jmp rel32 to the shared epilogue
+export func cg::sh_jmp_epi 168
+proof auto rule=func_sig target=cg::sh_jmp_epi lo=0 hi=0 witness=i64
+func_region_effect func=cg::sh_jmp_epi slots=1,2 pre=owned post=owned
+Func cg::sh_jmp_epi
+_ = Call cg::e1(0xE9)
+$p = Call cg::pos()
+$n = Add $p 4
+$ep = RegionLoad i64x1 2 G_SHEPI
+$d = Sub $ep $n
+_ = Call cg::e4($d)
+End 0
+
+# sh_init(): once per process: runtime block, Rul stack, constant base
+export func cg::sh_init 169
+proof auto rule=func_sig target=cg::sh_init lo=0 hi=0 witness=i64
+func_region_effect func=cg::sh_init slots=1,2 pre=owned post=owned
+Func cg::sh_init
+$ip = Call cg::pos()
+RegionStore i64x1 2 G_SHINIT $ip
+_ = Call cg::mmap(RT_SIZE, 0x22)
+_ = Call cg::eh(0x4989C7, 3)
+_ = Call cg::eh(0x4C893D, 3)
+_ = Call cg::sh_rip(SH_RT, 0)
+_ = Call cg::mmap(0x4000000, 0x4022)
+_ = Call cg::eh(0x4881C0, 3)
+_ = Call cg::e4(0x4000000)
+_ = Call cg::eh(0x488905, 3)
+_ = Call cg::sh_rip(SH_STK, 0)
+_ = Call cg::eh(0x488D05, 3)
+$lp = Call cg::pos()
+RegionStore i64x1 2 G_LEAPOS $lp
+_ = Call cg::e4(0)
+_ = Call cg::stg(RAX, RT_CDBASE)
+_ = Call cg::e1(0xC3)
+End 0
+
+# sh_wrap(rec): the C entry of the export whose RLFX record is at input offset `rec`
+export func cg::sh_wrap 170
+proof auto rule=func_sig target=cg::sh_wrap lo=1 hi=i64 witness=i64
+func_region_effect func=cg::sh_wrap slots=0,1,2,4 pre=owned post=owned
+Func cg::sh_wrap
+local %ca = 1
+local %rt = 2
+local %ii = 3
+local %fi = 4
+local %disp = 5
+local %fid = 6
+%fid = Call cg::in16(%0)
+$c2 = Add %0 2
+%ca = Call cg::in8($c2)
+$c3 = Add %0 3
+%rt = Call cg::in8($c3)
+_ = Call cg::eh(0x554889E5, 4)
+_ = Call cg::e1(0x53)
+_ = Call cg::eh(0x4154415541564157, 8)
+_ = Call cg::eh(0x4881EC, 3)
+_ = Call cg::e4(160)
+_ = Call cg::sh_mrbp(0x89, RDI, -160)
+_ = Call cg::sh_mrbp(0x89, RSI, -152)
+_ = Call cg::sh_mrbp(0x89, RDX, -144)
+_ = Call cg::sh_mrbp(0x89, RCX, -136)
+_ = Call cg::sh_mrbp(0x89, 8, -128)
+_ = Call cg::sh_mrbp(0x89, 9, -120)
+_ = Call cg::sh_xmm(0, -112)
+_ = Call cg::sh_xmm(1, -104)
+_ = Call cg::sh_xmm(2, -96)
+_ = Call cg::sh_xmm(3, -88)
+_ = Call cg::sh_xmm(4, -80)
+_ = Call cg::sh_xmm(5, -72)
+_ = Call cg::sh_xmm(6, -64)
+_ = Call cg::sh_xmm(7, -56)
+_ = Call cg::eh(0x48892D, 3)
+_ = Call cg::sh_rip(SH_LAND, 0)
+_ = Call cg::eh(0x48833D, 3)
+_ = Call cg::sh_rip(SH_RT, 1)
+_ = Call cg::e1(0)
+$jne = Call cg::jcc(0x85)
+_ = Call cg::e1(0xE8)
+$pi = Call cg::pos()
+$ni = Add $pi 4
+$init = RegionLoad i64x1 2 G_SHINIT
+$di = Sub $init $ni
+_ = Call cg::e4($di)
+_ = Call cg::patch_here($jne)
+_ = Call cg::eh(0x4C8B3D, 3)
+_ = Call cg::sh_rip(SH_RT, 0)
+_ = Call cg::eh(0x31C0, 2)
+_ = Call cg::stg(RAX, RT_DEPTH)
+_ = Call cg::stg(RAX, RT_UNITS)
+_ = Call cg::eh(0x488B25, 3)
+_ = Call cg::sh_rip(SH_STK, 0)
+%ii = 0
+%fi = 0
+$a0 = Add %0 4
+$k0 = Call cg::in8($a0)
+$h0 = CmpLt 0 %ca
+If $h0
+  $f0 = CmpEq $k0 1
+  If $f0
+    $m0 = Mul %fi 8
+    %disp = Add $m0 -112
+    %fi = Add %fi 1
+  Else
+    $n0 = Mul %ii 8
+    %disp = Add $n0 -160
+    %ii = Add %ii 1
+  End
+  _ = Call cg::sh_mrbp(0x8B, RDI, %disp)
+End
+$a1 = Add %0 5
+$k1 = Call cg::in8($a1)
+$h1 = CmpLt 1 %ca
+If $h1
+  $f1 = CmpEq $k1 1
+  If $f1
+    $m1 = Mul %fi 8
+    %disp = Add $m1 -112
+    %fi = Add %fi 1
+  Else
+    $n1 = Mul %ii 8
+    %disp = Add $n1 -160
+    %ii = Add %ii 1
+  End
+  _ = Call cg::sh_mrbp(0x8B, RSI, %disp)
+End
+$a2 = Add %0 6
+$k2 = Call cg::in8($a2)
+$h2 = CmpLt 2 %ca
+If $h2
+  $f2 = CmpEq $k2 1
+  If $f2
+    $m2 = Mul %fi 8
+    %disp = Add $m2 -112
+    %fi = Add %fi 1
+  Else
+    $n2 = Mul %ii 8
+    %disp = Add $n2 -160
+    %ii = Add %ii 1
+  End
+  _ = Call cg::sh_mrbp(0x8B, RDX, %disp)
+End
+$a3 = Add %0 7
+$k3 = Call cg::in8($a3)
+$h3 = CmpLt 3 %ca
+If $h3
+  $f3 = CmpEq $k3 1
+  If $f3
+    $m3 = Mul %fi 8
+    %disp = Add $m3 -112
+    %fi = Add %fi 1
+  Else
+    $n3 = Mul %ii 8
+    %disp = Add $n3 -160
+    %ii = Add %ii 1
+  End
+  _ = Call cg::sh_mrbp(0x8B, RCX, %disp)
+End
+_ = Call cg::e1(0xE8)
+$p = Call cg::pos()
+_ = Call cg::e4(0)
+_ = Call cg::call_add($p, %fid)
+$isv = CmpEq %rt 0
+If $isv
+  _ = Call cg::eh(0x31D2, 2)
+Else
+  _ = Call cg::eh(0x4889C2, 3)
+End
+_ = Call cg::eh(0x31C0, 2)
+_ = Call cg::eh(0x488D65D8, 4)
+_ = Call cg::sh_jmp_epi()
+End 0
+
+# sh_emit(): one wrapper per export record; region 10 gets (position, name offset, name length)
+export func cg::sh_emit 171
+proof auto rule=func_sig target=cg::sh_emit lo=0 hi=0 witness=i64
+func_region_effect func=cg::sh_emit slots=0,1,2,4,12 pre=owned post=owned
+Func cg::sh_emit
+local %k = 0
+local %n = 1
+local %rec = 2
+local %slen = 3
+local %need = 4
+local %len = 5
+%n = RegionLoad i64x1 2 G_SHNEXP
+%rec = RegionLoad i64x1 2 G_SHEXO
+%rec = Add %rec 12
+%k = 0
+Block
+Loop
+  $done = CmpEq %k %n
+  BrIf $done 1
+  $w = Call cg::pos()
+  _ = Call cg::sh_wrap(%rec)
+  $r16 = Add %rec 16
+  %slen = Call cg::in16($r16)
+  $b = Mul %k 3
+  %len = RegionLen 12
+  %need = Add $b 3
+  $short = CmpLt %len %need
+  If $short
+    $g = Sub %need %len
+    _ = RegionGrow 12 $g
+  End
+  RegionStore i64x1 12 $b $w
+  $b1 = Add $b 1
+  $no = Add %rec 18
+  RegionStore i64x1 12 $b1 $no
+  $b2 = Add $b 2
+  RegionStore i64x1 12 $b2 %slen
+  $step = Add %slen 18
+  %rec = Add %rec $step
+  %k = Add %k 1
+  Br 0
+End
+End
+End 0
+
+# finish_so(ro): shared-object tail: hash, symbols, names, dynamic section, header, patches.
+# `ro` is the file offset of the rodata that follows the code.
+export func cg::finish_so 172
+proof auto rule=func_sig target=cg::finish_so lo=1 hi=i64 witness=i64
+func_region_effect func=cg::finish_so slots=0,1,2,3,4,10,12 pre=owned post=owned
+Func cg::finish_so
+local %n = 1
+local %k = 2
+local %h = 3
+local %s = 4
+local %t = 5
+local %d = 6
+local %ns = 7
+local %noff = 8
+local %j = 9
+local %len = 10
+local %src = 11
+local %wp = 12
+local %strsz = 13
+local %sx = 14
+local %shoff = 15
+%n = RegionLoad i64x1 2 G_SHNEXP
+%ns = Add %n 1
+_ = Call cg::pad(8)
+%h = Call cg::pos()
+_ = Call cg::e4(1)
+_ = Call cg::e4(%ns)
+$nl = Sub %ns 1
+_ = Call cg::e4($nl)
+%k = 0
+Block
+Loop
+  $hdone = CmpEq %k %ns
+  BrIf $hdone 1
+  $cm1 = Sub %k 1
+  $cz = CmpLt $cm1 0
+  If $cz
+    _ = Call cg::e4(0)
+  Else
+    _ = Call cg::e4($cm1)
+  End
+  %k = Add %k 1
+  Br 0
+End
+End
+_ = Call cg::pad(8)
+%s = Call cg::pos()
+_ = Call cg::e8(0)
+_ = Call cg::e8(0)
+_ = Call cg::e8(0)
+%k = 0
+%noff = 1
+Block
+Loop
+  $sdone = CmpEq %k %n
+  BrIf $sdone 1
+  $kb = Mul %k 3
+  %wp = RegionLoad i64x1 12 $kb
+  $kb2 = Add $kb 2
+  %len = RegionLoad i64x1 12 $kb2
+  _ = Call cg::e4(%noff)
+  _ = Call cg::eh(0x12, 1)
+  _ = Call cg::eh(0x000100, 3)
+  _ = Call cg::e8(%wp)
+  _ = Call cg::e8(0)
+  $lenp = Add %len 1
+  %noff = Add %noff $lenp
+  %k = Add %k 1
+  Br 0
+End
+End
+%t = Call cg::pos()
+_ = Call cg::e1(0)
+%k = 0
+Block
+Loop
+  $tdone = CmpEq %k %n
+  BrIf $tdone 1
+  $kb3 = Mul %k 3
+  $ka = Add $kb3 1
+  %src = RegionLoad i64x1 12 $ka
+  $kc = Add $kb3 2
+  %len = RegionLoad i64x1 12 $kc
+  %j = 0
+  Block
+  Loop
+    $jdone = CmpEq %j %len
+    BrIf $jdone 1
+    $sa = Add %src %j
+    $c = Call cg::in8($sa)
+    _ = Call cg::e1($c)
+    %j = Add %j 1
+    Br 0
+  End
+  End
+  _ = Call cg::e1(0)
+  %k = Add %k 1
+  Br 0
+End
+End
+$tend = Call cg::pos()
+%strsz = Sub $tend %t
+_ = Call cg::pad(8)
+%d = Call cg::pos()
+_ = Call cg::e8(4)
+_ = Call cg::e8(%h)
+_ = Call cg::e8(5)
+_ = Call cg::e8(%t)
+_ = Call cg::e8(6)
+_ = Call cg::e8(%s)
+_ = Call cg::e8(10)
+_ = Call cg::e8(%strsz)
+_ = Call cg::e8(11)
+_ = Call cg::e8(24)
+_ = Call cg::e8(0)
+_ = Call cg::e8(0)
+%n = RegionLoad i64x1 2 G_NCALL
+%k = 0
+Block
+Loop
+  $cdone = CmpEq %k %n
+  BrIf $cdone 1
+  $cb = Mul %k 2
+  $cat = RegionLoad i64x1 4 $cb
+  $cb1 = Add $cb 1
+  $cfid = RegionLoad i64x1 4 $cb1
+  $ctgt = Call cg::ft($cfid, 2)
+  _ = Call cg::patch($cat, $ctgt)
+  %k = Add %k 1
+  Br 0
+End
+End
+%n = RegionLoad i64x1 2 G_NTAB
+%k = 0
+Block
+Loop
+  $tdone2 = CmpEq %k %n
+  BrIf $tdone2 1
+  $tb3 = Mul %k 3
+  $tat = RegionLoad i64x1 10 $tb3
+  $tb31 = Add $tb3 1
+  $tfid = RegionLoad i64x1 10 $tb31
+  $tb32 = Add $tb3 2
+  $ttb = RegionLoad i64x1 10 $tb32
+  $ttgt = Call cg::ft($tfid, 2)
+  $trel = Sub $ttgt $ttb
+  _ = Call cg::w4at($tat, $trel)
+  %k = Add %k 1
+  Br 0
+End
+End
+$lp = RegionLoad i64x1 2 G_LEAPOS
+%sx = Call cg::pos()
+_ = Call cg::e1(0)
+_ = Call cg::eh(0x2E74657874, 5)
+_ = Call cg::e1(0)
+_ = Call cg::eh(0x2E68617368, 5)
+_ = Call cg::e1(0)
+_ = Call cg::eh(0x2E64796E73796D, 7)
+_ = Call cg::e1(0)
+_ = Call cg::eh(0x2E64796E737472, 7)
+_ = Call cg::e1(0)
+_ = Call cg::eh(0x2E64796E616D6963, 8)
+_ = Call cg::e1(0)
+_ = Call cg::eh(0x2E73687374, 5)
+_ = Call cg::eh(0x72746162, 4)
+_ = Call cg::e1(0)
+_ = Call cg::pad(8)
+%shoff = Call cg::pos()
+$tsz = Sub %0 264
+$hsz = Sub %s %h
+$ssz = Mul %ns 24
+_ = Call cg::e8(0)
+_ = Call cg::e8(0)
+_ = Call cg::e8(0)
+_ = Call cg::e8(0)
+_ = Call cg::e8(0)
+_ = Call cg::e8(0)
+_ = Call cg::e8(0)
+_ = Call cg::e8(0)
+_ = Call cg::e4(1)
+_ = Call cg::e4(1)
+_ = Call cg::e8(6)
+_ = Call cg::e8(264)
+_ = Call cg::e8(264)
+_ = Call cg::e8($tsz)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e8(16)
+_ = Call cg::e8(0)
+_ = Call cg::e4(7)
+_ = Call cg::e4(5)
+_ = Call cg::e8(2)
+_ = Call cg::e8(%h)
+_ = Call cg::e8(%h)
+_ = Call cg::e8($hsz)
+_ = Call cg::e4(3)
+_ = Call cg::e4(0)
+_ = Call cg::e8(8)
+_ = Call cg::e8(4)
+_ = Call cg::e4(13)
+_ = Call cg::e4(11)
+_ = Call cg::e8(2)
+_ = Call cg::e8(%s)
+_ = Call cg::e8(%s)
+_ = Call cg::e8($ssz)
+_ = Call cg::e4(4)
+_ = Call cg::e4(1)
+_ = Call cg::e8(8)
+_ = Call cg::e8(24)
+_ = Call cg::e4(21)
+_ = Call cg::e4(3)
+_ = Call cg::e8(2)
+_ = Call cg::e8(%t)
+_ = Call cg::e8(%t)
+_ = Call cg::e8(%strsz)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e8(1)
+_ = Call cg::e8(0)
+_ = Call cg::e4(29)
+_ = Call cg::e4(6)
+_ = Call cg::e8(3)
+_ = Call cg::e8(%d)
+_ = Call cg::e8(%d)
+_ = Call cg::e8(96)
+_ = Call cg::e4(4)
+_ = Call cg::e4(0)
+_ = Call cg::e8(8)
+_ = Call cg::e8(16)
+_ = Call cg::e4(38)
+_ = Call cg::e4(3)
+_ = Call cg::e8(0)
+_ = Call cg::e8(0)
+_ = Call cg::e8(%sx)
+_ = Call cg::e8(48)
+_ = Call cg::e4(0)
+_ = Call cg::e4(0)
+_ = Call cg::e8(1)
+_ = Call cg::e8(0)
+_ = Call cg::patch($lp, %0)
+$total = Call cg::pos()
+_ = Call cg::w8at(0, 0x00010102464C457F)
+_ = Call cg::w8at(8, 0)
+_ = Call cg::w8at(16, 0x00000001003E0003)
+_ = Call cg::w8at(24, 0)
+_ = Call cg::w8at(32, 64)
+_ = Call cg::w8at(40, %shoff)
+_ = Call cg::w8at(48, 0x0038004000000000)
+_ = Call cg::w8at(56, 0x400003)
+_ = Call cg::w8at(60, 0x60007)
+_ = Call cg::w8at(64, 0x0000000700000001)
+_ = Call cg::w8at(72, 0)
+_ = Call cg::w8at(80, 0)
+_ = Call cg::w8at(88, 0)
+_ = Call cg::w8at(96, $total)
+_ = Call cg::w8at(104, $total)
+_ = Call cg::w8at(112, 0x1000)
+_ = Call cg::w8at(120, 0x0000000600000002)
+_ = Call cg::w8at(128, %d)
+_ = Call cg::w8at(136, %d)
+_ = Call cg::w8at(144, %d)
+_ = Call cg::w8at(152, 96)
+_ = Call cg::w8at(160, 96)
+_ = Call cg::w8at(168, 8)
+_ = Call cg::w8at(176, 0x000000066474E551)
+_ = Call cg::w8at(184, 0)
+_ = Call cg::w8at(192, 0)
+_ = Call cg::w8at(200, 0)
+_ = Call cg::w8at(208, 0)
+_ = Call cg::w8at(216, 0)
+_ = Call cg::w8at(224, 16)
+End 0
+
 # main: .rl image on stdin, ELF executable on stdout
-export func cg::main 164
+export func cg::main 173
 proof auto rule=func_sig target=cg::main lo=0 hi=0 witness=i64
-func_region_effect func=cg::main slots=0,1,2,3,4,5,6,7,8,9,10,11 pre=owned post=owned
+func_region_effect func=cg::main slots=0,1,2,3,4,5,6,7,8,9,10,11,12 pre=owned post=owned
 $entry = Func cg::main
 local %nn = 0
 local %i = 1
@@ -6037,6 +6635,23 @@ Else
 End
 $isdyn1 = RegionLoad i64x1 2 G_DYNMODE
 $isdyn2 = CmpEq $isdyn1 1
+# an export table (in32(52) > 0) makes a shared object
+$exl = Call cg::in32(52)
+$shp = CmpLt 0 $exl
+$shi = Cast i64x1 $shp
+RegionStore i64x1 2 G_SHARED $shi
+If $shp
+  $shd = MaskAnd $shp $isdyn2
+  If $shd
+    _ = Call cg::bad_shape(40)
+  End
+  RegionStore i64x1 2 G_CODESTART SH_HDRSZ
+  $exo = Add $ffoff $ffl
+  RegionStore i64x1 2 G_SHEXO $exo
+  $x6 = Add $exo 6
+  $cnt = Call cg::in16($x6)
+  RegionStore i64x1 2 G_SHNEXP $cnt
+End
 RegionStore i64x1 2 G_OUT $out
 RegionStore i64x1 2 G_PCA -1
 $cap_lo = Call cg::in32(16)
@@ -6046,6 +6661,10 @@ $capm = BitOr $cap_lo $cap_sh
 RegionStore i64x1 2 G_CAP $capm
 $col = Call cg::c_is()
 $colm = CmpEq $col 1
+$shc = MaskAnd $shp $colm
+If $shc
+  _ = Call cg::bad_shape(42)
+End
 If $colm
   _ = Call cg::c_main()
   $ctotal = Call cg::pos()
@@ -6079,6 +6698,27 @@ $is_fm = CmpEq %fm 1
 If $is_fm
   _ = Call cg::scan_windows()
 End
+$shnofm = MaskNot $is_fm
+$shb = MaskAnd $shp $shnofm
+If $shb
+  _ = Call cg::bad_shape(30)
+End
+local %rs = 8
+%rs = 0
+Block
+Loop
+$rdone = CmpEq %rs 64
+BrIf $rdone 1
+$rpres = Call cg::rd(%rs, 0)
+$rhas = CmpEq $rpres 1
+$rbad = MaskAnd $rhas $shp
+If $rbad
+  _ = Call cg::bad_shape(31)
+End
+%rs = Add %rs 1
+Br 0
+End
+End
 %i = 0
 Block
 Loop
@@ -6090,7 +6730,14 @@ _ = Call cg::e1(0)
 Br 0
 End
 End
-_ = Call cg::start()
+If $shp
+  _ = Call cg::sh_epi()
+  _ = Call cg::sh_init()
+End
+$shnot = MaskNot $shp
+If $shnot
+  _ = Call cg::start()
+End
 $plain = MaskNot $is_fm
 If $plain
   $mp = Call cg::pos()
@@ -6115,6 +6762,9 @@ _ = Call cg::node(%i)
 %i = Add %i 1
 Br 0
 End
+End
+If $shp
+  _ = Call cg::sh_emit()
 End
 If $plain
   _ = Call cg::ldn(RAX, $out)
@@ -6144,7 +6794,12 @@ End
 If $isdyn2
   _ = Call cg::ffi_emit(%ro)
 End
-_ = Call cg::finish(%code_end, %ro)
+If $shnot
+  _ = Call cg::finish(%code_end, %ro)
+End
+If $shp
+  _ = Call cg::finish_so(%ro)
+End
 $total = Call cg::pos()
 _ = SysWrite 1 1 0 $total
 SysExit 0
