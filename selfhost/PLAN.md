@@ -20,6 +20,14 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
 - CI: pushing a branch to GitHub is approved, to run `ubuntu-24.04-arm`, `macos-latest` and
   `windows-latest` runners. The branch name and commits are reported before each push.
 
+## Scope (owner decision, 2026-12-18): compiler first
+
+- The M9 gate covers the compiler only: front end (`.rul` parse, `.rl` pack), verifier, all backends (x86_64, AArch64, Mach-O, PE, shared libraries), runtime needed by compiled programs (sockets, channels, tasks, FFI), Tier 0 oracle used by `rul run`, the optimizer (`optimize`, `-O`), and the commands `check`, `build`, `run`.
+- Moved OUT of the M9 gate to a separate "tools track" (runs after M9): WP-tools (inspect, graph, trace, autotune, decompile), WP-mcp (MCP server), WP-issue (report-issue), WP-bench (benchmarks), and the commands `link`, `new`, `version` of WP-cli. Their goldens and check scripts stay in the repo; their Rust source is not deleted by M9 until the tools track is decided (see "Open decision" below).
+- Lint (`lint_program`) depends on decompile, so it moves to the tools track too.
+- WP-tests converts only the tests that cover the compiler. Tests for tools move with them.
+- Open decision for the owner: M9 deletes the compiler Rust only. The tool Rust (`src/mcp.rs`, `src/issue_report.rs`, `src/bin/rul_bench.rs`, the decompile part of `src/transpiler.rs`) is kept in a frozen crate until the tools track is done or dropped by a recorded decision. Confirm or change this before M9.
+
 ## Layers
 
 1. **Platform-neutral front end** (`asm`, `vfy`, reader). Shared by all targets. Needs: f64
@@ -131,11 +139,11 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   | WP-tier0 | engine.rs (Tier 0 interpreter part) | Tier 0 oracle used by `rul run` and tests |
   | WP-front | transpiler.rs (9,633), bytecode.rs (4,135) | `.rul` parse and `.rl` pack; asm/reader exist, finish gaps |
   | WP-opt | optimizer.rs (3,547) | `optimize`, `-O` |
-  | WP-tools | inspect, decompile, graph, trace, autotune (lib.rs and bin parts) | developer CLI |
+  | WP-tools | inspect, decompile, graph, trace, autotune (lib.rs and bin parts) | developer CLI — **tools track, after M9** |
   | WP-cli | src/bin/rul.rs, lib.rs (5,644) | command dispatch: check, build, run, link, new, version |
-  | WP-mcp | mcp.rs (3,233), mcp_catalog.rs, src/bin/rul_mcp.rs | MCP server |
-  | WP-bench | src/bin/rul_bench.rs, perf harness | benchmarks (after the rest) |
-  | WP-issue | issue_report.rs (4,366) | report-issue (network; use Rul net caps) |
+  | WP-mcp | mcp.rs (3,233), mcp_catalog.rs, src/bin/rul_mcp.rs | MCP server — **tools track, after M9** |
+  | WP-bench | src/bin/rul_bench.rs, perf harness | benchmarks (after the rest) — **tools track, after M9** |
+  | WP-issue | issue_report.rs (4,366) | report-issue (network; use Rul net caps) — **tools track, after M9** |
   | WP-tests | src/*_tests.rs (70,411), tests/*.rs (5,667), kani_proofs.rs, fuzz_harness.rs | converted to golden or check scripts; each behaviour kept |
   | WP-wasm | (new) | wasm backend, W track above |
 
@@ -194,12 +202,12 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   | Run | Branch @ commit | Commits not in final-pr3 | Worktree | State |
   |---|---|---|---|---|
   | M4 AArch64 | m4-track @ 8c440c1 | 0 | removed | all in final-pr3 |
-  | WP-issue | wp-issue2 @ d953275 | 4 (f5f2934..d953275) | rul-wt/issue2 kept | NOT merged; P5 |
+  | WP-issue | wp-issue2 @ d953275 | 4 (f5f2934..d953275) | rul-wt/issue2 kept | NOT merged; P5 — **tools track, after M9** |
   | WP-opt | wp-opt2 @ b18a83e | 0 | rul-wt/opt2 kept | in final-pr3; worktree has uncommitted changes |
   | M8 runtime | m8-runtime @ b59d2f5 | 7 (a5219b8..b59d2f5) | rul-wt/m8 kept | NOT merged; P3 |
-  | WP-tools | wp-tools / m8b-wp @ 97beb2e | 0 | removed | in final-pr3 |
+  | WP-tools | wp-tools / m8b-wp @ 97beb2e | 0 | removed | in final-pr3 — **tools track, after M9** |
   | M6 Windows | m56-platforms @ 6a839bc | 4 (fd05c9d, d0377f5, 1bdb0e3, 6a839bc) | rul-wt/m56 kept | NOT merged; P2 |
-  | WP-mcp | m8b-mcp @ 1ca230a | 0 | rul-wt/m8b-mcp kept | in final-pr3; worktree has 6 uncommitted paths |
+  | WP-mcp | m8b-mcp @ 1ca230a | 0 | rul-wt/m8b-mcp kept | in final-pr3; worktree has 6 uncommitted paths — **tools track, after M9** |
   | M7 shared | m7-shared | 12 | rul-wt/m7 | not touched (another agent) |
 
   Worktrees removed (all commits reachable from final-pr3 and no uncommitted changes): arm, ci, cli,
