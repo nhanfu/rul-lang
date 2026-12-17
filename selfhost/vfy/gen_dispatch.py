@@ -58,6 +58,17 @@ rows = [
  ("CmpEq $op 0x75", "%e = Call vf::s_fd1(0)"),
  ("CmpEq $op 0x76", "%e = Call vf::s_stat()"),
  ("CmpEq $op 0x77", "%e = Call vf::s_fd1(1)"),
+ ("RANGE 0x79 0x7A", "%e = Call vf::s_sock()"),
+ ("CmpEq $op 0x7B", "%e = Call vf::s_bind(0)"),
+ ("CmpEq $op 0x7E", "%e = Call vf::s_bind(1)"),
+ ("CmpEq $op 0x7F", "%e = Call vf::s_bind(2)"),
+ ("CmpEq $op 0x7C", "%e = Call vf::s_listen()"),
+ ("CmpEq $op 0x7D", "%e = Call vf::s_accept()"),
+ ("CmpEq $op 0x80", "%e = Call vf::s_sendrecv(0)"),
+ ("CmpEq $op 0x81", "%e = Call vf::s_sendrecv(1)"),
+ ("CmpEq $op 0x82", "%e = Call vf::s_epc()"),
+ ("CmpEq $op 0x83", "%e = Call vf::s_epctl()"),
+ ("CmpEq $op 0x84", "%e = Call vf::s_epw()"),
 ]
 out = ["# dispatch(): run the semantics of the current node; returns its element type (0: void)",
        "Func vf::dispatch  # (0)", "local %e = 0", "$op = RegionLoad i64x1 2 G_OP"]

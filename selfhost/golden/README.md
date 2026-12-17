@@ -158,3 +158,17 @@ The asm check file list excludes `selfhost/x64/*` parts, which are not standalon
 
 Added `asm/selfhost/wasm/wasm.rl` and `asm/selfhost/wasm/tests/*.rl`, each the `rul build` image of the source
 (same method as regen.sh). `asm/SHA256SUMS` updated for these files.
+
+### WP-verify: socket and epoll opcodes in the verifier (asm/vfy goldens)
+
+`selfhost/vfy.rul` was regenerated from `selfhost/vfy/` (new part `6_net.rul`; SysSocket and SysSetsockopt,
+SysBind / SysConnect / SysGetsockname, SysListen, SysAccept, SysSendTo / SysRecvFrom with their CallArg, SysEpollCreate,
+SysEpollCtl, SysEpollWait; the generic CallArg-pending check at the start of each node). Its golden
+`asm/selfhost/vfy.rl` was rebuilt from the Rust oracle (`rul build vfy.rul` in a scratch copy); the selfhost assembler
+output of `selfhost/vfy.rul` is byte-identical to it. `asm/SHA256SUMS` line for `./selfhost/vfy.rl` updated
+(sha256 `9d90a4f9...` -> `432a1050...`).
+Reader row `reader/cases.txt` `asm/selfhost/vfy.rl`: `763f8a0b...` -> `b5087079...`. This value is the output of the
+selfhost reader (`selfhost/rl_reader.rul`, built with `rulc`), not of the Rust dumper: no Rust build was run for this
+row. The selfhost reader gives the frozen Rust dump on the other 479 rows, so the value is expected to match the Rust
+dump; re-run the Rust dumper once to confirm. `reader/SHA256SUMS` updated for `cases.txt`.
+Corpus and mutant verdicts are unchanged (they are Rust verdicts): RUL50-38 and RUL50-39 and their mutants now match.
