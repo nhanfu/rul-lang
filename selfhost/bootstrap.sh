@@ -37,16 +37,19 @@ done
 for t in asm vfy x64 hdr; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
 cat > "$O/rulc" <<'SH'
 #!/bin/sh
-# rulc prog.rul out: compile a Rul program to an x86_64 Linux executable
-# (assemble, verify, generate code; stops at the first step that fails)
+# rulc [--shared] prog.rul out: compile a Rul program to an x86_64 Linux executable
+# (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
+# object from the export table, as `rul build --shared` does; without it the program is an executable.
 set -e
 D=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp)
 V=$(mktemp)
 trap 'rm -f "$T" "$V"' EXIT
+SH=
+if [ "$1" = --shared ]; then SH=--shared; shift; fi
 "$D/asm" < "$1" > "$T"
-"$D/vfy" < "$T" > "$V"
-"$D/x64" < "$V" > "$2"
+"$D/vfy" $SH < "$T" > "$V"
+"$D/x64" $SH < "$V" > "$2"
 chmod +x "$2"
 SH
 chmod +x "$O/rulc"
