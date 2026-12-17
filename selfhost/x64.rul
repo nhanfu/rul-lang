@@ -16,7 +16,7 @@
 # (start, end, code offset per function id), 4 = call patches (code pos, function id),
 # 5 = control stack (6 words per open Block/Loop/If), 6 = pending forward jumps
 # (code pos, next), 7 = region declarations of the compiled program (5 words per slot),
-# 8 = stderr message buffer.
+# 8 = stderr message buffer, 9 = CallIndirect table patches (code pos, function id, table base).
 
 cap STDIO|DIVERGE
 default fg=0 pol=l1
@@ -30,6 +30,7 @@ proof 6 rule=region_decl target=5 lo=0 hi=393216 witness=i64:plain
 proof 7 rule=region_decl target=6 lo=0 hi=8388608 witness=i64:plain
 proof 8 rule=region_decl target=7 lo=320 hi=320 witness=i64:plain
 proof 9 rule=region_decl target=8 lo=0 hi=256 witness=u8:plain
+proof 10 rule=region_decl target=9 lo=0 hi=8388608 witness=i64:plain
 
 # globals (region 2)
 const G_POS = 0
@@ -63,6 +64,7 @@ const G_RODATA = 27
 const G_RTSYS = 28
 const G_CAP = 29
 const G_VFD = 30
+const G_NTAB = 31
 
 # x86_64 registers
 const RAX = 0
@@ -123,6 +125,7 @@ const OP_RETURN = 0x58
 const OP_CALL = 0x59
 const OP_CALLARG = 0x5A
 const OP_BRTABLE = 0x5B
+const OP_CALLIND = 0x5C
 const OP_RNEW = 0x60
 const OP_RGROW = 0x61
 const OP_RLEN = 0x62
@@ -1903,10 +1906,149 @@ End
 _ = Call cg::patch_here(%pdef)
 _ = Call cg::g_br(%def)
 End 0
+
+# ct_proof(id): proof index of the CallTable proof (rule 12) of call_table `id`
+export func cg::ct_proof 80
+proof auto rule=func_sig target=cg::ct_proof lo=1 hi=i64 witness=i64
+func_region_effect func=cg::ct_proof slots=0,2 pre=owned post=owned
+Func cg::ct_proof
+local %k = 1
+local %np = 2
+local %r = 3
+%r = 0
+%k = 0
+%np = RegionLoad i64x1 2 G_NP
+Block
+Loop
+$done = CmpEq %k %np
+BrIf $done 1
+$rule = Call cg::pf(%k, 0)
+$isc = CmpEq $rule 12
+If $isc
+  $t = Call cg::pf(%k, 1)
+  $hit = CmpEq $t %0
+  If $hit
+    %r = %k
+  End
+End
+%k = Add %k 1
+Br 0
+End
+End
+End %r
+
+# tab_add(at, fid, base): remember that the rel32 at `at` must hold function `fid` minus table base `base`
+export func cg::tab_add 81
+proof auto rule=func_sig target=cg::tab_add lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=cg::tab_add slots=2,9 pre=owned post=owned
+Func cg::tab_add
+local %k = 3
+local %need = 4
+local %len = 5
+local %b = 6
+%k = RegionLoad i64x1 2 G_NTAB
+%b = Mul %k 3
+%need = Add %b 3
+%len = RegionLen 9
+$short = CmpLt %len %need
+If $short
+  $g = Sub %need %len
+  _ = RegionGrow 9 $g
+End
+RegionStore i64x1 9 %b %0
+$b1 = Add %b 1
+RegionStore i64x1 9 $b1 %1
+$b2 = Add %b 2
+RegionStore i64x1 9 $b2 %2
+$k1 = Add %k 1
+RegionStore i64x1 2 G_NTAB $k1
+End 0
+
+# g_callind(i, r): CallIndirect; a = table | index << 16, b = arg0 | arg1 << 16 (args as g_call).
+# Index check traps 76. The table (one i32 per entry) follows the call, jumped over.
+export func cg::g_callind 82
+proof auto rule=func_sig target=cg::g_callind lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::g_callind slots=0,1,2,4,9 pre=owned post=owned
+Func cg::g_callind
+local %pca = 2
+local %k = 3
+local %cnt = 4
+local %base = 5
+local %lea = 6
+local %tb = 7
+local %j = 8
+local %jo = 9
+local %dp = 10
+local %dv = 11
+$ta = Call cg::na(%0)
+$tid = BitAnd $ta 0xFFFF
+$ix = ShrU $ta 16
+$b = Call cg::nb(%0)
+$a0 = BitAnd $b 0xFFFF
+$a1 = ShrU $b 16
+$h0 = CmpLt $a0 0xFFFF
+If $h0
+  _ = Call cg::ldn(RDI, $a0)
+End
+$h1 = CmpLt $a1 0xFFFF
+If $h1
+  _ = Call cg::ldn(RSI, $a1)
+End
+%pca = RegionLoad i64x1 2 G_PCA
+$hp = CmpLt -1 %pca
+If $hp
+  $ca = Call cg::na(%pca)
+  _ = Call cg::ldn(RDX, $ca)
+  $cb = Call cg::nb(%pca)
+  $h3 = CmpLt $cb 0xFFFF
+  If $h3
+    _ = Call cg::ldn(RCX, $cb)
+  End
+  RegionStore i64x1 2 G_PCA -1
+End
+%k = Call cg::ct_proof($tid)
+%cnt = Call cg::pf(%k, 3)
+%base = Call cg::pf(%k, 2)
+$cdo = RegionLoad i64x1 2 G_CDOFF
+%base = Add $cdo %base
+_ = Call cg::ldn(RAX, $ix)
+_ = Call cg::eh(0x483D, 2)
+_ = Call cg::e4(%cnt)
+_ = Call cg::trap_if(0x83, 76)
+%lea = Call cg::pos()
+_ = Call cg::eh(0x4C8D1D, 3)
+_ = Call cg::e4(0)
+_ = Call cg::eh(0x49630483, 4)
+_ = Call cg::eh(0x4901C3, 3)
+_ = Call cg::eh(0x41FFD3, 3)
+%jo = Call cg::jmp()
+%tb = Call cg::pos()
+%dp = Add %lea 3
+%dv = Sub %tb %lea
+%dv = Sub %dv 7
+_ = Call cg::w4at(%dp, %dv)
+%j = 0
+Block
+Loop
+$jd = CmpEq %j %cnt
+BrIf $jd 1
+$o = Mul %j 4
+$ia = Add %base $o
+$fid = Call cg::in32($ia)
+$ep = Call cg::pos()
+_ = Call cg::e4(0)
+_ = Call cg::tab_add($ep, $fid, %tb)
+%j = Add %j 1
+Br 0
+End
+End
+_ = Call cg::patch_here(%jo)
+_ = Call cg::stn(RAX, %1)
+End 0
 # ---------------------------------------------------------------- syscall runtime routines
 
 # eblob(off, len): append constant data bytes to the code
-export func cg::eblob 80
+export func cg::eblob 83
 proof auto rule=func_sig target=cg::eblob lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::eblob slots=1,2 pre=owned post=owned
 Func cg::eblob
@@ -1927,7 +2069,7 @@ End
 End 0
 
 # sarg(k, rel): store the value of function-relative node `rel` in runtime argument `k`
-export func cg::sarg 81
+export func cg::sarg 84
 proof auto rule=func_sig target=cg::sarg lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::sarg slots=1,2 pre=owned post=owned
 Func cg::sarg
@@ -1938,7 +2080,7 @@ _ = Call cg::stg(RAX, $d)
 End 0
 
 # sargi(k, v): store the constant `v` in runtime argument `k`
-export func cg::sargi 82
+export func cg::sargi 85
 proof auto rule=func_sig target=cg::sargi lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::sargi slots=1,2 pre=owned post=owned
 Func cg::sargi
@@ -1949,7 +2091,7 @@ _ = Call cg::stg(RAX, $d)
 End 0
 
 # g_sys(i, r, op): file, stdio and clock syscalls through the runtime routines (selfhost/rt/sys.S)
-export func cg::g_sys 83
+export func cg::g_sys 86
 proof auto rule=func_sig target=cg::g_sys lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::g_sys slots=0,1,2,7,8 pre=owned post=owned
 Func cg::g_sys
@@ -2055,7 +2197,7 @@ _ = Call cg::stn(RAX, %1)
 End 0
 
 # is_bin(op): opcodes handled by g_bin
-export func cg::is_bin 84
+export func cg::is_bin 87
 proof auto rule=func_sig target=cg::is_bin lo=1 hi=i64 witness=i64
 func_region_effect func=cg::is_bin slot=none pre=owned post=owned
 Func cg::is_bin
@@ -2088,9 +2230,9 @@ End
 End %r
 
 # node(i): generate code for absolute node `i`
-export func cg::node 85
+export func cg::node 88
 proof auto rule=func_sig target=cg::node lo=1 hi=i64 witness=i64
-func_region_effect func=cg::node slots=0,1,2,3,4,5,6,7,8 pre=owned post=owned
+func_region_effect func=cg::node slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
 Func cg::node
 local %op = 1
 local %r = 2
@@ -2299,6 +2441,11 @@ If $is_brt
   _ = Call cg::g_brtable(%0)
   %done = 1
 End
+$is_callind = CmpEq %op OP_CALLIND
+If $is_callind
+  _ = Call cg::g_callind(%0, %r)
+  %done = 1
+End
 $missing = CmpEq %done 0
 If $missing
   _ = Call cg::unsupported(%op, %0)
@@ -2308,7 +2455,7 @@ End 0
 # ---------------------------------------------------------------- program entry and ELF
 
 # mmap(size, flags): emit an anonymous read/write mmap of `size` bytes; result in rax, trap 74
-export func cg::mmap 86
+export func cg::mmap 89
 proof auto rule=func_sig target=cg::mmap lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::mmap slots=1,2 pre=owned post=owned
 Func cg::mmap
@@ -2327,7 +2474,7 @@ End 0
 
 # start(): the `_start` runtime: runtime block, stack, constant base, regions, stdin
 # input, call of the entry function, result output, exit 0
-export func cg::start 87
+export func cg::start 90
 proof auto rule=func_sig target=cg::start lo=0 hi=0 witness=i64
 func_region_effect func=cg::start slots=1,2,7,8 pre=owned post=owned
 Func cg::start
@@ -2471,7 +2618,7 @@ _ = Call cg::eblob(K_RTSYS.off, K_RTSYS.len)
 End 0
 
 # pad(align): append zero bytes up to a multiple of `align`
-export func cg::pad 88
+export func cg::pad 91
 proof auto rule=func_sig target=cg::pad lo=1 hi=i64 witness=i64
 func_region_effect func=cg::pad slots=1,2 pre=owned post=owned
 Func cg::pad
@@ -2489,9 +2636,9 @@ End
 End 0
 
 # finish(code_end, rodata): ELF header, program headers, call and entry patches
-export func cg::finish 89
+export func cg::finish 92
 proof auto rule=func_sig target=cg::finish lo=2 hi=i64,i64 witness=i64
-func_region_effect func=cg::finish slots=0,1,2,3,4,8 pre=owned post=owned
+func_region_effect func=cg::finish slots=0,1,2,3,4,8,9 pre=owned post=owned
 Func cg::finish
 local %cl = 2
 local %k = 3
@@ -2546,6 +2693,25 @@ _ = Call cg::patch($at, $tgt)
 Br 0
 End
 End
+%n = RegionLoad i64x1 2 G_NTAB
+%k = 0
+Block
+Loop
+$tdone = CmpEq %k %n
+BrIf $tdone 1
+$tb3 = Mul %k 3
+$tat = RegionLoad i64x1 9 $tb3
+$tb31 = Add $tb3 1
+$tfid = RegionLoad i64x1 9 $tb31
+$tb32 = Add $tb3 2
+$ttb = RegionLoad i64x1 9 $tb32
+$ttgt = Call cg::ft($tfid, 2)
+$trel = Sub $ttgt $ttb
+_ = Call cg::w4at($tat, $trel)
+%k = Add %k 1
+Br 0
+End
+End
 $fm = RegionLoad i64x1 2 G_FUNCMODE
 $ep = RegionLoad i64x1 2 G_ENTRY
 $is_fm = CmpEq $fm 1
@@ -2567,9 +2733,9 @@ End
 End 0
 
 # main: .rl image on stdin, ELF executable on stdout
-export func cg::main 90
+export func cg::main 93
 proof auto rule=func_sig target=cg::main lo=0 hi=0 witness=i64
-func_region_effect func=cg::main slots=0,1,2,3,4,5,6,7,8 pre=owned post=owned
+func_region_effect func=cg::main slots=0,1,2,3,4,5,6,7,8,9 pre=owned post=owned
 $entry = Func cg::main
 local %nn = 0
 local %i = 1

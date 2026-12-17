@@ -119,3 +119,9 @@ image computed with the Rust reader dumper (scratch crate outside the repo). Onl
 and `selfhost/tests/m3-x64/br_table_loop.rul` (BrTable back-edge to an unbounded Loop, default to the Loop),
 five argument sets each. Their `x64/out/selfhost/tests/m3-x64/` files are the stdout and stderr of the Rust AOT
 binary (`rul build`, then run, as in `regen.sh`). `x64/SHA256SUMS` was regenerated; no existing row or file changed.
+
+### M3 x64: CallIndirect tests
+
+`x64/cases.txt` gained rows for `selfhost/tests/m3-x64/call_indirect.rul` (two call_table targets chosen by
+`SysArgc & 1`) and `selfhost/tests/m3-x64/call_indirect_oob.rul` (index `SysArgc`, out of range for 2 and more
+arguments: exit 76). Outputs are from the Rust AOT binary as above. `x64/SHA256SUMS` regenerated; no existing row changed.
