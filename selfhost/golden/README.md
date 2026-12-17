@@ -291,3 +291,13 @@ binaries (`rul build` and run on this machine), not from the Rust AArch64 binary
 names as the source of truth. The CI runner `ubuntu-24.04-arm` must rebuild each program with
 `rul build --target aarch64 -o <bin>`, run it, and compare with these files; a difference there
 replaces the golden with the AArch64 output (and is a finding, not a golden update).
+
+### golden refresh after the merge of the work packages
+
+The merged sources changed some images without refreshing their goldens, so the checks disagreed. Refreshed from
+the Rust oracle (`rul build`, `rul optimize`, `rul graph`, `rul inspect`), overwriting only files that differed:
+- `asm/selfhost/x64.rl` (from `selfhost/x64.rul`, changed by the x64 arena work) and its reader row in `reader/cases.txt`.
+- `opt/out/corpus/` for 41 images (vfy.rl, x64.rl, wasm.rl and the wasm tests whose goldens changed).
+- `tools/graph/{json,dot,mermaid}/` for the same 41 images, `tools/inspect/` for the same 41 images.
+`SHA256SUMS` updated for `asm/selfhost/x64.rl` only. Checks after the refresh: asm 0 diff, opt 0 diff, graph 0 diff,
+inspect 0 diff, reader 480 same.
