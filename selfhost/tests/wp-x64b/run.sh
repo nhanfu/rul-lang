@@ -1,6 +1,7 @@
 #!/bin/sh
 # selfhost/tests/wp-x64b/run.sh FILE.rul...: compile each program with selfhost/build (asm, vfy, x64)
-# and run it with the arguments in FILE.args (one line, paths relative to this directory);
+# and run it with the arguments in FILE.args (one line, paths relative to this directory) and
+# stdin from FILE.stdin when present;
 # stdout must equal FILE.out and the exit code FILE.code (both from the Rust oracle).
 # Usage: env PATH=/usr/bin:/bin sh selfhost/tests/wp-x64b/run.sh selfhost/tests/wp-x64b/*.rul
 # No file argument is a failure.
@@ -19,7 +20,8 @@ for f in "$@"; do
   fi
   chmod +x "$T/$name/p"
   args=$(cat "$dir/$name.args" 2>/dev/null)
-  (cd "$dir" && timeout 20 "$T/$name/p" $args < /dev/null > "$T/$name/out" 2> "$T/$name/serr"); got=$?
+  in=/dev/null; [ -f "$dir/$name.stdin" ] && in="$dir/$name.stdin"
+  (cd "$dir" && timeout 20 "$T/$name/p" $args < "$in" > "$T/$name/out" 2> "$T/$name/serr"); got=$?
   want=$(cat "$dir/$name.code")
   if [ "$got" = "$want" ] && cmp -s "$T/$name/out" "$dir/$name.out"; then
     same=$((same+1))
