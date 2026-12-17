@@ -8,11 +8,14 @@
 # may go forward), and adds `%x = 0` after every `local %x = N` (the verifier wants every
 # local written on every path before a read). The generated vfy.rul is checked in, so a
 # bootstrap needs neither this script nor Python.
-import glob, os, re
+import glob, os, re, sys
 
 D = os.path.dirname(os.path.abspath(__file__))
 parts = sorted(glob.glob(os.path.join(D, '[1-9]_*.rul')))
 body = ''.join(open(p).read() for p in parts)
+sys.path.insert(0, D)
+from gen_dispatch import dispatch
+body = body.replace('@dispatch\n', dispatch() + '\n')
 body = re.sub(r'^(local (%[a-z0-9_]+) = [0-9]+)$', r'\1\n\2 = 0', body, flags=re.M)
 
 def esc(bs):
