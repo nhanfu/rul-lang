@@ -12,8 +12,9 @@
 #      pipe and calls _exit(127). The parent reads the pipe (end of file: the exec worked), reaps
 #      the child with waitpid(2), reads the first 65536 bytes of T/o and T/e (decoded like
 #      String::from_utf8_lossy) and removes T.
+# Word 2373 = the length of argv[0] (the program).
 # Results: word 2222 = status (0..255 the exit code, -1 the spawn failed with errno in word 2300,
-# -3 a signal stopped it), 2223/2224 stdout, 2225/2226 stderr.
+# -3 a signal stopped it), 2223/2224 stdout, 2225/2226 stderr, 2370 the full size of stdout.
 # Region 3 also holds a path area from PATHO (word 2221 = its length) for T and its files, the
 # directory and /dev/null. The address of region 3 comes from memchr(3) on its first byte.
 
@@ -170,6 +171,11 @@ If $hn
   _ = Call rl::p_byte(47)
   _ = Call rl::p_byte(%name)
 End
+# name `s` is the reproducer T/s.rul (the driver picks .rul by the extension)
+$hs = CmpEq %name 115
+If $hs
+  _ = Call rl::p_const(K_DOTRUL.off, K_DOTRUL.len)
+End
 $n = RegionLoad i64x1 2 2221
 _ = Call rl::p_byte(0)
 End $n
@@ -252,7 +258,7 @@ $f = Add %fd 0
 $r = FfiCall i64x1 a=18 b=$f c=none d=none
 End $r
 
-# t_remove(): remove T/b, T/o, T/e and the directory T (each one only when it is there)
+# t_remove(): remove T/b, T/o, T/e, T/s.rul and the directory T (each one only when it is there)
 Func rl::t_remove
 $nb = Call rl::p_file(98)
 _ = Call rl::f_unlink($nb)
@@ -260,6 +266,8 @@ $no = Call rl::p_file(111)
 _ = Call rl::f_unlink($no)
 $ne = Call rl::p_file(101)
 _ = Call rl::f_unlink($ne)
+$ns = Call rl::p_file(115)
+_ = Call rl::f_unlink($ns)
 $nt = Call rl::p_file(0)
 _ = Call rl::f_rmdir($nt)
 End 0
@@ -287,14 +295,28 @@ End 0
 Func rl::pr_body
 local %off = 0
 local %len = 1
-local %done = 2
-local %w = 3
+_ = Call rl::pr_wfile(98, %off, %len)
+$failed = RegionLoad i64x1 2 2235
+$ok = CmpEq $failed 0
+If $ok
+  RegionStore i64x1 2 2234 1
+End
+End 0
+
+# pr_wfile(name, off, len): write heap[off, off+len) to the new file T/<name> (word 2235 = 1 when
+# that fails)
+Func rl::pr_wfile
+local %name = 0
+local %off = 1
+local %len = 2
+local %done = 3
+local %w = 4
 $failed = RegionLoad i64x1 2 2235
 $fm = CmpEq $failed 1
 If $fm
   Return 0
 End
-$pl = Call rl::p_file(98)
+$pl = Call rl::p_file(%name)
 $fd = Call rl::f_open($pl, 193)
 $bad = CmpLt $fd 0
 If $bad
@@ -320,7 +342,6 @@ Br 0
 End
 End
 _ = SysClose $fd
-RegionStore i64x1 2 2234 1
 End 0
 
 # a_start(): start the next argument string at the end of the argument buffer (at most 18)
@@ -346,6 +367,7 @@ local %ko = 0
 local %kl = 1
 RegionStore i64x1 2 2230 %ko
 RegionStore i64x1 2 2231 %kl
+RegionStore i64x1 2 2373 %kl
 _ = Call rl::c_reset()
 RegionStore i64x1 2 2309 0
 _ = Call rl::a_start()
@@ -632,7 +654,7 @@ If $hasdir
     _ = Call rl::child_fail(%wfd)
   End
 End
-$kl = RegionLoad i64x1 2 2231
+$kl = RegionLoad i64x1 2 2373
 $pl = Add $kl 1
 $argc = RegionLoad i64x1 2 2309
 $ac = Add $argc 1
@@ -807,6 +829,8 @@ $eo = RegionLoad i64x1 2 120
 $el = RegionLoad i64x1 2 121
 RegionStore i64x1 2 2225 $eo
 RegionStore i64x1 2 2226 $el
+$osz = Call rl::t_size(111)
+RegionStore i64x1 2 2370 $osz
 _ = Call rl::t_remove()
 End 0
 
@@ -882,3 +906,36 @@ End
 _ = Call rl::app_heap(%do, %dl)
 $rv = Add $s 0
 End $rv
+
+# t_size(name): the size of T/<name byte> (stat(2)), or -1 when it is not there
+Func rl::t_size
+local %name = 0
+$pl = Call rl::p_file(%name)
+$z = Add PATHO 0
+$fl = Add 0 0
+$dir = Add -100 0
+$out = Add 2240 0
+RegionStore i64x1 2 2240 -1
+node $ca = CallArg i64x1 a=$z b=$pl c=$fl
+node $sp = SysStat i64x1 a=$dir b=3 c=2 d=$out
+$ok = CmpEq $sp 0
+$sz = RegionLoad i64x1 2 2240
+If $ok
+  Return $sz
+End
+$m1 = Sub 0 1
+End $m1
+
+# pr_prog_h(off, len): start the argument list with the program heap[off, off+len)
+Func rl::pr_prog_h
+local %off = 0
+local %len = 1
+RegionStore i64x1 2 2230 K_RUL.off
+RegionStore i64x1 2 2231 K_RUL.len
+RegionStore i64x1 2 2373 %len
+_ = Call rl::c_reset()
+RegionStore i64x1 2 2309 0
+_ = Call rl::a_start()
+_ = Call rl::c_heap(%off, %len)
+_ = Call rl::c_byte(0)
+End 0

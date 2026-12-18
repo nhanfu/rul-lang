@@ -36,7 +36,28 @@ directory; the parent waits with `waitpid()` and reads them back (see `parts/70_
 reported as a signal, as Rust does. Descriptors for the child come from `open()` (FFI), because
 `SysOpenAt` gives a handle of the runtime's own that `dup2()` cannot use.
 
+## The reproducer (`--file`)
+
+A path whose extension is `rl` (like Rust's `Path::extension`, any case) is an `rl_path`; any other
+path is read at once like `read_bounded_rul_file` (at most 32768 bytes, UTF-8, with Rust's error
+texts). The port has no assembler, loader or decompiler of its own, so it runs the Rul driver
+`rul` that sits next to it (the directory of `/proc/self/exe`), the same way as `git` (no shell):
+
+- `.rul` text: written to the private temp directory as `s.rul`; `rul inspect` prints the graph
+  hash when the text assembles (with no hash the fingerprint uses the text, as in Rust).
+- `.rl` file: `rul decompile` gives `program_to_rul` (over 32768 bytes is `BODY_TOO_LARGE`) and
+  `rul inspect` the graph hash. A load error `format error: M` becomes `Malformed .rl binary at
+  '<path>': [RUL-E0xx] M` (the code from `rul check --json`); any other load error becomes
+  `Failed to load 'rl_path': ...`.
+
+The text goes through `redact_rul_reproducer` (`parts/62_redact.rul`: `KEY=VALUE` secrets in
+comments and strings, and outside them except after `$` or `%`) before the fingerprint and the
+`## Minimal Reproducer` section of the body. The cases are the `f_*` lines of
+`golden/issue/cases.txt`, with the files in `golden/issue/files`.
+
 ## Not ported yet
 
-- `--file <path.rul|path.rl>`: needs the verifier and the transpiler inside the port (WP-decompile,
-  `program_to_rul`). Blocked on P6. The port prints `rul-selfhost: unsupported` and exits 2.
+- `--file` for a report that goes to `rul-lang/rul` with a category that needs a verified program
+  (`differential_mismatch`, `aot_codegen_error`, `roundtrip_mismatch`): Rust first verifies the
+  program and refuses it with the structured diagnostic. The port prints `rul-selfhost:
+  unsupported` and exits 2 (case `f_upstream`).

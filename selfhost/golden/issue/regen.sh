@@ -17,6 +17,13 @@ trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/bin" "$W/fixture"
 cp "$G/gh_stub.sh" "$W/bin/gh" && chmod +x "$W/bin/gh" || exit 1
 ( cd "$W/fixture" && git init -q . && git remote add origin https://github.com/example-org/example-app.git ) || exit 1
+# --file reproducers (relative to the fixture, the working directory of a case): the files in
+# golden/issue/files, two directories, a .rul of exactly 32768 bytes and one over, and a sparse
+# .rl over the 16 MiB load limit
+cp "$G"/files/* "$W/fixture/" && mkdir "$W/fixture/adir" "$W/fixture/d.rl" || exit 1
+head -c 32768 /dev/zero | tr '\0' '#' > "$W/fixture/max.rul"
+head -c 32769 /dev/zero | tr '\0' '#' > "$W/fixture/over.rul"
+truncate -s 17000000 "$W/fixture/huge.rl"
 export PATH="$W/bin:$PATH" RUL_GH_STUB_DIR="$G/gh"
 unset RUL_GH_STUB
 n=0
