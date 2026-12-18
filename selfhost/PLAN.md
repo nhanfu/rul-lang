@@ -157,12 +157,15 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     `selfhost/tests/tier0` (files, files_ro, files_wo, files_nostdio: SysOpenAt, SysRead, SysWrite,
     SysClose, SysStat, SysClockGettime, each run in an empty directory). Sockets, channels, tasks, FFI
     and RegionColumn are unsupported in `tier0.rul` yet (Dec 18).
-  - WP-cli: `selfhost/check_cli.sh`: 72 same, 0 different, 0 unsupported (Dec 18). `rul link --json`
+  - WP-cli: `selfhost/check_cli.sh`: 80 same, 0 different, 0 unsupported (Dec 18). `rul link --json`
     is in Rul: the link tool writes the expected / actual texts of each LinkError after its report, and
-    the driver prints the JSON of format_link_json_ok / format_check_json_err (RUL-E088 for c_export
-    contracts too). Fixtures lib.rul + app.rul are two modules that link. Not ported yet: the hints of
-    a module that fails verification (RUL-E066, and the RUL-E0xx verify hints of `rul check`), the
-    exact assembler messages behind RUL-E014, and `link --shared -O`.
+    the driver prints the JSON of format_link_json_ok / format_check_json_err. Fixtures lib.rul +
+    app.rul are two modules that link, shlib.rul a shared library, badffi.rul / badcap.rul fail
+    verification. The verify diagnostics (diagnose_verify_with_ctx, RUL-E019..E064, E090, E093) are in
+    `vfy --diag` (`selfhost/vfy/diag.txt`, `7_diag.rul`): `rul check` prints their hint and fix (and
+    the JSON diagnostic), `rul link` wraps them as RUL-E066 / RUL-E088. They match the Rust `rul` on
+    all 401 rejected mutant images (check, check --json, link, link --json). `link --shared -O` is in
+    Rul. Not ported yet: the exact assembler messages behind RUL-E014..E018.
   - WP-tools: done for its sub-scope (inspect, graph, trace, autotune; owner decision of the M8b track).
     `selfhost/tools/check_tools.sh` (default: inspect graph trace autotune), exit 0: inspect 221 same,
     0 different; graph json, dot, mermaid 221 same each; trace 207 same, 0 different, 14 not ported;
