@@ -16,6 +16,10 @@ body = ''.join(open(p).read() for p in parts)
 sys.path.insert(0, D)
 from gen_dispatch import dispatch
 body = body.replace('@dispatch\n', dispatch() + '\n')
+from gen_diag import gen as gen_diag
+i = body.index('$entry = Func')
+i = body.rindex("\n", 0, i) + 1
+body = body[:i] + '# ---------------------------------------------------------------- diag.txt cases\n\n' + gen_diag() + '\n' + body[i:]
 body = re.sub(r'^(local (%[a-z0-9_]+) = [0-9]+)$', r'\1\n\2 = 0', body, flags=re.M)
 
 def esc(bs):
@@ -29,12 +33,13 @@ def esc(bs):
 
 strs = {}
 def lit(m):
-    t = m.group(1)
+    t = re.sub(r'\\(.)', lambda e: {'n': '\n'}.get(e.group(1), chr(int(e.group(1))) if e.group(1) in '12345678' else e.group(1)), m.group(1))
+    t = re.sub(r'\{([1-8])\}', lambda e: chr(int(e.group(1))), t)  # diag template slots
     if t not in strs:
         strs[t] = 'K_S%d' % len(strs)
     k = strs[t]
     return '%s.off, %s.len' % (k, k)
-body = re.sub(r'@"([^"]*)"', lit, body)
+body = re.sub(r'@"((?:[^"\\]|\\.)*)"', lit, body)
 
 data = []
 for line in open(os.path.join(D, 'msgs.txt')).read().split('\n'):
@@ -49,6 +54,21 @@ for l in open(os.path.join(D, '..', 'asm', 'opcodes.txt')):
     if '=' in l:
         valid[int(l.split('=')[1].strip().rstrip(','), 16)] = 1
 data.append('  K_OPV = "%s"' % esc(bytes(valid)))
+# opcode Debug names for the --diag output: K_OPNM holds the names, K_OPNX 3 bytes per opcode
+# (offset low, offset high, length; length 0 = no such opcode)
+opnm = b''
+opnx = bytearray(768)
+for l in open(os.path.join(D, '..', 'asm', 'opcodes.txt')):
+    if '=' in l:
+        nm, code = l.split('=')
+        nm = nm.strip().encode()
+        o = int(code.strip().rstrip(','), 16)
+        opnx[3 * o] = len(opnm) & 255
+        opnx[3 * o + 1] = len(opnm) >> 8
+        opnx[3 * o + 2] = len(nm)
+        opnm += nm
+data.append('  K_OPNM = "%s"' % esc(opnm))
+data.append('  K_OPNX = "%s"' % esc(bytes(opnx)))
 # opcodes not allowed in a columnar kernel Func (verifier.rs check_active_func_frame: the matches! list
 # plus the sys / chan / task / ffi classes); 61 opcodes
 kfrb = bytearray(256)

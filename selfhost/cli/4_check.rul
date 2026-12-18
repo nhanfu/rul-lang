@@ -266,6 +266,11 @@ _ = Call rl::c_reset()
 _ = Call rl::c_const(@"exec")
 _ = Call rl::c_tool(@"vfy")
 _ = Call rl::c_const(@" --summary")
+$cd = RegionLoad i64x1 2 G_CDIAG
+$cd1 = CmpEq $cd 1
+If $cd1
+  _ = Call rl::c_const(@" --diag")
+End
 $m1 = CmpEq %2 1
 If $m1
   _ = Call rl::c_const(@" --module")
@@ -300,6 +305,9 @@ If $rej
     _ = Call rl::w_c(@"optimized program failed postcondition verification: ")
   End
   _ = Call rl::m_line(5, 0, $n)
+  If $cd1
+    _ = Call rl::vdiag($n)
+  End
   $j = RegionLoad i64x1 2 G_JSON
   $jy = CmpEq $j 1
   If $jy
@@ -310,6 +318,110 @@ If $rej
   _ = Call rl::fail()
 End
 _ = Call rl::unsup()
+End 0
+
+# vd_at(n, k): the start of field k (1 code .. 8 node) of the vfy --diag output in region 5
+# (bytes [0, n)): the index after the k-th 0x1e byte, or -1
+Func rl::vd_at  # (2)
+local %i = 2
+local %k = 3
+Block
+Loop
+$go = CmpLt %k %1
+$st = MaskNot $go
+BrIf $st 1
+$p = Call rl::rscan(5, %i, %0, 30)
+$end = CmpEq $p %0
+If $end
+  Return -1
+End
+%i = Add $p 1
+%k = Add %k 1
+Br 0
+End
+End
+End %i
+
+# vd_put(n, k, json): print field k: `null` when it is None, else as a JSON string when json is 1
+# or as is
+Func rl::vd_put  # (3)
+$a = Call rl::vd_at(%0, %1)
+$b = Call rl::rscan(5, $a, %0, 30)
+$l = Sub $b $a
+$c = Call rl::rb(5, $a)
+$one = CmpEq $l 1
+$nul = CmpEq $c 31
+$none = MaskAnd $one $nul
+If $none
+  _ = Call rl::puts(@"null")
+  Return 0
+End
+$j = CmpEq %2 1
+If $j
+  _ = Call rl::putc(34)
+  _ = Call rl::putrj(5, $a, $l)
+  _ = Call rl::putc(34)
+  Return 0
+End
+_ = Call rl::putr(5, $a, $l)
+End 0
+
+# vdiag(n): region 5 (bytes [0, n)) holds the stderr of `vfy --diag` and the message buffer its
+# first line: print the error with its RUL-E0xx diagnostic (text: `Error: <msg>` and the hint and
+# fix lines; --json: the diagnostic object) and exit 1. Returns when vfy gave no diagnostic.
+Func rl::vdiag  # (1)
+$a = Call rl::vd_at(%0, 9)
+$no = CmpLt $a 0
+If $no
+  Return 0
+End
+$j = RegionLoad i64x1 2 G_JSON
+$jy = CmpEq $j 1
+If $jy
+  _ = Call rl::to(1)
+  _ = Call rl::puts(@"{\"status\":\"error\",\"file\":\"")
+  $f = RegionLoad i64x1 2 G_FILE
+  $hf = CmpLt -1 $f
+  If $hf
+    _ = Call rl::putaj($f)
+  End
+  _ = Call rl::puts(@"\",\"error\":\"")
+  $wl = RegionLoad i64x1 2 G_WL
+  _ = Call rl::putrj(9, 0, $wl)
+  _ = Call rl::puts(@"\",\"diagnostic\":{\"stage\":\"verify\",\"code\":")
+  _ = Call rl::vd_put(%0, 1, 1)
+  _ = Call rl::puts(@",\"line\":null,\"node_idx\":")
+  _ = Call rl::vd_put(%0, 8, 0)
+  _ = Call rl::puts(@",\"func_id\":")
+  _ = Call rl::vd_put(%0, 6, 0)
+  _ = Call rl::puts(@",\"opcode\":")
+  _ = Call rl::vd_put(%0, 7, 1)
+  _ = Call rl::puts(@",\"message\":\"")
+  _ = Call rl::putrj(9, 0, $wl)
+  _ = Call rl::puts(@"\",\"expected\":")
+  _ = Call rl::vd_put(%0, 2, 1)
+  _ = Call rl::puts(@",\"actual\":")
+  _ = Call rl::vd_put(%0, 3, 1)
+  _ = Call rl::puts(@",\"repair_hint\":")
+  _ = Call rl::vd_put(%0, 4, 1)
+  _ = Call rl::puts(@",\"example_fix\":")
+  _ = Call rl::vd_put(%0, 5, 1)
+  _ = Call rl::puts(@"}}")
+  _ = Call rl::putc(10)
+  _ = Call rl::done(1)
+End
+_ = Call rl::to(2)
+_ = Call rl::puts(@"Error: ")
+$wl2 = RegionLoad i64x1 2 G_WL
+_ = Call rl::putr(9, 0, $wl2)
+_ = Call rl::puts(@"\n  [")
+_ = Call rl::vd_put(%0, 1, 0)
+_ = Call rl::puts(@"] hint: ")
+_ = Call rl::vd_put(%0, 4, 0)
+_ = Call rl::puts(@"\n  fix: ")
+_ = Call rl::vd_put(%0, 5, 0)
+_ = Call rl::putc(10)
+_ = Call rl::done(1)
 End 0
 
 # ---------------------------------------------------------------- rul check / rul verify
@@ -401,7 +513,9 @@ $t0 = Call rl::now()
 $tmp = Call rl::load($e)
 $sh2 = Shl %sh 1
 $mode = Add %mod $sh2
+RegionStore i64x1 2 G_CDIAG 1
 _ = Call rl::verify($e, $tmp, $mode)
+RegionStore i64x1 2 G_CDIAG 0
 $t1 = Call rl::now()
 $ns = Sub $t1 $t0
 _ = Call rl::summary()
