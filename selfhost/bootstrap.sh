@@ -59,7 +59,8 @@ for t in "x64w $O/x64w.rul" "a64 $S/aarch64.rul" "a64m $S/aarch64_macos.rul" "op
     "tier0 $S/tier0/tier0.rul" "tier2 $S/tier2/tier2.rul" "inspect $S/tools/inspect/inspect.rul" \
     "graph $S/tools/graph/graph.rul" "trace $S/tools/trace/trace.rul" \
     "autotune $S/tools/autotune/autotune.rul" "decompile $S/tools/decompile/decompile.rul" \
-    "report_issue $S/issue/report_issue.rul" "mcp $S/mcp/mcp.rul"; do
+    "report_issue $S/issue/report_issue.rul" "mcp $S/mcp/mcp.rul" \
+    "link $S/tools/link/link.rul"; do
   set -- $t
   "$O/rulc" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
 done
