@@ -2,8 +2,8 @@
 
 Status: in progress (track m8b-mcp). Done: step 0 (goldens), step 1 (stdio envelope), step 2 (list methods,
 `resources/read`, `prompts/get`), step 3 (JSON scanner and escapes), T1 `rul_isa_reference`, T11 `rul_cas_intrinsics`.
-Also done: T2, T3, T5, T6, step 4 (path confinement, D-2).
-Not done: T4, T7-T10, T12. Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
+Also done: T2, T3, T4, T5, T6, T10, step 4 (path confinement, D-2).
+Not done: T7, T8, T9, T12. Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
 Check: `selfhost/mcp/check_mcp.sh`. Source of truth: the Rust server at base commit `af189e5`.
 
 Sources read: `src/mcp.rs` (3,233 lines), `src/mcp_catalog.rs` (1,514), `src/bin/rul_mcp.rs` (37),
@@ -138,9 +138,10 @@ Enum values are exact. Unless noted, all fields are strings.
   Shared-library text: **UNKNOWN**.
 - `output_path` is NOT confined (section 4.4).
 
-**T10 `rul_trace`** (no required fields)
+**T10 `rul_trace`** (no required fields). **Status: implemented** (`src/l_t10.rul`).
 - Inputs: one program source; `sample_size`.
-- Output: text table from `format_trace_table` (layout **UNKNOWN**). Errors begin `TRACE_ERROR:`.
+- Output: text. `STATUS:` and `DATA_SOURCE:` lines, then the `OUTPUT:` line and the table, which the CLI
+  prints with `rul trace --mcp-output` (the flag only adds the `OUTPUT:` line). Errors begin `TRACE_ERROR:`.
 
 **T11 `rul_cas_intrinsics`** (no inputs). **Status: implemented.** Exact name match only; arguments are ignored (as in Rust).
 - Output: text listing `builtin_intrinsics()` (`cas.rs`). The result object is static data taken from the oracle golden
@@ -503,7 +504,19 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 121 same, 0 different):
   message (region 10 capped at 8192) and `rul` at most 1 MiB of output (region 9), so a long unknown
   directive or symbol was cut short in `asm`, `rul check` and every MCP tool that assembles; both caps are
   256 MiB now and the message grows in 64 KiB steps (`t4_long`).
-  T7-T10 and T12: not started.
+  T10 (`src/l_t10.rul`, `rul_trace`): one source (as T2/T3/T6), the program assembled or read, then
+  `sample_size` (digits at the value start, u32, clamped to 8..1,000,000) written into every arena length of
+  a copy of the image, with the graph hash recomputed (FNV-1a over arenas, frames and tagged sections, as
+  `bytecode.rs`). A verify failure gives the T2 error text, with the line for a source input. The synthetic
+  data (arena 0: (i%2000)+1; other arenas: (i%2000)*0.5+10) is written as `data/arena_<k>.bin` in the private
+  directory, and `rul trace --mcp-output r.rl` runs there (new ffi 23 `chdir` in the child). Its stdout
+  follows the `STATUS:`/`DATA_SOURCE:` lines; on exit 1 the `Error: ` line is mapped back to Rust's
+  `TRACE_ERROR: {ExecError:?}` text by 12 templates (Display to Debug, f64 in Debug form). Goldens
+  `t10_src` (46) and `wp-mcp-ws/t10_paths` (24); a 240-program `rl_path` corpus outside the goldens gave
+  231 identical, 1 different (a clock read) and 8 refusals. Divergences: `rl_path` is confined (D-2); more
+  than 2^24 sample elements in all is refused with exit 4 (Rust aborts on the allocation); a program the
+  ported `rul trace` does not support (exit 2) and an error message no template covers are refused too.
+  T7-T9 and T12: not started.
 
   Found while porting T2 and fixed in the toolchain (both are byte-for-byte with Rust now): the `.rul` lexer
   splits and trims on Unicode White_Space (U+0085, U+00A0, U+1680, U+2000-200A, U+2028, U+2029, U+202F,

@@ -47,6 +47,7 @@ ffi 19 lib="libc.so.6" sym="memcpy" params=ptr_mut,i64,i64 ret=i64
 ffi 20 lib="libc.so.6" sym="realpath" params=ptr_nul,ptr_mut ret=i64
 ffi 21 lib="libc.so.6" sym="getenv" params=ptr_nul ret=i64
 ffi 22 lib="libc.so.6" sym="getcwd" params=ptr_mut,i64 ret=i64
+ffi 23 lib="libc.so.6" sym="chdir" params=ptr_nul ret=i64
 default fg=0 pol=l1
 const OUT_CAP = 65536
 const MAX_LINE = 1048576
@@ -138,6 +139,11 @@ const W_K4F = 242
 const W_K4AG = 243
 const W_K4CV = 244
 const W_K4NV = 245
+const W_TRN = 246
+const W_TRCD = 247
+const W_TEV = 248
+const W_TEMO = 260
+const W_TEML = 261
 const K4_STD = 3400
 const K4_PT = 4096
 const K4_IN = 4608
@@ -374,6 +380,45 @@ CONSTS = [
     ('K_TMPDIR', '/tmp/rul-mcp-'),
     ('K_DOTRUL', '.rul'),
     ('K_DOTRL', '.rl'),
+    ('K_T10_ST', 'STATUS: WHITE_BOX_TRACE_OK\n'),
+    ('K_T10_DS', 'DATA_SOURCE: SYNTHETIC_PATTERN (arena[0][i] = (i % 2000) + 1; arena[k>0][i] = (i % 2000) * 0.5 + 10) \u2014 generated in-memory sample data, NOT user-supplied data; trace statistics reflect this synthetic pattern\n'),
+    ('K_T10_TE', 'TRACE_ERROR: '),
+    ('K_T10_ERR', 'Error: '),
+    ('K_A_TRACE', 'trace'),
+    ('K_A_MCPO', '--mcp-output'),
+    ('K_KEY_SAMPLE', 'sample_size'),
+    ('K_T10_DATA', 'data'),
+    ('K_T10_AR', 'data/arena_'),
+    ('K_T10_BIN', '.bin'),
+    ('K_T10_NAN', 'NaN'),
+    ('K_T10_INF', 'inf'),
+    ('K_T10_TINY', '0.0000'),
+    # ExecError Display (the driver's `Error: ` line) and Debug (TRACE_ERROR) templates:
+    # \x01 an integer value, \x02 an f64 value (Display -> Debug)
+    ('K_TE0D', 'invalid operand state at node #\x01'),
+    ('K_TE0G', 'InvalidOperandState(\x01)'),
+    ('K_TE1D', 'missing input slice for arena #\x01'),
+    ('K_TE1G', 'MissingArenaInput(\x01)'),
+    ('K_TE2D', 'arena #\x01 length mismatch: expected \x01, got \x01'),
+    ('K_TE2G', 'ArenaLengthMismatch { arena_id: \x01, expected: \x01, actual: \x01 }'),
+    ('K_TE3D', 'gather index out of bounds at node #\x01: index=\x02, bound_hi=\x01'),
+    ('K_TE3G', 'GatherIndexOutOfBounds { node_idx: \x01, index: \x02, bound_hi: \x01 }'),
+    ('K_TE4D', 'contract assertion failed at node #\x01: observed \x02'),
+    ('K_TE4G', 'ContractAssertionFailed { node_idx: \x01, observed: \x02 }'),
+    ('K_TE5D', 'loop bound exceeded at Loop node #\x01: back-edge limit \x01 exhausted'),
+    ('K_TE5G', 'LoopBoundExceeded { loop_node: \x01, limit: \x01 }'),
+    ('K_TE6D', 'integer division or remainder error at node #\x01'),
+    ('K_TE6G', 'IntegerDivisionError { node_idx: \x01 }'),
+    ('K_TE7D', 'float-to-integer cast out of range at node #\x01'),
+    ('K_TE7G', 'CastOutOfRange { node_idx: \x01 }'),
+    ('K_TE8D', 'region allocation or length constraint failed for slot #\x01'),
+    ('K_TE8G', 'RegionAllocationFailed { slot: \x01 }'),
+    ('K_TE9D', 'region bounds out of range at node #\x01 (slot #\x01): index=\x01, len=\x01'),
+    ('K_TE9G', 'RegionBoundsOutOfRange { node_idx: \x01, slot: \x01, index: \x01, len: \x01 }'),
+    ('K_TEAD', 'const data load out of bounds at node #\x01 (seg #\x01): index=\x01, seg_len=\x01'),
+    ('K_TEAG', 'ConstDataOutOfBounds { node_idx: \x01, seg_id: \x01, index: \x01, seg_len: \x01 }'),
+    ('K_TEBD', 'indirect call index out of bounds at node #\x01 (table #\x01): index=\x01, entry_count=\x01'),
+    ('K_TEBG', 'IndirectCallOutOfBounds { node_idx: \x01, table_id: \x01, index: \x01, entry_count: \x01 }'),
     ('K_ONESRC6', "Provide exactly one input source: 'rul_source', 'rul_path', 'rl_path', or 'rl_hex'"),
     ('K_KEY_ORUL', 'output_rul_path'),
     ('K_KEY_EMIT', 'emit_compact_rul'),
