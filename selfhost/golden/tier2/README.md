@@ -51,8 +51,7 @@ synthetic demo data that `rul run` uses when `data/` is missing).
 
 ## Not covered yet
 
-- No Rul implementation of Tier 2 exists: `selfhost/tier0/tier0.rul` has no columnar opcode
-  (ArenaInput, ReduceSum, Cmp*, Mask*, Gather, FilterCompact). So nothing here is checked by a
-  gate script yet.
-- Only `ArenaInput` + `ReduceSum` (sum). No elementwise ops, masks, zone maps or multi-arena
-  programs, so items 3 (ArenaZoneMap skipping) and 4 (L1 tile plan) have no golden yet.
+- Stage 1 of the Rul executor (`selfhost/tier2/tier2.rul`, `check_tier2.sh`) runs these four cases:
+  `ArenaInput` + `ReduceSum` only.
+- No elementwise ops, masks, zone maps or multi-arena programs yet, so items 3 (ArenaZoneMap
+  skipping) and 4 (L1 tile plan) have no golden yet. Ln and Exp are not covered either.
