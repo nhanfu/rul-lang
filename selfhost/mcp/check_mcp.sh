@@ -17,12 +17,15 @@ ln -s "$S/build/rul" "$W/rul"
 ln -s "$S/build/asm" "$W/asm"
 ln -s "$S/build/opt" "$W/opt"
 # timings differ from run to run: the goldens hold 0 (see golden/mcp/regen.sh)
-norm() { sed -E -e 's/(\\"(assemble|verify|lint|optimize|link)_ns\\":)[0-9]+/\10/g' -e 's/((ASSEMBLE|VERIFY|LINK)_NS: )[0-9]+/\10/g'; }
+# rul_autotune_schedule: the winner, exec_ns, reward and the schedule of the tuned program depend on
+# measured time (check_mcp.sh checks them under the test cost model)
+norm() { sed -E -e 's/(\\"(assemble|verify|lint|optimize|link)_ns\\":)[0-9]+/\10/g' -e 's/((ASSEMBLE|VERIFY|LINK)_NS: )[0-9]+/\10/g' \
+  -e '/AUTOTUNE_COMPLETE/{s/WINNING_SCHEDULE: policy=[A-Za-z0-9]+ fusion_group=[0-9]+/WINNING_SCHEDULE: policy=X fusion_group=X/;s/exec_ns=[0-9]+/exec_ns=0/g;s/reward=[0-9.]+/reward=0/g;s/ fg=[0-9]+ pol=[a-z0-9]+/ fg=X pol=X/g;}'; }
 
 same=0
 diff=0
 run_case() { # name input-file
-  { "$W/mcp" < "$2" 2>/dev/null; echo $? > "$W/code"; } | norm > "$W/out.txt"
+  { env -u RUL_TEST_COST_MODEL "$W/mcp" < "$2" 2>/dev/null; echo $? > "$W/code"; } | norm > "$W/out.txt"
   code=$(sed -n 1p "$W/code")
   if [ "$code" -eq 0 ] && cmp -s "$W/out.txt" "$G/$1.out"; then
     same=$((same + 1))
@@ -47,9 +50,9 @@ run_ws() { # name input-file
   D=$W/d
   case $1 in w_*|hand_w_*) rm -rf "$W/f"; "$S/tests/wp-mcp-ws/mkws.sh" "$W/f"; touch "$W/f/mark"; sleep 0.1; D=$W/f ;; esac
   if [ -f "${2%.in}.root" ]; then
-    ( cd "$D/ws" && RUL_MCP_WORKSPACE_ROOT=$(cat "${2%.in}.root") "$W/mcp" < "$2" 2>/dev/null; echo $? > "$W/code" ) | norm > "$W/out.txt"
+    ( cd "$D/ws" && RUL_MCP_WORKSPACE_ROOT=$(cat "${2%.in}.root") env -u RUL_TEST_COST_MODEL "$W/mcp" < "$2" 2>/dev/null; echo $? > "$W/code" ) | norm > "$W/out.txt"
   else
-    ( cd "$D/ws" && unset RUL_MCP_WORKSPACE_ROOT && "$W/mcp" < "$2" 2>/dev/null; echo $? > "$W/code" ) | norm > "$W/out.txt"
+    ( cd "$D/ws" && unset RUL_MCP_WORKSPACE_ROOT && env -u RUL_TEST_COST_MODEL "$W/mcp" < "$2" 2>/dev/null; echo $? > "$W/code" ) | norm > "$W/out.txt"
   fi
   [ "$D" = "$W/f" ] && "$S/tests/wp-mcp-ws/tree.sh" "$D" >> "$W/out.txt"
   code=$(sed -n 1p "$W/code")
@@ -63,6 +66,21 @@ run_ws() { # name input-file
 for f in "$S"/tests/wp-mcp-ws/*.in; do
   run_ws "$(basename "$f" .in)" "$f"
 done
+
+# rul_autotune_schedule under the test cost model (the oracle predates it, see golden/mcp-cm/README):
+# the normalized answers are the golden, and every tuned program wins SimdStream group 1 with
+# exec_ns=100 and has fg=1 pol=simd on every node; a malformed model is golden/mcp-cm/bad_model.out
+cm_ok=1
+( RUL_TEST_COST_MODEL=AutoL1Tile=400,SimdStream=100,MultiCore=900 "$W/mcp" < "$S/tests/wp-mcp/t8_src.in" 2>/dev/null ) > "$W/cm.raw" || cm_ok=0
+norm < "$W/cm.raw" | cmp -s - "$G/t8_src.out" || cm_ok=0
+n=$(grep -c AUTOTUNE_COMPLETE "$W/cm.raw")
+w=$(grep -c 'WINNING_SCHEDULE: policy=SimdStream fusion_group=1\\nWINNING_TELEMETRY: exec_ns=100 ' "$W/cm.raw")
+o=$(grep AUTOTUNE_COMPLETE "$W/cm.raw" | grep -o ' fg=[0-9]* pol=[a-z0-9]*' | grep -vc '^ fg=1 pol=simd$')
+[ "$n" -gt 0 ] && [ "$w" = "$n" ] && [ "$o" = 0 ] || cm_ok=0
+if [ $cm_ok = 1 ]; then same=$((same + 1)); else diff=$((diff + 1)); echo "DIFF cost-model/t8_src"; fi
+head -1 "$S/tests/wp-mcp/t8_src.in" > "$W/cm1.in"
+( RUL_TEST_COST_MODEL='AutoL1Tile=x"\y' "$W/mcp" < "$W/cm1.in" 2>/dev/null ) > "$W/cm1.out"
+if cmp -s "$W/cm1.out" "$S/golden/mcp-cm/bad_model.out"; then same=$((same + 1)); else diff=$((diff + 1)); echo "DIFF cost-model/bad_model"; fi
 
 echo "mcp: $same same, $diff different"
 [ "$diff" -eq 0 ]

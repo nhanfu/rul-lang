@@ -2,8 +2,8 @@
 
 Status: in progress (track m8b-mcp). Done: step 0 (goldens), step 1 (stdio envelope), step 2 (list methods,
 `resources/read`, `prompts/get`), step 3 (JSON scanner and escapes), T1 `rul_isa_reference`, T11 `rul_cas_intrinsics`.
-Also done: T2, T3, T4, T5, T6, T10, step 4 (path confinement, D-2).
-Not done: T7, T8, T9, T12. Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
+Also done: T2, T3, T4, T5, T6, T8, T10, step 4 (path confinement, D-2).
+Not done: T7, T9, T12. Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
 Check: `selfhost/mcp/check_mcp.sh`. Source of truth: the Rust server at base commit `af189e5`.
 
 Sources read: `src/mcp.rs` (3,233 lines), `src/mcp_catalog.rs` (1,514), `src/bin/rul_mcp.rs` (37),
@@ -125,9 +125,12 @@ Enum values are exact. Unless noted, all fields are strings.
   (`rul_mcp_diff_<pid>_<seq><ext>`), runs it, deletes it, and compares output bits. Output: text,
   keys **UNKNOWN**. Mismatch text: `AOT_EQUIVALENCE_ERROR (<type>): Tier0=0x... != AOT=0x...`.
 
-**T8 `rul_autotune_schedule`** (no required fields)
+**T8 `rul_autotune_schedule`** (no required fields). **Status: implemented** (`src/l_t10.rul`, shared with T10).
 - Inputs: one program source; `sample_size`.
-- Output: tuned `.rul` text (`program_to_rul`) plus a report. Keys **UNKNOWN**.
+- Output: text. `STATUS: AUTOTUNE_COMPLETE`, `DATA_SOURCE:` (ends "schedule ranking may differ on real data"),
+  `WINNING_SCHEDULE: policy=<Debug> fusion_group=<n>`, `WINNING_TELEMETRY: exec_ns= alloc_bytes= reward={:.3}`,
+  `CANDIDATES:` with four `  - policy= fg= exec_ns= alloc_bytes= reward=` lines, `--- OPTIMIZED_RUL ---` and
+  `program_to_rul` of the tuned program. Errors begin `AUTOTUNE_ERROR:` (`{ExecError:?}`).
 
 **T9 `rul_compile_standalone`** (no required fields)
 - Inputs: one program source; `output_path` (raw; default under temp dir: `rul_mcp_standalone.elf|.macho|.exe`
@@ -516,7 +519,17 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 121 same, 0 different):
   231 identical, 1 different (a clock read) and 8 refusals. Divergences: `rl_path` is confined (D-2); more
   than 2^24 sample elements in all is refused with exit 4 (Rust aborts on the allocation); a program the
   ported `rul trace` does not support (exit 2) and an error message no template covers are refused too.
-  T7-T9 and T12: not started.
+  T8 (`rul_autotune_schedule`) is the T10 body (`t10b`) with `rul autotune --mcp-output r.rl` (the driver's
+  Tier 2 schedule search, `cli/8_sauto.rul`; it prints WINNING_SCHEDULE .. OPTIMIZED_RUL, the tuned text being
+  the decompile tool on the image with every schedule byte set to the winner) and `AUTOTUNE_ERROR: ` errors,
+  with two more templates (UnsupportedInColumnarTier, and CostModelInvalid whose message is Debug-escaped).
+  The test cost model `RUL_TEST_COST_MODEL` reaches the driver through the environment, as in Rust. Goldens
+  `t8_src` (46) and `wp-mcp-ws/t8_paths` (24) from the oracle, with the winner, exec_ns, reward and the tuned
+  schedule normalized (they depend on measured time); check_mcp.sh also runs `t8_src` under the cost model
+  (every program must win SimdStream group 1 with exec_ns=100 and fg=1 pol=simd on every node) and one
+  malformed model against a hand golden (`golden/mcp-cm`, the oracle predates the model). Divergence: the
+  timings are those of the Rul Tier 2 process (see the `rul autotune` divergences in PLAN.md WP-tools).
+  T7, T9 and T12: not started.
 
   Found while porting T2 and fixed in the toolchain (both are byte-for-byte with Rust now): the `.rul` lexer
   splits and trims on Unicode White_Space (U+0085, U+00A0, U+1680, U+2000-200A, U+2028, U+2029, U+202F,

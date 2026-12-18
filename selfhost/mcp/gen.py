@@ -144,6 +144,7 @@ const W_TRCD = 247
 const W_TEV = 248
 const W_TEMO = 260
 const W_TEML = 261
+const W_T8 = 262
 const K4_STD = 3400
 const K4_PT = 4096
 const K4_IN = 4608
@@ -419,6 +420,14 @@ CONSTS = [
     ('K_TEAG', 'ConstDataOutOfBounds { node_idx: \x01, seg_id: \x01, index: \x01, seg_len: \x01 }'),
     ('K_TEBD', 'indirect call index out of bounds at node #\x01 (table #\x01): index=\x01, entry_count=\x01'),
     ('K_TEBG', 'IndirectCallOutOfBounds { node_idx: \x01, table_id: \x01, index: \x01, entry_count: \x01 }'),
+    ('K_TECD', 'structured control flow and typed scalar locals are unsupported in columnar Tier 1 / Tier 2'),
+    ('K_TECG', 'UnsupportedInColumnarTier'),
+    ('K_TEDD', 'invalid cost model: \x03'),
+    ('K_TEDG', 'CostModelInvalid("\x03")'),
+    ('K_T8_ST', 'STATUS: AUTOTUNE_COMPLETE\n'),
+    ('K_T8_DS', 'DATA_SOURCE: SYNTHETIC_PATTERN (arena[0][i] = (i % 2000) + 1; arena[k>0][i] = (i % 2000) * 0.5 + 10) \u2014 generated in-memory sample data, NOT user-supplied data; schedule ranking may differ on real data\n'),
+    ('K_T8_TE', 'AUTOTUNE_ERROR: '),
+    ('K_A_AUTO', 'autotune'),
     ('K_ONESRC6', "Provide exactly one input source: 'rul_source', 'rul_path', 'rl_path', or 'rl_hex'"),
     ('K_KEY_ORUL', 'output_rul_path'),
     ('K_KEY_EMIT', 'emit_compact_rul'),
