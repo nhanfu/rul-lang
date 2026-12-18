@@ -4,7 +4,7 @@
 # (selfhost/build/rulc, from selfhost/bootstrap.sh), so no Rust is needed.
 # The driver runs the other selfhost tools (asm, vfy, ...) from its own directory, so it is
 # compiled next to them as selfhost/build/rul.
-# Each case in cases.txt runs in a scratch directory holding fixtures/main.rul, like regen.sh.
+# Each case in cases.txt runs in a scratch directory holding fixtures/*.rul, like regen.sh.
 # A case listed in ported.txt must match the golden stdout, stderr and exit code exactly.
 # Every other case must fail with an unsupported message (exit 2, nothing on stdout, a first
 # stderr line starting `rul-selfhost: `: an unsupported subcommand or a part not ported), never
@@ -26,7 +26,7 @@ bsize() { sed -e 's/) + \([^ ]*\) ([0-9]* B /) + \1 (N B /' -e 's/^\(\[RUL BUILD
 set -f
 same=0; ndiff=0; unsup=0
 while read -r name args; do
-  rm -rf "$T/w"; mkdir "$T/w"; cp "$G/fixtures/main.rul" "$T/w/main.rul"
+  rm -rf "$T/w"; mkdir "$T/w"; (set +f; cp "$G"/fixtures/*.rul "$T/w/")
   set --
   for a in $args; do
     case $a in @x[0-9]*) a=$(head -c "${a#@x}" /dev/zero | tr '\0' x) ;; esac
