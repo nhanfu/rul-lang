@@ -1,0 +1,616 @@
+Func rx::scope_save  # (0)
+$v = Gget G_VSP
+$s = Gget G_NSLOT
+$r = Shl $s 32
+$p = BitOr $r $v
+End $p
+
+Func rx::scope_restore  # (1)
+$v = BitAnd %0 4294967295
+$s = ShrU %0 32
+Gset G_VSP $v
+Gset G_NSLOT $s
+End 0
+
+# lower_cond(n): lower a condition; the operand must be a bool
+Func rx::lower_cond  # (1)
+_ = Call rx::lower_val(%0)
+$t = Gget G_RT
+$ok = CmpEq $t Y_BOOL
+$no = MaskNot $ok
+If $no
+  $tok = Ast %0 A_TOK
+  _ = Call rx::cfail($tok, @"a condition must be a bool")
+End
+End 0
+
+# emit_assign(entry): `%x = <operand>` from G_RK/G_RV
+Func rx::emit_assign  # (1)
+$k = Gget G_RK
+$v = Gget G_RV
+_ = Call rx::put_op(K_LOC, %0)
+_ = Call rx::puts(@" = ")
+_ = Call rx::put_op($k, $v)
+_ = Call rx::putnl()
+End 0
+
+Func rx::lower_let  # (1)
+local %e = 1
+local %suf = 2
+$tok = Ast %0 A_TOK
+$x = Ast %0 A_A
+$isu = Call rx::tkeq($tok, @"_")
+$yu = CmpEq $isu 1
+If $yu
+  Gset G_DEST D_DISCARD
+  _ = Call rx::lower_val($x)
+  Gset G_DEST 0
+  Return 0
+End
+%suf = Call rx::decl_count($tok)
+Gset G_DTOK $tok
+Gset G_DSUF %suf
+Gset G_DUSED 0
+Gset G_DEST D_LET
+_ = Call rx::lower_val($x)
+Gset G_DEST 0
+$ty = Gget G_RT
+$used = Gget G_DUSED
+%e = Call rx::var_push($tok, VK_LET, $ty, 0)
+Varset %e V_SUF %suf
+$yes = CmpEq $used 1
+If $yes
+  Varset %e V_OK K_NAMED
+  Varset %e V_OV %e
+  Return 0
+End
+$k = Gget G_RK
+$v = Gget G_RV
+$isloc = CmpEq $k K_LOC
+If $isloc
+  $it = CmpEq $ty Y_I64
+  $nit = MaskNot $it
+  If $nit
+    _ = Call rx::cfail($tok, @"only an i64 variable can be copied by `let`")
+  End
+  _ = Call rx::putc(C_DOLLAR)
+  _ = Call rx::put_vname(%e)
+  _ = Call rx::puts(@" = Add ")
+  _ = Call rx::put_op($k, $v)
+  _ = Call rx::puts(@" 0")
+  _ = Call rx::putnl()
+  Varset %e V_OK K_NAMED
+  Varset %e V_OV %e
+  Return 0
+End
+Varset %e V_OK $k
+Varset %e V_OV $v
+End 0
+
+Func rx::lower_var  # (1)
+local %e = 1
+local %suf = 2
+local %slot = 3
+$tok = Ast %0 A_TOK
+$x = Ast %0 A_A
+%suf = Call rx::decl_count($tok)
+%slot = Call rx::slot_alloc($tok)
+%e = Call rx::var_push($tok, 0, Y_I64, %slot)
+Varset %e V_SUF %suf
+_ = Call rx::puts(@"local ")
+_ = Call rx::putc(C_PCT)
+_ = Call rx::put_vname_tok($tok, %suf)
+_ = Call rx::puts(@" = ")
+_ = Call rx::putn(%slot)
+_ = Call rx::putnl()
+Gset G_DVAL %e
+Gset G_DUSED 0
+Gset G_DEST D_LOCAL
+_ = Call rx::lower_val($x)
+Gset G_DEST 0
+$ty = Gget G_RT
+$used = Gget G_DUSED
+$no = CmpEq $used 0
+If $no
+  _ = Call rx::emit_assign(%e)
+End
+Varset %e V_KIND VK_VAR
+Varset %e V_TYPE $ty
+End 0
+
+# put_vname_tok(tok, suffix): a variable name with its suffix
+Func rx::put_vname_tok  # (2)
+_ = Call rx::putt(%0)
+$has = CmpLt 0 %1
+If $has
+  _ = Call rx::puts(@"__")
+  $s1 = Add %1 1
+  _ = Call rx::putn($s1)
+End
+End 0
+
+# assign_op(kind): the binary operator of a compound assignment, 0 for `=`
+Func rx::assign_op  # (1)
+local %r = 1
+%r = Add 0 0
+$a = CmpEq %0 T_PLUSEQ
+If $a
+  %r = Add T_PLUS 0
+End
+$b = CmpEq %0 T_MINUSEQ
+If $b
+  %r = Add T_MINUS 0
+End
+$c = CmpEq %0 T_STAREQ
+If $c
+  %r = Add T_STAR 0
+End
+$d = CmpEq %0 T_SLASHEQ
+If $d
+  %r = Add T_SLASH 0
+End
+$e = CmpEq %0 T_PERCENTEQ
+If $e
+  %r = Add T_PERCENT 0
+End
+$f = CmpEq %0 T_AMPEQ
+If $f
+  %r = Add T_AMP 0
+End
+$g = CmpEq %0 T_PIPEEQ
+If $g
+  %r = Add T_PIPE 0
+End
+$h = CmpEq %0 T_CARETEQ
+If $h
+  %r = Add T_CARET 0
+End
+$i = CmpEq %0 T_SHLEQ
+If $i
+  %r = Add T_SHL 0
+End
+$j = CmpEq %0 T_SHREQ
+If $j
+  %r = Add T_SHR 0
+End
+End %r
+
+Func rx::lower_assign_var  # (1)
+local %e = 1
+local %op = 2
+$tok = Ast %0 A_TOK
+$lhs = Ast %0 A_A
+$rhs = Ast %0 A_B
+$lt = Ast $lhs A_TOK
+%e = Call rx::var_find($lt)
+$nf = CmpLt %e 0
+If $nf
+  _ = Call rx::cfailt($lt, @"undefined variable")
+  Return 0
+End
+$kd = Var %e V_KIND
+$islet = CmpEq $kd VK_LET
+If $islet
+  _ = Call rx::cfailt($lt, @"cannot assign to a `let` binding")
+  Return 0
+End
+%op = Tkf $tok TK_KIND
+%op = Call rx::assign_op(%op)
+$vt = Var %e V_TYPE
+$simple = CmpEq %op 0
+If $simple
+  Gset G_DVAL %e
+  Gset G_DUSED 0
+  Gset G_DEST D_LOCAL
+  _ = Call rx::lower_val($rhs)
+  Gset G_DEST 0
+  $ty = Gget G_RT
+  $bad = CmpEq $ty $vt
+  $nb = MaskNot $bad
+  If $nb
+    _ = Call rx::cfail($tok, @"the types of the variable and the value differ")
+  End
+  $used = Gget G_DUSED
+  $no = CmpEq $used 0
+  If $no
+    _ = Call rx::emit_assign(%e)
+  End
+  Return 0
+End
+_ = Call rx::lower_val($rhs)
+$k2 = Gget G_RK
+$v2 = Gget G_RV
+$t2 = Gget G_RT
+Gset G_X1K K_LOC
+Gset G_X1V %e
+Gset G_X1T $vt
+Gset G_X2K $k2
+Gset G_X2V $v2
+Gset G_X2T $t2
+Gset G_DVAL %e
+Gset G_DEST D_LOCAL
+_ = Call rx::emit_bin(%op, D_LOCAL, $tok)
+Gset G_DEST 0
+End 0
+
+Func rx::lower_assign_index  # (1)
+local %r = 1
+local %op = 2
+local %ik = 3
+local %iv = 4
+local %et = 5
+$tok = Ast %0 A_TOK
+$lhs = Ast %0 A_A
+$rhs = Ast %0 A_B
+$base = Ast $lhs A_A
+$bt = Ast $base A_TOK
+$bk = Ast $base A_KIND
+%r = Add -1 0
+$isid = CmpEq $bk E_IDENT
+If $isid
+  %r = Call rx::find_region($bt)
+End
+$bad = CmpLt %r 0
+If $bad
+  _ = Call rx::cfail($bt, @"only a region can be indexed")
+  Return 0
+End
+%et = Reg %r R_TYPE
+$ix = Ast $lhs A_B
+_ = Call rx::lower_val($ix)
+%ik = Gget G_RK
+%iv = Gget G_RV
+$it = Gget G_RT
+$ti = CmpEq $it Y_I64
+$nti = MaskNot $ti
+If $nti
+  $itok = Ast $ix A_TOK
+  _ = Call rx::cfail($itok, @"an index must be i64")
+End
+%op = Tkf $tok TK_KIND
+%op = Call rx::assign_op(%op)
+$simple = CmpEq %op 0
+If $simple
+  _ = Call rx::lower_val($rhs)
+Else
+  _ = Call rx::begin_def()
+  _ = Call rx::puts(@"RegionLoad")
+  _ = Call rx::put_lane(%et)
+  _ = Call rx::putsp()
+  _ = Call rx::put_op(K_REG, %r)
+  _ = Call rx::putsp()
+  _ = Call rx::put_op(%ik, %iv)
+  _ = Call rx::putnl()
+  $lk = Gget G_RK
+  $lv = Gget G_RV
+  _ = Call rx::lower_val($rhs)
+  $k2 = Gget G_RK
+  $v2 = Gget G_RV
+  $t2 = Gget G_RT
+  Gset G_X1K $lk
+  Gset G_X1V $lv
+  Gset G_X1T %et
+  Gset G_X2K $k2
+  Gset G_X2V $v2
+  Gset G_X2T $t2
+  _ = Call rx::emit_bin(%op, 0, $tok)
+End
+$vk = Gget G_RK
+$vv = Gget G_RV
+$vt = Gget G_RT
+$same = CmpEq $vt %et
+$ns = MaskNot $same
+If $ns
+  _ = Call rx::cfail($tok, @"the type of the value differs from the region element type")
+End
+_ = Call rx::puts(@"RegionStore")
+_ = Call rx::put_lane(%et)
+_ = Call rx::putsp()
+_ = Call rx::put_op(K_REG, %r)
+_ = Call rx::putsp()
+_ = Call rx::put_op(%ik, %iv)
+_ = Call rx::putsp()
+_ = Call rx::put_op($vk, $vv)
+_ = Call rx::putnl()
+End 0
+
+Func rx::lower_assign  # (1)
+$lhs = Ast %0 A_A
+$k = Ast $lhs A_KIND
+$isix = CmpEq $k E_INDEX
+If $isix
+  _ = Call rx::lower_assign_index(%0)
+Else
+  _ = Call rx::lower_assign_var(%0)
+End
+End 0
+
+Func rx::lower_if  # (1)
+local %c = 1
+$cond = Ast %0 A_A
+_ = Call rx::lower_cond($cond)
+$k = Gget G_RK
+$v = Gget G_RV
+_ = Call rx::puts(@"If ")
+_ = Call rx::put_op($k, $v)
+_ = Call rx::putnl()
+$d = Gget G_DEPTH
+$d1 = Add $d 1
+Gset G_DEPTH $d1
+$body = Ast %0 A_B
+_ = Call rx::lower_block($body)
+%c = Ast %0 A_C
+$has = CmpLt 0 %c
+If $has
+  _ = Call rx::puts(@"Else")
+  _ = Call rx::putnl()
+  _ = Call rx::lower_block(%c)
+End
+Gset G_DEPTH $d
+_ = Call rx::puts(@"End")
+_ = Call rx::putnl()
+End 0
+
+# loop_proof(bound token + 1): the `proof=<k>` of a Loop (writes the proof line to the header); returns k or 0
+Func rx::loop_proof  # (2)
+local %k = 2
+$has = CmpLt 0 %0
+If $has
+  %k = Gget G_NPROOF
+  $k1 = Add %k 1
+  Gset G_NPROOF $k1
+  $dst = Gget G_DST
+  Gset G_DST 0
+  _ = Call rx::puts(@"proof ")
+  _ = Call rx::putn(%k)
+  _ = Call rx::puts(@" rule=loop_bound target=0 lo=0 hi=")
+  $t = Sub %0 1
+  _ = Call rx::putt($t)
+  _ = Call rx::puts(@" witness=0")
+  _ = Call rx::putnl()
+  Gset G_DST $dst
+  Return %k
+End
+$cm = Gget G_CAPMASK
+$dv = BitAnd $cm CAP_DIVERGE
+$no = CmpEq $dv 0
+If $no
+  _ = Call rx::cfail(%1, @"a loop needs `@bound(N)` or `cap DIVERGE`")
+End
+End 0
+
+Func rx::lower_loop_head  # (2)
+local %k = 2
+%k = Call rx::loop_proof(%0, %1)
+_ = Call rx::puts(@"Block")
+_ = Call rx::putnl()
+_ = Call rx::puts(@"Loop")
+$has = CmpLt 0 %k
+If $has
+  _ = Call rx::puts(@" proof=")
+  _ = Call rx::putn(%k)
+End
+_ = Call rx::putnl()
+$sp = Gget G_LSP
+$d = Gget G_DEPTH
+Frmset $sp L_DEPTH $d
+$sp1 = Add $sp 1
+Gset G_LSP $sp1
+$d2 = Add $d 2
+Gset G_DEPTH $d2
+End 0
+
+Func rx::lower_loop_tail  # (0)
+_ = Call rx::puts(@"Br 0")
+_ = Call rx::putnl()
+_ = Call rx::puts(@"End")
+_ = Call rx::putnl()
+_ = Call rx::puts(@"End")
+_ = Call rx::putnl()
+$sp = Gget G_LSP
+$sp1 = Sub $sp 1
+Gset G_LSP $sp1
+$d = Gget G_DEPTH
+$d2 = Sub $d 2
+Gset G_DEPTH $d2
+End 0
+
+Func rx::lower_while  # (1)
+$cond = Ast %0 A_A
+$bd = Ast %0 A_C
+$tok = Ast %0 A_TOK
+_ = Call rx::lower_loop_head($bd, $tok)
+_ = Call rx::lower_cond($cond)
+$k = Gget G_RK
+$v = Gget G_RV
+Gset G_DEST 0
+_ = Call rx::begin_def()
+_ = Call rx::puts(@"MaskNot ")
+_ = Call rx::put_op($k, $v)
+_ = Call rx::putnl()
+$tn = Gget G_RV
+_ = Call rx::puts(@"BrIf ")
+_ = Call rx::put_op(K_TMP, $tn)
+_ = Call rx::puts(@" 1")
+_ = Call rx::putnl()
+$body = Ast %0 A_B
+_ = Call rx::lower_block($body)
+_ = Call rx::lower_loop_tail()
+End 0
+
+Func rx::lower_loop  # (1)
+$bd = Ast %0 A_C
+$tok = Ast %0 A_TOK
+_ = Call rx::lower_loop_head($bd, $tok)
+$body = Ast %0 A_B
+_ = Call rx::lower_block($body)
+_ = Call rx::lower_loop_tail()
+End 0
+
+# lower_jump(tok, to_loop): `break` (0) or `continue` (1)
+Func rx::lower_jump  # (2)
+$sp = Gget G_LSP
+$none = CmpEq $sp 0
+If $none
+  _ = Call rx::cfailt(%0, @"outside of a loop:")
+  Return 0
+End
+$sp1 = Sub $sp 1
+$bd = Frm $sp1 L_DEPTH
+$d = Gget G_DEPTH
+$fr = Add $bd %1
+$n0 = Sub $d $fr
+$n = Sub $n0 1
+_ = Call rx::puts(@"Br ")
+_ = Call rx::putn($n)
+_ = Call rx::putnl()
+End 0
+
+Func rx::lower_ret  # (1)
+local %end = 1
+%end = Gget G_RETEND
+Gset G_RETEND 0
+$x = Ast %0 A_A
+$tok = Ast %0 A_TOK
+$cr = Gget G_CURRET
+$hasv = CmpLt 0 $x
+If $hasv
+  _ = Call rx::lower_val($x)
+  $ty = Gget G_RT
+  $same = CmpEq $ty $cr
+  $ns = MaskNot $same
+  If $ns
+    _ = Call rx::cfail($tok, @"the returned value does not have the return type of the function")
+  End
+  $k = Gget G_RK
+  $v = Gget G_RV
+  $ise = CmpEq %end 1
+  If $ise
+    _ = Call rx::puts(@"End ")
+  Else
+    _ = Call rx::puts(@"Return ")
+  End
+  _ = Call rx::put_op($k, $v)
+  _ = Call rx::putnl()
+Else
+  $ise2 = CmpEq %end 1
+  If $ise2
+    _ = Call rx::puts(@"End")
+  Else
+    _ = Call rx::puts(@"Return")
+  End
+  _ = Call rx::putnl()
+End
+$wasend = CmpEq %end 1
+If $wasend
+  Gset G_RETSEEN 1
+End
+End 0
+
+Func rx::lower_exprstmt  # (1)
+$x = Ast %0 A_A
+$k = Ast $x A_KIND
+$isc = CmpEq $k E_CALL
+$no = MaskNot $isc
+If $no
+  $tok = Ast %0 A_TOK
+  _ = Call rx::cfail($tok, @"this expression statement has no effect")
+  Return 0
+End
+Gset G_DEST D_DISCARD
+_ = Call rx::lower_expr($x)
+Gset G_DEST 0
+End 0
+
+Func rx::lower_stmt  # (1)
+$k = Ast %0 A_KIND
+$tok = Ast %0 A_TOK
+_ = Call rx::cmt($tok)
+$a = CmpEq $k S_LET
+If $a
+  _ = Call rx::lower_let(%0)
+  Return 0
+End
+$b = CmpEq $k S_VAR
+If $b
+  _ = Call rx::lower_var(%0)
+  Return 0
+End
+$c = CmpEq $k S_ASSIGN
+If $c
+  _ = Call rx::lower_assign(%0)
+  Return 0
+End
+$d = CmpEq $k S_IF
+If $d
+  _ = Call rx::lower_if(%0)
+  Return 0
+End
+$e = CmpEq $k S_WHILE
+If $e
+  _ = Call rx::lower_while(%0)
+  Return 0
+End
+$f = CmpEq $k S_LOOP
+If $f
+  _ = Call rx::lower_loop(%0)
+  Return 0
+End
+$g = CmpEq $k S_BREAK
+If $g
+  _ = Call rx::lower_jump($tok, 0)
+  Return 0
+End
+$h = CmpEq $k S_CONT
+If $h
+  _ = Call rx::lower_jump($tok, 1)
+  Return 0
+End
+$i = CmpEq $k S_RET
+If $i
+  _ = Call rx::lower_ret(%0)
+  Return 0
+End
+_ = Call rx::lower_exprstmt(%0)
+End 0
+
+# lower_block(first): a statement list in its own scope
+Func rx::lower_block  # (1)
+local %s = 1
+local %sv = 2
+%sv = Call rx::scope_save()
+%s = Add %0 0
+Block
+Loop
+$nz = CmpEq %s 0
+BrIf $nz 1
+_ = Call rx::lower_stmt(%s)
+%s = Ast %s A_NEXT
+Br 0
+End
+End
+_ = Call rx::scope_restore(%sv)
+End 0
+
+# lower_fnbody(first): the statements of a function body; the last `return` becomes the final End
+Func rx::lower_fnbody  # (1)
+local %s = 1
+%s = Add %0 0
+Block
+Loop
+$nz = CmpEq %s 0
+BrIf $nz 1
+$nx = Ast %s A_NEXT
+$k = Ast %s A_KIND
+$last = CmpEq $nx 0
+$isr = CmpEq $k S_RET
+$fin = MaskAnd $last $isr
+If $fin
+  Gset G_RETEND 1
+End
+_ = Call rx::lower_stmt(%s)
+%s = Add $nx 0
+Br 0
+End
+End
+End 0

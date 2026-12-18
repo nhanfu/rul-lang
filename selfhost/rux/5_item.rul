@@ -1,0 +1,415 @@
+# find_fn(tok): index of the function with the name of token tok, -1 when none
+Func rx::find_fn  # (1)
+local %i = 1
+%i = Add 0 0
+$n = Gget G_NFN
+Block
+Loop
+$go = CmpLt %i $n
+$st = MaskNot $go
+BrIf $st 1
+$t = Fnt %i FN_TOK
+$eq = Call rx::tkeqt($t, %0)
+$y = CmpEq $eq 1
+If $y
+  Return %i
+End
+%i = Add %i 1
+Br 0
+End
+End
+End -1
+
+Func rx::find_region  # (1)
+local %i = 1
+%i = Add 0 0
+$n = Gget G_NREG
+Block
+Loop
+$go = CmpLt %i $n
+$st = MaskNot $go
+BrIf $st 1
+$t = Reg %i R_TOK
+$eq = Call rx::tkeqt($t, %0)
+$y = CmpEq $eq 1
+If $y
+  Return %i
+End
+%i = Add %i 1
+Br 0
+End
+End
+End -1
+
+Func rx::find_const  # (1)
+local %i = 1
+%i = Add 0 0
+$n = Gget G_NCONST
+Block
+Loop
+$go = CmpLt %i $n
+$st = MaskNot $go
+BrIf $st 1
+$t = Cst %i 0
+$eq = Call rx::tkeqt($t, %0)
+$y = CmpEq $eq 1
+If $y
+  Return %i
+End
+%i = Add %i 1
+Br 0
+End
+End
+End -1
+
+Func rx::item_add  # (1)
+$f = Gget G_IFIRST
+$l = Gget G_ILAST
+$nz = CmpEq $f 0
+If $nz
+  Gset G_IFIRST %0
+Else
+  Aset $l A_NEXT %0
+End
+Gset G_ILAST %0
+End 0
+
+# name_tok(): consume an identifier token and return its index
+Func rx::name_tok  # (0)
+$p = Gget G_P
+$k = Call rx::pk()
+$id = CmpEq $k T_IDENT
+$no = MaskNot $id
+If $no
+  _ = Call rx::fail($p, @"expected a name")
+End
+$t = Call rx::adv()
+End $t
+
+# value_tok(): consume a number or a name token and return its index
+Func rx::value_tok  # (0)
+$p = Gget G_P
+$k = Call rx::pk()
+$i1 = CmpEq $k T_INT
+$i2 = CmpEq $k T_IDENT
+$ok = MaskOr $i1 $i2
+$bad = MaskNot $ok
+If $bad
+  _ = Call rx::fail($p, @"expected a number or a constant name")
+End
+$t = Call rx::adv()
+End $t
+
+Func rx::parse_cap  # (0)
+local %first = 0
+local %last = 1
+local %mask = 2
+local %v = 3
+%first = Gget G_P
+%mask = Add 0 0
+Block
+Loop
+$p = Gget G_P
+$k = Call rx::pk()
+$isid = CmpEq $k T_IDENT
+$isint = CmpEq $k T_INT
+$ok = MaskOr $isid $isint
+$bad = MaskNot $ok
+If $bad
+  _ = Call rx::fail($p, @"expected a capability name")
+End
+If $isid
+  %v = Call rx::capval($p)
+  $unk = CmpLt %v 0
+  If $unk
+    _ = Call rx::failt($p, @"unknown capability")
+    %v = Add 0 0
+  End
+Else
+  %v = Call rx::tkint($p)
+End
+%mask = BitOr %mask %v
+%last = Call rx::adv()
+$more = Call rx::accept(T_PIPE)
+$nm = CmpEq $more 0
+BrIf $nm 1
+Br 0
+End
+End
+$seen = Gget G_CAPSEEN
+$dup = CmpEq $seen 1
+If $dup
+  _ = Call rx::fail(%first, @"duplicate `cap`")
+End
+Gset G_CAPSEEN 1
+Gset G_CAPMASK %mask
+$n = Call rx::nnew(D_CAP, %first)
+Aset $n A_A %first
+Aset $n A_B %last
+End $n
+
+Func rx::parse_const  # (0)
+$nt = Call rx::name_tok()
+$f = Call rx::find_const($nt)
+$dup = CmpLt -1 $f
+If $dup
+  _ = Call rx::failt($nt, @"duplicate constant")
+End
+_ = Call rx::expect(T_ASSIGN, @"expected `=`")
+$e = Call rx::parse_expr(0)
+$i = Gget G_NCONST
+$full = CmpLt $i CONST_CAP
+$nf = MaskNot $full
+If $nf
+  _ = Call rx::fail($nt, @"too many constants")
+End
+Cstset $i 0 $nt
+$i1 = Add $i 1
+Gset G_NCONST $i1
+$n = Call rx::nnew(D_CONST, $nt)
+Aset $n A_A $e
+End $n
+
+Func rx::parse_region  # (0)
+local %n = 0
+local %lo = 1
+local %hi = 2
+local %fl = 3
+local %slot = 4
+$nt = Call rx::name_tok()
+$f = Call rx::find_region($nt)
+$dup = CmpLt -1 $f
+If $dup
+  _ = Call rx::failt($nt, @"duplicate region")
+End
+_ = Call rx::expect(T_COLON, @"expected `:`")
+$ty = Call rx::parse_type()
+$isslot = Call rx::kw(@"slot")
+$ns = CmpEq $isslot 0
+If $ns
+  $p = Gget G_P
+  _ = Call rx::fail($p, @"expected `slot`")
+End
+_ = Call rx::adv()
+%slot = Call rx::value_tok()
+$islen = Call rx::kw(@"len")
+$yl = CmpEq $islen 1
+If $yl
+  _ = Call rx::adv()
+  %lo = Call rx::value_tok()
+  %hi = Add %lo 0
+Else
+  $ismin = Call rx::kw(@"min")
+  $ym = CmpEq $ismin 1
+  $nm = MaskNot $ym
+  If $nm
+    $p = Gget G_P
+    _ = Call rx::fail($p, @"expected `len` or `min`")
+  End
+  _ = Call rx::adv()
+  %lo = Call rx::value_tok()
+  $ismax = Call rx::kw(@"max")
+  $nx = CmpEq $ismax 0
+  If $nx
+    $p = Gget G_P
+    _ = Call rx::fail($p, @"expected `max`")
+  End
+  _ = Call rx::adv()
+  %hi = Call rx::value_tok()
+End
+%fl = Add 0 0
+$isin = Call rx::kw(@"input")
+$yin = CmpEq $isin 1
+If $yin
+  _ = Call rx::adv()
+  %fl = Add 1 0
+End
+$isout = Call rx::kw(@"output")
+$yout = CmpEq $isout 1
+If $yout
+  _ = Call rx::adv()
+  %fl = Add 2 0
+End
+$i = Gget G_NREG
+$full = CmpLt $i REG_CAP
+$nf = MaskNot $full
+If $nf
+  _ = Call rx::fail($nt, @"too many regions (64 at most)")
+End
+Regset $i R_TOK $nt
+Regset $i R_TYPE $ty
+Regset $i R_SLOT %slot
+Regset $i R_LO %lo
+Regset $i R_HI %hi
+Regset $i R_FLAGS %fl
+$i1 = Add $i 1
+Gset G_NREG $i1
+%n = Call rx::nnew(D_REGION, $nt)
+Aset %n A_A $ty
+Aset %n A_B %slot
+Aset %n A_C %lo
+Aset %n A_D %hi
+Aset %n A_E %fl
+Regset $i R_NODE %n
+End %n
+
+# parse_fn(flags): after the `fn` keyword
+Func rx::parse_fn  # (1)
+local %first = 0
+local %last = 1
+local %np = 2
+local %pt = 3
+local %ret = 4
+local %n = 5
+%first = Add 0 0
+%last = Add 0 0
+%np = Add 0 0
+%pt = Add 0 0
+%ret = Add Y_VOID 0
+$nt = Call rx::name_tok()
+$f = Call rx::find_fn($nt)
+$dup = CmpLt -1 $f
+If $dup
+  _ = Call rx::failt($nt, @"duplicate function")
+End
+_ = Call rx::expect(T_LPAREN, @"expected `(`")
+Block
+Loop
+$k = Call rx::pk()
+$close = CmpEq $k T_RPAREN
+BrIf $close 1
+$pn = Call rx::name_tok()
+_ = Call rx::expect(T_COLON, @"expected `:`")
+$ty = Call rx::parse_type()
+$prm = Call rx::nnew(D_PARAM, $pn)
+Aset $prm A_A $ty
+%first = Call rx::list_add(%first, %last, $prm)
+%last = Gget G_RV
+$small = CmpLt %np 4
+If $small
+  $sh = Mul %np 4
+  $tv = Shl $ty $sh
+  %pt = BitOr %pt $tv
+End
+%np = Add %np 1
+$comma = Call rx::accept(T_COMMA)
+$nc = CmpEq $comma 0
+BrIf $nc 1
+Br 0
+End
+End
+_ = Call rx::expect(T_RPAREN, @"expected `)`")
+$arrow = Call rx::accept(T_ARROW)
+$ya = CmpEq $arrow 1
+If $ya
+  %ret = Call rx::parse_type()
+End
+$i = Gget G_NFN
+$full = CmpLt $i FN_CAP
+$nf = MaskNot $full
+If $nf
+  _ = Call rx::fail($nt, @"too many functions")
+End
+$i1 = Add $i 1
+Gset G_NFN $i1
+Fntset $i FN_TOK $nt
+Fntset $i FN_NPARAM %np
+Fntset $i FN_PARAMS %first
+Fntset $i FN_RET %ret
+Fntset $i FN_FLAGS %0
+Fntset $i FN_PTYPES %pt
+Gset G_CURRET %ret
+$body = Call rx::parse_block()
+%n = Call rx::nnew(D_FN, $nt)
+Aset %n A_A %first
+Aset %n A_B %ret
+Aset %n A_C $body
+Aset %n A_D %0
+Aset %n A_E $i
+Fntset $i FN_BODY $body
+Fntset $i FN_NODE %n
+End %n
+
+Func rx::parse_item  # (0)
+local %n = 0
+local %fl = 1
+$p = Gget G_P
+$k = Call rx::pk()
+$id = CmpEq $k T_IDENT
+$no = MaskNot $id
+If $no
+  _ = Call rx::fail($p, @"expected a declaration: module, cap, const, region or fn")
+End
+$ismod = Call rx::kw(@"module")
+$ym = CmpEq $ismod 1
+If $ym
+  _ = Call rx::adv()
+  $seen = Gget G_MODTOK
+  $dup = CmpLt 0 $seen
+  If $dup
+    _ = Call rx::fail($p, @"duplicate `module`")
+  End
+  $nt = Call rx::name_tok()
+  $mt = Add $nt 1
+  Gset G_MODTOK $mt
+  $n = Call rx::nnew(D_MODULE, $nt)
+  Return $n
+End
+$iscap = Call rx::kw(@"cap")
+$yc = CmpEq $iscap 1
+If $yc
+  _ = Call rx::adv()
+  $n = Call rx::parse_cap()
+  Return $n
+End
+$iscon = Call rx::kw(@"const")
+$ycn = CmpEq $iscon 1
+If $ycn
+  _ = Call rx::adv()
+  $n = Call rx::parse_const()
+  Return $n
+End
+$isreg = Call rx::kw(@"region")
+$yr = CmpEq $isreg 1
+If $yr
+  _ = Call rx::adv()
+  $n = Call rx::parse_region()
+  Return $n
+End
+%fl = Add 0 0
+$isen = Call rx::kw(@"entry")
+$ye = CmpEq $isen 1
+If $ye
+  _ = Call rx::adv()
+  %fl = Add 1 0
+End
+$isex = Call rx::kw(@"export")
+$yx = CmpEq $isex 1
+If $yx
+  _ = Call rx::adv()
+  %fl = Add 2 0
+End
+$isfn = Call rx::kw(@"fn")
+$yf = CmpEq $isfn 1
+If $yf
+  _ = Call rx::adv()
+  $n = Call rx::parse_fn(%fl)
+  Return $n
+End
+_ = Call rx::failt($p, @"expected a declaration: module, cap, const, region or fn; found")
+End 0
+
+Func rx::parse_all  # (0)
+Gset G_P 0
+Gset G_NN 1
+Block
+Loop
+$k = Call rx::pk()
+$eof = CmpEq $k T_EOF
+BrIf $eof 1
+$n = Call rx::parse_item()
+_ = Call rx::item_add($n)
+Br 0
+End
+End
+End 0

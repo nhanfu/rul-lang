@@ -1,0 +1,416 @@
+# capval(tok): the value of a capability name, -1 when unknown
+Func rx::capval  # (1)
+$c_NONE = Call rx::tkeq(%0, @"NONE")
+$y_NONE = CmpEq $c_NONE 1
+If $y_NONE
+  Return 0
+End
+$c_NET_RING = Call rx::tkeq(%0, @"NET_RING")
+$y_NET_RING = CmpEq $c_NET_RING 1
+If $y_NET_RING
+  Return 1
+End
+$c_STORAGE_DMA = Call rx::tkeq(%0, @"STORAGE_DMA")
+$y_STORAGE_DMA = CmpEq $c_STORAGE_DMA 1
+If $y_STORAGE_DMA
+  Return 2
+End
+$c_GPU_DISPATCH = Call rx::tkeq(%0, @"GPU_DISPATCH")
+$y_GPU_DISPATCH = CmpEq $c_GPU_DISPATCH 1
+If $y_GPU_DISPATCH
+  Return 4
+End
+$c_DIVERGE = Call rx::tkeq(%0, @"DIVERGE")
+$y_DIVERGE = CmpEq $c_DIVERGE 1
+If $y_DIVERGE
+  Return 8
+End
+$c_FS_READ = Call rx::tkeq(%0, @"FS_READ")
+$y_FS_READ = CmpEq $c_FS_READ 1
+If $y_FS_READ
+  Return 16
+End
+$c_FS_WRITE = Call rx::tkeq(%0, @"FS_WRITE")
+$y_FS_WRITE = CmpEq $c_FS_WRITE 1
+If $y_FS_WRITE
+  Return 32
+End
+$c_NET = Call rx::tkeq(%0, @"NET")
+$y_NET = CmpEq $c_NET 1
+If $y_NET
+  Return 64
+End
+$c_CLOCK = Call rx::tkeq(%0, @"CLOCK")
+$y_CLOCK = CmpEq $c_CLOCK 1
+If $y_CLOCK
+  Return 128
+End
+$c_STDIO = Call rx::tkeq(%0, @"STDIO")
+$y_STDIO = CmpEq $c_STDIO 1
+If $y_STDIO
+  Return 256
+End
+$c_TASK = Call rx::tkeq(%0, @"TASK")
+$y_TASK = CmpEq $c_TASK 1
+If $y_TASK
+  Return 512
+End
+$c_FFI = Call rx::tkeq(%0, @"FFI")
+$y_FFI = CmpEq $c_FFI 1
+If $y_FFI
+  Return 1024
+End
+End -1
+
+# tkint(t): the value of an integer token (decimal or 0x hex)
+Func rx::tkint  # (1)
+local %i = 1
+local %v = 2
+local %base = 3
+local %d = 4
+%v = Add 0 0
+%base = Add 10 0
+$n = Call rx::tklen(%0)
+$c0 = Call rx::tkbyte(%0, 0)
+$z = CmpEq $c0 C_ZERO
+$big = CmpLt 2 $n
+$zb = MaskAnd $z $big
+If $zb
+  $c1 = Call rx::tkbyte(%0, 1)
+  $isx = CmpEq $c1 120
+  If $isx
+    %base = Add 16 0
+    %i = Add 2 0
+  End
+End
+Block
+Loop
+$go = CmpLt %i $n
+$st = MaskNot $go
+BrIf $st 1
+$c = Call rx::tkbyte(%0, %i)
+%d = Sub $c C_ZERO
+$a = CmpLt 9 %d
+If $a
+  %d = Sub $c 87
+  $up = CmpLt $c 91
+  If $up
+    %d = Sub $c 55
+  End
+End
+$m = Mul %v %base
+%v = Add $m %d
+%i = Add %i 1
+Br 0
+End
+End
+End %v
+
+Func rx::pk  # (0)
+$p = Gget G_P
+$k = Tkf $p TK_KIND
+End $k
+
+Func rx::pk1  # (0)
+$p = Gget G_P
+$q = Add $p 1
+$k = Tkf $q TK_KIND
+End $k
+
+Func rx::adv  # (0)
+$p = Gget G_P
+$k = Tkf $p TK_KIND
+$eof = CmpEq $k T_EOF
+If $eof
+  Return $p
+End
+$q = Add $p 1
+Gset G_P $q
+End $p
+
+# expect(kind, off, len): consume a token of that kind or fail with the message
+Func rx::expect  # (3)
+$k = Call rx::pk()
+$ok = CmpEq $k %0
+$no = MaskNot $ok
+If $no
+  $p = Gget G_P
+  _ = Call rx::fail($p, %1, %2)
+End
+$t = Call rx::adv()
+End $t
+
+Func rx::kw  # (2)
+$p = Gget G_P
+$k = Tkf $p TK_KIND
+$id = CmpEq $k T_IDENT
+$no = MaskNot $id
+If $no
+  Return 0
+End
+$r = Call rx::tkeq($p, %0, %1)
+End $r
+
+# kw1(off, len): the token after the current one is the keyword
+Func rx::kw1  # (2)
+$p = Gget G_P
+$q = Add $p 1
+$k = Tkf $q TK_KIND
+$id = CmpEq $k T_IDENT
+$no = MaskNot $id
+If $no
+  Return 0
+End
+$r = Call rx::tkeq($q, %0, %1)
+End $r
+
+Func rx::accept  # (1)
+$k = Call rx::pk()
+$ok = CmpEq $k %0
+If $ok
+  _ = Call rx::adv()
+  Return 1
+End
+End 0
+
+Func rx::nnew  # (2)
+$n = Gget G_NN
+$full = CmpLt $n AST_CAP
+$nf = MaskNot $full
+If $nf
+  _ = Call rx::fail(%1, @"program too large")
+End
+Aset $n A_KIND %0
+Aset $n A_TOK %1
+$n1 = Add $n 1
+Gset G_NN $n1
+End $n
+
+# parse_type(): i64, u8, f64 or bool; returns the type code
+Func rx::parse_type  # (0)
+$p = Gget G_P
+$k = Call rx::pk()
+$id = CmpEq $k T_IDENT
+$no = MaskNot $id
+If $no
+  _ = Call rx::fail($p, @"expected a type")
+End
+$a = Call rx::tkeq($p, @"i64")
+$ya = CmpEq $a 1
+If $ya
+  _ = Call rx::adv()
+  Return Y_I64
+End
+$b = Call rx::tkeq($p, @"u8")
+$yb = CmpEq $b 1
+If $yb
+  _ = Call rx::adv()
+  Return Y_U8
+End
+$c = Call rx::tkeq($p, @"f64")
+$yc = CmpEq $c 1
+If $yc
+  _ = Call rx::adv()
+  Return Y_F64
+End
+$d = Call rx::tkeq($p, @"bool")
+$yd = CmpEq $d 1
+If $yd
+  _ = Call rx::adv()
+  Return Y_BOOL
+End
+_ = Call rx::failt($p, @"unknown type")
+End 0
+
+# bprec(kind): binary operator precedence, 0 when the token is not a binary operator
+Func rx::bprec  # (1)
+local %r = 1
+%r = Add 0 0
+$a = CmpEq %0 T_OROR
+If $a
+  %r = Add 1 0
+End
+$b = CmpEq %0 T_ANDAND
+If $b
+  %r = Add 2 0
+End
+$c1 = CmpEq %0 T_EQ
+$c2 = CmpEq %0 T_NE
+$c3 = CmpEq %0 T_LT
+$c4 = CmpEq %0 T_GT
+$c5 = CmpEq %0 T_LE
+$c6 = CmpEq %0 T_GE
+$c7 = CmpEq %0 T_LTU
+$c8 = CmpEq %0 T_GTU
+$m1 = MaskOr $c1 $c2
+$m2 = MaskOr $m1 $c3
+$m3 = MaskOr $m2 $c4
+$m4 = MaskOr $m3 $c5
+$m5 = MaskOr $m4 $c6
+$m6 = MaskOr $m5 $c7
+$m7 = MaskOr $m6 $c8
+If $m7
+  %r = Add 3 0
+End
+$d = CmpEq %0 T_PIPE
+If $d
+  %r = Add 4 0
+End
+$e = CmpEq %0 T_CARET
+If $e
+  %r = Add 5 0
+End
+$f = CmpEq %0 T_AMP
+If $f
+  %r = Add 6 0
+End
+$g1 = CmpEq %0 T_SHL
+$g2 = CmpEq %0 T_SHR
+$g3 = CmpEq %0 T_SHRS
+$gm1 = MaskOr $g1 $g2
+$gm = MaskOr $gm1 $g3
+If $gm
+  %r = Add 7 0
+End
+$h1 = CmpEq %0 T_PLUS
+$h2 = CmpEq %0 T_MINUS
+$hm = MaskOr $h1 $h2
+If $hm
+  %r = Add 8 0
+End
+$i1 = CmpEq %0 T_STAR
+$i2 = CmpEq %0 T_SLASH
+$i3 = CmpEq %0 T_PERCENT
+$im1 = MaskOr $i1 $i2
+$im = MaskOr $im1 $i3
+If $im
+  %r = Add 9 0
+End
+End %r
+
+# list_add(first, last, n): append node n to a list; returns the new first (G_RV holds the new last)
+Func rx::list_add  # (3)
+$nz = CmpEq %0 0
+If $nz
+  Gset G_RV %2
+  Return %2
+End
+Aset %1 A_NEXT %2
+Gset G_RV %2
+End %0
+
+Func rx::parse_primary  # (0)
+local %first = 0
+local %last = 1
+local %n = 2
+local %t = 3
+$p = Gget G_P
+$k = Call rx::pk()
+$isint = CmpEq $k T_INT
+If $isint
+  _ = Call rx::adv()
+  $n = Call rx::nnew(E_INT, $p)
+  Return $n
+End
+$isfl = CmpEq $k T_FLOAT
+If $isfl
+  _ = Call rx::adv()
+  $n = Call rx::nnew(E_FLOAT, $p)
+  Return $n
+End
+$isid = CmpEq $k T_IDENT
+If $isid
+  _ = Call rx::adv()
+  $k1 = Call rx::pk()
+  $call = CmpEq $k1 T_LPAREN
+  If $call
+    _ = Call rx::adv()
+    %n = Call rx::nnew(E_CALL, $p)
+    %first = Add 0 0
+    %last = Add 0 0
+    Block
+    Loop
+    $kk = Call rx::pk()
+    $close = CmpEq $kk T_RPAREN
+    BrIf $close 1
+    $a = Call rx::parse_expr(0)
+    %first = Call rx::list_add(%first, %last, $a)
+    %last = Gget G_RV
+    $comma = Call rx::accept(T_COMMA)
+    $nc = CmpEq $comma 0
+    BrIf $nc 1
+    Br 0
+    End
+    End
+    _ = Call rx::expect(T_RPAREN, @"expected `)`")
+    Aset %n A_A %first
+    Return %n
+  End
+  $n = Call rx::nnew(E_IDENT, $p)
+  Return $n
+End
+$lp = CmpEq $k T_LPAREN
+If $lp
+  _ = Call rx::adv()
+  $e = Call rx::parse_expr(0)
+  _ = Call rx::expect(T_RPAREN, @"expected `)`")
+  Return $e
+End
+_ = Call rx::fail($p, @"expected an expression")
+End 0
+
+Func rx::parse_unary  # (0)
+local %e = 0
+$p = Gget G_P
+$k = Call rx::pk()
+$m = CmpEq $k T_MINUS
+$b = CmpEq $k T_BANG
+$u = MaskOr $m $b
+If $u
+  _ = Call rx::adv()
+  $x = Call rx::parse_unary()
+  $n = Call rx::nnew(E_UN, $p)
+  Aset $n A_A $x
+  Return $n
+End
+%e = Call rx::parse_primary()
+Block
+Loop
+$k2 = Call rx::pk()
+$lb = CmpEq $k2 T_LBRACK
+$nlb = MaskNot $lb
+BrIf $nlb 1
+$q = Call rx::adv()
+$ix = Call rx::parse_expr(0)
+_ = Call rx::expect(T_RBRACK, @"expected `]`")
+$n2 = Call rx::nnew(E_INDEX, $q)
+Aset $n2 A_A %e
+Aset $n2 A_B $ix
+%e = Add $n2 0
+Br 0
+End
+End
+End %e
+
+Func rx::parse_expr  # (1)
+local %lhs = 1
+%lhs = Call rx::parse_unary()
+Block
+Loop
+$k = Call rx::pk()
+$pr = Call rx::bprec($k)
+$none = CmpEq $pr 0
+BrIf $none 1
+$low = CmpLt $pr %0
+BrIf $low 1
+$op = Call rx::adv()
+$p1 = Add $pr 1
+$rhs = Call rx::parse_expr($p1)
+$n = Call rx::nnew(E_BIN, $op)
+Aset $n A_A %lhs
+Aset $n A_B $rhs
+%lhs = Add $n 0
+Br 0
+End
+End
+End %lhs
