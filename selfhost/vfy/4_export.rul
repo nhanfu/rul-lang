@@ -14,7 +14,8 @@ End 0
 
 # rlfx_rec(pos, end): structure of the export record at input offset `pos` (Section 5d, 18 bytes
 # and a symbol): arity, return kind, symbol length and identifier, parameter kinds and buffer
-# slots. Buffer parameters are not supported yet. Returns the record size in bytes.
+# slots (the slot bits must be distinct; the region rules are in rlfx_sem). Returns the record
+# size in bytes.
 Func vf::rlfx_rec  # (2)
 local %ca = 2
 local %rk = 3
@@ -98,7 +99,6 @@ If $used
       _ = Call vf::e_exp(0, @"duplicate buffer region slot in export_meta entry")
     End
     %bmask = BitOr %bmask $bit
-    _ = Call vf::unsup(@"c_export buffer parameter", -1)
   End
 Else
   $u1 = CmpLt 0 %pk
@@ -153,10 +153,12 @@ End
 End
 End 0
 
-# rlfx_sem(pos): the C-ABI rules of a scalar export against its target FuncSig and region footprint
-# (validate_export_meta): func id declared and not imported, return kind equal to the FuncSig return
-# type, scalar parameters equal in count and element type, no Input/Output region access, and no
-# leased region. Buffer parameters are rejected earlier.
+# rlfx_sem(pos): the C-ABI rules of an export against its target FuncSig and region footprint
+# (validate_export_meta, in the same order): func id declared and not imported, return kind equal to
+# the FuncSig return type, the CallerBuf parameters (declared Plain region of u8, i64 or f64), scalar
+# parameters equal in count and then element type, no Input/Output region access, the CallerBufRo
+# slots leased and the CallerBufMut slots owned before and after, and no leased slot outside the
+# CallerBufRo slots.
 Func vf::rlfx_sem  # (1)
 local %fid = 1
 local %ca = 2
@@ -168,6 +170,12 @@ local %ret = 7
 local %ps = 8
 local %pe = 9
 local %se = 10
+local %bro = 11
+local %bmu = 12
+local %slot = 13
+%bro = 0
+%bmu = 0
+%slot = 0
 %fid = 0
 %ca = 0
 %rk = 0
@@ -225,7 +233,6 @@ If $rf
     _ = Call vf::e_exp(%fid, @"c_export return type does not match target FuncSig return type")
   End
 End
-%ps = Call vf::fn_get(%fid, FN_PARAMS)
 Block
 Loop
 $kd = CmpLt 5 %k
@@ -242,6 +249,66 @@ If $used
     If $four
       _ = Call vf::e_exp(%fid, @"c_export scalar parameter count exceeds FuncSig limit (4)")
     End
+  Else
+    $ba0 = Add %0 10
+    $ba1 = Add $ba0 %k
+    %slot = Call vf::b8($ba1)
+    $dcl = Call vf::rd_get(%slot, 0)
+    $dok = CmpEq $dcl 1
+    $ddn = MaskNot $dok
+    If $ddn
+      _ = Call vf::e_exp(%fid, @"c_export CallerBuf references undeclared region slot")
+    End
+    $rl = Call vf::rd_get(%slot, 2)
+    $rplain = CmpEq $rl 0
+    $rnot = MaskNot $rplain
+    If $rnot
+      _ = Call vf::e_exp(%fid, @"c_export CallerBuf must target a Plain region (Input/Output forbidden)")
+    End
+    $el = Call vf::rd_get(%slot, 1)
+    $eu = CmpEq $el E_U8
+    $ei = CmpEq $el E_I64
+    $ef = CmpEq $el E_F64
+    $eok1 = MaskOr $eu $ei
+    $eok = MaskOr $eok1 $ef
+    $ebad = MaskNot $eok
+    If $ebad
+      _ = Call vf::e_exp(%fid, @"c_export CallerBuf region element type must be u8, i64, or f64")
+    End
+    $bit = Shl 1 %slot
+    $isro = CmpEq %pk 2
+    If $isro
+      %bro = BitOr %bro $bit
+    Else
+      %bmu = BitOr %bmu $bit
+    End
+  End
+End
+%k = Add %k 1
+Br 0
+End
+End
+$ar = Call vf::fn_get(%fid, FN_ARITY)
+$arn = CmpEq %nsc $ar
+$arbad = MaskNot $arn
+If $arbad
+  _ = Call vf::e_exp(%fid, @"c_export scalar parameter count does not match target FuncSig arity")
+End
+%ps = Call vf::fn_get(%fid, FN_PARAMS)
+%k = 0
+%nsc = 0
+Block
+Loop
+$kd2 = CmpLt 5 %k
+BrIf $kd2 1
+$used2 = CmpLt %k %ca
+If $used2
+  $pq0 = Add %0 4
+  $pq1 = Add $pq0 %k
+  %pk = Call vf::b8($pq1)
+  $isscal2 = CmpLt %pk 2
+  If $isscal2
+    %nsc = Add %nsc 1
     $ix = Sub %nsc 1
     $sh = Mul $ix 4
     $pv0 = ShrU %ps $sh
@@ -266,12 +333,6 @@ End
 Br 0
 End
 End
-$ar = Call vf::fn_get(%fid, FN_ARITY)
-$arn = CmpEq %nsc $ar
-$arbad = MaskNot $arn
-If $arbad
-  _ = Call vf::e_exp(%fid, @"c_export scalar parameter count does not match target FuncSig arity")
-End
 $dom = Call vf::fn_get(%fid, FN_DOM)
 $io = Call vf::io_mask()
 $dio0 = BitAnd $dom $io
@@ -279,10 +340,36 @@ $dio = CmpLt 0 $dio0
 If $dio
   _ = Call vf::e_exp(%fid, @"c_export target function cannot access Input/Output regions")
 End
+# O(1) mask checks against the FuncRegionEffect of the target: every CallerBufRo slot is leased
+# before and after, every CallerBufMut slot owned before and after, and no leased slot is outside
+# the CallerBufRo slots
 $pl = Call vf::fn_get(%fid, FN_PREL)
 $ql = Call vf::fn_get(%fid, FN_POSTL)
-$pq = BitOr $pl $ql
-$leased = CmpLt 0 $pq
+$po = Call vf::fn_get(%fid, FN_PREO)
+$qo = Call vf::fn_get(%fid, FN_POSTO)
+$rl1 = BitAnd $pl %bro
+$rl1ok = CmpEq $rl1 %bro
+$rl2 = BitAnd $ql %bro
+$rl2ok = CmpEq $rl2 %bro
+$rl12 = MaskAnd $rl1ok $rl2ok
+$rlbad = MaskNot $rl12
+If $rlbad
+  _ = Call vf::e_exp(%fid, @"c_export CallerBufRo region must have pre=leased and post=leased in FuncRegionEffect")
+End
+$mo1 = BitAnd $po %bmu
+$mo1ok = CmpEq $mo1 %bmu
+$mo2 = BitAnd $qo %bmu
+$mo2ok = CmpEq $mo2 %bmu
+$mo12 = MaskAnd $mo1ok $mo2ok
+$mobad = MaskNot $mo12
+If $mobad
+  _ = Call vf::e_exp(%fid, @"c_export CallerBufMut region must have pre=owned and post=owned in FuncRegionEffect")
+End
+$nbro = Sub -1 %bro
+$lo1 = BitAnd $pl $nbro
+$lo2 = BitAnd $ql $nbro
+$lo = BitOr $lo1 $lo2
+$leased = CmpLt 0 $lo
 If $leased
   _ = Call vf::e_exp(%fid, @"c_export target function cannot have leased regions outside CallerBufRo parameters")
 End
@@ -290,7 +377,7 @@ End 0
 
 # scan_rlfx(): decode Section 5d (`export_meta`, RLFX v1) the way verify_program_core does: the
 # 12-byte header, every record (structure, symbol names), then the C-ABI rules against the FuncSig
-# table. Buffer parameters stop with ERR unsupported. Empty when the image has no export table.
+# table. Empty when the image has no export table.
 Func vf::scan_rlfx  # (0)
 local %x = 0
 local %end = 1
