@@ -18,6 +18,10 @@ CLI=${CLI:-$R/selfhost/build/rul}
 norm() { sed -e 's/Time=[0-9]* ns/Time=N ns/g' -e 's/"\([a-z_]*_ns\)":[0-9]*/"\1":N/g' \
   -e 's/[0-9][0-9.]* \(ns\|us\|ms\)\b/N \1/g' -e 's/[0-9][0-9.]* GB\/s/N GB\/s/g' \
   -e 's/\(verify_ns\|tier2_exec_ns\)=[0-9]*/\1=N/g' -e 's/\(bw\|reward\)=[0-9.]*/\1=N/g'; }
+# The Rul backends lay out code differently from the Rust ones (their behaviour is checked by
+# check_x64.sh and the other backend checks), so the size of a built executable or library is
+# not compared.
+bsize() { sed -e 's/) + \([^ ]*\) ([0-9]* B /) + \1 (N B /' -e 's/^\(\[RUL BUILD SHARED OK\] [^ ]* -> [^ ]*\) ([0-9]* B /\1 (N B /'; }
 set -f
 same=0; ndiff=0; unsup=0
 while read -r name args; do
@@ -29,14 +33,15 @@ while read -r name args; do
   done
   code=0
   (cd "$T/w" && "$CLI" "$@" > "$T/out" 2> "$T/err") || code=$?
-  norm < "$T/out" > "$T/out.n"; norm < "$T/err" > "$T/err.n"
+  norm < "$T/out" | bsize > "$T/out.n"; norm < "$T/err" | bsize > "$T/err.n"
+  bsize < "$G/out/$name" > "$T/gout"; bsize < "$G/err/$name" > "$T/gerr"
   if grep -qx "$name" "$G/ported.txt"; then
     want=$(awk -v n="$name" '$1 == n { print $2 }' "$G/exit.txt")
-    if cmp -s "$T/out.n" "$G/out/$name" && cmp -s "$T/err.n" "$G/err/$name" && [ "$code" = "$want" ]; then
+    if cmp -s "$T/out.n" "$T/gout" && cmp -s "$T/err.n" "$T/gerr" && [ "$code" = "$want" ]; then
       same=$((same+1))
     else
       ndiff=$((ndiff+1)); echo "DIFF $name: exit $code (want $want)"
-      diff "$G/out/$name" "$T/out.n" | head -5; diff "$G/err/$name" "$T/err.n" | head -5
+      diff "$T/gout" "$T/out.n" | head -5; diff "$T/gerr" "$T/err.n" | head -5
     fi
   elif [ "$code" = 2 ] && [ ! -s "$T/out" ] && head -n 1 "$T/err" | grep -q '^rul-selfhost: unsupported subcommand `'; then
     unsup=$((unsup+1))

@@ -147,9 +147,19 @@ string constant; `gen.py` collects them into one read-only region.
 
 The driver does each command by running the other selfhost tools (`asm`, `vfy`, ...) from its
 own directory through libc `system()`, with temporary files in `/tmp/rul-<pid>`. The bootstrap
-compiles it to `build/rul`. Ported so far: `help`, `version`, `check` and `verify` (text and
-`--json`, `--module`, `--shared`), the usage errors of `new` and `init`. Every other command
-prints `rul-selfhost: unsupported subcommand` and exits with code 2.
+compiles it to `build/rul`, next to the backends and tools it runs (`x64`, `x64w` for Windows,
+`a64`, `a64m` for macOS, `opt`, `hdr`, `tier0`, `tier2`, `inspect`, `graph`, `trace`, `autotune`,
+`decompile`, `report_issue`, `mcp`). Ported so far: `help`, `version`, `check` and `verify` (text
+and `--json`, `--module`, `--shared`), `build` and `compile` (`-O`, `--shared`, `--header`, `-o`,
+`--target`), the usage errors of `new` and `init`. Every other command prints
+`rul-selfhost: unsupported subcommand` and exits with code 2. When a backend cannot compile a
+program yet (for example a columnar comparison on aarch64), `build` prints the backend's error
+after `rul-selfhost: ` and exits with code 2. The verifier's repair hints (`[RUL-Exxx] hint:`)
+are not printed yet.
+
+`x64 --report` writes `avx2=0|1` on stderr, the AVX2 flag that `rul build` prints; for aarch64
+the driver derives the SIMD flag from the image (one arena of 2 or more elements). The size of
+the built file differs from the Rust backends, so `check_cli.sh` does not compare it.
 
 ```sh
 python3 selfhost/cli/gen.py    # after changing selfhost/cli/*
