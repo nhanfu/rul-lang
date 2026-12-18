@@ -1,0 +1,29 @@
+#!/bin/sh
+# selfhost/check_summary.sh: `vfy --summary` (the data of `rul check`) against the Rust oracle lines
+# in selfhost/golden/check/summary.txt (written by golden/check/regen.py). Per line: assemble the
+# source, run vfy --summary with the mode flag, compare the line. A source the Rul tools do not
+# support yet (asm or vfy exit 2) counts as unsupported; a rejection (exit 1) or another line counts
+# as different. Needs selfhost/build (selfhost/bootstrap.sh), no Rust. Exit 1 when any differs.
+R=$(cd "$(dirname "$0")/.." && pwd)
+B=$R/selfhost/build
+T=$(mktemp -d "${TMPDIR:-/tmp}/checksum.XXXXXX")
+trap 'rm -rf "$T"' EXIT
+same=0; ndiff=0; unsup=0
+while read -r mode path want; do
+  flag=; [ "$mode" = exe ] || flag=--$mode
+  if ! "$B/asm" < "$R/$path" > "$T/p.rl" 2> "$T/err"; then
+    unsup=$((unsup+1)); continue
+  fi
+  code=0
+  "$B/vfy" --summary $flag < "$T/p.rl" > "$T/out" 2> "$T/err" || code=$?
+  if [ "$code" = 2 ]; then unsup=$((unsup+1)); continue; fi
+  got=$(cat "$T/out")
+  if [ "$code" = 0 ] && [ "$got" = "$want" ]; then
+    same=$((same+1))
+  else
+    ndiff=$((ndiff+1)); echo "DIFF $mode $path (exit $code)"
+    echo "  want $want"; echo "  got  $got$(head -c 200 "$T/err")"
+  fi
+done < "$R/selfhost/golden/check/summary.txt"
+echo "summary: $same same, $ndiff different, $unsup unsupported"
+[ "$ndiff" -eq 0 ]

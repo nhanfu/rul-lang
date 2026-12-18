@@ -481,6 +481,8 @@ _ = Call vf::cf_set($t, F_PREVLOOP, $pl)
 $s = RegionLoad i64x1 2 G_SSP
 _ = Call vf::cf_set($t, F_SCOPE, $s)
 _ = Call vf::cf_set($t, F_LOOPB, 0)
+_ = Call vf::cost_open($t, %0)
+_ = Call vf::ar_save($t, 0)
 RegionStore i64x1 2 G_CSP $need
 End $t
 
@@ -493,6 +495,7 @@ If $first
   _ = Call vf::cf_set(%0, F_XINIT, %1)
   _ = Call vf::cf_set(%0, F_XOWN, %2)
   _ = Call vf::cf_set(%0, F_XLEASE, %3)
+  _ = Call vf::ar_save(%0, 64)
   Return 0
 End
 $xi = Call vf::cf_get(%0, F_XINIT)
@@ -512,6 +515,7 @@ If $diff
   $n = Call vf::node()
   _ = Call vf::e_ts($n, 0)
 End
+_ = Call vf::ar_check(%0, 64)
 End 0
 
 # join_cur(t): join frame `t` with the current state
@@ -522,8 +526,9 @@ $l = RegionLoad i64x1 2 G_RLEASE
 _ = Call vf::join(%0, $i, $o, $l)
 End 0
 
-# loop_inv(t): the region state must match the loop entry of frame `t`
+# loop_inv(t): the arena versions, then the region state, must match the loop entry of frame `t`
 Func vf::loop_inv  # (1)
+_ = Call vf::ar_check(%0, 0)
 $eo = Call vf::cf_get(%0, F_EOWN)
 $el = Call vf::cf_get(%0, F_ELEASE)
 $o = RegionLoad i64x1 2 G_ROWN
@@ -546,6 +551,7 @@ $o = Call vf::cf_get(%0, F_EOWN)
 RegionStore i64x1 2 G_ROWN $o
 $l = Call vf::cf_get(%0, F_ELEASE)
 RegionStore i64x1 2 G_RLEASE $l
+_ = Call vf::ar_load(%0, 0)
 End 0
 
 # post_check(fid): a reachable Func exit must match the function's post state
@@ -566,5 +572,92 @@ $diff = MaskNot $same
 If $diff
   $n = Call vf::node()
   _ = Call vf::ts4($n, 0, $po, $pl)
+End
+End 0
+
+# ---------------------------------------------------------------- arena versions across control flow
+# Port of the arena-version trie snapshots of verify_program: commit_root at a frame's entry and at
+# its first exit, restore_root, and find_first_diff (the lowest arena whose version differs).
+
+# ar_save(t, off): copy the live arena versions of frame `t` into its snapshot (off 0 entry, 64 exit)
+Func vf::ar_save  # (2)
+local %i = 2
+$na = RegionLoad i64x1 2 G_NA
+$z = CmpEq $na 0
+If $z
+  Return 0
+End
+$b0 = Mul %0 128
+$b = Add $b0 %1
+$need = Add $b 64
+$have = RegionLen 20
+$short = CmpLt $have $need
+If $short
+  $g = Sub $need $have
+  _ = RegionGrow 20 $g
+End
+Block
+Loop
+$go = CmpLt %i $na
+$st = MaskNot $go
+BrIf $st 1
+$gi = Add %i G_AVER
+$v = RegionLoad i64x1 2 $gi
+$di = Add $b %i
+RegionStore i64x1 20 $di $v
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# ar_load(t, off): make the snapshot of frame `t` (off 0 entry, 64 exit) the live arena versions
+Func vf::ar_load  # (2)
+local %i = 2
+$na = RegionLoad i64x1 2 G_NA
+$b0 = Mul %0 128
+$b = Add $b0 %1
+Block
+Loop
+$go = CmpLt %i $na
+$st = MaskNot $go
+BrIf $st 1
+$di = Add $b %i
+$v = RegionLoad i64x1 20 $di
+$gi = Add %i G_AVER
+RegionStore i64x1 2 $gi $v
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# ar_check(t, off): StaleOrConsumedToken at the lowest arena whose live version differs from the
+# snapshot of frame `t` (off 0 entry, 64 exit)
+Func vf::ar_check  # (2)
+local %i = 2
+$na = RegionLoad i64x1 2 G_NA
+$b0 = Mul %0 128
+$b = Add $b0 %1
+Block
+Loop
+$go = CmpLt %i $na
+$st = MaskNot $go
+BrIf $st 1
+$di = Add $b %i
+$w = RegionLoad i64x1 20 $di
+$gi = Add %i G_AVER
+$v = RegionLoad i64x1 2 $gi
+$ne = CmpEq $v $w
+$diff = MaskNot $ne
+If $diff
+  $n = Call vf::node()
+  $pv = BitAnd $v 65535
+  $ev = BitAnd $w 65535
+  _ = Call vf::e_stale($n, %i, $pv, $ev)
+End
+%i = Add %i 1
+Br 0
+End
 End
 End 0
