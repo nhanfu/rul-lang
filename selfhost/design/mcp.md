@@ -2,8 +2,8 @@
 
 Status: in progress (track m8b-mcp). Done: step 0 (goldens), step 1 (stdio envelope), step 2 (list methods,
 `resources/read`, `prompts/get`), step 3 (JSON scanner and escapes), T1 `rul_isa_reference`, T11 `rul_cas_intrinsics`.
-Also done: T2, T3, T6, step 4 (path confinement, D-2).
-Not done: T4, T5, T7-T10, T12. Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
+Also done: T2, T3, T5, T6, step 4 (path confinement, D-2).
+Not done: T4, T7-T10, T12. Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
 Check: `selfhost/mcp/check_mcp.sh`. Source of truth: the Rust server at base commit `af189e5`.
 
 Sources read: `src/mcp.rs` (3,233 lines), `src/mcp_catalog.rs` (1,514), `src/bin/rul_mcp.rs` (37),
@@ -99,11 +99,14 @@ Enum values are exact. Unless noted, all fields are strings.
 - Inputs: exactly one of `rl_hex`, `rl_path`, `rul_source`, `rul_path`; `mode` (decompile|inspect,
   default decompile); `verify_mode` (default executable); `format` (text|json|compact_rul);
   `compact` (bool; forced true by `compact_rul`).
-- JSON ok: `status` (the inspect value is "INSPECTED_OK"; decompile value **UNKNOWN**), `mode`,
+- JSON ok: `status` ("DECOMPILED_OK" or "INSPECTED_OK"), `mode`,
   `verify_mode`, `verified`, `graph_hash`, `rl_binary_bytes`, `capability_mask`,
   `capability_symbolic`, `arena_count`, `proof_count`, `node_count`, `const_data_bytes`,
   `ffi_import_count`, `output_shape`, `output_elem`, `static_cost`, `diagnostic`, `rul_source`,
-  `disassembly`. Which keys appear depends on mode (**UNKNOWN** exactly).
+  `disassembly`. Every key appears in both modes: decompile fills `rul_source` and sets
+  `disassembly` null, inspect the other way round. A program that fails verification is still
+  decompiled or inspected: `verified` false, `output_shape`, `output_elem` and `static_cost` null,
+  `diagnostic` the verify error object.
 - JSON error: `status` "error", `mode`, `verify_mode`, `error`, `diagnostic`, `line_snippet`.
 
 **T6 `rul_lint_and_optimize`** (no required fields)
@@ -466,7 +469,16 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 86 same, 0 different):
   (34 requests), `t6_hex` (44) and the `wp-mcp-ws` set. `output_rl_path` and `output_rul_path` are written
   as Step 4 says, in Rust's order: `output_rul_path` is checked, the program optimized, the `.rl` written,
   then the `.rul` text (`rul decompile [--compact]` of the optimized bytes); the `rewrite` object reports
-  both paths as given. T6 is done. T4, T5, T7-T10 and T12: not started.
+  both paths as given. T6 is done.
+
+  T5 (`src/j_t5.rul`): the source is assembled (and verified in `verify_mode`) as in T2; a verify error
+  does not stop it, the unverified image is decompiled or inspected and the diagnostic goes in the
+  answer. `rl_hex` and `rl_path` go through T6's reader (`t6_hex`, `t6_rl`). The body is the output of
+  `rul decompile [--compact]` or `rul inspect` on the image. Goldens `t5_src` (376 requests), `t5_hex`
+  (170), `t5_misc` (24) and `wp-mcp-ws/t5_paths` (170). Found while porting T5 and fixed: `rul inspect`
+  did not print the `C_EXPORT[i]` lines of the export table (now checked as `ExportMetadata::from_bytes`
+  does, and printed only when the whole table decodes; corpus `tests/wp-tools/cexport`, 20 images).
+  T4, T7-T10 and T12: not started.
 
   Found while porting T2 and fixed in the toolchain (both are byte-for-byte with Rust now): the `.rul` lexer
   splits and trims on Unicode White_Space (U+0085, U+00A0, U+1680, U+2000-200A, U+2028, U+2029, U+202F,
