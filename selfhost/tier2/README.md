@@ -53,9 +53,16 @@ all-NaN tile is `(+inf, -inf)`). A tile is skipped when every reduction reads `S
 `m` is provably all-false on the tile by the Rust `TilePrunePlan` rules (`CmpGt`, `CmpLt`, `CmpEq` of
 an arena or a constant, `MaskAnd`, `MaskOr`). A skipped tile adds +0.0 to each accumulator. The zone
 maps are built by the executor from the data (a pre-pass over the columns); no zone-map file is read.
-The oracle does not use zone maps, so the skip is checked by its bits only; the skipped tile count can
-be checked with a temporary instrumented copy: `t2_zone_8191` skips 3 tiles, `t2_zone_and_8191` 6,
+The oracle (`rul run`) does not use zone maps. `check_tier2.sh` runs tier2.rul with the skip and with the
+skip switched off (a copy that differs by one line) and requires the same bits for every program. The
+skip is live: with every tile skipped, `t2_zone_8191` gives 0. The skipped tile count can be checked
+with a temporary instrumented copy: `t2_zone_8191` skips 3 tiles, `t2_zone_and_8191` 6,
 `t2_zone_or_8191` 4, `t2_zone_two_8191` 2, `t2_zone_gen_8191` 3.
+
+The Rust FFI zone-map path (`rul_embed_exec_tier2_1col`) is not the oracle path: on the whole-column
+lane shape it sums per tile, so for `t2_fast_id_2053`, `t2_fast_div_4099` and `t2_zone_8191` it differs
+from `rul run` by 1 ulp. Those three have `<name>.zonemap.bits` (see `golden/tier2/README.md`). Rul
+matches the oracle (`.bits`), not the FFI path.
 
 ## Checks
 
