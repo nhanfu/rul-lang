@@ -10,8 +10,10 @@ Usage:
   check_macho.py compare ORACLE OUT    exit 0 when OUT has the same sections, dylibs, imports and
                                        exports as ORACLE (the Rust oracle output), a valid
                                        code signature, and the same cputype, filetype and flags
-  check_macho.py verify FILE           exit 0 when the image parses and its code signature hashes
-                                       match; print the first problem otherwise
+  check_macho.py verify FILE           exit 0 when the image parses, its code signature hashes
+                                       match, every B/BL in __text reaches code inside __text
+                                       (not itself) and every libSystem call is bound; print the
+                                       first problem otherwise
 
 The Rust oracle output (`target/release/rul build --target aarch64-macos`) is the reference.
 Only names and structure are compared. Bytes are not compared (the Rul writer lays out the
@@ -275,6 +277,31 @@ class Image:
             out.append((pc, self.slots[slot]))
         return out
 
+    def branch_problem(self):
+        """Return None when every B and BL in __text reaches code inside __text and is not a
+        branch to itself. An unpatched call keeps its placeholder immediate 0, which is `bl .`
+        (a loop that never returns): the process then runs until it is killed."""
+        text = [s for g in self.segments for s in g["sections"]
+                if s["segname"] == "__TEXT" and s["sectname"] == "__text"]
+        if not text:
+            return "no __text section"
+        t = text[0]
+        code = self.data[t["offset"]:t["offset"] + t["size"]]
+        for i in range(0, len(code) - 3, 4):
+            (w,) = struct.unpack_from("<I", code, i)
+            if (w >> 26) not in (0x05, 0x25):  # B, BL
+                continue
+            imm = w & 0x3FFFFFF
+            if imm & 0x2000000:
+                imm -= 0x4000000
+            pc = t["addr"] + i
+            if imm == 0:
+                return "branch at 0x%x to itself (unpatched call)" % pc
+            target = pc + imm * 4
+            if not (t["addr"] <= target < t["addr"] + t["size"]):
+                return "branch at 0x%x to 0x%x, outside __text" % (pc, target)
+        return None
+
     def signature_problem(self):
         """Return None when the embedded ad-hoc signature is well-formed and its page hashes match."""
         if self.codesig is None:
@@ -403,6 +430,10 @@ def main(argv):
         sp = img.signature_problem()
         if sp is not None:
             print("FAIL %s: %s" % (argv[2], sp))
+            return 1
+        bp = img.branch_problem()
+        if bp is not None:
+            print("FAIL %s: %s" % (argv[2], bp))
             return 1
         try:
             calls = img.call_sites()
