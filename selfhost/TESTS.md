@@ -22,8 +22,8 @@ backends, runtime for compiled programs, Tier 0, optimizer, check/build/run). Te
 - Not converted: test assertions that are not about program results (timing, ulimit, fuzz
   generators, Rust-side API invariants). They are listed with the reason in the rows below.
 
-Counts so far (batches 1-8): 480 programs green, 47 unsupported by the Rul toolchain (gate:
-`conv: 480 same, 0 different, 47 unsupported`); 3 red (`red.txt`, `--red`); 5 non-deterministic
+Counts so far (batches 1-8): 483 programs green, 47 unsupported by the Rul toolchain (gate:
+`conv: 483 same, 0 different, 47 unsupported`); 0 red (`red.txt` has no rows); 5 non-deterministic
 (`nondet.txt`), not compared.
 
 ## Fixes made during P11 (each with its commit)
@@ -65,12 +65,22 @@ ET_DYN. The mode is never inferred from the export table.
 
 ## Open red items (not in the gate, see red.txt and red_cases.txt)
 
-- Task exits 75 (v08_task_epoll 027, 032, 037): tasks run inline. `TaskSpawn` is a direct call of
-  the worker (x64.rul `cg::g_call`), so a worker that blocks on a channel (full on send, empty on
-  receive) exits 75 before the task that would unblock it has started. Rust runs the tasks on
-  threads (027 needs a producer and a consumer that interleave; 032 needs the join of the trapping
-  task before the blocked one). A fix needs a task scheduler (per-task stacks, a switch at a blocked
-  channel op) and per-task region storage (regions are fixed offsets in the r15 block now). Not done.
+- None. The task programs 027, 032 and 037 (v08_task_epoll) were red (x64 binary exit 75) and are green.
+
+## Tasks (selfhost/rt/sys.S, the tasks section; x64.rul `g_spawn`, `g_join`)
+
+- A task is a coroutine on the one OS thread: its own native stack (8 MiB) and its own runtime block (a
+  copy of the spawner's block, with fresh buffers for every declared region, depth and stack budget at zero).
+  Regions are per task, as the Rust worker block is.
+- TaskSpawn runs the worker at once (eager) until it finishes or waits. A blocking channel operation (a send to
+  a full channel, a receive from an empty one) and a TaskJoin of a running task wait: they switch to the next
+  running task (round robin) and retry. A non-blocking operation that fails (EAGAIN) yields too, so polling
+  loops let the others run.
+- Handles are `gen << 16 | slot` (gen starts at 1 and advances at each join); TaskJoin gives -3 (ESRCH) for a
+  stale or unknown handle and -35 (EDEADLK) for a self join. 64 workers can be live at once (-11 otherwise).
+- When every task waits and 4M waits pass without progress, the process exits with 75 (Rust threads would hang).
+- Region channel lengths: the channel stores bytes (the element count times the element size, 8 for i64 and
+  f64); the codegen converts the received byte count back to elements.
 
 ## Gate and existing coverage (before P11)
 
@@ -110,7 +120,7 @@ programs converted; the rest has a reason), **not converted** (reason given),
 | 14 | src/v08_chan_tests.rs | compiler (runtime: channels) | bounded MPMC channels, close, Tier 0 == AOT | check_m8 (channels) | partial, batch 2 | 43 programs: 42 green, 1 unsupported (an x64 compile failure with exit 71 and no message on the region-u8 channel). 002 and 005 (asm rejected channel slot and capacity at parse level) and 035, 039, 041 (channel values differed) were red and are green now. Not converted: 37 `format!` programs |
 | 15 | src/v08_exit_tests.rs | compiler (runtime, HTTP server) | thread-per-core HTTP KV server, opcode catalog | none | not converted, batch 8 | 0 literal programs: 140 `format!` templates; the HTTP KV server is a long-running service, not a program result. benchmark gate (Go/Axum) is a tools/bench item |
 | 16 | src/v08_stdlib_http_tests.rs | compiler (stdlib under runtime) | HTTP/1.1 parser, formatter, shard envelope | check_conv (golden/conv, batch 5) | partial, batch 5 | 5 programs, all green. |
-| 17 | src/v08_task_epoll_tests.rs | compiler (runtime: tasks, epoll) | TaskSpawn/Join/Self, SysCpuCount, epoll | check_m8 (tasks) | partial, batch 2 | 38 programs: 21 green, 14 unsupported in the Rul verifier (opcodes 139-144, the channel and task ops), 3 red: 027, 032, 037 (x64 binary exits 75, Rust exits 0 or 71). Not converted: 98 `format!` programs |
+| 17 | src/v08_task_epoll_tests.rs | compiler (runtime: tasks, epoll) | TaskSpawn/Join/Self, SysCpuCount, epoll | check_m8 (tasks) | partial, batch 2 | 38 programs: 24 green, 14 unsupported in the Rul verifier (opcodes 139-144, the channel and task ops). 027, 032 and 037 were red (x64 binary exits 75) and are green now: tasks are coroutines (see Tasks above). Not converted: 98 `format!` programs |
 | 18 | src/v09_diagnostics_tests.rs | compiler (check diagnostics) + MCP | structured diagnostics codes and hints; MCP closed loop | check_cli (partial) | partial, batch 3 | 15 programs: 14 green, 1 unsupported (vfy: column operand, 011). Not converted: 59 `format!` programs (the exhaustive code table is built in Rust); the MCP closed loop is tools track |
 | 19 | src/v09_exit_tests.rs | compiler (runtime, sqlite service) | sqlite HTTP service, close window, lock contention | none | not converted, batch 8 | 0 literal programs: 118 `format!` templates; the sqlite HTTP service is a long-running process. |
 | 20 | src/v09_ffi_aot_tier0_tests.rs | compiler (FFI, AOT, Tier 0) | libc/libm FFI bridge, Tier 0 vs AOT | check_m8 (ffi), check_conv (golden/conv, batch 5) | partial, batch 5 | 6 programs: 6 green. |
