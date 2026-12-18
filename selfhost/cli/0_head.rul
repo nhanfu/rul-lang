@@ -12,12 +12,16 @@
 # table (offset, length per argument); 4 = command line for system() and C paths (NUL-terminated);
 # 5 = contents of the file read last; 6 = a second C string (path); 7 = the driver's directory;
 # 8 = scratch directory; 9 = bytes of a file to write; 10 = i64 work area of `rul run` (big number of
-# the f64 printer, synthetic arena values, arena lengths); 11 = decimal digits of the f64 printer.
+# the f64 printer, synthetic arena values, arena lengths); 11 = decimal digits of the f64 printer;
+# 12 = the strings of a program that `rul-bench exec-aot` starts (fork and execv, cli/8_bench.rul).
+#
+# The same source builds `rul-bench` (src/bin/rul_bench.rs): selfhost/bootstrap.sh compiles it with
+# BENCH = 1, and main then runs rl::bench_main (cli/8_bench.rul) instead of the `rul` commands.
 
 cap STDIO|FS_READ|FS_WRITE|CLOCK|FFI|DIVERGE
 default fg=0 pol=l1
 
-const NREGIONS = 12
+const NREGIONS = 13
 const ARG_CAP = 1048576
 const OUT_CAP = 8192
 const MAXARGS = 1024
@@ -25,6 +29,9 @@ const CMD_CAP = 65536
 const FILE_CAP = 16777216
 const PATH_CAP = 4096
 const WR_CAP = 268435456
+const SP_CAP = 65536
+# 1 in the `rul-bench` build (selfhost/bootstrap.sh)
+const BENCH = 0
 
 ffi 0 lib="libc.so.6" sym="system" params=ptr_nul ret=i64
 ffi 1 lib="libc.so.6" sym="readlink" params=ptr_nul,ptr_mut,i64 ret=i64
@@ -32,6 +39,21 @@ ffi 2 lib="libc.so.6" sym="getpid" params= ret=i64
 ffi 3 lib="libc.so.6" sym="mkdir" params=ptr_nul,i64 ret=i64
 # SysExit keeps exit codes in 0..63; a native program's status 64..255 goes out through _exit
 ffi 4 lib="libc.so.6" sym="_exit" params=i64 ret=i64
+# `rul-bench exec-aot` starts the compiled program without a shell, as std::process::Command does
+ffi 5 lib="libc.so.6" sym="fork" params= ret=i64
+ffi 6 lib="libc.so.6" sym="execv" params=ptr_nul,ptr_mut ret=i64
+ffi 7 lib="libc.so.6" sym="dup2" params=i64,i64 ret=i64
+ffi 8 lib="libc.so.6" sym="waitpid" params=i64,ptr_mut,i64 ret=i64
+ffi 9 lib="libc.so.6" sym="pipe2" params=ptr_mut,i64 ret=i64
+ffi 10 lib="libc.so.6" sym="__errno_location" params= ret=i64
+ffi 11 lib="libc.so.6" sym="write" params=i64,i64,i64 ret=i64
+ffi 12 lib="libc.so.6" sym="memchr" params=ptr_ro,i64,i64 ret=i64
+ffi 13 lib="libc.so.6" sym="getenv" params=ptr_nul ret=i64
+ffi 14 lib="libc.so.6" sym="strlen" params=i64 ret=i64
+ffi 15 lib="libc.so.6" sym="memcpy" params=ptr_mut,i64,i64 ret=i64
+ffi 16 lib="libc.so.6" sym="open" params=ptr_nul,i64,i64 ret=i64
+ffi 17 lib="libc.so.6" sym="close" params=i64 ret=i64
+ffi 18 lib="libc.so.6" sym="read" params=i64,ptr_mut,i64 ret=i64
 
 proof 1 rule=region_decl target=0 lo=ARG_CAP hi=ARG_CAP witness=u8:plain
 proof 2 rule=region_decl target=1 lo=OUT_CAP hi=OUT_CAP witness=u8:plain
@@ -45,6 +67,7 @@ proof 9 rule=region_decl target=8 lo=256 hi=256 witness=u8:plain
 proof 10 rule=region_decl target=9 lo=0 hi=WR_CAP witness=u8:plain
 proof 11 rule=region_decl target=10 lo=1024 hi=1024 witness=i64:plain
 proof 12 rule=region_decl target=11 lo=1536 hi=1536 witness=u8:plain
+proof 13 rule=region_decl target=12 lo=SP_CAP hi=SP_CAP witness=u8:plain
 
 # globals (region 2)
 const G_OUTL = 0
@@ -168,6 +191,16 @@ const G_BMCP = 162
 # and its verify and codegen times
 const G_BVNS = 163
 const G_BCNS = 164
+# rul-bench (8_bench.rul): 1 in the rul-bench build (G_BENCH); 1 when the input is read as .rul
+# whatever its name (pack, G_BRUL); the error length of the UTF-8 check (rl::u8bad); the argv
+# array of exec-aot (G_AV0..2), its pipe, wait status and the region 12 base address
+const G_BENCH = 170
+const G_BRUL = 171
+const G_U8L = 172
+const G_AV0 = 173
+const G_PIPE = 176
+const G_WST = 177
+const G_SPB = 178
 # region 10 layout: the big number from BN_BASE, the 250 synthetic arena values from RA_SYN, the
 # arena lengths from RA_LEN (at most RA_MAX arenas), a SysStat record at RA_STAT
 const RA_SYN = 256

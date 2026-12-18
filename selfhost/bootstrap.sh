@@ -67,4 +67,8 @@ done
 rm -f "$O/x64w.rul"
 # the `rul` command driver
 "$O/rulc" "$S/cli.rul" "$O/rul"
+# rul-bench: the same driver with BENCH = 1 (selfhost/cli/8_bench.rul)
+sed 's/^const BENCH = 0$/const BENCH = 1/' "$S/cli.rul" > "$O/bench.rul"
+"$O/rulc" "$O/bench.rul" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }
+rm -f "$O/bench.rul"
 echo "bootstrap: ok, asm $(wc -c < "$O/asm") bytes, vfy $(wc -c < "$O/vfy") bytes, x64 $(wc -c < "$O/x64") bytes, stage 2 == stage 3"

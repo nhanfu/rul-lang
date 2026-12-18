@@ -157,7 +157,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     `selfhost/tests/tier0` (files, files_ro, files_wo, files_nostdio: SysOpenAt, SysRead, SysWrite,
     SysClose, SysStat, SysClockGettime, each run in an empty directory). Sockets, channels, tasks, FFI
     and RegionColumn are unsupported in `tier0.rul` yet (Dec 18).
-  - WP-cli: `selfhost/check_cli.sh`: 114 same, 0 different, 0 unsupported (Dec 18; `rul opt` is the alias of `optimize`). `rul link --json`
+  - WP-cli: `selfhost/check_cli.sh`: 130 same, 0 different, 0 unsupported (Dec 18; `rul opt` is the alias of `optimize`; a .rul source is read like read_bounded_utf8: over 16 MiB `file X exceeds maximum size limit`, not UTF-8 `invalid UTF-8 in X: <Utf8Error>`, 16 cases). `rul link --json`
     is in Rul: the link tool writes the expected / actual texts of each LinkError after its report, and
     the driver prints the JSON of format_link_json_ok / format_check_json_err. Fixtures lib.rul +
     app.rul are two modules that link, shlib.rul a shared library, badffi.rul / badcap.rul fail
@@ -228,7 +228,21 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     `lint_program` (src/optimizer.rs, `lint_ssa_unit`). Advisor 5 calls `program_to_rul` and
     `program_to_compact_rul` (optimizer.rs:3247-3251); both now exist in Rul (selfhost/tools/decompile),
     so this is no longer blocked. lint_ns is wall-clock.
-  - WP-tests, WP-bench, WP-issue: not started.
+  - WP-tests, WP-issue: not started.
+  - WP-bench: done except the default benchmark and `--fuzz` (Dec 18). `selfhost/check_bench.sh`: 73 same, 0
+    different, 4 unsupported, exit 0 (76 cases in `golden/bench`, from `target/release/rul-bench` by
+    `golden/bench/regen.sh`, plus the port's own compile + exec-aot end to end). rul-bench is the `rul`
+    driver built with `const BENCH = 1` (`cli/8_bench.rul`; bootstrap.sh makes `build/rul-bench`):
+    version, inspect, trace (always synthetic data, no warning), decompile, verify, pack, compile (the Rul
+    x86-64 backend; executable sizes and times are not compared) and exec-aot (fork + execv with its own
+    PATH search like posix_spawnp, no shell; `{:.6e}` of the f64 result, exact, half to even). Errors are
+    `Error: "<Debug of the message>"`. Not ported (exit 2, `rul-selfhost: ...`): the default benchmark
+    (no arguments, an unknown command or a command without its file; it times the generated code against
+    Rust AoS, SoA and C baselines in the same process), `--fuzz` (src/fuzz_harness.rs) and a .rul source
+    over 16 MiB (rul-bench reads its first 16 MiB). Divergences: the Debug escape covers ASCII and C1
+    controls, U+AD, U+300..36F, U+200B..200F, U+2028..202E, U+2060..2064 and U+FEFF only; the oracle's
+    `compile` leaves a `<out>_aot_tmp` file next to a directory target, the port does not; `cp`, `chmod`
+    and the scratch cleanup run from PATH.
   - WP-mcp: done (track m8b-mcp). `selfhost/mcp/check_mcp.sh`: 150 same, 0 different, exit 0 (goldens from
     the Rust oracle, `selfhost/golden/mcp`, `golden/mcp-ws`, `golden/mcp-issue`). Done: stdio envelope, the list methods, `tools/call`,
     `resources/read`, `prompts/get`, D-2 path confinement, T1-T6, T7 `rul_test_differential` (driver `rul run --mcp-diff`), T8 `rul_autotune_schedule`,
@@ -267,7 +281,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   | P8 WP-tier2 | NOT STARTED | - | Depends on P3 tasks and channels, which now exist. Not started in this run |
   | P9 WP-wasm | DONE for the corpus | 47720d1 | `check_wasm` (no Rust) 50 same, 0 different, 0 not ported. Missing: SysStat (0x76), f64 and columnar opcodes, channels, tasks, sockets, FFI. No oracle for wasm bytes |
   | P10 WP-verify, WP-cli | PARTIAL | 5a99548 | verifier: `check_vfy` mutants 693 same, 0 diff (was 692 + 1 unsupported). Rule 13 and opcodes 121/106/141: not covered by any golden here. CLI: 13 of 46 cases ported (`check_cli`). `new` needs a directory-create opcode (none). `link` is the linker, WP-shared (M7), out of scope |
-  | P11 WP-bench, WP-tests | NOT STARTED | - | 37 `src/*_tests.rs` and 19 `tests/*.rs` remain. None converted in this run |
+  | P11 WP-bench, WP-tests | WP-bench DONE (Dec 18) except the default benchmark and `--fuzz`; WP-tests NOT STARTED | - | `check_bench` 73 same, 0 different, 4 unsupported. 37 `src/*_tests.rs` and 19 `tests/*.rs` remain |
   | D1 CI | DONE as a file | (not pushed) | `selfhost/ci_final.yml.txt`: the x86-build job without the Rust install and `cargo build` steps. The workflow file itself is not pushed (token scope) |
   | M9 | NOT READY | - | P2 structure is green; blocked by the Windows execution run (PENDING-CI) and the open items above |
 
