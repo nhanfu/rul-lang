@@ -79,16 +79,28 @@ End
 End
 End 1
 
-# new_const_name(s, e): fail unless [s, e) can name a new constant
-Func as::new_const_name  # (2)
+# new_const_name(s, e, k): fail unless [s, e) can name a new constant; k = 0 for `const`
+# (with the Rust messages), 1 for a data seg entry
+Func as::new_const_name  # (3)
+$c = CmpEq %2 0
 $id = Call as::is_ident(%0, %1)
 $bad = CmpEq $id 0
 If $bad
+  If $c
+    _ = Call as::fq(@"invalid const identifier '", %0, %1)
+  End
   _ = Call as::fail_tok(K_E_IDENT.off, K_E_IDENT.len, %0, %1)
 End
 $r = Call as::has(NS_RES, %0, %1)
 $isr = CmpEq $r 1
 If $isr
+  If $c
+    _ = Call as::mbeg()
+    _ = Call as::mstr(@"const name '")
+    _ = Call as::msrc(%0, %1)
+    _ = Call as::mstr(@"' is a reserved keyword or literal")
+    _ = Call as::mend()
+  End
   _ = Call as::fail_tok(K_E_RESERVED.off, K_E_RESERVED.len, %0, %1)
 End
 $h = Call as::has(NS_CONST, %0, %1)
@@ -98,6 +110,9 @@ $x = BitOr $h $ho
 $y = BitOr $x $hl
 $dup = CmpEq $y 1
 If $dup
+  If $c
+    _ = Call as::fq(@"duplicate const symbol '", %0, %1)
+  End
   _ = Call as::fail_tok(K_E_DUP.off, K_E_DUP.len, %0, %1)
 End
 End 0
@@ -117,23 +132,27 @@ $b = Add %ls 5
 %p = Call as::find_ch($b, %le, 61)
 $noeq = CmpLt %p 0
 If $noeq
-  _ = Call as::fail(K_E_CONSTEQ.off, K_E_CONSTEQ.len)
+  _ = Call as::fail(@"const directive requires '=' (expected 'const <NAME> = <expr>')")
 End
 %ns = Call as::trim_s($b, %p)
 %ne = Call as::trim_e(%ns, %p)
-_ = Call as::new_const_name(%ns, %ne)
+_ = Call as::new_const_name(%ns, %ne, 0)
 $pe = Add %p 1
 %xs = Call as::trim_s($pe, %le)
 %xe = Call as::trim_e(%xs, %le)
 $empty = CmpEq %xs %xe
 If $empty
-  _ = Call as::fail(K_E_CONST.off, K_E_CONST.len)
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"const '")
+  _ = Call as::msrc(%ns, %ne)
+  _ = Call as::mstr(@"' requires a constant expression")
+  _ = Call as::mend()
 End
 $v = Call as::cx(%xs, %xe)
 $ok = RegionLoad i64x1 2 G_OK
 $bad = CmpEq $ok 0
 If $bad
-  _ = Call as::fail_tok(K_E_CONST.off, K_E_CONST.len, %xs, %xe)
+  _ = Call as::cx_fail(%xs, %xe)
 End
 _ = Call as::put(NS_CONST, %ns, %ne, $v)
 End 0
@@ -173,7 +192,7 @@ If $unk
   _ = Call as::fail_tok(K_E_DEFAULT.off, K_E_DEFAULT.len, %s, %e)
 End
 If $fg1
-  $fg = Call as::u8v($vs, %e)
+  $fg = Call as::u8v($vs, %e, 2)
   $fgm = BitAnd $fg 15
   RegionStore i64x1 2 G_DFG $fgm
 End
@@ -262,7 +281,7 @@ local %st = 4
 $nt = RegionLoad i64x1 2 G_NT
 $none = CmpLt $nt 2
 If $none
-  _ = Call as::fail(K_E_CAP.off, K_E_CAP.len)
+  _ = Call as::fail(@"missing capability mask value")
 End
 %s = Call as::ts(1)
 %e = Call as::te(1)
@@ -293,7 +312,7 @@ If $sep
   $bok = RegionLoad i64x1 2 G_OK
   $miss = CmpEq $bok 0
   If $miss
-    _ = Call as::fail_tok(K_E_CAP.off, K_E_CAP.len, %s, %e)
+    _ = Call as::fs(@"invalid capability mask: ", %s, %e)
   End
   %m = BitOr %m $bit
   %st = Add %i 1
@@ -461,20 +480,29 @@ End -1
 
 # ---------------------------------------------------------------- arenas
 
-# ar_bad(s, e): fail on arena token [s, e)
-Func as::ar_bad  # (2)
-_ = Call as::fail_tok(K_E_ARENA.off, K_E_ARENA.len, %0, %1)
-End 0
-
-# ar_num(s, e, max): Rust `parse::<u32>` / `parse::<u16>` of an arena value, or fail
+# ar_num(s, e, k): Rust `parse::<u32>` (k = 0, len=) or `parse::<u16>` (k = 1 align=, 2 ver=)
+# of an arena value, or fail with the Rust message
 Func as::ar_num  # (3)
 $v = Call as::pdig(%0, %1, 10)
 $ok = RegionLoad i64x1 2 G_OK
 $bad = CmpEq $ok 0
-$big = CmpLtU %2 $v
+$k0 = CmpEq %2 0
+$b16 = CmpLtU 65535 $v
+$b32 = CmpLtU U32MAX $v
+$big0 = MaskAnd $k0 $b32
+$n0 = MaskNot $k0
+$big1 = MaskAnd $n0 $b16
+$big = MaskOr $big0 $big1
 $no = MaskOr $bad $big
 If $no
-  _ = Call as::ar_bad(%0, %1)
+  If $k0
+    _ = Call as::fq(@"invalid arena len '", %0, %1)
+  End
+  $k1 = CmpEq %2 1
+  If $k1
+    _ = Call as::fq(@"invalid arena alignment '", %0, %1)
+  End
+  _ = Call as::fq(@"invalid arena initial version '", %0, %1)
 End
 End $v
 
@@ -499,7 +527,7 @@ local %na = 13
 %na = RegionLoad i64x1 2 G_NA
 $few = CmpLt %nt 2
 If $few
-  _ = Call as::fail(K_E_ARENA.off, K_E_ARENA.len)
+  _ = Call as::fail(@"missing arena id")
 End
 %s = Call as::ts(1)
 %e = Call as::te(1)
@@ -524,13 +552,13 @@ BrIf $done 1
 %q = Call as::find_ch(%s, %e, 61)
 $noq = CmpLt %q 0
 If $noq
-  _ = Call as::ar_bad(%s, %e)
+  _ = Call as::fq(@"expected key=value in arena directive, got '", %s, %e)
 End
 %v = Add %q 1
 $klen = Call as::seq(%s, %q, K_AR_LEN.off, K_AR_LEN.len)
 $kl = CmpEq $klen 1
 If $kl
-  %len = Call as::ar_num(%v, %e, U32MAX)
+  %len = Call as::ar_num(%v, %e, 0)
   %has = 1
 Else
   $klan = Call as::seq(%s, %q, K_AR_LANE.off, K_AR_LANE.len)
@@ -540,7 +568,7 @@ Else
     $lok = RegionLoad i64x1 2 G_OK
     $lbad = CmpEq $lok 0
     If $lbad
-      _ = Call as::ar_bad(%v, %e)
+      _ = Call as::fq(@"unknown type lane '", %v, %e)
     End
   Else
     $kmut = Call as::seq(%s, %q, K_AR_MUT.off, K_AR_MUT.len)
@@ -555,21 +583,21 @@ Else
       $any = BitOr $yes $no
       $none = CmpEq $any 0
       If $none
-        _ = Call as::ar_bad(%v, %e)
+        _ = Call as::fq(@"invalid arena mutability '", %v, %e)
       End
       %mut = Add $yes 0
     Else
       $kal = Call as::seq(%s, %q, K_AR_ALIGN.off, K_AR_ALIGN.len)
       $ka = CmpEq $kal 1
       If $ka
-        %al = Call as::ar_num(%v, %e, 65535)
+        %al = Call as::ar_num(%v, %e, 1)
       Else
         $kver = Call as::seq(%s, %q, K_AR_VER.off, K_AR_VER.len)
         $kv = CmpEq $kver 1
         If $kv
-          %ver = Call as::ar_num(%v, %e, 65535)
+          %ver = Call as::ar_num(%v, %e, 2)
         Else
-          _ = Call as::ar_bad(%s, %q)
+          _ = Call as::fq(@"unknown arena attribute '", %s, %q)
         End
       End
     End
@@ -581,7 +609,7 @@ End
 End
 $nolen = CmpEq %has 0
 If $nolen
-  _ = Call as::fail(K_E_ARENA.off, K_E_ARENA.len)
+  _ = Call as::fail(@"arena directive requires len=<u32>")
 End
 $len12 = RegionLen 12
 $j = Shl %na 1
@@ -643,7 +671,7 @@ If $few
 End
 %s = Call as::ts(1)
 %e = Call as::te(1)
-%slot = Call as::ch_num(%s, %e, 63)
+%slot = Call as::ch_num(%s, %e, U32MAX)
 %hascap = 0
 %haskind = 0
 %hasmax = 0
@@ -667,7 +695,7 @@ End
 $kcap = Call as::seq(%s, %q, K_CH_CAP.off, K_CH_CAP.len)
 $kc = CmpEq $kcap 1
 If $kc
-  %cap = Call as::ch_num(%v, %e, 65536)
+  %cap = Call as::ch_num(%v, %e, U32MAX)
   %hascap = 1
 Else
   $kkind = Call as::seq(%s, %q, K_CH_KIND.off, K_CH_KIND.len)
@@ -693,7 +721,7 @@ Else
       End
       $ep = Add %cp 1
       %kind = 1
-      %elem = Call as::elem($ep, %e)
+      %elem = Call as::elem($ep, %e, 2)
     End
     %haskind = 1
   Else

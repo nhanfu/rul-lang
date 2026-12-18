@@ -26,7 +26,12 @@ def esc(bs):
 
 strs = {}
 def unesc(t):
-    return re.sub(r'\\(.)', lambda m: {'n': '\n', 't': '\t'}.get(m.group(1), m.group(1)), t)
+    def one(m):
+        g = m.group(1)
+        if len(g) == 3:
+            return chr(int(g[1:], 16))
+        return {'n': '\n', 't': '\t'}.get(g, g)
+    return re.sub(r'\\(x[0-9a-fA-F]{2}|.)', one, t)
 
 def lit(m):
     t = unesc(m.group(1))

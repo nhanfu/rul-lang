@@ -92,7 +92,7 @@ ET_DYN. The mode is never inferred from the export table.
 | `check_vfy.sh` | verifier: 220 corpus images + 693 mutants (verdicts of `rul check`) |
 | `opt/check_opt.sh` | optimizer: 225 output images byte-exact, semantics, `optimize --json` |
 | `check_asm.sh` | assembler (not in gate): byte-exact `.rl` of the repo `.rul` corpus |
-| `check_cli.sh` | dispatcher (not in gate): 13 of 46 CLI cases |
+| `check_cli.sh` | dispatcher (not in gate): 94 CLI cases (`golden/cli/cases.txt`, all ported) |
 | `check_rlerr.sh` | dispatcher `.rl` format errors (not in gate): `rul check`, `check --json`, `inspect` on the 148 images `golden/reader` rejects (`golden/rlerr.txt`) |
 | `check_aarch64.sh` | AArch64 structure only; execution is PENDING-CI |
 | `check_windows.sh`, `check_macos.sh`, `check_m7.sh` | structure only; not in gate |

@@ -157,7 +157,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     `selfhost/tests/tier0` (files, files_ro, files_wo, files_nostdio: SysOpenAt, SysRead, SysWrite,
     SysClose, SysStat, SysClockGettime, each run in an empty directory). Sockets, channels, tasks, FFI
     and RegionColumn are unsupported in `tier0.rul` yet (Dec 18).
-  - WP-cli: `selfhost/check_cli.sh`: 80 same, 0 different, 0 unsupported (Dec 18). `rul link --json`
+  - WP-cli: `selfhost/check_cli.sh`: 94 same, 0 different, 0 unsupported (Dec 18). `rul link --json`
     is in Rul: the link tool writes the expected / actual texts of each LinkError after its report, and
     the driver prints the JSON of format_link_json_ok / format_check_json_err. Fixtures lib.rul +
     app.rul are two modules that link, shlib.rul a shared library, badffi.rul / badcap.rul fail
@@ -165,7 +165,15 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     `vfy --diag` (`selfhost/vfy/diag.txt`, `7_diag.rul`): `rul check` prints their hint and fix (and
     the JSON diagnostic), `rul link` wraps them as RUL-E066 / RUL-E088. They match the Rust `rul` on
     all 401 rejected mutant images (check, check --json, link, link --json). `link --shared -O` is in
-    Rul. Not ported yet: the exact assembler messages behind RUL-E014..E018.
+    Rul. Assembler errors (RUL-E014..E017) are in Rul too: `asm.rul` prints the RulError::LineParse
+    text of the Rust assembler (`ERR line N: msg`), a symbol error (`ERR sym: msg`) or `ERR empty`, and
+    the driver (`cli/4_check_asm.rul`) adds the code, hint and fix of diagnose_rul_parse_error for `rul
+    check` (text and JSON, stage "assemble"); `build` and `inspect` print the message alone. They match
+    the Rust `rul` on 1321 assembler-error mutants of 153 corpus sources (check and check --json, 2642
+    runs) and on the 14 asm cases of `golden/cli` (fixtures asmop, asmsym, asmdup, asmempty, asmconst,
+    asmlane). Not ported: RUL-E018 (FmaOperandIndexOverflow, needs a node index above u16), and the
+    messages of the record, data, table, chan, ffi and link directives, which still print the older
+    asm texts.
   - WP-tools: done for its sub-scope (inspect, graph, trace, autotune; owner decision of the M8b track).
     `selfhost/tools/check_tools.sh` (default: inspect graph trace autotune), exit 0: inspect 221 same,
     0 different; graph json, dot, mermaid 221 same each; trace 207 same, 0 different, 14 not ported;

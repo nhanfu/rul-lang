@@ -83,6 +83,36 @@ End
 End
 End 0
 
+# rpre(n, off, len): 1 when the first n bytes of region 5 start with the constant bytes
+Func rl::rpre  # (3)
+$short = CmpLt %0 %2
+If $short
+  Return 0
+End
+$m = Call rl::rmatch(5, 0, %1, %2)
+End $m
+
+# rdec(slot, i): the decimal number at byte i of region `slot`
+Func rl::rdec  # (2)
+local %v = 2
+local %i = 3
+%i = Add %1 0
+Block
+Loop
+$c = Call rl::rb(%0, %i)
+$lo = CmpLt $c 48
+$hi = CmpLt 57 $c
+$out = MaskOr $lo $hi
+BrIf $out 1
+$t = Mul %v 10
+$d = Sub $c 48
+%v = Add $t $d
+%i = Add %i 1
+Br 0
+End
+End
+End %v
+
 # rmatch(slot, i, off, len): 1 when region `slot` holds the constant bytes [off, off+len) at i
 Func rl::rmatch  # (4)
 local %k = 4
@@ -326,19 +356,50 @@ End
 _ = Call rl::p_tmp(@"a.err")
 $n = Call rl::read_path()
 _ = Call rl::m_reset()
-# `ERR line N: msg` -> `.rul parse error at line N: msg`
-$e0 = RegionLoad u8x1 5 0
-$e0i = Cast $e0
-$isE = CmpEq $e0i 69
+# `ERR line N: msg` -> `.rul parse error at line N: msg`, `ERR sym: msg` -> `.rul symbol error: msg`,
+# `ERR empty` -> `.rul program contains no instruction nodes`; G_ALINE, G_AMOFF and G_AMS locate
+# the parts of the message for the diagnostic of `rul check`
 $len = RegionLoad i64x1 2 G_FILEL
-$long = CmpLt 9 $len
-$pe = MaskAnd $isE $long
-If $pe
+RegionStore i64x1 2 G_ALINE -1
+RegionStore i64x1 2 G_AMOFF 0
+RegionStore i64x1 2 G_AMS 0
+$pl = Call rl::rpre($len, @"ERR line ")
+$ps = Call rl::rpre($len, @"ERR sym: ")
+$pe = Call rl::rpre($len, @"ERR empty")
+$isl = CmpEq $pl 1
+$iss = CmpEq $ps 1
+$ise = CmpEq $pe 1
+If $isl
   _ = Call rl::w_c(@".rul parse error at ")
   $rest = Sub $len 4
   _ = Call rl::m_line(5, 4, $rest)
+  $ln = Call rl::rdec(5, 9)
+  RegionStore i64x1 2 G_ALINE $ln
+  $wl = RegionLoad i64x1 2 G_WL
+  $ms = Call rl::rfind_end(9, $wl, @": ")
+  RegionStore i64x1 2 G_AMS $ms
 Else
-  _ = Call rl::m_line(5, 0, $len)
+  If $iss
+    _ = Call rl::w_c(@".rul symbol error: ")
+    $rest2 = Sub $len 9
+    _ = Call rl::m_line(5, 9, $rest2)
+    RegionStore i64x1 2 G_AMOFF 19
+    RegionStore i64x1 2 G_AMS 19
+  Else
+    If $ise
+      _ = Call rl::w_c(@".rul program contains no instruction nodes")
+    Else
+      _ = Call rl::m_line(5, 0, $len)
+    End
+  End
+End
+$any = MaskOr $isl $iss
+$asm = MaskOr $any $ise
+$cd = RegionLoad i64x1 2 G_CDIAG
+$cd1 = CmpEq $cd 1
+$dg = MaskAnd $asm $cd1
+If $dg
+  _ = Call rl::adiag(%0)
 End
 $j = RegionLoad i64x1 2 G_JSON
 $jy = CmpEq $j 1
