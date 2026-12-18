@@ -51,4 +51,21 @@ for f in "$S"/tests/wp-mcp-ws/*.in; do
   [ "$D" = "$T/f" ] && "$S/tests/wp-mcp-ws/tree.sh" "$D" >> "$GW/$name.out"
 done
 rm -rf "$T"
-echo "mcp: $(find "$G" "$GW" -name '*.out' | wc -l) goldens"
+# rul_report_issue (T12): the environment of tests/wp-mcp-issue/mkenv.sh, stub `gh` first on PATH
+# (never a real one); hand_* stay
+GI=$S/golden/mcp-issue
+mkdir -p "$GI"
+find "$GI" -name '*.out' ! -name 'hand_*' -exec rm -f {} +
+T=$(mktemp -d)
+"$S/tests/wp-mcp-issue/mkenv.sh" "$T" >/dev/null
+for f in "$S"/tests/wp-mcp-issue/*.in; do
+  name=$(basename "$f" .in)
+  case $name in hand_*) continue ;; esac
+  mode=$(cat "${f%.in}.gh")
+  root=; [ -f "${f%.in}.root" ] && root=$(cat "${f%.in}.root")
+  ( cd "$T/d/ws" && export PATH="$T/bin:$PATH" RUL_GH_STUB_DIR="$S/golden/issue/gh" RUL_GH_STUB="$mode" &&
+    if [ -n "$root" ]; then export RUL_MCP_WORKSPACE_ROOT="$root"; else unset RUL_MCP_WORKSPACE_ROOT; fi &&
+    [ "$(command -v gh)" = "$T/bin/gh" ] && "$RUL_MCP" < "$f" 2>/dev/null ) > "$GI/$name.out" || { echo "FAIL issue/$name"; exit 1; }
+done
+rm -rf "$T"
+echo "mcp: $(find "$G" "$GW" "$GI" -name '*.out' | wc -l) goldens"

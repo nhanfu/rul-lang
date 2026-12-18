@@ -165,6 +165,25 @@ const W_T9QO = 276
 const W_T9QL = 277
 const W_T9H = 278
 const W_T9D = 279
+# rul_report_issue (l_t12.rul): the rul text (heap), the error for the loaded reproducer (heap), the
+# display path of rl_path (heap), 1 when T/q.rl holds the .rl reproducer, the action, the target code,
+# user_confirmed, allow_duplicate, 1 when the rul text is rul_path text, the confined project_dir
+# (heap); W_RDLIM the byte limit of hp_read (0: MAX_MCP_RUL_FILE_BYTES)
+const W12_XO = 280
+const W12_XL = 281
+const W12_EO = 282
+const W12_EL = 283
+const W12_DO = 284
+const W12_DL = 285
+const W12_Q = 286
+const W12_ACT = 287
+const W12_TGT = 288
+const W12_YES = 289
+const W12_ALW = 290
+const W12_RED = 291
+const W12_PO = 292
+const W12_PL = 293
+const W_RDLIM = 294
 const K4_STD = 3400
 const K4_PT = 4096
 const K4_IN = 4608
@@ -607,7 +626,7 @@ CONSTS = [
     ('K_PE_FOPEN', 'failed to open: '),
     ('K_PE_REG', 'path must be a regular .rul file'),
     ('K_PE_READ', 'failed to read: '),
-    ('K_PE_BIG', 'file exceeds 16777216-byte limit'),
+    ('K_PE_BIG', 'file exceeds '),
     ('K_PE_UTF', 'invalid UTF-8 content: '),
     ('K_U8A', 'invalid utf-8 sequence of '),
     ('K_U8B', ' bytes from index '),
@@ -731,6 +750,48 @@ CONSTS = [
     ('K4_TX9', 'OUTPUT_RL_PATH: '),
     ('K4_TX10', '--- LINKED_RUL ---\n'),
     ('K4_CAPP', 'CAP_'),
+    ('K12_KEY_ACT', 'action'),
+    ('K12_KEY_TGT', 'target'),
+    ('K12_KEY_CAT', 'category'),
+    ('K12_KEY_TITLE', 'title'),
+    ('K12_KEY_SUM', 'summary'),
+    ('K12_KEY_UC', 'user_confirmed'),
+    ('K12_KEY_AD', 'allow_duplicate'),
+    ('K12_KEY_PD', 'project_dir'),
+    ('K12_KEY_REPO', 'repo'),
+    ('K12_KEY_EXP', 'expected'),
+    ('K12_KEY_ACTL', 'actual'),
+    ('K12_KEY_LOG', 'diagnostic_or_log'),
+    ('K12_KEY_TOK', 'confirm_token'),
+    ('K12_PREVIEW', 'preview'),
+    ('K12_SUBMIT', 'submit'),
+    ('K12_AUTO', 'auto'),
+    ('K12_RUP', 'rul_upstream'),
+    ('K12_CUR', 'current_project'),
+    ('K12_CAT0', 'differential_mismatch'),
+    ('K12_CAT1', 'aot_codegen_error'),
+    ('K12_CAT2', 'linker_internal_error'),
+    ('K12_CAT3', 'roundtrip_mismatch'),
+    ('K12_CAT4', 'stdlib_bug'),
+    ('K12_CAT5', 'project_runtime_error'),
+    ('K12_CAT6', 'project_test_failure'),
+    ('K12_CAT7', 'project_logic_bug'),
+    ('K12_JE_A', '{"status":"INVALID_REQUEST","error":"'),
+    ('K12_JE_B', '"}'),
+    ('K12_ACT_A', "Invalid 'action' argument '"),
+    ('K12_ACT_B', "' (expected 'preview' or 'submit')"),
+    ('K12_TGT_A', "Invalid 'target' argument '"),
+    ('K12_TGT_B', "' (expected 'auto', 'rul_upstream', or 'current_project')"),
+    ('K12_CAT_A', "Invalid 'category' argument '"),
+    ('K12_CAT_B', "' (expected one of: 'differential_mismatch', 'aot_codegen_error', 'linker_internal_error', 'roundtrip_mismatch', 'stdlib_bug', 'project_runtime_error', 'project_test_failure', 'project_logic_bug')"),
+    ('K12_MISS_A', "Missing required string argument '"),
+    ('K12_MISS_B', "'"),
+    ('K12_REPRO', "Provide at most one reproducer source: 'rul_source', 'rul_path', 'rl_path', or 'rl_hex'"),
+    ('K12_LOAD', "Failed to load 'rl_path': "),
+    ('K12_PDE', 'PROJECT_DIR_ERROR'),
+    ('K12_PROG', 'report_issue'),
+    ('K12_A_MCP', '--mcp-stdin'),
+    ('K_PE_BIG2', '-byte limit'),
 ]
 
 REPO = os.path.join(HERE, '..', '..')

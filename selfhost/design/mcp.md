@@ -2,8 +2,8 @@
 
 Status: in progress (track m8b-mcp). Done: step 0 (goldens), step 1 (stdio envelope), step 2 (list methods,
 `resources/read`, `prompts/get`), step 3 (JSON scanner and escapes), T1 `rul_isa_reference`, T11 `rul_cas_intrinsics`.
-Also done: T2, T3, T4, T5, T6, T7, T8, T9, T10, step 4 (path confinement, D-2).
-Not done: T12. Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
+Also done: T2, T3, T4, T5, T6, T7, T8, T9, T10, T12, step 4 (path confinement, D-2).
+All 12 tools are ported. Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
 Check: `selfhost/mcp/check_mcp.sh`. Source of truth: the Rust server at base commit `af189e5`.
 
 Sources read: `src/mcp.rs` (3,233 lines), `src/mcp_catalog.rs` (1,514), `src/bin/rul_mcp.rs` (37),
@@ -186,6 +186,28 @@ driver `rul run --mcp-diff`, `cli/8_smcpd.rul`).
   Error codes: `INVALID_REQUEST`, plus `CONFIRMATION_REQUIRED` and `CONFIRM_TOKEN_MISMATCH` named in
   `issue_report.rs` (full list **UNKNOWN**).
 - `submit` runs `gh issue create` .
+- **Status: implemented** (`src/l_t12.rul`). The server checks the arguments in the order of
+  `tool_report_issue` (action, target, category, title, summary, user_confirmed, allow_duplicate,
+  project_dir, at most one reproducer), reads `rul_path` with 4.2 (32768-byte limit, `RUL_LOAD_ERROR`),
+  confines `project_dir` and `rl_path` (D-2), writes `rl_path`/`rl_hex` bytes to `T/q.rl`, and hands the
+  rest to the sibling `report_issue` (the WP-issue port, `selfhost/issue`) run by full path with
+  `--mcp-stdin` (D-1). That mode reads one binary request on stdin (15 length-prefixed slots: the text
+  fields, the reproducer, a deferred load error, the display path, and the flags) and prints the same JSON
+  as `rul report-issue --json`: triage, duplicate check, preview, confirm token and `gh issue create` are
+  the CLI port's code. The answer is that JSON with `isError` from its exit status (1 = error).
+- Errors before the hand-over are `{"status":"INVALID_REQUEST","error":...}`. An `rl_path` load error is
+  `Failed to load 'rl_path': <message>` (the `RL_LOAD_ERROR (path): ` prefix of the confined read dropped);
+  a malformed image from `rl_hex` reads `Malformed 'rl_hex' binary: [code] msg`, as in Rust.
+- Divergences (D-2): `rl_path` and `project_dir` must resolve inside the workspace root (Rust reads both
+  as given). An escaping `project_dir` is refused at once with `PROJECT_DIR_ERROR (<path>): path escapes
+  workspace root`, even when the target does not use it; one that does not exist or is not a directory is
+  passed on as given, so the answer is Rust's (`REPO_RESOLUTION_FAILED` only when the target needs it).
+  A relative `rl_path` and `project_dir` are taken from the root, as `rul_path` is.
+- Tests: `selfhost/tests/wp-mcp-issue` (`mkenv.sh` builds the git workspace and the stub `gh`, first on
+  PATH, never a real one; `NAME.gh` is the stub mode, `NAME.root` the root). Goldens `golden/mcp-issue`:
+  `t12_args` (23), `t12_preview` (14), `t12_paths` (29), `t12_dups`, `t12_nogh`, `t12_badjson` and
+  `t12_submit_*` (8 stub modes, 5 calls each) from the oracle; `hand_t12_d2` (7) and `hand_t12_root` (7)
+  are the D-2 answers of this port.
 
 ### 2.1 Shared input rules
 
@@ -265,7 +287,7 @@ The root is canonicalized and must be a directory (`RUL_LOAD_ERROR` or `RUL_WRIT
 | `rl_path` input (T5-T10, T12) | `suite10::load_rl_file(path)` directly | **NO** in Rust: no root check, no extension check. The Rul server confines it (D-2, Step 4) |
 | `output_rl_path` (T2, T4, T6) | `write_file_with_parent_dirs` | **NO** in Rust. The Rul server confines it with 4.3 minus the `.rul` extension rules, prefix `RL_WRITE_ERROR` (D-2, Step 4) |
 | `output_path`, `header_path` (T9) | used as given | **NO** in Rust. The Rul server confines a given path with 4.3 minus the `.rul` extension rules, prefixes `OUTPUT_WRITE_ERROR` and `HEADER_WRITE_ERROR`, file-name texts without `.rl` (D-2); the default under the temp dir is not confined |
-| `project_dir` (T12) | base for `git` and `gh` | **NO** (**UNKNOWN** how used) |
+| `project_dir` (T12) | base for `git` and `gh` | **NO** in Rust. The Rul server refuses one that escapes the root, prefix `PROJECT_DIR_ERROR` (D-2); a missing one or a file is passed on as given (see T12) |
 | temp executable (T7) | `std::env::temp_dir()`, removed after | not under root |
 
 The `v12` tests write `.rl` outputs into temp dirs, so the `.rl` and binary outputs look intentionally
@@ -385,7 +407,7 @@ stdout: `SysWrite(1, ...)` plus `\n`, looping on partial writes (**UNKNOWN** whe
 
 | ID | Question | Why it matters |
 |---|---|---|
-| D-1 | **DECIDED (owner): allowed.** Spawn only a fixed allowlist (`gh`, `git`, `rul`), never through a shell; argv is an array. The MCP server runs `rul`, `asm` and `opt` by full path from its own directory (readlink of /proc/self/exe), with execv: `asm` and `opt` are part of the `rul` toolchain, which runs them the same way. For T7 the server spawns only `rul`; the driver then runs the executable that its own `rul build` step wrote into its private scratch directory (by full path, the same stdin and args), as `rul run` does. | How does Rul spawn processes (gh, git, native binaries)? | T7, T9 run, T12 submit |
+| D-1 | **DECIDED (owner): allowed.** Spawn only a fixed allowlist (`gh`, `git`, `rul`), never through a shell; argv is an array. The MCP server runs `rul`, `asm`, `opt` and (T12) `report_issue` by full path from its own directory (readlink of /proc/self/exe), with execv: `asm` and `opt` are part of the `rul` toolchain, which runs them the same way. For T7 the server spawns only `rul`; the driver then runs the executable that its own `rul build` step wrote into its private scratch directory (by full path, the same stdin and args), as `rul run` does. | How does Rul spawn processes (gh, git, native binaries)? | T7, T9 run, T12 submit |
 | D-2 | **DECIDED (owner delegated to the implementer): confine.** Every path argument (`rl_path`, `output_rl_path`, `output_path`, `header_path`, `project_dir`) is canonicalized and must stay inside `project_dir`. A failing test comes first. | Current code is inconsistent (4.4). A confining change needs a failing test first. |
 | D-3 | Port the JSON scanner exactly, or use `json_tape`? | Every tool's argument handling |
 | D-4 | **DECIDED: libc through FFI.** `realpath(3)` canonicalizes (as `std::fs::canonicalize`), `getcwd(3)` and `getenv(3)` give the root, `strerror(3)` and `__errno_location` give io::Error's text `<strerror> (os error N)`. Code: `selfhost/mcp/src/h_path.rul`. | Canonicalize without `realpath`/`readlink`? | Confinement (G-1) |
@@ -571,7 +593,7 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 134 same, 0 different):
   Rust's, 6222 against 470 bytes for `Return 3`); the timings are those of the Rul tools; refused (exit 4):
   a structured program with arenas, a columnar result that is not an f64 scalar, and args that do not fit the
   32 KiB argument area of the server's spawn (Rust takes 64 KiB) or hold a NUL byte.
-  T9: done, see section 2 (T9). T12: not started.
+  T9: done, see section 2 (T9). T12: done, see section 2 (T12).
 
   Found while porting T2 and fixed in the toolchain (both are byte-for-byte with Rust now): the `.rul` lexer
   splits and trims on Unicode White_Space (U+0085, U+00A0, U+1680, U+2000-200A, U+2028, U+2029, U+202F,

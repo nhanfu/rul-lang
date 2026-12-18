@@ -24,6 +24,17 @@ A field `@ORIGIN=URL` gives a case its own git fixture with that origin, for the
 Status (commit with this file): 315 same, 0 different, 0 unsupported (also with `VIA_RUL=1`). A random redaction check
 (2,500 previews with secret-like inputs, port against the oracle) found no difference.
 
+## MCP mode (`--mcp-stdin`)
+
+The MCP server (`selfhost/mcp`, tool `rul_report_issue`) runs this program by full path with the one
+argument `--mcp-stdin` (`parts/33_mcp.rul`). Stdin is then a binary request of 15 slots, each an
+8-byte little-endian length (all bytes 255 for an absent slot) and the bytes: 0-10 the text fields
+(category, title, summary, expected, actual, log, repo, target, project_dir, confirm token, reproducer
+file), 11 the `.rul` source, 12 a load error found by the server, 13 the path to show in messages, 14 five
+flag bytes (submit, user_confirmed, allow_duplicate, target code, redact the source). The program answers
+as `--json` does. The server has already checked the arguments and confined the paths; this mode only
+reads what the request names.
+
 ## How processes run
 
 Rul has no process opcode, so `git` and `gh` run with the C library's `fork()` and `execvp()`

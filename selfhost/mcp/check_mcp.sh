@@ -17,6 +17,8 @@ trap 'rm -rf "$W"' EXIT
 ln -s "$S/build/rul" "$W/rul"
 ln -s "$S/build/asm" "$W/asm"
 ln -s "$S/build/opt" "$W/opt"
+# rul_report_issue runs the sibling `report_issue` (selfhost/issue, --mcp-stdin)
+ln -s "$S/build/report_issue" "$W/report_issue"
 # timings differ from run to run: the goldens hold 0 (see golden/mcp/regen.sh)
 # rul_autotune_schedule: the winner, exec_ns, reward and the schedule of the tuned program depend on
 # measured time (check_mcp.sh checks them under the test cost model)
@@ -74,6 +76,27 @@ run_ws() { # name input-file
 }
 for f in "$S"/tests/wp-mcp-ws/*.in; do
   run_ws "$(basename "$f" .in)" "$f"
+done
+
+# rul_report_issue (T12): the environment of tests/wp-mcp-issue/mkenv.sh (a git workspace and the
+# stub `gh`, first on PATH: no case reaches a real `gh` or the network), stub mode from NAME.gh,
+# RUL_MCP_WORKSPACE_ROOT from NAME.root; goldens in golden/mcp-issue (hand_* are written by hand:
+# the oracle reads rl_path and project_dir outside the workspace, see mcp.md D-2)
+"$S/tests/wp-mcp-issue/mkenv.sh" "$W/i" >/dev/null
+for f in "$S"/tests/wp-mcp-issue/*.in; do
+  name=$(basename "$f" .in)
+  mode=$(cat "${f%.in}.gh")
+  root=; [ -f "${f%.in}.root" ] && root=$(cat "${f%.in}.root")
+  ( cd "$W/i/d/ws" && export PATH="$W/i/bin:$PATH" RUL_GH_STUB_DIR="$S/golden/issue/gh" RUL_GH_STUB="$mode" &&
+    if [ -n "$root" ]; then export RUL_MCP_WORKSPACE_ROOT="$root"; else unset RUL_MCP_WORKSPACE_ROOT; fi &&
+    [ "$(command -v gh)" = "$W/i/bin/gh" ] && env -u RUL_TEST_COST_MODEL "$W/mcp" < "$f" 2>/dev/null; echo $? > "$W/code" ) > "$W/out.txt"
+  code=$(sed -n 1p "$W/code")
+  if [ "$code" -eq 0 ] && cmp -s "$W/out.txt" "$S/golden/mcp-issue/$name.out"; then
+    same=$((same + 1))
+  else
+    diff=$((diff + 1))
+    echo "DIFF issue/$name (exit $code)"
+  fi
 done
 
 # rul_autotune_schedule under the test cost model (the oracle predates it, see golden/mcp-cm/README):
