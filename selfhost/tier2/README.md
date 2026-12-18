@@ -63,10 +63,11 @@ skip is live: with every tile skipped, `t2_zone_8191` gives 0. The skipped tile 
 with a temporary instrumented copy: `t2_zone_8191` skips 3 tiles, `t2_zone_and_8191` 6,
 `t2_zone_or_8191` 4, `t2_zone_two_8191` 2, `t2_zone_gen_8191` 3.
 
-The Rust FFI zone-map path (`rul_embed_exec_tier2_1col`) is not the oracle path: on the whole-column
-lane shape it sums per tile, so for `t2_fast_id_2053`, `t2_fast_div_4099` and `t2_zone_8191` it differs
-from `rul run` by 1 ulp. Those three have `<name>.zonemap.bits` (see `golden/tier2/README.md`). Rul
-matches the oracle (`.bits`), not the FFI path.
+The Rust FFI zone-map path (`rul_embed_exec_tier2_1col`) is not the oracle path, but on the whole-column
+lane shape it now gives the plain path's bits: the zone branch of `run_fast_predicated_range`
+(`src/engine.rs`) keeps the 8 lanes over the whole range, as the plain path does. It was 1 ulp off on
+`t2_fast_id_2053`, `t2_fast_div_4099` and `t2_zone_8191` (it summed per tile). The Rust test
+`v13_tier2_zonemap_plain_parity_tests` checks that. Rul matches the oracle (`.bits`).
 
 ## Checks
 

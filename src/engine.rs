@@ -10989,6 +10989,12 @@ fn run_fast_predicated_multicore(
     })
 }
 
+/// Sums one range of the whole-column lane shape (`ExactPredicatedKernel`).
+///
+/// The range keeps one set of 8 lanes for all its tiles, as the plain path does (element `i` goes
+/// to lane `i & 7`; the tile starts are multiples of 8). A tile skipped by the zone map adds +0.0 to
+/// every lane, which leaves the lanes unchanged, and an all-pass tile adds its values to the same
+/// lanes. So the bits equal those of the zone-less path over the same range (`zonemap == None`).
 #[inline(never)]
 fn run_fast_predicated_range(
     slice: &[f64],
@@ -10996,144 +11002,89 @@ fn run_fast_predicated_range(
     fast: ExactPredicatedKernel,
     zonemap: Option<&ArenaZoneMap>,
 ) -> f64 {
-    if let Some(zm) = zonemap {
-        let mut total = 0.0f64;
-        for (local_tile_idx, tile) in slice.chunks(L1_TILE_LEN).enumerate() {
-            let global_tile_idx = base_tile_idx + local_tile_idx;
-            if let Some(&(min_v, max_v)) = zm.tile_bounds.get(global_tile_idx) {
-                if ArenaZoneMap::is_valid_tile_bounds(min_v, max_v) {
-                    // Zone-Map Skip: entire 1,024-element block is <= threshold (or threshold is NaN)!
-                    if fast.threshold.is_nan() || max_v <= fast.threshold {
-                        continue;
-                    }
-                    // Zone-Map All-Pass: entire 1,024-element block is > threshold and contains no NaN.
-                    if !zm.tile_has_nan(global_tile_idx) && min_v > fast.threshold {
-                        total += eval_unconditional_tile_f64x8(tile, fast.expr);
-                        continue;
-                    }
+    let mut acc = [0.0f64; 8];
+    let Some(zm) = zonemap else {
+        accumulate_predicated_slice_f64x8(slice, fast.threshold, fast.expr, &mut acc);
+        return lane_tree_f64x8(&acc);
+    };
+    for (local_tile_idx, tile) in slice.chunks(L1_TILE_LEN).enumerate() {
+        let global_tile_idx = base_tile_idx + local_tile_idx;
+        if let Some(&(min_v, max_v)) = zm.tile_bounds.get(global_tile_idx) {
+            if ArenaZoneMap::is_valid_tile_bounds(min_v, max_v) {
+                // Zone-Map skip: no element of the tile passes `x > threshold` (or the threshold is
+                // NaN), so every element contributes +0.0.
+                if fast.threshold.is_nan() || max_v <= fast.threshold {
+                    continue;
+                }
+                // Zone-Map all-pass: every element passes and none is NaN.
+                if !zm.tile_has_nan(global_tile_idx) && min_v > fast.threshold {
+                    accumulate_unconditional_tile_f64x8(tile, fast.expr, &mut acc);
+                    continue;
                 }
             }
-            total += eval_predicated_slice_f64x8(tile, fast.threshold, fast.expr);
         }
-        return total;
+        accumulate_predicated_slice_f64x8(tile, fast.threshold, fast.expr, &mut acc);
     }
-
-    eval_predicated_slice_f64x8(slice, fast.threshold, fast.expr)
+    lane_tree_f64x8(&acc)
 }
 
+/// The fixed reduction tree over the 8 lanes.
 #[inline(always)]
-fn eval_unconditional_tile_f64x8(tile: &[f64], expr: ExactValueExpr) -> f64 {
-    let mut acc = [0.0f64; 8];
-    let (chunks, remainder) = tile.as_chunks::<8>();
-    match expr {
-        ExactValueExpr::Square => {
-            for chunk in chunks {
-                for (lane, &x) in acc.iter_mut().zip(chunk.iter()) {
-                    *lane += x * x;
-                }
-            }
-            for (lane, &x) in acc.iter_mut().zip(remainder.iter()) {
-                *lane += x * x;
-            }
-            (((acc[0] + acc[1]) + (acc[2] + acc[3])) + (acc[4] + acc[5])) + (acc[6] + acc[7])
-        }
-        ExactValueExpr::MulConst(k) => {
-            for chunk in chunks {
-                for (lane, &x) in acc.iter_mut().zip(chunk.iter()) {
-                    *lane += x * k;
-                }
-            }
-            for (lane, &x) in acc.iter_mut().zip(remainder.iter()) {
-                *lane += x * k;
-            }
-            (((acc[0] + acc[1]) + (acc[2] + acc[3])) + (acc[4] + acc[5])) + (acc[6] + acc[7])
-        }
-        ExactValueExpr::DivConst(k) => {
-            for chunk in chunks {
-                for (lane, &x) in acc.iter_mut().zip(chunk.iter()) {
-                    *lane += x / k;
-                }
-            }
-            for (lane, &x) in acc.iter_mut().zip(remainder.iter()) {
-                *lane += x / k;
-            }
-            (((acc[0] + acc[1]) + (acc[2] + acc[3])) + (acc[4] + acc[5])) + (acc[6] + acc[7])
-        }
-        ExactValueExpr::AddConst(k) => {
-            for chunk in chunks {
-                for (lane, &x) in acc.iter_mut().zip(chunk.iter()) {
-                    *lane += x + k;
-                }
-            }
-            for (lane, &x) in acc.iter_mut().zip(remainder.iter()) {
-                *lane += x + k;
-            }
-            (((acc[0] + acc[1]) + (acc[2] + acc[3])) + (acc[4] + acc[5])) + (acc[6] + acc[7])
-        }
-        ExactValueExpr::Identity => stencil_reduce_sum_f64x8(tile),
-    }
+fn lane_tree_f64x8(acc: &[f64; 8]) -> f64 {
+    (((acc[0] + acc[1]) + (acc[2] + acc[3])) + (acc[4] + acc[5])) + (acc[6] + acc[7])
 }
 
+/// Adds `f(x)` of each element of `slice` to its lane (element `i` to lane `i & 7`, the slice
+/// starting on a lane boundary).
 #[inline(always)]
-fn eval_predicated_slice_f64x8(slice: &[f64], threshold: f64, expr: ExactValueExpr) -> f64 {
-    let mut acc = [0.0f64; 8];
+fn accumulate_lanes_f64x8(slice: &[f64], acc: &mut [f64; 8], f: impl Fn(f64) -> f64) {
     let (chunks, remainder) = slice.as_chunks::<8>();
+    for chunk in chunks {
+        for (lane, &x) in acc.iter_mut().zip(chunk.iter()) {
+            *lane += f(x);
+        }
+    }
+    for (lane, &x) in acc.iter_mut().zip(remainder.iter()) {
+        *lane += f(x);
+    }
+}
+
+/// Adds the predicated values of `slice` (`x > threshold` gives `expr(x)`, else +0.0) to the lanes.
+#[inline(always)]
+fn accumulate_predicated_slice_f64x8(
+    slice: &[f64],
+    threshold: f64,
+    expr: ExactValueExpr,
+    acc: &mut [f64; 8],
+) {
     match expr {
         ExactValueExpr::Square => {
-            for chunk in chunks {
-                for (lane, &x) in acc.iter_mut().zip(chunk.iter()) {
-                    *lane += if x > threshold { x * x } else { 0.0 };
-                }
-            }
-            for (lane, &x) in acc.iter_mut().zip(remainder.iter()) {
-                *lane += if x > threshold { x * x } else { 0.0 };
-            }
-            (((acc[0] + acc[1]) + (acc[2] + acc[3])) + (acc[4] + acc[5])) + (acc[6] + acc[7])
+            accumulate_lanes_f64x8(slice, acc, |x| if x > threshold { x * x } else { 0.0 });
         }
         ExactValueExpr::MulConst(k) => {
-            for chunk in chunks {
-                for (lane, &x) in acc.iter_mut().zip(chunk.iter()) {
-                    *lane += if x > threshold { x * k } else { 0.0 };
-                }
-            }
-            for (lane, &x) in acc.iter_mut().zip(remainder.iter()) {
-                *lane += if x > threshold { x * k } else { 0.0 };
-            }
-            (((acc[0] + acc[1]) + (acc[2] + acc[3])) + (acc[4] + acc[5])) + (acc[6] + acc[7])
+            accumulate_lanes_f64x8(slice, acc, |x| if x > threshold { x * k } else { 0.0 });
         }
         ExactValueExpr::DivConst(k) => {
-            for chunk in chunks {
-                for (lane, &x) in acc.iter_mut().zip(chunk.iter()) {
-                    *lane += if x > threshold { x / k } else { 0.0 };
-                }
-            }
-            for (lane, &x) in acc.iter_mut().zip(remainder.iter()) {
-                *lane += if x > threshold { x / k } else { 0.0 };
-            }
-            (((acc[0] + acc[1]) + (acc[2] + acc[3])) + (acc[4] + acc[5])) + (acc[6] + acc[7])
+            accumulate_lanes_f64x8(slice, acc, |x| if x > threshold { x / k } else { 0.0 });
         }
         ExactValueExpr::AddConst(k) => {
-            for chunk in chunks {
-                for (lane, &x) in acc.iter_mut().zip(chunk.iter()) {
-                    *lane += if x > threshold { x + k } else { 0.0 };
-                }
-            }
-            for (lane, &x) in acc.iter_mut().zip(remainder.iter()) {
-                *lane += if x > threshold { x + k } else { 0.0 };
-            }
-            (((acc[0] + acc[1]) + (acc[2] + acc[3])) + (acc[4] + acc[5])) + (acc[6] + acc[7])
+            accumulate_lanes_f64x8(slice, acc, |x| if x > threshold { x + k } else { 0.0 });
         }
         ExactValueExpr::Identity => {
-            for chunk in chunks {
-                for (lane, &x) in acc.iter_mut().zip(chunk.iter()) {
-                    *lane += if x > threshold { x } else { 0.0 };
-                }
-            }
-            for (lane, &x) in acc.iter_mut().zip(remainder.iter()) {
-                *lane += if x > threshold { x } else { 0.0 };
-            }
-            (((acc[0] + acc[1]) + (acc[2] + acc[3])) + (acc[4] + acc[5])) + (acc[6] + acc[7])
+            accumulate_lanes_f64x8(slice, acc, |x| if x > threshold { x } else { 0.0 });
         }
+    }
+}
+
+/// Adds the values of an all-pass tile (every element passes, none is NaN) to the lanes.
+#[inline(always)]
+fn accumulate_unconditional_tile_f64x8(tile: &[f64], expr: ExactValueExpr, acc: &mut [f64; 8]) {
+    match expr {
+        ExactValueExpr::Square => accumulate_lanes_f64x8(tile, acc, |x| x * x),
+        ExactValueExpr::MulConst(k) => accumulate_lanes_f64x8(tile, acc, |x| x * k),
+        ExactValueExpr::DivConst(k) => accumulate_lanes_f64x8(tile, acc, |x| x / k),
+        ExactValueExpr::AddConst(k) => accumulate_lanes_f64x8(tile, acc, |x| x + k),
+        ExactValueExpr::Identity => accumulate_lanes_f64x8(tile, acc, |x| x),
     }
 }
 

@@ -25,7 +25,6 @@ ArenaZoneMap tile skip. Sequential path only (D-T2). Multicore is not covered he
 | `<name>.bits` | Tier 2 result bits, from the oracle (`make_bits.py`). |
 | `<name>.exit` | Exit code of that run (0). |
 | `<name>.tier0.bits` | Tier 0 result bits, from `rul run --tier0` (for comparison; not a golden for Tier 2). |
-| `<name>.zonemap.bits` | Bits of the Rust FFI zone-map path (`rul_embed_exec_tier2_1col`), only for the programs where it differs from `<name>.bits`. See "Zone-map goldens" below. |
 | `make_arena.py` | Writes all inputs (`programs/`, `arena/`). Never writes a `.bits` file. |
 | `make_bits.py` | Writes `.bits`, `.exit`, `.tier0.bits` from the oracle: `python3 -I make_bits.py <oracle> [name ...]`. It splits `arena/<name>.bin` into `data/arena_<k>.bin` (as `rul run` loads them) in a temporary directory. |
 
@@ -87,24 +86,14 @@ The goldens are not made by `regen.sh`, and the run must use the `data/` input (
 synthetic demo data that `rul run` uses when `data/` is missing). Never make a `.bits` file from the Rul
 executor's output.
 
-## Zone-map goldens (FFI path)
+## Zone-map path (FFI)
 
-The oracle path (`.bits`) is `rul run`, with no zone map. The Rust FFI entry `rul_embed_exec_tier2_1col`
-builds a zone map and runs `execute_tier2_with_zonemap`. On the whole-column lane shape
-(`ExactPredicatedKernel`) that path sums each 1024-element tile separately, while the no-zone path keeps
-8 lanes over the whole column. So the same program can differ by 1 ulp:
-
-| Name | `.bits` (oracle, no zone map) | `.zonemap.bits` (FFI zone-map path) |
-|------|------|------|
-| `t2_fast_id_2053` | `4110fe8bff06d2d4` | `4110fe8bff06d2d5` |
-| `t2_fast_div_4099` | `40f73a4dbc734678` | `40f73a4dbc734677` |
-| `t2_zone_8191` | `41e272d88146ef44` | `41e272d88146ef45` |
-
-Provenance: the `rul` binary has no flag for the FFI path, so these were not made by it. They come from
-the Rust library at this tree, from a scratch crate outside the repo that calls `rul_embed_exec_tier2_1col`
-on the program (assembled with `rul::transpiler::assemble_rul`) and the arena data of `arena/<name>.bin`.
-Each was run three times with the same result. The `.zonemap.bits` are never made from the Rul executor.
-`check_tier2.sh` requires each one to differ from `.bits`; it does not require Rul to match them.
+The Rust FFI entry `rul_embed_exec_tier2_1col` builds a zone map and runs `execute_tier2_with_zonemap`.
+On the whole-column lane shape (`ExactPredicatedKernel`) it keeps the 8 lanes over the whole column,
+as the no-zone path does, so it gives the same bits as `<name>.bits`. The Rust test
+`v13_tier2_zonemap_plain_parity_tests` checks it for `t2_fast_id_2053`, `t2_fast_div_4099` and
+`t2_zone_8191` (the three cases where it once differed by 1 ulp: it summed each 1024-element tile
+separately). There are no `.zonemap.bits` goldens any more.
 
 ## Not covered yet
 
