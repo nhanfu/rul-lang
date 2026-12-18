@@ -10,7 +10,7 @@ S=$(cd "$G/../.." && pwd)
 RUL_MCP=${RUL_MCP:-$S/../target/release/rul-mcp}
 [ -x "$RUL_MCP" ] || { echo "regen: no Rust oracle at $RUL_MCP (set RUL_MCP=)"; exit 2; }
 # timings differ from run to run: the goldens hold 0 (check_mcp.sh normalizes the same way)
-norm() { sed -E -e 's/(\\"(assemble|verify|lint|optimize)_ns\\":)[0-9]+/\10/g' -e 's/((ASSEMBLE|VERIFY)_NS: )[0-9]+/\10/g'; }
+norm() { sed -E -e 's/(\\"(assemble|verify|lint|optimize|link)_ns\\":)[0-9]+/\10/g' -e 's/((ASSEMBLE|VERIFY|LINK)_NS: )[0-9]+/\10/g'; }
 rm -f "$G"/*.out
 for f in "$S"/tests/wp-mcp/*.in; do
   name=$(basename "$f" .in)
@@ -29,7 +29,7 @@ for f in "$S"/tests/wp-mcp-ws/*.in; do
   D=$T/d
   case $name in
     hand_*) continue ;;
-    w_*) rm -rf "$T/f"; "$S/tests/wp-mcp-ws/mkws.sh" "$T/f"; touch "$T/f/mark"; D=$T/f ;;
+    w_*) rm -rf "$T/f"; "$S/tests/wp-mcp-ws/mkws.sh" "$T/f"; touch "$T/f/mark"; sleep 0.1; D=$T/f ;;
   esac
   if [ -f "${f%.in}.root" ]; then
     ( cd "$D/ws" && RUL_MCP_WORKSPACE_ROOT=$(cat "${f%.in}.root") "$RUL_MCP" < "$f" ) > "$GW/$name.raw" || { echo "FAIL ws/$name"; exit 1; }

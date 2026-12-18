@@ -17,7 +17,7 @@ ln -s "$S/build/rul" "$W/rul"
 ln -s "$S/build/asm" "$W/asm"
 ln -s "$S/build/opt" "$W/opt"
 # timings differ from run to run: the goldens hold 0 (see golden/mcp/regen.sh)
-norm() { sed -E -e 's/(\\"(assemble|verify|lint|optimize)_ns\\":)[0-9]+/\10/g' -e 's/((ASSEMBLE|VERIFY)_NS: )[0-9]+/\10/g'; }
+norm() { sed -E -e 's/(\\"(assemble|verify|lint|optimize|link)_ns\\":)[0-9]+/\10/g' -e 's/((ASSEMBLE|VERIFY|LINK)_NS: )[0-9]+/\10/g'; }
 
 same=0
 diff=0
@@ -45,7 +45,7 @@ run_case oversize "$W/oversize.in"
 # follows its answers in the golden
 run_ws() { # name input-file
   D=$W/d
-  case $1 in w_*|hand_w_*) rm -rf "$W/f"; "$S/tests/wp-mcp-ws/mkws.sh" "$W/f"; touch "$W/f/mark"; D=$W/f ;; esac
+  case $1 in w_*|hand_w_*) rm -rf "$W/f"; "$S/tests/wp-mcp-ws/mkws.sh" "$W/f"; touch "$W/f/mark"; sleep 0.1; D=$W/f ;; esac
   if [ -f "${2%.in}.root" ]; then
     ( cd "$D/ws" && RUL_MCP_WORKSPACE_ROOT=$(cat "${2%.in}.root") "$W/mcp" < "$2" 2>/dev/null; echo $? > "$W/code" ) | norm > "$W/out.txt"
   else

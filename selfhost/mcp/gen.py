@@ -51,7 +51,7 @@ default fg=0 pol=l1
 const OUT_CAP = 65536
 const MAX_LINE = 1048576
 const HEAP_CAP = 33554432
-const GW = 4096
+const GW = 8192
 const SCR_CAP = 65536
 const PATHO = 32768
 const TDIRO = 36864
@@ -71,7 +71,7 @@ const G_RL = 12
 const G_OHEAP = 13
 const W_CEND = 64
 const W_ARGC = 65
-const W_ARGV = 66
+const W_ARGV = 3000
 const W_PL = 100
 const W_TDL = 101
 const W_EXL = 102
@@ -129,6 +129,18 @@ const W_RAW = 233
 const W_T5 = 234
 const W_CAPF = 235
 const W_K5 = 236
+const W_K4I = 237
+const W_K4DO = 238
+const W_K4DL = 239
+const W_OUTF = 240
+const W_K4N = 241
+const W_K4F = 242
+const W_K4AG = 243
+const W_K4CV = 244
+const W_K4NV = 245
+const K4_STD = 3400
+const K4_PT = 4096
+const K4_IN = 4608
 proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
 proof 2 rule=region_decl target=1 lo=OUT_CAP hi=OUT_CAP witness=u8:plain
 proof 3 rule=region_decl target=2 lo=GW hi=GW witness=i64:plain
@@ -510,6 +522,81 @@ CONSTS = [
     ('K_TIP', 'Tip: pass `include_source: true` or read the MCP resource URI above for the full verbatim `.rul` source.\n'),
     ('K_UNK_TOP_A', "Unknown topic '"),
     ('K_UNK_TOP_B', "' (valid topics: 'isa_card' [aliases: 'overview', 'quickstart', 'intro', 'summary', 'all'], 'headers', 'columnar', 'structured', 'ownership_dispatch', 'syscalls_net', 'tasks_ffi', 'linking', 'diagnostics', 'stdlib_catalog', 'examples')"),
+    ('K_KEY_MP', 'module_paths'),
+    ('K_KEY_MODS', 'modules'),
+    ('K_KEY_STDL4', 'stdlib'),
+    ('K_KEY_ENTRY', 'entry'),
+    ('K_KEY_CAP', 'cap'),
+    ('K_KEY_ILR', 'include_linked_rul'),
+    ('K_AR_A', "Argument '"),
+    ('K_AR_ARR', "' must be a JSON array of strings"),
+    ('K_AR_STR', "' must contain only JSON string elements"),
+    ('K_AR_BAD', "' contains an unterminated or malformed JSON string"),
+    ('K_AR_MAX', "' exceeds maximum length of "),
+    ('K_AR_ITEMS', ' items'),
+    ('K_AR_SEP', "' expected ',' or ']' in JSON string array"),
+    ('K4_SHE', "Arguments 'shared: true' and 'entry' are mutually exclusive in rul_link_modules"),
+    ('K4_NONE', "Provide at least 1 .rul module via 'module_paths' and/or 'modules' (1..=256)"),
+    ('K4_CNT1', 'Combined module count (module_paths='),
+    ('K4_CNT2', ' + modules='),
+    ('K4_CNT3', ' = '),
+    ('K4_CNT4', ') exceeds maximum of 256 modules'),
+    ('K4_CAPA', "Invalid 'cap' value '"),
+    ('K4_CAPH', "Invalid 'cap' hex value '"),
+    ('K4_CAPB', "' (expected hex like 0x108 or symbolic mask like STDIO|DIVERGE)"),
+    ('K4_UNK_A', "Unknown built-in stdlib module '"),
+    ('K4_UNK_B', "' (valid: 'vec', 'string', 'str_buf', 'hashmap', 'io', 'http', 'sqlite', 'sqlite_stmt', 'slab', 'json_tape', 'http_client', 'ws_frame', 'tls', 'hex', 'base64', 'sha256')"),
+    ('K4_AGG', 'Aggregate .rul input across module_paths/modules exceeds 67108864-byte (64 MiB) limit at '),
+    ('K4_AGGI', 'module_index='),
+    ('K4_INL_A', 'Inline module at module_index='),
+    ('K4_INL_B', ' exceeds 16777216-byte (16 MiB) limit'),
+    ('K4_EXC', 'exceeds'),
+    ('K4_JE_A', '{"status":"error","module_index":'),
+    ('K4_JE_B', ',"error":"'),
+    ('K4_JE_C', '","diagnostic":null,"line_snippet":null}'),
+    ('K4_JE_B2', ',"error":'),
+    ('K4_JE_D', ',"diagnostic":'),
+    ('K4_JE_E', ',"line_snippet":null}'),
+    ('K4_T_ASM', 'RUL_ASSEMBLE_ERROR (module_index='),
+    ('K4_T_PATH', ", path='"),
+    ('K4_T_CL', "'): "),
+    ('K4_T_CL2', '): '),
+    ('K4_T_LE', 'LINK_ERROR: '),
+    ('K4_A_LINK', 'link'),
+    ('K4_A_O', '-o'),
+    ('K4_A_ENTRY', '--entry'),
+    ('K4_A_CAP', '--cap'),
+    ('K4_F_FILE', 'file'),
+    ('K4_F_CM', 'capability_mask'),
+    ('K4_F_MC', 'module_count'),
+    ('K4_F_FC', 'func_count'),
+    ('K4_F_RC', 'region_count'),
+    ('K4_F_CD', 'const_data_bytes'),
+    ('K4_DUPC', 'duplicate C-ABI export symbol'),
+    ('K4_IEXM', 'has invalid export_meta:'),
+    ('K4_MOD', 'module #'),
+    ('K4_OUTRL', 'out.rl'),
+    ('K4_OK1', '{"status":"LINKED_OK","capability_mask":"0x'),
+    ('K4_OK2', '","capability_symbolic":"'),
+    ('K4_OK3', '","graph_hash":"0x'),
+    ('K4_OK4', '","rl_binary_bytes":'),
+    ('K4_OK5', ',"link_ns":'),
+    ('K4_OK6', ',"stdlib_modules":['),
+    ('K4_OK7', ']'),
+    ('K4_OK8', ',"output_rl_path":'),
+    ('K4_OK9', ',"linked_rul_included":'),
+    ('K4_OK10', ',"linked_rul":'),
+    ('K4_TX1', 'STATUS: LINKED_OK\nCAPABILITY_MASK: 0x'),
+    ('K4_TX2', ')\nGRAPH_HASH: 0x'),
+    ('K4_TX3', '\nRL_BINARY_BYTES: '),
+    ('K4_TX4', '\nLINK_NS: '),
+    ('K4_TX5', '\nMODULE_COUNT: '),
+    ('K4_TX6', '\nFUNC_COUNT: '),
+    ('K4_TX7', '\nREGION_COUNT: '),
+    ('K4_TX8', '\nNODE_COUNT: '),
+    ('K4_TX9', 'OUTPUT_RL_PATH: '),
+    ('K4_TX10', '--- LINKED_RUL ---\n'),
+    ('K4_CAPP', 'CAP_'),
 ]
 
 REPO = os.path.join(HERE, '..', '..')

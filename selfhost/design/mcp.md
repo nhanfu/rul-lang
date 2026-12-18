@@ -374,7 +374,7 @@ stdout: `SysWrite(1, ...)` plus `\n`, looping on partial writes (**UNKNOWN** whe
 Each step: failing golden or check first, then code (PLAN test rules). Oracle: the Rust `rul-mcp` binary
 on the same input (a regen script may use Rust, as `selfhost/golden/regen.sh` may).
 
-Status per step (`selfhost/mcp/check_mcp.sh`: 86 same, 0 different):
+Status per step (`selfhost/mcp/check_mcp.sh`: 121 same, 0 different):
 
 - Step 0, **partial.** Inputs `selfhost/tests/wp-mcp/*.in` (67 inputs, plus the generated oversize line from
   `oversize.sh`); goldens `selfhost/golden/mcp/*.out` from `selfhost/golden/mcp/regen.sh` (Rust oracle), for every
@@ -478,7 +478,32 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 86 same, 0 different):
   (170), `t5_misc` (24) and `wp-mcp-ws/t5_paths` (170). Found while porting T5 and fixed: `rul inspect`
   did not print the `C_EXPORT[i]` lines of the export table (now checked as `ExportMetadata::from_bytes`
   does, and printed only when the whole table decodes; corpus `tests/wp-tools/cexport`, 20 images).
-  T4, T7-T10 and T12: not started.
+  T4 (`src/k_t4.rul`, `rul_link_modules`): argument checks in Rust's order (format; `module_paths` and
+  `modules` with the JSON-wrapped array errors and a null `module_index`; `stdlib` with the plain errors;
+  `entry`, `cap`, `include_linked_rul`, `output_rl_path`, `shared`), then the module count and the cap
+  (`parse_cap_mask`: hex, decimal, symbolic names with `|`/`+`, the `CAP_` prefix, u64 overflow). Each
+  module is assembled into its own file in the private directory (stdlib modules first, from the embedded
+  sources, then `module_paths` read as Step 4 says, then the inline sources), with the assemble errors of
+  T2/T3 plus `module_index` (and ` (<path>)` / `path='<path>'` for a file). `rul link --json [--shared]
+  m0.rl .. -o out.rl [--entry E] [--cap 0x..]` links them; a link error answers with the CLI's diagnostic
+  and the module index found from the file label in the message (null for `has invalid export_meta` and
+  duplicate C exports, as `link_error_module_index`). On success the figures come from the CLI report and
+  the .rl header (graph hash, capability), `linked_rul` from `rul decompile out.rl` (default on when
+  node_count <= 4096), and `output_rl_path` gets the bytes. Goldens `t4_basic` (15), `t4_args` (132:
+  stdlib names, cap forms, array errors, entry/shared, link errors, both formats), `t4_long` (12: long
+  directives and symbols in T2, T3 and T4), `wp-mcp-ws/t4_paths` (66: every path of the workspace, the
+  16 MiB and aggregate limits), `w_t4_out` (14, files included) and `hand_w_t4_out` (20, by hand).
+  Divergences: `output_rl_path`, which Rust writes anywhere, is confined as for T6 (`RL_WRITE_ERROR`,
+  `hand_w_t4_out`), with a null `module_index`; more than 256 modules in all (stdlib included) is
+  refused with exit 4 (Rust caps `modules` + `module_paths` at 256 and `stdlib` at 32 separately, so up to
+  288 can reach its linker; the private directory names files by index and the argument list holds 300).
+  The 64 MiB aggregate limit counts the bytes of each source as read, as Rust does; it was checked by hand
+  with four 16 MB files (not in the goldens: 64 MB of test data).
+  Found while porting T4 and fixed in the toolchain: the assembler kept at most 8000 bytes of an error
+  message (region 10 capped at 8192) and `rul` at most 1 MiB of output (region 9), so a long unknown
+  directive or symbol was cut short in `asm`, `rul check` and every MCP tool that assembles; both caps are
+  256 MiB now and the message grows in 64 KiB steps (`t4_long`).
+  T7-T10 and T12: not started.
 
   Found while porting T2 and fixed in the toolchain (both are byte-for-byte with Rust now): the `.rul` lexer
   splits and trims on Unicode White_Space (U+0085, U+00A0, U+1680, U+2000-200A, U+2028, U+2029, U+202F,
