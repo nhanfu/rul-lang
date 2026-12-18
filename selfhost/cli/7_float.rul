@@ -829,9 +829,10 @@ Else
 End
 End 0
 
-# fdisp(bits): append the f64 `bits` as Rust's `{}` (Display) when it is NaN, an infinity or a whole
-# number (then the exact digits with no point, -0 for -0.0); returns 0 for any other value, with
-# nothing appended (its shortest round-trip digits are not made here)
+# fdisp(bits): append the f64 `bits` as Rust's `{}` (Display) when it is NaN, an infinity, a whole
+# number below 2^53 or one whose exact digits are short (no point, -0 for -0.0) or a fraction whose exact decimal has at most
+# 15 significant digits (rl::fdfrac); returns 0 for any other value, with nothing appended (its
+# shortest round-trip digits are not made here)
 Func rl::fdisp  # (1)
 local %m = 1
 local %e = 2
@@ -868,23 +869,23 @@ If $neg
   $k = Sub 0 %e
   $far = CmpLt 52 $k
   If $far
-    Return 0
+    $ff = Call rl::fdfrac(%0, %m, $k)
+    Return $ff
   End
   $one = Shl 1 $k
   $mask = Sub $one 1
   $low = BitAnd %m $mask
   $frac = CmpLt 0 $low
   If $frac
-    Return 0
+    $fd = Call rl::fdfrac(%0, %m, $k)
+    Return $fd
   End
   %m = ShrU %m $k
   %e = Add 0 0
 End
-$sg = ShrU %0 63
-$ng = CmpEq $sg 1
-If $ng
-  _ = Call rl::putc(45)
-End
+# at or above 2^53 (e > 0) the exact digits are Rust's only when their significant part (before
+# the trailing zeros) has at most 15 digits (Display pads the shortest digits with zeros)
+$e0 = Add %e 0
 _ = Call rl::bn_set(%m)
 Block
 Loop
@@ -899,5 +900,161 @@ End
 $f2 = Shl 1 %e
 _ = Call rl::bn_mul($f2)
 %l = Call rl::bn_digits()
+$hi = CmpLt 0 $e0
+If $hi
+  $sig = Call rl::sigdig(%l)
+  $long = CmpLt 15 $sig
+  If $long
+    Return 0
+  End
+End
+$sg = ShrU %0 63
+$ng = CmpEq $sg 1
+If $ng
+  _ = Call rl::putc(45)
+End
 _ = Call rl::putr(11, 1, %l)
 End 1
+
+# sigdig(l): the digits of region 11 [1, 1+l) without the trailing zeros
+Func rl::sigdig  # (1)
+local %n = 1
+%n = Add %0 0
+Block
+Loop
+$e = CmpLt %n 2
+BrIf $e 1
+$c = Call rl::rb(11, %n)
+$nz = CmpEq $c 48
+$st = MaskNot $nz
+BrIf $st 1
+%n = Sub %n 1
+Br 0
+End
+End
+End %n
+
+# ndig(v): the number of decimal digits of v > 0
+Func rl::ndig  # (1)
+local %n = 1
+local %v = 2
+%n = 0
+%v = Add %0 0
+Block
+Loop
+%n = Add %n 1
+%v = Div %v 10
+$z = CmpLt %v 1
+BrIf $z 1
+Br 0
+End
+End
+End %n
+
+# fdfrac(bits, m, k): fdisp of the value m * 2^-k that is not whole (m < 2^53, k >= 1): its exact
+# decimal is (m * 5^k) / 10^k. When that has at most 15 significant digits it is also the shortest
+# decimal that reads back as the value (two such decimals differ by more than half an ulp), so it is
+# what Rust's Display prints, without an exponent (`0.5`, `-12.375`, `0.0001220703125`); appends it and
+# returns 1. A longer one returns 0 and appends nothing.
+Func rl::fdfrac  # (3)
+local %m = 3
+local %k = 4
+local %v = 5
+local %i = 6
+%m = Add %1 0
+%k = Add %2 0
+Block
+Loop
+$odd = BitAnd %m 1
+$od = CmpEq $odd 1
+BrIf $od 1
+%m = ShrU %m 1
+%k = Sub %k 1
+Br 0
+End
+End
+%v = Add %m 0
+$lim = ConstI64 1000000000000000
+$big0 = CmpLt $lim %v
+$eq0 = CmpEq $lim %v
+$b0 = MaskOr $big0 $eq0
+If $b0
+  Return 0
+End
+%i = 0
+Block
+Loop
+$im = CmpLt %i %k
+$is = MaskNot $im
+BrIf $is 1
+$v5 = Mul %v 5
+$lt = CmpLt $v5 $lim
+$ge = MaskNot $lt
+If $ge
+  Return 0
+End
+%v = Add $v5 0
+%i = Add %i 1
+Br 0
+End
+End
+$sg = ShrU %0 63
+$ng = CmpEq $sg 1
+If $ng
+  _ = Call rl::putc(45)
+End
+$nd = Call rl::ndig(%v)
+$le = CmpLt %k $nd
+$small = MaskNot $le
+If $small
+  # 0.<k - nd zeros><v>
+  _ = Call rl::puts(@"0.")
+  $nz = Sub %k $nd
+  _ = Call rl::zeros($nz)
+  _ = Call rl::dec(%v)
+  Return 1
+End
+$p = Call rl::pow10(%k)
+$ip = Div %v $p
+$fp = Rem %v $p
+_ = Call rl::dec($ip)
+_ = Call rl::putc(46)
+$fn = Call rl::ndig($fp)
+$fz = Sub %k $fn
+_ = Call rl::zeros($fz)
+_ = Call rl::dec($fp)
+End 1
+
+# zeros(n): append n zero digits
+Func rl::zeros  # (1)
+local %i = 1
+%i = 0
+Block
+Loop
+$m = CmpLt %i %0
+$s = MaskNot $m
+BrIf $s 1
+_ = Call rl::putc(48)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# pow10(k): 10^k for k <= 18
+Func rl::pow10  # (1)
+local %p = 1
+local %i = 2
+%p = 1
+%i = 0
+Block
+Loop
+$m = CmpLt %i %0
+$s = MaskNot $m
+BrIf $s 1
+%p = Mul %p 10
+%i = Add %i 1
+Br 0
+End
+End
+End %p
