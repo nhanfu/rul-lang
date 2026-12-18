@@ -5,8 +5,11 @@
 # selfhost/bootstrap.sh) next to the other selfhost tools as selfhost/build/rul-bench, so no Rust
 # is needed. Each case in cases.txt runs in a scratch directory set up like regen.sh does.
 # A case listed in ported.txt must match the golden stdout, stderr and exit code exactly (times
-# and executable sizes normalized). Every other case must fail with an unsupported message (exit
-# 2, nothing on stdout, a first stderr line starting `rul-selfhost: `).
+# and executable sizes normalized). A case listed in own.txt (the default benchmark and --fuzz,
+# whose Rust output measures the Rust engine) runs with RUL_BENCH_QUICK=1 and must exit 0 with
+# nothing on stderr and the port's own golden stdout (own/<name>, from own_regen.sh, normalized by
+# ownnorm.sh). Every other case must fail with an unsupported message (exit 2, nothing on stdout, a
+# first stderr line starting `rul-selfhost: `).
 # Then the port's own pipeline runs end to end: `compile main.rul` with the Rul backend and
 # `exec-aot` of that executable must print the same result as the oracle's m.exe (golden `exec`).
 # Prints `cases: N same, M different, K unsupported`; exits 1 if M > 0.
@@ -25,6 +28,7 @@ setup() {
   mkdir "$T/w/dir.rl" "$T/w/dir.rul"
   truncate -s 17000000 "$T/w/huge.rul"
 }
+. "$G/ownnorm.sh"
 set -f
 same=0; ndiff=0; unsup=0
 while read -r name args; do
@@ -35,6 +39,17 @@ while read -r name args; do
     set -- "$@" "$a"
   done
   code=0
+  if grep -qx "$name" "$G/own.txt"; then
+    (cd "$T/w" && RUL_BENCH_QUICK=1 "$BENCH" "$@" > "$T/out" 2> "$T/err") || code=$?
+    ownnorm < "$T/out" > "$T/out.n"
+    if [ "$code" = 0 ] && [ ! -s "$T/err" ] && cmp -s "$T/out.n" "$G/own/$name"; then
+      same=$((same+1))
+    else
+      ndiff=$((ndiff+1)); echo "DIFF $name (own golden): exit $code"
+      diff "$G/own/$name" "$T/out.n" | head -5; head -n 3 "$T/err"
+    fi
+    continue
+  fi
   (cd "$T/w" && "$BENCH" "$@" > "$T/out" 2> "$T/err") || code=$?
   norm < "$T/out" > "$T/out.n"; norm < "$T/err" > "$T/err.n"
   if grep -qx "$name" "$G/ported.txt"; then

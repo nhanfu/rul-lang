@@ -169,9 +169,12 @@ selfhost/build/rul check program.rul
 
 The same driver built with `const BENCH = 1` is `build/rul-bench`, the port of the Rust
 `rul-bench`: `version`, `inspect`, `trace`, `decompile`, `verify`, `pack`, `compile` and `exec-aot`
-(which runs the executable with fork + execv, no shell). The default benchmark (no arguments) and
-`--fuzz` print `rul-selfhost: ...` and exit with code 2. `selfhost/check_bench.sh` compares it with
-the Rust `rul-bench` goldens in `golden/bench` (recorded by `golden/bench/regen.sh`).
+(which runs the executable with fork + execv, no shell), plus a default benchmark (no arguments,
+`cli/8_bdef.rul`) and `--fuzz` (`cli/8_fuzz.rul`) written for the Rul toolchain: they time and fuzz
+the Rul tools as processes where the Rust versions measure the Rust engine (`RUL_BENCH_QUICK=1`
+shrinks the benchmark). `selfhost/check_bench.sh` compares it with the Rust `rul-bench` goldens in
+`golden/bench` (recorded by `golden/bench/regen.sh`), and the benchmark and `--fuzz` runs with the
+port's own goldens (`golden/bench/own`, `own_regen.sh`).
 
 ## Bootstrap without Rust
 

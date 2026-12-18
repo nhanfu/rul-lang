@@ -7,7 +7,9 @@
 # 16 MiB; the port does not, so no case uses it in a ported command).
 # Stdout, stderr and the exit code go to out/<name>, err/<name> and exit.txt (`<name> <code>`).
 # Times (`<n> ns`, `Time=<t> us`) and the sizes of a compiled executable are replaced by N so the
-# goldens are deterministic. An argument `@empty` is the empty string.
+# goldens are deterministic. An argument `@empty` is the empty string. The cases in own.txt (the
+# default benchmark and --fuzz) are recorded too, but check_bench.sh compares the port with its own
+# goldens there (own_regen.sh), as their Rust output measures the Rust engine.
 # Usage: selfhost/golden/bench/regen.sh [path/to/rul-bench]
 set -eu
 D=$(cd "$(dirname "$0")" && pwd)

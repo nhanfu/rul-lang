@@ -229,16 +229,26 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     `program_to_compact_rul` (optimizer.rs:3247-3251); both now exist in Rul (selfhost/tools/decompile),
     so this is no longer blocked. lint_ns is wall-clock.
   - WP-tests, WP-issue: not started.
-  - WP-bench: done except the default benchmark and `--fuzz` (Dec 18). `selfhost/check_bench.sh`: 73 same, 0
-    different, 4 unsupported, exit 0 (76 cases in `golden/bench`, from `target/release/rul-bench` by
-    `golden/bench/regen.sh`, plus the port's own compile + exec-aot end to end). rul-bench is the `rul`
-    driver built with `const BENCH = 1` (`cli/8_bench.rul`; bootstrap.sh makes `build/rul-bench`):
-    version, inspect, trace (always synthetic data, no warning), decompile, verify, pack, compile (the Rul
-    x86-64 backend; executable sizes and times are not compared) and exec-aot (fork + execv with its own
-    PATH search like posix_spawnp, no shell; `{:.6e}` of the f64 result, exact, half to even). Errors are
-    `Error: "<Debug of the message>"`. Not ported (exit 2, `rul-selfhost: ...`): the default benchmark
-    (no arguments, an unknown command or a command without its file; it times the generated code against
-    Rust AoS, SoA and C baselines in the same process), `--fuzz` (src/fuzz_harness.rs) and a .rul source
+  - WP-bench: done (Dec 18). `selfhost/check_bench.sh`: 94 same, 0 different, 0 unsupported, exit 0
+    (93 cases in `golden/bench`, from `target/release/rul-bench` by `golden/bench/regen.sh`, plus the
+    port's own compile + exec-aot end to end). rul-bench is the `rul` driver built with `const BENCH = 1`
+    (`cli/8_bench.rul`; bootstrap.sh makes `build/rul-bench`): version, inspect, trace (always synthetic
+    data, no warning), decompile, verify, pack, compile (the Rul x86-64 backend; executable sizes and
+    times are not compared) and exec-aot (fork + execv with its own PATH search like posix_spawnp, no
+    shell; `{:.6e}` of the f64 result, exact, half to even). Errors are `Error: "<Debug of the message>"`.
+    The default benchmark (no arguments, an unknown command or a command without its file) and `--fuzz`
+    are rewritten in Rul on Nhân's decision (Dec 18): the Rust versions measure the Rust engine in one
+    process, the Rul ones measure the Rul toolchain as processes, so their goldens are the port's own
+    (`golden/bench/own`, `own_regen.sh`, times normalized by `ownnorm.sh`; check_bench runs them with
+    RUL_BENCH_QUICK=1). The default benchmark (`cli/8_bdef.rul`) keeps the 6 sections and their data:
+    Tier 0 / Tier 2 / x64 executable on the risk pipeline, the verifier on a 10,000-node chain, the
+    telemetry vector, the ten suite10 pipelines (T0 == T1 == T2 == AOT), Horner-50 and Ln/Exp; the totals
+    match the Rust run (1.166667e13, 3.785336e7, 2.202161542e6). `--fuzz` (`cli/8_fuzz.rul`) parses its
+    flags exactly as Rust (the 15 error cases are oracle goldens), then runs SplitMix64 adversarial
+    mutations (rl bytes, rul text, link and FFI metadata, the graph hash fixed up) through vfy, x64 and
+    a64, and differential columnar (T0 == T1 == T2 == x64, .rul round trip) and structured (tier0 == x64,
+    a64 ELF64) cases; defaults 3,000 iterations and 100 + 100 cases (~15 s) instead of 50,000 and 250 +
+    250. 4 seeds x (20,000 iterations, 300 + 300 cases) found no failure. Not ported: a .rul source
     over 16 MiB (rul-bench reads its first 16 MiB). Divergences: the Debug escape covers ASCII and C1
     controls, U+AD, U+300..36F, U+200B..200F, U+2028..202E, U+2060..2064 and U+FEFF only; the oracle's
     `compile` leaves a `<out>_aot_tmp` file next to a directory target, the port does not; `cp`, `chmod`
@@ -281,7 +291,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   | P8 WP-tier2 | NOT STARTED | - | Depends on P3 tasks and channels, which now exist. Not started in this run |
   | P9 WP-wasm | DONE for the corpus | 47720d1 | `check_wasm` (no Rust) 50 same, 0 different, 0 not ported. Missing: SysStat (0x76), f64 and columnar opcodes, channels, tasks, sockets, FFI. No oracle for wasm bytes |
   | P10 WP-verify, WP-cli | PARTIAL | 5a99548 | verifier: `check_vfy` mutants 693 same, 0 diff (was 692 + 1 unsupported). Rule 13 and opcodes 121/106/141: not covered by any golden here. CLI: 13 of 46 cases ported (`check_cli`). `new` needs a directory-create opcode (none). `link` is the linker, WP-shared (M7), out of scope |
-  | P11 WP-bench, WP-tests | WP-bench DONE (Dec 18) except the default benchmark and `--fuzz`; WP-tests NOT STARTED | - | `check_bench` 73 same, 0 different, 4 unsupported. 37 `src/*_tests.rs` and 19 `tests/*.rs` remain |
+  | P11 WP-bench, WP-tests | WP-bench DONE (Dec 18), the default benchmark and `--fuzz` rewritten in Rul; WP-tests NOT STARTED | - | `check_bench` 94 same, 0 different, 0 unsupported. 37 `src/*_tests.rs` and 19 `tests/*.rs` remain |
   | D1 CI | DONE as a file | (not pushed) | `selfhost/ci_final.yml.txt`: the x86-build job without the Rust install and `cargo build` steps. The workflow file itself is not pushed (token scope) |
   | M9 | NOT READY | - | P2 structure is green; blocked by the Windows execution run (PENDING-CI) and the open items above |
 

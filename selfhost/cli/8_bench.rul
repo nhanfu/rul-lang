@@ -12,9 +12,8 @@
 #   pack <in.rul> <out.rl>           assemble (any name), verify, save the image
 #   compile <in> <exe>               verify and generate the x86-64 executable (chmod 755)
 #   exec-aot <exe> <data>            run the executable on the data file, print its f64 result
-# Not ported (exit 2, `rul-selfhost: ...`): the default benchmark (no arguments, an unknown command,
-# or a command without its file), which compares the generated code with Rust baselines in the
-# same process, and `--fuzz` (src/fuzz_harness.rs).
+# The default benchmark (no arguments, an unknown command, or a command without its file) is in
+# 8_bdef.rul, `--fuzz [flags]` (src/fuzz_harness.rs) in 8_fuzz.rul.
 
 # bench_main(): rul-bench's main
 Func rl::bench_main  # (0)
@@ -36,7 +35,7 @@ End
 $fz = Call rl::aeq(0, @"--fuzz")
 $fzy = CmpEq $fz 1
 If $fzy
-  _ = Call rl::unsup_c(@"`rul-bench --fuzz` (the differential fuzzing harness of src/fuzz_harness.rs) is not ported to Rul yet")
+  _ = Call rl::bench_fuzz()
 End
 $one = CmpLt $n 2
 If $one
@@ -91,11 +90,6 @@ If $exy
   _ = Call rl::bench_exec()
 End
 _ = Call rl::bench_default()
-End 0
-
-# bench_default(): the benchmark that runs without a known command
-Func rl::bench_default  # (0)
-_ = Call rl::unsup_c(@"the default `rul-bench` benchmark (the 10M-record pipeline timed against Rust AoS, SoA and C-style baselines) is not ported to Rul yet")
 End 0
 
 # bench_usage(off, len): rul-bench's usage error for a command without its second path
@@ -846,17 +840,25 @@ End 0
 
 # ---------------------------------------------------------------- `{:.6e}` of an f64
 
-# fmte6(bits): append the f64 `bits` as Rust's `{:.6e}`: the exact decimal value rounded half to
-# even at 7 significant digits, `d.dddddde<exp>` (NaN, inf, -inf; -0.000000e0 for -0.0)
+# fmte6(bits): fmte(bits, 6)
 Func rl::fmte6  # (1)
-local %m = 1
-local %e = 2
-local %k = 3
-local %l = 4
-local %x = 5
-local %j = 6
-local %up = 7
-local %rest = 8
+_ = Call rl::fmte(%0, 6)
+End 0
+
+# fmte(bits, d): append the f64 `bits` as Rust's `{:.<d>e}` (1 <= d <= 16): the exact decimal value
+# rounded half to even at d + 1 significant digits, `d.ddd...e<exp>` (NaN, inf, -inf; -0.0 is
+# printed as -0.000000e0 for d = 6)
+Func rl::fmte  # (2)
+local %m = 2
+local %e = 3
+local %k = 4
+local %l = 5
+local %x = 6
+local %j = 7
+local %up = 8
+local %rest = 9
+local %p = 10
+%p = Add %1 1
 $sg = ShrU %0 63
 $ex0 = ShrU %0 52
 $ex = BitAnd $ex0 2047
@@ -889,7 +891,9 @@ Else
 End
 $zero = CmpEq %m 0
 If $zero
-  _ = Call rl::puts(@"0.000000e0")
+  _ = Call rl::puts(@"0.")
+  _ = Call rl::bd_zeros(%1)
+  _ = Call rl::puts(@"e0")
   Return 0
 End
 # the exact value is N * 10^-k with N = m * 2^e (e >= 0, k = 0) or m * 5^-e (k = -e)
@@ -939,12 +943,13 @@ End
 # decimal exponent of the first digit
 $l1 = Sub %l 1
 %x = Sub $l1 %k
-# round at the 7th digit (half to even)
-$long = CmpLt 7 %l
+# round at digit d + 1 (half to even)
+$long = CmpLt %p %l
 If $long
-  $d8 = Call rl::dg(8)
+  $p1 = Add %p 1
+  $d8 = Call rl::dg($p1)
   %rest = Add 0 0
-  %j = Add 9 0
+  %j = Add %p 2
   Block
   Loop
   $jg = CmpLt %l %j
@@ -958,7 +963,7 @@ If $long
   Br 0
   End
   End
-  $d7 = Call rl::dg(7)
+  $d7 = Call rl::dg(%p)
   $odd = BitAnd $d7 1
   $gt5 = CmpLt 53 $d8
   $eq5 = CmpEq $d8 53
@@ -968,7 +973,7 @@ If $long
   $equp = MaskAnd $eq5 $tie
   $upm = MaskOr $gt5 $equp
   If $upm
-    %j = Add 7 0
+    %j = Add %p 0
     Block
     Loop
     $jz = CmpEq %j 0
@@ -985,7 +990,7 @@ If $long
     Br 1
     End
     End
-    # every kept digit was 9: 10.00000 -> 1.000000 and one more in the exponent
+    # every kept digit was 9: 10.000 -> 1.0000 and one more in the exponent
     $carry = CmpEq %j 0
     If $carry
       _ = Call rl::dset(1, 49)
@@ -999,7 +1004,7 @@ _ = Call rl::putc(46)
 %j = Add 2 0
 Block
 Loop
-$jd = CmpLt 7 %j
+$jd = CmpLt %p %j
 BrIf $jd 1
 $have = CmpLt %l %j
 If $have
@@ -1020,6 +1025,21 @@ If $eneg
   _ = Call rl::dec($ax)
 Else
   _ = Call rl::dec(%x)
+End
+End 0
+
+# bd_zeros(n): n zeros
+Func rl::bd_zeros  # (1)
+local %i = 1
+Block
+Loop
+$go = CmpLt %i %0
+$st = MaskNot $go
+BrIf $st 1
+_ = Call rl::putc(48)
+%i = Add %i 1
+Br 0
+End
 End
 End 0
 
