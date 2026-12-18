@@ -116,6 +116,11 @@ const W_DPL = 220
 const W_RPL = 221
 const W_U8L = 222
 const W_PFX = 223
+const W_NMO = 224
+const W_NML = 225
+const W_RSO = 226
+const W_RSL = 227
+const W_NL = 228
 proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
 proof 2 rule=region_decl target=1 lo=OUT_CAP hi=OUT_CAP witness=u8:plain
 proof 3 rule=region_decl target=2 lo=GW hi=GW witness=i64:plain
@@ -362,9 +367,7 @@ CONSTS = [
     ('K_FMTPFX', 'format error: '),
     ('K_Q_FORMAT', '"format"'),
     ('K_A_X', 'x'),
-    ('K_J_RWA', ',"rewrite":{"applied":true,"output_rl_path":null,"output_rul_path":null,"emit_compact_rul":'),
     ('K_J_RWB', ',"rl_binary_bytes":'),
-    ('K_J_RWC', ',"output_rul_bytes":null'),
     ('K_J_RWD', ',"optimize_ns":'),
     ('K_F_ON', 'original_nodes'),
     ('K_F_OPN', 'optimized_nodes'),
@@ -379,6 +382,7 @@ CONSTS = [
     ('K_PE_EMPTY', ': file path must not be empty'),
     ('K_PE_NUL', ': file path must not contain NUL bytes'),
     ('K_PE_DIR', 'directory paths are not allowed; expected a .rul file'),
+    ('K_PE_DIRL', 'directory paths are not allowed; expected a .rl file'),
     ('K_PE_EXT', 'only files with a .rul extension are allowed'),
     ('K_PE_ROOT1', ": failed to canonicalize workspace root '"),
     ('K_PE_ROOT2', "': "),
@@ -401,6 +405,30 @@ CONSTS = [
     ('K_RLBIG', '.rl file too large: '),
     ('K_RLBIG2', ' bytes'),
     ('K_NULNAME', 'file name contained an unexpected NUL byte'),
+    ('K_RWE', 'RUL_WRITE_ERROR'),
+    ('K_RLWE', 'RL_WRITE_ERROR'),
+    ('K_WE_NAME', 'invalid .rul file name'),
+    ('K_WE_NAMEL', 'invalid .rl file name'),
+    ('K_WE_PND', 'parent path is not a directory'),
+    ('K_WE_ANC', 'failed to resolve ancestor directory (possible dangling symlink): '),
+    ('K_WE_PCND', 'parent component is not a directory'),
+    ('K_WE_TRAV', 'path escapes workspace root or contains invalid traversal'),
+    ('K_WE_INSP', 'failed to inspect parent directory: '),
+    ('K_WE_DANG', 'refuses to write through dangling symlink'),
+    ('K_WE_SESC', 'symlink target escapes workspace root'),
+    ('K_WE_SEXT', 'symlink target must have a .rul extension'),
+    ('K_WE_ISDIRL', 'path is a directory, expected a .rl file'),
+    ('K_WE_REG', 'target must be a regular .rul file'),
+    ('K_WE_REGL', 'target must be a regular .rl file'),
+    ('K_WE_TINSP', 'failed to inspect target path: '),
+    ('K_WE_MKD', 'Failed to create parent dir '),
+    ('K_WE_WR', 'Failed to write .rul file '),
+    ('K_WE_WRL', 'Failed to write .rl file '),
+    ('K_WE_TREE', 'failed to create whole tree'),
+    ('K_J_RW1', ',"rewrite":{"applied":true,"output_rl_path":'),
+    ('K_J_RW2', ',"output_rul_path":'),
+    ('K_J_RW3', ',"emit_compact_rul":'),
+    ('K_J_RW4', ',"output_rul_bytes":'),
     ('K_DEVNULL', '/dev/null'),
     ('K_PROC_EXE', '/proc/self/exe'),
     ('K_RURI_A', '\nResource URI: `'),

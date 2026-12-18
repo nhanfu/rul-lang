@@ -1,0 +1,591 @@
+# ---------------------------------------------------------------- confined writes (section 4.3)
+# Port of resolve_confined_rul_write_path and write_file_with_parent_dirs (src/mcp.rs) for
+# output_rul_path (kind 0, prefix RUL_WRITE_ERROR, the `.rul` rules) and output_rl_path (kind 1,
+# prefix RL_WRITE_ERROR, no extension rules: Rust does not confine it, the Rul server does, D-2).
+# Paths are normalized absolute heap strings (`/` and the components, `.` and empty ones dropped), so
+# Path::parent and Path::file_name are a cut at the last slash. lstat is SysStat by path with
+# AT_SYMLINK_NOFOLLOW; mkdir(2) comes from libc through FFI.
+# Words: W_NMO/W_NML the file name, W_RSO/W_RSL the resolved target, W_NL a normalized length.
+
+#! mcp::hp_lmode 2 all
+# hp_lmode(o, l): the st_mode of heap path [o, o+l) without following a last symlink (lstat), or -errno
+Func mcp::hp_lmode
+_ = Call mcp::hp_path(%0, %1)
+$pl = RegionLoad i64x1 2 W_PL
+$n = Sub $pl 1
+$z = Add PATHO 0
+$fl = Add 256 0
+$dir = Add -100 0
+$so = Add W_STAT 0
+node $ca = CallArg i64x1 a=$z b=$n c=$fl
+node $st = SysStat i64x1 a=$dir b=4 c=2 d=$so
+$bad = CmpLt $st 0
+If $bad
+  Return $st
+End
+$mi = Add W_STAT 1
+$m = RegionLoad i64x1 2 $mi
+End $m
+
+#! mcp::hp_norm 2 all
+# hp_norm(o, l): appends `/` and the components of the absolute heap path [o, o+l) joined by `/`
+# (empty and `.` components dropped, `..` kept) to the heap; returns its start, length in W_NL
+Func mcp::hp_norm
+local %i = 2
+local %s = 3
+local %st = 4
+%i = 0
+%s = 0
+RegionStore i64x1 2 G_OHEAP 1
+%st = Call mcp::hstart()
+Block
+Loop
+$go = CmpLt %i %1
+$stop = MaskNot $go
+BrIf $stop 1
+# skip slashes
+$a = Add %0 %i
+$b = Call mcp::hb($a)
+$sl = CmpEq $b 47
+If $sl
+  %i = Add %i 1
+Else
+  %s = Add %i 0
+  Block
+  Loop
+  $g2 = CmpLt %i %1
+  $s2 = MaskNot $g2
+  BrIf $s2 1
+  $a2 = Add %0 %i
+  $b2 = Call mcp::hb($a2)
+  $sl2 = CmpEq $b2 47
+  BrIf $sl2 1
+  %i = Add %i 1
+  Br 0
+  End
+  End
+  $cl = Sub %i %s
+  $one = CmpEq $cl 1
+  $as = Add %0 %s
+  $c0 = Call mcp::hb($as)
+  $dot = CmpEq $c0 46
+  $cur = MaskAnd $one $dot
+  $keep = MaskNot $cur
+  If $keep
+    _ = Call mcp::putc(47)
+    _ = Call mcp::hcopy($as, $cl)
+  End
+End
+Br 0
+End
+End
+$n = Call mcp::hlen(%st)
+$z = CmpEq $n 0
+If $z
+  _ = Call mcp::putc(47)
+End
+RegionStore i64x1 2 G_OHEAP 0
+$n2 = Call mcp::hlen(%st)
+RegionStore i64x1 2 W_NL $n2
+End %st
+
+#! mcp::hp_lastsl 2 all
+# hp_lastsl(o, l): the index of the last slash of the normalized path [o, o+l)
+Func mcp::hp_lastsl
+local %k = 2
+%k = Sub %1 1
+Block
+Loop
+$k0 = CmpLt 0 %k
+$nk = MaskNot $k0
+BrIf $nk 1
+$a = Add %0 %k
+$b = Call mcp::hb($a)
+$sl = CmpEq $b 47
+BrIf $sl 1
+%k = Sub %k 1
+Br 0
+End
+End
+End %k
+
+#! mcp::hp_plen 2 all
+# hp_plen(o, l): the length of Path::parent of the normalized path [o, o+l) (1 for `/x`), 0 for `/`
+Func mcp::hp_plen
+$root = CmpEq %1 1
+If $root
+  Return 0
+End
+$k = Call mcp::hp_lastsl(%0, %1)
+$top = CmpEq $k 0
+If $top
+  Return 1
+End
+End $k
+
+#! mcp::hp_isdd 2 all
+# hp_isdd(o, l): 1 when the last component of the normalized path [o, o+l) is `..`
+Func mcp::hp_isdd
+$k = Call mcp::hp_lastsl(%0, %1)
+$cl = Sub %1 $k
+$three = CmpEq $cl 3
+$n3 = MaskNot $three
+If $n3
+  Return 0
+End
+$a1 = Add %0 $k
+$a2 = Add $a1 1
+$a3 = Add $a1 2
+$b2 = Call mcp::hb($a2)
+$b3 = Call mcp::hb($a3)
+$d2 = CmpEq $b2 46
+$d3 = CmpEq $b3 46
+$dd = MaskAnd $d2 $d3
+If $dd
+  Return 1
+End
+End 0
+
+#! mcp::hp_join 4 all
+# hp_join(ao, al, bo, bl): appends heap [ao, ao+al) and then [bo, bo+bl) to the heap, without a doubled
+# slash when the first is `/`; returns its start, length in W_NL
+Func mcp::hp_join
+RegionStore i64x1 2 G_OHEAP 1
+$st = Call mcp::hstart()
+$root = CmpEq %1 1
+$nr = MaskNot $root
+If $nr
+  _ = Call mcp::hcopy(%0, %1)
+End
+_ = Call mcp::hcopy(%2, %3)
+RegionStore i64x1 2 G_OHEAP 0
+$n = Call mcp::hlen($st)
+RegionStore i64x1 2 W_NL $n
+End $st
+
+#! mcp::hp_wio 3 all
+# hp_wio(k, off, len): a message `<prefix> (<display>): <data text><io error of errno W_U8L>`; returns 1
+Func mcp::hp_wio
+$st = Call mcp::hp_msg(1)
+_ = Call mcp::puts(%1, %2)
+$e = RegionLoad i64x1 2 W_U8L
+_ = Call mcp::hp_ioerr($e)
+$r = Call mcp::hp_done($st)
+End 1
+
+#! mcp::hp_wres 3 all
+# hp_wres(po, pl, kind): resolve_confined_rul_write_path of the raw path heap [po, po+pl) (kind 0:
+# output_rul_path; kind 1: output_rl_path, no extension rules); returns 0 with the target at
+# W_RSO/W_RSL, or 1 with the message at W_XO/W_XL
+Func mcp::hp_wres
+local %no = 3
+local %nl = 4
+local %po = 5
+local %pl = 6
+local %cl = 7
+local %ao = 8
+local %al = 9
+local %to = 10
+local %tl = 11
+%to = 0
+%tl = 0
+%ao = 0
+%al = 0
+%cl = 0
+$pfx = Add %2 2
+RegionStore i64x1 2 W_PFX $pfx
+$ext = Sub 1 %2
+$sy = Call mcp::hp_syn(%0, %1, $ext)
+$sybad = CmpEq $sy 1
+If $sybad
+  Return 1
+End
+$rr = Call mcp::hp_root()
+$rbad = CmpEq $rr 1
+If $rbad
+  Return 1
+End
+# candidate: absolute as given, else the root joined with it; then normalized
+$cs = Call mcp::hstart()
+$b0 = Call mcp::hb(%0)
+$abs = CmpEq $b0 47
+$rel = MaskNot $abs
+If $rel
+  $ro = RegionLoad i64x1 2 W_RTO
+  $rl = RegionLoad i64x1 2 W_RTL
+  _ = Call mcp::hcopy($ro, $rl)
+  _ = Call mcp::hcopyb(47)
+End
+_ = Call mcp::hcopy(%0, %1)
+$cn = Call mcp::hlen($cs)
+%no = Call mcp::hp_norm($cs, $cn)
+%nl = RegionLoad i64x1 2 W_NL
+# file_name: none for `/` or a last `..`
+$isr = CmpEq %nl 1
+$isd = Call mcp::hp_isdd(%no, %nl)
+$isdd = CmpEq $isd 1
+$noname = MaskOr $isr $isdd
+If $noname
+  $k0 = CmpEq %2 0
+  If $k0
+    $e0 = Call mcp::hp_fail(1, K_WE_NAME.off, K_WE_NAME.len)
+  Else
+    $e0b = Call mcp::hp_fail(1, K_WE_NAMEL.off, K_WE_NAMEL.len)
+  End
+  Return 1
+End
+$ls = Call mcp::hp_lastsl(%no, %nl)
+$nmo = Add %no $ls
+RegionStore i64x1 2 W_NMO $nmo
+$nml = Sub %nl $ls
+RegionStore i64x1 2 W_NML $nml
+%po = Add %no 0
+%pl = Call mcp::hp_plen(%no, %nl)
+$c = Call mcp::hp_real(%po, %pl)
+$cok = CmpLt -1 $c
+If $cok
+  $cnl = RegionLoad i64x1 2 W_RPL
+  $pd = Call mcp::hp_isdir($c, $cnl)
+  $npd = CmpEq $pd 0
+  If $npd
+    $e1 = Call mcp::hp_fail(1, K_WE_PND.off, K_WE_PND.len)
+    Return 1
+  End
+  RegionStore i64x1 2 W_CNO $c
+  RegionStore i64x1 2 W_CNL $cnl
+  $u = Call mcp::hp_under()
+  $nu = CmpEq $u 0
+  If $nu
+    $e2 = Call mcp::hp_fail(1, K_PE_ESC.off, K_PE_ESC.len)
+    Return 1
+  End
+  %ao = Add $c 0
+  %al = Add $cnl 0
+Else
+  # walk up to the first ancestor that exists; the rest are normal components to create
+  %cl = Add %pl 0
+  Block
+  Loop
+  $m = Call mcp::hp_lmode(%po, %cl)
+  $found = CmpLt -1 $m
+  If $found
+    $ca = Call mcp::hp_real(%po, %cl)
+    $cabad = CmpLt $ca 0
+    If $cabad
+      $ce = Sub 0 $ca
+      RegionStore i64x1 2 W_U8L $ce
+      $e3 = Call mcp::hp_wio(1, K_WE_ANC.off, K_WE_ANC.len)
+      Return 1
+    End
+    $cal = RegionLoad i64x1 2 W_RPL
+    $mt = BitAnd $m 61440
+    $issym = CmpEq $mt 40960
+    $isdr = CmpEq $mt 16384
+    $cdir = Call mcp::hp_isdir($ca, $cal)
+    $ncd = CmpEq $cdir 0
+    $sd = MaskOr $issym $isdr
+    $nsd = MaskNot $sd
+    $notdir = MaskOr $nsd $ncd
+    If $notdir
+      $e4 = Call mcp::hp_fail(1, K_WE_PCND.off, K_WE_PCND.len)
+      Return 1
+    End
+    RegionStore i64x1 2 W_CNO $ca
+    RegionStore i64x1 2 W_CNL $cal
+    $u2 = Call mcp::hp_under()
+    $nu2 = CmpEq $u2 0
+    If $nu2
+      $e5 = Call mcp::hp_fail(1, K_PE_ESC.off, K_PE_ESC.len)
+      Return 1
+    End
+    # rebuilt: the canonical ancestor and the components after it
+    %to = Add %po %cl
+    %tl = Sub %pl %cl
+    $atroot = CmpEq %cl 1
+    If $atroot
+      %to = Add %po 0
+      %tl = Add %pl 0
+    End
+    %ao = Call mcp::hp_join($ca, $cal, %to, %tl)
+    %al = RegionLoad i64x1 2 W_NL
+  End
+  BrIf $found 1
+  $enoent = CmpEq $m -2
+  $other = MaskNot $enoent
+  If $other
+    $oe = Sub 0 $m
+    RegionStore i64x1 2 W_U8L $oe
+    $e6 = Call mcp::hp_wio(1, K_WE_INSP.off, K_WE_INSP.len)
+    Return 1
+  End
+  $atr = CmpEq %cl 1
+  $cdd = Call mcp::hp_isdd(%po, %cl)
+  $isdd2 = CmpEq $cdd 1
+  $trav = MaskOr $atr $isdd2
+  If $trav
+    $e7 = Call mcp::hp_fail(1, K_WE_TRAV.off, K_WE_TRAV.len)
+    Return 1
+  End
+  %cl = Call mcp::hp_plen(%po, %cl)
+  Br 0
+  End
+  End
+End
+# target: the resolved parent and the file name
+$tg = Call mcp::hp_join(%ao, %al, $nmo, $nml)
+$tgl = RegionLoad i64x1 2 W_NL
+RegionStore i64x1 2 W_RSO $tg
+RegionStore i64x1 2 W_RSL $tgl
+$tm = Call mcp::hp_lmode($tg, $tgl)
+$tex = CmpLt -1 $tm
+If $tex
+  $tt = BitAnd $tm 61440
+  $tsym = CmpEq $tt 40960
+  If $tsym
+    $sc = Call mcp::hp_real($tg, $tgl)
+    $scbad = CmpLt $sc 0
+    If $scbad
+      $e8 = Call mcp::hp_fail(1, K_WE_DANG.off, K_WE_DANG.len)
+      Return 1
+    End
+    $scl = RegionLoad i64x1 2 W_RPL
+    RegionStore i64x1 2 W_CNO $sc
+    RegionStore i64x1 2 W_CNL $scl
+    $u3 = Call mcp::hp_under()
+    $nu3 = CmpEq $u3 0
+    If $nu3
+      $e9 = Call mcp::hp_fail(1, K_WE_SESC.off, K_WE_SESC.len)
+      Return 1
+    End
+    $sdir = Call mcp::hp_isdir($sc, $scl)
+    $sdd = CmpEq $sdir 1
+    If $sdd
+      _ = Call mcp::hp_wdir(%2)
+      Return 1
+    End
+    $k0s = CmpEq %2 0
+    If $k0s
+      $sx = Call mcp::hp_ext($sc, $scl)
+      $nsx = CmpEq $sx 0
+      If $nsx
+        $e10 = Call mcp::hp_fail(1, K_WE_SEXT.off, K_WE_SEXT.len)
+        Return 1
+      End
+    End
+    RegionStore i64x1 2 W_RSO $sc
+    RegionStore i64x1 2 W_RSL $scl
+    Return 0
+  End
+  $tdir = CmpEq $tt 16384
+  If $tdir
+    _ = Call mcp::hp_wdir(%2)
+    Return 1
+  End
+  $treg = CmpEq $tt 32768
+  $ntreg = MaskNot $treg
+  If $ntreg
+    $k0r = CmpEq %2 0
+    If $k0r
+      $e11 = Call mcp::hp_fail(1, K_WE_REG.off, K_WE_REG.len)
+    Else
+      $e11b = Call mcp::hp_fail(1, K_WE_REGL.off, K_WE_REGL.len)
+    End
+    Return 1
+  End
+  Return 0
+End
+$tno = CmpEq $tm -2
+If $tno
+  Return 0
+End
+$te = Sub 0 $tm
+RegionStore i64x1 2 W_U8L $te
+$e12 = Call mcp::hp_wio(1, K_WE_TINSP.off, K_WE_TINSP.len)
+End 1
+
+#! mcp::hp_wdir 1 all
+# hp_wdir(kind): the `path is a directory` message of the kind; returns 1
+Func mcp::hp_wdir
+$k0 = CmpEq %0 0
+If $k0
+  $e = Call mcp::hp_fail(1, K_PE_ISDIR.off, K_PE_ISDIR.len)
+Else
+  $e2 = Call mcp::hp_fail(1, K_WE_ISDIRL.off, K_WE_ISDIRL.len)
+End
+End 1
+
+#! mcp::hp_mkdir 2 all
+# hp_mkdir(o, l): mkdir(2) of heap path [o, o+l) with mode 0777; returns 0 or errno
+Func mcp::hp_mkdir
+_ = Call mcp::hp_path(%0, %1)
+$pl = RegionLoad i64x1 2 W_PL
+$po = Add PATHO 0
+$md = Add 511 0
+_ = RegionLease u8x1 4
+$p = FfiBuf i64x1 a=4 b=ptr_nul c=$po d=$pl
+$r = FfiCall i64x1 a=2 b=$p c=$md d=none
+_ = RegionEndLease u8x1 4
+$ok = CmpEq $r 0
+If $ok
+  Return 0
+End
+$e = Call mcp::hp_errno()
+End $e
+
+#! mcp::hp_mkdirs 2 all
+# hp_mkdirs(o, l): create_dir_all of the normalized path [o, o+l); returns 0 or errno (-1 for
+# `failed to create whole tree`)
+Func mcp::hp_mkdirs
+local %n = 2
+local %e = 3
+%n = Add %1 0
+%e = 0
+# up: the deepest prefix that exists or can be made
+Block
+Loop
+%e = Call mcp::hp_mkdir(%0, %n)
+$ok = CmpEq %e 0
+BrIf $ok 1
+$noent = CmpEq %e 2
+$other = MaskNot $noent
+$d = Call mcp::hp_isdir(%0, %n)
+$isd = CmpEq $d 1
+$exist = MaskAnd $other $isd
+If $exist
+  %e = 0
+End
+BrIf $exist 1
+If $other
+  Return %e
+End
+$top = Call mcp::hp_plen(%0, %n)
+$none = CmpEq $top 0
+If $none
+  Return -1
+End
+%n = Add $top 0
+Br 0
+End
+End
+# down: make each component after it
+Block
+Loop
+$more = CmpLt %n %1
+$stop = MaskNot $more
+BrIf $stop 1
+%n = Add %n 1
+Block
+Loop
+$m2 = CmpLt %n %1
+$s2 = MaskNot $m2
+BrIf $s2 1
+$a = Add %0 %n
+$b = Call mcp::hb($a)
+$sl = CmpEq $b 47
+BrIf $sl 1
+%n = Add %n 1
+Br 0
+End
+End
+%e = Call mcp::hp_mkdir(%0, %n)
+$bad = CmpLt 0 %e
+If $bad
+  $d2 = Call mcp::hp_isdir(%0, %n)
+  $nd2 = CmpEq $d2 0
+  If $nd2
+    Return %e
+  End
+End
+Br 0
+End
+End
+End 0
+
+#! mcp::hp_wfile 4 all
+# hp_wfile(bo, bl, kind, _): write_file_with_parent_dirs of heap [bo, bo+bl) to the target W_RSO/W_RSL
+# (created or truncated, mode 0666 before the umask); returns 0, or 1 with the message
+# `<prefix> (<display>): Failed to ...` at W_XO/W_XL
+Func mcp::hp_wfile
+local %done = 4
+local %w = 5
+local %fd = 6
+%done = 0
+%w = 0
+%fd = 0
+$to = RegionLoad i64x1 2 W_RSO
+$tl = RegionLoad i64x1 2 W_RSL
+$pl = Call mcp::hp_plen($to, $tl)
+$e = Call mcp::hp_mkdirs($to, $pl)
+$mbad = CmpEq $e 0
+$mfail = MaskNot $mbad
+If $mfail
+  $st = Call mcp::hp_msg(1)
+  _ = Call mcp::puts(K_WE_MKD.off, K_WE_MKD.len)
+  _ = Call mcp::puth($to, $pl)
+  _ = Call mcp::putc(58)
+  _ = Call mcp::putc(32)
+  $tree = CmpEq $e -1
+  If $tree
+    _ = Call mcp::puts(K_WE_TREE.off, K_WE_TREE.len)
+  Else
+    _ = Call mcp::hp_ioerr($e)
+  End
+  $r = Call mcp::hp_done($st)
+  Return 1
+End
+_ = Call mcp::hp_path($to, $tl)
+$pn = RegionLoad i64x1 2 W_PL
+$n = Sub $pn 1
+$z = Add PATHO 0
+$md = Add 438 0
+$dir = Add -100 0
+$fl = Add 577 0
+node $ca = CallArg i64x1 a=$z b=$n c=$fl d=$md
+node $fdn = SysOpenAt i64x1 a=$dir b=4
+%fd = Add $fdn 0
+$obad = CmpLt %fd 0
+If $obad
+  $oe = Sub 0 %fd
+  _ = Call mcp::hp_wferr(%2, $oe)
+  Return 1
+End
+Block
+Loop
+$more = CmpLt %done %1
+$stop = MaskNot $more
+BrIf $stop 1
+$at = Add %0 %done
+$left = Sub %1 %done
+%w = SysWrite %fd 3 $at $left
+$werr = CmpLt %w 1
+If $werr
+  _ = SysClose %fd
+  $we = Sub 0 %w
+  _ = Call mcp::hp_wferr(%2, $we)
+  Return 1
+End
+%done = Add %done %w
+Br 0
+End
+End
+_ = SysClose %fd
+End 0
+
+#! mcp::hp_wferr 2 all
+# hp_wferr(kind, e): the message `<prefix> (<display>): Failed to write .rul file <target>: <io e>`
+Func mcp::hp_wferr
+$to = RegionLoad i64x1 2 W_RSO
+$tl = RegionLoad i64x1 2 W_RSL
+$st = Call mcp::hp_msg(1)
+$k0 = CmpEq %0 0
+If $k0
+  _ = Call mcp::puts(K_WE_WR.off, K_WE_WR.len)
+Else
+  _ = Call mcp::puts(K_WE_WRL.off, K_WE_WRL.len)
+End
+_ = Call mcp::puth($to, $tl)
+_ = Call mcp::putc(58)
+_ = Call mcp::putc(32)
+_ = Call mcp::hp_ioerr(%1)
+$r = Call mcp::hp_done($st)
+End 0

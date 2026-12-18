@@ -41,12 +41,17 @@ run_case oversize "$W/oversize.in"
 # builds, with RUL_MCP_WORKSPACE_ROOT from NAME.root when there is one (unset otherwise); goldens
 # in golden/mcp-ws (hand_* are written by hand: the oracle blocks on them, see mcp.md D-2)
 "$S/tests/wp-mcp-ws/mkws.sh" "$W/d"
+# w_* write files: each runs in a fresh workspace, and what it wrote (tests/wp-mcp-ws/tree.sh)
+# follows its answers in the golden
 run_ws() { # name input-file
+  D=$W/d
+  case $1 in w_*|hand_w_*) rm -rf "$W/f"; "$S/tests/wp-mcp-ws/mkws.sh" "$W/f"; touch "$W/f/mark"; D=$W/f ;; esac
   if [ -f "${2%.in}.root" ]; then
-    ( cd "$W/d/ws" && RUL_MCP_WORKSPACE_ROOT=$(cat "${2%.in}.root") "$W/mcp" < "$2" 2>/dev/null; echo $? > "$W/code" ) | norm > "$W/out.txt"
+    ( cd "$D/ws" && RUL_MCP_WORKSPACE_ROOT=$(cat "${2%.in}.root") "$W/mcp" < "$2" 2>/dev/null; echo $? > "$W/code" ) | norm > "$W/out.txt"
   else
-    ( cd "$W/d/ws" && unset RUL_MCP_WORKSPACE_ROOT && "$W/mcp" < "$2" 2>/dev/null; echo $? > "$W/code" ) | norm > "$W/out.txt"
+    ( cd "$D/ws" && unset RUL_MCP_WORKSPACE_ROOT && "$W/mcp" < "$2" 2>/dev/null; echo $? > "$W/code" ) | norm > "$W/out.txt"
   fi
+  [ "$D" = "$W/f" ] && "$S/tests/wp-mcp-ws/tree.sh" "$D" >> "$W/out.txt"
   code=$(sed -n 1p "$W/code")
   if [ "$code" -eq 0 ] && cmp -s "$W/out.txt" "$S/golden/mcp-ws/$1.out"; then
     same=$((same + 1))

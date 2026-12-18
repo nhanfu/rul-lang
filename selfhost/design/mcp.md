@@ -2,8 +2,8 @@
 
 Status: in progress (track m8b-mcp). Done: step 0 (goldens), step 1 (stdio envelope), step 2 (list methods,
 `resources/read`, `prompts/get`), step 3 (JSON scanner and escapes), T1 `rul_isa_reference`, T11 `rul_cas_intrinsics`.
-Also done: T3, and T2 except `perf_hints` and `output_rl_path`.
-Not done: T4-T10, T12, step 4 (path confinement). Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
+Also done: T3, T6, step 4 (path confinement, D-2), and T2 except `perf_hints` and `output_rl_path`.
+Not done: T4, T5, T7-T10, T12. Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
 Check: `selfhost/mcp/check_mcp.sh`. Source of truth: the Rust server at base commit `af189e5`.
 
 Sources read: `src/mcp.rs` (3,233 lines), `src/mcp_catalog.rs` (1,514), `src/bin/rul_mcp.rs` (37),
@@ -231,7 +231,7 @@ The root is canonicalized and must be a directory (`RUL_LOAD_ERROR` or `RUL_WRIT
 | `rul_path` (T2, T3, T5-T10, T12), and link `module_paths` | 4.2 | yes |
 | `output_rul_path` (T6) | 4.3 | yes |
 | `rl_path` input (T5-T10, T12) | `suite10::load_rl_file(path)` directly | **NO** in Rust: no root check, no extension check. The Rul server confines it (D-2, Step 4) |
-| `output_rl_path` (T2, T4, T6) | `write_file_with_parent_dirs` | **NO** |
+| `output_rl_path` (T2, T4, T6) | `write_file_with_parent_dirs` | **NO** in Rust. The Rul server confines it with 4.3 minus the `.rul` extension rules, prefix `RL_WRITE_ERROR` (D-2, Step 4) |
 | `output_path`, `header_path` (T9) | used as given | **NO** |
 | `project_dir` (T12) | base for `git` and `gh` | **NO** (**UNKNOWN** how used) |
 | temp executable (T7) | `std::env::temp_dir()`, removed after | not under root |
@@ -357,7 +357,7 @@ stdout: `SysWrite(1, ...)` plus `\n`, looping on partial writes (**UNKNOWN** whe
 | D-2 | **DECIDED (owner delegated to the implementer): confine.** Every path argument (`rl_path`, `output_rl_path`, `output_path`, `header_path`, `project_dir`) is canonicalized and must stay inside `project_dir`. A failing test comes first. | Current code is inconsistent (4.4). A confining change needs a failing test first. |
 | D-3 | Port the JSON scanner exactly, or use `json_tape`? | Every tool's argument handling |
 | D-4 | **DECIDED: libc through FFI.** `realpath(3)` canonicalizes (as `std::fs::canonicalize`), `getcwd(3)` and `getenv(3)` give the root, `strerror(3)` and `__errno_location` give io::Error's text `<strerror> (os error N)`. Code: `selfhost/mcp/src/h_path.rul`. | Canonicalize without `realpath`/`readlink`? | Confinement (G-1) |
-| D-5 | Keep parent directory creation? | G-2 |
+| D-5 | **DECIDED: keep.** Both output paths create missing parent directories as `create_dir_all` does (mkdir(2) through FFI, mode 0777 before umask), after the 4.3 checks. Code: `selfhost/mcp/src/i_write.rul`. | Keep parent directory creation? | G-2 |
 | D-6 | How is embedded text generated? | 8.4 |
 | R-1 | TOCTOU between check and write in 4.3 | Same as Rust; document, do not fix without a test |
 | R-2 | `*_ns` fields are nondeterministic; `Instant` is the source | Golden tests mask them |
@@ -412,7 +412,21 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 86 same, 0 different):
   (`RL_LOAD_ERROR (<path>): I/O error: ...`, `.rl file too large: N bytes`, the format and verify errors;
   `t6_rl_path`, 78 requests from the oracle); the divergences are written by hand (`hand_rl_out`: links and
   `..` out of the root, a FIFO, which Rust blocks on; `hand_rl_root1`/`2`: Rust ignores the root for
-  `rl_path`). Not done: the write side (4.3), `output_rl_path` and `output_rul_path`.
+  `rl_path`).
+  The write side (4.3) is done too (`selfhost/mcp/src/i_write.rul`, `hp_wres` and `hp_wfile`): the ancestor
+  walk with lstat and realpath, the tail rebuild, the target checks (symlink in the root with `.rul`, not a
+  directory, a regular file) and every error string; then the parent is created (`create_dir_all`, D-5)
+  and the file written (O_CREAT|O_TRUNC, mode 0666 before umask). `output_rul_path` follows 4.3 exactly.
+  `output_rl_path`, which Rust writes anywhere, goes through the same checks without the extension rules,
+  with the prefix `RL_WRITE_ERROR` and `.rl` in the messages (`invalid .rl file name`, `path is a directory,
+  expected a .rl file`, `target must be a regular .rl file`). One more divergence, reached only on an I/O
+  failure after the checks: the parent in `Failed to create parent dir <p>` and the target in
+  `Failed to write .rul file <p>` are canonical paths (Rust prints the path it was given). Tests: `w_t6_out`
+  (38 requests from the oracle, in a fresh workspace each run, with a hash of every file written:
+  nested new directories, links in the root, `.`, `..`, trailing slash, secret-looking names, both outputs,
+  compact and canonical text) and `hand_w_t6_out` (written by hand: paths and links out of the root, a
+  FIFO, which Rust blocks on, a directory, a file as parent, an empty path, a dangling link; nothing is
+  written when either output is refused, because both are checked before the first write).
 - Step 5, **partial.** T1 and T11 done. T1 follows `query_isa_reference`: opcode (exact case-insensitive, else
   lowercase substring), stdlib module (exact after trim, optional verbatim source), topic (trim, lowercase,
   aliases, card slices as `slice_card_section`), sections joined by `\n---\n\n`; `include_source` is checked
@@ -446,8 +460,10 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 86 same, 0 different):
   the report. `optimize: true` runs `opt < T/r.rl` (rl_binary_bytes, optimize_ns) and `opt --json x`
   (node counts); the passes do not depend on the verify mode. `rul_path` is read as Step 4 says and then
   handled as `rul_source`; `rl_path` is read by `hp_rl` and then handled as `rl_hex`. Goldens `t6_basic`
-  (34 requests), `t6_hex` (44) and the `wp-mcp-ws` set. Not done: `output_rl_path`, `output_rul_path`
-  (D-2), refused with exit 4 (an output path only after a successful verify). T4, T5, T7-T10 and T12: not started.
+  (34 requests), `t6_hex` (44) and the `wp-mcp-ws` set. `output_rl_path` and `output_rul_path` are written
+  as Step 4 says, in Rust's order: `output_rul_path` is checked, the program optimized, the `.rl` written,
+  then the `.rul` text (`rul decompile [--compact]` of the optimized bytes); the `rewrite` object reports
+  both paths as given. T6 is done. T4, T5, T7-T10 and T12: not started.
 
   Found while porting T2 and fixed in the toolchain (both are byte-for-byte with Rust now): the `.rul` lexer
   splits and trims on Unicode White_Space (U+0085, U+00A0, U+1680, U+2000-200A, U+2028, U+2029, U+202F,

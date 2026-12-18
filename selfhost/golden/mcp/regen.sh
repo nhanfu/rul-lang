@@ -22,17 +22,22 @@ done
 GW=$S/golden/mcp-ws
 mkdir -p "$GW"
 find "$GW" -name '*.out' ! -name 'hand_*' -exec rm -f {} +
-D=$(mktemp -d)
-"$S/tests/wp-mcp-ws/mkws.sh" "$D"
+T=$(mktemp -d)
+"$S/tests/wp-mcp-ws/mkws.sh" "$T/d"
 for f in "$S"/tests/wp-mcp-ws/*.in; do
   name=$(basename "$f" .in)
-  case $name in hand_*) continue ;; esac
+  D=$T/d
+  case $name in
+    hand_*) continue ;;
+    w_*) rm -rf "$T/f"; "$S/tests/wp-mcp-ws/mkws.sh" "$T/f"; touch "$T/f/mark"; D=$T/f ;;
+  esac
   if [ -f "${f%.in}.root" ]; then
     ( cd "$D/ws" && RUL_MCP_WORKSPACE_ROOT=$(cat "${f%.in}.root") "$RUL_MCP" < "$f" ) > "$GW/$name.raw" || { echo "FAIL ws/$name"; exit 1; }
   else
     ( cd "$D/ws" && unset RUL_MCP_WORKSPACE_ROOT && "$RUL_MCP" < "$f" ) > "$GW/$name.raw" || { echo "FAIL ws/$name"; exit 1; }
   fi
   norm < "$GW/$name.raw" > "$GW/$name.out" && rm -f "$GW/$name.raw"
+  [ "$D" = "$T/f" ] && "$S/tests/wp-mcp-ws/tree.sh" "$D" >> "$GW/$name.out"
 done
-rm -rf "$D"
+rm -rf "$T"
 echo "mcp: $(find "$G" "$GW" -name '*.out' | wc -l) goldens"
