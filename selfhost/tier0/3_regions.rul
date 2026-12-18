@@ -712,7 +712,11 @@ $b3 = CmpEq %0 OP_SYSARGC
 $b4 = CmpEq %0 OP_SYSARGV
 $b5 = CmpEq %0 OP_SYSREAD
 $b6 = MaskOr $b3 $b4
-$b7 = MaskOr $b5 $b6
+$b7a = MaskOr $b5 $b6
+$b8 = CmpEq %0 OP_CONSTDATALEN
+$b9 = CmpEq %0 OP_CONSTDATALOAD
+$b89 = MaskOr $b8 $b9
+$b7 = MaskOr $b7a $b89
 $c1 = MaskOr $a1 $a2
 $c2 = MaskOr $a3 $a4
 $c3 = MaskOr $a5 $a6
@@ -729,6 +733,152 @@ If $d2
 End
 End %r
 
+# ---------------------------------------------------------------- const data and tables
+
+# findp(rule, key, field): the last proof with rule `rule` whose field `field` (1 target, 4 witness)
+# is `key`, or -1; also -1 when key is not below the number of proofs of that rule (the Rust tables
+# of src/engine.rs scan_tier0_const_tables are dense vectors of that length)
+export func tr::findp 0
+proof auto rule=func_sig target=tr::findp lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::findp slots=0..=13 pre=owned post=owned
+Func tr::findp
+local %i = 3
+local %r = 4
+local %n = 5
+%i = 0
+%r = -1
+%n = 0
+$np = RegionLoad i64x1 2 G_NP
+Block
+Loop
+$d = CmpEq %i $np
+BrIf $d 1
+$ru = Call tr::pf(%i, 0)
+$isr = CmpEq $ru %0
+If $isr
+  %n = Add %n 1
+  $k = Call tr::pf(%i, %2)
+  $hit = CmpEq $k %1
+  If $hit
+    %r = Add %i 0
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+$inr = CmpLt %1 %n
+$out = MaskNot $inr
+If $out
+  %r = -1
+End
+End %r
+
+# cdat(off): the byte offset in the image of const data byte `off` (after the node table)
+export func tr::cdat 0
+proof auto rule=func_sig target=tr::cdat lo=1 hi=i64 witness=i64
+func_region_effect func=tr::cdat slots=0..=13 pre=owned post=owned
+Func tr::cdat
+$nb = RegionLoad i64x1 2 G_NODES
+$nn = RegionLoad i64x1 2 G_NN
+$nl = Shl $nn 4
+$b = Add $nb $nl
+$v = Add $b %0
+End $v
+
+# cdlen(seg): ConstDataLen, the length of segment `seg` (proof rule 9: target seg, lo offset,
+# hi len)
+export func tr::cdlen 0
+proof auto rule=func_sig target=tr::cdlen lo=1 hi=i64 witness=i64
+func_region_effect func=tr::cdlen slots=0..=13 pre=owned post=owned
+Func tr::cdlen
+$p = Call tr::findp(9, %0, 1)
+$no = CmpLt $p 0
+If $no
+  _ = Call tr::fail(ERR_STATE)
+End
+$l = Call tr::pf($p, 3)
+End $l
+
+# cdload(seg, idx, wide): ConstDataLoad of 8 bytes little-endian (wide == 1, an i64 lane) or 1
+# byte at `idx` of segment `seg`; out of the segment is ConstDataOutOfBounds
+export func tr::cdload 0
+proof auto rule=func_sig target=tr::cdload lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::cdload slots=0..=13 pre=owned post=owned
+Func tr::cdload
+local %nb = 3
+local %v = 4
+local %j = 5
+%nb = 1
+%v = 0
+%j = 0
+$p = Call tr::findp(9, %0, 1)
+$no = CmpLt $p 0
+If $no
+  _ = Call tr::fail(ERR_STATE)
+End
+$off = Call tr::pf($p, 2)
+$len = Call tr::pf($p, 3)
+$w = CmpEq %2 1
+If $w
+  %nb = 8
+End
+$neg = CmpLt %1 0
+$end = Add %1 %nb
+$past = CmpLt $len $end
+$bad = MaskOr $neg $past
+If $bad
+  RegionStore i64x1 2 G_E1 %0
+  RegionStore i64x1 2 G_E2 %1
+  RegionStore i64x1 2 G_E3 $len
+  _ = Call tr::fail(ERR_CONST)
+End
+$a0 = Add $off %1
+$at = Call tr::cdat($a0)
+%j = Sub %nb 1
+Block
+Loop
+$jn = CmpLt %j 0
+BrIf $jn 1
+$aj = Add $at %j
+$bj = Call tr::in8($aj)
+$vs = Shl %v 8
+%v = BitOr $vs $bj
+%j = Sub %j 1
+Br 0
+End
+End
+End %v
+
+# ctab(table, idx): the function id of entry `idx` of CallIndirect table `table` (proof rule 12:
+# target table, lo offset, hi entry count, u32 ids); out of the table is IndirectCallOutOfBounds
+export func tr::ctab 0
+proof auto rule=func_sig target=tr::ctab lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::ctab slots=0..=13 pre=owned post=owned
+Func tr::ctab
+$p = Call tr::findp(12, %0, 1)
+$no = CmpLt $p 0
+If $no
+  _ = Call tr::fail(ERR_STATE)
+End
+$off = Call tr::pf($p, 2)
+$cnt = Call tr::pf($p, 3)
+$neg = CmpLt %1 0
+$lt = CmpLt %1 $cnt
+$past = MaskNot $lt
+$bad = MaskOr $neg $past
+If $bad
+  RegionStore i64x1 2 G_E1 %0
+  RegionStore i64x1 2 G_E2 %1
+  RegionStore i64x1 2 G_E3 $cnt
+  _ = Call tr::fail(ERR_ICALL)
+End
+$i4 = Shl %1 2
+$o = Add $off $i4
+$at = Call tr::cdat($o)
+$f = Call tr::in32($at)
+End $f
+
 # rnode(fb, fs, pc): value of a region opcode or Sys node of isrgn (0 when it has no value)
 export func tr::rnode 37
 proof auto rule=func_sig target=tr::rnode lo=3 hi=i64,i64,i64 witness=i64
@@ -739,6 +889,19 @@ local %r = 3
 $op = Call tr::nop(%2)
 $a = Call tr::na(%2)
 $b = Call tr::nbb(%2)
+$iscl = CmpEq $op OP_CONSTDATALEN
+If $iscl
+  %r = Call tr::cdlen($a)
+End
+$iscd = CmpEq $op OP_CONSTDATALOAD
+If $iscd
+  $cdi = Call tr::nv(%0, %1, $b)
+  $cdl = Call tr::nlane(%2)
+  $cde = ShrU $cdl 4
+  $cdw0 = CmpEq $cde 2
+  $cdw = Cast i64x1 $cdw0
+  %r = Call tr::cdload($a, $cdi, $cdw)
+End
 $isnew = CmpEq $op 0x60
 If $isnew
   $x = Call tr::nv(%0, %1, $b)

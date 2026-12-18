@@ -876,9 +876,75 @@ $final = MaskOr $sel0 $sel1
 %r = Cast i64x1 $final
 End %r
 
+# f2int(x, el): Cast of the f64 bits x to an integer lane (el 2 i64, 5 u8), as eval_cast_tier0:
+# truncation toward zero; i64 needs -2^63 <= x < 2^63, u8 needs trunc(x) in [0, 255] (-0.9 gives 0);
+# NaN and the rest are CastOutOfRange. Another lane is an invalid operand state.
+export func tr::f2int 0
+proof auto rule=func_sig target=tr::f2int lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::f2int slots=0..=13 pre=owned post=owned
+Func tr::f2int
+local %m = 2
+local %r = 3
+%m = 0
+%r = 0
+$ex0 = ShrU %0 52
+$ex = BitAnd $ex0 2047
+$fr = BitAnd %0 4503599627370495
+$sg0 = ShrU %0 63
+$neg = CmpEq $sg0 1
+$isi = CmpEq %1 2
+$isu = CmpEq %1 5
+$isiu = MaskOr $isi $isu
+$other = MaskNot $isiu
+If $other
+  _ = Call tr::fail(ERR_STATE)
+End
+# |x| < 1 truncates to 0 (a signed zero is 0 in both lanes)
+$small = CmpLt $ex 1023
+If $small
+  Return 0
+End
+If $isi
+  # |x| < 2^63: exponent <= 1085; -2^63 itself is exponent 1086 with no fraction
+  $big = CmpLt 1085 $ex
+  If $big
+    $e86 = CmpEq $ex 1086
+    $fz = CmpEq $fr 0
+    $min1 = MaskAnd $e86 $fz
+    $min = MaskAnd $min1 $neg
+    If $min
+      Return -9223372036854775808
+    End
+    _ = Call tr::fail(ERR_CAST)
+  End
+End
+If $isu
+  # a negative value of magnitude >= 1, or one of 256 or more (exponent >= 1031)
+  $ubig = CmpLt 1030 $ex
+  $ubad = MaskOr $neg $ubig
+  If $ubad
+    _ = Call tr::fail(ERR_CAST)
+  End
+End
+%m = BitOr $fr 4503599627370496
+$sh = Sub $ex 1075
+$up = CmpLt 0 $sh
+If $up
+  %r = Shl %m $sh
+End
+$dn = MaskNot $up
+If $dn
+  $rs = Sub 0 $sh
+  %r = ShrU %m $rs
+End
+If $neg
+  %r = Sub 0 %r
+End
+End %r
+
 # fval(fb, fs, pc): the value of an f64 node (or of a compare with f64 operands, or of a cast to or
 # from f64) with the soft-float operations. Cases without an implementation stop with `unsupported`
-# (exit 2); a cast from f64 to an integer is not a bit copy and is not guessed.
+# (exit 2); a cast from f64 to an integer truncates (tr::f2int).
 export func tr::fval 53
 proof auto rule=func_sig target=tr::fval lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=tr::fval slots=0..=13 pre=owned post=owned
@@ -980,8 +1046,20 @@ If $cmpall
   End
 End
 If $k_cast
+  $csn = Add %1 %a
+  $csl = Call tr::nlane($csn)
+  $cse = ShrU $csl 4
+  $csf = CmpEq $cse 1
+  $cff = MaskAnd $isf $csf
+  If $cff
+    _ = Call tr::fail(ERR_STATE)
+  End
   If $isf
     %r = Call tr::fcast(%x)
+  End
+  $nisf = MaskNot $isf
+  If $nisf
+    %r = Call tr::f2int(%x, %el)
   End
 End
 $uns_u0 = MaskOr $k_min $k_max
@@ -990,8 +1068,7 @@ $uns_u2 = MaskOr $k_cei $uns_u0
 $uns_u3 = MaskOr $uns_u2 $uns_u1
 $uns_nf = MaskNot $isf
 $uns_a = MaskAnd $uns_u3 $uns_nf
-$uns_c0 = MaskAnd $k_cast $uns_nf
-$uns = MaskOr $uns_a $uns_c0
+$uns = MaskOr $uns_a $uns_a
 If $uns
   _ = Call tr::unsupported(%op, %2)
 End

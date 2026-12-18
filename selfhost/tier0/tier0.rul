@@ -16,8 +16,11 @@
 # of fd 0 then sees end of file; without an Input region SysRead(0) reads the stdin bytes.
 # An opcode without an implementation stops with `ERR unsupported opcode <op> at node <index>`
 # (hex, as the x86_64 backend prints it) and exit code 2. Files and sockets (SysOpenAt and the
-# rest) are not implemented; SysRead of another descriptor gives -EBADF (or -EPERM without the
-# capability), as Rust does for a descriptor that was never opened.
+# rest), the clock, channels, FFI buffers and RegionColumn are not implemented; BrTable,
+# CallIndirect, ConstDataLen and ConstDataLoad read their tables and segments from the const data
+# after the node table (proof rules 9, 11, 12), as scan_tier0_const_tables does. SysRead of another
+# descriptor gives -EBADF (or -EPERM without the capability), as Rust does for a descriptor that was
+# never opened.
 #
 # Values are i64 words: u8 and mask values are stored as their numeric value (0..255, 0/1).
 # Frames live in the value stack V: a frame of function `fs..fe` at base `fb` holds 64 locals at
@@ -127,6 +130,10 @@ const OP_SYSEXIT = 0x78
 const OP_SYSARGC = 0x70
 const OP_SYSARGV = 0x71
 const OP_SYSREAD = 0x73
+const OP_CONSTDATALEN = 0x08
+const OP_CONSTDATALOAD = 0x09
+const OP_BRTABLE = 0x5B
+const OP_CALLINDIRECT = 0x5C
 
 # Rust Tier 0 limits (src/bytecode.rs)
 const MAX_CALL_DEPTH = 4096
@@ -136,6 +143,9 @@ const ERR_DEPTH = 3
 const ERR_STATE = 4
 const ERR_REGION = 5
 const ERR_BOUNDS = 6
+const ERR_CAST = 7
+const ERR_CONST = 8
+const ERR_ICALL = 9
 
 data seg 0 {
   K_HEX = "0123456789abcdef"
@@ -154,6 +164,13 @@ data seg 0 {
   K_E_SLOT = " (slot #"
   K_E_IDX = "): index="
   K_E_LEN = ", len="
+  K_E_CAST = "float-to-integer cast out of range at node #"
+  K_E_CONST = "const data load out of bounds at node #"
+  K_E_SEG = " (seg #"
+  K_E_SEGLEN = ", seg_len="
+  K_E_ICALL = "indirect call index out of bounds at node #"
+  K_E_TABLE = " (table #"
+  K_E_ENTRY = ", entry_count="
   K_OUT_I64 = "[RUL RUN OK] Output_i64="
   K_OUT_U8 = "[RUL RUN OK] Output_u8="
   K_OUT_BOOL = "[RUL RUN OK] Output_bool="
@@ -410,7 +427,8 @@ End 0
 
 # fail(code): report a runtime error the way `rul run --tier0` does (src/engine.rs ExecError) and
 # exit 1. The node is G_ENODE (set by tr::run for every node); the other numbers are G_E1..G_E3:
-# loop (header node, bound), region (slot), bounds (slot, index, length).
+# loop (header node, bound), region (slot), bounds (slot, index, length), const data (segment,
+# index, length), indirect call (table, index, entry count).
 export func tr::fail 17
 proof auto rule=func_sig target=tr::fail lo=1 hi=i64 witness=i64
 func_region_effect func=tr::fail slots=0..=13 pre=owned post=owned
@@ -457,6 +475,45 @@ If $bd
   _ = Call tr::emsg(K_E_LEN.off, K_E_LEN.len)
   $b3 = RegionLoad i64x1 2 G_E3
   _ = Call tr::edec($b3)
+End
+$ca = CmpEq %0 ERR_CAST
+If $ca
+  _ = Call tr::emsg(K_E_CAST.off, K_E_CAST.len)
+  $can = RegionLoad i64x1 2 G_ENODE
+  _ = Call tr::edec($can)
+End
+# const data (seg G_E1, index G_E2, length G_E3) and indirect call (table, index, entry count)
+$cd = CmpEq %0 ERR_CONST
+$ic = CmpEq %0 ERR_ICALL
+$cdic = MaskOr $cd $ic
+If $cdic
+  If $cd
+    _ = Call tr::emsg(K_E_CONST.off, K_E_CONST.len)
+  End
+  If $ic
+    _ = Call tr::emsg(K_E_ICALL.off, K_E_ICALL.len)
+  End
+  $cn = RegionLoad i64x1 2 G_ENODE
+  _ = Call tr::edec($cn)
+  If $cd
+    _ = Call tr::emsg(K_E_SEG.off, K_E_SEG.len)
+  End
+  If $ic
+    _ = Call tr::emsg(K_E_TABLE.off, K_E_TABLE.len)
+  End
+  $c1 = RegionLoad i64x1 2 G_E1
+  _ = Call tr::edec($c1)
+  _ = Call tr::emsg(K_E_IDX.off, K_E_IDX.len)
+  $c2 = RegionLoad i64x1 2 G_E2
+  _ = Call tr::edec($c2)
+  If $cd
+    _ = Call tr::emsg(K_E_SEGLEN.off, K_E_SEGLEN.len)
+  End
+  If $ic
+    _ = Call tr::emsg(K_E_ENTRY.off, K_E_ENTRY.len)
+  End
+  $c3 = RegionLoad i64x1 2 G_E3
+  _ = Call tr::edec($c3)
 End
 $st = CmpEq %0 ERR_STATE
 If $st
@@ -1232,7 +1289,11 @@ $b3 = CmpEq %0 OP_SYSARGC
 $b4 = CmpEq %0 OP_SYSARGV
 $b5 = CmpEq %0 OP_SYSREAD
 $b6 = MaskOr $b3 $b4
-$b7 = MaskOr $b5 $b6
+$b7a = MaskOr $b5 $b6
+$b8 = CmpEq %0 OP_CONSTDATALEN
+$b9 = CmpEq %0 OP_CONSTDATALOAD
+$b89 = MaskOr $b8 $b9
+$b7 = MaskOr $b7a $b89
 $c1 = MaskOr $a1 $a2
 $c2 = MaskOr $a3 $a4
 $c3 = MaskOr $a5 $a6
@@ -1249,8 +1310,154 @@ If $d2
 End
 End %r
 
+# ---------------------------------------------------------------- const data and tables
+
+# findp(rule, key, field): the last proof with rule `rule` whose field `field` (1 target, 4 witness)
+# is `key`, or -1; also -1 when key is not below the number of proofs of that rule (the Rust tables
+# of src/engine.rs scan_tier0_const_tables are dense vectors of that length)
+export func tr::findp 42
+proof auto rule=func_sig target=tr::findp lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::findp slots=0..=13 pre=owned post=owned
+Func tr::findp
+local %i = 3
+local %r = 4
+local %n = 5
+%i = 0
+%r = -1
+%n = 0
+$np = RegionLoad i64x1 2 G_NP
+Block
+Loop
+$d = CmpEq %i $np
+BrIf $d 1
+$ru = Call tr::pf(%i, 0)
+$isr = CmpEq $ru %0
+If $isr
+  %n = Add %n 1
+  $k = Call tr::pf(%i, %2)
+  $hit = CmpEq $k %1
+  If $hit
+    %r = Add %i 0
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+$inr = CmpLt %1 %n
+$out = MaskNot $inr
+If $out
+  %r = -1
+End
+End %r
+
+# cdat(off): the byte offset in the image of const data byte `off` (after the node table)
+export func tr::cdat 43
+proof auto rule=func_sig target=tr::cdat lo=1 hi=i64 witness=i64
+func_region_effect func=tr::cdat slots=0..=13 pre=owned post=owned
+Func tr::cdat
+$nb = RegionLoad i64x1 2 G_NODES
+$nn = RegionLoad i64x1 2 G_NN
+$nl = Shl $nn 4
+$b = Add $nb $nl
+$v = Add $b %0
+End $v
+
+# cdlen(seg): ConstDataLen, the length of segment `seg` (proof rule 9: target seg, lo offset,
+# hi len)
+export func tr::cdlen 44
+proof auto rule=func_sig target=tr::cdlen lo=1 hi=i64 witness=i64
+func_region_effect func=tr::cdlen slots=0..=13 pre=owned post=owned
+Func tr::cdlen
+$p = Call tr::findp(9, %0, 1)
+$no = CmpLt $p 0
+If $no
+  _ = Call tr::fail(ERR_STATE)
+End
+$l = Call tr::pf($p, 3)
+End $l
+
+# cdload(seg, idx, wide): ConstDataLoad of 8 bytes little-endian (wide == 1, an i64 lane) or 1
+# byte at `idx` of segment `seg`; out of the segment is ConstDataOutOfBounds
+export func tr::cdload 45
+proof auto rule=func_sig target=tr::cdload lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::cdload slots=0..=13 pre=owned post=owned
+Func tr::cdload
+local %nb = 3
+local %v = 4
+local %j = 5
+%nb = 1
+%v = 0
+%j = 0
+$p = Call tr::findp(9, %0, 1)
+$no = CmpLt $p 0
+If $no
+  _ = Call tr::fail(ERR_STATE)
+End
+$off = Call tr::pf($p, 2)
+$len = Call tr::pf($p, 3)
+$w = CmpEq %2 1
+If $w
+  %nb = 8
+End
+$neg = CmpLt %1 0
+$end = Add %1 %nb
+$past = CmpLt $len $end
+$bad = MaskOr $neg $past
+If $bad
+  RegionStore i64x1 2 G_E1 %0
+  RegionStore i64x1 2 G_E2 %1
+  RegionStore i64x1 2 G_E3 $len
+  _ = Call tr::fail(ERR_CONST)
+End
+$a0 = Add $off %1
+$at = Call tr::cdat($a0)
+%j = Sub %nb 1
+Block
+Loop
+$jn = CmpLt %j 0
+BrIf $jn 1
+$aj = Add $at %j
+$bj = Call tr::in8($aj)
+$vs = Shl %v 8
+%v = BitOr $vs $bj
+%j = Sub %j 1
+Br 0
+End
+End
+End %v
+
+# ctab(table, idx): the function id of entry `idx` of CallIndirect table `table` (proof rule 12:
+# target table, lo offset, hi entry count, u32 ids); out of the table is IndirectCallOutOfBounds
+export func tr::ctab 46
+proof auto rule=func_sig target=tr::ctab lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::ctab slots=0..=13 pre=owned post=owned
+Func tr::ctab
+$p = Call tr::findp(12, %0, 1)
+$no = CmpLt $p 0
+If $no
+  _ = Call tr::fail(ERR_STATE)
+End
+$off = Call tr::pf($p, 2)
+$cnt = Call tr::pf($p, 3)
+$neg = CmpLt %1 0
+$lt = CmpLt %1 $cnt
+$past = MaskNot $lt
+$bad = MaskOr $neg $past
+If $bad
+  RegionStore i64x1 2 G_E1 %0
+  RegionStore i64x1 2 G_E2 %1
+  RegionStore i64x1 2 G_E3 $cnt
+  _ = Call tr::fail(ERR_ICALL)
+End
+$i4 = Shl %1 2
+$o = Add $off $i4
+$at = Call tr::cdat($o)
+$f = Call tr::in32($at)
+End $f
+
 # rnode(fb, fs, pc): value of a region opcode or Sys node of isrgn (0 when it has no value)
-export func tr::rnode 42
+export func tr::rnode 47
 proof auto rule=func_sig target=tr::rnode lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=tr::rnode slots=0..=13 pre=owned post=owned
 Func tr::rnode
@@ -1259,6 +1466,19 @@ local %r = 3
 $op = Call tr::nop(%2)
 $a = Call tr::na(%2)
 $b = Call tr::nbb(%2)
+$iscl = CmpEq $op OP_CONSTDATALEN
+If $iscl
+  %r = Call tr::cdlen($a)
+End
+$iscd = CmpEq $op OP_CONSTDATALOAD
+If $iscd
+  $cdi = Call tr::nv(%0, %1, $b)
+  $cdl = Call tr::nlane(%2)
+  $cde = ShrU $cdl 4
+  $cdw0 = CmpEq $cde 2
+  $cdw = Cast i64x1 $cdw0
+  %r = Call tr::cdload($a, $cdi, $cdw)
+End
 $isnew = CmpEq $op 0x60
 If $isnew
   $x = Call tr::nv(%0, %1, $b)
@@ -1316,7 +1536,7 @@ End
 End %r
 
 # handled(op): 1 when `val` implements the opcode
-export func tr::handled 43
+export func tr::handled 48
 proof auto rule=func_sig target=tr::handled lo=1 hi=i64 witness=i64
 func_region_effect func=tr::handled slots=0..=13 pre=owned post=owned
 Func tr::handled
@@ -1389,7 +1609,7 @@ End
 End %r
 
 # divi(x, y, u8, rem): x / y or x % y as Rust checked division; traps on zero and on MIN / -1 (i64)
-export func tr::divi 44
+export func tr::divi 49
 proof auto rule=func_sig target=tr::divi lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=tr::divi slots=0..=13 pre=owned post=owned
 Func tr::divi
@@ -1430,7 +1650,7 @@ End %r
 # the default NaN 0xFFF8000000000000. NaN payloads are not golden (see selfhost/tier0/README).
 
 # fbitlen(x): index of the highest set bit of x (x > 0, unsigned; bit 63 gives 63, never shifts by 64)
-export func tr::fbitlen 45
+export func tr::fbitlen 50
 proof auto rule=func_sig target=tr::fbitlen lo=1 hi=i64 witness=i64
 func_region_effect func=tr::fbitlen slots=0..=13 pre=owned post=owned
 Func tr::fbitlen
@@ -1451,7 +1671,7 @@ End
 End %p
 
 # fshr(x, s): x >> s (logical) with the lost bits OR-ed into bit 0 as a sticky bit; s in 0..
-export func tr::fshr 46
+export func tr::fshr 51
 proof auto rule=func_sig target=tr::fshr lo=2 hi=i64,i64 witness=i64
 func_region_effect func=tr::fshr slots=0..=13 pre=owned post=owned
 Func tr::fshr
@@ -1476,7 +1696,7 @@ End
 End %res
 
 # pack(sign, R, E): round R * 2^(E-1078) to binary64 (R > 0), sign in {0, 1}
-export func tr::fpack 47
+export func tr::fpack 52
 proof auto rule=func_sig target=tr::fpack lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=tr::fpack slots=0..=13 pre=owned post=owned
 Func tr::fpack
@@ -1557,7 +1777,7 @@ End
 End %res
 
 # fadd(a, b): IEEE binary64 a + b (round to nearest even)
-export func tr::fadd 48
+export func tr::fadd 53
 proof auto rule=func_sig target=tr::fadd lo=2 hi=i64,i64 witness=i64
 func_region_effect func=tr::fadd slots=0..=13 pre=owned post=owned
 Func tr::fadd
@@ -1706,7 +1926,7 @@ End
 End %res
 
 # fsub(a, b): a - b. A NaN b is returned quieted with its own sign, as fadd does.
-export func tr::fsub 49
+export func tr::fsub 54
 proof auto rule=func_sig target=tr::fsub lo=2 hi=i64,i64 witness=i64
 func_region_effect func=tr::fsub slots=0..=13 pre=owned post=owned
 Func tr::fsub
@@ -1725,7 +1945,7 @@ End
 End %res
 
 # fmul(a, b): IEEE binary64 a * b
-export func tr::fmul 50
+export func tr::fmul 55
 proof auto rule=func_sig target=tr::fmul lo=2 hi=i64,i64 witness=i64
 func_region_effect func=tr::fmul slots=0..=13 pre=owned post=owned
 Func tr::fmul
@@ -1877,7 +2097,7 @@ End
 End %res
 
 # fdiv(a, b): IEEE binary64 a / b
-export func tr::fdiv 51
+export func tr::fdiv 56
 proof auto rule=func_sig target=tr::fdiv lo=2 hi=i64,i64 witness=i64
 func_region_effect func=tr::fdiv slots=0..=13 pre=owned post=owned
 Func tr::fdiv
@@ -2037,7 +2257,7 @@ End
 End %res
 
 # fcmp(a, b, op): op 0: a > b, 1: a < b, 2: a == b (IEEE: false when either is NaN). Result 0 or 1.
-export func tr::fcmp 52
+export func tr::fcmp 57
 proof auto rule=func_sig target=tr::fcmp lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=tr::fcmp slots=0..=13 pre=owned post=owned
 Func tr::fcmp
@@ -2086,7 +2306,7 @@ End %res
 
 # fmin(a, b) / fmax(a, b) with the Tier 0 rule of src/engine.rs (eval_arith_tier0): min is
 # `if a < b { a } else { b }`, max is `if a > b { a } else { b }`. A NaN operand therefore gives b.
-export func tr::fmin 53
+export func tr::fmin 58
 proof auto rule=func_sig target=tr::fmin lo=2 hi=i64,i64 witness=i64
 func_region_effect func=tr::fmin slots=0..=13 pre=owned post=owned
 Func tr::fmin
@@ -2099,7 +2319,7 @@ If $ltm
 End
 End %res
 
-export func tr::fmax 54
+export func tr::fmax 59
 proof auto rule=func_sig target=tr::fmax lo=2 hi=i64,i64 witness=i64
 func_region_effect func=tr::fmax slots=0..=13 pre=owned post=owned
 Func tr::fmax
@@ -2113,7 +2333,7 @@ End
 End %res
 
 # fround(a, mode): mode 0 floor, 1 ceil (IEEE roundToIntegralTowardNegative / Positive)
-export func tr::fround 55
+export func tr::fround 60
 proof auto rule=func_sig target=tr::fround lo=2 hi=i64,i64 witness=i64
 func_region_effect func=tr::fround slots=0..=13 pre=owned post=owned
 Func tr::fround
@@ -2181,7 +2401,7 @@ End
 End %res
 
 # fcast(i): i64 -> f64 (round to nearest even, as `as f64`)
-export func tr::fcast 56
+export func tr::fcast 61
 proof auto rule=func_sig target=tr::fcast lo=1 hi=i64 witness=i64
 func_region_effect func=tr::fcast slots=0..=13 pre=owned post=owned
 Func tr::fcast
@@ -2207,7 +2427,7 @@ End %res
 # a SelectZero/Min/Max/Abs/Floor/Ceil node (any lane; fval stops with `unsupported` where it has no
 # implementation), a compare with an f64 operand, or a cast from or to f64. Other nodes keep the
 # i64 path of val.
-export func tr::isf 57
+export func tr::isf 62
 proof auto rule=func_sig target=tr::isf lo=2 hi=i64,i64 witness=i64
 func_region_effect func=tr::isf slots=0..=13 pre=owned post=owned
 Func tr::isf
@@ -2265,10 +2485,76 @@ $final = MaskOr $sel0 $sel1
 %r = Cast i64x1 $final
 End %r
 
+# f2int(x, el): Cast of the f64 bits x to an integer lane (el 2 i64, 5 u8), as eval_cast_tier0:
+# truncation toward zero; i64 needs -2^63 <= x < 2^63, u8 needs trunc(x) in [0, 255] (-0.9 gives 0);
+# NaN and the rest are CastOutOfRange. Another lane is an invalid operand state.
+export func tr::f2int 63
+proof auto rule=func_sig target=tr::f2int lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::f2int slots=0..=13 pre=owned post=owned
+Func tr::f2int
+local %m = 2
+local %r = 3
+%m = 0
+%r = 0
+$ex0 = ShrU %0 52
+$ex = BitAnd $ex0 2047
+$fr = BitAnd %0 4503599627370495
+$sg0 = ShrU %0 63
+$neg = CmpEq $sg0 1
+$isi = CmpEq %1 2
+$isu = CmpEq %1 5
+$isiu = MaskOr $isi $isu
+$other = MaskNot $isiu
+If $other
+  _ = Call tr::fail(ERR_STATE)
+End
+# |x| < 1 truncates to 0 (a signed zero is 0 in both lanes)
+$small = CmpLt $ex 1023
+If $small
+  Return 0
+End
+If $isi
+  # |x| < 2^63: exponent <= 1085; -2^63 itself is exponent 1086 with no fraction
+  $big = CmpLt 1085 $ex
+  If $big
+    $e86 = CmpEq $ex 1086
+    $fz = CmpEq $fr 0
+    $min1 = MaskAnd $e86 $fz
+    $min = MaskAnd $min1 $neg
+    If $min
+      Return -9223372036854775808
+    End
+    _ = Call tr::fail(ERR_CAST)
+  End
+End
+If $isu
+  # a negative value of magnitude >= 1, or one of 256 or more (exponent >= 1031)
+  $ubig = CmpLt 1030 $ex
+  $ubad = MaskOr $neg $ubig
+  If $ubad
+    _ = Call tr::fail(ERR_CAST)
+  End
+End
+%m = BitOr $fr 4503599627370496
+$sh = Sub $ex 1075
+$up = CmpLt 0 $sh
+If $up
+  %r = Shl %m $sh
+End
+$dn = MaskNot $up
+If $dn
+  $rs = Sub 0 $sh
+  %r = ShrU %m $rs
+End
+If $neg
+  %r = Sub 0 %r
+End
+End %r
+
 # fval(fb, fs, pc): the value of an f64 node (or of a compare with f64 operands, or of a cast to or
 # from f64) with the soft-float operations. Cases without an implementation stop with `unsupported`
-# (exit 2); a cast from f64 to an integer is not a bit copy and is not guessed.
-export func tr::fval 58
+# (exit 2); a cast from f64 to an integer truncates (tr::f2int).
+export func tr::fval 64
 proof auto rule=func_sig target=tr::fval lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=tr::fval slots=0..=13 pre=owned post=owned
 Func tr::fval
@@ -2369,8 +2655,20 @@ If $cmpall
   End
 End
 If $k_cast
+  $csn = Add %1 %a
+  $csl = Call tr::nlane($csn)
+  $cse = ShrU $csl 4
+  $csf = CmpEq $cse 1
+  $cff = MaskAnd $isf $csf
+  If $cff
+    _ = Call tr::fail(ERR_STATE)
+  End
   If $isf
     %r = Call tr::fcast(%x)
+  End
+  $nisf = MaskNot $isf
+  If $nisf
+    %r = Call tr::f2int(%x, %el)
   End
 End
 $uns_u0 = MaskOr $k_min $k_max
@@ -2379,15 +2677,14 @@ $uns_u2 = MaskOr $k_cei $uns_u0
 $uns_u3 = MaskOr $uns_u2 $uns_u1
 $uns_nf = MaskNot $isf
 $uns_a = MaskAnd $uns_u3 $uns_nf
-$uns_c0 = MaskAnd $k_cast $uns_nf
-$uns = MaskOr $uns_a $uns_c0
+$uns = MaskOr $uns_a $uns_a
 If $uns
   _ = Call tr::unsupported(%op, %2)
 End
 End %r
 
 # val(fb, fs, pc): the value of node `pc` for an opcode that `handled` accepts
-export func tr::val 59
+export func tr::val 65
 proof auto rule=func_sig target=tr::val lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=tr::val slots=0..=13 pre=owned post=owned
 Func tr::val
@@ -2574,7 +2871,7 @@ End %r
 # ---------------------------------------------------------------- precomputed structure
 
 # ensure region `slot` (used by the caller) can hold `need` words: grows it by the missing amount
-export func tr::prep 60
+export func tr::prep 66
 proof auto rule=func_sig target=tr::prep lo=0 hi=0 witness=i64
 func_region_effect func=tr::prep slots=0..=13 pre=owned post=owned
 Func tr::prep
@@ -2616,9 +2913,24 @@ If $short5
 End
 End 0
 
+# depthhdr(sp, d): the open construct `d` levels out of the scan stack (region 9 [0, sp)); a depth
+# past the outermost one is an invalid operand state
+export func tr::depthhdr 67
+proof auto rule=func_sig target=tr::depthhdr lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::depthhdr slots=0..=13 pre=owned post=owned
+Func tr::depthhdr
+$t0 = Sub %0 %1
+$t = Sub $t0 1
+$neg = CmpLt $t 0
+If $neg
+  _ = Call tr::fail(ERR_STATE)
+End
+$h = RegionLoad i64x1 9 $t
+End $h
+
 # scan(): fill the function table (region 3), the end / else / branch-target table (region 6)
 # and record the function count and entry. Mirrors `compile_tier0_funcs` in src/engine.rs.
-export func tr::scan 61
+export func tr::scan 68
 proof auto rule=func_sig target=tr::scan lo=0 hi=0 witness=i64
 func_region_effect func=tr::scan slots=0..=13 pre=owned post=owned
 Func tr::scan
@@ -2631,6 +2943,8 @@ local %op = 5
 local %sb = 6
 local %h = 7
 local %t = 8
+local %cur = 9
+local %j = 10
 %i = 0
 %sp = 0
 %nn = 0
@@ -2649,6 +2963,8 @@ If $wbig
   %w = 255
 End
 %sp = 0
+%cur = Add %nn 1
+%j = 0
 RegionStore i64x1 2 G_NFUNC 0
 %i = 0
 Block
@@ -2753,6 +3069,54 @@ If $isbrif
   $tb4 = Add $tb3 2
   RegionStore i64x1 6 $tb4 %h
 End
+# BrTable: its targets go to region 9 after the scan stack, at %cur: the default header, the case
+# count, the case headers (each the open construct `depth` levels out, as for Br); the node's
+# target word (region 6) is that position
+$isbt = CmpEq %op OP_BRTABLE
+If $isbt
+  $btid = Call tr::nbb(%i)
+  $btp = Call tr::findp(11, $btid, 4)
+  $btno = CmpLt $btp 0
+  If $btno
+    _ = Call tr::fail(ERR_STATE)
+  End
+  $btdef = Call tr::pf($btp, 1)
+  $btlo = Call tr::pf($btp, 2)
+  $btn = Call tr::pf($btp, 3)
+  $btneed0 = Add %cur 2
+  $btneed = Add $btneed0 $btn
+  $btl9 = RegionLen 9
+  $btsh = CmpLt $btl9 $btneed
+  If $btsh
+    $btg = Sub $btneed $btl9
+    _ = RegionGrow 9 $btg
+  End
+  $btdh = Call tr::depthhdr(%sp, $btdef)
+  RegionStore i64x1 9 %cur $btdh
+  $btc1 = Add %cur 1
+  RegionStore i64x1 9 $btc1 $btn
+  %j = 0
+  Block
+  Loop
+  $btjd = CmpEq %j $btn
+  BrIf $btjd 1
+  $btj4 = Shl %j 2
+  $btoff = Add $btlo $btj4
+  $btat = Call tr::cdat($btoff)
+  $btd = Call tr::in32($btat)
+  $bth = Call tr::depthhdr(%sp, $btd)
+  $btc2 = Add %cur 2
+  $btci = Add $btc2 %j
+  RegionStore i64x1 9 $btci $bth
+  %j = Add %j 1
+  Br 0
+  End
+  End
+  $tbt = Mul %i 3
+  $tbt2 = Add $tbt 2
+  RegionStore i64x1 6 $tbt2 %cur
+  %cur = Add $btneed 0
+End
 %i = Add %i 1
 Br 0
 End
@@ -2796,7 +3160,7 @@ End
 End 0
 
 # oflush(): write the stdout buffer (region 1) to fd 1
-export func tr::oflush 62
+export func tr::oflush 69
 proof auto rule=func_sig target=tr::oflush lo=0 hi=0 witness=i64
 func_region_effect func=tr::oflush slots=0..=13 pre=owned post=owned
 Func tr::oflush
@@ -2820,7 +3184,7 @@ End
 End 0
 
 # eflush(): write the stderr buffer of the interpreted program (region 11) to fd 2
-export func tr::eflush 63
+export func tr::eflush 70
 proof auto rule=func_sig target=tr::eflush lo=0 hi=0 witness=i64
 func_region_effect func=tr::eflush slots=0..=13 pre=owned post=owned
 Func tr::eflush
@@ -2845,7 +3209,7 @@ End 0
 
 # exitp(code): end the interpreted program with SysExit semantics: its stdout and stderr are
 # written, and the exit code is clamped to 0..63 (src/engine.rs `clamp_sys_exit_code`)
-export func tr::exitp 64
+export func tr::exitp 71
 proof auto rule=func_sig target=tr::exitp lo=1 hi=i64 witness=i64
 func_region_effect func=tr::exitp slots=0..=13 pre=owned post=owned
 Func tr::exitp
@@ -2866,7 +3230,7 @@ SysExit $cc
 End 0
 
 # vaddr(fb, fs, j): address in the value stack of node `j` of the frame (fb, fs)
-export func tr::vaddr 65
+export func tr::vaddr 72
 proof auto rule=func_sig target=tr::vaddr lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=tr::vaddr slots=0..=13 pre=owned post=owned
 Func tr::vaddr
@@ -2876,7 +3240,7 @@ $ix = Add %0 $d2
 End $ix
 
 # wbase(fid) and wlen(fid): proof window of a function (fid < 0: the top level)
-export func tr::wbase 66
+export func tr::wbase 73
 proof auto rule=func_sig target=tr::wbase lo=1 hi=i64 witness=i64
 func_region_effect func=tr::wbase slots=0..=13 pre=owned post=owned
 Func tr::wbase
@@ -2892,7 +3256,7 @@ If $pos
 End
 End %r
 
-export func tr::wlen 67
+export func tr::wlen 74
 proof auto rule=func_sig target=tr::wlen lo=1 hi=i64 witness=i64
 func_region_effect func=tr::wlen slots=0..=13 pre=owned post=owned
 Func tr::wlen
@@ -2913,7 +3277,7 @@ End
 End %r
 
 # bound(fid, pidx): the declared bound (bound_hi) of the proof `pidx` of function `fid`
-export func tr::bound 68
+export func tr::bound 75
 proof auto rule=func_sig target=tr::bound lo=2 hi=i64,i64 witness=i64
 func_region_effect func=tr::bound slots=0..=13 pre=owned post=owned
 Func tr::bound
@@ -2925,7 +3289,7 @@ End $hi
 
 # brto(fb, fs, fid, tgt): next pc after a branch to header `tgt`; a Loop checks and spends one
 # unit of its fuel (src/engine.rs `step_branch_target`)
-export func tr::brto 69
+export func tr::brto 76
 proof auto rule=func_sig target=tr::brto lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=tr::brto slots=0..=13 pre=owned post=owned
 Func tr::brto
@@ -2962,7 +3326,7 @@ End %r
 
 # run(): execute the entry function (or the top level of a program without functions). The
 # result of a function program is left in G_RESULT. Frames: see the header comment.
-export func tr::run 70
+export func tr::run 77
 proof auto rule=func_sig target=tr::run lo=0 hi=0 witness=i64
 func_region_effect func=tr::run slots=0..=13 pre=owned post=owned
 Func tr::run
@@ -3057,6 +3421,9 @@ $c_call = CmpEq %op OP_CALL
 $c_carg = CmpEq %op OP_CALLARG
 $c_func = CmpEq %op OP_FUNC
 $c_exit = CmpEq %op OP_SYSEXIT
+$c_bt = CmpEq %op OP_BRTABLE
+$c_ci = CmpEq %op OP_CALLINDIRECT
+$c_cany = MaskOr $c_call $c_ci
 $k1 = MaskOr $c_blk $c_loop
 $k2 = MaskOr $c_if $c_else
 $k3 = MaskOr $c_end $c_br
@@ -3065,7 +3432,9 @@ $k5 = MaskOr $c_call $c_carg
 $k6 = MaskOr $k1 $k2
 $k7 = MaskOr $k3 $k4
 $k8a = MaskOr $k5 $c_func
-$k8 = MaskOr $k8a $c_exit
+$k8b = MaskOr $k8a $c_exit
+$k8c = MaskOr $c_bt $c_ci
+$k8 = MaskOr $k8b $k8c
 $k9 = MaskOr $k6 $k7
 $ctl = MaskOr $k9 $k8
 $hd = Call tr::handled(%op)
@@ -3172,6 +3541,27 @@ If $c_brif
   End
 End
 
+If $c_bt
+  # the selector picks a case header (region 9 list of tr::scan); out of range: the default
+  $bsa = Call tr::na(%pc)
+  $bsv = Call tr::nv(%fb, %fs, $bsa)
+  $bti = Mul %pc 3
+  $bti2 = Add $bti 2
+  $btp = RegionLoad i64x1 6 $bti2
+  $btp1 = Add $btp 1
+  $btn = RegionLoad i64x1 9 $btp1
+  %tg = RegionLoad i64x1 9 $btp
+  $bsok0 = CmpLt -1 $bsv
+  $bsok1 = CmpLt $bsv $btn
+  $bsok = MaskAnd $bsok0 $bsok1
+  If $bsok
+    $btc = Add $btp 2
+    $btci = Add $btc $bsv
+    %tg = RegionLoad i64x1 9 $btci
+  End
+  %pc = Call tr::brto(%fb, %fs, %fid, %tg)
+End
+
 If $c_ret
   $ra = Call tr::na(%pc)
   %rv = 0
@@ -3182,8 +3572,24 @@ If $c_ret
   %dr = 1
 End
 
-If $c_call
-  %cs = Call tr::na(%pc)
+If $c_cany
+  If $c_call
+    %cs = Call tr::na(%pc)
+  End
+  If $c_ci
+    # in_a: table id (low 16 bits) and the index node (high 16 bits)
+    $cia = Call tr::na(%pc)
+    $cit = BitAnd $cia 65535
+    $cin = ShrU $cia 16
+    $civ = Call tr::nv(%fb, %fs, $cin)
+    %cs = Call tr::ctab($cit, $civ)
+    $cnf = RegionLoad i64x1 2 G_NFUNC
+    $cio = CmpLt %cs $cnf
+    $cib = MaskNot $cio
+    If $cib
+      _ = Call tr::fail(ERR_STATE)
+    End
+  End
   $bn = Call tr::nbb(%pc)
   %ap = BitAnd $bn 65535
   %bp = ShrU $bn 16
@@ -3319,7 +3725,7 @@ End 0
 # ---------------------------------------------------------------- stdout buffer and printing
 
 # odecp(v): decimal digits of a non-negative value
-export func tr::odecp 71
+export func tr::odecp 78
 proof auto rule=func_sig target=tr::odecp lo=1 hi=i64 witness=i64
 func_region_effect func=tr::odecp slots=0..=13 pre=owned post=owned
 Func tr::odecp
@@ -3334,7 +3740,7 @@ _ = Call tr::obyte($c)
 End 0
 
 # odec(v): signed decimal; the minimum value is printed from its digits
-export func tr::odec 72
+export func tr::odec 79
 proof auto rule=func_sig target=tr::odec lo=1 hi=i64 witness=i64
 func_region_effect func=tr::odec slots=0..=13 pre=owned post=owned
 Func tr::odec
@@ -3358,7 +3764,7 @@ End
 End 0
 
 # ohex(v, n): low n hex digits of v, most significant first, to the stdout buffer
-export func tr::ohex 73
+export func tr::ohex 80
 proof auto rule=func_sig target=tr::ohex lo=2 hi=i64,i64 witness=i64
 func_region_effect func=tr::ohex slots=0..=13 pre=owned post=owned
 Func tr::ohex
@@ -3396,7 +3802,7 @@ End 0
 
 # report(v): when the first argument is `--report`, write v as 16 hex digits and a newline to the
 # file named by the second argument (region 10 holds the path from 0, the text from 4096)
-export func tr::report 74
+export func tr::report 81
 proof auto rule=func_sig target=tr::report lo=1 hi=i64 witness=i64
 func_region_effect func=tr::report slots=0..=13 pre=owned post=owned
 Func tr::report
@@ -3462,7 +3868,7 @@ End 0
 
 # args(): our arguments after the optional `--report <file>`: the program's stdin file (read into
 # region 12; `-` is empty) and the program's arguments
-export func tr::args 75
+export func tr::args 82
 proof auto rule=func_sig target=tr::args lo=0 hi=0 witness=i64
 func_region_effect func=tr::args slots=0..=13 pre=owned post=owned
 Func tr::args
@@ -3576,7 +3982,7 @@ RegionStore i64x1 2 G_SLEN %off
 End 0
 
 
-export func tr::main 76
+export func tr::main 83
 proof auto rule=func_sig target=tr::main lo=0 hi=0 witness=i64
 func_region_effect func=tr::main slots=0..=13 pre=owned post=owned
 $entry = Func tr::main

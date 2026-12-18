@@ -96,6 +96,9 @@ $c_call = CmpEq %op OP_CALL
 $c_carg = CmpEq %op OP_CALLARG
 $c_func = CmpEq %op OP_FUNC
 $c_exit = CmpEq %op OP_SYSEXIT
+$c_bt = CmpEq %op OP_BRTABLE
+$c_ci = CmpEq %op OP_CALLINDIRECT
+$c_cany = MaskOr $c_call $c_ci
 $k1 = MaskOr $c_blk $c_loop
 $k2 = MaskOr $c_if $c_else
 $k3 = MaskOr $c_end $c_br
@@ -104,7 +107,9 @@ $k5 = MaskOr $c_call $c_carg
 $k6 = MaskOr $k1 $k2
 $k7 = MaskOr $k3 $k4
 $k8a = MaskOr $k5 $c_func
-$k8 = MaskOr $k8a $c_exit
+$k8b = MaskOr $k8a $c_exit
+$k8c = MaskOr $c_bt $c_ci
+$k8 = MaskOr $k8b $k8c
 $k9 = MaskOr $k6 $k7
 $ctl = MaskOr $k9 $k8
 $hd = Call tr::handled(%op)
@@ -211,6 +216,27 @@ If $c_brif
   End
 End
 
+If $c_bt
+  # the selector picks a case header (region 9 list of tr::scan); out of range: the default
+  $bsa = Call tr::na(%pc)
+  $bsv = Call tr::nv(%fb, %fs, $bsa)
+  $bti = Mul %pc 3
+  $bti2 = Add $bti 2
+  $btp = RegionLoad i64x1 6 $bti2
+  $btp1 = Add $btp 1
+  $btn = RegionLoad i64x1 9 $btp1
+  %tg = RegionLoad i64x1 9 $btp
+  $bsok0 = CmpLt -1 $bsv
+  $bsok1 = CmpLt $bsv $btn
+  $bsok = MaskAnd $bsok0 $bsok1
+  If $bsok
+    $btc = Add $btp 2
+    $btci = Add $btc $bsv
+    %tg = RegionLoad i64x1 9 $btci
+  End
+  %pc = Call tr::brto(%fb, %fs, %fid, %tg)
+End
+
 If $c_ret
   $ra = Call tr::na(%pc)
   %rv = 0
@@ -221,8 +247,24 @@ If $c_ret
   %dr = 1
 End
 
-If $c_call
-  %cs = Call tr::na(%pc)
+If $c_cany
+  If $c_call
+    %cs = Call tr::na(%pc)
+  End
+  If $c_ci
+    # in_a: table id (low 16 bits) and the index node (high 16 bits)
+    $cia = Call tr::na(%pc)
+    $cit = BitAnd $cia 65535
+    $cin = ShrU $cia 16
+    $civ = Call tr::nv(%fb, %fs, $cin)
+    %cs = Call tr::ctab($cit, $civ)
+    $cnf = RegionLoad i64x1 2 G_NFUNC
+    $cio = CmpLt %cs $cnf
+    $cib = MaskNot $cio
+    If $cib
+      _ = Call tr::fail(ERR_STATE)
+    End
+  End
   $bn = Call tr::nbb(%pc)
   %ap = BitAnd $bn 65535
   %bp = ShrU $bn 16
