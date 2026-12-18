@@ -86,6 +86,18 @@ const W_SNO = 140
 const W_SNL = 141
 const W_RD = 150
 const W_SR = 160
+const W_AS = 200
+const W_AE = 201
+const W_VF = 202
+const W_XO = 203
+const W_XL = 204
+const W_DV = 205
+const W_DE = 206
+const W_LN = 207
+const W_CO = 208
+const W_CE = 209
+const W_RLB = 210
+const W_ANS = 211
 proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
 proof 2 rule=region_decl target=1 lo=OUT_CAP hi=OUT_CAP witness=u8:plain
 proof 3 rule=region_decl target=2 lo=GW hi=GW witness=i64:plain
@@ -259,6 +271,57 @@ CONSTS = [
     ('K_PEM_E', '-----END '),
     ('K_PEM_D', '-----'),
     ('K_PEM_PK', 'PRIVATE KEY'),
+    ('K_KEY_FORMAT', 'format'),
+    ('K_KEY_ORL', 'output_rl_path'),
+    ('K_KEY_HEXA', 'include_rl_hex'),
+    ('K_KEY_PERF', 'perf_hints'),
+    ('K_FMT_TEXT', 'text'),
+    ('K_FMT_JSON', 'json'),
+    ('K_BADFMT_A', "Invalid 'format' argument '"),
+    ('K_BADFMT_B', "' (expected 'text' or 'json')"),
+    ('K_BADBOOL_A', "Invalid boolean argument '"),
+    ('K_BADBOOL_B', "' (expected true or false)"),
+    ('K_A_INSPECT', 'inspect'),
+    ('K_F_CODE', 'code'),
+    ('K_F_FIX', 'example_fix'),
+    ('K_J_HEX', ',"rl_hex_omitted":false,"rl_hex":"'),
+    ('K_D_LP', '.rul parse error at line '),
+    ('K_D_CS', ': '),
+    ('K_D_EMPTY', '.rul program contains no instruction nodes'),
+    ('K_D_SYM', '.rul symbol error: '),
+    ('K_D_UNK', 'unknown symbolic label: '),
+    ('K_D_DUP', 'duplicate symbolic label: '),
+    ('K_D_FMA_A', "Fma operand '"),
+    ('K_D_FMA_B', "' resolved to node index "),
+    ('K_D_FMA_C', ', exceeding u16::MAX (65535)'),
+    ('K_D_VPFX', 'verify error at node #'),
+    ('K_O_LP_A', 'LineParse { line: '),
+    ('K_O_LP_B', ', message: '),
+    ('K_O_CL', ' }'),
+    ('K_O_EMPTY', 'EmptyProgram'),
+    ('K_O_UNK', 'Symbol(UnknownSymbol('),
+    ('K_O_DUP', 'Symbol(DuplicateSymbol('),
+    ('K_O_PP', '))'),
+    ('K_O_FMA_A', 'Symbol(FmaOperandIndexOverflow { symbol: '),
+    ('K_O_FMA_B', ', node_idx: '),
+    ('K_O_FMA_C', ' })'),
+    ('K_O_V_A', 'VerifyDiagnostic { node_idx: '),
+    ('K_O_V_B', ', kind: '),
+    ('K_T_ASMERR', 'RUL_ASSEMBLE_ERROR: '),
+    ('K_T_VERR', 'VERIFY_REJECTED: '),
+    ('K_T_HINT', '] HINT: '),
+    ('K_T_FIX', '\nFIX: '),
+    ('K_T_CTX', '\nCONTEXT:\n'),
+    ('K_T_ST', 'STATUS: VERIFIED_OK\nMODE: '),
+    ('K_T_RLB', '\nRL_BINARY_BYTES: '),
+    ('K_T_ANS', '\nASSEMBLE_NS: '),
+    ('K_T_VNS', '\nVERIFY_NS: '),
+    ('K_T_NC', '\nNODE_COUNT: '),
+    ('K_T_FG', '\nFUSION_GROUPS: '),
+    ('K_T_OS', '\nOUTPUT_SHAPE: '),
+    ('K_T_ZR', '\nZERO_RUNTIME_BOUNDS_CHECKS: '),
+    ('K_T_HEX', '\nRL_HEX: '),
+    ('K_T_AUD', '\n--- AUDIT ---\n'),
     ('K_TMPDIR', '/tmp/rul-mcp-'),
     ('K_DOTRUL', '.rul'),
     ('K_DEVNULL', '/dev/null'),
@@ -381,6 +444,16 @@ def quote(b):
     return '"' + ''.join(out) + '"'
 
 
+def dbg_ranges():
+    """The ranges of debug_escape.txt (code points that str `{:?}` escapes), as hex string pairs."""
+    out = []
+    with open(os.path.join(HERE, 'debug_escape.txt')) as f:
+        for ln in f:
+            if ln.strip() and not ln.startswith('#'):
+                out.append(tuple(ln.split()))
+    return out
+
+
 def data_segment():
     """Segment 0: CONSTS (hex), the embedded catalog (quoted text), then three i64 tables (8-aligned).
     Entries are packed back to back in this order, so the table cells can hold absolute offsets."""
@@ -433,7 +506,9 @@ def data_segment():
             a, b = slice_card(card, pref)
             cells += [co + a, b - a]
     table('K_TOPTAB', cells)
+    table('K_DBGTAB', [int(x, 16) for a, b in dbg_ranges() for x in (a, b)])
     lines.append('}')
+    lines.append('const NDBG = %d' % len(dbg_ranges()))
     lines.append('const NOP = %d' % len(ops))
     lines.append('const NLIB = %d' % len(libs))
     lines.append('const NTOP = %d' % len(topics))

@@ -855,8 +855,8 @@ _ = Call mcp::unsup()
 End 0
 
 #! mcp::t3_src 4 all
-# t3_src(as, ae, mode, m): the `mode` and source checks of rul_diagnose_and_repair_hint on the
-# arguments object [as, ae) (m 0: T3). Returns 1 with the source in G_DS/G_DL (via W_OO, W_OL),
+# t3_src(as, ae, mode, m): the source checks of resolve_rul_text_input on the arguments object
+# [as, ae); a failure answers with the error JSON (m 0) or the plain message (m 1), isError. Returns 1 with the source in G_DS/G_DL (via W_OO, W_OL),
 # or 0 after answering (an invalid mode, or not exactly one .rul source)
 Func mcp::t3_src
 local %so = 4
@@ -896,6 +896,14 @@ $notone = MaskNot $one
 $isbad = CmpEq %bad 1
 $fail = MaskOr $notone $isbad
 If $fail
+  $tx = CmpEq %3 1
+  If $tx
+    $ts = Call mcp::hstart()
+    _ = Call mcp::hb_c(K_ONESRC.off, K_ONESRC.len)
+    $tl = Call mcp::hlen($ts)
+    _ = Call mcp::emit_text($ts, $tl, 1)
+    Return 0
+  End
   RegionStore i64x1 2 G_OHEAP 1
   $st = Call mcp::hstart()
   _ = Call mcp::puts(K_J_ERRA.off, K_J_ERRA.len)
@@ -979,53 +987,32 @@ $n = Sub %e $o
 RegionStore i64x1 2 W_OL $n
 End $st
 
-#! mcp::t3 4 all
-# t3(s, e, ps, pe): rul_diagnose_and_repair_hint (tool_diagnose_and_repair_hint) with the params
-# object [ps, pe). The `rul` driver checks the program (`rul check --json`): on success the sibling
-# `asm` gives the .rl size and assemble_ns; on a verify error `asm --lines` gives the source line of
-# the failing node for the snippet; an assemble error is redacted as sanitize_rul_diagnostic does.
-Func mcp::t3
-local %as = 4
-local %ae = 5
-local %mode = 6
-local %so = 7
-local %sl = 8
-local %co = 9
-local %ce = 10
-local %t0 = 11
-local %ns = 12
-local %dv = 13
-local %de = 14
-local %ln = 15
-local %eo = 16
-local %el = 17
-local %vf = 18
-%as = 0
-%ae = 0
-%mode = 0
-%so = 0
-%sl = 0
-%co = 0
-%ce = 0
-%t0 = 0
-%ns = 0
-%dv = 0
-%de = 0
-%ln = 0
-%eo = 0
-%el = 0
-%vf = 0
-$av = Call mcp::findf(%2, %3, K_KEY_ARGS.off, K_KEY_ARGS.len)
+#! mcp::t_args 2 all
+# t_args(ps, pe): the `arguments` object of the params object [ps, pe) into W_AS, W_AE (0, 0 when
+# there is none)
+Func mcp::t_args
+RegionStore i64x1 2 W_AS 0
+RegionStore i64x1 2 W_AE 0
+$av = Call mcp::findf(%0, %1, K_KEY_ARGS.off, K_KEY_ARGS.len)
 $ha = CmpGt $av -1
 If $ha
-  $ae0 = Call mcp::sliceobj($av, %3)
+  $ae0 = Call mcp::sliceobj($av, %1)
   $hae = CmpGt $ae0 -1
   If $hae
-    %as = $av
-    %ae = $ae0
+    RegionStore i64x1 2 W_AS $av
+    RegionStore i64x1 2 W_AE $ae0
   End
 End
-$hm = Call mcp::getstr(%as, %ae, K_KEY_MODE.off, K_KEY_MODE.len)
+End 0
+
+#! mcp::t_mode 2 all
+# t_mode(as, ae): McpVerifyMode::parse of `mode` in the arguments object [as, ae): 0 executable
+# (also when it is missing or not a string), 1 module, 2 shared; -1 after answering an invalid mode
+# (plain text, isError)
+Func mcp::t_mode
+local %mode = 2
+%mode = 0
+$hm = Call mcp::getstr(%0, %1, K_KEY_MODE.off, K_KEY_MODE.len)
 $hasm = CmpEq $hm 1
 If $hasm
   %mode = -1
@@ -1054,35 +1041,52 @@ If $hasm
     _ = Call mcp::hb_c(K_BADMODE_B.off, K_BADMODE_B.len)
     $hl = Call mcp::hlen($hs)
     _ = Call mcp::emit_text($hs, $hl, 1)
-    Return 0
+    Return -1
   End
 End
-$src = Call mcp::t3_src(%as, %ae, %mode, 0)
-$done = CmpEq $src 0
-If $done
-  Return 0
-End
-%so = RegionLoad i64x1 2 W_OO
-%sl = RegionLoad i64x1 2 W_OL
+End %mode
+
+#! mcp::t_run 3 all
+# t_run(mode, so, sl): checks the source heap [so, so+sl) with the `rul` driver (`rul check --json`,
+# T/s.rul). Returns 0 when it verified: the sibling `asm` then made T/o (the .rl), W_RLB its size and
+# W_ANS the ns of that run. Returns 1 on an error: W_VF 1 (verify) or 2 (assemble), W_XO/W_XL the
+# error string as it stands in the JSON (still escaped), W_DV/W_DE the diagnostic object, W_LN the
+# 1-based source line of the snippet (0: none). W_CO/W_CE hold the check JSON object either way.
+# T stays; the caller removes it (t_remove).
+Func mcp::t_run
+local %dv = 3
+local %de = 4
+local %ln = 5
+local %vf = 6
+local %co = 7
+local %ce = 8
+%dv = 0
+%de = 0
+%ln = 0
+%vf = 0
+%co = 0
+%ce = 0
 _ = Call mcp::t_begin()
-_ = Call mcp::wfile(115, %so, %sl)
+_ = Call mcp::wfile(115, %1, %2)
 $f1 = RegionLoad i64x1 2 W_FAIL
 $isf1 = CmpEq $f1 1
 If $isf1
   _ = Call mcp::t3_fail()
 End
-$rc = Call mcp::t3_check(%mode, %so)
+$rc = Call mcp::t3_check(%0, %1)
 %co = RegionLoad i64x1 2 W_OO
 $cl = RegionLoad i64x1 2 W_OL
 %ce = Add %co $cl
+RegionStore i64x1 2 W_CO %co
+RegionStore i64x1 2 W_CE %ce
 $okrun = CmpEq $rc 0
 If $okrun
   _ = Call mcp::t_outs()
   _ = Call mcp::a_prog(K_PROG_ASM.off, K_PROG_ASM.len)
-  %t0 = SysClockGettime 1
+  $t0 = SysClockGettime 1
   _ = Call mcp::pr_run(115)
   $t1 = SysClockGettime 1
-  %ns = Sub $t1 %t0
+  $ns = Sub $t1 $t0
   $ast = RegionLoad i64x1 2 W_STATUS
   $abad = CmpLt 0 $ast
   $aneg = CmpLt $ast 0
@@ -1091,27 +1095,8 @@ If $okrun
     _ = Call mcp::t3_fail()
   End
   $rlb = Call mcp::t_size(111)
-  _ = Call mcp::t_remove()
-  RegionStore i64x1 2 G_OHEAP 1
-  $hs2 = Call mcp::hstart()
-  _ = Call mcp::puts(K_J_OKA.off, K_J_OKA.len)
-  _ = Call mcp::t3_mode(%mode)
-  _ = Call mcp::puts(K_J_RLB.off, K_J_RLB.len)
-  _ = Call mcp::putdec($rlb)
-  _ = Call mcp::puts(K_J_ANS.off, K_J_ANS.len)
-  _ = Call mcp::putdec(%ns)
-  _ = Call mcp::okf(%co, %ce, K_F_VNS.off, K_F_VNS.len)
-  _ = Call mcp::okf(%co, %ce, K_F_NC.off, K_F_NC.len)
-  _ = Call mcp::okf(%co, %ce, K_F_FG.off, K_F_FG.len)
-  _ = Call mcp::okf(%co, %ce, K_F_OS.off, K_F_OS.len)
-  _ = Call mcp::okf(%co, %ce, K_F_OE.off, K_F_OE.len)
-  _ = Call mcp::okf(%co, %ce, K_F_ZR.off, K_F_ZR.len)
-  _ = Call mcp::okf(%co, %ce, K_F_FFI.off, K_F_FFI.len)
-  _ = Call mcp::okf(%co, %ce, K_F_SC.off, K_F_SC.len)
-  _ = Call mcp::puts(K_J_DNULL.off, K_J_DNULL.len)
-  RegionStore i64x1 2 G_OHEAP 0
-  $hl2 = Call mcp::hlen($hs2)
-  _ = Call mcp::emit_text($hs2, $hl2, 0)
+  RegionStore i64x1 2 W_RLB $rlb
+  RegionStore i64x1 2 W_ANS $ns
   Return 0
 End
 # an error: {"status":"error","file":F,"error":E,"diagnostic":D}
@@ -1140,10 +1125,11 @@ If $nevq
   _ = Call mcp::t3_fail()
 End
 $eve = Call mcp::vend($ev, %ce)
-%eo = Add $ev 1
+$eo = Add $ev 1
 $eve1 = Sub $eve 1
-%el = Sub $eve1 %eo
-%vf = 0
+$el = Sub $eve1 $eo
+RegionStore i64x1 2 W_XO $eo
+RegionStore i64x1 2 W_XL $el
 $vstage = CmpEq $isv 1
 If $vstage
   %vf = 1
@@ -1168,22 +1154,8 @@ End
 $astage = CmpEq $isa 1
 If $astage
   %vf = 2
-  $ed = Call mcp::hdec(%eo, $eve1)
-  $edl = Call mcp::hlen($ed)
-  _ = Call mcp::redact($ed, $edl)
-  %eo = RegionLoad i64x1 2 120
-  %el = RegionLoad i64x1 2 121
-  $vm = Call mcp::dval(%dv, %de, K_F_MSG.off, K_F_MSG.len)
-  _ = Call mcp::rstr($vm, %de, 0)
-  $vx = Call mcp::dval(%dv, %de, K_F_EXP.off, K_F_EXP.len)
-  _ = Call mcp::rstr($vx, %de, 1)
-  $va = Call mcp::dval(%dv, %de, K_F_ACT.off, K_F_ACT.len)
-  _ = Call mcp::rstr($va, %de, 2)
-  $vh = Call mcp::dval(%dv, %de, K_F_HINT.off, K_F_HINT.len)
-  _ = Call mcp::rstr($vh, %de, 3)
   $lv = Call mcp::dval(%dv, %de, K_F_LINE.off, K_F_LINE.len)
   $lnum = Call mcp::pnum($lv)
-  %ln = 0
   $lpos = CmpGt $lnum 0
   If $lpos
     %ln = Add $lnum 0
@@ -1193,24 +1165,69 @@ $nostage = CmpEq %vf 0
 If $nostage
   _ = Call mcp::t3_fail()
 End
+RegionStore i64x1 2 W_VF %vf
+RegionStore i64x1 2 W_DV %dv
+RegionStore i64x1 2 W_DE %de
+RegionStore i64x1 2 W_LN %ln
+End 1
+
+#! mcp::t_sanit 0 all
+# t_sanit(): for an assemble error of t_run, the redacted strings of sanitize_rul_diagnostic
+# (message, expected, actual, repair_hint) into W_RD
+Func mcp::t_sanit
+$dv = RegionLoad i64x1 2 W_DV
+$de = RegionLoad i64x1 2 W_DE
+$vm = Call mcp::dval($dv, $de, K_F_MSG.off, K_F_MSG.len)
+_ = Call mcp::rstr($vm, $de, 0)
+$vx = Call mcp::dval($dv, $de, K_F_EXP.off, K_F_EXP.len)
+_ = Call mcp::rstr($vx, $de, 1)
+$va = Call mcp::dval($dv, $de, K_F_ACT.off, K_F_ACT.len)
+_ = Call mcp::rstr($va, $de, 2)
+$vh = Call mcp::dval($dv, $de, K_F_HINT.off, K_F_HINT.len)
+_ = Call mcp::rstr($vh, $de, 3)
+End 0
+
+#! mcp::t_errjson 4 all
+# t_errjson(mode, so, sl, err): after a t_run error, removes T and answers with
+# format_mcp_verify_err_json (redacted error and sanitized diagnostic for an assemble error, the
+# raw ones for a verify error) and the snippet of the source heap [so, so+sl); err 1 = isError
+Func mcp::t_errjson
+local %eo = 4
+local %el = 5
+%eo = RegionLoad i64x1 2 W_XO
+%el = RegionLoad i64x1 2 W_XL
+$vf = RegionLoad i64x1 2 W_VF
+$dv = RegionLoad i64x1 2 W_DV
+$de = RegionLoad i64x1 2 W_DE
+$ln = RegionLoad i64x1 2 W_LN
+$asm = CmpEq $vf 2
+If $asm
+  $eve1 = Add %eo %el
+  $ed = Call mcp::hdec(%eo, $eve1)
+  $edl = Call mcp::hlen($ed)
+  _ = Call mcp::redact($ed, $edl)
+  %eo = RegionLoad i64x1 2 120
+  %el = RegionLoad i64x1 2 121
+  _ = Call mcp::t_sanit()
+End
 _ = Call mcp::t_remove()
-_ = Call mcp::snip(%so, %sl, %ln)
+_ = Call mcp::snip(%1, %2, $ln)
 RegionStore i64x1 2 G_OHEAP 1
 $hs3 = Call mcp::hstart()
 _ = Call mcp::puts(K_J_ERRA.off, K_J_ERRA.len)
-_ = Call mcp::t3_mode(%mode)
+_ = Call mcp::t3_mode(%0)
 _ = Call mcp::puts(K_J_ERRB.off, K_J_ERRB.len)
-$isver = CmpEq %vf 1
+$isver = CmpEq $vf 1
 If $isver
   _ = Call mcp::puth(%eo, %el)
   _ = Call mcp::puts(K_J_ERRC.off, K_J_ERRC.len)
-  $dn = Sub %de %dv
-  _ = Call mcp::puth(%dv, $dn)
+  $dn = Sub $de $dv
+  _ = Call mcp::puth($dv, $dn)
 Else
   $ee = Add %eo %el
   _ = Call mcp::putesc(%eo, $ee, 1)
   _ = Call mcp::puts(K_J_ERRC.off, K_J_ERRC.len)
-  _ = Call mcp::demit(%dv, %de)
+  _ = Call mcp::demit($dv, $de)
 End
 _ = Call mcp::puts(K_J_SNIP.off, K_J_SNIP.len)
 $snl = RegionLoad i64x1 2 W_SNL
@@ -1227,5 +1244,66 @@ End
 _ = Call mcp::putc(125)
 RegionStore i64x1 2 G_OHEAP 0
 $hl3 = Call mcp::hlen($hs3)
-_ = Call mcp::emit_text($hs3, $hl3, 0)
+_ = Call mcp::emit_text($hs3, $hl3, %3)
+End 0
+
+#! mcp::t_okjson 4 all
+# t_okjson(mode, co, ce, rlb): the start of format_mcp_verify_ok_json (via putc) up to static_cost,
+# with the fields of the check JSON object heap [co, ce), W_RLB and W_ANS
+Func mcp::t_okjson
+_ = Call mcp::puts(K_J_OKA.off, K_J_OKA.len)
+_ = Call mcp::t3_mode(%0)
+_ = Call mcp::puts(K_J_RLB.off, K_J_RLB.len)
+_ = Call mcp::putdec(%3)
+_ = Call mcp::puts(K_J_ANS.off, K_J_ANS.len)
+$ns = RegionLoad i64x1 2 W_ANS
+_ = Call mcp::putdec($ns)
+_ = Call mcp::okf(%1, %2, K_F_VNS.off, K_F_VNS.len)
+_ = Call mcp::okf(%1, %2, K_F_NC.off, K_F_NC.len)
+_ = Call mcp::okf(%1, %2, K_F_FG.off, K_F_FG.len)
+_ = Call mcp::okf(%1, %2, K_F_OS.off, K_F_OS.len)
+_ = Call mcp::okf(%1, %2, K_F_OE.off, K_F_OE.len)
+_ = Call mcp::okf(%1, %2, K_F_ZR.off, K_F_ZR.len)
+_ = Call mcp::okf(%1, %2, K_F_FFI.off, K_F_FFI.len)
+_ = Call mcp::okf(%1, %2, K_F_SC.off, K_F_SC.len)
+End 0
+
+#! mcp::t3 4 all
+# t3(s, e, ps, pe): rul_diagnose_and_repair_hint (tool_diagnose_and_repair_hint) with the params
+# object [ps, pe). The `rul` driver checks the program (`rul check --json`): on success the sibling
+# `asm` gives the .rl size and assemble_ns; on a verify error `asm --lines` gives the source line of
+# the failing node for the snippet; an assemble error is redacted as sanitize_rul_diagnostic does.
+Func mcp::t3
+_ = Call mcp::t_args(%2, %3)
+$as = RegionLoad i64x1 2 W_AS
+$ae = RegionLoad i64x1 2 W_AE
+$mode = Call mcp::t_mode($as, $ae)
+$badm = CmpLt $mode 0
+If $badm
+  Return 0
+End
+$src = Call mcp::t3_src($as, $ae, $mode, 0)
+$done = CmpEq $src 0
+If $done
+  Return 0
+End
+$so = RegionLoad i64x1 2 W_OO
+$sl = RegionLoad i64x1 2 W_OL
+$rc = Call mcp::t_run($mode, $so, $sl)
+$co = RegionLoad i64x1 2 W_CO
+$ce = RegionLoad i64x1 2 W_CE
+$ok = CmpEq $rc 0
+If $ok
+  _ = Call mcp::t_remove()
+  $rlb = RegionLoad i64x1 2 W_RLB
+  RegionStore i64x1 2 G_OHEAP 1
+  $hs2 = Call mcp::hstart()
+  _ = Call mcp::t_okjson($mode, $co, $ce, $rlb)
+  _ = Call mcp::puts(K_J_DNULL.off, K_J_DNULL.len)
+  RegionStore i64x1 2 G_OHEAP 0
+  $hl2 = Call mcp::hlen($hs2)
+  _ = Call mcp::emit_text($hs2, $hl2, 0)
+  Return 0
+End
+_ = Call mcp::t_errjson($mode, $so, $sl, 0)
 End 0

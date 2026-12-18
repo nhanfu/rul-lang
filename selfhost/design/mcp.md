@@ -2,7 +2,8 @@
 
 Status: in progress (track m8b-mcp). Done: step 0 (goldens), step 1 (stdio envelope), step 2 (list methods,
 `resources/read`, `prompts/get`), step 3 (JSON scanner and escapes), T1 `rul_isa_reference`, T11 `rul_cas_intrinsics`.
-Not done: T2-T10, T12, step 4 (path confinement). Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
+Also done: T3, and T2 except `perf_hints` and `output_rl_path`.
+Not done: T4-T10, T12, step 4 (path confinement). Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
 Check: `selfhost/mcp/check_mcp.sh`. Source of truth: the Rust server at base commit `af189e5`.
 
 Sources read: `src/mcp.rs` (3,233 lines), `src/mcp_catalog.rs` (1,514), `src/bin/rul_mcp.rs` (37),
@@ -369,14 +370,17 @@ stdout: `SysWrite(1, ...)` plus `\n`, looping on partial writes (**UNKNOWN** whe
 Each step: failing golden or check first, then code (PLAN test rules). Oracle: the Rust `rul-mcp` binary
 on the same input (a regen script may use Rust, as `selfhost/golden/regen.sh` may).
 
-Status per step (`selfhost/mcp/check_mcp.sh`: 84 same, 0 different):
+Status per step (`selfhost/mcp/check_mcp.sh`: 86 same, 0 different):
 
 - Step 0, **partial.** Inputs `selfhost/tests/wp-mcp/*.in` (67 inputs, plus the generated oversize line from
   `oversize.sh`); goldens `selfhost/golden/mcp/*.out` from `selfhost/golden/mcp/regen.sh` (Rust oracle), for every
   method and error that steps 1-3, T1 and T11 cover: `res_read`/`res_all` (all 19 URIs), `prompts_get`/`prompts_ws`
   (goal trimming with every Unicode White_Space character), `t1_opcodes` (all 105 opcodes), `t1_stdlib` (16 modules),
-  `t1_misc`, `t1_fuzz` (generated arguments), `t3_basic` and `t3_redact` (T3 `rul_source` calls). The
-  goldens hold 0 for `assemble_ns` and `verify_ns`; regen.sh and check_mcp.sh normalize both the same way.
+  `t1_misc`, `t1_fuzz` (generated arguments), `t3_basic` and `t3_redact` (T3 `rul_source` calls), `t2_basic`
+  (169 T2 calls: modes, formats, bad booleans, include_rl_hex, assemble, verify and source errors, text audit)
+  and `t2_ws` (60 T2 calls with every Unicode White_Space character in and around tokens). The goldens hold 0
+  for `assemble_ns` and `verify_ns` (JSON) and `ASSEMBLE_NS:`/`VERIFY_NS:` (text); regen.sh and check_mcp.sh
+  normalize both the same way.
   Escape cases are in `selfhost/tests/wp-mcp` (`adv_*escape*`, `esc_fuzz*`).
 - Step 1, **done.** stdio loop: whole stdin in region 0, lines split on `\n`, trim, 1 MiB check on the trimmed
   line (`-32600`, id null), blank lines skipped, notifications silent, output buffered and flushed. Errors
@@ -405,7 +409,21 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 84 same, 0 different):
   node, as `assemble_rul_with_node_lines`) gives the snippet line of the failing node. An assemble error is
   decoded, redacted with the `redact_rul_reproducer` code of report-issue (copied by gen.py from
   `selfhost/issue/parts/62_redact.rul`) and escaped again; `extract_line_snippet` is ported in full (PEM
-  state, 1024-char scan, 160-char clip). `rul_path` (needs D-2) is refused with exit 4. T2 and later: not started.
+  state, 1024-char scan, 160-char clip). `rul_path` (needs D-2) is refused with exit 4.
+  T2 done except two arguments (`selfhost/mcp/src/f_t2.rul`, sharing `t_args`/`t_mode`/`t_run`/`t_errjson`/
+  `t_okjson` with T3): argument checks in Rust's order (mode, format, output_rl_path, include_rl_hex,
+  perf_hints, source), text and JSON results, `include_rl_hex` (the .rl bytes from `asm`), the text audit
+  (output of `rul inspect T/s.rul`, identical to `disassemble_rl`), and text errors with Rust's `{:?}` of
+  `RulError` and `VerifyDiagnostic` (str Debug escaping; the table of code points Rust escapes as
+  `\u{..}` was measured from the oracle into `selfhost/mcp/debug_escape.txt`, 906 ranges). Not done:
+  `perf_hints: true` (needs T6 lint) and `output_rl_path` on a verified program (needs D-2); both are refused
+  with exit 4. T4-T10 and T12: not started.
+
+  Found while porting T2 and fixed in the toolchain (both are byte-for-byte with Rust now): the `.rul` lexer
+  splits and trims on Unicode White_Space (U+0085, U+00A0, U+1680, U+2000-200A, U+2028, U+2029, U+202F,
+  U+205F, U+3000) as `split_whitespace`/`trim` do, while const expressions and `data` hex keep ASCII whitespace
+  without VT (`u8::is_ascii_whitespace`); and `rul check --json` escapes `\b`, `\f`, DEL and C1 controls as
+  `escape_json_string` does.
 
 ## 12. Decisions and divergences recorded while porting (track m8b-mcp)
 
