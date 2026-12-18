@@ -410,7 +410,180 @@ def cases():
         "node $r2 = ReduceSum f64x1 a=$s2",
         "node $o = Add f64x1 a=$r1 b=$r2",
         "output $o"]))
+    # --- node kinds of stage 5 (Ln, Exp, Fma, Gather, FilterCompact); see README "Stage 5" ---
+    # Ln and Exp (tolerance rows in tolerance.txt): both sums are of positive terms, so the output is
+    # not near zero and a relative tolerance on the output is meaningful.
+    n = 1025
+    c["t2_lnexp_1025"] = ([n, n], [column(n, 301), column(n, 307)], program([n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $two = ConstF64 f64x1 const=2.0",
+        "node $sc = ConstF64 f64x1 const=0.001",
+        "node $aa = Abs f64x8 a=$a",
+        "node $p = Add f64x8 a=$aa b=$two",
+        "node $lp = Ln f64x8 a=$p",
+        "node $bs = Mul f64x8 a=$b b=$sc",
+        "node $ep = Exp f64x8 a=$bs",
+        "node $s1 = ReduceSum f64x1 a=$lp",
+        "node $s2 = ReduceSum f64x1 a=$ep",
+        "node $o = Add f64x1 a=$s1 b=$s2",
+        "node $lo = Ln f64x1 a=$o",
+        "output $lo"]))
+    # Ln and Exp of the reduction results (post-reduce scalars), on a 2053-element column with a
+    # constant argument (Ln(1.0) = 0 exactly, Exp(0.0) = 1 exactly)
+    n = 2053
+    c["t2_lnexp_post_2053"] = ([n], [column(n, 311)], program([n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $one = ConstF64 f64x1 const=1.0",
+        "node $z = ConstF64 f64x1 const=0.0",
+        "node $l1 = Ln f64x1 a=$one",
+        "node $e0 = Exp f64x1 a=$z",
+        "node $aa = Abs f64x8 a=$a",
+        "node $q = Add f64x8 a=$aa b=$one",
+        "node $lq = Ln f64x8 a=$q",
+        "node $r = ReduceSum f64x1 a=$lq",
+        "node $sc = ConstF64 f64x1 const=0.001",
+        "node $rs = Mul f64x1 a=$r b=$sc",
+        "node $er = Exp f64x1 a=$rs",
+        "node $m = Mul f64x1 a=$er b=$e0",
+        "node $o = Add f64x1 a=$m b=$l1",
+        "output $o"]))
+    # Fma: c = -round(a*b), so a*b + c is the exact rounding residual (a single rounding matters);
+    # the second Fma has a constant addend.
+    n = 1025
+    fa = column(n, 401)
+    fb = column(n, 409)
+    fc = [-(x * y) for x, y in zip(fa, fb)]
+    c["t2_fma_1025"] = ([n, n, n], [fa, fb, fc], program([n, n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $c = ArenaInput f64x8 a=2",
+        "node $k = ConstF64 f64x1 const=0.1",
+        "node $f1 = Fma f64x8 a=$a b=$b c=$c",
+        "node $f2 = Fma f64x8 a=$a b=$c c=$k",
+        "node $s1 = ReduceSum f64x1 a=$f1",
+        "node $s2 = ReduceSum f64x1 a=$f2",
+        "node $o = Add f64x1 a=$s1 b=$s2",
+        "output $o"]))
+    # Fma on special values: signed zeros, subnormal products and addends, a product that overflows
+    # to +inf (the sum is +inf, not NaN), exact cancellation (sum +0.0), and large magnitudes.
+    n = 2053
+    sa = column(n, 419)
+    sb = column(n, 421)
+    sc3 = column(n, 431)
+    for i, (x, y, z) in enumerate([
+            (0.0, -5.0, -0.0), (-0.0, -3.0, 0.0), (-0.0, -2.0, -0.0), (2.0 ** -600, 2.0 ** -500, 3 * 2.0 ** -1074),
+            (2.0 ** -1000, 2.0 ** -40, 2.0 ** -1060), (1.5 ** 400, 1.5 ** 400, -1.0),
+            (3.0, 7.0, -21.0), (1e150, 1e150, 0.5), (1.0 + 2.0 ** -52, 1.0 - 2.0 ** -53, -1.0),
+            (3.0 * 2.0 ** -1074, 0.5, 2.0 ** -1075), (2.0 ** 1023, 1.0, -(2.0 ** 1023)),
+            (-(2.0 ** -1070), 3.0, 2.0 ** -1070)]):
+        sa[i], sb[i], sc3[i] = x, y, z
+    c["t2_fma_special_2053"] = ([n, n, n], [sa, sb, sc3], program([n, n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $c = ArenaInput f64x8 a=2",
+        "node $f = Fma f64x8 a=$a b=$b c=$c",
+        "node $s = ReduceSum f64x1 a=$f",
+        "output $s"]))
+    # Fma as a post-reduce scalar: Fma(r1, r2, k) on two reductions (a*b + c with one rounding)
+    n = 2053
+    c["t2_fma_post_2053"] = ([n, n], [column(n, 433), column(n, 439)], program([n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $k = ConstF64 f64x1 const=-0.75",
+        "node $r1 = ReduceSum f64x1 a=$a",
+        "node $r2 = ReduceSum f64x1 a=$b",
+        "node $f = Fma f64x1 a=$r1 b=$r2 c=$k",
+        "node $g = Fma f64x1 a=$f b=$k c=$r1",
+        "output $g"]))
+    # Gather: an index column of integers in [0, 2053) into arena 0; then the same through an
+    # ArenaSlice window [100, 1900) of arena 0 (the gather bound is the window length, 1800)
+    n = 2053
+    m = 1025
+    c["t2_gather_1025"] = ([n, m], [column(n, 443), index_column(m, 449, n)],
+        "arena 0 len=%d lane=f64x8\narena 1 len=%d lane=f64x8\n" % (n, m) +
+        "proof 1 rule=gather_bounds target=0 lo=0 hi=%d witness=1\n" % n + "".join(line + "\n" for line in [
+        "node $t = ArenaInput f64x8 a=0",
+        "node $i = ArenaInput f64x8 a=1",
+        "node $g = Gather f64x8 proof=1 a=$t b=$i",
+        "node $s = ReduceSum f64x1 a=$g",
+        "output $s"]))
+    n = 2053
+    m = 1025
+    c["t2_gather_slice_1025"] = ([n, m], [column(n, 457), index_column(m, 461, 1800)],
+        "arena 0 len=%d lane=f64x8\narena 1 len=%d lane=f64x8\n" % (n, m) +
+        "proof 1 rule=slice_bounds target=0 lo=100 hi=1900 witness=0\n" +
+        "proof 2 rule=gather_bounds target=0 lo=0 hi=1800 witness=1\n" + "".join(line + "\n" for line in [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $i = ArenaInput f64x8 a=1",
+        "node $sl = ArenaSlice f64x8 proof=1 a=$x",
+        "node $g = Gather f64x8 proof=2 a=$sl b=$i",
+        "node $ab = Abs f64x8 a=$g",
+        "node $s = ReduceSum f64x1 a=$ab",
+        "output $s"]))
+    # FilterCompact: the sum of squares above a threshold, and the min of the kept squares minus the
+    # sum (a post-reduce Sub); the kept count is data-dependent (the mask is a column compare)
+    n = 2053
+    c["t2_filter_2053"] = ([n], [column(n, 463)], program([n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $k = ConstF64 f64x1 const=0.25",
+        "node $m = CmpGt maskx8 a=$x b=$k",
+        "node $sq = Mul f64x8 a=$x b=$x",
+        "node $c = FilterCompact f64x8 a=$m b=$sq",
+        "node $s = ReduceSum f64x1 a=$c",
+        "node $o = Add f64x1 a=$s b=$k",
+        "output $o"]))
+    # FilterCompact of a mask from two columns (MaskAnd) of a Fma; Abs, Add and Ln then run on the
+    # compacted column (its own length), and the result is added element by element to it
+    n = 4099
+    c["t2_filter_mixed_4099"] = ([n, n], [column(n, 467), column(n, 479)], program([n, n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $y = ArenaInput f64x8 a=1",
+        "node $t = ConstF64 f64x1 const=-0.5",
+        "node $m1 = CmpLt maskx8 a=$x b=$y",
+        "node $m2 = CmpGt maskx8 a=$y b=$t",
+        "node $mm = MaskAnd maskx8 a=$m1 b=$m2",
+        "node $fx = Fma f64x8 a=$x b=$y c=$x",
+        "node $fc = FilterCompact f64x8 a=$mm b=$fx",
+        "node $ac = Abs f64x8 a=$fc",
+        "node $two = ConstF64 f64x1 const=2.0",
+        "node $p = Add f64x8 a=$ac b=$two",
+        "node $ln = Ln f64x8 a=$p",
+        "node $z = Add f64x8 a=$fc b=$ln",
+        "node $s = ReduceSum f64x1 a=$z",
+        "output $s"]))
+    # FilterCompact with no kept element: the sum is +0.0
+    n = 1025
+    c["t2_filter_none_1025"] = ([n], [column(n, 487)], program([n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $k = ConstF64 f64x1 const=1000000.0",
+        "node $m = CmpGt maskx8 a=$x b=$k",
+        "node $c = FilterCompact f64x8 a=$m b=$x",
+        "node $s = ReduceSum f64x1 a=$c",
+        "output $s"]))
+    # Gather from arena 0, then a Mul and a FilterCompact of the gathered values (one reduction)
+    n = 2053
+    m = 1025
+    c["t2_gather_filter_2053"] = ([n, m], [column(n, 491), index_column(m, 499, n)],
+        "arena 0 len=%d lane=f64x8\narena 1 len=%d lane=f64x8\n" % (n, m) +
+        "proof 1 rule=gather_bounds target=0 lo=0 hi=%d witness=1\n" % n + "".join(line + "\n" for line in [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $i = ArenaInput f64x8 a=1",
+        "node $k = ConstF64 f64x1 const=3.0",
+        "node $g = Gather f64x8 proof=1 a=$x b=$i",
+        "node $gk = Mul f64x8 a=$g b=$k",
+        "node $m = CmpLt maskx8 a=$g b=$k",
+        "node $fc = FilterCompact f64x8 a=$m b=$gk",
+        "node $s = ReduceSum f64x1 a=$fc",
+        "node $o = Mul f64x1 a=$s b=$k",
+        "output $o"]))
     return c
+
+
+def index_column(n, seed, bound):
+    # integer-valued f64 indices in [0, bound) (a 64-bit LCG, as column())
+    g = Lcg(seed)
+    return [float(int(g.next_u() * bound)) for _ in range(n)]
 
 
 def stage1():
