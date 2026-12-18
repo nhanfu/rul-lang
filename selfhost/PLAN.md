@@ -181,17 +181,20 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
       The policy choice under a fixed cost model is golden on the Rust side only (see above), not in Rul.
     - autotune, 11 `NOT PORTED` and 55 unsupported-opcode images: same reasons as the two trace items.
       (The one image that is both timed and unsupported is counted once, as timed.)
-    - `decompile` (`program_to_rul`, `program_to_compact_rul`, `src/transpiler.rs`, about 2.5k lines): no
-      Rul source and no check in check_tools.sh. Not part of this track's sub-scope; still open.
+    - `decompile` is done (Dec 18): `selfhost/tools/decompile` prints `program_to_rul` and, with
+      `--compact`, `program_to_compact_rul` (default schedule, grouped func_region_effect lines, the
+      use-count / inlining / `%slot =` planner and per-function labels). `check_tools.sh decompile`:
+      plain 221 same, compact 221 same, 0 different, 0 not ported. `rul decompile [--compact|-c]` and
+      `rul optimize --compact -o x.rul` run it through the driver.
     - Tier 2 (`engine.rs`, graph fused execution): not in this track (owner decision).
     - Lint report and JSON optimize report: WP-opt (`lint_program`, `src/optimizer.rs`), not here.
   - WP-opt: partly done. `selfhost/opt/check_opt.sh`: bytes same=222 diff=0, verifier accepted=221
     unsupported=1 rejected=0, semantics different=0, json report same=222 diff=0 fail=0, exit 0. The
     JSON report (`optimize --json`) is done: golden `selfhost/golden/opt/json` (222 cases from the
     Rust oracle, elapsed_ns removed; 62 with pooled>0, 26 with dead>0, 4 with sunk>0). Not done:
-    `lint_program` (src/optimizer.rs, `lint_ssa_unit`). Blocked: advisor 5 always calls
-    `program_to_rul` and `program_to_compact_rul` (optimizer.rs:3247-3251), which are the WP-tools
-    decompile code (src/transpiler.rs 703-1691 and 3317-3988), not yet in Rul. lint_ns is wall-clock.
+    `lint_program` (src/optimizer.rs, `lint_ssa_unit`). Advisor 5 calls `program_to_rul` and
+    `program_to_compact_rul` (optimizer.rs:3247-3251); both now exist in Rul (selfhost/tools/decompile),
+    so this is no longer blocked. lint_ns is wall-clock.
   - WP-tests, WP-bench, WP-issue: not started.
   - WP-mcp: partly done (track m8b-mcp). `selfhost/mcp/check_mcp.sh`: 68 same, 0 different, exit 0 (goldens from
     the Rust oracle, `selfhost/golden/mcp`). Done: stdio envelope, the list methods, `tools/call` name check,
@@ -225,8 +228,8 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   | P3 M8 | DONE for the gate | de91b38 | m8-runtime merged (sockets, channels, tasks, FFI). `x64` 271 same, 0 different, 0 unsupported (was 249 / 22). `check_m8` 26 same. RUL50-40 is in the 271 |
   | P4 WP-mcp | PARTIAL | d9ec6ac | `check_mcp` 68 same, 0 different. Missing: T1-T10, T12, `resources/read`, `prompts/get`, JSON escapes. D-1 blocked: no spawn opcode. D-2 blocked: no path-taking tool yet, and no Rust confinement behaviour to take a golden from |
   | P5 WP-issue | PARTIAL | ea4c205, ca06381 | `check_issue` (no Rust) 53 same, 0 different, 10 unsupported. 9 need `gh` spawn, 1 needs `git` origin lookup. `err_no_origin` needs a directory check. `--file` needs P6. README written. The owner's `SysStat` item: there is no SysStat opcode; a directory check can use `SysOpenAt` with `O_DIRECTORY` |
-  | P6 WP-decompile | NOT DONE | 5dac847 | Goldens from the oracle (221 plain, 221 compact) and a stub: 0 same, 442 not ported. `program_to_rul` is 989 Rust lines, `program_to_compact_rul` 672 |
-  | P7 WP-opt lint | NOT STARTED | - | Needs P6 (`program_to_rul` is called by `lint_program`) |
+  | P6 WP-decompile | DONE | 5dac847, (Dec 18) | `check_tools.sh decompile`: plain 221 same, compact 221 same, 0 different, 0 not ported |
+  | P7 WP-opt lint | NOT STARTED | - | P6 is done, so `lint_program` can call the Rul decompile now |
   | P8 WP-tier2 | NOT STARTED | - | Depends on P3 tasks and channels, which now exist. Not started in this run |
   | P9 WP-wasm | DONE for the corpus | 47720d1 | `check_wasm` (no Rust) 50 same, 0 different, 0 not ported. Missing: SysStat (0x76), f64 and columnar opcodes, channels, tasks, sockets, FFI. No oracle for wasm bytes |
   | P10 WP-verify, WP-cli | PARTIAL | 5a99548 | verifier: `check_vfy` mutants 693 same, 0 diff (was 692 + 1 unsupported). Rule 13 and opcodes 121/106/141: not covered by any golden here. CLI: 13 of 46 cases ported (`check_cli`). `new` needs a directory-create opcode (none). `link` is the linker, WP-shared (M7), out of scope |

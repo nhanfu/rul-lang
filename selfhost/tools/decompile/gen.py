@@ -94,6 +94,56 @@ tables.append(('K_LINKD', names(2, [(0, 'export'), (1, 'import')], 8)))
 tables.append(('K_LINKK', names(4, [(0, 'func'), (1, 'region'), (2, 'chan')], 8)))
 tables.append(('K_HEX', '"0123456789abcdef"'))
 
+# --compact (program_to_compact_rul): class of each opcode in count_frame_ssa_uses (K_CUSE),
+# plan_compact_expr_node (K_CPLAN) and write_compact_canonical_fallback (K_CCAN); an opcode
+# takes the first class that lists it, 0 = the default two-operand branch. K_CFOLD = 1 for the
+# opcodes is_foldable_into_local_set rejects.
+SYSV = 'SysArgv SysRead SysWrite SysBind SysConnect SysGetsockname SysSendTo SysRecvFrom'
+UNARY = ('ArenaSlice Abs Sqrt Floor Ceil Ln Exp ReduceSum ReduceMax ReduceMin MaskNot Cast '
+         'RingEnqueue AssertContract If BrIf BrTable SysOpenAt SysClose SysClockGettime SysExit '
+         'SysEpollCreate TaskJoin')
+RAW = ('ArenaInput LocalGet ConstDataLen Block Loop Br RegionLen RegionFree RegionLease '
+       'RegionEndLease RegionMove RegionDrop Func SysArgc ChanRecv ChanTryRecv ChanRecvVal '
+       'ChanClose TaskSelf SysCpuCount')
+INB = 'ArenaMutate LocalSet ConstDataLoad RegionNew RegionGrow RegionLoad ChanBindEventfd'
+CUSE = [(1, 'ConstF64 ConstI64 ' + RAW), (2, 'Fma'), (3, 'RegionStore'), (4, 'RegionColumn'),
+        (5, 'RegionColumnStore'), (6, 'Call TaskSpawn'), (7, 'CallIndirect'), (8, 'CallArg'),
+        (9, 'FfiBuf'), (10, 'FfiCall'), (11, SYSV), (12, 'SysSocket SysSetsockopt SysEpollCtl'),
+        (13, 'SysAccept'), (14, 'SysEpollWait'), (15, 'SysStat'), (16, 'Return'), (17, INB),
+        (18, 'ChanSend ChanTrySend'), (19, UNARY), (20, 'Else End')]
+CPLAN = [(1, 'ConstF64'), (2, 'ConstI64'),
+         (3, 'Block Loop SysArgc ChanRecvVal TaskSelf SysCpuCount'),
+         (4, 'ArenaInput LocalGet ConstDataLen Br RegionLen RegionFree RegionLease RegionEndLease '
+             'RegionDrop Func ChanClose'),
+         (5, 'RegionMove'), (6, 'ChanRecv ChanTryRecv'), (7, 'Return'), (8, 'Else End'),
+         (9, 'Call TaskSpawn'), (10, 'Fma'), (11, 'RegionStore'), (12, 'RegionColumn'),
+         (13, 'RegionColumnStore'), (14, 'CallIndirect'), (15, 'FfiBuf'), (16, 'FfiCall'),
+         (17, SYSV), (18, 'SysSocket SysSetsockopt SysEpollCtl'), (19, 'SysEpollWait'),
+         (20, 'SysAccept'), (21, 'SysStat'), (22, 'CallArg'), (23, INB),
+         (24, 'ChanSend ChanTrySend'), (25, 'BrIf BrTable SysOpenAt'), (26, UNARY)]
+CCAN = [(1, 'ConstF64'), (2, 'ConstI64'), (3, 'Fma'), (4, 'RegionStore'), (5, 'RegionColumn'),
+        (6, 'RegionColumnStore'), (7, 'Call TaskSpawn'), (8, 'CallIndirect'), (9, 'CallArg'),
+        (10, 'FfiBuf'), (11, 'FfiCall'), (12, SYSV), (13, 'SysSocket SysSetsockopt SysEpollCtl'),
+        (14, 'SysAccept'), (15, 'SysEpollWait'), (16, 'SysStat'), (17, 'Return'), (18, INB),
+        (19, 'ChanSend ChanTrySend'), (20, RAW), (21, UNARY), (22, 'Else End')]
+NOFOLD = ('Func Block Loop If Else End Br BrIf BrTable Return LocalSet RegionStore '
+          'RegionColumnStore RegionFree RegionLease RegionEndLease RegionMove RegionDrop CallArg '
+          'ArenaMutate RingEnqueue AssertContract SysExit ChanClose')
+
+def classes(spec):
+    t = bytearray(256)
+    for cls, ops in spec:
+        for o in ops.split():
+            if t[OPV[o]] == 0:
+                t[OPV[o]] = cls
+    return hexblob(bytes(t))
+
+tables.append(('K_CUSE', classes(CUSE)))
+tables.append(('K_CPLAN', classes(CPLAN)))
+tables.append(('K_CCAN', classes(CCAN)))
+tables.append(('K_CFOLD', classes([(1, NOFOLD)])))
+tables.append(('K_CFLAG', '"--compact"'))
+
 def esc(bs):
     o = ''
     for c in bs:
