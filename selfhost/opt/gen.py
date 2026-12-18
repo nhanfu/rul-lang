@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # selfhost/opt/gen.py: assembles opt.rul from parts/: 0_head.rul, the function declarations
 # (export ids in definition order, func_sig proofs and footprints; arity from the `# arity N`
-# comment of each `Func opt::NAME` line), then parts/1_data.rul and the rest in name order.
+# comment of each `Func opt::NAME` line), then parts/1_data.rul (with the lines of 1_strings.rul
+# inside its data block) and the rest in name order.
 import glob
 import os
 import re
@@ -10,10 +11,16 @@ import sys
 here = os.path.dirname(os.path.abspath(__file__))
 parts_dir = os.environ.get("OPT_PARTS", os.path.join(here, "parts"))
 parts = sorted(glob.glob(os.path.join(parts_dir, "*.rul")))
-parts = [p for p in parts if os.path.basename(p) not in ("0_head.rul", "1_data.rul")]
+parts = [p for p in parts if os.path.basename(p) not in ("0_head.rul", "1_data.rul", "1_strings.rul")]
 data = os.path.join(parts_dir, "1_data.rul")
+strings = os.path.join(parts_dir, "1_strings.rul")
 head = os.path.join(parts_dir, "0_head.rul")
-texts = {p: open(p, encoding="utf-8").read() for p in parts + [data, head]}
+texts = {p: open(p, encoding="utf-8").read() for p in parts + [data, head, strings]}
+# the lint strings go inside the single data seg block (a second block would repeat seg 0)
+extra = [l for l in texts[strings].splitlines() if l.strip() and not l.lstrip().startswith("#")]
+dlines = texts[data].rstrip("\n").split("\n")
+assert dlines[-1].strip() == "}", "1_data.rul must end with the closing brace of its data block"
+texts[data] = "\n".join(dlines[:-1] + extra + [dlines[-1]]) + "\n"
 
 funcs = []
 for p in parts:
@@ -31,7 +38,7 @@ for name, arity in funcs:
     decl.append("proof auto rule=func_sig target=%s lo=%d hi=%s witness=i64" % (name, arity, hi))
 decl.append("")
 for name, arity in funcs:
-    decl.append("func_region_effect func=%s slots=0..=6 pre=owned post=owned" % name)
+    decl.append("func_region_effect func=%s slots=0..=7 pre=owned post=owned" % name)
 decl.append("")
 
 out = [texts[head], "\n".join(decl) + "\n", texts[data]]

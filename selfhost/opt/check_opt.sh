@@ -8,6 +8,9 @@
 #    executable must print the same stdout and exit with the same code (stdin: golden/x64/stdin.txt).
 # 4. JSON report: `OPT --json <label>` prints the `rul optimize --json` line of the same input
 #    (golden/opt/json, from the Rust oracle). elapsed_ns is wall-clock and is removed on both sides.
+# 5. lint report: `OPT --lint CC KC CT KT` prints the lint report of `rul_lint_and_optimize`
+#    (golden/opt/lint, from the Rust oracle; the four compact_rul_format figures come from the golden).
+#    lint_ns is wall-clock and is set to 0 on both sides.
 # Usage: selfhost/opt/check_opt.sh   (OPT=path to an existing optimizer binary skips the build)
 set -u
 S=$(cd "$(dirname "$0")/.." && pwd)
@@ -68,8 +71,25 @@ for rel in $inputs; do
   sed 's/,"elapsed_ns":[0-9]*//' "$T/$name.jraw" > "$T/$name.json"
   if cmp -s "$T/$name.json" "$S/golden/opt/json/$label.json"; then jsame=$((jsame+1)); else jdiff=$((jdiff+1)); echo "JSON DIFF $rel"; fi
 done
+lsame=0; ldiff=0; lfail=0
+for rel in $inputs; do
+  case $rel in
+    asm/*) src=$S/golden/asm/${rel#asm/}; label=$rel ;;
+    in/*) src=$G/$rel; label=opt/$rel ;;
+  esac
+  name=$(echo "$rel" | tr '/' '_')
+  want=$G/lint/$label.json
+  fig() { sed -n "s/.*\"$1\":\([0-9]*\).*/\1/p" "$want"; }
+  if ! timeout 120 "$OPT" --lint "$(fig current_chars)" "$(fig compact_chars)" "$(fig current_est_tokens)" "$(fig compact_est_tokens)" \
+       < "$src" > "$T/$name.lraw" 2> "$T/$name.lerr"; then
+    lfail=$((lfail+1)); echo "FAIL lint on $rel: $(head -c 200 "$T/$name.lerr")"; continue
+  fi
+  { sed 's/"lint_ns":[0-9]*/"lint_ns":0/' "$T/$name.lraw"; echo; } > "$T/$name.lint"
+  if cmp -s "$T/$name.lint" "$want"; then lsame=$((lsame+1)); else ldiff=$((ldiff+1)); echo "LINT DIFF $rel"; fi
+done
 echo "bytes: same=$same diff=$diff optimizer-fail=$ofail"
 echo "verifier on output: accepted=$vok unsupported=$vunsup rejected=$vrej"
 echo "semantics: compared=$sem different=$semdiff skipped=$semskip"
 echo "json report: same=$jsame diff=$jdiff fail=$jfail"
-[ $diff -eq 0 ] && [ $ofail -eq 0 ] && [ $vrej -eq 0 ] && [ $semdiff -eq 0 ] && [ $jdiff -eq 0 ] && [ $jfail -eq 0 ]
+echo "lint report: same=$lsame diff=$ldiff fail=$lfail"
+[ $ldiff -eq 0 ] && [ $lfail -eq 0 ] && [ $diff -eq 0 ] && [ $ofail -eq 0 ] && [ $vrej -eq 0 ] && [ $semdiff -eq 0 ] && [ $jdiff -eq 0 ] && [ $jfail -eq 0 ]
