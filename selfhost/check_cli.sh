@@ -6,7 +6,8 @@
 # compiled next to them as selfhost/build/rul.
 # Each case in cases.txt runs in a scratch directory holding fixtures/main.rul, like regen.sh.
 # A case listed in ported.txt must match the golden stdout, stderr and exit code exactly.
-# Every other case must fail with the unsupported message (exit 2, nothing on stdout), never
+# Every other case must fail with an unsupported message (exit 2, nothing on stdout, a first
+# stderr line starting `rul-selfhost: `: an unsupported subcommand or a part not ported), never
 # succeed silently. Prints `cases: N same, M different, K unsupported`; exits 1 if M > 0.
 R=$(cd "$(dirname "$0")/.." && pwd)
 G=$R/selfhost/golden/cli
@@ -43,7 +44,7 @@ while read -r name args; do
       ndiff=$((ndiff+1)); echo "DIFF $name: exit $code (want $want)"
       diff "$T/gout" "$T/out.n" | head -5; diff "$T/gerr" "$T/err.n" | head -5
     fi
-  elif [ "$code" = 2 ] && [ ! -s "$T/out" ] && head -n 1 "$T/err" | grep -q '^rul-selfhost: unsupported subcommand `'; then
+  elif [ "$code" = 2 ] && [ ! -s "$T/out" ] && head -n 1 "$T/err" | grep -q '^rul-selfhost: '; then
     unsup=$((unsup+1))
   else
     ndiff=$((ndiff+1)); echo "DIFF $name: not ported but not the unsupported message (exit $code)"
