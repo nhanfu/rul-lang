@@ -54,7 +54,7 @@ proof 2 rule=region_decl target=1 lo=0 hi=268435456 witness=u8:plain
 proof 3 rule=region_decl target=2 lo=8 hi=8 witness=i64:plain
 proof 4 rule=region_decl target=3 lo=4096 hi=4096 witness=u8:plain
 proof 5 rule=region_decl target=4 lo=128 hi=128 witness=u8:plain
-proof 6 rule=region_decl target=5 lo=0 hi=16777216 witness=i64:plain
+proof 6 rule=region_decl target=5 lo=0 hi=33554432 witness=i64:plain
 proof 7 rule=region_decl target=6 lo=0 hi=16777216 witness=i64:plain
 proof 8 rule=region_decl target=7 lo=0 hi=16777216 witness=i64:plain
 proof 9 rule=region_decl target=8 lo=0 hi=16777216 witness=i64:plain
@@ -97,6 +97,7 @@ const OP_EXP = 0x1F
 const OP_FMA = 0x27
 const OP_FILTERCOMPACT = 0x20
 const OP_GATHER = 0x23
+const OP_RINGENQUEUE = 0x30
 const F64_ABS = 9223372036854775807
 const F64_QUIET = 2251799813685248
 const F64_ONE = 4607182418800017408
@@ -122,12 +123,14 @@ data seg 0 {
   K_AT = " at node "
   K_ERR_RL = "ERR input is not a valid .rl image\n"
   K_E_SHORT = "ERR arena data file is missing or too short\n"
-  K_USAGE = "usage: tier2 <arena data file> [--tier0] [--interm] < image.rl\n"
+  K_USAGE = "usage: tier2 <arena data file> [--tier0] [--interm] [--trace] < image.rl\n"
   K_NL = "\n"
   K_ERR_CA = "ERR contract assertion failed at node "
   K_OBS = " observed "
   K_T0FLAG = "--tier0"
   K_INFLAG = "--interm"
+  K_TRFLAG = "--trace"
+  K_SP = " "
   K_ERR_GA = "ERR gather index out of bounds at node "
   K_GIDX = " index "
   K_GBND = " bound "
@@ -4160,6 +4163,36 @@ If $wasc
     %res = 0
   End
 End
+# RingEnqueue: the value of a (Tier 0 clones it): its lanes and its length
+$wrq = CmpEq $wop OP_RINGENQUEUE
+If $wrq
+  $wqal = Call t2::nt($wa, 6)
+  $wqn = Add $wqal 0
+  $wqs = CmpLt $wqal 0
+  $wqo = ConstI64 1
+  $wqw = Shl $wqo $wsh
+  $wqsrc = Shl $wa $wsh
+  %j = 0
+  Block
+  Loop
+  $wqlim = Add $wqn 0
+  $wqm1 = CmpLt %j $wqn
+  $wqm2 = CmpLt %j $wqw
+  $wqm3 = MaskAnd $wqs $wqm2
+  $wqm = MaskOr $wqm1 $wqm3
+  $wqst = MaskNot $wqm
+  BrIf $wqst 1
+  $wqfa = Add $wqsrc %j
+  $wqv = RegionLoad i64x1 5 $wqfa
+  $wqta = Add $wslot %j
+  RegionStore i64x1 5 $wqta $wqv
+  %j = Add %j 1
+  Br 0
+  End
+  End
+  _ = Call t2::nset(%0, 6, $wqal)
+  %res = 0
+End
 # ReduceSum (the stencil over the whole column), ReduceMax and ReduceMin (fold in order)
 $wrs = CmpEq $wop OP_REDUCESUM
 $wrx = CmpEq $wop OP_REDUCEMAX
@@ -4508,7 +4541,7 @@ End
 End
 End %r
 
-# flag(k): the k-th argument: 0 none, 1 `--tier0`, 2 `--interm`, 3 anything else
+# flag(k): the k-th argument: 0 none, 1 `--tier0`, 2 `--interm`, 4 `--trace`, 3 anything else
 export func t2::flag 81
 proof auto rule=func_sig target=t2::flag lo=1 hi=i64 witness=i64
 func_region_effect func=t2::flag slots=0..=9 pre=owned post=owned
@@ -4529,6 +4562,11 @@ If $fhas
     If $fy7
       %r = 1
     End
+    $fet = Call t2::argeq(K_TRFLAG.off, 7)
+    $fyt = CmpEq $fet 1
+    If $fyt
+      %r = 4
+    End
   End
   $f8 = CmpEq $fa 8
   If $f8
@@ -4541,10 +4579,224 @@ If $fhas
 End
 End %r
 
-# whole: the whole-column route for a program the tile plan does not take (main calls it when
+# tdump(i): one line of the `--trace` dump for node i (after t2::wnode), what the Rust
+# summarize_eval_value keeps of its value: the kind (one hex digit: 0 ColumnF64, 1 ColumnMask,
+# 2 Scalar, 3 ScalarMask, plus 8 when the node is live), the opcode (2 hex digits), then, each as
+# 16 hex digits after a space: the length, min, max and
+# sum (f64 bits; a mask counts its true lanes), the non-finite count, the sample count and four
+# samples (f64 bits; 0 past the sample count). Field 4 is set to 1 for a mask value (a compare or
+# mask node, or an ArenaMutate or AssertContract of one).
+export func t2::tdump 82
+proof auto rule=func_sig target=t2::tdump lo=1 hi=i64 witness=i64
+func_region_effect func=t2::tdump slots=0..=9 pre=owned post=owned
+Func t2::tdump
+local %mk = 1
+local %len = 2
+local %mn = 3
+local %mx = 4
+local %sm = 5
+local %nf = 6
+local %j = 7
+local %kind = 8
+local %ns = 9
+local %base = 10
+local %tr = 11
+local %x = 12
+%mk = 0
+%len = 1
+%mn = 0
+%mx = 0
+%sm = 0
+%nf = 0
+%j = 0
+%kind = 2
+%ns = 1
+%tr = 0
+%x = 0
+$op = Call t2::nt(%0, 0)
+$a = Call t2::nt(%0, 1)
+$b = Call t2::nt(%0, 2)
+$im = Call t2::ismask($op)
+$imy = CmpEq $im 1
+If $imy
+  %mk = 1
+End
+$ismu = CmpEq $op OP_ARENAMUTATE
+If $ismu
+  $mkb = Call t2::nt($b, 4)
+  %mk = Add $mkb 0
+End
+$isac0 = CmpEq $op OP_ASSERTCONTRACT
+$isrq = CmpEq $op OP_RINGENQUEUE
+$isac = MaskOr $isac0 $isrq
+If $isac
+  $mka = Call t2::nt($a, 4)
+  %mk = Add $mka 0
+End
+_ = Call t2::nset(%0, 4, %mk)
+$sh = Call t2::gget(16)
+$bs = Shl %0 $sh
+%base = Add $bs 0
+$l = Call t2::nt(%0, 6)
+$mask = CmpEq %mk 1
+$scal = CmpLt $l 0
+If $scal
+  $sv = RegionLoad i64x1 5 %base
+  %x = Add $sv 0
+  If $mask
+    %kind = 3
+    $one = CmpEq %x 1
+    If $one
+      %x = 4607182418800017408
+    Else
+      %x = 0
+    End
+  Else
+    $ex = ShrU %x 52
+    $exm = BitAnd $ex 2047
+    $inf = CmpEq $exm 2047
+    If $inf
+      %nf = 1
+    End
+  End
+  %mn = Add %x 0
+  %mx = Add %x 0
+  %sm = Add %x 0
+Else
+  %len = Add $l 0
+  %ns = Add $l 0
+  $big = CmpLt 4 %ns
+  If $big
+    %ns = 4
+  End
+  If $mask
+    %kind = 1
+    Block
+    Loop
+    $mm = CmpLt %j %len
+    $ms = MaskNot $mm
+    BrIf $ms 1
+    $ma = Add %base %j
+    $mv = RegionLoad i64x1 5 $ma
+    $mt = CmpEq $mv 1
+    If $mt
+      %tr = Add %tr 1
+    End
+    %j = Add %j 1
+    Br 0
+    End
+    End
+    $all = CmpEq %tr %len
+    $nz = CmpLt 0 %len
+    $alln = MaskAnd $all $nz
+    If $alln
+      %mn = 4607182418800017408
+    End
+    $any = CmpLt 0 %tr
+    If $any
+      %mx = 4607182418800017408
+    End
+    $trf = Call tr::fcast(%tr)
+    %sm = Add $trf 0
+  Else
+    %kind = 0
+    %mn = 9218868437227405312
+    %mx = -4503599627370496
+    Block
+    Loop
+    $fm = CmpLt %j %len
+    $fs = MaskNot $fm
+    BrIf $fs 1
+    $fa = Add %base %j
+    $fv = RegionLoad i64x1 5 $fa
+    $fe = ShrU $fv 52
+    $fem = BitAnd $fe 2047
+    $finf = CmpEq $fem 2047
+    If $finf
+      %nf = Add %nf 1
+    Else
+      $flt = Call tr::fcmp($fv, %mn, 1)
+      $flty = CmpEq $flt 1
+      If $flty
+        %mn = Add $fv 0
+      End
+      $fgt = Call tr::fcmp($fv, %mx, 0)
+      $fgty = CmpEq $fgt 1
+      If $fgty
+        %mx = Add $fv 0
+      End
+    End
+    $fsum = Call tr::fadd(%sm, $fv)
+    %sm = Add $fsum 0
+    %j = Add %j 1
+    Br 0
+    End
+    End
+    $none = CmpEq %mn 9218868437227405312
+    If $none
+      %mn = 9221120237041090560
+      %mx = 9221120237041090560
+    End
+  End
+End
+$lvf = Call t2::nt(%0, 3)
+$lvb = BitAnd $lvf 1
+$lv8 = Shl $lvb 3
+$kd = Add %kind $lv8
+_ = Call t2::hexw($kd, 1, 1)
+_ = Call t2::msg(K_SP.off, K_SP.len, 1)
+_ = Call t2::hexw($op, 2, 1)
+_ = Call t2::msg(K_SP.off, K_SP.len, 1)
+_ = Call t2::hexw(%len, 16, 1)
+_ = Call t2::msg(K_SP.off, K_SP.len, 1)
+_ = Call t2::hexw(%mn, 16, 1)
+_ = Call t2::msg(K_SP.off, K_SP.len, 1)
+_ = Call t2::hexw(%mx, 16, 1)
+_ = Call t2::msg(K_SP.off, K_SP.len, 1)
+_ = Call t2::hexw(%sm, 16, 1)
+_ = Call t2::msg(K_SP.off, K_SP.len, 1)
+_ = Call t2::hexw(%nf, 16, 1)
+_ = Call t2::msg(K_SP.off, K_SP.len, 1)
+_ = Call t2::hexw(%ns, 16, 1)
+%j = 0
+Block
+Loop
+$pm = CmpLt %j 4
+$ps = MaskNot $pm
+BrIf $ps 1
+%x = 0
+$pin = CmpLt %j %ns
+If $pin
+  $pa = Add %base %j
+  $pv = RegionLoad i64x1 5 $pa
+  %x = Add $pv 0
+  $psc = CmpLt $l 0
+  If $psc
+    %x = Add %mn 0
+  End
+  If $mask
+    $pone = CmpEq %x 1
+    If $pone
+      %x = 4607182418800017408
+    End
+  End
+End
+_ = Call t2::msg(K_SP.off, K_SP.len, 1)
+_ = Call t2::hexw(%x, 16, 1)
+%j = Add %j 1
+Br 0
+End
+End
+_ = Call t2::nl(1)
+End 0
+
+# whole(trace): the whole-column route for a program the tile plan does not take (main calls it when
 # t2::plan returns 2). Returns 0 (the output is in region 5 at out << sh), 1 (a Gather index out of
 # bounds; the caller prints nothing more), 2 (unsupported; the node is recorded for t2::unsup_print).
-export func t2::whole 82
+# trace == 1 (`--trace`): the Rust `rul trace` of a columnar program (trace_program, the Tier 0 order):
+# every node, live or dead, is evaluated in node order and dumped by t2::tdump; the first failed
+# contract stops the run (returns 3, the caller prints the error).
+export func t2::whole 83
 proof auto rule=func_sig target=t2::whole lo=1 hi=i64 witness=i64
 func_region_effect func=t2::whole slots=0..=9 pre=owned post=owned
 Func t2::whole
@@ -4611,13 +4863,24 @@ $wsts = CmpLt 0 %st
 $wend = MaskOr $wis $wsts
 BrIf $wend 1
 $wlv = Call t2::nt(%i, 3)
-$wlon = CmpEq $wlv 1
+$wlv1 = CmpEq $wlv 1
+$wtr = CmpEq %0 1
+$wlon = MaskOr $wlv1 $wtr
 If $wlon
   $wr = Call t2::wnode(%i)
   %st = Add $wr 0
   $wr0 = CmpEq %st 0
   If $wr0
     _ = Call t2::wbytes(%i)
+    If $wtr
+      $wcf = Call t2::gget(11)
+      $wcfz = CmpEq $wcf 0
+      If $wcfz
+        _ = Call t2::tdump(%i)
+      Else
+        %st = 3
+      End
+    End
   End
   $wr2 = CmpEq %st 2
   If $wr2
@@ -4629,9 +4892,11 @@ End
 Br 0
 End
 End
-# the output is a scalar (a reduction or a post-reduce value)
+# the output is a scalar (a reduction or a post-reduce value); a trace prints every node instead
 $wst0 = CmpEq %st 0
-If $wst0
+$wnt = CmpEq %0 0
+$wchk = MaskAnd $wst0 $wnt
+If $wchk
   $wout = Call t2::gget(3)
   $wolen = Call t2::nt($wout, 6)
   $wocol = CmpLt -1 $wolen
@@ -4645,7 +4910,7 @@ End %st
 
 # ---------------------------------------------------------------- entry
 
-export func t2::main 83
+export func t2::main 84
 proof auto rule=func_sig target=t2::main lo=0 hi=0 witness=i64
 func_region_effect func=t2::main slots=0..=9 pre=owned post=owned
 $entry = Func t2::main
@@ -4666,6 +4931,8 @@ local %i = 13
 local %acc = 14
 local %t0 = 15
 local %im = 16
+local %trc = 17
+%trc = 0
 %off = 0
 %n = 0
 %pl = 0
@@ -4727,6 +4994,10 @@ End
 $fl2 = CmpEq $fl 2
 If $fl2
   %im = Add 1 0
+End
+$fl4 = CmpEq $fl 4
+If $fl4
+  %trc = Add 1 0
 End
 $fl3 = CmpEq $fl 3
 $fj3 = CmpLt 2 %j
@@ -4906,9 +5177,11 @@ If $stb
   SysExit 1
 End
 # the tile plan is not built (the Rust build_l1_tile_plan returns None): the Tier 1 route (t2::whole)
-$st2 = CmpEq $st 2
+$st2a = CmpEq $st 2
+$trm = CmpEq %trc 1
+$st2 = MaskOr $st2a $trm
 If $st2
-  $wr = Call t2::whole(0)
+  $wr = Call t2::whole(%trc)
   $wr2 = CmpEq $wr 2
   If $wr2
     _ = Call t2::unsup_print(0)
@@ -4929,7 +5202,9 @@ If $st2
     SysExit 1
   End
 End
-$st0 = CmpEq $st 0
+$st0a = CmpEq $st 0
+$ntr = MaskNot $trm
+$st0 = MaskAnd $st0a $ntr
 If $st0
   $prn = Call t2::gget(4)
   $prm = CmpEq $prn 1
@@ -4955,6 +5230,10 @@ If $cfb
   _ = Call t2::hexw($cfv, 16, 2)
   _ = Call t2::msg(K_NL.off, K_NL.len, 2)
   SysExit 1
+End
+# a trace has printed its dump
+If $trm
+  SysExit 0
 End
 $sh14 = Call t2::gget(16)
 $oa = Shl %out $sh14

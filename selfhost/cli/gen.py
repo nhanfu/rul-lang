@@ -4,7 +4,8 @@
 # string in the constant data segment, `local %x = N` gets `%x = 0` after it, and every
 # `Func rl::name  # (arity)` gets its export / func_sig / func_region_effect line. Fixed texts that
 # must match the Rust `rul` byte for byte (help, version, ...) are read from msgs.txt (`NAME<TAB>text`,
-# with \n for a newline) and from the golden outputs in ../golden/cli/out (`NAME<TAB>@golden:<case>`).
+# with \n for a newline) and from the golden outputs in ../golden/cli/out (`NAME<TAB>@golden:<case>`);
+# `NAME<TAB>@line:<path>` copies a whole data line from a file (the opcode name table K_OPN).
 # The generated cli.rul is checked in, so a bootstrap needs neither this script nor Python.
 import glob, os, re
 
@@ -40,6 +41,10 @@ for line in open(os.path.join(D, 'msgs.txt'), encoding='utf-8').read().split('\n
     if not line or line.startswith('#'):
         continue
     name, text = line.split('\t', 1)
+    if text.startswith('@line:'):
+        # a whole data line from another generator (the opcode name table of selfhost/tools/tier0x)
+        data.append(open(os.path.join(D, text[len('@line:'):])).read().rstrip('\n'))
+        continue
     if text.startswith('@golden:'):
         b = open(os.path.join(G, text[len('@golden:'):]), 'rb').read()
     else:

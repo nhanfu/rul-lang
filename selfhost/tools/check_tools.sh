@@ -39,19 +39,21 @@ proj() {
   awk '/^#/ { print $1, $2, $3, $4, $5; next } { print }' "$1"
 }
 
-# trace: each image runs in an empty directory (no data/ files), as the goldens were made.
+# trace: `rul trace <image>` of the Rul driver (selfhost/build/rul: the trace tool for a structured
+# program, `tier2 --trace` and the driver's table for a columnar one), each image in an empty
+# directory (no data/ files), as the goldens were made.
 # golden/tools/trace/<name>.unstable: the oracle's runs disagreed (clock values); only proj fields compare.
 check_trace() {
-  build_tool trace || return 1
+  [ -x "$S/build/rul" ] || { echo "check_tools: no $S/build/rul (run selfhost/bootstrap.sh first)"; return 1; }
   T=$G/trace
   log=$W/trace.log
   : > "$log"
   mkdir -p "$W/run"
   corpus | while read -r name; do
     img=$(image "$name")
-    (cd "$W/run" && "$W/tool-trace" < "$img" > "$W/t.out" 2> "$W/t.err"; echo $? > "$W/t.exit")
-    if [ "$(cat "$W/t.exit")" = 2 ] && { grep -q '^NOT PORTED' "$W/t.err" || grep -q '^ERR unsupported opcode' "$W/t.err"; }; then
-      echo "notport $name|$(head -1 "$W/t.err" | cut -c1-70)" >> "$log"
+    (cd "$W/run" && "$S/build/rul" trace "$img" > "$W/t.out" 2> "$W/t.err"; echo $? > "$W/t.exit")
+    if [ "$(cat "$W/t.exit")" = 2 ] && grep -q '^rul-selfhost: ' "$W/t.err"; then
+      echo "notport $name|$(grep '^rul-selfhost: ' "$W/t.err" | head -1 | cut -c15-84)" >> "$log"
       continue
     fi
     ok=1
