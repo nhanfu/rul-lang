@@ -157,7 +157,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     `selfhost/tests/tier0` (files, files_ro, files_wo, files_nostdio: SysOpenAt, SysRead, SysWrite,
     SysClose, SysStat, SysClockGettime, each run in an empty directory). Sockets, channels, tasks, FFI
     and RegionColumn are unsupported in `tier0.rul` yet (Dec 18).
-  - WP-cli: `selfhost/check_cli.sh`: 94 same, 0 different, 0 unsupported (Dec 18). `rul link --json`
+  - WP-cli: `selfhost/check_cli.sh`: 114 same, 0 different, 0 unsupported (Dec 18; `rul opt` is the alias of `optimize`). `rul link --json`
     is in Rul: the link tool writes the expected / actual texts of each LinkError after its report, and
     the driver prints the JSON of format_link_json_ok / format_check_json_err. Fixtures lib.rul +
     app.rul are two modules that link, shlib.rul a shared library, badffi.rul / badcap.rul fail
