@@ -17,7 +17,7 @@ ln -s "$S/build/rul" "$W/rul"
 ln -s "$S/build/asm" "$W/asm"
 ln -s "$S/build/opt" "$W/opt"
 # timings differ from run to run: the goldens hold 0 (see golden/mcp/regen.sh)
-norm() { sed -E -e 's/(\\"(assemble|verify|lint)_ns\\":)[0-9]+/\10/g' -e 's/((ASSEMBLE|VERIFY)_NS: )[0-9]+/\10/g'; }
+norm() { sed -E -e 's/(\\"(assemble|verify|lint|optimize)_ns\\":)[0-9]+/\10/g' -e 's/((ASSEMBLE|VERIFY)_NS: )[0-9]+/\10/g'; }
 
 same=0
 diff=0

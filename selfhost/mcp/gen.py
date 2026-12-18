@@ -99,6 +99,8 @@ const W_CE = 209
 const W_RLB = 210
 const W_ANS = 211
 const W_CHR = 212
+const W_INF = 213
+const W_BF = 214
 proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
 proof 2 rule=region_decl target=1 lo=OUT_CAP hi=OUT_CAP witness=u8:plain
 proof 3 rule=region_decl target=2 lo=GW hi=GW witness=i64:plain
@@ -337,6 +339,23 @@ CONSTS = [
     ('K_J_LINTA', '{"status":"LINT_OK","mode":"'),
     ('K_J_LINTB', '",'),
     ('K_J_LINTC', ',"rewrite":null}'),
+    ('K_HEXODD1', "Argument 'rl_hex' must be an even-length hexadecimal string (got "),
+    ('K_HEXODD2', ' chars)'),
+    ('K_HEXBIG1', "Argument 'rl_hex' exceeds 524288-byte decoded limit (got "),
+    ('K_HEXBIG2', ' bytes)'),
+    ('K_HEXBAD', "Argument 'rl_hex' contains invalid hexadecimal character"),
+    ('K_FMTPFX', 'format error: '),
+    ('K_Q_FORMAT', '"format"'),
+    ('K_A_X', 'x'),
+    ('K_J_RWA', ',"rewrite":{"applied":true,"output_rl_path":null,"output_rul_path":null,"emit_compact_rul":'),
+    ('K_J_RWB', ',"rl_binary_bytes":'),
+    ('K_J_RWC', ',"output_rul_bytes":null'),
+    ('K_J_RWD', ',"optimize_ns":'),
+    ('K_F_ON', 'original_nodes'),
+    ('K_F_OPN', 'optimized_nodes'),
+    ('K_F_PC', 'pooled_constants'),
+    ('K_F_ED', 'eliminated_dead_nodes'),
+    ('K_F_SB', 'sunk_branch_cmps'),
     ('K_DEVNULL', '/dev/null'),
     ('K_PROC_EXE', '/proc/self/exe'),
     ('K_RURI_A', '\nResource URI: `'),

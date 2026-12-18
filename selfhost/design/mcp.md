@@ -419,13 +419,16 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 86 same, 0 different):
   `perf_hints: true` (needs T6 lint) and `output_rl_path` on a verified program (needs D-2); both are refused
   with exit 4.
   T6 partial (`selfhost/mcp/src/g_t6.rul`): argument checks in Rust's order (mode, output_rl_path,
-  output_rul_path, emit_compact_rul, optimize, exactly one source), verify as T3, then the lint report:
-  `rul decompile --compact` of the .rl gives the compact source, the four `compact_rul_format` figures
-  (chars as Unicode scalar values, `estimate_bpe_tokens`) are computed in the server, and `opt --lint CC KC
-  CT KT < T/r.rl` prints the report. Result `{"status":"LINT_OK","mode":..,<report>,"rewrite":null}`
-  (golden `t6_basic`, 34 requests). Not done: `rul_path`, `rl_path`, `rl_hex` inputs, and the rewrite
-  (`output_rl_path`, `output_rul_path`, `optimize: true`); all refused with exit 4 (the rewrite only after a
-  successful verify). T4, T5, T7-T10 and T12: not started.
+  output_rul_path, emit_compact_rul, optimize, exactly one source), then the input: `rul_source` is
+  verified as T3; `rl_hex` is decoded as `decode_hex_bounded` (524288 bytes) into T/r.rl and checked with
+  `rul check --json T/r.rl` (a format error loses the `format error: ` prefix, as RlFormat's Display).
+  The lint report: `rul decompile --compact` of the .rl gives the compact text (and `rul decompile` the
+  current text when there is no source), the four `compact_rul_format` figures (chars as Unicode scalar
+  values, `estimate_bpe_tokens`) are computed in the server, and `opt --lint CC KC CT KT < T/r.rl` prints
+  the report. `optimize: true` runs `opt < T/r.rl` (rl_binary_bytes, optimize_ns) and `opt --json x`
+  (node counts); the passes do not depend on the verify mode. Goldens `t6_basic` (34 requests) and
+  `t6_hex` (44). Not done: `rul_path`, `rl_path`, `output_rl_path`, `output_rul_path` (D-2), refused with
+  exit 4 (an output path only after a successful verify). T4, T5, T7-T10 and T12: not started.
 
   Found while porting T2 and fixed in the toolchain (both are byte-for-byte with Rust now): the `.rul` lexer
   splits and trims on Unicode White_Space (U+0085, U+00A0, U+1680, U+2000-200A, U+2028, U+2029, U+202F,
