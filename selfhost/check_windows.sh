@@ -34,6 +34,9 @@ while read -r rel want args; do
   if ! python3 -I "$S/check_pe.py" verify p.exe > v.out 2>&1; then
     bad=$((bad+1)); echo "FAIL $rel: $(head -n 1 v.out)"; continue
   fi
+  if ! python3 -I "$S/check_win_entry.py" p.exe > e.out 2>&1; then
+    bad=$((bad+1)); echo "FAIL $rel: $(head -n 1 e.out)"; continue
+  fi
   if ! python3 -I "$S/check_pe.py" summary p.exe > s.out 2>&1 || \
      ! cmp -s s.out "$G/x86_64-windows/$stem.summary"; then
     bad=$((bad+1)); echo "FAIL $rel: structure differs from the Rust oracle"
