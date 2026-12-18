@@ -2,6 +2,8 @@
 # selfhost/check_cli.sh: check the Rul command dispatcher (selfhost/cli.rul) against the Rust `rul`
 # oracle in selfhost/golden/cli. The dispatcher is compiled from the current source with rulc
 # (selfhost/build/rulc, from selfhost/bootstrap.sh), so no Rust is needed.
+# The driver runs the other selfhost tools (asm, vfy, ...) from its own directory, so it is
+# compiled next to them as selfhost/build/rul.
 # Each case in cases.txt runs in a scratch directory holding fixtures/main.rul, like regen.sh.
 # A case listed in ported.txt must match the golden stdout, stderr and exit code exactly.
 # Every other case must fail with the unsupported message (exit 2, nothing on stdout), never
@@ -11,7 +13,7 @@ G=$R/selfhost/golden/cli
 RULC=${RULC:-$R/selfhost/build/rulc}
 T=$(mktemp -d "${TMPDIR:-/tmp}/checkcli.XXXXXX")
 trap 'rm -rf "$T"' EXIT
-CLI=${CLI:-$T/cli}
+CLI=${CLI:-$R/selfhost/build/rul}
 "$RULC" "$R/selfhost/cli.rul" "$CLI" || { echo "check_cli: rulc failed on selfhost/cli.rul"; exit 1; }
 norm() { sed -e 's/Time=[0-9]* ns/Time=N ns/g' -e 's/"\([a-z_]*_ns\)":[0-9]*/"\1":N/g' \
   -e 's/[0-9][0-9.]* \(ns\|us\|ms\)\b/N \1/g' -e 's/[0-9][0-9.]* GB\/s/N GB\/s/g' \

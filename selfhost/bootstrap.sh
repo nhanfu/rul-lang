@@ -9,7 +9,7 @@
 # byte the same (stage 1 can differ when the sources generate different code than the
 # seeds; selfhost/seed can then be refreshed from selfhost/build). The tools land in
 # selfhost/build. `selfhost/build/rulc prog.rul out` then compiles a program:
-# asm | vfy | x64.
+# asm | vfy | x64. selfhost/build/rul is the `rul` command itself (selfhost/cli.rul).
 # Usage: selfhost/bootstrap.sh [seed_dir]
 set -eu
 S=$(cd "$(dirname "$0")" && pwd)
@@ -53,4 +53,6 @@ if [ "$1" = --shared ]; then SH=--shared; shift; fi
 chmod +x "$2"
 SH
 chmod +x "$O/rulc"
+# the `rul` command driver; it runs the tools above from its own directory
+"$O/rulc" "$S/cli.rul" "$O/rul"
 echo "bootstrap: ok, asm $(wc -c < "$O/asm") bytes, vfy $(wc -c < "$O/vfy") bytes, x64 $(wc -c < "$O/x64") bytes, stage 2 == stage 3"
