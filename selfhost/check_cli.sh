@@ -27,6 +27,8 @@ set -f
 same=0; ndiff=0; unsup=0
 while read -r name args; do
   rm -rf "$T/w"; mkdir "$T/w"; (set +f; cp "$G"/fixtures/*.rul "$T/w/")
+  # huge.rl: a sparse .rl over the 16 MiB load limit (MAX_RL_FILE_BYTES)
+  truncate -s 17000000 "$T/w/huge.rl"
   set --
   for a in $args; do
     case $a in @x[0-9]*) a=$(head -c "${a#@x}" /dev/zero | tr '\0' x) ;; esac
