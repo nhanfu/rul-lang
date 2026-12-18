@@ -1,0 +1,179 @@
+module demo
+
+cap auto
+default @fg(1) @pol(simd)
+
+const PATH_MAX = 255
+const FILE_MAX = 1048576
+const HEX_LEN  = 64
+const FNV_OFF  = -3750763034362895579
+const FNV_MUL  = 1099511628211
+
+record Header { magic: u8, flags: u8, size: i64, mtime: i64 }
+
+enum State { open, stat, read, hash, report }
+
+data msgs {
+  E_USAGE = "usage: demo <file>\n"
+  E_OPEN  = "cannot open file\n"
+  E_BIG   = "file too large\n"
+  NL      = hex "0a"
+}
+
+data hexdigits { DIGITS = "0123456789abcdef" }
+
+region path:   u8  slot 0 len 256
+region st:     i64 slot 1 len 8
+region file:   u8  slot 2 min 0 max 1048576
+region spare:  u8  slot 3 min 0 max 1048576
+region digest: u8  slot 4 len 32
+region out:    u8  slot 5 len 64
+region floats: f64 slot 6 min 0 max 4096
+
+chan results: slot 0 cap 4 kind i64
+
+extern "libcrypto.so.3" fn SHA256(ro, i64, mut) -> void
+
+import fn util::clamp(x: i64, lo: i64, hi: i64) -> i64
+
+fn put_msg(fd: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  while i < len @bound(64) {
+    out[i] = msgs[off + i]
+    i += 1
+  }
+  return sys_write(fd, out, 0, len)
+}
+
+fn die(code: i64, off: i64, len: i64) -> i64 {
+  put_msg(2, off, len)
+  sys_exit(code)
+  return code
+}
+
+export fn fnv(off: i64, len: i64) -> i64 {
+  var h = FNV_OFF
+  var i = 0
+  while i < len @bound(1048576) {
+    h = (h ^ i64(file[off + i])) * FNV_MUL
+    h = h ^ (h >> 33)
+    i += 1
+  }
+  return h
+}
+
+fn nibble(x: i64, shift: i64) -> i64 {
+  return (x >>s shift) & 15
+}
+
+fn score(size: i64) -> i64 {
+  let kib = f64(size) / 1024.0
+  let s = fma(sqrt(kib), 2.0, 1.0)
+  return i64(floor(min(s, 1000.0)))
+}
+
+fn on_small(size: i64) -> i64 { return size }
+fn on_large(size: i64) -> i64 { return util::clamp(size, 0, 4096) }
+
+fntable finish = [on_small, on_large]
+
+worker fn steps(seed: i64) -> i64 {
+  var n = seed
+  var c = 0
+  while n != 1 {
+    if n % 2 == 0 { n = n / 2 } else { n = 3 * n + 1 }
+    c += 1
+  }
+  send(results, c)
+  return c
+}
+
+fn sha_file(n: i64) -> i64 effects(file, digest) {
+  SHA256(ro(file, 0, n), n, mut(digest, 0, 32))
+  return 0
+}
+
+fn recycle() -> i64 {
+  drop(spare)
+  move(file, spare)
+  new(file, 0)
+  return 0
+}
+
+kernel fn scale(n: i64) {
+  let v = col(floats, n)
+  store_col(floats, n, v * 2.0)
+}
+
+entry fn main() -> i64 {
+  if sys_argc() < 1 { return die(2, msgs.E_USAGE.off, msgs.E_USAGE.len) }
+
+  let plen = sys_argv(0, path, 0, PATH_MAX)
+  if plen <= 0 { return die(2, msgs.E_USAGE.off, msgs.E_USAGE.len) }
+
+  let t0 = sys_clock(CLOCK_MONOTONIC)
+  var fd = -1
+  var size = 0
+  var state = State.open
+
+  'run: loop {
+    switch state {
+      State.open => {
+        fd = sys_open_at(AT_FDCWD, path, 0, plen, O_RDONLY, 0)
+        if fd < 0 { return die(3, msgs.E_OPEN.off, msgs.E_OPEN.len) }
+        state = State.stat
+      }
+      State.stat => {
+        if sys_fstat(fd, st, 0) < 0 { return die(3, msgs.E_OPEN.off, msgs.E_OPEN.len) }
+        size = st[0]
+        if !(size <u FILE_MAX + 1) { return die(4, msgs.E_BIG.off, msgs.E_BIG.len) }
+        state = State.read
+      }
+      State.read => {
+        new(file, size)
+        var got = 0
+        while got < size @bound(1048576) {
+          let r = sys_read(fd, file, got, size - got)
+          if r <= 0 { break }
+          got += r
+        }
+        sys_close(fd)
+        size = got
+        state = State.hash
+      }
+      State.hash => {
+        sha_file(size)
+        state = State.report
+      }
+      State.report => { break 'run }
+    }
+  }
+
+  let h1 = spawn(steps, 27)
+  let h2 = spawn(steps, 97)
+  if h1 < 0 || h2 < 0 { return die(5, msgs.E_BIG.off, msgs.E_BIG.len) }
+  let a = join(h1)
+  let b = join(h2)
+  var first = 0
+  if try_recv(results) == 1 { first = recv_val() }
+
+  let big = size >= 4096
+  let cls = call finish[i64(big)](size)
+
+  var i = 0
+  while i < 32 @bound(32) {
+    let byte = i64(digest[i] @bound(32))
+    out[i * 2]     = hexdigits[nibble(byte, 4)] @bound(16)
+    out[i * 2 + 1] = hexdigits[nibble(byte, 0)] @bound(16)
+    i += 1
+  }
+  sys_write(1, out, 0, HEX_LEN)
+  put_msg(1, msgs.NL.off, msgs.NL.len)
+
+  let ns = sys_clock(CLOCK_MONOTONIC) - t0
+  let total = fnv(0, size) + a + b + first + cls + score(size) + ns
+  recycle()
+
+  sys_exit(total & 63)
+  return 0
+}
