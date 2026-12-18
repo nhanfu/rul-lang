@@ -121,6 +121,8 @@ const W_NML = 225
 const W_RSO = 226
 const W_RSL = 227
 const W_NL = 228
+const W_LO = 229
+const W_LL = 230
 proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
 proof 2 rule=region_decl target=1 lo=OUT_CAP hi=OUT_CAP witness=u8:plain
 proof 3 rule=region_decl target=2 lo=GW hi=GW witness=i64:plain
@@ -345,6 +347,12 @@ CONSTS = [
     ('K_T_ZR', '\nZERO_RUNTIME_BOUNDS_CHECKS: '),
     ('K_T_HEX', '\nRL_HEX: '),
     ('K_T_AUD', '\n--- AUDIT ---\n'),
+    ('K_T_ORL', '\nOUTPUT_RL_PATH: '),
+    ('K_T_RHO', '\nRL_HEX_OMITTED: '),
+    ('K_T_PH', '\n--- PERF_HINTS ---\n'),
+    ('K_J_ORL', ',"output_rl_path":"'),
+    ('K_J_RHO', ',"rl_hex_omitted":true'),
+    ('K_J_PH', ',"perf_hints":'),
     ('K_TMPDIR', '/tmp/rul-mcp-'),
     ('K_DOTRUL', '.rul'),
     ('K_DOTRL', '.rl'),

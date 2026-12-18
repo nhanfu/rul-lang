@@ -2,7 +2,7 @@
 
 Status: in progress (track m8b-mcp). Done: step 0 (goldens), step 1 (stdio envelope), step 2 (list methods,
 `resources/read`, `prompts/get`), step 3 (JSON scanner and escapes), T1 `rul_isa_reference`, T11 `rul_cas_intrinsics`.
-Also done: T3, T6, step 4 (path confinement, D-2), and T2 except `perf_hints` and `output_rl_path`.
+Also done: T2, T3, T6, step 4 (path confinement, D-2).
 Not done: T4, T5, T7-T10, T12. Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
 Check: `selfhost/mcp/check_mcp.sh`. Source of truth: the Rust server at base commit `af189e5`.
 
@@ -447,9 +447,12 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 86 same, 0 different):
   perf_hints, source), text and JSON results, `include_rl_hex` (the .rl bytes from `asm`), the text audit
   (output of `rul inspect T/s.rul`, identical to `disassemble_rl`), and text errors with Rust's `{:?}` of
   `RulError` and `VerifyDiagnostic` (str Debug escaping; the table of code points Rust escapes as
-  `\u{..}` was measured from the oracle into `selfhost/mcp/debug_escape.txt`, 906 ranges). Not done:
-  `perf_hints: true` (needs T6 lint) and `output_rl_path` on a verified program (needs D-2); both are refused
-  with exit 4.
+  `\u{..}` was measured from the oracle into `selfhost/mcp/debug_escape.txt`, 906 ranges). After the verify,
+  `output_rl_path` gets the .rl bytes as Step 4 says (a refused path answers as the write error: the plain
+  message in text format, the error object in JSON) and `perf_hints: true` runs T6's lint (`t6_lint`) on the
+  program and its source; the text format prints `OUTPUT_RL_PATH`, `RL_HEX_OMITTED` and `--- PERF_HINTS ---`
+  as Rust does. Goldens: `t2_perf` (165 requests from the oracle), `w_t2_orl` (27, files included) and
+  `hand_w_t2_orl` (paths out of the root and the other refusals, by hand). T2 is done.
   T6 partial (`selfhost/mcp/src/g_t6.rul`): argument checks in Rust's order (mode, output_rl_path,
   output_rul_path, emit_compact_rul, optimize, exactly one source), then the input: `rul_source` is
   verified as T3; `rl_hex` is decoded as `decode_hex_bounded` (524288 bytes) into T/r.rl and checked with
