@@ -20,7 +20,7 @@
 # changes nothing). The f64 arithmetic is the soft-float code of `tier0.rul` (copied, lines for
 # `fbitlen` .. `fcast`), so the bits are the IEEE round-to-nearest-even bits.
 #
-# Not yet: Ln, Exp, Fma, FilterCompact, Gather, ArenaSlice, and multi-core.
+# Not yet: Ln, Exp, Fma, FilterCompact, Gather, and multi-core.
 # Such a node is an error (exit 2) when it is live; a dead one is not run. ArenaMutate takes a
 # column value only: a constant value is exit 2 (the oracle fails on it, with no bits).
 
@@ -75,6 +75,7 @@ const OP_FLOOR = 0x1C
 const OP_CEIL = 0x1D
 const OP_ARENAMUTATE = 0x04
 const OP_ASSERTCONTRACT = 0x40
+const OP_ARENASLICE = 0x03
 const OP_SQRT = 0x1B
 # the default NaN of an invalid operation (sign set, quiet bit set)
 const F64_DEFAULT_NAN = -2251799813685248
@@ -1382,6 +1383,22 @@ If $isub
     %ph = 8
   End
 End
+$isas = CmpEq $op OP_ARENASLICE
+If $isas
+  $xa1 = Call t2::nt(%0, 1)
+  $xpa = Call t2::nt($xa1, 4)
+  $xoa = Call t2::nt($xa1, 0)
+  $xmk = Call t2::ismask($xoa)
+  $xmn = CmpEq $xmk 0
+  $xcol = CmpEq $xpa 2
+  $xok = MaskAnd $xcol $xmn
+  $xpp = Call t2::nt(%0, 5)
+  $xpos = CmpLt 0 $xpp
+  $xok2 = MaskAnd $xok $xpos
+  If $xok2
+    %ph = 2
+  End
+End
 $isac = CmpEq $op OP_ASSERTCONTRACT
 If $isac
   $aca1 = Call t2::nt(%0, 1)
@@ -1606,6 +1623,17 @@ If $islv
       _ = Call t2::nset($la, 3, 1)
     End
   End
+  $lisas = CmpEq $lop OP_ARENASLICE
+  If $lisas
+    $lkas = CmpLt $la %i
+    $lbas = MaskNot $lkas
+    If $lbas
+      %st = 1
+    End
+    If $lkas
+      _ = Call t2::nset($la, 3, 1)
+    End
+  End
   $lisac = CmpEq $lop OP_ASSERTCONTRACT
   If $lisac
     $lkac = CmpLt $la %i
@@ -1676,6 +1704,37 @@ If $pislv
       If $pnls
         _ = Call t2::gset(1, $pcnt)
         _ = Call t2::gset(8, 1)
+      End
+    End
+    $pasl = CmpEq $pop1 OP_ARENASLICE
+    If $pasl
+      $aspi = Call t2::nt(%i, 5)
+      $aspi1 = Sub $aspi 1
+      $asp16 = Shl $aspi1 4
+      $aspb = Call t2::gget(15)
+      $asrec = Add $aspb $asp16
+      $asra4 = Add $asrec 4
+      $aslo = Call t2::in32($asra4)
+      $asra8 = Add $asrec 8
+      $ashi = Call t2::in32($asra8)
+      $asfl = Call t2::gget(14)
+      $asset = CmpEq $asfl 1
+      $asgl = Call t2::gget(12)
+      $asgh = Call t2::gget(13)
+      $aseqa = CmpEq $asgl $aslo
+      $aseqb = CmpEq $asgh $ashi
+      $aseq = MaskAnd $aseqa $aseqb
+      $asne = MaskNot $aseq
+      $asbad = MaskAnd $asset $asne
+      If $asbad
+        _ = Call t2::unsup($pop1, %i)
+        %st = 2
+      End
+      $asns = MaskNot $asset
+      If $asns
+        _ = Call t2::gset(12, $aslo)
+        _ = Call t2::gset(13, $ashi)
+        _ = Call t2::gset(14, 1)
       End
     End
     $pis8 = CmpEq $pph 8
@@ -1752,6 +1811,19 @@ If $fcond
   If $fokm
     %fast = 1
   End
+End
+# the domain: the window of the ArenaSlice nodes (global 12 start, 13 end, 14 set), else the whole
+# arena; the zone skip is off on a window (its tiles are not aligned to the window)
+$pfl = Call t2::gget(14)
+$pfl0 = CmpEq $pfl 0
+If $pfl0
+  _ = Call t2::gset(12, 0)
+  $pal = Call t2::gget(1)
+  _ = Call t2::gset(13, $pal)
+End
+$pfl1 = CmpEq $pfl 1
+If $pfl1
+  %pz = 0
 End
 _ = Call t2::gset(7, %nred)
 _ = Call t2::gset(4, %pz)
@@ -2210,6 +2282,10 @@ $eo18 = CmpEq %1 OP_ASSERTCONTRACT
 If $eo18
   %r = Add $exa 0
 End
+$eo19 = CmpEq %1 OP_ARENASLICE
+If $eo19
+  %r = Add $exa 0
+End
 $erv = Add %r 0
 $ead0 = Shl %0 10
 $ead = Add $ead0 %j
@@ -2408,10 +2484,10 @@ local %sk = 3
 local %i = 4
 local %ea = 5
 _ = Call t2::redinit(0)
-%t = 0
+%t = Call t2::gget(12)
 Block
 Loop
-$tL = Call t2::gget(1)
+$tL = Call t2::gget(13)
 $tmore = CmpLt %t $tL
 $tstop = MaskNot $tmore
 BrIf $tstop 1
@@ -2766,6 +2842,8 @@ _ = Call t2::gset(0, %nn)
 _ = Call t2::gset(2, %na)
 _ = Call t2::gset(3, %out)
 _ = Call t2::gset(6, %nodes)
+$pbase = Add 64 $pa
+_ = Call t2::gset(15, $pbase)
 %i = 0
 Block
 Loop
@@ -2804,6 +2882,13 @@ If $isai
   $abase = RegionLoad i64x1 7 $a4
   $nf5 = Add $ni 5
   RegionStore i64x1 6 $nf5 $abase
+End
+$isas2 = CmpEq $iop OP_ARENASLICE
+If $isas2
+  $pidxa = Add $irec 3
+  $pidx = Call t2::in8($pidxa)
+  $nf5b = Add $ni 5
+  RegionStore i64x1 6 $nf5b $pidx
 End
 %i = Add %i 1
 Br 0
