@@ -4,19 +4,21 @@
 #
 # Ported (see selfhost/issue/README.md): argument parsing, help, validation, the git origin
 # lookup, secret and home-path redaction, the preview with the `gh issue list` duplicate check,
-# the submit gates and `gh issue create`, and the JSON / text output. git and gh run through the C
-# library's system() (part 70_proc.rul). Not ported: `--file` reproducers (they need the verifier
+# the submit gates and `gh issue create`, and the JSON / text output. git and gh run with fork(2)
+# and execvp(3), never through a shell (part 70_proc.rul). Not ported: `--file` reproducers (they need the verifier
 # and the transpiler).
 #
 # Regions: slot 0 = heap (u8): argv copies and every derived string, bump-allocated.
 #          slot 1 = stdout/stderr buffer (u8).
 #          slot 2 = globals (i64 words, see the G_* constants).
-#          slot 3 = a shell command line or a file path (u8), see 70_proc.rul.
+#          slot 3 = the argument strings of a git or gh run, and a path area from PATHO (u8), see
+#                   70_proc.rul.
 
 const OUT_CAP = 8192
 const HEAP_CAP = 4194304
 const GW = 4096
 const CMD_CAP = 65536
+const PATHO = 61440
 
 # global word indexes (region 2)
 const G_OUTLEN = 0
@@ -59,9 +61,26 @@ const E_CAT = 6
 const E_FP = 7
 
 cap STDIO|FS_READ|FS_WRITE|FFI|DIVERGE
-ffi 0 lib="libc.so.6" sym="system" params=ptr_nul ret=i64
+ffi 0 lib="libc.so.6" sym="fork" params= ret=i64
 ffi 1 lib="libc.so.6" sym="getpid" params= ret=i64
 ffi 2 lib="libc.so.6" sym="mkdir" params=ptr_nul,i64 ret=i64
+ffi 3 lib="libc.so.6" sym="execvp" params=ptr_nul,ptr_mut ret=i64
+ffi 4 lib="libc.so.6" sym="dup2" params=i64,i64 ret=i64
+ffi 5 lib="libc.so.6" sym="chdir" params=ptr_nul ret=i64
+ffi 6 lib="libc.so.6" sym="_exit" params=i64 ret=void
+ffi 7 lib="libc.so.6" sym="waitpid" params=i64,ptr_mut,i64 ret=i64
+ffi 8 lib="libc.so.6" sym="pipe2" params=ptr_mut,i64 ret=i64
+ffi 9 lib="libc.so.6" sym="__errno_location" params= ret=i64
+ffi 10 lib="libc.so.6" sym="write" params=i64,i64,i64 ret=i64
+ffi 11 lib="libc.so.6" sym="memchr" params=ptr_ro,i64,i64 ret=i64
+ffi 12 lib="libc.so.6" sym="strerror" params=i64 ret=i64
+ffi 13 lib="libc.so.6" sym="strlen" params=i64 ret=i64
+ffi 14 lib="libc.so.6" sym="memcpy" params=ptr_mut,i64,i64 ret=i64
+ffi 15 lib="libc.so.6" sym="unlink" params=ptr_nul ret=i64
+ffi 16 lib="libc.so.6" sym="rmdir" params=ptr_nul ret=i64
+ffi 17 lib="libc.so.6" sym="open" params=ptr_nul,i64,i64 ret=i64
+ffi 18 lib="libc.so.6" sym="close" params=i64 ret=i64
+ffi 19 lib="libc.so.6" sym="read" params=i64,ptr_mut,i64 ret=i64
 default fg=0 pol=l1
 
 proof 1 rule=region_decl target=0 lo=HEAP_CAP hi=HEAP_CAP witness=u8:plain

@@ -4,19 +4,21 @@
 #
 # Ported (see selfhost/issue/README.md): argument parsing, help, validation, the git origin
 # lookup, secret and home-path redaction, the preview with the `gh issue list` duplicate check,
-# the submit gates and `gh issue create`, and the JSON / text output. git and gh run through the C
-# library's system() (part 70_proc.rul). Not ported: `--file` reproducers (they need the verifier
+# the submit gates and `gh issue create`, and the JSON / text output. git and gh run with fork(2)
+# and execvp(3), never through a shell (part 70_proc.rul). Not ported: `--file` reproducers (they need the verifier
 # and the transpiler).
 #
 # Regions: slot 0 = heap (u8): argv copies and every derived string, bump-allocated.
 #          slot 1 = stdout/stderr buffer (u8).
 #          slot 2 = globals (i64 words, see the G_* constants).
-#          slot 3 = a shell command line or a file path (u8), see 70_proc.rul.
+#          slot 3 = the argument strings of a git or gh run, and a path area from PATHO (u8), see
+#                   70_proc.rul.
 
 const OUT_CAP = 8192
 const HEAP_CAP = 4194304
 const GW = 4096
 const CMD_CAP = 65536
+const PATHO = 61440
 
 # global word indexes (region 2)
 const G_OUTLEN = 0
@@ -59,9 +61,26 @@ const E_CAT = 6
 const E_FP = 7
 
 cap STDIO|FS_READ|FS_WRITE|FFI|DIVERGE
-ffi 0 lib="libc.so.6" sym="system" params=ptr_nul ret=i64
+ffi 0 lib="libc.so.6" sym="fork" params= ret=i64
 ffi 1 lib="libc.so.6" sym="getpid" params= ret=i64
 ffi 2 lib="libc.so.6" sym="mkdir" params=ptr_nul,i64 ret=i64
+ffi 3 lib="libc.so.6" sym="execvp" params=ptr_nul,ptr_mut ret=i64
+ffi 4 lib="libc.so.6" sym="dup2" params=i64,i64 ret=i64
+ffi 5 lib="libc.so.6" sym="chdir" params=ptr_nul ret=i64
+ffi 6 lib="libc.so.6" sym="_exit" params=i64 ret=void
+ffi 7 lib="libc.so.6" sym="waitpid" params=i64,ptr_mut,i64 ret=i64
+ffi 8 lib="libc.so.6" sym="pipe2" params=ptr_mut,i64 ret=i64
+ffi 9 lib="libc.so.6" sym="__errno_location" params= ret=i64
+ffi 10 lib="libc.so.6" sym="write" params=i64,i64,i64 ret=i64
+ffi 11 lib="libc.so.6" sym="memchr" params=ptr_ro,i64,i64 ret=i64
+ffi 12 lib="libc.so.6" sym="strerror" params=i64 ret=i64
+ffi 13 lib="libc.so.6" sym="strlen" params=i64 ret=i64
+ffi 14 lib="libc.so.6" sym="memcpy" params=ptr_mut,i64,i64 ret=i64
+ffi 15 lib="libc.so.6" sym="unlink" params=ptr_nul ret=i64
+ffi 16 lib="libc.so.6" sym="rmdir" params=ptr_nul ret=i64
+ffi 17 lib="libc.so.6" sym="open" params=ptr_nul,i64,i64 ret=i64
+ffi 18 lib="libc.so.6" sym="close" params=i64 ret=i64
+ffi 19 lib="libc.so.6" sym="read" params=i64,ptr_mut,i64 ret=i64
 default fg=0 pol=l1
 
 proof 1 rule=region_decl target=0 lo=HEAP_CAP hi=HEAP_CAP witness=u8:plain
@@ -191,65 +210,75 @@ export func rl::c_reset 118
 export func rl::c_byte 119
 export func rl::c_const 120
 export func rl::c_heap 121
-export func rl::c_q 122
-export func rl::c_qconst 123
-export func rl::c_qheap 124
-export func rl::c_run 125
-export func rl::t_name 126
-export func rl::c_t 127
-export func rl::c_tfile 128
-export func rl::t_remove 129
-export func rl::pr_begin 130
-export func rl::pr_body 131
-export func rl::pr_prog 132
-export func rl::pr_arg 133
-export func rl::rd_file 134
-export func rl::lossy 135
-export func rl::rd_text 136
-export func rl::pr_status 137
-export func rl::pr_exec 138
-export func rl::pr_spawn_err 139
-export func rl::pr_exit_err 140
-export func rl::pre_ci 141
-export func rl::rfind_byte 142
-export func rl::repo_errk 143
-export func rl::repo_err3 144
-export func rl::err_host 145
-export func rl::host_port 146
-export func rl::parse_remote 147
-export func rl::redact_err 148
-export func rl::resolve_origin 149
-export func rl::skip_ws 150
-export func rl::hb 151
-export func rl::app_cp 152
-export func rl::hexv 153
-export func rl::hex4 154
-export func rl::jstr 155
-export func rl::jobj 156
-export func rl::jfield 157
-export func rl::jfield_str 158
-export func rl::jfield_num 159
-export func rl::cmp_hc 160
-export func rl::gh_msg 161
-export func rl::gh_msgk 162
-export func rl::gh_parse 163
-export func rl::gh_run_fail 164
-export func rl::gh_list 165
-export func rl::gh_create 166
-export func rl::dup_word 167
-export func rl::dup_load 168
-export func rl::put_dup_field 169
-export func rl::put_dups_json 170
-export func rl::put_dup_text 171
-export func rl::put_g 172
-export func rl::put_gj 173
-export func rl::emit_preview 174
-export func rl::emit_created 175
-export func rl::preview 176
-export func rl::redact_err_g 177
-export func rl::submit_err 178
-export func rl::submit 179
-export func rl::main 180
+export func rl::p_byte 122
+export func rl::p_heap 123
+export func rl::p_const 124
+export func rl::t_name 125
+export func rl::p_file 126
+export func rl::f_unlink 127
+export func rl::f_rmdir 128
+export func rl::f_chdir 129
+export func rl::f_mkdir 130
+export func rl::f_open 131
+export func rl::f_ropen 132
+export func rl::f_close 133
+export func rl::t_remove 134
+export func rl::pr_begin 135
+export func rl::pr_body 136
+export func rl::a_start 137
+export func rl::pr_prog 138
+export func rl::pr_arg 139
+export func rl::rd_file 140
+export func rl::lossy 141
+export func rl::rd_text 142
+export func rl::child_fail 143
+export func rl::child_fd 144
+export func rl::pr_child 145
+export func rl::pr_run 146
+export func rl::pr_exec 147
+export func rl::app_strerror 148
+export func rl::pr_spawn_err 149
+export func rl::pr_exit_err 150
+export func rl::pre_ci 151
+export func rl::rfind_byte 152
+export func rl::repo_errk 153
+export func rl::repo_err3 154
+export func rl::err_host 155
+export func rl::host_port 156
+export func rl::parse_remote 157
+export func rl::redact_err 158
+export func rl::resolve_origin 159
+export func rl::skip_ws 160
+export func rl::hb 161
+export func rl::app_cp 162
+export func rl::hexv 163
+export func rl::hex4 164
+export func rl::jstr 165
+export func rl::jobj 166
+export func rl::jfield 167
+export func rl::jfield_str 168
+export func rl::jfield_num 169
+export func rl::cmp_hc 170
+export func rl::gh_msg 171
+export func rl::gh_msgk 172
+export func rl::gh_parse 173
+export func rl::gh_run_fail 174
+export func rl::gh_list 175
+export func rl::gh_create 176
+export func rl::dup_word 177
+export func rl::dup_load 178
+export func rl::put_dup_field 179
+export func rl::put_dups_json 180
+export func rl::put_dup_text 181
+export func rl::put_g 182
+export func rl::put_gj 183
+export func rl::emit_preview 184
+export func rl::emit_created 185
+export func rl::preview 186
+export func rl::redact_err_g 187
+export func rl::submit_err 188
+export func rl::submit 189
+export func rl::main 190
 proof 5 rule=func_sig target=rl::putc lo=1 hi=i64 witness=i64
 proof 6 rule=func_sig target=rl::flush lo=0 hi=0 witness=i64
 proof 7 rule=func_sig target=rl::to_fd lo=1 hi=i64 witness=i64
@@ -372,65 +401,75 @@ proof 123 rule=func_sig target=rl::c_reset lo=0 hi=0 witness=i64
 proof 124 rule=func_sig target=rl::c_byte lo=1 hi=i64 witness=i64
 proof 125 rule=func_sig target=rl::c_const lo=2 hi=i64,i64 witness=i64
 proof 126 rule=func_sig target=rl::c_heap lo=2 hi=i64,i64 witness=i64
-proof 127 rule=func_sig target=rl::c_q lo=1 hi=i64 witness=i64
-proof 128 rule=func_sig target=rl::c_qconst lo=2 hi=i64,i64 witness=i64
-proof 129 rule=func_sig target=rl::c_qheap lo=2 hi=i64,i64 witness=i64
-proof 130 rule=func_sig target=rl::c_run lo=0 hi=0 witness=i64
-proof 131 rule=func_sig target=rl::t_name lo=0 hi=0 witness=i64
-proof 132 rule=func_sig target=rl::c_t lo=0 hi=0 witness=i64
-proof 133 rule=func_sig target=rl::c_tfile lo=1 hi=i64 witness=i64
-proof 134 rule=func_sig target=rl::t_remove lo=0 hi=0 witness=i64
-proof 135 rule=func_sig target=rl::pr_begin lo=2 hi=i64,i64 witness=i64
-proof 136 rule=func_sig target=rl::pr_body lo=2 hi=i64,i64 witness=i64
-proof 137 rule=func_sig target=rl::pr_prog lo=2 hi=i64,i64 witness=i64
-proof 138 rule=func_sig target=rl::pr_arg lo=4 hi=i64,i64,i64,i64 witness=i64
-proof 139 rule=func_sig target=rl::rd_file lo=1 hi=i64 witness=i64
-proof 140 rule=func_sig target=rl::lossy lo=2 hi=i64,i64 witness=i64
-proof 141 rule=func_sig target=rl::rd_text lo=1 hi=i64 witness=i64
-proof 142 rule=func_sig target=rl::pr_status lo=0 hi=0 witness=i64
-proof 143 rule=func_sig target=rl::pr_exec lo=0 hi=0 witness=i64
-proof 144 rule=func_sig target=rl::pr_spawn_err lo=0 hi=0 witness=i64
-proof 145 rule=func_sig target=rl::pr_exit_err lo=2 hi=i64,i64 witness=i64
-proof 146 rule=func_sig target=rl::pre_ci lo=4 hi=i64,i64,i64,i64 witness=i64
-proof 147 rule=func_sig target=rl::rfind_byte lo=3 hi=i64,i64,i64 witness=i64
-proof 148 rule=func_sig target=rl::repo_errk lo=2 hi=i64,i64 witness=i64
-proof 149 rule=func_sig target=rl::repo_err3 lo=4 hi=i64,i64,i64,i64 witness=i64
-proof 150 rule=func_sig target=rl::err_host lo=2 hi=i64,i64 witness=i64
-proof 151 rule=func_sig target=rl::host_port lo=3 hi=i64,i64,i64 witness=i64
-proof 152 rule=func_sig target=rl::parse_remote lo=2 hi=i64,i64 witness=i64
-proof 153 rule=func_sig target=rl::redact_err lo=0 hi=0 witness=i64
-proof 154 rule=func_sig target=rl::resolve_origin lo=0 hi=0 witness=i64
-proof 155 rule=func_sig target=rl::skip_ws lo=2 hi=i64,i64 witness=i64
-proof 156 rule=func_sig target=rl::hb lo=2 hi=i64,i64 witness=i64
-proof 157 rule=func_sig target=rl::app_cp lo=1 hi=i64 witness=i64
-proof 158 rule=func_sig target=rl::hexv lo=1 hi=i64 witness=i64
-proof 159 rule=func_sig target=rl::hex4 lo=2 hi=i64,i64 witness=i64
-proof 160 rule=func_sig target=rl::jstr lo=2 hi=i64,i64 witness=i64
-proof 161 rule=func_sig target=rl::jobj lo=2 hi=i64,i64 witness=i64
-proof 162 rule=func_sig target=rl::jfield lo=4 hi=i64,i64,i64,i64 witness=i64
-proof 163 rule=func_sig target=rl::jfield_str lo=4 hi=i64,i64,i64,i64 witness=i64
-proof 164 rule=func_sig target=rl::jfield_num lo=2 hi=i64,i64 witness=i64
-proof 165 rule=func_sig target=rl::cmp_hc lo=3 hi=i64,i64,i64 witness=i64
-proof 166 rule=func_sig target=rl::gh_msg lo=1 hi=i64 witness=i64
-proof 167 rule=func_sig target=rl::gh_msgk lo=2 hi=i64,i64 witness=i64
-proof 168 rule=func_sig target=rl::gh_parse lo=2 hi=i64,i64 witness=i64
-proof 169 rule=func_sig target=rl::gh_run_fail lo=2 hi=i64,i64 witness=i64
-proof 170 rule=func_sig target=rl::gh_list lo=0 hi=0 witness=i64
-proof 171 rule=func_sig target=rl::gh_create lo=0 hi=0 witness=i64
-proof 172 rule=func_sig target=rl::dup_word lo=2 hi=i64,i64 witness=i64
-proof 173 rule=func_sig target=rl::dup_load lo=2 hi=i64,i64 witness=i64
-proof 174 rule=func_sig target=rl::put_dup_field lo=3 hi=i64,i64,i64 witness=i64
-proof 175 rule=func_sig target=rl::put_dups_json lo=0 hi=0 witness=i64
-proof 176 rule=func_sig target=rl::put_dup_text lo=3 hi=i64,i64,i64 witness=i64
-proof 177 rule=func_sig target=rl::put_g lo=1 hi=i64 witness=i64
-proof 178 rule=func_sig target=rl::put_gj lo=1 hi=i64 witness=i64
-proof 179 rule=func_sig target=rl::emit_preview lo=0 hi=0 witness=i64
-proof 180 rule=func_sig target=rl::emit_created lo=0 hi=0 witness=i64
-proof 181 rule=func_sig target=rl::preview lo=0 hi=0 witness=i64
-proof 182 rule=func_sig target=rl::redact_err_g lo=0 hi=0 witness=i64
-proof 183 rule=func_sig target=rl::submit_err lo=4 hi=i64,i64,i64,i64 witness=i64
-proof 184 rule=func_sig target=rl::submit lo=0 hi=0 witness=i64
-proof 185 rule=func_sig target=rl::main lo=0 hi=0 witness=i64
+proof 127 rule=func_sig target=rl::p_byte lo=1 hi=i64 witness=i64
+proof 128 rule=func_sig target=rl::p_heap lo=2 hi=i64,i64 witness=i64
+proof 129 rule=func_sig target=rl::p_const lo=2 hi=i64,i64 witness=i64
+proof 130 rule=func_sig target=rl::t_name lo=0 hi=0 witness=i64
+proof 131 rule=func_sig target=rl::p_file lo=1 hi=i64 witness=i64
+proof 132 rule=func_sig target=rl::f_unlink lo=1 hi=i64 witness=i64
+proof 133 rule=func_sig target=rl::f_rmdir lo=1 hi=i64 witness=i64
+proof 134 rule=func_sig target=rl::f_chdir lo=1 hi=i64 witness=i64
+proof 135 rule=func_sig target=rl::f_mkdir lo=1 hi=i64 witness=i64
+proof 136 rule=func_sig target=rl::f_open lo=2 hi=i64,i64 witness=i64
+proof 137 rule=func_sig target=rl::f_ropen lo=2 hi=i64,i64 witness=i64
+proof 138 rule=func_sig target=rl::f_close lo=1 hi=i64 witness=i64
+proof 139 rule=func_sig target=rl::t_remove lo=0 hi=0 witness=i64
+proof 140 rule=func_sig target=rl::pr_begin lo=2 hi=i64,i64 witness=i64
+proof 141 rule=func_sig target=rl::pr_body lo=2 hi=i64,i64 witness=i64
+proof 142 rule=func_sig target=rl::a_start lo=0 hi=0 witness=i64
+proof 143 rule=func_sig target=rl::pr_prog lo=2 hi=i64,i64 witness=i64
+proof 144 rule=func_sig target=rl::pr_arg lo=4 hi=i64,i64,i64,i64 witness=i64
+proof 145 rule=func_sig target=rl::rd_file lo=1 hi=i64 witness=i64
+proof 146 rule=func_sig target=rl::lossy lo=2 hi=i64,i64 witness=i64
+proof 147 rule=func_sig target=rl::rd_text lo=1 hi=i64 witness=i64
+proof 148 rule=func_sig target=rl::child_fail lo=1 hi=i64 witness=i64
+proof 149 rule=func_sig target=rl::child_fd lo=3 hi=i64,i64,i64 witness=i64
+proof 150 rule=func_sig target=rl::pr_child lo=1 hi=i64 witness=i64
+proof 151 rule=func_sig target=rl::pr_run lo=0 hi=0 witness=i64
+proof 152 rule=func_sig target=rl::pr_exec lo=0 hi=0 witness=i64
+proof 153 rule=func_sig target=rl::app_strerror lo=1 hi=i64 witness=i64
+proof 154 rule=func_sig target=rl::pr_spawn_err lo=0 hi=0 witness=i64
+proof 155 rule=func_sig target=rl::pr_exit_err lo=2 hi=i64,i64 witness=i64
+proof 156 rule=func_sig target=rl::pre_ci lo=4 hi=i64,i64,i64,i64 witness=i64
+proof 157 rule=func_sig target=rl::rfind_byte lo=3 hi=i64,i64,i64 witness=i64
+proof 158 rule=func_sig target=rl::repo_errk lo=2 hi=i64,i64 witness=i64
+proof 159 rule=func_sig target=rl::repo_err3 lo=4 hi=i64,i64,i64,i64 witness=i64
+proof 160 rule=func_sig target=rl::err_host lo=2 hi=i64,i64 witness=i64
+proof 161 rule=func_sig target=rl::host_port lo=3 hi=i64,i64,i64 witness=i64
+proof 162 rule=func_sig target=rl::parse_remote lo=2 hi=i64,i64 witness=i64
+proof 163 rule=func_sig target=rl::redact_err lo=0 hi=0 witness=i64
+proof 164 rule=func_sig target=rl::resolve_origin lo=0 hi=0 witness=i64
+proof 165 rule=func_sig target=rl::skip_ws lo=2 hi=i64,i64 witness=i64
+proof 166 rule=func_sig target=rl::hb lo=2 hi=i64,i64 witness=i64
+proof 167 rule=func_sig target=rl::app_cp lo=1 hi=i64 witness=i64
+proof 168 rule=func_sig target=rl::hexv lo=1 hi=i64 witness=i64
+proof 169 rule=func_sig target=rl::hex4 lo=2 hi=i64,i64 witness=i64
+proof 170 rule=func_sig target=rl::jstr lo=2 hi=i64,i64 witness=i64
+proof 171 rule=func_sig target=rl::jobj lo=2 hi=i64,i64 witness=i64
+proof 172 rule=func_sig target=rl::jfield lo=4 hi=i64,i64,i64,i64 witness=i64
+proof 173 rule=func_sig target=rl::jfield_str lo=4 hi=i64,i64,i64,i64 witness=i64
+proof 174 rule=func_sig target=rl::jfield_num lo=2 hi=i64,i64 witness=i64
+proof 175 rule=func_sig target=rl::cmp_hc lo=3 hi=i64,i64,i64 witness=i64
+proof 176 rule=func_sig target=rl::gh_msg lo=1 hi=i64 witness=i64
+proof 177 rule=func_sig target=rl::gh_msgk lo=2 hi=i64,i64 witness=i64
+proof 178 rule=func_sig target=rl::gh_parse lo=2 hi=i64,i64 witness=i64
+proof 179 rule=func_sig target=rl::gh_run_fail lo=2 hi=i64,i64 witness=i64
+proof 180 rule=func_sig target=rl::gh_list lo=0 hi=0 witness=i64
+proof 181 rule=func_sig target=rl::gh_create lo=0 hi=0 witness=i64
+proof 182 rule=func_sig target=rl::dup_word lo=2 hi=i64,i64 witness=i64
+proof 183 rule=func_sig target=rl::dup_load lo=2 hi=i64,i64 witness=i64
+proof 184 rule=func_sig target=rl::put_dup_field lo=3 hi=i64,i64,i64 witness=i64
+proof 185 rule=func_sig target=rl::put_dups_json lo=0 hi=0 witness=i64
+proof 186 rule=func_sig target=rl::put_dup_text lo=3 hi=i64,i64,i64 witness=i64
+proof 187 rule=func_sig target=rl::put_g lo=1 hi=i64 witness=i64
+proof 188 rule=func_sig target=rl::put_gj lo=1 hi=i64 witness=i64
+proof 189 rule=func_sig target=rl::emit_preview lo=0 hi=0 witness=i64
+proof 190 rule=func_sig target=rl::emit_created lo=0 hi=0 witness=i64
+proof 191 rule=func_sig target=rl::preview lo=0 hi=0 witness=i64
+proof 192 rule=func_sig target=rl::redact_err_g lo=0 hi=0 witness=i64
+proof 193 rule=func_sig target=rl::submit_err lo=4 hi=i64,i64,i64,i64 witness=i64
+proof 194 rule=func_sig target=rl::submit lo=0 hi=0 witness=i64
+proof 195 rule=func_sig target=rl::main lo=0 hi=0 witness=i64
 func_region_effect func=rl::putc slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::flush slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::to_fd slots=0..=3 pre=owned post=owned
@@ -553,23 +592,33 @@ func_region_effect func=rl::c_reset slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::c_byte slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::c_const slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::c_heap slots=0..=3 pre=owned post=owned
-func_region_effect func=rl::c_q slots=0..=3 pre=owned post=owned
-func_region_effect func=rl::c_qconst slots=0..=3 pre=owned post=owned
-func_region_effect func=rl::c_qheap slots=0..=3 pre=owned post=owned
-func_region_effect func=rl::c_run slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::p_byte slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::p_heap slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::p_const slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::t_name slots=0..=3 pre=owned post=owned
-func_region_effect func=rl::c_t slots=0..=3 pre=owned post=owned
-func_region_effect func=rl::c_tfile slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::p_file slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::f_unlink slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::f_rmdir slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::f_chdir slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::f_mkdir slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::f_open slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::f_ropen slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::f_close slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::t_remove slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::pr_begin slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::pr_body slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::a_start slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::pr_prog slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::pr_arg slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::rd_file slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::lossy slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::rd_text slots=0..=3 pre=owned post=owned
-func_region_effect func=rl::pr_status slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::child_fail slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::child_fd slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::pr_child slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::pr_run slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::pr_exec slots=0..=3 pre=owned post=owned
+func_region_effect func=rl::app_strerror slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::pr_spawn_err slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::pr_exit_err slots=0..=3 pre=owned post=owned
 func_region_effect func=rl::pre_ci slots=0..=3 pre=owned post=owned
@@ -760,24 +809,11 @@ data seg 0 {
   K_P_USERS = "/Users/"
   K_USERS = "Users"
   K_TMP = "/tmp/rul-ri-"
-  K_CMDLIM = "rul-selfhost: unsupported: a git or gh command line exceeds 64 KiB\n"
-  K_SH_RM = "rm -rf '"
-  K_SH_RM2 = "' 2>/dev/null"
-  K_SH_CD = "CDPATH= cd -- '"
-  K_SH_CD2 = "' 2>/dev/null || { echo c >'"
-  K_SH_CD3 = "/s'; exit 0; }; "
-  K_SH_IF = "exec 2>/dev/null; if command -v '"
-  K_SH_IF2 = "' >/dev/null 2>&1; then ( exec '"
-  K_SH_IN = " <'"
-  K_SH_IN2 = "/b' >'"
-  K_SH_NULL = " </dev/null >'"
-  K_SH_OUT = "/o' 2>'"
-  K_SH_ERR = "/e' ); echo $? >'"
-  K_SH_ELSE = "/s'; else echo n >'"
-  K_SH_FI = "/s'; fi"
+  K_CMDLIM = "rul-selfhost: unsupported: a git or gh command line exceeds 60 KiB or 18 arguments\n"
   K_SPAWN_A = "failed to spawn '"
-  K_SPAWN_B = "': No such file or directory (os error 2)"
-  K_SPAWN_C = "': Permission denied (os error 13)"
+  K_SPAWN_B = "': "
+  K_SPAWN_C = " (os error "
+  K_DEVNULL = "/dev/null"
   K_EXITED = " exited with status "
   K_SIGNAL = "signal"
   K_GH = "gh"
@@ -5285,35 +5321,35 @@ RegionStore i64x1 2 2132 $do
 $dl = RegionLoad i64x1 2 27
 RegionStore i64x1 2 2133 $dl
 End 0
-
 # ---------------------------------------------------------------- processes (git and gh)
-# Rust run_bounded_command, through the C library's system(). One run is:
+# Rust run_bounded_command without a shell (owner decision D-1, selfhost/design/mcp.md: argv is an
+# array, never a shell). One run is:
 #   1. pr_begin: remove and make a private directory T = /tmp/rul-ri-<pid> (mkdir(2), mode 0700,
 #      so a path that is already there makes the run fail instead of being followed);
 #   2. pr_body (optional): the stdin payload goes to the file T/b (O_CREAT|O_EXCL, mode 0600);
-#   3. pr_prog and pr_arg*: the command line, every word in single quotes;
-#   4. pr_exec: system() runs
-#        [CDPATH= cd -- 'DIR' 2>/dev/null || { echo c >'T/s'; exit 0; };]
-#        exec 2>/dev/null; if command -v 'PROG' >/dev/null 2>&1;
-#        then ( exec 'PROG' 'ARG'... <IN >'T/o' 2>'T/e' ); echo $? >'T/s'; else echo n >'T/s'; fi
-#      (the subshell and the shell's own stderr on /dev/null keep its "Killed" line out of T/e
-#      and out of our stderr)
-#      with IN = /dev/null or T/b, then reads T/s, the first 65536 bytes of T/o and T/e (decoded
-#      like String::from_utf8_lossy) and removes T.
-# Results: word 2222 = status (0..128 the exit code, -1 the program was not found, -2 cd failed,
-# -3 a signal stopped it: the shell reports 129..255), 2223/2224 stdout, 2225/2226 stderr.
-# Command and path bytes are built in region 3 (word 2220 = their length).
+#   3. pr_prog and pr_arg*: the argument strings, NUL-terminated, in region 3 from offset 0 (word
+#      2309 = their count, words 2310.. = their offsets, then their addresses for execvp);
+#   4. pr_exec: pipe2(O_CLOEXEC) and fork(2). The child opens T/b or /dev/null as stdin and T/o, T/e
+#      (O_CREAT|O_EXCL, 0600) as stdout and stderr, changes to the directory, and calls execvp(3),
+#      which searches PATH like Rust's Command. When a step fails the child writes errno to the
+#      pipe and calls _exit(127). The parent reads the pipe (end of file: the exec worked), reaps
+#      the child with waitpid(2), reads the first 65536 bytes of T/o and T/e (decoded like
+#      String::from_utf8_lossy) and removes T.
+# Results: word 2222 = status (0..255 the exit code, -1 the spawn failed with errno in word 2300,
+# -3 a signal stopped it), 2223/2224 stdout, 2225/2226 stderr.
+# Region 3 also holds a path area from PATHO (word 2221 = its length) for T and its files, the
+# directory and /dev/null. The address of region 3 comes from memchr(3) on its first byte.
 
-# c_reset(): empty the command buffer
+# c_reset(): empty the argument buffer
 Func rl::c_reset
 RegionStore i64x1 2 2220 0
 End 0
 
-# c_byte(b): append one byte to the command buffer (exit 2 with a message when it is full)
+# c_byte(b): append one byte to the argument buffer (exit 2 with a message when it is full)
 Func rl::c_byte
 local %b = 0
 $n = RegionLoad i64x1 2 2220
-$full = CmpLt 65530 $n
+$full = CmpLt 61430 $n
 If $full
   _ = Call rl::to_fd(2)
   _ = Call rl::puts_const(K_CMDLIM.off, K_CMDLIM.len)
@@ -5368,41 +5404,26 @@ End
 End
 End 0
 
-# c_q(b): append one byte inside a single-quoted shell word (' becomes '\'')
-Func rl::c_q
+# p_byte(b): append one byte to the path area (exit 2 with a message when it is full)
+Func rl::p_byte
 local %b = 0
-$isq = CmpEq %b 39
-If $isq
-  _ = Call rl::c_byte(39)
-  _ = Call rl::c_byte(92)
-  _ = Call rl::c_byte(39)
+$n = RegionLoad i64x1 2 2221
+$full = CmpLt 4090 $n
+If $full
+  _ = Call rl::to_fd(2)
+  _ = Call rl::puts_const(K_CMDLIM.off, K_CMDLIM.len)
+  _ = Call rl::flush()
+  SysExit 2
 End
-_ = Call rl::c_byte(%b)
+$at = Add PATHO $n
+$cb = Cast u8x1 %b
+RegionStore u8x1 3 $at $cb
+$n1 = Add $n 1
+RegionStore i64x1 2 2221 $n1
 End 0
 
-# c_qconst(off, len): constant data inside a single-quoted shell word
-Func rl::c_qconst
-local %off = 0
-local %len = 1
-local %i = 2
-%i = 0
-Block
-Loop
-$more = CmpLt %i %len
-$stop = MaskNot $more
-BrIf $stop 1
-$ix = Add %off %i
-$ch = ConstDataLoad u8x1 0 $ix
-$chi = Cast $ch
-_ = Call rl::c_q($chi)
-%i = Add %i 1
-Br 0
-End
-End
-End 0
-
-# c_qheap(off, len): heap bytes inside a single-quoted shell word
-Func rl::c_qheap
+# p_heap(off, len): append heap bytes to the path area
+Func rl::p_heap
 local %off = 0
 local %len = 1
 local %i = 2
@@ -5415,23 +5436,33 @@ BrIf $stop 1
 $ix = Add %off %i
 $ch = RegionLoad u8x1 0 $ix
 $chi = Cast $ch
-_ = Call rl::c_q($chi)
+_ = Call rl::p_byte($chi)
 %i = Add %i 1
 Br 0
 End
 End
 End 0
 
-# c_run(): run the command buffer with system(); returns its raw wait status
-Func rl::c_run
-_ = Call rl::c_byte(0)
-$n = RegionLoad i64x1 2 2220
-_ = RegionLease u8x1 3
-$z = Add 0 0
-$p = FfiBuf i64x1 a=3 b=ptr_nul c=$z d=$n
-$st = FfiCall i64x1 a=0 b=$p c=none d=none
-_ = RegionEndLease u8x1 3
-End $st
+# p_const(off, len): append constant data to the path area
+Func rl::p_const
+local %off = 0
+local %len = 1
+local %i = 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$ch = ConstDataLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call rl::p_byte($chi)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
 
 # t_name(): the private directory name /tmp/rul-ri-<pid> in the heap (words 2227, 2228), made once
 Func rl::t_name
@@ -5449,34 +5480,115 @@ RegionStore i64x1 2 2227 $s
 RegionStore i64x1 2 2228 $l
 End 0
 
-# c_t(): append the private directory name to the command buffer
-Func rl::c_t
+# p_file(name): the path area becomes T (name 0) or T/<name byte>, NUL-terminated; returns its
+# length without the NUL
+Func rl::p_file
+local %name = 0
+RegionStore i64x1 2 2221 0
 $to = RegionLoad i64x1 2 2227
 $tl = RegionLoad i64x1 2 2228
-_ = Call rl::c_heap($to, $tl)
-End 0
-
-# c_tfile(name): the command buffer becomes the path T/<name byte>; returns its length
-Func rl::c_tfile
-local %name = 0
-_ = Call rl::c_reset()
-_ = Call rl::c_t()
-_ = Call rl::c_byte(47)
-_ = Call rl::c_byte(%name)
-$n = RegionLoad i64x1 2 2220
+_ = Call rl::p_heap($to, $tl)
+$hn = CmpLt 0 %name
+If $hn
+  _ = Call rl::p_byte(47)
+  _ = Call rl::p_byte(%name)
+End
+$n = RegionLoad i64x1 2 2221
+_ = Call rl::p_byte(0)
 End $n
 
-# t_remove(): rm -rf the private directory
+# f_unlink(n): unlink(2) of the path area (n bytes before its NUL); returns its result
+Func rl::f_unlink
+local %n = 0
+$ln = Add %n 1
+_ = RegionLease u8x1 3
+$po = Add PATHO 0
+$p = FfiBuf i64x1 a=3 b=ptr_nul c=$po d=$ln
+$r = FfiCall i64x1 a=15 b=$p c=none d=none
+_ = RegionEndLease u8x1 3
+End $r
+
+# f_rmdir(n): rmdir(2) of the path area; returns its result
+Func rl::f_rmdir
+local %n = 0
+$ln = Add %n 1
+_ = RegionLease u8x1 3
+$po = Add PATHO 0
+$p = FfiBuf i64x1 a=3 b=ptr_nul c=$po d=$ln
+$r = FfiCall i64x1 a=16 b=$p c=none d=none
+_ = RegionEndLease u8x1 3
+End $r
+
+# f_chdir(n): chdir(2) to the path area; returns its result
+Func rl::f_chdir
+local %n = 0
+$ln = Add %n 1
+_ = RegionLease u8x1 3
+$po = Add PATHO 0
+$p = FfiBuf i64x1 a=3 b=ptr_nul c=$po d=$ln
+$r = FfiCall i64x1 a=5 b=$p c=none d=none
+_ = RegionEndLease u8x1 3
+End $r
+
+# f_mkdir(n): mkdir(2) of the path area with mode 0700; returns its result
+Func rl::f_mkdir
+local %n = 0
+$ln = Add %n 1
+_ = RegionLease u8x1 3
+$po = Add PATHO 0
+$mode = Add 448 0
+$p = FfiBuf i64x1 a=3 b=ptr_nul c=$po d=$ln
+$r = FfiCall i64x1 a=2 b=$p c=$mode d=none
+_ = RegionEndLease u8x1 3
+End $r
+
+# f_open(n, flags): open the path area (n bytes) with these flags and mode 0600; returns the fd
+Func rl::f_open
+local %n = 0
+local %fl = 1
+$z = Add PATHO 0
+$md = Add 384 0
+$dir = Add -100 0
+node $ca = CallArg i64x1 a=$z b=%n c=%fl d=$md
+node $fd = SysOpenAt i64x1 a=$dir b=3
+End $fd
+
+# f_ropen(n, flags): open(2) of the path area (n bytes) with these flags and mode 0600; returns the
+# raw descriptor (SysOpenAt gives a handle of the runtime's own, which dup2 cannot use)
+Func rl::f_ropen
+local %n = 0
+local %fl = 1
+$ln = Add %n 1
+$f = Add %fl 0
+$md = Add 384 0
+_ = RegionLease u8x1 3
+$po = Add PATHO 0
+$p = FfiBuf i64x1 a=3 b=ptr_nul c=$po d=$ln
+$r = FfiCall i64x1 a=17 b=$p c=$f d=$md
+_ = RegionEndLease u8x1 3
+End $r
+
+# f_close(fd): close(2) of a raw descriptor
+Func rl::f_close
+local %fd = 0
+$f = Add %fd 0
+$r = FfiCall i64x1 a=18 b=$f c=none d=none
+End $r
+
+# t_remove(): remove T/b, T/o, T/e and the directory T (each one only when it is there)
 Func rl::t_remove
-_ = Call rl::c_reset()
-_ = Call rl::c_const(K_SH_RM.off, K_SH_RM.len)
-_ = Call rl::c_t()
-_ = Call rl::c_const(K_SH_RM2.off, K_SH_RM2.len)
-_ = Call rl::c_run()
+$nb = Call rl::p_file(98)
+_ = Call rl::f_unlink($nb)
+$no = Call rl::p_file(111)
+_ = Call rl::f_unlink($no)
+$ne = Call rl::p_file(101)
+_ = Call rl::f_unlink($ne)
+$nt = Call rl::p_file(0)
+_ = Call rl::f_rmdir($nt)
 End 0
 
 # pr_begin(doff, dlen): start a run in directory heap[doff, doff+dlen) (dlen -1: the current one).
-# Makes the private directory; word 2235 = 1 when that failed (the run then reports "not found").
+# Makes the private directory; word 2235 = 1 when that failed (the run then reports errno 2).
 Func rl::pr_begin
 local %doff = 0
 local %dlen = 1
@@ -5486,16 +5598,8 @@ RegionStore i64x1 2 2234 0
 RegionStore i64x1 2 2235 0
 _ = Call rl::t_name()
 _ = Call rl::t_remove()
-_ = Call rl::c_reset()
-_ = Call rl::c_t()
-_ = Call rl::c_byte(0)
-$n = RegionLoad i64x1 2 2220
-_ = RegionLease u8x1 3
-$z = Add 0 0
-$mode = Add 448 0
-$p = FfiBuf i64x1 a=3 b=ptr_nul c=$z d=$n
-$r = FfiCall i64x1 a=2 b=$p c=$mode d=none
-_ = RegionEndLease u8x1 3
+$n = Call rl::p_file(0)
+$r = Call rl::f_mkdir($n)
 $bad = CmpLt $r 0
 If $bad
   RegionStore i64x1 2 2235 1
@@ -5513,13 +5617,8 @@ $fm = CmpEq $failed 1
 If $fm
   Return 0
 End
-$pl = Call rl::c_tfile(98)
-$z = Add 0 0
-$fl = Add 193 0
-$md = Add 384 0
-$dir = Add -100 0
-node $ca = CallArg i64x1 a=$z b=$pl c=$fl d=$md
-node $fd = SysOpenAt i64x1 a=$dir b=3
+$pl = Call rl::p_file(98)
+$fd = Call rl::f_open($pl, 193)
 $bad = CmpLt $fd 0
 If $bad
   RegionStore i64x1 2 2235 1
@@ -5547,42 +5646,47 @@ _ = SysClose $fd
 RegionStore i64x1 2 2234 1
 End 0
 
-# pr_prog(koff, klen): start the command line of program constant [koff, koff+klen)
+# a_start(): start the next argument string at the end of the argument buffer (at most 18)
+Func rl::a_start
+$k = RegionLoad i64x1 2 2309
+$full = CmpLt 17 $k
+If $full
+  _ = Call rl::to_fd(2)
+  _ = Call rl::puts_const(K_CMDLIM.off, K_CMDLIM.len)
+  _ = Call rl::flush()
+  SysExit 2
+End
+$w = Add 2310 $k
+$o = RegionLoad i64x1 2 2220
+RegionStore i64x1 2 $w $o
+$k1 = Add $k 1
+RegionStore i64x1 2 2309 $k1
+End 0
+
+# pr_prog(koff, klen): start the argument list with the program constant [koff, koff+klen)
 Func rl::pr_prog
 local %ko = 0
 local %kl = 1
 RegionStore i64x1 2 2230 %ko
 RegionStore i64x1 2 2231 %kl
 _ = Call rl::c_reset()
-$dl = RegionLoad i64x1 2 2233
-$hasdir = CmpLt -1 $dl
-If $hasdir
-  _ = Call rl::c_const(K_SH_CD.off, K_SH_CD.len)
-  $do = RegionLoad i64x1 2 2232
-  _ = Call rl::c_qheap($do, $dl)
-  _ = Call rl::c_const(K_SH_CD2.off, K_SH_CD2.len)
-  _ = Call rl::c_t()
-  _ = Call rl::c_const(K_SH_CD3.off, K_SH_CD3.len)
-End
-_ = Call rl::c_const(K_SH_IF.off, K_SH_IF.len)
-_ = Call rl::c_qconst(%ko, %kl)
-_ = Call rl::c_const(K_SH_IF2.off, K_SH_IF2.len)
-_ = Call rl::c_qconst(%ko, %kl)
-_ = Call rl::c_byte(39)
+RegionStore i64x1 2 2309 0
+_ = Call rl::a_start()
+_ = Call rl::c_const(%ko, %kl)
+_ = Call rl::c_byte(0)
 End 0
 
-# pr_arg(koff, klen, off, len): one argument word, constant [koff, koff+klen) then heap
-# [off, off+len) (len 0 for none)
+# pr_arg(koff, klen, off, len): one argument, constant [koff, koff+klen) then heap [off, off+len)
+# (len 0 for none)
 Func rl::pr_arg
 local %ko = 0
 local %kl = 1
 local %off = 2
 local %len = 3
-_ = Call rl::c_byte(32)
-_ = Call rl::c_byte(39)
-_ = Call rl::c_qconst(%ko, %kl)
-_ = Call rl::c_qheap(%off, %len)
-_ = Call rl::c_byte(39)
+_ = Call rl::a_start()
+_ = Call rl::c_const(%ko, %kl)
+_ = Call rl::c_heap(%off, %len)
+_ = Call rl::c_byte(0)
 End 0
 
 # rd_file(name): the first 65536 bytes of T/<name byte>, raw, appended to the heap; returns their
@@ -5592,8 +5696,8 @@ local %name = 0
 local %n = 1
 local %r = 2
 local %st = 3
-$pl = Call rl::c_tfile(%name)
-$z = Add 0 0
+$pl = Call rl::p_file(%name)
+$z = Add PATHO 0
 $fl = Add 0 0
 $md = Add 0 0
 $dir = Add -100 0
@@ -5777,88 +5881,244 @@ RegionStore i64x1 2 120 $s
 RegionStore i64x1 2 121 $l
 End 0
 
-# pr_status(): the status recorded in T/s (see the top of this part)
-Func rl::pr_status
-local %n = 0
-local %o = 1
-local %i = 2
-local %v = 3
-local %r = 4
-%n = Call rl::rd_file(115)
-%r = -1
-$has = CmpLt 0 %n
-If $has
-  %o = RegionLoad i64x1 2 120
-  $b0 = RegionLoad u8x1 0 %o
-  $b0i = Cast $b0
-  $isc = CmpEq $b0i 99
-  If $isc
-    %r = -2
-  End
-  $lo = CmpLt 47 $b0i
-  $hi = CmpLt $b0i 58
-  $dg = MaskAnd $lo $hi
-  If $dg
-    %v = 0
-    %i = 0
-    Block
-    Loop
-    $more = CmpLt %i %n
-    $stop = MaskNot $more
-    BrIf $stop 1
-    $p = Add %o %i
-    $b = RegionLoad u8x1 0 $p
-    $bi = Cast $b
-    $l2 = CmpLt 47 $bi
-    $h2 = CmpLt $bi 58
-    $d2 = MaskAnd $l2 $h2
-    $nd = MaskNot $d2
-    BrIf $nd 1
-    $v10 = Mul %v 10
-    $dv = Sub $bi 48
-    %v = Add $v10 $dv
-    %i = Add %i 1
-    Br 0
-    End
-    End
-    %r = Add %v 0
-    $sig = CmpLt 128 %v
-    If $sig
-      %r = -3
-    End
-  End
-End
-$rv = Add %r 0
-End $rv
+# child_fail(wfd): in the child, write errno to the pipe and leave with _exit(127)
+Func rl::child_fail
+local %wfd = 0
+$ep = FfiCall i64x1 a=9 b=none c=none d=none
+$four = Add 4 0
+$wf = Add %wfd 0
+$w = FfiCall i64x1 a=10 b=$wf c=$ep d=$four
+$code = Add 127 0
+_ = FfiCall i64x1 a=6 b=$code c=none d=none
+SysExit 127
+End 0
 
-# pr_exec(): finish the command line, run it and collect the status and output (see the top)
-Func rl::pr_exec
+# child_fd(fd, target, wfd): in the child, make fd the descriptor target (dup2); fd < 0 fails
+Func rl::child_fd
+local %fd = 0
+local %tg = 1
+local %wfd = 2
+$bad = CmpLt %fd 0
+If $bad
+  _ = Call rl::child_fail(%wfd)
+End
+$f = Add %fd 0
+$t = Add %tg 0
+$r = FfiCall i64x1 a=4 b=$f c=$t d=none
+$dbad = CmpLt $r 0
+If $dbad
+  _ = Call rl::child_fail(%wfd)
+End
+$hi = CmpLt 2 %fd
+If $hi
+  _ = Call rl::f_close(%fd)
+End
+End 0
+
+# pr_child(wfd): the child side of a run (never returns)
+Func rl::pr_child
+local %wfd = 0
+local %fd = 1
+%fd = -1
 $hasin = RegionLoad i64x1 2 2234
 $inf = CmpEq $hasin 1
 If $inf
-  _ = Call rl::c_const(K_SH_IN.off, K_SH_IN.len)
-  _ = Call rl::c_t()
-  _ = Call rl::c_const(K_SH_IN2.off, K_SH_IN2.len)
+  $pb = Call rl::p_file(98)
+  %fd = Call rl::f_ropen($pb, 0)
 End
 $nin = MaskNot $inf
 If $nin
-  _ = Call rl::c_const(K_SH_NULL.off, K_SH_NULL.len)
+  RegionStore i64x1 2 2221 0
+  _ = Call rl::p_const(K_DEVNULL.off, K_DEVNULL.len)
+  $pn = RegionLoad i64x1 2 2221
+  _ = Call rl::p_byte(0)
+  %fd = Call rl::f_ropen($pn, 0)
 End
-_ = Call rl::c_t()
-_ = Call rl::c_const(K_SH_OUT.off, K_SH_OUT.len)
-_ = Call rl::c_t()
-_ = Call rl::c_const(K_SH_ERR.off, K_SH_ERR.len)
-_ = Call rl::c_t()
-_ = Call rl::c_const(K_SH_ELSE.off, K_SH_ELSE.len)
-_ = Call rl::c_t()
-_ = Call rl::c_const(K_SH_FI.off, K_SH_FI.len)
+_ = Call rl::child_fd(%fd, 0, %wfd)
+$po = Call rl::p_file(111)
+$fo = Call rl::f_ropen($po, 193)
+_ = Call rl::child_fd($fo, 1, %wfd)
+$pe = Call rl::p_file(101)
+$fe = Call rl::f_ropen($pe, 193)
+_ = Call rl::child_fd($fe, 2, %wfd)
+$dl = RegionLoad i64x1 2 2233
+$hasdir = CmpLt -1 $dl
+If $hasdir
+  RegionStore i64x1 2 2221 0
+  $do = RegionLoad i64x1 2 2232
+  _ = Call rl::p_heap($do, $dl)
+  $pd = RegionLoad i64x1 2 2221
+  _ = Call rl::p_byte(0)
+  $cr = Call rl::f_chdir($pd)
+  $cbad = CmpLt $cr 0
+  If $cbad
+    _ = Call rl::child_fail(%wfd)
+  End
+End
+$kl = RegionLoad i64x1 2 2231
+$pl = Add $kl 1
+$argc = RegionLoad i64x1 2 2309
+$ac = Add $argc 1
+$z = Add 0 0
+$av = Add 2310 0
+$pa = FfiBuf i64x1 a=2 b=ptr_mut c=$av d=$ac
+_ = RegionLease u8x1 3
+$pf = FfiBuf i64x1 a=3 b=ptr_nul c=$z d=$pl
+$er = FfiCall i64x1 a=3 b=$pf c=$pa d=none
+_ = RegionEndLease u8x1 3
+_ = Call rl::child_fail(%wfd)
+End 0
+
+# pr_run(): fork and exec the argument list, then wait (see the top); sets words 2222 and 2300
+Func rl::pr_run
+local %k = 0
+local %base = 1
+local %argc = 2
+local %pid = 3
+local %r = 4
+local %rfd = 5
+local %wfd = 6
+local %got = 7
+local %tries = 8
+local %st = 9
+$b0 = RegionLoad u8x1 3 0
+$b0i = Cast $b0
+$z = Add 0 0
+$one = Add 1 0
+_ = RegionLease u8x1 3
+$p = FfiBuf i64x1 a=3 b=ptr_ro c=$z d=$one
+%base = FfiCall i64x1 a=11 b=$p c=$b0i d=$one
+_ = RegionEndLease u8x1 3
+%argc = RegionLoad i64x1 2 2309
+%k = 0
+Block
+Loop
+$more = CmpLt %k %argc
+$stop = MaskNot $more
+BrIf $stop 1
+$wi = Add 2310 %k
+$o = RegionLoad i64x1 2 $wi
+$a = Add %base $o
+RegionStore i64x1 2 $wi $a
+%k = Add %k 1
+Br 0
+End
+End
+$wn = Add 2310 %argc
+RegionStore i64x1 2 $wn 0
+RegionStore i64x1 2 2302 0
+$c2302 = Add 2302 0
+$cloexec = Add 524288 0
+$pp = FfiBuf i64x1 a=2 b=ptr_mut c=$c2302 d=$one
+$pr = FfiCall i64x1 a=8 b=$pp c=$cloexec d=none
+$pbad = CmpLt $pr 0
+If $pbad
+  RegionStore i64x1 2 2300 24
+  Return 0
+End
+$fds = RegionLoad i64x1 2 2302
+%rfd = BitAnd $fds 4294967295
+%wfd = ShrU $fds 32
+%pid = FfiCall i64x1 a=0 b=none c=none d=none
+$child = CmpEq %pid 0
+If $child
+  _ = Call rl::pr_child(%wfd)
+End
+_ = Call rl::f_close(%wfd)
+$rf = Add %rfd 0
+$fbad = CmpLt %pid 0
+If $fbad
+  _ = Call rl::f_close(%rfd)
+  RegionStore i64x1 2 2300 11
+  Return 0
+End
+$hp = RegionLoad i64x1 2 2
+$top = Add $hp 8
+$over = CmpLt HEAP_CAP $top
+If $over
+  _ = Call rl::to_fd(2)
+  _ = Call rl::puts_const(K_LIMIT.off, K_LIMIT.len)
+  _ = Call rl::flush()
+  SysExit 2
+End
+$zb = Cast u8x1 0
+RegionStore u8x1 0 $hp $zb
+$h1 = Add $hp 1
+$h2 = Add $hp 2
+$h3 = Add $hp 3
+RegionStore u8x1 0 $h1 $zb
+RegionStore u8x1 0 $h2 $zb
+RegionStore u8x1 0 $h3 $zb
+%got = 0
+Block
+Loop
+$left = Sub 4 %got
+$full = CmpLt $left 1
+BrIf $full 1
+$pos = Add $hp %got
+$rb = FfiBuf i64x1 a=0 b=ptr_mut c=$pos d=$left
+%r = FfiCall i64x1 a=19 b=$rf c=$rb d=$left
+$eof = CmpLt %r 1
+BrIf $eof 1
+%got = Add %got %r
+Br 0
+End
+End
+_ = Call rl::f_close(%rfd)
+$cpid = Add %pid 0
+$c2303 = Add 2303 0
+%tries = 0
+Block
+Loop
+RegionStore i64x1 2 2303 0
+$wp = FfiBuf i64x1 a=2 b=ptr_mut c=$c2303 d=$one
+$wr = FfiCall i64x1 a=7 b=$cpid c=$wp d=$z
+$wok = CmpLt -1 $wr
+BrIf $wok 1
+%tries = Add %tries 1
+$give = CmpLt 1000 %tries
+BrIf $give 1
+Br 0
+End
+End
+$wst = RegionLoad i64x1 2 2303
+%st = BitAnd $wst 65535
+$failed = CmpEq %got 4
+If $failed
+  $e0 = RegionLoad u8x1 0 $hp
+  $e1 = RegionLoad u8x1 0 $h1
+  $e2 = RegionLoad u8x1 0 $h2
+  $e0i = Cast $e0
+  $e1i = Cast $e1
+  $e2i = Cast $e2
+  $s1 = Mul $e1i 256
+  $s2 = Mul $e2i 65536
+  $ea = Add $e0i $s1
+  $eb = Add $ea $s2
+  RegionStore i64x1 2 2300 $eb
+  Return 0
+End
+$sigbits = BitAnd %st 127
+$exited = CmpEq $sigbits 0
+If $exited
+  $hi8 = ShrU %st 8
+  $code = BitAnd $hi8 255
+  RegionStore i64x1 2 2222 $code
+End
+$killed = MaskNot $exited
+If $killed
+  RegionStore i64x1 2 2222 -3
+End
+End 0
+
+# pr_exec(): run the argument list and collect the status and output (see the top)
+Func rl::pr_exec
 RegionStore i64x1 2 2222 -1
+RegionStore i64x1 2 2300 2
 $failed = RegionLoad i64x1 2 2235
 $ok = CmpEq $failed 0
 If $ok
-  _ = Call rl::c_run()
-  $st = Call rl::pr_status()
-  RegionStore i64x1 2 2222 $st
+  _ = Call rl::pr_run()
 End
 _ = Call rl::rd_text(111)
 $oo = RegionLoad i64x1 2 120
@@ -5873,22 +6133,39 @@ RegionStore i64x1 2 2226 $el
 _ = Call rl::t_remove()
 End 0
 
-# pr_spawn_err(): append "failed to spawn 'PROG': <reason>" for a run with status -1 or -2;
-# returns its offset (the length is the heap end minus it)
+# app_strerror(e): append strerror(e) to the heap (the text Rust's io::Error prints)
+Func rl::app_strerror
+local %e = 0
+$ev = Add %e 0
+$sp = FfiCall i64x1 a=12 b=$ev c=none d=none
+$n = FfiCall i64x1 a=13 b=$sp c=none d=none
+$hp = RegionLoad i64x1 2 2
+$top = Add $hp $n
+$over = CmpLt HEAP_CAP $top
+If $over
+  _ = Call rl::to_fd(2)
+  _ = Call rl::puts_const(K_LIMIT.off, K_LIMIT.len)
+  _ = Call rl::flush()
+  SysExit 2
+End
+$d = FfiBuf i64x1 a=0 b=ptr_mut c=$hp d=$n
+$r = FfiCall i64x1 a=14 b=$d c=$sp d=$n
+RegionStore i64x1 2 2 $top
+End 0
+
+# pr_spawn_err(): append "failed to spawn 'PROG': <strerror> (os error N)" for a run with status
+# -1 (errno in word 2300); returns its offset (the length is the heap end minus it)
 Func rl::pr_spawn_err
 $s = Call rl::app_const(K_SPAWN_A.off, K_SPAWN_A.len)
 $ko = RegionLoad i64x1 2 2230
 $kl = RegionLoad i64x1 2 2231
 _ = Call rl::app_const($ko, $kl)
-$st = RegionLoad i64x1 2 2222
-$cd = CmpEq $st -2
-If $cd
-  _ = Call rl::app_const(K_SPAWN_C.off, K_SPAWN_C.len)
-End
-$ncd = MaskNot $cd
-If $ncd
-  _ = Call rl::app_const(K_SPAWN_B.off, K_SPAWN_B.len)
-End
+_ = Call rl::app_const(K_SPAWN_B.off, K_SPAWN_B.len)
+$e = RegionLoad i64x1 2 2300
+_ = Call rl::app_strerror($e)
+_ = Call rl::app_const(K_SPAWN_C.off, K_SPAWN_C.len)
+_ = Call rl::app_dec($e)
+_ = Call rl::app_byte(41)
 $rv = Add $s 0
 End $rv
 

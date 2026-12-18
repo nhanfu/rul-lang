@@ -26,9 +26,15 @@ Status (commit with this file): 144 same, 0 different, 0 unsupported. A random r
 
 ## How processes run
 
-Rul has no process opcode, so `git` and `gh` run through the C library's `system()` (FFI), with
-the body in a private temp file and the output read back from files (see `parts/70_proc.rul`).
-A status above 128 is reported as a signal, as Rust does for a killed child.
+Rul has no process opcode, so `git` and `gh` run with the C library's `fork()` and `execvp()`
+(FFI), never through a shell (owner decision D-1 in `design/mcp.md`): the arguments are an array of
+NUL-terminated strings, so nothing in a title or a path is ever parsed by a shell. In the child,
+stdin is the body file (or `/dev/null`) and stdout and stderr go to files in a private temp
+directory; the parent waits with `waitpid()` and reads them back (see `parts/70_proc.rul`). An
+`execvp` failure is sent to the parent through a close-on-exec pipe and printed as Rust does
+(`failed to spawn 'gh': No such file or directory (os error 2)`). A child killed by a signal is
+reported as a signal, as Rust does. Descriptors for the child come from `open()` (FFI), because
+`SysOpenAt` gives a handle of the runtime's own that `dup2()` cannot use.
 
 ## Not ported yet
 
