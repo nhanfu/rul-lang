@@ -238,6 +238,139 @@ def cases():
         "node $sel = SelectZero f64x8 a=$m b=$p",
         "node $s = ReduceSum f64x1 a=$sel",
         "output $s"]))
+    # ReduceMax and ReduceMin: the accumulator is folded element by element in tile order (Rust
+    # acc.max(x), acc.min(x)), not with the 8-lane tree of ReduceSum
+    n = 2053
+    c["t2_rminmax_2053"] = ([n, n], [column(n, 151), column(n, 157)], program([n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $p = Mul f64x8 a=$a b=$b",
+        "node $rmax = ReduceMax f64x1 a=$p",
+        "node $rmin = ReduceMin f64x1 a=$a",
+        "node $o = Sub f64x1 a=$rmax b=$rmin",
+        "output $o"]))
+    n = 8191
+    c["t2_rminmax_zone_8191"] = ([n, n], [clustered(n, 163, {1, 4, 7}), clustered(n, 167, {0, 2, 5})], program([n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $t = ConstF64 f64x1 const=100.0",
+        "node $u = ConstF64 f64x1 const=-100.0",
+        "node $m1 = CmpGt maskx8 a=$a b=$t",
+        "node $m2 = CmpLt maskx8 a=$b b=$u",
+        "node $s1 = SelectZero f64x8 a=$m1 b=$a",
+        "node $s2 = SelectZero f64x8 a=$m2 b=$b",
+        "node $rmax = ReduceMax f64x1 a=$s1",
+        "node $rmin = ReduceMin f64x1 a=$s2",
+        "node $o = Add f64x1 a=$rmax b=$rmin",
+        "output $o"]))
+    # signed zeros and a NaN in the input: NaN is ignored by max and min; the sign of a zero result
+    # depends on the order of the elements (the output is the reduction itself)
+    n = 1025
+    base = column(n, 173)
+    neg = [-(abs(v) + 0.5) for v in base]
+    neg[2] = 0.0
+    neg[1024] = -0.0
+    neg[500] = float("nan")
+    pos = [abs(v) + 0.5 for v in base]
+    pos[2] = -0.0
+    pos[1024] = 0.0
+    pos[500] = float("nan")
+    c["t2_rmax_zero_1025"] = ([n], [neg], program([n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $r = ReduceMax f64x1 a=$a",
+        "output $r"]))
+    c["t2_rmin_zero_1025"] = ([n], [pos], program([n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $r = ReduceMin f64x1 a=$a",
+        "output $r"]))
+    # Sqrt: correctly rounded (IEEE). The column holds zeros, subnormals, the smallest normal, large
+    # values and negative values (Abs makes them positive); the post case takes Sqrt of two reductions.
+    n = 1025
+    sq = [abs(v) for v in column(n, 179)]
+    for i, v in [(0, 0.0), (1, 5e-324), (2, 2.5e-310), (3, 2.2250738585072014e-308), (4, 1e300),
+                 (5, -7.0), (6, 2.0), (500, 1e-320), (1024, -0.0), (700, 1.7976931348623157e308)]:
+        sq[i] = v
+    c["t2_sqrt_1025"] = ([n], [sq], program([n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $ab = Abs f64x8 a=$x",
+        "node $sq = Sqrt f64x8 a=$ab",
+        "node $r = ReduceSum f64x1 a=$sq",
+        "output $r"]))
+    n = 2053
+    c["t2_sqrt_post_2053"] = ([n, n], [column(n, 181), column(n, 191)], program([n, n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $y = ArenaInput f64x8 a=1",
+        "node $xx = Mul f64x8 a=$x b=$x",
+        "node $r1 = ReduceSum f64x1 a=$xx",
+        "node $ay = Abs f64x8 a=$y",
+        "node $r2 = ReduceMax f64x1 a=$ay",
+        "node $s1 = Sqrt f64x1 a=$r1",
+        "node $s2 = Sqrt f64x1 a=$r2",
+        "node $o = Add f64x1 a=$s1 b=$s2",
+        "output $o"]))
+    # ArenaMutate: the value is the column node b; arena 1 is a mutable arena that is never read.
+    # Both consumers of the mutated value are checked (a reduction and a Sub with a column).
+    n = 2053
+    c["t2_mutate_2053"] = ([n, n], [column(n, 193), column(n, 197)],
+        "arena 0 len=%d lane=f64x8\narena 1 len=%d lane=f64x8 mut=true ver=1\n" % (n, n) + "".join(line + "\n" for line in [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $y = Mul f64x8 a=$x b=$x",
+        "node $w = ArenaMutate f64x8 a=1 b=$y",
+        "node $s1 = ReduceSum f64x1 a=$w",
+        "node $d = Sub f64x8 a=$w b=$x",
+        "node $s2 = ReduceMax f64x1 a=$d",
+        "node $o = Sub f64x1 a=$s1 b=$s2",
+        "output $o"]))
+    # AssertContract (identity on a finite value): the whole-column lane shape stays on when the only
+    # post-reduce nodes are AssertContract (Rust only_wrapper_epilogue); the post case has a
+    # non-wrapper post node (Sub), so the general tile order is used
+    n = 2053
+    c["t2_assert_fast_2053"] = ([n], [column(n, 83)], program([n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $t = ConstF64 f64x1 const=-0.5",
+        "node $m = CmpGt maskx8 a=$x b=$t",
+        "node $sel = SelectZero f64x8 a=$m b=$x",
+        "node $s = ReduceSum f64x1 a=$sel",
+        "node $o = AssertContract f64x1 a=$s b=0",
+        "output $o"]))
+    n = 2053
+    c["t2_assert_post_2053"] = ([n, n], [column(n, 211), column(n, 223)], program([n, n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $y = ArenaInput f64x8 a=1",
+        "node $xx = Mul f64x8 a=$x b=$y",
+        "node $r1 = ReduceSum f64x1 a=$xx",
+        "node $r2 = ReduceMax f64x1 a=$y",
+        "node $a1 = AssertContract f64x1 a=$r1 b=0",
+        "node $d = Sub f64x1 a=$a1 b=$r2",
+        "node $o = AssertContract f64x1 a=$d b=0",
+        "output $o"]))
+    # unary math (Abs, Floor, Ceil): on columns, and after the reductions (post-reduce scalars)
+    n = 1025
+    c["t2_unary_1025"] = ([n, n], [column(n, 131), column(n, 137)], program([n, n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $y = ArenaInput f64x8 a=1",
+        "node $k = ConstF64 f64x1 const=0.3",
+        "node $ab = Abs f64x8 a=$x",
+        "node $fl = Floor f64x8 a=$y",
+        "node $xk = Sub f64x8 a=$x b=$k",
+        "node $ce = Ceil f64x8 a=$xk",
+        "node $s1 = Add f64x8 a=$ab b=$fl",
+        "node $s2 = Add f64x8 a=$s1 b=$ce",
+        "node $r = ReduceSum f64x1 a=$s2",
+        "output $r"]))
+    n = 2053
+    c["t2_unary_post_2053"] = ([n, n], [column(n, 139), column(n, 149)], program([n, n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $y = ArenaInput f64x8 a=1",
+        "node $k = ConstF64 f64x1 const=7.5",
+        "node $r1 = ReduceSum f64x1 a=$x",
+        "node $cy = Ceil f64x8 a=$y",
+        "node $r2 = ReduceSum f64x1 a=$cy",
+        "node $m = Mul f64x1 a=$r1 b=$k",
+        "node $fm = Floor f64x1 a=$m",
+        "node $ar = Abs f64x1 a=$r2",
+        "node $o = Add f64x1 a=$fm b=$ar",
+        "output $o"]))
     # two reductions: a tile is skipped only when both guards are all-false on it
     n = 8191
     c["t2_zone_two_8191"] = ([n, n], [clustered(n, 113, {0, 1, 2, 3}), clustered(n, 127, {0, 1, 4, 5})], program([n, n], [
