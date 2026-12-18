@@ -1,0 +1,74 @@
+# Rux: T0 answers and recorded decisions
+
+Sources: `src/verifier.rs` (Rust reference verifier), `selfhost/asm.rul`, `docs/rul_isa_card_v1.md`.
+Every answer below was also checked with the real tools (`selfhost/build/asm`, `vfy`, `inspect`).
+
+## T0.1 What does `vfy` check for `RegionIndexInBounds`, `ConstDataInBounds`, `GatherIndexInBounds`?
+
+It checks the index, not only `hi <= len`.
+
+- `RegionIndexInBounds`: `src/verifier.rs:4072-4105` (`verify_region_index_proof_on_slice`). The proof must be
+  rule `RegionIndexInBounds`, `target == slot`, `lo == 0`, `witness == 0`, `0 < hi <= region min_len`, and the index
+  node must carry a known non-negative upper bound `upper` with `upper < hi` (`:4099-4105`). Called from
+  `:6653` and `:6729` (RegionLoad, RegionStore).
+- `ConstDataInBounds`: `src/verifier.rs:4143-4195`. Same shape, with `hi <= segment len` and
+  `upper + elem_bytes <= hi` (`:4175-4178`).
+- `GatherIndexInBounds`: `src/verifier.rs:5587-5625`. Needs `witness == index node`, target arena match and
+  `hi <= target arena length`.
+- Where `nonneg_upper_bound` comes from: only constants (`:4850`, `ConstI64`), `BitAnd` of an `i64` with a non-negative
+  constant (`:5307-5327`) and `ConstDataLoad` of a `u8` (`:7838`). A plain variable index has no bound, so a proof
+  attached to it is rejected.
+
+Consequence for Rux: `@bound` is verified by `vfy`, so it is safe to emit, but it only works for constant indexes or
+`x & MASK` indexes. Until a port needs it, `rux` does not emit index proofs: every `r[i]` keeps its runtime bounds
+check (decision 5 of `highlevel-coverage.md` stands). A later `r[i & 4095] @bound(4096)` form is possible.
+
+## T0.2 `RegionGrow 1 1` arguments and failure
+
+`RegionGrow i64x1 a=<slot> b=$delta` (`docs/rul_isa_card_v1.md` section 3.4). `src/verifier.rs:6522-6560`: `proof_idx` must be
+0, the slot must be declared and in the function footprint, `b` must be an `i64` scalar, the lane must be `i64x1`.
+`RegionGrow 1 1` is slot 1, delta 1. It appends `delta` zeroed elements and returns the new length. Growing past the
+declared `hi` or failing to allocate traps with exit code 74 (`selfhost/README.md`, x64 backend section).
+
+## T0.3 Untyped `Cast`
+
+`$c = Cast $b` has no lane, so asm uses the default lane `i64x1` (isa card section 1.5, item 1: `i64x1` for every opcode
+except the compare/mask ones and `ConstF64`). The destination is the lane, the source is the operand type.
+Valid pairs (`src/verifier.rs:5465-5475`): `i64->u8`, `u8->i64`, `f64->i64`, `f64->u8`, `i64->f64`, `u8->f64`,
+`bool(mask)->i64`. So `Cast $b` is `u8/f64/bool -> i64`, `Cast u8x1 $x` is `i64/f64 -> u8`, `Cast f64x1 $x` is
+`i64/u8 -> f64`. Same-type casts are rejected, so `i64(x)` on an `i64` must emit nothing.
+
+## T0.4 `End 0` versus `Return 0`
+
+They are different node patterns. `inspect` on a test image shows `End 0` as `ConstI64 0; End in_a=<func> in_b=1`
+and `Return 0` as `ConstI64 0; Return ret_val`. `End` closes the function (`src/verifier.rs:5959`), `Return` leaves it early
+(`:7172`). Lowering: a `return` that is the last statement of the function body becomes `End <value>`; any other
+`return` becomes `Return <value>`. A function without a value ends with a bare `End` and `witness=void` in `func_sig`
+(checked: `Func`..`End` with no value, `Call f(3)` as a bare statement, both verify).
+
+## T0.5 Region slot numbering
+
+Slots are explicit and sparse is fine: `proof k rule=region_decl target=<slot>` with any slot in `0..63`, in any order
+(checked with slots 5 and 2). `highlevel.md` open question 5 is resolved as: keep `slot N` explicit in `region`
+declarations; Rux checks range and uniqueness. `func_region_effect` lists the declared slots.
+
+## Facts about the tools that shape the lowering (checked)
+
+- Labels (`$x`) and local aliases (`%x`) must be unique inside one function (`ERR sym: duplicate symbolic label`,
+  `duplicate local alias`). Rux therefore suffixes repeated `let`/`var` names (`x`, `x__2`, ...).
+- `$x = %i` is not accepted; a copy of a local is `$x = Add %i 0`.
+- `%x = Op ...` and `%x = $t` and `%x = 5` are accepted (LocalSet forms).
+- `ConstF64 1.5` is accepted without a lane.
+- `asm --lines` prints the source line of every node, which `ruxc` uses to map `vfy` node numbers back.
+
+## Decisions
+
+1. Every `fn` is emitted as `export func` (asm needs the symbol table to resolve calls); `entry fn` adds `$e = Func` and the
+   final `output $e`. The entry function is the 0-arity one marked `entry`.
+2. `rux` is a two-buffer emitter: the header (cap, consts, region proofs, loop bounds, function table) and the body are
+   separate buffers, written header first, so one pass can still add header lines.
+3. `rux` has an AST (flat node region) so that `--ast`, `rux check` and later passes work on a tree. Lowering is a walk of
+   the AST. A destination hint lets the last node of an expression carry the `let` or assignment target directly.
+4. Checks are suppressed by `--no-check`, which lets the must-fail tests show that `vfy` rejects the lowered text too.
+5. Statement comments are `# name:LINE`; `name` is the first command-line argument (default `<stdin>`).
+6. Locals use stack-like slot reuse after a block ends; more than 64 live locals is an error.
