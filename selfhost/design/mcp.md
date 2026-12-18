@@ -419,7 +419,9 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 86 same, 0 different):
   node, as `assemble_rul_with_node_lines`) gives the snippet line of the failing node. An assemble error is
   decoded, redacted with the `redact_rul_reproducer` code of report-issue (copied by gen.py from
   `selfhost/issue/parts/62_redact.rul`) and escaped again; `extract_line_snippet` is ported in full (PEM
-  state, 1024-char scan, 160-char clip). `rul_path` (needs D-2) is refused with exit 4.
+  state, 1024-char scan, 160-char clip). `rul_path` is read as Step 4 says (T2 and T3 share `t3_src`): a
+  read error is the text answer in T2's text format, else the JSON error object; goldens `t23_*` in
+  `selfhost/golden/mcp-ws`.
   T2 done except two arguments (`selfhost/mcp/src/f_t2.rul`, sharing `t_args`/`t_mode`/`t_run`/`t_errjson`/
   `t_okjson` with T3): argument checks in Rust's order (mode, format, output_rl_path, include_rl_hex,
   perf_hints, source), text and JSON results, `include_rl_hex` (the .rl bytes from `asm`), the text audit
