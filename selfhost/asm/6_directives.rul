@@ -113,6 +113,14 @@ If $dup
   If $c
     _ = Call as::fq(@"duplicate const symbol '", %0, %1)
   End
+End
+$hr = Call as::has_sfx(%0, %1, K_DOTSIZE.off, K_DOTSIZE.len)
+$isr2 = CmpEq $hr 1
+$rdup = MaskAnd $isr2 $c
+If $rdup
+  _ = Call as::fq(@"duplicate const symbol '", %0, %1)
+End
+If $dup
   _ = Call as::fail_tok(K_E_DUP.off, K_E_DUP.len, %0, %1)
 End
 End 0
@@ -165,10 +173,6 @@ local %s = 2
 local %e = 3
 local %p = 4
 %nt = RegionLoad i64x1 2 G_NT
-$none = CmpLt %nt 2
-If $none
-  _ = Call as::fail(K_E_DEFAULT.off, K_E_DEFAULT.len)
-End
 %t = 1
 Block
 Loop
@@ -179,7 +183,7 @@ BrIf $done 1
 %p = Call as::find_ch(%s, %e, 61)
 $noeq = CmpLt %p 0
 If $noeq
-  _ = Call as::fail_tok(K_E_DEFAULT.off, K_E_DEFAULT.len, %s, %e)
+  _ = Call as::fq(@"expected key=value in default directive, got '", %s, %e)
 End
 $vs = Add %p 1
 $isfg = Call as::seq(%s, %p, K_FGW.off, K_FGW.len)
@@ -189,7 +193,11 @@ $pol1 = CmpEq $ispol 1
 $known = MaskOr $fg1 $pol1
 $unk = MaskNot $known
 If $unk
-  _ = Call as::fail_tok(K_E_DEFAULT.off, K_E_DEFAULT.len, %s, %e)
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"unknown default attribute '")
+  _ = Call as::msrc(%s, %p)
+  _ = Call as::mstr(@"' (expected fg= or pol=)")
+  _ = Call as::mend()
 End
 If $fg1
   $fg = Call as::u8v($vs, %e, 2)
@@ -204,6 +212,10 @@ End
 Br 0
 End
 End
+$none = CmpLt %nt 2
+If $none
+  _ = Call as::fail(@"default directive requires at least one of fg=<u8> or pol=<policy>")
+End
 End 0
 
 # dir_local(): `local %name = <slot>`
@@ -216,58 +228,52 @@ local %ne = 4
 local %xs = 5
 local %xe = 6
 local %v = 7
+local %rs = 8
 %ls = RegionLoad i64x1 2 G_LS
 %le = RegionLoad i64x1 2 G_LE
 $b = Add %ls 5
 %p = Call as::find_ch($b, %le, 61)
 $noeq = CmpLt %p 0
 If $noeq
-  _ = Call as::fail(K_E_LOCALDIR.off, K_E_LOCALDIR.len)
+  _ = Call as::fail(@"local directive requires '=' (expected 'local %name = <slot>')")
 End
-%ns = Call as::trim_s($b, %p)
-%ne = Call as::trim_e(%ns, %p)
-$c = Call as::src(%ns)
+%rs = Call as::trim_s($b, %p)
+%ne = Call as::trim_e(%rs, %p)
+$c = Call as::srcx(%rs, %ne)
 $pct = CmpEq $c 37
-$hasn = CmpLt %ns %ne
-$okp = MaskAnd $pct $hasn
-$nop = MaskNot $okp
+$nop = MaskNot $pct
 If $nop
-  _ = Call as::fail(K_E_LOCALDIR.off, K_E_LOCALDIR.len)
+  _ = Call as::fq(@"local alias must start with '%', got '", %rs, %ne)
 End
-%ns = Add %ns 1
+%ns = Add %rs 1
 $id = Call as::is_ident(%ns, %ne)
 $bad = CmpEq $id 0
 If $bad
-  _ = Call as::fail(K_E_LOCALDIR.off, K_E_LOCALDIR.len)
+  _ = Call as::fq(@"invalid local alias identifier '", %rs, %ne)
 End
 _ = Call as::getg(NS_LOCAL, %ns, %ne)
 $dok = RegionLoad i64x1 2 G_OK
 $dup = CmpEq $dok 1
 If $dup
-  _ = Call as::fail_tok(K_E_DUP.off, K_E_DUP.len, %ns, %ne)
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"duplicate local alias '")
+  _ = Call as::msrc(%rs, %ne)
+  _ = Call as::mstr(@"' in current function scope")
+  _ = Call as::mend()
 End
 $pe = Add %p 1
 %xs = Call as::trim_s($pe, %le)
 %xe = Call as::trim_e(%xs, %le)
 $empty = CmpEq %xs %xe
 If $empty
-  _ = Call as::fail(K_E_LOCALDIR.off, K_E_LOCALDIR.len)
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"local alias '")
+  _ = Call as::msrc(%rs, %ne)
+  _ = Call as::mstr(@"' requires a slot index 0..63")
+  _ = Call as::mend()
 End
-%v = Call as::pu64auto(%xs, %xe)
-$nok = RegionLoad i64x1 2 G_OK
-$isnum = CmpEq $nok 1
-If $isnum
-  $big = CmpLtU U32MAX %v
-  If $big
-    _ = Call as::fail(K_E_LOCALDIR.off, K_E_LOCALDIR.len)
-  End
-Else
-  %v = Call as::imm32(%xs, %xe)
-End
-$out = CmpLtU 63 %v
-If $out
-  _ = Call as::fail(K_E_LOCALDIR.off, K_E_LOCALDIR.len)
-End
+%v = Call as::u32auto(%xs, %xe, 5)
+_ = Call as::lslot_max(%v)
 _ = Call as::putg(NS_LOCAL, %ns, %ne, %v)
 End 0
 
@@ -339,6 +345,16 @@ RegionStore i64x1 2 G_OUTE $e
 RegionStore i64x1 2 G_HASOUT 1
 End 0
 
+# mdir(dir): append `export` (0) or `import` (1)
+Func as::mdir  # (1)
+$ex = CmpEq %0 0
+If $ex
+  _ = Call as::mstr(@"export")
+  Return 0
+End
+_ = Call as::mstr(@"import")
+End 0
+
 # dir_link(dir): `export|import <func|region|chan> <name> <id>`
 Func as::dir_link  # (1)
 local %ks = 1
@@ -351,10 +367,12 @@ local %n = 7
 local %p = 8
 local %i = 9
 $nt = RegionLoad i64x1 2 G_NT
-$bad = CmpEq $nt 4
-$nb = MaskNot $bad
-If $nb
-  _ = Call as::fail(K_E_LINK.off, K_E_LINK.len)
+$nok = CmpLt $nt 2
+If $nok
+  _ = Call as::mbeg()
+  _ = Call as::mdir(%0)
+  _ = Call as::mstr(@" requires kind ('func', 'region', or 'chan')")
+  _ = Call as::mend()
 End
 %ks = Call as::ts(1)
 %ke = Call as::te(1)
@@ -362,14 +380,46 @@ End
 $kok = RegionLoad i64x1 2 G_OK
 $kbad = CmpEq $kok 0
 If $kbad
-  _ = Call as::fail_tok(K_E_LINK.off, K_E_LINK.len, %ks, %ke)
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"invalid ")
+  _ = Call as::mdir(%0)
+  _ = Call as::mstr(@" kind '")
+  _ = Call as::msrc(%ks, %ke)
+  _ = Call as::mstr(@"' (expected 'func', 'region', or 'chan')")
+  _ = Call as::mend()
+End
+$non = CmpLt $nt 3
+If $non
+  _ = Call as::mbeg()
+  _ = Call as::mdir(%0)
+  _ = Call as::mputc(32)
+  _ = Call as::msrc(%ks, %ke)
+  _ = Call as::mstr(@" requires symbol name")
+  _ = Call as::mend()
 End
 %ns = Call as::ts(2)
 %ne = Call as::te(2)
 $vn = Call as::link_name_ok(%ns, %ne)
 $nbad = CmpEq $vn 0
 If $nbad
-  _ = Call as::fail_tok(K_E_LINK.off, K_E_LINK.len, %ns, %ne)
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"invalid ")
+  _ = Call as::mdir(%0)
+  _ = Call as::mstr(@" symbol name '")
+  _ = Call as::msrc(%ns, %ne)
+  _ = Call as::mstr(@"' (expected 1..=128 ASCII chars in [A-Za-z0-9_.:/-])")
+  _ = Call as::mend()
+End
+$noi = CmpLt $nt 4
+If $noi
+  _ = Call as::mbeg()
+  _ = Call as::mdir(%0)
+  _ = Call as::mputc(32)
+  _ = Call as::msrc(%ks, %ke)
+  _ = Call as::mstr(@" '")
+  _ = Call as::msrc(%ns, %ne)
+  _ = Call as::mstr(@"' requires local id")
+  _ = Call as::mend()
 End
 $is = Call as::ts(3)
 $ie = Call as::te(3)
@@ -377,7 +427,25 @@ $ie = Call as::te(3)
 $iok = RegionLoad i64x1 2 G_OK
 $ibad = CmpEq $iok 0
 If $ibad
-  _ = Call as::fail_tok(K_E_LINK.off, K_E_LINK.len, $is, $ie)
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"invalid ")
+  _ = Call as::mdir(%0)
+  _ = Call as::mstr(@" local id '")
+  _ = Call as::msrc($is, $ie)
+  _ = Call as::mputc(39)
+  _ = Call as::mend()
+End
+$more = CmpLt 4 $nt
+If $more
+  $xs = Call as::ts(4)
+  $xe = Call as::te(4)
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"unexpected trailing token '")
+  _ = Call as::msrc($xs, $xe)
+  _ = Call as::mstr(@"' in ")
+  _ = Call as::mdir(%0)
+  _ = Call as::mstr(@" directive")
+  _ = Call as::mend()
 End
 $fn = CmpEq %kind 0
 If $fn
@@ -633,18 +701,6 @@ $na1 = Add %na 1
 RegionStore i64x1 2 G_NA $na1
 End 0
 
-# ch_num(s, e, max): a chan number (decimal, at most `max`), or fail
-Func as::ch_num  # (3)
-$v = Call as::pdig(%0, %1, 10)
-$ok = RegionLoad i64x1 2 G_OK
-$bad = CmpEq $ok 0
-$big = CmpLtU %2 $v
-$no = MaskOr $bad $big
-If $no
-  _ = Call as::fail_tok(K_E_CHAN.off, K_E_CHAN.len, %0, %1)
-End
-End $v
-
 # dir_chan(): `chan <slot> cap=<C> kind=i64|scalar|region:<elem> [max=<M>]`. One ChanDecl proof
 # entry (rule 13: target slot, lo capacity, hi max length, witness kind | elem << 8), appended in
 # file order like every proof. A region channel needs max=; a scalar channel's max is 0.
@@ -663,15 +719,19 @@ local %max = 10
 local %hascap = 11
 local %haskind = 12
 local %hasmax = 13
-local %cp = 14
 %nt = RegionLoad i64x1 2 G_NT
 $few = CmpLt %nt 2
 If $few
-  _ = Call as::fail(K_E_CHAN.off, K_E_CHAN.len)
+  _ = Call as::fail(@"chan directive requires <slot>")
 End
 %s = Call as::ts(1)
 %e = Call as::te(1)
-%slot = Call as::ch_num(%s, %e, U32MAX)
+%slot = Call as::pu16(%s, %e)
+$sok = RegionLoad i64x1 2 G_OK
+$sbad = CmpEq $sok 0
+If $sbad
+  _ = Call as::fq(@"invalid chan slot '", %s, %e)
+End
 %hascap = 0
 %haskind = 0
 %hasmax = 0
@@ -689,49 +749,54 @@ BrIf $done 1
 %q = Call as::find_ch(%s, %e, 61)
 $noq = CmpLt %q 0
 If $noq
-  _ = Call as::fail_tok(K_E_CHAN.off, K_E_CHAN.len, %s, %e)
+  _ = Call as::fq(@"expected key=value in chan directive, got '", %s, %e)
 End
 %v = Add %q 1
 $kcap = Call as::seq(%s, %q, K_CH_CAP.off, K_CH_CAP.len)
 $kc = CmpEq $kcap 1
 If $kc
-  %cap = Call as::ch_num(%v, %e, U32MAX)
+  %cap = Call as::u32auto(%v, %e, 3)
   %hascap = 1
 Else
   $kkind = Call as::seq(%s, %q, K_CH_KIND.off, K_CH_KIND.len)
   $kk = CmpEq $kkind 1
   If $kk
-    $ki = Call as::seq(%v, %e, K_CH_I64.off, K_CH_I64.len)
-    $ks = Call as::seq(%v, %e, K_CH_SCALAR.off, K_CH_SCALAR.len)
-    $isi = BitOr $ki $ks
+    $k1 = Call as::seq(%v, %e, K_CH_I64.off, K_CH_I64.len)
+    $k2 = Call as::seq(%v, %e, @"I64")
+    $k3 = Call as::seq(%v, %e, K_CH_SCALAR.off, K_CH_SCALAR.len)
+    $k4 = Call as::seq(%v, %e, @"scalar:i64")
+    $k12 = BitOr $k1 $k2
+    $k34 = BitOr $k3 $k4
+    $isi = BitOr $k12 $k34
     $isim = CmpLt 0 $isi
     If $isim
       %kind = 0
       %elem = 2
     Else
-      %cp = Call as::find_ch(%v, %e, 58)
-      $nocol = CmpLt %cp 0
-      If $nocol
-        _ = Call as::fail_tok(K_E_CHAN.off, K_E_CHAN.len, %v, %e)
-      End
-      $krg = Call as::seq(%v, %cp, K_CH_REGION.off, K_CH_REGION.len)
-      $norg = CmpEq $krg 0
+      $r1 = Call as::pre(%v, %e, @"region:")
+      $r2 = Call as::pre(%v, %e, @"Region:")
+      $rr = BitOr $r1 $r2
+      $norg = CmpEq $rr 0
       If $norg
-        _ = Call as::fail_tok(K_E_CHAN.off, K_E_CHAN.len, %v, %e)
+        _ = Call as::mbeg()
+        _ = Call as::mstr(@"invalid chan kind '")
+        _ = Call as::msrc(%v, %e)
+        _ = Call as::mstr(@"' (expected 'i64' or 'region:<f64|i64|mask|u8>')")
+        _ = Call as::mend()
       End
-      $ep = Add %cp 1
+      $ep = Add %v 7
       %kind = 1
-      %elem = Call as::elem($ep, %e, 2)
+      %elem = Call as::elem($ep, %e, 0)
     End
     %haskind = 1
   Else
     $kmax = Call as::seq(%s, %q, K_CH_MAX.off, K_CH_MAX.len)
     $km = CmpEq $kmax 1
     If $km
-      %max = Call as::ch_num(%v, %e, U32MAX)
+      %max = Call as::u32auto(%v, %e, 4)
       %hasmax = 1
     Else
-      _ = Call as::fail_tok(K_E_CHAN.off, K_E_CHAN.len, %s, %q)
+      _ = Call as::fq(@"unknown chan attribute '", %s, %q)
     End
   End
 End
@@ -740,14 +805,18 @@ Br 0
 End
 End
 $nocap = CmpEq %hascap 0
+If $nocap
+  _ = Call as::fail(@"chan directive requires cap=<1..65536>")
+End
 $nokind = CmpEq %haskind 0
+If $nokind
+  _ = Call as::fail(@"chan directive requires kind=<i64|region:<f64|i64|mask|u8>>")
+End
 $regnomax = CmpEq %hasmax 0
 $isreg = CmpEq %kind 1
 $badreg = MaskAnd $isreg $regnomax
-$bad1 = MaskOr $nocap $nokind
-$bad2 = MaskOr $bad1 $badreg
-If $bad2
-  _ = Call as::fail(K_E_CHAN.off, K_E_CHAN.len)
+If $badreg
+  _ = Call as::fail(@"region chan directive requires max=<bound_hi>")
 End
 %elem = Shl %elem 8
 $wit = BitOr %kind %elem
@@ -757,7 +826,7 @@ End 0
 
 # ---------------------------------------------------------------- ffi
 
-# ffi_lib_ok(s, e): `[s, e)` is a SONAME of 1..=128 bytes of [A-Za-z0-9._+-], with no leading
+# ffi_lib_ok(s, e): pool bytes `[s, e)` are a SONAME of 1..=128 bytes of [A-Za-z0-9._+-], with no leading
 # or doubled dot
 Func as::ffi_lib_ok  # (2)
 local %i = 2
@@ -771,7 +840,7 @@ $none = CmpLt $n 1
 If $none
   Return 0
 End
-$c0 = Call as::src(%0)
+$c0 = Call as::fsrc(%0)
 $dot0 = CmpEq $c0 46
 If $dot0
   Return 0
@@ -782,7 +851,7 @@ Block
 Loop
 $done = CmpEq %i %1
 BrIf $done 1
-$c = Call as::src(%i)
+$c = Call as::fsrc(%i)
 $al = Call as::isalnum($c)
 $al1 = CmpEq $al 1
 $dot = CmpEq $c 46
@@ -823,7 +892,7 @@ $none = CmpLt $n 1
 If $none
   Return 0
 End
-$c0 = Call as::src(%0)
+$c0 = Call as::fsrc(%0)
 $al0 = Call as::isalnum($c0)
 $al0b = CmpEq $al0 1
 $dg0 = Call as::isdigit($c0)
@@ -839,7 +908,7 @@ Block
 Loop
 $done = CmpEq %i %1
 BrIf $done 1
-$c = Call as::src(%i)
+$c = Call as::fsrc(%i)
 $ok = Call as::isalnum($c)
 $okb = CmpEq $ok 1
 $nok = MaskNot $okb
@@ -852,31 +921,161 @@ End
 End
 End 1
 
-# ffi_str(s, e, lib): `[s, e)` is a double-quoted SONAME (lib = 1) or C symbol (lib = 0): 1 when
-# valid. Escapes are not accepted in a name, so the quotes are the only bytes outside it.
+# ffi_str(s, e, k): decode the quoted string `[s, e)` (the value of `lib=` when k = 1, of `sym=`
+# when k = 0, of a c_export `sym=` when k = 2) into the string pool and check it; returns its pool
+# start (it ends at G_FSP)
 Func as::ffi_str  # (3)
-$n = Sub %1 %0
-$two = CmpLt 1 $n
-$c0 = Call as::srcx(%0, %1)
-$q0 = CmpEq $c0 34
-$l = Sub %1 1
-$c1 = Call as::srcx($l, %1)
-$q1 = CmpEq $c1 34
-$qq = MaskAnd $q0 $q1
-$quoted = MaskAnd $two $qq
-$nquoted = MaskNot $quoted
-If $nquoted
+local %st = 3
+local %en = 4
+%st = Call as::pstr(%0, %1)
+%en = RegionLoad i64x1 2 G_FSP
+$u = Call as::utf8_ok(%st, %en)
+$ub = CmpEq $u 0
+If $ub
+  $k1 = CmpEq %2 1
+  If $k1
+    _ = Call as::fail(@"ffi lib SONAME must be valid ASCII/UTF-8")
+  End
+  $k0 = CmpEq %2 0
+  If $k0
+    _ = Call as::fail(@"ffi C symbol name must be valid ASCII/UTF-8")
+  End
+  _ = Call as::fail(@"c_export C symbol name must be valid ASCII/UTF-8")
+End
+$lib = CmpEq %2 1
+If $lib
+  $lo = Call as::ffi_lib_ok(%st, %en)
+  $lb = CmpEq $lo 0
+  If $lb
+    _ = Call as::mbeg()
+    _ = Call as::mstr(@"invalid ffi library SONAME '")
+    _ = Call as::mpool(%st, %en)
+    _ = Call as::mputc(39)
+    _ = Call as::mend()
+  End
+  Return %st
+End
+$so = Call as::ffi_sym_ok(%st, %en)
+$sb = CmpEq $so 0
+If $sb
+  _ = Call as::mbeg()
+  $f = CmpEq %2 0
+  If $f
+    _ = Call as::mstr(@"invalid ffi C symbol identifier '")
+  Else
+    _ = Call as::mstr(@"invalid c_export C symbol identifier '")
+  End
+  _ = Call as::mpool(%st, %en)
+  _ = Call as::mputc(39)
+  _ = Call as::mend()
+End
+End %st
+
+# mpool(s, e): string pool bytes `[s, e)` into the message
+Func as::mpool  # (2)
+local %i = 2
+%i = %0
+Block
+Loop
+$done = CmpEq %i %1
+BrIf $done 1
+$c = Call as::fsrc(%i)
+_ = Call as::mputc($c)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# utf8_ok(s, e): 1 when string pool bytes `[s, e)` are valid UTF-8
+Func as::utf8_ok  # (2)
+local %i = 2
+local %n = 3
+local %lo = 4
+local %hi = 5
+local %k = 6
+%i = %0
+Block
+Loop
+$at = CmpLt %i %1
+$end = MaskNot $at
+BrIf $end 1
+$c = Call as::fsrc(%i)
+%i = Add %i 1
+%n = 0
+%lo = 128
+%hi = 191
+$asc = CmpLt $c 128
+$nasc = MaskNot $asc
+If $nasc
+  %n = -1
+  $a0 = CmpLt 193 $c
+  $a1 = CmpLt $c 224
+  $a = MaskAnd $a0 $a1
+  If $a
+    %n = 1
+  End
+  $b0 = CmpLt 223 $c
+  $b1 = CmpLt $c 240
+  $b = MaskAnd $b0 $b1
+  If $b
+    %n = 2
+    $e0 = CmpEq $c 224
+    If $e0
+      %lo = 160
+    End
+    $ed = CmpEq $c 237
+    If $ed
+      %hi = 159
+    End
+  End
+  $d0 = CmpLt 239 $c
+  $d1 = CmpLt $c 245
+  $d = MaskAnd $d0 $d1
+  If $d
+    %n = 3
+    $f0 = CmpEq $c 240
+    If $f0
+      %lo = 144
+    End
+    $f4 = CmpEq $c 244
+    If $f4
+      %hi = 143
+    End
+  End
+  $inv = CmpLt %n 0
+  If $inv
+    Return 0
+  End
+End
+%k = 0
+Block
+Loop
+$kd = CmpEq %k %n
+BrIf $kd 1
+$in = CmpLt %i %1
+$out = MaskNot $in
+If $out
   Return 0
 End
-$a = Add %0 1
-$b = Sub %1 1
-$islib = CmpEq %2 1
-If $islib
-  $rl = Call as::ffi_lib_ok($a, $b)
-  Return $rl
+$x = Call as::fsrc(%i)
+$xl = CmpLt $x %lo
+$xh = CmpLt %hi $x
+$xb = MaskOr $xl $xh
+If $xb
+  Return 0
 End
-$rs = Call as::ffi_sym_ok($a, $b)
-End $rs
+%lo = 128
+%hi = 191
+%i = Add %i 1
+%k = Add %k 1
+Br 0
+End
+End
+Br 0
+End
+End
+End 1
 
 # ffi_none(s, e): the params value is empty or `none`, `void` or `0` (no parameters)
 Func as::ffi_none  # (2)
@@ -937,29 +1136,38 @@ If $he
 End
 End -1
 
-# ffi_ret(s, e): return kind (0 void, 1 i64, 2 f64), or -1
+# ffi_ret(s, e): return kind (0 void, 1 i64, 2 f64) of the trimmed value `[s, e)`
 Func as::ffi_ret  # (2)
-$a1 = Call as::seq(%0, %1, K_VOID.off, K_VOID.len)
-$a2 = Call as::seq(%0, %1, K_VOIDU.off, K_VOIDU.len)
+local %s = 2
+local %e = 3
+%s = Call as::trim_s(%0, %1)
+%e = Call as::trim_e(%s, %1)
+$a1 = Call as::seq(%s, %e, K_VOID.off, K_VOID.len)
+$a2 = Call as::seq(%s, %e, K_VOIDU.off, K_VOIDU.len)
 $a = BitOr $a1 $a2
 $ha = CmpLt 0 $a
 If $ha
   Return 0
 End
-$b1 = Call as::seq(%0, %1, K_T_I64.off, K_T_I64.len)
-$b2 = Call as::seq(%0, %1, K_T_I64U.off, K_T_I64U.len)
+$b1 = Call as::seq(%s, %e, K_T_I64.off, K_T_I64.len)
+$b2 = Call as::seq(%s, %e, K_T_I64U.off, K_T_I64U.len)
 $b = BitOr $b1 $b2
 $hb = CmpLt 0 $b
 If $hb
   Return 1
 End
-$c1 = Call as::seq(%0, %1, K_T_F64.off, K_T_F64.len)
-$c2 = Call as::seq(%0, %1, K_T_F64U.off, K_T_F64U.len)
+$c1 = Call as::seq(%s, %e, K_T_F64.off, K_T_F64.len)
+$c2 = Call as::seq(%s, %e, K_T_F64U.off, K_T_F64U.len)
 $c = BitOr $c1 $c2
 $hc = CmpLt 0 $c
 If $hc
   Return 2
 End
+_ = Call as::mbeg()
+_ = Call as::mstr(@"invalid ffi return kind '")
+_ = Call as::msrc(%s, %e)
+_ = Call as::mstr(@"' (expected void, i64, or f64)")
+_ = Call as::mend()
 End -1
 
 # ffi_params(s, e): the params value `p0,p1,...` (at most 6 kinds) packed as kind i at bits 8i,
@@ -990,12 +1198,18 @@ If $hascm
 End
 $full = CmpLt 5 %c
 If $full
-  _ = Call as::fail(K_E_FFI.off, K_E_FFI.len)
+  _ = Call as::fail(@"ffi directive supports at most 6 parameters")
 End
-%k = Call as::ffi_kind(%p, %t)
+$ks = Call as::trim_s(%p, %t)
+$ke = Call as::trim_e($ks, %t)
+%k = Call as::ffi_kind($ks, $ke)
 $badk = CmpLt %k 0
 If $badk
-  _ = Call as::fail_tok(K_E_FFI.off, K_E_FFI.len, %p, %t)
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"invalid ffi parameter kind '")
+  _ = Call as::msrc($ks, $ke)
+  _ = Call as::mstr(@"' (expected i64, f64, ptr_ro, ptr_nul, or ptr_mut)")
+  _ = Call as::mend()
 End
 $sh = Shl %c 3
 $kv = Shl %k $sh
@@ -1072,8 +1286,8 @@ $done = CmpEq %k %1
 BrIf $done 1
 $x = Add %0 %k
 $y = Add %2 %k
-$cx = Call as::src($x)
-$cy = Call as::src($y)
+$cx = Call as::fsrc($x)
+$cy = Call as::fsrc($y)
 $same = CmpEq $cx $cy
 $diff = MaskNot $same
 If $diff
@@ -1139,10 +1353,10 @@ local %par = 17
 local %ret = 18
 local %ws = 19
 local %lidx = 20
-%nt = RegionLoad i64x1 2 G_NT
+%nt = Call as::tokq()
 $few = CmpLt %nt 2
 If $few
-  _ = Call as::fail(K_E_FFI.off, K_E_FFI.len)
+  _ = Call as::fail(@"ffi directive requires dense <id>")
 End
 %s = Call as::ts(1)
 %e = Call as::te(1)
@@ -1150,13 +1364,19 @@ End
 $iok = RegionLoad i64x1 2 G_OK
 $ibad = CmpEq $iok 0
 If $ibad
-  _ = Call as::fail_tok(K_E_FFI.off, K_E_FFI.len, %s, %e)
+  _ = Call as::fq(@"invalid ffi import id '", %s, %e)
 End
 %nimp = RegionLoad i64x1 2 G_NFFI
 $dense = CmpEq %id %nimp
 $nodense = MaskNot $dense
 If $nodense
-  _ = Call as::fail_tok(K_E_FFI.off, K_E_FFI.len, %s, %e)
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"ffi import id ")
+  _ = Call as::mdec(%id)
+  _ = Call as::mstr(@" must be dense and sequential (expected ")
+  _ = Call as::mdec(%nimp)
+  _ = Call as::mputc(41)
+  _ = Call as::mend()
 End
 $maxed = CmpLt 4095 %nimp
 If $maxed
@@ -1184,33 +1404,21 @@ BrIf $idone 1
 %q = Call as::find_ch(%s, %e, 61)
 $noq = CmpLt %q 0
 If $noq
-  _ = Call as::fail_tok(K_E_FFI.off, K_E_FFI.len, %s, %e)
+  _ = Call as::fq(@"expected key=value in ffi directive, got '", %s, %e)
 End
 %v = Add %q 1
 $kl = Call as::seq(%s, %q, K_FF_LIB.off, K_FF_LIB.len)
 $kl1 = CmpEq $kl 1
 If $kl1
-  $okl = Call as::ffi_str(%v, %e, 1)
-  $okl1 = CmpEq $okl 1
-  $badl = MaskNot $okl1
-  If $badl
-    _ = Call as::fail_tok(K_E_FFI.off, K_E_FFI.len, %s, %e)
-  End
-  %ls = Add %v 1
-  %le = Sub %e 1
+  %ls = Call as::ffi_str(%v, %e, 1)
+  %le = RegionLoad i64x1 2 G_FSP
   %hl = 1
 Else
   $ks = Call as::seq(%s, %q, K_FF_SYM.off, K_FF_SYM.len)
   $ks1 = CmpEq $ks 1
   If $ks1
-    $oks = Call as::ffi_str(%v, %e, 0)
-    $oks1 = CmpEq $oks 1
-    $bads = MaskNot $oks1
-    If $bads
-      _ = Call as::fail_tok(K_E_FFI.off, K_E_FFI.len, %s, %e)
-    End
-    %ss = Add %v 1
-    %se = Sub %e 1
+    %ss = Call as::ffi_str(%v, %e, 0)
+    %se = RegionLoad i64x1 2 G_FSP
     %hs = 1
   Else
     $kp = Call as::seq(%s, %q, K_FF_PARAMS.off, K_FF_PARAMS.len)
@@ -1223,10 +1431,6 @@ Else
       $kr1 = CmpEq $kr 1
       If $kr1
         %ret = Call as::ffi_ret(%v, %e)
-        $badr = CmpLt %ret 0
-        If $badr
-          _ = Call as::fail_tok(K_E_FFI.off, K_E_FFI.len, %s, %e)
-        End
         %hr = 1
       Else
         $kw = Call as::seq(%s, %q, K_FF_WS.off, K_FF_WS.len)
@@ -1234,19 +1438,23 @@ Else
         If $kw1
           $dupw = CmpEq %hw 1
           If $dupw
-            _ = Call as::fail_tok(K_E_FFI.off, K_E_FFI.len, %s, %e)
+            _ = Call as::fail(@"duplicate worker_safe attribute in ffi directive")
           End
           $wt = Call as::seq(%v, %e, K_TRUE.off, K_TRUE.len)
           $wf = Call as::seq(%v, %e, K_FALSE.off, K_FALSE.len)
           $wtf = BitOr $wt $wf
           $wbad = CmpEq $wtf 0
           If $wbad
-            _ = Call as::fail_tok(K_E_FFI.off, K_E_FFI.len, %v, %e)
+            _ = Call as::mbeg()
+            _ = Call as::mstr(@"invalid ffi worker_safe value '")
+            _ = Call as::msrc(%v, %e)
+            _ = Call as::mstr(@"' (expected true or false)")
+            _ = Call as::mend()
           End
           %ws = Add $wt 0
           %hw = 1
         Else
-          _ = Call as::fail_tok(K_E_FFI.off, K_E_FFI.len, %s, %q)
+          _ = Call as::fq(@"unknown ffi attribute '", %s, %q)
         End
       End
     End
@@ -1257,14 +1465,20 @@ Br 0
 End
 End
 $nl0 = CmpEq %hl 0
+If $nl0
+  _ = Call as::fail(@"ffi directive requires lib=\"<soname>\"")
+End
 $ns0 = CmpEq %hs 0
+If $ns0
+  _ = Call as::fail(@"ffi directive requires sym=\"<c_symbol>\"")
+End
 $np0 = CmpEq %hp 0
+If $np0
+  _ = Call as::fail(@"ffi directive requires params=<none|p0,p1,...>")
+End
 $nr0 = CmpEq %hr 0
-$m1 = MaskOr $nl0 $ns0
-$m2 = MaskOr $np0 $nr0
-$miss = MaskOr $m1 $m2
-If $miss
-  _ = Call as::fail(K_E_FFI.off, K_E_FFI.len)
+If $nr0
+  _ = Call as::fail(@"ffi directive requires ret=<void|i64|f64>")
 End
 %lidx = Call as::ffi_lib_find(%ls, %le)
 $nolib = CmpLt %lidx 0
@@ -1275,7 +1489,14 @@ $sl = Sub %se %ss
 $dup = Call as::ffi_dup(%lidx, %ss, $sl, %nimp)
 $isdup = CmpEq $dup 1
 If $isdup
-  _ = Call as::fail(K_E_FFI.off, K_E_FFI.len)
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"duplicate ffi import (")
+  _ = Call as::mpool(%ls, %le)
+  _ = Call as::mputc(44)
+  _ = Call as::mputc(32)
+  _ = Call as::mpool(%ss, %se)
+  _ = Call as::mputc(41)
+  _ = Call as::mend()
 End
 $base = Shl %nimp 2
 $need = Add $base 4
@@ -1315,6 +1536,12 @@ local %k = 1
 local %fx = 2
 local %nl = 3
 local %ni = 4
+$raw = RegionLoad i64x1 2 G_RAWF
+$israw = CmpEq $raw 1
+If $israw
+  $rl = RegionLoad i64x1 2 G_RAWFL
+  Return $rl
+End
 $nimp = RegionLoad i64x1 2 G_NFFI
 $none = CmpEq $nimp 0
 If $none
@@ -1374,7 +1601,7 @@ Loop
 $pdone = CmpEq %j %2
 BrIf $pdone 1
 $si = Add %1 %j
-$c = Call as::src($si)
+$c = Call as::fsrc($si)
 $pi = Add %0 %j
 _ = Call as::ob($pi, $c)
 %j = Add %j 1
@@ -1446,6 +1673,25 @@ local %k = 1
 local %p = 2
 local %nl = 3
 local %ni = 4
+$raw = RegionLoad i64x1 2 G_RAWF
+$israw = CmpEq $raw 1
+If $israw
+  $rl = RegionLoad i64x1 2 G_RAWFL
+  %k = 0
+  Block
+  Loop
+  $rd = CmpEq %k $rl
+  BrIf $rd 1
+  $rb = RegionLoad u8x1 18 %k
+  $rv = Cast $rb
+  $ri = Add %0 %k
+  _ = Call as::ob($ri, $rv)
+  %k = Add %k 1
+  Br 0
+  End
+  End
+  Return 0
+End
 %nl = RegionLoad i64x1 2 G_NFFL
 %ni = RegionLoad i64x1 2 G_NFFI
 $v2 = RegionLoad i64x1 2 G_FFV2
@@ -1536,7 +1782,7 @@ BrIf $idone 1
 $pa = Add %0 %k
 $sa = Add %1 %k
 $a = RegionLoad u8x1 16 $pa
-$b = RegionLoad u8x1 0 $sa
+$b = RegionLoad u8x1 17 $sa
 $eq = CmpEq $a $b
 $ne = MaskNot $eq
 If $ne
@@ -1549,12 +1795,14 @@ End
 End 1
 
 # cx_param(s, e): one c_export parameter `[s, e)`: i64 (0), f64 (1), buf_ro(<n>) (2) or
-# buf_mut(<n>) (3), region slot n in 0..=63. Returns kind | slot<<8, or -1.
+# buf_mut(<n>) (3), region slot n in 0..=63. Returns kind | slot<<8; fails on anything else.
 Func as::cx_param  # (2)
 local %st = 2
 local %sl = 3
+local %k = 4
 %st = 0
 %sl = 0
+%k = 0
 $is64 = Call as::seq(%0, %1, K_CX_I64.off, K_CX_I64.len)
 $is64b = CmpEq $is64 1
 If $is64b
@@ -1565,50 +1813,71 @@ $isfb = CmpEq $isf 1
 If $isfb
   Return 1
 End
+$cl = Sub %1 1
+$cc = Call as::srcx($cl, %1)
+$cok = CmpEq $cc 41
 $ln = Sub %1 %0
-$short = CmpLt $ln 9
-If $short
-  Return -1
-End
-$ro = Add %0 7
-$isro = Call as::seq(%0, $ro, K_CX_BRO.off, K_CX_BRO.len)
-$isrob = CmpEq $isro 1
-If $isrob
+$ro = Call as::pre(%0, %1, K_CX_BRO.off, K_CX_BRO.len)
+$rob = CmpEq $ro 1
+$rol = CmpLt 7 $ln
+$ro2 = MaskAnd $rob $rol
+$ro3 = MaskAnd $ro2 $cok
+If $ro3
   %st = Add %0 7
   %sl = 2
 End
-$mu = Add %0 8
-$ismu = Call as::seq(%0, $mu, K_CX_BMU.off, K_CX_BMU.len)
-$ismub = CmpEq $ismu 1
-If $ismub
+$mu = Call as::pre(%0, %1, K_CX_BMU.off, K_CX_BMU.len)
+$mub = CmpEq $mu 1
+$mul = CmpLt 8 $ln
+$mu2 = MaskAnd $mub $mul
+$mu3 = MaskAnd $mu2 $cok
+If $mu3
   %st = Add %0 8
   %sl = 3
 End
 $nokind = CmpEq %sl 0
 If $nokind
-  Return -1
-End
-$cl = Sub %1 1
-$cc0 = RegionLoad u8x1 0 $cl
-$cc = Cast $cc0
-$cok = CmpEq $cc 41
-$cbad = MaskNot $cok
-If $cbad
-  Return -1
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"invalid c_export param '")
+  _ = Call as::msrc(%0, %1)
+  _ = Call as::mstr(@"' (expected i64, f64, buf_ro(<slot>), or buf_mut(<slot>))")
+  _ = Call as::mend()
 End
 $slot = Call as::pu8(%st, $cl)
 $pok = RegionLoad i64x1 2 G_OK
 $pbad = CmpEq $pok 0
 If $pbad
-  Return -1
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"invalid ")
+  _ = Call as::cx_bname(%sl)
+  _ = Call as::mstr(@" slot '")
+  _ = Call as::msrc(%st, $cl)
+  _ = Call as::mstr(@"' in c_export params")
+  _ = Call as::mend()
 End
 $big = CmpLt 63 $slot
 If $big
-  Return -1
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"c_export ")
+  _ = Call as::cx_bname(%sl)
+  _ = Call as::mstr(@" slot ")
+  _ = Call as::mdec($slot)
+  _ = Call as::mstr(@" out of bounds (must be 0..64)")
+  _ = Call as::mend()
 End
 $sh = Shl $slot 8
 $kr = BitOr %sl $sh
 End $kr
+
+# cx_bname(kind): `buf_ro` (2) or `buf_mut` (3) into the message
+Func as::cx_bname  # (1)
+$ro = CmpEq %0 2
+If $ro
+  _ = Call as::mstr(@"buf_ro")
+  Return 0
+End
+_ = Call as::mstr(@"buf_mut")
+End 0
 
 # cx_ret(s, e): return kind of a c_export: void (0), i64 (1), f64 (2), or -1
 Func as::cx_ret  # (2)
@@ -1627,6 +1896,11 @@ $v2b = CmpEq $v2 1
 If $v2b
   Return 2
 End
+_ = Call as::mbeg()
+_ = Call as::mstr(@"invalid c_export ret '")
+_ = Call as::msrc(%0, %1)
+_ = Call as::mstr(@"' (expected void, i64, or f64)")
+_ = Call as::mend()
 End -1
 
 # cx_params(v, e, base): the params value `[v, e)` of a c_export: `void`, `none`, `0` or an empty
@@ -1680,13 +1954,9 @@ Else
 End
 $full = CmpLt 5 %c
 If $full
-  Return -1
+  _ = Call as::fail(@"c_export directive supports at most 6 parameters")
 End
 %k = Call as::cx_param(%a, %b)
-$bad = CmpLt %k 0
-If $bad
-  Return -1
-End
 $kind = BitAnd %k 255
 $slot = ShrU %k 8
 $kb = Cast u8x1 $kind
@@ -1699,7 +1969,11 @@ If $isbuf
   $dup0 = BitAnd %mask $bit
   $dup = CmpLt 0 $dup0
   If $dup
-    Return -1
+    _ = Call as::mbeg()
+    _ = Call as::mstr(@"duplicate buffer slot ")
+    _ = Call as::mdec($slot)
+    _ = Call as::mstr(@" in c_export params")
+    _ = Call as::mend()
   End
   %mask = BitOr %mask $bit
   $sb = Cast u8x1 $slot
@@ -1720,7 +1994,7 @@ End %c
 # dir_cexp(): `c_export <id> func=<n> sym="<c_symbol>" params=<void|p0,...> ret=<void|i64|f64>`.
 # The id is the next dense export index. The record (18 bytes + symbol, Section 5d) goes to
 # region 16 after the 12-byte RLFX header, which cx_finish writes. The image becomes RLFX v1
-# (minor = 1). The func id is numeric; a func name is not accepted yet.
+# (minor = 1). The func is an id or a name from an earlier `export func` or `import func`.
 Func as::dir_cexp  # (0)
 local %nt = 0
 local %i = 1
@@ -1745,10 +2019,10 @@ local %pos = 19
 local %sl = 20
 local %lj = 21
 local %kk = 22
-%nt = RegionLoad i64x1 2 G_NT
+%nt = Call as::tokq()
 $few = CmpLt %nt 2
 If $few
-  _ = Call as::fail(K_E_CEXP.off, K_E_CEXP.len)
+  _ = Call as::fail(@"c_export directive requires dense <id>")
 End
 %s = Call as::ts(1)
 %e = Call as::te(1)
@@ -1756,13 +2030,19 @@ End
 $iok = RegionLoad i64x1 2 G_OK
 $ibad = CmpEq $iok 0
 If $ibad
-  _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %e)
+  _ = Call as::fq(@"invalid c_export id '", %s, %e)
 End
 %nx = RegionLoad i64x1 2 G_NCX
 $dense = CmpEq %id %nx
 $nodense = MaskNot $dense
 If $nodense
-  _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %e)
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"c_export id ")
+  _ = Call as::mdec(%id)
+  _ = Call as::mstr(@" must be dense and sequential (expected ")
+  _ = Call as::mdec(%nx)
+  _ = Call as::mputc(41)
+  _ = Call as::mend()
 End
 $maxed = CmpLt 4095 %nx
 If $maxed
@@ -1794,7 +2074,7 @@ BrIf $idone 1
 %q = Call as::find_ch(%s, %e, 61)
 $noq = CmpLt %q 0
 If $noq
-  _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %e)
+  _ = Call as::fq(@"expected key=value in c_export directive, got '", %s, %e)
 End
 %v = Add %q 1
 $kf = Call as::seq(%s, %q, K_CX_FUNC.off, K_CX_FUNC.len)
@@ -1804,44 +2084,35 @@ If $kfb
   $fok = RegionLoad i64x1 2 G_OK
   $fbad = CmpEq $fok 0
   If $fbad
-    _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %e)
+    %fid = Call as::get(NS_FNAME, %v, %e)
+    $nok = RegionLoad i64x1 2 G_OK
+    $nbad = CmpEq $nok 0
+    If $nbad
+      _ = Call as::fq(@"invalid c_export func id '", %v, %e)
+    End
   End
   %hf = 1
 Else
   $ks = Call as::seq(%s, %q, K_CX_SYM.off, K_CX_SYM.len)
   $ksb = CmpEq $ks 1
   If $ksb
-    $oks = Call as::ffi_str(%v, %e, 0)
-    $oks1 = CmpEq $oks 1
-    $bads = MaskNot $oks1
-    If $bads
-      _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %e)
-    End
-    %ss = Add %v 1
-    %se = Sub %e 1
+    %ss = Call as::ffi_str(%v, %e, 2)
+    %se = RegionLoad i64x1 2 G_FSP
     %hs = 1
   Else
     $kp = Call as::seq(%s, %q, K_CX_PARAMS.off, K_CX_PARAMS.len)
     $kpb = CmpEq $kp 1
     If $kpb
       %cl = Call as::cx_params(%v, %e, %base)
-      $badp = CmpLt %cl 0
-      If $badp
-        _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %e)
-      End
       %hp = 1
     Else
       $kr = Call as::seq(%s, %q, K_CX_RET.off, K_CX_RET.len)
       $krb = CmpEq $kr 1
       If $krb
         %ret = Call as::cx_ret(%v, %e)
-        $badr = CmpLt %ret 0
-        If $badr
-          _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %e)
-        End
         %hr = 1
       Else
-        _ = Call as::fail_tok(K_E_CEXP.off, K_E_CEXP.len, %s, %q)
+        _ = Call as::fq(@"unknown c_export attribute '", %s, %q)
       End
     End
   End
@@ -1851,14 +2122,20 @@ Br 0
 End
 End
 $nf0 = CmpEq %hf 0
+If $nf0
+  _ = Call as::fail(@"c_export directive requires func=<func_id>")
+End
 $ns0 = CmpEq %hs 0
+If $ns0
+  _ = Call as::fail(@"c_export directive requires sym=\"<c_symbol>\"")
+End
 $np0 = CmpEq %hp 0
+If $np0
+  _ = Call as::fail(@"c_export directive requires params=<void|p0,p1,...>")
+End
 $nr0 = CmpEq %hr 0
-$m1 = MaskOr $nf0 $ns0
-$m2 = MaskOr $np0 $nr0
-$miss = MaskOr $m1 $m2
-If $miss
-  _ = Call as::fail(K_E_CEXP.off, K_E_CEXP.len)
+If $nr0
+  _ = Call as::fail(@"c_export directive requires ret=<void|i64|f64>")
 End
 %sl = Sub %se %ss
 $sl0 = CmpLt %sl 1
@@ -1888,7 +2165,11 @@ If $samelen
   $dup = Call as::cx_same($pp, %ss, %sl)
   $isdup = CmpEq $dup 1
   If $isdup
-    _ = Call as::fail(K_E_CEXP.off, K_E_CEXP.len)
+    _ = Call as::mbeg()
+    _ = Call as::mstr(@"duplicate c_export symbol '")
+    _ = Call as::mpool(%ss, %se)
+    _ = Call as::mputc(39)
+    _ = Call as::mend()
   End
 End
 $np18 = Add %pos 18
@@ -1906,7 +2187,7 @@ BrIf $kd 1
 $src = Add %ss %kk
 $dst0 = Add %base 18
 $dst = Add $dst0 %kk
-$byte = RegionLoad u8x1 0 $src
+$byte = RegionLoad u8x1 17 $src
 RegionStore u8x1 16 $dst $byte
 %kk = Add %kk 1
 Br 0
@@ -1958,5 +2239,155 @@ RegionStore u8x1 1 $dst $src
 %k = Add %k 1
 Br 0
 End
+End
+End 0
+
+# ---------------------------------------------------------------- raw sections
+
+# hs_name(k): print the directive name of raw section kind `k` (0 const_data, 1 link_meta,
+# 2 ffi_meta, 3 export_meta)
+Func as::hs_name  # (1)
+$k0 = CmpEq %0 0
+If $k0
+  _ = Call as::mstr(@"const_data")
+  Return 0
+End
+$k1 = CmpEq %0 1
+If $k1
+  _ = Call as::mstr(@"link_meta")
+  Return 0
+End
+$k2 = CmpEq %0 2
+If $k2
+  _ = Call as::mstr(@"ffi_meta")
+  Return 0
+End
+_ = Call as::mstr(@"export_meta")
+End 0
+
+# dir_hexsec(k): `<directive> hex "<hex>"`, the bytes appended to raw section kind `k` (hs_name)
+Func as::dir_hexsec  # (1)
+local %nt = 1
+local %ks = 2
+local %ke = 3
+local %rs = 4
+local %re = 5
+local %le = 6
+%nt = RegionLoad i64x1 2 G_NT
+%le = RegionLoad i64x1 2 G_LE
+$one = CmpLt %nt 2
+If $one
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"expected 'hex' after '")
+  _ = Call as::hs_name(%0)
+  _ = Call as::mputc(39)
+  _ = Call as::mend()
+End
+%ks = Call as::ts(1)
+%ke = Call as::te(1)
+$ishex = Call as::seq(%ks, %ke, K_HEX.off, K_HEX.len)
+$nothex = CmpEq $ishex 0
+If $nothex
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"expected '")
+  _ = Call as::hs_name(%0)
+  _ = Call as::mstr(@" hex \"...\"', got '")
+  _ = Call as::msrc(%ks, %ke)
+  _ = Call as::mputc(39)
+  _ = Call as::mend()
+End
+%rs = Call as::trim_s(%ke, %le)
+%re = Call as::trim_e(%rs, %le)
+$n = Sub %re %rs
+$c0 = Call as::srcx(%rs, %re)
+$q0 = CmpEq $c0 34
+$l = Sub %re 1
+$c1 = Call as::srcx($l, %re)
+$q1 = CmpEq $c1 34
+$long = CmpLt 1 $n
+$qq = MaskAnd $q0 $q1
+$good = MaskAnd $qq $long
+$bad = MaskNot $good
+If $bad
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"expected quoted hex string in ")
+  _ = Call as::hs_name(%0)
+  _ = Call as::mend()
+End
+$is = Add %rs 1
+$d = Add %0 1
+$k0 = CmpEq %0 0
+If $k0
+  RegionStore i64x1 2 G_SDST 0
+Else
+  RegionStore i64x1 2 G_SDST $d
+End
+_ = Call as::put_hex($is, $l)
+RegionStore i64x1 2 G_SDST 0
+End 0
+
+# dir_raw(k): the mixing rules of the raw section directives, then dir_hexsec(k)
+Func as::dir_raw  # (1)
+$k1 = CmpEq %0 1
+If $k1
+  $ln = RegionLoad i64x1 2 G_LNKN
+  $hl = CmpLt 0 $ln
+  If $hl
+    _ = Call as::fail(@"cannot mix raw link_meta directive with export/import directives")
+  End
+  $rl = RegionLoad i64x1 2 G_RAWL
+  $first = CmpEq $rl 0
+  If $first
+    RegionStore i64x1 2 G_RAWL 1
+    RegionStore i64x1 2 G_LNK 0
+  End
+End
+$k2 = CmpEq %0 2
+If $k2
+  $nf = RegionLoad i64x1 2 G_NFFI
+  $hf = CmpLt 0 $nf
+  If $hf
+    _ = Call as::fail(@"cannot mix raw ffi_meta directive with ffi directives")
+  End
+  RegionStore i64x1 2 G_RAWF 1
+End
+$k3 = CmpEq %0 3
+If $k3
+  $nx = RegionLoad i64x1 2 G_NCX
+  $hx = CmpLt 0 $nx
+  If $hx
+    _ = Call as::fail(@"cannot mix raw export_meta directive with c_export directives")
+  End
+  RegionStore i64x1 2 G_RAWX 1
+End
+_ = Call as::dir_hexsec(%0)
+End 0
+
+# raw_mix(k): fail when a structured directive (k: 1 export/import, 2 ffi, 3 c_export) follows its
+# raw section directive
+Func as::raw_mix  # (1)
+$k1 = CmpEq %0 1
+If $k1
+  $rl = RegionLoad i64x1 2 G_RAWL
+  $r1 = CmpEq $rl 1
+  If $r1
+    _ = Call as::fail(@"cannot mix export/import directives with raw link_meta directive")
+  End
+End
+$k2 = CmpEq %0 2
+If $k2
+  $rf = RegionLoad i64x1 2 G_RAWF
+  $r2 = CmpEq $rf 1
+  If $r2
+    _ = Call as::fail(@"cannot mix ffi directives with raw ffi_meta directive")
+  End
+End
+$k3 = CmpEq %0 3
+If $k3
+  $rx = RegionLoad i64x1 2 G_RAWX
+  $r3 = CmpEq $rx 1
+  If $r3
+    _ = Call as::fail(@"cannot mix c_export directives with raw export_meta directive")
+  End
 End
 End 0

@@ -83,6 +83,23 @@ _ = Call as::ht_get(NS_CONST, $k, $n2)
 $ok = RegionLoad i64x1 2 G_OK
 End $ok
 
+# rname(): print the name of the open record (G_RECNS..G_RECNE)
+Func as::rname  # (0)
+$ns = RegionLoad i64x1 2 G_RECNS
+$ne = RegionLoad i64x1 2 G_RECNE
+_ = Call as::msrc($ns, $ne)
+End 0
+
+# rec_decl(s, e): start a message `invalid field declaration '<s..e>' in record '<name>' (`
+Func as::rec_decl  # (2)
+_ = Call as::mbeg()
+_ = Call as::mstr(@"invalid field declaration '")
+_ = Call as::msrc(%0, %1)
+_ = Call as::mstr(@"' in record '")
+_ = Call as::rname()
+_ = Call as::mstr(@"' (")
+End 0
+
 # rec_fields(s, e): the `<field>: <type>` items in [s, e), separated by `,` or `;`; lays out each field
 Func as::rec_fields  # (2)
 local %p = 2
@@ -96,7 +113,19 @@ local %off = 9
 local %cur = 10
 local %ts = 11
 local %te = 12
-%p = Call as::skip_sep(%0, %1, 1)
+$ob = Call as::find_ch(%0, %1, 123)
+$cb = Call as::find_ch(%0, %1, 125)
+$hob = CmpLt -1 $ob
+$hcb = CmpLt -1 $cb
+$brace = MaskOr $hob $hcb
+If $brace
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"unexpected brace inside record '")
+  _ = Call as::rname()
+  _ = Call as::mstr(@"' body")
+  _ = Call as::mend()
+End
+%p = %0
 Block
 Loop
 $at = CmpLt %p %1
@@ -124,39 +153,64 @@ If $hasitem
   %cs = Call as::find_ch(%fs, %fe, 58)
   $nocol = CmpLt %cs 0
   If $nocol
-    _ = Call as::fail(K_E_RECORD.off, K_E_RECORD.len)
+    _ = Call as::rec_decl(%fs, %fe)
+    _ = Call as::mstr(@"expected '<field>: <type>')")
+    _ = Call as::mend()
   End
   %ts = Add %cs 1
   $more = Call as::find_ch(%ts, %fe, 58)
   $twocol = CmpLt -1 $more
   If $twocol
-    _ = Call as::fail(K_E_RECORD.off, K_E_RECORD.len)
+    _ = Call as::rec_decl(%fs, %fe)
+    _ = Call as::mstr(@"unexpected extra ':')")
+    _ = Call as::mend()
   End
   %ce = Call as::trim_e(%fs, %cs)
-  %fs = Call as::trim_s(%fs, %ce)
   %te = Call as::trim_e(%ts, %fe)
   %ts = Call as::trim_s(%ts, %te)
   $okid = Call as::is_ident(%fs, %ce)
   $badid = CmpEq $okid 0
   If $badid
-    _ = Call as::fail_tok(K_E_RECFIELD.off, K_E_RECFIELD.len, %fs, %ce)
+    _ = Call as::mbeg()
+    _ = Call as::mstr(@"invalid field identifier '")
+    _ = Call as::msrc(%fs, %ce)
+    _ = Call as::mstr(@"' in record '")
+    _ = Call as::rname()
+    _ = Call as::mputc(39)
+    _ = Call as::mend()
   End
   $rs1 = Call as::seq(%fs, %ce, K_SIZE.off, K_SIZE.len)
   $rs2 = Call as::seq(%fs, %ce, K_ALIGN.off, K_ALIGN.len)
   $rsv = BitOr $rs1 $rs2
   $rsb = CmpEq $rsv 1
   If $rsb
-    _ = Call as::fail_tok(K_E_RECFIELD.off, K_E_RECFIELD.len, %fs, %ce)
+    _ = Call as::mbeg()
+    _ = Call as::mstr(@"field name '")
+    _ = Call as::msrc(%fs, %ce)
+    _ = Call as::mstr(@"' is reserved in record '")
+    _ = Call as::rname()
+    _ = Call as::mputc(39)
+    _ = Call as::mend()
   End
   $dup = Call as::rec_has(%fs, %ce)
   $isdup = CmpEq $dup 1
   If $isdup
-    _ = Call as::fail_tok(K_E_DUP.off, K_E_DUP.len, %fs, %ce)
+    _ = Call as::mbeg()
+    _ = Call as::mstr(@"duplicate field '")
+    _ = Call as::msrc(%fs, %ce)
+    _ = Call as::mstr(@"' in record '")
+    _ = Call as::rname()
+    _ = Call as::mputc(39)
+    _ = Call as::mend()
   End
   %sz = Call as::rec_ty(%ts, %te)
   $unk = CmpEq %sz 0
   If $unk
-    _ = Call as::fail_tok(K_E_RECTY.off, K_E_RECTY.len, %ts, %te)
+    _ = Call as::mbeg()
+    _ = Call as::mstr(@"unknown record field type '")
+    _ = Call as::msrc(%ts, %te)
+    _ = Call as::mstr(@"' (expected u8, mask, bool, i64, or f64)")
+    _ = Call as::mend()
   End
   %cur = RegionLoad i64x1 2 G_RECCUR
   $cu1 = Add %cur %sz
@@ -175,30 +229,42 @@ If $hasitem
   $cnt1 = Add $cnt 1
   RegionStore i64x1 2 G_RECN $cnt1
 End
-%p = Call as::skip_sep(%ie, %1, 1)
+%p = Add %ie 1
 Br 0
 End
 End
 End 0
 
-# rec_body(s, e): the body of an open record; the block closes at `}` (G_RECOPEN is 1 while open)
+# rec_body(s, e): a chunk of an open record; the block closes at the first `}` (G_RECOPEN is 1
+# while open)
 Func as::rec_body  # (2)
 local %c = 2
 %c = Call as::find_ch(%0, %1, 125)
 $closed = CmpLt -1 %c
 If $closed
-  _ = Call as::rec_fields(%0, %c)
   $c1 = Add %c 1
-  $after = Call as::skipws($c1, %1)
-  $more = CmpLt $after %1
+  $as = Call as::trim_s($c1, %1)
+  $ae = Call as::trim_e($as, %1)
+  $more = CmpLt $as $ae
   If $more
-    _ = Call as::fail(K_E_RECORD.off, K_E_RECORD.len)
+    _ = Call as::mbeg()
+    _ = Call as::mstr(@"unexpected tokens after '}' closing record '")
+    _ = Call as::rname()
+    _ = Call as::mstr(@"': '")
+    _ = Call as::msrc($as, $ae)
+    _ = Call as::mputc(39)
+    _ = Call as::mend()
   End
+  _ = Call as::rec_fields(%0, %c)
   RegionStore i64x1 2 G_RECOPEN 0
   $cnt = RegionLoad i64x1 2 G_RECN
   $none = CmpEq $cnt 0
   If $none
-    _ = Call as::fail(K_E_RECORD.off, K_E_RECORD.len)
+    _ = Call as::mbeg()
+    _ = Call as::mstr(@"record '")
+    _ = Call as::rname()
+    _ = Call as::mstr(@"' must declare at least one field")
+    _ = Call as::mend()
   End
   $cur = RegionLoad i64x1 2 G_RECCUR
   $al = RegionLoad i64x1 2 G_RECAL
@@ -228,34 +294,46 @@ local %ns = 4
 local %ne = 5
 %ls = RegionLoad i64x1 2 G_LS
 %le = RegionLoad i64x1 2 G_LE
-%rs = Call as::te(0)
+%rs = Add %ls 6
 %br = Call as::find_ch(%rs, %le, 123)
 $nobr = CmpLt %br 0
 If $nobr
-  _ = Call as::fail(K_E_RECORD.off, K_E_RECORD.len)
+  _ = Call as::fail(@"record directive requires '{' (expected 'record <Name> { ... }')")
 End
 %ns = Call as::trim_s(%rs, %br)
 %ne = Call as::trim_e(%ns, %br)
 $okid = Call as::is_ident(%ns, %ne)
 $badid = CmpEq $okid 0
 If $badid
-  _ = Call as::fail_tok(K_E_RECORD.off, K_E_RECORD.len, %ns, %ne)
+  _ = Call as::fq(@"invalid record identifier '", %ns, %ne)
 End
 $res = Call as::has(NS_RES, %ns, %ne)
 $isres = CmpEq $res 1
 If $isres
-  _ = Call as::fail_tok(K_E_RESERVED.off, K_E_RESERVED.len, %ns, %ne)
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"record name '")
+  _ = Call as::msrc(%ns, %ne)
+  _ = Call as::mstr(@"' is a reserved keyword or literal")
+  _ = Call as::mend()
 End
-$dup = Call as::has_sfx(%ns, %ne, K_DOTSIZE.off, K_DOTSIZE.len)
-$isdup = CmpEq $dup 1
+$d1 = Call as::has_sfx(%ns, %ne, K_DOTSIZE.off, K_DOTSIZE.len)
+$d2 = Call as::has(NS_CONST, %ns, %ne)
+$d3 = Call as::has_sfx(%ns, %ne, K_DOTOFF.off, K_DOTOFF.len)
+$d4 = Call as::has_sfx(%ns, %ne, K_DOTLEN.off, K_DOTLEN.len)
+$e1 = BitOr $d1 $d2
+$e2 = BitOr $d3 $d4
+$e3 = BitOr $e1 $e2
+$isdup = CmpEq $e3 1
 If $isdup
-  _ = Call as::fail_tok(K_E_DUP.off, K_E_DUP.len, %ns, %ne)
+  _ = Call as::fq(@"duplicate record symbol '", %ns, %ne)
 End
 RegionStore i64x1 2 G_RECNS %ns
 RegionStore i64x1 2 G_RECNE %ne
 RegionStore i64x1 2 G_RECCUR 0
 RegionStore i64x1 2 G_RECAL 1
 RegionStore i64x1 2 G_RECN 0
+$ln = RegionLoad i64x1 2 G_LINE
+RegionStore i64x1 2 G_RECLINE $ln
 $b1 = Add %br 1
 _ = Call as::rec_body($b1, %le)
 End 0

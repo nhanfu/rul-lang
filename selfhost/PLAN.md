@@ -170,10 +170,15 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     the driver (`cli/4_check_asm.rul`) adds the code, hint and fix of diagnose_rul_parse_error for `rul
     check` (text and JSON, stage "assemble"); `build` and `inspect` print the message alone. They match
     the Rust `rul` on 1321 assembler-error mutants of 153 corpus sources (check and check --json, 2642
-    runs) and on the 14 asm cases of `golden/cli` (fixtures asmop, asmsym, asmdup, asmempty, asmconst,
-    asmlane). Not ported: RUL-E018 (FmaOperandIndexOverflow, needs a node index above u16), and the
-    messages of the record, data, table, chan, ffi and link directives, which still print the older
-    asm texts.
+    runs), on 1881 directive mutants (export/import, data seg, ffi, c_export, chan, local, br_table,
+    call_table, default; 3762 runs), on 56 record, const and raw-section cases (112 runs) and on the 22
+    asm cases of `golden/cli` (fixtures asmop, asmsym, asmdup, asmempty, asmconst, asmlane, asmdseg,
+    asmffi, asmchan, asmbrt, asmcexp, asmrec, asmraw, asmcdata). Every directive prints the Rust
+    message now, and the raw section directives (`const_data`, `link_meta`, `ffi_meta`,
+    `export_meta` hex, with the "cannot mix" rules) are in Rul: a source that writes a section raw
+    assembles to the same image, byte for byte, as the same source with export/import, ffi or
+    c_export lines (40 corpus variants). Not ported: RUL-E018 (FmaOperandIndexOverflow, needs a node
+    index above u16).
   - WP-tools: done for its sub-scope (inspect, graph, trace, autotune; owner decision of the M8b track).
     `selfhost/tools/check_tools.sh` (default: inspect graph trace autotune), exit 0: inspect 221 same,
     0 different; graph json, dot, mermaid 221 same each; trace 207 same, 0 different, 14 not ported;

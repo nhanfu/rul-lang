@@ -77,7 +77,7 @@ End
 End
 End %p
 
-# scan_quote(p, e): index after the closing quote of the string starting at `p`
+# scan_quote(p, e): index after the closing quote of the string starting at `p` (in a data seg block)
 Func as::scan_quote  # (2)
 local %i = 2
 local %esc = 3
@@ -85,7 +85,7 @@ $c0 = Call as::srcx(%0, %1)
 $q = CmpEq $c0 34
 $nq = MaskNot $q
 If $nq
-  _ = Call as::fail(K_E_STR.off, K_E_STR.len)
+  _ = Call as::fq(@"expected double-quoted string literal, got '", %0, %1)
 End
 %i = Add %0 1
 %esc = 0
@@ -114,28 +114,100 @@ End
 Br 0
 End
 End
-_ = Call as::fail(K_E_STR.off, K_E_STR.len)
+_ = Call as::fail(@"unterminated double-quoted string literal in data seg block")
 End 0
 
-# put_string(s, e): decode the quoted string [s, e) into constant data; returns its length
+# fsrc(i): byte `i` of the string pool (region 17)
+Func as::fsrc  # (1)
+$b = RegionLoad u8x1 17 %0
+$v = Cast $b
+End $v
+
+# sput(b): append a decoded byte to constant data, or by G_SDST: 1 the string pool, 2 the raw
+# link_meta section (region 9), 3 the raw ffi_meta section (region 18), 4 the raw export_meta
+# section (region 16)
+Func as::sput  # (1)
+$d = RegionLoad i64x1 2 G_SDST
+$p = CmpEq $d 1
+If $p
+  $n = RegionLoad i64x1 2 G_FSP
+  $len = RegionLen 17
+  $need = Add $n 1
+  $short = CmpLt $len $need
+  If $short
+    _ = RegionGrow 17 65536
+  End
+  $b = Cast u8x1 %0
+  RegionStore u8x1 17 $n $b
+  RegionStore i64x1 2 G_FSP $need
+  Return 0
+End
+$l = CmpEq $d 2
+If $l
+  $ln = RegionLoad i64x1 2 G_LNK
+  _ = Call as::lnk_put($ln, %0)
+  $ln1 = Add $ln 1
+  RegionStore i64x1 2 G_LNK $ln1
+  Return 0
+End
+$f = CmpEq $d 3
+If $f
+  $fn = RegionLoad i64x1 2 G_RAWFL
+  $flen = RegionLen 18
+  $fneed = Add $fn 1
+  $fshort = CmpLt $flen $fneed
+  If $fshort
+    _ = RegionGrow 18 65536
+  End
+  $fb = Cast u8x1 %0
+  RegionStore u8x1 18 $fn $fb
+  RegionStore i64x1 2 G_RAWFL $fneed
+  Return 0
+End
+$x = CmpEq $d 4
+If $x
+  $xn = RegionLoad i64x1 2 G_CXL
+  $xneed = Add $xn 1
+  _ = Call as::cx_room($xneed)
+  _ = Call as::cx_u8($xn, %0)
+  RegionStore i64x1 2 G_CXL $xneed
+  Return 0
+End
+_ = Call as::cd_put(%0)
+End 0
+
+# pstr(s, e): decode the quoted string in [s, e) into the string pool; returns its start (it
+# ends at G_FSP)
+Func as::pstr  # (2)
+$st = RegionLoad i64x1 2 G_FSP
+RegionStore i64x1 2 G_SDST 1
+_ = Call as::put_string(%0, %1)
+RegionStore i64x1 2 G_SDST 0
+End $st
+
+# put_string(s, e): decode the quoted string in [s, e) (trimmed here) into constant data;
+# returns its length
 Func as::put_string  # (2)
 local %i = 2
 local %n = 3
 local %e = 4
-$c0 = Call as::srcx(%0, %1)
+local %s = 5
+%s = Call as::trim_s(%0, %1)
+%e = Call as::trim_e(%s, %1)
+$c0 = Call as::srcx(%s, %e)
 $q0 = CmpEq $c0 34
-$l = Sub %1 1
-$c1 = Call as::srcx($l, %1)
+$l = Sub %e 1
+$c1 = Call as::srcx($l, %e)
 $q1 = CmpEq $c1 34
-$two = Sub %1 %0
+$two = Sub %e %s
 $long = CmpLt 1 $two
 $a = MaskAnd $q0 $q1
 $ok = MaskAnd $a $long
 $bad = MaskNot $ok
 If $bad
-  _ = Call as::fail(K_E_STR.off, K_E_STR.len)
+  _ = Call as::fq(@"expected double-quoted string literal, got '", %s, %e)
 End
-%i = Add %0 1
+%i = Add %s 1
 %e = $l
 %n = 0
 Block
@@ -146,7 +218,7 @@ BrIf $end 1
 $c = Call as::src(%i)
 $quote = CmpEq $c 34
 If $quote
-  _ = Call as::fail(K_E_STR.off, K_E_STR.len)
+  _ = Call as::fail(@"unescaped '\"' inside string literal")
 End
 $bs = CmpEq $c 92
 If $bs
@@ -154,7 +226,7 @@ If $bs
   $has = CmpLt $i1 %e
   $no = MaskNot $has
   If $no
-    _ = Call as::fail(K_E_STR.off, K_E_STR.len)
+    _ = Call as::fail(@"unterminated escape sequence in string literal")
   End
   $x = Call as::src($i1)
   $v = Call as::esc_val($x)
@@ -164,7 +236,7 @@ If $bs
     $fits = CmpLt $i3 %e
     $nf = MaskNot $fits
     If $nf
-      _ = Call as::fail(K_E_STR.off, K_E_STR.len)
+      _ = Call as::fail(@"truncated \\xHH escape in string literal")
     End
     $i2 = Add %i 2
     $h1 = Call as::src($i2)
@@ -175,22 +247,26 @@ If $bs
     $b2 = CmpLt $n2 0
     $bb = MaskOr $b1 $b2
     If $bb
-      _ = Call as::fail(K_E_STR.off, K_E_STR.len)
+      _ = Call as::fail(@"invalid hex digit in \\xHH escape")
     End
     $hi = Shl $n1 4
     $byte = BitOr $hi $n2
-    _ = Call as::cd_put($byte)
+    _ = Call as::sput($byte)
     %i = Add %i 4
   Else
     $unk = CmpEq $v -1
     If $unk
-      _ = Call as::fail(K_E_STR.off, K_E_STR.len)
+      _ = Call as::mbeg()
+      _ = Call as::mstr(@"unknown string escape '\\")
+      _ = Call as::mlat1($x)
+      _ = Call as::mputc(39)
+      _ = Call as::mend()
     End
-    _ = Call as::cd_put($v)
+    _ = Call as::sput($v)
     %i = Add %i 2
   End
 Else
-  _ = Call as::cd_put($c)
+  _ = Call as::sput($c)
   %i = Add %i 1
 End
 %n = Add %n 1
@@ -256,7 +332,7 @@ If $take
   $v = Call as::hexval($c)
   $bad = CmpLt $v 0
   If $bad
-    _ = Call as::fail(K_E_HEX.off, K_E_HEX.len)
+    _ = Call as::fq(@"invalid hex byte in '", %0, %1)
   End
   $first = CmpEq %half 0
   If $first
@@ -265,7 +341,7 @@ If $take
   Else
     $h = Shl %hi 4
     $b = BitOr $h $v
-    _ = Call as::cd_put($b)
+    _ = Call as::sput($b)
     %n = Add %n 1
     %half = 0
   End
@@ -276,9 +352,20 @@ End
 End
 $odd = CmpEq %half 1
 If $odd
-  _ = Call as::fail(K_E_HEX.off, K_E_HEX.len)
+  _ = Call as::fail(@"hex literal must have an even number of hex digits")
 End
 End %n
+
+# hex_after(p, e): `p` is at `hex`; fail unless whitespace follows it
+Func as::hex_after  # (2)
+$ah = Add %0 3
+$ca = Call as::srcx($ah, %1)
+$wa = Call as::isws($ca)
+$nw = CmpEq $wa 0
+If $nw
+  _ = Call as::fail(@"expected whitespace and quoted hex string after 'hex'")
+End
+End $ah
 
 # dir_data(): `data seg <id|name> "str"`, `data seg <id> hex "..."` or `data seg <id> { ... }`
 Func as::dir_data  # (0)
@@ -292,14 +379,24 @@ local %off = 6
 local %n = 7
 %nt = RegionLoad i64x1 2 G_NT
 %le = RegionLoad i64x1 2 G_LE
-$few = CmpLt %nt 3
+$few = CmpLt %nt 2
 If $few
-  _ = Call as::fail(K_E_DATA.off, K_E_DATA.len)
+  _ = Call as::fail(@"expected 'seg' after 'data'")
 End
 $seg = Call as::tok_is(1, K_SEG.off, K_SEG.len)
 $noseg = CmpEq $seg 0
 If $noseg
-  _ = Call as::fail(K_E_DATA.off, K_E_DATA.len)
+  $ks = Call as::ts(1)
+  $ke = Call as::te(1)
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"expected 'data seg <id> ...', got 'data ")
+  _ = Call as::msrc($ks, $ke)
+  _ = Call as::mputc(39)
+  _ = Call as::mend()
+End
+$noid = CmpLt %nt 3
+If $noid
+  _ = Call as::fail(@"missing segment id after 'data seg'")
 End
 %s = Call as::ts(2)
 %e = Call as::te(2)
@@ -322,7 +419,7 @@ Else
   $dok = RegionLoad i64x1 2 G_OK
   $dup = CmpEq $dok 1
   If $dup
-    _ = Call as::fail_tok(K_E_DUP.off, K_E_DUP.len, %s, %e)
+    _ = Call as::fsym(@"duplicate symbolic label: ", %s, %e)
   End
   %id = $next
   %n = Add $next 1
@@ -345,6 +442,11 @@ If $open
   RegionStore i64x1 2 G_SEGOPEN 1
   RegionStore i64x1 2 G_SEGID %id
   RegionStore i64x1 2 G_SEGSTART %off
+  $ln = RegionLoad i64x1 2 G_LINE
+  RegionStore i64x1 2 G_SEGLINE $ln
+  $no = RegionLoad i64x1 2 G_SEGNO
+  $no1 = Add $no 1
+  RegionStore i64x1 2 G_SEGNO $no1
   $rs1 = Add %rs 1
   _ = Call as::seg_chunk($rs1, %le)
   Return 0
@@ -352,13 +454,7 @@ End
 $hx = Call as::pre(%rs, %le, K_HEX.off, K_HEX.len)
 $ishex = CmpEq $hx 1
 If $ishex
-  $ah = Add %rs 3
-  $ca = Call as::srcx($ah, %le)
-  $wa = Call as::isws($ca)
-  $nw = CmpEq $wa 0
-  If $nw
-    _ = Call as::fail(K_E_HEX.off, K_E_HEX.len)
-  End
+  $ah = Call as::hex_after(%rs, %le)
   $ts = Call as::trim_s($ah, %le)
   $te = Call as::trim_e($ts, %le)
   $q0 = Call as::srcx($ts, $te)
@@ -372,17 +468,73 @@ If $ishex
   $qok = MaskAnd $qa $long
   $qbad = MaskNot $qok
   If $qbad
-    _ = Call as::fail(K_E_HEX.off, K_E_HEX.len)
+    _ = Call as::fq(@"expected quoted hex string, got '", $ts, $te)
   End
   $is = Add $ts 1
   %n = Call as::put_hex($is, $tl)
 Else
-  $ss = Call as::trim_s(%rs, %le)
-  $se = Call as::trim_e($ss, %le)
-  %n = Call as::put_string($ss, $se)
+  %n = Call as::put_string(%rs, %le)
 End
 $w = Call as::hw(%n, 0)
 _ = Call as::proof_push(9, %id, %off, $w)
+End 0
+
+# seg_msg(text): start a message `<text><current seg id>`
+Func as::seg_msg  # (2)
+_ = Call as::mbeg()
+_ = Call as::mstr(%0, %1)
+$id = RegionLoad i64x1 2 G_SEGID
+_ = Call as::mdec($id)
+End 0
+
+# seg_entry_name(s, e, le): fail unless [s, e) can name a new entry of the open data seg block
+# (`le` ends the chunk, for the message on a bad identifier)
+Func as::seg_entry_name  # (3)
+$id = Call as::is_ident(%0, %1)
+$bad = CmpEq $id 0
+If $bad
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"invalid data seg entry identifier '")
+  _ = Call as::msrc(%0, %2)
+  _ = Call as::mstr(@"' in data seg ")
+  $sid = RegionLoad i64x1 2 G_SEGID
+  _ = Call as::mdec($sid)
+  _ = Call as::mend()
+End
+$r = Call as::has(NS_RES, %0, %1)
+$isr = CmpEq $r 1
+If $isr
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"data seg entry name '")
+  _ = Call as::msrc(%0, %1)
+  _ = Call as::mstr(@"' is a reserved keyword or literal")
+  _ = Call as::mend()
+End
+$no = RegionLoad i64x1 2 G_SEGNO
+$rec = Call as::has_sfx(%0, %1, K_DOTSIZE.off, K_DOTSIZE.len)
+$h = Call as::has(NS_CONST, %0, %1)
+$x = BitOr $rec $h
+$dup = CmpEq $x 1
+If $dup
+  _ = Call as::fq(@"duplicate data seg entry '", %0, %1)
+End
+$seen = Call as::get(NS_SEGENT, %0, %1)
+$sok = RegionLoad i64x1 2 G_OK
+$s1 = CmpEq $sok 1
+If $s1
+  $same = CmpEq $seen $no
+  If $same
+    _ = Call as::fq(@"duplicate data seg entry '", %0, %1)
+  End
+End
+$ho = Call as::has_sfx(%0, %1, K_DOTOFF.off, K_DOTOFF.len)
+$hl = Call as::has_sfx(%0, %1, K_DOTLEN.off, K_DOTLEN.len)
+$z = BitOr $ho $hl
+$dup2 = CmpEq $z 1
+If $dup2
+  _ = Call as::fq(@"duplicate data seg symbol '", %0, %1)
+End
+_ = Call as::put(NS_SEGENT, %0, %1, $no)
 End 0
 
 # seg_chunk(s, e): entries of an open data seg block; closes the block at `}`
@@ -407,7 +559,12 @@ If $close
   $t = Call as::trim_s($p1, %1)
   $more = CmpLt $t %1
   If $more
-    _ = Call as::fail(K_E_DATA.off, K_E_DATA.len)
+    $te = Call as::trim_e($t, %1)
+    _ = Call as::seg_msg(@"unexpected tokens after '}' closing data seg ")
+    _ = Call as::mstr(@": '")
+    _ = Call as::msrc($t, $te)
+    _ = Call as::mputc(39)
+    _ = Call as::mend()
   End
   $start = RegionLoad i64x1 2 G_SEGSTART
   $cdl = RegionLoad i64x1 2 G_CDL
@@ -420,7 +577,9 @@ If $close
 End
 $ob = CmpEq $c 123
 If $ob
-  _ = Call as::fail(K_E_DATA.off, K_E_DATA.len)
+  _ = Call as::seg_msg(@"unexpected '{' inside data seg ")
+  _ = Call as::mstr(@" block")
+  _ = Call as::mend()
 End
 %ns = %p
 Block
@@ -437,13 +596,13 @@ Br 0
 End
 End
 %ne = %p
-_ = Call as::new_const_name(%ns, %ne, 1)
+_ = Call as::seg_entry_name(%ns, %ne, %1)
 %p = Call as::skip_sep(%p, %1, 0)
 $c3 = Call as::srcx(%p, %1)
 $eq = CmpEq $c3 61
 $neq = MaskNot $eq
 If $neq
-  _ = Call as::fail(K_E_DATA.off, K_E_DATA.len)
+  _ = Call as::fq(@"expected '=' after data seg entry '", %ns, %ne)
 End
 %p = Add %p 1
 %p = Call as::skip_sep(%p, %1, 0)
@@ -453,13 +612,7 @@ $cdl2 = RegionLoad i64x1 2 G_CDL
 $hx = Call as::pre(%p, %1, K_HEX.off, K_HEX.len)
 $ishex = CmpEq $hx 1
 If $ishex
-  $ah = Add %p 3
-  $ca = Call as::srcx($ah, %1)
-  $wa = Call as::isws($ca)
-  $nw = CmpEq $wa 0
-  If $nw
-    _ = Call as::fail(K_E_HEX.off, K_E_HEX.len)
-  End
+  $ah = Call as::hex_after(%p, %1)
   %p = Call as::skip_sep($ah, %1, 0)
   %q = Call as::scan_quote(%p, %1)
   $is = Add %p 1
