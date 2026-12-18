@@ -16,8 +16,8 @@ cc -O0 -o "$T/harness" "$G/harness.c" -ldl || { echo "FAIL harness build"; exit 
 for src in "$G"/src/ex_*.rul; do
   n=$(basename "$src" .rul)
   if "$B/asm" < "$src" > "$T/$n.rl" 2> "$T/$n.err" && cmp -s "$T/$n.rl" "$G/$n.rl"; then ok "asm $n .rl byte-equal"; else bad "asm $n .rl"; fi
-  if "$B/vfy" < "$G/$n.rl" > "$T/$n.v" 2> "$T/$n.err" && cmp -s "$T/$n.v" "$G/$n.rl"; then ok "vfy $n accepts RLFX image"; else bad "vfy $n"; fi
-  if "$B/x64" < "$G/$n.rl" > "$T/lib$n.so" 2> "$T/$n.err" && chmod +x "$T/lib$n.so"; then
+  if "$B/vfy" --shared < "$G/$n.rl" > "$T/$n.v" 2> "$T/$n.err" && cmp -s "$T/$n.v" "$G/$n.rl"; then ok "vfy $n accepts RLFX image"; else bad "vfy $n"; fi
+  if "$B/x64" --shared < "$G/$n.rl" > "$T/lib$n.so" 2> "$T/$n.err" && chmod +x "$T/lib$n.so"; then
     readelf --dyn-syms -W "$T/lib$n.so" 2>/dev/null | awk '$4=="FUNC" && $5=="GLOBAL" {print $8}' | sort > "$T/$n.syms"
     if cmp -s "$T/$n.syms" "$G/$n.syms"; then ok "E1 $n dynamic exports == oracle"; else bad "E1 $n dynamic exports"; fi
     if "$T/harness" "$T/lib$n.so" < "$G/$n.calls" > "$T/$n.out" 2> "$T/$n.err" && cmp -s "$T/$n.out" "$G/$n.out"; then
