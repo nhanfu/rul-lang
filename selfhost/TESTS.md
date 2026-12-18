@@ -93,6 +93,7 @@ ET_DYN. The mode is never inferred from the export table.
 | `opt/check_opt.sh` | optimizer: 225 output images byte-exact, semantics, `optimize --json` |
 | `check_asm.sh` | assembler (not in gate): byte-exact `.rl` of the repo `.rul` corpus |
 | `check_cli.sh` | dispatcher (not in gate): 13 of 46 CLI cases |
+| `check_rlerr.sh` | dispatcher `.rl` format errors (not in gate): `rul check`, `check --json`, `inspect` on the 148 images `golden/reader` rejects (`golden/rlerr.txt`) |
 | `check_aarch64.sh` | AArch64 structure only; execution is PENDING-CI |
 | `check_windows.sh`, `check_macos.sh`, `check_m7.sh` | structure only; not in gate |
 | `check_win_entry.py` | PE entry: r15 (runtime base) is set before the program body is called (objdump; run per image by `check_windows.sh`); a program without a runtime block used a body with `[r15+...]` and faulted (exit 139 on windows-latest) |
