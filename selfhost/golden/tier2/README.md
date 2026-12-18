@@ -58,6 +58,8 @@ Each case is a name, the arena lengths, and what it checks. All are checked by `
 | `t2_rminmax_zone_8191` | 2 (8191) | ReduceMax and ReduceMin of SelectZero guards (clustered tiles): the tile skip with max(acc, 0) and min(acc, 0). |
 | `t2_rmax_zero_1025` | 1 (1025) | ReduceMax with a NaN, +0.0 in tile 0 and -0.0 in tile 1: the result is -0.0 (Rust acc.max(x) returns x on a tie of zeros). |
 | `t2_rmin_zero_1025` | 1 (1025) | ReduceMin with a NaN, -0.0 in tile 0 and +0.0 in tile 1: the result is +0.0. |
+| `t2_sqrt_1025` | 1 (1025) | Sqrt of Abs of a column with zeros, subnormals, the smallest normal, 1e300 and DBL_MAX (sum of the roots). |
+| `t2_sqrt_post_2053` | 2 (2053) | Sqrt after a ReduceSum of squares and after a ReduceMax of Abs (post-reduce scalars). |
 
 Multi-arena cases: the arenas are back to back in `arena/<name>.bin`; for the oracle, `make_bits.py` writes
 one `data/arena_<k>.bin` per declared arena.
@@ -75,5 +77,5 @@ executor's output.
 
 ## Not covered yet
 
-- Ln, Exp, Sqrt, Fma, Gather, FilterCompact, ArenaSlice, ArenaMutate, AssertContract, and
+- Ln, Exp, Fma, Gather, FilterCompact, ArenaSlice, ArenaMutate, AssertContract, and
   multi-core (D-T3). A live node of these is exit 2 in the executor.

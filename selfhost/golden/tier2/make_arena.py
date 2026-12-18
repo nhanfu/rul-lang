@@ -283,6 +283,31 @@ def cases():
         "node $a = ArenaInput f64x8 a=0",
         "node $r = ReduceMin f64x1 a=$a",
         "output $r"]))
+    # Sqrt: correctly rounded (IEEE). The column holds zeros, subnormals, the smallest normal, large
+    # values and negative values (Abs makes them positive); the post case takes Sqrt of two reductions.
+    n = 1025
+    sq = [abs(v) for v in column(n, 179)]
+    for i, v in [(0, 0.0), (1, 5e-324), (2, 2.5e-310), (3, 2.2250738585072014e-308), (4, 1e300),
+                 (5, -7.0), (6, 2.0), (500, 1e-320), (1024, -0.0), (700, 1.7976931348623157e308)]:
+        sq[i] = v
+    c["t2_sqrt_1025"] = ([n], [sq], program([n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $ab = Abs f64x8 a=$x",
+        "node $sq = Sqrt f64x8 a=$ab",
+        "node $r = ReduceSum f64x1 a=$sq",
+        "output $r"]))
+    n = 2053
+    c["t2_sqrt_post_2053"] = ([n, n], [column(n, 181), column(n, 191)], program([n, n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $y = ArenaInput f64x8 a=1",
+        "node $xx = Mul f64x8 a=$x b=$x",
+        "node $r1 = ReduceSum f64x1 a=$xx",
+        "node $ay = Abs f64x8 a=$y",
+        "node $r2 = ReduceMax f64x1 a=$ay",
+        "node $s1 = Sqrt f64x1 a=$r1",
+        "node $s2 = Sqrt f64x1 a=$r2",
+        "node $o = Add f64x1 a=$s1 b=$s2",
+        "output $o"]))
     # unary math (Abs, Floor, Ceil): on columns, and after the reductions (post-reduce scalars)
     n = 1025
     c["t2_unary_1025"] = ([n, n], [column(n, 131), column(n, 137)], program([n, n], [
