@@ -308,6 +308,19 @@ def cases():
         "node $s2 = Sqrt f64x1 a=$r2",
         "node $o = Add f64x1 a=$s1 b=$s2",
         "output $o"]))
+    # ArenaMutate: the value is the column node b; arena 1 is a mutable arena that is never read.
+    # Both consumers of the mutated value are checked (a reduction and a Sub with a column).
+    n = 2053
+    c["t2_mutate_2053"] = ([n, n], [column(n, 193), column(n, 197)],
+        "arena 0 len=%d lane=f64x8\narena 1 len=%d lane=f64x8 mut=true ver=1\n" % (n, n) + "".join(line + "\n" for line in [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $y = Mul f64x8 a=$x b=$x",
+        "node $w = ArenaMutate f64x8 a=1 b=$y",
+        "node $s1 = ReduceSum f64x1 a=$w",
+        "node $d = Sub f64x8 a=$w b=$x",
+        "node $s2 = ReduceMax f64x1 a=$d",
+        "node $o = Sub f64x1 a=$s1 b=$s2",
+        "output $o"]))
     # unary math (Abs, Floor, Ceil): on columns, and after the reductions (post-reduce scalars)
     n = 1025
     c["t2_unary_1025"] = ([n, n], [column(n, 131), column(n, 137)], program([n, n], [

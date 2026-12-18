@@ -19,7 +19,8 @@ the f64 result bits as 16 hex digits and a newline (the `.bits` goldens).
 
 Not covered (exit 2 when live, `ERR unsupported opcode <op> at node <index>`): `Ln`, `Exp`,
 `Fma`, `FilterCompact`, `Gather`,
-`ArenaSlice`, `ArenaMutate`, `AssertContract`, multi-core. Ln and Exp are the README stage 3 items of
+`ArenaSlice`, `AssertContract`, multi-core. `ArenaMutate` takes a column value only: the oracle
+fails on a constant value (`invalid operand state`, no bits), so the executor exits 2 there. Ln and Exp are the README stage 3 items of
 the older plan; they are not in this track.
 
 ## Plan (`t2::plan`)
