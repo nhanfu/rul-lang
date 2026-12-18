@@ -5,27 +5,57 @@ written in Rul. It is a separate program: `selfhost/tier0/tier0.rul` is not chan
 columnar opcodes.
 
 Usage: `tier2 <arena data file> < image.rl`. The image is the `.rl` of a columnar program (no
-functions); the data file holds its arenas back to back, f64 little-endian. Output: the f64 result
-bits as 16 hex digits and a newline (the `.bits` goldens).
+functions); the data file holds its arenas back to back, f64 little-endian, in arena id order. Output:
+the f64 result bits as 16 hex digits and a newline (the `.bits` goldens).
 
 ## Stages
 
-| Stage | Opcodes | Status |
-|-------|---------|--------|
-| 1 | `ArenaInput`, `ReduceSum` (output node) | done: `check_tier2.sh` 4 same, 0 different |
-| 2 | elementwise (`Add`, `Sub`, `Mul`, `Div`), compares, masks, `SelectZero`, `ConstF64` | not started |
-| 3 | `Ln`, `Exp` | not started |
+| Stage | What | Status |
+|-------|------|--------|
+| 1 | `ArenaInput`, `ReduceSum` (output node) | done |
+| 2 | elementwise `Add`, `Sub`, `Mul`, `Div`, `Min`, `Max`; compares `CmpGt`, `CmpLt`, `CmpEq`; `MaskAnd`, `MaskOr`; `SelectZero`; `ConstF64` | done |
+| 3 | L1 tile plan: liveness (dead nodes are not run), phases, several reductions, post-reduce scalar nodes | done |
+| 4 | tile fusion: every column node is evaluated per 1024-element tile into tile registers (region 5) before the next tile; ArenaZoneMap tile skip (zone maps built from the data, region 8) | done |
 
-Anything else exits 2 with `ERR unsupported opcode <op> at node <index>`.
+Not covered (exit 2 when live, `ERR unsupported opcode <op> at node <index>`): `Abs`, `Sqrt`,
+`Floor`, `Ceil`, `Ln`, `Exp`, `Fma`, `FilterCompact`, `Gather`, `ReduceMax`, `ReduceMin`,
+`ArenaSlice`, `ArenaMutate`, `AssertContract`, multi-core. Ln and Exp are the README stage 3 items of
+the older plan; they are not in this track.
 
-## Tile order (stage 1)
+## Plan (`t2::plan`)
 
-Sequential Tier 2 sums the arena in tiles of 1024 elements. Inside a tile, element `i` goes to lane
-`i mod 8` (in order, from +0.0); the tile sum is `((l0+l1)+(l2+l3))+((l4+l5)+(l6+l7))`; tile sums are
-added in tile order from +0.0. This differs from Tier 0 (one pass) for more than 1024 elements, so the
-goldens come from the oracle with `--tier2-bits`, never from Tier 0.
+- Liveness backward from the output. A dead node is never run, so an unsupported dead node is not an
+  error (as in Rust).
+- Phases per live node, as flags in the node table (region 6): const 1, column 2, reduction 4,
+  post-reduce scalar 8. Mask nodes (compares, `MaskAnd`, `MaskOr`) are typed; an arithmetic node
+  cannot read a mask, and `SelectZero` needs a mask and a value.
+- The output is a reduction or a post-reduce scalar; at least one reduction; every column arena has
+  the same length.
 
-The f64 arithmetic is the soft-float code of `tier0.rul` (copied, lines for `fbitlen` .. `fcast`).
+## Tile order and the two shapes
+
+Default: the arena is cut into tiles of 1024 elements; inside a tile, element `i` goes to lane `i mod 8`
+(in order, from +0.0); the tile sum is `(((l0+l1)+(l2+l3))+(l4+l5))+(l6+l7)`; tile sums are added in
+tile order from +0.0. This differs from Tier 0 (one pass) for more than 1024 elements, so the goldens
+come from the oracle with `--tier2-bits`, never from Tier 0.
+
+Whole-column shape (the oracle without a zone map, `ExactPredicatedKernel`): one `ReduceSum` of
+`SelectZero(CmpGt(column, constant), v)` with `v` = the column, column*column, column*c, c*column,
+column/c or column+c, and no post-reduce node. The lanes are kept over the whole column and the tree
+is applied once at the end. `t2::fastok` detects it. For `t2_fast_id_2053`, `t2_fast_div_4099` and
+`t2_zone_8191` the two shapes differ by one ulp (checked: switching the shape off breaks these three
+goldens; the other fast cases give the same bits either way).
+
+## Zone maps (item 3)
+
+Region 8 holds the min and max of each 1024-element tile of each column arena (non-NaN values; an
+all-NaN tile is `(+inf, -inf)`). A tile is skipped when every reduction reads `SelectZero(m, _)` and
+`m` is provably all-false on the tile by the Rust `TilePrunePlan` rules (`CmpGt`, `CmpLt`, `CmpEq` of
+an arena or a constant, `MaskAnd`, `MaskOr`). A skipped tile adds +0.0 to each accumulator. The zone
+maps are built by the executor from the data (a pre-pass over the columns); no zone-map file is read.
+The oracle does not use zone maps, so the skip is checked by its bits only; the skipped tile count can
+be checked with a temporary instrumented copy: `t2_zone_8191` skips 3 tiles, `t2_zone_and_8191` 6,
+`t2_zone_or_8191` 4, `t2_zone_two_8191` 2, `t2_zone_gen_8191` 3.
 
 ## Checks
 
@@ -35,4 +65,5 @@ selfhost/tier2/check_tier2.sh  # goldens in selfhost/golden/tier2
 ```
 
 `check_tier2.sh` assembles each golden program with the bootstrap assembler and does not run the
-verifier (it has no arena support). `renumber.py` fixes the function ids after an edit.
+verifier on the images (it has no arena support). `rulc` verifies `tier2.rul` itself.
+`renumber.py` fixes the function ids after an edit.

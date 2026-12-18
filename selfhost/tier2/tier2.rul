@@ -6,12 +6,24 @@
 # little-endian, in arena id order. Prints the bits of the f64 result as 16 lowercase hex digits and
 # a newline (what `rul run --tier2-bits` prints as `[RUL RUN TIER2 BITS] 0x...`, without the prefix).
 #
-# Stage 1 (this file): ArenaInput and ReduceSum as the output node. The sum follows the Tier 2 tile
-# order: the arena is cut into tiles of 1024 elements; inside a tile, element i goes to lane i mod 8
-# (in order); the tile sum is ((l0+l1)+(l2+l3))+((l4+l5)+(l6+l7)); the tile sums are added in tile
-# order, starting from +0.0. The f64 additions are the soft-float operations of selfhost/tier0
-# (copied from tier0.rul, so the same IEEE round-to-nearest-even bits).
+# Stages: 1 ArenaInput and ReduceSum; 2 elementwise (Add, Sub, Mul, Div, Min, Max), compares (CmpGt,
+# CmpLt, CmpEq), masks (MaskAnd, MaskOr), SelectZero and ConstF64; 3 the L1 tile plan (liveness,
+# several reductions, post-reduce scalar nodes); 4 the tile loop over 1024-element tiles with the
+# column nodes fused per tile, and the ArenaZoneMap tile skip. The tile order (default): the arena is
+# cut into tiles of 1024 elements; inside a tile, element i goes to lane i mod 8 (in order, from
+# +0.0); the tile sum is (((l0+l1)+(l2+l3))+(l4+l5))+(l6+l7); tile sums are added in tile order from
+# +0.0. The exception is the whole-column lane shape, which the Rust oracle uses without a zone map
+# (its ExactPredicatedKernel): a single ReduceSum of SelectZero(CmpGt(column, constant), v), where v
+# is the column, column*column, column*c, c*column, column/c or column+c, and no post-reduce node.
+# Then the lane of element i is i mod 8 over the whole column, and the same 8-lane tree is applied
+# once at the end. Skipping a tile is exact in both shapes (adding +0.0 to a lane that is never -0.0
+# changes nothing). The f64 arithmetic is the soft-float code of `tier0.rul` (copied, lines for
+# `fbitlen` .. `fcast`), so the bits are the IEEE round-to-nearest-even bits.
 #
+# Not yet: Abs, Sqrt, Floor, Ceil, Ln, Exp, Fma, FilterCompact, Gather, ReduceMax, ReduceMin,
+# ArenaSlice, ArenaMutate, AssertContract, and multi-core. Such a node is an error (exit 2) when it
+# is live; a dead one is not run.
+
 # Exit codes (SysExit clamps to 0..=63): 0 result printed; 1 the image is not a valid columnar `.rl`;
 # 2 an opcode or shape the stage does not cover yet (`ERR unsupported opcode <op> at node <index>`,
 # hex); 3 no data file argument; 4 the data file cannot be opened or is shorter than the arena.
@@ -19,7 +31,9 @@
 # bounds-checked by the runtime (exit 71).
 #
 # Regions: 0 = stdin image (u8, grows), 1 = data file (u8, grows), 2 = tile lanes (i64 x 8),
-# 3 = path argument (u8 x 4096), 4 = output and messages (u8 x 128).
+# 3 = path argument (u8 x 4096), 4 = output and messages (u8 x 128), 5 = tile registers (i64, grows),
+# 6 = node table (i64 x 8 per node), 7 = arena table (i64 x 4 per arena), 8 = zone maps (i64 min, max
+# per tile of each arena), 9 = globals (i64 x 16).
 
 cap STDIO|FS_READ|DIVERGE
 default fg=0 pol=l1
@@ -29,10 +43,33 @@ proof 2 rule=region_decl target=1 lo=0 hi=268435456 witness=u8:plain
 proof 3 rule=region_decl target=2 lo=8 hi=8 witness=i64:plain
 proof 4 rule=region_decl target=3 lo=4096 hi=4096 witness=u8:plain
 proof 5 rule=region_decl target=4 lo=128 hi=128 witness=u8:plain
+proof 6 rule=region_decl target=5 lo=0 hi=16777216 witness=i64:plain
+proof 7 rule=region_decl target=6 lo=0 hi=16777216 witness=i64:plain
+proof 8 rule=region_decl target=7 lo=0 hi=16777216 witness=i64:plain
+proof 9 rule=region_decl target=8 lo=0 hi=16777216 witness=i64:plain
+proof 10 rule=region_decl target=9 lo=0 hi=16777216 witness=i64:plain
 
 # opcodes (src/bytecode.rs)
 const OP_ARENAINPUT = 0x01
+const OP_CONSTF64 = 0x02
+const OP_ADD = 0x10
+const OP_SUB = 0x11
+const OP_MUL = 0x12
+const OP_DIV = 0x13
+const OP_CMPGT = 0x14
+const OP_SELECTZERO = 0x15
+const OP_MIN = 0x16
+const OP_MAX = 0x17
+const OP_CMPLT = 0x18
+const OP_CMPEQ = 0x19
 const OP_REDUCESUM = 0x21
+const OP_MASKAND = 0x25
+const OP_MASKOR = 0x26
+# phase flags of a live node (node table field 4)
+const P_CONST = 1
+const P_COL = 2
+const P_RED = 4
+const P_POST = 8
 
 data seg 0 {
   K_HEX = "0123456789abcdef"
@@ -48,7 +85,7 @@ data seg 0 {
 
 export func t2::in8 0
 proof auto rule=func_sig target=t2::in8 lo=1 hi=i64 witness=i64
-func_region_effect func=t2::in8 slots=0..=4 pre=owned post=owned
+func_region_effect func=t2::in8 slots=0..=9 pre=owned post=owned
 Func t2::in8
 $b = RegionLoad u8x1 0 %0
 $v = Cast $b
@@ -56,7 +93,7 @@ End $v
 
 export func t2::in16 1
 proof auto rule=func_sig target=t2::in16 lo=1 hi=i64 witness=i64
-func_region_effect func=t2::in16 slots=0..=4 pre=owned post=owned
+func_region_effect func=t2::in16 slots=0..=9 pre=owned post=owned
 Func t2::in16
 $lo = Call t2::in8(%0)
 $o1 = Add %0 1
@@ -67,7 +104,7 @@ End $v
 
 export func t2::in32 2
 proof auto rule=func_sig target=t2::in32 lo=1 hi=i64 witness=i64
-func_region_effect func=t2::in32 slots=0..=4 pre=owned post=owned
+func_region_effect func=t2::in32 slots=0..=9 pre=owned post=owned
 Func t2::in32
 $lo = Call t2::in16(%0)
 $o2 = Add %0 2
@@ -81,7 +118,7 @@ End $v
 # 8 bytes of the data file at byte offset `off`, little-endian, as an i64 bit pattern
 export func t2::dat8 3
 proof auto rule=func_sig target=t2::dat8 lo=1 hi=i64 witness=i64
-func_region_effect func=t2::dat8 slots=0..=4 pre=owned post=owned
+func_region_effect func=t2::dat8 slots=0..=9 pre=owned post=owned
 Func t2::dat8
 $b = RegionLoad u8x1 1 %0
 $v = Cast $b
@@ -89,7 +126,7 @@ End $v
 
 export func t2::dat64 4
 proof auto rule=func_sig target=t2::dat64 lo=1 hi=i64 witness=i64
-func_region_effect func=t2::dat64 slots=0..=4 pre=owned post=owned
+func_region_effect func=t2::dat64 slots=0..=9 pre=owned post=owned
 Func t2::dat64
 $b0 = Call t2::dat8(%0)
 $o1 = Add %0 1
@@ -134,7 +171,7 @@ End $v7
 # fbitlen(x): index of the highest set bit of x (x > 0, unsigned; bit 63 gives 63, never shifts by 64)
 export func tr::fbitlen 5
 proof auto rule=func_sig target=tr::fbitlen lo=1 hi=i64 witness=i64
-func_region_effect func=tr::fbitlen slots=0..=4 pre=owned post=owned
+func_region_effect func=tr::fbitlen slots=0..=9 pre=owned post=owned
 Func tr::fbitlen
 local %p = 1
 %p = 0
@@ -155,7 +192,7 @@ End %p
 # fshr(x, s): x >> s (logical) with the lost bits OR-ed into bit 0 as a sticky bit; s in 0..
 export func tr::fshr 6
 proof auto rule=func_sig target=tr::fshr lo=2 hi=i64,i64 witness=i64
-func_region_effect func=tr::fshr slots=0..=4 pre=owned post=owned
+func_region_effect func=tr::fshr slots=0..=9 pre=owned post=owned
 Func tr::fshr
 local %res = 2
 %res = 0
@@ -180,7 +217,7 @@ End %res
 # pack(sign, R, E): round R * 2^(E-1078) to binary64 (R > 0), sign in {0, 1}
 export func tr::fpack 7
 proof auto rule=func_sig target=tr::fpack lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=tr::fpack slots=0..=4 pre=owned post=owned
+func_region_effect func=tr::fpack slots=0..=9 pre=owned post=owned
 Func tr::fpack
 local %r = 3
 local %e = 4
@@ -261,7 +298,7 @@ End %res
 # fadd(a, b): IEEE binary64 a + b (round to nearest even)
 export func tr::fadd 8
 proof auto rule=func_sig target=tr::fadd lo=2 hi=i64,i64 witness=i64
-func_region_effect func=tr::fadd slots=0..=4 pre=owned post=owned
+func_region_effect func=tr::fadd slots=0..=9 pre=owned post=owned
 Func tr::fadd
 local %res = 2
 local %done = 3
@@ -410,7 +447,7 @@ End %res
 # fsub(a, b): a - b. A NaN b is returned quieted with its own sign, as fadd does.
 export func tr::fsub 9
 proof auto rule=func_sig target=tr::fsub lo=2 hi=i64,i64 witness=i64
-func_region_effect func=tr::fsub slots=0..=4 pre=owned post=owned
+func_region_effect func=tr::fsub slots=0..=9 pre=owned post=owned
 Func tr::fsub
 local %res = 2
 %res = 0
@@ -429,7 +466,7 @@ End %res
 # fmul(a, b): IEEE binary64 a * b
 export func tr::fmul 10
 proof auto rule=func_sig target=tr::fmul lo=2 hi=i64,i64 witness=i64
-func_region_effect func=tr::fmul slots=0..=4 pre=owned post=owned
+func_region_effect func=tr::fmul slots=0..=9 pre=owned post=owned
 Func tr::fmul
 local %res = 2
 local %done = 3
@@ -581,7 +618,7 @@ End %res
 # fdiv(a, b): IEEE binary64 a / b
 export func tr::fdiv 11
 proof auto rule=func_sig target=tr::fdiv lo=2 hi=i64,i64 witness=i64
-func_region_effect func=tr::fdiv slots=0..=4 pre=owned post=owned
+func_region_effect func=tr::fdiv slots=0..=9 pre=owned post=owned
 Func tr::fdiv
 local %res = 2
 local %done = 3
@@ -741,7 +778,7 @@ End %res
 # fcmp(a, b, op): op 0: a > b, 1: a < b, 2: a == b (IEEE: false when either is NaN). Result 0 or 1.
 export func tr::fcmp 12
 proof auto rule=func_sig target=tr::fcmp lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=tr::fcmp slots=0..=4 pre=owned post=owned
+func_region_effect func=tr::fcmp slots=0..=9 pre=owned post=owned
 Func tr::fcmp
 local %res = 3
 local %ka = 4
@@ -790,7 +827,7 @@ End %res
 # `if a < b { a } else { b }`, max is `if a > b { a } else { b }`. A NaN operand therefore gives b.
 export func tr::fmin 13
 proof auto rule=func_sig target=tr::fmin lo=2 hi=i64,i64 witness=i64
-func_region_effect func=tr::fmin slots=0..=4 pre=owned post=owned
+func_region_effect func=tr::fmin slots=0..=9 pre=owned post=owned
 Func tr::fmin
 local %res = 2
 %res = Add %1 0
@@ -803,7 +840,7 @@ End %res
 
 export func tr::fmax 14
 proof auto rule=func_sig target=tr::fmax lo=2 hi=i64,i64 witness=i64
-func_region_effect func=tr::fmax slots=0..=4 pre=owned post=owned
+func_region_effect func=tr::fmax slots=0..=9 pre=owned post=owned
 Func tr::fmax
 local %res = 2
 %res = Add %1 0
@@ -817,7 +854,7 @@ End %res
 # fround(a, mode): mode 0 floor, 1 ceil (IEEE roundToIntegralTowardNegative / Positive)
 export func tr::fround 15
 proof auto rule=func_sig target=tr::fround lo=2 hi=i64,i64 witness=i64
-func_region_effect func=tr::fround slots=0..=4 pre=owned post=owned
+func_region_effect func=tr::fround slots=0..=9 pre=owned post=owned
 Func tr::fround
 local %res = 2
 %res = Add %0 0
@@ -885,7 +922,7 @@ End %res
 # fcast(i): i64 -> f64 (round to nearest even, as `as f64`)
 export func tr::fcast 16
 proof auto rule=func_sig target=tr::fcast lo=1 hi=i64 witness=i64
-func_region_effect func=tr::fcast slots=0..=4 pre=owned post=owned
+func_region_effect func=tr::fcast slots=0..=9 pre=owned post=owned
 Func tr::fcast
 local %res = 1
 %res = 0
@@ -909,7 +946,7 @@ End %res
 # open(dirfd, len): SysOpenAt of the path in region 3 [0, len), read-only (returns the fd or -errno)
 export func t2::open 17
 proof auto rule=func_sig target=t2::open lo=2 hi=i64,i64 witness=i64
-func_region_effect func=t2::open slots=0..=4 pre=owned post=owned
+func_region_effect func=t2::open slots=0..=9 pre=owned post=owned
 Func t2::open
 $z = ConstI64 0
 $v0 = Add %0 $z
@@ -925,7 +962,7 @@ End $fd
 # msg(off, len, fd): the data-seg bytes [off, off+len) written to file descriptor fd
 export func t2::msg 18
 proof auto rule=func_sig target=t2::msg lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=t2::msg slots=0..=4 pre=owned post=owned
+func_region_effect func=t2::msg slots=0..=9 pre=owned post=owned
 Func t2::msg
 local %j = 3
 %j = 0
@@ -946,7 +983,7 @@ End $w
 # hexw(v, nd, fd): the low nd hex digits of v (most significant first) written to fd
 export func t2::hexw 19
 proof auto rule=func_sig target=t2::hexw lo=3 hi=i64,i64,i64 witness=i64
-func_region_effect func=t2::hexw slots=0..=4 pre=owned post=owned
+func_region_effect func=t2::hexw slots=0..=9 pre=owned post=owned
 Func t2::hexw
 local %k = 3
 %k = 0
@@ -973,7 +1010,7 @@ End $w
 # nl(fd): a newline on fd
 export func t2::nl 20
 proof auto rule=func_sig target=t2::nl lo=1 hi=i64 witness=i64
-func_region_effect func=t2::nl slots=0..=4 pre=owned post=owned
+func_region_effect func=t2::nl slots=0..=9 pre=owned post=owned
 Func t2::nl
 $w = Call t2::msg(K_NL.off, K_NL.len, %0)
 End $w
@@ -981,7 +1018,7 @@ End $w
 # unsup(op, idx): `ERR unsupported opcode <op> at node <idx>` on stderr (hex), exit code 2 by the caller
 export func t2::unsup 21
 proof auto rule=func_sig target=t2::unsup lo=2 hi=i64,i64 witness=i64
-func_region_effect func=t2::unsup slots=0..=4 pre=owned post=owned
+func_region_effect func=t2::unsup slots=0..=9 pre=owned post=owned
 Func t2::unsup
 $a = Call t2::msg(K_ERR_OP.off, K_ERR_OP.len, 2)
 $b = Call t2::hexw(%0, 2, 2)
@@ -990,64 +1027,946 @@ $d = Call t2::hexw(%1, 8, 2)
 $e = Call t2::nl(2)
 End $e
 
-# ---------------------------------------------------------------- columnar reduction
+# ---------------------------------------------------------------- columnar executor (stages 2 to 4)
+#
+# Every column of the program is read one tile at a time (up to 1024 elements). For each tile, the
+# column nodes are evaluated in node order into the tile register file (region 5: node * 1024 + lane,
+# i64: f64 bits, or 0/1 for a mask), and each reduction adds the tile sum (the lane order of the
+# header) to its accumulator. Nodes that do not depend on a column (post-reduce scalars) are
+# evaluated once after the last tile, with one lane.
+#
+# The plan (t2::plan): liveness backward from the output, so a dead node is never run (an
+# unsupported dead node is not an error, as in Rust); a phase per live node, as a flag: P_CONST 1,
+# P_COL 2, P_RED 4, P_POST 8. The output must be a reduction or a post-reduce scalar, masks are
+# only consumed by mask-typed operands, and every column arena of the program has the same length.
+#
+# Zone maps (t2::zbuild, region 8: min and max of each tile of each column arena, the non-NaN
+# values; an all-NaN tile is (+inf, -inf)) and the tile skip (t2::skiptile): when every reduction
+# reads SelectZero(m, _) and m is provably all-false on the tile (the rules of the Rust
+# TilePrunePlan: CmpGt, CmpLt, CmpEq of an arena or a constant, MaskAnd, MaskOr), the tile adds +0.0
+# to each accumulator and nothing else runs on it, as in Rust.
 
-# dataoff-based 8-lane tile sum of `n` f64 elements of the data file starting at byte `off`
-# (Tier 2 order, see the header): returns the f64 bits of the sum
-export func t2::reduce 22
-proof auto rule=func_sig target=t2::reduce lo=2 hi=i64,i64 witness=i64
-func_region_effect func=t2::reduce slots=0..=4 pre=owned post=owned
-Func t2::reduce
-local %t = 2
-local %acc = 3
-local %tl = 4
-local %i = 5
-local %k = 6
-%t = 0
-%acc = 0
-%tl = 0
-%i = 0
-%k = 0
-Block
-Loop
-$more = CmpLt %t %1
-$stop = MaskNot $more
-BrIf $stop 1
-$rem = Sub %1 %t
-%tl = Add $rem 0
-$big = CmpLt 1024 $rem
-If $big
-  %tl = 1024
+# node table (region 6, 8 i64 per node): field 0 opcode, 1 in_a, 2 in_b, 3 live, 4 phase flags,
+# 5 base element offset of an ArenaInput, 6 all-false flag of the current tile (masks), 7 ConstF64 bits
+export func t2::nt 22
+proof auto rule=func_sig target=t2::nt lo=2 hi=i64,i64 witness=i64
+func_region_effect func=t2::nt slots=0..=9 pre=owned post=owned
+Func t2::nt
+$m = Shl %0 3
+$ad = Add $m %1
+$v = RegionLoad i64x1 6 $ad
+End $v
+
+export func t2::nset 23
+proof auto rule=func_sig target=t2::nset lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=t2::nset slots=0..=9 pre=owned post=owned
+Func t2::nset
+$m = Shl %0 3
+$ad = Add $m %1
+RegionStore i64x1 6 $ad %2
+End 0
+
+# globals (region 9): 0 nodes, 1 domain length, 2 arena count, 3 output node, 4 prune flag,
+# 5 tiles per arena, 6 byte offset of the node table in the image, 7 reduction count, 8 length set,
+# 9 lanes of the current evaluation (the tile length, or 1 for the post-reduce scalars), 10 the
+# whole-column lane shape (see the header)
+export func t2::gget 24
+proof auto rule=func_sig target=t2::gget lo=1 hi=i64 witness=i64
+func_region_effect func=t2::gget slots=0..=9 pre=owned post=owned
+Func t2::gget
+$v = RegionLoad i64x1 9 %0
+End $v
+
+export func t2::gset 25
+proof auto rule=func_sig target=t2::gset lo=2 hi=i64,i64 witness=i64
+func_region_effect func=t2::gset slots=0..=9 pre=owned post=owned
+Func t2::gset
+RegionStore i64x1 9 %0 %1
+End 0
+
+# isbin(op): 1 for the binary opcodes 16..25 (Add .. CmpEq), 37 and 38 (MaskAnd, MaskOr)
+export func t2::isbin 26
+proof auto rule=func_sig target=t2::isbin lo=1 hi=i64 witness=i64
+func_region_effect func=t2::isbin slots=0..=9 pre=owned post=owned
+Func t2::isbin
+$x1 = CmpLt 15 %0
+$x2 = CmpLt %0 26
+$x = MaskAnd $x1 $x2
+$y1 = CmpEq %0 37
+$y2 = CmpEq %0 38
+$y = MaskOr $y1 $y2
+$z = MaskOr $x $y
+$zi = Cast i64x1 $z
+End $zi
+
+# iscmp(op): 1 for CmpGt, CmpLt, CmpEq
+export func t2::iscmp 27
+proof auto rule=func_sig target=t2::iscmp lo=1 hi=i64 witness=i64
+func_region_effect func=t2::iscmp slots=0..=9 pre=owned post=owned
+Func t2::iscmp
+$a1 = CmpEq %0 OP_CMPGT
+$a2 = CmpEq %0 OP_CMPLT
+$a3 = CmpEq %0 OP_CMPEQ
+$a4 = MaskOr $a1 $a2
+$a5 = MaskOr $a4 $a3
+$r = Cast i64x1 $a5
+End $r
+
+# isvarith(op): 1 for Add, Sub, Mul, Div, Min, Max
+export func t2::isvarith 28
+proof auto rule=func_sig target=t2::isvarith lo=1 hi=i64 witness=i64
+func_region_effect func=t2::isvarith slots=0..=9 pre=owned post=owned
+Func t2::isvarith
+$x1 = CmpLt 15 %0
+$x2 = CmpLt %0 20
+$x = MaskAnd $x1 $x2
+$y1 = CmpEq %0 OP_MIN
+$y2 = CmpEq %0 OP_MAX
+$y = MaskOr $y1 $y2
+$z = MaskOr $x $y
+$zi = Cast i64x1 $z
+End $zi
+
+# ismask(op): 1 for the opcodes whose result is a mask (compares, MaskAnd, MaskOr)
+export func t2::ismask 29
+proof auto rule=func_sig target=t2::ismask lo=1 hi=i64 witness=i64
+func_region_effect func=t2::ismask slots=0..=9 pre=owned post=owned
+Func t2::ismask
+$c = Call t2::iscmp(%0)
+$cm = CmpEq $c 1
+$b1 = CmpEq %0 OP_MASKAND
+$b2 = CmpEq %0 OP_MASKOR
+$b3 = MaskOr $b1 $b2
+$b4 = MaskOr $cm $b3
+$r = Cast i64x1 $b4
+End $r
+
+# isnan(x): 1 if the f64 bits x are a NaN (x is not equal to itself)
+export func t2::isnan 30
+proof auto rule=func_sig target=t2::isnan lo=1 hi=i64 witness=i64
+func_region_effect func=t2::isnan slots=0..=9 pre=owned post=owned
+Func t2::isnan
+$c = Call tr::fcmp(%0, %0, 2)
+$n = CmpEq $c 0
+$r = Cast i64x1 $n
+End $r
+
+# phase(idx): the phase flags of a live node from its opcode and its operands' phases (operands have
+# lower indices, so their phases are set). Returns 0 for an unsupported node or a type error.
+export func t2::phase 31
+proof auto rule=func_sig target=t2::phase lo=1 hi=i64 witness=i64
+func_region_effect func=t2::phase slots=0..=9 pre=owned post=owned
+Func t2::phase
+local %ph = 1
+%ph = 0
+$op = Call t2::nt(%0, 0)
+$isai = CmpEq $op OP_ARENAINPUT
+If $isai
+  %ph = 2
 End
-%k = 0
+$iscf = CmpEq $op OP_CONSTF64
+If $iscf
+  %ph = 1
+End
+$isv = Call t2::isvarith($op)
+$isc = Call t2::iscmp($op)
+$vc0 = Add $isv $isc
+$vcb = CmpEq $vc0 1
+If $vcb
+  $pa1 = Call t2::nt(%0, 1)
+  $pb1 = Call t2::nt(%0, 2)
+  $ppa = Call t2::nt($pa1, 4)
+  $ppb = Call t2::nt($pb1, 4)
+  $poa = Call t2::nt($pa1, 0)
+  $pob = Call t2::nt($pb1, 0)
+  $pma = Call t2::ismask($poa)
+  $pmb = Call t2::ismask($pob)
+  $psm = Add $pma $pmb
+  $pnm = CmpEq $psm 0
+  $pca = CmpEq $ppa 2
+  $pcb = CmpEq $ppb 2
+  $phc = MaskOr $pca $pcb
+  $pok1 = CmpLt $ppa 4
+  $pok2 = CmpLt $ppb 4
+  $pc1 = MaskAnd $phc $pok1
+  $pc2 = MaskAnd $pc1 $pok2
+  $pcc = MaskAnd $pc2 $pnm
+  If $pcc
+    %ph = 2
+  End
+  $pnhc = MaskNot $phc
+  $pcp0 = MaskAnd $pnhc $pnm
+  $pvo = CmpEq $isv 1
+  $pcp = MaskAnd $pcp0 $pvo
+  If $pcp
+    %ph = 8
+  End
+End
+$ism1 = CmpEq $op OP_MASKAND
+$ism2 = CmpEq $op OP_MASKOR
+$ismo = MaskOr $ism1 $ism2
+If $ismo
+  $qa1 = Call t2::nt(%0, 1)
+  $qb1 = Call t2::nt(%0, 2)
+  $qoa = Call t2::nt($qa1, 0)
+  $qob = Call t2::nt($qb1, 0)
+  $qma = Call t2::ismask($qoa)
+  $qmb = Call t2::ismask($qob)
+  $qmA = CmpEq $qma 1
+  $qmB = CmpEq $qmb 1
+  $qbb = MaskAnd $qmA $qmB
+  If $qbb
+    %ph = 2
+  End
+End
+$issz = CmpEq $op OP_SELECTZERO
+If $issz
+  $ra1 = Call t2::nt(%0, 1)
+  $rb1 = Call t2::nt(%0, 2)
+  $roa = Call t2::nt($ra1, 0)
+  $rob = Call t2::nt($rb1, 0)
+  $rma = Call t2::ismask($roa)
+  $rmb = Call t2::ismask($rob)
+  $rpb = Call t2::nt($rb1, 4)
+  $rmA = CmpEq $rma 1
+  $rnB = CmpEq $rmb 0
+  $rokb = CmpLt $rpb 4
+  $rc1 = MaskAnd $rmA $rnB
+  $rc2 = MaskAnd $rc1 $rokb
+  If $rc2
+    %ph = 2
+  End
+End
+$isr = CmpEq $op OP_REDUCESUM
+If $isr
+  $sa1 = Call t2::nt(%0, 1)
+  $spa = Call t2::nt($sa1, 4)
+  $soa = Call t2::nt($sa1, 0)
+  $sma = Call t2::ismask($soa)
+  $scol = CmpEq $spa 2
+  $snm = CmpEq $sma 0
+  $sc = MaskAnd $scol $snm
+  If $sc
+    %ph = 4
+  End
+End
+End %ph
+
+# fastok(r): 1 if the reduction r (its input is SelectZero(CmpGt(column, constant), v) with v one of
+# column, column*column, column*c, c*column, column/c, column+c) has the whole-column lane shape
+export func t2::fastok 32
+proof auto rule=func_sig target=t2::fastok lo=1 hi=i64 witness=i64
+func_region_effect func=t2::fastok slots=0..=9 pre=owned post=owned
+Func t2::fastok
+local %ok = 1
+%ok = 0
+$fs = Call t2::nt(%0, 1)
+$fsop = Call t2::nt($fs, 0)
+$fissz = CmpEq $fsop OP_SELECTZERO
+If $fissz
+  $fm = Call t2::nt($fs, 1)
+  $fv = Call t2::nt($fs, 2)
+  $fmop = Call t2::nt($fm, 0)
+  $fismc = CmpEq $fmop OP_CMPGT
+  If $fismc
+    $fcol = Call t2::nt($fm, 1)
+    $fthr = Call t2::nt($fm, 2)
+    $fcop = Call t2::nt($fcol, 0)
+    $ftop = Call t2::nt($fthr, 0)
+    $fca = CmpEq $fcop OP_ARENAINPUT
+    $fct = CmpEq $ftop OP_CONSTF64
+    $fcc = MaskAnd $fca $fct
+    If $fcc
+      $fvop = Call t2::nt($fv, 0)
+      $fisid = CmpEq $fv $fcol
+      If $fisid
+        %ok = 1
+      End
+      $fvmul = CmpEq $fvop OP_MUL
+      If $fvmul
+        $fva = Call t2::nt($fv, 1)
+        $fvb = Call t2::nt($fv, 2)
+        $fvaC = CmpEq $fva $fcol
+        $fvbC = CmpEq $fvb $fcol
+        $fsq = MaskAnd $fvaC $fvbC
+        If $fsq
+          %ok = 1
+        End
+        $fvbop = Call t2::nt($fvb, 0)
+        $fvaop = Call t2::nt($fva, 0)
+        $fbk = CmpEq $fvbop OP_CONSTF64
+        $fak = CmpEq $fvaop OP_CONSTF64
+        $fm1 = MaskAnd $fvaC $fbk
+        If $fm1
+          %ok = 1
+        End
+        $fm2 = MaskAnd $fvbC $fak
+        If $fm2
+          %ok = 1
+        End
+      End
+      $fvdiv = CmpEq $fvop OP_DIV
+      $fvadd = CmpEq $fvop OP_ADD
+      $fvda = MaskOr $fvdiv $fvadd
+      If $fvda
+        $fva2 = Call t2::nt($fv, 1)
+        $fvb2 = Call t2::nt($fv, 2)
+        $fvaC2 = CmpEq $fva2 $fcol
+        $fvb2op = Call t2::nt($fvb2, 0)
+        $fbk2 = CmpEq $fvb2op OP_CONSTF64
+        $fm3 = MaskAnd $fvaC2 $fbk2
+        If $fm3
+          %ok = 1
+        End
+      End
+    End
+  End
+End
+End %ok
+
+# plan: liveness, phases, checks, the prune flag. Returns 0, 1 (invalid image) or 2 (unsupported;
+# the message is written here). Needs the node table decoded from the image.
+export func t2::plan 33
+proof auto rule=func_sig target=t2::plan lo=1 hi=i64 witness=i64
+func_region_effect func=t2::plan slots=0..=9 pre=owned post=owned
+Func t2::plan
+local %st = 1
+local %i = 2
+local %pz = 3
+local %nred = 4
+local %npost = 5
+local %fast = 6
+local %fr = 7
+%st = 0
+%pz = 1
+%nred = 0
+%npost = 0
+%fast = 0
+%fr = 0
+$out = Call t2::gget(3)
+_ = Call t2::nset($out, 3, 1)
+%i = Add $out 0
 Block
 Loop
-$kd = CmpLt %k 8
-$kstop = MaskNot $kd
-BrIf $kstop 1
-RegionStore i64x1 2 %k 0
-%k = Add %k 1
+$lneg = CmpLt %i 0
+BrIf $lneg 1
+$lv = Call t2::nt(%i, 3)
+$islv = CmpEq $lv 1
+If $islv
+  $lop = Call t2::nt(%i, 0)
+  $la = Call t2::nt(%i, 1)
+  $lb = Call t2::nt(%i, 2)
+  $lisb = Call t2::isbin($lop)
+  $lisbb = CmpEq $lisb 1
+  If $lisbb
+    $lka = CmpLt $la %i
+    $lkb = CmpLt $lb %i
+    $lboth = MaskAnd $lka $lkb
+    $lbad = MaskNot $lboth
+    If $lbad
+      %st = 1
+    End
+    If $lboth
+      _ = Call t2::nset($la, 3, 1)
+      _ = Call t2::nset($lb, 3, 1)
+    End
+  End
+  $lisr = CmpEq $lop OP_REDUCESUM
+  If $lisr
+    $lkr = CmpLt $la %i
+    $lbr = MaskNot $lkr
+    If $lbr
+      %st = 1
+    End
+    If $lkr
+      _ = Call t2::nset($la, 3, 1)
+    End
+  End
+End
+%i = Sub %i 1
 Br 0
 End
 End
 %i = 0
 Block
 Loop
-$im = CmpLt %i %tl
-$istop = MaskNot $im
-BrIf $istop 1
-$gi = Add %t %i
-$xb = Shl $gi 3
-$eo = Add %0 $xb
-$x = Call t2::dat64($eo)
-$lane = BitAnd %i 7
-$cur = RegionLoad i64x1 2 $lane
-$nv = Call tr::fadd($cur, $x)
-RegionStore i64x1 2 $lane $nv
+$pnn = Call t2::gget(0)
+$pmore = CmpLt %i $pnn
+$pst0 = CmpEq %st 0
+$pgo = MaskAnd $pmore $pst0
+$pstop = MaskNot $pgo
+BrIf $pstop 1
+$plv = Call t2::nt(%i, 3)
+$pislv = CmpEq $plv 1
+If $pislv
+  $pph = Call t2::phase(%i)
+  $pz0 = CmpEq $pph 0
+  If $pz0
+    $pop0 = Call t2::nt(%i, 0)
+    _ = Call t2::unsup($pop0, %i)
+    %st = 2
+  End
+  $pnz = MaskNot $pz0
+  If $pnz
+    _ = Call t2::nset(%i, 4, $pph)
+    $pop1 = Call t2::nt(%i, 0)
+    $pisai = CmpEq $pop1 OP_ARENAINPUT
+    If $pisai
+      $paid = Call t2::nt(%i, 1)
+      $pa4 = Shl $paid 2
+      $pa4c = Add $pa4 1
+      $pcnt = RegionLoad i64x1 7 $pa4c
+      $plsv = Call t2::gget(8)
+      $plsb = CmpEq $plsv 1
+      $plen = Call t2::gget(1)
+      $pleq = CmpEq $pcnt $plen
+      $plne = MaskNot $pleq
+      $pbad = MaskAnd $plsb $plne
+      If $pbad
+        _ = Call t2::unsup($pop1, %i)
+        %st = 2
+      End
+      $pnls = MaskNot $plsb
+      If $pnls
+        _ = Call t2::gset(1, $pcnt)
+        _ = Call t2::gset(8, 1)
+      End
+    End
+    $pis8 = CmpEq $pph 8
+    If $pis8
+      %npost = Add %npost 1
+    End
+    $pis4 = CmpEq $pph 4
+    If $pis4
+      %nred = Add %nred 1
+      $psa = Call t2::nt(%i, 1)
+      $psop = Call t2::nt($psa, 0)
+      $pssz = CmpEq $psop OP_SELECTZERO
+      $pnsz = MaskNot $pssz
+      If $pnsz
+        %pz = 0
+      End
+    End
+  End
+End
 %i = Add %i 1
 Br 0
 End
 End
+$stz = CmpEq %st 0
+If $stz
+  $oph = Call t2::nt($out, 4)
+  $ook1 = CmpEq $oph 4
+  $ook2 = CmpEq $oph 8
+  $ookm = MaskOr $ook1 $ook2
+  $oob = MaskNot $ookm
+  If $oob
+    $oop = Call t2::nt($out, 0)
+    _ = Call t2::unsup($oop, $out)
+    %st = 2
+  End
+  $nred0 = CmpEq %nred 0
+  $nrq = MaskAnd $nred0 $stz
+  If $nrq
+    $oop2 = Call t2::nt($out, 0)
+    _ = Call t2::unsup($oop2, $out)
+    %st = 2
+  End
+End
+$fnp = CmpEq %npost 0
+$fnr = CmpEq %nred 1
+$fcond0 = MaskAnd $fnp $fnr
+$fst0 = CmpEq %st 0
+$fcond = MaskAnd $fcond0 $fst0
+If $fcond
+  %i = 0
+  Block
+  Loop
+  $fnn = Call t2::gget(0)
+  $fmo = CmpLt %i $fnn
+  $fstp = MaskNot $fmo
+  BrIf $fstp 1
+  $fph = Call t2::nt(%i, 4)
+  $fis = CmpEq $fph 4
+  If $fis
+    %fr = Add %i 0
+  End
+  %i = Add %i 1
+  Br 0
+  End
+  End
+  $fok = Call t2::fastok(%fr)
+  %fast = Add $fok 0
+End
+_ = Call t2::gset(7, %nred)
+_ = Call t2::gset(4, %pz)
+_ = Call t2::gset(10, %fast)
+End %st
+
+
+# bnd(p, ti, which): the zone bound (0 min, 1 max) of operand p on tile ti; a ConstF64 gives its value
+export func t2::bnd 34
+proof auto rule=func_sig target=t2::bnd lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=t2::bnd slots=0..=9 pre=owned post=owned
+Func t2::bnd
+local %v = 3
+%v = 0
+$bop = Call t2::nt(%0, 0)
+$bisa = CmpEq $bop OP_ARENAINPUT
+If $bisa
+  $baid = Call t2::nt(%0, 1)
+  $ba4 = Shl $baid 2
+  $ba4z = Add $ba4 2
+  $bzb = RegionLoad i64x1 7 $ba4z
+  $bzi = Add $bzb %1
+  $bz2 = Shl $bzi 1
+  $bzw = Add $bz2 %2
+  $bzv = RegionLoad i64x1 8 $bzw
+  %v = Add $bzv 0
+End
+$bisc = CmpEq $bop OP_CONSTF64
+If $bisc
+  $bcv = Call t2::nt(%0, 7)
+  %v = Add $bcv 0
+End
+End %v
+
+# pgt(lmax, rmin): 1 if `l > r` is false for every l in [lmin, lmax] and r in [rmin, rmax] (CmpGt:
+# lmax <= rmin); NaN compares false, so a NaN bound proves it too
+export func t2::pgt 35
+proof auto rule=func_sig target=t2::pgt lo=2 hi=i64,i64 witness=i64
+func_region_effect func=t2::pgt slots=0..=9 pre=owned post=owned
+Func t2::pgt
+$c = Call tr::fcmp(%0, %1, 0)
+$n = CmpEq $c 0
+$r = Cast i64x1 $n
+End $r
+
+# plt(lmin, rmax): 1 if `l < r` is false for every pair (CmpLt: lmin >= rmax)
+export func t2::plt 36
+proof auto rule=func_sig target=t2::plt lo=2 hi=i64,i64 witness=i64
+func_region_effect func=t2::plt slots=0..=9 pre=owned post=owned
+Func t2::plt
+$c = Call tr::fcmp(%0, %1, 1)
+$n = CmpEq $c 0
+$r = Cast i64x1 $n
+End $r
+
+# peq(lmin, lmax, rmin, rmax): 1 if `l == r` is false for every pair (CmpEq: lmax < rmin or
+# lmin > rmax), and also when a bound is NaN
+export func t2::peq 37
+proof auto rule=func_sig target=t2::peq lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=t2::peq slots=0..=9 pre=owned post=owned
+Func t2::peq
+$e1 = Call tr::fcmp(%1, %2, 1)
+$e1m = CmpEq $e1 1
+$e2 = Call tr::fcmp(%0, %3, 0)
+$e2m = CmpEq $e2 1
+$n1 = Call t2::isnan(%0)
+$n2 = Call t2::isnan(%1)
+$n3 = Call t2::isnan(%2)
+$n4 = Call t2::isnan(%3)
+$n1m = CmpEq $n1 1
+$n2m = CmpEq $n2 1
+$n3m = CmpEq $n3 1
+$n4m = CmpEq $n4 1
+$q1 = MaskOr $e1m $e2m
+$q2 = MaskOr $q1 $n1m
+$q3 = MaskOr $q2 $n2m
+$q4 = MaskOr $q3 $n3m
+$q5 = MaskOr $q4 $n4m
+$qr = Cast i64x1 $q5
+End $qr
+
+# skiptile(ti): 1 if every reduction's guard mask is provably all-false on tile ti. Computes the
+# all-false flag (node field 6) of every column mask in node order, then checks the guards.
+export func t2::skiptile 38
+proof auto rule=func_sig target=t2::skiptile lo=1 hi=i64 witness=i64
+func_region_effect func=t2::skiptile slots=0..=9 pre=owned post=owned
+Func t2::skiptile
+local %i = 1
+local %all = 2
+local %spr = 3
+%i = 0
+Block
+Loop
+$snn = Call t2::gget(0)
+$smore = CmpLt %i $snn
+$sstop = MaskNot $smore
+BrIf $sstop 1
+$sph = Call t2::nt(%i, 4)
+$sisc = CmpEq $sph 2
+If $sisc
+  $sop = Call t2::nt(%i, 0)
+  $sic = Call t2::iscmp($sop)
+  $sicb = CmpEq $sic 1
+  If $sicb
+    $sca = Call t2::nt(%i, 1)
+    $scb = Call t2::nt(%i, 2)
+    $scoa = Call t2::nt($sca, 0)
+    $scob = Call t2::nt($scb, 0)
+    $scta1 = CmpEq $scoa OP_ARENAINPUT
+    $scta2 = CmpEq $scoa OP_CONSTF64
+    $scta = MaskOr $scta1 $scta2
+    $sctb1 = CmpEq $scob OP_ARENAINPUT
+    $sctb2 = CmpEq $scob OP_CONSTF64
+    $sctb = MaskOr $sctb1 $sctb2
+    $scbo = MaskAnd $scta $sctb
+    $sl = Call t2::bnd($sca, %0, 0)
+    $sh = Call t2::bnd($sca, %0, 1)
+    $sl2 = Call t2::bnd($scb, %0, 0)
+    $sh2 = Call t2::bnd($scb, %0, 1)
+    $spg = Call t2::pgt($sh, $sl2)
+    $spl = Call t2::plt($sl, $sh2)
+    $spe = Call t2::peq($sl, $sh, $sl2, $sh2)
+    $sgo = CmpEq $sop OP_CMPGT
+    $slo = CmpEq $sop OP_CMPLT
+    $seo = CmpEq $sop OP_CMPEQ
+    %spr = 0
+    If $sgo
+      %spr = Add $spg 0
+    End
+    If $slo
+      %spr = Add $spl 0
+    End
+    If $seo
+      %spr = Add $spe 0
+    End
+    $sprm = CmpEq %spr 1
+    $saf0 = MaskAnd $scbo $sprm
+    $saf = Cast i64x1 $saf0
+    _ = Call t2::nset(%i, 6, $saf)
+  End
+  $smA = CmpEq $sop OP_MASKAND
+  If $smA
+    $maa = Call t2::nt(%i, 1)
+    $mab = Call t2::nt(%i, 2)
+    $maf1 = Call t2::nt($maa, 6)
+    $maf2 = Call t2::nt($mab, 6)
+    $maor = BitOr $maf1 $maf2
+    _ = Call t2::nset(%i, 6, $maor)
+  End
+  $smO = CmpEq $sop OP_MASKOR
+  If $smO
+    $moa = Call t2::nt(%i, 1)
+    $mob = Call t2::nt(%i, 2)
+    $mof1 = Call t2::nt($moa, 6)
+    $mof2 = Call t2::nt($mob, 6)
+    $moand = BitAnd $mof1 $mof2
+    _ = Call t2::nset(%i, 6, $moand)
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+%all = 1
+%i = 0
+Block
+Loop
+$rnn = Call t2::gget(0)
+$rmore = CmpLt %i $rnn
+$rstop = MaskNot $rmore
+BrIf $rstop 1
+$rph = Call t2::nt(%i, 4)
+$risr = CmpEq $rph 4
+If $risr
+  $rs = Call t2::nt(%i, 1)
+  $rm = Call t2::nt($rs, 1)
+  $raf = Call t2::nt($rm, 6)
+  $rok = CmpEq $raf 1
+  $rnok = MaskNot $rok
+  If $rnok
+    %all = 0
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+End %all
+
+# zb(start, tl, zi): zone bounds (min, max over the non-NaN values) of the tl elements from element
+# start, stored at zone index zi (region 8, two entries per index)
+export func t2::zb 39
+proof auto rule=func_sig target=t2::zb lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=t2::zb slots=0..=9 pre=owned post=owned
+Func t2::zb
+local %k = 3
+local %mn = 4
+local %mx = 5
+%k = 0
+%mn = 9218868437227405312
+%mx = -4503599627370496
+Block
+Loop
+$zmore = CmpLt %k %1
+$zstop = MaskNot $zmore
+BrIf $zstop 1
+$ze = Add %0 %k
+$zby = Shl $ze 3
+$zx = Call t2::dat64($zby)
+$zc = Call tr::fcmp($zx, $zx, 2)
+$znum = CmpEq $zc 1
+If $znum
+  $zlt = Call tr::fcmp($zx, %4, 1)
+  $zltm = CmpEq $zlt 1
+  If $zltm
+    %mn = Add $zx 0
+  End
+  $zgt = Call tr::fcmp($zx, %5, 0)
+  $zgtm = CmpEq $zgt 1
+  If $zgtm
+    %mx = Add $zx 0
+  End
+End
+%k = Add %k 1
+Br 0
+End
+End
+$zi2 = Shl %2 1
+RegionStore i64x1 8 $zi2 %4
+$zi3 = Add $zi2 1
+RegionStore i64x1 8 $zi3 %5
+End 0
+
+# zbuild: sizes the zone maps and fills them for every column arena (arena table entry 4j+2 is the
+# first zone index of arena j)
+export func t2::zbuild 40
+proof auto rule=func_sig target=t2::zbuild lo=1 hi=i64 witness=i64
+func_region_effect func=t2::zbuild slots=0..=9 pre=owned post=owned
+Func t2::zbuild
+local %j = 1
+local %t = 2
+local %base = 3
+local %zbase = 4
+local %tl = 5
+local %tt = 6
+local %T = 7
+local %L = 8
+local %zb = 9
+local %cnt = 10
+$zL = Call t2::gget(1)
+%L = Add $zL 0
+$zlp = Add %L 1023
+$zT = ShrU $zlp 10
+%T = Add $zT 0
+_ = Call t2::gset(5, %T)
+%zb = 0
+%j = 0
+Block
+Loop
+$zjn = Call t2::gget(2)
+$zjm = CmpLt %j $zjn
+$zjs = MaskNot $zjm
+BrIf $zjs 1
+$zj4 = Shl %j 2
+$zj4c = Add $zj4 2
+RegionStore i64x1 7 $zj4c %zb
+%zb = Add %zb %T
+%j = Add %j 1
+Br 0
+End
+End
+$zsz = Shl %zb 1
+_ = RegionGrow 8 $zsz
+%j = 0
+Block
+Loop
+$zjn2 = Call t2::gget(2)
+$zjm2 = CmpLt %j $zjn2
+$zjs2 = MaskNot $zjm2
+BrIf $zjs2 1
+$zk4 = Shl %j 2
+$zk4c = Add $zk4 1
+$zcnt = RegionLoad i64x1 7 $zk4c
+%cnt = Add $zcnt 0
+$zcq = CmpEq %cnt %L
+If $zcq
+  $zk4b = Shl %j 2
+  $zbase0 = RegionLoad i64x1 7 $zk4b
+  %base = Add $zbase0 0
+  $zk4d = Add $zk4b 2
+  $zzb = RegionLoad i64x1 7 $zk4d
+  %zbase = Add $zzb 0
+  %t = 0
+  Block
+  Loop
+  $ztn = CmpLt %t %T
+  $ztm = MaskNot $ztn
+  BrIf $ztm 1
+  %tt = Shl %t 10
+  $zrem = Sub %L %tt
+  %tl = Add $zrem 0
+  $zbig = CmpLt 1024 $zrem
+  If $zbig
+    %tl = 1024
+  End
+  $zst = Add %base %tt
+  $zzi = Add %zbase %t
+  _ = Call t2::zb($zst, %tl, $zzi)
+  %t = Add %t 1
+  Br 0
+  End
+  End
+End
+%j = Add %j 1
+Br 0
+End
+End
+End 0
+
+# ldcol(idx, base, t0, tl): the tile of a column arena (base element offset base + t0) into the tile
+# registers of node idx
+export func t2::ldcol 41
+proof auto rule=func_sig target=t2::ldcol lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=t2::ldcol slots=0..=9 pre=owned post=owned
+Func t2::ldcol
+local %j = 4
+%j = 0
+Block
+Loop
+$lmore = CmpLt %j %3
+$lstop = MaskNot $lmore
+BrIf $lstop 1
+$le0 = Add %1 %2
+$le = Add $le0 %j
+$lby = Shl $le 3
+$lx = Call t2::dat64($lby)
+$lrs = Shl %0 10
+$lad = Add $lrs %j
+RegionStore i64x1 5 $lad $lx
+%j = Add %j 1
+Br 0
+End
+End
+End 0
+
+# elem(idx, op, a, b): the elementwise node idx for lanes 0..tl, tl = global 9 (operands are tile
+# registers)
+export func t2::elem 42
+proof auto rule=func_sig target=t2::elem lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=t2::elem slots=0..=9 pre=owned post=owned
+Func t2::elem
+local %j = 4
+local %r = 5
+local %tl = 6
+%tl = Call t2::gget(9)
+%j = 0
+Block
+Loop
+$emore = CmpLt %j %tl
+$estop = MaskNot $emore
+BrIf $estop 1
+$esa = Shl %2 10
+$eaa = Add $esa %j
+$exa = RegionLoad i64x1 5 $eaa
+$esb = Shl %3 10
+$eab = Add $esb %j
+$exb = RegionLoad i64x1 5 $eab
+%r = 0
+$eo1 = CmpEq %1 OP_ADD
+If $eo1
+  $ev1 = Call tr::fadd($exa, $exb)
+  %r = Add $ev1 0
+End
+$eo2 = CmpEq %1 OP_SUB
+If $eo2
+  $ev2 = Call tr::fsub($exa, $exb)
+  %r = Add $ev2 0
+End
+$eo3 = CmpEq %1 OP_MUL
+If $eo3
+  $ev3 = Call tr::fmul($exa, $exb)
+  %r = Add $ev3 0
+End
+$eo4 = CmpEq %1 OP_DIV
+If $eo4
+  $ev4 = Call tr::fdiv($exa, $exb)
+  %r = Add $ev4 0
+End
+$eo5 = CmpEq %1 OP_CMPGT
+If $eo5
+  $ev5 = Call tr::fcmp($exa, $exb, 0)
+  %r = Add $ev5 0
+End
+$eo6 = CmpEq %1 OP_SELECTZERO
+If $eo6
+  $em6 = CmpEq $exa 1
+  If $em6
+    %r = Add $exb 0
+  End
+End
+$eo7 = CmpEq %1 OP_MIN
+If $eo7
+  $ev7 = Call tr::fmin($exa, $exb)
+  %r = Add $ev7 0
+End
+$eo8 = CmpEq %1 OP_MAX
+If $eo8
+  $ev8 = Call tr::fmax($exa, $exb)
+  %r = Add $ev8 0
+End
+$eo9 = CmpEq %1 OP_CMPLT
+If $eo9
+  $ev9 = Call tr::fcmp($exa, $exb, 1)
+  %r = Add $ev9 0
+End
+$eo10 = CmpEq %1 OP_CMPEQ
+If $eo10
+  $ev10 = Call tr::fcmp($exa, $exb, 2)
+  %r = Add $ev10 0
+End
+$eo11 = CmpEq %1 OP_MASKAND
+If $eo11
+  $ev11 = BitAnd $exa $exb
+  %r = Add $ev11 0
+End
+$eo12 = CmpEq %1 OP_MASKOR
+If $eo12
+  $ev12 = BitOr $exa $exb
+  %r = Add $ev12 0
+End
+$erv = Add %r 0
+$ead0 = Shl %0 10
+$ead = Add $ead0 %j
+RegionStore i64x1 5 $ead $erv
+%j = Add %j 1
+Br 0
+End
+End
+End 0
+
+# lanes_add(src, tl): lane j & 7 of the 8 persistent lanes (region 2) += lane j of the tile register src
+export func t2::lanes_add 43
+proof auto rule=func_sig target=t2::lanes_add lo=2 hi=i64,i64 witness=i64
+func_region_effect func=t2::lanes_add slots=0..=9 pre=owned post=owned
+Func t2::lanes_add
+local %j = 2
+%j = 0
+Block
+Loop
+$jm = CmpLt %j %1
+$jstop = MaskNot $jm
+BrIf $jstop 1
+$jl = BitAnd %j 7
+$jcur = RegionLoad i64x1 2 $jl
+$jsr = Shl %0 10
+$jad = Add $jsr %j
+$jx = RegionLoad i64x1 5 $jad
+$jnv = Call tr::fadd($jcur, $jx)
+RegionStore i64x1 2 $jl $jnv
+%j = Add %j 1
+Br 0
+End
+End
+End 0
+
+# lanes_sum(dummy): the 8-lane tree of the lanes of region 2
+export func t2::lanes_sum 44
+proof auto rule=func_sig target=t2::lanes_sum lo=1 hi=i64 witness=i64
+func_region_effect func=t2::lanes_sum slots=0..=9 pre=owned post=owned
+Func t2::lanes_sum
 $l0 = RegionLoad i64x1 2 0
 $l1 = RegionLoad i64x1 2 1
 $l2 = RegionLoad i64x1 2 2
@@ -1063,18 +1982,239 @@ $p45 = Call tr::fadd($l4, $l5)
 $s05 = Call tr::fadd($s03, $p45)
 $p67 = Call tr::fadd($l6, $l7)
 $ts = Call tr::fadd($s05, $p67)
-%acc = Call tr::fadd(%acc, $ts)
+End $ts
+
+# tilesum(src, tl): the Tier 2 sum of lanes 0..tl of the tile register src (8 lanes, see the header)
+export func t2::tilesum 45
+proof auto rule=func_sig target=t2::tilesum lo=2 hi=i64,i64 witness=i64
+func_region_effect func=t2::tilesum slots=0..=9 pre=owned post=owned
+Func t2::tilesum
+local %k = 2
+%k = 0
+Block
+Loop
+$kd = CmpLt %k 8
+$kstop = MaskNot $kd
+BrIf $kstop 1
+RegionStore i64x1 2 %k 0
+%k = Add %k 1
+Br 0
+End
+End
+_ = Call t2::lanes_add(%0, %1)
+$ts = Call t2::lanes_sum(0)
+End $ts
+
+# cfills: the tile registers of every constant node hold its value in all lanes
+export func t2::cfills 46
+proof auto rule=func_sig target=t2::cfills lo=1 hi=i64 witness=i64
+func_region_effect func=t2::cfills slots=0..=9 pre=owned post=owned
+Func t2::cfills
+local %i = 1
+local %j = 2
+%i = 0
+Block
+Loop
+$cnn = Call t2::gget(0)
+$cm = CmpLt %i $cnn
+$cstop = MaskNot $cm
+BrIf $cstop 1
+$cph = Call t2::nt(%i, 4)
+$cisc = CmpEq $cph 1
+If $cisc
+  $cbits = Call t2::nt(%i, 7)
+  %j = 0
+  Block
+  Loop
+  $cjm = CmpLt %j 1024
+  $cjs = MaskNot $cjm
+  BrIf $cjs 1
+  $cs = Shl %i 10
+  $cad = Add $cs %j
+  RegionStore i64x1 5 $cad $cbits
+  %j = Add %j 1
+  Br 0
+  End
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# tiles: the tile loop of the column nodes and the reductions (or the skip of a tile)
+export func t2::tiles 47
+proof auto rule=func_sig target=t2::tiles lo=1 hi=i64 witness=i64
+func_region_effect func=t2::tiles slots=0..=9 pre=owned post=owned
+Func t2::tiles
+local %t = 1
+local %tl = 2
+local %sk = 3
+local %i = 4
+%t = 0
+Block
+Loop
+$tL = Call t2::gget(1)
+$tmore = CmpLt %t $tL
+$tstop = MaskNot $tmore
+BrIf $tstop 1
+$trem = Sub $tL %t
+%tl = Add $trem 0
+$tbig = CmpLt 1024 $trem
+If $tbig
+  %tl = 1024
+End
+%sk = 0
+$tpr = Call t2::gget(4)
+$tprm = CmpEq $tpr 1
+If $tprm
+  $tti = ShrU %t 10
+  %sk = Call t2::skiptile($tti)
+End
+$tskm = CmpEq %sk 1
+If $tskm
+  %i = 0
+  Block
+  Loop
+  $sknn = Call t2::gget(0)
+  $skm2 = CmpLt %i $sknn
+  $skst = MaskNot $skm2
+  BrIf $skst 1
+  $skph = Call t2::nt(%i, 4)
+  $skr = CmpEq $skph 4
+  If $skr
+    $skad = Shl %i 10
+    $skacc = RegionLoad i64x1 5 $skad
+    $sknac = Call tr::fadd($skacc, 0)
+    RegionStore i64x1 5 $skad $sknac
+  End
+  %i = Add %i 1
+  Br 0
+  End
+  End
+End
+$tnsk = MaskNot $tskm
+If $tnsk
+  _ = Call t2::gset(9, %tl)
+  %i = 0
+  Block
+  Loop
+  $cvnn = Call t2::gget(0)
+  $cvm = CmpLt %i $cvnn
+  $cvst = MaskNot $cvm
+  BrIf $cvst 1
+  $cvph = Call t2::nt(%i, 4)
+  $cvc = CmpEq $cvph 2
+  If $cvc
+    $cvop = Call t2::nt(%i, 0)
+    $cvar = CmpEq $cvop OP_ARENAINPUT
+    If $cvar
+      $cvbase = Call t2::nt(%i, 5)
+      _ = Call t2::ldcol(%i, $cvbase, %t, %tl)
+    End
+    $cvna = MaskNot $cvar
+    If $cvna
+      $cva = Call t2::nt(%i, 1)
+      $cvb = Call t2::nt(%i, 2)
+      _ = Call t2::elem(%i, $cvop, $cva, $cvb)
+    End
+  End
+  %i = Add %i 1
+  Br 0
+  End
+  End
+  %i = 0
+  Block
+  Loop
+  $rdnn = Call t2::gget(0)
+  $rdm = CmpLt %i $rdnn
+  $rdst = MaskNot $rdm
+  BrIf $rdst 1
+  $rdph = Call t2::nt(%i, 4)
+  $rdr = CmpEq $rdph 4
+  If $rdr
+    $rdin = Call t2::nt(%i, 1)
+    $rdf = Call t2::gget(10)
+    $rdfb = CmpEq $rdf 1
+    $rdnf = MaskNot $rdfb
+    If $rdfb
+      _ = Call t2::lanes_add($rdin, %tl)
+    End
+    If $rdnf
+      $rdts = Call t2::tilesum($rdin, %tl)
+      $rdad = Shl %i 10
+      $rdacc = RegionLoad i64x1 5 $rdad
+      $rdnew = Call tr::fadd($rdacc, $rdts)
+      RegionStore i64x1 5 $rdad $rdnew
+    End
+  End
+  %i = Add %i 1
+  Br 0
+  End
+  End
+End
 %t = Add %t 1024
 Br 0
 End
 End
-End %acc
+$fgf = Call t2::gget(10)
+$fgb = CmpEq $fgf 1
+If $fgb
+  %i = 0
+  Block
+  Loop
+  $fgnn = Call t2::gget(0)
+  $fgm = CmpLt %i $fgnn
+  $fgst = MaskNot $fgm
+  BrIf $fgst 1
+  $fgph = Call t2::nt(%i, 4)
+  $fgr = CmpEq $fgph 4
+  If $fgr
+    $fgts = Call t2::lanes_sum(0)
+    $fgad = Shl %i 10
+    RegionStore i64x1 5 $fgad $fgts
+  End
+  %i = Add %i 1
+  Br 0
+  End
+  End
+End
+End 0
+
+# posts: the post-reduce scalar nodes, once, on lane 0 (their operands are reductions or constants)
+export func t2::posts 48
+proof auto rule=func_sig target=t2::posts lo=1 hi=i64 witness=i64
+func_region_effect func=t2::posts slots=0..=9 pre=owned post=owned
+Func t2::posts
+local %i = 1
+_ = Call t2::gset(9, 1)
+%i = 0
+Block
+Loop
+$pon = Call t2::gget(0)
+$pom = CmpLt %i $pon
+$post = MaskNot $pom
+BrIf $post 1
+$poph = Call t2::nt(%i, 4)
+$poc = CmpEq $poph 8
+If $poc
+  $poop = Call t2::nt(%i, 0)
+  $poa = Call t2::nt(%i, 1)
+  $pob = Call t2::nt(%i, 2)
+  _ = Call t2::elem(%i, $poop, $poa, $pob)
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 0
 
 # ---------------------------------------------------------------- entry
 
-export func t2::main 23
+export func t2::main 49
 proof auto rule=func_sig target=t2::main lo=0 hi=0 witness=i64
-func_region_effect func=t2::main slots=0..=4 pre=owned post=owned
+func_region_effect func=t2::main slots=0..=9 pre=owned post=owned
 $entry = Func t2::main
 local %off = 0
 local %n = 1
@@ -1086,18 +2226,11 @@ local %np = 6
 local %nn = 7
 local %out = 8
 local %nodes = 9
-local %rec = 10
-local %op = 11
-local %ia = 12
-local %irec = 13
-local %iop = 14
-local %aid = 15
-local %j = 16
-local %s = 17
-local %cnt = 18
-local %acc = 19
-local %arec = 20
-local %il = 21
+local %il = 10
+local %s = 11
+local %j = 12
+local %i = 13
+local %acc = 14
 %off = 0
 %n = 0
 %pl = 0
@@ -1108,18 +2241,11 @@ local %il = 21
 %nn = 0
 %out = 0
 %nodes = 0
-%rec = 0
-%op = 0
-%ia = 0
-%irec = 0
-%iop = 0
-%aid = 0
-%j = 0
-%s = 0
-%cnt = 0
-%acc = 0
-%arec = 0
 %il = 0
+%s = 0
+%j = 0
+%i = 0
+%acc = 0
 # the image on stdin (region 0)
 Block
 Loop
@@ -1197,72 +2323,111 @@ If $badimg
   _ = Call t2::msg(K_ERR_RL.off, K_ERR_RL.len, 2)
   SysExit 1
 End
-# the output node must be ReduceSum over an ArenaInput node
-$ro = Shl %out 4
-%rec = Add %nodes $ro
-%op = Call t2::in8(%rec)
-$isrs = CmpEq %op OP_REDUCESUM
-$nrs = MaskNot $isrs
-If $nrs
-  _ = Call t2::unsup(%op, %out)
-  SysExit 2
-End
-$ra = Add %rec 8
-%ia = Call t2::in32($ra)
-$iaok = CmpLt %ia %nn
-$iabad = MaskNot $iaok
-If $iabad
-  _ = Call t2::msg(K_ERR_RL.off, K_ERR_RL.len, 2)
-  SysExit 1
-End
-$ir = Shl %ia 4
-%irec = Add %nodes $ir
-%iop = Call t2::in8(%irec)
-$isai = CmpEq %iop OP_ARENAINPUT
-$nai = MaskNot $isai
-If $nai
-  _ = Call t2::unsup(%iop, %ia)
-  SysExit 2
-End
-$ar = Add %irec 8
-%aid = Call t2::in32($ar)
-$aidok = CmpLt %aid %na
-$aidbad = MaskNot $aidok
-If $aidbad
-  _ = Call t2::msg(K_ERR_RL.off, K_ERR_RL.len, 2)
-  SysExit 1
-End
-# arena table (16 bytes each at 64): element count at +4; arenas are back to back in the data file
+# arena table (region 7, 4 i64 per arena: element base, element count, zone base, unused); the
+# arenas are back to back in the data file, all of them, in arena id order
+$r7 = Shl %na 2
+_ = RegionGrow 7 $r7
 %s = 0
 %j = 0
 Block
 Loop
-$more = CmpLt %j %aid
-$stop = MaskNot $more
-BrIf $stop 1
+$jm = CmpLt %j %na
+$jst = MaskNot $jm
+BrIf $jst 1
 $jr = Shl %j 4
 $jb = Add 64 $jr
 $jc = Add $jb 4
 $cj = Call t2::in32($jc)
-$bj = Shl $cj 3
-%s = Add %s $bj
+$j4 = Shl %j 2
+RegionStore i64x1 7 $j4 %s
+$j4b = Add $j4 1
+RegionStore i64x1 7 $j4b $cj
+%s = Add %s $cj
 %j = Add %j 1
 Br 0
 End
 End
-$ai = Shl %aid 4
-%arec = Add 64 $ai
-$ac = Add %arec 4
-%cnt = Call t2::in32($ac)
-$cb = Shl %cnt 3
-$need_all = Add %s $cb
+$need_all = Shl %s 3
 $dshort = CmpLt %dl $need_all
 If $dshort
   _ = Call t2::msg(K_E_SHORT.off, K_E_SHORT.len, 2)
   SysExit 4
 End
-%acc = Call t2::reduce(%s, %cnt)
-_ = Call t2::hexw(%acc, 16, 1)
+# globals, tile registers and the node table
+_ = RegionGrow 9 16
+$g5 = Shl %nn 10
+_ = RegionGrow 5 $g5
+$g6 = Shl %nn 3
+_ = RegionGrow 6 $g6
+_ = Call t2::gset(0, %nn)
+_ = Call t2::gset(2, %na)
+_ = Call t2::gset(3, %out)
+_ = Call t2::gset(6, %nodes)
+%i = 0
+Block
+Loop
+$imore = CmpLt %i %nn
+$istop = MaskNot $imore
+BrIf $istop 1
+$ir0 = Shl %i 4
+$irec = Add %nodes $ir0
+$iop = Call t2::in8($irec)
+$ira = Add $irec 8
+$ia = Call t2::in32($ira)
+$irb = Add $irec 12
+$ib = Call t2::in32($irb)
+$ni = Shl %i 3
+$nf1 = Add $ni 1
+$nf2 = Add $ni 2
+RegionStore i64x1 6 $ni $iop
+RegionStore i64x1 6 $nf1 $ia
+RegionStore i64x1 6 $nf2 $ib
+$isc = CmpEq $iop OP_CONSTF64
+If $isc
+  $ibh = Shl $ib 32
+  $cbits = BitOr $ia $ibh
+  $nf7 = Add $ni 7
+  RegionStore i64x1 6 $nf7 $cbits
+End
+$isai = CmpEq $iop OP_ARENAINPUT
+If $isai
+  $aok = CmpLt $ia %na
+  $abad = MaskNot $aok
+  If $abad
+    _ = Call t2::msg(K_ERR_RL.off, K_ERR_RL.len, 2)
+    SysExit 1
+  End
+  $a4 = Shl $ia 2
+  $abase = RegionLoad i64x1 7 $a4
+  $nf5 = Add $ni 5
+  RegionStore i64x1 6 $nf5 $abase
+End
+%i = Add %i 1
+Br 0
+End
+End
+# the plan (liveness, phases, checks) and the zone maps
+$st = Call t2::plan(0)
+$stb = CmpEq $st 1
+If $stb
+  _ = Call t2::msg(K_ERR_RL.off, K_ERR_RL.len, 2)
+  SysExit 1
+End
+$st2 = CmpEq $st 2
+If $st2
+  SysExit 2
+End
+$prn = Call t2::gget(4)
+$prm = CmpEq $prn 1
+If $prm
+  _ = Call t2::zbuild(0)
+End
+_ = Call t2::cfills(0)
+_ = Call t2::tiles(0)
+_ = Call t2::posts(0)
+$oa = Shl %out 10
+$oacc = RegionLoad i64x1 5 $oa
+_ = Call t2::hexw($oacc, 16, 1)
 _ = Call t2::nl(1)
 SysExit 0
 End 0

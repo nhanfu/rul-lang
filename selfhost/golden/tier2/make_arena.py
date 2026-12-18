@@ -1,37 +1,291 @@
 #!/usr/bin/env python3
 # selfhost/golden/tier2/make_arena.py: write the fixed inputs of the Tier 2 goldens.
-# For each n: arena/t2_sum_<n>.bin (n little-endian f64, from a 64-bit LCG, no RNG library) and
-# programs/t2_sum_<n>.rul (one arena column, ReduceSum). Values have mixed magnitudes, so the
-# order of the sum changes the result: Tier 2 (1024-element tiles) and Tier 0 (one pass) differ.
+# For each case: programs/<name>.rul (oracle source) and arena/<name>.bin, the arena data file the
+# Rul executor reads (its arenas back to back, little-endian f64, in arena id order). Values come
+# from a 64-bit LCG (no RNG library), so the same bytes are written on every run. Values have mixed
+# magnitudes, so the order of the sum changes the result: Tier 2 (1024-element tiles) and Tier 0
+# (one pass) differ. The .bits goldens are made by make_bits.py from the oracle, never here.
 # Run from anywhere: python3 -I make_arena.py
 import os
 import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MASK = (1 << 64) - 1
+TILE = 1024
+
+
+class Lcg:
+    def __init__(self, seed):
+        self.x = seed
+
+    def next_u(self):
+        self.x = (self.x * 6364136223846793005 + 1442695040888963407) & MASK
+        return (self.x >> 11) / float(1 << 53)  # [0, 1)
+
+    def next_e(self):
+        # the exponent of the draw just made by next_u (bits 3..11 of the state)
+        return (self.x >> 3) % 9 - 4  # exponent -4..4
 
 
 def column(n, seed):
-    x = seed
+    g = Lcg(seed)
     out = []
     for _ in range(n):
-        x = (x * 6364136223846793005 + 1442695040888963407) & MASK
-        u = (x >> 11) / float(1 << 53)  # [0, 1)
-        e = (x >> 3) % 9 - 4  # exponent -4..4
+        u = g.next_u()
+        e = g.next_e()
         out.append((u - 0.5) * (10.0**e))
     return out
+
+
+def small_column(n, seed, scale):
+    g = Lcg(seed)
+    return [(g.next_u() - 0.5) * scale for _ in range(n)]
+
+
+def clustered(n, seed, small_tiles):
+    # tiles listed in small_tiles hold values in [-1, 1); the others are a wide column
+    wide = column(n, seed)
+    small = small_column(n, seed + 1000, 2.0)
+    out = []
+    for i in range(n):
+        out.append(small[i] if (i // TILE) in small_tiles else wide[i])
+    return out
+
+
+def arena_decl(arenas):
+    return "".join(f"arena {k} len={n} lane=f64x8\n" for k, n in enumerate(arenas))
+
+
+def program(arenas, body):
+    # body: the `node` lines and the final `output` line
+    return arena_decl(arenas) + "".join(line + "\n" for line in body)
+
+
+def cases():
+    """name -> (arena lengths, [column per arena], program text)"""
+    c = {}
+    # stage 2: elementwise
+    n = 1025
+    c["t2_ew_1025"] = ([n, n], [column(n, 13), column(n, 17)], program([n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $c = ConstF64 f64x1 const=1.5",
+        "node $p = Mul f64x8 a=$a b=$b",
+        "node $q = Add f64x8 a=$p b=$c",
+        "node $r = Sub f64x8 a=$q b=$a",
+        "node $d = Div f64x8 a=$r b=$c",
+        "node $s = ReduceSum f64x1 a=$d",
+        "output $s"]))
+    n = 2053
+    c["t2_ew_2053"] = ([n, n], [column(n, 7), column(n, 5)], program([n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $f = ConstF64 f64x1 const=4.0",
+        "node $mn = Min f64x8 a=$a b=$b",
+        "node $mx = Max f64x8 a=$a b=$b",
+        "node $t = Sub f64x8 a=$mx b=$mn",
+        "node $u = Div f64x8 a=$t b=$f",
+        "node $v = Add f64x8 a=$u b=$mn",
+        "node $s = ReduceSum f64x1 a=$v",
+        "output $s"]))
+    n = 1000
+    c["t2_ew_1000"] = ([n, n], [column(n, 23), column(n, 29)], program([n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $p = Mul f64x8 a=$a b=$b",
+        "node $s = ReduceSum f64x1 a=$p",
+        "output $s"]))
+    # stage 2: compares, masks, SelectZero
+    n = 4099
+    c["t2_mask_4099"] = ([n, n], [column(n, 3), column(n, 9)], program([n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $z = ConstF64 f64x1 const=0.0",
+        "node $t = ConstF64 f64x1 const=0.25",
+        "node $g = CmpGt maskx8 a=$a b=$z",
+        "node $l = CmpLt maskx8 a=$b b=$t",
+        "node $e = CmpEq maskx8 a=$a b=$b",
+        "node $m1 = MaskAnd maskx8 a=$g b=$l",
+        "node $m2 = MaskOr maskx8 a=$m1 b=$e",
+        "node $p = Mul f64x8 a=$a b=$b",
+        "node $sel = SelectZero f64x8 a=$m2 b=$p",
+        "node $sc = SelectZero f64x8 a=$l b=$t",
+        "node $both = Add f64x8 a=$sel b=$sc",
+        "node $s = ReduceSum f64x1 a=$both",
+        "output $s"]))
+    n = 8191
+    c["t2_sel_8191"] = ([n], [column(n, 3)], program([n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $z = ConstF64 f64x1 const=0.0",
+        "node $m = CmpLt maskx8 a=$x b=$z",
+        "node $sel = SelectZero f64x8 a=$m b=$x",
+        "node $s = ReduceSum f64x1 a=$sel",
+        "output $s"]))
+    # item 4: L1 tile plan (several reductions, post-reduce scalars, a dead node)
+    n = 2053
+    c["t2_plan_2053"] = ([n, n], [column(n, 41), column(n, 43)], program([n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $z = ConstF64 f64x1 const=0.0",
+        "node $m = CmpGt maskx8 a=$a b=$z",
+        "node $sa = SelectZero f64x8 a=$m b=$a",
+        "node $r1 = ReduceSum f64x1 a=$sa",
+        "node $r2 = ReduceSum f64x1 a=$b",
+        "node $dead = Ln f64x8 a=$a",
+        "node $p = Sub f64x1 a=$r1 b=$r2",
+        "node $k = ConstF64 f64x1 const=2.0",
+        "node $o = Mul f64x1 a=$p b=$k",
+        "output $o"]))
+    n = 4099
+    c["t2_plan_max_4099"] = ([n, n], [column(n, 47), column(n, 53)], program([n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $r1 = ReduceSum f64x1 a=$a",
+        "node $r2 = ReduceSum f64x1 a=$b",
+        "node $mx = Max f64x1 a=$r1 b=$r2",
+        "node $o = Min f64x1 a=$mx b=$r1",
+        "output $o"]))
+    # item 3: ArenaZoneMap tile skipping (clustered data: whole tiles are provably all-false)
+    n = 8191
+    c["t2_zone_8191"] = ([n], [clustered(n, 61, {1, 4, 7})], program([n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $t = ConstF64 f64x1 const=100.0",
+        "node $m = CmpGt maskx8 a=$x b=$t",
+        "node $sq = Mul f64x8 a=$x b=$x",
+        "node $sel = SelectZero f64x8 a=$m b=$sq",
+        "node $s = ReduceSum f64x1 a=$sel",
+        "output $s"]))
+    n = 8191
+    c["t2_zone_and_8191"] = ([n, n], [clustered(n, 67, {0, 1, 4, 5}), clustered(n, 71, {0, 3, 4, 7})], program([n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $t = ConstF64 f64x1 const=100.0",
+        "node $u = ConstF64 f64x1 const=-100.0",
+        "node $m1 = CmpGt maskx8 a=$a b=$t",
+        "node $m2 = CmpLt maskx8 a=$b b=$u",
+        "node $m = MaskAnd maskx8 a=$m1 b=$m2",
+        "node $p = Add f64x8 a=$a b=$b",
+        "node $sel = SelectZero f64x8 a=$m b=$p",
+        "node $s = ReduceSum f64x1 a=$sel",
+        "output $s"]))
+    n = 8191
+    c["t2_zone_or_8191"] = ([n, n], [clustered(n, 73, {0, 1, 2, 3, 4, 5, 6, 7}), clustered(n, 79, {1, 3, 5, 7})], program([n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $t = ConstF64 f64x1 const=100.0",
+        "node $u = ConstF64 f64x1 const=-100.0",
+        "node $m1 = CmpGt maskx8 a=$a b=$t",
+        "node $m2 = CmpLt maskx8 a=$b b=$u",
+        "node $m = MaskOr maskx8 a=$m1 b=$m2",
+        "node $sel = SelectZero f64x8 a=$m b=$b",
+        "node $s = ReduceSum f64x1 a=$sel",
+        "output $s"]))
+    # the whole-column lane shape (Rust ExactPredicatedKernel, used without a zone map)
+    n = 2053
+    c["t2_fast_id_2053"] = ([n], [column(n, 83)], program([n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $t = ConstF64 f64x1 const=-0.5",
+        "node $m = CmpGt maskx8 a=$x b=$t",
+        "node $sel = SelectZero f64x8 a=$m b=$x",
+        "node $s = ReduceSum f64x1 a=$sel",
+        "output $s"]))
+    n = 1025
+    c["t2_fast_mulc_1025"] = ([n], [column(n, 89)], program([n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $k = ConstF64 f64x1 const=3.0",
+        "node $t = ConstF64 f64x1 const=0.0",
+        "node $m = CmpGt maskx8 a=$x b=$t",
+        "node $v = Mul f64x8 a=$k b=$x",
+        "node $sel = SelectZero f64x8 a=$m b=$v",
+        "node $s = ReduceSum f64x1 a=$sel",
+        "output $s"]))
+    n = 4099
+    c["t2_fast_div_4099"] = ([n], [column(n, 97)], program([n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $k = ConstF64 f64x1 const=7.0",
+        "node $t = ConstF64 f64x1 const=0.0",
+        "node $m = CmpGt maskx8 a=$x b=$t",
+        "node $v = Div f64x8 a=$x b=$k",
+        "node $sel = SelectZero f64x8 a=$m b=$v",
+        "node $s = ReduceSum f64x1 a=$sel",
+        "output $s"]))
+    n = 1024
+    c["t2_fast_add_1024"] = ([n], [column(n, 101)], program([n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $k = ConstF64 f64x1 const=-2.5",
+        "node $t = ConstF64 f64x1 const=0.0",
+        "node $m = CmpGt maskx8 a=$x b=$t",
+        "node $v = Add f64x8 a=$x b=$k",
+        "node $sel = SelectZero f64x8 a=$m b=$v",
+        "node $s = ReduceSum f64x1 a=$sel",
+        "output $s"]))
+    n = 7
+    c["t2_tiny_7"] = ([n], [column(n, 103)], program([n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $t = ConstF64 f64x1 const=0.0",
+        "node $m = CmpLt maskx8 a=$x b=$t",
+        "node $sel = SelectZero f64x8 a=$m b=$x",
+        "node $s = ReduceSum f64x1 a=$sel",
+        "output $s"]))
+    # not the fast shape (two columns in v): the tile order, with the zone map skip
+    n = 8191
+    c["t2_zone_gen_8191"] = ([n, n], [clustered(n, 107, {1, 4, 7}), column(n, 109)], program([n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $t = ConstF64 f64x1 const=100.0",
+        "node $m = CmpGt maskx8 a=$a b=$t",
+        "node $p = Mul f64x8 a=$a b=$b",
+        "node $sel = SelectZero f64x8 a=$m b=$p",
+        "node $s = ReduceSum f64x1 a=$sel",
+        "output $s"]))
+    # two reductions: a tile is skipped only when both guards are all-false on it
+    n = 8191
+    c["t2_zone_two_8191"] = ([n, n], [clustered(n, 113, {0, 1, 2, 3}), clustered(n, 127, {0, 1, 4, 5})], program([n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $t = ConstF64 f64x1 const=100.0",
+        "node $u = ConstF64 f64x1 const=-100.0",
+        "node $m1 = CmpGt maskx8 a=$a b=$t",
+        "node $m2 = CmpLt maskx8 a=$b b=$u",
+        "node $s1 = SelectZero f64x8 a=$m1 b=$a",
+        "node $s2 = SelectZero f64x8 a=$m2 b=$b",
+        "node $r1 = ReduceSum f64x1 a=$s1",
+        "node $r2 = ReduceSum f64x1 a=$s2",
+        "node $o = Add f64x1 a=$r1 b=$r2",
+        "output $o"]))
+    return c
+
+
+def stage1():
+    for n, seed in [(1025, 11), (2053, 7), (4099, 5), (8191, 3)]:
+        yield f"t2_sum_{n}", [n], [column(n, seed)], (
+            f"arena 0 len={n} lane=f64x8\nnode $a = ArenaInput f64x8 a=0\n"
+            f"node $s = ReduceSum f64x1 a=$a\noutput $s\n")
+
+
+def write_bin(path, cols):
+    with open(path, "wb") as f:
+        for col in cols:
+            for v in col:
+                f.write(struct.pack("<d", v))
+
+
+def write_case(name, lens, cols, src):
+    write_bin(os.path.join(HERE, "arena", f"{name}.bin"), cols)
+    with open(os.path.join(HERE, "programs", f"{name}.rul"), "w") as f:
+        f.write(src)
 
 
 def main():
     os.makedirs(os.path.join(HERE, "arena"), exist_ok=True)
     os.makedirs(os.path.join(HERE, "programs"), exist_ok=True)
-    for n, seed in [(1025, 11), (2053, 7), (4099, 5), (8191, 3)]:
-        with open(os.path.join(HERE, "arena", f"t2_sum_{n}.bin"), "wb") as f:
-            for v in column(n, seed):
-                f.write(struct.pack("<d", v))
-        src = f"arena 0 len={n} lane=f64x8\nnode $a = ArenaInput f64x8 a=0\nnode $s = ReduceSum f64x1 a=$a\noutput $s\n"
-        with open(os.path.join(HERE, "programs", f"t2_sum_{n}.rul"), "w") as f:
-            f.write(src)
+    for name, lens, cols, src in stage1():
+        write_case(name, lens, cols, src)
+    for name, spec in cases().items():
+        if spec is None:
+            continue
+        lens, cols, src = spec
+        write_case(name, lens, cols, src)
 
 
 if __name__ == "__main__":

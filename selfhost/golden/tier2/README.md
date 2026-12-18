@@ -1,17 +1,18 @@
 # Tier 2 goldens (sequential path)
 
-Stored results of the Rust Tier 2 path, bit-exact, for the P8 WP-tier2 items (tile fusion of
-1024 elements, ArenaZoneMap tile skipping, L1 tile plan). Sequential path only (D-T2). Multicore
-is not covered here (D-T3).
+Stored results of the Rust Tier 2 path, bit-exact, for the Tier 2 items: the stage 2 elementwise and mask
+ops, the L1 tile plan (several reductions, post-reduce scalars), the 1024-element tile fusion, and the
+ArenaZoneMap tile skip. Sequential path only (D-T2). Multicore is not covered here (D-T3).
 
 ## Oracle
 
-- Binary: `rul` built from this tree with `--tier2-bits` (commit `b71a726`, flag added on top of
-  the red test `d121c65`), with
+- Binary: `rul` built from this tree with `--tier2-bits` (commit `b71a726` or later), with
   `CARGO_TARGET_DIR=<job tmp>/oracle-tier2 cargo build --release --bin rul`.
 - sha256: `d6bc77afe59852df332bb41ab0231e5332b9aa46533917ea152f2e0ae9398266`
 - The flag prints one extra line after the normal `rul run` output:
   `[RUL RUN TIER2 BITS] 0x<16 hex>`, the f64 bits of the Tier 2 result. It changes no other output.
+- The older build at `/home/nhanjs/projects/rul-lang/target/release/rul` (sha256 `32ac4802…`) does not
+  have the flag (`unknown flag --tier2-bits`), so it cannot make goldens.
 - Regenerating the other oracle goldens (`selfhost/golden/*/regen.sh`) with this binary and with
   the previous one gives the same files (only ns timing values in `tools/trace` differ between runs).
 
@@ -19,39 +20,54 @@ is not covered here (D-T3).
 
 | File | What it is |
 |------|-----------|
-| `programs/<name>.rul` | Source: one arena column (`arena 0 len=N lane=f64x8`), `ReduceSum`. |
-| `arena/<name>.bin` | Input column, N little-endian f64. Made by `make_arena.py` (fixed LCG). |
-| `<name>.bits` | Tier 2 result bits, from `rul run --tier2-bits` (run in a directory with `data/arena_0.bin` = the `.bin` file). |
+| `programs/<name>.rul` | Source for the oracle: `arena` declarations and nodes. Written by `make_arena.py`. |
+| `arena/<name>.bin` | Arena data file for the Rul executor: the arenas back to back, N little-endian f64 each, in arena id order. Written by `make_arena.py` (fixed LCG). |
+| `<name>.bits` | Tier 2 result bits, from the oracle (`make_bits.py`). |
 | `<name>.exit` | Exit code of that run (0). |
 | `<name>.tier0.bits` | Tier 0 result bits, from `rul run --tier0` (for comparison; not a golden for Tier 2). |
+| `make_arena.py` | Writes all inputs (`programs/`, `arena/`). Never writes a `.bits` file. |
+| `make_bits.py` | Writes `.bits`, `.exit`, `.tier0.bits` from the oracle: `python3 -I make_bits.py <oracle> [name ...]`. It splits `arena/<name>.bin` into `data/arena_<k>.bin` (as `rul run` loads them) in a temporary directory. |
 
 ## Cases
 
-| Name | N | Tier 2 bits | Tier 0 bits | Tier 2 = Tier 0? |
-|------|---|-------------|-------------|------------------|
-| `t2_sum_1025` | 1025 | `c0a85a046ba65eaa` | `c0a85a046ba65eaa` | yes |
-| `t2_sum_2053` | 2053 | `c0eb7536d26c26a1` | `c0eb7536d26c269a` | no (7 ulp) |
-| `t2_sum_4099` | 4099 | `c0e3340e2a6ae80b` | `c0e3340e2a6ae810` | no |
-| `t2_sum_8191` | 8191 | `c0dd6c0dcfaf580d` | `c0dd6c0dcfaf584a` | no |
+Each case is a name, the arena lengths, and what it checks. All are checked by `check_tier2.sh`.
 
-Each Tier 2 run was done twice; the bits are the same both times.
+| Name | Arenas | Checks |
+|------|--------|--------|
+| `t2_sum_1025`, `_2053`, `_4099`, `_8191` | 1 | ReduceSum of one column (stage 1). |
+| `t2_ew_1000` | 2 (1000) | Mul, ReduceSum, a single partial tile. |
+| `t2_ew_1025` | 2 (1025) | Mul, Add, Sub, Div with a ConstF64. |
+| `t2_ew_2053` | 2 (2053) | Min, Max, Sub, Div, Add. |
+| `t2_mask_4099` | 2 (4099) | CmpGt, CmpLt, CmpEq, MaskAnd, MaskOr, SelectZero (column and constant value). |
+| `t2_sel_8191` | 1 | CmpLt, SelectZero of the column. |
+| `t2_tiny_7` | 1 (7) | A column shorter than one lane group. |
+| `t2_plan_2053` | 2 (2053) | Two reductions and a post-reduce Sub and Mul; a dead `Ln` node (not run). |
+| `t2_plan_max_4099` | 2 (4099) | Post-reduce Max and Min of two reductions. |
+| `t2_fast_id_2053` | 1 | Whole-column lane shape, v = column. |
+| `t2_fast_mulc_1025` | 1 (1025) | Whole-column lane shape, v = c*column. |
+| `t2_fast_div_4099` | 1 (4099) | Whole-column lane shape, v = column/c. |
+| `t2_fast_add_1024` | 1 (1024) | Whole-column lane shape, v = column+c, exactly one tile. |
+| `t2_zone_8191` | 1 | Zone skip (3 tiles) with the whole-column lane shape. |
+| `t2_zone_gen_8191` | 2 | Zone skip (3 tiles), not the lane shape (v = a*b). |
+| `t2_zone_and_8191` | 2 | Zone skip (6 tiles) through MaskAnd of two guards. |
+| `t2_zone_or_8191` | 2 | Zone skip (4 tiles) through MaskOr (both guards must be false). |
+| `t2_zone_two_8191` | 2 | Two reductions: a tile is skipped only when both guards are false (2 tiles). |
+
+Multi-arena cases: the arenas are back to back in `arena/<name>.bin`; for the oracle, `make_bits.py` writes
+one `data/arena_<k>.bin` per declared arena.
 
 ## How to regenerate
 
 ```
-python3 -I selfhost/golden/tier2/make_arena.py          # inputs
-# per case, in an empty directory D:
-mkdir -p D/data && cp arena/<name>.bin D/data/arena_0.bin && cp programs/<name>.rul D/p.rul
-cd D && <oracle> run --tier2-bits p.rul </dev/null       # bits line, exit code
-cd D && <oracle> run --tier0 p.rul </dev/null            # Tier 0 bits (bits=0x... on the OK line)
+python3 -I selfhost/golden/tier2/make_arena.py                     # inputs (programs/, arena/)
+python3 -I selfhost/golden/tier2/make_bits.py <oracle rul> [name]  # bits, exit, tier0 bits
 ```
 
 The goldens are not made by `regen.sh`, and the run must use the `data/` input (never the
-synthetic demo data that `rul run` uses when `data/` is missing).
+synthetic demo data that `rul run` uses when `data/` is missing). Never make a `.bits` file from the Rul
+executor's output.
 
 ## Not covered yet
 
-- Stage 1 of the Rul executor (`selfhost/tier2/tier2.rul`, `check_tier2.sh`) runs these four cases:
-  `ArenaInput` + `ReduceSum` only.
-- No elementwise ops, masks, zone maps or multi-arena programs yet, so items 3 (ArenaZoneMap
-  skipping) and 4 (L1 tile plan) have no golden yet. Ln and Exp are not covered either.
+- Ln, Exp, Abs, Sqrt, Floor, Ceil, Fma, Gather, FilterCompact, ReduceMax, ReduceMin, ArenaSlice,
+  ArenaMutate, AssertContract, and multi-core (D-T3). A live node of these is exit 2 in the executor.
