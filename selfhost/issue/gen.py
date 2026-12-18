@@ -39,17 +39,18 @@ if len(set(names)) != len(names):
 out = []
 for i, (name, arity) in enumerate(funcs):
     out.append(f'export func {name} {i}')
-proof_no = 3  # region_decl proofs 1..3 are in 00_const.rul
+const = open(os.path.join(HERE, 'parts', '00_const.rul')).read()
+nreg = len(re.findall(r'^proof \d+ rule=region_decl', const, re.M))
+proof_no = nreg  # the region_decl proofs 1..nreg are in 00_const.rul
 gen_proofs = []
 for name, arity in funcs:
     proof_no += 1
     hi = ','.join(['i64'] * arity) if arity else '0'
     gen_proofs.append(f'proof {proof_no} rule=func_sig target={name} lo={arity} hi={hi} witness=i64')
 for name, arity in funcs:
-    out.append(f'func_region_effect func={name} slots=0..=2 pre=owned post=owned')
+    out.append(f'func_region_effect func={name} slots=0..={nreg - 1} pre=owned post=owned')
 gen = '\n'.join(out[:len(funcs)]) + '\n' + '\n'.join(gen_proofs) + '\n' + '\n'.join(out[len(funcs):]) + '\n'
 
-const = open(os.path.join(HERE, 'parts', '00_const.rul')).read()
 if '#@FUNCS@' not in const:
     sys.exit('gen.py: marker #@FUNCS@ missing from 00_const.rul')
 body = ''.join(open(p).read() for p in parts if not p.endswith(('00_const.rul', '99_data.rul')))

@@ -1,0 +1,455 @@
+
+# ---------------------------------------------------------------- the project's git origin
+# Rust resolve_git_origin_repo, parse_github_remote_url and validate_github_host_port. Every error
+# here is REPO_RESOLUTION_FAILED with no context, and its message goes through redact_text.
+
+# pre_ci(off, len, koff, klen): 1 when heap[off, off+len) starts with constant [koff, koff+klen),
+# ignoring ASCII case
+Func rl::pre_ci
+local %off = 0
+local %len = 1
+local %ko = 2
+local %kl = 3
+local %r = 4
+%r = 0
+$short = CmpLt %len %kl
+$long = MaskNot $short
+If $long
+  %r = Call rl::eq_ci(%off, %kl, %ko, %kl)
+End
+$rv = Add %r 0
+End $rv
+
+# rfind_byte(off, len, c): index of the last byte c in heap[off, off+len), or -1
+Func rl::rfind_byte
+local %off = 0
+local %len = 1
+local %c = 2
+local %i = 3
+local %r = 4
+%r = -1
+%i = Add %len -1
+Block
+Loop
+$neg = CmpLt %i 0
+BrIf $neg 1
+$p = Add %off %i
+$b = RegionLoad u8x1 0 $p
+$bi = Cast $b
+$hit = CmpEq $bi %c
+If $hit
+  %r = Add %i 0
+End
+BrIf $hit 1
+%i = Add %i -1
+Br 0
+End
+End
+$rv = Add %r 0
+End $rv
+
+# repo_errk(koff, klen): REPO_RESOLUTION_FAILED with a constant message; returns 1
+Func rl::repo_errk
+local %ko = 0
+local %kl = 1
+_ = Call rl::err_const(K_S_REPO.off, K_S_REPO.len, %ko, %kl)
+$rv = Add 1 0
+End $rv
+
+# repo_err3(aoff, alen, off, len): REPO_RESOLUTION_FAILED with constant A, heap text, constant
+# B = the second half chosen by the caller in G (words 2236, 2237); returns 1
+Func rl::repo_err3
+local %ao = 0
+local %al = 1
+local %off = 2
+local %len = 3
+$s = Call rl::app_const(%ao, %al)
+_ = Call rl::app_heap(%off, %len)
+$bo = RegionLoad i64x1 2 2236
+$bl = RegionLoad i64x1 2 2237
+_ = Call rl::app_const($bo, $bl)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+_ = Call rl::err_set(K_S_REPO.off, K_S_REPO.len, $s, $l)
+$rv = Add 1 0
+End $rv
+
+# err_host(off, len): Unsupported non-GitHub remote host '<host>'; returns 1
+Func rl::err_host
+local %off = 0
+local %len = 1
+RegionStore i64x1 2 2236 K_RM_HOST_B.off
+RegionStore i64x1 2 2237 K_RM_HOST_B.len
+$r = Call rl::repo_err3(K_RM_HOST_A.off, K_RM_HOST_A.len, %off, %len)
+End $r
+
+# host_port(off, len, any): Rust validate_github_host_port (any = 1 allows every port but 0);
+# 0 ok, 1 error recorded
+Func rl::host_port
+local %off = 0
+local %len = 1
+local %any = 2
+local %i = 3
+local %v = 4
+local %big = 5
+$c = Call rl::find_byte(%off, %len, 58)
+$noc = CmpLt $c 0
+If $noc
+  $gh = Call rl::eq_ci(%off, %len, K_GITHUB.off, K_GITHUB.len)
+  $ghm = CmpEq $gh 1
+  If $ghm
+    Return 0
+  End
+  $eh = Call rl::err_host(%off, %len)
+  Return 1
+End
+$hgh = Call rl::eq_ci(%off, $c, K_GITHUB.off, K_GITHUB.len)
+$hghm = CmpEq $hgh 1
+$hbad = MaskNot $hghm
+If $hbad
+  $eh2 = Call rl::err_host(%off, $c)
+  Return 1
+End
+$po0 = Add %off $c
+$po = Add $po0 1
+$pl0 = Sub %len $c
+$pl = Sub $pl0 1
+RegionStore i64x1 2 2236 K_QUOTE.off
+RegionStore i64x1 2 2237 K_QUOTE.len
+$pe = CmpEq $pl 0
+If $pe
+  $ep = Call rl::repo_err3(K_RM_PORT_A.off, K_RM_PORT_A.len, $po, $pl)
+  Return 1
+End
+%v = 0
+%big = 0
+%i = 0
+Block
+Loop
+$more = CmpLt %i $pl
+$stop = MaskNot $more
+BrIf $stop 1
+$p = Add $po %i
+$b = RegionLoad u8x1 0 $p
+$bi = Cast $b
+$lo = CmpLt 47 $bi
+$hi = CmpLt $bi 58
+$dg = MaskAnd $lo $hi
+$nd = MaskNot $dg
+If $nd
+  $ep2 = Call rl::repo_err3(K_RM_PORT_A.off, K_RM_PORT_A.len, $po, $pl)
+  Return 1
+End
+$v10 = Mul %v 10
+$dv = Sub $bi 48
+%v = Add $v10 $dv
+$ov = CmpLt 65535 %v
+If $ov
+  %big = 1
+  %v = 65536
+End
+%i = Add %i 1
+Br 0
+End
+End
+$bg = CmpEq %big 1
+If $bg
+  $ep3 = Call rl::repo_err3(K_RM_PORT_A.off, K_RM_PORT_A.len, $po, $pl)
+  Return 1
+End
+$zero = CmpEq %v 0
+$is443 = CmpEq %v 443
+$not443 = MaskNot $is443
+$strict = CmpEq %any 0
+$wrong = MaskAnd $strict $not443
+$refuse = MaskOr $zero $wrong
+If $refuse
+  $s = Call rl::app_const(K_RM_UPORT_A.off, K_RM_UPORT_A.len)
+  _ = Call rl::app_dec(%v)
+  _ = Call rl::app_const(K_RM_UPORT_B.off, K_RM_UPORT_B.len)
+  $e = RegionLoad i64x1 2 2
+  $l = Sub $e $s
+  _ = Call rl::err_set(K_S_REPO.off, K_S_REPO.len, $s, $l)
+  Return 1
+End
+End 0
+
+# parse_remote(off, len): Rust parse_github_remote_url. 0 ok (G_R = owner/name), 1 error recorded
+# (the caller redacts the message)
+Func rl::parse_remote
+local %off = 0
+local %len = 1
+local %to = 2
+local %tl = 3
+local %po = 4
+local %pl = 5
+local %ro = 6
+local %rl = 7
+_ = Call rl::trim(%off, %len)
+%to = RegionLoad i64x1 2 120
+%tl = RegionLoad i64x1 2 121
+$empty = CmpEq %tl 0
+If $empty
+  $e0 = Call rl::repo_errk(K_RM_EMPTY.off, K_RM_EMPTY.len)
+  Return 1
+End
+%po = -1
+%pl = 0
+$hs = Call rl::pre_ci(%to, %tl, K_HTTPS.off, K_HTTPS.len)
+$hsm = CmpEq $hs 1
+If $hsm
+  %ro = Add %to 8
+  %rl = Sub %tl 8
+  $j = Call rl::find_byte(%ro, %rl, 47)
+  $nj = CmpLt $j 0
+  If $nj
+    $e1 = Call rl::repo_errk(K_RM_HTTPS.off, K_RM_HTTPS.len)
+    Return 1
+  End
+  $pa = Add %ro $j
+  %po = Add $pa 1
+  $pb = Sub %rl $j
+  %pl = Sub $pb 1
+  $k = Call rl::rfind_byte(%ro, $j, 64)
+  $hasat = CmpLt -1 $k
+  $hpo = Add %ro 0
+  $hpl = Add $j 0
+  If $hasat
+    $ho = Add %ro $k
+    %ro = Add $ho 1
+    $hl = Sub $j $k
+    %rl = Sub $hl 1
+  End
+  $noat = MaskNot $hasat
+  If $noat
+    %ro = Add $hpo 0
+    %rl = Add $hpl 0
+  End
+  $v = Call rl::host_port(%ro, %rl, 0)
+  $vm = CmpEq $v 1
+  If $vm
+    Return 1
+  End
+End
+$ss = Call rl::pre_ci(%to, %tl, K_SSH.off, K_SSH.len)
+$ssm = CmpEq $ss 1
+If $ssm
+  %ro = Add %to 6
+  %rl = Sub %tl 6
+  $j2 = Call rl::find_byte(%ro, %rl, 47)
+  $nj2 = CmpLt $j2 0
+  If $nj2
+    $e2 = Call rl::repo_errk(K_RM_SSH.off, K_RM_SSH.len)
+    Return 1
+  End
+  $pa2 = Add %ro $j2
+  %po = Add $pa2 1
+  $pb2 = Sub %rl $j2
+  %pl = Sub $pb2 1
+  $k2 = Call rl::find_byte(%ro, $j2, 64)
+  $hasat2 = CmpLt -1 $k2
+  $hpo2 = Add %ro 0
+  $hpl2 = Add $j2 0
+  If $hasat2
+    $user = Call rl::eq_ci(%ro, $k2, K_GIT.off, K_GIT.len)
+    $um = CmpEq $user 1
+    $ubad = MaskNot $um
+    If $ubad
+      $e3 = Call rl::repo_errk(K_RM_SSHU.off, K_RM_SSHU.len)
+      Return 1
+    End
+    $ho2 = Add %ro $k2
+    %ro = Add $ho2 1
+    $hl2 = Sub $j2 $k2
+    %rl = Sub $hl2 1
+  End
+  $noat2 = MaskNot $hasat2
+  If $noat2
+    %ro = Add $hpo2 0
+    %rl = Add $hpl2 0
+  End
+  $v2 = Call rl::host_port(%ro, %rl, 1)
+  $vm2 = CmpEq $v2 1
+  If $vm2
+    Return 1
+  End
+End
+$gs = Call rl::pre_ci(%to, %tl, K_GITAT.off, K_GITAT.len)
+$gsm = CmpEq $gs 1
+If $gsm
+  %ro = Add %to 4
+  %rl = Sub %tl 4
+  $j3 = Call rl::find_byte(%ro, %rl, 58)
+  $nj3 = CmpLt $j3 0
+  If $nj3
+    $e4 = Call rl::repo_errk(K_RM_SCP.off, K_RM_SCP.len)
+    Return 1
+  End
+  $hg = Call rl::eq_ci(%ro, $j3, K_GITHUB.off, K_GITHUB.len)
+  $hgm = CmpEq $hg 1
+  $hgb = MaskNot $hgm
+  If $hgb
+    $e5 = Call rl::err_host(%ro, $j3)
+    Return 1
+  End
+  $pa3 = Add %ro $j3
+  %po = Add $pa3 1
+  $pb3 = Sub %rl $j3
+  %pl = Sub $pb3 1
+End
+$none = CmpEq %po -1
+If $none
+  $e6 = Call rl::repo_errk(K_RM_SCHEME.off, K_RM_SCHEME.len)
+  Return 1
+End
+$q = Call rl::find_byte(%po, %pl, 63)
+$h = Call rl::find_byte(%po, %pl, 35)
+$hq = CmpLt -1 $q
+$hh = CmpLt -1 $h
+$qf = MaskOr $hq $hh
+If $qf
+  $e7 = Call rl::repo_errk(K_RM_QUERY.off, K_RM_QUERY.len)
+  Return 1
+End
+$haslast = CmpLt 0 %pl
+If $haslast
+  $lp0 = Add %po %pl
+  $lp = Add $lp0 -1
+  $lb = RegionLoad u8x1 0 $lp
+  $lbi = Cast $lb
+  $sl = CmpEq $lbi 47
+  If $sl
+    %pl = Add %pl -1
+  End
+End
+$g4 = CmpLt 3 %pl
+If $g4
+  $go0 = Add %po %pl
+  $go = Add $go0 -4
+  $dg = Call rl::eq_hc($go, 4, K_DOTGIT.off, K_DOTGIT.len)
+  $dgm = CmpEq $dg 1
+  If $dgm
+    %pl = Add %pl -4
+  End
+End
+$vs = Call rl::validate_slug(%po, %pl)
+End $vs
+
+# redact_err(): pass the recorded error message through redact_text
+Func rl::redact_err
+$mo = RegionLoad i64x1 2 2112
+$ml = RegionLoad i64x1 2 2113
+_ = Call rl::redact_text($mo, $ml)
+$ro = RegionLoad i64x1 2 120
+$rl = RegionLoad i64x1 2 121
+RegionStore i64x1 2 2112 $ro
+RegionStore i64x1 2 2113 $rl
+End 0
+
+# resolve_origin(): Rust resolve_git_origin_repo then canonicalize_repo_slug for --project-dir
+# (default "."). 0 ok (G_R = owner/name), 1 error recorded
+Func rl::resolve_origin
+local %do = 0
+local %dl = 1
+local %ro = 2
+local %rl = 3
+local %eo = 4
+local %el = 5
+%do = RegionLoad i64x1 2 32
+%dl = RegionLoad i64x1 2 33
+$nodir = CmpLt %dl 0
+If $nodir
+  %do = Call rl::app_const(K_DOT.off, K_DOT.len)
+  %dl = Add K_DOT.len 0
+End
+_ = Call rl::c_reset()
+_ = Call rl::c_heap(%do, %dl)
+$pl = RegionLoad i64x1 2 2220
+$z = Add 0 0
+$fl = Add 0 0
+$dir = Add -100 0
+$out = Add 2240 0
+RegionStore i64x1 2 2241 0
+node $ca = CallArg i64x1 a=$z b=$pl c=$fl
+node $sp = SysStat i64x1 a=$dir b=3 c=2 d=$out
+$mode = RegionLoad i64x1 2 2241
+$fmt = BitAnd $mode 61440
+$isd = CmpEq $fmt 16384
+$sok = CmpEq $sp 0
+$okdir = MaskAnd $sok $isd
+$notdir = MaskNot $okdir
+If $notdir
+  _ = Call rl::redact_text(%do, %dl)
+  %ro = RegionLoad i64x1 2 120
+  %rl = RegionLoad i64x1 2 121
+  RegionStore i64x1 2 2236 K_OR_DIR_B.off
+  RegionStore i64x1 2 2237 K_OR_DIR_B.len
+  $e1 = Call rl::repo_err3(K_OR_DIR_A.off, K_OR_DIR_A.len, %ro, %rl)
+  Return 1
+End
+_ = Call rl::pr_begin(%do, %dl)
+_ = Call rl::pr_prog(K_GIT.off, K_GIT.len)
+_ = Call rl::pr_arg(K_A_REMOTE.off, K_A_REMOTE.len, 0, 0)
+_ = Call rl::pr_arg(K_A_GETURL.off, K_A_GETURL.len, 0, 0)
+_ = Call rl::pr_arg(K_A_ORIGIN.off, K_A_ORIGIN.len, 0, 0)
+_ = Call rl::pr_exec()
+$st = RegionLoad i64x1 2 2222
+$spawn = CmpLt $st -1
+$nf = CmpEq $st -1
+$sp2 = MaskOr $spawn $nf
+$sig = CmpEq $st -3
+$nsig = MaskNot $sig
+$spawnerr = MaskAnd $sp2 $nsig
+If $spawnerr
+  $se = Call rl::pr_spawn_err()
+  $see = RegionLoad i64x1 2 2
+  $sel = Sub $see $se
+  _ = Call rl::redact_text($se, $sel)
+  %eo = RegionLoad i64x1 2 120
+  %el = RegionLoad i64x1 2 121
+  _ = Call rl::redact_text(%do, %dl)
+  %ro = RegionLoad i64x1 2 120
+  %rl = RegionLoad i64x1 2 121
+  $s = Call rl::app_const(K_OR_RUN_A.off, K_OR_RUN_A.len)
+  _ = Call rl::app_heap(%ro, %rl)
+  _ = Call rl::app_const(K_OR_RUN_B.off, K_OR_RUN_B.len)
+  _ = Call rl::app_heap(%eo, %el)
+  $e = RegionLoad i64x1 2 2
+  $l = Sub $e $s
+  _ = Call rl::err_set(K_S_REPO.off, K_S_REPO.len, $s, $l)
+  Return 1
+End
+$okst = CmpEq $st 0
+$fail = MaskNot $okst
+If $fail
+  $xo = RegionLoad i64x1 2 2225
+  $xl = RegionLoad i64x1 2 2226
+  _ = Call rl::trim($xo, $xl)
+  $to = RegionLoad i64x1 2 120
+  $tl = RegionLoad i64x1 2 121
+  _ = Call rl::redact_text($to, $tl)
+  %ro = RegionLoad i64x1 2 120
+  %rl = RegionLoad i64x1 2 121
+  RegionStore i64x1 2 2236 K_DOT.off
+  RegionStore i64x1 2 2237 0
+  $e2 = Call rl::repo_err3(K_OR_FAIL.off, K_OR_FAIL.len, %ro, %rl)
+  Return 1
+End
+$oo = RegionLoad i64x1 2 2223
+$ol = RegionLoad i64x1 2 2224
+$pr = Call rl::parse_remote($oo, $ol)
+$prm = CmpEq $pr 1
+If $prm
+  _ = Call rl::redact_err()
+  Return 1
+End
+%ro = RegionLoad i64x1 2 120
+%rl = RegionLoad i64x1 2 121
+$up = Call rl::eq_ci(%ro, %rl, K_UPSTREAM.off, K_UPSTREAM.len)
+$upm = CmpEq $up 1
+If $upm
+  $uc = Call rl::app_const(K_UPSTREAM.off, K_UPSTREAM.len)
+  RegionStore i64x1 2 120 $uc
+  RegionStore i64x1 2 121 K_UPSTREAM.len
+End
+End 0

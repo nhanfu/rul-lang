@@ -1,0 +1,887 @@
+
+# ---------------------------------------------------------------- gh issue list / gh issue create
+# Rust query_duplicate_issues, parse_gh_issue_list_json (with slice_json_object_bounded,
+# find_obj_field_start and parse_escaped_json_string) and create_github_issue.
+# Duplicates: word 2250 = count (at most 5); issue k has 8 words at 2252 + 8k: number, title
+# (redacted), state and url, each offset then length. A failure message is in words 2244, 2245;
+# the created issue's URL in 2246, 2247.
+
+# skip_ws(p, e): the first position in [p, e) that is not Unicode white space (Rust trim_start)
+Func rl::skip_ws
+local %p = 0
+local %e = 1
+local %n = 2
+local %cp = 3
+Block
+Loop
+$more = CmpLt %p %e
+$stop = MaskNot $more
+BrIf $stop 1
+%cp = Call rl::cp_at(%p, %p)
+%n = RegionLoad i64x1 2 121
+$w = Call rl::is_ws(%cp)
+$nw = CmpEq $w 0
+BrIf $nw 1
+%p = Add %p %n
+Br 0
+End
+End
+$rv = Add %p 0
+End $rv
+
+# hb(p, e): the heap byte at p when p < e, else -1
+Func rl::hb
+local %p = 0
+local %e = 1
+local %r = 2
+%r = -1
+$in = CmpLt %p %e
+If $in
+  $b = RegionLoad u8x1 0 %p
+  $bi = Cast $b
+  %r = Add $bi 0
+End
+$rv = Add %r 0
+End $rv
+
+# app_cp(cp): append code point cp as UTF-8
+Func rl::app_cp
+local %cp = 0
+$c1 = CmpLt %cp 128
+If $c1
+  _ = Call rl::app_byte(%cp)
+  Return 0
+End
+$c2 = CmpLt %cp 2048
+If $c2
+  $a0 = ShrU %cp 6
+  $a1 = Add $a0 192
+  _ = Call rl::app_byte($a1)
+  $a2 = BitAnd %cp 63
+  $a3 = Add $a2 128
+  _ = Call rl::app_byte($a3)
+  Return 0
+End
+$c3 = CmpLt %cp 65536
+If $c3
+  $b0 = ShrU %cp 12
+  $b1 = Add $b0 224
+  _ = Call rl::app_byte($b1)
+  $b2 = ShrU %cp 6
+  $b3 = BitAnd $b2 63
+  $b4 = Add $b3 128
+  _ = Call rl::app_byte($b4)
+  $b5 = BitAnd %cp 63
+  $b6 = Add $b5 128
+  _ = Call rl::app_byte($b6)
+  Return 0
+End
+$d0 = ShrU %cp 18
+$d1 = Add $d0 240
+_ = Call rl::app_byte($d1)
+$d2 = ShrU %cp 12
+$d3 = BitAnd $d2 63
+$d4 = Add $d3 128
+_ = Call rl::app_byte($d4)
+$d5 = ShrU %cp 6
+$d6 = BitAnd $d5 63
+$d7 = Add $d6 128
+_ = Call rl::app_byte($d7)
+$d8 = BitAnd %cp 63
+$d9 = Add $d8 128
+_ = Call rl::app_byte($d9)
+End 0
+
+# hexv(b): the value of ASCII hex digit b, or -1
+Func rl::hexv
+local %b = 0
+local %r = 1
+%r = -1
+$d0 = CmpLt 47 %b
+$d1 = CmpLt %b 58
+$d = MaskAnd $d0 $d1
+If $d
+  %r = Sub %b 48
+End
+$l0 = CmpLt 96 %b
+$l1 = CmpLt %b 103
+$l = MaskAnd $l0 $l1
+If $l
+  %r = Sub %b 87
+End
+$u0 = CmpLt 64 %b
+$u1 = CmpLt %b 71
+$u = MaskAnd $u0 $u1
+If $u
+  %r = Sub %b 55
+End
+$rv = Add %r 0
+End $rv
+
+# hex4(p, e): u32::from_str_radix of the 4 bytes at p (a leading '+' is accepted), or -1 when they
+# are not there or not hex
+Func rl::hex4
+local %p = 0
+local %e = 1
+local %i = 2
+local %v = 3
+local %ok = 4
+$end = Add %p 4
+$short = CmpLt %e $end
+If $short
+  Return -1
+End
+%v = 0
+%ok = 1
+%i = 0
+$b0 = RegionLoad u8x1 0 %p
+$b0i = Cast $b0
+$plus = CmpEq $b0i 43
+If $plus
+  %i = 1
+End
+Block
+Loop
+$more = CmpLt %i 4
+$stop = MaskNot $more
+BrIf $stop 1
+$q = Add %p %i
+$b = RegionLoad u8x1 0 $q
+$bi = Cast $b
+$h = Call rl::hexv($bi)
+$bad = CmpLt $h 0
+If $bad
+  %ok = 0
+End
+BrIf $bad 1
+$v16 = Mul %v 16
+%v = Add $v16 $h
+%i = Add %i 1
+Br 0
+End
+End
+$okm = CmpEq %ok 1
+If $okm
+  Return %v
+End
+End -1
+
+# jstr(p, e): Rust parse_escaped_json_string over heap[p, e) (p is just after the opening quote).
+# Returns 1 with the decoded text in words 2242, 2243, or 0 (None)
+Func rl::jstr
+local %p = 0
+local %e = 1
+local %i = 2
+local %st = 3
+local %h = 4
+local %lo = 5
+local %n = 6
+local %k = 7
+%st = RegionLoad i64x1 2 2
+%i = Add %p 0
+Block
+Loop
+$at = Call rl::hb(%i, %e)
+$end = CmpLt $at 0
+If $end
+  Return 0
+End
+$q = CmpEq $at 34
+If $q
+  $hp = RegionLoad i64x1 2 2
+  $l = Sub $hp %st
+  RegionStore i64x1 2 2242 %st
+  RegionStore i64x1 2 2243 $l
+  Return 1
+End
+$bs = CmpEq $at 92
+$plain = MaskNot $bs
+If $plain
+  _ = Call rl::app_byte($at)
+  %i = Add %i 1
+End
+If $bs
+  $j = Add %i 1
+  $c = Call rl::hb($j, %e)
+  $cend = CmpLt $c 0
+  If $cend
+    Return 0
+  End
+  %n = -1
+  $isn = CmpEq $c 110
+  If $isn
+    %n = 10
+  End
+  $isr = CmpEq $c 114
+  If $isr
+    %n = 13
+  End
+  $ist = CmpEq $c 116
+  If $ist
+    %n = 9
+  End
+  $isb = CmpEq $c 98
+  If $isb
+    %n = 8
+  End
+  $isf = CmpEq $c 102
+  If $isf
+    %n = 12
+  End
+  $isu = CmpEq $c 117
+  $simple = CmpLt -1 %n
+  If $simple
+    _ = Call rl::app_byte(%n)
+    %i = Add $j 1
+  End
+  $nsimple = MaskNot $simple
+  $nu = MaskNot $isu
+  $other = MaskAnd $nsimple $nu
+  If $other
+    $cl = Call rl::utf8_len($c)
+    %k = 0
+    Block
+    Loop
+    $km = CmpLt %k $cl
+    $kstop = MaskNot $km
+    BrIf $kstop 1
+    $kp = Add $j %k
+    $kb = RegionLoad u8x1 0 $kp
+    $kbi = Cast $kb
+    _ = Call rl::app_byte($kbi)
+    %k = Add %k 1
+    Br 0
+    End
+    End
+    %i = Add $j $cl
+  End
+  If $isu
+    $hp0 = Add $j 1
+    %h = Call rl::hex4($hp0, %e)
+    $hbad = CmpLt %h 0
+    If $hbad
+      Return 0
+    End
+    %i = Add $j 5
+    $hi0 = CmpLt 55295 %h
+    $hi1 = CmpLt %h 56320
+    $high = MaskAnd $hi0 $hi1
+    $lw0 = CmpLt 56319 %h
+    $lw1 = CmpLt %h 57344
+    $low = MaskAnd $lw0 $lw1
+    $nh = MaskNot $high
+    $nl = MaskNot $low
+    $scalar = MaskAnd $nh $nl
+    If $scalar
+      _ = Call rl::app_cp(%h)
+    End
+    If $low
+      _ = Call rl::app_cp(65533)
+    End
+    If $high
+      %lo = -1
+      $l0 = Call rl::hb(%i, %e)
+      $i1 = Add %i 1
+      $l1 = Call rl::hb($i1, %e)
+      $lb = CmpEq $l0 92
+      $lu = CmpEq $l1 117
+      $lbu = MaskAnd $lb $lu
+      If $lbu
+        $i2 = Add %i 2
+        %lo = Call rl::hex4($i2, %e)
+      End
+      $lo0 = CmpLt 56319 %lo
+      $lo1 = CmpLt %lo 57344
+      $pair = MaskAnd $lo0 $lo1
+      If $pair
+        $hh = Sub %h 55296
+        $hs = Mul $hh 1024
+        $ll = Sub %lo 56320
+        $cs = Add $hs $ll
+        $cp = Add $cs 65536
+        _ = Call rl::app_cp($cp)
+        %i = Add %i 6
+      End
+      $npair = MaskNot $pair
+      If $npair
+        _ = Call rl::app_cp(65533)
+      End
+    End
+  End
+End
+Br 0
+End
+End
+End 0
+
+# jobj(p, e): Rust slice_json_object_bounded: the byte length of the object that starts at p, or -1
+Func rl::jobj
+local %p = 0
+local %e = 1
+local %i = 2
+local %d = 3
+local %ins = 4
+local %esc = 5
+local %r = 6
+%r = -1
+$b0 = Call rl::hb(%p, %e)
+$open = CmpEq $b0 123
+$nopen = MaskNot $open
+If $nopen
+  Return -1
+End
+%d = 0
+%ins = 0
+%esc = 0
+%i = Add %p 0
+Block
+Loop
+$more = CmpLt %i %e
+$stop = MaskNot $more
+BrIf $stop 1
+$b = RegionLoad u8x1 0 %i
+$bi = Cast $b
+$was = CmpEq %ins 1
+$wasnt = MaskNot $was
+If $was
+  $ise = CmpEq %esc 1
+  $nise = MaskNot $ise
+  If $ise
+    %esc = 0
+  End
+  If $nise
+    $bsl = CmpEq $bi 92
+    If $bsl
+      %esc = 1
+    End
+    $qt = CmpEq $bi 34
+    If $qt
+      %ins = 0
+    End
+  End
+End
+If $wasnt
+  $q2 = CmpEq $bi 34
+  If $q2
+    %ins = 1
+  End
+  $ob = CmpEq $bi 123
+  If $ob
+    %d = Add %d 1
+  End
+  $cb = CmpEq $bi 125
+  If $cb
+    $pos = CmpLt 0 %d
+    If $pos
+      %d = Add %d -1
+    End
+    $zero = CmpEq %d 0
+    If $zero
+      $len0 = Sub %i %p
+      %r = Add $len0 1
+    End
+  End
+End
+$found = CmpLt -1 %r
+BrIf $found 1
+%i = Add %i 1
+Br 0
+End
+End
+$rv = Add %r 0
+End $rv
+
+# jfield(p, e, koff, klen): Rust find_obj_field_start over the object heap[p, e): the position of
+# the value of key constant [koff, koff+klen) (white space skipped), or -1
+Func rl::jfield
+local %p = 0
+local %e = 1
+local %ko = 2
+local %kl = 3
+local %i = 4
+local %d = 5
+local %j = 6
+local %esc = 7
+local %r = 8
+%r = -1
+%i = Call rl::skip_ws(%p, %e)
+%d = 0
+Block
+Loop
+$more = CmpLt %i %e
+$stop = MaskNot $more
+BrIf $stop 1
+$b = RegionLoad u8x1 0 %i
+$bi = Cast $b
+$o1 = CmpEq $bi 123
+$o2 = CmpEq $bi 91
+$op = MaskOr $o1 $o2
+$c1 = CmpEq $bi 125
+$c2 = CmpEq $bi 93
+$cl = MaskOr $c1 $c2
+$qt = CmpEq $bi 34
+$oc = MaskOr $op $cl
+$nq = MaskNot $qt
+$nother = MaskOr $oc $qt
+$other = MaskNot $nother
+If $op
+  %d = Add %d 1
+  %i = Add %i 1
+End
+If $cl
+  $pos = CmpLt 0 %d
+  If $pos
+    %d = Add %d -1
+  End
+  %i = Add %i 1
+End
+If $other
+  %i = Add %i 1
+End
+If $qt
+  $ss = Add %i 1
+  %j = Add $ss 0
+  %esc = 0
+  Block
+  Loop
+  $jm = CmpLt %j %e
+  $jstop = MaskNot $jm
+  BrIf $jstop 1
+  $c = RegionLoad u8x1 0 %j
+  $ci = Cast $c
+  $ise = CmpEq %esc 1
+  $nise = MaskNot $ise
+  $isb = CmpEq $ci 92
+  $isq = CmpEq $ci 34
+  $endq = MaskAnd $nise $isq
+  BrIf $endq 1
+  If $ise
+    %esc = 0
+  End
+  $setb = MaskAnd $nise $isb
+  If $setb
+    %esc = 1
+  End
+  %j = Add %j 1
+  Br 0
+  End
+  End
+  $unterminated = CmpLt %j %e
+  $unt = MaskNot $unterminated
+  If $unt
+    Return -1
+  End
+  $top = CmpEq %d 1
+  If $top
+    $kl0 = Sub %j $ss
+    $same = Call rl::eq_hc($ss, $kl0, %ko, %kl)
+    $sm = CmpEq $same 1
+    If $sm
+      $aq0 = Add %j 1
+      $aq = Call rl::skip_ws($aq0, %e)
+      $colon = Call rl::hb($aq, %e)
+      $isc = CmpEq $colon 58
+      If $isc
+        $ac0 = Add $aq 1
+        $ac = Call rl::skip_ws($ac0, %e)
+        Return $ac
+      End
+    End
+  End
+  %i = Add %j 1
+End
+Br 0
+End
+End
+$rv = Add %r 0
+End $rv
+
+# jfield_str(p, e, koff, klen): Rust extract_obj_string_field; 1 with the text in words 2242,
+# 2243, or 0
+Func rl::jfield_str
+local %p = 0
+local %e = 1
+local %ko = 2
+local %kl = 3
+$v = Call rl::jfield(%p, %e, %ko, %kl)
+$nv = CmpLt $v 0
+If $nv
+  Return 0
+End
+$b = Call rl::hb($v, %e)
+$q = CmpEq $b 34
+$nq = MaskNot $q
+If $nq
+  Return 0
+End
+$s = Add $v 1
+$r = Call rl::jstr($s, %e)
+End $r
+
+# jfield_num(p, e): Rust extract_obj_u64_field for "number": 1 with the decimal digits (no leading
+# zeros) in words 2242, 2243, or 0 (absent, no digits, or over u64::MAX)
+Func rl::jfield_num
+local %p = 0
+local %e = 1
+local %i = 2
+local %s = 3
+local %n = 4
+$v = Call rl::jfield(%p, %e, K_JK_NUMBER.off, K_JK_NUMBER.len)
+$nv = CmpLt $v 0
+If $nv
+  Return 0
+End
+%i = Add $v 0
+Block
+Loop
+$b = Call rl::hb(%i, %e)
+$lo = CmpLt 47 $b
+$hi = CmpLt $b 58
+$dg = MaskAnd $lo $hi
+$nd = MaskNot $dg
+BrIf $nd 1
+%i = Add %i 1
+Br 0
+End
+End
+$none = CmpEq %i $v
+If $none
+  Return 0
+End
+%s = Add $v 0
+Block
+Loop
+$last = Add %s 1
+$more = CmpLt $last %i
+$stop = MaskNot $more
+BrIf $stop 1
+$z = RegionLoad u8x1 0 %s
+$zi = Cast $z
+$isz = CmpEq $zi 48
+$nz = MaskNot $isz
+BrIf $nz 1
+%s = Add %s 1
+Br 0
+End
+End
+%n = Sub %i %s
+$big = CmpLt 20 %n
+If $big
+  Return 0
+End
+$twenty = CmpEq %n 20
+If $twenty
+  $cmp = Call rl::cmp_hc(%s, 20, K_U64MAX.off)
+  $over = CmpLt 0 $cmp
+  If $over
+    Return 0
+  End
+End
+RegionStore i64x1 2 2242 %s
+RegionStore i64x1 2 2243 %n
+End 1
+
+# cmp_hc(off, len, koff): compare heap[off, off+len) with constant [koff, koff+len) byte by byte:
+# -1, 0 or 1
+Func rl::cmp_hc
+local %off = 0
+local %len = 1
+local %ko = 2
+local %i = 3
+local %r = 4
+%r = 0
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$a0 = Add %off %i
+$a = RegionLoad u8x1 0 $a0
+$ai = Cast $a
+$b0 = Add %ko %i
+$b = ConstDataLoad u8x1 0 $b0
+$bi = Cast $b
+$lt = CmpLt $ai $bi
+$gt = CmpLt $bi $ai
+If $lt
+  %r = -1
+End
+If $gt
+  %r = 1
+End
+$ne = MaskOr $lt $gt
+BrIf $ne 1
+%i = Add %i 1
+Br 0
+End
+End
+$rv = Add %r 0
+End $rv
+
+# gh_msg(start): record heap[start, heap end) as the failure message (words 2244, 2245); returns 1
+Func rl::gh_msg
+local %s = 0
+$e = RegionLoad i64x1 2 2
+$l = Sub $e %s
+RegionStore i64x1 2 2244 %s
+RegionStore i64x1 2 2245 $l
+End 1
+
+# gh_msgk(koff, klen): a constant failure message; returns 1
+Func rl::gh_msgk
+local %ko = 0
+local %kl = 1
+$s = Call rl::app_const(%ko, %kl)
+$r = Call rl::gh_msg($s)
+End $r
+
+# gh_parse(off, len): Rust parse_gh_issue_list_json; 0 ok (duplicates recorded), 1 failure message
+Func rl::gh_parse
+local %off = 0
+local %len = 1
+local %p = 2
+local %e = 3
+local %ol = 4
+local %k = 5
+local %w = 6
+RegionStore i64x1 2 2250 0
+_ = Call rl::trim(%off, %len)
+%p = RegionLoad i64x1 2 120
+$tl = RegionLoad i64x1 2 121
+%e = Add %p $tl
+$b0 = Call rl::hb(%p, %e)
+$arr = CmpEq $b0 91
+$narr = MaskNot $arr
+If $narr
+  $m0 = Call rl::gh_msgk(K_GJ_ARRAY.off, K_GJ_ARRAY.len)
+  Return 1
+End
+$p1 = Add %p 1
+%p = Call rl::skip_ws($p1, %e)
+$c0 = Call rl::hb(%p, %e)
+$emp = CmpEq $c0 93
+If $emp
+  Return 0
+End
+Block
+Loop
+%ol = Call rl::jobj(%p, %e)
+$bad = CmpLt %ol 0
+If $bad
+  $m1 = Call rl::gh_msgk(K_GJ_OBJ.off, K_GJ_OBJ.len)
+  Return 1
+End
+$oe = Add %p %ol
+$hn = Call rl::jfield_num(%p, $oe)
+$nn = CmpEq $hn 0
+If $nn
+  $m2 = Call rl::gh_msgk(K_GJ_NUM.off, K_GJ_NUM.len)
+  Return 1
+End
+$no = RegionLoad i64x1 2 2242
+$nl = RegionLoad i64x1 2 2243
+$ht = Call rl::jfield_str(%p, $oe, K_JK_TITLE.off, K_JK_TITLE.len)
+$nt = CmpEq $ht 0
+If $nt
+  $m3 = Call rl::gh_msgk(K_GJ_TITLE.off, K_GJ_TITLE.len)
+  Return 1
+End
+$to = RegionLoad i64x1 2 2242
+$tl2 = RegionLoad i64x1 2 2243
+$hs = Call rl::jfield_str(%p, $oe, K_JK_STATE.off, K_JK_STATE.len)
+$ns = CmpEq $hs 0
+If $ns
+  $m4 = Call rl::gh_msgk(K_GJ_STATE.off, K_GJ_STATE.len)
+  Return 1
+End
+$so = RegionLoad i64x1 2 2242
+$sl = RegionLoad i64x1 2 2243
+$hu = Call rl::jfield_str(%p, $oe, K_JK_URL.off, K_JK_URL.len)
+$nu = CmpEq $hu 0
+If $nu
+  $m5 = Call rl::gh_msgk(K_GJ_URL.off, K_GJ_URL.len)
+  Return 1
+End
+$uo = RegionLoad i64x1 2 2242
+$ul = RegionLoad i64x1 2 2243
+%k = RegionLoad i64x1 2 2250
+$room = CmpLt %k 5
+If $room
+  _ = Call rl::redact_text($to, $tl2)
+  $rto = RegionLoad i64x1 2 120
+  $rtl = RegionLoad i64x1 2 121
+  $w8 = Mul %k 8
+  %w = Add $w8 2252
+  RegionStore i64x1 2 %w $no
+  $w1 = Add %w 1
+  RegionStore i64x1 2 $w1 $nl
+  $w2 = Add %w 2
+  RegionStore i64x1 2 $w2 $rto
+  $w3 = Add %w 3
+  RegionStore i64x1 2 $w3 $rtl
+  $w4 = Add %w 4
+  RegionStore i64x1 2 $w4 $so
+  $w5 = Add %w 5
+  RegionStore i64x1 2 $w5 $sl
+  $w6 = Add %w 6
+  RegionStore i64x1 2 $w6 $uo
+  $w7 = Add %w 7
+  RegionStore i64x1 2 $w7 $ul
+  $k1 = Add %k 1
+  RegionStore i64x1 2 2250 $k1
+End
+%p = Call rl::skip_ws($oe, %e)
+$sep = Call rl::hb(%p, %e)
+$comma = CmpEq $sep 44
+$close = CmpEq $sep 93
+If $close
+  Return 0
+End
+$ncomma = MaskNot $comma
+If $ncomma
+  $m6 = Call rl::gh_msgk(K_GJ_SEP.off, K_GJ_SEP.len)
+  Return 1
+End
+$pc = Add %p 1
+%p = Call rl::skip_ws($pc, %e)
+Br 0
+End
+End
+End 0
+
+# gh_run_fail(koff, klen): after a gh run, record the failure message for a run that did not
+# succeed (spawn failure, or "<constant> exited with status ..."); returns 1, or 0 when it succeeded
+Func rl::gh_run_fail
+local %ko = 0
+local %kl = 1
+$st = RegionLoad i64x1 2 2222
+$sp1 = CmpEq $st -1
+$sp2 = CmpEq $st -2
+$spawn = MaskOr $sp1 $sp2
+If $spawn
+  $s = Call rl::pr_spawn_err()
+  $r = Call rl::gh_msg($s)
+  Return 1
+End
+$ok = CmpEq $st 0
+$fail = MaskNot $ok
+If $fail
+  $s2 = Call rl::pr_exit_err(%ko, %kl)
+  $r2 = Call rl::gh_msg($s2)
+  Return 1
+End
+End 0
+
+# gh_list(): Rust query_duplicate_issues for the target repository and fingerprint; 0 ok, 1 failure
+Func rl::gh_list
+RegionStore i64x1 2 2250 0
+_ = Call rl::pr_begin(0, -1)
+_ = Call rl::pr_prog(K_GH.off, K_GH.len)
+_ = Call rl::pr_arg(K_A_ISSUE.off, K_A_ISSUE.len, 0, 0)
+_ = Call rl::pr_arg(K_A_LIST.off, K_A_LIST.len, 0, 0)
+$ro = RegionLoad i64x1 2 2134
+$rl = RegionLoad i64x1 2 2135
+_ = Call rl::pr_arg(K_A_REPO.off, K_A_REPO.len, $ro, $rl)
+_ = Call rl::pr_arg(K_A_STATE.off, K_A_STATE.len, 0, 0)
+$fo = RegionLoad i64x1 2 2136
+$fl = RegionLoad i64x1 2 2137
+_ = Call rl::pr_arg(K_A_SEARCH.off, K_A_SEARCH.len, $fo, $fl)
+_ = Call rl::pr_arg(K_A_LIMIT.off, K_A_LIMIT.len, 0, 0)
+_ = Call rl::pr_arg(K_A_JSONF.off, K_A_JSONF.len, 0, 0)
+_ = Call rl::pr_exec()
+$f = Call rl::gh_run_fail(K_GH_LIST.off, K_GH_LIST.len)
+$fm = CmpEq $f 1
+If $fm
+  Return 1
+End
+$oo = RegionLoad i64x1 2 2223
+$ol = RegionLoad i64x1 2 2224
+$r = Call rl::gh_parse($oo, $ol)
+End $r
+
+# gh_create(): Rust create_github_issue with the title and body; 0 ok (URL in words 2246, 2247), 1
+# failure message
+Func rl::gh_create
+local %i = 0
+local %ls = 1
+local %lo = 2
+local %ll = 3
+local %e = 4
+_ = Call rl::pr_begin(0, -1)
+$bo = RegionLoad i64x1 2 2140
+$bl = RegionLoad i64x1 2 2141
+_ = Call rl::pr_body($bo, $bl)
+_ = Call rl::pr_prog(K_GH.off, K_GH.len)
+_ = Call rl::pr_arg(K_A_ISSUE.off, K_A_ISSUE.len, 0, 0)
+_ = Call rl::pr_arg(K_A_CREATE.off, K_A_CREATE.len, 0, 0)
+$ro = RegionLoad i64x1 2 2134
+$rl = RegionLoad i64x1 2 2135
+_ = Call rl::pr_arg(K_A_REPO.off, K_A_REPO.len, $ro, $rl)
+$to = RegionLoad i64x1 2 2124
+$tl = RegionLoad i64x1 2 2125
+_ = Call rl::pr_arg(K_A_TITLE.off, K_A_TITLE.len, $to, $tl)
+_ = Call rl::pr_arg(K_A_BODYF.off, K_A_BODYF.len, 0, 0)
+_ = Call rl::pr_exec()
+$f = Call rl::gh_run_fail(K_GH_CREATE.off, K_GH_CREATE.len)
+$fm = CmpEq $f 1
+If $fm
+  Return 1
+End
+$oo = RegionLoad i64x1 2 2223
+$ol = RegionLoad i64x1 2 2224
+%e = Add $oo $ol
+%lo = -1
+%ll = 0
+%ls = Add $oo 0
+%i = Add $oo 0
+Block
+Loop
+$at = CmpLt %i %e
+$eol = CmpEq %i %e
+$b = Call rl::hb(%i, %e)
+$nl = CmpEq $b 10
+$cut = MaskOr $eol $nl
+If $cut
+  $len = Sub %i %ls
+  _ = Call rl::trim(%ls, $len)
+  $tl2 = RegionLoad i64x1 2 121
+  $some = CmpLt 0 $tl2
+  If $some
+    %lo = RegionLoad i64x1 2 120
+    %ll = Add $tl2 0
+  End
+  $i1 = Add %i 1
+  %ls = Add $i1 0
+End
+$done = MaskNot $at
+BrIf $done 1
+%i = Add %i 1
+Br 0
+End
+End
+$none = CmpLt %lo 0
+If $none
+  $m0 = Call rl::gh_msgk(K_GC_EMPTY.off, K_GC_EMPTY.len)
+  Return 1
+End
+$h1c = Call rl::eq_hc(%lo, 8, K_HTTPS.off, K_HTTPS.len)
+$h2c = Call rl::eq_hc(%lo, 7, K_HTTP.off, K_HTTP.len)
+$l8 = CmpLt 7 %ll
+$l7 = CmpLt 6 %ll
+$s1 = CmpEq $h1c 1
+$s2 = CmpEq $h2c 1
+$u1 = MaskAnd $l8 $s1
+$u2 = MaskAnd $l7 $s2
+$url = MaskOr $u1 $u2
+$nurl = MaskNot $url
+If $nurl
+  $s = Call rl::app_const(K_GC_BAD_A.off, K_GC_BAD_A.len)
+  _ = Call rl::app_heap(%lo, %ll)
+  _ = Call rl::app_byte(39)
+  $m1 = Call rl::gh_msg($s)
+  Return 1
+End
+RegionStore i64x1 2 2246 %lo
+RegionStore i64x1 2 2247 %ll
+End 0
