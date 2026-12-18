@@ -36,5 +36,9 @@ while read -r rel want args; do
   fi
   echo "$stem $want" >> "$OUT/expected.txt"
 done < "$S/golden/aarch64/cases.txt"
+if [ "${SELFHOST_PE:-1}" = 1 ]; then
+  # the argv table of the PE image: RT_ARGC = argc - 1, RT_ARGV = argv[1] (behaviour: windows-run)
+  python3 -I "$S/check_win_argc.py" structure "$OUT/pe/argc_exit.exe" || fail=1
+fi
 cp "$S/golden/aarch64/cases.txt" "$OUT/cases.txt"
 exit $fail
