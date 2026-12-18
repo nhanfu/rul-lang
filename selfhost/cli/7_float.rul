@@ -1,0 +1,830 @@
+# ---------------------------------------------------------------- f64 arithmetic on bit patterns
+#
+# Copied from selfhost/tier2/tier2.rul (the soft-float code of tier0.rul): f64 values are i64 bit
+# patterns, round to nearest, ties to even. Only what `rul run` needs: the 1e-9 relative compare of
+# scalars_equivalent_f64 and the synthetic arena values.
+
+# fbitlen(x): index of the highest set bit of x (x > 0, unsigned; bit 63 gives 63, never shifts by 64)
+Func rl::fbitlen  # (1)
+local %p = 1
+%p = 0
+Block
+Loop
+$full = CmpLt 62 %p
+BrIf $full 1
+$n = Add %p 1
+$sh = ShrU %0 $n
+$z = CmpEq $sh 0
+BrIf $z 1
+%p = Add %p 1
+Br 0
+End
+End
+End %p
+
+# fshr(x, s): x >> s (logical) with the lost bits OR-ed into bit 0 as a sticky bit; s in 0..
+Func rl::fshr  # (2)
+local %res = 2
+%res = 0
+$big = CmpLt 62 %1
+$nb = MaskNot $big
+If $nb
+  $r = ShrU %0 %1
+  $back = Shl $r %1
+  $lost = Sub %0 $back
+  $nz = CmpEq $lost 0
+  $sticky = MaskNot $nz
+  $st = Cast i64x1 $sticky
+  %res = BitOr $r $st
+End
+If $big
+  $nz2 = CmpEq %0 0
+  $nz3 = MaskNot $nz2
+  %res = Cast i64x1 $nz3
+End
+End %res
+
+# pack(sign, R, E): round R * 2^(E-1078) to binary64 (R > 0), sign in {0, 1}
+Func rl::fpack  # (3)
+local %r = 3
+local %e = 4
+local %q = 5
+local %k = 6
+local %res = 7
+%r = Add %1 0
+%e = Add %2 0
+%q = 0
+%k = 0
+%res = 0
+$p = Call rl::fbitlen(%r)
+$over = CmpLt 55 $p
+If $over
+  $s = Sub $p 55
+  %r = Call rl::fshr(%r, $s)
+  %e = Add %e $s
+End
+$under = CmpLt $p 55
+If $under
+  %k = Sub 55 $p
+  $t0 = Sub %e 1
+  $tlt = CmpLt $t0 %k
+  If $tlt
+    %k = Add $t0 0
+  End
+  $kneg = CmpLt %k 0
+  If $kneg
+    %k = 0
+  End
+  %r = Shl %r %k
+  %e = Sub %e %k
+End
+$lowe = CmpLt %e 1
+If $lowe
+  $sh2 = Sub 1 %e
+  %r = Call rl::fshr(%r, $sh2)
+  %e = 1
+End
+$q0 = ShrU %r 3
+$rem = BitAnd %r 7
+$gt4 = CmpLt 4 $rem
+$eq4 = CmpEq $rem 4
+$qo = BitAnd $q0 1
+$odd = CmpEq $qo 1
+$tie = MaskAnd $eq4 $odd
+$up = MaskOr $gt4 $tie
+%q = Add $q0 0
+If $up
+  %q = Add $q0 1
+End
+$ovq = CmpEq %q 9007199254740992
+If $ovq
+  %q = ShrU %q 1
+  %e = Add %e 1
+End
+$sg = Shl %0 63
+$infe = CmpLt 2046 %e
+If $infe
+  %res = BitOr 9218868437227405312 $sg
+End
+$nfe = MaskNot $infe
+If $nfe
+  $hid = CmpLt 4503599627370495 %q
+  If $hid
+    $ef = Shl %e 52
+    $fr = Sub %q 4503599627370496
+    $bits = Add $ef $fr
+    %res = Add $bits $sg
+  End
+  $nhid = MaskNot $hid
+  If $nhid
+    %res = Add %q $sg
+  End
+End
+End %res
+
+# fadd(a, b): IEEE binary64 a + b (round to nearest even)
+Func rl::fadd  # (2)
+local %res = 2
+local %done = 3
+local %x = 4
+local %y = 5
+local %ex = 6
+local %ey = 7
+local %mx = 8
+local %my = 9
+local %sx = 10
+local %sy = 11
+local %rr = 12
+local %dd = 13
+%res = 0
+%done = 0
+%x = 0
+%y = 0
+%ex = 0
+%ey = 0
+%mx = 0
+%my = 0
+%sx = 0
+%sy = 0
+%rr = 0
+%dd = 0
+$am = BitAnd %0 9223372036854775807
+$bm = BitAnd %1 9223372036854775807
+$anan = CmpLt 9218868437227405312 $am
+If $anan
+  %res = BitOr %0 2251799813685248
+  %done = 1
+End
+$nd1 = CmpEq %done 0
+$bnan = CmpLt 9218868437227405312 $bm
+$bn2 = MaskAnd $bnan $nd1
+If $bn2
+  %res = BitOr %1 2251799813685248
+  %done = 1
+End
+$nd2 = CmpEq %done 0
+$ainf = CmpEq $am 9218868437227405312
+$ax = MaskAnd $ainf $nd2
+$binf = CmpEq $bm 9218868437227405312
+If $ax
+  %res = Add %0 0
+  %done = 1
+  If $binf
+    $xs0 = BitXor %0 %1
+    $xdiff = CmpLt $xs0 0
+    If $xdiff
+      %res = -2251799813685248
+    End
+  End
+End
+$nd3 = CmpEq %done 0
+$bx = MaskAnd $binf $nd3
+If $bx
+  %res = Add %1 0
+  %done = 1
+End
+$nd4 = CmpEq %done 0
+$azero = CmpEq $am 0
+$bzero = CmpEq $bm 0
+$both0 = MaskAnd $azero $bzero
+$zz = MaskAnd $both0 $nd4
+If $zz
+  $xs1 = BitXor %0 %1
+  $sdiff = CmpLt $xs1 0
+  %res = Add 0 0
+  $same0 = MaskNot $sdiff
+  If $same0
+    %res = Add %0 0
+  End
+  %done = 1
+End
+$nd5 = CmpEq %done 0
+$az = MaskAnd $azero $nd5
+If $az
+  %res = Add %1 0
+  %done = 1
+End
+$nd6 = CmpEq %done 0
+$bz = MaskAnd $bzero $nd6
+If $bz
+  %res = Add %0 0
+  %done = 1
+End
+$nd7 = CmpEq %done 0
+If $nd7
+  %x = Add %0 0
+  %y = Add %1 0
+  $swap = CmpLt $am $bm
+  If $swap
+    %x = Add %1 0
+    %y = Add %0 0
+  End
+  %sx = ShrU %x 63
+  %sy = ShrU %y 63
+  $exr = ShrU %x 52
+  %ex = BitAnd $exr 2047
+  $eyr = ShrU %y 52
+  %ey = BitAnd $eyr 2047
+  $mxr = BitAnd %x 4503599627370495
+  $myr = BitAnd %y 4503599627370495
+  %mx = Add $mxr 0
+  %my = Add $myr 0
+  $exz = CmpEq %ex 0
+  $exnz = MaskNot $exz
+  If $exnz
+    %mx = BitOr %mx 4503599627370496
+  End
+  If $exz
+    %ex = 1
+  End
+  $eyz = CmpEq %ey 0
+  $eynz = MaskNot $eyz
+  If $eynz
+    %my = BitOr %my 4503599627370496
+  End
+  If $eyz
+    %ey = 1
+  End
+  $ka = Shl %mx 3
+  $kb0 = Shl %my 3
+  %dd = Sub %ex %ey
+  $kb = Call rl::fshr($kb0, %dd)
+  $same = CmpEq %sx %sy
+  If $same
+    %rr = Add $ka $kb
+  End
+  $diff = MaskNot $same
+  If $diff
+    %rr = Sub $ka $kb
+  End
+  $rz = CmpEq %rr 0
+  If $rz
+    %res = Add 0 0
+  End
+  $rnz = MaskNot $rz
+  If $rnz
+    %res = Call rl::fpack(%sx, %rr, %ex)
+  End
+End
+End %res
+
+# fsub(a, b): a - b. A NaN b is returned quieted with its own sign, as fadd does.
+Func rl::fsub  # (2)
+local %res = 2
+%res = 0
+$bm = BitAnd %1 9223372036854775807
+$bnan = CmpLt 9218868437227405312 $bm
+$bnn = MaskNot $bnan
+If $bnn
+  $nb = BitXor %1 -9223372036854775808
+  %res = Call rl::fadd(%0, $nb)
+End
+If $bnan
+  %res = Call rl::fadd(%0, %1)
+End
+End %res
+
+# fmul(a, b): IEEE binary64 a * b
+Func rl::fmul  # (2)
+local %res = 2
+local %done = 3
+local %ex = 4
+local %ey = 5
+local %mx = 6
+local %my = 7
+local %sg = 8
+local %ah = 9
+local %al = 10
+local %bh = 11
+local %bl = 12
+local %t2 = 13
+local %t1 = 14
+local %t0 = 15
+local %xx = 16
+local %l1 = 17
+local %lm = 18
+%res = 0
+%done = 0
+%ex = 0
+%ey = 0
+%mx = 0
+%my = 0
+%sg = 0
+%ah = 0
+%al = 0
+%bh = 0
+%bl = 0
+%t2 = 0
+%t1 = 0
+%t0 = 0
+%xx = 0
+%l1 = 0
+%lm = 0
+$am = BitAnd %0 9223372036854775807
+$bm = BitAnd %1 9223372036854775807
+$anan = CmpLt 9218868437227405312 $am
+If $anan
+  %res = BitOr %0 2251799813685248
+  %done = 1
+End
+$nd1 = CmpEq %done 0
+$bnan = CmpLt 9218868437227405312 $bm
+$bn2 = MaskAnd $bnan $nd1
+If $bn2
+  %res = BitOr %1 2251799813685248
+  %done = 1
+End
+$sxr = ShrU %0 63
+$syr = ShrU %1 63
+$sgn = BitXor $sxr $syr
+%sg = Shl $sgn 63
+$nd2 = CmpEq %done 0
+$ainf = CmpEq $am 9218868437227405312
+$binf = CmpEq $bm 9218868437227405312
+$azero = CmpEq $am 0
+$bzero = CmpEq $bm 0
+$anyinf = MaskOr $ainf $binf
+$infz0 = MaskOr $azero $bzero
+$infz = MaskAnd $anyinf $infz0
+$iz = MaskAnd $infz $nd2
+If $iz
+  %res = -2251799813685248
+  %done = 1
+End
+$nd3 = CmpEq %done 0
+$ii = MaskAnd $anyinf $nd3
+If $ii
+  %res = BitOr 9218868437227405312 %sg
+  %done = 1
+End
+$nd4 = CmpEq %done 0
+$zz0 = MaskOr $azero $bzero
+$zz = MaskAnd $zz0 $nd4
+If $zz
+  %res = Add %sg 0
+  %done = 1
+End
+$nd5 = CmpEq %done 0
+If $nd5
+  $exr = ShrU %0 52
+  $ea0 = BitAnd $exr 2047
+  $eaz = CmpEq $ea0 0
+  %ex = Add $ea0 0
+  If $eaz
+    %ex = 1
+  End
+  $eyr = ShrU %1 52
+  $eb0 = BitAnd $eyr 2047
+  $ebz = CmpEq $eb0 0
+  %ey = Add $eb0 0
+  If $ebz
+    %ey = 1
+  End
+  $ma0 = BitAnd %0 4503599627370495
+  $mb0 = BitAnd %1 4503599627370495
+  %mx = BitOr $ma0 4503599627370496
+  %my = BitOr $mb0 4503599627370496
+  If $eaz
+    %mx = Add $ma0 0
+  End
+  If $ebz
+    %my = Add $mb0 0
+  End
+  If $eaz
+    $pa = Call rl::fbitlen(%mx)
+    $sha = Sub 52 $pa
+    %mx = Shl %mx $sha
+    %ex = Sub 1 $sha
+  End
+  If $ebz
+    $pb = Call rl::fbitlen(%my)
+    $shb = Sub 52 $pb
+    %my = Shl %my $shb
+    %ey = Sub 1 $shb
+  End
+  %ah = ShrU %mx 26
+  %al = BitAnd %mx 67108863
+  %bh = ShrU %my 26
+  %bl = BitAnd %my 67108863
+  %t2 = Mul %ah %bh
+  $p1 = Mul %ah %bl
+  $p2 = Mul %al %bh
+  %t1 = Add $p1 $p2
+  %t0 = Mul %al %bl
+  $t1h = ShrU %t1 23
+  $t1l = BitAnd %t1 8388607
+  %l1 = Shl $t1l 26
+  $t0h = ShrU %t0 49
+  $t0l = BitAnd %t0 562949953421311
+  $l1b = Add %l1 $t0l
+  $cy = ShrU $l1b 49
+  %lm = BitAnd $l1b 562949953421311
+  $t2x = Shl %t2 3
+  $xa = Add $t2x $t1h
+  $xb = Add $xa $t0h
+  %xx = Add $xb $cy
+  $stk0 = CmpEq %lm 0
+  $stk = MaskNot $stk0
+  $stki = Cast i64x1 $stk
+  $rr = BitOr %xx $stki
+  $e0 = Add %ex %ey
+  $ee = Sub $e0 1023
+  %res = Call rl::fpack($sgn, $rr, $ee)
+End
+End %res
+
+# fcast(i): i64 -> f64 (round to nearest even, as `as f64`)
+Func rl::fcast  # (1)
+local %res = 1
+%res = 0
+$z = CmpEq %0 0
+$nz = MaskNot $z
+If $nz
+  $neg = CmpLt %0 0
+  $mag0 = Sub 0 %0
+  $mag = Add $mag0 0
+  If $neg
+      %res = Call rl::fpack(1, $mag, 1078)
+  End
+  $pos = MaskNot $neg
+  If $pos
+    %res = Call rl::fpack(0, %0, 1078)
+  End
+End
+End %res
+# feq(a, b): scalars_equivalent_f64 (src/engine.rs) of two f64 bit patterns: both NaN; infinities
+# of the same sign; else |a - b| <= 1e-9 * max(|a|, |b|, 1). Non-negative finite (or infinite) bit
+# patterns order like their values, so the compares are integer compares.
+Func rl::feq  # (2)
+$am = BitAnd %0 F64_ABS
+$bm = BitAnd %1 F64_ABS
+$an = CmpLt F64_INF $am
+$bn = CmpLt F64_INF $bm
+$both = MaskAnd $an $bn
+If $both
+  Return 1
+End
+$one = MaskOr $an $bn
+If $one
+  Return 0
+End
+$ai = CmpEq $am F64_INF
+$bi = CmpEq $bm F64_INF
+$inf = MaskOr $ai $bi
+If $inf
+  $ii = MaskAnd $ai $bi
+  $sa = ShrU %0 63
+  $sb = ShrU %1 63
+  $ss = CmpEq $sa $sb
+  $r = MaskAnd $ii $ss
+  $ri = Cast i64x1 $r
+  Return $ri
+End
+$d0 = Call rl::fsub(%0, %1)
+$d = BitAnd $d0 F64_ABS
+local %sc = 2
+%sc = Add F64_ONE 0
+$alt = CmpLt %sc $am
+If $alt
+  %sc = Add $am 0
+End
+$blt = CmpLt %sc $bm
+If $blt
+  %sc = Add $bm 0
+End
+$tol = Call rl::fmul(F64_1EM9, %sc)
+$gt = CmpLt $tol $d
+$ok = MaskNot $gt
+$oi = Cast i64x1 $ok
+End $oi
+
+# ---------------------------------------------------------------- `{:.6}` of an f64
+#
+# The exact decimal value, rounded half to even at the sixth decimal, as Rust's `{:.6}`: x = m * 2^e
+# (m an integer), and D = m * 10^6 * 2^e when e >= 0, else D = m * 10^6 * 5^k with k = -e, so that
+# x * 10^6 = D / 10^k. D is a big number in base 10^9 (region 10 from BN_BASE, least significant limb
+# first, G_BNL limbs); its decimal digits go to region 11 from index 1 (index 0 holds a 0 for the
+# carry of the rounding). The kept digits are all but the last k.
+
+# bn_set(v): the big number = v (0 <= v < 2^63)
+Func rl::bn_set  # (1)
+$q1 = Div %0 1000000000
+$t1 = Mul $q1 1000000000
+$r0 = Sub %0 $t1
+$q2 = Div $q1 1000000000
+$t2 = Mul $q2 1000000000
+$r1 = Sub $q1 $t2
+$a1 = Add BN_BASE 1
+$a2 = Add BN_BASE 2
+RegionStore i64x1 10 BN_BASE $r0
+RegionStore i64x1 10 $a1 $r1
+RegionStore i64x1 10 $a2 $q2
+RegionStore i64x1 2 G_BNL 3
+End 0
+
+# bn_mul(f): the big number times f (0 < f <= 10^9)
+Func rl::bn_mul  # (1)
+local %i = 1
+local %c = 2
+$n = RegionLoad i64x1 2 G_BNL
+Block
+Loop
+$go = CmpLt %i $n
+$st = MaskNot $go
+BrIf $st 1
+$a = Add BN_BASE %i
+$v = RegionLoad i64x1 10 $a
+$p = Mul $v %0
+$x = Add $p %c
+%c = Div $x 1000000000
+$q = Mul %c 1000000000
+$r = Sub $x $q
+RegionStore i64x1 10 $a $r
+%i = Add %i 1
+Br 0
+End
+End
+Block
+Loop
+$z = CmpEq %c 0
+BrIf $z 1
+$n2 = RegionLoad i64x1 2 G_BNL
+$a2 = Add BN_BASE $n2
+$c1 = Div %c 1000000000
+$q1 = Mul $c1 1000000000
+$r1 = Sub %c $q1
+RegionStore i64x1 10 $a2 $r1
+%c = Add $c1 0
+$n3 = Add $n2 1
+RegionStore i64x1 2 G_BNL $n3
+Br 0
+End
+End
+End 0
+
+# bn_digits(): the decimal digits of the big number to region 11 [1, 1+L); returns L
+Func rl::bn_digits  # (0)
+local %top = 0
+local %l = 1
+local %j = 2
+local %p = 3
+local %lead = 4
+$n = RegionLoad i64x1 2 G_BNL
+%top = Sub $n 1
+# drop zero limbs at the top (keep one)
+Block
+Loop
+$t0 = CmpLt 0 %top
+$st0 = MaskNot $t0
+BrIf $st0 1
+$ta = Add BN_BASE %top
+$tv = RegionLoad i64x1 10 $ta
+$tnz = CmpLt 0 $tv
+BrIf $tnz 1
+%top = Sub %top 1
+Br 0
+End
+End
+%l = Add 1 0
+%lead = Add 1 0
+Block
+Loop
+$t1 = CmpLt %top 0
+BrIf $t1 1
+$la = Add BN_BASE %top
+$v = RegionLoad i64x1 10 $la
+%p = Add 100000000 0
+Block
+Loop
+$pz = CmpEq %p 0
+BrIf $pz 1
+$dq = Div $v %p
+$dr = Rem $dq 10
+$isz = CmpEq $dr 0
+$lz = CmpEq %lead 1
+$skip0 = MaskAnd $isz $lz
+$last = CmpEq %p 1
+$nl = MaskNot $last
+$skip = MaskAnd $skip0 $nl
+$keep = MaskNot $skip
+If $keep
+  $ch = Add $dr 48
+  $cb = Cast u8x1 $ch
+  RegionStore u8x1 11 %l $cb
+  %l = Add %l 1
+  %lead = Add 0 0
+End
+%p = Div %p 10
+Br 0
+End
+End
+%top = Sub %top 1
+Br 0
+End
+End
+$len = Sub %l 1
+End $len
+
+# dg(i) / dset(i, c): digit byte `i` of region 11
+Func rl::dg  # (1)
+$b = RegionLoad u8x1 11 %0
+$c = Cast i64x1 $b
+End $c
+
+Func rl::dset  # (2)
+$b = Cast u8x1 %1
+RegionStore u8x1 11 %0 $b
+End 0
+
+# fmt6(bits): append the f64 `bits` as Rust's `{:.6}` (NaN, inf, -inf; the sign of -0.0 is kept)
+Func rl::fmt6  # (1)
+local %m = 1
+local %e = 2
+local %k = 3
+local %l = 4
+local %kept = 5
+local %up = 6
+local %j = 7
+local %st = 8
+local %rest = 9
+$sg = ShrU %0 63
+$ex0 = ShrU %0 52
+$ex = BitAnd $ex0 2047
+$fr = BitAnd %0 4503599627370495
+$special = CmpEq $ex 2047
+If $special
+  $isnan = CmpLt 0 $fr
+  If $isnan
+    _ = Call rl::puts(@"NaN")
+    Return 0
+  End
+  $ng = CmpEq $sg 1
+  If $ng
+    _ = Call rl::putc(45)
+  End
+  _ = Call rl::puts(@"inf")
+  Return 0
+End
+$neg = CmpEq $sg 1
+If $neg
+  _ = Call rl::putc(45)
+End
+$sub = CmpEq $ex 0
+If $sub
+  %m = Add $fr 0
+  %e = Add -1074 0
+Else
+  %m = BitOr $fr 4503599627370496
+  %e = Sub $ex 1075
+End
+$zero = CmpEq %m 0
+If $zero
+  _ = Call rl::puts(@"0.000000")
+  Return 0
+End
+_ = Call rl::bn_set(%m)
+_ = Call rl::bn_mul(1000000)
+$pos = CmpLt -1 %e
+If $pos
+  Block
+  Loop
+  $big = CmpLt 28 %e
+  $nb = MaskNot $big
+  BrIf $nb 1
+  _ = Call rl::bn_mul(536870912)
+  %e = Sub %e 29
+  Br 0
+  End
+  End
+  $f2 = Shl 1 %e
+  _ = Call rl::bn_mul($f2)
+Else
+  %k = Sub 0 %e
+  %j = Add %k 0
+  Block
+  Loop
+  $big5 = CmpLt 11 %j
+  $nb5 = MaskNot $big5
+  BrIf $nb5 1
+  _ = Call rl::bn_mul(244140625)
+  %j = Sub %j 12
+  Br 0
+  End
+  End
+  Block
+  Loop
+  $j0 = CmpEq %j 0
+  BrIf $j0 1
+  _ = Call rl::bn_mul(5)
+  %j = Sub %j 1
+  Br 0
+  End
+  End
+End
+_ = Call rl::dset(0, 48)
+%l = Call rl::bn_digits()
+%kept = Sub %l %k
+$kneg = CmpLt %kept 0
+If $kneg
+  %kept = Add 0 0
+Else
+  $cut = CmpLt %kept %l
+  If $cut
+    # the first dropped digit, then whether any later one is not zero
+    $dpos = Add %kept 1
+    $d = Call rl::dg($dpos)
+    %j = Add %kept 2
+    Block
+    Loop
+    $jl = CmpLt %l %j
+    BrIf $jl 1
+    $dj = Call rl::dg(%j)
+    $djz = CmpEq $dj 48
+    $djn = MaskNot $djz
+    If $djn
+      %rest = Add 1 0
+    End
+    %j = Add %j 1
+    Br 0
+    End
+    End
+    $gt5 = CmpLt 53 $d
+    If $gt5
+      %up = Add 1 0
+    End
+    $eq5 = CmpEq $d 53
+    If $eq5
+      $hasr = CmpEq %rest 1
+      If $hasr
+        %up = Add 1 0
+      Else
+        $lk = Call rl::dg(%kept)
+        $odd = BitAnd $lk 1
+        $isodd = CmpEq $odd 1
+        If $isodd
+          %up = Add 1 0
+        End
+      End
+    End
+  End
+End
+$doup = CmpEq %up 1
+If $doup
+  %j = Add %kept 0
+  Block
+  Loop
+  $cj = Call rl::dg(%j)
+  $n9 = CmpEq $cj 57
+  $not9 = MaskNot $n9
+  If $not9
+    $c1 = Add $cj 1
+    _ = Call rl::dset(%j, $c1)
+  End
+  BrIf $not9 1
+  _ = Call rl::dset(%j, 48)
+  %j = Sub %j 1
+  Br 0
+  End
+  End
+End
+# the digits are [0, kept]; drop leading zeros (keep one)
+%st = Add 0 0
+Block
+Loop
+$sl = CmpLt %st %kept
+$stp = MaskNot $sl
+BrIf $stp 1
+$cs = Call rl::dg(%st)
+$nz = CmpEq $cs 48
+$nzs = MaskNot $nz
+BrIf $nzs 1
+%st = Add %st 1
+Br 0
+End
+End
+$k1 = Add %kept 1
+$ln = Sub $k1 %st
+$short = CmpLt $ln 7
+If $short
+  _ = Call rl::puts(@"0.")
+  $pad = Sub 6 $ln
+  %j = Add 0 0
+  Block
+  Loop
+  $pd = CmpLt %j $pad
+  $pds = MaskNot $pd
+  BrIf $pds 1
+  _ = Call rl::putc(48)
+  %j = Add %j 1
+  Br 0
+  End
+  End
+  _ = Call rl::putr(11, %st, $ln)
+Else
+  $il = Sub $ln 6
+  _ = Call rl::putr(11, %st, $il)
+  _ = Call rl::putc(46)
+  $fs = Add %st $il
+  _ = Call rl::putr(11, $fs, 6)
+End
+End 0
