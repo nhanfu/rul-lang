@@ -20,9 +20,9 @@
 # changes nothing). The f64 arithmetic is the soft-float code of `tier0.rul` (copied, lines for
 # `fbitlen` .. `fcast`), so the bits are the IEEE round-to-nearest-even bits.
 #
-# Not yet: Ln, Exp, Fma, FilterCompact, Gather, ArenaSlice, AssertContract, and multi-core.
-# ArenaMutate takes a column value only (a constant value is an error in the oracle: no bits). Such a node is an error (exit 2) when it
-# is live; a dead one is not run.
+# Not yet: Ln, Exp, Fma, FilterCompact, Gather, ArenaSlice, and multi-core.
+# Such a node is an error (exit 2) when it is live; a dead one is not run. ArenaMutate takes a
+# column value only: a constant value is exit 2 (the oracle fails on it, with no bits).
 
 # Exit codes (SysExit clamps to 0..=63): 0 result printed; 1 the image is not a valid columnar `.rl`;
 # 2 an opcode or shape the stage does not cover yet (`ERR unsupported opcode <op> at node <index>`,
@@ -74,6 +74,7 @@ const OP_ABS = 0x1A
 const OP_FLOOR = 0x1C
 const OP_CEIL = 0x1D
 const OP_ARENAMUTATE = 0x04
+const OP_ASSERTCONTRACT = 0x40
 const OP_SQRT = 0x1B
 # the default NaN of an invalid operation (sign set, quiet bit set)
 const F64_DEFAULT_NAN = -2251799813685248
@@ -91,6 +92,7 @@ data seg 0 {
   K_E_SHORT = "ERR arena data file is missing or too short\n"
   K_USAGE = "usage: tier2 <arena data file> < image.rl\n"
   K_NL = "\n"
+  K_ERR_CA = "ERR contract assertion failed\n"
 }
 
 # ---------------------------------------------------------------- image bytes (region 0)
@@ -1380,6 +1382,23 @@ If $isub
     %ph = 8
   End
 End
+$isac = CmpEq $op OP_ASSERTCONTRACT
+If $isac
+  $aca1 = Call t2::nt(%0, 1)
+  $acpa = Call t2::nt($aca1, 4)
+  $acoa = Call t2::nt($aca1, 0)
+  $acm = Call t2::ismask($acoa)
+  $acnm = CmpEq $acm 0
+  $acz = CmpEq $acpa 0
+  $acnz = MaskNot $acz
+  $accol = CmpEq $acpa 2
+  $acncol = MaskNot $accol
+  $acok0 = MaskAnd $acnz $acncol
+  $acok = MaskAnd $acok0 $acnm
+  If $acok
+    %ph = 8
+  End
+End
 $ismu = CmpEq $op OP_ARENAMUTATE
 If $ismu
   $mb1 = Call t2::nt(%0, 2)
@@ -1587,6 +1606,17 @@ If $islv
       _ = Call t2::nset($la, 3, 1)
     End
   End
+  $lisac = CmpEq $lop OP_ASSERTCONTRACT
+  If $lisac
+    $lkac = CmpLt $la %i
+    $lbac = MaskNot $lkac
+    If $lbac
+      %st = 1
+    End
+    If $lkac
+      _ = Call t2::nset($la, 3, 1)
+    End
+  End
   $lismu = CmpEq $lop OP_ARENAMUTATE
   If $lismu
     $lkmb = CmpLt $lb %i
@@ -1649,7 +1679,10 @@ If $pislv
       End
     End
     $pis8 = CmpEq $pph 8
-    If $pis8
+    $pisac = CmpEq $pop1 OP_ASSERTCONTRACT
+    $pnac = MaskNot $pisac
+    $pis8n = MaskAnd $pis8 $pnac
+    If $pis8n
       %npost = Add %npost 1
     End
     $pis4 = CmpEq $pph 4
@@ -2173,6 +2206,10 @@ $eo17 = CmpEq %1 OP_ARENAMUTATE
 If $eo17
   %r = Add $exb 0
 End
+$eo18 = CmpEq %1 OP_ASSERTCONTRACT
+If $eo18
+  %r = Add $exa 0
+End
 $erv = Add %r 0
 $ead0 = Shl %0 10
 $ead = Add $ead0 %j
@@ -2553,6 +2590,22 @@ If $poc
   $poa = Call t2::nt(%i, 1)
   $pob = Call t2::nt(%i, 2)
   _ = Call t2::elem(%i, $poop, $poa, $pob)
+  $poac = CmpEq $poop OP_ASSERTCONTRACT
+  If $poac
+    $poad = Shl %i 10
+    $pov = RegionLoad i64x1 5 $poad
+    $poe0 = ShrU $pov 52
+    $poe = BitAnd $poe0 2047
+    $pofin = CmpEq $poe 2047
+    If $pofin
+      $pog = Call t2::gget(11)
+      $pogz = CmpEq $pog 0
+      If $pogz
+        $poi1 = Add %i 1
+        _ = Call t2::gset(11, $poi1)
+      End
+    End
+  End
 End
 %i = Add %i 1
 Br 0
@@ -2775,6 +2828,15 @@ End
 _ = Call t2::cfills(0)
 _ = Call t2::tiles(0)
 _ = Call t2::posts(0)
+# a failed contract (a non-finite AssertContract operand, the first in node order) is a runtime
+# error: no result, exit 1 (the oracle's `rul run` error status)
+$cfail = Call t2::gget(11)
+$cfz = CmpEq $cfail 0
+$cfb = MaskNot $cfz
+If $cfb
+  _ = Call t2::msg(K_ERR_CA.off, K_ERR_CA.len, 2)
+  SysExit 1
+End
 $oa = Shl %out 10
 $oacc = RegionLoad i64x1 5 $oa
 _ = Call t2::hexw($oacc, 16, 1)

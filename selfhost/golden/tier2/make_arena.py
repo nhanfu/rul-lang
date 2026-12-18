@@ -321,6 +321,29 @@ def cases():
         "node $s2 = ReduceMax f64x1 a=$d",
         "node $o = Sub f64x1 a=$s1 b=$s2",
         "output $o"]))
+    # AssertContract (identity on a finite value): the whole-column lane shape stays on when the only
+    # post-reduce nodes are AssertContract (Rust only_wrapper_epilogue); the post case has a
+    # non-wrapper post node (Sub), so the general tile order is used
+    n = 2053
+    c["t2_assert_fast_2053"] = ([n], [column(n, 83)], program([n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $t = ConstF64 f64x1 const=-0.5",
+        "node $m = CmpGt maskx8 a=$x b=$t",
+        "node $sel = SelectZero f64x8 a=$m b=$x",
+        "node $s = ReduceSum f64x1 a=$sel",
+        "node $o = AssertContract f64x1 a=$s b=0",
+        "output $o"]))
+    n = 2053
+    c["t2_assert_post_2053"] = ([n, n], [column(n, 211), column(n, 223)], program([n, n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $y = ArenaInput f64x8 a=1",
+        "node $xx = Mul f64x8 a=$x b=$y",
+        "node $r1 = ReduceSum f64x1 a=$xx",
+        "node $r2 = ReduceMax f64x1 a=$y",
+        "node $a1 = AssertContract f64x1 a=$r1 b=0",
+        "node $d = Sub f64x1 a=$a1 b=$r2",
+        "node $o = AssertContract f64x1 a=$d b=0",
+        "output $o"]))
     # unary math (Abs, Floor, Ceil): on columns, and after the reductions (post-reduce scalars)
     n = 1025
     c["t2_unary_1025"] = ([n, n], [column(n, 131), column(n, 137)], program([n, n], [

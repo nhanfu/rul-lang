@@ -61,6 +61,8 @@ Each case is a name, the arena lengths, and what it checks. All are checked by `
 | `t2_sqrt_1025` | 1 (1025) | Sqrt of Abs of a column with zeros, subnormals, the smallest normal, 1e300 and DBL_MAX (sum of the roots). |
 | `t2_sqrt_post_2053` | 2 (2053) | Sqrt after a ReduceSum of squares and after a ReduceMax of Abs (post-reduce scalars). |
 | `t2_mutate_2053` | 2 (2053) | ArenaMutate of a column (into a mutable arena 1 that is never read), used by a ReduceSum and a Sub. |
+| `t2_assert_fast_2053` | 1 (2053) | AssertContract after a SelectZero(CmpGt(column, -0.5), column) sum: the whole-column lane shape stays on (the golden differs from the general tile order). |
+| `t2_assert_post_2053` | 2 (2053) | AssertContract on a reduction, a Sub with a ReduceMax, and AssertContract on the Sub (post-reduce chain). |
 
 Multi-arena cases: the arenas are back to back in `arena/<name>.bin`; for the oracle, `make_bits.py` writes
 one `data/arena_<k>.bin` per declared arena.
@@ -78,5 +80,5 @@ executor's output.
 
 ## Not covered yet
 
-- Ln, Exp, Fma, Gather, FilterCompact, ArenaSlice, AssertContract, and
+- Ln, Exp, Fma, Gather, FilterCompact, ArenaSlice, and
   multi-core (D-T3). A live node of these is exit 2 in the executor.
