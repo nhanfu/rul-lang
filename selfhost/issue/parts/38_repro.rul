@@ -8,8 +8,11 @@
 #     malformed image (its RUL-E code comes from `rul check --json PATH`); any other error text
 #     is a load failure.
 # Words: 2368/2369 the driver path (heap), 2371/2372 the driver's stderr line.
+# For rul-lang/rul with a category that needs a verified program the program is verified too
+# (39_triage.rul).
 
-# self_rul(): words 2368/2369 = <directory of this program>/rul; returns 1, or 0 when it is unknown
+# self_rul(): words 2368/2369 = <directory of this program>/rul and 2378/2379 = .../asm; returns
+# 1, or 0 when the directory is unknown
 Func rl::self_rul
 local %k = 0
 local %slash = 1
@@ -73,6 +76,12 @@ $e = RegionLoad i64x1 2 2
 $l = Sub $e $st
 RegionStore i64x1 2 2368 $st
 RegionStore i64x1 2 2369 $l
+$as = Call rl::app_heap($st, %slash)
+_ = Call rl::app_const(K_ASM_EXE.off, K_ASM_EXE.len)
+$ae = RegionLoad i64x1 2 2
+$al = Sub $ae $as
+RegionStore i64x1 2 2378 $as
+RegionStore i64x1 2 2379 $al
 End 1
 
 # drv_start(koff, klen): begin a run of the driver with the subcommand constant (cwd: the current one)
@@ -221,11 +230,13 @@ RegionStore i64x1 2 2371 $s
 RegionStore i64x1 2 2372 $l
 End 0
 
-# rl_load_err(): the INVALID_REQUEST error for an rl_path the driver could not load (stderr line in
-# words 2371/2372). Returns 1.
+# rl_load_err(need): the INVALID_REQUEST error for an rl_path the driver could not load (stderr line
+# in words 2371/2372); with need 1 a format error is REJECTED_UNVERIFIED_PROGRAM with the format
+# diagnostic. Returns 1.
 Func rl::rl_load_err
-local %co = 0
-local %cl = 1
+local %need = 0
+local %co = 1
+local %cl = 2
 $po = RegionLoad i64x1 2 36
 $pl = RegionLoad i64x1 2 37
 $lo = RegionLoad i64x1 2 2371
@@ -235,10 +246,19 @@ $fem = CmpEq $fe 1
 $fl = CmpLt K_FMTERR.len $ll
 $isfmt = MaskAnd $fem $fl
 If $isfmt
+  $nd = CmpEq %need 1
+  If $nd
+    $ck = Call rl::chk(0, 2)
+    $ckz = CmpEq $ck 0
+    If $ckz
+      _ = Call rl::emit_unsupported(2)
+    End
+    Return 1
+  End
   # the RUL-E code of the format error from `rul check --json PATH`
   _ = Call rl::drv_start(K_CHECK.off, K_CHECK.len)
   _ = Call rl::pr_arg(K_JSONF.off, K_JSONF.len, 0, 0)
-  _ = Call rl::pr_arg(0, 0, $po, $pl)
+  _ = Call rl::drv_path($po, $pl)
   _ = Call rl::pr_exec()
   _ = Call rl::drv_check()
   $jo = RegionLoad i64x1 2 2223
@@ -284,28 +304,17 @@ $l2 = Sub $e2 $s2
 _ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $s2, $l2)
 End 1
 
-# repro(): load the --file reproducer (rul text and graph hash). Returns 0 ok, 1 error recorded.
+# repro(): load the --file reproducer (rul text and graph hash); for rul-lang/rul with a category
+# that needs a verified program, verify it first (39_triage.rul). Returns 0 ok, 1 error recorded.
 Func rl::repro
+local %need = 0
 $mode = RegionLoad i64x1 2 2360
 $m0 = CmpEq $mode 0
 If $m0
   Return 0
 End
-# load_and_triage_reproducer verifies the program first when the report goes upstream
-$up = RegionLoad i64x1 2 2134
-$ul = RegionLoad i64x1 2 2135
-$isup = Call rl::eq_hc($up, $ul, K_UPSTREAM.off, K_UPSTREAM.len)
-$isupm = CmpEq $isup 1
-$ci = RegionLoad i64x1 2 2120
-$c0 = CmpEq $ci 0
-$c1 = CmpEq $ci 1
-$c3 = CmpEq $ci 3
-$cc01 = MaskOr $c0 $c1
-$ccat = MaskOr $cc01 $c3
-$need = MaskAnd $isupm $ccat
-If $need
-  _ = Call rl::emit_unsupported(6)
-End
+%need = Call rl::need_up()
+$nd = CmpEq %need 1
 $sr = Call rl::self_rul()
 $nsr = CmpEq $sr 0
 If $nsr
@@ -328,12 +337,29 @@ If $m1
   _ = Call rl::pr_exec()
   _ = Call rl::drv_check()
   _ = Call rl::get_hash()
+  If $nd
+    $ist = RegionLoad i64x1 2 2222
+    $iok = CmpEq $ist 0
+    $inok = MaskNot $iok
+    If $inok
+      # the text does not assemble: the assembler's diagnostic (redacted)
+      $ca = Call rl::chk(0, 1)
+      $caz = CmpEq $ca 0
+      If $caz
+        _ = Call rl::emit_unsupported(2)
+      End
+      Return 1
+    End
+    _ = Call rl::hdr()
+    $ur = Call rl::up_rul()
+    Return $ur
+  End
   Return 0
 End
 $po = RegionLoad i64x1 2 36
 $pl = RegionLoad i64x1 2 37
 _ = Call rl::drv_start(K_DECOMPILE.off, K_DECOMPILE.len)
-_ = Call rl::pr_arg(0, 0, $po, $pl)
+_ = Call rl::drv_path($po, $pl)
 _ = Call rl::pr_exec()
 _ = Call rl::drv_check()
 $st = RegionLoad i64x1 2 2222
@@ -341,12 +367,30 @@ $ok = CmpEq $st 0
 $nok = MaskNot $ok
 If $nok
   _ = Call rl::err_line()
-  $le = Call rl::rl_load_err()
+  $le = Call rl::rl_load_err(%need)
   Return $le
 End
 $oo = RegionLoad i64x1 2 2223
 $ol = RegionLoad i64x1 2 2224
 $sz = RegionLoad i64x1 2 2370
+_ = Call rl::drv_start(K_INSPECT.off, K_INSPECT.len)
+_ = Call rl::drv_path($po, $pl)
+_ = Call rl::pr_exec()
+_ = Call rl::drv_check()
+_ = Call rl::get_hash()
+$hh = RegionLoad i64x1 2 2363
+$nh = CmpEq $hh 0
+If $nh
+  _ = Call rl::emit_unsupported(7)
+End
+If $nd
+  _ = Call rl::hdr()
+  $ur2 = Call rl::up_rl($oo, $ol, $sz)
+  $urb = CmpEq $ur2 1
+  If $urb
+    Return 1
+  End
+End
 $big = CmpLt 32768 $sz
 If $big
   $s = Call rl::app_const(K_DEC_A.off, K_DEC_A.len)
@@ -360,16 +404,6 @@ If $big
 End
 RegionStore i64x1 2 2361 $oo
 RegionStore i64x1 2 2362 $ol
-_ = Call rl::drv_start(K_INSPECT.off, K_INSPECT.len)
-_ = Call rl::pr_arg(0, 0, $po, $pl)
-_ = Call rl::pr_exec()
-_ = Call rl::drv_check()
-_ = Call rl::get_hash()
-$hh = RegionLoad i64x1 2 2363
-$nh = CmpEq $hh 0
-If $nh
-  _ = Call rl::emit_unsupported(7)
-End
 End 0
 
 # repro_text(): words 2365/2366 = redact_rul_reproducer of the rul text (length -1 without --file)

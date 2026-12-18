@@ -21,7 +21,7 @@ a field `@GH=MODE` makes it replay `golden/issue/gh/MODE.*` (duplicate lists, ba
 issue, failures, a killed process, and one mode that echoes the `gh issue create` arguments and body).
 A field `@ORIGIN=URL` gives a case its own git fixture with that origin, for the remote URL forms.
 
-Status (commit with this file): 144 same, 0 different, 0 unsupported. A random redaction check
+Status (commit with this file): 315 same, 0 different, 0 unsupported (also with `VIA_RUL=1`). A random redaction check
 (2,500 previews with secret-like inputs, port against the oracle) found no difference.
 
 ## How processes run
@@ -40,7 +40,7 @@ reported as a signal, as Rust does. Descriptors for the child come from `open()`
 
 A path whose extension is `rl` (like Rust's `Path::extension`, any case) is an `rl_path`; any other
 path is read at once like `read_bounded_rul_file` (at most 32768 bytes, UTF-8, with Rust's error
-texts). The port has no assembler, loader or decompiler of its own, so it runs the Rul driver
+texts). The port has no loader or decompiler of its own, so it runs the Rul driver
 `rul` that sits next to it (the directory of `/proc/self/exe`), the same way as `git` (no shell):
 
 - `.rul` text: written to the private temp directory as `s.rul`; `rul inspect` prints the graph
@@ -55,9 +55,26 @@ comments and strings, and outside them except after `$` or `%`) before the finge
 `## Minimal Reproducer` section of the body. The cases are the `f_*` lines of
 `golden/issue/cases.txt`, with the files in `golden/issue/files`.
 
+## Upstream triage
+
+A report to `rul-lang/rul` with a category that needs a verified program (`differential_mismatch`,
+`aot_codegen_error`, `roundtrip_mismatch`) is checked first, as `load_and_triage_reproducer` does
+(`parts/39_triage.rul`). The port runs `rul check --json` on the reproducer: `--module` when the
+program imports a symbol, `--shared` when it only exports one, plain otherwise. The imports and
+exports come from the `LinkMeta` and `ExportMeta` sizes in `rul inspect` and from the `import`,
+`export` or `link_meta hex` lines of `rul decompile`. For `.rul` text the port first assembles it
+with the selfhost assembler `asm` next to it (also no shell) to get the `.rl` to decompile. A
+`link_meta` that does not decode is refused with `RUL-E012` and the decoder's reason, as Rust does.
+
+When the check fails, the report is refused with `REJECTED_UNVERIFIED_PROGRAM`: the text form adds
+the code, hint and fix lines, and `--json` carries the `diagnostic` object of `rul check --json`.
+For `.rul` text the message, hint, expected and actual fields go through the reproducer redaction
+first. An `.rl` that does not load with a format error is refused with its format diagnostic.
+
+The cases are the `f_up_*` lines of `golden/issue/cases.txt` (files `golden/issue/files/up_*`,
+including two whose names start with `-`, which the port passes to the driver as `./-name`).
+
 ## Not ported yet
 
-- `--file` for a report that goes to `rul-lang/rul` with a category that needs a verified program
-  (`differential_mismatch`, `aot_codegen_error`, `roundtrip_mismatch`): Rust first verifies the
-  program and refuses it with the structured diagnostic. The port prints `rul-selfhost:
-  unsupported` and exits 2 (case `f_upstream`).
+Nothing in `report-issue`. The port prints `rul-selfhost: unsupported` and exits 2 only when the
+driver or assembler next to it cannot be run, or a module interface is past the 64 KiB it reads.

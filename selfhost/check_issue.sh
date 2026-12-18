@@ -31,8 +31,8 @@ if [ ! -x "$RULC" ]; then echo "check_issue: no $RULC (run selfhost/bootstrap.sh
 if [ ! -f "$PORT" ] || ! "$RULC" "$PORT" "$W/port" >/dev/null 2>&1 || [ ! -x "$W/port" ]; then
   echo "port does not build: $PORT"; exit 1
 fi
-# --file runs the Rul driver that sits next to the port (rul inspect, decompile, check)
-ln -s "$R/selfhost/build/rul" "$W/rul" || exit 1
+# --file runs the Rul driver and assembler that sit next to the port (rul inspect, decompile, check; asm)
+ln -s "$R/selfhost/build/rul" "$W/rul" && ln -s "$R/selfhost/build/asm" "$W/asm" || exit 1
 while IFS= read -r line; do
   case "$line" in ''|\#*) continue ;; esac
   IFS=$'\t' read -r -a fields <<< "$line"
