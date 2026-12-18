@@ -1,0 +1,206 @@
+# File and clock syscalls: results of OpenAt / Read / Write / Close / Stat / ClockGettime,
+# error paths included, as 8-byte values in the output region.
+cap STDIO|FS_READ|FS_WRITE|CLOCK|DIVERGE
+proof 1 rule=region_decl target=0 lo=64 hi=64 witness=u8:plain
+proof 2 rule=region_decl target=1 lo=512 hi=512 witness=u8:output
+proof 3 rule=region_decl target=2 lo=64 hi=64 witness=u8:plain
+proof 4 rule=region_decl target=3 lo=8 hi=8 witness=i64:plain
+data seg 0 {
+  K_T = "rulx64_t.txt"
+  K_NUL = "a\x00b"
+  K_NO = "no_such_rulx64"
+  K_DOT = "."
+  K_ROOT = "/"
+  K_HELLO = "hello"
+}
+export func t::put 0
+proof auto rule=func_sig target=t::put lo=2 hi=i64,i64 witness=i64
+func_region_effect func=t::put slots=1 pre=owned post=owned
+export func t::path 1
+proof auto rule=func_sig target=t::path lo=2 hi=i64,i64 witness=i64
+func_region_effect func=t::path slots=0 pre=owned post=owned
+export func t::open 2
+proof auto rule=func_sig target=t::open lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=t::open slots=0 pre=owned post=owned
+export func t::stat 3
+proof auto rule=func_sig target=t::stat lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=t::stat slots=0,3 pre=owned post=owned
+export func t::main 4
+proof auto rule=func_sig target=t::main lo=0 hi=0 witness=i64
+func_region_effect func=t::main slots=0,1,2,3 pre=owned post=owned
+Func t::put
+local %j = 2
+%j = 0
+Block
+Loop
+$d = CmpEq %j 8
+BrIf $d 1
+$s = Shl %j 3
+$b = ShrU %1 $s
+$bb = Cast u8x1 $b
+$k8 = Shl %0 3
+$ix = Add $k8 %j
+RegionStore u8x1 1 $ix $bb
+%j = Add %j 1
+Br 0
+End
+End
+End 0
+# path(off, len): copy constant bytes to region 0 at 0; returns len
+Func t::path
+local %j = 2
+%j = 0
+Block
+Loop
+$d = CmpEq %j %1
+BrIf $d 1
+$ix = Add %0 %j
+$c = ConstDataLoad u8x1 0 $ix
+RegionStore u8x1 0 %j $c
+%j = Add %j 1
+Br 0
+End
+End
+End %1
+# open(dirfd, len, flags, mode): SysOpenAt on region 0 [0, len)
+Func t::open
+$z = ConstI64 0
+$v0 = Add %0 $z
+$v1 = Add %1 $z
+$v2 = Add %2 $z
+$v3 = Add %3 $z
+node $ca = CallArg i64x1 a=$z b=$v1 c=$v2 d=$v3
+node $fd = SysOpenAt i64x1 a=$v0 b=0
+End $fd
+# stat(dirfd, len, flags): path-mode SysStat; returns result * 1000 + size % 1000
+Func t::stat
+$z = ConstI64 0
+$v0 = Add %0 $z
+$v1 = Add %1 $z
+$v2 = Add %2 $z
+node $ca = CallArg i64x1 a=$z b=$v1 c=$v2
+node $r = SysStat i64x1 a=$v0 b=0 c=3 d=$z
+$sz = RegionLoad i64x1 3 0
+$m = Mul $r 1000
+$s2 = Rem $sz 1000
+$v = Add $m $s2
+End $v
+$e = Func t::main
+local %fd = 0
+local %k = 1
+local %n = 2
+local %dir = 3
+$z = ConstI64 0
+$at = ConstI64 -100
+$lt = Call t::path(K_T.off, K_T.len)
+# 0..4: create, write, read back fails, close, close again
+%fd = Call t::open($at, $lt, 577, 420)
+_ = Call t::put(0, %fd)
+$hl = Call t::path(K_HELLO.off, K_HELLO.len)
+$w = SysWrite %fd 0 0 5
+_ = Call t::put(1, $w)
+$lt2 = Call t::path(K_T.off, K_T.len)
+$r0 = SysRead %fd 2 0 8
+_ = Call t::put(2, $r0)
+$c1 = SysClose %fd
+_ = Call t::put(3, $c1)
+$c2 = SysClose %fd
+_ = Call t::put(4, $c2)
+# 5..8: read-only open, read, write fails, fd-mode stat
+%fd = Call t::open($at, $lt, 0, 0)
+_ = Call t::put(5, %fd)
+$r1 = SysRead %fd 2 0 64
+_ = Call t::put(6, $r1)
+$w1 = SysWrite %fd 2 0 1
+_ = Call t::put(7, $w1)
+$fdv = Add %fd $z
+node $sf = SysStat i64x1 a=$fdv b=none c=3 d=$z
+$sz = RegionLoad i64x1 3 0
+$sfm = Mul $sf 1000
+$sfv = Add $sfm $sz
+_ = Call t::put(8, $sfv)
+# 9..12: path-mode stat, flags, fd-mode stat of stdin
+$s9 = Call t::stat($at, $lt, 0)
+_ = Call t::put(9, $s9)
+$s10 = Call t::stat($at, $lt, 256)
+_ = Call t::put(10, $s10)
+$s11 = Call t::stat($at, $lt, 1)
+_ = Call t::put(11, $s11)
+node $s12 = SysStat i64x1 a=$z b=none c=3 d=$z
+_ = Call t::put(12, $s12)
+# 13..17: bad flags, missing file, non-directory and closed dirfd
+$o13 = Call t::open($at, $lt, 3, 0)
+_ = Call t::put(13, $o13)
+$o14 = Call t::open($at, $lt, 1073741824, 0)
+_ = Call t::put(14, $o14)
+$ln = Call t::path(K_NO.off, K_NO.len)
+$o15 = Call t::open($at, $ln, 0, 0)
+_ = Call t::put(15, $o15)
+$lt3 = Call t::path(K_T.off, K_T.len)
+$o16 = Call t::open(1, $lt3, 0, 0)
+_ = Call t::put(16, $o16)
+$o17 = Call t::open(9, $lt3, 0, 0)
+_ = Call t::put(17, $o17)
+# 18..20: directory vfd as dirfd, stat relative to it, read of a directory
+$ld = Call t::path(K_DOT.off, K_DOT.len)
+%dir = Call t::open($at, $ld, 65536, 0)
+_ = Call t::put(18, %dir)
+$lt4 = Call t::path(K_T.off, K_T.len)
+$o19 = Call t::open(%dir, $lt4, 0, 0)
+_ = Call t::put(19, $o19)
+$s20 = Call t::stat(%dir, $lt4, 0)
+_ = Call t::put(20, $s20)
+$r21 = SysRead %dir 2 0 4
+_ = Call t::put(21, $r21)
+$o22 = Call t::open(%fd, $lt4, 0, 0)
+_ = Call t::put(22, $o22)
+# 23..25: empty path, interior NUL, absolute path with a file dirfd
+$o23 = Call t::open($at, 0, 0, 0)
+_ = Call t::put(23, $o23)
+$lnul = Call t::path(K_NUL.off, K_NUL.len)
+$o24 = Call t::open($at, $lnul, 0, 0)
+_ = Call t::put(24, $o24)
+$lr = Call t::path(K_ROOT.off, K_ROOT.len)
+$o25 = Call t::open(1, $lr, 65536, 0)
+_ = Call t::put(25, $o25)
+# 26..33: closes and reads/writes on bad descriptors, clock
+$c26 = SysClose 0
+_ = Call t::put(26, $c26)
+$c27 = SysClose -3
+_ = Call t::put(27, $c27)
+$c28 = SysClose 1500
+_ = Call t::put(28, $c28)
+$r29 = SysRead 1 2 0 1
+_ = Call t::put(29, $r29)
+$w30 = SysWrite 0 2 0 1
+_ = Call t::put(30, $w30)
+$r31 = SysRead 5000 2 0 1
+_ = Call t::put(31, $r31)
+$k32 = SysClockGettime 2
+_ = Call t::put(32, $k32)
+$k33 = SysClockGettime 1
+$pos = CmpLt 0 $k33
+$posi = Cast i64x1 $pos
+_ = Call t::put(33, $posi)
+$k34 = SysClockGettime -1
+_ = Call t::put(34, $k34)
+# 35..36: open until the table is full
+$lt5 = Call t::path(K_T.off, K_T.len)
+%n = 0
+Block
+Loop
+%k = Call t::open($at, $lt5, 0, 0)
+$neg = CmpLt %k 0
+BrIf $neg 1
+%n = Add %n 1
+Br 0
+End
+End
+_ = Call t::put(35, %n)
+_ = Call t::put(36, %k)
+$c37 = SysClose 500
+_ = Call t::put(37, $c37)
+$o38 = Call t::open($at, $lt5, 0, 0)
+_ = Call t::put(38, $o38)
+End 0
+output $e

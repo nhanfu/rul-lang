@@ -10,8 +10,8 @@ set -u
 S=$(cd "$(dirname "$0")/.." && pwd)
 RULC=$S/build/rulc
 G=$S/golden/tools
-W=$(mktemp -d)
-trap 'rm -rf "$W"' EXIT
+W=${KEEP_LOG:-$(mktemp -d)}; mkdir -p "$W"
+[ -n "${KEEP_LOG:-}" ] || trap 'rm -rf "$W"' EXIT
 [ -x "$RULC" ] || { echo "check_tools: no $RULC (run selfhost/bootstrap.sh first)"; exit 2; }
 [ $# -gt 0 ] || set -- inspect graph trace autotune
 

@@ -3,7 +3,8 @@
 # stored Rust Tier 0 results (selfhost/golden/tier0/<name>.out and .exit, made by
 # selfhost/golden/tier0/regen.sh from `rul run --tier0`). For every program in
 # selfhost/tests/wp-tier0 and selfhost/tests/tier0 the image is assembled and verified with the
-# bootstrap tools, run through the tier0 binary, and its stdout and exit code are compared.
+# bootstrap tools, run through the tier0 binary in an empty directory (selfhost/tests/tier0 holds
+# programs that create files there), and its stdout and exit code are compared.
 # Prints one line per program that differs, then the counts and the unsupported opcodes seen.
 # Needs only selfhost/build (run selfhost/bootstrap.sh first).
 set -eu
@@ -26,8 +27,9 @@ for dir in wp-tier0 tier0; do
       echo "MISSING golden $n"; diff=$((diff + 1)); continue
     fi
     "$B/asm" < "$p" > "$W/p.rl" && "$B/vfy" < "$W/p.rl" > "$W/v.rl"
+    rm -rf "$W/run" && mkdir "$W/run"
     set +e
-    "$W/tier0" - < "$W/v.rl" > "$W/out" 2> "$W/err"
+    (cd "$W/run" && "$W/tier0" - < "$W/v.rl" > "$W/out" 2> "$W/err")
     e=$?
     set -e
     if [ "$e" = 2 ]; then

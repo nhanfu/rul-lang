@@ -438,6 +438,600 @@ End
 End
 End 0
 
+# ---------------------------------------------------------------- files and the clock
+# The program's descriptors are the native ones of this process (the runtime keeps the same table as
+# src/engine.rs Tier0FdTable: the lowest free slot of 3..1023). FDT+fd holds what Tier 0 knows of an
+# open descriptor (0: not open; bit 0 a file, bit 1 a directory, bit 2 readable, bit 3 writable);
+# G_NOPEN counts the open descriptors. The program's capabilities are checked here, in the order of
+# eval_sys_op_tier0, before the native call (this process holds every capability).
+
+# g13(): region 13 (scratch bytes) holds 1 MiB
+export func tr::g13 0
+proof auto rule=func_sig target=tr::g13 lo=0 hi=0 witness=i64
+func_region_effect func=tr::g13 slots=0..=13 pre=owned post=owned
+Func tr::g13
+$have = RegionLen 13
+$need = Sub 1048576 $have
+$grow = CmpLt 0 $need
+If $grow
+  _ = RegionGrow 13 $need
+End
+End 0
+
+# to13(base, n): heap words base.. (bytes) to region 13 [0, n)
+export func tr::to13 0
+proof auto rule=func_sig target=tr::to13 lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::to13 slots=0..=13 pre=owned post=owned
+Func tr::to13
+local %k = 2
+%k = 0
+Block
+Loop
+$more = CmpLt %k %1
+$done = MaskNot $more
+BrIf $done 1
+$ix = Add %0 %k
+$w = RegionLoad i64x1 8 $ix
+$b = Cast u8x1 $w
+RegionStore u8x1 13 %k $b
+%k = Add %k 1
+Br 0
+End
+End
+End 0
+
+# from13(base, n): region 13 [0, n) to heap words base..
+export func tr::from13 0
+proof auto rule=func_sig target=tr::from13 lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::from13 slots=0..=13 pre=owned post=owned
+Func tr::from13
+local %k = 2
+%k = 0
+Block
+Loop
+$more = CmpLt %k %1
+$done = MaskNot $more
+BrIf $done 1
+$c = RegionLoad u8x1 13 %k
+$w = Cast i64x1 $c
+$ix = Add %0 %k
+RegionStore i64x1 8 $ix $w
+%k = Add %k 1
+Br 0
+End
+End
+End 0
+
+# fdi(fd): what Tier 0 knows of descriptor `fd` (0 when it is not an open one of 3..1023)
+export func tr::fdi 0
+proof auto rule=func_sig target=tr::fdi lo=1 hi=i64 witness=i64
+func_region_effect func=tr::fdi slots=0..=13 pre=owned post=owned
+Func tr::fdi
+local %r = 1
+%r = 0
+$lo = CmpLt 2 %0
+$hi = CmpLt %0 1024
+$in = MaskAnd $lo $hi
+If $in
+  $ix = Add %0 FDT
+  %r = RegionLoad i64x1 2 $ix
+End
+End %r
+
+# pathok(base, len): validate_path_bytes: 0, or -ENOENT (empty), -ENAMETOOLONG, -EINVAL (a NUL)
+export func tr::pathok 0
+proof auto rule=func_sig target=tr::pathok lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::pathok slots=0..=13 pre=owned post=owned
+Func tr::pathok
+local %r = 2
+local %k = 3
+%r = 0
+%k = 0
+$empty = CmpEq %1 0
+If $empty
+  Return -2
+End
+$long = CmpLt 4095 %1
+If $long
+  Return -36
+End
+Block
+Loop
+$more = CmpLt %k %1
+$done = MaskNot $more
+BrIf $done 1
+$ix = Add %0 %k
+$w = RegionLoad i64x1 8 $ix
+$nul = CmpEq $w 0
+If $nul
+  %r = -22
+End
+%k = Add %k 1
+Br 0
+End
+End
+End %r
+
+# dres(dirfd, base): resolve_path: 0 when the path (heap words at `base`) is absolute or relative to
+# the working directory or an open directory; -EBADF or -ENOTDIR otherwise
+export func tr::dres 0
+proof auto rule=func_sig target=tr::dres lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::dres slots=0..=13 pre=owned post=owned
+Func tr::dres
+$c0 = RegionLoad i64x1 8 %1
+$abs = CmpEq $c0 47
+If $abs
+  Return 0
+End
+$cwd = CmpEq %0 -100
+If $cwd
+  Return 0
+End
+$neg = CmpLt %0 0
+If $neg
+  Return -9
+End
+$std = CmpLt %0 3
+If $std
+  Return -20
+End
+$inf = Call tr::fdi(%0)
+$none = CmpEq $inf 0
+If $none
+  Return -9
+End
+$kind = BitAnd $inf 1
+$nf = CmpEq $kind 0
+If $nf
+  Return -20
+End
+$dir = BitAnd $inf 2
+$nd = CmpEq $dir 0
+If $nd
+  Return -20
+End
+End 0
+
+# sysopen(fb, fs, pc): SysOpenAt(dirfd, slot) with the CallArg (path offset, length, flags, mode)
+export func tr::sysopen 0
+proof auto rule=func_sig target=tr::sysopen lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::sysopen slots=0..=13 pre=owned post=owned
+Func tr::sysopen
+local %r = 3
+%r = 0
+$pa = RegionLoad i64x1 2 G_PENDA
+$pb = RegionLoad i64x1 2 G_PENDB
+RegionStore i64x1 2 G_PENDA -1
+RegionStore i64x1 2 G_PENDB -1
+$nopend = CmpLt $pa 0
+If $nopend
+  _ = Call tr::fail(ERR_STATE)
+End
+$a = Call tr::na(%2)
+$sl = Call tr::nbb(%2)
+$dirfd = Call tr::nv(%0, %1, $a)
+$offr = BitAnd $pa 65535
+$lenr = ShrU $pa 16
+$flr = BitAnd $pb 65535
+$mdr = ShrU $pb 16
+$off = Call tr::nv(%0, %1, $offr)
+$len = Call tr::nv(%0, %1, $lenr)
+$fl = Call tr::nv(%0, %1, $flr)
+$md = Call tr::nv(%0, %1, $mdr)
+$rb = Call tr::span($sl, $off, $len)
+$pbase = Add $rb $off
+$acc = BitAnd $fl 3
+$known = BitAnd $fl 593603
+$unk = CmpEq $known $fl
+$badf = MaskNot $unk
+$a3 = CmpEq $acc 3
+$bad = MaskOr $badf $a3
+If $bad
+  Return -22
+End
+$cap = RegionLoad i64x1 2 G_CAP
+$rd0 = CmpEq $acc 0
+$rw = CmpEq $acc 2
+$wo = CmpEq $acc 1
+$nr = MaskOr $rd0 $rw
+$cw = BitAnd $fl 1600
+$cwb = CmpLt 0 $cw
+$nw0 = MaskOr $wo $rw
+$nw = MaskOr $nw0 $cwb
+$cr = BitAnd $cap 16
+$nocr = CmpEq $cr 0
+$er = MaskAnd $nr $nocr
+If $er
+  Return -1
+End
+$cwr = BitAnd $cap 32
+$nocw = CmpEq $cwr 0
+$ew = MaskAnd $nw $nocw
+If $ew
+  Return -1
+End
+$pv = Call tr::pathok($pbase, $len)
+$pbad = CmpLt $pv 0
+If $pbad
+  Return $pv
+End
+$no = RegionLoad i64x1 2 G_NOPEN
+$full = CmpLt 1020 $no
+If $full
+  Return -24
+End
+$dv = Call tr::dres($dirfd, $pbase)
+$dbad = CmpLt $dv 0
+If $dbad
+  Return $dv
+End
+_ = Call tr::g13()
+_ = Call tr::to13($pbase, $len)
+$z = ConstI64 0
+node $ca = CallArg i64x1 a=$z b=$len c=$fl d=$md
+node $fd = SysOpenAt i64x1 a=$dirfd b=13
+%r = Add $fd 0
+$ok = CmpLt -1 $fd
+If $ok
+  $o64 = ConstI64 64
+  node $st = SysStat i64x1 a=$fd b=none c=2 d=$o64
+  $mode = RegionLoad i64x1 2 65
+  $fmt = BitAnd $mode 61440
+  $isd = CmpEq $fmt 16384
+  $d1 = Cast i64x1 $isd
+  $d2 = Shl $d1 1
+  $r1 = Cast i64x1 $nr
+  $r2 = Shl $r1 2
+  $w0 = MaskOr $wo $rw
+  $w1 = Cast i64x1 $w0
+  $w2 = Shl $w1 3
+  $i1 = BitOr $d2 1
+  $i2 = BitOr $i1 $r2
+  $inf = BitOr $i2 $w2
+  $ix = Add $fd FDT
+  RegionStore i64x1 2 $ix $inf
+  $no1 = Add $no 1
+  RegionStore i64x1 2 G_NOPEN $no1
+End
+End %r
+
+# sysclose(fb, fs, pc): SysClose(fd): 0, -EBADF, or -EPERM for the standard streams
+export func tr::sysclose 0
+proof auto rule=func_sig target=tr::sysclose lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::sysclose slots=0..=13 pre=owned post=owned
+Func tr::sysclose
+$a = Call tr::na(%2)
+$fd = Call tr::nv(%0, %1, $a)
+$neg = CmpLt $fd 0
+If $neg
+  Return -9
+End
+$std = CmpLt $fd 3
+If $std
+  Return -1
+End
+$inf = Call tr::fdi($fd)
+$none = CmpEq $inf 0
+If $none
+  Return -9
+End
+_ = SysClose $fd
+$ix = Add $fd FDT
+RegionStore i64x1 2 $ix 0
+$no = RegionLoad i64x1 2 G_NOPEN
+$no1 = Sub $no 1
+RegionStore i64x1 2 G_NOPEN $no1
+End 0
+
+# fread(fd, base, len): read a file into heap words base.. (1 MiB at a time); bytes read or -errno
+export func tr::fread 0
+proof auto rule=func_sig target=tr::fread lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::fread slots=0..=13 pre=owned post=owned
+Func tr::fread
+local %t = 3
+local %c = 4
+local %r = 5
+%t = 0
+%c = 0
+%r = 0
+_ = Call tr::g13()
+Block
+Loop
+$more = CmpLt %t %2
+$done = MaskNot $more
+BrIf $done 1
+%c = Sub %2 %t
+$big = CmpLt 1048576 %c
+If $big
+  %c = 1048576
+End
+$n = SysRead %0 13 0 %c
+$neg = CmpLt $n 0
+If $neg
+  $first = CmpEq %t 0
+  If $first
+    %r = Add $n 0
+  End
+  Br 2
+End
+$db = Add %1 %t
+_ = Call tr::from13($db, $n)
+%t = Add %t $n
+$short = CmpLt $n %c
+BrIf $short 1
+Br 0
+End
+End
+$err = CmpLt %r 0
+If $err
+  Return %r
+End
+End %t
+
+# fwrite(fd, base, len): write heap words base.. to a file (1 MiB at a time); bytes or -errno
+export func tr::fwrite 0
+proof auto rule=func_sig target=tr::fwrite lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::fwrite slots=0..=13 pre=owned post=owned
+Func tr::fwrite
+local %t = 3
+local %c = 4
+local %r = 5
+%t = 0
+%c = 0
+%r = 0
+_ = Call tr::g13()
+Block
+Loop
+$more = CmpLt %t %2
+$done = MaskNot $more
+BrIf $done 1
+%c = Sub %2 %t
+$big = CmpLt 1048576 %c
+If $big
+  %c = 1048576
+End
+$sb = Add %1 %t
+_ = Call tr::to13($sb, %c)
+$n = SysWrite %0 13 0 %c
+$neg = CmpLt $n 0
+If $neg
+  $first = CmpEq %t 0
+  If $first
+    %r = Add $n 0
+  End
+  Br 2
+End
+%t = Add %t $n
+$short = CmpLt $n %c
+BrIf $short 1
+Br 0
+End
+End
+$err = CmpLt %r 0
+If $err
+  Return %r
+End
+End %t
+
+# fio(fd, base, len, wr): SysRead (wr 0) or SysWrite (wr 1) of an fd above 2 after the checks of
+# eval_sys_op_tier0 (the region slice is checked by the caller)
+export func tr::fio 0
+proof auto rule=func_sig target=tr::fio lo=4 hi=i64,i64,i64,i64 witness=i64
+func_region_effect func=tr::fio slots=0..=13 pre=owned post=owned
+Func tr::fio
+$cap = RegionLoad i64x1 2 G_CAP
+$need = Add %3 4
+$cbit = Shl 1 $need
+$cnet = BitOr $cbit 64
+$hc = BitAnd $cap $cnet
+$noc = CmpEq $hc 0
+If $noc
+  Return -1
+End
+$inf = Call tr::fdi(%0)
+$none = CmpEq $inf 0
+If $none
+  Return -9
+End
+$fc = BitAnd $cap $cbit
+$nofc = CmpEq $fc 0
+If $nofc
+  Return -1
+End
+$pb = Add %3 2
+$pbit = Shl 1 $pb
+$can = BitAnd $inf $pbit
+$cant = CmpEq $can 0
+If $cant
+  Return -9
+End
+$isw = CmpEq %3 1
+If $isw
+  $nw = Call tr::fwrite(%0, %1, %2)
+  Return $nw
+End
+$dir = BitAnd $inf 2
+$isd = CmpLt 0 $dir
+If $isd
+  Return -21
+End
+$nr = Call tr::fread(%0, %1, %2)
+End $nr
+
+# span8(slot, off): the i64 region slice check of SysStat's output (8 words at `off`); heap base
+export func tr::span8 0
+proof auto rule=func_sig target=tr::span8 lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::span8 slots=0..=13 pre=owned post=owned
+Func tr::span8
+_ = Call tr::rchk(%0)
+$el = Call tr::dget(%0, 5)
+$isi = CmpEq $el 2
+$noti = MaskNot $isi
+If $noti
+  _ = Call tr::fail(ERR_STATE)
+End
+$rlen = Call tr::dget(%0, 1)
+$oneg = CmpLt %1 0
+$ol = Add %1 8
+$oob = CmpLt $rlen $ol
+$bad = MaskOr $oneg $oob
+If $bad
+  RegionStore i64x1 2 G_E1 %0
+  RegionStore i64x1 2 G_E2 $ol
+  RegionStore i64x1 2 G_E3 $rlen
+  If $oneg
+    RegionStore i64x1 2 G_E2 %1
+  End
+  _ = Call tr::fail(ERR_BOUNDS)
+End
+$base = Call tr::dget(%0, 0)
+End $base
+
+# sysstat(fb, fs, pc): SysStat(fd or dirfd, path slot or none, out slot, out offset) with the
+# CallArg (path offset, length, flags); writes 8 i64 fields (size, mode, mtime, mtime_nsec, ino,
+# dev, nlink, uid << 32 | gid) and returns 0, or -errno
+export func tr::sysstat 0
+proof auto rule=func_sig target=tr::sysstat lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::sysstat slots=0..=13 pre=owned post=owned
+Func tr::sysstat
+local %fl = 3
+local %r = 4
+local %pbase = 5
+local %plen = 6
+local %k = 7
+%fl = 0
+%r = 0
+%pbase = 0
+%plen = 0
+%k = 0
+$a = Call tr::na(%2)
+$b = Call tr::nbb(%2)
+$fdr = BitAnd $a 65535
+$psl = ShrU $a 16
+$osl = BitAnd $b 65535
+$oor = ShrU $b 16
+$fd = Call tr::nv(%0, %1, $fdr)
+$oo = Call tr::nv(%0, %1, $oor)
+$fdm = CmpEq $psl 65535
+$pa = RegionLoad i64x1 2 G_PENDA
+$pb = RegionLoad i64x1 2 G_PENDB
+RegionStore i64x1 2 G_PENDA -1
+RegionStore i64x1 2 G_PENDB -1
+$has = CmpLt -1 $pa
+If $fdm
+  $hb = CmpLt $pb 65535
+  $hfl = MaskAnd $has $hb
+  If $hfl
+    %fl = Call tr::nv(%0, %1, $pb)
+  End
+Else
+  $nohas = MaskNot $has
+  If $nohas
+    _ = Call tr::fail(ERR_STATE)
+  End
+  $por = BitAnd $pa 65535
+  $plr = ShrU $pa 16
+  $poff = Call tr::nv(%0, %1, $por)
+  %plen = Call tr::nv(%0, %1, $plr)
+  %fl = Call tr::nv(%0, %1, $pb)
+  $rb = Call tr::span($psl, $poff, %plen)
+  %pbase = Add $rb $poff
+End
+$ob = Call tr::span8($osl, $oo)
+$o64 = ConstI64 64
+If $fdm
+  $hf = CmpEq %fl 0
+  $hfn = MaskNot $hf
+  If $hfn
+    Return -22
+  End
+  $std = CmpLt $fd 3
+  If $std
+    Return -9
+  End
+  $inf = Call tr::fdi($fd)
+  $kind = BitAnd $inf 1
+  $nf = CmpEq $kind 0
+  If $nf
+    Return -9
+  End
+  node $sf = SysStat i64x1 a=$fd b=none c=2 d=$o64
+  %r = Add $sf 0
+Else
+  $fk = BitAnd %fl 256
+  $fu = CmpEq $fk %fl
+  $fbad = MaskNot $fu
+  If $fbad
+    Return -22
+  End
+  $pv = Call tr::pathok(%pbase, %plen)
+  $pbad = CmpLt $pv 0
+  If $pbad
+    Return $pv
+  End
+  $dv = Call tr::dres($fd, %pbase)
+  $dbad = CmpLt $dv 0
+  If $dbad
+    Return $dv
+  End
+  _ = Call tr::g13()
+  _ = Call tr::to13(%pbase, %plen)
+  $z = ConstI64 0
+  $pl = Add %plen 0
+  $pf = Add %fl 0
+  node $ca = CallArg i64x1 a=$z b=$pl c=$pf
+  node $sp = SysStat i64x1 a=$fd b=13 c=2 d=$o64
+  %r = Add $sp 0
+End
+$ok = CmpEq %r 0
+If $ok
+  $db = Add $ob $oo
+  Block
+  Loop
+  $more = CmpLt %k 8
+  $done = MaskNot $more
+  BrIf $done 1
+  $si = Add %k 64
+  $w = RegionLoad i64x1 2 $si
+  $di = Add $db %k
+  RegionStore i64x1 8 $di $w
+  %k = Add %k 1
+  Br 0
+  End
+  End
+End
+End %r
+
+# sysclock(fb, fs, pc): SysClockGettime(id): realtime nanoseconds (0), monotonic nanoseconds since
+# the first monotonic reading of the run (1), else -EINVAL
+export func tr::sysclock 0
+proof auto rule=func_sig target=tr::sysclock lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=tr::sysclock slots=0..=13 pre=owned post=owned
+Func tr::sysclock
+$a = Call tr::na(%2)
+$id = Call tr::nv(%0, %1, $a)
+$rt = CmpEq $id 0
+If $rt
+  $t = SysClockGettime 0
+  Return $t
+End
+$mo = CmpEq $id 1
+If $mo
+  # the origin is the first reading (OnceLock::get_or_init(Instant::now)); the result is a later one
+  $set = RegionLoad i64x1 2 G_MONOS
+  $first = CmpEq $set 0
+  If $first
+    $m0 = SysClockGettime 1
+    RegionStore i64x1 2 G_MONO0 $m0
+    RegionStore i64x1 2 G_MONOS 1
+  End
+  $m = SysClockGettime 1
+  $o = RegionLoad i64x1 2 G_MONO0
+  $d = Sub $m $o
+  Return $d
+End
+End -22
+
 # syswrite(fb, fs, pc): SysWrite(fd, slot, off, len) of an interpreted region (u8); the result
 # is the number of bytes written, or -errno as in src/engine.rs
 export func tr::syswrite 34
@@ -527,7 +1121,9 @@ If $isstd
 End
 $fdbig = CmpLt 2 $fd
 If $fdbig
-  _ = Call tr::unsupported(116, %2)
+  $wb = Call tr::dget($sl, 0)
+  $wsb = Add $wb $off
+  %r = Call tr::fio($fd, $wsb, $len, 1)
 End
 End %r
 
@@ -599,7 +1195,7 @@ End
 End %r
 
 # sysread(fb, fs, pc): SysRead(fd, slot, off, len): fd 0 copies the next stdin bytes (needs
-# CAP_STDIO, else -EPERM); fd 1, 2 and negative fds give -EBADF; other fds were never opened
+# CAP_STDIO, else -EPERM); fd 1, 2 and negative fds give -EBADF; fds above 2 read their file
 export func tr::sysread 0
 proof auto rule=func_sig target=tr::sysread lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=tr::sysread slots=0..=13 pre=owned post=owned
@@ -645,11 +1241,8 @@ If $is0
 End
 $big = CmpLt 2 $fd
 If $big
-  $cf = BitAnd $cap 0x50
-  $nocap = CmpEq $cf 0
-  If $nocap
-    %r = -1
-  End
+  $rdb = Add $base $off
+  %r = Call tr::fio($fd, $rdb, $len, 0)
 End
 End %r
 
@@ -690,7 +1283,8 @@ If $some
 End
 End 0
 
-# isrgn(op): 1 for the region opcodes, SysWrite, SysArgc, SysArgv and SysRead (handled by rnode)
+# isrgn(op): 1 for the region opcodes and the Sys opcodes of files, stdio, arguments and the clock
+# (handled by rnode)
 export func tr::isrgn 36
 proof auto rule=func_sig target=tr::isrgn lo=1 hi=i64 witness=i64
 func_region_effect func=tr::isrgn slots=none pre=owned post=owned
@@ -707,7 +1301,15 @@ $a7 = CmpEq %0 0x66
 $a8 = CmpEq %0 0x67
 $a9 = CmpEq %0 0x68
 $b1 = CmpEq %0 0x69
-$b2 = CmpEq %0 0x74
+$b2a = CmpEq %0 0x74
+$f1 = CmpEq %0 0x72
+$f2 = CmpEq %0 0x75
+$f3 = CmpEq %0 0x76
+$f4 = CmpEq %0 0x77
+$f12 = MaskOr $f1 $f2
+$f34 = MaskOr $f3 $f4
+$f14 = MaskOr $f12 $f34
+$b2 = MaskOr $b2a $f14
 $b3 = CmpEq %0 OP_SYSARGC
 $b4 = CmpEq %0 OP_SYSARGV
 $b5 = CmpEq %0 OP_SYSREAD
@@ -955,6 +1557,22 @@ End
 $isread = CmpEq $op OP_SYSREAD
 If $isread
   %r = Call tr::sysread(%0, %1, %2)
+End
+$isopen = CmpEq $op 0x72
+If $isopen
+  %r = Call tr::sysopen(%0, %1, %2)
+End
+$isclose = CmpEq $op 0x75
+If $isclose
+  %r = Call tr::sysclose(%0, %1, %2)
+End
+$isstat = CmpEq $op 0x76
+If $isstat
+  %r = Call tr::sysstat(%0, %1, %2)
+End
+$isclk = CmpEq $op 0x77
+If $isclk
+  %r = Call tr::sysclock(%0, %1, %2)
 End
 End %r
 

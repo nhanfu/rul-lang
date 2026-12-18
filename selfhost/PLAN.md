@@ -152,13 +152,15 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   every Rust test has a Rul golden or check equivalent.
 
   M8b status (track m8b-wp, checked on this commit; "not done" lists the Rust still needed):
-  - WP-tier0: done for its check. `selfhost/tier0/check_tier0.sh`: 26 same, 0 different, exit 0. The
-    golden set is the 26 programs of `selfhost/tests/wp-tier0`. Sockets, channels, tasks and FFI are
-    unsupported in `tier0.rul` (M8) and this set does not exercise them.
+  - WP-tier0: done for its check. `selfhost/tier0/check_tier0.sh`: 30 same, 0 different, exit 0. The
+    golden set is the 26 programs of `selfhost/tests/wp-tier0` and the 4 file programs of
+    `selfhost/tests/tier0` (files, files_ro, files_wo, files_nostdio: SysOpenAt, SysRead, SysWrite,
+    SysClose, SysStat, SysClockGettime, each run in an empty directory). Sockets, channels, tasks, FFI
+    and RegionColumn are unsupported in `tier0.rul` yet (Dec 18).
   - WP-tools: done for its sub-scope (inspect, graph, trace, autotune; owner decision of the M8b track).
     `selfhost/tools/check_tools.sh` (default: inspect graph trace autotune), exit 0: inspect 221 same,
-    0 different; graph json, dot, mermaid 221 same each; trace 194 same, 0 different, 27 not ported;
-    autotune 151 same, 0 different, 70 not ported (Dec 18). trace goes through the driver
+    0 different; graph json, dot, mermaid 221 same each; trace 207 same, 0 different, 14 not ported;
+    autotune 164 same, 0 different, 57 not ported (Dec 18). trace goes through the driver
     (`selfhost/build/rul trace`): a structured program runs in the trace tool, whose f64 and large
     i64 values the driver formats (exit 5 and a dump); a columnar one runs in `tier2 --trace`. The goldens come from the Rust oracle only
     (`selfhost/golden/tools/regen.sh`, `regen_trace_autotune.sh`, which run `target/release/rul`).
