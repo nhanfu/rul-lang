@@ -13,7 +13,7 @@ bad=0; n=0
 while read -r stem want; do
   n=$((n+1))
   cp "$IN/macho/$stem" "$T/p" && chmod +x "$T/p"
-  (cd "$T" && timeout 20 ./p < /dev/null > o 2> e); got=$?
+  (cd "$T" && perl -e 'alarm 20; exec @ARGV' ./p < /dev/null > o 2> e); got=$?
   if [ "$got" = "$want" ] && cmp -s "$T/o" "$G/$stem.stdout" && cmp -s "$T/e" "$G/$stem.stderr"; then
     echo "same $stem"
   else
