@@ -66,6 +66,12 @@ Each case is a name, the arena lengths, and what it checks. All are checked by `
 | `t2_slice_post_4099` | 2 (4099) | Two ArenaSlice nodes with the same window [7, 4000) (two proofs), a product and a ReduceMax, Sub after both. |
 | `t2_assert_fast_2053` | 1 (2053) | AssertContract after a SelectZero(CmpGt(column, -0.5), column) sum: the whole-column lane shape stays on (the golden differs from the general tile order). |
 | `t2_assert_post_2053` | 2 (2053) | AssertContract on a reduction, a Sub with a ReduceMax, and AssertContract on the Sub (post-reduce chain). |
+| `t2_filter_2053` | 1 (2053) | FilterCompact of a square under CmpGt (whole-column route), ReduceSum, Add of a constant after it. |
+| `t2_filter_mixed_4099` | 2 (4099) | FilterCompact of a MaskAnd of two compares, Fma, Abs, Ln, Add, ReduceSum (whole-column route). |
+| `t2_filter_none_1025` | 1 (1025) | FilterCompact with no true lane: ReduceSum of an empty column (+0.0). |
+| `t2_gather_1025` | 2 (2053, 1025) | Gather of a column by an integer index column (the index column is shorter than the target), ReduceSum. |
+| `t2_gather_filter_2053` | 2 (2053, 1025) | Gather, Mul, CmpLt, FilterCompact of the gathered values, ReduceSum, Mul after it. |
+| `t2_gather_slice_1025` | 2 (2053, 1025) | ArenaSlice window [100, 1900) as the Gather target (proof window, bound 1800), Abs, ReduceSum. |
 
 Multi-arena cases: the arenas are back to back in `arena/<name>.bin`; for the oracle, `make_bits.py` writes
 one `data/arena_<k>.bin` per declared arena.
@@ -102,5 +108,5 @@ Each was run three times with the same result. The `.zonemap.bits` are never mad
 
 ## Not covered yet
 
-- Ln, Exp, Fma, Gather, FilterCompact, and
-  multi-core (D-T3). A live node of these is exit 2 in the executor.
+- Multi-core (D-T3). Ln and Exp are Rul's own routines (tolerance rows), Fma is exact; FilterCompact and
+  Gather run on the whole-column route (`selfhost/tier2/README.md`).

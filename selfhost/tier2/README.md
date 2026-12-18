@@ -16,9 +16,10 @@ the f64 result bits as 16 hex digits and a newline (the `.bits` goldens).
 | 2 | elementwise `Add`, `Sub`, `Mul`, `Div`, `Min`, `Max`; compares `CmpGt`, `CmpLt`, `CmpEq`; `MaskAnd`, `MaskOr`; `SelectZero`; `ConstF64` | done |
 | 3 | L1 tile plan: liveness (dead nodes are not run), phases, several reductions, post-reduce scalar nodes | done |
 | 4 | tile fusion: every column node is evaluated per 1024-element tile into tile registers (region 5) before the next tile; ArenaZoneMap tile skip (zone maps built from the data, region 8) | done |
+| 5 | `Ln`, `Exp`, `Fma` in the tile loop (Ln and Exp are Rul's own routines, see `golden/tier2/tolerance.txt`) | done |
+| 6 | whole-column route (Tier 1 of the oracle, `t2::whole`): `FilterCompact`, `Gather`, for a program the tile plan does not take | done |
 
-Not covered (exit 2 when live, `ERR unsupported opcode <op> at node <index>`): `Ln`, `Exp`,
-`Fma`, `FilterCompact`, `Gather`, multi-core. `ArenaSlice` (the window of its proof is the domain:
+Not covered (exit 2 when live, `ERR unsupported opcode <op> at node <index>`): multi-core (D-T3). `ArenaSlice` (the window of its proof is the domain:
 tiles start at `lo`, the zone skip is off) is done. `ArenaMutate` takes a column value only: the oracle fails on a constant value
 (`invalid operand state`, no bits), so the executor exits 2 there. `AssertContract` is the identity
 on a finite value; a non-finite one is a runtime error (`ERR contract assertion failed`, exit 1, the
@@ -78,8 +79,23 @@ selfhost/tier2/check_tier2.sh  # goldens in selfhost/golden/tier2
 verifier on the images (it has no arena support). `rulc` verifies `tier2.rul` itself.
 `renumber.py` fixes the function ids after an edit.
 
-## Pending: Gather and FilterCompact
+## Whole-column route: FilterCompact and Gather
 
-The programs under `selfhost/golden/tier2/pending/programs/` (Gather and FilterCompact) are not run by
-`check_tier2.sh`: the Rul Tier 2 executor exits 2 on them, and their goldens are from the Rust oracle.
-They move back into `programs/` when the Tier 2 executor implements those node kinds.
+The oracle takes its Tier 1 route (`execute_tier1_verified`) when `build_l1_tile_plan` returns None: a
+live `FilterCompact` or `Gather`, or another shape the tile loop does not take. `t2::main` then calls
+`t2::whole` (planner result 2), which evaluates every live node over its whole column in node order:
+
+- a column node has its own length (node table field 6); an `ArenaInput` is its arena, an `ArenaSlice`
+  its window, `FilterCompact` the number of true mask lanes, `Gather` the length of its index column;
+  -1 is a scalar (reduction and post-reduce values), -2 a `ConstF64` (broadcast). Elementwise nodes
+  need equal column lengths (`t2::wmerge`); other shapes are exit 2;
+- `ReduceSum` is the 8-lane stencil over the whole column (`t2::tilesum` over its length: lane k & 7,
+  then the tree), `ReduceMax` and `ReduceMin` fold in order;
+- `Gather` reads `target[idx]`; an index that is not an integer in `[0, bound)` of its proof (and below
+  the target length) is the oracle's GatherIndexOutOfBounds error: no bits, exit 1;
+- the register file (region 5) has stride 2^sh, sh >= 10 and 2^sh at least the longest arena, so the
+  elementwise code (`t2::elemany`) is the same as in the tile loop.
+
+The goldens for these programs are the oracle's (`golden/tier2/programs/t2_filter_*`, `t2_gather_*`).
+The tile-plan goldens are not affected: a program with no FilterCompact or Gather takes the tile loop,
+as before.
