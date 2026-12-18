@@ -10,10 +10,8 @@
 # - zone path vs plain path: a copy of tier2.rul with the tile skip switched off (one line, the
 #   `$tprm = CmpEq $tpr 1` test becomes `2`, so no tile is skipped) must give the same stdout and exit
 #   code as tier2.rul (the zone-map path) for every program. The copy must differ by exactly that line.
-# - zone-map (FFI) goldens <name>.zonemap.bits: the bits of the Rust FFI zone-map path
-#   (rul_embed_exec_tier2_1col), recorded for the programs where it differs from the oracle. They must
-#   differ from <name>.bits (the recorded divergence is real); Rul is checked against .bits above, never
-#   against these.
+# - the Rust FFI zone-map path (rul_embed_exec_tier2_1col) is not run here; it gives the plain path's
+#   bits on the whole-column lane shape, guarded by the Rust test v13_tier2_zonemap_plain_parity_tests.
 # - tolerance rows (golden/tier2/tolerance.txt, `<stem> <rel>`): the result of a listed program must be
 #   within <rel> relative error of <name>.bits (tolbits.py), instead of bit-identical. Used for Ln and Exp
 #   only (Rul's own routines, not glibc's); the exit code is still exact.
@@ -66,15 +64,4 @@ done
 echo "check_tier2: $same same, $nd different"
 echo "check_tier2 tolerance rows (within tol.txt, counted in same): $tolc"
 echo "check_tier2 zone vs plain (Rul): $zsame same, $zd different"
-zm=0
-zmd=0
-for z in "$G"/*.zonemap.bits; do
-  [ -f "$z" ] || continue
-  n=$(basename "$z" .zonemap.bits)
-  zm=$((zm + 1))
-  if [ ! -f "$G/$n.bits" ] || cmp -s "$z" "$G/$n.bits"; then
-    zmd=$((zmd + 1)); echo "ZONEMAP GOLDEN $n: does not differ from the oracle (stale or missing)"
-  fi
-done
-echo "check_tier2 zone-map goldens: $zm recorded divergences, $zmd stale"
-[ "$nd" = 0 ] && [ "$zd" = 0 ] && [ "$zmd" = 0 ]
+[ "$nd" = 0 ] && [ "$zd" = 0 ]
