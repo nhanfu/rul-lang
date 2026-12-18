@@ -1242,6 +1242,8 @@ struct ParsedRunArgs<'a> {
     file_arg: Option<&'a str>,
     has_user_args: bool,
     user_args: Vec<Vec<u8>>,
+    /// `--tier2-bits`: after the default dual run, also print the Tier 2 result bits.
+    tier2_bits: bool,
 }
 
 fn parse_run_args(args: &[String]) -> Result<ParsedRunArgs<'_>, String> {
@@ -1249,6 +1251,7 @@ fn parse_run_args(args: &[String]) -> Result<ParsedRunArgs<'_>, String> {
     let mut file_arg: Option<&str> = None;
     let mut has_user_args = false;
     let mut user_args: Vec<Vec<u8>> = Vec::new();
+    let mut tier2_bits = false;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -1275,6 +1278,9 @@ fn parse_run_args(args: &[String]) -> Result<ParsedRunArgs<'_>, String> {
                 }
                 mode = RunMode::DiffRo;
             }
+            "--tier2-bits" => {
+                tier2_bits = true;
+            }
             other if other.starts_with('-') => {
                 return Err(format!("unknown flag `{other}` for `rul run`"));
             }
@@ -1291,11 +1297,16 @@ fn parse_run_args(args: &[String]) -> Result<ParsedRunArgs<'_>, String> {
         i += 1;
     }
 
+    if tier2_bits && mode != RunMode::Default {
+        return Err("`--tier2-bits` applies only to the default `rul run` (not `--tier0` or `--diff-ro`)".to_owned());
+    }
+
     Ok(ParsedRunArgs {
         mode,
         file_arg,
         has_user_args,
         user_args,
+        tier2_bits,
     })
 }
 
@@ -1626,6 +1637,10 @@ fn cmd_run(args: &[String]) -> Result<ExitCode, String> {
         tier2.telemetry.intermediate_bytes_allocated,
         tier2.telemetry.reward_score
     );
+    // `--tier2-bits`: the exact f64 bits of the Tier 2 result (the `{:.6}` line above hides them).
+    if parsed.tier2_bits {
+        println!("[RUL RUN TIER2 BITS] 0x{:016x}", runtime_value_to_bits(&tier2.output));
+    }
     Ok(ExitCode::SUCCESS)
 }
 
