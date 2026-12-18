@@ -1,0 +1,786 @@
+# ---------------------------------------------------------------- autotune of a columnar program
+#
+# `rul autotune [file]` (cmd_autotune, autotune_schedule in src/engine.rs). The test-only cost model
+# RUL_TEST_COST_MODEL=Policy=ns,... is read first (read_autotune_cost_model; a malformed value is the
+# error `invalid cost model: ...` after the arenas are loaded). A structured program runs in the
+# autotune tool (its Tier 0 baseline, then the columnar refusal). A columnar one runs here: col_prep
+# (verify_program, validate_inputs, the arena data file), the Tier 0 baseline `tier2 <data> --tier0`,
+# then one Tier 2 run `tier2 <data> --interm` per schedule candidate (AutoL1Tile group 0, AutoL1Tile,
+# SimdStream and MultiCore group 1), each checked against the baseline (values_approx_equal: a
+# difference is ContractAssertionFailed at the output node, observed NaN). exec_ns is the time of the
+# tier2 process (measured around it, as `rul run` measures its Tier 2 telemetry: the Rust engine times
+# its tile loop in process, and MultiCore runs on one core here), or the cost model's value of the
+# policy (then tier2 runs once: its result does not depend on the schedule). The telemetry is
+# build_telemetry (bandwidth = bytes / seconds / 1e9, reward = bandwidth / (1 + intermediate bytes /
+# bytes)) in f64, and the winner is the first best reward (equal within f64::EPSILON: the smaller
+# exec_ns). `rul autotune --mcp-output <file>` (internal, for the MCP server's
+# rul_autotune_schedule) prints the WINNING_SCHEDULE .. OPTIMIZED_RUL part of tool_autotune_schedule
+# (src/mcp.rs) instead: the program text is the decompile tool on the image with every node's
+# schedule byte set to the winner.
+
+# cm_ws(b): 1 when byte b is white space for str::trim (ASCII: 9 .. 13 and space)
+Func rl::cm_ws  # (1)
+$sp = CmpEq %0 32
+$lo = CmpLt 8 %0
+$hi = CmpLt %0 14
+$tc = MaskAnd $lo $hi
+$w = MaskOr $sp $tc
+$r = Cast i64x1 $w
+End $r
+
+# cm_eq(pos, end, off, len): 1 when region 5 [pos, end) is the constant bytes [off, off+len)
+Func rl::cm_eq  # (4)
+local %k = 4
+$n = Sub %1 %0
+$same = CmpEq $n %3
+$diff = MaskNot $same
+If $diff
+  Return 0
+End
+Block
+Loop
+$go = CmpLt %k %3
+$st = MaskNot $go
+BrIf $st 1
+$ix = Add %0 %k
+$b = Call rl::u8at($ix)
+$cx = Add %2 %k
+$c = ConstDataLoad u8x1 0 $cx
+$ci = Cast $c
+$ne = CmpEq $b $ci
+$bad = MaskNot $ne
+If $bad
+  Return 0
+End
+%k = Add %k 1
+Br 0
+End
+End
+End 1
+
+# cm_esc(b): append byte b to the message as str Debug escapes it (ASCII only: \" \\ \t \r \n, other
+# control bytes as \u{..})
+Func rl::cm_esc  # (1)
+$q = CmpEq %0 34
+$bs = CmpEq %0 92
+$qb = MaskOr $q $bs
+If $qb
+  _ = Call rl::w_byte(92)
+  _ = Call rl::w_byte(%0)
+  Return 0
+End
+$t = CmpEq %0 9
+If $t
+  _ = Call rl::w_c(@"\\t")
+  Return 0
+End
+$r = CmpEq %0 13
+If $r
+  _ = Call rl::w_c(@"\\r")
+  Return 0
+End
+$n = CmpEq %0 10
+If $n
+  _ = Call rl::w_c(@"\\n")
+  Return 0
+End
+$ctl = CmpLt %0 32
+$del = CmpEq %0 127
+$cd = MaskOr $ctl $del
+If $cd
+  _ = Call rl::w_c(@"\\u{")
+  $h = ShrU %0 4
+  $hz = CmpEq $h 0
+  $hnz = MaskNot $hz
+  If $hnz
+    $hc = Call rl::cm_hex($h)
+    _ = Call rl::w_byte($hc)
+  End
+  $l = BitAnd %0 15
+  $lc = Call rl::cm_hex($l)
+  _ = Call rl::w_byte($lc)
+  _ = Call rl::w_byte(125)
+  Return 0
+End
+_ = Call rl::w_byte(%0)
+End 0
+
+# cm_hex(v): the lowercase hex digit of v (0 .. 15)
+Func rl::cm_hex  # (1)
+$d = CmpLt %0 10
+If $d
+  $c = Add %0 48
+  Return $c
+End
+$a = Add %0 87
+End $a
+
+# cm_bad(k, c): the error of a malformed entry [k, c) of region 5:
+# `invalid cost model: RUL_TEST_COST_MODEL: bad entry "<item>", want Policy=ns`
+Func rl::cm_bad  # (2)
+local %i = 2
+_ = Call rl::m_reset()
+_ = Call rl::w_c(@"invalid cost model: RUL_TEST_COST_MODEL: bad entry \"")
+%i = Add %0 0
+Block
+Loop
+$go = CmpLt %i %1
+$st = MaskNot $go
+BrIf $st 1
+$b = Call rl::u8at(%i)
+_ = Call rl::cm_esc($b)
+%i = Add %i 1
+Br 0
+End
+End
+_ = Call rl::w_c(@"\", want Policy=ns")
+_ = Call rl::fail()
+End 0
+
+# cm_item(k, c): one entry [k, c) of the model (split_once('='), trim, the policy name, a u64):
+# stores its ns in G_CMP + policy (the first entry of a policy wins, as `find` does); 0 good,
+# 2 malformed, 3 a value above i64::MAX (not ported)
+Func rl::cm_item  # (2)
+local %q = 2
+local %a = 3
+local %b = 4
+local %p = 5
+local %v = 6
+local %i = 7
+local %d = 8
+%q = Add %0 0
+Block
+Loop
+$qg = CmpLt %q %1
+$qs = MaskNot $qg
+BrIf $qs 1
+$qb = Call rl::u8at(%q)
+$qe = CmpEq $qb 61
+BrIf $qe 1
+%q = Add %q 1
+Br 0
+End
+End
+$noeq = CmpEq %q %1
+If $noeq
+  Return 2
+End
+# the name, trimmed
+%a = Add %0 0
+%b = Add %q 0
+Block
+Loop
+$ag = CmpLt %a %b
+$as = MaskNot $ag
+BrIf $as 1
+$ab = Call rl::u8at(%a)
+$aw = Call rl::cm_ws($ab)
+$anw = CmpEq $aw 0
+BrIf $anw 1
+%a = Add %a 1
+Br 0
+End
+End
+Block
+Loop
+$bg = CmpLt %a %b
+$bs = MaskNot $bg
+BrIf $bs 1
+$bl = Sub %b 1
+$bb = Call rl::u8at($bl)
+$bw = Call rl::cm_ws($bb)
+$bnw = CmpEq $bw 0
+BrIf $bnw 1
+%b = Sub %b 1
+Br 0
+End
+End
+%p = Add -1 0
+$p0 = Call rl::cm_eq(%a, %b, @"AutoL1Tile")
+$p1 = Call rl::cm_eq(%a, %b, @"SimdStream")
+$p2 = Call rl::cm_eq(%a, %b, @"MultiCore")
+$p3 = Call rl::cm_eq(%a, %b, @"GpuDma")
+$m0 = CmpEq $p0 1
+If $m0
+  %p = Add 0 0
+End
+$m1 = CmpEq $p1 1
+If $m1
+  %p = Add 1 0
+End
+$m2 = CmpEq $p2 1
+If $m2
+  %p = Add 2 0
+End
+$m3 = CmpEq $p3 1
+If $m3
+  %p = Add 3 0
+End
+$nop = CmpEq %p -1
+If $nop
+  Return 2
+End
+# the value, trimmed: an optional `+`, then one or more digits (u64::from_str)
+%a = Add %q 1
+%b = Add %1 0
+Block
+Loop
+$cg = CmpLt %a %b
+$cs = MaskNot $cg
+BrIf $cs 1
+$cb = Call rl::u8at(%a)
+$cw = Call rl::cm_ws($cb)
+$cnw = CmpEq $cw 0
+BrIf $cnw 1
+%a = Add %a 1
+Br 0
+End
+End
+Block
+Loop
+$dg = CmpLt %a %b
+$ds = MaskNot $dg
+BrIf $ds 1
+$dl = Sub %b 1
+$db = Call rl::u8at($dl)
+$dw = Call rl::cm_ws($db)
+$dnw = CmpEq $dw 0
+BrIf $dnw 1
+%b = Sub %b 1
+Br 0
+End
+End
+$hasp = CmpLt %a %b
+If $hasp
+  $pb = Call rl::u8at(%a)
+  $plus = CmpEq $pb 43
+  If $plus
+    %a = Add %a 1
+  End
+End
+$empty = CmpLt %a %b
+$emp = MaskNot $empty
+If $emp
+  Return 2
+End
+%v = Add 0 0
+%i = Add %a 0
+Block
+Loop
+$ig = CmpLt %i %b
+$is = MaskNot $ig
+BrIf $is 1
+$ib = Call rl::u8at(%i)
+%d = Sub $ib 48
+$dlo = CmpLt %d 0
+$dhi = CmpLt 9 %d
+$dbad = MaskOr $dlo $dhi
+If $dbad
+  Return 2
+End
+# v * 10 + d must stay at or below i64::MAX
+$lim0 = Sub 9223372036854775807 %d
+$lim = Div $lim0 10
+$ovf = CmpLt $lim %v
+If $ovf
+  Return 3
+End
+$v10 = Mul %v 10
+%v = Add $v10 %d
+%i = Add %i 1
+Br 0
+End
+End
+$slot = Add G_CMP %p
+$old = RegionLoad i64x1 2 $slot
+$first = CmpEq $old -1
+If $first
+  RegionStore i64x1 2 $slot %v
+End
+End 0
+
+# cm_parse(emit): read_autotune_cost_model from /proc/self/environ (the first RUL_TEST_COST_MODEL
+# entry, as getenv). Returns 0 when it is not set, 1 when it is good (G_CM = 1, G_CMP .. G_CMP+3),
+# 2 when it is malformed (emit == 1: the error, exit 1), 3 when it is not ported (bytes above 0x7f,
+# whose trim and Debug escape are Unicode in Rust, or a value above i64::MAX)
+Func rl::cm_parse  # (1)
+local %n = 1
+local %p = 2
+local %q = 3
+local %s = 4
+local %e = 5
+local %k = 6
+local %c = 7
+local %r = 8
+RegionStore i64x1 2 G_CM 0
+_ = Call rl::p_reset()
+_ = Call rl::p_c(@"/proc/self/environ")
+%n = Call rl::read_path()
+$nf = CmpLt %n 0
+If $nf
+  Return 0
+End
+%s = Add -1 0
+%p = Add 0 0
+Block
+Loop
+$pg = CmpLt %p %n
+$ps = MaskNot $pg
+$fd = CmpLt -1 %s
+$pe = MaskOr $ps $fd
+BrIf $pe 1
+%q = Add %p 0
+Block
+Loop
+$qg = CmpLt %q %n
+$qs = MaskNot $qg
+BrIf $qs 1
+$qb = Call rl::u8at(%q)
+$qz = CmpEq $qb 0
+BrIf $qz 1
+%q = Add %q 1
+Br 0
+End
+End
+$p20 = Add %p 20
+$long = CmpLt $p20 %q
+$long2 = CmpEq $p20 %q
+$lg = MaskOr $long $long2
+If $lg
+  $hit = Call rl::cm_eq(%p, $p20, @"RUL_TEST_COST_MODEL=")
+  $hy = CmpEq $hit 1
+  If $hy
+    %s = Add $p20 0
+    %e = Add %q 0
+  End
+End
+%p = Add %q 1
+Br 0
+End
+End
+$unset = CmpEq %s -1
+If $unset
+  Return 0
+End
+# non-ASCII bytes are not ported
+%k = Add %s 0
+Block
+Loop
+$kg = CmpLt %k %e
+$ks = MaskNot $kg
+BrIf $ks 1
+$kb = Call rl::u8at(%k)
+$hi = CmpLt 127 $kb
+If $hi
+  Return 3
+End
+%k = Add %k 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_CMP -1
+$c1 = Add G_CMP 1
+RegionStore i64x1 2 $c1 -1
+$c2 = Add G_CMP 2
+RegionStore i64x1 2 $c2 -1
+$c3 = Add G_CMP 3
+RegionStore i64x1 2 $c3 -1
+# the entries, split on `,`
+%k = Add %s 0
+Block
+Loop
+%c = Add %k 0
+Block
+Loop
+$cg = CmpLt %c %e
+$cs = MaskNot $cg
+BrIf $cs 1
+$cb = Call rl::u8at(%c)
+$cc = CmpEq $cb 44
+BrIf $cc 1
+%c = Add %c 1
+Br 0
+End
+End
+%r = Call rl::cm_item(%k, %c)
+$r3 = CmpEq %r 3
+If $r3
+  Return 3
+End
+$r2 = CmpEq %r 2
+$em = CmpEq %0 1
+$bad = MaskAnd $r2 $em
+If $bad
+  _ = Call rl::cm_bad(%k, %c)
+End
+If $r2
+  Return 2
+End
+$last = CmpEq %c %e
+BrIf $last 1
+%k = Add %c 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_CM 1
+End 1
+
+# at_cm(): the cost model before the autotune runs: not ported (exit 2), or malformed (the arenas
+# are loaded first, as cmd_autotune does, then the error)
+Func rl::at_cm  # (0)
+$r = Call rl::cm_parse(0)
+$r3 = CmpEq $r 3
+If $r3
+  _ = Call rl::to(2)
+  _ = Call rl::puts(@"rul-selfhost: NOT PORTED: RUL_TEST_COST_MODEL with a byte above 0x7f or a value above i64::MAX\n")
+  _ = Call rl::done(2)
+End
+$r2 = CmpEq $r 2
+If $r2
+  $e = RegionLoad i64x1 2 G_E
+  $t = RegionLoad i64x1 2 G_TMPI
+  RegionStore i64x1 2 G_IMG $t
+  RegionStore i64x1 2 G_FILE $e
+  _ = Call rl::run_facts()
+  _ = Call rl::load_arenas()
+  _ = Call rl::cm_parse(1)
+End
+End 0
+
+# at_pol(k): the policy of candidate k (0, 0, 1, 2: AutoL1Tile, AutoL1Tile, SimdStream, MultiCore)
+Func rl::at_pol  # (1)
+$two = CmpEq %0 2
+If $two
+  Return 1
+End
+$three = CmpEq %0 3
+If $three
+  Return 2
+End
+End 0
+
+# at_name(p): append the Debug name of policy p
+Func rl::at_name  # (1)
+$p0 = CmpEq %0 0
+If $p0
+  _ = Call rl::puts(@"AutoL1Tile")
+  Return 0
+End
+$p1 = CmpEq %0 1
+If $p1
+  _ = Call rl::puts(@"SimdStream")
+  Return 0
+End
+_ = Call rl::puts(@"MultiCore")
+End 0
+
+# at_fg(k): the fusion group of candidate k (0 for the first, 1 for the others)
+Func rl::at_fg  # (1)
+$z = CmpEq %0 0
+If $z
+  Return 0
+End
+End 1
+
+# at_tel(k): build_telemetry of candidate k (its exec_ns in G_ATNS + k): the bandwidth and the reward
+# bits in G_ATBW + k and G_ATRW + k
+Func rl::at_tel  # (1)
+local %ns = 1
+local %bm = 2
+$nso = Add G_ATNS %0
+%ns = RegionLoad i64x1 2 $nso
+$z = CmpLt %ns 1
+If $z
+  %ns = Add 1 0
+End
+$el = RegionLoad i64x1 2 G_AREL
+$elf = Call rl::fcast($el)
+$by = Call rl::fmul($elf, 4620693217682128896)
+$nsf = Call rl::fcast(%ns)
+$sec = Call rl::fmul($nsf, F64_1EM9)
+$q = Call rl::fdiv($by, $sec)
+$bw = Call rl::fdiv($q, 4741671816366391296)
+$small = CmpLt $by F64_ONE
+%bm = Add $by 0
+If $small
+  %bm = Add F64_ONE 0
+End
+$im = RegionLoad i64x1 2 G_ATIM
+$imf = Call rl::fcast($im)
+$ratio = Call rl::fdiv($imf, %bm)
+$pen = Call rl::fadd(F64_ONE, $ratio)
+$rw = Call rl::fdiv($bw, $pen)
+$bwo = Add G_ATBW %0
+RegionStore i64x1 2 $bwo $bw
+$rwo = Add G_ATRW %0
+RegionStore i64x1 2 $rwo $rw
+End 0
+
+# at_better(k, best): 1 when candidate k beats the best so far (reward greater, or equal within
+# f64::EPSILON and exec_ns smaller); the rewards are non-negative, so their bits order like them
+Func rl::at_better  # (2)
+$none = CmpEq %1 -1
+If $none
+  Return 1
+End
+$ro = Add G_ATRW %0
+$r = RegionLoad i64x1 2 $ro
+$po = Add G_ATRW %1
+$p = RegionLoad i64x1 2 $po
+$gt = CmpLt $p $r
+If $gt
+  Return 1
+End
+$d0 = Call rl::fsub($r, $p)
+$d = BitAnd $d0 F64_ABS
+$close = CmpLt $d 4372995238176751617
+$no = Add G_ATNS %0
+$n = RegionLoad i64x1 2 $no
+$pno = Add G_ATNS %1
+$pn = RegionLoad i64x1 2 $pno
+$faster = CmpLt $n $pn
+$b = MaskAnd $close $faster
+$bi = Cast i64x1 $b
+End $bi
+
+# at_aeq(a, b): values_approx_equal of two scalar f64 bit patterns: a NaN or an infinity is never
+# equal (x - y is not finite); else scalars_equivalent_f64
+Func rl::at_aeq  # (2)
+$am = BitAnd %0 F64_ABS
+$bm = BitAnd %1 F64_ABS
+$ai = CmpLt $am F64_INF
+$bi = CmpLt $bm F64_INF
+$fin = MaskAnd $ai $bi
+$nf = MaskNot $fin
+If $nf
+  Return 0
+End
+$e = Call rl::feq(%0, %1)
+End $e
+
+# at_rul(): `--mcp-output`: the image with every node's schedule byte set to the winner
+# (<tmp>/at.rl), printed by the decompile tool (program_to_rul)
+Func rl::at_rul  # (0)
+local %i = 0
+local %n = 1
+local %fd = 2
+%n = Call rl::readimg()
+$na = Call rl::u32at(24)
+$np = Call rl::u32at(28)
+$nn = Call rl::u32at(32)
+$a16 = Shl $na 4
+$p16 = Shl $np 4
+$n0 = Add 64 $a16
+$nodes = Add $n0 $p16
+$b = RegionLoad i64x1 2 G_ATB
+$pol = Call rl::at_pol($b)
+$fg = Call rl::at_fg($b)
+$fg4 = Shl $fg 4
+$sv = BitOr $fg4 $pol
+$sb = Cast u8x1 $sv
+Block
+Loop
+$go = CmpLt %i $nn
+$st = MaskNot $go
+BrIf $st 1
+$r16 = Shl %i 4
+$r0 = Add $nodes $r16
+$r2 = Add $r0 2
+RegionStore u8x1 5 $r2 $sb
+%i = Add %i 1
+Br 0
+End
+End
+_ = Call rl::p_tmp(@"at.rl")
+%fd = Call rl::open_path(577, 420)
+$bad = CmpLt %fd 0
+If $bad
+  _ = Call rl::to(2)
+  _ = Call rl::puts(@"rul-selfhost: autotune: cannot write the tuned image\n")
+  _ = Call rl::done(2)
+End
+_ = SysWrite %fd 5 0 %n
+_ = SysClose %fd
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"exec")
+_ = Call rl::c_tool(@"decompile")
+_ = Call rl::c_const(@" <")
+_ = Call rl::c_tmp(@"at.rl")
+_ = Call rl::c_const(@" >")
+_ = Call rl::c_tmp(@"t.out")
+_ = Call rl::c_const(@" 2>")
+_ = Call rl::c_tmp(@"t.err")
+$rc = Call rl::c_run()
+_ = Call rl::tool_ok($rc)
+_ = Call rl::flush()
+_ = Call rl::cat_tmp(@"t.out", 1)
+End 0
+
+# autotune_col(): `rul autotune` of the loaded columnar image (see the top of this file)
+Func rl::autotune_col  # (0)
+local %t0 = 0
+local %k = 1
+local %b = 2
+local %best = 3
+local %ns = 4
+local %s = 5
+_ = Call rl::col_prep(@"autotune")
+%t0 = Call rl::tier2(1)
+$cm = RegionLoad i64x1 2 G_CM
+%best = Add -1 0
+Block
+Loop
+$go = CmpLt %k 4
+$st = MaskNot $go
+BrIf $st 1
+$k0 = CmpEq %k 0
+$nm = CmpEq $cm 0
+$run = MaskOr $k0 $nm
+If $run
+  $ta = Call rl::now()
+  %b = Call rl::tier2(0)
+  $tz = Call rl::now()
+  %ns = Sub $tz $ta
+  $im = RegionLoad i64x1 2 G_INTERM
+  RegionStore i64x1 2 G_ATIM $im
+  $eq = Call rl::at_aeq(%t0, %b)
+  $ne = CmpEq $eq 0
+  If $ne
+    _ = Call rl::m_reset()
+    _ = Call rl::w_c(@"contract assertion failed at node #")
+    _ = Call rl::flush()
+    $on = Call rl::u32at(36)
+    _ = Call rl::dec($on)
+    _ = Call rl::puts(@": observed NaN")
+    _ = Call rl::m_take()
+    _ = Call rl::fail()
+  End
+End
+$hm = CmpEq $cm 1
+If $hm
+  $pol = Call rl::at_pol(%k)
+  $so = Add G_CMP $pol
+  %ns = RegionLoad i64x1 2 $so
+  $miss = CmpEq %ns -1
+  If $miss
+    _ = Call rl::m_reset()
+    _ = Call rl::w_c(@"invalid cost model: RUL_TEST_COST_MODEL: no entry for ")
+    _ = Call rl::flush()
+    _ = Call rl::at_name($pol)
+    _ = Call rl::m_take()
+    _ = Call rl::fail()
+  End
+End
+$nso = Add G_ATNS %k
+RegionStore i64x1 2 $nso %ns
+_ = Call rl::at_tel(%k)
+$bt = Call rl::at_better(%k, %best)
+$by = CmpEq $bt 1
+If $by
+  %best = Add %k 0
+End
+%k = Add %k 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_ATB %best
+_ = Call rl::flush()
+$mo = RegionLoad i64x1 2 G_ATM
+$mcp = CmpEq $mo 1
+$bp = Call rl::at_pol(%best)
+$bg = Call rl::at_fg(%best)
+$bno = Add G_ATNS %best
+$bn = RegionLoad i64x1 2 $bno
+$bbo = Add G_ATBW %best
+$bb = RegionLoad i64x1 2 $bbo
+$bro = Add G_ATRW %best
+$br = RegionLoad i64x1 2 $bro
+$ia = RegionLoad i64x1 2 G_ATIM
+If $mcp
+  _ = Call rl::puts(@"WINNING_SCHEDULE: policy=")
+  _ = Call rl::at_name($bp)
+  _ = Call rl::puts(@" fusion_group=")
+  _ = Call rl::dec($bg)
+  _ = Call rl::puts(@"\nWINNING_TELEMETRY: exec_ns=")
+  _ = Call rl::dec($bn)
+  _ = Call rl::puts(@" alloc_bytes=")
+  _ = Call rl::dec($ia)
+  _ = Call rl::puts(@" reward=")
+  _ = Call rl::fmtd($br, 3)
+  _ = Call rl::puts(@"\nCANDIDATES:\n")
+  %k = Add 0 0
+  Block
+  Loop
+  $mg = CmpLt %k 4
+  $ms = MaskNot $mg
+  BrIf $ms 1
+  $mp = Call rl::at_pol(%k)
+  $mf = Call rl::at_fg(%k)
+  $mno = Add G_ATNS %k
+  $mn = RegionLoad i64x1 2 $mno
+  $mro = Add G_ATRW %k
+  $mr = RegionLoad i64x1 2 $mro
+  _ = Call rl::puts(@"  - policy=")
+  _ = Call rl::at_name($mp)
+  _ = Call rl::puts(@" fg=")
+  _ = Call rl::dec($mf)
+  _ = Call rl::puts(@" exec_ns=")
+  _ = Call rl::dec($mn)
+  _ = Call rl::puts(@" alloc_bytes=")
+  _ = Call rl::dec($ia)
+  _ = Call rl::puts(@" reward=")
+  _ = Call rl::fmtd($mr, 3)
+  _ = Call rl::putc(10)
+  %k = Add %k 1
+  Br 0
+  End
+  End
+  _ = Call rl::puts(@"--- OPTIMIZED_RUL ---\n")
+  _ = Call rl::at_rul()
+  _ = Call rl::done(0)
+End
+_ = Call rl::puts(@"[RUL AUTOTUNE OK] BestPolicy=")
+_ = Call rl::at_name($bp)
+_ = Call rl::puts(@" (group=")
+_ = Call rl::dec($bg)
+_ = Call rl::puts(@") | ExecNs=")
+_ = Call rl::dec($bn)
+_ = Call rl::puts(@" | Bandwidth=")
+_ = Call rl::fmtd($bb, 2)
+_ = Call rl::puts(@" GB/s | RewardScore=")
+_ = Call rl::fmtd($br, 2)
+_ = Call rl::putc(10)
+%k = Add 0 0
+Block
+Loop
+$cg = CmpLt %k 4
+$cs = MaskNot $cg
+BrIf $cs 1
+$cp = Call rl::at_pol(%k)
+$cno = Add G_ATNS %k
+$cn = RegionLoad i64x1 2 $cno
+$cbo = Add G_ATBW %k
+$cb = RegionLoad i64x1 2 $cbo
+$cro = Add G_ATRW %k
+$cr = RegionLoad i64x1 2 $cro
+_ = Call rl::puts(@"  - Policy=")
+%s = Call rl::tr_mark()
+_ = Call rl::at_name($cp)
+_ = Call rl::tr_left(%s, 12)
+_ = Call rl::puts(@" | ExecNs=")
+%s = Call rl::tr_mark()
+_ = Call rl::dec($cn)
+_ = Call rl::tr_left(%s, 8)
+_ = Call rl::puts(@" | BW=")
+%s = Call rl::tr_mark()
+_ = Call rl::fmtd($cb, 2)
+_ = Call rl::tr_right(%s, 6)
+_ = Call rl::puts(@" GB/s | Reward=")
+_ = Call rl::fmtd($cr, 2)
+_ = Call rl::putc(10)
+%k = Add %k 1
+Br 0
+End
+End
+_ = Call rl::done(0)
+End 0

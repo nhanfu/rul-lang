@@ -76,32 +76,49 @@ check_trace() {
   [ "$diff" -eq 0 ]
 }
 
-# autotune: the Rust error of every image (structured program, Tier 0 error, SysExit) is compared with
-# golden/tools/autotune. A successful oracle run is timed (golden <name>.timed): its candidate list and
-# timings come from the Tier 2 engine, which the Rul tool does not port, so it is not compared.
+# autotune: `rul autotune <image>` of the Rul driver (selfhost/build/rul: the autotune tool for a
+# structured program, the driver's Tier 2 search for a columnar one, cli/8_sauto.rul), each image in an
+# empty directory, as the goldens were made. An error (structured program, Tier 0 error, SysExit) is
+# compared whole with golden/tools/autotune. A successful oracle run is timed (golden <name>.timed):
+# stderr, the exit code and the candidate policies (<name>.candidates) compare; the candidate lines must
+# have the oracle's layout and the best line must name a candidate with the best printed reward. The same image is then run
+# under the test cost model (RUL_TEST_COST_MODEL=AutoL1Tile=400,SimdStream=100,MultiCore=900), which
+# fixes every ExecNs and the winner (SimdStream, group 1: one intermediate size for all candidates).
 check_autotune() {
-  build_tool autotune || return 1
+  [ -x "$S/build/rul" ] || { echo "check_tools: no $S/build/rul (run selfhost/bootstrap.sh first)"; return 1; }
   T=$G/autotune
   log=$W/autotune.log
   : > "$log"
   mkdir -p "$W/run"
   corpus | while read -r name; do
     img=$(image "$name")
-    (cd "$W/run" && "$W/tool-autotune" < "$img" > "$W/a.out" 2> "$W/a.err"; echo $? > "$W/a.exit")
-    if [ "$(cat "$W/a.exit")" = 2 ] && { grep -q '^NOT PORTED' "$W/a.err" || grep -q '^ERR unsupported opcode' "$W/a.err"; }; then
-      if [ -f "$T/$name.timed" ]; then
-        why="timed run: candidate list and timings need Tier 2 (WP-runtime)"
-      else
-        why=$(head -1 "$W/a.err" | cut -c1-70)
-      fi
-      echo "notport $name|$why" >> "$log"
+    (cd "$W/run" && env -u RUL_TEST_COST_MODEL "$S/build/rul" autotune "$img" > "$W/a.out" 2> "$W/a.err" < /dev/null; echo $? > "$W/a.exit")
+    if [ "$(cat "$W/a.exit")" = 2 ] && grep -q '^rul-selfhost: ' "$W/a.err"; then
+      echo "notport $name|$(grep '^rul-selfhost: ' "$W/a.err" | head -1 | cut -c15-84)" >> "$log"
       continue
     fi
     ok=1
-    [ -f "$T/$name.timed" ] && ok=0
-    cmp -s "$W/a.out" "$T/$name.out" || ok=0
     cmp -s "$W/a.err" "$T/$name.err" || ok=0
     cmp -s "$W/a.exit" "$T/$name.exit" || ok=0
+    if [ -f "$T/$name.timed" ]; then
+      sed -n 's/^  - Policy=\([A-Za-z0-9]*\).*/\1/p' "$W/a.out" > "$W/a.cand"
+      cmp -s "$W/a.cand" "$T/$name.candidates" || ok=0
+      awk '
+        NR == 1 { if ($0 !~ /^\[RUL AUTOTUNE OK\] BestPolicy=[A-Za-z0-9]+ \(group=[01]\) \| ExecNs=[0-9]+ \| Bandwidth=[0-9]+\.[0-9][0-9] GB\/s \| RewardScore=[0-9]+\.[0-9][0-9]$/) bad = 1
+                  split($0, h, /BestPolicy=| \(group=|\) \| ExecNs=| \| Bandwidth=| GB\/s \| RewardScore=/); next }
+        { if ($0 !~ /^  - Policy=[A-Za-z0-9]+ +\| ExecNs=[0-9]+ +\| BW= *[0-9]+\.[0-9][0-9] GB\/s \| Reward=[0-9]+\.[0-9][0-9]$/) bad = 1
+          n++; split($0, c, /Policy=| +\| ExecNs=| +\| BW= *| GB\/s \| Reward=/)
+          g = (n == 1) ? 0 : 1
+          if (n == 1 || c[5] + 0 > best + 0) best = c[5]
+          if (h[2] == c[2] && h[3] == g && h[4] == c[3]) { hit = 1; hr = c[5] } }
+        END { if (bad || n != 4 || !hit || hr != best || h[6] != best) exit 1 }' "$W/a.out" || ok=0
+      (cd "$W/run" && RUL_TEST_COST_MODEL=AutoL1Tile=400,SimdStream=100,MultiCore=900 "$S/build/rul" autotune "$img" > "$W/m.out" 2> "$W/m.err" < /dev/null) || ok=0
+      head -1 "$W/m.out" | grep -q '^\[RUL AUTOTUNE OK\] BestPolicy=SimdStream (group=1) | ExecNs=100 |' || ok=0
+      [ "$(sed -n 's/^  - Policy=[A-Za-z0-9]* *| ExecNs=\([0-9]*\) .*/\1/p' "$W/m.out" | tr '\n' ' ')" = "400 400 100 900 " ] || ok=0
+      cmp -s "$W/m.err" "$T/$name.err" || ok=0
+    else
+      cmp -s "$W/a.out" "$T/$name.out" || ok=0
+    fi
     if [ $ok = 1 ]; then echo "same $name" >> "$log"; else echo "DIFF $name" >> "$log"; fi
   done
   same=$(grep -c '^same ' "$log")
