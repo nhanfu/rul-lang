@@ -18,7 +18,7 @@ the f64 result bits as 16 hex digits and a newline (the `.bits` goldens).
 | 4 | tile fusion: every column node is evaluated per 1024-element tile into tile registers (region 5) before the next tile; ArenaZoneMap tile skip (zone maps built from the data, region 8) | done |
 
 Not covered (exit 2 when live, `ERR unsupported opcode <op> at node <index>`): `Sqrt`,
-`Ln`, `Exp`, `Fma`, `FilterCompact`, `Gather`, `ReduceMax`, `ReduceMin`,
+`Ln`, `Exp`, `Fma`, `FilterCompact`, `Gather`,
 `ArenaSlice`, `ArenaMutate`, `AssertContract`, multi-core. Ln and Exp are the README stage 3 items of
 the older plan; they are not in this track.
 

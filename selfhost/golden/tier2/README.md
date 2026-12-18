@@ -54,6 +54,10 @@ Each case is a name, the arena lengths, and what it checks. All are checked by `
 | `t2_zone_two_8191` | 2 | Two reductions: a tile is skipped only when both guards are false (2 tiles). |
 | `t2_unary_1025` | 2 (1025) | Abs, Floor, Ceil on columns (mixed signs), Sub, Add, ReduceSum. |
 | `t2_unary_post_2053` | 2 (2053) | Floor, Abs, Ceil on columns, and Abs, Floor after the reductions (post-reduce scalars). |
+| `t2_rminmax_2053` | 2 (2053) | ReduceMax of a product column and ReduceMin of a column, Sub after both (fold in tile order). |
+| `t2_rminmax_zone_8191` | 2 (8191) | ReduceMax and ReduceMin of SelectZero guards (clustered tiles): the tile skip with max(acc, 0) and min(acc, 0). |
+| `t2_rmax_zero_1025` | 1 (1025) | ReduceMax with a NaN, +0.0 in tile 0 and -0.0 in tile 1: the result is -0.0 (Rust acc.max(x) returns x on a tie of zeros). |
+| `t2_rmin_zero_1025` | 1 (1025) | ReduceMin with a NaN, -0.0 in tile 0 and +0.0 in tile 1: the result is +0.0. |
 
 Multi-arena cases: the arenas are back to back in `arena/<name>.bin`; for the oracle, `make_bits.py` writes
 one `data/arena_<k>.bin` per declared arena.
@@ -71,5 +75,5 @@ executor's output.
 
 ## Not covered yet
 
-- Ln, Exp, Sqrt, Fma, Gather, FilterCompact, ReduceMax, ReduceMin, ArenaSlice,
-  ArenaMutate, AssertContract, and multi-core (D-T3). A live node of these is exit 2 in the executor.
+- Ln, Exp, Sqrt, Fma, Gather, FilterCompact, ArenaSlice, ArenaMutate, AssertContract, and
+  multi-core (D-T3). A live node of these is exit 2 in the executor.

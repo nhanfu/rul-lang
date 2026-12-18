@@ -238,6 +238,51 @@ def cases():
         "node $sel = SelectZero f64x8 a=$m b=$p",
         "node $s = ReduceSum f64x1 a=$sel",
         "output $s"]))
+    # ReduceMax and ReduceMin: the accumulator is folded element by element in tile order (Rust
+    # acc.max(x), acc.min(x)), not with the 8-lane tree of ReduceSum
+    n = 2053
+    c["t2_rminmax_2053"] = ([n, n], [column(n, 151), column(n, 157)], program([n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $p = Mul f64x8 a=$a b=$b",
+        "node $rmax = ReduceMax f64x1 a=$p",
+        "node $rmin = ReduceMin f64x1 a=$a",
+        "node $o = Sub f64x1 a=$rmax b=$rmin",
+        "output $o"]))
+    n = 8191
+    c["t2_rminmax_zone_8191"] = ([n, n], [clustered(n, 163, {1, 4, 7}), clustered(n, 167, {0, 2, 5})], program([n, n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $b = ArenaInput f64x8 a=1",
+        "node $t = ConstF64 f64x1 const=100.0",
+        "node $u = ConstF64 f64x1 const=-100.0",
+        "node $m1 = CmpGt maskx8 a=$a b=$t",
+        "node $m2 = CmpLt maskx8 a=$b b=$u",
+        "node $s1 = SelectZero f64x8 a=$m1 b=$a",
+        "node $s2 = SelectZero f64x8 a=$m2 b=$b",
+        "node $rmax = ReduceMax f64x1 a=$s1",
+        "node $rmin = ReduceMin f64x1 a=$s2",
+        "node $o = Add f64x1 a=$rmax b=$rmin",
+        "output $o"]))
+    # signed zeros and a NaN in the input: NaN is ignored by max and min; the sign of a zero result
+    # depends on the order of the elements (the output is the reduction itself)
+    n = 1025
+    base = column(n, 173)
+    neg = [-(abs(v) + 0.5) for v in base]
+    neg[2] = 0.0
+    neg[1024] = -0.0
+    neg[500] = float("nan")
+    pos = [abs(v) + 0.5 for v in base]
+    pos[2] = -0.0
+    pos[1024] = 0.0
+    pos[500] = float("nan")
+    c["t2_rmax_zero_1025"] = ([n], [neg], program([n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $r = ReduceMax f64x1 a=$a",
+        "output $r"]))
+    c["t2_rmin_zero_1025"] = ([n], [pos], program([n], [
+        "node $a = ArenaInput f64x8 a=0",
+        "node $r = ReduceMin f64x1 a=$a",
+        "output $r"]))
     # unary math (Abs, Floor, Ceil): on columns, and after the reductions (post-reduce scalars)
     n = 1025
     c["t2_unary_1025"] = ([n, n], [column(n, 131), column(n, 137)], program([n, n], [
