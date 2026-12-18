@@ -12,12 +12,17 @@ W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 [ -x "$RULC" ] || { echo "check_mcp: no $RULC (run selfhost/bootstrap.sh first)"; exit 2; }
 "$RULC" "$S/mcp/mcp.rul" "$W/mcp" || { echo "check_mcp: mcp.rul does not compile"; exit 1; }
+# the tools that check or assemble a program run the sibling `rul` driver and `asm`
+ln -s "$S/build/rul" "$W/rul"
+ln -s "$S/build/asm" "$W/asm"
+# timings differ from run to run: the goldens hold 0 (see golden/mcp/regen.sh)
+norm() { sed -E 's/(\\"(assemble|verify)_ns\\":)[0-9]+/\10/g'; }
 
 same=0
 diff=0
 run_case() { # name input-file
-  "$W/mcp" < "$2" > "$W/out.txt" 2>/dev/null
-  code=$?
+  { "$W/mcp" < "$2" 2>/dev/null; echo $? > "$W/code"; } | norm > "$W/out.txt"
+  code=$(sed -n 1p "$W/code")
   if [ "$code" -eq 0 ] && cmp -s "$W/out.txt" "$G/$1.out"; then
     same=$((same + 1))
   else

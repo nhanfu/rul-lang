@@ -351,7 +351,7 @@ stdout: `SysWrite(1, ...)` plus `\n`, looping on partial writes (**UNKNOWN** whe
 
 | ID | Question | Why it matters |
 |---|---|---|
-| D-1 | **DECIDED (owner): allowed.** Spawn only a fixed allowlist (`gh`, `git`, `rul`), never through a shell; argv is an array. | How does Rul spawn processes (gh, git, native binaries)? | T7, T9 run, T12 submit |
+| D-1 | **DECIDED (owner): allowed.** Spawn only a fixed allowlist (`gh`, `git`, `rul`), never through a shell; argv is an array. The MCP server runs `rul` and `asm` by full path from its own directory (readlink of /proc/self/exe), with execv: `asm` is part of the `rul` toolchain, which runs it the same way. | How does Rul spawn processes (gh, git, native binaries)? | T7, T9 run, T12 submit |
 | D-2 | **DECIDED (owner delegated to the implementer): confine.** Every path argument (`rl_path`, `output_rl_path`, `output_path`, `header_path`, `project_dir`) is canonicalized and must stay inside `project_dir`. A failing test comes first. | Current code is inconsistent (4.4). A confining change needs a failing test first. |
 | D-3 | Port the JSON scanner exactly, or use `json_tape`? | Every tool's argument handling |
 | D-4 | Canonicalize without `realpath`/`readlink`? | Confinement (G-1) |
@@ -369,13 +369,14 @@ stdout: `SysWrite(1, ...)` plus `\n`, looping on partial writes (**UNKNOWN** whe
 Each step: failing golden or check first, then code (PLAN test rules). Oracle: the Rust `rul-mcp` binary
 on the same input (a regen script may use Rust, as `selfhost/golden/regen.sh` may).
 
-Status per step (`selfhost/mcp/check_mcp.sh`: 82 same, 0 different):
+Status per step (`selfhost/mcp/check_mcp.sh`: 84 same, 0 different):
 
 - Step 0, **partial.** Inputs `selfhost/tests/wp-mcp/*.in` (67 inputs, plus the generated oversize line from
   `oversize.sh`); goldens `selfhost/golden/mcp/*.out` from `selfhost/golden/mcp/regen.sh` (Rust oracle), for every
   method and error that steps 1-3, T1 and T11 cover: `res_read`/`res_all` (all 19 URIs), `prompts_get`/`prompts_ws`
   (goal trimming with every Unicode White_Space character), `t1_opcodes` (all 105 opcodes), `t1_stdlib` (16 modules),
-  `t1_misc`, `t1_fuzz` (generated arguments). Not recorded yet: `rul_source` tool calls (T2 and later).
+  `t1_misc`, `t1_fuzz` (generated arguments), `t3_basic` and `t3_redact` (T3 `rul_source` calls). The
+  goldens hold 0 for `assemble_ns` and `verify_ns`; regen.sh and check_mcp.sh normalize both the same way.
   Escape cases are in `selfhost/tests/wp-mcp` (`adv_*escape*`, `esc_fuzz*`).
 - Step 1, **done.** stdio loop: whole stdin in region 0, lines split on `\n`, trim, 1 MiB check on the trimmed
   line (`-32600`, id null), blank lines skipped, notifications silent, output buffered and flushed. Errors
@@ -396,6 +397,15 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 82 same, 0 different):
   lowercase substring), stdlib module (exact after trim, optional verbatim source), topic (trim, lowercase,
   aliases, card slices as `slice_card_section`), sections joined by `\n---\n\n`; `include_source` is checked
   first (`extract_json_bool_field`, delimiters include Unicode White_Space). Code: `selfhost/mcp/src/c_t1.rul`.
+- Step 6, **partial.** T3 done (`selfhost/mcp/src/e_t3.rul`): the server does not link the assembler and
+  verifier; it runs the sibling toolchain binaries (D-1 below) in a private directory `/tmp/rul-mcp-<pid>`
+  (mode 0700, files O_EXCL 0600, removed after each call; `src/d_proc.rul`). `rul check --json [--module|
+  --shared] T/s.rul` gives the verdict and the diagnostic; on success `asm < T/s.rul` gives the .rl size and
+  `assemble_ns` (the time of that run); on a verify error `asm --lines` (new: the 1-based source line of each
+  node, as `assemble_rul_with_node_lines`) gives the snippet line of the failing node. An assemble error is
+  decoded, redacted with the `redact_rul_reproducer` code of report-issue (copied by gen.py from
+  `selfhost/issue/parts/62_redact.rul`) and escaped again; `extract_line_snippet` is ported in full (PEM
+  state, 1024-char scan, 160-char clip). `rul_path` (needs D-2) is refused with exit 4. T2 and later: not started.
 
 ## 12. Decisions and divergences recorded while porting (track m8b-mcp)
 
@@ -415,6 +425,8 @@ covers each one:
 
 1. (Closed: escapes in strings are decoded as in Rust.)
 2. A `tools/call` name of a tool that is not ported yet: Rust runs the tool; Rul refuses with exit 4.
+   T3 with `rul_path`, or a toolchain run that fails (no sibling `rul`/`asm`, a crash, output that is not
+   one JSON object), is refused the same way.
    A name that is no tool gets `Unknown Rul MCP tool: <name>` as in Rust (golden `tool_unknown`).
 3. Input size: Rul pre-fills region 0 with all of stdin (cap 256 MiB) and then checks each trimmed line
    against 1 MiB. Rust checks each line as it is read. Lines up to 1 MiB behave the same (`oversize` golden).

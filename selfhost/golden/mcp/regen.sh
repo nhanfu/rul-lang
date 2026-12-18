@@ -9,10 +9,13 @@ G=$(cd "$(dirname "$0")" && pwd)
 S=$(cd "$G/../.." && pwd)
 RUL_MCP=${RUL_MCP:-$S/../target/release/rul-mcp}
 [ -x "$RUL_MCP" ] || { echo "regen: no Rust oracle at $RUL_MCP (set RUL_MCP=)"; exit 2; }
+# timings differ from run to run: the goldens hold 0 (check_mcp.sh normalizes the same way)
+norm() { sed -E 's/(\\"(assemble|verify)_ns\\":)[0-9]+/\10/g'; }
 rm -f "$G"/*.out
 for f in "$S"/tests/wp-mcp/*.in; do
   name=$(basename "$f" .in)
-  "$RUL_MCP" < "$f" > "$G/$name.out" || { echo "FAIL $name"; exit 1; }
+  "$RUL_MCP" < "$f" > "$G/$name.raw" || { echo "FAIL $name"; exit 1; }
+  norm < "$G/$name.raw" > "$G/$name.out" && rm -f "$G/$name.raw"
 done
 "$S/tests/wp-mcp/oversize.sh" | "$RUL_MCP" > "$G/oversize.out" || { echo "FAIL oversize"; exit 1; }
 echo "mcp: $(find "$G" -name '*.out' | wc -l) goldens"

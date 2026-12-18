@@ -2,7 +2,7 @@
 """Builds selfhost/mcp/mcp.rul from selfhost/mcp/src/*.rul (in name order) and the oracle goldens in
 selfhost/golden/mcp (static JSON results of initialize, ping, tools/list, resources/list,
 resources/templates/list, prompts/list). Each Func in code.rul is preceded by a line
-`#! mcp::NAME ARITY SLOTS` (SLOTS: `none` or `all` = regions 0,1,2). The generator writes the
+`#! mcp::NAME ARITY SLOTS` (SLOTS: `none` or `all` = regions 0..4). The generator writes the
 header (regions, exports, func_sig proofs, frame effects), the named data segment, then the code.
 The output is checked in; check_mcp.sh does not run this script."""
 import os
@@ -18,15 +18,38 @@ HEADER = """# selfhost/mcp/mcp.rul: the MCP server (JSON-RPC 2.0, newline-delimi
 #
 # Regions: slot 0 = stdin (u8:input, pre-filled by the runtime), slot 1 = stdout buffer (64 KiB),
 # slot 2 = globals ([0] = bytes used in the stdout buffer, [1] heap top, [2]/[3] last decoded string),
-# slot 3 = heap (decoded JSON strings and tool text; reset for each request).
+# slot 3 = heap (decoded JSON strings and tool text; reset for each request), slot 4 = scratch for
+# the child processes of the tools that run the toolchain (argument strings, file paths; d_proc.rul).
 # Data segment 0 also embeds the ISA card, the stdlib sources and catalog, the diagnostics guide, the
 # 105 opcode docs and the prompt text (rul_isa_reference, resources/read, prompts/get), with i64 tables. Output is written in one place
 # (flush). An unsupported request prints `ERR unsupported ...` on stdout and exits 4.
-cap STDIO|DIVERGE
+cap STDIO|FS_READ|FS_WRITE|CLOCK|FFI|DIVERGE
+ffi 0 lib="libc.so.6" sym="fork" params= ret=i64
+ffi 1 lib="libc.so.6" sym="getpid" params= ret=i64
+ffi 2 lib="libc.so.6" sym="mkdir" params=ptr_nul,i64 ret=i64
+ffi 3 lib="libc.so.6" sym="execv" params=ptr_nul,ptr_mut ret=i64
+ffi 4 lib="libc.so.6" sym="dup2" params=i64,i64 ret=i64
+ffi 5 lib="libc.so.6" sym="_exit" params=i64 ret=void
+ffi 6 lib="libc.so.6" sym="waitpid" params=i64,ptr_mut,i64 ret=i64
+ffi 7 lib="libc.so.6" sym="pipe2" params=ptr_mut,i64 ret=i64
+ffi 8 lib="libc.so.6" sym="__errno_location" params= ret=i64
+ffi 9 lib="libc.so.6" sym="write" params=i64,i64,i64 ret=i64
+ffi 10 lib="libc.so.6" sym="memchr" params=ptr_ro,i64,i64 ret=i64
+ffi 11 lib="libc.so.6" sym="open" params=ptr_nul,i64,i64 ret=i64
+ffi 12 lib="libc.so.6" sym="close" params=i64 ret=i64
+ffi 13 lib="libc.so.6" sym="read" params=i64,ptr_mut,i64 ret=i64
+ffi 14 lib="libc.so.6" sym="unlink" params=ptr_nul ret=i64
+ffi 15 lib="libc.so.6" sym="rmdir" params=ptr_nul ret=i64
+ffi 16 lib="libc.so.6" sym="readlink" params=ptr_nul,ptr_mut,i64 ret=i64
 default fg=0 pol=l1
 const OUT_CAP = 65536
 const MAX_LINE = 1048576
 const HEAP_CAP = 33554432
+const GW = 4096
+const SCR_CAP = 65536
+const PATHO = 32768
+const TDIRO = 36864
+const EXEO = 40960
 const G_HP = 1
 const G_DS = 2
 const G_DL = 3
@@ -39,10 +62,35 @@ const G_S = 9
 const G_E = 10
 const G_RO = 11
 const G_RL = 12
+const G_OHEAP = 13
+const W_CEND = 64
+const W_ARGC = 65
+const W_ARGV = 66
+const W_PL = 100
+const W_TDL = 101
+const W_EXL = 102
+const W_PIPE = 103
+const W_WST = 104
+const W_STATUS = 105
+const W_ERRNO = 106
+const W_OO = 107
+const W_OL = 108
+const W_EO = 109
+const W_EL = 110
+const W_IN = 111
+const W_FAIL = 112
+const W_NS = 113
+const W_PROGL = 115
+const W_STAT = 130
+const W_SNO = 140
+const W_SNL = 141
+const W_RD = 150
+const W_SR = 160
 proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
 proof 2 rule=region_decl target=1 lo=OUT_CAP hi=OUT_CAP witness=u8:plain
-proof 3 rule=region_decl target=2 lo=64 hi=64 witness=i64:plain
+proof 3 rule=region_decl target=2 lo=GW hi=GW witness=i64:plain
 proof 4 rule=region_decl target=3 lo=HEAP_CAP hi=HEAP_CAP witness=u8:plain
+proof 5 rule=region_decl target=4 lo=SCR_CAP hi=SCR_CAP witness=u8:plain
 """
 
 
@@ -154,6 +202,67 @@ CONSTS = [
     ('K_OPHDR_B', '`)\n'),
     ('K_UNK_LIB_A', "Unknown stdlib_module '"),
     ('K_UNK_LIB_B', "' (valid modules: 'vec', 'string', 'str_buf', 'hashmap', 'io', 'http', 'sqlite', 'sqlite_stmt', 'slab', 'json_tape', 'http_client', 'ws_frame', 'tls', 'hex', 'base64', 'sha256')"),
+    ('K_KEY_MODE', 'mode'),
+    ('K_KEY_RULSRC', 'rul_source'),
+    ('K_KEY_RULPATH', 'rul_path'),
+    ('K_KEY_RLPATH', 'rl_path'),
+    ('K_KEY_RLHEX', 'rl_hex'),
+    ('K_MODE_EXE', 'executable'),
+    ('K_MODE_MOD', 'module'),
+    ('K_MODE_SHR', 'shared'),
+    ('K_BADMODE_A', "Invalid 'mode' argument '"),
+    ('K_BADMODE_B', "' (expected 'executable', 'module', or 'shared')"),
+    ('K_ONESRC', "Provide exactly one .rul input source: 'rul_source' or 'rul_path' (mutually exclusive with 'rl_path' and 'rl_hex')"),
+    ('K_PROG_RUL', 'rul'),
+    ('K_PROG_ASM', 'asm'),
+    ('K_A_CHECK', 'check'),
+    ('K_A_JSON', '--json'),
+    ('K_A_MOD', '--module'),
+    ('K_A_SHR', '--shared'),
+    ('K_A_LINES', '--lines'),
+    ('K_J_STAT', '{"status":"'),
+    ('K_J_ERRA', '{"status":"error","mode":"'),
+    ('K_J_ERRB', '","error":"'),
+    ('K_J_ERRC', '","diagnostic":'),
+    ('K_J_SNIP', ',"line_snippet":'),
+    ('K_J_OKA', '{"status":"VERIFIED_OK","mode":"'),
+    ('K_J_RLB', '","rl_binary_bytes":'),
+    ('K_J_ANS', ',"assemble_ns":'),
+    ('K_J_DNULL', ',"diagnostic":null}'),
+    ('K_J_KEYA', ',"'),
+    ('K_J_KEYB', '":'),
+    ('K_F_VNS', 'verify_ns'),
+    ('K_F_NC', 'node_count'),
+    ('K_F_FG', 'fusion_groups'),
+    ('K_F_OS', 'output_shape'),
+    ('K_F_OE', 'output_elem'),
+    ('K_F_ZR', 'zero_runtime_bounds_checks'),
+    ('K_F_FFI', 'ffi_import_count'),
+    ('K_F_SC', 'static_cost'),
+    ('K_F_ERR', 'error'),
+    ('K_F_DIAG', 'diagnostic'),
+    ('K_F_STAGE', 'stage'),
+    ('K_F_LINE', 'line'),
+    ('K_F_NODE', 'node_idx'),
+    ('K_F_MSG', 'message'),
+    ('K_F_EXP', 'expected'),
+    ('K_F_ACT', 'actual'),
+    ('K_F_HINT', 'repair_hint'),
+    ('K_Q_VERIFY', '"verify"'),
+    ('K_Q_ASM', '"assemble"'),
+    ('K_MARK', '> '),
+    ('K_NOMARK', '  '),
+    ('K_BAR', ' | '),
+    ('K_DOTS', '...'),
+    ('K_PEMR', '[REDACTED_PRIVATE_KEY]'),
+    ('K_PEM_B', '-----BEGIN '),
+    ('K_PEM_E', '-----END '),
+    ('K_PEM_D', '-----'),
+    ('K_PEM_PK', 'PRIVATE KEY'),
+    ('K_TMPDIR', '/tmp/rul-mcp-'),
+    ('K_DOTRUL', '.rul'),
+    ('K_DEVNULL', '/dev/null'),
+    ('K_PROC_EXE', '/proc/self/exe'),
     ('K_RURI_A', '\nResource URI: `'),
     ('K_RURI_B', '`\n'),
     ('K_SRC_A', '\n## Embedded Source (`stdlib/'),
@@ -280,8 +389,8 @@ def data_segment():
              'data seg 0 {']
     off = {}
     pos = 0
-    for name, text in CONSTS:
-        b = text.encode('utf-8')
+    for name, text in CONSTS + redact_consts():
+        b = text if isinstance(text, bytes) else text.encode('utf-8')
         lines.append('  %s = hex "%s"' % (name, b.hex()))
         off[name] = (pos, len(b))
         pos += len(b)
@@ -345,7 +454,7 @@ def header_lines(funcs):
     lines = []
     for i, (name, _, _) in enumerate(funcs):
         lines.append('export func %s %d' % (name, i))
-    proof = 5
+    proof = 6
     for name, arity, _ in funcs:
         hi = 'i64' if arity == 0 else ','.join(['i64'] * arity)
         if arity == 0:
@@ -356,13 +465,87 @@ def header_lines(funcs):
         if slots == 'none':
             lines.append('func_region_effect func=%s slot=none pre=owned post=owned' % name)
         else:
-            lines.append('func_region_effect func=%s slots=0,1,2,3 pre=owned post=owned' % name)
+            lines.append('func_region_effect func=%s slots=0,1,2,3,4 pre=owned post=owned' % name)
     return '\n'.join(lines) + '\n'
 
 
+REDACT = os.path.join(HERE, '..', 'issue', 'parts', '62_redact.rul')
+REDACT_EXTERN = {'app_byte': 'mcp::hput', 'app_const': 'mcp::hb_c', 'app_heap': 'mcp::hb_h',
+                 'lower': 'mcp::lc', 'trim': 'mcp::rx_trim'}
+
+
+def redact_code():
+    """The redaction passes of report-issue (selfhost/issue/parts/62_redact.rul), renamed to mcp::rx_*.
+    The issue program keeps its heap in region 0 and the heap top in global word 2; here the heap is
+    region 3 and the top is G_HP. Its K_* data become K_RX_* (copied from issue/parts/99_data.rul)."""
+    text = open(REDACT).read()
+    lines = text.split('\n')
+    out = []
+    for idx, line in enumerate(lines):
+        m = re.match(r'^Func rl::(\w+)\s*$', line)
+        if m:
+            short = m.group(1)
+            j = idx - 1
+            c = None
+            while j >= 0 and lines[j].startswith('#'):
+                c = re.match(r'^# ' + re.escape(short) + r'\(([^)]*)\)', lines[j])
+                if c:
+                    break
+                j -= 1
+            assert c, short
+            arity = len([a for a in c.group(1).split(',') if a.strip()])
+            k = len(out)
+            while k > 0 and out[k - 1].startswith('#'):
+                k -= 1
+            out.insert(k, '#! mcp::rx_%s %d all' % (short, arity))
+            line = 'Func mcp::rx_%s' % short
+        out.append(line)
+    text = '\n'.join(out)
+
+    def call(m):
+        n = m.group(1)
+        return 'Call ' + REDACT_EXTERN.get(n, 'mcp::rx_' + n) + '('
+    text = re.sub(r'Call rl::(\w+)\(', call, text)
+    assert 'rl::' not in text
+    text = re.sub(r'RegionLoad u8x1 0 ', 'RegionLoad u8x1 3 ', text)
+    text = re.sub(r'(Region(?:Load|Store) i64x1 2 )2(?=\n| )', r'\g<1>G_HP', text)
+    assert 'u8x1 0 ' not in text.replace('ConstDataLoad u8x1 0 ', '')
+    text = re.sub(r'\bK_([A-Z0-9_]+)\.', r'K_RX_\1.', text)
+    return '# ---------------------------------------------------------------- redaction (generated from selfhost/issue/parts/62_redact.rul)\n' + text + '\n'
+
+
+def redact_consts():
+    data = open(os.path.join(HERE, '..', 'issue', 'parts', '99_data.rul')).read()
+    names = sorted(set(re.findall(r'\bK_RX_([A-Z0-9_]+)\.', redact_code())))
+    out = []
+    for n in names:
+        m = re.search(r'^  K_%s = "((?:[^"\\]|\\.)*)"$' % n, data, re.M)
+        assert m, n
+        raw = m.group(1)
+        b = bytearray()
+        i = 0
+        while i < len(raw):
+            ch = raw[i]
+            if ch == '\\':
+                e = raw[i + 1]
+                if e == 'x':
+                    b.append(int(raw[i + 2:i + 4], 16))
+                    i += 4
+                    continue
+                b += {'n': b'\n', 't': b'\t', 'r': b'\r', '"': b'"', '\\': b'\\'}[e]
+                i += 2
+                continue
+            b += ch.encode('utf-8')
+            i += 1
+        out.append(('K_RX_' + n, bytes(b)))
+    return out
+
+
 def main():
-    code = ''
-    for fn in sorted(os.listdir(os.path.join(HERE, 'src'))):
+    code = redact_code()
+    # code.rul holds the entry function, so it goes last
+    names = sorted(os.listdir(os.path.join(HERE, 'src')), key=lambda n: (n == 'code.rul', n))
+    for fn in names:
         if fn.endswith('.rul'):
             with open(os.path.join(HERE, 'src', fn)) as f:
                 code += f.read()
