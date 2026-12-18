@@ -306,7 +306,8 @@ If $rej
   End
   _ = Call rl::m_line(5, 0, $n)
   If $cd1
-    _ = Call rl::vdiag($n)
+    $f0 = RegionLoad i64x1 2 G_FILE
+    _ = Call rl::vdiag($n, 0, $f0, 0)
   End
   $j = RegionLoad i64x1 2 G_JSON
   $jy = CmpEq $j 1
@@ -366,31 +367,85 @@ End
 _ = Call rl::putr(5, $a, $l)
 End 0
 
-# vdiag(n): region 5 (bytes [0, n)) holds the stderr of `vfy --diag` and the message buffer its
-# first line: print the error with its RUL-E0xx diagnostic (text: `Error: <msg>` and the hint and
-# fix lines; --json: the diagnostic object) and exit 1. Returns when vfy gave no diagnostic.
-Func rl::vdiag  # (1)
+# vd_code(n, kind): print the code of the diagnostic: the vfy code (kind 0, `rul check`), or
+# RUL-E066 (1, a module of `rul link` failed verification) / RUL-E088 (2, the linked image did)
+Func rl::vd_code  # (2)
+$k1 = CmpEq %1 1
+If $k1
+  _ = Call rl::puts(@"RUL-E066")
+  Return 0
+End
+$k2 = CmpEq %1 2
+If $k2
+  _ = Call rl::puts(@"RUL-E088")
+  Return 0
+End
+_ = Call rl::vd_put(%0, 1, 0)
+End 0
+
+# vd_hint(n, kind, k, json): print the repair hint (JSON-escaped when json is 1); for kind 1 and 2
+# behind `Module #<k> failed verification (<code>): ` / `Post-link verification failed (<code>): `
+Func rl::vd_hint  # (4)
+$k1 = CmpEq %1 1
+If $k1
+  _ = Call rl::puts(@"Module #")
+  _ = Call rl::dec(%2)
+  _ = Call rl::puts(@" failed verification (")
+End
+$k2 = CmpEq %1 2
+If $k2
+  _ = Call rl::puts(@"Post-link verification failed (")
+End
+$k0 = CmpEq %1 0
+$w = MaskNot $k0
+If $w
+  _ = Call rl::vd_put(%0, 1, 0)
+  _ = Call rl::puts(@"): ")
+End
+$a = Call rl::vd_at(%0, 4)
+$b = Call rl::rscan(5, $a, %0, 30)
+$l = Sub $b $a
+$j = CmpEq %3 1
+If $j
+  _ = Call rl::putrj(5, $a, $l)
+  Return 0
+End
+_ = Call rl::putr(5, $a, $l)
+End 0
+
+# vdiag(n, kind, file, k): region 5 (bytes [0, n)) holds the stderr of `vfy --diag` and the message
+# buffer the error line: print the error with its RUL-E0xx diagnostic (text: `Error: <msg>` and
+# the hint and fix lines; --json: the diagnostic object, file an argument index or -1) and exit 1.
+# kind 0 `rul check`, 1 module #k of `rul link` failed, 2 the linked image failed. Returns when vfy
+# gave no diagnostic.
+Func rl::vdiag  # (4)
 $a = Call rl::vd_at(%0, 9)
 $no = CmpLt $a 0
 If $no
   Return 0
 End
+$wl = RegionLoad i64x1 2 G_WL
 $j = RegionLoad i64x1 2 G_JSON
 $jy = CmpEq $j 1
 If $jy
   _ = Call rl::to(1)
   _ = Call rl::puts(@"{\"status\":\"error\",\"file\":\"")
-  $f = RegionLoad i64x1 2 G_FILE
-  $hf = CmpLt -1 $f
+  $hf = CmpLt -1 %2
   If $hf
-    _ = Call rl::putaj($f)
+    _ = Call rl::putaj(%2)
   End
   _ = Call rl::puts(@"\",\"error\":\"")
-  $wl = RegionLoad i64x1 2 G_WL
   _ = Call rl::putrj(9, 0, $wl)
-  _ = Call rl::puts(@"\",\"diagnostic\":{\"stage\":\"verify\",\"code\":")
-  _ = Call rl::vd_put(%0, 1, 1)
-  _ = Call rl::puts(@",\"line\":null,\"node_idx\":")
+  _ = Call rl::puts(@"\",\"diagnostic\":{\"stage\":\"")
+  $k0 = CmpEq %1 0
+  If $k0
+    _ = Call rl::puts(@"verify")
+  Else
+    _ = Call rl::puts(@"link")
+  End
+  _ = Call rl::puts(@"\",\"code\":\"")
+  _ = Call rl::vd_code(%0, %1)
+  _ = Call rl::puts(@"\",\"line\":null,\"node_idx\":")
   _ = Call rl::vd_put(%0, 8, 0)
   _ = Call rl::puts(@",\"func_id\":")
   _ = Call rl::vd_put(%0, 6, 0)
@@ -402,9 +457,9 @@ If $jy
   _ = Call rl::vd_put(%0, 2, 1)
   _ = Call rl::puts(@",\"actual\":")
   _ = Call rl::vd_put(%0, 3, 1)
-  _ = Call rl::puts(@",\"repair_hint\":")
-  _ = Call rl::vd_put(%0, 4, 1)
-  _ = Call rl::puts(@",\"example_fix\":")
+  _ = Call rl::puts(@",\"repair_hint\":\"")
+  _ = Call rl::vd_hint(%0, %1, %3, 1)
+  _ = Call rl::puts(@"\",\"example_fix\":")
   _ = Call rl::vd_put(%0, 5, 1)
   _ = Call rl::puts(@"}}")
   _ = Call rl::putc(10)
@@ -412,12 +467,11 @@ If $jy
 End
 _ = Call rl::to(2)
 _ = Call rl::puts(@"Error: ")
-$wl2 = RegionLoad i64x1 2 G_WL
-_ = Call rl::putr(9, 0, $wl2)
+_ = Call rl::putr(9, 0, $wl)
 _ = Call rl::puts(@"\n  [")
-_ = Call rl::vd_put(%0, 1, 0)
+_ = Call rl::vd_code(%0, %1)
 _ = Call rl::puts(@"] hint: ")
-_ = Call rl::vd_put(%0, 4, 0)
+_ = Call rl::vd_hint(%0, %1, %3, 0)
 _ = Call rl::puts(@"\n  fix: ")
 _ = Call rl::vd_put(%0, 5, 0)
 _ = Call rl::putc(10)
