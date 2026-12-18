@@ -33,6 +33,11 @@ if os.path.isdir(out_root):
 lines = []
 red_lines = []
 nondet = []
+# programs whose result depends on the host network (IPv6 loopback), kept in nondet.txt with that reason
+HOSTDEP = {
+    'selfhost/tests/conv/v12_macos_macho_kqueue_tests/v12_macos_macho_kqueue_tests_019.rul',
+    'selfhost/tests/conv/v12_windows_pe64_wsapoll_tests/v12_windows_pe64_wsapoll_tests_018.rul',
+}
 n_accept = n_parse = n_verify = n_run = 0
 for src in sorted(glob.glob(os.path.join(R, 'selfhost', 'tests', 'conv', '*', '*.rul'))):
     rel = os.path.relpath(src, R)
@@ -55,6 +60,9 @@ for src in sorted(glob.glob(os.path.join(R, 'selfhost', 'tests', 'conv', '*', '*
             if brc == 0:
                 xrc, xo, xe = run(['./build/p'], d, stdin=b'')
                 yrc, yo, ye = run(['./build/p'], d, stdin=b'')
+                if rel in HOSTDEP:
+                    nondet.append(f'{rel}\tIPv6 loopback bind/connect: the result depends on the host network')
+                    continue
                 if (xrc, xo, xe) != (yrc, yo, ye):
                     nondet.append(f'{rel}\toutput differs between two runs of the Rust binary')
                     continue
