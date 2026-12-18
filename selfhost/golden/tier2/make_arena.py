@@ -238,6 +238,33 @@ def cases():
         "node $sel = SelectZero f64x8 a=$m b=$p",
         "node $s = ReduceSum f64x1 a=$sel",
         "output $s"]))
+    # unary math (Abs, Floor, Ceil): on columns, and after the reductions (post-reduce scalars)
+    n = 1025
+    c["t2_unary_1025"] = ([n, n], [column(n, 131), column(n, 137)], program([n, n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $y = ArenaInput f64x8 a=1",
+        "node $k = ConstF64 f64x1 const=0.3",
+        "node $ab = Abs f64x8 a=$x",
+        "node $fl = Floor f64x8 a=$y",
+        "node $xk = Sub f64x8 a=$x b=$k",
+        "node $ce = Ceil f64x8 a=$xk",
+        "node $s1 = Add f64x8 a=$ab b=$fl",
+        "node $s2 = Add f64x8 a=$s1 b=$ce",
+        "node $r = ReduceSum f64x1 a=$s2",
+        "output $r"]))
+    n = 2053
+    c["t2_unary_post_2053"] = ([n, n], [column(n, 139), column(n, 149)], program([n, n], [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $y = ArenaInput f64x8 a=1",
+        "node $k = ConstF64 f64x1 const=7.5",
+        "node $r1 = ReduceSum f64x1 a=$x",
+        "node $cy = Ceil f64x8 a=$y",
+        "node $r2 = ReduceSum f64x1 a=$cy",
+        "node $m = Mul f64x1 a=$r1 b=$k",
+        "node $fm = Floor f64x1 a=$m",
+        "node $ar = Abs f64x1 a=$r2",
+        "node $o = Add f64x1 a=$fm b=$ar",
+        "output $o"]))
     # two reductions: a tile is skipped only when both guards are all-false on it
     n = 8191
     c["t2_zone_two_8191"] = ([n, n], [clustered(n, 113, {0, 1, 2, 3}), clustered(n, 127, {0, 1, 4, 5})], program([n, n], [

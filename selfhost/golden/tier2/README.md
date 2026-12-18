@@ -52,6 +52,8 @@ Each case is a name, the arena lengths, and what it checks. All are checked by `
 | `t2_zone_and_8191` | 2 | Zone skip (6 tiles) through MaskAnd of two guards. |
 | `t2_zone_or_8191` | 2 | Zone skip (4 tiles) through MaskOr (both guards must be false). |
 | `t2_zone_two_8191` | 2 | Two reductions: a tile is skipped only when both guards are false (2 tiles). |
+| `t2_unary_1025` | 2 (1025) | Abs, Floor, Ceil on columns (mixed signs), Sub, Add, ReduceSum. |
+| `t2_unary_post_2053` | 2 (2053) | Floor, Abs, Ceil on columns, and Abs, Floor after the reductions (post-reduce scalars). |
 
 Multi-arena cases: the arenas are back to back in `arena/<name>.bin`; for the oracle, `make_bits.py` writes
 one `data/arena_<k>.bin` per declared arena.
@@ -69,5 +71,5 @@ executor's output.
 
 ## Not covered yet
 
-- Ln, Exp, Abs, Sqrt, Floor, Ceil, Fma, Gather, FilterCompact, ReduceMax, ReduceMin, ArenaSlice,
+- Ln, Exp, Sqrt, Fma, Gather, FilterCompact, ReduceMax, ReduceMin, ArenaSlice,
   ArenaMutate, AssertContract, and multi-core (D-T3). A live node of these is exit 2 in the executor.
