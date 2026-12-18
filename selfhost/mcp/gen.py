@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds selfhost/mcp/mcp.rul from selfhost/mcp/src/code.rul and the oracle goldens in
+"""Builds selfhost/mcp/mcp.rul from selfhost/mcp/src/*.rul (in name order) and the oracle goldens in
 selfhost/golden/mcp (static JSON results of initialize, ping, tools/list, resources/list,
 resources/templates/list, prompts/list). Each Func in code.rul is preceded by a line
 `#! mcp::NAME ARITY SLOTS` (SLOTS: `none` or `all` = regions 0,1,2). The generator writes the
@@ -18,7 +18,9 @@ HEADER = """# selfhost/mcp/mcp.rul: the MCP server (JSON-RPC 2.0, newline-delimi
 #
 # Regions: slot 0 = stdin (u8:input, pre-filled by the runtime), slot 1 = stdout buffer (64 KiB),
 # slot 2 = globals ([0] = bytes used in the stdout buffer, [1] heap top, [2]/[3] last decoded string),
-# slot 3 = heap (decoded JSON strings; reset for each request). Output is written in one place
+# slot 3 = heap (decoded JSON strings and tool text; reset for each request).
+# Data segment 0 also embeds the ISA card, the stdlib sources and catalog, the diagnostics guide, the
+# 105 opcode docs and the prompt text (rul_isa_reference, resources/read, prompts/get), with i64 tables. Output is written in one place
 # (flush). An unsupported request prints `ERR unsupported ...` on stdout and exits 4.
 cap STDIO|DIVERGE
 default fg=0 pol=l1
@@ -28,6 +30,15 @@ const HEAP_CAP = 33554432
 const G_HP = 1
 const G_DS = 2
 const G_DL = 3
+const G_PS = 4
+const G_PE = 5
+const G_TO = 6
+const G_TL = 7
+const G_NSEC = 8
+const G_S = 9
+const G_E = 10
+const G_RO = 11
+const G_RL = 12
 proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
 proof 2 rule=region_decl target=1 lo=OUT_CAP hi=OUT_CAP witness=u8:plain
 proof 3 rule=region_decl target=2 lo=64 hi=64 witness=i64:plain
@@ -104,16 +115,219 @@ CONSTS = [
     ('K_TC_OK', '"}],"isError":false}}\n'),
     ('K_UNKNOWN_TOOL', 'Unknown Rul MCP tool: '),
     ('K_R_CAS', golden_result('t11_cas', None)),
+    ('K_KEY_URI', 'uri'),
+    ('K_KEY_ARGS', 'arguments'),
+    ('K_KEY_GOAL', 'goal'),
+    ('K_KEY_OPCODE', 'opcode'),
+    ('K_KEY_STDLIB', 'stdlib_module'),
+    ('K_KEY_TOPIC', 'topic'),
+    ('K_KEY_INCSRC', 'include_source'),
+    ('K_LIT_NULL', 'null'),
+    ('K_LIT_TRUE', 'true'),
+    ('K_LIT_FALSE', 'false'),
+    ('K_URI_CARD', 'rul://spec/isa-card'),
+    ('K_URI_DIAG', 'rul://spec/diagnostics'),
+    ('K_URI_CAT', 'rul://stdlib/catalog'),
+    ('K_E_NOURI', ',"error":{"code":-32602,"message":"Missing required \'uri\' in resources/read"}}\n'),
+    ('K_E_NOPNAME', ',"error":{"code":-32602,"message":"Missing required \'name\' in prompts/get"}}\n'),
+    ('K_E32002', ',"error":{"code":-32002,"message":"'),
+    ('K_E32602', ',"error":{"code":-32602,"message":"'),
+    ('K_EMSG_END', '"}}\n'),
+    ('K_UNK_URI', 'Unknown Rul MCP resource URI: '),
+    ('K_RR_A', ',"result":{"contents":[{"uri":"'),
+    ('K_RR_MD', '","mimeType":"text/markdown","text":"'),
+    ('K_RR_PLAIN', '","mimeType":"text/plain","text":"'),
+    ('K_RR_END', '"}]}}\n'),
+    ('K_PROMPT_NAME', 'write_verified_rul_program'),
+    ('K_UNK_P_A', "Unknown Rul MCP prompt '"),
+    ('K_UNK_P_B', "' (available: 'write_verified_rul_program')"),
+    ('K_PG_A', ',"result":{"description":"Structured cold-start prompt for authoring, verifying, linking, and differentially testing a Rul v1.0 program.","messages":[{"role":"user","content":{"type":"text","text":"'),
+    ('K_PG_END', '"}}]}}\n'),
+    ('K_ESC_NN', '\\n\\n'),
+    ('K_P_GOAL', '## User Goal\n\n'),
+    ('K_SEP2', '\n---\n\n'),
+    ('K_E_BOOL', "Invalid boolean argument 'include_source' (expected true or false)"),
+    ('K_E_OPEMPTY', "Argument 'opcode' must be a non-empty Rul opcode name"),
+    ('K_UNK_OP_A', "Unknown Rul opcode '"),
+    ('K_UNK_OP_B', "'. Call rul_isa_reference with topic='isa_card' to inspect all 105 frozen v1.0 opcodes."),
+    ('K_OPHDR_A', '# Rul v1.0 Opcode Reference (filter: `'),
+    ('K_OPHDR_B', '`)\n'),
+    ('K_UNK_LIB_A', "Unknown stdlib_module '"),
+    ('K_UNK_LIB_B', "' (valid modules: 'vec', 'string', 'str_buf', 'hashmap', 'io', 'http', 'sqlite', 'sqlite_stmt', 'slab', 'json_tape', 'http_client', 'ws_frame', 'tls', 'hex', 'base64', 'sha256')"),
+    ('K_RURI_A', '\nResource URI: `'),
+    ('K_RURI_B', '`\n'),
+    ('K_SRC_A', '\n## Embedded Source (`stdlib/'),
+    ('K_SRC_B', '.rul`)\n```rul\n'),
+    ('K_FENCE', '```\n'),
+    ('K_TIP', 'Tip: pass `include_source: true` or read the MCP resource URI above for the full verbatim `.rul` source.\n'),
+    ('K_UNK_TOP_A', "Unknown topic '"),
+    ('K_UNK_TOP_B', "' (valid topics: 'isa_card' [aliases: 'overview', 'quickstart', 'intro', 'summary', 'all'], 'headers', 'columnar', 'structured', 'ownership_dispatch', 'syscalls_net', 'tasks_ffi', 'linking', 'diagnostics', 'stdlib_catalog', 'examples')"),
 ]
+
+REPO = os.path.join(HERE, '..', '..')
+
+
+def golden_lines(name):
+    import json
+    with open(os.path.join(GOLD, name + '.out'), 'rb') as f:
+        return [json.loads(l) for l in f.read().decode('utf-8').splitlines()]
+
+
+def slice_card(card, prefix):
+    """(start, end) byte offsets of slice_card_section(prefix) in the card (bytes)."""
+    start = card.find(prefix)
+    if start < 0:
+        return 0, len(card)
+    tail = card[start:]
+    nl = tail.find(b'\n')
+    after = len(tail) if nl < 0 else nl + 1
+    rest = tail[after:]
+    sep = rest.find(b'\n---\n')
+    if sep >= 0:
+        return start, start + after + sep
+    h2 = rest.find(b'\n## ')
+    if h2 >= 0:
+        return start, start + after + h2
+    return start, len(card)
+
+
+def catalog():
+    """Big entries (name, bytes) and the tables, laid out after CONSTS; returns (entries, consts)."""
+    with open(os.path.join(REPO, 'docs', 'rul_isa_card_v1.md'), 'rb') as f:
+        card = f.read()
+    rr = golden_lines('res_read')
+    assert rr[0]['result']['contents'][0]['text'].encode('utf-8') == card, 'card differs from the oracle'
+    diag = rr[1]['result']['contents'][0]['text'].encode('utf-8')
+    cat = rr[2]['result']['contents'][0]['text'].encode('utf-8')
+    # prompt text around the card
+    pg = golden_lines('prompts_get')[2]['result']['messages'][0]['content']['text'].encode('utf-8')
+    head = b'# Task: Write, Verify, and Differentially Test a Rul (`.rul` v1.0) Program\n\n'
+    assert pg.startswith(head)
+    ci = pg.index(card)
+    work = pg[len(head):ci]
+    assert work.endswith(b'---\n\n') and pg[ci + len(card):] == b'\n---\n\n' + cat
+    # opcode docs, in OPCODE_DOCS order (t1_opcodes.in asks for each name in order)
+    ops = []
+    for r in golden_lines('t1_opcodes'):
+        t = r['result']['content'][0]['text'].encode('utf-8')
+        nl = t.index(b'\n')
+        block = t[nl + 1:]
+        name = block[4:block.index(b' (')]
+        assert block.startswith(b'\n## ') and block.count(b'\n## ') == 1
+        ops.append((name, block))
+    assert len(ops) == 105
+    # stdlib modules (t1_stdlib.in asks for each module in STDLIB_MODULES order)
+    libs = []
+    for r in golden_lines('t1_stdlib'):
+        t = r['result']['content'][0]['text'].encode('utf-8')
+        i = t.index(b'\nResource URI: `')
+        summ = t[:i]
+        j = t.index(b'`', i + 16)
+        uri = t[i + 16:j]
+        name = uri[len(b'rul://stdlib/'):]
+        with open(os.path.join(REPO, 'stdlib', name.decode() + '.rul'), 'rb') as f:
+            src = f.read()
+        libs.append((name, uri, summ, src))
+    assert len(libs) == 16
+    for r in golden_lines('res_all'):
+        c = r['result']['contents'][0]
+        n = c['uri'].encode()[len(b'rul://stdlib/'):]
+        assert [l[3] for l in libs if l[0] == n] == [c['text'].encode('utf-8')], n
+
+    entries = [('K_CARD', card), ('K_DIAGMD', diag), ('K_CATMD', cat), ('K_P_HEAD', head), ('K_P_WORK', work)]
+    for k, (n, b) in enumerate(ops):
+        entries.append(('K_OPN%d' % k, n))
+        entries.append(('K_OPB%d' % k, b))
+    for k, (n, u, sm, src) in enumerate(libs):
+        entries += [('K_LN%d' % k, n), ('K_LU%d' % k, u), ('K_LS%d' % k, sm), ('K_LC%d' % k, src)]
+    topics = [(b'isa_card', None), (b'overview', None), (b'quickstart', None), (b'intro', None),
+              (b'summary', None), (b'all', None),
+              (b'headers', b'## 1. Header Directives'), (b'columnar', b'## 2. Columnar SIMD'),
+              (b'structured', b'## 3. Structured Core'), (b'ownership_dispatch', b'## 4. Ownership Typestate'),
+              (b'syscalls_net', b'## 5. OS Syscalls'), (b'tasks_ffi', b'## 6. Concurrency'),
+              (b'linking', b'## 7. Modular Linking'), (b'examples', b'## 8. Worked `.rul` Examples'),
+              (b'diagnostics', 'diag'), (b'stdlib_catalog', 'cat')]
+    for k, (n, _) in enumerate(topics):
+        entries.append(('K_TPN%d' % k, n))
+    return entries, ops, libs, topics, card
+
+
+def quote(b):
+    out = []
+    for c in b:
+        if c == 0x5c:
+            out.append('\\\\')
+        elif c == 0x22:
+            out.append('\\"')
+        elif c == 0x0a:
+            out.append('\\n')
+        elif c == 0x09:
+            out.append('\\t')
+        elif c == 0x0d:
+            out.append('\\r')
+        elif 0x20 <= c < 0x7f:
+            out.append(chr(c))
+        else:
+            out.append('\\x%02x' % c)
+    return '"' + ''.join(out) + '"'
 
 
 def data_segment():
+    """Segment 0: CONSTS (hex), the embedded catalog (quoted text), then three i64 tables (8-aligned).
+    Entries are packed back to back in this order, so the table cells can hold absolute offsets."""
     lines = ['# ---------------------------------------------------------------- data (segment 0)',
-             '# Static JSON results come from the Rust oracle goldens (golden_result above). Each entry is hex.',
+             '# Static JSON results come from the Rust oracle goldens (golden_result above).',
              'data seg 0 {']
+    off = {}
+    pos = 0
     for name, text in CONSTS:
-        lines.append('  %s = hex "%s"' % (name, hexs(text)))
+        b = text.encode('utf-8')
+        lines.append('  %s = hex "%s"' % (name, b.hex()))
+        off[name] = (pos, len(b))
+        pos += len(b)
+    entries, ops, libs, topics, card = catalog()
+    for name, b in entries:
+        lines.append('  %s = %s' % (name, quote(b)))
+        off[name] = (pos, len(b))
+        pos += len(b)
+    pad = (-pos) % 8
+    if pad:
+        lines.append('  K_PAD = hex "%s"' % ('00' * pad))
+        pos += pad
+
+    def table(name, cells):
+        nonlocal pos
+        raw = b''.join(int(c).to_bytes(8, 'little', signed=True) for c in cells)
+        lines.append('  %s = hex "%s"' % (name, raw.hex()))
+        pos += len(raw)
+
+    cells = []
+    for k in range(len(ops)):
+        cells += list(off['K_OPN%d' % k]) + list(off['K_OPB%d' % k])
+    table('K_OPTAB', cells)
+    cells = []
+    for k in range(len(libs)):
+        for p in ('K_LN', 'K_LU', 'K_LS', 'K_LC'):
+            cells += list(off['%s%d' % (p, k)])
+    table('K_LIBTAB', cells)
+    cells = []
+    co = off['K_CARD'][0]
+    for k, (n, pref) in enumerate(topics):
+        cells += list(off['K_TPN%d' % k])
+        if pref is None:
+            cells += list(off['K_CARD'])
+        elif pref == 'diag':
+            cells += list(off['K_DIAGMD'])
+        elif pref == 'cat':
+            cells += list(off['K_CATMD'])
+        else:
+            a, b = slice_card(card, pref)
+            cells += [co + a, b - a]
+    table('K_TOPTAB', cells)
     lines.append('}')
+    lines.append('const NOP = %d' % len(ops))
+    lines.append('const NLIB = %d' % len(libs))
+    lines.append('const NTOP = %d' % len(topics))
     return '\n'.join(lines) + '\n'
 
 
@@ -147,8 +361,13 @@ def header_lines(funcs):
 
 
 def main():
-    with open(os.path.join(HERE, 'src', 'code.rul')) as f:
-        code = f.read()
+    code = ''
+    for fn in sorted(os.listdir(os.path.join(HERE, 'src'))):
+        if fn.endswith('.rul'):
+            with open(os.path.join(HERE, 'src', fn)) as f:
+                code += f.read()
+                if not code.endswith('\n'):
+                    code += '\n'
     funcs = functions(code)
     text = HEADER + header_lines(funcs) + '\n' + data_segment() + '\n' + code
     with open(OUT, 'w') as f:

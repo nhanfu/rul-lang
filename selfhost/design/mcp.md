@@ -1,8 +1,8 @@
 # WP-mcp: design for the Rul MCP server
 
-Status: in progress (track m8b-mcp). Done: step 0 (goldens), step 1 (stdio envelope), the list methods of
-step 2, the `tools/call` name check, T11 `rul_cas_intrinsics`, and the scanner subset that they need (step 3, part).
-Not done: everything else in section 9. Rul code: `selfhost/mcp/` (source `src/code.rul`, generated `mcp.rul`).
+Status: in progress (track m8b-mcp). Done: step 0 (goldens), step 1 (stdio envelope), step 2 (list methods,
+`resources/read`, `prompts/get`), step 3 (JSON scanner and escapes), T1 `rul_isa_reference`, T11 `rul_cas_intrinsics`.
+Not done: T2-T10, T12, step 4 (path confinement). Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
 Check: `selfhost/mcp/check_mcp.sh`. Source of truth: the Rust server at base commit `af189e5`.
 
 Sources read: `src/mcp.rs` (3,233 lines), `src/mcp_catalog.rs` (1,514), `src/bin/rul_mcp.rs` (37),
@@ -369,19 +369,20 @@ stdout: `SysWrite(1, ...)` plus `\n`, looping on partial writes (**UNKNOWN** whe
 Each step: failing golden or check first, then code (PLAN test rules). Oracle: the Rust `rul-mcp` binary
 on the same input (a regen script may use Rust, as `selfhost/golden/regen.sh` may).
 
-Status per step (`selfhost/mcp/check_mcp.sh`: 74 same, 0 different):
+Status per step (`selfhost/mcp/check_mcp.sh`: 82 same, 0 different):
 
 - Step 0, **partial.** Inputs `selfhost/tests/wp-mcp/*.in` (67 inputs, plus the generated oversize line from
   `oversize.sh`); goldens `selfhost/golden/mcp/*.out` from `selfhost/golden/mcp/regen.sh` (Rust oracle), for every
-  method and error that step 1 and T11 cover. Not recorded: `resources/read` (19 URIs, about 1.5 MB of text) and
-  `prompts/get` (about 50 KB of text: the ISA card, 39 KB, and the stdlib catalog, 9 KB), which wait for step 2, and `rul_source` tool calls (T2 and later).
+  method and error that steps 1-3, T1 and T11 cover: `res_read`/`res_all` (all 19 URIs), `prompts_get`/`prompts_ws`
+  (goal trimming with every Unicode White_Space character), `t1_opcodes` (all 105 opcodes), `t1_stdlib` (16 modules),
+  `t1_misc`, `t1_fuzz` (generated arguments). Not recorded yet: `rul_source` tool calls (T2 and later).
   Escape cases are in `selfhost/tests/wp-mcp` (`adv_*escape*`, `esc_fuzz*`).
 - Step 1, **done.** stdio loop: whole stdin in region 0, lines split on `\n`, trim, 1 MiB check on the trimmed
   line (`-32600`, id null), blank lines skipped, notifications silent, output buffered and flushed. Errors
   `-32600` (missing method), `-32601`, `-32602` (tools/call without `name`).
-- Step 2, **partial.** Done: `initialize`, `ping`, `tools/list`, `resources/list`, `resources/templates/list`,
-  `prompts/list`. Not done: `resources/read` (19 resources, needs the ISA card and the stdlib sources as data;
-  generator and size: section 12) and `prompts/get` (needs the ISA card and the stdlib catalog). Both refuse with exit 4.
+- Step 2, **done.** `initialize`, `ping`, `tools/list`, `resources/list`, `resources/templates/list`,
+  `prompts/list`, `resources/read` (19 URIs, `-32602` without `uri`, `-32002` for an unknown one) and `prompts/get`
+  (`goal` trimmed with `str::trim`, i.e. Unicode White_Space). Data: section 12, D-6.
 - Step 3, **done.** Ported from mcp.rs: `find_json_field_value_start` (depth-1 keys, string and nesting
   rules), `extract_json_id` (string, null and integer tokens), `slice_json_object`, the string-field
   extraction and `parse_escaped_json_string_with_len` (all escapes, `\uXXXX` with Rust's `from_str_radix`
@@ -391,7 +392,10 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 74 same, 0 different):
 - Step 4, **not started.** D-2 (confine paths) needs a path-taking tool, and none is implemented yet. D-4 (how to
   canonicalize without `realpath`/`readlink`, G-1) is still open, so the confinement design cannot be finished.
   No failing test for D-2 exists yet; it must be written before the first path-taking tool.
-- Step 5, **partial.** T11 done. T1 (`rul_isa_reference`) needs the ISA card and the opcode table as data (step 2).
+- Step 5, **partial.** T1 and T11 done. T1 follows `query_isa_reference`: opcode (exact case-insensitive, else
+  lowercase substring), stdlib module (exact after trim, optional verbatim source), topic (trim, lowercase,
+  aliases, card slices as `slice_card_section`), sections joined by `\n---\n\n`; `include_source` is checked
+  first (`extract_json_bool_field`, delimiters include Unicode White_Space). Code: `selfhost/mcp/src/c_t1.rul`.
 
 ## 12. Decisions and divergences recorded while porting (track m8b-mcp)
 
@@ -399,9 +403,12 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 74 same, 0 different):
 `resources/list`, `resources/templates/list`, `prompts/list`, and the T11 result) are copied from the oracle
 goldens by `selfhost/mcp/gen.py` into `data seg 0` as hex. The server version is therefore the one in the
 oracle output (`1.3.1`); a version bump means regenerating the goldens and rerunning gen.py. R-4 does not
-show up in the goldens. Size: `mcp.rul` is about 80 KB. The step 2 resources (19 URIs: the ISA card 39 KB and
-the stdlib sources about 1.4 MB) and the prompt text would add about 1.5 MB of data. Before step 2 is
-extended, decide between a larger generated data segment and reading the files at build time.
+show up in the goldens. Decided for step 2: the embedded text goes into the same generated data segment, as
+quoted strings, not read at run time. gen.py takes the ISA card from `docs/rul_isa_card_v1.md` and the stdlib
+sources from `stdlib/*.rul` (and asserts that both equal the oracle output in `res_read`/`res_all`), and the
+diagnostics guide, stdlib catalog, opcode docs, module summaries and prompt text from the goldens. It lays out
+i64 tables (opcodes, modules, topics) with absolute offsets after the text. `mcp.rul` is now about 1.7 MB;
+the assembler handles it in about a second. Editing a stdlib file means regenerating the goldens and rerunning gen.py.
 
 **Rust is unchanged** in this track (no edits under `src/`). Divergences of the Rul server, with the test that
 covers each one:
