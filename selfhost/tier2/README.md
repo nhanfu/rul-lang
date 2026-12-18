@@ -77,3 +77,9 @@ selfhost/tier2/check_tier2.sh  # goldens in selfhost/golden/tier2
 `check_tier2.sh` assembles each golden program with the bootstrap assembler and does not run the
 verifier on the images (it has no arena support). `rulc` verifies `tier2.rul` itself.
 `renumber.py` fixes the function ids after an edit.
+
+## Pending: Gather and FilterCompact
+
+The programs under `selfhost/golden/tier2/pending/programs/` (Gather and FilterCompact) are not run by
+`check_tier2.sh`: the Rul Tier 2 executor exits 2 on them, and their goldens are from the Rust oracle.
+They move back into `programs/` when the Tier 2 executor implements those node kinds.
