@@ -115,6 +115,7 @@ const W_DPO = 219
 const W_DPL = 220
 const W_RPL = 221
 const W_U8L = 222
+const W_PFX = 223
 proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
 proof 2 rule=region_decl target=1 lo=OUT_CAP hi=OUT_CAP witness=u8:plain
 proof 3 rule=region_decl target=2 lo=GW hi=GW witness=i64:plain
@@ -395,6 +396,11 @@ CONSTS = [
     ('K_U8A', 'invalid utf-8 sequence of '),
     ('K_U8B', ' bytes from index '),
     ('K_U8C', 'incomplete utf-8 byte sequence from index '),
+    ('K_RLLE', 'RL_LOAD_ERROR'),
+    ('K_IOE', 'I/O error: '),
+    ('K_RLBIG', '.rl file too large: '),
+    ('K_RLBIG2', ' bytes'),
+    ('K_NULNAME', 'file name contained an unexpected NUL byte'),
     ('K_DEVNULL', '/dev/null'),
     ('K_PROC_EXE', '/proc/self/exe'),
     ('K_RURI_A', '\nResource URI: `'),

@@ -230,7 +230,7 @@ The root is canonicalized and must be a directory (`RUL_LOAD_ERROR` or `RUL_WRIT
 |---|---|---|
 | `rul_path` (T2, T3, T5-T10, T12), and link `module_paths` | 4.2 | yes |
 | `output_rul_path` (T6) | 4.3 | yes |
-| `rl_path` input (T5-T10, T12) | `suite10::load_rl_file(path)` directly | **NO**: no root check, no extension check |
+| `rl_path` input (T5-T10, T12) | `suite10::load_rl_file(path)` directly | **NO** in Rust: no root check, no extension check. The Rul server confines it (D-2, Step 4) |
 | `output_rl_path` (T2, T4, T6) | `write_file_with_parent_dirs` | **NO** |
 | `output_path`, `header_path` (T9) | used as given | **NO** |
 | `project_dir` (T12) | base for `git` and `gh` | **NO** (**UNKNOWN** how used) |
@@ -405,8 +405,14 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 86 same, 0 different):
   `selfhost/golden/mcp-ws`; `t6_root1`..`t6_root9` set the root (missing, a subdirectory, blank, a file
   symlink, a redacted secret). One deliberate divergence: Rust opens a FIFO without O_NONBLOCK and blocks
   forever; the Rul server opens with O_NONBLOCK, sees it is not a regular file and answers
-  `path must be a regular .rul file` (`hand_fifo`, written by hand). Not done: the write side (4.3), and
-  `rl_path`, `output_*` confinement.
+  `path must be a regular .rul file` (`hand_fifo`, written by hand). `rl_path` (T6 so far) is confined
+  too, by `hp_rl`: the path is joined to the root and canonicalized, and one that resolves outside the
+  root answers `RL_LOAD_ERROR (<path>): path escapes workspace root`; a root that does not resolve answers
+  as for `rul_path` with the `RL_LOAD_ERROR` prefix. Inside the root every answer is Rust's
+  (`RL_LOAD_ERROR (<path>): I/O error: ...`, `.rl file too large: N bytes`, the format and verify errors;
+  `t6_rl_path`, 78 requests from the oracle); the divergences are written by hand (`hand_rl_out`: links and
+  `..` out of the root, a FIFO, which Rust blocks on; `hand_rl_root1`/`2`: Rust ignores the root for
+  `rl_path`). Not done: the write side (4.3), `output_rl_path` and `output_rul_path`.
 - Step 5, **partial.** T1 and T11 done. T1 follows `query_isa_reference`: opcode (exact case-insensitive, else
   lowercase substring), stdlib module (exact after trim, optional verbatim source), topic (trim, lowercase,
   aliases, card slices as `slice_card_section`), sections joined by `\n---\n\n`; `include_source` is checked
@@ -439,9 +445,9 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 86 same, 0 different):
   values, `estimate_bpe_tokens`) are computed in the server, and `opt --lint CC KC CT KT < T/r.rl` prints
   the report. `optimize: true` runs `opt < T/r.rl` (rl_binary_bytes, optimize_ns) and `opt --json x`
   (node counts); the passes do not depend on the verify mode. `rul_path` is read as Step 4 says and then
-  handled as `rul_source`. Goldens `t6_basic` (34 requests), `t6_hex` (44) and the `wp-mcp-ws` set (65 +
-  9 x 7 + 1). Not done: `rl_path`, `output_rl_path`, `output_rul_path` (D-2), refused with exit 4 (an output
-  path only after a successful verify). T4, T5, T7-T10 and T12: not started.
+  handled as `rul_source`; `rl_path` is read by `hp_rl` and then handled as `rl_hex`. Goldens `t6_basic`
+  (34 requests), `t6_hex` (44) and the `wp-mcp-ws` set. Not done: `output_rl_path`, `output_rul_path`
+  (D-2), refused with exit 4 (an output path only after a successful verify). T4, T5, T7-T10 and T12: not started.
 
   Found while porting T2 and fixed in the toolchain (both are byte-for-byte with Rust now): the `.rul` lexer
   splits and trims on Unicode White_Space (U+0085, U+00A0, U+1680, U+2000-200A, U+2028, U+2029, U+202F,

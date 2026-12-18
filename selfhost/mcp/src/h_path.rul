@@ -293,11 +293,18 @@ End 0
 
 #! mcp::hp_msg 1 all
 # hp_msg(k): starts a message `RUL_LOAD_ERROR (<display>): ` (k = 1) or `RUL_LOAD_ERROR` (k = 0)
+# (`RL_LOAD_ERROR` when W_PFX is 1, for rl_path)
 # on the heap (G_OHEAP 1); returns its start
 Func mcp::hp_msg
 RegionStore i64x1 2 G_OHEAP 1
 $st = Call mcp::hstart()
-_ = Call mcp::puts(K_RLE.off, K_RLE.len)
+$pfx = RegionLoad i64x1 2 W_PFX
+$isrl = CmpEq $pfx 1
+If $isrl
+  _ = Call mcp::puts(K_RLLE.off, K_RLLE.len)
+Else
+  _ = Call mcp::puts(K_RLE.off, K_RLE.len)
+End
 $withp = CmpEq %0 1
 If $withp
   _ = Call mcp::puts(K_PE_OPEN.off, K_PE_OPEN.len)
@@ -493,6 +500,7 @@ local %st = 4
 local %n = 5
 local %r = 6
 local %ws = 7
+RegionStore i64x1 2 W_PFX 0
 %i = 0
 %fd = 0
 %st = 0
@@ -884,3 +892,160 @@ Br 0
 End
 End
 End -1
+
+#! mcp::hp_ioe 2 all
+# hp_ioe(st, e): ends the message started at st with `I/O error: <io error e>`; returns 1
+Func mcp::hp_ioe
+_ = Call mcp::puts(K_IOE.off, K_IOE.len)
+_ = Call mcp::hp_ioerr(%1)
+$r = Call mcp::hp_done(%0)
+End 1
+
+#! mcp::hp_rl 2 all
+# hp_rl(po, pl): rl_path confined to the workspace root (D-2). Inside the root the answers are those of
+# Rust's `RL_LOAD_ERROR (<path>): <SuiteError>` around `suite10::load_rl_file` (path not redacted,
+# `I/O error: ...`, `.rl file too large: N bytes`); a path that resolves outside the root answers
+# `path escapes workspace root`, and a root that does not resolve answers as rul_path does, with the
+# RL_LOAD_ERROR prefix. Returns 0 with the bytes at W_OO/W_OL, or 1 with the message at W_XO/W_XL.
+Func mcp::hp_rl
+local %i = 2
+local %fd = 3
+local %st = 4
+local %n = 5
+local %r = 6
+local %cs = 7
+RegionStore i64x1 2 W_PFX 1
+RegionStore i64x1 2 W_DPO %0
+RegionStore i64x1 2 W_DPL %1
+%i = 0
+%fd = 0
+%st = 0
+%n = 0
+%r = 0
+%cs = 0
+# a NUL byte: std::fs refuses the name before any system call
+Block
+Loop
+$go = CmpLt %i %1
+$stp = MaskNot $go
+BrIf $stp 1
+$ix = Add %0 %i
+$b = Call mcp::hb($ix)
+$nul = CmpEq $b 0
+If $nul
+  $s0 = Call mcp::hp_msg(1)
+  _ = Call mcp::puts(K_IOE.off, K_IOE.len)
+  _ = Call mcp::puts(K_NULNAME.off, K_NULNAME.len)
+  $e0 = Call mcp::hp_done($s0)
+  Return 1
+End
+%i = Add %i 1
+Br 0
+End
+End
+$rr = Call mcp::hp_root()
+$rbad = CmpEq $rr 1
+If $rbad
+  Return 1
+End
+# candidate: absolute as given, empty as given (it does not exist), else the root joined with it
+%cs = Call mcp::hstart()
+$b0 = Call mcp::hb(%0)
+$abs = CmpEq $b0 47
+$emp = CmpEq %1 0
+$keep = MaskOr $abs $emp
+$rel = MaskNot $keep
+If $rel
+  $ro = RegionLoad i64x1 2 W_RTO
+  $rl = RegionLoad i64x1 2 W_RTL
+  _ = Call mcp::hcopy($ro, $rl)
+  $rle = Add $ro $rl
+  $rl1 = Sub $rle 1
+  $rb = Call mcp::hb($rl1)
+  $rsl = CmpEq $rb 47
+  $nrsl = MaskNot $rsl
+  If $nrsl
+    _ = Call mcp::hcopyb(47)
+  End
+End
+_ = Call mcp::hcopy(%0, %1)
+$cl = Call mcp::hlen(%cs)
+$c = Call mcp::hp_real(%cs, $cl)
+$cbad = CmpLt $c 0
+If $cbad
+  $ce = Sub 0 $c
+  $s1 = Call mcp::hp_msg(1)
+  $e1 = Call mcp::hp_ioe($s1, $ce)
+  Return 1
+End
+$cnl = RegionLoad i64x1 2 W_RPL
+RegionStore i64x1 2 W_CNO $c
+RegionStore i64x1 2 W_CNL $cnl
+$u = Call mcp::hp_under()
+$nu = CmpEq $u 0
+If $nu
+  $e2 = Call mcp::hp_fail(1, K_PE_ESC.off, K_PE_ESC.len)
+  Return 1
+End
+# open (O_NONBLOCK: a FIFO does not block), size check, bounded read (a directory fails the read)
+_ = Call mcp::hp_path($c, $cnl)
+$pl = RegionLoad i64x1 2 W_PL
+$pn = Sub $pl 1
+%fd = Call mcp::f_open($pn, 2048)
+$fbad = CmpLt %fd 0
+If $fbad
+  $fe = Sub 0 %fd
+  $s3 = Call mcp::hp_msg(1)
+  $e3 = Call mcp::hp_ioe($s3, $fe)
+  Return 1
+End
+$so = Add W_STAT 0
+$fdv = Add %fd 0
+node $fs = SysStat i64x1 a=$fdv b=none c=2 d=$so
+$sz = RegionLoad i64x1 2 W_STAT
+$big = CmpLt 16777216 $sz
+If $big
+  _ = SysClose %fd
+  $s4 = Call mcp::hp_msg(1)
+  _ = Call mcp::puts(K_RLBIG.off, K_RLBIG.len)
+  _ = Call mcp::putdec($sz)
+  _ = Call mcp::puts(K_RLBIG2.off, K_RLBIG2.len)
+  $e4 = Call mcp::hp_done($s4)
+  Return 1
+End
+%st = RegionLoad i64x1 2 G_HP
+Block
+Loop
+$pos = Add %st %n
+$left = Sub HEAP_CAP $pos
+$full = CmpLt $left 65536
+If $full
+  _ = Call mcp::unsup()
+End
+%r = Sub 16777216 %n
+$cap = CmpLt 65536 %r
+If $cap
+  %r = 65536
+End
+$none = CmpLt %r 1
+BrIf $none 1
+%r = SysRead %fd 3 $pos %r
+$eof = CmpLt %r 1
+BrIf $eof 1
+%n = Add %n %r
+Br 0
+End
+End
+_ = SysClose %fd
+$rneg = CmpLt %r 0
+If $rneg
+  $re = Sub 0 %r
+  $s5 = Call mcp::hp_msg(1)
+  $e5 = Call mcp::hp_ioe($s5, $re)
+  Return 1
+End
+$hpe = Add %st %n
+RegionStore i64x1 2 G_HP $hpe
+RegionStore i64x1 2 W_OO %st
+RegionStore i64x1 2 W_OL %n
+End 0
