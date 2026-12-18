@@ -105,21 +105,29 @@ $chi = Cast $ch
 _ = Call mcp::putc($chi)
 End 0
 
-#! mcp::putesc 2 all
-# putesc(a, b): copy input [a, b) as the body of a JSON string, escaped as escape_json_string does
-# (\b \f \n \r \t, other controls and DEL as \u00xx, U+0080..U+009F as \u008x..\u009x)
+#! mcp::putesc 3 all
+# putesc(a, b, m): copy input (m = 0) or heap (m = 1) bytes [a, b) as the body of a JSON string, escaped as escape_json_string does
+# (\" \\ \b \f \n \r \t, other controls and DEL as \u00xx, U+0080..U+009F as \u008x..\u009x)
 Func mcp::putesc
-local %i = 2
-local %c = 3
-local %h = 4
+local %i = 3
+local %c = 4
+local %h = 5
 %i = %0
 Block
 Loop
 $more = CmpLt %i %1
 $stop = MaskNot $more
 BrIf $stop 1
-%c = Call mcp::rd(%i)
+%c = Call mcp::rdx(%2, %i)
 %h = 0
+$aq = CmpEq %c 34
+$abs = CmpEq %c 92
+$aqb = MaskOr $aq $abs
+If $aqb
+  _ = Call mcp::putc(92)
+  _ = Call mcp::putc(%c)
+  %h = 1
+End
 $a8 = CmpEq %c 8
 $ha8 = CmpEq %h 0
 $m8 = MaskAnd $a8 $ha8
@@ -183,7 +191,7 @@ If $mc2
   $ni = Add %i 1
   $nin = CmpLt $ni %1
   If $nin
-    $nb = Call mcp::rd($ni)
+    $nb = Call mcp::rdx(%2, $ni)
     $g1 = CmpGt $nb 127
     $g2 = CmpLt $nb 160
     $c1r = MaskAnd $g1 $g2
@@ -212,44 +220,6 @@ End
 End 0
 
 # ---------------------------------------------------------------- JSON scanning (port of mcp.rs)
-
-#! mcp::strend 2 all
-# strend(j, e): j is just after an opening quote. Returns the index of the closing quote, -1 when
-# the string is unterminated, -2 when it contains a backslash (escapes are not ported yet).
-Func mcp::strend
-local %k = 2
-local %st = 3
-local %res = 4
-%k = %0
-%st = 0
-%res = -1
-Block
-Loop
-$more = CmpLt %k %1
-$run = CmpEq %st 0
-$cont = MaskAnd $more $run
-$stop = MaskNot $cont
-BrIf $stop 1
-$c = Call mcp::rd(%k)
-$bs = CmpEq $c 92
-If $bs
-  %st = 2
-Else
-  $qq = CmpEq $c 34
-  If $qq
-    %st = 1
-    %res = %k
-  End
-End
-%k = Add %k 1
-Br 0
-End
-End
-$isbs = CmpEq %st 2
-If $isbs
-  %res = -2
-End
-End %res
 
 #! mcp::findf 4 all
 # findf(s, e, ko, kl): port of find_json_field_value_start on input [s, e). Returns the index of the
@@ -362,13 +332,320 @@ End
 End
 End %res
 
+# ---------------------------------------------------------------- JSON string decoding (heap, region 3)
+
+#! mcp::hput 1 all
+# hput(b): append byte b to the heap (region 3)
+Func mcp::hput
+$p = RegionLoad i64x1 2 G_HP
+$b = Cast u8x1 %0
+RegionStore u8x1 3 $p $b
+$p1 = Add $p 1
+RegionStore i64x1 2 G_HP $p1
+End 0
+
+#! mcp::rdx 2 all
+# rdx(m, i): byte i of the input (m = 0) or of the heap (m = 1)
+Func mcp::rdx
+$h = CmpEq %0 1
+If $h
+  $b = RegionLoad u8x1 3 %1
+  $v = Cast $b
+  Return $v
+End
+$r = Call mcp::rd(%1)
+End $r
+
+#! mcp::hexv 1 none
+# hexv(c): value of the hex digit c, or -1
+Func mcp::hexv
+$d0 = CmpGt %0 47
+$d1 = CmpLt %0 58
+$dd = MaskAnd $d0 $d1
+If $dd
+  $v = Sub %0 48
+  Return $v
+End
+$l0 = CmpGt %0 96
+$l1 = CmpLt %0 103
+$ll = MaskAnd $l0 $l1
+If $ll
+  $w = Sub %0 87
+  Return $w
+End
+$u0 = CmpGt %0 64
+$u1 = CmpLt %0 71
+$uu = MaskAnd $u0 $u1
+If $uu
+  $x = Sub %0 55
+  Return $x
+End
+Return -1
+End 0
+
+#! mcp::hex4 2 all
+# hex4(k, e): u32::from_str_radix of the 4 input bytes at k (a leading '+' is allowed, as in Rust),
+# or -1 when they are not there or not hex
+Func mcp::hex4
+local %i = 2
+local %v = 3
+local %c = 4
+local %d = 5
+$end = Add %0 4
+$short = CmpGt $end %1
+If $short
+  Return -1
+End
+%i = 0
+%v = 0
+$c0 = Call mcp::rd(%0)
+$plus = CmpEq $c0 43
+If $plus
+  %i = 1
+End
+Block
+Loop
+$go = CmpLt %i 4
+$st = MaskNot $go
+BrIf $st 1
+$ix = Add %0 %i
+%c = Call mcp::rd($ix)
+%d = Call mcp::hexv(%c)
+$bad = CmpLt %d 0
+If $bad
+  Return -1
+End
+$sh = Mul %v 16
+%v = Add $sh %d
+%i = Add %i 1
+Br 0
+End
+End
+End %v
+
+#! mcp::uput 1 all
+# uput(cp): the UTF-8 bytes of code point cp on the heap
+Func mcp::uput
+$a = CmpLt %0 128
+If $a
+  _ = Call mcp::hput(%0)
+  Return 0
+End
+$b = CmpLt %0 2048
+If $b
+  $b1 = ShrU %0 6
+  $b1o = BitOr $b1 192
+  _ = Call mcp::hput($b1o)
+  $b2 = BitAnd %0 63
+  $b2o = BitOr $b2 128
+  _ = Call mcp::hput($b2o)
+  Return 0
+End
+$c = CmpLt %0 65536
+If $c
+  $c1 = ShrU %0 12
+  $c1o = BitOr $c1 224
+  _ = Call mcp::hput($c1o)
+  $c2s = ShrU %0 6
+  $c2 = BitAnd $c2s 63
+  $c2o = BitOr $c2 128
+  _ = Call mcp::hput($c2o)
+  $c3 = BitAnd %0 63
+  $c3o = BitOr $c3 128
+  _ = Call mcp::hput($c3o)
+  Return 0
+End
+$d1 = ShrU %0 18
+$d1o = BitOr $d1 240
+_ = Call mcp::hput($d1o)
+$d2s = ShrU %0 12
+$d2 = BitAnd $d2s 63
+$d2o = BitOr $d2 128
+_ = Call mcp::hput($d2o)
+$d3s = ShrU %0 6
+$d3 = BitAnd $d3s 63
+$d3o = BitOr $d3 128
+_ = Call mcp::hput($d3o)
+$d4 = BitAnd %0 63
+$d4o = BitOr $d4 128
+_ = Call mcp::hput($d4o)
+End 0
+
+#! mcp::dec 2 all
+# dec(j, e): port of parse_escaped_json_string_with_len on input [j, e) (j just after the opening
+# quote). The decoded text goes on the heap at G_DS, length G_DL. Returns the index after the
+# closing quote, or -1 when the string is unterminated or an escape is malformed.
+Func mcp::dec
+local %k = 2
+local %st = 3
+local %c = 4
+local %cp = 5
+local %lo = 6
+local %t = 7
+$hp = RegionLoad i64x1 2 G_HP
+RegionStore i64x1 2 G_DS $hp
+%k = %0
+%st = 0
+Block
+Loop
+$more = CmpLt %k %1
+$run = CmpEq %st 0
+$go = MaskAnd $more $run
+$stop = MaskNot $go
+BrIf $stop 1
+%c = Call mcp::rd(%k)
+%k = Add %k 1
+$q = CmpEq %c 34
+If $q
+  %st = 1
+  Br 1
+End
+$bs = CmpEq %c 92
+$plain = MaskNot $bs
+If $plain
+  _ = Call mcp::hput(%c)
+  Br 1
+End
+$eof = CmpLt %k %1
+$neof = MaskNot $eof
+If $neof
+  %st = 2
+  Br 1
+End
+%c = Call mcp::rd(%k)
+%k = Add %k 1
+%t = -1
+$en = CmpEq %c 110
+If $en
+  %t = 10
+End
+$er = CmpEq %c 114
+If $er
+  %t = 13
+End
+$et = CmpEq %c 116
+If $et
+  %t = 9
+End
+$eb = CmpEq %c 98
+If $eb
+  %t = 8
+End
+$ef = CmpEq %c 102
+If $ef
+  %t = 12
+End
+$eu = CmpEq %c 117
+If $eu
+  %cp = Call mcp::hex4(%k, %1)
+  $badu = CmpLt %cp 0
+  If $badu
+    %st = 2
+    Br 2
+  End
+  %k = Add %k 4
+  $h0 = CmpGt %cp 55295
+  $h1 = CmpLt %cp 56320
+  $hi = MaskAnd $h0 $h1
+  If $hi
+    %lo = -1
+    $k2 = Add %k 1
+    $room = CmpLt $k2 %1
+    If $room
+      $b1 = Call mcp::rd(%k)
+      $b2 = Call mcp::rd($k2)
+      $isb = CmpEq $b1 92
+      $isu = CmpEq $b2 117
+      $bu = MaskAnd $isb $isu
+      If $bu
+        $k3 = Add %k 2
+        %lo = Call mcp::hex4($k3, %1)
+      End
+    End
+    $l0 = CmpGt %lo 56319
+    $l1 = CmpLt %lo 57344
+    $lok = MaskAnd $l0 $l1
+    If $lok
+      $hs = Sub %cp 55296
+      $hsh = Mul $hs 1024
+      $ls = Sub %lo 56320
+      $sum = Add $hsh $ls
+      %cp = Add $sum 65536
+      %k = Add %k 6
+    Else
+      %cp = 65533
+    End
+  Else
+    $s0 = CmpGt %cp 56319
+    $s1 = CmpLt %cp 57344
+    $sur = MaskAnd $s0 $s1
+    If $sur
+      %cp = 65533
+    End
+  End
+  _ = Call mcp::uput(%cp)
+  Br 1
+End
+$known = CmpGt %t -1
+If $known
+  _ = Call mcp::hput(%t)
+Else
+  _ = Call mcp::hput(%c)
+End
+Br 0
+End
+End
+$ok = CmpEq %st 1
+If $ok
+  $he = RegionLoad i64x1 2 G_HP
+  $ds = RegionLoad i64x1 2 G_DS
+  $dl = Sub $he $ds
+  RegionStore i64x1 2 G_DL $dl
+  Return %k
+End
+Return -1
+End 0
+
+#! mcp::eqheap 2 all
+# eqheap(ko, kl): 1 when the decoded string (G_DS, G_DL) equals data bytes [ko, ko+kl)
+Func mcp::eqheap
+local %i = 2
+$ds = RegionLoad i64x1 2 G_DS
+$dl = RegionLoad i64x1 2 G_DL
+$ne = CmpEq $dl %1
+$nn = MaskNot $ne
+If $nn
+  Return 0
+End
+%i = 0
+Block
+Loop
+$go = CmpLt %i %1
+$st = MaskNot $go
+BrIf $st 1
+$hx = Add $ds %i
+$hb = RegionLoad u8x1 3 $hx
+$hv = Cast $hb
+$kx = Add %0 %i
+$kb = ConstDataLoad u8x1 0 $kx
+$kv = Cast $kb
+$df = CmpEq $hv $kv
+$nd = MaskNot $df
+If $nd
+  Return 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 1
+
 #! mcp::getstr 4 all
-# getstr(s, e, ko, kl): content start of the string value of key [ko, ko+kl) in [s, e); -1 when the
-# key is missing, the value is not a string, or the string is unterminated; -2 when it has a backslash.
+# getstr(s, e, ko, kl): port of extract_json_string_field on [s, e): 1 when key [ko, ko+kl) has a
+# string value that decodes (the text is on the heap at G_DS, length G_DL), else -1
 Func mcp::getstr
 local %v = 4
-local %q = 5
-local %res = 6
+local %res = 5
 %res = -1
 %v = Call mcp::findf(%0, %1, %2, %3)
 $has = CmpGt %v -1
@@ -379,15 +656,10 @@ If $has
     $isq = CmpEq $c 34
     If $isq
       $cs = Add %v 1
-      %q = Call mcp::strend($cs, %1)
-      $bs = CmpEq %q -2
-      If $bs
-        %res = -2
-      Else
-        $okq = CmpGt %q -1
-        If $okq
-          %res = $cs
-        End
+      $q = Call mcp::dec($cs, %1)
+      $okq = CmpGt $q -1
+      If $okq
+        %res = 1
       End
     End
   End
@@ -672,18 +944,16 @@ Else
   $isq = CmpEq $c0 34
   If $isq
     $v1 = Add %v 1
-    %q = Call mcp::strend($v1, %1)
-    $qbs = CmpEq %q -2
-    If $qbs
-      _ = Call mcp::unsup()
-    End
-    $qun = CmpEq %q -1
+    %q = Call mcp::dec($v1, %1)
+    $qun = CmpLt %q 0
     If $qun
       _ = Call mcp::puts(K_NULL.off, K_NULL.len)
     Else
-      %n = Sub %q $v1
+      $ds = RegionLoad i64x1 2 G_DS
+      $dl = RegionLoad i64x1 2 G_DL
+      $de = Add $ds $dl
       _ = Call mcp::putc(34)
-      _ = Call mcp::putesc($v1, %q)
+      _ = Call mcp::putesc($ds, $de, 1)
       _ = Call mcp::putc(34)
     End
   Else
@@ -728,24 +998,53 @@ End 0
 
 # ---------------------------------------------------------------- requests
 
-#! mcp::check_id 2 all
-# check_id(s, e): refuse (before anything is written) a string id that has a backslash
-Func mcp::check_id
-local %v = 2
-%v = Call mcp::findf(%0, %1, K_KEY_ID.off, K_KEY_ID.len)
-$hv = CmpGt %v -1
-If $hv
-  $c0 = Call mcp::rd(%v)
-  $isq = CmpEq $c0 34
-  If $isq
-    $v1 = Add %v 1
-    $q = Call mcp::strend($v1, %1)
-    $bs = CmpEq $q -2
-    If $bs
-      _ = Call mcp::unsup()
-    End
-  End
+#! mcp::known 0 all
+# known(): 1 when the decoded tool name is one of the tools of tools_list_json (other than T11)
+Func mcp::known
+local %r = 0
+%r = 0
+$k0 = Call mcp::eqheap(K_TN0.off, K_TN0.len)
+%r = BitOr %r $k0
+$k1 = Call mcp::eqheap(K_TN1.off, K_TN1.len)
+%r = BitOr %r $k1
+$k2 = Call mcp::eqheap(K_TN2.off, K_TN2.len)
+%r = BitOr %r $k2
+$k3 = Call mcp::eqheap(K_TN3.off, K_TN3.len)
+%r = BitOr %r $k3
+$k4 = Call mcp::eqheap(K_TN4.off, K_TN4.len)
+%r = BitOr %r $k4
+$k5 = Call mcp::eqheap(K_TN5.off, K_TN5.len)
+%r = BitOr %r $k5
+$k6 = Call mcp::eqheap(K_TN6.off, K_TN6.len)
+%r = BitOr %r $k6
+$k7 = Call mcp::eqheap(K_TN7.off, K_TN7.len)
+%r = BitOr %r $k7
+$k8 = Call mcp::eqheap(K_TN8.off, K_TN8.len)
+%r = BitOr %r $k8
+$k9 = Call mcp::eqheap(K_TN9.off, K_TN9.len)
+%r = BitOr %r $k9
+$k10 = Call mcp::eqheap(K_TN10.off, K_TN10.len)
+%r = BitOr %r $k10
+End %r
+
+#! mcp::tool 4 all
+# tool(s, e, ps, pe): tools/call of the decoded name (params object [ps, pe)). A name that is not
+# a tool gets `Unknown Rul MCP tool: <name>` with isError true, as dispatch_tool_call does.
+Func mcp::tool
+$k = Call mcp::known()
+$isk = CmpEq $k 1
+If $isk
+  _ = Call mcp::unsup()
 End
+$ds = RegionLoad i64x1 2 G_DS
+$dl = RegionLoad i64x1 2 G_DL
+$de = Add $ds $dl
+_ = Call mcp::puts(K_PRE.off, K_PRE.len)
+_ = Call mcp::put_id(%0, %1)
+_ = Call mcp::puts(K_TC_OPEN.off, K_TC_OPEN.len)
+_ = Call mcp::puts(K_UNKNOWN_TOOL.off, K_UNKNOWN_TOOL.len)
+_ = Call mcp::putesc($ds, $de, 1)
+_ = Call mcp::puts(K_TC_ERR.off, K_TC_ERR.len)
 End 0
 
 #! mcp::line 2 all
@@ -760,89 +1059,84 @@ local %po = 7
 local %nn = 8
 local %nm = 9
 local %cas = 10
+RegionStore i64x1 2 G_HP 0
 %cs = Call mcp::getstr(%0, %1, K_KEY_METHOD.off, K_KEY_METHOD.len)
-$unsup_m = CmpEq %cs -2
-If $unsup_m
-  _ = Call mcp::unsup()
-End
 $nomethod = CmpEq %cs -1
 If $nomethod
   _ = Call mcp::emit_err(%0, %1, K_E_NOMETHOD.off, K_E_NOMETHOD.len)
 Else
-  %q = Call mcp::strend(%cs, %1)
-  %n = Sub %q %cs
   %op = 0
-  $e1 = Call mcp::eqseg(%cs, %n, K_M_NOTIF.off, K_M_NOTIF.len)
+  $e1 = Call mcp::eqheap(K_M_NOTIF.off, K_M_NOTIF.len)
   $e1m = CmpEq $e1 1
   $e1g = CmpEq %op 0
   $e1a = MaskAnd $e1m $e1g
   If $e1a
     %op = 1
   End
-  $e2 = Call mcp::eqseg(%cs, %n, K_M_INITIALIZED.off, K_M_INITIALIZED.len)
+  $e2 = Call mcp::eqheap(K_M_INITIALIZED.off, K_M_INITIALIZED.len)
   $e2m = CmpEq $e2 1
   $e2g = CmpEq %op 0
   $e2a = MaskAnd $e2m $e2g
   If $e2a
     %op = 1
   End
-  $e3 = Call mcp::eqseg(%cs, %n, K_M_PING.off, K_M_PING.len)
+  $e3 = Call mcp::eqheap(K_M_PING.off, K_M_PING.len)
   $e3m = CmpEq $e3 1
   $e3g = CmpEq %op 0
   $e3a = MaskAnd $e3m $e3g
   If $e3a
     %op = 2
   End
-  $e4 = Call mcp::eqseg(%cs, %n, K_M_INIT.off, K_M_INIT.len)
+  $e4 = Call mcp::eqheap(K_M_INIT.off, K_M_INIT.len)
   $e4m = CmpEq $e4 1
   $e4g = CmpEq %op 0
   $e4a = MaskAnd $e4m $e4g
   If $e4a
     %op = 3
   End
-  $e5 = Call mcp::eqseg(%cs, %n, K_M_TOOLS_LIST.off, K_M_TOOLS_LIST.len)
+  $e5 = Call mcp::eqheap(K_M_TOOLS_LIST.off, K_M_TOOLS_LIST.len)
   $e5m = CmpEq $e5 1
   $e5g = CmpEq %op 0
   $e5a = MaskAnd $e5m $e5g
   If $e5a
     %op = 4
   End
-  $e6 = Call mcp::eqseg(%cs, %n, K_M_RES_LIST.off, K_M_RES_LIST.len)
+  $e6 = Call mcp::eqheap(K_M_RES_LIST.off, K_M_RES_LIST.len)
   $e6m = CmpEq $e6 1
   $e6g = CmpEq %op 0
   $e6a = MaskAnd $e6m $e6g
   If $e6a
     %op = 5
   End
-  $e7 = Call mcp::eqseg(%cs, %n, K_M_RES_TMPL.off, K_M_RES_TMPL.len)
+  $e7 = Call mcp::eqheap(K_M_RES_TMPL.off, K_M_RES_TMPL.len)
   $e7m = CmpEq $e7 1
   $e7g = CmpEq %op 0
   $e7a = MaskAnd $e7m $e7g
   If $e7a
     %op = 6
   End
-  $e8 = Call mcp::eqseg(%cs, %n, K_M_PROMPTS_LIST.off, K_M_PROMPTS_LIST.len)
+  $e8 = Call mcp::eqheap(K_M_PROMPTS_LIST.off, K_M_PROMPTS_LIST.len)
   $e8m = CmpEq $e8 1
   $e8g = CmpEq %op 0
   $e8a = MaskAnd $e8m $e8g
   If $e8a
     %op = 7
   End
-  $e9 = Call mcp::eqseg(%cs, %n, K_M_TOOLS_CALL.off, K_M_TOOLS_CALL.len)
+  $e9 = Call mcp::eqheap(K_M_TOOLS_CALL.off, K_M_TOOLS_CALL.len)
   $e9m = CmpEq $e9 1
   $e9g = CmpEq %op 0
   $e9a = MaskAnd $e9m $e9g
   If $e9a
     %op = 8
   End
-  $e10 = Call mcp::eqseg(%cs, %n, K_M_RES_READ.off, K_M_RES_READ.len)
+  $e10 = Call mcp::eqheap(K_M_RES_READ.off, K_M_RES_READ.len)
   $e10m = CmpEq $e10 1
   $e10g = CmpEq %op 0
   $e10a = MaskAnd $e10m $e10g
   If $e10a
     %op = 9
   End
-  $e11 = Call mcp::eqseg(%cs, %n, K_M_PROMPTS_GET.off, K_M_PROMPTS_GET.len)
+  $e11 = Call mcp::eqheap(K_M_PROMPTS_GET.off, K_M_PROMPTS_GET.len)
   $e11m = CmpEq $e11 1
   $e11g = CmpEq %op 0
   $e11a = MaskAnd $e11m $e11g
@@ -850,12 +1144,7 @@ Else
     %op = 10
   End
 
-  $notif = CmpEq %op 1
-  $emit = MaskNot $notif
-  If $emit
-    _ = Call mcp::check_id(%0, %1)
-  End
-  $is_none = CmpEq %op 0
+    $is_none = CmpEq %op 0
   If $is_none
     _ = Call mcp::emit_err(%0, %1, K_E_UNSUP.off, K_E_UNSUP.len)
   End
@@ -894,21 +1183,15 @@ Else
       $po_ok = CmpGt %po -1
       If $po_ok
         %nm = Call mcp::getstr(%pv, %po, K_KEY_NAME.off, K_KEY_NAME.len)
-        $nm_bad = CmpEq %nm -2
-        If $nm_bad
-          _ = Call mcp::unsup()
-        End
         $nm_has = CmpGt %nm -1
         If $nm_has
           %nn = 0
-          %q = Call mcp::strend(%nm, %po)
-          %n = Sub %q %nm
-          %cas = Call mcp::eqseg(%nm, %n, K_T_CAS.off, K_T_CAS.len)
+          %cas = Call mcp::eqheap(K_T_CAS.off, K_T_CAS.len)
           $is_cas = CmpEq %cas 1
           If $is_cas
             _ = Call mcp::emit_res(%0, %1, K_R_CAS.off, K_R_CAS.len)
           Else
-            _ = Call mcp::unsup()
+            _ = Call mcp::tool(%0, %1, %pv, %po)
           End
         End
       End

@@ -17,15 +17,21 @@ HEADER = """# selfhost/mcp/mcp.rul: the MCP server (JSON-RPC 2.0, newline-delimi
 # source, then run gen.py. Scope and status: selfhost/design/mcp.md section 9.
 #
 # Regions: slot 0 = stdin (u8:input, pre-filled by the runtime), slot 1 = stdout buffer (64 KiB),
-# slot 2 = globals ([0] = bytes used in the stdout buffer). Output is written in one place
+# slot 2 = globals ([0] = bytes used in the stdout buffer, [1] heap top, [2]/[3] last decoded string),
+# slot 3 = heap (decoded JSON strings; reset for each request). Output is written in one place
 # (flush). An unsupported request prints `ERR unsupported ...` on stdout and exits 4.
 cap STDIO|DIVERGE
 default fg=0 pol=l1
 const OUT_CAP = 65536
 const MAX_LINE = 1048576
+const HEAP_CAP = 33554432
+const G_HP = 1
+const G_DS = 2
+const G_DL = 3
 proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
 proof 2 rule=region_decl target=1 lo=OUT_CAP hi=OUT_CAP witness=u8:plain
-proof 3 rule=region_decl target=2 lo=8 hi=8 witness=i64:plain
+proof 3 rule=region_decl target=2 lo=64 hi=64 witness=i64:plain
+proof 4 rule=region_decl target=3 lo=HEAP_CAP hi=HEAP_CAP witness=u8:plain
 """
 
 
@@ -82,6 +88,21 @@ CONSTS = [
     ('K_R_TMPL', golden_result('templates_list', None)),
     ('K_R_PROMPTS', golden_result('prompts_list', None)),
     ('K_T_CAS', 'rul_cas_intrinsics'),
+    ('K_TN0', 'rul_isa_reference'),
+    ('K_TN1', 'rul_assemble_and_verify'),
+    ('K_TN2', 'rul_diagnose_and_repair_hint'),
+    ('K_TN3', 'rul_link_modules'),
+    ('K_TN4', 'rul_decompile_and_inspect'),
+    ('K_TN5', 'rul_lint_and_optimize'),
+    ('K_TN6', 'rul_test_differential'),
+    ('K_TN7', 'rul_autotune_schedule'),
+    ('K_TN8', 'rul_compile_standalone'),
+    ('K_TN9', 'rul_trace'),
+    ('K_TN10', 'rul_report_issue'),
+    ('K_TC_OPEN', ',"result":{"content":[{"type":"text","text":"'),
+    ('K_TC_ERR', '"}],"isError":true}}\n'),
+    ('K_TC_OK', '"}],"isError":false}}\n'),
+    ('K_UNKNOWN_TOOL', 'Unknown Rul MCP tool: '),
     ('K_R_CAS', golden_result('t11_cas', None)),
 ]
 
@@ -110,7 +131,7 @@ def header_lines(funcs):
     lines = []
     for i, (name, _, _) in enumerate(funcs):
         lines.append('export func %s %d' % (name, i))
-    proof = 4
+    proof = 5
     for name, arity, _ in funcs:
         hi = 'i64' if arity == 0 else ','.join(['i64'] * arity)
         if arity == 0:
@@ -121,7 +142,7 @@ def header_lines(funcs):
         if slots == 'none':
             lines.append('func_region_effect func=%s slot=none pre=owned post=owned' % name)
         else:
-            lines.append('func_region_effect func=%s slots=0,1,2 pre=owned post=owned' % name)
+            lines.append('func_region_effect func=%s slots=0,1,2,3 pre=owned post=owned' % name)
     return '\n'.join(lines) + '\n'
 
 

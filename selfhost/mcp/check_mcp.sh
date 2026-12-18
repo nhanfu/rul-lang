@@ -31,21 +31,5 @@ done
 "$S/tests/wp-mcp/oversize.sh" > "$W/oversize.in"
 run_case oversize "$W/oversize.in"
 
-# Known gap (not compared with goldens): requests with a backslash escape in a string that the Rul
-# server does not decode yet (selfhost/design/mcp.md section 9, step 3). They must be refused:
-# exit 4 and exactly one ERR line on stdout, never a wrong response.
-gap=0
-gap_bad=0
-ERR='ERR unsupported request: not ported to Rul yet (see selfhost/design/mcp.md section 9)'
-for f in "$S"/tests/wp-mcp-gap/*.in; do
-  gap=$((gap + 1))
-  "$W/mcp" < "$f" > "$W/gap.txt" 2>/dev/null
-  code=$?
-  if [ "$code" -ne 4 ] || [ "$(cat "$W/gap.txt")" != "$ERR" ]; then
-    gap_bad=$((gap_bad + 1))
-    echo "GAP-BAD $(basename "$f" .in) (exit $code)"
-  fi
-done
 echo "mcp: $same same, $diff different"
-echo "mcp gap: $gap refused as designed, $gap_bad not refused"
-[ "$diff" -eq 0 ] && [ "$gap_bad" -eq 0 ]
+[ "$diff" -eq 0 ]

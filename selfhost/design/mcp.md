@@ -369,24 +369,25 @@ stdout: `SysWrite(1, ...)` plus `\n`, looping on partial writes (**UNKNOWN** whe
 Each step: failing golden or check first, then code (PLAN test rules). Oracle: the Rust `rul-mcp` binary
 on the same input (a regen script may use Rust, as `selfhost/golden/regen.sh` may).
 
-Status per step (track m8b-mcp; `selfhost/mcp/check_mcp.sh`: 68 same, 0 different; gap: 3 refused as designed):
+Status per step (`selfhost/mcp/check_mcp.sh`: 74 same, 0 different):
 
 - Step 0, **partial.** Inputs `selfhost/tests/wp-mcp/*.in` (67 inputs, plus the generated oversize line from
   `oversize.sh`); goldens `selfhost/golden/mcp/*.out` from `selfhost/golden/mcp/regen.sh` (Rust oracle), for every
   method and error that step 1 and T11 cover. Not recorded: `resources/read` (19 URIs, about 1.5 MB of text) and
   `prompts/get` (about 50 KB of text: the ISA card, 39 KB, and the stdlib catalog, 9 KB), which wait for step 2, and `rul_source` tool calls (T2 and later).
-  Escape cases are kept apart in `selfhost/tests/wp-mcp-gap/` (see step 3).
+  Escape cases are in `selfhost/tests/wp-mcp` (`adv_*escape*`, `esc_fuzz*`).
 - Step 1, **done.** stdio loop: whole stdin in region 0, lines split on `\n`, trim, 1 MiB check on the trimmed
   line (`-32600`, id null), blank lines skipped, notifications silent, output buffered and flushed. Errors
   `-32600` (missing method), `-32601`, `-32602` (tools/call without `name`).
 - Step 2, **partial.** Done: `initialize`, `ping`, `tools/list`, `resources/list`, `resources/templates/list`,
   `prompts/list`. Not done: `resources/read` (19 resources, needs the ISA card and the stdlib sources as data;
   generator and size: section 12) and `prompts/get` (needs the ISA card and the stdlib catalog). Both refuse with exit 4.
-- Step 3, **partial.** Ported from mcp.rs: `find_json_field_value_start` (depth-1 keys, string and nesting
+- Step 3, **done.** Ported from mcp.rs: `find_json_field_value_start` (depth-1 keys, string and nesting
   rules), `extract_json_id` (string, null and integer tokens), `slice_json_object`, the string-field
-  extraction. **Not ported:** backslash escapes in strings (Rust decodes them; Rul refuses with exit 4 before
-  writing anything; cases in `selfhost/tests/wp-mcp-gap/`). The output escaping (`escape_json_string`) is
-  ported in full for string ids; `"` and `\` cannot occur in a raw id string, so they are not needed.
+  extraction and `parse_escaped_json_string_with_len` (all escapes, `\uXXXX` with Rust's `from_str_radix`
+  rules, surrogate pairs, U+FFFD for lone surrogates; decoded text goes to a heap region, reset per
+  request). Output escaping is `escape_json_string` in full. Escape cases: `adv_*escape*` and
+  `esc_fuzz1`/`esc_fuzz2` (800 generated requests) in `selfhost/tests/wp-mcp`.
 - Step 4, **not started.** D-2 (confine paths) needs a path-taking tool, and none is implemented yet. D-4 (how to
   canonicalize without `realpath`/`readlink`, G-1) is still open, so the confinement design cannot be finished.
   No failing test for D-2 exists yet; it must be written before the first path-taking tool.
@@ -405,10 +406,9 @@ extended, decide between a larger generated data segment and reading the files a
 **Rust is unchanged** in this track (no edits under `src/`). Divergences of the Rul server, with the test that
 covers each one:
 
-1. Escapes in a string (method, name, id): Rust decodes them; Rul refuses with exit 4 and writes nothing
-   (checked before any output). Test: `selfhost/tests/wp-mcp-gap/` (3 cases, checked by `check_mcp.sh`).
-2. A `tools/call` name other than `rul_cas_intrinsics`: Rust runs the tool or returns
-   `Unknown Rul MCP tool: <name>` with `isError: true`; Rul refuses with exit 4. Not in the golden set.
+1. (Closed: escapes in strings are decoded as in Rust.)
+2. A `tools/call` name of a tool that is not ported yet: Rust runs the tool; Rul refuses with exit 4.
+   A name that is no tool gets `Unknown Rul MCP tool: <name>` as in Rust (golden `tool_unknown`).
 3. Input size: Rul pre-fills region 0 with all of stdin (cap 256 MiB) and then checks each trimmed line
    against 1 MiB. Rust checks each line as it is read. Lines up to 1 MiB behave the same (`oversize` golden).
    Total stdin above 256 MiB traps in Rul. Not tested.
