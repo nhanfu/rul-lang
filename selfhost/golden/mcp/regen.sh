@@ -18,4 +18,21 @@ for f in "$S"/tests/wp-mcp/*.in; do
   norm < "$G/$name.raw" > "$G/$name.out" && rm -f "$G/$name.raw"
 done
 "$S/tests/wp-mcp/oversize.sh" | "$RUL_MCP" > "$G/oversize.out" || { echo "FAIL oversize"; exit 1; }
-echo "mcp: $(find "$G" -name '*.out' | wc -l) goldens"
+# path arguments: run in the workspace of tests/wp-mcp-ws/mkws.sh (see check_mcp.sh); hand_* stay
+GW=$S/golden/mcp-ws
+mkdir -p "$GW"
+find "$GW" -name '*.out' ! -name 'hand_*' -exec rm -f {} +
+D=$(mktemp -d)
+"$S/tests/wp-mcp-ws/mkws.sh" "$D"
+for f in "$S"/tests/wp-mcp-ws/*.in; do
+  name=$(basename "$f" .in)
+  case $name in hand_*) continue ;; esac
+  if [ -f "${f%.in}.root" ]; then
+    ( cd "$D/ws" && RUL_MCP_WORKSPACE_ROOT=$(cat "${f%.in}.root") "$RUL_MCP" < "$f" ) > "$GW/$name.raw" || { echo "FAIL ws/$name"; exit 1; }
+  else
+    ( cd "$D/ws" && unset RUL_MCP_WORKSPACE_ROOT && "$RUL_MCP" < "$f" ) > "$GW/$name.raw" || { echo "FAIL ws/$name"; exit 1; }
+  fi
+  norm < "$GW/$name.raw" > "$GW/$name.out" && rm -f "$GW/$name.raw"
+done
+rm -rf "$D"
+echo "mcp: $(find "$G" "$GW" -name '*.out' | wc -l) goldens"

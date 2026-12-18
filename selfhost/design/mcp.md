@@ -324,7 +324,8 @@ Checked against Sys op names in `docs/rul_isa_card_v1.md`, `stdlib/*.rul`, and `
 Available Sys ops: `SysOpenAt`, `SysRead`, `SysWrite`, `SysClose`, `SysStat`, `SysArgc`, `SysArgv`,
 `SysExit`, `SysClockGettime`, `SysCpuCount`, plus socket and epoll ops.
 
-- **G-1 canonicalize:** no `realpath`, `readlink`, or `getcwd` op. Section 4 needs canonical paths. (D-4)
+- **G-1 canonicalize:** no `realpath`, `readlink`, or `getcwd` op. Section 4 needs canonical paths. (D-4:
+  resolved with libc through FFI)
 - **G-2 mkdir:** `create_dir_all` in `write_file_with_parent_dirs`. No mkdir op. (D-5)
 - **G-3 unlink:** T7 removes its temp executable. No unlink op.
 - **G-4 open flags:** writes need create and truncate; whether `SysOpenAt` takes flags and mode is **UNKNOWN** (U-8).
@@ -355,7 +356,7 @@ stdout: `SysWrite(1, ...)` plus `\n`, looping on partial writes (**UNKNOWN** whe
 | D-1 | **DECIDED (owner): allowed.** Spawn only a fixed allowlist (`gh`, `git`, `rul`), never through a shell; argv is an array. The MCP server runs `rul`, `asm` and `opt` by full path from its own directory (readlink of /proc/self/exe), with execv: `asm` and `opt` are part of the `rul` toolchain, which runs them the same way. | How does Rul spawn processes (gh, git, native binaries)? | T7, T9 run, T12 submit |
 | D-2 | **DECIDED (owner delegated to the implementer): confine.** Every path argument (`rl_path`, `output_rl_path`, `output_path`, `header_path`, `project_dir`) is canonicalized and must stay inside `project_dir`. A failing test comes first. | Current code is inconsistent (4.4). A confining change needs a failing test first. |
 | D-3 | Port the JSON scanner exactly, or use `json_tape`? | Every tool's argument handling |
-| D-4 | Canonicalize without `realpath`/`readlink`? | Confinement (G-1) |
+| D-4 | **DECIDED: libc through FFI.** `realpath(3)` canonicalizes (as `std::fs::canonicalize`), `getcwd(3)` and `getenv(3)` give the root, `strerror(3)` and `__errno_location` give io::Error's text `<strerror> (os error N)`. Code: `selfhost/mcp/src/h_path.rul`. | Canonicalize without `realpath`/`readlink`? | Confinement (G-1) |
 | D-5 | Keep parent directory creation? | G-2 |
 | D-6 | How is embedded text generated? | 8.4 |
 | R-1 | TOCTOU between check and write in 4.3 | Same as Rust; document, do not fix without a test |
@@ -394,9 +395,18 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 86 same, 0 different):
   rules, surrogate pairs, U+FFFD for lone surrogates; decoded text goes to a heap region, reset per
   request). Output escaping is `escape_json_string` in full. Escape cases: `adv_*escape*` and
   `esc_fuzz1`/`esc_fuzz2` (800 generated requests) in `selfhost/tests/wp-mcp`.
-- Step 4, **not started.** D-2 (confine paths) needs a path-taking tool, and none is implemented yet. D-4 (how to
-  canonicalize without `realpath`/`readlink`, G-1) is still open, so the confinement design cannot be finished.
-  No failing test for D-2 exists yet; it must be written before the first path-taking tool.
+- Step 4, **partial.** The read side is done (`selfhost/mcp/src/h_path.rul`): `validate_raw_rul_path_syntax`,
+  `resolve_canonical_workspace_root` (RUL_MCP_WORKSPACE_ROOT when not blank after an ASCII trim, else the
+  current directory), `resolve_confined_rul_read_path` (component-wise `starts_with`) and
+  `read_rul_file_bounded` (16 MiB, `Utf8Error`'s exact text), with every error string. Paths go through
+  `redact_sensitive_text` as Rust does. Tests: `selfhost/tests/wp-mcp-ws` (the workspace is built by
+  `mkws.sh` at test time: symlinks in and out of the root, a loop, a dangling link, a directory named
+  `.rul`, a FIFO, files of 16 MiB and 16 MiB + 1, invalid and truncated UTF-8) with goldens in
+  `selfhost/golden/mcp-ws`; `t6_root1`..`t6_root9` set the root (missing, a subdirectory, blank, a file
+  symlink, a redacted secret). One deliberate divergence: Rust opens a FIFO without O_NONBLOCK and blocks
+  forever; the Rul server opens with O_NONBLOCK, sees it is not a regular file and answers
+  `path must be a regular .rul file` (`hand_fifo`, written by hand). Not done: the write side (4.3), and
+  `rl_path`, `output_*` confinement.
 - Step 5, **partial.** T1 and T11 done. T1 follows `query_isa_reference`: opcode (exact case-insensitive, else
   lowercase substring), stdlib module (exact after trim, optional verbatim source), topic (trim, lowercase,
   aliases, card slices as `slice_card_section`), sections joined by `\n---\n\n`; `include_source` is checked
@@ -426,9 +436,10 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 86 same, 0 different):
   current text when there is no source), the four `compact_rul_format` figures (chars as Unicode scalar
   values, `estimate_bpe_tokens`) are computed in the server, and `opt --lint CC KC CT KT < T/r.rl` prints
   the report. `optimize: true` runs `opt < T/r.rl` (rl_binary_bytes, optimize_ns) and `opt --json x`
-  (node counts); the passes do not depend on the verify mode. Goldens `t6_basic` (34 requests) and
-  `t6_hex` (44). Not done: `rul_path`, `rl_path`, `output_rl_path`, `output_rul_path` (D-2), refused with
-  exit 4 (an output path only after a successful verify). T4, T5, T7-T10 and T12: not started.
+  (node counts); the passes do not depend on the verify mode. `rul_path` is read as Step 4 says and then
+  handled as `rul_source`. Goldens `t6_basic` (34 requests), `t6_hex` (44) and the `wp-mcp-ws` set (65 +
+  9 x 7 + 1). Not done: `rl_path`, `output_rl_path`, `output_rul_path` (D-2), refused with exit 4 (an output
+  path only after a successful verify). T4, T5, T7-T10 and T12: not started.
 
   Found while porting T2 and fixed in the toolchain (both are byte-for-byte with Rust now): the `.rul` lexer
   splits and trims on Unicode White_Space (U+0085, U+00A0, U+1680, U+2000-200A, U+2028, U+2029, U+202F,

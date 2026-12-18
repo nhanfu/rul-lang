@@ -41,6 +41,12 @@ ffi 13 lib="libc.so.6" sym="read" params=i64,ptr_mut,i64 ret=i64
 ffi 14 lib="libc.so.6" sym="unlink" params=ptr_nul ret=i64
 ffi 15 lib="libc.so.6" sym="rmdir" params=ptr_nul ret=i64
 ffi 16 lib="libc.so.6" sym="readlink" params=ptr_nul,ptr_mut,i64 ret=i64
+ffi 17 lib="libc.so.6" sym="strerror" params=i64 ret=i64
+ffi 18 lib="libc.so.6" sym="strlen" params=i64 ret=i64
+ffi 19 lib="libc.so.6" sym="memcpy" params=ptr_mut,i64,i64 ret=i64
+ffi 20 lib="libc.so.6" sym="realpath" params=ptr_nul,ptr_mut ret=i64
+ffi 21 lib="libc.so.6" sym="getenv" params=ptr_nul ret=i64
+ffi 22 lib="libc.so.6" sym="getcwd" params=ptr_mut,i64 ret=i64
 default fg=0 pol=l1
 const OUT_CAP = 65536
 const MAX_LINE = 1048576
@@ -101,6 +107,14 @@ const W_ANS = 211
 const W_CHR = 212
 const W_INF = 213
 const W_BF = 214
+const W_RTO = 215
+const W_RTL = 216
+const W_CNO = 217
+const W_CNL = 218
+const W_DPO = 219
+const W_DPL = 220
+const W_RPL = 221
+const W_U8L = 222
 proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
 proof 2 rule=region_decl target=1 lo=OUT_CAP hi=OUT_CAP witness=u8:plain
 proof 3 rule=region_decl target=2 lo=GW hi=GW witness=i64:plain
@@ -356,6 +370,31 @@ CONSTS = [
     ('K_F_PC', 'pooled_constants'),
     ('K_F_ED', 'eliminated_dead_nodes'),
     ('K_F_SB', 'sunk_branch_cmps'),
+    ('K_OSE1', ' (os error '),
+    ('K_ENVROOT', 'RUL_MCP_WORKSPACE_ROOT'),
+    ('K_RLE', 'RUL_LOAD_ERROR'),
+    ('K_PE_OPEN', ' ('),
+    ('K_PE_CLOSE', '): '),
+    ('K_PE_EMPTY', ': file path must not be empty'),
+    ('K_PE_NUL', ': file path must not contain NUL bytes'),
+    ('K_PE_DIR', 'directory paths are not allowed; expected a .rul file'),
+    ('K_PE_EXT', 'only files with a .rul extension are allowed'),
+    ('K_PE_ROOT1', ": failed to canonicalize workspace root '"),
+    ('K_PE_ROOT2', "': "),
+    ('K_PE_ROOTD1', ": workspace root '"),
+    ('K_PE_ROOTD2', "' is not a directory"),
+    ('K_PE_RES', 'failed to resolve path: '),
+    ('K_PE_ESC', 'path escapes workspace root'),
+    ('K_PE_ISDIR', 'path is a directory, expected a .rul file'),
+    ('K_PE_REXT', 'resolved path must have a .rul extension'),
+    ('K_PE_FOPEN', 'failed to open: '),
+    ('K_PE_REG', 'path must be a regular .rul file'),
+    ('K_PE_READ', 'failed to read: '),
+    ('K_PE_BIG', 'file exceeds 16777216-byte limit'),
+    ('K_PE_UTF', 'invalid UTF-8 content: '),
+    ('K_U8A', 'invalid utf-8 sequence of '),
+    ('K_U8B', ' bytes from index '),
+    ('K_U8C', 'incomplete utf-8 byte sequence from index '),
     ('K_DEVNULL', '/dev/null'),
     ('K_PROC_EXE', '/proc/self/exe'),
     ('K_RURI_A', '\nResource URI: `'),

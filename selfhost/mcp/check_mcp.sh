@@ -37,5 +37,27 @@ done
 "$S/tests/wp-mcp/oversize.sh" > "$W/oversize.in"
 run_case oversize "$W/oversize.in"
 
+# path arguments (design/mcp.md D-2): the server runs in the workspace that tests/wp-mcp-ws/mkws.sh
+# builds, with RUL_MCP_WORKSPACE_ROOT from NAME.root when there is one (unset otherwise); goldens
+# in golden/mcp-ws (hand_* are written by hand: the oracle blocks on them, see mcp.md D-2)
+"$S/tests/wp-mcp-ws/mkws.sh" "$W/d"
+run_ws() { # name input-file
+  if [ -f "${2%.in}.root" ]; then
+    ( cd "$W/d/ws" && RUL_MCP_WORKSPACE_ROOT=$(cat "${2%.in}.root") "$W/mcp" < "$2" 2>/dev/null; echo $? > "$W/code" ) | norm > "$W/out.txt"
+  else
+    ( cd "$W/d/ws" && unset RUL_MCP_WORKSPACE_ROOT && "$W/mcp" < "$2" 2>/dev/null; echo $? > "$W/code" ) | norm > "$W/out.txt"
+  fi
+  code=$(sed -n 1p "$W/code")
+  if [ "$code" -eq 0 ] && cmp -s "$W/out.txt" "$S/golden/mcp-ws/$1.out"; then
+    same=$((same + 1))
+  else
+    diff=$((diff + 1))
+    echo "DIFF ws/$1 (exit $code)"
+  fi
+}
+for f in "$S"/tests/wp-mcp-ws/*.in; do
+  run_ws "$(basename "$f" .in)" "$f"
+done
+
 echo "mcp: $same same, $diff different"
 [ "$diff" -eq 0 ]
