@@ -344,6 +344,30 @@ def cases():
         "node $d = Sub f64x1 a=$a1 b=$r2",
         "node $o = AssertContract f64x1 a=$d b=0",
         "output $o"]))
+    # ArenaSlice: the window [lo, hi) of the proof is the domain; tiles start at lo (not at a multiple
+    # of 1024), so the tile sums are taken over the window only
+    n = 2053
+    c["t2_slice_1800"] = ([n], [column(n, 227)],
+        "arena 0 len=%d lane=f64x8\nproof 1 rule=slice_bounds target=0 lo=100 hi=1900 witness=0\n" % n + "".join(line + "\n" for line in [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $sl = ArenaSlice f64x8 proof=1 a=$x",
+        "node $sq = Mul f64x8 a=$sl b=$sl",
+        "node $r = ReduceSum f64x1 a=$sq",
+        "output $r"]))
+    n = 4099
+    c["t2_slice_post_4099"] = ([n, n], [column(n, 229), column(n, 233)],
+        "arena 0 len=%d lane=f64x8\narena 1 len=%d lane=f64x8\n" % (n, n) +
+        "proof 1 rule=slice_bounds target=0 lo=7 hi=4000 witness=0\n" +
+        "proof 2 rule=slice_bounds target=1 lo=7 hi=4000 witness=0\n" + "".join(line + "\n" for line in [
+        "node $x = ArenaInput f64x8 a=0",
+        "node $y = ArenaInput f64x8 a=1",
+        "node $sx = ArenaSlice f64x8 proof=1 a=$x",
+        "node $sy = ArenaSlice f64x8 proof=2 a=$y",
+        "node $p = Mul f64x8 a=$sx b=$sy",
+        "node $r1 = ReduceSum f64x1 a=$p",
+        "node $r2 = ReduceMax f64x1 a=$sx",
+        "node $d = Sub f64x1 a=$r1 b=$r2",
+        "output $d"]))
     # unary math (Abs, Floor, Ceil): on columns, and after the reductions (post-reduce scalars)
     n = 1025
     c["t2_unary_1025"] = ([n, n], [column(n, 131), column(n, 137)], program([n, n], [

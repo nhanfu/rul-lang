@@ -18,8 +18,8 @@ the f64 result bits as 16 hex digits and a newline (the `.bits` goldens).
 | 4 | tile fusion: every column node is evaluated per 1024-element tile into tile registers (region 5) before the next tile; ArenaZoneMap tile skip (zone maps built from the data, region 8) | done |
 
 Not covered (exit 2 when live, `ERR unsupported opcode <op> at node <index>`): `Ln`, `Exp`,
-`Fma`, `FilterCompact`, `Gather`,
-`ArenaSlice`, multi-core. `ArenaMutate` takes a column value only: the oracle fails on a constant value
+`Fma`, `FilterCompact`, `Gather`, multi-core. `ArenaSlice` (the window of its proof is the domain:
+tiles start at `lo`, the zone skip is off) is done. `ArenaMutate` takes a column value only: the oracle fails on a constant value
 (`invalid operand state`, no bits), so the executor exits 2 there. `AssertContract` is the identity
 on a finite value; a non-finite one is a runtime error (`ERR contract assertion failed`, exit 1, the
 oracle's `rul run` error status; the oracle prints no bits, so there is no golden for it). Ln and Exp are the README stage 3 items of
