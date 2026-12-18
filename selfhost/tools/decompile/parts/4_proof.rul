@@ -1,0 +1,498 @@
+# ---------------------------------------------------------------- proof lines
+
+# cont(off, lo, hi): 1 when the input byte at `off` is in [lo, hi]
+Func dc::cont  # (3)
+$c = Call dc::b8(%0)
+$a = CmpLt $c %1
+$b = CmpLt %2 $c
+$out = MaskOr $a $b
+$in = MaskNot $out
+$r = Cast i64x1 $in
+End $r
+
+# printable(off, len): 1 when input bytes [off, off+len) are UTF-8 with no control character
+# other than \n \r \t \0 (is_printable_rul_string)
+Func dc::printable  # (2)
+local %i = 2
+local %n = 3
+local %lo = 4
+local %hi = 5
+local %j = 6
+Block
+Loop
+$more = CmpLt %i %1
+$stop = MaskNot $more
+BrIf $stop 1
+$at = Add %0 %i
+$c = Call dc::b8($at)
+$ascii = CmpLt $c 128
+If $ascii
+  $ctl = CmpLt $c 32
+  $nl = CmpEq $c 10
+  $cr = CmpEq $c 13
+  $tb = CmpEq $c 9
+  $nu = CmpEq $c 0
+  $ok1 = MaskOr $nl $cr
+  $ok2 = MaskOr $ok1 $tb
+  $ok3 = MaskOr $ok2 $nu
+  $okn = MaskNot $ok3
+  $bad1 = MaskAnd $ctl $okn
+  $del = CmpEq $c 127
+  $bad = MaskOr $bad1 $del
+  If $bad
+    Return 0
+  End
+  %i = Add %i 1
+Else
+%n = 0
+%lo = 128
+%hi = 191
+$c2a = CmpLt 193 $c
+$c2b = CmpLt $c 224
+$two = MaskAnd $c2a $c2b
+If $two
+  %n = 1
+  $isc2 = CmpEq $c 194
+  If $isc2
+    %lo = 160
+  End
+End
+$c3a = CmpLt 223 $c
+$c3b = CmpLt $c 240
+$three = MaskAnd $c3a $c3b
+If $three
+  %n = 2
+  $e0 = CmpEq $c 224
+  If $e0
+    %lo = 160
+  End
+  $ed = CmpEq $c 237
+  If $ed
+    %hi = 159
+  End
+End
+$c4a = CmpLt 239 $c
+$c4b = CmpLt $c 245
+$four = MaskAnd $c4a $c4b
+If $four
+  %n = 3
+  $f0 = CmpEq $c 240
+  If $f0
+    %lo = 144
+  End
+  $f4 = CmpEq $c 244
+  If $f4
+    %hi = 143
+  End
+End
+$lead = CmpEq %n 0
+If $lead
+  Return 0
+End
+$last = Add %i %n
+$past = CmpLt %1 $last
+$past2 = CmpEq $last %1
+$over = MaskOr $past $past2
+If $over
+  Return 0
+End
+$a1 = Add $at 1
+$k1 = Call dc::cont($a1, %lo, %hi)
+$k1bad = CmpEq $k1 0
+If $k1bad
+  Return 0
+End
+%j = 2
+Block
+Loop
+$jstop = CmpLt %n %j
+BrIf $jstop 1
+$aj = Add $at %j
+$kj = Call dc::cont($aj, 128, 191)
+$kjbad = CmpEq $kj 0
+If $kjbad
+  Return 0
+End
+%j = Add %j 1
+Br 0
+End
+End
+$step = Add %n 1
+%i = Add %i $step
+End
+Br 0
+End
+End
+End 1
+
+# escaped(off, len): input bytes [off, off+len) with \\ \" \n \r \t \0 escaped (escape_rul_string)
+Func dc::escaped  # (2)
+local %i = 2
+Block
+Loop
+$more = CmpLt %i %1
+$stop = MaskNot $more
+BrIf $stop 1
+$at = Add %0 %i
+$c = Call dc::b8($at)
+$bs = CmpEq $c 92
+$qt = CmpEq $c 34
+$q = MaskOr $bs $qt
+If $q
+  _ = Call dc::putc(92)
+  _ = Call dc::putc($c)
+End
+$nl = CmpEq $c 10
+If $nl
+  _ = Call dc::puts(@"\\n")
+End
+$cr = CmpEq $c 13
+If $cr
+  _ = Call dc::puts(@"\\r")
+End
+$tb = CmpEq $c 9
+If $tb
+  _ = Call dc::puts(@"\\t")
+End
+$nu = CmpEq $c 0
+If $nu
+  _ = Call dc::puts(@"\\0")
+End
+$s1 = MaskOr $q $nl
+$s2 = MaskOr $s1 $cr
+$s3 = MaskOr $s2 $tb
+$s4 = MaskOr $s3 $nu
+$plain = MaskNot $s4
+If $plain
+  _ = Call dc::putc($c)
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# u32list(off, count): `count` little-endian u32 of the input from `off`, comma separated
+Func dc::u32list  # (2)
+local %i = 2
+Block
+Loop
+$more = CmpLt %i %1
+$stop = MaskNot $more
+BrIf $stop 1
+$c = CmpLt 0 %i
+If $c
+  _ = Call dc::putc(44)
+End
+$rel = Mul %i 4
+$at = Add %0 $rel
+$v = Call dc::b32($at)
+_ = Call dc::dec($v)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# elemok(e): 1 when e is an ElemType (1, 2, 3, 5)
+Func dc::elemok  # (1)
+$a = CmpLt 0 %0
+$b = CmpLt %0 4
+$c = MaskAnd $a $b
+$d = CmpEq %0 5
+$e = MaskOr $c $d
+$r = Cast i64x1 $e
+End $r
+
+# sigok(i): 1 when FuncSig proof `i` decodes (decode_func_sig)
+Func dc::sigok  # (1)
+local %j = 1
+$lo = Call dc::pfield(%0, 4)
+$hi = Call dc::pfield(%0, 8)
+$wit = Call dc::pfield(%0, 12)
+$big = CmpLt 4 $lo
+If $big
+  Return 0
+End
+$sh = Mul $lo 4
+$rest = ShrU $hi $sh
+$rnz = CmpLt 0 $rest
+If $rnz
+  Return 0
+End
+Block
+Loop
+$more = CmpLt %j $lo
+$stop = MaskNot $more
+BrIf $stop 1
+$s = Mul %j 4
+$nb = ShrU $hi $s
+$nib = BitAnd $nb 15
+$ok = Call dc::elemok($nib)
+$bad = CmpEq $ok 0
+If $bad
+  Return 0
+End
+%j = Add %j 1
+Br 0
+End
+End
+$wz = CmpEq $wit 0
+If $wz
+  Return 1
+End
+$wbig = CmpLt 255 $wit
+If $wbig
+  Return 0
+End
+$wok = Call dc::elemok($wit)
+End $wok
+
+# generic(i, rule): `proof N rule=<name> target=T lo=L hi=H witness=W`
+Func dc::generic  # (2)
+local %j = 2
+$t = Call dc::pfield(%0, 2)
+$lo = Call dc::pfield(%0, 4)
+$hi = Call dc::pfield(%0, 8)
+$wit = Call dc::pfield(%0, 12)
+_ = Call dc::puts(@"proof ")
+$n = Add %0 1
+_ = Call dc::dec($n)
+_ = Call dc::puts(@" rule=")
+_ = Call dc::name(K_RULEN.off, %1, 24)
+_ = Call dc::puts(@" target=")
+_ = Call dc::dec($t)
+_ = Call dc::puts(@" lo=")
+_ = Call dc::dec($lo)
+_ = Call dc::puts(@" hi=")
+$fs = CmpEq %1 5
+$sok = Call dc::sigok(%0)
+$sokm = CmpEq $sok 1
+$sig = MaskAnd $fs $sokm
+If $sig
+  $a0 = CmpEq $lo 0
+  If $a0
+    _ = Call dc::putc(48)
+  End
+  Block
+  Loop
+  $more = CmpLt %j $lo
+  $stop = MaskNot $more
+  BrIf $stop 1
+  $c = CmpLt 0 %j
+  If $c
+    _ = Call dc::putc(44)
+  End
+  $s = Mul %j 4
+  $nb = ShrU $hi $s
+  $nib = BitAnd $nb 15
+  _ = Call dc::name(K_ELEMS.off, $nib, 8)
+  %j = Add %j 1
+  Br 0
+  End
+  End
+  _ = Call dc::puts(@" witness=")
+  $wz = CmpEq $wit 0
+  If $wz
+    _ = Call dc::puts(@"void")
+  Else
+    _ = Call dc::name(K_ELEMS.off, $wit, 8)
+  End
+  _ = Call dc::putc(10)
+  Return 0
+End
+_ = Call dc::dec($hi)
+_ = Call dc::puts(@" witness=")
+$rd = CmpEq %1 6
+If $rd
+  $top = ShrU $wit 16
+  $tz = CmpEq $top 0
+  $el = BitAnd $wit 255
+  $eok = Call dc::elemok($el)
+  $eokm = CmpEq $eok 1
+  $ro0 = ShrU $wit 8
+  $role = BitAnd $ro0 255
+  $rok = CmpLt $role 3
+  $d1 = MaskAnd $tz $eokm
+  $d2 = MaskAnd $d1 $rok
+  If $d2
+    _ = Call dc::name(K_ELEMS.off, $el, 8)
+    _ = Call dc::putc(58)
+    _ = Call dc::name(K_ROLEN.off, $role, 8)
+    _ = Call dc::putc(10)
+    Return 0
+  End
+End
+_ = Call dc::dec($wit)
+_ = Call dc::putc(10)
+End 0
+
+# proof(i): the line of proof `i`
+Func dc::proof  # (1)
+$rule = Call dc::pfield(%0, 0)
+$t = Call dc::pfield(%0, 2)
+$lo = Call dc::pfield(%0, 4)
+$hi = Call dc::pfield(%0, 8)
+$wit = Call dc::pfield(%0, 12)
+$soff = RegionLoad i64x1 2 G_SOFF
+$ct = RegionLoad i64x1 2 G_CONTIG
+$contig = CmpEq $ct 1
+$at = Add $soff $lo
+If $contig
+  $seg = CmpEq $rule 9
+  If $seg
+    _ = Call dc::puts(@"data seg ")
+    _ = Call dc::dec($t)
+    $pr = Call dc::printable($at, $hi)
+    $prm = CmpEq $pr 1
+    If $prm
+      _ = Call dc::puts(@" \"")
+      _ = Call dc::escaped($at, $hi)
+    Else
+      _ = Call dc::puts(@" hex \"")
+      _ = Call dc::hexin($at, $hi)
+    End
+    _ = Call dc::puts(@"\"\n")
+    Return 0
+  End
+  $brt = CmpEq $rule 11
+  If $brt
+    _ = Call dc::puts(@"br_table ")
+    _ = Call dc::dec($wit)
+    _ = Call dc::puts(@" default=")
+    _ = Call dc::dec($t)
+    _ = Call dc::puts(@" targets=")
+    _ = Call dc::u32list($at, $hi)
+    _ = Call dc::putc(10)
+    Return 0
+  End
+  $ctb = CmpEq $rule 12
+  If $ctb
+    _ = Call dc::puts(@"call_table ")
+    _ = Call dc::dec($t)
+    _ = Call dc::puts(@" funcs=")
+    _ = Call dc::u32list($at, $hi)
+    _ = Call dc::putc(10)
+    Return 0
+  End
+End
+$fre = CmpEq $rule 8
+If $fre
+  $none = CmpEq $lo 65535
+  If $none
+    $hz = CmpEq $hi 0
+    $wz = CmpEq $wit 0
+    $nok = MaskAnd $hz $wz
+    If $nok
+      _ = Call dc::puts(@"proof ")
+      $n1 = Add %0 1
+      _ = Call dc::dec($n1)
+      _ = Call dc::puts(@" rule=func_region_effect func=")
+      _ = Call dc::dec($t)
+      _ = Call dc::puts(@" slot=none pre=owned post=owned\n")
+      Return 0
+    End
+  Else
+    $sok = CmpLt $lo 64
+    $pok = CmpLt $hi 3
+    $qok = CmpLt $wit 3
+    $f1 = MaskAnd $sok $pok
+    $f2 = MaskAnd $f1 $qok
+    If $f2
+      _ = Call dc::puts(@"proof ")
+      $n2 = Add %0 1
+      _ = Call dc::dec($n2)
+      _ = Call dc::puts(@" rule=func_region_effect func=")
+      _ = Call dc::dec($t)
+      _ = Call dc::puts(@" slot=")
+      _ = Call dc::dec($lo)
+      _ = Call dc::puts(@" pre=")
+      _ = Call dc::name(K_STATEN.off, $hi, 8)
+      _ = Call dc::puts(@" post=")
+      _ = Call dc::name(K_STATEN.off, $wit, 8)
+      _ = Call dc::putc(10)
+      Return 0
+    End
+  End
+End
+$chd = CmpEq $rule 13
+If $chd
+  $top = ShrU $wit 16
+  $tz = CmpEq $top 0
+  $kind = BitAnd $wit 255
+  $el0 = ShrU $wit 8
+  $el = BitAnd $el0 255
+  $kok = CmpLt $kind 2
+  $eok = Call dc::elemok($el)
+  $eokm = CmpEq $eok 1
+  $d1 = MaskAnd $tz $kok
+  $d2 = MaskAnd $d1 $eokm
+  If $d2
+    $sc = CmpEq $kind 0
+    $i64 = CmpEq $el 2
+    $h0 = CmpEq $hi 0
+    $s1 = MaskAnd $sc $i64
+    $s2 = MaskAnd $s1 $h0
+    If $s2
+      _ = Call dc::puts(@"chan ")
+      _ = Call dc::dec($t)
+      _ = Call dc::puts(@" cap=")
+      _ = Call dc::dec($lo)
+      _ = Call dc::puts(@" kind=i64\n")
+      Return 0
+    End
+    $rg = CmpEq $kind 1
+    If $rg
+      _ = Call dc::puts(@"chan ")
+      _ = Call dc::dec($t)
+      _ = Call dc::puts(@" cap=")
+      _ = Call dc::dec($lo)
+      _ = Call dc::puts(@" kind=region:")
+      _ = Call dc::name(K_ELEMC.off, $el, 8)
+      _ = Call dc::puts(@" max=")
+      _ = Call dc::dec($hi)
+      _ = Call dc::putc(10)
+      Return 0
+    End
+  End
+End
+_ = Call dc::generic(%0, $rule)
+End 0
+
+# chans(): G_CHAN + slot = 1 for each slot of a decodable ChanDecl of kind scalar (the last one wins)
+Func dc::chans  # (0)
+local %i = 0
+$pc = RegionLoad i64x1 2 G_PC
+Block
+Loop
+$more = CmpLt %i $pc
+$stop = MaskNot $more
+BrIf $stop 1
+$rule = Call dc::pfield(%i, 0)
+$t = Call dc::pfield(%i, 2)
+$wit = Call dc::pfield(%i, 12)
+$chd = CmpEq $rule 13
+$top = ShrU $wit 16
+$tz = CmpEq $top 0
+$kind = BitAnd $wit 255
+$el0 = ShrU $wit 8
+$el = BitAnd $el0 255
+$kok = CmpLt $kind 2
+$eok = Call dc::elemok($el)
+$eokm = CmpEq $eok 1
+$slot = CmpLt $t 64
+$d1 = MaskAnd $chd $tz
+$d2 = MaskAnd $d1 $kok
+$d3 = MaskAnd $d2 $eokm
+$d4 = MaskAnd $d3 $slot
+If $d4
+  $ga = Add G_CHAN $t
+  $sc = CmpEq $kind 0
+  $scv = Cast i64x1 $sc
+  RegionStore i64x1 2 $ga $scv
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 0
