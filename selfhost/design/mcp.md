@@ -2,8 +2,8 @@
 
 Status: in progress (track m8b-mcp). Done: step 0 (goldens), step 1 (stdio envelope), step 2 (list methods,
 `resources/read`, `prompts/get`), step 3 (JSON scanner and escapes), T1 `rul_isa_reference`, T11 `rul_cas_intrinsics`.
-Also done: T2, T3, T4, T5, T6, T7, T8, T10, step 4 (path confinement, D-2).
-Not done: T9, T12. Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
+Also done: T2, T3, T4, T5, T6, T7, T8, T9, T10, step 4 (path confinement, D-2).
+Not done: T12. Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
 Check: `selfhost/mcp/check_mcp.sh`. Source of truth: the Rust server at base commit `af189e5`.
 
 Sources read: `src/mcp.rs` (3,233 lines), `src/mcp_catalog.rs` (1,514), `src/bin/rul_mcp.rs` (37),
@@ -139,14 +139,32 @@ driver `rul run --mcp-diff`, `cli/8_smcpd.rul`).
   `CANDIDATES:` with four `  - policy= fg= exec_ns= alloc_bytes= reward=` lines, `--- OPTIMIZED_RUL ---` and
   `program_to_rul` of the tuned program. Errors begin `AUTOTUNE_ERROR:` (`{ExecError:?}`).
 
-**T9 `rul_compile_standalone`** (no required fields)
+**T9 `rul_compile_standalone`** (no required fields). **Status: implemented** (`src/l_t9.rul`, the body is
+`t10b` with `W_T8` 3).
 - Inputs: one program source; `output_path` (raw; default under temp dir: `rul_mcp_standalone.elf|.macho|.exe`
-  or `rul_mcp_shared.<ext>`); `shared` (bool); `header_path` (requires `shared: true`); `target` (enum:
-  host, x86_64, aarch64, aarch64-macos, x86_64-windows; default host).
-- Output (executable): text lines `STATUS: AOT_ELF64_COMPILED`, `TARGET`, `EXECUTABLE_PATH`,
+  or `librul_mcp_shared.so|.dylib`, `rul_mcp_shared.dll`); `shared` (bool); `header_path` (requires
+  `shared: true`); `target` (`host` in any case is x86_64; else `AotTarget::parse`, any case: x86_64, amd64,
+  x86_64-linux; aarch64, arm64, aarch64-linux; aarch64-macos, arm64-macos, aarch64-apple-darwin, macos-arm64;
+  x86_64-windows, win64, windows-x86_64, x86_64-pc-windows-msvc, x86_64-pc-windows-gnu; a target that is not
+  a string is ignored).
+- Error order (Rust): the input, the `shared` boolean, the target, the header without `shared`, then (shared)
+  `create_dir_all` of the library's directory, the verifier, the library, `create_dir_all` of the header's
+  directory, the header. An executable's directory is not made: a missing one is
+  `AOT_COMPILE_ERROR: Io(Os { code: 2, kind: NotFound, ... })`.
+- Output (executable): text lines `STATUS: AOT_ELF64_COMPILED`, `TARGET`, `EXECUTABLE_PATH` (raw path),
   `ELF_BYTES`, `MACHINE_CODE_BYTES`, `SIMD_VECTORIZED`, `VERIFY_NS`, `CODEGEN_NS`, `TOTAL_COMPILE_NS`.
-  Shared-library text: **UNKNOWN**.
-- `output_path` is NOT confined (section 4.4).
+  Shared library: `STATUS: AOT_ELF64_SHARED_COMPILED`, `TARGET`, `LIBRARY_PATH`, then `HEADER_PATH` and
+  `HEADER_BYTES` when there is a header, `EXPORTS`, then the same five lines. `ELF_BYTES` is the file size;
+  `MACHINE_CODE_BYTES` is read from the file: ELF `.text` size (without section headers, the executable
+  PT_LOAD's file size minus the ELF and program headers when it starts at offset 0), PE `.text` VirtualSize,
+  Mach-O `__text` size. That definition gives the Rust numbers on every target.
+- In the port, the server runs `rul build T/r.rl -o <path> [--shared] [--header <path>] --target <t>
+  --mcp-output`; the driver prints the lines after the path lines (`HEADER_BYTES` on).
+- Divergences: the bytes of the file are this port's (`ELF_BYTES`, `MACHINE_CODE_BYTES` and the timings are
+  0 in the goldens; the header is byte-for-byte Rust's); a `.dll` (`shared` with `x86_64-windows`) and a
+  program shape the backends do not build are refused (exit 4); D-2 confines a given `output_path` and
+  `header_path` (section 4.4). Goldens: `t9_src` (21), `wp-mcp-ws/w_t9_out` (11, writes; `tree.sh` lists
+  native files without a hash) and `wp-mcp-ws/hand_w_t9_out` (12, the D-2 errors).
 
 **T10 `rul_trace`** (no required fields). **Status: implemented** (`src/l_t10.rul`).
 - Inputs: one program source; `sample_size`.
@@ -246,7 +264,7 @@ The root is canonicalized and must be a directory (`RUL_LOAD_ERROR` or `RUL_WRIT
 | `output_rul_path` (T6) | 4.3 | yes |
 | `rl_path` input (T5-T10, T12) | `suite10::load_rl_file(path)` directly | **NO** in Rust: no root check, no extension check. The Rul server confines it (D-2, Step 4) |
 | `output_rl_path` (T2, T4, T6) | `write_file_with_parent_dirs` | **NO** in Rust. The Rul server confines it with 4.3 minus the `.rul` extension rules, prefix `RL_WRITE_ERROR` (D-2, Step 4) |
-| `output_path`, `header_path` (T9) | used as given | **NO** |
+| `output_path`, `header_path` (T9) | used as given | **NO** in Rust. The Rul server confines a given path with 4.3 minus the `.rul` extension rules, prefixes `OUTPUT_WRITE_ERROR` and `HEADER_WRITE_ERROR`, file-name texts without `.rl` (D-2); the default under the temp dir is not confined |
 | `project_dir` (T12) | base for `git` and `gh` | **NO** (**UNKNOWN** how used) |
 | temp executable (T7) | `std::env::temp_dir()`, removed after | not under root |
 
@@ -385,7 +403,7 @@ stdout: `SysWrite(1, ...)` plus `\n`, looping on partial writes (**UNKNOWN** whe
 Each step: failing golden or check first, then code (PLAN test rules). Oracle: the Rust `rul-mcp` binary
 on the same input (a regen script may use Rust, as `selfhost/golden/regen.sh` may).
 
-Status per step (`selfhost/mcp/check_mcp.sh`: 121 same, 0 different):
+Status per step (`selfhost/mcp/check_mcp.sh`: 134 same, 0 different):
 
 - Step 0, **partial.** Inputs `selfhost/tests/wp-mcp/*.in` (67 inputs, plus the generated oversize line from
   `oversize.sh`); goldens `selfhost/golden/mcp/*.out` from `selfhost/golden/mcp/regen.sh` (Rust oracle), for every
@@ -553,7 +571,7 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 121 same, 0 different):
   Rust's, 6222 against 470 bytes for `Return 3`); the timings are those of the Rul tools; refused (exit 4):
   a structured program with arenas, a columnar result that is not an f64 scalar, and args that do not fit the
   32 KiB argument area of the server's spawn (Rust takes 64 KiB) or hold a NUL byte.
-  T9 and T12: not started.
+  T9: done, see section 2 (T9). T12: not started.
 
   Found while porting T2 and fixed in the toolchain (both are byte-for-byte with Rust now): the `.rul` lexer
   splits and trims on Unicode White_Space (U+0085, U+00A0, U+1680, U+2000-200A, U+2028, U+2029, U+202F,

@@ -27,6 +27,9 @@ Milestone text: `selfhost/PLAN.md` M6 ("PE32+ writer, import directory, `.reloc`
 
 Shared-lib (`.dll`) output for the scalar path: `src/aot.rs:16648`-`:16668` builds
 `Pe64Export { name, text_offset }` for each export and passes `exports: Some(...)`.
+Not ported yet: the Rul driver refuses `rul build --shared --target x86_64-windows` ("not ported to Rul
+yet", exit 2) instead of writing an ELF under a `.dll` name, and the MCP server's `rul_compile_standalone`
+refuses a shared `x86_64-windows` build the same way (exit 4).
 
 The Windows executable path does not use `compile_aarch64_*`. Columnar programs go through
 `emit_x86_64_machine_code`, with `WinEmitGuard::enter(true)` (`src/aot.rs:451`; also `:2646`

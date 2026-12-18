@@ -229,10 +229,11 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     `program_to_compact_rul` (optimizer.rs:3247-3251); both now exist in Rul (selfhost/tools/decompile),
     so this is no longer blocked. lint_ns is wall-clock.
   - WP-tests, WP-bench, WP-issue: not started.
-  - WP-mcp: partly done (track m8b-mcp). `selfhost/mcp/check_mcp.sh`: 131 same, 0 different, exit 0 (goldens from
+  - WP-mcp: partly done (track m8b-mcp). `selfhost/mcp/check_mcp.sh`: 134 same, 0 different, exit 0 (goldens from
     the Rust oracle, `selfhost/golden/mcp`, `golden/mcp-ws`). Done: stdio envelope, the list methods, `tools/call`,
     `resources/read`, `prompts/get`, D-2 path confinement, T1-T6, T7 `rul_test_differential` (driver `rul run --mcp-diff`), T8 `rul_autotune_schedule`,
-    T10 `rul_trace`, T11. Not done: T9, T12.
+    T9 `rul_compile_standalone` (driver `rul build --mcp-output`; `.dll` output refused), T10 `rul_trace`,
+    T11. Not done: T12.
     D-1 (process spawn) works through `fork()` + `execvp()` (FFI), as `report-issue` already does.
     Decisions and divergences: `selfhost/design/mcp.md` sections 8, 9, 12.
 
@@ -259,7 +260,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   | P1 M4 AArch64 | PARTIAL | (no change) | Structure: 12/12 rows OK. Execution: PENDING-CI (ubuntu-24.04-arm). NOT done: NEON columnar lowering (`v*.2d`, `fmla`, Ln/Exp, ReduceSum); the scalar backend has none |
   | P2 M6 Windows | PENDING-CI (structure DONE) | 'selfhost: M6 PE32+ writer ...' (this branch, m6-pe) | `check_windows.sh` 12 of 12 structure OK (imports, sections, dirs, reloc, entry = oracle summaries). `check_windows_regions.sh` 2 of 2 OK. Execution needs `windows-latest` (`windows_run_ci.sh`): stdout, stderr, exit code vs golden/aarch64/out. Not done: `.dll` export (M7), SysRead/OpenAt/Stat/Clock/Close, columnar RCOL, channels, tasks, sockets, FFI on Windows; XMM6-15 save is not needed (the entry never returns) |
   | P3 M8 | DONE for the gate | de91b38 | m8-runtime merged (sockets, channels, tasks, FFI). `x64` 271 same, 0 different, 0 unsupported (was 249 / 22). `check_m8` 26 same. RUL50-40 is in the 271 |
-  | P4 WP-mcp | PARTIAL | (Dec 18) | `check_mcp` 131 same, 0 different. Done: T1-T8, T10, T11, D-2 confinement. Missing: T9, T12. D-1: spawn through FFI fork/execvp (as report-issue) |
+  | P4 WP-mcp | PARTIAL | (Dec 18) | `check_mcp` 134 same, 0 different. Done: T1-T11, D-2 confinement. Missing: T12. D-1: spawn through FFI fork/execvp (as report-issue) |
   | P5 WP-issue | DONE | ea4c205, ca06381, d05fa6c, (Dec 18) | `check_issue` (no Rust) 315 same, 0 different, 0 unsupported, also `VIA_RUL=1`. `git`, `gh`, the Rul driver and the selfhost `asm` run with `fork()` + `execvp()` (FFI, no shell, decision D-1); a stub `gh` in the check (`golden/issue/gh_stub.sh`, `@GH=` modes, `@ORIGIN=` fixtures). Redaction, origin parsing, duplicate list JSON, preview, submit, `--file` (graph hash, `program_to_rul`) and the upstream triage (`rul check --json`, `--module`/`--shared`, `link_meta` errors, redacted diagnostics) are ported |
   | P6 WP-decompile | DONE | 5dac847, (Dec 18) | `check_tools.sh decompile`: plain 221 same, compact 221 same, 0 different, 0 not ported |
   | P7 WP-opt lint | NOT STARTED | - | P6 is done, so `lint_program` can call the Rul decompile now |

@@ -151,6 +151,20 @@ const W_T7SO = 264
 const W_T7SL = 265
 const W_T7PO = 266
 const W_T7PL = 267
+# rul_compile_standalone (l_t9.rul): shared, the target (0..3), the raw output path (heap), the
+# resolved one, the raw header path, the resolved one, whether there is a header, the default path
+const W_T9S = 268
+const W_T9T = 269
+const W_T9OO = 270
+const W_T9OL = 271
+const W_T9RO = 272
+const W_T9RL = 273
+const W_T9HO = 274
+const W_T9HL = 275
+const W_T9QO = 276
+const W_T9QL = 277
+const W_T9H = 278
+const W_T9D = 279
 const K4_STD = 3400
 const K4_PT = 4096
 const K4_IN = 4608
@@ -448,6 +462,46 @@ CONSTS = [
     ('K7_BYTES', ' bytes)'),
     ('K7_HBAD', "Argument 'stdin_hex' contains invalid hexadecimal character"),
     ('K7_ABIG', "Combined byte length of 'args' exceeds 65536-byte (64 KiB) limit"),
+    ('K9_HOST', 'host'),
+    ('K9_T0A', 'x86_64'),
+    ('K9_T0B', 'amd64'),
+    ('K9_T0C', 'x86_64-linux'),
+    ('K9_T1A', 'aarch64'),
+    ('K9_T1B', 'arm64'),
+    ('K9_T1C', 'aarch64-linux'),
+    ('K9_T2A', 'aarch64-macos'),
+    ('K9_T2B', 'arm64-macos'),
+    ('K9_T2C', 'aarch64-apple-darwin'),
+    ('K9_T2D', 'macos-arm64'),
+    ('K9_T3A', 'x86_64-windows'),
+    ('K9_T3B', 'win64'),
+    ('K9_T3C', 'windows-x86_64'),
+    ('K9_T3D', 'x86_64-pc-windows-msvc'),
+    ('K9_T3E', 'x86_64-pc-windows-gnu'),
+    ('K_KEY_OUTP', 'output_path'),
+    ('K_KEY_HDRP', 'header_path'),
+    ('K_KEY_TGT', 'target'),
+    ('K9_BADT', 'unknown target `'),
+    ('K9_BADT2', '` (expected `x86_64`/`amd64`, `aarch64`/`arm64`, `aarch64-macos`, or `x86_64-windows`/`win64`)'),
+    ('K9_HNS', "Argument 'header_path' requires 'shared: true' in rul_compile_standalone"),
+    ('K9_NOENT', 'AOT_COMPILE_ERROR: Io(Os { code: 2, kind: NotFound, message: "No such file or directory" })'),
+    ('K9_FC', 'Failed to create '),
+    ('K9_DEF', '/tmp/rul_mcp_standalone.elf'),
+    ('K9_DEFW', '/tmp/rul_mcp_standalone.exe'),
+    ('K9_DEFM', '/tmp/rul_mcp_standalone.macho'),
+    ('K9_DEFS', '/tmp/librul_mcp_shared.so'),
+    ('K9_DEFSW', '/tmp/rul_mcp_shared.dll'),
+    ('K9_DEFSM', '/tmp/librul_mcp_shared.dylib'),
+    ('K9_A_BUILD', 'build'),
+    ('K9_A_O', '-o'),
+    ('K9_A_SH', '--shared'),
+    ('K9_A_HDR', '--header'),
+    ('K9_A_TGT', '--target'),
+    ('K9_ST', 'STATUS: AOT_ELF64_COMPILED\nTARGET: '),
+    ('K9_STS', 'STATUS: AOT_ELF64_SHARED_COMPILED\nTARGET: '),
+    ('K9_EXE', '\nEXECUTABLE_PATH: '),
+    ('K9_LIB', '\nLIBRARY_PATH: '),
+    ('K9_HP', 'HEADER_PATH: '),
     ('K_ONESRC6', "Provide exactly one input source: 'rul_source', 'rul_path', 'rl_path', or 'rl_hex'"),
     ('K_KEY_ORUL', 'output_rul_path'),
     ('K_KEY_EMIT', 'emit_compact_rul'),
@@ -540,6 +594,7 @@ CONSTS = [
     ('K_PE_NUL', ': file path must not contain NUL bytes'),
     ('K_PE_DIR', 'directory paths are not allowed; expected a .rul file'),
     ('K_PE_DIRL', 'directory paths are not allowed; expected a .rl file'),
+    ('K_PE_DIRF', 'directory paths are not allowed; expected a file'),
     ('K_PE_EXT', 'only files with a .rul extension are allowed'),
     ('K_PE_ROOT1', ": failed to canonicalize workspace root '"),
     ('K_PE_ROOT2', "': "),
@@ -582,6 +637,11 @@ CONSTS = [
     ('K_WE_WR', 'Failed to write .rul file '),
     ('K_WE_WRL', 'Failed to write .rl file '),
     ('K_WE_TREE', 'failed to create whole tree'),
+    ('K_OWE', 'OUTPUT_WRITE_ERROR'),
+    ('K_HWE', 'HEADER_WRITE_ERROR'),
+    ('K_WE_NAMEF', 'invalid output file name'),
+    ('K_WE_ISDIRF', 'path is a directory, expected a file'),
+    ('K_WE_REGF', 'target must be a regular file'),
     ('K_J_RW1', ',"rewrite":{"applied":true,"output_rl_path":'),
     ('K_J_RW2', ',"output_rul_path":'),
     ('K_J_RW3', ',"emit_compact_rul":'),

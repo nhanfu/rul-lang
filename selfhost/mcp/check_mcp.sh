@@ -22,9 +22,12 @@ ln -s "$S/build/opt" "$W/opt"
 # measured time (check_mcp.sh checks them under the test cost model)
 # rul_test_differential: the timings, bandwidth and reward, and the size of the executable (this
 # port's x86-64 backend writes another ELF than the Rust one)
+# rul_compile_standalone: the timings, and the sizes of the file and its code (this port's backends
+# write other bytes than the Rust ones)
 norm() { sed -E -e 's/(\\"(assemble|verify|lint|optimize|link)_ns\\":)[0-9]+/\10/g' -e 's/((ASSEMBLE|VERIFY|LINK)_NS: )[0-9]+/\10/g' \
   -e '/AUTOTUNE_COMPLETE/{s/WINNING_SCHEDULE: policy=[A-Za-z0-9]+ fusion_group=[0-9]+/WINNING_SCHEDULE: policy=X fusion_group=X/;s/exec_ns=[0-9]+/exec_ns=0/g;s/reward=[0-9.]+/reward=0/g;s/ fg=[0-9]+ pol=[a-z0-9]+/ fg=X pol=X/g;}' \
-  -e '/DIFFERENTIAL_EQUIVALENCE_PASS/{s/(exec|codegen)_ns=[0-9]+/\1_ns=0/g;s/bw_gbps=[0-9.]+/bw_gbps=0/g;s/reward=[0-9.]+/reward=0/g;s/elf_bytes=[0-9]+/elf_bytes=0/g;}'; }
+  -e '/DIFFERENTIAL_EQUIVALENCE_PASS/{s/(exec|codegen)_ns=[0-9]+/\1_ns=0/g;s/bw_gbps=[0-9.]+/bw_gbps=0/g;s/reward=[0-9.]+/reward=0/g;s/elf_bytes=[0-9]+/elf_bytes=0/g;}' \
+  -e '/AOT_ELF64_(SHARED_)?COMPILED/{s/((ELF|MACHINE_CODE)_BYTES: )[0-9]+/\10/g;s/((CODEGEN|TOTAL_COMPILE)_NS: )[0-9]+/\10/g;}'; }
 
 same=0
 diff=0
