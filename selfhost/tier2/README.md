@@ -95,7 +95,11 @@ live `FilterCompact` or `Gather`, or another shape the tile loop does not take. 
 - `Gather` reads `target[idx]`; an index that is not an integer in `[0, bound)` of its proof (and below
   the target length) is the oracle's GatherIndexOutOfBounds error: no bits, exit 1;
 - the register file (region 5) has stride 2^sh, sh >= 10 and 2^sh at least the longest arena, so the
-  elementwise code (`t2::elemany`) is the same as in the tile loop.
+  elementwise code (`t2::elemany`) is the same as in the tile loop;
+- `t2::wbytes` counts the oracle's `intermediate_bytes_allocated` as its `eval_node_tier0` does: 8 per
+  lane of a new f64 column (arithmetic, Fma, unary, SelectZero, FilterCompact, Gather, an ArenaSlice
+  of a column that is not the input arena itself), 1 per lane of a new mask (compares, MaskAnd,
+  MaskOr). `--interm` prints it as a second stdout line; `rul run` shows it as `interm_alloc`.
 
 The goldens for these programs are the oracle's (`golden/tier2/programs/t2_filter_*`, `t2_gather_*`).
 The tile-plan goldens are not affected: a program with no FilterCompact or Gather takes the tile loop,

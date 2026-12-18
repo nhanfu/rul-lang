@@ -5,6 +5,11 @@
 # with no zone map). The arena data file is the first argument: its arenas are back to back, f64
 # little-endian, in arena id order. Prints the bits of the f64 result as 16 lowercase hex digits and
 # a newline (what `rul run --tier2-bits` prints as `[RUL RUN TIER2 BITS] 0x...`, without the prefix).
+# With `--tier0` after the data file it runs the Rust Tier 0 order instead (`execute_tier0_interpreter`,
+# what `rul run` checks Tier 2 against): every ReduceSum adds element i to lane i mod 8 over the whole
+# column, and the same 8-lane tree is applied once at the end; no zone map. With `--interm` it also
+# prints a second line, the intermediate bytes the Rust Tier 1 whole-column route counts (16 hex
+# digits; `rul run` telemetry `interm_alloc`), 0 when the program takes the tile route.
 #
 # Stages: 1 ArenaInput and ReduceSum; 2 elementwise (Add, Sub, Mul, Div, Min, Max), compares (CmpGt,
 # CmpLt, CmpEq), masks (MaskAnd, MaskOr), SelectZero and ConstF64; 3 the L1 tile plan (liveness,
@@ -29,10 +34,10 @@
 # bits).
 
 # Exit codes (SysExit clamps to 0..=63): 0 result printed; 1 the image is not a valid columnar `.rl`,
-# or a Gather index is not an integer in [0, bound) (`ERR gather index out of bounds`, as the oracle's
-# GatherIndexOutOfBounds error); 2 an opcode or shape the stage does not cover (`ERR unsupported
-# opcode <op> at node <index>`, hex); 3 no data file argument; 4 the data file cannot be opened or is
-# shorter than the arena.
+# or a Gather index is not an integer in [0, bound) (`ERR gather index out of bounds at node <8 hex>
+# index <f64 bits, 16 hex> bound <8 hex>`, the oracle's GatherIndexOutOfBounds error); 2 an opcode
+# or shape the stage does not cover (`ERR unsupported opcode <op> at node <index>`, hex); 3 no data
+# file argument; 4 the data file cannot be opened or is shorter than the arena.
 # The image is not verified (the verifier has no arena support yet); every region access is still
 # bounds-checked by the runtime (exit 71).
 #
@@ -117,10 +122,15 @@ data seg 0 {
   K_AT = " at node "
   K_ERR_RL = "ERR input is not a valid .rl image\n"
   K_E_SHORT = "ERR arena data file is missing or too short\n"
-  K_USAGE = "usage: tier2 <arena data file> < image.rl\n"
+  K_USAGE = "usage: tier2 <arena data file> [--tier0] [--interm] < image.rl\n"
   K_NL = "\n"
-  K_ERR_CA = "ERR contract assertion failed\n"
-  K_ERR_GA = "ERR gather index out of bounds\n"
+  K_ERR_CA = "ERR contract assertion failed at node "
+  K_OBS = " observed "
+  K_T0FLAG = "--tier0"
+  K_INFLAG = "--interm"
+  K_ERR_GA = "ERR gather index out of bounds at node "
+  K_GIDX = " index "
+  K_GBND = " bound "
 }
 
 # ---------------------------------------------------------------- image bytes (region 0)
@@ -1128,7 +1138,8 @@ End $fd
 #
 # 128-bit values are pairs (hi, lo) of i64 bit patterns (lo unsigned). A helper that returns a pair
 # returns hi and leaves lo in region 9 slot 21 (WLO); a right shift leaves its sticky bit in slot 22.
-# Slot 20 and 23 are unused. Region 9 has 32 slots.
+# Slots 24..26 hold the first bad Gather index (t2::wnode), 27 the intermediate bytes of the
+# whole-column route (t2::wbytes); 20 and 23 are unused. Region 9 has 32 slots.
 
 # bitlen of the 128-bit value (hi, lo): 0 for zero, else the index of the top bit plus one
 export func tr::wbl 19
@@ -3410,8 +3421,71 @@ $p67 = Call tr::fadd($l6, $l7)
 $ts = Call tr::fadd($s05, $p67)
 End $ts
 
+# lanes_addn(src, tl, r) / lanes_sumn(r): `lanes_add` / `lanes_sum` with the 8 lanes in words 1..8
+# of the tile register of the reduction r (unused by a reduction: its value is word 0). For
+# `--tier0`: element i of the whole column goes to lane i mod 8 (tiles are 1024 elements), as in
+# stencil_reduce_sum_f64x8, one set of lanes per ReduceSum.
+export func t2::lanes_addn 66
+proof auto rule=func_sig target=t2::lanes_addn lo=3 hi=i64,i64,i64 witness=i64
+func_region_effect func=t2::lanes_addn slots=0..=9 pre=owned post=owned
+Func t2::lanes_addn
+local %j = 3
+%j = 0
+$sh = Call t2::gget(16)
+$rb0 = Shl %2 $sh
+$rb = Add $rb0 1
+$sb = Shl %0 $sh
+Block
+Loop
+$jm = CmpLt %j %1
+$jstop = MaskNot $jm
+BrIf $jstop 1
+$jl = BitAnd %j 7
+$la = Add $rb $jl
+$jcur = RegionLoad i64x1 5 $la
+$jad = Add $sb %j
+$jx = RegionLoad i64x1 5 $jad
+$jnv = Call tr::fadd($jcur, $jx)
+RegionStore i64x1 5 $la $jnv
+%j = Add %j 1
+Br 0
+End
+End
+End 0
+
+export func t2::lanes_sumn 67
+proof auto rule=func_sig target=t2::lanes_sumn lo=1 hi=i64 witness=i64
+func_region_effect func=t2::lanes_sumn slots=0..=9 pre=owned post=owned
+Func t2::lanes_sumn
+$sh = Call t2::gget(16)
+$rb0 = Shl %0 $sh
+$a0 = Add $rb0 1
+$a1 = Add $rb0 2
+$a2 = Add $rb0 3
+$a3 = Add $rb0 4
+$a4 = Add $rb0 5
+$a5 = Add $rb0 6
+$a6 = Add $rb0 7
+$a7 = Add $rb0 8
+$l0 = RegionLoad i64x1 5 $a0
+$l1 = RegionLoad i64x1 5 $a1
+$l2 = RegionLoad i64x1 5 $a2
+$l3 = RegionLoad i64x1 5 $a3
+$l4 = RegionLoad i64x1 5 $a4
+$l5 = RegionLoad i64x1 5 $a5
+$l6 = RegionLoad i64x1 5 $a6
+$l7 = RegionLoad i64x1 5 $a7
+$p01 = Call tr::fadd($l0, $l1)
+$p23 = Call tr::fadd($l2, $l3)
+$s03 = Call tr::fadd($p01, $p23)
+$p45 = Call tr::fadd($l4, $l5)
+$s05 = Call tr::fadd($s03, $p45)
+$p67 = Call tr::fadd($l6, $l7)
+$ts = Call tr::fadd($s05, $p67)
+End $ts
+
 # tilesum(src, tl): the Tier 2 sum of lanes 0..tl of the tile register src (8 lanes, see the header)
-export func t2::tilesum 66
+export func t2::tilesum 68
 proof auto rule=func_sig target=t2::tilesum lo=2 hi=i64,i64 witness=i64
 func_region_effect func=t2::tilesum slots=0..=9 pre=owned post=owned
 Func t2::tilesum
@@ -3432,7 +3506,7 @@ $ts = Call t2::lanes_sum(0)
 End $ts
 
 # cfills: the tile registers of every constant node hold its value in all lanes
-export func t2::cfills 67
+export func t2::cfills 69
 proof auto rule=func_sig target=t2::cfills lo=1 hi=i64 witness=i64
 func_region_effect func=t2::cfills slots=0..=9 pre=owned post=owned
 Func t2::cfills
@@ -3475,7 +3549,7 @@ End 0
 
 # redinit(dummy): the start of each ReduceMax accumulator is -inf and of each ReduceMin accumulator
 # is +inf (region 5, lane 0 of the reduction's node); ReduceSum accumulators start at +0.0 (zeroed)
-export func t2::redinit 68
+export func t2::redinit 70
 proof auto rule=func_sig target=t2::redinit lo=1 hi=i64 witness=i64
 func_region_effect func=t2::redinit slots=0..=9 pre=owned post=owned
 Func t2::redinit
@@ -3511,7 +3585,7 @@ End 0
 # redfold(node, src, tl, is_max): the accumulator of the reduction node (region 5, lane 0) folded
 # with the tile register src, lanes 0..tl in order: acc = max(acc, x) or min(acc, x) (Rust
 # acc.max(x), acc.min(x)); is_max 1 for ReduceMax, 0 for ReduceMin
-export func t2::redfold 69
+export func t2::redfold 71
 proof auto rule=func_sig target=t2::redfold lo=4 hi=i64,i64,i64,i64 witness=i64
 func_region_effect func=t2::redfold slots=0..=9 pre=owned post=owned
 Func t2::redfold
@@ -3548,7 +3622,7 @@ RegionStore i64x1 5 $fa %acc
 End 0
 
 # tiles: the tile loop of the column nodes and the reductions (or the skip of a tile)
-export func t2::tiles 70
+export func t2::tiles 72
 proof auto rule=func_sig target=t2::tiles lo=1 hi=i64 witness=i64
 func_region_effect func=t2::tiles slots=0..=9 pre=owned post=owned
 Func t2::tiles
@@ -3667,11 +3741,23 @@ If $tnsk
     $rdnf0 = MaskNot $rdfb
     $rdop = Call t2::nt(%i, 0)
     $rdsm = CmpEq $rdop OP_REDUCESUM
-    $rdnf = MaskAnd $rdnf0 $rdsm
+    $rdnf1 = MaskAnd $rdnf0 $rdsm
+    $rdt0g2 = Call t2::gget(17)
+    $rdt02 = CmpEq $rdt0g2 0
+    $rdnf = MaskAnd $rdnf1 $rdt02
     $rdmx = CmpEq $rdop OP_REDUCEMAX
     $rdmn = CmpEq $rdop OP_REDUCEMIN
-    If $rdfb
+    $rdt0g = Call t2::gget(17)
+    $rdt0 = CmpEq $rdt0g 1
+    $rdnt0 = MaskNot $rdt0
+    $rdfs0 = MaskAnd $rdfb $rdsm
+    $rdfs = MaskAnd $rdfs0 $rdnt0
+    If $rdfs
       _ = Call t2::lanes_add($rdin, %tl)
+    End
+    $rdts0 = MaskAnd $rdt0 $rdsm
+    If $rdts0
+      _ = Call t2::lanes_addn($rdin, %tl, %i)
     End
     If $rdmx
       _ = Call t2::redfold(%i, $rdin, %tl, 1)
@@ -3697,8 +3783,36 @@ End
 Br 0
 End
 End
-$fgf = Call t2::gget(10)
-$fgb = CmpEq $fgf 1
+$tzf = Call t2::gget(17)
+$tzb = CmpEq $tzf 1
+If $tzb
+  %i = 0
+  Block
+  Loop
+  $tznn = Call t2::gget(0)
+  $tzm = CmpLt %i $tznn
+  $tzst = MaskNot $tzm
+  BrIf $tzst 1
+  $tzph = Call t2::nt(%i, 4)
+  $tzr0 = CmpEq $tzph 4
+  $tzop = Call t2::nt(%i, 0)
+  $tzsm = CmpEq $tzop OP_REDUCESUM
+  $tzr = MaskAnd $tzr0 $tzsm
+  If $tzr
+    $tzts = Call t2::lanes_sumn(%i)
+    $sh12 = Call t2::gget(16)
+    $tzad = Shl %i $sh12
+    RegionStore i64x1 5 $tzad $tzts
+  End
+  %i = Add %i 1
+  Br 0
+  End
+  End
+End
+$fgf0 = Call t2::gget(10)
+$fgt0 = CmpEq $tzf 0
+$fgf1 = CmpEq $fgf0 1
+$fgb = MaskAnd $fgf1 $fgt0
 If $fgb
   %i = 0
   Block
@@ -3723,7 +3837,7 @@ End
 End 0
 
 # posts: the post-reduce scalar nodes, once, on lane 0 (their operands are reductions or constants)
-export func t2::posts 71
+export func t2::posts 73
 proof auto rule=func_sig target=t2::posts lo=1 hi=i64 witness=i64
 func_region_effect func=t2::posts slots=0..=9 pre=owned post=owned
 Func t2::posts
@@ -3757,6 +3871,7 @@ If $poc
       If $pogz
         $poi1 = Add %i 1
         _ = Call t2::gset(11, $poi1)
+        _ = Call t2::gset(18, $pov)
       End
     End
   End
@@ -3783,7 +3898,7 @@ End 0
 # column with a column of the same length gives that length; a column with a constant gives the
 # column; two scalars or constants give -1. Anything else (columns of different length, a column with
 # a reduction result) gives -3: unsupported.
-export func t2::wmerge 72
+export func t2::wmerge 74
 proof auto rule=func_sig target=t2::wmerge lo=2 hi=i64,i64 witness=i64
 func_region_effect func=t2::wmerge slots=0..=9 pre=owned post=owned
 Func t2::wmerge
@@ -3824,7 +3939,7 @@ End
 End %r
 
 # wmark(idx, i): node idx is used by node i (the liveness of the whole-column route)
-export func t2::wmark 73
+export func t2::wmark 75
 proof auto rule=func_sig target=t2::wmark lo=2 hi=i64,i64 witness=i64
 func_region_effect func=t2::wmark slots=0..=9 pre=owned post=owned
 Func t2::wmark
@@ -3838,7 +3953,7 @@ End 0
 # Operands: ArenaInput and ConstF64 have none; ArenaMutate has its value (in_b) only; an Fma has a, b
 # and c (field 5); the binary, mask, select, FilterCompact and Gather nodes have a and b; the rest
 # (unary, reductions, ArenaSlice, AssertContract) have a.
-export func t2::wlive 74
+export func t2::wlive 76
 proof auto rule=func_sig target=t2::wlive lo=1 hi=i64 witness=i64
 func_region_effect func=t2::wlive slots=0..=9 pre=owned post=owned
 Func t2::wlive
@@ -3904,7 +4019,7 @@ End 0
 # wnode(i): evaluates the live node i over its whole column (or as a scalar) into region 5 at
 # i << sh, and sets its length (field 6). Returns 0; 1 for a Gather index out of bounds (the Rust
 # GatherIndexOutOfBounds error); 2 for an opcode or shape this route does not cover.
-export func t2::wnode 75
+export func t2::wnode 77
 proof auto rule=func_sig target=t2::wnode lo=1 hi=i64 witness=i64
 func_region_effect func=t2::wnode slots=0..=9 pre=owned post=owned
 Func t2::wnode
@@ -4039,6 +4154,7 @@ If $wasc
       If $wagz
         $wai1 = Add %0 1
         _ = Call t2::gset(11, $wai1)
+        _ = Call t2::gset(18, $wav)
       End
     End
     %res = 0
@@ -4233,6 +4349,13 @@ If $wgt
     $wgokm = CmpEq %gok 1
     $wgbadf = MaskNot $wgokm
     If $wgbadf
+      # the first bad index: node, index bits and bound for the message (globals 24, 25, 26)
+      $wgfirst = CmpEq %gerr 0
+      If $wgfirst
+        _ = Call t2::gset(24, %0)
+        _ = Call t2::gset(25, $wgx)
+        _ = Call t2::gset(26, $wghi)
+      End
       %gerr = 1
     End
     If $wgokm
@@ -4258,10 +4381,170 @@ If $wgt
 End
 End %res
 
+# wborrow(x): 1 when the column of node x is the input arena itself (Rust's Cow::Borrowed): an
+# ArenaInput, or an ArenaSlice or AssertContract of one (operand a), or an ArenaMutate of one (b)
+export func t2::wborrow 78
+proof auto rule=func_sig target=t2::wborrow lo=1 hi=i64 witness=i64
+func_region_effect func=t2::wborrow slots=0..=9 pre=owned post=owned
+Func t2::wborrow
+local %x = 1
+local %r = 2
+local %go = 3
+%x = Add %0 0
+%r = 0
+%go = 1
+Block
+Loop
+$bgs = CmpEq %go 0
+BrIf $bgs 1
+%go = 0
+$bop = Call t2::nt(%x, 0)
+$bin = CmpEq $bop OP_ARENAINPUT
+If $bin
+  %r = 1
+End
+$bsl = CmpEq $bop OP_ARENASLICE
+$bac = CmpEq $bop OP_ASSERTCONTRACT
+$bsa = MaskOr $bsl $bac
+If $bsa
+  %x = Call t2::nt(%x, 1)
+  %go = 1
+End
+$bmu = CmpEq $bop OP_ARENAMUTATE
+If $bmu
+  %x = Call t2::nt(%x, 2)
+  %go = 1
+End
+Br 0
+End
+End
+End %r
+
+# wbytes(i): adds to global 27 the intermediate bytes the Rust Tier 1 whole-column route counts for
+# the node i (its eval_node_tier0): 8 per lane of a new f64 column (the arithmetic, Fma, unary,
+# SelectZero, FilterCompact and Gather nodes, an ArenaSlice of a column that is not the input arena),
+# 1 per lane of a new mask (CmpGt, CmpLt, CmpEq, MaskAnd, MaskOr); scalars and the rest add nothing
+export func t2::wbytes 79
+proof auto rule=func_sig target=t2::wbytes lo=1 hi=i64 witness=i64
+func_region_effect func=t2::wbytes slots=0..=9 pre=owned post=owned
+Func t2::wbytes
+local %w = 1
+%w = 0
+$yl = Call t2::nt(%0, 6)
+$yop = Call t2::nt(%0, 0)
+$ycol = CmpLt -1 $yl
+If $ycol
+  $ybin = Call t2::isbin($yop)
+  $yisb = CmpEq $ybin 1
+  If $yisb
+    %w = 8
+  End
+  $yc1 = CmpEq $yop OP_CMPGT
+  $yc2 = CmpEq $yop OP_CMPLT
+  $yc3 = CmpEq $yop OP_CMPEQ
+  $yc4 = CmpEq $yop OP_MASKAND
+  $yc5 = CmpEq $yop OP_MASKOR
+  $yc12 = MaskOr $yc1 $yc2
+  $yc34 = MaskOr $yc3 $yc4
+  $yc = MaskOr $yc12 $yc34
+  $ym = MaskOr $yc $yc5
+  If $ym
+    %w = 1
+  End
+  $yun = Call t2::isun($yop)
+  $yisu = CmpEq $yun 1
+  $yfm = CmpEq $yop OP_FMA
+  $yfc = CmpEq $yop OP_FILTERCOMPACT
+  $ygt = CmpEq $yop OP_GATHER
+  $y1 = MaskOr $yisu $yfm
+  $y2 = MaskOr $yfc $ygt
+  $y8 = MaskOr $y1 $y2
+  If $y8
+    %w = 8
+  End
+  $ysl = CmpEq $yop OP_ARENASLICE
+  If $ysl
+    $ya = Call t2::nt(%0, 1)
+    $ybr = Call t2::wborrow($ya)
+    $yown = CmpEq $ybr 0
+    If $yown
+      %w = 8
+    End
+  End
+End
+$yadd = Mul $yl %w
+$yold = Call t2::gget(27)
+$ynew = Add $yold $yadd
+_ = Call t2::gset(27, $ynew)
+End 0
+
+# argeq(off, n): 1 when the argument in region 4 equals the n bytes of the constant data at off
+export func t2::argeq 80
+proof auto rule=func_sig target=t2::argeq lo=2 hi=i64,i64 witness=i64
+func_region_effect func=t2::argeq slots=0..=9 pre=owned post=owned
+Func t2::argeq
+local %j = 2
+local %r = 3
+%j = 0
+%r = 1
+Block
+Loop
+$qjm = CmpLt %j %1
+$qjs = MaskNot $qjm
+BrIf $qjs 1
+$qc = RegionLoad u8x1 4 %j
+$qix = Add %0 %j
+$qk = ConstDataLoad u8x1 0 $qix
+$qci = Cast i64x1 $qc
+$qki = Cast i64x1 $qk
+$qeq = CmpEq $qci $qki
+$qne = MaskNot $qeq
+If $qne
+  %r = 0
+End
+%j = Add %j 1
+Br 0
+End
+End
+End %r
+
+# flag(k): the k-th argument: 0 none, 1 `--tier0`, 2 `--interm`, 3 anything else
+export func t2::flag 81
+proof auto rule=func_sig target=t2::flag lo=1 hi=i64 witness=i64
+func_region_effect func=t2::flag slots=0..=9 pre=owned post=owned
+Func t2::flag
+local %r = 1
+%r = 0
+$fz = ConstI64 0
+$fk = ConstI64 128
+$fi = Add %0 0
+node $fa = SysArgv i64x1 a=$fi b=4 c=$fz d=$fk
+$fhas = CmpLt 0 $fa
+If $fhas
+  %r = 3
+  $f7 = CmpEq $fa 7
+  If $f7
+    $fe7 = Call t2::argeq(K_T0FLAG.off, 7)
+    $fy7 = CmpEq $fe7 1
+    If $fy7
+      %r = 1
+    End
+  End
+  $f8 = CmpEq $fa 8
+  If $f8
+    $fe8 = Call t2::argeq(K_INFLAG.off, 8)
+    $fy8 = CmpEq $fe8 1
+    If $fy8
+      %r = 2
+    End
+  End
+End
+End %r
+
 # whole: the whole-column route for a program the tile plan does not take (main calls it when
 # t2::plan returns 2). Returns 0 (the output is in region 5 at out << sh), 1 (a Gather index out of
 # bounds; the caller prints nothing more), 2 (unsupported; the node is recorded for t2::unsup_print).
-export func t2::whole 76
+export func t2::whole 82
 proof auto rule=func_sig target=t2::whole lo=1 hi=i64 witness=i64
 func_region_effect func=t2::whole slots=0..=9 pre=owned post=owned
 Func t2::whole
@@ -4274,6 +4557,7 @@ local %sh = 4
 %maxl = 1
 %sh = 10
 _ = Call t2::gset(11, 0)
+_ = Call t2::gset(27, 0)
 # the longest arena sets the stride: 2^sh >= maxl, sh >= 10
 $wna = Call t2::gget(2)
 Block
@@ -4331,6 +4615,10 @@ $wlon = CmpEq $wlv 1
 If $wlon
   $wr = Call t2::wnode(%i)
   %st = Add $wr 0
+  $wr0 = CmpEq %st 0
+  If $wr0
+    _ = Call t2::wbytes(%i)
+  End
   $wr2 = CmpEq %st 2
   If $wr2
     $wop = Call t2::nt(%i, 0)
@@ -4357,7 +4645,7 @@ End %st
 
 # ---------------------------------------------------------------- entry
 
-export func t2::main 77
+export func t2::main 83
 proof auto rule=func_sig target=t2::main lo=0 hi=0 witness=i64
 func_region_effect func=t2::main slots=0..=9 pre=owned post=owned
 $entry = Func t2::main
@@ -4376,6 +4664,8 @@ local %s = 11
 local %j = 12
 local %i = 13
 local %acc = 14
+local %t0 = 15
+local %im = 16
 %off = 0
 %n = 0
 %pl = 0
@@ -4391,6 +4681,8 @@ local %acc = 14
 %j = 0
 %i = 0
 %acc = 0
+%t0 = 0
+%im = 0
 # the image on stdin (region 0)
 Block
 Loop
@@ -4418,6 +4710,34 @@ $nousage = CmpLt %pl 1
 If $nousage
   _ = Call t2::msg(K_USAGE.off, K_USAGE.len, 2)
   SysExit 3
+End
+# optional arguments after the data file: `--tier0` (the sums of the Rust Tier 0 interpreter,
+# lanes_addn) and `--interm` (a second stdout line: the intermediate bytes of the whole-column route,
+# 16 hex digits, as the Rust Tier 1 telemetry counts them; 0 for the tile route), in any order
+%j = 1
+Block
+Loop
+$fl = Call t2::flag(%j)
+$fl0 = CmpEq $fl 0
+BrIf $fl0 1
+$fl1 = CmpEq $fl 1
+If $fl1
+  %t0 = Add 1 0
+End
+$fl2 = CmpEq $fl 2
+If $fl2
+  %im = Add 1 0
+End
+$fl3 = CmpEq $fl 3
+$fj3 = CmpLt 2 %j
+$flbad = MaskOr $fl3 $fj3
+If $flbad
+  _ = Call t2::msg(K_USAGE.off, K_USAGE.len, 2)
+  SysExit 3
+End
+%j = Add %j 1
+Br 0
+End
 End
 %fd = Call t2::open(-100, %pl)
 $nofd = CmpLt %fd 0
@@ -4500,6 +4820,7 @@ If $dshort
 End
 # globals, tile registers and the node table
 _ = RegionGrow 9 32
+_ = Call t2::gset(17, %t0)
 _ = Call t2::gset(16, 10)
 $sh13 = Call t2::gget(16)
 $g5 = Shl %nn $sh13
@@ -4596,6 +4917,15 @@ If $st2
   $wr1 = CmpEq $wr 1
   If $wr1
     _ = Call t2::msg(K_ERR_GA.off, K_ERR_GA.len, 2)
+    $gan = Call t2::gget(24)
+    _ = Call t2::hexw($gan, 8, 2)
+    _ = Call t2::msg(K_GIDX.off, K_GIDX.len, 2)
+    $gai = Call t2::gget(25)
+    _ = Call t2::hexw($gai, 16, 2)
+    _ = Call t2::msg(K_GBND.off, K_GBND.len, 2)
+    $gab = Call t2::gget(26)
+    _ = Call t2::hexw($gab, 8, 2)
+    _ = Call t2::msg(K_NL.off, K_NL.len, 2)
     SysExit 1
   End
 End
@@ -4611,12 +4941,19 @@ If $st0
   _ = Call t2::posts(0)
 End
 # a failed contract (a non-finite AssertContract operand, the first in node order) is a runtime
-# error: no result, exit 1 (the oracle's `rul run` error status)
+# error: no result, exit 1 (the oracle's `rul run` error status), and the message
+# `ERR contract assertion failed at node <index, 8 hex digits> observed <f64 bits, 16 hex digits>`
 $cfail = Call t2::gget(11)
 $cfz = CmpEq $cfail 0
 $cfb = MaskNot $cfz
 If $cfb
   _ = Call t2::msg(K_ERR_CA.off, K_ERR_CA.len, 2)
+  $cfn = Sub $cfail 1
+  _ = Call t2::hexw($cfn, 8, 2)
+  _ = Call t2::msg(K_OBS.off, K_OBS.len, 2)
+  $cfv = Call t2::gget(18)
+  _ = Call t2::hexw($cfv, 16, 2)
+  _ = Call t2::msg(K_NL.off, K_NL.len, 2)
   SysExit 1
 End
 $sh14 = Call t2::gget(16)
@@ -4624,6 +4961,12 @@ $oa = Shl %out $sh14
 $oacc = RegionLoad i64x1 5 $oa
 _ = Call t2::hexw($oacc, 16, 1)
 _ = Call t2::nl(1)
+$imf = CmpEq %im 1
+If $imf
+  $imb = Call t2::gget(27)
+  _ = Call t2::hexw($imb, 16, 1)
+  _ = Call t2::nl(1)
+End
 SysExit 0
 End 0
 output $entry
