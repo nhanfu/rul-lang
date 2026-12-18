@@ -10,6 +10,10 @@
 # column, and the same 8-lane tree is applied once at the end; no zone map. With `--interm` it also
 # prints a second line, the intermediate bytes the Rust Tier 1 whole-column route counts (16 hex
 # digits; `rul run` telemetry `interm_alloc`), 0 when the program takes the tile route.
+# `--tier1` takes the whole-column route even when the tile plan exists (the Rust Tier 1 stencil,
+# execute_tier1_stencil: its `--interm` bytes are the Tier 1 telemetry), and `--every` takes it over
+# every node, live or dead (the Rust Tier 0 interpreter; its `--interm` bytes are the Tier 0
+# telemetry); rul_test_differential of the MCP server reports both.
 #
 # Stages: 1 ArenaInput and ReduceSum; 2 elementwise (Add, Sub, Mul, Div, Min, Max), compares (CmpGt,
 # CmpLt, CmpEq), masks (MaskAnd, MaskOr), SelectZero and ConstF64; 3 the L1 tile plan (liveness,
@@ -123,13 +127,15 @@ data seg 0 {
   K_AT = " at node "
   K_ERR_RL = "ERR input is not a valid .rl image\n"
   K_E_SHORT = "ERR arena data file is missing or too short\n"
-  K_USAGE = "usage: tier2 <arena data file> [--tier0] [--interm] [--trace] < image.rl\n"
+  K_USAGE = "usage: tier2 <arena data file> [--tier0] [--interm] [--trace] [--tier1] [--every] < image.rl\n"
   K_NL = "\n"
   K_ERR_CA = "ERR contract assertion failed at node "
   K_OBS = " observed "
   K_T0FLAG = "--tier0"
   K_INFLAG = "--interm"
   K_TRFLAG = "--trace"
+  K_T1FLAG = "--tier1"
+  K_EVFLAG = "--every"
   K_SP = " "
   K_ERR_GA = "ERR gather index out of bounds at node "
   K_GIDX = " index "
@@ -4541,7 +4547,8 @@ End
 End
 End %r
 
-# flag(k): the k-th argument: 0 none, 1 `--tier0`, 2 `--interm`, 4 `--trace`, 3 anything else
+# flag(k): the k-th argument: 0 none, 1 `--tier0`, 2 `--interm`, 4 `--trace`, 5 `--tier1`, 6
+# `--every`, 3 anything else
 export func t2::flag 81
 proof auto rule=func_sig target=t2::flag lo=1 hi=i64 witness=i64
 func_region_effect func=t2::flag slots=0..=9 pre=owned post=owned
@@ -4566,6 +4573,16 @@ If $fhas
     $fyt = CmpEq $fet 1
     If $fyt
       %r = 4
+    End
+    $fe1 = Call t2::argeq(K_T1FLAG.off, 7)
+    $fy1 = CmpEq $fe1 1
+    If $fy1
+      %r = 5
+    End
+    $fev = Call t2::argeq(K_EVFLAG.off, 7)
+    $fyv = CmpEq $fev 1
+    If $fyv
+      %r = 6
     End
   End
   $f8 = CmpEq $fa 8
@@ -4796,6 +4813,9 @@ End 0
 # trace == 1 (`--trace`): the Rust `rul trace` of a columnar program (trace_program, the Tier 0 order):
 # every node, live or dead, is evaluated in node order and dumped by t2::tdump; the first failed
 # contract stops the run (returns 3, the caller prints the error).
+# trace == 2 (`--every`): the Rust Tier 0 interpreter (execute_tier0_interpreter): every node, live
+# or dead, in node order, no dump; the first failed contract stops the run; the output must be a
+# scalar, and global 27 counts the intermediate bytes of every node.
 export func t2::whole 83
 proof auto rule=func_sig target=t2::whole lo=1 hi=i64 witness=i64
 func_region_effect func=t2::whole slots=0..=9 pre=owned post=owned
@@ -4865,7 +4885,9 @@ BrIf $wend 1
 $wlv = Call t2::nt(%i, 3)
 $wlv1 = CmpEq $wlv 1
 $wtr = CmpEq %0 1
-$wlon = MaskOr $wlv1 $wtr
+$wev = CmpEq %0 2
+$wall = CmpLt 0 %0
+$wlon = MaskOr $wlv1 $wall
 If $wlon
   $wr = Call t2::wnode(%i)
   %st = Add $wr 0
@@ -4878,6 +4900,14 @@ If $wlon
       If $wcfz
         _ = Call t2::tdump(%i)
       Else
+        %st = 3
+      End
+    End
+    If $wev
+      $wcf2 = Call t2::gget(11)
+      $wcfn = CmpEq $wcf2 0
+      $wcfs = MaskNot $wcfn
+      If $wcfs
         %st = 3
       End
     End
@@ -4894,7 +4924,8 @@ End
 End
 # the output is a scalar (a reduction or a post-reduce value); a trace prints every node instead
 $wst0 = CmpEq %st 0
-$wnt = CmpEq %0 0
+$wnt1 = CmpEq %0 1
+$wnt = MaskNot $wnt1
 $wchk = MaskAnd $wst0 $wnt
 If $wchk
   $wout = Call t2::gget(3)
@@ -4932,7 +4963,9 @@ local %acc = 14
 local %t0 = 15
 local %im = 16
 local %trc = 17
+local %wm = 18
 %trc = 0
+%wm = 0
 %off = 0
 %n = 0
 %pl = 0
@@ -4994,6 +5027,14 @@ End
 $fl2 = CmpEq $fl 2
 If $fl2
   %im = Add 1 0
+End
+$fl5 = CmpEq $fl 5
+If $fl5
+  %wm = Add 3 0
+End
+$fl6 = CmpEq $fl 6
+If $fl6
+  %wm = Add 2 0
 End
 $fl4 = CmpEq $fl 4
 If $fl4
@@ -5179,9 +5220,18 @@ End
 # the tile plan is not built (the Rust build_l1_tile_plan returns None): the Tier 1 route (t2::whole)
 $st2a = CmpEq $st 2
 $trm = CmpEq %trc 1
-$st2 = MaskOr $st2a $trm
+$wmf = CmpLt 0 %wm
+$frc = MaskOr $trm $wmf
+$st2 = MaskOr $st2a $frc
+If $trm
+  %wm = Add 1 0
+End
+$wm3 = CmpEq %wm 3
+If $wm3
+  %wm = Add 0 0
+End
 If $st2
-  $wr = Call t2::whole(%trc)
+  $wr = Call t2::whole(%wm)
   $wr2 = CmpEq $wr 2
   If $wr2
     _ = Call t2::unsup_print(0)
@@ -5203,7 +5253,7 @@ If $st2
   End
 End
 $st0a = CmpEq $st 0
-$ntr = MaskNot $trm
+$ntr = MaskNot $frc
 $st0 = MaskAnd $st0a $ntr
 If $st0
   $prn = Call t2::gget(4)

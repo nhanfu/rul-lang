@@ -1,7 +1,8 @@
 #!/bin/sh
 # selfhost/mcp/check_mcp.sh: runs the MCP server written in Rul (selfhost/mcp/mcp.rul) on the
 # JSON-RPC inputs of selfhost/tests/wp-mcp and compares stdout and exit code with the Rust oracle
-# goldens in selfhost/golden/mcp (the oversize line comes from tests/wp-mcp/oversize.sh).
+# goldens in selfhost/golden/mcp (the oversize line comes from tests/wp-mcp/oversize.sh, the
+# rul_test_differential limit lines from tests/wp-mcp/t7_big.sh).
 # Covers the implemented methods only: see selfhost/design/mcp.md section 9 for what is not
 # ported yet. Needs selfhost/build (selfhost/bootstrap.sh), no Rust. Exit 0 only when 0 differ.
 set -u
@@ -19,8 +20,11 @@ ln -s "$S/build/opt" "$W/opt"
 # timings differ from run to run: the goldens hold 0 (see golden/mcp/regen.sh)
 # rul_autotune_schedule: the winner, exec_ns, reward and the schedule of the tuned program depend on
 # measured time (check_mcp.sh checks them under the test cost model)
+# rul_test_differential: the timings, bandwidth and reward, and the size of the executable (this
+# port's x86-64 backend writes another ELF than the Rust one)
 norm() { sed -E -e 's/(\\"(assemble|verify|lint|optimize|link)_ns\\":)[0-9]+/\10/g' -e 's/((ASSEMBLE|VERIFY|LINK)_NS: )[0-9]+/\10/g' \
-  -e '/AUTOTUNE_COMPLETE/{s/WINNING_SCHEDULE: policy=[A-Za-z0-9]+ fusion_group=[0-9]+/WINNING_SCHEDULE: policy=X fusion_group=X/;s/exec_ns=[0-9]+/exec_ns=0/g;s/reward=[0-9.]+/reward=0/g;s/ fg=[0-9]+ pol=[a-z0-9]+/ fg=X pol=X/g;}'; }
+  -e '/AUTOTUNE_COMPLETE/{s/WINNING_SCHEDULE: policy=[A-Za-z0-9]+ fusion_group=[0-9]+/WINNING_SCHEDULE: policy=X fusion_group=X/;s/exec_ns=[0-9]+/exec_ns=0/g;s/reward=[0-9.]+/reward=0/g;s/ fg=[0-9]+ pol=[a-z0-9]+/ fg=X pol=X/g;}' \
+  -e '/DIFFERENTIAL_EQUIVALENCE_PASS/{s/(exec|codegen)_ns=[0-9]+/\1_ns=0/g;s/bw_gbps=[0-9.]+/bw_gbps=0/g;s/reward=[0-9.]+/reward=0/g;s/elf_bytes=[0-9]+/elf_bytes=0/g;}'; }
 
 same=0
 diff=0
@@ -39,6 +43,8 @@ for f in "$S"/tests/wp-mcp/*.in; do
 done
 "$S/tests/wp-mcp/oversize.sh" > "$W/oversize.in"
 run_case oversize "$W/oversize.in"
+"$S/tests/wp-mcp/t7_big.sh" > "$W/t7_big.in"
+run_case t7_big "$W/t7_big.in"
 
 # path arguments (design/mcp.md D-2): the server runs in the workspace that tests/wp-mcp-ws/mkws.sh
 # builds, with RUL_MCP_WORKSPACE_ROOT from NAME.root when there is one (unset otherwise); goldens

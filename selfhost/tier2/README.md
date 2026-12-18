@@ -8,6 +8,13 @@ Usage: `tier2 <arena data file> < image.rl`. The image is the `.rl` of a columna
 functions); the data file holds its arenas back to back, f64 little-endian, in arena id order. Output:
 the f64 result bits as 16 hex digits and a newline (the `.bits` goldens).
 
+Flags (at most two): `--tier0` (the Tier 0 route of `rul run --tier0`), `--interm` (a second line: the
+intermediate bytes), `--trace` (the per-node trace of `rul trace`), and for `rul run --mcp-diff` (the
+MCP tool rul_test_differential): `--every` runs the whole-column route over every node, dead ones too,
+and stops at the first contract failure, as the Rust Tier 0 interpreter (`eval_node_tier0` over all
+nodes) does; `--tier1` runs the whole-column route over the live nodes (the Rust Tier 1 stencil), even
+for a program the tile plan takes.
+
 ## Stages
 
 | Stage | What | Status |

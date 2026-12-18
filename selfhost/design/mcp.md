@@ -2,8 +2,8 @@
 
 Status: in progress (track m8b-mcp). Done: step 0 (goldens), step 1 (stdio envelope), step 2 (list methods,
 `resources/read`, `prompts/get`), step 3 (JSON scanner and escapes), T1 `rul_isa_reference`, T11 `rul_cas_intrinsics`.
-Also done: T2, T3, T4, T5, T6, T8, T10, step 4 (path confinement, D-2).
-Not done: T7, T9, T12. Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
+Also done: T2, T3, T4, T5, T6, T7, T8, T10, step 4 (path confinement, D-2).
+Not done: T9, T12. Rul code: `selfhost/mcp/` (sources `src/*.rul`, generated `mcp.rul`).
 Check: `selfhost/mcp/check_mcp.sh`. Source of truth: the Rust server at base commit `af189e5`.
 
 Sources read: `src/mcp.rs` (3,233 lines), `src/mcp_catalog.rs` (1,514), `src/bin/rul_mcp.rs` (37),
@@ -118,12 +118,19 @@ Enum values are exact. Unless noted, all fields are strings.
   `eliminated_dead_nodes`, `sunk_branch_cmps`, `optimize_ns`, plus the lint report fields of
   `LintReport::to_json` (`optimizer.rs`; ported in `selfhost/opt/parts/8_lint.rul`, `opt --lint`).
 
-**T7 `rul_test_differential`** (no required fields)
+**T7 `rul_test_differential`** (no required fields). **Status: implemented** (`src/l_t7.rul` with the T10 body,
+driver `rul run --mcp-diff`, `cli/8_smcpd.rul`).
 - Inputs: one program source; `sample_size` (integer); `stdin_utf8` (max 256 KiB); `stdin_hex` (max
   256 KiB decoded); `args` (string array, max 64 items and 64 KiB total).
 - Behaviour: runs Tier 0 (`execute_tier0_with_io`), builds a native AOT executable into the temp dir
-  (`rul_mcp_diff_<pid>_<seq><ext>`), runs it, deletes it, and compares output bits. Output: text,
-  keys **UNKNOWN**. Mismatch text: `AOT_EQUIVALENCE_ERROR (<type>): Tier0=0x... != AOT=0x...`.
+  (`rul_mcp_diff_<pid>_<seq><ext>`), runs it, deletes it, and compares output bits. Output: text. A
+  structured program: `STATUS: DIFFERENTIAL_EQUIVALENCE_PASS`, `MODE: STRUCTURED_{SCALAR,IO,SYSEXIT}_TIER0_VS_ELF64_AOT`,
+  `OUTPUT:` (not for SysExit), `EXIT_CODE:`, `STDIN_BYTES:`, `STDOUT_BYTES:` with UTF-8 (256 bytes, lossy,
+  JSON-escaped) and hex (64 bytes) previews, `STDERR_*` the same, `TIER0_INTERPRETER: exec_ns= alloc_bytes=`
+  (not for SysExit), `AOT_ELF64: elf_bytes= codegen_ns=`. A columnar program: `STATUS:`, `DATA_SOURCE:`,
+  `OUTPUT: Scalar(..)`, `TIER0_INTERPRETER`, `TIER1_STENCIL` and `TIER2_FUSED: exec_ns= alloc_bytes= elements=
+  bw_gbps= reward=`. Errors: `TIER<n>_EXEC_ERROR: {ExecError:?}`, `AOT_EXEC_ERROR: {AotError:?}`,
+  `AOT_EQUIVALENCE_ERROR (<what>): ...`, `DIFFERENTIAL_FORBIDDEN_CAPABILITY: ...` (FS_WRITE, NET, CLOCK, FFI).
 
 **T8 `rul_autotune_schedule`** (no required fields). **Status: implemented** (`src/l_t10.rul`, shared with T10).
 - Inputs: one program source; `sample_size`.
@@ -360,7 +367,7 @@ stdout: `SysWrite(1, ...)` plus `\n`, looping on partial writes (**UNKNOWN** whe
 
 | ID | Question | Why it matters |
 |---|---|---|
-| D-1 | **DECIDED (owner): allowed.** Spawn only a fixed allowlist (`gh`, `git`, `rul`), never through a shell; argv is an array. The MCP server runs `rul`, `asm` and `opt` by full path from its own directory (readlink of /proc/self/exe), with execv: `asm` and `opt` are part of the `rul` toolchain, which runs them the same way. | How does Rul spawn processes (gh, git, native binaries)? | T7, T9 run, T12 submit |
+| D-1 | **DECIDED (owner): allowed.** Spawn only a fixed allowlist (`gh`, `git`, `rul`), never through a shell; argv is an array. The MCP server runs `rul`, `asm` and `opt` by full path from its own directory (readlink of /proc/self/exe), with execv: `asm` and `opt` are part of the `rul` toolchain, which runs them the same way. For T7 the server spawns only `rul`; the driver then runs the executable that its own `rul build` step wrote into its private scratch directory (by full path, the same stdin and args), as `rul run` does. | How does Rul spawn processes (gh, git, native binaries)? | T7, T9 run, T12 submit |
 | D-2 | **DECIDED (owner delegated to the implementer): confine.** Every path argument (`rl_path`, `output_rl_path`, `output_path`, `header_path`, `project_dir`) is canonicalized and must stay inside `project_dir`. A failing test comes first. | Current code is inconsistent (4.4). A confining change needs a failing test first. |
 | D-3 | Port the JSON scanner exactly, or use `json_tape`? | Every tool's argument handling |
 | D-4 | **DECIDED: libc through FFI.** `realpath(3)` canonicalizes (as `std::fs::canonicalize`), `getcwd(3)` and `getenv(3)` give the root, `strerror(3)` and `__errno_location` give io::Error's text `<strerror> (os error N)`. Code: `selfhost/mcp/src/h_path.rul`. | Canonicalize without `realpath`/`readlink`? | Confinement (G-1) |
@@ -529,7 +536,24 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 121 same, 0 different):
   (every program must win SimdStream group 1 with exec_ns=100 and fg=1 pol=simd on every node) and one
   malformed model against a hand golden (`golden/mcp-cm`, the oracle predates the model). Divergence: the
   timings are those of the Rul Tier 2 process (see the `rul autotune` divergences in PLAN.md WP-tools).
-  T7, T9 and T12: not started.
+  T7 (`rul_test_differential`) is the T10 body too (`t10b` with W_T8 = 2). Between resolving the program and
+  the sample size, `t7_in` checks `args` (64 items, 64 KiB in all), `stdin_utf8`/`stdin_hex` (exclusive, 256
+  KiB, even-length hex) with the Rust texts; the stdin bytes go to `T/i`, the child's stdin, and the driver
+  runs `rul run --mcp-diff r.rl [-- <arg>...]` in T. The driver prints the whole answer (exit 0) or an error
+  text of its own (exit 3); on exit 1 its stdout holds the `TIER<n>_EXEC_ERROR: ` prefix and the `Error: `
+  line goes through the T10 templates. In the driver, a structured program runs the tier0 tool and the
+  executable `rul build` makes in its scratch directory (removed with it), with the same stdin and args
+  (D-1: the driver runs the executable it just built, by full path, with execv through `exec`); a columnar
+  program runs the tier2 tool three times: `--every --interm` (Tier 0: every node, intermediate bytes of the
+  interpreter), `--tier1 --interm` (Tier 1: the whole-column route of the live nodes) and plain (Tier 2).
+  Goldens `t7_src` (46, the T10 programs), `t7_io` (33: stdin, args, IO, SysExit, capability and argument
+  errors), `t7_big` (4 lines from `tests/wp-mcp/t7_big.sh`, the 64 KiB and 256 KiB limits) and
+  `wp-mcp-ws/t7_paths` (24), with exec_ns, codegen_ns, bw_gbps, reward and elf_bytes normalized.
+  Divergences: elf_bytes is the size of this port's executable (its x86-64 backend writes a larger ELF than
+  Rust's, 6222 against 470 bytes for `Return 3`); the timings are those of the Rul tools; refused (exit 4):
+  a structured program with arenas, a columnar result that is not an f64 scalar, and args that do not fit the
+  32 KiB argument area of the server's spawn (Rust takes 64 KiB) or hold a NUL byte.
+  T9 and T12: not started.
 
   Found while porting T2 and fixed in the toolchain (both are byte-for-byte with Rust now): the `.rul` lexer
   splits and trims on Unicode White_Space (U+0085, U+00A0, U+1680, U+2000-200A, U+2028, U+2029, U+202F,

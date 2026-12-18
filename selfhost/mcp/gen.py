@@ -145,6 +145,12 @@ const W_TEV = 248
 const W_TEMO = 260
 const W_TEML = 261
 const W_T8 = 262
+# rul_test_differential (l_t7.rul): the args count, the stdin bytes (heap), the error prefix (heap)
+const W_T7N = 263
+const W_T7SO = 264
+const W_T7SL = 265
+const W_T7PO = 266
+const W_T7PL = 267
 const K4_STD = 3400
 const K4_PT = 4096
 const K4_IN = 4608
@@ -428,6 +434,20 @@ CONSTS = [
     ('K_T8_DS', 'DATA_SOURCE: SYNTHETIC_PATTERN (arena[0][i] = (i % 2000) + 1; arena[k>0][i] = (i % 2000) * 0.5 + 10) \u2014 generated in-memory sample data, NOT user-supplied data; schedule ranking may differ on real data\n'),
     ('K_T8_TE', 'AUTOTUNE_ERROR: '),
     ('K_A_AUTO', 'autotune'),
+    ('K_A_RUN', 'run'),
+    ('K_A_MCPD', '--mcp-diff'),
+    ('K_A_DD', '--'),
+    ('K_KEY_ARGS7', 'args'),
+    ('K_KEY_STDU', 'stdin_utf8'),
+    ('K_KEY_STDH', 'stdin_hex'),
+    ('K7_MUTEX', "Arguments 'stdin_utf8' and 'stdin_hex' are mutually exclusive; provide at most one"),
+    ('K7_UBIG', "Argument 'stdin_utf8' exceeds 262144-byte (256 KiB) limit"),
+    ('K7_ODD', "Argument 'stdin_hex' must be an even-length hexadecimal string (got "),
+    ('K7_CHARS', ' chars)'),
+    ('K7_HBIG', "Argument 'stdin_hex' exceeds 262144-byte decoded limit (got "),
+    ('K7_BYTES', ' bytes)'),
+    ('K7_HBAD', "Argument 'stdin_hex' contains invalid hexadecimal character"),
+    ('K7_ABIG', "Combined byte length of 'args' exceeds 65536-byte (64 KiB) limit"),
     ('K_ONESRC6', "Provide exactly one input source: 'rul_source', 'rul_path', 'rl_path', or 'rl_hex'"),
     ('K_KEY_ORUL', 'output_rul_path'),
     ('K_KEY_EMIT', 'emit_compact_rul'),
