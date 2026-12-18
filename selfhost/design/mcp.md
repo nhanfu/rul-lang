@@ -112,8 +112,8 @@ Enum values are exact. Unless noted, all fields are strings.
   default false).
 - JSON: `status` "LINT_OK", `applied`, `output_rl_path`, `output_rul_path`, `emit_compact_rul`,
   `rl_binary_bytes`, `output_rul_bytes`, `original_nodes`, `optimized_nodes`, `pooled_constants`,
-  `eliminated_dead_nodes`, `sunk_branch_cmps`, `optimize_ns`, plus lint report fields (**UNKNOWN**;
-  `LintReport::to_json` is in `optimizer.rs`).
+  `eliminated_dead_nodes`, `sunk_branch_cmps`, `optimize_ns`, plus the lint report fields of
+  `LintReport::to_json` (`optimizer.rs`; ported in `selfhost/opt/parts/8_lint.rul`, `opt --lint`).
 
 **T7 `rul_test_differential`** (no required fields)
 - Inputs: one program source; `sample_size` (integer); `stdin_utf8` (max 256 KiB); `stdin_hex` (max
@@ -352,7 +352,7 @@ stdout: `SysWrite(1, ...)` plus `\n`, looping on partial writes (**UNKNOWN** whe
 
 | ID | Question | Why it matters |
 |---|---|---|
-| D-1 | **DECIDED (owner): allowed.** Spawn only a fixed allowlist (`gh`, `git`, `rul`), never through a shell; argv is an array. The MCP server runs `rul` and `asm` by full path from its own directory (readlink of /proc/self/exe), with execv: `asm` is part of the `rul` toolchain, which runs it the same way. | How does Rul spawn processes (gh, git, native binaries)? | T7, T9 run, T12 submit |
+| D-1 | **DECIDED (owner): allowed.** Spawn only a fixed allowlist (`gh`, `git`, `rul`), never through a shell; argv is an array. The MCP server runs `rul`, `asm` and `opt` by full path from its own directory (readlink of /proc/self/exe), with execv: `asm` and `opt` are part of the `rul` toolchain, which runs them the same way. | How does Rul spawn processes (gh, git, native binaries)? | T7, T9 run, T12 submit |
 | D-2 | **DECIDED (owner delegated to the implementer): confine.** Every path argument (`rl_path`, `output_rl_path`, `output_path`, `header_path`, `project_dir`) is canonicalized and must stay inside `project_dir`. A failing test comes first. | Current code is inconsistent (4.4). A confining change needs a failing test first. |
 | D-3 | Port the JSON scanner exactly, or use `json_tape`? | Every tool's argument handling |
 | D-4 | Canonicalize without `realpath`/`readlink`? | Confinement (G-1) |
@@ -417,7 +417,15 @@ Status per step (`selfhost/mcp/check_mcp.sh`: 86 same, 0 different):
   `RulError` and `VerifyDiagnostic` (str Debug escaping; the table of code points Rust escapes as
   `\u{..}` was measured from the oracle into `selfhost/mcp/debug_escape.txt`, 906 ranges). Not done:
   `perf_hints: true` (needs T6 lint) and `output_rl_path` on a verified program (needs D-2); both are refused
-  with exit 4. T4-T10 and T12: not started.
+  with exit 4.
+  T6 partial (`selfhost/mcp/src/g_t6.rul`): argument checks in Rust's order (mode, output_rl_path,
+  output_rul_path, emit_compact_rul, optimize, exactly one source), verify as T3, then the lint report:
+  `rul decompile --compact` of the .rl gives the compact source, the four `compact_rul_format` figures
+  (chars as Unicode scalar values, `estimate_bpe_tokens`) are computed in the server, and `opt --lint CC KC
+  CT KT < T/r.rl` prints the report. Result `{"status":"LINT_OK","mode":..,<report>,"rewrite":null}`
+  (golden `t6_basic`, 34 requests). Not done: `rul_path`, `rl_path`, `rl_hex` inputs, and the rewrite
+  (`output_rl_path`, `output_rul_path`, `optimize: true`); all refused with exit 4 (the rewrite only after a
+  successful verify). T4, T5, T7-T10 and T12: not started.
 
   Found while porting T2 and fixed in the toolchain (both are byte-for-byte with Rust now): the `.rul` lexer
   splits and trims on Unicode White_Space (U+0085, U+00A0, U+1680, U+2000-200A, U+2028, U+2029, U+202F,

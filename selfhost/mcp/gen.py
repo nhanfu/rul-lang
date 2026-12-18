@@ -98,6 +98,7 @@ const W_CO = 208
 const W_CE = 209
 const W_RLB = 210
 const W_ANS = 211
+const W_CHR = 212
 proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
 proof 2 rule=region_decl target=1 lo=OUT_CAP hi=OUT_CAP witness=u8:plain
 proof 3 rule=region_decl target=2 lo=GW hi=GW witness=i64:plain
@@ -324,6 +325,18 @@ CONSTS = [
     ('K_T_AUD', '\n--- AUDIT ---\n'),
     ('K_TMPDIR', '/tmp/rul-mcp-'),
     ('K_DOTRUL', '.rul'),
+    ('K_DOTRL', '.rl'),
+    ('K_ONESRC6', "Provide exactly one input source: 'rul_source', 'rul_path', 'rl_path', or 'rl_hex'"),
+    ('K_KEY_ORUL', 'output_rul_path'),
+    ('K_KEY_EMIT', 'emit_compact_rul'),
+    ('K_KEY_OPT', 'optimize'),
+    ('K_PROG_OPT', 'opt'),
+    ('K_A_LINT', '--lint'),
+    ('K_A_DECOMP', 'decompile'),
+    ('K_A_COMPACT', '--compact'),
+    ('K_J_LINTA', '{"status":"LINT_OK","mode":"'),
+    ('K_J_LINTB', '",'),
+    ('K_J_LINTC', ',"rewrite":null}'),
     ('K_DEVNULL', '/dev/null'),
     ('K_PROC_EXE', '/proc/self/exe'),
     ('K_RURI_A', '\nResource URI: `'),

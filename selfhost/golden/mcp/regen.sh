@@ -10,7 +10,7 @@ S=$(cd "$G/../.." && pwd)
 RUL_MCP=${RUL_MCP:-$S/../target/release/rul-mcp}
 [ -x "$RUL_MCP" ] || { echo "regen: no Rust oracle at $RUL_MCP (set RUL_MCP=)"; exit 2; }
 # timings differ from run to run: the goldens hold 0 (check_mcp.sh normalizes the same way)
-norm() { sed -E -e 's/(\\"(assemble|verify)_ns\\":)[0-9]+/\10/g' -e 's/((ASSEMBLE|VERIFY)_NS: )[0-9]+/\10/g'; }
+norm() { sed -E -e 's/(\\"(assemble|verify|lint)_ns\\":)[0-9]+/\10/g' -e 's/((ASSEMBLE|VERIFY)_NS: )[0-9]+/\10/g'; }
 rm -f "$G"/*.out
 for f in "$S"/tests/wp-mcp/*.in; do
   name=$(basename "$f" .in)
