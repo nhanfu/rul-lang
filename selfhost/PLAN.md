@@ -181,8 +181,10 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     index above u16).
   - WP-tools: done for its sub-scope (inspect, graph, trace, autotune; owner decision of the M8b track).
     `selfhost/tools/check_tools.sh` (default: inspect graph trace autotune), exit 0: inspect 221 same,
-    0 different; graph json, dot, mermaid 221 same each; trace 207 same, 0 different, 14 not ported;
-    autotune 164 same, 0 different, 57 not ported (Dec 18). trace goes through the driver
+    0 different; graph json, dot, mermaid 221 same each; trace 214 same, 0 different, 7 not ported;
+    autotune 171 same, 0 different, 50 not ported (Dec 18, after Tier 0 sockets, epoll, channels and
+    FfiBuf). Not ported in trace: RegionColumn (RUL50-40, colfunc_seq), FfiCall (RUL50-46, -48, -50),
+    perf/c-vs-rul/main (Tier 2 trace) and w5x_grow_oob. trace goes through the driver
     (`selfhost/build/rul trace`): a structured program runs in the trace tool, whose f64 and large
     i64 values the driver formats (exit 5 and a dump); a columnar one runs in `tier2 --trace`. The goldens come from the Rust oracle only
     (`selfhost/golden/tools/regen.sh`, `regen_trace_autotune.sh`, which run `target/release/rul`).
