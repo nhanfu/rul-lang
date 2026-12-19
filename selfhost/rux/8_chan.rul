@@ -1,0 +1,538 @@
+# parse_chan(flags): after `chan`: name: [slot N] cap C kind i64 | kind region T max M
+Func rx::parse_chan  # (1)
+local %cap = 1
+local %kind = 2
+local %max = 3
+local %i = 4
+$nt = Call rx::name_tok()
+$f = Call rx::find_chan($nt)
+$dup = CmpLt -1 $f
+If $dup
+  _ = Call rx::failt($nt, @"duplicate channel")
+End
+_ = Call rx::expect(T_COLON, @"expected `:`")
+$isslot = Call rx::kw(@"slot")
+$yslot = CmpEq $isslot 1
+If $yslot
+  _ = Call rx::adv()
+  _ = Call rx::value_tok()
+End
+$iscap = Call rx::kw(@"cap")
+$nc = CmpEq $iscap 0
+If $nc
+  $p = Gget G_P
+  _ = Call rx::fail($p, @"expected `cap`")
+End
+_ = Call rx::adv()
+%cap = Call rx::value_tok()
+$iskind = Call rx::kw(@"kind")
+$nk = CmpEq $iskind 0
+If $nk
+  $p2 = Gget G_P
+  _ = Call rx::fail($p2, @"expected `kind`")
+End
+_ = Call rx::adv()
+%kind = Add 0 0
+%max = Add 0 0
+$isreg = Call rx::kw(@"region")
+$yreg = CmpEq $isreg 1
+If $yreg
+  _ = Call rx::adv()
+  %kind = Call rx::parse_type()
+  $ismax = Call rx::kw(@"max")
+  $nmx = CmpEq $ismax 0
+  If $nmx
+    $p3 = Gget G_P
+    _ = Call rx::fail($p3, @"expected `max`")
+  End
+  _ = Call rx::adv()
+  $mt = Call rx::value_tok()
+  %max = Add $mt 1
+Else
+  $ty = Call rx::parse_type()
+  $isi = CmpEq $ty Y_I64
+  $nsi = MaskNot $isi
+  If $nsi
+    $p4 = Gget G_P
+    _ = Call rx::fail($p4, @"a channel carries i64 or `region T max N`")
+  End
+End
+%i = Gget G_NCHAN
+$full = CmpLt %i 16
+$nfu = MaskNot $full
+If $nfu
+  _ = Call rx::fail($nt, @"too many channels (16 at most)")
+End
+$b = Mul %i 5
+$base = Add G_CHB $b
+Gset $base $nt
+$b1 = Add $base 1
+Gset $b1 %cap
+$b2 = Add $base 2
+Gset $b2 %kind
+$b3 = Add $base 3
+Gset $b3 %max
+$b4 = Add $base 4
+Gset $b4 %0
+$i1 = Add %i 1
+Gset G_NCHAN $i1
+$n = Call rx::nnew(D_DECL, $nt)
+End $n
+
+# find_chan(tok): the index of the channel with that name, -1 when none
+Func rx::find_chan  # (1)
+local %i = 1
+%i = Add 0 0
+$n = Gget G_NCHAN
+Block
+Loop
+$go = CmpLt %i $n
+$st = MaskNot $go
+BrIf $st 1
+$b = Mul %i 5
+$base = Add G_CHB $b
+$t = Gget $base
+$eq = Call rx::tkeqt($t, %0)
+$y = CmpEq $eq 1
+If $y
+  Return %i
+End
+%i = Add %i 1
+Br 0
+End
+End
+End -1
+
+# put_chan_lines(): `export chan` / `import chan` and the `chan N cap= kind=` header lines
+Func rx::put_chan_lines  # (0)
+local %i = 0
+%i = Add 0 0
+$n = Gget G_NCHAN
+Block
+Loop
+$go = CmpLt %i $n
+$st = MaskNot $go
+BrIf $st 1
+$b = Mul %i 5
+$base = Add G_CHB $b
+$b4 = Add $base 4
+$fl = Gget $b4
+$ex = BitAnd $fl 4
+$im = BitAnd $fl 8
+$yex = CmpLt 0 $ex
+$yim = CmpLt 0 $im
+$any = MaskOr $yex $yim
+If $any
+  If $yex
+    _ = Call rx::puts(@"export chan ")
+  Else
+    _ = Call rx::puts(@"import chan ")
+  End
+  $nt = Gget $base
+  _ = Call rx::put_fname($nt)
+  _ = Call rx::putsp()
+  _ = Call rx::putn(%i)
+  _ = Call rx::putnl()
+End
+%i = Add %i 1
+Br 0
+End
+End
+%i = Add 0 0
+Block
+Loop
+$go2 = CmpLt %i $n
+$st2 = MaskNot $go2
+BrIf $st2 1
+$b5 = Mul %i 5
+$base2 = Add G_CHB $b5
+$c1 = Add $base2 1
+$cap = Gget $c1
+$k1 = Add $base2 2
+$kind = Gget $k1
+$m1 = Add $base2 3
+$mx = Gget $m1
+_ = Call rx::puts(@"chan ")
+_ = Call rx::putn(%i)
+_ = Call rx::puts(@" cap=")
+_ = Call rx::putt($cap)
+_ = Call rx::puts(@" kind=")
+$isr = CmpLt 0 $kind
+If $isr
+  _ = Call rx::puts(@"region:")
+  _ = Call rx::put_wtype($kind)
+  _ = Call rx::puts(@" max=")
+  $mt = Sub $mx 1
+  _ = Call rx::putt($mt)
+Else
+  _ = Call rx::puts(@"i64")
+End
+_ = Call rx::putnl()
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# chan_which(tok): 1 send, 2 try_send, 3 recv, 4 try_recv, 5 recv_val, 6 close, 7 bind_eventfd, else 0
+Func rx::chan_which  # (1)
+$c1 = Call rx::tkeq(%0, @"send")
+$y1 = CmpEq $c1 1
+If $y1
+  Return 1
+End
+$c2 = Call rx::tkeq(%0, @"try_send")
+$y2 = CmpEq $c2 1
+If $y2
+  Return 2
+End
+$c3 = Call rx::tkeq(%0, @"recv")
+$y3 = CmpEq $c3 1
+If $y3
+  Return 3
+End
+$c4 = Call rx::tkeq(%0, @"try_recv")
+$y4 = CmpEq $c4 1
+If $y4
+  Return 4
+End
+$c5 = Call rx::tkeq(%0, @"recv_val")
+$y5 = CmpEq $c5 1
+If $y5
+  Return 5
+End
+$c6 = Call rx::tkeq(%0, @"close")
+$y6 = CmpEq $c6 1
+If $y6
+  Return 6
+End
+$c7 = Call rx::tkeq(%0, @"bind_eventfd")
+$y7 = CmpEq $c7 1
+If $y7
+  Return 7
+End
+End 0
+
+Func rx::put_chan_op  # (1)
+$a1 = CmpEq %0 1
+If $a1
+  _ = Call rx::puts(@"ChanSend")
+End
+$a2 = CmpEq %0 2
+If $a2
+  _ = Call rx::puts(@"ChanTrySend")
+End
+$a3 = CmpEq %0 3
+If $a3
+  _ = Call rx::puts(@"ChanRecv")
+End
+$a4 = CmpEq %0 4
+If $a4
+  _ = Call rx::puts(@"ChanTryRecv")
+End
+$a5 = CmpEq %0 5
+If $a5
+  _ = Call rx::puts(@"ChanRecvVal")
+End
+$a6 = CmpEq %0 6
+If $a6
+  _ = Call rx::puts(@"ChanClose")
+End
+$a7 = CmpEq %0 7
+If $a7
+  _ = Call rx::puts(@"ChanBindEventfd")
+End
+End 0
+
+# lower_chan(n, dest, tok, which): `send(ch, v)`, `recv(ch)`, ...; a region channel takes a region name instead of v
+Func rx::lower_chan  # (4)
+local %ch = 4
+local %kind = 5
+local %cnt = 6
+local %base = 7
+$a = Ast %0 A_A
+$none = CmpEq $a 0
+If $none
+  _ = Call rx::cfailt(%2, @"wrong number of arguments for")
+  Gset G_RT Y_I64
+  Gset G_RK K_LIT
+  Gset G_RV 0
+  Return 0
+End
+$ak = Ast $a A_KIND
+$aid = CmpEq $ak E_IDENT
+$ant = MaskNot $aid
+If $ant
+  _ = Call rx::cfailt(%2, @"expected a channel name in")
+  Gset G_RT Y_I64
+  Gset G_RK K_LIT
+  Gset G_RV 0
+  Return 0
+End
+$at = Ast $a A_TOK
+%ch = Call rx::find_chan($at)
+$badc = CmpLt %ch 0
+If $badc
+  _ = Call rx::cfailt($at, @"unknown channel")
+  Gset G_RT Y_I64
+  Gset G_RK K_LIT
+  Gset G_RV 0
+  Return 0
+End
+$cb = Mul %ch 5
+$cbase = Add G_CHB $cb
+$ck = Add $cbase 2
+%kind = Gget $ck
+$cm = Gget G_CAPMASK
+$have = BitAnd $cm 512
+$nohave = CmpEq $have 0
+If $nohave
+  _ = Call rx::cfailt(%2, @"missing capability for")
+End
+_ = Call rx::need_cap(512)
+$blk1 = CmpEq %3 1
+$blk3 = CmpEq %3 3
+$blk = MaskOr $blk1 $blk3
+If $blk
+  $hd = BitAnd $cm 8
+  $nhd = CmpEq $hd 0
+  If $nhd
+    _ = Call rx::cfailt(%2, @"missing capability DIVERGE for")
+  End
+  _ = Call rx::need_cap(8)
+End
+$rest = Ast $a A_NEXT
+%base = Gget G_ASP
+%cnt = Add 0 0
+$isreg = CmpLt 0 %kind
+$is7 = CmpEq %3 7
+$nw7 = MaskNot $is7
+$w1 = CmpEq %3 1
+$w2 = CmpEq %3 2
+$w7 = CmpEq %3 7
+$w3 = CmpEq %3 3
+$w4 = CmpEq %3 4
+$sv0 = MaskOr $w1 $w2
+$sendlike = MaskOr $sv0 $w7
+$rv0 = MaskOr $w3 $w4
+$recvr = MaskAnd $rv0 $isreg
+$wantarg = MaskOr $sendlike $recvr
+$na = Call rx::ast_count($rest)
+$e = Cast $wantarg
+$okn = CmpEq $na $e
+$nokn = MaskNot $okn
+If $nokn
+  _ = Call rx::cfailt(%2, @"wrong number of arguments for")
+  Gset G_ASP %base
+  Gset G_RT Y_I64
+  Gset G_RK K_LIT
+  Gset G_RV 0
+  Return 0
+End
+$urg0 = MaskAnd $wantarg $isreg
+$useRg = MaskAnd $urg0 $nw7
+$sendm0 = MaskOr $w1 $w2
+$nsend0 = MaskNot $sendm0
+$recvrg = MaskAnd $useRg $nsend0
+If $recvrg
+  $rak = Ast $rest A_KIND
+  $raid = CmpEq $rak E_IDENT
+  If $raid
+    $rat = Ast $rest A_TOK
+    $rri = Call rx::find_region($rat)
+    $rok = CmpLt -1 $rri
+    If $rok
+      $rbb = Shl 1 $rri
+      $rnb = BitXor $rbb -1
+      $rmv = Gget G_MOVED
+      $rmv2 = BitAnd $rmv $rnb
+      Gset G_MOVED $rmv2
+    End
+  End
+End
+If $wantarg
+  $useR = MaskAnd $isreg $nw7
+  If $useR
+    %cnt = Call rx::lower_args($rest, @"r")
+  Else
+    %cnt = Call rx::lower_args($rest, @"v")
+    _ = Call rx::mat_arg(%base, 1)
+  End
+End
+If $useRg
+  $rk0 = Arg %base 0
+  $rv0 = Arg %base 1
+  $isrk = CmpEq $rk0 K_REG
+  If $isrk
+    $rbit = Shl 1 $rv0
+    $mv = Gget G_MOVED
+    $sendm = MaskOr $w1 $w2
+    If $sendm
+      _ = Call rx::chk_live(%2, $rv0)
+      $mv1 = BitOr $mv $rbit
+      Gset G_MOVED $mv1
+    Else
+      $nrb = BitXor $rbit -1
+      $mv2 = BitAnd $mv $nrb
+      Gset G_MOVED $mv2
+    End
+  End
+End
+Gset G_DEST %1
+_ = Call rx::begin_def()
+_ = Call rx::put_chan_op(%3)
+_ = Call rx::puts(@" i64x1 a=")
+_ = Call rx::putn(%ch)
+_ = Call rx::puts(@" b=")
+If $wantarg
+  $bk = Arg %base 0
+  $bv = Arg %base 1
+  _ = Call rx::put_op($bk, $bv)
+Else
+  _ = Call rx::putc(48)
+End
+_ = Call rx::putnl()
+Gset G_ASP %base
+Gset G_RT Y_I64
+End 0
+
+# task_which(tok): 1 spawn, 2 join, 3 task_self, 4 cpu_count, else 0
+Func rx::task_which  # (1)
+$c1 = Call rx::tkeq(%0, @"spawn")
+$y1 = CmpEq $c1 1
+If $y1
+  Return 1
+End
+$c2 = Call rx::tkeq(%0, @"join")
+$y2 = CmpEq $c2 1
+If $y2
+  Return 2
+End
+$c3 = Call rx::tkeq(%0, @"task_self")
+$y3 = CmpEq $c3 1
+If $y3
+  Return 3
+End
+$c4 = Call rx::tkeq(%0, @"cpu_count")
+$y4 = CmpEq $c4 1
+If $y4
+  Return 4
+End
+End 0
+
+# lower_task(n, dest, tok, which): spawn(worker, [arg]) / join(h) / task_self() / cpu_count()
+Func rx::lower_task  # (4)
+local %base = 4
+local %f = 5
+local %cnt = 6
+local %fid = 7
+$a = Ast %0 A_A
+%base = Gget G_ASP
+$na = Call rx::ast_count($a)
+$isn0 = CmpEq $na 0
+$a1 = CmpEq %3 1
+$a2 = CmpEq %3 2
+$a3 = CmpEq %3 3
+$a4 = CmpEq %3 4
+$z34 = MaskOr $a3 $a4
+$exp0 = Cast $z34
+$na1 = CmpEq $na 1
+$na2 = CmpEq $na 2
+$ok1 = MaskAnd $a1 $na1
+$ok1b = MaskAnd $a1 $na2
+$ok1c = MaskOr $ok1 $ok1b
+$ok2 = MaskAnd $a2 $na1
+$ok34 = MaskAnd $z34 $isn0
+$oka = MaskOr $ok1c $ok2
+$ok = MaskOr $oka $ok34
+$nok = MaskNot $ok
+If $nok
+  _ = Call rx::cfailt(%2, @"wrong number of arguments for")
+  Gset G_RT Y_I64
+  Gset G_RK K_LIT
+  Gset G_RV 0
+  Return 0
+End
+$cm = Gget G_CAPMASK
+$have = BitAnd $cm 512
+$nohave = CmpEq $have 0
+If $nohave
+  _ = Call rx::cfailt(%2, @"missing capability for")
+End
+_ = Call rx::need_cap(512)
+$blkt = MaskOr $a1 $a2
+If $blkt
+  $hd2 = BitAnd $cm 8
+  $nhd2 = CmpEq $hd2 0
+  If $nhd2
+    _ = Call rx::cfailt(%2, @"missing capability DIVERGE for")
+  End
+  _ = Call rx::need_cap(8)
+End
+%fid = Add 0 0
+If $a1
+  $fk = Ast $a A_KIND
+  $fid0 = CmpEq $fk E_IDENT
+  $nfid = MaskNot $fid0
+  If $nfid
+    _ = Call rx::cfailt(%2, @"expected a worker function name in")
+    Return 0
+  End
+  $ft = Ast $a A_TOK
+  %f = Call rx::find_fn($ft)
+  $nf = CmpLt %f 0
+  If $nf
+    _ = Call rx::cfailt($ft, @"unknown function")
+    Return 0
+  End
+  $wk = Fnt %f FN_WORK
+  $nwk = CmpEq $wk 0
+  If $nwk
+    _ = Call rx::cfailt($ft, @"spawn needs a `worker fn`:")
+  End
+  %fid = Call rx::fn_dense(%f)
+  $rest = Ast $a A_NEXT
+  $hasarg = CmpLt 0 $rest
+  If $hasarg
+    %cnt = Call rx::lower_args($rest, @"v")
+    _ = Call rx::mat_arg(%base, 1)
+  End
+End
+If $a2
+  %cnt = Call rx::lower_args($a, @"v")
+  _ = Call rx::mat_arg(%base, 1)
+End
+Gset G_DEST %1
+_ = Call rx::begin_def()
+If $a1
+  _ = Call rx::puts(@"TaskSpawn i64x1 a=")
+  _ = Call rx::putn(%fid)
+  _ = Call rx::puts(@" b=")
+  $hasa = CmpLt 0 $na
+  $hasarg2 = CmpEq $na 2
+  If $hasarg2
+    $k1 = Arg %base 0
+    $v1 = Arg %base 1
+    _ = Call rx::put_op($k1, $v1)
+  Else
+    _ = Call rx::puts(@"none")
+  End
+  _ = Call rx::puts(@" c=none")
+End
+If $a2
+  _ = Call rx::puts(@"TaskJoin i64x1 a=")
+  $k2 = Arg %base 0
+  $v2 = Arg %base 1
+  _ = Call rx::put_op($k2, $v2)
+  _ = Call rx::puts(@" b=0")
+End
+If $a3
+  _ = Call rx::puts(@"TaskSelf i64x1 a=0 b=0")
+End
+If $a4
+  _ = Call rx::puts(@"SysCpuCount i64x1 a=0 b=0")
+End
+_ = Call rx::putnl()
+Gset G_ASP %base
+Gset G_RT Y_I64
+End 0

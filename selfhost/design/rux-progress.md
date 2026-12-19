@@ -137,3 +137,7 @@ net_epoll covers all 13 builtins (vfy-accepted, bytes blessed); constants in rux
 ## Item 5 (c_export, FFI > 3 args, worker_safe, lease jumps)
 
 New tests: c_export, c_export_exit (.conv), ffi_six, ffi_worker_safe, err_lease_return (.nocheck), err_lease_break. check_rux pass=76 fail=0. See decision 28.
+
+## Item 6 (channels, tasks, workers)
+
+New tests: chan_basic, chan_region, chan_try (.conv v08_chan_tests_018), err_worker_input, err_worker_ffi, err_spawn_plain. check_rux pass=82. See decision 29.
