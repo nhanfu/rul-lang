@@ -183,3 +183,14 @@ bootstrap ok (asm 386913, vfy 502901, x64 305263 bytes, stage 2 == stage 3); che
 ## Item 13 (node attribute forms, node programs)
 
 `nd_Op(...) @fg @pol @tok @proof`, rul2rux node-program mode (decision 35). check_rul2rux: files=1217 ok=960 fail=0 skipped=257 converted_lines=136756 asm_lines=61207 (93300 before). asm_lines per class, before to after: stdlib 22727 to 1208, conv 10772 to 4726, rux 1159 to 1167 (the new test), examples 1210 to 197, bench 1450 to 217 (663 mid-way), x64 751 to 665, asm 505 to 28, col 106 to 28. `rux` with check over 631 vfy-accepted converted programs: 0 rejected.
+
+## Stage P (port real sources)
+
+Bootstrap: `bootstrap.sh` builds `rux` first in every stage and lowers each `<tool>.rux` that exists with it (stage 1 with the seed asm and `rux.s1`, stage 2 and 3 with their own `rux`); stage 2 == stage 3 holds for all five tools.
+
+| File | Status | Gate | Raw lines left |
+|---|---|---|---|
+| cli | ported, cut over (`cli.rux`; Rul parts, gen.py removed) | `.rl` sha256 equal before the cut; check_cli 130/0, check_bench 94/0 | 1610 (5 `asm { }` blocks) |
+| vfy | ported, cut over (`vfy.rux`; parts, gen*.py, diag.txt, msgs.txt removed) | `.rl` sha256 equal; check_vfy corpus 220/0, mutants 693/0 before and after; vfy binary 502901 bytes before and after | 1188 (4 blocks) |
+| asm | ported, cut over (`asm.rux`; parts and generators removed, `asm/opcodes.txt` kept) | `.rl` sha256 equal; check_asm same=15 diff=0 | see `grep -c '^asm {' asm.rux` |
+| x64 | ported, cut over (`x64.rux`) | `.rl` sha256 equal; check_x64 fixpoint ok (305263 bytes), programs 291 same / 0 different; check_windows, check_win_argc, check_windows_regions unchanged | 424 `asm { }` blocks |

@@ -1,7 +1,7 @@
 #!/bin/sh
 # selfhost/check_windows_regions.sh: Windows x64 PE32+ images for programs with regions (M6).
 # Same structure check as check_windows.sh, on golden/x86_64-windows-regions/cases.txt: each program
-# is compiled with asm, vfy and the Windows variant of the backend (x64.rul with TARGET_WIN = 1),
+# is compiled with asm, vfy and the Windows variant of the backend (x64.rux with TARGET_WIN = 1),
 # the image must pass check_pe.py verify, and its summary must equal the Rust oracle summary in
 # golden/x86_64-windows-regions/<stem>.summary (regenerated from target/release/rul, never from Rul).
 # Behaviour runs only on Windows (PENDING-CI elsewhere). Usage: selfhost/check_windows_regions.sh
@@ -13,7 +13,7 @@ G=$S/golden/x86_64-windows-regions
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cd "$T" || exit 1
-sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rul" > w.rul
+sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" | "$S/build/rux" x64.rux > w.rul
 "$ASM" < w.rul > w.rl && "$VFY" < w.rl > w.vrl && "$X64" < w.vrl > wpe && chmod +x wpe \
   || { echo "backend build failed"; exit 1; }
 bad=0; ok=0

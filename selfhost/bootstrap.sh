@@ -16,11 +16,19 @@ S=$(cd "$(dirname "$0")" && pwd)
 SEED=${1:-$S/seed}
 O=$S/build
 mkdir -p "$O"
-src_of() { # the Rul source of tool $1: asm, vfy, x64 (selfhost/<name>.rul) or hdr (selfhost/hdr/hdr.rul)
-  case $1 in hdr) echo "$S/hdr/hdr.rul" ;; *) echo "$S/$1.rul" ;; esac
+src_of() { # the source of tool $1: selfhost/<name>.rux when it exists (built through the rux of the same stage), else selfhost/<name>.rul
+  case $1 in
+    hdr) echo "$S/hdr/hdr.rul" ;;
+    *) if [ -f "$S/$1.rux" ]; then echo "$S/$1.rux"; else echo "$S/$1.rul"; fi ;;
+  esac
 }
 step() { # asm vfy x64 name stage -> $O/name.<stage>; vfy may be "-" (no verifier)
-  "$1" < "$(src_of "$4")" > "$O/$4.rl"
+  src=$(src_of "$4")
+  case $src in
+    *.rux) "$O/rux.$5" "$4.rux" < "$src" > "$O/$4.lowered.rul" || { echo "bootstrap: rux fails on $src"; exit 1; }
+           "$1" < "$O/$4.lowered.rul" > "$O/$4.rl"; rm -f "$O/$4.lowered.rul" ;;
+    *) "$1" < "$src" > "$O/$4.rl" ;;
+  esac
   if [ "$2" != - ]; then
     "$2" < "$O/$4.rl" > "$O/$4.vrl" || { echo "bootstrap: $4 does not verify"; exit 1; }
     mv "$O/$4.vrl" "$O/$4.rl"
@@ -28,9 +36,9 @@ step() { # asm vfy x64 name stage -> $O/name.<stage>; vfy may be "-" (no verifie
   "$3" < "$O/$4.rl" > "$O/$4.$5"
   chmod +x "$O/$4.$5"
 }
-for t in asm vfy x64 hdr rux; do step "$SEED/asm" - "$SEED/x64" $t s1; done
-for t in asm vfy x64 hdr rux; do step "$O/asm.s1" "$O/vfy.s1" "$O/x64.s1" $t s2; done
-for t in asm vfy x64 hdr rux; do step "$O/asm.s2" "$O/vfy.s2" "$O/x64.s2" $t s3; done
+for t in rux asm vfy x64 hdr; do step "$SEED/asm" - "$SEED/x64" $t s1; done
+for t in rux asm vfy x64 hdr; do step "$O/asm.s1" "$O/vfy.s1" "$O/x64.s1" $t s2; done
+for t in rux asm vfy x64 hdr; do step "$O/asm.s2" "$O/vfy.s2" "$O/x64.s2" $t s3; done
 for t in asm vfy x64 hdr rux; do
   cmp -s "$O/$t.s2" "$O/$t.s3" || { echo "bootstrap: $t stage 2 and stage 3 differ"; exit 1; }
 done
@@ -75,8 +83,8 @@ chmod +x "$2"
 SH
 chmod +x "$O/rulc"
 # the other backends and tools, which the `rul` command driver runs from its own directory
-sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rul" > "$O/x64w.rul"
-for t in "x64w $O/x64w.rul" "a64 $S/aarch64.rul" "a64m $S/aarch64_macos.rul" "opt $S/opt/opt.rul" \
+sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" > "$O/x64w.rux"
+for t in "x64w $O/x64w.rux" "a64 $S/aarch64.rul" "a64m $S/aarch64_macos.rul" "opt $S/opt/opt.rul" \
     "tier0 $S/tier0/tier0.rul" "tier2 $S/tier2/tier2.rul" "inspect $S/tools/inspect/inspect.rul" \
     "graph $S/tools/graph/graph.rul" "trace $S/tools/trace/trace.rul" \
     "autotune $S/tools/autotune/autotune.rul" "decompile $S/tools/decompile/decompile.rul" \
@@ -85,7 +93,7 @@ for t in "x64w $O/x64w.rul" "a64 $S/aarch64.rul" "a64m $S/aarch64_macos.rul" "op
   set -- $t
   "$O/rulc" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
 done
-rm -f "$O/x64w.rul"
+rm -f "$O/x64w.rux"
 # the `rul` command driver
 "$O/rulc" "$S/cli.rux" "$O/rul"
 # rul-bench: the same driver with BENCH = 1 (the bench functions of selfhost/cli.rux)

@@ -1,7 +1,7 @@
 #!/bin/sh
 # selfhost/check_x64.sh: check the Rul-written x86_64 backend (selfhost/build/x64) without Rust.
 #
-# 1. Fixpoint: the backend compiles its own image (asm, vfy, then x64 of selfhost/x64.rul); the binary
+# 1. Fixpoint: the backend compiles its own image (asm, vfy, then x64 of selfhost/x64.rux); the binary
 #    it makes compiles that image again; both binaries must match.
 # 2. Every run in selfhost/golden/x64/cases.txt (the Rust AOT binaries of selfhost/tests/x64 with five
 #    argument lists, of selfhost/tests/m3-x64, of selfhost/tests/col with each data file, a missing file and
@@ -16,7 +16,7 @@ G=$S/golden/x64
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cd "$T" || exit 1
-"$ASM" < "$S/x64.rul" > x64.rl && "$VFY" < x64.rl > x64.vrl && "$X64" < x64.vrl > x64.s1 && chmod +x x64.s1 \
+"$S/build/rux" x64.rux < "$S/x64.rux" | "$ASM" > x64.rl && "$VFY" < x64.rl > x64.vrl && "$X64" < x64.vrl > x64.s1 && chmod +x x64.s1 \
   || { echo "x64 failed on its own source"; exit 1; }
 ./x64.s1 < x64.vrl > x64.s2 && cmp -s x64.s1 x64.s2 && echo "fixpoint: ok ($(wc -c < x64.s1) bytes)" \
   || { echo "fixpoint: MISMATCH"; exit 1; }

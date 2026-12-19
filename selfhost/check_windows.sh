@@ -1,7 +1,7 @@
 #!/bin/sh
 # selfhost/check_windows.sh: Windows x64 PE32+ images from the Rul backend (M6).
 #
-# 1. Build: the Windows variant (x64.rul with TARGET_WIN = 1) is compiled with asm, vfy and the
+# 1. Build: the Windows variant (x64.rux with TARGET_WIN = 1) is compiled with asm, vfy and the
 #    Linux backend (selfhost/build/x64) into a backend that writes PE images.
 # 2. Structure: every program in golden/aarch64/cases.txt is compiled with asm, vfy and that backend.
 #    The image must parse as PE32+ for AMD64 (check_pe.py verify: headers, sections, import
@@ -18,7 +18,7 @@ G=$S/golden
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cd "$T" || exit 1
-sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rul" > w.rul
+sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" | "$S/build/rux" x64.rux > w.rul
 "$ASM" < w.rul > w.rl && "$VFY" < w.rl > w.vrl && "$X64" < w.vrl > wpe && chmod +x wpe \
   || { echo "backend build failed"; exit 1; }
 echo "backend: ok ($(wc -c < wpe) bytes)"

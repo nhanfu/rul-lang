@@ -6,9 +6,9 @@ reference: each ported part must produce the same bytes as its Rust counterpart.
 | Part | Rul source | Rust reference | Check |
 |------|------------|----------------|-------|
 | `.rl` reader | `rl_reader.rul` | `RulProgram::from_rl_bytes` in `src/bytecode.rs` | `tests/selfhost_rl_reader.rs` |
-| x86_64 Linux backend | `x64.rul` | `src/aot.rs` (behaviour of the built binaries) | `selfhost/check_x64.sh` |
-| `.rul` assembler | `asm.rul` (from `asm/`) | `src/transpiler.rs` (`rul build` packing) | `selfhost/check_asm.sh` |
-| Verifier | `vfy.rul` (from `vfy/`) | `verify_program` in `src/verifier.rs` | `selfhost/check_vfy.sh` |
+| x86_64 Linux backend | `x64.rux` | `src/aot.rs` (behaviour of the built binaries) | `selfhost/check_x64.sh` |
+| `.rul` assembler | `asm.rux` (`asm/opcodes.txt` lists the opcodes) | `src/transpiler.rs` (`rul build` packing) | `selfhost/check_asm.sh` |
+| Verifier | `vfy.rux` | `verify_program` in `src/verifier.rs` | `selfhost/check_vfy.sh` |
 | `rul` command | `cli.rux` (Rux source, hand maintained) | `src/bin/rul.rs` (`main`) | `selfhost/check_cli.sh` |
 | `rul-bench` command | `cli.rux` built with `const BENCH = 1` | `src/bin/rul_bench.rs` | `selfhost/check_bench.sh` |
 
@@ -109,7 +109,7 @@ other 17 corpus files stop with a clear `unsupported directive` error.
 
 ## Verifier
 
-`vfy.rul` reads one `.rl` image on stdin and checks it like `verify_program` (the default
+`vfy.rux` reads one `.rl` image on stdin and checks it like `verify_program` (the default
 mode of `rul check` and `rul build`). When the image verifies it is copied unchanged to
 stdout with exit code 0, so the verifier sits in a pipe between the assembler and the
 backend. Otherwise the first error goes to stderr in the Rust format,
@@ -125,9 +125,7 @@ capability gates and CallArg forms. Anything else (arenas, columns,
 BrTable, CallIndirect, other system calls, channels, tasks, FFI, export_meta) stops with
 `ERR unsupported <what>` and exit code 2; a malformed image stops with exit code 3.
 
-The file is generated from the parts in `vfy/` by `vfy/gen.py` (it collects the `@"text"`
-strings and `msgs.txt` into the data segment, adds the opcode table, the function table and
-local initialisation). The generated file is checked in.
+The source is `vfy.rux`, hand maintained since the cut-over (the Rul parts, `vfy/gen*.py` and `diag.txt` are in git history). `bootstrap.sh` lowers every `.rux` tool with the `rux` of the same stage before assembling it.
 
 ```sh
 selfhost/check_vfy.sh      # compare verdicts with `rul check` on the corpus and on mutants

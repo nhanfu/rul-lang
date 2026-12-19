@@ -19,7 +19,7 @@ trap 'rm -rf "$T"' EXIT
 cd "$T"
 "$ASM" < "$S/aarch64_macos.rul" > m.rl && "$VFY" < m.rl > m.vrl && "$X64" < m.vrl > a64m && chmod +x a64m
 if [ "${SELFHOST_PE:-1}" = 1 ]; then
-sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rul" > w.rul
+sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" | "$S/build/rux" x64.rux > w.rul
 "$ASM" < w.rul > w.rl && "$VFY" < w.rl > w.vrl && "$X64" < w.vrl > wpe && chmod +x wpe
 fi
 fail=0
