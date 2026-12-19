@@ -97,3 +97,8 @@ Constructs Rux lacks before `cli.rul` (or any hand-written `.rul`) can be reprod
 6. Types: Rux rejects `i64 + bool`, `u8 + i64`; originals mix masks and integers freely through `Cast`, so a converter must emit the `Cast` nodes as `i64(x)`/`bool` conversions the Rux type rules accept, or fall back to `asm` for the statement.
 
 Because 1 to 6 are language additions plus a function-body converter (an estimated 2000 lines of Rul that must itself pass the round trip on 1165 files), this batch was stopped before A (the cli port) and B (rul2rux level 1) were started, and C (T13) was not started because the order requires A and B first. Nothing was changed in the compiler or the converter in this batch.
+
+## Step 1 decisions (language additions for the converter)
+
+15. `break if c` / `continue if c` (with an optional label before `if`) lower to `BrIf c depth` and do not end the block; they replace a dedicated `while` form: an original `Block Loop cond.. MaskNot BrIf 1 .. Br 0 End End` is `loop { let ..; let stop = !done; break if stop; ..}`.
+16. Exact nodes: `op_Name(a, b, ...)` is the node `Name a b ...` with no folding and no operand swapping (so `op_CmpGt`, `op_MaskAnd`, `op_MaskOr`, `op_MaskNot`, `op_ConstI64`, `op_Fma`, ...). The result type is bool for `Cmp*`/`Mask*`, f64 when the first operand is f64 (the lane ` f64x1` is added) or for ConstF64/Sqrt/Floor/Ceil/Ln/Exp/Fma, otherwise i64. Casts keep the existing explicit forms `i64(x)`, `u8(x)`, `f64(x)`; there is no valid Cast to bool, so no `bool(x)`. Rul has no CmpLe/CmpGe/CmpNe nodes, so `<=`, `>=`, `!=` stay `MaskNot` of the matching compare. Min/Max/Abs exist only for f64 in vfy; x64 does not support Max or Fma yet (found by running them).
