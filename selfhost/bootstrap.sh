@@ -95,8 +95,9 @@ if ! "$D/vfy" $SH < "$T" > "$V" 2> "$E"; then
         if [ -n "$n" ]; then sed -i "s/^verify error: MissingCapability.*/verify error: the program needs the capability $n (add \`cap $n\`) or a bound for each loop/" "$E.m"
         else sed -i "s/^verify error: MissingCapability.*/verify error: the program needs a capability it does not declare/" "$E.m"; fi
       fi
-      cat "$E.m" >&2
-      rm -f "$E.m" ;;
+      sed -E -f "$D/verr_rux.sed" "$E.m" | awk -f "$D/verr_rux_fn.awk" "$X" - > "$E.n" || cp "$E.m" "$E.n"
+      cat "$E.n" >&2
+      rm -f "$E.m" "$E.n" ;;
     *) cat "$E" >&2 ;;
   esac
   exit 1
@@ -104,6 +105,7 @@ fi
 "$D/x64" $SH < "$V" > "$2"
 chmod +x "$2"
 SH
+cp "$S/verr_rux.sed" "$S/verr_rux_fn.awk" "$O/"
 chmod +x "$O/rulc"
 # the other backends and tools, which the `rul` command driver runs from its own directory
 sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" > "$O/x64w.rux"
