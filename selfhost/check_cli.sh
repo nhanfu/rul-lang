@@ -15,7 +15,8 @@ RULC=${RULC:-$R/selfhost/build/rulc}
 T=$(mktemp -d "${TMPDIR:-/tmp}/checkcli.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 CLI=${CLI:-$R/selfhost/build/rul}
-"$RULC" "$R/selfhost/cli.rul" "$CLI" || { echo "check_cli: rulc failed on selfhost/cli.rul"; exit 1; }
+CLI_SRC=${CLI_SRC:-$R/selfhost/cli.rul}
+"$RULC" "$CLI_SRC" "$CLI" || { echo "check_cli: rulc failed on $CLI_SRC"; exit 1; }
 norm() { sed -e 's/Time=[0-9]* ns/Time=N ns/g' -e 's/"\([a-z_]*_ns\)":[0-9]*/"\1":N/g' \
   -e 's/[0-9][0-9.]* \(ns\|us\|ms\)\b/N \1/g' -e 's/[0-9][0-9.]* GB\/s/N GB\/s/g' \
   -e 's/\(verify_ns\|tier2_exec_ns\)=[0-9]*/\1=N/g' -e 's/\(bw\|reward\)=[0-9.]*/\1=N/g'; }
