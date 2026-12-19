@@ -1,7 +1,7 @@
 #!/bin/sh
 # selfhost/wasm/check_wasm.sh: compiles every selfhost/wasm/tests/*.rul with the wasm backend (wasm.rul,
 # built by the selfhost toolchain, no Rust) and runs the module under node (run.js).
-# Expected results are the Rust oracle goldens in selfhost/golden/wasm (regen.sh, from target/release/rul):
+# Expected results are the frozen goldens in selfhost/golden/wasm (see golden/FROZEN.md):
 # w1_*, w3_*: the i64 result of `main` (<name>.result, the Output_i64 that `rul run` prints);
 # every program: stdout and exit code of the native binary from `rul build` (<name>.stdout, <name>.exit).
 # A program the backend does not cover (`ERR unsupported opcode`, exit 2) is "not ported", not "different".

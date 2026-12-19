@@ -3,7 +3,7 @@
 # Same structure check as check_windows.sh, on golden/x86_64-windows-regions/cases.txt: each program
 # is compiled with asm, vfy and the Windows variant of the backend (x64.rux with TARGET_WIN = 1),
 # the image must pass check_pe.py verify, and its summary must equal the Rust oracle summary in
-# golden/x86_64-windows-regions/<stem>.summary (regenerated from target/release/rul, never from Rul).
+# golden/x86_64-windows-regions/<stem>.summary (frozen, see golden/FROZEN.md).
 # Behaviour runs only on Windows (PENDING-CI elsewhere). Usage: selfhost/check_windows_regions.sh
 set -u
 R=$(cd "$(dirname "$0")/.." && pwd)
