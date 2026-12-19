@@ -10,9 +10,9 @@ Checked by `selfhost/check_rux_coverage.sh`: every opcode of `selfhost/asm/opcod
 | ConstF64 | f64 literal `2.5` | pipeline_fma_sqrt |
 | ArenaSlice | pipeline fn: `slice(arena, lo, hi)` | pipeline_gather |
 | ArenaMutate | pipeline fn: `store_col(arena, v)` | pipeline_mutate |
-| ConstI64 | integer literal, `const NAME = N` | nd_node |
-| LocalGet | read of a `var` or `let` (asm `%x`) | hdr_loop |
-| LocalSet | `x = v`, `x += v` (asm `%x = v`) | hdr_loop |
+| ConstI64 | integer literal, `const NAME = N` | fntable_args |
+| LocalGet | read of a `var` or `let` (asm `%x`) | brif |
+| LocalSet | `x = v`, `x += v` (asm `%x = v`) | brif |
 | ConstDataLen | `len(data_group)` | data_len |
 | ConstDataLoad | `group[i]` on a `data` group | ffi_mix |
 | Add | `a + b` | link_app |
@@ -24,7 +24,7 @@ Checked by `selfhost/check_rux_coverage.sh`: every opcode of `selfhost/asm/opcod
 | Min | `min(a, b)` (`--target=any` outside columns) | float_builtins |
 | Max | `max(a, b)` | float_builtins |
 | CmpLt | `a < b` | link_lib |
-| CmpEq | `a == b` | hdr_loop |
+| CmpEq | `a == b` | brif |
 | Abs | `abs(x)` | float_builtins |
 | Sqrt | `sqrt(x)` | float_builtins |
 | Floor | `floor(x)` | float_builtins |
@@ -36,11 +36,11 @@ Checked by `selfhost/check_rux_coverage.sh`: every opcode of `selfhost/asm/opcod
 | ReduceMax | pipeline fn: `max_of(v)` | pipeline_reduce |
 | Gather | pipeline fn: `gather(slice, idx, lo, hi)` | pipeline_gather |
 | ReduceMin | pipeline fn: `min_of(v)` | pipeline_reduce |
-| MaskAnd | `a && b`; column masks `m1 & m2` | rawops |
-| MaskOr | logical or of two bool values (two pipes); column masks with one pipe | rawops |
+| MaskAnd | `a && b`; column masks `m1 & m2` | cmp |
+| MaskOr | logical or of two bool values (two pipes); column masks with one pipe | cmp |
 | Fma | `fma(a, b, c)` | float_builtins |
-| MaskNot | `!a` | hdr_loop |
-| Cast | `i64(x)`, `u8(x)`, `f64(x)` | asm_stmt |
+| MaskNot | `!a` | cmp |
+| Cast | `i64(x)`, `u8(x)`, `f64(x)` | arith |
 | BitAnd | `a & b` | brif |
 | BitOr | `a` pipe `b` | sys_auto |
 | BitXor | `a ^ b` | arith |
@@ -51,13 +51,13 @@ Checked by `selfhost/check_rux_coverage.sh`: every opcode of `selfhost/asm/opcod
 | ShrS | `a >>s b` | arith |
 | CmpLtU | `a <u b` | cmp |
 | AssertContract | pipeline fn: `assert_finite(x)` | pipeline_mul2 |
-| Block | `switch`, loop frames (`while`, `loop`, `for`) | hdr_loop |
-| Loop | `while`, `loop { }` | hdr_loop |
+| Block | `switch`, loop frames (`while`, `loop`, `for`) | brif |
+| Loop | `while`, `loop { }` | brif |
 | If | `if` / `else` | link_lib |
 | Else | `else` | regmove |
 | End | closing brace of `fn`, `if`, loop | default_attrs |
-| Br | `break`, `continue`, `switch` arms | hdr_loop |
-| BrIf | `break if c`, `continue if c`, loop exit tests | hdr_loop |
+| Br | `break`, `continue`, `switch` arms | brif |
+| BrIf | `break if c`, `continue if c`, loop exit tests | brif |
 | Func | `fn`, `entry fn`, `export fn` | default_attrs |
 | Return | `return v` | link_lib |
 | Call | `f(a, b)` | link_app |
@@ -74,13 +74,13 @@ Checked by `selfhost/check_rux_coverage.sh`: every opcode of `selfhost/asm/opcod
 | RegionEndLease | end of a `lease` block | ffi_sha |
 | RegionMove | `move(src, dst)` | regmove |
 | RegionDrop | `drop(r)` | chan_region |
-| RegionColumn | kernel fn: `col(region[, len])` | kernel_region |
-| RegionColumnStore | kernel fn: `store_col(region[, len], v)` | kernel_region |
+| RegionColumn | kernel fn: `col(region[, len])` on an f64 region; on a `bool` region `col` (maskx8), `col4` (maskx4), `col1` (maskx1, vfy rejects it) | kernel_region |
+| RegionColumnStore | kernel fn: `store_col(region[, len], v)`; on a `bool` region the lane of the last `col`, `col4` or `col1` (8 when none) | kernel_region |
 | SysArgc | `sys_argc()` | x64_io |
 | SysArgv | `sys_argv(i, region, off, max)` | x64_io |
 | SysOpenAt | `sys_open_at(dirfd, region, off, len, flags, mode)` | sys_auto |
 | SysRead | `sys_read(fd, region, off, len)` | x64_io |
-| SysWrite | `sys_write(fd, region, off, len)` | asm_top |
+| SysWrite | `sys_write(fd, region, off, len)` | x64_io |
 | SysClose | `sys_close(fd)` | chan_eventfd |
 | SysStat | `sys_stat`, `sys_fstat` | sys_auto |
 | SysClockGettime | `sys_clock(id)` | sys_auto |
@@ -130,7 +130,7 @@ Checked by `selfhost/check_rux_coverage.sh`: every opcode of `selfhost/asm/opcod
 | chan | `^chan ` | `chan name: slot N cap C kind K` | chan_basic |
 | c_export | `^c_export` | `@c_export("sym")` | c_export |
 | data | `^data ` | `data group { NAME = "text" }` | showcase |
-| default | `^default ` | verbatim line (`default @fg @pol` only sets the column attributes) | corpus:selfhost/tests/conv/compact_rul_tests/compact_rul_tests_002.rul |
+| default | `fg=1 pol=simd` | `default @fg(n) @pol(p)`: the attributes of every node of the file | pipeline_select |
 | br_table | `^br_table` | `switch` | switch |
 | call_table | `^call_table` | `fntable` | showcase |
 | record | `^record ` | `record Name { f: type }` | showcase |
@@ -141,19 +141,43 @@ Checked by `selfhost/check_rux_coverage.sh`: every opcode of `selfhost/asm/opcod
 |---|---|---|---|
 | slice_bounds | `rule=slice_bounds` | pipeline fn: `slice(arena, lo, hi)` | pipeline_gather |
 | gather_bounds | `rule=gather_bounds` | pipeline fn: `gather(...)` | pipeline_gather |
-| block_sig | `rule=block_sig` | `asm { }` block (value-producing `if`) | corpus:selfhost/tests/x64/ifval.rul |
+| block_sig | `rule=block_sig` | `if c @sig(i64) { a } else { b }` as an expression (`If proof=k`, `Else a`, `$x = End b`); `f64` too | value_if |
 | loop_bound | `rule=loop_bound` | `while c @bound(N)` | showcase |
 | func_sig | `rule=func_sig` | every `fn` | showcase |
 | region_decl | `rule=region_decl` | `region` declaration | showcase |
-| region_index_in_bounds | `rule=region_index_in_bounds` | `asm { }` block (explicit `proof_N` on a load) | corpus:selfhost/tests/conv/compact_rul_tests/compact_rul_tests_028.rul |
+| region_index_in_bounds | `rule=region_index_in_bounds` | `r[i] @bound(N)` on a load or a store (`i` a constant or `x & MASK`, `N` at most the declared `min`; vfy decides) | index_bound |
 | func_region_effect | `^func_region_effect` | `effects(...)`, footprint | showcase |
 | const_data_seg | `^data ` | `data` group | showcase |
-| const_data_in_bounds | `rule=const_data_in_bounds` | `asm { }` block (explicit proof for `ConstDataLoad`) | corpus:selfhost/tests/conv/compact_rul_tests/compact_rul_tests_023.rul |
+| const_data_in_bounds | `rule=const_data_in_bounds` | `group[i] @bound(N)` on a `data` group (`N` at most its length) | data_bound |
 | br_table_spec | `^br_table` | `switch` | switch |
 | call_table | `^call_table` | `fntable` | showcase |
 | chan_decl | `^chan ` | `chan` | chan_basic |
-| func_proof_base | `rule=func_proof_base` | `asm { }` block (v1.1 proof window) | corpus:selfhost/tests/conv/v11_proof_window_record_slab_tests/v11_proof_window_record_slab_tests_001.rul |
+| func_proof_base | `rule=func_proof_base` | none: a linker artifact (see the table at the end) | corpus:selfhost/tests/conv/v11_proof_window_record_slab_tests/v11_proof_window_record_slab_tests_001.rul |
 
 ## Unreachable opcodes
 
-None: every opcode has a Rux form. Forms marked `asm { }` (explicit proofs, `default`, version-2 headers) stay in the raw escape hatch on purpose: they are verifier input that Rux does not infer.
+None: every opcode has a Rux form.
+
+## Rows that had only a raw form (round 3 review)
+
+The rows whose only form was `asm { }`, an `nd_`/`op_`/`st_`/`un_` call or nothing, and what was decided for each.
+
+| Row | Before | Decision |
+|---|---|---|
+| block_sig | `asm { }` | form added: `if c @sig(type) { a } else { b }` as an expression (`i64` or `f64`), tests value_if (must-fail twin: err_ifv_type with `--no-check`, vfy rejects the wrong witness). The arena window of a block proof (`target`, `lo`, `hi`) has no source construct: a `pipeline fn` has no structured control flow and Rux derives its arena versions itself |
+| region_index_in_bounds | `asm { }` | form added: `r[i] @bound(N)` on loads and stores, test index_bound; must-fail twins verr_index_wide (mask above N), verr_index_unbounded (no bound on the index), verr_index_over_min (N above the declared `min`) |
+| const_data_in_bounds | `asm { }` | form added: `group[i] @bound(N)`, test data_bound; must-fail twin verr_data_wide |
+| slice_bounds, gather_bounds | form existed | must-fail twins verr_slice_range, verr_gather_range (vfy rejects the range) |
+| loop_bound | form existed | confirmed (`@bound(N)` on `while` and `loop`, test showcase, must-fail err_loopbound) |
+| RegionColumn, RegionColumnStore on mask regions | `asm { }` | form added: `col`, `col4`, `col1` and `store_col` on a `bool` region in a `kernel fn`, tests kernel_mask (maskx4) and kernel_mask8 (maskx8); must-fail twin verr_kernel_mask1 (maskx1) |
+| default | verbatim line | row moved to the form that exists: `default @fg(n) @pol(p)` sets the attributes printed on every node (test pipeline_select) |
+| ConstI64, LocalGet, LocalSet, CmpEq, MaskNot, Br, BrIf, Block, Loop, MaskAnd, MaskOr, Cast, SysWrite | the idiomatic form existed but the test also used `asm { }` or raw calls | tests replaced by tests that use only the idiomatic form |
+| func_proof_base | `asm { }` | no form: see the next table |
+
+## Documented without a Rux form
+
+Rows listed here may name a corpus program as their test; every other row needs a `tests/rux` test written without `asm { }`, `nd_`, `op_`, `st_` or `un_`.
+
+| Row | Reason |
+|---|---|
+| func_proof_base | The linker writes this proof when it links modules (it moves each function's proof window to the base of the combined proof list); no source program states it, and a program that does is rejected by the verifier outside a link. Rux has no linker step of its own, so there is nothing to write. |

@@ -11,7 +11,7 @@ for op in $(awk '{print $1}' "$S/asm/opcodes.txt"); do
   n=$(grep -c "^| $op |" "$DOC")
   [ "$n" -eq 1 ] || fail "opcode $op has $n rows in rux-coverage.md"
 done
-awk -F'|' '/^\| [A-Za-z0-9]+ \| .* \| .* \|$/ && NF == 5 && !/^\| Opcode/ { gsub(/ /, "", $2); print $2 }' "$DOC" | while read -r op; do
+awk -F'|' '/^## Directives/ { exit } /^\| [A-Za-z0-9]+ \| .* \| .* \|$/ && NF == 5 && !/^\| Opcode/ { gsub(/ /, "", $2); print $2 }' "$DOC" | while read -r op; do
   grep -q "^$op " "$S/asm/opcodes.txt" || echo "FAIL row $op is not an opcode"
 done | sed 's/^/ /' | tee "${TMPDIR:-$S/build}/cov_rows.$$" > /dev/null
 [ -s "${TMPDIR:-$S/build}/cov_rows.$$" ] && { cat "${TMPDIR:-$S/build}/cov_rows.$$"; bad=$((bad+1)); }
@@ -22,6 +22,8 @@ file_of() {
     *) echo "selfhost/tests/rux/$1.rul" ;;
   esac
 }
+nof=$(awk '/^## Documented without a Rux form/ { f = 1; next } /^## / { f = 0 } f && /^\| / && !/^\| Row/ && !/^\|---/ { split($0, a, "|"); gsub(/^ +| +$/, "", a[2]); print a[2] }' "$DOC")
+ndoc=0
 rows=0
 section=""
 while IFS= read -r line; do
@@ -29,7 +31,7 @@ while IFS= read -r line; do
     "## Opcodes"*) section=op; continue ;;
     "## Directives"*) section=dir; continue ;;
     "## Proof rules"*) section=rule; continue ;;
-    "## Unreachable"*) section=""; continue ;;
+    "## "*) section=""; continue ;;
   esac
   case "$line" in "| "*) ;; *) continue ;; esac
   case "$line" in "| Opcode"*|"| Directive"*|"| Rule"*|"|---"*) continue ;; esac
@@ -50,6 +52,14 @@ while IFS= read -r line; do
   [ -n "$test" ] && [ "$test" != MISSING ] || { fail "$section $name: no test"; continue; }
   f=$(file_of "$test")
   [ -f "$f" ] || { fail "$section $name: $f does not exist"; continue; }
+  if echo "$nof" | grep -qx "$name"; then
+    ndoc=$((ndoc+1))
+  else
+    case "$test" in
+      corpus:*) fail "$section $name: a corpus test needs a row in 'Documented without a Rux form'" ;;
+      *) grep -Eq 'asm \{|\b(op|st|un|nd)_[A-Z]' "$S/tests/rux/$test.rux" && fail "$section $name: test $test uses asm { } or a raw op form" ;;
+    esac
+  fi
   if [ "$section" = op ]; then
     case "$name" in
       LocalGet|LocalSet) grep -q 'local %' "$f" || fail "op $name: $f has no local" ;;
@@ -62,5 +72,5 @@ while IFS= read -r line; do
     corpus:*) sh "$S/check_rul2rux.sh" "${test#corpus:}" > /dev/null 2>&1 || fail "$section $name: rul2rux round trip failed on ${test#corpus:}" ;;
   esac
 done < "$DOC"
-echo "rux coverage: rows=$rows fail=$bad"
+echo "rux coverage: rows=$rows documented_no_form=$ndoc fail=$bad"
 [ $bad -eq 0 ]

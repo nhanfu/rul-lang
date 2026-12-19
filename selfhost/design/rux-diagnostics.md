@@ -164,3 +164,7 @@ Messages of the compiler (`rux`), extracted from the constant data of `rux.rux`;
 - use of a region that was dropped or moved:
 - write to a leased region:
 - wrong number of arguments for
+- @sig needs i64 or f64
+- an arm of a value `if` does not have the @sig type
+- expected `@sig(type)` after the condition of a value `if`
+- a value `if` needs `else`

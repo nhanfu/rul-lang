@@ -259,6 +259,13 @@ raw      = op_Name(args) | un_Name(..) | st_Name(..) | nd_Name("lane", "k=v", ..
 | `col`, `store_col`, `sum`, `max_of`, `min_of`, `select`, `compact`, `slice`, `gather`, `assert_finite`, `ring_enqueue` | pipeline: `ArenaInput`, `ArenaMutate`, `Reduce*`, `SelectZero`, `FilterCompact`, `ArenaSlice`, `Gather`, `AssertContract`, `RingEnqueue`; kernel: `RegionColumn`, `RegionColumnStore` |
 | `len(data)`, `data[i]` | `ConstDataLen`, `ConstDataLoad` |
 
+## Proof forms added in the last round
+
+- `r[i] @bound(N)` and `group[i] @bound(N)`: `region_index_in_bounds` and `const_data_in_bounds` proofs on a load or store (vfy proves `i` is a constant or `x & MASK` below N).
+- `if c @sig(i64) { a } else { b }`: a value `if` with a `block_sig` proof (`f64` too).
+- `col`, `col4`, `col1` and `store_col` on a `bool` region in a `kernel fn`: mask columns (`maskx8`, `maskx4`, `maskx1`).
+- `func_proof_base` has no form (the linker writes it); see the last table of `rux-coverage.md`.
+
 ## Diagnostics
 
 All messages are listed in `rux-diagnostics.md`.
