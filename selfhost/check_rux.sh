@@ -6,6 +6,7 @@
 #   NAME.rul   `rux` output text (unless NAME.hand exists: then the hand-written source, NAME.hand when it is not empty and NAME.rul otherwise, is assembled and only the .rl bytes are compared)
 #   NAME.rl    the `.rl` bytes of `rux | asm` (with NAME.hand: the bytes of `asm < NAME.rul`)
 #   NAME.out   stdout of the compiled program, with NAME.in as stdin when it exists (and the exit code in NAME.code when it exists)
+#   NAME.conv  path under selfhost/tests/conv (without .rul): stdout, stderr and exit code on empty stdin must equal golden/conv
 #   NAME.gold  path of a selfhost/tests/x64 program: the compiled program must reproduce its stdout, stderr and exit code in golden/x64/cases.txt
 #   NAME.verr  the stderr of `rulc NAME.rux out` when the verifier rejects the lowered program (the node mapped to its .rux line)
 #   NAME.err   the stderr of a failing `rux` run (exit code 1, empty stdout); with NAME.nocheck present, `rux --no-check`
@@ -75,6 +76,15 @@ for n in $names; do
     "$W/exe" < "$in" > "$W/stdout" 2> /dev/null; code=$?
     cmp -s "$W/stdout" "$T/$n.out" || { bad "$n" "program output differs"; ok=0; }
     if [ -f "$T/$n.code" ]; then [ "$code" = "$(cat "$T/$n.code")" ] || { bad "$n" "exit code $code"; ok=0; }; fi
+  fi
+  if [ -f "$T/$n.conv" ]; then
+    rel=$(cat "$T/$n.conv"); G=$R/selfhost/golden/conv
+    want=$(awk -v f="selfhost/tests/conv/$rel.rul" '$1 == f { print $3 }' "$G/cases.txt")
+    "$B/vfy" < "$W/got.rl" > "$W/got.vrl" 2> /dev/null && "$B/x64" < "$W/got.vrl" > "$W/exe" 2> /dev/null && chmod +x "$W/exe" || { bad "$n" "vfy or x64 failed"; continue; }
+    (cd "$W" && timeout 20 "$W/exe" < /dev/null > "$W/o" 2> "$W/e"); got=$?
+    if [ "$got" != "$want" ] || ! cmp -s "$W/o" "$G/out/$rel.stdout" || ! cmp -s "$W/e" "$G/out/$rel.stderr"; then
+      bad "$n" "golden $rel differs (exit $got, golden $want)"; ok=0
+    fi
   fi
   if [ -f "$T/$n.gold" ]; then
     rel=$(cat "$T/$n.gold"); stem=${rel%.rul}; G=$R/selfhost/golden/x64
