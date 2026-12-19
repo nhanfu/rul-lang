@@ -164,12 +164,14 @@ used. Current state, from the word-bounded `op_Name(` calls (comments and `as::o
 - vfy.rux, asm.rux, aarch64.rux, rux.rux: 0 raw calls (rux.rux keeps 2 comments that name the raw form).
 - x64.rux: 1 raw call, `op_MaskAnd(u8, done == 1)` at line 1306, kept on purpose. `u8 && (done == 1)` is
   rejected ("the operands have different types").
-- cli.rux: 61 raw calls at the start, 35 now (commit 8d6ff15). Root cause of the old
-  "only a region can be indexed" error: `cli.rux` opened `asm {` before the ffi lines and closed it
-  only after the whole constant-data block, so `data seg {` was raw Rul text inside the asm block, not a
-  Rux `data` declaration. Fixed by closing the asm block after the ffi lines and declaring `data d0 {`.
-  Rewritten: ConstDataLoad to `d0[...]`, RegionLen to `len(r)`, SysArgc, SysArgv, SysRead, SysClockGettime
-  to `sys_argc()`, `sys_argv`, `sys_read`, `sys_clock`. Kept: FfiCall 19 and FfiBuf 15 (FFI calls need
-  `extern "lib" fn` declarations, not done), ConstI64 1 (a literal changes the `.rl` bytes, so it stays).
+- cli.rux: 61 raw calls at the start, 1 now (`op_ConstI64`, kept: a literal changes the `.rl` bytes).
+  The data block was inside an `asm { }` block (fixed). The FFI calls are `extern "libc.so.6" fn` calls.
+  Their `nul/mut/ro` buffer arguments make the extern lowering open its own lease, so the manual
+  `un_RegionLease` around them was removed (a nested lease fails MutationUnderLiveLease). The 19 `extern`
+  declarations are kept in the raw table order so that the raw `sp_child` asm block (which still names
+  FFI slots by number, `a=7` is dup2) keeps its meaning.
+  NOT byte identical: the ffi table is emitted at a different place and `params=none` replaces `params=`.
+  Semantics: check_cli.sh and check_cli_rux.sh 130/130 same. The byte-identical gate does not hold for this
+  change; a compiler change to keep the table position would be needed to restore it.
 - `as::op_s`, `as::op_e`, `as::op_is`, `as::op_kind`, `as::op_set` in asm.rux are Rux functions, not raw calls.
   The prefix reads like a raw op; renaming them is a separate change.
