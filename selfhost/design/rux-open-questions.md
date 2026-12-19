@@ -170,3 +170,7 @@ Reasons a raw call stays:
 ### asm.rux: 22 raw calls, 0 rewritten (plus 44 `as::op_*` names, kept as (d))
 
 `RegionLen` 17 (c), `ConstDataLoad` 3 (c), `SENT` 2 (c; a sentinel node, `op_SENT()`). The 44 `as::op_s`, `as::op_e`, `as::op_is`, `as::op_kind`, `as::op_set` tokens are (d).
+
+### cli.rux: 61 raw calls, 0 rewritten
+
+`FfiCall` 19 (c), `ConstDataLoad` 17 (c), `FfiBuf` 15 (c), `RegionLen` 4 (c), `SysRead` 2 (c), `SysClockGettime` 1 (c), `SysArgv` 1 (c), `SysArgc` 1 (c), `ConstI64` 1 (c: `op_ConstI64(1000000000000000)` is an integer literal, and a literal is not an operator).
