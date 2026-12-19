@@ -164,8 +164,12 @@ used. Current state, from the word-bounded `op_Name(` calls (comments and `as::o
 - vfy.rux, asm.rux, aarch64.rux, rux.rux: 0 raw calls (rux.rux keeps 2 comments that name the raw form).
 - x64.rux: 1 raw call, `op_MaskAnd(u8, done == 1)` at line 1306, kept on purpose. `u8 && (done == 1)` is
   rejected ("the operands have different types").
-- cli.rux: 61 raw calls, NOT rewritten. Replacing `op_ConstDataLoad` with `d0[...]` fails with
-  "only a region can be indexed" at line 1566 (`rl::puts`). Not yet diagnosed. Repro notes: `cli_repro.txt` in the
-  job tmp directory.
+- cli.rux: 61 raw calls at the start, 26 now (commit after fc0bc18). Root cause of the old
+  "only a region can be indexed" error: `cli.rux` opened `asm {` before the ffi lines and closed it
+  only after the whole constant-data block, so `data seg {` was raw Rul text inside the asm block, not a
+  Rux `data` declaration. Fixed by closing the asm block after the ffi lines and declaring `data d0 {`.
+  Rewritten: ConstDataLoad to `d0[...]`, RegionLen to `len(r)`, SysArgc, SysArgv, SysRead, SysClockGettime
+  to `sys_argc()`, `sys_argv`, `sys_read`, `sys_clock`. Kept: FfiCall 19 and FfiBuf 15 (FFI calls need
+  `extern "lib" fn` declarations, not done), ConstI64 1 (a literal changes the `.rl` bytes, so it stays).
 - `as::op_s`, `as::op_e`, `as::op_is`, `as::op_kind`, `as::op_set` in asm.rux are Rux functions, not raw calls.
   The prefix reads like a raw op; renaming them is a separate change.
