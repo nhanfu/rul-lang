@@ -145,3 +145,7 @@ New tests: chan_basic, chan_region, chan_try (.conv v08_chan_tests_018), err_wor
 ## Item 7 (ZoneMap inventory, kernel fn)
 
 Docs: decision 30 (inventory), 31 (kernel design). Code: arena declarations, default fg/pol, kernel fn with column operators, reductions, select, assert_finite, float builtins on columns. Tests kernel_select, kernel_fma_sqrt, kernel_mul2 run on x64 and match the oracle goldens. check_rux pass=85 fail=0.
+
+## Item 8 (columnar top level)
+
+kernel_filter, kernel_gather, kernel_slices, kernel_mutate, kernel_masks (.gold, all oracle cases), index_mask. check_rux pass=91 fail=0. See decision 32. Not done: `pipeline` as its own form, `@bound` on indexes.

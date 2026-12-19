@@ -111,6 +111,7 @@ for n in $names; do
     rel=$(cat "$T/$n.gold"); stem=${rel%.rul}; G=$R/selfhost/golden/x64
     "$B/vfy" < "$W/got.rl" > "$W/got.vrl" 2> /dev/null && "$B/x64" < "$W/got.vrl" > "$W/exe" 2> /dev/null && chmod +x "$W/exe" || { bad "$n" "vfy or x64 failed"; continue; }
     rm -rf "$W/run" && mkdir "$W/run"
+    sh "$R/selfhost/golden/mkarena.sh" "$W/run" > /dev/null 2>&1
     cases=0
     while read -r crel k want rest; do
       [ "$crel" = "$rel" ] || continue
