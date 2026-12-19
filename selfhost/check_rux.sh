@@ -6,6 +6,7 @@
 #   NAME.rul   `rux` output text (unless NAME.hand exists: then NAME.rul is hand-lowered and only the .rl bytes are compared)
 #   NAME.rl    the `.rl` bytes of `rux | asm` (with NAME.hand: the bytes of `asm < NAME.rul`)
 #   NAME.out   stdout of the compiled program, with NAME.in as stdin when it exists (and the exit code in NAME.code when it exists)
+#   NAME.gold  path of a selfhost/tests/x64 program: the compiled program must reproduce its stdout, stderr and exit code in golden/x64/cases.txt
 #   NAME.verr  the stderr of `rulc NAME.rux out` when the verifier rejects the lowered program (the node mapped to its .rux line)
 #   NAME.err   the stderr of a failing `rux` run (exit code 1, empty stdout); with NAME.nocheck present, `rux --no-check`
 #              must succeed and `asm | vfy` of its output must reject the program
@@ -73,6 +74,22 @@ for n in $names; do
     "$W/exe" < "$in" > "$W/stdout" 2> /dev/null; code=$?
     cmp -s "$W/stdout" "$T/$n.out" || { bad "$n" "program output differs"; ok=0; }
     if [ -f "$T/$n.code" ]; then [ "$code" = "$(cat "$T/$n.code")" ] || { bad "$n" "exit code $code"; ok=0; }; fi
+  fi
+  if [ -f "$T/$n.gold" ]; then
+    rel=$(cat "$T/$n.gold"); stem=${rel%.rul}; G=$R/selfhost/golden/x64
+    "$B/vfy" < "$W/got.rl" > "$W/got.vrl" 2> /dev/null && "$B/x64" < "$W/got.vrl" > "$W/exe" 2> /dev/null && chmod +x "$W/exe" || { bad "$n" "vfy or x64 failed"; continue; }
+    rm -rf "$W/run" && mkdir "$W/run"
+    cases=0
+    while read -r crel k want rest; do
+      [ "$crel" = "$rel" ] || continue
+      cases=$((cases+1))
+      set -- $rest
+      (cd "$W/run" && timeout 20 "$W/exe" "$@" < "$G/stdin.txt" > "$W/o" 2> "$W/e"); got=$?
+      if [ "$got" != "$want" ] || ! cmp -s "$W/o" "$G/out/$stem/$k.stdout" || ! cmp -s "$W/e" "$G/out/$stem/$k.stderr"; then
+        bad "$n" "golden case $k of $rel differs (exit $got, golden $want)"; ok=0
+      fi
+    done < "$G/cases.txt"
+    [ $cases -gt 0 ] || { bad "$n" "no golden cases for $rel"; ok=0; }
   fi
   [ $ok = 1 ] && pass=$((pass+1))
 done
