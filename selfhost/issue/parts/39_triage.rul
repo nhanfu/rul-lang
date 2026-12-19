@@ -1,0 +1,823 @@
+# ---------------------------------------------------------------- upstream triage of the reproducer
+# Rust verify_program_for_upstream: a --file reproducer for rul-lang/rul with a category that needs
+# a verified program (differential_mismatch, aot_codegen_error, roundtrip_mismatch) must assemble,
+# load and verify, or the report is refused (REJECTED_UNVERIFIED_PROGRAM) with the structured
+# diagnostic. The port takes that diagnostic from the Rul driver: `rul check --json [--module |
+# --shared] FILE` prints it as `"diagnostic":{...}`. The verify mode follows Rust: a program with
+# an `import` in Section 5b (link_meta) is a module, else one with Section 5d (export_meta) bytes
+# (`ExportMeta=NB` in `rul inspect`) is a shared library, else an executable. The link_meta
+# entries come from `rul decompile` (for .rul text: of the image the sibling assembler `asm`
+# makes); raw `link_meta hex` is decoded here like LinkMetadata::from_bytes, and a malformed one is
+# the format diagnostic RUL-E012 (has_unresolved_imports fails before any verification).
+# Words: 2374/2375 the raw bytes of the last rd_text, 2376/2377 the raw stdout of the last run,
+# 2378/2379 the assembler path (heap), 2380 1 when the error carries a diagnostic, 2381/2382 its
+# raw JSON from "stage" to "opcode", 2383/2384 code, 2385/2386 message, 2387/2388 expected
+# (length -1: null), 2389/2390 actual, 2391/2392 repair_hint, 2393/2394 example_fix, 2396/2397
+# the link_meta error reason (constant), 2398 LinkMeta bytes, 2399 ExportMeta bytes.
+
+# need_up(): 1 when the target is rul-lang/rul and the category needs a verified program
+Func rl::need_up
+$up = RegionLoad i64x1 2 2134
+$ul = RegionLoad i64x1 2 2135
+$isup = Call rl::eq_hc($up, $ul, K_UPSTREAM.off, K_UPSTREAM.len)
+$isupm = CmpEq $isup 1
+$ci = RegionLoad i64x1 2 2120
+$c0 = CmpEq $ci 0
+$c1 = CmpEq $ci 1
+$c3 = CmpEq $ci 3
+$cc01 = MaskOr $c0 $c1
+$ccat = MaskOr $cc01 $c3
+$need = MaskAnd $isupm $ccat
+If $need
+  Return 1
+End
+End 0
+
+# drv_path(off, len): the path argument heap[off, off+len); a path that starts with `-` gets `./`
+# in front so the driver does not read it as a flag
+Func rl::drv_path
+local %off = 0
+local %len = 1
+$e = Add %off %len
+$b = Call rl::hb(%off, $e)
+$dash = CmpEq $b 45
+If $dash
+  _ = Call rl::pr_arg(K_DOTSL.off, K_DOTSL.len, %off, %len)
+  Return 0
+End
+_ = Call rl::pr_arg(0, 0, %off, %len)
+End 0
+
+# jend(p, e): p is at an opening quote; the position after the closing quote, or -1
+Func rl::jend
+local %p = 0
+local %e = 1
+local %i = 2
+local %r = 3
+%r = -1
+%i = Add %p 1
+Block
+Loop
+$c = Call rl::hb(%i, %e)
+$end = CmpLt $c 0
+BrIf $end 1
+$q = CmpEq $c 34
+If $q
+  %r = Add %i 1
+  %i = Add %e 0
+End
+$bs = CmpEq $c 92
+If $bs
+  %i = Add %i 1
+End
+%i = Add %i 1
+Br 0
+End
+End
+$rv = Add %r 0
+End $rv
+
+# jkv(p, e, koff, klen): when heap[p..] starts with the key constant, decode the value after it
+# (a string, or null) into words G_R+2 (offset) and G_R+3 (length, -1 for null); returns the
+# position after the value, or -1
+Func rl::jkv
+local %p = 0
+local %e = 1
+local %ko = 2
+local %kl = 3
+$ke = Add %p %kl
+$short = CmpLt %e $ke
+If $short
+  Return -1
+End
+$m = Call rl::eq_hc(%p, %kl, %ko, %kl)
+$nm = CmpEq $m 0
+If $nm
+  Return -1
+End
+$c = Call rl::hb($ke, %e)
+$isq = CmpEq $c 34
+If $isq
+  $vs = Add $ke 1
+  $ok = Call rl::jstr($vs, %e)
+  $bad = CmpEq $ok 0
+  If $bad
+    Return -1
+  End
+  $so = RegionLoad i64x1 2 2242
+  $sl = RegionLoad i64x1 2 2243
+  RegionStore i64x1 2 122 $so
+  RegionStore i64x1 2 123 $sl
+  $r = Call rl::jend($ke, %e)
+  Return $r
+End
+$ne = Add $ke 4
+$nshort = CmpLt %e $ne
+If $nshort
+  Return -1
+End
+$isn = Call rl::eq_hc($ke, 4, K_NULL.off, K_NULL.len)
+$isnm = CmpEq $isn 1
+If $isnm
+  RegionStore i64x1 2 122 0
+  RegionStore i64x1 2 123 -1
+  Return $ne
+End
+$m1 = Sub 0 1
+End $m1
+
+# dg_kv(p, e, w): the key of word w (2385 message, 2387 expected, 2389 actual, 2391 repair_hint,
+# 2393 example_fix, the order of StructuredDiagnostic::to_json) at p, its value into words w, w+1;
+# returns the next position or -1
+Func rl::dg_kv
+local %p = 0
+local %e = 1
+local %w = 2
+local %r = 3
+%r = -1
+$w5 = CmpEq %w 2385
+If $w5
+  %r = Call rl::jkv(%p, %e, K_JK_MSG.off, K_JK_MSG.len)
+End
+$w7 = CmpEq %w 2387
+If $w7
+  %r = Call rl::jkv(%p, %e, K_JK_EXP.off, K_JK_EXP.len)
+End
+$w9 = CmpEq %w 2389
+If $w9
+  %r = Call rl::jkv(%p, %e, K_JK_ACT.off, K_JK_ACT.len)
+End
+$w1 = CmpEq %w 2391
+If $w1
+  %r = Call rl::jkv(%p, %e, K_JK_HINT.off, K_JK_HINT.len)
+End
+$w3 = CmpEq %w 2393
+If $w3
+  %r = Call rl::jkv(%p, %e, K_JK_FIX.off, K_JK_FIX.len)
+End
+$bad = CmpLt %r 0
+If $bad
+  Return -1
+End
+$vo = RegionLoad i64x1 2 122
+$vl = RegionLoad i64x1 2 123
+RegionStore i64x1 2 %w $vo
+$w1i = Add %w 1
+RegionStore i64x1 2 $w1i $vl
+$rv = Add %r 0
+End $rv
+
+# dg_parse(): the "diagnostic" object of the driver's `check --json` stdout into words 2381..2394;
+# returns 1, or 0 when there is none
+Func rl::dg_parse
+local %p = 0
+$oo = RegionLoad i64x1 2 2223
+$ol = RegionLoad i64x1 2 2224
+$e = Add $oo $ol
+$at = Call rl::find_c($oo, $ol, K_JDIAG.off, K_JDIAG.len)
+$none = CmpLt $at 0
+If $none
+  Return 0
+End
+$s0 = Add $oo $at
+$s = Add $s0 K_JDIAG.len
+$s1 = Sub $s 1
+$rest = Sub $e $s1
+$mp = Call rl::find_c($s1, $rest, K_JK_MSG.off, K_JK_MSG.len)
+$nmp = CmpLt $mp 0
+If $nmp
+  Return 0
+End
+RegionStore i64x1 2 2381 $s1
+RegionStore i64x1 2 2382 $mp
+$cp = Call rl::find_c($s1, $mp, K_CODEQ.off, K_CODEQ.len)
+$ncp = CmpLt $cp 0
+If $ncp
+  Return 0
+End
+$c0 = Add $s1 $cp
+$cs = Add $c0 K_CODEQ.len
+$cok = Call rl::jstr($cs, $e)
+$cbad = CmpEq $cok 0
+If $cbad
+  Return 0
+End
+$co = RegionLoad i64x1 2 2242
+$cl = RegionLoad i64x1 2 2243
+RegionStore i64x1 2 2383 $co
+RegionStore i64x1 2 2384 $cl
+%p = Add $s1 $mp
+%p = Call rl::dg_kv(%p, $e, 2385)
+$b1 = CmpLt %p 0
+If $b1
+  Return 0
+End
+%p = Call rl::dg_kv(%p, $e, 2387)
+$b2 = CmpLt %p 0
+If $b2
+  Return 0
+End
+%p = Call rl::dg_kv(%p, $e, 2389)
+$b3 = CmpLt %p 0
+If $b3
+  Return 0
+End
+%p = Call rl::dg_kv(%p, $e, 2391)
+$b4 = CmpLt %p 0
+If $b4
+  Return 0
+End
+%p = Call rl::dg_kv(%p, $e, 2393)
+$b5 = CmpLt %p 0
+If $b5
+  Return 0
+End
+End 1
+
+# dg_red(w): words w, w+1 (when the length is not -1) through redact_rul_reproducer
+Func rl::dg_red
+local %w = 0
+$w1 = Add %w 1
+$l = RegionLoad i64x1 2 $w1
+$has = CmpLt -1 $l
+If $has
+  $o = RegionLoad i64x1 2 %w
+  _ = Call rl::redact_rul($o, $l)
+  $ro = RegionLoad i64x1 2 120
+  $rl = RegionLoad i64x1 2 121
+  RegionStore i64x1 2 %w $ro
+  RegionStore i64x1 2 $w1 $rl
+End
+End 0
+
+# dg_reject(): REJECTED_UNVERIFIED_PROGRAM with the diagnostic in words 2381..2394. Returns 1.
+Func rl::dg_reject
+local %n = 0
+local %k = 1
+$co = RegionLoad i64x1 2 2383
+$cl = RegionLoad i64x1 2 2384
+%n = 0
+%k = 5
+Block
+Loop
+$more = CmpLt %k $cl
+$stop = MaskNot $more
+BrIf $stop 1
+$a = Add $co %k
+$b = RegionLoad u8x1 0 $a
+$bi = Cast $b
+$d = Sub $bi 48
+$n10 = Mul %n 10
+%n = Add $n10 $d
+%k = Add %k 1
+Br 0
+End
+End
+_ = Call rl::err_rej(%n)
+RegionStore i64x1 2 2380 1
+End 1
+
+# chk(mode, file): run `rul check --json` (mode 1: --module, 2: --shared) on T/s.rul (file 1) or
+# the --file path (file 2). Returns 0 when it verified, 1 with the REJECTED error recorded
+# (the assembler's diagnostic for T/s.rul goes through redact_rul_reproducer).
+Func rl::chk
+local %mode = 0
+local %file = 1
+_ = Call rl::drv_start(K_CHECK.off, K_CHECK.len)
+_ = Call rl::pr_arg(K_JSONF.off, K_JSONF.len, 0, 0)
+$m1 = CmpEq %mode 1
+If $m1
+  _ = Call rl::pr_arg(K_MODULE.off, K_MODULE.len, 0, 0)
+End
+$m2 = CmpEq %mode 2
+If $m2
+  _ = Call rl::pr_arg(K_SHARED.off, K_SHARED.len, 0, 0)
+End
+$f1 = CmpEq %file 1
+If $f1
+  _ = Call rl::t_name()
+  $to = RegionLoad i64x1 2 2227
+  $tl = RegionLoad i64x1 2 2228
+  $ps = Call rl::app_heap($to, $tl)
+  _ = Call rl::app_const(K_SRUL.off, K_SRUL.len)
+  $pe = RegionLoad i64x1 2 2
+  $psl = Sub $pe $ps
+  $xo = RegionLoad i64x1 2 2361
+  $xl = RegionLoad i64x1 2 2362
+  _ = Call rl::pr_wfile(115, $xo, $xl)
+  _ = Call rl::pr_arg(0, 0, $ps, $psl)
+End
+$f2 = CmpEq %file 2
+If $f2
+  $po = RegionLoad i64x1 2 36
+  $pl = RegionLoad i64x1 2 37
+  _ = Call rl::drv_path($po, $pl)
+End
+_ = Call rl::pr_exec()
+_ = Call rl::drv_check()
+$oo = RegionLoad i64x1 2 2223
+$ol = RegionLoad i64x1 2 2224
+$okl = CmpLt $ol K_JOK.len
+$nokl = MaskNot $okl
+If $nokl
+  $ok = Call rl::eq_hc($oo, K_JOK.len, K_JOK.off, K_JOK.len)
+  $okm = CmpEq $ok 1
+  If $okm
+    Return 0
+  End
+End
+$dp = Call rl::dg_parse()
+$ndp = CmpEq $dp 0
+If $ndp
+  _ = Call rl::emit_unsupported(7)
+End
+If $f1
+  _ = Call rl::dg_red(2385)
+  _ = Call rl::dg_red(2387)
+  _ = Call rl::dg_red(2389)
+  _ = Call rl::dg_red(2391)
+End
+$r = Call rl::dg_reject()
+End 1
+
+# hdr_num(koff, klen): the decimal after the constant in the driver's stdout (`LinkMeta=` or
+# `ExportMeta=` of `rul inspect`), or -1
+Func rl::hdr_num
+local %ko = 0
+local %kl = 1
+local %v = 2
+local %i = 3
+$oo = RegionLoad i64x1 2 2223
+$ol = RegionLoad i64x1 2 2224
+$e = Add $oo $ol
+$at = Call rl::find_c($oo, $ol, %ko, %kl)
+$none = CmpLt $at 0
+If $none
+  Return -1
+End
+$s0 = Add $oo $at
+%i = Add $s0 %kl
+%v = -1
+Block
+Loop
+$c = Call rl::hb(%i, $e)
+$lo = CmpLt 47 $c
+$hi = CmpLt $c 58
+$dig = MaskAnd $lo $hi
+$nd = MaskNot $dig
+BrIf $nd 1
+$neg = CmpLt %v 0
+If $neg
+  %v = 0
+End
+$d = Sub $c 48
+$v10 = Mul %v 10
+%v = Add $v10 $d
+%i = Add %i 1
+Br 0
+End
+End
+$rv = Add %v 0
+End $rv
+
+# hdr(): words 2398 / 2399 = LinkMeta / ExportMeta byte counts of the last `rul inspect`
+Func rl::hdr
+$l = Call rl::hdr_num(K_LINKEQ.off, K_LINKEQ.len)
+RegionStore i64x1 2 2398 $l
+$x = Call rl::hdr_num(K_EXPEQ.off, K_EXPEQ.len)
+RegionStore i64x1 2 2399 $x
+End 0
+
+# lr(koff, klen): record the link_meta error reason; returns 2
+Func rl::lr
+local %ko = 0
+local %kl = 1
+RegionStore i64x1 2 2396 %ko
+RegionStore i64x1 2 2397 %kl
+End 2
+
+# u16le(p): the little-endian u16 at heap p
+Func rl::u16le
+local %p = 0
+$b0 = RegionLoad u8x1 0 %p
+$p1 = Add %p 1
+$b1 = RegionLoad u8x1 0 $p1
+$i0 = Cast $b0
+$i1 = Cast $b1
+$h = Shl $i1 8
+$v = BitOr $h $i0
+End $v
+
+# nm_ok(off, len): 1 when every byte is ASCII alphanumeric or one of _ . : / -
+Func rl::nm_ok
+local %off = 0
+local %len = 1
+local %i = 2
+local %r = 3
+%r = 1
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$a = Add %off %i
+$b = RegionLoad u8x1 0 $a
+$c = Cast $b
+$d0 = CmpLt 47 $c
+$d1 = CmpLt $c 58
+$dg = MaskAnd $d0 $d1
+$u0 = CmpLt 64 $c
+$u1 = CmpLt $c 91
+$up = MaskAnd $u0 $u1
+$l0 = CmpLt 96 $c
+$l1 = CmpLt $c 123
+$lw = MaskAnd $l0 $l1
+$us = CmpEq $c 95
+$dt = CmpEq $c 46
+$cl = CmpEq $c 58
+$sl = CmpEq $c 47
+$ds = CmpEq $c 45
+$a1 = MaskOr $dg $up
+$a2 = MaskOr $a1 $lw
+$a3 = MaskOr $a2 $us
+$a4 = MaskOr $a3 $dt
+$a5 = MaskOr $a4 $cl
+$a6 = MaskOr $a5 $sl
+$a7 = MaskOr $a6 $ds
+$bad = MaskNot $a7
+If $bad
+  %r = 0
+  %i = Add %len 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+$rv = Add %r 0
+End $rv
+
+# rlmk(off, len): LinkMetadata::from_bytes of heap[off, off+len): 0 no import, 1 an import, 2 an
+# error (reason in words 2396/2397)
+Func rl::rlmk
+local %off = 0
+local %len = 1
+local %p = 2
+local %n = 3
+local %k = 4
+local %imp = 5
+local %nl = 6
+$big = CmpLt 2097152 %len
+If $big
+  $r0 = Call rl::lr(K_LR13.off, K_LR13.len)
+  Return $r0
+End
+$short = CmpLt %len 8
+If $short
+  $r1 = Call rl::lr(K_LR1.off, K_LR1.len)
+  Return $r1
+End
+$mg = Call rl::eq_hc(%off, 4, K_RLMK.off, K_RLMK.len)
+$nmg = CmpEq $mg 0
+If $nmg
+  $r2 = Call rl::lr(K_LR2.off, K_LR2.len)
+  Return $r2
+End
+$vp = Add %off 4
+$ver = Call rl::u16le($vp)
+$nv = CmpEq $ver 1
+$bv = MaskNot $nv
+If $bv
+  $r3 = Call rl::lr(K_LR3.off, K_LR3.len)
+  Return $r3
+End
+$cp = Add %off 6
+%n = Call rl::u16le($cp)
+$many = CmpLt 4096 %n
+If $many
+  $r4 = Call rl::lr(K_LR4.off, K_LR4.len)
+  Return $r4
+End
+%p = 8
+%imp = 0
+%k = 0
+Block
+Loop
+$more = CmpLt %k %n
+$stop = MaskNot $more
+BrIf $stop 1
+$fe = Add %p 6
+$tr = CmpLt %len $fe
+If $tr
+  $r5 = Call rl::lr(K_LR5.off, K_LR5.len)
+  Return $r5
+End
+$ap = Add %off %p
+$db = RegionLoad u8x1 0 $ap
+$dir = Cast $db
+$kp = Add $ap 1
+$kb = RegionLoad u8x1 0 $kp
+$kind = Cast $kb
+$badd = CmpLt 1 $dir
+If $badd
+  $r6 = Call rl::lr(K_LR6.off, K_LR6.len)
+  Return $r6
+End
+$badk = CmpLt 2 $kind
+If $badk
+  $r7 = Call rl::lr(K_LR7.off, K_LR7.len)
+  Return $r7
+End
+$np = Add $ap 4
+%nl = Call rl::u16le($np)
+$z = CmpEq %nl 0
+$lg = CmpLt 128 %nl
+$badl = MaskOr $z $lg
+If $badl
+  $r8 = Call rl::lr(K_LR8.off, K_LR8.len)
+  Return $r8
+End
+$ne = Add $fe %nl
+$trn = CmpLt %len $ne
+If $trn
+  $r9 = Call rl::lr(K_LR9.off, K_LR9.len)
+  Return $r9
+End
+$so = Add %off $fe
+$u8 = Call rl::utf8_check($so, %nl)
+$nu = CmpEq $u8 1
+If $nu
+  $r10 = Call rl::lr(K_LR10.off, K_LR10.len)
+  Return $r10
+End
+$okn = Call rl::nm_ok($so, %nl)
+$bn = CmpEq $okn 0
+If $bn
+  $r11 = Call rl::lr(K_LR11.off, K_LR11.len)
+  Return $r11
+End
+$isi = CmpEq $dir 1
+If $isi
+  %imp = 1
+End
+%p = Add $ne 0
+%k = Add %k 1
+Br 0
+End
+End
+$tb = CmpEq %p %len
+$ntb = MaskNot $tb
+If $ntb
+  $r12 = Call rl::lr(K_LR12.off, K_LR12.len)
+  Return $r12
+End
+$rv = Add %imp 0
+End $rv
+
+# lk_scan(off, len): the link_meta of a `rul decompile` text: 0 no import, 1 an import, 2 a
+# malformed link_meta (reason in words 2396/2397), 3 no link_meta line found
+Func rl::lk_scan
+local %off = 0
+local %len = 1
+local %i = 2
+local %found = 3
+local %r = 4
+local %j = 5
+$e = Add %off %len
+%found = 0
+%r = -1
+%i = Add %off 0
+Block
+Loop
+$more = CmpLt %i $e
+$stop = MaskNot $more
+BrIf $stop 1
+# %i is at the start of a line
+$left = Sub $e %i
+$fi = CmpLt K_IMPORTSP.len $left
+If $fi
+  $mi = Call rl::eq_hc(%i, K_IMPORTSP.len, K_IMPORTSP.off, K_IMPORTSP.len)
+  $mim = CmpEq $mi 1
+  If $mim
+    %r = 1
+    %i = Add $e 0
+  End
+  $mx = Call rl::eq_hc(%i, K_EXPORTSP.len, K_EXPORTSP.off, K_EXPORTSP.len)
+  $mxm = CmpEq $mx 1
+  If $mxm
+    %found = 1
+  End
+End
+$fh = CmpLt K_LMHEX.len $left
+$open = CmpLt %r 0
+$fho = MaskAnd $fh $open
+If $fho
+  $mh = Call rl::eq_hc(%i, K_LMHEX.len, K_LMHEX.off, K_LMHEX.len)
+  $mhm = CmpEq $mh 1
+  If $mhm
+    $hs = Add %i K_LMHEX.len
+    $hl0 = Sub $e $hs
+    $q = Call rl::find_c($hs, $hl0, K_DQ.off, K_DQ.len)
+    $nq = CmpLt $q 0
+    If $nq
+      Return 3
+    End
+    $bo = RegionLoad i64x1 2 2
+    %j = 0
+    Block
+    Loop
+    $jm = CmpLt %j $q
+    $js = MaskNot $jm
+    BrIf $js 1
+    $ha = Add $hs %j
+    $hb0 = RegionLoad u8x1 0 $ha
+    $hc0 = Cast $hb0
+    $ha1 = Add $ha 1
+    $hb1 = RegionLoad u8x1 0 $ha1
+    $hc1 = Cast $hb1
+    $v0 = Call rl::hexv($hc0)
+    $v1 = Call rl::hexv($hc1)
+    $v16 = Shl $v0 4
+    $vb = BitOr $v16 $v1
+    _ = Call rl::app_byte($vb)
+    %j = Add %j 2
+    Br 0
+    End
+    End
+    $bl = ShrU $q 1
+    %r = Call rl::rlmk($bo, $bl)
+    %i = Add $e 0
+  End
+End
+# to the next line
+Block
+Loop
+$im = CmpLt %i $e
+$is = MaskNot $im
+BrIf $is 1
+$cb = RegionLoad u8x1 0 %i
+$ci = Cast $cb
+%i = Add %i 1
+$nl = CmpEq $ci 10
+BrIf $nl 1
+Br 0
+End
+End
+Br 0
+End
+End
+$done = CmpLt -1 %r
+If $done
+  $rv = Add %r 0
+  Return $rv
+End
+$fnd = CmpEq %found 1
+If $fnd
+  Return 0
+End
+End 3
+
+# lk_reject(): REJECTED_UNVERIFIED_PROGRAM with the format diagnostic RUL-E012 for the reason in
+# words 2396/2397 (diagnose_format_error of InvalidLinkMetadata). Returns 1.
+Func rl::lk_reject
+$ro = RegionLoad i64x1 2 2396
+$rl = RegionLoad i64x1 2 2397
+$p = Call rl::app_const(K_D012P.off, K_D012P.len)
+RegionStore i64x1 2 2381 $p
+$pl = Add K_D012P.len 0
+RegionStore i64x1 2 2382 $pl
+$c = Call rl::app_const(K_E012.off, K_E012.len)
+RegionStore i64x1 2 2383 $c
+$cl = Add K_E012.len 0
+RegionStore i64x1 2 2384 $cl
+$m = Call rl::app_const(K_D012M.off, K_D012M.len)
+_ = Call rl::app_const($ro, $rl)
+$me = RegionLoad i64x1 2 2
+$ml = Sub $me $m
+RegionStore i64x1 2 2385 $m
+RegionStore i64x1 2 2386 $ml
+$x = Call rl::app_const(K_D012X.off, K_D012X.len)
+RegionStore i64x1 2 2387 $x
+$xl = Add K_D012X.len 0
+RegionStore i64x1 2 2388 $xl
+$a = Call rl::app_const($ro, $rl)
+RegionStore i64x1 2 2389 $a
+RegionStore i64x1 2 2390 $rl
+$h = Call rl::app_const(K_D012H.off, K_D012H.len)
+_ = Call rl::app_const($ro, $rl)
+_ = Call rl::app_const(K_D012H2.off, K_D012H2.len)
+$he = RegionLoad i64x1 2 2
+$hl = Sub $he $h
+RegionStore i64x1 2 2391 $h
+RegionStore i64x1 2 2392 $hl
+$f = Call rl::app_const(K_D012F.off, K_D012F.len)
+RegionStore i64x1 2 2393 $f
+$fl = Add K_D012F.len 0
+RegionStore i64x1 2 2394 $fl
+$r = Call rl::dg_reject()
+End 1
+
+# vmode(imp): the verify mode for chk: 1 module (an import), 2 shared (export_meta bytes), 0
+Func rl::vmode
+local %imp = 0
+$im = CmpEq %imp 1
+If $im
+  Return 1
+End
+$x = RegionLoad i64x1 2 2399
+$hx = CmpLt 0 $x
+If $hx
+  Return 2
+End
+End 0
+
+# up_rul(): the upstream check of rul_source text that assembled (after `rul inspect T/s.rul`,
+# words 2398/2399 set). Returns 0 verified, 1 error recorded.
+Func rl::up_rul
+local %imp = 0
+%imp = 0
+$lm = RegionLoad i64x1 2 2398
+$hl = CmpLt 0 $lm
+If $hl
+  # the image from the sibling assembler, then `rul decompile` of it
+  _ = Call rl::pr_begin(0, -1)
+  $ao = RegionLoad i64x1 2 2378
+  $al = RegionLoad i64x1 2 2379
+  _ = Call rl::pr_prog_h($ao, $al)
+  $xo = RegionLoad i64x1 2 2361
+  $xl = RegionLoad i64x1 2 2362
+  _ = Call rl::pr_body($xo, $xl)
+  _ = Call rl::pr_exec()
+  $ast = RegionLoad i64x1 2 2222
+  $aok = CmpEq $ast 0
+  $anok = MaskNot $aok
+  If $anok
+    _ = Call rl::emit_unsupported(8)
+  End
+  $isz = RegionLoad i64x1 2 2370
+  $ibig = CmpLt 65536 $isz
+  If $ibig
+    _ = Call rl::emit_unsupported(9)
+  End
+  $io = RegionLoad i64x1 2 2376
+  $il = RegionLoad i64x1 2 2377
+  _ = Call rl::drv_start(K_DECOMPILE.off, K_DECOMPILE.len)
+  _ = Call rl::t_name()
+  $to = RegionLoad i64x1 2 2227
+  $tl = RegionLoad i64x1 2 2228
+  $ps = Call rl::app_heap($to, $tl)
+  _ = Call rl::app_const(K_RRL.off, K_RRL.len)
+  $pe = RegionLoad i64x1 2 2
+  $psl = Sub $pe $ps
+  _ = Call rl::pr_wfile(114, $io, $il)
+  _ = Call rl::pr_arg(0, 0, $ps, $psl)
+  _ = Call rl::pr_exec()
+  _ = Call rl::drv_check()
+  $dst = RegionLoad i64x1 2 2222
+  $dok = CmpEq $dst 0
+  $dnok = MaskNot $dok
+  If $dnok
+    _ = Call rl::emit_unsupported(7)
+  End
+  $do = RegionLoad i64x1 2 2223
+  $dl = RegionLoad i64x1 2 2224
+  %imp = Call rl::lk_scan($do, $dl)
+  $e2 = CmpEq %imp 2
+  If $e2
+    $rj = Call rl::lk_reject()
+    Return 1
+  End
+  $e3 = CmpEq %imp 3
+  If $e3
+    _ = Call rl::emit_unsupported(9)
+  End
+End
+$md = Call rl::vmode(%imp)
+$r = Call rl::chk($md, 1)
+End $r
+
+# up_rl(doff, dlen, dsz): the upstream check of an rl_path that loaded, with its decompiled text
+# heap[doff, doff+dlen) (dsz bytes in all) and words 2398/2399 set. Returns 0 verified, 1 error.
+Func rl::up_rl
+local %doff = 0
+local %dlen = 1
+local %dsz = 2
+local %imp = 3
+%imp = 0
+$lm = RegionLoad i64x1 2 2398
+$hl = CmpLt 0 $lm
+If $hl
+  %imp = Call rl::lk_scan(%doff, %dlen)
+  $e2 = CmpEq %imp 2
+  If $e2
+    $rj = Call rl::lk_reject()
+    Return 1
+  End
+  $e3 = CmpEq %imp 3
+  If $e3
+    _ = Call rl::emit_unsupported(9)
+  End
+End
+$md = Call rl::vmode(%imp)
+$r = Call rl::chk($md, 2)
+End $r

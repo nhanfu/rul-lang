@@ -1,0 +1,761 @@
+# selfhost/vfy/diag.txt: the cases of `diagnose_verify_with_ctx` (src/diagnostics.rs) for vfy --diag.
+# gen.py turns each case into `Func vf::dgk_<n>`: when the kind name is <Kind>, print the code and
+# run the lines. Lines: `sf K field` slot K = the number of `field: `; `st K` the number in
+# `Kind(<n>)`; `sr K` the reason text; `sp K` the next proof id; `sn K` the node index;
+# `set K T A B` dg_set(K, T, A, B); `fid K MAX` func_id = slot K when the node has no enclosing
+# Func (and slot K <= MAX); `E` / `A` / `H` / `F` text: the expected / actual / repair_hint /
+# example_fix template ({k} prints slot k, \n a newline); `EN` / `AN` None; `| line` raw Rul.
+
+@InvalidOutputNode RUL-E019
+st 1
+| $nn = RegionLoad i64x1 2 G_NN
+| local %nn = 0
+| %nn = Add $nn 0
+| $dgd = RegionLoad i64x1 2 G_DIAG
+| $n0 = CmpEq $dgd 2
+| If $n0
+|   %nn = Add 1 0
+| End
+set 2 0 %nn 0
+E valid output node index in 0..{2}
+A output node #{1}
+H Set `output $<node>` to an existing value-producing node (or final `Func` node).
+F output $n0
+
+@NonTopologicalEdge RUL-E020
+sf 1 input_node
+sn 2
+E operand index < current node #{2}
+A operand #{1}
+H SSA graphs must be strictly topological: define operand #{1} before node #{2} (no forward references or cycles).
+F node $x = ConstI64 i64x1 const_i64=1\nnode $y = Add i64x1 a=$x b=$x
+
+@UnknownArena RUL-E021
+st 1
+E declared arena id {1}
+A undeclared arena id {1}
+H Declare `arena {1}` in the `.rul` header before referencing it with `ArenaInput` or `ArenaMutate`.
+F arena {1} len=1024 lane=f64x8 mut=false align=64 ver=1
+
+@StaleOrConsumedToken RUL-E022
+sf 1 arena_id
+sf 2 provided_version
+sf 3 expected_version
+E arena {1} token version {3}
+A arena {1} token version {2}
+H Update the arena token on this instruction from version {2} to the live version {3} (`tok=read({1},{3})` or `tok=consume({1},{3})`).
+F node $a = ArenaInput f64x8 tok=read({1},{3}) a={1} b=0
+
+@ImmutableArenaMutation RUL-E023
+st 1
+E arena {1} declared with mut=true
+A arena {1} declared with mut=false
+H Change `arena {1}` header declaration to `mut=true` before applying `ArenaMutate` or `tok=consume({1},...)`.
+F arena {1} len=1024 lane=f64x8 mut=true align=64 ver=1
+
+@TokenVersionOverflow RUL-E024
+st 1
+E arena token version < 65535 (u16::MAX)
+A arena {1} reached version 65535
+H Arena {1} cannot increment its affine token version beyond 65535; lower `ver=` in the arena header or fuse intermediate mutations.
+F arena {1} len=1024 lane=f64x8 mut=true align=64 ver=1
+
+@MissingArenaToken RUL-E025
+st 1
+E tok=read({1},<ver>) or tok=consume({1},<ver>)
+A tok=pure or mismatched arena token
+H Attach a valid linear arena token (`tok=read({1},1)` for reads or `tok=consume({1},1)` for mutations) to this node.
+F node $a = ArenaInput f64x8 tok=read({1},1) a={1} b=0
+
+@ShapeMismatch RUL-E026
+| $la = Call vf::dg_fld(@"left: ")
+| $lb = Call vf::dg_find($la, @", right: ")
+| $rc = Add $lb 9
+| $dl = RegionLoad i64x1 2 G_DL
+| $rd = Sub $dl 2
+set 1 1 $la $lb
+set 2 1 $rc $rd
+| $ls = Call vf::dg_isscal($la, $lb)
+| $rs = Call vf::dg_isscal($rc, $rd)
+| $one = BitXor $ls $rs
+E {1}
+A {2}
+| $o1 = CmpEq $one 1
+| If $o1
+H Scalar/column shape mismatch ({1} vs {2}). Reduce the column to a scalar with `ReduceSum f64x1` before scalar ops, or align lane widths (`f64x8` for columnar ops, `f64x1` for scalar ops).
+F node $sum = ReduceSum f64x1 a=$col b=0
+| Return 1
+| End
+H Incompatible operand shapes ({1} vs {2}). Ensure both operands have identical columnar lengths/lanes (`f64x8`) or identical scalar width (`f64x1`/`i64x1`).
+F node $res = Add f64x8 a=$col_a b=$col_b
+
+@ElementTypeMismatch RUL-E027
+| $ea = Call vf::dg_fld(@"expected: ")
+| $ee = Call vf::dg_elemat($ea)
+| $aa = Call vf::dg_fld(@"actual: ")
+| $ae = Call vf::dg_elemat($aa)
+set 1 8 $ee 0
+set 2 7 $ee 0
+set 3 6 $ee 0
+set 4 8 $ae 0
+set 5 7 $ae 0
+set 6 6 $ae 0
+E {1} ({2})
+A {4} ({5})
+H Element type mismatch: expected `{3}` ({2}) but found `{6}`. Insert `Cast {2}` to convert the operand, or change this node's lane to `{2}`.
+F node $casted = Cast {2} a=$val b=0
+
+@MissingRefinementProof RUL-E028
+sp 1
+E non-zero proof=<id> bounds certificate
+A proof=0
+H Attach a 1-based sidecar bounds proof (`proof=<id>`) to prove this indirect access (`Gather` / `ArenaSlice`) bounds-safe at compile time.
+F proof {1} rule=slice_in_bounds target=0 lo=0 hi=1024 witness=0\nnode $s = ArenaSlice f64x8 proof={1} a=$a b=0
+
+@InvalidRefinementProof RUL-E029
+sf 1 proof_idx
+sf 2 bound_hi
+sf 3 arena_len
+| $op = RegionLoad i64x1 2 G_DOP
+| $il = CmpEq $op OP_LOOP
+| If $il
+E valid proof {1} with rule=loop_bound and 1 <= hi <= {3}
+A proof {1} (hi={2})
+H Fix `proof {1}` on `Loop` to use `rule=loop_bound target=0 lo=0 hi=<1..={3}> witness=0`.
+F proof {1} rule=loop_bound target=0 lo=0 hi=1024 witness=0
+| Return 1
+| End
+E proof {1} bound_hi <= {3}
+A proof {1} bound_hi={2}
+H Tighten `proof {1}` upper bound `hi=` from {2} to at most {3} (the declared arena/region/segment length).
+F proof {1} rule=slice_in_bounds target=0 lo=0 hi={3} witness=0
+
+@ProofTargetArenaMismatch RUL-E030
+sf 1 proof_target
+| $aa = Call vf::dg_fld(@"actual_arena: ")
+| $dl = RegionLoad i64x1 2 G_DL
+| $ae = Sub $dl 2
+set 2 1 $aa $ae
+| $a5 = Add $aa 5
+| $tf = Call vf::dg_num($a5)
+set 3 0 $tf 0
+sp 4
+E proof target={3}
+A proof target={1} (actual origin arena={2})
+H Update the proof's `target=` field from {1} to {3} so it binds to the actual origin arena.
+F proof {4} rule=slice_in_bounds target={3} lo=0 hi=1024 witness=0
+
+@ProofWitnessMismatch RUL-E031
+sf 1 proof_witness
+sf 2 index_node
+sp 3
+E proof witness={2}
+A proof witness={1}
+H Set `witness={2}` on the Gather proof so it matches the index operand node #{2}.
+F proof {3} rule=index_in_bounds target=0 lo=0 hi=1024 witness={2}
+
+@CapabilityViolation RUL-E032
+sf 1 required
+sf 2 granted
+| $rq = Call vf::dg_sv(1)
+| $ac = Call vf::dg_sv(2)
+| $nac = BitXor $ac -1
+| $mi = BitAnd $rq $nac
+| $cm = BitOr $ac $rq
+set 3 9 $mi 0
+set 4 9 $cm 0
+set 5 9 $ac 0
+set 6 3 $rq 0
+set 7 3 $ac 0
+E cap containing {3} ({6})
+A cap {5} ({7})
+H Missing hardware capability `{3}`. Add `{3}` to the header `cap` directive (`cap {4}`).
+F cap {4}
+
+@MissingCapability RUL-E033
+sf 1 required
+sf 2 actual
+| $rq = Call vf::dg_sv(1)
+| $ac = Call vf::dg_sv(2)
+| $nac = BitXor $ac -1
+| $mi = BitAnd $rq $nac
+| $cm = BitOr $ac $rq
+set 3 9 $mi 0
+set 4 9 $cm 0
+set 5 9 $ac 0
+set 6 3 $rq 0
+set 7 3 $ac 0
+sp 8
+| $op = RegionLoad i64x1 2 G_DOP
+| $il = CmpEq $op OP_LOOP
+| $dv = CmpEq $rq CAP_DIVERGE
+| $ld = MaskAnd $il $dv
+| If $ld
+E Loop with `proof=<id>` (`rule=loop_bound`) or `cap` containing `DIVERGE`
+A Loop with proof=0 and cap {5}
+H Unbounded `Loop` requires either a `loop_bound` proof witness (`proof {8} rule=loop_bound target=0 lo=0 hi=1024 witness=0` attached via `proof={8}` on `Loop`) OR capability `DIVERGE` (`cap {4}`).
+F proof {8} rule=loop_bound target=0 lo=0 hi=1024 witness=0\nnode $loop = Loop i64x1 proof={8} a=0 b=0
+| Return 1
+| End
+E cap containing {3} ({6})
+A cap {5} ({7})
+H Instruction requires capability `{3}`. Update the header directive to `cap {4}`.
+F cap {4}
+
+@LocalSlotOutOfRange RUL-E034
+sf 1 slot
+E local slot in 0..64
+A local slot {1}
+H Local slot {1} exceeds the 64-slot register file (`0..64`). Use a slot index in `0..=63`.
+F node $v = LocalGet i64x1 a=0 b=0
+
+@UninitializedLocalRead RUL-E035
+sf 1 slot
+E local slot {1} definitely initialized on all incoming paths
+A uninitialized LocalGet from slot {1}
+H Initialize local slot {1} via `LocalSet` on all control-flow paths before reading it with `LocalGet a={1}`.
+F node $init = ConstI64 i64x1 const_i64=0\nnode $set = LocalSet i64x1 a={1} b=$init
+
+@LocalTypeMismatch RUL-E036
+sf 1 slot
+| $ea = Call vf::dg_fld(@"expected: ")
+| $ee = Call vf::dg_elemat($ea)
+| $aa = Call vf::dg_fld(@"actual: ")
+| $ae = Call vf::dg_elemat($aa)
+set 2 8 $ee 0
+set 3 7 $ee 0
+set 4 6 $ee 0
+set 5 8 $ae 0
+set 6 6 $ae 0
+E local slot {1} type {2} ({3})
+A {5}
+H Local slot {1} was established as `{4}` ({3}), not `{6}`. Cast the value with `Cast {3}` or store it in a fresh local slot.
+F node $c = Cast {3} a=$val b=0\nnode $s = LocalSet {3} a={1} b=$c
+
+@ScopedValueEscaped RUL-E037
+sf 1 input_node
+E SSA operand defined in current or enclosing visible scope
+A sealed inner-scope operand #{1}
+H Operand #{1} is sealed inside a closed inner block/branch. Save it into a typed local (`LocalSet`) before `End`, or return it as the block result via `block_sig`.
+F node $save = LocalSet i64x1 a=0 b=$inner\nnode $end = End i64x1 a=0 b=0\nnode $out = LocalGet i64x1 a=0 b=0
+
+@InvalidControlFlow RUL-E038
+sr 1
+| $isc = Call vf::dg_rhas(@"Call argument count does not match")
+| $isc1 = CmpEq $isc 1
+| If $isc1
+|   $op = RegionLoad i64x1 2 G_DOP
+|   $node = RegionLoad i64x1 2 G_DNODE
+|   $hf = CmpLt -1 $op
+|   local %callee = 0
+|   If $hf
+|     $ina = Call vf::dg_nw($node, 8)
+|     %callee = Add $ina 0
+|   End
+|   $sig = Call vf::dg_sig(%callee)
+|   $hs = CmpLt -1 $sig
+|   If $hs
+|     $ar = Call vf::p_lo($sig)
+|     $rw = Call vf::p_wit($sig)
+|     $rz = CmpEq $rw 0
+|     local %ret = 1
+|     %ret = Add $rw 0
+|     If $rz
+|       %ret = Add E_I64 0
+|     End
+|     $ar1 = Sub $ar 1
+set 2 0 %callee 0
+set 3 0 $ar 0
+set 4 14 $sig 0
+set 5 7 %ret 0
+set 6 0 $ar1 0
+E {3} argument(s) ({4})
+A mismatched Call / CallArg argument count
+|     $big = CmpLt 2 $ar
+|     If $big
+H Function #{2} expects {3} arguments ({4}). Pass args 0..1 on `Call` (`b=$arg0 c=$arg1`) and prepend `CallArg` immediately before `Call` for args 2..{6}.
+|     Else
+|       $a0 = CmpEq $ar 0
+|       If $a0
+set 4 2 @"none"
+|       End
+H Function #{2} expects {3} argument(s) ({4}). Pass exact arguments via `Call` (`b=... c=...`, using `none` for unused slots).
+|     End
+|     $f0 = CmpEq $ar 0
+|     If $f0
+F node $res = Call {5} a={2} b=none c=none
+|       Return 1
+|     End
+|     $f1 = CmpEq $ar 1
+|     If $f1
+F node $res = Call {5} a={2} b=$arg0 c=none
+|       Return 1
+|     End
+|     $f2 = CmpEq $ar 2
+|     If $f2
+F node $res = Call {5} a={2} b=$arg0 c=$arg1
+|       Return 1
+|     End
+|     $f3 = CmpEq $ar 3
+|     If $f3
+F node $ca = CallArg i64x1 a=$arg2 b=none\nnode $res = Call {5} a={2} b=$arg0 c=$arg1
+|       Return 1
+|     End
+F node $ca = CallArg i64x1 a=$arg2 b=$arg3\nnode $res = Call {5} a={2} b=$arg0 c=$arg1
+|     Return 1
+|   End
+| End
+| $ca = Call vf::dg_rhas(@"CallArg")
+| $ca1 = CmpEq $ca 1
+| If $ca1
+E CallArg immediately preceding matching Call (3-4 args) or FfiCall (4-6 args with proof=1)
+A {1}
+H Fix `CallArg` placement/arity ({1}). Place `CallArg i64x1 a=$arg2 b=$arg3` directly before a 3-4 arg `Call`, or `CallArg i64x1 proof=1 a=$arg3 b=$arg4 c=$arg5` directly before a 4-6 arg `FfiCall`.
+F node $ca = CallArg i64x1 a=$arg2 b=none\nnode $res = Call i64x1 a=0 b=$arg0 c=$arg1
+|   Return 1
+| End
+| $ew = Call vf::dg_rhas(@"End without matching")
+| $uc = Call vf::dg_rhas(@"unclosed")
+| $eu = BitOr $ew $uc
+| $eu1 = CmpEq $eu 1
+| If $eu1
+E balanced Block/Loop/If/Func ... End nesting
+A {1}
+H Balance structured control-flow blocks ({1}): every `Func`, `Block`, `Loop`, and `If` must close with exactly one matching `End`.
+F node $end = End i64x1 a=0 b=0
+|   Return 1
+| End
+| $el = Call vf::dg_rhas(@"Else")
+| $el1 = CmpEq $el 1
+| If $el1
+E single Else directly inside an open If block
+A {1}
+H Ensure `Else` appears at most once inside an open `If` block ({1}).
+F node $if = If i64x1 a=$cond b=0\nnode $el = Else i64x1 a=0 b=0\nnode $en = End i64x1 a=0 b=0
+|   Return 1
+| End
+| $ef = Call vf::dg_rhas(@"entry function")
+| $lf = Call vf::dg_rhas(@"last function")
+| $elf = BitOr $ef $lf
+| $elf1 = CmpEq $elf 1
+| If $elf1
+E 0-arity non-void entry Func (or verify as library with --module)
+A {1}
+H Executable verification requires a 0-arity entry function ({1}). If this is a linkable library module, verify with `rul check --module` or MCP `mode="module"`.
+F rul check --module lib.rul
+|   Return 1
+| End
+E valid structured control-flow frame and operands
+A {1}
+H Fix structured control-flow violation: {1}.
+F node $end = End i64x1 a=$val b=1
+
+@InvalidRegionDecl RUL-E039
+sf 1 slot
+sr 2
+sp 3
+E valid region_decl for slot {1} (0..64, lo <= hi, witness=<elem>:<role>)
+A slot {1}: {2}
+H Fix `region_decl` for slot {1}: {2}.
+F proof {3} rule=region_decl target={1} lo=0 hi=1024 witness=u8:plain
+
+@UnknownRegion RUL-E040
+st 1
+sp 2
+E declared region slot {1}
+A undeclared region slot {1}
+H Declare region slot {1} with a `region_decl` proof entry before accessing it.
+F proof {2} rule=region_decl target={1} lo=0 hi=1024 witness=u8:plain
+
+@InvalidFuncSig RUL-E041
+sf 1 func_id
+sr 2
+sp 3
+fid 1 65535
+E valid dense func_sig for func #{1}
+A func #{1}: {2}
+H Fix `func_sig` declaration for function #{1}: {2}.
+F proof {3} rule=func_sig target={1} lo=0 hi=0 witness=i64
+
+@UnknownFunction RUL-E042
+st 1
+sp 2
+E declared func_sig for func #{1}
+A undeclared func #{1}
+H Declare function #{1} with a `func_sig` proof entry and define `node $f{1} = Func ... a={1} b=0` (or `import func <name> {1}`).
+F proof {2} rule=func_sig target={1} lo=0 hi=0 witness=i64
+
+@FunctionTooLarge RUL-E043
+sf 1 func_id
+sf 2 node_count
+sp 3
+fid 1 65535
+| $f = Call vf::dg_sv(1)
+| local %f1 = 0
+| %f1 = Add $f 1
+| $sat = CmpLt 65534 $f
+| If $sat
+|   %f1 = Add $f 0
+| End
+set 4 0 %f1 0
+E function node count <= 65535 (MAX_FUNC_NODES)
+A func #{1} has {2} nodes
+H Function #{1} has {2} nodes, exceeding MAX_FUNC_NODES (65,535). Split it into helper functions.
+F proof {3} rule=func_sig target={4} lo=0 hi=0 witness=i64
+
+@MutationUnderLiveLease RUL-E044
+sf 1 slot
+| $s = Call vf::dg_sv(1)
+set 2 4 $s 0
+set 3 13 $s 0
+E {2} in Owned state
+A {2} in Leased state
+H Cannot mutate or re-lease {2} while a read lease (`RegionLease`) is live. Insert `RegionEndLease` for slot {1} before mutating.
+F node $end_lease_{1} = RegionEndLease {3} a={1} b=0
+
+@UseOfMovedRegion RUL-E045
+sf 1 slot
+| $s = Call vf::dg_sv(1)
+set 2 4 $s 0
+set 3 13 $s 0
+E {2} in Owned or Leased state
+A {2} in Moved state
+H Cannot access {2} after it was dropped or moved. Re-allocate it with `RegionNew` on slot {1} before use (or remove the premature `RegionDrop`/`RegionMove`).
+F node $reinit_{1} = RegionNew {3} a={1} b=$len
+
+@RegionOutsideFootprint RUL-E046
+sf 1 slot
+sp 2
+| $f = RegionLoad i64x1 2 G_DFID
+| $fp = CmpLt -1 $f
+| $fpi = Cast $fp
+| $f0 = Mul $f $fpi
+set 3 0 $f0 0
+E region slot {1} declared in func #{3} footprint (func_region_effect)
+A slot {1} missing from func #{3} footprint
+H Function #{3} accesses region slot {1} outside its declared footprint. Add `proof {2} rule=func_region_effect func={3} slot={1} pre=owned post=owned` (or `pre=leased post=leased` for read-only access).
+F proof {2} rule=func_region_effect func={3} slot={1} pre=owned post=owned
+
+@CalleeFootprintExceedsCaller RUL-E047
+sf 1 callee_func_id
+sf 2 extra_mask
+| $m = Call vf::dg_sv(2)
+| $f = RegionLoad i64x1 2 G_DFID
+| $fp = CmpLt -1 $f
+| $fpi = Cast $fp
+| $f0 = Mul $f $fpi
+set 3 0 $f0 0
+set 4 10 $m 0
+set 5 3 $m 0
+E caller func #{3} footprint containing callee #{1} slots {4}
+A missing slots {4} (mask {5})
+H Caller func #{3} must declare every region slot in callee func #{1}'s footprint (`func_region_effect` for slot(s) {4}).
+| _ = Call vf::putc(30)
+| _ = Call vf::dg_cfefix($f0, $m)
+
+@RegionTypestateMismatch RUL-E048
+| _ = Call vf::dg_ts(0)
+
+@LoopTypestateInvariantViolation RUL-E049
+| _ = Call vf::dg_ts(1)
+
+@InvalidRegionEffect RUL-E050
+sf 1 func_id
+sr 2
+sp 3
+fid 1 65535
+E valid func_region_effect for func #{1}
+A func #{1}: {2}
+H Fix `proof K rule=func_region_effect` for function #{1}: {2}. Use `slot=none` for an empty footprint or declare each accessed slot once with valid `pre`/`post` (`owned|leased|moved`).
+F proof {3} rule=func_region_effect func={1} slot=0 pre=owned post=owned
+
+@InvalidConstDataTable RUL-E051
+sr 1
+E valid data seg / br_table / call_table declaration
+A {1}
+H Fix constant-data or dispatch table metadata: {1}.
+F data seg 0 "hello"
+
+@UnknownConstDataSeg RUL-E052
+st 1
+E declared data seg {1}
+A undeclared data seg {1}
+H Declare `data seg {1} "..."` before referencing it in `ConstDataLen`/`ConstDataLoad`.
+F data seg {1} "data"
+
+@UnknownBrTable RUL-E053
+st 1
+E declared br_table {1}
+A undeclared br_table {1}
+H Declare `br_table {1} default=0 targets=0` before using `BrTable b={1}`.
+F br_table {1} default=0 targets=0
+
+@DuplicateBrTableUse RUL-E054
+sf 1 br_table_id
+| $b = Call vf::dg_sv(1)
+| local %b1 = 0
+| %b1 = Add $b 1
+| $sat = CmpLt 65534 $b
+| If $sat
+|   %b1 = Add $b 0
+| End
+set 2 0 %b1 0
+E single BrTable consumer for br_table {1}
+A br_table {1} referenced more than once
+H Each `br_table` ID may be used by only one `BrTable` instruction. Declare a new `br_table` ID for the second dispatch.
+F br_table {2} default=0 targets=0
+
+@UnknownCallTable RUL-E055
+st 1
+E declared call_table {1}
+A undeclared call_table {1}
+H Declare `call_table {1} funcs=0` before using `CallIndirect table={1}`.
+F call_table {1} funcs=0
+
+@UnresolvedImport RUL-E056
+| $ka = Call vf::dg_fld(@"kind: ")
+| $kc = Call vf::dg_b($ka)
+| local %kd = 0
+| $kr = CmpEq $kc 82
+| If $kr
+|   %kd = Add 1 0
+| End
+| $kh = CmpEq $kc 67
+| If $kh
+|   %kd = Add 2 0
+| End
+| _ = Call vf::dg_skind(1, %kd)
+sf 2 local_id
+| $na = Call vf::dg_fld(@"name: \"")
+| $dl = RegionLoad i64x1 2 G_DL
+| $nb = Sub $dl 3
+set 3 1 $na $nb
+E resolved {1} symbol '{3}' (or module-mode verification)
+A unresolved import {1} {3} {2}
+H Symbol `{3}` (`import {1} {3} {2}`) is an unresolved module import. Verify as a library with `rul check --module <file>` (or MCP `mode="module"`), or link it against an exporting module with `rul link`.
+F rul check --module <file.rul>  # or link with: export {1} {3} 0
+
+@InvalidLinkMetadata RUL-E057
+sr 1
+| $de = Call vf::dg_rhas(@"duplicate export")
+| $de1 = CmpEq $de 1
+| If $de1
+|   $j = Call vf::dg_dup()
+|   $hj = CmpLt -1 $j
+|   If $hj
+|     $i = RegionLoad i64x1 2 G_DT
+|     $kd = Call vf::lk_get($j, 1)
+|     _ = Call vf::dg_skind(2, $kd)
+|     $nm = Call vf::lk_get($j, 3)
+|     $no = ShrU $nm 8
+|     $nl = BitAnd $nm 255
+|     $fi = Call vf::lk_get($i, 2)
+|     $si = Call vf::lk_get($j, 2)
+set 3 5 $no $nl
+set 4 0 $fi 0
+set 5 0 $si 0
+E unique export symbol names within module
+A duplicate export {2} '{3}' (local IDs {4} and {5})
+H Export symbol `{3}` is declared multiple times in this module (IDs {4} and {5}). Rename or remove the duplicate `export {2} {3} {5}` directive.
+F export {2} {3}_2 {5}
+|     Return 1
+|   End
+E unique export symbol names within module
+A {1}
+H Rename or remove the duplicate `export` directive so every exported symbol name in the module is unique.
+F export func unique_symbol_name 1
+|   Return 1
+| End
+E valid export/import module link metadata
+A {1}
+H Fix module `export`/`import` declarations: {1}.
+F export func mod::entry 0
+
+@InvalidChanDecl RUL-E058
+sf 1 slot
+sr 2
+sp 3
+E valid chan_decl for channel slot {1}
+A channel slot {1}: {2}
+H Fix `chan_decl` for channel slot {1}: {2}.
+F proof {3} rule=chan_decl target={1} lo=8 hi=0 witness=scalar:i64
+
+@UnknownChannel RUL-E059
+st 1
+sp 2
+E declared channel slot {1}
+A undeclared channel slot {1}
+H Declare channel slot {1} with a `chan_decl` proof entry before channel ops.
+F proof {2} rule=chan_decl target={1} lo=8 hi=0 witness=scalar:i64
+
+@InvalidFfiMetadata RUL-E060
+sr 1
+E valid Section 5c FFI import table
+A {1}
+H Fix FFI import declarations: {1}.
+F ffi 0 lib="libc.so.6" sym="getpid" params=none ret=i64
+
+@UnknownFfiImport RUL-E061
+st 1
+E declared ffi import id {1}
+A undeclared ffi import id {1}
+H Declare `ffi {1} lib="..." sym="..." params=... ret=...` in the header before invoking `FfiCall a={1}`.
+F ffi {1} lib="libc.so.6" sym="getpid" params=none ret=i64
+
+@InvalidFfiUse RUL-E062
+sr 1
+| $op = RegionLoad i64x1 2 G_DOP
+| $node = RegionLoad i64x1 2 G_DNODE
+| $hf = CmpLt -1 $op
+| $md = Call vf::dg_rhas(@"FfiBuf mode does not match")
+| $md1 = CmpEq $md 1
+| If $md1
+|   If $hf
+|     $mm = Call vf::dg_ffimm($node)
+|     $hm = CmpLt -1 $mm
+|     If $hm
+E FfiBuf mode '{2}' for param #{3} of '{4}'
+A FfiBuf mode '{5}' on region slot {6}
+H Change the `FfiBuf` on region slot {6} from `b={5}` to `b={2}` to match parameter #{3} of FFI import `{4}`.
+F node $buf = FfiBuf i64x1 a={6} b={2} c=$off d=$len
+|       Return 1
+|     End
+|   End
+E matching FfiBuf mode (ptr_ro, ptr_nul, or ptr_mut)
+A {1}
+H Match the `FfiBuf` `b=` mode (`ptr_ro`, `ptr_nul`, or `ptr_mut`) to the declared `ffi` parameter kind.
+F node $buf = FfiBuf i64x1 a=0 b=ptr_ro c=$off d=$len
+|   Return 1
+| End
+| $ac = Call vf::dg_rhas(@"FfiCall argument count")
+| $ac1 = CmpEq $ac 1
+| $acf = MaskAnd $ac1 $hf
+| If $acf
+|   $ina = Call vf::dg_nw($node, 8)
+|   $fi = BitAnd $ina 65535
+|   $imp = Call vf::dg_ffimp($fi)
+|   $hi = CmpEq $imp 1
+|   If $hi
+|     $ar = Call vf::dg_ffw($fi, 0)
+|     $rt = Call vf::dg_ffw($fi, 1)
+|     $so = Call vf::dg_ffw($fi, 10)
+|     $sl = Call vf::dg_ffw($fi, 11)
+set 2 0 $ar 0
+set 3 15 $fi 0
+set 4 5 $so $sl
+set 5 0 $fi 0
+set 6 2 @"i64x1"
+|     $rf = CmpEq $rt 2
+|     If $rf
+set 6 2 @"f64x1"
+|     End
+E {2} argument(s) ({3}) for FFI '{4}'
+A mismatched FfiCall argument count
+|     $a0 = CmpEq $ar 0
+|     If $a0
+set 3 2 @"none"
+|     End
+H FFI import #{5} (`{4}`) expects {2} argument(s) ({3}). Provide args 0..2 on `FfiCall` (`b=... c=... d=...`) and use `CallArg proof=1` for args 3..5.
+|     If $a0
+F node $r = FfiCall {6} a={5} b=none c=none d=none
+|       Return 1
+|     End
+|     $f1 = CmpEq $ar 1
+|     If $f1
+F node $r = FfiCall {6} a={5} b=$a0 c=none d=none
+|       Return 1
+|     End
+|     $f2 = CmpEq $ar 2
+|     If $f2
+F node $r = FfiCall {6} a={5} b=$a0 c=$a1 d=none
+|       Return 1
+|     End
+|     $f3 = CmpEq $ar 3
+|     If $f3
+F node $r = FfiCall {6} a={5} b=$a0 c=$a1 d=$a2
+|       Return 1
+|     End
+F node $ca = CallArg i64x1 proof=1 a=$a3 b=none c=none\nnode $r = FfiCall {6} a={5} b=$a0 c=$a1 d=$a2
+|     Return 1
+|   End
+| End
+| $pm = Call vf::dg_rhas(@"PtrMut cannot target a read-only Input region")
+| $pm1 = CmpEq $pm 1
+| If $pm1
+|   local %slot = 0
+|   If $hf
+|     $ina2 = Call vf::dg_nw($node, 8)
+|     %slot = BitAnd $ina2 65535
+|   End
+set 2 0 %slot 0
+E mutable (plain or output) region for ptr_mut, or ptr_ro/ptr_nul for input region
+A FfiBuf ptr_mut targeting Input region slot {2}
+H Region slot {2} has role `input` (read-only). Use `b=ptr_ro` / `b=ptr_nul`, or target a `plain`/`output` region for `ptr_mut`.
+F node $buf = FfiBuf i64x1 a={2} b=ptr_ro c=$off d=$len
+|   Return 1
+| End
+| $sc = Call vf::dg_rhas(@"scalar value cannot be passed to a pointer FFI parameter")
+| $sc1 = CmpEq $sc 1
+| If $sc1
+E FfiBuf slice descriptor for pointer FFI parameter
+A scalar operand
+H Construct a bounded `FfiBuf` slice descriptor from a declared region and pass that node to the pointer parameter of `FfiCall`.
+F node $buf = FfiBuf i64x1 a=0 b=ptr_ro c=$off d=$len
+|   Return 1
+| End
+| $iv = Call vf::dg_rhas(@"invalidated")
+| $lb = Call vf::dg_rhas(@"Loop boundary")
+| $il = BitOr $iv $lb
+| $il1 = CmpEq $il 1
+| If $il1
+E fresh FfiBuf created in the same loop/epoch immediately before FfiCall
+A {1}
+H Recreate `FfiBuf` directly before `FfiCall` with no intervening region mutations, typestate transitions, or loop boundaries ({1}).
+F node $buf = FfiBuf i64x1 a=0 b=ptr_ro c=$off d=$len\nnode $r = FfiCall i64x1 a=0 b=$buf c=none d=none
+|   Return 1
+| End
+E valid FfiBuf / FfiCall operand and mode
+A {1}
+H Fix FFI usage violation: {1}.
+F node $buf = FfiBuf i64x1 a=0 b=ptr_ro c=$off d=$len
+
+@FfiAliasingViolation RUL-E063
+sf 1 slot
+sp 2
+| $s = Call vf::dg_sv(1)
+| local %s1 = 0
+| %s1 = Add $s 1
+| $sat = CmpLt 65534 $s
+| If $sat
+|   %s1 = Add $s 0
+| End
+set 3 0 %s1 0
+E no aliasing ptr_mut slice with another pointer arg on region slot {1}
+A aliased FFI pointer arguments on region slot {1}
+H Region slot {1} is passed as `ptr_mut` alongside another pointer argument to the same slot in one `FfiCall`. Copy into a separate region slot or use read-only `ptr_ro` slices.
+F proof {2} rule=region_decl target={3} lo=0 hi=1024 witness=u8:plain
+
+@FfiInTaskWorker RUL-E064
+sf 1 func_id
+fid 1 65535
+E TaskSpawn worker func #{1} reaching only worker_safe=true FfiCall imports
+A func #{1} reaches a main-thread-only FfiCall
+H Worker function #{1} spawned via `TaskSpawn` may not directly or transitively execute a main-thread-only `FfiCall`. Either mark the audited thread-safe foreign function `worker_safe=true` on its `ffi` directive (Section 5c `RLFF` v2), or execute the call on the main task over a channel.
+F ffi 0 lib="libsqlite3.so.0" sym="sqlite3_step" params=i64 ret=i64 worker_safe=true
+
+@InvalidExportMetadata RUL-E090
+sr 1
+E valid Section 5d c_export matching FuncSig, Plain CallerBuf regions, and FuncRegionEffect
+A {1}
+H Invalid Section 5d c_export contract ({1}). Ensure every `c_export` targets a local `Func`, matches `func_sig` scalar/return types, binds pairwise-distinct `Plain` `u8`/`i64`/`f64` regions with `pre=leased post=leased` for `buf_ro` and `pre=owned post=owned` for `buf_mut`, and touches no `Input`/`Output` regions.
+F c_export 0 func=0 sym="rul_compute" params=buf_ro(0),buf_mut(1),i64 ret=i64
+
+@InvalidFuncProofBase RUL-E093
+sf 1 func_id
+sr 2
+sp 3
+fid 1 65535
+E unique valid func_proof_base for local func #{1} with 1 <= window_len <= 255, witness=0, and proof_base + window_len <= proof_count
+A func #{1}: {2}
+H Invalid `func_proof_base` entry for func #{1} ({2}). Ensure the program uses `FuncSig`, targets a locally defined `func_id` at most once, sets `witness=0`, sets `hi` (`window_len`) in `1..=255`, and keeps `lo + hi <= total_proofs`.
+F proof {3} rule=func_proof_base func={1} lo=0 hi=1 witness=0

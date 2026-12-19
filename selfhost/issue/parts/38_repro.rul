@@ -1,0 +1,482 @@
+# ---------------------------------------------------------------- the reproducer (load_and_triage_reproducer)
+# The port has no assembler, loader or decompiler of its own: it runs the Rul driver `rul` that
+# sits next to this program (the directory of /proc/self/exe), without a shell, as it runs git:
+#   rul_source: T/s.rul holds the text; `rul inspect T/s.rul` prints `Hash=0x<16 hex>` when the
+#     text assembles (compute_graph_hash); when it does not, there is no graph hash.
+#   rl_path: `rul decompile PATH` gives program_to_rul (its size is checked against 32768 bytes)
+#     and `rul inspect PATH` the graph hash. When the load fails, `Error: format error: M` is a
+#     malformed image (its RUL-E code comes from `rul check --json PATH`); any other error text
+#     is a load failure.
+# Words: 2368/2369 the driver path (heap), 2371/2372 the driver's stderr line.
+# For rul-lang/rul with a category that needs a verified program the program is verified too
+# (39_triage.rul).
+
+# self_rul(): words 2368/2369 = <directory of this program>/rul and 2378/2379 = .../asm; returns
+# 1, or 0 when the directory is unknown
+Func rl::self_rul
+local %k = 0
+local %slash = 1
+$have = RegionLoad i64x1 2 2369
+$set = CmpLt 0 $have
+If $set
+  Return 1
+End
+RegionStore i64x1 2 2221 0
+_ = Call rl::p_const(K_PROC_EXE.off, K_PROC_EXE.len)
+$pn = RegionLoad i64x1 2 2221
+_ = Call rl::p_byte(0)
+$st = RegionLoad i64x1 2 2
+$top = Add $st 4096
+$over = CmpLt HEAP_CAP $top
+If $over
+  Return 0
+End
+$cap = Add 4096 0
+$ln = Add $pn 1
+$po = Add PATHO 0
+$q = FfiBuf i64x1 a=0 b=ptr_mut c=$st d=$cap
+_ = RegionLease u8x1 3
+$p = FfiBuf i64x1 a=3 b=ptr_nul c=$po d=$ln
+$r = FfiCall i64x1 a=20 b=$p c=$q d=$cap
+_ = RegionEndLease u8x1 3
+$bad = CmpLt $r 1
+If $bad
+  Return 0
+End
+$full = CmpLt 4095 $r
+If $full
+  Return 0
+End
+%slash = -1
+%k = 0
+Block
+Loop
+$more = CmpLt %k $r
+$stop = MaskNot $more
+BrIf $stop 1
+$a = Add $st %k
+$b = RegionLoad u8x1 0 $a
+$bi = Cast $b
+$isl = CmpEq $bi 47
+If $isl
+  %slash = Add %k 0
+End
+%k = Add %k 1
+Br 0
+End
+End
+$nos = CmpLt %slash 0
+If $nos
+  Return 0
+End
+$hp = Add $st %slash
+RegionStore i64x1 2 2 $hp
+_ = Call rl::app_const(K_RUL_EXE.off, K_RUL_EXE.len)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $st
+RegionStore i64x1 2 2368 $st
+RegionStore i64x1 2 2369 $l
+$as = Call rl::app_heap($st, %slash)
+_ = Call rl::app_const(K_ASM_EXE.off, K_ASM_EXE.len)
+$ae = RegionLoad i64x1 2 2
+$al = Sub $ae $as
+RegionStore i64x1 2 2378 $as
+RegionStore i64x1 2 2379 $al
+End 1
+
+# drv_start(koff, klen): begin a run of the driver with the subcommand constant (cwd: the current one)
+Func rl::drv_start
+local %ko = 0
+local %kl = 1
+_ = Call rl::pr_begin(0, -1)
+$o = RegionLoad i64x1 2 2368
+$l = RegionLoad i64x1 2 2369
+_ = Call rl::pr_prog_h($o, $l)
+_ = Call rl::pr_arg(%ko, %kl, 0, 0)
+End 0
+
+# drv_check(): after pr_exec, a driver that could not start is something the port cannot do
+Func rl::drv_check
+$st = RegionLoad i64x1 2 2222
+$sf = CmpEq $st -1
+If $sf
+  _ = Call rl::emit_unsupported(7)
+End
+End 0
+
+# find_c(off, len, koff, klen): the first position of constant [koff, koff+klen) in heap[off,
+# off+len), or -1
+Func rl::find_c
+local %off = 0
+local %len = 1
+local %ko = 2
+local %kl = 3
+local %i = 4
+local %r = 5
+%r = -1
+%i = 0
+Block
+Loop
+$last = Sub %len %kl
+$more = CmpLt %i $last
+$eq = CmpEq %i $last
+$go = MaskOr $more $eq
+$stop = MaskNot $go
+BrIf $stop 1
+$at = Add %off %i
+$m = Call rl::eq_hc($at, %kl, %ko, %kl)
+$mm = CmpEq $m 1
+If $mm
+  %r = Add %i 0
+  %i = Add %len 1
+End
+%i = Add %i 1
+Br 0
+End
+End
+$rv = Add %r 0
+End $rv
+
+# get_hash(): `Hash=0x<16 hex>` in the driver's stdout into words 2363 (1 when found) and 2364
+Func rl::get_hash
+local %v = 0
+local %k = 1
+local %d = 2
+$st = RegionLoad i64x1 2 2222
+$ok = CmpEq $st 0
+$nok = MaskNot $ok
+If $nok
+  Return 0
+End
+$oo = RegionLoad i64x1 2 2223
+$ol = RegionLoad i64x1 2 2224
+$at = Call rl::find_c($oo, $ol, K_HASHEQ.off, K_HASHEQ.len)
+$none = CmpLt $at 0
+If $none
+  Return 0
+End
+$s0 = Add $oo $at
+$s = Add $s0 K_HASHEQ.len
+$e0 = Add $at K_HASHEQ.len
+$e = Add $e0 16
+$short = CmpLt $ol $e
+If $short
+  Return 0
+End
+%v = 0
+%k = 0
+Block
+Loop
+$more = CmpLt %k 16
+$stop = MaskNot $more
+BrIf $stop 1
+$a = Add $s %k
+$b = RegionLoad u8x1 0 $a
+$bi = Cast $b
+%d = Sub $bi 48
+$af = CmpLt 96 $bi
+If $af
+  %d = Sub $bi 87
+End
+$v16 = Shl %v 4
+%v = BitOr $v16 %d
+%k = Add %k 1
+Br 0
+End
+End
+RegionStore i64x1 2 2363 1
+RegionStore i64x1 2 2364 %v
+End 0
+
+# err_line(): the first line of the driver's stderr without `Error: ` into words 2371/2372
+Func rl::err_line
+local %n = 0
+local %i = 1
+$eo = RegionLoad i64x1 2 2225
+$el = RegionLoad i64x1 2 2226
+%n = Add $el 0
+%i = 0
+Block
+Loop
+$more = CmpLt %i $el
+$stop = MaskNot $more
+BrIf $stop 1
+$a = Add $eo %i
+$b = RegionLoad u8x1 0 $a
+$bi = Cast $b
+$nl = CmpEq $bi 10
+If $nl
+  %n = Add %i 0
+  %i = Add $el 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+$pf = Call rl::eq_hc($eo, K_ERRP.len, K_ERRP.off, K_ERRP.len)
+$pfm = CmpEq $pf 1
+$long = CmpLt K_ERRP.len %n
+$ok = MaskAnd $pfm $long
+$s = Add $eo 0
+$l = Add %n 0
+If $ok
+  $s2 = Add $eo K_ERRP.len
+  $l2 = Sub %n K_ERRP.len
+  RegionStore i64x1 2 2371 $s2
+  RegionStore i64x1 2 2372 $l2
+  Return 0
+End
+RegionStore i64x1 2 2371 $s
+RegionStore i64x1 2 2372 $l
+End 0
+
+# rl_load_err(need): the INVALID_REQUEST error for an rl_path the driver could not load (stderr line
+# in words 2371/2372); with need 1 a format error is REJECTED_UNVERIFIED_PROGRAM with the format
+# diagnostic. Returns 1.
+Func rl::rl_load_err
+local %need = 0
+local %co = 1
+local %cl = 2
+local %s = 3
+local %dpo = 4
+local %dpl = 5
+$po = RegionLoad i64x1 2 36
+$pl = RegionLoad i64x1 2 37
+$lo = RegionLoad i64x1 2 2371
+$ll = RegionLoad i64x1 2 2372
+$fe = Call rl::eq_hc($lo, K_FMTERR.len, K_FMTERR.off, K_FMTERR.len)
+$fem = CmpEq $fe 1
+$fl = CmpLt K_FMTERR.len $ll
+$isfmt = MaskAnd $fem $fl
+If $isfmt
+  $nd = CmpEq %need 1
+  If $nd
+    $ck = Call rl::chk(0, 2)
+    $ckz = CmpEq $ck 0
+    If $ckz
+      _ = Call rl::emit_unsupported(2)
+    End
+    Return 1
+  End
+  # the RUL-E code of the format error from `rul check --json PATH`
+  _ = Call rl::drv_start(K_CHECK.off, K_CHECK.len)
+  _ = Call rl::pr_arg(K_JSONF.off, K_JSONF.len, 0, 0)
+  _ = Call rl::drv_path($po, $pl)
+  _ = Call rl::pr_exec()
+  _ = Call rl::drv_check()
+  $jo = RegionLoad i64x1 2 2223
+  $jl = RegionLoad i64x1 2 2224
+  $at = Call rl::find_c($jo, $jl, K_CODEQ.off, K_CODEQ.len)
+  $none = CmpLt $at 0
+  If $none
+    _ = Call rl::emit_unsupported(7)
+  End
+  $c0 = Add $jo $at
+  %co = Add $c0 K_CODEQ.len
+  $rest0 = Add $at K_CODEQ.len
+  $rest = Sub $jl $rest0
+  $q = Call rl::find_c(%co, $rest, K_DQ.off, K_DQ.len)
+  $nq = CmpLt $q 0
+  If $nq
+    _ = Call rl::emit_unsupported(7)
+  End
+  %cl = Add $q 0
+  $kind = RegionLoad i64x1 2 2400
+  $khex = CmpEq $kind 2
+  If $khex
+    $sh = Call rl::app_const(K_MALH_A.off, K_MALH_A.len)
+    %s = Add $sh 0
+  Else
+    %dpo = Add $po 0
+    %dpl = Add $pl 0
+    $kdis = CmpEq $kind 1
+    If $kdis
+      $dpo1 = RegionLoad i64x1 2 2401
+      %dpo = Add $dpo1 0
+      $dpl1 = RegionLoad i64x1 2 2402
+      %dpl = Add $dpl1 0
+    End
+    _ = Call rl::redact_text(%dpo, %dpl)
+    $ro = RegionLoad i64x1 2 120
+    $rl = RegionLoad i64x1 2 121
+    $sm = Call rl::app_const(K_MAL_A.off, K_MAL_A.len)
+    %s = Add $sm 0
+    _ = Call rl::app_heap($ro, $rl)
+    _ = Call rl::app_const(K_MAL_B.off, K_MAL_B.len)
+  End
+  _ = Call rl::app_heap(%co, %cl)
+  _ = Call rl::app_const(K_MAL_C.off, K_MAL_C.len)
+  $mo = Add $lo K_FMTERR.len
+  $ml = Sub $ll K_FMTERR.len
+  _ = Call rl::app_heap($mo, $ml)
+  $e = RegionLoad i64x1 2 2
+  $l = Sub $e %s
+  _ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, %s, $l)
+  Return 1
+End
+# the bytes of rl_hex are there, so any load error is a format error
+$kind2 = RegionLoad i64x1 2 2400
+$khex2 = CmpEq $kind2 2
+If $khex2
+  _ = Call rl::emit_unsupported(7)
+End
+_ = Call rl::redact_text($lo, $ll)
+$ro2 = RegionLoad i64x1 2 120
+$rl2 = RegionLoad i64x1 2 121
+$s2 = Call rl::app_const(K_LOAD_A.off, K_LOAD_A.len)
+_ = Call rl::app_heap($ro2, $rl2)
+$e2 = RegionLoad i64x1 2 2
+$l2 = Sub $e2 $s2
+_ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $s2, $l2)
+End 1
+
+# repro(): load the --file reproducer (rul text and graph hash); for rul-lang/rul with a category
+# that needs a verified program, verify it first (39_triage.rul). Returns 0 ok, 1 error recorded.
+Func rl::repro
+local %need = 0
+local %s = 1
+$mode = RegionLoad i64x1 2 2360
+$m0 = CmpEq $mode 0
+If $m0
+  Return 0
+End
+# --mcp-stdin: an rl_path the server could not read, or an rl_hex that does not decode
+$dxl = RegionLoad i64x1 2 2404
+$dhx = CmpLt -1 $dxl
+If $dhx
+  $dxo = RegionLoad i64x1 2 2403
+  $dxs = Call rl::app_heap($dxo, $dxl)
+  _ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $dxs, $dxl)
+  Return 1
+End
+$dms = CmpEq $mode 1
+If $dms
+  $dsl = RegionLoad i64x1 2 2362
+  $dsbig = CmpLt 32768 $dsl
+  If $dsbig
+    $ds0 = Call rl::app_const(K_SRC_BIG.off, K_SRC_BIG.len)
+    _ = Call rl::app_dec($dsl)
+    _ = Call rl::app_const(K_M_BYTES.off, K_M_BYTES.len)
+    $de0 = RegionLoad i64x1 2 2
+    $dl0 = Sub $de0 $ds0
+    _ = Call rl::err_set(K_S_INVALID.off, K_S_INVALID.len, $ds0, $dl0)
+    Return 1
+  End
+End
+%need = Call rl::need_up()
+$nd = CmpEq %need 1
+$sr = Call rl::self_rul()
+$nsr = CmpEq $sr 0
+If $nsr
+  _ = Call rl::emit_unsupported(7)
+End
+$m1 = CmpEq $mode 1
+If $m1
+  _ = Call rl::t_name()
+  $to2 = RegionLoad i64x1 2 2227
+  $tl2 = RegionLoad i64x1 2 2228
+  $ps = Call rl::app_heap($to2, $tl2)
+  _ = Call rl::app_const(K_SRUL.off, K_SRUL.len)
+  $pe = RegionLoad i64x1 2 2
+  $psl = Sub $pe $ps
+  _ = Call rl::drv_start(K_INSPECT.off, K_INSPECT.len)
+  $xo = RegionLoad i64x1 2 2361
+  $xl = RegionLoad i64x1 2 2362
+  _ = Call rl::pr_wfile(115, $xo, $xl)
+  _ = Call rl::pr_arg(0, 0, $ps, $psl)
+  _ = Call rl::pr_exec()
+  _ = Call rl::drv_check()
+  _ = Call rl::get_hash()
+  If $nd
+    $ist = RegionLoad i64x1 2 2222
+    $iok = CmpEq $ist 0
+    $inok = MaskNot $iok
+    If $inok
+      # the text does not assemble: the assembler's diagnostic (redacted)
+      $ca = Call rl::chk(0, 1)
+      $caz = CmpEq $ca 0
+      If $caz
+        _ = Call rl::emit_unsupported(2)
+      End
+      Return 1
+    End
+    _ = Call rl::hdr()
+    $ur = Call rl::up_rul()
+    Return $ur
+  End
+  Return 0
+End
+$po = RegionLoad i64x1 2 36
+$pl = RegionLoad i64x1 2 37
+_ = Call rl::drv_start(K_DECOMPILE.off, K_DECOMPILE.len)
+_ = Call rl::drv_path($po, $pl)
+_ = Call rl::pr_exec()
+_ = Call rl::drv_check()
+$st = RegionLoad i64x1 2 2222
+$ok = CmpEq $st 0
+$nok = MaskNot $ok
+If $nok
+  _ = Call rl::err_line()
+  $le = Call rl::rl_load_err(%need)
+  Return $le
+End
+$oo = RegionLoad i64x1 2 2223
+$ol = RegionLoad i64x1 2 2224
+$sz = RegionLoad i64x1 2 2370
+_ = Call rl::drv_start(K_INSPECT.off, K_INSPECT.len)
+_ = Call rl::drv_path($po, $pl)
+_ = Call rl::pr_exec()
+_ = Call rl::drv_check()
+_ = Call rl::get_hash()
+$hh = RegionLoad i64x1 2 2363
+$nh = CmpEq $hh 0
+If $nh
+  _ = Call rl::emit_unsupported(7)
+End
+If $nd
+  _ = Call rl::hdr()
+  $ur2 = Call rl::up_rl($oo, $ol, $sz)
+  $urb = CmpEq $ur2 1
+  If $urb
+    Return 1
+  End
+End
+$big = CmpLt 32768 $sz
+If $big
+  $kind = RegionLoad i64x1 2 2400
+  $khex = CmpEq $kind 2
+  If $khex
+    $sh = Call rl::app_const(K_DEC_AH.off, K_DEC_AH.len)
+    %s = Add $sh 0
+  Else
+    $sp = Call rl::app_const(K_DEC_A.off, K_DEC_A.len)
+    %s = Add $sp 0
+  End
+  _ = Call rl::app_dec($sz)
+  _ = Call rl::app_const(K_DEC_B.off, K_DEC_B.len)
+  $e = RegionLoad i64x1 2 2
+  $l = Sub $e %s
+  _ = Call rl::err_set(K_S_BODY.off, K_S_BODY.len, %s, $l)
+  _ = Call rl::ctx_set(1, 1, 0)
+  Return 1
+End
+RegionStore i64x1 2 2361 $oo
+RegionStore i64x1 2 2362 $ol
+End 0
+
+# repro_text(): words 2365/2366 = redact_rul_reproducer of the rul text (length -1 without --file)
+Func rl::repro_text
+RegionStore i64x1 2 2366 -1
+$mode = RegionLoad i64x1 2 2360
+$m0 = CmpEq $mode 0
+If $m0
+  Return 0
+End
+$xo = RegionLoad i64x1 2 2361
+$xl = RegionLoad i64x1 2 2362
+_ = Call rl::redact_rul($xo, $xl)
+$ro = RegionLoad i64x1 2 120
+$rl = RegionLoad i64x1 2 121
+RegionStore i64x1 2 2365 $ro
+RegionStore i64x1 2 2366 $rl
+End 0

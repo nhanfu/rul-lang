@@ -1,0 +1,669 @@
+# ---------------------------------------------------------------- rul_report_issue (T12)
+#
+# Port of tool_report_issue (src/mcp.rs). The server checks what tool_report_issue checks itself,
+# in its order, each failure answering isError with `{"status":"INVALID_REQUEST","error":"<msg>"}`:
+# action (`preview` or `submit`), target (`auto`, `rul_upstream`, `current_project`), category
+# (missing, then IssueCategory::parse), title, summary, user_confirmed and allow_duplicate
+# (extract_json_bool_field), at most one of rul_source / rul_path / rl_path / rl_hex, and the
+# rul_path read (read_rul_file_bounded with MAX_ISSUE_RUL_SOURCE_BYTES 32768, D-2 confined, then
+# redact_rul_reproducer in report_issue). D-2 adds: a given project_dir must resolve to a directory
+# under the workspace root (PROJECT_DIR_ERROR), and rl_path is read as hp_rl reads it; a read that
+# fails becomes the error `Failed to load 'rl_path': <message>` that report_issue answers when it
+# loads the reproducer, where Rust's load_rl_file would fail. rl_hex is decoded here
+# (decode_hex_bounded, 524288 bytes); a decode error is answered at that same point. The bytes of
+# rl_path or rl_hex go to T/q.rl. Then the request goes to the sibling program `report_issue
+# --mcp-stdin` on stdin (T/i, the format of selfhost/issue/parts/33_mcp.rul), which runs
+# execute_issue_report (gh and git from PATH, the current directory as Rust has it) and prints the
+# JSON line: exit 0 is the outcome (isError false), exit 1 the error (isError true); anything else
+# is unsupported.
+# Words: W12_* (gen.py); the field slots 0..9 at 300 + 2k (offset, length -1 when absent).
+
+#! mcp::t12_e0 0 all
+# t12_e0(): start the INVALID_REQUEST error JSON on the heap (G_OHEAP 1); returns its start
+Func mcp::t12_e0
+RegionStore i64x1 2 G_OHEAP 1
+$st = Call mcp::hstart()
+_ = Call mcp::puts(K12_JE_A.off, K12_JE_A.len)
+End $st
+
+#! mcp::t12_e1 1 all
+# t12_e1(st): end the error JSON started at st, remove T and answer it with isError true; returns 1
+Func mcp::t12_e1
+_ = Call mcp::puts(K12_JE_B.off, K12_JE_B.len)
+RegionStore i64x1 2 G_OHEAP 0
+_ = Call mcp::t_remove()
+$l = Call mcp::hlen(%0)
+_ = Call mcp::emit_text(%0, $l, 1)
+End 1
+
+#! mcp::t12_ec 2 all
+# t12_ec(ko, kl): the error JSON with the data message [ko, ko+kl); returns 1
+Func mcp::t12_ec
+$st = Call mcp::t12_e0()
+_ = Call mcp::puts(%0, %1)
+$r = Call mcp::t12_e1($st)
+End 1
+
+#! mcp::t12_ev 2 all
+# t12_ev(ko, kl): the error JSON `<data A><decoded value G_DS/G_DL><data B>` where data B follows
+# data A directly (the K12_*_A / K12_*_B pairs are laid out one after the other); returns 1
+Func mcp::t12_ev
+$st = Call mcp::t12_e0()
+_ = Call mcp::puts(%0, %1)
+$vo = RegionLoad i64x1 2 G_DS
+$vl = RegionLoad i64x1 2 G_DL
+$ve = Add $vo $vl
+_ = Call mcp::putesc($vo, $ve, 1)
+RegionStore i64x1 2 W_XO $st
+End 0
+
+#! mcp::t12_ex 2 all
+# t12_ex(ko, kl): finish an error started by t12_ev with the data text [ko, ko+kl); returns 1
+Func mcp::t12_ex
+_ = Call mcp::puts(%0, %1)
+$st = RegionLoad i64x1 2 W_XO
+$r = Call mcp::t12_e1($st)
+End 1
+
+#! mcp::t12_miss 2 all
+# t12_miss(ko, kl): `Missing required string argument '<key>'`; returns 1
+Func mcp::t12_miss
+$st = Call mcp::t12_e0()
+_ = Call mcp::puts(K12_MISS_A.off, K12_MISS_A.len)
+_ = Call mcp::puts(%0, %1)
+_ = Call mcp::puts(K12_MISS_B.off, K12_MISS_B.len)
+$r = Call mcp::t12_e1($st)
+End 1
+
+#! mcp::t12_bool 2 all
+# t12_bool(ko, kl): extract_json_bool_field of key [ko, ko+kl): 0 or 1, or -2 after answering the error
+Func mcp::t12_bool
+$as = RegionLoad i64x1 2 W_AS
+$ae = RegionLoad i64x1 2 W_AE
+$b = Call mcp::getboolk($as, $ae, %0, %1)
+$bad = CmpEq $b -2
+If $bad
+  $st = Call mcp::t12_e0()
+  _ = Call mcp::puts(K_BADBOOL_A.off, K_BADBOOL_A.len)
+  _ = Call mcp::puts(%0, %1)
+  _ = Call mcp::puts(K_BADBOOL_B.off, K_BADBOOL_B.len)
+  $r = Call mcp::t12_e1($st)
+  Return -2
+End
+End $b
+
+#! mcp::t12_get 3 all
+# t12_get(ko, kl, k): extract_json_string_field of key [ko, ko+kl) into field slot k (300 + 2k);
+# returns 1 when present
+Func mcp::t12_get
+$as = RegionLoad i64x1 2 W_AS
+$ae = RegionLoad i64x1 2 W_AE
+$k2 = Mul %2 2
+$w = Add $k2 300
+$w1 = Add $w 1
+RegionStore i64x1 2 $w1 -1
+$g = Call mcp::getstr($as, $ae, %0, %1)
+$has = CmpEq $g 1
+If $has
+  $o = RegionLoad i64x1 2 G_DS
+  $l = RegionLoad i64x1 2 G_DL
+  RegionStore i64x1 2 $w $o
+  RegionStore i64x1 2 $w1 $l
+  Return 1
+End
+End 0
+
+#! mcp::t12_put8 1 all
+# t12_put8(v): v as 8 little-endian bytes (putc)
+Func mcp::t12_put8
+local %v = 1
+local %j = 2
+%v = Add %0 0
+%j = 0
+Block
+Loop
+$done = CmpLt 7 %j
+BrIf $done 1
+$b = BitAnd %v 255
+_ = Call mcp::putc($b)
+%v = ShrU %v 8
+%j = Add %j 1
+Br 0
+End
+End
+End 0
+
+#! mcp::t12_slot 2 all
+# t12_slot(o, l): one request slot: the length (l -1: absent) and the heap bytes [o, o+l)
+Func mcp::t12_slot
+_ = Call mcp::t12_put8(%1)
+$has = CmpLt -1 %1
+If $has
+  _ = Call mcp::hcopy(%0, %1)
+End
+End 0
+
+#! mcp::t12_rlerr 0 all
+# t12_rlerr(): an hp_rl message (W_XO/W_XL, `RL_LOAD_ERROR (<path>): <inner>` or `RL_LOAD_ERROR:
+# <inner>`) becomes `Failed to load 'rl_path': <redact_sensitive_text of inner>`, as Rust answers
+# a load_rl_file error other than a format error
+Func mcp::t12_rlerr
+local %skip = 0
+$xo = RegionLoad i64x1 2 W_XO
+$xl = RegionLoad i64x1 2 W_XL
+%skip = Add K_RLLE.len 2
+$at = Add $xo K_RLLE.len
+$b = Call mcp::hb($at)
+$sp = CmpEq $b 32
+If $sp
+  $dpl = RegionLoad i64x1 2 W_DPL
+  $s1 = Add K_RLLE.len 5
+  %skip = Add $s1 $dpl
+End
+$io = Add $xo %skip
+$il = Sub $xl %skip
+_ = Call mcp::rx_redact_text($io, $il)
+$ro = RegionLoad i64x1 2 120
+$rl = RegionLoad i64x1 2 121
+$st = Call mcp::hstart()
+_ = Call mcp::hb_c(K12_LOAD.off, K12_LOAD.len)
+_ = Call mcp::hcopy($ro, $rl)
+$l = Call mcp::hlen($st)
+RegionStore i64x1 2 W12_EO $st
+RegionStore i64x1 2 W12_EL $l
+End 0
+
+#! mcp::t12_hex 2 all
+# t12_hex(xo, xl): decode_hex_bounded of heap [xo, xo+xl) for rl_hex (524288 bytes): 0 with the
+# bytes at W_OO/W_OL, or 1 with the error deferred (W12_EO/W12_EL)
+Func mcp::t12_hex
+local %i = 2
+local %st = 3
+local %n = 4
+%i = 0
+$odd = Rem %1 2
+$isodd = CmpEq $odd 1
+If $isodd
+  RegionStore i64x1 2 G_OHEAP 1
+  $s1 = Call mcp::hstart()
+  _ = Call mcp::puts(K_HEXODD1.off, K_HEXODD1.len)
+  _ = Call mcp::putdec(%1)
+  _ = Call mcp::puts(K_HEXODD2.off, K_HEXODD2.len)
+  RegionStore i64x1 2 G_OHEAP 0
+  $l1 = Call mcp::hlen($s1)
+  RegionStore i64x1 2 W12_EO $s1
+  RegionStore i64x1 2 W12_EL $l1
+  Return 1
+End
+%n = Div %1 2
+$big = CmpGt %n 524288
+If $big
+  RegionStore i64x1 2 G_OHEAP 1
+  $s2 = Call mcp::hstart()
+  _ = Call mcp::puts(K_HEXBIG1.off, K_HEXBIG1.len)
+  _ = Call mcp::putdec(%n)
+  _ = Call mcp::puts(K_HEXBIG2.off, K_HEXBIG2.len)
+  RegionStore i64x1 2 G_OHEAP 0
+  $l2 = Call mcp::hlen($s2)
+  RegionStore i64x1 2 W12_EO $s2
+  RegionStore i64x1 2 W12_EL $l2
+  Return 1
+End
+%st = Call mcp::hstart()
+Block
+Loop
+$go = CmpLt %i %1
+$stop = MaskNot $go
+BrIf $stop 1
+$ih = Add %0 %i
+$bh = Call mcp::hb($ih)
+$il = Add $ih 1
+$bl = Call mcp::hb($il)
+$hi = Call mcp::hexn($bh)
+$lo = Call mcp::hexn($bl)
+$bhi = CmpLt $hi 0
+$blo = CmpLt $lo 0
+$bad = MaskOr $bhi $blo
+If $bad
+  $s3 = Call mcp::hstart()
+  _ = Call mcp::hb_c(K_HEXBAD.off, K_HEXBAD.len)
+  RegionStore i64x1 2 W12_EO $s3
+  RegionStore i64x1 2 W12_EL K_HEXBAD.len
+  Return 1
+End
+$h16 = Mul $hi 16
+$byte = Add $h16 $lo
+_ = Call mcp::hcopyb($byte)
+%i = Add %i 2
+Br 0
+End
+End
+$bl2 = Call mcp::hlen(%st)
+RegionStore i64x1 2 W_OO %st
+RegionStore i64x1 2 W_OL $bl2
+End 0
+
+#! mcp::t12_pd 2 all
+# t12_pd(po, pl): D-2 for project_dir heap [po, po+pl): it must resolve (realpath) to a directory
+# under the workspace root. Returns 0 with the canonical path at W12_PO/W12_PL, or 1 with the
+# message (PROJECT_DIR_ERROR) at W_XO/W_XL. A path that does not resolve, or resolves under the root
+# to something that is not a directory, is passed on as given (W12_PO/W12_PL = po/pl): report_issue
+# then answers as the oracle does (nothing is read from it)
+Func mcp::t12_pd
+local %i = 2
+%i = 0
+RegionStore i64x1 2 W_PFX 6
+_ = Call mcp::rx_redact_text(%0, %1)
+$dpo = RegionLoad i64x1 2 120
+$dpl = RegionLoad i64x1 2 121
+RegionStore i64x1 2 W_DPO $dpo
+RegionStore i64x1 2 W_DPL $dpl
+Block
+Loop
+$go = CmpLt %i %1
+$stp = MaskNot $go
+BrIf $stp 1
+$ix = Add %0 %i
+$b = Call mcp::hb($ix)
+$nul = CmpEq $b 0
+If $nul
+  $s0 = Call mcp::hp_msg(0)
+  _ = Call mcp::puts(K_PE_NUL.off, K_PE_NUL.len)
+  $e0 = Call mcp::hp_done($s0)
+  Return 1
+End
+%i = Add %i 1
+Br 0
+End
+End
+$rr = Call mcp::hp_root()
+$rbad = CmpEq $rr 1
+If $rbad
+  Return 1
+End
+$b0 = Call mcp::hb(%0)
+$abs = CmpEq $b0 47
+$cs = Call mcp::hstart()
+$rel = MaskNot $abs
+If $rel
+  $ro = RegionLoad i64x1 2 W_RTO
+  $rl = RegionLoad i64x1 2 W_RTL
+  _ = Call mcp::hcopy($ro, $rl)
+  $rle = Add $ro $rl
+  $rl1 = Sub $rle 1
+  $rb = Call mcp::hb($rl1)
+  $rsl = CmpEq $rb 47
+  $nrsl = MaskNot $rsl
+  If $nrsl
+    _ = Call mcp::hcopyb(47)
+  End
+End
+_ = Call mcp::hcopy(%0, %1)
+$cl = Call mcp::hlen($cs)
+$c = Call mcp::hp_real($cs, $cl)
+$cbad = CmpLt $c 0
+If $cbad
+  RegionStore i64x1 2 W12_PO %0
+  RegionStore i64x1 2 W12_PL %1
+  Return 0
+End
+$cnl = RegionLoad i64x1 2 W_RPL
+RegionStore i64x1 2 W_CNO $c
+RegionStore i64x1 2 W_CNL $cnl
+$u = Call mcp::hp_under()
+$nu = CmpEq $u 0
+If $nu
+  $e6 = Call mcp::hp_fail(1, K_PE_ESC.off, K_PE_ESC.len)
+  Return 1
+End
+$dir = Call mcp::hp_isdir($c, $cnl)
+$nd = CmpEq $dir 0
+If $nd
+  RegionStore i64x1 2 W12_PO %0
+  RegionStore i64x1 2 W12_PL %1
+  Return 0
+End
+RegionStore i64x1 2 W12_PO $c
+RegionStore i64x1 2 W12_PL $cnl
+End 0
+
+#! mcp::t12_pcopy 1 all
+# t12_pcopy(n): append the first n bytes of the path area to the heap
+Func mcp::t12_pcopy
+local %i = 1
+%i = 0
+Block
+Loop
+$go = CmpLt %i %0
+$st = MaskNot $go
+BrIf $st 1
+$ix = Add PATHO %i
+$v = Call mcp::g4($ix)
+_ = Call mcp::hcopyb($v)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+#! mcp::t12 4 all
+# t12(s, e, ps, pe): rul_report_issue with the params object [ps, pe) (see the top)
+Func mcp::t12
+local %act = 4
+local %tgt = 5
+local %uc = 6
+local %ad = 7
+local %n = 8
+local %po = 9
+local %pl = 10
+local %lo = 11
+local %ll = 12
+local %ho = 13
+local %hl = 14
+local %st = 15
+local %io = 16
+local %il = 17
+local %ie = 18
+%act = 0
+%tgt = 0
+%n = 0
+RegionStore i64x1 2 W12_XL -1
+RegionStore i64x1 2 W12_EL -1
+RegionStore i64x1 2 W12_DL -1
+RegionStore i64x1 2 W12_Q 0
+RegionStore i64x1 2 W12_RED 0
+RegionStore i64x1 2 W12_PL -1
+_ = Call mcp::t_args(%2, %3)
+$as = RegionLoad i64x1 2 W_AS
+$ae = RegionLoad i64x1 2 W_AE
+# action
+$ga = Call mcp::getstr($as, $ae, K12_KEY_ACT.off, K12_KEY_ACT.len)
+$ha = CmpEq $ga 1
+If $ha
+  $ap = Call mcp::eqheap(K12_PREVIEW.off, K12_PREVIEW.len)
+  $as2 = Call mcp::eqheap(K12_SUBMIT.off, K12_SUBMIT.len)
+  $aok = BitOr $ap $as2
+  $abad = CmpEq $aok 0
+  If $abad
+    _ = Call mcp::t12_ev(K12_ACT_A.off, K12_ACT_A.len)
+    _ = Call mcp::t12_ex(K12_ACT_B.off, K12_ACT_B.len)
+    Return 0
+  End
+  %act = Add $as2 0
+End
+# target
+$gt = Call mcp::getstr($as, $ae, K12_KEY_TGT.off, K12_KEY_TGT.len)
+$ht = CmpEq $gt 1
+If $ht
+  $t0 = Call mcp::eqheap(K12_AUTO.off, K12_AUTO.len)
+  $t1 = Call mcp::eqheap(K12_RUP.off, K12_RUP.len)
+  $t2 = Call mcp::eqheap(K12_CUR.off, K12_CUR.len)
+  $t01 = BitOr $t0 $t1
+  $tok = BitOr $t01 $t2
+  $tbad = CmpEq $tok 0
+  If $tbad
+    _ = Call mcp::t12_ev(K12_TGT_A.off, K12_TGT_A.len)
+    _ = Call mcp::t12_ex(K12_TGT_B.off, K12_TGT_B.len)
+    Return 0
+  End
+  $t2x = Mul $t2 2
+  %tgt = Add $t1 $t2x
+End
+# category
+$gc = Call mcp::t12_get(K12_KEY_CAT.off, K12_KEY_CAT.len, 0)
+$nc = CmpEq $gc 0
+If $nc
+  $m0 = Call mcp::t12_miss(K12_KEY_CAT.off, K12_KEY_CAT.len)
+  Return 0
+End
+$c0 = Call mcp::eqheap(K12_CAT0.off, K12_CAT0.len)
+$c1 = Call mcp::eqheap(K12_CAT1.off, K12_CAT1.len)
+$c2 = Call mcp::eqheap(K12_CAT2.off, K12_CAT2.len)
+$c3 = Call mcp::eqheap(K12_CAT3.off, K12_CAT3.len)
+$c4 = Call mcp::eqheap(K12_CAT4.off, K12_CAT4.len)
+$c5 = Call mcp::eqheap(K12_CAT5.off, K12_CAT5.len)
+$c6 = Call mcp::eqheap(K12_CAT6.off, K12_CAT6.len)
+$c7 = Call mcp::eqheap(K12_CAT7.off, K12_CAT7.len)
+$c01 = BitOr $c0 $c1
+$c23 = BitOr $c2 $c3
+$c45 = BitOr $c4 $c5
+$c67 = BitOr $c6 $c7
+$c03 = BitOr $c01 $c23
+$c47 = BitOr $c45 $c67
+$cok = BitOr $c03 $c47
+$cbad = CmpEq $cok 0
+If $cbad
+  _ = Call mcp::t12_ev(K12_CAT_A.off, K12_CAT_A.len)
+  _ = Call mcp::t12_ex(K12_CAT_B.off, K12_CAT_B.len)
+  Return 0
+End
+# title, summary
+$gti = Call mcp::t12_get(K12_KEY_TITLE.off, K12_KEY_TITLE.len, 1)
+$nti = CmpEq $gti 0
+If $nti
+  $m1 = Call mcp::t12_miss(K12_KEY_TITLE.off, K12_KEY_TITLE.len)
+  Return 0
+End
+$gsu = Call mcp::t12_get(K12_KEY_SUM.off, K12_KEY_SUM.len, 2)
+$nsu = CmpEq $gsu 0
+If $nsu
+  $m2 = Call mcp::t12_miss(K12_KEY_SUM.off, K12_KEY_SUM.len)
+  Return 0
+End
+# user_confirmed, allow_duplicate
+%uc = Call mcp::t12_bool(K12_KEY_UC.off, K12_KEY_UC.len)
+$ucb = CmpEq %uc -2
+If $ucb
+  Return 0
+End
+%ad = Call mcp::t12_bool(K12_KEY_AD.off, K12_KEY_AD.len)
+$adb = CmpEq %ad -2
+If $adb
+  Return 0
+End
+# project_dir and the other text fields
+$gpd = Call mcp::t12_get(K12_KEY_PD.off, K12_KEY_PD.len, 8)
+_ = Call mcp::t12_get(K12_KEY_EXP.off, K12_KEY_EXP.len, 3)
+_ = Call mcp::t12_get(K12_KEY_ACTL.off, K12_KEY_ACTL.len, 4)
+_ = Call mcp::t12_get(K12_KEY_LOG.off, K12_KEY_LOG.len, 5)
+_ = Call mcp::t12_get(K12_KEY_REPO.off, K12_KEY_REPO.len, 6)
+_ = Call mcp::t12_get(K12_KEY_TOK.off, K12_KEY_TOK.len, 9)
+# the reproducer sources (slot 7 and 10..13 words are scratch here: 7 rul_path, 10 rl_path,
+# 11 rul_source, 12 rl_hex)
+$r1 = Call mcp::t12_get(K_KEY_RULSRC.off, K_KEY_RULSRC.len, 11)
+$r2 = Call mcp::t12_get(K_KEY_RULPATH.off, K_KEY_RULPATH.len, 7)
+$r3 = Call mcp::t12_get(K_KEY_RLPATH.off, K_KEY_RLPATH.len, 10)
+$r4 = Call mcp::t12_get(K_KEY_RLHEX.off, K_KEY_RLHEX.len, 12)
+$r12 = Add $r1 $r2
+$r34 = Add $r3 $r4
+%n = Add $r12 $r34
+$many = CmpLt 1 %n
+If $many
+  $m3 = Call mcp::t12_ec(K12_REPRO.off, K12_REPRO.len)
+  Return 0
+End
+$hsrc = CmpEq $r1 1
+If $hsrc
+  $so = RegionLoad i64x1 2 322
+  $sl = RegionLoad i64x1 2 323
+  RegionStore i64x1 2 W12_XO $so
+  RegionStore i64x1 2 W12_XL $sl
+End
+$hrp = CmpEq $r2 1
+If $hrp
+  $rpo = RegionLoad i64x1 2 314
+  $rpl = RegionLoad i64x1 2 315
+  RegionStore i64x1 2 W_RDLIM 32768
+  $rd = Call mcp::hp_read($rpo, $rpl)
+  RegionStore i64x1 2 W_RDLIM 0
+  $rdb = CmpEq $rd 1
+  If $rdb
+    $st1 = Call mcp::t12_e0()
+    $xo = RegionLoad i64x1 2 W_XO
+    $xl = RegionLoad i64x1 2 W_XL
+    $xe = Add $xo $xl
+    _ = Call mcp::putesc($xo, $xe, 1)
+    $e1 = Call mcp::t12_e1($st1)
+    Return 0
+  End
+  $oo = RegionLoad i64x1 2 W_OO
+  $ol = RegionLoad i64x1 2 W_OL
+  RegionStore i64x1 2 W12_XO $oo
+  RegionStore i64x1 2 W12_XL $ol
+  RegionStore i64x1 2 W12_RED 1
+End
+# D-2: project_dir
+$hpd = CmpEq $gpd 1
+If $hpd
+  %po = RegionLoad i64x1 2 316
+  %pl = RegionLoad i64x1 2 317
+  $pd = Call mcp::t12_pd(%po, %pl)
+  $pdb = CmpEq $pd 1
+  If $pdb
+    $st2 = Call mcp::t12_e0()
+    $yo = RegionLoad i64x1 2 W_XO
+    $yl = RegionLoad i64x1 2 W_XL
+    $ye = Add $yo $yl
+    _ = Call mcp::putesc($yo, $ye, 1)
+    $e2 = Call mcp::t12_e1($st2)
+    Return 0
+  End
+End
+_ = Call mcp::t_begin()
+$tf = RegionLoad i64x1 2 W_FAIL
+$tfb = CmpEq $tf 1
+If $tfb
+  _ = Call mcp::t3_fail()
+End
+# rl_path (D-2, read as hp_rl reads it) and rl_hex: the bytes become T/q.rl
+$hrl = CmpEq $r3 1
+If $hrl
+  %lo = RegionLoad i64x1 2 320
+  %ll = RegionLoad i64x1 2 321
+  RegionStore i64x1 2 W12_DO %lo
+  RegionStore i64x1 2 W12_DL %ll
+  $rr = Call mcp::hp_rl(%lo, %ll)
+  $rrb = CmpEq $rr 1
+  If $rrb
+    _ = Call mcp::t12_rlerr()
+  Else
+    $bo = RegionLoad i64x1 2 W_OO
+    $bl = RegionLoad i64x1 2 W_OL
+    _ = Call mcp::wfile(113, $bo, $bl)
+    RegionStore i64x1 2 W12_Q 1
+  End
+End
+$hhx = CmpEq $r4 1
+If $hhx
+  %ho = RegionLoad i64x1 2 324
+  %hl = RegionLoad i64x1 2 325
+  $hx = Call mcp::t12_hex(%ho, %hl)
+  $hxok = CmpEq $hx 0
+  If $hxok
+    $bo2 = RegionLoad i64x1 2 W_OO
+    $bl2 = RegionLoad i64x1 2 W_OL
+    _ = Call mcp::wfile(113, $bo2, $bl2)
+    RegionStore i64x1 2 W12_Q 1
+  End
+End
+$wf = RegionLoad i64x1 2 W_FAIL
+$wfb = CmpEq $wf 1
+If $wfb
+  _ = Call mcp::t3_fail()
+End
+# slot 10: the path T/q.rl, copied to the heap before the request is built
+%io = Call mcp::hstart()
+%il = -1
+$hq = RegionLoad i64x1 2 W12_Q
+$isq = CmpEq $hq 1
+If $isq
+  $qn = Call mcp::p_file(113)
+  %il = Add $qn 0
+  _ = Call mcp::t12_pcopy($qn)
+End
+# the request (33_mcp.rul): slots 0..14
+RegionStore i64x1 2 G_OHEAP 1
+%st = Call mcp::hstart()
+$f0o = RegionLoad i64x1 2 300
+$f0l = RegionLoad i64x1 2 301
+_ = Call mcp::t12_slot($f0o, $f0l)
+$f1o = RegionLoad i64x1 2 302
+$f1l = RegionLoad i64x1 2 303
+_ = Call mcp::t12_slot($f1o, $f1l)
+$f2o = RegionLoad i64x1 2 304
+$f2l = RegionLoad i64x1 2 305
+_ = Call mcp::t12_slot($f2o, $f2l)
+$f3o = RegionLoad i64x1 2 306
+$f3l = RegionLoad i64x1 2 307
+_ = Call mcp::t12_slot($f3o, $f3l)
+$f4o = RegionLoad i64x1 2 308
+$f4l = RegionLoad i64x1 2 309
+_ = Call mcp::t12_slot($f4o, $f4l)
+$f5o = RegionLoad i64x1 2 310
+$f5l = RegionLoad i64x1 2 311
+_ = Call mcp::t12_slot($f5o, $f5l)
+$f6o = RegionLoad i64x1 2 312
+$f6l = RegionLoad i64x1 2 313
+_ = Call mcp::t12_slot($f6o, $f6l)
+_ = Call mcp::t12_slot(0, -1)
+$f8o = RegionLoad i64x1 2 W12_PO
+$f8l = RegionLoad i64x1 2 W12_PL
+_ = Call mcp::t12_slot($f8o, $f8l)
+$f9o = RegionLoad i64x1 2 318
+$f9l = RegionLoad i64x1 2 319
+_ = Call mcp::t12_slot($f9o, $f9l)
+_ = Call mcp::t12_slot(%io, %il)
+$xo2 = RegionLoad i64x1 2 W12_XO
+$xl2 = RegionLoad i64x1 2 W12_XL
+_ = Call mcp::t12_slot($xo2, $xl2)
+$eo = RegionLoad i64x1 2 W12_EO
+$el = RegionLoad i64x1 2 W12_EL
+_ = Call mcp::t12_slot($eo, $el)
+$do = RegionLoad i64x1 2 W12_DO
+$dl = RegionLoad i64x1 2 W12_DL
+_ = Call mcp::t12_slot($do, $dl)
+_ = Call mcp::t12_put8(5)
+_ = Call mcp::putc(%act)
+_ = Call mcp::putc(%uc)
+_ = Call mcp::putc(%ad)
+_ = Call mcp::putc(%tgt)
+$red = RegionLoad i64x1 2 W12_RED
+_ = Call mcp::putc($red)
+RegionStore i64x1 2 G_OHEAP 0
+$rql = Call mcp::hlen(%st)
+_ = Call mcp::wfile(105, %st, $rql)
+$wf2 = RegionLoad i64x1 2 W_FAIL
+$wf2b = CmpEq $wf2 1
+If $wf2b
+  _ = Call mcp::t3_fail()
+End
+_ = Call mcp::a_prog(K12_PROG.off, K12_PROG.len)
+_ = Call mcp::a_const(K12_A_MCP.off, K12_A_MCP.len)
+_ = Call mcp::pr_run(105)
+$code = RegionLoad i64x1 2 W_STATUS
+_ = Call mcp::rd_file(111)
+$oo2 = RegionLoad i64x1 2 W_OO
+%n = RegionLoad i64x1 2 W_OL
+$ok0 = CmpEq $code 0
+$ok1 = CmpEq $code 1
+$okk = MaskOr $ok0 $ok1
+$hasout = CmpLt 0 %n
+$good = MaskAnd $okk $hasout
+$bad = MaskNot $good
+If $bad
+  _ = Call mcp::t3_fail()
+End
+$le = Add $oo2 %n
+$le1 = Sub $le 1
+$lb = Call mcp::hb($le1)
+$nl = CmpEq $lb 10
+If $nl
+  %n = Sub %n 1
+End
+%ie = 0
+If $ok1
+  %ie = 1
+End
+_ = Call mcp::t_remove()
+_ = Call mcp::emit_text($oo2, %n, %ie)
+End 0

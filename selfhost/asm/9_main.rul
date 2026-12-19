@@ -46,19 +46,23 @@ local %op = 7
 %nt = RegionLoad i64x1 2 G_NT
 $s0 = Call as::ts(0)
 $e0 = Call as::te(0)
-%slot = Call as::local_slot($s0, $e0)
 $few = CmpLt %nt 2
 If $few
-  _ = Call as::fail(K_E_EQ.off, K_E_EQ.len)
+  _ = Call as::fq(@"expected '=' after local target '", $s0, $e0)
 End
 $eq = Call as::tok_is(1, K_EQ.off, K_EQ.len)
 $neq = CmpEq $eq 0
 If $neq
-  _ = Call as::fail(K_E_EQ.off, K_E_EQ.len)
+  _ = Call as::eq_got(@"expected '=' after local target '", 0, 1)
 End
+%slot = Call as::local_slot($s0, $e0)
 $none = CmpLt %nt 3
 If $none
-  _ = Call as::fail(K_E_MISSOP.off, K_E_MISSOP.len)
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"missing value expression after '")
+  _ = Call as::msrc($s0, $e0)
+  _ = Call as::mstr(@" ='")
+  _ = Call as::mend()
 End
 %s = Call as::ts(2)
 %e = Call as::te(2)
@@ -89,6 +93,8 @@ If $single
       End
       $isop = CmpLt -1 %op
       If $isop
+        RegionStore i64x1 2 G_OPCS %s
+        RegionStore i64x1 2 G_OPCE %e
         %val = Call as::node_body(-1, -1, %op, 3)
         %lane = RegionLoad i64x1 2 G_LASTLANE
       Else
@@ -135,6 +141,8 @@ Else
     End
     $isop2 = CmpLt -1 %op
     If $isop2
+      RegionStore i64x1 2 G_OPCS %s
+      RegionStore i64x1 2 G_OPCE %e
       %val = Call as::node_body(-1, -1, %op, 3)
       %lane = RegionLoad i64x1 2 G_LASTLANE
     Else
@@ -143,7 +151,7 @@ Else
       $xok = RegionLoad i64x1 2 G_OK
       $xbad = CmpEq $xok 0
       If $xbad
-        _ = Call as::fail_tok(K_E_CONST.off, K_E_CONST.len, %s, $le)
+        _ = Call as::cx_fail(%s, $le)
       End
       %val = Call as::synth_const($x)
       %lane = 0x21
@@ -156,23 +164,45 @@ $w1 = Call as::ab(%slot, %val)
 _ = Call as::push_node(-1, -1, $w0, $w1)
 End 0
 
+# eq_got(off, len, a, b): `<text>'<token a>', got '<token b>'`
+Func as::eq_got  # (4)
+_ = Call as::mbeg()
+_ = Call as::mstr(%0, %1)
+$as = Call as::ts(%2)
+$ae = Call as::te(%2)
+_ = Call as::msrc($as, $ae)
+_ = Call as::mstr(@"', got '")
+$bs = Call as::ts(%3)
+$be = Call as::te(%3)
+_ = Call as::msrc($bs, $be)
+_ = Call as::mputc(39)
+_ = Call as::mend()
+End 0
+
 # assigned(ls, le, t): `<label> = <Opcode> ...` with `=` at token `t`
 Func as::assigned  # (3)
 $nt = RegionLoad i64x1 2 G_NT
 $t1 = Add %2 1
+$tl = Sub %2 1
+$ls = Call as::ts($tl)
+$le = Call as::te($tl)
 $few = CmpLt $nt $t1
 If $few
-  _ = Call as::fail(K_E_EQ.off, K_E_EQ.len)
+  $nf = CmpEq %2 2
+  If $nf
+    _ = Call as::fail(@"expected '=' after node label")
+  End
+  _ = Call as::fq(@"expected '=' after '", $ls, $le)
 End
 $eq = Call as::tok_is(%2, K_EQ.off, K_EQ.len)
 $neq = CmpEq $eq 0
 If $neq
-  _ = Call as::fail(K_E_EQ.off, K_E_EQ.len)
+  _ = Call as::eq_got(@"expected '=' after '", $tl, %2)
 End
 $t2 = Add %2 2
 $miss = CmpLt $nt $t2
 If $miss
-  _ = Call as::fail(K_E_MISSOP.off, K_E_MISSOP.len)
+  _ = Call as::fail(@"missing opcode")
 End
 $os = Call as::ts($t1)
 $oe = Call as::te($t1)
@@ -180,8 +210,10 @@ $op = Call as::get(NS_OP, $os, $oe)
 $ok = RegionLoad i64x1 2 G_OK
 $bad = CmpEq $ok 0
 If $bad
-  _ = Call as::fail_tok(K_E_OPCODE.off, K_E_OPCODE.len, $os, $oe)
+  _ = Call as::fq(@"unknown opcode '", $os, $oe)
 End
+RegionStore i64x1 2 G_OPCS $os
+RegionStore i64x1 2 G_OPCE $oe
 _ = Call as::node_body(%0, %1, $op, $t2)
 End 0
 
@@ -197,6 +229,14 @@ If $inseg
   $ls = RegionLoad i64x1 2 G_LS
   $le = RegionLoad i64x1 2 G_LE
   _ = Call as::seg_chunk($ls, $le)
+  Return 0
+End
+$recopen = RegionLoad i64x1 2 G_RECOPEN
+$inrec = CmpEq $recopen 1
+If $inrec
+  $rls = RegionLoad i64x1 2 G_LS
+  $rle = RegionLoad i64x1 2 G_LE
+  _ = Call as::rec_body($rls, $rle)
   Return 0
 End
 $ls2 = RegionLoad i64x1 2 G_LS
@@ -233,9 +273,24 @@ If $isd
     _ = Call as::dir_cap()
     Return 0
   End
-  $dar = CmpEq %d D_ARENA
-  If $dar
+  $drc = CmpEq %d D_RECORD
+  If $drc
+    _ = Call as::dir_record()
+    Return 0
+  End
+  $dbt = CmpEq %d D_BRTABLE
+  If $dbt
+    _ = Call as::dir_br_table()
+    Return 0
+  End
+  $darn = CmpEq %d D_ARENA
+  If $darn
     _ = Call as::dir_arena()
+    Return 0
+  End
+  $dct = CmpEq %d D_CALLTABLE
+  If $dct
+    _ = Call as::dir_call_table()
     Return 0
   End
   $dda = CmpEq %d D_DATA
@@ -243,13 +298,35 @@ If $isd
     _ = Call as::dir_data()
     Return 0
   End
+  $dcd = CmpEq %d D_CONSTDATA
+  If $dcd
+    _ = Call as::dir_raw(0)
+    Return 0
+  End
+  $dlm = CmpEq %d D_LINKMETA
+  If $dlm
+    _ = Call as::dir_raw(1)
+    Return 0
+  End
+  $dfm = CmpEq %d D_FFIMETA
+  If $dfm
+    _ = Call as::dir_raw(2)
+    Return 0
+  End
+  $dxm = CmpEq %d D_EXPORTMETA
+  If $dxm
+    _ = Call as::dir_raw(3)
+    Return 0
+  End
   $dex = CmpEq %d D_EXPORT
   If $dex
+    _ = Call as::raw_mix(1)
     _ = Call as::dir_link(0)
     Return 0
   End
   $dim = CmpEq %d D_IMPORT
   If $dim
+    _ = Call as::raw_mix(1)
     _ = Call as::dir_link(1)
     Return 0
   End
@@ -258,7 +335,7 @@ If $isd
     $nt = RegionLoad i64x1 2 G_NT
     $nf = CmpLt $nt 2
     If $nf
-      _ = Call as::fail(K_E_PROOF.off, K_E_PROOF.len)
+      _ = Call as::fail(@"missing proof index")
     End
     $fs = Call as::ts(1)
     $fe = Call as::te(1)
@@ -278,7 +355,7 @@ If $isd
     $nt2 = RegionLoad i64x1 2 G_NT
     $nf2 = CmpLt $nt2 2
     If $nf2
-      _ = Call as::fail(K_E_MISSOP.off, K_E_MISSOP.len)
+      _ = Call as::fail(@"missing node label")
     End
     $ls3 = Call as::ts(1)
     $le3 = Call as::te(1)
@@ -289,6 +366,23 @@ If $isd
     Else
       _ = Call as::assigned($ls3, $le3, 2)
     End
+    Return 0
+  End
+  $dch = CmpEq %d D_CHAN
+  If $dch
+    _ = Call as::dir_chan()
+    Return 0
+  End
+  $dff = CmpEq %d D_FFI
+  If $dff
+    _ = Call as::raw_mix(2)
+    _ = Call as::dir_ffi()
+    Return 0
+  End
+  $dce = CmpEq %d D_CEXPORT
+  If $dce
+    _ = Call as::raw_mix(3)
+    _ = Call as::dir_cexp()
     Return 0
   End
   $dou = CmpEq %d D_OUTPUT
@@ -319,10 +413,12 @@ $op = Call as::get(NS_OP, %s, %e)
 $ook = RegionLoad i64x1 2 G_OK
 $isop = CmpEq $ook 1
 If $isop
+  RegionStore i64x1 2 G_OPCS %s
+  RegionStore i64x1 2 G_OPCE %e
   _ = Call as::node_body(-1, -1, $op, 1)
   Return 0
 End
-_ = Call as::fail_tok(K_E_DIRECTIVE.off, K_E_DIRECTIVE.len, %s, %e)
+_ = Call as::fq(@"unknown directive '", %s, %e)
 End 0
 
 # ---------------------------------------------------------------- output
@@ -501,14 +597,24 @@ local %h = 7
 local %out = 8
 local %v1 = 9
 local %na = 10
+local %ffl = 11
+local %ffs = 12
+local %cxn = 13
+local %cxl = 14
+local %cxs = 15
 %na = RegionLoad i64x1 2 G_NA
 %np = RegionLoad i64x1 2 G_NP
 %nn = RegionLoad i64x1 2 G_NN
 %cdl = RegionLoad i64x1 2 G_CDL
 %ln = RegionLoad i64x1 2 G_LNKN
 %lnk = 0
-$hasl = CmpLt 0 %ln
-If $hasl
+$rawl = RegionLoad i64x1 2 G_RAWL
+$isrl = CmpEq $rawl 1
+If $isrl
+  %lnk = RegionLoad i64x1 2 G_LNK
+End
+$hasl0 = CmpLt 0 %ln
+If $hasl0
   %lnk = RegionLoad i64x1 2 G_LNK
   _ = Call as::lnk_put(0, 82)
   _ = Call as::lnk_put(1, 76)
@@ -523,8 +629,8 @@ If $hasl
 End
 $noden = CmpEq %nn 0
 If $noden
-  RegionStore i64x1 2 G_LINE 0
-  _ = Call as::fail(K_E_EMPTY.off, K_E_EMPTY.len)
+  _ = Call as::mstr(@"ERR empty")
+  _ = Call as::mend()
 End
 # output node
 %out = Sub %nn 1
@@ -542,8 +648,7 @@ If $ho
     $nok = RegionLoad i64x1 2 G_OK
     $nmiss = CmpEq $nok 0
     If $nmiss
-      RegionStore i64x1 2 G_LINE 0
-      _ = Call as::fail_tok(K_E_UNKSYM.off, K_E_UNKSYM.len, $os, $oe)
+      _ = Call as::fsym(@"unknown symbolic label: ", $os, $oe)
     End
   End
 End
@@ -553,6 +658,37 @@ $fr = Shl $pn 4
 $t0 = Add 64 $fr
 $t1 = Add $t0 %cdl
 %total = Add $t1 %lnk
+%ffl = Call as::ffi_bytes()
+$rawf = RegionLoad i64x1 2 G_RAWF
+$isrf = CmpEq $rawf 1
+If $isrf
+  $v2 = Call as::rlff2()
+  $isv2 = CmpEq $v2 1
+  If $isv2
+    RegionStore i64x1 2 G_VER 1
+  End
+End
+$hasf = CmpLt 0 %ffl
+%total = Add %total %ffl
+%cxn = RegionLoad i64x1 2 G_NCX
+$hasc0 = CmpLt 0 %cxn
+%cxl = 0
+If $hasc0
+  %cxl = RegionLoad i64x1 2 G_CXL
+  _ = Call as::cx_finish()
+End
+$rawx = RegionLoad i64x1 2 G_RAWX
+$isrx = CmpEq $rawx 1
+If $isrx
+  %cxl = RegionLoad i64x1 2 G_CXL
+  $xne = CmpLt 0 %cxl
+  If $xne
+    RegionStore i64x1 2 G_VER 1
+  End
+End
+$hasc = CmpLt 0 %cxl
+$hasl = CmpLt 0 %lnk
+%total = Add %total %cxl
 $len = RegionLen 1
 $short = CmpLt $len %total
 If $short
@@ -573,8 +709,8 @@ _ = Call as::o32(32, %nn)
 _ = Call as::o32(36, %out)
 _ = Call as::o32(40, %cdl)
 _ = Call as::o32(44, %lnk)
-_ = Call as::o32(48, 0)
-_ = Call as::o32(52, 0)
+_ = Call as::o32(48, %ffl)
+_ = Call as::o32(52, %cxl)
 _ = Call as::o64(56, 0)
 # sections
 %p = 64
@@ -595,6 +731,14 @@ _ = Call as::ins_cdata(%p, %cdl)
 %p = Add %p %cdl
 $lks = Add %p 0
 _ = Call as::ins_link(%p, %lnk)
+%ffs = Add %p %lnk
+If $hasf
+  _ = Call as::ins_ffi(%ffs)
+End
+%cxs = Add %ffs %ffl
+If $hasc
+  _ = Call as::ins_cexp(%cxs, %cxl)
+End
 # graph hash
 %h = Call as::fnv(0xcbf29ce484222325, 64, $fr)
 $hc = CmpLt 0 %cdl
@@ -604,8 +748,140 @@ End
 If $hasl
   %h = Call as::fnv_sec(%h, 0xD6, $lks, %lnk)
 End
+If $hasf
+  %h = Call as::fnv_sec(%h, 0xD7, %ffs, %ffl)
+End
+If $hasc
+  %h = Call as::fnv_sec(%h, 0xD8, %cxs, %cxl)
+End
 _ = Call as::o64(8, %h)
 _ = SysWrite 1 1 0 %total
+End 0
+# rlff2(): 1 when the raw ffi_meta bytes (region 18) start with `RLFF` 2
+Func as::rlff2  # (0)
+$n = RegionLoad i64x1 2 G_RAWFL
+$short = CmpLt $n 5
+If $short
+  Return 0
+End
+$b0 = RegionLoad u8x1 18 0
+$b1 = RegionLoad u8x1 18 1
+$b2 = RegionLoad u8x1 18 2
+$b3 = RegionLoad u8x1 18 3
+$b4 = RegionLoad u8x1 18 4
+$v0 = Cast $b0
+$v1 = Cast $b1
+$v2 = Cast $b2
+$v3 = Cast $b3
+$v4 = Cast $b4
+$e0 = CmpEq $v0 82
+If $e0
+  $e1 = CmpEq $v1 76
+  If $e1
+    $e2 = CmpEq $v2 70
+    If $e2
+      $e3 = CmpEq $v3 70
+      If $e3
+        $e4 = CmpEq $v4 2
+        If $e4
+          Return 1
+        End
+      End
+    End
+  End
+End
+End 0
+
+
+# is_lines(): G_LINES = 1 when region 20 [0, 7) holds `--lines` (the argument copied there)
+Func as::is_lines  # (0)
+local %i = 0
+local %ok = 1
+%ok = Add 1 0
+Block
+Loop
+$d = CmpEq %i 7
+BrIf $d 1
+$b = RegionLoad u8x1 20 %i
+$c = Cast $b
+$kk = Add %i K_LINESARG.off
+$w = ConstDataLoad u8x1 0 $kk
+$wi = Cast $w
+$ne = CmpEq $c $wi
+$bad = MaskNot $ne
+If $bad
+  %ok = Add 0 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_LINES %ok
+End 0
+
+# put_lines(): write the source line of each node, one decimal number per line, to stdout
+Func as::put_lines  # (0)
+local %i = 0
+local %n = 1
+local %p = 2
+local %v = 3
+local %d = 4
+local %k = 5
+%n = RegionLoad i64x1 2 G_NN
+$len = RegionLen 1
+$need = Mul %n 24
+$short = CmpLt $len $need
+If $short
+  $g = Sub $need $len
+  _ = RegionGrow 1 $g
+End
+Block
+Loop
+$done = CmpEq %i %n
+BrIf $done 1
+%v = RegionLoad i64x1 19 %i
+# digits backwards into region 1 [p+20 .. ), then copied forward
+%d = Add 0 0
+Block
+Loop
+$q = Div %v 10
+$r = Rem %v 10
+$ch = Add $r 48
+$at0 = Add %p 20
+$at = Sub $at0 %d
+$cb = Cast u8x1 $ch
+RegionStore u8x1 1 $at $cb
+%d = Add %d 1
+%v = Add $q 0
+$z = CmpEq %v 0
+BrIf $z 1
+Br 0
+End
+End
+%k = Add 0 0
+Block
+Loop
+$kd = CmpEq %k %d
+BrIf $kd 1
+$s0 = Add %p 21
+$s1 = Sub $s0 %d
+$src = Add $s1 %k
+$bb = RegionLoad u8x1 1 $src
+$dst = Add %p %k
+RegionStore u8x1 1 $dst $bb
+%k = Add %k 1
+Br 0
+End
+End
+%p = Add %p %d
+$nlb = Cast u8x1 10
+RegionStore u8x1 1 %p $nlb
+%p = Add %p 1
+%i = Add %i 1
+Br 0
+End
+End
+_ = SysWrite 1 1 0 %p
 End 0
 
 # main: read the .rul source from stdin, write the .rl image to stdout
@@ -616,6 +892,15 @@ RegionStore i64x1 2 G_DFG 1
 RegionStore i64x1 2 G_DPOL 1
 RegionStore i64x1 2 G_LNK 8
 _ = Call as::load_words()
+$argc = SysArgc
+$one = CmpEq $argc 1
+If $one
+  $al = SysArgv 0 20 0 16
+  $is7 = CmpEq $al 7
+  If $is7
+    _ = Call as::is_lines()
+  End
+End
 $n = RegionLen 0
 RegionStore i64x1 2 G_SRCLEN $n
 Block
@@ -627,12 +912,34 @@ _ = Call as::do_line()
 Br 0
 End
 End
+$ropen = RegionLoad i64x1 2 G_RECOPEN
+$runcl = CmpEq $ropen 1
+If $runcl
+  $rl = RegionLoad i64x1 2 G_RECLINE
+  RegionStore i64x1 2 G_LINE $rl
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"unclosed record '")
+  _ = Call as::rname()
+  _ = Call as::mstr(@"' block (missing '}')")
+  _ = Call as::mend()
+End
 $open = RegionLoad i64x1 2 G_SEGOPEN
 $unclosed = CmpEq $open 1
 If $unclosed
-  _ = Call as::fail(K_E_DATA.off, K_E_DATA.len)
+  $sl = RegionLoad i64x1 2 G_SEGLINE
+  RegionStore i64x1 2 G_LINE $sl
+  _ = Call as::seg_msg(@"unclosed data seg ")
+  _ = Call as::mstr(@" block (missing '}')")
+  _ = Call as::mend()
+End
+$want = RegionLoad i64x1 2 G_LINES
+$wl = CmpEq $want 1
+If $wl
+  _ = Call as::put_lines()
+  SysExit 0
 End
 _ = Call as::write_rl()
 SysExit 0
 End 0
 output $entry
+

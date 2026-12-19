@@ -1,0 +1,357 @@
+# ---------------------------------------------------------------- hashing and output words
+
+# put32(pos, v) / put64(pos, v): little-endian words at output position pos
+Func opt::put32   # arity 2
+_ = Call opt::put8(%0, %1)
+$p1 = Add %0 1
+$v1 = ShrU %1 8
+_ = Call opt::put8($p1, $v1)
+$p2 = Add %0 2
+$v2 = ShrU %1 16
+_ = Call opt::put8($p2, $v2)
+$p3 = Add %0 3
+$v3 = ShrU %1 24
+_ = Call opt::put8($p3, $v3)
+End 0
+
+Func opt::put64   # arity 2
+_ = Call opt::put32(%0, %1)
+$p4 = Add %0 4
+$v4 = ShrU %1 32
+_ = Call opt::put32($p4, $v4)
+End 0
+
+# fnvb(h, v): fold one byte (low 8 bits of v) into the FNV-1a state h
+Func opt::fnvb   # arity 2
+$bv = BitAnd %1 255
+$x = BitXor %0 $bv
+$h = Mul $x FNV_PRIME
+End $h
+
+# fnvq(h, v): fold the eight little-endian bytes of v
+Func opt::fnvq   # arity 2
+local %h = 2
+%h = %0
+local %i = 3
+%i = 0
+Block
+Loop
+$done = CmpEq %i 8
+BrIf $done 1
+$s = Mul %i 8
+$sv = ShrU %1 $s
+$h2 = Call opt::fnvb(%h, $sv)
+%h = $h2
+%i = Add %i 1
+Br 0
+End
+End
+End %h
+
+# fnvr(h, lo, hi): fold output bytes [lo, hi)
+Func opt::fnvr   # arity 3
+local %h = 3
+%h = %0
+local %i = 4
+%i = %1
+Block
+Loop
+$more = CmpLt %i %2
+$st = MaskNot $more
+BrIf $st 1
+$b = RegionLoad u8x1 1 %i
+$bi = Cast $b
+$h2 = Call opt::fnvb(%h, $bi)
+%h = $h2
+%i = Add %i 1
+Br 0
+End
+End
+End %h
+
+# flush(n): write the first n bytes of the output buffer to stdout, retrying partial writes
+Func opt::flush   # arity 1
+local %o = 1
+local %w = 2
+%o = 0
+Block
+Loop
+$more = CmpLt %o %0
+$stop = MaskNot $more
+BrIf $stop 1
+$len = Sub %0 %o
+%w = SysWrite 1 1 %o $len
+$bad = CmpLt %w 1
+If $bad
+  SysExit 3
+End
+%o = Add %o %w
+Br 0
+End
+End
+End 0
+
+# ---------------------------------------------------------------- reading the input image
+
+# hdr(): globals from the 64-byte header and the section offsets; returns the node count
+Func opt::hdr   # arity 0
+$na = Call opt::b32(24)
+$np = Call opt::b32(28)
+$nn = Call opt::b32(32)
+$on = Call opt::b32(36)
+$cb = Call opt::b32(40)
+$lb = Call opt::b32(44)
+$fb = Call opt::b32(48)
+$mi = Call opt::b8(5)
+$m1 = CmpEq $mi 1
+_ = Call opt::gset(G_MINOR, $mi)
+_ = Call opt::gset(G_NA, $na)
+_ = Call opt::gset(G_NP, $np)
+_ = Call opt::gset(G_N, $nn)
+_ = Call opt::gset(G_OUTNODE, $on)
+_ = Call opt::gset(G_CB, $cb)
+_ = Call opt::gset(G_LB, $lb)
+_ = Call opt::gset(G_FB, $fb)
+If $m1
+  $eb = Call opt::b32(52)
+  _ = Call opt::gset(G_EB, $eb)
+End
+$eo = Call opt::gget(G_EB)
+$pa = Mul $na 16
+$pr = Add 64 $pa
+_ = Call opt::gset(G_PROOF, $pr)
+$pp = Mul $np 16
+$nd = Add $pr $pp
+_ = Call opt::gset(G_NODE, $nd)
+$pn = Mul $nn 16
+$cs = Add $nd $pn
+_ = Call opt::gset(G_CONST, $cs)
+$ls = Add $cs $cb
+_ = Call opt::gset(G_LINK, $ls)
+$fs = Add $ls $lb
+_ = Call opt::gset(G_FFI, $fs)
+$xs = Add $fs $fb
+_ = Call opt::gset(G_EXP, $xs)
+End $nn
+
+# loadn(): the input nodes into frame set IN (frame k = node k)
+Func opt::loadn   # arity 1
+local %k = 1
+%k = 0
+Block
+Loop
+$c = CmpLt %k %0
+$st = MaskNot $c
+BrIf $st 1
+$nd = Call opt::gget(G_NODE)
+$rk = Mul %k 16
+$off = Add $nd $rk
+$f0 = Call opt::b8($off)
+_ = Call opt::fset(%k, 0, $f0)
+$o1 = Add $off 1
+$f1 = Call opt::b8($o1)
+_ = Call opt::fset(%k, 1, $f1)
+$o2 = Add $off 2
+$f2 = Call opt::b8($o2)
+_ = Call opt::fset(%k, 2, $f2)
+$o3 = Add $off 3
+$f3 = Call opt::b8($o3)
+_ = Call opt::fset(%k, 3, $f3)
+$o4 = Add $off 4
+$f4 = Call opt::b32($o4)
+_ = Call opt::fset(%k, 4, $f4)
+$o5 = Add $off 8
+$f5 = Call opt::b32($o5)
+_ = Call opt::fset(%k, 5, $f5)
+$o6 = Add $off 12
+$f6 = Call opt::b32($o6)
+_ = Call opt::fset(%k, 6, $f6)
+%k = Add %k 1
+Br 0
+End
+End
+End 0
+
+# chans(): scalar channel slots from the ChanDecl proofs (slot 0..63 -> region 2 word 64+slot)
+Func opt::chans   # arity 0
+local %p = 0
+%p = 0
+$np = Call opt::gget(G_NP)
+$pb = Call opt::gget(G_PROOF)
+Block
+Loop
+$c = CmpLt %p $np
+$st = MaskNot $c
+BrIf $st 1
+$po = Mul %p 16
+$off = Add $pb $po
+$rule = Call opt::b16($off)
+$isc = CmpEq $rule 13
+If $isc
+  $wo = Add $off 12
+  $w = Call opt::b32($wo)
+  $wh = ShrU $w 16
+  $whz = CmpEq $wh 0
+  If $whz
+    $kind = BitAnd $w 255
+    $elem = ShrU $w 8
+    $el = BitAnd $elem 255
+    $e1 = CmpEq $el 1
+    $e2 = CmpEq $el 2
+    $e3 = CmpEq $el 3
+    $e5 = CmpEq $el 5
+    $ea = MaskOr $e1 $e2
+    $eb2 = MaskOr $e3 $e5
+    $eok = MaskOr $ea $eb2
+    $k0 = CmpEq $kind 0
+    $k1 = CmpEq $kind 1
+    $kok = MaskOr $k0 $k1
+    $okk = MaskAnd $eok $kok
+    If $okk
+      $so = Add $off 2
+      $slot = Call opt::b16($so)
+      $sl = CmpLt $slot 64
+      If $sl
+        $gi = Add G_CHAN $slot
+        $ksc = CmpEq $kind 0
+        If $ksc
+          _ = Call opt::gset($gi, 1)
+        End
+        $kreg = CmpEq $kind 1
+        If $kreg
+          _ = Call opt::gset($gi, 0)
+        End
+      End
+    End
+  End
+End
+%p = Add %p 1
+Br 0
+End
+End
+End 0
+
+# hasfunc(): 1 when some node is a Func
+Func opt::hasfunc   # arity 1
+local %r = 1
+local %i = 2
+%r = 0
+%i = 0
+Block
+Loop
+$c = CmpLt %i %0
+$st = MaskNot $c
+BrIf $st 1
+$op = Call opt::fget(%i, 0)
+$isf = CmpEq $op OP_FUNC
+If $isf
+  %r = 1
+End
+%i = Add %i 1
+Br 0
+End
+End
+End %r
+
+# ---------------------------------------------------------------- the units
+
+# unit(s, n, isf, root): optimize the unit of n nodes at frame s (root: output node or K_NOOP)
+Func opt::unit   # arity 4
+local %m = 4
+$nz = CmpLt 0 %1
+If $nz
+  _ = Call opt::elems(%0, %1)
+  _ = Call opt::live(%0, %1, %3)
+  _ = Call opt::cpass(%0, %1)
+  %m = Call opt::stage2(%0, %2, %1)
+  _ = Call opt::remapall(%m, %1)
+  _ = Call opt::uses(%m, %3, %1)
+  $sunk = Call opt::sink(%m)
+  $sg = Call opt::gget(G_SUNK)
+  $sg1 = Add $sg $sunk
+  _ = Call opt::gset(G_SUNK, $sg1)
+  _ = Call opt::emit(%0, %1, %m, $sunk)
+End
+End 0
+
+# remapall(m, n): remap every stage 2 node through MAP1 (operand range n)
+Func opt::remapall   # arity 2
+local %i = 2
+_ = Call opt::gset(G_RN, %1)
+%i = 0
+Block
+Loop
+$c = CmpLt %i %0
+$st = MaskNot $c
+BrIf $st 1
+_ = Call opt::remap(S2B, %i, %0, SC_MAP1)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# run(n): every top-level unit in input order: a Func .. End unit is optimized, any other
+# top-level node is copied as it is (Rust: defensive pass-through)
+Func opt::run   # arity 1
+local %i = 1
+local %start = 2
+local %depth = 3
+%i = 0
+%start = 0
+%depth = 0
+Block
+Loop
+$c = CmpLt %i %0
+$st = MaskNot $c
+BrIf $st 1
+$op = Call opt::fget(%i, 0)
+$isf = CmpEq $op OP_FUNC
+$nf = MaskNot $isf
+If $isf
+  %start = %i
+  %depth = 1
+  %i = Add %i 1
+  Block
+  Loop
+  $c2 = CmpLt %i %0
+  $dp = CmpLt 0 %depth
+  $cont = MaskAnd $c2 $dp
+  $st2 = MaskNot $cont
+  BrIf $st2 1
+  $f = Call opt::fget(%i, 0)
+  $fb1 = CmpEq $f OP_BLOCK
+  $fb2 = CmpEq $f OP_LOOP
+  $fb3 = CmpEq $f OP_IF
+  $fb4 = CmpEq $f OP_FUNC
+  $fo1 = MaskOr $fb1 $fb2
+  $fo2 = MaskOr $fo1 $fb3
+  $fo = MaskOr $fo2 $fb4
+  If $fo
+    %depth = Add %depth 1
+  End
+  $fe = CmpEq $f OP_END
+  If $fe
+    %depth = Sub %depth 1
+  End
+  %i = Add %i 1
+  Br 0
+  End
+  End
+  $ln = Sub %i %start
+  _ = Call opt::unit(%start, $ln, 1, K_NOOP)
+End
+If $nf
+  $og = Call opt::gget(G_OUTN)
+  _ = Call opt::scset(SC_GMAP, %i, $og)
+  $dst = Add OUTB $og
+  _ = Call opt::cpf(%i, $dst)
+  $og1 = Add $og 1
+  _ = Call opt::gset(G_OUTN, $og1)
+  %i = Add %i 1
+End
+Br 0
+End
+End
+End 0
+

@@ -1,0 +1,446 @@
+# ---------------------------------------------------------------- trace table (added to the Tier 0 interpreter)
+#
+# The table is printed after the run, from region 17: two words per node, word 2*j = 1 when
+# node j produced a value (setv was called for it), word 2*j+1 = that value (the last one).
+# The kind of a node comes from its lane (element nibble: 2 i64, 3 mask, 5 u8); a node without a
+# value prints as Unused (LEN 0, zeros, empty sample). Output matches `rul trace` (Rust
+# format_trace_table in src/engine.rs) for the programs of selfhost/golden/tools/trace that this
+# tool accepts; for the rest (tcheck: f64 values, or |value| > 2^53, whose decimal digits differ
+# from the integer ones) tdall prints the dump of `tier2 --trace` and exits 5, and the `rul` driver
+# prints the table (selfhost/cli/8_strace.rul).
+
+# tsp(n): n spaces (none when n <= 0)
+export func tr::tsp 44
+proof auto rule=func_sig target=tr::tsp lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tsp slots=0..=17 pre=owned post=owned
+Func tr::tsp
+local %i = 1
+%i = 0
+Block
+Loop
+$more = CmpLt %i %0
+$done = MaskNot $more
+BrIf $done 1
+_ = Call tr::obyte(32)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# tdig(a): number of decimal digits of a non-negative value
+export func tr::tdig 45
+proof auto rule=func_sig target=tr::tdig lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tdig slots=0..=17 pre=owned post=owned
+Func tr::tdig
+local %r = 1
+%r = 1
+$big = CmpLt 9 %0
+If $big
+  $q = Div %0 10
+  $dq = Call tr::tdig($q)
+  %r = Add $dq 1
+End
+End %r
+
+# tnumw(v, w): v with 4 decimals, right-justified in w columns (Rust {:>w.4})
+export func tr::tnumw 46
+proof auto rule=func_sig target=tr::tnumw lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::tnumw slots=0..=17 pre=owned post=owned
+Func tr::tnumw
+local %a = 2
+%a = %0
+$neg = CmpLt %0 0
+If $neg
+  %a = Sub 0 %0
+End
+$nd = Call tr::tdig(%a)
+local %ng = 4
+%ng = 0
+If $neg
+  %ng = 1
+End
+$len0 = Add $nd %ng
+$len = Add $len0 5
+$sp = Sub %1 $len
+_ = Call tr::tsp($sp)
+If $neg
+  _ = Call tr::obyte(45)
+End
+_ = Call tr::odecp(%a)
+_ = Call tr::ostr(K_D4.off, K_D4.len)
+End 0
+
+# tnum3(v): v with 3 decimals (Rust {:.3}, no padding)
+export func tr::tnum3 47
+proof auto rule=func_sig target=tr::tnum3 lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tnum3 slots=0..=17 pre=owned post=owned
+Func tr::tnum3
+local %a = 1
+%a = %0
+$neg = CmpLt %0 0
+If $neg
+  %a = Sub 0 %0
+  _ = Call tr::obyte(45)
+End
+_ = Call tr::odecp(%a)
+_ = Call tr::ostr(K_D3.off, K_D3.len)
+End 0
+
+# tname(base, op): the Debug name of opcode `op` from the name table at `base`; returns its length
+export func tr::tname 48
+proof auto rule=func_sig target=tr::tname lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::tname slots=0..=17 pre=owned post=owned
+Func tr::tname
+$rb = Mul %1 24
+$ra = Add %0 $rb
+$ln0 = ConstDataLoad u8x1 0 $ra
+$ln = Cast $ln0
+$ap = Add $ra 1
+_ = Call tr::ostr($ap, $ln)
+End $ln
+
+# tvop(base, op): 1 when opcode `op` produces a value in the Rust trace (table K_VALOP at base)
+export func tr::tvop 53
+proof auto rule=func_sig target=tr::tvop lo=2 hi=i64,i64 witness=i64
+func_region_effect func=tr::tvop slots=0..=17 pre=owned post=owned
+Func tr::tvop
+$ix = Add %0 %1
+$b = ConstDataLoad u8x1 0 $ix
+$c = Cast $b
+End $c
+
+# tbad(j): 1 when node j is a value that this tool cannot print exactly (f64, a column, or |v| > 2^53)
+export func tr::tbad 49
+proof auto rule=func_sig target=tr::tbad lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tbad slots=0..=17 pre=owned post=owned
+Func tr::tbad
+local %bad = 1
+local %a = 2
+%bad = 0
+$jx = Mul %0 2
+$f = RegionLoad i64x1 17 $jx
+$jx1 = Add $jx 1
+$v = RegionLoad i64x1 17 $jx1
+$lane = Call tr::nlane(%0)
+$el = ShrU $lane 4
+$op = Call tr::nop(%0)
+$vop = Call tr::tvop(K_VALOP.off, $op)
+$vm = CmpEq $vop 1
+$isex0 = CmpEq $f 1
+$tsh = RegionLoad i64x1 16 %0
+$tcol0 = CmpLt 0 $tsh
+$tcol = MaskAnd $tcol0 $isex0
+If $tcol
+  %bad = 1
+End
+$isex = MaskAnd $isex0 $vm
+$e1 = CmpEq $el 1
+$f1 = MaskAnd $isex $e1
+If $f1
+  %bad = 1
+End
+%a = $v
+$neg = CmpLt $v 0
+If $neg
+  %a = Sub 0 $v
+End
+$hp = CmpLt 9007199254740992 $v
+$hn = CmpLt $v -9007199254740992
+$hb = MaskOr $hp $hn
+$typed = MaskAnd $isex $hb
+If $typed
+  %bad = 1
+End
+End %bad
+
+# tfunc(nn): a program with functions shows values only for its entry function: the Func node of
+# the entry gets the result of the run, every other node is Unused (as in the Rust trace)
+export func tr::tfunc 54
+proof auto rule=func_sig target=tr::tfunc lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tfunc slots=0..=17 pre=owned post=owned
+Func tr::tfunc
+local %j = 1
+%j = 0
+Block
+Loop
+$more = CmpLt %j %0
+$done = MaskNot $more
+BrIf $done 1
+$jx = Mul %j 2
+RegionStore i64x1 17 $jx 0
+%j = Add %j 1
+Br 0
+End
+End
+$e = RegionLoad i64x1 2 G_ENTRY
+$eb = Mul $e 5
+$fs = RegionLoad i64x1 3 $eb
+$res = RegionLoad i64x1 2 G_RESULT
+$fx = Mul $fs 2
+$fx1 = Add $fx 1
+RegionStore i64x1 17 $fx 1
+RegionStore i64x1 17 $fx1 $res
+End 0
+
+# tcheck(nn): 1 when every node of the program can be printed by tprint
+export func tr::tcheck 50
+proof auto rule=func_sig target=tr::tcheck lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tcheck slots=0..=17 pre=owned post=owned
+Func tr::tcheck
+local %j = 1
+local %ok = 2
+%j = 0
+%ok = 1
+Block
+Loop
+$more = CmpLt %j %0
+$done = MaskNot $more
+BrIf $done 1
+$b = Call tr::tbad(%j)
+$bm = CmpEq $b 1
+If $bm
+  %ok = 0
+End
+%j = Add %j 1
+Br 0
+End
+End
+End %ok
+
+# trow(j): one row of the table (node j)
+export func tr::trow 51
+proof auto rule=func_sig target=tr::trow lo=1 hi=i64 witness=i64
+func_region_effect func=tr::trow slots=0..=17 pre=owned post=owned
+Func tr::trow
+local %vv = 2
+%vv = 0
+$jx = Mul %0 2
+$f = RegionLoad i64x1 17 $jx
+$jx1 = Add $jx 1
+$v = RegionLoad i64x1 17 $jx1
+$lane = Call tr::nlane(%0)
+$el = ShrU $lane 4
+$opv = Call tr::nop(%0)
+$vop = Call tr::tvop(K_VALOP.off, $opv)
+$vm = CmpEq $vop 1
+$isex0 = CmpEq $f 1
+$isex = MaskAnd $isex0 $vm
+$k2 = CmpEq $el 2
+$k3 = CmpEq $el 3
+$k5 = CmpEq $el 5
+$k23 = MaskOr $k2 $k3
+$k235 = MaskOr $k23 $k5
+$typed = MaskAnd $isex $k235
+If $typed
+  %vv = $v
+End
+# "#" then the node index in 5 columns, then one space
+_ = Call tr::obyte(35)
+_ = Call tr::odecp(%0)
+$dj = Call tr::tdig(%0)
+$sj = Sub 5 $dj
+_ = Call tr::tsp($sj)
+_ = Call tr::obyte(32)
+# opcode name in 15 columns
+$op = Call tr::nop(%0)
+$lnm = Call tr::tname(K_OPN.off, $op)
+$sop = Sub 15 $lnm
+_ = Call tr::tsp($sop)
+_ = Call tr::obyte(32)
+# LIVE: every node is live (the trace reports all nodes of programs with structured control)
+_ = Call tr::ostr(K_YES.off, K_YES.len)
+# KIND in 11 columns, then one space
+$t2 = MaskAnd $typed $k2
+$t3 = MaskAnd $typed $k3
+$t5 = MaskAnd $typed $k5
+If $t2
+  _ = Call tr::ostr(K_KI64.off, K_KI64.len)
+End
+If $t3
+  _ = Call tr::ostr(K_KMASK.off, K_KMASK.len)
+End
+If $t5
+  _ = Call tr::ostr(K_KU8.off, K_KU8.len)
+End
+$nok = MaskNot $typed
+If $nok
+  _ = Call tr::ostr(K_KUNU.off, K_KUNU.len)
+End
+# LEN (8 columns), MIN (12), MAX (12), SUM (14), NAN/INF (7)
+If $typed
+  _ = Call tr::tsp(7)
+  _ = Call tr::obyte(49)
+End
+If $nok
+  _ = Call tr::tsp(7)
+  _ = Call tr::obyte(48)
+End
+_ = Call tr::obyte(32)
+_ = Call tr::tnumw(%vv, 12)
+_ = Call tr::obyte(32)
+_ = Call tr::tnumw(%vv, 12)
+_ = Call tr::obyte(32)
+_ = Call tr::tnumw(%vv, 14)
+_ = Call tr::obyte(32)
+_ = Call tr::tsp(6)
+_ = Call tr::obyte(48)
+_ = Call tr::obyte(32)
+_ = Call tr::obyte(32)
+# SAMPLE[0..4]
+If $typed
+  _ = Call tr::obyte(91)
+  _ = Call tr::tnum3(%vv)
+  _ = Call tr::obyte(93)
+End
+If $nok
+  _ = Call tr::ostr(K_EMPTYS.off, K_EMPTYS.len)
+End
+_ = Call tr::obyte(10)
+End 0
+
+# tprint(nn): the header and one row per node
+export func tr::tprint 52
+proof auto rule=func_sig target=tr::tprint lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tprint slots=0..=17 pre=owned post=owned
+Func tr::tprint
+local %j = 1
+_ = Call tr::ostr(K_T1.off, K_T1.len)
+_ = Call tr::odecp(%0)
+_ = Call tr::ostr(K_T2.off, K_T2.len)
+_ = Call tr::ostr(K_T3.off, K_T3.len)
+%j = 0
+Block
+Loop
+$more = CmpLt %j %0
+$done = MaskNot $more
+BrIf $done 1
+_ = Call tr::trow(%j)
+%j = Add %j 1
+Br 0
+End
+End
+End 0
+
+# tdump(j): node j as one line of the dump that `tier2 --trace` prints (selfhost/tier2/tier2.rul,
+# t2::tdump), for a program whose values tprint cannot print exactly (tcheck); the `rul` driver prints
+# the table from it. The kind (plus 8: every node of a structured program is live) and the opcode,
+# then the 16 hex digit fields: length, min, max, sum, non-finite count, sample count, four samples.
+# A Scalar (kind 2) holds f64 bits; a ScalarI64 (4) or ScalarU8 (5) holds the integer, which the
+# driver turns into f64 (`as f64`); a ScalarMask (3) holds the bits of 0.0 or 1.0; Unused (6) is all
+# zero.
+export func tr::tdump 55
+proof auto rule=func_sig target=tr::tdump lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tdump slots=0..=17 pre=owned post=owned
+Func tr::tdump
+local %k = 1
+local %v = 2
+local %nf = 3
+local %len = 4
+local %i = 5
+%k = 6
+%v = 0
+%nf = 0
+%len = 0
+%i = 0
+$jx = Mul %0 2
+$f = RegionLoad i64x1 17 $jx
+$jx1 = Add $jx 1
+$val = RegionLoad i64x1 17 $jx1
+$lane = Call tr::nlane(%0)
+$el = ShrU $lane 4
+$op = Call tr::nop(%0)
+$vop = Call tr::tvop(K_VALOP.off, $op)
+$vm = CmpEq $vop 1
+$isex0 = CmpEq $f 1
+$isex = MaskAnd $isex0 $vm
+$e1 = CmpEq $el 1
+$e2 = CmpEq $el 2
+$e3 = CmpEq $el 3
+$e5 = CmpEq $el 5
+$x1 = MaskAnd $isex $e1
+If $x1
+  %k = 2
+  %v = $val
+  %len = 1
+  $ex0 = ShrU $val 52
+  $ex = BitAnd $ex0 2047
+  $inf = CmpEq $ex 2047
+  If $inf
+    %nf = 1
+  End
+End
+$x2 = MaskAnd $isex $e2
+If $x2
+  %k = 4
+  %v = $val
+  %len = 1
+End
+$x3 = MaskAnd $isex $e3
+If $x3
+  %k = 3
+  %len = 1
+  $vz = CmpEq $val 0
+  $vnz = MaskNot $vz
+  If $vnz
+    %v = 4607182418800017408
+  End
+End
+$x5 = MaskAnd $isex $e5
+If $x5
+  %k = 5
+  %v = $val
+  %len = 1
+End
+$kd = Add %k 8
+_ = Call tr::ohex($kd, 1)
+_ = Call tr::obyte(32)
+_ = Call tr::ohex($op, 2)
+_ = Call tr::obyte(32)
+_ = Call tr::ohex(%len, 16)
+_ = Call tr::obyte(32)
+_ = Call tr::ohex(%v, 16)
+_ = Call tr::obyte(32)
+_ = Call tr::ohex(%v, 16)
+_ = Call tr::obyte(32)
+_ = Call tr::ohex(%v, 16)
+_ = Call tr::obyte(32)
+_ = Call tr::ohex(%nf, 16)
+_ = Call tr::obyte(32)
+_ = Call tr::ohex(%len, 16)
+_ = Call tr::obyte(32)
+_ = Call tr::ohex(%v, 16)
+Block
+Loop
+$im = CmpLt %i 3
+$is = MaskNot $im
+BrIf $is 1
+_ = Call tr::obyte(32)
+_ = Call tr::ohex(0, 16)
+%i = Add %i 1
+Br 0
+End
+End
+_ = Call tr::obyte(10)
+End 0
+
+# tdall(nn): the dump of every node, then exit 5 (the driver prints the table)
+export func tr::tdall 56
+proof auto rule=func_sig target=tr::tdall lo=1 hi=i64 witness=i64
+func_region_effect func=tr::tdall slots=0..=17 pre=owned post=owned
+Func tr::tdall
+local %j = 1
+%j = 0
+Block
+Loop
+$more = CmpLt %j %0
+$done = MaskNot $more
+BrIf $done 1
+_ = Call tr::tdump(%j)
+%j = Add %j 1
+Br 0
+End
+End
+_ = Call tr::oflush()
+SysExit 5
+End 0

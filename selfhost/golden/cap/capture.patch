@@ -1,0 +1,207 @@
+diff --git a/src/aot.rs b/src/aot.rs
+index 2ac6e47..17efcba 100644
+--- a/src/aot.rs
++++ b/src/aot.rs
+@@ -1548,6 +1548,9 @@ pub fn compile_rl_to_executable_for_target(
+         let _ = fs::remove_file(path);
+     }
+     fs::rename(&tmp_path, path).map_err(AotError::Io)?;
++    if std::env::var_os("RUL_CAPTURE_DIR").is_some() {
++        crate::capture::cap_exe(path, &program.to_rl_bytes(), &format!("{target:?}"));
++    }
+ 
+     Ok(report)
+ }
+@@ -1595,6 +1598,7 @@ pub fn run_compiled_executable(
+             Err(e) => return Err(AotError::Io(e)),
+         }
+     };
++    crate::capture::cap_run(exe_ref, "data", &[], &[], None, Some(data_ref), output.status.code(), &output.stdout, &output.stderr);
+ 
+     if !output.status.success() {
+         match output.status.code() {
+@@ -1677,6 +1681,7 @@ pub fn run_compiled_structured_executable(
+     });
+     write_res.map_err(AotError::Io)?;
+     let output = wait_res.map_err(AotError::Io)?;
++    crate::capture::cap_run(exe_ref, "stdin", &[], stdin_bytes, None, None, output.status.code(), &output.stdout, &output.stderr);
+ 
+     if !output.status.success() {
+         if !output.stdout.is_empty() {
+@@ -1745,6 +1750,7 @@ pub fn run_compiled_executable_with_io(
+     cwd: Option<&Path>,
+ ) -> Result<AotProcessOutput, AotError> {
+     let exe_ref = exe_path.as_ref();
++    let snap = crate::capture::snap(cwd);
+     let mut attempt = 0u32;
+     let mut child = loop {
+         let mut cmd = Command::new(exe_ref);
+@@ -1799,6 +1805,7 @@ pub fn run_compiled_executable_with_io(
+     });
+     write_res.map_err(AotError::Io)?;
+     let output = wait_res.map_err(AotError::Io)?;
++    crate::capture::cap_run(exe_ref, "io", args, stdin_bytes, snap, None, output.status.code(), &output.stdout, &output.stderr);
+ 
+     match output.status.code() {
+         Some(code) if (0..=63).contains(&code) => Ok(AotProcessOutput {
+diff --git a/src/capture.rs b/src/capture.rs
+new file mode 100644
+index 0000000..fc865ba
+--- /dev/null
++++ b/src/capture.rs
+@@ -0,0 +1,114 @@
++//! Test capture (selfhost P11): when RUL_CAPTURE_DIR is set, every assembled .rul source and every
++//! verified .rl image is written there under the name of the test that made it.
++use std::io::Write;
++fn label() -> String {
++    let t = std::thread::current();
++    if let Some(n) = t.name() {
++        if n != "main" {
++            return n.replace("::", "__");
++        }
++    }
++    let pp = std::os::unix::process::parent_id();
++    let cmd = std::fs::read(format!("/proc/{pp}/cmdline")).unwrap_or_default();
++    let first = cmd.split(|b| *b == 0).next().unwrap_or(&[]);
++    let s = String::from_utf8_lossy(first).to_string();
++    let base = s.rsplit('/').next().unwrap_or("unknown").to_string();
++    format!("proc__{base}")
++}
++pub fn cap(ext: &str, data: &[u8]) {
++    let Ok(dir) = std::env::var("RUL_CAPTURE_DIR") else { return };
++    let mut h: u64 = 0xcbf29ce484222325;
++    for b in data {
++        h ^= *b as u64;
++        h = h.wrapping_mul(0x100000001b3);
++    }
++    let d = format!("{dir}/{}", label());
++    let _ = std::fs::create_dir_all(&d);
++    let p = format!("{d}/{h:016x}.{ext}");
++    if std::path::Path::new(&p).exists() {
++        return;
++    }
++    if let Ok(mut f) = std::fs::File::create(&p) {
++        let _ = f.write_all(data);
++    }
++    let args: Vec<String> = std::env::args().collect();
++    if let Ok(mut f) = std::fs::File::create(format!("{p}.meta")) {
++        let _ = writeln!(f, "{}", args.join("\u{1f}"));
++    }
++}
++
++static EXES: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> = std::sync::Mutex::new(None);
++static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
++fn fnv(data: &[u8]) -> u64 {
++    let mut h: u64 = 0xcbf29ce484222325;
++    for b in data {
++        h ^= *b as u64;
++        h = h.wrapping_mul(0x100000001b3);
++    }
++    h
++}
++
++/// Record that `exe` was compiled from the image `rl` for `target`.
++pub fn cap_exe(exe: &std::path::Path, rl: &[u8], target: &str) {
++    let Ok(dir) = std::env::var("RUL_CAPTURE_DIR") else { return };
++    let h = format!("{:016x}", fnv(rl));
++    let d = format!("{dir}/{}", label());
++    let _ = std::fs::create_dir_all(&d);
++    let p = format!("{d}/{h}.rl");
++    if !std::path::Path::new(&p).exists() {
++        let _ = std::fs::write(&p, rl);
++    }
++    let key = std::fs::canonicalize(exe.parent().unwrap_or(std::path::Path::new(".")))
++        .map(|c| c.join(exe.file_name().unwrap_or_default()))
++        .unwrap_or_else(|_| exe.to_path_buf());
++    let mut g = EXES.lock().unwrap();
++    g.get_or_insert_with(Default::default).insert(key.to_string_lossy().to_string(), format!("{h} {target}"));
++}
++
++fn hex(b: &[u8]) -> String {
++    b.iter().map(|x| format!("{x:02x}")).collect()
++}
++
++/// Record one run of a compiled executable: its inputs and what it gave.
++pub fn cap_run(exe: &std::path::Path, kind: &str, args: &[Vec<u8>], stdin: &[u8], cwd: Option<String>, data: Option<&std::path::Path>, code: Option<i32>, out: &[u8], err: &[u8]) {
++    let Ok(dir) = std::env::var("RUL_CAPTURE_DIR") else { return };
++    let key = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf()).to_string_lossy().to_string();
++    let prog = EXES.lock().unwrap().as_ref().and_then(|m| m.get(&key).cloned()).unwrap_or_else(|| "? ?".into());
++    let d = format!("{dir}/{}", label());
++    let _ = std::fs::create_dir_all(&d);
++    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
++    let datab = data.and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
++    let has_cwd = cwd.is_some();
++    let cwdfiles = cwd.unwrap_or_default();
++    let rec = format!(
++        "prog {prog}\nkind {kind}\nargs {}\nstdin {}\ndata {}\ncwdfiles {}\ncode {}\nstdout {}\nstderr {}\n",
++        args.iter().map(|a| hex(a)).collect::<Vec<_>>().join(","),
++        hex(stdin),
++        if data.is_some() { hex(&datab) } else { "-".into() },
++        if has_cwd { cwdfiles } else { "-".into() },
++        code.map(|c| c.to_string()).unwrap_or_else(|| "signal".into()),
++        hex(out),
++        hex(err)
++    );
++    let _ = std::fs::write(format!("{d}/run{:06}_{}.txt", std::process::id(), n), rec);
++}
++
++/// The files of directory `c` (hex name = hex bytes;), before a run.
++pub fn snap(c: Option<&std::path::Path>) -> Option<String> {
++    std::env::var_os("RUL_CAPTURE_DIR")?;
++    let c = c?;
++    let mut s = String::new();
++    if let Ok(rd) = std::fs::read_dir(c) {
++        let mut v: Vec<_> = rd.flatten().collect();
++        v.sort_by_key(|e| e.file_name());
++        for e in v {
++            if let Ok(b) = std::fs::read(e.path()) {
++                if b.len() <= 1 << 20 {
++                    s.push_str(&format!("{}={};", hex(e.file_name().to_string_lossy().as_bytes()), hex(&b)));
++                }
++            }
++        }
++    }
++    Some(s)
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index 66b9de8..a12458f 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -14,6 +14,8 @@
+ #![deny(clippy::unimplemented)]
+ #![deny(clippy::indexing_slicing)]
+ 
++#[doc(hidden)]
++pub mod capture;
+ pub mod aot;
+ mod aot_aarch64;
+ mod aot_macos;
+diff --git a/src/transpiler.rs b/src/transpiler.rs
+index de6873d..a539ba1 100644
+--- a/src/transpiler.rs
++++ b/src/transpiler.rs
+@@ -4152,6 +4152,7 @@ fn assemble_rul_inner(
+     source: &str,
+     track_lines: bool,
+ ) -> Result<(RulProgram, Vec<usize>), RulError> {
++    crate::capture::cap("rul", source.as_bytes());
+     let mut capability_mask: u64 = 0;
+     let mut arenas: Vec<ArenaDescriptor> = Vec::new();
+     let mut proofs: Vec<ProofEntry> = Vec::new();
+diff --git a/src/verifier.rs b/src/verifier.rs
+index 9258d0d..f597d6c 100644
+--- a/src/verifier.rs
++++ b/src/verifier.rs
+@@ -2449,6 +2449,11 @@ fn verify_program_core(
+     program: &RulProgram,
+     mode: VerifyMode,
+ ) -> Result<(VerifiedSummary, u64), VerifyDiagnostic> {
++    if std::env::var_os("RUL_CAPTURE_DIR").is_some() {
++        if let Ok(b) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| program.to_rl_bytes())) {
++            crate::capture::cap(if matches!(mode, VerifyMode::Executable) { "rl" } else { "lib.rl" }, &b);
++        }
++    }
+     let node_count = program.nodes.len();
+     if node_count == 0 || (program.output_node as usize) >= node_count {
+         return Err(VerifyDiagnostic {

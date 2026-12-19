@@ -1,0 +1,310 @@
+
+# ---------------------------------------------------------------- A64 instructions
+# Every instruction is one 32-bit word, appended little-endian with e4. Words are built from
+# the base encoding plus register and immediate fields (ARM ARM, "A64 base instruction" forms).
+
+# mw(base, reg, imm16, hw): movz (base 0xD2800000) or movk (0xF2800000) of x<reg>, imm16 << 16*hw
+export func cg::mw 0
+proof auto rule=func_sig target=cg::mw lo=4 hi=i64,i64,i64,i64 witness=i64
+Func cg::mw
+$s = Shl %3 21
+$i = Shl %2 5
+$o1 = BitOr %0 $s
+$o2 = BitOr $o1 $i
+$o3 = BitOr $o2 %1
+_ = Call cg::e4($o3)
+End 0
+
+# movi(reg, imm): x<reg> = imm64, always four instructions (movz, then three movk)
+export func cg::movi 0
+proof auto rule=func_sig target=cg::movi lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::movi slots=1,2 pre=owned post=owned
+Func cg::movi
+$h0 = BitAnd %1 0xFFFF
+_ = Call cg::mw(0xD2800000, %0, $h0, 0)
+$s1 = ShrU %1 16
+$h1 = BitAnd $s1 0xFFFF
+_ = Call cg::mw(0xF2800000, %0, $h1, 1)
+$s2 = ShrU %1 32
+$h2 = BitAnd $s2 0xFFFF
+_ = Call cg::mw(0xF2800000, %0, $h2, 2)
+$s3 = ShrU %1 48
+$h3 = BitAnd $s3 0xFFFF
+_ = Call cg::mw(0xF2800000, %0, $h3, 3)
+End 0
+
+# alu3(base, rd, rn, rm): three-register form, base 0x8B000000 add, 0xCB000000 sub, ...
+export func cg::alu3 0
+proof auto rule=func_sig target=cg::alu3 lo=4 hi=i64,i64,i64,i64 witness=i64
+Func cg::alu3
+$s = Shl %3 16
+$n = Shl %2 5
+$o1 = BitOr %0 $s
+$o2 = BitOr $o1 $n
+$o3 = BitOr $o2 %1
+_ = Call cg::e4($o3)
+End 0
+
+# ldst(base, reg, rm): LDR/STR x<reg>, [sp, x<rm>] (register offset, base 0xF8606800 / 0xF8206800)
+export func cg::ldst 0
+proof auto rule=func_sig target=cg::ldst lo=3 hi=i64,i64,i64 witness=i64
+Func cg::ldst
+$s = Shl %2 16
+$n = BitOr %0 $s
+$n2 = BitOr $n 0x3E0
+$n3 = BitOr $n2 %1
+_ = Call cg::e4($n3)
+End 0
+
+# ldsp(reg, off) / stsp(reg, off): load / store the 8-byte frame slot at [sp + off]
+export func cg::ldsp 0
+proof auto rule=func_sig target=cg::ldsp lo=2 hi=i64,i64 witness=i64
+Func cg::ldsp
+_ = Call cg::movi(X9, %1)
+_ = Call cg::ldst(0xF8606800, %0, X9)
+End 0
+
+export func cg::stsp 0
+proof auto rule=func_sig target=cg::stsp lo=2 hi=i64,i64 witness=i64
+Func cg::stsp
+_ = Call cg::movi(X9, %1)
+_ = Call cg::ldst(0xF8206800, %0, X9)
+End 0
+
+# cmp10(): cmp x10, x11 (subs xzr, x10, x11)
+export func cg::cmp10 0
+proof auto rule=func_sig target=cg::cmp10 lo=0 hi=0 witness=i64
+Func cg::cmp10
+_ = Call cg::alu3(0xEB000000, SP, X10, X11)
+End 0
+
+# cset10(cc): x10 = (condition cc holds) as 0 or 1; CSINC x10, xzr, xzr, inverted cc
+export func cg::cset10 0
+proof auto rule=func_sig target=cg::cset10 lo=1 hi=i64 witness=i64
+Func cg::cset10
+$inv = BitXor %0 1
+$s = Shl $inv 12
+$o1 = BitOr 0x9A9F07E0 $s
+$o2 = BitOr $o1 X10
+_ = Call cg::e4($o2)
+End 0
+
+# ret(): RET (x30)
+export func cg::ret 0
+proof auto rule=func_sig target=cg::ret lo=0 hi=0 witness=i64
+Func cg::ret
+_ = Call cg::e4(0xD65F03C0)
+End 0
+
+# svc0(): SVC #0 (Linux system call; number in x8, arguments in x0..x5)
+export func cg::svc0 0
+proof auto rule=func_sig target=cg::svc0 lo=0 hi=0 witness=i64
+Func cg::svc0
+_ = Call cg::e4(0xD4000001)
+End 0
+
+# jmp(): B with a zero offset; returns its position for patch
+export func cg::jmp 0
+proof auto rule=func_sig target=cg::jmp lo=0 hi=0 witness=i64
+func_region_effect func=cg::jmp slots=1,2 pre=owned post=owned
+Func cg::jmp
+$p = Call cg::pos()
+_ = Call cg::e4(0x14000000)
+End $p
+
+# bl(): BL with a zero offset; returns its position
+export func cg::bl 0
+proof auto rule=func_sig target=cg::bl lo=0 hi=0 witness=i64
+Func cg::bl
+$p = Call cg::pos()
+_ = Call cg::e4(0x94000000)
+End $p
+
+# cbz10(): CBZ x10 with a zero offset; returns its position
+export func cg::cbz10 0
+proof auto rule=func_sig target=cg::cbz10 lo=0 hi=0 witness=i64
+Func cg::cbz10
+$p = Call cg::pos()
+$w = BitOr 0xB4000000 X10
+_ = Call cg::e4($w)
+End $p
+
+# cbnz10(): CBNZ x10 with a zero offset; returns its position
+export func cg::cbnz10 0
+proof auto rule=func_sig target=cg::cbnz10 lo=0 hi=0 witness=i64
+Func cg::cbnz10
+$p = Call cg::pos()
+$w = BitOr 0xB5000000 X10
+_ = Call cg::e4($w)
+End $p
+
+# cbnz11(): CBNZ x11 with a zero offset; returns its position
+export func cg::cbnz11 0
+proof auto rule=func_sig target=cg::cbnz11 lo=0 hi=0 witness=i64
+Func cg::cbnz11
+$p = Call cg::pos()
+$w = BitOr 0xB5000000 X11
+_ = Call cg::e4($w)
+End $p
+
+# msub(rd, rn, rm, ra): MSUB xd, xn, xm, xa (xd = xa - xn * xm); used for the remainder
+export func cg::msub 0
+proof auto rule=func_sig target=cg::msub lo=4 hi=i64,i64,i64,i64 witness=i64
+Func cg::msub
+$m = Shl %2 16
+$a = Shl %3 10
+$n = Shl %1 5
+$o1 = BitOr 0x9B008000 $m
+$o2 = BitOr $o1 $a
+$o3 = BitOr $o2 $n
+$o4 = BitOr $o3 %0
+_ = Call cg::e4($o4)
+End 0
+
+# csel(rd, rn, rm, cc): CSEL xd, xn, xm, cond (xd = cond ? xn : xm)
+export func cg::csel 0
+proof auto rule=func_sig target=cg::csel lo=4 hi=i64,i64,i64,i64 witness=i64
+Func cg::csel
+$m = Shl %2 16
+$c = Shl %3 12
+$n = Shl %1 5
+$o1 = BitOr 0x9A800000 $m
+$o2 = BitOr $o1 $c
+$o3 = BitOr $o2 $n
+$o4 = BitOr $o3 %0
+_ = Call cg::e4($o4)
+End 0
+
+# bcond(cc): B.cond with a zero offset; returns its position
+export func cg::bcond 0
+proof auto rule=func_sig target=cg::bcond lo=1 hi=i64 witness=i64
+Func cg::bcond
+$p = Call cg::pos()
+$w = BitOr 0x54000000 %0
+_ = Call cg::e4($w)
+End $p
+
+# nd(rel): frame offset of the value slot of function-relative node `rel`
+export func cg::nd 0
+proof auto rule=func_sig target=cg::nd lo=1 hi=i64 witness=i64
+func_region_effect func=cg::nd slot=none pre=owned post=owned
+Func cg::nd
+$k = Add %0 64
+$d = Shl $k 3
+End $d
+
+# ldn(reg, rel) / stn(reg, rel): load / store the value slot of node `rel`
+export func cg::ldn 0
+proof auto rule=func_sig target=cg::ldn lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::ldn slots=1,2 pre=owned post=owned
+Func cg::ldn
+$d = Call cg::nd(%1)
+_ = Call cg::ldsp(%0, $d)
+End 0
+
+export func cg::stn 0
+proof auto rule=func_sig target=cg::stn lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::stn slots=1,2 pre=owned post=owned
+Func cg::stn
+$d = Call cg::nd(%1)
+_ = Call cg::stsp(%0, $d)
+End 0
+
+# ldl(reg, k) / stl(reg, k): load / store local slot `k` (frame offset 8k)
+export func cg::ldl 0
+proof auto rule=func_sig target=cg::ldl lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::ldl slots=1,2 pre=owned post=owned
+Func cg::ldl
+$d = Shl %1 3
+_ = Call cg::ldsp(%0, $d)
+End 0
+
+export func cg::stl 0
+proof auto rule=func_sig target=cg::stl lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::stl slots=1,2 pre=owned post=owned
+Func cg::stl
+$d = Shl %1 3
+_ = Call cg::stsp(%0, $d)
+End 0
+
+# gotcall(c): call the libSystem function with GOT code `c` (see macho_finish): adrp x16, ldr x16,
+# blr x16. The record (position, code) goes to region 9 for macho_finish to patch the adrp and ldr.
+export func cg::gotcall 0
+proof auto rule=func_sig target=cg::gotcall lo=1 hi=i64 witness=i64
+func_region_effect func=cg::gotcall slots=1,2,9 pre=owned post=owned
+Func cg::gotcall
+local %k = 1
+%k = RegionLoad i64x1 2 G_NGOT
+$b = Mul %k 2
+$need = Add $b 2
+$len = RegionLen 9
+$short = CmpLt $len $need
+If $short
+  $g = Sub $need $len
+  _ = RegionGrow 9 $g
+End
+$p = Call cg::pos()
+RegionStore i64x1 9 $b $p
+$b1 = Add $b 1
+RegionStore i64x1 9 $b1 %0
+$k1 = Add %k 1
+RegionStore i64x1 2 G_NGOT $k1
+_ = Call cg::e4(0x90000010)
+_ = Call cg::e4(0xF9400210)
+_ = Call cg::e4(0xD63F0200)
+End 0
+
+# trap(code): exit_group(code) with the Linux system call
+export func cg::trap 0
+proof auto rule=func_sig target=cg::trap lo=1 hi=i64 witness=i64
+func_region_effect func=cg::trap slots=1,2,9 pre=owned post=owned
+Func cg::trap
+_ = Call cg::movi(X0, %0)
+$dw = RegionLoad i64x1 2 G_DARWIN
+$dwm = CmpEq $dw 1
+If $dwm
+  _ = Call cg::gotcall(3)
+Else
+  _ = Call cg::movi(X8, 94)
+  _ = Call cg::svc0()
+End
+End 0
+
+# trap_if_zero(reg is x10, code): exit with `code` when x10 is zero
+export func cg::trap_if_zero 0
+proof auto rule=func_sig target=cg::trap_if_zero lo=1 hi=i64 witness=i64
+Func cg::trap_if_zero
+$skip = Call cg::cbnz10()
+_ = Call cg::trap(%0)
+_ = Call cg::patch_here($skip)
+End 0
+
+# prologue(n): frame for a function body of `n` nodes, then parameters x0..x3 into locals 0..3.
+# Frame = 8*(64+n) bytes rounded up to 16, after stp x29, x30, [sp, #-16]! and mov x29, sp.
+export func cg::prologue 0
+proof auto rule=func_sig target=cg::prologue lo=1 hi=i64 witness=i64
+func_region_effect func=cg::prologue slots=1,2 pre=owned post=owned
+Func cg::prologue
+$k = Add %0 64
+$b = Shl $k 3
+$r = Add $b 15
+$fr = BitAnd $r -16
+_ = Call cg::e4(0xA9BF7BFD)
+_ = Call cg::e4(0x910003FD)
+_ = Call cg::movi(X9, $fr)
+_ = Call cg::e4(0xCB2963FF)
+_ = Call cg::stl(X0, 0)
+_ = Call cg::stl(X1, 1)
+_ = Call cg::stl(X2, 2)
+_ = Call cg::stl(X3, 3)
+End 0
+
+# epilogue(): mov sp, x29; ldp x29, x30, [sp], #16; ret. The result is already in x0.
+export func cg::epilogue 0
+proof auto rule=func_sig target=cg::epilogue lo=0 hi=0 witness=i64
+func_region_effect func=cg::epilogue slots=1,2 pre=owned post=owned
+Func cg::epilogue
+_ = Call cg::e4(0x910003BF)
+_ = Call cg::e4(0xA8C17BFD)
+_ = Call cg::ret()
+End 0

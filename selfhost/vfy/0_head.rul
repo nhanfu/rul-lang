@@ -2,8 +2,9 @@
 #
 # Port of `verify_program` (src/verifier.rs) for the scalar core that the selfhost sources
 # use: function programs and top-level programs without arenas, with i64 / u8 / mask / f64
-# scalars, locals, Block / Loop / If / Else / Br / BrIf, Func / Call / CallArg / Return,
-# growable regions, constant data, and SysArgc / SysArgv / SysRead / SysWrite / SysExit.
+# scalars, locals, Block / Loop / If / Else / Br / BrIf, BrTable / CallIndirect with their
+# BrTableSpec / CallTable proofs, Func / Call / CallArg / Return, growable regions, constant
+# data, and SysArgc / SysArgv / SysRead / SysWrite / SysExit.
 #
 # Reads one `.rl` image on stdin. When the image verifies, it is copied unchanged to stdout
 # (exit code 0), so the verifier can sit in a pipe between the assembler and the backend.
@@ -12,12 +13,22 @@
 # Images that use a feature outside the ported core print `ERR unsupported <what>` and exit
 # with code 2; a malformed image prints `ERR malformed image` and exits with code 3.
 #
+# Arguments: `--module` verifies like `verify_module` (imports may stay unresolved, no entry-function
+# rules), `--shared` like `verify_shared_library` (an export table is required, no entry-function
+# rules). `--summary` prints the VerifiedSummary of a verified image instead of the image, one line
+# `nodes=N fg=G shape=S elem=E zbc=true|false cost=none|steps,depth,units,stack_bytes,region_bytes
+# cap=0x.. ffi=K` (ValueShape / ElemType as Debug prints them), for the `rul check` driver.
+#
 # Regions: 0 = input image, 1 = message buffer, 2 = globals and per-local slot types,
 # 3 = node metadata (3 words per node: flags, constant value, non-negative upper bound),
 # 4 = scope stack (node indices of values defined in open blocks), 5 = control stack
 # (F_SIZE words per frame), 6 = functions (FN_SIZE words per func id), 7 = region
 # declarations (4 words per slot, then max_len per slot), 8 = constant data segments (3 words per seg id),
-# 9 = link_meta entries (4 words per entry).
+# 9 = link_meta entries (4 words per entry), 10 / 11 = raw BrTableSpec / CallTable records,
+# 12 / 13 = BrTable / CallTable tables by id (8 / CT_SIZE words per id), 14 = shape and origin of
+# the value of each node (2 words per node: 0 scalar or elements + 1; origin arena + 1, 0 none).
+# 15 = channel declarations (8 words per channel slot: present, kind, elem, capacity, region max_len),
+# 16..18 = FFI tables, 19 = one command-line argument, 20 / 21 = arena versions (see G_AROOT).
 
 cap STDIO|DIVERGE
 default fg=0 pol=l1
@@ -28,10 +39,22 @@ proof 3 rule=region_decl target=2 lo=256 hi=256 witness=i64:plain
 proof 4 rule=region_decl target=3 lo=0 hi=3000000 witness=i64:plain
 proof 5 rule=region_decl target=4 lo=0 hi=1000000 witness=i64:plain
 proof 6 rule=region_decl target=5 lo=0 hi=1048576 witness=i64:plain
-proof 7 rule=region_decl target=6 lo=0 hi=1048576 witness=i64:plain
+proof 7 rule=region_decl target=6 lo=0 hi=1310720 witness=i64:plain
 proof 8 rule=region_decl target=7 lo=320 hi=320 witness=i64:plain
 proof 9 rule=region_decl target=8 lo=0 hi=1000000 witness=i64:plain
 proof 10 rule=region_decl target=9 lo=0 hi=16384 witness=i64:plain
+proof 11 rule=region_decl target=10 lo=0 hi=1000000 witness=i64:plain
+proof 12 rule=region_decl target=11 lo=0 hi=1000000 witness=i64:plain
+proof 13 rule=region_decl target=12 lo=0 hi=1000000 witness=i64:plain
+proof 14 rule=region_decl target=13 lo=0 hi=1000000 witness=i64:plain
+proof 15 rule=region_decl target=14 lo=0 hi=3000000 witness=i64:plain
+proof 16 rule=region_decl target=15 lo=512 hi=512 witness=i64:plain
+proof 17 rule=region_decl target=16 lo=0 hi=49152 witness=i64:plain
+proof 18 rule=region_decl target=17 lo=0 hi=5000064 witness=i64:plain
+proof 19 rule=region_decl target=18 lo=0 hi=8192 witness=i64:plain
+proof 20 rule=region_decl target=19 lo=4096 hi=4096 witness=u8:plain
+proof 21 rule=region_decl target=20 lo=0 hi=16000000 witness=i64:plain
+proof 22 rule=region_decl target=21 lo=0 hi=1000000 witness=i64:plain
 
 # element types and capabilities
 const E_F64 = 1
@@ -43,6 +66,8 @@ const CAP_FS_READ = 16
 const CAP_FS_WRITE = 32
 const CAP_NET = 64
 const CAP_STDIO = 256
+const CAP_TASK = 512
+const CAP_FFI = 1024
 const SENT = 65535
 const MAGIC = 5002578
 const LINK_MAGIC = 1263357010
@@ -51,6 +76,12 @@ const FNV_PRIME = 1099511628211
 const G_NIMP = 19
 const G_FIMP = 49
 const G_IMPREG = 54
+const G_NBR = 28
+const G_NCT = 29
+const G_PQO = 56
+const G_PQL = 57
+const BT_SIZE = 8
+const CT_SIZE = 20
 
 # opcodes
 const OP_CONSTF64 = 0x02
@@ -91,6 +122,8 @@ const OP_FUNC = 0x57
 const OP_RETURN = 0x58
 const OP_CALL = 0x59
 const OP_CALLARG = 0x5A
+const OP_BRTABLE = 0x5B
+const OP_CALLINDIRECT = 0x5C
 const OP_RNEW = 0x60
 const OP_RGROW = 0x61
 const OP_RLEN = 0x62
@@ -106,6 +139,9 @@ const OP_ARGV = 0x71
 const OP_READ = 0x73
 const OP_WRITE = 0x74
 const OP_EXIT = 0x78
+const OP_ARENAIN = 0x01
+const OP_ARENASL = 0x03
+const OP_REDMIN = 0x24
 
 # proof rules
 const R_BLOCKSIG = 3
@@ -116,7 +152,50 @@ const R_RIDX = 7
 const R_EFFECT = 8
 const R_CDSEG = 9
 const R_CDIDX = 10
+const R_BRTABLE = 11
+const R_CALLTABLE = 12
 const R_PROOFBASE = 14
+const R_SLICE = 1
+const R_GATHER = 2
+# shape codes (ValueShape as one i64): 0 Scalar; Column(n) = n + 1 (kind bits clear); otherwise bits
+# 0..21 = max_len + 1, bits 22..43 = mask_node + 1, bits 44..60 = len_key + 1, bit 61 Compacted,
+# bit 62 RegionCol (both: CompactedRegionCol). A RegionCol has no mask node, so its max_len + 1 takes
+# bits 0..43 (RC_MASK, see sh_fld); a Compacted / CompactedRegionCol field above SH_LIM is unsupported
+const SH_MASK = 4194303
+const SH_LIM = 4194302
+const RC_MASK = 17592186044415
+const RC_LIM = 17592186044414
+const SH_COMP = 2305843009213693952
+const SH_RCOL = 4611686018427387904
+const CALL_ARG = 65535
+# columnar kernel state of the current Func (region 2): is_columnar_kernel, has_non_columnar_op,
+# col_len_key + 1 (0 none) and its max_len, col_written_mask (bit per region slot)
+const G_KCOL = 194
+const G_KNCOL = 195
+const G_KLK = 196
+const G_KLKMAX = 197
+const G_KWM = 198
+const G_FFOFF = 199
+const G_PA4 = 200
+const G_PA5 = 201
+const G_NFI = 202
+const G_NLIB = 203
+const G_FMUT = 204
+const G_FALL = 205
+# static cost and summary (verify_program_core): cur_steps, cur_max_callee_depth,
+# cur_max_callee_stack_units, max fusion group, has_unproven_region_access | gather, columnar kernel
+# reduction count and vector-math flag of the current Func, mode (0 executable, 1 module,
+# 2 shared library), summary flag (--summary: print the VerifiedSummary instead of the image)
+const G_STEPS = 206
+const G_CDEP = 207
+const G_CUNI = 208
+const G_FGMAX = 209
+const G_UNPROV = 210
+const G_KRED = 211
+const G_KVM = 212
+const G_MODE = 213
+const G_SUMM = 214
+const G_WREACH = 215
 
 # control frame kinds
 const K_FUNC = 1
@@ -126,7 +205,7 @@ const K_IF = 4
 const K_IFELSE = 5
 
 # control frame fields (F_SIZE words per frame in region 5)
-const F_SIZE = 16
+const F_SIZE = 22
 const F_KIND = 0
 const F_HDR = 1
 const F_RES = 2
@@ -142,9 +221,19 @@ const F_XLEASE = 11
 const F_PREVLOOP = 12
 const F_SCOPE = 13
 const F_RLANE = 14
+const F_LOOPB = 15
+# static cost: steps of the enclosing scope at the header, steps of the Then branch of an If/Else
+const F_PSTEPS = 16
+const F_TSTEPS = 17
+# the arena delta of a BlockSig proof: 1 + the arena id (0: none), and its exit version
+const F_DA = 18
+const F_DX = 19
+# arena versions: the trie roots of the entry and of the first exit
+const F_AR0 = 20
+const F_AR1 = 21
 
 # function table fields (FN_SIZE words per func id in region 6)
-const FN_SIZE = 16
+const FN_SIZE = 20
 const FN_SIG = 0
 const FN_ARITY = 1
 const FN_PARAMS = 2
@@ -160,6 +249,12 @@ const FN_WBASE = 11
 const FN_WLEN = 12
 const FN_WSEEN = 13
 const FN_IMPORT = 14
+const FN_MAINONLY = 15
+# static cost of a completed Func: worst-case steps, call depth, stack units, completed flag
+const FN_STEPS = 16
+const FN_DEPTH = 17
+const FN_UNITS = 18
+const FN_DONE = 19
 
 # node metadata flags (word 0 of 3 in region 3)
 const M_VOID = 1
@@ -169,6 +264,19 @@ const M_VIS = 8
 
 # globals (region 2); local slot types live at G_LT + slot
 const G_ERRL = 0
+# --diag (7_diag.rul): 216..226 and 251..252; value slots k = 1..8 in 224 + 3k ..
+const G_DIAG = 216
+const G_DL = 217
+const G_DK = 218
+const G_DKE = 219
+const G_DT = 220
+const G_DFID = 221
+const G_DNODE = 222
+const G_DFS = 223
+const G_DOP = 225
+const G_DIFF = 226
+const G_DRA = 251
+const G_DRB = 252
 const G_LEN = 1
 const G_CAP = 2
 const G_NA = 3
@@ -206,6 +314,7 @@ const G_CSP = 37
 const G_SSP = 38
 const G_PEND = 39
 const G_PNODE = 40
+const G_PADDR = 65
 const G_PA2 = 41
 const G_PA3 = 42
 const G_DONE = 43
@@ -222,4 +331,18 @@ const G_E1 = 60
 const G_E2 = 61
 const G_E3 = 62
 const G_E4 = 63
+const G_MSHP = 192
+const G_MORG = 193
 const G_LT = 64
+const FFI_PEND = 250
+# Arena versions (the port of verify_program's arena-version trie). Region 21: the live state of each
+# arena, live version + 65536 * mutable. Region 20: a persistent trie of the same words (16-way nodes of
+# 16 words, G_ALV levels, arena a at the hex digits of a; leaves hold the words), so a control frame
+# keeps a snapshot as one root (F_AR0, F_AR1) and two states compare by skipping shared subtrees.
+# G_AROOT is the live root, G_APL the pool length in words, G_ARX the expected word ar_first found,
+# G_AWS.. the walk stack (5 words per level).
+const G_AROOT = 128
+const G_APL = 129
+const G_ALV = 130
+const G_ARX = 131
+const G_AWS = 136

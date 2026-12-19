@@ -1,0 +1,860 @@
+# ---------------------------------------------------------------- inspect, graph (src/bin/rul.rs)
+#
+# These subcommands load the program like the Rust `rul` (a .rul source is assembled into
+# <tmp>/a.rl first), then run the matching developer tool written in Rul (selfhost/tools/<tool>)
+# on the image and copy its output. A tool that stops on an unported feature (exit 2, NOT PORTED)
+# or rejects the image (`ERR ...`, the format errors of load_rl_file are not mapped yet) makes the
+# driver exit 2 with that line, as unsupported.
+
+# tool(name off, len, flags off, len): run `<tool><flags> < image` (argument G_E, see c_image with
+# G_TMPI) into <tmp>/t.out and <tmp>/t.err; returns the exit code. The flags text starts with a space.
+Func rl::tool  # (4)
+$e = RegionLoad i64x1 2 G_E
+$t = RegionLoad i64x1 2 G_TMPI
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"exec")
+_ = Call rl::c_tool(%0, %1)
+_ = Call rl::c_const(%2, %3)
+_ = Call rl::c_image($e, $t)
+_ = Call rl::c_const(@" >")
+_ = Call rl::c_tmp(@"t.out")
+_ = Call rl::c_const(@" 2>")
+_ = Call rl::c_tmp(@"t.err")
+$rc = Call rl::c_run()
+End $rc
+
+# tool_ok(rc): a failed tool run is unsupported (its stderr goes out after `rul-selfhost: `)
+Func rl::tool_ok  # (1)
+$ok = CmpEq %0 0
+If $ok
+  Return 0
+End
+_ = Call rl::p_tmp(@"t.err")
+_ = Call rl::read_path()
+_ = Call rl::unsup()
+End 0
+
+# tool_out(rc): copy the tool's stdout and stderr, exit 0
+Func rl::tool_out  # (1)
+_ = Call rl::tool_ok(%0)
+_ = Call rl::cat_tmp(@"t.out", 1)
+_ = Call rl::cat_tmp(@"t.err", 2)
+_ = Call rl::done(0)
+End 0
+
+# cmd_inspect(): `rul inspect [file]` (extra arguments are ignored, as in the Rust `rul`)
+Func rl::cmd_inspect  # (0)
+local %f = 0
+%f = Add -1 0
+$n = Call rl::argc()
+$has = CmpLt 1 $n
+If $has
+  %f = Add 1 0
+End
+$e = Call rl::entry(%f, 0)
+$t = Call rl::load($e)
+RegionStore i64x1 2 G_E $e
+RegionStore i64x1 2 G_TMPI $t
+$rc = Call rl::tool(@"inspect", @" ")
+_ = Call rl::tool_out($rc)
+End 0
+
+# eqpos(i): the index of the first `=` in argument `i`, or -1
+Func rl::eqpos  # (1)
+local %k = 1
+$l = Call rl::alen(%0)
+Block
+Loop
+$go = CmpLt %k $l
+$st = MaskNot $go
+BrIf $st 1
+$c = Call rl::ab(%0, %k)
+$eq = CmpEq $c 61
+If $eq
+  Return %k
+End
+%k = Add %k 1
+Br 0
+End
+End
+End -1
+
+# gfmt(i): GraphFormat::parse of argument `i`: 0 json, 1 dot, 2 mermaid, or the error
+# `unknown graph format `<v>` (expected ...)`
+Func rl::gfmt  # (1)
+$j = Call rl::aeq(%0, @"json")
+$jy = CmpEq $j 1
+If $jy
+  Return 0
+End
+$d = Call rl::aeq(%0, @"dot")
+$dy = CmpEq $d 1
+If $dy
+  Return 1
+End
+$m = Call rl::aeq(%0, @"mermaid")
+$my = CmpEq $m 1
+If $my
+  Return 2
+End
+_ = Call rl::m_reset()
+_ = Call rl::w_c(@"unknown graph format `")
+_ = Call rl::m_arg(%0)
+_ = Call rl::w_c(@"` (expected `dot`, `mermaid`, or `json`)")
+_ = Call rl::fail()
+End 0
+
+# g_missing(flag): `missing value for `--format` in `rul graph`` (flag 0) or `--output` (1)
+Func rl::g_missing  # (1)
+_ = Call rl::m_reset()
+_ = Call rl::w_c(@"missing value for `")
+$o = CmpEq %0 1
+If $o
+  _ = Call rl::w_c(@"--output")
+Else
+  _ = Call rl::w_c(@"--format")
+End
+_ = Call rl::w_c(@"` in `rul graph`")
+_ = Call rl::fail()
+End 0
+
+# cmd_graph(): `rul graph [--format dot|mermaid|json] [--output <path>] [file]`
+Func rl::cmd_graph  # (0)
+local %i = 0
+local %fmt = 1
+local %out = 2
+local %file = 3
+local %q = 4
+local %v = 5
+local %t = 6
+local %rc = 7
+%i = Add 1 0
+%out = Add -1 0
+%file = Add -1 0
+$n = Call rl::argc()
+Block
+Loop
+$go = CmpLt %i $n
+$st = MaskNot $go
+BrIf $st 1
+$h1 = Call rl::aeq(%i, @"-h")
+$h2 = Call rl::aeq(%i, @"--help")
+$h = BitOr $h1 $h2
+$hy = CmpEq $h 1
+If $hy
+  _ = Call rl::puts(K_GRAPH_HELP.off, K_GRAPH_HELP.len)
+  _ = Call rl::done(0)
+End
+# split_once('='): an inline value only for a `--` flag
+%q = Add -1 0
+$dd = Call rl::pre(%i, @"--")
+$ddy = CmpEq $dd 1
+If $ddy
+  %q = Call rl::eqpos(%i)
+End
+$inl = CmpLt -1 %q
+$f1 = Call rl::aeq(%i, @"--format")
+$f2 = Call rl::pre(%i, @"--format=")
+$fi = CmpEq $f2 1
+$f0 = CmpEq $f1 1
+$o1 = Call rl::aeq(%i, @"--output")
+$o2 = Call rl::pre(%i, @"--output=")
+$oi = CmpEq $o2 1
+$o0 = CmpEq $o1 1
+$isf = MaskOr $f0 $fi
+$iso = MaskOr $o0 $oi
+$known = MaskOr $isf $iso
+If $known
+  If $inl
+    $qq = Add %q 1
+    %v = Call rl::tail(%i, $qq)
+  Else
+    %i = Add %i 1
+    $miss = CmpLt %i $n
+    $nomiss = MaskNot $miss
+    If $nomiss
+      $which = Cast i64x1 $iso
+      _ = Call rl::g_missing($which)
+    End
+    %v = Add %i 0
+  End
+  If $isf
+    %fmt = Call rl::gfmt(%v)
+  Else
+    %out = Add %v 0
+  End
+Else
+  $ds = Call rl::dash(%i)
+  $pos = CmpEq $ds 0
+  If $pos
+    $two = CmpLt -1 %file
+    If $two
+      _ = Call rl::m_reset()
+      _ = Call rl::w_c(@"unexpected extra argument `")
+      _ = Call rl::m_arg(%i)
+      _ = Call rl::w_c(@"` for `rul graph` (run `rul graph --help`)")
+      _ = Call rl::fail()
+    End
+    %file = Add %i 0
+  Else
+    _ = Call rl::m_reset()
+    _ = Call rl::w_c(@"unknown argument `")
+    If $inl
+      $ao = Call rl::aoff(%i)
+      _ = Call rl::m_r(0, $ao, %q)
+    Else
+      _ = Call rl::m_arg(%i)
+    End
+    _ = Call rl::w_c(@"` for `rul graph` (run `rul graph --help`)")
+    _ = Call rl::fail()
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+$e = Call rl::entry(%file, 0)
+# load_program_with_diag: a parse or .rl format error carries its RUL-E0xx hint
+RegionStore i64x1 2 G_CDIAG 1
+%t = Call rl::load($e)
+RegionStore i64x1 2 G_CDIAG 0
+RegionStore i64x1 2 G_E $e
+RegionStore i64x1 2 G_TMPI %t
+$f0b = CmpEq %fmt 0
+$f1b = CmpEq %fmt 1
+If $f0b
+  %rc = Call rl::tool(@"graph", @" --format json")
+Else
+  If $f1b
+    %rc = Call rl::tool(@"graph", @" --format dot")
+  Else
+    %rc = Call rl::tool(@"graph", @" --format mermaid")
+  End
+End
+_ = Call rl::tool_ok(%rc)
+# the notice of a human-readable format above HUMAN_READABLE_NODE_LIMIT (200) nodes
+$hum = MaskNot $f0b
+If $hum
+  RegionStore i64x1 2 G_IMG %t
+  RegionStore i64x1 2 G_FILE $e
+  _ = Call rl::readimg()
+  $nc = Call rl::u32at(32)
+  $big = CmpLt 200 $nc
+  If $big
+    _ = Call rl::to(2)
+    _ = Call rl::puts(@"[RUL GRAPH] notice: ")
+    _ = Call rl::dec($nc)
+    _ = Call rl::puts(@" nodes exceeds the human-readable range (200 nodes); the full ")
+    If $f1b
+      _ = Call rl::puts(@"dot")
+    Else
+      _ = Call rl::puts(@"mermaid")
+    End
+    _ = Call rl::puts(@" export is still emitted\n")
+    _ = Call rl::flush()
+    _ = Call rl::to(1)
+  End
+End
+$hasout = CmpLt -1 %out
+If $hasout
+  _ = Call rl::p_tmp(@"t.out")
+  $len = Call rl::read_path()
+  _ = Call rl::p_reset()
+  _ = Call rl::p_arg(%out)
+  $fd = Call rl::open_path(577, 420)
+  $bad = CmpLt $fd 0
+  If $bad
+    $er = Sub 0 $fd
+    _ = Call rl::m_reset()
+    _ = Call rl::w_c(@"failed to write ")
+    _ = Call rl::m_arg(%out)
+    _ = Call rl::w_c(@": ")
+    _ = Call rl::m_errno($er)
+    _ = Call rl::fail()
+  End
+  _ = SysWrite $fd 5 0 $len
+  _ = SysClose $fd
+  _ = Call rl::done(0)
+End
+_ = Call rl::tool_out(0)
+End 0
+
+# ---------------------------------------------------------------- decompile (cmd_decompile)
+
+# dc_usage(): `usage: rul decompile [--compact] <file.rl>`
+Func rl::dc_usage  # (0)
+_ = Call rl::m_reset()
+_ = Call rl::w_c(@"usage: rul decompile [--compact] <file.rl>")
+_ = Call rl::fail()
+End 0
+
+# cmd_decompile(): `rul decompile [--compact|-c] <file.rl>`; the file is always loaded as a .rl image
+Func rl::cmd_decompile  # (0)
+local %i = 0
+local %f = 1
+local %c = 2
+%i = Add 1 0
+%f = Add -1 0
+$n = Call rl::argc()
+Block
+Loop
+$go = CmpLt %i $n
+$st = MaskNot $go
+BrIf $st 1
+$l1 = Call rl::aeq(%i, @"--compact")
+$l2 = Call rl::aeq(%i, @"-c")
+$lc = Add $l1 $l2
+$isc = CmpLt 0 $lc
+If $isc
+  %c = Add 1 0
+Else
+  $len = Call rl::alen(%i)
+  $ne = CmpLt 0 $len
+  $b0 = Call rl::ab(%i, 0)
+  $dsh = CmpEq $b0 45
+  $flag = MaskAnd $ne $dsh
+  If $flag
+    _ = Call rl::m_reset()
+    _ = Call rl::w_c(@"unknown flag `")
+    _ = Call rl::m_arg(%i)
+    _ = Call rl::w_c(@"` (usage: rul decompile [--compact] <file.rl>)")
+    _ = Call rl::fail()
+  End
+  $two = CmpLt -1 %f
+  If $two
+    _ = Call rl::dc_usage()
+  End
+  %f = Add %i 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+$none = CmpLt %f 0
+If $none
+  _ = Call rl::dc_usage()
+End
+_ = Call rl::open_check(%f, 1)
+_ = Call rl::rl_check(%f)
+RegionStore i64x1 2 G_E %f
+RegionStore i64x1 2 G_TMPI 0
+$cy = CmpEq %c 1
+If $cy
+  $r1 = Call rl::tool(@"decompile", @" --compact")
+  _ = Call rl::tool_out($r1)
+End
+$r0 = Call rl::tool(@"decompile", @" ")
+_ = Call rl::tool_out($r0)
+End 0
+
+# ---------------------------------------------------------------- optimize (cmd_optimize)
+#
+# The optimizer is selfhost/opt (build/opt): it writes the optimized image to <tmp>/o.rl, and with
+# `--json X` the report counts, which o_counts keeps in globals 100..108 (original_nodes,
+# optimized_nodes, original/optimized ConstI64, original/optimized ConstF64, pooled, dead, sunk).
+# The text output (stdout or `-o out.rul`) is the decompile tool run on o.rl.
+
+# o_counts(): read the `opt --json X` line in <tmp>/t.out into globals 100..108
+Func rl::o_counts  # (0)
+local %i = 0
+local %k = 1
+local %v = 2
+local %n = 3
+_ = Call rl::p_tmp(@"t.out")
+%n = Call rl::read_path()
+%k = Add -4 0
+Block
+Loop
+$go = CmpLt %i %n
+$st = MaskNot $go
+BrIf $st 1
+$b = RegionLoad u8x1 5 %i
+$c = Cast $b
+$col = CmpEq $c 58
+If $col
+  %k = Add %k 1
+  %v = Add 0 0
+  Block
+  Loop
+  %i = Add %i 1
+  $b2 = RegionLoad u8x1 5 %i
+  $c2 = Cast $b2
+  $lo = CmpLt 47 $c2
+  $hi = CmpLt $c2 58
+  $dg = MaskAnd $lo $hi
+  $nd = MaskNot $dg
+  BrIf $nd 1
+  $m = Mul %v 10
+  $d = Sub $c2 48
+  %v = Add $m $d
+  Br 0
+  End
+  End
+  $ok0 = CmpLt -1 %k
+  $ok1 = CmpLt %k 9
+  $ok = MaskAnd $ok0 $ok1
+  If $ok
+    $slot = Add %k 100
+    RegionStore i64x1 2 $slot %v
+  End
+Else
+  %i = Add %i 1
+End
+Br 0
+End
+End
+End 0
+
+# o_num(key off, len, slot): `,"<key>":<global slot>`
+Func rl::o_num  # (3)
+_ = Call rl::puts(@",\"")
+_ = Call rl::puts(%0, %1)
+_ = Call rl::puts(@"\":")
+$v = RegionLoad i64x1 2 %2
+_ = Call rl::dec($v)
+End 0
+
+# o_json(input, output, bytes): format_optimize_json_ok; output -1 is null (bytes then null too)
+Func rl::o_json  # (3)
+_ = Call rl::puts(@"{\"status\":\"ok\",\"input\":\"")
+_ = Call rl::putaj(%0)
+_ = Call rl::puts(@"\",\"output\":")
+$has = CmpLt -1 %1
+If $has
+  _ = Call rl::putc(34)
+  _ = Call rl::putaj(%1)
+  _ = Call rl::putc(34)
+Else
+  _ = Call rl::puts(@"null")
+End
+_ = Call rl::o_num(@"original_nodes", 100)
+_ = Call rl::o_num(@"optimized_nodes", 101)
+_ = Call rl::o_num(@"original_const_i64", 102)
+_ = Call rl::o_num(@"optimized_const_i64", 103)
+_ = Call rl::o_num(@"original_const_f64", 104)
+_ = Call rl::o_num(@"optimized_const_f64", 105)
+_ = Call rl::o_num(@"pooled_constants", 106)
+_ = Call rl::o_num(@"eliminated_dead_nodes", 107)
+_ = Call rl::o_num(@"sunk_branch_cmps", 108)
+_ = Call rl::o_num(@"elapsed_ns", 109)
+_ = Call rl::puts(@",\"output_bytes\":")
+If $has
+  _ = Call rl::dec(%2)
+Else
+  _ = Call rl::puts(@"null")
+End
+_ = Call rl::puts(@"}\n")
+_ = Call rl::done(0)
+End 0
+
+# o_text(input, output, bytes): the `[RUL OPTIMIZE OK] ...` line of `rul optimize -o`
+Func rl::o_text  # (3)
+_ = Call rl::puts(@"[RUL OPTIMIZE OK] ")
+_ = Call rl::puta(%0)
+_ = Call rl::puts(@" -> ")
+_ = Call rl::puta(%1)
+_ = Call rl::puts(@" (")
+_ = Call rl::dec(%2)
+_ = Call rl::puts(@" B) | Nodes: ")
+$a = RegionLoad i64x1 2 100
+_ = Call rl::dec($a)
+_ = Call rl::puts(@" -> ")
+$b = RegionLoad i64x1 2 101
+_ = Call rl::dec($b)
+_ = Call rl::puts(@" | ConstI64: ")
+$c = RegionLoad i64x1 2 102
+_ = Call rl::dec($c)
+_ = Call rl::puts(@" -> ")
+$d = RegionLoad i64x1 2 103
+_ = Call rl::dec($d)
+_ = Call rl::puts(@" | Pooled=")
+$p = RegionLoad i64x1 2 106
+_ = Call rl::dec($p)
+_ = Call rl::puts(@" | Dead=")
+$x = RegionLoad i64x1 2 107
+_ = Call rl::dec($x)
+_ = Call rl::puts(@" | Sunk=")
+$s = RegionLoad i64x1 2 108
+_ = Call rl::dec($s)
+_ = Call rl::puts(@" | Time=")
+$ns = RegionLoad i64x1 2 109
+$ns5 = Add $ns 50
+$tenth = Div $ns5 100
+$us = Div $tenth 10
+$us10 = Mul $us 10
+$frac = Sub $tenth $us10
+_ = Call rl::dec($us)
+_ = Call rl::putc(46)
+_ = Call rl::dec($frac)
+_ = Call rl::puts(@" us\n")
+_ = Call rl::done(0)
+End 0
+
+# o_dc(compact): `exec <decompile>[ --compact]`
+Func rl::o_dc  # (1)
+_ = Call rl::c_const(@"exec")
+_ = Call rl::c_tool(@"decompile")
+$c = CmpEq %0 1
+If $c
+  _ = Call rl::c_const(@" --compact")
+End
+End 0
+
+# o_fail(): a usage error of cmd_optimize (the JSON error line when any argument is --json)
+Func rl::o_fail  # (0)
+_ = Call rl::check_fail(-1)
+End 0
+
+# cmd_optimize(): `rul optimize [in.rul|in.rl] [-o out.rl|out.rul] [--compact] [--json]`
+Func rl::cmd_optimize  # (0)
+local %i = 0
+local %in = 1
+local %out = 2
+local %c = 3
+local %j = 4
+local %hint = 5
+local %t = 6
+local %e = 7
+local %ob = 8
+%i = Add 1 0
+%in = Add -1 0
+%out = Add -1 0
+$n = Call rl::argc()
+Block
+Loop
+$go0 = CmpLt %i $n
+$st0 = MaskNot $go0
+BrIf $st0 1
+$h = Call rl::aeq(%i, @"--json")
+$hy = CmpEq $h 1
+If $hy
+  %hint = Add 1 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_JSON %hint
+%i = Add 1 0
+Block
+Loop
+$go = CmpLt %i $n
+$st = MaskNot $go
+BrIf $st 1
+$a1 = Call rl::aeq(%i, @"--compact")
+$a2 = Call rl::aeq(%i, @"-c")
+$ac = BitOr $a1 $a2
+$acy = CmpEq $ac 1
+$jj = Call rl::aeq(%i, @"--json")
+$jjy = CmpEq $jj 1
+$o1 = Call rl::aeq(%i, @"-o")
+$o2 = Call rl::aeq(%i, @"--output")
+$oo = BitOr $o1 $o2
+$ooy = CmpEq $oo 1
+$p1 = Call rl::pre(%i, @"-o=")
+$p2 = Call rl::pre(%i, @"--output=")
+$pp = BitOr $p1 $p2
+$ppy = CmpEq $pp 1
+$dd = Call rl::dash(%i)
+$ddy = CmpEq $dd 1
+If $acy
+  %c = Add 1 0
+Else
+  If $jjy
+    %j = Add 1 0
+  Else
+    $dup = CmpLt -1 %out
+    $oop = MaskOr $ooy $ppy
+    $dupy = MaskAnd $dup $oop
+    If $dupy
+      _ = Call rl::m_reset()
+      _ = Call rl::w_c(@"duplicate `-o` output path for `rul optimize`")
+      _ = Call rl::o_fail()
+    End
+    If $ooy
+      %i = Add %i 1
+      $miss = CmpLt %i $n
+      $missy = MaskNot $miss
+      If $missy
+        _ = Call rl::m_reset()
+        _ = Call rl::w_c(@"missing output path after `-o`")
+        _ = Call rl::o_fail()
+      End
+      %out = Add %i 0
+    Else
+      If $ppy
+        $p2y = CmpEq $p2 1
+        If $p2y
+          %out = Call rl::tail(%i, 9)
+        Else
+          %out = Call rl::tail(%i, 3)
+        End
+        $ol = Call rl::alen(%out)
+        $oe = CmpEq $ol 0
+        If $oe
+          _ = Call rl::m_reset()
+          _ = Call rl::w_c(@"missing output path after `-o=`")
+          _ = Call rl::o_fail()
+        End
+      Else
+        If $ddy
+          _ = Call rl::m_reset()
+          _ = Call rl::w_c(@"unknown flag `")
+          _ = Call rl::m_arg(%i)
+          _ = Call rl::w_c(@"` for `rul optimize` (usage: rul optimize <in.rul|in.rl> [-o <out.rl|out.rul>] [--compact] [--json])")
+          _ = Call rl::o_fail()
+        End
+        $two = CmpLt -1 %in
+        If $two
+          _ = Call rl::m_reset()
+          _ = Call rl::w_c(@"unexpected extra argument `")
+          _ = Call rl::m_arg(%i)
+          _ = Call rl::w_c(@"` for `rul optimize`")
+          _ = Call rl::o_fail()
+        End
+        %in = Add %i 0
+      End
+    End
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_JSON %j
+%e = Call rl::entry(%in, %j)
+RegionStore i64x1 2 G_FILE %e
+# load_program_with_diag and InputVerifyFailed carry their RUL-E0xx diagnostic
+RegionStore i64x1 2 G_CDIAG 1
+%t = Call rl::load(%e)
+RegionStore i64x1 2 G_VPRE 1
+_ = Call rl::verify(%e, %t, 0)
+RegionStore i64x1 2 G_VPRE 0
+RegionStore i64x1 2 G_CDIAG 0
+$t0 = Call rl::now()
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"exec")
+_ = Call rl::c_tool(@"opt")
+_ = Call rl::c_image(%e, %t)
+_ = Call rl::c_const(@" >")
+_ = Call rl::c_tmp(@"o.rl")
+_ = Call rl::c_const(@" 2>")
+_ = Call rl::c_tmp(@"o.err")
+$orc = Call rl::c_run()
+$t1 = Call rl::now()
+$ns = Sub $t1 $t0
+RegionStore i64x1 2 109 $ns
+$obad = CmpEq $orc 0
+$obad2 = MaskNot $obad
+If $obad2
+  _ = Call rl::p_tmp(@"o.err")
+  $on = Call rl::read_path()
+  _ = Call rl::unsup()
+End
+RegionStore i64x1 2 G_VPRE 2
+_ = Call rl::verify(%e, 2, 0)
+RegionStore i64x1 2 G_VPRE 0
+RegionStore i64x1 2 G_E %e
+RegionStore i64x1 2 G_TMPI %t
+$rc = Call rl::tool(@"opt", @" --json X")
+_ = Call rl::tool_ok($rc)
+_ = Call rl::o_counts()
+$hasout = CmpLt -1 %out
+If $hasout
+  _ = Call rl::mkparent(%out)
+  $r = Call rl::ends_rul(%out)
+  $ry = CmpEq $r 1
+  If $ry
+    _ = Call rl::c_reset()
+    _ = Call rl::o_dc(%c)
+    _ = Call rl::c_image(%e, 2)
+    _ = Call rl::c_const(@" >")
+    _ = Call rl::c_byte(32)
+    _ = Call rl::c_arg(%out)
+    _ = Call rl::c_const(@" 2>")
+    _ = Call rl::c_tmp(@"t.err")
+    $drc = Call rl::c_run()
+    _ = Call rl::tool_ok($drc)
+    %ob = Call rl::fsize(%out)
+  Else
+    _ = Call rl::c_reset()
+    _ = Call rl::c_const(@"exec cp --")
+    _ = Call rl::c_byte(32)
+    _ = Call rl::c_img(%e, 2)
+    _ = Call rl::c_byte(32)
+    _ = Call rl::c_arg(%out)
+    _ = Call rl::c_const(@" 2>")
+    _ = Call rl::c_tmp(@"t.err")
+    $crc = Call rl::c_run()
+    _ = Call rl::tool_ok($crc)
+    %ob = Call rl::tsize(@"o.rl")
+  End
+  $jo = CmpEq %j 1
+  If $jo
+    _ = Call rl::o_json(%e, %out, %ob)
+  End
+  _ = Call rl::o_text(%e, %out, %ob)
+End
+$jn = CmpEq %j 1
+If $jn
+  _ = Call rl::o_json(%e, -1, 0)
+End
+RegionStore i64x1 2 G_TMPI 2
+$cy = CmpEq %c 1
+If $cy
+  $r1 = Call rl::tool(@"decompile", @" --compact")
+  _ = Call rl::tool_out($r1)
+End
+$r0 = Call rl::tool(@"decompile", @" ")
+_ = Call rl::tool_out($r0)
+End 0
+
+# ---------------------------------------------------------------- report-issue
+#
+# selfhost/issue (build/report_issue) parses the arguments and prints the output itself; the
+# driver runs it with the same arguments and exits with its code. Cases that need `git` or `gh`
+# print `rul-selfhost: unsupported: ...` and exit 2 there.
+Func rl::cmd_report_issue  # (0)
+local %i = 0
+%i = Add 1 0
+$n = Call rl::argc()
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"exec")
+_ = Call rl::c_tool(@"report_issue")
+Block
+Loop
+$go = CmpLt %i $n
+$st = MaskNot $go
+BrIf $st 1
+_ = Call rl::c_byte(32)
+_ = Call rl::c_arg(%i)
+%i = Add %i 1
+Br 0
+End
+End
+$rc = Call rl::c_run()
+_ = Call rl::done($rc)
+End 0
+
+# ---------------------------------------------------------------- trace / autotune
+#
+# `rul trace [file]` and `rul autotune [file]` (cmd_trace, cmd_autotune): the file is resolved and
+# loaded like `rul inspect`; selfhost/tools/trace and selfhost/tools/autotune print what the Rust
+# `rul` prints (the table or the `Error: ...` line, exit 0 or 1) on the image, in the current
+# directory (data/ arenas). Exit 2 (NOT PORTED, an opcode Tier 0 does not run, the timed autotune
+# candidates of the Tier 2 engine) is unsupported.
+
+# tool_pass(rc): copy the tool's stdout and stderr and exit with its code (0 or 1); any other
+# code is unsupported
+Func rl::tool_pass  # (1)
+# rul-bench: the tool's `Error: ...` line goes out as rul-bench's own error (Debug-escaped)
+$bm = RegionLoad i64x1 2 G_BENCH
+$bo = CmpEq %0 1
+$bmy = CmpEq $bm 1
+$bme = MaskAnd $bo $bmy
+If $bme
+  _ = Call rl::bench_terr()
+End
+$z = CmpEq %0 0
+$o = CmpEq %0 1
+$ok = MaskOr $z $o
+$bad = MaskNot $ok
+If $bad
+  _ = Call rl::tool_ok(%0)
+End
+_ = Call rl::cat_tmp(@"t.out", 1)
+_ = Call rl::cat_tmp(@"t.err", 2)
+_ = Call rl::done(%0)
+End 0
+
+# cmd_runtool(name off, len): `rul trace|autotune [file]`; `rul trace --mcp-output <file>` (an
+# internal form for the MCP server's rul_trace, not in the Rust `rul`) also prints the line
+# `OUTPUT: <value>` before the table (tr_outd, tr_outt)
+Func rl::cmd_runtool  # (2)
+local %f = 2
+%f = Add -1 0
+RegionStore i64x1 2 G_TRO 0
+RegionStore i64x1 2 G_ATM 0
+$n = Call rl::argc()
+$has = CmpLt 1 $n
+If $has
+  %f = Add 1 0
+End
+$three0 = CmpLt 2 $n
+$bm = RegionLoad i64x1 2 G_BENCH
+$nbm = CmpEq $bm 0
+$three = MaskAnd $three0 $nbm
+If $three
+  $tm = Call rl::aeq(0, @"trace")
+  $mo = Call rl::aeq(1, @"--mcp-output")
+  $tmo = BitAnd $tm $mo
+  $tm1 = CmpEq $tmo 1
+  If $tm1
+    RegionStore i64x1 2 G_TRO 1
+    %f = Add 2 0
+  End
+  $am = Call rl::aeq(0, @"autotune")
+  $amo = BitAnd $am $mo
+  $am1 = CmpEq $amo 1
+  If $am1
+    RegionStore i64x1 2 G_ATM 1
+    %f = Add 2 0
+  End
+End
+$e = Call rl::entry(%f, 0)
+$t = Call rl::load($e)
+RegionStore i64x1 2 G_E $e
+RegionStore i64x1 2 G_TMPI $t
+# a columnar program: `tier2 --trace` and the table here (8_strace.rul)
+$tr = Call rl::aeq(0, @"trace")
+$try = CmpEq $tr 1
+If $try
+  RegionStore i64x1 2 G_IMG $t
+  RegionStore i64x1 2 G_FILE $e
+  _ = Call rl::run_facts()
+  $on = Call rl::u32at(36)
+  RegionStore i64x1 2 G_TRON $on
+  $s = RegionLoad i64x1 2 G_STRUCT
+  $col = CmpEq $s 0
+  If $col
+    _ = Call rl::trace_col()
+  End
+End
+# autotune: the cost model first; a columnar program runs here (8_sauto.rul)
+$at = Call rl::aeq(0, @"autotune")
+$aty = CmpEq $at 1
+If $aty
+  _ = Call rl::at_cm()
+  RegionStore i64x1 2 G_IMG $t
+  RegionStore i64x1 2 G_FILE $e
+  _ = Call rl::run_facts()
+  $as = RegionLoad i64x1 2 G_STRUCT
+  $acol = CmpEq $as 0
+  If $acol
+    _ = Call rl::autotune_col()
+  End
+  # a structured program without arenas: verify_program first (the tool's Tier 0 does not verify,
+  # and stops on an opcode it does not run, such as an unresolved import)
+  $ana = RegionLoad i64x1 2 G_NA
+  $anz = CmpEq $ana 0
+  If $anz
+    RegionStore i64x1 2 G_JSON 0
+    RegionStore i64x1 2 G_VPRE 0
+    _ = Call rl::verify($e, $t, 0)
+  End
+End
+$rc = Call rl::tool(%0, %1, @" ")
+# exit 5: the trace tool printed the dump of values it does not format (f64, large i64)
+$r5 = CmpEq $rc 5
+$t5 = MaskAnd $try $r5
+If $t5
+  _ = Call rl::tr_table(@"t.out")
+End
+# the table printed by the tool: its output node row (tr_outt)
+$r0 = CmpEq $rc 0
+$t0 = MaskAnd $try $r0
+If $t0
+  _ = Call rl::tr_outt(@"t.out")
+End
+_ = Call rl::tool_pass($rc)
+End 0

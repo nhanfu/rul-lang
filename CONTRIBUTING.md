@@ -67,20 +67,17 @@ Every Pull Request to `rul-lang/rul` must preserve the following invariants acro
    ```
 3. **Run all mandatory quality gates before opening a Pull Request**:
    ```bash
-   # 1. Verify formatting
-   cargo fmt --all -- --check
+   # 1. Build the toolchain from the seeds (stage 2 must equal stage 3)
+   sh selfhost/bootstrap.sh
 
-   # 2. Verify zero compiler or Clippy warnings across all targets
-   cargo clippy --all-targets -- -D warnings
+   # 2. Run the converted test suite and the CLI goldens
+   (cd selfhost/golden/cap && python3 -I cap.py check -j 4 && python3 -I cli.py check -j 4)
 
-   # 3. Run all unit, verifier, differential, and AOT tests
-   cargo test --all-targets
-
-   # 4. Run the release 10-pipeline differential & AOT benchmark suite
-   cargo run --release --bin rul-bench
+   # 3. Run the other checks (see selfhost/TESTS.md), for example
+   bash selfhost/check_shared.sh && python3 selfhost/check_conv.py && sh selfhost/check_x64.sh
    ```
 4. **Test Hygiene**:
-   - Tests must return `Result<(), String>` (using `?`) or assert explicitly on expected results. Never write silent early returns (`let Ok(..) = .. else { return; }`) that allow a broken test to pass silently.
+   - A check must compare against a recorded golden and count every case as same, different or unsupported. A case the toolchain does not support must fail with an `unsupported` message, never pass silently.
 
 ---
 

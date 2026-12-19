@@ -1,0 +1,207 @@
+# ---------------------------------------------------------------- --mcp-stdin (rul_report_issue)
+# The Rul MCP server (selfhost/mcp, tool rul_report_issue) checks the arguments that Rust's
+# tool_report_issue checks itself (action, target, category, title, summary, the two booleans, the
+# reproducer count and the rul_path read), then runs `report_issue --mcp-stdin` with the request on
+# stdin. The request is 15 slots in order, each an 8-byte little-endian length (all bytes 255:
+# absent) and then the bytes:
+#   0..10  the fields G_FIELD+2k (7, the CLI --target text, is always absent; 10 is the path of the
+#          .rl reproducer to load, a file in the server's private directory for rl_path and rl_hex)
+#   11     the rul text (rul_source, or the rul_path text)
+#   12     an error to answer when the reproducer is loaded (INVALID_REQUEST): the rl_path the
+#          server could not read (D-2), or the rl_hex decode error
+#   13     the rl_path as given (its display path); absent for rl_hex
+#   14     flags: submit, user_confirmed, allow_duplicate, the target code, 1 when slot 11 is rul_path
+#          text (it goes through redact_rul_reproducer first, as tool_report_issue does)
+# The answer is the --json form: one JSON line, exit 0 (outcome) or 1 (error).
+# Words: 2400 the .rl kind (0 --file, 1 rl_path, 2 rl_hex), 2401/2402 the display path,
+# 2403/2404 the error of slot 12 (length -1: none).
+
+# mcp_mode(): 1 when the only argument is --mcp-stdin
+Func rl::mcp_mode
+$argc = RegionLoad i64x1 2 3
+$one = CmpEq $argc 1
+$no = MaskNot $one
+If $no
+  Return 0
+End
+_ = Call rl::arg_at(0)
+$o = RegionLoad i64x1 2 120
+$l = RegionLoad i64x1 2 121
+$m = Call rl::eq_hc($o, $l, K_MCPF.off, K_MCPF.len)
+End $m
+
+# le8(p): the little-endian i64 of the 8 heap bytes at p
+Func rl::le8
+local %p = 0
+local %v = 1
+local %j = 2
+%v = 0
+%j = 7
+Block
+Loop
+$neg = CmpLt %j 0
+BrIf $neg 1
+$at = Add %p %j
+$b = RegionLoad u8x1 0 $at
+$bv = Cast $b
+$sh = Shl %v 8
+%v = BitOr $sh $bv
+%j = Sub %j 1
+Br 0
+End
+End
+$rv = Add %v 0
+End $rv
+
+# mcp_load(): read the request from stdin into the heap and set the fields, flags, target and
+# reproducer words. Unsupported (exit 2) when the request is malformed.
+Func rl::mcp_load
+local %st = 0
+local %n = 1
+local %r = 2
+local %p = 3
+local %k = 4
+local %ln = 5
+local %e = 6
+local %fl = 7
+RegionStore i64x1 2 2360 0
+RegionStore i64x1 2 2363 0
+RegionStore i64x1 2 2366 -1
+%st = RegionLoad i64x1 2 2
+%n = 0
+%r = 0
+Block
+Loop
+$pos = Add %st %n
+$left = Sub HEAP_CAP $pos
+$full = CmpLt $left 65536
+If $full
+  _ = Call rl::to_fd(2)
+  _ = Call rl::puts_const(K_LIMIT.off, K_LIMIT.len)
+  _ = Call rl::flush()
+  SysExit 2
+End
+%r = SysRead 0 0 $pos 65536
+$eof = CmpLt %r 1
+BrIf $eof 1
+%n = Add %n %r
+Br 0
+End
+End
+%e = Add %st %n
+RegionStore i64x1 2 2 %e
+%p = Add %st 0
+%k = 0
+%fl = -1
+Block
+Loop
+$done = CmpLt 14 %k
+BrIf $done 1
+$hd = Add %p 8
+$past = CmpLt %e $hd
+If $past
+  _ = Call rl::emit_unsupported(2)
+End
+%ln = Call rl::le8(%p)
+%p = Add $hd 0
+$abs = CmpEq %ln -1
+$pres = MaskNot $abs
+If $pres
+  $badl = CmpLt %ln 0
+  $end = Add %p %ln
+  $over = CmpLt %e $end
+  $bad = MaskOr $badl $over
+  If $bad
+    _ = Call rl::emit_unsupported(2)
+  End
+  $isf = CmpLt %k 11
+  If $isf
+    $k2 = Mul %k 2
+    $w = Add $k2 16
+    RegionStore i64x1 2 $w %p
+    $w1 = Add $w 1
+    RegionStore i64x1 2 $w1 %ln
+  End
+  $is11 = CmpEq %k 11
+  If $is11
+    RegionStore i64x1 2 2360 1
+    RegionStore i64x1 2 2361 %p
+    RegionStore i64x1 2 2362 %ln
+  End
+  $is12 = CmpEq %k 12
+  If $is12
+    RegionStore i64x1 2 2403 %p
+    RegionStore i64x1 2 2404 %ln
+  End
+  $is13 = CmpEq %k 13
+  If $is13
+    RegionStore i64x1 2 2401 %p
+    RegionStore i64x1 2 2402 %ln
+  End
+  $is14 = CmpEq %k 14
+  If $is14
+    $short = CmpLt %ln 5
+    If $short
+      _ = Call rl::emit_unsupported(2)
+    End
+    %fl = Add %p 0
+  End
+  %p = Add %p %ln
+End
+%k = Add %k 1
+Br 0
+End
+End
+$nofl = CmpEq %fl -1
+If $nofl
+  _ = Call rl::emit_unsupported(2)
+End
+$b0 = RegionLoad u8x1 0 %fl
+$v0 = Cast $b0
+RegionStore i64x1 2 2100 $v0
+$a1 = Add %fl 1
+$b1 = RegionLoad u8x1 0 $a1
+$v1 = Cast $b1
+RegionStore i64x1 2 2101 $v1
+$a2 = Add %fl 2
+$b2 = RegionLoad u8x1 0 $a2
+$v2 = Cast $b2
+RegionStore i64x1 2 2102 $v2
+RegionStore i64x1 2 2103 1
+$a3 = Add %fl 3
+$b3 = RegionLoad u8x1 0 $a3
+$v3 = Cast $b3
+RegionStore i64x1 2 2106 $v3
+# the reproducer: slot 10 (an .rl file) or slot 12 (an error to answer) is mode 2
+$fll = RegionLoad i64x1 2 37
+$hasf = CmpLt -1 $fll
+$xl = RegionLoad i64x1 2 2404
+$hasx = CmpLt -1 $xl
+$rlm = MaskOr $hasf $hasx
+If $rlm
+  RegionStore i64x1 2 2360 2
+  RegionStore i64x1 2 2400 2
+  $dl = RegionLoad i64x1 2 2402
+  $hasd = CmpLt -1 $dl
+  If $hasd
+    RegionStore i64x1 2 2400 1
+  End
+End
+# rul_path text goes through redact_rul_reproducer first
+$a4 = Add %fl 4
+$b4 = RegionLoad u8x1 0 $a4
+$v4 = Cast $b4
+$red = CmpEq $v4 1
+$mode = RegionLoad i64x1 2 2360
+$m1 = CmpEq $mode 1
+$dored = MaskAnd $red $m1
+If $dored
+  $xo = RegionLoad i64x1 2 2361
+  $xn = RegionLoad i64x1 2 2362
+  _ = Call rl::redact_rul($xo, $xn)
+  $ro = RegionLoad i64x1 2 120
+  $rn = RegionLoad i64x1 2 121
+  RegionStore i64x1 2 2361 $ro
+  RegionStore i64x1 2 2362 $rn
+End
+End 0

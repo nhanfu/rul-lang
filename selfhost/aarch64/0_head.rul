@@ -1,0 +1,600 @@
+# selfhost/aarch64.rul: AArch64 Linux code generator of the Rul compiler, written in Rul.
+#
+# Reads one verified `.rl` image on stdin and writes a static ELF64 executable on stdout with
+# e_machine = 183 (EM_AARCH64). The parts in selfhost/aarch64/ are joined by gen.sh. It runs on
+# the x86_64 tools (it is compiled by asm, vfy and x64), but its output runs on AArch64 Linux.
+#
+# Scope (step by step, see selfhost/golden/README.md "Changes"): the scalar core (i64 and u8
+# values, locals, Block, Loop, If, Br, BrIf, End, Func, Call, CallArg, Return, ConstI64, the
+# arithmetic and comparison operators) and the program output (`output`). Any other opcode
+# stops with `ERR unsupported opcode <op> at node <index>` and exit code 2.
+#
+# Code shape: every SSA value and every local lives in an 8-byte slot of the function frame,
+# addressed from sp: local k at [sp + 8k], node r at [sp + 8*(64+r)]. Each node loads its
+# operands into x10 and x11, computes in x10, and stores the result. x9 is the scratch register
+# for large frame offsets. Function arguments are x0..x3 and the result is x0 (AAPCS64 shape,
+# not the Rust ABI; only the program's own calls use it).
+#
+# Regions (as in x64.rul): 0 = input image, 1 = output ELF buffer, 2 = globals, 3 = function
+# table, 4 = call patches (code pos, function id), 5 = control stack, 6 = pending forward jumps,
+# 7 = region declarations of the compiled program, 8 = stderr message buffer.
+
+cap STDIO|DIVERGE
+default fg=0 pol=l1
+
+proof 1 rule=region_decl target=0 lo=0 hi=268435456 witness=u8:input
+proof 2 rule=region_decl target=1 lo=0 hi=67108864 witness=u8:plain
+proof 3 rule=region_decl target=2 lo=64 hi=64 witness=i64:plain
+proof 4 rule=region_decl target=3 lo=0 hi=196608 witness=i64:plain
+proof 5 rule=region_decl target=4 lo=0 hi=4194304 witness=i64:plain
+proof 6 rule=region_decl target=5 lo=0 hi=393216 witness=i64:plain
+proof 7 rule=region_decl target=6 lo=0 hi=8388608 witness=i64:plain
+proof 8 rule=region_decl target=7 lo=320 hi=320 witness=i64:plain
+proof 9 rule=region_decl target=8 lo=0 hi=256 witness=u8:plain
+proof 10 rule=region_decl target=9 lo=0 hi=8388608 witness=i64:plain
+
+# globals (region 2), as x64.rul
+# globals (region 2)
+const G_POS = 0
+const G_NCALL = 1
+const G_CTL = 2
+const G_NPEND = 3
+const G_NODES = 4
+const G_NN = 5
+const G_PROOFS = 6
+const G_NP = 7
+const G_CDOFF = 8
+const G_CDLEN = 9
+const G_FSTART = 10
+const G_NFUNC = 11
+const G_OUT = 12
+const G_FUNCMODE = 13
+const G_LEAPOS = 14
+const G_INREG = 15
+const G_OUTREG = 16
+const G_MAINPOS = 17
+const G_ENTRY = 18
+const G_ERRLEN = 19
+const G_FEND = 20
+const G_PCA = 21
+const G_UNITS = 22
+const G_FRAME = 23
+const G_PBASE = 24
+const G_PLEN = 25
+const G_CODEEND = 26
+const G_RODATA = 27
+const G_RTSYS = 28
+const G_CAP = 29
+const G_VFD = 30
+const G_NTAB = 31
+const G_DARWIN = 32
+const G_NGOT = 33
+const G_STARTPOS = 34
+
+
+# target switch: 0 = Linux ELF (selfhost/aarch64.rul), 1 = macOS Mach-O (generated
+# selfhost/aarch64_macos.rul by gen.sh, which sets this constant to 1)
+const TARGET_DARWIN = 0
+
+# AArch64 layout: ELF header (64) + two program headers (2 x 56), then code
+const ELF_BASE = 0x400000
+const CODE_START = 176
+
+# A64 registers used by the generator
+const X0 = 0
+const X1 = 1
+const X2 = 2
+const X3 = 3
+const X8 = 8
+const X9 = 9
+const X10 = 10
+const X11 = 11
+const X12 = 12
+const X29 = 29
+const X30 = 30
+const SP = 31
+
+# condition codes (A64 encoding)
+const CC_EQ = 0
+const CC_NE = 1
+const CC_LO = 3
+const CC_GE = 10
+const CC_LT = 11
+const CC_GT = 12
+const CC_LE = 13
+
+# trap exit codes (as x64.rul)
+const TRAP_LOOP = 70
+
+data seg 0 {
+  K_HEX = "0123456789abcdef"
+  K_N_PAGEZERO = "__PAGEZERO"
+  K_N_TEXT = "__TEXT"
+  K_N_TEXTSEC = "__text"
+  K_N_CONST = "__const"
+  K_N_DATA = "__DATA"
+  K_N_GOT = "__got"
+  K_N_LINKEDIT = "__LINKEDIT"
+  K_S_DYLD = "/usr/lib/dyld"
+  K_S_LIBSYS = "/usr/lib/libSystem.B.dylib"
+  K_S_MAIN = "_main"
+  K_S_MMAP = "_mmap"
+  K_S_MPROT = "_mprotect"
+  K_S_WRITE = "_write"
+  K_S_EXIT = "__exit"
+  K_S_ERRNO = "___error"
+  K_S_UUID = "rul-aarch64-mach"
+  K_S_IDENT = "rul_out"
+  K_SHA_K = "\x42\x8a\x2f\x98\x71\x37\x44\x91\xb5\xc0\xfb\xcf\xe9\xb5\xdb\xa5\x39\x56\xc2\x5b\x59\xf1\x11\xf1\x92\x3f\x82\xa4\xab\x1c\x5e\xd5\xd8\x07\xaa\x98\x12\x83\x5b\x01\x24\x31\x85\xbe\x55\x0c\x7d\xc3\x72\xbe\x5d\x74\x80\xde\xb1\xfe\x9b\xdc\x06\xa7\xc1\x9b\xf1\x74\xe4\x9b\x69\xc1\xef\xbe\x47\x86\x0f\xc1\x9d\xc6\x24\x0c\xa1\xcc\x2d\xe9\x2c\x6f\x4a\x74\x84\xaa\x5c\xb0\xa9\xdc\x76\xf9\x88\xda\x98\x3e\x51\x52\xa8\x31\xc6\x6d\xb0\x03\x27\xc8\xbf\x59\x7f\xc7\xc6\xe0\x0b\xf3\xd5\xa7\x91\x47\x06\xca\x63\x51\x14\x29\x29\x67\x27\xb7\x0a\x85\x2e\x1b\x21\x38\x4d\x2c\x6d\xfc\x53\x38\x0d\x13\x65\x0a\x73\x54\x76\x6a\x0a\xbb\x81\xc2\xc9\x2e\x92\x72\x2c\x85\xa2\xbf\xe8\xa1\xa8\x1a\x66\x4b\xc2\x4b\x8b\x70\xc7\x6c\x51\xa3\xd1\x92\xe8\x19\xd6\x99\x06\x24\xf4\x0e\x35\x85\x10\x6a\xa0\x70\x19\xa4\xc1\x16\x1e\x37\x6c\x08\x27\x48\x77\x4c\x34\xb0\xbc\xb5\x39\x1c\x0c\xb3\x4e\xd8\xaa\x4a\x5b\x9c\xca\x4f\x68\x2e\x6f\xf3\x74\x8f\x82\xee\x78\xa5\x63\x6f\x84\xc8\x78\x14\x8c\xc7\x02\x08\x90\xbe\xff\xfa\xa4\x50\x6c\xeb\xbe\xf9\xa3\xf7\xc6\x71\x78\xf2"
+  K_SHA_H = "\x6a\x09\xe6\x67\xbb\x67\xae\x85\x3c\x6e\xf3\x72\xa5\x4f\xf5\x3a\x51\x0e\x52\x7f\x9b\x05\x68\x8c\x1f\x83\xd9\xab\x5b\xe0\xcd\x19"
+  K_ERR_OP = "ERR unsupported opcode "
+  K_AT = " at node "
+  K_ERR_RL = "ERR input is not a valid .rl image"
+  K_ERR_SHAPE = "ERR unsupported program shape "
+}
+
+# opcodes used by the code generator
+const OP_CONSTI64 = 0x05
+const OP_LOCALGET = 0x06
+const OP_LOCALSET = 0x07
+const OP_CDLEN = 0x08
+const OP_CDLOAD = 0x09
+const OP_ADD = 0x10
+const OP_SUB = 0x11
+const OP_MUL = 0x12
+const OP_DIV = 0x13
+const OP_CMPGT = 0x14
+const OP_CMPLT = 0x18
+const OP_CMPEQ = 0x19
+const OP_MASKAND = 0x25
+const OP_MASKOR = 0x26
+const OP_MASKNOT = 0x28
+const OP_CAST = 0x29
+const OP_BITAND = 0x2A
+const OP_BITOR = 0x2B
+const OP_BITXOR = 0x2C
+const OP_SHL = 0x2D
+const OP_SHRU = 0x2E
+const OP_REM = 0x2F
+const OP_SHRS = 0x38
+const OP_CMPLTU = 0x39
+const OP_BLOCK = 0x50
+const OP_LOOP = 0x51
+const OP_IF = 0x52
+const OP_ELSE = 0x53
+const OP_END = 0x54
+const OP_BR = 0x55
+const OP_BRIF = 0x56
+const OP_FUNC = 0x57
+const OP_RETURN = 0x58
+const OP_CALL = 0x59
+const OP_CALLARG = 0x5A
+const OP_BRTABLE = 0x5B
+const OP_CALLIND = 0x5C
+const OP_RNEW = 0x60
+const OP_RGROW = 0x61
+const OP_RLEN = 0x62
+const OP_RLOAD = 0x63
+const OP_RSTORE = 0x64
+const OP_RFREE = 0x65
+const OP_RLEASE = 0x66
+const OP_RENDLEASE = 0x67
+const OP_RMOVE = 0x68
+const OP_RDROP = 0x69
+const OP_ARGC = 0x70
+const OP_ARGV = 0x71
+const OP_OPENAT = 0x72
+const OP_READ = 0x73
+const OP_WRITE = 0x74
+const OP_CLOSE = 0x75
+const OP_STAT = 0x76
+const OP_CLOCK = 0x77
+const OP_EXIT = 0x78
+
+
+# ---------------------------------------------------------------- input image (slot 0)
+
+
+export func cg::in8 0
+proof auto rule=func_sig target=cg::in8 lo=1 hi=i64 witness=i64
+func_region_effect func=cg::in8 slots=0 pre=owned post=owned
+Func cg::in8
+$b = RegionLoad u8x1 0 %0
+$v = Cast $b
+End $v
+
+export func cg::in16 0
+proof auto rule=func_sig target=cg::in16 lo=1 hi=i64 witness=i64
+func_region_effect func=cg::in16 slots=0 pre=owned post=owned
+Func cg::in16
+$b0 = RegionLoad u8x1 0 %0
+$o1 = Add %0 1
+$b1 = RegionLoad u8x1 0 $o1
+$v0 = Cast $b0
+$v1 = Cast $b1
+$s1 = Shl $v1 8
+$v = BitOr $v0 $s1
+End $v
+
+export func cg::in32 0
+proof auto rule=func_sig target=cg::in32 lo=1 hi=i64 witness=i64
+func_region_effect func=cg::in32 slots=0 pre=owned post=owned
+Func cg::in32
+$lo = Call cg::in16(%0)
+$o2 = Add %0 2
+$hi = Call cg::in16($o2)
+$sh = Shl $hi 16
+$v = BitOr $lo $sh
+End $v
+
+# node fields: op, lane, proof index, in_a, in_b of absolute node `i`
+export func cg::nbase 0
+proof auto rule=func_sig target=cg::nbase lo=1 hi=i64 witness=i64
+func_region_effect func=cg::nbase slots=2 pre=owned post=owned
+Func cg::nbase
+$n = RegionLoad i64x1 2 G_NODES
+$o = Shl %0 4
+$v = Add $n $o
+End $v
+
+export func cg::nop 0
+proof auto rule=func_sig target=cg::nop lo=1 hi=i64 witness=i64
+func_region_effect func=cg::nop slots=0 pre=owned post=owned
+func_region_effect func=cg::nop slots=2 pre=owned post=owned
+Func cg::nop
+$b = Call cg::nbase(%0)
+$v = Call cg::in8($b)
+End $v
+
+export func cg::nlane 0
+proof auto rule=func_sig target=cg::nlane lo=1 hi=i64 witness=i64
+func_region_effect func=cg::nlane slots=0 pre=owned post=owned
+func_region_effect func=cg::nlane slots=2 pre=owned post=owned
+Func cg::nlane
+$b = Call cg::nbase(%0)
+$o = Add $b 1
+$v = Call cg::in8($o)
+End $v
+
+# element type of node `i` (high nibble of its lane: 1 f64, 2 i64, 3 mask, 5 u8)
+export func cg::nelem 0
+proof auto rule=func_sig target=cg::nelem lo=1 hi=i64 witness=i64
+func_region_effect func=cg::nelem slots=0 pre=owned post=owned
+func_region_effect func=cg::nelem slots=2 pre=owned post=owned
+Func cg::nelem
+$l = Call cg::nlane(%0)
+$v = ShrU $l 4
+End $v
+
+export func cg::nproof 0
+proof auto rule=func_sig target=cg::nproof lo=1 hi=i64 witness=i64
+func_region_effect func=cg::nproof slots=0 pre=owned post=owned
+func_region_effect func=cg::nproof slots=2 pre=owned post=owned
+Func cg::nproof
+$b = Call cg::nbase(%0)
+$o = Add $b 3
+$v = Call cg::in8($o)
+End $v
+
+export func cg::na 0
+proof auto rule=func_sig target=cg::na lo=1 hi=i64 witness=i64
+func_region_effect func=cg::na slots=0 pre=owned post=owned
+func_region_effect func=cg::na slots=2 pre=owned post=owned
+Func cg::na
+$b = Call cg::nbase(%0)
+$o = Add $b 8
+$v = Call cg::in32($o)
+End $v
+
+export func cg::nb 0
+proof auto rule=func_sig target=cg::nb lo=1 hi=i64 witness=i64
+func_region_effect func=cg::nb slots=0 pre=owned post=owned
+func_region_effect func=cg::nb slots=2 pre=owned post=owned
+Func cg::nb
+$b = Call cg::nbase(%0)
+$o = Add $b 12
+$v = Call cg::in32($o)
+End $v
+
+# proof fields of 0-based proof entry `k`: field 0 rule, 1 target, 2 lo, 3 hi, 4 witness
+export func cg::pf 0
+proof auto rule=func_sig target=cg::pf lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::pf slots=0 pre=owned post=owned
+func_region_effect func=cg::pf slots=2 pre=owned post=owned
+Func cg::pf
+local %k = 0
+local %f = 1
+local %r = 2
+$pb = RegionLoad i64x1 2 G_PROOFS
+$o = Shl %k 4
+$base = Add $pb $o
+$is0 = CmpEq %f 0
+If $is0
+  %r = Call cg::in16($base)
+Else
+  $is1 = CmpEq %f 1
+  If $is1
+    $o2 = Add $base 2
+    %r = Call cg::in16($o2)
+  Else
+    $fm = Sub %f 1
+    $fo = Shl $fm 2
+    $o3 = Add $base $fo
+    %r = Call cg::in32($o3)
+  End
+End
+End %r
+
+# ---------------------------------------------------------------- output buffer (slot 1)
+
+# ---------------------------------------------------------------- output buffer (slot 1)
+
+# e1(b): append one byte
+export func cg::e1 0
+proof auto rule=func_sig target=cg::e1 lo=1 hi=i64 witness=i64
+func_region_effect func=cg::e1 slots=1,2 pre=owned post=owned
+Func cg::e1
+local %b = 0
+local %p = 1
+%p = RegionLoad i64x1 2 G_POS
+$len = RegionLen 1
+$room = CmpLt %p $len
+$full = MaskNot $room
+If $full
+  _ = RegionGrow 1 65536
+End
+$bb = Cast u8x1 %b
+RegionStore u8x1 1 %p $bb
+$p1 = Add %p 1
+RegionStore i64x1 2 G_POS $p1
+End 0
+
+# eh(v, n): append the low `n` bytes of `v`, most significant first (hex reads in order)
+export func cg::eh 0
+proof auto rule=func_sig target=cg::eh lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::eh slots=1,2 pre=owned post=owned
+Func cg::eh
+local %v = 0
+local %n = 1
+local %i = 2
+%i = Sub %n 1
+Block
+Loop
+$neg = CmpLt %i 0
+BrIf $neg 1
+$s = Shl %i 3
+$b = ShrU %v $s
+$b8 = BitAnd $b 255
+_ = Call cg::e1($b8)
+%i = Sub %i 1
+Br 0
+End
+End
+End 0
+
+# e4(v): append the low 32 bits of `v`, little-endian
+export func cg::e4 0
+proof auto rule=func_sig target=cg::e4 lo=1 hi=i64 witness=i64
+func_region_effect func=cg::e4 slots=1,2 pre=owned post=owned
+Func cg::e4
+local %v = 0
+$b0 = BitAnd %v 255
+_ = Call cg::e1($b0)
+$s1 = ShrU %v 8
+$b1 = BitAnd $s1 255
+_ = Call cg::e1($b1)
+$s2 = ShrU %v 16
+$b2 = BitAnd $s2 255
+_ = Call cg::e1($b2)
+$s3 = ShrU %v 24
+$b3 = BitAnd $s3 255
+_ = Call cg::e1($b3)
+End 0
+
+# e8(v): append `v`, little-endian
+export func cg::e8 0
+proof auto rule=func_sig target=cg::e8 lo=1 hi=i64 witness=i64
+func_region_effect func=cg::e8 slots=1,2 pre=owned post=owned
+Func cg::e8
+_ = Call cg::e4(%0)
+$hi = ShrU %0 32
+_ = Call cg::e4($hi)
+End 0
+
+# w4at(pos, v): overwrite 4 bytes at `pos` with the low 32 bits of `v`
+export func cg::w4at 0
+proof auto rule=func_sig target=cg::w4at lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::w4at slots=1 pre=owned post=owned
+Func cg::w4at
+local %p = 0
+local %v = 1
+local %i = 2
+%i = 0
+Block
+Loop
+$done = CmpEq %i 4
+BrIf $done 1
+$s = Shl %i 3
+$b = ShrU %v $s
+$bb = Cast u8x1 $b
+$at = Add %p %i
+RegionStore u8x1 1 $at $bb
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# w8at(pos, v): overwrite 8 bytes at `pos` with `v`
+export func cg::w8at 0
+proof auto rule=func_sig target=cg::w8at lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::w8at slots=1 pre=owned post=owned
+Func cg::w8at
+_ = Call cg::w4at(%0, %1)
+$p4 = Add %0 4
+$hi = ShrU %1 32
+_ = Call cg::w4at($p4, $hi)
+End 0
+
+export func cg::pos 0
+proof auto rule=func_sig target=cg::pos lo=0 hi=0 witness=i64
+func_region_effect func=cg::pos slots=2 pre=owned post=owned
+Func cg::pos
+$p = RegionLoad i64x1 2 G_POS
+End $p
+
+# r4at(pos): the 4-byte little-endian word at `pos` of the output buffer
+export func cg::r4at 0
+proof auto rule=func_sig target=cg::r4at lo=1 hi=i64 witness=i64
+func_region_effect func=cg::r4at slots=1 pre=owned post=owned
+Func cg::r4at
+$p1 = Add %0 1
+$p2 = Add %0 2
+$p3 = Add %0 3
+$b0 = RegionLoad u8x1 1 %0
+$b1 = RegionLoad u8x1 1 $p1
+$b2 = RegionLoad u8x1 1 $p2
+$b3 = RegionLoad u8x1 1 $p3
+$v0 = Cast $b0
+$v1 = Cast $b1
+$v2 = Cast $b2
+$v3 = Cast $b3
+$s1 = Shl $v1 8
+$s2 = Shl $v2 16
+$s3 = Shl $v3 24
+$o1 = BitOr $v0 $s1
+$o2 = BitOr $o1 $s2
+$v = BitOr $o2 $s3
+End $v
+
+# patch(at, target): fix the branch instruction word at `at` (B/BL imm26, or B.cond/CBZ imm19)
+# so that it reaches code position `target`. The placeholder word has a zero immediate.
+export func cg::patch 0
+proof auto rule=func_sig target=cg::patch lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::patch slots=1 pre=owned post=owned
+Func cg::patch
+local %w = 2
+local %t = 3
+%w = Call cg::r4at(%0)
+$off = Sub %1 %0
+$imm = ShrS $off 2
+$t26 = ShrU %w 26
+$t5 = BitAnd $t26 31
+$is_b = CmpEq $t5 5
+If $is_b
+  $m26 = BitAnd $imm 0x3FFFFFF
+  %w = BitOr %w $m26
+Else
+  $m19 = BitAnd $imm 0x7FFFF
+  $m19s = Shl $m19 5
+  %w = BitOr %w $m19s
+End
+_ = Call cg::w4at(%0, %w)
+End 0
+
+# patch_here(at): point the branch at `at` to the current code position
+export func cg::patch_here 0
+proof auto rule=func_sig target=cg::patch_here lo=1 hi=i64 witness=i64
+func_region_effect func=cg::patch_here slots=1,2 pre=owned post=owned
+Func cg::patch_here
+$p = Call cg::pos()
+_ = Call cg::patch(%0, $p)
+End 0
+
+# ---------------------------------------------------------------- errors (slot 8, stderr)
+
+# mputc(c): append one byte to the stderr message
+export func cg::mputc 0
+proof auto rule=func_sig target=cg::mputc lo=1 hi=i64 witness=i64
+func_region_effect func=cg::mputc slots=2,8 pre=owned post=owned
+Func cg::mputc
+local %p = 1
+%p = RegionLoad i64x1 2 G_ERRLEN
+$room = CmpLt %p 250
+If $room
+  _ = RegionGrow 8 1
+  $b = Cast u8x1 %0
+  RegionStore u8x1 8 %p $b
+  $p1 = Add %p 1
+  RegionStore i64x1 2 G_ERRLEN $p1
+End
+End 0
+
+# mstr(off, len): append constant data bytes
+export func cg::mstr 0
+proof auto rule=func_sig target=cg::mstr lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::mstr slots=2,8 pre=owned post=owned
+Func cg::mstr
+local %i = 2
+%i = 0
+Block
+Loop
+$done = CmpEq %i %1
+BrIf $done 1
+$ix = Add %0 %i
+$c = ConstDataLoad u8x1 0 $ix
+$ci = Cast $c
+_ = Call cg::mputc($ci)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# mhex(v, n): append the low `n` hex digits of `v`
+export func cg::mhex 0
+proof auto rule=func_sig target=cg::mhex lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::mhex slots=2,8 pre=owned post=owned
+Func cg::mhex
+local %i = 2
+%i = Sub %1 1
+Block
+Loop
+$neg = CmpLt %i 0
+BrIf $neg 1
+$s = Shl %i 2
+$d = ShrU %0 $s
+$d4 = BitAnd $d 15
+$ix = Add $d4 K_HEX.off
+$c = ConstDataLoad u8x1 0 $ix
+$ci = Cast $c
+_ = Call cg::mputc($ci)
+%i = Sub %i 1
+Br 0
+End
+End
+End 0
+
+# die(): write the message and a newline to stderr, exit 2
+export func cg::die 0
+proof auto rule=func_sig target=cg::die lo=0 hi=0 witness=i64
+func_region_effect func=cg::die slots=2,8 pre=owned post=owned
+Func cg::die
+_ = Call cg::mputc(10)
+$n = RegionLoad i64x1 2 G_ERRLEN
+_ = SysWrite 2 8 0 $n
+SysExit 2
+End 0
+
+# unsupported(op, node): report an opcode this generator does not handle
+export func cg::unsupported 0
+proof auto rule=func_sig target=cg::unsupported lo=2 hi=i64,i64 witness=i64
+func_region_effect func=cg::unsupported slots=2,8 pre=owned post=owned
+Func cg::unsupported
+_ = Call cg::mstr(K_ERR_OP.off, K_ERR_OP.len)
+_ = Call cg::mhex(%0, 2)
+_ = Call cg::mstr(K_AT.off, K_AT.len)
+_ = Call cg::mhex(%1, 8)
+_ = Call cg::die()
+End 0
+
+# bad_shape(code): report a program shape this generator does not handle
+export func cg::bad_shape 0
+proof auto rule=func_sig target=cg::bad_shape lo=1 hi=i64 witness=i64
+func_region_effect func=cg::bad_shape slots=2,8 pre=owned post=owned
+Func cg::bad_shape
+_ = Call cg::mstr(K_ERR_SHAPE.off, K_ERR_SHAPE.len)
+_ = Call cg::mhex(%0, 2)
+_ = Call cg::die()
+End 0
+

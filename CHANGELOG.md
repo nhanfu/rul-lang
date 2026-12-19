@@ -2,6 +2,17 @@
 
 All notable changes to the **Rul** (`.rl`) binary representation, verifier, 3-Tier execution engine, and cross-OS native AOT compilers (`ELF64`, `Mach-O 64`, `PE32+`) are documented in this file.
 
+## [Unreleased] — self-hosted toolchain
+
+### Changed
+- The toolchain is written in Rul and builds itself from the seeds in `selfhost/seed` (`sh selfhost/bootstrap.sh`, stage 2 == stage 3). The Rust implementation (`src/`, `tests/*.rs`, `Cargo.toml`, `Cargo.lock`) is removed; its test suite is kept as goldens recorded from v1.3.1 (`selfhost/golden/cap`, 44,020 results, see `selfhost/TESTS.md`).
+- CI and the release workflow bootstrap the toolchain with no Rust. The release ships `rul-linux-x86_64.tar.gz` (the driver and the programs it runs from its own directory).
+
+### Not yet in the self-hosted toolchain
+- `rul build --shared` for aarch64, aarch64-macos and x86_64-windows (`.so` for ARM, `.dylib`, `.dll`), and x86_64-windows builds of columnar arena programs: refused with exit 2.
+- AVX2 code for columnar Funcs (scalar SSE2 with the same result bits; the build summary reports `SIMD=false, AVX2=false`).
+- Hosts other than Linux x86_64 for the toolchain itself.
+
 ## [1.3.1] — 2026-12-15
 
 Stabilization, `.rul` source-extension consolidation, and verify-once execution handle release on top of `v1.3.0` — standardizing the symbolic assembly source format and public Rust/MCP surfaces exclusively on `.rul` alongside frozen binary `.rl`, and adding the immutable `VerifiedProgram` verify-once / execute-many handle in `src/engine.rs` (`telemetry.verify_ns == 0` with pinned columnar backward liveness and `L1TilePlan`) with **zero `.rl` binary format changes** (`v1.0` `minor = 0` and `v1.1` `minor = 1` unchanged), `#![forbid(unsafe_code)]`, and zero external crates in root `Cargo.toml`.

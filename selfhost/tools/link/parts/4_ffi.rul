@@ -1,0 +1,770 @@
+
+# ---------------------------------------------------------------- stage 4c: FFI imports
+
+# fxg(i) / fxs(i, v): word i of the FFI tables (region 14)
+Func lk::fxg  # (1)
+$v = RegionLoad i64x1 14 %0
+End $v
+
+Func lk::fxs  # (2)
+RegionStore i64x1 14 %0 %1
+End 0
+
+# beq(a, la, b, lb): 1 when input bytes [a, a+la) and [b, b+lb) are equal
+Func lk::beq  # (4)
+local %i = 4
+$ne = CmpEq %1 %3
+$nn = MaskNot $ne
+If $nn
+  Return 0
+End
+Block
+Loop
+$more = CmpLt %i %1
+$stop = MaskNot $more
+BrIf $stop 1
+$pa = Add %0 %i
+$ca = Call lk::b8($pa)
+$pb = Add %2 %i
+$cb = Call lk::b8($pb)
+$d = CmpEq $ca $cb
+$dn = MaskNot $d
+If $dn
+  Return 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 1
+
+# fflags(rec, ver): import_flags of the import record at rec (0 in an RLFF v1 table)
+Func lk::fflags  # (2)
+$v2 = CmpEq %1 2
+If $v2
+  $p = Add %0 10
+  $f = Call lk::b16($p)
+  Return $f
+End
+End 0
+
+# fsym(gi): offset of global import gi's symbol name
+Func lk::fsym  # (1)
+$b = Mul %0 FI_SZ
+$b3 = Add FX_IMP $b
+$b4 = Add $b3 3
+$o = Call lk::fxg($b4)
+End $o
+
+Func lk::fsyml  # (1)
+$b = Mul %0 FI_SZ
+$b4 = Add FX_IMP $b
+$b5 = Add $b4 4
+$l = Call lk::fxg($b5)
+End $l
+
+# flib(gi): global library index of global import gi
+Func lk::flib  # (1)
+$b = Mul %0 FI_SZ
+$b0 = Add FX_IMP $b
+$l = Call lk::fxg($b0)
+End $l
+
+# putlib(gl): write global library gl's name
+Func lk::putlib  # (1)
+$t = Mul %0 2
+$t0 = Add FX_LIB $t
+$o = Call lk::fxg($t0)
+$t1 = Add $t0 1
+$l = Call lk::fxg($t1)
+_ = Call lk::putin($o, $l)
+End 0
+
+# conflict(gi, m): LinkError::ConflictingFfiImport for global import gi, redeclared by module m
+Func lk::conflict  # (2)
+$b = Mul %0 FI_SZ
+$b0 = Add FX_IMP $b
+$b5 = Add $b0 5
+$first = Call lk::fxg($b5)
+$gl = Call lk::flib(%0)
+$so = Call lk::fsym(%0)
+$sl = Call lk::fsyml(%0)
+_ = Call lk::eb(%1)
+_ = Call lk::puts(@"conflicting FFI import (")
+_ = Call lk::putlib($gl)
+_ = Call lk::puts(@", ")
+_ = Call lk::putin($so, $sl)
+_ = Call lk::puts(@") signatures between module #")
+_ = Call lk::dec($first)
+_ = Call lk::puts(@" and module #")
+_ = Call lk::dec(%1)
+_ = Call lk::puts(@"\n  [RUL-E069] hint: Modules #")
+_ = Call lk::dec($first)
+_ = Call lk::puts(@" and #")
+_ = Call lk::dec(%1)
+_ = Call lk::puts(@" declare conflicting signatures for C symbol `")
+_ = Call lk::putin($so, $sl)
+_ = Call lk::puts(@"` in `")
+_ = Call lk::putlib($gl)
+_ = Call lk::puts(@"`. Align `params=` and `ret=` across both modules.\n  fix: ffi 0 lib=\"")
+_ = Call lk::putlib($gl)
+_ = Call lk::puts(@"\" sym=\"")
+_ = Call lk::putin($so, $sl)
+_ = Call lk::puts(@"\" params=none ret=i64")
+_ = Call lk::ea()
+_ = Call lk::puts(@"identical FFI signature for (")
+_ = Call lk::putlib($gl)
+_ = Call lk::puts(@", ")
+_ = Call lk::putin($so, $sl)
+_ = Call lk::puts(@") across all modules")
+_ = Call lk::ea()
+_ = Call lk::puts(@"conflicting signatures in module #")
+_ = Call lk::dec($first)
+_ = Call lk::puts(@" vs #")
+_ = Call lk::dec(%1)
+_ = Call lk::ee()
+End 0
+
+# fmpush(gi): append gi to the per-module import maps
+Func lk::fmpush  # (1)
+$n = Call lk::gget(G_NFM)
+$full = CmpLt $n FM_MAX
+$over = MaskNot $full
+If $over
+  _ = Call lk::notport(@"more than 65536 FFI imports across the linked modules")
+End
+$x = Add FX_MAP $n
+_ = Call lk::fxs($x, %0)
+_ = Call lk::ginc(G_NFM)
+End 0
+
+# glib(off, len): global library index for the name at input [off, off+len), added when new
+Func lk::glib  # (2)
+local %g = 2
+local %n = 3
+%n = Call lk::gget(G_NFL)
+Block
+Loop
+$more = CmpLt %g %n
+$stop = MaskNot $more
+BrIf $stop 1
+$t = Mul %g 2
+$t0 = Add FX_LIB $t
+$o = Call lk::fxg($t0)
+$t1 = Add $t0 1
+$l = Call lk::fxg($t1)
+$e = Call lk::beq($o, $l, %0, %1)
+$hit = CmpEq $e 1
+If $hit
+  Return %g
+End
+%g = Add %g 1
+Br 0
+End
+End
+$full = CmpLt %n MAX_FFI
+$over = MaskNot $full
+If $over
+  _ = Call lk::reslimit(@"combined FFI library count exceeds MAX_FFI_LIBS (4096)")
+End
+$u = Mul %n 2
+$u0 = Add FX_LIB $u
+_ = Call lk::fxs($u0, %0)
+$u1 = Add $u0 1
+_ = Call lk::fxs($u1, %1)
+_ = Call lk::ginc(G_NFL)
+End %n
+
+# ffiimp(m, rec, ver, nl): resolve module m's import record at rec; returns the next record offset
+Func lk::ffiimp  # (4)
+local %sl = 4
+local %g = 5
+local %ng = 6
+local %gid = 7
+%sl = Add %1 10
+$v2 = CmpEq %2 2
+If $v2
+  %sl = Add %1 12
+End
+$slen = Call lk::b16(%sl)
+$soff = Add %sl 2
+$next = Add $soff $slen
+$li = Call lk::b16(%1)
+$ok = CmpLt $li %3
+$oob = MaskNot $ok
+If $oob
+  _ = Call lk::reslimit(@"FFI import lib_idx out of bounds in parsed module")
+End
+$t = Mul $li 2
+$t0 = Add FX_TMP $t
+$loff = Call lk::fxg($t0)
+$t1 = Add $t0 1
+$llen = Call lk::fxg($t1)
+%gid = -1
+%ng = Call lk::gget(G_NFI)
+Block
+Loop
+$more = CmpLt %g %ng
+$stop = MaskNot $more
+BrIf $stop 1
+$gl = Call lk::flib(%g)
+$gt = Mul $gl 2
+$gt0 = Add FX_LIB $gt
+$glo = Call lk::fxg($gt0)
+$gt1 = Add $gt0 1
+$gll = Call lk::fxg($gt1)
+$leq = Call lk::beq($glo, $gll, $loff, $llen)
+$so = Call lk::fsym(%g)
+$sn = Call lk::fsyml(%g)
+$seq = Call lk::beq($so, $sn, $soff, $slen)
+$both = BitAnd $leq $seq
+$hit = CmpEq $both 1
+If $hit
+  %gid = %g
+End
+BrIf $hit 1
+%g = Add %g 1
+Br 0
+End
+End
+$found = CmpLt -1 %gid
+If $found
+  $gb = Mul %gid FI_SZ
+  $gb0 = Add FX_IMP $gb
+  $gb1 = Add $gb0 1
+  $er = Call lk::fxg($gb1)
+  $gb2 = Add $gb0 2
+  $ev = Call lk::fxg($gb2)
+  $er2 = Add $er 2
+  $nr2 = Add %1 2
+  $sigeq = Call lk::beq($er2, 8, $nr2, 8)
+  $ef = Call lk::fflags($er, $ev)
+  $nf = Call lk::fflags(%1, %2)
+  $fe = CmpEq $ef $nf
+  $se = CmpEq $sigeq 1
+  $same = MaskAnd $fe $se
+  $diff = MaskNot $same
+  If $diff
+    _ = Call lk::conflict(%gid, %0)
+  End
+  _ = Call lk::fmpush(%gid)
+  Return $next
+End
+$gli = Call lk::glib($loff, $llen)
+$full = CmpLt %ng MAX_FFI
+$over = MaskNot $full
+If $over
+  _ = Call lk::reslimit(@"combined FFI import count exceeds MAX_FFI_IMPORTS (4096)")
+End
+$ib = Mul %ng FI_SZ
+$i0 = Add FX_IMP $ib
+_ = Call lk::fxs($i0, $gli)
+$i1 = Add $i0 1
+_ = Call lk::fxs($i1, %1)
+$i2 = Add $i0 2
+_ = Call lk::fxs($i2, %2)
+$i3 = Add $i0 3
+_ = Call lk::fxs($i3, $soff)
+$i4 = Add $i0 4
+_ = Call lk::fxs($i4, $slen)
+$i5 = Add $i0 5
+_ = Call lk::fxs($i5, %0)
+$nfl = Call lk::fflags(%1, %2)
+$hasf = CmpLt 0 $nfl
+If $hasf
+  _ = Call lk::gset(G_FFV2, 1)
+End
+_ = Call lk::ginc(G_NFI)
+_ = Call lk::fmpush(%ng)
+End $next
+
+# ffimod(m): resolve module m's ffi_meta imports
+Func lk::ffimod  # (1)
+local %q = 1
+local %i = 2
+local %nl = 3
+local %ni = 4
+local %ver = 5
+$fl = Call lk::mget(%0, MB_FFL)
+$none = CmpEq $fl 0
+If $none
+  Return 0
+End
+$nfm = Call lk::gget(G_NFM)
+_ = Call lk::mset(%0, MB_FFM, $nfm)
+$p = Call lk::mget(%0, MB_FFO)
+$p4 = Add $p 4
+%ver = Call lk::b8($p4)
+$p6 = Add $p 6
+%nl = Call lk::b16($p6)
+$p8 = Add $p 8
+%ni = Call lk::b16($p8)
+_ = Call lk::mset(%0, MB_FFN, %ni)
+%q = Add $p 12
+Block
+Loop
+$more = CmpLt %i %nl
+$stop = MaskNot $more
+BrIf $stop 1
+$len = Call lk::b16(%q)
+$off = Add %q 2
+$t = Mul %i 2
+$t0 = Add FX_TMP $t
+_ = Call lk::fxs($t0, $off)
+$t1 = Add $t0 1
+_ = Call lk::fxs($t1, $len)
+%q = Add $off $len
+%i = Add %i 1
+Br 0
+End
+End
+%i = 0
+Block
+Loop
+$more2 = CmpLt %i %ni
+$stop2 = MaskNot $more2
+BrIf $stop2 1
+%q = Call lk::ffiimp(%0, %q, %ver, %nl)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# f8(off, v): byte of the linked ffi_meta (region 15)
+Func lk::f8  # (2)
+$b = Cast u8x1 %1
+RegionStore u8x1 15 %0 $b
+End 0
+
+Func lk::f16  # (2)
+_ = Call lk::f8(%0, %1)
+$p = Add %0 1
+$v = ShrU %1 8
+_ = Call lk::f8($p, $v)
+End 0
+
+# fcopy(dst, src, n): copy input bytes [src, src+n) to the linked ffi_meta at dst
+Func lk::fcopy  # (3)
+local %i = 3
+Block
+Loop
+$more = CmpLt %i %2
+$stop = MaskNot $more
+BrIf $stop 1
+$s = Add %1 %i
+$c = Call lk::b8($s)
+$d = Add %0 %i
+_ = Call lk::f8($d, $c)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# ffiout(): encode the linked ffi_meta into region 15 (G_FFLEN bytes, 0 when there are no imports)
+Func lk::ffiout  # (0)
+local %i = 0
+local %n = 1
+local %q = 2
+local %fix = 3
+%n = Call lk::gget(G_NFI)
+$none = CmpEq %n 0
+If $none
+  Return 0
+End
+%fix = 12
+$v2 = Call lk::gget(G_FFV2)
+$isv2 = CmpEq $v2 1
+If $isv2
+  %fix = 14
+End
+$nl = Call lk::gget(G_NFL)
+%q = 12
+Block
+Loop
+$more = CmpLt %i $nl
+$stop = MaskNot $more
+BrIf $stop 1
+$t = Mul %i 2
+$t1 = Add $t 1
+$t2 = Add FX_LIB $t1
+$ll = Call lk::fxg($t2)
+$q1 = Add %q 2
+%q = Add $q1 $ll
+%i = Add %i 1
+Br 0
+End
+End
+%i = 0
+Block
+Loop
+$more2 = CmpLt %i %n
+$stop2 = MaskNot $more2
+BrIf $stop2 1
+$sl = Call lk::fsyml(%i)
+$q2 = Add %q %fix
+%q = Add $q2 $sl
+%i = Add %i 1
+Br 0
+End
+End
+$big = CmpLt 2097152 %q
+If $big
+  _ = Call lk::reslimit(@"combined Section 5c ffi_meta exceeds MAX_FFI_META_BYTES (2 MiB)")
+End
+_ = Call lk::gset(G_FFLEN, %q)
+$have = RegionLen 15
+$grow = Sub %q $have
+_ = RegionGrow 15 $grow
+_ = Call lk::f8(0, 82)
+_ = Call lk::f8(1, 76)
+_ = Call lk::f8(2, 70)
+_ = Call lk::f8(3, 70)
+$ver = Add $v2 1
+_ = Call lk::f8(4, $ver)
+_ = Call lk::f8(5, 0)
+_ = Call lk::f16(6, $nl)
+_ = Call lk::f16(8, %n)
+_ = Call lk::f16(10, 0)
+%q = 12
+%i = 0
+Block
+Loop
+$more3 = CmpLt %i $nl
+$stop3 = MaskNot $more3
+BrIf $stop3 1
+$u = Mul %i 2
+$u0 = Add FX_LIB $u
+$lo = Call lk::fxg($u0)
+$u1 = Add $u0 1
+$ln = Call lk::fxg($u1)
+_ = Call lk::f16(%q, $ln)
+$qa = Add %q 2
+_ = Call lk::fcopy($qa, $lo, $ln)
+%q = Add $qa $ln
+%i = Add %i 1
+Br 0
+End
+End
+%i = 0
+Block
+Loop
+$more4 = CmpLt %i %n
+$stop4 = MaskNot $more4
+BrIf $stop4 1
+$ib = Mul %i FI_SZ
+$i0 = Add FX_IMP $ib
+$gl = Call lk::fxg($i0)
+$i1 = Add $i0 1
+$rec = Call lk::fxg($i1)
+$i2 = Add $i0 2
+$rv = Call lk::fxg($i2)
+_ = Call lk::f16(%q, $gl)
+$qb = Add %q 2
+$rec2 = Add $rec 2
+_ = Call lk::fcopy($qb, $rec2, 8)
+%q = Add $qb 8
+If $isv2
+  $fl = Call lk::fflags($rec, $rv)
+  _ = Call lk::f16(%q, $fl)
+  %q = Add %q 2
+End
+$so = Call lk::fsym(%i)
+$sn = Call lk::fsyml(%i)
+_ = Call lk::f16(%q, $sn)
+$qc = Add %q 2
+_ = Call lk::fcopy($qc, $so, $sn)
+%q = Add $qc $sn
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# ffi(): stage 4c over all modules, then the linked ffi_meta
+Func lk::ffi  # (0)
+local %m = 0
+local %nm = 1
+%nm = Call lk::gget(G_NM)
+Block
+Loop
+$more = CmpLt %m %nm
+$stop = MaskNot $more
+BrIf $stop 1
+_ = Call lk::ffimod(%m)
+%m = Add %m 1
+Br 0
+End
+End
+_ = Call lk::ffiout()
+End 0
+
+# ---------------------------------------------------------------- stage 9b: C exports
+
+# dupcx(g, m): LinkError::DuplicateCExport for linked C export g, declared again by module m
+Func lk::dupcx  # (2)
+$cb = Mul %0 4
+$c0 = Add FX_CX $cb
+$rec = Call lk::fxg($c0)
+$c2 = Add $c0 2
+$first = Call lk::fxg($c2)
+$r16 = Add $rec 16
+$sl = Call lk::b16($r16)
+$so = Add $rec 18
+_ = Call lk::eb(%1)
+_ = Call lk::puts(@"duplicate C-ABI export symbol '")
+_ = Call lk::putin($so, $sl)
+_ = Call lk::puts(@"' across module #")
+_ = Call lk::dec($first)
+_ = Call lk::puts(@" and module #")
+_ = Call lk::dec(%1)
+_ = Call lk::puts(@"\n  [RUL-E092] hint: Modules #")
+_ = Call lk::dec($first)
+_ = Call lk::puts(@" and #")
+_ = Call lk::dec(%1)
+_ = Call lk::puts(@" both declare `c_export` symbol `")
+_ = Call lk::putin($so, $sl)
+_ = Call lk::puts(@"`. Rename or remove one duplicate `c_export` symbol before linking.\n  fix: c_export 0 func=0 sym=\"")
+_ = Call lk::putin($so, $sl)
+_ = Call lk::puts(@"_alt\" params=void ret=i64")
+_ = Call lk::ea()
+_ = Call lk::puts(@"unique C-ABI export symbol '")
+_ = Call lk::putin($so, $sl)
+_ = Call lk::puts(@"' across linked modules")
+_ = Call lk::ea()
+_ = Call lk::puts(@"duplicate c_export '")
+_ = Call lk::putin($so, $sl)
+_ = Call lk::puts(@"' in modules #")
+_ = Call lk::dec($first)
+_ = Call lk::puts(@" and #")
+_ = Call lk::dec(%1)
+_ = Call lk::ee()
+End 0
+
+# cexp1(m, rec): relocate module m's C export record at rec; returns the next record offset
+Func lk::cexp1  # (2)
+local %g = 2
+local %ng = 3
+local %k = 4
+local %pk = 5
+$r16 = Add %1 16
+$sl = Call lk::b16($r16)
+$so = Add %1 18
+$next = Add $so $sl
+%ng = Call lk::gget(G_NCX)
+Block
+Loop
+$more = CmpLt %g %ng
+$stop = MaskNot $more
+BrIf $stop 1
+$cb = Mul %g 4
+$c0 = Add FX_CX $cb
+$grec = Call lk::fxg($c0)
+$g16 = Add $grec 16
+$gsl = Call lk::b16($g16)
+$gso = Add $grec 18
+$e = Call lk::beq($gso, $gsl, $so, $sl)
+$hit = CmpEq $e 1
+If $hit
+  _ = Call lk::dupcx(%g, %0)
+End
+%g = Add %g 1
+Br 0
+End
+End
+$full = CmpLt %ng MAX_FFI
+$over = MaskNot $full
+If $over
+  _ = Call lk::reslimit(@"combined C export count exceeds MAX_C_EXPORTS (4096)")
+End
+$fid = Call lk::b16(%1)
+$nf = Call lk::mget(%0, MB_NF)
+$fok = CmpLt $fid $nf
+$fbad = MaskNot $fok
+If $fbad
+  _ = Call lk::reslimit(@"c_export func_id missing from relocation map")
+End
+$nfid = Call lk::fmap(%0, $fid)
+$ap = Add %1 2
+$ar = Call lk::b8($ap)
+Block
+Loop
+$km = CmpLt %k $ar
+$ks = MaskNot $km
+BrIf $ks 1
+$pp = Add %1 4
+$pp2 = Add $pp %k
+$pv = Call lk::b8($pp2)
+$isb = CmpLt 1 $pv
+If $isb
+  $sp = Add %1 10
+  $sp2 = Add $sp %k
+  $os = Call lk::b8($sp2)
+  $gs = Call lk::rslot(%0, $os, @"c_export buffer slot missing from region relocation map")
+  $sh = Mul %k 8
+  $sv = Shl $gs $sh
+  %pk = BitOr %pk $sv
+End
+%k = Add %k 1
+Br 0
+End
+End
+$wb = Mul %ng 4
+$w0 = Add FX_CX $wb
+_ = Call lk::fxs($w0, %1)
+$w1 = Add $w0 1
+_ = Call lk::fxs($w1, $nfid)
+$w2 = Add $w0 2
+_ = Call lk::fxs($w2, %0)
+$w3 = Add $w0 3
+_ = Call lk::fxs($w3, %pk)
+_ = Call lk::ginc(G_NCX)
+End $next
+
+# cexpmod(m): relocate module m's export_meta entries
+Func lk::cexpmod  # (1)
+local %q = 1
+local %i = 2
+local %n = 3
+$xl = Call lk::mget(%0, MB_XL)
+$none = CmpEq $xl 0
+If $none
+  Return 0
+End
+$p = Call lk::mget(%0, MB_XO)
+$p6 = Add $p 6
+%n = Call lk::b16($p6)
+%q = Add $p 12
+Block
+Loop
+$more = CmpLt %i %n
+$stop = MaskNot $more
+BrIf $stop 1
+%q = Call lk::cexp1(%0, %q)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# cexp(): stage 9b, then the linked export_meta after the ffi_meta in region 15 (G_XLEN bytes)
+Func lk::cexp  # (0)
+local %m = 0
+local %nm = 1
+local %q = 2
+local %i = 3
+%nm = Call lk::gget(G_NM)
+Block
+Loop
+$more = CmpLt %m %nm
+$stop = MaskNot $more
+BrIf $stop 1
+_ = Call lk::cexpmod(%m)
+%m = Add %m 1
+Br 0
+End
+End
+$n = Call lk::gget(G_NCX)
+$none = CmpEq $n 0
+If $none
+  Return 0
+End
+%q = 12
+Block
+Loop
+$more2 = CmpLt %i $n
+$stop2 = MaskNot $more2
+BrIf $stop2 1
+$cb = Mul %i 4
+$c0 = Add FX_CX $cb
+$rec = Call lk::fxg($c0)
+$r16 = Add $rec 16
+$sl = Call lk::b16($r16)
+$q1 = Add %q 18
+%q = Add $q1 $sl
+%i = Add %i 1
+Br 0
+End
+End
+$big = CmpLt 2097152 %q
+If $big
+  _ = Call lk::reslimit(@"export_meta exceeds MAX_EXPORT_META_BYTES (2 MiB)")
+End
+_ = Call lk::gset(G_XLEN, %q)
+$base = Call lk::gget(G_FFLEN)
+$end = Add $base %q
+$have = RegionLen 15
+$short = CmpLt $have $end
+If $short
+  $grow = Sub $end $have
+  _ = RegionGrow 15 $grow
+End
+_ = Call lk::f8($base, 82)
+$b1 = Add $base 1
+_ = Call lk::f8($b1, 76)
+$b2 = Add $base 2
+_ = Call lk::f8($b2, 70)
+$b3 = Add $base 3
+_ = Call lk::f8($b3, 88)
+$b4 = Add $base 4
+_ = Call lk::f8($b4, 1)
+$b5 = Add $base 5
+_ = Call lk::f8($b5, 0)
+$b6 = Add $base 6
+_ = Call lk::f16($b6, $n)
+$b8 = Add $base 8
+_ = Call lk::f16($b8, 0)
+$b10 = Add $base 10
+_ = Call lk::f16($b10, 0)
+%q = Add $base 12
+%i = 0
+Block
+Loop
+$more3 = CmpLt %i $n
+$stop3 = MaskNot $more3
+BrIf $stop3 1
+$xb = Mul %i 4
+$x0 = Add FX_CX $xb
+$xrec = Call lk::fxg($x0)
+$x1 = Add $x0 1
+$xfid = Call lk::fxg($x1)
+$x3 = Add $x0 3
+$xpk = Call lk::fxg($x3)
+_ = Call lk::f16(%q, $xfid)
+$qa = Add %q 2
+$xr2 = Add $xrec 2
+_ = Call lk::fcopy($qa, $xr2, 8)
+$qb = Add $qa 8
+_ = Call lk::fpk($qb, $xpk)
+$qc = Add $qb 6
+$x16 = Add $xrec 16
+$xsl = Call lk::b16($x16)
+_ = Call lk::f16($qc, $xsl)
+$qd = Add $qc 2
+$xso = Add $xrec 18
+_ = Call lk::fcopy($qd, $xso, $xsl)
+%q = Add $qd $xsl
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# fpk(dst, packed): the six bound-slot bytes of a packed word
+Func lk::fpk  # (2)
+local %k = 2
+Block
+Loop
+$more = CmpLt %k 6
+$stop = MaskNot $more
+BrIf $stop 1
+$sh = Mul %k 8
+$v = ShrU %1 $sh
+$d = Add %0 %k
+_ = Call lk::f8($d, $v)
+%k = Add %k 1
+Br 0
+End
+End
+End 0

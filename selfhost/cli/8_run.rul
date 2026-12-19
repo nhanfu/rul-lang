@@ -1,0 +1,1668 @@
+# ---------------------------------------------------------------- rul run (src/bin/rul.rs, cmd_run)
+#
+# The four ways of the Rust `rul run`:
+#   --diff-ro      build (status on stderr), run Tier 0 and the native executable once each with the
+#                  same arguments and stdin, compare exit code, stderr, stdout and the scalar result;
+#   --tier0        run Tier 0 only;
+#   OS I/O or `--` build (status on stderr) and run the native executable with the inherited stdio;
+#   pure compute   build, then Tier 0 against the native executable (structured programs), or
+#                  Tier 0, Tier 2 and the native executable on the arena data (columnar programs).
+# Tier 0 is the `tier0` tool for structured programs and `tier2 <data> --tier0` for columnar ones;
+# Tier 2 is the `tier2` tool. The `tier0` tool gets the program's stdin as a file and its arguments
+# (see tier0()). Gaps: opcodes the `tier0` tool does not implement (FfiCall, RegionColumn, eventfd,
+# tasks) stop as unsupported in --tier0 and --diff-ro.
+#
+# Globals: G_RMODE (0 default, 1 --tier0, 2 --diff-ro, 3 --mcp-diff, see 8_smcpd.rul), G_FARG
+# (file argument or -1), G_ARGS (1 when `--` was given), G_UA (index of the first program argument), G_ELEM (result type: 0 F64, 1 I64, 2
+# U8, 3 BoolMask), G_HASOUT, G_INMAX (input region max_len or -1), G_STRUCT
+# (uses_structured_control_or_locals), G_UAN (the argument count before the driver adds its own),
+# G_NA (arenas), G_AREL (their total length), G_SYN (synthetic data), G_SZ0 (size of
+# data/arena_0.bin), G_ARF (the arena file: 0 data/arena_0.bin, 1 build/arena_input.bin, 2
+# <tmp>/arena.bin), G_INF (1 when <tmp>/in holds the program's stdin), G_E / G_TMPI (the entry
+# argument and its image, see c_image), G_REP / G_T0B (Tier 0 returned normally, its result bits),
+# G_VTIME (verify time in ns).
+
+# run_args(): parse_run_args
+Func rl::run_args  # (0)
+local %i = 0
+$n = Call rl::argc()
+RegionStore i64x1 2 G_RMODE 0
+RegionStore i64x1 2 G_FARG -1
+RegionStore i64x1 2 G_ARGS 0
+RegionStore i64x1 2 G_UA $n
+RegionStore i64x1 2 G_UAN $n
+%i = Add 1 0
+Block
+Loop
+$go = CmpLt %i $n
+$st = MaskNot $go
+BrIf $st 1
+$dd = Call rl::aeq(%i, @"--")
+$ddy = CmpEq $dd 1
+If $ddy
+  RegionStore i64x1 2 G_ARGS 1
+  $ua = Add %i 1
+  RegionStore i64x1 2 G_UA $ua
+  BrIf $ddy 2
+End
+$t = Call rl::aeq(%i, @"--tier0")
+$d = Call rl::aeq(%i, @"--diff-ro")
+$m = RegionLoad i64x1 2 G_RMODE
+# --mcp-diff: the MCP server's rul_test_differential (8_smcpd.rul), an internal flag
+$md = Call rl::aeq(%i, @"--mcp-diff")
+$mdy = CmpEq $md 1
+If $mdy
+  RegionStore i64x1 2 G_RMODE 3
+  %i = Add %i 1
+  Br 1
+End
+$ty = CmpEq $t 1
+If $ty
+  $m2 = CmpEq $m 2
+  If $m2
+    _ = Call rl::m_reset()
+    _ = Call rl::w_c(@"cannot combine `--tier0` and `--diff-ro` for `rul run`")
+    _ = Call rl::fail()
+  End
+  RegionStore i64x1 2 G_RMODE 1
+  %i = Add %i 1
+  Br 1
+End
+$dy = CmpEq $d 1
+If $dy
+  $m1 = CmpEq $m 1
+  If $m1
+    _ = Call rl::m_reset()
+    _ = Call rl::w_c(@"cannot combine `--tier0` and `--diff-ro` for `rul run`")
+    _ = Call rl::fail()
+  End
+  RegionStore i64x1 2 G_RMODE 2
+  %i = Add %i 1
+  Br 1
+End
+$fl = Call rl::dash(%i)
+$fly = CmpEq $fl 1
+If $fly
+  _ = Call rl::m_reset()
+  _ = Call rl::w_c(@"unknown flag `")
+  _ = Call rl::m_arg(%i)
+  _ = Call rl::w_c(@"` for `rul run`")
+  _ = Call rl::fail()
+End
+$f = RegionLoad i64x1 2 G_FARG
+$nf = CmpLt $f 0
+If $nf
+  RegionStore i64x1 2 G_FARG %i
+  %i = Add %i 1
+  Br 1
+End
+_ = Call rl::m_reset()
+_ = Call rl::w_c(@"unexpected extra argument `")
+_ = Call rl::m_arg(%i)
+_ = Call rl::w_c(@"` for `rul run` (use `--` before program arguments)")
+_ = Call rl::fail()
+Br 0
+End
+End
+End 0
+
+# ---------------------------------------------------------------- small helpers
+
+# m_take(): move the output buffer (rendered after a flush) to the end of the message
+Func rl::m_take  # (0)
+$n = RegionLoad i64x1 2 G_OUTL
+_ = Call rl::m_r1($n)
+RegionStore i64x1 2 G_OUTL 0
+End 0
+
+# sdec(v): append `v` in decimal, with a sign when negative
+Func rl::sdec  # (1)
+$neg = CmpLt %0 0
+If $neg
+  _ = Call rl::putc(45)
+  $min = CmpEq %0 -9223372036854775808
+  If $min
+    _ = Call rl::puts(@"9223372036854775808")
+    Return 0
+  End
+  $p = Sub 0 %0
+  _ = Call rl::dec($p)
+  Return 0
+End
+_ = Call rl::dec(%0)
+End 0
+
+# hex16(v): append the 16 lowercase hex digits of `v` ({:016x})
+Func rl::hex16  # (1)
+local %k = 1
+%k = Add 60 0
+Block
+Loop
+$neg = CmpLt %k 0
+BrIf $neg 1
+$d0 = ShrU %0 %k
+$d = BitAnd $d0 15
+$lt = CmpLt $d 10
+If $lt
+  $c0 = Add $d 48
+  _ = Call rl::putc($c0)
+Else
+  $c1 = Add $d 87
+  _ = Call rl::putc($c1)
+End
+%k = Sub %k 4
+Br 0
+End
+End
+End 0
+
+# c_dec(v) / p_dec(v): append `v` (>= 0) in decimal to the command / path buffer
+Func rl::c_dec  # (1)
+$q = Div %0 10
+$t = Mul $q 10
+$r = Sub %0 $t
+$more = CmpLt 0 $q
+If $more
+  _ = Call rl::c_dec($q)
+End
+$c = Add $r 48
+_ = Call rl::c_byte($c)
+End 0
+
+Func rl::p_dec  # (1)
+$q = Div %0 10
+$t = Mul $q 10
+$r = Sub %0 $t
+$more = CmpLt 0 $q
+If $more
+  _ = Call rl::p_dec($q)
+End
+$c = Add $r 48
+_ = Call rl::p_byte($c)
+End 0
+
+# cat_tmp(off, len, fd): copy scratch file <tmp>/<name> to stdout (fd 1) or stderr (fd 2)
+Func rl::cat_tmp  # (3)
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"exec cat --")
+_ = Call rl::c_tmp(%0, %1)
+$e = CmpEq %2 2
+If $e
+  _ = Call rl::c_const(@" >&2")
+End
+_ = Call rl::c_run()
+End 0
+
+# u64at(k): little-endian u64 in region 5
+Func rl::u64at  # (1)
+$lo = Call rl::u32at(%0)
+$k4 = Add %0 4
+$hi = Call rl::u32at($k4)
+$h = Shl $hi 32
+$v = BitOr $lo $h
+End $v
+
+# hex16at(k): 16 hex digits in region 5 from k (hexnum skips two bytes)
+Func rl::hex16at  # (1)
+$o = Sub %0 2
+$v = Call rl::hexnum($o, 18)
+End $v
+
+# ---------------------------------------------------------------- the program
+
+# run_elem(): the result type from the verify summary (still in region 5)
+Func rl::run_elem  # (0)
+$o = RegionLoad i64x1 2 S_ELEM
+$b = RegionLoad u8x1 5 $o
+$c = Cast $b
+RegionStore i64x1 2 G_ELEM 0
+$i = CmpEq $c 73
+If $i
+  RegionStore i64x1 2 G_ELEM 1
+End
+$u = CmpEq $c 85
+If $u
+  RegionStore i64x1 2 G_ELEM 2
+End
+$bm = CmpEq $c 66
+If $bm
+  RegionStore i64x1 2 G_ELEM 3
+End
+End 0
+
+# structop(op): 1 for the opcodes of Opcode::is_structured_or_local
+Func rl::structop  # (1)
+$a0 = CmpLt 4 %0
+$a1 = CmpLt %0 10
+$a = MaskAnd $a0 $a1
+$b0 = CmpLt 39 %0
+$b1 = CmpLt %0 48
+$b = MaskAnd $b0 $b1
+$c0 = CmpLt 55 %0
+$c1 = CmpLt %0 58
+$c = MaskAnd $c0 $c1
+$d0 = CmpLt 79 %0
+$d1 = CmpLt %0 93
+$d = MaskAnd $d0 $d1
+$e0 = CmpLt 95 %0
+$e1 = CmpLt %0 108
+$e = MaskAnd $e0 $e1
+$f0 = CmpLt 111 %0
+$f1 = CmpLt %0 147
+$f = MaskAnd $f0 $f1
+$ab = MaskOr $a $b
+$cd = MaskOr $c $d
+$ef = MaskOr $e $f
+$x = MaskOr $ab $cd
+$y = MaskOr $x $ef
+$r = Cast i64x1 $y
+End $r
+
+# run_facts(): arenas, structured, input and output regions of the program image (also used by
+# rl::shape_err of `rul build`)
+Func rl::run_facts  # (0)
+local %i = 0
+local %tot = 1
+$len = Call rl::readimg()
+$na = Call rl::u32at(24)
+$np = Call rl::u32at(28)
+$nn = Call rl::u32at(32)
+$cl = Call rl::u32at(40)
+$ffl = Call rl::u32at(48)
+$exl = Call rl::u32at(52)
+RegionStore i64x1 2 G_NA $na
+RegionStore i64x1 2 G_HASOUT 0
+RegionStore i64x1 2 G_INMAX -1
+$c1 = CmpLt 0 $cl
+$c2 = CmpLt 0 $ffl
+$c3 = CmpLt 0 $exl
+$c12 = MaskOr $c1 $c2
+$c123 = MaskOr $c12 $c3
+$st0 = Cast i64x1 $c123
+RegionStore i64x1 2 G_STRUCT $st0
+# arenas
+%i = Add 0 0
+%tot = Add 0 0
+Block
+Loop
+$ago = CmpLt %i $na
+$ast = MaskNot $ago
+BrIf $ast 1
+$ao0 = Shl %i 4
+$ao = Add $ao0 68
+$al = Call rl::u32at($ao)
+$room = CmpLt %i RA_MAX
+If $room
+  $ra = Add RA_LEN %i
+  RegionStore i64x1 10 $ra $al
+End
+%tot = Add %tot $al
+%i = Add %i 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_AREL %tot
+# proofs: region declarations and the structured proof kinds (5 ..= 14)
+$pb0 = Shl $na 4
+$pb = Add 64 $pb0
+%i = Add 0 0
+Block
+Loop
+$pgo = CmpLt %i $np
+$pst = MaskNot $pgo
+BrIf $pst 1
+$po0 = Shl %i 4
+$po = Add $pb $po0
+$kind = Call rl::u16at($po)
+$k5 = CmpLt 4 $kind
+$k14 = CmpLt $kind 15
+$ks = MaskAnd $k5 $k14
+If $ks
+  RegionStore i64x1 2 G_STRUCT 1
+End
+$rd = CmpEq $kind 6
+If $rd
+  $wo = Add $po 12
+  $w = Call rl::u32at($wo)
+  $r0 = ShrU $w 8
+  $role = BitAnd $r0 255
+  $isin = CmpEq $role 1
+  If $isin
+    $im = RegionLoad i64x1 2 G_INMAX
+    $first = CmpEq $im -1
+    If $first
+      $ho = Add $po 8
+      $hi = Call rl::u32at($ho)
+      RegionStore i64x1 2 G_INMAX $hi
+    End
+  End
+  $isout = CmpEq $role 2
+  If $isout
+    RegionStore i64x1 2 G_HASOUT 1
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+# nodes: structured opcodes and u8 values
+$nb0 = Shl $np 4
+$nb = Add $pb $nb0
+%i = Add 0 0
+Block
+Loop
+$ngo = CmpLt %i $nn
+$nst = MaskNot $ngo
+BrIf $nst 1
+$no0 = Shl %i 4
+$no = Add $nb $no0
+$op = Call rl::u8at($no)
+$so = Call rl::structop($op)
+$tlo = Add $no 1
+$tl = Call rl::u8at($tlo)
+$el = ShrU $tl 4
+$u8 = CmpEq $el 5
+$sy = CmpEq $so 1
+$any = MaskOr $u8 $sy
+If $any
+  RegionStore i64x1 2 G_STRUCT 1
+  BrIf $any 2
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# ---------------------------------------------------------------- arena data
+
+# p_arena(idx): path = data/arena_<idx>.bin
+Func rl::p_arena  # (1)
+_ = Call rl::p_reset()
+_ = Call rl::p_c(@"data/arena_")
+_ = Call rl::p_dec(%0)
+_ = Call rl::p_c(@".bin")
+End 0
+
+# arena_fail(idx): start the message `arena #<idx>: `
+Func rl::arena_fail  # (1)
+_ = Call rl::m_reset()
+_ = Call rl::w_c(@"arena #")
+_ = Call rl::flush()
+_ = Call rl::dec(%0)
+_ = Call rl::m_take()
+_ = Call rl::w_c(@": ")
+End 0
+
+# load_arenas(): load_or_synthesize_arenas: check every data/arena_<idx>.bin, or warn and use
+# synthetic data when there is none (G_SYN)
+Func rl::load_arenas  # (0)
+local %i = 0
+local %loaded = 1
+$na = RegionLoad i64x1 2 G_NA
+RegionStore i64x1 2 G_SYN 0
+RegionStore i64x1 2 G_SZ0 -1
+$none = CmpEq $na 0
+If $none
+  Return 0
+End
+# rul-bench trace always runs on synthetic data, without the warning
+$bm = RegionLoad i64x1 2 G_BENCH
+$bmy = CmpEq $bm 1
+If $bmy
+  RegionStore i64x1 2 G_SYN 1
+  Return 0
+End
+Block
+Loop
+$go = CmpLt %i $na
+$st = MaskNot $go
+BrIf $st 1
+_ = Call rl::p_arena(%i)
+$fd = Call rl::open_path(0, 0)
+$bad = CmpLt $fd 0
+If $bad
+  $e = Sub 0 $fd
+  $noent = CmpEq $e 2
+  $notdir = CmpEq $e 20
+  $missing = MaskOr $noent $notdir
+  If $missing
+    %i = Add %i 1
+    Br 2
+  End
+  _ = Call rl::arena_fail(%i)
+  _ = Call rl::w_c(@"failed to open ")
+  $pl = RegionLoad i64x1 2 G_PATHL
+  _ = Call rl::m_r(6, 0, $pl)
+  _ = Call rl::w_c(@": ")
+  _ = Call rl::m_errno($e)
+  _ = Call rl::fail()
+End
+$so = Add RA_STAT 0
+node $s = SysStat i64x1 a=$fd b=none c=10 d=$so
+_ = SysClose $fd
+$sz = RegionLoad i64x1 10 RA_STAT
+$mo = Add RA_STAT 1
+$md = RegionLoad i64x1 10 $mo
+$fmt = BitAnd $md 61440
+$dir = CmpEq $fmt 16384
+If $dir
+  _ = Call rl::arena_fail(%i)
+  _ = Call rl::w_c(@"failed to read ")
+  $pl2 = RegionLoad i64x1 2 G_PATHL
+  _ = Call rl::m_r(6, 0, $pl2)
+  _ = Call rl::w_c(@": ")
+  _ = Call rl::m_errno(21)
+  _ = Call rl::fail()
+End
+$big = CmpLt 1073741824 $sz
+If $big
+  _ = Call rl::arena_fail(%i)
+  _ = Call rl::w_c(@"arena file ")
+  $pl3 = RegionLoad i64x1 2 G_PATHL
+  _ = Call rl::m_r(6, 0, $pl3)
+  _ = Call rl::w_c(@" exceeds maximum size limit (1073741824 bytes)")
+  _ = Call rl::fail()
+End
+$ra = Add RA_LEN %i
+$l = RegionLoad i64x1 10 $ra
+$want = Shl $l 3
+$short = CmpLt $sz $want
+If $short
+  _ = Call rl::arena_fail(%i)
+  _ = Call rl::w_c(@"arena file ")
+  $pl4 = RegionLoad i64x1 2 G_PATHL
+  _ = Call rl::m_r(6, 0, $pl4)
+  _ = Call rl::w_c(@" has ")
+  _ = Call rl::flush()
+  _ = Call rl::dec($sz)
+  _ = Call rl::puts(@" bytes, expected at least ")
+  _ = Call rl::dec($want)
+  _ = Call rl::puts(@" bytes (")
+  _ = Call rl::dec($l)
+  _ = Call rl::puts(@" x f64)")
+  _ = Call rl::m_take()
+  _ = Call rl::fail()
+End
+$z = CmpEq %i 0
+If $z
+  RegionStore i64x1 2 G_SZ0 $sz
+End
+%loaded = Add %loaded 1
+%i = Add %i 1
+Br 0
+End
+End
+$all = CmpEq %loaded $na
+If $all
+  Return 0
+End
+$some = CmpLt 0 %loaded
+If $some
+  _ = Call rl::m_reset()
+  _ = Call rl::w_c(@"found data files for ")
+  _ = Call rl::flush()
+  _ = Call rl::dec(%loaded)
+  _ = Call rl::puts(@" of ")
+  _ = Call rl::dec($na)
+  _ = Call rl::m_take()
+  _ = Call rl::w_c(@" declared arenas; refusing to mix real and synthetic data — provide data/arena_<idx>.bin for every arena, or remove all arena files to run on synthetic demo data")
+  _ = Call rl::fail()
+End
+_ = Call rl::flush()
+_ = Call rl::to(2)
+_ = Call rl::puts(@"[RUL WARN] No data/arena_*.bin files found — executing on SYNTHETIC demo data; results are NOT computed from user data.\n")
+_ = Call rl::flush()
+_ = Call rl::to(1)
+RegionStore i64x1 2 G_SYN 1
+End 0
+
+# c_arena(): append the arena data file (G_ARF) as one shell word
+Func rl::c_arena  # (0)
+$k = RegionLoad i64x1 2 G_ARF
+$k0 = CmpEq $k 0
+If $k0
+  _ = Call rl::c_const(@" 'data/arena_0.bin'")
+End
+$k1 = CmpEq $k 1
+If $k1
+  _ = Call rl::c_const(@" 'build/arena_input.bin'")
+End
+$k2 = CmpEq $k 2
+If $k2
+  _ = Call rl::c_tmp(@"arena.bin")
+End
+End 0
+
+# synth(): write the synthetic arenas ((i * (idx + 1)) % 250 + 0.5) to the arena file
+Func rl::synth  # (0)
+local %v = 0
+local %i = 1
+local %a = 2
+local %fd = 3
+local %l = 4
+local %b = 5
+local %k = 6
+%v = Add 0 0
+Block
+Loop
+$vg = CmpLt %v 250
+$vs = MaskNot $vg
+BrIf $vs 1
+$fv = Call rl::fcast(%v)
+$h = Call rl::fadd($fv, F64_HALF)
+$so = Add RA_SYN %v
+RegionStore i64x1 10 $so $h
+%v = Add %v 1
+Br 0
+End
+End
+$k = RegionLoad i64x1 2 G_ARF
+$k1 = CmpEq $k 1
+If $k1
+  _ = Call rl::p_reset()
+  _ = Call rl::p_c(@"build/arena_input.bin")
+Else
+  _ = Call rl::p_tmp(@"arena.bin")
+End
+%fd = Call rl::open_path(577, 420)
+$bad = CmpLt %fd 0
+If $bad
+  $e = Sub 0 %fd
+  _ = Call rl::m_reset()
+  _ = Call rl::w_c(@"AOT I/O error: ")
+  _ = Call rl::m_errno($e)
+  _ = Call rl::fail()
+End
+RegionStore i64x1 2 G_WL 0
+$na = RegionLoad i64x1 2 G_NA
+%a = Add 0 0
+Block
+Loop
+$ago = CmpLt %a $na
+$ast = MaskNot $ago
+BrIf $ast 1
+$ra = Add RA_LEN %a
+%l = RegionLoad i64x1 10 $ra
+$m = Add %a 1
+%i = Add 0 0
+Block
+Loop
+$igo = CmpLt %i %l
+$ist = MaskNot $igo
+BrIf $ist 1
+$p = Mul %i $m
+$q = Rem $p 250
+$to = Add RA_SYN $q
+%b = RegionLoad i64x1 10 $to
+%k = Add 0 0
+Block
+Loop
+$kgo = CmpLt %k 64
+$kst = MaskNot $kgo
+BrIf $kst 1
+$by0 = ShrU %b %k
+$by = BitAnd $by0 255
+_ = Call rl::w_byte($by)
+%k = Add %k 8
+Br 0
+End
+End
+$wl = RegionLoad i64x1 2 G_WL
+$full = CmpLt 65535 $wl
+If $full
+  _ = SysWrite %fd 9 0 $wl
+  RegionStore i64x1 2 G_WL 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+%a = Add %a 1
+Br 0
+End
+End
+$wl2 = RegionLoad i64x1 2 G_WL
+_ = SysWrite %fd 9 0 $wl2
+RegionStore i64x1 2 G_WL 0
+_ = SysClose %fd
+End 0
+
+# arena_file(tier0): prepare_aot_arena_file: data/arena_0.bin when it is the one real arena and
+# exactly its size, else the arenas back to back in build/arena_input.bin (tier0 == 1: in
+# <tmp>/arena.bin, as the Rust Tier 0 reads the columns without a file)
+Func rl::arena_file  # (1)
+local %i = 1
+$syn = RegionLoad i64x1 2 G_SYN
+$na = RegionLoad i64x1 2 G_NA
+$real = CmpEq $syn 0
+$one = CmpEq $na 1
+$sz = RegionLoad i64x1 2 G_SZ0
+$l0 = RegionLoad i64x1 10 RA_LEN
+$b0 = Shl $l0 3
+$exact = CmpEq $sz $b0
+$r1 = MaskAnd $real $one
+$direct = MaskAnd $r1 $exact
+If $direct
+  RegionStore i64x1 2 G_ARF 0
+  Return 0
+End
+$t = CmpEq %0 1
+If $t
+  RegionStore i64x1 2 G_ARF 2
+Else
+  RegionStore i64x1 2 G_ARF 1
+  $bd = Call rl::add_c(@"build")
+  _ = Call rl::mkdir_or_fail($bd, 1)
+End
+$sy = CmpEq $syn 1
+If $sy
+  _ = Call rl::synth()
+  Return 0
+End
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"{")
+Block
+Loop
+$go = CmpLt %i $na
+$st = MaskNot $go
+BrIf $st 1
+_ = Call rl::c_const(@" head -c ")
+$ra = Add RA_LEN %i
+$l = RegionLoad i64x1 10 $ra
+$b = Shl $l 3
+_ = Call rl::c_dec($b)
+_ = Call rl::c_const(@" -- 'data/arena_")
+_ = Call rl::c_dec(%i)
+_ = Call rl::c_const(@".bin' &&")
+%i = Add %i 1
+Br 0
+End
+End
+_ = Call rl::c_const(@" :; } >")
+_ = Call rl::c_arena()
+$rc = Call rl::c_run()
+$ok = CmpEq $rc 0
+$bad = MaskNot $ok
+If $bad
+  _ = Call rl::m_reset()
+  _ = Call rl::w_c(@"AOT I/O error: failed to write the arena data file")
+  _ = Call rl::fail()
+End
+End 0
+
+# ---------------------------------------------------------------- stdin of the program
+
+# prep_stdin(full): read_stdin_for_program (full == 1: all of stdin when the program has
+# CAP_STDIO) or the bounded input-region read (max_len + 1 bytes) into <tmp>/in
+Func rl::prep_stdin  # (1)
+RegionStore i64x1 2 G_INF 0
+$cap = RegionLoad i64x1 2 S_CAP
+$sio0 = BitAnd $cap 256
+$sio = CmpLt 0 $sio0
+$f = CmpEq %0 1
+$all = MaskAnd $sio $f
+If $all
+  _ = Call rl::c_reset()
+  _ = Call rl::c_const(@"exec cat >")
+  _ = Call rl::c_tmp(@"in")
+  _ = Call rl::c_run()
+  RegionStore i64x1 2 G_INF 1
+  Return 0
+End
+$im = RegionLoad i64x1 2 G_INMAX
+$has = CmpLt -1 $im
+If $has
+  _ = Call rl::c_reset()
+  _ = Call rl::c_const(@"exec head -c ")
+  $m1 = Add $im 1
+  _ = Call rl::c_dec($m1)
+  _ = Call rl::c_const(@" >")
+  _ = Call rl::c_tmp(@"in")
+  _ = Call rl::c_run()
+  RegionStore i64x1 2 G_INF 1
+End
+End 0
+
+# c_stdin(): append the stdin redirection of the program (<tmp>/in or /dev/null)
+Func rl::c_stdin  # (0)
+$i = RegionLoad i64x1 2 G_INF
+$y = CmpEq $i 1
+If $y
+  _ = Call rl::c_const(@" <")
+  _ = Call rl::c_tmp(@"in")
+Else
+  _ = Call rl::c_const(@" </dev/null")
+End
+End 0
+
+# ---------------------------------------------------------------- Tier 0, Tier 2 and the executable
+
+# tier0(): run the `tier0` tool on the image: <tmp>/t0.out, <tmp>/t0.err, G_REP and G_T0B; returns
+# its exit code. An unported opcode exits 2 as unsupported.
+Func rl::tier0  # (0)
+local %i = 0
+$e = RegionLoad i64x1 2 G_E
+$t = RegionLoad i64x1 2 G_TMPI
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"exec")
+_ = Call rl::c_tool(@"tier0")
+_ = Call rl::c_const(@" --report")
+_ = Call rl::c_tmp(@"t0.rep")
+# the program's stdin (<tmp>/in, or `-` for none) and its arguments
+$inf = RegionLoad i64x1 2 G_INF
+$hin = CmpEq $inf 1
+If $hin
+  _ = Call rl::c_const(@" ")
+  _ = Call rl::c_tmp(@"in")
+Else
+  _ = Call rl::c_const(@" -")
+End
+%i = RegionLoad i64x1 2 G_UA
+$n = RegionLoad i64x1 2 G_UAN
+Block
+Loop
+$go = CmpLt %i $n
+$st = MaskNot $go
+BrIf $st 1
+_ = Call rl::c_arg(%i)
+%i = Add %i 1
+Br 0
+End
+End
+_ = Call rl::c_image($e, $t)
+_ = Call rl::c_const(@" >")
+_ = Call rl::c_tmp(@"t0.out")
+_ = Call rl::c_const(@" 2>")
+_ = Call rl::c_tmp(@"t0.err")
+$rc = Call rl::c_run()
+_ = Call rl::p_tmp(@"t0.err")
+$en = Call rl::read_path()
+$two = CmpEq $rc 2
+If $two
+  $u = Call rl::has_c($en, @"ERR unsupported opcode")
+  $uy = CmpEq $u 1
+  If $uy
+    _ = Call rl::unsup()
+  End
+End
+RegionStore i64x1 2 G_REP 0
+_ = Call rl::p_tmp(@"t0.rep")
+$rn = Call rl::read_path()
+$r17 = CmpEq $rn 17
+If $r17
+  RegionStore i64x1 2 G_REP 1
+  $b = Call rl::hex16at(0)
+  RegionStore i64x1 2 G_T0B $b
+End
+End $rc
+
+# t0_error(rc): a Tier 0 runtime error (exit 1 with `Error: ...` and no result): its message goes
+# out as the error of `rul run`
+Func rl::t0_error  # (1)
+$one = CmpEq %0 1
+$r = RegionLoad i64x1 2 G_REP
+$norep = CmpEq $r 0
+$e1 = MaskAnd $one $norep
+If $e1
+  _ = Call rl::p_tmp(@"t0.err")
+  $en = Call rl::read_path()
+  $pre = Call rl::has_c(7, @"Error: ")
+  $py = CmpEq $pre 1
+  If $py
+    _ = Call rl::cat_tmp(@"t0.err", 2)
+    _ = Call rl::done(1)
+  End
+End
+End 0
+
+# t2_err(): a failed `tier2` run (<tmp>/t2.err): a failed contract or Gather index is the Rust
+# error (exit 1); anything else exits 2 as unsupported
+Func rl::t2_err  # (0)
+_ = Call rl::p_tmp(@"t2.err")
+$en = Call rl::read_path()
+$ca = Call rl::has_c(38, @"ERR contract assertion failed at node ")
+$cy = CmpEq $ca 1
+If $cy
+  $idx = Call rl::hexnum(36, 10)
+  $bits = Call rl::hex16at(56)
+  _ = Call rl::m_reset()
+  _ = Call rl::w_c(@"contract assertion failed at node #")
+  _ = Call rl::flush()
+  _ = Call rl::dec($idx)
+  _ = Call rl::puts(@": observed ")
+  $fr = BitAnd $bits 4503599627370495
+  $nan = CmpLt 0 $fr
+  If $nan
+    _ = Call rl::puts(@"NaN")
+  Else
+    $neg = CmpLt $bits 0
+    If $neg
+      _ = Call rl::putc(45)
+    End
+    _ = Call rl::puts(@"inf")
+  End
+  _ = Call rl::m_take()
+  _ = Call rl::fail()
+End
+# `ERR gather index out of bounds at node <8 hex> index <16 hex> bound <8 hex>`: Rust's
+# GatherIndexOutOfBounds, whose index is printed with f64 Display (rl::fdisp: NaN, the infinities,
+# whole numbers and short fractions; any other index stays unsupported)
+$ga = Call rl::has_c(39, @"ERR gather index out of bounds at node ")
+$gy = CmpEq $ga 1
+If $gy
+  $gidx = Call rl::hexnum(37, 10)
+  $gbits = Call rl::hex16at(54)
+  $gb = Call rl::hexnum(75, 10)
+  _ = Call rl::m_reset()
+  _ = Call rl::w_c(@"gather index out of bounds at node #")
+  _ = Call rl::flush()
+  _ = Call rl::dec($gidx)
+  _ = Call rl::puts(@": index=")
+  $shown = Call rl::fdisp($gbits)
+  $hid = CmpEq $shown 0
+  If $hid
+    _ = Call rl::unsup()
+  End
+  _ = Call rl::puts(@", bound_hi=")
+  _ = Call rl::dec($gb)
+  _ = Call rl::m_take()
+  _ = Call rl::fail()
+End
+_ = Call rl::unsup()
+End 0
+
+# tier2(t0): run `tier2 <data> --tier0` (t0 == 1) or `tier2 <data> --interm` (0), `--every
+# --interm` (2: every node, the Rust Tier 0 interpreter) or `--tier1 --interm` (3: the Rust Tier 1
+# stencil) on the image; returns the f64 bits of the result, and leaves the intermediate bytes of the
+# whole-column route in G_INTERM (0 with --tier0). A failed contract or Gather index is the Rust
+# error; any other failure exits 2 as unsupported.
+Func rl::tier2  # (1)
+$e = RegionLoad i64x1 2 G_E
+$t = RegionLoad i64x1 2 G_TMPI
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"exec")
+_ = Call rl::c_tool(@"tier2")
+_ = Call rl::c_arena()
+$y = CmpEq %0 1
+If $y
+  _ = Call rl::c_const(@" --tier0")
+Else
+  $ev = CmpEq %0 2
+  If $ev
+    _ = Call rl::c_const(@" --every")
+  End
+  $t1 = CmpEq %0 3
+  If $t1
+    _ = Call rl::c_const(@" --tier1")
+  End
+  _ = Call rl::c_const(@" --interm")
+End
+RegionStore i64x1 2 G_INTERM 0
+_ = Call rl::c_image($e, $t)
+_ = Call rl::c_const(@" >")
+_ = Call rl::c_tmp(@"t2.out")
+_ = Call rl::c_const(@" 2>")
+_ = Call rl::c_tmp(@"t2.err")
+$rc = Call rl::c_run()
+$ok = CmpEq $rc 0
+If $ok
+  _ = Call rl::p_tmp(@"t2.out")
+  $n = Call rl::read_path()
+  $b = Call rl::hex16at(0)
+  If $y
+    Return $b
+  End
+  $ib = Call rl::hex16at(17)
+  RegionStore i64x1 2 G_INTERM $ib
+  Return $b
+End
+_ = Call rl::t2_err()
+End 0
+
+# exe(args, arena, stdin): run the built executable (G_EXE) with the program arguments (args == 1),
+# the arena data file (arena == 1) and the program's stdin (stdin == 1, else /dev/null) into
+# <tmp>/a.out and <tmp>/a.err; returns its exit code (G_SIG: killed)
+Func rl::exe  # (3)
+local %i = 3
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"exec")
+$x = RegionLoad i64x1 2 G_EXE
+_ = Call rl::c_arg($x)
+$ar = CmpEq %1 1
+If $ar
+  _ = Call rl::c_arena()
+End
+$ag = CmpEq %0 1
+If $ag
+  %i = RegionLoad i64x1 2 G_UA
+  $n = RegionLoad i64x1 2 G_UAN
+  Block
+  Loop
+  $go = CmpLt %i $n
+  $st = MaskNot $go
+  BrIf $st 1
+  _ = Call rl::c_arg(%i)
+  %i = Add %i 1
+  Br 0
+  End
+  End
+End
+$si = CmpEq %2 1
+If $si
+  _ = Call rl::c_stdin()
+Else
+  _ = Call rl::c_const(@" </dev/null")
+End
+_ = Call rl::c_const(@" >")
+_ = Call rl::c_tmp(@"a.out")
+_ = Call rl::c_const(@" 2>")
+_ = Call rl::c_tmp(@"a.err")
+$rc = Call rl::c_run()
+End $rc
+
+# aot_status(rc): `AOT native execution failed: standalone binary exited with status Some(rc)`
+# (None when killed)
+Func rl::aot_status  # (1)
+_ = Call rl::m_reset()
+_ = Call rl::w_c(@"AOT native execution failed: standalone binary exited with status ")
+$k = RegionLoad i64x1 2 G_SIG
+$ky = CmpEq $k 1
+If $ky
+  _ = Call rl::w_c(@"None")
+Else
+  _ = Call rl::w_c(@"Some(")
+  _ = Call rl::flush()
+  _ = Call rl::dec(%0)
+  _ = Call rl::m_take()
+  _ = Call rl::w_c(@")")
+End
+_ = Call rl::fail()
+End 0
+
+# aot_fail(rc, all): the AotError of a fail-closed exit code (all == 0: only 70 and 71 are mapped,
+# as in run_compiled_executable)
+Func rl::aot_fail  # (2)
+$k = RegionLoad i64x1 2 G_SIG
+$ky = CmpEq $k 1
+If $ky
+  _ = Call rl::aot_status(%0)
+End
+_ = Call rl::m_reset()
+$c70 = CmpEq %0 70
+If $c70
+  _ = Call rl::w_c(@"AOT native binary contract assertion failed (non-finite output)")
+  _ = Call rl::fail()
+End
+$c71 = CmpEq %0 71
+If $c71
+  _ = Call rl::w_c(@"AOT native binary detected out-of-bounds Gather or Region index")
+  _ = Call rl::fail()
+End
+$all = CmpEq %1 1
+If $all
+  $c72 = CmpEq %0 72
+  If $c72
+    _ = Call rl::w_c(@"AOT native binary detected integer division or remainder error")
+    _ = Call rl::fail()
+  End
+  $c73 = CmpEq %0 73
+  If $c73
+    _ = Call rl::w_c(@"AOT native binary detected out-of-range float-to-integer Cast")
+    _ = Call rl::fail()
+  End
+  $c74 = CmpEq %0 74
+  If $c74
+    _ = Call rl::w_c(@"AOT native binary detected region allocation or length limit failure")
+    _ = Call rl::fail()
+  End
+  $c75 = CmpEq %0 75
+  If $c75
+    _ = Call rl::w_c(@"AOT native binary exceeded call depth or stack budget guard (exit 75)")
+    _ = Call rl::fail()
+  End
+  $c76 = CmpEq %0 76
+  If $c76
+    _ = Call rl::w_c(@"AOT native binary detected out-of-bounds CallIndirect table index (exit 76)")
+    _ = Call rl::fail()
+  End
+End
+_ = Call rl::aot_status(%0)
+End 0
+
+# structured_exe(): run_compiled_structured_executable with the prepared stdin; the stdout size
+Func rl::structured_exe  # (0)
+$rc = Call rl::exe(0, 0, 1)
+$n = Call rl::tsize(@"a.out")
+$ok = CmpEq $rc 0
+$k = RegionLoad i64x1 2 G_SIG
+$killed = CmpEq $k 1
+$nk = MaskNot $killed
+$fine = MaskAnd $ok $nk
+$bad = MaskNot $fine
+If $bad
+  $some = CmpLt 0 $n
+  If $some
+    _ = Call rl::m_reset()
+    _ = Call rl::w_c(@"AOT native execution failed: standalone binary wrote ")
+    _ = Call rl::flush()
+    _ = Call rl::dec($n)
+    _ = Call rl::m_take()
+    _ = Call rl::w_c(@" unexpected stdout bytes on fail-closed exit ")
+    If $killed
+      _ = Call rl::w_c(@"None")
+    Else
+      _ = Call rl::w_c(@"Some(")
+      _ = Call rl::flush()
+      _ = Call rl::dec($rc)
+      _ = Call rl::m_take()
+      _ = Call rl::w_c(@")")
+    End
+    _ = Call rl::fail()
+  End
+  _ = Call rl::aot_fail($rc, 1)
+End
+End $n
+
+# ---------------------------------------------------------------- reports
+
+# run_ok(bits, ns): print_scalar_run_ok of the result type G_ELEM
+Func rl::run_ok  # (2)
+$el = RegionLoad i64x1 2 G_ELEM
+_ = Call rl::puts(@"[RUL RUN OK] Output")
+$f = CmpEq $el 0
+If $f
+  _ = Call rl::putc(61)
+  _ = Call rl::fmt6(%0)
+End
+$i = CmpEq $el 1
+If $i
+  _ = Call rl::puts(@"_i64=")
+  _ = Call rl::sdec(%0)
+End
+$u = CmpEq $el 2
+If $u
+  _ = Call rl::puts(@"_u8=")
+  $b = BitAnd %0 255
+  _ = Call rl::dec($b)
+End
+$m = CmpEq $el 3
+If $m
+  _ = Call rl::puts(@"_bool=")
+  $z = CmpEq %0 0
+  If $z
+    _ = Call rl::puts(@"false")
+  Else
+    _ = Call rl::puts(@"true")
+  End
+End
+_ = Call rl::puts(@" (bits=0x")
+_ = Call rl::hex16(%0)
+_ = Call rl::puts(@", Native ELF64 in ")
+_ = Call rl::us1(%1)
+_ = Call rl::puts(@" us)\n")
+End 0
+
+# same_scalar(a, b): scalar_outputs_equivalent for G_ELEM
+Func rl::same_scalar  # (2)
+$el = RegionLoad i64x1 2 G_ELEM
+$f = CmpEq $el 0
+If $f
+  $r = Call rl::feq(%0, %1)
+  Return $r
+End
+$e = CmpEq %0 %1
+$ei = Cast i64x1 $e
+End $ei
+
+# put_elem(): the Debug name of G_ELEM
+Func rl::put_elem  # (0)
+$el = RegionLoad i64x1 2 G_ELEM
+$f = CmpEq $el 0
+If $f
+  _ = Call rl::puts(@"F64")
+End
+$i = CmpEq $el 1
+If $i
+  _ = Call rl::puts(@"I64")
+End
+$u = CmpEq $el 2
+If $u
+  _ = Call rl::puts(@"U8")
+End
+$m = CmpEq $el 3
+If $m
+  _ = Call rl::puts(@"BoolMask")
+End
+End 0
+
+# mismatch(off, len, a, b): fail with `[RUL RUN ERROR] <text> Tier0 len=<a> != Native ELF64 len=<b>`
+# (the text ends with a space)
+Func rl::mismatch  # (4)
+_ = Call rl::m_reset()
+_ = Call rl::w_c(@"[RUL RUN ERROR] ")
+_ = Call rl::w_c(%0, %1)
+_ = Call rl::w_c(@"Tier0 len=")
+_ = Call rl::flush()
+_ = Call rl::dec(%2)
+_ = Call rl::puts(@" != Native ELF64 len=")
+_ = Call rl::dec(%3)
+_ = Call rl::m_take()
+_ = Call rl::fail()
+End 0
+
+# tmp_same(a, b): 1 when two scratch files have the same bytes
+Func rl::tmp_same  # (4)
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"exec cmp -s --")
+_ = Call rl::c_tmp(%0, %1)
+_ = Call rl::c_tmp(%2, %3)
+$rc = Call rl::c_run()
+$s = CmpEq $rc 0
+$si = Cast i64x1 $s
+End $si
+
+# ---------------------------------------------------------------- the four ways
+
+# run_native(): OS I/O or program arguments: build, then run the executable with the inherited stdio
+Func rl::run_native  # (0)
+local %i = 0
+$f = RegionLoad i64x1 2 G_FARG
+RegionStore i64x1 2 G_FILE $f
+_ = Call rl::do_build(2)
+$x = RegionLoad i64x1 2 G_EXE
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"exec")
+_ = Call rl::c_arg($x)
+%i = RegionLoad i64x1 2 G_UA
+$n = RegionLoad i64x1 2 G_UAN
+Block
+Loop
+$go = CmpLt %i $n
+$st = MaskNot $go
+BrIf $st 1
+_ = Call rl::c_arg(%i)
+%i = Add %i 1
+Br 0
+End
+End
+$rc = Call rl::c_run()
+$k = RegionLoad i64x1 2 G_SIG
+$ky = CmpEq $k 1
+If $ky
+  _ = Call rl::m_reset()
+  _ = Call rl::w_c(@"native executable ")
+  _ = Call rl::m_arg($x)
+  _ = Call rl::w_c(@" terminated by signal")
+  _ = Call rl::fail()
+End
+_ = Call rl::done($rc)
+End 0
+
+# run_tier0(): --tier0
+Func rl::run_tier0  # (0)
+_ = Call rl::load_arenas()
+# columnar programs with arenas go to `tier2 --tier0`; a program with no arena to the tier0 tool
+$s = RegionLoad i64x1 2 G_STRUCT
+$col0 = CmpEq $s 0
+$na = RegionLoad i64x1 2 G_NA
+$hasa = CmpLt 0 $na
+$col = MaskAnd $col0 $hasa
+$cap = RegionLoad i64x1 2 S_CAP
+$os0 = BitAnd $cap 1520
+$os = CmpLt 0 $os0
+$ua = RegionLoad i64x1 2 G_ARGS
+$args = CmpEq $ua 1
+$quiet = MaskOr $os $args
+$talk = MaskNot $quiet
+If $col
+  _ = Call rl::arena_file(1)
+  $t0 = Call rl::now()
+  $b = Call rl::tier2(1)
+  $t1 = Call rl::now()
+  $ns = Sub $t1 $t0
+  If $talk
+    _ = Call rl::run_ok($b, $ns)
+  End
+  _ = Call rl::done(0)
+End
+_ = Call rl::prep_stdin(1)
+$t2 = Call rl::now()
+$rc = Call rl::tier0()
+$t3 = Call rl::now()
+$ns2 = Sub $t3 $t2
+_ = Call rl::t0_error($rc)
+# the tool's stdout holds the program's stdout and output region; with no OS capability and no
+# output region it is only the tool's own result line, which is made again here
+$ho = RegionLoad i64x1 2 G_HASOUT
+$out = CmpEq $ho 1
+$pass = MaskOr $os $out
+If $pass
+  _ = Call rl::cat_tmp(@"t0.out", 1)
+End
+_ = Call rl::cat_tmp(@"t0.err", 2)
+$rep = RegionLoad i64x1 2 G_REP
+$hr = CmpEq $rep 1
+$nout = MaskNot $out
+$p1 = MaskAnd $hr $nout
+$p2 = MaskAnd $p1 $talk
+If $p2
+  $b2 = RegionLoad i64x1 2 G_T0B
+  _ = Call rl::run_ok($b2, $ns2)
+End
+_ = Call rl::done($rc)
+End 0
+
+# run_diffro(): --diff-ro
+Func rl::run_diffro  # (0)
+local %t0rc = 0
+local %t0b = 1
+local %rep = 2
+local %arc = 3
+local %an = 4
+local %ans = 5
+local %t0n = 6
+$cap = RegionLoad i64x1 2 S_CAP
+$forb = BitAnd $cap 1248
+$fb = CmpLt 0 $forb
+If $fb
+  _ = Call rl::m_reset()
+  _ = Call rl::w_c(@"`rul run --diff-ro` forbids programs declaring CAP_FS_WRITE, CAP_NET, CAP_CLOCK, or CAP_FFI (found forbidden bits ")
+  _ = Call rl::flush()
+  _ = Call rl::hex($forb)
+  _ = Call rl::puts(@" in capability_mask ")
+  _ = Call rl::hex($cap)
+  _ = Call rl::putc(41)
+  _ = Call rl::m_take()
+  _ = Call rl::fail()
+End
+$f = RegionLoad i64x1 2 G_FARG
+RegionStore i64x1 2 G_FILE $f
+_ = Call rl::do_build(2)
+_ = Call rl::load_arenas()
+_ = Call rl::prep_stdin(1)
+$os0 = BitAnd $cap 1520
+$os = CmpLt 0 $os0
+$s = RegionLoad i64x1 2 G_STRUCT
+$col0 = CmpEq $s 0
+$na = RegionLoad i64x1 2 G_NA
+$hasa = CmpLt 0 $na
+$col = MaskAnd $col0 $hasa
+If $col
+  _ = Call rl::arena_file(1)
+  %t0b = Call rl::tier2(1)
+  %rep = Add 1 0
+  %t0rc = Add 0 0
+  # no program stdout or stderr
+  _ = Call rl::c_reset()
+  _ = Call rl::c_const(@": >")
+  _ = Call rl::c_tmp(@"t0.out")
+  _ = Call rl::c_const(@"; : >")
+  _ = Call rl::c_tmp(@"t0.err")
+  _ = Call rl::c_run()
+Else
+  %t0rc = Call rl::tier0()
+  _ = Call rl::t0_error(%t0rc)
+  %rep = RegionLoad i64x1 2 G_REP
+  %t0b = RegionLoad i64x1 2 G_T0B
+  # the tool's result line is not program stdout
+  $nos = MaskNot $os
+  $ho0 = RegionLoad i64x1 2 G_HASOUT
+  $nho = CmpEq $ho0 0
+  $line = MaskAnd $nos $nho
+  If $line
+    _ = Call rl::c_reset()
+    _ = Call rl::c_const(@": >")
+    _ = Call rl::c_tmp(@"t0.out")
+    _ = Call rl::c_run()
+  End
+End
+$ta = Call rl::now()
+%arc = Call rl::exe(1, 0, 1)
+$tb = Call rl::now()
+$ans0 = Sub $tb $ta
+%ans = Add $ans0 0
+$k = RegionLoad i64x1 2 G_SIG
+$killed = CmpEq $k 1
+$hi = CmpLt 63 %arc
+$badc = MaskOr $killed $hi
+If $badc
+  _ = Call rl::aot_fail(%arc, 1)
+End
+$rcs = CmpEq %t0rc %arc
+$rcd = MaskNot $rcs
+If $rcd
+  _ = Call rl::m_reset()
+  _ = Call rl::w_c(@"[RUL RUN ERROR] --diff-ro exit code mismatch: Tier0=")
+  _ = Call rl::flush()
+  _ = Call rl::dec(%t0rc)
+  _ = Call rl::puts(@" != Native ELF64=")
+  _ = Call rl::dec(%arc)
+  _ = Call rl::m_take()
+  _ = Call rl::fail()
+End
+$es = Call rl::tmp_same(@"t0.err", @"a.err")
+$esn = CmpEq $es 0
+If $esn
+  $e0 = Call rl::tsize(@"t0.err")
+  $e1 = Call rl::tsize(@"a.err")
+  _ = Call rl::mismatch(@"--diff-ro stderr mismatch: ", $e0, $e1)
+End
+%an = Call rl::tsize(@"a.out")
+%t0n = Call rl::tsize(@"t0.out")
+$hr = CmpEq %rep 1
+If $hr
+  $ho = RegionLoad i64x1 2 G_HASOUT
+  $out = CmpEq $ho 1
+  If $out
+    $os1 = Call rl::tmp_same(@"t0.out", @"a.out")
+    $os1n = CmpEq $os1 0
+    If $os1n
+      _ = Call rl::mismatch(@"--diff-ro stdout mismatch (OutputRegion): ", %t0n, %an)
+    End
+    _ = Call rl::cat_tmp(@"a.out", 1)
+    _ = Call rl::cat_tmp(@"a.err", 2)
+    _ = Call rl::done(%arc)
+  End
+  $short = CmpLt %an 8
+  If $short
+    _ = Call rl::m_reset()
+    _ = Call rl::w_c(@"[RUL RUN ERROR] --diff-ro expected at least 8 trailing scalar bytes on AOT stdout, got ")
+    _ = Call rl::flush()
+    _ = Call rl::dec(%an)
+    _ = Call rl::m_take()
+    _ = Call rl::fail()
+  End
+  # split the executable's stdout into the stream and the 8 result bytes
+  $sl = Sub %an 8
+  _ = Call rl::c_reset()
+  _ = Call rl::c_const(@"exec head -c ")
+  _ = Call rl::c_dec($sl)
+  _ = Call rl::c_const(@" <")
+  _ = Call rl::c_tmp(@"a.out")
+  _ = Call rl::c_const(@" >")
+  _ = Call rl::c_tmp(@"a.str")
+  _ = Call rl::c_run()
+  $ss = Call rl::tmp_same(@"t0.out", @"a.str")
+  $ssn = CmpEq $ss 0
+  If $ssn
+    _ = Call rl::mismatch(@"--diff-ro stdout mismatch: ", %t0n, $sl)
+  End
+  _ = Call rl::p_tmp(@"a.out")
+  $rn = Call rl::read_path()
+  $ab = Call rl::u64at($sl)
+  $same = Call rl::same_scalar(%t0b, $ab)
+  $sn = CmpEq $same 0
+  If $sn
+    _ = Call rl::m_reset()
+    _ = Call rl::w_c(@"[RUL RUN ERROR] --diff-ro scalar mismatch (")
+    _ = Call rl::flush()
+    _ = Call rl::put_elem()
+    _ = Call rl::puts(@"): Tier0=0x")
+    _ = Call rl::hex16(%t0b)
+    _ = Call rl::puts(@" != Native ELF64=0x")
+    _ = Call rl::hex16($ab)
+    _ = Call rl::m_take()
+    _ = Call rl::fail()
+  End
+  $ua = RegionLoad i64x1 2 G_ARGS
+  $args = CmpEq $ua 1
+  $quiet = MaskOr $os $args
+  If $quiet
+    _ = Call rl::cat_tmp(@"a.str", 1)
+    _ = Call rl::cat_tmp(@"a.err", 2)
+  Else
+    _ = Call rl::run_ok(%t0b, %ans)
+  End
+  _ = Call rl::done(%arc)
+End
+# an early SysExit: the whole stdout must match
+$fs = Call rl::tmp_same(@"t0.out", @"a.out")
+$fsn = CmpEq $fs 0
+If $fsn
+  _ = Call rl::mismatch(@"--diff-ro stdout mismatch: ", %t0n, %an)
+End
+_ = Call rl::cat_tmp(@"a.out", 1)
+_ = Call rl::cat_tmp(@"a.err", 2)
+_ = Call rl::done(%arc)
+End 0
+
+# run_pure(): pure compute: Tier 0 against the executable (and Tier 2 for columnar programs)
+Func rl::run_pure  # (0)
+local %t0b = 0
+local %ab = 1
+local %ans = 2
+local %t2b = 3
+local %t2ns = 4
+$f = RegionLoad i64x1 2 G_FARG
+RegionStore i64x1 2 G_FILE $f
+$ho = RegionLoad i64x1 2 G_HASOUT
+$out = CmpEq $ho 1
+If $out
+  _ = Call rl::do_build(2)
+Else
+  _ = Call rl::do_build(1)
+End
+_ = Call rl::load_arenas()
+$s = RegionLoad i64x1 2 G_STRUCT
+$st = CmpEq $s 1
+If $st
+  _ = Call rl::prep_stdin(0)
+  $rc = Call rl::tier0()
+  _ = Call rl::t0_error($rc)
+  $ok = CmpEq $rc 0
+  $bad = MaskNot $ok
+  If $bad
+    # a pure program cannot exit early; the tool stopped for a reason of its own
+    _ = Call rl::unsup()
+  End
+  %t0b = RegionLoad i64x1 2 G_T0B
+  $ta = Call rl::now()
+  If $out
+    $n = Call rl::structured_exe()
+    $same = Call rl::tmp_same(@"t0.out", @"a.out")
+    $sn = CmpEq $same 0
+    If $sn
+      $tn = Call rl::tsize(@"t0.out")
+      _ = Call rl::mismatch(@"differential equivalence failed (OutputRegion): ", $tn, $n)
+    End
+    _ = Call rl::cat_tmp(@"a.out", 1)
+    _ = Call rl::done(0)
+  End
+  $im = RegionLoad i64x1 2 G_INMAX
+  $io = CmpLt -1 $im
+  $n2 = Call rl::structured_exe()
+  $tb = Call rl::now()
+  %ans = Sub $tb $ta
+  $not8 = CmpEq $n2 8
+  $bad8 = MaskNot $not8
+  If $bad8
+    _ = Call rl::m_reset()
+    If $io
+      _ = Call rl::w_c(@"[RUL RUN ERROR] expected 8-byte scalar output, got ")
+    Else
+      _ = Call rl::w_c(@"AOT native execution failed: expected 8-byte scalar output on stdout, got ")
+    End
+    _ = Call rl::flush()
+    _ = Call rl::dec($n2)
+    _ = Call rl::puts(@" bytes")
+    _ = Call rl::m_take()
+    _ = Call rl::fail()
+  End
+  _ = Call rl::p_tmp(@"a.out")
+  $rn = Call rl::read_path()
+  %ab = Call rl::u64at(0)
+  $same2 = Call rl::same_scalar(%t0b, %ab)
+  $sn2 = CmpEq $same2 0
+  If $sn2
+    _ = Call rl::m_reset()
+    _ = Call rl::w_c(@"[RUL RUN ERROR] differential equivalence failed (")
+    _ = Call rl::flush()
+    _ = Call rl::put_elem()
+    _ = Call rl::puts(@"): Tier0 Oracle=0x")
+    _ = Call rl::hex16(%t0b)
+    _ = Call rl::puts(@", Native ELF64=0x")
+    _ = Call rl::hex16(%ab)
+    _ = Call rl::m_take()
+    _ = Call rl::fail()
+  End
+  _ = Call rl::run_ok(%t0b, %ans)
+  _ = Call rl::done(0)
+End
+# columnar: Tier 0, Tier 2 and the executable on the arena data file
+_ = Call rl::arena_file(0)
+%t0b = Call rl::tier2(1)
+$t2a = Call rl::now()
+%t2b = Call rl::tier2(0)
+$t2z = Call rl::now()
+%t2ns = Sub $t2z $t2a
+$ta2 = Call rl::now()
+$arc = Call rl::exe(0, 1, 0)
+$tb2 = Call rl::now()
+%ans = Sub $tb2 $ta2
+$k = RegionLoad i64x1 2 G_SIG
+$killed = CmpEq $k 1
+$okc = CmpEq $arc 0
+$nk = MaskNot $killed
+$fine = MaskAnd $okc $nk
+$badc = MaskNot $fine
+If $badc
+  _ = Call rl::aot_fail($arc, 0)
+End
+$an = Call rl::tsize(@"a.out")
+$a8 = CmpEq $an 8
+$na8 = MaskNot $a8
+If $na8
+  _ = Call rl::m_reset()
+  _ = Call rl::w_c(@"AOT native execution failed: expected 8-byte f64 output on stdout, got ")
+  _ = Call rl::flush()
+  _ = Call rl::dec($an)
+  _ = Call rl::puts(@" bytes")
+  _ = Call rl::m_take()
+  _ = Call rl::fail()
+End
+_ = Call rl::p_tmp(@"a.out")
+$rn2 = Call rl::read_path()
+%ab = Call rl::u64at(0)
+$e02 = Call rl::feq(%t0b, %t2b)
+$e0a = Call rl::feq(%t0b, %ab)
+$both = BitAnd $e02 $e0a
+$diff = CmpEq $both 0
+If $diff
+  _ = Call rl::m_reset()
+  _ = Call rl::w_c(@"[RUL RUN ERROR] differential equivalence failed: Tier0 Oracle=")
+  _ = Call rl::flush()
+  _ = Call rl::fmt6(%t0b)
+  _ = Call rl::puts(@", Tier2=")
+  _ = Call rl::fmt6(%t2b)
+  _ = Call rl::puts(@", Native ELF64=")
+  _ = Call rl::fmt6(%ab)
+  _ = Call rl::m_take()
+  _ = Call rl::fail()
+End
+_ = Call rl::puts(@"[RUL RUN OK] Output=")
+_ = Call rl::fmt6(%t2b)
+_ = Call rl::puts(@" (Tier0 Oracle=")
+_ = Call rl::fmt6(%t0b)
+_ = Call rl::puts(@", Native ELF64=")
+_ = Call rl::fmt6(%ab)
+_ = Call rl::puts(@" in ")
+_ = Call rl::us1(%ans)
+_ = Call rl::puts(@" us)\n")
+# telemetry of the Tier 2 run: bandwidth = bytes / ns (GB/s), the intermediate bytes from tier2
+_ = Call rl::puts(@"[TELEMETRY]  verify_ns=")
+$vt = RegionLoad i64x1 2 G_VTIME
+_ = Call rl::dec($vt)
+_ = Call rl::puts(@" | tier2_exec_ns=")
+_ = Call rl::dec(%t2ns)
+_ = Call rl::puts(@" | bw=")
+$el = RegionLoad i64x1 2 G_AREL
+$by = Shl $el 3
+$b100 = Mul $by 100
+$ns1 = CmpLt %t2ns 1
+If $ns1
+  %t2ns = Add 1 0
+End
+$hn = Div %t2ns 2
+$bq0 = Add $b100 $hn
+$bq = Div $bq0 %t2ns
+_ = Call rl::put2($bq)
+_ = Call rl::puts(@" GB/s | interm_alloc=")
+$ia = RegionLoad i64x1 2 G_INTERM
+_ = Call rl::dec($ia)
+_ = Call rl::puts(@" B | reward=")
+_ = Call rl::put2($bq)
+_ = Call rl::putc(10)
+_ = Call rl::done(0)
+End 0
+
+# put2(v): append v / 100 with two decimals
+Func rl::put2  # (1)
+$w = Div %0 100
+$f = Rem %0 100
+_ = Call rl::dec($w)
+_ = Call rl::putc(46)
+$lt = CmpLt $f 10
+If $lt
+  _ = Call rl::putc(48)
+End
+_ = Call rl::dec($f)
+End 0
+
+Func rl::cmd_run  # (0)
+local %e = 0
+local %tmp = 1
+local %t0 = 2
+_ = Call rl::run_args()
+RegionStore i64x1 2 G_TARGET 0
+RegionStore i64x1 2 G_MODE 0
+RegionStore i64x1 2 G_OPT 0
+RegionStore i64x1 2 G_HDR -1
+RegionStore i64x1 2 G_OUT -1
+$f = RegionLoad i64x1 2 G_FARG
+%e = Call rl::entry($f, 0)
+RegionStore i64x1 2 G_FILE %e
+RegionStore i64x1 2 G_JSON 0
+%t0 = Call rl::now()
+%tmp = Call rl::load(%e)
+RegionStore i64x1 2 G_IMG %tmp
+RegionStore i64x1 2 G_E %e
+RegionStore i64x1 2 G_TMPI %tmp
+_ = Call rl::verify(%e, %tmp, 0)
+_ = Call rl::summary()
+$t1 = Call rl::now()
+$vt = Sub $t1 %t0
+RegionStore i64x1 2 G_VTIME $vt
+_ = Call rl::run_elem()
+_ = Call rl::run_facts()
+$na = RegionLoad i64x1 2 G_NA
+$many = CmpLt RA_MAX $na
+If $many
+  _ = Call rl::to(2)
+  _ = Call rl::puts(@"rul-selfhost: `rul run` of a program with more than 480 arenas is not ported to Rul yet\n")
+  _ = Call rl::done(2)
+End
+$m = RegionLoad i64x1 2 G_RMODE
+$m3 = CmpEq $m 3
+If $m3
+  _ = Call rl::run_mcpd()
+End
+$m2 = CmpEq $m 2
+If $m2
+  _ = Call rl::run_diffro()
+End
+$m1 = CmpEq $m 1
+If $m1
+  _ = Call rl::run_tier0()
+End
+$cap = RegionLoad i64x1 2 S_CAP
+$os0 = BitAnd $cap 1520
+$os = CmpLt 0 $os0
+$ua = RegionLoad i64x1 2 G_ARGS
+$args = CmpEq $ua 1
+$nat = MaskOr $os $args
+If $nat
+  _ = Call rl::run_native()
+End
+_ = Call rl::run_pure()
+End 0

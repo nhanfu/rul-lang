@@ -1,0 +1,667 @@
+# ---------------------------------------------------------------- trace of a columnar program
+#
+# `rul trace [file]` of a program without structured control (cmd_trace: load_or_synthesize_arenas,
+# then trace_program: verify, validate_inputs, every node in the Tier 0 order, format_trace_table).
+# The nodes run in `tier2 <data> --trace`, its whole-column route over every node, live or dead, in
+# node order; it prints one dump line per node (t2::tdump: kind and liveness, opcode, length,
+# min, max, sum, non-finite count, samples), and the table is printed here (f64 values with
+# rl::fmtd). A node the route does not cover is unsupported (exit 2).
+
+# tr_fld(line, k): field k of dump line `line` (175 bytes a line, in region 5): 0 length, 1 min,
+# 2 max, 3 sum, 4 non-finite count, 5 sample count, 6 .. 9 the samples
+Func rl::tr_fld  # (2)
+$b = Mul %0 175
+$k = Mul %1 17
+$o0 = Add $b $k
+$o = Add $o0 5
+$v = Call rl::hex16at($o)
+End $v
+
+# tr_val(line, k, int): field k as f64 bits; int == 1: the field is an integer, turned into f64
+Func rl::tr_val  # (3)
+$v = Call rl::tr_fld(%0, %1)
+$y = CmpEq %2 1
+If $y
+  $f = Call rl::i2f($v)
+  Return $f
+End
+End $v
+
+# tr_mark(): the start of a padded field in the output buffer (flushed first when it is nearly full)
+Func rl::tr_mark  # (0)
+$n = RegionLoad i64x1 2 G_OUTL
+$full = CmpLt 6144 $n
+If $full
+  _ = Call rl::flush()
+End
+$m = RegionLoad i64x1 2 G_OUTL
+End $m
+
+# tr_left(start, w): spaces after the field begun at `start` up to w columns ({:<w})
+Func rl::tr_left  # (2)
+Block
+Loop
+$n = RegionLoad i64x1 2 G_OUTL
+$l = Sub $n %0
+$ok = CmpLt $l %1
+$st = MaskNot $ok
+BrIf $st 1
+_ = Call rl::putc(32)
+Br 0
+End
+End
+End 0
+
+# tr_right(start, w): the field begun at `start` moved right to fill w columns ({:>w})
+Func rl::tr_right  # (2)
+local %i = 2
+$n = RegionLoad i64x1 2 G_OUTL
+$l = Sub $n %0
+$pad = Sub %1 $l
+$some = CmpLt 0 $pad
+If $some
+  %i = Sub $n 1
+  Block
+  Loop
+  $lo = CmpLt %i %0
+  BrIf $lo 1
+  $b = RegionLoad u8x1 1 %i
+  $d = Add %i $pad
+  RegionStore u8x1 1 $d $b
+  %i = Sub %i 1
+  Br 0
+  End
+  End
+  $c32 = Add 32 0
+  $sp = Cast u8x1 $c32
+  %i = Add %0 0
+  $e = Add %0 $pad
+  Block
+  Loop
+  $m = CmpLt %i $e
+  $ms = MaskNot $m
+  BrIf $ms 1
+  RegionStore u8x1 1 %i $sp
+  %i = Add %i 1
+  Br 0
+  End
+  End
+  $nn = Add $n $pad
+  RegionStore i64x1 2 G_OUTL $nn
+End
+End 0
+
+# tr_row(line): one row of the table (format_trace_table)
+Func rl::tr_row  # (1)
+local %j = 1
+local %s = 2
+$b = Mul %0 175
+$km = Sub $b 2
+$kd = Call rl::hexnum($km, 3)
+$op = Call rl::hexnum($b, 4)
+$kind = BitAnd $kd 7
+$live = ShrU $kd 3
+# a ScalarI64 or ScalarU8 (from the trace tool) holds the integer: `as f64`
+$ki = CmpEq $kind 4
+$ku = CmpEq $kind 5
+$kiu = MaskOr $ki $ku
+$cv = Cast i64x1 $kiu
+# "#" and the node index in 5 columns
+%s = Call rl::tr_mark()
+_ = Call rl::putc(35)
+_ = Call rl::dec(%0)
+_ = Call rl::tr_left(%s, 6)
+_ = Call rl::putc(32)
+# the opcode's Debug name in 15 columns (24-byte records: length, name)
+%s = Call rl::tr_mark()
+$ro = Mul $op 24
+$ra = Add K_OPN.off $ro
+$ln0 = ConstDataLoad u8x1 0 $ra
+$ln = Cast $ln0
+$na = Add $ra 1
+_ = Call rl::puts($na, $ln)
+_ = Call rl::tr_left(%s, 15)
+_ = Call rl::putc(32)
+%s = Call rl::tr_mark()
+$lv = CmpEq $live 1
+If $lv
+  _ = Call rl::puts(@"yes")
+Else
+  _ = Call rl::puts(@"dead")
+End
+_ = Call rl::tr_left(%s, 5)
+_ = Call rl::putc(32)
+%s = Call rl::tr_mark()
+$k0 = CmpEq $kind 0
+If $k0
+  _ = Call rl::puts(@"ColumnF64")
+End
+$k1 = CmpEq $kind 1
+If $k1
+  _ = Call rl::puts(@"ColumnMask")
+End
+$k2 = CmpEq $kind 2
+If $k2
+  _ = Call rl::puts(@"Scalar")
+End
+$k3 = CmpEq $kind 3
+If $k3
+  _ = Call rl::puts(@"ScalarMask")
+End
+If $ki
+  _ = Call rl::puts(@"ScalarI64")
+End
+If $ku
+  _ = Call rl::puts(@"ScalarU8")
+End
+$k6 = CmpEq $kind 6
+If $k6
+  _ = Call rl::puts(@"Unused")
+End
+_ = Call rl::tr_left(%s, 11)
+_ = Call rl::putc(32)
+# LEN (8), MIN (12.4), MAX (12.4), SUM/TRUES (14.4), NAN/INF (7)
+%s = Call rl::tr_mark()
+$len = Call rl::tr_fld(%0, 0)
+_ = Call rl::dec($len)
+_ = Call rl::tr_right(%s, 8)
+_ = Call rl::putc(32)
+%s = Call rl::tr_mark()
+$mn = Call rl::tr_val(%0, 1, $cv)
+_ = Call rl::fmtd($mn, 4)
+_ = Call rl::tr_right(%s, 12)
+_ = Call rl::putc(32)
+%s = Call rl::tr_mark()
+$mx = Call rl::tr_val(%0, 2, $cv)
+_ = Call rl::fmtd($mx, 4)
+_ = Call rl::tr_right(%s, 12)
+_ = Call rl::putc(32)
+%s = Call rl::tr_mark()
+$sm = Call rl::tr_val(%0, 3, $cv)
+_ = Call rl::fmtd($sm, 4)
+_ = Call rl::tr_right(%s, 14)
+_ = Call rl::putc(32)
+%s = Call rl::tr_mark()
+$nf = Call rl::tr_fld(%0, 4)
+_ = Call rl::dec($nf)
+_ = Call rl::tr_right(%s, 7)
+# SAMPLE[0..4]: {:.3} joined by ", "
+_ = Call rl::puts(@"  [")
+$ns = Call rl::tr_fld(%0, 5)
+%j = Add 0 0
+Block
+Loop
+$more = CmpLt %j $ns
+$stop = MaskNot $more
+BrIf $stop 1
+$first = CmpEq %j 0
+$notf = MaskNot $first
+If $notf
+  _ = Call rl::puts(@", ")
+End
+_ = Call rl::tr_mark()
+$k = Add %j 6
+$sv = Call rl::tr_val(%0, $k, $cv)
+_ = Call rl::fmtd($sv, 3)
+%j = Add %j 1
+Br 0
+End
+End
+_ = Call rl::puts(@"]\n")
+End 0
+
+# tr_table(name): print the table from the dump in scratch file <tmp>/<name> and exit 0
+Func rl::tr_table  # (2)
+local %i = 2
+local %n = 3
+_ = Call rl::p_tmp(%0, %1)
+$bytes = Call rl::read_path()
+%n = Div $bytes 175
+_ = Call rl::flush()
+$on = RegionLoad i64x1 2 G_TRON
+$inr = CmpLt $on %n
+If $inr
+  _ = Call rl::tr_outd($on)
+End
+_ = Call rl::puts(K_TR_H1.off, K_TR_H1.len)
+_ = Call rl::dec(%n)
+_ = Call rl::puts(K_TR_H2.off, K_TR_H2.len)
+_ = Call rl::puts(K_TR_H3.off, K_TR_H3.len)
+%i = Add 0 0
+Block
+Loop
+$rg = CmpLt %i %n
+$rs = MaskNot $rg
+BrIf $rs 1
+_ = Call rl::tr_row(%i)
+%i = Add %i 1
+Br 0
+End
+End
+_ = Call rl::done(0)
+End 0
+
+# col_prep(name off, len): the start of `rul trace|autotune` of the loaded columnar image (G_E, G_TMPI;
+# run_facts has read it into region 5): verify_program and validate_inputs with their errors, in that
+# order, then the arena data file for tier2 (arena_file(1))
+Func rl::col_prep  # (2)
+local %i = 2
+local %na = 3
+local %bad = 4
+local %bid = 5
+local %bexp = 6
+local %bact = 7
+local %n = 8
+$na0 = RegionLoad i64x1 2 G_NA
+%na = Add $na0 0
+$many = CmpLt RA_MAX %na
+If $many
+  _ = Call rl::to(2)
+  _ = Call rl::puts(@"rul-selfhost: `rul ")
+  _ = Call rl::puts(%0, %1)
+  _ = Call rl::puts(@"` of a program with more than 480 arenas is not ported to Rul yet\n")
+  _ = Call rl::done(2)
+End
+# validate_inputs (reported after a verify error): the column of every arena id must exist (the
+# columns are the arenas in image order) and have the arena's element count; the first bad arena
+%i = Add 0 0
+Block
+Loop
+$go = CmpLt %i %na
+$st = MaskNot $go
+$found = CmpLt 0 %bad
+$end = MaskOr $st $found
+BrIf $end 1
+$h0 = Shl %i 4
+$ho = Add $h0 64
+$id = Call rl::u32at($ho)
+$in = CmpLt $id %na
+$out = MaskNot $in
+If $out
+  %bad = Add 1 0
+  %bid = Add $id 0
+Else
+  $re = Add RA_LEN %i
+  $exp = RegionLoad i64x1 10 $re
+  $ra = Add RA_LEN $id
+  $act = RegionLoad i64x1 10 $ra
+  $same = CmpEq $exp $act
+  $diff = MaskNot $same
+  If $diff
+    %bad = Add 2 0
+    %bid = Add $id 0
+    %bexp = Add $exp 0
+    %bact = Add $act 0
+  End
+End
+%i = Add %i 1
+Br 0
+End
+End
+_ = Call rl::load_arenas()
+RegionStore i64x1 2 G_JSON 0
+RegionStore i64x1 2 G_VPRE 0
+$e = RegionLoad i64x1 2 G_E
+$t = RegionLoad i64x1 2 G_TMPI
+_ = Call rl::verify($e, $t, 0)
+$b1 = CmpEq %bad 1
+If $b1
+  _ = Call rl::m_reset()
+  _ = Call rl::w_c(@"missing input slice for arena #")
+  _ = Call rl::flush()
+  _ = Call rl::dec(%bid)
+  _ = Call rl::m_take()
+  _ = Call rl::fail()
+End
+$b2 = CmpEq %bad 2
+If $b2
+  _ = Call rl::m_reset()
+  _ = Call rl::w_c(@"arena #")
+  _ = Call rl::flush()
+  _ = Call rl::dec(%bid)
+  _ = Call rl::puts(@" length mismatch: expected ")
+  _ = Call rl::dec(%bexp)
+  _ = Call rl::puts(@", got ")
+  _ = Call rl::dec(%bact)
+  _ = Call rl::m_take()
+  _ = Call rl::fail()
+End
+_ = Call rl::arena_file(1)
+End 0
+
+# trace_col(): `rul trace` of the loaded columnar image (G_E, G_TMPI; run_facts has read it into
+# region 5): col_prep, then `tier2 <data> --trace` and the table
+Func rl::trace_col  # (0)
+_ = Call rl::col_prep(@"trace")
+$e = RegionLoad i64x1 2 G_E
+$t = RegionLoad i64x1 2 G_TMPI
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"exec")
+_ = Call rl::c_tool(@"tier2")
+_ = Call rl::c_arena()
+_ = Call rl::c_const(@" --trace")
+_ = Call rl::c_image($e, $t)
+_ = Call rl::c_const(@" >")
+_ = Call rl::c_tmp(@"t2.out")
+_ = Call rl::c_const(@" 2>")
+_ = Call rl::c_tmp(@"t2.err")
+$rc = Call rl::c_run()
+$ok = CmpEq $rc 0
+$fail = MaskNot $ok
+$one = CmpEq $rc 1
+If $one
+  _ = Call rl::t2_err()
+End
+If $fail
+  _ = Call rl::to(2)
+  _ = Call rl::puts(@"rul-selfhost: NOT PORTED: the Tier 2 trace does not run this program (an opcode or shape it does not cover, or columns larger than its 256 MiB register file)\n")
+  _ = Call rl::done(2)
+End
+_ = Call rl::tr_table(@"t2.out")
+End 0
+
+
+
+# ---------------------------------------------------------------- the OUTPUT line (`rul trace --mcp-output`)
+#
+# trace_program's output (src/engine.rs) is the value of the image's output node (G_TRON): the
+# MCP server's rul_trace prints it with format_runtime_value (src/mcp.rs) before the table. An
+# output node without a value (Unused) is the error InvalidOperandState(output node) in Rust, with
+# or without --mcp-output.
+
+# tr_unused(): `Error: invalid operand state at node #<output node>`, exit 1
+Func rl::tr_unused  # (0)
+_ = Call rl::m_reset()
+_ = Call rl::w_c(@"invalid operand state at node #")
+_ = Call rl::flush()
+$on = RegionLoad i64x1 2 G_TRON
+_ = Call rl::dec($on)
+_ = Call rl::m_take()
+_ = Call rl::fail()
+End 0
+
+# tr_f2i(bits): the integer value of a non-negative, integral f64 (a count)
+Func rl::tr_f2i  # (1)
+$ex0 = ShrU %0 52
+$ex = BitAnd $ex0 2047
+$zero = CmpEq $ex 0
+If $zero
+  Return 0
+End
+$fr = BitAnd %0 4503599627370495
+$m = BitOr $fr 4503599627370496
+$e = Sub $ex 1075
+$up = CmpLt -1 $e
+If $up
+  $r = Shl $m $e
+  Return $r
+End
+$s = Sub 0 $e
+$r2 = ShrU $m $s
+End $r2
+
+# tr_outi(kind, v): `TypedScalar(...)` of a ScalarMask (3, v is 0 or 1), ScalarI64 (4) or
+# ScalarU8 (5) value, then a newline
+Func rl::tr_outi  # (2)
+_ = Call rl::puts(@"TypedScalar(")
+$k3 = CmpEq %0 3
+If $k3
+  _ = Call rl::puts(@"BoolMask=")
+  $t = CmpEq %1 1
+  If $t
+    _ = Call rl::puts(@"true")
+  Else
+    _ = Call rl::puts(@"false")
+  End
+End
+$k4 = CmpEq %0 4
+If $k4
+  _ = Call rl::puts(@"I64=")
+  _ = Call rl::sdec(%1)
+End
+$k5 = CmpEq %0 5
+If $k5
+  _ = Call rl::puts(@"U8=")
+  _ = Call rl::dec(%1)
+End
+_ = Call rl::puts(@", bits=0x")
+_ = Call rl::hex16(%1)
+_ = Call rl::puts(@")\n")
+End 0
+
+# tr_outd(line): the output node is dump line `line` (tr_table): the error when it is Unused, and
+# with --mcp-output the OUTPUT line
+Func rl::tr_outd  # (1)
+local %j = 1
+%j = Add 0 0
+$b = Mul %0 175
+$km = Sub $b 2
+$kd = Call rl::hexnum($km, 3)
+$kind = BitAnd $kd 7
+$k6 = CmpEq $kind 6
+If $k6
+  _ = Call rl::tr_unused()
+End
+$tro = RegionLoad i64x1 2 G_TRO
+$no = CmpEq $tro 0
+If $no
+  Return 0
+End
+_ = Call rl::puts(@"OUTPUT: ")
+$v = Call rl::tr_fld(%0, 1)
+$k2 = CmpEq $kind 2
+If $k2
+  _ = Call rl::puts(@"Scalar(")
+  _ = Call rl::fmtd($v, 6)
+  _ = Call rl::puts(@")\n")
+  Return 0
+End
+$len = Call rl::tr_fld(%0, 0)
+$k1 = CmpEq $kind 1
+If $k1
+  _ = Call rl::puts(@"ColumnMask(len=")
+  _ = Call rl::dec($len)
+  _ = Call rl::puts(@", true_count=")
+  $sm = Call rl::tr_fld(%0, 3)
+  $tc = Call rl::tr_f2i($sm)
+  _ = Call rl::dec($tc)
+  _ = Call rl::puts(@")\n")
+  Return 0
+End
+$k0 = CmpEq $kind 0
+If $k0
+  _ = Call rl::puts(@"ColumnF64(len=")
+  _ = Call rl::dec($len)
+  _ = Call rl::puts(@", head=[")
+  $ns = Call rl::tr_fld(%0, 5)
+  Block
+  Loop
+  $more = CmpLt %j $ns
+  $stop = MaskNot $more
+  BrIf $stop 1
+  $first = CmpEq %j 0
+  $notf = MaskNot $first
+  If $notf
+    _ = Call rl::puts(@", ")
+  End
+  $k = Add %j 6
+  $sv = Call rl::tr_fld(%0, $k)
+  _ = Call rl::fmtd($sv, 2)
+  %j = Add %j 1
+  Br 0
+  End
+  End
+  _ = Call rl::puts(@"])\n")
+  Return 0
+End
+$k3 = CmpEq $kind 3
+If $k3
+  $nz = CmpEq $v 0
+  $t = MaskNot $nz
+  $ti = Cast i64x1 $t
+  $one = BitAnd $ti 1
+  _ = Call rl::tr_outi(3, $one)
+  Return 0
+End
+_ = Call rl::tr_outi($kind, $v)
+End 0
+
+# tr_tok(p, n): the start of the next space-separated token of region 5 at or after p (before n)
+Func rl::tr_tok  # (2)
+local %p = 2
+%p = Add %0 0
+Block
+Loop
+$in = CmpLt %p %1
+$out = MaskNot $in
+BrIf $out 1
+$b = RegionLoad u8x1 5 %p
+$c = Cast $b
+$sp = CmpEq $c 32
+$nsp = MaskNot $sp
+BrIf $nsp 1
+%p = Add %p 1
+Br 0
+End
+End
+End %p
+
+# tr_tend(p, n): the end of the token that starts at p (a space, a newline or n)
+Func rl::tr_tend  # (2)
+local %p = 2
+%p = Add %0 0
+Block
+Loop
+$in = CmpLt %p %1
+$out = MaskNot $in
+BrIf $out 1
+$b = RegionLoad u8x1 5 %p
+$c = Cast $b
+$sp = CmpEq $c 32
+$nl = CmpEq $c 10
+$e = MaskOr $sp $nl
+BrIf $e 1
+%p = Add %p 1
+Br 0
+End
+End
+End %p
+
+# tr_outt(name): the table that the trace tool printed (scratch file <tmp>/<name>): the row of the
+# output node gives its kind (KIND) and its integer value (MIN, exact: the tool prints only integers
+# up to 2^53); the error when it is Unused, and with --mcp-output the OUTPUT line
+Func rl::tr_outt  # (2)
+local %i = 2
+local %p = 3
+local %n = 4
+local %ln = 5
+local %v = 6
+local %neg = 7
+local %kind = 8
+%i = Add 0 0
+%p = Add 0 0
+%v = Add 0 0
+%neg = Add 0 0
+%kind = Add -1 0
+_ = Call rl::p_tmp(%0, %1)
+%n = Call rl::read_path()
+$on = RegionLoad i64x1 2 G_TRON
+%ln = Add $on 2
+Block
+Loop
+$at = CmpEq %i %ln
+BrIf $at 1
+$in = CmpLt %p %n
+$past = MaskNot $in
+If $past
+  Return 0
+End
+$b = RegionLoad u8x1 5 %p
+$c = Cast $b
+$nl = CmpEq $c 10
+If $nl
+  %i = Add %i 1
+End
+%p = Add %p 1
+Br 0
+End
+End
+# tokens: #N, OPCODE, LIVE, KIND, LEN, MIN
+$t0 = Call rl::tr_tok(%p, %n)
+$e0 = Call rl::tr_tend($t0, %n)
+$t1 = Call rl::tr_tok($e0, %n)
+$e1 = Call rl::tr_tend($t1, %n)
+$t2 = Call rl::tr_tok($e1, %n)
+$e2 = Call rl::tr_tend($t2, %n)
+$t3 = Call rl::tr_tok($e2, %n)
+$e3 = Call rl::tr_tend($t3, %n)
+$t4 = Call rl::tr_tok($e3, %n)
+$e4 = Call rl::tr_tend($t4, %n)
+$t5 = Call rl::tr_tok($e4, %n)
+$kl = Sub $e3 $t3
+$kb = RegionLoad u8x1 5 $t3
+$kc = Cast $kb
+$isu = CmpEq $kc 85
+If $isu
+  _ = Call rl::tr_unused()
+End
+$iss = CmpEq $kc 83
+If $iss
+  $l9 = CmpEq $kl 9
+  If $l9
+    %kind = Add 4 0
+  End
+  $l8 = CmpEq $kl 8
+  If $l8
+    %kind = Add 5 0
+  End
+  $l10 = CmpEq $kl 10
+  If $l10
+    %kind = Add 3 0
+  End
+End
+$tro = RegionLoad i64x1 2 G_TRO
+$no = CmpEq $tro 0
+If $no
+  Return 0
+End
+$unk = CmpLt %kind 0
+If $unk
+  _ = Call rl::to(2)
+  _ = Call rl::puts(@"rul-selfhost: NOT PORTED: the output value of this trace\n")
+  _ = Call rl::done(2)
+End
+%p = Add $t5 0
+$sb = RegionLoad u8x1 5 %p
+$sc = Cast $sb
+$mi = CmpEq $sc 45
+If $mi
+  %neg = Add 1 0
+  %p = Add %p 1
+End
+Block
+Loop
+$in2 = CmpLt %p %n
+$o2 = MaskNot $in2
+BrIf $o2 1
+$db = RegionLoad u8x1 5 %p
+$dc = Cast $db
+$lo = CmpLt $dc 48
+$hi = CmpLt 57 $dc
+$nd = MaskOr $lo $hi
+BrIf $nd 1
+$v10 = Mul %v 10
+$dv = Sub $dc 48
+%v = Add $v10 $dv
+%p = Add %p 1
+Br 0
+End
+End
+$ng = CmpEq %neg 1
+If $ng
+  %v = Sub 0 %v
+End
+_ = Call rl::puts(@"OUTPUT: ")
+_ = Call rl::tr_outi(%kind, %v)
+_ = Call rl::flush()
+End 0

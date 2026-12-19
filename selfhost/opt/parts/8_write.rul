@@ -1,0 +1,174 @@
+# ---------------------------------------------------------------- writing the output image
+
+# cpyb(src, dst, len): copy len input bytes at src to the output at dst
+Func opt::cpyb   # arity 3
+local %i = 3
+%i = 0
+Block
+Loop
+$c = CmpLt %i %2
+$st = MaskNot $c
+BrIf $st 1
+$si = Add %0 %i
+$v = Call opt::b8($si)
+$di = Add %1 %i
+_ = Call opt::put8($di, $v)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# wrnodes(dst, outn): the optimized frames as 16-byte node records at dst
+Func opt::wrnodes   # arity 2
+local %j = 2
+%j = 0
+Block
+Loop
+$c = CmpLt %j %1
+$st = MaskNot $c
+BrIf $st 1
+$fi = Add OUTB %j
+$r0 = Mul %j 16
+$p0 = Add %0 $r0
+$f0 = Call opt::fget($fi, 0)
+_ = Call opt::put8($p0, $f0)
+$p1 = Add $p0 1
+$f1 = Call opt::fget($fi, 1)
+_ = Call opt::put8($p1, $f1)
+$p2 = Add $p0 2
+$f2 = Call opt::fget($fi, 2)
+_ = Call opt::put8($p2, $f2)
+$p3 = Add $p0 3
+$f3 = Call opt::fget($fi, 3)
+_ = Call opt::put8($p3, $f3)
+$p4 = Add $p0 4
+$f4 = Call opt::fget($fi, 4)
+_ = Call opt::put32($p4, $f4)
+$p5 = Add $p0 8
+$f5 = Call opt::fget($fi, 5)
+_ = Call opt::put32($p5, $f5)
+$p6 = Add $p0 12
+$f6 = Call opt::fget($fi, 6)
+_ = Call opt::put32($p6, $f6)
+%j = Add %j 1
+Br 0
+End
+End
+End 0
+
+# wrproofs(dst, np, hf): proof records. GatherIndexInBounds witnesses map through GMAP, but only
+# in a program without Func units (hf == 0), as in the Rust code.
+Func opt::wrproofs   # arity 3
+local %j = 3
+%j = 0
+$pin = Call opt::gget(G_PROOF)
+$n = Call opt::gget(G_N)
+Block
+Loop
+$c = CmpLt %j %1
+$st = MaskNot $c
+BrIf $st 1
+$r0 = Mul %j 16
+$si = Add $pin $r0
+$di = Add %0 $r0
+_ = Call opt::cpyb($si, $di, 16)
+$rule = Call opt::b16($si)
+$isg = CmpEq $rule 2
+$nh = CmpEq %2 0
+$pm = MaskAnd $isg $nh
+If $pm
+  $wo = Add $si 12
+  $w = Call opt::b32($wo)
+  $wl = CmpLt $w $n
+  If $wl
+    $g = Call opt::scget(SC_GMAP, $w)
+    $gl = CmpLt K_NOOP $g
+    If $gl
+      $wd = Add $di 12
+      _ = Call opt::put32($wd, $g)
+    End
+  End
+End
+%j = Add %j 1
+Br 0
+End
+End
+End 0
+
+# secfold(h, tag, len, start): fold one optional section (tag, 8-byte length, bytes) into h
+Func opt::secfold   # arity 4
+local %h = 0
+%h = %0
+$pos = CmpLt 0 %2
+If $pos
+  %h = Call opt::fnvb(%h, %1)
+  %h = Call opt::fnvq(%h, %2)
+  $end = Add %3 %2
+  %h = Call opt::fnvr(%h, %3, $end)
+End
+End %h
+
+# wrhash(bodyend): header hash = FNV-1a over arenas, proofs, nodes, then each optional section
+# (tag 0xD5 const, 0xD6 link, 0xD7 ffi, 0xD8 export) as tag, u64 length, bytes; stored at word 8
+Func opt::wrhash   # arity 1
+local %h = 1
+%h = FNV_BASIS
+%h = Call opt::fnvr(%h, 64, %0)
+$cb = Call opt::gget(G_CB)
+$lb = Call opt::gget(G_LB)
+$fb = Call opt::gget(G_FB)
+$eb = Call opt::gget(G_EB)
+$ol = Add %0 $cb
+$of = Add $ol $lb
+$ox = Add $of $fb
+%h = Call opt::secfold(%h, 213, $cb, %0)
+%h = Call opt::secfold(%h, 214, $lb, $ol)
+%h = Call opt::secfold(%h, 215, $fb, $of)
+%h = Call opt::secfold(%h, 216, $eb, $ox)
+_ = Call opt::put64(8, %h)
+End 0
+
+# write(newout, hf): the whole image; returns its length
+Func opt::write   # arity 2
+local %t = 2
+local %on = 3
+%on = Call opt::gget(G_OUTN)
+$na = Call opt::gget(G_NA)
+$np = Call opt::gget(G_NP)
+$cb = Call opt::gget(G_CB)
+$lb = Call opt::gget(G_LB)
+$fb = Call opt::gget(G_FB)
+$eb = Call opt::gget(G_EB)
+$pin = Call opt::gget(G_PROOF)
+$oc0 = Call opt::gget(G_CONST)
+$ol0 = Call opt::gget(G_LINK)
+$of0 = Call opt::gget(G_FFI)
+$ox0 = Call opt::gget(G_EXP)
+$pa = Mul $na 16
+$pout = Add 64 $pa
+$pp = Mul $np 16
+$nout = Add $pout $pp
+$pn = Mul %on 16
+$cout = Add $nout $pn
+$lout = Add $cout $cb
+$fout = Add $lout $lb
+$xout = Add $fout $fb
+%t = Add $xout $eb
+$big = CmpLt 65536 %t
+If $big
+  $grow = Sub %t 65536
+  _ = RegionGrow 1 $grow
+End
+_ = Call opt::cpyb(0, 0, 64)
+_ = Call opt::put32(32, %on)
+_ = Call opt::put32(36, %0)
+_ = Call opt::cpyb(64, 64, $pa)
+_ = Call opt::wrproofs($pout, $np, %1)
+_ = Call opt::wrnodes($nout, %on)
+_ = Call opt::cpyb($oc0, $cout, $cb)
+_ = Call opt::cpyb($ol0, $lout, $lb)
+_ = Call opt::cpyb($of0, $fout, $fb)
+_ = Call opt::cpyb($ox0, $xout, $eb)
+_ = Call opt::wrhash($cout)
+End %t

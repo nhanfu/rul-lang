@@ -27,6 +27,12 @@ RegionStore i64x1 3 $o1 $c
 $o2 = Add $o 2
 $u = RegionLoad i64x1 2 G_MUB
 RegionStore i64x1 3 $o2 $u
+$q = Mul %0 2
+$sh = RegionLoad i64x1 2 G_MSHP
+RegionStore i64x1 14 $q $sh
+$q1 = Add $q 1
+$og = RegionLoad i64x1 2 G_MORG
+RegionStore i64x1 14 $q1 $og
 End 0
 
 # node(): index of the node being verified
@@ -86,9 +92,9 @@ _ = Call vf::need($l, %0)
 _ = Call vf::wid()
 End 0
 
-# opnd(raw): resolve operand `raw` of the current node to an absolute node index, the way
-# `get_prior_meta` does
-Func vf::opnd  # (1)
+# opnd_raw(raw): resolve operand `raw` of the current node to an absolute node index, the way
+# `get_prior_meta_raw` does (an FfiBuf descriptor is allowed: FfiCall takes it)
+Func vf::opnd_raw  # (1)
 local %abs = 1
 %abs = Add %0 0
 $node = Call vf::node()
@@ -120,9 +126,189 @@ If $hid
 End
 End %abs
 
-# ge(raw): element type of operand `raw`
+# opnd(raw): like opnd_raw, but an FfiBuf slice descriptor is rejected (get_prior_meta: it can only
+# be passed directly as an FfiCall argument)
+Func vf::opnd  # (1)
+$a = Call vf::opnd_raw(%0)
+$fl = Call vf::ffi_flag($a)
+$isb = CmpLt 0 $fl
+If $isb
+  $n = Call vf::node()
+  _ = Call vf::e_ffu($n, @"FfiBuf slice descriptor can only be passed directly as an FfiCall argument")
+End
+End $a
+
+# m_shape(i) / m_orgr(i): shape code of node `i` (0 scalar, n + 1 for n elements) and its origin
+# arena + 1 (0 none), from region 14
+Func vf::m_shape  # (1)
+$q = Mul %0 2
+$s = RegionLoad i64x1 14 $q
+End $s
+
+Func vf::m_orgr  # (1)
+$q = Mul %0 2
+$q1 = Add $q 1
+$o = RegionLoad i64x1 14 $q1
+End $o
+
+# scalar_only(a): operand `a` must be a scalar, else ShapeMismatch { left: Scalar, right: <its shape> }
+# at the current node (Rust's scalar operand checks)
+Func vf::scalar_only  # (1)
+$s = Call vf::m_shape(%0)
+$c = CmpLt 0 $s
+If $c
+  $n = Call vf::node()
+  _ = Call vf::e_shape($n, 0, $s)
+End
+End 0
+
+# sh_fld(c): max_len + 1 of a region-kind shape code. A RegionCol (kind 2) keeps it in RC_MASK
+# (bits 0..43, no mask node); Compacted and CompactedRegionCol keep it in SH_MASK (bits 0..21)
+Func vf::sh_fld  # (1)
+$ka = ShrU %0 61
+$rc2 = CmpEq $ka 2
+If $rc2
+  $w = BitAnd %0 RC_MASK
+  Return $w
+End
+$x = BitAnd %0 SH_MASK
+End $x
+
+# unify(a, b): shape code of an elementwise operation (Rust unify_elementwise_shapes): a scalar
+# takes the other shape, equal codes stay, two region-kind shapes of one kind with the same len_key
+# and mask merge to the smaller max_len; anything else is ShapeMismatch
+Func vf::unify  # (2)
+local %r = 2
+$az = CmpEq %0 0
+If $az
+  Return %1
+End
+$bz = CmpEq %1 0
+If $bz
+  Return %0
+End
+$eq = CmpEq %0 %1
+If $eq
+  Return %0
+End
+$ka = ShrU %0 61
+$kb = ShrU %1 61
+$kk = CmpEq $ka $kb
+$rc = CmpLt 1 $ka
+# two RegionCol (kind 2): the same len_key, the smaller max_len (no mask node, so the len_key is
+# the whole of bits 44 and up)
+$k2a = CmpEq $ka 2
+$k2b = CmpEq $kb 2
+$k2 = MaskAnd $k2a $k2b
+If $k2
+  $ha = ShrU %0 44
+  $hb = ShrU %1 44
+  $hq = CmpEq $ha $hb
+  $hbad = MaskNot $hq
+  If $hbad
+    $n2 = Call vf::node()
+    _ = Call vf::e_shape($n2, %0, %1)
+  End
+  $ra = BitAnd %0 RC_MASK
+  $rb = BitAnd %1 RC_MASK
+  %r = Add $rb 0
+  $rl = CmpLt $ra $rb
+  If $rl
+    %r = Add $ra 0
+  End
+  $rh = Shl $ha 44
+  $rout = BitOr $rh %r
+  Return $rout
+End
+$fa = ShrU %0 22
+$fb = ShrU %1 22
+$fe = CmpEq $fa $fb
+$m1 = MaskAnd $kk $rc
+$m2 = MaskAnd $m1 $fe
+$bad = MaskNot $m2
+If $bad
+  $n = Call vf::node()
+  _ = Call vf::e_shape($n, %0, %1)
+End
+$xa = BitAnd %0 SH_MASK
+$xb = BitAnd %1 SH_MASK
+%r = Add $xb 0
+$lt = CmpLt $xa $xb
+If $lt
+  %r = Add $xa 0
+End
+$hi = ShrU %0 22
+$hi2 = Shl $hi 22
+$out = BitOr $hi2 %r
+End $out
+
+# mk_comp(n, m): the code of Compacted { max_len: n, mask_node: m }
+Func vf::mk_comp  # (2)
+$bn = CmpLt SH_LIM %0
+If $bn
+  _ = Call vf::unsup(@"compacted shape field too large", -1)
+End
+$bm = CmpLt SH_LIM %1
+If $bm
+  _ = Call vf::unsup(@"compacted shape field too large", -1)
+End
+$n1 = Add %0 1
+$m1 = Add %1 1
+$ms = Shl $m1 22
+$c = BitOr $n1 $ms
+$k = BitOr $c SH_COMP
+End $k
+
+# mk_crc(lk, n, m): the code of CompactedRegionCol { len_key: lk, max_len: n, mask_node: m }
+Func vf::mk_crc  # (3)
+$c0 = Call vf::mk_comp(%1, %2)
+$l1 = Add %0 1
+$ls = Shl $l1 44
+$c1 = BitOr $c0 $ls
+$c2 = BitOr $c1 SH_RCOL
+End $c2
+
+# fc_shape(u, mask): the shape of FilterCompact over the unified shape `u` of its mask and value:
+# Scalar and Column / Compacted give Compacted (max_len 1 for a scalar), region kinds give
+# CompactedRegionCol; the mask node is `mask` in every case
+Func vf::fc_shape  # (2)
+$z = CmpEq %0 0
+If $z
+  $s1 = Call vf::mk_comp(1, %1)
+  Return $s1
+End
+$ka = ShrU %0 61
+$k0 = CmpEq $ka 0
+$k1 = CmpEq $ka 1
+$cp = MaskOr $k0 $k1
+local %n = 2
+If $k0
+  %n = Sub %0 1
+Else
+  $xm = Call vf::sh_fld(%0)
+  %n = Sub $xm 1
+End
+If $cp
+  $s2 = Call vf::mk_comp(%n, %1)
+  Return $s2
+End
+$lk1 = ShrU %0 44
+$lk2 = BitAnd $lk1 131071
+$lkv = Sub $lk2 1
+$xm2 = Call vf::sh_fld(%0)
+$n2 = Sub $xm2 1
+$s3 = Call vf::mk_crc($lkv, $n2, %1)
+End $s3
+
+# gv(raw): absolute index of operand `raw` with any shape (the caller checks the shape)
+Func vf::gv  # (1)
+$a = Call vf::opnd(%0)
+End $a
+
+# ge(raw): element type of operand `raw`, which must be a scalar
 Func vf::ge  # (1)
 $a = Call vf::opnd(%0)
+_ = Call vf::scalar_only($a)
 $e = Call vf::m_elem($a)
 End $e
 
@@ -131,6 +317,7 @@ Func vf::gx  # (2)
 $a = Call vf::opnd(%0)
 $e = Call vf::m_elem($a)
 _ = Call vf::need($e, %1)
+_ = Call vf::scalar_only($a)
 End $a
 
 # is_int(e): 1 for I64 and U8
@@ -332,11 +519,22 @@ $pl = RegionLoad i64x1 2 G_INLOOP
 _ = Call vf::cf_set($t, F_PREVLOOP, $pl)
 $s = RegionLoad i64x1 2 G_SSP
 _ = Call vf::cf_set($t, F_SCOPE, $s)
+_ = Call vf::cf_set($t, F_LOOPB, 0)
+_ = Call vf::cf_set($t, F_DA, 0)
+_ = Call vf::cf_set($t, F_DX, 0)
+_ = Call vf::cost_open($t, %0)
+_ = Call vf::ar_save($t, 0)
 RegionStore i64x1 2 G_CSP $need
 End $t
 
 # join(t, init, own, lease): `join_control_exit` of frame `t` with the given state
 Func vf::join  # (4)
+$da = Call vf::cf_get(%0, F_DA)
+$hasd = CmpLt 0 $da
+If $hasd
+  _ = Call vf::join_delta(%0, %1, %2, %3)
+  Return 0
+End
 $has = Call vf::cf_get(%0, F_HASEXIT)
 $first = CmpEq $has 0
 If $first
@@ -344,6 +542,7 @@ If $first
   _ = Call vf::cf_set(%0, F_XINIT, %1)
   _ = Call vf::cf_set(%0, F_XOWN, %2)
   _ = Call vf::cf_set(%0, F_XLEASE, %3)
+  _ = Call vf::ar_save(%0, 64)
   Return 0
 End
 $xi = Call vf::cf_get(%0, F_XINIT)
@@ -363,6 +562,65 @@ If $diff
   $n = Call vf::node()
   _ = Call vf::e_ts($n, 0)
 End
+_ = Call vf::ar_check(%0, 64)
+End 0
+
+# join_delta(t, init, own, lease): join_control_exit of a frame with a BlockSig arena delta: the
+# live arena versions must equal the first exit's, or (at the first exit) the entry versions with
+# the delta's arena at its exit version
+Func vf::join_delta  # (4)
+$da = Call vf::cf_get(%0, F_DA)
+$aid = Sub $da 1
+$dx = Call vf::cf_get(%0, F_DX)
+$has = Call vf::cf_get(%0, F_HASEXIT)
+$hx = CmpEq $has 1
+$hxi = Cast i64x1 $hx
+# the delta's arena first; at the first exit (entry state) arena aid is expected at version dx
+$av = RegionLoad i64x1 21 $aid
+$act = BitAnd $av 65535
+$ap = Add $aid 1
+$hm = Mul $hxi $ap
+$aidp = Sub $aid $hm
+$fa = Call vf::ar_first(%0, $hxi, $aidp, $dx)
+$bad = CmpLt -1 $fa
+If $bad
+  $n = Call vf::node()
+  $adiff = CmpEq $act $dx
+  $abad = MaskNot $adiff
+  If $abad
+    _ = Call vf::e_stale($n, $aid, $act, $dx)
+  End
+  $w = RegionLoad i64x1 2 G_ARX
+  $v = RegionLoad i64x1 21 $fa
+  $pv = BitAnd $v 65535
+  $ev = BitAnd $w 65535
+  _ = Call vf::e_stale($n, $fa, $pv, $ev)
+End
+If $hx
+  $xi = Call vf::cf_get(%0, F_XINIT)
+  $ni = BitAnd $xi %1
+  _ = Call vf::cf_set(%0, F_XINIT, $ni)
+  $xo = Call vf::cf_get(%0, F_XOWN)
+  $xl = Call vf::cf_get(%0, F_XLEASE)
+  $so = CmpEq $xo %2
+  $sl = CmpEq $xl %3
+  $same = MaskAnd $so $sl
+  $rdiff = MaskNot $same
+  If $rdiff
+    RegionStore i64x1 2 G_E1 $xo
+    RegionStore i64x1 2 G_E2 $xl
+    RegionStore i64x1 2 G_E3 %2
+    RegionStore i64x1 2 G_E4 %3
+    $n2 = Call vf::node()
+    _ = Call vf::e_ts($n2, 0)
+  End
+  Return 0
+End
+_ = Call vf::cf_set(%0, F_HASEXIT, 1)
+_ = Call vf::cf_set(%0, F_XINIT, %1)
+_ = Call vf::cf_set(%0, F_XOWN, %2)
+_ = Call vf::cf_set(%0, F_XLEASE, %3)
+_ = Call vf::ar_save(%0, 64)
 End 0
 
 # join_cur(t): join frame `t` with the current state
@@ -373,8 +631,9 @@ $l = RegionLoad i64x1 2 G_RLEASE
 _ = Call vf::join(%0, $i, $o, $l)
 End 0
 
-# loop_inv(t): the region state must match the loop entry of frame `t`
+# loop_inv(t): the arena versions, then the region state, must match the loop entry of frame `t`
 Func vf::loop_inv  # (1)
+_ = Call vf::ar_check(%0, 0)
 $eo = Call vf::cf_get(%0, F_EOWN)
 $el = Call vf::cf_get(%0, F_ELEASE)
 $o = RegionLoad i64x1 2 G_ROWN
@@ -397,6 +656,7 @@ $o = Call vf::cf_get(%0, F_EOWN)
 RegionStore i64x1 2 G_ROWN $o
 $l = Call vf::cf_get(%0, F_ELEASE)
 RegionStore i64x1 2 G_RLEASE $l
+_ = Call vf::ar_load(%0, 0)
 End 0
 
 # post_check(fid): a reachable Func exit must match the function's post state
@@ -417,5 +677,370 @@ $diff = MaskNot $same
 If $diff
   $n = Call vf::node()
   _ = Call vf::ts4($n, 0, $po, $pl)
+End
+End 0
+
+# ---------------------------------------------------------------- arena versions across control flow
+# Port of the arena-version trie snapshots of verify_program: commit_root at a frame's entry and at
+# its first exit, restore_root, and find_first_diff (the lowest arena whose version differs).
+
+# ar_alloc(): a new trie node (16 words, zero) in region 20
+Func vf::ar_alloc  # (0)
+$pl = RegionLoad i64x1 2 G_APL
+$need = Add $pl 16
+$have = RegionLen 20
+$short = CmpLt $have $need
+If $short
+  $g = Sub $need $have
+  _ = RegionGrow 20 $g
+End
+RegionStore i64x1 2 G_APL $need
+End $pl
+
+# ar_init(): the trie of the initial arena states (region 21): a complete tree of G_ALV levels, the
+# leaves first (leaf j holds arenas 16j .. 16j + 15, zero past the last arena), each level after the one below
+Func vf::ar_init  # (0)
+local %lv = 0
+local %cap = 1
+local %cnt = 2
+local %base = 3
+local %k = 4
+local %c = 5
+local %nb = 6
+RegionStore i64x1 2 G_APL 0
+RegionStore i64x1 2 G_AROOT 0
+$na = RegionLoad i64x1 2 G_NA
+$z = CmpEq $na 0
+If $z
+  Return 0
+End
+%lv = 1
+%cap = 16
+Block
+Loop
+$big = CmpLt %cap $na
+$nbig = MaskNot $big
+BrIf $nbig 1
+%cap = Mul %cap 16
+%lv = Add %lv 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_ALV %lv
+# leaves
+%cnt = ShrU %cap 4
+$words = Mul %cnt 16
+_ = RegionGrow 20 $words
+RegionStore i64x1 2 G_APL $words
+%k = 0
+Block
+Loop
+$kgo = CmpLt %k $na
+$kst = MaskNot $kgo
+BrIf $kst 1
+$w = RegionLoad i64x1 21 %k
+RegionStore i64x1 20 %k $w
+%k = Add %k 1
+Br 0
+End
+End
+# interior levels: node k of a level points at nodes 16k .. 16k + 15 of the level below (at %base)
+%base = 0
+Block
+Loop
+$one = CmpEq %cnt 1
+BrIf $one 1
+%cnt = ShrU %cnt 4
+%nb = RegionLoad i64x1 2 G_APL
+$iw = Mul %cnt 16
+_ = RegionGrow 20 $iw
+$top = Add %nb $iw
+RegionStore i64x1 2 G_APL $top
+%k = 0
+Block
+Loop
+$c16 = Mul %cnt 16
+$igo = CmpLt %k $c16
+$ist = MaskNot $igo
+BrIf $ist 1
+$ch = Mul %k 16
+$cp = Add %base $ch
+$dst = Add %nb %k
+RegionStore i64x1 20 $dst $cp
+%k = Add %k 1
+Br 0
+End
+End
+%base = Add %nb 0
+Br 0
+End
+End
+RegionStore i64x1 2 G_AROOT %base
+End 0
+
+# ar_dig(a, lv): the child slot of arena `a` in a node of level `lv` (0 = root)
+Func vf::ar_dig  # (2)
+$L = RegionLoad i64x1 2 G_ALV
+$d0 = Sub $L 1
+$d = Sub $d0 %1
+$sh = Mul $d 4
+$s = ShrU %0 $sh
+$x = BitAnd $s 15
+End $x
+
+# ar_get(root, a): the word of arena `a` in the trie at `root`
+Func vf::ar_get  # (2)
+local %n = 2
+local %lv = 3
+$L = RegionLoad i64x1 2 G_ALV
+%n = Add %0 0
+%lv = 0
+Block
+Loop
+$go = CmpLt %lv $L
+$st = MaskNot $go
+BrIf $st 1
+$x = Call vf::ar_dig(%1, %lv)
+$p = Add %n $x
+%n = RegionLoad i64x1 20 $p
+%lv = Add %lv 1
+Br 0
+End
+End
+End %n
+
+# av_set(a, w): make `w` the live state of arena `a` (region 21 and a new trie root, path copied)
+Func vf::av_set  # (2)
+local %n = 2
+local %lv = 3
+local %ch = 4
+$o = RegionLoad i64x1 21 %0
+$same = CmpEq $o %1
+If $same
+  Return 0
+End
+RegionStore i64x1 21 %0 %1
+$L = RegionLoad i64x1 2 G_ALV
+# the path from the root, in the walk stack
+%n = RegionLoad i64x1 2 G_AROOT
+%lv = 0
+Block
+Loop
+$go = CmpLt %lv $L
+$st = MaskNot $go
+BrIf $st 1
+$sp = Add %lv G_AWS
+RegionStore i64x1 2 $sp %n
+$x = Call vf::ar_dig(%0, %lv)
+$p = Add %n $x
+%n = RegionLoad i64x1 20 $p
+%lv = Add %lv 1
+Br 0
+End
+End
+# copy it bottom up
+%ch = Add %1 0
+%lv = Sub $L 1
+Block
+Loop
+$up = CmpLt %lv 0
+BrIf $up 1
+$sp2 = Add %lv G_AWS
+$old = RegionLoad i64x1 2 $sp2
+$m = Call vf::ar_alloc()
+%n = 0
+Block
+Loop
+$cgo = CmpLt %n 16
+$cst = MaskNot $cgo
+BrIf $cst 1
+$src = Add $old %n
+$v = RegionLoad i64x1 20 $src
+$dst = Add $m %n
+RegionStore i64x1 20 $dst $v
+%n = Add %n 1
+Br 0
+End
+End
+$x2 = Call vf::ar_dig(%0, %lv)
+$q = Add $m $x2
+RegionStore i64x1 20 $q %ch
+%ch = Add $m 0
+%lv = Sub %lv 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_AROOT %ch
+End 0
+
+# ar_walk(ra, rb, apply, skip): the arenas whose words differ between the tries at `ra` and `rb`, in
+# index order, shared subtrees skipped. apply 0: the first one other than `skip` (G_ARX = its word in
+# `rb`), or -1. apply 1: every one gets its word in `rb` in region 21; returns -1.
+# Walk stack (region 2 at G_AWS, 5 words a level): node in ra, node in rb, arena prefix, next slot.
+Func vf::ar_walk  # (4)
+local %d = 4
+local %res = 5
+$L = RegionLoad i64x1 2 G_ALV
+%res = -1
+$same = CmpEq %0 %1
+If $same
+  Return -1
+End
+RegionStore i64x1 2 G_AWS %0
+$w1 = Add G_AWS 1
+RegionStore i64x1 2 $w1 %1
+$w2 = Add G_AWS 2
+RegionStore i64x1 2 $w2 0
+$w3 = Add G_AWS 3
+RegionStore i64x1 2 $w3 0
+%d = 0
+Block
+Loop
+$out = CmpLt %d 0
+BrIf $out 1
+$f = Mul %d 5
+$fa = Add G_AWS $f
+$fb = Add $fa 1
+$fp = Add $fa 2
+$fi = Add $fa 3
+$i = RegionLoad i64x1 2 $fi
+$done = CmpEq $i 16
+If $done
+  %d = Sub %d 1
+Else
+  $i1 = Add $i 1
+  RegionStore i64x1 2 $fi $i1
+  $na_ = RegionLoad i64x1 2 $fa
+  $nb_ = RegionLoad i64x1 2 $fb
+  $pre = RegionLoad i64x1 2 $fp
+  $pa = Add $na_ $i
+  $pb = Add $nb_ $i
+  $ca = RegionLoad i64x1 20 $pa
+  $cb = RegionLoad i64x1 20 $pb
+  $p16 = Mul $pre 16
+  $ai = Add $p16 $i
+  $eq = CmpEq $ca $cb
+  $ne = MaskNot $eq
+  If $ne
+    $d1 = Add %d 1
+    $leaf = CmpEq $d1 $L
+    If $leaf
+      $isk = CmpEq $ai %3
+      $nsk = MaskNot $isk
+      If $nsk
+        $ap = CmpEq %2 1
+        If $ap
+          RegionStore i64x1 21 $ai $cb
+        Else
+          RegionStore i64x1 2 G_ARX $cb
+          Return $ai
+        End
+      End
+    Else
+      %d = Add $d1 0
+      $g = Mul %d 5
+      $ga = Add G_AWS $g
+      RegionStore i64x1 2 $ga $ca
+      $gb = Add $ga 1
+      RegionStore i64x1 2 $gb $cb
+      $gp = Add $ga 2
+      RegionStore i64x1 2 $gp $ai
+      $gi = Add $ga 3
+      RegionStore i64x1 2 $gi 0
+    End
+  End
+End
+Br 0
+End
+End
+End %res
+
+# ar_save(t, off): the live trie root becomes the entry (off 0) or first exit (off 64) state of frame `t`
+Func vf::ar_save  # (2)
+$r = RegionLoad i64x1 2 G_AROOT
+$z = CmpEq %1 0
+If $z
+  _ = Call vf::cf_set(%0, F_AR0, $r)
+  Return 0
+End
+_ = Call vf::cf_set(%0, F_AR1, $r)
+End 0
+
+# ar_load(t, off): make the entry state (off 0) or the first exit state (off 64) of frame `t` live
+Func vf::ar_load  # (2)
+$na = RegionLoad i64x1 2 G_NA
+$z0 = CmpEq $na 0
+If $z0
+  Return 0
+End
+$z = CmpEq %1 0
+$tr0 = Call vf::cf_get(%0, F_AR0)
+$tr1 = Call vf::cf_get(%0, F_AR1)
+$zi = Cast i64x1 $z
+$d = Sub $tr0 $tr1
+$dm = Mul $d $zi
+$tr = Add $tr1 $dm
+$cur = RegionLoad i64x1 2 G_AROOT
+_ = Call vf::ar_walk($cur, $tr, 1, -1)
+RegionStore i64x1 2 G_AROOT $tr
+End 0
+
+# ar_first(t, mode, aid, dx): the lowest arena whose live state differs from the entry state (mode 0)
+# or the first exit state (mode 1) of frame `t`, or -1; G_ARX gets the expected word. With aid >= 0
+# (mode 0), arena `aid` is expected at the entry state with its version replaced by `dx`.
+Func vf::ar_first  # (4)
+local %a = 4
+local %x = 5
+$na = RegionLoad i64x1 2 G_NA
+$z0 = CmpEq $na 0
+If $z0
+  Return -1
+End
+$z = CmpEq %1 0
+$tr0 = Call vf::cf_get(%0, F_AR0)
+$tr1 = Call vf::cf_get(%0, F_AR1)
+$zi = Cast i64x1 $z
+$d = Sub $tr0 $tr1
+$dm = Mul $d $zi
+$tr = Add $tr1 $dm
+$cur = RegionLoad i64x1 2 G_AROOT
+%a = Call vf::ar_walk($cur, $tr, 0, %2)
+%x = RegionLoad i64x1 2 G_ARX
+$hasd = CmpLt -1 %2
+$dl = MaskAnd $hasd $z
+If $dl
+  $e = Call vf::ar_get($tr, %2)
+  $hi = ShrU $e 16
+  $hs = Shl $hi 16
+  $ex = BitOr $hs %3
+  $lv = RegionLoad i64x1 21 %2
+  $deq = CmpEq $lv $ex
+  $dne = MaskNot $deq
+  $none = CmpLt %a 0
+  $lo = CmpLt %2 %a
+  $first = MaskOr $none $lo
+  $take = MaskAnd $dne $first
+  If $take
+    %a = Add %2 0
+    %x = Add $ex 0
+  End
+End
+RegionStore i64x1 2 G_ARX %x
+End %a
+
+# ar_check(t, off): StaleOrConsumedToken at the lowest arena whose live version differs from the
+# entry state (off 0) or the first exit state (off 64) of frame `t`
+Func vf::ar_check  # (2)
+$m = CmpLt 0 %1
+$mi = Cast i64x1 $m
+$a = Call vf::ar_first(%0, $mi, -1, 0)
+$bad = CmpLt -1 $a
+If $bad
+  $w = RegionLoad i64x1 2 G_ARX
+  $v = RegionLoad i64x1 21 $a
+  $n = Call vf::node()
+  $pv = BitAnd $v 65535
+  $ev = BitAnd $w 65535
+  _ = Call vf::e_stale($n, $a, $pv, $ev)
 End
 End 0

@@ -1,0 +1,956 @@
+# ---------------------------------------------------------------- processes (git and gh)
+# Rust run_bounded_command without a shell (owner decision D-1, selfhost/design/mcp.md: argv is an
+# array, never a shell). One run is:
+#   1. pr_begin: remove and make a private directory T = /tmp/rul-ri-<pid> (mkdir(2), mode 0700,
+#      so a path that is already there makes the run fail instead of being followed);
+#   2. pr_body (optional): the stdin payload goes to the file T/b (O_CREAT|O_EXCL, mode 0600);
+#   3. pr_prog and pr_arg*: the argument strings, NUL-terminated, in region 3 from offset 0 (word
+#      2309 = their count, words 2310.. = their offsets, then their addresses for execvp);
+#   4. pr_exec: pipe2(O_CLOEXEC) and fork(2). The child opens T/b or /dev/null as stdin and T/o, T/e
+#      (O_CREAT|O_EXCL, 0600) as stdout and stderr, changes to the directory, and calls execvp(3),
+#      which searches PATH like Rust's Command. When a step fails the child writes errno to the
+#      pipe and calls _exit(127). The parent reads the pipe (end of file: the exec worked), reaps
+#      the child with waitpid(2), reads the first 65536 bytes of T/o and T/e (decoded like
+#      String::from_utf8_lossy) and removes T.
+# Word 2373 = the length of argv[0] (the program). Words 2376/2377 = the raw stdout bytes (before
+# the lossy decoding), for the assembler's .rl image.
+# Results: word 2222 = status (0..255 the exit code, -1 the spawn failed with errno in word 2300,
+# -3 a signal stopped it), 2223/2224 stdout, 2225/2226 stderr, 2370 the full size of stdout.
+# Region 3 also holds a path area from PATHO (word 2221 = its length) for T and its files, the
+# directory and /dev/null. The address of region 3 comes from memchr(3) on its first byte.
+
+# c_reset(): empty the argument buffer
+Func rl::c_reset
+RegionStore i64x1 2 2220 0
+End 0
+
+# c_byte(b): append one byte to the argument buffer (exit 2 with a message when it is full)
+Func rl::c_byte
+local %b = 0
+$n = RegionLoad i64x1 2 2220
+$full = CmpLt 61430 $n
+If $full
+  _ = Call rl::to_fd(2)
+  _ = Call rl::puts_const(K_CMDLIM.off, K_CMDLIM.len)
+  _ = Call rl::flush()
+  SysExit 2
+End
+$cb = Cast u8x1 %b
+RegionStore u8x1 3 $n $cb
+$n1 = Add $n 1
+RegionStore i64x1 2 2220 $n1
+End 0
+
+# c_const(off, len): append constant data to the command buffer
+Func rl::c_const
+local %off = 0
+local %len = 1
+local %i = 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$ch = ConstDataLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call rl::c_byte($chi)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# c_heap(off, len): append heap bytes to the command buffer
+Func rl::c_heap
+local %off = 0
+local %len = 1
+local %i = 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$ch = RegionLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call rl::c_byte($chi)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# p_byte(b): append one byte to the path area (exit 2 with a message when it is full)
+Func rl::p_byte
+local %b = 0
+$n = RegionLoad i64x1 2 2221
+$full = CmpLt 4090 $n
+If $full
+  _ = Call rl::to_fd(2)
+  _ = Call rl::puts_const(K_CMDLIM.off, K_CMDLIM.len)
+  _ = Call rl::flush()
+  SysExit 2
+End
+$at = Add PATHO $n
+$cb = Cast u8x1 %b
+RegionStore u8x1 3 $at $cb
+$n1 = Add $n 1
+RegionStore i64x1 2 2221 $n1
+End 0
+
+# p_heap(off, len): append heap bytes to the path area
+Func rl::p_heap
+local %off = 0
+local %len = 1
+local %i = 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$ch = RegionLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call rl::p_byte($chi)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# p_const(off, len): append constant data to the path area
+Func rl::p_const
+local %off = 0
+local %len = 1
+local %i = 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$ix = Add %off %i
+$ch = ConstDataLoad u8x1 0 $ix
+$chi = Cast $ch
+_ = Call rl::p_byte($chi)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# t_name(): the private directory name /tmp/rul-ri-<pid> in the heap (words 2227, 2228), made once
+Func rl::t_name
+$have = RegionLoad i64x1 2 2228
+$set = CmpLt 0 $have
+If $set
+  Return 0
+End
+$pid = FfiCall i64x1 a=1 b=none c=none d=none
+$s = Call rl::app_const(K_TMP.off, K_TMP.len)
+_ = Call rl::app_dec($pid)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+RegionStore i64x1 2 2227 $s
+RegionStore i64x1 2 2228 $l
+End 0
+
+# p_file(name): the path area becomes T (name 0) or T/<name byte>, NUL-terminated; returns its
+# length without the NUL
+Func rl::p_file
+local %name = 0
+RegionStore i64x1 2 2221 0
+$to = RegionLoad i64x1 2 2227
+$tl = RegionLoad i64x1 2 2228
+_ = Call rl::p_heap($to, $tl)
+$hn = CmpLt 0 %name
+If $hn
+  _ = Call rl::p_byte(47)
+  _ = Call rl::p_byte(%name)
+End
+# name `s` is the reproducer T/s.rul (the driver picks .rul by the extension)
+$hs = CmpEq %name 115
+If $hs
+  _ = Call rl::p_const(K_DOTRUL.off, K_DOTRUL.len)
+End
+# name `r` is the image T/r.rl that the assembler made (for `rul decompile`)
+$hr = CmpEq %name 114
+If $hr
+  _ = Call rl::p_const(K_DOTRL.off, K_DOTRL.len)
+End
+$n = RegionLoad i64x1 2 2221
+_ = Call rl::p_byte(0)
+End $n
+
+# f_unlink(n): unlink(2) of the path area (n bytes before its NUL); returns its result
+Func rl::f_unlink
+local %n = 0
+$ln = Add %n 1
+_ = RegionLease u8x1 3
+$po = Add PATHO 0
+$p = FfiBuf i64x1 a=3 b=ptr_nul c=$po d=$ln
+$r = FfiCall i64x1 a=15 b=$p c=none d=none
+_ = RegionEndLease u8x1 3
+End $r
+
+# f_rmdir(n): rmdir(2) of the path area; returns its result
+Func rl::f_rmdir
+local %n = 0
+$ln = Add %n 1
+_ = RegionLease u8x1 3
+$po = Add PATHO 0
+$p = FfiBuf i64x1 a=3 b=ptr_nul c=$po d=$ln
+$r = FfiCall i64x1 a=16 b=$p c=none d=none
+_ = RegionEndLease u8x1 3
+End $r
+
+# f_chdir(n): chdir(2) to the path area; returns its result
+Func rl::f_chdir
+local %n = 0
+$ln = Add %n 1
+_ = RegionLease u8x1 3
+$po = Add PATHO 0
+$p = FfiBuf i64x1 a=3 b=ptr_nul c=$po d=$ln
+$r = FfiCall i64x1 a=5 b=$p c=none d=none
+_ = RegionEndLease u8x1 3
+End $r
+
+# f_mkdir(n): mkdir(2) of the path area with mode 0700; returns its result
+Func rl::f_mkdir
+local %n = 0
+$ln = Add %n 1
+_ = RegionLease u8x1 3
+$po = Add PATHO 0
+$mode = Add 448 0
+$p = FfiBuf i64x1 a=3 b=ptr_nul c=$po d=$ln
+$r = FfiCall i64x1 a=2 b=$p c=$mode d=none
+_ = RegionEndLease u8x1 3
+End $r
+
+# f_open(n, flags): open the path area (n bytes) with these flags and mode 0600; returns the fd
+Func rl::f_open
+local %n = 0
+local %fl = 1
+$z = Add PATHO 0
+$md = Add 384 0
+$dir = Add -100 0
+node $ca = CallArg i64x1 a=$z b=%n c=%fl d=$md
+node $fd = SysOpenAt i64x1 a=$dir b=3
+End $fd
+
+# f_ropen(n, flags): open(2) of the path area (n bytes) with these flags and mode 0600; returns the
+# raw descriptor (SysOpenAt gives a handle of the runtime's own, which dup2 cannot use)
+Func rl::f_ropen
+local %n = 0
+local %fl = 1
+$ln = Add %n 1
+$f = Add %fl 0
+$md = Add 384 0
+_ = RegionLease u8x1 3
+$po = Add PATHO 0
+$p = FfiBuf i64x1 a=3 b=ptr_nul c=$po d=$ln
+$r = FfiCall i64x1 a=17 b=$p c=$f d=$md
+_ = RegionEndLease u8x1 3
+End $r
+
+# f_close(fd): close(2) of a raw descriptor
+Func rl::f_close
+local %fd = 0
+$f = Add %fd 0
+$r = FfiCall i64x1 a=18 b=$f c=none d=none
+End $r
+
+# t_remove(): remove T/b, T/o, T/e, T/s.rul, T/r.rl and the directory T (each one only when it is there)
+Func rl::t_remove
+$nb = Call rl::p_file(98)
+_ = Call rl::f_unlink($nb)
+$no = Call rl::p_file(111)
+_ = Call rl::f_unlink($no)
+$ne = Call rl::p_file(101)
+_ = Call rl::f_unlink($ne)
+$ns = Call rl::p_file(115)
+_ = Call rl::f_unlink($ns)
+$nr = Call rl::p_file(114)
+_ = Call rl::f_unlink($nr)
+$nt = Call rl::p_file(0)
+_ = Call rl::f_rmdir($nt)
+End 0
+
+# pr_begin(doff, dlen): start a run in directory heap[doff, doff+dlen) (dlen -1: the current one).
+# Makes the private directory; word 2235 = 1 when that failed (the run then reports errno 2).
+Func rl::pr_begin
+local %doff = 0
+local %dlen = 1
+RegionStore i64x1 2 2232 %doff
+RegionStore i64x1 2 2233 %dlen
+RegionStore i64x1 2 2234 0
+RegionStore i64x1 2 2235 0
+_ = Call rl::t_name()
+_ = Call rl::t_remove()
+$n = Call rl::p_file(0)
+$r = Call rl::f_mkdir($n)
+$bad = CmpLt $r 0
+If $bad
+  RegionStore i64x1 2 2235 1
+End
+End 0
+
+# pr_body(off, len): write heap[off, off+len) to T/b, the stdin of the run
+Func rl::pr_body
+local %off = 0
+local %len = 1
+_ = Call rl::pr_wfile(98, %off, %len)
+$failed = RegionLoad i64x1 2 2235
+$ok = CmpEq $failed 0
+If $ok
+  RegionStore i64x1 2 2234 1
+End
+End 0
+
+# pr_wfile(name, off, len): write heap[off, off+len) to the new file T/<name> (word 2235 = 1 when
+# that fails)
+Func rl::pr_wfile
+local %name = 0
+local %off = 1
+local %len = 2
+local %done = 3
+local %w = 4
+$failed = RegionLoad i64x1 2 2235
+$fm = CmpEq $failed 1
+If $fm
+  Return 0
+End
+$pl = Call rl::p_file(%name)
+$fd = Call rl::f_open($pl, 193)
+$bad = CmpLt $fd 0
+If $bad
+  RegionStore i64x1 2 2235 1
+  Return 0
+End
+%done = 0
+Block
+Loop
+$more = CmpLt %done %len
+$stop = MaskNot $more
+BrIf $stop 1
+$at = Add %off %done
+$left = Sub %len %done
+%w = SysWrite $fd 0 $at $left
+$werr = CmpLt %w 1
+If $werr
+  RegionStore i64x1 2 2235 1
+End
+BrIf $werr 1
+%done = Add %done %w
+Br 0
+End
+End
+_ = SysClose $fd
+End 0
+
+# a_start(): start the next argument string at the end of the argument buffer (at most 18)
+Func rl::a_start
+$k = RegionLoad i64x1 2 2309
+$full = CmpLt 17 $k
+If $full
+  _ = Call rl::to_fd(2)
+  _ = Call rl::puts_const(K_CMDLIM.off, K_CMDLIM.len)
+  _ = Call rl::flush()
+  SysExit 2
+End
+$w = Add 2310 $k
+$o = RegionLoad i64x1 2 2220
+RegionStore i64x1 2 $w $o
+$k1 = Add $k 1
+RegionStore i64x1 2 2309 $k1
+End 0
+
+# pr_prog(koff, klen): start the argument list with the program constant [koff, koff+klen)
+Func rl::pr_prog
+local %ko = 0
+local %kl = 1
+RegionStore i64x1 2 2230 %ko
+RegionStore i64x1 2 2231 %kl
+RegionStore i64x1 2 2373 %kl
+_ = Call rl::c_reset()
+RegionStore i64x1 2 2309 0
+_ = Call rl::a_start()
+_ = Call rl::c_const(%ko, %kl)
+_ = Call rl::c_byte(0)
+End 0
+
+# pr_arg(koff, klen, off, len): one argument, constant [koff, koff+klen) then heap [off, off+len)
+# (len 0 for none)
+Func rl::pr_arg
+local %ko = 0
+local %kl = 1
+local %off = 2
+local %len = 3
+_ = Call rl::a_start()
+_ = Call rl::c_const(%ko, %kl)
+_ = Call rl::c_heap(%off, %len)
+_ = Call rl::c_byte(0)
+End 0
+
+# rd_file(name): the first 65536 bytes of T/<name byte>, raw, appended to the heap; returns their
+# count (G_R+0 = their offset), or -1 when the file cannot be opened
+Func rl::rd_file
+local %name = 0
+local %n = 1
+local %r = 2
+local %st = 3
+$pl = Call rl::p_file(%name)
+$z = Add PATHO 0
+$fl = Add 0 0
+$md = Add 0 0
+$dir = Add -100 0
+node $ca = CallArg i64x1 a=$z b=$pl c=$fl d=$md
+node $fd = SysOpenAt i64x1 a=$dir b=3
+$bad = CmpLt $fd 0
+If $bad
+  Return -1
+End
+%st = RegionLoad i64x1 2 2
+$top = Add %st 65536
+$over = CmpLt HEAP_CAP $top
+If $over
+  _ = Call rl::to_fd(2)
+  _ = Call rl::puts_const(K_LIMIT.off, K_LIMIT.len)
+  _ = Call rl::flush()
+  SysExit 2
+End
+%n = 0
+Block
+Loop
+$left = Sub 65536 %n
+$full = CmpLt $left 1
+BrIf $full 1
+$pos = Add %st %n
+%r = SysRead $fd 0 $pos $left
+$eof = CmpLt %r 1
+BrIf $eof 1
+%n = Add %n %r
+Br 0
+End
+End
+_ = SysClose $fd
+$hp = Add %st %n
+RegionStore i64x1 2 2 $hp
+RegionStore i64x1 2 120 %st
+$rv = Add %n 0
+End $rv
+
+# lossy(off, len): String::from_utf8_lossy of heap[off, off+len), appended to the heap; returns its
+# offset (the length is the heap end minus it). Each maximal invalid prefix of a sequence becomes
+# U+FFFD, as in Rust's Utf8Chunks.
+Func rl::lossy
+local %off = 0
+local %len = 1
+local %st = 2
+local %i = 3
+local %n = 4
+local %k = 5
+local %lo = 6
+local %hi = 7
+local %a = 8
+local %z = 9
+local %j = 10
+%st = RegionLoad i64x1 2 2
+%i = 0
+Block
+Loop
+$more = CmpLt %i %len
+$stop = MaskNot $more
+BrIf $stop 1
+$p = Add %off %i
+$b = RegionLoad u8x1 0 $p
+$bi = Cast $b
+%n = 0
+%lo = 128
+%hi = 191
+$asc = CmpLt $bi 128
+If $asc
+  %n = 1
+End
+$c2a = CmpLt 193 $bi
+$c2b = CmpLt $bi 224
+$c2 = MaskAnd $c2a $c2b
+If $c2
+  %n = 2
+End
+$e0 = CmpEq $bi 224
+If $e0
+  %lo = 160
+End
+$e1a = CmpLt 223 $bi
+$e1b = CmpLt $bi 240
+$e1 = MaskAnd $e1a $e1b
+If $e1
+  %n = 3
+End
+$ed = CmpEq $bi 237
+If $ed
+  %hi = 159
+End
+$f0 = CmpEq $bi 240
+If $f0
+  %lo = 144
+End
+$f1a = CmpLt 239 $bi
+$f1b = CmpLt $bi 245
+$f1 = MaskAnd $f1a $f1b
+If $f1
+  %n = 4
+End
+$f4 = CmpEq $bi 244
+If $f4
+  %hi = 143
+End
+%k = 1
+Block
+Loop
+$kk = CmpLt %k %n
+$kstop = MaskNot $kk
+BrIf $kstop 1
+$q0 = Add %i %k
+$qin = CmpLt $q0 %len
+$qout = MaskNot $qin
+BrIf $qout 1
+$q = Add %off $q0
+$c = RegionLoad u8x1 0 $q
+$ci = Cast $c
+%a = 128
+%z = 191
+$one = CmpEq %k 1
+If $one
+  %a = Add %lo 0
+  %z = Add %hi 0
+End
+$ga = CmpLt $ci %a
+$gz = CmpLt %z $ci
+$cbad = MaskOr $ga $gz
+BrIf $cbad 1
+%k = Add %k 1
+Br 0
+End
+End
+$whole = CmpEq %k %n
+If $whole
+  %j = 0
+  Block
+  Loop
+  $jm = CmpLt %j %n
+  $jstop = MaskNot $jm
+  BrIf $jstop 1
+  $r1 = Add $p %j
+  $rb = RegionLoad u8x1 0 $r1
+  $rbi = Cast $rb
+  _ = Call rl::app_byte($rbi)
+  %j = Add %j 1
+  Br 0
+  End
+  End
+  %i = Add %i %n
+End
+$part = MaskNot $whole
+If $part
+  _ = Call rl::app_byte(239)
+  _ = Call rl::app_byte(191)
+  _ = Call rl::app_byte(189)
+  %i = Add %i %k
+End
+Br 0
+End
+End
+$rv = Add %st 0
+End $rv
+
+# rd_text(name): T/<name byte> decoded (an absent file reads as empty); G_R+0/+1 = the text
+Func rl::rd_text
+local %name = 0
+$n = Call rl::rd_file(%name)
+$none = CmpLt $n 0
+If $none
+  $hp = RegionLoad i64x1 2 2
+  RegionStore i64x1 2 120 $hp
+  RegionStore i64x1 2 121 0
+  Return 0
+End
+$raw = RegionLoad i64x1 2 120
+RegionStore i64x1 2 2374 $raw
+RegionStore i64x1 2 2375 $n
+$s = Call rl::lossy($raw, $n)
+$e = RegionLoad i64x1 2 2
+$l = Sub $e $s
+RegionStore i64x1 2 120 $s
+RegionStore i64x1 2 121 $l
+End 0
+
+# child_fail(wfd): in the child, write errno to the pipe and leave with _exit(127)
+Func rl::child_fail
+local %wfd = 0
+$ep = FfiCall i64x1 a=9 b=none c=none d=none
+$four = Add 4 0
+$wf = Add %wfd 0
+$w = FfiCall i64x1 a=10 b=$wf c=$ep d=$four
+$code = Add 127 0
+_ = FfiCall i64x1 a=6 b=$code c=none d=none
+SysExit 127
+End 0
+
+# child_fd(fd, target, wfd): in the child, make fd the descriptor target (dup2); fd < 0 fails
+Func rl::child_fd
+local %fd = 0
+local %tg = 1
+local %wfd = 2
+$bad = CmpLt %fd 0
+If $bad
+  _ = Call rl::child_fail(%wfd)
+End
+$f = Add %fd 0
+$t = Add %tg 0
+$r = FfiCall i64x1 a=4 b=$f c=$t d=none
+$dbad = CmpLt $r 0
+If $dbad
+  _ = Call rl::child_fail(%wfd)
+End
+$hi = CmpLt 2 %fd
+If $hi
+  _ = Call rl::f_close(%fd)
+End
+End 0
+
+# pr_child(wfd): the child side of a run (never returns)
+Func rl::pr_child
+local %wfd = 0
+local %fd = 1
+%fd = -1
+$hasin = RegionLoad i64x1 2 2234
+$inf = CmpEq $hasin 1
+If $inf
+  $pb = Call rl::p_file(98)
+  %fd = Call rl::f_ropen($pb, 0)
+End
+$nin = MaskNot $inf
+If $nin
+  RegionStore i64x1 2 2221 0
+  _ = Call rl::p_const(K_DEVNULL.off, K_DEVNULL.len)
+  $pn = RegionLoad i64x1 2 2221
+  _ = Call rl::p_byte(0)
+  %fd = Call rl::f_ropen($pn, 0)
+End
+_ = Call rl::child_fd(%fd, 0, %wfd)
+$po = Call rl::p_file(111)
+$fo = Call rl::f_ropen($po, 193)
+_ = Call rl::child_fd($fo, 1, %wfd)
+$pe = Call rl::p_file(101)
+$fe = Call rl::f_ropen($pe, 193)
+_ = Call rl::child_fd($fe, 2, %wfd)
+$dl = RegionLoad i64x1 2 2233
+$hasdir = CmpLt -1 $dl
+If $hasdir
+  RegionStore i64x1 2 2221 0
+  $do = RegionLoad i64x1 2 2232
+  _ = Call rl::p_heap($do, $dl)
+  $pd = RegionLoad i64x1 2 2221
+  _ = Call rl::p_byte(0)
+  $cr = Call rl::f_chdir($pd)
+  $cbad = CmpLt $cr 0
+  If $cbad
+    _ = Call rl::child_fail(%wfd)
+  End
+End
+$kl = RegionLoad i64x1 2 2373
+$pl = Add $kl 1
+$argc = RegionLoad i64x1 2 2309
+$ac = Add $argc 1
+$z = Add 0 0
+$av = Add 2310 0
+$pa = FfiBuf i64x1 a=2 b=ptr_mut c=$av d=$ac
+_ = RegionLease u8x1 3
+$pf = FfiBuf i64x1 a=3 b=ptr_nul c=$z d=$pl
+$er = FfiCall i64x1 a=3 b=$pf c=$pa d=none
+_ = RegionEndLease u8x1 3
+_ = Call rl::child_fail(%wfd)
+End 0
+
+# pr_run(): fork and exec the argument list, then wait (see the top); sets words 2222 and 2300
+Func rl::pr_run
+local %k = 0
+local %base = 1
+local %argc = 2
+local %pid = 3
+local %r = 4
+local %rfd = 5
+local %wfd = 6
+local %got = 7
+local %tries = 8
+local %st = 9
+$b0 = RegionLoad u8x1 3 0
+$b0i = Cast $b0
+$z = Add 0 0
+$one = Add 1 0
+_ = RegionLease u8x1 3
+$p = FfiBuf i64x1 a=3 b=ptr_ro c=$z d=$one
+%base = FfiCall i64x1 a=11 b=$p c=$b0i d=$one
+_ = RegionEndLease u8x1 3
+%argc = RegionLoad i64x1 2 2309
+%k = 0
+Block
+Loop
+$more = CmpLt %k %argc
+$stop = MaskNot $more
+BrIf $stop 1
+$wi = Add 2310 %k
+$o = RegionLoad i64x1 2 $wi
+$a = Add %base $o
+RegionStore i64x1 2 $wi $a
+%k = Add %k 1
+Br 0
+End
+End
+$wn = Add 2310 %argc
+RegionStore i64x1 2 $wn 0
+RegionStore i64x1 2 2302 0
+$c2302 = Add 2302 0
+$cloexec = Add 524288 0
+$pp = FfiBuf i64x1 a=2 b=ptr_mut c=$c2302 d=$one
+$pr = FfiCall i64x1 a=8 b=$pp c=$cloexec d=none
+$pbad = CmpLt $pr 0
+If $pbad
+  RegionStore i64x1 2 2300 24
+  Return 0
+End
+$fds = RegionLoad i64x1 2 2302
+%rfd = BitAnd $fds 4294967295
+%wfd = ShrU $fds 32
+%pid = FfiCall i64x1 a=0 b=none c=none d=none
+$child = CmpEq %pid 0
+If $child
+  _ = Call rl::pr_child(%wfd)
+End
+_ = Call rl::f_close(%wfd)
+$rf = Add %rfd 0
+$fbad = CmpLt %pid 0
+If $fbad
+  _ = Call rl::f_close(%rfd)
+  RegionStore i64x1 2 2300 11
+  Return 0
+End
+$hp = RegionLoad i64x1 2 2
+$top = Add $hp 8
+$over = CmpLt HEAP_CAP $top
+If $over
+  _ = Call rl::to_fd(2)
+  _ = Call rl::puts_const(K_LIMIT.off, K_LIMIT.len)
+  _ = Call rl::flush()
+  SysExit 2
+End
+$zb = Cast u8x1 0
+RegionStore u8x1 0 $hp $zb
+$h1 = Add $hp 1
+$h2 = Add $hp 2
+$h3 = Add $hp 3
+RegionStore u8x1 0 $h1 $zb
+RegionStore u8x1 0 $h2 $zb
+RegionStore u8x1 0 $h3 $zb
+%got = 0
+Block
+Loop
+$left = Sub 4 %got
+$full = CmpLt $left 1
+BrIf $full 1
+$pos = Add $hp %got
+$rb = FfiBuf i64x1 a=0 b=ptr_mut c=$pos d=$left
+%r = FfiCall i64x1 a=19 b=$rf c=$rb d=$left
+$eof = CmpLt %r 1
+BrIf $eof 1
+%got = Add %got %r
+Br 0
+End
+End
+_ = Call rl::f_close(%rfd)
+$cpid = Add %pid 0
+$c2303 = Add 2303 0
+%tries = 0
+Block
+Loop
+RegionStore i64x1 2 2303 0
+$wp = FfiBuf i64x1 a=2 b=ptr_mut c=$c2303 d=$one
+$wr = FfiCall i64x1 a=7 b=$cpid c=$wp d=$z
+$wok = CmpLt -1 $wr
+BrIf $wok 1
+%tries = Add %tries 1
+$give = CmpLt 1000 %tries
+BrIf $give 1
+Br 0
+End
+End
+$wst = RegionLoad i64x1 2 2303
+%st = BitAnd $wst 65535
+$failed = CmpEq %got 4
+If $failed
+  $e0 = RegionLoad u8x1 0 $hp
+  $e1 = RegionLoad u8x1 0 $h1
+  $e2 = RegionLoad u8x1 0 $h2
+  $e0i = Cast $e0
+  $e1i = Cast $e1
+  $e2i = Cast $e2
+  $s1 = Mul $e1i 256
+  $s2 = Mul $e2i 65536
+  $ea = Add $e0i $s1
+  $eb = Add $ea $s2
+  RegionStore i64x1 2 2300 $eb
+  Return 0
+End
+$sigbits = BitAnd %st 127
+$exited = CmpEq $sigbits 0
+If $exited
+  $hi8 = ShrU %st 8
+  $code = BitAnd $hi8 255
+  RegionStore i64x1 2 2222 $code
+End
+$killed = MaskNot $exited
+If $killed
+  RegionStore i64x1 2 2222 -3
+End
+End 0
+
+# pr_exec(): run the argument list and collect the status and output (see the top)
+Func rl::pr_exec
+RegionStore i64x1 2 2222 -1
+RegionStore i64x1 2 2300 2
+$failed = RegionLoad i64x1 2 2235
+$ok = CmpEq $failed 0
+If $ok
+  _ = Call rl::pr_run()
+End
+RegionStore i64x1 2 2375 0
+_ = Call rl::rd_text(111)
+$ro = RegionLoad i64x1 2 2374
+$rn = RegionLoad i64x1 2 2375
+RegionStore i64x1 2 2376 $ro
+RegionStore i64x1 2 2377 $rn
+$oo = RegionLoad i64x1 2 120
+$ol = RegionLoad i64x1 2 121
+RegionStore i64x1 2 2223 $oo
+RegionStore i64x1 2 2224 $ol
+_ = Call rl::rd_text(101)
+$eo = RegionLoad i64x1 2 120
+$el = RegionLoad i64x1 2 121
+RegionStore i64x1 2 2225 $eo
+RegionStore i64x1 2 2226 $el
+$osz = Call rl::t_size(111)
+RegionStore i64x1 2 2370 $osz
+_ = Call rl::t_remove()
+End 0
+
+# app_strerror(e): append strerror(e) to the heap (the text Rust's io::Error prints)
+Func rl::app_strerror
+local %e = 0
+$ev = Add %e 0
+$sp = FfiCall i64x1 a=12 b=$ev c=none d=none
+$n = FfiCall i64x1 a=13 b=$sp c=none d=none
+$hp = RegionLoad i64x1 2 2
+$top = Add $hp $n
+$over = CmpLt HEAP_CAP $top
+If $over
+  _ = Call rl::to_fd(2)
+  _ = Call rl::puts_const(K_LIMIT.off, K_LIMIT.len)
+  _ = Call rl::flush()
+  SysExit 2
+End
+$d = FfiBuf i64x1 a=0 b=ptr_mut c=$hp d=$n
+$r = FfiCall i64x1 a=14 b=$d c=$sp d=$n
+RegionStore i64x1 2 2 $top
+End 0
+
+# pr_spawn_err(): append "failed to spawn 'PROG': <strerror> (os error N)" for a run with status
+# -1 (errno in word 2300); returns its offset (the length is the heap end minus it)
+Func rl::pr_spawn_err
+$s = Call rl::app_const(K_SPAWN_A.off, K_SPAWN_A.len)
+$ko = RegionLoad i64x1 2 2230
+$kl = RegionLoad i64x1 2 2231
+_ = Call rl::app_const($ko, $kl)
+_ = Call rl::app_const(K_SPAWN_B.off, K_SPAWN_B.len)
+$e = RegionLoad i64x1 2 2300
+_ = Call rl::app_strerror($e)
+_ = Call rl::app_const(K_SPAWN_C.off, K_SPAWN_C.len)
+_ = Call rl::app_dec($e)
+_ = Call rl::app_byte(41)
+$rv = Add $s 0
+End $rv
+
+# pr_exit_err(koff, klen): append "<constant> exited with status <code>: <detail>" for a run that did
+# not succeed (detail: trimmed stderr, or trimmed stdout when stderr is blank); returns its offset
+Func rl::pr_exit_err
+local %ko = 0
+local %kl = 1
+local %do = 2
+local %dl = 3
+$s = Call rl::app_const(%ko, %kl)
+_ = Call rl::app_const(K_EXITED.off, K_EXITED.len)
+$st = RegionLoad i64x1 2 2222
+$sig = CmpEq $st -3
+If $sig
+  _ = Call rl::app_const(K_SIGNAL.off, K_SIGNAL.len)
+End
+$nsig = MaskNot $sig
+If $nsig
+  _ = Call rl::app_dec($st)
+End
+_ = Call rl::app_byte(58)
+_ = Call rl::app_byte(32)
+$eo = RegionLoad i64x1 2 2225
+$el = RegionLoad i64x1 2 2226
+_ = Call rl::trim($eo, $el)
+%do = RegionLoad i64x1 2 120
+%dl = RegionLoad i64x1 2 121
+$blank = CmpEq %dl 0
+If $blank
+  $oo = RegionLoad i64x1 2 2223
+  $ol = RegionLoad i64x1 2 2224
+  _ = Call rl::trim($oo, $ol)
+  %do = RegionLoad i64x1 2 120
+  %dl = RegionLoad i64x1 2 121
+End
+_ = Call rl::app_heap(%do, %dl)
+$rv = Add $s 0
+End $rv
+
+# t_size(name): the size of T/<name byte> (stat(2)), or -1 when it is not there
+Func rl::t_size
+local %name = 0
+$pl = Call rl::p_file(%name)
+$z = Add PATHO 0
+$fl = Add 0 0
+$dir = Add -100 0
+$out = Add 2240 0
+RegionStore i64x1 2 2240 -1
+node $ca = CallArg i64x1 a=$z b=$pl c=$fl
+node $sp = SysStat i64x1 a=$dir b=3 c=2 d=$out
+$ok = CmpEq $sp 0
+$sz = RegionLoad i64x1 2 2240
+If $ok
+  Return $sz
+End
+$m1 = Sub 0 1
+End $m1
+
+# pr_prog_h(off, len): start the argument list with the program heap[off, off+len)
+Func rl::pr_prog_h
+local %off = 0
+local %len = 1
+RegionStore i64x1 2 2230 K_RUL.off
+RegionStore i64x1 2 2231 K_RUL.len
+RegionStore i64x1 2 2373 %len
+_ = Call rl::c_reset()
+RegionStore i64x1 2 2309 0
+_ = Call rl::a_start()
+_ = Call rl::c_heap(%off, %len)
+_ = Call rl::c_byte(0)
+End 0

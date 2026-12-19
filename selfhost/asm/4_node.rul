@@ -23,7 +23,7 @@ $e = Call as::te(%0)
 $p = Call as::find_ch($s, $e, 61)
 End $p
 
-# trim_s(s, e) / trim_e(s, e): bounds of [s, e) without surrounding whitespace
+# trim_s(s, e) / trim_e(s, e): bounds of [s, e) without surrounding char::is_whitespace (str::trim)
 Func as::trim_s  # (2)
 $p = Call as::skipws(%0, %1)
 End $p
@@ -36,12 +36,10 @@ Loop
 $done = CmpLt %0 %e
 $stop = MaskNot $done
 BrIf $stop 1
-$i = Sub %e 1
-$c = Call as::src($i)
-$w = Call as::isws($c)
+$w = Call as::wsb(%0, %e)
 $no = CmpEq $w 0
 BrIf $no 1
-%e = Sub %e 1
+%e = Sub %e $w
 Br 0
 End
 End
@@ -70,17 +68,26 @@ $x = Call as::cx(%0, %1)
 $ok2 = RegionLoad i64x1 2 G_OK
 $miss = CmpEq $ok2 0
 If $miss
-  _ = Call as::fail_tok(K_E_CONST.off, K_E_CONST.len, %0, %1)
+  _ = Call as::cx_fail(%0, %1)
 End
 End $x
 
-# u8v(s, e): Rust `parse::<u8>` or fail
-Func as::u8v  # (2)
+# u8v(s, e, k): Rust `parse::<u8>` or fail; k names the value in the message (0 fg=, 1 proof=,
+# 2 fg= of a default directive)
+Func as::u8v  # (3)
 $v = Call as::pu8(%0, %1)
 $ok = RegionLoad i64x1 2 G_OK
 $miss = CmpEq $ok 0
 If $miss
-  _ = Call as::fail_tok(K_E_ATTR.off, K_E_ATTR.len, %0, %1)
+  $k0 = CmpEq %2 0
+  If $k0
+    _ = Call as::fq(@"invalid fusion_group '", %0, %1)
+  End
+  $k1 = CmpEq %2 1
+  If $k1
+    _ = Call as::fq(@"invalid proof_idx '", %0, %1)
+  End
+  _ = Call as::fq(@"invalid default fusion_group '", %0, %1)
 End
 End $v
 
@@ -90,7 +97,7 @@ $v = Call as::get(NS_POL, %0, %1)
 $ok = RegionLoad i64x1 2 G_OK
 $miss = CmpEq $ok 0
 If $miss
-  _ = Call as::fail_tok(K_E_POL.off, K_E_POL.len, %0, %1)
+  _ = Call as::fq(@"unknown execution policy '", %0, %1)
 End
 End $v
 
@@ -120,7 +127,7 @@ If $isc
 End
 $none = CmpEq %mode 0
 If $none
-  _ = Call as::fail_tok(K_E_TOK.off, K_E_TOK.len, %0, %1)
+  _ = Call as::fq(@"unknown token op '", %0, %1)
 End
 $l = Sub %1 1
 $lc = Call as::src($l)
@@ -129,22 +136,29 @@ $open = MaskNot $close
 $under = CmpLt $l %b
 $bad = MaskOr $open $under
 If $bad
-  _ = Call as::fail_tok(K_E_TOK.off, K_E_TOK.len, %0, %1)
+  _ = Call as::fq(@"unknown token op '", %0, %1)
 End
 %c = Call as::find_ch(%b, $l, 44)
 $nocomma = CmpLt %c 0
 If $nocomma
-  _ = Call as::fail_tok(K_E_TOK.off, K_E_TOK.len, %0, %1)
+  $rd = CmpEq %mode 1
+  If $rd
+    _ = Call as::fq(@"invalid read token '", %0, %1)
+  End
+  _ = Call as::fq(@"invalid consume token '", %0, %1)
 End
 %a = Call as::pu16(%b, %c)
 $ok1 = RegionLoad i64x1 2 G_OK
+$bad1 = CmpEq $ok1 0
+If $bad1
+  _ = Call as::fq(@"invalid arena_id in '", %0, %1)
+End
 $c1 = Add %c 1
 $v = Call as::pu16($c1, $l)
 $ok2 = RegionLoad i64x1 2 G_OK
-$both = BitAnd $ok1 $ok2
-$fail = CmpEq $both 0
-If $fail
-  _ = Call as::fail_tok(K_E_TOK.off, K_E_TOK.len, %0, %1)
+$bad2 = CmpEq $ok2 0
+If $bad2
+  _ = Call as::fq(@"invalid version in '", %0, %1)
 End
 $m = Shl %mode 30
 $am = BitAnd %a 0x3FFF
@@ -387,12 +401,12 @@ Else
   $kok = RegionLoad i64x1 2 G_OK
   $unk = CmpEq $kok 0
   If $unk
-    _ = Call as::fail_tok(K_E_ATTR.off, K_E_ATTR.len, %s, %e)
+    _ = Call as::fq(@"unknown node attribute '", %s, %p)
   End
   $vs = Add %p 1
   $isfg = CmpEq %k K_FG
   If $isfg
-    %fg = Call as::u8v($vs, %e)
+    %fg = Call as::u8v($vs, %e, 0)
   End
   $ispol = CmpEq %k K_POL
   If $ispol
@@ -400,7 +414,7 @@ Else
   End
   $ispr = CmpEq %k K_PROOF
   If $ispr
-    %proof = Call as::u8v($vs, %e)
+    %proof = Call as::u8v($vs, %e, 1)
   End
   $istok = CmpEq %k K_TOK
   If $istok
@@ -438,7 +452,16 @@ $anyp = CmpLt 0 %npos
 If $anyp
   $kd = CmpEq %keyed 1
   If $kd
-    _ = Call as::fail(K_E_MIX.off, K_E_MIX.len)
+    $one = CmpEq %npos 1
+    $nol = MaskNot $hasl
+    $bl = MaskAnd $one $nol
+    If $bl
+      $tb = RegionLoad i64x1 2 G_POSL
+      $sb = Call as::ts($tb)
+      $eb = Call as::te($tb)
+      _ = Call as::fq(@"unknown type lane '", $sb, $eb)
+    End
+    _ = Call as::fail(@"cannot mix positional operands with keyed operand attributes")
   End
   _ = Call as::map_pos(%2, %npos, %info)
   $ci2 = CmpEq %2 OP_CONSTI64
@@ -465,7 +488,10 @@ $ci3 = MaskOr $cf $ci4
 If $ci3
   $noc = CmpEq %hasc 0
   If $noc
-    _ = Call as::fail(K_E_NOCONST.off, K_E_NOCONST.len)
+    If $cf
+      _ = Call as::fail(@"ConstF64 requires const=<f64>")
+    End
+    _ = Call as::fail(@"ConstI64 requires const_i64=<i64>")
   End
   $dt = CmpLt %tok 0
   If $dt
@@ -522,7 +548,10 @@ $ci = MaskOr $cf $ci0
 If $ci
   $many = CmpLt 1 %1
   If $many
-    _ = Call as::fail(K_E_MANYPOS.off, K_E_MANYPOS.len)
+    If $cf
+      _ = Call as::fail(@"ConstF64 expects a single f64 literal operand")
+    End
+    _ = Call as::fail(@"ConstI64 expects a single i64 literal or const operand")
   End
   Return 0
 End
@@ -530,13 +559,22 @@ $cind = CmpEq %0 OP_CALLIND
 If $cind
   $many2 = CmpLt 4 %1
   If $many2
-    _ = Call as::fail(K_E_MANYPOS.off, K_E_MANYPOS.len)
+    _ = Call as::mbeg()
+    _ = Call as::mstr(@"CallIndirect accepts at most 4 positional operands, got ")
+    _ = Call as::mdec(%1)
+    _ = Call as::mend()
   End
 Else
   $mx = BitAnd %2 15
   $many3 = CmpLt $mx %1
   If $many3
-    _ = Call as::fail(K_E_MANYPOS.off, K_E_MANYPOS.len)
+    _ = Call as::mbeg()
+    _ = Call as::mop(%0)
+    _ = Call as::mstr(@" accepts at most ")
+    _ = Call as::mdec($mx)
+    _ = Call as::mstr(@" positional operand(s), got ")
+    _ = Call as::mdec(%1)
+    _ = Call as::mend()
   End
 End
 %i = 0
@@ -597,6 +635,7 @@ local %a2 = 22
 local %a3 = 23
 local %x0 = 24
 local %x1 = 25
+local %ts = 26
 %lane = BitAnd %3 255
 %t = ShrU %3 8
 _ = Call as::clear_cattr()
@@ -682,11 +721,9 @@ End
 End
 $unc = CmpLt %cp 0
 If $unc
-  _ = Call as::fail(K_E_PAREN.off, K_E_PAREN.len)
+  _ = Call as::fq(@"unclosed '(' in call argument list '", %s, %le)
 End
-%fid = Call as::rfid(%s, %open)
-$as = Add %open 1
-%n = Call as::split_args($as, %cp)
+%ts = %s
 # tail attributes
 $ts = Add %cp 1
 _ = Call as::tokenize($ts, %le)
@@ -701,7 +738,11 @@ BrIf $end3 1
 %p = Call as::find_ch(%s, %e, 61)
 $noeq2 = CmpLt %p 0
 If $noeq2
-  _ = Call as::fail_tok(K_E_TRAIL.off, K_E_TRAIL.len, %s, %e)
+  _ = Call as::mbeg()
+  _ = Call as::mstr(@"unexpected trailing token '")
+  _ = Call as::msrc(%s, %e)
+  _ = Call as::mstr(@"' after call argument list")
+  _ = Call as::mend()
 End
 %k = Call as::get(NS_KEY, %s, %p)
 $kok2 = RegionLoad i64x1 2 G_OK
@@ -709,12 +750,23 @@ $unk2 = CmpEq $kok2 0
 $big2 = CmpLt K_TOK %k
 $other2 = MaskOr $unk2 $big2
 If $other2
-  _ = Call as::fail_tok(K_E_ATTR.off, K_E_ATTR.len, %s, %e)
+  _ = Call as::fq(@"unknown node attribute '", %s, %p)
 End
 _ = Call as::set_attr(%k, %p, %e)
 %t = Add %t 1
 Br 0
 End
+End
+%fid = Call as::rfid(%ts, %open)
+$as = Add %open 1
+%n = Call as::split_args($as, %cp)
+$over = CmpLt 4 %n
+If $over
+  _ = Call as::mbeg()
+  _ = Call as::mop(%2)
+  _ = Call as::mstr(@" supports at most 4 arguments, got ")
+  _ = Call as::mdec(%n)
+  _ = Call as::mend()
 End
 # resolve the arguments left to right
 %i = 0
@@ -791,7 +843,7 @@ Func as::set_attr  # (3)
 $vs = Add %1 1
 $isfg = CmpEq %0 K_FG
 If $isfg
-  $v = Call as::u8v($vs, %2)
+  $v = Call as::u8v($vs, %2, 0)
   RegionStore i64x1 2 G_CATTR $v
 End
 $ispol = CmpEq %0 K_POL
@@ -801,7 +853,7 @@ If $ispol
 End
 $ispr = CmpEq %0 K_PROOF
 If $ispr
-  $v3 = Call as::u8v($vs, %2)
+  $v3 = Call as::u8v($vs, %2, 1)
   RegionStore i64x1 2 G_CATTR2 $v3
 End
 $istok = CmpEq %0 K_TOK
@@ -820,6 +872,8 @@ local %i = 4
 local %d = 5
 local %st = 6
 local %n = 7
+RegionStore i64x1 2 G_CSA %0
+RegionStore i64x1 2 G_CSB %1
 %s = Call as::trim_s(%0, %1)
 %e = Call as::trim_e(%s, %1)
 $empty = CmpEq %s %e
@@ -850,28 +904,40 @@ $cm = CmpEq $c 44
 $top = CmpEq %d 0
 $split = MaskAnd $cm $top
 If $split
-  %n = Call as::add_arg(%n, %st, %i)
+  %n = Call as::add_arg(%n, %st, %i, 0)
   %st = Add %i 1
 End
 %i = Add %i 1
 Br 0
 End
 End
-%n = Call as::add_arg(%n, %st, %e)
+%n = Call as::add_arg(%n, %st, %e, 1)
 End %n
 
-# add_arg(n, s, e): store trimmed argument `n`; returns n + 1
-Func as::add_arg  # (3)
-$big_n = CmpLt %0 4
-$big = MaskNot $big_n
-If $big
-  _ = Call as::fail(K_E_ARGS.off, K_E_ARGS.len)
-End
+# add_arg(n, s, e, last): store trimmed argument `n` (the first 4 only); returns n + 1. An
+# empty argument fails with the text of split_top_level_csv (`last`: after the last comma)
+Func as::add_arg  # (4)
 $s = Call as::trim_s(%1, %2)
 $e = Call as::trim_e($s, %2)
 $empty = CmpEq $s $e
 If $empty
-  _ = Call as::fail(K_E_ARGS.off, K_E_ARGS.len)
+  _ = Call as::mbeg()
+  $l = CmpEq %3 1
+  If $l
+    _ = Call as::mstr(@"trailing comma in call argument list '(")
+  Else
+    _ = Call as::mstr(@"empty argument in call argument list '(")
+  End
+  $ca = RegionLoad i64x1 2 G_CSA
+  $cb = RegionLoad i64x1 2 G_CSB
+  _ = Call as::msrc($ca, $cb)
+  _ = Call as::mstr(@")'")
+  _ = Call as::mend()
+End
+$big = CmpLt 3 %0
+If $big
+  $n1 = Add %0 1
+  Return $n1
 End
 $ix = Shl %0 1
 $is = Add G_ARGS $ix

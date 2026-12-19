@@ -1,0 +1,516 @@
+# ---------------------------------------------------------------- command lines for system()
+
+# c_reset(): empty the command buffer (region 4)
+Func rl::c_reset  # (0)
+RegionStore i64x1 2 G_CMDL 0
+End 0
+
+# c_byte(b): append byte `b` to the command buffer
+Func rl::c_byte  # (1)
+$n = RegionLoad i64x1 2 G_CMDL
+$full = CmpLt CMD_CAP $n
+$full2 = CmpEq CMD_CAP $n
+$f = MaskOr $full $full2
+If $f
+  Return 0
+End
+$b = Cast u8x1 %0
+RegionStore u8x1 4 $n $b
+$n1 = Add $n 1
+RegionStore i64x1 2 G_CMDL $n1
+End 0
+
+# c_const(off, len): append constant data bytes
+Func rl::c_const  # (2)
+local %i = 2
+Block
+Loop
+$go = CmpLt %i %1
+$st = MaskNot $go
+BrIf $st 1
+$ix = Add %0 %i
+$c = ConstDataLoad u8x1 0 $ix
+$ci = Cast $c
+_ = Call rl::c_byte($ci)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# c_qbyte(b): append byte `b` inside a single-quoted shell word (' becomes '\'')
+Func rl::c_qbyte  # (1)
+$q = CmpEq %0 39
+If $q
+  _ = Call rl::c_byte(39)
+  _ = Call rl::c_byte(92)
+  _ = Call rl::c_byte(39)
+End
+_ = Call rl::c_byte(%0)
+End 0
+
+# c_qr(slot, off, len): append region bytes inside a single-quoted shell word
+Func rl::c_qr  # (3)
+local %i = 3
+Block
+Loop
+$go = CmpLt %i %2
+$st = MaskNot $go
+BrIf $st 1
+$ix = Add %1 %i
+$c = Call rl::rb(%0, $ix)
+_ = Call rl::c_qbyte($c)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# c_qc(off, len): append constant bytes inside a single-quoted shell word
+Func rl::c_qc  # (2)
+local %i = 2
+Block
+Loop
+$go = CmpLt %i %1
+$st = MaskNot $go
+BrIf $st 1
+$ix = Add %0 %i
+$c = ConstDataLoad u8x1 0 $ix
+$ci = Cast $c
+_ = Call rl::c_qbyte($ci)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# c_arg(i): append argument `i` as one quoted shell word
+Func rl::c_arg  # (1)
+_ = Call rl::c_byte(32)
+_ = Call rl::c_byte(39)
+$o = Call rl::aoff(%0)
+$l = Call rl::alen(%0)
+_ = Call rl::c_qr(0, $o, $l)
+_ = Call rl::c_byte(39)
+End 0
+
+# c_tool(off, len): append ` '<driver dir>/<name>'`
+Func rl::c_tool  # (2)
+_ = Call rl::c_byte(32)
+_ = Call rl::c_byte(39)
+$tl = RegionLoad i64x1 2 G_TDL
+_ = Call rl::c_qr(7, 0, $tl)
+_ = Call rl::c_byte(47)
+_ = Call rl::c_qc(%0, %1)
+_ = Call rl::c_byte(39)
+End 0
+
+# c_tmp(off, len): append ` '<scratch dir>/<name>'`
+Func rl::c_tmp  # (2)
+_ = Call rl::tmp()
+_ = Call rl::c_byte(32)
+_ = Call rl::c_byte(39)
+$ml = RegionLoad i64x1 2 G_TML
+_ = Call rl::c_qr(8, 0, $ml)
+_ = Call rl::c_byte(47)
+_ = Call rl::c_qc(%0, %1)
+_ = Call rl::c_byte(39)
+End 0
+
+# c_run(): run the command buffer with system(); returns the exit code (128 + signal when killed,
+# and G_SIG = 1)
+Func rl::c_run  # (0)
+_ = Call rl::flush()
+_ = Call rl::c_byte(0)
+$n = RegionLoad i64x1 2 G_CMDL
+_ = RegionLease u8x1 4
+$z = Add 0 0
+$p = FfiBuf i64x1 a=4 b=ptr_nul c=$z d=$n
+$st = FfiCall i64x1 a=0 b=$p c=none d=none
+_ = RegionEndLease u8x1 4
+$sig = BitAnd $st 127
+$killed = CmpLt 0 $sig
+$ki = Cast i64x1 $killed
+RegionStore i64x1 2 G_SIG $ki
+If $killed
+  $k = Add $sig 128
+  Return $k
+End
+$h = ShrU $st 8
+$code = BitAnd $h 255
+End $code
+
+# ---------------------------------------------------------------- the driver's directory and scratch files
+
+# init_dir(): region 7 = the directory of the driver executable (readlink /proc/self/exe)
+Func rl::init_dir  # (0)
+local %i = 0
+local %last = 1
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"/proc/self/exe")
+_ = Call rl::c_byte(0)
+$n = RegionLoad i64x1 2 G_CMDL
+_ = RegionLease u8x1 4
+$z = Add 0 0
+$cap = Add PATH_CAP 0
+$p = FfiBuf i64x1 a=4 b=ptr_nul c=$z d=$n
+$q = FfiBuf i64x1 a=7 b=ptr_mut c=$z d=$cap
+$r = FfiCall i64x1 a=1 b=$p c=$q d=$cap
+_ = RegionEndLease u8x1 4
+%last = Add 0 0
+$ok = CmpLt 0 $r
+If $ok
+  Block
+  Loop
+  $go = CmpLt %i $r
+  $st = MaskNot $go
+  BrIf $st 1
+  $b = RegionLoad u8x1 7 %i
+  $bi = Cast $b
+  $sl = CmpEq $bi 47
+  If $sl
+    %last = Add %i 0
+  End
+  %i = Add %i 1
+  Br 0
+  End
+  End
+End
+RegionStore i64x1 2 G_TDL %last
+End 0
+
+# tmp(): create the scratch directory /tmp/rul-<pid> (once)
+Func rl::tmp  # (0)
+local %i = 0
+local %pid = 1
+local %d = 2
+$done = RegionLoad i64x1 2 G_TMPOK
+$y = CmpEq $done 1
+If $y
+  Return 0
+End
+RegionStore i64x1 2 G_TMPOK 1
+%pid = FfiCall i64x1 a=2 b=none c=none d=none
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"/tmp/rul-")
+# the pid in decimal, most significant digit first
+%d = Add 1 0
+Block
+Loop
+$q = Div %pid %d
+$big = CmpLt 9 $q
+$st = MaskNot $big
+BrIf $st 1
+%d = Mul %d 10
+Br 0
+End
+End
+Block
+Loop
+$go = CmpLt 0 %d
+$st2 = MaskNot $go
+BrIf $st2 1
+$q2 = Div %pid %d
+$dig = BitAnd $q2 0
+$m = Div %pid %d
+$t = Mul $m %d
+%pid = Sub %pid $t
+$c = Add $m 48
+_ = Call rl::c_byte($c)
+%d = Div %d 10
+Br 0
+End
+End
+# copy the name into region 8, then mkdir it
+$n = RegionLoad i64x1 2 G_CMDL
+Block
+Loop
+$go3 = CmpLt %i $n
+$st3 = MaskNot $go3
+BrIf $st3 1
+$b = RegionLoad u8x1 4 %i
+RegionStore u8x1 8 %i $b
+%i = Add %i 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_TML $n
+_ = Call rl::c_byte(0)
+$n2 = RegionLoad i64x1 2 G_CMDL
+_ = RegionLease u8x1 4
+$z = Add 0 0
+$p = FfiBuf i64x1 a=4 b=ptr_nul c=$z d=$n2
+$mode = Add 448 0
+$r = FfiCall i64x1 a=3 b=$p c=$mode d=none
+_ = RegionEndLease u8x1 4
+End 0
+
+# done(code): flush, remove the scratch directory, exit with `code`
+Func rl::done  # (1)
+_ = Call rl::flush()
+$t = RegionLoad i64x1 2 G_TMPOK
+$y = CmpEq $t 1
+If $y
+  _ = Call rl::c_reset()
+  _ = Call rl::c_const(@"rm -rf")
+  $ml = RegionLoad i64x1 2 G_TML
+  _ = Call rl::c_byte(32)
+  _ = Call rl::c_byte(39)
+  _ = Call rl::c_qr(8, 0, $ml)
+  _ = Call rl::c_byte(39)
+  _ = Call rl::c_run()
+End
+# SysExit keeps 0..63; a larger status (a native program's, passed on by `rul run`) goes to _exit
+$big = CmpLt 63 %0
+If $big
+  $code = Add %0 0
+  $x = FfiCall i64x1 a=4 b=$code c=none d=none
+End
+SysExit %0
+End 0
+
+# ---------------------------------------------------------------- files
+
+# p_reset(): empty the path buffer (region 6)
+Func rl::p_reset  # (0)
+RegionStore i64x1 2 G_PATHL 0
+End 0
+
+# p_byte(b): append a byte to the path buffer
+Func rl::p_byte  # (1)
+$n = RegionLoad i64x1 2 G_PATHL
+$room = CmpLt $n PATH_CAP
+If $room
+  $b = Cast u8x1 %0
+  RegionStore u8x1 6 $n $b
+  $n1 = Add $n 1
+  RegionStore i64x1 2 G_PATHL $n1
+End
+End 0
+
+# p_r(slot, off, len) / p_c(off, len) / p_arg(i): append region bytes, constant bytes, an argument
+Func rl::p_r  # (3)
+local %i = 3
+Block
+Loop
+$go = CmpLt %i %2
+$st = MaskNot $go
+BrIf $st 1
+$ix = Add %1 %i
+$c = Call rl::rb(%0, $ix)
+_ = Call rl::p_byte($c)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+Func rl::p_c  # (2)
+local %i = 2
+Block
+Loop
+$go = CmpLt %i %1
+$st = MaskNot $go
+BrIf $st 1
+$ix = Add %0 %i
+$c = ConstDataLoad u8x1 0 $ix
+$ci = Cast $c
+_ = Call rl::p_byte($ci)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+Func rl::p_arg  # (1)
+$o = Call rl::aoff(%0)
+$l = Call rl::alen(%0)
+_ = Call rl::p_r(0, $o, $l)
+End 0
+
+# p_tmp(off, len): path = <scratch dir>/<name>
+Func rl::p_tmp  # (2)
+_ = Call rl::tmp()
+_ = Call rl::p_reset()
+$ml = RegionLoad i64x1 2 G_TML
+_ = Call rl::p_r(8, 0, $ml)
+_ = Call rl::p_byte(47)
+_ = Call rl::p_c(%0, %1)
+End 0
+
+# open_path(flags, mode): SysOpenAt of the path buffer; the descriptor or -errno
+Func rl::open_path  # (2)
+$z = Add 0 0
+$l = RegionLoad i64x1 2 G_PATHL
+$f = Add %0 0
+$m = Add %1 0
+$dir = Add AT_FDCWD 0
+node $ca = CallArg i64x1 a=$z b=$l c=$f d=$m
+node $fd = SysOpenAt i64x1 a=$dir b=6
+End $fd
+
+# read_path(): read the whole file named by the path buffer into region 5; its length or -errno
+Func rl::read_path  # (0)
+local %n = 0
+local %r = 1
+$fd = Call rl::open_path(0, 0)
+$bad = CmpLt $fd 0
+If $bad
+  Return $fd
+End
+Block
+Loop
+$have = RegionLen 5
+$want = Add %n 65536
+$short = CmpLt $have $want
+If $short
+  $full = CmpLt FILE_CAP $want
+  If $full
+    BrIf $full 3
+  End
+  $g = Sub $want $have
+  _ = RegionGrow 5 $g
+End
+%r = SysRead $fd 5 %n 65536
+$eof = CmpLt %r 1
+BrIf $eof 1
+%n = Add %n %r
+Br 0
+End
+End
+_ = SysClose $fd
+RegionStore i64x1 2 G_FILEL %n
+$neg = CmpLt %r 0
+If $neg
+  Return %r
+End
+End %n
+
+# write_path(): write region 9 [0, G_WL) to the file named by the path buffer (created or
+# truncated, mode 0644); 0 or -errno
+Func rl::write_path  # (0)
+$fd = Call rl::open_path(577, 420)
+$bad = CmpLt $fd 0
+If $bad
+  Return $fd
+End
+$n = RegionLoad i64x1 2 G_WL
+_ = SysWrite $fd 9 0 $n
+_ = SysClose $fd
+End 0
+
+# w_byte(b) / w_c(off, len): append to the write buffer (region 9)
+Func rl::w_byte  # (1)
+$n = RegionLoad i64x1 2 G_WL
+$have = RegionLen 9
+$short = CmpLt $have $n
+$eq = CmpEq $have $n
+$need = MaskOr $short $eq
+If $need
+  _ = RegionGrow 9 4096
+End
+$b = Cast u8x1 %0
+RegionStore u8x1 9 $n $b
+$n1 = Add $n 1
+RegionStore i64x1 2 G_WL $n1
+End 0
+
+Func rl::w_c  # (2)
+local %i = 2
+Block
+Loop
+$go = CmpLt %i %1
+$st = MaskNot $go
+BrIf $st 1
+$ix = Add %0 %i
+$c = ConstDataLoad u8x1 0 $ix
+$ci = Cast $c
+_ = Call rl::w_byte($ci)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# put_errno(e): append the io::Error text of errno `e`, like `No such file or directory (os error 2)`
+Func rl::put_errno  # (1)
+local %k = 1
+$e2 = CmpEq %0 2
+If $e2
+  _ = Call rl::puts(@"No such file or directory")
+  %k = Add 1 0
+End
+$e13 = CmpEq %0 13
+If $e13
+  _ = Call rl::puts(@"Permission denied")
+  %k = Add 1 0
+End
+$e17 = CmpEq %0 17
+If $e17
+  _ = Call rl::puts(@"File exists")
+  %k = Add 1 0
+End
+$e20 = CmpEq %0 20
+If $e20
+  _ = Call rl::puts(@"Not a directory")
+  %k = Add 1 0
+End
+$e21 = CmpEq %0 21
+If $e21
+  _ = Call rl::puts(@"Is a directory")
+  %k = Add 1 0
+End
+$e36 = CmpEq %0 36
+If $e36
+  _ = Call rl::puts(@"File name too long")
+  %k = Add 1 0
+End
+$e40 = CmpEq %0 40
+If $e40
+  _ = Call rl::puts(@"Too many levels of symbolic links")
+  %k = Add 1 0
+End
+$e7 = CmpEq %0 7
+If $e7
+  _ = Call rl::puts(@"Argument list too long")
+  %k = Add 1 0
+End
+$e8 = CmpEq %0 8
+If $e8
+  _ = Call rl::puts(@"Exec format error")
+  %k = Add 1 0
+End
+$e12 = CmpEq %0 12
+If $e12
+  _ = Call rl::puts(@"Cannot allocate memory")
+  %k = Add 1 0
+End
+$e26 = CmpEq %0 26
+If $e26
+  _ = Call rl::puts(@"Text file busy")
+  %k = Add 1 0
+End
+$e28 = CmpEq %0 28
+If $e28
+  _ = Call rl::puts(@"No space left on device")
+  %k = Add 1 0
+End
+$e30 = CmpEq %0 30
+If $e30
+  _ = Call rl::puts(@"Read-only file system")
+  %k = Add 1 0
+End
+$none = CmpEq %k 0
+If $none
+  _ = Call rl::puts(@"Unknown error ")
+  _ = Call rl::dec(%0)
+End
+_ = Call rl::puts(@" (os error ")
+_ = Call rl::dec(%0)
+_ = Call rl::putc(41)
+End 0
+
+# now(): CLOCK_MONOTONIC in nanoseconds
+Func rl::now  # (0)
+$t = SysClockGettime 1
+End $t

@@ -1,0 +1,938 @@
+# ---------------------------------------------------------------- header and metadata lines
+
+# hexmin(v): v (u64 bits) in lowercase hex without leading zeros (`{:x}`)
+Func dc::hexmin  # (1)
+local %s = 1
+local %started = 2
+%s = 60
+Block
+Loop
+$neg = CmpLt %s 0
+BrIf $neg 1
+$d0 = ShrU %0 %s
+$d = BitAnd $d0 15
+$nz = CmpLt 0 $d
+$last = CmpEq %s 0
+$st = CmpEq %started 1
+$a = MaskOr $nz $last
+$show = MaskOr $a $st
+If $show
+  %started = 1
+  $hx = Add $d K_HEX.off
+  $hc = ConstDataLoad u8x1 0 $hx
+  $hci = Cast $hc
+  _ = Call dc::putc($hci)
+End
+%s = Sub %s 4
+Br 0
+End
+End
+End 0
+
+# arenas(): one `arena` line per arena descriptor
+Func dc::arenas  # (0)
+local %i = 0
+local %b = 1
+$ac = RegionLoad i64x1 2 G_AC
+Block
+Loop
+$more = CmpLt %i $ac
+$stop = MaskNot $more
+BrIf $stop 1
+$rel = Mul %i 16
+%b = Add $rel 64
+_ = Call dc::puts(@"arena ")
+$id = Call dc::b32(%b)
+_ = Call dc::dec($id)
+_ = Call dc::puts(@" len=")
+$co = Add %b 4
+$cnt = Call dc::b32($co)
+_ = Call dc::dec($cnt)
+_ = Call dc::puts(@" lane=")
+$lo = Add %b 8
+$lane = Call dc::b8($lo)
+_ = Call dc::name(K_LANEN.off, $lane, 8)
+_ = Call dc::puts(@" mut=")
+$mo = Add %b 9
+$mut = Call dc::b8($mo)
+$mz = CmpEq $mut 0
+If $mz
+  _ = Call dc::puts(@"false")
+Else
+  _ = Call dc::puts(@"true")
+End
+_ = Call dc::puts(@" align=")
+$ao = Add %b 10
+$al = Call dc::b16($ao)
+_ = Call dc::dec($al)
+_ = Call dc::puts(@" ver=")
+$vo = Add %b 12
+$ver = Call dc::b32($vo)
+_ = Call dc::dec($ver)
+_ = Call dc::putc(10)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# pfield(i, at): field of proof frame `i` (at: 0 rule, 2 target (u16), 4 lo, 8 hi, 12 witness (u32))
+Func dc::pfield  # (2)
+$poff = RegionLoad i64x1 2 G_POFF
+$rel = Mul %0 16
+$b = Add $poff $rel
+$o = Add $b %1
+$small = CmpLt %1 4
+If $small
+  $v16 = Call dc::b16($o)
+  Return $v16
+End
+$v32 = Call dc::b32($o)
+End $v32
+
+# contig(): 1 when the ConstDataSeg / BrTableSpec / CallTable proofs cover the constant data in
+# order with no gap (const_data_is_contiguous_partition)
+Func dc::contig  # (0)
+local %i = 0
+local %cur = 1
+local %next = 2
+$pc = RegionLoad i64x1 2 G_PC
+$cb = RegionLoad i64x1 2 G_CB
+Block
+Loop
+$more = CmpLt %i $pc
+$stop = MaskNot $more
+BrIf $stop 1
+$rule = Call dc::pfield(%i, 0)
+$lo = Call dc::pfield(%i, 4)
+$hi = Call dc::pfield(%i, 8)
+$wit = Call dc::pfield(%i, 12)
+$is9 = CmpEq $rule 9
+$is11 = CmpEq $rule 11
+$is12 = CmpEq $rule 12
+$tab = MaskOr $is11 $is12
+$any = MaskOr $is9 $tab
+If $any
+  $wnz = CmpLt 0 $wit
+  $wbad0 = MaskNot $is11
+  $wbad = MaskAnd $wnz $wbad0
+  If $wbad
+    Return 0
+  End
+  $off = CmpEq $lo %cur
+  $offbad = MaskNot $off
+  If $offbad
+    Return 0
+  End
+  %next = Add %cur $hi
+  If $tab
+    $c0 = CmpEq $hi 0
+    If $c0
+      Return 0
+    End
+    $by = Mul $hi 4
+    %next = Add %cur $by
+  End
+  $over = CmpLt $cb %next
+  If $over
+    Return 0
+  End
+  %cur = Add %next 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+$all = CmpEq %cur $cb
+$r = Cast i64x1 $all
+End $r
+
+# namech(c): 1 when c may be in a link symbol name ([A-Za-z0-9_.:/-])
+Func dc::namech  # (1)
+$d0 = CmpLt 47 %0
+$d1 = CmpLt %0 58
+$dig = MaskAnd $d0 $d1
+$u0 = CmpLt 64 %0
+$u1 = CmpLt %0 91
+$up = MaskAnd $u0 $u1
+$l0 = CmpLt 96 %0
+$l1 = CmpLt %0 123
+$lw = MaskAnd $l0 $l1
+$us = CmpEq %0 95
+$dt = CmpEq %0 46
+$co = CmpEq %0 58
+$sl = CmpEq %0 47
+$mi = CmpEq %0 45
+$a = MaskOr $dig $up
+$b = MaskOr $a $lw
+$c = MaskOr $b $us
+$d = MaskOr $c $dt
+$e = MaskOr $d $co
+$f = MaskOr $e $sl
+$g = MaskOr $f $mi
+$r = Cast i64x1 $g
+End $r
+
+# linkok(): 1 when the link metadata reads as a non-empty RLMK v1 table that writes back the same
+Func dc::linkok  # (0)
+local %o = 0
+local %i = 1
+local %j = 2
+local %e = 3
+$base = RegionLoad i64x1 2 G_LOFF
+$lb = RegionLoad i64x1 2 G_LB
+$short = CmpLt $lb 8
+If $short
+  Return 0
+End
+$mg = Call dc::b32($base)
+$mok = CmpEq $mg 1263357010
+$vo = Add $base 4
+$ver = Call dc::b16($vo)
+$vok = CmpEq $ver 1
+$co = Add $base 6
+$cnt = Call dc::b16($co)
+$c0 = CmpLt 0 $cnt
+$c1 = CmpLt $cnt 4097
+$hok0 = MaskAnd $mok $vok
+$hok1 = MaskAnd $hok0 $c0
+$hok = MaskAnd $hok1 $c1
+$hbad = MaskNot $hok
+If $hbad
+  Return 0
+End
+%o = 8
+Block
+Loop
+$emore = CmpLt %e $cnt
+$estop = MaskNot $emore
+BrIf $estop 1
+$fx = Add %o 6
+$fxbad = CmpLt $lb $fx
+If $fxbad
+  Return 0
+End
+$at = Add $base %o
+$dir = Call dc::b8($at)
+$ko = Add $at 1
+$kind = Call dc::b8($ko)
+$no = Add $at 4
+$nl = Call dc::b16($no)
+$dbad = CmpLt 1 $dir
+$kbad = CmpLt 2 $kind
+$n0 = CmpEq $nl 0
+$n1 = CmpLt 128 $nl
+$b1 = MaskOr $dbad $kbad
+$b2 = MaskOr $b1 $n0
+$b3 = MaskOr $b2 $n1
+If $b3
+  Return 0
+End
+$end = Add $fx $nl
+$ebad = CmpLt $lb $end
+If $ebad
+  Return 0
+End
+%j = 0
+Block
+Loop
+$jmore = CmpLt %j $nl
+$jstop = MaskNot $jmore
+BrIf $jstop 1
+$ca0 = Add $base $fx
+$ca = Add $ca0 %j
+$ch = Call dc::b8($ca)
+$cok = Call dc::namech($ch)
+$cbad = CmpEq $cok 0
+If $cbad
+  Return 0
+End
+%j = Add %j 1
+Br 0
+End
+End
+%o = Add $end 0
+%e = Add %e 1
+Br 0
+End
+End
+$all = CmpEq %o $lb
+$r = Cast i64x1 $all
+End $r
+
+# links(): the link metadata as `export|import func|region|chan <name> <id>` lines, or one
+# `link_meta hex` line
+Func dc::links  # (0)
+local %o = 0
+local %e = 1
+$base = RegionLoad i64x1 2 G_LOFF
+$lb = RegionLoad i64x1 2 G_LB
+$ok = Call dc::linkok()
+$bad = CmpEq $ok 0
+If $bad
+  _ = Call dc::puts(@"link_meta hex \"")
+  _ = Call dc::hexin($base, $lb)
+  _ = Call dc::puts(@"\"\n")
+  Return 0
+End
+$co = Add $base 6
+$cnt = Call dc::b16($co)
+%o = 8
+Block
+Loop
+$emore = CmpLt %e $cnt
+$estop = MaskNot $emore
+BrIf $estop 1
+$at = Add $base %o
+$dir = Call dc::b8($at)
+$ko = Add $at 1
+$kind = Call dc::b8($ko)
+$io = Add $at 2
+$id = Call dc::b16($io)
+$no = Add $at 4
+$nl = Call dc::b16($no)
+_ = Call dc::name(K_LINKD.off, $dir, 8)
+_ = Call dc::putc(32)
+_ = Call dc::name(K_LINKK.off, $kind, 8)
+_ = Call dc::putc(32)
+$na = Add $at 6
+_ = Call dc::putin($na, $nl)
+_ = Call dc::putc(32)
+_ = Call dc::dec($id)
+_ = Call dc::putc(10)
+$step = Add $nl 6
+%o = Add %o $step
+%e = Add %e 1
+Br 0
+End
+End
+End 0
+
+# ffilib(idx): input offset of the length field of library `idx` of the ffi metadata
+Func dc::ffilib  # (1)
+local %o = 1
+local %i = 2
+$base = RegionLoad i64x1 2 G_FOFF
+%o = Add $base 12
+Block
+Loop
+$more = CmpLt %i %0
+$stop = MaskNot $more
+BrIf $stop 1
+$l = Call dc::b16(%o)
+$s = Add $l 2
+%o = Add %o $s
+%i = Add %i 1
+Br 0
+End
+End
+End %o
+
+# ffiok(): 1 when the ffi metadata reads as an RLFF table with at least one import, its libraries
+# in first-use order, and writes back the same bytes (v2 only when an import has flags)
+Func dc::ffiok  # (0)
+local %o = 0
+local %i = 1
+local %next = 2
+local %flags = 3
+local %p = 4
+$base = RegionLoad i64x1 2 G_FOFF
+$fb = RegionLoad i64x1 2 G_FB
+$short = CmpLt $fb 12
+If $short
+  Return 0
+End
+$mg = Call dc::b32($base)
+$mok = CmpEq $mg 1179012178
+$vo = Add $base 4
+$ver = Call dc::b8($vo)
+$v1 = CmpEq $ver 1
+$v2 = CmpEq $ver 2
+$vok = MaskOr $v1 $v2
+$r5o = Add $base 5
+$r5 = Call dc::b8($r5o)
+$r10o = Add $base 10
+$r10 = Call dc::b16($r10o)
+$rz = BitOr $r5 $r10
+$rok = CmpEq $rz 0
+$lco = Add $base 6
+$lc = Call dc::b16($lco)
+$ico = Add $base 8
+$ic = Call dc::b16($ico)
+$l0 = CmpLt 0 $lc
+$l1 = CmpLt $lc 4097
+$i0 = CmpLt 0 $ic
+$i1 = CmpLt $ic 4097
+$h1 = MaskAnd $mok $vok
+$h2 = MaskAnd $h1 $rok
+$h3 = MaskAnd $h2 $l0
+$h4 = MaskAnd $h3 $l1
+$h5 = MaskAnd $h4 $i0
+$h6 = MaskAnd $h5 $i1
+$hbad = MaskNot $h6
+If $hbad
+  Return 0
+End
+%o = 12
+Block
+Loop
+$lmore = CmpLt %i $lc
+$lstop = MaskNot $lmore
+BrIf $lstop 1
+$le = Add %o 2
+$lebad = CmpLt $fb $le
+If $lebad
+  Return 0
+End
+$la = Add $base %o
+$ll = Call dc::b16($la)
+$ll0 = CmpEq $ll 0
+$ll1 = CmpLt 128 $ll
+$llbad = MaskOr $ll0 $ll1
+If $llbad
+  Return 0
+End
+%o = Add $le $ll
+$lend = CmpLt $fb %o
+If $lend
+  Return 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+%i = 0
+Block
+Loop
+$imore = CmpLt %i $ic
+$istop = MaskNot $imore
+BrIf $istop 1
+%p = 12
+If $v2
+  %p = 14
+End
+$re = Add %o %p
+$rebad = CmpLt $fb $re
+If $rebad
+  Return 0
+End
+$ra = Add $base %o
+$lib = Call dc::b16($ra)
+$aro = Add $ra 2
+$ar = Call dc::b8($aro)
+$rto = Add $ra 3
+$rt = Call dc::b8($rto)
+$libbad = CmpLt $lib $lc
+$libbad2 = MaskNot $libbad
+$arbad = CmpLt 6 $ar
+$rtbad = CmpLt 2 $rt
+$b1 = MaskOr $libbad2 $arbad
+$b2 = MaskOr $b1 $rtbad
+If $b2
+  Return 0
+End
+# parameter kinds: < 5 within the arity, 0 after it
+%flags = 0
+Block
+Loop
+$pstop = CmpEq %flags 6
+BrIf $pstop 1
+$pa0 = Add $ra 4
+$pa = Add $pa0 %flags
+$pk = Call dc::b8($pa)
+$inar = CmpLt %flags $ar
+$pkbig = CmpLt 4 $pk
+$pknz = CmpLt 0 $pk
+$outar = MaskNot $inar
+$bin = MaskAnd $inar $pkbig
+$bout = MaskAnd $outar $pknz
+$pbad = MaskOr $bin $bout
+If $pbad
+  Return 0
+End
+%flags = Add %flags 1
+Br 0
+End
+End
+%flags = 0
+If $v2
+  $flo = Add $ra 10
+  %flags = Call dc::b16($flo)
+End
+$sloff = Sub %p 2
+$sla = Add $ra $sloff
+$sl = Call dc::b16($sla)
+$fhi = ShrU %flags 1
+$fbad = CmpLt 0 $fhi
+$sl0 = CmpEq $sl 0
+$sl1 = CmpLt 128 $sl
+$s1 = MaskOr $fbad $sl0
+$s2 = MaskOr $s1 $sl1
+If $s2
+  Return 0
+End
+$fset = CmpLt 0 %flags
+If $fset
+  RegionStore i64x1 2 G_DEPTH 1
+End
+# first-use order of the libraries
+$seen = CmpLt $lib %next
+$isnext = CmpEq $lib %next
+If $isnext
+  %next = Add %next 1
+End
+$ordok = MaskOr $seen $isnext
+$ordbad = MaskNot $ordok
+If $ordbad
+  Return 0
+End
+$sa = Add %o %p
+%o = Add $sa $sl
+$send = CmpLt $fb %o
+If $send
+  Return 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+$endok = CmpEq %o $fb
+$libsok = CmpEq %next $lc
+# v2 writes back as v2 only when some import has flags (G_DEPTH is the scratch flag here)
+$anyf = RegionLoad i64x1 2 G_DEPTH
+RegionStore i64x1 2 G_DEPTH 0
+$v2i = Cast i64x1 $v2
+$vmatch = CmpEq $anyf $v2i
+$z1 = MaskAnd $endok $libsok
+$z2 = MaskAnd $z1 $vmatch
+$r = Cast i64x1 $z2
+End $r
+
+# ffis(): the ffi metadata as `ffi` lines, or one `ffi_meta hex` line
+Func dc::ffis  # (0)
+local %o = 0
+local %i = 1
+local %p = 2
+local %j = 3
+$base = RegionLoad i64x1 2 G_FOFF
+$fb = RegionLoad i64x1 2 G_FB
+$ok = Call dc::ffiok()
+$bad = CmpEq $ok 0
+If $bad
+  _ = Call dc::puts(@"ffi_meta hex \"")
+  _ = Call dc::hexin($base, $fb)
+  _ = Call dc::puts(@"\"\n")
+  Return 0
+End
+$vo = Add $base 4
+$ver = Call dc::b8($vo)
+$v2 = CmpEq $ver 2
+%p = 12
+If $v2
+  %p = 14
+End
+$lco = Add $base 6
+$lc = Call dc::b16($lco)
+$ico = Add $base 8
+$ic = Call dc::b16($ico)
+$lend = Call dc::ffilib($lc)
+%o = Sub $lend $base
+Block
+Loop
+$imore = CmpLt %i $ic
+$istop = MaskNot $imore
+BrIf $istop 1
+$ra = Add $base %o
+$lib = Call dc::b16($ra)
+$aro = Add $ra 2
+$ar = Call dc::b8($aro)
+$rto = Add $ra 3
+$rt = Call dc::b8($rto)
+$sloff = Sub %p 2
+$sla = Add $ra $sloff
+$sl = Call dc::b16($sla)
+_ = Call dc::puts(@"ffi ")
+_ = Call dc::dec(%i)
+_ = Call dc::puts(@" lib=\"")
+$lp = Call dc::ffilib($lib)
+$ll = Call dc::b16($lp)
+$lname = Add $lp 2
+_ = Call dc::putin($lname, $ll)
+_ = Call dc::puts(@"\" sym=\"")
+$sname = Add $ra %p
+_ = Call dc::putin($sname, $sl)
+_ = Call dc::puts(@"\" params=")
+$ar0 = CmpEq $ar 0
+If $ar0
+  _ = Call dc::puts(@"none")
+End
+%j = 0
+Block
+Loop
+$jmore = CmpLt %j $ar
+$jstop = MaskNot $jmore
+BrIf $jstop 1
+$jc = CmpLt 0 %j
+If $jc
+  _ = Call dc::putc(44)
+End
+$pa0 = Add $ra 4
+$pa = Add $pa0 %j
+$pk = Call dc::b8($pa)
+_ = Call dc::name(K_FFIPN.off, $pk, 8)
+%j = Add %j 1
+Br 0
+End
+End
+_ = Call dc::puts(@" ret=")
+_ = Call dc::name(K_FFIRN.off, $rt, 8)
+If $v2
+  $flo = Add $ra 10
+  $fl = Call dc::b16($flo)
+  $ws = BitAnd $fl 1
+  $wss = CmpEq $ws 1
+  If $wss
+    _ = Call dc::puts(@" worker_safe=true")
+  End
+End
+_ = Call dc::putc(10)
+$step = Add %p $sl
+%o = Add %o $step
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# xsymok(o, l): 1 when the l bytes at input offset o are a C export symbol ([A-Za-z_][A-Za-z0-9_]*,
+# 1..=128 bytes)
+Func dc::xsymok  # (2)
+local %i = 2
+$z = CmpEq %1 0
+$big = CmpLt 128 %1
+$bad = MaskOr $z $big
+If $bad
+  Return 0
+End
+Block
+Loop
+$go = CmpLt %i %1
+$st = MaskNot $go
+BrIf $st 1
+$a = Add %0 %i
+$c = Call dc::b8($a)
+$us = CmpEq $c 95
+$u0 = CmpLt 64 $c
+$u1 = CmpLt $c 91
+$up = MaskAnd $u0 $u1
+$l0 = CmpLt 96 $c
+$l1 = CmpLt $c 123
+$lo = MaskAnd $l0 $l1
+$d0 = CmpLt 47 $c
+$d1 = CmpLt $c 58
+$dg = MaskAnd $d0 $d1
+$al = MaskOr $up $lo
+$al2 = MaskOr $al $us
+$first = CmpEq %i 0
+$ndg = MaskNot $first
+$dok = MaskAnd $dg $ndg
+$ok = MaskOr $al2 $dok
+$no = MaskNot $ok
+If $no
+  Return 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 1
+
+# xok(): 1 when the C export metadata reads as an RLFX v1 table (ExportMetadata::from_bytes) that
+# writes back the same bytes; else the decompiler prints it as `export_meta hex`
+Func dc::xok  # (0)
+local %o = 0
+local %i = 1
+local %j = 2
+local %used = 3
+local %k = 4
+$base = RegionLoad i64x1 2 G_XOFF
+$eb = RegionLoad i64x1 2 G_EB
+$short = CmpLt $eb 12
+If $short
+  Return 0
+End
+$big = CmpLt 2097152 $eb
+If $big
+  Return 0
+End
+$m = Call dc::b32($base)
+$mok = CmpEq $m 1481002066
+$vo = Add $base 4
+$v = Call dc::b16($vo)
+$vok = CmpEq $v 1
+$ro = Add $base 8
+$r = Call dc::b32($ro)
+$rok = CmpEq $r 0
+$co = Add $base 6
+$cnt = Call dc::b16($co)
+$c0 = CmpLt 0 $cnt
+$c1 = CmpLt $cnt 4097
+$h1 = MaskAnd $mok $vok
+$h2 = MaskAnd $h1 $rok
+$h3 = MaskAnd $h2 $c0
+$h4 = MaskAnd $h3 $c1
+$hb = MaskNot $h4
+If $hb
+  Return 0
+End
+%o = 12
+Block
+Loop
+$more = CmpLt %i $cnt
+$stop = MaskNot $more
+BrIf $stop 1
+$end = Add %o 18
+$tr = CmpLt $eb $end
+If $tr
+  Return 0
+End
+$ra = Add $base %o
+$aro = Add $ra 2
+$ar = Call dc::b8($aro)
+$arb = CmpLt 6 $ar
+If $arb
+  Return 0
+End
+$rto = Add $ra 3
+$rt = Call dc::b8($rto)
+$rtb = CmpLt 2 $rt
+If $rtb
+  Return 0
+End
+%used = 0
+%j = 0
+Block
+Loop
+$jm = CmpLt %j 6
+$js = MaskNot $jm
+BrIf $js 1
+$pa0 = Add $ra 4
+$pa = Add $pa0 %j
+$pk = Call dc::b8($pa)
+$sa0 = Add $ra 10
+$sa = Add $sa0 %j
+$sk = Call dc::b8($sa)
+$inar = CmpLt %j $ar
+If $inar
+  $pkb = CmpLt 3 $pk
+  If $pkb
+    Return 0
+  End
+  $buf = CmpLt 1 $pk
+  If $buf
+    $sb = CmpLt 63 $sk
+    If $sb
+      Return 0
+    End
+    $bit = Shl 1 $sk
+    $hit = BitAnd %used $bit
+    $dup = CmpLt 0 $hit
+    If $dup
+      Return 0
+    End
+    %used = BitOr %used $bit
+  Else
+    $snz = CmpLt 0 $sk
+    If $snz
+      Return 0
+    End
+  End
+Else
+  $pnz = CmpLt 0 $pk
+  $snz2 = CmpLt 0 $sk
+  $nz = MaskOr $pnz $snz2
+  If $nz
+    Return 0
+  End
+End
+%j = Add %j 1
+Br 0
+End
+End
+$slo = Add $ra 16
+$sl = Call dc::b16($slo)
+$send0 = Add %o 18
+$send = Add $send0 $sl
+$tr2 = CmpLt $eb $send
+If $tr2
+  Return 0
+End
+$so = Add $ra 18
+$sok = Call dc::xsymok($so, $sl)
+$sbad = CmpEq $sok 0
+If $sbad
+  Return 0
+End
+# a symbol equal to an earlier one
+%k = 12
+%j = 0
+Block
+Loop
+$km = CmpLt %j %i
+$ks = MaskNot $km
+BrIf $ks 1
+$pr = Add $base %k
+$plo = Add $pr 16
+$pl = Call dc::b16($plo)
+$same = CmpEq $pl $sl
+If $same
+  $ps = Add $pr 18
+  $eq = Call dc::xsameb($ps, $so, $sl)
+  $eqy = CmpEq $eq 1
+  If $eqy
+    Return 0
+  End
+End
+$pst = Add $pl 18
+%k = Add %k $pst
+%j = Add %j 1
+Br 0
+End
+End
+%o = Add $send 0
+%i = Add %i 1
+Br 0
+End
+End
+$exact = CmpEq %o $eb
+$ex = Cast i64x1 $exact
+End $ex
+
+# xsameb(a, b, l): 1 when the l input bytes at a and at b are equal
+Func dc::xsameb  # (3)
+local %i = 3
+Block
+Loop
+$go = CmpLt %i %2
+$st = MaskNot $go
+BrIf $st 1
+$aa = Add %0 %i
+$ba = Add %1 %i
+$x = Call dc::b8($aa)
+$y = Call dc::b8($ba)
+$ne = CmpEq $x $y
+$nn = MaskNot $ne
+If $nn
+  Return 0
+End
+%i = Add %i 1
+Br 0
+End
+End
+End 1
+
+# exps(): the C export metadata as `c_export <id> func=<f> sym="<s>" params=<p> ret=<r>` lines
+# (program_to_rul), or one `export_meta hex` line
+Func dc::exps  # (0)
+local %o = 0
+local %i = 1
+local %j = 2
+$base = RegionLoad i64x1 2 G_XOFF
+$eb = RegionLoad i64x1 2 G_EB
+$ok = Call dc::xok()
+$bad = CmpEq $ok 0
+If $bad
+  _ = Call dc::puts(@"export_meta hex \"")
+  _ = Call dc::hexin($base, $eb)
+  _ = Call dc::puts(@"\"\n")
+  Return 0
+End
+$co = Add $base 6
+$cnt = Call dc::b16($co)
+%o = 12
+Block
+Loop
+$more = CmpLt %i $cnt
+$stop = MaskNot $more
+BrIf $stop 1
+$ra = Add $base %o
+$fid = Call dc::b16($ra)
+$aro = Add $ra 2
+$ar = Call dc::b8($aro)
+$rto = Add $ra 3
+$rt = Call dc::b8($rto)
+$slo = Add $ra 16
+$sl = Call dc::b16($slo)
+_ = Call dc::puts(@"c_export ")
+_ = Call dc::dec(%i)
+_ = Call dc::puts(@" func=")
+_ = Call dc::dec($fid)
+_ = Call dc::puts(@" sym=\"")
+$so = Add $ra 18
+_ = Call dc::putin($so, $sl)
+_ = Call dc::puts(@"\" params=")
+$ar0 = CmpEq $ar 0
+If $ar0
+  _ = Call dc::puts(@"void")
+End
+%j = 0
+Block
+Loop
+$jm = CmpLt %j $ar
+$js = MaskNot $jm
+BrIf $js 1
+$jc = CmpLt 0 %j
+If $jc
+  _ = Call dc::putc(44)
+End
+$pa0 = Add $ra 4
+$pa = Add $pa0 %j
+$pk = Call dc::b8($pa)
+$sa0 = Add $ra 10
+$sa = Add $sa0 %j
+$sk = Call dc::b8($sa)
+$p0 = CmpEq $pk 0
+If $p0
+  _ = Call dc::puts(@"i64")
+End
+$p1 = CmpEq $pk 1
+If $p1
+  _ = Call dc::puts(@"f64")
+End
+$p2 = CmpEq $pk 2
+If $p2
+  _ = Call dc::puts(@"buf_ro(")
+  _ = Call dc::dec($sk)
+  _ = Call dc::putc(41)
+End
+$p3 = CmpEq $pk 3
+If $p3
+  _ = Call dc::puts(@"buf_mut(")
+  _ = Call dc::dec($sk)
+  _ = Call dc::putc(41)
+End
+%j = Add %j 1
+Br 0
+End
+End
+_ = Call dc::puts(@" ret=")
+$r0 = CmpEq $rt 0
+If $r0
+  _ = Call dc::puts(@"void")
+End
+$r1 = CmpEq $rt 1
+If $r1
+  _ = Call dc::puts(@"i64")
+End
+$r2 = CmpEq $rt 2
+If $r2
+  _ = Call dc::puts(@"f64")
+End
+_ = Call dc::putc(10)
+$step = Add $sl 18
+%o = Add %o $step
+%i = Add %i 1
+Br 0
+End
+End
+End 0

@@ -1,0 +1,505 @@
+# ---------------------------------------------------------------- FFI: FfiBuf, FfiCall
+#
+# Port of the `Opcode::FfiBuf` / `Opcode::FfiCall` arms of `verify_node_semantics` and of the
+# FfiCall part of `Opcode::CallArg` (src/verifier.rs). An FfiBuf node is a non-escaping slice of a
+# region; its descriptor (slot, mode, region epoch, innermost loop) is kept in region 17 (see
+# 4_ffi.rul). An FfiCall takes its scalar and pointer arguments from its own in_a / in_b and, for
+# more than two arguments, from the CallArg node in front of it (FFI_PEND in G_PEND, arguments 3..5
+# in G_PA3 / G_PA4 / G_PA5 as node index, and node index + 1 with 0 for absent).
+
+# ffi_cap(): CAP_FFI must be granted (MissingCapability { required: 1024, actual })
+Func vf::ffi_cap  # (0)
+$cap = RegionLoad i64x1 2 G_CAP
+$b = BitAnd $cap CAP_FFI
+$none = CmpEq $b 0
+If $none
+  $n = Call vf::node()
+  _ = Call vf::e_cap($n, CAP_FFI)
+End
+End 0
+
+# bumpr(slot): bump the region epoch of `slot` when the point is reachable (every bump of
+# src/verifier.rs sits under `if state.reachable`)
+Func vf::bumpr  # (1)
+$r = Call vf::reach()
+$rn = CmpEq $r 0
+If $rn
+  Return 0
+End
+_ = Call vf::bump(%0)
+End 0
+
+# bump_mask(m): bumpr for every slot of the mask `m` (a callee footprint: Call / CallIndirect)
+Func vf::bump_mask  # (1)
+local %s = 1
+Block
+Loop
+$sgo = CmpLt %s 64
+$sst = MaskNot $sgo
+BrIf $sst 1
+$sb = Call vf::bit(%s)
+$sx = BitAnd %0 $sb
+$sn = CmpLt 0 $sx
+If $sn
+  _ = Call vf::bumpr(%s)
+End
+%s = Add %s 1
+Br 0
+End
+End
+End 0
+
+# ffi_flag(n): 1 when node `n` is an FfiBuf slice descriptor (word 64 + 5 n of region 17)
+Func vf::ffi_flag  # (1)
+$o = Mul %0 5
+$a = Add $o 64
+$v = RegionLoad i64x1 17 $a
+End $v
+
+# bump(slot): the region epoch of `slot` moves on (u32, wrapping), region 17 words 0..63
+Func vf::bump  # (1)
+$e = RegionLoad i64x1 17 %0
+$e1 = Add $e 1
+$e2 = BitAnd $e1 4294967295
+RegionStore i64x1 17 %0 $e2
+End 0
+
+# ffi_arg(raw): absolute index of an FfiCall operand: an FfiBuf descriptor, or a scalar (any element
+# type; its shape must be scalar). get_prior_ffi_arg_info in src/verifier.rs
+Func vf::ffi_arg  # (1)
+$a = Call vf::opnd_raw(%0)
+$fl = Call vf::ffi_flag($a)
+$isb = CmpLt 0 $fl
+If $isb
+  Return $a
+End
+$sh = Call vf::m_shape($a)
+$sc = CmpLt 0 $sh
+If $sc
+  $n = Call vf::node()
+  _ = Call vf::e_shape($n, 0, $sh)
+End
+End $a
+
+# sc_i64(a): operand `a` (absolute) must be an I64 scalar: element type first, then shape
+Func vf::sc_i64  # (1)
+$e = Call vf::m_elem(%0)
+_ = Call vf::need($e, E_I64)
+$sh = Call vf::m_shape(%0)
+$sc = CmpLt 0 $sh
+If $sc
+  $n = Call vf::node()
+  _ = Call vf::e_shape($n, 0, $sh)
+End
+End 0
+
+# ffi_ts(slot, mode): check_ffi_buf_typestate. A reachable read-only slice needs the region owned or
+# leased; a mutable one needs check_region_mutate (rmut). Unreachable points pass.
+Func vf::ffi_ts  # (2)
+$r = Call vf::reach()
+$un = CmpEq $r 0
+If $un
+  Return 0
+End
+$mm = CmpEq %1 2
+If $mm
+  _ = Call vf::rmut(%0)
+  Return 0
+End
+$o = RegionLoad i64x1 2 G_ROWN
+$l = RegionLoad i64x1 2 G_RLEASE
+$b = Call vf::bit(%0)
+$ol = BitOr $o $l
+$xol = BitAnd $ol $b
+$gone = CmpEq $xol 0
+If $gone
+  $n = Call vf::node()
+  _ = Call vf::e_slot($n, 4, %0)
+End
+$xl = BitAnd $l $b
+$nol = CmpEq $xl 0
+If $nol
+  $nb = BitXor $b -1
+  $eo = BitAnd $o $nb
+  $el = BitOr $l $b
+  RegionStore i64x1 2 G_E1 $eo
+  RegionStore i64x1 2 G_E2 $el
+  RegionStore i64x1 2 G_E3 $o
+  RegionStore i64x1 2 G_E4 $l
+  $n2 = Call vf::node()
+  _ = Call vf::e_ts($n2, 0)
+End
+End 0
+
+# s_ffibuf(): FfiBuf: in_a = slot | mode << 16, in_b = offset | length << 16 (both I64 scalars)
+Func vf::s_ffibuf  # (0)
+_ = Call vf::ffi_cap()
+_ = Call vf::pure()
+_ = Call vf::noproof(@"FfiBuf requires proof_idx == 0")
+_ = Call vf::lane(E_I64)
+$ia = Call vf::ina()
+$ib = Call vf::inb()
+$rs = BitAnd $ia 65535
+$mode = ShrU $ia 16
+$offn = BitAnd $ib 65535
+$lenn = ShrU $ib 16
+$m0 = CmpEq $mode 0
+$m1 = CmpEq $mode 1
+$m2 = CmpEq $mode 2
+$m01 = MaskOr $m0 $m1
+$mok = MaskOr $m01 $m2
+$mbad = MaskNot $mok
+If $mbad
+  $n0 = Call vf::node()
+  _ = Call vf::e_ffu($n0, @"FfiBuf mode must be 0 (PtrRo), 1 (PtrNul), or 2 (PtrMut)")
+End
+$s = Call vf::rdecl($rs)
+_ = Call vf::foot($s)
+$ao = Call vf::opnd($offn)
+_ = Call vf::sc_i64($ao)
+$al = Call vf::opnd($lenn)
+_ = Call vf::sc_i64($al)
+$role = Call vf::rd_get($s, 2)
+$e = Call vf::relem($s)
+$mut = CmpEq $mode 2
+If $mut
+  $inp = CmpEq $role 1
+  If $inp
+    $n1 = Call vf::node()
+    _ = Call vf::e_ffu($n1, @"FfiBuf PtrMut cannot target a read-only Input region")
+  End
+  $eu = CmpEq $e E_U8
+  $ei = CmpEq $e E_I64
+  $eok = MaskOr $eu $ei
+  $ebad = MaskNot $eok
+  If $ebad
+    $n2 = Call vf::node()
+    _ = Call vf::e_elem($n2, E_U8, $e)
+  End
+Else
+  _ = Call vf::need($e, E_U8)
+End
+_ = Call vf::ffi_ts($s, $mode)
+$ep = RegionLoad i64x1 17 $s
+$lp = RegionLoad i64x1 2 G_INLOOP
+$node = Call vf::node()
+$no = Mul $node 5
+$na = Add $no 64
+RegionStore i64x1 17 $na 1
+$na1 = Add $na 1
+RegionStore i64x1 17 $na1 $s
+$na2 = Add $na 2
+RegionStore i64x1 17 $na2 $mode
+$na3 = Add $na 3
+RegionStore i64x1 17 $na3 $ep
+$na4 = Add $na 4
+RegionStore i64x1 17 $na4 $lp
+End E_I64
+
+# ffi_chk(kind, a): one FfiCall argument against its FfiImport parameter kind (0 I64, 1 F64,
+# 2 PtrRo, 3 PtrNul, 4 PtrMut); a is the absolute index of the argument node. The mutable and the
+# whole slot masks of the call are kept in G_FMUT / G_FALL (FfiAliasingViolation).
+Func vf::ffi_chk  # (2)
+$isb = Call vf::ffi_flag(%1)
+$isbs = CmpLt 0 $isb
+$kf = CmpLt %0 2
+If $kf
+  If $isbs
+    $n0 = Call vf::node()
+    _ = Call vf::e_ffu($n0, @"FfiBuf slice descriptor cannot be passed to a scalar FFI parameter")
+  End
+  $e = Call vf::m_elem(%1)
+  $k0 = CmpEq %0 0
+  If $k0
+    _ = Call vf::need($e, E_I64)
+  Else
+    _ = Call vf::need($e, E_F64)
+  End
+  Return 0
+End
+$nb = MaskNot $isbs
+If $nb
+  $n1 = Call vf::node()
+  _ = Call vf::e_ffu($n1, @"scalar value cannot be passed to a pointer FFI parameter (FfiBuf required)")
+End
+$bs = Mul %1 5
+$bb = Add $bs 64
+$fa = Add $bb 1
+$slot = RegionLoad i64x1 17 $fa
+$fb = Add $bb 2
+$mode = RegionLoad i64x1 17 $fb
+$fc = Add $bb 3
+$epoch = RegionLoad i64x1 17 $fc
+$fd = Add $bb 4
+$loop = RegionLoad i64x1 17 $fd
+$pk = Add $mode 2
+$pkok = CmpEq $pk %0
+$pkbad = MaskNot $pkok
+If $pkbad
+  $n2 = Call vf::node()
+  _ = Call vf::e_ffu($n2, @"FfiBuf mode does not match FfiImport pointer parameter kind")
+End
+$lpi = RegionLoad i64x1 2 G_INLOOP
+$lpok = CmpEq $loop $lpi
+$lpbad = MaskNot $lpok
+If $lpbad
+  $n3 = Call vf::node()
+  _ = Call vf::e_ffu($n3, @"FfiBuf slice descriptor cannot cross a Loop boundary")
+End
+_ = Call vf::ffi_ts($slot, $mode)
+$rc = Call vf::reach()
+$rcs = CmpEq $rc 1
+If $rcs
+  $cur = RegionLoad i64x1 17 $slot
+  $eq = CmpEq $cur $epoch
+  $neq = MaskNot $eq
+  If $neq
+    $n4 = Call vf::node()
+    _ = Call vf::e_ffu($n4, @"FfiBuf slice descriptor invalidated by intervening region mutation or typestate change")
+  End
+End
+$bit = Call vf::bit($slot)
+$isw = CmpEq $mode 2
+$fmut = RegionLoad i64x1 2 G_FMUT
+$fall = RegionLoad i64x1 2 G_FALL
+$xa = BitAnd $fall $bit
+$xm = BitAnd $fmut $bit
+$xa1 = CmpLt 0 $xa
+$xm1 = CmpLt 0 $xm
+$nisw = MaskNot $isw
+$al1 = MaskAnd $isw $xa1
+$al2 = MaskAnd $nisw $xm1
+$al = MaskOr $al1 $al2
+$ali = Cast i64x1 $al
+$alq = CmpLt 0 $ali
+If $alq
+  $n5 = Call vf::node()
+  _ = Call vf::e_f1($n5, K_N_FALIAS.off, K_N_FALIAS.len, $slot)
+End
+If $isw
+  $nf1 = BitOr $fmut $bit
+  RegionStore i64x1 2 G_FMUT $nf1
+End
+$nf2 = BitOr $fall $bit
+RegionStore i64x1 2 G_FALL $nf2
+End 0
+
+# ca_ffi(n1): CallArg in front of FfiCall (node n1 = the CallArg + 1): proof_idx 1, in_a = arg3 |
+# arg4 << 16, in_b = arg5 | 0xFFFF << 16; arg3 is required; arg5 needs arg4
+Func vf::ca_ffi  # (0)
+$pf = Call vf::proof()
+$p1 = CmpEq $pf 1
+$pbad = MaskNot $p1
+If $pbad
+  $n0 = Call vf::node()
+  _ = Call vf::e_cf($n0, @"CallArg preceding FfiCall requires proof_idx == 1")
+End
+$ia = Call vf::ina()
+$ib = Call vf::inb()
+$a3r = BitAnd $ia 65535
+$a4r = ShrU $ia 16
+$a5r = BitAnd $ib 65535
+$xr = ShrU $ib 16
+$xs = CmpEq $xr 65535
+$xsb = MaskNot $xs
+If $xsb
+  $n1 = Call vf::node()
+  _ = Call vf::e_cf($n1, @"FfiCall CallArg upper 16 bits of in_b must be 0xFFFF sentinel")
+End
+$s3 = CmpEq $a3r 65535
+If $s3
+  $n2 = Call vf::node()
+  _ = Call vf::e_cf($n2, @"FfiCall CallArg requires arg3 operand")
+End
+$i3 = Call vf::ffi_arg($a3r)
+RegionStore i64x1 2 G_PA3 $i3
+$s4 = CmpEq $a4r 65535
+$h4 = MaskNot $s4
+If $h4
+  $i4 = Call vf::ffi_arg($a4r)
+  $i4p = Add $i4 1
+  RegionStore i64x1 2 G_PA4 $i4p
+Else
+  RegionStore i64x1 2 G_PA4 0
+End
+$s5 = CmpEq $a5r 65535
+$h5 = MaskNot $s5
+If $h5
+  $nh4 = MaskNot $h4
+  If $nh4
+    $n3 = Call vf::node()
+    _ = Call vf::e_cf($n3, @"FfiCall CallArg arg5 provided without arg4")
+  End
+  $i5 = Call vf::ffi_arg($a5r)
+  $i5p = Add $i5 1
+  RegionStore i64x1 2 G_PA5 $i5p
+Else
+  RegionStore i64x1 2 G_PA5 0
+End
+RegionStore i64x1 2 G_PEND FFI_PEND
+$pn = Call vf::node()
+RegionStore i64x1 2 G_PNODE $pn
+End 0
+
+# s_ffical(): FfiCall: in_a = ffi_id | arg0 << 16, in_b = arg1 | arg2 << 16 (0xFFFF: absent). The
+# result is the element type of the import's return (I64 for void and I64, F64 for F64).
+Func vf::s_ffical  # (0)
+local %er = 0
+local %a0 = 1
+local %a1 = 2
+local %a2 = 3
+local %a3 = 4
+local %a4 = 5
+local %a5 = 6
+local %h0 = 7
+local %h1 = 8
+local %h2 = 9
+local %h3 = 10
+local %h4 = 11
+local %h5 = 12
+_ = Call vf::ffi_cap()
+_ = Call vf::pure()
+_ = Call vf::noproof(@"FfiCall requires proof_idx == 0")
+$pend = RegionLoad i64x1 2 G_PEND
+RegionStore i64x1 2 G_PEND 0
+RegionStore i64x1 2 G_FMUT 0
+RegionStore i64x1 2 G_FALL 0
+$ia = Call vf::ina()
+$ib = Call vf::inb()
+$fid = BitAnd $ia 65535
+$r0 = ShrU $ia 16
+$r1 = BitAnd $ib 65535
+$r2 = ShrU $ib 16
+$nfi = RegionLoad i64x1 2 G_NFI
+$fok = CmpLt $fid $nfi
+$fbad = MaskNot $fok
+If $fbad
+  $n0 = Call vf::node()
+  _ = Call vf::e_n1($n0, K_N_UKFFI.off, K_N_UKFFI.len, $fid)
+End
+$rb = Mul $fid 12
+$ar = RegionLoad i64x1 16 $rb
+$rr1 = Add $rb 1
+$ret = RegionLoad i64x1 16 $rr1
+$isf = CmpEq $ret 2
+%er = Add E_I64 0
+If $isf
+  %er = Add E_F64 0
+End
+_ = Call vf::lane(%er)
+$s0 = CmpEq $r0 65535
+$p0 = MaskNot $s0
+If $p0
+  $x0 = Call vf::ffi_arg($r0)
+  %a0 = Add $x0 0
+  %h0 = Add 1 0
+End
+$s1 = CmpEq $r1 65535
+$p1 = MaskNot $s1
+If $p1
+  $np0 = MaskNot $p0
+  If $np0
+    $n1 = Call vf::node()
+    _ = Call vf::e_cf($n1, @"FfiCall arg1 provided without arg0")
+  End
+  $x1 = Call vf::ffi_arg($r1)
+  %a1 = Add $x1 0
+  %h1 = Add 1 0
+End
+$s2 = CmpEq $r2 65535
+$p2 = MaskNot $s2
+If $p2
+  $np1 = MaskNot $p1
+  If $np1
+    $n2 = Call vf::node()
+    _ = Call vf::e_cf($n2, @"FfiCall arg2 provided without arg1")
+  End
+  $x2 = Call vf::ffi_arg($r2)
+  %a2 = Add $x2 0
+  %h2 = Add 1 0
+End
+$pz = CmpEq $pend 0
+$pnz = MaskNot $pz
+If $pnz
+  $pf = CmpEq $pend FFI_PEND
+  $pfn = MaskNot $pf
+  If $pfn
+    $n3 = Call vf::node()
+    _ = Call vf::e_cf($n3, @"incompatible CallArg preceding FfiCall")
+  End
+  $a01 = MaskAnd $p0 $p1
+  $a012 = MaskAnd $a01 $p2
+  $na012 = MaskNot $a012
+  If $na012
+    $n4 = Call vf::node()
+    _ = Call vf::e_cf($n4, @"CallArg provided when FfiCall has fewer than 3 arguments")
+  End
+  $x3 = RegionLoad i64x1 2 G_PA3
+  %a3 = Add $x3 0
+  %h3 = Add 1 0
+  $x4 = RegionLoad i64x1 2 G_PA4
+  $x4z = CmpEq $x4 0
+  $x4p = MaskNot $x4z
+  If $x4p
+    $x4m = Sub $x4 1
+    %a4 = Add $x4m 0
+    %h4 = Add 1 0
+  End
+  $x5 = RegionLoad i64x1 2 G_PA5
+  $x5z = CmpEq $x5 0
+  $x5p = MaskNot $x5z
+  If $x5p
+    $x5m = Sub $x5 1
+    %a5 = Add $x5m 0
+    %h5 = Add 1 0
+  End
+End
+$c01 = Add %h0 %h1
+$c012 = Add $c01 %h2
+$c3 = Add $c012 %h3
+$c4 = Add $c3 %h4
+$cnt = Add $c4 %h5
+$cntok = CmpEq $cnt $ar
+$cntbad = MaskNot $cntok
+If $cntbad
+  $n5 = Call vf::node()
+  _ = Call vf::e_ffu($n5, @"FfiCall argument count does not match FfiImport arity")
+End
+$kb = Add $rb 4
+$k0m = CmpLt 0 $ar
+If $k0m
+  $kk0 = RegionLoad i64x1 16 $kb
+  _ = Call vf::ffi_chk($kk0, %a0)
+End
+$kb1 = Add $rb 5
+$k1m = CmpLt 1 $ar
+If $k1m
+  $kk1 = RegionLoad i64x1 16 $kb1
+  _ = Call vf::ffi_chk($kk1, %a1)
+End
+$kb2 = Add $rb 6
+$k2m = CmpLt 2 $ar
+If $k2m
+  $kk2 = RegionLoad i64x1 16 $kb2
+  _ = Call vf::ffi_chk($kk2, %a2)
+End
+$kb3 = Add $rb 7
+$k3m = CmpLt 3 $ar
+If $k3m
+  $kk3 = RegionLoad i64x1 16 $kb3
+  _ = Call vf::ffi_chk($kk3, %a3)
+End
+$kb4 = Add $rb 8
+$k4m = CmpLt 4 $ar
+If $k4m
+  $kk4 = RegionLoad i64x1 16 $kb4
+  _ = Call vf::ffi_chk($kk4, %a4)
+End
+$kb5 = Add $rb 9
+$k5m = CmpLt 5 $ar
+If $k5m
+  $kk5 = RegionLoad i64x1 16 $kb5
+  _ = Call vf::ffi_chk($kk5, %a5)
+End
+End %er
+

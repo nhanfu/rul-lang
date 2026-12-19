@@ -1,0 +1,49 @@
+#!/bin/sh
+# selfhost/wasm/check_wasm.sh: compiles every selfhost/wasm/tests/*.rul with the wasm backend (wasm.rul,
+# built by the selfhost toolchain, no Rust) and runs the module under node (run.js).
+# Expected results are the Rust oracle goldens in selfhost/golden/wasm (regen.sh, from target/release/rul):
+# w1_*, w3_*: the i64 result of `main` (<name>.result, the Output_i64 that `rul run` prints);
+# every program: stdout and exit code of the native binary from `rul build` (<name>.stdout, <name>.exit).
+# A program the backend does not cover (`ERR unsupported opcode`, exit 2) is "not ported", not "different".
+# Needs selfhost/build (selfhost/bootstrap.sh) and node. Usage: selfhost/wasm/check_wasm.sh
+set -u
+R=$(cd "$(dirname "$0")/../.." && pwd)
+S=$R/selfhost/wasm
+G=$R/selfhost/golden/wasm
+B=$R/selfhost/build
+NODE=${NODE:-node}
+[ -x "$B/asm" ] || { echo "check_wasm: no $B/asm (run selfhost/bootstrap.sh first)"; exit 2; }
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+"$B/asm" < "$S/wasm.rul" > "$T/be.rl" && "$B/vfy" < "$T/be.rl" > "$T/be.vrl" && \
+  "$B/x64" < "$T/be.vrl" > "$T/wasmbe" && chmod +x "$T/wasmbe" || { echo "backend build failed"; exit 1; }
+same=0; diff=0; np=0
+for t in "$S"/tests/*.rul; do
+  name=$(basename "$t" .rul)
+  A=$S/tests/$name.args; I=$S/tests/$name.stdin
+  args=""; [ -f "$A" ] && args=$(cat "$A")
+  stdin=/dev/null; [ -f "$I" ] && stdin=$I
+  d=$T/$name; mkdir "$d"
+  if ! "$B/asm" < "$t" > "$d/p.rl" 2> "$d/err" || ! "$B/vfy" < "$d/p.rl" > "$d/p.vrl" 2>> "$d/err"; then
+    diff=$((diff+1)); echo "DIFF $name: front end: $(head -n 1 "$d/err")"; continue
+  fi
+  "$T/wasmbe" < "$d/p.vrl" > "$d/p.wasm" 2> "$d/werr"; bc=$?
+  if [ "$bc" = 2 ] && grep -q '^ERR unsupported' "$d/werr"; then
+    np=$((np+1)); echo "NOTPORTED $name: $(head -n 1 "$d/werr")"; continue
+  fi
+  if [ "$bc" != 0 ]; then diff=$((diff+1)); echo "DIFF $name: backend exit $bc: $(head -n 1 "$d/werr")"; continue; fi
+  case $name in
+    w1_*|w3_*)
+      got=$("$NODE" "$S/run.js" "$d/p.wasm" --result 2>"$d/nerr" | grep -a -o 'Output_i64=-\?[0-9]*' | sed 's/Output_i64=//')
+      want=$(cat "$G/$name.result")
+      if [ -n "$want" ] && [ "$want" = "$got" ]; then same=$((same+1))
+      else diff=$((diff+1)); echo "DIFF $name: oracle=$want node=$got $(head -n 1 "$d/nerr")"; fi ;;
+    *)
+      "$NODE" "$S/run.js" "$d/p.wasm" -- $args < "$stdin" > "$d/node.out" 2> "$d/nerr"; got=$?
+      want=$(cat "$G/$name.exit")
+      if [ "$want" = "$got" ] && cmp -s "$G/$name.stdout" "$d/node.out"; then same=$((same+1))
+      else diff=$((diff+1)); echo "DIFF $name: oracle exit=$want node exit=$got"; fi ;;
+  esac
+done
+echo "programs: $same same, $diff different, $np not ported"
+[ $diff -eq 0 ]

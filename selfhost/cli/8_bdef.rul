@@ -1,0 +1,1670 @@
+# ---------------------------------------------------------------- rul-bench: the default benchmark
+#
+# `rul-bench` with no command (or an unknown one, or a command without its file) runs this suite,
+# the Rul counterpart of main() in src/bin/rul_bench.rs. The Rust suite times Rust baselines and the
+# Rust engine in one process; this one times the Rul toolchain itself, every stage a Rul program run
+# as its own process (process start included in every time): the `asm` assembler, the `vfy`
+# verifier, the `tier2` executor (Tier 0 / Tier 1 / Tier 2 routes, soft-float), and the executables
+# of the `x64` backend. Results are cross-checked between the Rul tiers (scalars_equivalent_f64, a
+# relative 1e-9) instead of against Rust baselines; a mismatch is `Error: "result mismatch on ..."`.
+#
+#   0. the risk pipeline (build_rl_pipeline: amount > 1000 -> square -> sum -> contract), written as
+#      target/risk_pipeline.rul, assembled to target/risk_pipeline.rl, compiled to
+#      target/risk_pipeline_aot, and its disassembly (as `rul-bench inspect`)
+#   1. the verifier on a 10,000-node chain (build_large_synthetic_graph): median of the `vfy` runs
+#   2. the risk pipeline on 10,000,000 records ((i % 2000) + 0.5) and on the same values sorted:
+#      Tier 0, Tier 2, Tier 2 on the sorted column (zone maps skip tiles), the executable on both
+#   3. the telemetry vector of section 2 (verify ns, executable median, bandwidth, intermediate
+#      bytes of Tier 2, reward = bandwidth / (1 + intermediate / bytes read))
+#   4. the ten pipelines of src/suite10.rs at 100,000 elements: Tier 0 == Tier 1 == Tier 2 == the
+#      executable, the .rl and ELF sizes, the `x64` and `vfy` times
+#   5. BM-HORNER-50 (Mul+Add and Fma, x = 0.5 + (i % 16) * 0.025): the executables on 10,000,000
+#      elements (target/horner50_aot, target/horner50_fma_aot, target/horner50_data.bin) and Tier 2
+#      on a 100,000-element cross-check column
+#   6. Ln + Exp (x = 0.25 + (i % 1024) * 0.01): the executable on 1,000,000 elements
+#      (target/transcendental_ln_exp_aot, ..._data.bin) and Tier 2 on the cross-check column
+#
+# Every table row: the runs (warm-up + timed), the median / min / max of the timed runs, the
+# bandwidth (8 bytes per element / median) and the speed per element against row [A]. The other
+# files (data columns, the suite's programs, the cross-check programs) go to the scratch directory.
+# RUL_BENCH_QUICK (set to anything) shrinks the columns (100,000 records and Horner elements,
+# 100,000 Ln/Exp elements, 10,000 cross-check elements, 2 verifier runs) and runs every row once;
+# check_bench.sh uses it.
+const G_BQ = 179
+const G_TMED = 180
+const G_TMIN = 181
+const G_TMAX = 182
+const G_BW = 183
+const G_BI = 184
+const G_BBN = 185
+const G_BBE = 186
+const G_ELFSZ = 187
+const G_BDIR = 188
+const G_RVNS = 189
+const G_RXNS = 190
+const G_RINT = 191
+const G_RN = 192
+const G_BDO = 193
+const G_BFL = 194
+const G_MCSZ = 195
+# the timed samples of bd_time (region 10, at most 400)
+const BD_S = 600
+const F64_E3 = 4652007308841189376
+const F64_E6 = 4696837146684686336
+const F64_C025 = 4582862980812216730
+const F64_C001 = 4576918229304087675
+const F64_QTR = 4598175219545276416
+
+# bench_default(): the suite (see above)
+Func rl::bench_default  # (0)
+$q = Call rl::bd_env(@"RUL_BENCH_QUICK")
+RegionStore i64x1 2 G_BQ $q
+RegionStore i64x1 2 G_BDIR 0
+# the scratch directory first: tmp() builds its path in the command buffer
+_ = Call rl::tmp()
+_ = Call rl::bd_mkdir()
+_ = Call rl::bd_s0()
+_ = Call rl::bd_s1()
+_ = Call rl::bd_s2()
+_ = Call rl::bd_s3()
+_ = Call rl::bd_s4()
+_ = Call rl::bd_s5()
+_ = Call rl::bd_s6()
+_ = Call rl::done(0)
+End 0
+
+# bd_n(kind): the column sizes: 0 the records and Horner elements, 1 the Ln/Exp elements, 2 the
+# cross-check column, 3 the verifier runs
+Func rl::bd_n  # (1)
+$q = RegionLoad i64x1 2 G_BQ
+$qy = CmpEq $q 1
+$k0 = CmpEq %0 0
+If $k0
+  If $qy
+    Return 100000
+  End
+  Return 10000000
+End
+$k1 = CmpEq %0 1
+If $k1
+  If $qy
+    Return 100000
+  End
+  Return 1000000
+End
+$k2 = CmpEq %0 2
+If $k2
+  If $qy
+    Return 10000
+  End
+  Return 100000
+End
+If $qy
+  Return 2
+End
+End 200
+
+# bd_runs(kind): warm-up and timed runs of a row: 0 the interpreters of section 2 (0 + 3), 1 the
+# executables of section 2 (3 + 15), 2 Horner (2 + 7), 3 Ln/Exp (3 + 11), 4 the cross-check rows
+# (0 + 1); everything 0 + 1 in quick mode. Sets G_BW and G_BI.
+Func rl::bd_runs  # (1)
+local %w = 1
+local %i = 2
+%i = Add 1 0
+$k0 = CmpEq %0 0
+If $k0
+  %i = Add 3 0
+End
+$k1 = CmpEq %0 1
+If $k1
+  %w = Add 3 0
+  %i = Add 15 0
+End
+$k2 = CmpEq %0 2
+If $k2
+  %w = Add 2 0
+  %i = Add 7 0
+End
+$k3 = CmpEq %0 3
+If $k3
+  %w = Add 3 0
+  %i = Add 11 0
+End
+$q = RegionLoad i64x1 2 G_BQ
+$qy = CmpEq $q 1
+If $qy
+  %w = Add 0 0
+  %i = Add 1 0
+End
+RegionStore i64x1 2 G_BW %w
+RegionStore i64x1 2 G_BI %i
+End 0
+
+# bd_env(off, len): 1 when the environment variable named by the constant is set (getenv)
+Func rl::bd_env  # (2)
+local %k = 2
+Block
+Loop
+$go = CmpLt %k %1
+$st = MaskNot $go
+BrIf $st 1
+$ix = Add %0 %k
+$c = ConstDataLoad u8x1 0 $ix
+$at = Add 8 %k
+RegionStore u8x1 12 $at $c
+%k = Add %k 1
+Br 0
+End
+End
+$e = Add 8 %1
+$zb = Cast u8x1 0
+RegionStore u8x1 12 $e $zb
+$eight = Add 8 0
+$n = Add %1 1
+_ = RegionLease u8x1 12
+$pn = FfiBuf i64x1 a=12 b=ptr_nul c=$eight d=$n
+$pv = FfiCall i64x1 a=13 b=$pn c=none d=none
+_ = RegionEndLease u8x1 12
+$set = CmpEq $pv 0
+$no = Cast i64x1 $set
+$r = Sub 1 $no
+End $r
+
+# bd_mkdir(): std::fs::create_dir_all("target")
+Func rl::bd_mkdir  # (0)
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"target")
+_ = Call rl::c_byte(0)
+$n = RegionLoad i64x1 2 G_CMDL
+_ = RegionLease u8x1 4
+$z = Add 0 0
+$p = FfiBuf i64x1 a=4 b=ptr_nul c=$z d=$n
+$mode = Add 511 0
+$r = FfiCall i64x1 a=3 b=$p c=$mode d=none
+_ = RegionEndLease u8x1 4
+_ = Call rl::p_reset()
+_ = Call rl::p_c(@"target")
+$fd = Call rl::open_path(O_DIRECTORY, 0)
+$ok = CmpLt -1 $fd
+If $ok
+  _ = SysClose $fd
+  Return 0
+End
+$e = Sub 0 $fd
+_ = Call rl::m_reset()
+_ = Call rl::w_c(@"failed to create target/ for benchmark artifacts: ")
+_ = Call rl::m_errno($e)
+_ = Call rl::fail()
+End 0
+
+# ---------------------------------------------------------------- files and commands
+
+# The file arguments of the helpers below name a file in target/ (dir 0) or in the scratch
+# directory (dir 1): the first file of a helper is in dir G_BDIR, the second in dir G_BDO.
+
+# bd_dir(d): both files in dir d
+Func rl::bd_dir  # (1)
+RegionStore i64x1 2 G_BDIR %0
+RegionStore i64x1 2 G_BDO %0
+End 0
+
+# bd_dir2(d, o): the first file in dir d, the second in dir o
+Func rl::bd_dir2  # (2)
+RegionStore i64x1 2 G_BDIR %0
+RegionStore i64x1 2 G_BDO %1
+End 0
+
+# bd_tpd(off, len, d): the path buffer = the file `name` in dir d
+Func rl::bd_tpd  # (3)
+$t = CmpEq %2 1
+If $t
+  _ = Call rl::p_tmp(%0, %1)
+  Return 0
+End
+_ = Call rl::p_reset()
+_ = Call rl::p_c(@"target/")
+_ = Call rl::p_c(%0, %1)
+End 0
+
+# bd_ctd(off, len, d): append the file `name` in dir d as one shell word
+Func rl::bd_ctd  # (3)
+$t = CmpEq %2 1
+If $t
+  _ = Call rl::c_tmp(%0, %1)
+  Return 0
+End
+_ = Call rl::c_byte(32)
+_ = Call rl::c_byte(39)
+_ = Call rl::c_qc(@"target/")
+_ = Call rl::c_qc(%0, %1)
+_ = Call rl::c_byte(39)
+End 0
+
+# bd_ct(off, len): bd_ctd in dir G_BDIR; bd_co(off, len): in dir G_BDO
+Func rl::bd_ct  # (2)
+$d = RegionLoad i64x1 2 G_BDIR
+_ = Call rl::bd_ctd(%0, %1, $d)
+End 0
+
+Func rl::bd_co  # (2)
+$d = RegionLoad i64x1 2 G_BDO
+_ = Call rl::bd_ctd(%0, %1, $d)
+End 0
+
+# bd_cmd(off, len): a new command `exec '<driver dir>/<tool>'`
+Func rl::bd_cmd  # (2)
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"exec")
+_ = Call rl::c_tool(%0, %1)
+End 0
+
+# bd_tail(): append ` > <tmp>/t.out 2> <tmp>/t.err`
+Func rl::bd_tail  # (0)
+_ = Call rl::c_const(@" >")
+_ = Call rl::c_tmp(@"t.out")
+_ = Call rl::c_const(@" 2>")
+_ = Call rl::c_tmp(@"t.err")
+End 0
+
+# bd_open(off, len): create the file `name` (dir G_BDIR) for writing; its descriptor
+Func rl::bd_open  # (2)
+$d = RegionLoad i64x1 2 G_BDIR
+_ = Call rl::bd_tpd(%0, %1, $d)
+$fd = Call rl::open_path(577, 420)
+$bad = CmpLt $fd 0
+If $bad
+  $e = Sub 0 $fd
+  _ = Call rl::m_reset()
+  _ = Call rl::w_c(@"I/O error: ")
+  _ = Call rl::m_errno($e)
+  _ = Call rl::fail()
+End
+End $fd
+
+# bd_size(off, len, d): the size of the file `name` in dir d (read into region 5)
+Func rl::bd_size  # (3)
+_ = Call rl::bd_tpd(%0, %1, %2)
+$n = Call rl::read_path()
+End $n
+
+# bd_exec(): c_run, keeping the command (c_run ends it with a NUL), so that it can run again
+Func rl::bd_exec  # (0)
+$n = RegionLoad i64x1 2 G_CMDL
+$rc = Call rl::c_run()
+RegionStore i64x1 2 G_CMDL $n
+End $rc
+
+# bd_run1(): run the command once; a failure is unsupported (with its stderr)
+Func rl::bd_run1  # (0)
+$rc = Call rl::bd_exec()
+_ = Call rl::tool_ok($rc)
+End 0
+
+# bd_trun1(): run the command once; its ns
+Func rl::bd_trun1  # (0)
+$t0 = Call rl::now()
+$rc = Call rl::bd_exec()
+$t1 = Call rl::now()
+_ = Call rl::tool_ok($rc)
+$d = Sub $t1 $t0
+End $d
+
+# bd_asm(src, dst): assemble the .rul file `src` to the .rl file `dst` with the `asm` tool; its ns
+Func rl::bd_asm  # (4)
+_ = Call rl::bd_cmd(@"asm")
+_ = Call rl::c_const(@" <")
+_ = Call rl::bd_ct(%0, %1)
+_ = Call rl::c_const(@" >")
+_ = Call rl::bd_co(%2, %3)
+_ = Call rl::c_const(@" 2>")
+_ = Call rl::c_tmp(@"t.err")
+$d = Call rl::bd_trun1()
+End $d
+
+# bd_vcmd(off, len): the command `vfy < <name> > /dev/null 2> <tmp>/t.err`
+Func rl::bd_vcmd  # (2)
+_ = Call rl::bd_cmd(@"vfy")
+_ = Call rl::c_const(@" <")
+_ = Call rl::bd_ct(%0, %1)
+_ = Call rl::c_const(@" >/dev/null 2>")
+_ = Call rl::c_tmp(@"t.err")
+End 0
+
+# bd_vfy(off, len): ns of one `vfy` run on the .rl file `name`
+Func rl::bd_vfy  # (2)
+_ = Call rl::bd_vcmd(%0, %1)
+$d = Call rl::bd_trun1()
+End $d
+
+# bd_aot(rl, exe): compile the .rl file `rl` with the `x64` backend to the executable `exe` (mode
+# 0755); its ns; the executable's size in G_ELFSZ and its machine code bytes in G_MCSZ
+Func rl::bd_aot  # (4)
+_ = Call rl::bd_cmd(@"x64")
+_ = Call rl::c_const(@" <")
+_ = Call rl::bd_ct(%0, %1)
+_ = Call rl::c_const(@" >")
+_ = Call rl::bd_co(%2, %3)
+_ = Call rl::c_const(@" 2>")
+_ = Call rl::c_tmp(@"t.err")
+$d = Call rl::bd_trun1()
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"exec chmod 755 --")
+_ = Call rl::bd_co(%2, %3)
+_ = Call rl::c_const(@" 2>")
+_ = Call rl::c_tmp(@"t.err")
+_ = Call rl::bd_run1()
+$o = RegionLoad i64x1 2 G_BDO
+$n = Call rl::bd_size(%2, %3, $o)
+RegionStore i64x1 2 G_ELFSZ $n
+$mc = Call rl::mcbytes($n)
+RegionStore i64x1 2 G_MCSZ $mc
+End $d
+
+# bd_x(exe, data): the command `exec <exe> <data>` with bd_tail
+Func rl::bd_x  # (4)
+_ = Call rl::c_reset()
+_ = Call rl::c_const(@"exec")
+_ = Call rl::bd_ct(%0, %1)
+_ = Call rl::bd_co(%2, %3)
+_ = Call rl::bd_tail()
+End 0
+
+# bd_t2(rl, data): the command `tier2 <data> [flag] < <rl>` with bd_tail; the flag from G_BFL: 1
+# --tier0, 2 --tier1, 3 --interm
+Func rl::bd_t2  # (4)
+_ = Call rl::bd_cmd(@"tier2")
+_ = Call rl::bd_co(%2, %3)
+$f = RegionLoad i64x1 2 G_BFL
+$f1 = CmpEq $f 1
+If $f1
+  _ = Call rl::c_const(@" --tier0")
+End
+$f2 = CmpEq $f 2
+If $f2
+  _ = Call rl::c_const(@" --tier1")
+End
+$f3 = CmpEq $f 3
+If $f3
+  _ = Call rl::c_const(@" --interm")
+End
+_ = Call rl::c_const(@" <")
+_ = Call rl::bd_ct(%0, %1)
+_ = Call rl::bd_tail()
+End 0
+
+# bd_fl(f): set G_BFL
+Func rl::bd_fl  # (1)
+RegionStore i64x1 2 G_BFL %0
+End 0
+
+# bd_hexout(): the result of a `tier2` run (16 hex digits in <tmp>/t.out)
+Func rl::bd_hexout  # (0)
+$n = Call rl::tsize(@"t.out")
+$short = CmpLt $n 16
+If $short
+  _ = Call rl::unsup_c(@"the `tier2` tool printed no result")
+End
+$v = Call rl::hex16at(0)
+End $v
+
+# bd_rawout(): the 8-byte f64 result of an executable (<tmp>/t.out)
+Func rl::bd_rawout  # (0)
+$n = Call rl::tsize(@"t.out")
+$is8 = CmpEq $n 8
+$not8 = MaskNot $is8
+If $not8
+  _ = Call rl::m_reset()
+  _ = Call rl::w_c(@"AOT native execution failed: expected 8-byte f64 output on stdout, got ")
+  _ = Call rl::m_num($n, 0)
+  _ = Call rl::w_c(@" bytes")
+  _ = Call rl::fail()
+End
+$v = Call rl::u64at(0)
+End $v
+
+# bd_decat(k): the decimal number in region 5 from k (up to the first non-digit)
+Func rl::bd_decat  # (1)
+local %i = 1
+local %v = 2
+%i = Add %0 0
+Block
+Loop
+$b = RegionLoad u8x1 5 %i
+$c = Cast $b
+$lo = CmpLt $c 48
+$hi = CmpLt 57 $c
+$nd = MaskOr $lo $hi
+BrIf $nd 1
+$t = Mul %v 10
+$d = Sub $c 48
+%v = Add $t $d
+%i = Add %i 1
+Br 0
+End
+End
+End %v
+
+# bd_same(a, b, off, len): `result mismatch on <name>` unless a and b are equivalent f64 results
+Func rl::bd_same  # (4)
+$e = Call rl::feq(%0, %1)
+$ok = CmpEq $e 1
+If $ok
+  Return 0
+End
+_ = Call rl::m_reset()
+_ = Call rl::w_c(@"result mismatch on ")
+_ = Call rl::w_c(%2, %3)
+_ = Call rl::w_c(@": expected bits=")
+_ = Call rl::bd_mhex(%0)
+_ = Call rl::w_c(@", observed bits=")
+_ = Call rl::bd_mhex(%1)
+_ = Call rl::fail()
+End 0
+
+# bd_mhex(v): append v as 16 hex digits to the message
+Func rl::bd_mhex  # (1)
+local %k = 1
+%k = Add 60 0
+Block
+Loop
+$neg = CmpLt %k 0
+BrIf $neg 1
+$s = ShrU %0 %k
+$d = BitAnd $s 15
+$al = CmpLt 9 $d
+If $al
+  $c1 = Add $d 87
+  _ = Call rl::w_byte($c1)
+Else
+  $c0 = Add $d 48
+  _ = Call rl::w_byte($c0)
+End
+%k = Sub %k 4
+Br 0
+End
+End
+End 0
+
+# ---------------------------------------------------------------- timing
+
+# bd_time(warm, iters): run the command buffer `warm` times, then `iters` timed times (a failed run
+# is unsupported); G_TMED, G_TMIN, G_TMAX in ns
+Func rl::bd_time  # (2)
+local %i = 2
+local %j = 3
+local %v = 4
+Block
+Loop
+$wg = CmpLt %i %0
+$ws = MaskNot $wg
+BrIf $ws 1
+_ = Call rl::bd_run1()
+%i = Add %i 1
+Br 0
+End
+End
+%i = Add 0 0
+Block
+Loop
+$tg = CmpLt %i %1
+$ts = MaskNot $tg
+BrIf $ts 1
+$t0 = Call rl::now()
+$rc = Call rl::bd_exec()
+$t1 = Call rl::now()
+_ = Call rl::tool_ok($rc)
+$d = Sub $t1 $t0
+$at = Add BD_S %i
+RegionStore i64x1 10 $at $d
+%i = Add %i 1
+Br 0
+End
+End
+# insertion sort of the samples
+%i = Add 1 0
+Block
+Loop
+$sg = CmpLt %i %1
+$ss = MaskNot $sg
+BrIf $ss 1
+$ai = Add BD_S %i
+%v = RegionLoad i64x1 10 $ai
+%j = Add %i 0
+Block
+Loop
+$jz = CmpLt %j 1
+BrIf $jz 1
+$aj1 = Add BD_S %j
+$ajm = Sub $aj1 1
+$pv = RegionLoad i64x1 10 $ajm
+$gt = CmpLt %v $pv
+$ng = MaskNot $gt
+BrIf $ng 1
+RegionStore i64x1 10 $aj1 $pv
+%j = Sub %j 1
+Br 0
+End
+End
+$aj = Add BD_S %j
+RegionStore i64x1 10 $aj %v
+%i = Add %i 1
+Br 0
+End
+End
+$mn = RegionLoad i64x1 10 BD_S
+$last = Add BD_S %1
+$lm = Sub $last 1
+$mx = RegionLoad i64x1 10 $lm
+$h = Div %1 2
+$mi = Add BD_S $h
+$md = RegionLoad i64x1 10 $mi
+RegionStore i64x1 2 G_TMIN $mn
+RegionStore i64x1 2 G_TMAX $mx
+RegionStore i64x1 2 G_TMED $md
+End 0
+
+# bd_trun(kind): bd_runs(kind), then bd_time with those runs
+Func rl::bd_trun  # (1)
+_ = Call rl::bd_runs(%0)
+$w = RegionLoad i64x1 2 G_BW
+$i = RegionLoad i64x1 2 G_BI
+_ = Call rl::bd_time($w, $i)
+End 0
+
+# ---------------------------------------------------------------- printing
+
+# sp(n): n spaces
+Func rl::sp  # (1)
+local %i = 1
+Block
+Loop
+$go = CmpLt %i %0
+$st = MaskNot $go
+BrIf $st 1
+_ = Call rl::putc(32)
+%i = Add %i 1
+Br 0
+End
+End
+End 0
+
+# decw(v, w): v >= 0 right-aligned in w columns ({:>w})
+Func rl::decw  # (2)
+$n = Call rl::ndig(%0)
+$p = Sub %1 $n
+$pos = CmpLt 0 $p
+If $pos
+  _ = Call rl::sp($p)
+End
+_ = Call rl::dec(%0)
+End 0
+
+# putsl(off, len, w): constant text left-aligned in w columns ({:<w})
+Func rl::putsl  # (3)
+_ = Call rl::puts(%0, %1)
+$p = Sub %2 %1
+$pos = CmpLt 0 $p
+If $pos
+  _ = Call rl::sp($p)
+End
+End 0
+
+# fw(bits, d, w): the f64 as {:>w.d} (w > 0) or {:<-w.d} (w < 0)
+Func rl::fw  # (3)
+local %s = 3
+local %k = 4
+$o = RegionLoad i64x1 2 G_OUTL
+$lim = Sub OUT_CAP 512
+$near = CmpLt $lim $o
+If $near
+  _ = Call rl::flush()
+End
+%s = RegionLoad i64x1 2 G_OUTL
+_ = Call rl::fmtd(%0, %1)
+$e = RegionLoad i64x1 2 G_OUTL
+$l = Sub $e %s
+$left = CmpLt %2 0
+If $left
+  $lw = Sub 0 %2
+  $lp = Sub $lw $l
+  $lpos = CmpLt 0 $lp
+  If $lpos
+    _ = Call rl::sp($lp)
+  End
+  Return 0
+End
+$p = Sub %2 $l
+$pos = CmpLt 0 $p
+If $pos
+  # move the digits p bytes to the right, then p spaces before them
+  %k = Sub $e 1
+  Block
+  Loop
+  $kd = CmpLt %k %s
+  BrIf $kd 1
+  $b = RegionLoad u8x1 1 %k
+  $to = Add %k $p
+  RegionStore u8x1 1 $to $b
+  %k = Sub %k 1
+  Br 0
+  End
+  End
+  %k = Add %s 0
+  $spc = Cast u8x1 32
+  $se = Add %s $p
+  Block
+  Loop
+  $kg = CmpLt %k $se
+  $ks = MaskNot $kg
+  BrIf $ks 1
+  RegionStore u8x1 1 %k $spc
+  %k = Add %k 1
+  Br 0
+  End
+  End
+  $ne = Add $e $p
+  RegionStore i64x1 2 G_OUTL $ne
+End
+End 0
+
+# bd_ms(ns): the f64 bits of ns / 1e6 (milliseconds)
+Func rl::bd_ms  # (1)
+$f = Call rl::i2f(%0)
+$r = Call rl::fdiv($f, F64_E6)
+End $r
+
+# bd_ratio(a, b): the f64 bits of a / b (integers)
+Func rl::bd_ratio  # (2)
+$fa = Call rl::i2f(%0)
+$fb = Call rl::i2f(%1)
+$r = Call rl::fdiv($fa, $fb)
+End $r
+
+# bd_mb(bytes): `<bytes / 1e6> MB` from 1 MB, else `<bytes / 1e3> KB`
+Func rl::bd_mb  # (1)
+$big = CmpLt 999999 %0
+If $big
+  $m = Div %0 1000000
+  _ = Call rl::dec($m)
+  _ = Call rl::puts(@" MB")
+  Return 0
+End
+$k = Div %0 1000
+_ = Call rl::dec($k)
+_ = Call rl::puts(@" KB")
+End 0
+
+# bd_th(): a table header (the next row is the base [A])
+Func rl::bd_th  # (0)
+_ = Call rl::puts(@"  IMPLEMENTATION                                  | RUNS  | MEDIAN (ms) | MIN..MAX (ms)     | EFF. BW     | SPEEDUP vs [A]\n  ------------------------------------------------------------------------------------------------------------------------\n")
+RegionStore i64x1 2 G_BBN 0
+End 0
+
+# bd_row(off, len, elems): a table row from the last bd_trun: the runs, median / min..max ms, GB/s
+# (8 bytes per element), the speed per element against row [A] (the first row after bd_th)
+Func rl::bd_row  # (3)
+local %bn = 3
+local %be = 4
+_ = Call rl::puts(@"  ")
+_ = Call rl::putsl(%0, %1, 47)
+_ = Call rl::puts(@" | ")
+$w = RegionLoad i64x1 2 G_BW
+$i = RegionLoad i64x1 2 G_BI
+$wl = Call rl::ndig($w)
+$il = Call rl::ndig($i)
+$rl0 = Add $wl $il
+$rl = Add $rl0 1
+$rp = Sub 5 $rl
+_ = Call rl::sp($rp)
+_ = Call rl::dec($w)
+_ = Call rl::putc(43)
+_ = Call rl::dec($i)
+_ = Call rl::puts(@" | ")
+$md = RegionLoad i64x1 2 G_TMED
+$mn = RegionLoad i64x1 2 G_TMIN
+$mx = RegionLoad i64x1 2 G_TMAX
+$mdm = Call rl::bd_ms($md)
+_ = Call rl::fw($mdm, 2, 8)
+_ = Call rl::puts(@" ms | ")
+$mnm = Call rl::bd_ms($mn)
+_ = Call rl::fw($mnm, 2, 6)
+_ = Call rl::puts(@"..")
+$mxm = Call rl::bd_ms($mx)
+_ = Call rl::fw($mxm, 2, -6)
+_ = Call rl::puts(@" ms | ")
+$by = Mul %2 8
+$gb = Call rl::bd_ratio($by, $md)
+_ = Call rl::fw($gb, 2, 6)
+_ = Call rl::puts(@" GB/s | ")
+%bn = RegionLoad i64x1 2 G_BBN
+%be = RegionLoad i64x1 2 G_BBE
+$first = CmpEq %bn 0
+If $first
+  RegionStore i64x1 2 G_BBN $md
+  RegionStore i64x1 2 G_BBE %2
+  %bn = Add $md 0
+  %be = Add %2 0
+End
+$fbn = Call rl::i2f(%bn)
+$fe = Call rl::i2f(%2)
+$num = Call rl::fmul($fbn, $fe)
+$fbe = Call rl::i2f(%be)
+$fmd = Call rl::i2f($md)
+$den = Call rl::fmul($fbe, $fmd)
+$sp = Call rl::fdiv($num, $den)
+_ = Call rl::fw($sp, 2, 13)
+_ = Call rl::puts(@"x\n")
+_ = Call rl::flush()
+End 0
+
+# ---------------------------------------------------------------- data columns
+
+# bd_val(kind, k): value k of a column's period (f64 bits): 0 k + 0.5 (amounts), 2 0.5 + k * 0.025
+# (Horner x), 3 0.25 + k * 0.01 (Ln/Exp x), 4 k + 1.0 (suite column a), else k (suite column b)
+Func rl::bd_val  # (2)
+$f = Call rl::i2f(%1)
+$k0 = CmpEq %0 0
+If $k0
+  $a = Call rl::fadd($f, F64_HALF)
+  Return $a
+End
+$k2 = CmpEq %0 2
+If $k2
+  $m2 = Call rl::fmul($f, F64_C025)
+  $b = Call rl::fadd(F64_HALF, $m2)
+  Return $b
+End
+$k3 = CmpEq %0 3
+If $k3
+  $m3 = Call rl::fmul($f, F64_C001)
+  $c = Call rl::fadd(F64_QTR, $m3)
+  Return $c
+End
+$k4 = CmpEq %0 4
+If $k4
+  $d = Call rl::fadd($f, F64_ONE)
+  Return $d
+End
+End $f
+
+# bd_w64(v): append the 8 little-endian bytes of v to region 9
+Func rl::bd_w64  # (1)
+local %k = 1
+Block
+Loop
+$go = CmpLt %k 64
+$st = MaskNot $go
+BrIf $st 1
+$s = ShrU %0 %k
+$b = BitAnd $s 255
+_ = Call rl::w_byte($b)
+%k = Add %k 8
+Br 0
+End
+End
+End 0
+
+# bd_col(fd, kind, n, p): write n values of column `kind`: value i is value (i mod p) of its period
+Func rl::bd_col  # (4)
+local %k = 4
+local %r = 5
+RegionStore i64x1 2 G_WL 0
+Block
+Loop
+$go = CmpLt %k %3
+$st = MaskNot $go
+BrIf $st 1
+$v = Call rl::bd_val(%1, %k)
+_ = Call rl::bd_w64($v)
+%k = Add %k 1
+Br 0
+End
+End
+$pb = Mul %3 8
+$reps = Div %2 %3
+Block
+Loop
+$rg = CmpLt %r $reps
+$rs = MaskNot $rg
+BrIf $rs 1
+_ = SysWrite %0 9 0 $pb
+%r = Add %r 1
+Br 0
+End
+End
+$rem = Rem %2 %3
+$rb = Mul $rem 8
+$some = CmpLt 0 $rb
+If $some
+  _ = SysWrite %0 9 0 $rb
+End
+RegionStore i64x1 2 G_WL 0
+End 0
+
+# bd_clus(fd, n): the amounts column (kind 0, period 2000) sorted: value k + 0.5 for k = 0..1999,
+# each as many times as it occurs in n elements
+Func rl::bd_clus  # (2)
+local %k = 2
+local %c = 3
+local %j = 4
+local %left = 5
+local %ch = 6
+Block
+Loop
+$go = CmpLt %k 2000
+$st = MaskNot $go
+BrIf $st 1
+$base = Div %1 2000
+$rem = Rem %1 2000
+$ex = CmpLt %k $rem
+$exi = Cast i64x1 $ex
+%c = Add $base $exi
+$v = Call rl::bd_val(0, %k)
+RegionStore i64x1 2 G_WL 0
+%j = Add 0 0
+Block
+Loop
+$jg = CmpLt %j 1024
+$jc = CmpLt %j %c
+$jb = MaskAnd $jg $jc
+$js = MaskNot $jb
+BrIf $js 1
+_ = Call rl::bd_w64($v)
+%j = Add %j 1
+Br 0
+End
+End
+%left = Add %c 0
+Block
+Loop
+$lz = CmpLt %left 1
+BrIf $lz 1
+%ch = Add %j 0
+$small = CmpLt %left %j
+If $small
+  %ch = Add %left 0
+End
+$bytes = Mul %ch 8
+_ = SysWrite %0 9 0 $bytes
+%left = Sub %left %ch
+Br 0
+End
+End
+%k = Add %k 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_WL 0
+End 0
+
+# bd_data(off, len, kind, n): write the file `name` with n values of column `kind` (bd_col; kind 1
+# is the sorted amounts, bd_clus)
+Func rl::bd_data  # (4)
+$fd = Call rl::bd_open(%0, %1)
+$cl = CmpEq %2 1
+If $cl
+  _ = Call rl::bd_clus($fd, %3)
+Else
+  $p = Call rl::bd_period(%2)
+  _ = Call rl::bd_col($fd, %2, %3, $p)
+End
+_ = SysClose $fd
+End 0
+
+# bd_period(kind): the period of column `kind`
+Func rl::bd_period  # (1)
+$k2 = CmpEq %0 2
+If $k2
+  Return 16
+End
+$k3 = CmpEq %0 3
+If $k3
+  Return 1024
+End
+$k5 = CmpEq %0 5
+If $k5
+  Return 500
+End
+End 2000
+
+# ---------------------------------------------------------------- programs
+
+# bd_risk(fd, n): the risk pipeline (build_rl_pipeline, SimdStream) as program_to_rul prints it
+Func rl::bd_risk  # (2)
+_ = Call rl::to(%0)
+_ = Call rl::puts(@"# Rul Flat Symbolic IR (.rul)\ncap 0x0\narena 0 len=")
+_ = Call rl::dec(%1)
+_ = Call rl::puts(@" lane=f64x8 mut=false align=64 ver=1\nnode $n0 = ArenaInput f64x8 fg=1 pol=simd proof=0 tok=read(0,1) a=0 b=0\nnode $n1 = ConstF64 f64x1 fg=1 pol=simd proof=0 tok=pure const=1000.0\nnode $n2 = CmpGt maskx8 fg=1 pol=simd proof=0 tok=pure a=$n0 b=$n1\nnode $n3 = Mul f64x8 fg=1 pol=simd proof=0 tok=pure a=$n0 b=$n0\nnode $n4 = SelectZero f64x8 fg=1 pol=simd proof=0 tok=pure a=$n2 b=$n3\nnode $n5 = ReduceSum f64x1 fg=1 pol=simd proof=0 tok=pure a=$n4 b=0\nnode $n6 = AssertContract f64x1 fg=1 pol=simd proof=0 tok=pure a=$n5 b=0\noutput $n6\n")
+_ = Call rl::to(1)
+End 0
+
+# bd_syn(fd): build_large_synthetic_graph(10000): ArenaInput, then 9,999 chained Adds
+Func rl::bd_syn  # (1)
+local %k = 1
+_ = Call rl::to(%0)
+_ = Call rl::puts(@"cap 0x0\narena 0 len=1024 lane=f64x8\nnode $n0 = ArenaInput f64x8 fg=1 pol=simd tok=read(0,1) a=0\n")
+%k = Add 1 0
+Block
+Loop
+$go = CmpLt %k 10000
+$st = MaskNot $go
+BrIf $st 1
+_ = Call rl::puts(@"node $n")
+_ = Call rl::dec(%k)
+_ = Call rl::puts(@" = Add f64x8 fg=1 pol=simd a=$n")
+$p = Sub %k 1
+_ = Call rl::dec($p)
+_ = Call rl::puts(@" b=$n0\n")
+%k = Add %k 1
+Br 0
+End
+End
+_ = Call rl::puts(@"output $n9999\n")
+_ = Call rl::to(1)
+End 0
+
+# bd_horner(fd, n, fma): build_horner50_pipeline (fma 0: Mul + Add, 104 nodes) or
+# build_horner50_fma_pipeline (fma 1: Fma, 54 nodes): acc = acc * x + (step even ? c1 : c0)
+Func rl::bd_horner  # (3)
+local %s = 3
+_ = Call rl::to(%0)
+_ = Call rl::puts(@"cap 0x0\narena 0 len=")
+_ = Call rl::dec(%1)
+_ = Call rl::puts(@" lane=f64x8\nnode $x = ArenaInput f64x8 fg=1 pol=simd a=0\nnode $c0 = ConstF64 f64x1 fg=1 pol=simd const=1.000001\nnode $c1 = ConstF64 f64x1 fg=1 pol=simd const=0.999999\n")
+Block
+Loop
+$go = CmpLt %s 50
+$st = MaskNot $go
+BrIf $st 1
+$odd = BitAnd %s 1
+$ci = Sub 1 $odd
+$fm = CmpEq %2 1
+If $fm
+  _ = Call rl::puts(@"node $s")
+  _ = Call rl::dec(%s)
+  _ = Call rl::puts(@" = Fma f64x8 fg=1 pol=simd a=")
+  _ = Call rl::bd_acc(%s)
+  _ = Call rl::puts(@" b=$x c=$c")
+  _ = Call rl::dec($ci)
+  _ = Call rl::putc(10)
+Else
+  _ = Call rl::puts(@"node $m")
+  _ = Call rl::dec(%s)
+  _ = Call rl::puts(@" = Mul f64x8 fg=1 pol=simd a=")
+  _ = Call rl::bd_acc(%s)
+  _ = Call rl::puts(@" b=$x\nnode $s")
+  _ = Call rl::dec(%s)
+  _ = Call rl::puts(@" = Add f64x8 fg=1 pol=simd a=$m")
+  _ = Call rl::dec(%s)
+  _ = Call rl::puts(@" b=$c")
+  _ = Call rl::dec($ci)
+  _ = Call rl::putc(10)
+End
+%s = Add %s 1
+Br 0
+End
+End
+_ = Call rl::puts(@"node $sum = ReduceSum f64x1 fg=1 pol=simd a=$s49\noutput $sum\n")
+_ = Call rl::to(1)
+End 0
+
+# bd_acc(s): the accumulator before step s: `$c0` for step 0, else `$s<s - 1>`
+Func rl::bd_acc  # (1)
+$z = CmpEq %0 0
+If $z
+  _ = Call rl::puts(@"$c0")
+  Return 0
+End
+_ = Call rl::puts(@"$s")
+$p = Sub %0 1
+_ = Call rl::dec($p)
+End 0
+
+# bd_trans(fd, n): the Ln + Exp pipeline of rul_bench.rs (exp(ln(x) * 0.5), summed)
+Func rl::bd_trans  # (2)
+_ = Call rl::to(%0)
+_ = Call rl::puts(@"cap 0x0\narena 0 len=")
+_ = Call rl::dec(%1)
+_ = Call rl::puts(@" lane=f64x8\nnode $x = ArenaInput f64x8 a=0\nnode $half = ConstF64 f64x1 const=0.5\nnode $lnx = Ln f64x8 a=$x\nnode $scaled = Mul f64x8 a=$lnx b=$half\nnode $expx = Exp f64x8 a=$scaled\nnode $sum = ReduceSum f64x1 a=$expx\noutput $sum\n")
+_ = Call rl::to(1)
+End 0
+
+# bd_prog(off, len, kind, n): write the .rul file `name`: kind 0 risk, 1 Horner Mul+Add, 2 Horner
+# Fma, 3 Ln + Exp, 4 the verifier chain
+Func rl::bd_prog  # (4)
+$fd = Call rl::bd_open(%0, %1)
+$k0 = CmpEq %2 0
+If $k0
+  _ = Call rl::bd_risk($fd, %3)
+End
+$k1 = CmpEq %2 1
+If $k1
+  _ = Call rl::bd_horner($fd, %3, 0)
+End
+$k2 = CmpEq %2 2
+If $k2
+  _ = Call rl::bd_horner($fd, %3, 1)
+End
+$k3 = CmpEq %2 3
+If $k3
+  _ = Call rl::bd_trans($fd, %3)
+End
+$k4 = CmpEq %2 4
+If $k4
+  _ = Call rl::bd_syn($fd)
+End
+_ = SysClose $fd
+End 0
+
+# ---------------------------------------------------------------- the sections
+
+# bd_s0(): the risk pipeline in target/, its sizes and times, its disassembly; the `vfy` time of
+# the .rl in G_RVNS (section 3)
+Func rl::bd_s0  # (0)
+$n = Call rl::bd_n(0)
+_ = Call rl::bd_dir(0)
+_ = Call rl::bd_prog(@"risk_pipeline.rul", 0, $n)
+$ta = Call rl::bd_asm(@"risk_pipeline.rul", @"risk_pipeline.rl")
+$rls = Call rl::bd_size(@"risk_pipeline.rl", 0)
+$tc = Call rl::bd_aot(@"risk_pipeline.rl", @"risk_pipeline_aot")
+$es = RegionLoad i64x1 2 G_ELFSZ
+_ = Call rl::puts(@"Saved canonical binary: target/risk_pipeline.rl (")
+_ = Call rl::dec($rls)
+_ = Call rl::puts(@" B) | target/risk_pipeline.rul (Assemble=")
+_ = Call rl::dec($ta)
+_ = Call rl::puts(@" ns) | Standalone ELF64: target/risk_pipeline_aot (")
+_ = Call rl::dec($es)
+_ = Call rl::puts(@" B, Compile=")
+_ = Call rl::dec($tc)
+_ = Call rl::puts(@" ns)\n")
+_ = Call rl::bd_cmd(@"inspect")
+_ = Call rl::c_const(@" <")
+_ = Call rl::bd_ct(@"risk_pipeline.rl")
+_ = Call rl::bd_tail()
+_ = Call rl::bd_run1()
+_ = Call rl::cat_tmp(@"t.out", 1)
+_ = Call rl::putc(10)
+$tv = Call rl::bd_vfy(@"risk_pipeline.rl")
+RegionStore i64x1 2 G_RVNS $tv
+End 0
+
+# bd_s1(): the verifier on the 10,000-node chain
+Func rl::bd_s1  # (0)
+_ = Call rl::bd_dir(1)
+_ = Call rl::bd_prog(@"verify_10k.rul", 4, 0)
+_ = Call rl::bd_asm(@"verify_10k.rul", @"verify_10k.rl")
+$sz = Call rl::bd_size(@"verify_10k.rl", 1)
+$it = Call rl::bd_n(3)
+_ = Call rl::puts(@"=== 1. O(N) LINEAR VERIFIER BENCHMARK (10,000 Nodes / ")
+_ = Call rl::dec($sz)
+_ = Call rl::puts(@" Bytes, Median of ")
+_ = Call rl::dec($it)
+_ = Call rl::puts(@" Runs of the Rul `vfy` Tool) ===\n")
+_ = Call rl::bd_vcmd(@"verify_10k.rl")
+_ = Call rl::bd_time(0, $it)
+$md = RegionLoad i64x1 2 G_TMED
+_ = Call rl::puts(@"  Verify Latency     : ")
+$us = Call rl::bd_ratio($md, 1000)
+_ = Call rl::fw($us, 2, 0)
+_ = Call rl::puts(@" us (")
+$pn = Call rl::bd_ratio($md, 10000)
+_ = Call rl::fw($pn, 2, 0)
+_ = Call rl::puts(@" ns / 128-bit node)\n  Verify Throughput  : ")
+$gb = Call rl::bd_ratio($sz, $md)
+_ = Call rl::fw($gb, 2, 0)
+_ = Call rl::puts(@" GB/s of .rl instruction graph\n\n")
+End 0
+
+# bd_s2(): the risk pipeline on the records and on the sorted records
+Func rl::bd_s2  # (0)
+$n = Call rl::bd_n(0)
+RegionStore i64x1 2 G_RN $n
+_ = Call rl::bd_dir(1)
+_ = Call rl::bd_data(@"risk.bin", 0, $n)
+_ = Call rl::bd_data(@"risk_sorted.bin", 1, $n)
+_ = Call rl::puts(@"=== 2. PRODUCTION RUNTIME BENCHMARK (")
+_ = Call rl::dec($n)
+_ = Call rl::puts(@" Records = ")
+$by = Mul $n 8
+_ = Call rl::bd_mb($by)
+_ = Call rl::puts(@" SoA) ===\n")
+_ = Call rl::bd_th()
+_ = Call rl::bd_dir2(0, 1)
+_ = Call rl::bd_fl(1)
+_ = Call rl::bd_t2(@"risk_pipeline.rl", @"risk.bin")
+_ = Call rl::bd_trun(0)
+_ = Call rl::bd_row(@"[A] Rul (.rl) Tier 0 Interpreter (1-Core)", $n)
+$ra = Call rl::bd_hexout()
+_ = Call rl::bd_fl(3)
+_ = Call rl::bd_t2(@"risk_pipeline.rl", @"risk.bin")
+_ = Call rl::bd_trun(0)
+_ = Call rl::bd_row(@"[B] Rul (.rl) Tier 2 Fused Tiles (1-Core)", $n)
+$rb = Call rl::bd_hexout()
+$im = Call rl::hex16at(17)
+RegionStore i64x1 2 G_RINT $im
+_ = Call rl::bd_fl(0)
+_ = Call rl::bd_t2(@"risk_pipeline.rl", @"risk_sorted.bin")
+_ = Call rl::bd_trun(0)
+_ = Call rl::bd_row(@"[C] Rul (.rl) Tier 2 + ZoneMap, Sorted Column", $n)
+$rc = Call rl::bd_hexout()
+_ = Call rl::bd_x(@"risk_pipeline_aot", @"risk.bin")
+_ = Call rl::bd_trun(1)
+_ = Call rl::bd_row(@"[D] Rul (.rl) AOT Native ELF64 (1-Core)", $n)
+$rd = Call rl::bd_rawout()
+$xm = RegionLoad i64x1 2 G_TMED
+RegionStore i64x1 2 G_RXNS $xm
+_ = Call rl::bd_x(@"risk_pipeline_aot", @"risk_sorted.bin")
+_ = Call rl::bd_trun(1)
+_ = Call rl::bd_row(@"[E] Rul (.rl) AOT Native ELF64, Sorted Column", $n)
+$re = Call rl::bd_rawout()
+_ = Call rl::bd_same($ra, $rb, @"the risk pipeline (Tier 0 vs Tier 2)")
+_ = Call rl::bd_same($ra, $rd, @"the risk pipeline (Tier 0 vs AOT ELF64)")
+_ = Call rl::bd_same($ra, $rc, @"the risk pipeline (sorted column, Tier 2)")
+_ = Call rl::bd_same($ra, $re, @"the risk pipeline (sorted column, AOT ELF64)")
+_ = Call rl::puts(@"  Verified Output Sum : ")
+_ = Call rl::fmte6($ra)
+_ = Call rl::puts(@" (Tier 0 == Tier 2 == AOT ELF64)\n\n")
+End 0
+
+# bd_s3(): the telemetry vector of section 2
+Func rl::bd_s3  # (0)
+$n = RegionLoad i64x1 2 G_RN
+$by = Mul $n 8
+$v = RegionLoad i64x1 2 G_RVNS
+$x = RegionLoad i64x1 2 G_RXNS
+$im = RegionLoad i64x1 2 G_RINT
+$bw = Call rl::bd_ratio($by, $x)
+$fr = Call rl::bd_ratio($im, $by)
+$den = Call rl::fadd(F64_ONE, $fr)
+$rw = Call rl::fdiv($bw, $den)
+_ = Call rl::puts(@"=== 3. AI AGENT HARDWARE TELEMETRY REWARD VECTOR ===\n  { \"verify_ns\": ")
+_ = Call rl::dec($v)
+_ = Call rl::puts(@", \"exec_ns\": ")
+_ = Call rl::dec($x)
+_ = Call rl::puts(@", \"bandwidth_gbps\": ")
+_ = Call rl::fw($bw, 2, 0)
+_ = Call rl::puts(@", \"interm_bytes\": ")
+_ = Call rl::dec($im)
+_ = Call rl::puts(@", \"reward_score\": ")
+_ = Call rl::fw($rw, 2, 0)
+_ = Call rl::puts(@" }\n\n")
+End 0
+
+# bd_s4(): the ten pipelines
+Func rl::bd_s4  # (0)
+local %k = 0
+_ = Call rl::puts(@"=== 4. 10-PIPELINE DIFFERENTIAL & ZERO-RUNTIME AOT SUITE (T0 == T1 == T2 == AOT_ELF64) ===\nPIPELINE                   | NODES | .RL BYTES | ELF64 BIN | AOT COMPILE | VERIFY (ns) | T0=T1=T2=AOT | PROOF / SCHEDULE CERTIFICATE\n-------------------------------------------------------------------------------------------------------------------------------------------\n")
+_ = Call rl::bd_dir(1)
+_ = Call rl::bd_data(@"s_a.bin", 4, 100000)
+$fd = Call rl::bd_open(@"s_ab.bin")
+_ = Call rl::bd_col($fd, 4, 100000, 2000)
+_ = Call rl::bd_col($fd, 5, 100000, 500)
+_ = SysClose $fd
+%k = Add 1 0
+Block
+Loop
+$go = CmpLt %k 11
+$st = MaskNot $go
+BrIf $st 1
+_ = Call rl::bd_case(%k)
+%k = Add %k 1
+Br 0
+End
+End
+_ = Call rl::putc(10)
+End 0
+
+# bd_case(k): pipeline k of section 4: its row (a differing result is an error)
+Func rl::bd_case  # (1)
+_ = Call rl::bd_dir(1)
+$fd = Call rl::bd_open(@"s.rul")
+_ = Call rl::to($fd)
+_ = Call rl::bd_pinfo(%0, 2)
+_ = Call rl::to(1)
+_ = SysClose $fd
+_ = Call rl::bd_asm(@"s.rul", @"s.rl")
+$rls = Call rl::bd_size(@"s.rl", 1)
+$tc = Call rl::bd_aot(@"s.rl", @"s.exe")
+$es = RegionLoad i64x1 2 G_ELFSZ
+$tv = Call rl::bd_vfy(@"s.rl")
+$two = Call rl::bd_pinfo(%0, 4)
+$r0 = Call rl::bd_case_t(1, $two)
+$r1 = Call rl::bd_case_t(2, $two)
+$r2 = Call rl::bd_case_t(0, $two)
+$r3 = Call rl::bd_case_t(4, $two)
+_ = Call rl::bd_samek($r0, $r1, %0)
+_ = Call rl::bd_samek($r0, $r2, %0)
+_ = Call rl::bd_samek($r0, $r3, %0)
+_ = Call rl::flush()
+_ = Call rl::bd_pinfo(%0, 0)
+$l = RegionLoad i64x1 2 G_OUTL
+$p = Sub 26 $l
+_ = Call rl::sp($p)
+_ = Call rl::puts(@" | ")
+$nn = Call rl::bd_pinfo(%0, 3)
+_ = Call rl::decw($nn, 5)
+_ = Call rl::puts(@" | ")
+_ = Call rl::decw($rls, 7)
+_ = Call rl::puts(@" B | ")
+_ = Call rl::decw($es, 7)
+_ = Call rl::puts(@" B | ")
+_ = Call rl::decw($tc, 8)
+_ = Call rl::puts(@" ns | ")
+_ = Call rl::decw($tv, 8)
+_ = Call rl::puts(@" ns |         PASS | ")
+_ = Call rl::bd_pinfo(%0, 1)
+_ = Call rl::putc(10)
+_ = Call rl::flush()
+End 0
+
+# bd_case_t(route, two): the result of the current pipeline (s.rl / s.exe) on its data: route 0
+# Tier 2, 1 Tier 0, 2 Tier 1, 4 the executable
+Func rl::bd_case_t  # (2)
+_ = Call rl::bd_dir(1)
+$x = CmpEq %0 4
+If $x
+  $t1 = CmpEq %1 1
+  If $t1
+    _ = Call rl::bd_x(@"s.exe", @"s_ab.bin")
+  Else
+    _ = Call rl::bd_x(@"s.exe", @"s_a.bin")
+  End
+  _ = Call rl::bd_run1()
+  $v = Call rl::bd_rawout()
+  Return $v
+End
+_ = Call rl::bd_fl(%0)
+$t2 = CmpEq %1 1
+If $t2
+  _ = Call rl::bd_t2(@"s.rl", @"s_ab.bin")
+Else
+  _ = Call rl::bd_t2(@"s.rl", @"s_a.bin")
+End
+_ = Call rl::bd_run1()
+$h = Call rl::bd_hexout()
+End $h
+
+# bd_samek(a, b, k): `result mismatch on suite pipeline P<k>: ...` unless the Tier 0 result a and
+# the result b of another route are equivalent
+Func rl::bd_samek  # (3)
+$e = Call rl::feq(%0, %1)
+$ok = CmpEq $e 1
+If $ok
+  Return 0
+End
+_ = Call rl::m_reset()
+_ = Call rl::w_c(@"result mismatch on suite pipeline P")
+$lt = CmpLt %2 10
+If $lt
+  _ = Call rl::w_byte(48)
+End
+_ = Call rl::m_num(%2, 0)
+_ = Call rl::w_c(@": Tier 0 bits=")
+_ = Call rl::bd_mhex(%0)
+_ = Call rl::w_c(@", observed bits=")
+_ = Call rl::bd_mhex(%1)
+_ = Call rl::fail()
+End 0
+
+# bd_s5(): BM-HORNER-50
+Func rl::bd_s5  # (0)
+$n = Call rl::bd_n(0)
+$q = Call rl::bd_n(2)
+_ = Call rl::bd_dir(1)
+_ = Call rl::bd_prog(@"h.rul", 1, $n)
+_ = Call rl::bd_prog(@"hf.rul", 2, $n)
+_ = Call rl::bd_prog(@"hq.rul", 1, $q)
+_ = Call rl::bd_prog(@"hfq.rul", 2, $q)
+_ = Call rl::bd_asm(@"h.rul", @"h.rl")
+_ = Call rl::bd_asm(@"hf.rul", @"hf.rl")
+_ = Call rl::bd_asm(@"hq.rul", @"hq.rl")
+_ = Call rl::bd_asm(@"hfq.rul", @"hfq.rl")
+_ = Call rl::bd_data(@"hq.bin", 2, $q)
+_ = Call rl::bd_dir(0)
+_ = Call rl::bd_data(@"horner50_data.bin", 2, $n)
+_ = Call rl::puts(@"=== 5. BM-HORNER-50 (50-STEP HORNER POLYNOMIAL, ")
+_ = Call rl::dec($n)
+_ = Call rl::puts(@" ELEMS = ")
+$by = Mul $n 8
+_ = Call rl::bd_mb($by)
+_ = Call rl::puts(@" SoA) ===\n  AOT ELF64 (Mul+Add 104 Nodes) : ")
+_ = Call rl::bd_dir2(1, 0)
+$tc = Call rl::bd_aot(@"h.rl", @"horner50_aot")
+_ = Call rl::bd_elf($tc)
+_ = Call rl::puts(@"  AOT ELF64 (FMA 54 Nodes)      : ")
+$tf = Call rl::bd_aot(@"hf.rl", @"horner50_fma_aot")
+_ = Call rl::bd_elf($tf)
+_ = Call rl::bd_dir(1)
+_ = Call rl::bd_aot(@"hq.rl", @"hq.exe")
+_ = Call rl::bd_aot(@"hfq.rl", @"hfq.exe")
+_ = Call rl::bd_th()
+_ = Call rl::bd_dir(0)
+_ = Call rl::bd_x(@"horner50_aot", @"horner50_data.bin")
+_ = Call rl::bd_trun(2)
+_ = Call rl::bd_row(@"[A] Rul (.rl) AOT Native ELF64 Mul+Add (1-Core)", $n)
+$ha = Call rl::bd_rawout()
+_ = Call rl::bd_x(@"horner50_fma_aot", @"horner50_data.bin")
+_ = Call rl::bd_trun(2)
+_ = Call rl::bd_row(@"[B] Rul (.rl) AOT Native ELF64 FMA (1-Core)", $n)
+$hb = Call rl::bd_rawout()
+_ = Call rl::bd_dir(1)
+_ = Call rl::bd_fl(0)
+_ = Call rl::bd_t2(@"hq.rl", @"hq.bin")
+_ = Call rl::bd_trun(4)
+_ = Call rl::bd_row(@"[C] Rul (.rl) Tier 2 Mul+Add (Cross-Check)", $q)
+$hc = Call rl::bd_hexout()
+_ = Call rl::bd_t2(@"hfq.rl", @"hq.bin")
+_ = Call rl::bd_trun(4)
+_ = Call rl::bd_row(@"[D] Rul (.rl) Tier 2 FMA (Cross-Check)", $q)
+$hd = Call rl::bd_hexout()
+_ = Call rl::bd_x(@"hq.exe", @"hq.bin")
+_ = Call rl::bd_run1()
+$hqa = Call rl::bd_rawout()
+_ = Call rl::bd_x(@"hfq.exe", @"hq.bin")
+_ = Call rl::bd_run1()
+$hfa = Call rl::bd_rawout()
+_ = Call rl::bd_same($hqa, $hc, @"BM-HORNER-50 Mul+Add (AOT ELF64 vs Tier 2)")
+_ = Call rl::bd_same($hfa, $hd, @"BM-HORNER-50 FMA (AOT ELF64 vs Tier 2)")
+_ = Call rl::puts(@"  Verified Horner-50 Output Sum : FMA_AOT=")
+_ = Call rl::fmte6($hb)
+_ = Call rl::puts(@" (MulAdd_AOT=")
+_ = Call rl::fmte6($ha)
+_ = Call rl::puts(@") | Tier 2 == AOT ELF64 on ")
+_ = Call rl::dec($q)
+_ = Call rl::puts(@" Elems: PASS\n\n")
+End 0
+
+# bd_elf(ns): `<size> B (MachineCode=<bytes> B, Compile=<ns> ns)` of the last bd_aot
+Func rl::bd_elf  # (1)
+$es = RegionLoad i64x1 2 G_ELFSZ
+$mc = RegionLoad i64x1 2 G_MCSZ
+_ = Call rl::dec($es)
+_ = Call rl::puts(@" B (MachineCode=")
+_ = Call rl::dec($mc)
+_ = Call rl::puts(@" B, Compile=")
+_ = Call rl::dec(%0)
+_ = Call rl::puts(@" ns)\n")
+End 0
+
+# bd_s6(): BM-TRANSCENDENTAL-LN-EXP
+Func rl::bd_s6  # (0)
+$n = Call rl::bd_n(1)
+$q = Call rl::bd_n(2)
+_ = Call rl::bd_dir(1)
+_ = Call rl::bd_prog(@"tr.rul", 3, $n)
+_ = Call rl::bd_prog(@"trq.rul", 3, $q)
+_ = Call rl::bd_asm(@"tr.rul", @"tr.rl")
+_ = Call rl::bd_asm(@"trq.rul", @"trq.rl")
+_ = Call rl::bd_data(@"trq.bin", 3, $q)
+_ = Call rl::bd_aot(@"trq.rl", @"trq.exe")
+_ = Call rl::bd_dir(0)
+_ = Call rl::bd_data(@"transcendental_ln_exp_data.bin", 3, $n)
+_ = Call rl::puts(@"=== 6. BM-TRANSCENDENTAL-LN-EXP (VECTORIZED AVX2 LN + EXP, ")
+_ = Call rl::dec($n)
+_ = Call rl::puts(@" ELEMS = ")
+$by = Mul $n 8
+_ = Call rl::bd_mb($by)
+_ = Call rl::puts(@" SoA) ===\n  AOT ELF64 Size     : ")
+_ = Call rl::bd_dir2(1, 0)
+$tc = Call rl::bd_aot(@"tr.rl", @"transcendental_ln_exp_aot")
+_ = Call rl::bd_elf($tc)
+_ = Call rl::bd_th()
+_ = Call rl::bd_dir(0)
+_ = Call rl::bd_x(@"transcendental_ln_exp_aot", @"transcendental_ln_exp_data.bin")
+_ = Call rl::bd_trun(3)
+_ = Call rl::bd_row(@"[A] Rul (.rl) AOT AVX2 Ln + Exp (1-Core)", $n)
+$ta = Call rl::bd_rawout()
+_ = Call rl::bd_dir(1)
+_ = Call rl::bd_fl(0)
+_ = Call rl::bd_t2(@"trq.rl", @"trq.bin")
+_ = Call rl::bd_trun(4)
+_ = Call rl::bd_row(@"[B] Rul (.rl) Tier 2 Ln + Exp (Cross-Check)", $q)
+$tb = Call rl::bd_hexout()
+_ = Call rl::bd_x(@"trq.exe", @"trq.bin")
+_ = Call rl::bd_run1()
+$tq = Call rl::bd_rawout()
+_ = Call rl::bd_same($tq, $tb, @"BM-TRANSCENDENTAL-LN-EXP (AOT ELF64 vs Tier 2)")
+_ = Call rl::puts(@"  Verified Transcendental Sum : AOT=")
+_ = Call rl::fmte($ta, 9)
+_ = Call rl::puts(@" | Tier 2 == AOT ELF64 on ")
+_ = Call rl::dec($q)
+_ = Call rl::puts(@" Elems: PASS\n")
+End 0
+
+# ---------------------------------------------------------------- section 4: the ten pipelines
+
+# bd_pinfo(k, what): pipeline k (1..10) of src/suite10.rs: what 0 prints its name, 1 its certificate,
+# 2 writes its .rul text (N = 100,000; msgs.txt BS_P01..BS_P10) to the current output; what 3
+# returns its node count, 4 returns 1 when it reads two columns (the a and b arenas)
+Func rl::bd_pinfo  # (2)
+$k1 = CmpEq %0 1
+If $k1
+  $w10 = CmpEq %1 0
+  If $w10
+    _ = Call rl::puts(@"P01_FilterSquareSum")
+    Return 0
+  End
+  $w11 = CmpEq %1 1
+  If $w11
+    _ = Call rl::puts(@"Shape-Trivial (Fused 8-Acc)")
+    Return 0
+  End
+  $w12 = CmpEq %1 2
+  If $w12
+    _ = Call rl::puts(K_BS_P01.off, K_BS_P01.len)
+    Return 0
+  End
+  $w13 = CmpEq %1 3
+  If $w13
+    Return 6
+  End
+  Return 0
+End
+$k2 = CmpEq %0 2
+If $k2
+  $w20 = CmpEq %1 0
+  If $w20
+    _ = Call rl::puts(@"P02_ThresholdTaxSum")
+    Return 0
+  End
+  $w21 = CmpEq %1 1
+  If $w21
+    _ = Call rl::puts(@"Shape-Trivial (Fused 8-Acc)")
+    Return 0
+  End
+  $w22 = CmpEq %1 2
+  If $w22
+    _ = Call rl::puts(K_BS_P02.off, K_BS_P02.len)
+    Return 0
+  End
+  $w23 = CmpEq %1 3
+  If $w23
+    Return 7
+  End
+  Return 0
+End
+$k3 = CmpEq %0 3
+If $k3
+  $w30 = CmpEq %1 0
+  If $w30
+    _ = Call rl::puts(@"P03_CmpLtDivClampSum")
+    Return 0
+  End
+  $w31 = CmpEq %1 1
+  If $w31
+    _ = Call rl::puts(@"CmpLt+Div+Min+Max (L1Tile)")
+    Return 0
+  End
+  $w32 = CmpEq %1 2
+  If $w32
+    _ = Call rl::puts(K_BS_P03.off, K_BS_P03.len)
+    Return 0
+  End
+  $w33 = CmpEq %1 3
+  If $w33
+    Return 11
+  End
+  Return 0
+End
+$k4 = CmpEq %0 4
+If $k4
+  $w40 = CmpEq %1 0
+  If $w40
+    _ = Call rl::puts(@"P04_ProvenSliceWindowSum")
+    Return 0
+  End
+  $w41 = CmpEq %1 1
+  If $w41
+    _ = Call rl::puts(@"ProofEntry(Slice)+L1Tile")
+    Return 0
+  End
+  $w42 = CmpEq %1 2
+  If $w42
+    _ = Call rl::puts(K_BS_P04.off, K_BS_P04.len)
+    Return 0
+  End
+  $w43 = CmpEq %1 3
+  If $w43
+    Return 3
+  End
+  Return 0
+End
+$k5 = CmpEq %0 5
+If $k5
+  $w50 = CmpEq %1 0
+  If $w50
+    _ = Call rl::puts(@"P05_SliceSquareMax")
+    Return 0
+  End
+  $w51 = CmpEq %1 1
+  If $w51
+    _ = Call rl::puts(@"ProofEntry(Slice)+L1Tile")
+    Return 0
+  End
+  $w52 = CmpEq %1 2
+  If $w52
+    _ = Call rl::puts(K_BS_P05.off, K_BS_P05.len)
+    Return 0
+  End
+  $w53 = CmpEq %1 3
+  If $w53
+    Return 4
+  End
+  Return 0
+End
+$k6 = CmpEq %0 6
+If $k6
+  $w60 = CmpEq %1 0
+  If $w60
+    _ = Call rl::puts(@"P06_TwoColumnSpreadSum")
+    Return 0
+  End
+  $w61 = CmpEq %1 1
+  If $w61
+    _ = Call rl::puts(@"Dual ReadLease+L1Tile")
+    Return 0
+  End
+  $w62 = CmpEq %1 2
+  If $w62
+    _ = Call rl::puts(K_BS_P06.off, K_BS_P06.len)
+    Return 0
+  End
+  $w63 = CmpEq %1 3
+  If $w63
+    Return 7
+  End
+  Return 1
+End
+$k7 = CmpEq %0 7
+If $k7
+  $w70 = CmpEq %1 0
+  If $w70
+    _ = Call rl::puts(@"P07_TwoColCmpEqWeightedMax")
+    Return 0
+  End
+  $w71 = CmpEq %1 1
+  If $w71
+    _ = Call rl::puts(@"Dual ReadLease+CmpEq+L1Tile")
+    Return 0
+  End
+  $w72 = CmpEq %1 2
+  If $w72
+    _ = Call rl::puts(K_BS_P07.off, K_BS_P07.len)
+    Return 0
+  End
+  $w73 = CmpEq %1 3
+  If $w73
+    Return 10
+  End
+  Return 1
+End
+$k8 = CmpEq %0 8
+If $k8
+  $w80 = CmpEq %1 0
+  If $w80
+    _ = Call rl::puts(@"P08_StreamCompactDoubleSum")
+    Return 0
+  End
+  $w81 = CmpEq %1 1
+  If $w81
+    _ = Call rl::puts(@"Compacted Subcolumn Shape")
+    Return 0
+  End
+  $w82 = CmpEq %1 2
+  If $w82
+    _ = Call rl::puts(K_BS_P08.off, K_BS_P08.len)
+    Return 0
+  End
+  $w83 = CmpEq %1 3
+  If $w83
+    Return 6
+  End
+  Return 0
+End
+$k9 = CmpEq %0 9
+If $k9
+  $w90 = CmpEq %1 0
+  If $w90
+    _ = Call rl::puts(@"P09_ProvenIndirectGather")
+    Return 0
+  End
+  $w91 = CmpEq %1 1
+  If $w91
+    _ = Call rl::puts(@"ProofEntry(GatherBounds)")
+    Return 0
+  End
+  $w92 = CmpEq %1 2
+  If $w92
+    _ = Call rl::puts(K_BS_P09.off, K_BS_P09.len)
+    Return 0
+  End
+  $w93 = CmpEq %1 3
+  If $w93
+    Return 4
+  End
+  Return 1
+End
+$k10 = CmpEq %0 10
+If $k10
+  $w100 = CmpEq %1 0
+  If $w100
+    _ = Call rl::puts(@"P10_AffineMutateNetRing")
+    Return 0
+  End
+  $w101 = CmpEq %1 1
+  If $w101
+    _ = Call rl::puts(@"AffineConsume(v1->v2)+L1Tile")
+    Return 0
+  End
+  $w102 = CmpEq %1 2
+  If $w102
+    _ = Call rl::puts(K_BS_P10.off, K_BS_P10.len)
+    Return 0
+  End
+  $w103 = CmpEq %1 3
+  If $w103
+    Return 6
+  End
+  Return 0
+End
+End 0

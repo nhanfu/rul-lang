@@ -226,6 +226,11 @@ Func vf::name_ok  # (2)
 local %i = 2
 local %r = 3
 %r = Add 1 0
+$u8 = Call vf::utf8_ok(%0, %1)
+$bad8 = CmpEq $u8 0
+If $bad8
+  Return 2
+End
 Block
 Loop
 $go = CmpLt %i %1
@@ -233,10 +238,6 @@ $st = MaskNot $go
 BrIf $st 1
 $ix = Add %0 %i
 $c = Call vf::b8($ix)
-$hi = CmpLt 127 $c
-If $hi
-  Return 2
-End
 $c0 = CmpLt 47 $c
 $c1 = CmpLt $c 58
 $dg = MaskAnd $c0 $c1
@@ -267,6 +268,102 @@ Br 0
 End
 End
 End %r
+
+# utf8_ok(off, len): 1 when image bytes [off, off + len) are UTF-8 as std::str::from_utf8 takes it
+# (no overlong forms, no surrogates, nothing above U+10FFFF)
+Func vf::utf8_ok  # (2)
+local %i = 2
+local %n = 3
+local %lo = 4
+local %hi = 5
+Block
+Loop
+$go = CmpLt %i %1
+$st = MaskNot $go
+BrIf $st 1
+$ix = Add %0 %i
+$c = Call vf::b8($ix)
+%i = Add %i 1
+$asc = CmpLt $c 128
+BrIf $asc 0
+%n = Add 0 0
+%lo = Add 128 0
+%hi = Add 191 0
+$t2a = CmpLt 193 $c
+$t2b = CmpLt $c 224
+$t2 = MaskAnd $t2a $t2b
+If $t2
+  %n = Add 1 0
+End
+$t3a = CmpLt 223 $c
+$t3b = CmpLt $c 240
+$t3 = MaskAnd $t3a $t3b
+If $t3
+  %n = Add 2 0
+  $e0 = CmpEq $c 224
+  If $e0
+    %lo = Add 160 0
+  End
+  $ed = CmpEq $c 237
+  If $ed
+    %hi = Add 159 0
+  End
+End
+$t4a = CmpLt 239 $c
+$t4b = CmpLt $c 245
+$t4 = MaskAnd $t4a $t4b
+If $t4
+  %n = Add 3 0
+  $f0 = CmpEq $c 240
+  If $f0
+    %lo = Add 144 0
+  End
+  $f4 = CmpEq $c 244
+  If $f4
+    %hi = Add 143 0
+  End
+End
+$lead = CmpEq %n 0
+If $lead
+  Return 0
+End
+$end = Add %i %n
+$short = CmpLt %1 $end
+If $short
+  Return 0
+End
+$ix1 = Add %0 %i
+$c1 = Call vf::b8($ix1)
+$l1 = CmpLt $c1 %lo
+$h1 = CmpLt %hi $c1
+$b1 = MaskOr $l1 $h1
+If $b1
+  Return 0
+End
+%i = Add %i 1
+%n = Sub %n 1
+Block
+Loop
+$more = CmpLt 0 %n
+$stop = MaskNot $more
+BrIf $stop 1
+$ix2 = Add %0 %i
+$c2 = Call vf::b8($ix2)
+$l2 = CmpLt $c2 128
+$h2 = CmpLt 191 $c2
+$b2 = MaskOr $l2 $h2
+If $b2
+  Return 0
+End
+%i = Add %i 1
+%n = Sub %n 1
+Br 0
+End
+End
+Br 0
+End
+End
+End 1
 
 # same_name(a, b): 1 when link entries `a` and `b` carry the same name
 Func vf::same_name  # (2)
@@ -437,6 +534,7 @@ End $p
 Func vf::scan_link  # (0)
 local %e = 0
 local %imr = 1
+local %imc = 2
 $lkl = RegionLoad i64x1 2 G_LKL
 $empty = CmpEq $lkl 0
 If $empty
@@ -478,7 +576,11 @@ If $isx
     End
   End
   If $kc
-    _ = Call vf::e_link(@"export chan references non-existent channel slot")
+    $cp = Call vf::chan_get($lid, 0)
+    $cno = CmpEq $cp 0
+    If $cno
+      _ = Call vf::e_link(@"export chan references non-existent channel slot")
+    End
   End
 Else
   $fi = RegionLoad i64x1 2 G_FIMP
@@ -524,7 +626,19 @@ Else
     %imr = BitOr %imr $rbit
   End
   If $kc
-    _ = Call vf::e_link(@"import chan references non-existent channel slot")
+    $cp2 = Call vf::chan_get($lid, 0)
+    $cno2 = CmpEq $cp2 0
+    If $cno2
+      _ = Call vf::e_link(@"import chan references non-existent channel slot")
+    End
+    $cbit = Call vf::bit($lid)
+    $chas = BitAnd %imc $cbit
+    $cz = CmpEq $chas 0
+    $cdup = MaskNot $cz
+    If $cdup
+      _ = Call vf::e_link(@"duplicate import chan targeting the same slot")
+    End
+    %imc = BitOr %imc $cbit
   End
 End
 %e = Add %e 1
@@ -596,13 +710,29 @@ If $xr
     _ = Call vf::e_link(@"cannot export an imported region slot")
   End
 End
+$kc4 = CmpEq $k4 2
+$xc = MaskAnd $x4 $kc4
+$lc4 = Call vf::lk_get(%e, 2)
+$bc4 = Call vf::bit($lc4)
+$hc4 = BitAnd %imc $bc4
+$hcz4 = CmpEq $hc4 0
+$ihc0 = MaskNot $hcz4
+$ihc = MaskAnd $xc $ihc0
+If $ihc
+  _ = Call vf::e_link(@"cannot export an imported channel slot")
+End
 %e = Add %e 1
 Br 0
 End
 End
-# an executable resolves every import
+# an executable resolves every import (a `--module` may leave imports unresolved)
 $fi2 = RegionLoad i64x1 2 G_FIMP
-$hasi = CmpLt 0 $fi2
+$hasi0 = CmpLt 0 $fi2
+$md = RegionLoad i64x1 2 G_MODE
+$exe = CmpEq $md 0
+$nmod = CmpEq $md 2
+$em = MaskOr $exe $nmod
+$hasi = MaskAnd $hasi0 $em
 If $hasi
   $ie = Sub $fi2 1
   _ = Call vf::e_import($ie)
@@ -756,7 +886,10 @@ End
 Br 0
 End
 End
-$hasf = CmpLt 0 $nf
+$hasf0 = CmpLt 0 $nf
+$emd = RegionLoad i64x1 2 G_MODE
+$eexe = CmpEq $emd 0
+$hasf = MaskAnd $hasf0 $eexe
 If $hasf
   $last = Sub $nf 1
   $edom = Call vf::fn_get($last, FN_DOM)
@@ -874,11 +1007,22 @@ $a = Add $o %1
 RegionStore i64x1 8 $a %2
 End 0
 
-# scan_consts(): ConstDataSeg proofs (`scan_const_data_tables`)
+# scan_consts(): ConstDataSeg, BrTableSpec and CallTable proofs (`scan_const_data_tables`).
+# The proof loop runs them in table order with one shared `prev_end` (%prev). Raw BrTableSpec
+# records (4 words: id, default depth, offset, count) go to region 10 and raw CallTable records
+# (CT_SIZE words: table id, representative func, offset, count, arity, params, ret, dom, preo,
+# prel, posto, postl, max local func + 1) to region 11. The dense tables by id are built after
+# the segments: region 12 (BT_SIZE words per id: filled, offset, count, default, used) and
+# region 13 (CT_SIZE words per id, word 13 = filled).
 Func vf::scan_consts  # (0)
 local %i = 0
 local %prev = 1
 local %n = 2
+local %nb = 3
+local %nc = 4
+local %j = 5
+local %k = 6
+local %m = 7
 $np = RegionLoad i64x1 2 G_NP
 $cdl = RegionLoad i64x1 2 G_CDL
 Block
@@ -905,6 +1049,179 @@ If $is
   End
   %prev = Add $hi 0
   %n = Add %n 1
+End
+$b_isb = CmpEq $rule R_BRTABLE
+If $b_isb
+  $b_cnt = Call vf::p_hi(%i)
+  $b_cz = CmpEq $b_cnt 0
+  $b_cbig = CmpLt 4096 $b_cnt
+  $b_cbad = MaskOr $b_cz $b_cbig
+  If $b_cbad
+    _ = Call vf::e_cdt(@"BrTableSpec case_count must be in 1..=4096")
+  End
+  $b_lo = Call vf::p_lo(%i)
+  $b_bytes = Mul $b_cnt 4
+  $b_hi = Add $b_lo $b_bytes
+  $b_b1 = CmpLt $b_lo %prev
+  $b_b2 = CmpLt $cdl $b_hi
+  $b_bb = MaskOr $b_b1 $b_b2
+  If $b_bb
+    _ = Call vf::e_cdt(@"BrTableSpec payload is out of bounds, unordered, or overlaps a previous table")
+  End
+  %prev = Add $b_hi 0
+  _ = RegionGrow 10 4
+  $b_base = Mul %nb 4
+  $b_bid = Call vf::p_wit(%i)
+  $b_bdef = Call vf::p_target(%i)
+  RegionStore i64x1 10 $b_base $b_bid
+  $b_f1 = Add $b_base 1
+  RegionStore i64x1 10 $b_f1 $b_bdef
+  $b_f2 = Add $b_base 2
+  RegionStore i64x1 10 $b_f2 $b_lo
+  $b_f3 = Add $b_base 3
+  RegionStore i64x1 10 $b_f3 $b_cnt
+  %nb = Add %nb 1
+End
+$c_isc = CmpEq $rule R_CALLTABLE
+If $c_isc
+  $c_w = Call vf::p_wit(%i)
+  $c_wnz = CmpLt 0 $c_w
+  If $c_wnz
+    _ = Call vf::e_cdt(@"CallTable requires witness_node == 0")
+  End
+  $c_cnt = Call vf::p_hi(%i)
+  $c_cz = CmpEq $c_cnt 0
+  $c_cbig = CmpLt 4096 $c_cnt
+  $c_cbad = MaskOr $c_cz $c_cbig
+  If $c_cbad
+    _ = Call vf::e_cdt(@"CallTable entry_count must be in 1..=4096")
+  End
+  $c_nf = RegionLoad i64x1 2 G_NF
+  $c_nfz = CmpEq $c_nf 0
+  If $c_nfz
+    _ = Call vf::e_cdt(@"CallTable requires FuncSig declarations")
+  End
+  $c_lo = Call vf::p_lo(%i)
+  $c_bytes = Mul $c_cnt 4
+  $c_hi = Add $c_lo $c_bytes
+  $c_b1 = CmpLt $c_lo %prev
+  $c_b2 = CmpLt $cdl $c_hi
+  $c_bb = MaskOr $c_b1 $c_b2
+  If $c_bb
+    _ = Call vf::e_cdt(@"CallTable payload is out of bounds, unordered, or overlaps a previous table")
+  End
+  %prev = Add $c_hi 0
+  _ = RegionGrow 11 CT_SIZE
+  $c_base = Mul %nc CT_SIZE
+  $c_tid = Call vf::p_target(%i)
+  RegionStore i64x1 11 $c_base $c_tid
+  $c_g2 = Add $c_base 2
+  RegionStore i64x1 11 $c_g2 $c_lo
+  $c_g3 = Add $c_base 3
+  RegionStore i64x1 11 $c_g3 $c_cnt
+  $c_g12 = Add $c_base 12
+  RegionStore i64x1 11 $c_g12 0
+  %j = Add 0 0
+  Block
+  Loop
+  $c_jgo = CmpLt %j $c_cnt
+  $c_jst = MaskNot $c_jgo
+  BrIf $c_jst 1
+  $c_cdoff = RegionLoad i64x1 2 G_CDOFF
+  $c_ea = Add $c_cdoff $c_lo
+  $c_eb = Mul %j 4
+  $c_ec = Add $c_ea $c_eb
+  $c_fid = Call vf::u32($c_ec)
+  $c_known = CmpLt $c_fid $c_nf
+  $c_unk = MaskNot $c_known
+  If $c_unk
+    _ = Call vf::e_n1(0, K_N_UFN.off, K_N_UFN.len, $c_fid)
+  End
+  $c_ar = Call vf::fn_get($c_fid, FN_ARITY)
+  $c_ps = Call vf::fn_get($c_fid, FN_PARAMS)
+  $c_rt = Call vf::fn_get($c_fid, FN_RET)
+  $c_dm = Call vf::fn_get($c_fid, FN_DOM)
+  $c_po = Call vf::fn_get($c_fid, FN_PREO)
+  $c_pl = Call vf::fn_get($c_fid, FN_PREL)
+  $c_qo = Call vf::fn_get($c_fid, FN_POSTO)
+  $c_ql = Call vf::fn_get($c_fid, FN_POSTL)
+  $c_psm = Call vf::sig_pmask($c_ar, $c_ps)
+  $c_first = CmpEq %j 0
+  If $c_first
+    $c_s1 = Add $c_base 1
+    RegionStore i64x1 11 $c_s1 $c_fid
+    $c_s4 = Add $c_base 4
+    RegionStore i64x1 11 $c_s4 $c_ar
+    $c_s5 = Add $c_base 5
+    RegionStore i64x1 11 $c_s5 $c_psm
+    $c_s6 = Add $c_base 6
+    RegionStore i64x1 11 $c_s6 $c_rt
+    $c_s7 = Add $c_base 7
+    RegionStore i64x1 11 $c_s7 $c_dm
+    $c_s8 = Add $c_base 8
+    RegionStore i64x1 11 $c_s8 $c_po
+    $c_s9 = Add $c_base 9
+    RegionStore i64x1 11 $c_s9 $c_pl
+    $c_s10 = Add $c_base 10
+    RegionStore i64x1 11 $c_s10 $c_qo
+    $c_s11 = Add $c_base 11
+    RegionStore i64x1 11 $c_s11 $c_ql
+  Else
+    $c_r4 = Add $c_base 4
+    $c_rar = RegionLoad i64x1 11 $c_r4
+    $c_r5 = Add $c_base 5
+    $c_rps = RegionLoad i64x1 11 $c_r5
+    $c_r6 = Add $c_base 6
+    $c_rrt = RegionLoad i64x1 11 $c_r6
+    $c_c1 = CmpEq $c_ar $c_rar
+    $c_c2 = CmpEq $c_rt $c_rrt
+    $c_c3 = CmpEq $c_psm $c_rps
+    $c_c12 = MaskAnd $c_c1 $c_c2
+    $c_c123 = MaskAnd $c_c12 $c_c3
+    $c_sdiff = MaskNot $c_c123
+    If $c_sdiff
+      _ = Call vf::e_cdt(@"CallTable entries disagree on FuncSig")
+    End
+    $c_r7 = Add $c_base 7
+    $c_rdm = RegionLoad i64x1 11 $c_r7
+    $c_r8 = Add $c_base 8
+    $c_rpo = RegionLoad i64x1 11 $c_r8
+    $c_r9 = Add $c_base 9
+    $c_rpl = RegionLoad i64x1 11 $c_r9
+    $c_r10 = Add $c_base 10
+    $c_rqo = RegionLoad i64x1 11 $c_r10
+    $c_r11 = Add $c_base 11
+    $c_rql = RegionLoad i64x1 11 $c_r11
+    $c_d1 = CmpEq $c_dm $c_rdm
+    $c_d2 = CmpEq $c_po $c_rpo
+    $c_d3 = CmpEq $c_pl $c_rpl
+    $c_d4 = CmpEq $c_qo $c_rqo
+    $c_d5 = CmpEq $c_ql $c_rql
+    $c_d12 = MaskAnd $c_d1 $c_d2
+    $c_d123 = MaskAnd $c_d12 $c_d3
+    $c_d1234 = MaskAnd $c_d123 $c_d4
+    $c_d12345 = MaskAnd $c_d1234 $c_d5
+    $c_cdiff = MaskNot $c_d12345
+    If $c_cdiff
+      _ = Call vf::e_cdt(@"CallTable entries disagree on FuncRegionContract")
+    End
+  End
+  $c_imp = Call vf::fn_get($c_fid, FN_IMPORT)
+  $c_local = CmpEq $c_imp 0
+  If $c_local
+    $c_fp1 = Add $c_fid 1
+    $c_gx = Add $c_base 12
+    $c_gcur = RegionLoad i64x1 11 $c_gx
+    $c_gt = CmpLt $c_gcur $c_fp1
+    If $c_gt
+      RegionStore i64x1 11 $c_gx $c_fp1
+    End
+  End
+  %j = Add %j 1
+  Br 0
+  End
+  End
+  %nc = Add %nc 1
 End
 %i = Add %i 1
 Br 0
@@ -943,4 +1260,96 @@ End
 Br 0
 End
 End
+# BrTableSpec ids: dense 0..N, each once (the raw records in table order)
+$wbt = Mul %nb BT_SIZE
+_ = RegionGrow 12 $wbt
+%k = Add 0 0
+Block
+Loop
+$kgo = CmpLt %k %nb
+$kst = MaskNot $kgo
+BrIf $kst 1
+$rb = Mul %k 4
+$bid = RegionLoad i64x1 10 $rb
+$inr = CmpLt $bid %nb
+$outr = MaskNot $inr
+If $outr
+  _ = Call vf::e_cdt(@"BrTableSpec br_table_id is out of dense 0..N range")
+End
+$db = Mul $bid BT_SIZE
+$fl = RegionLoad i64x1 12 $db
+$dupb = CmpEq $fl 1
+If $dupb
+  _ = Call vf::e_cdt(@"duplicate BrTableSpec br_table_id")
+End
+RegionStore i64x1 12 $db 1
+$r1 = Add $rb 2
+$v1 = RegionLoad i64x1 10 $r1
+$d1 = Add $db 1
+RegionStore i64x1 12 $d1 $v1
+$r2 = Add $rb 3
+$v2 = RegionLoad i64x1 10 $r2
+$d2 = Add $db 2
+RegionStore i64x1 12 $d2 $v2
+$r3 = Add $rb 1
+$v3 = RegionLoad i64x1 10 $r3
+$d3 = Add $db 3
+RegionStore i64x1 12 $d3 $v3
+%k = Add %k 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_NBR %nb
+# CallTable ids: dense 0..N, each once
+$wct = Mul %nc CT_SIZE
+_ = RegionGrow 13 $wct
+%k = Add 0 0
+Block
+Loop
+$cgo = CmpLt %k %nc
+$cst = MaskNot $cgo
+BrIf $cst 1
+$cb = Mul %k CT_SIZE
+$tid = RegionLoad i64x1 11 $cb
+$tinr = CmpLt $tid %nc
+$toutr = MaskNot $tinr
+If $toutr
+  _ = Call vf::e_cdt(@"CallTable table_id is out of dense 0..N range")
+End
+$tb = Mul $tid CT_SIZE
+$tf = Add $tb 13
+$tfl = RegionLoad i64x1 13 $tf
+$dupc = CmpEq $tfl 1
+If $dupc
+  _ = Call vf::e_cdt(@"duplicate CallTable table_id")
+End
+%m = Add 0 0
+Block
+Loop
+$mgo = CmpLt %m 13
+$mst = MaskNot $mgo
+BrIf $mst 1
+$sa = Add $cb %m
+$sv = RegionLoad i64x1 11 $sa
+$da = Add $tb %m
+RegionStore i64x1 13 $da $sv
+%m = Add %m 1
+Br 0
+End
+End
+RegionStore i64x1 13 $tf 1
+%k = Add %k 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_NCT %nc
 End 0
+
+# sig_pmask(arity, packed): the parameter nibbles of a packed FuncSig parameter list that
+# belong to its `arity` parameters (FuncSig equality compares only those)
+Func vf::sig_pmask  # (2)
+$sh = Mul %0 4
+$one = Shl 1 $sh
+$m = Sub $one 1
+$v = BitAnd %1 $m
+End $v

@@ -1,0 +1,502 @@
+# ---------------------------------------------------------------- Section 5d (RLFX v1) export table
+
+# e_exp(fid, off, len): InvalidExportMetadata { reason: "<text>" } with the reason at [off, off+len).
+# The Rust variant has no func_id field, so `fid` is not printed (it is kept for the call sites).
+Func vf::e_exp  # (3)
+_ = Call vf::eb(0)
+_ = Call vf::puts(@"InvalidExportMetadata { reason: ")
+_ = Call vf::putc(34)
+_ = Call vf::puts(%1, %2)
+_ = Call vf::putc(34)
+_ = Call vf::puts(K_CLOSE.off, K_CLOSE.len)
+_ = Call vf::ee()
+End 0
+
+# rlfx_rec(pos, end): structure of the export record at input offset `pos` (Section 5d, 18 bytes
+# and a symbol): arity, return kind, symbol length and identifier, parameter kinds and buffer
+# slots (the slot bits must be distinct; the region rules are in rlfx_sem). Returns the record
+# size in bytes.
+Func vf::rlfx_rec  # (2)
+local %ca = 2
+local %rk = 3
+local %sl = 4
+local %k = 5
+local %pk = 6
+local %slot = 7
+local %bmask = 8
+local %pa = 9
+%ca = 0
+%rk = 0
+%sl = 0
+%k = 0
+%pk = 0
+%slot = 0
+%bmask = 0
+%pa = 0
+$hd = Add %0 18
+$ov = CmpLt %1 $hd
+If $ov
+  _ = Call vf::e_exp(0, @"truncated export_meta record header")
+End
+$a2 = Add %0 2
+%ca = Call vf::b8($a2)
+$a3 = Add %0 3
+%rk = Call vf::b8($a3)
+$cabig = CmpLt 6 %ca
+If $cabig
+  _ = Call vf::e_exp(0, @"export_meta c_arity exceeds 6")
+End
+$rkbig = CmpLt 2 %rk
+If $rkbig
+  _ = Call vf::e_exp(0, @"export_meta return kind is not void, i64 or f64")
+End
+$a16 = Add %0 16
+%sl = Call vf::u16($a16)
+$sl0 = CmpLt %sl 1
+$sl1 = CmpLt 128 %sl
+$slb = MaskOr $sl0 $sl1
+If $slb
+  _ = Call vf::e_exp(0, @"export_meta symbol name length must be in 1..=128")
+End
+$se = Add %0 18
+$sen = Add $se %sl
+$sovf = CmpLt %1 $sen
+If $sovf
+  _ = Call vf::e_exp(0, @"truncated export_meta symbol name")
+End
+Block
+Loop
+$kd = CmpLt 5 %k
+BrIf $kd 1
+$pa0 = Add %0 4
+$pa1 = Add $pa0 %k
+%pk = Call vf::b8($pa1)
+$ba0 = Add %0 10
+$ba1 = Add $ba0 %k
+%slot = Call vf::b8($ba1)
+$used = CmpLt %k %ca
+If $used
+  $pkbig = CmpLt 3 %pk
+  If $pkbig
+    _ = Call vf::e_exp(0, @"invalid export_meta parameter kind")
+  End
+  $isbuf = CmpLt 1 %pk
+  $scal = MaskNot $isbuf
+  If $scal
+    $sn = CmpLt 0 %slot
+    If $sn
+      _ = Call vf::e_exp(0, @"non-zero bound_slot for scalar parameter in export_meta")
+    End
+  Else
+    $sbig = CmpLt 63 %slot
+    If $sbig
+      _ = Call vf::e_exp(0, @"export_meta buffer slot out of bounds (must be < 64)")
+    End
+    $bit = Shl 1 %slot
+    $db0 = BitAnd %bmask $bit
+    $db = CmpLt 0 $db0
+    If $db
+      _ = Call vf::e_exp(0, @"duplicate buffer region slot in export_meta entry")
+    End
+    %bmask = BitOr %bmask $bit
+  End
+Else
+  $u1 = CmpLt 0 %pk
+  $u2 = CmpLt 0 %slot
+  $uu = MaskOr $u1 $u2
+  If $uu
+    _ = Call vf::e_exp(0, @"non-zero unused parameter or bound_slot in export_meta entry")
+  End
+End
+%k = Add %k 1
+Br 0
+End
+End
+$size = Add 18 %sl
+End $size
+
+# rlfx_dup(pos, first): 1 when an export record before `pos` (walking from `first`) has the same
+# symbol name as the record at `pos`
+Func vf::rlfx_dup  # (2)
+local %q = 2
+local %ql = 3
+local %sl = 4
+local %r = 5
+%q = 0
+%ql = 0
+%sl = 0
+%r = 0
+$p16 = Add %0 16
+%sl = Call vf::u16($p16)
+%q = %1
+Block
+Loop
+$qmore = CmpLt %q %0
+$qd = MaskNot $qmore
+BrIf $qd 1
+$q16 = Add %q 16
+%ql = Call vf::u16($q16)
+$same = CmpEq %ql %sl
+If $same
+  $qs = Add %q 18
+  $ps = Add %0 18
+  %r = Call vf::bytes_eq($qs, %ql, $ps, %sl)
+  $hit = CmpEq %r 1
+  If $hit
+    Return 1
+  End
+End
+$qn = Add %q 18
+%q = Add $qn %ql
+Br 0
+End
+End
+End 0
+
+# rlfx_sem(pos): the C-ABI rules of an export against its target FuncSig and region footprint
+# (validate_export_meta, in the same order): func id declared and not imported, return kind equal to
+# the FuncSig return type, the CallerBuf parameters (declared Plain region of u8, i64 or f64), scalar
+# parameters equal in count and then element type, no Input/Output region access, the CallerBufRo
+# slots leased and the CallerBufMut slots owned before and after, and no leased slot outside the
+# CallerBufRo slots.
+Func vf::rlfx_sem  # (1)
+local %fid = 1
+local %ca = 2
+local %rk = 3
+local %nsc = 4
+local %k = 5
+local %pk = 6
+local %ret = 7
+local %ps = 8
+local %pe = 9
+local %se = 10
+local %bro = 11
+local %bmu = 12
+local %slot = 13
+%bro = 0
+%bmu = 0
+%slot = 0
+%fid = 0
+%ca = 0
+%rk = 0
+%nsc = 0
+%k = 0
+%pk = 0
+%ret = 0
+%ps = 0
+%pe = 0
+%se = 0
+%fid = Call vf::u16(%0)
+$nf = RegionLoad i64x1 2 G_NF
+$inr = CmpLt %fid $nf
+$outr = MaskNot $inr
+If $outr
+  _ = Call vf::e_exp(%fid, @"c_export func_id out of range")
+End
+$sig = Call vf::fn_get(%fid, FN_SIG)
+$hassig = CmpEq $sig 1
+$nosig = MaskNot $hassig
+If $nosig
+  _ = Call vf::e_exp(%fid, @"c_export func_id out of range")
+End
+$imp = Call vf::fn_get(%fid, FN_IMPORT)
+$isimp = CmpLt 0 $imp
+If $isimp
+  _ = Call vf::e_exp(%fid, @"c_export cannot target an imported function")
+End
+$a2 = Add %0 2
+%ca = Call vf::b8($a2)
+$a3 = Add %0 3
+%rk = Call vf::b8($a3)
+%ret = Call vf::fn_get(%fid, FN_RET)
+$rz = CmpEq %rk 0
+If $rz
+  $rzo = CmpEq %ret 0
+  $rzn = MaskNot $rzo
+  If $rzn
+    _ = Call vf::e_exp(%fid, @"c_export return type does not match target FuncSig return type")
+  End
+End
+$ri = CmpEq %rk 1
+If $ri
+  $rio = CmpEq %ret 2
+  $rin = MaskNot $rio
+  If $rin
+    _ = Call vf::e_exp(%fid, @"c_export return type does not match target FuncSig return type")
+  End
+End
+$rf = CmpEq %rk 2
+If $rf
+  $rfo = CmpEq %ret 1
+  $rfn = MaskNot $rfo
+  If $rfn
+    _ = Call vf::e_exp(%fid, @"c_export return type does not match target FuncSig return type")
+  End
+End
+Block
+Loop
+$kd = CmpLt 5 %k
+BrIf $kd 1
+$used = CmpLt %k %ca
+If $used
+  $pa0 = Add %0 4
+  $pa1 = Add $pa0 %k
+  %pk = Call vf::b8($pa1)
+  $isscal = CmpLt %pk 2
+  If $isscal
+    %nsc = Add %nsc 1
+    $four = CmpLt 4 %nsc
+    If $four
+      _ = Call vf::e_exp(%fid, @"c_export scalar parameter count exceeds FuncSig limit (4)")
+    End
+  Else
+    $ba0 = Add %0 10
+    $ba1 = Add $ba0 %k
+    %slot = Call vf::b8($ba1)
+    $dcl = Call vf::rd_get(%slot, 0)
+    $dok = CmpEq $dcl 1
+    $ddn = MaskNot $dok
+    If $ddn
+      _ = Call vf::e_exp(%fid, @"c_export CallerBuf references undeclared region slot")
+    End
+    $rl = Call vf::rd_get(%slot, 2)
+    $rplain = CmpEq $rl 0
+    $rnot = MaskNot $rplain
+    If $rnot
+      _ = Call vf::e_exp(%fid, @"c_export CallerBuf must target a Plain region (Input/Output forbidden)")
+    End
+    $el = Call vf::rd_get(%slot, 1)
+    $eu = CmpEq $el E_U8
+    $ei = CmpEq $el E_I64
+    $ef = CmpEq $el E_F64
+    $eok1 = MaskOr $eu $ei
+    $eok = MaskOr $eok1 $ef
+    $ebad = MaskNot $eok
+    If $ebad
+      _ = Call vf::e_exp(%fid, @"c_export CallerBuf region element type must be u8, i64, or f64")
+    End
+    $bit = Shl 1 %slot
+    $isro = CmpEq %pk 2
+    If $isro
+      %bro = BitOr %bro $bit
+    Else
+      %bmu = BitOr %bmu $bit
+    End
+  End
+End
+%k = Add %k 1
+Br 0
+End
+End
+$ar = Call vf::fn_get(%fid, FN_ARITY)
+$arn = CmpEq %nsc $ar
+$arbad = MaskNot $arn
+If $arbad
+  _ = Call vf::e_exp(%fid, @"c_export scalar parameter count does not match target FuncSig arity")
+End
+%ps = Call vf::fn_get(%fid, FN_PARAMS)
+%k = 0
+%nsc = 0
+Block
+Loop
+$kd2 = CmpLt 5 %k
+BrIf $kd2 1
+$used2 = CmpLt %k %ca
+If $used2
+  $pq0 = Add %0 4
+  $pq1 = Add $pq0 %k
+  %pk = Call vf::b8($pq1)
+  $isscal2 = CmpLt %pk 2
+  If $isscal2
+    %nsc = Add %nsc 1
+    $ix = Sub %nsc 1
+    $sh = Mul $ix 4
+    $pv0 = ShrU %ps $sh
+    %pe = BitAnd $pv0 15
+    $want = CmpEq %pk 0
+    If $want
+      $ie = CmpEq %pe 2
+      $ien = MaskNot $ie
+      If $ien
+        _ = Call vf::e_exp(%fid, @"c_export scalar parameter types do not match target FuncSig")
+      End
+    Else
+      $fe = CmpEq %pe 1
+      $fen = MaskNot $fe
+      If $fen
+        _ = Call vf::e_exp(%fid, @"c_export scalar parameter types do not match target FuncSig")
+      End
+    End
+  End
+End
+%k = Add %k 1
+Br 0
+End
+End
+$dom = Call vf::fn_get(%fid, FN_DOM)
+$io = Call vf::io_mask()
+$dio0 = BitAnd $dom $io
+$dio = CmpLt 0 $dio0
+If $dio
+  _ = Call vf::e_exp(%fid, @"c_export target function cannot access Input/Output regions")
+End
+# O(1) mask checks against the FuncRegionEffect of the target: every CallerBufRo slot is leased
+# before and after, every CallerBufMut slot owned before and after, and no leased slot is outside
+# the CallerBufRo slots
+$pl = Call vf::fn_get(%fid, FN_PREL)
+$ql = Call vf::fn_get(%fid, FN_POSTL)
+$po = Call vf::fn_get(%fid, FN_PREO)
+$qo = Call vf::fn_get(%fid, FN_POSTO)
+$rl1 = BitAnd $pl %bro
+$rl1ok = CmpEq $rl1 %bro
+$rl2 = BitAnd $ql %bro
+$rl2ok = CmpEq $rl2 %bro
+$rl12 = MaskAnd $rl1ok $rl2ok
+$rlbad = MaskNot $rl12
+If $rlbad
+  _ = Call vf::e_exp(%fid, @"c_export CallerBufRo region must have pre=leased and post=leased in FuncRegionEffect")
+End
+$mo1 = BitAnd $po %bmu
+$mo1ok = CmpEq $mo1 %bmu
+$mo2 = BitAnd $qo %bmu
+$mo2ok = CmpEq $mo2 %bmu
+$mo12 = MaskAnd $mo1ok $mo2ok
+$mobad = MaskNot $mo12
+If $mobad
+  _ = Call vf::e_exp(%fid, @"c_export CallerBufMut region must have pre=owned and post=owned in FuncRegionEffect")
+End
+$nbro = Sub -1 %bro
+$lo1 = BitAnd $pl $nbro
+$lo2 = BitAnd $ql $nbro
+$lo = BitOr $lo1 $lo2
+$leased = CmpLt 0 $lo
+If $leased
+  _ = Call vf::e_exp(%fid, @"c_export target function cannot have leased regions outside CallerBufRo parameters")
+End
+End 0
+
+# scan_rlfx(): decode Section 5d (`export_meta`, RLFX v1) the way verify_program_core does: the
+# 12-byte header, every record (structure, symbol names), then the C-ABI rules against the FuncSig
+# table. Empty when the image has no export table.
+Func vf::scan_rlfx  # (0)
+local %x = 0
+local %end = 1
+local %cnt = 2
+local %pos = 3
+local %j = 4
+local %sz = 5
+local %m = 6
+local %ex = 7
+%x = 0
+%end = 0
+%cnt = 0
+%pos = 0
+%j = 0
+%sz = 0
+%m = 0
+%ex = 0
+$exl = RegionLoad i64x1 2 G_EXL
+$none = CmpEq $exl 0
+$md = RegionLoad i64x1 2 G_MODE
+$shl = CmpEq $md 2
+$shn = MaskAnd $none $shl
+If $shn
+  _ = Call vf::e_exp(0, @"shared library must declare at least one c_export in Section 5d export_meta")
+End
+If $none
+  Return 0
+End
+$exo = RegionLoad i64x1 2 G_FFOFF
+$ffl = RegionLoad i64x1 2 G_FFL
+%x = Add $exo $ffl
+%end = Add %x $exl
+$short = CmpLt $exl 12
+If $short
+  _ = Call vf::e_exp(0, @"truncated export_meta header")
+End
+$b0 = Call vf::b8(%x)
+$m0 = CmpEq $b0 82
+$x1 = Add %x 1
+$b1 = Call vf::b8($x1)
+$m1 = CmpEq $b1 76
+$x2 = Add %x 2
+$b2 = Call vf::b8($x2)
+$m2 = CmpEq $b2 70
+$x3 = Add %x 3
+$b3 = Call vf::b8($x3)
+$m3 = CmpEq $b3 88
+$mm = MaskAnd $m0 $m1
+$mm2 = MaskAnd $m2 $m3
+$mall = MaskAnd $mm $mm2
+$mbad = MaskNot $mall
+If $mbad
+  _ = Call vf::e_exp(0, @"invalid export_meta magic (expected RLFX)")
+End
+$x4 = Add %x 4
+$ver = Call vf::b8($x4)
+$verbad = CmpLt 1 $ver
+$verlo = CmpLt $ver 1
+$verx = MaskOr $verbad $verlo
+If $verx
+  _ = Call vf::e_exp(0, @"unsupported export_meta version (expected 1)")
+End
+$x5 = Add %x 5
+$fl = Call vf::b8($x5)
+$flbad = CmpLt 0 $fl
+If $flbad
+  _ = Call vf::e_exp(0, @"non-zero flags in export_meta header")
+End
+$x8 = Add %x 8
+$rsv = Call vf::u32($x8)
+$rsvbad = CmpLt 0 $rsv
+If $rsvbad
+  _ = Call vf::e_exp(0, @"non-zero reserved bytes in export_meta header")
+End
+$x6 = Add %x 6
+%cnt = Call vf::u16($x6)
+$cz = CmpEq %cnt 0
+If $cz
+  _ = Call vf::e_exp(0, @"non-empty export_meta must declare at least one export")
+End
+$cbig = CmpLt 4096 %cnt
+If $cbig
+  _ = Call vf::e_exp(0, @"export_meta export count exceeds 4096")
+End
+%pos = Add %x 12
+%j = 0
+Block
+Loop
+$jd = CmpEq %j %cnt
+BrIf $jd 1
+%sz = Call vf::rlfx_rec(%pos, %end)
+%pos = Add %pos %sz
+%j = Add %j 1
+Br 0
+End
+End
+$exact = CmpEq %pos %end
+$inexact = MaskNot $exact
+If $inexact
+  _ = Call vf::e_exp(0, @"export_meta length does not match its records")
+End
+%pos = Add %x 12
+%j = 0
+Block
+Loop
+$jd2 = CmpEq %j %cnt
+BrIf $jd2 1
+%m = Call vf::rlfx_dup(%pos, %x)
+$dup = CmpEq %m 1
+If $dup
+  _ = Call vf::e_exp(0, @"duplicate C export symbol name in export_meta")
+End
+%ex = Call vf::rlfx_sem(%pos)
+$p16 = Add %pos 16
+%sz = Call vf::u16($p16)
+%pos = Add %pos 18
+%pos = Add %pos %sz
+%j = Add %j 1
+Br 0
+End
+End
+End 0

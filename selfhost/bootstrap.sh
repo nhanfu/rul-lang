@@ -9,15 +9,18 @@
 # byte the same (stage 1 can differ when the sources generate different code than the
 # seeds; selfhost/seed can then be refreshed from selfhost/build). The tools land in
 # selfhost/build. `selfhost/build/rulc prog.rul out` then compiles a program:
-# asm | vfy | x64.
+# asm | vfy | x64. selfhost/build/rul is the `rul` command itself (selfhost/cli.rul).
 # Usage: selfhost/bootstrap.sh [seed_dir]
 set -eu
 S=$(cd "$(dirname "$0")" && pwd)
 SEED=${1:-$S/seed}
 O=$S/build
 mkdir -p "$O"
+src_of() { # the Rul source of tool $1: asm, vfy, x64 (selfhost/<name>.rul) or hdr (selfhost/hdr/hdr.rul)
+  case $1 in hdr) echo "$S/hdr/hdr.rul" ;; *) echo "$S/$1.rul" ;; esac
+}
 step() { # asm vfy x64 name stage -> $O/name.<stage>; vfy may be "-" (no verifier)
-  "$1" < "$S/$4.rul" > "$O/$4.rl"
+  "$1" < "$(src_of "$4")" > "$O/$4.rl"
   if [ "$2" != - ]; then
     "$2" < "$O/$4.rl" > "$O/$4.vrl" || { echo "bootstrap: $4 does not verify"; exit 1; }
     mv "$O/$4.vrl" "$O/$4.rl"
@@ -25,26 +28,47 @@ step() { # asm vfy x64 name stage -> $O/name.<stage>; vfy may be "-" (no verifie
   "$3" < "$O/$4.rl" > "$O/$4.$5"
   chmod +x "$O/$4.$5"
 }
-for t in asm vfy x64; do step "$SEED/asm" - "$SEED/x64" $t s1; done
-for t in asm vfy x64; do step "$O/asm.s1" "$O/vfy.s1" "$O/x64.s1" $t s2; done
-for t in asm vfy x64; do step "$O/asm.s2" "$O/vfy.s2" "$O/x64.s2" $t s3; done
-for t in asm vfy x64; do
+for t in asm vfy x64 hdr; do step "$SEED/asm" - "$SEED/x64" $t s1; done
+for t in asm vfy x64 hdr; do step "$O/asm.s1" "$O/vfy.s1" "$O/x64.s1" $t s2; done
+for t in asm vfy x64 hdr; do step "$O/asm.s2" "$O/vfy.s2" "$O/x64.s2" $t s3; done
+for t in asm vfy x64 hdr; do
   cmp -s "$O/$t.s2" "$O/$t.s3" || { echo "bootstrap: $t stage 2 and stage 3 differ"; exit 1; }
 done
-for t in asm vfy x64; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
+for t in asm vfy x64 hdr; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
 cat > "$O/rulc" <<'SH'
 #!/bin/sh
-# rulc prog.rul out: compile a Rul program to an x86_64 Linux executable
-# (assemble, verify, generate code; stops at the first step that fails)
+# rulc [--shared] prog.rul out: compile a Rul program to an x86_64 Linux executable
+# (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
+# object from the export table, as `rul build --shared` does; without it the program is an executable.
 set -e
 D=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp)
 V=$(mktemp)
 trap 'rm -f "$T" "$V"' EXIT
+SH=
+if [ "$1" = --shared ]; then SH=--shared; shift; fi
 "$D/asm" < "$1" > "$T"
-"$D/vfy" < "$T" > "$V"
-"$D/x64" < "$V" > "$2"
+"$D/vfy" $SH < "$T" > "$V"
+"$D/x64" $SH < "$V" > "$2"
 chmod +x "$2"
 SH
 chmod +x "$O/rulc"
+# the other backends and tools, which the `rul` command driver runs from its own directory
+sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rul" > "$O/x64w.rul"
+for t in "x64w $O/x64w.rul" "a64 $S/aarch64.rul" "a64m $S/aarch64_macos.rul" "opt $S/opt/opt.rul" \
+    "tier0 $S/tier0/tier0.rul" "tier2 $S/tier2/tier2.rul" "inspect $S/tools/inspect/inspect.rul" \
+    "graph $S/tools/graph/graph.rul" "trace $S/tools/trace/trace.rul" \
+    "autotune $S/tools/autotune/autotune.rul" "decompile $S/tools/decompile/decompile.rul" \
+    "report_issue $S/issue/report_issue.rul" "mcp $S/mcp/mcp.rul" \
+    "link $S/tools/link/link.rul" "rl_reader $S/rl_reader.rul"; do
+  set -- $t
+  "$O/rulc" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
+done
+rm -f "$O/x64w.rul"
+# the `rul` command driver
+"$O/rulc" "$S/cli.rul" "$O/rul"
+# rul-bench: the same driver with BENCH = 1 (selfhost/cli/8_bench.rul)
+sed 's/^const BENCH = 0$/const BENCH = 1/' "$S/cli.rul" > "$O/bench.rul"
+"$O/rulc" "$O/bench.rul" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }
+rm -f "$O/bench.rul"
 echo "bootstrap: ok, asm $(wc -c < "$O/asm") bytes, vfy $(wc -c < "$O/vfy") bytes, x64 $(wc -c < "$O/x64") bytes, stage 2 == stage 3"

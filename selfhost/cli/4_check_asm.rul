@@ -1,0 +1,394 @@
+# ---------------------------------------------------------------- assembler diagnostics
+
+# The RUL-E014..E017 diagnostic of an assembler error, as `rul check` prints it (text: the hint and
+# fix lines; --json: the diagnostic object). rl::assemble leaves the message in region 9, G_ALINE
+# (the line, or -1), G_AMEND (where it ends), G_AMOFF (where the message of the diagnostic starts) and G_AMS (where the text
+# of the parse error starts, after `line N: `); the hint follows diagnose_rul_error of the Rust
+# diagnostics, which picks it from words in the message. Fields go to region 5 in the vfy --diag
+# layout, then rl::vdiag prints them (kind 3).
+
+# ad_has(off, len): 1 when the message holds the constant bytes
+Func rl::ad_has  # (2)
+$n = RegionLoad i64x1 2 G_AMEND
+$e = Call rl::rfind_end(9, $n, %0, %1)
+$y = CmpLt -1 $e
+$r = Cast i64x1 $y
+End $r
+
+# ad_q(): the first single-quoted text of the parse error, packed as start << 20 | length, or -1
+Func rl::ad_q  # (0)
+$n = RegionLoad i64x1 2 G_AMEND
+$s = RegionLoad i64x1 2 G_AMS
+$a = Call rl::rscan(9, $s, $n, 39)
+$na = CmpEq $a $n
+If $na
+  Return -1
+End
+$a1 = Add $a 1
+$b = Call rl::rscan(9, $a1, $n, 39)
+$nb = CmpEq $b $n
+If $nb
+  Return -1
+End
+$l = Sub $b $a1
+$p = Shl $a1 20
+$r = Add $p $l
+End $r
+
+# ad_lc(c): ASCII lower case
+Func rl::ad_lc  # (1)
+$ge = CmpLt 64 %0
+$le = CmpLt %0 91
+$up = MaskAnd $ge $le
+If $up
+  $l = Add %0 32
+  Return $l
+End
+End %0
+
+# ad_dist(s, l, off, len): edit distance between region 9 bytes [s, s+l) and the constant bytes,
+# both lower-cased; the two rows live in region 10 at 0 and 64
+Func rl::ad_dist  # (4)
+local %i = 4
+local %j = 5
+local %p = 6
+local %q = 7
+local %t = 8
+%q = Add 64 0
+Block
+Loop
+$g0 = CmpLt %3 %j
+BrIf $g0 1
+RegionStore i64x1 10 %j %j
+%j = Add %j 1
+Br 0
+End
+End
+Block
+Loop
+$gi = CmpLt %i %1
+$si = MaskNot $gi
+BrIf $si 1
+$i1 = Add %i 1
+RegionStore i64x1 10 %q $i1
+$ax = Add %0 %i
+$ar = Call rl::rb(9, $ax)
+$ac = Call rl::ad_lc($ar)
+%j = Add 0 0
+Block
+Loop
+$gj = CmpLt %j %3
+$sj = MaskNot $gj
+BrIf $sj 1
+$bx = Add %2 %j
+$br = ConstDataLoad u8x1 0 $bx
+$bi = Cast $br
+$bc = Call rl::ad_lc($bi)
+$eq = CmpEq $ac $bc
+$ne = MaskNot $eq
+$cost = Cast i64x1 $ne
+$pj = Add %p %j
+$pj1 = Add $pj 1
+$qj = Add %q %j
+$qj1 = Add $qj 1
+$v0 = RegionLoad i64x1 10 $pj1
+$del = Add $v0 1
+$v1 = RegionLoad i64x1 10 $qj
+$ins = Add $v1 1
+$v2 = RegionLoad i64x1 10 $pj
+$sub = Add $v2 $cost
+%t = Add $del 0
+$lt1 = CmpLt $ins %t
+If $lt1
+  %t = Add $ins 0
+End
+$lt2 = CmpLt $sub %t
+If $lt2
+  %t = Add $sub 0
+End
+RegionStore i64x1 10 $qj1 %t
+%j = Add %j 1
+Br 0
+End
+End
+%t = Add %p 0
+%p = Add %q 0
+%q = Add %t 0
+%i = Add %i 1
+Br 0
+End
+End
+$pn = Add %p %3
+$d = RegionLoad i64x1 10 $pn
+End $d
+
+# ad_close(s, l): the opcode of suggest_closest_opcode nearest to region 9 bytes [s, s+l) (edit
+# distance at most 3, the first of the nearest), packed as off << 8 | len in the constant data;
+# Add when none is near
+Func rl::ad_close  # (2)
+local %i = 2
+local %best = 3
+local %bd = 4
+local %e = 5
+%i = Add K_ADOPS.off 0
+%best = Add K_ADADD.off 0
+%best = Shl %best 8
+%best = Add %best 3
+%bd = Add 4 0
+$end = Add K_ADOPS.off K_ADOPS.len
+Block
+Loop
+$go = CmpLt %i $end
+$st = MaskNot $go
+BrIf $st 1
+%e = Add %i 0
+Block
+Loop
+$c = ConstDataLoad u8x1 0 %e
+$ci = Cast $c
+$sp = CmpEq $ci 32
+BrIf $sp 1
+%e = Add %e 1
+Br 0
+End
+End
+$cl = Sub %e %i
+$d = Call rl::ad_dist(%0, %1, %i, $cl)
+$better = CmpLt $d %bd
+If $better
+  %bd = Add $d 0
+  $o = Shl %i 8
+  %best = Add $o $cl
+End
+%i = Add %e 1
+Br 0
+End
+End
+End %best
+
+# ad_sep() / ad_none(): end a field / an empty (None) field
+Func rl::ad_sep  # (0)
+_ = Call rl::w_byte(30)
+End 0
+
+Func rl::ad_none  # (0)
+_ = Call rl::w_byte(31)
+_ = Call rl::w_byte(30)
+End 0
+
+# ad_kw(pk): append the constant bytes packed as off << 8 | len
+Func rl::ad_kw  # (1)
+$o = ShrU %0 8
+$l = BitAnd %0 255
+_ = Call rl::w_c($o, $l)
+End 0
+
+# ad_msg(): append the text of the parse error (after `line N: `)
+Func rl::ad_msg  # (0)
+$s = RegionLoad i64x1 2 G_AMS
+$n = RegionLoad i64x1 2 G_AMEND
+$l = Sub $n $s
+_ = Call rl::m_re(9, $s, $l)
+End 0
+
+# ad_fields(m): append the code and the expected, actual, hint and fix fields of the message that
+# ends at m in region 9
+Func rl::ad_fields  # (1)
+local %q = 1
+local %k = 2
+$sym = RegionLoad i64x1 2 G_ALINE
+$issym = CmpLt $sym 0
+$empty = RegionLoad i64x1 2 G_AMS
+$isempty = CmpEq $empty 0
+$e15 = MaskAnd $issym $isempty
+If $e15
+  _ = Call rl::w_c(@"RUL-E015\x1eat least one `node` frame and an `output` directive\x1e0 instruction nodes\x1eAdd at least one `node $n0 = ...` instruction and an `output $n0` directive.\x1ecap NONE\nnode $n0 = ConstI64 i64x1 const_i64=0\noutput $n0\x1e")
+  Return 0
+End
+If $issym
+  # FmaOperandIndexOverflow (RUL-E018): every field, func_id / opcode / node_idx too
+  $fma = Call rl::rfind_end(9, %0, @"symbol error: Fma operand '")
+  $isfma = CmpLt -1 $fma
+  If $isfma
+    $fe = Call rl::rfind_end(9, %0, @"' resolved to node index ")
+    $fl = Sub $fe 25
+    $sl = Sub $fl $fma
+    $ie = Call rl::rscan(9, $fe, %0, 44)
+    $il = Sub $ie $fe
+    _ = Call rl::w_c(@"RUL-E018\x1eFma b/c operand index <= 65535 (u16::MAX)\x1eoperand '")
+    _ = Call rl::m_re(9, $fma, $sl)
+    _ = Call rl::w_c(@"' at node #")
+    _ = Call rl::m_re(9, $fe, $il)
+    _ = Call rl::w_c(@"\x1eFma packs operands `b` and `c` as 16-bit indices; place `")
+    _ = Call rl::m_re(9, $fma, $sl)
+    _ = Call rl::w_c(@"` within the first 65,535 nodes or decompose into separate `Mul` + `Add` instructions.\x1enode $prod = Mul f64x8 a=$x b=$y\nnode $sum = Add f64x8 a=$prod b=$z\x1e")
+    _ = Call rl::ad_none()
+    _ = Call rl::w_c(@"Fma\x1e")
+    _ = Call rl::m_re(9, $fe, $il)
+    _ = Call rl::w_byte(30)
+    Return 1
+  End
+  # the symbol follows the last `: `
+  $s = Call rl::rfind_end(9, %0, @"label: ")
+  $l = Sub %0 $s
+  $dup = Call rl::rfind_end(9, %0, @"duplicate symbolic")
+  $isdup = CmpLt -1 $dup
+  If $isdup
+    _ = Call rl::w_c(@"RUL-E017\x1eunique symbolic node name (not reusing '")
+    _ = Call rl::m_re(9, $s, $l)
+    _ = Call rl::w_c(@"')\x1eduplicate symbol '")
+    _ = Call rl::m_re(9, $s, $l)
+    _ = Call rl::w_c(@"'\x1eRename the second `")
+    _ = Call rl::m_re(9, $s, $l)
+    _ = Call rl::w_c(@"` binding to a unique SSA name (every `node $name` in `.rul` must be distinct).\x1enode ")
+    _ = Call rl::m_re(9, $s, $l)
+    _ = Call rl::w_c(@"_2 = ConstI64 i64x1 const_i64=0\x1e")
+    Return 0
+  End
+  _ = Call rl::w_c(@"RUL-E016\x1epreviously defined symbolic node '")
+  _ = Call rl::m_re(9, $s, $l)
+  _ = Call rl::w_c(@"'\x1eundefined symbol '")
+  _ = Call rl::m_re(9, $s, $l)
+  _ = Call rl::w_c(@"'\x1eDefine `node ")
+  _ = Call rl::m_re(9, $s, $l)
+  _ = Call rl::w_c(@" = ...` before referencing it, or fix the typo in the operand reference.\x1enode ")
+  _ = Call rl::m_re(9, $s, $l)
+  _ = Call rl::w_c(@" = ConstI64 i64x1 const_i64=0\x1e")
+  Return 0
+End
+_ = Call rl::w_c(@"RUL-E014\x1e")
+%q = Call rl::ad_q()
+$hq = CmpLt -1 %q
+$qs = ShrU %q 20
+$ql = BitAnd %q 1048575
+$op = Call rl::ad_has(@"unknown opcode")
+$isop = CmpEq $op 1
+If $isop
+  %k = Add K_ADADD.off 0
+  %k = Shl %k 8
+  %k = Add %k 3
+  If $hq
+    %k = Call rl::ad_close($qs, $ql)
+  End
+  _ = Call rl::w_c(@"valid Rul opcode mnemonic (e.g. '")
+  _ = Call rl::ad_kw(%k)
+  _ = Call rl::w_c(@"')\x1e")
+  If $hq
+    _ = Call rl::w_c(@"unknown opcode '")
+    _ = Call rl::m_re(9, $qs, $ql)
+    _ = Call rl::w_c(@"'\x1e")
+  Else
+    _ = Call rl::ad_none()
+  End
+  _ = Call rl::w_c(@"Replace the unrecognized opcode mnemonic with a valid Rul ISA opcode such as `")
+  _ = Call rl::ad_kw(%k)
+  _ = Call rl::w_c(@"`.\x1enode $n = ")
+  _ = Call rl::ad_kw(%k)
+  _ = Call rl::w_c(@" i64x1 a=$x b=$y\x1e")
+  Return 0
+End
+$ln = Call rl::ad_has(@"lane")
+$isln = CmpEq $ln 1
+If $isln
+  _ = Call rl::w_c(@"valid TypeLane (f64x1, f64x8, i64x1, u8x1, maskx1, maskx8)\x1e")
+  If $hq
+    _ = Call rl::w_c(@"invalid lane '")
+    _ = Call rl::m_re(9, $qs, $ql)
+    _ = Call rl::w_c(@"'\x1e")
+  Else
+    _ = Call rl::ad_none()
+  End
+  _ = Call rl::w_c(@"Use a valid symbolic lane annotation: `f64x1`, `f64x8`, `i64x1`, `u8x1`, `maskx1`, or `maskx8`.\x1enode $n = Add i64x1 a=$x b=$y\x1e")
+  Return 0
+End
+$f1 = Call rl::ad_has(@"ffi ")
+$f2 = Call rl::ad_has(@"ffi_")
+$ff = BitOr $f1 $f2
+$isff = CmpEq $ff 1
+If $isff
+  _ = Call rl::w_c(@"ffi <id> lib=\"<soname>\" sym=\"<c_sym>\" params=<none|p0,...> ret=<void|i64|f64>\x1e")
+  _ = Call rl::ad_msg()
+  _ = Call rl::w_c(@"\x1eFix the `ffi` directive syntax: IDs must be dense starting at 0, with quoted `lib=\"...\"`, `sym=\"...\"`, `params=...`, and `ret=...`.\x1effi 0 lib=\"libc.so.6\" sym=\"strlen\" params=ptr_nul ret=i64\x1e")
+  Return 0
+End
+$fr = Call rl::ad_has(@"func_region_effect")
+$isfr = CmpEq $fr 1
+If $isfr
+  _ = Call rl::w_c(@"proof <id> rule=func_region_effect func=<fid> slot=<slot|none> pre=<owned|leased|moved> post=<owned|leased|moved>\x1e")
+  _ = Call rl::ad_msg()
+  _ = Call rl::w_c(@"\x1eSpecify valid `func`, `slot` (0..63 or `none`), `pre`, and `post` (`owned`, `leased`, or `moved`) attributes on `func_region_effect`.\x1eproof 1 rule=func_region_effect func=0 slot=0 pre=owned post=owned\x1e")
+  Return 0
+End
+$u1 = Call rl::ad_has(@"unknown symbol")
+$u2 = Call rl::ad_has(@"undefined")
+$uu = BitOr $u1 $u2
+$isu = CmpEq $uu 1
+If $isu
+  _ = Call rl::w_c(@"defined $node label or integer operand\x1e")
+  _ = Call rl::ad_msg()
+  _ = Call rl::w_c(@"\x1eEnsure every `$label` operand is defined by an earlier `node $label = ...` line.\x1enode $x = ConstI64 i64x1 const_i64=0\x1e")
+  Return 0
+End
+$ou = Call rl::ad_has(@"output")
+$isou = CmpEq $ou 1
+If $isou
+  _ = Call rl::w_c(@"output $<node_label>\x1e")
+  _ = Call rl::ad_msg()
+  _ = Call rl::w_c(@"\x1eEnd the `.rul` program with a valid `output $<node>` directive naming an existing node.\x1eoutput $n0\x1e")
+  Return 0
+End
+$ud = Call rl::ad_has(@"unknown directive")
+$isud = CmpEq $ud 1
+If $isud
+  _ = Call rl::w_c(@"valid .rul directive (cap, arena, proof, data, br_table, call_table, export, import, ffi, node, output)\x1e")
+  _ = Call rl::ad_msg()
+  _ = Call rl::w_c(@"\x1eStart each non-comment line with a valid `.rul` directive (`cap`, `arena`, `proof`, `data`, `export`, `import`, `ffi`, `node`, `output`).\x1enode $n0 = ConstI64 i64x1 const_i64=0\x1e")
+  Return 0
+End
+_ = Call rl::w_c(@"valid .rul directive or `node $<name> = <Opcode> <lane> ...`\x1e")
+_ = Call rl::ad_msg()
+_ = Call rl::w_c(@"\x1eFix the `.rul` syntax error on this line: ")
+_ = Call rl::ad_msg()
+_ = Call rl::w_c(@".\x1enode $n0 = ConstI64 i64x1 const_i64=0\x1e")
+End 0
+
+# adiag(i): print the assembler error of argument `i` (message in region 9) with its diagnostic
+# and exit 1
+Func rl::adiag  # (1)
+local %k = 1
+$m = RegionLoad i64x1 2 G_WL
+RegionStore i64x1 2 G_AMEND $m
+_ = Call rl::w_byte(30)
+$all = Call rl::ad_fields($m)
+$some = CmpEq $all 0
+If $some
+  # func_id, opcode, node_idx: None
+  _ = Call rl::ad_none()
+  _ = Call rl::ad_none()
+  _ = Call rl::ad_none()
+End
+$e = RegionLoad i64x1 2 G_WL
+$n = Sub $e $m
+$have = RegionLen 5
+$short = CmpLt $have $n
+If $short
+  $g = Sub $n $have
+  _ = RegionGrow 5 $g
+End
+Block
+Loop
+$go = CmpLt %k $n
+$st = MaskNot $go
+BrIf $st 1
+$ix = Add $m %k
+$b = RegionLoad u8x1 9 $ix
+RegionStore u8x1 5 %k $b
+%k = Add %k 1
+Br 0
+End
+End
+RegionStore i64x1 2 G_WL $m
+RegionStore i64x1 2 G_VDESC 1
+_ = Call rl::vdiag($n, 3, %0, 0)
+RegionStore i64x1 2 G_VDESC 0
+End 0
