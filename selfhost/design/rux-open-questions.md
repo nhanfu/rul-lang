@@ -83,3 +83,17 @@ declarations; Rux checks range and uniqueness. `func_region_effect` lists the de
 12. A `Loop proof=k` index is the label plus the implicit proofs (one per `data seg`, `call_table`, and each `br_table` already emitted); `@bound` above 1000000 is rejected by vfy and by rux.
 13. `CallArg` must directly precede SysOpenAt/SysStat; asm materializes literal operands between them, so rux makes every operand a node first. Keyed operands (`a=`, `d=`) must be nodes; positional literals are node references.
 14. Cases of `switch` must be `0..N-1` in order (integer literals or enum members); the default is `else`; a switch lowers to `N+2` nested Blocks and a `br_table` directive.
+
+## Batch A/B/C (cli.rul port, rul2rux level 1, T13): analysis and stop point
+
+Measured on the 906 corpus files that `asm` accepts (scratch script, not committed): 44126 `$x = Op` body nodes, 3685 functions; in 2059 of those functions `func_region_effect` equals what rux derives (all declared slots, owned/owned); in `selfhost/cli.rul` all 465 are default. 90% of body nodes use an op that has a direct Rux operator or call form (Add Sub Mul Div Rem BitAnd BitOr BitXor Shl ShrU ShrS CmpLt CmpEq CmpLtU MaskNot Call RegionLoad ConstDataLoad Cast). `cli.rul` is generated (20465 lines) from 38k lines of parts by `cli/gen.py` (`@"..."` strings, `local` auto-init, function table, `msgs.txt`), so a Rux port has to replace the parts, not the generated file.
+
+Constructs Rux lacks before `cli.rul` (or any hand-written `.rul`) can be reproduced byte for byte, in the order they would have to be added (each one a single fixed lowering, no folding):
+1. `loop { ... }` body statements `break if x` / `continue if x` lowering to `BrIf` (the originals test a mask with `BrIf`, Rux lowers `if x { break }` to `If`/`Br`/`End`), and a `while` form whose condition is given by already-computed `let` names (the original computes the condition nodes first, then `MaskNot`, `BrIf 1`).
+2. Operators with an exact single node: `CmpGt` (Rux swaps operands to `CmpLt`), `MaskOr`, `MaskAnd`, `CmpLe/Ge/Ne` as written nodes, `MaskNot` as `!` on a mask, `Cast` with every lane pair, `ConstI64`, `LocalGet`, `RegionLen` on data, `Min`, `Max`, `Abs`, float ops.
+3. A way to name a local slot explicitly or reuse a slot (`local %x = N` out of declaration order); Rux assigns slots by declaration order.
+4. A verbatim function header (`export func`, `proof auto func_sig`, `func_region_effect`) or `effects(...)`/`slot=none` so non-default effects survive; plus explicit function ids (Rux ids are definition order).
+5. Statement-level `asm { }` inside a function already exists, but mixing Rux and raw functions in one file clashes on function ids (decision 7), so level 1 has to be all-or-nothing per file until item 4 exists.
+6. Types: Rux rejects `i64 + bool`, `u8 + i64`; originals mix masks and integers freely through `Cast`, so a converter must emit the `Cast` nodes as `i64(x)`/`bool` conversions the Rux type rules accept, or fall back to `asm` for the statement.
+
+Because 1 to 6 are language additions plus a function-body converter (an estimated 2000 lines of Rul that must itself pass the round trip on 1165 files), this batch was stopped before A (the cli port) and B (rul2rux level 1) were started, and C (T13) was not started because the order requires A and B first. Nothing was changed in the compiler or the converter in this batch.
