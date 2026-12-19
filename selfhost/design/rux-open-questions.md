@@ -152,3 +152,17 @@ Because 1 to 6 are language additions plus a function-body converter (an estimat
 47. Goal D (stdlib as `.rux` with a generated `.rul`) is blocked: the Rux output of `stdlib/base64.rul` (`rul2rux` then `rux`) is not text-identical to the file (1648 diff lines, the comment header is not reproduced, `# x.rux:N` comments and layout differ). The `.rl` bytes match (check_rul2rux 16/16), but the requirement is text identity. Needed first: a text-level rux printer for the comment header, or a rule that the generated `.rul` is allowed to differ from today's text and the Rust side is changed (not allowed here).
 
 48. Readability pass (`op_` to operators, `tools/rul2rux/opfix.py`). The pass rewrites `op_Add(a, b)` to `a + b` and the other single-node forms listed in its header; `op_Cast(x)` and `op_Cast("i64x1", x)` become `i64(x)` (u8x1 and f64x1 become `u8(x)` and `f64(x)`). Left as `op_`: (a) `op_CmpGt`: `a > b` lowers to CmpLt with the operands swapped, so the node differs (tests/rux/opfix/opx_cmpgt checks that the bytes differ). (b) x64.rux line 1306, `op_MaskAnd(u8, op_CmpEq(done, 1))`: `u8` is a u8-typed value. The raw call takes mixed operand types and compiles; `u8 && ...` is rejected with "the operands have different types". The fix is a source decision (test the value as a mask, or keep it), not a readability change. (c) names that have no Rux operator: `op_ConstDataLoad`, `op_RegionLen`, `op_ConstI64`, `op_FfiCall`, `op_FfiBuf`, `op_Sys*`. `!=`, `<=` and `>=` are not mapped because each is two nodes (CmpEq and MaskNot, or CmpLt with swapped operands and MaskNot); none of them appears in the raw `op_` form of these files.
+
+## Step 1: the raw `op_` calls that stay (decision 49)
+
+Scope: every raw `op_Name(` call left in the six cut-over sources after the operator pass (decision 48). Counts are the word-bounded `op_Name(` tokens of each file, comments included; `as::op_s`-style names of asm.rux are counted apart (below). A call is rewritten only when an operator lowers to the same single node with the same operand order. Check: `python3 tools/rul2rux/opfix.py < F | diff F -` is empty for every file except x64.rux line 1306 (decision 48b).
+
+Reasons a raw call stays:
+
+- (b) a source decision: x64.rux line 1306 `op_MaskAnd(u8, done == 1)` (decision 48b).
+- (c) the node has no operator. Its Rux form is a non-operator surface and is not changed by this pass: `ConstDataLoad` is `group[i]` on a named `data` group, `RegionLen` is `len(r)`, `SysArgc` is `sys_argc()`, `SysArgv` is `sys_argv(i, r, off, max)`, `SysRead` and `SysWrite` are `sys_read` and `sys_write`, `SysClockGettime` is `sys_clock`, `FfiCall` and `FfiBuf` are the `extern` call form and `ro`/`mut`/`nul`, `ConstI64` of a literal is the integer literal, and `SENT` is a sentinel node without a surface form. Replacing them needs the same byte-gate check, one file per commit, and is not part of step 1.
+- (d) not a raw call: asm.rux names its operand helpers `as::op_s`, `as::op_e`, `as::op_is`, `as::op_kind`, `as::op_set` (44 tokens). They are Rux functions; the prefix reads like a raw op to a reviewer. Renaming them is a separate change.
+
+### vfy.rux: 15 raw calls, 0 rewritten
+
+`ConstDataLoad` 9 (c), `RegionLen` 3 (c), `SysWrite` 1 (c), `SysArgv` 1 (c), `SysArgc` 1 (c).

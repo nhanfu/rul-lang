@@ -383,3 +383,11 @@ fn vf::dec(v: i64) -> i64 @id(3) {
   return 0
 }
 ```
+
+## Round 4: finish the op_ pass, asm blocks, Rul-only tools
+
+Gate for every commit: the full check list (bootstrap stage 2 == stage 3, check_rux, check_rux_coverage, check_rux_comments, check_rux_check, check_rul2rux, check_asm, check_cli, check_cli_rux, check_vfy, check_x64, check_bench) plus `sha256(asm(rux(F)))` of the file, equal before and after. Counts: word-bounded `op_Name(` tokens, comments included, `as::op_*` function names excluded. The full list takes about 2 min 20 s at HEAD.
+
+| Step | File | op_ before → after | asm blocks before → after | gate |
+|---|---|---|---|---|
+| 1 | vfy.rux | 15 → 15 (all kept, decision 49) | 3 → 3 | sha 63c20f17d0f01077 before = after; full list PASS (this commit) |
