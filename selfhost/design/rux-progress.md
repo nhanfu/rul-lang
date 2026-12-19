@@ -23,6 +23,95 @@ Update per task: status, commit, gate result, blockers. Run everything with `sh 
 | Not implemented yet (listed in `tests/rux/showcase_future.rux`, skipped by check_rux.sh) | - | - | - | `default @fg @pol`, `chan` and send/recv/try_recv/recv_val, `spawn`/`join`, `worker fn`, `extern "lib" fn` and `ro/mut` FFI buffers, `import fn mod::f` (cross-module), `effects(...)` on a function, `kernel fn` with `col`/`store_col`, float builtins `fma sqrt floor min`, postfix `@bound` on an index, `lease` blocks, network syscall builtins, `name.i64[i]`/`len(data)`, `r[i & MASK]`-based index elision, `module a::b` imports. |
 | Step 1a-1e | done | see git log (1a, 1b, 1c, 1d x2, 1e) | 53 rux tests; each new form has a hand-written `.hand` or `.rul` reference | `break if`/`continue if`, `op_Name` exact nodes, `var x @slot(N)`, `@id`/`effects`/`declare fn`/`@hdr`/`@label`, verbatim operand strings, `un_`/`st_` forms; see decisions 15-20 |
 | B rul2rux level 1 (function granularity) | done | (this commit) | `check_rul2rux.sh`: files=1173 ok=922 fail=0 skipped=251 converted_lines=91351 asm_lines=97798 (level 0, same corpus rule: 4487 / 182777); `rux --check` on the converted corpus: 599 vfy-accepted programs, 0 rejected | a function is converted when every line has a form and its signature is all i64; everything else stays raw in an `asm { }` block between the converted functions; 33k of the remaining raw lines are `node` DSL lines of one file |
+| R rul2rux level 2 (partial) | done (partial) | (this commit) | `check_rul2rux.sh`: files=1178 ok=925 fail=0 skipped=253 converted_lines=92421 asm_lines=98432; cli.rux lines containing op_: 4062 to 3130, st_: 4295 to 1952, un_: 111 to 111 (16861 lines instead of 19817); `rux --check` over 602 vfy-accepted converted programs: 0 rejected; check_cli_rux 130/0 | folding of single-use temporaries and `if/else` (decision 23). STOP POINT: loops, literals, casts, typed region access and `enum`/region naming of Stage R are not done; Stages L, C, P, S and D are not started |
 | A cli.rux (partial) | done (partial) | (this commit) | `selfhost/cli.rux` = `rul2rux < cli.rul` (449 of 467 functions are Rux functions; 14543 converted lines, 4328 raw); `check_cli_rux.sh`: cli.rux is current, `rux --check` accepts it, `.rl` bytes equal asm of cli.rul, and the `rul` built from cli.rux passes `check_cli.sh` (130 same, 0 different) | The port is of the generated `cli.rul`, not of the parts `cli/*.rul` (those use gen.py sugar: `@"..."`, auto-init locals, the function table). Unported (kept raw): rl::open_path, assemble, open_check, fe_part, fmul, fdfrac, sp_child, fmte, bench_terr, fz_num, fz_mmeta, load_arenas, synth, cm_item, at_name and the entry `$entry = Func rl::main` (its label is not `$entry__`; f64 or non-i64 signatures for several). |
 | B rul2rux level 1 | not started (blocked) | - | before: converted_lines=4475 asm_lines=182217 (unchanged) | same blocker; the false-positive run of `rux --check` on a converted corpus has nothing new to run on (the level 0 run found 0 of 860) |
 | T13 | done (subset) | (this commit) | 60 rux tests; `ffi_sha` (hand-written `.hand` bytes; stdout, stderr and exit code equal golden/conv v09_ffi_aot_tier0_tests_005) and `ffi_mix` (strlen via `nul`, hypot f64, a no-argument call; equal golden 003) pass through the new `.conv` marker of check_rux.sh; must-fail: err_lease_write, err_ffi_alias, err_ffi_lease_mut (all three also rejected by vfy as MutationUnderLiveLease when compiled with --no-check) and err_ffi_form (no raw form); `lease_ok` runs | `lease r { }`, `extern "lib" fn name(ro, i64, mut, nul, f64) -> ret` (at most 3 arguments, since FfiCall has 3 operand slots), the call form `f(ro(r, off, len), n, mut(r, off, len), nul(...))` that emits RegionLease for each distinct ro/nul region, FfiBuf per pointer, FfiCall, RegionEndLease in reverse order, `null` (ConstI64 0), `cap auto` includes FFI. Checks: a write, drop, move, new, grow or free of a leased region; a mut buffer on a leased region or on a region also passed ro in the same call. NOT done: break/continue/return out of a lease block (left to vfy), `c_export`, worker_safe, more than 3 FFI arguments, the Rust-side v11_rlfx programs |
+
+
+## Readability sample (Stage R, level 2)
+
+Produced by `rul2rux` from `vfy.rul` and `cli.rul`; byte-identical `.rl`.
+
+`vf::putc`
+
+```
+fn vf::putc(p0: i64) -> i64 @hdr {
+  let n = op_RegionLoad("i64x1", 2, "G_ERRL")
+  if op_CmpLt(60000, n) {
+    st_Return(0)
+  }
+  un_RegionGrow(1, 1)
+  st_RegionStore("u8x1", 1, n, op_Cast("u8x1", p0))
+  st_RegionStore("i64x1", 2, "G_ERRL", op_Add(n, 1))
+  return 0
+}
+```
+
+`vf::dec`
+
+```
+fn vf::dec(p0: i64) -> i64 @hdr {
+  var q @slot(1)
+  q = 0
+  var r @slot(2)
+  r = 0
+  if op_CmpLt(p0, 0) {
+    q = op_Div(op_ShrU(p0, 1), 5)
+    r = op_Sub(p0, op_Mul(q, 10))
+  } else {
+    q = op_Div(p0, 10)
+    r = op_Sub(p0, op_Mul(q, 10))
+  }
+  if op_CmpLt(0, q) {
+    vf::dec(q)
+  }
+  vf::putc(op_Add(r, 48))
+  return 0
+}
+```
+
+`rl::do_build (first 40 lines of 265)`
+
+```
+fn rl::do_build(p0: i64) -> i64 @hdr {
+  var e @slot(1)
+  e = 0
+  var tmp @slot(2)
+  tmp = 0
+  var t0 @slot(3)
+  t0 = 0
+  var mode @slot(4)
+  mode = 0
+  var exe @slot(5)
+  exe = 0
+  var rlo @slot(6)
+  rlo = 0
+  var stem @slot(7)
+  stem = 0
+  var rc @slot(8)
+  rc = 0
+  var t1 @slot(9)
+  t1 = 0
+  var t2 @slot(10)
+  t2 = 0
+  var hsz @slot(11)
+  hsz = 0
+  e = rl::entry(op_RegionLoad("i64x1", 2, "G_FILE"), 0)
+  st_RegionStore("i64x1", 2, "G_FILE", e)
+  st_RegionStore("i64x1", 2, "G_JSON", 0)
+  t0 = rl::now()
+  tmp = rl::load(e)
+  st_RegionStore("i64x1", 2, "G_IMG", tmp)
+  let sh = op_RegionLoad("i64x1", 2, "G_MODE")
+  let shy = op_CmpEq(sh, 1)
+  mode = op_Shl(sh, 1)
+  if op_CmpEq(op_RegionLoad("i64x1", 2, "G_OPT"), 1) {
+    if op_CmpEq(sh, 0) {
+      st_RegionStore("i64x1", 2, "G_VPRE", 1)
+    }
+    rl::verify(e, tmp, mode)
+    rl::c_reset()
+    rl::c_const("K_S38.off", "K_S38.len")
+    rl::c_tool("K_S124.off", "K_S124.len")
+```
