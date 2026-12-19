@@ -193,7 +193,7 @@ used. Current state, from the word-bounded `op_Name(` calls (comments and `as::o
 
 ## Leaked abstractions: status
 
-Done: no `@id`/`@slot` in the compiler sources; no `op_`, `nd_`, `un_`, `st_` raw node forms in
+Done (later: all 29 raw asm bodies and the graph module are Rux): no `@id`/`@slot` in the compiler sources; no `op_`, `nd_`, `un_`, `st_` raw node forms in
 the compiler sources or tier0 (the `st_If(u8)` sites read the local `u8` by name; they are now
 `if is_u8 { }`); region stores and the call forms are `r[i] = v`, `grow`, `sys_*`, `return`;
 the control forms of cli and rux are Rux loops and ifs; 23 of the 29 raw `asm { }` function
@@ -201,11 +201,9 @@ bodies of asm, vfy, cli, rux, x64 and aarch64 are Rux, and the last six were con
 same way (a constant's offset used as a value goes through a `offv("K_X.off")` helper).
 
 Kept, with the reason:
-- `tools/graph/graph.rux` is a whole raw module (its data, its proof and effect metadata, and a
-  `default` directive that only rux reads), so it is compiled as `.rux`. The header calls it
-  `graph.rul`; renaming it to `.rul` breaks the bootstrap, because asm does not read `default`.
-  It is a `rul graph` tool, one of the tools the Rul side keeps (see the port list in
-  `tools/rul2rux/port.sh`). It stays raw until a decision to port it.
+- `tools/graph/graph.rux` was a whole raw module; it is Rux now (differential check of the
+  old and new binaries: 1203 of 1203 runs equal). No `asm { }` block and no `@raw` remain in
+  the repo's Rux sources; check_rux_asm allows 0 raw lines in graph.rux and rux.rux.
 - The verifier messages of a `.rux` input are translated (`verr_rux.sed`, `verr_rux_fn.awk`);
   the verifier's own messages and goldens are unchanged.
 - Gate policy: the semantic gates (check_rux, check_x64, check_cli, check_vfy, check_asm and
