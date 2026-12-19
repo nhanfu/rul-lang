@@ -126,22 +126,5 @@ for n in $names; do
   fi
   [ $ok = 1 ] && pass=$((pass+1))
 done
-# opfix (tests/rux/opfix): NAME.op.rux is the op_ form, NAME.rux the operator form. The rul2rux pass
-# (tools/rul2rux/opfix.py) turns the first into exactly the second, and both give the same asm bytes (vfy accepts both).
-# NAME.keep: the pass keeps the op_ form unchanged, and the operator form must give other bytes (`>` is CmpLt with swapped operands).
-for op in "$T"/opfix/*.op.rux; do
-  n=$(basename "$op" .op.rux); ref=$T/opfix/$n.rux
-  asmsha() { "$B/rux" "$(basename "$1")" < "$1" > "$W/x.rul" 2> "$W/err" && "$B/asm" < "$W/x.rul" > "$W/x.rl" 2> "$W/err" && "$B/vfy" < "$W/x.rl" > /dev/null 2> "$W/err" && sha256sum < "$W/x.rl" | cut -d' ' -f1; }
-  if [ -f "$T/opfix/$n.keep" ]; then
-    python3 "$R/selfhost/tools/rul2rux/opfix.py" < "$op" > "$W/k.rux" 2> "$W/err" && cmp -s "$W/k.rux" "$op" || { bad "opfix $n" "pass changes an op_ form that must stay"; continue; }
-    a=$(asmsha "$op"); b=$(asmsha "$ref")
-    [ -n "$a" ] && [ -n "$b" ] && [ "$a" != "$b" ] || { bad "opfix $n" "operator form gives the same bytes (or does not compile)"; continue; }
-  else
-    python3 "$R/selfhost/tools/rul2rux/opfix.py" < "$op" > "$W/k.rux" 2> "$W/err" && cmp -s "$W/k.rux" "$ref" || { bad "opfix $n" "pass output is not the operator form: $(head -n 1 "$W/err")"; continue; }
-    a=$(asmsha "$op"); b=$(asmsha "$ref")
-    [ -n "$a" ] && [ "$a" = "$b" ] || { bad "opfix $n" "asm bytes differ or a form does not compile"; continue; }
-  fi
-  pass=$((pass+1))
-done
 echo "rux tests: pass=$pass fail=$fail"
 [ $fail -eq 0 ]

@@ -21,23 +21,7 @@ RegionStore i64x1 2 G_ERRL $n1
 End 0
 ```
 
-The same function in `selfhost/vfy.rux` as the converter wrote it (the file in the repository today, comment included):
-
-```
-# putc(c): append byte `c` to the message buffer
-fn vf::putc(c: i64) -> i64 @hdr {
-  let n = r_globals[G_ERRL]
-  if op_CmpLt(60000, n) {
-    return 0
-  }
-  un_RegionGrow(1, 1)
-  st_RegionStore("u8x1", 1, n, u8(c))
-  r_globals[G_ERRL] = op_Add(n, 1)
-  return 0
-}
-```
-
-and the form a hand-written program uses (named regions, operators, no `op_`), which lowers to the same nodes:
+the form of a Rux program (named regions, operators), which lowers to the Rul nodes:
 
 ```
 region msg:     u8  slot 1 min 0 max 65536
@@ -53,7 +37,11 @@ fn putc(c: i64) -> i64 {
 }
 ```
 
-The `func_sig`, `func_region_effect` and `export func` lines are written by `rux`. The raw `op_`/`un_`/`st_` forms are what is left of the old text in the converted files; replacing them with operators is a rewrite of readable code that does not change the `.rl` bytes.
+The `func_sig`, `func_region_effect` and `export func` lines are written by `rux`.
+
+Rux has no raw forms. `rux` rejects `asm { }` blocks, `declare`, the function headers `@hdr`, `@label`
+and `@raw`, the attributes `@id(N)` and `@slot(N)`, and the calls `op_`, `nd_`, `st_` and `un_` with
+the name of a node: each is an error that says what to write instead.
 
 ## Build and check
 
@@ -66,10 +54,10 @@ selfhost/build/rulc x.rux out            # rux, asm, vfy, x64
 Full check:
 
 ```sh
-sh selfhost/bootstrap.sh && sh selfhost/check_rux.sh && sh selfhost/check_rux_coverage.sh && sh selfhost/check_rul2rux.sh \
+sh selfhost/bootstrap.sh && sh selfhost/check_rux.sh && sh selfhost/check_rux_coverage.sh \
  && sh selfhost/check_asm.sh selfhost/tests/asm/*.rul && sh selfhost/check_cli.sh && sh selfhost/check_cli_rux.sh \
  && sh selfhost/check_vfy.sh && sh selfhost/check_x64.sh && sh selfhost/check_aarch64.sh && sh selfhost/tier0/check_tier0.sh \
- && sh selfhost/tier0/check_tier0_f64.sh && sh selfhost/tools/check_tools.sh && sh selfhost/check_bench.sh && sh selfhost/check_rux_comments.sh && sh selfhost/check_rux_check.sh
+ && sh selfhost/tier0/check_tier0_f64.sh && sh selfhost/tools/check_tools.sh && sh selfhost/check_bench.sh && sh selfhost/check_rux_comments.sh
 ```
 
 `check_rux.sh --bless NAME` rewrites the `.rul` and `.rl` goldens of a test; the markers of a test are `.ast .rul .rl .hand .err .nocheck .verr .out .in .code .skip .gold .conv .module .link .args .pre .runargs` (see the head of the script). Test programs are in `selfhost/tests/rux`.
@@ -85,4 +73,4 @@ To list the messages again: `grep -E '^\s*K_S[0-9]+ = "' selfhost/rux.rux` (the 
 
 ## Converting Rul text
 
-`build/rul2rux < x.rul > x.rux` converts a file, `check_rul2rux.sh` proves that every `.rul` of the corpus gives the same `.rl` bytes after the round trip and prints how many lines stay in `asm { }`.
+There is no converter. The Rul-to-Rux port was done once, file by file; the `.rux` sources are edited by hand.

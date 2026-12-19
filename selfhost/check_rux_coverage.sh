@@ -1,6 +1,6 @@
 #!/bin/sh
 # selfhost/check_rux_coverage.sh: design/rux-coverage.md must name every opcode of asm/opcodes.txt, and every row must name a test
-# that really contains the construct. A test is NAME (selfhost/tests/rux/NAME.rul) or corpus:PATH (a .rul that survives the rul2rux round trip).
+# that really contains the construct. A test is NAME (selfhost/tests/rux/NAME.rul) or corpus:PATH (a Rul program of the corpus, documented without a Rux form).
 R=$(cd "$(dirname "$0")/.." && pwd)
 S=$R/selfhost
 DOC=$S/design/rux-coverage.md
@@ -68,9 +68,6 @@ while IFS= read -r line; do
   else
     grep -Eq -- "$needle" "$f" || fail "$section $name: $f does not contain $needle"
   fi
-  case "$test" in
-    corpus:*) sh "$S/check_rul2rux.sh" "${test#corpus:}" > /dev/null 2>&1 || fail "$section $name: rul2rux round trip failed on ${test#corpus:}" ;;
-  esac
 done < "$DOC"
 echo "rux coverage: rows=$rows documented_no_form=$ndoc fail=$bad"
 [ $bad -eq 0 ]
