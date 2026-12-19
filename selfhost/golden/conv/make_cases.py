@@ -58,8 +58,9 @@ for src in sorted(glob.glob(os.path.join(R, 'selfhost', 'tests', 'conv', '*', '*
         if verdict == 'accept':
             brc, _, _ = run([RUST, 'build', 'p.rul'], d)
             if brc == 0:
-                xrc, xo, xe = run(['./build/p'], d, stdin=b'')
-                yrc, yo, ye = run(['./build/p'], d, stdin=b'')
+                # one CPU (taskset -c 0): SysCpuCount is the affinity count (as check_conv.py runs it)
+                xrc, xo, xe = run(['taskset', '-c', '0', './build/p'], d, stdin=b'')
+                yrc, yo, ye = run(['taskset', '-c', '0', './build/p'], d, stdin=b'')
                 if rel in HOSTDEP:
                     nondet.append(f'{rel}\tIPv6 loopback bind/connect: the result depends on the host network')
                     continue

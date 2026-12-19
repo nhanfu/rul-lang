@@ -1,6 +1,10 @@
 # Self-hosting plan: all platforms, then remove Rust
 
-Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is committed.
+Status (Dec 19, 2026): **M9 done for Linux x86_64 hosts.** The Rust toolchain (`src/`, `tests/*.rs`,
+`Cargo.toml`, `Cargo.lock`) is removed after its whole test suite was converted to goldens
+(`selfhost/golden/cap`, see `selfhost/TESTS.md`). CI (`.github/workflows/ci.yml`) and the release
+(`release.yml`) bootstrap from the seeds with no Rust. Remaining gaps are listed under "M9" below; the
+history of the phases follows.
 
 ## Decisions (confirmed)
 
@@ -299,7 +303,20 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   (`windows-latest`, `selfhost/windows_run_ci.sh`; needs P2 first), ARM (`ubuntu-24.04-arm`,
   `selfhost/aarch64_ci_run.sh`, 12 behaviour rows).
 
-- **M9:** Remove Rust (only after every M8b work package is done): `src/`, `Cargo.toml`, `Cargo.lock`, `tests/*.rs`. Replace
+- **M9 (done, Dec 19, 2026, owner: "Chuyển test trước rồi xoá"):** every Rust test file was run once with a
+  capture hook and is now `selfhost/golden/cap` (44,020 program and run results, `cap.py`), its command-line
+  runs are `golden/cap/cli` (`cli.py`), and the shared-library C hosts are `selfhost/tests/shared`
+  (`check_shared.sh`). Then `src/`, `tests/*.rs`, `Cargo.toml` and `Cargo.lock` were deleted; `ci.yml` and
+  `release.yml` were rewritten without cargo. Kept: `examples/desktop_host` (an example Rust application
+  that loads Rul shared libraries, not part of the toolchain) and the Rust/Go comparison programs under
+  `perf/`. Open after M9:
+  - `.so` for aarch64, `.dylib` and `.dll`: `rul build --shared` refuses them (exit 2).
+  - `rul build --target x86_64-windows` of a columnar arena program: refused.
+  - Columnar Funcs: scalar SSE2 code (Rust result bits), no AVX2; the build summary says so.
+  - The self-hosted tools run on Linux x86_64 only; macOS and Windows hosts need the backends built
+    for those hosts (Layer 5). The release ships `rul-linux-x86_64.tar.gz` only.
+  - AArch64, macOS and Windows execution is checked on CI runners only (`selfhost.yml`).
+- **M9 (original text):** Remove Rust (only after every M8b work package is done): `src/`, `Cargo.toml`, `Cargo.lock`, `tests/*.rs`. Replace
   `.github/workflows/ci.yml` and `release.yml` (cargo-based today) with a selfhost pipeline
   first. `selfhost/golden/regen.sh` may keep using the Rust binary as a one-off tool; delete it
   with the rest once the golden set is frozen. Deletion needs a separate, explicit confirmation.

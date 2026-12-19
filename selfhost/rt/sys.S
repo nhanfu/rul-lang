@@ -23,7 +23,9 @@
         .set A4, 2336
         .set A5, 2344
         .set A6, 2352
-        .set STB, 2368
+        # stat / clock buffer (144 bytes): between the epoll event buffer (EVB, 64 * 12 bytes) and NSC, clear
+        # of the channel and task words at 2400..2431
+        .set STB, 3392
         .set PATH, 4096
 
 rt_base:
@@ -171,7 +173,10 @@ rt_read:
 4:      test al, 0x10
         jz .Lr_ebadf
         movsxd rdi, dword ptr [rcx]
-.Lr_do: mov rsi, rbx
+.Lr_do: mov esi, 1
+        mov rdx, -1
+        call rt_wait_fd
+        mov rsi, rbx
         add rsi, r12
         mov rdx, r13
 5:      xor eax, eax
@@ -371,7 +376,11 @@ rt_close:
         lock cmpxchg [rcx], rsi
         jnz 1b
         movsxd rdi, eax
-        mov eax, 3
+        and edx, 15
+        cmp edx, 4
+        jne 3f
+        call rt_chan_unbind
+3:      mov eax, 3
         syscall
         cmp rax, -4
         jne 2f
@@ -557,6 +566,32 @@ rt_vfree:
         lea rcx, [rcx + r8*8]
         mov dword ptr [rcx + 4], 0
         ret
+
+# rt_vfd_reset: close every guest descriptor that is still open (VFD entries 3..1023 with a positive tag)
+# and clear the table; a shared object runs it when an export returns or traps, so no descriptor of
+# the call outlives it and descriptors of the host are never touched
+rt_vfd_reset:
+        mov rcx, [r15 + VFD]
+        test rcx, rcx
+        jz 3f
+        mov r8d, 3
+1:      mov rax, [rcx + r8*8]
+        mov rdx, rax
+        sar rdx, 32
+        test edx, edx
+        jle 2f
+        push rcx
+        push r8
+        movsxd rdi, eax
+        mov eax, 3
+        syscall
+        pop r8
+        pop rcx
+2:      mov qword ptr [rcx + r8*8], 0
+        inc r8
+        cmp r8, 1024
+        jb 1b
+3:      ret
 
 # rt_relocate: os fd in rax; a descriptor below 3 moves to >= 3 (F_DUPFD_CLOEXEC), old one closed
 rt_relocate:
@@ -856,6 +891,9 @@ rt_accept:
         jne .Lr_enotsock
         mov r13d, r11d
         mov r14, rdi
+        mov esi, 1
+        mov rdx, -1
+        call rt_wait_fd
         call rt_valloc
         test rax, rax
         js .Lr_ret
@@ -932,7 +970,14 @@ rt_sr:
         js .Lr_ret
         cmp edx, 2
         jne .Lr_enotsock
-        cmp qword ptr [r15 + A4], 0
+        cmp qword ptr [r15 + NSC + 24], 0
+        jne 7f
+        push r11
+        mov esi, 1
+        mov rdx, -1
+        call rt_wait_fd
+        pop r11
+7:      cmp qword ptr [r15 + A4], 0
         je 4f
         mov rsi, [r15 + NSC + 16]
         mov rdx, [r15 + A7]
@@ -1081,6 +1126,11 @@ rt_epoll_wait:
         js .Lr_ret
         cmp edx, 3
         jne .Lr_einval
+        mov esi, 1
+        mov rdx, [r15 + A3]
+        call rt_wait_fd
+        test rax, rax
+        jz 9f
         mov rdx, [r15 + A2]
         cmp rdx, 64
         jle 1f
@@ -1119,7 +1169,8 @@ rt_epoll_wait:
 # ---------------------------------------------------------------- channels (single thread)
 #
 # A bounded channel is a header and a ring of `cap` slots in the channel block of the program
-# (r15 + CHB holds its base): [hdr] head index, [hdr+8] count, [hdr+16] closed flag, [hdr+24]
+# (r15 + CHB holds its base): [hdr] head index, [hdr+8] count, [hdr+16] closed flag, [hdr+24] the os
+# fd + 1 of a bound eventfd (ChanBindEventfd; 0 none), [hdr+32] the bytes of this channel's block, [hdr+40]
 # the slots. A scalar slot is 8 bytes; a region slot is a length word and `max` bytes, `stride`
 # bytes in all. Tasks are coroutines on one thread (see the tasks section below): a blocking send to a
 # full channel or a blocking receive from an empty open one waits (rt_block) and retries, so the
@@ -1139,6 +1190,7 @@ rt_epoll_wait:
         .set CLL, 2416
 
         .set TASKS, 2424
+        .set CHT, 2432
         .set TSTK, 8388608
         .set TBLK, 20480
 
@@ -1167,8 +1219,9 @@ rt_chan_send:
         jb 2f
         sub rdx, rcx
 2:      mov rsi, [r15 + A1]
-        mov [rbx + rdx*8 + 24], rsi
+        mov [rbx + rdx*8 + 40], rsi
         inc qword ptr [rbx + 8]
+        call rt_chan_wake
         PROGRESS
         xor eax, eax
         ret
@@ -1185,7 +1238,7 @@ rt_chan_recv:
         jmp .Lr_recv
 1:      mov rcx, [r15 + A3]
         mov rdx, [rbx]
-        mov rsi, [rbx + rdx*8 + 24]
+        mov rsi, [rbx + rdx*8 + 40]
         mov [r15 + CLV], rsi
         inc rdx
         cmp rdx, rcx
@@ -1214,7 +1267,7 @@ rt_chan_send_r:
         jb 2f
         sub rdx, rcx
 2:      imul rdx, qword ptr [r15 + A6]
-        lea rdi, [rbx + rdx + 24]
+        lea rdi, [rbx + rdx + 40]
         mov rcx, [r15 + A2]
         cmp rcx, [r15 + A4]
         jbe 3f
@@ -1227,6 +1280,7 @@ rt_chan_send_r:
         # the source region is moved: its length (the cell at offset A7 from r15) becomes 0
         mov rcx, [r15 + A7]
         mov qword ptr [r15 + rcx], 0
+        call rt_chan_wake
         PROGRESS
         xor eax, eax
         ret
@@ -1243,7 +1297,7 @@ rt_chan_recv_r:
         jmp .Lr_recv_r
 1:      mov rsi, [rbx]
         imul rsi, qword ptr [r15 + A6]
-        lea rsi, [rbx + rsi + 24]
+        lea rsi, [rbx + rsi + 40]
         mov rcx, [rsi]
         mov [r15 + CLL], rcx
         add rsi, 8
@@ -1268,6 +1322,7 @@ rt_chan_recv_r:
 rt_chan_close:
         mov rbx, [r15 + A0]
         mov qword ptr [rbx + 16], 1
+        call rt_chan_wake
         PROGRESS
         xor eax, eax
         ret
@@ -1419,8 +1474,8 @@ rt_task_spawn:
         pop rax
         ret
 
-# rt_task_join: A0 = handle -> rax = the worker's result; -3 (ESRCH) when the handle is not live, -35
-# (EDEADLK) when the task joins itself. Waits (rt_block) while the worker runs; the slot is freed and
+# rt_task_join: A0 = handle -> rax = the worker's result; -22 (EINVAL) for slot 0, a slot above 64 or gen 0,
+# -3 (ESRCH) when the handle is not live, -35 (EDEADLK) when the task joins itself. Waits (rt_block) while the worker runs; the slot is freed and
 # its gen advanced.
 rt_task_join:
         mov rbx, [r15 + A0]
@@ -1428,13 +1483,15 @@ rt_task_join:
         and rcx, 65535
         mov r12, rbx
         shr r12, 16
+        cmp rcx, 1
+        jb 9f
+        cmp rcx, 64
+        ja 9f
+        test r12d, r12d
+        jz 9f
         mov r13, [r15 + TASKS]
         test r13, r13
         jz 8f
-        test rcx, rcx
-        jz 8f
-        cmp rcx, 64
-        ja 8f
         mov rdx, rcx
         shl rdx, 6
         lea r14, [r13 + rdx + 64]
@@ -1460,6 +1517,8 @@ rt_task_join:
 7:      mov rax, -35
         ret
 8:      mov rax, -3
+        ret
+9:      mov rax, -22
         ret
 
 # rt_block: the running task has to wait for another task. Counts the wait (idle), then lets the next
@@ -1568,4 +1627,214 @@ rt_leave:
         pop r12
         pop rbx
         pop rbp
+        ret
+
+# SysEventfd: A0 initval (0 .. u32 max), A1 flags (only EFD_NONBLOCK 0x800, EFD_CLOEXEC 0x80000) -> guest fd
+# of kind 4 (eventfd) that can read and write; -22 for a bad initval or flag, -24 with no guest fd free
+        .globl rt_eventfd
+rt_eventfd:
+        mov r12, [r15 + A0]
+        mov rax, 0xFFFFFFFF00000000
+        test r12, rax
+        jnz .Lr_einval
+        mov r14, [r15 + A1]
+        mov rax, -526337
+        test r14, rax
+        jnz .Lr_einval
+        call rt_valloc
+        test rax, rax
+        js .Lr_ret
+        mov rdi, r12
+        mov rsi, r14
+        or rsi, 0x80000
+        mov eax, 290
+        syscall
+        test rax, rax
+        js 1f
+        call rt_relocate
+        test rax, rax
+        js .Lr_ret
+        mov rcx, [r15 + VFD]
+        lea rcx, [rcx + r8*8]
+        mov [rcx], eax
+        mov dword ptr [rcx + 4], 0x34
+        mov rax, r8
+        ret
+1:      call rt_vfree
+        ret
+
+# rt_wait_fd: rdi = os fd, esi = poll events, rdx = timeout in ms (negative: none). Tasks are coroutines on
+# one thread, so a blocking read, accept, recvfrom or epoll_wait would stop every other task (Rust runs
+# them on threads). While another task is running this polls the fd with a zero timeout and yields
+# between polls (a wait for outside input counts as progress). rax = 1 when the fd is ready or no other
+# task runs (the call may then block), 0 when the timeout passed first. rdi is kept.
+rt_wait_fd:
+        push rbx
+        push rbp
+        push r12
+        push r13
+        push r14
+        sub rsp, 32
+        mov r12, rdi
+        mov r13, rsi
+        mov r14, rdx
+        mov rbp, -1
+1:      mov rax, [r15 + TASKS]
+        test rax, rax
+        jz 8f
+        mov rcx, [rax]
+        xor edx, edx
+2:      cmp rdx, rcx
+        je 3f
+        mov rsi, rdx
+        shl rsi, 6
+        cmp qword ptr [rax + rsi + 64], 1
+        je 4f
+3:      inc rdx
+        cmp rdx, 65
+        jb 2b
+        jmp 8f
+4:      mov [rsp], r12d
+        mov [rsp + 4], r13w
+        mov word ptr [rsp + 6], 0
+        mov rdi, rsp
+        mov esi, 1
+        xor edx, edx
+        mov eax, 7
+        syscall
+        test rax, rax
+        jnz 8f
+        test r14, r14
+        jz 7f
+        js 6f
+        mov edi, 1
+        lea rsi, [rsp + 16]
+        mov eax, 228
+        syscall
+        imul rcx, qword ptr [rsp + 16], 1000
+        mov rax, [rsp + 24]
+        xor edx, edx
+        mov ebx, 1000000
+        div rbx
+        add rax, rcx
+        cmp rbp, -1
+        jne 5f
+        lea rbp, [rax + r14]
+5:      cmp rax, rbp
+        jge 7f
+6:      PROGRESS
+        call rt_yield
+        jmp 1b
+7:      xor eax, eax
+        jmp 9f
+8:      mov eax, 1
+9:      mov rdi, r12
+        add rsp, 32
+        pop r14
+        pop r13
+        pop r12
+        pop rbp
+        pop rbx
+        ret
+
+# rt_chan_wake: rbx = channel header. When an eventfd is bound to the channel ([rbx+24] = os fd + 1),
+# write the 8-byte value 1 to it (a send or a close: Rust's emit_chan_wakeup_eventfd_r13d)
+rt_chan_wake:
+        mov rdi, [rbx + 24]
+        test rdi, rdi
+        jz 1f
+        dec rdi
+        push 1
+        mov rsi, rsp
+        mov edx, 8
+        mov eax, 1
+        syscall
+        pop rax
+1:      ret
+
+# rt_chan_unbind: rdi = os fd of an eventfd being closed: every channel bound to it is unbound
+# (r15 + CHT holds the bytes of the channel block). rdi is kept.
+rt_chan_unbind:
+        mov rsi, [r15 + CHB]
+        test rsi, rsi
+        jz 3f
+        mov r8, [r15 + CHT]
+        xor ecx, ecx
+        lea r9, [rdi + 1]
+1:      cmp rcx, r8
+        jae 3f
+        lea rdx, [rsi + rcx]
+        cmp [rdx + 24], r9
+        jne 2f
+        mov qword ptr [rdx + 24], 0
+2:      mov rax, [rdx + 32]
+        test rax, rax
+        jz 3f
+        add rcx, rax
+        jmp 1b
+3:      ret
+
+# ChanBindEventfd: A0 guest eventfd (-1: unbind), A1 channel header -> 0, -9 (EBADF: negative, not
+# open), -22 (EINVAL: 0..2, not an eventfd)
+        .globl rt_chan_bind
+rt_chan_bind:
+        mov rbx, [r15 + A1]
+        mov r14, [r15 + A0]
+        cmp r14, -1
+        jne 1f
+        mov qword ptr [rbx + 24], 0
+        xor eax, eax
+        ret
+1:      test r14, r14
+        js .Lr_ebadf
+        cmp r14, 2
+        jbe .Lr_einval
+        call rt_ent
+        test rax, rax
+        js .Lr_ret
+        cmp edx, 4
+        jne .Lr_einval
+        lea rax, [rdi + 1]
+        mov [rbx + 24], rax
+        xor eax, eax
+        ret
+
+# SysCpuCount: the CPUs of the process's affinity mask (sched_getaffinity, 128 bytes), at least 1
+        .globl rt_cpu_count
+rt_cpu_count:
+        sub rsp, 128
+        xor eax, eax
+        mov ecx, 16
+        mov rdi, rsp
+1:      mov [rdi], rax
+        add rdi, 8
+        dec ecx
+        jnz 1b
+        xor edi, edi
+        mov esi, 128
+        mov rdx, rsp
+        mov eax, 204
+        syscall
+        test rax, rax
+        jle 5f
+        xor edx, edx
+        mov ecx, 16
+        mov rsi, rsp
+2:      mov r8, [rsi]
+3:      test r8, r8
+        jz 4f
+        lea r9, [r8 - 1]
+        and r8, r9
+        inc rdx
+        jmp 3b
+4:      add rsi, 8
+        dec ecx
+        jnz 2b
+        mov eax, 1
+        test rdx, rdx
+        cmovg rax, rdx
+        add rsp, 128
+        ret
+5:      mov eax, 1
+        add rsp, 128
         ret

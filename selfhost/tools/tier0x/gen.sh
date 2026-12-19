@@ -4,7 +4,7 @@
 #   trace:    `rul trace` in Rul: the run, then the trace table (trace_tail.rul)
 #   autotune: `rul autotune` in Rul: the Tier 0 baseline and the Rust error of structured programs, then
 #             NOT PORTED for the columnar Tier 2 part (autotune_tail.rul)
-# Both share the changes below: setv records each node's value in region 14 (for the trace table),
+# Both share the changes below: setv records each node's value in region 17 (for the trace table),
 # the run reports its errors with the Rust messages (trace_early.rul: tfail, texit, tfloop), and the
 # data holds the opcode name table (opn.txt), the value and structured tables (valop.txt, structs.txt).
 # Re-run after changing selfhost/tier0 or these files: sh selfhost/tools/tier0x/gen.sh trace
@@ -36,10 +36,10 @@ def once(text, old, new):
     assert text.count(old) == 1, ("expected one match", old[:60], text.count(old))
     return text.replace(old, new)
 
-# 1. region 14 declaration (proof 15) after proof 14 (Tier 0 uses regions 0 .. 13)
-s = once(s, "proof 14 rule=region_decl target=13 lo=0 hi=1048576 witness=u8:plain\n",
-         "proof 14 rule=region_decl target=13 lo=0 hi=1048576 witness=u8:plain\n"
-         "proof 15 rule=region_decl target=14 lo=0 hi=16777216 witness=i64:plain\n")
+# 1. region 17 declaration (proof 18) after proof 17 (Tier 0 uses regions 0 .. 16)
+s = once(s, "proof 17 rule=region_decl target=16 lo=0 hi=16777216 witness=i64:plain\n",
+         "proof 17 rule=region_decl target=16 lo=0 hi=16777216 witness=i64:plain\n"
+         "proof 18 rule=region_decl target=17 lo=0 hi=16777216 witness=i64:plain\n")
 
 # 2. strings and tables (data seg 0)
 strings = [
@@ -64,13 +64,13 @@ strings = [
 block = "".join('  %s = "%s"\n' % (k, v) for k, v in strings) + opn + "\n" + valop + "\n" + structs + "\n"
 s = once(s, '  K_MAG = "9223372036854775808"\n}', '  K_MAG = "9223372036854775808"\n' + block + "}")
 
-# 3. setv records the value of node j: word 2j = 1 (executed), word 2j+1 = the value
+# 3. setv records the value of node j in region 17: word 2j = 1 (executed), word 2j+1 = the value
 s = once(s, "RegionStore i64x1 4 $ix %3\nEnd 0\n",
          "RegionStore i64x1 4 $ix %3\n"
          "$tf = Mul %2 2\n"
          "$tv = Add $tf 1\n"
-         "RegionStore i64x1 14 $tf 1\n"
-         "RegionStore i64x1 14 $tv %3\n"
+         "RegionStore i64x1 17 $tf 1\n"
+         "RegionStore i64x1 17 $tv %3\n"
          "End 0\n")
 
 # 3a. globals of the error context: G_CURPC (node being run), G_BOK/G_BSLOT/G_BIDX/G_BLEN (region
@@ -98,17 +98,17 @@ s = s.replace("Call tr::fail(", "Call tr::tfail(")
 # 3b. a program's SysExit ends the run (texit in trace_early.rul: the Rust error with functions)
 s = once(s, "_ = Call tr::exitp($xc)\n", "_ = Call tr::texit()\n  %done = 1\n")
 
-# 4. every function may use region 14
-s = s.replace("slots=0..=13", "slots=0..=14")
+# 4. every function may use region 17
+s = s.replace("slots=0..=16", "slots=0..=17")
 
-# 5. the entry point: the Tier 0 reading code, region 14 sized from the node count, then the tool's tail
+# 5. the entry point: the Tier 0 reading code, region 17 sized from the node count, then the tool's tail
 head, sep, _ = entry.partition("_ = Call tr::run()\n")
 assert sep, "entry marker"
-head = head.replace("slots=0..=13", "slots=0..=14")
+head = head.replace("slots=0..=16", "slots=0..=17")
 head = once(head, "_ = Call tr::scan()\n",
             "$t12a = Mul $nn 2\n"
             "$t12 = Add $t12a 2\n"
-            "_ = RegionGrow 14 $t12\n"
+            "_ = RegionGrow 17 $t12\n"
             "_ = Call tr::scan()\n")
 if tool == "trace":
     tail = """$nab = CmpLt 0 $na

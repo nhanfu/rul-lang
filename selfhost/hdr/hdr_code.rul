@@ -1,8 +1,8 @@
 # selfhost/hdr/hdr.rul: the C header of a shared library (RLFX v1), written in Rul.
 #
 # Reads one `.rl` image on stdin and writes the header on stdout, byte for byte what the Rust
-# oracle writes (`rul build --shared --header`) for scalar exports. The constant text is the data
-# segment above (from gen_strings.py). Buffer parameters are not supported yet. Errors print
+# oracle writes (`rul build --shared --header`) (generate_c_header). The constant text is the data
+# segment above (from gen_strings.py). Errors print
 # `ERR <text>` on stderr and exit with code 1.
 cap STDIO|DIVERGE
 default fg=0 pol=l1
@@ -13,6 +13,8 @@ proof 3 rule=region_decl target=2 lo=256 hi=256 witness=i64:plain
 
 # globals (region 2)
 const G_OUT = 0
+const G_PROOFS = 1
+const G_NP = 2
 
 # b8(i), u16(i), u32(i), u64(i): little-endian reads of the input image at offset i
 Func hdr::b8  # (1)
@@ -153,6 +155,80 @@ _ = SysWrite 2 1 0 $n
 SysExit 1
 End 0
 
+# rdecl(slot, f): field f (4 lo, 8 hi, 12 witness) of the last region_decl proof (rule 6) of region
+# `slot`, or -1 when the image declares none; G_PROOFS / G_NP locate the proof table
+Func hdr::rdecl  # (2)
+local %k = 2
+local %r = 3
+%k = 0
+%r = -1
+$np = RegionLoad i64x1 2 G_NP
+$pb = RegionLoad i64x1 2 G_PROOFS
+Block
+Loop
+$d = CmpEq %k $np
+BrIf $d 1
+$o = Shl %k 4
+$e = Add $pb $o
+$rule = Call hdr::u16($e)
+$e2 = Add $e 2
+$tg = Call hdr::u16($e2)
+$is6 = CmpEq $rule 6
+$hit = CmpEq $tg %0
+$both = MaskAnd $is6 $hit
+If $both
+  $ef = Add $e %1
+  %r = Call hdr::u32($ef)
+End
+%k = Add %k 1
+Br 0
+End
+End
+End %r
+
+# bufparam(kind, k, slot): `const rul_slice_t *argK` (kind 2) or `rul_slice_mut_t *argK` (3), then
+# ` /* r<slot>:<elem>[<lo>..=<hi>] */` when the region is declared
+Func hdr::bufparam  # (3)
+$ro = CmpEq %0 2
+If $ro
+  _ = Call hdr::puts(K_PRO.off, K_PRO.len)
+Else
+  _ = Call hdr::puts(K_PMUT.off, K_PMUT.len)
+End
+_ = Call hdr::decs(%1)
+$w = Call hdr::rdecl(%2, 12)
+$has = CmpLt -1 $w
+If $has
+  $lo = Call hdr::rdecl(%2, 4)
+  $hi = Call hdr::rdecl(%2, 8)
+  _ = Call hdr::puts(K_RC0.off, K_RC0.len)
+  _ = Call hdr::decs(%2)
+  _ = Call hdr::puts(K_RC1.off, K_RC1.len)
+  $el = BitAnd $w 255
+  $e1 = CmpEq $el 1
+  If $e1
+    _ = Call hdr::puts(K_EF64.off, K_EF64.len)
+  End
+  $e2 = CmpEq $el 2
+  If $e2
+    _ = Call hdr::puts(K_EI64.off, K_EI64.len)
+  End
+  $e3 = CmpEq $el 3
+  If $e3
+    _ = Call hdr::puts(K_EMASK.off, K_EMASK.len)
+  End
+  $e5 = CmpEq $el 5
+  If $e5
+    _ = Call hdr::puts(K_EU8.off, K_EU8.len)
+  End
+  _ = Call hdr::puts(K_RC2.off, K_RC2.len)
+  _ = Call hdr::decs($lo)
+  _ = Call hdr::puts(K_RC3.off, K_RC3.len)
+  _ = Call hdr::decs($hi)
+  _ = Call hdr::puts(K_RC4.off, K_RC4.len)
+End
+End 0
+
 # main: the whole header
 $entry = Func hdr::main
 local %len = 0
@@ -201,6 +277,10 @@ End
 %na = Call hdr::u32(24)
 %np = Call hdr::u32(28)
 %nn = Call hdr::u32(32)
+RegionStore i64x1 2 G_NP %np
+$pbase0 = Shl %na 4
+$pbase = Add 64 $pbase0
+RegionStore i64x1 2 G_PROOFS $pbase
 %cdl = Call hdr::u32(40)
 %lnk = Call hdr::u32(44)
 %ffl = Call hdr::u32(48)
@@ -260,7 +340,7 @@ $rbad0 = MaskOr $r0 $r1
 $rbad1 = MaskOr $rbad0 $r2
 $rbad = MaskNot $rbad1
 If $rbad
-  _ = Call hdr::fail(K_E_BUF.off, K_E_BUF.len)
+  _ = Call hdr::fail(K_E_PK.off, K_E_PK.len)
 End
 _ = Call hdr::puts(K_CMT2.off, K_CMT2.len)
 _ = Call hdr::puts(K_PROTO0.off, K_PROTO0.len)
@@ -295,9 +375,19 @@ Else
     _ = Call hdr::decs(%k)
   End
   $psb0 = MaskOr $ps0 $ps1
-  $psb = MaskNot $psb0
+  $psb1 = CmpLt 1 %pk
+  $psb2 = CmpLt %pk 4
+  $psb = MaskAnd $psb1 $psb2
   If $psb
-    _ = Call hdr::fail(K_E_BUF.off, K_E_BUF.len)
+    $pk10 = Add %pos 10
+    $pk11 = Add $pk10 %k
+    $bslot = Call hdr::b8($pk11)
+    _ = Call hdr::bufparam(%pk, %k, $bslot)
+  End
+  $pok = MaskOr $psb0 $psb
+  $pbad = MaskNot $pok
+  If $pbad
+    _ = Call hdr::fail(K_E_PK.off, K_E_PK.len)
   End
   %k = Add %k 1
   Br 0

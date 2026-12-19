@@ -1,4 +1,35 @@
-# P11 WP-tests: conversion record of the Rust test files
+# Tests of the self-hosted toolchain
+
+The Rust toolchain was removed on Dec 19, 2026 (`src/`, `tests/*.rs`, `Cargo.toml`, `Cargo.lock`).
+Its whole test suite lives on as goldens recorded from the last Rust build (rul 1.3.1), and every check
+below runs with `selfhost/build` only (`sh selfhost/bootstrap.sh` first). CI: `.github/workflows/ci.yml`.
+
+| Check | What it compares | Result at the removal |
+|---|---|---|
+| `golden/cap/cap.py check -j 4` | every program, image and executable run of the 56 Rust test files (src/*_tests.rs, tests/*.rs), captured while they ran: `rul check --json`, then `rul build` and the binary on the recorded arguments, stdin, data and files | 44,020 same, 0 different, 0 unsupported, 1 red, 1 not compared |
+| `golden/cap/cli.py check -j 4` | the command-line runs of tests/cli_*.rs, tests/desktop_host_v12.rs, tests/mcp_stdio_v10.rs (stdout, stderr, exit code, files written; native outputs by kind) | 111 same, 0 different, 10 unsupported, 1 red, 11 not compared |
+| `check_shared.sh` | x86_64 `.so`: the C hosts of src/v11_rlfx_shared_lib_tests.rs (dlopen, link, traps, dlclose reclamation, 16-thread pool) | 6 of 6 ok |
+| `check_conv.py` | the string-literal programs of the Rust tests (`tests/conv`) | 528 same, 0 different |
+| `tier0/check_tier0.sh` | the Tier 0 interpreter, including columnar Funcs (`tests/tier0/col_*.rul`) | 38 same |
+| the other `check_*.sh` | see "Gate and existing coverage" below | 0 different |
+
+Regenerating a golden needs a Rust `rul` 1.3.1 binary from outside this repository (`RUL_ORACLE=...` for
+`cap.py`/`cli.py regen`, `RUL=...` for the `regen.sh` scripts). The goldens are frozen otherwise.
+
+Known gaps (each shows as unsupported or red, never as a silent difference):
+
+- `rul build --shared` for aarch64, aarch64-macos and x86_64-windows (`.so` for ARM, `.dylib`, `.dll`):
+  refused with exit 2 (cli: cli_shared_lib_v11/006-010, desktop_host_v12/005-007).
+- `rul build --target x86_64-windows` of a columnar arena program: refused (cli_aarch64_v10/005, 006).
+- Columnar Funcs are compiled to scalar SSE2 code with the Rust result bits; the build summary therefore
+  says `SIMD=false, AVX2=false` (red cli_exit_v07/008).
+- The red row of golden/cap and the list of not-compared runs: `golden/cap/red.txt`, `nondet` in the packs.
+- AArch64, macOS and Windows execution runs only on CI runners (`selfhost.yml`).
+
+The rest of this file is the record of the first conversion (P11, before the capture of golden/cap); the
+paths `src/...` and `tests/....rs` name the Rust files that were deleted.
+
+## P11 WP-tests: conversion record of the Rust test files
 
 Scope (owner decision, PLAN.md): only tests that cover the compiler (front end, verifier, all
 backends, runtime for compiled programs, Tier 0, optimizer, check/build/run). Tests for tools
