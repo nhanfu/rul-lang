@@ -186,3 +186,10 @@ Reasons a raw call stays:
 ### rux.rux: 20 raw calls and 2 comment tokens, 0 rewritten
 
 `ConstDataLoad` 17 (c), `SysArgc` 2 (c), `SysArgv` 1 (c). The two other `op_Name(` tokens (lines 5604 and 5643) are in comments that describe the raw form; they are not calls.
+
+## Raw op_ call that stays (x64.rux, the MaskAnd on a u8 value)
+
+`if op_MaskAnd(u8, done == 1)` in `cg::` (x64.rux) combines a `u8` value with a mask. Rux rejects that pair
+("the operands have different types"), and the raw form emits the original node unchanged. The rewrite
+`u8 && (done == 1)` is refused, so this one raw call stays on purpose. Its row in rux-coverage.md is the
+documented exception.
