@@ -1,13 +1,15 @@
-module demo_future
+module demo_conc
 
 cap auto
 default @fg(1) @pol(simd)
 
 region floats: f64 slot 6 min 0 max 4096
+region digest: u8 slot 4 len 32
+region file: u8 slot 2 min 0 max 4096
 
 chan results: slot 0 cap 4 kind i64
 
-extern "libcrypto.so.3" fn SHA256(ro, i64, mut) -> void
+extern "libcrypto.so.3" fn SHA256(ro, i64, mut) -> void worker_safe
 
 import fn util::clamp(x: i64, lo: i64, hi: i64) -> i64
 
@@ -22,7 +24,7 @@ fn on_large(size: i64) -> i64 { return util::clamp(size, 0, 4096) }
 worker fn steps(seed: i64) -> i64 {
   var n = seed
   var c = 0
-  while n != 1 {
+  while n != 1 @bound(1000) {
     if n % 2 == 0 { n = n / 2 } else { n = 3 * n + 1 }
     c += 1
   }
@@ -30,14 +32,9 @@ worker fn steps(seed: i64) -> i64 {
   return c
 }
 
-fn sha_file(n: i64) -> i64 effects(file, digest) {
+fn sha_file(n: i64) -> i64 {
   SHA256(ro(file, 0, n), n, mut(digest, 0, 32))
   return 0
-}
-
-kernel fn scale(n: i64) {
-  let v = col(floats, n)
-  store_col(floats, n, v * 2.0)
 }
 
 entry fn main() -> i64 {
@@ -46,7 +43,7 @@ entry fn main() -> i64 {
   let a = join(h1)
   let b = join(h2)
   var first = 0
-  if try_recv(results) == 1 { first = recv_val() }
-  let byte = i64(digest[i] @bound(32))
-  return a + b + first + byte
+  if try_recv(results) == 1 { first = recv_val(results) }
+  let byte = i64(digest[3 & 31])
+  return a + b + first + byte + score(a) + on_large(b) + sha_file(0)
 }
