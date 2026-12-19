@@ -1,25 +1,55 @@
+# selfhost/asm.rul: the `.rul` text assembler of the Rul compiler, written in Rul.
+#
+# Reads one `.rul` source on stdin and writes the `.rl` image on stdout, byte for byte the
+# image that `rul build` packs (assembly only: verification is a separate pass).
+# Errors print `ERR line <n>: <message>` on stderr and exit with code 1.
+#
+# Regions: 0 = source text, 1 = output image, 2 = globals (scalars, local slot lanes,
+# operand slots), 3 = nodes (2 words each: op | lane<<8 | sched<<16 | proof<<24 | tok<<32,
+# in_a | in_b<<32), 4 = proofs (2 words: rule | target<<16 | lo<<32, hi | witness<<32),
+# 5 = constant data, 6 = string pool of symbol names, 7 = symbol hash table (4 words per
+# entry: key offset + 1, key length | namespace<<16 | generation<<24, value, hash),
+# 8 = tokens of the current line (start, end), 9 = link_meta entries, 10 = stderr message,
+# 11 = function signatures by function id (1 + arity | params<<8, 0 when undeclared),
+# 12 = arena descriptors (2 words each: id | len<<32, lane | mut<<8 | align<<16 | ver<<32),
+# 13 = bignum scratch for float literals (4 numbers of 128 words, one 32-bit limb each),
+# 14 = ffi imports (4 words each: lib index | arity<<16 | ret<<24 | worker_safe<<32, packed
+# parameter kinds (8 bits each), symbol start, symbol length), 15 = ffi libraries (1 word each:
+# SONAME start | length<<32), both as offsets in region 17. 16 = Section 5d export table (RLFX v1 bytes,
+# built by dir_cexp; the 12-byte header is written by cx_finish). 17 = string pool: the decoded
+# ffi library and symbol names and c_export symbols, which region 14 and 15 point into.
+# 19 = the 1-based source line of each node (for `asm --lines`, the MCP server's line snippets).
+# 20 = the first command-line argument (16 bytes).
+#
+# Symbols of every kind share one table; a symbol's key is (namespace, generation, name).
+# Function-scoped names (node labels, local aliases) use the current generation, which
+# moves on whenever a function starts or ends, so leaving a function forgets them.
+
 cap STDIO|DIVERGE
-region r_0: u8 slot 0 min 0 max 268435456 input
-region r_1: u8 slot 1 min 0 max 268435456
-region r_2: i64 slot 2 min 256 max 256
-region r_3: i64 slot 3 min 0 max 2000000
-region r_4: i64 slot 4 min 0 max 2000000
-region r_5: u8 slot 5 min 0 max 67108864
-region r_6: u8 slot 6 min 0 max 67108864
-region r_7: i64 slot 7 min 1048576 max 1048576
-region r_8: i64 slot 8 min 0 max 1048576
-region r_9: u8 slot 9 min 0 max 4194304
-region r_10: u8 slot 10 min 0 max 268435456
-region r_11: i64 slot 11 min 65536 max 65536
-region r_12: i64 slot 12 min 0 max 2000000
-region r_13: i64 slot 13 min 512 max 512
-region r_14: i64 slot 14 min 0 max 2000000
-region r_15: i64 slot 15 min 0 max 2000000
-region r_16: u8 slot 16 min 0 max 2000000
-region r_17: u8 slot 17 min 0 max 2000000
-region r_18: u8 slot 18 min 0 max 4194304
-region r_19: i64 slot 19 min 0 max 1000000
-region r_20: u8 slot 20 min 16 max 16
+
+region r_src: u8 slot 0 min 0 max 268435456 input
+region r_out: u8 slot 1 min 0 max 268435456
+region r_globals: i64 slot 2 min 256 max 256
+region r_nodes: i64 slot 3 min 0 max 2000000
+region r_proofs: i64 slot 4 min 0 max 2000000
+region r_cdata: u8 slot 5 min 0 max 67108864
+region r_strpool: u8 slot 6 min 0 max 67108864
+region r_symtab: i64 slot 7 min 1048576 max 1048576
+region r_toks: i64 slot 8 min 0 max 1048576
+region r_linkmeta: u8 slot 9 min 0 max 4194304
+region r_errmsg: u8 slot 10 min 0 max 268435456
+region r_funsigs: i64 slot 11 min 65536 max 65536
+region r_arenas: i64 slot 12 min 0 max 2000000
+region r_bignum: i64 slot 13 min 512 max 512
+region r_ffiimp: i64 slot 14 min 0 max 2000000
+region r_ffilib: i64 slot 15 min 0 max 2000000
+region r_export: u8 slot 16 min 0 max 2000000
+region r_pool: u8 slot 17 min 0 max 2000000
+region r_rawffi: u8 slot 18 min 0 max 4194304
+region r_srcline: i64 slot 19 min 0 max 1000000
+region r_arg: u8 slot 20 min 16 max 16
+
+# globals (region 2)
 const G_LINE = 0
 const G_LS = 1
 const G_LE = 2
@@ -78,38 +108,55 @@ const G_RECCUR = 174
 const G_RECAL = 175
 const G_RECN = 176
 const G_RECOPEN = 177
+
 const G_NA = 178
 const G_NFFI = 179
 const G_NFFL = 180
 const G_FFV2 = 181
 const G_NCX = 182
 const G_CXL = 183
+# the first const-expression error: its source span [G_CXEA, G_CXEB) and the cursor at it
 const G_CXEA = 184
 const G_CXEB = 185
 const G_CXEP = 186
+# the argument list `(...)` of a call, for the messages of as::add_arg
 const G_CSA = 187
 const G_CSB = 188
+# the line of the open data seg block, and a count of data seg blocks (for duplicate entries)
 const G_SEGLINE = 189
 const G_SEGNO = 190
+# the string pool (region 17) length; G_SDST = 1 sends decoded string bytes there; G_TOKQ = 1
+# keeps double-quoted strings in one token
 const G_FSP = 191
 const G_SDST = 192
 const G_TOKQ = 193
+# raw section directives: G_RAWL link_meta, G_RAWF ffi_meta (bytes in region 18, length G_RAWFL),
+# G_RAWX export_meta (bytes in region 16, length G_CXL); G_RECLINE is the line of an open record
 const G_RAWL = 194
 const G_RAWF = 195
 const G_RAWFL = 196
 const G_RAWX = 197
 const G_RECLINE = 198
+# G_LINES: 1 when the only argument is `--lines` (print the source line of each node, not the image)
 const G_LINES = 199
+# imm32k: 1 + the operand index (a= .. d=) whose immediate is being read, 0 otherwise
 const G_IMMK = 200
+# the opcode token of the node line being assembled (its text names the opcode in messages)
 const G_OPCS = 201
 const G_OPCE = 202
+# bit k: chan slot k carries i64 values (kind=i64), so ChanSend b= is a value operand
 const G_CHSC = 203
+
+# operand slots: 6 operands (a, b, c, d, table, idx), 3 words each (kind, start, end);
+# kind 0 = absent, 1 = positional token, 2 = keyed (`a=...`) value
 const OP_A = 0
 const OP_B = 1
 const OP_C = 2
 const OP_D = 3
 const OP_TABLE = 4
 const OP_IDX = 5
+
+# namespaces of the symbol table
 const NS_GLOBAL = 1
 const NS_FUNC = 2
 const NS_SEG = 3
@@ -132,9 +179,12 @@ const NS_FFIMODE = 20
 const NS_LKIND = 21
 const NS_PFIRST = 22
 const NS_SEGENT = 23
+
 const HT_CAP = 262144
 const HT_MASK = 262143
 const HT_MAX = 196608
+
+# opcodes the assembler treats specially
 const OP_CONSTF64 = 0x02
 const OP_CONSTI64 = 0x05
 const OP_LOCALGET = 0x06
@@ -153,6 +203,8 @@ const OP_ARENAINPUT = 0x01
 const OP_ARENAMUTATE = 0x04
 const OP_CDLOAD = 0x09
 const OP_RETURN = 0x58
+
+# operand classes of K_OPINFO (how `in_a` / `in_b` are resolved)
 const CL_VALVAL = 0
 const CL_CALLIND = 1
 const CL_CALLARG = 2
@@ -179,6 +231,8 @@ const CL_IMMIMM = 22
 const CL_IMMVAL = 23
 const CL_VALSYM = 24
 const CL_VALIMM = 25
+
+# directive ids of NS_DIR
 const D_CONST = 1
 const D_RECORD = 2
 const D_DEFAULT = 3
@@ -201,6 +255,8 @@ const D_PROOF = 19
 const D_FRE = 20
 const D_NODE = 21
 const D_OUTPUT = 22
+
+# node attribute keys of NS_KEY
 const K_FG = 1
 const K_POL = 2
 const K_PROOF = 3
@@ -213,12 +269,16 @@ const K_C = 9
 const K_D = 10
 const K_TBL = 11
 const K_IDX = 12
+
 const FNV_PRIME = 0x100000001b3
 const SENT = 0xFFFF
 const U32MAX = 0xFFFFFFFF
 const U48MASK = 0xFFFFFFFFFFFF
 asm {
 default fg=0 pol=l1
+
+# ---------------------------------------------------------------- constant data
+
 data seg 0 {
 K_ERR = "ERR line "
 K_E_LONGNAME = "name too long"
@@ -648,6 +708,9 @@ K_L295 = "' block (missing '}')"
 K_L296 = "unclosed data seg "
 K_L297 = " block (missing '}')"
 }
+
+# ---------------------------------------------------------------- function table
+
 export func as::mputc 0
 proof auto rule=func_sig target=as::mputc lo=1 hi=i64 witness=i64
 func_region_effect func=as::mputc slots=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 pre=owned post=owned
@@ -1781,169 +1844,213 @@ declare fn as::rlff2() -> i64
 declare fn as::is_lines() -> i64
 declare fn as::put_lines() -> i64
 declare fn as::main() -> i64
-fn as::mputc(p0: i64) -> i64 @hdr {
-  let n = r_2[G_ERRL]
+
+# ---------------------------------------------------------------- errors
+
+# mputc(c): append byte `c` to the stderr message
+fn as::mputc(c: i64) -> i64 @hdr {
+  let n = r_globals[G_ERRL]
   if op_MaskNot(op_CmpLt(n, op_RegionLen(10))) {
     un_RegionGrow(10, 65536)
   }
-  st_RegionStore("u8x1", 10, n, u8(p0))
-  r_2[G_ERRL] = op_Add(n, 1)
+  st_RegionStore("u8x1", 10, n, u8(c))
+  r_globals[G_ERRL] = op_Add(n, 1)
   return 0
 }
-fn as::mstr(p0: i64, p1: i64) -> i64 @hdr {
+
+# mstr(off, len): append constant data bytes
+fn as::mstr(off: i64, len: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
   i = 0
   loop {
-    break if op_MaskNot(op_CmpLt(i, p1))
-    as::mputc(op_Cast(op_ConstDataLoad("u8x1", 0, op_Add(p0, i))))
+    break if op_MaskNot(op_CmpLt(i, len))
+    as::mputc(op_Cast(op_ConstDataLoad("u8x1", 0, op_Add(off, i))))
     i = op_Add(i, 1)
   }
   return 0
 }
-fn as::msrc(p0: i64, p1: i64) -> i64 @hdr {
+
+# msrc(s, e): append source bytes
+fn as::msrc(s: i64, e: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
-  i = p0
+  i = s
   loop {
-    break if op_MaskNot(op_CmpLt(i, p1))
+    break if op_MaskNot(op_CmpLt(i, e))
     as::mputc(as::src(i))
     i = op_Add(i, 1)
   }
   return 0
 }
-fn as::mdec(p0: i64) -> i64 @hdr {
-  if op_CmpLt(9, p0) {
-    as::mdec(op_Div(p0, 10))
+
+# mdec(v): append `v` (>= 0) in decimal
+fn as::mdec(v: i64) -> i64 @hdr {
+  if op_CmpLt(9, v) {
+    as::mdec(op_Div(v, 10))
   }
-  as::mputc(op_Add(op_Rem(p0, 10), 48))
+  as::mputc(op_Add(op_Rem(v, 10), 48))
   return 0
 }
-fn as::fail(p0: i64, p1: i64) -> i64 @hdr {
+
+# fail(off, len): print `ERR line <n>: <message>` and exit 1
+fn as::fail(off: i64, len: i64) -> i64 @hdr {
   as::mstr("K_ERR.off", "K_ERR.len")
-  as::mdec(r_2[G_LINE])
+  as::mdec(r_globals[G_LINE])
   as::mputc(58)
   as::mputc(32)
-  as::mstr(p0, p1)
+  as::mstr(off, len)
   as::mputc(10)
-  un_SysWrite(2, 10, 0, r_2[G_ERRL])
+  un_SysWrite(2, 10, 0, r_globals[G_ERRL])
   st_SysExit(1)
   return 0
 }
-fn as::fail_tok(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# fail_tok(off, len, s, e): like fail, followed by ` '<source text>'`
+fn as::fail_tok(off: i64, len: i64, s: i64, e: i64) -> i64 @hdr {
   as::mstr("K_ERR.off", "K_ERR.len")
-  as::mdec(r_2[G_LINE])
+  as::mdec(r_globals[G_LINE])
   as::mputc(58)
   as::mputc(32)
-  as::mstr(p0, p1)
+  as::mstr(off, len)
   as::mputc(32)
   as::mputc(39)
-  as::msrc(p2, p3)
+  as::msrc(s, e)
   as::mputc(39)
   as::mputc(10)
-  un_SysWrite(2, 10, 0, r_2[G_ERRL])
+  un_SysWrite(2, 10, 0, r_globals[G_ERRL])
   st_SysExit(1)
   return 0
 }
+
+# mbeg(): start the message `ERR line <n>: `; mend(): end it, print it and exit 1. The texts follow
+# the RulError::LineParse messages of the Rust assembler, so that `rul` can print them as they are
 fn as::mbeg() -> i64 @hdr {
   as::mstr("K_ERR.off", "K_ERR.len")
-  as::mdec(r_2[G_LINE])
+  as::mdec(r_globals[G_LINE])
   as::mputc(58)
   as::mputc(32)
   return 0
 }
+
 fn as::mend() -> i64 @hdr {
   as::mputc(10)
-  un_SysWrite(2, 10, 0, r_2[G_ERRL])
+  un_SysWrite(2, 10, 0, r_globals[G_ERRL])
   st_SysExit(1)
   return 0
 }
-fn as::mlat1(p0: i64) -> i64 @hdr {
-  if op_CmpLt(127, p0) {
-    as::mputc(op_BitOr(op_ShrU(p0, 6), "0xc0"))
-    as::mputc(op_BitOr(op_BitAnd(p0, 63), "0x80"))
+
+# mlat1(c): byte `c` as the char U+00cc, UTF-8 encoded (Rust's `char::from(u8)`)
+fn as::mlat1(c: i64) -> i64 @hdr {
+  if op_CmpLt(127, c) {
+    as::mputc(op_BitOr(op_ShrU(c, 6), "0xc0"))
+    as::mputc(op_BitOr(op_BitAnd(c, 63), "0x80"))
     return 0
   }
-  as::mputc(p0)
+  as::mputc(c)
   return 0
 }
-fn as::fq(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# fq(off, len, s, e): `<text>'<source [s, e)>'` (the text ends with the opening quote)
+fn as::fq(off: i64, len: i64, s: i64, e: i64) -> i64 @hdr {
   as::mbeg()
-  as::mstr(p0, p1)
-  as::msrc(p2, p3)
+  as::mstr(off, len)
+  as::msrc(s, e)
   as::mputc(39)
   as::mend()
   return 0
 }
-fn as::fs(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# fs(off, len, s, e): `<text><source [s, e)>`
+fn as::fs(off: i64, len: i64, s: i64, e: i64) -> i64 @hdr {
   as::mbeg()
-  as::mstr(p0, p1)
-  as::msrc(p2, p3)
+  as::mstr(off, len)
+  as::msrc(s, e)
   as::mend()
   return 0
 }
-fn as::fsym(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# fsym(off, len, s, e): a symbol error (RulError::Symbol): `ERR sym: <text><source [s, e)>`
+fn as::fsym(off: i64, len: i64, s: i64, e: i64) -> i64 @hdr {
   as::mstr("K_L0.off", "K_L0.len")
-  as::mstr(p0, p1)
-  as::msrc(p2, p3)
+  as::mstr(off, len)
+  as::msrc(s, e)
   as::mend()
   return 0
 }
+
+# ---------------------------------------------------------------- bytes
+
+# src(i): source byte at `i`
 fn as::src(p0: i64) -> i64 @hdr {
+  # past the end of the source: a newline (the last line may have none)
   if op_MaskNot(op_CmpLt(p0, op_RegionLen(0))) {
     return 10
   }
-  return op_Cast(r_0[p0])
+  return op_Cast(r_src[p0])
 }
-fn as::cd(p0: i64) -> i64 @hdr {
-  return op_Cast(op_ConstDataLoad("u8x1", 0, p0))
+
+# cd(i): byte `i` of this program's constant data
+fn as::cd(i: i64) -> i64 @hdr {
+  return op_Cast(op_ConstDataLoad("u8x1", 0, i))
 }
-fn as::str(p0: i64) -> i64 @hdr {
-  return op_Cast(r_6[p0])
+
+# str(i): byte `i` of the string pool
+fn as::str(i: i64) -> i64 @hdr {
+  return op_Cast(r_strpool[i])
 }
-fn as::str_set(p0: i64, p1: i64) -> i64 @hdr {
-  if op_MaskNot(op_CmpLt(p0, op_RegionLen(6))) {
+
+# str_set(i, c): store byte `c` at string pool index `i`, growing the pool
+fn as::str_set(i: i64, c: i64) -> i64 @hdr {
+  if op_MaskNot(op_CmpLt(i, op_RegionLen(6))) {
     un_RegionGrow(6, 65536)
   }
-  st_RegionStore("u8x1", 6, p0, u8(p1))
+  st_RegionStore("u8x1", 6, i, u8(c))
   return 0
 }
-fn as::isws(p0: i64) -> i64 @hdr {
-  if op_CmpEq(p0, 32) {
+
+# isws(c): 1 when `c` is ASCII whitespace (tab, newline, vertical tab, form feed, return, space)
+fn as::isws(c: i64) -> i64 @hdr {
+  if op_CmpEq(c, 32) {
     return 1
   }
-  let lo = op_CmpLt(8, p0)
-  if op_MaskAnd(lo, op_CmpLt(p0, 14)) {
+  let lo = op_CmpLt(8, c)
+  if op_MaskAnd(lo, op_CmpLt(c, 14)) {
     return 1
   }
   return 0
 }
-fn as::isaws(p0: i64) -> i64 @hdr {
-  if op_CmpEq(p0, 11) {
+
+# isaws(c): u8::is_ascii_whitespace (tab, newline, form feed, return, space; not vertical tab)
+fn as::isaws(c: i64) -> i64 @hdr {
+  if op_CmpEq(c, 11) {
     return 0
   }
-  return as::isws(p0)
+  return as::isws(c)
 }
-fn as::wsl(p0: i64, p1: i64) -> i64 @hdr {
+
+# wsl(p, e): byte length of the char::is_whitespace character at source p (p < e), 0 when there is
+# none: the ASCII ones and U+0085 U+00A0 U+1680 U+2000..U+200A U+2028 U+2029 U+202F U+205F U+3000
+fn as::wsl(p: i64, e: i64) -> i64 @hdr {
   var b1 @slot(2)
   b1 = 0
   var b2 @slot(3)
   b2 = 0
   b1 = -1
   b2 = -1
-  let c = as::src(p0)
+  let c = as::src(p)
   if op_CmpEq(as::isws(c), 1) {
     return 1
   }
   if op_CmpLt(c, 194) {
     return 0
   }
-  let p1_x = op_Add(p0, 1)
-  if op_CmpLt(p1_x, p1) {
+  let p1_x = op_Add(p, 1)
+  if op_CmpLt(p1_x, e) {
     b1 = as::src(p1_x)
   }
-  let p2 = op_Add(p0, 2)
-  if op_CmpLt(p2, p1) {
+  let p2 = op_Add(p, 2)
+  if op_CmpLt(p2, e) {
     b2 = as::src(p2)
   }
   if op_CmpEq(c, 194) {
@@ -1990,127 +2097,147 @@ fn as::wsl(p0: i64, p1: i64) -> i64 @hdr {
   }
   return 0
 }
-fn as::wsb(p0: i64, p1: i64) -> i64 @hdr {
-  if op_CmpEq(as::isws(as::src(op_Sub(p1, 1))), 1) {
+
+# wsb(s, e): byte length of the char::is_whitespace character that ends at e (s < e), 0 when none
+fn as::wsb(s: i64, e: i64) -> i64 @hdr {
+  if op_CmpEq(as::isws(as::src(op_Sub(e, 1))), 1) {
     return 1
   }
-  let e2 = op_Sub(p1, 2)
-  if op_MaskNot(op_CmpLt(e2, p0)) {
-    if op_CmpEq(as::wsl(e2, p1), 2) {
+  let e2 = op_Sub(e, 2)
+  if op_MaskNot(op_CmpLt(e2, s)) {
+    if op_CmpEq(as::wsl(e2, e), 2) {
       return 2
     }
   }
-  let e3 = op_Sub(p1, 3)
-  if op_MaskNot(op_CmpLt(e3, p0)) {
-    if op_CmpEq(as::wsl(e3, p1), 3) {
+  let e3 = op_Sub(e, 3)
+  if op_MaskNot(op_CmpLt(e3, s)) {
+    if op_CmpEq(as::wsl(e3, e), 3) {
       return 3
     }
   }
   return 0
 }
-fn as::isalnum(p0: i64) -> i64 @hdr {
-  if op_CmpEq(p0, 95) {
+
+# isalnum(c): 1 for ASCII letters, digits and `_`
+fn as::isalnum(c: i64) -> i64 @hdr {
+  if op_CmpEq(c, 95) {
     return 1
   }
-  let d0 = op_CmpLt(47, p0)
-  if op_MaskAnd(d0, op_CmpLt(p0, 58)) {
+  let d0 = op_CmpLt(47, c)
+  if op_MaskAnd(d0, op_CmpLt(c, 58)) {
     return 1
   }
-  let a0 = op_CmpLt(64, p0)
-  if op_MaskAnd(a0, op_CmpLt(p0, 91)) {
+  let a0 = op_CmpLt(64, c)
+  if op_MaskAnd(a0, op_CmpLt(c, 91)) {
     return 1
   }
-  let b0 = op_CmpLt(96, p0)
-  if op_MaskAnd(b0, op_CmpLt(p0, 123)) {
-    return 1
-  }
-  return 0
-}
-fn as::isdigit(p0: i64) -> i64 @hdr {
-  let d0 = op_CmpLt(47, p0)
-  if op_MaskAnd(d0, op_CmpLt(p0, 58)) {
+  let b0 = op_CmpLt(96, c)
+  if op_MaskAnd(b0, op_CmpLt(c, 123)) {
     return 1
   }
   return 0
 }
-fn as::hexval(p0: i64) -> i64 @hdr {
-  if op_CmpEq(as::isdigit(p0), 1) {
-    return op_Sub(p0, 48)
+
+# isdigit(c)
+fn as::isdigit(c: i64) -> i64 @hdr {
+  let d0 = op_CmpLt(47, c)
+  if op_MaskAnd(d0, op_CmpLt(c, 58)) {
+    return 1
   }
-  let a0 = op_CmpLt(96, p0)
-  if op_MaskAnd(a0, op_CmpLt(p0, 103)) {
-    return op_Sub(p0, 87)
+  return 0
+}
+
+# hexval(c): value of hex digit `c`, or -1
+fn as::hexval(c: i64) -> i64 @hdr {
+  if op_CmpEq(as::isdigit(c), 1) {
+    return op_Sub(c, 48)
   }
-  let b0 = op_CmpLt(64, p0)
-  if op_MaskAnd(b0, op_CmpLt(p0, 71)) {
-    return op_Sub(p0, 55)
+  let a0 = op_CmpLt(96, c)
+  if op_MaskAnd(a0, op_CmpLt(c, 103)) {
+    return op_Sub(c, 87)
+  }
+  let b0 = op_CmpLt(64, c)
+  if op_MaskAnd(b0, op_CmpLt(c, 71)) {
+    return op_Sub(c, 55)
   }
   return -1
 }
-fn as::seq(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# seq(s, e, off, len): 1 when source bytes [s, e) equal constant data bytes [off, off+len)
+fn as::seq(s: i64, e: i64, off: i64, len: i64) -> i64 @hdr {
   var i @slot(4)
   i = 0
   i = 0
-  if op_MaskNot(op_CmpEq(op_Sub(p1, p0), p3)) {
+  if op_MaskNot(op_CmpEq(op_Sub(e, s), len)) {
     return 0
   }
   loop {
-    break if op_CmpEq(i, p3)
-    let a = as::src(op_Add(p0, i))
-    if op_MaskNot(op_CmpEq(a, as::cd(op_Add(p2, i)))) {
+    break if op_CmpEq(i, len)
+    let a = as::src(op_Add(s, i))
+    if op_MaskNot(op_CmpEq(a, as::cd(op_Add(off, i)))) {
       return 0
     }
     i = op_Add(i, 1)
   }
   return 1
 }
-fn as::find_ch(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
+
+# find_ch(s, e, c): first index of byte `c` in source [s, e), or -1
+fn as::find_ch(s: i64, e: i64, c: i64) -> i64 @hdr {
   var i @slot(3)
   i = 0
-  i = p0
+  i = s
   loop {
-    break if op_MaskNot(op_CmpLt(i, p1))
-    if op_CmpEq(as::src(i), p2) {
+    break if op_MaskNot(op_CmpLt(i, e))
+    if op_CmpEq(as::src(i), c) {
       return i
     }
     i = op_Add(i, 1)
   }
   return -1
 }
-fn as::stage(p0: i64, p1: i64) -> i64 @hdr {
+
+# ---------------------------------------------------------------- symbol table
+
+# stage(s, e): copy source [s, e) to the free end of the string pool; returns its offset
+fn as::stage(s: i64, e: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
   var k @slot(3)
   k = 0
   var d @slot(4)
   d = 0
-  k = r_2[G_STRL]
-  i = p0
+  k = r_globals[G_STRL]
+  i = s
   d = k
   loop {
-    break if op_MaskNot(op_CmpLt(i, p1))
+    break if op_MaskNot(op_CmpLt(i, e))
     as::str_set(d, as::src(i))
     i = op_Add(i, 1)
     d = op_Add(d, 1)
   }
   return k
 }
-fn as::stage_cd(p0: i64, p1: i64) -> i64 @hdr {
+
+# stage_cd(off, len): copy constant data bytes to the free end of the string pool
+fn as::stage_cd(off: i64, len: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
   var k @slot(3)
   k = 0
-  k = r_2[G_STRL]
+  k = r_globals[G_STRL]
   i = 0
   loop {
-    break if op_CmpEq(i, p1)
-    let c = as::cd(op_Add(p0, i))
+    break if op_CmpEq(i, len)
+    let c = as::cd(op_Add(off, i))
     as::str_set(op_Add(k, i), c)
     i = op_Add(i, 1)
   }
   return k
 }
-fn as::hkey(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
+
+# hkey(nsg, k, n): hash of the key with namespace+generation `nsg` and pool bytes [k, k+n)
+fn as::hkey(nsg: i64, k: i64, n: i64) -> i64 @hdr {
   var h @slot(3)
   h = 0
   var i @slot(4)
@@ -2118,42 +2245,44 @@ fn as::hkey(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
   h = "0xcbf29ce484222325"
   i = 0
   loop {
-    break if op_CmpEq(i, p2)
-    h = op_BitXor(h, as::str(op_Add(p1, i)))
+    break if op_CmpEq(i, n)
+    h = op_BitXor(h, as::str(op_Add(k, i)))
     h = op_Mul(h, "FNV_PRIME")
     i = op_Add(i, 1)
   }
-  return op_BitXor(h, op_Mul(p0, "0x9E3779B97F4A7C15"))
+  return op_BitXor(h, op_Mul(nsg, "0x9E3779B97F4A7C15"))
 }
-fn as::ht_find(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
+
+# ht_find(nsg, k, n): table slot of the key, or -1 (then G_V1 holds the empty slot to use)
+fn as::ht_find(nsg: i64, k: i64, n: i64) -> i64 @hdr {
   var h @slot(3)
   h = 0
   var slot @slot(4)
   slot = 0
   var j @slot(5)
   j = 0
-  h = as::hkey(p0, p1, p2)
-  r_2[G_HASH] = h
+  h = as::hkey(nsg, k, n)
+  r_globals[G_HASH] = h
   slot = op_BitAnd(op_BitXor(h, op_ShrU(h, 29)), "HT_MASK")
-  let want = op_BitOr(p2, op_Shl(p0, 16))
+  let want = op_BitOr(n, op_Shl(nsg, 16))
   loop {
     let base = op_Shl(slot, 2)
-    let w0 = r_7[base]
+    let w0 = r_symtab[base]
     if op_CmpEq(w0, 0) {
-      r_2[G_V1] = slot
+      r_globals[G_V1] = slot
       st_Return(-1)
     }
-    let w3 = r_7[op_Add(base, 3)]
-    let w1 = r_7[op_Add(base, 1)]
+    let w3 = r_symtab[op_Add(base, 3)]
+    let w1 = r_symtab[op_Add(base, 1)]
     let hs = op_CmpEq(w3, h)
     if op_MaskAnd(hs, op_CmpEq(w1, want)) {
       j = 0
       loop {
-        if op_CmpEq(j, p2) {
+        if op_CmpEq(j, n) {
           return slot
         }
         let ca = as::str(op_Add(op_Sub(w0, 1), j))
-        break if op_MaskNot(op_CmpEq(ca, as::str(op_Add(p1, j))))
+        break if op_MaskNot(op_CmpEq(ca, as::str(op_Add(k, j))))
         j = op_Add(j, 1)
       }
     }
@@ -2161,84 +2290,104 @@ fn as::ht_find(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
   }
   return -1
 }
-fn as::ht_get(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  let f = as::ht_find(p0, p1, p2)
+
+# ht_get(nsg, k, n): value of the key; sets G_OK to 1 when found, else 0
+fn as::ht_get(nsg: i64, k: i64, n: i64) -> i64 @hdr {
+  let f = as::ht_find(nsg, k, n)
   if op_CmpLt(f, 0) {
-    r_2[G_OK] = 0
+    r_globals[G_OK] = 0
     return 0
   }
-  r_2[G_OK] = 1
-  return r_7[op_Add(op_Shl(f, 2), 2)]
+  r_globals[G_OK] = 1
+  return r_symtab[op_Add(op_Shl(f, 2), 2)]
 }
-fn as::ht_put(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# ht_put(nsg, k, n, v): define or overwrite the key; keys staged at the pool end are kept
+fn as::ht_put(nsg: i64, k: i64, n: i64, v: i64) -> i64 @hdr {
   var slot @slot(4)
   slot = 0
-  if op_CmpLt(65535, p2) {
+  if op_CmpLt(65535, n) {
     as::fail("K_E_LONGNAME.off", "K_E_LONGNAME.len")
   }
-  let f = as::ht_find(p0, p1, p2)
+  let f = as::ht_find(nsg, k, n)
   if op_CmpLt(-1, f) {
-    r_7[op_Add(op_Shl(f, 2), 2)] = p3
+    r_symtab[op_Add(op_Shl(f, 2), 2)] = v
     return 0
   }
-  let cnt = r_2[G_HTN]
+  let cnt = r_globals[G_HTN]
   if op_CmpLt("HT_MAX", cnt) {
     as::fail("K_E_FULL.off", "K_E_FULL.len")
   }
-  r_2[G_HTN] = op_Add(cnt, 1)
-  let sl = r_2[G_STRL]
-  if op_CmpEq(p1, sl) {
-    r_2[G_STRL] = op_Add(sl, p2)
+  r_globals[G_HTN] = op_Add(cnt, 1)
+  let sl = r_globals[G_STRL]
+  if op_CmpEq(k, sl) {
+    r_globals[G_STRL] = op_Add(sl, n)
   }
-  slot = r_2[G_V1]
+  slot = r_globals[G_V1]
   let b = op_Shl(slot, 2)
-  r_7[b] = op_Add(p1, 1)
+  r_symtab[b] = op_Add(k, 1)
   let i1 = op_Add(b, 1)
-  r_7[i1] = op_BitOr(p2, op_Shl(p0, 16))
-  r_7[op_Add(b, 2)] = p3
+  r_symtab[i1] = op_BitOr(n, op_Shl(nsg, 16))
+  r_symtab[op_Add(b, 2)] = v
   let i3 = op_Add(b, 3)
-  r_7[i3] = r_2[G_HASH]
+  r_symtab[i3] = r_globals[G_HASH]
   return 0
 }
-fn as::nsg(p0: i64, p1: i64) -> i64 @hdr {
-  if op_CmpEq(p1, 0) {
-    return p0
+
+# nsg(ns, scoped): namespace key; scoped names carry the current generation
+fn as::nsg(ns: i64, scoped: i64) -> i64 @hdr {
+  if op_CmpEq(scoped, 0) {
+    return ns
   }
-  return op_Add(p0, op_Shl(r_2[G_GEN], 8))
+  return op_Add(ns, op_Shl(r_globals[G_GEN], 8))
 }
-fn as::get(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  let k = as::stage(p1, p2)
-  return as::ht_get(p0, k, op_Sub(p2, p1))
+
+# get(ns, s, e): value of source name [s, e) in namespace `ns`; G_OK says whether it exists
+fn as::get(ns: i64, s: i64, e: i64) -> i64 @hdr {
+  let k = as::stage(s, e)
+  return as::ht_get(ns, k, op_Sub(e, s))
 }
-fn as::getg(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  let g = as::nsg(p0, 1)
-  let k = as::stage(p1, p2)
-  return as::ht_get(g, k, op_Sub(p2, p1))
+
+# getg(ns, s, e): like get, in the current function scope
+fn as::getg(ns: i64, s: i64, e: i64) -> i64 @hdr {
+  let g = as::nsg(ns, 1)
+  let k = as::stage(s, e)
+  return as::ht_get(g, k, op_Sub(e, s))
 }
-fn as::put(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
-  let k = as::stage(p1, p2)
-  as::ht_put(p0, k, op_Sub(p2, p1), p3)
+
+# put(ns, s, e, v): define source name [s, e)
+fn as::put(ns: i64, s: i64, e: i64, v: i64) -> i64 @hdr {
+  let k = as::stage(s, e)
+  as::ht_put(ns, k, op_Sub(e, s), v)
   return 0
 }
-fn as::putg(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
-  let g = as::nsg(p0, 1)
-  let k = as::stage(p1, p2)
-  as::ht_put(g, k, op_Sub(p2, p1), p3)
+
+# putg(ns, s, e, v): define source name [s, e) in the current function scope
+fn as::putg(ns: i64, s: i64, e: i64, v: i64) -> i64 @hdr {
+  let g = as::nsg(ns, 1)
+  let k = as::stage(s, e)
+  as::ht_put(g, k, op_Sub(e, s), v)
   return 0
 }
-fn as::has(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  as::get(p0, p1, p2)
-  return r_2[G_OK]
+
+# has(ns, s, e): 1 when the name exists in namespace `ns`
+fn as::has(ns: i64, s: i64, e: i64) -> i64 @hdr {
+  as::get(ns, s, e)
+  return r_globals[G_OK]
 }
-fn as::mdecs(p0: i64) -> i64 @hdr {
-  if op_CmpLt(p0, 0) {
+
+# mdecs(v): append signed decimal `v`
+fn as::mdecs(v: i64) -> i64 @hdr {
+  if op_CmpLt(v, 0) {
     as::mputc(45)
-    as::mdec(op_Sub(0, p0))
+    as::mdec(op_Sub(0, v))
     return 0
   }
-  as::mdec(p0)
+  as::mdec(v)
   return 0
 }
+
+# mop(op): append the name of opcode `op` (its K_WORDS entry) to the message
 asm {
 Func as::mop  # (1)
 local %p = 1
@@ -2270,6 +2419,8 @@ Br 0
 End
 End
 End 0
+
+# load_words(): enter the keyword tables of K_WORDS (namespace, value lo, value hi, length, name)
 Func as::load_words  # (0)
 local %p = 0
 %p = 0
@@ -2297,6 +2448,10 @@ End
 End
 End 0
 }
+# ---------------------------------------------------------------- lines and tokens
+
+# next_line(): find the next source line; sets G_LS / G_LE to its trimmed text without
+# comment and bumps G_LINE. Returns 0 at end of input.
 fn as::next_line() -> i64 @hdr {
   var p @slot(0)
   p = 0
@@ -2312,12 +2467,12 @@ fn as::next_line() -> i64 @hdr {
   esc = 0
   var i @slot(6)
   i = 0
-  p = r_2[G_POS]
-  n = r_2[G_SRCLEN]
+  p = r_globals[G_POS]
+  n = r_globals[G_SRCLEN]
   if op_MaskNot(op_CmpLt(p, n)) {
     return 0
   }
-  r_2[G_LINE] = op_Add(r_2[G_LINE], 1)
+  r_globals[G_LINE] = op_Add(r_globals[G_LINE], 1)
   e = p
   loop {
     break if op_CmpEq(e, n)
@@ -2325,16 +2480,18 @@ fn as::next_line() -> i64 @hdr {
     e = op_Add(e, 1)
   }
   if op_CmpLt(e, n) {
-    r_2[G_POS] = op_Add(e, 1)
+    r_globals[G_POS] = op_Add(e, 1)
   } else {
-    r_2[G_POS] = n
+    r_globals[G_POS] = n
   }
+  # a trailing carriage return belongs to the line break
   if op_CmpLt(p, e) {
     let lastp = op_Sub(e, 1)
     if op_CmpEq(as::src(lastp), 13) {
       e = lastp
     }
   }
+  # cut a `#` comment that is outside a double-quoted string
   q = 0
   esc = 0
   i = p
@@ -2365,6 +2522,7 @@ fn as::next_line() -> i64 @hdr {
     }
     i = op_Add(i, 1)
   }
+  # trim
   s = p
   loop {
     break if op_CmpEq(s, e)
@@ -2378,11 +2536,14 @@ fn as::next_line() -> i64 @hdr {
     break if op_CmpEq(w2, 0)
     e = op_Sub(e, w2)
   }
-  r_2[G_LS] = s
-  r_2[G_LE] = e
+  r_globals[G_LS] = s
+  r_globals[G_LE] = e
   return 1
 }
-fn as::tokenize(p0: i64, p1: i64) -> i64 @hdr {
+
+# tokenize(s, e): split source [s, e) at char::is_whitespace characters (split_whitespace) into the
+# token table; returns the count
+fn as::tokenize(s: i64, e: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
   var n @slot(3)
@@ -2391,25 +2552,25 @@ fn as::tokenize(p0: i64, p1: i64) -> i64 @hdr {
   t = 0
   var q @slot(5)
   q = 0
-  i = p0
+  i = s
   n = 0
   loop {
     loop {
-      break if op_MaskNot(op_CmpLt(i, p1))
-      let w1 = as::wsl(i, p1)
+      break if op_MaskNot(op_CmpLt(i, e))
+      let w1 = as::wsl(i, e)
       break if op_CmpEq(w1, 0)
       i = op_Add(i, w1)
     }
-    break if op_MaskNot(op_CmpLt(i, p1))
+    break if op_MaskNot(op_CmpLt(i, e))
     t = i
     q = 0
     loop {
-      break if op_MaskNot(op_CmpLt(i, p1))
+      break if op_MaskNot(op_CmpLt(i, e))
       let qt = op_CmpEq(as::src(i), 34)
-      if op_MaskAnd(qt, op_CmpEq(r_2[G_TOKQ], 1)) {
+      if op_MaskAnd(qt, op_CmpEq(r_globals[G_TOKQ], 1)) {
         q = op_BitXor(q, 1)
       }
-      let ws3 = op_CmpLt(0, as::wsl(i, p1))
+      let ws3 = op_CmpLt(0, as::wsl(i, e))
       break if op_MaskAnd(ws3, op_CmpEq(q, 0))
       i = op_Add(i, 1)
     }
@@ -2421,55 +2582,70 @@ fn as::tokenize(p0: i64, p1: i64) -> i64 @hdr {
     if op_CmpLt(len, op_Add(slot, 2)) {
       un_RegionGrow(8, 1024)
     }
-    r_8[slot] = t
-    r_8[op_Add(slot, 1)] = i
+    r_toks[slot] = t
+    r_toks[op_Add(slot, 1)] = i
     n = op_Add(n, 1)
   }
-  r_2[G_NT] = n
+  r_globals[G_NT] = n
   return n
 }
+
+# tokq(): split the current line again, keeping a double-quoted string inside one token (as the
+# ffi and c_export directives do); returns the token count
 fn as::tokq() -> i64 @hdr {
-  r_2[G_TOKQ] = 1
-  let ls = r_2[G_LS]
-  let n = as::tokenize(ls, r_2[G_LE])
-  r_2[G_TOKQ] = 0
+  r_globals[G_TOKQ] = 1
+  let ls = r_globals[G_LS]
+  let n = as::tokenize(ls, r_globals[G_LE])
+  r_globals[G_TOKQ] = 0
   return n
 }
-fn as::ts(p0: i64) -> i64 @hdr {
-  return r_8[op_Shl(p0, 1)]
+
+# ts(t), te(t): start and end of token `t`
+fn as::ts(t: i64) -> i64 @hdr {
+  return r_toks[op_Shl(t, 1)]
 }
+
 fn as::te(p0: i64) -> i64 @hdr {
-  return r_8[op_Add(op_Shl(p0, 1), 1)]
+  return r_toks[op_Add(op_Shl(p0, 1), 1)]
 }
-fn as::skipws(p0: i64, p1: i64) -> i64 @hdr {
+
+# skipws(p, e): first index at or after `p` that does not start a char::is_whitespace character
+fn as::skipws(p0: i64, e: i64) -> i64 @hdr {
   var p @slot(2)
   p = 0
   p = p0
   loop {
-    break if op_MaskNot(op_CmpLt(p, p1))
-    let w = as::wsl(p, p1)
+    break if op_MaskNot(op_CmpLt(p, e))
+    let w = as::wsl(p, e)
     break if op_CmpEq(w, 0)
     p = op_Add(p, w)
   }
   return p
 }
-fn as::skipaws(p0: i64, p1: i64) -> i64 @hdr {
+
+# skipaws(p, e): first index at or after `p` that is not u8::is_ascii_whitespace
+fn as::skipaws(p0: i64, e: i64) -> i64 @hdr {
   var p @slot(2)
   p = 0
   p = p0
   loop {
-    break if op_MaskNot(op_CmpLt(p, p1))
+    break if op_MaskNot(op_CmpLt(p, e))
     break if op_CmpEq(as::isaws(as::src(p)), 0)
     p = op_Add(p, 1)
   }
   return p
 }
+
+# ---------------------------------------------------------------- numbers
+
+# pdig(s, e, base): unsigned digits in base 10 or 16 (an optional leading `+`); G_OK = 1 when
+# the text is a valid number that fits in 64 bits
 fn as::pdig(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
   var p @slot(3)
   p = 0
   var v @slot(4)
   v = 0
-  r_2[G_OK] = 0
+  r_globals[G_OK] = 0
   p = p0
   v = 0
   if op_CmpEq(p0, p1) {
@@ -2499,6 +2675,7 @@ fn as::pdig(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
         return 0
       }
       let dv = op_Sub(c, 48)
+      # v * 10 + d must stay below 2^64
       if op_CmpLtU(1844674407370955161, v) {
         return 0
       }
@@ -2510,20 +2687,24 @@ fn as::pdig(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
     }
     p = op_Add(p, 1)
   }
-  r_2[G_OK] = 1
+  r_globals[G_OK] = 1
   return v
 }
-fn as::pu64(p0: i64, p1: i64) -> i64 @hdr {
-  return as::pdig(p0, p1, 10)
+
+# pu64(s, e): Rust `str::parse::<u64>`
+fn as::pu64(s: i64, e: i64) -> i64 @hdr {
+  return as::pdig(s, e, 10)
 }
-fn as::phex_pfx(p0: i64, p1: i64) -> i64 @hdr {
-  if op_CmpLt(op_Sub(p1, p0), 2) {
+
+# phex_pfx(s, e): 1 when [s, e) starts with `0x` or `0X`
+fn as::phex_pfx(s: i64, e: i64) -> i64 @hdr {
+  if op_CmpLt(op_Sub(e, s), 2) {
     return 0
   }
-  if op_MaskNot(op_CmpEq(as::src(p0), 48)) {
+  if op_MaskNot(op_CmpEq(as::src(s), 48)) {
     return 0
   }
-  let p1_x = op_Add(p0, 1)
+  let p1_x = op_Add(s, 1)
   let c1 = as::src(p1_x)
   let x = op_CmpEq(c1, 120)
   if op_MaskOr(x, op_CmpEq(c1, 88)) {
@@ -2531,62 +2712,70 @@ fn as::phex_pfx(p0: i64, p1: i64) -> i64 @hdr {
   }
   return 0
 }
-fn as::pu64auto(p0: i64, p1: i64) -> i64 @hdr {
-  if op_CmpEq(as::phex_pfx(p0, p1), 1) {
-    return as::pdig(op_Add(p0, 2), p1, 16)
+
+# pu64auto(s, e): `0x` hex or decimal u64
+fn as::pu64auto(s: i64, e: i64) -> i64 @hdr {
+  if op_CmpEq(as::phex_pfx(s, e), 1) {
+    return as::pdig(op_Add(s, 2), e, 16)
   }
-  return as::pdig(p0, p1, 10)
+  return as::pdig(s, e, 10)
 }
-fn as::pu32(p0: i64, p1: i64) -> i64 @hdr {
-  let v = as::pdig(p0, p1, 10)
+
+# pu32(s, e) / pu16(s, e) / pu8(s, e): Rust `str::parse` into a narrower unsigned type
+fn as::pu32(s: i64, e: i64) -> i64 @hdr {
+  let v = as::pdig(s, e, 10)
   if op_CmpLtU("U32MAX", v) {
-    r_2[G_OK] = 0
+    r_globals[G_OK] = 0
   }
   return v
 }
+
 fn as::pu16(p0: i64, p1: i64) -> i64 @hdr {
   let v = as::pdig(p0, p1, 10)
   if op_CmpLtU(65535, v) {
-    r_2[G_OK] = 0
+    r_globals[G_OK] = 0
   }
   return v
 }
+
 fn as::pu8(p0: i64, p1: i64) -> i64 @hdr {
   let v = as::pdig(p0, p1, 10)
   if op_CmpLtU(255, v) {
-    r_2[G_OK] = 0
+    r_globals[G_OK] = 0
   }
   return v
 }
-fn as::pi64(p0: i64, p1: i64) -> i64 @hdr {
+
+# pi64(s, e): Rust `str::parse::<i64>` (optional sign, decimal digits)
+fn as::pi64(s: i64, e: i64) -> i64 @hdr {
   var neg @slot(2)
   neg = 0
   var p @slot(3)
   p = 0
   neg = 0
-  p = p0
-  if op_CmpEq(p0, p1) {
-    r_2[G_OK] = 0
+  p = s
+  if op_CmpEq(s, e) {
+    r_globals[G_OK] = 0
     return 0
   }
-  let c0 = as::src(p0)
+  let c0 = as::src(s)
   if op_CmpEq(c0, 45) {
     neg = 1
-    p = op_Add(p0, 1)
+    p = op_Add(s, 1)
   }
   if op_CmpEq(c0, 43) {
-    p = op_Add(p0, 1)
+    p = op_Add(s, 1)
   }
-  if op_CmpEq(p, p1) {
-    r_2[G_OK] = 0
+  if op_CmpEq(p, e) {
+    r_globals[G_OK] = 0
     return 0
   }
   if op_CmpEq(as::src(p), 43) {
-    r_2[G_OK] = 0
+    r_globals[G_OK] = 0
     return 0
   }
-  let m = as::pdig(p, p1, 10)
-  if op_CmpEq(r_2[G_OK], 0) {
+  let m = as::pdig(p, e, 10)
+  if op_CmpEq(r_globals[G_OK], 0) {
     return 0
   }
   if op_CmpEq(neg, 1) {
@@ -2594,86 +2783,99 @@ fn as::pi64(p0: i64, p1: i64) -> i64 @hdr {
       return m
     }
     if op_CmpLt(m, 0) {
-      r_2[G_OK] = 0
+      r_globals[G_OK] = 0
       return 0
     }
     return op_Sub(0, m)
   }
   if op_CmpLt(m, 0) {
-    r_2[G_OK] = 0
+    r_globals[G_OK] = 0
     return 0
   }
   return m
 }
-fn as::pi64auto(p0: i64, p1: i64) -> i64 @hdr {
-  if op_CmpEq(p0, p1) {
-    r_2[G_OK] = 0
+
+# pi64auto(s, e): `-0x` / `0x` hex bit patterns, else a decimal i64
+fn as::pi64auto(s: i64, e: i64) -> i64 @hdr {
+  if op_CmpEq(s, e) {
+    r_globals[G_OK] = 0
     return 0
   }
-  let n = op_Sub(p1, p0)
-  let minus = op_CmpEq(as::src(p0), 45)
+  let n = op_Sub(e, s)
+  let minus = op_CmpEq(as::src(s), 45)
   if op_MaskAnd(minus, op_CmpLt(0, n)) {
-    if op_CmpEq(as::phex_pfx(op_Add(p0, 1), p1), 1) {
-      let mag = as::pdig(op_Add(p0, 3), p1, 16)
-      if op_CmpEq(r_2[G_OK], 0) {
+    if op_CmpEq(as::phex_pfx(op_Add(s, 1), e), 1) {
+      let mag = as::pdig(op_Add(s, 3), e, 16)
+      if op_CmpEq(r_globals[G_OK], 0) {
         return 0
       }
       if op_CmpEq(mag, "0x8000000000000000") {
         return mag
       }
       if op_CmpLt(mag, 0) {
-        r_2[G_OK] = 0
+        r_globals[G_OK] = 0
         return 0
       }
       return op_Sub(0, mag)
     }
   }
-  if op_CmpEq(as::phex_pfx(p0, p1), 1) {
-    return as::pdig(op_Add(p0, 2), p1, 16)
+  if op_CmpEq(as::phex_pfx(s, e), 1) {
+    return as::pdig(op_Add(s, 2), e, 16)
   }
-  return as::pi64(p0, p1)
+  return as::pi64(s, e)
 }
-fn as::cx(p0: i64, p1: i64) -> i64 @hdr {
-  r_2[G_CXPOS] = p0
-  r_2[G_CXEND] = p1
-  r_2[G_CXERR] = 0
+
+# ---------------------------------------------------------------- constant expressions
+
+# cx(s, e): evaluate the constant expression [s, e) (+ - * unary minus, parentheses,
+# literals, const symbols); G_OK = 1 on success
+fn as::cx(s: i64, e: i64) -> i64 @hdr {
+  r_globals[G_CXPOS] = s
+  r_globals[G_CXEND] = e
+  r_globals[G_CXERR] = 0
   let v = as::cx_expr(0)
   as::cx_ws()
-  let err = r_2[G_CXERR]
-  let tail = op_CmpLt(r_2[G_CXPOS], p1)
+  let err = r_globals[G_CXERR]
+  let tail = op_CmpLt(r_globals[G_CXPOS], e)
   if op_MaskOr(tail, op_CmpLt(0, err)) {
-    r_2[G_OK] = 0
+    r_globals[G_OK] = 0
     return 0
   }
-  r_2[G_OK] = 1
+  r_globals[G_OK] = 1
   return v
 }
-fn as::cx_err(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  if op_CmpEq(r_2[G_CXERR], 0) {
-    r_2[G_CXERR] = p0
-    r_2[G_CXEA] = p1
-    r_2[G_CXEB] = p2
-    r_2[G_CXEP] = r_2[G_CXPOS]
+
+# cx_err(code, a, b): mark the expression as invalid; the first error found is kept, with its
+# code (the message of rl::cx_fail) and the source text [a, b) it names
+fn as::cx_err(code: i64, a: i64, b: i64) -> i64 @hdr {
+  if op_CmpEq(r_globals[G_CXERR], 0) {
+    r_globals[G_CXERR] = code
+    r_globals[G_CXEA] = a
+    r_globals[G_CXEB] = b
+    r_globals[G_CXEP] = r_globals[G_CXPOS]
   }
   return 0
 }
-fn as::cx_fail(p0: i64, p1: i64) -> i64 @hdr {
+
+# cx_fail(s, e): print the error of the last as::cx call on [s, e) and exit; the texts are
+# the ConstExprParser messages of the Rust assembler
+fn as::cx_fail(s: i64, e: i64) -> i64 @hdr {
   var k @slot(2)
   k = 0
   var a @slot(3)
   a = 0
   var b @slot(4)
   b = 0
-  k = r_2[G_CXERR]
-  a = r_2[G_CXEA]
-  b = r_2[G_CXEB]
+  k = r_globals[G_CXERR]
+  a = r_globals[G_CXEA]
+  b = r_globals[G_CXEB]
   as::mbeg()
   if op_CmpEq(k, 0) {
-    let p = r_2[G_CXPOS]
+    let p = r_globals[G_CXPOS]
     as::mstr("K_L2.off", "K_L2.len")
-    as::msrc(p, p1)
+    as::msrc(p, e)
     as::mstr("K_L3.off", "K_L3.len")
-    as::msrc(p0, p1)
+    as::msrc(s, e)
     as::mputc(39)
     as::mend()
   }
@@ -2684,8 +2886,8 @@ fn as::cx_fail(p0: i64, p1: i64) -> i64 @hdr {
     as::mend()
   }
   if op_CmpEq(k, 11) {
-    let ep = r_2[G_CXEP]
-    if op_CmpLt(ep, r_2[G_CXEND]) {
+    let ep = r_globals[G_CXEP]
+    if op_CmpLt(ep, r_globals[G_CXEND]) {
       as::mstr("K_L5.off", "K_L5.len")
       as::mlat1(as::src(ep))
       as::mstr("K_L6.off", "K_L6.len")
@@ -2748,25 +2950,33 @@ fn as::cx_fail(p0: i64, p1: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# cx_ws(): skip ASCII whitespace (the const expression parser's skip_ws)
 fn as::cx_ws() -> i64 @hdr {
-  let p = r_2[G_CXPOS]
-  r_2[G_CXPOS] = as::skipaws(p, r_2[G_CXEND])
+  let p = r_globals[G_CXPOS]
+  r_globals[G_CXPOS] = as::skipaws(p, r_globals[G_CXEND])
   return 0
 }
+
+# cx_peek(): current byte, or -1 at the end
 fn as::cx_peek() -> i64 @hdr {
-  let p = r_2[G_CXPOS]
-  if op_CmpLt(p, r_2[G_CXEND]) {
+  let p = r_globals[G_CXPOS]
+  if op_CmpLt(p, r_globals[G_CXEND]) {
     return as::src(p)
   }
   return -1
 }
+
 fn as::cx_adv() -> i64 @hdr {
-  r_2[G_CXPOS] = op_Add(r_2[G_CXPOS], 1)
+  r_globals[G_CXPOS] = op_Add(r_globals[G_CXPOS], 1)
   return 0
 }
+
+# cx_failed(): 1 when an error was already found
 fn as::cx_failed() -> i64 @hdr {
-  return op_Cast("i64x1", op_CmpLt(0, r_2[G_CXERR]))
+  return op_Cast("i64x1", op_CmpLt(0, r_globals[G_CXERR]))
 }
+
 fn as::cx_expr(p0: i64) -> i64 @hdr {
   var lhs @slot(1)
   lhs = 0
@@ -2808,6 +3018,7 @@ fn as::cx_expr(p0: i64) -> i64 @hdr {
   }
   return lhs
 }
+
 fn as::cx_term(p0: i64) -> i64 @hdr {
   var lhs @slot(1)
   lhs = 0
@@ -2833,25 +3044,28 @@ fn as::cx_term(p0: i64) -> i64 @hdr {
   }
   return lhs
 }
-fn as::mul_chk(p0: i64, p1: i64) -> i64 @hdr {
-  let az = op_CmpEq(p0, 0)
-  if op_MaskOr(az, op_CmpEq(p1, 0)) {
+
+# mul_chk(a, b): a * b, flagging i64 overflow as an expression error
+fn as::mul_chk(a: i64, b: i64) -> i64 @hdr {
+  let az = op_CmpEq(a, 0)
+  if op_MaskOr(az, op_CmpEq(b, 0)) {
     return 0
   }
-  let am = op_CmpEq(p0, -1)
-  let o1 = op_MaskAnd(am, op_CmpEq(p1, "0x8000000000000000"))
-  let bm = op_CmpEq(p1, -1)
-  if op_MaskOr(o1, op_MaskAnd(bm, op_CmpEq(p0, "0x8000000000000000"))) {
+  let am = op_CmpEq(a, -1)
+  let o1 = op_MaskAnd(am, op_CmpEq(b, "0x8000000000000000"))
+  let bm = op_CmpEq(b, -1)
+  if op_MaskOr(o1, op_MaskAnd(bm, op_CmpEq(a, "0x8000000000000000"))) {
     as::cx_err(4, 0, 0)
     return 0
   }
-  let r = op_Mul(p0, p1)
-  if op_MaskNot(op_CmpEq(op_Div(r, p0), p1)) {
+  let r = op_Mul(a, b)
+  if op_MaskNot(op_CmpEq(op_Div(r, a), b)) {
     as::cx_err(4, 0, 0)
     return 0
   }
   return r
 }
+
 fn as::cx_unary(p0: i64) -> i64 @hdr {
   if op_CmpLt(64, p0) {
     as::cx_err(1, 0, 0)
@@ -2883,6 +3097,7 @@ fn as::cx_unary(p0: i64) -> i64 @hdr {
   }
   return as::cx_primary(p0)
 }
+
 fn as::cx_primary(p0: i64) -> i64 @hdr {
   var s @slot(1)
   s = 0
@@ -2913,20 +3128,20 @@ fn as::cx_primary(p0: i64) -> i64 @hdr {
   }
   let isal = op_CmpEq(as::isalnum(c), 1)
   if op_MaskAnd(isal, op_MaskNot(isd)) {
-    s = r_2[G_CXPOS]
+    s = r_globals[G_CXPOS]
     as::cx_ident()
     if op_CmpEq(as::cx_peek(), 46) {
       as::cx_adv()
-      let fs = r_2[G_CXPOS]
+      let fs = r_globals[G_CXPOS]
       as::cx_ident()
-      if op_CmpEq(fs, r_2[G_CXPOS]) {
+      if op_CmpEq(fs, r_globals[G_CXPOS]) {
         as::cx_err(9, 0, 0)
         return 0
       }
     }
-    let e = r_2[G_CXPOS]
+    let e = r_globals[G_CXPOS]
     let val = as::get("NS_CONST", s, e)
-    if op_CmpEq(r_2[G_OK], 0) {
+    if op_CmpEq(r_globals[G_OK], 0) {
       as::cx_err(10, s, e)
       return 0
     }
@@ -2935,6 +3150,8 @@ fn as::cx_primary(p0: i64) -> i64 @hdr {
   as::cx_err(11, 0, 0)
   return 0
 }
+
+# cx_ident(): skip identifier bytes
 fn as::cx_ident() -> i64 @hdr {
   loop {
     break if op_CmpEq(as::isalnum(as::cx_peek()), 0)
@@ -2942,6 +3159,8 @@ fn as::cx_ident() -> i64 @hdr {
   }
   return 0
 }
+
+# cx_ulit(): unsigned literal (decimal or 0x hex) at the cursor
 fn as::cx_ulit() -> i64 @hdr {
   var s @slot(0)
   s = 0
@@ -2949,8 +3168,8 @@ fn as::cx_ulit() -> i64 @hdr {
   p = 0
   var e @slot(2)
   e = 0
-  s = r_2[G_CXPOS]
-  e = r_2[G_CXEND]
+  s = r_globals[G_CXPOS]
+  e = r_globals[G_CXEND]
   p = s
   let z = op_CmpEq(as::src(s), 48)
   let p1 = op_Add(s, 1)
@@ -2965,13 +3184,13 @@ fn as::cx_ulit() -> i64 @hdr {
         break if op_CmpLt(as::hexval(as::src(p)), 0)
         p = op_Add(p, 1)
       }
-      r_2[G_CXPOS] = p
+      r_globals[G_CXPOS] = p
       if op_CmpEq(p, hs) {
         as::cx_err(13, 0, 0)
         return 0
       }
       let hval = as::pdig(hs, p, 16)
-      if op_CmpEq(r_2[G_OK], 0) {
+      if op_CmpEq(r_globals[G_OK], 0) {
         as::cx_err(14, hs, p)
         return 0
       }
@@ -2983,21 +3202,27 @@ fn as::cx_ulit() -> i64 @hdr {
     break if op_CmpEq(as::isdigit(as::src(p)), 0)
     p = op_Add(p, 1)
   }
-  r_2[G_CXPOS] = p
+  r_globals[G_CXPOS] = p
   let dval = as::pdig(s, p, 10)
-  if op_CmpEq(r_2[G_OK], 0) {
+  if op_CmpEq(r_globals[G_OK], 0) {
     as::cx_err(15, s, p)
     return 0
   }
   return dval
 }
+# ---------------------------------------------------------------- nodes
+
+# dsched(): the default schedule byte (fusion group << 4 | policy)
 fn as::dsched() -> i64 @hdr {
-  let fg = r_2[G_DFG]
-  let pol = r_2[G_DPOL]
+  let fg = r_globals[G_DFG]
+  let pol = r_globals[G_DPOL]
   return op_BitOr(op_Shl(op_BitAnd(fg, 15), 4), pol)
 }
-fn as::push_raw(p0: i64, p1: i64) -> i64 @hdr {
-  let n = r_2[G_NN]
+
+# push_raw(w0, w1): append a node (word 0 = op | lane<<8 | sched<<16 | proof<<24 | tok<<32,
+# word 1 = in_a | in_b<<32); returns its absolute index
+fn as::push_raw(w0: i64, w1: i64) -> i64 @hdr {
+  let n = r_globals[G_NN]
   if op_CmpLt(999999, n) {
     as::fail("K_E_NODES.off", "K_E_NODES.len")
   }
@@ -3006,96 +3231,119 @@ fn as::push_raw(p0: i64, p1: i64) -> i64 @hdr {
   if op_CmpLt(len, op_Add(i, 2)) {
     un_RegionGrow(3, 65536)
   }
-  r_3[i] = p0
-  r_3[op_Add(i, 1)] = p1
+  r_nodes[i] = w0
+  r_nodes[op_Add(i, 1)] = w1
   let n1 = op_Add(n, 1)
   if op_CmpLt(op_RegionLen(19), n1) {
     un_RegionGrow(19, 65536)
   }
-  r_19[n] = r_2[G_LINE]
-  r_2[G_NN] = n1
+  r_srcline[n] = r_globals[G_LINE]
+  r_globals[G_NN] = n1
   return n
 }
-fn as::rel(p0: i64) -> i64 @hdr {
-  let fs = r_2[G_FSTART]
+
+# rel(abs): node index relative to the open function, if any
+fn as::rel(abs: i64) -> i64 @hdr {
+  let fs = r_globals[G_FSTART]
   if op_CmpLt(0, fs) {
-    return op_Sub(p0, op_Sub(fs, 1))
+    return op_Sub(abs, op_Sub(fs, 1))
   }
-  return p0
+  return abs
 }
-fn as::synth(p0: i64, p1: i64) -> i64 @hdr {
-  return as::rel(as::push_raw(p0, p1))
+
+# synth(w0, w1): push an operand node made on the fly; returns its relative index
+fn as::synth(w0: i64, w1: i64) -> i64 @hdr {
+  return as::rel(as::push_raw(w0, w1))
 }
-fn as::synth_const(p0: i64) -> i64 @hdr {
-  return as::synth(op_BitOr(op_Shl(as::dsched(), 16), "0x2105"), p0)
+
+# synth_const(v): ConstI64 node
+fn as::synth_const(v: i64) -> i64 @hdr {
+  return as::synth(op_BitOr(op_Shl(as::dsched(), 16), "0x2105"), v)
 }
-fn as::exp_lane(p0: i64) -> i64 @hdr {
-  let l = r_2[op_Add("G_LANES", p0)]
+
+# exp_lane(slot): lane a LocalGet of `slot` gets (last LocalSet lane or parameter lane)
+fn as::exp_lane(slot: i64) -> i64 @hdr {
+  let l = r_globals[op_Add("G_LANES", slot)]
   if op_CmpEq(l, 0) {
     st_Return("0x21")
   }
   return l
 }
-fn as::synth_lget(p0: i64) -> i64 @hdr {
-  let l = as::exp_lane(p0)
+
+# synth_lget(slot): LocalGet node
+fn as::synth_lget(slot: i64) -> i64 @hdr {
+  let l = as::exp_lane(slot)
   let s16 = op_Shl(as::dsched(), 16)
-  return as::synth(op_BitOr(op_BitOr(s16, op_Shl(l, 8)), "OP_LOCALGET"), p0)
+  return as::synth(op_BitOr(op_BitOr(s16, op_Shl(l, 8)), "OP_LOCALGET"), slot)
 }
-fn as::lane_of(p0: i64) -> i64 @hdr {
+
+# lane_of(rel): lane of a node by index relative to the open function (i64x1 when unknown)
+fn as::lane_of(rel: i64) -> i64 @hdr {
   var abs @slot(1)
   abs = 0
-  abs = p0
-  let fs = r_2[G_FSTART]
+  abs = rel
+  let fs = r_globals[G_FSTART]
   if op_CmpLt(0, fs) {
-    abs = op_Add(p0, op_Sub(fs, 1))
+    abs = op_Add(rel, op_Sub(fs, 1))
   }
-  if op_MaskNot(op_CmpLtU(abs, r_2[G_NN])) {
+  if op_MaskNot(op_CmpLtU(abs, r_globals[G_NN])) {
     st_Return("0x21")
   }
-  return op_BitAnd(op_ShrU(r_3[op_Shl(abs, 1)], 8), 255)
+  return op_BitAnd(op_ShrU(r_nodes[op_Shl(abs, 1)], 8), 255)
 }
+
+# reset_lanes(): forget the lanes of all local slots
 fn as::reset_lanes() -> i64 @hdr {
   var i @slot(0)
   i = 0
   i = 0
   loop {
     break if op_CmpEq(i, 64)
-    r_2[op_Add("G_LANES", i)] = 0
+    r_globals[op_Add("G_LANES", i)] = 0
     i = op_Add(i, 1)
   }
   return 0
 }
-fn as::set_lane(p0: i64, p1: i64) -> i64 @hdr {
-  if op_CmpLtU(p0, 64) {
-    r_2[op_Add("G_LANES", p0)] = p1
+
+# set_lane(slot, lane): record a LocalSet lane
+fn as::set_lane(slot: i64, lane: i64) -> i64 @hdr {
+  if op_CmpLtU(slot, 64) {
+    r_globals[op_Add("G_LANES", slot)] = lane
   }
   return 0
 }
+
+# new_scope(): leave the function-scoped names behind
 fn as::new_scope() -> i64 @hdr {
-  r_2[G_GEN] = op_Add(r_2[G_GEN], 1)
+  r_globals[G_GEN] = op_Add(r_globals[G_GEN], 1)
   as::reset_lanes()
   return 0
 }
-fn as::def_label(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
-  if op_CmpLt(p0, 0) {
+
+# def_label(s, e, v, scoped): define node label [s, e) (s < 0: no label); duplicates fail
+fn as::def_label(s: i64, e: i64, v: i64, scoped: i64) -> i64 @hdr {
+  if op_CmpLt(s, 0) {
     return 0
   }
-  if op_CmpEq(p3, 1) {
-    as::getg("NS_FUNC", p0, p1)
-    if op_CmpEq(r_2[G_OK], 1) {
-      as::fsym("K_L20.off", "K_L20.len", p0, p1)
+  if op_CmpEq(scoped, 1) {
+    as::getg("NS_FUNC", s, e)
+    if op_CmpEq(r_globals[G_OK], 1) {
+      as::fsym("K_L20.off", "K_L20.len", s, e)
     }
-    as::putg("NS_FUNC", p0, p1, p2)
+    as::putg("NS_FUNC", s, e, v)
     return 0
   }
-  as::get("NS_GLOBAL", p0, p1)
-  if op_CmpEq(r_2[G_OK], 1) {
-    as::fsym("K_L20.off", "K_L20.len", p0, p1)
+  as::get("NS_GLOBAL", s, e)
+  if op_CmpEq(r_globals[G_OK], 1) {
+    as::fsym("K_L20.off", "K_L20.len", s, e)
   }
-  as::put("NS_GLOBAL", p0, p1, p2)
+  as::put("NS_GLOBAL", s, e, v)
   return 0
 }
-fn as::push_node(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# push_node(ls, le, w0, w1): push a parsed node with optional label [ls, le), tracking
+# function scope and control depth; returns the node's relative index
+fn as::push_node(p0: i64, le: i64, w0: i64, w1: i64) -> i64 @hdr {
   var idx @slot(4)
   idx = 0
   var op @slot(5)
@@ -3106,172 +3354,197 @@ fn as::push_node(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
   fs = 0
   var d @slot(8)
   d = 0
-  idx = r_2[G_NN]
-  op = op_BitAnd(p2, 255)
-  fs = r_2[G_FSTART]
-  d = r_2[G_DEPTH]
+  idx = r_globals[G_NN]
+  op = op_BitAnd(w0, 255)
+  fs = r_globals[G_FSTART]
+  d = r_globals[G_DEPTH]
   rel = idx
   if op_CmpEq(op, "OP_FUNC") {
     if op_CmpEq(d, 0) {
-      as::def_label(p0, p1, idx, 0)
+      as::def_label(p0, le, idx, 0)
       as::new_scope()
-      let fid = op_BitAnd(p3, "U32MAX")
+      let fid = op_BitAnd(w1, "U32MAX")
       if op_CmpLtU(fid, 65536) {
-        let sig = r_11[fid]
+        let sig = r_funsigs[fid]
         if op_CmpLt(0, sig) {
           as::param_lanes(sig)
         }
       }
-      r_2[G_FSTART] = op_Add(idx, 1)
-      r_2[G_DEPTH] = 1
+      r_globals[G_FSTART] = op_Add(idx, 1)
+      r_globals[G_DEPTH] = 1
     } else {
-      r_2[G_DEPTH] = op_Add(d, 1)
+      r_globals[G_DEPTH] = op_Add(d, 1)
       rel = op_Sub(idx, op_Sub(fs, 1))
-      as::def_label(p0, p1, rel, 1)
+      as::def_label(p0, le, rel, 1)
     }
   } else {
     if op_CmpLt(0, fs) {
       rel = op_Sub(idx, op_Sub(fs, 1))
-      as::def_label(p0, p1, rel, 1)
+      as::def_label(p0, le, rel, 1)
       if op_CmpEq(op, "OP_LOCALSET") {
-        let sa = op_BitAnd(p3, "U32MAX")
-        as::set_lane(sa, op_BitAnd(op_ShrU(p2, 8), 255))
+        let sa = op_BitAnd(w1, "U32MAX")
+        as::set_lane(sa, op_BitAnd(op_ShrU(w0, 8), 255))
       }
       let isb = op_CmpEq(op, "OP_BLOCK")
       let isl = op_CmpEq(op, "OP_LOOP")
       let isi = op_CmpEq(op, "OP_IF")
       if op_MaskOr(op_MaskOr(isb, isl), isi) {
-        r_2[G_DEPTH] = op_Add(d, 1)
+        r_globals[G_DEPTH] = op_Add(d, 1)
       }
       if op_CmpEq(op, "OP_END") {
         if op_CmpLt(0, d) {
           let d3 = op_Sub(d, 1)
-          r_2[G_DEPTH] = d3
+          r_globals[G_DEPTH] = d3
           if op_CmpEq(d3, 0) {
-            r_2[G_FSTART] = 0
+            r_globals[G_FSTART] = 0
             as::new_scope()
           }
         } else {
-          r_2[G_FSTART] = 0
+          r_globals[G_FSTART] = 0
           as::new_scope()
         }
       }
     } else {
-      as::def_label(p0, p1, idx, 0)
+      as::def_label(p0, le, idx, 0)
       if op_CmpEq(op, "OP_LOCALSET") {
-        let sa2 = op_BitAnd(p3, "U32MAX")
-        as::set_lane(sa2, op_BitAnd(op_ShrU(p2, 8), 255))
+        let sa2 = op_BitAnd(w1, "U32MAX")
+        as::set_lane(sa2, op_BitAnd(op_ShrU(w0, 8), 255))
       }
     }
   }
-  as::push_raw(p2, p3)
+  as::push_raw(w0, w1)
   return rel
 }
-fn as::param_lanes(p0: i64) -> i64 @hdr {
+
+# param_lanes(sig): give parameters their declared lanes (sig = 1 + arity | params << 8)
+fn as::param_lanes(sig: i64) -> i64 @hdr {
   var i @slot(1)
   i = 0
   var n @slot(2)
   n = 0
-  n = op_Sub(op_BitAnd(p0, 255), 1)
+  n = op_Sub(op_BitAnd(sig, 255), 1)
   i = 0
   loop {
     break if op_CmpEq(i, n)
-    as::set_lane(i, op_BitOr(op_Shl(op_BitAnd(op_ShrU(p0, op_Add(op_Mul(i, 4), 8)), 15), 4), 1))
+    as::set_lane(i, op_BitOr(op_Shl(op_BitAnd(op_ShrU(sig, op_Add(op_Mul(i, 4), 8)), 15), 4), 1))
     i = op_Add(i, 1)
   }
   return 0
 }
-fn as::op_set(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
-  let i0 = op_Add(op_Mul(p0, 3), "G_OPS")
-  r_2[i0] = p1
-  r_2[op_Add(i0, 1)] = p2
-  r_2[op_Add(i0, 2)] = p3
+
+# ---------------------------------------------------------------- operands
+
+# op_set(k, kind, s, e): fill operand slot `k`
+fn as::op_set(k: i64, kind: i64, s: i64, e: i64) -> i64 @hdr {
+  let i0 = op_Add(op_Mul(k, 3), "G_OPS")
+  r_globals[i0] = kind
+  r_globals[op_Add(i0, 1)] = s
+  r_globals[op_Add(i0, 2)] = e
   return 0
 }
+
 fn as::op_kind(p0: i64) -> i64 @hdr {
-  return r_2[op_Add(op_Mul(p0, 3), "G_OPS")]
+  return r_globals[op_Add(op_Mul(p0, 3), "G_OPS")]
 }
+
 fn as::op_s(p0: i64) -> i64 @hdr {
-  return r_2[op_Add(op_Add(op_Mul(p0, 3), "G_OPS"), 1)]
+  return r_globals[op_Add(op_Add(op_Mul(p0, 3), "G_OPS"), 1)]
 }
+
 fn as::op_e(p0: i64) -> i64 @hdr {
-  return r_2[op_Add(op_Add(op_Mul(p0, 3), "G_OPS"), 2)]
+  return r_globals[op_Add(op_Add(op_Mul(p0, 3), "G_OPS"), 2)]
 }
+
+# has_op(k): 1 when operand slot `k` is filled
 fn as::has_op(p0: i64) -> i64 @hdr {
   if op_CmpLt(0, as::op_kind(p0)) {
     return 1
   }
   return 0
 }
-fn as::op_is(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  if op_CmpEq(as::has_op(p0), 0) {
+
+# op_is(k, off, len): 1 when operand `k` is present and its text equals the constant bytes
+fn as::op_is(k: i64, off: i64, len: i64) -> i64 @hdr {
+  if op_CmpEq(as::has_op(k), 0) {
     return 0
   }
-  let s = as::op_s(p0)
-  return as::seq(s, as::op_e(p0), p1, p2)
+  let s = as::op_s(k)
+  return as::seq(s, as::op_e(k), off, len)
 }
-fn as::need_op(p0: i64) -> i64 @hdr {
-  if op_CmpEq(as::has_op(p0), 0) {
+
+# need_op(k): fail when operand `k` is missing
+fn as::need_op(k: i64) -> i64 @hdr {
+  if op_CmpEq(as::has_op(k), 0) {
     as::fail("K_E_MISSOP.off", "K_E_MISSOP.len")
   }
   return 0
 }
-fn as::sym_active(p0: i64, p1: i64) -> i64 @hdr {
-  if op_CmpLt(0, r_2[G_FSTART]) {
-    return as::getg("NS_FUNC", p0, p1)
+
+# sym_active(s, e): node label value in the active scope; G_OK says whether it exists
+fn as::sym_active(s: i64, e: i64) -> i64 @hdr {
+  if op_CmpLt(0, r_globals[G_FSTART]) {
+    return as::getg("NS_FUNC", s, e)
   }
-  return as::get("NS_GLOBAL", p0, p1)
+  return as::get("NS_GLOBAL", s, e)
 }
-fn as::rsym(p0: i64, p1: i64) -> i64 @hdr {
-  let v = as::sym_active(p0, p1)
-  if op_CmpEq(r_2[G_OK], 1) {
+
+# rsym(s, e): resolve_sym_or_u32 over the active scope
+fn as::rsym(s: i64, e: i64) -> i64 @hdr {
+  let v = as::sym_active(s, e)
+  if op_CmpEq(r_globals[G_OK], 1) {
     return v
   }
-  let n = as::pu32(p0, p1)
-  if op_CmpEq(r_2[G_OK], 1) {
+  let n = as::pu32(s, e)
+  if op_CmpEq(r_globals[G_OK], 1) {
     return n
   }
-  as::fq("K_L21.off", "K_L21.len", p0, p1)
+  as::fq("K_L21.off", "K_L21.len", s, e)
   return 0
 }
-fn as::local_slot(p0: i64, p1: i64) -> i64 @hdr {
-  if op_MaskNot(op_CmpEq(as::srcx(p0, p1), 37)) {
-    as::fq("K_L22.off", "K_L22.len", p0, p1)
+
+# local_slot(s, e): resolve `%<digits>` or `%<alias>`
+fn as::local_slot(s: i64, e: i64) -> i64 @hdr {
+  if op_MaskNot(op_CmpEq(as::srcx(s, e), 37)) {
+    as::fq("K_L22.off", "K_L22.len", s, e)
   }
-  let b = op_Add(p0, 1)
-  if op_CmpEq(b, p1) {
+  let b = op_Add(s, 1)
+  if op_CmpEq(b, e) {
     as::fail("K_L23.off", "K_L23.len")
   }
-  if op_CmpEq(as::all_digits(b, p1), 1) {
-    let v = as::pu32(b, p1)
-    if op_CmpEq(r_2[G_OK], 0) {
-      as::fq("K_L24.off", "K_L24.len", p0, p1)
+  if op_CmpEq(as::all_digits(b, e), 1) {
+    let v = as::pu32(b, e)
+    if op_CmpEq(r_globals[G_OK], 0) {
+      as::fq("K_L24.off", "K_L24.len", s, e)
     }
     as::lslot_max(v)
     return v
   }
-  let a = as::getg("NS_LOCAL", b, p1)
-  if op_CmpEq(r_2[G_OK], 0) {
-    as::fq("K_L25.off", "K_L25.len", p0, p1)
+  let a = as::getg("NS_LOCAL", b, e)
+  if op_CmpEq(r_globals[G_OK], 0) {
+    as::fq("K_L25.off", "K_L25.len", s, e)
   }
   return a
 }
-fn as::lslot_max(p0: i64) -> i64 @hdr {
-  if op_CmpLtU(63, p0) {
+
+# lslot_max(v): fail unless local slot `v` is below 64
+fn as::lslot_max(v: i64) -> i64 @hdr {
+  if op_CmpLtU(63, v) {
     as::mbeg()
     as::mstr("K_L26.off", "K_L26.len")
-    as::mdec(p0)
+    as::mdec(v)
     as::mstr("K_L27.off", "K_L27.len")
     as::mend()
   }
   return 0
 }
-fn as::all_digits(p0: i64, p1: i64) -> i64 @hdr {
+
+# all_digits(s, e): 1 when every byte is an ASCII digit
+fn as::all_digits(s: i64, e: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
-  i = p0
+  i = s
   loop {
-    break if op_CmpEq(i, p1)
+    break if op_CmpEq(i, e)
     if op_CmpEq(as::isdigit(as::src(i)), 0) {
       return 0
     }
@@ -3279,96 +3552,113 @@ fn as::all_digits(p0: i64, p1: i64) -> i64 @hdr {
   }
   return 1
 }
-fn as::rval(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  let c = as::src(p1)
+
+# rval(kind, s, e): resolve_value_operand of text [s, e) (kind 1 positional, 2 keyed)
+fn as::rval(kind: i64, s: i64, e: i64) -> i64 @hdr {
+  let c = as::src(s)
   if op_CmpEq(c, 37) {
-    return as::synth_lget(as::local_slot(p1, p2))
+    return as::synth_lget(as::local_slot(s, e))
   }
-  let keyed = op_CmpEq(p0, 2)
+  let keyed = op_CmpEq(kind, 2)
   if keyed {
-    let v = as::sym_active(p1, p2)
-    if op_CmpEq(r_2[G_OK], 1) {
+    let v = as::sym_active(s, e)
+    if op_CmpEq(r_globals[G_OK], 1) {
       return v
     }
-    let n = as::pu32(p1, p2)
-    if op_CmpEq(r_2[G_OK], 1) {
+    let n = as::pu32(s, e)
+    if op_CmpEq(r_globals[G_OK], 1) {
       return n
     }
   } else {
     if op_CmpEq(c, 36) {
-      return as::rsym(p1, p2)
+      return as::rsym(s, e)
     }
   }
-  let i = as::pi64auto(p1, p2)
-  if op_CmpEq(r_2[G_OK], 1) {
+  let i = as::pi64auto(s, e)
+  if op_CmpEq(r_globals[G_OK], 1) {
     return as::synth_const(i)
   }
-  let x = as::cx(p1, p2)
-  if op_CmpEq(r_2[G_OK], 1) {
+  let x = as::cx(s, e)
+  if op_CmpEq(r_globals[G_OK], 1) {
     return as::synth_const(x)
   }
   if keyed {
-    return as::rsym(p1, p2)
+    return as::rsym(s, e)
   }
-  as::fq("K_L28.off", "K_L28.len", p1, p2)
+  as::fq("K_L28.off", "K_L28.len", s, e)
   return 0
 }
+
+# rv(k): resolve_value_operand of operand slot `k`
 fn as::rv(p0: i64) -> i64 @hdr {
   let k = as::op_kind(p0)
   let s = as::op_s(p0)
   return as::rval(k, s, as::op_e(p0))
 }
-fn as::chk16(p0: i64) -> i64 @hdr {
-  if op_CmpLtU(65535, p0) {
+
+# chk16(v): fail when a node index does not fit in 16 bits
+fn as::chk16(v: i64) -> i64 @hdr {
+  if op_CmpLtU(65535, v) {
     as::fail("K_E_IDX16.off", "K_E_IDX16.len")
   }
-  return p0
+  return v
 }
+
 fn as::rv16(p0: i64) -> i64 @hdr {
   let v = as::rv(p0)
   let s = as::op_s(p0)
   return as::chk16t(v, s, as::op_e(p0))
 }
-fn as::chk16t(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  if op_CmpLtU(65535, p0) {
+
+# chk16t(v, s, e): chk16 for the operand token [s, e): the symbol error of resolve_value_operand_u16
+# (`Fma operand '<token>' resolved to node index <v>, exceeding u16::MAX (65535)`)
+fn as::chk16t(v: i64, s: i64, e: i64) -> i64 @hdr {
+  if op_CmpLtU(65535, v) {
     as::mstr("K_L29.off", "K_L29.len")
-    as::msrc(p1, p2)
+    as::msrc(s, e)
     as::mstr("K_L30.off", "K_L30.len")
-    as::mdec(p0)
+    as::mdec(v)
     as::mstr("K_L31.off", "K_L31.len")
     as::mend()
   }
-  return p0
+  return v
 }
-fn as::ropt16(p0: i64) -> i64 @hdr {
-  if op_CmpEq(as::has_op(p0), 0) {
+
+# ropt16(k): absent or `none` -> 0xFFFF, else a 16-bit value operand
+fn as::ropt16(k: i64) -> i64 @hdr {
+  if op_CmpEq(as::has_op(k), 0) {
     st_Return("SENT")
   }
-  if op_CmpEq(as::op_is(p0, "K_NONE.off", "K_NONE.len"), 1) {
+  if op_CmpEq(as::op_is(k, "K_NONE.off", "K_NONE.len"), 1) {
     st_Return("SENT")
   }
-  return as::rv16(p0)
+  return as::rv16(k)
 }
-fn as::imm32_try(p0: i64, p1: i64) -> i64 @hdr {
-  let n = as::pu32(p0, p1)
-  if op_CmpEq(r_2[G_OK], 1) {
+
+# imm32_try(s, e): resolve_imm_u32_operand without failing; G_OK says whether it worked
+fn as::imm32_try(s: i64, e: i64) -> i64 @hdr {
+  let n = as::pu32(s, e)
+  if op_CmpEq(r_globals[G_OK], 1) {
     return n
   }
-  let x = as::cx(p0, p1)
-  if op_CmpEq(r_2[G_OK], 1) {
+  let x = as::cx(s, e)
+  if op_CmpEq(r_globals[G_OK], 1) {
     let neg = op_CmpLt(x, 0)
     if op_MaskOr(neg, op_CmpLt("U32MAX", x)) {
-      r_2[G_OK] = 0
+      r_globals[G_OK] = 0
       return 0
     }
     return x
   }
   return 0
 }
+
+# imm32(s, e): resolve_imm_u32_operand
 fn as::imm32(p0: i64, p1: i64) -> i64 @hdr {
   let v = as::imm32_try(p0, p1)
-  if op_CmpEq(r_2[G_OK], 0) {
-    let k = r_2[G_IMMK]
+  if op_CmpEq(r_globals[G_OK], 0) {
+    # resolve_imm_u32_operand: `expected numeric operand for <x>=, got '<raw>'`
+    let k = r_globals[G_IMMK]
     if op_CmpLt(0, k) {
       as::mbeg()
       as::mstr("K_L32.off", "K_L32.len")
@@ -3382,164 +3672,203 @@ fn as::imm32(p0: i64, p1: i64) -> i64 @hdr {
   }
   return v
 }
-fn as::imm16(p0: i64, p1: i64) -> i64 @hdr {
-  let v = as::imm32(p0, p1)
+
+# imm16(s, e): resolve_imm_u16_operand
+fn as::imm16(s: i64, e: i64) -> i64 @hdr {
+  let v = as::imm32(s, e)
   if op_CmpLt(65535, v) {
-    as::fail_tok("K_E_IMM.off", "K_E_IMM.len", p0, p1)
+    as::fail_tok("K_E_IMM.off", "K_E_IMM.len", s, e)
   }
   return v
 }
+
 fn as::imm32k(p0: i64) -> i64 @hdr {
   let s = as::op_s(p0)
   let e = as::op_e(p0)
-  r_2[G_IMMK] = op_Add(p0, 1)
+  r_globals[G_IMMK] = op_Add(p0, 1)
   let v = as::imm32(s, e)
-  r_2[G_IMMK] = 0
+  r_globals[G_IMMK] = 0
   return v
 }
+
 fn as::imm16k(p0: i64) -> i64 @hdr {
   let s = as::op_s(p0)
   return as::imm16(s, as::op_e(p0))
 }
-fn as::symimm(p0: i64) -> i64 @hdr {
+
+# symimm(k): resolve_sym_or_imm_u32 of operand `k`
+fn as::symimm(k: i64) -> i64 @hdr {
   var s @slot(1)
   s = 0
   var e @slot(2)
   e = 0
-  s = as::op_s(p0)
-  e = as::op_e(p0)
+  s = as::op_s(k)
+  e = as::op_e(k)
   let v = as::sym_active(s, e)
-  if op_CmpEq(r_2[G_OK], 1) {
+  if op_CmpEq(r_globals[G_OK], 1) {
     return v
   }
   let n = as::pu32(s, e)
-  if op_CmpEq(r_2[G_OK], 1) {
+  if op_CmpEq(r_globals[G_OK], 1) {
     return n
   }
   if op_MaskNot(op_CmpEq(as::src(s), 36)) {
     let x = as::imm32_try(s, e)
-    if op_CmpEq(r_2[G_OK], 1) {
+    if op_CmpEq(r_globals[G_OK], 1) {
       return x
     }
   }
   return as::rsym(s, e)
 }
-fn as::rfid(p0: i64, p1: i64) -> i64 @hdr {
-  let n = as::pu32(p0, p1)
-  if op_CmpEq(r_2[G_OK], 1) {
+
+# rfid(s, e): resolve_func_id_operand
+fn as::rfid(s: i64, e: i64) -> i64 @hdr {
+  let n = as::pu32(s, e)
+  if op_CmpEq(r_globals[G_OK], 1) {
     return n
   }
-  let f = as::get("NS_FNAME", p0, p1)
-  if op_CmpEq(r_2[G_OK], 1) {
+  let f = as::get("NS_FNAME", s, e)
+  if op_CmpEq(r_globals[G_OK], 1) {
     return f
   }
-  as::fq("K_L34.off", "K_L34.len", p0, p1)
+  as::fq("K_L34.off", "K_L34.len", s, e)
   return 0
 }
+
 fn as::rfidk(p0: i64) -> i64 @hdr {
   let s = as::op_s(p0)
   return as::rfid(s, as::op_e(p0))
 }
-fn as::pair(p0: i64, p1: i64) -> i64 @hdr {
-  return op_BitOr(p0, op_Shl(p1, 16))
+
+# pair(lo, hi): lo | hi << 16
+fn as::pair(lo: i64, hi: i64) -> i64 @hdr {
+  return op_BitOr(lo, op_Shl(hi, 16))
 }
-fn as::ab(p0: i64, p1: i64) -> i64 @hdr {
-  let lo = op_BitAnd(p0, "U32MAX")
-  return op_BitOr(lo, op_Shl(p1, 32))
+
+# ab(a, b): word 1 of a node, in_a | in_b << 32
+fn as::ab(a: i64, b: i64) -> i64 @hdr {
+  let lo = op_BitAnd(a, "U32MAX")
+  return op_BitOr(lo, op_Shl(b, 32))
 }
-fn as::opt_rv(p0: i64, p1: i64) -> i64 @hdr {
-  if op_CmpEq(as::has_op(p0), 0) {
-    return p1
+
+# opt_rv(k, dflt): value operand of `k`, or `dflt` when absent
+fn as::opt_rv(k: i64, dflt: i64) -> i64 @hdr {
+  if op_CmpEq(as::has_op(k), 0) {
+    return dflt
   }
-  return as::rv(p0)
+  return as::rv(k)
 }
-fn as::opt_imm(p0: i64) -> i64 @hdr {
-  if op_CmpEq(as::has_op(p0), 0) {
+
+# opt_imm(k): imm32 of `k`, or 0 when absent
+fn as::opt_imm(k: i64) -> i64 @hdr {
+  if op_CmpEq(as::has_op(k), 0) {
     return 0
   }
-  return as::imm32k(p0)
+  return as::imm32k(k)
 }
-fn as::opt_none_rv(p0: i64) -> i64 @hdr {
-  if op_CmpEq(as::has_op(p0), 0) {
+
+# opt_none_rv(k): absent or `none` -> 0xFFFF, else a value operand
+fn as::opt_none_rv(k: i64) -> i64 @hdr {
+  if op_CmpEq(as::has_op(k), 0) {
     st_Return("SENT")
   }
-  if op_CmpEq(as::op_is(p0, "K_NONE.off", "K_NONE.len"), 1) {
+  if op_CmpEq(as::op_is(k, "K_NONE.off", "K_NONE.len"), 1) {
     st_Return("SENT")
   }
-  return as::rv(p0)
+  return as::rv(k)
 }
-fn as::opt_slot16(p0: i64) -> i64 @hdr {
-  if op_CmpEq(as::op_is(p0, "K_NONE.off", "K_NONE.len"), 1) {
+
+# opt_slot16(k): `none` -> 0xFFFF, else a 16-bit immediate
+fn as::opt_slot16(k: i64) -> i64 @hdr {
+  if op_CmpEq(as::op_is(k, "K_NONE.off", "K_NONE.len"), 1) {
     st_Return("SENT")
   }
-  return as::imm16k(p0)
+  return as::imm16k(k)
 }
-fn as::bset(p0: i64, p1: i64) -> i64 @hdr {
+# ---------------------------------------------------------------- float literals
+#
+# f64v parses a float the way Rust's `str::parse::<f64>` does, correctly rounded (ties to
+# even). The digits go into a big integer A and a power of ten E (value = A * 10^E); then
+# N = A * 10^E, D = 10^-E (whichever is whole) are scaled by a power of two so that N / D
+# has 54 or 55 bits, and the long division gives the mantissa, its round bit and a sticky
+# bit. Big integers live in region 13: number b is 128 words from b*128, one 32-bit limb
+# per word, least significant first. Up to 768 significant digits are taken.
+
+# bset(b, v): b = v (v < 2^32)
+fn as::bset(b: i64, v: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
   var j @slot(3)
   j = 0
-  j = op_Shl(p0, 7)
+  j = op_Shl(b, 7)
   i = 0
   loop {
     break if op_CmpEq(i, 128)
-    r_13[op_Add(j, i)] = 0
+    r_bignum[op_Add(j, i)] = 0
     i = op_Add(i, 1)
   }
-  r_13[j] = p1
+  r_bignum[j] = v
   return 0
 }
-fn as::bcopy(p0: i64, p1: i64) -> i64 @hdr {
+
+# bcopy(dst, src): dst = src
+fn as::bcopy(dst: i64, src: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
   i = 0
-  let jd = op_Shl(p0, 7)
-  let js = op_Shl(p1, 7)
+  let jd = op_Shl(dst, 7)
+  let js = op_Shl(src, 7)
   loop {
     break if op_CmpEq(i, 128)
-    let w = r_13[op_Add(js, i)]
-    r_13[op_Add(jd, i)] = w
+    let w = r_bignum[op_Add(js, i)]
+    r_bignum[op_Add(jd, i)] = w
     i = op_Add(i, 1)
   }
   return 0
 }
-fn as::bmul(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
+
+# bmul(b, m, add): b = b * m + add (m < 2^30, add < 2^32)
+fn as::bmul(b: i64, m: i64, add: i64) -> i64 @hdr {
   var i @slot(3)
   i = 0
   var c @slot(4)
   c = 0
   var j @slot(5)
   j = 0
-  c = p2
-  j = op_Shl(p0, 7)
+  c = add
+  j = op_Shl(b, 7)
   i = 0
   loop {
     break if op_CmpEq(i, 128)
     let ix = op_Add(j, i)
-    let x = op_Add(op_Mul(r_13[ix], p1), c)
-    r_13[ix] = op_BitAnd(x, "U32MAX")
+    let x = op_Add(op_Mul(r_bignum[ix], m), c)
+    r_bignum[ix] = op_BitAnd(x, "U32MAX")
     c = op_ShrU(x, 32)
     i = op_Add(i, 1)
   }
   return 0
 }
-fn as::bpow10(p0: i64, p1: i64) -> i64 @hdr {
+
+# bpow10(b, n): b = b * 10^n
+fn as::bpow10(b: i64, p1: i64) -> i64 @hdr {
   var n @slot(2)
   n = 0
   n = p1
   loop {
     break if op_CmpLt(n, 9)
-    as::bmul(p0, 1000000000, 0)
+    as::bmul(b, 1000000000, 0)
     n = op_Sub(n, 9)
   }
   loop {
     break if op_CmpLt(n, 1)
-    as::bmul(p0, 10, 0)
+    as::bmul(b, 10, 0)
     n = op_Sub(n, 1)
   }
   return 0
 }
-fn as::bshl(p0: i64, p1: i64) -> i64 @hdr {
+
+# bshl(b, k): b = b << k
+fn as::bshl(p0: i64, k: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
   var w @slot(3)
@@ -3552,8 +3881,8 @@ fn as::bshl(p0: i64, p1: i64) -> i64 @hdr {
   v = 0
   var rr @slot(7)
   rr = 0
-  w = op_ShrU(p1, 5)
-  r = op_BitAnd(p1, 31)
+  w = op_ShrU(k, 5)
+  r = op_BitAnd(k, 31)
   rr = op_Sub(32, r)
   j = op_Shl(p0, 7)
   i = 127
@@ -3562,17 +3891,19 @@ fn as::bshl(p0: i64, p1: i64) -> i64 @hdr {
     v = 0
     let src = op_Sub(i, w)
     if op_CmpLt(-1, src) {
-      v = op_BitAnd(op_Shl(r_13[op_Add(j, src)], r), "U32MAX")
+      v = op_BitAnd(op_Shl(r_bignum[op_Add(j, src)], r), "U32MAX")
       let s2 = op_Sub(src, 1)
       if op_CmpLt(-1, s2) {
-        v = op_BitOr(v, op_ShrU(r_13[op_Add(j, s2)], rr))
+        v = op_BitOr(v, op_ShrU(r_bignum[op_Add(j, s2)], rr))
       }
     }
-    r_13[op_Add(j, i)] = v
+    r_bignum[op_Add(j, i)] = v
     i = op_Sub(i, 1)
   }
   return 0
 }
+
+# bshr1(b): b = b >> 1
 fn as::bshr1(p0: i64) -> i64 @hdr {
   var i @slot(1)
   i = 0
@@ -3585,26 +3916,28 @@ fn as::bshr1(p0: i64) -> i64 @hdr {
   loop {
     break if op_CmpEq(i, 128)
     let ix = op_Add(j, i)
-    v = op_ShrU(r_13[ix], 1)
+    v = op_ShrU(r_bignum[ix], 1)
     let n = op_Add(i, 1)
     if op_CmpLt(n, 128) {
-      v = op_BitOr(v, op_Shl(op_BitAnd(r_13[op_Add(j, n)], 1), 31))
+      v = op_BitOr(v, op_Shl(op_BitAnd(r_bignum[op_Add(j, n)], 1), 31))
     }
-    r_13[ix] = v
+    r_bignum[ix] = v
     i = op_Add(i, 1)
   }
   return 0
 }
-fn as::bcmp(p0: i64, p1: i64) -> i64 @hdr {
+
+# bcmp(a, b): 1 when a > b, -1 when a < b, 0 when equal
+fn as::bcmp(a: i64, b: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
-  let ja = op_Shl(p0, 7)
-  let jb = op_Shl(p1, 7)
+  let ja = op_Shl(a, 7)
+  let jb = op_Shl(b, 7)
   i = 127
   loop {
     break if op_CmpLt(i, 0)
-    let x = r_13[op_Add(ja, i)]
-    let y = r_13[op_Add(jb, i)]
+    let x = r_bignum[op_Add(ja, i)]
+    let y = r_bignum[op_Add(jb, i)]
     if op_CmpLt(x, y) {
       st_Return(-1)
     }
@@ -3615,6 +3948,8 @@ fn as::bcmp(p0: i64, p1: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# bsub(a, b): a = a - b (a >= b)
 fn as::bsub(p0: i64, p1: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
@@ -3629,18 +3964,20 @@ fn as::bsub(p0: i64, p1: i64) -> i64 @hdr {
   loop {
     break if op_CmpEq(i, 128)
     let ia = op_Add(ja, i)
-    let a = r_13[ia]
-    x = op_Sub(op_Sub(a, r_13[op_Add(jb, i)]), br)
+    let a = r_bignum[ia]
+    x = op_Sub(op_Sub(a, r_bignum[op_Add(jb, i)]), br)
     br = 0
     if op_CmpLt(x, 0) {
       x = op_Add(x, 4294967296)
       br = 1
     }
-    r_13[ia] = x
+    r_bignum[ia] = x
     i = op_Add(i, 1)
   }
   return 0
 }
+
+# bl64(x): number of significant bits of x (x >= 0)
 fn as::bl64(p0: i64) -> i64 @hdr {
   var x @slot(1)
   x = 0
@@ -3655,14 +3992,16 @@ fn as::bl64(p0: i64) -> i64 @hdr {
   }
   return n
 }
-fn as::bbl(p0: i64) -> i64 @hdr {
+
+# bbl(b): number of significant bits of b
+fn as::bbl(b: i64) -> i64 @hdr {
   var i @slot(1)
   i = 0
-  let j = op_Shl(p0, 7)
+  let j = op_Shl(b, 7)
   i = 127
   loop {
     break if op_CmpLt(i, 0)
-    let w = r_13[op_Add(j, i)]
+    let w = r_bignum[op_Add(j, i)]
     if op_MaskNot(op_CmpEq(w, 0)) {
       let bl = as::bl64(w)
       return op_Add(op_Shl(i, 5), bl)
@@ -3671,23 +4010,28 @@ fn as::bbl(p0: i64) -> i64 @hdr {
   }
   return 0
 }
-fn as::lceq(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# lceq(s, e, off, len): 1 when source [s, e) equals the lower-case letters [off, off+len),
+# ignoring case
+fn as::lceq(s: i64, e: i64, off: i64, len: i64) -> i64 @hdr {
   var i @slot(4)
   i = 0
   i = 0
-  if op_MaskNot(op_CmpEq(op_Sub(p1, p0), p3)) {
+  if op_MaskNot(op_CmpEq(op_Sub(e, s), len)) {
     return 0
   }
   loop {
-    break if op_CmpEq(i, p3)
-    let al = op_BitOr(as::src(op_Add(p0, i)), 32)
-    if op_MaskNot(op_CmpEq(al, as::cd(op_Add(p2, i)))) {
+    break if op_CmpEq(i, len)
+    let al = op_BitOr(as::src(op_Add(s, i)), 32)
+    if op_MaskNot(op_CmpEq(al, as::cd(op_Add(off, i)))) {
       return 0
     }
     i = op_Add(i, 1)
   }
   return 1
 }
+
+# pf64(s, e): the bits of the f64 that [s, e) spells; G_OK = 0 when it spells none
 fn as::pf64(p0: i64, p1: i64) -> i64 @hdr {
   var p @slot(2)
   p = 0
@@ -3727,7 +4071,7 @@ fn as::pf64(p0: i64, p1: i64) -> i64 @hdr {
   stop = 0
   var pr @slot(20)
   pr = 0
-  r_2[G_OK] = 0
+  r_globals[G_OK] = 0
   p = p0
   sign = 0
   if op_CmpEq(p0, p1) {
@@ -3744,11 +4088,11 @@ fn as::pf64(p0: i64, p1: i64) -> i64 @hdr {
   }
   let inf = as::lceq(p, p1, "K_INF.off", "K_INF.len")
   if op_CmpEq(op_BitOr(inf, as::lceq(p, p1, "K_INFTY.off", "K_INFTY.len")), 1) {
-    r_2[G_OK] = 1
+    r_globals[G_OK] = 1
     return op_BitOr(sign, "0x7FF0000000000000")
   }
   if op_CmpEq(as::lceq(p, p1, "K_NAN.off", "K_NAN.len"), 1) {
-    r_2[G_OK] = 1
+    r_globals[G_OK] = 1
     return op_BitOr(sign, "0x7FF8000000000000")
   }
   as::bset(0, 0)
@@ -3835,7 +4179,7 @@ fn as::pf64(p0: i64, p1: i64) -> i64 @hdr {
       p = op_Add(p, 1)
     }
   }
-  r_2[G_OK] = 1
+  r_globals[G_OK] = 1
   if op_CmpEq(eneg, 1) {
     ex = op_Sub(0, ex)
   }
@@ -3912,26 +4256,39 @@ fn as::pf64(p0: i64, p1: i64) -> i64 @hdr {
   }
   return op_BitOr(sign, bits)
 }
-fn as::f64v(p0: i64, p1: i64) -> i64 @hdr {
-  let v = as::pf64(p0, p1)
-  if op_CmpEq(r_2[G_OK], 0) {
-    as::fq("K_L35.off", "K_L35.len", p0, p1)
+
+# f64v(s, e): float literal bits, or fail
+fn as::f64v(s: i64, e: i64) -> i64 @hdr {
+  let v = as::pf64(s, e)
+  if op_CmpEq(r_globals[G_OK], 0) {
+    as::fq("K_L35.off", "K_L35.len", s, e)
   }
   return v
 }
-fn as::opinfo(p0: i64) -> i64 @hdr {
-  return as::cd(op_Add(op_Shl(p0, 1), "K_OPINFO.off"))
+# ---------------------------------------------------------------- node lines
+
+# opinfo(op): flags byte of opcode `op` (max positional | 16 no const first | 32 valid |
+# 64 mask lane | 128 ConstF64)
+fn as::opinfo(op: i64) -> i64 @hdr {
+  return as::cd(op_Add(op_Shl(op, 1), "K_OPINFO.off"))
 }
-fn as::opclass(p0: i64) -> i64 @hdr {
-  return as::cd(op_Add(op_Add(op_Shl(p0, 1), "K_OPINFO.off"), 1))
+
+# opclass(op): operand class of opcode `op`
+fn as::opclass(op: i64) -> i64 @hdr {
+  return as::cd(op_Add(op_Add(op_Shl(op, 1), "K_OPINFO.off"), 1))
 }
-fn as::tok_eq(p0: i64) -> i64 @hdr {
-  let s = as::ts(p0)
-  return as::find_ch(s, as::te(p0), 61)
+
+# tok_eq(t): index of the first `=` in token `t`, or -1
+fn as::tok_eq(t: i64) -> i64 @hdr {
+  let s = as::ts(t)
+  return as::find_ch(s, as::te(t), 61)
 }
-fn as::trim_s(p0: i64, p1: i64) -> i64 @hdr {
-  return as::skipws(p0, p1)
+
+# trim_s(s, e) / trim_e(s, e): bounds of [s, e) without surrounding char::is_whitespace (str::trim)
+fn as::trim_s(s: i64, e: i64) -> i64 @hdr {
+  return as::skipws(s, e)
 }
+
 fn as::trim_e(p0: i64, p1: i64) -> i64 @hdr {
   var e @slot(2)
   e = 0
@@ -3944,43 +4301,54 @@ fn as::trim_e(p0: i64, p1: i64) -> i64 @hdr {
   }
   return e
 }
-fn as::pre(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
-  if op_CmpLt(op_Sub(p1, p0), p3) {
+
+# pre(s, e, off, len): 1 when source [s, e) starts with the constant bytes
+fn as::pre(s: i64, e: i64, off: i64, len: i64) -> i64 @hdr {
+  if op_CmpLt(op_Sub(e, s), len) {
     return 0
   }
-  return as::seq(p0, op_Add(p0, p3), p2, p3)
+  return as::seq(s, op_Add(s, len), off, len)
 }
-fn as::i64v(p0: i64, p1: i64) -> i64 @hdr {
-  let v = as::pi64auto(p0, p1)
-  if op_CmpEq(r_2[G_OK], 1) {
+
+# i64v(s, e): i64 literal or constant expression
+fn as::i64v(s: i64, e: i64) -> i64 @hdr {
+  let v = as::pi64auto(s, e)
+  if op_CmpEq(r_globals[G_OK], 1) {
     return v
   }
-  let x = as::cx(p0, p1)
-  if op_CmpEq(r_2[G_OK], 0) {
-    as::cx_fail(p0, p1)
+  let x = as::cx(s, e)
+  if op_CmpEq(r_globals[G_OK], 0) {
+    as::cx_fail(s, e)
   }
   return x
 }
-fn as::u8v(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  let v = as::pu8(p0, p1)
-  if op_CmpEq(r_2[G_OK], 0) {
-    if op_CmpEq(p2, 0) {
-      as::fq("K_L36.off", "K_L36.len", p0, p1)
+
+# u8v(s, e, k): Rust `parse::<u8>` or fail; k names the value in the message (0 fg=, 1 proof=,
+# 2 fg= of a default directive)
+fn as::u8v(s: i64, e: i64, k: i64) -> i64 @hdr {
+  let v = as::pu8(s, e)
+  if op_CmpEq(r_globals[G_OK], 0) {
+    if op_CmpEq(k, 0) {
+      as::fq("K_L36.off", "K_L36.len", s, e)
     }
-    if op_CmpEq(p2, 1) {
-      as::fq("K_L37.off", "K_L37.len", p0, p1)
+    if op_CmpEq(k, 1) {
+      as::fq("K_L37.off", "K_L37.len", s, e)
     }
-    as::fq("K_L38.off", "K_L38.len", p0, p1)
+    as::fq("K_L38.off", "K_L38.len", s, e)
   }
   return v
 }
-fn as::polv(p0: i64, p1: i64) -> i64 @hdr {
-  let v = as::get("NS_POL", p0, p1)
-  if op_CmpEq(r_2[G_OK], 0) {
-    as::fq("K_L39.off", "K_L39.len", p0, p1)
+
+# polv(s, e): execution policy name
+fn as::polv(s: i64, e: i64) -> i64 @hdr {
+  let v = as::get("NS_POL", s, e)
+  if op_CmpEq(r_globals[G_OK], 0) {
+    as::fq("K_L39.off", "K_L39.len", s, e)
   }
   return v
 }
+
+# tokv(s, e): `pure`, `read(arena,ver)` or `consume(arena,ver)` as a packed token op
 asm {
 Func as::tokv  # (2)
 local %mode = 2
@@ -4051,26 +4419,34 @@ $x = BitOr $m $as
 $t = BitOr $x $v
 End $t
 }
-fn as::word0(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
-  let l = op_Shl(p1, 8)
-  let s = op_Shl(p2, 16)
-  let pt = op_Shl(p3, 24)
-  return op_BitOr(op_BitOr(op_BitOr(p0, l), s), pt)
+
+# word0(op, lane, sched, proof_tok): first node word; proof_tok = proof | tok << 8
+fn as::word0(op: i64, lane: i64, sched: i64, proof_tok: i64) -> i64 @hdr {
+  let l = op_Shl(lane, 8)
+  let s = op_Shl(sched, 16)
+  let pt = op_Shl(proof_tok, 24)
+  return op_BitOr(op_BitOr(op_BitOr(op, l), s), pt)
 }
-fn as::sched(p0: i64, p1: i64) -> i64 @hdr {
-  return op_BitOr(op_Shl(op_BitAnd(p0, 15), 4), p1)
+
+# sched(fg, pol): schedule byte
+fn as::sched(fg: i64, pol: i64) -> i64 @hdr {
+  return op_BitOr(op_Shl(op_BitAnd(fg, 15), 4), pol)
 }
+
+# clear_ops(): forget all operand slots
 fn as::clear_ops() -> i64 @hdr {
   var i @slot(0)
   i = 0
   i = 0
   loop {
     break if op_CmpEq(i, 18)
-    r_2[op_Add("G_OPS", i)] = 0
+    r_globals[op_Add("G_OPS", i)] = 0
     i = op_Add(i, 1)
   }
   return 0
 }
+
+# lane_scan(op, t): the explicit lane at token `t` that applies to opcode `op`, or 0
 fn as::lane_scan(p0: i64, p1: i64) -> i64 @hdr {
   var s0 @slot(2)
   s0 = 0
@@ -4088,7 +4464,7 @@ fn as::lane_scan(p0: i64, p1: i64) -> i64 @hdr {
   nt = 0
   var ok @slot(9)
   ok = 0
-  nt = r_2[G_NT]
+  nt = r_globals[G_NT]
   if op_MaskNot(op_CmpLt(p1, nt)) {
     return 0
   }
@@ -4114,13 +4490,14 @@ fn as::lane_scan(p0: i64, p1: i64) -> i64 @hdr {
       npos = op_Add(npos, 1)
     } else {
       let k = as::get("NS_KEY", as::ts(t), p)
-      let known = op_CmpEq(r_2[G_OK], 1)
+      let known = op_CmpEq(r_globals[G_OK], 1)
       if op_MaskAnd(known, op_CmpLt(4, k)) {
         keyed = 1
       }
     }
     t = op_Add(t, 1)
   }
+  # suppress_lane_for_func
   let isf = op_CmpEq(p0, "OP_FUNC")
   let isc = op_CmpEq(p0, "OP_CALL")
   let ist = op_CmpEq(p0, "OP_TASKSPAWN")
@@ -4131,13 +4508,14 @@ fn as::lane_scan(p0: i64, p1: i64) -> i64 @hdr {
       return 0
     }
   }
+  # suppress_lane_for_const
   ok = 1
   let ise = op_CmpEq(p0, "OP_ELSE")
   let ee = op_MaskOr(ise, op_CmpEq(p0, "OP_END"))
   if op_MaskAnd(ee, op_CmpEq(npos, 1)) {
     let fs = as::ts(fpos)
     as::imm32_try(fs, as::te(fpos))
-    ok = r_2[G_OK]
+    ok = r_globals[G_OK]
   }
   if op_CmpEq(keyed, 0) {
     if op_CmpEq(as::has("NS_CONST", s0, e0), 1) {
@@ -4152,12 +4530,15 @@ fn as::lane_scan(p0: i64, p1: i64) -> i64 @hdr {
     }
   }
   let l = as::get("NS_LANE", s0, e0)
-  if op_CmpEq(r_2[G_OK], 1) {
+  if op_CmpEq(r_globals[G_OK], 1) {
     return l
   }
   return 0
 }
-fn as::node_body(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# node_body(ls, le, op, tb): assemble one node of opcode `op` whose operands start at token
+# `tb`, labelled [ls, le) (ls < 0: no label); returns its relative index
+fn as::node_body(ls: i64, le: i64, op: i64, p3: i64) -> i64 @hdr {
   var lane @slot(4)
   lane = 0
   var t @slot(5)
@@ -4196,7 +4577,7 @@ fn as::node_body(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
   sch = 0
   var w0 @slot(22)
   w0 = 0
-  info = as::opinfo(p2)
+  info = as::opinfo(op)
   lane = "0x21"
   if op_CmpLt(0, op_BitAnd(info, 64)) {
     lane = "0x31"
@@ -4205,22 +4586,22 @@ fn as::node_body(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
     lane = "0x11"
   }
   t = p3
-  let xl = as::lane_scan(p2, t)
+  let xl = as::lane_scan(op, t)
   let hasl = op_CmpLt(0, xl)
   if hasl {
     lane = xl
     t = op_Add(t, 1)
   }
-  r_2[G_LASTLANE] = lane
-  let isc = op_CmpEq(p2, "OP_CALL")
-  if op_MaskOr(isc, op_CmpEq(p2, "OP_TASKSPAWN")) {
-    let r = as::call_paren(p0, p1, p2, op_BitOr(lane, op_Shl(t, 8)))
+  r_globals[G_LASTLANE] = lane
+  let isc = op_CmpEq(op, "OP_CALL")
+  if op_MaskOr(isc, op_CmpEq(op, "OP_TASKSPAWN")) {
+    let r = as::call_paren(ls, le, op, op_BitOr(lane, op_Shl(t, 8)))
     if op_CmpLt(-1, r) {
       return r
     }
   }
-  fg = r_2[G_DFG]
-  pol = r_2[G_DPOL]
+  fg = r_globals[G_DFG]
+  pol = r_globals[G_DPOL]
   proof = 0
   tok = -1
   hasc = 0
@@ -4228,7 +4609,7 @@ fn as::node_body(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
   keyed = 0
   npos = 0
   as::clear_ops()
-  nt = r_2[G_NT]
+  nt = r_globals[G_NT]
   loop {
     break if op_MaskNot(op_CmpLt(t, nt))
     s = as::ts(t)
@@ -4236,12 +4617,12 @@ fn as::node_body(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
     p = as::find_ch(s, e, 61)
     if op_CmpLt(p, 0) {
       if op_CmpLt(npos, 8) {
-        r_2[op_Add("G_POSL", npos)] = t
+        r_globals[op_Add("G_POSL", npos)] = t
       }
       npos = op_Add(npos, 1)
     } else {
       k = as::get("NS_KEY", s, p)
-      if op_CmpEq(r_2[G_OK], 0) {
+      if op_CmpEq(r_globals[G_OK], 0) {
         as::fq("K_L45.off", "K_L45.len", s, p)
       }
       let vs = op_Add(p, 1)
@@ -4258,7 +4639,7 @@ fn as::node_body(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
         tok = as::tokv(vs, e)
       }
       if op_CmpEq(k, "K_CONST") {
-        if op_CmpEq(p2, "OP_CONSTI64") {
+        if op_CmpEq(op, "OP_CONSTI64") {
           cval = as::i64v(vs, e)
         } else {
           cval = as::f64v(vs, e)
@@ -4282,29 +4663,29 @@ fn as::node_body(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
     if op_CmpEq(keyed, 1) {
       let one = op_CmpEq(npos, 1)
       if op_MaskAnd(one, op_MaskNot(hasl)) {
-        let tb = r_2[G_POSL]
+        let tb = r_globals[G_POSL]
         let sb = as::ts(tb)
         as::fq("K_L46.off", "K_L46.len", sb, as::te(tb))
       }
       as::fail("K_L47.off", "K_L47.len")
     }
-    as::map_pos(p2, npos, info)
-    if op_CmpEq(p2, "OP_CONSTI64") {
-      let t0 = r_2[G_POSL]
+    as::map_pos(op, npos, info)
+    if op_CmpEq(op, "OP_CONSTI64") {
+      let t0 = r_globals[G_POSL]
       let s0 = as::ts(t0)
       cval = as::i64v(s0, as::te(t0))
       hasc = 1
     }
-    if op_CmpEq(p2, "OP_CONSTF64") {
-      let tf = r_2[G_POSL]
+    if op_CmpEq(op, "OP_CONSTF64") {
+      let tf = r_globals[G_POSL]
       let sf = as::ts(tf)
       cval = as::f64v(sf, as::te(tf))
       hasc = 1
     }
   }
   sch = as::sched(fg, pol)
-  let cf = op_CmpEq(p2, "OP_CONSTF64")
-  if op_MaskOr(cf, op_CmpEq(p2, "OP_CONSTI64")) {
+  let cf = op_CmpEq(op, "OP_CONSTF64")
+  if op_MaskOr(cf, op_CmpEq(op, "OP_CONSTI64")) {
     if op_CmpEq(hasc, 0) {
       if cf {
         as::fail("K_L48.off", "K_L48.len")
@@ -4314,33 +4695,37 @@ fn as::node_body(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
     if op_CmpLt(tok, 0) {
       tok = 0
     }
-    w0 = as::word0(p2, lane, sch, op_BitOr(proof, op_Shl(tok, 8)))
-    return as::push_node(p0, p1, w0, cval)
+    w0 = as::word0(op, lane, sch, op_BitOr(proof, op_Shl(tok, 8)))
+    return as::push_node(ls, le, w0, cval)
   }
-  ina = as::resolve(p2, as::opclass(p2), proof)
-  let inb = r_2[G_INB]
+  ina = as::resolve(op, as::opclass(op), proof)
+  let inb = r_globals[G_INB]
   if op_CmpLt(tok, 0) {
-    tok = as::dtok(p2, ina)
+    tok = as::dtok(op, ina)
   }
-  w0 = as::word0(p2, lane, sch, op_BitOr(proof, op_Shl(tok, 8)))
-  return as::push_node(p0, p1, w0, as::ab(ina, inb))
+  w0 = as::word0(op, lane, sch, op_BitOr(proof, op_Shl(tok, 8)))
+  return as::push_node(ls, le, w0, as::ab(ina, inb))
 }
-fn as::dtok(p0: i64, p1: i64) -> i64 @hdr {
+
+# dtok(op, in_a): default token op
+fn as::dtok(op: i64, in_a: i64) -> i64 @hdr {
   var ar @slot(2)
   ar = 0
   ar = 0
-  if op_CmpLtU(p1, 65536) {
-    ar = op_BitAnd(p1, "0x3FFF")
+  if op_CmpLtU(in_a, 65536) {
+    ar = op_BitAnd(in_a, "0x3FFF")
   }
   let as = op_Shl(ar, 16)
-  if op_CmpEq(p0, "OP_ARENAINPUT") {
+  if op_CmpEq(op, "OP_ARENAINPUT") {
     return op_BitOr(as, "0x40000001")
   }
-  if op_CmpEq(p0, "OP_ARENAMUTATE") {
+  if op_CmpEq(op, "OP_ARENAMUTATE") {
     return op_BitOr(as, "0x80000001")
   }
   return 0
 }
+
+# map_pos(op, n, info): place the `n` positional tokens kept in G_POSL into operand slots
 asm {
 Func as::map_pos  # (3)
 local %i = 3
@@ -4389,6 +4774,7 @@ $done = CmpEq %i %1
 BrIf $done 1
 %k = %i
 If $cind
+# table, idx, b, c
 $z = CmpEq %i 0
 If $z
 %k = OP_TABLE
@@ -4412,6 +4798,10 @@ Br 0
 End
 End
 End 0
+
+# call_paren(ls, le, op, lane_t): the `Call [attrs] target(args) [attrs]` form, with the lane
+# and the first token after it packed as lane | t << 8; returns the node's relative index,
+# or -1 when the line does not use that form
 Func as::call_paren  # (4)
 local %t = 4
 %t = 0
@@ -4495,6 +4885,7 @@ $end2 = MaskNot $end2_n
 If $end2
 Return -1
 End
+# the leading attributes go through set_attr, which leaves them in G_CATTR..G_CATTR+3
 %s = Call as::ts(%t)
 %e = Call as::te(%t)
 %open = Call as::find_ch(%s, %e, 40)
@@ -4546,6 +4937,7 @@ If $unc
 _ = Call as::fq(K_L55.off, K_L55.len, %s, %le)
 End
 %ts = %s
+# tail attributes
 $ts = Add %cp 1
 _ = Call as::tokenize($ts, %le)
 %nt = RegionLoad i64x1 2 G_NT
@@ -4589,6 +4981,7 @@ _ = Call as::mstr(K_L57.off, K_L57.len)
 _ = Call as::mdec(%n)
 _ = Call as::mend()
 End
+# resolve the arguments left to right
 %i = 0
 Block
 Loop
@@ -4648,31 +5041,38 @@ $w1 = Call as::ab(%fid, $pr)
 $r = Call as::push_node(%0, %1, $w0, $w1)
 End $r
 }
+
+# clear_cattr(): reset the Call attribute block to the defaults
 fn as::clear_cattr() -> i64 @hdr {
-  let fg = r_2[G_DFG]
-  let pol = r_2[G_DPOL]
-  r_2[G_CATTR] = fg
-  r_2[G_CATTR1] = pol
-  r_2[G_CATTR2] = 0
-  r_2[G_CATTR3] = 0
+  let fg = r_globals[G_DFG]
+  let pol = r_globals[G_DPOL]
+  r_globals[G_CATTR] = fg
+  r_globals[G_CATTR1] = pol
+  r_globals[G_CATTR2] = 0
+  r_globals[G_CATTR3] = 0
   return 0
 }
-fn as::set_attr(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  let vs = op_Add(p1, 1)
-  if op_CmpEq(p0, "K_FG") {
-    r_2[G_CATTR] = as::u8v(vs, p2, 0)
+
+# set_attr(k, p, e): store attribute `k` (fg, pol, proof, tok) whose value is [p+1, e)
+fn as::set_attr(k: i64, p: i64, e: i64) -> i64 @hdr {
+  let vs = op_Add(p, 1)
+  if op_CmpEq(k, "K_FG") {
+    r_globals[G_CATTR] = as::u8v(vs, e, 0)
   }
-  if op_CmpEq(p0, "K_POL") {
-    r_2[G_CATTR1] = as::polv(vs, p2)
+  if op_CmpEq(k, "K_POL") {
+    r_globals[G_CATTR1] = as::polv(vs, e)
   }
-  if op_CmpEq(p0, "K_PROOF") {
-    r_2[G_CATTR2] = as::u8v(vs, p2, 1)
+  if op_CmpEq(k, "K_PROOF") {
+    r_globals[G_CATTR2] = as::u8v(vs, e, 1)
   }
-  if op_CmpEq(p0, "K_TOK") {
-    r_2[G_CATTR3] = as::tokv(vs, p2)
+  if op_CmpEq(k, "K_TOK") {
+    r_globals[G_CATTR3] = as::tokv(vs, e)
   }
   return 0
 }
+
+# split_args(s, e): split the call argument list [s, e) at top-level commas into G_ARGS;
+# returns the count (at most 4)
 fn as::split_args(p0: i64, p1: i64) -> i64 @hdr {
   var s @slot(2)
   s = 0
@@ -4686,8 +5086,8 @@ fn as::split_args(p0: i64, p1: i64) -> i64 @hdr {
   st = 0
   var n @slot(7)
   n = 0
-  r_2[G_CSA] = p0
-  r_2[G_CSB] = p1
+  r_globals[G_CSA] = p0
+  r_globals[G_CSB] = p1
   s = as::trim_s(p0, p1)
   e = as::trim_e(s, p1)
   if op_CmpEq(s, e) {
@@ -4718,18 +5118,21 @@ fn as::split_args(p0: i64, p1: i64) -> i64 @hdr {
   n = as::add_arg(n, st, e, 1)
   return n
 }
-fn as::add_arg(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# add_arg(n, s, e, last): store trimmed argument `n` (the first 4 only); returns n + 1. An
+# empty argument fails with the text of split_top_level_csv (`last`: after the last comma)
+fn as::add_arg(p0: i64, p1: i64, p2: i64, last: i64) -> i64 @hdr {
   let s = as::trim_s(p1, p2)
   let e = as::trim_e(s, p2)
   if op_CmpEq(s, e) {
     as::mbeg()
-    if op_CmpEq(p3, 1) {
+    if op_CmpEq(last, 1) {
       as::mstr("K_L58.off", "K_L58.len")
     } else {
       as::mstr("K_L59.off", "K_L59.len")
     }
-    let ca = r_2[G_CSA]
-    as::msrc(ca, r_2[G_CSB])
+    let ca = r_globals[G_CSA]
+    as::msrc(ca, r_globals[G_CSB])
     as::mstr("K_L60.off", "K_L60.len")
     as::mend()
   }
@@ -4737,57 +5140,78 @@ fn as::add_arg(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
     return op_Add(p0, 1)
   }
   let is = op_Add("G_ARGS", op_Shl(p0, 1))
-  r_2[is] = s
-  r_2[op_Add(is, 1)] = e
+  r_globals[is] = s
+  r_globals[op_Add(is, 1)] = e
   return op_Add(p0, 1)
 }
-fn as::setb(p0: i64) -> i64 @hdr {
-  r_2[G_INB] = p0
+# ---------------------------------------------------------------- operand classes
+
+# setb(v): in_b of the node being resolved
+fn as::setb(v: i64) -> i64 @hdr {
+  r_globals[G_INB] = v
   return 0
 }
-fn as::req(p0: i64) -> i64 @hdr {
-  as::need_op(p0)
+
+# req(k): operand `k` must be present
+fn as::req(k: i64) -> i64 @hdr {
+  as::need_op(k)
   return 0
 }
-fn as::reqm(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  if op_CmpEq(as::has_op(p0), 0) {
+
+# reqm(k, off, len): operand `k` must be present, else the message (the Rust assembler's text)
+fn as::reqm(k: i64, off: i64, len: i64) -> i64 @hdr {
+  if op_CmpEq(as::has_op(k), 0) {
     as::mbeg()
-    as::mstr(p1, p2)
+    as::mstr(off, len)
     as::mend()
   }
   return 0
 }
-fn as::reqn(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  if op_CmpEq(as::has_op(p0), 0) {
+
+# reqn(k, off, len): reqm with the opcode's name before the message
+fn as::reqn(k: i64, off: i64, len: i64) -> i64 @hdr {
+  if op_CmpEq(as::has_op(k), 0) {
     as::mbeg()
-    let os = r_2[G_OPCS]
-    as::msrc(os, r_2[G_OPCE])
-    as::mstr(p1, p2)
+    let os = r_globals[G_OPCS]
+    as::msrc(os, r_globals[G_OPCE])
+    as::mstr(off, len)
     as::mend()
   }
   return 0
 }
-fn as::is_none(p0: i64) -> i64 @hdr {
-  return as::op_is(p0, "K_NONE.off", "K_NONE.len")
+
+# is_none(k): 1 when operand `k` is present and reads `none`
+fn as::is_none(k: i64) -> i64 @hdr {
+  return as::op_is(k, "K_NONE.off", "K_NONE.len")
 }
-fn as::opt_imm32(p0: i64) -> i64 @hdr {
-  return as::opt_imm(p0)
+
+# opt_imm32(k): imm32 of `k`, or 0 when absent
+fn as::opt_imm32(k: i64) -> i64 @hdr {
+  return as::opt_imm(k)
 }
-fn as::opt_val(p0: i64) -> i64 @hdr {
-  return as::opt_rv(p0, 0)
+
+# opt_val(k): value operand of `k`, or 0 when absent
+fn as::opt_val(k: i64) -> i64 @hdr {
+  return as::opt_rv(k, 0)
 }
-fn as::opt_symimm(p0: i64) -> i64 @hdr {
-  if op_CmpEq(as::has_op(p0), 0) {
+
+# opt_symimm(k): sym-or-imm of `k`, or 0 when absent
+fn as::opt_symimm(k: i64) -> i64 @hdr {
+  if op_CmpEq(as::has_op(k), 0) {
     return 0
   }
-  return as::symimm(p0)
+  return as::symimm(k)
 }
-fn as::opt_fid(p0: i64) -> i64 @hdr {
-  if op_CmpEq(as::has_op(p0), 0) {
+
+# opt_fid(k): function id of `k`, or 0 when absent
+fn as::opt_fid(k: i64) -> i64 @hdr {
+  if op_CmpEq(as::has_op(k), 0) {
     return 0
   }
-  return as::rfidk(p0)
+  return as::rfidk(k)
 }
+
+# resolve(op, cls, proof): operands of a node; returns in_a and leaves in_b in G_INB
 asm {
 Func as::resolve  # (3)
 local %a = 3
@@ -5002,6 +5426,7 @@ End
 $k17 = CmpEq %1 CL_CHANSEND
 If $k17
 %a = Call as::opt_imm32(OP_A)
+# a scalar chan takes a value operand (a positional literal becomes a ConstI64)
 $ch_cl = CmpLt %a 64
 $ch_csh = BitAnd %a 63
 $ch_cb = Shl 1 $ch_csh
@@ -5122,20 +5547,24 @@ End
 _ = Call as::setb(%b)
 End %a
 }
-fn as::ffimode(p0: i64) -> i64 @hdr {
-  let s = as::op_s(p0)
-  let e = as::op_e(p0)
+
+# ffimode(k): FfiBuf mode name or u16
+fn as::ffimode(k: i64) -> i64 @hdr {
+  let s = as::op_s(k)
+  let e = as::op_e(k)
   let m = as::get("NS_FFIMODE", s, e)
-  if op_CmpEq(r_2[G_OK], 1) {
+  if op_CmpEq(r_globals[G_OK], 1) {
     return m
   }
   let n = as::pu16(s, e)
-  if op_CmpEq(r_2[G_OK], 0) {
+  if op_CmpEq(r_globals[G_OK], 0) {
     as::fail_tok("K_E_FFIMODE.off", "K_E_FFIMODE.len", s, e)
   }
   return n
 }
-fn as::res_callarg(p0: i64) -> i64 @hdr {
+
+# res_callarg(proof): CallArg operands
+fn as::res_callarg(proof: i64) -> i64 @hdr {
   var a @slot(1)
   a = 0
   var b @slot(2)
@@ -5144,7 +5573,7 @@ fn as::res_callarg(p0: i64) -> i64 @hdr {
   c = 0
   var d @slot(4)
   d = 0
-  if op_CmpEq(p0, 1) {
+  if op_CmpEq(proof, 1) {
     a = as::ropt16("OP_A")
     b = as::ropt16("OP_B")
     c = as::ropt16("OP_C")
@@ -5188,6 +5617,8 @@ fn as::res_callarg(p0: i64) -> i64 @hdr {
   as::setb(b)
   return a
 }
+
+# res_elseend(): Else / End operands
 fn as::res_elseend() -> i64 @hdr {
   var a @slot(0)
   a = 0
@@ -5227,51 +5658,63 @@ fn as::res_elseend() -> i64 @hdr {
   as::setb(1)
   return a
 }
-fn as::tok_is(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  let s = as::ts(p0)
-  return as::seq(s, as::te(p0), p1, p2)
+# ---------------------------------------------------------------- directives
+
+# tok_is(t, off, len): 1 when token `t` equals the constant bytes
+fn as::tok_is(t: i64, off: i64, len: i64) -> i64 @hdr {
+  let s = as::ts(t)
+  return as::seq(s, as::te(t), off, len)
 }
-fn as::sfx_key(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# sfx_key(s, e, off, len): stage source name [s, e) followed by constant bytes; returns the pool
+# offset (the key is (e - s) + len bytes long)
+fn as::sfx_key(s: i64, e: i64, off: i64, len: i64) -> i64 @hdr {
   var k @slot(4)
   k = 0
   var n @slot(5)
   n = 0
   var i @slot(6)
   i = 0
-  k = as::stage(p0, p1)
-  n = op_Sub(p1, p0)
+  k = as::stage(s, e)
+  n = op_Sub(e, s)
   i = 0
   loop {
-    break if op_CmpEq(i, p3)
-    let c = as::cd(op_Add(p2, i))
+    break if op_CmpEq(i, len)
+    let c = as::cd(op_Add(off, i))
     as::str_set(op_Add(op_Add(k, n), i), c)
     i = op_Add(i, 1)
   }
   return k
 }
-fn as::has_sfx(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
-  let k = as::sfx_key(p0, p1, p2, p3)
-  as::ht_get("NS_CONST", k, op_Add(op_Sub(p1, p0), p3))
-  return r_2[G_OK]
+
+# has_sfx(s, e, off, len): 1 when const NAME<suffix> exists
+fn as::has_sfx(s: i64, e: i64, off: i64, len: i64) -> i64 @hdr {
+  let k = as::sfx_key(s, e, off, len)
+  as::ht_get("NS_CONST", k, op_Add(op_Sub(e, s), len))
+  return r_globals[G_OK]
 }
-fn as::put_sfx(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
-  let k = as::sfx_key(p0, p1, p2, p3)
-  let n = op_Add(op_Sub(p1, p0), p3)
-  as::ht_put("NS_CONST", k, n, r_2[G_V2])
+
+# put_sfx(s, e, off, len): define const NAME<suffix> = G_V2
+fn as::put_sfx(s: i64, e: i64, off: i64, len: i64) -> i64 @hdr {
+  let k = as::sfx_key(s, e, off, len)
+  let n = op_Add(op_Sub(e, s), len)
+  as::ht_put("NS_CONST", k, n, r_globals[G_V2])
   return 0
 }
-fn as::is_ident(p0: i64, p1: i64) -> i64 @hdr {
+
+# is_ident(s, e): 1 for [A-Za-z_][A-Za-z0-9_]*
+fn as::is_ident(s: i64, e: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
-  if op_CmpEq(p0, p1) {
+  if op_CmpEq(s, e) {
     return 0
   }
-  if op_CmpEq(as::isdigit(as::src(p0)), 1) {
+  if op_CmpEq(as::isdigit(as::src(s)), 1) {
     return 0
   }
-  i = p0
+  i = s
   loop {
-    break if op_CmpEq(i, p1)
+    break if op_CmpEq(i, e)
     if op_CmpEq(as::isalnum(as::src(i)), 0) {
       return 0
     }
@@ -5279,41 +5722,46 @@ fn as::is_ident(p0: i64, p1: i64) -> i64 @hdr {
   }
   return 1
 }
-fn as::new_const_name(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  let c = op_CmpEq(p2, 0)
-  if op_CmpEq(as::is_ident(p0, p1), 0) {
+
+# new_const_name(s, e, k): fail unless [s, e) can name a new constant; k = 0 for `const`
+# (with the Rust messages), 1 for a data seg entry
+fn as::new_const_name(s: i64, e: i64, k: i64) -> i64 @hdr {
+  let c = op_CmpEq(k, 0)
+  if op_CmpEq(as::is_ident(s, e), 0) {
     if c {
-      as::fq("K_L74.off", "K_L74.len", p0, p1)
+      as::fq("K_L74.off", "K_L74.len", s, e)
     }
-    as::fail_tok("K_E_IDENT.off", "K_E_IDENT.len", p0, p1)
+    as::fail_tok("K_E_IDENT.off", "K_E_IDENT.len", s, e)
   }
-  if op_CmpEq(as::has("NS_RES", p0, p1), 1) {
+  if op_CmpEq(as::has("NS_RES", s, e), 1) {
     if c {
       as::mbeg()
       as::mstr("K_L75.off", "K_L75.len")
-      as::msrc(p0, p1)
+      as::msrc(s, e)
       as::mstr("K_L76.off", "K_L76.len")
       as::mend()
     }
-    as::fail_tok("K_E_RESERVED.off", "K_E_RESERVED.len", p0, p1)
+    as::fail_tok("K_E_RESERVED.off", "K_E_RESERVED.len", s, e)
   }
-  let h = as::has("NS_CONST", p0, p1)
-  let ho = as::has_sfx(p0, p1, "K_DOTOFF.off", "K_DOTOFF.len")
-  let hl = as::has_sfx(p0, p1, "K_DOTLEN.off", "K_DOTLEN.len")
+  let h = as::has("NS_CONST", s, e)
+  let ho = as::has_sfx(s, e, "K_DOTOFF.off", "K_DOTOFF.len")
+  let hl = as::has_sfx(s, e, "K_DOTLEN.off", "K_DOTLEN.len")
   let dup = op_CmpEq(op_BitOr(op_BitOr(h, ho), hl), 1)
   if dup {
     if c {
-      as::fq("K_L77.off", "K_L77.len", p0, p1)
+      as::fq("K_L77.off", "K_L77.len", s, e)
     }
   }
-  if op_MaskAnd(op_CmpEq(as::has_sfx(p0, p1, "K_DOTSIZE.off", "K_DOTSIZE.len"), 1), c) {
-    as::fq("K_L77.off", "K_L77.len", p0, p1)
+  if op_MaskAnd(op_CmpEq(as::has_sfx(s, e, "K_DOTSIZE.off", "K_DOTSIZE.len"), 1), c) {
+    as::fq("K_L77.off", "K_L77.len", s, e)
   }
   if dup {
-    as::fail_tok("K_E_DUP.off", "K_E_DUP.len", p0, p1)
+    as::fail_tok("K_E_DUP.off", "K_E_DUP.len", s, e)
   }
   return 0
 }
+
+# dir_const(): `const NAME = expr`
 fn as::dir_const() -> i64 @hdr {
   var ls @slot(0)
   ls = 0
@@ -5329,8 +5777,8 @@ fn as::dir_const() -> i64 @hdr {
   xs = 0
   var xe @slot(6)
   xe = 0
-  ls = r_2[G_LS]
-  le = r_2[G_LE]
+  ls = r_globals[G_LS]
+  le = r_globals[G_LE]
   let b = op_Add(ls, 5)
   p = as::find_ch(b, le, 61)
   if op_CmpLt(p, 0) {
@@ -5349,12 +5797,14 @@ fn as::dir_const() -> i64 @hdr {
     as::mend()
   }
   let v = as::cx(xs, xe)
-  if op_CmpEq(r_2[G_OK], 0) {
+  if op_CmpEq(r_globals[G_OK], 0) {
     as::cx_fail(xs, xe)
   }
   as::put("NS_CONST", ns, ne, v)
   return 0
 }
+
+# dir_default(): `default fg=<u8> pol=<policy>`
 fn as::dir_default() -> i64 @hdr {
   var t @slot(0)
   t = 0
@@ -5366,7 +5816,7 @@ fn as::dir_default() -> i64 @hdr {
   e = 0
   var p @slot(4)
   p = 0
-  nt = r_2[G_NT]
+  nt = r_globals[G_NT]
   t = 1
   loop {
     break if op_CmpEq(t, nt)
@@ -5387,10 +5837,10 @@ fn as::dir_default() -> i64 @hdr {
       as::mend()
     }
     if fg1 {
-      r_2[G_DFG] = op_BitAnd(as::u8v(vs, e, 2), 15)
+      r_globals[G_DFG] = op_BitAnd(as::u8v(vs, e, 2), 15)
     }
     if pol1 {
-      r_2[G_DPOL] = as::polv(vs, e)
+      r_globals[G_DPOL] = as::polv(vs, e)
     }
     t = op_Add(t, 1)
   }
@@ -5399,6 +5849,8 @@ fn as::dir_default() -> i64 @hdr {
   }
   return 0
 }
+
+# dir_local(): `local %name = <slot>`
 fn as::dir_local() -> i64 @hdr {
   var ls @slot(0)
   ls = 0
@@ -5418,8 +5870,8 @@ fn as::dir_local() -> i64 @hdr {
   v = 0
   var rs @slot(8)
   rs = 0
-  ls = r_2[G_LS]
-  le = r_2[G_LE]
+  ls = r_globals[G_LS]
+  le = r_globals[G_LE]
   let b = op_Add(ls, 5)
   p = as::find_ch(b, le, 61)
   if op_CmpLt(p, 0) {
@@ -5435,7 +5887,7 @@ fn as::dir_local() -> i64 @hdr {
     as::fq("K_L87.off", "K_L87.len", rs, ne)
   }
   as::getg("NS_LOCAL", ns, ne)
-  if op_CmpEq(r_2[G_OK], 1) {
+  if op_CmpEq(r_globals[G_OK], 1) {
     as::mbeg()
     as::mstr("K_L88.off", "K_L88.len")
     as::msrc(rs, ne)
@@ -5456,6 +5908,8 @@ fn as::dir_local() -> i64 @hdr {
   as::putg("NS_LOCAL", ns, ne, v)
   return 0
 }
+
+# dir_cap(): `cap <mask>` (number or names joined by | + ,)
 fn as::dir_cap() -> i64 @hdr {
   var s @slot(0)
   s = 0
@@ -5467,14 +5921,14 @@ fn as::dir_cap() -> i64 @hdr {
   i = 0
   var st @slot(4)
   st = 0
-  if op_CmpLt(r_2[G_NT], 2) {
+  if op_CmpLt(r_globals[G_NT], 2) {
     as::fail("K_L92.off", "K_L92.len")
   }
   s = as::ts(1)
   e = as::te(1)
   m = as::pu64auto(s, e)
-  if op_CmpEq(r_2[G_OK], 1) {
-    r_2[G_CAP] = m
+  if op_CmpEq(r_globals[G_OK], 1) {
+    r_globals[G_CAP] = m
     return 0
   }
   m = 0
@@ -5489,7 +5943,7 @@ fn as::dir_cap() -> i64 @hdr {
     if op_MaskOr(op_MaskOr(op_MaskOr(bar, plus), comma), at) {
       let ps = as::trim_s(st, i)
       let bit = as::get("NS_CAP", ps, as::trim_e(ps, i))
-      if op_CmpEq(r_2[G_OK], 0) {
+      if op_CmpEq(r_globals[G_OK], 0) {
         as::fs("K_L93.off", "K_L93.len", s, e)
       }
       m = op_BitOr(m, bit)
@@ -5498,29 +5952,35 @@ fn as::dir_cap() -> i64 @hdr {
     break if at
     i = op_Add(i, 1)
   }
-  r_2[G_CAP] = m
+  r_globals[G_CAP] = m
   return 0
 }
+
+# dir_output(): `output <symbol or index>`
 fn as::dir_output() -> i64 @hdr {
-  if op_CmpLt(r_2[G_NT], 2) {
+  if op_CmpLt(r_globals[G_NT], 2) {
     as::fail("K_E_OUTPUT.off", "K_E_OUTPUT.len")
   }
   let s = as::ts(1)
   let e = as::te(1)
-  r_2[G_OUTS] = s
-  r_2[G_OUTE] = e
-  r_2[G_HASOUT] = 1
+  r_globals[G_OUTS] = s
+  r_globals[G_OUTE] = e
+  r_globals[G_HASOUT] = 1
   return 0
 }
-fn as::mdir(p0: i64) -> i64 @hdr {
-  if op_CmpEq(p0, 0) {
+
+# mdir(dir): append `export` (0) or `import` (1)
+fn as::mdir(dir: i64) -> i64 @hdr {
+  if op_CmpEq(dir, 0) {
     as::mstr("K_L94.off", "K_L94.len")
     return 0
   }
   as::mstr("K_L95.off", "K_L95.len")
   return 0
 }
-fn as::dir_link(p0: i64) -> i64 @hdr {
+
+# dir_link(dir): `export|import <func|region|chan> <name> <id>`
+fn as::dir_link(dir: i64) -> i64 @hdr {
   var ks @slot(1)
   ks = 0
   var ke @slot(2)
@@ -5539,20 +5999,20 @@ fn as::dir_link(p0: i64) -> i64 @hdr {
   p = 0
   var i @slot(9)
   i = 0
-  let nt = r_2[G_NT]
+  let nt = r_globals[G_NT]
   if op_CmpLt(nt, 2) {
     as::mbeg()
-    as::mdir(p0)
+    as::mdir(dir)
     as::mstr("K_L96.off", "K_L96.len")
     as::mend()
   }
   ks = as::ts(1)
   ke = as::te(1)
   kind = as::get("NS_LKIND", ks, ke)
-  if op_CmpEq(r_2[G_OK], 0) {
+  if op_CmpEq(r_globals[G_OK], 0) {
     as::mbeg()
     as::mstr("K_L97.off", "K_L97.len")
-    as::mdir(p0)
+    as::mdir(dir)
     as::mstr("K_L98.off", "K_L98.len")
     as::msrc(ks, ke)
     as::mstr("K_L99.off", "K_L99.len")
@@ -5560,7 +6020,7 @@ fn as::dir_link(p0: i64) -> i64 @hdr {
   }
   if op_CmpLt(nt, 3) {
     as::mbeg()
-    as::mdir(p0)
+    as::mdir(dir)
     as::mputc(32)
     as::msrc(ks, ke)
     as::mstr("K_L100.off", "K_L100.len")
@@ -5571,7 +6031,7 @@ fn as::dir_link(p0: i64) -> i64 @hdr {
   if op_CmpEq(as::link_name_ok(ns, ne), 0) {
     as::mbeg()
     as::mstr("K_L97.off", "K_L97.len")
-    as::mdir(p0)
+    as::mdir(dir)
     as::mstr("K_L101.off", "K_L101.len")
     as::msrc(ns, ne)
     as::mstr("K_L102.off", "K_L102.len")
@@ -5579,7 +6039,7 @@ fn as::dir_link(p0: i64) -> i64 @hdr {
   }
   if op_CmpLt(nt, 4) {
     as::mbeg()
-    as::mdir(p0)
+    as::mdir(dir)
     as::mputc(32)
     as::msrc(ks, ke)
     as::mstr("K_L103.off", "K_L103.len")
@@ -5590,10 +6050,10 @@ fn as::dir_link(p0: i64) -> i64 @hdr {
   let is = as::ts(3)
   let ie = as::te(3)
   id = as::pu16(is, ie)
-  if op_CmpEq(r_2[G_OK], 0) {
+  if op_CmpEq(r_globals[G_OK], 0) {
     as::mbeg()
     as::mstr("K_L97.off", "K_L97.len")
-    as::mdir(p0)
+    as::mdir(dir)
     as::mstr("K_L105.off", "K_L105.len")
     as::msrc(is, ie)
     as::mputc(39)
@@ -5606,7 +6066,7 @@ fn as::dir_link(p0: i64) -> i64 @hdr {
     as::mstr("K_L2.off", "K_L2.len")
     as::msrc(xs, xe)
     as::mstr("K_L106.off", "K_L106.len")
-    as::mdir(p0)
+    as::mdir(dir)
     as::mstr("K_L107.off", "K_L107.len")
     as::mend()
   }
@@ -5614,14 +6074,14 @@ fn as::dir_link(p0: i64) -> i64 @hdr {
   if fn_x {
     as::put("NS_FNAME", ns, ne, id)
   }
-  n = r_2[G_LNKN]
+  n = r_globals[G_LNKN]
   if op_CmpLt(4095, n) {
     as::fail("K_E_LINK.off", "K_E_LINK.len")
   }
-  r_2[G_LNKN] = op_Add(n, 1)
-  p = r_2[G_LNK]
+  r_globals[G_LNKN] = op_Add(n, 1)
+  p = r_globals[G_LNK]
   let len = op_Sub(ne, ns)
-  as::lnk_put(p, p0)
+  as::lnk_put(p, dir)
   as::lnk_put(op_Add(p, 1), kind)
   let p2 = op_Add(p, 2)
   as::lnk_put(p2, op_BitAnd(id, 255))
@@ -5637,28 +6097,32 @@ fn as::dir_link(p0: i64) -> i64 @hdr {
     p = op_Add(p, 1)
     i = op_Add(i, 1)
   }
-  r_2[G_LNK] = p
+  r_globals[G_LNK] = p
   return 0
 }
-fn as::lnk_put(p0: i64, p1: i64) -> i64 @hdr {
+
+# lnk_put(i, b): byte `b` at offset `i` of the link_meta section (entries start at 8)
+fn as::lnk_put(i: i64, p1: i64) -> i64 @hdr {
   let len = op_RegionLen(9)
-  if op_CmpLt(len, op_Add(p0, 1)) {
+  if op_CmpLt(len, op_Add(i, 1)) {
     un_RegionGrow(9, 65536)
   }
-  st_RegionStore("u8x1", 9, p0, u8(p1))
+  st_RegionStore("u8x1", 9, i, u8(p1))
   return 0
 }
-fn as::link_name_ok(p0: i64, p1: i64) -> i64 @hdr {
+
+# link_name_ok(s, e): 1..=128 bytes of [A-Za-z0-9_.:/-]
+fn as::link_name_ok(s: i64, e: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
-  let n = op_Sub(p1, p0)
+  let n = op_Sub(e, s)
   let empty = op_CmpEq(n, 0)
   if op_MaskOr(empty, op_CmpLt(128, n)) {
     return 0
   }
-  i = p0
+  i = s
   loop {
-    break if op_CmpEq(i, p1)
+    break if op_CmpEq(i, e)
     let c = as::src(i)
     let a = as::isalnum(c)
     let dot = op_CmpEq(c, 46)
@@ -5674,29 +6138,39 @@ fn as::link_name_ok(p0: i64, p1: i64) -> i64 @hdr {
   }
   return 1
 }
-fn as::srcx(p0: i64, p1: i64) -> i64 @hdr {
-  if op_CmpLt(p0, p1) {
-    return as::src(p0)
+
+# srcx(i, e): source byte at `i`, or -1 when i >= e
+fn as::srcx(i: i64, e: i64) -> i64 @hdr {
+  if op_CmpLt(i, e) {
+    return as::src(i)
   }
   return -1
 }
-fn as::ar_num(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  let v = as::pdig(p0, p1, 10)
-  let bad = op_CmpEq(r_2[G_OK], 0)
-  let k0 = op_CmpEq(p2, 0)
+
+# ---------------------------------------------------------------- arenas
+
+# ar_num(s, e, k): Rust `parse::<u32>` (k = 0, len=) or `parse::<u16>` (k = 1 align=, 2 ver=)
+# of an arena value, or fail with the Rust message
+fn as::ar_num(s: i64, e: i64, k: i64) -> i64 @hdr {
+  let v = as::pdig(s, e, 10)
+  let bad = op_CmpEq(r_globals[G_OK], 0)
+  let k0 = op_CmpEq(k, 0)
   let b16 = op_CmpLtU(65535, v)
   let big0 = op_MaskAnd(k0, op_CmpLtU("U32MAX", v))
   if op_MaskOr(bad, op_MaskOr(big0, op_MaskAnd(op_MaskNot(k0), b16))) {
     if k0 {
-      as::fq("K_L108.off", "K_L108.len", p0, p1)
+      as::fq("K_L108.off", "K_L108.len", s, e)
     }
-    if op_CmpEq(p2, 1) {
-      as::fq("K_L109.off", "K_L109.len", p0, p1)
+    if op_CmpEq(k, 1) {
+      as::fq("K_L109.off", "K_L109.len", s, e)
     }
-    as::fq("K_L110.off", "K_L110.len", p0, p1)
+    as::fq("K_L110.off", "K_L110.len", s, e)
   }
   return v
 }
+
+# dir_arena(): `arena <id> len=<u32> [lane=<lane>] [mut=true|false|1|0] [align=<u16>]
+# [ver=<u16>]`; an id that is not a u32 takes the arena's index
 fn as::dir_arena() -> i64 @hdr {
   var nt @slot(0)
   nt = 0
@@ -5726,15 +6200,15 @@ fn as::dir_arena() -> i64 @hdr {
   has = 0
   var na @slot(13)
   na = 0
-  nt = r_2[G_NT]
-  na = r_2[G_NA]
+  nt = r_globals[G_NT]
+  na = r_globals[G_NA]
   if op_CmpLt(nt, 2) {
     as::fail("K_L111.off", "K_L111.len")
   }
   s = as::ts(1)
   e = as::te(1)
   id = as::pu32(s, e)
-  if op_CmpEq(r_2[G_OK], 0) {
+  if op_CmpEq(r_globals[G_OK], 0) {
     id = op_BitAnd(na, "U32MAX")
   }
   lane = "0x18"
@@ -5758,7 +6232,7 @@ fn as::dir_arena() -> i64 @hdr {
     } else {
       if op_CmpEq(as::seq(s, q, "K_AR_LANE.off", "K_AR_LANE.len"), 1) {
         lane = as::get("NS_LANE", v, e)
-        if op_CmpEq(r_2[G_OK], 0) {
+        if op_CmpEq(r_globals[G_OK], 0) {
           as::fq("K_L46.off", "K_L46.len", v, e)
         }
       } else {
@@ -5795,15 +6269,19 @@ fn as::dir_arena() -> i64 @hdr {
   if op_CmpLt(len12, op_Add(j, 2)) {
     un_RegionGrow(12, 65536)
   }
-  r_12[j] = op_BitOr(id, op_Shl(len, 32))
+  r_arenas[j] = op_BitOr(id, op_Shl(len, 32))
   let m8 = op_Shl(mut, 8)
   let a16 = op_Shl(al, 16)
   let v32 = op_Shl(ver, 32)
   let w1 = op_BitOr(op_BitOr(op_BitOr(lane, m8), a16), v32)
-  r_12[op_Add(j, 1)] = w1
-  r_2[G_NA] = op_Add(na, 1)
+  r_arenas[op_Add(j, 1)] = w1
+  r_globals[G_NA] = op_Add(na, 1)
   return 0
 }
+
+# dir_chan(): `chan <slot> cap=<C> kind=i64|scalar|region:<elem> [max=<M>]`. One ChanDecl proof
+# entry (rule 13: target slot, lo capacity, hi max length, witness kind | elem << 8), appended in
+# file order like every proof. A region channel needs max=; a scalar channel's max is 0.
 fn as::dir_chan() -> i64 @hdr {
   var nt @slot(0)
   nt = 0
@@ -5833,14 +6311,14 @@ fn as::dir_chan() -> i64 @hdr {
   haskind = 0
   var hasmax @slot(13)
   hasmax = 0
-  nt = r_2[G_NT]
+  nt = r_globals[G_NT]
   if op_CmpLt(nt, 2) {
     as::fail("K_L116.off", "K_L116.len")
   }
   s = as::ts(1)
   e = as::te(1)
   slot = as::pu16(s, e)
-  if op_CmpEq(r_2[G_OK], 0) {
+  if op_CmpEq(r_globals[G_OK], 0) {
     as::fq("K_L117.off", "K_L117.len", s, e)
   }
   hascap = 0
@@ -5911,31 +6389,36 @@ fn as::dir_chan() -> i64 @hdr {
   let chs_scal = op_CmpEq(kind, 0)
   if op_MaskAnd(chs_scal, op_CmpLt(slot, 64)) {
     let chs_bit = op_Shl(1, slot)
-    r_2[G_CHSC] = op_BitOr(r_2[G_CHSC], chs_bit)
+    r_globals[G_CHSC] = op_BitOr(r_globals[G_CHSC], chs_bit)
   }
   elem = op_Shl(elem, 8)
   as::proof_push(13, slot, cap, as::hw(max, op_BitOr(kind, elem)))
   return 0
 }
-fn as::ffi_lib_ok(p0: i64, p1: i64) -> i64 @hdr {
+
+# ---------------------------------------------------------------- ffi
+
+# ffi_lib_ok(s, e): pool bytes `[s, e)` are a SONAME of 1..=128 bytes of [A-Za-z0-9._+-], with no leading
+# or doubled dot
+fn as::ffi_lib_ok(s: i64, e: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
   var pd @slot(3)
   pd = 0
-  let n = op_Sub(p1, p0)
+  let n = op_Sub(e, s)
   if op_CmpLt(128, n) {
     return 0
   }
   if op_CmpLt(n, 1) {
     return 0
   }
-  if op_CmpEq(as::fsrc(p0), 46) {
+  if op_CmpEq(as::fsrc(s), 46) {
     return 0
   }
   pd = 0
-  i = p0
+  i = s
   loop {
-    break if op_CmpEq(i, p1)
+    break if op_CmpEq(i, e)
     let c = as::fsrc(i)
     let al1 = op_CmpEq(as::isalnum(c), 1)
     let dot = op_CmpEq(c, 46)
@@ -5956,24 +6439,26 @@ fn as::ffi_lib_ok(p0: i64, p1: i64) -> i64 @hdr {
   }
   return 1
 }
-fn as::ffi_sym_ok(p0: i64, p1: i64) -> i64 @hdr {
+
+# ffi_sym_ok(s, e): `[s, e)` is a C identifier of 1..=128 bytes, [A-Za-z_][A-Za-z0-9_]*
+fn as::ffi_sym_ok(s: i64, e: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
-  let n = op_Sub(p1, p0)
+  let n = op_Sub(e, s)
   if op_CmpLt(128, n) {
     return 0
   }
   if op_CmpLt(n, 1) {
     return 0
   }
-  let c0 = as::fsrc(p0)
+  let c0 = as::fsrc(s)
   let al0b = op_CmpEq(as::isalnum(c0), 1)
   if op_MaskNot(op_MaskAnd(al0b, op_MaskNot(op_CmpEq(as::isdigit(c0), 1)))) {
     return 0
   }
-  i = p0
+  i = s
   loop {
-    break if op_CmpEq(i, p1)
+    break if op_CmpEq(i, e)
     if op_MaskNot(op_CmpEq(as::isalnum(as::fsrc(i)), 1)) {
       return 0
     }
@@ -5981,23 +6466,27 @@ fn as::ffi_sym_ok(p0: i64, p1: i64) -> i64 @hdr {
   }
   return 1
 }
-fn as::ffi_str(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
+
+# ffi_str(s, e, k): decode the quoted string `[s, e)` (the value of `lib=` when k = 1, of `sym=`
+# when k = 0, of a c_export `sym=` when k = 2) into the string pool and check it; returns its pool
+# start (it ends at G_FSP)
+fn as::ffi_str(s: i64, e: i64, k: i64) -> i64 @hdr {
   var st @slot(3)
   st = 0
   var en @slot(4)
   en = 0
-  st = as::pstr(p0, p1)
-  en = r_2[G_FSP]
+  st = as::pstr(s, e)
+  en = r_globals[G_FSP]
   if op_CmpEq(as::utf8_ok(st, en), 0) {
-    if op_CmpEq(p2, 1) {
+    if op_CmpEq(k, 1) {
       as::fail("K_L129.off", "K_L129.len")
     }
-    if op_CmpEq(p2, 0) {
+    if op_CmpEq(k, 0) {
       as::fail("K_L130.off", "K_L130.len")
     }
     as::fail("K_L131.off", "K_L131.len")
   }
-  if op_CmpEq(p2, 1) {
+  if op_CmpEq(k, 1) {
     if op_CmpEq(as::ffi_lib_ok(st, en), 0) {
       as::mbeg()
       as::mstr("K_L132.off", "K_L132.len")
@@ -6009,7 +6498,7 @@ fn as::ffi_str(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
   }
   if op_CmpEq(as::ffi_sym_ok(st, en), 0) {
     as::mbeg()
-    if op_CmpEq(p2, 0) {
+    if op_CmpEq(k, 0) {
       as::mstr("K_L133.off", "K_L133.len")
     } else {
       as::mstr("K_L134.off", "K_L134.len")
@@ -6020,18 +6509,22 @@ fn as::ffi_str(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
   }
   return st
 }
-fn as::mpool(p0: i64, p1: i64) -> i64 @hdr {
+
+# mpool(s, e): string pool bytes `[s, e)` into the message
+fn as::mpool(s: i64, e: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
-  i = p0
+  i = s
   loop {
-    break if op_CmpEq(i, p1)
+    break if op_CmpEq(i, e)
     as::mputc(as::fsrc(i))
     i = op_Add(i, 1)
   }
   return 0
 }
-fn as::utf8_ok(p0: i64, p1: i64) -> i64 @hdr {
+
+# utf8_ok(s, e): 1 when string pool bytes `[s, e)` are valid UTF-8
+fn as::utf8_ok(s: i64, e: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
   var n @slot(3)
@@ -6042,9 +6535,9 @@ fn as::utf8_ok(p0: i64, p1: i64) -> i64 @hdr {
   hi = 0
   var k @slot(6)
   k = 0
-  i = p0
+  i = s
   loop {
-    break if op_MaskNot(op_CmpLt(i, p1))
+    break if op_MaskNot(op_CmpLt(i, e))
     let c = as::fsrc(i)
     i = op_Add(i, 1)
     n = 0
@@ -6083,7 +6576,7 @@ fn as::utf8_ok(p0: i64, p1: i64) -> i64 @hdr {
     k = 0
     loop {
       break if op_CmpEq(k, n)
-      if op_MaskNot(op_CmpLt(i, p1)) {
+      if op_MaskNot(op_CmpLt(i, e)) {
         return 0
       }
       let x = as::fsrc(i)
@@ -6099,44 +6592,50 @@ fn as::utf8_ok(p0: i64, p1: i64) -> i64 @hdr {
   }
   return 1
 }
-fn as::ffi_none(p0: i64, p1: i64) -> i64 @hdr {
-  if op_CmpEq(op_Sub(p1, p0), 0) {
+
+# ffi_none(s, e): the params value is empty or `none`, `void` or `0` (no parameters)
+fn as::ffi_none(s: i64, e: i64) -> i64 @hdr {
+  if op_CmpEq(op_Sub(e, s), 0) {
     return 1
   }
-  let a = as::seq(p0, p1, "K_NONE.off", "K_NONE.len")
-  let b = as::seq(p0, p1, "K_VOID.off", "K_VOID.len")
-  let c = as::seq(p0, p1, "K_ZERO.off", "K_ZERO.len")
+  let a = as::seq(s, e, "K_NONE.off", "K_NONE.len")
+  let b = as::seq(s, e, "K_VOID.off", "K_VOID.len")
+  let c = as::seq(s, e, "K_ZERO.off", "K_ZERO.len")
   return op_BitOr(op_BitOr(a, b), c)
 }
-fn as::ffi_kind(p0: i64, p1: i64) -> i64 @hdr {
-  let a1 = as::seq(p0, p1, "K_T_I64.off", "K_T_I64.len")
-  if op_CmpLt(0, op_BitOr(a1, as::seq(p0, p1, "K_T_I64U.off", "K_T_I64U.len"))) {
+
+# ffi_kind(s, e): parameter kind of `[s, e)` (0 i64, 1 f64, 2 ptr_ro, 3 ptr_nul, 4 ptr_mut), or -1
+fn as::ffi_kind(s: i64, p1: i64) -> i64 @hdr {
+  let a1 = as::seq(s, p1, "K_T_I64.off", "K_T_I64.len")
+  if op_CmpLt(0, op_BitOr(a1, as::seq(s, p1, "K_T_I64U.off", "K_T_I64U.len"))) {
     return 0
   }
-  let b1 = as::seq(p0, p1, "K_T_F64.off", "K_T_F64.len")
-  if op_CmpLt(0, op_BitOr(b1, as::seq(p0, p1, "K_T_F64U.off", "K_T_F64U.len"))) {
+  let b1 = as::seq(s, p1, "K_T_F64.off", "K_T_F64.len")
+  if op_CmpLt(0, op_BitOr(b1, as::seq(s, p1, "K_T_F64U.off", "K_T_F64U.len"))) {
     return 1
   }
-  let c1 = as::seq(p0, p1, "K_FF_RO.off", "K_FF_RO.len")
-  let c2 = as::seq(p0, p1, "K_FF_ROU.off", "K_FF_ROU.len")
-  let c3 = as::seq(p0, p1, "K_FF_ROL.off", "K_FF_ROL.len")
+  let c1 = as::seq(s, p1, "K_FF_RO.off", "K_FF_RO.len")
+  let c2 = as::seq(s, p1, "K_FF_ROU.off", "K_FF_ROU.len")
+  let c3 = as::seq(s, p1, "K_FF_ROL.off", "K_FF_ROL.len")
   if op_CmpLt(0, op_BitOr(op_BitOr(c1, c2), c3)) {
     return 2
   }
-  let d1 = as::seq(p0, p1, "K_FF_NUL.off", "K_FF_NUL.len")
-  let d2 = as::seq(p0, p1, "K_FF_NULU.off", "K_FF_NULU.len")
-  let d3 = as::seq(p0, p1, "K_FF_NULL.off", "K_FF_NULL.len")
+  let d1 = as::seq(s, p1, "K_FF_NUL.off", "K_FF_NUL.len")
+  let d2 = as::seq(s, p1, "K_FF_NULU.off", "K_FF_NULU.len")
+  let d3 = as::seq(s, p1, "K_FF_NULL.off", "K_FF_NULL.len")
   if op_CmpLt(0, op_BitOr(op_BitOr(d1, d2), d3)) {
     return 3
   }
-  let e1 = as::seq(p0, p1, "K_FF_MUT.off", "K_FF_MUT.len")
-  let e2 = as::seq(p0, p1, "K_FF_MUTU.off", "K_FF_MUTU.len")
-  let e3 = as::seq(p0, p1, "K_FF_MUTL.off", "K_FF_MUTL.len")
+  let e1 = as::seq(s, p1, "K_FF_MUT.off", "K_FF_MUT.len")
+  let e2 = as::seq(s, p1, "K_FF_MUTU.off", "K_FF_MUTU.len")
+  let e3 = as::seq(s, p1, "K_FF_MUTL.off", "K_FF_MUTL.len")
   if op_CmpLt(0, op_BitOr(op_BitOr(e1, e2), e3)) {
     return 4
   }
   return -1
 }
+
+# ffi_ret(s, e): return kind (0 void, 1 i64, 2 f64) of the trimmed value `[s, e)`
 fn as::ffi_ret(p0: i64, p1: i64) -> i64 @hdr {
   var s @slot(2)
   s = 0
@@ -6163,7 +6662,10 @@ fn as::ffi_ret(p0: i64, p1: i64) -> i64 @hdr {
   as::mend()
   return -1
 }
-fn as::ffi_params(p0: i64, p1: i64) -> i64 @hdr {
+
+# ffi_params(s, e): the params value `p0,p1,...` (at most 6 kinds) packed as kind i at bits 8i,
+# with the arity at bit 48
+fn as::ffi_params(s: i64, e: i64) -> i64 @hdr {
   var p @slot(2)
   p = 0
   var c @slot(3)
@@ -6176,15 +6678,15 @@ fn as::ffi_params(p0: i64, p1: i64) -> i64 @hdr {
   t = 0
   var k @slot(7)
   k = 0
-  if op_CmpEq(as::ffi_none(p0, p1), 1) {
+  if op_CmpEq(as::ffi_none(s, e), 1) {
     return 0
   }
-  p = p0
+  p = s
   c = 0
   pk = 0
   loop {
-    q = as::find_ch(p, p1, 44)
-    t = p1
+    q = as::find_ch(p, e, 44)
+    t = e
     let nocm = op_CmpLt(q, 0)
     if op_MaskNot(nocm) {
       t = op_Add(q, 0)
@@ -6209,28 +6711,32 @@ fn as::ffi_params(p0: i64, p1: i64) -> i64 @hdr {
   }
   return op_BitOr(pk, op_Shl(c, 48))
 }
-fn as::ffi_lib_find(p0: i64, p1: i64) -> i64 @hdr {
+
+# ffi_lib_find(s, e): index of the library named `[s, e)` in the ffi library table, or -1
+fn as::ffi_lib_find(s: i64, e: i64) -> i64 @hdr {
   var k @slot(2)
   k = 0
   var ln @slot(3)
   ln = 0
-  ln = op_Sub(p1, p0)
+  ln = op_Sub(e, s)
   k = 0
   loop {
-    break if op_MaskNot(op_CmpLt(k, r_2[G_NFFL]))
-    let w = r_15[k]
+    break if op_MaskNot(op_CmpLt(k, r_globals[G_NFFL]))
+    let w = r_ffilib[k]
     let ls = op_BitAnd(w, "U32MAX")
-    if op_CmpEq(as::ffi_same(p0, ln, ls, op_ShrU(w, 32)), 1) {
+    if op_CmpEq(as::ffi_same(s, ln, ls, op_ShrU(w, 32)), 1) {
       return k
     }
     k = op_Add(k, 1)
   }
   return -1
 }
-fn as::ffi_lib_add(p0: i64, p1: i64) -> i64 @hdr {
+
+# ffi_lib_add(s, e): append the library `[s, e)` to the ffi library table; returns its index
+fn as::ffi_lib_add(s: i64, e: i64) -> i64 @hdr {
   var n @slot(2)
   n = 0
-  n = r_2[G_NFFL]
+  n = r_globals[G_NFFL]
   if op_CmpLt(4095, n) {
     as::fail("K_E_FFI.off", "K_E_FFI.len")
   }
@@ -6238,21 +6744,23 @@ fn as::ffi_lib_add(p0: i64, p1: i64) -> i64 @hdr {
   if op_CmpLt(op_RegionLen(15), need) {
     un_RegionGrow(15, 65536)
   }
-  r_15[n] = op_BitOr(p0, op_Shl(op_Sub(p1, p0), 32))
-  r_2[G_NFFL] = need
+  r_ffilib[n] = op_BitOr(s, op_Shl(op_Sub(e, s), 32))
+  r_globals[G_NFFL] = need
   return n
 }
-fn as::ffi_same(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# ffi_same(a, al, b, bl): 1 when source `[a, a+al)` and `[b, b+bl)` hold the same bytes
+fn as::ffi_same(a: i64, al: i64, b: i64, bl: i64) -> i64 @hdr {
   var k @slot(4)
   k = 0
-  if op_MaskNot(op_CmpEq(p1, p3)) {
+  if op_MaskNot(op_CmpEq(al, bl)) {
     return 0
   }
   k = 0
   loop {
-    break if op_CmpEq(k, p1)
-    let x = op_Add(p0, k)
-    let y = op_Add(p2, k)
+    break if op_CmpEq(k, al)
+    let x = op_Add(a, k)
+    let y = op_Add(b, k)
     let cx = as::fsrc(x)
     if op_MaskNot(op_CmpEq(cx, as::fsrc(y))) {
       return 0
@@ -6261,22 +6769,29 @@ fn as::ffi_same(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
   }
   return 1
 }
-fn as::ffi_dup(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# ffi_dup(lib, s, n, nimp): 1 when an import of library `lib` has the symbol `[s, s+n)`
+fn as::ffi_dup(lib: i64, s: i64, n: i64, nimp: i64) -> i64 @hdr {
   var j @slot(4)
   j = 0
   j = 0
   loop {
-    break if op_CmpEq(j, p3)
+    break if op_CmpEq(j, nimp)
     let k4 = op_Shl(j, 2)
-    let libeq = op_CmpEq(op_BitAnd(r_14[k4], 65535), p0)
-    let ps = r_14[op_Add(k4, 2)]
-    if op_MaskAnd(libeq, op_CmpEq(as::ffi_same(p1, p2, ps, r_14[op_Add(k4, 3)]), 1)) {
+    let libeq = op_CmpEq(op_BitAnd(r_ffiimp[k4], 65535), lib)
+    let ps = r_ffiimp[op_Add(k4, 2)]
+    if op_MaskAnd(libeq, op_CmpEq(as::ffi_same(s, n, ps, r_ffiimp[op_Add(k4, 3)]), 1)) {
       return 1
     }
     j = op_Add(j, 1)
   }
   return 0
 }
+
+# dir_ffi(): `ffi <id> lib="<soname>" sym="<c_symbol>" params=<none|p0,...> ret=<void|i64|f64>
+# [worker_safe=true|false]`. The id is the next dense import index. The import goes to region 14
+# and its library (first seen order) to region 15; no proof entry is added. A worker_safe import
+# makes the image RLFF v2 (minor = 1).
 fn as::dir_ffi() -> i64 @hdr {
   var nt @slot(0)
   nt = 0
@@ -6327,10 +6842,10 @@ fn as::dir_ffi() -> i64 @hdr {
   s = as::ts(1)
   e = as::te(1)
   id = as::pu16(s, e)
-  if op_CmpEq(r_2[G_OK], 0) {
+  if op_CmpEq(r_globals[G_OK], 0) {
     as::fq("K_L141.off", "K_L141.len", s, e)
   }
-  nimp = r_2[G_NFFI]
+  nimp = r_globals[G_NFFI]
   if op_MaskNot(op_CmpEq(id, nimp)) {
     as::mbeg()
     as::mstr("K_L142.off", "K_L142.len")
@@ -6367,12 +6882,12 @@ fn as::dir_ffi() -> i64 @hdr {
     v = op_Add(q, 1)
     if op_CmpEq(as::seq(s, q, "K_FF_LIB.off", "K_FF_LIB.len"), 1) {
       ls = as::ffi_str(v, e, 1)
-      le = r_2[G_FSP]
+      le = r_globals[G_FSP]
       hl = 1
     } else {
       if op_CmpEq(as::seq(s, q, "K_FF_SYM.off", "K_FF_SYM.len"), 1) {
         ss = as::ffi_str(v, e, 0)
-        se = r_2[G_FSP]
+        se = r_globals[G_FSP]
         hs = 1
       } else {
         if op_CmpEq(as::seq(s, q, "K_FF_PARAMS.off", "K_FF_PARAMS.len"), 1) {
@@ -6443,17 +6958,19 @@ fn as::dir_ffi() -> i64 @hdr {
   let ah = op_Shl(arity, 16)
   let rh = op_Shl(ret, 24)
   let wh = op_Shl(ws, 32)
-  r_14[base] = op_BitOr(op_BitOr(op_BitOr(lidx, ah), rh), wh)
-  r_14[op_Add(base, 1)] = pk
-  r_14[op_Add(base, 2)] = ss
-  r_14[op_Add(base, 3)] = sl
-  r_2[G_NFFI] = op_Add(nimp, 1)
+  r_ffiimp[base] = op_BitOr(op_BitOr(op_BitOr(lidx, ah), rh), wh)
+  r_ffiimp[op_Add(base, 1)] = pk
+  r_ffiimp[op_Add(base, 2)] = ss
+  r_ffiimp[op_Add(base, 3)] = sl
+  r_globals[G_NFFI] = op_Add(nimp, 1)
   if op_CmpLt(0, ws) {
-    r_2[G_FFV2] = 1
-    r_2[G_VER] = 1
+    r_globals[G_FFV2] = 1
+    r_globals[G_VER] = 1
   }
   return 0
 }
+
+# ffi_bytes(): length of the RLFF section (Section 5c), 0 when there are no ffi imports
 fn as::ffi_bytes() -> i64 @hdr {
   var t @slot(0)
   t = 0
@@ -6465,76 +6982,84 @@ fn as::ffi_bytes() -> i64 @hdr {
   nl = 0
   var ni @slot(4)
   ni = 0
-  if op_CmpEq(r_2[G_RAWF], 1) {
-    return r_2[G_RAWFL]
+  if op_CmpEq(r_globals[G_RAWF], 1) {
+    return r_globals[G_RAWFL]
   }
-  let nimp = r_2[G_NFFI]
+  let nimp = r_globals[G_NFFI]
   if op_CmpEq(nimp, 0) {
     return 0
   }
   ni = op_Add(nimp, 0)
-  nl = r_2[G_NFFL]
-  fx = op_Add(op_Shl(r_2[G_FFV2], 1), 12)
+  nl = r_globals[G_NFFL]
+  fx = op_Add(op_Shl(r_globals[G_FFV2], 1), 12)
   t = 12
   k = 0
   loop {
     break if op_CmpEq(k, nl)
-    t = op_Add(t, op_Add(op_ShrU(r_15[k], 32), 2))
+    t = op_Add(t, op_Add(op_ShrU(r_ffilib[k], 32), 2))
     k = op_Add(k, 1)
   }
   k = 0
   loop {
     break if op_CmpEq(k, ni)
-    t = op_Add(t, op_Add(fx, r_14[op_Add(op_Shl(k, 2), 3)]))
+    t = op_Add(t, op_Add(fx, r_ffiimp[op_Add(op_Shl(k, 2), 3)]))
     k = op_Add(k, 1)
   }
   return t
 }
-fn as::ob16(p0: i64, p1: i64) -> i64 @hdr {
-  as::ob(p0, op_BitAnd(p1, 255))
-  let hi = op_BitAnd(op_ShrU(p1, 8), 255)
-  as::ob(op_Add(p0, 1), hi)
+
+# ob16(i, v): little-endian u16 at output offset `i`
+fn as::ob16(i: i64, v: i64) -> i64 @hdr {
+  as::ob(i, op_BitAnd(v, 255))
+  let hi = op_BitAnd(op_ShrU(v, 8), 255)
+  as::ob(op_Add(i, 1), hi)
   return 0
 }
-fn as::ffi_put(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
+
+# ffi_put(p, s, n): copy `n` source bytes from `s` to output offset `p`; returns the offset after
+fn as::ffi_put(p: i64, s: i64, n: i64) -> i64 @hdr {
   var j @slot(3)
   j = 0
   j = 0
   loop {
-    break if op_CmpEq(j, p2)
-    let c = as::fsrc(op_Add(p1, j))
-    as::ob(op_Add(p0, j), c)
+    break if op_CmpEq(j, n)
+    let c = as::fsrc(op_Add(s, j))
+    as::ob(op_Add(p, j), c)
     j = op_Add(j, 1)
   }
-  return op_Add(p0, p2)
+  return op_Add(p, n)
 }
-fn as::ffi_pput(p0: i64, p1: i64) -> i64 @hdr {
+
+# ffi_pput(p, pk): the six parameter bytes of a packed import, at output offset `p`
+fn as::ffi_pput(p: i64, pk: i64) -> i64 @hdr {
   var j @slot(2)
   j = 0
   j = 0
   loop {
     break if op_CmpEq(j, 6)
-    let b = op_BitAnd(op_ShrU(p1, op_Shl(j, 3)), 255)
-    as::ob(op_Add(p0, j), b)
+    let b = op_BitAnd(op_ShrU(pk, op_Shl(j, 3)), 255)
+    as::ob(op_Add(p, j), b)
     j = op_Add(j, 1)
   }
-  return op_Add(p0, 6)
+  return op_Add(p, 6)
 }
-fn as::ffi_imp(p0: i64, p1: i64) -> i64 @hdr {
-  let k4 = op_Shl(p1, 2)
-  let w = r_14[k4]
-  let pk = r_14[op_Add(k4, 1)]
-  let ss = r_14[op_Add(k4, 2)]
-  let sl = r_14[op_Add(k4, 3)]
+
+# ffi_imp(p, k): import record `k` of the RLFF section at output offset `p`; returns the offset after
+fn as::ffi_imp(p: i64, k: i64) -> i64 @hdr {
+  let k4 = op_Shl(k, 2)
+  let w = r_ffiimp[k4]
+  let pk = r_ffiimp[op_Add(k4, 1)]
+  let ss = r_ffiimp[op_Add(k4, 2)]
+  let sl = r_ffiimp[op_Add(k4, 3)]
   let lidx = op_BitAnd(w, 65535)
   let arity = op_BitAnd(op_ShrU(w, 16), 255)
   let ret = op_BitAnd(op_ShrU(w, 24), 255)
   let flag = op_BitAnd(op_ShrU(w, 32), 1)
-  let v2 = r_2[G_FFV2]
-  as::ob16(p0, lidx)
-  as::ob(op_Add(p0, 2), arity)
-  as::ob(op_Add(p0, 3), ret)
-  let pp = as::ffi_pput(op_Add(p0, 4), pk)
+  let v2 = r_globals[G_FFV2]
+  as::ob16(p, lidx)
+  as::ob(op_Add(p, 2), arity)
+  as::ob(op_Add(p, 3), ret)
+  let pp = as::ffi_pput(op_Add(p, 4), pk)
   if op_CmpLt(0, v2) {
     as::ob16(pp, flag)
   }
@@ -6542,7 +7067,9 @@ fn as::ffi_imp(p0: i64, p1: i64) -> i64 @hdr {
   as::ob16(sa, sl)
   return as::ffi_put(op_Add(sa, 2), ss, sl)
 }
-fn as::ins_ffi(p0: i64) -> i64 @hdr {
+
+# ins_ffi(i): the RLFF section (Section 5c) at output offset `i`
+fn as::ins_ffi(i: i64) -> i64 @hdr {
   var k @slot(1)
   k = 0
   var p @slot(2)
@@ -6551,34 +7078,34 @@ fn as::ins_ffi(p0: i64) -> i64 @hdr {
   nl = 0
   var ni @slot(4)
   ni = 0
-  if op_CmpEq(r_2[G_RAWF], 1) {
-    let rl = r_2[G_RAWFL]
+  if op_CmpEq(r_globals[G_RAWF], 1) {
+    let rl = r_globals[G_RAWFL]
     k = 0
     loop {
       break if op_CmpEq(k, rl)
-      let rv = op_Cast(r_18[k])
-      as::ob(op_Add(p0, k), rv)
+      let rv = op_Cast(r_rawffi[k])
+      as::ob(op_Add(i, k), rv)
       k = op_Add(k, 1)
     }
     return 0
   }
-  nl = r_2[G_NFFL]
-  ni = r_2[G_NFFI]
-  let ver = op_Add(r_2[G_FFV2], 1)
-  as::ob(p0, 82)
-  as::ob(op_Add(p0, 1), 76)
-  as::ob(op_Add(p0, 2), 70)
-  as::ob(op_Add(p0, 3), 70)
-  as::ob(op_Add(p0, 4), ver)
-  as::ob(op_Add(p0, 5), 0)
-  as::ob16(op_Add(p0, 6), nl)
-  as::ob16(op_Add(p0, 8), ni)
-  as::ob16(op_Add(p0, 10), 0)
-  p = op_Add(p0, 12)
+  nl = r_globals[G_NFFL]
+  ni = r_globals[G_NFFI]
+  let ver = op_Add(r_globals[G_FFV2], 1)
+  as::ob(i, 82)
+  as::ob(op_Add(i, 1), 76)
+  as::ob(op_Add(i, 2), 70)
+  as::ob(op_Add(i, 3), 70)
+  as::ob(op_Add(i, 4), ver)
+  as::ob(op_Add(i, 5), 0)
+  as::ob16(op_Add(i, 6), nl)
+  as::ob16(op_Add(i, 8), ni)
+  as::ob16(op_Add(i, 10), 0)
+  p = op_Add(i, 12)
   k = 0
   loop {
     break if op_CmpEq(k, nl)
-    let lw = r_15[k]
+    let lw = r_ffilib[k]
     let ls = op_BitAnd(lw, "U32MAX")
     let ll = op_ShrU(lw, 32)
     as::ob16(p, ll)
@@ -6593,40 +7120,53 @@ fn as::ins_ffi(p0: i64) -> i64 @hdr {
   }
   return 0
 }
-fn as::cx_u8(p0: i64, p1: i64) -> i64 @hdr {
-  st_RegionStore("u8x1", 16, p0, u8(op_BitAnd(p1, 255)))
+
+# ---------------------------------------------------------------- c_export (Section 5d, RLFX v1)
+
+# cx_u8(p, v): store the low 8 bits of `v` at offset `p` of the export table (region 16)
+fn as::cx_u8(p: i64, v: i64) -> i64 @hdr {
+  st_RegionStore("u8x1", 16, p, u8(op_BitAnd(v, 255)))
   return 0
 }
-fn as::cx_u16(p0: i64, p1: i64) -> i64 @hdr {
-  st_RegionStore("u8x1", 16, p0, u8(op_BitAnd(p1, 255)))
-  let hb = u8(op_BitAnd(op_ShrU(p1, 8), 255))
-  let p1_x = op_Add(p0, 1)
-  r_16[p1_x] = hb
+
+# cx_u16(p, v): store the low 16 bits of `v` little-endian at offset `p` of region 16
+fn as::cx_u16(p: i64, v: i64) -> i64 @hdr {
+  st_RegionStore("u8x1", 16, p, u8(op_BitAnd(v, 255)))
+  let hb = u8(op_BitAnd(op_ShrU(v, 8), 255))
+  let p1_x = op_Add(p, 1)
+  r_export[p1_x] = hb
   return 0
 }
-fn as::cx_room(p0: i64) -> i64 @hdr {
-  if op_CmpLt(op_RegionLen(16), p0) {
+
+# cx_room(n): make region 16 at least `n` bytes long
+fn as::cx_room(n: i64) -> i64 @hdr {
+  if op_CmpLt(op_RegionLen(16), n) {
     un_RegionGrow(16, 65536)
   }
   return 0
 }
-fn as::cx_same(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
+
+# cx_same(p, s, n): 1 when export table bytes [p, p+n) equal source bytes [s, s+n)
+fn as::cx_same(p: i64, s: i64, n: i64) -> i64 @hdr {
   var k @slot(3)
   k = 0
   k = 0
   loop {
-    break if op_CmpEq(k, p2)
-    let pa = op_Add(p0, k)
-    let sa = op_Add(p1, k)
-    let a = r_16[pa]
-    if op_MaskNot(op_CmpEq(a, r_17[sa])) {
+    break if op_CmpEq(k, n)
+    let pa = op_Add(p, k)
+    let sa = op_Add(s, k)
+    let a = r_export[pa]
+    if op_MaskNot(op_CmpEq(a, r_pool[sa])) {
       return 0
     }
     k = op_Add(k, 1)
   }
   return 1
 }
-fn as::cx_param(p0: i64, p1: i64) -> i64 @hdr {
+
+# cx_param(s, e): one c_export parameter `[s, e)`: i64 (0), f64 (1), buf_ro(<n>) (2) or
+# buf_mut(<n>) (3), region slot n in 0..=63. Returns kind | slot<<8; fails on anything else.
+fn as::cx_param(s: i64, e: i64) -> i64 @hdr {
   var st @slot(2)
   st = 0
   var sl @slot(3)
@@ -6636,34 +7176,34 @@ fn as::cx_param(p0: i64, p1: i64) -> i64 @hdr {
   st = 0
   sl = 0
   k = 0
-  if op_CmpEq(as::seq(p0, p1, "K_CX_I64.off", "K_CX_I64.len"), 1) {
+  if op_CmpEq(as::seq(s, e, "K_CX_I64.off", "K_CX_I64.len"), 1) {
     return 0
   }
-  if op_CmpEq(as::seq(p0, p1, "K_CX_F64.off", "K_CX_F64.len"), 1) {
+  if op_CmpEq(as::seq(s, e, "K_CX_F64.off", "K_CX_F64.len"), 1) {
     return 1
   }
-  let cl = op_Sub(p1, 1)
-  let cok = op_CmpEq(as::srcx(cl, p1), 41)
-  let ln = op_Sub(p1, p0)
-  let rob = op_CmpEq(as::pre(p0, p1, "K_CX_BRO.off", "K_CX_BRO.len"), 1)
+  let cl = op_Sub(e, 1)
+  let cok = op_CmpEq(as::srcx(cl, e), 41)
+  let ln = op_Sub(e, s)
+  let rob = op_CmpEq(as::pre(s, e, "K_CX_BRO.off", "K_CX_BRO.len"), 1)
   if op_MaskAnd(op_MaskAnd(rob, op_CmpLt(7, ln)), cok) {
-    st = op_Add(p0, 7)
+    st = op_Add(s, 7)
     sl = 2
   }
-  let mub = op_CmpEq(as::pre(p0, p1, "K_CX_BMU.off", "K_CX_BMU.len"), 1)
+  let mub = op_CmpEq(as::pre(s, e, "K_CX_BMU.off", "K_CX_BMU.len"), 1)
   if op_MaskAnd(op_MaskAnd(mub, op_CmpLt(8, ln)), cok) {
-    st = op_Add(p0, 8)
+    st = op_Add(s, 8)
     sl = 3
   }
   if op_CmpEq(sl, 0) {
     as::mbeg()
     as::mstr("K_L154.off", "K_L154.len")
-    as::msrc(p0, p1)
+    as::msrc(s, e)
     as::mstr("K_L155.off", "K_L155.len")
     as::mend()
   }
   let slot = as::pu8(st, cl)
-  if op_CmpEq(r_2[G_OK], 0) {
+  if op_CmpEq(r_globals[G_OK], 0) {
     as::mbeg()
     as::mstr("K_L97.off", "K_L97.len")
     as::cx_bname(sl)
@@ -6683,31 +7223,39 @@ fn as::cx_param(p0: i64, p1: i64) -> i64 @hdr {
   }
   return op_BitOr(sl, op_Shl(slot, 8))
 }
-fn as::cx_bname(p0: i64) -> i64 @hdr {
-  if op_CmpEq(p0, 2) {
+
+# cx_bname(kind): `buf_ro` (2) or `buf_mut` (3) into the message
+fn as::cx_bname(kind: i64) -> i64 @hdr {
+  if op_CmpEq(kind, 2) {
     as::mstr("K_L161.off", "K_L161.len")
     return 0
   }
   as::mstr("K_L162.off", "K_L162.len")
   return 0
 }
-fn as::cx_ret(p0: i64, p1: i64) -> i64 @hdr {
-  if op_CmpEq(as::seq(p0, p1, "K_CX_VOID.off", "K_CX_VOID.len"), 1) {
+
+# cx_ret(s, e): return kind of a c_export: void (0), i64 (1), f64 (2), or -1
+fn as::cx_ret(s: i64, e: i64) -> i64 @hdr {
+  if op_CmpEq(as::seq(s, e, "K_CX_VOID.off", "K_CX_VOID.len"), 1) {
     return 0
   }
-  if op_CmpEq(as::seq(p0, p1, "K_CX_I64.off", "K_CX_I64.len"), 1) {
+  if op_CmpEq(as::seq(s, e, "K_CX_I64.off", "K_CX_I64.len"), 1) {
     return 1
   }
-  if op_CmpEq(as::seq(p0, p1, "K_CX_F64.off", "K_CX_F64.len"), 1) {
+  if op_CmpEq(as::seq(s, e, "K_CX_F64.off", "K_CX_F64.len"), 1) {
     return 2
   }
   as::mbeg()
   as::mstr("K_L163.off", "K_L163.len")
-  as::msrc(p0, p1)
+  as::msrc(s, e)
   as::mstr("K_L136.off", "K_L136.len")
   as::mend()
   return -1
 }
+
+# cx_params(v, e, base): the params value `[v, e)` of a c_export: `void`, `none`, `0` or an empty
+# value (no parameters), or comma-separated kinds. Writes the parameter kinds and buffer slots of
+# the record at `base` (params at base+4+i, bound slots at base+10+i). Returns the count, or -1.
 asm {
 Func as::cx_params  # (3)
 local %c = 3
@@ -6802,6 +7350,11 @@ End
 End
 End %c
 }
+
+# dir_cexp(): `c_export <id> func=<n> sym="<c_symbol>" params=<void|p0,...> ret=<void|i64|f64>`.
+# The id is the next dense export index. The record (18 bytes + symbol, Section 5d) goes to
+# region 16 after the 12-byte RLFX header, which cx_finish writes. The image becomes RLFX v1
+# (minor = 1). The func is an id or a name from an earlier `export func` or `import func`.
 fn as::dir_cexp() -> i64 @hdr {
   var nt @slot(0)
   nt = 0
@@ -6856,10 +7409,10 @@ fn as::dir_cexp() -> i64 @hdr {
   s = as::ts(1)
   e = as::te(1)
   id = as::pu16(s, e)
-  if op_CmpEq(r_2[G_OK], 0) {
+  if op_CmpEq(r_globals[G_OK], 0) {
     as::fq("K_L168.off", "K_L168.len", s, e)
   }
-  nx = r_2[G_NCX]
+  nx = r_globals[G_NCX]
   if op_MaskNot(op_CmpEq(id, nx)) {
     as::mbeg()
     as::mstr("K_L169.off", "K_L169.len")
@@ -6872,7 +7425,7 @@ fn as::dir_cexp() -> i64 @hdr {
   if op_CmpLt(4095, nx) {
     as::fail_tok("K_E_CEXP.off", "K_E_CEXP.len", s, e)
   }
-  base = r_2[G_CXL]
+  base = r_globals[G_CXL]
   if op_CmpEq(base, 0) {
     base = 12
   }
@@ -6898,9 +7451,9 @@ fn as::dir_cexp() -> i64 @hdr {
     v = op_Add(q, 1)
     if op_CmpEq(as::seq(s, q, "K_CX_FUNC.off", "K_CX_FUNC.len"), 1) {
       fid = as::pu16(v, e)
-      if op_CmpEq(r_2[G_OK], 0) {
+      if op_CmpEq(r_globals[G_OK], 0) {
         fid = as::get("NS_FNAME", v, e)
-        if op_CmpEq(r_2[G_OK], 0) {
+        if op_CmpEq(r_globals[G_OK], 0) {
           as::fq("K_L171.off", "K_L171.len", v, e)
         }
       }
@@ -6908,7 +7461,7 @@ fn as::dir_cexp() -> i64 @hdr {
     } else {
       if op_CmpEq(as::seq(s, q, "K_CX_SYM.off", "K_CX_SYM.len"), 1) {
         ss = as::ffi_str(v, e, 2)
-        se = r_2[G_FSP]
+        se = r_globals[G_FSP]
         hs = 1
       } else {
         if op_CmpEq(as::seq(s, q, "K_CX_PARAMS.off", "K_CX_PARAMS.len"), 1) {
@@ -6943,14 +7496,15 @@ fn as::dir_cexp() -> i64 @hdr {
   if op_MaskOr(sl0, op_CmpLt(128, sl)) {
     as::fail("K_E_CEXP.off", "K_E_CEXP.len")
   }
+  # no two exports may share a symbol name: walk the records written so far
   j = 0
   pos = 12
   loop {
     break if op_CmpEq(j, nx)
     let p16 = op_Add(pos, 16)
     let p17 = op_Add(pos, 17)
-    let b0 = r_16[p16]
-    let b1 = r_16[p17]
+    let b0 = r_export[p16]
+    let b1 = r_export[p17]
     let c0 = i64(b0)
     lj = op_BitOr(c0, op_Shl(i64(b1), 8))
     if op_CmpEq(lj, sl) {
@@ -6965,23 +7519,27 @@ fn as::dir_cexp() -> i64 @hdr {
     pos = op_Add(op_Add(pos, 18), lj)
     j = op_Add(j, 1)
   }
+  # record: symbol bytes, then the fixed fields
   kk = 0
   loop {
     break if op_CmpEq(kk, sl)
     let src = op_Add(ss, kk)
     let dst = op_Add(op_Add(base, 18), kk)
-    st_RegionStore("u8x1", 16, dst, r_17[src])
+    st_RegionStore("u8x1", 16, dst, r_pool[src])
     kk = op_Add(kk, 1)
   }
   as::cx_u16(base, fid)
   as::cx_u8(op_Add(base, 2), cl)
   as::cx_u8(op_Add(base, 3), ret)
   as::cx_u16(op_Add(base, 16), sl)
-  r_2[G_CXL] = op_Add(op_Add(base, 18), sl)
-  r_2[G_NCX] = op_Add(nx, 1)
-  r_2[G_VER] = 1
+  r_globals[G_CXL] = op_Add(op_Add(base, 18), sl)
+  r_globals[G_NCX] = op_Add(nx, 1)
+  r_globals[G_VER] = 1
   return 0
 }
+
+# cx_finish(): the 12-byte RLFX v1 header at the start of region 16 (magic, version 1, flags 0,
+# export count, reserved zeros)
 fn as::cx_finish() -> i64 @hdr {
   as::cx_u8(0, 82)
   as::cx_u8(1, 76)
@@ -6989,42 +7547,51 @@ fn as::cx_finish() -> i64 @hdr {
   as::cx_u8(3, 88)
   as::cx_u8(4, 1)
   as::cx_u8(5, 0)
-  as::cx_u16(6, r_2[G_NCX])
+  as::cx_u16(6, r_globals[G_NCX])
   as::cx_u8(8, 0)
   as::cx_u8(9, 0)
   as::cx_u8(10, 0)
   as::cx_u8(11, 0)
   return 0
 }
-fn as::ins_cexp(p0: i64, p1: i64) -> i64 @hdr {
+
+# ins_cexp(p, n): copy the first `n` bytes of the export table (region 16) to output offset `p`
+fn as::ins_cexp(p: i64, n: i64) -> i64 @hdr {
   var k @slot(2)
   k = 0
   k = 0
   loop {
-    break if op_CmpEq(k, p1)
-    let src = r_16[k]
-    r_1[op_Add(p0, k)] = src
+    break if op_CmpEq(k, n)
+    let src = r_export[k]
+    r_out[op_Add(p, k)] = src
     k = op_Add(k, 1)
   }
   return 0
 }
-fn as::hs_name(p0: i64) -> i64 @hdr {
-  if op_CmpEq(p0, 0) {
+
+# ---------------------------------------------------------------- raw sections
+
+# hs_name(k): print the directive name of raw section kind `k` (0 const_data, 1 link_meta,
+# 2 ffi_meta, 3 export_meta)
+fn as::hs_name(k: i64) -> i64 @hdr {
+  if op_CmpEq(k, 0) {
     as::mstr("K_L178.off", "K_L178.len")
     return 0
   }
-  if op_CmpEq(p0, 1) {
+  if op_CmpEq(k, 1) {
     as::mstr("K_L179.off", "K_L179.len")
     return 0
   }
-  if op_CmpEq(p0, 2) {
+  if op_CmpEq(k, 2) {
     as::mstr("K_L180.off", "K_L180.len")
     return 0
   }
   as::mstr("K_L181.off", "K_L181.len")
   return 0
 }
-fn as::dir_hexsec(p0: i64) -> i64 @hdr {
+
+# dir_hexsec(k): `<directive> hex "<hex>"`, the bytes appended to raw section kind `k` (hs_name)
+fn as::dir_hexsec(k: i64) -> i64 @hdr {
   var nt @slot(1)
   nt = 0
   var ks @slot(2)
@@ -7037,12 +7604,12 @@ fn as::dir_hexsec(p0: i64) -> i64 @hdr {
   re = 0
   var le @slot(6)
   le = 0
-  nt = r_2[G_NT]
-  le = r_2[G_LE]
+  nt = r_globals[G_NT]
+  le = r_globals[G_LE]
   if op_CmpLt(nt, 2) {
     as::mbeg()
     as::mstr("K_L182.off", "K_L182.len")
-    as::hs_name(p0)
+    as::hs_name(k)
     as::mputc(39)
     as::mend()
   }
@@ -7051,7 +7618,7 @@ fn as::dir_hexsec(p0: i64) -> i64 @hdr {
   if op_CmpEq(as::seq(ks, ke, "K_HEX.off", "K_HEX.len"), 0) {
     as::mbeg()
     as::mstr("K_L183.off", "K_L183.len")
-    as::hs_name(p0)
+    as::hs_name(k)
     as::mstr("K_L184.off", "K_L184.len")
     as::msrc(ks, ke)
     as::mputc(39)
@@ -7067,91 +7634,101 @@ fn as::dir_hexsec(p0: i64) -> i64 @hdr {
   if op_MaskNot(op_MaskAnd(op_MaskAnd(q0, q1), long)) {
     as::mbeg()
     as::mstr("K_L185.off", "K_L185.len")
-    as::hs_name(p0)
+    as::hs_name(k)
     as::mend()
   }
   let is = op_Add(rs, 1)
-  let d = op_Add(p0, 1)
-  if op_CmpEq(p0, 0) {
-    r_2[G_SDST] = 0
+  let d = op_Add(k, 1)
+  if op_CmpEq(k, 0) {
+    r_globals[G_SDST] = 0
   } else {
-    r_2[G_SDST] = d
+    r_globals[G_SDST] = d
   }
   as::put_hex(is, l)
-  r_2[G_SDST] = 0
+  r_globals[G_SDST] = 0
   return 0
 }
-fn as::dir_raw(p0: i64) -> i64 @hdr {
-  if op_CmpEq(p0, 1) {
-    if op_CmpLt(0, r_2[G_LNKN]) {
+
+# dir_raw(k): the mixing rules of the raw section directives, then dir_hexsec(k)
+fn as::dir_raw(k: i64) -> i64 @hdr {
+  if op_CmpEq(k, 1) {
+    if op_CmpLt(0, r_globals[G_LNKN]) {
       as::fail("K_L186.off", "K_L186.len")
     }
-    if op_CmpEq(r_2[G_RAWL], 0) {
-      r_2[G_RAWL] = 1
-      r_2[G_LNK] = 0
+    if op_CmpEq(r_globals[G_RAWL], 0) {
+      r_globals[G_RAWL] = 1
+      r_globals[G_LNK] = 0
     }
   }
-  if op_CmpEq(p0, 2) {
-    if op_CmpLt(0, r_2[G_NFFI]) {
+  if op_CmpEq(k, 2) {
+    if op_CmpLt(0, r_globals[G_NFFI]) {
       as::fail("K_L187.off", "K_L187.len")
     }
-    r_2[G_RAWF] = 1
+    r_globals[G_RAWF] = 1
   }
-  if op_CmpEq(p0, 3) {
-    if op_CmpLt(0, r_2[G_NCX]) {
+  if op_CmpEq(k, 3) {
+    if op_CmpLt(0, r_globals[G_NCX]) {
       as::fail("K_L188.off", "K_L188.len")
     }
-    r_2[G_RAWX] = 1
+    r_globals[G_RAWX] = 1
   }
-  as::dir_hexsec(p0)
+  as::dir_hexsec(k)
   return 0
 }
-fn as::raw_mix(p0: i64) -> i64 @hdr {
-  if op_CmpEq(p0, 1) {
-    if op_CmpEq(r_2[G_RAWL], 1) {
+
+# raw_mix(k): fail when a structured directive (k: 1 export/import, 2 ffi, 3 c_export) follows its
+# raw section directive
+fn as::raw_mix(k: i64) -> i64 @hdr {
+  if op_CmpEq(k, 1) {
+    if op_CmpEq(r_globals[G_RAWL], 1) {
       as::fail("K_L189.off", "K_L189.len")
     }
   }
-  if op_CmpEq(p0, 2) {
-    if op_CmpEq(r_2[G_RAWF], 1) {
+  if op_CmpEq(k, 2) {
+    if op_CmpEq(r_globals[G_RAWF], 1) {
       as::fail("K_L190.off", "K_L190.len")
     }
   }
-  if op_CmpEq(p0, 3) {
-    if op_CmpEq(r_2[G_RAWX], 1) {
+  if op_CmpEq(k, 3) {
+    if op_CmpEq(r_globals[G_RAWX], 1) {
       as::fail("K_L191.off", "K_L191.len")
     }
   }
   return 0
 }
-fn as::rec_key(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+# ---------------------------------------------------------------- record declarations
+
+# rec_key(ns, ne, fs, fe): pool key of `Name.field` (both in the source); returns the pool offset
+fn as::rec_key(ns: i64, ne: i64, fs: i64, fe: i64) -> i64 @hdr {
   var k @slot(4)
   k = 0
   var n @slot(5)
   n = 0
   var i @slot(6)
   i = 0
-  k = as::stage(p0, p1)
-  n = op_Sub(p1, p0)
+  k = as::stage(ns, ne)
+  n = op_Sub(ne, ns)
   let d0 = op_Add(k, n)
   as::str_set(d0, 46)
   i = 0
   loop {
-    break if op_CmpEq(i, op_Sub(p3, p2))
-    let c = as::src(op_Add(p2, i))
+    break if op_CmpEq(i, op_Sub(fe, fs))
+    let c = as::src(op_Add(fs, i))
     as::str_set(op_Add(op_Add(d0, i), 1), c)
     i = op_Add(i, 1)
   }
   return k
 }
-fn as::rec_ty(p0: i64, p1: i64) -> i64 @hdr {
-  let a1 = as::seq(p0, p1, "K_T_U8.off", "K_T_U8.len")
-  let a2 = as::seq(p0, p1, "K_T_U8U.off", "K_T_U8U.len")
-  let a3 = as::seq(p0, p1, "K_T_MASK.off", "K_T_MASK.len")
-  let a4 = as::seq(p0, p1, "K_T_MASKU.off", "K_T_MASKU.len")
-  let a5 = as::seq(p0, p1, "K_T_BOOL.off", "K_T_BOOL.len")
-  let a6 = as::seq(p0, p1, "K_T_BOOLU.off", "K_T_BOOLU.len")
-  let a7 = as::seq(p0, p1, "K_T_BOOLMASK.off", "K_T_BOOLMASK.len")
+
+# rec_ty(s, e): size (= alignment) of a record field type, or 0 when unknown
+fn as::rec_ty(s: i64, e: i64) -> i64 @hdr {
+  let a1 = as::seq(s, e, "K_T_U8.off", "K_T_U8.len")
+  let a2 = as::seq(s, e, "K_T_U8U.off", "K_T_U8U.len")
+  let a3 = as::seq(s, e, "K_T_MASK.off", "K_T_MASK.len")
+  let a4 = as::seq(s, e, "K_T_MASKU.off", "K_T_MASKU.len")
+  let a5 = as::seq(s, e, "K_T_BOOL.off", "K_T_BOOL.len")
+  let a6 = as::seq(s, e, "K_T_BOOLU.off", "K_T_BOOLU.len")
+  let a7 = as::seq(s, e, "K_T_BOOLMASK.off", "K_T_BOOLMASK.len")
   let b1 = op_BitOr(a1, a2)
   let b2 = op_BitOr(a3, a4)
   let b3 = op_BitOr(a5, a6)
@@ -7159,47 +7736,57 @@ fn as::rec_ty(p0: i64, p1: i64) -> i64 @hdr {
   if op_CmpEq(op_BitOr(b4, op_BitOr(b3, a7)), 1) {
     return 1
   }
-  let c1 = as::seq(p0, p1, "K_T_I64.off", "K_T_I64.len")
-  let c2 = as::seq(p0, p1, "K_T_I64U.off", "K_T_I64U.len")
-  let c3 = as::seq(p0, p1, "K_T_F64.off", "K_T_F64.len")
-  let c4 = as::seq(p0, p1, "K_T_F64U.off", "K_T_F64U.len")
+  let c1 = as::seq(s, e, "K_T_I64.off", "K_T_I64.len")
+  let c2 = as::seq(s, e, "K_T_I64U.off", "K_T_I64U.len")
+  let c3 = as::seq(s, e, "K_T_F64.off", "K_T_F64.len")
+  let c4 = as::seq(s, e, "K_T_F64U.off", "K_T_F64U.len")
   let d1 = op_BitOr(c1, c2)
   if op_CmpEq(op_BitOr(d1, op_BitOr(c3, c4)), 1) {
     return 8
   }
   return 0
 }
-fn as::rec_put(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  let ns = r_2[G_RECNS]
-  let ne = r_2[G_RECNE]
-  let k = as::rec_key(ns, ne, p0, p1)
+
+# rec_put(fs, fe, v): define the field `Name.field` of the open record (G_RECNS..G_RECNE) as `v`
+fn as::rec_put(fs: i64, fe: i64, v: i64) -> i64 @hdr {
+  let ns = r_globals[G_RECNS]
+  let ne = r_globals[G_RECNE]
+  let k = as::rec_key(ns, ne, fs, fe)
   let n0 = op_Sub(ne, ns)
-  as::ht_put("NS_CONST", k, op_Add(op_Add(n0, op_Sub(p1, p0)), 1), p2)
+  as::ht_put("NS_CONST", k, op_Add(op_Add(n0, op_Sub(fe, fs)), 1), v)
   return 0
 }
-fn as::rec_has(p0: i64, p1: i64) -> i64 @hdr {
-  let ns = r_2[G_RECNS]
-  let ne = r_2[G_RECNE]
-  let k = as::rec_key(ns, ne, p0, p1)
+
+# rec_has(fs, fe): 1 when `Name.field` of the open record is already defined
+fn as::rec_has(fs: i64, fe: i64) -> i64 @hdr {
+  let ns = r_globals[G_RECNS]
+  let ne = r_globals[G_RECNE]
+  let k = as::rec_key(ns, ne, fs, fe)
   let n0 = op_Sub(ne, ns)
-  as::ht_get("NS_CONST", k, op_Add(op_Add(n0, op_Sub(p1, p0)), 1))
-  return r_2[G_OK]
+  as::ht_get("NS_CONST", k, op_Add(op_Add(n0, op_Sub(fe, fs)), 1))
+  return r_globals[G_OK]
 }
+
+# rname(): print the name of the open record (G_RECNS..G_RECNE)
 fn as::rname() -> i64 @hdr {
-  let ns = r_2[G_RECNS]
-  as::msrc(ns, r_2[G_RECNE])
+  let ns = r_globals[G_RECNS]
+  as::msrc(ns, r_globals[G_RECNE])
   return 0
 }
-fn as::rec_decl(p0: i64, p1: i64) -> i64 @hdr {
+
+# rec_decl(s, e): start a message `invalid field declaration '<s..e>' in record '<name>' (`
+fn as::rec_decl(s: i64, e: i64) -> i64 @hdr {
   as::mbeg()
   as::mstr("K_L192.off", "K_L192.len")
-  as::msrc(p0, p1)
+  as::msrc(s, e)
   as::mstr("K_L193.off", "K_L193.len")
   as::rname()
   as::mstr("K_L194.off", "K_L194.len")
   return 0
 }
-fn as::rec_fields(p0: i64, p1: i64) -> i64 @hdr {
+
+# rec_fields(s, e): the `<field>: <type>` items in [s, e), separated by `,` or `;`; lays out each field
+fn as::rec_fields(s: i64, e: i64) -> i64 @hdr {
   var p @slot(2)
   p = 0
   var ie @slot(3)
@@ -7222,8 +7809,8 @@ fn as::rec_fields(p0: i64, p1: i64) -> i64 @hdr {
   ts = 0
   var te @slot(12)
   te = 0
-  let ob = as::find_ch(p0, p1, 123)
-  let cb = as::find_ch(p0, p1, 125)
+  let ob = as::find_ch(s, e, 123)
+  let cb = as::find_ch(s, e, 125)
   let hob = op_CmpLt(-1, ob)
   if op_MaskOr(hob, op_CmpLt(-1, cb)) {
     as::mbeg()
@@ -7232,12 +7819,12 @@ fn as::rec_fields(p0: i64, p1: i64) -> i64 @hdr {
     as::mstr("K_L196.off", "K_L196.len")
     as::mend()
   }
-  p = p0
+  p = s
   loop {
-    break if op_MaskNot(op_CmpLt(p, p1))
+    break if op_MaskNot(op_CmpLt(p, e))
     ie = p
     loop {
-      break if op_MaskNot(op_CmpLt(ie, p1))
+      break if op_MaskNot(op_CmpLt(ie, e))
       let ich = as::src(ie)
       let isc = op_CmpEq(ich, 59)
       break if op_MaskOr(isc, op_CmpEq(ich, 44))
@@ -7297,26 +7884,29 @@ fn as::rec_fields(p0: i64, p1: i64) -> i64 @hdr {
         as::mstr("K_L204.off", "K_L204.len")
         as::mend()
       }
-      cur = r_2[G_RECCUR]
+      cur = r_globals[G_RECCUR]
       off = op_Mul(op_Div(op_Sub(op_Add(cur, sz), 1), sz), sz)
       as::rec_put(fs, ce, off)
-      r_2[G_RECCUR] = op_Add(off, sz)
-      if op_CmpLt(r_2[G_RECAL], sz) {
-        r_2[G_RECAL] = sz
+      r_globals[G_RECCUR] = op_Add(off, sz)
+      if op_CmpLt(r_globals[G_RECAL], sz) {
+        r_globals[G_RECAL] = sz
       }
-      r_2[G_RECN] = op_Add(r_2[G_RECN], 1)
+      r_globals[G_RECN] = op_Add(r_globals[G_RECN], 1)
     }
     p = op_Add(ie, 1)
   }
   return 0
 }
-fn as::rec_body(p0: i64, p1: i64) -> i64 @hdr {
+
+# rec_body(s, e): a chunk of an open record; the block closes at the first `}` (G_RECOPEN is 1
+# while open)
+fn as::rec_body(s: i64, e: i64) -> i64 @hdr {
   var c @slot(2)
   c = 0
-  c = as::find_ch(p0, p1, 125)
+  c = as::find_ch(s, e, 125)
   if op_CmpLt(-1, c) {
-    let as = as::trim_s(op_Add(c, 1), p1)
-    let ae = as::trim_e(as, p1)
+    let as = as::trim_s(op_Add(c, 1), e)
+    let ae = as::trim_e(as, e)
     if op_CmpLt(as, ae) {
       as::mbeg()
       as::mstr("K_L205.off", "K_L205.len")
@@ -7326,30 +7916,32 @@ fn as::rec_body(p0: i64, p1: i64) -> i64 @hdr {
       as::mputc(39)
       as::mend()
     }
-    as::rec_fields(p0, c)
-    r_2[G_RECOPEN] = 0
-    if op_CmpEq(r_2[G_RECN], 0) {
+    as::rec_fields(s, c)
+    r_globals[G_RECOPEN] = 0
+    if op_CmpEq(r_globals[G_RECN], 0) {
       as::mbeg()
       as::mstr("K_L207.off", "K_L207.len")
       as::rname()
       as::mstr("K_L208.off", "K_L208.len")
       as::mend()
     }
-    let cur = r_2[G_RECCUR]
-    let al = r_2[G_RECAL]
+    let cur = r_globals[G_RECCUR]
+    let al = r_globals[G_RECAL]
     let total = op_Mul(op_Div(op_Sub(op_Add(cur, al), 1), al), al)
-    let ns = r_2[G_RECNS]
-    let ne = r_2[G_RECNE]
-    r_2[G_V2] = al
+    let ns = r_globals[G_RECNS]
+    let ne = r_globals[G_RECNE]
+    r_globals[G_V2] = al
     as::put_sfx(ns, ne, "K_DOTALIGN.off", "K_DOTALIGN.len")
-    r_2[G_V2] = total
+    r_globals[G_V2] = total
     as::put_sfx(ns, ne, "K_DOTSIZE.off", "K_DOTSIZE.len")
   } else {
-    as::rec_fields(p0, p1)
-    r_2[G_RECOPEN] = 1
+    as::rec_fields(s, e)
+    r_globals[G_RECOPEN] = 1
   }
   return 0
 }
+
+# dir_record(): `record Name { fields }`, the body may continue on the following lines
 fn as::dir_record() -> i64 @hdr {
   var ls @slot(0)
   ls = 0
@@ -7363,8 +7955,8 @@ fn as::dir_record() -> i64 @hdr {
   ns = 0
   var ne @slot(5)
   ne = 0
-  ls = r_2[G_LS]
-  le = r_2[G_LE]
+  ls = r_globals[G_LS]
+  le = r_globals[G_LE]
   rs = op_Add(ls, 6)
   br = as::find_ch(rs, le, 123)
   if op_CmpLt(br, 0) {
@@ -7390,30 +7982,35 @@ fn as::dir_record() -> i64 @hdr {
   if op_CmpEq(op_BitOr(e1, op_BitOr(d3, d4)), 1) {
     as::fq("K_L212.off", "K_L212.len", ns, ne)
   }
-  r_2[G_RECNS] = ns
-  r_2[G_RECNE] = ne
-  r_2[G_RECCUR] = 0
-  r_2[G_RECAL] = 1
-  r_2[G_RECN] = 0
-  r_2[G_RECLINE] = r_2[G_LINE]
+  r_globals[G_RECNS] = ns
+  r_globals[G_RECNE] = ne
+  r_globals[G_RECCUR] = 0
+  r_globals[G_RECAL] = 1
+  r_globals[G_RECN] = 0
+  r_globals[G_RECLINE] = r_globals[G_LINE]
   as::rec_body(op_Add(br, 1), le)
   return 0
 }
+# ---------------------------------------------------------------- const data and proofs
+
+# cd_put(b): append byte `b` to the output's constant data
 fn as::cd_put(p0: i64) -> i64 @hdr {
-  let n = r_2[G_CDL]
+  let n = r_globals[G_CDL]
   let len = op_RegionLen(5)
   let need = op_Add(n, 1)
   if op_CmpLt(len, need) {
     un_RegionGrow(5, 65536)
   }
   st_RegionStore("u8x1", 5, n, u8(p0))
-  r_2[G_CDL] = need
+  r_globals[G_CDL] = need
   return 0
 }
-fn as::proof_push(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# proof_push(rule, target, lo, hi_wit): append a proof; hi_wit = hi | witness << 32
+fn as::proof_push(rule: i64, target: i64, p2: i64, hi_wit: i64) -> i64 @hdr {
   var n @slot(4)
   n = 0
-  n = r_2[G_NP]
+  n = r_globals[G_NP]
   if op_CmpLt(999999, n) {
     as::fail("K_E_NODES.off", "K_E_NODES.len")
   }
@@ -7422,47 +8019,53 @@ fn as::proof_push(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
   if op_CmpLt(len, op_Add(i, 2)) {
     un_RegionGrow(4, 65536)
   }
-  let t = op_Shl(p1, 16)
+  let t = op_Shl(target, 16)
   let lo = op_Shl(p2, 32)
-  r_4[i] = op_BitOr(op_BitOr(p0, t), lo)
-  r_4[op_Add(i, 1)] = p3
-  r_2[G_NP] = op_Add(n, 1)
-  if op_CmpEq(p0, 14) {
-    r_2[G_VER] = 1
+  r_proofs[i] = op_BitOr(op_BitOr(rule, t), lo)
+  r_proofs[op_Add(i, 1)] = hi_wit
+  r_globals[G_NP] = op_Add(n, 1)
+  if op_CmpEq(rule, 14) {
+    r_globals[G_VER] = 1
   }
   return 0
 }
-fn as::hw(p0: i64, p1: i64) -> i64 @hdr {
-  let lo = op_BitAnd(p0, "U32MAX")
-  return op_BitOr(lo, op_Shl(p1, 32))
+
+# hw(hi, wit): hi | witness << 32
+fn as::hw(hi: i64, wit: i64) -> i64 @hdr {
+  let lo = op_BitAnd(hi, "U32MAX")
+  return op_BitOr(lo, op_Shl(wit, 32))
 }
-fn as::skip_sep(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
+
+# skip_sep(p, e, extra): skip whitespace, and `;` / `,` too when extra = 1
+fn as::skip_sep(p0: i64, e: i64, extra: i64) -> i64 @hdr {
   var p @slot(3)
   p = 0
   p = p0
   loop {
-    break if op_MaskNot(op_CmpLt(p, p1))
+    break if op_MaskNot(op_CmpLt(p, e))
     let c = as::src(p)
     let ws = op_CmpEq(as::isaws(c), 1)
     let sc = op_CmpEq(c, 59)
     let sx = op_MaskOr(sc, op_CmpEq(c, 44))
-    break if op_MaskNot(op_MaskOr(ws, op_MaskAnd(sx, op_CmpEq(p2, 1))))
+    break if op_MaskNot(op_MaskOr(ws, op_MaskAnd(sx, op_CmpEq(extra, 1))))
     p = op_Add(p, 1)
   }
   return p
 }
-fn as::scan_quote(p0: i64, p1: i64) -> i64 @hdr {
+
+# scan_quote(p, e): index after the closing quote of the string starting at `p` (in a data seg block)
+fn as::scan_quote(p: i64, e: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
   var esc @slot(3)
   esc = 0
-  if op_MaskNot(op_CmpEq(as::srcx(p0, p1), 34)) {
-    as::fq("K_L213.off", "K_L213.len", p0, p1)
+  if op_MaskNot(op_CmpEq(as::srcx(p, e), 34)) {
+    as::fq("K_L213.off", "K_L213.len", p, e)
   }
-  i = op_Add(p0, 1)
+  i = op_Add(p, 1)
   esc = 0
   loop {
-    break if op_MaskNot(op_CmpLt(i, p1))
+    break if op_MaskNot(op_CmpLt(i, e))
     let c = as::src(i)
     if op_CmpEq(esc, 1) {
       esc = 0
@@ -7480,57 +8083,69 @@ fn as::scan_quote(p0: i64, p1: i64) -> i64 @hdr {
   as::fail("K_L214.off", "K_L214.len")
   return 0
 }
-fn as::fsrc(p0: i64) -> i64 @hdr {
-  return op_Cast(r_17[p0])
+
+# fsrc(i): byte `i` of the string pool (region 17)
+fn as::fsrc(i: i64) -> i64 @hdr {
+  return op_Cast(r_pool[i])
 }
+
+# sput(b): append a decoded byte to constant data, or by G_SDST: 1 the string pool, 2 the raw
+# link_meta section (region 9), 3 the raw ffi_meta section (region 18), 4 the raw export_meta
+# section (region 16)
 fn as::sput(p0: i64) -> i64 @hdr {
-  let d = r_2[G_SDST]
+  let d = r_globals[G_SDST]
   if op_CmpEq(d, 1) {
-    let n = r_2[G_FSP]
+    let n = r_globals[G_FSP]
     let len = op_RegionLen(17)
     let need = op_Add(n, 1)
     if op_CmpLt(len, need) {
       un_RegionGrow(17, 65536)
     }
     st_RegionStore("u8x1", 17, n, u8(p0))
-    r_2[G_FSP] = need
+    r_globals[G_FSP] = need
     return 0
   }
   if op_CmpEq(d, 2) {
-    let ln = r_2[G_LNK]
+    let ln = r_globals[G_LNK]
     as::lnk_put(ln, p0)
-    r_2[G_LNK] = op_Add(ln, 1)
+    r_globals[G_LNK] = op_Add(ln, 1)
     return 0
   }
   if op_CmpEq(d, 3) {
-    let fn_x = r_2[G_RAWFL]
+    let fn_x = r_globals[G_RAWFL]
     let flen = op_RegionLen(18)
     let fneed = op_Add(fn_x, 1)
     if op_CmpLt(flen, fneed) {
       un_RegionGrow(18, 65536)
     }
     st_RegionStore("u8x1", 18, fn_x, u8(p0))
-    r_2[G_RAWFL] = fneed
+    r_globals[G_RAWFL] = fneed
     return 0
   }
   if op_CmpEq(d, 4) {
-    let xn = r_2[G_CXL]
+    let xn = r_globals[G_CXL]
     let xneed = op_Add(xn, 1)
     as::cx_room(xneed)
     as::cx_u8(xn, p0)
-    r_2[G_CXL] = xneed
+    r_globals[G_CXL] = xneed
     return 0
   }
   as::cd_put(p0)
   return 0
 }
-fn as::pstr(p0: i64, p1: i64) -> i64 @hdr {
-  let st = r_2[G_FSP]
-  r_2[G_SDST] = 1
-  as::put_string(p0, p1)
-  r_2[G_SDST] = 0
+
+# pstr(s, e): decode the quoted string in [s, e) into the string pool; returns its start (it
+# ends at G_FSP)
+fn as::pstr(s: i64, e: i64) -> i64 @hdr {
+  let st = r_globals[G_FSP]
+  r_globals[G_SDST] = 1
+  as::put_string(s, e)
+  r_globals[G_SDST] = 0
   return st
 }
+
+# put_string(s, e): decode the quoted string in [s, e) (trimmed here) into constant data;
+# returns its length
 fn as::put_string(p0: i64, p1: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
@@ -7599,31 +8214,36 @@ fn as::put_string(p0: i64, p1: i64) -> i64 @hdr {
   }
   return n
 }
-fn as::esc_val(p0: i64) -> i64 @hdr {
-  if op_CmpEq(p0, 92) {
+
+# esc_val(c): byte of escape `\c`, -2 for `\x`, -1 when unknown
+fn as::esc_val(c: i64) -> i64 @hdr {
+  if op_CmpEq(c, 92) {
     return 92
   }
-  if op_CmpEq(p0, 34) {
+  if op_CmpEq(c, 34) {
     return 34
   }
-  if op_CmpEq(p0, 110) {
+  if op_CmpEq(c, 110) {
     return 10
   }
-  if op_CmpEq(p0, 114) {
+  if op_CmpEq(c, 114) {
     return 13
   }
-  if op_CmpEq(p0, 116) {
+  if op_CmpEq(c, 116) {
     return 9
   }
-  if op_CmpEq(p0, 48) {
+  if op_CmpEq(c, 48) {
     return 0
   }
-  if op_CmpEq(p0, 120) {
+  if op_CmpEq(c, 120) {
     st_Return(-2)
   }
   return -1
 }
-fn as::put_hex(p0: i64, p1: i64) -> i64 @hdr {
+
+# put_hex(s, e): decode hex digits in [s, e) (whitespace and `_` skipped) into constant data;
+# returns the byte count
+fn as::put_hex(s: i64, e: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
   var n @slot(3)
@@ -7632,17 +8252,17 @@ fn as::put_hex(p0: i64, p1: i64) -> i64 @hdr {
   hi = 0
   var half @slot(5)
   half = 0
-  i = p0
+  i = s
   n = 0
   half = 0
   loop {
-    break if op_MaskNot(op_CmpLt(i, p1))
+    break if op_MaskNot(op_CmpLt(i, e))
     let c = as::src(i)
     let ws = op_CmpEq(as::isaws(c), 1)
     if op_MaskNot(op_MaskOr(ws, op_CmpEq(c, 95))) {
       let v = as::hexval(c)
       if op_CmpLt(v, 0) {
-        as::fq("K_L220.off", "K_L220.len", p0, p1)
+        as::fq("K_L220.off", "K_L220.len", s, e)
       }
       if op_CmpEq(half, 0) {
         hi = v
@@ -7660,13 +8280,17 @@ fn as::put_hex(p0: i64, p1: i64) -> i64 @hdr {
   }
   return n
 }
-fn as::hex_after(p0: i64, p1: i64) -> i64 @hdr {
-  let ah = op_Add(p0, 3)
-  if op_CmpEq(as::isaws(as::srcx(ah, p1)), 0) {
+
+# hex_after(p, e): `p` is at `hex`; fail unless whitespace follows it
+fn as::hex_after(p: i64, e: i64) -> i64 @hdr {
+  let ah = op_Add(p, 3)
+  if op_CmpEq(as::isaws(as::srcx(ah, e)), 0) {
     as::fail("K_L222.off", "K_L222.len")
   }
   return ah
 }
+
+# dir_data(): `data seg <id|name> "str"`, `data seg <id> hex "..."` or `data seg <id> { ... }`
 fn as::dir_data() -> i64 @hdr {
   var nt @slot(0)
   nt = 0
@@ -7684,8 +8308,8 @@ fn as::dir_data() -> i64 @hdr {
   off = 0
   var n @slot(7)
   n = 0
-  nt = r_2[G_NT]
-  le = r_2[G_LE]
+  nt = r_globals[G_NT]
+  le = r_globals[G_LE]
   if op_CmpLt(nt, 2) {
     as::fail("K_L223.off", "K_L223.len")
   }
@@ -7704,19 +8328,19 @@ fn as::dir_data() -> i64 @hdr {
   s = as::ts(2)
   e = as::te(2)
   id = as::pu16(s, e)
-  let num = op_CmpEq(r_2[G_OK], 1)
-  let next = r_2[G_NEXTSEG]
+  let num = op_CmpEq(r_globals[G_OK], 1)
+  let next = r_globals[G_NEXTSEG]
   if num {
     n = op_Add(id, 1)
     if op_CmpLt(65535, n) {
       n = 65535
     }
     if op_CmpLt(next, n) {
-      r_2[G_NEXTSEG] = n
+      r_globals[G_NEXTSEG] = n
     }
   } else {
     as::get("NS_SEG", s, e)
-    if op_CmpEq(r_2[G_OK], 1) {
+    if op_CmpEq(r_globals[G_OK], 1) {
       as::fsym("K_L20.off", "K_L20.len", s, e)
     }
     id = next
@@ -7724,20 +8348,20 @@ fn as::dir_data() -> i64 @hdr {
     if op_CmpLt(65535, n) {
       n = 65535
     }
-    r_2[G_NEXTSEG] = n
+    r_globals[G_NEXTSEG] = n
     as::put("NS_SEG", s, e, id)
   }
   rs = le
   if op_CmpLt(3, nt) {
     rs = as::ts(3)
   }
-  off = r_2[G_CDL]
+  off = r_globals[G_CDL]
   if op_CmpEq(as::srcx(rs, le), 123) {
-    r_2[G_SEGOPEN] = 1
-    r_2[G_SEGID] = id
-    r_2[G_SEGSTART] = off
-    r_2[G_SEGLINE] = r_2[G_LINE]
-    r_2[G_SEGNO] = op_Add(r_2[G_SEGNO], 1)
+    r_globals[G_SEGOPEN] = 1
+    r_globals[G_SEGID] = id
+    r_globals[G_SEGSTART] = off
+    r_globals[G_SEGLINE] = r_globals[G_LINE]
+    r_globals[G_SEGNO] = op_Add(r_globals[G_SEGNO], 1)
     as::seg_chunk(op_Add(rs, 1), le)
     return 0
   }
@@ -7760,47 +8384,54 @@ fn as::dir_data() -> i64 @hdr {
   as::proof_push(9, id, off, as::hw(n, 0))
   return 0
 }
+
+# seg_msg(text): start a message `<text><current seg id>`
 fn as::seg_msg(p0: i64, p1: i64) -> i64 @hdr {
   as::mbeg()
   as::mstr(p0, p1)
-  as::mdec(r_2[G_SEGID])
+  as::mdec(r_globals[G_SEGID])
   return 0
 }
-fn as::seg_entry_name(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  if op_CmpEq(as::is_ident(p0, p1), 0) {
+
+# seg_entry_name(s, e, le): fail unless [s, e) can name a new entry of the open data seg block
+# (`le` ends the chunk, for the message on a bad identifier)
+fn as::seg_entry_name(s: i64, e: i64, le: i64) -> i64 @hdr {
+  if op_CmpEq(as::is_ident(s, e), 0) {
     as::mbeg()
     as::mstr("K_L227.off", "K_L227.len")
-    as::msrc(p0, p2)
+    as::msrc(s, le)
     as::mstr("K_L228.off", "K_L228.len")
-    as::mdec(r_2[G_SEGID])
+    as::mdec(r_globals[G_SEGID])
     as::mend()
   }
-  if op_CmpEq(as::has("NS_RES", p0, p1), 1) {
+  if op_CmpEq(as::has("NS_RES", s, e), 1) {
     as::mbeg()
     as::mstr("K_L229.off", "K_L229.len")
-    as::msrc(p0, p1)
+    as::msrc(s, e)
     as::mstr("K_L76.off", "K_L76.len")
     as::mend()
   }
-  let no = r_2[G_SEGNO]
-  let rec = as::has_sfx(p0, p1, "K_DOTSIZE.off", "K_DOTSIZE.len")
-  if op_CmpEq(op_BitOr(rec, as::has("NS_CONST", p0, p1)), 1) {
-    as::fq("K_L230.off", "K_L230.len", p0, p1)
+  let no = r_globals[G_SEGNO]
+  let rec = as::has_sfx(s, e, "K_DOTSIZE.off", "K_DOTSIZE.len")
+  if op_CmpEq(op_BitOr(rec, as::has("NS_CONST", s, e)), 1) {
+    as::fq("K_L230.off", "K_L230.len", s, e)
   }
-  let seen = as::get("NS_SEGENT", p0, p1)
-  if op_CmpEq(r_2[G_OK], 1) {
+  let seen = as::get("NS_SEGENT", s, e)
+  if op_CmpEq(r_globals[G_OK], 1) {
     if op_CmpEq(seen, no) {
-      as::fq("K_L230.off", "K_L230.len", p0, p1)
+      as::fq("K_L230.off", "K_L230.len", s, e)
     }
   }
-  let ho = as::has_sfx(p0, p1, "K_DOTOFF.off", "K_DOTOFF.len")
-  if op_CmpEq(op_BitOr(ho, as::has_sfx(p0, p1, "K_DOTLEN.off", "K_DOTLEN.len")), 1) {
-    as::fq("K_L231.off", "K_L231.len", p0, p1)
+  let ho = as::has_sfx(s, e, "K_DOTOFF.off", "K_DOTOFF.len")
+  if op_CmpEq(op_BitOr(ho, as::has_sfx(s, e, "K_DOTLEN.off", "K_DOTLEN.len")), 1) {
+    as::fq("K_L231.off", "K_L231.len", s, e)
   }
-  as::put("NS_SEGENT", p0, p1, no)
+  as::put("NS_SEGENT", s, e, no)
   return 0
 }
-fn as::seg_chunk(p0: i64, p1: i64) -> i64 @hdr {
+
+# seg_chunk(s, e): entries of an open data seg block; closes the block at `}`
+fn as::seg_chunk(s: i64, e: i64) -> i64 @hdr {
   var p @slot(2)
   p = 0
   var ns @slot(3)
@@ -7813,27 +8444,27 @@ fn as::seg_chunk(p0: i64, p1: i64) -> i64 @hdr {
   n = 0
   var q @slot(7)
   q = 0
-  p = p0
+  p = s
   loop {
-    p = as::skip_sep(p, p1, 1)
-    break if op_MaskNot(op_CmpLt(p, p1))
+    p = as::skip_sep(p, e, 1)
+    break if op_MaskNot(op_CmpLt(p, e))
     let c = as::src(p)
     if op_CmpEq(c, 125) {
       let p1_x = op_Add(p, 1)
-      let t = as::trim_s(p1_x, p1)
-      if op_CmpLt(t, p1) {
-        let te = as::trim_e(t, p1)
+      let t = as::trim_s(p1_x, e)
+      if op_CmpLt(t, e) {
+        let te = as::trim_e(t, e)
         as::seg_msg("K_L232.off", "K_L232.len")
         as::mstr("K_L233.off", "K_L233.len")
         as::msrc(t, te)
         as::mputc(39)
         as::mend()
       }
-      let start = r_2[G_SEGSTART]
-      let len = op_Sub(r_2[G_CDL], start)
-      let id = r_2[G_SEGID]
+      let start = r_globals[G_SEGSTART]
+      let len = op_Sub(r_globals[G_CDL], start)
+      let id = r_globals[G_SEGID]
       as::proof_push(9, id, start, as::hw(len, 0))
-      r_2[G_SEGOPEN] = 0
+      r_globals[G_SEGOPEN] = 0
       return 0
     }
     if op_CmpEq(c, 123) {
@@ -7843,45 +8474,52 @@ fn as::seg_chunk(p0: i64, p1: i64) -> i64 @hdr {
     }
     ns = p
     loop {
-      break if op_MaskNot(op_CmpLt(p, p1))
+      break if op_MaskNot(op_CmpLt(p, e))
       break if op_CmpEq(as::isalnum(as::src(p)), 0)
       p = op_Add(p, 1)
     }
     ne = p
-    as::seg_entry_name(ns, ne, p1)
-    p = as::skip_sep(p, p1, 0)
-    if op_MaskNot(op_CmpEq(as::srcx(p, p1), 61)) {
+    as::seg_entry_name(ns, ne, e)
+    p = as::skip_sep(p, e, 0)
+    if op_MaskNot(op_CmpEq(as::srcx(p, e), 61)) {
       as::fq("K_L236.off", "K_L236.len", ns, ne)
     }
     p = op_Add(p, 1)
-    p = as::skip_sep(p, p1, 0)
-    let start2 = r_2[G_SEGSTART]
-    off = op_Sub(r_2[G_CDL], start2)
-    if op_CmpEq(as::pre(p, p1, "K_HEX.off", "K_HEX.len"), 1) {
-      p = as::skip_sep(as::hex_after(p, p1), p1, 0)
-      q = as::scan_quote(p, p1)
+    p = as::skip_sep(p, e, 0)
+    let start2 = r_globals[G_SEGSTART]
+    off = op_Sub(r_globals[G_CDL], start2)
+    if op_CmpEq(as::pre(p, e, "K_HEX.off", "K_HEX.len"), 1) {
+      p = as::skip_sep(as::hex_after(p, e), e, 0)
+      q = as::scan_quote(p, e)
       let is = op_Add(p, 1)
       n = as::put_hex(is, op_Sub(q, 1))
     } else {
-      q = as::scan_quote(p, p1)
+      q = as::scan_quote(p, e)
       n = as::put_string(p, q)
     }
     p = q
-    r_2[G_V2] = off
+    r_globals[G_V2] = off
     as::put_sfx(ns, ne, "K_DOTOFF.off", "K_DOTOFF.len")
-    r_2[G_V2] = n
+    r_globals[G_V2] = n
     as::put_sfx(ns, ne, "K_DOTLEN.off", "K_DOTLEN.len")
   }
   return 0
 }
-fn as::cd_u32(p0: i64) -> i64 @hdr {
-  as::cd_put(op_BitAnd(p0, 255))
-  as::cd_put(op_BitAnd(op_ShrU(p0, 8), 255))
-  as::cd_put(op_BitAnd(op_ShrU(p0, 16), 255))
-  as::cd_put(op_BitAnd(op_ShrU(p0, 24), 255))
+# ---------------------------------------------------------------- br_table and call_table
+
+# cd_u32(v): append the 4 bytes of `v` (little endian) to the constant data
+fn as::cd_u32(v: i64) -> i64 @hdr {
+  as::cd_put(op_BitAnd(v, 255))
+  as::cd_put(op_BitAnd(op_ShrU(v, 8), 255))
+  as::cd_put(op_BitAnd(op_ShrU(v, 16), 255))
+  as::cd_put(op_BitAnd(op_ShrU(v, 24), 255))
   return 0
 }
-fn as::table_list(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
+
+# table_list(s, e, kind): the comma separated u32 depths (kind 0) or function ids (kind 1) of
+# [s, e) go to the constant data (a function may also be named by an earlier `export func` or
+# `import func`); returns the count
+fn as::table_list(s: i64, e: i64, kind: i64) -> i64 @hdr {
   var p @slot(3)
   p = 0
   var q @slot(4)
@@ -7890,30 +8528,34 @@ fn as::table_list(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
   d = 0
   var cnt @slot(6)
   cnt = 0
-  p = p0
+  p = s
   cnt = 0
   loop {
-    q = as::find_ch(p, p1, 44)
+    q = as::find_ch(p, e, 44)
     if op_CmpLt(q, 0) {
-      q = p1
+      q = e
     }
     d = as::pu32(p, q)
-    if op_CmpEq(r_2[G_OK], 0) {
-      if op_CmpEq(p2, 0) {
+    if op_CmpEq(r_globals[G_OK], 0) {
+      if op_CmpEq(kind, 0) {
         as::fq("K_L237.off", "K_L237.len", p, q)
       }
       d = as::get("NS_FNAME", p, q)
-      if op_CmpEq(r_2[G_OK], 0) {
+      if op_CmpEq(r_globals[G_OK], 0) {
         as::fq("K_L238.off", "K_L238.len", p, q)
       }
     }
     as::cd_u32(d)
     cnt = op_Add(cnt, 1)
-    break if op_MaskNot(op_CmpLt(q, p1))
+    break if op_MaskNot(op_CmpLt(q, e))
     p = op_Add(q, 1)
   }
   return cnt
 }
+
+# dir_br_table(): `br_table <id> default=<u16> targets=<d0,d1,...>` (any order of the keys). The depths
+# are constant data; the BrTableSpec proof (rule 11) has the default depth as target, the data offset
+# as lo, and the count | id << 32 as hi/witness.
 fn as::dir_br_table() -> i64 @hdr {
   var nt @slot(0)
   nt = 0
@@ -7945,14 +8587,14 @@ fn as::dir_br_table() -> i64 @hdr {
   cnt = 0
   var idv @slot(14)
   idv = 0
-  nt = r_2[G_NT]
+  nt = r_globals[G_NT]
   if op_CmpLt(nt, 2) {
     as::fail("K_L239.off", "K_L239.len")
   }
   ks = as::ts(1)
   ke = as::te(1)
   idv = as::pu32(ks, ke)
-  if op_CmpEq(r_2[G_OK], 0) {
+  if op_CmpEq(r_globals[G_OK], 0) {
     as::fq("K_L240.off", "K_L240.len", ks, ke)
   }
   hasdef = 0
@@ -7969,7 +8611,7 @@ fn as::dir_br_table() -> i64 @hdr {
     vs = op_Add(eq, 1)
     if op_CmpEq(as::seq(ks, eq, "K_KDEFAULT.off", "K_KDEFAULT.len"), 1) {
       def = as::pu16(vs, ke)
-      if op_CmpEq(r_2[G_OK], 0) {
+      if op_CmpEq(r_globals[G_OK], 0) {
         as::fq("K_L242.off", "K_L242.len", vs, ke)
       }
       hasdef = 1
@@ -7990,11 +8632,14 @@ fn as::dir_br_table() -> i64 @hdr {
   if op_CmpEq(hastg, 0) {
     as::fail("K_L245.off", "K_L245.len")
   }
-  off = r_2[G_CDL]
+  off = r_globals[G_CDL]
   cnt = as::table_list(tgs, tge, 0)
   as::proof_push(11, def, off, as::hw(cnt, idv))
   return 0
 }
+
+# dir_call_table(): `call_table <id> funcs=<f0,f1,...>` (function ids or names); CallTableSpec is
+# rule 12
 fn as::dir_call_table() -> i64 @hdr {
   var nt @slot(0)
   nt = 0
@@ -8020,14 +8665,14 @@ fn as::dir_call_table() -> i64 @hdr {
   off = 0
   var cnt @slot(11)
   cnt = 0
-  nt = r_2[G_NT]
+  nt = r_globals[G_NT]
   if op_CmpLt(nt, 2) {
     as::fail("K_L246.off", "K_L246.len")
   }
   ks = as::ts(1)
   ke = as::te(1)
   id = as::pu16(ks, ke)
-  if op_CmpEq(r_2[G_OK], 0) {
+  if op_CmpEq(r_globals[G_OK], 0) {
     as::fq("K_L247.off", "K_L247.len", ks, ke)
   }
   hasf = 0
@@ -8053,34 +8698,39 @@ fn as::dir_call_table() -> i64 @hdr {
   if op_CmpEq(hasf, 0) {
     as::fail("K_L250.off", "K_L250.len")
   }
-  off = r_2[G_CDL]
+  off = r_globals[G_CDL]
   cnt = as::table_list(fs, fe, 1)
   as::proof_push(12, id, off, as::hw(cnt, 0))
   return 0
 }
-fn as::u32auto(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  let v = as::pu64auto(p0, p1)
-  if op_CmpEq(r_2[G_OK], 1) {
+# ---------------------------------------------------------------- proof lines
+
+# u32auto(s, e, k): `0x` hex or decimal number that fits in u32, else a u32 constant
+# expression; k names the value in the messages (0 bound_lo, 1 slot, 2 bound_hi, 3 chan capacity,
+# 4 chan max_len, 5 local slot)
+fn as::u32auto(s: i64, e: i64, k: i64) -> i64 @hdr {
+  let v = as::pu64auto(s, e)
+  if op_CmpEq(r_globals[G_OK], 1) {
     if op_CmpLtU("U32MAX", v) {
       as::mbeg()
       as::mstr("K_L97.off", "K_L97.len")
-      as::u32name(p2)
+      as::u32name(k)
       as::mstr("K_L103.off", "K_L103.len")
-      as::msrc(p0, p1)
+      as::msrc(s, e)
       as::mputc(39)
       as::mend()
     }
     return v
   }
-  let x = as::cx(p0, p1)
-  if op_CmpEq(r_2[G_OK], 0) {
-    as::cx_fail(p0, p1)
+  let x = as::cx(s, e)
+  if op_CmpEq(r_globals[G_OK], 0) {
+    as::cx_fail(s, e)
   }
   if op_CmpLtU("U32MAX", x) {
     as::mbeg()
-    as::u32name(p2)
+    as::u32name(k)
     as::mstr("K_L103.off", "K_L103.len")
-    as::msrc(p0, p1)
+    as::msrc(s, e)
     as::mstr("K_L251.off", "K_L251.len")
     as::mdecs(x)
     as::mstr("K_L252.off", "K_L252.len")
@@ -8088,101 +8738,117 @@ fn as::u32auto(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
   }
   return x
 }
-fn as::u32name(p0: i64) -> i64 @hdr {
-  if op_CmpEq(p0, 0) {
+
+# u32name(k): the name of a u32auto value in messages
+fn as::u32name(k: i64) -> i64 @hdr {
+  if op_CmpEq(k, 0) {
     as::mstr("K_L253.off", "K_L253.len")
     return 0
   }
-  if op_CmpEq(p0, 1) {
+  if op_CmpEq(k, 1) {
     as::mstr("K_L254.off", "K_L254.len")
     return 0
   }
-  if op_CmpEq(p0, 3) {
+  if op_CmpEq(k, 3) {
     as::mstr("K_L255.off", "K_L255.len")
     return 0
   }
-  if op_CmpEq(p0, 4) {
+  if op_CmpEq(k, 4) {
     as::mstr("K_L256.off", "K_L256.len")
     return 0
   }
-  if op_CmpEq(p0, 5) {
+  if op_CmpEq(k, 5) {
     as::mstr("K_L257.off", "K_L257.len")
     return 0
   }
   as::mstr("K_L258.off", "K_L258.len")
   return 0
 }
-fn as::is_none_txt(p0: i64, p1: i64) -> i64 @hdr {
-  let a = as::seq(p0, p1, "K_NONE.off", "K_NONE.len")
-  return op_BitOr(a, as::seq(p0, p1, "K_NONEU.off", "K_NONEU.len"))
+
+# is_none_txt(s, e): 1 for `none` or `None`
+fn as::is_none_txt(s: i64, e: i64) -> i64 @hdr {
+  let a = as::seq(s, e, "K_NONE.off", "K_NONE.len")
+  return op_BitOr(a, as::seq(s, e, "K_NONEU.off", "K_NONEU.len"))
 }
-fn as::elem(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  let v = as::get("NS_ELEM", p0, p1)
-  if op_CmpEq(r_2[G_OK], 0) {
-    if op_CmpEq(p2, 0) {
-      as::fq("K_L259.off", "K_L259.len", p0, p1)
+
+# elem(s, e, k): element type name; k = 0 for parse_elem_short, 1 for the element of a region
+# witness (their messages differ), 2 for a chan kind
+fn as::elem(s: i64, e: i64, k: i64) -> i64 @hdr {
+  let v = as::get("NS_ELEM", s, e)
+  if op_CmpEq(r_globals[G_OK], 0) {
+    if op_CmpEq(k, 0) {
+      as::fq("K_L259.off", "K_L259.len", s, e)
     }
-    if op_CmpEq(p2, 1) {
-      as::fq("K_L260.off", "K_L260.len", p0, p1)
+    if op_CmpEq(k, 1) {
+      as::fq("K_L260.off", "K_L260.len", s, e)
     }
-    as::fail_tok("K_E_ELEM.off", "K_E_ELEM.len", p0, p1)
+    as::fail_tok("K_E_ELEM.off", "K_E_ELEM.len", s, e)
   }
   return v
 }
-fn as::rstate(p0: i64, p1: i64) -> i64 @hdr {
-  let v = as::pu64auto(p0, p1)
-  if op_CmpEq(r_2[G_OK], 1) {
+
+# rstate(s, e): region state (number or owned / leased / moved)
+fn as::rstate(s: i64, e: i64) -> i64 @hdr {
+  let v = as::pu64auto(s, e)
+  if op_CmpEq(r_globals[G_OK], 1) {
     if op_CmpLtU("U32MAX", v) {
-      as::fq("K_L261.off", "K_L261.len", p0, p1)
+      as::fq("K_L261.off", "K_L261.len", s, e)
     }
     return v
   }
-  let st = as::get("NS_STATE", p0, p1)
-  if op_CmpEq(r_2[G_OK], 0) {
-    as::fq("K_L262.off", "K_L262.len", p0, p1)
+  let st = as::get("NS_STATE", s, e)
+  if op_CmpEq(r_globals[G_OK], 0) {
+    as::fq("K_L262.off", "K_L262.len", s, e)
   }
   return st
 }
-fn as::valid_elem(p0: i64) -> i64 @hdr {
-  let a = op_CmpEq(p0, 1)
-  let b = op_CmpEq(p0, 2)
-  let c = op_CmpEq(p0, 3)
-  let d = op_CmpEq(p0, 5)
+
+# valid_elem(v): 1 for an element type code (1, 2, 3, 5)
+fn as::valid_elem(v: i64) -> i64 @hdr {
+  let a = op_CmpEq(v, 1)
+  let b = op_CmpEq(v, 2)
+  let c = op_CmpEq(v, 3)
+  let d = op_CmpEq(v, 5)
   let x = op_MaskOr(a, b)
   if op_MaskOr(x, op_MaskOr(c, d)) {
     return 1
   }
   return 0
 }
-fn as::record_sig(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# record_sig(target, lo, hi, wit): remember a well-formed FuncSig for parameter lanes
+fn as::record_sig(target: i64, lo: i64, hi: i64, wit: i64) -> i64 @hdr {
   var i @slot(4)
   i = 0
-  if op_CmpLtU(4, p1) {
+  if op_CmpLtU(4, lo) {
     return 0
   }
-  if op_MaskNot(op_CmpEq(op_ShrU(p2, op_Shl(p1, 2)), 0)) {
+  if op_MaskNot(op_CmpEq(op_ShrU(hi, op_Shl(lo, 2)), 0)) {
     return 0
   }
   i = 0
   loop {
-    break if op_CmpEq(i, p1)
-    if op_CmpEq(as::valid_elem(op_BitAnd(op_ShrU(p2, op_Shl(i, 2)), 15)), 0) {
+    break if op_CmpEq(i, lo)
+    if op_CmpEq(as::valid_elem(op_BitAnd(op_ShrU(hi, op_Shl(i, 2)), 15)), 0) {
       return 0
     }
     i = op_Add(i, 1)
   }
-  if op_MaskNot(op_CmpEq(p3, 0)) {
-    if op_CmpLtU(255, p3) {
+  if op_MaskNot(op_CmpEq(wit, 0)) {
+    if op_CmpLtU(255, wit) {
       return 0
     }
-    if op_CmpEq(as::valid_elem(p3), 0) {
+    if op_CmpEq(as::valid_elem(wit), 0) {
       return 0
     }
   }
-  let a1 = op_Add(p1, 1)
-  r_11[p0] = op_BitOr(a1, op_Shl(p2, 8))
+  let a1 = op_Add(lo, 1)
+  r_funsigs[target] = op_BitOr(a1, op_Shl(hi, 8))
   return 0
 }
+
+# proof_line(rule, tb): parse proof attributes from token `tb` (rule 0: SliceBounds unless
+# changed by rule=)
 fn as::proof_line(p0: i64, p1: i64) -> i64 @hdr {
   var rule @slot(2)
   rule = 0
@@ -8217,7 +8883,7 @@ fn as::proof_line(p0: i64, p1: i64) -> i64 @hdr {
   var wv @slot(17)
   wv = 0
   rule = p0
-  nt = r_2[G_NT]
+  nt = r_globals[G_NT]
   lo = 0
   sawslot = 0
   tg = -1
@@ -8234,13 +8900,13 @@ fn as::proof_line(p0: i64, p1: i64) -> i64 @hdr {
       as::fq("K_L263.off", "K_L263.len", s, e)
     }
     k = as::get("NS_PKEY", s, p)
-    if op_CmpEq(r_2[G_OK], 0) {
+    if op_CmpEq(r_globals[G_OK], 0) {
       as::fq("K_L264.off", "K_L264.len", s, p)
     }
     let vs = op_Add(p, 1)
     if op_CmpEq(k, 1) {
       rule = as::get("NS_RULE", vs, e)
-      if op_CmpEq(r_2[G_OK], 0) {
+      if op_CmpEq(r_globals[G_OK], 0) {
         as::fq("K_L265.off", "K_L265.len", vs, e)
       }
     }
@@ -8272,6 +8938,7 @@ fn as::proof_line(p0: i64, p1: i64) -> i64 @hdr {
   if op_CmpEq(rule, 0) {
     rule = 1
   }
+  # target
   target = 0
   if op_CmpLt(-1, tg) {
     target = as::proof_target(rule, tg)
@@ -8281,7 +8948,7 @@ fn as::proof_line(p0: i64, p1: i64) -> i64 @hdr {
     if op_MaskAnd(hs, op_CmpEq(sawslot, 1)) {
       as::fail("K_L266.off", "K_L266.len")
     }
-    r_2[G_V2] = target
+    r_globals[G_V2] = target
     if hs {
       let ss = as::ts(sl)
       let se = as::te(sl)
@@ -8310,36 +8977,40 @@ fn as::proof_line(p0: i64, p1: i64) -> i64 @hdr {
   }
   return 0
 }
-fn as::kv_val(p0: i64) -> i64 @hdr {
-  let s = as::ts(p0)
-  return op_Add(as::find_ch(s, as::te(p0), 61), 1)
+
+# kv_val(t): start of the value of key=value token `t`
+fn as::kv_val(t: i64) -> i64 @hdr {
+  let s = as::ts(t)
+  return op_Add(as::find_ch(s, as::te(t), 61), 1)
 }
-fn as::proof_target(p0: i64, p1: i64) -> i64 @hdr {
+
+# proof_target(rule, t): target of a proof (u16, segment name or function name)
+fn as::proof_target(rule: i64, t: i64) -> i64 @hdr {
   var s @slot(2)
   s = 0
   var e @slot(3)
   e = 0
-  s = as::kv_val(p1)
-  e = as::te(p1)
+  s = as::kv_val(t)
+  e = as::te(t)
   let n = as::pu16(s, e)
-  if op_CmpEq(r_2[G_OK], 1) {
+  if op_CmpEq(r_globals[G_OK], 1) {
     return n
   }
-  let r9 = op_CmpEq(p0, 9)
-  if op_MaskOr(r9, op_CmpEq(p0, 10)) {
+  let r9 = op_CmpEq(rule, 9)
+  if op_MaskOr(r9, op_CmpEq(rule, 10)) {
     let sv = as::get("NS_SEG", s, e)
-    if op_CmpEq(r_2[G_OK], 0) {
+    if op_CmpEq(r_globals[G_OK], 0) {
       as::fq("K_L269.off", "K_L269.len", s, e)
     }
     return sv
   }
-  let r5 = op_CmpEq(p0, 5)
-  let r8 = op_CmpEq(p0, 8)
-  let r14 = op_CmpEq(p0, 14)
+  let r5 = op_CmpEq(rule, 5)
+  let r8 = op_CmpEq(rule, 8)
+  let r14 = op_CmpEq(rule, 14)
   let fn_x = op_MaskOr(op_MaskOr(r5, r8), r14)
   if fn_x {
     let fv = as::get("NS_FNAME", s, e)
-    if op_CmpEq(r_2[G_OK], 0) {
+    if op_CmpEq(r_globals[G_OK], 0) {
       as::fq("K_L269.off", "K_L269.len", s, e)
     }
     return fv
@@ -8347,7 +9018,9 @@ fn as::proof_target(p0: i64, p1: i64) -> i64 @hdr {
   as::fq("K_L269.off", "K_L269.len", s, e)
   return 0
 }
-fn as::proof_hi(p0: i64, p1: i64) -> i64 @hdr {
+
+# proof_hi(rule, t): bound_hi of a proof
+fn as::proof_hi(rule: i64, t: i64) -> i64 @hdr {
   var s @slot(2)
   s = 0
   var e @slot(3)
@@ -8360,16 +9033,16 @@ fn as::proof_hi(p0: i64, p1: i64) -> i64 @hdr {
   pk = 0
   var n @slot(7)
   n = 0
-  s = as::kv_val(p1)
-  e = as::te(p1)
+  s = as::kv_val(t)
+  e = as::te(t)
   let v = as::pu64auto(s, e)
-  if op_CmpEq(r_2[G_OK], 1) {
+  if op_CmpEq(r_globals[G_OK], 1) {
     if op_CmpLtU("U32MAX", v) {
       as::fq("K_L270.off", "K_L270.len", s, e)
     }
     return v
   }
-  if op_MaskNot(op_CmpEq(p0, 5)) {
+  if op_MaskNot(op_CmpEq(rule, 5)) {
     return as::u32auto(s, e, 2)
   }
   if op_CmpEq(as::seq(s, e, "K_NONE.off", "K_NONE.len"), 1) {
@@ -8396,17 +9069,19 @@ fn as::proof_hi(p0: i64, p1: i64) -> i64 @hdr {
   }
   return pk
 }
-fn as::proof_wit(p0: i64, p1: i64) -> i64 @hdr {
+
+# proof_wit(rule, t): witness of a proof
+fn as::proof_wit(rule: i64, t: i64) -> i64 @hdr {
   var s @slot(2)
   s = 0
   var e @slot(3)
   e = 0
   var c @slot(4)
   c = 0
-  s = as::kv_val(p1)
-  e = as::te(p1)
+  s = as::kv_val(t)
+  e = as::te(t)
   let v = as::pu64auto(s, e)
-  if op_CmpEq(r_2[G_OK], 1) {
+  if op_CmpEq(r_globals[G_OK], 1) {
     if op_CmpLtU("U32MAX", v) {
       as::fq("K_L272.off", "K_L272.len", s, e)
     }
@@ -8415,7 +9090,7 @@ fn as::proof_wit(p0: i64, p1: i64) -> i64 @hdr {
   if op_CmpEq(as::seq(s, e, "K_VOID.off", "K_VOID.len"), 1) {
     return 0
   }
-  if op_CmpEq(p0, 5) {
+  if op_CmpEq(rule, 5) {
     return as::elem(s, e, 0)
   }
   c = as::find_ch(s, e, 58)
@@ -8423,18 +9098,20 @@ fn as::proof_wit(p0: i64, p1: i64) -> i64 @hdr {
     let el2 = as::elem(s, c, 1)
     let c1 = op_Add(c, 1)
     let role = as::get("NS_ROLE", c1, e)
-    if op_CmpEq(r_2[G_OK], 0) {
+    if op_CmpEq(r_globals[G_OK], 0) {
       as::fq("K_L273.off", "K_L273.len", c1, e)
     }
     return op_BitOr(el2, op_Shl(role, 8))
   }
   let l = as::get("NS_LANE", s, e)
-  if op_CmpEq(r_2[G_OK], 0) {
+  if op_CmpEq(r_globals[G_OK], 0) {
     as::fq("K_L46.off", "K_L46.len", s, e)
   }
   return l
 }
-fn as::fre_push(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
+
+# fre_push(slot, hi_t, wit_t): one FuncRegionEffect proof (target in G_V2)
+fn as::fre_push(slot: i64, hi_t: i64, wit_t: i64) -> i64 @hdr {
   var h @slot(3)
   h = 0
   var w @slot(4)
@@ -8443,14 +9120,14 @@ fn as::fre_push(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
   s = 0
   var e @slot(6)
   e = 0
-  if op_CmpEq(p1, -2) {
+  if op_CmpEq(hi_t, -2) {
     return 0
   }
-  let none = op_CmpEq(p0, "SENT")
+  let none = op_CmpEq(slot, "SENT")
   h = 0
-  if op_CmpLt(-1, p1) {
-    s = as::kv_val(p1)
-    e = as::te(p1)
+  if op_CmpLt(-1, hi_t) {
+    s = as::kv_val(hi_t)
+    e = as::te(hi_t)
     h = as::rstate(s, e)
   } else {
     if op_MaskNot(none) {
@@ -8458,23 +9135,27 @@ fn as::fre_push(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
     }
   }
   w = 0
-  if op_CmpLt(-1, p2) {
-    s = as::kv_val(p2)
-    e = as::te(p2)
+  if op_CmpLt(-1, wit_t) {
+    s = as::kv_val(wit_t)
+    e = as::te(wit_t)
     w = as::rstate(s, e)
   } else {
     if op_MaskNot(none) {
       as::fail("K_L275.off", "K_L275.len")
     }
   }
-  let tg = r_2[G_V2]
-  as::proof_push(8, tg, p0, as::hw(h, w))
+  let tg = r_globals[G_V2]
+  as::proof_push(8, tg, slot, as::hw(h, w))
   return 0
 }
-fn as::slot_ep(p0: i64, p1: i64) -> i64 @hdr {
-  return as::u32auto(p0, p1, 1)
+
+# slot_ep(s, e): slot endpoint (number or constant expression, fits in u32)
+fn as::slot_ep(s: i64, e: i64) -> i64 @hdr {
+  return as::u32auto(s, e, 1)
 }
-fn as::slot_list(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# slot_list(s, e, hi_t, wit_t): FuncRegionEffect proofs for each slot of the list [s, e)
+fn as::slot_list(s: i64, e: i64, hi_t: i64, wit_t: i64) -> i64 @hdr {
   var i @slot(4)
   i = 0
   var st @slot(5)
@@ -8494,23 +9175,23 @@ fn as::slot_list(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
   var cnt @slot(12)
   cnt = 0
   cnt = 0
-  st = p0
-  i = p0
+  st = s
+  i = s
   loop {
-    let at = op_CmpEq(i, p1)
-    if op_MaskOr(at, op_CmpEq(as::srcx(i, p1), 44)) {
+    let at = op_CmpEq(i, e)
+    if op_MaskOr(at, op_CmpEq(as::srcx(i, e), 44)) {
       ps = as::trim_s(st, i)
       pe = as::trim_e(ps, i)
       if op_CmpEq(ps, pe) {
         as::mbeg()
         as::mstr("K_L276.off", "K_L276.len")
-        as::msrc(p0, p1)
+        as::msrc(s, e)
         as::mputc(39)
         as::mend()
       }
       cnt = op_Add(cnt, 1)
       if op_CmpEq(as::is_none_txt(ps, pe), 1) {
-        as::fre_push("SENT", p2, p3)
+        as::fre_push("SENT", hi_t, wit_t)
       } else {
         d = as::find_dots(ps, pe)
         if op_CmpLt(-1, d) {
@@ -8541,11 +9222,11 @@ fn as::slot_list(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
           j = lo
           loop {
             break if op_CmpEq(j, hi)
-            as::fre_push(j, p2, p3)
+            as::fre_push(j, hi_t, wit_t)
             j = op_Add(j, 1)
           }
         } else {
-          as::fre_push(as::slot_ep(ps, pe), p2, p3)
+          as::fre_push(as::slot_ep(ps, pe), hi_t, wit_t)
         }
       }
       st = op_Add(i, 1)
@@ -8555,13 +9236,15 @@ fn as::slot_list(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
   }
   return 0
 }
-fn as::find_dots(p0: i64, p1: i64) -> i64 @hdr {
+
+# find_dots(s, e): index of the first `..` in [s, e), or -1
+fn as::find_dots(s: i64, e: i64) -> i64 @hdr {
   var i @slot(2)
   i = 0
-  i = p0
+  i = s
   loop {
     let i1 = op_Add(i, 1)
-    break if op_MaskNot(op_CmpLt(i1, p1))
+    break if op_MaskNot(op_CmpLt(i1, e))
     let c = as::src(i)
     let c1 = as::src(i1)
     let a = op_CmpEq(c, 46)
@@ -8572,12 +9255,16 @@ fn as::find_dots(p0: i64, p1: i64) -> i64 @hdr {
   }
   return -1
 }
-fn as::constish(p0: i64) -> i64 @hdr {
-  let s = as::ts(p0)
-  if op_CmpEq(as::has("NS_CONST", s, as::te(p0)), 0) {
+# ---------------------------------------------------------------- lines
+
+# constish(t): 1 when token `t` names a const and the next token starts with an operator
+# (`+ - * /`, or a lone `%`)
+fn as::constish(t: i64) -> i64 @hdr {
+  let s = as::ts(t)
+  if op_CmpEq(as::has("NS_CONST", s, as::te(t)), 0) {
     return 0
   }
-  let t1 = op_Add(p0, 1)
+  let t1 = op_Add(t, 1)
   let ns = as::ts(t1)
   let ne = as::te(t1)
   let c = as::src(ns)
@@ -8595,6 +9282,8 @@ fn as::constish(p0: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# local_set(): `%slot = <value>` with the target in token 0 and the value from token 2
 fn as::local_set() -> i64 @hdr {
   var slot @slot(0)
   slot = 0
@@ -8612,7 +9301,7 @@ fn as::local_set() -> i64 @hdr {
   c = 0
   var op @slot(7)
   op = 0
-  nt = r_2[G_NT]
+  nt = r_globals[G_NT]
   let s0 = as::ts(0)
   let e0 = as::te(0)
   if op_CmpLt(nt, 2) {
@@ -8645,15 +9334,15 @@ fn as::local_set() -> i64 @hdr {
         op = -1
         if op_CmpEq(as::has("NS_CONST", s, e), 0) {
           op = as::get("NS_OP", s, e)
-          if op_CmpEq(r_2[G_OK], 0) {
+          if op_CmpEq(r_globals[G_OK], 0) {
             op = -1
           }
         }
         if op_CmpLt(-1, op) {
-          r_2[G_OPCS] = s
-          r_2[G_OPCE] = e
+          r_globals[G_OPCS] = s
+          r_globals[G_OPCE] = e
           val = as::node_body(-1, -1, op, 3)
-          lane = r_2[G_LASTLANE]
+          lane = r_globals[G_LASTLANE]
         } else {
           let v = as::i64v(s, e)
           val = as::synth_const(v)
@@ -8669,7 +9358,7 @@ fn as::local_set() -> i64 @hdr {
     lane = -1
     if lanec {
       lane = as::get("NS_LANE", s, e)
-      if op_CmpEq(r_2[G_OK], 0) {
+      if op_CmpEq(r_globals[G_OK], 0) {
         lane = -1
       }
     }
@@ -8683,19 +9372,19 @@ fn as::local_set() -> i64 @hdr {
       op = -1
       if notc {
         op = as::get("NS_OP", s, e)
-        if op_CmpEq(r_2[G_OK], 0) {
+        if op_CmpEq(r_globals[G_OK], 0) {
           op = -1
         }
       }
       if op_CmpLt(-1, op) {
-        r_2[G_OPCS] = s
-        r_2[G_OPCE] = e
+        r_globals[G_OPCS] = s
+        r_globals[G_OPCE] = e
         val = as::node_body(-1, -1, op, 3)
-        lane = r_2[G_LASTLANE]
+        lane = r_globals[G_LASTLANE]
       } else {
-        let le = r_2[G_LE]
+        let le = r_globals[G_LE]
         let x = as::cx(s, le)
-        if op_CmpEq(r_2[G_OK], 0) {
+        if op_CmpEq(r_globals[G_OK], 0) {
           as::cx_fail(s, le)
         }
         val = as::synth_const(x)
@@ -8707,48 +9396,54 @@ fn as::local_set() -> i64 @hdr {
   as::push_node(-1, -1, w0, as::ab(slot, val))
   return 0
 }
-fn as::eq_got(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# eq_got(off, len, a, b): `<text>'<token a>', got '<token b>'`
+fn as::eq_got(off: i64, len: i64, a: i64, b: i64) -> i64 @hdr {
   as::mbeg()
-  as::mstr(p0, p1)
-  let as = as::ts(p2)
-  as::msrc(as, as::te(p2))
+  as::mstr(off, len)
+  let as = as::ts(a)
+  as::msrc(as, as::te(a))
   as::mstr("K_L284.off", "K_L284.len")
-  let bs = as::ts(p3)
-  as::msrc(bs, as::te(p3))
+  let bs = as::ts(b)
+  as::msrc(bs, as::te(b))
   as::mputc(39)
   as::mend()
   return 0
 }
-fn as::assigned(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  let nt = r_2[G_NT]
-  let t1 = op_Add(p2, 1)
-  let tl = op_Sub(p2, 1)
+
+# assigned(ls, le, t): `<label> = <Opcode> ...` with `=` at token `t`
+fn as::assigned(p0: i64, p1: i64, t: i64) -> i64 @hdr {
+  let nt = r_globals[G_NT]
+  let t1 = op_Add(t, 1)
+  let tl = op_Sub(t, 1)
   let ls = as::ts(tl)
   let le = as::te(tl)
   if op_CmpLt(nt, t1) {
-    if op_CmpEq(p2, 2) {
+    if op_CmpEq(t, 2) {
       as::fail("K_L285.off", "K_L285.len")
     }
     as::fq("K_L286.off", "K_L286.len", ls, le)
   }
-  if op_CmpEq(as::tok_is(p2, "K_EQ.off", "K_EQ.len"), 0) {
-    as::eq_got("K_L286.off", "K_L286.len", tl, p2)
+  if op_CmpEq(as::tok_is(t, "K_EQ.off", "K_EQ.len"), 0) {
+    as::eq_got("K_L286.off", "K_L286.len", tl, t)
   }
-  let t2 = op_Add(p2, 2)
+  let t2 = op_Add(t, 2)
   if op_CmpLt(nt, t2) {
     as::fail("K_L287.off", "K_L287.len")
   }
   let os = as::ts(t1)
   let oe = as::te(t1)
   let op = as::get("NS_OP", os, oe)
-  if op_CmpEq(r_2[G_OK], 0) {
+  if op_CmpEq(r_globals[G_OK], 0) {
     as::fq("K_L288.off", "K_L288.len", os, oe)
   }
-  r_2[G_OPCS] = os
-  r_2[G_OPCE] = oe
+  r_globals[G_OPCS] = os
+  r_globals[G_OPCE] = oe
   as::node_body(p0, p1, op, t2)
   return 0
 }
+
+# do_line(): assemble the current line
 fn as::do_line() -> i64 @hdr {
   var s @slot(0)
   s = 0
@@ -8758,25 +9453,25 @@ fn as::do_line() -> i64 @hdr {
   d = 0
   var c @slot(3)
   c = 0
-  if op_CmpEq(r_2[G_SEGOPEN], 1) {
-    let ls = r_2[G_LS]
-    as::seg_chunk(ls, r_2[G_LE])
+  if op_CmpEq(r_globals[G_SEGOPEN], 1) {
+    let ls = r_globals[G_LS]
+    as::seg_chunk(ls, r_globals[G_LE])
     return 0
   }
-  if op_CmpEq(r_2[G_RECOPEN], 1) {
-    let rls = r_2[G_LS]
-    as::rec_body(rls, r_2[G_LE])
+  if op_CmpEq(r_globals[G_RECOPEN], 1) {
+    let rls = r_globals[G_LS]
+    as::rec_body(rls, r_globals[G_LE])
     return 0
   }
-  let ls2 = r_2[G_LS]
-  as::tokenize(ls2, r_2[G_LE])
-  if op_CmpEq(r_2[G_NT], 0) {
+  let ls2 = r_globals[G_LS]
+  as::tokenize(ls2, r_globals[G_LE])
+  if op_CmpEq(r_globals[G_NT], 0) {
     return 0
   }
   s = as::ts(0)
   e = as::te(0)
   d = as::get("NS_DIR", s, e)
-  if op_CmpEq(r_2[G_OK], 1) {
+  if op_CmpEq(r_globals[G_OK], 1) {
     if op_CmpEq(d, "D_CONST") {
       as::dir_const()
       return 0
@@ -8840,12 +9535,12 @@ fn as::do_line() -> i64 @hdr {
       return 0
     }
     if op_CmpEq(d, "D_PROOF") {
-      if op_CmpLt(r_2[G_NT], 2) {
+      if op_CmpLt(r_globals[G_NT], 2) {
         as::fail("K_L289.off", "K_L289.len")
       }
       let fs = as::ts(1)
       let r = as::get("NS_PFIRST", fs, as::te(1))
-      as::proof_line(op_Mul(r, r_2[G_OK]), 2)
+      as::proof_line(op_Mul(r, r_globals[G_OK]), 2)
       return 0
     }
     if op_CmpEq(d, "D_FRE") {
@@ -8853,7 +9548,7 @@ fn as::do_line() -> i64 @hdr {
       return 0
     }
     if op_CmpEq(d, "D_NODE") {
-      if op_CmpLt(r_2[G_NT], 2) {
+      if op_CmpLt(r_globals[G_NT], 2) {
         as::fail("K_L290.off", "K_L290.len")
       }
       let ls3 = as::ts(1)
@@ -8899,98 +9594,114 @@ fn as::do_line() -> i64 @hdr {
     return 0
   }
   let op = as::get("NS_OP", s, e)
-  if op_CmpEq(r_2[G_OK], 1) {
-    r_2[G_OPCS] = s
-    r_2[G_OPCE] = e
+  if op_CmpEq(r_globals[G_OK], 1) {
+    r_globals[G_OPCS] = s
+    r_globals[G_OPCE] = e
     as::node_body(-1, -1, op, 1)
     return 0
   }
   as::fq("K_L291.off", "K_L291.len", s, e)
   return 0
 }
-fn as::ob(p0: i64, p1: i64) -> i64 @hdr {
-  st_RegionStore("u8x1", 1, p0, u8(p1))
+
+# ---------------------------------------------------------------- output
+
+# ob(i, b): byte `b` at output offset `i`
+fn as::ob(i: i64, p1: i64) -> i64 @hdr {
+  st_RegionStore("u8x1", 1, i, u8(p1))
   return 0
 }
-fn as::o32(p0: i64, p1: i64) -> i64 @hdr {
+
+# o32(i, v) / o64(i, v): little-endian u32 / u64 at output offset `i`
+fn as::o32(p0: i64, v: i64) -> i64 @hdr {
   var k @slot(2)
   k = 0
   k = 0
   loop {
     break if op_CmpEq(k, 4)
-    let b = op_BitAnd(op_ShrU(p1, op_Shl(k, 3)), 255)
+    let b = op_BitAnd(op_ShrU(v, op_Shl(k, 3)), 255)
     as::ob(op_Add(p0, k), b)
     k = op_Add(k, 1)
   }
   return 0
 }
+
 fn as::o64(p0: i64, p1: i64) -> i64 @hdr {
   as::o32(p0, p1)
   let hi = op_ShrU(p1, 32)
   as::o32(op_Add(p0, 4), hi)
   return 0
 }
+
+# ins(i, slot, n): copy `n` i64 words of region `slot` (3 nodes, 4 proofs) to output offset `i`
 fn as::ins_nodes(p0: i64, p1: i64) -> i64 @hdr {
   var k @slot(2)
   k = 0
   k = 0
   loop {
     break if op_CmpEq(k, p1)
-    let w = r_3[k]
+    let w = r_nodes[k]
     as::o64(op_Add(p0, op_Shl(k, 3)), w)
     k = op_Add(k, 1)
   }
   return 0
 }
+
 fn as::ins_arenas(p0: i64, p1: i64) -> i64 @hdr {
   var k @slot(2)
   k = 0
   k = 0
   loop {
     break if op_CmpEq(k, p1)
-    let w = r_12[k]
+    let w = r_arenas[k]
     as::o64(op_Add(p0, op_Shl(k, 3)), w)
     k = op_Add(k, 1)
   }
   return 0
 }
+
 fn as::ins_proofs(p0: i64, p1: i64) -> i64 @hdr {
   var k @slot(2)
   k = 0
   k = 0
   loop {
     break if op_CmpEq(k, p1)
-    let w = r_4[k]
+    let w = r_proofs[k]
     as::o64(op_Add(p0, op_Shl(k, 3)), w)
     k = op_Add(k, 1)
   }
   return 0
 }
+
+# ins_bytes(i, slot, n): copy `n` bytes of u8 region `slot` (5 cdata, 9 link) to offset `i`
 fn as::ins_cdata(p0: i64, p1: i64) -> i64 @hdr {
   var k @slot(2)
   k = 0
   k = 0
   loop {
     break if op_CmpEq(k, p1)
-    let b = r_5[k]
-    r_1[op_Add(p0, k)] = b
+    let b = r_cdata[k]
+    r_out[op_Add(p0, k)] = b
     k = op_Add(k, 1)
   }
   return 0
 }
+
 fn as::ins_link(p0: i64, p1: i64) -> i64 @hdr {
   var k @slot(2)
   k = 0
   k = 0
   loop {
     break if op_CmpEq(k, p1)
-    let b = r_9[k]
-    r_1[op_Add(p0, k)] = b
+    let b = r_linkmeta[k]
+    r_out[op_Add(p0, k)] = b
     k = op_Add(k, 1)
   }
   return 0
 }
-fn as::fnv(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
+
+# fnv(h, s, n): FNV-1a over output bytes [s, s+n)
+fn as::fnv(p0: i64, s: i64, n: i64) -> i64 @hdr {
   var h @slot(3)
   h = 0
   var k @slot(4)
@@ -8998,27 +9709,31 @@ fn as::fnv(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
   h = p0
   k = 0
   loop {
-    break if op_CmpEq(k, p2)
-    h = op_Mul(op_BitXor(h, op_Cast(r_1[op_Add(p1, k)])), "FNV_PRIME")
+    break if op_CmpEq(k, n)
+    h = op_Mul(op_BitXor(h, op_Cast(r_out[op_Add(s, k)])), "FNV_PRIME")
     k = op_Add(k, 1)
   }
   return h
 }
-fn as::fnv_sec(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
+
+# fnv_sec(h, tag, s, n): mix a tagged section (tag byte, u64 length, bytes)
+fn as::fnv_sec(p0: i64, tag: i64, s: i64, n: i64) -> i64 @hdr {
   var h @slot(4)
   h = 0
   var k @slot(5)
   k = 0
-  h = op_Mul(op_BitXor(p0, p1), "FNV_PRIME")
+  h = op_Mul(op_BitXor(p0, tag), "FNV_PRIME")
   k = 0
   loop {
     break if op_CmpEq(k, 8)
-    h = op_Mul(op_BitXor(h, op_BitAnd(op_ShrU(p3, op_Shl(k, 3)), 255)), "FNV_PRIME")
+    h = op_Mul(op_BitXor(h, op_BitAnd(op_ShrU(n, op_Shl(k, 3)), 255)), "FNV_PRIME")
     k = op_Add(k, 1)
   }
-  h = as::fnv(h, p2, p3)
+  h = as::fnv(h, s, n)
   return h
 }
+
+# write_rl(): lay out the .rl image in region 1 and write it to stdout
 fn as::write_rl() -> i64 @hdr {
   var np @slot(0)
   np = 0
@@ -9052,17 +9767,17 @@ fn as::write_rl() -> i64 @hdr {
   cxl = 0
   var cxs @slot(15)
   cxs = 0
-  na = r_2[G_NA]
-  np = r_2[G_NP]
-  nn = r_2[G_NN]
-  cdl = r_2[G_CDL]
-  ln = r_2[G_LNKN]
+  na = r_globals[G_NA]
+  np = r_globals[G_NP]
+  nn = r_globals[G_NN]
+  cdl = r_globals[G_CDL]
+  ln = r_globals[G_LNKN]
   lnk = 0
-  if op_CmpEq(r_2[G_RAWL], 1) {
-    lnk = r_2[G_LNK]
+  if op_CmpEq(r_globals[G_RAWL], 1) {
+    lnk = r_globals[G_LNK]
   }
   if op_CmpLt(0, ln) {
-    lnk = r_2[G_LNK]
+    lnk = r_globals[G_LNK]
     as::lnk_put(0, 82)
     as::lnk_put(1, 76)
     as::lnk_put(2, 77)
@@ -9076,15 +9791,16 @@ fn as::write_rl() -> i64 @hdr {
     as::mstr("K_L292.off", "K_L292.len")
     as::mend()
   }
+  # output node
   out = op_Sub(nn, 1)
-  if op_CmpEq(r_2[G_HASOUT], 1) {
-    let os = r_2[G_OUTS]
-    let oe = r_2[G_OUTE]
-    r_2[G_FSTART] = 0
+  if op_CmpEq(r_globals[G_HASOUT], 1) {
+    let os = r_globals[G_OUTS]
+    let oe = r_globals[G_OUTE]
+    r_globals[G_FSTART] = 0
     out = as::get("NS_GLOBAL", os, oe)
-    if op_CmpEq(r_2[G_OK], 0) {
+    if op_CmpEq(r_globals[G_OK], 0) {
       out = as::pu32(os, oe)
-      if op_CmpEq(r_2[G_OK], 0) {
+      if op_CmpEq(r_globals[G_OK], 0) {
         as::fsym("K_L293.off", "K_L293.len", os, oe)
       }
     }
@@ -9092,24 +9808,24 @@ fn as::write_rl() -> i64 @hdr {
   let fr = op_Shl(op_Add(op_Add(np, nn), na), 4)
   total = op_Add(op_Add(op_Add(64, fr), cdl), lnk)
   ffl = as::ffi_bytes()
-  if op_CmpEq(r_2[G_RAWF], 1) {
+  if op_CmpEq(r_globals[G_RAWF], 1) {
     if op_CmpEq(as::rlff2(), 1) {
-      r_2[G_VER] = 1
+      r_globals[G_VER] = 1
     }
   }
   let hasf = op_CmpLt(0, ffl)
   total = op_Add(total, ffl)
-  cxn = r_2[G_NCX]
+  cxn = r_globals[G_NCX]
   let hasc0 = op_CmpLt(0, cxn)
   cxl = 0
   if hasc0 {
-    cxl = r_2[G_CXL]
+    cxl = r_globals[G_CXL]
     as::cx_finish()
   }
-  if op_CmpEq(r_2[G_RAWX], 1) {
-    cxl = r_2[G_CXL]
+  if op_CmpEq(r_globals[G_RAWX], 1) {
+    cxl = r_globals[G_CXL]
     if op_CmpLt(0, cxl) {
-      r_2[G_VER] = 1
+      r_globals[G_VER] = 1
     }
   }
   let hasc = op_CmpLt(0, cxl)
@@ -9119,10 +9835,11 @@ fn as::write_rl() -> i64 @hdr {
   if op_CmpLt(len, total) {
     un_RegionGrow(1, op_Sub(total, len))
   }
-  v1 = r_2[G_VER]
+  # header
+  v1 = r_globals[G_VER]
   as::o32(0, "0x004C5552")
   as::o32(4, op_BitOr(1, op_Shl(v1, 8)))
-  as::o64(16, r_2[G_CAP])
+  as::o64(16, r_globals[G_CAP])
   as::o32(24, na)
   as::o32(28, np)
   as::o32(32, nn)
@@ -9132,6 +9849,7 @@ fn as::write_rl() -> i64 @hdr {
   as::o32(48, ffl)
   as::o32(52, cxl)
   as::o64(56, 0)
+  # sections
   p = 64
   as::ins_arenas(p, op_Shl(na, 1))
   p = op_Add(p, op_Shl(na, 4))
@@ -9152,6 +9870,7 @@ fn as::write_rl() -> i64 @hdr {
   if hasc {
     as::ins_cexp(cxs, cxl)
   }
+  # graph hash
   h = as::fnv("0xcbf29ce484222325", 64, fr)
   if op_CmpLt(0, cdl) {
     h = as::fnv_sec(h, "0xD5", cds, cdl)
@@ -9169,15 +9888,16 @@ fn as::write_rl() -> i64 @hdr {
   un_SysWrite(1, 1, 0, total)
   return 0
 }
+# rlff2(): 1 when the raw ffi_meta bytes (region 18) start with `RLFF` 2
 fn as::rlff2() -> i64 @hdr {
-  if op_CmpLt(r_2[G_RAWFL], 5) {
+  if op_CmpLt(r_globals[G_RAWFL], 5) {
     return 0
   }
-  let b0 = r_18[0]
-  let b1 = r_18[1]
-  let b2 = r_18[2]
-  let b3 = r_18[3]
-  let b4 = r_18[4]
+  let b0 = r_rawffi[0]
+  let b1 = r_rawffi[1]
+  let b2 = r_rawffi[2]
+  let b3 = r_rawffi[3]
+  let b4 = r_rawffi[4]
   let v0 = i64(b0)
   let v1 = i64(b1)
   let v2 = i64(b2)
@@ -9196,6 +9916,8 @@ fn as::rlff2() -> i64 @hdr {
   }
   return 0
 }
+
+# is_lines(): G_LINES = 1 when region 20 [0, 7) holds `--lines` (the argument copied there)
 fn as::is_lines() -> i64 @hdr {
   var i @slot(0)
   i = 0
@@ -9204,15 +9926,17 @@ fn as::is_lines() -> i64 @hdr {
   ok = op_Add(1, 0)
   loop {
     break if op_CmpEq(i, 7)
-    let c = op_Cast(r_20[i])
+    let c = op_Cast(r_arg[i])
     if op_MaskNot(op_CmpEq(c, op_Cast(op_ConstDataLoad("u8x1", 0, op_Add(i, "K_LINESARG.off"))))) {
       ok = op_Add(0, 0)
     }
     i = op_Add(i, 1)
   }
-  r_2[G_LINES] = ok
+  r_globals[G_LINES] = ok
   return 0
 }
+
+# put_lines(): write the source line of each node, one decimal number per line, to stdout
 fn as::put_lines() -> i64 @hdr {
   var i @slot(0)
   i = 0
@@ -9226,7 +9950,7 @@ fn as::put_lines() -> i64 @hdr {
   d = 0
   var k @slot(5)
   k = 0
-  n = r_2[G_NN]
+  n = r_globals[G_NN]
   let len = op_RegionLen(1)
   let need = op_Mul(n, 24)
   if op_CmpLt(len, need) {
@@ -9234,7 +9958,8 @@ fn as::put_lines() -> i64 @hdr {
   }
   loop {
     break if op_CmpEq(i, n)
-    v = r_19[i]
+    v = r_srcline[i]
+    # digits backwards into region 1 [p+20 .. ), then copied forward
     d = op_Add(0, 0)
     loop {
       let q = op_Div(v, 10)
@@ -9248,8 +9973,8 @@ fn as::put_lines() -> i64 @hdr {
     k = op_Add(0, 0)
     loop {
       break if op_CmpEq(k, d)
-      let bb = r_1[op_Add(op_Sub(op_Add(p, 21), d), k)]
-      r_1[op_Add(p, k)] = bb
+      let bb = r_out[op_Add(op_Sub(op_Add(p, 21), d), k)]
+      r_out[op_Add(p, k)] = bb
       k = op_Add(k, 1)
     }
     p = op_Add(p, d)
@@ -9260,6 +9985,8 @@ fn as::put_lines() -> i64 @hdr {
   un_SysWrite(1, 1, 0, p)
   return 0
 }
+
+# main: read the .rul source from stdin, write the .rl image to stdout
 asm {
 $entry = Func as::main
 RegionStore i64x1 2 G_STRL 0
@@ -9318,4 +10045,5 @@ _ = Call as::write_rl()
 SysExit 0
 End 0
 output $entry
+
 }

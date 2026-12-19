@@ -1,14 +1,39 @@
+# selfhost/aarch64.rul: AArch64 Linux code generator of the Rul compiler, written in Rul.
+#
+# Reads one verified `.rl` image on stdin and writes a static ELF64 executable on stdout with
+# e_machine = 183 (EM_AARCH64). The parts in selfhost/aarch64/ are joined by gen.sh. It runs on
+# the x86_64 tools (it is compiled by asm, vfy and x64), but its output runs on AArch64 Linux.
+#
+# Scope (step by step, see selfhost/golden/README.md "Changes"): the scalar core (i64 and u8
+# values, locals, Block, Loop, If, Br, BrIf, End, Func, Call, CallArg, Return, ConstI64, the
+# arithmetic and comparison operators) and the program output (`output`). Any other opcode
+# stops with `ERR unsupported opcode <op> at node <index>` and exit code 2.
+#
+# Code shape: every SSA value and every local lives in an 8-byte slot of the function frame,
+# addressed from sp: local k at [sp + 8k], node r at [sp + 8*(64+r)]. Each node loads its
+# operands into x10 and x11, computes in x10, and stores the result. x9 is the scratch register
+# for large frame offsets. Function arguments are x0..x3 and the result is x0 (AAPCS64 shape,
+# not the Rust ABI; only the program's own calls use it).
+#
+# Regions (as in x64.rul): 0 = input image, 1 = output ELF buffer, 2 = globals, 3 = function
+# table, 4 = call patches (code pos, function id), 5 = control stack, 6 = pending forward jumps,
+# 7 = region declarations of the compiled program, 8 = stderr message buffer.
+
 cap STDIO|DIVERGE
-region r_0: u8 slot 0 min 0 max 268435456 input
-region r_1: u8 slot 1 min 0 max 67108864
-region r_2: i64 slot 2 min 64 max 64
-region r_3: i64 slot 3 min 0 max 196608
-region r_4: i64 slot 4 min 0 max 4194304
-region r_5: i64 slot 5 min 0 max 393216
-region r_6: i64 slot 6 min 0 max 8388608
-region r_7: i64 slot 7 min 320 max 320
-region r_8: u8 slot 8 min 0 max 256
-region r_9: i64 slot 9 min 0 max 8388608
+
+region r_image: u8 slot 0 min 0 max 268435456 input
+region r_out: u8 slot 1 min 0 max 67108864
+region r_globals: i64 slot 2 min 64 max 64
+region r_funcs: i64 slot 3 min 0 max 196608
+region r_patches: i64 slot 4 min 0 max 4194304
+region r_ctl: i64 slot 5 min 0 max 393216
+region r_fwd: i64 slot 6 min 0 max 8388608
+region r_regdecl: i64 slot 7 min 320 max 320
+region r_err: u8 slot 8 min 0 max 256
+region r_got: i64 slot 9 min 0 max 8388608
+
+# globals (region 2), as x64.rul
+# globals (region 2)
 const G_POS = 0
 const G_NCALL = 1
 const G_CTL = 2
@@ -44,9 +69,16 @@ const G_NTAB = 31
 const G_DARWIN = 32
 const G_NGOT = 33
 const G_STARTPOS = 34
+
+# target switch: 0 = Linux ELF (selfhost/aarch64.rul), 1 = macOS Mach-O (generated
+# selfhost/aarch64_macos.rul by gen.sh, which sets this constant to 1)
 const TARGET_DARWIN = 0
+
+# AArch64 layout: ELF header (64) + two program headers (2 x 56), then code
 const ELF_BASE = 0x400000
 const CODE_START = 176
+
+# A64 registers used by the generator
 const X0 = 0
 const X1 = 1
 const X2 = 2
@@ -59,6 +91,8 @@ const X12 = 12
 const X29 = 29
 const X30 = 30
 const SP = 31
+
+# condition codes (A64 encoding)
 const CC_EQ = 0
 const CC_NE = 1
 const CC_LO = 3
@@ -66,7 +100,11 @@ const CC_GE = 10
 const CC_LT = 11
 const CC_GT = 12
 const CC_LE = 13
+
+# trap exit codes (as x64.rul)
 const TRAP_LOOP = 70
+
+# opcodes used by the code generator
 const OP_CONSTI64 = 0x05
 const OP_LOCALGET = 0x06
 const OP_LOCALSET = 0x07
@@ -123,9 +161,29 @@ const OP_CLOSE = 0x75
 const OP_STAT = 0x76
 const OP_CLOCK = 0x77
 const OP_EXIT = 0x78
+# ---------------------------------------------------------------- SHA-256 (FIPS 180-4)
+#
+# Used by the Mach-O writer for the ad-hoc code signature (one digest per 4 KiB page).
+# Working state lives in region 9 (the same region as the GOT records, at fixed high indices):
+# W[0..63] at SHA_W, the chaining value H[0..7] at SHA_H. Constants K and H0 are in the data
+# segment (K_SHA_K, K_SHA_H, big-endian words). 32-bit words are kept in i64 values, masked with
+# M32 after each addition. Checked against hashlib by selfhost/check_macho.py verify.
+
 const SHA_W = 65536
 const SHA_H = 65600
 const M32 = 4294967295
+# ---------------------------------------------------------------- columnar programs (M4 S1)
+# A program with an ArenaInput node runs as one loop over its arena (argv[1] is the raw f64 file).
+# Scope of this slice: one arena (len a multiple of 8, lane f64x8), the nodes ArenaInput, ConstF64,
+# Mul (f64x8 by f64x8 or by a broadcast f64x1), ReduceMax and ReduceSum (f64x8 -> f64x1); the output
+# must be a reduction. ReduceSum keeps 8 accumulators (element k goes to lane k & 7, from +0.0) and folds
+# them as (((a0+a1)+(a2+a3))+(a4+a5))+(a6+a7), the order of the oracle's stencil_reduce_sum_f64x8. Any other node stops the generator with `ERR unsupported opcode`.
+# Frame: [sp + 0, 128) struct stat for newfstatat, [sp + 128] the NUL for AT_EMPTY_PATH, node slot i
+# at [sp + 256 + 64*i] (64 bytes: 8 f64 lanes as four v registers, or one f64 in the low lane).
+# Registers: x19 arena base (mmap), x20 element index, x21 element count, x22 fd, x28 entry sp
+# (argv), v0..v3 operands. Exit 64 without argv[1], 66 when open, fstat or mmap fails or the file
+# is shorter than the arena (same codes as the x86_64 backend, no message on stderr).
+
 const X4 = 4
 const X5 = 5
 const X19 = 19
@@ -181,11 +239,27 @@ const COL_STAT = 0
 const COL_NUL = 128
 const COL_SLOT0 = 256
 const COL_NEG_INF = -4503599627370496
+# ---------------------------------------------------------------- Mach-O 64 writer (macOS variant)
+#
+# Used only when G_DARWIN = 1 (the generated selfhost/aarch64_macos.rul). Layout, file offsets:
+#   0      mach_header_64 (32 bytes) and 13 load commands (856 bytes), end at 888
+#   896    __text: the code, from the entry `start` (LC_MAIN entryoff)
+#   ro     __const: the program's constant data (cl bytes); __TEXT is padded to 16 KiB
+#   DATA   __DATA,__got: 8 bytes per import (bound by dyld), one 16 KiB segment
+#   LE     __LINKEDIT: bind info, export trie (_main), symtab (empty), strtab (1 byte),
+#          and the ad-hoc code signature (SuperBlob, CodeDirectory, SHA-256 of each page)
+# libSystem is called through the GOT: adrp x16 / ldr x16 / blr x16 (gotcall). The adrp and the
+# ldr offset are patched in macho_finish once the GOT address is known.
+# Imports and their order follow the Rust oracle (src/aot_macos.rs and its output): _mmap and
+# _mprotect in function mode, then _write, __exit and ___error. GOT codes: 0 _mmap, 1 _mprotect,
+# 2 _write, 3 __exit, 4 ___error; the slot is code (function mode) or code - 2 (no functions).
+
 const MACHO_CODE_START = 896
 const MACHO_TEXT_VA = 0x100000000
 const MACHO_HDR_LEN = 888
 asm {
 default fg=0 pol=l1
+
 data seg 0 {
 K_HEX = "0123456789abcdef"
 K_N_PAGEZERO = "__PAGEZERO"
@@ -212,14 +286,18 @@ K_AT = " at node "
 K_ERR_RL = "ERR input is not a valid .rl image"
 K_ERR_SHAPE = "ERR unsupported program shape "
 }
+
+# ---------------------------------------------------------------- input image (slot 0)
+
 export func cg::in8 0
 proof auto rule=func_sig target=cg::in8 lo=1 hi=i64 witness=i64
 func_region_effect func=cg::in8 slots=0 pre=owned post=owned
 }
 declare fn cg::in8(p0: i64) -> i64
 fn cg::in8(p0: i64) -> i64 @hdr {
-  return op_Cast(r_0[p0])
+  return op_Cast(r_image[p0])
 }
+
 asm {
 export func cg::in16 1
 }
@@ -229,11 +307,12 @@ proof auto rule=func_sig target=cg::in16 lo=1 hi=i64 witness=i64
 func_region_effect func=cg::in16 slots=0 pre=owned post=owned
 }
 fn cg::in16(p0: i64) -> i64 @hdr {
-  let b0 = r_0[p0]
-  let b1 = r_0[op_Add(p0, 1)]
+  let b0 = r_image[p0]
+  let b1 = r_image[op_Add(p0, 1)]
   let v0 = i64(b0)
   return op_BitOr(v0, op_Shl(i64(b1), 8))
 }
+
 asm {
 export func cg::in32 2
 }
@@ -246,6 +325,8 @@ fn cg::in32(p0: i64) -> i64 @hdr {
   let lo = cg::in16(p0)
   return op_BitOr(lo, op_Shl(cg::in16(op_Add(p0, 2)), 16))
 }
+
+# node fields: op, lane, proof index, in_a, in_b of absolute node `i`
 asm {
 export func cg::nbase 3
 }
@@ -255,9 +336,10 @@ proof auto rule=func_sig target=cg::nbase lo=1 hi=i64 witness=i64
 func_region_effect func=cg::nbase slots=2 pre=owned post=owned
 }
 fn cg::nbase(p0: i64) -> i64 @hdr {
-  let n = r_2[G_NODES]
+  let n = r_globals[G_NODES]
   return op_Add(n, op_Shl(p0, 4))
 }
+
 asm {
 export func cg::nop 4
 }
@@ -269,6 +351,7 @@ func_region_effect func=cg::nop slots=0,2 pre=owned post=owned
 fn cg::nop(p0: i64) -> i64 @hdr {
   return cg::in8(cg::nbase(p0))
 }
+
 asm {
 export func cg::nlane 5
 }
@@ -280,6 +363,8 @@ func_region_effect func=cg::nlane slots=0,2 pre=owned post=owned
 fn cg::nlane(p0: i64) -> i64 @hdr {
   return cg::in8(op_Add(cg::nbase(p0), 1))
 }
+
+# element type of node `i` (high nibble of its lane: 1 f64, 2 i64, 3 mask, 5 u8)
 asm {
 export func cg::nelem 6
 }
@@ -291,6 +376,7 @@ func_region_effect func=cg::nelem slots=0,2 pre=owned post=owned
 fn cg::nelem(p0: i64) -> i64 @hdr {
   return op_ShrU(cg::nlane(p0), 4)
 }
+
 asm {
 export func cg::nproof 7
 }
@@ -302,6 +388,7 @@ func_region_effect func=cg::nproof slots=0,2 pre=owned post=owned
 fn cg::nproof(p0: i64) -> i64 @hdr {
   return cg::in8(op_Add(cg::nbase(p0), 3))
 }
+
 asm {
 export func cg::na 8
 }
@@ -313,6 +400,7 @@ func_region_effect func=cg::na slots=0,2 pre=owned post=owned
 fn cg::na(p0: i64) -> i64 @hdr {
   return cg::in32(op_Add(cg::nbase(p0), 8))
 }
+
 asm {
 export func cg::nb 9
 }
@@ -324,6 +412,8 @@ func_region_effect func=cg::nb slots=0,2 pre=owned post=owned
 fn cg::nb(p0: i64) -> i64 @hdr {
   return cg::in32(op_Add(cg::nbase(p0), 12))
 }
+
+# proof fields of 0-based proof entry `k`: field 0 rule, 1 target, 2 lo, 3 hi, 4 witness
 asm {
 export func cg::pf 10
 }
@@ -336,7 +426,7 @@ fn cg::pf(p0: i64, p1: i64) -> i64 @hdr {
   var k @slot(0)
   var f @slot(1)
   var r @slot(2)
-  let pb = r_2[G_PROOFS]
+  let pb = r_globals[G_PROOFS]
   let base = op_Add(pb, op_Shl(k, 4))
   if op_CmpEq(f, 0) {
     r = cg::in16(base)
@@ -351,6 +441,12 @@ fn cg::pf(p0: i64, p1: i64) -> i64 @hdr {
   }
   return r
 }
+
+# ---------------------------------------------------------------- output buffer (slot 1)
+
+# ---------------------------------------------------------------- output buffer (slot 1)
+
+# e1(b): append one byte
 asm {
 export func cg::e1 11
 }
@@ -362,14 +458,16 @@ func_region_effect func=cg::e1 slots=1,2 pre=owned post=owned
 fn cg::e1(p0: i64) -> i64 @hdr {
   var b @slot(0)
   var p @slot(1)
-  p = r_2[G_POS]
+  p = r_globals[G_POS]
   if op_MaskNot(op_CmpLt(p, op_RegionLen(1))) {
     un_RegionGrow(1, 65536)
   }
   st_RegionStore("u8x1", 1, p, u8(b))
-  r_2[G_POS] = op_Add(p, 1)
+  r_globals[G_POS] = op_Add(p, 1)
   return 0
 }
+
+# eh(v, n): append the low `n` bytes of `v`, most significant first (hex reads in order)
 asm {
 export func cg::eh 12
 }
@@ -390,6 +488,8 @@ fn cg::eh(p0: i64, p1: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# e4(v): append the low 32 bits of `v`, little-endian
 asm {
 export func cg::e4 13
 }
@@ -406,6 +506,8 @@ fn cg::e4(p0: i64) -> i64 @hdr {
   cg::e1(op_BitAnd(op_ShrU(v, 24), 255))
   return 0
 }
+
+# e8(v): append `v`, little-endian
 asm {
 export func cg::e8 14
 }
@@ -419,6 +521,8 @@ fn cg::e8(p0: i64) -> i64 @hdr {
   cg::e4(op_ShrU(p0, 32))
   return 0
 }
+
+# w4at(pos, v): overwrite 4 bytes at `pos` with the low 32 bits of `v`
 asm {
 export func cg::w4at 15
 }
@@ -435,11 +539,13 @@ fn cg::w4at(p0: i64, p1: i64) -> i64 @hdr {
   loop {
     break if op_CmpEq(i, 4)
     let bb = u8(op_ShrU(v, op_Shl(i, 3)))
-    r_1[op_Add(p, i)] = bb
+    r_out[op_Add(p, i)] = bb
     i = op_Add(i, 1)
   }
   return 0
 }
+
+# w8at(pos, v): overwrite 8 bytes at `pos` with `v`
 asm {
 export func cg::w8at 16
 }
@@ -454,6 +560,7 @@ fn cg::w8at(p0: i64, p1: i64) -> i64 @hdr {
   cg::w4at(p4, op_ShrU(p1, 32))
   return 0
 }
+
 asm {
 export func cg::pos 17
 }
@@ -463,8 +570,10 @@ proof auto rule=func_sig target=cg::pos lo=0 hi=0 witness=i64
 func_region_effect func=cg::pos slots=2 pre=owned post=owned
 }
 fn cg::pos() -> i64 @hdr {
-  return r_2[G_POS]
+  return r_globals[G_POS]
 }
+
+# r4at(pos): the 4-byte little-endian word at `pos` of the output buffer
 asm {
 export func cg::r4at 18
 }
@@ -477,10 +586,10 @@ fn cg::r4at(p0: i64) -> i64 @hdr {
   let p1 = op_Add(p0, 1)
   let p2 = op_Add(p0, 2)
   let p3 = op_Add(p0, 3)
-  let b0 = r_1[p0]
-  let b1 = r_1[p1]
-  let b2 = r_1[p2]
-  let b3 = r_1[p3]
+  let b0 = r_out[p0]
+  let b1 = r_out[p1]
+  let b2 = r_out[p2]
+  let b3 = r_out[p3]
   let v0 = i64(b0)
   let v1 = i64(b1)
   let v2 = i64(b2)
@@ -490,6 +599,9 @@ fn cg::r4at(p0: i64) -> i64 @hdr {
   let s3 = op_Shl(v3, 24)
   return op_BitOr(op_BitOr(op_BitOr(v0, s1), s2), s3)
 }
+
+# patch(at, target): fix the branch instruction word at `at` (B/BL imm26, or B.cond/CBZ imm19)
+# so that it reaches code position `target`. The placeholder word has a zero immediate.
 asm {
 export func cg::patch 19
 }
@@ -511,6 +623,8 @@ fn cg::patch(p0: i64, p1: i64) -> i64 @hdr {
   cg::w4at(p0, w)
   return 0
 }
+
+# patch_here(at): point the branch at `at` to the current code position
 asm {
 export func cg::patch_here 20
 }
@@ -523,6 +637,10 @@ fn cg::patch_here(p0: i64) -> i64 @hdr {
   cg::patch(p0, cg::pos())
   return 0
 }
+
+# ---------------------------------------------------------------- errors (slot 8, stderr)
+
+# mputc(c): append one byte to the stderr message
 asm {
 export func cg::mputc 21
 }
@@ -533,14 +651,16 @@ func_region_effect func=cg::mputc slots=2,8 pre=owned post=owned
 }
 fn cg::mputc(p0: i64) -> i64 @hdr {
   var p @slot(1)
-  p = r_2[G_ERRLEN]
+  p = r_globals[G_ERRLEN]
   if op_CmpLt(p, 250) {
     un_RegionGrow(8, 1)
     st_RegionStore("u8x1", 8, p, u8(p0))
-    r_2[G_ERRLEN] = op_Add(p, 1)
+    r_globals[G_ERRLEN] = op_Add(p, 1)
   }
   return 0
 }
+
+# mstr(off, len): append constant data bytes
 asm {
 export func cg::mstr 22
 }
@@ -559,6 +679,8 @@ fn cg::mstr(p0: i64, p1: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# mhex(v, n): append the low `n` hex digits of `v`
 asm {
 export func cg::mhex 23
 }
@@ -577,6 +699,8 @@ fn cg::mhex(p0: i64, p1: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# die(): write the message and a newline to stderr, exit 2
 asm {
 export func cg::die 24
 }
@@ -587,10 +711,12 @@ func_region_effect func=cg::die slots=2,8 pre=owned post=owned
 }
 fn cg::die() -> i64 @hdr {
   cg::mputc(10)
-  un_SysWrite(2, 8, 0, r_2[G_ERRLEN])
+  un_SysWrite(2, 8, 0, r_globals[G_ERRLEN])
   st_SysExit(2)
   return 0
 }
+
+# unsupported(op, node): report an opcode this generator does not handle
 asm {
 export func cg::unsupported 25
 }
@@ -607,6 +733,8 @@ fn cg::unsupported(p0: i64, p1: i64) -> i64 @hdr {
   cg::die()
   return 0
 }
+
+# bad_shape(code): report a program shape this generator does not handle
 asm {
 export func cg::bad_shape 26
 }
@@ -621,6 +749,10 @@ fn cg::bad_shape(p0: i64) -> i64 @hdr {
   cg::die()
   return 0
 }
+
+# ---------------------------------------------------------------- program tables
+
+# rd(slot, field): read field 0 present, 1 elem, 2 role, 3 min_len, 4 max_len of region `slot`
 asm {
 export func cg::rd 27
 }
@@ -630,8 +762,10 @@ proof auto rule=func_sig target=cg::rd lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::rd slots=7 pre=owned post=owned
 }
 fn cg::rd(p0: i64, p1: i64) -> i64 @hdr {
-  return r_7[op_Add(op_Mul(p0, 5), p1)]
+  return r_regdecl[op_Add(op_Mul(p0, 5), p1)]
 }
+
+# res(slot): element size in bytes of region `slot` (u8 and mask 1, i64 and f64 8)
 asm {
 export func cg::res 28
 }
@@ -650,6 +784,8 @@ fn cg::res(p0: i64) -> i64 @hdr {
   }
   return r
 }
+
+# scan_regions(): fill the region declaration table from region_decl proofs
 asm {
 export func cg::scan_regions 29
 }
@@ -667,7 +803,7 @@ fn cg::scan_regions() -> i64 @hdr {
   var role @slot(5)
   st_RegionStore("i64x1", 2, "G_INREG", -1)
   st_RegionStore("i64x1", 2, "G_OUTREG", -1)
-  np = r_2[G_NP]
+  np = r_globals[G_NP]
   k = 0
   loop {
     break if op_CmpEq(k, np)
@@ -682,26 +818,28 @@ fn cg::scan_regions() -> i64 @hdr {
       }
       w = cg::pf(k, 4)
       base = op_Mul(slot, 5)
-      r_7[base] = 1
+      r_regdecl[base] = 1
       let e = op_BitAnd(w, 255)
-      r_7[op_Add(base, 1)] = e
+      r_regdecl[op_Add(base, 1)] = e
       role = op_BitAnd(op_ShrU(w, 8), 255)
-      r_7[op_Add(base, 2)] = role
+      r_regdecl[op_Add(base, 2)] = role
       let lo = cg::pf(k, 2)
-      r_7[op_Add(base, 3)] = lo
+      r_regdecl[op_Add(base, 3)] = lo
       let hi = cg::pf(k, 3)
-      r_7[op_Add(base, 4)] = hi
+      r_regdecl[op_Add(base, 4)] = hi
       if op_CmpEq(role, 1) {
-        r_2[G_INREG] = slot
+        r_globals[G_INREG] = slot
       }
       if op_CmpEq(role, 2) {
-        r_2[G_OUTREG] = slot
+        r_globals[G_OUTREG] = slot
       }
     }
     k = op_Add(k, 1)
   }
   return 0
 }
+
+# seg(seg_id, field): constant data segment `seg_id` field 2 offset or 3 length (-1 if absent)
 asm {
 export func cg::seg 30
 }
@@ -715,7 +853,7 @@ fn cg::seg(p0: i64, p1: i64) -> i64 @hdr {
   var np @slot(3)
   var r @slot(4)
   r = -1
-  np = r_2[G_NP]
+  np = r_globals[G_NP]
   k = 0
   loop {
     break if op_CmpEq(k, np)
@@ -729,6 +867,9 @@ fn cg::seg(p0: i64, p1: i64) -> i64 @hdr {
   }
   return r
 }
+
+# ft(fid, field): function table field 0 start node, 1 end node, 2 code offset,
+# 3 proof window base, 4 proof window length
 asm {
 export func cg::ft 31
 }
@@ -738,8 +879,9 @@ proof auto rule=func_sig target=cg::ft lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::ft slots=3 pre=owned post=owned
 }
 fn cg::ft(p0: i64, p1: i64) -> i64 @hdr {
-  return r_3[op_Add(op_Mul(p0, 5), p1)]
+  return r_funcs[op_Add(op_Mul(p0, 5), p1)]
 }
+
 asm {
 export func cg::ft_set 32
 }
@@ -757,9 +899,11 @@ fn cg::ft_set(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
   if op_CmpLt(len, need) {
     un_RegionGrow(3, op_Sub(need, len))
   }
-  r_3[op_Add(b, p1)] = p2
+  r_funcs[op_Add(b, p1)] = p2
   return 0
 }
+
+# scan_funcs(): find each Func..End span; sets G_FUNCMODE and G_NFUNC
 asm {
 export func cg::scan_funcs 33
 }
@@ -776,19 +920,19 @@ fn cg::scan_funcs() -> i64 @hdr {
   var op @slot(4)
   var nf @slot(5)
   var win @slot(6)
-  win = r_2[G_NP]
+  win = r_globals[G_NP]
   if op_CmpLt(255, win) {
     win = 255
   }
-  nn = r_2[G_NN]
+  nn = r_globals[G_NN]
   fid = 0
-  r_2[G_FUNCMODE] = 0
-  r_2[G_NFUNC] = 0
+  r_globals[G_FUNCMODE] = 0
+  r_globals[G_NFUNC] = 0
   if op_CmpEq(nn, 0) {
     cg::bad_shape(1)
   }
   if op_CmpEq(cg::nop(0), "OP_FUNC") {
-    r_2[G_FUNCMODE] = 1
+    r_globals[G_FUNCMODE] = 1
     i = 0
     depth = 0
     nf = 0
@@ -822,10 +966,12 @@ fn cg::scan_funcs() -> i64 @hdr {
       }
       i = op_Add(i, 1)
     }
-    r_2[G_NFUNC] = nf
+    r_globals[G_NFUNC] = nf
   }
   return 0
 }
+
+# scan_windows(): apply func_proof_base entries (rule 14) to the function table
 asm {
 export func cg::scan_windows 34
 }
@@ -837,7 +983,7 @@ func_region_effect func=cg::scan_windows slots=0,2,3 pre=owned post=owned
 fn cg::scan_windows() -> i64 @hdr {
   var k @slot(0)
   var np @slot(1)
-  np = r_2[G_NP]
+  np = r_globals[G_NP]
   k = 0
   loop {
     break if op_CmpEq(k, np)
@@ -852,6 +998,12 @@ fn cg::scan_windows() -> i64 @hdr {
   }
   return 0
 }
+
+# ---------------------------------------------------------------- control stack (slot 5)
+# entry fields: 0 kind (0 Block, 1 Loop, 2 If, 3 Func), 1 header code position,
+# 2 pending forward jump list head, 3 If false-jump position, 4 Else value store position,
+# 5 header node index (absolute)
+
 asm {
 export func cg::ctl_idx 35
 }
@@ -861,8 +1013,9 @@ proof auto rule=func_sig target=cg::ctl_idx lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::ctl_idx slots=2 pre=owned post=owned
 }
 fn cg::ctl_idx(p0: i64, p1: i64) -> i64 @hdr {
-  return op_Add(op_Mul(op_Sub(op_Sub(r_2[G_CTL], 1), p0), 6), p1)
+  return op_Add(op_Mul(op_Sub(op_Sub(r_globals[G_CTL], 1), p0), 6), p1)
 }
+
 asm {
 export func cg::ctl 36
 }
@@ -872,8 +1025,9 @@ proof auto rule=func_sig target=cg::ctl lo=2 hi=i64,i64 witness=i64
 func_region_effect func=cg::ctl slots=2,5 pre=owned post=owned
 }
 fn cg::ctl(p0: i64, p1: i64) -> i64 @hdr {
-  return r_5[cg::ctl_idx(p0, p1)]
+  return r_ctl[cg::ctl_idx(p0, p1)]
 }
+
 asm {
 export func cg::ctl_set 37
 }
@@ -883,9 +1037,11 @@ proof auto rule=func_sig target=cg::ctl_set lo=3 hi=i64,i64,i64 witness=i64
 func_region_effect func=cg::ctl_set slots=2,5 pre=owned post=owned
 }
 fn cg::ctl_set(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
-  r_5[cg::ctl_idx(p0, p1)] = p2
+  r_ctl[cg::ctl_idx(p0, p1)] = p2
   return 0
 }
+
+# ctl_push(kind, node): open a control level at the current code position
 asm {
 export func cg::ctl_push 38
 }
@@ -899,23 +1055,24 @@ fn cg::ctl_push(p0: i64, p1: i64) -> i64 @hdr {
   var need @slot(3)
   var len @slot(4)
   var b @slot(5)
-  d = r_2[G_CTL]
+  d = r_globals[G_CTL]
   b = op_Mul(d, 6)
   need = op_Add(b, 6)
   len = op_RegionLen(5)
   if op_CmpLt(len, need) {
     un_RegionGrow(5, op_Sub(need, len))
   }
-  r_5[b] = p0
+  r_ctl[b] = p0
   let p = cg::pos()
-  r_5[op_Add(b, 1)] = p
+  r_ctl[op_Add(b, 1)] = p
   st_RegionStore("i64x1", 5, op_Add(b, 2), -1)
   st_RegionStore("i64x1", 5, op_Add(b, 3), -1)
   st_RegionStore("i64x1", 5, op_Add(b, 4), -1)
-  r_5[op_Add(b, 5)] = p1
-  r_2[G_CTL] = op_Add(d, 1)
+  r_ctl[op_Add(b, 5)] = p1
+  r_globals[G_CTL] = op_Add(d, 1)
   return 0
 }
+
 asm {
 export func cg::ctl_pop 39
 }
@@ -925,9 +1082,11 @@ proof auto rule=func_sig target=cg::ctl_pop lo=0 hi=0 witness=i64
 func_region_effect func=cg::ctl_pop slots=2 pre=owned post=owned
 }
 fn cg::ctl_pop() -> i64 @hdr {
-  r_2[G_CTL] = op_Sub(r_2[G_CTL], 1)
+  r_globals[G_CTL] = op_Sub(r_globals[G_CTL], 1)
   return 0
 }
+
+# pend_add(depth, at): remember a forward jump rel32 at `at` that targets level `depth`
 asm {
 export func cg::pend_add 40
 }
@@ -940,20 +1099,22 @@ fn cg::pend_add(p0: i64, p1: i64) -> i64 @hdr {
   var k @slot(2)
   var need @slot(3)
   var len @slot(4)
-  k = r_2[G_NPEND]
+  k = r_globals[G_NPEND]
   let b = op_Mul(k, 2)
   need = op_Add(b, 2)
   len = op_RegionLen(6)
   if op_CmpLt(len, need) {
     un_RegionGrow(6, op_Sub(need, len))
   }
-  r_6[b] = p1
+  r_fwd[b] = p1
   let head = cg::ctl(p0, 2)
-  r_6[op_Add(b, 1)] = head
+  r_fwd[op_Add(b, 1)] = head
   cg::ctl_set(p0, 2, k)
-  r_2[G_NPEND] = op_Add(k, 1)
+  r_globals[G_NPEND] = op_Add(k, 1)
   return 0
 }
+
+# pend_patch(depth): point every pending jump of level `depth` at the current position
 asm {
 export func cg::pend_patch 41
 }
@@ -968,11 +1129,13 @@ fn cg::pend_patch(p0: i64) -> i64 @hdr {
   loop {
     break if op_CmpLt(k, 0)
     let b = op_Mul(k, 2)
-    cg::patch_here(r_6[b])
-    k = r_6[op_Add(b, 1)]
+    cg::patch_here(r_fwd[b])
+    k = r_fwd[op_Add(b, 1)]
   }
   return 0
 }
+
+# call_add(at, fid): remember a call rel32 at `at` to function `fid`
 asm {
 export func cg::call_add 42
 }
@@ -985,18 +1148,24 @@ fn cg::call_add(p0: i64, p1: i64) -> i64 @hdr {
   var k @slot(2)
   var need @slot(3)
   var len @slot(4)
-  k = r_2[G_NCALL]
+  k = r_globals[G_NCALL]
   let b = op_Mul(k, 2)
   need = op_Add(b, 2)
   len = op_RegionLen(4)
   if op_CmpLt(len, need) {
     un_RegionGrow(4, op_Sub(need, len))
   }
-  r_4[b] = p0
-  r_4[op_Add(b, 1)] = p1
-  r_2[G_NCALL] = op_Add(k, 1)
+  r_patches[b] = p0
+  r_patches[op_Add(b, 1)] = p1
+  r_globals[G_NCALL] = op_Add(k, 1)
   return 0
 }
+
+# ---------------------------------------------------------------- A64 instructions
+# Every instruction is one 32-bit word, appended little-endian with e4. Words are built from
+# the base encoding plus register and immediate fields (ARM ARM, "A64 base instruction" forms).
+
+# mw(base, reg, imm16, hw): movz (base 0xD2800000) or movk (0xF2800000) of x<reg>, imm16 << 16*hw
 asm {
 export func cg::mw 43
 }
@@ -1011,6 +1180,8 @@ fn cg::mw(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
   cg::e4(op_BitOr(op_BitOr(op_BitOr(p0, s), i), p1))
   return 0
 }
+
+# movi(reg, imm): x<reg> = imm64, always four instructions (movz, then three movk)
 asm {
 export func cg::movi 44
 }
@@ -1026,6 +1197,8 @@ fn cg::movi(p0: i64, p1: i64) -> i64 @hdr {
   cg::mw("0xF2800000", p0, op_BitAnd(op_ShrU(p1, 48), "0xFFFF"), 3)
   return 0
 }
+
+# alu3(base, rd, rn, rm): three-register form, base 0x8B000000 add, 0xCB000000 sub, ...
 asm {
 export func cg::alu3 45
 }
@@ -1040,6 +1213,8 @@ fn cg::alu3(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
   cg::e4(op_BitOr(op_BitOr(op_BitOr(p0, s), n), p1))
   return 0
 }
+
+# ldst(base, reg, rm): LDR/STR x<reg>, [sp, x<rm>] (register offset, base 0xF8606800 / 0xF8206800)
 asm {
 export func cg::ldst 46
 }
@@ -1052,6 +1227,8 @@ fn cg::ldst(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
   cg::e4(op_BitOr(op_BitOr(op_BitOr(p0, op_Shl(p2, 16)), "0x3E0"), p1))
   return 0
 }
+
+# ldsp(reg, off) / stsp(reg, off): load / store the 8-byte frame slot at [sp + off]
 asm {
 export func cg::ldsp 47
 }
@@ -1065,6 +1242,7 @@ fn cg::ldsp(p0: i64, p1: i64) -> i64 @hdr {
   cg::ldst("0xF8606800", p0, "X9")
   return 0
 }
+
 asm {
 export func cg::stsp 48
 }
@@ -1078,6 +1256,8 @@ fn cg::stsp(p0: i64, p1: i64) -> i64 @hdr {
   cg::ldst("0xF8206800", p0, "X9")
   return 0
 }
+
+# cmp10(): cmp x10, x11 (subs xzr, x10, x11)
 asm {
 export func cg::cmp10 49
 }
@@ -1090,6 +1270,8 @@ fn cg::cmp10() -> i64 @hdr {
   cg::alu3("0xEB000000", "SP", "X10", "X11")
   return 0
 }
+
+# cset10(cc): x10 = (condition cc holds) as 0 or 1; CSINC x10, xzr, xzr, inverted cc
 asm {
 export func cg::cset10 50
 }
@@ -1102,6 +1284,8 @@ fn cg::cset10(p0: i64) -> i64 @hdr {
   cg::e4(op_BitOr(op_BitOr("0x9A9F07E0", op_Shl(op_BitXor(p0, 1), 12)), "X10"))
   return 0
 }
+
+# ret(): RET (x30)
 asm {
 export func cg::ret 51
 }
@@ -1114,6 +1298,8 @@ fn cg::ret() -> i64 @hdr {
   cg::e4("0xD65F03C0")
   return 0
 }
+
+# svc0(): SVC #0 (Linux system call; number in x8, arguments in x0..x5)
 asm {
 export func cg::svc0 52
 }
@@ -1126,6 +1312,8 @@ fn cg::svc0() -> i64 @hdr {
   cg::e4("0xD4000001")
   return 0
 }
+
+# jmp(): B with a zero offset; returns its position for patch
 asm {
 export func cg::jmp 53
 }
@@ -1139,6 +1327,8 @@ fn cg::jmp() -> i64 @hdr {
   cg::e4("0x14000000")
   return p
 }
+
+# bl(): BL with a zero offset; returns its position
 asm {
 export func cg::bl 54
 }
@@ -1152,6 +1342,8 @@ fn cg::bl() -> i64 @hdr {
   cg::e4("0x94000000")
   return p
 }
+
+# cbz10(): CBZ x10 with a zero offset; returns its position
 asm {
 export func cg::cbz10 55
 }
@@ -1165,6 +1357,8 @@ fn cg::cbz10() -> i64 @hdr {
   cg::e4(op_BitOr("0xB4000000", "X10"))
   return p
 }
+
+# cbnz10(): CBNZ x10 with a zero offset; returns its position
 asm {
 export func cg::cbnz10 56
 }
@@ -1178,6 +1372,8 @@ fn cg::cbnz10() -> i64 @hdr {
   cg::e4(op_BitOr("0xB5000000", "X10"))
   return p
 }
+
+# cbnz11(): CBNZ x11 with a zero offset; returns its position
 asm {
 export func cg::cbnz11 57
 }
@@ -1191,6 +1387,8 @@ fn cg::cbnz11() -> i64 @hdr {
   cg::e4(op_BitOr("0xB5000000", "X11"))
   return p
 }
+
+# msub(rd, rn, rm, ra): MSUB xd, xn, xm, xa (xd = xa - xn * xm); used for the remainder
 asm {
 export func cg::msub 58
 }
@@ -1206,6 +1404,8 @@ fn cg::msub(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
   cg::e4(op_BitOr(op_BitOr(op_BitOr(op_BitOr("0x9B008000", m), a), n), p0))
   return 0
 }
+
+# csel(rd, rn, rm, cc): CSEL xd, xn, xm, cond (xd = cond ? xn : xm)
 asm {
 export func cg::csel 59
 }
@@ -1221,6 +1421,8 @@ fn cg::csel(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
   cg::e4(op_BitOr(op_BitOr(op_BitOr(op_BitOr("0x9A800000", m), c), n), p0))
   return 0
 }
+
+# bcond(cc): B.cond with a zero offset; returns its position
 asm {
 export func cg::bcond 60
 }
@@ -1234,6 +1436,8 @@ fn cg::bcond(p0: i64) -> i64 @hdr {
   cg::e4(op_BitOr("0x54000000", p0))
   return p
 }
+
+# nd(rel): frame offset of the value slot of function-relative node `rel`
 asm {
 export func cg::nd 61
 }
@@ -1245,6 +1449,8 @@ func_region_effect func=cg::nd slot=none pre=owned post=owned
 fn cg::nd(p0: i64) -> i64 @hdr {
   return op_Shl(op_Add(p0, 64), 3)
 }
+
+# ldn(reg, rel) / stn(reg, rel): load / store the value slot of node `rel`
 asm {
 export func cg::ldn 62
 }
@@ -1257,6 +1463,7 @@ fn cg::ldn(p0: i64, p1: i64) -> i64 @hdr {
   cg::ldsp(p0, cg::nd(p1))
   return 0
 }
+
 asm {
 export func cg::stn 63
 }
@@ -1269,6 +1476,8 @@ fn cg::stn(p0: i64, p1: i64) -> i64 @hdr {
   cg::stsp(p0, cg::nd(p1))
   return 0
 }
+
+# ldl(reg, k) / stl(reg, k): load / store local slot `k` (frame offset 8k)
 asm {
 export func cg::ldl 64
 }
@@ -1281,6 +1490,7 @@ fn cg::ldl(p0: i64, p1: i64) -> i64 @hdr {
   cg::ldsp(p0, op_Shl(p1, 3))
   return 0
 }
+
 asm {
 export func cg::stl 65
 }
@@ -1293,6 +1503,9 @@ fn cg::stl(p0: i64, p1: i64) -> i64 @hdr {
   cg::stsp(p0, op_Shl(p1, 3))
   return 0
 }
+
+# gotcall(c): call the libSystem function with GOT code `c` (see macho_finish): adrp x16, ldr x16,
+# blr x16. The record (position, code) goes to region 9 for macho_finish to patch the adrp and ldr.
 asm {
 export func cg::gotcall 66
 }
@@ -1303,21 +1516,23 @@ func_region_effect func=cg::gotcall slots=1,2,9 pre=owned post=owned
 }
 fn cg::gotcall(p0: i64) -> i64 @hdr {
   var k @slot(1)
-  k = r_2[G_NGOT]
+  k = r_globals[G_NGOT]
   let b = op_Mul(k, 2)
   let need = op_Add(b, 2)
   let len = op_RegionLen(9)
   if op_CmpLt(len, need) {
     un_RegionGrow(9, op_Sub(need, len))
   }
-  r_9[b] = cg::pos()
-  r_9[op_Add(b, 1)] = p0
-  r_2[G_NGOT] = op_Add(k, 1)
+  r_got[b] = cg::pos()
+  r_got[op_Add(b, 1)] = p0
+  r_globals[G_NGOT] = op_Add(k, 1)
   cg::e4("0x90000010")
   cg::e4("0xF9400210")
   cg::e4("0xD63F0200")
   return 0
 }
+
+# trap(code): exit_group(code) with the Linux system call
 asm {
 export func cg::trap 67
 }
@@ -1328,7 +1543,7 @@ func_region_effect func=cg::trap slots=1,2,9 pre=owned post=owned
 }
 fn cg::trap(p0: i64) -> i64 @hdr {
   cg::movi("X0", p0)
-  if op_CmpEq(r_2[G_DARWIN], 1) {
+  if op_CmpEq(r_globals[G_DARWIN], 1) {
     cg::gotcall(3)
   } else {
     cg::movi("X8", 94)
@@ -1336,6 +1551,8 @@ fn cg::trap(p0: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# trap_if_zero(reg is x10, code): exit with `code` when x10 is zero
 asm {
 export func cg::trap_if_zero 68
 }
@@ -1350,6 +1567,9 @@ fn cg::trap_if_zero(p0: i64) -> i64 @hdr {
   cg::patch_here(skip)
   return 0
 }
+
+# prologue(n): frame for a function body of `n` nodes, then parameters x0..x3 into locals 0..3.
+# Frame = 8*(64+n) bytes rounded up to 16, after stp x29, x30, [sp, #-16]! and mov x29, sp.
 asm {
 export func cg::prologue 69
 }
@@ -1370,6 +1590,8 @@ fn cg::prologue(p0: i64) -> i64 @hdr {
   cg::stl("X3", 3)
   return 0
 }
+
+# epilogue(): mov sp, x29; ldp x29, x30, [sp], #16; ret. The result is already in x0.
 asm {
 export func cg::epilogue 70
 }
@@ -1384,6 +1606,9 @@ fn cg::epilogue() -> i64 @hdr {
   cg::ret()
   return 0
 }
+# ---------------------------------------------------------------- emit helpers (output buffer)
+
+# estr(off, len): append `len` bytes of the data segment string at `off`
 asm {
 export func cg::estr 71
 }
@@ -1402,6 +1627,8 @@ fn cg::estr(p0: i64, p1: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# zeros(n): append n zero bytes
 asm {
 export func cg::zeros 72
 }
@@ -1420,6 +1647,8 @@ fn cg::zeros(p0: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# zero_to(t): append zero bytes until the output position is t
 asm {
 export func cg::zero_to 73
 }
@@ -1435,6 +1664,8 @@ fn cg::zero_to(p0: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# name16(off, len): a 16-byte, NUL padded name (segname and sectname fields)
 asm {
 export func cg::name16 74
 }
@@ -1448,6 +1679,8 @@ fn cg::name16(p0: i64, p1: i64) -> i64 @hdr {
   cg::zeros(op_Sub(16, p1))
   return 0
 }
+
+# be4(v): append v as 4 big-endian bytes (code signature fields)
 asm {
 export func cg::be4 75
 }
@@ -1463,6 +1696,8 @@ fn cg::be4(p0: i64) -> i64 @hdr {
   cg::e1(op_BitAnd(p0, 255))
   return 0
 }
+
+# uleb(v): append v as an unsigned LEB128 (bind and export streams)
 asm {
 export func cg::uleb 76
 }
@@ -1485,6 +1720,8 @@ fn cg::uleb(p0: i64) -> i64 @hdr {
   cg::e1(last)
   return 0
 }
+# ---------------------------------------------------------------- program tables (host side)
+
 asm {
 export func cg::is_bin 77
 }
@@ -1513,6 +1750,7 @@ fn cg::is_bin(p0: i64) -> i64 @hdr {
   }
   return r
 }
+
 asm {
 export func cg::pad 78
 }
@@ -1530,6 +1768,12 @@ fn cg::pad(p0: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# ---------------------------------------------------------------- node code generators
+# Each takes the absolute node index `i` and its function-relative index `r`. Operands are
+# loaded into x10 (left) and x11 (right); the result is stored in the node slot of `r`.
+
+# g_bin(i, r): two-operand integer, mask and shift operations
 asm {
 export func cg::g_bin 79
 }
@@ -1634,6 +1878,9 @@ fn cg::g_bin(p0: i64, p1: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# g_divrem(i, r, op): signed Div (OP_DIV) and Rem (OP_REM). A zero divisor and MIN / -1 exit with
+# code 72, as the Rust AOT and x64.rul do. Rem is a - (a / b) * b.
 asm {
 export func cg::g_divrem 80
 }
@@ -1670,6 +1917,9 @@ fn cg::g_divrem(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
   cg::stn("X10", p1)
   return 0
 }
+
+# g_cast(i, r): Cast between i64, u8 and mask, as g_cast in x64.rul. i64 to u8 keeps the low byte;
+# an integer to mask is (value != 0); widening is a no-op. Other pairs stop with `unsupported`.
 asm {
 export func cg::g_cast 81
 }
@@ -1684,7 +1934,7 @@ fn cg::g_cast(p0: i64, p1: i64) -> i64 @hdr {
   var ok @slot(4)
   ok = 0
   let a = cg::na(p0)
-  let src = op_Add(r_2[G_FSTART], a)
+  let src = op_Add(r_globals[G_FSTART], a)
   se = cg::nelem(src)
   de = cg::nelem(p0)
   cg::ldn("X10", a)
@@ -1715,6 +1965,8 @@ fn cg::g_cast(p0: i64, p1: i64) -> i64 @hdr {
   cg::stn("X10", p1)
   return 0
 }
+
+# g_exit(i): SysExit: the code clamped to 0..63 (as x64.rul), then exit_group
 asm {
 export func cg::g_exit 82
 }
@@ -1732,7 +1984,7 @@ fn cg::g_exit(p0: i64) -> i64 @hdr {
   cg::alu3("0xEB000000", "SP", "X10", "X12")
   cg::csel("X10", "X12", "X10", "CC_GT")
   cg::alu3("0xAA000000", "X0", "SP", "X10")
-  if op_CmpEq(r_2[G_DARWIN], 1) {
+  if op_CmpEq(r_globals[G_DARWIN], 1) {
     cg::gotcall(3)
   } else {
     cg::movi("X8", 94)
@@ -1740,6 +1992,8 @@ fn cg::g_exit(p0: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# g_loop(i, r): Loop header; a loop with a proof gets its fuel (bound_hi) stored in its slot
 asm {
 export func cg::g_loop 83
 }
@@ -1751,15 +2005,17 @@ func_region_effect func=cg::g_loop slots=0,1,2,5,8 pre=owned post=owned
 fn cg::g_loop(p0: i64, p1: i64) -> i64 @hdr {
   let pk = cg::nproof(p0)
   if op_CmpLt(0, pk) {
-    if op_CmpLt(r_2[G_PLEN], pk) {
+    if op_CmpLt(r_globals[G_PLEN], pk) {
       cg::bad_shape(14)
     }
-    cg::movi("X10", cg::pf(op_Sub(op_Add(r_2[G_PBASE], pk), 1), 3))
+    cg::movi("X10", cg::pf(op_Sub(op_Add(r_globals[G_PBASE], pk), 1), 3))
     cg::stn("X10", p1)
   }
   cg::ctl_push(1, p0)
   return 0
 }
+
+# g_func(i): function entry (frame, parameters, control level 3)
 asm {
 export func cg::g_func 84
 }
@@ -1771,16 +2027,18 @@ func_region_effect func=cg::g_func slots=0,1,2,3,5 pre=owned post=owned
 fn cg::g_func(p0: i64) -> i64 @hdr {
   var fid @slot(1)
   fid = cg::na(p0)
-  r_2[G_FSTART] = p0
+  r_globals[G_FSTART] = p0
   st_RegionStore("i64x1", 2, "G_PCA", -1)
   let n = op_Add(op_Sub(cg::ft(fid, 1), p0), 1)
   cg::ft_set(fid, 2, cg::pos())
-  r_2[G_PBASE] = cg::ft(fid, 3)
-  r_2[G_PLEN] = cg::ft(fid, 4)
+  r_globals[G_PBASE] = cg::ft(fid, 3)
+  r_globals[G_PLEN] = cg::ft(fid, 4)
   cg::prologue(n)
   cg::ctl_push(3, p0)
   return 0
 }
+
+# g_end(i, r): End of a Block, Loop, If or of a function (returns its value in x0)
 asm {
 export func cg::g_end 85
 }
@@ -1818,6 +2076,9 @@ fn cg::g_end(p0: i64, p1: i64) -> i64 @hdr {
   cg::ctl_pop()
   return 0
 }
+
+# g_br(depth): unconditional branch to the level `depth` (a loop goes back, others forward).
+# A loop with a proof spends one unit of its fuel per back edge; zero fuel traps 70.
 asm {
 export func cg::g_br 86
 }
@@ -1831,7 +2092,7 @@ fn cg::g_br(p0: i64) -> i64 @hdr {
   if op_CmpEq(cg::ctl(p0, 0), 1) {
     node = cg::ctl(p0, 5)
     if op_CmpLt(0, cg::nproof(node)) {
-      let rel = op_Sub(node, r_2[G_FSTART])
+      let rel = op_Sub(node, r_globals[G_FSTART])
       cg::ldn("X10", rel)
       cg::trap_if_zero("TRAP_LOOP")
       cg::movi("X11", 1)
@@ -1845,6 +2106,8 @@ fn cg::g_br(p0: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# g_else(i): Else of the innermost If (a value on Else is not supported yet)
 asm {
 export func cg::g_else 87
 }
@@ -1862,6 +2125,8 @@ fn cg::g_else(p0: i64) -> i64 @hdr {
   cg::ctl_set(0, 3, -1)
   return 0
 }
+
+# g_call(i, r): direct call; args 0..1 in this node, 2..3 in the CallArg before it
 asm {
 export func cg::g_call 88
 }
@@ -1882,7 +2147,7 @@ fn cg::g_call(p0: i64, p1: i64) -> i64 @hdr {
   if op_CmpLt(a1, "0xFFFF") {
     cg::ldn("X1", a1)
   }
-  pca = r_2[G_PCA]
+  pca = r_globals[G_PCA]
   if op_CmpLt(-1, pca) {
     cg::ldn("X2", cg::na(pca))
     let cb = cg::nb(pca)
@@ -1895,6 +2160,8 @@ fn cg::g_call(p0: i64, p1: i64) -> i64 @hdr {
   cg::stn("X0", p1)
   return 0
 }
+
+# node(i): generate code for absolute node `i` (supported opcodes only)
 asm {
 export func cg::node 89
 }
@@ -1916,7 +2183,7 @@ fn cg::node(p0: i64) -> i64 @hdr {
     cg::g_func(p0)
     done = 1
   }
-  r = op_Sub(p0, r_2[G_FSTART])
+  r = op_Sub(p0, r_globals[G_FSTART])
   a = cg::na(p0)
   b = cg::nb(p0)
   if op_CmpEq(cg::is_bin(op), 1) {
@@ -1997,7 +2264,7 @@ fn cg::node(p0: i64) -> i64 @hdr {
     done = 1
   }
   if op_CmpEq(op, "OP_CALLARG") {
-    r_2[G_PCA] = p0
+    r_globals[G_PCA] = p0
     done = 1
   }
   let is_div = op_CmpEq(op, "OP_DIV")
@@ -2025,6 +2292,8 @@ fn cg::node(p0: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# sha_init(): size region 9 for W and H, and set H to H0
 asm {
 export func cg::sha_init 90
 }
@@ -2056,11 +2325,13 @@ fn cg::sha_init() -> i64 @hdr {
     let s2 = op_Shl(v2, 8)
     let w01 = op_BitOr(s0, s1)
     let w = op_BitOr(w01, op_BitOr(s2, v3))
-    r_9[op_Add("SHA_H", i)] = w
+    r_got[op_Add("SHA_H", i)] = w
     i = op_Add(i, 1)
   }
   return 0
 }
+
+# sha_k(t): the round constant K[t]
 asm {
 export func cg::sha_k 91
 }
@@ -2085,6 +2356,8 @@ fn cg::sha_k(p0: i64) -> i64 @hdr {
   let w01 = op_BitOr(s0, s1)
   return op_BitOr(w01, op_BitOr(s2, v3))
 }
+
+# sha_rotr(x, n): 32-bit rotate right; x is a 32-bit value
 asm {
 export func cg::sha_rotr 92
 }
@@ -2097,6 +2370,8 @@ fn cg::sha_rotr(p0: i64, p1: i64) -> i64 @hdr {
   let a = op_ShrU(p0, p1)
   return op_BitAnd(op_BitOr(a, op_Shl(p0, op_Sub(32, p1))), "M32")
 }
+
+# sha_be32(off): the big-endian 32-bit word at region 1 offset `off`
 asm {
 export func cg::sha_be32 93
 }
@@ -2109,10 +2384,10 @@ fn cg::sha_be32(p0: i64) -> i64 @hdr {
   let p1 = op_Add(p0, 1)
   let p2 = op_Add(p0, 2)
   let p3 = op_Add(p0, 3)
-  let b0 = r_1[p0]
-  let b1 = r_1[p1]
-  let b2 = r_1[p2]
-  let b3 = r_1[p3]
+  let b0 = r_out[p0]
+  let b1 = r_out[p1]
+  let b2 = r_out[p2]
+  let b3 = r_out[p3]
   let v0 = i64(b0)
   let v1 = i64(b1)
   let v2 = i64(b2)
@@ -2123,6 +2398,8 @@ fn cg::sha_be32(p0: i64) -> i64 @hdr {
   let w01 = op_BitOr(s0, s1)
   return op_BitOr(w01, op_BitOr(s2, v3))
 }
+
+# sha_block(off): the compression function over the 64 bytes of region 1 at `off`
 asm {
 export func cg::sha_block 94
 }
@@ -2148,16 +2425,16 @@ fn cg::sha_block(p0: i64) -> i64 @hdr {
   loop {
     break if op_CmpEq(t, 16)
     let w = cg::sha_be32(op_Add(p0, op_Mul(t, 4)))
-    r_9[op_Add("SHA_W", t)] = w
+    r_got[op_Add("SHA_W", t)] = w
     t = op_Add(t, 1)
   }
   t = 16
   loop {
     break if op_CmpEq(t, 64)
-    let w15 = r_9[op_Add("SHA_W", op_Sub(t, 15))]
-    let w2 = r_9[op_Add("SHA_W", op_Sub(t, 2))]
-    let w16 = r_9[op_Add("SHA_W", op_Sub(t, 16))]
-    let w7 = r_9[op_Add("SHA_W", op_Sub(t, 7))]
+    let w15 = r_got[op_Add("SHA_W", op_Sub(t, 15))]
+    let w2 = r_got[op_Add("SHA_W", op_Sub(t, 2))]
+    let w16 = r_got[op_Add("SHA_W", op_Sub(t, 16))]
+    let w7 = r_got[op_Add("SHA_W", op_Sub(t, 7))]
     let r7 = cg::sha_rotr(w15, 7)
     let r18 = cg::sha_rotr(w15, 18)
     let sh3 = op_ShrU(w15, 3)
@@ -2167,25 +2444,25 @@ fn cg::sha_block(p0: i64) -> i64 @hdr {
     let sh10 = op_ShrU(w2, 10)
     let s1 = op_BitXor(op_BitXor(r17, r19), sh10)
     let m = op_BitAnd(op_Add(op_Add(op_Add(w16, s0), w7), s1), "M32")
-    r_9[op_Add("SHA_W", t)] = m
+    r_got[op_Add("SHA_W", t)] = m
     t = op_Add(t, 1)
   }
   let ha = op_Add("SHA_H", 0)
-  a = r_9[ha]
+  a = r_got[ha]
   let hb = op_Add("SHA_H", 1)
-  b = r_9[hb]
+  b = r_got[hb]
   let hc = op_Add("SHA_H", 2)
-  c = r_9[hc]
+  c = r_got[hc]
   let hd = op_Add("SHA_H", 3)
-  d = r_9[hd]
+  d = r_got[hd]
   let he = op_Add("SHA_H", 4)
-  e = r_9[he]
+  e = r_got[he]
   let hf = op_Add("SHA_H", 5)
-  f = r_9[hf]
+  f = r_got[hf]
   let hg = op_Add("SHA_H", 6)
-  g = r_9[hg]
+  g = r_got[hg]
   let hh = op_Add("SHA_H", 7)
-  h = r_9[hh]
+  h = r_got[hh]
   t = 0
   loop {
     break if op_CmpEq(t, 64)
@@ -2196,7 +2473,7 @@ fn cg::sha_block(p0: i64) -> i64 @hdr {
     let ef = op_BitAnd(e, f)
     let ch = op_BitXor(ef, op_BitAnd(op_BitXor(e, "M32"), g))
     let kt = cg::sha_k(t)
-    let wt = r_9[op_Add("SHA_W", t)]
+    let wt = r_got[op_Add("SHA_W", t)]
     t1 = op_BitAnd(op_Add(op_Add(op_Add(op_Add(h, S1), ch), kt), wt), "M32")
     let a2 = cg::sha_rotr(a, 2)
     let a13 = cg::sha_rotr(a, 13)
@@ -2216,24 +2493,28 @@ fn cg::sha_block(p0: i64) -> i64 @hdr {
     a = op_BitAnd(op_Add(t1, t2), "M32")
     t = op_Add(t, 1)
   }
-  s = r_9[ha]
-  r_9[ha] = op_BitAnd(op_Add(s, a), "M32")
-  s = r_9[hb]
-  r_9[hb] = op_BitAnd(op_Add(s, b), "M32")
-  s = r_9[hc]
-  r_9[hc] = op_BitAnd(op_Add(s, c), "M32")
-  s = r_9[hd]
-  r_9[hd] = op_BitAnd(op_Add(s, d), "M32")
-  s = r_9[he]
-  r_9[he] = op_BitAnd(op_Add(s, e), "M32")
-  s = r_9[hf]
-  r_9[hf] = op_BitAnd(op_Add(s, f), "M32")
-  s = r_9[hg]
-  r_9[hg] = op_BitAnd(op_Add(s, g), "M32")
-  s = r_9[hh]
-  r_9[hh] = op_BitAnd(op_Add(s, h), "M32")
+  # H[i] = (H[i] + v) mod 2^32
+  s = r_got[ha]
+  r_got[ha] = op_BitAnd(op_Add(s, a), "M32")
+  s = r_got[hb]
+  r_got[hb] = op_BitAnd(op_Add(s, b), "M32")
+  s = r_got[hc]
+  r_got[hc] = op_BitAnd(op_Add(s, c), "M32")
+  s = r_got[hd]
+  r_got[hd] = op_BitAnd(op_Add(s, d), "M32")
+  s = r_got[he]
+  r_got[he] = op_BitAnd(op_Add(s, e), "M32")
+  s = r_got[hf]
+  r_got[hf] = op_BitAnd(op_Add(s, f), "M32")
+  s = r_got[hg]
+  r_got[hg] = op_BitAnd(op_Add(s, g), "M32")
+  s = r_got[hh]
+  r_got[hh] = op_BitAnd(op_Add(s, h), "M32")
   return 0
 }
+
+# sha_range(s, n): SHA-256 of the `n` bytes of region 1 at `s`, into H. The padded tail is
+# built at the output position (which is restored afterwards) and must lie beyond `s + n`.
 asm {
 export func cg::sha_range 95
 }
@@ -2261,11 +2542,11 @@ fn cg::sha_range(p0: i64, p1: i64) -> i64 @hdr {
   }
   r = op_Sub(p1, fb)
   let tb = op_Add(p0, fb)
-  r_2[G_POS] = t
+  r_globals[G_POS] = t
   i = 0
   loop {
     break if op_CmpEq(i, r)
-    cg::e1(op_Cast(r_1[op_Add(tb, i)]))
+    cg::e1(op_Cast(r_out[op_Add(tb, i)]))
     i = op_Add(i, 1)
   }
   cg::e1(128)
@@ -2282,9 +2563,11 @@ fn cg::sha_range(p0: i64, p1: i64) -> i64 @hdr {
   } else {
     cg::sha_block(op_Add(t, 64))
   }
-  r_2[G_POS] = t
+  r_globals[G_POS] = t
   return 0
 }
+
+# sha_out(dst): the 32-byte digest in H, big-endian, to region 1 at `dst`
 asm {
 export func cg::sha_out 96
 }
@@ -2298,7 +2581,7 @@ fn cg::sha_out(p0: i64) -> i64 @hdr {
   k = 0
   loop {
     break if op_CmpEq(k, 32)
-    let word = r_9[op_Add("SHA_H", op_ShrU(k, 2))]
+    let word = r_got[op_Add("SHA_H", op_ShrU(k, 2))]
     let byte = op_BitAnd(op_ShrU(word, op_Mul(op_Sub(3, op_BitAnd(k, 3)), 8)), 255)
     let dk = op_Add(p0, k)
     st_RegionStore("u8x1", 1, dk, u8(byte))
@@ -2306,6 +2589,8 @@ fn cg::sha_out(p0: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# is_col(nn): 1 when the program reads an arena (ArenaInput node), which selects col_body
 asm {
 export func cg::is_col 97
 }
@@ -2328,6 +2613,8 @@ fn cg::is_col(p0: i64) -> i64 @hdr {
   }
   return r
 }
+
+# col_slot(i): frame offset of the value slot of node i
 asm {
 export func cg::col_slot 98
 }
@@ -2339,6 +2626,8 @@ func_region_effect func=cg::col_slot slot=none pre=owned post=owned
 fn cg::col_slot(p0: i64) -> i64 @hdr {
   return op_Add(op_Shl(p0, 6), "COL_SLOT0")
 }
+
+# qld(vt, off) / qst(vt, off): LDR / STR of v<vt> (128 bits) at [sp + off]
 asm {
 export func cg::qld 99
 }
@@ -2352,6 +2641,7 @@ fn cg::qld(p0: i64, p1: i64) -> i64 @hdr {
   cg::ldst("0x3CE06800", p0, "X9")
   return 0
 }
+
 asm {
 export func cg::qst 100
 }
@@ -2365,6 +2655,8 @@ fn cg::qst(p0: i64, p1: i64) -> i64 @hdr {
   cg::ldst("0x3CA06800", p0, "X9")
   return 0
 }
+
+# dld(vt, off) / dst(vt, off): LDR / STR of d<vt> (low 64 bits) at [sp + off]
 asm {
 export func cg::dld 101
 }
@@ -2378,6 +2670,7 @@ fn cg::dld(p0: i64, p1: i64) -> i64 @hdr {
   cg::ldst("0xFC606800", p0, "X9")
   return 0
 }
+
 asm {
 export func cg::dst 102
 }
@@ -2391,6 +2684,9 @@ fn cg::dst(p0: i64, p1: i64) -> i64 @hdr {
   cg::ldst("0xFC206800", p0, "X9")
   return 0
 }
+
+# col_open(): argv[1] is the arena file. Exit 64 without it; open the file, check its size against
+# the arena (len * 8 bytes) and map it read-only into x19. x20 = 0, x21 = len.
 asm {
 export func cg::col_open 103
 }
@@ -2453,6 +2749,8 @@ fn cg::col_open() -> i64 @hdr {
   cg::movi("X20", 0)
   return 0
 }
+
+# col_init(nn): every ReduceMax slot starts at -inf in its 8 lanes
 asm {
 export func cg::col_init 104
 }
@@ -2494,6 +2792,8 @@ fn cg::col_init(p0: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# col_dup(vt): broadcast the low f64 of v<vt> to both lanes (dup .2d, d<vt>)
 asm {
 export func cg::col_dup 105
 }
@@ -2506,6 +2806,9 @@ fn cg::col_dup(p0: i64) -> i64 @hdr {
   cg::e4(op_BitOr(op_BitOr("0x4E080400", op_Shl(p0, 5)), p0))
   return 0
 }
+
+# col_opnd(vt, n, o): v<vt> = chunk o (bytes, 0 or 16 or 32 or 48) of node n: a vector operand is
+# loaded (2 lanes), a scalar one is loaded and broadcast
 asm {
 export func cg::col_opnd 106
 }
@@ -2524,6 +2827,8 @@ fn cg::col_opnd(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# vop2(base, d, n): NEON two-register form base | n<<5 | d (dup .2d from x<n>, frintn/frintm, shifts)
 asm {
 export func cg::vop2 107
 }
@@ -2536,6 +2841,8 @@ fn cg::vop2(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
   cg::e4(op_BitOr(op_BitOr(p0, op_Shl(p2, 5)), p1))
   return 0
 }
+
+# dupc(vt, bits): v<vt>.2d = the f64 with the given bits (movi x10, bits; dup .2d, x10)
 asm {
 export func cg::dupc 108
 }
@@ -2549,6 +2856,11 @@ fn cg::dupc(p0: i64, p1: i64) -> i64 @hdr {
   cg::vop2("0x4E080C00", p0, 10)
   return 0
 }
+
+# neon_ln(in, out): one 2-lane chunk, out = ln(in) (in and out are frame offsets). A transcription of
+# emit_neon_ln_subroutine (src/aot_aarch64.rs:2441): fdlibm s = (m-1)/(m+1) series, Cody-Waite ln2,
+# IEEE special cases. Uses v0..v4; the constants come from dupc (no rodata).
+# alu3 with a NEON base is the three-register form base | m<<16 | n<<5 | d.
 asm {
 export func cg::neon_ln 109
 }
@@ -2624,6 +2936,10 @@ fn cg::neon_ln(p0: i64, p1: i64) -> i64 @hdr {
   cg::qst(0, p1)
   return 0
 }
+
+# neon_exp(in, out): one 2-lane chunk, out = exp(in): a transcription of emit_neon_exp_subroutine
+# (src/aot_aarch64.rs:2537): clamp, Cody-Waite range reduction with frintn, 2^k from two shifted halves,
+# 12-term Horner series with fmla, IEEE special cases.
 asm {
 export func cg::neon_exp 110
 }
@@ -2697,6 +3013,8 @@ fn cg::neon_exp(p0: i64, p1: i64) -> i64 @hdr {
   cg::qst(0, p1)
   return 0
 }
+
+# col_node(i): the code of one node inside the element loop
 asm {
 export func cg::col_node 111
 }
@@ -2862,6 +3180,8 @@ fn cg::col_node(p0: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# col_loop(nn): the element loop: the body is the nodes in order, x20 += 8 until x20 >= x21
 asm {
 export func cg::col_loop 112
 }
@@ -2885,6 +3205,9 @@ fn cg::col_loop(p0: i64) -> i64 @hdr {
   cg::patch(cg::bcond("CC_LT"), h)
   return 0
 }
+
+# col_fold(nn): ReduceMax folds its 8 lanes into lane 0 (fmaxnm tree, then fmaxnmp); the output word
+# is loaded into x0 for start
 asm {
 export func cg::col_fold 113
 }
@@ -2939,6 +3262,8 @@ fn cg::col_fold(p0: i64) -> i64 @hdr {
   cg::ldsp("X0", cg::col_slot(out))
   return 0
 }
+
+# col_body(nn): the columnar body of a program with an arena (called by main in place of the node loop)
 asm {
 export func cg::col_body 114
 }
@@ -2960,6 +3285,8 @@ fn cg::col_body(p0: i64) -> i64 @hdr {
   cg::epilogue()
   return 0
 }
+
+# cstart(): offset of the first code byte (after the reserved header area)
 asm {
 export func cg::cstart 115
 }
@@ -2976,6 +3303,8 @@ If $dwm
 %r = MACHO_CODE_START
 End
 End %r
+
+# imp_name(code): the libSystem symbol name of GOT code `code`, with its NUL
 export func cg::imp_name 116
 }
 declare fn cg::imp_name(p0: i64) -> i64
@@ -3002,6 +3331,8 @@ fn cg::imp_name(p0: i64) -> i64 @hdr {
   cg::e1(0)
   return 0
 }
+
+# bind_one(code, slot): one BIND_OPCODE sequence for the GOT slot `slot` (ordinal 1, libSystem)
 asm {
 export func cg::bind_one 117
 }
@@ -3020,6 +3351,10 @@ fn cg::bind_one(p0: i64, p1: i64) -> i64 @hdr {
   cg::e1("0x90")
   return 0
 }
+
+# blob_write(codesig, nslots, blob, text): the SuperBlob and CodeDirectory (big-endian) at
+# `codesig`, identifier "rul_out", and `nslots` zero hash slots. The output position ends at
+# codesig + blob. codeLimit is codesig; execSegLimit is the __TEXT size `text`.
 asm {
 export func cg::blob_write 118
 }
@@ -3029,7 +3364,7 @@ proof auto rule=func_sig target=cg::blob_write lo=4 hi=i64,i64,i64,i64 witness=i
 func_region_effect func=cg::blob_write slots=1,2 pre=owned post=owned
 }
 fn cg::blob_write(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
-  r_2[G_POS] = p0
+  r_globals[G_POS] = p0
   cg::be4("0xFADE0CC0")
   cg::be4(p2)
   cg::be4(1)
@@ -3065,6 +3400,9 @@ fn cg::blob_write(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 @hdr {
   cg::zeros(op_Mul(p1, 32))
   return 0
 }
+
+# sign_pages(codesig, nslots, text): the SHA-256 of each 4 KiB page of the file before `codesig`,
+# into the CodeDirectory hash slots (offset codesig + 20 + 96 + 32 * page)
 asm {
 export func cg::sign_pages 119
 }
@@ -3092,6 +3430,11 @@ fn cg::sign_pages(p0: i64, p1: i64, p2: i64) -> i64 @hdr {
   }
   return 0
 }
+
+# macho_finish(code_end, ro): the Mach-O image. The code is at 896..code_end and the constant
+# data (cl bytes) at ro; the bytes are already in the output buffer. Appends the segments, the
+# link-edit data and the code signature, then writes the header at offset 0. Leaves the output
+# position at the end of the file.
 asm {
 export func cg::macho_finish 120
 }
@@ -3120,35 +3463,39 @@ fn cg::macho_finish(p0: i64, p1: i64) -> i64 @hdr {
   var k @slot(18)
   var s @slot(19)
   var ncall @slot(20)
-  cl = r_2[G_CDLEN]
-  fm = r_2[G_FUNCMODE]
-  let pcep = r_2[G_ENTRY]
+  cl = r_globals[G_CDLEN]
+  fm = r_globals[G_FUNCMODE]
+  # patch the entry branch and every recorded call, as finish does for the ELF image. Without this
+  # the calls keep their placeholder `bl #0` (branch to itself) and the process never exits.
+  let pcep = r_globals[G_ENTRY]
   if op_CmpEq(fm, 1) {
-    let pcout = r_2[G_OUT]
+    let pcout = r_globals[G_OUT]
     if op_CmpEq(cg::nop(pcout), "OP_FUNC") {
       cg::patch(pcep, cg::ft(cg::na(pcout), 2))
     } else {
       cg::bad_shape(2)
     }
   } else {
-    cg::patch(pcep, r_2[G_MAINPOS])
+    cg::patch(pcep, r_globals[G_MAINPOS])
   }
-  ncall = r_2[G_NCALL]
+  ncall = r_globals[G_NCALL]
   k = 0
   loop {
     break if op_CmpEq(k, ncall)
     let pcb = op_Mul(k, 2)
-    let pcat = r_4[pcb]
-    cg::patch(pcat, cg::ft(r_4[op_Add(pcb, 1)], 2))
+    let pcat = r_patches[pcb]
+    cg::patch(pcat, cg::ft(r_patches[op_Add(pcb, 1)], 2))
     k = op_Add(k, 1)
   }
   let f2 = op_Mul(fm, 2)
   nimp = op_Add(3, f2)
+  # __TEXT is padded to 16 KiB; __DATA (the GOT) follows as one 16 KiB segment
   text = op_BitAnd(op_Add(op_Add(p1, cl), 16383), -16384)
   cg::zero_to(text)
   dfile = text
   cg::zeros(16384)
   lefile = cg::pos()
+  # bind info (dyld fills the GOT)
   bind = cg::pos()
   s = 0
   loop {
@@ -3159,6 +3506,7 @@ fn cg::macho_finish(p0: i64, p1: i64) -> i64 @hdr {
   cg::e1(0)
   bsize = cg::pos()
   bsize = op_Sub(bsize, bind)
+  # export trie: one terminal node, _main at MACHO_CODE_START
   exp = cg::pos()
   cg::e1(0)
   cg::e1(1)
@@ -3172,20 +3520,23 @@ fn cg::macho_finish(p0: i64, p1: i64) -> i64 @hdr {
   cg::e1(0)
   esize = cg::pos()
   esize = op_Sub(esize, exp)
+  # symtab (empty) and a one-byte strtab
   symoff = cg::pos()
   cg::e1(0)
+  # code signature at a 16-byte boundary
   let p1_x = op_Add(cg::pos(), 15)
   cg::zero_to(op_BitAnd(p1_x, -16))
   codesig = cg::pos()
   nslots = op_ShrU(op_Add(codesig, 4095), 12)
   blob = op_Add(op_Add(op_Mul(nslots, 32), 96), 20)
   lesz = op_Sub(op_Add(codesig, blob), lefile)
+  # GOT references: the adrp and ldr of each call site (region 9 pairs: position, code)
   k = 0
   loop {
-    break if op_CmpEq(k, r_2[G_NGOT])
+    break if op_CmpEq(k, r_globals[G_NGOT])
     let b = op_Mul(k, 2)
-    let p0_x = r_9[b]
-    let so = op_Mul(op_Sub(op_Add(r_9[op_Add(b, 1)], f2), 2), 8)
+    let p0_x = r_got[b]
+    let so = op_Mul(op_Sub(op_Add(r_got[op_Add(b, 1)], f2), 2), 8)
     let gva = op_Add(op_Add("MACHO_TEXT_VA", text), so)
     let pva = op_Add("MACHO_TEXT_VA", p0_x)
     let gp = op_ShrU(gva, 12)
@@ -3197,9 +3548,11 @@ fn cg::macho_finish(p0: i64, p1: i64) -> i64 @hdr {
     cg::w4at(op_Add(p0_x, 4), w2)
     k = op_Add(k, 1)
   }
+  # code signature blob, with zero page hashes (filled in by the hashing step)
   cg::blob_write(codesig, nslots, blob, text)
   save = cg::pos()
-  r_2[G_POS] = 0
+  # header, written in place at 0 (the code starts at 896, so it does not overlap)
+  r_globals[G_POS] = 0
   cg::e4("0xFEEDFACF")
   cg::e4("0x0100000C")
   cg::e4(0)
@@ -3208,6 +3561,7 @@ fn cg::macho_finish(p0: i64, p1: i64) -> i64 @hdr {
   cg::e4(856)
   cg::e4("0x00200085")
   cg::e4(0)
+  # __PAGEZERO
   cg::e4("0x19")
   cg::e4(72)
   cg::name16("K_N_PAGEZERO.off", "K_N_PAGEZERO.len")
@@ -3219,6 +3573,7 @@ fn cg::macho_finish(p0: i64, p1: i64) -> i64 @hdr {
   cg::e4(0)
   cg::e4(0)
   cg::e4(0)
+  # __TEXT with __text and __const
   cg::e4("0x19")
   cg::e4(232)
   cg::name16("K_N_TEXT.off", "K_N_TEXT.len")
@@ -3254,6 +3609,7 @@ fn cg::macho_finish(p0: i64, p1: i64) -> i64 @hdr {
   cg::e4(0)
   cg::e4(0)
   cg::e4(0)
+  # __DATA with __got
   cg::e4("0x19")
   cg::e4(152)
   cg::name16("K_N_DATA.off", "K_N_DATA.len")
@@ -3278,6 +3634,7 @@ fn cg::macho_finish(p0: i64, p1: i64) -> i64 @hdr {
   cg::e4(0)
   cg::e4(0)
   cg::e4(0)
+  # __LINKEDIT
   let lva = op_Add(dva, 16384)
   let lvm2 = op_BitAnd(op_Add(lesz, 16383), -16384)
   cg::e4("0x19")
@@ -3291,6 +3648,7 @@ fn cg::macho_finish(p0: i64, p1: i64) -> i64 @hdr {
   cg::e4(1)
   cg::e4(0)
   cg::e4(0)
+  # LC_LOAD_DYLINKER, LC_UUID, LC_BUILD_VERSION, LC_MAIN
   cg::e4("0xE")
   cg::e4(32)
   cg::e4(12)
@@ -3309,6 +3667,7 @@ fn cg::macho_finish(p0: i64, p1: i64) -> i64 @hdr {
   cg::e4(24)
   cg::e8("MACHO_CODE_START")
   cg::e8(0)
+  # LC_LOAD_DYLIB libSystem, LC_DYLD_INFO_ONLY, LC_SYMTAB, LC_DYSYMTAB, LC_CODE_SIGNATURE
   cg::e4("0xC")
   cg::e4(56)
   cg::e4(24)
@@ -3343,10 +3702,14 @@ fn cg::macho_finish(p0: i64, p1: i64) -> i64 @hdr {
   cg::e4(codesig)
   cg::e4(blob)
   cg::zero_to("MACHO_CODE_START")
-  r_2[G_POS] = save
+  r_globals[G_POS] = save
   cg::sign_pages(codesig, nslots, text)
   return 0
 }
+# ---------------------------------------------------------------- entry and ELF
+
+# start(len): the process entry. Calls the program body (patched by finish), then writes the
+# 8-byte result from x0 to stdout and exits 0. `len` is the byte count written.
 asm {
 export func cg::start 121
 }
@@ -3356,13 +3719,15 @@ proof auto rule=func_sig target=cg::start lo=1 hi=i64 witness=i64
 func_region_effect func=cg::start slots=1,2,9 pre=owned post=owned
 }
 fn cg::start(p0: i64) -> i64 @hdr {
-  let dwm = op_CmpEq(r_2[G_DARWIN], 1)
+  # x28 keeps the entry sp (argc at [x28], argv[k] at [x28 + 8 + 8k]); the program never writes it.
+  # macOS (LC_MAIN) passes argc in x0: it is stored at [sp] first, so [x28] reads it as on Linux.
+  let dwm = op_CmpEq(r_globals[G_DARWIN], 1)
   if dwm {
     cg::e4("0xF81F0FE0")
   }
   cg::e4("0x910003FC")
   cg::prologue(0)
-  r_2[G_ENTRY] = cg::bl()
+  r_globals[G_ENTRY] = cg::bl()
   cg::stsp("X0", 0)
   cg::movi("X0", 1)
   cg::e4("0x910003E1")
@@ -3376,6 +3741,8 @@ fn cg::start(p0: i64) -> i64 @hdr {
   cg::trap(0)
   return 0
 }
+
+# finish(code_end, rodata): ELF header, program headers (e_machine 183), entry and call patches
 asm {
 export func cg::finish 122
 }
@@ -3390,7 +3757,7 @@ fn cg::finish(p0: i64, p1: i64) -> i64 @hdr {
   var n @slot(4)
   var ph @slot(5)
   var fm @slot(6)
-  cl = r_2[G_CDLEN]
+  cl = r_globals[G_CDLEN]
   cg::w8at(0, "0x00010102464C457F")
   cg::w8at(8, 0)
   cg::w8at(16, "0x0000000100B70002")
@@ -3421,29 +3788,31 @@ fn cg::finish(p0: i64, p1: i64) -> i64 @hdr {
     cg::w8at(160, cl)
     cg::w8at(168, "0x1000")
   }
-  let ep = r_2[G_ENTRY]
-  fm = r_2[G_FUNCMODE]
+  let ep = r_globals[G_ENTRY]
+  fm = r_globals[G_FUNCMODE]
   if op_CmpEq(fm, 1) {
-    let out = r_2[G_OUT]
+    let out = r_globals[G_OUT]
     if op_CmpEq(cg::nop(out), "OP_FUNC") {
       cg::patch(ep, cg::ft(cg::na(out), 2))
     } else {
       cg::bad_shape(2)
     }
   } else {
-    cg::patch(ep, r_2[G_MAINPOS])
+    cg::patch(ep, r_globals[G_MAINPOS])
   }
-  n = r_2[G_NCALL]
+  n = r_globals[G_NCALL]
   k = 0
   loop {
     break if op_CmpEq(k, n)
     let b = op_Mul(k, 2)
-    let at = r_4[b]
-    cg::patch(at, cg::ft(r_4[op_Add(b, 1)], 2))
+    let at = r_patches[b]
+    cg::patch(at, cg::ft(r_patches[op_Add(b, 1)], 2))
     k = op_Add(k, 1)
   }
   return 0
 }
+
+# main: .rl image on stdin, ELF executable on stdout
 asm {
 export func cg::main 123
 }
@@ -3581,5 +3950,6 @@ $total = Call cg::pos()
 _ = SysWrite 1 1 0 $total
 SysExit 0
 End 0
+
 output $entry
 }
