@@ -10,9 +10,11 @@
 #   `$x = Var r F`, `Varset r F v`   rows of the other tables: Fnt (7), Reg (8), Frm (11), Arg (10)
 #   `$x = Byte i`                    source byte i as an i64
 # The generated rux.rul is checked in, so a bootstrap needs neither this script nor Python.
-import glob, os, re
+import glob, os, re, sys
 
-D = os.path.dirname(os.path.abspath(__file__))
+D = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else os.path.join(D, '..', 'rux.rul')
+PREFIX = sys.argv[3] if len(sys.argv) > 3 else 'rx'
 parts = sorted(glob.glob(os.path.join(D, '[1-9]_*.rul')))
 body = ''.join(open(p).read() for p in parts)
 body = re.sub(r'^(local (%[a-z0-9_]+) = [0-9]+)$', r'\1\n\2 = 0', body, flags=re.M)
@@ -145,22 +147,23 @@ data = ['  %s = "%s"' % (k, esc(t.encode('utf-8'))) for t, k in strs.items()]
 
 head = open(os.path.join(D, '0_head.rul')).read()
 tk = dict((m.group(1), int(m.group(2))) for m in re.finditer(r'^const T_(\w+) = (\d+)$', head, re.M))
-PUNCT = ['<<=:SHLEQ', '>>=:SHREQ', '->:ARROW', '=>:FATARROW', '==:EQ', '!=:NE', '<=:LE', '>=:GE', '<<:SHL',
-         '>>:SHR', '&&:ANDAND', '||:OROR', '+=:PLUSEQ', '-=:MINUSEQ', '*=:STAREQ', '/=:SLASHEQ',
-         '%=:PERCENTEQ', '&=:AMPEQ', '|=:PIPEEQ', '^=:CARETEQ', '..:DOTDOT', ':::COLONCOLON', '::COLON',
-         '{:LBRACE', '}:RBRACE', '(:LPAREN', '):RPAREN', '[:LBRACK', ']:RBRACK', ',:COMMA', ';:SEMI',
-         '@:AT', '.:DOT', '=:ASSIGN', '+:PLUS', '-:MINUS', '*:STAR', '/:SLASH', '%:PERCENT', '&:AMP',
-         '|:PIPE', '^:CARET', '<:LT', '>:GT', '!:BANG']
-pb = b''
-for e in PUNCT:
-    txt, name = e.rsplit(':', 1)
-    pb += txt.encode().ljust(3, b'\0') + bytes([tk[name], len(txt)])
-data.append('  K_PUNCT = "%s"' % esc(pb))
-head += '\nconst NPUNCT = %d\n' % len(PUNCT)
+if 'const T_EOF' in head:
+    PUNCT = ['<<=:SHLEQ', '>>=:SHREQ', '->:ARROW', '=>:FATARROW', '==:EQ', '!=:NE', '<=:LE', '>=:GE', '<<:SHL',
+             '>>:SHR', '&&:ANDAND', '||:OROR', '+=:PLUSEQ', '-=:MINUSEQ', '*=:STAREQ', '/=:SLASHEQ',
+             '%=:PERCENTEQ', '&=:AMPEQ', '|=:PIPEEQ', '^=:CARETEQ', '..:DOTDOT', ':::COLONCOLON', '::COLON',
+             '{:LBRACE', '}:RBRACE', '(:LPAREN', '):RPAREN', '[:LBRACK', ']:RBRACK', ',:COMMA', ';:SEMI',
+             '@:AT', '.:DOT', '=:ASSIGN', '+:PLUS', '-:MINUS', '*:STAR', '/:SLASH', '%:PERCENT', '&:AMP',
+             '|:PIPE', '^:CARET', '<:LT', '>:GT', '!:BANG']
+    pb = b''
+    for e in PUNCT:
+        txt, name = e.rsplit(':', 1)
+        pb += txt.encode().ljust(3, b'\0') + bytes([tk[name], len(txt)])
+    data.append('  K_PUNCT = "%s"' % esc(pb))
+    head += '\nconst NPUNCT = %d\n' % len(PUNCT)
 nslots = int(re.search(r'^const NREGIONS = (\d+)$', head, re.M).group(1))
 slots = ','.join(str(i) for i in range(nslots))
 fns = []
-for fid, m in enumerate(re.finditer(r'^(?:\$entry = )?Func (rx::\w+)(?:\s+#\s*\((\d+)\))?\s*$', body, re.M)):
+for fid, m in enumerate(re.finditer(r'^(?:\$entry = )?Func (' + PREFIX + r'::\w+)(?:\s+#\s*\((\d+)\))?\s*$', body, re.M)):
     name, ar = m.group(1), int(m.group(2) or 0)
     hi = '0' if ar == 0 else ','.join(['i64'] * ar)
     fns.append('export func %s %d' % (name, fid))
@@ -172,4 +175,4 @@ out += '\n# ---------------------------------------------------------------- con
 out += 'data seg 0 {\n' + '\n'.join(data) + '\n}\n'
 out += '\n# ---------------------------------------------------------------- function table\n\n'
 out += '\n'.join(fns) + '\n\n' + body
-open(os.path.join(D, '..', 'rux.rul'), 'w').write(out)
+open(OUT, 'w').write(out)

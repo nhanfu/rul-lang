@@ -290,6 +290,123 @@ $t1 = Sub $t 1
 _ = Call rx::fail($t1, @"unexpected character")
 End %0
 
+# skip_blanks(p): the position of the first byte at or after p that is not a space or tab
+Func rx::skip_blanks  # (1)
+local %q = 1
+%q = Add %0 0
+Block
+Loop
+$c = Call rx::bat(%q)
+$s = CmpEq $c C_SP
+$t = CmpEq $c 9
+$b = MaskOr $s $t
+$nb = MaskNot $b
+BrIf $nb 1
+%q = Add %q 1
+Br 0
+End
+End
+End %q
+
+# lex_raw(p): the text of an `asm { ... }` block starting right after the `{` at p-1; pushes the raw text token
+# and the closing brace token; returns the position after the `}`. The block ends at a line holding only `}`
+# once nested `{` ... `}` lines (such as a `data seg` block) are balanced.
+Func rx::lex_raw  # (1)
+local %q = 1
+local %depth = 2
+local %le = 3
+local %a = 4
+local %b = 5
+%q = Add %0 0
+%depth = Add 0 0
+$n = Gget G_SRCLEN
+Block
+Loop
+$in = CmpLt %q $n
+$out = MaskNot $in
+If $out
+  _ = Call rx::tok(T_RAW, %0, %0)
+  $t = Gget G_NT
+  $t1 = Sub $t 1
+  _ = Call rx::fail($t1, @"unterminated `asm` block")
+End
+%le = Add %q 0
+Block
+Loop
+$c = Call rx::bat(%le)
+$inl = CmpLt %le $n
+$nn = CmpEq $c C_NL
+$stop1 = MaskNot $inl
+$stop = MaskOr $stop1 $nn
+BrIf $stop 1
+%le = Add %le 1
+Br 0
+End
+End
+%a = Call rx::skip_blanks(%q)
+%b = Add %le 0
+Block
+Loop
+$gt = CmpLt %a %b
+$ngt = MaskNot $gt
+BrIf $ngt 1
+$pb = Sub %b 1
+$c = Call rx::bat($pb)
+$sp = CmpEq $c C_SP
+$tb = CmpEq $c 9
+$cr = CmpEq $c 13
+$s1 = MaskOr $sp $tb
+$s2 = MaskOr $s1 $cr
+$ns = MaskNot $s2
+BrIf $ns 1
+%b = Sub %b 1
+Br 0
+End
+End
+$has0 = CmpLt %a %b
+$fc = Call rx::bat(%a)
+$iscm = CmpEq $fc C_HASH
+$ncm = MaskNot $iscm
+$has = MaskAnd $has0 $ncm
+If $has
+  $isclose = CmpEq $fc 125
+  If $isclose
+    $a1 = Add %a 1
+    $only = CmpEq %b $a1
+    $d0 = CmpEq %depth 0
+    $term = MaskAnd $only $d0
+    If $term
+      _ = Call rx::tok(T_RAW, %0, %q)
+      _ = Call rx::tok(T_RBRACE, %a, $a1)
+      Return $a1
+    End
+    %depth = Sub %depth 1
+  End
+  $pb2 = Sub %b 1
+  $lc = Call rx::bat($pb2)
+  $isopen = CmpEq $lc 123
+  If $isopen
+    %depth = Add %depth 1
+  End
+End
+$more = CmpLt %le $n
+$nm = MaskNot $more
+If $nm
+  _ = Call rx::tok(T_RAW, %0, %0)
+  $t2 = Gget G_NT
+  $t3 = Sub $t2 1
+  _ = Call rx::fail($t3, @"unterminated `asm` block")
+End
+%q = Add %le 1
+$ln = Gget G_LINE
+$ln1 = Add $ln 1
+Gset G_LINE $ln1
+Gset G_LS %q
+Br 0
+End
+End
+End 0
+
 # step(p): lex one item at p (blank, comment or token); returns the position after it
 Func rx::step  # (1)
 local %q = 1
@@ -345,6 +462,21 @@ If $isid
   End
   End
   _ = Call rx::tok(T_IDENT, %0, %q)
+  $nt = Gget G_NT
+  $lt = Sub $nt 1
+  $isasm = Call rx::tkeq($lt, @"asm")
+  $ya = CmpEq $isasm 1
+  If $ya
+    $r = Call rx::skip_blanks(%q)
+    $ob = Call rx::bat($r)
+    $isb = CmpEq $ob 123
+    If $isb
+      $r1 = Add $r 1
+      _ = Call rx::tok(T_LBRACE, $r, $r1)
+      $e = Call rx::lex_raw($r1)
+      Return $e
+    End
+  End
   Return %q
 End
 $dg = Call rx::isdig($c)

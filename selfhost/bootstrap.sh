@@ -81,7 +81,7 @@ for t in "x64w $O/x64w.rul" "a64 $S/aarch64.rul" "a64m $S/aarch64_macos.rul" "op
     "graph $S/tools/graph/graph.rul" "trace $S/tools/trace/trace.rul" \
     "autotune $S/tools/autotune/autotune.rul" "decompile $S/tools/decompile/decompile.rul" \
     "report_issue $S/issue/report_issue.rul" "mcp $S/mcp/mcp.rul" \
-    "link $S/tools/link/link.rul" "rl_reader $S/rl_reader.rul"; do
+    "link $S/tools/link/link.rul" "rl_reader $S/rl_reader.rul" "rul2rux $S/tools/rul2rux/rul2rux.rul"; do
   set -- $t
   "$O/rulc" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
 done

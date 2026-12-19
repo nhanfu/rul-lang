@@ -10,3 +10,6 @@ Update per task: status, commit, gate result, blockers. Run everything with `sh 
 | T3 | done | see git log | `lines.rux` gives the same `.rl` bytes as `lines.rul` | lowering for the C0 subset |
 | T4 | done | see git log | `check_rux.sh`: 10 tests (lines + 9 feature tests with expected `.rul`, `.rl` and program output) | `--bless` writes goldens; review the diff |
 | T5 | done | see git log | `bootstrap.sh`: rux is the fifth stage tool (asm vfy x64 hdr rux), stage 2 == stage 3; `rulc x.rux out` works | |
+| T6 | done | see git log | `rulc x.rux out` reports a verifier error as `x.rux:LINE: ...`; `verr_recursion` test | uses `asm --lines` and the `# name:LINE` comments |
+| T7 | done | see git log | 11 must-fail tests (`.err`), 7 of them with `--no-check` output that asm or vfy rejects | scope, cap vs builtins, loop bound, arity, 4 params, 64 locals, types, 255 proofs |
+| T8 | done (level 0) | see git log | `check_rul2rux.sh`: files=1151 ok=904 fail=0 skipped=247 (asm rejects the original) converted_lines=4265 asm_lines=178867 | `cap`, `const` and leading `region_decl` proofs become Rux; the rest is one `asm { }` block |
