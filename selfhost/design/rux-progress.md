@@ -149,3 +149,7 @@ Docs: decision 30 (inventory), 31 (kernel design). Code: arena declarations, def
 ## Item 8 (columnar top level)
 
 kernel_filter, kernel_gather, kernel_slices, kernel_mutate, kernel_masks (.gold, all oracle cases), index_mask. check_rux pass=91 fail=0. See decision 32. Not done: `pipeline` as its own form, `@bound` on indexes.
+
+## Item 9 (switch, fntable, mutual recursion)
+
+switch_dense, err_switch_dup, fntable_args, mutual_rec added; err_switch edited as explained in decision 33. check_rux pass=95 fail=0.
