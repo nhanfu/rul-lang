@@ -1,13 +1,15 @@
 #!/bin/sh
 # selfhost/check_rux.sh [TEST...]: check the Rux compiler (selfhost/build/rux) against selfhost/tests/rux.
 #
-# For every tests/rux/NAME.rux (or the NAMEs given) it checks what exists:
+# For every tests/rux/NAME.rux (not those with a NAME.skip file: design-only sources) (or the NAMEs given) it checks what exists:
 #   NAME.ast   `rux --ast` output
 #   NAME.rul   `rux` output text (unless NAME.hand exists: then NAME.rul is hand-lowered and only the .rl bytes are compared)
 #   NAME.rl    the `.rl` bytes of `rux | asm` (with NAME.hand: the bytes of `asm < NAME.rul`)
+#   NAME.out   stdout of the compiled program, with NAME.in as stdin when it exists (and the exit code in NAME.code when it exists)
 #   NAME.err   the stderr of a failing `rux` run (exit code 1, empty stdout); with NAME.nocheck present, `rux --no-check`
 #              must succeed and `asm | vfy` of its output must reject the program
 # and that every output of `rux` passes `vfy` (unless NAME.err exists).
+# check_rux.sh --bless NAME...  writes NAME.ast (when present), NAME.rul and NAME.rl from the current compiler (review the diff!).
 R=$(cd "$(dirname "$0")/.." && pwd)
 B=$R/selfhost/build
 T=$R/selfhost/tests/rux
@@ -15,11 +17,19 @@ W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 pass=0; fail=0
 bad() { echo "FAIL $1: $2"; fail=$((fail+1)); }
+bless=0
+if [ "$1" = --bless ]; then bless=1; shift; fi
 if [ $# -gt 0 ]; then names=$*; else names=$(cd "$T" && ls *.rux | sed 's/\.rux$//'); fi
 for n in $names; do
   src=$T/$n.rux
+  [ -f "$T/$n.skip" ] && continue
   [ -f "$src" ] || { bad "$n" "missing $src"; continue; }
   ok=1
+  if [ $bless = 1 ]; then
+    [ -f "$T/$n.ast" ] && "$B/rux" "$n.rux" --ast < "$src" > "$T/$n.ast"
+    "$B/rux" "$n.rux" < "$src" > "$T/$n.rul" && "$B/asm" < "$T/$n.rul" > "$T/$n.rl" && echo "blessed $n"
+    continue
+  fi
   if [ -f "$T/$n.ast" ]; then
     "$B/rux" "$n.rux" --ast < "$src" > "$W/ast" 2> "$W/err"
     cmp -s "$W/ast" "$T/$n.ast" || { bad "$n" "ast differs"; ok=0; }
@@ -50,6 +60,13 @@ for n in $names; do
   if ! "$B/asm" < "$W/out.rul" > "$W/got.rl" 2> "$W/err"; then bad "$n" "asm rejects the output: $(head -n 1 "$W/err")"; continue; fi
   if ! "$B/vfy" < "$W/got.rl" > /dev/null 2> "$W/err"; then bad "$n" "vfy rejects the output: $(head -n 1 "$W/err")"; ok=0; fi
   if [ -f "$W/want.rl" ]; then cmp -s "$W/got.rl" "$W/want.rl" || { bad "$n" ".rl bytes differ"; ok=0; }; fi
+  if [ -f "$T/$n.out" ]; then
+    "$B/x64" < "$W/got.rl" > "$W/exe" 2> "$W/err" && chmod +x "$W/exe" || { bad "$n" "x64 failed"; continue; }
+    in=/dev/null; [ -f "$T/$n.in" ] && in=$T/$n.in
+    "$W/exe" < "$in" > "$W/stdout" 2> /dev/null; code=$?
+    cmp -s "$W/stdout" "$T/$n.out" || { bad "$n" "program output differs"; ok=0; }
+    if [ -f "$T/$n.code" ]; then [ "$code" = "$(cat "$T/$n.code")" ] || { bad "$n" "exit code $code"; ok=0; }; fi
+  fi
   [ $ok = 1 ] && pass=$((pass+1))
 done
 echo "rux tests: pass=$pass fail=$fail"

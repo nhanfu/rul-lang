@@ -8,3 +8,5 @@ Update per task: status, commit, gate result, blockers. Run everything with `sh 
 | T1 | done | see git log | `selfhost/tools/rux/inventory.sh` reproduces `rux-inventory.md` | 1129 files, 285k lines |
 | T2 | done | see git log | `tests/rux/lines.ast` golden | lexer, parser, `--ast` |
 | T3 | done | see git log | `lines.rux` gives the same `.rl` bytes as `lines.rul` | lowering for the C0 subset |
+| T4 | done | see git log | `check_rux.sh`: 10 tests (lines + 9 feature tests with expected `.rul`, `.rl` and program output) | `--bless` writes goldens; review the diff |
+| T5 | done | see git log | `bootstrap.sh`: rux is the fifth stage tool (asm vfy x64 hdr rux), stage 2 == stage 3; `rulc x.rux out` works | |

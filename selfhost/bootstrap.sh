@@ -9,7 +9,7 @@
 # byte the same (stage 1 can differ when the sources generate different code than the
 # seeds; selfhost/seed can then be refreshed from selfhost/build). The tools land in
 # selfhost/build. `selfhost/build/rulc prog.rul out` then compiles a program:
-# asm | vfy | x64. selfhost/build/rul is the `rul` command itself (selfhost/cli.rul).
+# asm | vfy | x64 (the fourth tool, rux, is the Rux compiler: rux < x.rux > x.rul). selfhost/build/rul is the `rul` command itself (selfhost/cli.rul).
 # Usage: selfhost/bootstrap.sh [seed_dir]
 set -eu
 S=$(cd "$(dirname "$0")" && pwd)
@@ -28,26 +28,32 @@ step() { # asm vfy x64 name stage -> $O/name.<stage>; vfy may be "-" (no verifie
   "$3" < "$O/$4.rl" > "$O/$4.$5"
   chmod +x "$O/$4.$5"
 }
-for t in asm vfy x64 hdr; do step "$SEED/asm" - "$SEED/x64" $t s1; done
-for t in asm vfy x64 hdr; do step "$O/asm.s1" "$O/vfy.s1" "$O/x64.s1" $t s2; done
-for t in asm vfy x64 hdr; do step "$O/asm.s2" "$O/vfy.s2" "$O/x64.s2" $t s3; done
-for t in asm vfy x64 hdr; do
+for t in asm vfy x64 hdr rux; do step "$SEED/asm" - "$SEED/x64" $t s1; done
+for t in asm vfy x64 hdr rux; do step "$O/asm.s1" "$O/vfy.s1" "$O/x64.s1" $t s2; done
+for t in asm vfy x64 hdr rux; do step "$O/asm.s2" "$O/vfy.s2" "$O/x64.s2" $t s3; done
+for t in asm vfy x64 hdr rux; do
   cmp -s "$O/$t.s2" "$O/$t.s3" || { echo "bootstrap: $t stage 2 and stage 3 differ"; exit 1; }
 done
-for t in asm vfy x64 hdr; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
+for t in asm vfy x64 hdr rux; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
 cat > "$O/rulc" <<'SH'
 #!/bin/sh
-# rulc [--shared] prog.rul out: compile a Rul program to an x86_64 Linux executable
+# rulc [--shared] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
 # (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
 set -e
 D=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp)
 V=$(mktemp)
-trap 'rm -f "$T" "$V"' EXIT
+X=$(mktemp)
+trap 'rm -f "$T" "$V" "$X"' EXIT
 SH=
 if [ "$1" = --shared ]; then SH=--shared; shift; fi
-"$D/asm" < "$1" > "$T"
+case $1 in
+  *.rux)
+    "$D/rux" "$1" < "$1" > "$X"
+    "$D/asm" < "$X" > "$T" ;;
+  *) "$D/asm" < "$1" > "$T" ;;
+esac
 "$D/vfy" $SH < "$T" > "$V"
 "$D/x64" $SH < "$V" > "$2"
 chmod +x "$2"
