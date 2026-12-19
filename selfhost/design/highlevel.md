@@ -203,3 +203,62 @@ superseded by `highlevel-coverage.md` (phases C0 to C10).
 4. Resolved in `highlevel-coverage.md`: `>>` unsigned, `>>s` signed, `<u` unsigned compare.
 5. Should `region` slot numbers stay explicit (`slot 2`), or be assigned by order like export ids?
    Explicit is safer for parity; order-assigned reads better.
+
+
+---
+
+# The implemented language (final state of the Rux work)
+
+Everything above is the original design. This section is what `selfhost/rux.rux` implements. Decisions with their reasons are numbered 1-37 in `rux-open-questions.md`; the build and check procedure is in `rux-guide.md`; one row per opcode, directive and proof rule is in `rux-coverage.md`.
+
+## Where the design changed
+
+- The compiler is Rux itself (`selfhost/rux.rux`, seed `selfhost/seed-rux/rux`), not a Rul file; `bootstrap.sh` builds `rux` in three stages (stage 2 == stage 3).
+- Sources of `cli`, `vfy`, `asm`, `x64`, `aarch64`, `tier0` and `tools/graph` are Rux (cut over with identical `.rl` bytes, decisions 37 and the Stage P table in `rux-progress.md`).
+- `struct` is `record` (layout is the assembler's) and `enum` makes constants `Enum_member`; `>>` is `ShrU`, `>>s` is `ShrS`, `<u` is `CmpLtU`; `&&`/`||` do not short-circuit.
+- Safety stays in `vfy`: `rux --check` only rejects what vfy would (0 false positives on the 631 vfy-accepted corpus programs).
+- Floats: `f64` values and the builtins `sqrt floor ceil abs ln exp min max fma`; the x64 backend runs them only in columnar programs, so plain functions need `--target=any`.
+
+## Grammar (summary)
+
+```
+file     = item*
+item     = module NAME | cap (NAME ("|" NAME)* | auto | NUM) | default attr* | const NAME = expr
+         | record NAME { f: ty, .. } | enum NAME { a, b, .. } | data NAME { K = "text" | hex "..", .. }
+         | region NAME: ty slot N (len L | min A max B) [input|output] | export region .. | import region ..
+         | arena NAME: len N [mut] [align A] [ver V]
+         | chan NAME: slot N cap C kind (i64 | region T max N)
+         | extern "lib" fn NAME(ro|mut|i64, ..) -> ty [worker_safe]
+         | fntable NAME = [f, g, ..]
+         | [export|import] [worker|kernel|pipeline|entry] fn NAME(p: ty, ..) -> ty [effects(..)] attr* block
+         | asm { raw .rul lines }
+attr     = @id(N) | @hdr | @label | @c_export("sym"[, "params"[, "ret"]]) | @fg(N) | @pol(p)
+stmt     = let | var | assignment | if/else | while c @bound(N) | loop | for | switch | break/continue [if c]
+         | return | lease NAME = r[a..b] { } | call-statement
+expr     = precedence table above; calls f(x); r[i]; conversions i64() u8() f64(); call table[i](args)
+raw      = op_Name(args) | un_Name(..) | st_Name(..) | nd_Name("lane", "k=v", ..) @fg(n) @pol(p) @tok(..) @proof(k)
+```
+
+## Lowering table (fixed, left to right, depth first, no optimizer)
+
+| Rux | `.rul` |
+|---|---|
+| `let x = e` / `var x = e` / `x = e` | `$x = ..` / `local %x`, `%x = ..` |
+| `a + b`, `-`, `*`, `/`, `%`, `&`, `\|`, `^`, `<<`, `>>`, `>>s` | `Add Sub Mul Div Rem BitAnd BitOr BitXor Shl ShrU ShrS` |
+| `a < b`, `a > b`, `==`, `<u` | `CmpLt`, `CmpLt` swapped, `CmpEq`, `CmpLtU` |
+| `<=`, `>=`, `!=`, `!` | `MaskNot` of the opposite, `MaskNot` |
+| `&&`, `\|\|` | `MaskAnd`, `MaskOr` |
+| `if` / `else` | `If` .. `Else` .. `End` |
+| `while c @bound(N)` / `loop` | `Block Loop .. Br 0 End End` (+ `proof .. rule=loop_bound`) |
+| `switch` | `Block`s around `BrTable` with `br_table` (dense cases, any order, gaps go to `else`) |
+| `r[i]`, `r[i] = v`, `len`, `new`, `grow`, `free`, `move`, `drop`, `lease` | `RegionLoad/Store/Len/New/Grow/Free/Move/Drop`, `RegionLease`/`RegionEndLease` |
+| `f(x)`, `call t[i](x)` | `Call` (+`CallArg`), `CallIndirect` with `call_table` |
+| `extern` call with `ro/mut` | `FfiBuf`, `FfiCall` |
+| `sys_*` | `SysArgc .. SysExit`, network syscalls (`cap NET`) |
+| `send recv try_* recv_val close bind_eventfd`, `spawn join task_self cpu_count` | `Chan*`, `Task*`, `SysCpuCount` |
+| `col`, `store_col`, `sum`, `max_of`, `min_of`, `select`, `compact`, `slice`, `gather`, `assert_finite`, `ring_enqueue` | pipeline: `ArenaInput`, `ArenaMutate`, `Reduce*`, `SelectZero`, `FilterCompact`, `ArenaSlice`, `Gather`, `AssertContract`, `RingEnqueue`; kernel: `RegionColumn`, `RegionColumnStore` |
+| `len(data)`, `data[i]` | `ConstDataLen`, `ConstDataLoad` |
+
+## Diagnostics
+
+All messages are listed in `rux-diagnostics.md`.

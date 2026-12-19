@@ -1,6 +1,9 @@
 # Rux: plan to cover every Rul feature
 
-Status: plan, builds on `highlevel.md` (P0 spec). Nothing here is implemented.
+> **Status note (end of the Rux work).** Superseded: the phase plan and task cards below (T0-T18, P1-P4, C1-C6, "ZoneMap / multi-column: inventory in C6 first; not in the ISA card") describe the work before it was done. All of them are implemented except: `proof` forms with explicit node indices (`block_sig`, `region_index_in_bounds`, `const_data_in_bounds`, `func_proof_base`), mask-region kernels and `@bound` on an index expression, which stay in `asm { }`. The ZoneMap inventory is decision 30 and needs no syntax. The current state is `rux-progress.md`, the language is the last section of `highlevel.md`, and the opcode/directive/proof table is `rux-coverage.md`.
+
+
+Status: historical plan (see the note above); builds on `highlevel.md`.
 Source of truth for features: `docs/rul_isa_card_v1.md` (105 opcodes `0x01..=0x92`, 14 proof rules,
 directives), `docs/rul_v1_1_v1_2_rfc.md` (RLFX, FuncProofBase, record), `stdlib/*.rul`.
 

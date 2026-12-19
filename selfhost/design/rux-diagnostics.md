@@ -1,0 +1,166 @@
+# Rux diagnostics
+
+Messages of the compiler (`rux`), extracted from the constant data of `rux.rux`; each is printed as `name:line:col: message` (sometimes followed by the offending token in backticks) with exit code 1. Regenerate with the command in design/rux-guide.md.
+
+- `&&` and `||` need bool operands
+- `!` needs a bool operand
+- `-` needs an i64 or f64 operand
+- a bool converts only to i64
+- a channel carries i64 or `region T max N`
+- a condition must be a bool
+- a constant expression allows only `+`, `-` and `*`
+- a fntable needs functions with one signature:
+- a function takes at most 4 parameters
+- a function with a result must end with `return`
+- a label must be followed by `while` or `loop`
+- a local slot is below 64:
+- a loop needs `@bound(N)` or `cap DIVERGE`
+- a mut buffer must not overlap a leased or ro region:
+- an argument has the wrong type in a call to
+- an extern function returns i64, f64 or void
+- an extern function takes at most 6 arguments
+- an index must be i64
+- a region cannot be passed to a function
+- a region is dropped or moved when the function ends
+- a region is dropped or moved when the function returns
+- a region slot must be in 0..63
+- arithmetic needs i64 or f64 operands
+- a switch case must be a non-negative integer or an enum member; found
+- a switch needs an i64 value:
+- a switch needs at least one case:
+- a worker function may call only `worker_safe` extern functions:
+- a worker function must not touch an input/output region or one with a minimum length:
+- call while a region is dropped or moved:
+- cannot assign to a `let` binding
+- cannot assign to this expression
+- cannot leave a lease block with
+- comparison needs i64, u8 or f64 operands
+- conversion takes exactly one argument
+- drop needs a region with `min 0`:
+- duplicate `cap`
+- duplicate `module`
+- duplicate channel
+- duplicate constant
+- duplicate function
+- duplicate region
+- expected `:`
+- expected `(`
+- expected `)`
+- expected `[`
+- expected `]`
+- expected `{`
+- expected `}`
+- expected `:` after a loop label
+- expected `=`
+- expected `=>`
+- expected `cap`
+- expected `fn` after `declare`
+- expected `fn` after `import`
+- expected `fn` after `kernel`
+- expected `fn` after `pipeline`
+- expected `fn` after `worker`
+- expected `fn` after the library name
+- expected `id`
+- expected `kind`
+- expected `len`
+- expected `len` or `min`
+- expected `max`
+- expected `slot`
+- expected a capability name
+- expected a channel name in
+- expected a declaration: module, cap, const, region or fn
+- expected a declaration: module, cap, const, region or fn; found
+- expected a function id
+- expected a name
+- expected an arena name in
+- expected an expression
+- expected a number
+- expected a number or a constant name
+- expected a region, an offset and a length in
+- expected a region name in
+- expected a region name in `lease`:
+- expected a slot number
+- expected a string
+- expected a type
+- expected a worker function name in
+- expected ro, mut, nul, i64 or f64
+- expected ro(...), mut(...) or nul(...) for this argument of
+- expected the library name in quotes after `extern`
+- expected the text of an `asm` block
+- functions in a fntable take at most 4 parameters:
+- function used as a value
+- missing capability DIVERGE for
+- missing capability for
+- more than 255 proofs (regions and loop bounds) in one program
+- more than one `entry fn`
+- move between regions of different element types:
+- no enclosing loop has the label
+- not a function:
+- only an i64 variable can be copied by `let`
+- only a region can be indexed
+- program too large
+- slot=none pre=owned post=owned
+- spawn needs a `worker fn`:
+- sys_argc SysArgc - 256\x0asys_argv SysArgv vrvv 256\x0asys_read SysRead vrvv 336\x0asys_write SysWrite vrvv 352\x0asys_close SysClose v 112\x0asys_exit SysExit v 256\x0asys_clock SysClockGettime v 128\x0asys_open_at SysOpenAt vrvvvv 48\x0asys_stat SysStat vrvvvrv 16\x0asys_fstat SysStat vrv 16\x0alen RegionLen r 0\x0agrow RegionGrow rv 0\x0afree RegionFree r 0\x0a
+- the `entry fn` takes no parameters
+- the argument has the wrong type
+- the argument has the wrong type:
+- the arms of this switch leave regions in different states (dropped or moved)
+- the branches of this if leave regions in different states (dropped or moved)
+- the cases of this switch are too far apart (at most 256 values from the lowest to the highest case):
+- the declared `cap` is wider than the program needs; `cap auto` computes the minimum
+- the index of a call through a fntable must be i64:
+- the loop bound is above 1000000, the most vfy accepts:
+- the offset and the length are i64 values in
+- the operands have different types
+- the program has no `entry fn`
+- the region is already leased:
+- the returned value does not have the return type of the function
+- the target of move is still owned:
+- the type of the value differs from the region element type
+- the types of the variable and the value differ
+- the x64 backend does not support this float builtin (use --target=any to lower it anyway):
+- this expression has no value
+- this expression statement has no effect
+- this function takes f64 arguments:
+- this is not a constant expression
+- this is not inside a loop:
+- this loop changes the dropped or moved regions on each pass
+- this operator is not defined for these column operands
+- this operator needs i64 operands
+- this region slot is already used
+- this switch case appears twice; found
+- too many channels (16 at most)
+- too many constants
+- too many data groups (16 at most)
+- too many enum members
+- too many enums (16 at most)
+- too many fntables (8 at most)
+- too many functions
+- too many functions in a fntable (16 at most)
+- too many local variables in scope (64 at most)
+- too many names in one function
+- too many nested arguments
+- too many nested arguments in
+- too many regions (64 at most)
+- too many tokens
+- too many variables
+- undefined name
+- undefined variable
+- unexpected character
+- unexpected end of file, `}` missing
+- unknown arena
+- unknown attribute
+- unknown capability
+- unknown channel
+- unknown enum member
+- unknown fntable
+- unknown function
+- unknown type
+- unsigned comparison needs i64 operands
+- unterminated `asm` block
+- unterminated attribute
+- unterminated string
+- use of a region that was dropped or moved:
+- write to a leased region:
+- wrong number of arguments for
