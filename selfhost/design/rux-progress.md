@@ -129,3 +129,7 @@ link_app + link_lib (`import fn`/`export fn`) and link_reg_app + link_reg_lib (`
 ## Item 3 (floats, raw cli functions)
 
 check_rux pass=69 fail=0; check_rul2rux files=1185 ok=932 fail=0 converted_lines=100097 asm_lines=92420 (was 98790); cli.rux lines containing op_ / st_ / un_ / nd_: 3154 / 108 / 114 / 19; one raw function left in cli.rux (rl::bench_terr) besides the entry. `rux --check` over 606 vfy-accepted converted programs: 0 rejected. See decision 26.
+
+## Item 4 (network syscalls)
+
+net_epoll covers all 13 builtins (vfy-accepted, bytes blessed); constants in rux/lib/net.rxi; check_rux pass=70 fail=0. See decision 27.

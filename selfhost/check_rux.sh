@@ -8,6 +8,7 @@
 #   NAME.link  line 1: another test whose .rux is compiled and linked with this one (`rul link`, entry main); line 2: text that `rul run` must print
 #   NAME.module  the program is a link module: only `rul link` verifies it (standalone vfy rejects imports and a missing entry)
 #   NAME.args  extra rux arguments (for example --target=any)
+#   NAME.pre  name of a file in selfhost/rux/lib (without .rxi) that is prepended to the source
 #   NAME.out   stdout of the compiled program, with NAME.in as stdin when it exists (and the exit code in NAME.code when it exists)
 #   NAME.conv  path under selfhost/tests/conv (without .rul): stdout, stderr and exit code on empty stdin must equal golden/conv
 #   NAME.gold  path of a selfhost/tests/x64 program: the compiled program must reproduce its stdout, stderr and exit code in golden/x64/cases.txt
@@ -32,6 +33,7 @@ for n in $names; do
   [ -f "$src" ] || { bad "$n" "missing $src"; continue; }
   ok=1
   if [ $bless = 1 ]; then
+    if [ -f "$T/$n.pre" ]; then cat "$R/selfhost/rux/lib/$(cat "$T/$n.pre").rxi" "$src" > "$W/pre.rux"; src=$W/pre.rux; fi
     [ -f "$T/$n.ast" ] && "$B/rux" "$n.rux" --ast < "$src" > "$T/$n.ast"
     xa=; [ -f "$T/$n.args" ] && xa=$(cat "$T/$n.args"); "$B/rux" "$n.rux" $xa < "$src" > "$T/$n.rul" && "$B/asm" < "$T/$n.rul" > "$T/$n.rl" && echo "blessed $n"
     continue
@@ -63,6 +65,7 @@ for n in $names; do
     continue
   fi
   xargs=; [ -f "$T/$n.args" ] && xargs=$(cat "$T/$n.args")
+  if [ -f "$T/$n.pre" ]; then cat "$R/selfhost/rux/lib/$(cat "$T/$n.pre").rxi" "$src" > "$W/pre.rux"; src=$W/pre.rux; fi
   if ! "$B/rux" "$n.rux" $xargs < "$src" > "$W/out.rul" 2> "$W/err"; then bad "$n" "rux failed: $(head -n 1 "$W/err")"; continue; fi
   if [ -f "$T/$n.hand" ]; then
     hs=$T/$n.rul; [ -s "$T/$n.hand" ] && hs=$T/$n.hand
