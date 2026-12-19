@@ -175,3 +175,18 @@ used. Current state, from the word-bounded `op_Name(` calls (comments and `as::o
   change; a compiler change to keep the table position would be needed to restore it.
 - `as::op_s`, `as::op_e`, `as::op_is`, `as::op_kind`, `as::op_set` in asm.rux are Rux functions, not raw calls.
   The prefix reads like a raw op; renaming them is a separate change.
+
+## Leaked abstractions: what was removed and what stays
+
+- `var x` with no `=` declares a local at the next free slot and emits nothing. It was accepted only with
+  `@slot(N)` before. `@slot(N)` and `@id(N)` are now optional and are not used in the compiler sources.
+- A `var` declared with `@slot(N)` where N is below the parameter count was an alias of parameter N
+  (x64.rux `cg::trap_if`: `var cc @slot(0)` is `p0`). The compiler sources now use the parameter name.
+- `rl::sp_child` (cli.rux) is Rux code with extern FFI calls, not a raw asm block with FFI slot numbers.
+- The gate check_rux_comments.sh has two named exceptions: the `cc` comment of trap_if now names `p0`, and the
+  header line that named the removed generator `selfhost/cli/gen.py` is dropped.
+- Kept on purpose: `op_MaskAnd(u8, mask)` in x64.rux. The plain `if mask {` form makes the x64 compiler emit
+  code that hangs the stage 2 build (rux.s2 on asm.rux), so the u8 mask stays until the backend handles it.
+- Kept: `vfy` error text (`node #N`, `proof_idx`, `arena_len`, `len_key`, capability bits). It is the verifier's
+  contract and its goldens are frozen. `rulc` already maps `node #N` to the Rux line and region names for `.rux` input.
+- Out of the bootstrap chain and not changed: `selfhost/tier0/tier0.rux` still uses `op_` calls and `@id`/`@slot`.
