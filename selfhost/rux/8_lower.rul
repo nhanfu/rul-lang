@@ -255,6 +255,7 @@ If $bad
   _ = Call rx::cfail($bt, @"only a region can be indexed")
   Return 0
 End
+_ = Call rx::chk_live($bt, %r)
 %et = Reg %r R_TYPE
 $ix = Ast $lhs A_B
 _ = Call rx::lower_val($ix)
@@ -327,6 +328,9 @@ End 0
 
 Func rx::lower_if  # (1)
 local %c = 1
+local %pre = 2
+local %m1 = 3
+local %u1 = 4
 $cond = Ast %0 A_A
 _ = Call rx::lower_cond($cond)
 $k = Gget G_RK
@@ -337,8 +341,14 @@ _ = Call rx::putnl()
 $d = Gget G_DEPTH
 $d1 = Add $d 1
 Gset G_DEPTH $d1
+%pre = Gget G_MOVED
+Gset G_UNREACH 0
 $body = Ast %0 A_B
 _ = Call rx::lower_block($body)
+%m1 = Gget G_MOVED
+%u1 = Gget G_UNREACH
+Gset G_MOVED %pre
+Gset G_UNREACH 0
 %c = Ast %0 A_C
 $has = CmpLt 0 %c
 If $has
@@ -346,6 +356,27 @@ If $has
   _ = Call rx::putnl()
   _ = Call rx::lower_block(%c)
 End
+$m2 = Gget G_MOVED
+$u2 = Gget G_UNREACH
+$d1b = CmpEq %u1 1
+$d2b = CmpEq $u2 1
+$bothm = MaskAnd $d1b $d2b
+$both = Cast $bothm
+$n1 = CmpEq %u1 0
+$n2 = CmpEq $u2 0
+$live = MaskAnd $n1 $n2
+$diff = CmpEq %m1 $m2
+$nd = MaskNot $diff
+$mis = MaskAnd $live $nd
+If $mis
+  $tk = Ast %0 A_TOK
+  _ = Call rx::cfail($tk, @"the branches of this if leave regions in different states (dropped or moved)")
+End
+Gset G_MOVED $m2
+If $d2b
+  Gset G_MOVED %m1
+End
+Gset G_UNREACH $both
 Gset G_DEPTH $d
 _ = Call rx::puts(@"End")
 _ = Call rx::putnl()
@@ -419,7 +450,24 @@ $d2 = Sub $d 2
 Gset G_DEPTH $d2
 End 0
 
+# loop_join(tok, entry mask): the back edge must leave the regions as they were at the loop entry
+Func rx::loop_join  # (2)
+$m = Gget G_MOVED
+$u = Gget G_UNREACH
+$same = CmpEq $m %1
+$nsame = MaskNot $same
+$live = CmpEq $u 0
+$bad = MaskAnd $nsame $live
+If $bad
+  _ = Call rx::cfail(%0, @"this loop changes the dropped or moved regions on each pass")
+End
+Gset G_MOVED %1
+Gset G_UNREACH 0
+End 0
+
 Func rx::lower_while  # (1)
+local %em = 1
+%em = Gget G_MOVED
 $cond = Ast %0 A_A
 $bd = Ast %0 A_C
 $tok = Ast %0 A_TOK
@@ -440,15 +488,19 @@ _ = Call rx::putnl()
 $body = Ast %0 A_B
 _ = Call rx::lower_block($body)
 _ = Call rx::lower_loop_tail()
+_ = Call rx::loop_join($tok, %em)
 End 0
 
 Func rx::lower_loop  # (1)
+local %em = 1
+%em = Gget G_MOVED
 $bd = Ast %0 A_C
 $tok = Ast %0 A_TOK
 _ = Call rx::lower_loop_head($bd, $tok)
 $body = Ast %0 A_B
 _ = Call rx::lower_block($body)
 _ = Call rx::lower_loop_tail()
+_ = Call rx::loop_join($tok, %em)
 End 0
 
 # lower_jump(tok, to_loop): `break` (0) or `continue` (1)
@@ -468,10 +520,18 @@ $n = Sub $n0 1
 _ = Call rx::puts(@"Br ")
 _ = Call rx::putn($n)
 _ = Call rx::putnl()
+Gset G_UNREACH 1
 End 0
 
 Func rx::lower_ret  # (1)
 local %end = 1
+$mvd = Gget G_MOVED
+$mv = CmpLt 0 $mvd
+If $mv
+  $rtk = Ast %0 A_TOK
+  _ = Call rx::cfail($rtk, @"a region is dropped or moved when the function returns")
+End
+Gset G_UNREACH 1
 %end = Gget G_RETEND
 Gset G_RETEND 0
 $x = Ast %0 A_A
@@ -607,6 +667,8 @@ End 0
 # lower_fnbody(first): the statements of a function body; the last `return` becomes the final End
 Func rx::lower_fnbody  # (1)
 local %s = 1
+Gset G_MOVED 0
+Gset G_UNREACH 0
 %s = Add %0 0
 Block
 Loop
@@ -624,5 +686,14 @@ _ = Call rx::lower_stmt(%s)
 %s = Add $nx 0
 Br 0
 End
+End
+$fm = Gget G_MOVED
+$fu = Gget G_UNREACH
+$fmv = CmpLt 0 $fm
+$flive = CmpEq $fu 0
+$fbad = MaskAnd $fmv $flive
+If $fbad
+  $ftk = Ast %0 A_TOK
+  _ = Call rx::cfail($ftk, @"a region is dropped or moved when the function ends")
 End
 End 0

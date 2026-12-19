@@ -72,3 +72,10 @@ declarations; Rux checks range and uniqueness. `func_region_effect` lists the de
 4. Checks are suppressed by `--no-check`, which lets the must-fail tests show that `vfy` rejects the lowered text too.
 5. Statement comments are `# name:LINE`; `name` is the first command-line argument (default `<stdin>`).
 6. Locals use stack-like slot reuse after a block ends; more than 64 live locals is an error.
+
+## T8/T9 decisions
+
+7. `asm { }` raw text: header-class lines (cap, arena, const, record, export, import, data, br_table, call_table, chan, ffi, c_export, default, proof, func_region_effect and the bodies of their `{ }` blocks) go to the header, all other lines to the body; a statement-level `asm` always goes to the body. Raw proof numbers are independent of Rux's, and raw functions cannot be mixed with Rux functions (function ids would clash).
+8. rul2rux level 0 converts only `cap`, simple `const` and the leading numbered `region_decl` proofs; everything else stays in one `asm { }` block (originals with `data`, `br_table`, `call_table` or `chan` lines stop region conversion so the order of the `.rl` image is kept).
+9. Verifier facts found by experiment for T9: `RegionDrop` needs `min_len == 0`; `RegionMove` needs the destination to have `min_len == 0` and to be dropped or moved-from; every call and every `Return`/`End` needs all slots owned (`func_region_effect pre/post=owned` on all slots); at an `If` join both branch states must be equal unless a branch diverges; a loop back edge must restore the entry state (`LoopTypestateInvariantViolation`); `RegionNew` needs a dropped slot; entry return value is written to stdout as 8 bytes by the runtime.
+10. Rux region builtins: `drop(r)`, `move(src, dst)`, `new(r, len)`; leases (`RegionLease`) are not exposed yet.
