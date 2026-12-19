@@ -4,6 +4,7 @@
 # old and new, and the converted ops; it fails when a comment line of the old text is missing from the new source.
 # Usage: selfhost/check_rux_comments.sh
 S=$(cd "$(dirname "$0")" && pwd)
+export LC_ALL=C
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 fail=0

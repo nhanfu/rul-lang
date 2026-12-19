@@ -230,7 +230,7 @@ The cut-over Rux sources were first generated without comments, with `p0..` para
 
 rul2rux corpus classes after the fix (`check_rul2rux.sh` now prints them; files / ok / skipped / converted lines / asm_lines): asm 15/8/7/486/28, conv 535/503/32/7316/4726, x64 26/26/0/491/665, col 8/8/0/93/28, rux 68/68/0/1980/1167, examples 3/3/0/1023/197, stdlib 16/16/0/21673/1208, bench 50/50/0/1361/217, other (selfhost tools, tier2, opt, ...) 395/268/127/37478/37690; total files=1116 ok=950 fail=0 skipped=166 converted_lines=71965 asm_lines=45932. The class numbers did not change with the comment work (comments are not counted as asm lines). Before item 13: asm 505, conv 10772, x64 751, col 106, rux 1159, examples 1210, stdlib 22727, bench 1450.
 
-Full check list (all green at the last commit of this section): `sh selfhost/bootstrap.sh`, `check_rux.sh`, `check_rux_coverage.sh`, `check_rul2rux.sh`, `check_asm.sh selfhost/tests/asm/*.rul`, `check_cli.sh`, `check_cli_rux.sh`, `check_vfy.sh`, `check_x64.sh`, `check_aarch64.sh`, `tier0/check_tier0.sh`, `tier0/check_tier0_f64.sh`, `tools/check_tools.sh`, `check_bench.sh`, `check_rux_comments.sh`.
+Full check list (all green at the last commit of this section): `sh selfhost/bootstrap.sh`, `check_rux.sh`, `check_rux_coverage.sh`, `check_rul2rux.sh`, `check_asm.sh selfhost/tests/asm/*.rul`, `check_cli.sh`, `check_cli_rux.sh`, `check_vfy.sh`, `check_x64.sh`, `check_aarch64.sh`, `tier0/check_tier0.sh`, `tier0/check_tier0_f64.sh`, `tools/check_tools.sh`, `check_bench.sh`, `check_rux_comments.sh`, `check_rux_check.sh`.
 
 ### Open question for the owner
 
@@ -247,3 +247,53 @@ Against (or neutral):
 - Regions in raw ops (`un_RegionGrow(1, 1)`, `st_RegionStore("u8x1", 1, ...)`) still use slot numbers; at least one parameter of 328 of 1853 functions (18 percent) is still `p<N>` (no signature comment, or a name clash with a node name).
 - The build now needs a second trusted binary (`seed-rux/rux`, 500 KB) next to `seed/asm` and `seed/x64`, and every stage builds `rux` first.
 - Reverting is mechanical but loses the generator-free build: the Rul text and its generators are in git history at `cf5a727` (`05356dc` for rux), and `port.sh` shows the reverse direction only for the one-time conversion.
+
+## Round 3: coverage closed, stdlib, final run
+
+### New forms (decision 40)
+
+`r[i] @bound(N)`, `group[i] @bound(N)`, `if c @sig(i64|f64) { a } else { b }`, mask columns in a `kernel fn` (`col`, `col4`, `col1`, `store_col` on a `bool` region). Each has a test whose expected bytes come from a hand-written `.hand` source (index_bound, data_bound, value_if, kernel_mask, kernel_mask8) and a must-fail twin that vfy rejects (verr_index_wide, verr_index_unbounded, verr_index_over_min, verr_data_wide, err_ifv_type with `--no-check`, verr_kernel_mask1; also verr_slice_range and verr_gather_range for the existing slice and gather forms). `check_rux_coverage.sh` now rejects a row whose test uses `asm { }`, `nd_`, `op_`, `st_` or `un_`, or whose test is a corpus program, unless the row is in the table "Documented without a Rux form" of `rux-coverage.md`: rows=137 documented_no_form=1 (func_proof_base, written by the linker).
+
+### stdlib (item 18): not cut over, and why
+
+The sixteen `stdlib/*.rul` files are not only selfhost sources. The Rust side embeds and serves their text (`stdlib_module_source` in `src/mcp.rs`, the `rul://stdlib/<name>` resources whose output is compared byte for byte in `selfhost/tests/wp-mcp`, and `src/compact_rul_tests.rs` assembles `stdlib/<name>.rul` by path), so deleting the `.rul` would break the Rust crate and change what the MCP server returns; keeping a generated `.rul` next to a `.rux` would be two sources. Their converted form is also the node level `nd_` transliteration (21673 converted lines, 1208 left in `asm { }`), which is not easier to review than the Rul text. The stdlib programs still round trip under `check_rul2rux.sh` (16 of 16). Cutting them over needs the Rust side to read `.rux` (or a build step that writes the `.rul`), which is outside the selfhost.
+
+### One full run (this host, Linux x86_64)
+
+bootstrap ok (asm 386913, vfy 502901, x64 305263 bytes, stage 2 == stage 3, `selfhost/seed` unchanged); check_rux pass=115 fail=0; check_rux_coverage rows=137 documented_no_form=1 fail=0; check_rux_comments ok; check_rux_check accepted_by_vfy=627 rejected_by_rux=0 (false positives of `rux --check`: 0; the corpus shrank from 631 because the Rul text of the ported tools is gone); check_asm same=15; check_cli and check_cli_rux 130/0; check_vfy corpus 220/0/0 (97 source-only) and mutants 693/0/0; check_x64 fixpoint ok and 291/0; check_tier0 30/0; check_tier0_f64 20/0; check_tools unchanged; check_bench 94/0; check_rul2rux files=1121 ok=955 fail=0 skipped=166 converted_lines=71990 asm_lines=45994.
+
+PENDING-CI (cannot run here): check_aarch64 execution (28 programs, host is not AArch64), check_macos execution (12 programs), check_windows execution (12 programs), check_win_argc behaviour (want exit 40, 42, 43), check_windows_regions execution. Their structure checks pass: check_aarch64 structure ok, check_macos structure ok, check_windows structure ok, check_win_argc structure ok, check_windows_regions 2 ok, 0 failing.
+
+### Plan phases
+
+| Phase | Status | Note |
+|---|---|---|
+| C0 scalar core, `lines.rux` | done | T2 to T7 |
+| C1 rul2rux level 0, coverage report | done | `check_rul2rux.sh`, `check_rux_coverage.sh` |
+| C2 constants, records, data, enum, regions | done | |
+| C3 switch, fntable, labels, `@bound`, `@sig`, derived FuncSig and LoopBound | done | `@sig` is the value `if` (round 3) |
+| C4 syscalls, `cap auto` | done | |
+| C5 leases, move, drop, FFI, `c_export` | done | |
+| C6 channels, tasks, `worker fn` | done | |
+| C7 modules, `.rxi`, link tests | done | the port of `stdlib/*.rul` is not done (see above) |
+| C8 columnar pipelines, kernels | done | forms and tests; `bench/` and `examples/` programs convert only as `nd_` node programs |
+| C9 rul2rux level 1, port of the selfhost sources | partly | eight tools cut over; the `asm { }` count did not reach zero (9324 raw lines, see below); tier2, opt, hdr, mcp, issue, wasm, inspect, trace, autotune, decompile, link, rl_reader, rul2rux and stdlib stay Rul |
+| C10 rux in Rux, seed | done | `rux.rux`, `seed-rux/rux`, stage 2 == stage 3 for rux, asm, vfy, x64, hdr |
+| T0 verifier questions | done | |
+| T1 opcode inventory | done | `rux-inventory.md` |
+| T2 to T6 parser, lowering, check script, bootstrap, source map | done | |
+| T7, T9 `rux check` parts 1 and 2 | done | 0 false positives (627 programs) |
+| T8 rul2rux level 0 | done | |
+| T10 to T14 C2 to C6 | done | |
+| T15 modules and `.rxi` | done | link tests in `tests/rux` |
+| T16 ZoneMap note and columnar forms | done | decision 30 |
+| T17 port and `asm { }` reaches zero | partly | the gate "asm count reaches zero" is not met |
+| T18 rux in Rux | done | |
+
+### What is still raw Rul, and why
+
+- In the eight cut-over sources 9324 lines are inside `asm { }` (vfy 1188, asm 1339, x64 2562, cli 1610, aarch64 535, tier0 722, graph 163, rux 1205). Of these 1449 are header lines kept with the original explicit numbering (`export func` with its id, `proof auto`, `func_region_effect`, `declare`: x64 661, aarch64 371, tier0 341, graph 74, others under 25); the rest are function bodies that rul2rux does not fold (`rul2rux --why` prints the first line that stopped each: a `local` declared after the first statement, an assignment whose operand is a constant name, tables written as `$x = Func` bodies).
+- Tools not ported: tier2 (its check edits a line of the Rul text), opt, hdr, mcp, issue, tools/inspect, trace, autotune, decompile, link, tier0x (Python or shell generators build the Rul text), wasm, `rl_reader` (assembled by a Rust test), rul2rux (built from parts by `tools/rul2rux/gen.py`).
+- stdlib: see above.
+- Node programs in `bench/`, `examples/` and `stdlib/` convert as `nd_` calls.
+- `func_proof_base`: the linker writes it.

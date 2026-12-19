@@ -69,7 +69,7 @@ Full check:
 sh selfhost/bootstrap.sh && sh selfhost/check_rux.sh && sh selfhost/check_rux_coverage.sh && sh selfhost/check_rul2rux.sh \
  && sh selfhost/check_asm.sh selfhost/tests/asm/*.rul && sh selfhost/check_cli.sh && sh selfhost/check_cli_rux.sh \
  && sh selfhost/check_vfy.sh && sh selfhost/check_x64.sh && sh selfhost/check_aarch64.sh && sh selfhost/tier0/check_tier0.sh \
- && sh selfhost/tier0/check_tier0_f64.sh && sh selfhost/tools/check_tools.sh && sh selfhost/check_bench.sh && sh selfhost/check_rux_comments.sh
+ && sh selfhost/tier0/check_tier0_f64.sh && sh selfhost/tools/check_tools.sh && sh selfhost/check_bench.sh && sh selfhost/check_rux_comments.sh && sh selfhost/check_rux_check.sh
 ```
 
 `check_rux.sh --bless NAME` rewrites the `.rul` and `.rl` goldens of a test; the markers of a test are `.ast .rul .rl .hand .err .nocheck .verr .out .in .code .skip .gold .conv .module .link .args .pre .runargs` (see the head of the script). Test programs are in `selfhost/tests/rux`.
