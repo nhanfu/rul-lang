@@ -78,7 +78,18 @@ if ! "$D/vfy" $SH < "$T" > "$V" 2> "$E"; then
         [ -n "$c" ] && { printf '%s: ' "$c" >&2; }
       fi ;;
   esac
-  cat "$E" >&2
+  case $1 in
+    *.rux)
+      # the node number and the region slot are internal: report the Rux region name instead
+      sed -E 's/verify error at node #[0-9]+: /verify error: /' "$E" > "$E.m"
+      for s in $(sed -n 's/.*slot: \([0-9][0-9]*\).*/\1/p' "$E.m" | sort -u); do
+        r=$(sed -n "s/^region \([A-Za-z_][A-Za-z0-9_]*\): [a-z0-9]* slot $s\\b.*/\1/p" "$1" | head -n 1)
+        [ -n "$r" ] && sed -i "s/slot: $s\\b/region $r/g" "$E.m"
+      done
+      cat "$E.m" >&2
+      rm -f "$E.m" ;;
+    *) cat "$E" >&2 ;;
+  esac
   exit 1
 fi
 "$D/x64" $SH < "$V" > "$2"
