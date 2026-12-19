@@ -179,3 +179,7 @@ rul2rux corpus classes (files / round trip ok / skipped by asm / converted lines
 ## Item 12 (final check at the end of item 11)
 
 bootstrap ok (asm 386913, vfy 502901, x64 305263 bytes, stage 2 == stage 3); check_rux pass=101 fail=0; check_rux_coverage rows=137 fail=0; check_rul2rux files=1215 ok=959 fail=0 skipped=256 converted_lines=103053 asm_lines=93300; check_asm same=15 diff=0; check_cli 130/0; check_cli_rux 130/0. `rux` (with check) over the 630 vfy-accepted corpus programs converted by rul2rux: 0 rejected (false positives: 0).
+
+## Item 13 (node attribute forms, node programs)
+
+`nd_Op(...) @fg @pol @tok @proof`, rul2rux node-program mode (decision 35). check_rul2rux: files=1217 ok=960 fail=0 skipped=257 converted_lines=136756 asm_lines=61207 (93300 before). asm_lines per class, before to after: stdlib 22727 to 1208, conv 10772 to 4726, rux 1159 to 1167 (the new test), examples 1210 to 197, bench 1450 to 217 (663 mid-way), x64 751 to 665, asm 505 to 28, col 106 to 28. `rux` with check over 631 vfy-accepted converted programs: 0 rejected.
