@@ -318,3 +318,68 @@ Status by goal:
 Converter blocker (decision 45): the uncommitted `rul2rux` changes are saved as `selfhost/design/rul2rux-converter-wip.patch` (applies to HEAD with `git apply`). The next step is the export flag (slot 15 of the header row) plus a fix for the label header that does not put raw text inside the body; each step must keep `check_rul2rux.sh` at 955/0.
 
 Full check run at the commit before this section (bootstrap stage 2 == stage 3, sha of cut-over binaries as in decision 41): bootstrap ok (asm 386913, vfy 502901, x64 305263 bytes); check_rux 115/0; check_rux_coverage rows=137 documented_no_form=1 fail=0; check_rux_comments ok; check_rux_check accepted_by_vfy=627 rejected_by_rux=0; check_rul2rux 955/0 (skipped 166, converted_lines 71990, asm_lines 45995); check_asm same=15; check_cli and check_cli_rux 130/0; check_vfy 220/0 (mutants 693/0); check_x64 fixpoint ok and 291/0; check_bench 94/0; check_rux_asm 6090 of 6090.
+
+## Readability: `op_` calls as operators (decision 48)
+
+`selfhost/tools/rul2rux/opfix.py` rewrites the calls that lower to one node with the same operand order: `op_Add(a, b)` is `a + b`, through `op_Sub - op_Mul * op_Div / op_Rem % op_BitAnd & op_BitOr | op_BitXor ^ op_Shl << op_ShrU >> op_ShrS >>s op_CmpLt < op_CmpLtU <u op_CmpEq == op_MaskAnd && op_MaskOr ||`, `op_MaskNot(a)` is `!a`, and `op_Cast(x)` / `op_Cast("i64x1", x)` is `i64(x)` (u8x1 and f64x1 likewise). Nested operands that are operator expressions are parenthesized. Comments, string literals and `asm { }` blocks are not touched. `op_CmpGt`, `!=`, `<=` and `>=` are not mapped (`a > b` lowers with swapped operands; the others are two nodes).
+
+Proof: each mapping is a pair in `tests/rux/opfix` (the `op_` form and the operator form), checked by `check_rux.sh`: the pass output must be the operator text and both forms must give the same asm bytes (`opx_cmpgt` checks that they differ). Each converted file was gated by `sha256(asm(rux(old))) == sha256(asm(rux(new)))`, one commit per file. The asm bytes of every file are the same as at b11fdba:
+
+| file | sha256 of asm (first 16 hex, before = after) | `op_` calls before | after | what is left |
+|---|---|---|---|---|
+| vfy.rux | 63c20f17d0f01077 | 3404 | 20 | unmapped names (`op_ConstDataLoad`, `op_RegionLen`, `op_ConstI64`, `op_Sys*`) |
+| x64.rux | f4607270dfcff9b2 | 1301 | 18 | one `op_MaskAnd(u8, ...)` (line 1306, decision 48) and unmapped names |
+| asm.rux | ecb4a8ee6690d84d | 2100 | 66 | unmapped names |
+| cli.rux | acc52341680348f6 | 3958 | 61 | unmapped names |
+| aarch64.rux | 2eb8634b09f0e9a4 | 721 | 18 | unmapped names |
+| tier0/tier0.rux | ddcca56a286e83e6 | 1600 | 49 | unmapped names |
+| tools/graph/graph.rux | 769ea164bd1d9622 | 0 | 0 | (no calls; the four `op_` tokens are local names) |
+| rux.rux | cc0e8ecf3cc13fdf | 3954 | 39 | unmapped names, one `op_CmpGt` |
+
+The counts are all `op_Name(` tokens in the file, comments included. Bootstrap is unchanged (stage 2 == stage 3, asm 386913, vfy 502901, x64 305263 bytes); the seeds (`seed/`, `seed-rux/`) are not touched.
+
+Readability sample, `vf::dec` of `selfhost/vfy.rux`, before (b11fdba):
+
+```
+fn vf::dec(v: i64) -> i64 @id(3) {
+  var q @slot(1)
+  q = 0
+  var r @slot(2)
+  r = 0
+  if op_CmpLt(v, 0) {
+    q = op_Div(op_ShrU(v, 1), 5)
+    r = op_Sub(v, op_Mul(q, 10))
+  } else {
+    q = op_Div(v, 10)
+    r = op_Sub(v, op_Mul(q, 10))
+  }
+  if op_CmpLt(0, q) {
+    vf::dec(q)
+  }
+  vf::putc(op_Add(r, 48))
+  return 0
+}
+```
+
+and after (HEAD):
+
+```
+fn vf::dec(v: i64) -> i64 @id(3) {
+  var q @slot(1)
+  q = 0
+  var r @slot(2)
+  r = 0
+  if v < 0 {
+    q = (v >> 1) / 5
+    r = v - (q * 10)
+  } else {
+    q = v / 10
+    r = v - (q * 10)
+  }
+  if 0 < q {
+    vf::dec(q)
+  }
+  vf::putc(r + 48)
+  return 0
+}
+```
