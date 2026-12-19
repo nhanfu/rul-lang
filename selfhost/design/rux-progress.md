@@ -125,3 +125,7 @@ Housekeeping: `git status` showed no deleted tracked files (the earlier accident
 ## Item 2 (modules)
 
 link_app + link_lib (`import fn`/`export fn`) and link_reg_app + link_reg_lib (`import region`/`export region`) link with `rul link` and print Output_i64=6 and 8; default_attrs parses `default @fg @pol`. `rul2rux --rxi` makes interface text. Open: stdlib `.rxi` (node DSL, item 11), dotted link names, `export chan` (item 6). See decision 25.
+
+## Item 3 (floats, raw cli functions)
+
+check_rux pass=69 fail=0; check_rul2rux files=1185 ok=932 fail=0 converted_lines=100097 asm_lines=92420 (was 98790); cli.rux lines containing op_ / st_ / un_ / nd_: 3154 / 108 / 114 / 19; one raw function left in cli.rux (rl::bench_terr) besides the entry. `rux --check` over 606 vfy-accepted converted programs: 0 rejected. See decision 26.
