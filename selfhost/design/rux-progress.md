@@ -141,3 +141,7 @@ New tests: c_export, c_export_exit (.conv), ffi_six, ffi_worker_safe, err_lease_
 ## Item 6 (channels, tasks, workers)
 
 New tests: chan_basic, chan_region, chan_try (.conv v08_chan_tests_018), err_worker_input, err_worker_ffi, err_spawn_plain. check_rux pass=82. See decision 29.
+
+## Item 7 (ZoneMap inventory, kernel fn)
+
+Docs: decision 30 (inventory), 31 (kernel design). Code: arena declarations, default fg/pol, kernel fn with column operators, reductions, select, assert_finite, float builtins on columns. Tests kernel_select, kernel_fma_sqrt, kernel_mul2 run on x64 and match the oracle goldens. check_rux pass=85 fail=0.

@@ -9,6 +9,7 @@
 #   NAME.module  the program is a link module: only `rul link` verifies it (standalone vfy rejects imports and a missing entry)
 #   NAME.args  extra rux arguments (for example --target=any)
 #   NAME.pre  name of a file in selfhost/rux/lib (without .rxi) that is prepended to the source
+#   NAME.runargs  line 1: directory under selfhost/tests to run in, line 2: arguments of the compiled program
 #   NAME.out   stdout of the compiled program, with NAME.in as stdin when it exists (and the exit code in NAME.code when it exists)
 #   NAME.conv  path under selfhost/tests/conv (without .rul): stdout, stderr and exit code on empty stdin must equal golden/conv
 #   NAME.gold  path of a selfhost/tests/x64 program: the compiled program must reproduce its stdout, stderr and exit code in golden/x64/cases.txt
@@ -81,7 +82,12 @@ for n in $names; do
   if [ -f "$T/$n.out" ]; then
     "$B/x64" < "$W/got.rl" > "$W/exe" 2> "$W/err" && chmod +x "$W/exe" || { bad "$n" "x64 failed"; continue; }
     in=/dev/null; [ -f "$T/$n.in" ] && in=$T/$n.in
-    "$W/exe" < "$in" > "$W/stdout" 2> /dev/null; code=$?
+    if [ -f "$T/$n.runargs" ]; then
+      rd=$(sed -n 1p "$T/$n.runargs"); ra=$(sed -n 2p "$T/$n.runargs")
+      (cd "$R/selfhost/tests/$rd" && "$W/exe" $ra < "$in" > "$W/stdout" 2> /dev/null); code=$?
+    else
+      "$W/exe" < "$in" > "$W/stdout" 2> /dev/null; code=$?
+    fi
     cmp -s "$W/stdout" "$T/$n.out" || { bad "$n" "program output differs"; ok=0; }
     if [ -f "$T/$n.code" ]; then [ "$code" = "$(cat "$T/$n.code")" ] || { bad "$n" "exit code $code"; ok=0; }; fi
   fi
