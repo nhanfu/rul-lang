@@ -166,3 +166,7 @@ Reasons a raw call stays:
 ### vfy.rux: 15 raw calls, 0 rewritten
 
 `ConstDataLoad` 9 (c), `RegionLen` 3 (c), `SysWrite` 1 (c), `SysArgv` 1 (c), `SysArgc` 1 (c).
+
+### asm.rux: 22 raw calls, 0 rewritten (plus 44 `as::op_*` names, kept as (d))
+
+`RegionLen` 17 (c), `ConstDataLoad` 3 (c), `SENT` 2 (c; a sentinel node, `op_SENT()`). The 44 `as::op_s`, `as::op_e`, `as::op_is`, `as::op_kind`, `as::op_set` tokens are (d).
