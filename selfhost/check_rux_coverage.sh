@@ -1,0 +1,66 @@
+#!/bin/sh
+# selfhost/check_rux_coverage.sh: design/rux-coverage.md must name every opcode of asm/opcodes.txt, and every row must name a test
+# that really contains the construct. A test is NAME (selfhost/tests/rux/NAME.rul) or corpus:PATH (a .rul that survives the rul2rux round trip).
+R=$(cd "$(dirname "$0")/.." && pwd)
+S=$R/selfhost
+DOC=$S/design/rux-coverage.md
+cd "$R" || exit 1
+bad=0
+fail() { echo "FAIL $1"; bad=$((bad+1)); }
+for op in $(awk '{print $1}' "$S/asm/opcodes.txt"); do
+  n=$(grep -c "^| $op |" "$DOC")
+  [ "$n" -eq 1 ] || fail "opcode $op has $n rows in rux-coverage.md"
+done
+awk -F'|' '/^\| [A-Za-z0-9]+ \| .* \| .* \|$/ && NF == 5 && !/^\| Opcode/ { gsub(/ /, "", $2); print $2 }' "$DOC" | while read -r op; do
+  grep -q "^$op " "$S/asm/opcodes.txt" || echo "FAIL row $op is not an opcode"
+done | sed 's/^/ /' | tee "${TMPDIR:-$S/build}/cov_rows.$$" > /dev/null
+[ -s "${TMPDIR:-$S/build}/cov_rows.$$" ] && { cat "${TMPDIR:-$S/build}/cov_rows.$$"; bad=$((bad+1)); }
+rm -f "${TMPDIR:-$S/build}/cov_rows.$$"
+file_of() {
+  case "$1" in
+    corpus:*) echo "${1#corpus:}" ;;
+    *) echo "selfhost/tests/rux/$1.rul" ;;
+  esac
+}
+rows=0
+section=""
+while IFS= read -r line; do
+  case "$line" in
+    "## Opcodes"*) section=op; continue ;;
+    "## Directives"*) section=dir; continue ;;
+    "## Proof rules"*) section=rule; continue ;;
+    "## Unreachable"*) section=""; continue ;;
+  esac
+  case "$line" in "| "*) ;; *) continue ;; esac
+  case "$line" in "| Opcode"*|"| Directive"*|"| Rule"*|"|---"*) continue ;; esac
+  [ -n "$section" ] || continue
+  rows=$((rows+1))
+  if [ "$section" = op ]; then
+    name=$(echo "$line" | awk -F'|' '{gsub(/^ +| +$/, "", $2); print $2}')
+    form=$(echo "$line" | awk -F'|' '{gsub(/^ +| +$/, "", $3); print $3}')
+    test=$(echo "$line" | awk -F'|' '{gsub(/^ +| +$/, "", $4); print $4}')
+    needle=""
+  else
+    name=$(echo "$line" | awk -F'|' '{gsub(/^ +| +$/, "", $2); print $2}')
+    needle=$(echo "$line" | awk -F'|' '{gsub(/^ +| +$/, "", $3); gsub(/`/, "", $3); print $3}')
+    form=$(echo "$line" | awk -F'|' '{gsub(/^ +| +$/, "", $4); print $4}')
+    test=$(echo "$line" | awk -F'|' '{gsub(/^ +| +$/, "", $5); print $5}')
+  fi
+  [ -n "$form" ] || { fail "$section $name: no Rux form"; continue; }
+  [ -n "$test" ] && [ "$test" != MISSING ] || { fail "$section $name: no test"; continue; }
+  f=$(file_of "$test")
+  [ -f "$f" ] || { fail "$section $name: $f does not exist"; continue; }
+  if [ "$section" = op ]; then
+    case "$name" in
+      LocalGet|LocalSet) grep -q 'local %' "$f" || fail "op $name: $f has no local" ;;
+      *) grep -Eq "(^|=|node)[[:space:]]*$name([[:space:]]|\$)" "$f" || fail "op $name: $f does not contain it" ;;
+    esac
+  else
+    grep -Eq -- "$needle" "$f" || fail "$section $name: $f does not contain $needle"
+  fi
+  case "$test" in
+    corpus:*) sh "$S/check_rul2rux.sh" "${test#corpus:}" > /dev/null 2>&1 || fail "$section $name: rul2rux round trip failed on ${test#corpus:}" ;;
+  esac
+done < "$DOC"
+echo "rux coverage: rows=$rows fail=$bad"
+[ $bad -eq 0 ]

@@ -157,3 +157,25 @@ switch_dense, err_switch_dup, fntable_args, mutual_rec added; err_switch edited 
 ## Item 10 (showcase_future)
 
 showcase_future.rux and its .skip are gone. showcase.rux gained `default @fg(1) @pol(simd)` and a real `SHA256` call in the hash state (this exposed a bug: `fntable` members printed the row index instead of the function id when an `extern` precedes them; fixed with the FN_ID / fn_dense rule). showcase_conc.rux (vfy only, `--target=any`) and kernel_scale.rux hold the rest; the x64 backend cannot run channels, tasks or floats outside columnar programs (decision 26/31).
+
+## Item 11 (coverage)
+
+New: `check_rux_coverage.sh` (rows=137 fail=0: 105 opcodes, 18 directives, 14 proof rules), `design/rux-coverage.md`, `kernel fn` with `col`/`store_col` over regions (kernel_region), `pipeline fn` rename, `len(data)` (data_len), chan_eventfd, pipeline_reduce (golden `tests/col/reductions.rul`).
+rul2rux corpus classes (files / round trip ok / skipped by asm / converted lines / asm lines left):
+
+| Class | Files | ok | skipped | converted | asm_lines |
+|---|---|---|---|---|---|
+| selfhost/tests/asm | 15 | 8 | 7 | 8 | 505 |
+| selfhost/tests/conv | 535 | 503 | 32 | 799 | 10772 |
+| selfhost/tests/x64 | 26 | 26 | 0 | 401 | 751 |
+| selfhost/tests/col | 8 | 8 | 0 | 8 | 106 |
+| selfhost/tests/rux | 67 | 67 | 0 | 1979 | 1159 |
+| examples | 3 | 3 | 0 | 7 | 1210 |
+| stdlib | 16 | 16 | 0 | 138 | 22727 |
+| bench | 50 | 50 | 0 | 80 | 1450 |
+
+(`tests/` at the repository root holds no `.rul` files.) The stdlib libraries stay in `asm { }` because they use explicit `proof N` numbering with `proof_N` operands, dotted region names and `export region`; the conv, col and example programs are columnar `node` programs. Both need the node-attribute converter path that is not done (decision 34).
+
+## Item 12 (final check at the end of item 11)
+
+bootstrap ok (asm 386913, vfy 502901, x64 305263 bytes, stage 2 == stage 3); check_rux pass=101 fail=0; check_rux_coverage rows=137 fail=0; check_rul2rux files=1215 ok=959 fail=0 skipped=256 converted_lines=103053 asm_lines=93300; check_asm same=15 diff=0; check_cli 130/0; check_cli_rux 130/0. `rux` (with check) over the 630 vfy-accepted corpus programs converted by rul2rux: 0 rejected (false positives: 0).
