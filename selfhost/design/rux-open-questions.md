@@ -146,7 +146,7 @@ Because 1 to 6 are language additions plus a function-body converter (an estimat
 41. Raw lines are an allowlist (session 2026-12-19). `check_rux_asm.sh` counts the lines inside `asm { }` blocks of the eight cut-over sources and fails when a count is above its allowance or a file without an allowance gets a block. Allowances now: vfy 347, asm 916, x64 1895, cli 1622, aarch64 141, tier0 352, graph 165, rux 652 (total 6090; 9463 at 7523e58). Lowering an allowance is the record of a conversion. Reasons for the rest are in the "What is still raw Rul" list of `rux-progress.md`; the `rul2rux --why` histogram was not produced (see decision 45).
 42. `default @fg(N) @pol(P)` is emitted again. The previous `rux` dropped every default directive, so `default @fg(0)` silently meant the assembler default (fg 1). Now `default fg=0 pol=...` is printed when fg is 0 (the only case that differs), and `pipeline_mutate` is reblessed for that line; its gold output is unchanged. Open: `default @fg(2)` and other non-zero forms are still dropped; the assembler default for them was not checked.
 43. The seed for rux is refreshed. `rux.rux` now reads `@raw` (on `declare fn`), `@loose` (on `fn`) and `declare fn ... @id(N)`; the old `seed-rux/rux` rejects them ("expected id"). `seed-rux/rux` is the stage 3 rux of this tree (sha256 equal to `build/rux`) and bootstrap stage 2 == stage 3 holds. Owner should decide whether the seed is refreshed in this way or the new attributes are removed first.
-44. `@raw` and `@loose` are not in `highlevel.md` or any design doc (grep finds only the sources). What they do, from `rux.rux`: any non-zero header mode (`@hdr`, `@label`, `@raw`, `@loose`) skips the typed assignment check (`K_S424`) and the `DIVERGE` capability requirement of the function (`nhd` in `put_*` / `lower_fn`). `@raw` keeps the body as raw text in `asm { }`; `@loose` keeps the derived header and only drops the two checks above. `vfy` still verifies every output, so the bytes are checked, but the Rux-level check is weaker for those functions. Owner to decide: document both as escape hatches, or remove `@loose` by fixing the mask/int mixing it hides (`port.sh` adds it when a variable mixes masks and integers).
+44. `@raw` and `@loose` (decided, not open): both are removed. `@loose` was an escape that skipped the typed assignment check and the DIVERGE requirement; `cg::g_bin` in x64 and aarch64 compiles without it, to the same `.vrl` and binary. `@raw` went with the raw forms. See "Leaked abstractions: scope closed".
 45. Not applied: the converter work of this session. The uncommitted `rul2rux` changes (an `export` flag in slot 15 of the header row, `entry fn` for labels, the `$`-operand rule in `dsl_node`) raised the round trip from 955/0 to 23 failures, then to 58 when the label header was moved raw. The root causes found: (a) the header table keeps no export flag, so `export func` headers were dropped and `@id` functions lost `export`; (b) `@label` / `@hdr` suppress the derived header in `rux` (`isd` in the function emitter), so a label with a kept header has no export; (c) the raw label header is buffered by `hdr_raw` and flushed after the `fn` line, which put it in the body; (d) `rux` suffixes repeated `let` names (`$t1__2`), which breaks verbatim `node` operands (`"a=$t1"`). HEAD's converter was restored (the round trip is 955/0 again). The WIP is kept as `selfhost/design/rul2rux-converter-wip.patch` (not applied; `git apply` on HEAD's `tools/rul2rux`).
 46. Goal B (readability: `op_` to infix) is not started. Counts at this commit: vfy op_ 3415 st_ 83 un_ 14; asm 2102/36/21; x64 1301/22/11; cli 3960/108/98; aarch64 721/17/9; tier0 1604/53/21; graph 4/0/0; rux 3956/181/4. The plan is a rewrite pass whose output must give the same `.rl` bytes (sha256) for each file; it needs the rewrite tool to run in the build, which is the open question.
 47. Goal D (stdlib as `.rux` with a generated `.rul`) is blocked: the Rux output of `stdlib/base64.rul` (`rul2rux` then `rux`) is not text-identical to the file (1648 diff lines, the comment header is not reproduced, `# x.rux:N` comments and layout differ). The `.rl` bytes match (check_rul2rux 16/16), but the requirement is text identity. Needed first: a text-level rux printer for the comment header, or a rule that the generated `.rul` is allowed to differ from today's text and the Rust side is changed (not allowed here).
@@ -212,15 +212,30 @@ Kept, with the reason:
 
 ## Leaked abstractions: scope closed
 
-Definition used: a leak is a place where a Rux source shows the Rul IR it lowers to (raw node
-forms `op_`/`nd_`/`st_`/`un_`, `@id`/`@slot`, `@raw` declarations, `asm { }` bodies, `declare`
-of raw functions, `data seg` and `Func` text). The sweep over all 172 `.rux` files:
-- outside `selfhost/tests/`: 0 hits for every form above;
-- inside `selfhost/tests/`: 33 files use the escape forms on purpose. They are the tests of the
-  escape hatches themselves (`rawops`, `nd_node`, `node_attrs`, `body`, `slots`, `hdr_loop`,
-  `mixed`, `effects`, `ffi_lease_inside`, and the `opfix/` set). Rewriting them in plain Rux
-  would remove what they test, so they stay. The escape forms remain a documented language
-  feature; they are not used by any compiler source.
+Definition used: a leak is a place where a Rux source shows the Rul IR it lowers to. Decision
+(taken, not open): the escape forms are removed from the language, not documented.
+
+Removed, and rejected by `rux` with a message that says what to write instead:
+- `asm { }` blocks; `declare`; the headers `@hdr`, `@label`, `@raw`; the attributes `@id(N)`
+  and `@slot(N)`; the calls `op_`, `nd_`, `st_`, `un_` with the name of a node.
+- The lexer, parser, emitter and dumper code for them in `rux.rux` (and six helpers only they
+  used) is gone; `rux.rux` has no raw path left.
+- `@loose` (item 44): the two `cg::g_bin` functions compile without it, to the same `.vrl` and
+  the same binary (x64 and aarch64 checked byte for byte), so the escape that skipped the typed
+  assignment check and the DIVERGE requirement is removed.
+- `default @fg(0) @pol(l1)`: the default policy of every node. Removing it from the sources
+  left the x64, aarch64, vfy, asm, cli, tier0 and graph binaries byte-identical (checked for
+  each). The directive is a no-op and is removed. `default @fg(1) @pol(simd)` stays: it is the
+  SIMD pipeline policy a program states, with its own tests.
+- The 33 tests that used the removed forms, the opfix fixtures, the `rul2rux` converter and its
+  two check scripts (their only corpus was the round trip).
+
+Sweep over all `.rux` files (115): no `asm {`, no `@id(`, `@slot(`, `@hdr`, `@label`, `@raw`,
+no `op_`/`nd_`/`st_`/`un_` call, no `declare fn`, no `@loose`, no `default @fg(0)`. The tests
+`err_leak_*` (six files) check that each removed form is rejected with its message.
+
+Remaining attributes that are language features, not leaks: `@bound`, `@pol(...)` and
+`@fg(...)` on statements and pipelines, `@sig`, `@c_export`, `@proof`, `@tok`, `@name`.
 
 Decided and recorded above: verifier message translation (verr_rux.sed), gate policy (semantic
 gates decide, not byte identity).
