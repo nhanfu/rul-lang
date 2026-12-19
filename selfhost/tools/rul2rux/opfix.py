@@ -5,7 +5,7 @@
 #   op_Add(a, b) -> a + b     op_Sub -> -   op_Mul -> *    op_Div -> /     op_Rem -> %
 #   op_BitAnd -> &   op_BitOr -> |   op_BitXor -> ^   op_Shl -> <<   op_ShrU -> >>   op_ShrS -> >>s
 #   op_CmpLt -> <    op_CmpLtU -> <u   op_CmpEq -> ==   op_MaskAnd -> &&   op_MaskOr -> ||
-#   op_MaskNot(a) -> !a      op_Cast(a) -> i64(a)
+#   op_MaskNot(a) -> !a      op_Cast(a) -> i64(a)      op_Cast("i64x1", a) -> i64(a) (also u8x1, f64x1)
 # Not mapped: op_CmpGt (`a > b` lowers to CmpLt with the operands swapped), `!=` and `<=` (two nodes),
 # and any other op_ name. Every operand that is itself an operator expression is parenthesized, so the
 # result parses to the same tree. Lines inside `asm { }` blocks, comments and string literals are not touched.
@@ -21,6 +21,7 @@ import os, re, subprocess, sys, tempfile
 BIN = {'Add': '+', 'Sub': '-', 'Mul': '*', 'Div': '/', 'Rem': '%', 'BitAnd': '&', 'BitOr': '|', 'BitXor': '^',
        'Shl': '<<', 'ShrU': '>>', 'ShrS': '>>s', 'CmpLt': '<', 'CmpLtU': '<u', 'CmpEq': '==',
        'MaskAnd': '&&', 'MaskOr': '||'}
+CAST_LANE = {'"i64x1"': 'i64', '"u8x1"': 'u8', '"f64x1"': 'f64'}
 OPRE = re.compile(r'op_([A-Za-z0-9_]+)\(')
 COMPOUND = set('+-*/%&|^<>=!')
 
@@ -100,8 +101,10 @@ def wrap(x):
 def mapped(name, args):
     if name in BIN:
         return len(args) == 2
-    if name == 'MaskNot' or name == 'Cast':
+    if name == 'MaskNot':
         return len(args) == 1
+    if name == 'Cast':
+        return len(args) == 1 or (len(args) == 2 and args[0] in CAST_LANE)
     return False
 
 
@@ -110,6 +113,8 @@ def render(name, args):
         return wrap(args[0]) + ' ' + BIN[name] + ' ' + wrap(args[1])
     if name == 'MaskNot':
         return '!' + wrap(args[0])
+    if len(args) == 2:
+        return CAST_LANE[args[0]] + '(' + args[1] + ')'
     return 'i64(' + args[0] + ')'
 
 
