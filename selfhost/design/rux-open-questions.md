@@ -190,3 +190,24 @@ used. Current state, from the word-bounded `op_Name(` calls (comments and `as::o
 - Kept: `vfy` error text (`node #N`, `proof_idx`, `arena_len`, `len_key`, capability bits). It is the verifier's
   contract and its goldens are frozen. `rulc` already maps `node #N` to the Rux line and region names for `.rux` input.
 - Out of the bootstrap chain and not changed: `selfhost/tier0/tier0.rux` still uses `op_` calls and `@id`/`@slot`.
+
+## Leaked abstractions: status
+
+Done: no `@id`/`@slot` in the compiler sources; no `op_`, `nd_`, `un_`, `st_` raw node forms in
+the compiler sources or tier0 (the `st_If(u8)` sites read the local `u8` by name; they are now
+`if is_u8 { }`); region stores and the call forms are `r[i] = v`, `grow`, `sys_*`, `return`;
+the control forms of cli and rux are Rux loops and ifs; 23 of the 29 raw `asm { }` function
+bodies of asm, vfy, cli, rux, x64 and aarch64 are Rux, and the last six were converted in the
+same way (a constant's offset used as a value goes through a `offv("K_X.off")` helper).
+
+Kept, with the reason:
+- `tools/graph/graph.rux` is a whole raw module (its data, its proof and effect metadata, and a
+  `default` directive that only rux reads), so it is compiled as `.rux`. The header calls it
+  `graph.rul`; renaming it to `.rul` breaks the bootstrap, because asm does not read `default`.
+  It is a `rul graph` tool, one of the tools the Rul side keeps (see the port list in
+  `tools/rul2rux/port.sh`). It stays raw until a decision to port it.
+- The verifier messages of a `.rux` input are translated (`verr_rux.sed`, `verr_rux_fn.awk`);
+  the verifier's own messages and goldens are unchanged.
+- Gate policy: the semantic gates (check_rux, check_x64, check_cli, check_vfy, check_asm and
+  the stage 2 == stage 3 bootstrap) decide; a byte-identical binary is not required, since the
+  Rux code of the same function may compile to a different but equivalent node sequence.
