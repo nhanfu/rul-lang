@@ -21,17 +21,18 @@ RegionStore i64x1 2 G_ERRL $n1
 End 0
 ```
 
-The same function in `selfhost/vfy.rux` as the converter wrote it (the file in the repository today):
+The same function in `selfhost/vfy.rux` as the converter wrote it (the file in the repository today, comment included):
 
 ```
-fn vf::putc(p0: i64) -> i64 @hdr {
-  let n = r_2[G_ERRL]
+# putc(c): append byte `c` to the message buffer
+fn vf::putc(c: i64) -> i64 @hdr {
+  let n = r_globals[G_ERRL]
   if op_CmpLt(60000, n) {
     return 0
   }
   un_RegionGrow(1, 1)
-  st_RegionStore("u8x1", 1, n, u8(p0))
-  r_2[G_ERRL] = op_Add(n, 1)
+  st_RegionStore("u8x1", 1, n, u8(c))
+  r_globals[G_ERRL] = op_Add(n, 1)
   return 0
 }
 ```
@@ -68,7 +69,7 @@ Full check:
 sh selfhost/bootstrap.sh && sh selfhost/check_rux.sh && sh selfhost/check_rux_coverage.sh && sh selfhost/check_rul2rux.sh \
  && sh selfhost/check_asm.sh selfhost/tests/asm/*.rul && sh selfhost/check_cli.sh && sh selfhost/check_cli_rux.sh \
  && sh selfhost/check_vfy.sh && sh selfhost/check_x64.sh && sh selfhost/check_aarch64.sh && sh selfhost/tier0/check_tier0.sh \
- && sh selfhost/tier0/check_tier0_f64.sh && sh selfhost/tools/check_tools.sh && sh selfhost/check_bench.sh
+ && sh selfhost/tier0/check_tier0_f64.sh && sh selfhost/tools/check_tools.sh && sh selfhost/check_bench.sh && sh selfhost/check_rux_comments.sh
 ```
 
 `check_rux.sh --bless NAME` rewrites the `.rul` and `.rl` goldens of a test; the markers of a test are `.ast .rul .rl .hand .err .nocheck .verr .out .in .code .skip .gold .conv .module .link .args .pre .runargs` (see the head of the script). Test programs are in `selfhost/tests/rux`.

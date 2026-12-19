@@ -208,3 +208,42 @@ Not ported, with the reason for each: tier2 (`check_tier2.sh` edits a line of th
 - check_rux 102/0, check_rux_coverage rows=137 fail=0, check_rul2rux files=1114 ok=950 fail=0 skipped=164 asm_lines=45863 (the corpus shrank because the Rul sources of the ported tools were removed), check_asm same=15, check_cli 130/0, check_cli_rux 130/0, check_bench 94/0, check_vfy 220/0/0 and 693/0/0, check_x64 fixpoint ok and 291/0, check_tier0 30/0, check_tier0_f64 20/0, check_aarch64 and check_macos structure ok, check_tools unchanged.
 - `rux --check` false positives on vfy-accepted programs: 0.
 - Not done: Rux forms for explicit proof indices (`block_sig`, index proofs, `func_proof_base`), mask-region kernels, idiomatic (operator) rewrite of the converted files, ports of the files listed as not ported above, rul2rux in Rux.
+
+## Review fix: comments and names in the cut-over sources
+
+The cut-over Rux sources were first generated without comments, with `p0..` parameters and `r_N` regions (found in review: vfy.rul had 617 comment lines, vfy.rux none). rul2rux now keeps comments and blank-line grouping, takes parameter names from the `# name(a, b)` comment in front of a function (or any earlier comment line of that form), and region names from a `#! regions ...` line that `selfhost/tools/rul2rux/port.sh` puts in front of the old text. All eight sources were regenerated from the last Rul text (`git show cf5a727:selfhost/<file>`; `05356dc` for rux.rul) by `port.sh NAME`, which also checks that `rux | asm` gives the same bytes as `asm` of the old text. Decisions 38 and 39 in `rux-open-questions.md`.
+
+`sh selfhost/check_rux_comments.sh` (new) fails when a comment line of the old text is missing from the new source (counts and text). Result:
+
+| File | old lines | new lines | old comments | new comments | raw lines in `asm { }` | `op_` lines | `st_` | `un_` | `nd_` | functions with a `p<N>` parameter left |
+|---|---|---|---|---|---|---|---|---|---|---|
+| vfy.rux | 15706 | 13072 | 617 | 617 | 1188 | 2513 | 127 | 14 | 42 | 36 of 425 |
+| asm.rux | 11778 | 10049 | 418 | 418 | 1339 | 1698 | 36 | 21 | 54 | 51 of 275 |
+| x64.rux | 8984 | 9082 | 421 | 421 | 2562 | 1022 | 22 | 11 | 17 | 41 of 208 |
+| cli.rux | 20465 | 17597 | 1074 | 1074 | 1610 | 3154 | 116 | 132 | 21 | 64 of 461 |
+| aarch64.rux | 3926 | 3955 | 224 | 224 | 535 | 529 | 17 | 9 | 24 | 31 of 122 |
+| tier0/tier0.rux | 5589 | 5147 | 255 | 255 | 722 | 1282 | 53 | 21 | 37 | 22 of 112 |
+| tools/graph/graph.rux | 1332 | 1318 | 57 | 57 | 163 | 3 | 0 | 0 | 20 | none (no functions) |
+| rux.rux | 14514 | 10983 | 199 | 199 | 1205 | 2632 | 186 | 4 | 54 | 83 of 250 |
+
+(`op_` etc. are `grep -c` line counts of the new source; they include lines inside comments and `asm { }` text.) All `.rl` bytes are the same as before; bootstrap stage 2 == stage 3, `build/rux` still equals `seed-rux/rux`.
+
+rul2rux corpus classes after the fix (`check_rul2rux.sh` now prints them; files / ok / skipped / converted lines / asm_lines): asm 15/8/7/486/28, conv 535/503/32/7316/4726, x64 26/26/0/491/665, col 8/8/0/93/28, rux 68/68/0/1980/1167, examples 3/3/0/1023/197, stdlib 16/16/0/21673/1208, bench 50/50/0/1361/217, other (selfhost tools, tier2, opt, ...) 395/268/127/37478/37690; total files=1116 ok=950 fail=0 skipped=166 converted_lines=71965 asm_lines=45932. The class numbers did not change with the comment work (comments are not counted as asm lines). Before item 13: asm 505, conv 10772, x64 751, col 106, rux 1159, examples 1210, stdlib 22727, bench 1450.
+
+Full check list (all green at the last commit of this section): `sh selfhost/bootstrap.sh`, `check_rux.sh`, `check_rux_coverage.sh`, `check_rul2rux.sh`, `check_asm.sh selfhost/tests/asm/*.rul`, `check_cli.sh`, `check_cli_rux.sh`, `check_vfy.sh`, `check_x64.sh`, `check_aarch64.sh`, `tier0/check_tier0.sh`, `tier0/check_tier0_f64.sh`, `tools/check_tools.sh`, `check_bench.sh`, `check_rux_comments.sh`.
+
+### Open question for the owner
+
+Is node-for-node generated Rux acceptable as the maintained source, or should the cut-over be reverted to the `.rul` files (Rux kept for new code only)? Nothing was reverted. Facts:
+
+For keeping Rux as the source:
+- One source per tool, no generators or Python in the build (vfy/gen.py, gen_dispatch.py, gen_diag.py, diag.txt, asm/gen*.py, aarch64/gen.sh, cli/gen.py and others are gone); `.rl` bytes are identical, so the tools behave the same.
+- Comments are all kept (3265 comment lines over the eight files, checked by `check_rux_comments.sh`), names of constants kept, `var` names kept, region names in declarations and indexed accesses (`r_globals[G_ERRL]`), all parameters named from the signature comments in 1525 of 1853 functions (82 percent).
+- Fewer lines (vfy 15706 to 13072, asm 11778 to 10049, cli 20465 to 17597, rux 14514 to 10983; x64 and aarch64 about the same): the `func_sig` / `func_region_effect` / `export func` lines and the `$tmp` nodes are derived or folded.
+- rux itself is built from a Rux source and checked by the Rux tests; Rux checks (names, types, caps) run before asm.
+
+Against (or neutral):
+- Bodies are still node for node: about 12800 lines contain `op_X(...)`, 700 `st_`/`un_`, and 9324 lines stay as raw Rul text inside `asm { }` blocks (x64 2562, cli 1610, asm 1339, rux 1205, vfy 1188, tier0 722, aarch64 535, graph 163). A reviewer reads nested `op_Add(op_Shl(n, 2), k)` instead of the linear named nodes of the Rul text; the names of folded intermediate nodes are lost.
+- Regions in raw ops (`un_RegionGrow(1, 1)`, `st_RegionStore("u8x1", 1, ...)`) still use slot numbers; at least one parameter of 328 of 1853 functions (18 percent) is still `p<N>` (no signature comment, or a name clash with a node name).
+- The build now needs a second trusted binary (`seed-rux/rux`, 500 KB) next to `seed/asm` and `seed/x64`, and every stage builds `rux` first.
+- Reverting is mechanical but loses the generator-free build: the Rul text and its generators are in git history at `cf5a727` (`05356dc` for rux), and `port.sh` shows the reverse direction only for the one-time conversion.
