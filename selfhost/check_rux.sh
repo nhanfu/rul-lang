@@ -75,6 +75,7 @@ for n in $names; do
     [ -f "$T/$n.rl" ] && cp "$T/$n.rl" "$W/want.rl"
   fi
   if ! "$B/asm" < "$W/out.rul" > "$W/got.rl" 2> "$W/err"; then bad "$n" "asm rejects the output: $(head -n 1 "$W/err")"; continue; fi
+  if [ -f "$T/$n.module" ] && ! "$B/rul" check --module "$W/out.rul" > /dev/null 2> "$W/err"; then bad "$n" "rul check --module rejects the output: $(head -n 1 "$W/err")"; ok=0; fi
   if [ ! -f "$T/$n.module" ] && ! "$B/vfy" < "$W/got.rl" > /dev/null 2> "$W/err"; then bad "$n" "vfy rejects the output: $(head -n 1 "$W/err")"; ok=0; fi
   if [ -f "$W/want.rl" ]; then cmp -s "$W/got.rl" "$W/want.rl" || { bad "$n" ".rl bytes differ"; ok=0; }; fi
   if [ -f "$T/$n.out" ]; then

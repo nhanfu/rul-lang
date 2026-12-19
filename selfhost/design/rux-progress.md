@@ -133,3 +133,7 @@ check_rux pass=69 fail=0; check_rul2rux files=1185 ok=932 fail=0 converted_lines
 ## Item 4 (network syscalls)
 
 net_epoll covers all 13 builtins (vfy-accepted, bytes blessed); constants in rux/lib/net.rxi; check_rux pass=70 fail=0. See decision 27.
+
+## Item 5 (c_export, FFI > 3 args, worker_safe, lease jumps)
+
+New tests: c_export, c_export_exit (.conv), ffi_six, ffi_worker_safe, err_lease_return (.nocheck), err_lease_break. check_rux pass=76 fail=0. See decision 28.
