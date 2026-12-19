@@ -80,12 +80,21 @@ if ! "$D/vfy" $SH < "$T" > "$V" 2> "$E"; then
   esac
   case $1 in
     *.rux)
-      # the node number and the region slot are internal: report the Rux region name instead
+      # the node number, the proof index and the capability bits are internal: the messages of the
+      # kinds below are written in Rux terms; any other kind is printed as the verifier writes it
       sed -E 's/verify error at node #[0-9]+: /verify error: /' "$E" > "$E.m"
       for s in $(sed -n 's/.*slot: \([0-9][0-9]*\).*/\1/p' "$E.m" | sort -u); do
         r=$(sed -n "s/^region \([A-Za-z_][A-Za-z0-9_]*\): [a-z0-9]* slot $s\\b.*/\1/p" "$1" | head -n 1)
         [ -n "$r" ] && sed -i "s/slot: $s\\b/region $r/g" "$E.m"
       done
+      sed -E -i 's/verify error: InvalidRefinementProof \{ proof_idx: [0-9]+, bound_hi: ([0-9]+), arena_len: ([0-9]+) \}$/verify error: the index bound proof is refused (bound \1 for a region of \2 elements); the index must stay below the region length/' "$E.m"
+      sed -E -i 's/verify error: ShapeMismatch \{ left: ([A-Za-z]+) .*, right: ([A-Za-z]+) \}$/verify error: the operands have different shapes: \1 and \2/' "$E.m"
+      cap=$(sed -n 's/^verify error: MissingCapability { required: \([0-9]*\), actual: [0-9]* }$/\1/p' "$E.m")
+      if [ -n "$cap" ]; then
+        case $cap in 8) n=DIVERGE ;; 16) n=FS_READ ;; 32) n=FS_WRITE ;; 64) n=NET ;; 256) n=STDIO ;; 512) n=TASK ;; 1024) n=FFI ;; *) n= ;; esac
+        if [ -n "$n" ]; then sed -i "s/^verify error: MissingCapability.*/verify error: the program needs the capability $n (add \`cap $n\`) or a bound for each loop/" "$E.m"
+        else sed -i "s/^verify error: MissingCapability.*/verify error: the program needs a capability it does not declare/" "$E.m"; fi
+      fi
       cat "$E.m" >&2
       rm -f "$E.m" ;;
     *) cat "$E" >&2 ;;
