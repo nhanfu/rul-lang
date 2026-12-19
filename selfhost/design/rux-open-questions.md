@@ -178,3 +178,7 @@ Reasons a raw call stays:
 ### x64.rux: 18 raw calls, 0 rewritten
 
 `RegionLen` 9 (c), `ConstDataLoad` 6 (c), `SysArgv` 1 (c), `SysArgc` 1 (c), `MaskAnd` 1 (b: line 1306, `op_MaskAnd(u8, done == 1)`; the operand `u8` is a u8 value and `u8 && ...` is rejected, decision 48b, so the call stays).
+
+### aarch64.rux: 18 raw calls, 0 rewritten
+
+`ConstDataLoad` 11 (c), `RegionLen` 7 (c).
