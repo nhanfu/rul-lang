@@ -174,3 +174,7 @@ Reasons a raw call stays:
 ### cli.rux: 61 raw calls, 0 rewritten
 
 `FfiCall` 19 (c), `ConstDataLoad` 17 (c), `FfiBuf` 15 (c), `RegionLen` 4 (c), `SysRead` 2 (c), `SysClockGettime` 1 (c), `SysArgv` 1 (c), `SysArgc` 1 (c), `ConstI64` 1 (c: `op_ConstI64(1000000000000000)` is an integer literal, and a literal is not an operator).
+
+### x64.rux: 18 raw calls, 0 rewritten
+
+`RegionLen` 9 (c), `ConstDataLoad` 6 (c), `SysArgv` 1 (c), `SysArgc` 1 (c), `MaskAnd` 1 (b: line 1306, `op_MaskAnd(u8, done == 1)`; the operand `u8` is a u8 value and `u8 && ...` is rejected, decision 48b, so the call stays).

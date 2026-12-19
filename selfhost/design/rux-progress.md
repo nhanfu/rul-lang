@@ -393,3 +393,4 @@ Gate for every commit: the full check list (bootstrap stage 2 == stage 3, check_
 | 1 | vfy.rux | 15 → 15 (all kept, decision 49) | 3 → 3 | sha 63c20f17d0f01077 before = after; full list PASS (this commit) |
 | 1 | asm.rux | 22 → 22 (all kept, decision 49; plus 44 `as::op_*` function names, not raw) | 8 → 8 | sha ecb4a8ee6690d84d before = after; full list PASS (this commit) |
 | 1 | cli.rux | 61 → 61 (all kept, decision 49) | 5 → 5 | sha acc52341680348f6 before = after; full list PASS (this commit) |
+| 1 | x64.rux | 18 → 18 (17 kept as (c), 1 as (b), decisions 48b and 49) | 8 → 8 | sha f4607270dfcff9b2 before = after; full list PASS (this commit) |
