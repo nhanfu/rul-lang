@@ -390,9 +390,9 @@ Gate for every commit: the full check list (bootstrap stage 2 == stage 3, check_
 
 | Step | File | op_ before → after | asm blocks before → after | gate |
 |---|---|---|---|---|
-| 1 | vfy.rux | 15 → 15 (all kept, decision 49) | 3 → 3 | sha 63c20f17d0f01077 before = after; full list PASS (this commit) |
-| 1 | asm.rux | 22 → 22 (all kept, decision 49; plus 44 `as::op_*` function names, not raw) | 8 → 8 | sha ecb4a8ee6690d84d before = after; full list PASS (this commit) |
-| 1 | cli.rux | 61 → 61 (all kept, decision 49) | 5 → 5 | sha acc52341680348f6 before = after; full list PASS (this commit) |
-| 1 | x64.rux | 18 → 18 (17 kept as (c), 1 as (b), decisions 48b and 49) | 8 → 8 | sha f4607270dfcff9b2 before = after; full list PASS (this commit) |
-| 1 | aarch64.rux | 18 → 18 (all kept, decision 49) | 2 → 2 | sha 2eb8634b09f0e9a4 before = after; full list PASS (this commit) |
-| 1 | rux.rux | 22 → 22 (20 calls and 2 comment tokens; all kept, decision 49) | 5 → 5 | sha cc0e8ecf3cc13fdf before = after; full list PASS (this commit) |
+| 1 | vfy.rux | 15 → 0 raw calls (corrected: rewritten to len/d0/sys_*) | 3 → 3 | sha 63c20f17d0f01077 before = after; full list PASS (6d3dd4f) |
+| 1 | asm.rux | 22 → 0 raw calls (rewritten; 44 `as::op_*` names are Rux functions) | 8 → 8 | sha ecb4a8ee6690d84d before = after; full list PASS (c150958, fc0bc18) |
+| 1 | cli.rux | 61 → 61 (NOT rewritten: rux data-lookup bug, see rux-open-questions.md Step 1) | 5 → 5 | sha acc52341680348f6 unchanged |
+| 1 | x64.rux | 18 → 1 raw call (`MaskAnd` at line 1306, kept on purpose; rest rewritten) | 8 → 8 | sha f4607270dfcff9b2 before = after; full list PASS (c45eda3, fc0bc18) |
+| 1 | aarch64.rux | 18 → 0 raw calls (rewritten) | 2 → 2 | sha 2eb8634b09f0e9a4 before = after; full list PASS (c45eda3) |
+| 1 | rux.rux | 20 → 0 raw calls (rewritten; 2 comment tokens remain) | 5 → 5 | sha cc0e8ecf3cc13fdf before = after; full list PASS (c45eda3, fc0bc18) |

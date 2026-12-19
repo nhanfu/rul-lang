@@ -153,43 +153,19 @@ Because 1 to 6 are language additions plus a function-body converter (an estimat
 
 48. Readability pass (`op_` to operators, `tools/rul2rux/opfix.py`). The pass rewrites `op_Add(a, b)` to `a + b` and the other single-node forms listed in its header; `op_Cast(x)` and `op_Cast("i64x1", x)` become `i64(x)` (u8x1 and f64x1 become `u8(x)` and `f64(x)`). Left as `op_`: (a) `op_CmpGt`: `a > b` lowers to CmpLt with the operands swapped, so the node differs (tests/rux/opfix/opx_cmpgt checks that the bytes differ). (b) x64.rux line 1306, `op_MaskAnd(u8, op_CmpEq(done, 1))`: `u8` is a u8-typed value. The raw call takes mixed operand types and compiles; `u8 && ...` is rejected with "the operands have different types". The fix is a source decision (test the value as a mask, or keep it), not a readability change. (c) names that have no Rux operator: `op_ConstDataLoad`, `op_RegionLen`, `op_ConstI64`, `op_FfiCall`, `op_FfiBuf`, `op_Sys*`. `!=`, `<=` and `>=` are not mapped because each is two nodes (CmpEq and MaskNot, or CmpLt with swapped operands and MaskNot); none of them appears in the raw `op_` form of these files.
 
-## Step 1: the raw `op_` calls that stay (decision 49)
+## Step 1: the raw `op_` calls (status, corrected)
 
-Scope: every raw `op_Name(` call left in the six cut-over sources after the operator pass (decision 48). Counts are the word-bounded `op_Name(` tokens of each file, comments included; `as::op_s`-style names of asm.rux are counted apart (below). A call is rewritten only when an operator lowers to the same single node with the same operand order. Check: `python3 tools/rul2rux/opfix.py < F | diff F -` is empty for every file except x64.rux line 1306 (decision 48b).
+Earlier text here said every raw call "stays (decision 49)". That was wrong: the Rux forms exist and were
+used. Current state, from the word-bounded `op_Name(` calls (comments and `as::op_*` function names not counted):
 
-Reasons a raw call stays:
-
-- (b) a source decision: x64.rux line 1306 `op_MaskAnd(u8, done == 1)` (decision 48b).
-- (c) the node has no operator. Its Rux form is a non-operator surface and is not changed by this pass: `ConstDataLoad` is `group[i]` on a named `data` group, `RegionLen` is `len(r)`, `SysArgc` is `sys_argc()`, `SysArgv` is `sys_argv(i, r, off, max)`, `SysRead` and `SysWrite` are `sys_read` and `sys_write`, `SysClockGettime` is `sys_clock`, `FfiCall` and `FfiBuf` are the `extern` call form and `ro`/`mut`/`nul`, `ConstI64` of a literal is the integer literal, and `SENT` is a sentinel node without a surface form. Replacing them needs the same byte-gate check, one file per commit, and is not part of step 1.
-- (d) not a raw call: asm.rux names its operand helpers `as::op_s`, `as::op_e`, `as::op_is`, `as::op_kind`, `as::op_set` (44 tokens). They are Rux functions; the prefix reads like a raw op to a reviewer. Renaming them is a separate change.
-
-### vfy.rux: 15 raw calls, 0 rewritten
-
-`ConstDataLoad` 9 (c), `RegionLen` 3 (c), `SysWrite` 1 (c), `SysArgv` 1 (c), `SysArgc` 1 (c).
-
-### asm.rux: 22 raw calls, 0 rewritten (plus 44 `as::op_*` names, kept as (d))
-
-`RegionLen` 17 (c), `ConstDataLoad` 3 (c), `SENT` 2 (c; a sentinel node, `op_SENT()`). The 44 `as::op_s`, `as::op_e`, `as::op_is`, `as::op_kind`, `as::op_set` tokens are (d).
-
-### cli.rux: 61 raw calls, 0 rewritten
-
-`FfiCall` 19 (c), `ConstDataLoad` 17 (c), `FfiBuf` 15 (c), `RegionLen` 4 (c), `SysRead` 2 (c), `SysClockGettime` 1 (c), `SysArgv` 1 (c), `SysArgc` 1 (c), `ConstI64` 1 (c: `op_ConstI64(1000000000000000)` is an integer literal, and a literal is not an operator).
-
-### x64.rux: 18 raw calls, 0 rewritten
-
-`RegionLen` 9 (c), `ConstDataLoad` 6 (c), `SysArgv` 1 (c), `SysArgc` 1 (c), `MaskAnd` 1 (b: line 1306, `op_MaskAnd(u8, done == 1)`; the operand `u8` is a u8 value and `u8 && ...` is rejected, decision 48b, so the call stays).
-
-### aarch64.rux: 18 raw calls, 0 rewritten
-
-`ConstDataLoad` 11 (c), `RegionLen` 7 (c).
-
-### rux.rux: 20 raw calls and 2 comment tokens, 0 rewritten
-
-`ConstDataLoad` 17 (c), `SysArgc` 2 (c), `SysArgv` 1 (c). The two other `op_Name(` tokens (lines 5604 and 5643) are in comments that describe the raw form; they are not calls.
-
-## Raw op_ call that stays (x64.rux, the MaskAnd on a u8 value)
-
-`if op_MaskAnd(u8, done == 1)` in `cg::` (x64.rux) combines a `u8` value with a mask. Rux rejects that pair
-("the operands have different types"), and the raw form emits the original node unchanged. The rewrite
-`u8 && (done == 1)` is refused, so this one raw call stays on purpose. Its row in rux-coverage.md is the
-documented exception.
+- Rewritten to Rux forms (byte-identical `.rl`, sha256 checked per commit): `len(region)` for `RegionLen`,
+  `d0[index]` for `ConstDataLoad` (commits 6d3dd4f, c150958, c45eda3), and `sys_argc()`, `sys_argv(i, r, off, max)`,
+  `SENT` for the Sys and sentinel nodes (commit fc0bc18).
+- vfy.rux, asm.rux, aarch64.rux, rux.rux: 0 raw calls (rux.rux keeps 2 comments that name the raw form).
+- x64.rux: 1 raw call, `op_MaskAnd(u8, done == 1)` at line 1306, kept on purpose. `u8 && (done == 1)` is
+  rejected ("the operands have different types").
+- cli.rux: 61 raw calls, NOT rewritten. Replacing `op_ConstDataLoad` with `d0[...]` fails with
+  "only a region can be indexed" at line 1566 (`rl::puts`). Not yet diagnosed. Repro notes: `cli_repro.txt` in the
+  job tmp directory.
+- `as::op_s`, `as::op_e`, `as::op_is`, `as::op_kind`, `as::op_set` in asm.rux are Rux functions, not raw calls.
+  The prefix reads like a raw op; renaming them is a separate change.
