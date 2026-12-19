@@ -6,6 +6,7 @@
 #   NAME.rul   `rux` output text (unless NAME.hand exists: then NAME.rul is hand-lowered and only the .rl bytes are compared)
 #   NAME.rl    the `.rl` bytes of `rux | asm` (with NAME.hand: the bytes of `asm < NAME.rul`)
 #   NAME.out   stdout of the compiled program, with NAME.in as stdin when it exists (and the exit code in NAME.code when it exists)
+#   NAME.verr  the stderr of `rulc NAME.rux out` when the verifier rejects the lowered program (the node mapped to its .rux line)
 #   NAME.err   the stderr of a failing `rux` run (exit code 1, empty stdout); with NAME.nocheck present, `rux --no-check`
 #              must succeed and `asm | vfy` of its output must reject the program
 # and that every output of `rux` passes `vfy` (unless NAME.err exists).
@@ -33,6 +34,12 @@ for n in $names; do
   if [ -f "$T/$n.ast" ]; then
     "$B/rux" "$n.rux" --ast < "$src" > "$W/ast" 2> "$W/err"
     cmp -s "$W/ast" "$T/$n.ast" || { bad "$n" "ast differs"; ok=0; }
+  fi
+  if [ -f "$T/$n.verr" ]; then
+    if (cd "$T" && "$B/rulc" "$n.rux" "$W/exe") 2> "$W/err"; then bad "$n" "rulc accepted a program that vfy must reject"; ok=0
+    else cmp -s "$W/err" "$T/$n.verr" || { bad "$n" "verifier error text differs: $(head -n 1 "$W/err")"; ok=0; }; fi
+    [ $ok = 1 ] && pass=$((pass+1))
+    continue
   fi
   if [ -f "$T/$n.err" ]; then
     if "$B/rux" "$n.rux" < "$src" > "$W/out" 2> "$W/err"; then bad "$n" "rux accepted a program that must fail"; ok=0

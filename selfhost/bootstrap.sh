@@ -40,12 +40,15 @@ cat > "$O/rulc" <<'SH'
 # rulc [--shared] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
 # (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
+# For a .rux file a verifier error `node #N` is reported as `prog.rux:LINE: ...`, using the `# prog.rux:LINE`
+# comments that rux writes before each statement.
 set -e
 D=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp)
 V=$(mktemp)
 X=$(mktemp)
-trap 'rm -f "$T" "$V" "$X"' EXIT
+E=$(mktemp)
+trap 'rm -f "$T" "$V" "$X" "$E"' EXIT
 SH=
 if [ "$1" = --shared ]; then SH=--shared; shift; fi
 case $1 in
@@ -54,7 +57,19 @@ case $1 in
     "$D/asm" < "$X" > "$T" ;;
   *) "$D/asm" < "$1" > "$T" ;;
 esac
-"$D/vfy" $SH < "$T" > "$V"
+if ! "$D/vfy" $SH < "$T" > "$V" 2> "$E"; then
+  n=$(sed -n 's/.*node #\([0-9][0-9]*\).*/\1/p' "$E" | head -n 1)
+  case $1 in
+    *.rux)
+      if [ -n "$n" ]; then
+        l=$("$D/asm" --lines < "$X" | sed -n "$((n + 1))p")
+        c=$(awk -v L="$l" 'NR <= L && /^# .*:[0-9]+$/ { c = $0 } END { sub(/^# /, "", c); print c }' "$X")
+        [ -n "$c" ] && { printf '%s: ' "$c" >&2; }
+      fi ;;
+  esac
+  cat "$E" >&2
+  exit 1
+fi
 "$D/x64" $SH < "$V" > "$2"
 chmod +x "$2"
 SH
