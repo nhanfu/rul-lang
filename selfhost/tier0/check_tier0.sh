@@ -1,5 +1,5 @@
 #!/bin/sh
-# selfhost/tier0/check_tier0.sh: the Tier 0 interpreter (selfhost/tier0/tier0.rul) against the
+# selfhost/tier0/check_tier0.sh: the Tier 0 interpreter (selfhost/tier0/tier0.rux) against the
 # stored Rust Tier 0 results (selfhost/golden/tier0/<name>.out and .exit, made by
 # selfhost/golden/tier0/regen.sh from `rul run --tier0`). For every program in
 # selfhost/tests/wp-tier0 and selfhost/tests/tier0 the image is assembled and verified with the
@@ -13,8 +13,8 @@ B=$S/build
 G=$S/golden/tier0
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
-"$B/rulc" "$S/tier0/tier0.rul" "$W/tier0"
-"$B/rulc" "$S/tier0/tier0.rul" "$W/tier0.again"
+"$B/rulc" "$S/tier0/tier0.rux" "$W/tier0"
+"$B/rulc" "$S/tier0/tier0.rux" "$W/tier0.again"
 cmp -s "$W/tier0" "$W/tier0.again" || { echo "check_tier0: tier0 build is not deterministic"; exit 1; }
 same=0
 diff=0

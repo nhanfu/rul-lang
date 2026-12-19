@@ -84,16 +84,17 @@ SH
 chmod +x "$O/rulc"
 # the other backends and tools, which the `rul` command driver runs from its own directory
 sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" > "$O/x64w.rux"
-for t in "x64w $O/x64w.rux" "a64 $S/aarch64.rul" "a64m $S/aarch64_macos.rul" "opt $S/opt/opt.rul" \
-    "tier0 $S/tier0/tier0.rul" "tier2 $S/tier2/tier2.rul" "inspect $S/tools/inspect/inspect.rul" \
-    "graph $S/tools/graph/graph.rul" "trace $S/tools/trace/trace.rul" \
+sed 's/^const TARGET_DARWIN = 0$/const TARGET_DARWIN = 1/' "$S/aarch64.rux" > "$O/aarch64_macos.rux"
+for t in "x64w $O/x64w.rux" "a64 $S/aarch64.rux" "a64m $O/aarch64_macos.rux" "opt $S/opt/opt.rul" \
+    "tier0 $S/tier0/tier0.rux" "tier2 $S/tier2/tier2.rul" "inspect $S/tools/inspect/inspect.rul" \
+    "graph $S/tools/graph/graph.rux" "trace $S/tools/trace/trace.rul" \
     "autotune $S/tools/autotune/autotune.rul" "decompile $S/tools/decompile/decompile.rul" \
     "report_issue $S/issue/report_issue.rul" "mcp $S/mcp/mcp.rul" \
     "link $S/tools/link/link.rul" "rl_reader $S/rl_reader.rul" "rul2rux $S/tools/rul2rux/rul2rux.rul"; do
   set -- $t
   "$O/rulc" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
 done
-rm -f "$O/x64w.rux"
+rm -f "$O/x64w.rux" "$O/aarch64_macos.rux"
 # the `rul` command driver
 "$O/rulc" "$S/cli.rux" "$O/rul"
 # rul-bench: the same driver with BENCH = 1 (the bench functions of selfhost/cli.rux)

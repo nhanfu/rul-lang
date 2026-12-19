@@ -28,8 +28,9 @@ image() { # name -> path of the .rl image
   esac
 }
 
-build_tool() { # tool -> $W/tool-<tool>, from selfhost/tools/<tool>/<tool>.rul
-  src=$S/tools/$1/$1.rul
+build_tool() { # tool -> $W/tool-<tool>, from selfhost/tools/<tool>/<tool>.rux (or .rul)
+  src=$S/tools/$1/$1.rux
+  [ -f "$src" ] || src=$S/tools/$1/$1.rul
   [ -f "$src" ] || { echo "check_tools: $1: no source $src"; return 1; }
   "$RULC" "$src" "$W/tool-$1" || { echo "check_tools: $1: does not compile"; return 1; }
 }

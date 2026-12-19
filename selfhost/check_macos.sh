@@ -1,7 +1,7 @@
 #!/bin/sh
 # selfhost/check_macos.sh: AArch64 macOS (Mach-O 64) images from the Rul backend (M5).
 #
-# 1. Build: the macOS variant selfhost/aarch64_macos.rul is compiled with asm, vfy and x64 (selfhost/build).
+# 1. Build: the macOS variant selfhost/aarch64.rux with TARGET_DARWIN = 1 is compiled with asm, vfy and x64 (selfhost/build).
 # 2. Structure: every program in golden/aarch64/cases.txt is compiled with asm, vfy and the
 #    backend in `macos` mode. The image must parse as MH_EXECUTE for CPU_TYPE_ARM64, its ad-hoc
 #    code signature must hash every page correctly (check_macho.py verify), and its summary
@@ -18,7 +18,7 @@ G=$S/golden
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cd "$T" || exit 1
-"$ASM" < "$S/aarch64_macos.rul" > m.rl && "$VFY" < m.rl > m.vrl && "$X64" < m.vrl > a64m && chmod +x a64m \
+sed 's/^const TARGET_DARWIN = 0$/const TARGET_DARWIN = 1/' "$S/aarch64.rux" | "$S/build/rux" aarch64.rux | "$ASM" > m.rl && "$VFY" < m.rl > m.vrl && "$X64" < m.vrl > a64m && chmod +x a64m \
   || { echo "backend build failed"; exit 1; }
 echo "backend: ok ($(wc -c < a64m) bytes)"
 bad=0; ok=0; pend=0

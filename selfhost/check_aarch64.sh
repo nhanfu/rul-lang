@@ -1,7 +1,7 @@
 #!/bin/sh
 # selfhost/check_aarch64.sh: check the Rul-written AArch64 Linux backend (selfhost/build/aarch64).
 #
-# 1. Build: the backend is compiled from selfhost/aarch64.rul with asm, vfy and x64 (the x86_64
+# 1. Build: the backend is compiled from selfhost/aarch64.rux with asm, vfy and x64 (the x86_64
 #    tools), so the backend binary runs on this host and writes AArch64 executables.
 # 2. Structure: every program in golden/aarch64/cases.txt is compiled with asm, vfy and
 #    the backend; the ELF64 header must be ET_EXEC with e_machine 183 (EM_AARCH64), and the
@@ -23,9 +23,9 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cd "$T" || exit 1
 python3 -I "$G/mkarena.py" "$T" || { echo "arena inputs failed"; exit 1; }
-"$ASM" < "$S/aarch64.rul" > a64.rl && "$VFY" < a64.rl > a64.vrl && "$X64" < a64.vrl > a64 && chmod +x a64 \
+"$S/build/rux" aarch64.rux < "$S/aarch64.rux" | "$ASM" > a64.rl && "$VFY" < a64.rl > a64.vrl && "$X64" < a64.vrl > a64 && chmod +x a64 \
   || { echo "backend build failed"; exit 1; }
-"$ASM" < "$S/aarch64.rul" > a64b.rl && "$VFY" < a64b.rl > a64b.vrl && "$X64" < a64b.vrl > a64b && cmp -s a64 a64b \
+"$S/build/rux" aarch64.rux < "$S/aarch64.rux" | "$ASM" > a64b.rl && "$VFY" < a64b.rl > a64b.vrl && "$X64" < a64b.vrl > a64b && cmp -s a64 a64b \
   || { echo "backend build is not deterministic"; exit 1; }
 echo "backend: ok ($(wc -c < a64) bytes)"
 bad=0; ok=0; pend=0
