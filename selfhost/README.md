@@ -189,3 +189,13 @@ selfhost/build/rulc program.rul program && ./program
 The seeds are a fixpoint: the bootstrap reproduces them byte for byte. To refresh them after a
 change to `asm.rul` or `x64.rul`, run the bootstrap and copy `build/asm` and `build/x64` over
 `seed/`. `rulc` refuses any program the verifier rejects or cannot check yet.
+
+## Rux sources and the second seed
+
+`rux` (the Rux compiler, `rux < x.rux > x.rul`) is written in Rux itself: the source is `selfhost/rux.rux`. Most other tools are Rux sources too (`cli`, `vfy`, `asm`, `x64`, `aarch64`, `tier0`, `tools/graph`); the Rul-only ones are listed in `design/rux-progress.md`. `bootstrap.sh` builds in three stages. `rux` goes first in every stage, because each `<tool>.rux` is lowered with the `rux` of the same stage before the stage assembler sees it:
+
+- stage 1: `rux.rux` is lowered with the seed `selfhost/seed-rux/rux`; the other tools with `rux.s1`; asm and x64 come from `selfhost/seed`;
+- stage 2: the same with the stage 1 tools (every image goes through `vfy.s1`);
+- stage 3: the same with the stage 2 tools.
+
+Stage 2 and stage 3 must be byte for byte the same for `rux`, `asm`, `vfy`, `x64` and `hdr`. `selfhost/seed/` (asm, x64) is not touched. `selfhost/seed-rux/rux` is a copy of a built `rux`; refresh it only when the language changes in a way the current `rux.rux` needs, by `cp selfhost/build/rux selfhost/seed-rux/rux` after a bootstrap that passes `check_rux.sh`. The `rul2rux` tool is still Rul (`tools/rul2rux/*.rul`, joined into `rul2rux.rul` by `python3 selfhost/tools/rul2rux/gen.py selfhost/tools/rul2rux selfhost/tools/rul2rux/rul2rux.rul r2`).

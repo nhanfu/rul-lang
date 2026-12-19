@@ -1,4 +1,5 @@
-# selfhost/rux/gen.py: join the parts of the Rux compiler into selfhost/rux.rul.
+# selfhost/tools/rul2rux/gen.py: join the parts of rul2rux (and, before the cut-over, of the Rux compiler) into one .rul file.
+# Usage: python3 selfhost/tools/rul2rux/gen.py selfhost/tools/rul2rux selfhost/tools/rul2rux/rul2rux.rul r2
 #
 # Same approach as selfhost/cli/gen.py. Shorthand in the parts:
 #   `@"text"`                        the operands `K_Sn.off, K_Sn.len` of a string in `data seg 0`
@@ -9,7 +10,7 @@
 #   `$x = Tkf t F`, `Tkset t F v`    word F of token t (region 4, 4 words per token)
 #   `$x = Var r F`, `Varset r F v`   rows of the other tables: Fnt (7), Reg (8), Frm (11), Arg (10)
 #   `$x = Byte i`                    source byte i as an i64
-# The generated rux.rul is checked in, so a bootstrap needs neither this script nor Python.
+# The generated file is checked in, so a bootstrap needs neither this script nor Python.
 import glob, os, re, sys
 
 D = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__))

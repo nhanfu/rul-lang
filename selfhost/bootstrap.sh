@@ -25,7 +25,10 @@ src_of() { # the source of tool $1: selfhost/<name>.rux when it exists (built th
 step() { # asm vfy x64 name stage -> $O/name.<stage>; vfy may be "-" (no verifier)
   src=$(src_of "$4")
   case $src in
-    *.rux) "$O/rux.$5" "$4.rux" < "$src" > "$O/$4.lowered.rul" || { echo "bootstrap: rux fails on $src"; exit 1; }
+    *.rux) if [ "$4" = rux ]; then
+             case $5 in s1) RUXC=$S/seed-rux/rux ;; s2) RUXC=$O/rux.s1 ;; *) RUXC=$O/rux.s2 ;; esac
+           else RUXC=$O/rux.$5; fi
+           "$RUXC" "$4.rux" < "$src" > "$O/$4.lowered.rul" || { echo "bootstrap: rux fails on $src"; exit 1; }
            "$1" < "$O/$4.lowered.rul" > "$O/$4.rl"; rm -f "$O/$4.lowered.rul" ;;
     *) "$1" < "$src" > "$O/$4.rl" ;;
   esac
