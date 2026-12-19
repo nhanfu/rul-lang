@@ -3,7 +3,7 @@
 #
 # For every tests/rux/NAME.rux (not those with a NAME.skip file: design-only sources) (or the NAMEs given) it checks what exists:
 #   NAME.ast   `rux --ast` output
-#   NAME.rul   `rux` output text (unless NAME.hand exists: then NAME.rul is hand-lowered and only the .rl bytes are compared)
+#   NAME.rul   `rux` output text (unless NAME.hand exists: then the hand-written source, NAME.hand when it is not empty and NAME.rul otherwise, is assembled and only the .rl bytes are compared)
 #   NAME.rl    the `.rl` bytes of `rux | asm` (with NAME.hand: the bytes of `asm < NAME.rul`)
 #   NAME.out   stdout of the compiled program, with NAME.in as stdin when it exists (and the exit code in NAME.code when it exists)
 #   NAME.gold  path of a selfhost/tests/x64 program: the compiled program must reproduce its stdout, stderr and exit code in golden/x64/cases.txt
@@ -60,7 +60,8 @@ for n in $names; do
   fi
   if ! "$B/rux" "$n.rux" < "$src" > "$W/out.rul" 2> "$W/err"; then bad "$n" "rux failed: $(head -n 1 "$W/err")"; continue; fi
   if [ -f "$T/$n.hand" ]; then
-    "$B/asm" < "$T/$n.rul" > "$W/want.rl" 2> /dev/null || { bad "$n" "hand-lowered $n.rul does not assemble"; continue; }
+    hs=$T/$n.rul; [ -s "$T/$n.hand" ] && hs=$T/$n.hand
+    "$B/asm" < "$hs" > "$W/want.rl" 2> /dev/null || { bad "$n" "hand-written $hs does not assemble"; continue; }
   else
     if [ -f "$T/$n.rul" ]; then cmp -s "$W/out.rul" "$T/$n.rul" || { bad "$n" "rul text differs"; ok=0; }; fi
     [ -f "$T/$n.rl" ] && cp "$T/$n.rl" "$W/want.rl"
