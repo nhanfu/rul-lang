@@ -19,7 +19,7 @@ parts = sorted(glob.glob(os.path.join(D, '[1-9]_*.rul')))
 body = ''.join(open(p).read() for p in parts)
 body = re.sub(r'^(local (%[a-z0-9_]+) = [0-9]+)$', r'\1\n\2 = 0', body, flags=re.M)
 
-TABLES = {'Ast': (5, 3), 'Tkf': (4, 2), 'Var': (6, 3), 'Fnt': (7, 3), 'Reg': (8, 3),
+TABLES = {'Ast': (5, 3), 'Tkf': (4, 2), 'Var': (6, 3), 'Fnt': (7, 4), 'Reg': (8, 3),
           'Arg': (10, 2), 'Frm': (11, 2), 'Cst': (9, 1)}
 cnt = [0]
 
