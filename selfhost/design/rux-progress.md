@@ -115,3 +115,7 @@ fn rl::do_build(p0: i64) -> i64 @hdr {
     rl::c_const("K_S38.off", "K_S38.len")
     rl::c_tool("K_S124.off", "K_S124.len")
 ```
+
+## Stage R, item 1 (loop idiom, casts, typed region access)
+
+Gate: check_rul2rux files=1178 ok=925 fail=0 skipped=253 converted_lines=93176 asm_lines=98606. cli.rux lines containing op_ / st_ / un_ : 2847 / 430 / 111 (level 2 before: 3130 / 1952 / 111); `loop {` 193, `r_N[..]` accesses 740, `i64(` 10, `u8(` 22, remaining `op_Cast` 81. check_cli_rux 130/0. See decision 24.
