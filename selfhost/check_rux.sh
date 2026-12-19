@@ -5,6 +5,8 @@
 #   NAME.ast   `rux --ast` output
 #   NAME.rul   `rux` output text (unless NAME.hand exists: then the hand-written source, NAME.hand when it is not empty and NAME.rul otherwise, is assembled and only the .rl bytes are compared)
 #   NAME.rl    the `.rl` bytes of `rux | asm` (with NAME.hand: the bytes of `asm < NAME.rul`)
+#   NAME.link  line 1: another test whose .rux is compiled and linked with this one (`rul link`, entry main); line 2: text that `rul run` must print
+#   NAME.module  the program is a link module: only `rul link` verifies it (standalone vfy rejects imports and a missing entry)
 #   NAME.out   stdout of the compiled program, with NAME.in as stdin when it exists (and the exit code in NAME.code when it exists)
 #   NAME.conv  path under selfhost/tests/conv (without .rul): stdout, stderr and exit code on empty stdin must equal golden/conv
 #   NAME.gold  path of a selfhost/tests/x64 program: the compiled program must reproduce its stdout, stderr and exit code in golden/x64/cases.txt
@@ -68,7 +70,7 @@ for n in $names; do
     [ -f "$T/$n.rl" ] && cp "$T/$n.rl" "$W/want.rl"
   fi
   if ! "$B/asm" < "$W/out.rul" > "$W/got.rl" 2> "$W/err"; then bad "$n" "asm rejects the output: $(head -n 1 "$W/err")"; continue; fi
-  if ! "$B/vfy" < "$W/got.rl" > /dev/null 2> "$W/err"; then bad "$n" "vfy rejects the output: $(head -n 1 "$W/err")"; ok=0; fi
+  if [ ! -f "$T/$n.module" ] && ! "$B/vfy" < "$W/got.rl" > /dev/null 2> "$W/err"; then bad "$n" "vfy rejects the output: $(head -n 1 "$W/err")"; ok=0; fi
   if [ -f "$W/want.rl" ]; then cmp -s "$W/got.rl" "$W/want.rl" || { bad "$n" ".rl bytes differ"; ok=0; }; fi
   if [ -f "$T/$n.out" ]; then
     "$B/x64" < "$W/got.rl" > "$W/exe" 2> "$W/err" && chmod +x "$W/exe" || { bad "$n" "x64 failed"; continue; }
@@ -85,6 +87,13 @@ for n in $names; do
     if [ "$got" != "$want" ] || ! cmp -s "$W/o" "$G/out/$rel.stdout" || ! cmp -s "$W/e" "$G/out/$rel.stderr"; then
       bad "$n" "golden $rel differs (exit $got, golden $want)"; ok=0
     fi
+  fi
+  if [ -f "$T/$n.link" ]; then
+    lib=$(sed -n 1p "$T/$n.link"); want=$(sed -n 2p "$T/$n.link")
+    if ! "$B/rux" "$lib.rux" < "$T/$lib.rux" > "$W/lib.rul" 2> "$W/err"; then bad "$n" "rux failed on $lib: $(head -n 1 "$W/err")"; continue; fi
+    if ! "$B/rul" link "$W/out.rul" "$W/lib.rul" -o "$W/linked.rl" --entry main > "$W/linkout" 2>&1; then bad "$n" "rul link failed: $(head -n 1 "$W/linkout")"; continue; fi
+    (cd "$W" && "$B/rul" run "$W/linked.rl" > "$W/runout" 2>&1)
+    grep -q "$want" "$W/runout" || { bad "$n" "linked program output differs (want $want)"; ok=0; }
   fi
   if [ -f "$T/$n.gold" ]; then
     rel=$(cat "$T/$n.gold"); stem=${rel%.rul}; G=$R/selfhost/golden/x64

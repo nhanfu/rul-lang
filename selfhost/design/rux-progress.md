@@ -119,3 +119,9 @@ fn rl::do_build(p0: i64) -> i64 @hdr {
 ## Stage R, item 1 (loop idiom, casts, typed region access)
 
 Gate: check_rul2rux files=1178 ok=925 fail=0 skipped=253 converted_lines=93176 asm_lines=98606. cli.rux lines containing op_ / st_ / un_ : 2847 / 430 / 111 (level 2 before: 3130 / 1952 / 111); `loop {` 193, `r_N[..]` accesses 740, `i64(` 10, `u8(` 22, remaining `op_Cast` 81. check_cli_rux 130/0. See decision 24.
+
+Housekeeping: `git status` showed no deleted tracked files (the earlier accidental removal hit only the untracked hdr_loop files, which were recreated and committed in 7468a9a). `stash@{0}` was the pre-fix WIP of item 1 made by my own `git stash; git stash apply`; its content is superseded by 7468a9a, so it was dropped.
+
+## Item 2 (modules)
+
+link_app + link_lib (`import fn`/`export fn`) and link_reg_app + link_reg_lib (`import region`/`export region`) link with `rul link` and print Output_i64=6 and 8; default_attrs parses `default @fg @pol`. `rul2rux --rxi` makes interface text. Open: stdlib `.rxi` (node DSL, item 11), dotted link names, `export chan` (item 6). See decision 25.
