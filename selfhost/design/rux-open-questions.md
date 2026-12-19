@@ -182,3 +182,7 @@ Reasons a raw call stays:
 ### aarch64.rux: 18 raw calls, 0 rewritten
 
 `ConstDataLoad` 11 (c), `RegionLen` 7 (c).
+
+### rux.rux: 20 raw calls and 2 comment tokens, 0 rewritten
+
+`ConstDataLoad` 17 (c), `SysArgc` 2 (c), `SysArgv` 1 (c). The two other `op_Name(` tokens (lines 5604 and 5643) are in comments that describe the raw form; they are not calls.
