@@ -1,6 +1,5 @@
 #!/bin/sh
-# selfhost/check_bench.sh: check the Rul rul-bench (selfhost/cli.rul built with BENCH = 1, see
-# selfhost/cli/8_bench.rul) against the Rust `rul-bench` oracle in selfhost/golden/bench. The
+# selfhost/check_bench.sh: check the Rul rul-bench (selfhost/cli.rux built with BENCH = 1) against the Rust `rul-bench` oracle in selfhost/golden/bench. The
 # driver is compiled from the current source with rulc (selfhost/build/rulc, from
 # selfhost/bootstrap.sh) next to the other selfhost tools as selfhost/build/rul-bench, so no Rust
 # is needed. Each case in cases.txt runs in a scratch directory set up like regen.sh does.
@@ -19,8 +18,8 @@ RULC=${RULC:-$R/selfhost/build/rulc}
 T=$(mktemp -d "${TMPDIR:-/tmp}/checkbench.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 BENCH=${BENCH:-$R/selfhost/build/rul-bench}
-sed 's/^const BENCH = 0$/const BENCH = 1/' "$R/selfhost/cli.rul" > "$T/bench.rul"
-"$RULC" "$T/bench.rul" "$BENCH" || { echo "check_bench: rulc failed on selfhost/cli.rul (BENCH = 1)"; exit 1; }
+sed 's/^const BENCH = 0$/const BENCH = 1/' "$R/selfhost/cli.rux" > "$T/bench.rux"
+"$RULC" "$T/bench.rux" "$BENCH" || { echo "check_bench: rulc failed on selfhost/cli.rux (BENCH = 1)"; exit 1; }
 norm() { sed -e 's/[0-9][0-9]* ns/N ns/g' -e 's/Time=[0-9.]* us/Time=N us/' \
   -e 's/ELF64=[0-9]* B (MachineCode=[0-9]* B)/ELF64=N B (MachineCode=N B)/'; }
 setup() {
