@@ -209,3 +209,18 @@ Kept, with the reason:
 - Gate policy: the semantic gates (check_rux, check_x64, check_cli, check_vfy, check_asm and
   the stage 2 == stage 3 bootstrap) decide; a byte-identical binary is not required, since the
   Rux code of the same function may compile to a different but equivalent node sequence.
+
+## Leaked abstractions: scope closed
+
+Definition used: a leak is a place where a Rux source shows the Rul IR it lowers to (raw node
+forms `op_`/`nd_`/`st_`/`un_`, `@id`/`@slot`, `@raw` declarations, `asm { }` bodies, `declare`
+of raw functions, `data seg` and `Func` text). The sweep over all 172 `.rux` files:
+- outside `selfhost/tests/`: 0 hits for every form above;
+- inside `selfhost/tests/`: 33 files use the escape forms on purpose. They are the tests of the
+  escape hatches themselves (`rawops`, `nd_node`, `node_attrs`, `body`, `slots`, `hdr_loop`,
+  `mixed`, `effects`, `ffi_lease_inside`, and the `opfix/` set). Rewriting them in plain Rux
+  would remove what they test, so they stay. The escape forms remain a documented language
+  feature; they are not used by any compiler source.
+
+Decided and recorded above: verifier message translation (verr_rux.sed), gate policy (semantic
+gates decide, not byte identity).
