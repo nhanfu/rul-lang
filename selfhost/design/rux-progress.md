@@ -277,7 +277,7 @@ PENDING-CI (cannot run here): check_aarch64 execution (28 programs, host is not 
 | C6 channels, tasks, `worker fn` | done | |
 | C7 modules, `.rxi`, link tests | done | the port of `stdlib/*.rul` is not done (see above) |
 | C8 columnar pipelines, kernels | done | forms and tests; `bench/` and `examples/` programs convert only as `nd_` node programs |
-| C9 rul2rux level 1, port of the selfhost sources | partly | eight tools cut over; the `asm { }` count did not reach zero (9324 raw lines, see below); tier2, opt, hdr, mcp, issue, wasm, inspect, trace, autotune, decompile, link, rl_reader, rul2rux and stdlib stay Rul |
+| C9 rul2rux level 1, port of the selfhost sources | partly | eight tools cut over; raw `asm { }` lines 9463 at 7523e58, 6090 now (allowlist `check_rux_asm.sh`, decision 41); the count did not reach zero; tier2, opt, hdr, mcp, issue, wasm, inspect, trace, autotune, decompile, link, rl_reader, rul2rux and stdlib stay Rul |
 | C10 rux in Rux, seed | done | `rux.rux`, `seed-rux/rux`, stage 2 == stage 3 for rux, asm, vfy, x64, hdr |
 | T0 verifier questions | done | |
 | T1 opcode inventory | done | `rux-inventory.md` |
@@ -287,7 +287,7 @@ PENDING-CI (cannot run here): check_aarch64 execution (28 programs, host is not 
 | T10 to T14 C2 to C6 | done | |
 | T15 modules and `.rxi` | done | link tests in `tests/rux` |
 | T16 ZoneMap note and columnar forms | done | decision 30 |
-| T17 port and `asm { }` reaches zero | partly | the gate "asm count reaches zero" is not met |
+| T17 port and `asm { }` reaches zero | partly | the gate "asm count reaches zero" is not met: 6090 raw lines remain (decision 41) |
 | T18 rux in Rux | done | |
 
 ### What is still raw Rul, and why
@@ -297,3 +297,24 @@ PENDING-CI (cannot run here): check_aarch64 execution (28 programs, host is not 
 - stdlib: see above.
 - Node programs in `bench/`, `examples/` and `stdlib/` convert as `nd_` calls.
 - `func_proof_base`: the linker writes it.
+
+## Session 2026-12-19: goals A to E
+
+Starting point: HEAD 7523e58 with an uncommitted working tree (cut-over sources, rul2rux changes, `seed-rux/rux` replaced). The working tree was reviewed, not discarded.
+
+Commits (each with its gate run before it):
+- d72833f rux: compiler port, `default` directive emitted for fg=0, seed-rux refreshed (decisions 42, 43)
+- c1268f7 rux: vfy, x64, asm cut over (asm/vfy/x64 binaries sha256-identical to HEAD)
+- 546c791 rux: cli, aarch64, tier0, graph cut over (rux | asm sha256 equal to HEAD for each)
+- next: `check_rux_asm.sh` (allowlist, decision 41), decisions 41-47, this section, converter WIP patch
+
+Status by goal:
+- A (remove `asm { }`): partly. 6090 raw lines remain (vfy 347, asm 916, x64 1895, cli 1622, aarch64 141, tier0 352, graph 165, rux 652), 22 blocks. The `rul2rux --why` histogram was not produced: `--why` reports only functions that fail conversion, and the extracted raw text gave no report. Next: find which input makes `--why` print (the `flush_why` path in `4_body.rul`), then fix the top reason.
+- B (readability, op_ count below 25%): not started; counts in decision 46.
+- C (port tier2, opt, hdr, mcp, issue, wasm, inspect, trace, autotune, decompile, link, tier0x, rl_reader, rul2rux): not started in this session.
+- D (stdlib as `.rux`, `.rul` generated): blocked, decision 47 (text identity).
+- E (this file, full run): done for the state of this commit (below).
+
+Converter blocker (decision 45): the uncommitted `rul2rux` changes are saved as `selfhost/design/rul2rux-converter-wip.patch` (applies to HEAD with `git apply`). The next step is the export flag (slot 15 of the header row) plus a fix for the label header that does not put raw text inside the body; each step must keep `check_rul2rux.sh` at 955/0.
+
+Full check run at the commit before this section (bootstrap stage 2 == stage 3, sha of cut-over binaries as in decision 41): bootstrap ok (asm 386913, vfy 502901, x64 305263 bytes); check_rux 115/0; check_rux_coverage rows=137 documented_no_form=1 fail=0; check_rux_comments ok; check_rux_check accepted_by_vfy=627 rejected_by_rux=0; check_rul2rux 955/0 (skipped 166, converted_lines 71990, asm_lines 45995); check_asm same=15; check_cli and check_cli_rux 130/0; check_vfy 220/0 (mutants 693/0); check_x64 fixpoint ok and 291/0; check_bench 94/0; check_rux_asm 6090 of 6090.
