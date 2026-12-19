@@ -112,11 +112,51 @@ Aset $n A_A $e
 Aset $n A_B %ty
 End $n
 
-Func rx::parse_stmt  # (0)
+# is_label(): the current token is a loop label such as 'run
+Func rx::is_label  # (0)
 $p = Gget G_P
 $k = Call rx::pk()
 $id = CmpEq $k T_IDENT
+$no = MaskNot $id
+If $no
+  Return 0
+End
+$s = Tkf $p TK_START
+$c = Byte $s
+$isq = CmpEq $c 39
+$r = Cast $isq
+End $r
+
+Func rx::parse_stmt  # (0)
+local %lab = 0
+$p = Gget G_P
+$k = Call rx::pk()
+$id = CmpEq $k T_IDENT
+$il = Call rx::is_label()
+$yl0 = CmpEq $il 1
+If $yl0
+  %lab = Call rx::adv()
+  _ = Call rx::expect(T_COLON, @"expected `:` after a loop label")
+  $isw = Call rx::kw(@"while")
+  $isl = Call rx::kw(@"loop")
+  $either = Add $isw $isl
+  $ok = CmpLt 0 $either
+  $nok = MaskNot $ok
+  If $nok
+    $p2 = Gget G_P
+    _ = Call rx::fail($p2, @"a label must be followed by `while` or `loop`")
+  End
+  $ln = Call rx::parse_stmt()
+  Aset $ln A_D %lab
+  Return $ln
+End
 If $id
+  $issw = Call rx::kw(@"switch")
+  $ysw = CmpEq $issw 1
+  If $ysw
+    $n = Call rx::parse_switch()
+    Return $n
+  End
   $islet = Call rx::kw(@"let")
   $yl = CmpEq $islet 1
   If $yl
@@ -189,6 +229,12 @@ If $id
   If $yb
     _ = Call rx::adv()
     $n = Call rx::nnew(S_BREAK, $p)
+    $bl = Call rx::is_label()
+    $ybl = CmpEq $bl 1
+    If $ybl
+      $lt = Call rx::adv()
+      Aset $n A_A $lt
+    End
     Return $n
   End
   $isco = Call rx::kw(@"continue")
@@ -196,6 +242,12 @@ If $id
   If $yc
     _ = Call rx::adv()
     $n = Call rx::nnew(S_CONT, $p)
+    $cl = Call rx::is_label()
+    $ycl = CmpEq $cl 1
+    If $ycl
+      $lt2 = Call rx::adv()
+      Aset $n A_A $lt2
+    End
     Return $n
   End
   $isre = Call rx::kw(@"return")
@@ -236,3 +288,60 @@ End
 $n = Call rx::nnew(S_EXPR, $p)
 Aset $n A_A $lhs
 End $n
+
+Func rx::parse_switch  # (0)
+local %first = 0
+local %last = 1
+local %n = 2
+local %arm = 3
+local %els = 4
+local %cnt = 5
+$p = Gget G_P
+_ = Call rx::adv()
+$scr = Call rx::parse_expr(0)
+_ = Call rx::expect(T_LBRACE, @"expected `{`")
+%n = Call rx::nnew(S_SWITCH, $p)
+Aset %n A_A $scr
+%first = Add 0 0
+%last = Add 0 0
+%els = Add 0 0
+%cnt = Add 0 0
+Block
+Loop
+$k = Call rx::pk()
+$close = CmpEq $k T_RBRACE
+BrIf $close 1
+$eof = CmpEq $k T_EOF
+If $eof
+  $pe = Gget G_P
+  _ = Call rx::fail($pe, @"unexpected end of file, `}` missing")
+End
+$ise = Call rx::kw(@"else")
+$yel = CmpEq $ise 1
+If $yel
+  _ = Call rx::adv()
+  _ = Call rx::expect(T_FATARROW, @"expected `=>`")
+  %els = Call rx::parse_block()
+Else
+  $ap = Gget G_P
+  $lab = Call rx::parse_expr(0)
+  _ = Call rx::expect(T_FATARROW, @"expected `=>`")
+  $body = Call rx::parse_block()
+  %arm = Call rx::nnew(S_ARM, $ap)
+  Aset %arm A_A $lab
+  Aset %arm A_B $body
+  %first = Call rx::list_add(%first, %last, %arm)
+  %last = Gget G_RV
+  %cnt = Add %cnt 1
+End
+Br 0
+End
+End
+_ = Call rx::expect(T_RBRACE, @"expected `}`")
+Aset %n A_B %first
+Aset %n A_C %els
+Aset %n A_D %cnt
+$nb = Gget G_NBRT
+$nb1 = Add $nb 1
+Gset G_NBRT $nb1
+End %n
