@@ -1,0 +1,159 @@
+# RFC 4648 hexadecimal codec (`hex`, CAP_NONE, bounded loops).
+#
+# Zero-syscall hex encoder (lowercase and uppercase) and strict decoder over Plain lo=0
+# regions (TaskSpawn worker-safe and RLFX shared-library-safe).
+#
+# Regions (all Plain, lo=0):
+#   - hex.in  (slot 0, u8, 0..67108864): input bytes (raw for encode, ASCII hex for decode)
+#   - hex.out (slot 1, u8, 0..67108864): output bytes (grown on demand)
+#
+# Exported functions:
+#   - hex::init() -> 0
+#   - hex::encode(in_off, in_len, out_off) -> 2*in_len, or <0
+#   - hex::encode_upper(in_off, in_len, out_off) -> 2*in_len, or <0
+#   - hex::decode(in_off, in_len, out_off) -> in_len/2, or <0
+#
+# Error codes: -1 range of the input or a negative argument; -2 length or output offset too
+# large (encode) or odd input length (decode); -3 input or output too large (decode);
+# -4 a byte that is not a hex digit (decode).
+cap NONE
+
+const HEX_MAX_BYTES = 67108864
+const HEX_INIT_BYTES = 4096
+const HEX_CHUNK = 4096
+const HEX_MAX_ENC_IN = 33554432
+
+export region hex.in: u8 slot 0 min 0 max 67108864
+export region hex.out: u8 slot 1 min 0 max 67108864
+
+data hex_digits_lower {
+  LOWER = "0123456789abcdef"
+}
+
+data hex_digits_upper {
+  UPPER = "0123456789ABCDEF"
+}
+
+# Maps an input byte to its value 0..15, or to 255 when it is not a hex digit.
+data hex_decode_table {
+  DECODE = hex "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00010203040506070809ffffffffffffff0a0b0c0d0e0fffffffffffffffffffffffffffffffffffffffffffffffffffff0a0b0c0d0e0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+}
+
+export fn hex::init() -> i64 {
+  if len(hex.in) == 0 {
+    new(hex.in, HEX_INIT_BYTES)
+  }
+  if len(hex.out) == 0 {
+    new(hex.out, HEX_INIT_BYTES)
+  }
+  return 0
+}
+
+# Makes hex.out at least `need` bytes long. Growth is at least 4096 bytes and never past the
+# maximum of the region.
+fn hex::reserve_out(need: i64) -> i64 {
+  let cur = len(hex.out)
+  if need > cur {
+    var grow_by = need - cur
+    if grow_by < HEX_CHUNK {
+      grow_by = HEX_CHUNK
+    }
+    if grow_by > HEX_MAX_BYTES - cur {
+      grow_by = HEX_MAX_BYTES - cur
+    }
+    grow(hex.out, grow_by)
+  }
+  return 0
+}
+
+fn hex::encode_impl(in_off: i64, in_len: i64, out_off: i64, upper: i64) -> i64 {
+  let in_size = len(hex.in)
+  if in_off < 0 || in_len < 0 || out_off < 0 {
+    return -1
+  }
+  if in_off > in_size || in_len > in_size - in_off {
+    return -1
+  }
+  if in_len > HEX_MAX_ENC_IN || out_off > HEX_MAX_BYTES {
+    return -2
+  }
+  if in_len * 2 > HEX_MAX_BYTES - out_off {
+    return -2
+  }
+  hex::reserve_out(out_off + in_len * 2)
+
+  var pos = 0
+  while pos < in_len @bound(16385) {
+    var chunk = in_len - pos
+    if chunk > HEX_CHUNK {
+      chunk = HEX_CHUNK
+    }
+    var i = 0
+    while i < chunk @bound(4096) {
+      let b = i64(hex.in[in_off + pos + i])
+      let dst = out_off + (pos + i) * 2
+      let hi = b >> 4
+      let lo = b & 15
+      if upper != 0 {
+        hex.out[dst] = u8(hex_digits_upper[hi])
+        hex.out[dst + 1] = u8(hex_digits_upper[lo])
+      } else {
+        hex.out[dst] = u8(hex_digits_lower[hi])
+        hex.out[dst + 1] = u8(hex_digits_lower[lo])
+      }
+      i += 1
+    }
+    pos += chunk
+  }
+  return in_len * 2
+}
+
+export fn hex::encode(in_off: i64, in_len: i64, out_off: i64) -> i64 {
+  return hex::encode_impl(in_off, in_len, out_off, 0)
+}
+
+export fn hex::encode_upper(in_off: i64, in_len: i64, out_off: i64) -> i64 {
+  return hex::encode_impl(in_off, in_len, out_off, 1)
+}
+
+export fn hex::decode(in_off: i64, in_len: i64, out_off: i64) -> i64 {
+  let in_size = len(hex.in)
+  if in_off < 0 || in_len < 0 || out_off < 0 {
+    return -1
+  }
+  if in_off > in_size || in_len > in_size - in_off {
+    return -1
+  }
+  if (in_len & 1) != 0 {
+    return -2
+  }
+  if in_len > HEX_MAX_BYTES {
+    return -3
+  }
+  let out_len = in_len >> 1
+  if out_len > HEX_MAX_BYTES - out_off {
+    return -3
+  }
+  hex::reserve_out(out_off + out_len)
+
+  var pos = 0
+  while pos < out_len @bound(16385) {
+    var chunk = out_len - pos
+    if chunk > HEX_CHUNK {
+      chunk = HEX_CHUNK
+    }
+    var i = 0
+    while i < chunk @bound(4096) {
+      let j = pos + i
+      let hi = i64(hex_decode_table[i64(hex.in[in_off + j * 2])])
+      let lo = i64(hex_decode_table[i64(hex.in[in_off + j * 2 + 1])])
+      if hi > 15 || lo > 15 {
+        return -4
+      }
+      hex.out[out_off + j] = u8((hi << 4) | lo)
+      i += 1
+    }
+    pos += chunk
+  }
+  return out_len
+}

@@ -1,0 +1,342 @@
+# Rux port of stdlib/base64.rul: RFC 4648 Base64 and Base64URL codec (`base64`, CAP_NONE, bounded loops).
+#
+# Zero-syscall standard Base64 (+/ with optional = padding on encode, padded on strict decode) and
+# URL-safe Base64URL (-_ with optional padding) over Plain lo=0 regions (TaskSpawn worker-safe and
+# RLFX shared-library-safe).
+#
+# Regions (all Plain, lo=0):
+#   - base64.in  (slot 0, u8, 0..67108864): input buffer
+#   - base64.out (slot 1, u8, 0..67108864): output buffer (grown on demand)
+#
+# Exported functions:
+#   - base64::init() -> 0
+#   - base64::encode(in_off, in_len, out_off) -> out_len, or <0 (RFC 4648 std +/ with =)
+#   - base64::encode_url(in_off, in_len, out_off, pad) -> out_len, or <0 (RFC 4648 s5 -_; = only if pad != 0)
+#   - base64::decode(in_off, in_len, out_off) -> out_len, or <0 (strict RFC 4648 std +/ padded)
+#   - base64::decode_url(in_off, in_len, out_off) -> out_len, or <0 (RFC 4648 s5 -_ padded or unpadded)
+#
+# Error codes of the encoders: -1 range of the input or a negative argument; -2 input or output
+# too large. Error codes of the decoders: -1 range of the input or a negative argument; -2 length
+# not valid for the variant; -3 output offset or output too large; -4 a byte outside the alphabet,
+# or a misplaced '='; -5 non-zero bits below the last decoded digit.
+cap NONE
+
+const B64_MAX_BYTES = 67108864
+const B64_MAX_ENC_IN = 50331648
+const B64_INIT_BYTES = 4096
+const B64_CHUNK_GROUPS = 4096
+const B64_MIN_GROW = 4096
+const B64_PAD = 61
+const B64_FLAG_URL = 1
+const B64_FLAG_PAD = 2
+
+export region base64.in: u8 slot 0 min 0 max 67108864
+export region base64.out: u8 slot 1 min 0 max 67108864
+
+data base64_alphabet_std {
+  ALPHABET_STD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+}
+
+data base64_alphabet_url {
+  ALPHABET_URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+}
+
+# Maps an ASCII byte to its 6-bit value 0..63, or to 255 when it is not a digit of the alphabet.
+data base64_decode_std {
+  DECODE_STD = hex "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3effffff3f3435363738393a3b3c3dffffffffffffff000102030405060708090a0b0c0d0e0f10111213141516171819ffffffffffff1a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30313233ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+}
+
+data base64_decode_url {
+  DECODE_URL = hex "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3effff3435363738393a3b3c3dffffffffffffff000102030405060708090a0b0c0d0e0f10111213141516171819ffffffff3fff1a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30313233ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+}
+
+export fn base64::init() -> i64 {
+  if len(base64.in) == 0 {
+    new(base64.in, B64_INIT_BYTES)
+  }
+  if len(base64.out) == 0 {
+    new(base64.out, B64_INIT_BYTES)
+  }
+  return 0
+}
+
+# Makes base64.out at least `need` bytes long. Growth is at least B64_MIN_GROW bytes and never past
+# the maximum of the region.
+fn base64::reserve_out(need: i64) -> i64 {
+  let cur = len(base64.out)
+  if need > cur {
+    var grow_by = need - cur
+    if grow_by < B64_MIN_GROW {
+      grow_by = B64_MIN_GROW
+    }
+    if grow_by > B64_MAX_BYTES - cur {
+      grow_by = B64_MAX_BYTES - cur
+    }
+    grow(base64.out, grow_by)
+  }
+  return 0
+}
+
+# Returns the 6-bit digit for an index 0..63 in the standard or the URL-safe alphabet.
+fn base64::enc_digit(idx: i64, url: i64) -> i64 {
+  if url != 0 {
+    return i64(base64_alphabet_url[idx])
+  }
+  return i64(base64_alphabet_std[idx])
+}
+
+# Returns the decoded value of an ASCII byte, or 255 when the byte is not in the alphabet.
+fn base64::dec_value(c: i64, url: i64) -> i64 {
+  if url != 0 {
+    return i64(base64_decode_url[c])
+  }
+  return i64(base64_decode_std[c])
+}
+
+# flags: bit 0 selects the URL-safe alphabet, bit 1 adds the = padding.
+fn base64::encode_impl(in_off: i64, in_len: i64, out_off: i64, flags: i64) -> i64 {
+  let url = flags & B64_FLAG_URL
+  let pad = flags & B64_FLAG_PAD
+  let in_size = len(base64.in)
+  if in_off < 0 || in_len < 0 || out_off < 0 {
+    return -1
+  }
+  if in_off > in_size || in_len > in_size - in_off {
+    return -1
+  }
+  if in_len > B64_MAX_ENC_IN || out_off > B64_MAX_BYTES {
+    return -2
+  }
+
+  let groups = in_len / 3
+  let rem = in_len - groups * 3
+  var out_len = groups * 4
+  if rem == 1 {
+    if pad != 0 {
+      out_len = out_len + 4
+    } else {
+      out_len = out_len + 2
+    }
+  }
+  if rem == 2 {
+    if pad != 0 {
+      out_len = out_len + 4
+    } else {
+      out_len = out_len + 3
+    }
+  }
+  if out_len > B64_MAX_BYTES - out_off {
+    return -2
+  }
+  base64::reserve_out(out_off + out_len)
+
+  var pos = 0
+  while pos < groups @bound(4100) {
+    var chunk = groups - pos
+    if chunk > B64_CHUNK_GROUPS {
+      chunk = B64_CHUNK_GROUPS
+    }
+    var i = 0
+    while i < chunk @bound(4096) {
+      let g = pos + i
+      let src = in_off + g * 3
+      let dst = out_off + g * 4
+      let b0 = i64(base64.in[src])
+      let b1 = i64(base64.in[src + 1])
+      let b2 = i64(base64.in[src + 2])
+      let v = (b0 << 16) | (b1 << 8) | b2
+      base64.out[dst] = u8(base64::enc_digit(v >> 18, url))
+      base64.out[dst + 1] = u8(base64::enc_digit((v >> 12) & 63, url))
+      base64.out[dst + 2] = u8(base64::enc_digit((v >> 6) & 63, url))
+      base64.out[dst + 3] = u8(base64::enc_digit(v & 63, url))
+      i += 1
+    }
+    pos += chunk
+  }
+
+  let tail = in_off + groups * 3
+  let tdst = out_off + groups * 4
+  if rem == 1 {
+    let b0 = i64(base64.in[tail])
+    base64.out[tdst] = u8(base64::enc_digit(b0 >> 2, url))
+    base64.out[tdst + 1] = u8(base64::enc_digit((b0 & 3) << 4, url))
+    if pad != 0 {
+      base64.out[tdst + 2] = u8(B64_PAD)
+      base64.out[tdst + 3] = u8(B64_PAD)
+    }
+  }
+  if rem == 2 {
+    let b0 = i64(base64.in[tail])
+    let b1 = i64(base64.in[tail + 1])
+    base64.out[tdst] = u8(base64::enc_digit(b0 >> 2, url))
+    base64.out[tdst + 1] = u8(base64::enc_digit(((b0 & 3) << 4) | (b1 >> 4), url))
+    base64.out[tdst + 2] = u8(base64::enc_digit((b1 & 15) << 2, url))
+    if pad != 0 {
+      base64.out[tdst + 3] = u8(B64_PAD)
+    }
+  }
+  return out_len
+}
+
+fn base64::decode_impl(in_off: i64, in_len: i64, out_off: i64, url: i64) -> i64 {
+  let in_size = len(base64.in)
+  if in_off < 0 || in_len < 0 || out_off < 0 {
+    return -1
+  }
+  if in_off > in_size || in_len > in_size - in_off {
+    return -1
+  }
+  if out_off > B64_MAX_BYTES {
+    return -3
+  }
+  if in_len == 0 {
+    return 0
+  }
+
+  let rem = in_len & 3
+  if rem == 1 {
+    return -2
+  }
+  if url == 0 && rem != 0 {
+    return -2
+  }
+
+  # The last quad is decoded with the tail: a length that is a multiple of 4 has a 4-character
+  # tail; an unpadded URL-safe length leaves a tail of 2 or 3 characters.
+  var quads = in_len >> 2
+  var tail_len = rem
+  if rem == 0 {
+    quads = quads - 1
+    tail_len = 4
+  }
+  let tail = in_off + quads * 4
+
+  var tail_out = 0
+  var t0 = 0
+  var t1 = 0
+  var t2 = 0
+  var t3 = 0
+  if tail_len == 2 {
+    t0 = base64::dec_value(i64(base64.in[tail]), url)
+    t1 = base64::dec_value(i64(base64.in[tail + 1]), url)
+    if t0 > 63 || t1 > 63 {
+      return -4
+    }
+    if t1 & 15 != 0 {
+      return -5
+    }
+    tail_out = 1
+  }
+  if tail_len == 3 {
+    t0 = base64::dec_value(i64(base64.in[tail]), url)
+    t1 = base64::dec_value(i64(base64.in[tail + 1]), url)
+    t2 = base64::dec_value(i64(base64.in[tail + 2]), url)
+    if t0 > 63 || t1 > 63 || t2 > 63 {
+      return -4
+    }
+    if t2 & 3 != 0 {
+      return -5
+    }
+    tail_out = 2
+  }
+  if tail_len == 4 {
+    let c2 = i64(base64.in[tail + 2])
+    let c3 = i64(base64.in[tail + 3])
+    t0 = base64::dec_value(i64(base64.in[tail]), url)
+    t1 = base64::dec_value(i64(base64.in[tail + 1]), url)
+    if t0 > 63 || t1 > 63 {
+      return -4
+    }
+    if c2 == B64_PAD {
+      if c3 != B64_PAD {
+        return -4
+      }
+      if t1 & 15 != 0 {
+        return -5
+      }
+      tail_out = 1
+    } else {
+      t2 = base64::dec_value(c2, url)
+      if t2 > 63 {
+        return -4
+      }
+      if c3 == B64_PAD {
+        if t2 & 3 != 0 {
+          return -5
+        }
+        tail_out = 2
+      } else {
+        t3 = base64::dec_value(c3, url)
+        if t3 > 63 {
+          return -4
+        }
+        tail_out = 3
+      }
+    }
+  }
+
+  let out_len = quads * 3 + tail_out
+  if out_len > B64_MAX_BYTES - out_off {
+    return -3
+  }
+  base64::reserve_out(out_off + out_len)
+
+  var pos = 0
+  while pos < quads @bound(4100) {
+    var chunk = quads - pos
+    if chunk > B64_CHUNK_GROUPS {
+      chunk = B64_CHUNK_GROUPS
+    }
+    var i = 0
+    while i < chunk @bound(4096) {
+      let q = pos + i
+      let src = in_off + q * 4
+      let v0 = base64::dec_value(i64(base64.in[src]), url)
+      let v1 = base64::dec_value(i64(base64.in[src + 1]), url)
+      let v2 = base64::dec_value(i64(base64.in[src + 2]), url)
+      let v3 = base64::dec_value(i64(base64.in[src + 3]), url)
+      if v0 > 63 || v1 > 63 || v2 > 63 || v3 > 63 {
+        return -4
+      }
+      let w = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
+      let dst = out_off + q * 3
+      base64.out[dst] = u8(w >> 16)
+      base64.out[dst + 1] = u8((w >> 8) & 255)
+      base64.out[dst + 2] = u8(w & 255)
+      i += 1
+    }
+    pos += chunk
+  }
+
+  let tdst = out_off + quads * 3
+  if tail_out > 0 {
+    base64.out[tdst] = u8((t0 << 2) | (t1 >> 4))
+  }
+  if tail_out > 1 {
+    base64.out[tdst + 1] = u8(((t1 & 15) << 4) | (t2 >> 2))
+  }
+  if tail_out > 2 {
+    base64.out[tdst + 2] = u8(((t2 & 3) << 6) | t3)
+  }
+  return out_len
+}
+
+export fn base64::encode(in_off: i64, in_len: i64, out_off: i64) -> i64 {
+  return base64::encode_impl(in_off, in_len, out_off, B64_FLAG_PAD)
+}
+
+export fn base64::encode_url(in_off: i64, in_len: i64, out_off: i64, pad: i64) -> i64 {
+  var flags = B64_FLAG_URL
+  if pad != 0 {
+    flags = flags | B64_FLAG_PAD
+  }
+  return base64::encode_impl(in_off, in_len, out_off, flags)
+}
+
+export fn base64::decode(in_off: i64, in_len: i64, out_off: i64) -> i64 {
+  return base64::decode_impl(in_off, in_len, out_off, 0)
+}
+
+export fn base64::decode_url(in_off: i64, in_len: i64, out_off: i64) -> i64 {
+  return base64::decode_impl(in_off, in_len, out_off, 1)
+}
