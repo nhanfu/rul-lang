@@ -1,0 +1,1206 @@
+# Rux standard library: zero-copy HTTP/1.1 client builder and streaming chunked response parser
+# (`httpc`, CAP_NONE, bounded loops).
+#
+# Pure-Rux HTTP/1.1 request serializer, RFC 6455 WebSocket upgrade handshake builder, and an
+# incremental streaming response parser with a Transfer-Encoding: chunked state machine over
+# Plain lo=0 regions (TaskSpawn worker-safe and RLFX shared-library-safe).
+#
+# Regions (all Plain, lo=0):
+#   - httpc.tx      (slot 0, u8,  0..68157440): serialized HTTP/1.1 request bytes (64 MiB body + 1 MiB header headroom)
+#   - httpc.rx      (slot 1, u8,  0..68157440): incoming raw HTTP/1.1 response stream (65 MiB)
+#   - httpc.body    (slot 2, u8,  0..67108864): request body input / decoded response body output (64 MiB)
+#   - httpc.scratch (slot 3, u8,  0..65536):    caller input for path/host/headers/ws-key & resp_find_header output
+#   - httpc.meta    (slot 4, i64, 0..64):       builder cursor, incremental response parser state & max_body limit
+#
+# Span convention for req_begin / req_ws_upgrade (at most 4 arguments per function):
+#   span = (off << 32) | (len & 0xFFFFFFFF)  (see httpc::span)
+# Method codes: 1=GET, 2=POST, 3=PUT, 4=DELETE, 5=HEAD.
+#
+# Response parser states (httpc.meta[M_RESP_STATE]): 0 = header block, 1 = fixed-length body,
+# 2 = chunk-size line, 3 = chunk data, 4 = CRLF after chunk data, 5 = trailer section,
+# 6 = complete, -1 = error (sticky until resp_reset).
+#
+# Exported functions, in order:
+#   httpc::init, httpc::span, httpc::req_begin, httpc::req_add_header, httpc::req_finish,
+#   httpc::req_ws_upgrade, httpc::resp_reset, httpc::resp_parse, httpc::resp_status,
+#   httpc::resp_body_len, httpc::resp_keep_alive, httpc::resp_find_header, httpc::set_max_body.
+# Rux exports every function, so the internal helpers (tx_reserve, tx_append_const,
+# tx_append_scratch, tx_append_u64, validate_scratch, rx_eq_ci_const, rx_eq_ci_scratch,
+# parse_headers_block) are exports too. They are defined before the public functions, which
+# call them (the verifier needs callees before callers), and their region effects are declared
+# so that the public effects equal those of the original module.
+cap 0x0
+
+const HTTPC_MAX_BYTES = 68157440
+const HTTPC_MAX_BODY = 67108864
+const HTTPC_CHUNK = 4096
+const HTTPC_SCRATCH_MAX = 65536
+const HTTPC_META_WORDS = 64
+const HTTPC_MAX_CHUNK_STEPS = 999999
+const MASK_32 = 0xffffffff
+const METHOD_GET = 1
+const METHOD_POST = 2
+const METHOD_PUT = 3
+const METHOD_DELETE = 4
+const METHOD_HEAD = 5
+
+const M_TX_LEN = 0
+const M_REQ_ACTIVE = 1
+const M_REQ_METHOD = 2
+const M_RESP_STATE = 8
+const M_RESP_STATUS = 9
+const M_RESP_BODY_LEN = 10
+const M_RESP_KEEP_ALIVE = 11
+const M_RESP_HDR_START = 12
+const M_RESP_HDR_END = 13
+const M_RESP_CL = 14
+const M_RESP_CHUNKED = 15
+const M_RESP_CONSUMED = 16
+const M_RESP_CHUNK_REM = 17
+const M_RESP_CHUNK_STEPS = 18
+const M_MAX_BODY = 19
+
+# Offsets and lengths into httpc_text (the constant text segment).
+const TXT_GET = 0            # "GET " (4)
+const TXT_POST = 4           # "POST " (5)
+const TXT_PUT = 9            # "PUT " (4)
+const TXT_DELETE = 13        # "DELETE " (7)
+const TXT_HEAD = 20          # "HEAD " (5)
+const TXT_HOST_LINE = 25     # " HTTP/1.1\r\nHost: " (17)
+const TXT_CRLF = 42          # "\r\n" (2)
+const TXT_COLON_SP = 44      # ": " (2)
+const TXT_CONTENT_LENGTH = 46 # "Content-Length: " (16)
+const TXT_KEEP_ALIVE = 62    # "Connection: keep-alive\r\n\r\n" (26)
+const TXT_CLOSE = 88         # "Connection: close\r\n\r\n" (21)
+const TXT_WS_UPGRADE = 109   # "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " (62)
+const TXT_WS_VERSION = 171   # "\r\nSec-WebSocket-Version: 13\r\n\r\n" (31)
+const TXT_HTTP_1_DOT = 202   # "HTTP/1." (7)
+const TXT_CONTENT_LENGTH_LC = 209 # "content-length" (14)
+const TXT_TRANSFER_ENCODING_LC = 223 # "transfer-encoding" (17)
+const TXT_CONNECTION_LC = 240 # "connection" (10)
+const TXT_CHUNKED_LC = 250   # "chunked" (7)
+const TXT_CLOSE_LC = 257     # "close" (5)
+const TXT_KEEP_ALIVE_LC = 262 # "keep-alive" (10)
+
+export region httpc.tx: u8 slot 0 min 0 max HTTPC_MAX_BYTES
+export region httpc.rx: u8 slot 1 min 0 max HTTPC_MAX_BYTES
+export region httpc.body: u8 slot 2 min 0 max HTTPC_MAX_BODY
+export region httpc.scratch: u8 slot 3 min 0 max HTTPC_SCRATCH_MAX
+export region httpc.meta: i64 slot 4 min 0 max HTTPC_META_WORDS
+
+# Token characters (RFC 9110 tchar) as 1, everything else as 0.
+data httpc_tchar {
+  TCHAR = hex "00000000000000000000000000000000000000000000000000000000000000000001000101010101000001010001010001010101010101010101000000000000000101010101010101010101010101010101010101010101010101000000010101010101010101010101010101010101010101010101010101010100010001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+}
+
+# Byte-to-lowercase map for ASCII letters; every other byte maps to itself.
+data httpc_lower {
+  LOWER = hex "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f406162636465666768696a6b6c6d6e6f707172737475767778797a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+}
+
+# Constant text: request-line pieces, header lines, WebSocket headers and parser keywords.
+data httpc_text {
+  TEXT = hex "47455420504f5354205055542044454c45544520484541442020485454502f312e310d0a486f73743a200d0a3a20436f6e74656e742d4c656e6774683a20436f6e6e656374696f6e3a206b6565702d616c6976650d0a0d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a0d0a557067726164653a20776562736f636b65740d0a436f6e6e656374696f6e3a20557067726164650d0a5365632d576562536f636b65742d4b65793a200d0a5365632d576562536f636b65742d56657273696f6e3a2031330d0a0d0a485454502f312e636f6e74656e742d6c656e6774687472616e736665722d656e636f64696e67636f6e6e656374696f6e6368756e6b6564636c6f73656b6565702d616c697665"
+}
+
+# Grows httpc.tx so that it holds need bytes: at least 4096 bytes per growth, never past the
+# maximum. Returns 1, or 0 when need is above HTTPC_MAX_BYTES.
+fn httpc::tx_reserve(need: i64) -> i64 effects(slot 0 owned->owned) {
+  if need > HTTPC_MAX_BYTES {
+    return 0
+  }
+  if len(httpc.tx) < need {
+    var grow_by = need - len(httpc.tx)
+    if grow_by < HTTPC_CHUNK {
+      grow_by = HTTPC_CHUNK
+    }
+    if grow_by > HTTPC_MAX_BYTES - len(httpc.tx) {
+      grow_by = HTTPC_MAX_BYTES - len(httpc.tx)
+    }
+    grow(httpc.tx, grow_by)
+  }
+  return 1
+}
+
+# Appends n bytes of httpc_text at off to httpc.tx. Returns the new tx length, or -1 when it
+# would exceed HTTPC_MAX_BYTES.
+fn httpc::tx_append_const(off: i64, n: i64) -> i64 effects(slots 0,4 owned->owned) {
+  let tx_len = httpc.meta[M_TX_LEN]
+  let new_len = tx_len + n
+  if httpc::tx_reserve(new_len) == 0 {
+    return -1
+  }
+  var i = 0
+  while i < n @bound(65536) {
+    httpc.tx[tx_len + i] = httpc_text[off + i]
+    i += 1
+  }
+  httpc.meta[M_TX_LEN] = new_len
+  return new_len
+}
+
+# Appends n bytes of httpc.scratch at off to httpc.tx. Returns the new tx length, or -1 when it
+# would exceed HTTPC_MAX_BYTES.
+fn httpc::tx_append_scratch(off: i64, n: i64) -> i64 effects(slots 0,3,4 owned->owned) {
+  let tx_len = httpc.meta[M_TX_LEN]
+  let new_len = tx_len + n
+  if httpc::tx_reserve(new_len) == 0 {
+    return -1
+  }
+  var i = 0
+  while i < n @bound(65536) {
+    httpc.tx[tx_len + i] = httpc.scratch[off + i]
+    i += 1
+  }
+  httpc.meta[M_TX_LEN] = new_len
+  return new_len
+}
+
+# Appends the decimal digits of val to httpc.tx. A negative value appends nothing.
+fn httpc::tx_append_u64(val: i64) -> i64 effects(slots 0,4 owned->owned) {
+  let tx_len = httpc.meta[M_TX_LEN]
+  if httpc::tx_reserve(tx_len + 24) == 0 {
+    return -1
+  }
+  if val == 0 {
+    httpc.tx[tx_len] = u8(48)
+    httpc.meta[M_TX_LEN] = tx_len + 1
+    return tx_len + 1
+  }
+  var v = val
+  var count = 0
+  while v > 0 @bound(32) {
+    httpc.tx[tx_len + count] = u8(48 + v % 10)
+    v = v / 10
+    count += 1
+  }
+  var lo = 0
+  var hi = count - 1
+  while lo < hi @bound(32) {
+    let a = httpc.tx[tx_len + lo]
+    httpc.tx[tx_len + lo] = httpc.tx[tx_len + hi]
+    httpc.tx[tx_len + hi] = a
+    lo += 1
+    hi -= 1
+  }
+  httpc.meta[M_TX_LEN] = tx_len + count
+  return tx_len + count
+}
+
+# Returns 1 when the n bytes at off of httpc.scratch are valid for mode:
+# 0 = visible ASCII 33..126 (non-empty allowed only by mode 2),
+# 1 = RFC 9110 token characters (non-empty), 2 = header value (no CTLs except HTAB, no DEL).
+fn httpc::validate_scratch(off: i64, n: i64, mode: i64) -> i64 effects(slot 3 owned->owned) {
+  let slen = len(httpc.scratch)
+  if off < 0 || n < 0 || off > slen || n > slen - off {
+    return 0
+  }
+  if mode != 2 && n == 0 {
+    return 0
+  }
+  var i = 0
+  while i < n @bound(65536) {
+    let b = i64(httpc.scratch[off + i])
+    if mode == 0 {
+      if b < 33 || b > 126 {
+        return 0
+      }
+    } else {
+      if mode == 1 {
+        if i64(httpc_tchar[b]) == 0 {
+          return 0
+        }
+      } else {
+        if b == 127 || (b < 32 && b != 9) {
+          return 0
+        }
+      }
+    }
+    i += 1
+  }
+  return 1
+}
+
+# Returns 1 when the n bytes of httpc.rx at roff equal the sn bytes of httpc_text at soff,
+# ASCII case-insensitively (the text is already lowercase).
+fn httpc::rx_eq_ci_const(roff: i64, n: i64, soff: i64, sn: i64) -> i64 effects(slot 1 owned->owned) {
+  if n != sn {
+    return 0
+  }
+  var i = 0
+  while i < n @bound(65536) {
+    let a = i64(httpc_lower[i64(httpc.rx[roff + i])])
+    if a != i64(httpc_text[soff + i]) {
+      return 0
+    }
+    i += 1
+  }
+  return 1
+}
+
+# Returns 1 when the n bytes of httpc.rx at roff equal the sn bytes of httpc.scratch at soff,
+# ASCII case-insensitively.
+fn httpc::rx_eq_ci_scratch(roff: i64, n: i64, soff: i64, sn: i64) -> i64 effects(slots 1,3 owned->owned) {
+  if n != sn {
+    return 0
+  }
+  var i = 0
+  while i < n @bound(65536) {
+    let a = i64(httpc_lower[i64(httpc.rx[roff + i])])
+    let b = i64(httpc_lower[i64(httpc.scratch[soff + i])])
+    if a != b {
+      return 0
+    }
+    i += 1
+  }
+  return 1
+}
+
+# Parses the status line and the header block of httpc.rx. hend is the index of the CR of the
+# CRLF that ends the last header line (the blank line follows it). Stores the status, the
+# header bounds, the keep-alive flag, Content-Length, the chunked flag and the consumed count,
+# then selects the next state. Returns 0, or a negative error (the caller sets the state to -1).
+fn httpc::parse_headers_block(hend: i64, is_head: i64) -> i64 effects(slots 1,4 owned->owned) {
+  var cr = -1
+  var i = 0
+  while i <= hend @bound(65536) {
+    if i64(httpc.rx[i]) == 13 {
+      cr = i
+      break
+    }
+    i += 1
+  }
+  if cr < 12 {
+    return -2
+  }
+  var k = 0
+  while k < 7 @bound(16) {
+    if i64(httpc.rx[k]) != i64(httpc_text[TXT_HTTP_1_DOT + k]) {
+      return -2
+    }
+    k += 1
+  }
+  let minor = i64(httpc.rx[7])
+  if minor != 48 && minor != 49 {
+    return -2
+  }
+  if i64(httpc.rx[8]) != 32 {
+    return -2
+  }
+  let d1 = i64(httpc.rx[9])
+  let d2 = i64(httpc.rx[10])
+  let d3 = i64(httpc.rx[11])
+  if d1 < 49 || d1 > 53 {
+    return -2
+  }
+  if d2 < 48 || d2 > 57 {
+    return -2
+  }
+  if d3 < 48 || d3 > 57 {
+    return -2
+  }
+  if cr > 12 {
+    if i64(httpc.rx[12]) != 32 {
+      return -2
+    }
+  }
+  let status = (d1 - 48) * 100 + (d2 - 48) * 10 + (d3 - 48)
+  httpc.meta[M_RESP_STATUS] = status
+  httpc.meta[M_RESP_HDR_START] = cr + 2
+  httpc.meta[M_RESP_HDR_END] = hend + 2
+
+  var cl = -1
+  var chunked = 0
+  var conn_close = 0
+  var conn_keep = 0
+  var pos = cr + 2
+  let lim = hend + 2
+  while pos < lim @bound(65536) {
+    var colon = -1
+    var j = pos
+    while j < lim @bound(65536) {
+      let c = i64(httpc.rx[j])
+      if c == 13 {
+        break
+      }
+      if colon < 0 && c == 58 {
+        colon = j
+      }
+      j += 1
+    }
+    if colon <= pos {
+      return -3
+    }
+    var n = pos
+    while n < colon @bound(65536) {
+      if i64(httpc_tchar[i64(httpc.rx[n])]) == 0 {
+        return -3
+      }
+      n += 1
+    }
+    var vs = colon + 1
+    while vs < j @bound(65536) {
+      let c = i64(httpc.rx[vs])
+      if c != 32 && c != 9 {
+        break
+      }
+      vs += 1
+    }
+    var ve = j
+    while ve > vs @bound(65536) {
+      let c = i64(httpc.rx[ve - 1])
+      if c != 32 && c != 9 {
+        break
+      }
+      ve -= 1
+    }
+    let vlen = ve - vs
+    let nlen = colon - pos
+
+    if httpc::rx_eq_ci_const(pos, nlen, TXT_CONTENT_LENGTH_LC, 14) == 1 {
+      if vlen <= 0 {
+        return -4
+      }
+      var cl_new = 0
+      var d = 0
+      while d < vlen @bound(65536) {
+        let c = i64(httpc.rx[vs + d])
+        if c < 48 || c > 57 {
+          return -4
+        }
+        var mb = httpc.meta[M_MAX_BODY]
+        if mb < 1 || mb > HTTPC_MAX_BODY {
+          mb = HTTPC_MAX_BODY
+        }
+        cl_new = cl_new * 10 + (c - 48)
+        if cl_new > mb {
+          return -4
+        }
+        d += 1
+      }
+      if cl >= 0 && cl != cl_new {
+        return -5
+      }
+      cl = cl_new
+    }
+
+    if httpc::rx_eq_ci_const(pos, nlen, TXT_TRANSFER_ENCODING_LC, 17) == 1 {
+      if chunked == 1 {
+        return -6
+      }
+      if httpc::rx_eq_ci_const(vs, vlen, TXT_CHUNKED_LC, 7) != 1 {
+        return -6
+      }
+      chunked = 1
+    }
+
+    if httpc::rx_eq_ci_const(pos, nlen, TXT_CONNECTION_LC, 10) == 1 {
+      var t = vs
+      while t < ve @bound(65536) {
+        while t < ve @bound(65536) {
+          let c = i64(httpc.rx[t])
+          if c != 32 && c != 9 && c != 44 {
+            break
+          }
+          t += 1
+        }
+        if t >= ve {
+          break
+        }
+        var te = t
+        while te < ve @bound(65536) {
+          if i64(httpc.rx[te]) == 44 {
+            break
+          }
+          te += 1
+        }
+        var tend = te
+        while tend > t @bound(65536) {
+          let c = i64(httpc.rx[tend - 1])
+          if c != 32 && c != 9 {
+            break
+          }
+          tend -= 1
+        }
+        let tl = tend - t
+        if httpc::rx_eq_ci_const(t, tl, TXT_CLOSE_LC, 5) == 1 {
+          conn_close = 1
+        }
+        if httpc::rx_eq_ci_const(t, tl, TXT_KEEP_ALIVE_LC, 10) == 1 {
+          conn_keep = 1
+        }
+        t = te + 1
+      }
+    }
+
+    pos = j + 2
+  }
+
+  if cl >= 0 && chunked == 1 {
+    return -7
+  }
+  var keep_alive = minor - 48
+  if conn_keep == 1 {
+    keep_alive = 1
+  }
+  if conn_close == 1 {
+    keep_alive = 0
+  }
+  httpc.meta[M_RESP_KEEP_ALIVE] = keep_alive
+  httpc.meta[M_RESP_CL] = cl
+  httpc.meta[M_RESP_CHUNKED] = chunked
+  httpc.meta[M_RESP_CONSUMED] = hend + 4
+  if is_head != 0 || status < 200 || status == 204 || status == 304 {
+    httpc.meta[M_RESP_STATE] = 6
+    return 0
+  }
+  if chunked == 1 {
+    httpc.meta[M_RESP_STATE] = 2
+    httpc.meta[M_RESP_CHUNK_STEPS] = 0
+    return 0
+  }
+  if cl >= 0 {
+    httpc.meta[M_RESP_STATE] = 1
+    return 0
+  }
+  return -8
+}
+
+export fn httpc::init() -> i64 effects(slots 0,1,2,3,4 owned->owned) {
+  if len(httpc.tx) == 0 {
+    new(httpc.tx, 4096)
+  }
+  if len(httpc.rx) == 0 {
+    new(httpc.rx, 4096)
+  }
+  if len(httpc.body) == 0 {
+    new(httpc.body, 4096)
+  }
+  if len(httpc.scratch) == 0 {
+    new(httpc.scratch, 4096)
+  }
+  new(httpc.meta, HTTPC_META_WORDS)
+  httpc.meta[M_RESP_CL] = -1
+  httpc.meta[M_RESP_KEEP_ALIVE] = 1
+  httpc.meta[M_MAX_BODY] = HTTPC_MAX_BODY
+  return 0
+}
+
+# Packs an (offset, length) pair into one span value.
+export fn httpc::span(off: i64, n: i64) -> i64 effects(none) {
+  return ((off & MASK_32) << 32) | (n & MASK_32)
+}
+
+# Starts a request line. Returns the new tx length, or -1 (unknown method), -2 (bad path),
+# -3 (bad host), -4 (tx too large).
+export fn httpc::req_begin(method: i64, path_span: i64, host_span: i64) -> i64 effects(slots 0,3,4 owned->owned) {
+  if len(httpc.meta) < HTTPC_META_WORDS {
+    new(httpc.meta, HTTPC_META_WORDS)
+  }
+  httpc.meta[M_REQ_ACTIVE] = 0
+  httpc.meta[M_TX_LEN] = 0
+  let poff = path_span >> 32
+  let plen = path_span & MASK_32
+  let hoff = host_span >> 32
+  let hlen = host_span & MASK_32
+  if httpc::validate_scratch(poff, plen, 0) == 0 {
+    return -2
+  }
+  if httpc::validate_scratch(hoff, hlen, 0) == 0 {
+    return -3
+  }
+  var moff = -1
+  var mlen = 0
+  if method == METHOD_GET {
+    moff = TXT_GET
+    mlen = 4
+  }
+  if method == METHOD_POST {
+    moff = TXT_POST
+    mlen = 5
+  }
+  if method == METHOD_PUT {
+    moff = TXT_PUT
+    mlen = 4
+  }
+  if method == METHOD_DELETE {
+    moff = TXT_DELETE
+    mlen = 7
+  }
+  if method == METHOD_HEAD {
+    moff = TXT_HEAD
+    mlen = 5
+  }
+  if moff < 0 {
+    return -1
+  }
+  if httpc::tx_append_const(moff, mlen) < 0 {
+    return -4
+  }
+  if httpc::tx_append_scratch(poff, plen) < 0 {
+    return -4
+  }
+  if httpc::tx_append_const(TXT_HOST_LINE, 17) < 0 {
+    return -4
+  }
+  if httpc::tx_append_scratch(hoff, hlen) < 0 {
+    return -4
+  }
+  let total = httpc::tx_append_const(TXT_CRLF, 2)
+  if total < 0 {
+    return -4
+  }
+  httpc.meta[M_REQ_ACTIVE] = 1
+  httpc.meta[M_REQ_METHOD] = method
+  return total
+}
+
+# Appends one header line. Returns the new tx length, or -1 (not inside a request, see the
+# codes below), -2 (bad name), -3 (bad value), -4 (tx too large). The last append is not
+# checked, as in the original: an overflow there is returned as -1.
+export fn httpc::req_add_header(name_off: i64, name_len: i64, val_off: i64, val_len: i64) -> i64 effects(slots 0,3,4 owned->owned) {
+  if len(httpc.meta) < HTTPC_META_WORDS {
+    return -1
+  }
+  if httpc.meta[M_REQ_ACTIVE] != 1 {
+    return -1
+  }
+  if httpc::validate_scratch(name_off, name_len, 1) == 0 {
+    return -2
+  }
+  if httpc::validate_scratch(val_off, val_len, 2) == 0 {
+    return -3
+  }
+  if httpc::tx_append_scratch(name_off, name_len) < 0 {
+    return -4
+  }
+  if httpc::tx_append_const(TXT_COLON_SP, 2) < 0 {
+    return -4
+  }
+  if httpc::tx_append_scratch(val_off, val_len) < 0 {
+    return -4
+  }
+  return httpc::tx_append_const(TXT_CRLF, 2)
+}
+
+# Closes the header block and appends the body from httpc.body (Content-Length and the
+# Connection header). Returns the wire length, or -1, -2 (bad body span), -4 (tx too large).
+export fn httpc::req_finish(body_off: i64, body_len: i64, keep_alive: i64) -> i64 effects(slots 0,2,4 owned->owned) {
+  if len(httpc.meta) < HTTPC_META_WORDS {
+    return -1
+  }
+  if httpc.meta[M_REQ_ACTIVE] != 1 {
+    return -1
+  }
+  var mb = httpc.meta[M_MAX_BODY]
+  if mb < 1 || mb > HTTPC_MAX_BODY {
+    mb = HTTPC_MAX_BODY
+  }
+  let body_region = len(httpc.body)
+  if body_off < 0 || body_len < 0 || body_len > mb {
+    return -2
+  }
+  if body_off > body_region || body_len > body_region - body_off {
+    return -2
+  }
+  if httpc::tx_append_const(TXT_CONTENT_LENGTH, 16) < 0 {
+    return -4
+  }
+  if httpc::tx_append_u64(body_len) < 0 {
+    return -4
+  }
+  if httpc::tx_append_const(TXT_CRLF, 2) < 0 {
+    return -4
+  }
+  if keep_alive != 0 {
+    if httpc::tx_append_const(TXT_KEEP_ALIVE, 26) < 0 {
+      return -4
+    }
+  } else {
+    if httpc::tx_append_const(TXT_CLOSE, 21) < 0 {
+      return -4
+    }
+  }
+  let tx_len = httpc.meta[M_TX_LEN]
+  let total = tx_len + body_len
+  if httpc::tx_reserve(total) == 0 {
+    return -4
+  }
+  var c = 0
+  while c < body_len @bound(16385) {
+    var cn = body_len - c
+    if cn > HTTPC_CHUNK {
+      cn = HTTPC_CHUNK
+    }
+    var j = 0
+    while j < cn @bound(4096) {
+      httpc.tx[tx_len + c + j] = httpc.body[body_off + c + j]
+      j += 1
+    }
+    c += cn
+  }
+  httpc.meta[M_TX_LEN] = total
+  httpc.meta[M_REQ_ACTIVE] = 0
+  return total
+}
+
+# Serializes an RFC 6455 WebSocket upgrade request (GET, no request-state change).
+# Returns the wire length, or -2 (bad path), -3 (bad host), -4 (bad key), -5 (tx too large).
+# The last append is not checked, as in the original: an overflow there is returned as -1.
+export fn httpc::req_ws_upgrade(path_span: i64, host_span: i64, key_span: i64) -> i64 effects(slots 0,3,4 owned->owned) {
+  if len(httpc.meta) < HTTPC_META_WORDS {
+    new(httpc.meta, HTTPC_META_WORDS)
+  }
+  httpc.meta[M_REQ_ACTIVE] = 0
+  httpc.meta[M_TX_LEN] = 0
+  let poff = path_span >> 32
+  let plen = path_span & MASK_32
+  let hoff = host_span >> 32
+  let hlen = host_span & MASK_32
+  let koff = key_span >> 32
+  let klen = key_span & MASK_32
+  if httpc::validate_scratch(poff, plen, 0) == 0 {
+    return -2
+  }
+  if httpc::validate_scratch(hoff, hlen, 0) == 0 {
+    return -3
+  }
+  if httpc::validate_scratch(koff, klen, 0) == 0 {
+    return -4
+  }
+  if httpc::tx_append_const(TXT_GET, 4) < 0 {
+    return -5
+  }
+  if httpc::tx_append_scratch(poff, plen) < 0 {
+    return -5
+  }
+  if httpc::tx_append_const(TXT_HOST_LINE, 17) < 0 {
+    return -5
+  }
+  if httpc::tx_append_scratch(hoff, hlen) < 0 {
+    return -5
+  }
+  if httpc::tx_append_const(TXT_WS_UPGRADE, 62) < 0 {
+    return -5
+  }
+  if httpc::tx_append_scratch(koff, klen) < 0 {
+    return -5
+  }
+  return httpc::tx_append_const(TXT_WS_VERSION, 31)
+}
+
+# Clears the response state (the max-body limit is kept).
+export fn httpc::resp_reset() -> i64 effects(slot 4 owned->owned) {
+  if len(httpc.meta) < HTTPC_META_WORDS {
+    new(httpc.meta, HTTPC_META_WORDS)
+  }
+  httpc.meta[M_RESP_STATE] = 0
+  httpc.meta[M_RESP_STATUS] = 0
+  httpc.meta[M_RESP_BODY_LEN] = 0
+  httpc.meta[M_RESP_KEEP_ALIVE] = 1
+  httpc.meta[M_RESP_HDR_START] = 0
+  httpc.meta[M_RESP_HDR_END] = 0
+  httpc.meta[M_RESP_CL] = -1
+  httpc.meta[M_RESP_CHUNKED] = 0
+  httpc.meta[M_RESP_CONSUMED] = 0
+  httpc.meta[M_RESP_CHUNK_REM] = 0
+  httpc.meta[M_RESP_CHUNK_STEPS] = 0
+  return 0
+}
+
+# Feeds the first rx_len bytes of httpc.rx to the parser. Returns the consumed byte count
+# (> 0) once the response is complete, 0 when more input is needed, or a negative error
+# (the state is then -1).
+export fn httpc::resp_parse(rx_len: i64, is_head_req: i64) -> i64 effects(slots 1,2,4 owned->owned) {
+  if len(httpc.meta) < HTTPC_META_WORDS {
+    new(httpc.meta, HTTPC_META_WORDS)
+  }
+  if rx_len < 0 || rx_len > len(httpc.rx) {
+    httpc.meta[M_RESP_STATE] = -1
+    return -1
+  }
+  let st0 = httpc.meta[M_RESP_STATE]
+  if st0 < 0 {
+    return -1
+  }
+  if st0 == 6 {
+    return httpc.meta[M_RESP_CONSUMED]
+  }
+  if st0 == 0 {
+    var term = -1
+    var hlim = rx_len
+    if hlim > 65533 {
+      hlim = 65533
+    }
+    var i = 0
+    while i < hlim @bound(65536) {
+      let c = i64(httpc.rx[i])
+      if c == 10 {
+        if i == 0 {
+          httpc.meta[M_RESP_STATE] = -1
+          return -9
+        }
+        if i64(httpc.rx[i - 1]) != 13 {
+          httpc.meta[M_RESP_STATE] = -1
+          return -9
+        }
+      }
+      if c == 13 {
+        if i + 1 < rx_len {
+          if i64(httpc.rx[i + 1]) != 10 {
+            httpc.meta[M_RESP_STATE] = -1
+            return -9
+          }
+        }
+        if i + 3 < rx_len {
+          if i64(httpc.rx[i + 2]) == 13 && i64(httpc.rx[i + 3]) == 10 {
+            term = i
+            break
+          }
+        }
+      }
+      i += 1
+    }
+    if term < 0 {
+      if rx_len > 65532 {
+        httpc.meta[M_RESP_STATE] = -1
+        return -10
+      }
+      return 0
+    }
+    if httpc::parse_headers_block(term, is_head_req) < 0 {
+      httpc.meta[M_RESP_STATE] = -1
+      return -11
+    }
+  }
+  let st = httpc.meta[M_RESP_STATE]
+  if st == 6 {
+    return httpc.meta[M_RESP_CONSUMED]
+  }
+  if st == 1 {
+    let cl = httpc.meta[M_RESP_CL]
+    let bl = httpc.meta[M_RESP_BODY_LEN]
+    let cons = httpc.meta[M_RESP_CONSUMED]
+    let need = cl - bl
+    let avail = rx_len - cons
+    var take = need
+    if avail < need {
+      take = avail
+    }
+    if take > 0 {
+      let newbody = bl + take
+      var mb = httpc.meta[M_MAX_BODY]
+      if mb < 1 || mb > HTTPC_MAX_BODY {
+        mb = HTTPC_MAX_BODY
+      }
+      if newbody > mb {
+        httpc.meta[M_RESP_STATE] = -1
+        return -12
+      }
+      if len(httpc.body) < newbody {
+        var grow_by = newbody - len(httpc.body)
+        if grow_by < HTTPC_CHUNK {
+          grow_by = HTTPC_CHUNK
+        }
+        if grow_by > HTTPC_MAX_BODY - len(httpc.body) {
+          grow_by = HTTPC_MAX_BODY - len(httpc.body)
+        }
+        grow(httpc.body, grow_by)
+      }
+      var c = 0
+      while c < take @bound(16385) {
+        var cn = take - c
+        if cn > HTTPC_CHUNK {
+          cn = HTTPC_CHUNK
+        }
+        var j = 0
+        while j < cn @bound(4096) {
+          httpc.body[bl + c + j] = httpc.rx[cons + c + j]
+          j += 1
+        }
+        c += cn
+      }
+      httpc.meta[M_RESP_BODY_LEN] = newbody
+      httpc.meta[M_RESP_CONSUMED] = cons + take
+    }
+    if httpc.meta[M_RESP_BODY_LEN] == httpc.meta[M_RESP_CL] {
+      httpc.meta[M_RESP_STATE] = 6
+      return httpc.meta[M_RESP_CONSUMED]
+    }
+    return 0
+  }
+  # Chunked states. Each pass of the loop handles one state and either returns or continues;
+  # the step counter bounds the passes over the whole response.
+  var first = 1
+  loop @bound(1000000) {
+    if first == 0 {
+      let steps = httpc.meta[M_RESP_CHUNK_STEPS]
+      if steps < 0 || steps >= HTTPC_MAX_CHUNK_STEPS {
+        httpc.meta[M_RESP_STATE] = -1
+        return -18
+      }
+      httpc.meta[M_RESP_CHUNK_STEPS] = steps + 1
+    }
+    first = 0
+    let s = httpc.meta[M_RESP_STATE]
+    if s == 6 {
+      return httpc.meta[M_RESP_CONSUMED]
+    }
+    if s == 2 {
+      let cons = httpc.meta[M_RESP_CONSUMED]
+      var lim = rx_len
+      if lim > cons + 65533 {
+        lim = cons + 65533
+      }
+      var nl = -1
+      var i = cons
+      while i < lim @bound(65536) {
+        let c = i64(httpc.rx[i])
+        if c == 10 {
+          httpc.meta[M_RESP_STATE] = -1
+          return -13
+        }
+        if c == 13 {
+          if i + 1 >= rx_len {
+            return 0
+          }
+          if i64(httpc.rx[i + 1]) != 10 {
+            httpc.meta[M_RESP_STATE] = -1
+            return -13
+          }
+          nl = i
+          break
+        }
+        i += 1
+      }
+      if nl < 0 {
+        if rx_len - cons > 65532 {
+          httpc.meta[M_RESP_STATE] = -1
+          return -14
+        }
+        return 0
+      }
+      var size = 0
+      var ndig = 0
+      var j = cons
+      while j < nl @bound(65536) {
+        let c = i64(httpc.rx[j])
+        var dg = -1
+        if c >= 48 && c <= 57 {
+          dg = c - 48
+        }
+        if c >= 97 && c <= 102 {
+          dg = c - 87
+        }
+        if c >= 65 && c <= 70 {
+          dg = c - 55
+        }
+        if dg < 0 {
+          break
+        }
+        if size > 4194304 {
+          httpc.meta[M_RESP_STATE] = -1
+          return -14
+        }
+        var mb = httpc.meta[M_MAX_BODY]
+        if mb < 1 || mb > HTTPC_MAX_BODY {
+          mb = HTTPC_MAX_BODY
+        }
+        let nsz = (size << 4) + dg
+        if nsz > mb {
+          httpc.meta[M_RESP_STATE] = -1
+          return -14
+        }
+        size = nsz
+        ndig += 1
+        j += 1
+      }
+      if ndig == 0 {
+        httpc.meta[M_RESP_STATE] = -1
+        return -14
+      }
+      while j < nl @bound(65536) {
+        let c = i64(httpc.rx[j])
+        if c != 32 && c != 9 {
+          break
+        }
+        j += 1
+      }
+      if j < nl {
+        if i64(httpc.rx[j]) != 59 {
+          httpc.meta[M_RESP_STATE] = -1
+          return -14
+        }
+      }
+      while j < nl @bound(65536) {
+        let c = i64(httpc.rx[j])
+        if c == 127 || (c < 32 && c != 9) {
+          httpc.meta[M_RESP_STATE] = -1
+          return -14
+        }
+        j += 1
+      }
+      httpc.meta[M_RESP_CONSUMED] = nl + 2
+      if size == 0 {
+        httpc.meta[M_RESP_STATE] = 5
+      } else {
+        httpc.meta[M_RESP_CHUNK_REM] = size
+        httpc.meta[M_RESP_STATE] = 3
+      }
+      continue
+    }
+    if s == 3 {
+      let cons = httpc.meta[M_RESP_CONSUMED]
+      let avail = rx_len - cons
+      if avail <= 0 {
+        return 0
+      }
+      var rem = httpc.meta[M_RESP_CHUNK_REM]
+      var take = rem
+      if avail < rem {
+        take = avail
+      }
+      let bl = httpc.meta[M_RESP_BODY_LEN]
+      let newbody = bl + take
+      var mb = httpc.meta[M_MAX_BODY]
+      if mb < 1 || mb > HTTPC_MAX_BODY {
+        mb = HTTPC_MAX_BODY
+      }
+      if newbody > mb {
+        httpc.meta[M_RESP_STATE] = -1
+        return -15
+      }
+      if len(httpc.body) < newbody {
+        var grow_by = newbody - len(httpc.body)
+        if grow_by < HTTPC_CHUNK {
+          grow_by = HTTPC_CHUNK
+        }
+        if grow_by > HTTPC_MAX_BODY - len(httpc.body) {
+          grow_by = HTTPC_MAX_BODY - len(httpc.body)
+        }
+        grow(httpc.body, grow_by)
+      }
+      var c = 0
+      while c < take @bound(16385) {
+        var cn = take - c
+        if cn > HTTPC_CHUNK {
+          cn = HTTPC_CHUNK
+        }
+        var j = 0
+        while j < cn @bound(4096) {
+          httpc.body[bl + c + j] = httpc.rx[cons + c + j]
+          j += 1
+        }
+        c += cn
+      }
+      httpc.meta[M_RESP_BODY_LEN] = newbody
+      httpc.meta[M_RESP_CONSUMED] = cons + take
+      rem = rem - take
+      httpc.meta[M_RESP_CHUNK_REM] = rem
+      if rem > 0 {
+        return 0
+      }
+      httpc.meta[M_RESP_STATE] = 4
+      continue
+    }
+    if s == 4 {
+      let cons = httpc.meta[M_RESP_CONSUMED]
+      let avail = rx_len - cons
+      if avail < 1 {
+        return 0
+      }
+      if i64(httpc.rx[cons]) != 13 {
+        httpc.meta[M_RESP_STATE] = -1
+        return -16
+      }
+      if avail < 2 {
+        return 0
+      }
+      if i64(httpc.rx[cons + 1]) != 10 {
+        httpc.meta[M_RESP_STATE] = -1
+        return -16
+      }
+      httpc.meta[M_RESP_CONSUMED] = cons + 2
+      httpc.meta[M_RESP_STATE] = 2
+      continue
+    }
+    if s == 5 {
+      let cons = httpc.meta[M_RESP_CONSUMED]
+      var lim = rx_len
+      if lim > cons + 65533 {
+        lim = cons + 65533
+      }
+      var cr = -1
+      var i = cons
+      while i < lim @bound(65536) {
+        let c = i64(httpc.rx[i])
+        if c == 10 {
+          httpc.meta[M_RESP_STATE] = -1
+          return -17
+        }
+        if c == 13 {
+          if i + 1 >= rx_len {
+            return 0
+          }
+          if i64(httpc.rx[i + 1]) != 10 {
+            httpc.meta[M_RESP_STATE] = -1
+            return -17
+          }
+          cr = i
+          break
+        }
+        i += 1
+      }
+      if cr < 0 {
+        if rx_len - cons > 65532 {
+          httpc.meta[M_RESP_STATE] = -1
+          return -17
+        }
+        return 0
+      }
+      httpc.meta[M_RESP_CONSUMED] = cr + 2
+      if cr == cons {
+        httpc.meta[M_RESP_STATE] = 6
+        return cr + 2
+      }
+      var colon = -1
+      var j = cons
+      while j < cr @bound(65536) {
+        let c = i64(httpc.rx[j])
+        if c == 58 {
+          colon = j
+          break
+        }
+        if i64(httpc_tchar[c]) == 0 {
+          httpc.meta[M_RESP_STATE] = -1
+          return -17
+        }
+        j += 1
+      }
+      if colon <= cons {
+        httpc.meta[M_RESP_STATE] = -1
+        return -17
+      }
+      continue
+    }
+    httpc.meta[M_RESP_STATE] = -1
+    return -18
+  }
+  httpc.meta[M_RESP_STATE] = -1
+  return -18
+}
+
+export fn httpc::resp_status() -> i64 effects(slot 4 owned->owned) {
+  if len(httpc.meta) < HTTPC_META_WORDS {
+    return 0
+  }
+  return httpc.meta[M_RESP_STATUS]
+}
+
+export fn httpc::resp_body_len() -> i64 effects(slot 4 owned->owned) {
+  if len(httpc.meta) < HTTPC_META_WORDS {
+    return 0
+  }
+  return httpc.meta[M_RESP_BODY_LEN]
+}
+
+export fn httpc::resp_keep_alive() -> i64 effects(slot 4 owned->owned) {
+  if len(httpc.meta) < HTTPC_META_WORDS {
+    return 0
+  }
+  return httpc.meta[M_RESP_KEEP_ALIVE]
+}
+
+# Copies the value of the first header named name (ASCII case-insensitive) into
+# httpc.scratch at dst_off. Returns the value length, -1 when the header is absent or the
+# arguments are invalid, or -2 when the value would end past HTTPC_SCRATCH_MAX.
+export fn httpc::resp_find_header(name_off: i64, name_len: i64, dst_off: i64) -> i64 effects(slots 1,3,4 owned->owned) {
+  if len(httpc.meta) < HTTPC_META_WORDS {
+    return -1
+  }
+  let slen = len(httpc.scratch)
+  if name_off < 0 || name_len <= 0 || name_off > slen || name_len > slen - name_off {
+    return -1
+  }
+  if dst_off < 0 || dst_off > HTTPC_SCRATCH_MAX {
+    return -1
+  }
+  let start = httpc.meta[M_RESP_HDR_START]
+  let hend = httpc.meta[M_RESP_HDR_END]
+  if start >= hend || hend > len(httpc.rx) {
+    return -1
+  }
+  var i = start
+  while i < hend @bound(65536) {
+    var colon = -1
+    var j = i
+    while j < hend @bound(65536) {
+      let c = i64(httpc.rx[j])
+      if c == 13 {
+        break
+      }
+      if colon < 0 && c == 58 {
+        colon = j
+      }
+      j += 1
+    }
+    if colon > i {
+      if httpc::rx_eq_ci_scratch(i, colon - i, name_off, name_len) == 1 {
+        var vs = colon + 1
+        while vs < j @bound(65536) {
+          let c = i64(httpc.rx[vs])
+          if c != 32 && c != 9 {
+            break
+          }
+          vs += 1
+        }
+        var ve = j
+        while ve > vs @bound(65536) {
+          let c = i64(httpc.rx[ve - 1])
+          if c != 32 && c != 9 {
+            break
+          }
+          ve -= 1
+        }
+        let vlen = ve - vs
+        let dend = dst_off + vlen
+        if dend > HTTPC_SCRATCH_MAX {
+          return -2
+        }
+        if len(httpc.scratch) < dend {
+          var g = dend - len(httpc.scratch)
+          if g < HTTPC_CHUNK {
+            g = HTTPC_CHUNK
+          }
+          if g > HTTPC_SCRATCH_MAX - len(httpc.scratch) {
+            g = HTTPC_SCRATCH_MAX - len(httpc.scratch)
+          }
+          grow(httpc.scratch, g)
+        }
+        var k = 0
+        while k < vlen @bound(65536) {
+          httpc.scratch[dst_off + k] = httpc.rx[vs + k]
+          k += 1
+        }
+        return vlen
+      }
+    }
+    i = j + 2
+  }
+  return -1
+}
+
+# Sets the body limit (1..=HTTPC_MAX_BODY). Returns 0, or -1 when the limit is out of range.
+export fn httpc::set_max_body(limit: i64) -> i64 effects(slot 4 owned->owned) {
+  if limit < 1 || limit > HTTPC_MAX_BODY {
+    return -1
+  }
+  if len(httpc.meta) < HTTPC_META_WORDS {
+    new(httpc.meta, HTTPC_META_WORDS)
+    httpc.meta[M_RESP_CL] = -1
+    httpc.meta[M_RESP_KEEP_ALIVE] = 1
+  }
+  httpc.meta[M_MAX_BODY] = limit
+  return 0
+}
+
