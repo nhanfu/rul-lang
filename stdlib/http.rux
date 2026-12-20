@@ -1,0 +1,1590 @@
+# Rux port of stdlib/http.rul: zero-new-opcode HTTP/1.1 streaming wire parser, canonical response
+# formatter, shard envelope codec and worker-private byte-slice KV store (`http`, cap 0).
+#
+# Every region is Plain with min 0: the request parser reads http.rx, the formatters write http.tx,
+# the shard envelope lives in http.env and the parsed request / envelope metadata in http.req and
+# http.env_meta. The KV store keeps its table in http.kv_meta (16 fields), the key and value
+# arenas in http.kv_keys and http.kv_vals, and the per-slot arrays in kmeta, hash and vmeta.
+# Rehash builds the *_s scratch regions and swaps them in with move() (zero copy).
+#
+# http.kv_meta fields: [0] capacity, [1] mask, [2] live count, [3] used slots (live + tombstones),
+# [4] key arena end, [5] live key bytes, [6] value arena end, [7] live value bytes,
+# [8] last lookup found (1/0), [9] last found value offset, [10] last found value length.
+#
+# kmeta slot: (state << 60) | (key_off << 16) | key_len, state 0 empty, 1 occupied, 2 tombstone.
+# vmeta slot: (val_off << 24) | val_len.
+#
+# http.req fields after http::parse_req: [0] status, [1] consumed bytes, [2] method (1 GET, 2 PUT,
+# 3 DELETE, 4 POST, 0 other), [3] route (1 /health, 2 /kv/, 3 /shutdown, 0 unknown), [4] key offset,
+# [5] key length, [6] body offset, [7] body length, [8] keep-alive, [9] HTTP minor version.
+#
+# http.env fields: [0..7] origin worker (LE), [8..15] connection token (LE), [16] op or status,
+# [17] keep-alive, [18..19] key length (LE16), [20..23] body length (LE32), [24..] key then body.
+# http.env_meta fields after unpack: [0] origin, [1] token, [2] op or status kind, [3] keep-alive,
+# [4] key offset, [5] key length, [6] body offset, [7] body length.
+#
+# The constant strings and tables live in the data groups below; their offsets are the ones of the
+# original module (see the offsets named in the code).
+cap 0
+
+const MAX_HEADER = 8192
+const MAX_KEY = 256
+const MAX_BODY = 65536
+const FNV_OFFSET = -3750763034362895579
+const FNV_PRIME = 1099511628211
+const STATE_OCC = 1152921504606846976
+const STATE_TOMB = 2305843009213693952
+const LEN16 = 65535
+const LEN24 = 16777215
+const KOFF_MASK = 17592186044415
+const KEYS_MAX = 16777216
+const VALS_MAX = 67108864
+const KV_CAP_MAX = 1048576
+const KV_CHUNK = 524288
+const KV_ROUNDS = 4
+const KV_MIN_CAP = 64
+const KV_GROW_MIN = 4096
+const KEY_COMPACT_MIN = 1048576
+const KEY_SLACK = 65536
+const VAL_COMPACT_MIN = 2097152
+const VAL_SLACK = 262144
+
+export region http.rx: u8 slot 0 min 0 max 1048576
+export region http.tx: u8 slot 1 min 0 max 1048576
+export region http.req: i64 slot 2 min 0 max 16
+export region http.env: u8 slot 3 min 0 max 73728
+export region http.env_meta: i64 slot 4 min 0 max 16
+export region http.kv_meta: i64 slot 5 min 0 max 16
+export region http.kv_kmeta: i64 slot 6 min 0 max 1048576
+export region http.kv_hash: i64 slot 7 min 0 max 1048576
+export region http.kv_vmeta: i64 slot 8 min 0 max 1048576
+export region http.kv_keys: u8 slot 9 min 0 max 16777216
+export region http.kv_vals: u8 slot 10 min 0 max 67108864
+export region http.kv_kmeta_s: i64 slot 11 min 0 max 1048576
+export region http.kv_hash_s: i64 slot 12 min 0 max 1048576
+export region http.kv_vmeta_s: i64 slot 13 min 0 max 1048576
+export region http.kv_keys_s: u8 slot 14 min 0 max 16777216
+export region http.kv_vals_s: u8 slot 15 min 0 max 67108864
+
+# Byte class of a key character (1) or not (0): ASCII alphanumerics and _ . : ~ -.
+data http_key_chars {
+  KEY_CHARS = hex "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001010001010101010101010101010000000000000101010101010101010101010101010101010101010101010101000000000100010101010101010101010101010101010101010101010101010100000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+}
+
+# ASCII lowercase map: byte b maps to b, or to b + 32 for A-Z.
+data http_lower {
+  LOWER = hex "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f406162636465666768696a6b6c6d6e6f707172737475767778797a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+}
+
+# Byte class of an HTTP token character (1) or not (0).
+data http_tchar {
+  TCHAR = hex "00000000000000000000000000000000000000000000000000000000000000000001000101010101000001010001010001010101010101010101000000000000000101010101010101010101010101010101010101010101010101000000010101010101010101010101010101010101010101010101010101010100010001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+}
+
+# Constant strings: status lines, bodies, header names and values, request-line tokens.
+# Offsets: 0 "200" line, 59 "400" line, 127 "404" line, 193 "405" line, 268 "413" line,
+# 342 keep-alive suffix, 370 close suffix, 393 "ok", 395 "deleted", 402 "shutting down",
+# 415 "bad request", 426 "not found", 435 "method not allowed", 453 "payload too large",
+# 470 "GET", 473 "PUT", 476 "DELETE", 482 "POST", 486 "/health", 493 "/kv/", 497 "/shutdown",
+# 506 "HTTP/1.", 513 "content-length", 527 "transfer-encoding", 544 "connection",
+# 554 "close", 559 "keep-alive".
+data http_strings {
+  STRINGS = hex "485454502f312e3120323030204f4b0d0a436f6e74656e742d547970653a20746578742f706c61696e0d0a436f6e74656e742d4c656e6774683a20485454502f312e31203430302042616420526571756573740d0a436f6e74656e742d547970653a20746578742f706c61696e0d0a436f6e74656e742d4c656e6774683a20485454502f312e3120343034204e6f7420466f756e640d0a436f6e74656e742d547970653a20746578742f706c61696e0d0a436f6e74656e742d4c656e6774683a20485454502f312e3120343035204d6574686f64204e6f7420416c6c6f7765640d0a436f6e74656e742d547970653a20746578742f706c61696e0d0a436f6e74656e742d4c656e6774683a20485454502f312e312034313320436f6e74656e7420546f6f204c617267650d0a436f6e74656e742d547970653a20746578742f706c61696e0d0a436f6e74656e742d4c656e6774683a200d0a436f6e6e656374696f6e3a206b6565702d616c6976650d0a0d0a0d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a6f6b64656c657465647368757474696e6720646f776e62616420726571756573746e6f7420666f756e646d6574686f64206e6f7420616c6c6f7765647061796c6f616420746f6f206c6172676547455450555444454c455445504f53542f6865616c74682f6b762f2f73687574646f776e485454502f312e636f6e74656e742d6c656e6774687472616e736665722d656e636f64696e67636f6e6e656374696f6e636c6f73656b6565702d616c697665"
+}
+
+# Returns 1 when the n request bytes at rx_off equal the n constant bytes at c_off, else 0.
+fn http::rx_eq_const(rx_off: i64, c_off: i64, n: i64) -> i64 effects(slot 0 leased->leased) {
+  var i = 0
+  while i < n @bound(260) {
+    if i64(http.rx[rx_off + i]) != i64(http_strings[c_off + i]) {
+      return 0
+    }
+    i += 1
+  }
+  return 1
+}
+
+# Returns 1 when the n request bytes at rx_off equal the n lowercase constant bytes at c_off
+# under ASCII case folding, else 0.
+fn http::rx_eq_ci_const(rx_off: i64, c_off: i64, n: i64) -> i64 effects(slot 0 leased->leased) {
+  var i = 0
+  while i < n @bound(260) {
+    if i64(http_lower[i64(http.rx[rx_off + i])]) != i64(http_strings[c_off + i]) {
+      return 0
+    }
+    i += 1
+  }
+  return 1
+}
+
+# Copies the n constant bytes at c_off to http.tx at dst. Returns the offset after them.
+fn http::tx_copy_const(dst: i64, c_off: i64, n: i64) -> i64 effects(slot 1 owned->owned) {
+  var i = 0
+  while i < n @bound(260) {
+    http.tx[dst + i] = http_strings[c_off + i]
+    i += 1
+  }
+  return dst + n
+}
+
+# Writes the status line, Content-Length and Connection header of a response to http.tx at out.
+# status_idx: 0 200, 1 400, 2 404, 3 405, 4 413 (any other value is 400).
+# Returns the offset where the body starts.
+fn http::tx_fmt_header(out: i64, status_idx: i64, body_len: i64, keep_alive: i64) -> i64 effects(slot 1 owned->owned) {
+  # Ensure room for the longest header (about 128 bytes) plus the body length digits.
+  var need = out + 128 + body_len
+  if need > len(http.tx) {
+    grow(http.tx, need - len(http.tx))
+  }
+  var line_off = 59
+  var line_len = 68
+  if status_idx == 0 {
+    line_off = 0
+    line_len = 59
+  } else if status_idx == 2 {
+    line_off = 127
+    line_len = 66
+  } else if status_idx == 3 {
+    line_off = 193
+    line_len = 75
+  } else if status_idx == 4 {
+    line_off = 268
+    line_len = 74
+  }
+  var nx = http::tx_copy_const(out, line_off, line_len)
+  # Decimal body length, most significant digit first (written in reverse, then reversed in place).
+  var n = 0
+  if body_len == 0 {
+    http.tx[nx] = u8(48)
+    n = 1
+  } else {
+    var v = body_len
+    while v > 0 @bound(32) {
+      var q = v / 10
+      http.tx[nx + n] = u8(v - q * 10 + 48)
+      n += 1
+      v = q
+    }
+    var lo = nx
+    var hi = nx + n - 1
+    while lo < hi @bound(32) {
+      var tmp = http.tx[lo]
+      http.tx[lo] = http.tx[hi]
+      http.tx[hi] = tmp
+      lo += 1
+      hi -= 1
+    }
+  }
+  nx = nx + n
+  if keep_alive == 1 {
+    nx = http::tx_copy_const(nx, 342, 28)
+  } else {
+    nx = http::tx_copy_const(nx, 370, 23)
+  }
+  return nx
+}
+
+# Parses one HTTP/1.1 request from the n bytes of http.rx at rx_off. Fills http.req and returns the
+# status: 0 need more bytes, 1 ok, 400, 404, 405 or 413.
+export fn http::parse_req(rx_off: i64, rx_len: i64) -> i64 effects(slot 0 leased->leased, slot 2 owned->owned) {
+  if len(http.req) < 16 {
+    new(http.req, 16)
+  }
+  var z = 0
+  while z < 10 @bound(10) {
+    http.req[z] = 0
+    z += 1
+  }
+  if (rx_off < 0) || (rx_len < 0) || (rx_off + rx_len < rx_off) || (rx_off + rx_len > len(http.rx)) {
+    http.req[0] = 400
+    return 400
+  }
+  if rx_len == 0 {
+    return 0
+  }
+
+  # The header block ends after the first CRLFCRLF inside the first MAX_HEADER bytes.
+  var scan = rx_len
+  if scan > MAX_HEADER {
+    scan = MAX_HEADER
+  }
+  var hdr_end = -1
+  var i = 0
+  while i < scan - 3 @bound(8200) {
+    if i64(http.rx[rx_off + i]) == 13 {
+      if i64(http.rx[rx_off + i + 1]) == 10 {
+        if i64(http.rx[rx_off + i + 2]) == 13 {
+          if i64(http.rx[rx_off + i + 3]) == 10 {
+            hdr_end = i + 4
+            break
+          }
+        }
+      }
+    }
+    i += 1
+  }
+  if hdr_end < 0 {
+    if rx_len >= MAX_HEADER {
+      http.req[0] = 400
+      return 400
+    }
+    return 0
+  }
+
+  # Request line: bare LF or CR without LF is an error; le is the offset of its CR.
+  var le = -1
+  i = 0
+  while i < hdr_end - 1 @bound(8200) {
+    var c = i64(http.rx[rx_off + i])
+    if c == 10 {
+      http.req[0] = 400
+      return 400
+    }
+    if c == 13 {
+      if i64(http.rx[rx_off + i + 1]) != 10 {
+        http.req[0] = 400
+        return 400
+      }
+      le = i
+      break
+    }
+    i += 1
+  }
+  if le <= 0 {
+    http.req[0] = 400
+    return 400
+  }
+
+  # Exactly two spaces separate method, path and version.
+  var sp1 = -1
+  var sp2 = -1
+  i = 0
+  while i < le @bound(8200) {
+    if i64(http.rx[rx_off + i]) == 32 {
+      if sp1 < 0 {
+        sp1 = i
+      } else {
+        if sp2 < 0 {
+          sp2 = i
+        } else {
+          http.req[0] = 400
+          return 400
+        }
+      }
+    }
+    i += 1
+  }
+  if sp1 <= 0 {
+    http.req[0] = 400
+    return 400
+  }
+  if sp2 <= sp1 + 1 {
+    http.req[0] = 400
+    return 400
+  }
+
+  # Version: "HTTP/1." followed by 1 (keep-alive by default) or 0 (close by default).
+  if le - sp2 - 1 != 8 {
+    http.req[0] = 400
+    return 400
+  }
+  var vstart = rx_off + sp2 + 1
+  if http::rx_eq_const(vstart, 506, 7) == 0 {
+    http.req[0] = 400
+    return 400
+  }
+  var minor = 0
+  var keep = 0
+  var last = i64(http.rx[vstart + 7])
+  if last == 49 {
+    minor = 1
+    keep = 1
+  } else {
+    if last != 48 {
+      http.req[0] = 400
+      return 400
+    }
+  }
+
+  # Method: a token; GET, PUT, DELETE and POST are known, anything else has code 0.
+  i = 0
+  while i < sp1 @bound(8200) {
+    if i64(http_tchar[i64(http.rx[rx_off + i])]) == 0 {
+      http.req[0] = 400
+      return 400
+    }
+    i += 1
+  }
+  var method = 0
+  if sp1 == 3 {
+    if http::rx_eq_const(rx_off, 470, 3) == 1 {
+      method = 1
+    }
+    if http::rx_eq_const(rx_off, 473, 3) == 1 {
+      method = 2
+    }
+  }
+  if sp1 == 6 {
+    if http::rx_eq_const(rx_off, 476, 6) == 1 {
+      method = 3
+    }
+  }
+  if sp1 == 4 {
+    if http::rx_eq_const(rx_off, 482, 4) == 1 {
+      method = 4
+    }
+  }
+
+  # Path: starts with '/', then printable non-space ASCII bytes only.
+  var pbase = rx_off + sp1 + 1
+  var plen = sp2 - sp1 - 1
+  if i64(http.rx[pbase]) != 47 {
+    http.req[0] = 400
+    return 400
+  }
+  i = 0
+  while i < plen @bound(8200) {
+    var pc = i64(http.rx[pbase + i])
+    if (pc < 33) || (pc > 126) {
+      http.req[0] = 400
+      return 400
+    }
+    i += 1
+  }
+
+  # Route: /health (GET), /shutdown (POST), /kv/<key> (GET, PUT, DELETE); 404 otherwise, 405 for a
+  # known route with another method.
+  var route = 0
+  var route_err = 404
+  var key_off = 0
+  var key_len = 0
+  if plen == 7 {
+    if http::rx_eq_const(pbase, 486, 7) == 1 {
+      route = 1
+      if method == 1 {
+        route_err = 0
+      } else {
+        route_err = 405
+      }
+    }
+  }
+  if route == 0 {
+    if plen == 9 {
+      if http::rx_eq_const(pbase, 497, 9) == 1 {
+        route = 3
+        if method == 4 {
+          route_err = 0
+        } else {
+          route_err = 405
+        }
+      }
+    }
+  }
+  if route == 0 {
+    if plen >= 4 {
+      if http::rx_eq_const(pbase, 493, 4) == 1 {
+        route = 2
+        key_off = pbase + 4
+        key_len = plen - 4
+        if (key_len <= 0) || (key_len > MAX_KEY) {
+          http.req[0] = 400
+          return 400
+        }
+        i = 0
+        while i < key_len @bound(260) {
+          if i64(http_key_chars[i64(http.rx[key_off + i])]) == 0 {
+            http.req[0] = 400
+            return 400
+          }
+          i += 1
+        }
+        if (method >= 1) && (method <= 3) {
+          route_err = 0
+        } else {
+          route_err = 405
+        }
+      }
+    }
+  }
+
+  # Header fields, one per line up to the blank line. pos is the start of the current line.
+  var hend = hdr_end - 2
+  var pos = le + 2
+  var seen_cl = 0
+  var cl = 0
+  var cl_big = 0
+  var conn_close = 0
+  var conn_keep = 0
+  while pos < hend @bound(8200) {
+    var hl = -1
+    i = pos
+    while i < hend @bound(8200) {
+      var c = i64(http.rx[rx_off + i])
+      if c == 10 {
+        http.req[0] = 400
+        return 400
+      }
+      if c == 13 {
+        if i64(http.rx[rx_off + i + 1]) != 10 {
+          http.req[0] = 400
+          return 400
+        }
+        hl = i
+        break
+      }
+      i += 1
+    }
+    if hl < 0 {
+      http.req[0] = 400
+      return 400
+    }
+    # Name: token characters up to the first colon, which must not be the first byte.
+    var colon = -1
+    i = pos
+    while i < hl @bound(8200) {
+      var nc = i64(http.rx[rx_off + i])
+      if nc == 58 {
+        colon = i
+        break
+      }
+      if i64(http_tchar[nc]) == 0 {
+        http.req[0] = 400
+        return 400
+      }
+      i += 1
+    }
+    if colon <= pos {
+      http.req[0] = 400
+      return 400
+    }
+    var nlen = colon - pos
+    # Value: trim spaces and tabs on both sides.
+    var vs = colon + 1
+    var ve = hl
+    while vs < ve @bound(8200) {
+      var wc = i64(http.rx[rx_off + vs])
+      if (wc == 32) || (wc == 9) {
+        vs += 1
+      } else {
+        break
+      }
+    }
+    while ve > vs @bound(8200) {
+      var tc = i64(http.rx[rx_off + ve - 1])
+      if (tc == 32) || (tc == 9) {
+        ve -= 1
+      } else {
+        break
+      }
+    }
+    var vlen = ve - vs
+
+    if nlen == 17 {
+      if http::rx_eq_ci_const(rx_off + pos, 527, 17) == 1 {
+        http.req[0] = 400
+        return 400
+      }
+    }
+    if nlen == 14 {
+      if http::rx_eq_ci_const(rx_off + pos, 513, 14) == 1 {
+        if seen_cl == 1 {
+          http.req[0] = 400
+          return 400
+        }
+        if vlen <= 0 {
+          http.req[0] = 400
+          return 400
+        }
+        seen_cl = 1
+        cl = 0
+        var j = vs
+        while j < ve @bound(8200) {
+          var dc = i64(http.rx[rx_off + j])
+          if (dc < 48) || (dc > 57) {
+            http.req[0] = 400
+            return 400
+          }
+          if cl <= MAX_BODY {
+            cl = cl * 10 + (dc - 48)
+            if cl > MAX_BODY {
+              cl_big = 1
+            }
+          }
+          j += 1
+        }
+      }
+    }
+    if nlen == 10 {
+      if http::rx_eq_ci_const(rx_off + pos, 544, 10) == 1 {
+        # Comma-separated tokens of the value; close and keep-alive are recognised.
+        var ts = vs
+        var j = vs
+        while j <= ve @bound(8200) {
+          var end_tok = 0
+          if j == ve {
+            end_tok = 1
+          } else {
+            if i64(http.rx[rx_off + j]) == 44 {
+              end_tok = 1
+            }
+          }
+          if end_tok == 1 {
+            var a = ts
+            while a < j @bound(8200) {
+              var ac = i64(http.rx[rx_off + a])
+              if (ac == 32) || (ac == 9) {
+                a += 1
+              } else {
+                break
+              }
+            }
+            var b = j
+            while b > a @bound(8200) {
+              var bc = i64(http.rx[rx_off + b - 1])
+              if (bc == 32) || (bc == 9) {
+                b -= 1
+              } else {
+                break
+              }
+            }
+            var tl = b - a
+            if tl == 5 {
+              if http::rx_eq_ci_const(rx_off + a, 554, 5) == 1 {
+                conn_close = 1
+              }
+            }
+            if tl == 10 {
+              if http::rx_eq_ci_const(rx_off + a, 559, 10) == 1 {
+                conn_keep = 1
+              }
+            }
+            ts = j + 1
+          }
+          j += 1
+        }
+      }
+    }
+    pos = hl + 2
+  }
+
+  if cl_big == 1 {
+    http.req[0] = 413
+    return 413
+  }
+  var total = hdr_end + cl
+  if rx_len < total {
+    return 0
+  }
+
+  if conn_close == 1 {
+    keep = 0
+  } else {
+    if conn_keep == 1 {
+      keep = 1
+    }
+  }
+  if (route == 3) && (method == 4) {
+    keep = 0
+  }
+  var status = 1
+  if route_err > 0 {
+    status = route_err
+  }
+  http.req[0] = status
+  http.req[1] = total
+  http.req[2] = method
+  http.req[3] = route
+  http.req[4] = key_off
+  http.req[5] = key_len
+  http.req[6] = rx_off + hdr_end
+  http.req[7] = cl
+  http.req[8] = keep
+  http.req[9] = minor
+  return status
+}
+
+# Writes the response for a fixed kind into http.tx at out. kind: 0 "ok", 1 "deleted",
+# 2 "shutting down", 400 or 3 "bad request", 404 or 4 "not found", 405 or 5 "method not allowed",
+# 413 or 6 "payload too large"; any other kind is "bad request". Returns the bytes written.
+export fn http::fmt_resp_fixed(out: i64, kind: i64, keep_alive: i64) -> i64 effects(slot 1 owned->owned) {
+  var k = kind
+  if k == 400 {
+    k = 3
+  }
+  if k == 404 {
+    k = 4
+  }
+  if k == 405 {
+    k = 5
+  }
+  if k == 413 {
+    k = 6
+  }
+  var st = 1
+  var body_off = 415
+  var body_len = 11
+  var ka = keep_alive
+  if k == 0 {
+    st = 0
+    body_off = 393
+    body_len = 2
+  } else if k == 1 {
+    st = 0
+    body_off = 395
+    body_len = 7
+  } else if k == 2 {
+    st = 0
+    body_off = 402
+    body_len = 13
+    ka = 0
+  } else if k == 4 {
+    st = 2
+    body_off = 426
+    body_len = 9
+  } else if k == 5 {
+    st = 3
+    body_off = 435
+    body_len = 18
+  } else if k == 6 {
+    st = 4
+    body_off = 453
+    body_len = 17
+    ka = 0
+  } else if k == 3 {
+    ka = 0
+  } else {
+    ka = 0
+  }
+  var s = http::tx_fmt_header(out, st, body_len, ka)
+  var e = http::tx_copy_const(s, body_off, body_len)
+  return e - out
+}
+
+# Writes a 200 response with the n request bytes at body_off as body. Returns the bytes written.
+export fn http::fmt_resp_rx_body(out: i64, body_off: i64, body_len: i64, keep_alive: i64) -> i64 effects(slot 0 leased->leased, slot 1 owned->owned) {
+  var s = http::tx_fmt_header(out, 0, body_len, keep_alive)
+  var i = 0
+  while i < body_len @bound(65600) {
+    http.tx[s + i] = http.rx[body_off + i]
+    i += 1
+  }
+  return s + body_len - out
+}
+
+# Shard of the key of the key_len request bytes at key_off among worker_count workers: FNV-1a
+# 64-bit hash modulo the worker count (a mask when it is a power of two).
+export fn http::key_shard(key_off: i64, key_len: i64, worker_count: i64) -> i64 effects(slot 0 leased->leased) {
+  if worker_count <= 1 {
+    return 0
+  }
+  var h = FNV_OFFSET
+  var i = 0
+  while i < key_len @bound(260) {
+    h = (h ^ i64(http.rx[key_off + i])) * FNV_PRIME
+    i += 1
+  }
+  var m = worker_count - 1
+  if (worker_count & m) == 0 {
+    return h & m
+  }
+  return ((((h >> 1) % worker_count) << 1) + (h & 1)) % worker_count
+}
+
+# Writes the 18-byte envelope header: origin worker (LE64), connection token (LE64),
+# op or status, keep-alive. The caller has sized http.env.
+fn http::env_write_hdr(origin: i64, conn: i64, op_or_status: i64, keep_alive: i64) effects(slot 3 owned->owned) {
+  var i = 0
+  while i < 8 @bound(8) {
+    http.env[i] = u8(origin >> (i * 8))
+    http.env[8 + i] = u8(conn >> (i * 8))
+    i += 1
+  }
+  http.env[16] = u8(op_or_status)
+  http.env[17] = u8(keep_alive)
+}
+
+# Packs a request from http.req and http.rx into an envelope in http.env. op_code 2 (PUT) carries
+# the body too. Returns the envelope length.
+export fn http::pack_shard_req(origin: i64, conn: i64, op_code: i64, keep_alive: i64) -> i64 effects(slot 0 leased->leased, slot 2 owned->owned, slot 3 moved->owned) {
+  var key_off = http.req[4]
+  var key_len = http.req[5]
+  var body_off = http.req[6]
+  var body_len = 0
+  if op_code == 2 {
+    body_len = http.req[7]
+  }
+  if (key_len < 0) || (key_len > MAX_KEY) {
+    key_len = 0
+  }
+  if (body_len < 0) || (body_len > MAX_BODY) {
+    body_len = 0
+  }
+  var total = key_len + 24 + body_len
+  new(http.env, total)
+  http::env_write_hdr(origin, conn, op_code, keep_alive)
+  http.env[18] = u8(key_len)
+  http.env[19] = u8(key_len >> 8)
+  http.env[20] = u8(body_len)
+  http.env[21] = u8(body_len >> 8)
+  http.env[22] = u8(body_len >> 16)
+  http.env[23] = u8(body_len >> 24)
+  var i = 0
+  while i < key_len @bound(260) {
+    http.env[24 + i] = http.rx[key_off + i]
+    i += 1
+  }
+  var b = key_len + 24
+  i = 0
+  while i < body_len @bound(65600) {
+    http.env[b + i] = http.rx[body_off + i]
+    i += 1
+  }
+  return total
+}
+
+# Reads the request envelope in http.env into http.env_meta. Returns the op code (1 GET, 2 PUT,
+# 3 DELETE; any other byte is returned as is), or 0 for an invalid envelope.
+export fn http::unpack_shard_req() -> i64 effects(slot 3 owned->owned, slot 4 owned->owned) {
+  if len(http.env_meta) < 16 {
+    new(http.env_meta, 16)
+  }
+  var n = len(http.env)
+  if n < 24 {
+    http.env_meta[2] = 0
+    return 0
+  }
+  var origin = 0
+  var conn = 0
+  var j = 7
+  while j >= 0 @bound(8) {
+    origin = (origin << 8) | i64(http.env[j])
+    conn = (conn << 8) | i64(http.env[8 + j])
+    j -= 1
+  }
+  var op = i64(http.env[16])
+  var keep = i64(http.env[17])
+  var klen = i64(http.env[18]) | (i64(http.env[19]) << 8)
+  var blen = (i64(http.env[20]) | (i64(http.env[21]) << 8)) | ((i64(http.env[22]) | (i64(http.env[23]) << 8)) << 16)
+  if ((klen + 24 + blen) > n) || (klen > MAX_KEY) || (blen > MAX_BODY) {
+    http.env_meta[2] = 0
+    return 0
+  }
+  http.env_meta[0] = origin
+  http.env_meta[1] = conn
+  http.env_meta[2] = op
+  http.env_meta[3] = keep
+  http.env_meta[4] = 24
+  http.env_meta[5] = klen
+  http.env_meta[6] = klen + 24
+  http.env_meta[7] = blen
+  return op
+}
+
+# Reads the response envelope in http.env into http.env_meta. Returns the status kind (1 200 with
+# value, 2 200 ok, 3 200 deleted, 4 404), or 0 for an invalid envelope.
+export fn http::unpack_shard_resp() -> i64 effects(slot 3 owned->owned, slot 4 owned->owned) {
+  if len(http.env_meta) < 16 {
+    new(http.env_meta, 16)
+  }
+  var n = len(http.env)
+  if n < 24 {
+    http.env_meta[2] = 0
+    return 0
+  }
+  var origin = 0
+  var conn = 0
+  var j = 7
+  while j >= 0 @bound(8) {
+    origin = (origin << 8) | i64(http.env[j])
+    conn = (conn << 8) | i64(http.env[8 + j])
+    j -= 1
+  }
+  var kind = i64(http.env[16])
+  var keep = i64(http.env[17])
+  var blen = (i64(http.env[20]) | (i64(http.env[21]) << 8)) | ((i64(http.env[22]) | (i64(http.env[23]) << 8)) << 16)
+  if ((blen + 24) > n) || (blen > MAX_BODY) {
+    http.env_meta[2] = 0
+    return 0
+  }
+  http.env_meta[0] = origin
+  http.env_meta[1] = conn
+  http.env_meta[2] = kind
+  http.env_meta[3] = keep
+  http.env_meta[4] = 24
+  http.env_meta[5] = 0
+  http.env_meta[6] = 24
+  http.env_meta[7] = blen
+  return kind
+}
+
+# Writes the response for the envelope described by http.env_meta at out. Kind 1 copies the value
+# of the envelope as a 200 body; 2, 3 and 4 write "ok", "deleted" and "not found". Returns the bytes
+# written.
+export fn http::fmt_resp_env(out: i64) -> i64 effects(slot 1 owned->owned, slot 3 owned->owned, slot 4 owned->owned) {
+  var kind = http.env_meta[2]
+  var keep = http.env_meta[3]
+  var body_off = http.env_meta[6]
+  var body_len = http.env_meta[7]
+  if kind == 1 {
+    var s = http::tx_fmt_header(out, 0, body_len, keep)
+    var i = 0
+    while i < body_len @bound(65600) {
+      http.tx[s + i] = http.env[body_off + i]
+      i += 1
+    }
+    return s + body_len - out
+  }
+  if kind == 2 {
+    return http::fmt_resp_fixed(out, 0, keep)
+  }
+  if kind == 3 {
+    return http::fmt_resp_fixed(out, 1, keep)
+  }
+  return http::fmt_resp_fixed(out, 4, keep)
+}
+
+# Rebuilds the table at new_cap slots: the live entries are compacted into the *_s scratch regions
+# in slot order, then the scratch regions are moved in (zero copy) and the arenas are compacted.
+fn http::kv_rehash(new_cap: i64) effects(slots 5,6,7,8,9,10,11,12,13,14,15 owned->owned) {
+  var new_mask = new_cap - 1
+  var old_cap = http.kv_meta[0]
+  new(http.kv_kmeta_s, new_cap)
+  new(http.kv_hash_s, new_cap)
+  new(http.kv_vmeta_s, new_cap)
+  new(http.kv_keys_s, http.kv_meta[5])
+  new(http.kv_vals_s, http.kv_meta[7])
+  var koff = 0
+  var voff = 0
+  var base = 0
+  while base < old_cap @bound(4) {
+    var hi = base + KV_CHUNK
+    if hi > old_cap {
+      hi = old_cap
+    }
+    var i = base
+    while i < hi @bound(524288) {
+      var kw = http.kv_kmeta[i]
+      if (kw >> 60) == 1 {
+        var klen = kw & LEN16
+        var koff_old = (kw >> 16) & KOFF_MASK
+        var h = http.kv_hash[i]
+        var vm = http.kv_vmeta[i]
+        var vlen = vm & LEN24
+        var voff_old = vm >> 24
+        var j = 0
+        while j < klen @bound(260) {
+          http.kv_keys_s[koff + j] = http.kv_keys[koff_old + j]
+          j += 1
+        }
+        j = 0
+        while j < vlen @bound(65600) {
+          http.kv_vals_s[voff + j] = http.kv_vals[voff_old + j]
+          j += 1
+        }
+        var packed = STATE_OCC | (koff << 16) | klen
+        var slot_meta = (voff << 24) | vlen
+        var p = h & new_mask
+        var placed = 0
+        var round = 0
+        while round < 4 @bound(4) {
+          var k = 0
+          while k < KV_CHUNK @bound(524288) {
+            if http.kv_kmeta_s[p] == 0 {
+              http.kv_kmeta_s[p] = packed
+              http.kv_hash_s[p] = h
+              http.kv_vmeta_s[p] = slot_meta
+              placed = 1
+              break
+            }
+            p = (p + 1) & new_mask
+            k += 1
+          }
+          if placed == 1 {
+            break
+          }
+          round += 1
+        }
+        koff += klen
+        voff += vlen
+      }
+      i += 1
+    }
+    base = hi
+  }
+  drop(http.kv_kmeta)
+  move(http.kv_kmeta_s, http.kv_kmeta)
+  new(http.kv_kmeta_s, 0)
+  drop(http.kv_hash)
+  move(http.kv_hash_s, http.kv_hash)
+  new(http.kv_hash_s, 0)
+  drop(http.kv_vmeta)
+  move(http.kv_vmeta_s, http.kv_vmeta)
+  new(http.kv_vmeta_s, 0)
+  drop(http.kv_keys)
+  move(http.kv_keys_s, http.kv_keys)
+  new(http.kv_keys_s, 0)
+  drop(http.kv_vals)
+  move(http.kv_vals_s, http.kv_vals)
+  new(http.kv_vals_s, 0)
+  http.kv_meta[0] = new_cap
+  http.kv_meta[1] = new_mask
+  http.kv_meta[3] = http.kv_meta[2]
+  http.kv_meta[4] = koff
+  http.kv_meta[6] = voff
+}
+
+# Initialises the table with a capacity of cap_pow2 rounded up to a power of two, between 8 and
+# 2^20. Returns the capacity.
+export fn http::kv_init(cap_pow2: i64) -> i64 effects(slots 5,6,7,8,9,10,11,12,13,14,15 owned->owned) {
+  var c = 8
+  while (c < cap_pow2) && (c < KV_CAP_MAX) @bound(32) {
+    c = c << 1
+  }
+  new(http.kv_meta, 16)
+  new(http.kv_kmeta, c)
+  new(http.kv_hash, c)
+  new(http.kv_vmeta, c)
+  new(http.kv_keys, 0)
+  new(http.kv_vals, 0)
+  new(http.kv_kmeta_s, 0)
+  new(http.kv_hash_s, 0)
+  new(http.kv_vmeta_s, 0)
+  new(http.kv_keys_s, 0)
+  new(http.kv_vals_s, 0)
+  http.kv_meta[0] = c
+  http.kv_meta[1] = c - 1
+  return c
+}
+
+# Looks up the key of the key_len request bytes at key_off in the source region; sets
+# http.kv_meta[8..10] to the found flag, value offset and value length.
+# Returns the probe result: the slot index, or -1 when the key is absent. (Helper for kv_get.)
+fn http::kv_find_env(key_off: i64, key_len: i64) -> i64 effects(slot 3 owned->owned, slots 5,6,7,8,9 owned->owned) {
+  var h = FNV_OFFSET
+  var i = 0
+  while i < key_len @bound(260) {
+    h = (h ^ i64(http.env[key_off + i])) * FNV_PRIME
+    i += 1
+  }
+  var mask = http.kv_meta[1]
+  var idx = h & mask
+  var round = 0
+  while round < 4 @bound(4) {
+    var k = 0
+    while k < KV_CHUNK @bound(524288) {
+      var kw = http.kv_kmeta[idx]
+      var st = kw >> 60
+      if st == 0 {
+        return -1
+      }
+      if st == 1 {
+        if (kw & LEN16) == key_len {
+          if http.kv_hash[idx] == h {
+            var koff = (kw >> 16) & KOFF_MASK
+            var same = 1
+            var j = 0
+            while j < key_len @bound(260) {
+              if i64(http.env[key_off + j]) != i64(http.kv_keys[koff + j]) {
+                same = 0
+                break
+              }
+              j += 1
+            }
+            if same == 1 {
+              return idx
+            }
+          }
+        }
+      }
+      idx = (idx + 1) & mask
+      k += 1
+    }
+    round += 1
+  }
+  return -1
+}
+
+# Inserts or updates the key of the key_len source bytes at key_off with the val_len source bytes
+# at val_off. Returns 1 when new, 0 when updated, -1 on error (bad range or arena limit).
+export fn http::kv_put(key_off: i64, key_len: i64, val_off: i64, val_len: i64) -> i64 effects(slot 3 owned->owned, slots 5,6,7,8,9,10,11,12,13,14,15 owned->owned) {
+  var src_len = len(http.env)
+  if (key_len <= 0) || (key_len > MAX_KEY) || (val_len < 0) || (val_len > MAX_BODY) || (key_off < 0) || (val_off < 0) || ((key_off + key_len) > src_len) || ((val_off + val_len) > src_len) {
+    return -1
+  }
+  if len(http.kv_meta) < 16 {
+    http::kv_init(KV_MIN_CAP)
+  } else {
+    if http.kv_meta[0] == 0 {
+      http::kv_init(KV_MIN_CAP)
+    }
+  }
+  var cap = http.kv_meta[0]
+  if !(((http.kv_meta[3] + 1) * 10) < (cap * 7)) {
+    if ((http.kv_meta[2] << 1) < cap) || !(cap < KV_CAP_MAX) {
+      http::kv_rehash(cap)
+    } else {
+      http::kv_rehash(cap << 1)
+    }
+  }
+  if ((http.kv_meta[4] + key_len) > KEYS_MAX) || ((http.kv_meta[4] > KEY_COMPACT_MIN) && (http.kv_meta[4] > ((http.kv_meta[5] << 1) + KEY_SLACK))) || ((http.kv_meta[6] + val_len) > VALS_MAX) || ((http.kv_meta[6] > VAL_COMPACT_MIN) && (http.kv_meta[6] > ((http.kv_meta[7] << 1) + VAL_SLACK))) {
+    http::kv_rehash(http.kv_meta[0])
+  }
+  var h = FNV_OFFSET
+  var i = 0
+  while i < key_len @bound(260) {
+    h = (h ^ i64(http.env[key_off + i])) * FNV_PRIME
+    i += 1
+  }
+  var mask = http.kv_meta[1]
+  var idx = h & mask
+  var tomb = -1
+  var round = 0
+  while round < 4 @bound(4) {
+    var k = 0
+    while k < KV_CHUNK @bound(524288) {
+      var kw = http.kv_kmeta[idx]
+      var st = kw >> 60
+      if st == 0 {
+        # Empty slot: reuse the first tombstone on the probe path, or take this slot as a new used slot.
+        var dst = idx
+        if tomb >= 0 {
+          dst = tomb
+        } else {
+          if !((http.kv_meta[3] + 1) < http.kv_meta[0]) {
+            return -1
+          }
+        }
+        var koff = http.kv_meta[4]
+        var kend = koff + key_len
+        if kend > KEYS_MAX {
+          return -1
+        }
+        var voff = http.kv_meta[6]
+        var vend = voff + val_len
+        if vend > VALS_MAX {
+          return -1
+        }
+        if vend > len(http.kv_vals) {
+          var amt = vend - len(http.kv_vals)
+          if amt < len(http.kv_vals) {
+            amt = len(http.kv_vals)
+          }
+          if amt < KV_GROW_MIN {
+            amt = KV_GROW_MIN
+          }
+          if amt > VALS_MAX - len(http.kv_vals) {
+            amt = VALS_MAX - len(http.kv_vals)
+          }
+          grow(http.kv_vals, amt)
+        }
+        var j = 0
+        while j < val_len @bound(65600) {
+          http.kv_vals[voff + j] = http.env[val_off + j]
+          j += 1
+        }
+        http.kv_meta[6] = vend
+        if kend > len(http.kv_keys) {
+          var kamt = kend - len(http.kv_keys)
+          if kamt < len(http.kv_keys) {
+            kamt = len(http.kv_keys)
+          }
+          if kamt < KV_GROW_MIN {
+            kamt = KV_GROW_MIN
+          }
+          if kamt > KEYS_MAX - len(http.kv_keys) {
+            kamt = KEYS_MAX - len(http.kv_keys)
+          }
+          grow(http.kv_keys, kamt)
+        }
+        j = 0
+        while j < key_len @bound(260) {
+          http.kv_keys[koff + j] = http.env[key_off + j]
+          j += 1
+        }
+        http.kv_meta[4] = kend
+        if tomb < 0 {
+          http.kv_meta[3] = http.kv_meta[3] + 1
+        }
+        http.kv_meta[2] = http.kv_meta[2] + 1
+        http.kv_meta[5] = http.kv_meta[5] + key_len
+        http.kv_meta[7] = http.kv_meta[7] + val_len
+        http.kv_kmeta[dst] = STATE_OCC | (koff << 16) | key_len
+        http.kv_hash[dst] = h
+        http.kv_vmeta[dst] = (voff << 24) | val_len
+        return 1
+      }
+      if st == 1 {
+        if (kw & LEN16) == key_len {
+          if http.kv_hash[idx] == h {
+            var koff_k = (kw >> 16) & KOFF_MASK
+            var same = 1
+            var j = 0
+            while j < key_len @bound(260) {
+              if i64(http.env[key_off + j]) != i64(http.kv_keys[koff_k + j]) {
+                same = 0
+                break
+              }
+              j += 1
+            }
+            if same == 1 {
+              # Update: rewrite in place when the value fits, else append a new value.
+              var old_vm = http.kv_vmeta[idx]
+              var old_vlen = old_vm & LEN24
+              var voff_k = old_vm >> 24
+              if val_len <= old_vlen {
+                var j2 = 0
+                while j2 < val_len @bound(65600) {
+                  http.kv_vals[voff_k + j2] = http.env[val_off + j2]
+                  j2 += 1
+                }
+                http.kv_vmeta[idx] = (voff_k << 24) | val_len
+              } else {
+                var nvoff = http.kv_meta[6]
+                var nvend = nvoff + val_len
+                if nvend > VALS_MAX {
+                  return -1
+                }
+                if nvend > len(http.kv_vals) {
+                  var namt = nvend - len(http.kv_vals)
+                  if namt < len(http.kv_vals) {
+                    namt = len(http.kv_vals)
+                  }
+                  if namt < KV_GROW_MIN {
+                    namt = KV_GROW_MIN
+                  }
+                  if namt > VALS_MAX - len(http.kv_vals) {
+                    namt = VALS_MAX - len(http.kv_vals)
+                  }
+                  grow(http.kv_vals, namt)
+                }
+                var j3 = 0
+                while j3 < val_len @bound(65600) {
+                  http.kv_vals[nvoff + j3] = http.env[val_off + j3]
+                  j3 += 1
+                }
+                http.kv_meta[6] = nvend
+                http.kv_vmeta[idx] = (nvoff << 24) | val_len
+              }
+              http.kv_meta[7] = (http.kv_meta[7] - old_vlen) + val_len
+              return 0
+            }
+          }
+        }
+      } else {
+        if st >= 2 {
+          if tomb < 0 {
+            tomb = idx
+          }
+        }
+      }
+      idx = (idx + 1) & mask
+      k += 1
+    }
+    round += 1
+  }
+  return -1
+}
+
+# Looks up the key of the key_len source bytes at key_off. Returns 1 when found (the value is then
+# http.kv_meta[9] and [10]), 0 when missing.
+export fn http::kv_get(key_off: i64, key_len: i64) -> i64 effects(slot 3 owned->owned, slots 5,6,7,8,9 owned->owned) {
+  if len(http.kv_meta) < 16 {
+    return 0
+  }
+  http.kv_meta[8] = 0
+  http.kv_meta[9] = 0
+  http.kv_meta[10] = 0
+  if http.kv_meta[0] == 0 {
+    return 0
+  }
+  if (key_len <= 0) || (key_len > MAX_KEY) || (key_off < 0) || ((key_off + key_len) > len(http.env)) {
+    return 0
+  }
+  var slot = http::kv_find_env(key_off, key_len)
+  if slot < 0 {
+    return 0
+  }
+  var vm = http.kv_vmeta[slot]
+  http.kv_meta[8] = 1
+  http.kv_meta[9] = vm >> 24
+  http.kv_meta[10] = vm & LEN24
+  return 1
+}
+
+# Deletes the key of the key_len source bytes at key_off. Returns 1 when deleted, 0 when missing.
+export fn http::kv_del(key_off: i64, key_len: i64) -> i64 effects(slot 3 owned->owned, slots 5,6,7,8,9 owned->owned) {
+  if len(http.kv_meta) < 16 {
+    return 0
+  }
+  http.kv_meta[8] = 0
+  if http.kv_meta[0] == 0 {
+    return 0
+  }
+  if (key_len <= 0) || (key_len > MAX_KEY) || (key_off < 0) || ((key_off + key_len) > len(http.env)) {
+    return 0
+  }
+  var slot = http::kv_find_env(key_off, key_len)
+  if slot < 0 {
+    return 0
+  }
+  var old_klen = http.kv_kmeta[slot] & LEN16
+  var old_vlen = http.kv_vmeta[slot] & LEN24
+  http.kv_kmeta[slot] = STATE_TOMB
+  http.kv_hash[slot] = 0
+  http.kv_vmeta[slot] = 0
+  http.kv_meta[2] = http.kv_meta[2] - 1
+  http.kv_meta[5] = http.kv_meta[5] - old_klen
+  http.kv_meta[7] = http.kv_meta[7] - old_vlen
+  http.kv_meta[8] = 1
+  return 1
+}
+
+# Writes the envelope of a response to the last request in http.env: status 1 carries the last
+# found value (http.kv_meta[9..10]), other statuses carry no value. Returns the envelope length.
+export fn http::pack_shard_resp(origin: i64, conn: i64, status_kind: i64, keep_alive: i64) -> i64 effects(slot 3 owned->owned, slot 5 owned->owned, slot 10 owned->owned) {
+  var val_off = 0
+  var val_len = 0
+  if status_kind == 1 {
+    if len(http.kv_meta) >= 16 {
+      val_off = http.kv_meta[9]
+      val_len = http.kv_meta[10]
+    }
+  }
+  var total = val_len + 24
+  new(http.env, total)
+  http::env_write_hdr(origin, conn, status_kind, keep_alive)
+  http.env[18] = u8(0)
+  http.env[19] = u8(0)
+  http.env[20] = u8(val_len)
+  http.env[21] = u8(val_len >> 8)
+  http.env[22] = u8(val_len >> 16)
+  http.env[23] = u8(val_len >> 24)
+  if val_len > 0 {
+    var i = 0
+    while i < val_len @bound(65600) {
+      http.env[24 + i] = http.kv_vals[val_off + i]
+      i += 1
+    }
+  }
+  return total
+}
+
+# Looks up the key of the key_len request bytes at key_off in the source region; sets
+# http.kv_meta[8..10] to the found flag, value offset and value length.
+# Returns the probe result: the slot index, or -1 when the key is absent. (Helper for kv_get_rx.)
+fn http::kv_find_rx(key_off: i64, key_len: i64) -> i64 effects(slot 0 leased->leased, slots 5,6,7,8,9 owned->owned) {
+  var h = FNV_OFFSET
+  var i = 0
+  while i < key_len @bound(260) {
+    h = (h ^ i64(http.rx[key_off + i])) * FNV_PRIME
+    i += 1
+  }
+  var mask = http.kv_meta[1]
+  var idx = h & mask
+  var round = 0
+  while round < 4 @bound(4) {
+    var k = 0
+    while k < KV_CHUNK @bound(524288) {
+      var kw = http.kv_kmeta[idx]
+      var st = kw >> 60
+      if st == 0 {
+        return -1
+      }
+      if st == 1 {
+        if (kw & LEN16) == key_len {
+          if http.kv_hash[idx] == h {
+            var koff = (kw >> 16) & KOFF_MASK
+            var same = 1
+            var j = 0
+            while j < key_len @bound(260) {
+              if i64(http.rx[key_off + j]) != i64(http.kv_keys[koff + j]) {
+                same = 0
+                break
+              }
+              j += 1
+            }
+            if same == 1 {
+              return idx
+            }
+          }
+        }
+      }
+      idx = (idx + 1) & mask
+      k += 1
+    }
+    round += 1
+  }
+  return -1
+}
+
+# Inserts or updates the key of the key_len source bytes at key_off with the val_len source bytes
+# at val_off. Returns 1 when new, 0 when updated, -1 on error (bad range or arena limit).
+export fn http::kv_put_rx(key_off: i64, key_len: i64, val_off: i64, val_len: i64) -> i64 effects(slot 0 leased->leased, slots 5,6,7,8,9,10,11,12,13,14,15 owned->owned) {
+  var src_len = len(http.rx)
+  if (key_len <= 0) || (key_len > MAX_KEY) || (val_len < 0) || (val_len > MAX_BODY) || (key_off < 0) || (val_off < 0) || ((key_off + key_len) > src_len) || ((val_off + val_len) > src_len) {
+    return -1
+  }
+  if len(http.kv_meta) < 16 {
+    http::kv_init(KV_MIN_CAP)
+  } else {
+    if http.kv_meta[0] == 0 {
+      http::kv_init(KV_MIN_CAP)
+    }
+  }
+  var cap = http.kv_meta[0]
+  if !(((http.kv_meta[3] + 1) * 10) < (cap * 7)) {
+    if ((http.kv_meta[2] << 1) < cap) || !(cap < KV_CAP_MAX) {
+      http::kv_rehash(cap)
+    } else {
+      http::kv_rehash(cap << 1)
+    }
+  }
+  if ((http.kv_meta[4] + key_len) > KEYS_MAX) || ((http.kv_meta[4] > KEY_COMPACT_MIN) && (http.kv_meta[4] > ((http.kv_meta[5] << 1) + KEY_SLACK))) || ((http.kv_meta[6] + val_len) > VALS_MAX) || ((http.kv_meta[6] > VAL_COMPACT_MIN) && (http.kv_meta[6] > ((http.kv_meta[7] << 1) + VAL_SLACK))) {
+    http::kv_rehash(http.kv_meta[0])
+  }
+  var h = FNV_OFFSET
+  var i = 0
+  while i < key_len @bound(260) {
+    h = (h ^ i64(http.rx[key_off + i])) * FNV_PRIME
+    i += 1
+  }
+  var mask = http.kv_meta[1]
+  var idx = h & mask
+  var tomb = -1
+  var round = 0
+  while round < 4 @bound(4) {
+    var k = 0
+    while k < KV_CHUNK @bound(524288) {
+      var kw = http.kv_kmeta[idx]
+      var st = kw >> 60
+      if st == 0 {
+        # Empty slot: reuse the first tombstone on the probe path, or take this slot as a new used slot.
+        var dst = idx
+        if tomb >= 0 {
+          dst = tomb
+        } else {
+          if !((http.kv_meta[3] + 1) < http.kv_meta[0]) {
+            return -1
+          }
+        }
+        var koff = http.kv_meta[4]
+        var kend = koff + key_len
+        if kend > KEYS_MAX {
+          return -1
+        }
+        var voff = http.kv_meta[6]
+        var vend = voff + val_len
+        if vend > VALS_MAX {
+          return -1
+        }
+        if vend > len(http.kv_vals) {
+          var amt = vend - len(http.kv_vals)
+          if amt < len(http.kv_vals) {
+            amt = len(http.kv_vals)
+          }
+          if amt < KV_GROW_MIN {
+            amt = KV_GROW_MIN
+          }
+          if amt > VALS_MAX - len(http.kv_vals) {
+            amt = VALS_MAX - len(http.kv_vals)
+          }
+          grow(http.kv_vals, amt)
+        }
+        var j = 0
+        while j < val_len @bound(65600) {
+          http.kv_vals[voff + j] = http.rx[val_off + j]
+          j += 1
+        }
+        http.kv_meta[6] = vend
+        if kend > len(http.kv_keys) {
+          var kamt = kend - len(http.kv_keys)
+          if kamt < len(http.kv_keys) {
+            kamt = len(http.kv_keys)
+          }
+          if kamt < KV_GROW_MIN {
+            kamt = KV_GROW_MIN
+          }
+          if kamt > KEYS_MAX - len(http.kv_keys) {
+            kamt = KEYS_MAX - len(http.kv_keys)
+          }
+          grow(http.kv_keys, kamt)
+        }
+        j = 0
+        while j < key_len @bound(260) {
+          http.kv_keys[koff + j] = http.rx[key_off + j]
+          j += 1
+        }
+        http.kv_meta[4] = kend
+        if tomb < 0 {
+          http.kv_meta[3] = http.kv_meta[3] + 1
+        }
+        http.kv_meta[2] = http.kv_meta[2] + 1
+        http.kv_meta[5] = http.kv_meta[5] + key_len
+        http.kv_meta[7] = http.kv_meta[7] + val_len
+        http.kv_kmeta[dst] = STATE_OCC | (koff << 16) | key_len
+        http.kv_hash[dst] = h
+        http.kv_vmeta[dst] = (voff << 24) | val_len
+        return 1
+      }
+      if st == 1 {
+        if (kw & LEN16) == key_len {
+          if http.kv_hash[idx] == h {
+            var koff_k = (kw >> 16) & KOFF_MASK
+            var same = 1
+            var j = 0
+            while j < key_len @bound(260) {
+              if i64(http.rx[key_off + j]) != i64(http.kv_keys[koff_k + j]) {
+                same = 0
+                break
+              }
+              j += 1
+            }
+            if same == 1 {
+              # Update: rewrite in place when the value fits, else append a new value.
+              var old_vm = http.kv_vmeta[idx]
+              var old_vlen = old_vm & LEN24
+              var voff_k = old_vm >> 24
+              if val_len <= old_vlen {
+                var j2 = 0
+                while j2 < val_len @bound(65600) {
+                  http.kv_vals[voff_k + j2] = http.rx[val_off + j2]
+                  j2 += 1
+                }
+                http.kv_vmeta[idx] = (voff_k << 24) | val_len
+              } else {
+                var nvoff = http.kv_meta[6]
+                var nvend = nvoff + val_len
+                if nvend > VALS_MAX {
+                  return -1
+                }
+                if nvend > len(http.kv_vals) {
+                  var namt = nvend - len(http.kv_vals)
+                  if namt < len(http.kv_vals) {
+                    namt = len(http.kv_vals)
+                  }
+                  if namt < KV_GROW_MIN {
+                    namt = KV_GROW_MIN
+                  }
+                  if namt > VALS_MAX - len(http.kv_vals) {
+                    namt = VALS_MAX - len(http.kv_vals)
+                  }
+                  grow(http.kv_vals, namt)
+                }
+                var j3 = 0
+                while j3 < val_len @bound(65600) {
+                  http.kv_vals[nvoff + j3] = http.rx[val_off + j3]
+                  j3 += 1
+                }
+                http.kv_meta[6] = nvend
+                http.kv_vmeta[idx] = (nvoff << 24) | val_len
+              }
+              http.kv_meta[7] = (http.kv_meta[7] - old_vlen) + val_len
+              return 0
+            }
+          }
+        }
+      } else {
+        if st >= 2 {
+          if tomb < 0 {
+            tomb = idx
+          }
+        }
+      }
+      idx = (idx + 1) & mask
+      k += 1
+    }
+    round += 1
+  }
+  return -1
+}
+
+# Looks up the key of the key_len source bytes at key_off. Returns 1 when found (the value is then
+# http.kv_meta[9] and [10]), 0 when missing.
+export fn http::kv_get_rx(key_off: i64, key_len: i64) -> i64 effects(slot 0 leased->leased, slots 5,6,7,8,9 owned->owned) {
+  if len(http.kv_meta) < 16 {
+    return 0
+  }
+  http.kv_meta[8] = 0
+  http.kv_meta[9] = 0
+  http.kv_meta[10] = 0
+  if http.kv_meta[0] == 0 {
+    return 0
+  }
+  if (key_len <= 0) || (key_len > MAX_KEY) || (key_off < 0) || ((key_off + key_len) > len(http.rx)) {
+    return 0
+  }
+  var slot = http::kv_find_rx(key_off, key_len)
+  if slot < 0 {
+    return 0
+  }
+  var vm = http.kv_vmeta[slot]
+  http.kv_meta[8] = 1
+  http.kv_meta[9] = vm >> 24
+  http.kv_meta[10] = vm & LEN24
+  return 1
+}
+
+# Deletes the key of the key_len source bytes at key_off. Returns 1 when deleted, 0 when missing.
+export fn http::kv_del_rx(key_off: i64, key_len: i64) -> i64 effects(slot 0 leased->leased, slots 5,6,7,8,9 owned->owned) {
+  if len(http.kv_meta) < 16 {
+    return 0
+  }
+  http.kv_meta[8] = 0
+  if http.kv_meta[0] == 0 {
+    return 0
+  }
+  if (key_len <= 0) || (key_len > MAX_KEY) || (key_off < 0) || ((key_off + key_len) > len(http.rx)) {
+    return 0
+  }
+  var slot = http::kv_find_rx(key_off, key_len)
+  if slot < 0 {
+    return 0
+  }
+  var old_klen = http.kv_kmeta[slot] & LEN16
+  var old_vlen = http.kv_vmeta[slot] & LEN24
+  http.kv_kmeta[slot] = STATE_TOMB
+  http.kv_hash[slot] = 0
+  http.kv_vmeta[slot] = 0
+  http.kv_meta[2] = http.kv_meta[2] - 1
+  http.kv_meta[5] = http.kv_meta[5] - old_klen
+  http.kv_meta[7] = http.kv_meta[7] - old_vlen
+  http.kv_meta[8] = 1
+  return 1
+}
+
+# Writes the response of the last lookup: 200 with the found value, or 404 when it was missing.
+# Returns the bytes written.
+export fn http::fmt_resp_kv(out: i64, keep_alive: i64) -> i64 effects(slot 1 owned->owned, slot 5 owned->owned, slot 10 owned->owned) {
+  var found = 0
+  if len(http.kv_meta) >= 16 {
+    found = http.kv_meta[8]
+  }
+  if found == 0 {
+    return http::fmt_resp_fixed(out, 4, keep_alive)
+  }
+  var val_off = http.kv_meta[9]
+  var val_len = http.kv_meta[10]
+  var s = http::tx_fmt_header(out, 0, val_len, keep_alive)
+  var i = 0
+  while i < val_len @bound(65600) {
+    http.tx[s + i] = http.kv_vals[val_off + i]
+    i += 1
+  }
+  return s + val_len - out
+}
+
+# Number of live keys (0 before the table exists).
+export fn http::kv_count() -> i64 effects(slot 5 owned->owned) {
+  if len(http.kv_meta) < 16 {
+    return 0
+  }
+  return http.kv_meta[2]
+}
+
+# Capacity of the table (0 before it exists).
+export fn http::kv_cap() -> i64 effects(slot 5 owned->owned) {
+  if len(http.kv_meta) < 16 {
+    return 0
+  }
+  return http.kv_meta[0]
+}
