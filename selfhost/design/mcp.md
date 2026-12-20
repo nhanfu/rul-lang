@@ -116,7 +116,7 @@ Enum values are exact. Unless noted, all fields are strings.
 - JSON: `status` "LINT_OK", `applied`, `output_rl_path`, `output_rul_path`, `emit_compact_rul`,
   `rl_binary_bytes`, `output_rul_bytes`, `original_nodes`, `optimized_nodes`, `pooled_constants`,
   `eliminated_dead_nodes`, `sunk_branch_cmps`, `optimize_ns`, plus the lint report fields of
-  `LintReport::to_json` (`optimizer.rs`; ported in `selfhost/opt/parts/8_lint.rul`, `opt --lint`).
+  `LintReport::to_json` (`optimizer.rs`; ported in `selfhost/opt/opt.rux`, `opt --lint`).
 
 **T7 `rul_test_differential`** (no required fields). **Status: implemented** (`src/l_t7.rul` with the T10 body,
 driver `rul run --mcp-diff`, `cli/8_smcpd.rul`).

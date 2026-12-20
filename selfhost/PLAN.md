@@ -224,13 +224,21 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
       the old and the new binary: 5908 single-image runs (the 1477 tracked `.rl` images in 4 argument modes) and
       1278 two-module runs (853 images that `vfy --module` accepts, paired): all 7186 agree on stdout, stderr and
       the exit code (135 pairs exit 0 with the old binary).
+    - `opt` is done (Dec 20): `selfhost/opt/opt.rux` (Rux) is the optimizer of `rul optimize` and `rul opt`, with the
+      lint report (`--lint`) and the JSON report (`--json`); `opt.rul`, `gen.py`, `gen_tables.py` and `parts/` are removed.
+      The port keeps the names of the Rul functions (`opt::NAME`), the globals and scratch layout, and the messages.
+      `check_opt.sh`: bytes same=225 diff=0, verifier accepted=225, semantics different=0 (216 compared, 9 skipped),
+      json same=225, lint same=225. `check_mcp`: 150 same, 0 different (the same with the old binary). Summary:
+      `nodes=8615 fg=1` (was 8851 fg=0). Differential of the old and the new binary over the 1477 tracked `.rl`
+      images in three modes (plain, `--json`, `--lint`): 4431 runs, 4431 same, 0 different (stdout, stderr and
+      exit code; `lint_ns` is wall-clock and is set to 0 on both sides, as check_opt.sh does).
     - Tier 2 (`engine.rs`, graph fused execution): not in this track (owner decision).
     - Lint report and JSON optimize report: WP-opt (`lint_program`, `src/optimizer.rs`), not here.
   - WP-opt: partly done. `selfhost/opt/check_opt.sh`: bytes same=222 diff=0, verifier accepted=221
     unsupported=1 rejected=0, semantics different=0, json report same=222 diff=0 fail=0, exit 0. The
     JSON report (`optimize --json`) is done: golden `selfhost/golden/opt/json` (222 cases from the
-    Rust oracle, elapsed_ns removed; 62 with pooled>0, 26 with dead>0, 4 with sunk>0). Not done:
-    `lint_program` (src/optimizer.rs, `lint_ssa_unit`). Advisor 5 calls `program_to_rul` and
+    Rust oracle, elapsed_ns removed; 62 with pooled>0, 26 with dead>0, 4 with sunk>0). Done later (see
+    the `opt` entry above): `lint_program` (src/optimizer.rs, `lint_ssa_unit`). Advisor 5 calls `program_to_rul` and
     `program_to_compact_rul` (optimizer.rs:3247-3251); both now exist in Rul (selfhost/tools/decompile),
     so this is no longer blocked. lint_ns is wall-clock.
   - WP-tests, WP-issue: not started.
@@ -292,7 +300,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   | P4 WP-mcp | DONE | (Dec 18) | `check_mcp` 150 same, 0 different. Done: T1-T12, D-2 confinement. D-1: spawn through FFI fork/execvp (as report-issue) |
   | P5 WP-issue | DONE | ea4c205, ca06381, d05fa6c, (Dec 18) | `check_issue` (no Rust) 315 same, 0 different, 0 unsupported, also `VIA_RUL=1`. `git`, `gh`, the Rul driver and the selfhost `asm` run with `fork()` + `execvp()` (FFI, no shell, decision D-1); a stub `gh` in the check (`golden/issue/gh_stub.sh`, `@GH=` modes, `@ORIGIN=` fixtures). Redaction, origin parsing, duplicate list JSON, preview, submit, `--file` (graph hash, `program_to_rul`) and the upstream triage (`rul check --json`, `--module`/`--shared`, `link_meta` errors, redacted diagnostics) are ported |
   | P6 WP-decompile | DONE | 5dac847, (Dec 18) | `check_tools.sh decompile`: plain 221 same, compact 221 same, 0 different, 0 not ported |
-  | P7 WP-opt lint | NOT STARTED | - | P6 is done, so `lint_program` can call the Rul decompile now |
+  | P7 WP-opt lint | DONE (Dec 20) | this branch (opt-rux) | `opt --lint` is in `selfhost/opt/opt.rux`; `check_opt.sh` lint report same=225 diff=0 |
   | P8 WP-tier2 | NOT STARTED | - | Depends on P3 tasks and channels, which now exist. Not started in this run |
   | P9 WP-wasm | DONE for the corpus | 47720d1 | `check_wasm` (no Rust) 50 same, 0 different, 0 not ported. Missing: SysStat (0x76), f64 and columnar opcodes, channels, tasks, sockets, FFI. No oracle for wasm bytes |
   | P10 WP-verify, WP-cli | PARTIAL | 5a99548 | verifier: `check_vfy` mutants 693 same, 0 diff (was 692 + 1 unsupported). Rule 13 and opcodes 121/106/141: not covered by any golden here. CLI: 13 of 46 cases ported (`check_cli`). `new` needs a directory-create opcode (none). `link` is the linker, WP-shared (M7), out of scope |
