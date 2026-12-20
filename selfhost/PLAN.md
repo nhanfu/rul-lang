@@ -158,7 +158,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     SysClose, SysStat, SysClockGettime, each run in an empty directory). Sockets, channels, tasks, FFI
     and RegionColumn are unsupported in `tier0.rul` yet (Dec 18).
   - WP-cli: `selfhost/check_cli.sh`: 130 same, 0 different, 0 unsupported (Dec 18; `rul opt` is the alias of `optimize`; a .rul source is read like read_bounded_utf8: over 16 MiB `file X exceeds maximum size limit`, not UTF-8 `invalid UTF-8 in X: <Utf8Error>`, 16 cases). `rul link --json`
-    is in Rul: the link tool writes the expected / actual texts of each LinkError after its report, and
+    is in Rul: the link tool (`selfhost/tools/link/link.rux`, Rux) writes the expected / actual texts of each LinkError after its report, and
     the driver prints the JSON of format_link_json_ok / format_check_json_err. Fixtures lib.rul +
     app.rul are two modules that link, shlib.rul a shared library, badffi.rul / badcap.rul fail
     verification. The verify diagnostics (diagnose_verify_with_ctx, RUL-E019..E064, E090, E093) are in
@@ -219,6 +219,11 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
       use-count / inlining / `%slot =` planner and per-function labels). `check_tools.sh decompile`:
       plain 221 same, compact 221 same, 0 different, 0 not ported. `rul decompile [--compact|-c]` and
       `rul optimize --compact -o x.rul` run it through the driver.
+    - `link` is done (Dec 20): `selfhost/tools/link/link.rux` (Rux) is the module linker of `rul link`; `link.rul`,
+      `gen.py` and `parts/` are removed. `check_cli.sh` and `check_cli_rux.sh` 130 same, 0 different. Differential of
+      the old and the new binary: 5908 single-image runs (the 1477 tracked `.rl` images in 4 argument modes) and
+      1278 two-module runs (853 images that `vfy --module` accepts, paired): all 7186 agree on stdout, stderr and
+      the exit code (135 pairs exit 0 with the old binary).
     - Tier 2 (`engine.rs`, graph fused execution): not in this track (owner decision).
     - Lint report and JSON optimize report: WP-opt (`lint_program`, `src/optimizer.rs`), not here.
   - WP-opt: partly done. `selfhost/opt/check_opt.sh`: bytes same=222 diff=0, verifier accepted=221

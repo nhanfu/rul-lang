@@ -1,0 +1,4404 @@
+# selfhost/tools/link/link.rux: the module linker of `rul link`, in Rux.
+#
+# Port of link_modules (src/linker.rs); it replaces link.rul (generated from the parts of
+# selfhost/tools/link/parts by gen.py, both removed). Arguments: `SHARED CAP ENTRY N0 N1 ...`: SHARED 1 for
+# `--shared`, CAP the `--cap` mask in decimal or as `x<hex>` (or `-` for the entry module's mask), ENTRY the
+# `--entry` export name (or `-`), then the byte length of each module image. stdin is the module
+# images one after the other (`.rl` bytes, each already verified with `vfy --module`).
+#
+# On success the linked image is written on stdout and one line `FUNCS REGIONS CONSTBYTES CAP` (CAP as
+# `0x<hex>`) on stderr (exit 0). A LinkError prints on stderr the index of the module the error names (-1 none)
+# on the first line, then the `rul link` text of the error with its diagnostic hint, and exits 1.
+# Limits outside the port print `NOT PORTED: ...` on stderr and exit 2. The final verification is the driver's (vfy on the output).
+#
+# Regions (the names are the region declarations below): r_in = 0 (stdin, u8:input), r_out = 1 (output
+# image), r_g = 2 (globals), r_m = 3 (modules, M_SZ words each), r_f = 4 (functions of all modules, F_SZ
+# words each: module base + func id), r_d = 5 (linked definitions, D_SZ words each, then the final order and
+# the ready heap), r_ce = 6 (call edges: callee -> caller lists, 2 words each), r_np = 7 (deduplicated node
+# proofs, 2 words each, and their hash table), r_nd = 8 (linked nodes, 16 bytes each), r_cd = 9 (linked
+# const_data), r_lp = 10 (per-function proof windows, 2 words per proof, and proof index patches, 2 words
+# each), r_txt = 11 (text buffer, stderr), r_arg = 12 (one command-line argument), r_tab = 13 (segment /
+# table maps, exports, global regions and channels, table proofs), r_ffi = 14 (FFI tables: libs, imports,
+# one module's libs, per-module import maps, C exports), r_fm = 15 (the linked ffi_meta and export_meta bytes).
+
+cap STDIO|DIVERGE
+
+region r_in: u8 slot 0 min 0 max 268435456 input
+region r_out: u8 slot 1 min 0 max 268435456
+region r_g: i64 slot 2 min 512 max 512
+region r_m: i64 slot 3 min 131072 max 131072
+region r_f: i64 slot 4 min 1048576 max 1048576
+region r_d: i64 slot 5 min 1245184 max 1245184
+region r_ce: i64 slot 6 min 2097152 max 2097152
+region r_np: i64 slot 7 min 786432 max 786432
+region r_nd: u8 slot 8 min 0 max 16000000
+region r_cd: u8 slot 9 min 0 max 8454144
+region r_lp: i64 slot 10 min 2621440 max 2621440
+region r_txt: u8 slot 11 min 65536 max 65536
+region r_arg: u8 slot 12 min 4096 max 4096
+region r_tab: i64 slot 13 min 600000 max 600000
+region r_ffi: i64 slot 14 min 122880 max 122880
+region r_fm: u8 slot 15 min 0 max 4325376
+
+const TXT_CAP = 65536
+
+# globals (region 2)
+const G_TXTL = 0
+const G_NM = 1
+const G_SHARED = 2
+const G_CAPGIVEN = 3
+const G_CAP = 4
+const G_ENTRYL = 5
+const G_NF = 6
+const G_NSEG = 7
+const G_NBR = 8
+const G_NCT = 9
+const G_NEXP = 10
+const G_NREG = 11
+const G_NCHAN = 12
+const G_ND = 13
+const G_EM = 14
+const G_EF = 15
+const G_EDEF = 16
+const G_NE = 17
+const G_NHEAP = 18
+const G_NORD = 19
+const G_CL = 20
+const G_NTP = 21
+const G_NP = 22
+const G_NN = 23
+const G_NLP = 24
+const G_NPATCH = 25
+const G_ENTRYN = 26
+const G_OUTL = 27
+const G_NFPB = 28
+const G_HASIN = 29
+const G_HASOUT = 30
+const G_ERRM = 31
+const G_CAPF = 32
+const G_NLOC = 33
+const G_NFL = 34
+const G_NFI = 35
+const G_NFM = 36
+const G_FFV2 = 37
+const G_FFLEN = 38
+const G_NCX = 45
+const G_XLEN = 46
+
+# module records (region 3)
+const M_SZ = 512
+const MAXM = 256
+const MB_BASE = 0
+const MB_LEN = 1
+const MB_CAP = 2
+const MB_NP = 3
+const MB_NN = 4
+const MB_PO = 5
+const MB_NO = 6
+const MB_CO = 7
+const MB_CB = 8
+const MB_LO = 9
+const MB_LB = 10
+const MB_NF = 11
+const MB_FB = 12
+const MB_SEGB = 13
+const MB_NSEG = 14
+const MB_BRB = 15
+const MB_NBR = 16
+const MB_CTB = 17
+const MB_NCT = 18
+const MB_DMASK = 19
+const MB_FFO = 20
+const MB_FFL = 21
+const MB_FFM = 22
+const MB_FFN = 23
+const MB_XO = 24
+const MB_XL = 25
+const MB_RDECL = 64
+const MB_RMAP = 128
+const MB_CDECL = 192
+const MB_CMAP = 256
+const MB_RIMP = 320
+const MB_CIMP = 384
+
+# functions (region 4)
+const F_SZ = 16
+const F_SIG = 0
+const F_IMP = 1
+const F_BS = 2
+const F_BE = 3
+const F_DOM = 4
+const F_PO = 5
+const F_PL = 6
+const F_QO = 7
+const F_QL = 8
+const F_ANY = 9
+const F_NONE = 10
+const F_PB = 11
+const F_WL = 12
+const F_DEF = 13
+
+# definitions (region 5)
+const D_SZ = 16
+const D_M = 0
+const D_F = 1
+const D_G = 2
+const D_FIN = 3
+const D_DEG = 4
+const D_HEAD = 5
+const D_SEEN = 6
+const D_LPS = 7
+const D_LPN = 8
+const D_DOM = 9
+const D_PO = 10
+const D_PL = 11
+const D_QO = 12
+const D_QL = 13
+const ORD = 1048576
+const HEAP = 1114112
+const MAXF = 65536
+
+# node proofs (region 7)
+const NP_HT = 524288
+const NP_MASK = 262143
+const NP_MAX = 262144
+
+# region 10
+const LP_MAX = 262144
+const PATCH = 524288
+
+# region 13
+const SEGM = 0
+const BRM = 65536
+const CTP = 131072
+const CTM = 196608
+const CTSEEN = 262144
+const EXP = 327680
+const MAXEXP = 16384
+const GR = 393216
+const GC = 393472
+const TP = 393728
+const MAXTP = 100000
+
+const CAP_DIVERGE = 8
+const MAX_CONST = 8388608
+const MAX_ITEMS = 1000000
+const FNV_BASIS = -3750763034362895579
+const FNV_PRIME = 0x100000001b3
+
+# region 14
+const FX_LIB = 0
+const FX_IMP = 8192
+const FI_SZ = 6
+const FX_TMP = 32768
+const FX_MAP = 40960
+const FM_MAX = 65536
+const MAX_FFI = 4096
+const FX_CX = 106496
+
+data d0 {
+  K_OPC = hex "00000000000000000606000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000302050400000007070707070707070907070800000000000a0c0a0a000d000000000a000b0a0a0a0a00000a0e0e0e0e000f000f03000000101100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  K_HEX = "0123456789abcdef"
+  K_S0 = "NOT PORTED: "
+  K_S1 = "\x0a  fix: "
+  K_S2 = "module #"
+  K_S3 = " uses columnar arenas, which are unsupported by the v0.6 linker\x0a  [RUL-E070] hint: Module #"
+  K_S4 = " declares top-level columnar `arena` descriptors. Convert to `RegionColumn`/`RegionDecl` inside functions to link with `rul link`.\x0a  fix: proof 1 rule=region_decl target=0 lo=0 hi=4096 witness=f64:plain"
+  K_S5 = "region/function-based linkable module without legacy ArenaDescriptors"
+  K_S6 = " declares columnar ArenaDescriptor(s)"
+  K_S7 = " contains no Func declarations; linker requires function modules\x0a  [RUL-E071] hint: Module #"
+  K_S8 = " does not define any functions. Wrap top-level instructions in a `Func` + `func_sig` proof before linking.\x0a  fix: proof 1 rule=func_sig target=0 lo=0 hi=0 witness=i64\x0anode $f0 = Func i64x1 a=0 b=0"
+  K_S9 = "function-based module with FuncSig and Func frames"
+  K_S10 = " has no Func definitions"
+  K_S11 = "more than 65536 functions across the linked modules"
+  K_S12 = "more than 65536 constant tables across the linked modules"
+  K_S13 = "more than 16384 exports across the linked modules"
+  K_S14 = "Func"
+  K_S15 = "Region"
+  K_S16 = "Chan"
+  K_S17 = "func"
+  K_S18 = "region"
+  K_S19 = "chan"
+  K_S20 = "NONE"
+  K_S21 = "NET_RING"
+  K_S22 = "STORAGE_DMA"
+  K_S23 = "GPU_DISPATCH"
+  K_S24 = "DIVERGE"
+  K_S25 = "FS_READ"
+  K_S26 = "FS_WRITE"
+  K_S27 = "NET"
+  K_S28 = "CLOCK"
+  K_S29 = "STDIO"
+  K_S30 = "TASK"
+  K_S31 = "FFI"
+  K_S32 = "linker resource limit exceeded: "
+  K_S33 = "\x0a  [RUL-E087] hint: Linked binary exceeded a bounded resource limit ("
+  K_S34 = "). Reduce constant data, nodes, or table sizes.\x0a  fix: rul link mod_a.rul mod_b.rul -o app.rl"
+  K_S35 = "linked image within bounded section limits"
+  K_S36 = "invalid entry function: "
+  K_S37 = "\x0a  [RUL-E076] hint: Entry function is invalid ("
+  K_S38 = "). Declare the entry function with `lo=0 hi=0 witness=i64` (0 parameters).\x0a  fix: proof 1 rule=func_sig target=0 lo=0 hi=0 witness=i64"
+  K_S39 = "0-arity non-void entry function"
+  K_S40 = "unresolved "
+  K_S41 = " import '"
+  K_S42 = "' in module #"
+  K_S43 = "\x0a  [RUL-E074] hint: Module #"
+  K_S44 = " imports `"
+  K_S45 = "`, but no linked module exports it. Pass the exporting module to `rul link` or add `export "
+  K_S46 = " <id>`.\x0a  fix: export "
+  K_S47 = " 0"
+  K_S48 = "export "
+  K_S49 = " '"
+  K_S50 = "' provided by one of the linked modules"
+  K_S51 = " imports missing "
+  K_S52 = "'"
+  K_S53 = "matching func_sig for '"
+  K_S54 = "' in modules #"
+  K_S55 = " and #"
+  K_S56 = "func_sig mismatch for '"
+  K_S57 = "matching remapped func_region_effect contract for '"
+  K_S58 = "func_region_effect mismatch between module #"
+  K_S59 = "matching region_decl (elem, role, lo, hi) for '"
+  K_S60 = "region_decl mismatch between module #"
+  K_S61 = "matching chan_decl (capacity, kind, elem) for '"
+  K_S62 = "chan_decl mismatch between module #"
+  K_S63 = "FuncSig mismatch for '"
+  K_S64 = "FuncRegionEffect contract mismatch for '"
+  K_S65 = "RegionDecl mismatch for '"
+  K_S66 = "ChanDecl mismatch for '"
+  K_S67 = "' between importer module #"
+  K_S68 = " and exporter module #"
+  K_S69 = "\x0a  [RUL-E077] hint: Update the imported `func_sig` for `"
+  K_S70 = "` in module #"
+  K_S71 = " so its arity, parameter types, and return type match module #"
+  K_S72 = "'s export.\x0a  fix: proof 1 rule=func_sig target=0 lo=1 hi=i64 witness=i64"
+  K_S73 = "\x0a  [RUL-E078] hint: Align `proof K rule=func_region_effect` for imported function `"
+  K_S74 = " with the exporter's `pre`/`post` region states in module #"
+  K_S75 = ".\x0a  fix: proof 1 rule=func_region_effect func=0 slot=0 pre=owned post=owned"
+  K_S76 = "\x0a  [RUL-E079] hint: Update `proof K rule=region_decl` for imported region `"
+  K_S77 = " to match module #"
+  K_S78 = "'s `lo`, `hi`, element type, and role.\x0a  fix: proof 1 rule=region_decl target=0 lo=0 hi=4096 witness=u8:plain"
+  K_S79 = "\x0a  [RUL-E080] hint: Update `proof K rule=chan_decl` for imported channel `"
+  K_S80 = ".\x0a  fix: proof 1 rule=chan_decl target=0 lo=8 hi=0 witness=scalar:i64"
+  K_S81 = "duplicate "
+  K_S82 = " export '"
+  K_S83 = "\x0a  [RUL-E073] hint: Modules #"
+  K_S84 = " both export `"
+  K_S85 = "`. Rename or remove one `export "
+  K_S86 = " <id>` directive.\x0a  fix: export "
+  K_S87 = "_alt 0"
+  K_S88 = "unique export "
+  K_S89 = "' across linked modules"
+  K_S90 = "duplicate export "
+  K_S91 = "entry export function '"
+  K_S92 = "' not found in any module\x0a  [RUL-E075] hint: Export the entry function with `export func "
+  K_S93 = " <id>` or pass an existing export name to `--entry`.\x0a  fix: export func "
+  K_S94 = "exported 0-arity function named '"
+  K_S95 = "no module exports func '"
+  K_S96 = "entry module defines no local function"
+  K_S97 = "capability escalation rejected: module #"
+  K_S98 = " requests "
+  K_S99 = ", exceeding allowed cap "
+  K_S100 = "\x0a  [RUL-E072] hint: Module #"
+  K_S101 = " requires `"
+  K_S102 = "`, which exceeds the link capability ceiling. Explicitly grant it via `rul link --cap "
+  K_S103 = "` or update the entry module's `cap "
+  K_S104 = "` directive.\x0a  fix: cap "
+  K_S105 = " cap subset of "
+  K_S106 = " ("
+  K_S107 = ")"
+  K_S108 = " requests extra capability "
+  K_S109 = "entry function signature missing"
+  K_S110 = "entry function must have arity 0"
+  K_S111 = "entry function must have a non-void return type"
+  K_S112 = "entry function precondition must be Owned for every region in its footprint"
+  K_S113 = "at most 64 unique region slots across linked modules"
+  K_S114 = "at most 64 unique channel slots across linked modules"
+  K_S115 = " unique regions required"
+  K_S116 = " unique channels required"
+  K_S117 = "at most one distinct 'input' I/O region across linked modules"
+  K_S118 = "at most one distinct 'output' I/O region across linked modules"
+  K_S119 = "multiple distinct 'input' I/O regions"
+  K_S120 = "multiple distinct 'output' I/O regions"
+  K_S121 = "too many regions after linking: needed "
+  K_S122 = ", max 64\x0a  [RUL-E081] hint: Linked modules require "
+  K_S123 = " unique regions (limit 64). Share scratch regions via `export region`/`import region` instead of declaring separate private slots.\x0a  fix: export region shared.scratch 0"
+  K_S124 = "too many channels after linking: needed "
+  K_S125 = ", max 64\x0a  [RUL-E082] hint: Linked modules require "
+  K_S126 = " unique channels (limit 64). Share channels via `export chan`/`import chan`.\x0a  fix: export chan shared.ch 0"
+  K_S127 = "conflicting multiple "
+  K_S128 = "Input regions across linked modules\x0a  [RUL-E083] hint: Only one `input` I/O region may exist in a linked program. Export it from one module (`export region std.io.input 0`) and import it in the others.\x0a  fix: import region std.io.input 0"
+  K_S129 = "Output regions across linked modules\x0a  [RUL-E083] hint: Only one `output` I/O region may exist in a linked program. Export it from one module (`export region std.io.output 0`) and import it in the others.\x0a  fix: import region std.io.output 0"
+  K_S130 = "imported region slot missing RegionDecl"
+  K_S131 = "imported channel slot missing ChanDecl"
+  K_S132 = "exported region missing global slot allocation"
+  K_S133 = "exported channel missing global slot allocation"
+  K_S134 = "too many functions after linking: needed "
+  K_S135 = ", max 65536\x0a  [RUL-E084] hint: Total linked function count ("
+  K_S136 = ") exceeds 65536. Remove unused functions or split binaries.\x0a  fix: rul link core.rul entry.rul -o app.rl"
+  K_S137 = "at most 65536 total functions across linked modules"
+  K_S138 = " functions required"
+  K_S139 = "locally-defined function missing Func body"
+  K_S140 = "exported function missing definition index"
+  K_S141 = "conflicting FFI import ("
+  K_S142 = ", "
+  K_S143 = ") signatures between module #"
+  K_S144 = " and module #"
+  K_S145 = "\x0a  [RUL-E069] hint: Modules #"
+  K_S146 = " declare conflicting signatures for C symbol `"
+  K_S147 = "` in `"
+  K_S148 = "`. Align `params=` and `ret=` across both modules.\x0a  fix: ffi 0 lib=\x22"
+  K_S149 = "\x22 sym=\x22"
+  K_S150 = "\x22 params=none ret=i64"
+  K_S151 = "identical FFI signature for ("
+  K_S152 = ") across all modules"
+  K_S153 = "conflicting signatures in module #"
+  K_S154 = " vs #"
+  K_S155 = "more than 65536 FFI imports across the linked modules"
+  K_S156 = "combined FFI library count exceeds MAX_FFI_LIBS (4096)"
+  K_S157 = "FFI import lib_idx out of bounds in parsed module"
+  K_S158 = "combined FFI import count exceeds MAX_FFI_IMPORTS (4096)"
+  K_S159 = "combined Section 5c ffi_meta exceeds MAX_FFI_META_BYTES (2 MiB)"
+  K_S160 = "duplicate C-ABI export symbol '"
+  K_S161 = "' across module #"
+  K_S162 = "\x0a  [RUL-E092] hint: Modules #"
+  K_S163 = " both declare `c_export` symbol `"
+  K_S164 = "`. Rename or remove one duplicate `c_export` symbol before linking.\x0a  fix: c_export 0 func=0 sym=\x22"
+  K_S165 = "_alt\x22 params=void ret=i64"
+  K_S166 = "unique C-ABI export symbol '"
+  K_S167 = "duplicate c_export '"
+  K_S168 = "combined C export count exceeds MAX_C_EXPORTS (4096)"
+  K_S169 = "c_export func_id missing from relocation map"
+  K_S170 = "c_export buffer slot missing from region relocation map"
+  K_S171 = "export_meta exceeds MAX_EXPORT_META_BYTES (2 MiB)"
+  K_S172 = "more than 1048576 call edges"
+  K_S173 = "call graph cycle detected across linked modules without CAP_DIVERGE\x0a  [RUL-E086] hint: A call cycle exists across linked functions while `CAP_DIVERGE` is not granted. Either break the cycle or pass `--cap DIVERGE` / add `DIVERGE` to the entry module's `cap` directive.\x0a  fix: cap DIVERGE"
+  K_S174 = "acyclic call graph or cap containing DIVERGE"
+  K_S175 = "inter/intra-module call cycle without DIVERGE"
+  K_S176 = "entry function cannot be called by another function without CAP_DIVERGE"
+  K_S177 = "combined const_data exceeds MAX_CONST_DATA_BYTES (8 MiB)"
+  K_S178 = "more than 100000 const_data tables"
+  K_S179 = "combined ConstDataSeg count exceeds u16::MAX"
+  K_S180 = "ConstDataSeg slice out of bounds"
+  K_S181 = "BrTableSpec slice out of bounds"
+  K_S182 = "combined CallTable count exceeds u16::MAX"
+  K_S183 = "CallTable slice out of bounds"
+  K_S184 = "CallTable entry func_id missing from relocation map"
+  K_S185 = "node-referenced proof index overflow: needed "
+  K_S186 = " unique proofs, max 255\x0a  [RUL-E085] hint: Deduplicated node-referenced proofs ("
+  K_S187 = ") exceed the 1-based `u8` `proof_idx` limit (255). Consolidate identical `loop_bound` / `region_index_in_bounds` proofs.\x0a  fix: proof 1 rule=loop_bound target=0 lo=0 hi=1024 witness=0"
+  K_S188 = "at most 255 unique node-referenced proofs"
+  K_S189 = " unique node-referenced proofs"
+  K_S190 = "more than 200000 distinct node proofs"
+  K_S191 = "more than 262144 node proofs across function windows"
+  K_S192 = "node proof_idx out of bounds in source module"
+  K_S193 = "node proof_idx referenced a non-node proof rule kind"
+  K_S194 = "RegionIndexInBounds target slot missing from region relocation table"
+  K_S195 = "ConstDataInBounds target seg_id missing from segment relocation table"
+  K_S196 = "SysSendTo/SysRecvFrom CallArg addr region slot missing from relocation map"
+  K_S197 = "Call/TaskSpawn target func_id missing from relocation map"
+  K_S198 = "CallIndirect table_id missing from relocation map"
+  K_S199 = "BrTable br_table_id missing from relocation map"
+  K_S200 = "ConstData seg_id missing from relocation map"
+  K_S201 = "Region opcode slot missing from relocation map"
+  K_S202 = "RegionColumnStore region slot missing from relocation map"
+  K_S203 = "RegionMove source slot missing from relocation map"
+  K_S204 = "RegionMove dest slot missing from relocation map"
+  K_S205 = "Sys opcode region slot missing from relocation map"
+  K_S206 = "SysAccept addr region slot missing from relocation map"
+  K_S207 = "SysOpenAt path region slot missing from relocation map"
+  K_S208 = "SysStat path region slot missing from relocation map"
+  K_S209 = "SysStat output region slot missing from relocation map"
+  K_S210 = "Chan opcode slot missing from channel relocation map"
+  K_S211 = "Region channel opcode region slot missing from relocation map"
+  K_S212 = "ChanClose/ChanBindEventfd slot missing from channel relocation map"
+  K_S213 = "FfiBuf region slot missing from relocation map"
+  K_S214 = "FfiCall ffi_id missing from relocation map"
+  K_S215 = "combined node count exceeds MAX_SECTION_ITEMS"
+  K_S216 = "combined proof count exceeds MAX_SECTION_ITEMS"
+  K_S217 = "usage: link SHARED CAP ENTRY N0 N1 ..."
+  K_S218 = "more than 256 modules"
+  K_S219 = "stdin is shorter than the module lengths"
+}
+
+# ---------------------------------------------------------------- input bytes (region 0)
+
+# b8(off): the input byte at `off`
+fn lk::b8(off: i64) -> i64 {
+  return i64(r_in[off])
+}
+
+# b16(off): little-endian u16 at `off`
+fn lk::b16(off: i64) -> i64 {
+  let lo = lk::b8(off)
+  let hi = lk::b8(off + 1)
+  return lo | (hi << 8)
+}
+
+# b32(off): little-endian u32 at `off`
+fn lk::b32(off: i64) -> i64 {
+  let lo = lk::b16(off)
+  let hi = lk::b16(off + 2)
+  return lo | (hi << 16)
+}
+
+# ---------------------------------------------------------------- tables
+
+fn lk::mget(m: i64, k: i64) -> i64 {
+  return r_m[m * M_SZ + k]
+}
+
+fn lk::mset(m: i64, k: i64, v: i64) -> i64 {
+  r_m[m * M_SZ + k] = v
+  return 0
+}
+
+fn lk::fget(f: i64, k: i64) -> i64 {
+  return r_f[f * F_SZ + k]
+}
+
+fn lk::fset(f: i64, k: i64, v: i64) -> i64 {
+  r_f[f * F_SZ + k] = v
+  return 0
+}
+
+fn lk::dget(d: i64, k: i64) -> i64 {
+  return r_d[d * D_SZ + k]
+}
+
+fn lk::dset(d: i64, k: i64, v: i64) -> i64 {
+  r_d[d * D_SZ + k] = v
+  return 0
+}
+
+fn lk::gget(k: i64) -> i64 {
+  return r_g[k]
+}
+
+fn lk::gset(k: i64, v: i64) -> i64 {
+  r_g[k] = v
+  return 0
+}
+
+# ginc(k): globals[k] += 1; returns the old value
+fn lk::ginc(k: i64) -> i64 {
+  let v = r_g[k]
+  r_g[k] = v + 1
+  return v
+}
+
+# ---------------------------------------------------------------- text output (region 11)
+
+# flushfd(fd): write the text buffer to `fd` and empty it
+fn lk::flushfd(fd: i64) -> i64 {
+  let p = r_g[G_TXTL]
+  var o = 0
+  loop {
+    break if !(o < p)
+    let len = p - o
+    let w = sys_write(fd, r_txt, o, len)
+    if w < 1 {
+      sys_exit(3)
+    }
+    o = o + w
+  }
+  r_g[G_TXTL] = 0
+  return 0
+}
+
+# putc(c): append one byte to the text buffer
+fn lk::putc(c: i64) -> i64 {
+  var p = r_g[G_TXTL]
+  if p == TXT_CAP {
+    lk::flushfd(2)
+    p = 0
+  }
+  r_txt[p] = u8(c)
+  r_g[G_TXTL] = p + 1
+  return 0
+}
+
+# puts(off, len): append `len` bytes of constant data from `off`
+fn lk::puts(off: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < n)
+    lk::putc(i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# putin(off, len): append `len` input bytes from `off`
+fn lk::putin(off: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < n)
+    let c = lk::b8(off + i)
+    lk::putc(c)
+    i = i + 1
+  }
+  return 0
+}
+
+# putname(e): the symbol name of the link_meta entry at input offset `e`
+fn lk::putname(e: i64) -> i64 {
+  let n = lk::b16(e + 4)
+  lk::putin(e + 6, n)
+  return 0
+}
+
+# dec(v): v >= 0 in decimal
+fn lk::dec(v: i64) -> i64 {
+  var p = 1
+  var q = v / 10
+  loop {
+    break if q < p
+    p = p * 10
+  }
+  loop {
+    break if p < 1
+    let x = v / p
+    let d = x % 10
+    let ch = d + 48
+    lk::putc(ch)
+    p = p / 10
+  }
+  return 0
+}
+
+# decs(v): v as a signed decimal (v > i64::MIN)
+fn lk::decs(v: i64) -> i64 {
+  if v < 0 {
+    lk::putc(45)
+    let m = 0 - v
+    lk::dec(m)
+  } else {
+    lk::dec(v)
+  }
+  return 0
+}
+
+# hexv(v): `{:#x}` of v as u64: `0x` and lowercase digits without leading zeros
+fn lk::hexv(v: i64) -> i64 {
+  lk::putc(48)
+  lk::putc(120)
+  var s = 60
+  var started = 0
+  loop {
+    break if s < 0
+    let sh = v >> s
+    let d = sh & 15
+    let nz = 0 < d
+    let last = s == 0
+    let anyd = started == 1
+    let pa = nz || last
+    let p = pa || anyd
+    if p {
+      let ch = i64(d0[K_HEX.off + d])
+      lk::putc(ch)
+      started = 1
+    }
+    s = s - 4
+  }
+  return 0
+}
+
+# notport(off, len): `NOT PORTED: <text>` on stderr, exit 2
+fn lk::notport(o: i64, n: i64) -> i64 {
+  r_g[G_TXTL] = 0
+  lk::puts("K_S0.off", "K_S0.len")
+  lk::puts(o, n)
+  lk::putc(10)
+  lk::flushfd(2)
+  sys_exit(2)
+  return 0
+}
+
+# eb(m): start a LinkError report naming module m (-1: none)
+fn lk::eb(m: i64) -> i64 {
+  r_g[G_TXTL] = 0
+  lk::decs(m)
+  lk::putc(10)
+  return 0
+}
+
+# ee(): end the report: write it on stderr and exit 1
+fn lk::ee() -> i64 {
+  lk::putc(10)
+  lk::flushfd(2)
+  sys_exit(1)
+  return 0
+}
+
+# ea(): the separator before the expected / actual text of a report (newline, 0x1e); the driver
+# prints the report up to the first one and takes the two texts for `rul link --json`
+fn lk::ea() -> i64 {
+  lk::putc(10)
+  lk::putc(30)
+  return 0
+}
+
+# hint(off, len) / fix(off, len): `\n  [CODE] hint: ` is written by the caller; these two write the
+# `\n  fix: ` separator
+fn lk::fixsep() -> i64 {
+  lk::puts("K_S1.off", "K_S1.len")
+  return 0
+}
+
+# ---------------------------------------------------------------- output image (region 1)
+
+# oensure(n): the output region holds at least n bytes
+fn lk::oensure(n: i64) -> i64 {
+  let have = len(r_out)
+  if have < n {
+    let g = n - have
+    let g2 = g + 65536
+    grow(r_out, g2)
+  }
+  return 0
+}
+
+fn lk::o8(off: i64, v: i64) -> i64 {
+  r_out[off] = u8(v)
+  return 0
+}
+
+fn lk::o32(off: i64, v: i64) -> i64 {
+  lk::o8(off, v)
+  lk::o8(off + 1, v >> 8)
+  lk::o8(off + 2, v >> 16)
+  lk::o8(off + 3, v >> 24)
+  return 0
+}
+
+fn lk::o64(off: i64, v: i64) -> i64 {
+  lk::o32(off, v)
+  lk::o32(off + 4, v >> 32)
+  return 0
+}
+
+# fnvb(h, v): fold one byte into the FNV-1a state h
+fn lk::fnvb(h: i64, v: i64) -> i64 {
+  let bv = v & 255
+  let x = h ^ bv
+  return x * FNV_PRIME
+}
+
+# fnvr(h, lo, hi): fold output bytes [lo, hi)
+fn lk::fnvr(h: i64, lo: i64, hi: i64) -> i64 {
+  var hh = h
+  var i = lo
+  loop {
+    break if !(i < hi)
+    let b = r_out[i]
+    let bi = i64(b)
+    hh = lk::fnvb(hh, bi)
+    i = i + 1
+  }
+  return hh
+}
+
+# owrite(n): write output bytes [0, n) to stdout
+fn lk::owrite(n: i64) -> i64 {
+  var o = 0
+  var w = 0
+  loop {
+    break if !(o < n)
+    let len = n - o
+    w = sys_write(1, r_out, o, len)
+    if w < 1 {
+      sys_exit(3)
+    }
+    o = o + w
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- names
+
+# nameeq(e1, e2): 1 when the link_meta entries at e1 and e2 have the same symbol name
+fn lk::nameeq(e1: i64, e2: i64) -> i64 {
+  var i = 0
+  let la = lk::b16(e1 + 4)
+  let lb = lk::b16(e2 + 4)
+  let ne = la == lb
+  if !ne {
+    return 0
+  }
+  loop {
+    break if !(i < la)
+    let ca = lk::b8(e1 + 6 + i)
+    let cb = lk::b8(e2 + 6 + i)
+    let d = ca == cb
+    if !d {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# argeq(e): 1 when the `--entry` argument (region 12, G_ENTRYL bytes) equals the name at entry e
+fn lk::argeq(e: i64) -> i64 {
+  var i = 0
+  let la = lk::b16(e + 4)
+  let lb = r_g[G_ENTRYL]
+  let ne = la == lb
+  if !ne {
+    return 0
+  }
+  loop {
+    break if !(i < la)
+    let ca = lk::b8(e + 6 + i)
+    let cb = i64(r_arg[i])
+    let d = ca == cb
+    if !d {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# ---------------------------------------------------------------- arguments
+
+# arg(i): copy argument i into region 12; its length
+fn lk::arg(i: i64) -> i64 {
+  let n = sys_argv(i, r_arg, 0, 4096)
+  return n
+}
+
+# argdec(n): the signed decimal in region 12 [0, n)
+fn lk::argdec(n: i64) -> i64 {
+  var i = 0
+  var v = 0
+  var neg = 0
+  var hd = 0
+  let c0 = i64(r_arg[0])
+  if c0 == 45 {
+    neg = 1
+    i = 1
+  }
+  # `x<hex>`: a hexadecimal u64 (the driver passes --cap masks this way)
+  if c0 == 120 {
+    i = 1
+    loop {
+      break if !(i < n)
+      let hc = i64(r_arg[i])
+      hd = hc - 48
+      if 96 < hc {
+        hd = hc - 87
+      }
+      let hv = v << 4
+      v = hv | hd
+      i = i + 1
+    }
+    return v
+  }
+  loop {
+    break if !(i < n)
+    let c = i64(r_arg[i])
+    let d = c - 48
+    let v10 = v * 10
+    v = v10 + d
+    i = i + 1
+  }
+  if neg == 1 {
+    v = 0 - v
+  }
+  return v
+}
+
+# isdash(n): 1 when region 12 [0, n) is `-`
+fn lk::isdash(n: i64) -> i64 {
+  if n == 1 {
+    let c = i64(r_arg[0])
+    let d = c == 45
+    if d {
+      return 1
+    }
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- proof fields
+
+fn lk::prule(o: i64) -> i64 {
+  return lk::b16(o)
+}
+
+fn lk::ptgt(o: i64) -> i64 {
+  return lk::b16(o + 2)
+}
+
+fn lk::plo(o: i64) -> i64 {
+  return lk::b32(o + 4)
+}
+
+fn lk::phi(o: i64) -> i64 {
+  return lk::b32(o + 8)
+}
+
+fn lk::pw(o: i64) -> i64 {
+  return lk::b32(o + 12)
+}
+
+# ---------------------------------------------------------------- stage 1: module interface
+
+# parse(m): read the header, proofs, link_meta and Func bodies of module m (parse_and_verify_module)
+fn lk::parse(m: i64) -> i64 {
+  var p = 0
+  var nf = 0
+  var nseg = 0
+  var nbr = 0
+  var nct = 0
+  var k = 0
+  var fb = 0
+  var depth = 0
+  var af = 0
+  var astart = 0
+  var dm = 0
+  var e = 0
+  let base = lk::mget(m, MB_BASE)
+  let minor = lk::b8(base + 5)
+  let na = lk::b32(base + 24)
+  if 0 < na {
+    lk::eb(m)
+    lk::puts("K_S2.off", "K_S2.len")
+    lk::dec(m)
+    lk::puts("K_S3.off", "K_S3.len")
+    lk::dec(m)
+    lk::puts("K_S4.off", "K_S4.len")
+    lk::ea()
+    lk::puts("K_S5.off", "K_S5.len")
+    lk::ea()
+    lk::puts("K_S2.off", "K_S2.len")
+    lk::dec(m)
+    lk::puts("K_S6.off", "K_S6.len")
+    lk::ee()
+  }
+  let caplo = lk::b32(base + 16)
+  let caphi = lk::b32(base + 20)
+  let capsh = caphi << 32
+  let cap = caplo | capsh
+  lk::mset(m, MB_CAP, cap)
+  let np = lk::b32(base + 28)
+  let nn = lk::b32(base + 32)
+  let cb = lk::b32(base + 40)
+  let lb = lk::b32(base + 44)
+  let ffb = lk::b32(base + 48)
+  lk::mset(m, MB_FFL, ffb)
+  if minor == 1 {
+    let eb = lk::b32(base + 52)
+    lk::mset(m, MB_XL, eb)
+  }
+  let po = base + 64
+  let pp = np * 16
+  let no = po + pp
+  let pn = nn * 16
+  let co = no + pn
+  let lo = co + cb
+  lk::mset(m, MB_NP, np)
+  lk::mset(m, MB_NN, nn)
+  lk::mset(m, MB_PO, po)
+  lk::mset(m, MB_NO, no)
+  lk::mset(m, MB_CO, co)
+  lk::mset(m, MB_CB, cb)
+  lk::mset(m, MB_LO, lo)
+  lk::mset(m, MB_LB, lb)
+  let ffo = lo + lb
+  lk::mset(m, MB_FFO, ffo)
+  let xo = ffo + ffb
+  lk::mset(m, MB_XO, xo)
+  # pass 1: counts
+  loop {
+    break if !(p < np)
+    let off = po + p * 16
+    let r = lk::prule(off)
+    if r == 5 {
+      nf = nf + 1
+    }
+    if r == 9 {
+      nseg = nseg + 1
+    }
+    if r == 11 {
+      nbr = nbr + 1
+    }
+    if r == 12 {
+      nct = nct + 1
+    }
+    p = p + 1
+  }
+  if nf == 0 {
+    lk::eb(m)
+    lk::puts("K_S2.off", "K_S2.len")
+    lk::dec(m)
+    lk::puts("K_S7.off", "K_S7.len")
+    lk::dec(m)
+    lk::puts("K_S8.off", "K_S8.len")
+    lk::ea()
+    lk::puts("K_S9.off", "K_S9.len")
+    lk::ea()
+    lk::puts("K_S2.off", "K_S2.len")
+    lk::dec(m)
+    lk::puts("K_S10.off", "K_S10.len")
+    lk::ee()
+  }
+  fb = lk::gget(G_NF)
+  let nft = fb + nf
+  if MAXF < nft {
+    lk::notport("K_S11.off", "K_S11.len")
+  }
+  lk::gset(G_NF, nft)
+  lk::mset(m, MB_NF, nf)
+  lk::mset(m, MB_FB, fb)
+  let sb = lk::gget(G_NSEG)
+  lk::mset(m, MB_SEGB, sb)
+  lk::mset(m, MB_NSEG, nseg)
+  let sb2 = sb + nseg
+  lk::gset(G_NSEG, sb2)
+  let bb = lk::gget(G_NBR)
+  lk::mset(m, MB_BRB, bb)
+  lk::mset(m, MB_NBR, nbr)
+  let bb2 = bb + nbr
+  lk::gset(G_NBR, bb2)
+  let ctb = lk::gget(G_NCT)
+  lk::mset(m, MB_CTB, ctb)
+  lk::mset(m, MB_NCT, nct)
+  let ctb2 = ctb + nct
+  lk::gset(G_NCT, ctb2)
+  let tbig = 65536 < sb2
+  let tbig2 = 65536 < bb2
+  let tbig3 = 65536 < ctb2
+  let tb = (tbig || tbig2) || tbig3
+  if tb {
+    lk::notport("K_S12.off", "K_S12.len")
+  }
+  # function records: no body yet, default proof window (0, min(np, 255))
+  let wbig = 255 < np
+  let wl = np
+  k = 0
+  loop {
+    break if !(k < nf)
+    let g = fb + k
+    lk::fset(g, F_IMP, 0)
+    lk::fset(g, F_BS, -1)
+    lk::fset(g, F_BE, -1)
+    lk::fset(g, F_DOM, 0)
+    lk::fset(g, F_PO, 0)
+    lk::fset(g, F_PL, 0)
+    lk::fset(g, F_QO, 0)
+    lk::fset(g, F_QL, 0)
+    lk::fset(g, F_ANY, 0)
+    lk::fset(g, F_NONE, 0)
+    lk::fset(g, F_PB, 0)
+    if wbig {
+      lk::fset(g, F_WL, 255)
+    } else {
+      lk::fset(g, F_WL, wl)
+    }
+    lk::fset(g, F_DEF, 0)
+    k = k + 1
+  }
+  # slots: no declaration, not mapped, not imported
+  k = 0
+  loop {
+    break if !(k < 64)
+    lk::mset(m, MB_RDECL + k, 0)
+    lk::mset(m, MB_RMAP + k, -1)
+    lk::mset(m, MB_CDECL + k, 0)
+    lk::mset(m, MB_CMAP + k, -1)
+    lk::mset(m, MB_RIMP + k, 0)
+    lk::mset(m, MB_CIMP + k, 0)
+    k = k + 1
+  }
+  # pass 2: declarations
+  p = 0
+  loop {
+    break if !(p < np)
+    let off4 = po + p * 16
+    let r4 = lk::prule(off4)
+    let t4 = lk::ptgt(off4)
+    if r4 == 5 {
+      let tin = t4 < nf
+      if tin {
+        let g5 = fb + t4
+        lk::fset(g5, F_SIG, off4)
+      }
+    }
+    if r4 == 6 {
+      let t64 = t4 < 64
+      if t64 {
+        lk::mset(m, MB_RDECL + t4, off4)
+      }
+    }
+    if r4 == 13 {
+      let c64 = t4 < 64
+      if c64 {
+        lk::mset(m, MB_CDECL + t4, off4)
+      }
+    }
+    if r4 == 12 {
+      let ctin = t4 < nct
+      if ctin {
+        let cti0 = CTP + ctb
+        let cti = cti0 + t4
+        r_tab[cti] = off4
+      }
+    }
+    if r4 == 14 {
+      let fin = t4 < nf
+      if fin {
+        let g14 = fb + t4
+        let l14 = lk::plo(off4)
+        let h14 = lk::phi(off4)
+        lk::fset(g14, F_PB, l14)
+        lk::fset(g14, F_WL, h14)
+      }
+    }
+    if r4 == 8 {
+      let fin8 = t4 < nf
+      if fin8 {
+        let g8 = fb + t4
+        let slot = lk::plo(off4)
+        lk::fset(g8, F_ANY, 1)
+        let none = slot == 65535
+        if none {
+          lk::fset(g8, F_NONE, 1)
+        } else {
+          let bit = 1 << slot
+          let dom0 = lk::fget(g8, F_DOM)
+          let dom1 = dom0 | bit
+          lk::fset(g8, F_DOM, dom1)
+          let pre = lk::phi(off4)
+          let post = lk::pw(off4)
+          let pre0 = pre == 0
+          if pre0 {
+            let x0 = lk::fget(g8, F_PO)
+            let x1 = x0 | bit
+            lk::fset(g8, F_PO, x1)
+          }
+          let pre1 = pre == 1
+          if pre1 {
+            let y0 = lk::fget(g8, F_PL)
+            let y1 = y0 | bit
+            lk::fset(g8, F_PL, y1)
+          }
+          let post0 = post == 0
+          if post0 {
+            let z0 = lk::fget(g8, F_QO)
+            let z1 = z0 | bit
+            lk::fset(g8, F_QO, z1)
+          }
+          let post1 = post == 1
+          if post1 {
+            let w0 = lk::fget(g8, F_QL)
+            let w1 = w0 | bit
+            lk::fset(g8, F_QL, w1)
+          }
+        }
+      }
+    }
+    p = p + 1
+  }
+  # declared region mask; contracts of functions without effects: every declared region, Owned
+  dm = 0
+  k = 0
+  loop {
+    break if !(k < 64)
+    let rd = lk::mget(m, MB_RDECL + k)
+    let has = 0 < rd
+    if has {
+      let b5 = 1 << k
+      dm = dm | b5
+    }
+    k = k + 1
+  }
+  lk::mset(m, MB_DMASK, dm)
+  k = 0
+  loop {
+    break if !(k < nf)
+    let g6 = fb + k
+    let any = lk::fget(g6, F_ANY)
+    let noany = any == 0
+    if noany {
+      lk::fset(g6, F_DOM, dm)
+      lk::fset(g6, F_PO, dm)
+      lk::fset(g6, F_QO, dm)
+    }
+    let nonef = lk::fget(g6, F_NONE)
+    let isnone = nonef == 1
+    if isnone {
+      lk::fset(g6, F_DOM, 0)
+      lk::fset(g6, F_PO, 0)
+      lk::fset(g6, F_PL, 0)
+      lk::fset(g6, F_QO, 0)
+      lk::fset(g6, F_QL, 0)
+    }
+    k = k + 1
+  }
+  # link_meta: imports per slot, exports into the registry list (checked in stage 2)
+  let haslm = 0 < lb
+  if haslm {
+    let cnt = lk::b16(lo + 6)
+    e = lo + 8
+    k = 0
+    loop {
+      break if !(k < cnt)
+      let dir = lk::b8(e)
+      let kind = lk::b8(e + 1)
+      let id = lk::b16(e + 2)
+      let isimp = dir == 1
+      if isimp {
+        let kf = kind == 0
+        if kf {
+          let idin = id < nf
+          if idin {
+            let gi = fb + id
+            lk::fset(gi, F_IMP, e)
+          }
+        }
+        let kr = kind == 1
+        if kr {
+          let rin = id < 64
+          if rin {
+            lk::mset(m, MB_RIMP + id, e)
+          }
+        }
+        let kc = kind == 2
+        if kc {
+          let cin = id < 64
+          if cin {
+            lk::mset(m, MB_CIMP + id, e)
+          }
+        }
+      } else {
+        let ne = lk::ginc(G_NEXP)
+        let full = ne < MAXEXP
+        let nfull = !full
+        if nfull {
+          lk::notport("K_S13.off", "K_S13.len")
+        }
+        let x4 = ne * 4
+        let xi = EXP + x4
+        r_tab[xi] = kind
+        r_tab[xi + 1] = m
+        r_tab[xi + 2] = id
+        r_tab[xi + 3] = e
+      }
+      let nl = lk::b16(e + 4)
+      e = e + 6 + nl
+      k = k + 1
+    }
+  }
+  # Func body ranges [start, end) by control depth
+  k = 0
+  af = -1
+  loop {
+    break if !(k < nn)
+    let no8 = no + k * 16
+    let op = lk::b8(no8)
+    let isf = op == 0x57
+    if isf {
+      let na8 = no8 + 8
+      af = lk::b32(na8)
+      astart = k
+      depth = 1
+    }
+    let isb = op == 0x50
+    let isl = op == 0x51
+    let isi = op == 0x52
+    let bl = isb || isl
+    let bli = bl || isi
+    if bli {
+      depth = depth + 1
+    }
+    let ise = op == 0x54
+    if ise {
+      let dpos = 0 < depth
+      if dpos {
+        depth = depth - 1
+      }
+      let dz = depth == 0
+      let act = -1 < af
+      let close = dz && act
+      if close {
+        let fin9 = af < nf
+        if fin9 {
+          let g9 = fb + af
+          lk::fset(g9, F_BS, astart)
+          let k1 = k + 1
+          lk::fset(g9, F_BE, k1)
+        }
+        af = -1
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- error texts
+
+# kdbg(kind) / krul(kind): LinkSymbolKind as Debug (`Func`) and as `.rul` text (`func`)
+fn lk::kdbg(k: i64) -> i64 {
+  let f = k == 0
+  if f {
+    lk::puts("K_S14.off", "K_S14.len")
+    return 0
+  }
+  let r = k == 1
+  if r {
+    lk::puts("K_S15.off", "K_S15.len")
+    return 0
+  }
+  lk::puts("K_S16.off", "K_S16.len")
+  return 0
+}
+
+fn lk::krul(k: i64) -> i64 {
+  let f = k == 0
+  if f {
+    lk::puts("K_S17.off", "K_S17.len")
+    return 0
+  }
+  let r = k == 1
+  if r {
+    lk::puts("K_S18.off", "K_S18.len")
+    return 0
+  }
+  lk::puts("K_S19.off", "K_S19.len")
+  return 0
+}
+
+# capbit(mask, bit, off, len): print the name of `bit` when set, after `|` unless it is the first
+# name printed (G_CAPF counts the names printed)
+fn lk::capbit(mask: i64, bit: i64, o: i64, n: i64) -> i64 {
+  let b = mask & bit
+  let set = 0 < b
+  if set {
+    let cnt = lk::ginc(G_CAPF)
+    let nf = 0 < cnt
+    if nf {
+      lk::putc(124)
+    }
+    lk::puts(o, n)
+  }
+  return 0
+}
+
+# capsym(mask): format_cap_mask_symbolic
+fn lk::capsym(mask: i64) -> i64 {
+  let z = mask == 0
+  if z {
+    lk::puts("K_S20.off", "K_S20.len")
+    return 0
+  }
+  lk::gset(G_CAPF, 0)
+  lk::capbit(mask, 1, "K_S21.off", "K_S21.len")
+  lk::capbit(mask, 2, "K_S22.off", "K_S22.len")
+  lk::capbit(mask, 4, "K_S23.off", "K_S23.len")
+  lk::capbit(mask, 8, "K_S24.off", "K_S24.len")
+  lk::capbit(mask, 16, "K_S25.off", "K_S25.len")
+  lk::capbit(mask, 32, "K_S26.off", "K_S26.len")
+  lk::capbit(mask, 64, "K_S27.off", "K_S27.len")
+  lk::capbit(mask, 128, "K_S28.off", "K_S28.len")
+  lk::capbit(mask, 256, "K_S29.off", "K_S29.len")
+  lk::capbit(mask, 512, "K_S30.off", "K_S30.len")
+  lk::capbit(mask, 1024, "K_S31.off", "K_S31.len")
+  let rem = mask & -2048
+  let rnz = rem == 0
+  let hasrem = !rnz
+  if hasrem {
+    let cnt = lk::gget(G_CAPF)
+    let nf = 0 < cnt
+    if nf {
+      lk::putc(124)
+    }
+    lk::hexv(rem)
+  }
+  return 0
+}
+
+# reslimit(off, len): LinkError::ResourceLimitExceeded
+fn lk::reslimit(o: i64, n: i64) -> i64 {
+  lk::eb(-1)
+  lk::puts("K_S32.off", "K_S32.len")
+  lk::puts(o, n)
+  lk::puts("K_S33.off", "K_S33.len")
+  lk::puts(o, n)
+  lk::puts("K_S34.off", "K_S34.len")
+  lk::ea()
+  lk::puts("K_S35.off", "K_S35.len")
+  lk::ea()
+  lk::puts(o, n)
+  lk::ee()
+  return 0
+}
+
+# badentry(off, len): LinkError::InvalidEntryFunction
+fn lk::badentry(o: i64, n: i64) -> i64 {
+  lk::eb(-1)
+  lk::puts("K_S36.off", "K_S36.len")
+  lk::puts(o, n)
+  lk::puts("K_S37.off", "K_S37.len")
+  lk::puts(o, n)
+  lk::puts("K_S38.off", "K_S38.len")
+  lk::ea()
+  lk::puts("K_S39.off", "K_S39.len")
+  lk::ea()
+  lk::puts(o, n)
+  lk::ee()
+  return 0
+}
+
+# unresolved(m, kind, e): LinkError::UnresolvedSymbol for the import entry e of module m
+fn lk::unresolved(m: i64, kind: i64, e: i64) -> i64 {
+  lk::eb(m)
+  lk::puts("K_S40.off", "K_S40.len")
+  lk::kdbg(kind)
+  lk::puts("K_S41.off", "K_S41.len")
+  lk::putname(e)
+  lk::puts("K_S42.off", "K_S42.len")
+  lk::dec(m)
+  lk::puts("K_S43.off", "K_S43.len")
+  lk::dec(m)
+  lk::puts("K_S44.off", "K_S44.len")
+  lk::krul(kind)
+  lk::putc(32)
+  lk::putname(e)
+  lk::puts("K_S45.off", "K_S45.len")
+  lk::krul(kind)
+  lk::putc(32)
+  lk::putname(e)
+  lk::puts("K_S46.off", "K_S46.len")
+  lk::krul(kind)
+  lk::putc(32)
+  lk::putname(e)
+  lk::puts("K_S47.off", "K_S47.len")
+  lk::ea()
+  lk::puts("K_S48.off", "K_S48.len")
+  lk::krul(kind)
+  lk::puts("K_S49.off", "K_S49.len")
+  lk::putname(e)
+  lk::puts("K_S50.off", "K_S50.len")
+  lk::ea()
+  lk::puts("K_S2.off", "K_S2.len")
+  lk::dec(m)
+  lk::puts("K_S51.off", "K_S51.len")
+  lk::krul(kind)
+  lk::puts("K_S49.off", "K_S49.len")
+  lk::putname(e)
+  lk::puts("K_S52.off", "K_S52.len")
+  lk::ee()
+  return 0
+}
+
+# mmea(what, e, imp, exp): the expected / actual texts of a mismatch (see mismatch)
+fn lk::mmea(what: i64, e: i64, imp: i64, exp: i64) -> i64 {
+  let w0 = what == 0
+  let w1 = what == 1
+  let w2 = what == 2
+  let w3 = what == 3
+  lk::ea()
+  if w0 {
+    lk::puts("K_S53.off", "K_S53.len")
+    lk::putname(e)
+    lk::puts("K_S54.off", "K_S54.len")
+    lk::dec(imp)
+    lk::puts("K_S55.off", "K_S55.len")
+    lk::dec(exp)
+    lk::ea()
+    lk::puts("K_S56.off", "K_S56.len")
+    lk::putname(e)
+    lk::puts("K_S52.off", "K_S52.len")
+    return 0
+  }
+  if w1 {
+    lk::puts("K_S57.off", "K_S57.len")
+    lk::putname(e)
+    lk::puts("K_S52.off", "K_S52.len")
+    lk::ea()
+    lk::puts("K_S58.off", "K_S58.len")
+  }
+  if w2 {
+    lk::puts("K_S59.off", "K_S59.len")
+    lk::putname(e)
+    lk::puts("K_S52.off", "K_S52.len")
+    lk::ea()
+    lk::puts("K_S60.off", "K_S60.len")
+  }
+  if w3 {
+    lk::puts("K_S61.off", "K_S61.len")
+    lk::putname(e)
+    lk::puts("K_S52.off", "K_S52.len")
+    lk::ea()
+    lk::puts("K_S62.off", "K_S62.len")
+  }
+  lk::dec(imp)
+  lk::puts("K_S55.off", "K_S55.len")
+  lk::dec(exp)
+  return 0
+}
+
+# mismatch(what, e, imp, exp): FuncSig (0) / FuncRegionEffect (1) / RegionDecl (2) / ChanDecl (3)
+# mismatch for the import entry e between importer module imp and exporter module exp
+fn lk::mismatch(what: i64, e: i64, imp: i64, exp: i64) -> i64 {
+  lk::eb(imp)
+  let w0 = what == 0
+  let w1 = what == 1
+  let w2 = what == 2
+  if w0 {
+    lk::puts("K_S63.off", "K_S63.len")
+  }
+  if w1 {
+    lk::puts("K_S64.off", "K_S64.len")
+  }
+  if w2 {
+    lk::puts("K_S65.off", "K_S65.len")
+  }
+  let w3 = what == 3
+  if w3 {
+    lk::puts("K_S66.off", "K_S66.len")
+  }
+  lk::putname(e)
+  lk::puts("K_S67.off", "K_S67.len")
+  lk::dec(imp)
+  lk::puts("K_S68.off", "K_S68.len")
+  lk::dec(exp)
+  if w0 {
+    lk::puts("K_S69.off", "K_S69.len")
+    lk::putname(e)
+    lk::puts("K_S70.off", "K_S70.len")
+    lk::dec(imp)
+    lk::puts("K_S71.off", "K_S71.len")
+    lk::dec(exp)
+    lk::puts("K_S72.off", "K_S72.len")
+  }
+  if w1 {
+    lk::puts("K_S73.off", "K_S73.len")
+    lk::putname(e)
+    lk::puts("K_S70.off", "K_S70.len")
+    lk::dec(imp)
+    lk::puts("K_S74.off", "K_S74.len")
+    lk::dec(exp)
+    lk::puts("K_S75.off", "K_S75.len")
+  }
+  if w2 {
+    lk::puts("K_S76.off", "K_S76.len")
+    lk::putname(e)
+    lk::puts("K_S70.off", "K_S70.len")
+    lk::dec(imp)
+    lk::puts("K_S77.off", "K_S77.len")
+    lk::dec(exp)
+    lk::puts("K_S78.off", "K_S78.len")
+  }
+  if w3 {
+    lk::puts("K_S79.off", "K_S79.len")
+    lk::putname(e)
+    lk::puts("K_S70.off", "K_S70.len")
+    lk::dec(imp)
+    lk::puts("K_S77.off", "K_S77.len")
+    lk::dec(exp)
+    lk::puts("K_S80.off", "K_S80.len")
+  }
+  lk::mmea(what, e, imp, exp)
+  lk::ee()
+  return 0
+}
+
+# ---------------------------------------------------------------- the export registry
+
+# xget(x, k): field k of the registered export x (4 words: kind, module, id, link entry)
+fn lk::xget(x: i64, k: i64) -> i64 {
+  return r_tab[EXP + x * 4 + k]
+}
+
+# findexp(kind, e): the registered export of `kind` named like the link entry e (e < 0: the
+# `--entry` argument), or -1
+fn lk::findexp(kind: i64, e: i64) -> i64 {
+  var x = 0
+  let n = lk::gget(G_NEXP)
+  loop {
+    break if !(x < n)
+    let k = lk::xget(x, 0)
+    let sk = k == kind
+    if sk {
+      let xe = lk::xget(x, 3)
+      let isarg = e < 0
+      if isarg {
+        let q = lk::argeq(xe)
+        let qy = q == 1
+        if qy {
+          return x
+        }
+      } else {
+        let q2 = lk::nameeq(xe, e)
+        let qy2 = q2 == 1
+        if qy2 {
+          return x
+        }
+      }
+    }
+    x = x + 1
+  }
+  return -1
+}
+
+# registry(): stage 2, duplicate exports: modules in order, then func, region, chan exports, each
+# in link_meta order; an export collides with an earlier registered one of the same kind and name
+fn lk::registry() -> i64 {
+  var m = 0
+  var kind = 0
+  var x = 0
+  var y = 0
+  let n = lk::gget(G_NEXP)
+  let nm = lk::gget(G_NM)
+  loop {
+    break if !(m < nm)
+    kind = 0
+    loop {
+      break if !(kind < 3)
+      x = 0
+      loop {
+        break if !(x < n)
+        let xk = lk::xget(x, 0)
+        let xmod = lk::xget(x, 1)
+        let a1 = xk == kind
+        let a2 = xmod == m
+        let thisx = a1 && a2
+        if thisx {
+          let xe = lk::xget(x, 3)
+          y = 0
+          loop {
+            break if !(y < n)
+            let yk = lk::xget(y, 0)
+            let ymod = lk::xget(y, 1)
+            let b1 = yk == kind
+            let before = ymod < m
+            let same = ymod == m
+            let earlier = y < x
+            let sm = same && earlier
+            let reg = before || sm
+            let cand = b1 && reg
+            if cand {
+              let ye = lk::xget(y, 3)
+              let eq = lk::nameeq(ye, xe)
+              let dup = eq == 1
+              if dup {
+                lk::eb(m)
+                lk::puts("K_S81.off", "K_S81.len")
+                lk::kdbg(kind)
+                lk::puts("K_S82.off", "K_S82.len")
+                lk::putname(xe)
+                lk::puts("K_S54.off", "K_S54.len")
+                lk::dec(ymod)
+                lk::puts("K_S55.off", "K_S55.len")
+                lk::dec(m)
+                lk::puts("K_S83.off", "K_S83.len")
+                lk::dec(ymod)
+                lk::puts("K_S55.off", "K_S55.len")
+                lk::dec(m)
+                lk::puts("K_S84.off", "K_S84.len")
+                lk::krul(kind)
+                lk::putc(32)
+                lk::putname(xe)
+                lk::puts("K_S85.off", "K_S85.len")
+                lk::krul(kind)
+                lk::putc(32)
+                lk::putname(xe)
+                lk::puts("K_S86.off", "K_S86.len")
+                lk::krul(kind)
+                lk::putc(32)
+                lk::putname(xe)
+                lk::puts("K_S87.off", "K_S87.len")
+                lk::ea()
+                lk::puts("K_S88.off", "K_S88.len")
+                lk::krul(kind)
+                lk::puts("K_S49.off", "K_S49.len")
+                lk::putname(xe)
+                lk::puts("K_S89.off", "K_S89.len")
+                lk::ea()
+                lk::puts("K_S90.off", "K_S90.len")
+                lk::krul(kind)
+                lk::puts("K_S49.off", "K_S49.len")
+                lk::putname(xe)
+                lk::puts("K_S54.off", "K_S54.len")
+                lk::dec(ymod)
+                lk::puts("K_S55.off", "K_S55.len")
+                lk::dec(m)
+                lk::ee()
+              }
+            }
+            y = y + 1
+          }
+        }
+        x = x + 1
+      }
+      kind = kind + 1
+    }
+    m = m + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- stage 3: entry and capabilities
+
+# putarg(n): the `--entry` argument, kept in region 12
+fn lk::putarg(n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < n)
+    let c = i64(r_arg[i])
+    lk::putc(c)
+    i = i + 1
+  }
+  return 0
+}
+
+fn lk::entry() -> i64 {
+  var m = 0
+  var f = 0
+  var k = 0
+  var cap = 0
+  let nm = lk::gget(G_NM)
+  let last = nm - 1
+  let sh = lk::gget(G_SHARED)
+  let shy = sh == 1
+  let el = lk::gget(G_ENTRYL)
+  let given = -1 < el
+  if shy {
+    lk::gset(G_EM, -1)
+    m = last
+  } else {
+    if given {
+      let x = lk::findexp(0, -1)
+      let none = x == -1
+      if none {
+        lk::eb(-1)
+        lk::puts("K_S91.off", "K_S91.len")
+        let ell = lk::gget(G_ENTRYL)
+        lk::putarg(ell)
+        lk::puts("K_S92.off", "K_S92.len")
+        lk::putarg(ell)
+        lk::puts("K_S93.off", "K_S93.len")
+        lk::putarg(ell)
+        lk::puts("K_S47.off", "K_S47.len")
+        lk::ea()
+        lk::puts("K_S94.off", "K_S94.len")
+        lk::putarg(ell)
+        lk::puts("K_S52.off", "K_S52.len")
+        lk::ea()
+        lk::puts("K_S95.off", "K_S95.len")
+        lk::putarg(ell)
+        lk::puts("K_S52.off", "K_S52.len")
+        lk::ee()
+      }
+      m = lk::xget(x, 1)
+      f = lk::xget(x, 2)
+    } else {
+      m = last
+      f = -1
+      let fb = lk::mget(m, MB_FB)
+      let nf = lk::mget(m, MB_NF)
+      loop {
+        break if !(k < nf)
+        let g = fb + k
+        let imp = lk::fget(g, F_IMP)
+        let loc = imp == 0
+        if loc {
+          f = k
+        }
+        k = k + 1
+      }
+      let nol = f == -1
+      if nol {
+        lk::badentry("K_S96.off", "K_S96.len")
+      }
+    }
+    lk::gset(G_EM, m)
+    lk::gset(G_EF, f)
+  }
+  # final capability mask: --cap, else the entry module's (the last module's in shared mode)
+  let cg = lk::gget(G_CAPGIVEN)
+  let cgy = cg == 1
+  if cgy {
+    cap = lk::gget(G_CAP)
+  } else {
+    cap = lk::mget(m, MB_CAP)
+    lk::gset(G_CAP, cap)
+  }
+  k = 0
+  loop {
+    break if !(k < nm)
+    let mc = lk::mget(k, MB_CAP)
+    let inv = cap ^ -1
+    let extra = mc & inv
+    let ez = extra == 0
+    let esc = !ez
+    if esc {
+      let comb = cap | mc
+      lk::eb(k)
+      lk::puts("K_S97.off", "K_S97.len")
+      lk::dec(k)
+      lk::puts("K_S98.off", "K_S98.len")
+      lk::hexv(mc)
+      lk::puts("K_S99.off", "K_S99.len")
+      lk::hexv(cap)
+      lk::puts("K_S100.off", "K_S100.len")
+      lk::dec(k)
+      lk::puts("K_S101.off", "K_S101.len")
+      lk::capsym(extra)
+      lk::puts("K_S102.off", "K_S102.len")
+      lk::capsym(comb)
+      lk::puts("K_S103.off", "K_S103.len")
+      lk::capsym(comb)
+      lk::puts("K_S104.off", "K_S104.len")
+      lk::capsym(comb)
+      lk::ea()
+      lk::puts("K_S2.off", "K_S2.len")
+      lk::dec(k)
+      lk::puts("K_S105.off", "K_S105.len")
+      lk::capsym(cap)
+      lk::puts("K_S106.off", "K_S106.len")
+      lk::hexv(cap)
+      lk::puts("K_S107.off", "K_S107.len")
+      lk::ea()
+      lk::puts("K_S2.off", "K_S2.len")
+      lk::dec(k)
+      lk::puts("K_S108.off", "K_S108.len")
+      lk::capsym(extra)
+      lk::puts("K_S106.off", "K_S106.len")
+      lk::hexv(mc)
+      lk::puts("K_S107.off", "K_S107.len")
+      lk::ee()
+    }
+    k = k + 1
+  }
+  # the entry function: arity 0, non-void, Owned precondition on its whole footprint
+  if shy {
+    return 0
+  }
+  let em = lk::gget(G_EM)
+  let ef = lk::gget(G_EF)
+  let efb = lk::mget(em, MB_FB)
+  let enf = lk::mget(em, MB_NF)
+  let efin = ef < enf
+  let efout = !efin
+  if efout {
+    lk::badentry("K_S109.off", "K_S109.len")
+  }
+  let eg = efb + ef
+  let sigw = lk::fget(eg, F_SIG)
+  let ar = lk::plo(sigw)
+  let ar0 = ar == 0
+  let arn = !ar0
+  if arn {
+    lk::badentry("K_S110.off", "K_S110.len")
+  }
+  let ret = lk::pw(sigw)
+  let isvoid = ret == 0
+  if isvoid {
+    lk::badentry("K_S111.off", "K_S111.len")
+  }
+  let dom = lk::fget(eg, F_DOM)
+  let po = lk::fget(eg, F_PO)
+  let pl = lk::fget(eg, F_PL)
+  let pod = po & dom
+  let okd = pod == dom
+  let okl = pl == 0
+  let ok = okd && okl
+  let bad = !ok
+  if bad {
+    lk::badentry("K_S112.off", "K_S112.len")
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- stage 4: regions and channels
+
+# tmea(kind, needed) / ioea(role): the expected / actual texts of toomany / iorole
+fn lk::tmea(kind: i64, needed: i64) -> i64 {
+  lk::ea()
+  let isr = kind == 1
+  if isr {
+    lk::puts("K_S113.off", "K_S113.len")
+  } else {
+    lk::puts("K_S114.off", "K_S114.len")
+  }
+  lk::ea()
+  lk::dec(needed)
+  if isr {
+    lk::puts("K_S115.off", "K_S115.len")
+  } else {
+    lk::puts("K_S116.off", "K_S116.len")
+  }
+  return 0
+}
+
+fn lk::ioea(role: i64) -> i64 {
+  let isin = role == 1
+  lk::ea()
+  if isin {
+    lk::puts("K_S117.off", "K_S117.len")
+  } else {
+    lk::puts("K_S118.off", "K_S118.len")
+  }
+  lk::ea()
+  if isin {
+    lk::puts("K_S119.off", "K_S119.len")
+  } else {
+    lk::puts("K_S120.off", "K_S120.len")
+  }
+  return 0
+}
+
+# toomany(kind, needed): TooManyRegions (kind 1) / TooManyChannels (kind 2), limit 64
+fn lk::toomany(kind: i64, needed: i64) -> i64 {
+  lk::eb(-1)
+  let isr = kind == 1
+  if isr {
+    lk::puts("K_S121.off", "K_S121.len")
+    lk::dec(needed)
+    lk::puts("K_S122.off", "K_S122.len")
+    lk::dec(needed)
+    lk::puts("K_S123.off", "K_S123.len")
+  } else {
+    lk::puts("K_S124.off", "K_S124.len")
+    lk::dec(needed)
+    lk::puts("K_S125.off", "K_S125.len")
+    lk::dec(needed)
+    lk::puts("K_S126.off", "K_S126.len")
+  }
+  lk::tmea(kind, needed)
+  lk::ee()
+  return 0
+}
+
+# iorole(role): ConflictingIoRegion (role 1 input, 2 output)
+fn lk::iorole(role: i64) -> i64 {
+  lk::eb(-1)
+  lk::puts("K_S127.off", "K_S127.len")
+  let isin = role == 1
+  if isin {
+    lk::puts("K_S128.off", "K_S128.len")
+  } else {
+    lk::puts("K_S129.off", "K_S129.len")
+  }
+  lk::ioea(role)
+  lk::ee()
+  return 0
+}
+
+# sameproof(a, b): 1 when the proofs at input offsets a and b have equal lo, hi and witness
+fn lk::sameproof(a: i64, b: i64) -> i64 {
+  let la = lk::plo(a)
+  let lb = lk::plo(b)
+  let ha = lk::phi(a)
+  let hb = lk::phi(b)
+  let wa = lk::pw(a)
+  let wb = lk::pw(b)
+  let e1 = la == lb
+  let e2 = ha == hb
+  let e3 = wa == wb
+  let e12 = e1 && e2
+  let e = e12 && e3
+  if e {
+    return 1
+  }
+  return 0
+}
+
+# slots(kind): kind 1 regions (RDECL / RIMP / RMAP / GR), kind 2 channels (CDECL / CIMP / CMAP / GC)
+fn lk::slots(kind: i64) -> i64 {
+  var m = 0
+  var s = 0
+  var n = 0
+  var fdecl = 0
+  var fimp = 0
+  var fmap = 0
+  var gt = 0
+  var gn = 0
+  var g = 0
+  let nm = lk::gget(G_NM)
+  let isr = kind == 1
+  if isr {
+    fdecl = MB_RDECL
+    fimp = MB_RIMP
+    fmap = MB_RMAP
+    gt = GR
+    gn = G_NREG
+  } else {
+    fdecl = MB_CDECL
+    fimp = MB_CIMP
+    fmap = MB_CMAP
+    gt = GC
+    gn = G_NCHAN
+  }
+  # local declarations get global slots in module / slot order
+  m = 0
+  loop {
+    break if !(m < nm)
+    s = 0
+    loop {
+      break if !(s < 64)
+      let d = lk::mget(m, fdecl + s)
+      let imp = lk::mget(m, fimp + s)
+      let hasd = 0 < d
+      let noimp = imp == 0
+      let loc = hasd && noimp
+      if loc {
+        n = lk::gget(gn)
+        let full = 63 < n
+        if full {
+          let need = n + 1
+          lk::toomany(kind, need)
+        }
+        if isr {
+          let w = lk::pw(d)
+          let w8 = w >> 8
+          let role = w8 & 255
+          let isin = role == 1
+          if isin {
+            let had = lk::gget(G_HASIN)
+            let h1 = had == 1
+            if h1 {
+              lk::iorole(1)
+            }
+            lk::gset(G_HASIN, 1)
+          }
+          let isout = role == 2
+          if isout {
+            let hado = lk::gget(G_HASOUT)
+            let ho1 = hado == 1
+            if ho1 {
+              lk::iorole(2)
+            }
+            lk::gset(G_HASOUT, 1)
+          }
+        }
+        let gi = gt + n
+        r_tab[gi] = d
+        lk::mset(m, fmap + s, n)
+        lk::gset(gn, n + 1)
+      }
+      s = s + 1
+    }
+    m = m + 1
+  }
+  # imports resolve to the exporter's global slot, with an identical declaration
+  m = 0
+  loop {
+    break if !(m < nm)
+    s = 0
+    loop {
+      break if !(s < 64)
+      let e = lk::mget(m, fimp + s)
+      let hase = 0 < e
+      if hase {
+        let d2 = lk::mget(m, fdecl + s)
+        let nod = d2 == 0
+        if nod {
+          if isr {
+            lk::reslimit("K_S130.off", "K_S130.len")
+          } else {
+            lk::reslimit("K_S131.off", "K_S131.len")
+          }
+        }
+        let x = lk::findexp(kind, e)
+        let nox = x == -1
+        if nox {
+          lk::unresolved(m, kind, e)
+        }
+        let em = lk::xget(x, 1)
+        let es = lk::xget(x, 2)
+        let esin = es < 64
+        g = -1
+        if esin {
+          g = lk::mget(em, fmap + es)
+        }
+        let nog = g == -1
+        if nog {
+          if isr {
+            lk::reslimit("K_S132.off", "K_S132.len")
+          } else {
+            lk::reslimit("K_S133.off", "K_S133.len")
+          }
+        }
+        let gi2 = gt + g
+        let ed = r_tab[gi2]
+        let same = lk::sameproof(d2, ed)
+        let diff = same == 0
+        if diff {
+          let what = kind + 1
+          lk::mismatch(what, e, m, em)
+        }
+        lk::mset(m, fmap + s, g)
+      }
+      s = s + 1
+    }
+    m = m + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- stage 5: definitions
+
+# remap(m, mask): region mask of module m in global slots
+fn lk::remap(m: i64, mask: i64) -> i64 {
+  var k = 0
+  var out = 0
+  loop {
+    break if !(k < 64)
+    let sh = mask >> k
+    let bit = sh & 1
+    let set = bit == 1
+    if set {
+      let g = lk::mget(m, MB_RMAP + k)
+      let has = -1 < g
+      if has {
+        let gb = 1 << g
+        out = out | gb
+      }
+    }
+    k = k + 1
+  }
+  return out
+}
+
+# contract(m, g, d): store the remapped contract of function g (module m) into definition record d
+# at D_DOM.. (d >= 0), or into the scratch globals 40..44 (d = -1)
+fn lk::contract(m: i64, g: i64, d: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < 5)
+    let fi = F_DOM + i
+    let v = lk::fget(g, fi)
+    let r = lk::remap(m, v)
+    let isd = -1 < d
+    if isd {
+      let di = D_DOM + i
+      lk::dset(d, di, r)
+    } else {
+      let gi = 40 + i
+      lk::gset(gi, r)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn lk::defs() -> i64 {
+  var m = 0
+  var f = 0
+  var nd = 0
+  var i = 0
+  let nm = lk::gget(G_NM)
+  # count first: TooManyFunctions reports the total
+  loop {
+    break if !(m < nm)
+    let nf = lk::mget(m, MB_NF)
+    let fb = lk::mget(m, MB_FB)
+    f = 0
+    loop {
+      break if !(f < nf)
+      let g = fb + f
+      let imp = lk::fget(g, F_IMP)
+      let loc = imp == 0
+      if loc {
+        nd = nd + 1
+      }
+      f = f + 1
+    }
+    m = m + 1
+  }
+  let over = MAXF < nd
+  if over {
+    lk::eb(-1)
+    lk::puts("K_S134.off", "K_S134.len")
+    lk::dec(nd)
+    lk::puts("K_S135.off", "K_S135.len")
+    lk::dec(nd)
+    lk::puts("K_S136.off", "K_S136.len")
+    lk::ea()
+    lk::puts("K_S137.off", "K_S137.len")
+    lk::ea()
+    lk::dec(nd)
+    lk::puts("K_S138.off", "K_S138.len")
+    lk::ee()
+  }
+  # local definitions in (module, function) order
+  nd = 0
+  m = 0
+  loop {
+    break if !(m < nm)
+    let nf2 = lk::mget(m, MB_NF)
+    let fb2 = lk::mget(m, MB_FB)
+    f = 0
+    loop {
+      break if !(f < nf2)
+      let g2 = fb2 + f
+      let imp2 = lk::fget(g2, F_IMP)
+      let loc2 = imp2 == 0
+      if loc2 {
+        let bs = lk::fget(g2, F_BS)
+        let nob = bs == -1
+        if nob {
+          lk::reslimit("K_S139.off", "K_S139.len")
+        }
+        lk::dset(nd, D_M, m)
+        lk::dset(nd, D_F, f)
+        lk::dset(nd, D_G, g2)
+        lk::dset(nd, D_DEG, 0)
+        lk::dset(nd, D_HEAD, 0)
+        lk::dset(nd, D_SEEN, 0)
+        lk::contract(m, g2, nd)
+        lk::fset(g2, F_DEF, nd)
+        nd = nd + 1
+      } else {
+        lk::fset(g2, F_DEF, 0)
+      }
+      f = f + 1
+    }
+    m = m + 1
+  }
+  lk::gset(G_ND, nd)
+  # imports resolve to the exporter's definition (same signature, same remapped contract)
+  m = 0
+  loop {
+    break if !(m < nm)
+    let nf3 = lk::mget(m, MB_NF)
+    let fb3 = lk::mget(m, MB_FB)
+    f = 0
+    loop {
+      break if !(f < nf3)
+      let g3 = fb3 + f
+      let e = lk::fget(g3, F_IMP)
+      let ise = 0 < e
+      if ise {
+        let x = lk::findexp(0, e)
+        let nox = x == -1
+        if nox {
+          lk::unresolved(m, 0, e)
+        }
+        let em = lk::xget(x, 1)
+        let ef = lk::xget(x, 2)
+        let enf = lk::mget(em, MB_NF)
+        let efin = ef < enf
+        let efout = !efin
+        if efout {
+          lk::reslimit("K_S140.off", "K_S140.len")
+        }
+        let efb = lk::mget(em, MB_FB)
+        let eg = efb + ef
+        let defn = lk::fget(eg, F_DEF)
+        let dg = lk::dget(defn, D_G)
+        let isig = lk::fget(g3, F_SIG)
+        let dsig = lk::fget(dg, F_SIG)
+        let sok = lk::sameproof(isig, dsig)
+        let sbad = sok == 0
+        if sbad {
+          lk::mismatch(0, e, m, em)
+        }
+        lk::contract(m, g3, -1)
+        i = 0
+        loop {
+          break if !(i < 5)
+          let gi = 40 + i
+          let a = lk::gget(gi)
+          let di = D_DOM + i
+          let b = lk::dget(defn, di)
+          let ne = a == b
+          let nn = !ne
+          if nn {
+            lk::mismatch(1, e, m, em)
+          }
+          i = i + 1
+        }
+        lk::fset(g3, F_DEF, defn)
+      }
+      f = f + 1
+    }
+    m = m + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- stage 4c: FFI imports
+
+# fxg(i) / fxs(i, v): word i of the FFI tables (region 14)
+fn lk::fxg(i: i64) -> i64 {
+  return r_ffi[i]
+}
+
+fn lk::fxs(i: i64, v: i64) -> i64 {
+  r_ffi[i] = v
+  return 0
+}
+
+# beq(a, la, b, lb): 1 when input bytes [a, a+la) and [b, b+lb) are equal
+fn lk::beq(a: i64, la: i64, b: i64, lb: i64) -> i64 {
+  var i = 0
+  let ne = la == lb
+  if !ne {
+    return 0
+  }
+  loop {
+    break if !(i < la)
+    let ca = lk::b8(a + i)
+    let cb = lk::b8(b + i)
+    let d = ca == cb
+    if !d {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# fflags(rec, ver): import_flags of the import record at rec (0 in an RLFF v1 table)
+fn lk::fflags(rec: i64, ver: i64) -> i64 {
+  let v2 = ver == 2
+  if v2 {
+    let p = rec + 10
+    let f = lk::b16(p)
+    return f
+  }
+  return 0
+}
+
+# fsym(gi): offset of global import gi's symbol name
+fn lk::fsym(gi: i64) -> i64 {
+  let b = gi * FI_SZ
+  let b3 = FX_IMP + b
+  let b4 = b3 + 3
+  let o = lk::fxg(b4)
+  return o
+}
+
+fn lk::fsyml(gi: i64) -> i64 {
+  let b = gi * FI_SZ
+  let b4 = FX_IMP + b
+  let b5 = b4 + 4
+  let l = lk::fxg(b5)
+  return l
+}
+
+# flib(gi): global library index of global import gi
+fn lk::flib(gi: i64) -> i64 {
+  let b = gi * FI_SZ
+  let b0 = FX_IMP + b
+  let l = lk::fxg(b0)
+  return l
+}
+
+# putlib(gl): write global library gl's name
+fn lk::putlib(gl: i64) -> i64 {
+  let t = gl * 2
+  let t0 = FX_LIB + t
+  let o = lk::fxg(t0)
+  let t1 = t0 + 1
+  let l = lk::fxg(t1)
+  lk::putin(o, l)
+  return 0
+}
+
+# conflict(gi, m): LinkError::ConflictingFfiImport for global import gi, redeclared by module m
+fn lk::conflict(gi: i64, m: i64) -> i64 {
+  let b = gi * FI_SZ
+  let b0 = FX_IMP + b
+  let b5 = b0 + 5
+  let first = lk::fxg(b5)
+  let gl = lk::flib(gi)
+  let so = lk::fsym(gi)
+  let sl = lk::fsyml(gi)
+  lk::eb(m)
+  lk::puts("K_S141.off", "K_S141.len")
+  lk::putlib(gl)
+  lk::puts("K_S142.off", "K_S142.len")
+  lk::putin(so, sl)
+  lk::puts("K_S143.off", "K_S143.len")
+  lk::dec(first)
+  lk::puts("K_S144.off", "K_S144.len")
+  lk::dec(m)
+  lk::puts("K_S145.off", "K_S145.len")
+  lk::dec(first)
+  lk::puts("K_S55.off", "K_S55.len")
+  lk::dec(m)
+  lk::puts("K_S146.off", "K_S146.len")
+  lk::putin(so, sl)
+  lk::puts("K_S147.off", "K_S147.len")
+  lk::putlib(gl)
+  lk::puts("K_S148.off", "K_S148.len")
+  lk::putlib(gl)
+  lk::puts("K_S149.off", "K_S149.len")
+  lk::putin(so, sl)
+  lk::puts("K_S150.off", "K_S150.len")
+  lk::ea()
+  lk::puts("K_S151.off", "K_S151.len")
+  lk::putlib(gl)
+  lk::puts("K_S142.off", "K_S142.len")
+  lk::putin(so, sl)
+  lk::puts("K_S152.off", "K_S152.len")
+  lk::ea()
+  lk::puts("K_S153.off", "K_S153.len")
+  lk::dec(first)
+  lk::puts("K_S154.off", "K_S154.len")
+  lk::dec(m)
+  lk::ee()
+  return 0
+}
+
+# fmpush(gi): append gi to the per-module import maps
+fn lk::fmpush(gi: i64) -> i64 {
+  let n = lk::gget(G_NFM)
+  let full = n < FM_MAX
+  let over = !full
+  if over {
+    lk::notport("K_S155.off", "K_S155.len")
+  }
+  let x = FX_MAP + n
+  lk::fxs(x, gi)
+  lk::ginc(G_NFM)
+  return 0
+}
+
+# glib(off, len): global library index for the name at input [off, off+len), added when new
+fn lk::glib(o: i64, n: i64) -> i64 {
+  var g = 0
+  let nn = lk::gget(G_NFL)
+  loop {
+    break if !(g < nn)
+    let t = g * 2
+    let t0 = FX_LIB + t
+    let lo = lk::fxg(t0)
+    let t1 = t0 + 1
+    let ll = lk::fxg(t1)
+    let e = lk::beq(lo, ll, o, n)
+    let hit = e == 1
+    if hit {
+      return g
+    }
+    g = g + 1
+  }
+  let full = nn < MAX_FFI
+  let over = !full
+  if over {
+    lk::reslimit("K_S156.off", "K_S156.len")
+  }
+  let u = nn * 2
+  let u0 = FX_LIB + u
+  lk::fxs(u0, o)
+  let u1 = u0 + 1
+  lk::fxs(u1, n)
+  lk::ginc(G_NFL)
+  return nn
+}
+
+# ffiimp(m, rec, ver, nl): resolve module m's import record at rec; returns the next record offset
+fn lk::ffiimp(m: i64, rec: i64, ver: i64, nl: i64) -> i64 {
+  var sl = 0
+  var g = 0
+  var ng = 0
+  var gid = 0
+  sl = rec + 10
+  let v2 = ver == 2
+  if v2 {
+    sl = rec + 12
+  }
+  let slen = lk::b16(sl)
+  let soff = sl + 2
+  let next = soff + slen
+  let li = lk::b16(rec)
+  let ok = li < nl
+  let oob = !ok
+  if oob {
+    lk::reslimit("K_S157.off", "K_S157.len")
+  }
+  let t = li * 2
+  let t0 = FX_TMP + t
+  let loff = lk::fxg(t0)
+  let t1 = t0 + 1
+  let llen = lk::fxg(t1)
+  gid = -1
+  ng = lk::gget(G_NFI)
+  loop {
+    break if !(g < ng)
+    let gl = lk::flib(g)
+    let gt = gl * 2
+    let gt0 = FX_LIB + gt
+    let glo = lk::fxg(gt0)
+    let gt1 = gt0 + 1
+    let gll = lk::fxg(gt1)
+    let leq = lk::beq(glo, gll, loff, llen) == 1
+    let so = lk::fsym(g)
+    let sn = lk::fsyml(g)
+    let seq = lk::beq(so, sn, soff, slen) == 1
+    let hit = leq && seq
+    if hit {
+      gid = g
+    }
+    break if hit
+    g = g + 1
+  }
+  let found = -1 < gid
+  if found {
+    let gb = gid * FI_SZ
+    let gb0 = FX_IMP + gb
+    let gb1 = gb0 + 1
+    let er = lk::fxg(gb1)
+    let gb2 = gb0 + 2
+    let ev = lk::fxg(gb2)
+    let er2 = er + 2
+    let nr2 = rec + 2
+    let sigeq = lk::beq(er2, 8, nr2, 8)
+    let ef = lk::fflags(er, ev)
+    let nf = lk::fflags(rec, ver)
+    let fe = ef == nf
+    let se = sigeq == 1
+    let same = fe && se
+    let diff = !same
+    if diff {
+      lk::conflict(gid, m)
+    }
+    lk::fmpush(gid)
+    return next
+  }
+  let gli = lk::glib(loff, llen)
+  let full = ng < MAX_FFI
+  let over = !full
+  if over {
+    lk::reslimit("K_S158.off", "K_S158.len")
+  }
+  let ib = ng * FI_SZ
+  let i0 = FX_IMP + ib
+  lk::fxs(i0, gli)
+  let i1 = i0 + 1
+  lk::fxs(i1, rec)
+  let i2 = i0 + 2
+  lk::fxs(i2, ver)
+  let i3 = i0 + 3
+  lk::fxs(i3, soff)
+  let i4 = i0 + 4
+  lk::fxs(i4, slen)
+  let i5 = i0 + 5
+  lk::fxs(i5, m)
+  let nfl = lk::fflags(rec, ver)
+  let hasf = 0 < nfl
+  if hasf {
+    lk::gset(G_FFV2, 1)
+  }
+  lk::ginc(G_NFI)
+  lk::fmpush(ng)
+  return next
+}
+
+# ffimod(m): resolve module m's ffi_meta imports
+fn lk::ffimod(m: i64) -> i64 {
+  var q = 0
+  var i = 0
+  var nl = 0
+  var ni = 0
+  var ver = 0
+  let fl = lk::mget(m, MB_FFL)
+  let none = fl == 0
+  if none {
+    return 0
+  }
+  let nfm = lk::gget(G_NFM)
+  lk::mset(m, MB_FFM, nfm)
+  let p = lk::mget(m, MB_FFO)
+  ver = lk::b8(p + 4)
+  nl = lk::b16(p + 6)
+  ni = lk::b16(p + 8)
+  lk::mset(m, MB_FFN, ni)
+  q = p + 12
+  loop {
+    break if !(i < nl)
+    let flen = lk::b16(q)
+    let off = q + 2
+    let t = i * 2
+    let t0 = FX_TMP + t
+    lk::fxs(t0, off)
+    let t1 = t0 + 1
+    lk::fxs(t1, flen)
+    q = off + flen
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < ni)
+    q = lk::ffiimp(m, q, ver, nl)
+    i = i + 1
+  }
+  return 0
+}
+
+# f8(off, v): byte of the linked ffi_meta (region 15)
+fn lk::f8(off: i64, v: i64) -> i64 {
+  r_fm[off] = u8(v)
+  return 0
+}
+
+fn lk::f16(off: i64, v: i64) -> i64 {
+  lk::f8(off, v)
+  lk::f8(off + 1, v >> 8)
+  return 0
+}
+
+# fcopy(dst, src, n): copy input bytes [src, src+n) to the linked ffi_meta at dst
+fn lk::fcopy(dst: i64, src: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < n)
+    let s = src + i
+    let c = lk::b8(s)
+    let d = dst + i
+    lk::f8(d, c)
+    i = i + 1
+  }
+  return 0
+}
+
+# ffiout(): encode the linked ffi_meta into region 15 (G_FFLEN bytes, 0 when there are no imports)
+fn lk::ffiout() -> i64 {
+  var i = 0
+  var n = 0
+  var q = 0
+  var fix = 0
+  n = lk::gget(G_NFI)
+  let none = n == 0
+  if none {
+    return 0
+  }
+  fix = 12
+  let v2 = lk::gget(G_FFV2)
+  let isv2 = v2 == 1
+  if isv2 {
+    fix = 14
+  }
+  let nl = lk::gget(G_NFL)
+  q = 12
+  loop {
+    break if !(i < nl)
+    let t = i * 2
+    let t1 = t + 1
+    let t2 = FX_LIB + t1
+    let ll = lk::fxg(t2)
+    let q1 = q + 2
+    q = q1 + ll
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < n)
+    let sl = lk::fsyml(i)
+    let q2 = q + fix
+    q = q2 + sl
+    i = i + 1
+  }
+  let big = 2097152 < q
+  if big {
+    lk::reslimit("K_S159.off", "K_S159.len")
+  }
+  lk::gset(G_FFLEN, q)
+  let have = len(r_fm)
+  let growq = q - have
+  grow(r_fm, growq)
+  lk::f8(0, 82)
+  lk::f8(1, 76)
+  lk::f8(2, 70)
+  lk::f8(3, 70)
+  let ver = v2 + 1
+  lk::f8(4, ver)
+  lk::f8(5, 0)
+  lk::f16(6, nl)
+  lk::f16(8, n)
+  lk::f16(10, 0)
+  q = 12
+  i = 0
+  loop {
+    break if !(i < nl)
+    let u = i * 2
+    let u0 = FX_LIB + u
+    let lo = lk::fxg(u0)
+    let u1 = u0 + 1
+    let ln = lk::fxg(u1)
+    lk::f16(q, ln)
+    let qa = q + 2
+    lk::fcopy(qa, lo, ln)
+    q = qa + ln
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < n)
+    let ib = i * FI_SZ
+    let i0 = FX_IMP + ib
+    let gl = lk::fxg(i0)
+    let i1 = i0 + 1
+    let rec = lk::fxg(i1)
+    let i2 = i0 + 2
+    let rv = lk::fxg(i2)
+    lk::f16(q, gl)
+    let qb = q + 2
+    let rec2 = rec + 2
+    lk::fcopy(qb, rec2, 8)
+    q = qb + 8
+    if isv2 {
+      let fl = lk::fflags(rec, rv)
+      lk::f16(q, fl)
+      q = q + 2
+    }
+    let so = lk::fsym(i)
+    let sn = lk::fsyml(i)
+    lk::f16(q, sn)
+    let qc = q + 2
+    lk::fcopy(qc, so, sn)
+    q = qc + sn
+    i = i + 1
+  }
+  return 0
+}
+
+# ffi(): stage 4c over all modules, then the linked ffi_meta
+fn lk::ffi() -> i64 {
+  var m = 0
+  let nm = lk::gget(G_NM)
+  loop {
+    break if !(m < nm)
+    lk::ffimod(m)
+    m = m + 1
+  }
+  lk::ffiout()
+  return 0
+}
+
+# ---------------------------------------------------------------- stage 9b: C exports
+
+# dupcx(g, m): LinkError::DuplicateCExport for linked C export g, declared again by module m
+fn lk::dupcx(g: i64, m: i64) -> i64 {
+  let cb = g * 4
+  let c0 = FX_CX + cb
+  let rec = lk::fxg(c0)
+  let c2 = c0 + 2
+  let first = lk::fxg(c2)
+  let r16 = rec + 16
+  let sl = lk::b16(r16)
+  let so = rec + 18
+  lk::eb(m)
+  lk::puts("K_S160.off", "K_S160.len")
+  lk::putin(so, sl)
+  lk::puts("K_S161.off", "K_S161.len")
+  lk::dec(first)
+  lk::puts("K_S144.off", "K_S144.len")
+  lk::dec(m)
+  lk::puts("K_S162.off", "K_S162.len")
+  lk::dec(first)
+  lk::puts("K_S55.off", "K_S55.len")
+  lk::dec(m)
+  lk::puts("K_S163.off", "K_S163.len")
+  lk::putin(so, sl)
+  lk::puts("K_S164.off", "K_S164.len")
+  lk::putin(so, sl)
+  lk::puts("K_S165.off", "K_S165.len")
+  lk::ea()
+  lk::puts("K_S166.off", "K_S166.len")
+  lk::putin(so, sl)
+  lk::puts("K_S89.off", "K_S89.len")
+  lk::ea()
+  lk::puts("K_S167.off", "K_S167.len")
+  lk::putin(so, sl)
+  lk::puts("K_S54.off", "K_S54.len")
+  lk::dec(first)
+  lk::puts("K_S55.off", "K_S55.len")
+  lk::dec(m)
+  lk::ee()
+  return 0
+}
+
+# cexp1(m, rec): relocate module m's C export record at rec; returns the next record offset
+fn lk::cexp1(m: i64, rec: i64) -> i64 {
+  var g = 0
+  var k = 0
+  var pk = 0
+  let r16 = rec + 16
+  let sl = lk::b16(r16)
+  let so = rec + 18
+  let next = so + sl
+  let ng = lk::gget(G_NCX)
+  loop {
+    break if !(g < ng)
+    let cb = g * 4
+    let c0 = FX_CX + cb
+    let grec = lk::fxg(c0)
+    let g16 = grec + 16
+    let gsl = lk::b16(g16)
+    let gso = grec + 18
+    let e = lk::beq(gso, gsl, so, sl)
+    let hit = e == 1
+    if hit {
+      lk::dupcx(g, m)
+    }
+    g = g + 1
+  }
+  let full = ng < MAX_FFI
+  let over = !full
+  if over {
+    lk::reslimit("K_S168.off", "K_S168.len")
+  }
+  let fid = lk::b16(rec)
+  let nf = lk::mget(m, MB_NF)
+  let fok = fid < nf
+  let fbad = !fok
+  if fbad {
+    lk::reslimit("K_S169.off", "K_S169.len")
+  }
+  let nfid = lk::fmap(m, fid)
+  let ap = rec + 2
+  let ar = lk::b8(ap)
+  loop {
+    break if !(k < ar)
+    let pp = rec + 4
+    let pp2 = pp + k
+    let pv = lk::b8(pp2)
+    let isb = 1 < pv
+    if isb {
+      let sp = rec + 10
+      let sp2 = sp + k
+      let os = lk::b8(sp2)
+      let gs = lk::rslot(m, os, "K_S170.off", "K_S170.len")
+      let sh = k * 8
+      let sv = gs << sh
+      pk = pk | sv
+    }
+    k = k + 1
+  }
+  let wb = ng * 4
+  let w0 = FX_CX + wb
+  lk::fxs(w0, rec)
+  let w1 = w0 + 1
+  lk::fxs(w1, nfid)
+  let w2 = w0 + 2
+  lk::fxs(w2, m)
+  let w3 = w0 + 3
+  lk::fxs(w3, pk)
+  lk::ginc(G_NCX)
+  return next
+}
+
+# cexpmod(m): relocate module m's export_meta entries
+fn lk::cexpmod(m: i64) -> i64 {
+  var q = 0
+  var i = 0
+  var n = 0
+  let xl = lk::mget(m, MB_XL)
+  let none = xl == 0
+  if none {
+    return 0
+  }
+  let p = lk::mget(m, MB_XO)
+  let p6 = p + 6
+  n = lk::b16(p6)
+  q = p + 12
+  loop {
+    break if !(i < n)
+    q = lk::cexp1(m, q)
+    i = i + 1
+  }
+  return 0
+}
+
+# cexp(): stage 9b, then the linked export_meta after the ffi_meta in region 15 (G_XLEN bytes)
+fn lk::cexp() -> i64 {
+  var m = 0
+  var nm = 0
+  var q = 0
+  var i = 0
+  nm = lk::gget(G_NM)
+  loop {
+    break if !(m < nm)
+    lk::cexpmod(m)
+    m = m + 1
+  }
+  let n = lk::gget(G_NCX)
+  let none = n == 0
+  if none {
+    return 0
+  }
+  q = 12
+  loop {
+    break if !(i < n)
+    let cb = i * 4
+    let c0 = FX_CX + cb
+    let rec = lk::fxg(c0)
+    let r16 = rec + 16
+    let sl = lk::b16(r16)
+    let q1 = q + 18
+    q = q1 + sl
+    i = i + 1
+  }
+  let big = 2097152 < q
+  if big {
+    lk::reslimit("K_S171.off", "K_S171.len")
+  }
+  lk::gset(G_XLEN, q)
+  let base = lk::gget(G_FFLEN)
+  let endq = base + q
+  let have = len(r_fm)
+  let short = have < endq
+  if short {
+    let growq = endq - have
+    grow(r_fm, growq)
+  }
+  lk::f8(base, 82)
+  let b1 = base + 1
+  lk::f8(b1, 76)
+  let b2 = base + 2
+  lk::f8(b2, 70)
+  let b3 = base + 3
+  lk::f8(b3, 88)
+  let b4 = base + 4
+  lk::f8(b4, 1)
+  let b5 = base + 5
+  lk::f8(b5, 0)
+  let b6 = base + 6
+  lk::f16(b6, n)
+  let b8 = base + 8
+  lk::f16(b8, 0)
+  let b10 = base + 10
+  lk::f16(b10, 0)
+  q = base + 12
+  i = 0
+  loop {
+    break if !(i < n)
+    let xb = i * 4
+    let x0 = FX_CX + xb
+    let xrec = lk::fxg(x0)
+    let x1 = x0 + 1
+    let xfid = lk::fxg(x1)
+    let x3 = x0 + 3
+    let xpk = lk::fxg(x3)
+    lk::f16(q, xfid)
+    let qa = q + 2
+    let xr2 = xrec + 2
+    lk::fcopy(qa, xr2, 8)
+    let qb = qa + 8
+    lk::fpk(qb, xpk)
+    let qc = qb + 6
+    let x16 = xrec + 16
+    let xsl = lk::b16(x16)
+    lk::f16(qc, xsl)
+    let qd = qc + 2
+    let xso = xrec + 18
+    lk::fcopy(qd, xso, xsl)
+    q = qd + xsl
+    i = i + 1
+  }
+  return 0
+}
+
+# fpk(dst, packed): the six bound-slot bytes of a packed word
+fn lk::fpk(dst: i64, packed: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < 6)
+    let sh = k * 8
+    let v = packed >> sh
+    let d = dst + k
+    lk::f8(d, v)
+    k = k + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- stage 6: function order
+
+# edge(callee, caller): record callee -> caller once per caller (D_SEEN holds caller + 1)
+fn lk::edge(callee: i64, caller: i64) -> i64 {
+  let seen = lk::dget(callee, D_SEEN)
+  let mark = caller + 1
+  let dup = seen == mark
+  if dup {
+    return 0
+  }
+  lk::dset(callee, D_SEEN, mark)
+  let ne = lk::ginc(G_NE)
+  let full = 1048575 < ne
+  if full {
+    lk::notport("K_S172.off", "K_S172.len")
+  }
+  let i = ne * 2
+  let hd = lk::dget(callee, D_HEAD)
+  r_ce[i] = hd
+  let i1 = i + 1
+  r_ce[i1] = caller
+  let ne1 = ne + 1
+  lk::dset(callee, D_HEAD, ne1)
+  let deg = lk::dget(caller, D_DEG)
+  let deg1 = deg + 1
+  lk::dset(caller, D_DEG, deg1)
+  return 0
+}
+
+# calls(c): the call edges of definition c (Call, TaskSpawn, CallIndirect tables)
+fn lk::calls(c: i64) -> i64 {
+  var k = 0
+  var j = 0
+  let m = lk::dget(c, D_M)
+  let g = lk::dget(c, D_G)
+  let fb = lk::mget(m, MB_FB)
+  let nf = lk::mget(m, MB_NF)
+  let no = lk::mget(m, MB_NO)
+  let co = lk::mget(m, MB_CO)
+  let cb = lk::mget(m, MB_CB)
+  let ctb = lk::mget(m, MB_CTB)
+  let nct = lk::mget(m, MB_NCT)
+  let bs = lk::fget(g, F_BS)
+  let be = lk::fget(g, F_BE)
+  let mark = c + 1
+  k = bs
+  loop {
+    break if !(k < be)
+    let q = k * 16
+    let nd = no + q
+    let op = lk::b8(nd)
+    let na = nd + 8
+    let a = lk::b32(na)
+    let isc = op == 0x59
+    let ist = op == 0x8D
+    let call = isc || ist
+    if call {
+      let fin = a < nf
+      if fin {
+        let cg = fb + a
+        let cd = lk::fget(cg, F_DEF)
+        lk::edge(cd, c)
+      }
+    }
+    let isi = op == 0x5C
+    if isi {
+      let tid = a & 65535
+      let tin = tid < nct
+      if tin {
+        let si0 = CTSEEN + ctb
+        let si = si0 + tid
+        let sv = r_tab[si]
+        let fresh = sv == mark
+        let newc = !fresh
+        if newc {
+          r_tab[si] = mark
+          let pi0 = CTP + ctb
+          let pidx = pi0 + tid
+          let p = r_tab[pidx]
+          let hp = 0 < p
+          if hp {
+            let lo = lk::plo(p)
+            let cnt = lk::phi(p)
+            let c4 = cnt * 4
+            let hi = lo + c4
+            let inb = cb < hi
+            let ok = !inb
+            if ok {
+              j = 0
+              loop {
+                break if !(j < cnt)
+                let j4 = j * 4
+                let eo0 = co + lo
+                let eo = eo0 + j4
+                let fid = lk::b32(eo)
+                let fin2 = fid < nf
+                if fin2 {
+                  let cg2 = fb + fid
+                  let cd2 = lk::fget(cg2, F_DEF)
+                  lk::edge(cd2, c)
+                }
+                j = j + 1
+              }
+            }
+          }
+        }
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# heap of definition keys (key = definition id; the entry definition gets key G_ND)
+fn lk::hget(i: i64) -> i64 {
+  return r_d[HEAP + i]
+}
+
+fn lk::hset(i: i64, v: i64) -> i64 {
+  r_d[HEAP + i] = v
+  return 0
+}
+
+fn lk::hpush(v: i64) -> i64 {
+  var i = 0
+  i = lk::ginc(G_NHEAP)
+  lk::hset(i, v)
+  loop {
+    let top = 0 < i
+    break if !top
+    let i1 = i - 1
+    let p = i1 >> 1
+    let pv = lk::hget(p)
+    let less = v < pv
+    let nl = !less
+    break if nl
+    lk::hset(i, pv)
+    lk::hset(p, v)
+    i = p
+  }
+  return 0
+}
+
+fn lk::hpop() -> i64 {
+  var i = 0
+  var n = 0
+  var s = 0
+  let top = lk::hget(0)
+  let n0 = lk::gget(G_NHEAP)
+  n = n0 - 1
+  lk::gset(G_NHEAP, n)
+  let last = lk::hget(n)
+  lk::hset(0, last)
+  i = 0
+  loop {
+    let l0 = i * 2
+    let l = l0 + 1
+    let r = l + 1
+    s = i
+    let lin = l < n
+    if lin {
+      let lv = lk::hget(l)
+      let sv = lk::hget(s)
+      let ltl = lv < sv
+      if ltl {
+        s = l
+      }
+    }
+    let rin = r < n
+    if rin {
+      let rv = lk::hget(r)
+      let sv2 = lk::hget(s)
+      let rtl = rv < sv2
+      if rtl {
+        s = r
+      }
+    }
+    let same = s == i
+    break if same
+    let a = lk::hget(i)
+    let b = lk::hget(s)
+    lk::hset(i, b)
+    lk::hset(s, a)
+    i = s
+  }
+  return top
+}
+
+# key(d)
+fn lk::key(d: i64) -> i64 {
+  let e = lk::gget(G_EDEF)
+  let isdef = d == e
+  if isdef {
+    let nd = lk::gget(G_ND)
+    return nd
+  }
+  return d
+}
+
+# placed(i, d): the i-th function of the final order is definition d
+fn lk::placed(i: i64, d: i64) -> i64 {
+  let o = ORD + i
+  r_d[o] = d
+  lk::dset(d, D_FIN, i)
+  return 0
+}
+
+fn lk::order() -> i64 {
+  var d = 0
+  var n = 0
+  var e = 0
+  let nd = lk::gget(G_ND)
+  let sh = lk::gget(G_SHARED)
+  let shy = sh == 1
+  lk::gset(G_EDEF, -1)
+  let nsh = !shy
+  if nsh {
+    let em = lk::gget(G_EM)
+    let ef = lk::gget(G_EF)
+    let fb = lk::mget(em, MB_FB)
+    let eg = fb + ef
+    let ed = lk::fget(eg, F_DEF)
+    lk::gset(G_EDEF, ed)
+  }
+  let edef = lk::gget(G_EDEF)
+  let cap = lk::gget(G_CAP)
+  let dv = cap & CAP_DIVERGE
+  let divc = 0 < dv
+  if divc {
+    loop {
+      break if !(d < nd)
+      let isedef = d == edef
+      let note = !isedef
+      if note {
+        lk::placed(n, d)
+        n = n + 1
+      }
+      d = d + 1
+    }
+    let hase = -1 < edef
+    if hase {
+      lk::placed(n, edef)
+    }
+    return 0
+  }
+  # callee -> caller graph, then Kahn's sort with the smallest key first
+  loop {
+    break if !(d < nd)
+    lk::calls(d)
+    d = d + 1
+  }
+  d = 0
+  loop {
+    break if !(d < nd)
+    let deg = lk::dget(d, D_DEG)
+    let z = deg == 0
+    if z {
+      let k = lk::key(d)
+      lk::hpush(k)
+    }
+    d = d + 1
+  }
+  loop {
+    let hn = lk::gget(G_NHEAP)
+    let empty = hn == 0
+    break if empty
+    let kk = lk::hpop()
+    d = kk
+    let ise2 = kk == nd
+    if ise2 {
+      d = edef
+    }
+    lk::placed(n, d)
+    n = n + 1
+    let h = lk::dget(d, D_HEAD)
+    e = h
+    loop {
+      let has = 0 < e
+      let hs = !has
+      break if hs
+      let ei = e - 1
+      let ei2 = ei * 2
+      let ci = ei2 + 1
+      let c = r_ce[ci]
+      let cdeg = lk::dget(c, D_DEG)
+      let cdeg1 = cdeg - 1
+      lk::dset(c, D_DEG, cdeg1)
+      let cz = cdeg1 == 0
+      if cz {
+        let ck = lk::key(c)
+        lk::hpush(ck)
+      }
+      e = r_ce[ei2]
+    }
+  }
+  let allp = n == nd
+  let cyc = !allp
+  if cyc {
+    lk::eb(-1)
+    lk::puts("K_S173.off", "K_S173.len")
+    lk::ea()
+    lk::puts("K_S174.off", "K_S174.len")
+    lk::ea()
+    lk::puts("K_S175.off", "K_S175.len")
+    lk::ee()
+  }
+  let hase2 = -1 < edef
+  if hase2 {
+    let lastd = nd - 1
+    let lo = ORD + lastd
+    let lv = r_d[lo]
+    let isl = lv == edef
+    let notl = !isl
+    if notl {
+      lk::badentry("K_S176.off", "K_S176.len")
+    }
+  }
+  return 0
+}
+
+# fmap(m, fid): final index of function fid of module m
+fn lk::fmap(m: i64, fid: i64) -> i64 {
+  let fb = lk::mget(m, MB_FB)
+  let g = fb + fid
+  let d = lk::fget(g, F_DEF)
+  let v = lk::dget(d, D_FIN)
+  return v
+}
+
+# ---------------------------------------------------------------- stage 7: const_data and tables
+
+# cput(b): append one byte to the linked const_data (region 9)
+fn lk::cput(b: i64) -> i64 {
+  let n = lk::ginc(G_CL)
+  let have = len(r_cd)
+  let short = n < have
+  let grow_ok = !short
+  if grow_ok {
+    grow(r_cd, 65536)
+  }
+  r_cd[n] = u8(b)
+  return 0
+}
+
+# cfit(n): fail when n more bytes would pass the 8 MiB const_data limit
+fn lk::cfit(n: i64) -> i64 {
+  let cl = lk::gget(G_CL)
+  let t = cl + n
+  let over = MAX_CONST < t
+  if over {
+    lk::reslimit("K_S177.off", "K_S177.len")
+  }
+  return 0
+}
+
+# tproof(rule, target, lo, hi, w): append a table proof (2 words: rule|target<<16|lo<<32, hi|w<<32);
+# hi and w are passed packed as hi | w<<32 in the 4th argument
+fn lk::tproof(rule: i64, target: i64, lo: i64, hw: i64) -> i64 {
+  let n = lk::ginc(G_NTP)
+  let full = 99999 < n
+  if full {
+    lk::notport("K_S178.off", "K_S178.len")
+  }
+  let t16 = target << 16
+  let l32 = lo << 32
+  let a0 = rule | t16
+  let a = a0 | l32
+  let i0 = n * 2
+  let i = TP + i0
+  r_tab[i] = a
+  let i1 = i + 1
+  r_tab[i1] = hw
+  return 0
+}
+
+# pack(hi, w)
+fn lk::pack(hi: i64, w: i64) -> i64 {
+  let ws = w << 32
+  let v = hi | ws
+  return v
+}
+
+# consts(m): stage 7 for module m
+fn lk::consts(m: i64) -> i64 {
+  var p = 0
+  var j = 0
+  var ns = 0
+  var nb = 0
+  var nt = 0
+  let np = lk::mget(m, MB_NP)
+  let po = lk::mget(m, MB_PO)
+  let co = lk::mget(m, MB_CO)
+  let cb = lk::mget(m, MB_CB)
+  let nf = lk::mget(m, MB_NF)
+  let segb = lk::mget(m, MB_SEGB)
+  let nseg = lk::mget(m, MB_NSEG)
+  let brb = lk::mget(m, MB_BRB)
+  let nbr = lk::mget(m, MB_NBR)
+  let ctb = lk::mget(m, MB_CTB)
+  let nct = lk::mget(m, MB_NCT)
+  loop {
+    break if !(p < np)
+    let q = p * 16
+    let off = po + q
+    let r = lk::prule(off)
+    let t = lk::ptgt(off)
+    let lo = lk::plo(off)
+    let hi = lk::phi(off)
+    let w = lk::pw(off)
+    let is9 = r == 9
+    if is9 {
+      ns = lk::ginc(G_NSEG)
+      let big = 65535 < ns
+      if big {
+        lk::reslimit("K_S179.off", "K_S179.len")
+      }
+      let tin = t < nseg
+      if tin {
+        let si0 = SEGM + segb
+        let si = si0 + t
+        r_tab[si] = ns
+      }
+      let newoff = lk::gget(G_CL)
+      let endo = lo + hi
+      let oob = cb < endo
+      if oob {
+        lk::reslimit("K_S180.off", "K_S180.len")
+      }
+      lk::cfit(hi)
+      j = 0
+      loop {
+        break if !(j < hi)
+        let s0 = co + lo
+        let s = s0 + j
+        let b = lk::b8(s)
+        lk::cput(b)
+        j = j + 1
+      }
+      let pk = lk::pack(hi, 0)
+      lk::tproof(9, ns, newoff, pk)
+    }
+    let is11 = r == 11
+    if is11 {
+      nb = lk::ginc(G_NBR)
+      let win = w < nbr
+      if win {
+        let bi0 = BRM + brb
+        let bi = bi0 + w
+        r_tab[bi] = nb
+      }
+      let newoff2 = lk::gget(G_CL)
+      let len2 = hi * 4
+      let endo2 = lo + len2
+      let oob2 = cb < endo2
+      if oob2 {
+        lk::reslimit("K_S181.off", "K_S181.len")
+      }
+      lk::cfit(len2)
+      j = 0
+      loop {
+        break if !(j < len2)
+        let s02 = co + lo
+        let s2 = s02 + j
+        let b2 = lk::b8(s2)
+        lk::cput(b2)
+        j = j + 1
+      }
+      let pk2 = lk::pack(hi, nb)
+      lk::tproof(11, t, newoff2, pk2)
+    }
+    let is12 = r == 12
+    if is12 {
+      nt = lk::ginc(G_NCT)
+      let big3 = 65535 < nt
+      if big3 {
+        lk::reslimit("K_S182.off", "K_S182.len")
+      }
+      let tin3 = t < nct
+      if tin3 {
+        let ci0 = CTM + ctb
+        let ci = ci0 + t
+        r_tab[ci] = nt
+      }
+      let newoff3 = lk::gget(G_CL)
+      let len3 = hi * 4
+      let endo3 = lo + len3
+      let oob3 = cb < endo3
+      if oob3 {
+        lk::reslimit("K_S183.off", "K_S183.len")
+      }
+      j = 0
+      loop {
+        break if !(j < hi)
+        let j4 = j * 4
+        let s03 = co + lo
+        let s3 = s03 + j4
+        let fid = lk::b32(s3)
+        let fin = fid < nf
+        let fout = !fin
+        if fout {
+          lk::reslimit("K_S184.off", "K_S184.len")
+        }
+        let nfid = lk::fmap(m, fid)
+        lk::cfit(4)
+        let b30 = nfid & 255
+        lk::cput(b30)
+        let b31s = nfid >> 8
+        let b31 = b31s & 255
+        lk::cput(b31)
+        let b32s = nfid >> 16
+        let b32 = b32s & 255
+        lk::cput(b32)
+        let b33s = nfid >> 24
+        let b33 = b33s & 255
+        lk::cput(b33)
+        j = j + 1
+      }
+      let pk3 = lk::pack(hi, 0)
+      lk::tproof(12, nt, newoff3, pk3)
+    }
+    p = p + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- stage 8: function bodies
+
+# rslot(m, s, off, len): global region slot of slot s of module m, else ResourceLimitExceeded with
+# the reason text (off, len)
+fn lk::rslot(m: i64, s: i64, o: i64, n: i64) -> i64 {
+  let neg = s < 0
+  let big = 63 < s
+  let out = neg || big
+  if out {
+    lk::reslimit(o, n)
+  }
+  let ri = MB_RMAP + s
+  let g = lk::mget(m, ri)
+  let none = g == -1
+  if none {
+    lk::reslimit(o, n)
+  }
+  return g
+}
+
+# cslot(m, s, off, len): the same for channels
+fn lk::cslot(m: i64, s: i64, o: i64, n: i64) -> i64 {
+  let neg = s < 0
+  let big = 63 < s
+  let out = neg || big
+  if out {
+    lk::reslimit(o, n)
+  }
+  let ci = MB_CMAP + s
+  let g = lk::mget(m, ci)
+  let none = g == -1
+  if none {
+    lk::reslimit(o, n)
+  }
+  return g
+}
+
+# linked node fields (region 8)
+fn lk::nget32(o: i64) -> i64 {
+  let v0 = i64(r_nd[o])
+  let o1 = o + 1
+  let v1 = i64(r_nd[o1])
+  let o2 = o + 2
+  let v2 = i64(r_nd[o2])
+  let o3 = o + 3
+  let v3 = i64(r_nd[o3])
+  let s1 = v1 << 8
+  let s2 = v2 << 16
+  let s3 = v3 << 24
+  let a = v0 | s1
+  let b = s2 | s3
+  let v = a | b
+  return v
+}
+
+fn lk::nset8(o: i64, v: i64) -> i64 {
+  r_nd[o] = u8(v)
+  return 0
+}
+
+fn lk::nset32(o: i64, v: i64) -> i64 {
+  lk::nset8(o, v)
+  lk::nset8(o + 1, v >> 8)
+  lk::nset8(o + 2, v >> 16)
+  lk::nset8(o + 3, v >> 24)
+  return 0
+}
+
+# hi16(v, s): v with its high 16 bits replaced by s; lo16(v, s): low 16 bits replaced
+fn lk::hi16(v: i64, s: i64) -> i64 {
+  let lo = v & 65535
+  let sh = s << 16
+  let r = lo | sh
+  return r
+}
+
+fn lk::lo16(v: i64, s: i64) -> i64 {
+  let hi = v & 4294901760
+  let s2 = s & 65535
+  let r = hi | s2
+  return r
+}
+
+# overflow(n): ProofIndexOverflow
+fn lk::overflow(n: i64) -> i64 {
+  lk::eb(-1)
+  lk::puts("K_S185.off", "K_S185.len")
+  lk::dec(n)
+  lk::puts("K_S186.off", "K_S186.len")
+  lk::dec(n)
+  lk::puts("K_S187.off", "K_S187.len")
+  lk::ea()
+  lk::puts("K_S188.off", "K_S188.len")
+  lk::ea()
+  lk::dec(n)
+  lk::puts("K_S189.off", "K_S189.len")
+  lk::ee()
+  return 0
+}
+
+# gproof(w0, w1): 1-based index of the proof in the global deduplicated table (added if new)
+fn lk::gproof(w0: i64, w1: i64) -> i64 {
+  var h = 0
+  var v = 0
+  let a = w0 * -7046029254386353131
+  let b = w1 * -4417276706812531889
+  let x = a ^ b
+  let xs = x >> 29
+  let y = x ^ xs
+  let z = y * -7046029254386353131
+  let zs = z >> 32
+  h = zs & NP_MASK
+  loop {
+    let hi = NP_HT + h
+    v = r_np[hi]
+    let empty = v == 0
+    if empty {
+      let n = lk::ginc(G_NP)
+      let full = 199999 < n
+      if full {
+        lk::notport("K_S190.off", "K_S190.len")
+      }
+      let i = n * 2
+      r_np[i] = w0
+      let i1 = i + 1
+      r_np[i1] = w1
+      let idx = n + 1
+      r_np[hi] = idx
+      return idx
+    }
+    let e = v - 1
+    let ei = e * 2
+    let e0 = r_np[ei]
+    let ei1 = ei + 1
+    let e1 = r_np[ei1]
+    let s0 = e0 == w0
+    let s1 = e1 == w1
+    let same = s0 && s1
+    if same {
+      return v
+    }
+    let h1 = h + 1
+    h = h1 & NP_MASK
+  }
+  return 0
+}
+
+# lproof(d, w0, w1): 1-based index of the proof in definition d's own window (added if new)
+fn lk::lproof(d: i64, w0: i64, w1: i64) -> i64 {
+  var k = 0
+  let s = lk::dget(d, D_LPS)
+  let n = lk::dget(d, D_LPN)
+  loop {
+    break if !(k < n)
+    let p = s + k
+    let i = p * 2
+    let e0 = r_lp[i]
+    let i1 = i + 1
+    let e1 = r_lp[i1]
+    let s0 = e0 == w0
+    let s1 = e1 == w1
+    let same = s0 && s1
+    if same {
+      let r = k + 1
+      return r
+    }
+    k = k + 1
+  }
+  let next = n + 1
+  let over = 255 < next
+  if over {
+    lk::overflow(next)
+  }
+  let t = lk::ginc(G_NLP)
+  let full = 262143 < t
+  if full {
+    lk::notport("K_S191.off", "K_S191.len")
+  }
+  let ti = t * 2
+  r_lp[ti] = w0
+  let ti1 = ti + 1
+  r_lp[ti1] = w1
+  lk::dset(d, D_LPN, next)
+  return next
+}
+
+# nproof(d, m, pidx, nodeoff): relocate the proof of a node; returns the global index, records the
+# window patch
+fn lk::nproof(d: i64, m: i64, pidx: i64, nodeoff: i64) -> i64 {
+  var t = 0
+  let g = lk::dget(d, D_G)
+  let pb = lk::fget(g, F_PB)
+  let wl = lk::fget(g, F_WL)
+  let np = lk::mget(m, MB_NP)
+  let po = lk::mget(m, MB_PO)
+  let inw = wl < pidx
+  if inw {
+    lk::reslimit("K_S192.off", "K_S192.len")
+  }
+  let a0 = pb + pidx
+  let absi = a0 - 1
+  let inp = absi < np
+  let outp = !inp
+  if outp {
+    lk::reslimit("K_S192.off", "K_S192.len")
+  }
+  let q = absi * 16
+  let off = po + q
+  let r = lk::prule(off)
+  t = lk::ptgt(off)
+  let lo = lk::plo(off)
+  let hi = lk::phi(off)
+  let w = lk::pw(off)
+  let small = r < 5
+  let pos = 0 < r
+  let keep = small && pos
+  let is7 = r == 7
+  let is10 = r == 10
+  let k7 = keep || is7
+  let ok = k7 || is10
+  let bad = !ok
+  if bad {
+    lk::reslimit("K_S193.off", "K_S193.len")
+  }
+  if is7 {
+    t = lk::rslot(m, t, "K_S194.off", "K_S194.len")
+  }
+  if is10 {
+    let nseg = lk::mget(m, MB_NSEG)
+    let sin = t < nseg
+    let sout = !sin
+    if sout {
+      lk::reslimit("K_S195.off", "K_S195.len")
+    }
+    let segb = lk::mget(m, MB_SEGB)
+    let si0 = SEGM + segb
+    let si = si0 + t
+    t = r_tab[si]
+  }
+  let t16 = t << 16
+  let l32 = lo << 32
+  let a = r | t16
+  let w0 = a | l32
+  let w32 = w << 32
+  let w1 = hi | w32
+  let gi = lk::gproof(w0, w1)
+  let li = lk::lproof(d, w0, w1)
+  let pn = lk::ginc(G_NPATCH)
+  let pi0 = pn * 2
+  let pi = PATCH + pi0
+  let nd = nodeoff / 16
+  r_lp[pi] = nd
+  let pi1 = pi + 1
+  r_lp[pi1] = li
+  return gi
+}
+
+# body(fi): relocate the body of the fi-th function of the final order
+fn lk::body(fi: i64) -> i64 {
+  var k = 0
+  var a = 0
+  var b = 0
+  var j = 0
+  let oi = ORD + fi
+  let def = r_d[oi]
+  let m = lk::dget(def, D_M)
+  let g = lk::dget(def, D_G)
+  let no = lk::mget(m, MB_NO)
+  let nf = lk::mget(m, MB_NF)
+  let nseg = lk::mget(m, MB_NSEG)
+  let segb = lk::mget(m, MB_SEGB)
+  let nbr = lk::mget(m, MB_NBR)
+  let brb = lk::mget(m, MB_BRB)
+  let nct = lk::mget(m, MB_NCT)
+  let ctb = lk::mget(m, MB_CTB)
+  let bs = lk::fget(g, F_BS)
+  let be = lk::fget(g, F_BE)
+  let lps = lk::gget(G_NLP)
+  lk::dset(def, D_LPS, lps)
+  lk::dset(def, D_LPN, 0)
+  let edef = lk::gget(G_EDEF)
+  let noent = edef == -1
+  let isent = def == edef
+  let start = noent || isent
+  if start {
+    let nn0 = lk::gget(G_NN)
+    lk::gset(G_ENTRYN, nn0)
+  }
+  k = bs
+  loop {
+    break if !(k < be)
+    let q = k * 16
+    let src = no + q
+    let nn = lk::ginc(G_NN)
+    let dst = nn * 16
+    let have = len(r_nd)
+    let need = dst + 16
+    let short = have < need
+    if short {
+      let room = 16000000 - have
+      let step = room < 1048576
+      if step {
+        grow(r_nd, room)
+      } else {
+        grow(r_nd, 1048576)
+      }
+    }
+    j = 0
+    loop {
+      break if !(j < 16)
+      let sj = src + j
+      let bj = lk::b8(sj)
+      let dj = dst + j
+      lk::nset8(dj, bj)
+      j = j + 1
+    }
+    let op = lk::b8(src)
+    let sp = src + 3
+    let pidx2 = lk::b8(sp)
+    let sa = src + 8
+    a = lk::b32(sa)
+    let sb = src + 12
+    b = lk::b32(sb)
+    let cls = i64(d0[K_OPC.off + op])
+    let c1 = cls == 1
+    if c1 {
+      a = fi
+    }
+    let c2 = cls == 2
+    if c2 {
+      let k1 = k + 1
+      let hasnext = k1 < be
+      if hasnext {
+        let q1 = k1 * 16
+        let s1 = no + q1
+        let op1 = lk::b8(s1)
+        let st = op1 == 0x80
+        let rf = op1 == 0x81
+        let sr = st || rf
+        if sr {
+          let sl = a & 65535
+          let sent = sl == 65535
+          let nsent = !sent
+          if nsent {
+            let ns = lk::rslot(m, sl, "K_S196.off", "K_S196.len")
+            a = lk::lo16(a, ns)
+          }
+        }
+      }
+    }
+    let c3 = cls == 3
+    if c3 {
+      let fin = a < nf
+      let fout = !fin
+      if fout {
+        lk::reslimit("K_S197.off", "K_S197.len")
+      }
+      a = lk::fmap(m, a)
+    }
+    let c4 = cls == 4
+    if c4 {
+      let tid = a & 65535
+      let tin = tid < nct
+      let tout = !tin
+      if tout {
+        lk::reslimit("K_S198.off", "K_S198.len")
+      }
+      let ti0 = CTM + ctb
+      let ti = ti0 + tid
+      let nt = r_tab[ti]
+      a = lk::lo16(a, nt)
+    }
+    let c5 = cls == 5
+    if c5 {
+      let bin = b < nbr
+      let bout = !bin
+      if bout {
+        lk::reslimit("K_S199.off", "K_S199.len")
+      }
+      let bi0 = BRM + brb
+      let bi = bi0 + b
+      b = r_tab[bi]
+    }
+    let c6 = cls == 6
+    if c6 {
+      let sgin = a < nseg
+      let sgout = !sgin
+      if sgout {
+        lk::reslimit("K_S200.off", "K_S200.len")
+      }
+      let sgi0 = SEGM + segb
+      let sgi = sgi0 + a
+      a = r_tab[sgi]
+    }
+    let c7 = cls == 7
+    if c7 {
+      a = lk::rslot(m, a, "K_S201.off", "K_S201.len")
+    }
+    let c8 = cls == 8
+    if c8 {
+      let cs8 = a & 65535
+      let n8 = lk::rslot(m, cs8, "K_S202.off", "K_S202.len")
+      a = lk::lo16(a, n8)
+    }
+    let c9 = cls == 9
+    if c9 {
+      a = lk::rslot(m, a, "K_S203.off", "K_S203.len")
+      b = lk::rslot(m, b, "K_S204.off", "K_S204.len")
+    }
+    let c10 = cls == 10
+    if c10 {
+      let s10 = a >> 16
+      let n10 = lk::rslot(m, s10, "K_S205.off", "K_S205.len")
+      a = lk::hi16(a, n10)
+    }
+    let c11 = cls == 11
+    if c11 {
+      let s11 = a >> 16
+      let e11 = s11 == 65535
+      let ne11 = !e11
+      if ne11 {
+        let n11 = lk::rslot(m, s11, "K_S206.off", "K_S206.len")
+        a = lk::hi16(a, n11)
+      }
+    }
+    let c12 = cls == 12
+    if c12 {
+      b = lk::rslot(m, b, "K_S207.off", "K_S207.len")
+    }
+    let c13 = cls == 13
+    if c13 {
+      let s13 = a >> 16
+      let e13 = s13 == 65535
+      let ne13 = !e13
+      if ne13 {
+        let n13 = lk::rslot(m, s13, "K_S208.off", "K_S208.len")
+        a = lk::hi16(a, n13)
+      }
+      let o13 = b & 65535
+      let m13 = lk::rslot(m, o13, "K_S209.off", "K_S209.len")
+      b = lk::lo16(b, m13)
+    }
+    let c14 = cls == 14
+    if c14 {
+      let orig = a + 0
+      a = lk::cslot(m, a, "K_S210.off", "K_S210.len")
+      let cdi = MB_CDECL + orig
+      let cd = lk::mget(m, cdi)
+      let hascd = 0 < cd
+      if hascd {
+        let cw = lk::pw(cd)
+        let ck = cw & 255
+        let isreg = ck == 1
+        if isreg {
+          b = lk::rslot(m, b, "K_S211.off", "K_S211.len")
+        }
+      }
+    }
+    let c15 = cls == 15
+    if c15 {
+      a = lk::cslot(m, a, "K_S212.off", "K_S212.len")
+    }
+    let c16 = cls == 16
+    if c16 {
+      let s16 = a & 65535
+      let n16 = lk::rslot(m, s16, "K_S213.off", "K_S213.len")
+      a = lk::lo16(a, n16)
+    }
+    let c17 = cls == 17
+    if c17 {
+      let fid = a & 65535
+      let nfn = lk::mget(m, MB_FFN)
+      let fok = fid < nfn
+      let fbad = !fok
+      if fbad {
+        lk::reslimit("K_S214.off", "K_S214.len")
+      }
+      let fmb = lk::mget(m, MB_FFM)
+      let fx = fmb + fid
+      let fx2 = FX_MAP + fx
+      let nfid = lk::fxg(fx2)
+      a = lk::lo16(a, nfid)
+    }
+    let da = dst + 8
+    lk::nset32(da, a)
+    let db = dst + 12
+    lk::nset32(db, b)
+    let hasp = 0 < pidx2
+    let notarg = !c2
+    let wantp = hasp && notarg
+    if wantp {
+      let gi = lk::nproof(def, m, pidx2, dst)
+      let fits = gi < 256
+      if fits {
+        let dp = dst + 3
+        lk::nset8(dp, gi)
+      }
+    }
+    let tot = nn + 1
+    let over = MAX_ITEMS < tot
+    if over {
+      lk::reslimit("K_S215.off", "K_S215.len")
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- stages 9 and 10: the image
+
+# pk(rule, target, lo): first word of a packed proof
+fn lk::pk(rule: i64, target: i64, lo: i64) -> i64 {
+  let t = target << 16
+  let l = lo << 32
+  let a = rule | t
+  let v = a | l
+  return v
+}
+
+# oproof(w0, w1): append a packed proof to the output image at G_OUTL
+fn lk::oproof(w0: i64, w1: i64) -> i64 {
+  let pos = lk::gget(G_OUTL)
+  let end = pos + 16
+  lk::gset(G_OUTL, end)
+  lk::oensure(end)
+  let r = w0 & 65535
+  lk::o8(pos, r)
+  let p1 = pos + 1
+  let r1 = r >> 8
+  lk::o8(p1, r1)
+  let p2 = pos + 2
+  let t0 = w0 >> 16
+  let t = t0 & 65535
+  lk::o8(p2, t)
+  let p3 = pos + 3
+  let t1 = t >> 8
+  lk::o8(p3, t1)
+  let p4 = pos + 4
+  let lo = w0 >> 32
+  lk::o32(p4, lo)
+  let p8 = pos + 8
+  lk::o32(p8, w1)
+  let p12 = pos + 12
+  let w = w1 >> 32
+  lk::o32(p12, w)
+  return 0
+}
+
+# copyproof(off, target): append the input proof at `off` with a new target
+fn lk::copyproof(off: i64, target: i64) -> i64 {
+  let r = lk::prule(off)
+  let lo = lk::plo(off)
+  let hi = lk::phi(off)
+  let w = lk::pw(off)
+  let w0 = lk::pk(r, target, lo)
+  let w1 = lk::pack(hi, w)
+  lk::oproof(w0, w1)
+  return 0
+}
+
+# effects(fi, d): the FuncRegionEffect proofs of final function fi (definition d)
+fn lk::effects(fi: i64, d: i64) -> i64 {
+  var k = 0
+  var pre = 0
+  var post = 0
+  let dom = lk::dget(d, D_DOM)
+  let po = lk::dget(d, D_PO)
+  let pl = lk::dget(d, D_PL)
+  let qo = lk::dget(d, D_QO)
+  let ql = lk::dget(d, D_QL)
+  let none = dom == 0
+  if none {
+    let n0 = lk::pk(8, fi, 65535)
+    lk::oproof(n0, 0)
+    return 0
+  }
+  loop {
+    break if !(k < 64)
+    let dsh = dom >> k
+    let db = dsh & 1
+    let inr = db == 1
+    if inr {
+      pre = 2
+      let plsh = pl >> k
+      let plb = plsh & 1
+      let isl = plb == 1
+      if isl {
+        pre = 1
+      }
+      let posh = po >> k
+      let pob = posh & 1
+      let iso = pob == 1
+      if iso {
+        pre = 0
+      }
+      post = 2
+      let qlsh = ql >> k
+      let qlb = qlsh & 1
+      let isql = qlb == 1
+      if isql {
+        post = 1
+      }
+      let qosh = qo >> k
+      let qob = qosh & 1
+      let isqo = qob == 1
+      if isqo {
+        post = 0
+      }
+      let w0 = lk::pk(8, fi, k)
+      let w1 = lk::pack(pre, post)
+      lk::oproof(w0, w1)
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# image(): write the linked image into region 1; returns its length
+fn lk::image() -> i64 {
+  var i = 0
+  var n = 0
+  var h = 0
+  var src = 0
+  var cnt = 0
+  let nd = lk::gget(G_ND)
+  let np = lk::gget(G_NP)
+  let nlp = lk::gget(G_NLP)
+  let nreg = lk::gget(G_NREG)
+  let nch = lk::gget(G_NCHAN)
+  let ntp = lk::gget(G_NTP)
+  let nn = lk::gget(G_NN)
+  let cl = lk::gget(G_CL)
+  let isw = 255 < np
+  # windowed layout: node proof indexes come from the per-function windows
+  if isw {
+    let npatch = lk::gget(G_NPATCH)
+    loop {
+      break if !(i < npatch)
+      let pi0 = i * 2
+      let pi = PATCH + pi0
+      let node = r_lp[pi]
+      let pi1 = pi + 1
+      let li = r_lp[pi1]
+      let n16 = node * 16
+      let np3 = n16 + 3
+      lk::nset8(np3, li)
+      i = i + 1
+    }
+    let wover = MAX_ITEMS < nlp
+    if wover {
+      lk::reslimit("K_S216.off", "K_S216.len")
+    }
+  }
+  lk::gset(G_OUTL, 64)
+  lk::oensure(64)
+  i = 0
+  loop {
+    break if !(i < 64)
+    lk::o8(i, 0)
+    i = i + 1
+  }
+  # node proofs
+  i = 0
+  src = 7
+  cnt = np
+  if isw {
+    src = 10
+    cnt = nlp
+  }
+  loop {
+    break if !(i < cnt)
+    let q = i * 2
+    let q1 = q + 1
+    let isg = src == 7
+    if isg {
+      let a0 = r_np[q]
+      let a1 = r_np[q1]
+      lk::oproof(a0, a1)
+    } else {
+      let b0 = r_lp[q]
+      let b1 = r_lp[q1]
+      lk::oproof(b0, b1)
+    }
+    i = i + 1
+  }
+  # RegionDecl, ChanDecl
+  i = 0
+  loop {
+    break if !(i < nreg)
+    let gi = GR + i
+    let ro = r_tab[gi]
+    lk::copyproof(ro, i)
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < nch)
+    let ci = GC + i
+    let co = r_tab[ci]
+    lk::copyproof(co, i)
+    i = i + 1
+  }
+  # FuncSig, FuncRegionEffect per final function
+  i = 0
+  loop {
+    break if !(i < nd)
+    let oi = ORD + i
+    let d = r_d[oi]
+    let g = lk::dget(d, D_G)
+    let sig = lk::fget(g, F_SIG)
+    lk::copyproof(sig, i)
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < nd)
+    let oi2 = ORD + i
+    let d2 = r_d[oi2]
+    lk::effects(i, d2)
+    i = i + 1
+  }
+  # const tables
+  i = 0
+  loop {
+    break if !(i < ntp)
+    let t0 = i * 2
+    let ti = TP + t0
+    let tw0 = r_tab[ti]
+    let ti1 = ti + 1
+    let tw1 = r_tab[ti1]
+    lk::oproof(tw0, tw1)
+    i = i + 1
+  }
+  # FuncProofBase windows
+  n = 0
+  if isw {
+    i = 0
+    loop {
+      break if !(i < nd)
+      let oi3 = ORD + i
+      let d3 = r_d[oi3]
+      let lpn = lk::dget(d3, D_LPN)
+      let hasw = 0 < lpn
+      if hasw {
+        let lps = lk::dget(d3, D_LPS)
+        let f0 = lk::pk(14, i, lps)
+        let f1 = lk::pack(lpn, 0)
+        lk::oproof(f0, f1)
+        n = n + 1
+      }
+      i = i + 1
+    }
+  }
+  let pend = lk::gget(G_OUTL)
+  let pbytes = pend - 64
+  let nprf = pbytes / 16
+  let pover = MAX_ITEMS < nprf
+  if pover {
+    lk::reslimit("K_S216.off", "K_S216.len")
+  }
+  # nodes, const_data
+  let nb = nn * 16
+  let nend = pend + nb
+  let cend = nend + cl
+  let ffl = lk::gget(G_FFLEN)
+  let xl = lk::gget(G_XLEN)
+  let fxl = ffl + xl
+  let xstart = cend + ffl
+  let total = xstart + xl
+  lk::oensure(total)
+  i = 0
+  loop {
+    break if !(i < nb)
+    let xb = i64(r_nd[i])
+    let xo = pend + i
+    lk::o8(xo, xb)
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < cl)
+    let yb = i64(r_cd[i])
+    let yo = nend + i
+    lk::o8(yo, yb)
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < fxl)
+    let fqb = i64(r_fm[i])
+    let fqo = cend + i
+    lk::o8(fqo, fqb)
+    i = i + 1
+  }
+  # header
+  lk::o8(0, 82)
+  lk::o8(1, 85)
+  lk::o8(2, 76)
+  lk::o8(4, 1)
+  let hasfpb = 0 < n
+  let ffv2 = lk::gget(G_FFV2)
+  let isv2 = ffv2 == 1
+  let hasx = 0 < xl
+  let minor0 = hasfpb || isv2
+  let minor1 = minor0 || hasx
+  if minor1 {
+    lk::o8(5, 1)
+  }
+  let cap = lk::gget(G_CAP)
+  lk::o64(16, cap)
+  lk::o32(28, nprf)
+  lk::o32(32, nn)
+  let en = lk::gget(G_ENTRYN)
+  lk::o32(36, en)
+  lk::o32(40, cl)
+  lk::o32(48, ffl)
+  lk::o32(52, xl)
+  h = lk::fnvr(FNV_BASIS, 64, nend)
+  let hasc = 0 < cl
+  if hasc {
+    h = lk::fnvb(h, 0xD5)
+    i = 0
+    loop {
+      break if !(i < 8)
+      let l8 = i * 8
+      let lb = cl >> l8
+      h = lk::fnvb(h, lb)
+      i = i + 1
+    }
+    h = lk::fnvr(h, nend, cend)
+  }
+  let hasf = 0 < ffl
+  if hasf {
+    h = lk::fnvb(h, 0xD7)
+    i = 0
+    loop {
+      break if !(i < 8)
+      let h87 = i * 8
+      let hb7 = ffl >> h87
+      h = lk::fnvb(h, hb7)
+      i = i + 1
+    }
+    h = lk::fnvr(h, cend, xstart)
+  }
+  if hasx {
+    h = lk::fnvb(h, 0xD8)
+    i = 0
+    loop {
+      break if !(i < 8)
+      let x87 = i * 8
+      let xb7 = xl >> x87
+      h = lk::fnvb(h, xb7)
+      i = i + 1
+    }
+    h = lk::fnvr(h, xstart, total)
+  }
+  lk::o64(8, h)
+  return total
+}
+
+# ---------------------------------------------------------------- main
+
+entry fn lk::main() -> i64 {
+  var m = 0
+  var base = 0
+  var n = 0
+  let argc = sys_argc()
+  let few = argc < 4
+  if few {
+    lk::notport("K_S217.off", "K_S217.len")
+  }
+  let nm = argc - 3
+  let many = MAXM < nm
+  if many {
+    lk::notport("K_S218.off", "K_S218.len")
+  }
+  lk::gset(G_NM, nm)
+  let l0 = lk::arg(0)
+  let sh = lk::argdec(l0)
+  lk::gset(G_SHARED, sh)
+  let l1 = lk::arg(1)
+  let cd = lk::isdash(l1)
+  let cdy = cd == 1
+  if cdy {
+    lk::gset(G_CAPGIVEN, 0)
+  } else {
+    let cv = lk::argdec(l1)
+    lk::gset(G_CAPGIVEN, 1)
+    lk::gset(G_CAP, cv)
+  }
+  let have = len(r_in)
+  loop {
+    break if !(m < nm)
+    let ai = m + 3
+    let ln = lk::arg(ai)
+    n = lk::argdec(ln)
+    lk::mset(m, MB_BASE, base)
+    lk::mset(m, MB_LEN, n)
+    base = base + n
+    m = m + 1
+  }
+  let short = have < base
+  if short {
+    lk::notport("K_S219.off", "K_S219.len")
+  }
+  # the `--entry` name stays in region 12
+  let l2 = lk::arg(2)
+  let ed = lk::isdash(l2)
+  let edy = ed == 1
+  if edy {
+    lk::gset(G_ENTRYL, -1)
+  } else {
+    lk::gset(G_ENTRYL, l2)
+  }
+  m = 0
+  loop {
+    break if !(m < nm)
+    lk::parse(m)
+    m = m + 1
+  }
+  lk::registry()
+  lk::entry()
+  lk::slots(1)
+  lk::slots(2)
+  lk::ffi()
+  lk::defs()
+  lk::order()
+  # stage 7 numbers the linked tables from 0 (the counters held the per-module bases until now)
+  lk::gset(G_NSEG, 0)
+  lk::gset(G_NBR, 0)
+  lk::gset(G_NCT, 0)
+  m = 0
+  loop {
+    break if !(m < nm)
+    lk::consts(m)
+    m = m + 1
+  }
+  let nd = lk::gget(G_ND)
+  m = 0
+  loop {
+    break if !(m < nd)
+    lk::body(m)
+    m = m + 1
+  }
+  lk::cexp()
+  let outlen = lk::image()
+  lk::owrite(outlen)
+  # stats line: FUNCS REGIONS CONSTBYTES CAP
+  lk::gset(G_TXTL, 0)
+  lk::dec(nd)
+  lk::putc(32)
+  let nr = lk::gget(G_NREG)
+  lk::dec(nr)
+  lk::putc(32)
+  let cl = lk::gget(G_CL)
+  lk::dec(cl)
+  lk::putc(32)
+  let cap = lk::gget(G_CAP)
+  lk::hexv(cap)
+  lk::putc(10)
+  lk::flushfd(2)
+  sys_exit(0)
+  return 0
+}
