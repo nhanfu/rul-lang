@@ -1,11 +1,11 @@
-# WebAssembly backend (`wasm.rul`)
+# WebAssembly backend (`wasm.rux`)
 
 Status: new track, not part of the first self-hosting plan (`selfhost/PLAN.md` put wasm out of scope).
 Added on request. W1 (scalar core) and W2 (fixed-size regions, SysWrite, SysExit) are done.
 
 ## What it does
 
-`wasm.rul` reads one verified `.rl` image on stdin and writes a WebAssembly 1.0 binary module on
+`wasm.rux` reads one verified `.rl` image on stdin and writes a WebAssembly 1.0 binary module on
 stdout. It follows the same structure as `selfhost/x64.rul`: it reads the image, checks the opcodes,
 and stops with `ERR unsupported opcode <op> at node <index>` on stderr with exit code 2 for anything it
 does not cover (`<op>` is 2 hex digits, `<index>` 8 hex digits, as in `x64.rul`).
@@ -106,7 +106,7 @@ values. Also not done: sockets, channels, tasks, FFI, f64 and SIMD opcodes, c_ex
 selfhost/wasm/check_wasm.sh                 # RUL=... NODE=... to override the tools
 ```
 
-The script builds `wasm.rul` with `rul build`, then for each `tests/*.rul` builds the `.rl` image and runs
+The script builds `wasm.rux` with `rulc` (rux, asm, vfy, x64), then for each `tests/*.rul` builds the `.rl` image and runs
 the backend. `w1_*` programs (no I/O, `cap NONE` or `DIVERGE`) must return the same i64 as
 `rul run` prints as `Output_i64`. The node harness `run.js` runs the module with
 `WebAssembly.Module`; with `--result` it prints `Output_i64=<n>`.
@@ -128,7 +128,7 @@ cover the trap exit codes (72, 70).
 
 A `cap STDIO` program that returns normally makes the native AOT binary append the i64 result as 8
 little-endian bytes to stdout (see the `io` golden outputs). A program that ends with `SysExit` writes
-no such bytes. The W2 tests therefore all end with `SysExit`. `wasm.rul` ends with `SysExit 0`, so the
+no such bytes. The W2 tests therefore all end with `SysExit`. `wasm.rux` ends with `sys_exit(0)`, so the
 module it writes is exact. The backend does not emit the 8 result bytes on a normal return; that is a
 remaining item. Writing to a growable region with SysWrite is not used by the tests.
 

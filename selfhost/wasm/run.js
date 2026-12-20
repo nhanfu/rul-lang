@@ -1,4 +1,4 @@
-// selfhost/wasm/run.js: runs a module from selfhost/wasm.rul with minimal WASI preview1 imports.
+// selfhost/wasm/run.js: runs a module from selfhost/wasm/wasm.rux with minimal WASI preview1 imports.
 // Usage: node run.js prog.wasm [--result] [-- arg...]
 // --result prints `Output_i64=<n>` for the i64 result of `main`. The arguments after `--` are the
 // program arguments (argv[0] is the program name). Fd 3 is the preopened current directory.

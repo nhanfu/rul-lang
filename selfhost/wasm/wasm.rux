@@ -1,0 +1,3069 @@
+# selfhost/wasm/wasm.rux: the WebAssembly backend of the Rul toolchain, written in Rux. It reads one
+# verified .rl image on stdin and writes a WebAssembly 1.0 module on stdout.
+#
+# Port of selfhost/wasm/wasm.rul (removed; the same program, written by hand). It keeps the structure
+# of the Rul file: the image is read with the node accessors (b8, b16, b32 over region 0), the function,
+# region, segment and br_table tables are filled by `scan`, the module sections are written by
+# `sections`, and each node of the image is translated by `translate` (one case per opcode), with
+# the bytes of each instruction emitted through `emit` into region 1. An opcode the backend does not
+# cover stops it with `ERR unsupported opcode <op> at node <index>` on stderr and exit code 2 (`<op>`
+# is 2 hex digits, `<index>` 8 hex digits). Rul nodes map to Rux as: Block, Loop, If, Else, Br and
+# BrIf to `loop`, `if`/`else`, `break if`; Func to a function body; ConstDataLoad to `d0[i]`; the
+# SysWrite, SysExit and syscall nodes to `sys_write`, `sys_exit` and the wg::sys_* translators.
+# The Rul function names (wg::NAME), the globals (G_*) and the memory layout are the same as before;
+# the message table is the data group d0. See selfhost/wasm/README.md for the mapping of the opcodes.
+#
+# Regions: r_in = 0 (the image, stdin), r_out = 1 (the module bytes), r_g = 2 (globals, G_*),
+# r_fn = 3 (function signatures: word 2f is the arity, 2f+1 the result kind), r_ctl = 4 (control stack),
+# r_msg = 5 (the error message), r_rt = 6 (region table: 6 words per region), r_seg = 7 (data segments,
+# 3 words each), r_bt = 8 (br_table tables, 3 words each).
+
+cap STDIO|DIVERGE
+
+region r_in: u8 slot 0 min 0 max 268435456 input
+region r_out: u8 slot 1 min 8388608 max 8388608
+region r_g: i64 slot 2 min 64 max 64
+region r_fn: i64 slot 3 min 0 max 2097152
+region r_ctl: i64 slot 4 min 0 max 1048576
+region r_msg: u8 slot 5 min 0 max 256
+region r_rt: i64 slot 6 min 384 max 384
+region r_seg: i64 slot 7 min 48 max 48
+region r_bt: i64 slot 8 min 48 max 48
+
+const G_CTL = 0
+const G_START = 1
+const G_ARITY = 2
+const G_RET = 3
+const G_SIZEPOS = 4
+const G_CNTPOS = 5
+const G_NN = 6
+const G_NBASE = 7
+const G_PBASE = 8
+const G_NP = 9
+const G_NFUNC = 10
+const G_ERRLEN = 11
+const G_PA2 = 12
+const G_PA3 = 13
+const G_NFUNCS = 14
+const G_OUT = 15
+const G_CSIZE = 16
+const G_MODLEN = 17
+const G_MEMEND = 18
+const G_INSLOT = 19
+const G_OUTSLOT = 20
+const G_CDBASE = 21
+const G_NSEG = 22
+const G_TBLLO = 23
+const G_TBLCNT = 24
+
+data d0 {
+  K_ERR_OP = "ERR unsupported opcode "
+  K_ERR_SIG = "ERR unsupported signature of function "
+  K_AT = " at node "
+  K_HEX = "0123456789abcdef"
+  K_ERR_REG = "ERR unsupported region "
+  K_WASI = "wasi_snapshot_preview1"
+  K_FDW = "fd_write"
+  K_PEXIT = "proc_exit"
+  K_MEMORY = "memory"
+  K_MAIN = "main"
+  K_FDR = "fd_read"
+  K_ASG = "args_sizes_get"
+  K_AG = "args_get"
+  K_CTG = "clock_time_get"
+  K_PO = "path_open"
+  K_FC = "fd_close"
+  K_ERRTAB = "\x00\x07\x0d\x62\x63\x61\x0b\x72\x09\x4a\x10\x7d\x0a\x67\x6f\x68\x23\x59\x21\x7a\x11\x0e\x1b\x71\x2b\x54\x73\x04\x16\x05\x6a\x15\x28\x18\x1f\x5a\x48\x24\x64\x66\x65\x17\x69\x13\x02\x08\x25\x43\x0c\x2a\x5c\x1c\x26\x6b\x14\x27\x83\x58\x5f\x19\x06\x4b\x82\x01\x20\x47\x5d\x5b\x22\x1e\x1d\x03\x74\x6e\x1a\x12\x01\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05\x05"
+}
+
+# ---------------------------------------------------------------- input image (region 0)
+
+# b8(off): the byte at image offset off
+fn wg::b8(off: i64) -> i64 {
+  let b = r_in[off]
+  return i64(b)
+}
+
+# b16(off): the little-endian 16-bit word at off
+fn wg::b16(off: i64) -> i64 {
+  let lo = wg::b8(off)
+  let hi = wg::b8(off + 1)
+  return lo | (hi << 8)
+}
+
+# b32(off): the little-endian 32-bit word at off
+fn wg::b32(off: i64) -> i64 {
+  let lo = wg::b16(off)
+  let hi = wg::b16(off + 2)
+  return lo | (hi << 16)
+}
+
+# nbase(i): image offset of node i (16 bytes per node, after the node table base)
+fn wg::nbase(i: i64) -> i64 {
+  let nb = r_g[G_NBASE]
+  let r = i * 16
+  return nb + r
+}
+
+# ---------------------------------------------------------------- output bytes (region 1)
+
+# emit(c): append one byte to the module
+fn wg::emit(c: i64) -> i64 {
+  let n = r_g[G_MODLEN]
+  r_out[n] = u8(c)
+  r_g[G_MODLEN] = n + 1
+  return 0
+}
+
+# st(p, c): overwrite the byte at p
+fn wg::st(p: i64, c: i64) -> i64 {
+  r_out[p] = u8(c)
+  return 0
+}
+
+# uleb(x): unsigned LEB128 of x
+fn wg::uleb(x: i64) -> i64 {
+  var v = x
+  loop {
+    let low = v & 127
+    v = v >> 7
+    let stop = !(v > 0)
+    if stop { wg::emit(low) }
+    break if stop
+    wg::emit(low | 128)
+  }
+  return 0
+}
+
+# sleb(x): signed LEB128 of x
+fn wg::sleb(x: i64) -> i64 {
+  var v = x
+  loop {
+    let low = v & 127
+    v = v >>s 7
+    let sgn = low & 64
+    let z = v == 0
+    let m1 = v == -1
+    let pos = sgn == 0
+    let neg = !pos
+    let stop = (z && pos) || (m1 && neg)
+    if stop { wg::emit(low) }
+    break if stop
+    wg::emit(low | 128)
+  }
+  return 0
+}
+
+# patch(p, v): write v as a 5-byte padded LEB128 at p (the size and count placeholders)
+fn wg::patch(p: i64, v: i64) -> i64 {
+  let b0 = v & 127
+  let c0 = b0 | 128
+  wg::st(p, c0)
+  let v1 = v >> 7
+  let b1 = v1 & 127
+  let c1 = b1 | 128
+  wg::st(p + 1, c1)
+  let v2 = v >> 14
+  let b2 = v2 & 127
+  let c2 = b2 | 128
+  wg::st(p + 2, c2)
+  let v3 = v >> 21
+  let b3 = v3 & 127
+  let c3 = b3 | 128
+  wg::st(p + 3, c3)
+  let v4 = v >> 28
+  let b4 = v4 & 127
+  wg::st(p + 4, b4)
+  return 0
+}
+
+# lebslot(): reserve the 5 bytes of a padded LEB128; returns their position
+fn wg::lebslot() -> i64 {
+  let p = r_g[G_MODLEN]
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(0)
+  return p
+}
+
+# lget(i), lset(i): local.get and local.set of the wasm local 64 + i
+fn wg::lget(i: i64) -> i64 {
+  wg::emit(32)
+  let ix = i + 64
+  wg::uleb(ix)
+  return 0
+}
+
+fn wg::lset(i: i64) -> i64 {
+  wg::emit(33)
+  let ix = i + 64
+  wg::uleb(ix)
+  return 0
+}
+
+# bin(op, a, b, d): d = a op b on i64 locals
+fn wg::bin(op: i64, a: i64, b: i64, d: i64) -> i64 {
+  wg::lget(a)
+  wg::lget(b)
+  wg::emit(op)
+  wg::lset(d)
+  return 0
+}
+
+# cmp(op, a, b, d): d = (a op b) as an i64 0 or 1
+fn wg::cmp(op: i64, a: i64, b: i64, d: i64) -> i64 {
+  wg::lget(a)
+  wg::lget(b)
+  wg::emit(op)
+  wg::emit(173)
+  wg::lset(d)
+  return 0
+}
+
+# ldbool(a): the i64 local a as an i32 condition
+fn wg::ldbool(a: i64) -> i64 {
+  wg::lget(a)
+  wg::emit(66)
+  wg::emit(0)
+  wg::emit(82)
+  return 0
+}
+
+# ---------------------------------------------------------------- control stack (region 4)
+
+# ctl_push(rel, kind): push a label (rel * 4 + kind)
+fn wg::ctl_push(rel: i64, kind: i64) -> i64 {
+  let d = r_g[G_CTL]
+  let need = d + 1
+  let len0 = len(r_ctl)
+  let short = len0 < need
+  if short {
+    let g = need - len0
+    grow(r_ctl, g)
+  }
+  let e4 = rel * 4
+  let ent = e4 + kind
+  r_ctl[d] = ent
+  r_g[G_CTL] = need
+  return 0
+}
+
+# ctl_pop(): pop a label; returns its relative node
+fn wg::ctl_pop() -> i64 {
+  let d = r_g[G_CTL]
+  let d1 = d - 1
+  r_g[G_CTL] = d1
+  let h = r_ctl[d1]
+  return h >> 2
+}
+
+# ctl_top(): the relative node of the innermost label
+fn wg::ctl_top() -> i64 {
+  let d = r_g[G_CTL]
+  let d1 = d - 1
+  let h = r_ctl[d1]
+  return h >> 2
+}
+
+# ctl_at(k): the label entry k levels out (0 is the innermost)
+fn wg::ctl_at(k: i64) -> i64 {
+  let d = r_g[G_CTL]
+  let d1 = d - 1
+  let ix = d1 - k
+  let v = r_ctl[ix]
+  return v
+}
+
+# loopbnd(p): the bound of the loop whose proof index is p (its bound_hi)
+fn wg::loopbnd(p: i64) -> i64 {
+  let k0 = p - 1
+  let pr = k0 * 16
+  let pbase = r_g[G_PBASE]
+  let pb = pbase + pr
+  let pb8 = pb + 8
+  let hi = wg::b32(pb8)
+  return hi
+}
+
+# exit_if(code): if the wasm local tested is nonzero, proc_exit(code) (the trap of the reference)
+fn wg::exit_if(code: i64) -> i64 {
+  wg::emit(4)
+  wg::emit(64)
+  wg::emit(65)
+  wg::sleb(code)
+  wg::emit(16)
+  wg::uleb(1)
+  wg::emit(11)
+  return 0
+}
+
+# fuel_check(a): spend one unit of the loop fuel in local a; trap 70 when none is left
+fn wg::fuel_check(a: i64) -> i64 {
+  wg::lget(a)
+  wg::emit(80)
+  wg::exit_if(70)
+  wg::lget(a)
+  wg::emit(66)
+  wg::sleb(1)
+  wg::emit(125)
+  wg::lset(a)
+  return 0
+}
+
+# divcheck(a, b): trap 72 on a zero divisor or i64::MIN / -1 (and % -1)
+fn wg::divcheck(a: i64, b: i64) -> i64 {
+  let minv = -9223372036854775807 - 1
+  wg::lget(b)
+  wg::emit(80)
+  wg::exit_if(72)
+  wg::lget(a)
+  wg::emit(66)
+  wg::sleb(minv)
+  wg::emit(81)
+  wg::lget(b)
+  wg::emit(66)
+  wg::sleb(-1)
+  wg::emit(81)
+  wg::emit(113)
+  wg::exit_if(72)
+  return 0
+}
+
+# mask8(a): keep the low 8 bits of local a
+fn wg::mask8(a: i64) -> i64 {
+  wg::lget(a)
+  wg::emit(66)
+  wg::sleb(255)
+  wg::emit(131)
+  wg::lset(a)
+  return 0
+}
+
+# shift8(op, a, b, d): d = a op (b & 7) on u8 values
+fn wg::shift8(op: i64, a: i64, b: i64, d: i64) -> i64 {
+  wg::lget(a)
+  wg::lget(b)
+  wg::emit(66)
+  wg::sleb(7)
+  wg::emit(131)
+  wg::emit(op)
+  wg::lset(d)
+  return 0
+}
+
+# ctl_fuel(a, v): set the fuel of the loop local a to v
+fn wg::ctl_fuel(a: i64, v: i64) -> i64 {
+  wg::emit(66)
+  wg::sleb(v)
+  wg::lset(a)
+  return 0
+}
+
+# begin_func(): the header of a function body (size and local count placeholders)
+fn wg::begin_func() -> i64 {
+  let sp = wg::lebslot()
+  r_g[G_SIZEPOS] = sp
+  wg::emit(1)
+  let cp = wg::lebslot()
+  r_g[G_CNTPOS] = cp
+  wg::emit(126)
+  return 0
+}
+
+# endbody(rel): close a function body; patches its local count and size
+fn wg::endbody(rel: i64) -> i64 {
+  wg::emit(11)
+  let endp = r_g[G_MODLEN]
+  let ar = r_g[G_ARITY]
+  let cr = 64 - ar
+  let cnt = cr + rel
+  let cnt1 = cnt + 1
+  let cp = r_g[G_CNTPOS]
+  wg::patch(cp, cnt1)
+  let sp = r_g[G_SIZEPOS]
+  let sp5 = sp + 5
+  let sz = endp - sp5
+  wg::patch(sp, sz)
+  return 0
+}
+
+# ---------------------------------------------------------------- messages (region 5)
+
+# mputc(c): append one byte to the error message (at most 250 bytes)
+fn wg::mputc(c: i64) -> i64 {
+  var p = 1
+  p = r_g[G_ERRLEN]
+  let room = p < 250
+  if room {
+    grow(r_msg, 1)
+    let b = u8(c)
+    r_msg[p] = b
+    let p1 = p + 1
+    r_g[G_ERRLEN] = p1
+  }
+  return 0
+}
+
+# mstr(off, n): append n bytes of the message table at off
+fn wg::mstr(off: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if i == n
+    let c = d0[off + i]
+    wg::mputc(i64(c))
+    i = i + 1
+  }
+  return 0
+}
+
+# mhex(v, n): append the n low hex digits of v
+fn wg::mhex(v: i64, n: i64) -> i64 {
+  var i = n - 1
+  loop {
+    let neg = i < 0
+    break if neg
+    let s = i << 2
+    let d = v >> s
+    let d4 = d & 15
+    let ix = d4 + K_HEX.off
+    let c = d0[ix]
+    wg::mputc(i64(c))
+    i = i - 1
+  }
+  return 0
+}
+
+# die(): write the error message to stderr and exit 2
+fn wg::die() -> i64 {
+  wg::mputc(10)
+  let n = r_g[G_ERRLEN]
+  sys_write(2, r_msg, 0, n)
+  sys_exit(2)
+  return 0
+}
+
+# unsupported(op, pos): the error of an opcode the backend does not cover
+fn wg::unsupported(op: i64, pos: i64) -> i64 {
+  wg::mstr("K_ERR_OP.off", "K_ERR_OP.len")
+  wg::mhex(op, 2)
+  wg::mstr("K_AT.off", "K_AT.len")
+  wg::mhex(pos, 8)
+  wg::die()
+  return 0
+}
+
+# bad_sig(fid): the error of a function whose signature the backend does not cover
+fn wg::bad_sig(fid: i64) -> i64 {
+  wg::mstr("K_ERR_SIG.off", "K_ERR_SIG.len")
+  wg::mhex(fid, 8)
+  wg::die()
+  return 0
+}
+
+# ---------------------------------------------------------------- the function table (region 3)
+
+# scan(): the functions and regions and segments and br tables of the image; fills the tables
+fn wg::scan() -> i64 {
+  var i = 0
+  var k = 1
+  var mx = 2
+  var np = 3
+  np = r_g[G_NP]
+  mx = 0
+  let two = np * 2
+  let need = two + 2
+  grow(r_fn, need)
+  i = 0
+  loop {
+    let more = i < np
+    let stop = !more
+    break if stop
+    let pr = i * 16
+    let pbase = r_g[G_PBASE]
+    let pb = pbase + pr
+    let rule = wg::b16(pb)
+    let isf = rule == 5
+    if isf {
+      let pf2 = pb + 2
+      let fid = wg::b16(pf2)
+      let pf4 = pb + 4
+      let lo = wg::b32(pf4)
+      let pf8 = pb + 8
+      let hi = wg::b32(pf8)
+      let pf12 = pb + 12
+      let ret = wg::b32(pf12)
+      let big = lo > 4
+      if big { wg::bad_sig(fid) }
+      k = 0
+      loop {
+        let kd = k == lo
+        break if kd
+        let sh = k * 4
+        let nb = hi >> sh
+        let nib = nb & 15
+        let isi64 = nib == 2
+        let notok = !isi64
+        if notok { wg::bad_sig(fid) }
+        k = k + 1
+      }
+      let ret0 = ret == 0
+      let ret2 = ret == 2
+      let retok = ret0 || ret2
+      let retbad = !retok
+      if retbad { wg::bad_sig(fid) }
+      let f2 = fid * 2
+      r_fn[f2] = lo
+      let f21 = f2 + 1
+      let isres = ret == 2
+      let resv = i64(isres)
+      r_fn[f21] = resv
+      let fid1 = fid + 1
+      let bigger = fid1 > mx
+      if bigger { mx = fid + 1 }
+    }
+    let isr = rule == 6
+    if isr {
+      let pb2 = pb + 2
+      let rs = wg::b16(pb2)
+      let pb4 = pb + 4
+      let rl = wg::b32(pb4)
+      let pb8 = pb + 8
+      let rh = wg::b32(pb8)
+      let pb12 = pb + 12
+      let rw = wg::b32(pb12)
+      let rrole = rw >> 8
+      let rplain = rrole == 0
+      let risin = rrole == 1
+      let risout = rrole == 2
+      let rolok0 = rplain || risin
+      let rolok = rolok0 || risout
+      let rlehi = rl > rh
+      let rlebad = !rlehi
+      let relem = rw & 255
+      let e2 = relem == 2
+      let e5 = relem == 5
+      let eok = e2 || e5
+      let ok1 = rolok && rlebad
+      let rok = ok1 && eok
+      let rbad = !rok
+      if rbad { wg::bad_region(rs) }
+      let rs1 = rs + 1
+      if risin { r_g[G_INSLOT] = rs1 }
+      if risout { r_g[G_OUTSLOT] = rs1 }
+      let rfix = rl == rh
+      let rgro = !rfix
+      let gi = i64(rgro)
+      let fi = i64(rfix)
+      let rbase0 = r_g[G_MEMEND]
+      let cell = gi * rbase0
+      let g8 = gi * 8
+      let rbase = rbase0 + g8
+      let lenconst = fi * rl
+      let u8i = i64(e5)
+      let m7 = u8i * 7
+      let resz = 8 - m7
+      let tix = rs * 6
+      r_rt[tix] = rbase
+      let tix1 = tix + 1
+      r_rt[tix1] = lenconst
+      let tix2 = tix + 2
+      r_rt[tix2] = resz
+      let tix3 = tix + 3
+      r_rt[tix3] = rl
+      let tix4 = tix + 4
+      r_rt[tix4] = rh
+      let tix5 = tix + 5
+      r_rt[tix5] = cell
+      let rbytes = rh * resz
+      let rend0 = rbase + rbytes
+      let rend1 = rend0 + 7
+      let rendal = rend1 & -8
+      r_g[G_MEMEND] = rendal
+    }
+    let isseg = rule == 9
+    if isseg {
+      let psid = pb + 2
+      let sid = wg::b16(psid)
+      let psl = pb + 4
+      let slo = wg::b32(psl)
+      let psn = pb + 8
+      let slen = wg::b32(psn)
+      let sbase = r_g[G_MEMEND]
+      let slen7 = slen + 7
+      let salen = slen7 & -8
+      let snew = sbase + salen
+      r_g[G_MEMEND] = snew
+      let st3 = sid * 3
+      r_seg[st3] = sbase
+      let st31 = st3 + 1
+      r_seg[st31] = slen
+      let st32 = st3 + 2
+      r_seg[st32] = slo
+      let nseg0 = r_g[G_NSEG]
+      let nseg1 = nseg0 + 1
+      r_g[G_NSEG] = nseg1
+    }
+    let iscall = rule == 12
+    if iscall {
+      let pct = pb + 2
+      let ctid = wg::b16(pct)
+      let isct0 = ctid == 0
+      if isct0 {
+        let pct4 = pb + 4
+        let ctlo = wg::b32(pct4)
+        r_g[G_TBLLO] = ctlo
+        let pct8 = pb + 8
+        let ctcnt = wg::b32(pct8)
+        r_g[G_TBLCNT] = ctcnt
+      }
+    }
+    let isbt = rule == 11
+    if isbt {
+      let pbid = pb + 12
+      let bid = wg::b32(pbid)
+      let pdef = pb + 2
+      let bdef = wg::b16(pdef)
+      let pl4 = pb + 4
+      let blo = wg::b32(pl4)
+      let pc8 = pb + 8
+      let bcnt = wg::b32(pc8)
+      let bt3 = bid * 3
+      r_bt[bt3] = blo
+      let bt31 = bt3 + 1
+      r_bt[bt31] = bcnt
+      let bt32 = bt3 + 2
+      r_bt[bt32] = bdef
+    }
+    i = i + 1
+  }
+  r_g[G_NFUNCS] = mx
+  return 0
+}
+
+# ---------------------------------------------------------------- sections
+
+# name(off, n): a name of n bytes from the message table (the wasm name encoding)
+fn wg::name(off: i64, n: i64) -> i64 {
+  wg::uleb(n)
+  wg::dstr(off, n)
+  return 0
+}
+
+# dstr(off, n): n bytes of the message table at off, to the module
+fn wg::dstr(off: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    let more = i < n
+    let stop = !more
+    break if stop
+    let ix = off + i
+    let c = d0[ix]
+    wg::emit(i64(c))
+    i = i + 1
+  }
+  return 0
+}
+
+# sections(): the type, import, function, table, memory, export and element sections
+fn wg::sections() -> i64 {
+  var i = 0
+  var n = 1
+  var sp = 2
+  var st = 3
+  var k = 4
+  var ar = 5
+  var rt = 6
+  n = r_g[G_NFUNCS]
+  wg::emit(0)
+  wg::emit(97)
+  wg::emit(115)
+  wg::emit(109)
+  wg::emit(1)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(1)
+  sp = wg::lebslot()
+  st = r_g[G_MODLEN]
+  let tcount = n + 6
+  wg::uleb(tcount)
+  wg::emit(96)
+  wg::uleb(4)
+  wg::emit(127)
+  wg::emit(127)
+  wg::emit(127)
+  wg::emit(127)
+  wg::uleb(1)
+  wg::emit(127)
+  wg::emit(96)
+  wg::uleb(1)
+  wg::emit(127)
+  wg::uleb(0)
+  wg::emit(96)
+  wg::uleb(2)
+  wg::emit(127)
+  wg::emit(127)
+  wg::uleb(1)
+  wg::emit(127)
+  wg::emit(96)
+  wg::uleb(3)
+  wg::emit(127)
+  wg::emit(126)
+  wg::emit(127)
+  wg::uleb(1)
+  wg::emit(127)
+  wg::emit(96)
+  wg::uleb(9)
+  wg::emit(127)
+  wg::emit(127)
+  wg::emit(127)
+  wg::emit(127)
+  wg::emit(127)
+  wg::emit(126)
+  wg::emit(126)
+  wg::emit(127)
+  wg::emit(127)
+  wg::uleb(1)
+  wg::emit(127)
+  wg::emit(96)
+  wg::uleb(1)
+  wg::emit(127)
+  wg::uleb(1)
+  wg::emit(127)
+  i = 0
+  loop {
+    let more = i < n
+    let stop = !more
+    break if stop
+    wg::emit(96)
+    let f2 = i * 2
+    ar = r_fn[f2]
+    wg::uleb(ar)
+    k = 0
+    loop {
+      let kd = k == ar
+      break if kd
+      wg::emit(126)
+      k = k + 1
+    }
+    let f21 = f2 + 1
+    rt = r_fn[f21]
+    let isres = rt == 1
+    if isres {
+      wg::uleb(1)
+      wg::emit(126)
+    } else {
+      wg::uleb(0)
+    }
+    i = i + 1
+  }
+  let tend = r_g[G_MODLEN]
+  let tsz = tend - st
+  wg::patch(sp, tsz)
+  wg::emit(2)
+  sp = wg::lebslot()
+  st = r_g[G_MODLEN]
+  wg::uleb(8)
+  wg::name("K_WASI.off", "K_WASI.len")
+  wg::name("K_FDW.off", "K_FDW.len")
+  wg::emit(0)
+  wg::uleb(0)
+  wg::name("K_WASI.off", "K_WASI.len")
+  wg::name("K_PEXIT.off", "K_PEXIT.len")
+  wg::emit(0)
+  wg::uleb(1)
+  wg::name("K_WASI.off", "K_WASI.len")
+  wg::name("K_FDR.off", "K_FDR.len")
+  wg::emit(0)
+  wg::uleb(0)
+  wg::name("K_WASI.off", "K_WASI.len")
+  wg::name("K_ASG.off", "K_ASG.len")
+  wg::emit(0)
+  wg::uleb(2)
+  wg::name("K_WASI.off", "K_WASI.len")
+  wg::name("K_AG.off", "K_AG.len")
+  wg::emit(0)
+  wg::uleb(2)
+  wg::name("K_WASI.off", "K_WASI.len")
+  wg::name("K_CTG.off", "K_CTG.len")
+  wg::emit(0)
+  wg::uleb(3)
+  wg::name("K_WASI.off", "K_WASI.len")
+  wg::name("K_PO.off", "K_PO.len")
+  wg::emit(0)
+  wg::uleb(4)
+  wg::name("K_WASI.off", "K_WASI.len")
+  wg::name("K_FC.off", "K_FC.len")
+  wg::emit(0)
+  wg::uleb(5)
+  let iend = r_g[G_MODLEN]
+  let isz = iend - st
+  wg::patch(sp, isz)
+  wg::emit(3)
+  sp = wg::lebslot()
+  st = r_g[G_MODLEN]
+  wg::uleb(n)
+  i = 0
+  loop {
+    let more2 = i < n
+    let stop2 = !more2
+    break if stop2
+    let ti = i + 6
+    wg::uleb(ti)
+    i = i + 1
+  }
+  let fend = r_g[G_MODLEN]
+  let fsz = fend - st
+  wg::patch(sp, fsz)
+  let xtcnt = r_g[G_TBLCNT]
+  let xhastbl = xtcnt > 0
+  if xhastbl {
+    wg::emit(4)
+    sp = wg::lebslot()
+    st = r_g[G_MODLEN]
+    wg::uleb(1)
+    wg::emit(112)
+    wg::emit(0)
+    wg::uleb(xtcnt)
+    let xtend = r_g[G_MODLEN]
+    let xtsz = xtend - st
+    wg::patch(sp, xtsz)
+  }
+  wg::emit(5)
+  sp = wg::lebslot()
+  st = r_g[G_MODLEN]
+  wg::uleb(1)
+  wg::emit(0)
+  let me = r_g[G_MEMEND]
+  let me1 = me + 65535
+  let pages = me1 >> 16
+  wg::uleb(pages)
+  let mend = r_g[G_MODLEN]
+  let msz = mend - st
+  wg::patch(sp, msz)
+  wg::emit(7)
+  sp = wg::lebslot()
+  st = r_g[G_MODLEN]
+  wg::uleb(2)
+  wg::name("K_MAIN.off", "K_MAIN.len")
+  wg::emit(0)
+  let ent = r_g[G_OUT]
+  let eidx = ent + 8
+  wg::uleb(eidx)
+  wg::name("K_MEMORY.off", "K_MEMORY.len")
+  wg::emit(2)
+  wg::uleb(0)
+  let eend = r_g[G_MODLEN]
+  let esz = eend - st
+  wg::patch(sp, esz)
+  let xetc = r_g[G_TBLCNT]
+  let xehas = xetc > 0
+  if xehas {
+    wg::emit(9)
+    sp = wg::lebslot()
+    st = r_g[G_MODLEN]
+    wg::uleb(1)
+    wg::emit(0)
+    wg::emit(65)
+    wg::sleb(0)
+    wg::emit(11)
+    wg::uleb(xetc)
+    let xecdb = r_g[G_CDBASE]
+    let xelo = r_g[G_TBLLO]
+    let xebase = xecdb + xelo
+    i = 0
+    loop {
+      let xemore = i < xetc
+      let xestop = !xemore
+      break if xestop
+      let xeoff = i * 4
+      let xep = xebase + xeoff
+      let xef = wg::b32(xep)
+      let xef8 = xef + 8
+      wg::uleb(xef8)
+      i = i + 1
+    }
+    let xeend2 = r_g[G_MODLEN]
+    let xesz2 = xeend2 - st
+    wg::patch(sp, xesz2)
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- functions
+
+# func_begin(start, fid): a Func node at image position start with function id fid
+fn wg::func_begin(start: i64, fid: i64) -> i64 {
+  r_g[G_START] = start
+  let nf = r_g[G_NFUNC]
+  let ok = fid == nf
+  let bad = !ok
+  if bad { wg::unsupported(87, start) }
+  let ar2 = fid * 2
+  let arity = r_fn[ar2]
+  r_g[G_ARITY] = arity
+  let rt = ar2 + 1
+  let ret = r_fn[rt]
+  r_g[G_RET] = ret
+  let nf1 = nf + 1
+  r_g[G_NFUNC] = nf1
+  wg::begin_func()
+  let gout0 = r_g[G_OUT]
+  let isent0 = fid == gout0
+  if isent0 { wg::entry_init() }
+  return 0
+}
+
+# translate(): every node of the image, one opcode at a time (the case list below)
+fn wg::translate() -> i64 {
+  var i = 0
+  var nn = 1
+  var base = 2
+  var op = 3
+  var a = 4
+  var b = 5
+  var rel = 6
+  var hit = 7
+  var st = 8
+  var depth = 9
+  var lane = 11
+  nn = r_g[G_NN]
+  i = 0
+  loop {
+    let more = i < nn
+    let stop = !more
+    break if stop
+    base = wg::nbase(i)
+    op = wg::b8(base)
+    let a8 = base + 8
+    a = wg::b32(a8)
+    let b12 = base + 12
+    b = wg::b32(b12)
+    st = r_g[G_START]
+    rel = i - st
+    hit = 0
+    depth = r_g[G_CTL]
+    let lnx = base + 1
+    lane = wg::b8(lnx)
+    let lh8 = lane >> 4
+    let isu8 = lh8 == 5
+    let at0 = depth == 0
+    let atn = depth > 0
+    let isend = op == 84
+    let fnend = isend && at0
+    let scend = isend && atn
+
+    let kfunc = op == 87
+    if kfunc {
+      hit = 1
+      wg::func_begin(i, a)
+    }
+
+    let k5 = op == 5
+    if k5 {
+      hit = 1
+      let sh = b << 32
+      let v = a | sh
+      wg::emit(66)
+      wg::sleb(v)
+      wg::lset(rel)
+    }
+
+    let k6 = op == 6
+    if k6 {
+      hit = 1
+      wg::emit(32)
+      wg::uleb(a)
+      wg::lset(rel)
+    }
+    let k7 = op == 7
+    if k7 {
+      hit = 1
+      wg::lget(b)
+      wg::emit(33)
+      wg::uleb(a)
+    }
+
+    let k16 = op == 16
+    if k16 {
+      hit = 1
+      wg::bin(124, a, b, rel)
+      if isu8 { wg::mask8(rel) }
+    }
+    let k17 = op == 17
+    if k17 {
+      hit = 1
+      wg::bin(125, a, b, rel)
+      if isu8 { wg::mask8(rel) }
+    }
+    let k18 = op == 18
+    if k18 {
+      hit = 1
+      wg::bin(126, a, b, rel)
+      if isu8 { wg::mask8(rel) }
+    }
+    let k42 = op == 42
+    if k42 {
+      hit = 1
+      wg::bin(131, a, b, rel)
+    }
+    let k43 = op == 43
+    if k43 {
+      hit = 1
+      wg::bin(132, a, b, rel)
+    }
+    let k44 = op == 44
+    if k44 {
+      hit = 1
+      wg::bin(133, a, b, rel)
+    }
+    let k45 = op == 45
+    if k45 {
+      hit = 1
+      if isu8 {
+        wg::shift8(134, a, b, rel)
+        wg::mask8(rel)
+      } else {
+        wg::bin(134, a, b, rel)
+      }
+    }
+    let k46 = op == 46
+    if k46 {
+      hit = 1
+      if isu8 {
+        wg::shift8(136, a, b, rel)
+      } else {
+        wg::bin(136, a, b, rel)
+      }
+    }
+    let k56 = op == 56
+    if k56 {
+      hit = 1
+      wg::bin(135, a, b, rel)
+    }
+
+    let k19 = op == 19
+    if k19 {
+      hit = 1
+      wg::divcheck(a, b)
+      wg::bin(127, a, b, rel)
+      if isu8 { wg::mask8(rel) }
+    }
+    let k47 = op == 47
+    if k47 {
+      hit = 1
+      wg::divcheck(a, b)
+      wg::bin(129, a, b, rel)
+    }
+
+    let k20 = op == 20
+    if k20 {
+      hit = 1
+      wg::cmp(85, a, b, rel)
+    }
+    let k24 = op == 24
+    if k24 {
+      hit = 1
+      wg::cmp(83, a, b, rel)
+    }
+    let k25 = op == 25
+    if k25 {
+      hit = 1
+      wg::cmp(81, a, b, rel)
+    }
+    let k57 = op == 57
+    if k57 {
+      hit = 1
+      wg::cmp(84, a, b, rel)
+    }
+    let k37 = op == 37
+    if k37 {
+      hit = 1
+      wg::bin(131, a, b, rel)
+    }
+    let k38 = op == 38
+    if k38 {
+      hit = 1
+      wg::bin(132, a, b, rel)
+    }
+    let k40 = op == 40
+    if k40 {
+      hit = 1
+      wg::lget(a)
+      wg::emit(80)
+      wg::emit(173)
+      wg::lset(rel)
+    }
+
+    let k80 = op == 80
+    if k80 {
+      hit = 1
+      wg::emit(2)
+      wg::emit(64)
+      wg::ctl_push(rel, 0)
+    }
+    let k81 = op == 81
+    if k81 {
+      hit = 1
+      let lpa = base + 3
+      let lpf = wg::b8(lpa)
+      let lfuel = lpf > 0
+      if lfuel {
+        let lhi = wg::loopbnd(lpf)
+        wg::ctl_fuel(rel, lhi)
+      }
+      let lkind = i64(lfuel)
+      wg::emit(3)
+      wg::emit(64)
+      wg::ctl_push(rel, lkind)
+    }
+    let k82 = op == 82
+    if k82 {
+      hit = 1
+      wg::ldbool(a)
+      wg::emit(4)
+      wg::emit(64)
+      wg::ctl_push(rel, 0)
+    }
+    let k83 = op == 83
+    if k83 {
+      hit = 1
+      let elv = b == 1
+      if elv {
+        let eh = wg::ctl_top()
+        wg::lget(a)
+        wg::lset(eh)
+      }
+      wg::emit(5)
+    }
+    if scend {
+      hit = 1
+      let bv = b == 1
+      let h = wg::ctl_pop()
+      if bv {
+        wg::lget(a)
+        wg::lset(h)
+      }
+      wg::emit(11)
+      if bv {
+        wg::lget(h)
+        wg::lset(rel)
+      }
+    }
+
+    if fnend {
+      hit = 1
+      let rq = r_g[G_RET]
+      let isr = rq == 1
+      let nfc = r_g[G_NFUNC]
+      let curf = nfc - 1
+      let gout1 = r_g[G_OUT]
+      let isent = curf == gout1
+      let isri = i64(isr)
+      if isent { wg::entry_flush(a, isri) }
+      if isr { wg::lget(a) }
+      wg::endbody(rel)
+    }
+
+    let k85 = op == 85
+    if k85 {
+      hit = 1
+      let bent = wg::ctl_at(a)
+      let bkind = bent & 1
+      let bfuel = bkind == 1
+      let brel = bent >> 2
+      if bfuel { wg::fuel_check(brel) }
+      wg::emit(12)
+      wg::uleb(a)
+    }
+    let k86 = op == 86
+    if k86 {
+      hit = 1
+      let bient = wg::ctl_at(b)
+      let bikind = bient & 1
+      let bifuel = bikind == 1
+      let birel = bient >> 2
+      let bib1 = b + 1
+      if bifuel {
+        wg::ldbool(a)
+        wg::emit(4)
+        wg::emit(64)
+        wg::fuel_check(birel)
+        wg::emit(12)
+        wg::uleb(bib1)
+        wg::emit(11)
+      } else {
+        wg::ldbool(a)
+        wg::emit(13)
+        wg::uleb(b)
+      }
+    }
+    let k88 = op == 88
+    if k88 {
+      hit = 1
+      let rq2 = r_g[G_RET]
+      let isr2 = rq2 == 1
+      let nfc2 = r_g[G_NFUNC]
+      let curf2 = nfc2 - 1
+      let gout2 = r_g[G_OUT]
+      let isent2 = curf2 == gout2
+      let isr2i = i64(isr2)
+      if isent2 { wg::entry_flush(a, isr2i) }
+      if isr2 { wg::lget(a) }
+      wg::emit(15)
+    }
+
+    let k89 = op == 89
+    if k89 {
+      hit = 1
+      let cf2 = a * 2
+      let nar = r_fn[cf2]
+      let cf21 = cf2 + 1
+      let crt = r_fn[cf21]
+      let ca0 = b & 65535
+      let ca1 = b >> 16
+      let cg0 = nar > 0
+      if cg0 { wg::lget(ca0) }
+      let cg1 = nar > 1
+      if cg1 { wg::lget(ca1) }
+      let cg2 = nar > 2
+      if cg2 {
+        let cpa2 = r_g[G_PA2]
+        wg::lget(cpa2)
+      }
+      let cg3 = nar > 3
+      if cg3 {
+        let cpa3 = r_g[G_PA3]
+        wg::lget(cpa3)
+      }
+      wg::emit(16)
+      let cfi = a + 8
+      wg::uleb(cfi)
+      let crn = crt == 1
+      if crn { wg::lset(rel) }
+    }
+    let k90 = op == 90
+    if k90 {
+      hit = 1
+      r_g[G_PA2] = a
+      r_g[G_PA3] = b
+    }
+
+    let k41 = op == 41
+    if k41 {
+      hit = 1
+      let lh = lane >> 4
+      let tou8 = lh == 5
+      let tou8i = i64(tou8)
+      wg::cast(a, rel, tou8i)
+    }
+
+    let k96 = op == 96
+    if k96 {
+      hit = 1
+      wg::rnew(a, b, rel)
+    }
+    let k97 = op == 97
+    if k97 {
+      hit = 1
+      wg::rgrow(a, b, rel)
+    }
+    let k8 = op == 8
+    if k8 {
+      hit = 1
+      wg::cdlen(a, rel)
+    }
+    let k9 = op == 9
+    if k9 {
+      hit = 1
+      let isi64c = lh8 == 2
+      let isi64 = i64(isi64c)
+      wg::cdload(a, b, rel, isi64)
+    }
+    let k91 = op == 91
+    if k91 {
+      hit = 1
+      wg::brtable(a, b)
+    }
+    let k92 = op == 92
+    if k92 {
+      hit = 1
+      wg::calli(a, b, rel)
+    }
+    let k101 = op == 101
+    let k105 = op == 105
+    let kfree = k101 || k105
+    if kfree {
+      hit = 1
+      wg::rfree(a)
+    }
+    let k102 = op == 102
+    let k103 = op == 103
+    let klease = k102 || k103
+    if klease {
+      hit = 1
+    }
+    let k104 = op == 104
+    if k104 {
+      hit = 1
+      wg::rmove(a, b)
+    }
+    let k98 = op == 98
+    if k98 {
+      hit = 1
+      wg::rlen(a, rel)
+    }
+    let k99 = op == 99
+    if k99 {
+      hit = 1
+      wg::rload(a, b, rel)
+    }
+    let k100 = op == 100
+    if k100 {
+      hit = 1
+      let sidx = b & 65535
+      let sval = b >> 16
+      wg::rstore(a, sidx, sval)
+    }
+
+    let k112 = op == 112
+    if k112 {
+      hit = 1
+      wg::sys_argc()
+      wg::lset(rel)
+    }
+    let k113 = op == 113
+    if k113 {
+      hit = 1
+      let av_idx = a & 65535
+      let av_slot = a >> 16
+      let av_off = b & 65535
+      let av_len = b >> 16
+      wg::sys_argv(av_idx, av_slot, av_off, av_len)
+      wg::lset(rel)
+    }
+    let k114 = op == 114
+    if k114 {
+      hit = 1
+      let oa_p2 = r_g[G_PA2]
+      let oa_p3 = r_g[G_PA3]
+      wg::sys_openat(a, b, oa_p2, oa_p3)
+      wg::lset(rel)
+    }
+    let k115 = op == 115
+    if k115 {
+      hit = 1
+      let rd_fd = a & 65535
+      let rd_slot = a >> 16
+      let rd_off = b & 65535
+      let rd_len = b >> 16
+      wg::sys_read(rd_fd, rd_slot, rd_off, rd_len)
+      wg::lset(rel)
+    }
+    let k117 = op == 117
+    if k117 {
+      hit = 1
+      wg::sys_close(a)
+      wg::lset(rel)
+    }
+    let k119 = op == 119
+    if k119 {
+      hit = 1
+      wg::sys_clock(a)
+      wg::lset(rel)
+    }
+    let k116 = op == 116
+    if k116 {
+      hit = 1
+      wg::syswrite(a, b, rel)
+    }
+    let k120 = op == 120
+    if k120 {
+      hit = 1
+      wg::sysexit(a, rel)
+    }
+
+    let nohit = hit == 0
+    if nohit { wg::unsupported(op, i) }
+
+    i = i + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- wasm instruction helpers
+
+# i32c(v), i64c(v): i32.const and i64.const of v
+fn wg::i32c(v: i64) -> i64 {
+  wg::emit(65)
+  wg::sleb(v)
+  return 0
+}
+
+fn wg::i64c(v: i64) -> i64 {
+  wg::emit(66)
+  wg::sleb(v)
+  return 0
+}
+
+# ldi32(a), ldi64(a): an i32 or i64 load from address a (a constant)
+fn wg::ldi32(a: i64) -> i64 {
+  wg::i32c(a)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  return 0
+}
+
+fn wg::ldi64(a: i64) -> i64 {
+  wg::i32c(a)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  return 0
+}
+
+# st32(), st64(): i32.store and i64.store (address and value on the wasm stack)
+fn wg::st32() -> i64 {
+  wg::emit(54)
+  wg::emit(2)
+  wg::emit(0)
+  return 0
+}
+
+fn wg::st64() -> i64 {
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  return 0
+}
+
+# errmap(): the wasi errno of the top of the stack mapped to the -errno of the reference (table at 8336)
+fn wg::errmap() -> i64 {
+  wg::emit(65)
+  wg::sleb(8336)
+  wg::emit(106)
+  wg::emit(45)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(173)
+  wg::emit(66)
+  wg::sleb(-1)
+  wg::emit(126)
+  return 0
+}
+
+# c_range(l): trap nothing; leaves (l >= 3 && l <= 1024) on the stack as an i32 test (the VFD range)
+fn wg::c_range(a: i64) -> i64 {
+  wg::lget(a)
+  wg::i64c(3)
+  wg::emit(89)
+  wg::lget(a)
+  wg::i64c(1024)
+  wg::emit(83)
+  wg::emit(113)
+  return 0
+}
+
+# vfd_val(a): the WASI fd of VFD number a (0 when free)
+fn wg::vfd_val(a: i64) -> i64 {
+  wg::lget(a)
+  wg::i64c(0)
+  wg::c_range(a)
+  wg::emit(27)
+  wg::i64c(8)
+  wg::emit(126)
+  wg::i64c(16)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  return 0
+}
+
+# valid_fd(a): the fd a is a VFD in range and open (else the -9 test)
+fn wg::valid_fd(a: i64) -> i64 {
+  wg::lget(a)
+  wg::i64c(0)
+  wg::emit(81)
+  wg::vfd_val(a)
+  wg::i64c(0)
+  wg::emit(82)
+  wg::emit(114)
+  return 0
+}
+
+# std_fd(a): a is 1 or 2 (stdout or stderr)
+fn wg::std_fd(a: i64) -> i64 {
+  wg::lget(a)
+  wg::i64c(1)
+  wg::emit(81)
+  wg::lget(a)
+  wg::i64c(2)
+  wg::emit(81)
+  wg::emit(114)
+  return 0
+}
+
+# rights(a): the rights of a fd (read or write) as an i64 mask
+fn wg::rights(a: i64) -> i64 {
+  wg::lget(a)
+  wg::i64c(3)
+  wg::emit(131)
+  wg::i64c(1)
+  wg::emit(82)
+  wg::emit(173)
+  wg::i64c(2)
+  wg::emit(126)
+  wg::lget(a)
+  wg::i64c(3)
+  wg::emit(131)
+  wg::i64c(0)
+  wg::emit(82)
+  wg::emit(173)
+  wg::i64c(64)
+  wg::emit(126)
+  wg::emit(124)
+  return 0
+}
+
+# slice_check(off, n, r): the slice off..off+n lies in region r (else exit 71)
+fn wg::slice_check(off: i64, n: i64, r: i64) -> i64 {
+  wg::lget(off)
+  wg::i64c(0)
+  wg::emit(83)
+  wg::lget(n)
+  wg::i64c(0)
+  wg::emit(83)
+  wg::emit(114)
+  wg::lget(off)
+  wg::lenemit(r)
+  wg::emit(85)
+  wg::emit(114)
+  wg::lget(n)
+  wg::lenemit(r)
+  wg::lget(off)
+  wg::emit(125)
+  wg::emit(85)
+  wg::emit(114)
+  wg::exit_if(71)
+  return 0
+}
+
+# iov_set(base, off, n): the iovec at 0 (base, length) for the WASI call
+fn wg::iov_set(base: i64, off: i64, n: i64) -> i64 {
+  wg::i32c(0)
+  wg::i64c(base)
+  wg::lget(off)
+  wg::emit(124)
+  wg::emit(167)
+  wg::st32()
+  wg::i32c(4)
+  wg::lget(n)
+  wg::emit(167)
+  wg::st32()
+  return 0
+}
+
+# ---------------------------------------------------------------- the WASI calls
+
+# sys_argc(): args_sizes_get; the argc as an i64
+fn wg::sys_argc() -> i64 {
+  wg::i32c(0)
+  wg::i32c(8)
+  wg::emit(16)
+  wg::uleb(3)
+  wg::emit(26)
+  wg::emit(65)
+  wg::sleb(0)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::emit(66)
+  wg::sleb(1)
+  wg::emit(125)
+  return 0
+}
+
+# sys_clock(id): clock_time_get of clock id (0 or 1); -22 for another id
+fn wg::sys_clock(cid: i64) -> i64 {
+  wg::i32c(8208)
+  wg::lget(cid)
+  wg::emit(167)
+  wg::i64c(1)
+  wg::i32c(0)
+  wg::emit(16)
+  wg::uleb(5)
+  wg::st32()
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::errmap()
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(0)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(11)
+  return 0
+}
+
+# sys_close(fd): close a VFD; a standard fd is not closed
+fn wg::sys_close(fd: i64) -> i64 {
+  wg::lget(fd)
+  wg::i64c(0)
+  wg::emit(83)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(-9)
+  wg::emit(5)
+  wg::lget(fd)
+  wg::i64c(2)
+  wg::emit(87)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(-1)
+  wg::emit(5)
+  wg::vfd_val(fd)
+  wg::i64c(0)
+  wg::emit(82)
+  wg::emit(4)
+  wg::emit(126)
+  wg::vfd_val(fd)
+  wg::emit(167)
+  wg::emit(16)
+  wg::uleb(7)
+  wg::emit(26)
+  wg::i64c(16)
+  wg::lget(fd)
+  wg::i64c(8)
+  wg::emit(126)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(66)
+  wg::sleb(0)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(66)
+  wg::sleb(0)
+  wg::emit(5)
+  wg::emit(66)
+  wg::sleb(-9)
+  wg::emit(11)
+  wg::emit(11)
+  wg::emit(11)
+  return 0
+}
+
+# sys_read(fd, slot, off, n): fd_read of n bytes into region slot at off; the count or -errno
+fn wg::sys_read(fd: i64, slot: i64, off: i64, n: i64) -> i64 {
+  let rb = wg::rtab(slot, 0)
+  wg::slice_check(off, n, slot)
+  wg::valid_fd(fd)
+  wg::emit(4)
+  wg::emit(126)
+  wg::iov_set(rb, off, n)
+  wg::i32c(8208)
+  wg::vfd_val(fd)
+  wg::emit(167)
+  wg::i32c(0)
+  wg::i32c(1)
+  wg::i32c(8)
+  wg::emit(16)
+  wg::uleb(2)
+  wg::st32()
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::errmap()
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(8)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::emit(11)
+  wg::emit(5)
+  wg::emit(66)
+  wg::sleb(-9)
+  wg::emit(11)
+  return 0
+}
+
+# sys_write(fd, slot, off, n): fd_write of n bytes from region slot at off; the count or -errno
+fn wg::sys_write(fd: i64, slot: i64, off: i64, n: i64) -> i64 {
+  let rb = wg::rtab(slot, 0)
+  wg::slice_check(off, n, slot)
+  wg::std_fd(fd)
+  wg::vfd_val(fd)
+  wg::i64c(0)
+  wg::emit(82)
+  wg::emit(114)
+  wg::emit(4)
+  wg::emit(126)
+  wg::iov_set(rb, off, n)
+  wg::i32c(8208)
+  wg::lget(fd)
+  wg::vfd_val(fd)
+  wg::std_fd(fd)
+  wg::emit(27)
+  wg::emit(167)
+  wg::i32c(0)
+  wg::i32c(1)
+  wg::i32c(8)
+  wg::emit(16)
+  wg::uleb(0)
+  wg::st32()
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::errmap()
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(8)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::emit(11)
+  wg::emit(5)
+  wg::emit(66)
+  wg::sleb(-9)
+  wg::emit(11)
+  return 0
+}
+
+# sys_argv(i, slot, off, mx): the argument i (argv pointers and strings are placed past the memory end)
+fn wg::sys_argv(idx: i64, slot: i64, off: i64, mx: i64) -> i64 {
+  let rb = wg::rtab(slot, 0)
+  wg::slice_check(off, mx, slot)
+  wg::i32c(0)
+  wg::i32c(8)
+  wg::emit(16)
+  wg::uleb(3)
+  wg::emit(26)
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(63)
+  wg::emit(0)
+  wg::emit(173)
+  wg::i64c(65536)
+  wg::emit(126)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8216)
+  wg::emit(65)
+  wg::sleb(0)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::i64c(4)
+  wg::emit(126)
+  wg::emit(65)
+  wg::sleb(8)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::emit(124)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8216)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(16)
+  wg::emit(136)
+  wg::i64c(1)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(64)
+  wg::emit(0)
+  wg::emit(26)
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(167)
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(0)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::i64c(4)
+  wg::emit(126)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(16)
+  wg::uleb(4)
+  wg::emit(26)
+  wg::lget(idx)
+  wg::emit(65)
+  wg::sleb(0)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::i64c(1)
+  wg::emit(125)
+  wg::emit(84)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(65)
+  wg::sleb(8224)
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::lget(idx)
+  wg::i64c(4)
+  wg::emit(126)
+  wg::emit(124)
+  wg::i64c(4)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(66)
+  wg::sleb(0)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(2)
+  wg::emit(64)
+  wg::emit(3)
+  wg::emit(64)
+  wg::emit(65)
+  wg::sleb(8224)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(45)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(69)
+  wg::emit(13)
+  wg::emit(1)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(66)
+  wg::sleb(1)
+  wg::emit(124)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(12)
+  wg::emit(0)
+  wg::emit(11)
+  wg::emit(11)
+  wg::emit(65)
+  wg::sleb(8232)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8232)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::lget(mx)
+  wg::emit(86)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(-34)
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(66)
+  wg::sleb(0)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(2)
+  wg::emit(64)
+  wg::emit(3)
+  wg::emit(64)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8232)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(90)
+  wg::emit(13)
+  wg::emit(1)
+  wg::i64c(rb)
+  wg::lget(off)
+  wg::emit(124)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(65)
+  wg::sleb(8224)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(45)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(58)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(66)
+  wg::sleb(1)
+  wg::emit(124)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(12)
+  wg::emit(0)
+  wg::emit(11)
+  wg::emit(11)
+  wg::emit(65)
+  wg::sleb(8232)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(11)
+  wg::emit(5)
+  wg::emit(66)
+  wg::sleb(-22)
+  wg::emit(11)
+  return 0
+}
+
+# sys_openat(dirfd, slot, po, fl): path_open of the path at (po, pl) in region slot, flags in fl
+fn wg::sys_openat(dirfd: i64, slot: i64, p2: i64, p3: i64) -> i64 {
+  let rb = wg::rtab(slot, 0)
+  let po = p2 & 65535
+  let pl = p2 >> 16
+  let fnv = p3 & 65535
+  wg::slice_check(po, pl, slot)
+  wg::lget(fnv)
+  wg::i64c(-593604)
+  wg::emit(131)
+  wg::i64c(0)
+  wg::emit(82)
+  wg::lget(fnv)
+  wg::i64c(3)
+  wg::emit(131)
+  wg::i64c(3)
+  wg::emit(81)
+  wg::emit(114)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(-22)
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(8248)
+  wg::emit(66)
+  wg::sleb(0)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8256)
+  wg::emit(66)
+  wg::sleb(0)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(2)
+  wg::emit(64)
+  wg::emit(3)
+  wg::emit(64)
+  wg::emit(65)
+  wg::sleb(8256)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::lget(pl)
+  wg::emit(90)
+  wg::emit(13)
+  wg::emit(1)
+  wg::emit(65)
+  wg::sleb(8248)
+  wg::emit(65)
+  wg::sleb(8248)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(rb)
+  wg::lget(po)
+  wg::emit(124)
+  wg::emit(65)
+  wg::sleb(8256)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(45)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(69)
+  wg::emit(173)
+  wg::emit(124)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8256)
+  wg::emit(65)
+  wg::sleb(8256)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(66)
+  wg::sleb(1)
+  wg::emit(124)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(12)
+  wg::emit(0)
+  wg::emit(11)
+  wg::emit(11)
+  wg::lget(pl)
+  wg::i64c(0)
+  wg::emit(81)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(-2)
+  wg::emit(5)
+  wg::lget(pl)
+  wg::i64c(4096)
+  wg::emit(89)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(-36)
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(8248)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(0)
+  wg::emit(82)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(-22)
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(8264)
+  wg::emit(66)
+  wg::sleb(3)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(2)
+  wg::emit(64)
+  wg::emit(3)
+  wg::emit(64)
+  wg::emit(65)
+  wg::sleb(8264)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(1024)
+  wg::emit(90)
+  wg::emit(13)
+  wg::emit(1)
+  wg::i64c(16)
+  wg::emit(65)
+  wg::sleb(8264)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(8)
+  wg::emit(126)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(80)
+  wg::emit(13)
+  wg::emit(1)
+  wg::emit(65)
+  wg::sleb(8264)
+  wg::emit(65)
+  wg::sleb(8264)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(66)
+  wg::sleb(1)
+  wg::emit(124)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(12)
+  wg::emit(0)
+  wg::emit(11)
+  wg::emit(11)
+  wg::emit(65)
+  wg::sleb(8264)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(1024)
+  wg::emit(90)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(-24)
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(8280)
+  wg::i64c(3)
+  wg::vfd_val(dirfd)
+  wg::lget(dirfd)
+  wg::i64c(-100)
+  wg::emit(81)
+  wg::emit(27)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8280)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(0)
+  wg::emit(82)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(65)
+  wg::sleb(8272)
+  wg::emit(65)
+  wg::sleb(8280)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(167)
+  wg::i32c(1)
+  wg::i64c(rb)
+  wg::lget(po)
+  wg::emit(124)
+  wg::emit(167)
+  wg::lget(pl)
+  wg::emit(167)
+  wg::lget(fnv)
+  wg::i64c(64)
+  wg::emit(131)
+  wg::i64c(6)
+  wg::emit(136)
+  wg::lget(fnv)
+  wg::i64c(65536)
+  wg::emit(131)
+  wg::i64c(15)
+  wg::emit(136)
+  wg::emit(132)
+  wg::lget(fnv)
+  wg::i64c(128)
+  wg::emit(131)
+  wg::i64c(5)
+  wg::emit(136)
+  wg::emit(132)
+  wg::lget(fnv)
+  wg::i64c(512)
+  wg::emit(131)
+  wg::i64c(6)
+  wg::emit(136)
+  wg::emit(132)
+  wg::emit(167)
+  wg::rights(fnv)
+  wg::rights(fnv)
+  wg::lget(fnv)
+  wg::i64c(1024)
+  wg::emit(131)
+  wg::i64c(10)
+  wg::emit(136)
+  wg::lget(fnv)
+  wg::i64c(2048)
+  wg::emit(131)
+  wg::i64c(9)
+  wg::emit(136)
+  wg::emit(132)
+  wg::emit(167)
+  wg::emit(65)
+  wg::sleb(8)
+  wg::emit(16)
+  wg::uleb(6)
+  wg::emit(54)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8272)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(65)
+  wg::sleb(8272)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::errmap()
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(8264)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(8)
+  wg::emit(126)
+  wg::i64c(16)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(65)
+  wg::sleb(8)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8264)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(11)
+  wg::emit(5)
+  wg::emit(66)
+  wg::sleb(-9)
+  wg::emit(11)
+  wg::emit(11)
+  wg::emit(11)
+  wg::emit(11)
+  wg::emit(11)
+  wg::emit(11)
+  return 0
+}
+
+# ---------------------------------------------------------------- data section, output, regions
+
+# datasec(): the data section (the error table at 8336, then the segments of the image)
+fn wg::datasec() -> i64 {
+  var i = 0
+  var sp = 1
+  var st = 2
+  var j = 3
+  wg::emit(11)
+  sp = wg::lebslot()
+  st = r_g[G_MODLEN]
+  let dsn = r_g[G_NSEG]
+  let dsc = dsn + 1
+  wg::uleb(dsc)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8336)
+  wg::emit(11)
+  wg::uleb(256)
+  i = 0
+  loop {
+    let more = i < 256
+    let stop = !more
+    break if stop
+    let ix = K_ERRTAB.off + i
+    let c = d0[ix]
+    let ci = i64(c)
+    wg::emit(ci)
+    i = i + 1
+  }
+  i = 0
+  loop {
+    let sn = r_g[G_NSEG]
+    let sm = i < sn
+    let sstop = !sm
+    break if sstop
+    let sb3 = i * 3
+    let saddr = r_seg[sb3]
+    let sl1 = sb3 + 1
+    let slen = r_seg[sl1]
+    let sl2 = sb3 + 2
+    let slo = r_seg[sl2]
+    let scdb = r_g[G_CDBASE]
+    let sfrom = scdb + slo
+    wg::emit(0)
+    wg::emit(65)
+    wg::sleb(saddr)
+    wg::emit(11)
+    wg::uleb(slen)
+    j = 0
+    loop {
+      let jm = j < slen
+      let jstop = !jm
+      break if jstop
+      let jix = sfrom + j
+      let jb = r_in[jix]
+      let jbi = i64(jb)
+      wg::emit(jbi)
+      j = j + 1
+    }
+    i = i + 1
+  }
+  let dend = r_g[G_MODLEN]
+  let dsz = dend - st
+  wg::patch(sp, dsz)
+  return 0
+}
+
+# writeout(): write the module (region 1, G_MODLEN bytes) to stdout
+fn wg::writeout() -> i64 {
+  var o = 0
+  var p = 1
+  var w = 2
+  p = r_g[G_MODLEN]
+  o = 0
+  loop {
+    let more = o < p
+    let stop = !more
+    break if stop
+    let ln = p - o
+    w = sys_write(1, r_out, o, ln)
+    let bad = w < 1
+    if bad { sys_exit(3) }
+    o = o + w
+  }
+  return 0
+}
+
+# rtab(k, f): field f of region-table entry k (6 words per region: base, length, element size, lo, hi, cell)
+fn wg::rtab(k: i64, f: i64) -> i64 {
+  let s3 = k * 6
+  let ix = s3 + f
+  let v = r_rt[ix]
+  return v
+}
+
+# bounds(off, r): trap 71 unless off lies in region r (the bounds of an access)
+fn wg::bounds(off: i64, r: i64) -> i64 {
+  wg::lget(off)
+  wg::lenemit(r)
+  wg::emit(90)
+  wg::emit(4)
+  wg::emit(64)
+  wg::emit(65)
+  wg::sleb(71)
+  wg::emit(16)
+  wg::emit(1)
+  wg::emit(11)
+  return 0
+}
+
+# addr(i, base, esz): the byte address base + i * esz
+fn wg::addr(i: i64, base: i64, esz: i64) -> i64 {
+  wg::lget(i)
+  wg::emit(66)
+  wg::sleb(esz)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(base)
+  wg::emit(124)
+  wg::emit(167)
+  return 0
+}
+
+# rload(r, i, d): d = region r at i (a u8 or i64 element)
+fn wg::rload(r: i64, i: i64, d: i64) -> i64 {
+  let rbase = wg::rtab(r, 0)
+  let resz = wg::rtab(r, 2)
+  wg::bounds(i, r)
+  wg::addr(i, rbase, resz)
+  let isu8 = resz == 1
+  if isu8 {
+    wg::emit(45)
+    wg::emit(0)
+    wg::emit(0)
+    wg::emit(173)
+  } else {
+    wg::emit(41)
+    wg::emit(3)
+    wg::emit(0)
+  }
+  wg::lset(d)
+  return 0
+}
+
+# rstore(r, i, v): region r at i = v (a u8 or i64 element)
+fn wg::rstore(r: i64, i: i64, v: i64) -> i64 {
+  let rbase = wg::rtab(r, 0)
+  let resz = wg::rtab(r, 2)
+  wg::bounds(i, r)
+  wg::addr(i, rbase, resz)
+  let isu8 = resz == 1
+  if isu8 {
+    wg::lget(v)
+    wg::emit(167)
+    wg::emit(58)
+    wg::emit(0)
+    wg::emit(0)
+  } else {
+    wg::lget(v)
+    wg::emit(55)
+    wg::emit(3)
+    wg::emit(0)
+  }
+  return 0
+}
+
+# rlen(r, d): d = the length of region r
+fn wg::rlen(r: i64, d: i64) -> i64 {
+  wg::lenemit(r)
+  wg::lset(d)
+  return 0
+}
+
+# syswrite(fdn, offn, d): the SysWrite node (fd and slot packed in a, offset and length in b)
+fn wg::syswrite(a: i64, b: i64, d: i64) -> i64 {
+  let fdn = a & 65535
+  let slot = a >> 16
+  let offn = b & 65535
+  let lenn = b >> 16
+  wg::sys_write(fdn, slot, offn, lenn)
+  wg::lset(d)
+  return 0
+}
+
+# sysexit(code, d): the SysExit node (clamped to 0..63, as the reference)
+fn wg::sysexit(code: i64, d: i64) -> i64 {
+  wg::lget(code)
+  wg::lset(d)
+  wg::emit(66)
+  wg::sleb(63)
+  wg::lget(d)
+  wg::lget(d)
+  wg::emit(66)
+  wg::sleb(63)
+  wg::emit(85)
+  wg::emit(27)
+  wg::lset(d)
+  wg::emit(66)
+  wg::sleb(0)
+  wg::lget(d)
+  wg::lget(d)
+  wg::emit(66)
+  wg::sleb(0)
+  wg::emit(83)
+  wg::emit(27)
+  wg::lset(d)
+  wg::lget(d)
+  wg::emit(167)
+  wg::emit(16)
+  wg::emit(1)
+  return 0
+}
+
+# cast(a, d, tou8): d = a, masked to 8 bits when tou8 is 1
+fn wg::cast(a: i64, d: i64, tou8: i64) -> i64 {
+  wg::lget(a)
+  let tt = tou8 == 1
+  if tt {
+    wg::emit(66)
+    wg::sleb(255)
+    wg::emit(131)
+  }
+  wg::lset(d)
+  return 0
+}
+
+# bad_region(r): the error of a region the backend does not cover
+fn wg::bad_region(r: i64) -> i64 {
+  wg::mstr("K_ERR_REG.off", "K_ERR_REG.len")
+  wg::mhex(r, 2)
+  wg::die()
+  return 0
+}
+
+# lenemit(r): the length of region r as an i64 constant (its cell when it is growable)
+fn wg::lenemit(r: i64) -> i64 {
+  let cell = wg::rtab(r, 5)
+  let nocell = cell == 0
+  if nocell {
+    let cl = wg::rtab(r, 1)
+    wg::emit(66)
+    wg::sleb(cl)
+  } else {
+    wg::emit(65)
+    wg::sleb(cell)
+    wg::emit(41)
+    wg::emit(3)
+    wg::emit(0)
+  }
+  return 0
+}
+
+# rnew(r, n, d): RegionNew of r with length n (zeroed)
+fn wg::rnew(r: i64, n: i64, d: i64) -> i64 {
+  let base = wg::rtab(r, 0)
+  let esz = wg::rtab(r, 2)
+  let mn = wg::rtab(r, 3)
+  let mx = wg::rtab(r, 4)
+  let cell = wg::rtab(r, 5)
+  wg::lget(n)
+  wg::i64c(mn)
+  wg::emit(84)
+  wg::lget(n)
+  wg::i64c(mx)
+  wg::emit(86)
+  wg::emit(114)
+  wg::exit_if(74)
+  wg::i32c(base)
+  wg::i32c(0)
+  wg::lget(n)
+  wg::i64c(esz)
+  wg::emit(126)
+  wg::emit(167)
+  wg::emit(252)
+  wg::uleb(11)
+  wg::emit(0)
+  let nocell = cell == 0
+  let hascell = !nocell
+  if hascell {
+    wg::i32c(cell)
+    wg::lget(n)
+    wg::emit(55)
+    wg::emit(3)
+    wg::emit(0)
+  }
+  wg::lget(n)
+  wg::lset(d)
+  return 0
+}
+
+# rgrow(r, n, d): RegionGrow of r by n (the new elements zeroed); exit 74 outside lo..hi
+fn wg::rgrow(r: i64, n: i64, d: i64) -> i64 {
+  let base = wg::rtab(r, 0)
+  let esz = wg::rtab(r, 2)
+  let mn = wg::rtab(r, 3)
+  let mx = wg::rtab(r, 4)
+  let cell = wg::rtab(r, 5)
+  wg::lget(n)
+  wg::i64c(0)
+  wg::emit(83)
+  wg::lenemit(r)
+  wg::lget(n)
+  wg::emit(124)
+  wg::i64c(mn)
+  wg::emit(83)
+  wg::emit(114)
+  wg::lenemit(r)
+  wg::lget(n)
+  wg::emit(124)
+  wg::i64c(mx)
+  wg::emit(85)
+  wg::emit(114)
+  wg::exit_if(74)
+  wg::i32c(base)
+  wg::lenemit(r)
+  wg::i64c(esz)
+  wg::emit(126)
+  wg::emit(167)
+  wg::emit(106)
+  wg::i32c(0)
+  wg::lget(n)
+  wg::i64c(esz)
+  wg::emit(126)
+  wg::emit(167)
+  wg::emit(252)
+  wg::uleb(11)
+  wg::emit(0)
+  let nocell = cell == 0
+  let hascell = !nocell
+  if hascell {
+    wg::i32c(cell)
+    wg::lenemit(r)
+    wg::lget(n)
+    wg::emit(124)
+    wg::emit(55)
+    wg::emit(3)
+    wg::emit(0)
+  }
+  wg::lenemit(r)
+  wg::lget(n)
+  wg::emit(124)
+  wg::lset(d)
+  return 0
+}
+
+# entry_init(): the regions with a length cell are set to their lower bound; the input is pre-filled
+fn wg::entry_init() -> i64 {
+  var i = 0
+  i = 0
+  loop {
+    let more = i < 8
+    let stop = !more
+    break if stop
+    let cell = wg::rtab(i, 5)
+    let hascell = cell > 0
+    if hascell {
+      let mn = wg::rtab(i, 3)
+      wg::i32c(cell)
+      wg::i64c(mn)
+      wg::emit(55)
+      wg::emit(3)
+      wg::emit(0)
+    }
+    i = i + 1
+  }
+  let inslot = r_g[G_INSLOT]
+  let hasin = inslot > 0
+  if hasin {
+    let sl = inslot - 1
+    wg::prefill(sl)
+  }
+  return 0
+}
+
+# prefill(r): copy the input (stdin, at most the region's upper bound) into the u8:input region r
+fn wg::prefill(r: i64) -> i64 {
+  let base = wg::rtab(r, 0)
+  let mx = wg::rtab(r, 4)
+  let cell = wg::rtab(r, 5)
+  let mx1 = mx + 1
+  wg::emit(2)
+  wg::emit(64)
+  wg::emit(3)
+  wg::emit(64)
+  wg::i32c(0)
+  wg::i64c(base)
+  wg::i32c(cell)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(54)
+  wg::emit(2)
+  wg::emit(0)
+  wg::i32c(4)
+  wg::i64c(mx1)
+  wg::i32c(cell)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(125)
+  wg::emit(167)
+  wg::emit(54)
+  wg::emit(2)
+  wg::emit(0)
+  wg::i32c(0)
+  wg::i32c(0)
+  wg::i32c(1)
+  wg::i32c(16)
+  wg::emit(16)
+  wg::uleb(2)
+  wg::emit(26)
+  wg::i32c(16)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(69)
+  wg::emit(13)
+  wg::uleb(1)
+  wg::i32c(cell)
+  wg::i32c(cell)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i32c(16)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::emit(124)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i32c(cell)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(mx)
+  wg::emit(85)
+  wg::exit_if(74)
+  wg::emit(12)
+  wg::uleb(0)
+  wg::emit(11)
+  wg::emit(11)
+  return 0
+}
+
+# entry_flush(v, isr): the result of the entry function (the output region, or the i64 result)
+fn wg::entry_flush(v: i64, isr: i64) -> i64 {
+  let outslot = r_g[G_OUTSLOT]
+  let hasout = outslot > 0
+  if hasout {
+    let so = outslot - 1
+    let obase = wg::rtab(so, 0)
+    let oesz = wg::rtab(so, 2)
+    wg::i32c(0)
+    wg::i32c(obase)
+    wg::emit(54)
+    wg::emit(2)
+    wg::emit(0)
+    wg::i32c(4)
+    wg::lenemit(so)
+    wg::i64c(oesz)
+    wg::emit(126)
+    wg::emit(167)
+    wg::emit(54)
+    wg::emit(2)
+    wg::emit(0)
+  } else {
+    wg::i32c(8)
+    let hasret = isr == 1
+    if hasret {
+      wg::lget(v)
+    } else {
+      wg::i64c(0)
+    }
+    wg::emit(55)
+    wg::emit(3)
+    wg::emit(0)
+    wg::i32c(0)
+    wg::i32c(8)
+    wg::emit(54)
+    wg::emit(2)
+    wg::emit(0)
+    wg::i32c(4)
+    wg::i32c(8)
+    wg::emit(54)
+    wg::emit(2)
+    wg::emit(0)
+  }
+  wg::i32c(1)
+  wg::i32c(0)
+  wg::i32c(1)
+  wg::i32c(16)
+  wg::emit(16)
+  wg::uleb(0)
+  wg::emit(26)
+  return 0
+}
+
+# cdlen(a, d): the length of constant data group a
+fn wg::cdlen(a: i64, d: i64) -> i64 {
+  let t1 = a * 3
+  let ix = t1 + 1
+  let ln = r_seg[ix]
+  wg::i64c(ln)
+  wg::lset(d)
+  return 0
+}
+
+# cdload(a, i, d, isi): the element at i of constant data group a (an i64 or a u8)
+fn wg::cdload(a: i64, i: i64, d: i64, isi: i64) -> i64 {
+  let t3 = a * 3
+  let base = r_seg[t3]
+  let isi64 = isi == 1
+  if isi64 {
+    wg::i32c(base)
+    wg::lget(i)
+    wg::emit(167)
+    wg::emit(106)
+    wg::emit(41)
+    wg::emit(3)
+    wg::emit(0)
+  } else {
+    wg::i32c(base)
+    wg::lget(i)
+    wg::emit(167)
+    wg::emit(106)
+    wg::emit(45)
+    wg::emit(0)
+    wg::emit(0)
+    wg::emit(173)
+  }
+  wg::lset(d)
+  return 0
+}
+
+# brtarget(k): a branch to the label k levels out (a br_table target)
+fn wg::brtarget(k: i64) -> i64 {
+  let ent = wg::ctl_at(k)
+  let bk = ent & 1
+  let isb = bk == 1
+  if isb { wg::unsupported(91, 0) }
+  wg::uleb(k)
+  return 0
+}
+
+# brtable(a, t): the br_table of table t on the index a
+fn wg::brtable(a: i64, t: i64) -> i64 {
+  var i = 2
+  let t3 = t * 3
+  let tlo = r_bt[t3]
+  let tc1 = t3 + 1
+  let tcnt = r_bt[tc1]
+  let tc2 = t3 + 2
+  let tdef = r_bt[tc2]
+  let cdb = r_g[G_CDBASE]
+  let base0 = cdb + tlo
+  wg::lget(a)
+  wg::emit(167)
+  wg::i32c(tcnt)
+  wg::lget(a)
+  wg::i64c(tcnt)
+  wg::emit(84)
+  wg::emit(27)
+  wg::emit(14)
+  wg::uleb(tcnt)
+  i = 0
+  loop {
+    let more = i < tcnt
+    let stop = !more
+    break if stop
+    let ii = i * 4
+    let pos = base0 + ii
+    let dep = wg::b32(pos)
+    wg::brtarget(dep)
+    i = i + 1
+  }
+  wg::brtarget(tdef)
+  return 0
+}
+
+# calli(a, b, d): call_indirect of the signature table entry (a: type index and instance node, b: arguments)
+fn wg::calli(a: i64, b: i64, d: i64) -> i64 {
+  let tid = a & 65535
+  let inode = a >> 16
+  let tbad = tid > 0
+  if tbad { wg::unsupported(92, 0) }
+  let cdb = r_g[G_CDBASE]
+  let elo = r_g[G_TBLLO]
+  let ebase = cdb + elo
+  let f0 = wg::b32(ebase)
+  let f0x2 = f0 * 2
+  let nar = r_fn[f0x2]
+  let f0r = f0x2 + 1
+  let crt = r_fn[f0r]
+  let typ = f0 + 6
+  let ca0 = b & 65535
+  let ca1 = b >> 16
+  let cg0 = nar > 0
+  if cg0 { wg::lget(ca0) }
+  let cg1 = nar > 1
+  if cg1 { wg::lget(ca1) }
+  let cg2 = nar > 2
+  if cg2 { wg::unsupported(92, 0) }
+  let cnt = r_g[G_TBLCNT]
+  wg::lget(inode)
+  wg::i64c(cnt)
+  wg::emit(84)
+  wg::emit(69)
+  wg::exit_if(76)
+  wg::lget(inode)
+  wg::emit(167)
+  wg::emit(17)
+  wg::uleb(typ)
+  wg::emit(0)
+  let crn = crt == 1
+  if crn { wg::lset(d) }
+  return 0
+}
+
+# rfree(r): RegionFree (the length cell is set to 0)
+fn wg::rfree(r: i64) -> i64 {
+  let fcell = wg::rtab(r, 5)
+  let fhas = fcell > 0
+  if fhas {
+    wg::i32c(fcell)
+    wg::i64c(0)
+    wg::emit(55)
+    wg::emit(3)
+    wg::emit(0)
+  }
+  return 0
+}
+
+# rmove(src, dst): RegionMove (the data is copied, the source is emptied)
+fn wg::rmove(s: i64, d: i64) -> i64 {
+  let mbs = wg::rtab(s, 0)
+  let mbd = wg::rtab(d, 0)
+  let mesz = wg::rtab(s, 2)
+  let mscell = wg::rtab(s, 5)
+  let mdcell = wg::rtab(d, 5)
+  wg::i32c(mbd)
+  wg::i32c(mbs)
+  wg::lenemit(s)
+  wg::i64c(mesz)
+  wg::emit(126)
+  wg::emit(167)
+  wg::emit(252)
+  wg::uleb(10)
+  wg::emit(0)
+  wg::emit(0)
+  let mdhas = mdcell > 0
+  if mdhas {
+    wg::i32c(mdcell)
+    wg::lenemit(s)
+    wg::emit(55)
+    wg::emit(3)
+    wg::emit(0)
+  }
+  let mshas = mscell > 0
+  if mshas {
+    wg::i32c(mscell)
+    wg::i64c(0)
+    wg::emit(55)
+    wg::emit(3)
+    wg::emit(0)
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- the entry point
+
+# main(): the image is read from region 0; the module is written to stdout
+entry fn wg::main() -> i64 {
+  let ac = wg::b32(24)
+  let pc = wg::b32(28)
+  let nc = wg::b32(32)
+  let out = wg::b32(36)
+  r_g[G_NN] = nc
+  r_g[G_NP] = pc
+  let acn = ac * 16
+  let pbase = acn + 64
+  r_g[G_PBASE] = pbase
+  let pcn = pc * 16
+  let nbs = pbase + pcn
+  r_g[G_NBASE] = nbs
+  let ncb = nc * 16
+  let cdb = nbs + ncb
+  r_g[G_CDBASE] = cdb
+  let obase = out * 16
+  let ofr = nbs + obase
+  let ofr8 = ofr + 8
+  let ofid = wg::b32(ofr8)
+  r_g[G_OUT] = ofid
+  r_g[G_NFUNC] = 0
+  r_g[G_CTL] = 0
+  r_g[G_ERRLEN] = 0
+  r_g[G_MEMEND] = 8592
+  wg::scan()
+  wg::sections()
+  wg::emit(10)
+  let csp = wg::lebslot()
+  r_g[G_CSIZE] = csp
+  let cst = r_g[G_MODLEN]
+  let nf = r_g[G_NFUNCS]
+  wg::uleb(nf)
+  wg::translate()
+  let nf2 = r_g[G_NFUNC]
+  let same = nf2 == nf
+  let diff = !same
+  if diff { wg::unsupported(0, 0) }
+  let cend = r_g[G_MODLEN]
+  let csz = cend - cst
+  wg::patch(csp, csz)
+  wg::datasec()
+  wg::writeout()
+  sys_exit(0)
+  return 0
+}

@@ -116,7 +116,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
   set uses them. The 12 x64 blockers at M3 close are the M8 work list:
   `chan` (RUL50-41, -42, -44), `ffi` (RUL50-45..-50), SysSocket 0x79 (RUL50-38, -39), TaskSpawn 0x8D (RUL50-43).
   Also unsupported in the verifier corpus: `ffi_meta` verification is done (M2), but FFI runtime is not.
-- **W (WebAssembly backend, now in the main plan):** `selfhost/wasm/wasm.rul` (W1 scalar core, W2 I/O
+- **W (WebAssembly backend, now in the main plan):** `selfhost/wasm/wasm.rux` (W1 scalar core, W2 I/O
   and regions) is done on branch `wasm-backend`. Remaining: full opcode coverage, the same golden
   comparison as the other targets, and a WASI or host ABI decision for every `Sys*` op. There is no Rust
   oracle for wasm bytes; behaviour is checked against `rul run` (Tier 0) and native stdout and exit code.
