@@ -1,0 +1,566 @@
+# Port of stdlib/tls.rul (commit 75f5cd5). Same exports, same order, same regions, same layout.
+#
+# Rul v1.2 Standard Library: Cross-OS Industrial TLS 1.2/1.3 Wrapper over OpenSSL 3 Memory BIOs.
+# Capability: FFI|DIVERGE. Every FFI import is worker_safe.
+# Regions: strictly Plain lo=0 (TaskSpawn worker-safe and C-ABI shared-object safe).
+#
+# Two-level namespace symbol discipline (Linux ELF64 / macOS Mach-O / Windows PE32+):
+#   - BIO_* and ERR_* symbols bound strictly to "libcrypto.so.3"
+#     (-> @rpath/libcrypto.3.dylib on macOS, libcrypto-3-x64.dll on Windows)
+#   - TLS_* and SSL_* symbols bound strictly to "libssl.so.3"
+#     (-> @rpath/libssl.3.dylib on macOS, libssl-3-x64.dll on Windows)
+#
+# Memory BIO architecture decouples TLS cryptography from OS socket FDs so Tier 0
+# (out-of-process Tier0FfiBridge), Linux/macOS/Windows AOT executables, TaskSpawn workers,
+# and C-ABI shared libraries behave identically.
+#
+# Regions:
+#   - tls.slots  (slot 0, i64:plain, 0..256):     [0]=size_t out, [1]=last_err, [2]=verify_res,
+#                                                  [8..40)=32 SSL_CTX*, [40..136)=32x(SSL*,rbio,wbio)
+#   - tls.cipher (slot 1, u8:plain,  0..1048576): ciphertext wire buffer (feed/drain)
+#   - tls.plain  (slot 2, u8:plain,  0..1048576): plaintext data & DER cert/key buffer
+#   - tls.str    (slot 3, u8:plain,  0..8192):    [0..4096) caller paths/SNI host, [4096..8192) internal NUL copy
+#
+# Every `fn` of a link module is exported, so the helpers `tls::sx32`, `tls::copy_nul`, `tls::alloc_ctx`
+# and `tls::alloc_sess` are exported too (the Rul source kept them internal). They are written after
+# the exported API so the 14 API functions keep their order.
+cap FFI|DIVERGE
+
+const TLS_SLOTS_WORDS = 256
+const TLS_BUF_MAX = 1048576
+const TLS_STR_MAX = 8192
+const TLS_STR_SCRATCH = 4096
+const MAX_CTXS = 32
+const MAX_SESS = 32
+const CTX_BASE = 8
+const SESS_BASE = 40
+const SLOT_SIZE_OUT = 0
+const SLOT_LAST_ERR = 1
+const SLOT_VERIFY_RES = 2
+const SSL_VERIFY_NONE = 0
+const SSL_VERIFY_PEER = 1
+const SSL_FILETYPE_PEM = 1
+const SSL_CTRL_SET_TLSEXT_HOSTNAME = 55
+const TLSEXT_NAMETYPE_HOST_NAME = 0
+const SSL_ERROR_WANT_READ = 2
+const SSL_ERROR_WANT_WRITE = 3
+const SSL_ERROR_ZERO_RETURN = 6
+const EVP_PKEY_RSA = 6
+const EVP_PKEY_EC = 408
+
+export region tls.slots: i64 slot 0 min 0 max 256
+export region tls.cipher: u8 slot 1 min 0 max 1048576
+export region tls.plain: u8 slot 2 min 0 max 1048576
+export region tls.str: u8 slot 3 min 0 max 8192
+
+extern "libcrypto.so.3" fn BIO_s_mem() -> i64 worker_safe
+extern "libcrypto.so.3" fn BIO_new(i64) -> i64 worker_safe
+extern "libcrypto.so.3" fn BIO_free(i64) -> i64 worker_safe
+extern "libcrypto.so.3" fn BIO_read_ex(i64, mut, i64, mut) -> i64 worker_safe
+extern "libcrypto.so.3" fn BIO_write_ex(i64, ro, i64, mut) -> i64 worker_safe
+extern "libcrypto.so.3" fn BIO_ctrl_pending(i64) -> i64 worker_safe
+extern "libcrypto.so.3" fn ERR_get_error() -> i64 worker_safe
+extern "libssl.so.3" fn TLS_client_method() -> i64 worker_safe
+extern "libssl.so.3" fn TLS_server_method() -> i64 worker_safe
+extern "libssl.so.3" fn SSL_CTX_new(i64) -> i64 worker_safe
+extern "libssl.so.3" fn SSL_CTX_free(i64) -> void worker_safe
+extern "libssl.so.3" fn SSL_CTX_set_verify(i64, i64, i64) -> void worker_safe
+extern "libssl.so.3" fn SSL_CTX_set_default_verify_paths(i64) -> i64 worker_safe
+extern "libssl.so.3" fn SSL_CTX_load_verify_locations(i64, nul, i64) -> i64 worker_safe
+extern "libssl.so.3" fn SSL_CTX_use_certificate_ASN1(i64, i64, ro) -> i64 worker_safe
+extern "libssl.so.3" fn SSL_CTX_use_PrivateKey_ASN1(i64, i64, ro, i64) -> i64 worker_safe
+extern "libssl.so.3" fn SSL_CTX_use_certificate_chain_file(i64, nul) -> i64 worker_safe
+extern "libssl.so.3" fn SSL_CTX_use_PrivateKey_file(i64, nul, i64) -> i64 worker_safe
+extern "libssl.so.3" fn SSL_new(i64) -> i64 worker_safe
+extern "libssl.so.3" fn SSL_free(i64) -> void worker_safe
+extern "libssl.so.3" fn SSL_set_bio(i64, i64, i64) -> void worker_safe
+extern "libssl.so.3" fn SSL_set_connect_state(i64) -> void worker_safe
+extern "libssl.so.3" fn SSL_set_accept_state(i64) -> void worker_safe
+extern "libssl.so.3" fn SSL_ctrl(i64, i64, i64, nul) -> i64 worker_safe
+extern "libssl.so.3" fn SSL_set1_host(i64, nul) -> i64 worker_safe
+extern "libssl.so.3" fn SSL_do_handshake(i64) -> i64 worker_safe
+extern "libssl.so.3" fn SSL_read_ex(i64, mut, i64, mut) -> i64 worker_safe
+extern "libssl.so.3" fn SSL_write_ex(i64, ro, i64, mut) -> i64 worker_safe
+extern "libssl.so.3" fn SSL_shutdown(i64) -> i64 worker_safe
+extern "libssl.so.3" fn SSL_get_error(i64, i64) -> i64 worker_safe
+extern "libssl.so.3" fn SSL_get_verify_result(i64) -> i64 worker_safe
+
+# Create the four regions. The slots region is always re-created; the buffers only when shorter.
+export fn tls::init() -> i64 effects(slots 0,1,2,3 owned->owned) {
+  new(tls.slots, TLS_SLOTS_WORDS)
+  if len(tls.cipher) < 65536 {
+    new(tls.cipher, 65536)
+  }
+  if len(tls.plain) < 65536 {
+    new(tls.plain, 65536)
+  }
+  if len(tls.str) < TLS_STR_MAX {
+    new(tls.str, TLS_STR_MAX)
+  }
+  return 0
+}
+
+# Create a client SSL_CTX; verify_peer != 0 loads the default CA paths. Returns ctx_id or <0.
+export fn tls::ctx_client_new(verify_peer: i64) -> i64 effects(slot 0 owned->owned) {
+  let cid = tls::alloc_ctx()
+  if cid < 0 {
+    return -1
+  }
+  let method = TLS_client_method()
+  if method == 0 {
+    return -2
+  }
+  let ctx = SSL_CTX_new(method)
+  if ctx == 0 {
+    return -2
+  }
+  if verify_peer != 0 {
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, 0)
+    SSL_CTX_set_default_verify_paths(ctx)
+  } else {
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, 0)
+  }
+  tls.slots[CTX_BASE + cid] = ctx
+  return cid
+}
+
+# Load a CA file whose path is at tls.str[path_off .. path_off + path_len). Returns 0 or <0.
+export fn tls::ctx_load_ca_file(cid: i64, path_off: i64, path_len: i64) -> i64 effects(slots 0,3 owned->owned) {
+  if cid < 0 || cid >= MAX_CTXS || len(tls.slots) < TLS_SLOTS_WORDS {
+    return -1
+  }
+  let ctx = tls.slots[CTX_BASE + cid]
+  if ctx == 0 {
+    return -1
+  }
+  let n = tls::copy_nul(path_off, path_len)
+  if n < 0 {
+    return -2
+  }
+  let r = SSL_CTX_load_verify_locations(ctx, nul(tls.str, TLS_STR_SCRATCH, n), 0)
+  if tls::sx32(r) != 1 {
+    tls.slots[SLOT_LAST_ERR] = ERR_get_error()
+    return -3
+  }
+  return 0
+}
+
+# Server SSL_CTX from a DER certificate and a DER private key in tls.plain (EC key first, then RSA).
+# Returns ctx_id or <0.
+export fn tls::ctx_server_new_der(cert_off: i64, cert_len: i64, key_off: i64, key_len: i64) -> i64 effects(slots 0,2 owned->owned) {
+  let cid = tls::alloc_ctx()
+  if cid < 0 {
+    return -1
+  }
+  let rlen = len(tls.plain)
+  if cert_off < 0 || cert_len <= 0 || cert_off + cert_len > rlen || key_off < 0 || key_len <= 0 || key_off + key_len > rlen {
+    return -2
+  }
+  let method = TLS_server_method()
+  if method == 0 {
+    return -2
+  }
+  let ctx = SSL_CTX_new(method)
+  if ctx == 0 {
+    return -2
+  }
+  let rc = SSL_CTX_use_certificate_ASN1(ctx, cert_len, ro(tls.plain, cert_off, cert_len))
+  if tls::sx32(rc) != 1 {
+    tls.slots[SLOT_LAST_ERR] = ERR_get_error()
+    SSL_CTX_free(ctx)
+    return -3
+  }
+  var rk = tls::sx32(SSL_CTX_use_PrivateKey_ASN1(EVP_PKEY_EC, ctx, ro(tls.plain, key_off, key_len), key_len))
+  if rk != 1 {
+    while ERR_get_error() != 0 {
+    }
+    rk = tls::sx32(SSL_CTX_use_PrivateKey_ASN1(EVP_PKEY_RSA, ctx, ro(tls.plain, key_off, key_len), key_len))
+  }
+  if rk != 1 {
+    tls.slots[SLOT_LAST_ERR] = ERR_get_error()
+    SSL_CTX_free(ctx)
+    return -4
+  }
+  tls.slots[CTX_BASE + cid] = ctx
+  return cid
+}
+
+# Server SSL_CTX from PEM files whose paths are in tls.str (cert at [cert_off, +cert_len), key after).
+# Returns ctx_id or <0.
+export fn tls::ctx_server_new_pem(cert_off: i64, cert_len: i64, key_off: i64, key_len: i64) -> i64 effects(slots 0,3 owned->owned) {
+  let cid = tls::alloc_ctx()
+  if cid < 0 {
+    return -1
+  }
+  let method = TLS_server_method()
+  if method == 0 {
+    return -2
+  }
+  let ctx = SSL_CTX_new(method)
+  if ctx == 0 {
+    return -2
+  }
+  let cn = tls::copy_nul(cert_off, cert_len)
+  if cn < 0 {
+    SSL_CTX_free(ctx)
+    return -3
+  }
+  let rc = SSL_CTX_use_certificate_chain_file(ctx, nul(tls.str, TLS_STR_SCRATCH, cn))
+  if tls::sx32(rc) != 1 {
+    tls.slots[SLOT_LAST_ERR] = ERR_get_error()
+    SSL_CTX_free(ctx)
+    return -3
+  }
+  let kn = tls::copy_nul(key_off, key_len)
+  if kn < 0 {
+    SSL_CTX_free(ctx)
+    return -4
+  }
+  let rk = SSL_CTX_use_PrivateKey_file(ctx, nul(tls.str, TLS_STR_SCRATCH, kn), SSL_FILETYPE_PEM)
+  if tls::sx32(rk) != 1 {
+    tls.slots[SLOT_LAST_ERR] = ERR_get_error()
+    SSL_CTX_free(ctx)
+    return -4
+  }
+  tls.slots[CTX_BASE + cid] = ctx
+  return cid
+}
+
+# Free a context slot (no-op for an empty slot). Returns 0 or -1.
+export fn tls::ctx_free(cid: i64) -> i64 effects(slot 0 owned->owned) {
+  if cid < 0 || cid >= MAX_CTXS || len(tls.slots) < TLS_SLOTS_WORDS {
+    return -1
+  }
+  let ctx = tls.slots[CTX_BASE + cid]
+  if ctx != 0 {
+    SSL_CTX_free(ctx)
+    tls.slots[CTX_BASE + cid] = 0
+  }
+  return 0
+}
+
+# Create a session from context `cid`. is_server != 0 gives the accept state, otherwise connect.
+# hlen > 0 names the SNI and verification host at tls.str[hoff .. hoff + hlen).
+# Returns sess_id or <0.
+export fn tls::session_new(cid: i64, is_server: i64, host_off: i64, host_len: i64) -> i64 effects(slots 0,3 owned->owned) {
+  if cid < 0 || cid >= MAX_CTXS || len(tls.slots) < TLS_SLOTS_WORDS {
+    return -1
+  }
+  let ctx = tls.slots[CTX_BASE + cid]
+  if ctx == 0 {
+    return -1
+  }
+  let sid = tls::alloc_sess()
+  if sid < 0 {
+    return -2
+  }
+  let ssl = SSL_new(ctx)
+  if ssl == 0 {
+    return -3
+  }
+  let bm = BIO_s_mem()
+  let rbio = BIO_new(bm)
+  let wbio = BIO_new(bm)
+  if rbio == 0 || wbio == 0 {
+    if rbio != 0 {
+      BIO_free(rbio)
+    }
+    if wbio != 0 {
+      BIO_free(wbio)
+    }
+    SSL_free(ssl)
+    return -4
+  }
+  SSL_set_bio(ssl, rbio, wbio)
+  if is_server != 0 {
+    SSL_set_accept_state(ssl)
+  } else {
+    SSL_set_connect_state(ssl)
+  }
+  if host_len > 0 {
+    let n = tls::copy_nul(host_off, host_len)
+    if n < 0 {
+      SSL_free(ssl)
+      return -5
+    }
+    let c1 = SSL_ctrl(ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_HOST_NAME, nul(tls.str, TLS_STR_SCRATCH, n))
+    let c2 = SSL_set1_host(ssl, nul(tls.str, TLS_STR_SCRATCH, n))
+    if tls::sx32(c1) != 1 || tls::sx32(c2) != 1 {
+      SSL_free(ssl)
+      return -6
+    }
+  }
+  let base = SESS_BASE + 3 * sid
+  tls.slots[base] = ssl
+  tls.slots[base + 1] = rbio
+  tls.slots[base + 2] = wbio
+  return sid
+}
+
+# Feed n bytes of wire ciphertext from tls.cipher[off ..) into the read BIO. Returns bytes taken or <0.
+export fn tls::feed_ciphertext(sid: i64, off: i64, n: i64) -> i64 effects(slots 0,1 owned->owned) {
+  if sid < 0 || sid >= MAX_SESS || len(tls.slots) < TLS_SLOTS_WORDS {
+    return -1
+  }
+  let rbio = tls.slots[SESS_BASE + 3 * sid + 1]
+  if rbio == 0 {
+    return -1
+  }
+  if n == 0 {
+    return 0
+  }
+  if off < 0 || n < 0 || off + n > len(tls.cipher) {
+    return -2
+  }
+  tls.slots[SLOT_SIZE_OUT] = 0
+  let rc = BIO_write_ex(rbio, ro(tls.cipher, off, n), n, mut(tls.slots, SLOT_SIZE_OUT, 1))
+  if tls::sx32(rc) != 1 {
+    return -3
+  }
+  return tls.slots[SLOT_SIZE_OUT]
+}
+
+# Drain up to max_len pending wire bytes of the write BIO into tls.cipher[dst_off ..).
+# Returns bytes drained (0 when none pending) or <0.
+export fn tls::drain_ciphertext(sid: i64, dst_off: i64, max_len: i64) -> i64 effects(slots 0,1 owned->owned) {
+  if sid < 0 || sid >= MAX_SESS || len(tls.slots) < TLS_SLOTS_WORDS {
+    return -1
+  }
+  let wbio = tls.slots[SESS_BASE + 3 * sid + 2]
+  if wbio == 0 {
+    return -1
+  }
+  if dst_off < 0 || max_len <= 0 {
+    return 0
+  }
+  let pending = BIO_ctrl_pending(wbio)
+  if pending <= 0 {
+    return 0
+  }
+  var n = pending
+  if pending > max_len {
+    n = max_len
+  }
+  var ok = 1
+  let end = dst_off + n
+  if end > TLS_BUF_MAX {
+    ok = 0
+  } else {
+    let rlen = len(tls.cipher)
+    if rlen < end {
+      var g = end - rlen
+      if g < 16384 {
+        g = 16384
+      }
+      if g > TLS_BUF_MAX - rlen {
+        g = TLS_BUF_MAX - rlen
+      }
+      grow(tls.cipher, g)
+    }
+  }
+  if ok != 1 {
+    return -2
+  }
+  tls.slots[SLOT_SIZE_OUT] = 0
+  let rc = BIO_read_ex(wbio, mut(tls.cipher, dst_off, n), n, mut(tls.slots, SLOT_SIZE_OUT, 1))
+  if tls::sx32(rc) != 1 {
+    return -3
+  }
+  return tls.slots[SLOT_SIZE_OUT]
+}
+
+# One handshake step. Returns 1 when done, 0 for WANT_READ/WANT_WRITE, <0 for an error (-10 - SSL error).
+export fn tls::handshake_step(sid: i64) -> i64 effects(slot 0 owned->owned) {
+  if sid < 0 || sid >= MAX_SESS || len(tls.slots) < TLS_SLOTS_WORDS {
+    return -1
+  }
+  let ssl = tls.slots[SESS_BASE + 3 * sid]
+  if ssl == 0 {
+    return -1
+  }
+  let r = tls::sx32(SSL_do_handshake(ssl))
+  if r == 1 {
+    tls.slots[SLOT_VERIFY_RES] = tls::sx32(SSL_get_verify_result(ssl))
+    tls.slots[SLOT_LAST_ERR] = 0
+    return 1
+  }
+  let err = tls::sx32(SSL_get_error(ssl, r))
+  if err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE {
+    return 0
+  }
+  let vr = tls::sx32(SSL_get_verify_result(ssl))
+  tls.slots[SLOT_LAST_ERR] = err
+  tls.slots[SLOT_VERIFY_RES] = vr
+  return -10 - err
+}
+
+# Write n plaintext bytes from tls.plain[off ..). Returns bytes written, 0 for WANT_IO, <0 for an error.
+export fn tls::write_plain(sid: i64, off: i64, n: i64) -> i64 effects(slots 0,2 owned->owned) {
+  if sid < 0 || sid >= MAX_SESS || len(tls.slots) < TLS_SLOTS_WORDS {
+    return -1
+  }
+  let ssl = tls.slots[SESS_BASE + 3 * sid]
+  if ssl == 0 {
+    return -1
+  }
+  if n == 0 {
+    return 0
+  }
+  if off < 0 || n < 0 || off + n > len(tls.plain) {
+    return -2
+  }
+  tls.slots[SLOT_SIZE_OUT] = 0
+  let rc = SSL_write_ex(ssl, ro(tls.plain, off, n), n, mut(tls.slots, SLOT_SIZE_OUT, 1))
+  if tls::sx32(rc) == 1 {
+    return tls.slots[SLOT_SIZE_OUT]
+  }
+  let err = tls::sx32(SSL_get_error(ssl, 0))
+  if err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE {
+    return 0
+  }
+  tls.slots[SLOT_LAST_ERR] = err
+  return -10 - err
+}
+
+# Read up to max_len plaintext bytes into tls.plain[dst_off ..).
+# Returns bytes read (>0), 0 for WANT_IO, -1 for end of stream, <-1 for an error.
+export fn tls::read_plain(sid: i64, dst_off: i64, max_len: i64) -> i64 effects(slots 0,2 owned->owned) {
+  if sid < 0 || sid >= MAX_SESS || len(tls.slots) < TLS_SLOTS_WORDS {
+    return -2
+  }
+  let ssl = tls.slots[SESS_BASE + 3 * sid]
+  if ssl == 0 {
+    return -2
+  }
+  if dst_off < 0 || max_len <= 0 {
+    return 0
+  }
+  let end = dst_off + max_len
+  var ok = 1
+  if end > TLS_BUF_MAX {
+    ok = 0
+  } else {
+    let rlen = len(tls.plain)
+    if rlen < end {
+      var g = end - rlen
+      if g < 16384 {
+        g = 16384
+      }
+      if g > TLS_BUF_MAX - rlen {
+        g = TLS_BUF_MAX - rlen
+      }
+      grow(tls.plain, g)
+    }
+  }
+  if ok != 1 {
+    return -3
+  }
+  tls.slots[SLOT_SIZE_OUT] = 0
+  let rc = SSL_read_ex(ssl, mut(tls.plain, dst_off, max_len), max_len, mut(tls.slots, SLOT_SIZE_OUT, 1))
+  if tls::sx32(rc) == 1 {
+    return tls.slots[SLOT_SIZE_OUT]
+  }
+  let err = tls::sx32(SSL_get_error(ssl, 0))
+  if err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE {
+    return 0
+  }
+  if err == SSL_ERROR_ZERO_RETURN {
+    return -1
+  }
+  tls.slots[SLOT_LAST_ERR] = err
+  return -10 - err
+}
+
+# Send close_notify. Returns 1 when done, 0 when pending, <0 for an error.
+export fn tls::shutdown(sid: i64) -> i64 effects(slot 0 owned->owned) {
+  if sid < 0 || sid >= MAX_SESS || len(tls.slots) < TLS_SLOTS_WORDS {
+    return -1
+  }
+  let ssl = tls.slots[SESS_BASE + 3 * sid]
+  if ssl == 0 {
+    return -1
+  }
+  let r = tls::sx32(SSL_shutdown(ssl))
+  if r >= 0 {
+    return r
+  }
+  let err = tls::sx32(SSL_get_error(ssl, r))
+  if err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE {
+    return 0
+  }
+  return -10 - err
+}
+
+# Free a session and its three slots (no-op for an empty slot). Returns 0 or -1.
+export fn tls::session_free(sid: i64) -> i64 effects(slot 0 owned->owned) {
+  if sid < 0 || sid >= MAX_SESS || len(tls.slots) < TLS_SLOTS_WORDS {
+    return -1
+  }
+  let base = SESS_BASE + 3 * sid
+  let ssl = tls.slots[base]
+  if ssl != 0 {
+    SSL_free(ssl)
+    tls.slots[base] = 0
+    tls.slots[base + 1] = 0
+    tls.slots[base + 2] = 0
+  }
+  return 0
+}
+
+# Helpers. Each is exported (see the header); they are written last so the API keeps its order.
+
+# Sign-extend the low 32 bits: a C int returned in a 64-bit register.
+fn tls::sx32(v: i64) -> i64 effects(none) {
+  return (v << 32) >>s 32
+}
+
+# Copy path bytes tls.str[off .. off + n) to tls.str[4096 .. 4096 + n) with a NUL. Returns n + 1 or -1.
+fn tls::copy_nul(off: i64, n: i64) -> i64 effects(slot 3 owned->owned) {
+  if len(tls.str) < TLS_STR_MAX {
+    return -1
+  }
+  if off < 0 || n <= 0 || n >= TLS_STR_SCRATCH || off + n > TLS_STR_SCRATCH {
+    return -1
+  }
+  var i = 0
+  while i < n {
+    let c = i64(tls.str[off + i])
+    if c == 0 {
+      return -1
+    }
+    tls.str[TLS_STR_SCRATCH + i] = u8(c)
+    i += 1
+  }
+  tls.str[TLS_STR_SCRATCH + n] = u8(0)
+  return n + 1
+}
+
+# First free context slot in 0..31, or -1.
+fn tls::alloc_ctx() -> i64 effects(slot 0 owned->owned) {
+  if len(tls.slots) < TLS_SLOTS_WORDS {
+    return -1
+  }
+  var i = 0
+  while i < MAX_CTXS {
+    if tls.slots[CTX_BASE + i] == 0 {
+      return i
+    }
+    i += 1
+  }
+  return -1
+}
+
+# First free session slot triple in 0..31, or -1.
+fn tls::alloc_sess() -> i64 effects(slot 0 owned->owned) {
+  if len(tls.slots) < TLS_SLOTS_WORDS {
+    return -1
+  }
+  var i = 0
+  while i < MAX_SESS {
+    if tls.slots[SESS_BASE + 3 * i] == 0 {
+      return i
+    }
+    i += 1
+  }
+  return -1
+}
