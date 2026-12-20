@@ -112,7 +112,7 @@ sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" > "$O/x64w.rux
 sed 's/^const TARGET_DARWIN = 0$/const TARGET_DARWIN = 1/' "$S/aarch64.rux" > "$O/aarch64_macos.rux"
 for t in "x64w $O/x64w.rux" "a64 $S/aarch64.rux" "a64m $O/aarch64_macos.rux" "opt $S/opt/opt.rul" \
     "tier0 $S/tier0/tier0.rux" "tier2 $S/tier2/tier2.rux" "inspect $S/tools/inspect/inspect.rux" \
-    "graph $S/tools/graph/graph.rux" "trace $S/tools/trace/trace.rul" \
+    "graph $S/tools/graph/graph.rux" "trace $S/tools/trace/trace.rux" \
     "autotune $S/tools/autotune/autotune.rul" "decompile $S/tools/decompile/decompile.rul" \
     "report_issue $S/issue/report_issue.rul" "mcp $S/mcp/mcp.rul" \
     "link $S/tools/link/link.rul" "rl_reader $S/rl_reader.rux"; do

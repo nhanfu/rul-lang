@@ -1,7 +1,8 @@
 #!/bin/sh
 # selfhost/tools/tier0x/gen.sh TOOL: build selfhost/tools/TOOL/TOOL.rul, a developer tool made from the
-# Tier 0 interpreter (selfhost/tier0/[0-8]_*.rul, checked by check_tier0.sh). TOOL is trace or autotune.
-#   trace:    `rul trace` in Rul: the run, then the trace table (trace_tail.rul)
+# Tier 0 interpreter (selfhost/tier0/[0-8]_*.rul, checked by check_tier0.sh). TOOL is autotune (trace
+# is selfhost/tools/trace/trace.rux, written by hand from selfhost/tier0/tier0.rux; this script refuses it).
+#   trace:    (retired) `rul trace`: the run, then the trace table (trace_tail.rul)
 #   autotune: `rul autotune` in Rul: the Tier 0 baseline and the Rust error of structured programs, then
 #             NOT PORTED for the columnar Tier 2 part (autotune_tail.rul)
 # Both share the changes below: setv records each node's value in region 14 (for the trace table),
@@ -13,7 +14,8 @@ D=$(cd "$(dirname "$0")" && pwd)
 T=$(cd "$D/../../tier0" && pwd)
 TOOL=${1:?usage: gen.sh trace|autotune}
 case $TOOL in
-  trace|autotune) ;;
+  trace) echo "gen.sh: trace is written in Rux (selfhost/tools/trace/trace.rux); it is not generated"; exit 2 ;;
+  autotune) ;;
   *) echo "gen.sh: unknown tool $TOOL"; exit 2 ;;
 esac
 OUTDIR=$(cd "$D/.." && pwd)/$TOOL

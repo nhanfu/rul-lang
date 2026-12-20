@@ -1,0 +1,4376 @@
+# selfhost/tools/trace/trace.rux: `rul trace` written in Rux. The Tier 0 reference interpreter
+# (selfhost/tier0/tier0.rux, the same functions) with the trace table added.
+#
+# Reads one verified `.rl` image on stdin and runs it with the Tier 0 semantics of
+# `execute_tier0_with_io` (src/engine.rs), recording the value of every node it runs, then prints
+# the trace table that `rul trace` prints (src/engine.rs format_trace_table):
+#   - the header `=== RUL (.rl) WHITE-BOX EXECUTION TRACE (<n> SSA Nodes) ===` and the column titles;
+#   - one row per node: NODE, OPCODE (Debug name), LIVE (always yes), KIND (ScalarI64, ScalarMask,
+#     ScalarU8 or Unused), LEN, MIN, MAX, SUM/TRUES, NAN/INF and up to four SAMPLE values.
+# A run that fails prints the Rust error on stderr and exits 1 (a runtime error, or a SysExit
+# executed before the output node has a value); an error that this tool does not reproduce exactly
+# (arena data, an error outside the ported set, f64 values in a structured program) exits 2 with
+# `NOT PORTED: ...`. A program whose values the table cannot print exactly (f64 values, or integers
+# above 2^53) prints the dump of `tier2 --trace` instead and exits 5: the `rul` driver then prints
+# the table (selfhost/cli.rux). An opcode without an implementation stops with
+# `ERR unsupported opcode <op> at node <index>` (hex) and exit code 2, as tier0.rux does.
+# Arguments: `trace [<stdin> [<arg>...]]` (the stdin file of the program, its arguments; `-` or no
+# argument: empty stdin). A leading `--report <file>` is read past (args) and nothing is written to <file>.
+#
+# Trace recording: setv (the value of each node, as tier0.rux) also writes region 14, two words per
+# node: word 2j = 1 when node j produced a value, word 2j+1 = that value (the last one). Node
+# values are then read back by the table functions (tvop, tbad, trow, tdump).
+#
+# Regions: 0 = input image, 1 = stdout of the interpreted program (written at exit), 2 = globals, 3 = function table (5 words per
+# function: start, end, proof window base, window length, arity), 4 = value stack, 5 = call
+# stack (5 words per frame), 6 = node tables, 7 = interpreted region descriptors (5 words per
+# slot: base, len, max, elem, role), 8 = interpreted region words, 9 = scan stack, 10 = our
+# error message buffer, 11 = stderr of the interpreted program (written at exit), 12 = the
+# program's stdin bytes, 13 = scratch for one of our arguments, 14 = the trace table (two words per node).
+#
+# The error messages name the failing node (G_ENODE), the bounds details of the last region access
+# (G_BOK..G_BLEN, or G_E1..G_E3 of a slice check of a Sys node) and the loop bound (G_LOOPN, G_LOOPL).
+# Errors the trace does not report with the Rust message (depth, region allocation, cast, const data,
+# indirect call) are NOT PORTED.
+cap STDIO|FS_READ|FS_WRITE|CLOCK|DIVERGE|NET
+
+region r_image: u8 slot 0 min 0 max 268435456
+region r_out: u8 slot 1 min 0 max 268435456
+region r_globals: i64 slot 2 min 1104 max 1104
+region r_funcs: i64 slot 3 min 0 max 1310720
+region r_vals: i64 slot 4 min 0 max 16777216
+region r_calls: i64 slot 5 min 0 max 32768
+region r_nodes: i64 slot 6 min 0 max 16777216
+region r_regdesc: i64 slot 7 min 512 max 512
+region r_regwords: i64 slot 8 min 0 max 16777216
+region r_scan: i64 slot 9 min 0 max 16777216
+region r_err: u8 slot 10 min 0 max 1048576
+region r_stderr: u8 slot 11 min 0 max 268435456
+region r_stdin: u8 slot 12 min 0 max 268435456
+region r_arg: u8 slot 13 min 0 max 1048576
+region r_tab: i64 slot 14 min 0 max 16777216
+
+# globals (region 2)
+const G_NN = 0
+const G_NP = 1
+const G_NODES = 2
+const G_PROOFS = 3
+const G_CAP = 4
+const G_OUT = 5
+const G_NFUNC = 6
+const G_ENTRY = 7
+const G_DEPTH = 8
+const G_PENDA = 9
+const G_PENDB = 10
+const G_HEAP = 11
+const G_OUTSLOT = 12
+const G_OLEN = 13
+const G_ELEN = 14
+const G_ILEN = 15
+const G_RESULT = 16
+const G_SERR = 17
+# runtime error details (tr::fail): the node being run, then up to three numbers
+const G_ENODE = 18
+const G_E1 = 19
+const G_E2 = 20
+const G_E3 = 21
+# the program's arguments are our arguments G_ABASE.. (G_NARG of them); stdin is region 12
+# (G_SLEN bytes, G_SPOS read so far)
+const G_ABASE = 22
+const G_NARG = 23
+const G_SLEN = 24
+const G_SPOS = 25
+const G_BOK = 41
+const G_BSLOT = 42
+const G_BIDX = 43
+const G_BLEN = 44
+const G_LOOPN = 45
+const G_LOOPL = 46
+# open descriptors (tr::sysopen): their count, the monotonic clock origin (set when G_MONOS is 1),
+# the native stat scratch at 64..71 and the descriptor table FDT+fd (fd 3..1023)
+const G_NOPEN = 26
+const G_MONO0 = 27
+const G_MONOS = 28
+# channels (tr::chent): table base + 1, the value of the last scalar receive, free list + 1
+const G_CHT = 29
+const G_CHV = 30
+const G_CHFR = 31
+const FDT = 80
+# sockets: the largest payload of one native call, and the region 13 offset of a sockaddr
+const NETA = 1044480
+
+# opcodes (src/bytecode.rs)
+const OP_CONSTI64 = 0x05
+const OP_CONSTF64 = 0x02
+const OP_LOCALGET = 0x06
+const OP_LOCALSET = 0x07
+const OP_ADD = 0x10
+const OP_SELECTZERO = 0x15
+const OP_MIN = 0x16
+const OP_MAX = 0x17
+const OP_ABS = 0x1A
+const OP_FLOOR = 0x1C
+const OP_CEIL = 0x1D
+const OP_SUB = 0x11
+const OP_MUL = 0x12
+const OP_DIV = 0x13
+const OP_CMPGT = 0x14
+const OP_CMPLT = 0x18
+const OP_CMPEQ = 0x19
+const OP_MASKAND = 0x25
+const OP_MASKOR = 0x26
+const OP_MASKNOT = 0x28
+const OP_CAST = 0x29
+const OP_BITAND = 0x2A
+const OP_BITOR = 0x2B
+const OP_BITXOR = 0x2C
+const OP_SHL = 0x2D
+const OP_SHRU = 0x2E
+const OP_REM = 0x2F
+const OP_SHRS = 0x38
+const OP_CMPLTU = 0x39
+const OP_BLOCK = 0x50
+const OP_LOOP = 0x51
+const OP_IF = 0x52
+const OP_ELSE = 0x53
+const OP_END = 0x54
+const OP_BR = 0x55
+const OP_BRIF = 0x56
+const OP_FUNC = 0x57
+const OP_RETURN = 0x58
+const OP_CALL = 0x59
+const OP_CALLARG = 0x5A
+const OP_SYSEXIT = 0x78
+const OP_SYSARGC = 0x70
+const OP_SYSARGV = 0x71
+const OP_SYSREAD = 0x73
+const OP_CONSTDATALEN = 0x08
+const OP_CONSTDATALOAD = 0x09
+const OP_BRTABLE = 0x5B
+const OP_CALLINDIRECT = 0x5C
+
+# Rust Tier 0 limits (src/bytecode.rs)
+const MAX_CALL_DEPTH = 4096
+const ERR_DIV = 1
+const ERR_LOOP = 2
+const ERR_DEPTH = 3
+const ERR_STATE = 4
+const ERR_REGION = 5
+const ERR_BOUNDS = 6
+const ERR_CAST = 7
+const ERR_CONST = 8
+const ERR_ICALL = 9
+
+data d0 {
+K_HEX = "0123456789abcdef"
+K_ERR_OP = "ERR unsupported opcode "
+K_AT = " at node "
+K_ERR_RL = "ERR input is not a valid .rl image"
+K_E_PRE = "Error: "
+K_E_DIV = "integer division or remainder error at node #"
+K_E_LOOP = "loop bound exceeded at Loop node #"
+K_E_LIMIT = ": back-edge limit "
+K_E_EXH = " exhausted"
+K_E_DEPTH = "call stack guard exceeded"
+K_E_STATE = "invalid operand state at node #"
+K_E_REGION = "region allocation or length constraint failed for slot #"
+K_E_BOUNDS = "region bounds out of range at node #"
+K_E_SLOT = " (slot #"
+K_E_IDX = "): index="
+K_E_LEN = ", len="
+K_E_CAST = "float-to-integer cast out of range at node #"
+K_E_CONST = "const data load out of bounds at node #"
+K_E_SEG = " (seg #"
+K_E_SEGLEN = ", seg_len="
+K_E_ICALL = "indirect call index out of bounds at node #"
+K_E_TABLE = " (table #"
+K_E_ENTRY = ", entry_count="
+K_OUT_I64 = "[RUL RUN OK] Output_i64="
+K_OUT_U8 = "[RUL RUN OK] Output_u8="
+K_OUT_BOOL = "[RUL RUN OK] Output_bool="
+K_OUT_F64 = "[RUL RUN OK] Output_f64"
+K_BITS = " (bits=0x"
+K_NL = "\n"
+K_CLOSE = ")\n"
+K_TRUE = "true"
+K_FALSE = "false"
+K_REPORT = "--report"
+K_ERR_STDIN = "ERR cannot read the stdin file of the program"
+K_MAG = "9223372036854775808"
+K_D4 = ".0000"
+K_D3 = ".000"
+K_YES = "yes   "
+K_KI64 = "ScalarI64   "
+K_KMASK = "ScalarMask  "
+K_KU8 = "ScalarU8    "
+K_KUNU = "Unused      "
+K_EMPTYS = "[]"
+K_T1 = "=== RUL (.rl) WHITE-BOX EXECUTION TRACE ("
+K_T2 = " SSA Nodes) ===\n"
+K_T3 = "NODE   OPCODE          LIVE  KIND             LEN          MIN          MAX      SUM/TRUES NAN/INF  SAMPLE[0..4]\n"
+K_NP = "NOT PORTED: this trace needs a value or an error that the tool does not port (f64 value, |value| > 2^53, arena data, or an error outside the ported set)"
+K_OPN = hex "0000000000000000000000000000000000000000000000000a4172656e61496e7075740000000000000000000000000008436f6e73744636340000000000000000000000000000000a4172656e61536c696365000000000000000000000000000b4172656e614d757461746500000000000000000000000008436f6e7374493634000000000000000000000000000000084c6f63616c476574000000000000000000000000000000084c6f63616c5365740000000000000000000000000000000c436f6e7374446174614c656e00000000000000000000000d436f6e7374446174614c6f616400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000034164640000000000000000000000000000000000000000035375620000000000000000000000000000000000000000034d756c000000000000000000000000000000000000000003446976000000000000000000000000000000000000000005436d7047740000000000000000000000000000000000000a53656c6563745a65726f00000000000000000000000000034d696e0000000000000000000000000000000000000000034d6178000000000000000000000000000000000000000005436d704c7400000000000000000000000000000000000005436d70457100000000000000000000000000000000000003416273000000000000000000000000000000000000000004537172740000000000000000000000000000000000000005466c6f6f72000000000000000000000000000000000000044365696c00000000000000000000000000000000000000024c6e0000000000000000000000000000000000000000000345787000000000000000000000000000000000000000000d46696c746572436f6d70616374000000000000000000000952656475636553756d0000000000000000000000000000095265647563654d61780000000000000000000000000000064761746865720000000000000000000000000000000000095265647563654d696e0000000000000000000000000000074d61736b416e6400000000000000000000000000000000064d61736b4f72000000000000000000000000000000000003466d610000000000000000000000000000000000000000074d61736b4e6f740000000000000000000000000000000004436173740000000000000000000000000000000000000006426974416e640000000000000000000000000000000000054269744f7200000000000000000000000000000000000006426974586f7200000000000000000000000000000000000353686c00000000000000000000000000000000000000000453687255000000000000000000000000000000000000000352656d00000000000000000000000000000000000000000b52696e67456e717565756500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004536872530000000000000000000000000000000000000006436d704c745500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e417373657274436f6e747261637400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005426c6f636b000000000000000000000000000000000000044c6f6f700000000000000000000000000000000000000002496600000000000000000000000000000000000000000004456c73650000000000000000000000000000000000000003456e6400000000000000000000000000000000000000000242720000000000000000000000000000000000000000000442724966000000000000000000000000000000000000000446756e63000000000000000000000000000000000000000652657475726e00000000000000000000000000000000000443616c6c000000000000000000000000000000000000000743616c6c417267000000000000000000000000000000000742725461626c65000000000000000000000000000000000c43616c6c496e646972656374000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009526567696f6e4e657700000000000000000000000000000a526567696f6e47726f770000000000000000000000000009526567696f6e4c656e00000000000000000000000000000a526567696f6e4c6f6164000000000000000000000000000b526567696f6e53746f72650000000000000000000000000a526567696f6e46726565000000000000000000000000000b526567696f6e4c656173650000000000000000000000000e526567696f6e456e644c656173650000000000000000000a526567696f6e4d6f7665000000000000000000000000000a526567696f6e44726f70000000000000000000000000000c526567696f6e436f6c756d6e000000000000000000000011526567696f6e436f6c756d6e53746f7265000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000075379734172676300000000000000000000000000000000075379734172677600000000000000000000000000000000095379734f70656e4174000000000000000000000000000007537973526561640000000000000000000000000000000008537973577269746500000000000000000000000000000008537973436c6f73650000000000000000000000000000000753797353746174000000000000000000000000000000000f537973436c6f636b47657474696d65000000000000000007537973457869740000000000000000000000000000000009537973536f636b657400000000000000000000000000000d537973536574736f636b6f7074000000000000000000000753797342696e6400000000000000000000000000000000095379734c697374656e00000000000000000000000000000953797341636365707400000000000000000000000000000a537973436f6e6e656374000000000000000000000000000e537973476574736f636b6e616d650000000000000000000953797353656e64546f00000000000000000000000000000b5379735265637646726f6d0000000000000000000000000e53797345706f6c6c4372656174650000000000000000000b53797345706f6c6c43746c0000000000000000000000000c53797345706f6c6c576169740000000000000000000000084368616e53656e640000000000000000000000000000000b4368616e54727953656e64000000000000000000000000084368616e526563760000000000000000000000000000000b4368616e547279526563760000000000000000000000000b4368616e5265637656616c000000000000000000000000094368616e436c6f736500000000000000000000000000000a5379734576656e746664000000000000000000000000000f4368616e42696e644576656e7466640000000000000000095461736b537061776e0000000000000000000000000000085461736b4a6f696e000000000000000000000000000000085461736b53656c660000000000000000000000000000000b537973437075436f756e740000000000000000000000000646666942756600000000000000000000000000000000000746666943616c6c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+K_VALOP = hex "00000100000101010101000000000000010101010100000001010000000000000000000000010100010101010101010100000000000000000101000000000000000000000000000000000000000000000000000000000001000000000000000000010101000000000000000000000000010101010101010100010101010101010101010101010101010101010000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+}
+
+# ---------------------------------------------------------------- image bytes (region 0)
+
+fn tr::in8(p0: i64) -> i64 {
+  return i64(r_image[p0])
+}
+
+fn tr::in16(p0: i64) -> i64 {
+  let lo = tr::in8(p0)
+  return lo | (tr::in8(p0 + 1) << 8)
+}
+
+fn tr::in32(p0: i64) -> i64 {
+  let lo = tr::in16(p0)
+  return lo | (tr::in16(p0 + 2) << 16)
+}
+
+# ---------------------------------------------------------------- node and proof fields
+
+# absolute byte offset of node `i`
+fn tr::nbase(p0: i64) -> i64 {
+  let n = r_globals[G_NODES]
+  return n + (p0 << 4)
+}
+
+fn tr::nop(p0: i64) -> i64 {
+  return tr::in8(tr::nbase(p0))
+}
+
+# lane byte: high nibble element (1 f64, 2 i64, 3 mask, 5 u8), low nibble width
+fn tr::nlane(p0: i64) -> i64 {
+  return tr::in8(tr::nbase(p0) + 1)
+}
+
+fn tr::npidx(p0: i64) -> i64 {
+  return tr::in8(tr::nbase(p0) + 3)
+}
+
+# in_a: u32 at +8
+fn tr::na(p0: i64) -> i64 {
+  return tr::in32(tr::nbase(p0) + 8)
+}
+
+# in_b: u32 at +12
+fn tr::nbb(p0: i64) -> i64 {
+  return tr::in32(tr::nbase(p0) + 12)
+}
+
+# ConstI64 value of node `i`: in_a low half, in_b high half
+fn tr::nconst(p0: i64) -> i64 {
+  let lo = tr::na(p0)
+  return lo | (tr::nbb(p0) << 32)
+}
+
+# proof entry `k` (0-based) field f: 0 rule, 1 target, 2 lo, 3 hi, 4 witness
+fn tr::pf(p0: i64, p1: i64) -> i64 {
+  var r = 0
+  r = 0
+  let pb = r_globals[G_PROOFS]
+  let base = pb + (p0 << 4)
+  if p1 == 0 {
+    r = tr::in16(base)
+  }
+  if p1 == 1 {
+    let o2 = base + 2
+    r = tr::in16(o2)
+  }
+  if 1 < p1 {
+    let o4 = (base + (p1 << 2)) - 4
+    r = tr::in32(o4)
+  }
+  return r
+}
+
+# ---------------------------------------------------------------- frames and errors
+
+# nv(fb, fs, r): value of the operand `r` of a node of the frame at base `fb`. Operands inside a
+# function body are relative to its first node (`fs` is unused; a top-level program has fs = 0)
+fn tr::nv(fb: i64, fs: i64, r: i64) -> i64 {
+  return r_vals[fb + (r + 64)]
+}
+
+# setv(fb, fs, j, v): store `v` as the value of node `j`, and record it for the trace table (region 14:
+# word 2j = 1, word 2j+1 = v)
+fn tr::setv(fb: i64, fs: i64, j: i64, v: i64) -> i64 {
+  r_vals[fb + ((j - fs) + 64)] = v
+  let tf = j * 2
+  r_tab[tf] = 1
+  r_tab[tf + 1] = v
+  return 0
+}
+
+# grow the value stack so that words below `need` exist
+fn tr::vneed(p0: i64) -> i64 {
+  var len = 0
+  len = len(r_vals)
+  if len < p0 {
+    grow(r_vals, (p0 - len) + 4096)
+  }
+  return 0
+}
+
+# eputc(b): append one byte to the stderr buffer (region 10)
+fn tr::eputc(p0: i64) -> i64 {
+  var p = 0
+  p = r_globals[G_ELEN]
+  if !(p < len(r_err)) {
+    grow(r_err, 4096)
+  }
+  r_err[p] = u8(p0)
+  r_globals[G_ELEN] = p + 1
+  return 0
+}
+
+# emsg(off, len): append constant data bytes to the stderr buffer
+fn tr::emsg(off: i64, len: i64) -> i64 {
+  var i = 0
+  i = 0
+  loop {
+    break if i == len
+    tr::eputc(i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# edec(v): signed decimal to the stderr buffer
+fn tr::edec(v: i64) -> i64 {
+  if v < 0 {
+    tr::eputc(45)
+    if v == (-9223372036854775808) {
+      tr::emsg("K_MAG.off", "K_MAG.len")
+      return 0
+    }
+    tr::edec(0 - v)
+    return 0
+  }
+  if 9 < v {
+    tr::edec(v / 10)
+  }
+  tr::eputc((v % 10) + 48)
+  return 0
+}
+
+# ---------------------------------------------------------------- the trace's error messages (trace_early)
+
+# edecp(v): decimal digits of a non-negative value, to the stderr buffer (region 10)
+fn tr::edecp(v: i64) -> i64 {
+  if 9 < v {
+    tr::edecp(v / 10)
+  }
+  tr::eputc((v % 10) + 48)
+  return 0
+}
+
+# tesd(v): signed decimal to the stderr buffer
+fn tr::tesd(v: i64) -> i64 {
+  if v < 0 {
+    tr::eputc(45)
+    let pv = 0 - v
+    tr::edecp(pv)
+  }
+  if !(v < 0) {
+    tr::edecp(v)
+  }
+  return 0
+}
+
+# tfin(): end the trace after an error: the message is in the stderr buffer (region 10)
+fn tr::tfin() -> i64 {
+  tr::eputc(10)
+  sys_write(2, r_err, 0, r_globals[G_ELEN])
+  sys_exit(1)
+  return 0
+}
+
+# tnp(): an error that this tool does not reproduce with the Rust message (NOT PORTED, exit 2)
+fn tr::tnp() -> i64 {
+  r_globals[G_ELEN] = 0
+  tr::emsg("K_NP.off", "K_NP.len")
+  tr::eputc(10)
+  sys_write(2, r_err, 0, r_globals[G_ELEN])
+  sys_exit(2)
+  return 0
+}
+
+# tfail(code): the error of the Tier 0 run (replaces `fail` of tier0.rux in the trace build). The
+# messages are the Rust ExecError ones: the node is G_ENODE (the node being run), the bounds details
+# come from the region access (G_BOK, G_BSLOT, G_BIDX, G_BLEN) or from a slice check of a Sys node
+# (G_E1..G_E3), the loop bound from tfloop (G_LOOPN, G_LOOPL). Other errors are NOT PORTED.
+fn tr::tfail(code: i64) -> i64 {
+  r_globals[G_ELEN] = 0
+  tr::emsg("K_E_PRE.off", "K_E_PRE.len")
+  let cur = r_globals[G_ENODE]
+  if code == ERR_DIV {
+    tr::emsg("K_E_DIV.off", "K_E_DIV.len")
+    tr::edecp(cur)
+    tr::tfin()
+  }
+  if code == ERR_STATE {
+    tr::emsg("K_E_STATE.off", "K_E_STATE.len")
+    tr::edecp(cur)
+    tr::tfin()
+  }
+  if code == ERR_BOUNDS {
+    if r_globals[G_BOK] == 1 {
+      tr::emsg("K_E_BOUNDS.off", "K_E_BOUNDS.len")
+      tr::edecp(cur)
+      tr::emsg("K_E_SLOT.off", "K_E_SLOT.len")
+      tr::edecp(r_globals[G_BSLOT])
+      tr::emsg("K_E_IDX.off", "K_E_IDX.len")
+      tr::tesd(r_globals[G_BIDX])
+      tr::emsg("K_E_LEN.off", "K_E_LEN.len")
+      tr::tesd(r_globals[G_BLEN])
+      tr::tfin()
+    }
+    tr::emsg("K_E_BOUNDS.off", "K_E_BOUNDS.len")
+    tr::edecp(cur)
+    tr::emsg("K_E_SLOT.off", "K_E_SLOT.len")
+    tr::edecp(r_globals[G_E1])
+    tr::emsg("K_E_IDX.off", "K_E_IDX.len")
+    tr::tesd(r_globals[G_E2])
+    tr::emsg("K_E_LEN.off", "K_E_LEN.len")
+    tr::tesd(r_globals[G_E3])
+    tr::tfin()
+  }
+  if code == ERR_LOOP {
+    let ln = r_globals[G_LOOPN]
+    if -1 < ln {
+      tr::emsg("K_E_LOOP.off", "K_E_LOOP.len")
+      tr::edecp(ln)
+      tr::emsg("K_E_LIMIT.off", "K_E_LIMIT.len")
+      tr::edecp(r_globals[G_LOOPL])
+      tr::emsg("K_E_EXH.off", "K_E_EXH.len")
+      tr::tfin()
+    }
+  }
+  tr::tnp()
+  return 0
+}
+
+# tfloop(tgt, lim): the loop bound lim of the Loop node tgt is exhausted (brto)
+fn tr::tfloop(tgt: i64, lim: i64) -> i64 {
+  r_globals[G_LOOPN] = tgt
+  r_globals[G_LOOPL] = lim
+  tr::tfail(ERR_LOOP)
+  return 0
+}
+
+# texit(): a SysExit executed by the program. The Rust trace takes the early exit with the values
+# computed so far. A program with functions has no value of its output (the Func node) then, so it
+# fails with InvalidOperandState at the output node. Without functions it fails the same way unless
+# the output node already has a value (it ran, and its opcode gives one: K_VALOP); then the run
+# just ends here (returns 0; the caller stops the run) and the trace goes on as after a normal end.
+fn tr::texit() -> i64 {
+  let nofx = r_globals[G_NFUNC] == 0
+  let ox = r_globals[G_OUT]
+  let oran = r_tab[ox * 2] == 1
+  let oop = tr::nop(ox)
+  let oval = i64(d0["K_VALOP.off" + oop]) == 1
+  let ohas = oran && oval
+  if nofx && ohas {
+    return 0
+  }
+  r_globals[G_ELEN] = 0
+  tr::emsg("K_E_PRE.off", "K_E_PRE.len")
+  tr::emsg("K_E_STATE.off", "K_E_STATE.len")
+  tr::edecp(r_globals[G_OUT])
+  tr::eputc(10)
+  sys_write(2, r_err, 0, r_globals[G_ELEN])
+  sys_exit(1)
+  return 0
+}
+
+# ---------------------------------------------------------------- value opcodes
+
+# ehex(v, n): hex digits of v to the stderr buffer
+fn tr::ehex(v: i64, n: i64) -> i64 {
+  var i = 0
+  i = n
+  loop {
+    break if i < 1
+    let d2 = (v >> ((i - 1) << 2)) & 15
+    let big = 9 < d2
+    let c = d2 + 48
+    if big {
+      tr::eputc(d2 + 87)
+    }
+    if !big {
+      tr::eputc(c)
+    }
+    i = i - 1
+  }
+  return 0
+}
+
+# unsupported(op, pc): an opcode without an implementation (exit 2, as the x86_64 backend)
+fn tr::unsupported(op: i64, pc: i64) -> i64 {
+  tr::emsg("K_ERR_OP.off", "K_ERR_OP.len")
+  tr::ehex(op, 2)
+  tr::emsg("K_AT.off", "K_AT.len")
+  tr::ehex(pc, 8)
+  tr::eputc(10)
+  sys_write(2, r_err, 0, r_globals[G_ELEN])
+  sys_exit(2)
+  return 0
+}
+
+# ---------------------------------------------------------------- stdout and stderr of the program
+
+# obyte(b): append one byte to the stdout buffer (region 1); the buffer is written at the end
+fn tr::obyte(p0: i64) -> i64 {
+  var p = 0
+  p = r_globals[G_OLEN]
+  if !(p < len(r_out)) {
+    grow(r_out, 4096)
+  }
+  r_out[p] = u8(p0)
+  r_globals[G_OLEN] = p + 1
+  return 0
+}
+
+# ostr(off, len): append constant data bytes to the stdout buffer
+fn tr::ostr(off: i64, len: i64) -> i64 {
+  var i = 0
+  i = 0
+  loop {
+    break if i == len
+    tr::obyte(i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# serrb(b): append one byte to the stderr buffer of the interpreted program (region 11)
+fn tr::serrb(p0: i64) -> i64 {
+  var p = 0
+  p = r_globals[G_SERR]
+  if !(p < len(r_stderr)) {
+    grow(r_stderr, 4096)
+  }
+  r_stderr[p] = u8(p0)
+  r_globals[G_SERR] = p + 1
+  return 0
+}
+
+# ---------------------------------------------------------------- region descriptors (region 7)
+# 8 words per slot: 0 base, 1 len, 2 cap (words reserved at base), 3 min_len, 4 max_len,
+# 5 elem, 6 role, 7 declared (1 when the program declares the slot)
+
+fn tr::dget(p0: i64, p1: i64) -> i64 {
+  return r_regdesc[(p0 * 8) + p1]
+}
+
+fn tr::dset(p0: i64, p1: i64, p2: i64) -> i64 {
+  r_regdesc[(p0 * 8) + p1] = p2
+  return 0
+}
+
+# rchk(slot): the slot must be declared by the program (else the region access fails)
+fn tr::rchk(slot: i64) -> i64 {
+  if tr::dget(slot, 7) == 0 {
+    r_globals[G_E1] = slot
+    tr::tfail(ERR_REGION)
+  }
+  return 0
+}
+
+# halloc(n): base of `n` fresh words in the region heap (region 8); the heap is never reused
+fn tr::halloc(n: i64) -> i64 {
+  let base = r_globals[G_HEAP]
+  let nh = base + n
+  r_globals[G_HEAP] = nh
+  let len = len(r_regwords)
+  if len < nh {
+    grow(r_regwords, (nh - len) + 4096)
+  }
+  return base
+}
+
+# hzero(base, n): zero `n` heap words from `base`
+fn tr::hzero(base: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < n)
+    r_regwords[base + i] = 0
+    i = i + 1
+  }
+  return 0
+}
+
+# Region operations with their Rust Tier 0 errors (src/engine.rs): any failure exits 1.
+
+# rnew(slot, n): RegionNew
+fn tr::rnew(slot: i64, n: i64) -> i64 {
+  tr::rchk(slot)
+  let mn = tr::dget(slot, 3)
+  let mx = tr::dget(slot, 4)
+  if n < mn {
+    r_globals[G_E1] = slot
+    tr::tfail(ERR_REGION)
+  }
+  if mx < n {
+    r_globals[G_E1] = slot
+    tr::tfail(ERR_REGION)
+  }
+  if tr::dget(slot, 2) < n {
+    tr::dset(slot, 0, tr::halloc(n))
+    tr::dset(slot, 2, n)
+  }
+  tr::hzero(tr::dget(slot, 0), n)
+  tr::dset(slot, 1, n)
+  return 0
+}
+
+# rgrow(slot, add): RegionGrow, returns the new length
+fn tr::rgrow(slot: i64, add: i64) -> i64 {
+  var nl
+  var nc
+  var len
+  var i
+  nl = 0
+  nc = 0
+  len = 0
+  i = 0
+  tr::rchk(slot)
+  len = tr::dget(slot, 1)
+  if add < 0 {
+    r_globals[G_E1] = slot
+    tr::tfail(ERR_REGION)
+  }
+  nl = len + add
+  let mn = tr::dget(slot, 3)
+  let mx = tr::dget(slot, 4)
+  if nl < mn {
+    r_globals[G_E1] = slot
+    tr::tfail(ERR_REGION)
+  }
+  if mx < nl {
+    r_globals[G_E1] = slot
+    tr::tfail(ERR_REGION)
+  }
+  let cap = tr::dget(slot, 2)
+  if cap < nl {
+    nc = cap * 2
+    if nc < nl {
+      nc = nl + 0
+    }
+    let nb = tr::halloc(nc)
+    let old = tr::dget(slot, 0)
+    i = 0
+    loop {
+      break if !(i < len)
+      let src = old + i
+      let dst = nb + i
+      r_regwords[dst] = r_regwords[src]
+      i = i + 1
+    }
+    tr::dset(slot, 0, nb)
+    tr::dset(slot, 2, nc)
+  }
+  tr::hzero(tr::dget(slot, 0) + len, add)
+  tr::dset(slot, 1, nl)
+  return nl
+}
+
+# rload(slot, idx) and rstore(slot, idx, v)
+fn tr::rload(slot: i64, idx: i64) -> i64 {
+  var v = 0
+  tr::rchk(slot)
+  let len = tr::dget(slot, 1)
+  r_globals[G_BOK] = 1
+  r_globals[G_BSLOT] = slot
+  r_globals[G_BIDX] = idx
+  r_globals[G_BLEN] = len
+  let neg = idx < 0
+  r_globals[G_E1] = slot
+  r_globals[G_E2] = idx
+  r_globals[G_E3] = len
+  if neg {
+    tr::tfail(ERR_BOUNDS)
+  }
+  if !(idx < len) {
+    tr::tfail(ERR_BOUNDS)
+  }
+  v = r_regwords[tr::dget(slot, 0) + idx]
+  return v
+}
+
+fn tr::rstore(p0: i64, p1: i64, p2: i64) -> i64 {
+  tr::rchk(p0)
+  let len = tr::dget(p0, 1)
+  r_globals[G_BOK] = 1
+  r_globals[G_BSLOT] = p0
+  r_globals[G_BIDX] = p1
+  r_globals[G_BLEN] = len
+  let neg = p1 < 0
+  r_globals[G_E1] = p0
+  r_globals[G_E2] = p1
+  r_globals[G_E3] = len
+  if neg {
+    tr::tfail(ERR_BOUNDS)
+  }
+  if !(p1 < len) {
+    tr::tfail(ERR_BOUNDS)
+  }
+  r_regwords[tr::dget(p0, 0) + p1] = p2
+  return 0
+}
+
+# rfree(slot): RegionFree and RegionDrop release the words
+fn tr::rfree(slot: i64) -> i64 {
+  tr::rchk(slot)
+  tr::dset(slot, 0, 0)
+  tr::dset(slot, 1, 0)
+  tr::dset(slot, 2, 0)
+  return 0
+}
+
+# rmove(src, dst): RegionMove hands the storage of `src` to `dst`
+fn tr::rmove(src: i64, dst: i64) -> i64 {
+  if src == dst {
+    r_globals[G_E1] = src
+    tr::tfail(ERR_REGION)
+  }
+  tr::rchk(src)
+  tr::rchk(dst)
+  let b = tr::dget(src, 0)
+  let l = tr::dget(src, 1)
+  let c = tr::dget(src, 2)
+  tr::dset(dst, 0, b)
+  tr::dset(dst, 1, l)
+  tr::dset(dst, 2, c)
+  tr::dset(src, 0, 0)
+  tr::dset(src, 1, 0)
+  tr::dset(src, 2, 0)
+  return 0
+}
+
+# sfill(base, pos, n): copy n stdin bytes from position pos to the heap words at base
+fn tr::sfill(base: i64, pos: i64, n: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < n)
+    let w = i64(r_stdin[pos + k])
+    r_regwords[base + k] = w
+    k = k + 1
+  }
+  return 0
+}
+
+# span(slot, off, len): the u8 region slice checks of SysArgv and SysRead (src/engine.rs
+# `check_region_slice_bounds`); returns the heap base of the region
+fn tr::span(slot: i64, off: i64, len: i64) -> i64 {
+  tr::rchk(slot)
+  if !(tr::dget(slot, 5) == 5) {
+    tr::tfail(ERR_STATE)
+  }
+  let rlen = tr::dget(slot, 1)
+  let oneg = off < 0
+  let lneg = len < 0
+  let ol = off + len
+  let oob = rlen < ol
+  if (oneg || lneg) || oob {
+    r_globals[G_E1] = slot
+    r_globals[G_E2] = ol
+    r_globals[G_E3] = rlen
+    if lneg {
+      r_globals[G_E2] = len
+    }
+    if oneg {
+      r_globals[G_E2] = off
+    }
+    tr::tfail(ERR_BOUNDS)
+  }
+  return tr::dget(slot, 0)
+}
+
+# rinit(): declare the regions of the program (RegionDecl proofs); the minimum length is zeroed
+fn tr::rinit() -> i64 {
+  var k
+  var np
+  var sl
+  var mn
+  var mx
+  var w
+  var el
+  var ro
+  var nb
+  np = r_globals[G_NP]
+  k = 0
+  loop {
+    break if k == np
+    if tr::pf(k, 0) == 6 {
+      sl = tr::pf(k, 1)
+      mn = tr::pf(k, 2)
+      mx = tr::pf(k, 3)
+      w = tr::pf(k, 4)
+      el = w & 255
+      ro = (w >> 8) & 255
+      tr::dset(sl, 7, 1)
+      tr::dset(sl, 3, mn)
+      tr::dset(sl, 4, mx)
+      tr::dset(sl, 5, el)
+      tr::dset(sl, 6, ro)
+      let isin = ro == 1
+      if isin {
+        # the Input region holds the whole stdin, which SysRead(0) then sees as read
+        mn = r_globals[G_SLEN]
+        if mx < mn {
+          r_globals[G_E1] = sl
+          tr::tfail(ERR_REGION)
+        }
+        r_globals[G_SPOS] = mn
+      }
+      nb = tr::halloc(mn)
+      tr::dset(sl, 0, nb)
+      tr::dset(sl, 1, mn)
+      tr::dset(sl, 2, mn)
+      if isin {
+        tr::sfill(nb, 0, mn)
+      }
+      if ro == 2 {
+        r_globals[G_OUTSLOT] = sl
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- files and the clock
+# The program's descriptors are the native ones of this process (the runtime keeps the same table as
+# src/engine.rs Tier0FdTable: the lowest free slot of 3..1023). FDT+fd holds what Tier 0 knows of an
+# open descriptor (0: not open; bit 0 a file, bit 1 a directory, bit 2 readable, bit 3 writable);
+# G_NOPEN counts the open descriptors. The program's capabilities are checked here, in the order of
+# eval_sys_op_tier0, before the native call (this process holds every capability).
+
+# g13(): region 13 (scratch bytes) holds 1 MiB
+fn tr::g13() -> i64 {
+  let need = 1048576 - len(r_arg)
+  if 0 < need {
+    grow(r_arg, need)
+  }
+  return 0
+}
+
+# to13(base, n): heap words base.. (bytes) to region 13 [0, n)
+fn tr::to13(base: i64, n: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < n)
+    r_arg[k] = u8(r_regwords[base + k])
+    k = k + 1
+  }
+  return 0
+}
+
+# from13(base, n): region 13 [0, n) to heap words base..
+fn tr::from13(base: i64, n: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < n)
+    let w = i64(r_arg[k])
+    r_regwords[base + k] = w
+    k = k + 1
+  }
+  return 0
+}
+
+# fdi(fd): what Tier 0 knows of descriptor `fd` (0 when it is not an open one of 3..1023)
+fn tr::fdi(fd: i64) -> i64 {
+  var r = 0
+  let lo = 2 < fd
+  if lo && (fd < 1024) {
+    r = r_globals[fd + "FDT"]
+  }
+  return r
+}
+
+# pathok(base, len): validate_path_bytes: 0, or -ENOENT (empty), -ENAMETOOLONG, -EINVAL (a NUL)
+fn tr::pathok(base: i64, len: i64) -> i64 {
+  var r
+  var k
+  r = 0
+  k = 0
+  if len == 0 {
+    return -2
+  }
+  if 4095 < len {
+    return -36
+  }
+  loop {
+    break if !(k < len)
+    if r_regwords[base + k] == 0 {
+      r = -22
+    }
+    k = k + 1
+  }
+  return r
+}
+
+# dres(dirfd, base): resolve_path: 0 when the path (heap words at `base`) is absolute or relative to
+# the working directory or an open directory; -EBADF or -ENOTDIR otherwise
+fn tr::dres(dirfd: i64, base: i64) -> i64 {
+  if r_regwords[base] == 47 {
+    return 0
+  }
+  if dirfd == (-100) {
+    return 0
+  }
+  if dirfd < 0 {
+    return -9
+  }
+  if dirfd < 3 {
+    return -20
+  }
+  let inf = tr::fdi(dirfd)
+  if inf == 0 {
+    return -9
+  }
+  if (inf & 1) == 0 {
+    return -20
+  }
+  if (inf & 2) == 0 {
+    return -20
+  }
+  return 0
+}
+
+# sysopen(fb, fs, pc): SysOpenAt(dirfd, slot) with the CallArg (path offset, length, flags, mode)
+fn tr::sysopen(fb: i64, fs: i64, pc: i64) -> i64 {
+  var r = 0
+  let pa = r_globals[G_PENDA]
+  let pb = r_globals[G_PENDB]
+  r_globals["G_PENDA"] = -1
+  r_globals["G_PENDB"] = -1
+  if pa < 0 {
+    tr::tfail(ERR_STATE)
+  }
+  let a = tr::na(pc)
+  let sl = tr::nbb(pc)
+  let dirfd = tr::nv(fb, fs, a)
+  let offr = pa & 65535
+  let lenr = pa >> 16
+  let flr = pb & 65535
+  let mdr = pb >> 16
+  let off = tr::nv(fb, fs, offr)
+  let len = tr::nv(fb, fs, lenr)
+  let fl = tr::nv(fb, fs, flr)
+  let md = tr::nv(fb, fs, mdr)
+  let pbase = tr::span(sl, off, len) + off
+  let acc = fl & 3
+  let badf = !((fl & 593603) == fl)
+  if badf || (acc == 3) {
+    return -22
+  }
+  let cap = r_globals[G_CAP]
+  let rd0 = acc == 0
+  let rw = acc == 2
+  let wo = acc == 1
+  let nr = rd0 || rw
+  let cwb = 0 < (fl & 1600)
+  let nw = (wo || rw) || cwb
+  if nr && ((cap & 16) == 0) {
+    return -1
+  }
+  if nw && ((cap & 32) == 0) {
+    return -1
+  }
+  let pv = tr::pathok(pbase, len)
+  if pv < 0 {
+    return pv
+  }
+  let no = r_globals[G_NOPEN]
+  if 1020 < no {
+    return -24
+  }
+  let dv = tr::dres(dirfd, pbase)
+  if dv < 0 {
+    return dv
+  }
+  tr::g13()
+  tr::to13(pbase, len)
+  let z = 0
+  let fd = sys_open_at(dirfd, r_arg, z, len, fl, md)
+  r = fd + 0
+  if (-1) < fd {
+    let o64 = 64
+    let st = sys_fstat(fd, r_globals, o64)
+    let d2 = i64((r_globals[65] & 61440) == 16384) << 1
+    let r2 = i64(nr) << 2
+    let w2 = i64(wo || rw) << 3
+    let inf = ((d2 | 1) | r2) | w2
+    r_globals[fd + "FDT"] = inf
+    r_globals[G_NOPEN] = no + 1
+  }
+  return r
+}
+
+# sysclose(fb, fs, pc): SysClose(fd): 0, -EBADF, or -EPERM for the standard streams
+fn tr::sysclose(fb: i64, fs: i64, pc: i64) -> i64 {
+  let fd = tr::nv(fb, fs, tr::na(pc))
+  if fd < 0 {
+    return -9
+  }
+  if fd < 3 {
+    return -1
+  }
+  if tr::fdi(fd) == 0 {
+    return -9
+  }
+  sys_close(fd)
+  r_globals[fd + "FDT"] = 0
+  r_globals[G_NOPEN] = r_globals[G_NOPEN] - 1
+  return 0
+}
+
+# fread(fd, base, len): read a file into heap words base.. (1 MiB at a time); bytes read or -errno
+fn tr::fread(fd: i64, base: i64, len: i64) -> i64 {
+  var t
+  var c
+  var r
+  t = 0
+  c = 0
+  r = 0
+  tr::g13()
+  loop {
+    break if !(t < len)
+    c = len - t
+    if 1048576 < c {
+      c = 1048576
+    }
+    let n = sys_read(fd, r_arg, 0, c)
+    if n < 0 {
+      if t == 0 {
+        r = n + 0
+      }
+      break
+    }
+    tr::from13(base + t, n)
+    t = t + n
+    break if n < c
+  }
+  if r < 0 {
+    return r
+  }
+  return t
+}
+
+# fwrite(fd, base, len): write heap words base.. to a file (1 MiB at a time); bytes or -errno
+fn tr::fwrite(fd: i64, base: i64, len: i64) -> i64 {
+  var t
+  var c
+  var r
+  t = 0
+  c = 0
+  r = 0
+  tr::g13()
+  loop {
+    break if !(t < len)
+    c = len - t
+    if 1048576 < c {
+      c = 1048576
+    }
+    tr::to13(base + t, c)
+    let n = sys_write(fd, r_arg, 0, c)
+    if n < 0 {
+      if t == 0 {
+        r = n + 0
+      }
+      break
+    }
+    t = t + n
+    break if n < c
+  }
+  if r < 0 {
+    return r
+  }
+  return t
+}
+
+# ---------------------------------------------------------------- sockets, epoll and eventfd
+# The program's sockets, epoll and eventfd descriptors are native ones of this process too: Tier 0
+# checks the interpreted region slices as eval_sys_op_tier0 does (a runtime error), then makes the
+# same native call on a copy of the bytes in region 13 (a payload of at most NETA bytes at 0, a
+# sockaddr of at most 4096 bytes at NETA), or on the heap words for SysEpollWait's i64 output.
+# FDT+fd holds 16 for a socket, 32 for an epoll and 64 for an eventfd descriptor.
+
+# to13o(base, n, at): heap words base.. (bytes) to region 13 [at, at + n)
+fn tr::to13o(base: i64, n: i64, at: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < n)
+    let b = u8(r_regwords[base + k])
+    r_arg[at + k] = b
+    k = k + 1
+  }
+  return 0
+}
+
+# from13o(base, n, at): region 13 [at, at + n) to heap words base..
+fn tr::from13o(base: i64, n: i64, at: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < n)
+    let w = i64(r_arg[at + k])
+    r_regwords[base + k] = w
+    k = k + 1
+  }
+  return 0
+}
+
+# fdreg(fd, kind): records a descriptor that a native call opened (fd >= 0); returns fd
+fn tr::fdreg(fd: i64, kind: i64) -> i64 {
+  if (-1) < fd {
+    r_globals[fd + "FDT"] = kind
+    r_globals[G_NOPEN] = r_globals[G_NOPEN] + 1
+  }
+  return fd
+}
+
+# clampn(n, m): n, at most m
+fn tr::clampn(n: i64, m: i64) -> i64 {
+  var r = n + 0
+  if m < n {
+    r = m + 0
+  }
+  return r
+}
+
+# pend(): the first operand of the CallArg before this node; fails when there is none
+fn tr::pend() -> i64 {
+  let pa = r_globals[G_PENDA]
+  if pa < 0 {
+    tr::tfail(ERR_STATE)
+  }
+  return pa
+}
+
+# saddr(fb, fs, pc, out): SysBind, SysConnect (out 0) or SysGetsockname (out 1):
+# a = fd | slot << 16, b = off | len << 16
+fn tr::saddr(fb: i64, fs: i64, pc: i64, out: i64) -> i64 {
+  var r = 0
+  let op = tr::nop(pc)
+  let a = tr::na(pc)
+  let b = tr::nbb(pc)
+  let fdr = a & 65535
+  let sl = a >> 16
+  let offr = b & 65535
+  let lenr = b >> 16
+  let fd = tr::nv(fb, fs, fdr)
+  let off = tr::nv(fb, fs, offr)
+  let len = tr::nv(fb, fs, lenr)
+  let hb = tr::span(sl, off, len) + off
+  tr::g13()
+  let cl = tr::clampn(len, 4096)
+  tr::to13o(hb, cl, 0)
+  let z = 0
+  if op == "0x7B" {
+    r = sys_bind(fd, r_arg, z, cl) + 0
+  }
+  if op == "0x7E" {
+    r = sys_connect(fd, r_arg, z, cl) + 0
+  }
+  if op == "0x7F" {
+    r = sys_getsockname(fd, r_arg, z, cl) + 0
+  }
+  if out == 1 {
+    tr::from13o(hb, cl, 0)
+  }
+  return r
+}
+
+# sxfer(fb, fs, pc): SysSendTo or SysRecvFrom (a = fd | slot << 16, b = off | len << 16) with the
+# CallArg before it (address slot | offset node << 16 (slot 0xFFFF: none), address length node)
+fn tr::sxfer(fb: i64, fs: i64, pc: i64) -> i64 {
+  var r
+  var ab
+  var al
+  r = 0
+  ab = 0
+  al = 0
+  let pa = tr::pend()
+  let pb = r_globals[G_PENDB]
+  r_globals["G_PENDA"] = -1
+  r_globals["G_PENDB"] = -1
+  let op = tr::nop(pc)
+  let a = tr::na(pc)
+  let b = tr::nbb(pc)
+  let fdr = a & 65535
+  let sl = a >> 16
+  let offr = b & 65535
+  let lenr = b >> 16
+  let fd = tr::nv(fb, fs, fdr)
+  let off = tr::nv(fb, fs, offr)
+  let len = tr::nv(fb, fs, lenr)
+  let hb = tr::span(sl, off, len) + off
+  let asl = pa & 65535
+  let aoffr = pa >> 16
+  let hasa = asl < 65535
+  if hasa {
+    let aoff = tr::nv(fb, fs, aoffr)
+    let alen = tr::nv(fb, fs, pb)
+    ab = tr::span(asl, aoff, alen) + aoff
+    al = tr::clampn(alen, 4096)
+  }
+  tr::g13()
+  let pl = tr::clampn(len, "NETA")
+  tr::to13o(hb, pl, 0)
+  let ao = "NETA"
+  let acl = al + 0
+  tr::to13o(ab, acl, "NETA")
+  let z = 0
+  let iss = op == "0x80"
+  let isr = !iss
+  let noa = !hasa
+  if iss && hasa {
+    r = sys_sendto(fd, r_arg, z, pl, r_arg, ao, acl) + 0
+  }
+  if iss && noa {
+    r = sys_sendto(fd, r_arg, z, pl) + 0
+  }
+  if isr && hasa {
+    r = sys_recvfrom(fd, r_arg, z, pl, r_arg, ao, acl) + 0
+  }
+  if isr && noa {
+    r = sys_recvfrom(fd, r_arg, z, pl) + 0
+  }
+  if isr && (0 < r) {
+    tr::from13o(hb, tr::clampn(r, pl), 0)
+    tr::from13o(ab, acl, "NETA")
+  }
+  return r
+}
+
+# epwait(fb, fs, pc): SysEpollWait(epfd | slot << 16, out off) with the CallArg (max events,
+# timeout); the (token, events) pairs go straight to the heap words of the i64 output region
+fn tr::epwait(fb: i64, fs: i64, pc: i64) -> i64 {
+  let pa = tr::pend()
+  let pb = r_globals[G_PENDB]
+  r_globals["G_PENDA"] = -1
+  r_globals["G_PENDB"] = -1
+  let a = tr::na(pc)
+  let b = tr::nbb(pc)
+  let epr = a & 65535
+  let sl = a >> 16
+  let ep = tr::nv(fb, fs, epr)
+  let off = tr::nv(fb, fs, b)
+  let mx = tr::nv(fb, fs, pa)
+  let tmo = tr::nv(fb, fs, pb)
+  let lo = mx < 1
+  if lo || (1024 < mx) {
+    return -22
+  }
+  tr::rchk(sl)
+  if !(tr::dget(sl, 5) == 2) {
+    tr::tfail(ERR_STATE)
+  }
+  let wl = mx * 2
+  let rlen = tr::dget(sl, 1)
+  let oneg = off < 0
+  let ol = off + wl
+  if oneg || (rlen < ol) {
+    r_globals[G_E1] = sl
+    r_globals[G_E2] = ol
+    r_globals[G_E3] = rlen
+    if oneg {
+      r_globals[G_E2] = off
+    }
+    tr::tfail(ERR_BOUNDS)
+  }
+  let ho = tr::dget(sl, 0) + off
+  return sys_epoll_wait(ep, r_regwords, ho, mx, tmo)
+}
+
+# netop(fb, fs, pc): the socket and epoll opcodes (0x79..0x84)
+fn tr::netop(fb: i64, fs: i64, pc: i64) -> i64 {
+  var r = 0
+  let op = tr::nop(pc)
+  let a = tr::na(pc)
+  let b = tr::nbb(pc)
+  let alo = a & 65535
+  let ahi = a >> 16
+  let blo = b & 65535
+  let bhi = b >> 16
+  let z = 0
+  if op == "0x79" {
+    let dom = tr::nv(fb, fs, alo)
+    let typ = tr::nv(fb, fs, ahi)
+    let sfl = tr::nv(fb, fs, b)
+    r = tr::fdreg(sys_socket(dom, typ, sfl), 16)
+  }
+  if op == "0x7A" {
+    let ofd = tr::nv(fb, fs, alo)
+    let ok = tr::nv(fb, fs, ahi)
+    let ov = tr::nv(fb, fs, b)
+    r = sys_setsockopt(ofd, ok, ov) + 0
+  }
+  let isb = op == "0x7B"
+  if isb || (op == "0x7E") {
+    r = tr::saddr(fb, fs, pc, 0)
+  }
+  if op == "0x7F" {
+    r = tr::saddr(fb, fs, pc, 1)
+  }
+  if op == "0x7C" {
+    let lfd = tr::nv(fb, fs, a)
+    let lbl = tr::nv(fb, fs, b)
+    r = sys_listen(lfd, lbl) + 0
+  }
+  if op == "0x7D" {
+    let afd = tr::nv(fb, fs, alo)
+    let afl = tr::nv(fb, fs, bhi)
+    let none = ahi == 65535
+    if none {
+      r = sys_accept(afd, afl) + 0
+    }
+    if !none {
+      let aoff = tr::nv(fb, fs, blo)
+      let ahb = tr::span(ahi, aoff, 28) + aoff
+      tr::g13()
+      tr::to13o(ahb, 28, 0)
+      r = sys_accept(afd, r_arg, z, afl) + 0
+      tr::from13o(ahb, 28, 0)
+    }
+    tr::fdreg(r, 16)
+  }
+  let ist = op == "0x80"
+  if ist || (op == "0x81") {
+    r = tr::sxfer(fb, fs, pc)
+  }
+  if op == "0x82" {
+    let efl = tr::nv(fb, fs, a)
+    r = tr::fdreg(sys_epoll_create(efl), 32)
+  }
+  if op == "0x83" {
+    let cpa = tr::pend()
+    let cpb = r_globals[G_PENDB]
+    r_globals["G_PENDA"] = -1
+    r_globals["G_PENDB"] = -1
+    let cev = tr::nv(fb, fs, cpa)
+    let ctk = tr::nv(fb, fs, cpb)
+    let cep = tr::nv(fb, fs, alo)
+    let cop = tr::nv(fb, fs, ahi)
+    let cfd = tr::nv(fb, fs, b)
+    r = sys_epoll_ctl(cep, cop, cfd, cev, ctk) + 0
+  }
+  if op == "0x84" {
+    r = tr::epwait(fb, fs, pc)
+  }
+  return r
+}
+
+# nfio(fd, base, len, wr): SysRead (wr 0) or SysWrite (wr 1) of a socket, epoll or eventfd
+# descriptor (needs NET; at most NETA bytes in one call)
+fn tr::nfio(fd: i64, base: i64, len: i64, wr: i64) -> i64 {
+  var r = 0
+  if (r_globals[G_CAP] & 64) == 0 {
+    return -1
+  }
+  tr::g13()
+  let cl = tr::clampn(len, "NETA")
+  let isw = wr == 1
+  if isw {
+    tr::to13o(base, cl, 0)
+    r = sys_write(fd, r_arg, 0, cl) + 0
+  }
+  if !isw {
+    let nr = sys_read(fd, r_arg, 0, cl)
+    r = nr + 0
+    if 0 < nr {
+      tr::from13o(base, nr, 0)
+    }
+  }
+  return r
+}
+
+# fio(fd, base, len, wr): SysRead (wr 0) or SysWrite (wr 1) of an fd above 2 after the checks of
+# eval_sys_op_tier0 (the region slice is checked by the caller)
+fn tr::fio(fd: i64, base: i64, len: i64, wr: i64) -> i64 {
+  let cap = r_globals[G_CAP]
+  let cbit = 1 << (wr + 4)
+  if (cap & (cbit | 64)) == 0 {
+    return -1
+  }
+  let inf = tr::fdi(fd)
+  if inf == 0 {
+    return -9
+  }
+  if 0 < (inf & 112) {
+    return tr::nfio(fd, base, len, wr)
+  }
+  if (cap & cbit) == 0 {
+    return -1
+  }
+  if (inf & (1 << (wr + 2))) == 0 {
+    return -9
+  }
+  if wr == 1 {
+    return tr::fwrite(fd, base, len)
+  }
+  if 0 < (inf & 2) {
+    return -21
+  }
+  return tr::fread(fd, base, len)
+}
+
+# span8(slot, off): the i64 region slice check of SysStat's output (8 words at `off`); heap base
+fn tr::span8(slot: i64, off: i64) -> i64 {
+  tr::rchk(slot)
+  if !(tr::dget(slot, 5) == 2) {
+    tr::tfail(ERR_STATE)
+  }
+  let rlen = tr::dget(slot, 1)
+  let oneg = off < 0
+  let ol = off + 8
+  if oneg || (rlen < ol) {
+    r_globals[G_E1] = slot
+    r_globals[G_E2] = ol
+    r_globals[G_E3] = rlen
+    if oneg {
+      r_globals[G_E2] = off
+    }
+    tr::tfail(ERR_BOUNDS)
+  }
+  return tr::dget(slot, 0)
+}
+
+# sysstat(fb, fs, pc): SysStat(fd or dirfd, path slot or none, out slot, out offset) with the
+# CallArg (path offset, length, flags); writes 8 i64 fields (size, mode, mtime, mtime_nsec, ino,
+# dev, nlink, uid << 32 | gid) and returns 0, or -errno
+fn tr::sysstat(fb: i64, fs: i64, pc: i64) -> i64 {
+  var fl
+  var r
+  var pbase
+  var plen
+  var k
+  fl = 0
+  r = 0
+  pbase = 0
+  plen = 0
+  k = 0
+  let a = tr::na(pc)
+  let b = tr::nbb(pc)
+  let fdr = a & 65535
+  let psl = a >> 16
+  let osl = b & 65535
+  let oor = b >> 16
+  let fd = tr::nv(fb, fs, fdr)
+  let oo = tr::nv(fb, fs, oor)
+  let fdm = psl == 65535
+  let pa = r_globals[G_PENDA]
+  let pb = r_globals[G_PENDB]
+  r_globals["G_PENDA"] = -1
+  r_globals["G_PENDB"] = -1
+  let has = (-1) < pa
+  if fdm {
+    if has && (pb < 65535) {
+      fl = tr::nv(fb, fs, pb)
+    }
+  } else {
+    if !has {
+      tr::tfail(ERR_STATE)
+    }
+    let por = pa & 65535
+    let plr = pa >> 16
+    let poff = tr::nv(fb, fs, por)
+    plen = tr::nv(fb, fs, plr)
+    fl = tr::nv(fb, fs, pb)
+    pbase = tr::span(psl, poff, plen) + poff
+  }
+  let ob = tr::span8(osl, oo)
+  let o64 = 64
+  if fdm {
+    if !(fl == 0) {
+      return -22
+    }
+    if fd < 3 {
+      return -9
+    }
+    if (tr::fdi(fd) & 1) == 0 {
+      return -9
+    }
+    r = sys_fstat(fd, r_globals, o64) + 0
+  } else {
+    if !((fl & 256) == fl) {
+      return -22
+    }
+    let pv = tr::pathok(pbase, plen)
+    if pv < 0 {
+      return pv
+    }
+    let dv = tr::dres(fd, pbase)
+    if dv < 0 {
+      return dv
+    }
+    tr::g13()
+    tr::to13(pbase, plen)
+    let z = 0
+    let pl = plen + 0
+    let pf = fl + 0
+    r = sys_stat(fd, r_arg, z, pl, pf, r_globals, o64) + 0
+  }
+  if r == 0 {
+    let db = ob + oo
+    loop {
+      break if !(k < 8)
+      let w = r_globals[k + 64]
+      r_regwords[db + k] = w
+      k = k + 1
+    }
+  }
+  return r
+}
+
+# sysclock(fb, fs, pc): SysClockGettime(id): realtime nanoseconds (0), monotonic nanoseconds since
+# the first monotonic reading of the run (1), else -EINVAL
+fn tr::sysclock(fb: i64, fs: i64, pc: i64) -> i64 {
+  let id = tr::nv(fb, fs, tr::na(pc))
+  if id == 0 {
+    return sys_clock(0)
+  }
+  if id == 1 {
+    # the origin is the first reading (OnceLock::get_or_init(Instant::now)); the result is a later one
+    if r_globals[G_MONOS] == 0 {
+      r_globals[G_MONO0] = sys_clock(1)
+      r_globals[G_MONOS] = 1
+    }
+    let m = sys_clock(1)
+    return m - r_globals[G_MONO0]
+  }
+  return -22
+}
+
+# syswrite(fb, fs, pc): SysWrite(fd, slot, off, len) of an interpreted region (u8); the result
+# is the number of bytes written, or -errno as in src/engine.rs
+fn tr::syswrite(fb: i64, fs: i64, pc: i64) -> i64 {
+  var r
+  var k
+  r = 0
+  k = 0
+  let a = tr::na(pc)
+  let b = tr::nbb(pc)
+  let fdr = a & 65535
+  let sl = a >> 16
+  let offr = b & 65535
+  let lenr = b >> 16
+  let fd = tr::nv(fb, fs, fdr)
+  let off = tr::nv(fb, fs, offr)
+  let len = tr::nv(fb, fs, lenr)
+  tr::rchk(sl)
+  if !(tr::dget(sl, 5) == 5) {
+    tr::tfail(ERR_STATE)
+  }
+  let rlen = tr::dget(sl, 1)
+  let oneg = off < 0
+  let lneg = len < 0
+  let ol = off + len
+  let oob = rlen < ol
+  if (oneg || lneg) || oob {
+    # the index of check_region_slice_bounds: the offset, else the length, else the end
+    r_globals[G_E1] = sl
+    r_globals[G_E2] = ol
+    r_globals[G_E3] = rlen
+    if lneg {
+      r_globals[G_E2] = len
+    }
+    if oneg {
+      r_globals[G_E2] = off
+    }
+    tr::tfail(ERR_BOUNDS)
+  }
+  if fd < 1 {
+    r = -9
+  }
+  let fdok = 0 < fd
+  if fdok && (fd < 3) {
+    let nostdio = (r_globals[G_CAP] & 256) == 0
+    if nostdio {
+      r = -1
+    }
+    if !nostdio {
+      let base = tr::dget(sl, 0)
+      k = 0
+      loop {
+        break if !(k < len)
+        let w = r_regwords[base + (off + k)]
+        if fd == 1 {
+          tr::obyte(w)
+        }
+        if fd == 2 {
+          tr::serrb(w)
+        }
+        k = k + 1
+      }
+      r = len + 0
+    }
+  }
+  if 2 < fd {
+    r = tr::fio(fd, tr::dget(sl, 0) + off, len, 1)
+  }
+  return r
+}
+
+# sysargv(fb, fs, pc): SysArgv(arg, slot, off, max): copy program argument `arg` into the region;
+# its length, -EINVAL (-22) for no such argument, -ERANGE (-34) when it does not fit
+fn tr::sysargv(fb: i64, fs: i64, pc: i64) -> i64 {
+  var r
+  var k
+  var l
+  r = 0
+  k = 0
+  l = 0
+  let a = tr::na(pc)
+  let b = tr::nbb(pc)
+  let ir = a & 65535
+  let sl = a >> 16
+  let offr = b & 65535
+  let mxr = b >> 16
+  let ix = tr::nv(fb, fs, ir)
+  let off = tr::nv(fb, fs, offr)
+  let mx = tr::nv(fb, fs, mxr)
+  let base = tr::span(sl, off, mx)
+  r = -22
+  let na = r_globals[G_NARG]
+  let ineg = ix < 0
+  let ihi = ix < na
+  if (!ineg) && ihi {
+    let ai = r_globals[G_ABASE] + ix
+    let z = 0
+    let cap = 1048576
+    let need = cap - len(r_arg)
+    if 0 < need {
+      grow(r_arg, need)
+    }
+    l = sys_argv(ai, r_arg, z, cap) + 0
+    r = -34
+    let neg = l < 0
+    let fit = !(mx < l)
+    if fit && (!neg) {
+      let db = base + off
+      loop {
+        break if !(k < l)
+        let w = i64(r_arg[k])
+        r_regwords[db + k] = w
+        k = k + 1
+      }
+      r = l + 0
+    }
+  }
+  return r
+}
+
+# sysread(fb, fs, pc): SysRead(fd, slot, off, len): fd 0 copies the next stdin bytes (needs
+# CAP_STDIO, else -EPERM); fd 1, 2 and negative fds give -EBADF; fds above 2 read their file
+fn tr::sysread(fb: i64, fs: i64, pc: i64) -> i64 {
+  var r
+  var n
+  r = 0
+  n = 0
+  let a = tr::na(pc)
+  let b = tr::nbb(pc)
+  let fdr = a & 65535
+  let sl = a >> 16
+  let offr = b & 65535
+  let lenr = b >> 16
+  let fd = tr::nv(fb, fs, fdr)
+  let off = tr::nv(fb, fs, offr)
+  let len = tr::nv(fb, fs, lenr)
+  let base = tr::span(sl, off, len)
+  let cap = r_globals[G_CAP]
+  r = -9
+  if fd == 0 {
+    let nostd = (cap & 256) == 0
+    if nostd {
+      r = -1
+    }
+    if !nostd {
+      let sp = r_globals[G_SPOS]
+      n = r_globals[G_SLEN] - sp
+      if len < n {
+        n = len + 0
+      }
+      tr::sfill(base + off, sp, n)
+      r_globals[G_SPOS] = sp + n
+      r = n + 0
+    }
+  }
+  if 2 < fd {
+    r = tr::fio(fd, base + off, len, 0)
+  }
+  return r
+}
+
+# ---------------------------------------------------------------- channels
+# The channels of the ChanDecl proofs (rule 13), as Tier0SharedRuntime::from_program builds them:
+# one thread, so a blocking send to a full channel or a blocking receive from an empty one that is
+# not closed would wait forever, and stops as unsupported. G_CHT - 1 is the heap base of the
+# table (0: not built yet), 8 words per slot: 0 declared, 1 capacity, 2 kind (0 scalar, 1 region),
+# 3 elem, 4 closed, 5 head + 1, 6 tail + 1, 7 count. A queued message is 4 heap words: the value
+# (or the region's base, len and cap) and the next message + 1; G_CHFR + 1 is the free list.
+
+# chent(slot): heap base of the table entry of a declared channel (else an operand state error)
+fn tr::chent(slot: i64) -> i64 {
+  var i
+  var t
+  i = 0
+  t = r_globals[G_CHT]
+  if t == 0 {
+    let tb = tr::halloc(512)
+    tr::hzero(tb, 512)
+    t = tb + 1
+    r_globals[G_CHT] = t
+    let np = r_globals[G_NP]
+    loop {
+      break if i == np
+      if tr::pf(i, 0) == 13 {
+        let w = tr::pf(i, 4)
+        let whi = (w >> 16) == 0
+        let kind = w & 255
+        let kok = kind < 2
+        let el = (w >> 8) & 255
+        let e1 = el == 1
+        let e2 = el == 2
+        let e3 = el == 3
+        let e5 = el == 5
+        let e12 = e1 || e2
+        let eok = e12 || (e3 || e5)
+        let sl = tr::pf(i, 1)
+        let sok = sl < 64
+        let o1 = whi && kok
+        if o1 && (eok && sok) {
+          let eb = tb + (sl * 8)
+          let cap = tr::pf(i, 2)
+          r_regwords[eb] = 1
+          r_regwords[eb + 1] = cap
+          r_regwords[eb + 2] = kind
+          r_regwords[eb + 3] = el
+          r_regwords[eb + 4] = 0
+          r_regwords[eb + 5] = 0
+          r_regwords[eb + 6] = 0
+          r_regwords[eb + 7] = 0
+        }
+      }
+      i = i + 1
+    }
+  }
+  if 63 < slot {
+    tr::tfail(ERR_STATE)
+  }
+  let t0 = t - 1
+  let e = t0 + (slot * 8)
+  if r_regwords[e] == 0 {
+    tr::tfail(ERR_STATE)
+  }
+  return e
+}
+
+# chpush(e, v0, v1, v2): append a message to the queue of entry `e`
+fn tr::chpush(e: i64, v0: i64, v1: i64, v2: i64) -> i64 {
+  var m = 0
+  let fr = r_globals[G_CHFR]
+  if 0 < fr {
+    m = fr - 1
+    r_globals[G_CHFR] = r_regwords[m + 3]
+  }
+  if fr == 0 {
+    m = tr::halloc(4)
+  }
+  r_regwords[m] = v0
+  r_regwords[m + 1] = v1
+  r_regwords[m + 2] = v2
+  r_regwords[m + 3] = 0
+  let mp = m + 1
+  let tx = e + 6
+  let tl = r_regwords[tx]
+  if tl == 0 {
+    r_regwords[e + 5] = mp
+  }
+  if 0 < tl {
+    r_regwords[tl + 2] = mp
+  }
+  r_regwords[tx] = mp
+  let cx = e + 7
+  r_regwords[cx] = r_regwords[cx] + 1
+  return 0
+}
+
+# chpop(e): heap base of the first message of entry `e` (the queue is not empty); the message
+# goes to the free list (its words stay readable until the next push)
+fn tr::chpop(e: i64) -> i64 {
+  let hx = e + 5
+  let h = r_regwords[hx]
+  let m = h - 1
+  let nx = m + 3
+  let n = r_regwords[nx]
+  r_regwords[hx] = n
+  if n == 0 {
+    r_regwords[e + 6] = 0
+  }
+  let cx = e + 7
+  r_regwords[cx] = r_regwords[cx] - 1
+  r_regwords[nx] = r_globals[G_CHFR]
+  r_globals[G_CHFR] = h
+  return m
+}
+
+# chanop(fb, fs, pc): ChanSend, ChanTrySend, ChanRecv, ChanTryRecv, ChanRecvVal, ChanClose
+# (src/engine.rs eval_chan_op_tier0)
+fn tr::chanop(fb: i64, fs: i64, pc: i64) -> i64 {
+  var r = 0
+  let op = tr::nop(pc)
+  if op == "0x89" {
+    return r_globals[G_CHV]
+  }
+  let a = tr::na(pc)
+  let b = tr::nbb(pc)
+  let e = tr::chent(a)
+  let isreg = r_regwords[e + 2] == 1
+  let clx = e + 4
+  let isc = r_regwords[clx] == 1
+  let cap = r_regwords[e + 1]
+  let cnt = r_regwords[e + 7]
+  if op == "0x8A" {
+    r_regwords[clx] = 1
+    return 0
+  }
+  let snd = op == "0x85"
+  if snd || (op == "0x86") {
+    if isreg {
+      tr::rchk(b)
+    }
+    let isfull = !(cnt < cap)
+    if (snd && (!isc)) && isfull {
+      tr::unsupported(op, pc)
+    }
+    if isc {
+      if snd && isreg {
+        tr::dset(b, 0, 0)
+        tr::dset(b, 1, 0)
+        tr::dset(b, 2, 0)
+      }
+      return -32
+    }
+    if isfull {
+      return -11
+    }
+    if !isreg {
+      tr::chpush(e, tr::nv(fb, fs, b), 0, 0)
+    }
+    if isreg {
+      let rb = tr::dget(b, 0)
+      let rl = tr::dget(b, 1)
+      tr::chpush(e, rb, rl, tr::dget(b, 2))
+      tr::dset(b, 0, 0)
+      tr::dset(b, 1, 0)
+      tr::dset(b, 2, 0)
+    }
+    return 0
+  }
+  let rcv = op == "0x87"
+  if isreg {
+    tr::rchk(b)
+  }
+  let empty = cnt == 0
+  if (rcv && (!isc)) && empty {
+    tr::unsupported(op, pc)
+  }
+  if !empty {
+    let m = tr::chpop(e)
+    let v0 = r_regwords[m]
+    if !isreg {
+      r_globals[G_CHV] = v0
+    }
+    if isreg {
+      let v1 = r_regwords[m + 1]
+      let v2 = r_regwords[m + 2]
+      tr::dset(b, 0, v0)
+      tr::dset(b, 1, v1)
+      tr::dset(b, 2, v2)
+    }
+    return 1
+  }
+  r = -11
+  if isc {
+    r = 0
+  }
+  if !isreg {
+    r_globals[G_CHV] = 0
+  }
+  if isreg {
+    tr::dset(b, 0, 0)
+    tr::dset(b, 1, 0)
+    tr::dset(b, 2, 0)
+  }
+  return r
+}
+
+# ---------------------------------------------------------------- FFI buffers
+# ffibuf(fb, fs, pc): FfiBuf(slot | mode << 16, off | len << 16) with the checks of
+# src/engine.rs eval_ffi_buf_tier0 (validate_ffi_buf_slice_bounds, and for ptr_nul one NUL byte, the
+# last); the value is the slice length (0 for the empty buffer, offset -1 and length 0). FfiCall,
+# which calls the C function in a bridge process, has no implementation.
+fn tr::ffibuf(fb: i64, fs: i64, pc: i64) -> i64 {
+  var k
+  var bi
+  k = 0
+  bi = -1
+  let a = tr::na(pc)
+  let b = tr::nbb(pc)
+  let sl = a & 65535
+  let mode = a >> 16
+  let offr = b & 65535
+  let lenr = b >> 16
+  if 2 < mode {
+    tr::tfail(ERR_STATE)
+  }
+  tr::rchk(sl)
+  let off = tr::nv(fb, fs, offr)
+  let len = tr::nv(fb, fs, lenr)
+  let rlen = tr::dget(sl, 1)
+  let isnul = mode == 1
+  let notnul = !isnul
+  let om1 = off == (-1)
+  let l0 = len == 0
+  if notnul && (om1 && l0) {
+    return 0
+  }
+  r_globals[G_E1] = sl
+  r_globals[G_E3] = rlen
+  if off < 0 {
+    r_globals[G_E2] = off
+    tr::tfail(ERR_BOUNDS)
+  }
+  if len < 0 {
+    r_globals[G_E2] = len
+    tr::tfail(ERR_BOUNDS)
+  }
+  let end = off + len
+  if rlen < end {
+    r_globals[G_E2] = off
+    tr::tfail(ERR_BOUNDS)
+  }
+  if isnul && l0 {
+    r_globals[G_E2] = 0
+    tr::tfail(ERR_BOUNDS)
+  }
+  if isnul {
+    if !(tr::dget(sl, 5) == 5) {
+      tr::tfail(ERR_STATE)
+    }
+    let base = tr::dget(sl, 0)
+    if !(r_regwords[(base + end) - 1] == 0) {
+      r_globals[G_E2] = end - 1
+      tr::tfail(ERR_BOUNDS)
+    }
+    let pl = len - 1
+    k = 0
+    loop {
+      break if !(k < pl)
+      let ko = off + k
+      if r_regwords[base + ko] == 0 {
+        r_globals[G_E2] = ko
+        tr::tfail(ERR_BOUNDS)
+      }
+      k = k + 1
+    }
+  }
+  return len
+}
+
+# isnet(op): 1 for the socket and epoll opcodes (0x79..0x84) the channel opcodes (0x85..0x8A) and FfiBuf (0x91)
+fn tr::isnet(op: i64) -> i64 effects(none) {
+  var r = 0
+  let lo = "0x78" < op
+  let in0 = lo && (op < "0x85")
+  let cl = "0x84" < op
+  let cin = cl && (op < "0x8B")
+  let fb = op == "0x91"
+  if (in0 || cin) || fb {
+    r = 1
+  }
+  return r
+}
+
+# isrgn(op): 1 for the region opcodes and the Sys opcodes of files, stdio, arguments and the clock
+# (handled by rnode)
+fn tr::isrgn(op: i64) -> i64 effects(none) {
+  var r = 0
+  let a1 = op == "0x60"
+  let a2 = op == "0x61"
+  let a3 = op == "0x62"
+  let a4 = op == "0x63"
+  let a5 = op == "0x64"
+  let a6 = op == "0x65"
+  let a7 = op == "0x66"
+  let a8 = op == "0x67"
+  let a9 = op == "0x68"
+  let b1 = op == "0x69"
+  let b2a = op == "0x74"
+  let f1 = op == "0x72"
+  let f2 = op == "0x75"
+  let f3 = op == "0x76"
+  let f4 = op == "0x77"
+  let f12 = f1 || f2
+  let b2 = b2a || (f12 || (f3 || f4))
+  let b3 = op == "OP_SYSARGC"
+  let b4 = op == "OP_SYSARGV"
+  let b5 = op == "OP_SYSREAD"
+  let b7a = b5 || (b3 || b4)
+  let b8 = op == "OP_CONSTDATALEN"
+  let b7 = b7a || (b8 || (op == "OP_CONSTDATALOAD"))
+  let c1 = a1 || a2
+  let c2 = a3 || a4
+  let c3 = a5 || a6
+  let c4 = a7 || a8
+  let c5 = a9 || b1
+  let c6 = c1 || c2
+  let c7 = c3 || c4
+  let c8 = c5 || b2
+  let d2b = ((c6 || c7) || c8) || b7
+  if d2b || (tr::isnet(op) == 1) {
+    r = 1
+  }
+  return r
+}
+
+# ---------------------------------------------------------------- const data and tables
+
+# findp(rule, key, field): the last proof with rule `rule` whose field `field` (1 target, 4 witness)
+# is `key`, or -1; also -1 when key is not below the number of proofs of that rule (the Rust tables
+# of src/engine.rs scan_tier0_const_tables are dense vectors of that length)
+fn tr::findp(rule: i64, key: i64, field: i64) -> i64 {
+  var i
+  var r
+  var n
+  i = 0
+  r = -1
+  n = 0
+  let np = r_globals[G_NP]
+  loop {
+    break if i == np
+    if tr::pf(i, 0) == rule {
+      n = n + 1
+      if tr::pf(i, field) == key {
+        r = i + 0
+      }
+    }
+    i = i + 1
+  }
+  if !(key < n) {
+    r = -1
+  }
+  return r
+}
+
+# cdat(off): the byte offset in the image of const data byte `off` (after the node table)
+fn tr::cdat(off: i64) -> i64 {
+  let nb = r_globals[G_NODES]
+  return (nb + (r_globals[G_NN] << 4)) + off
+}
+
+# cdlen(seg): ConstDataLen, the length of segment `seg` (proof rule 9: target seg, lo offset,
+# hi len)
+fn tr::cdlen(seg: i64) -> i64 {
+  let p = tr::findp(9, seg, 1)
+  if p < 0 {
+    tr::tfail(ERR_STATE)
+  }
+  return tr::pf(p, 3)
+}
+
+# cdload(seg, idx, wide): ConstDataLoad of 8 bytes little-endian (wide == 1, an i64 lane) or 1
+# byte at `idx` of segment `seg`; out of the segment is ConstDataOutOfBounds
+fn tr::cdload(seg: i64, idx: i64, wide: i64) -> i64 {
+  var nb
+  var v
+  var j
+  nb = 1
+  v = 0
+  j = 0
+  let p = tr::findp(9, seg, 1)
+  if p < 0 {
+    tr::tfail(ERR_STATE)
+  }
+  let off = tr::pf(p, 2)
+  let len = tr::pf(p, 3)
+  if wide == 1 {
+    nb = 8
+  }
+  let neg = idx < 0
+  if neg || (len < (idx + nb)) {
+    r_globals[G_E1] = seg
+    r_globals[G_E2] = idx
+    r_globals[G_E3] = len
+    tr::tfail(ERR_CONST)
+  }
+  let at = tr::cdat(off + idx)
+  j = nb - 1
+  loop {
+    break if j < 0
+    let bj = tr::in8(at + j)
+    v = (v << 8) | bj
+    j = j - 1
+  }
+  return v
+}
+
+# ctab(table, idx): the function id of entry `idx` of CallIndirect table `table` (proof rule 12:
+# target table, lo offset, hi entry count, u32 ids); out of the table is IndirectCallOutOfBounds
+fn tr::ctab(table: i64, idx: i64) -> i64 {
+  let p = tr::findp(12, table, 1)
+  if p < 0 {
+    tr::tfail(ERR_STATE)
+  }
+  let off = tr::pf(p, 2)
+  let cnt = tr::pf(p, 3)
+  let neg = idx < 0
+  if neg || (!(idx < cnt)) {
+    r_globals[G_E1] = table
+    r_globals[G_E2] = idx
+    r_globals[G_E3] = cnt
+    tr::tfail(ERR_ICALL)
+  }
+  return tr::in32(tr::cdat(off + (idx << 2)))
+}
+
+# rnode(fb, fs, pc): value of a region opcode or Sys node of isrgn (0 when it has no value)
+fn tr::rnode(fb: i64, fs: i64, pc: i64) -> i64 {
+  var r = 0
+  let op = tr::nop(pc)
+  let a = tr::na(pc)
+  let b = tr::nbb(pc)
+  if op == "OP_CONSTDATALEN" {
+    r = tr::cdlen(a)
+  }
+  if op == "OP_CONSTDATALOAD" {
+    let cdi = tr::nv(fb, fs, b)
+    r = tr::cdload(a, cdi, i64((tr::nlane(pc) >> 4) == 2))
+  }
+  if op == "0x60" {
+    tr::rnew(a, tr::nv(fb, fs, b))
+  }
+  if op == "0x61" {
+    r = tr::rgrow(a, tr::nv(fb, fs, b))
+  }
+  if op == "0x62" {
+    r = tr::dget(a, 1)
+    tr::rchk(a)
+  }
+  if op == "0x63" {
+    r = tr::rload(a, tr::nv(fb, fs, b))
+  }
+  if op == "0x64" {
+    let ir = b & 65535
+    let vr = b >> 16
+    let ix = tr::nv(fb, fs, ir)
+    tr::rstore(a, ix, tr::nv(fb, fs, vr))
+  }
+  let isfree = op == "0x65"
+  if isfree || (op == "0x69") {
+    tr::rfree(a)
+  }
+  if op == "0x68" {
+    tr::rmove(a, b)
+  }
+  if op == "0x74" {
+    r = tr::syswrite(fb, fs, pc)
+  }
+  if op == "OP_SYSARGC" {
+    r = r_globals[G_NARG]
+  }
+  if op == "OP_SYSARGV" {
+    r = tr::sysargv(fb, fs, pc)
+  }
+  if op == "OP_SYSREAD" {
+    r = tr::sysread(fb, fs, pc)
+  }
+  if op == "0x72" {
+    r = tr::sysopen(fb, fs, pc)
+  }
+  if op == "0x75" {
+    r = tr::sysclose(fb, fs, pc)
+  }
+  if op == "0x76" {
+    r = tr::sysstat(fb, fs, pc)
+  }
+  if op == "0x77" {
+    r = tr::sysclock(fb, fs, pc)
+  }
+  let isn1 = tr::isnet(op) == 1
+  if isn1 && (op < "0x85") {
+    r = tr::netop(fb, fs, pc)
+  }
+  let chl = "0x84" < op
+  if chl && (op < "0x8B") {
+    r = tr::chanop(fb, fs, pc)
+  }
+  if op == "0x91" {
+    r = tr::ffibuf(fb, fs, pc)
+  }
+  return r
+}
+
+# handled(op): 1 when `val` implements the opcode
+fn tr::handled(op: i64) -> i64 {
+  var r = 0
+  r = 0
+  let a1 = op == "OP_CONSTI64"
+  let a2 = op == "OP_LOCALGET"
+  let a3 = op == "OP_LOCALSET"
+  let a4 = op == "OP_ADD"
+  let a5 = op == "OP_SUB"
+  let a6 = op == "OP_MUL"
+  let a7 = op == "OP_DIV"
+  let a8 = op == "OP_REM"
+  let a9 = op == "OP_CMPGT"
+  let b1 = op == "OP_CMPLT"
+  let b2 = op == "OP_CMPEQ"
+  let b3 = op == "OP_CMPLTU"
+  let b4 = op == "OP_MASKAND"
+  let b5 = op == "OP_MASKOR"
+  let b6 = op == "OP_MASKNOT"
+  let b7 = op == "OP_CAST"
+  let b8 = op == "OP_BITAND"
+  let b9 = op == "OP_BITOR"
+  let c1 = op == "OP_BITXOR"
+  let c2 = op == "OP_SHL"
+  let c3 = op == "OP_SHRU"
+  let c4 = op == "OP_SHRS"
+  let m1 = a1 || a2
+  let m2 = a3 || a4
+  let m3 = a5 || a6
+  let m4 = a7 || a8
+  let m5 = a9 || b1
+  let m6 = b2 || b3
+  let m7 = b4 || b5
+  let m8 = b6 || b7
+  let m9 = b8 || b9
+  let n1 = c1 || c2
+  let n2 = c3 || c4
+  let o1 = m1 || m2
+  let o2 = m3 || m4
+  let o3 = m5 || m6
+  let o4 = m7 || m8
+  let o5 = m9 || n1
+  let p1 = n2 || o1
+  let p2 = o2 || o3
+  let p3 = o4 || o5
+  let q2 = p3 || (p1 || p2)
+  let hrm = tr::isrgn(op) == 1
+  let e1 = op == "OP_CONSTF64"
+  let e2 = op == "OP_SELECTZERO"
+  let e3 = op == "OP_MIN"
+  let e4 = op == "OP_MAX"
+  let e5 = op == "OP_ABS"
+  let e6 = op == "OP_FLOOR"
+  let e7 = op == "OP_CEIL"
+  let ea = e1 || e2
+  let eb = e3 || e4
+  let ec = e5 || e6
+  let ed = ea || eb
+  if (q2 || (ed || (ec || e7))) || hrm {
+    r = 1
+  }
+  return r
+}
+
+# divi(x, y, u8, rem): x / y or x % y as Rust checked division; traps on zero and on MIN / -1 (i64)
+fn tr::divi(x: i64, y: i64, p2: i64, rem: i64) -> i64 {
+  var r = 0
+  r = 0
+  if y == 0 {
+    tr::tfail(ERR_DIV)
+  }
+  let xmin = x == -9223372036854775808
+  let ov = xmin && (y == (-1))
+  if ov && (!(p2 == 1)) {
+    tr::tfail(ERR_DIV)
+  }
+  let isrem = rem == 1
+  if isrem {
+    r = x % y
+  }
+  if !isrem {
+    r = x / y
+  }
+  return r
+}
+
+# ---------------------------------------------------------------- f64 soft-float (integer arithmetic)
+#
+# f64 values are i64 bit patterns (IEEE binary64). The x86_64 backend has no f64 compare and no
+# f64 -> integer cast (its Cast copies bits), so every f64 operation here is integer arithmetic on
+# the bit pattern. Round to nearest, ties to even; subnormals, infinities, signed zeros as IEEE.
+# pack(sign, R, E) is the common rounding step: the value is R * 2^(E-1078), R > 0, R < 2^63.
+# NaN results: a NaN operand is returned quieted (first operand first); an invalid operation gives
+# the default NaN 0xFFF8000000000000. NaN payloads are not golden (see selfhost/tier0/README).
+
+# fbitlen(x): index of the highest set bit of x (x > 0, unsigned; bit 63 gives 63, never shifts by 64)
+fn tr::fbitlen(x: i64) -> i64 {
+  var p = 0
+  loop {
+    break if 62 < p
+    break if (x >> (p + 1)) == 0
+    p = p + 1
+  }
+  return p
+}
+
+# fshr(x, s): x >> s (logical) with the lost bits OR-ed into bit 0 as a sticky bit; s in 0..
+fn tr::fshr(x: i64, s: i64) -> i64 {
+  var res = 0
+  let big = 62 < s
+  if !big {
+    let r = x >> s
+    res = r | i64(!((x - (r << s)) == 0))
+  }
+  if big {
+    res = i64(!(x == 0))
+  }
+  return res
+}
+
+# pack(sign, R, E): round R * 2^(E-1078) to binary64 (R > 0), sign in {0, 1}
+fn tr::fpack(p0: i64, p1: i64, p2: i64) -> i64 {
+  var r
+  var e
+  var q
+  var k
+  var res
+  r = p1 + 0
+  e = p2 + 0
+  q = 0
+  k = 0
+  res = 0
+  let p = tr::fbitlen(r)
+  if 55 < p {
+    let s = p - 55
+    r = tr::fshr(r, s)
+    e = e + s
+  }
+  if p < 55 {
+    k = 55 - p
+    let t0 = e - 1
+    if t0 < k {
+      k = t0 + 0
+    }
+    if k < 0 {
+      k = 0
+    }
+    r = r << k
+    e = e - k
+  }
+  if e < 1 {
+    r = tr::fshr(r, 1 - e)
+    e = 1
+  }
+  let q0 = r >> 3
+  let rem = r & 7
+  let gt4 = 4 < rem
+  let eq4 = rem == 4
+  let up = gt4 || (eq4 && ((q0 & 1) == 1))
+  q = q0 + 0
+  if up {
+    q = q0 + 1
+  }
+  if q == 9007199254740992 {
+    q = q >> 1
+    e = e + 1
+  }
+  let sg = p0 << 63
+  let infe = 2046 < e
+  if infe {
+    res = 9218868437227405312 | sg
+  }
+  if !infe {
+    let hid = 4503599627370495 < q
+    if hid {
+      let ef = e << 52
+      res = (ef + (q - 4503599627370496)) + sg
+    }
+    if !hid {
+      res = q + sg
+    }
+  }
+  return res
+}
+
+# fadd(a, b): IEEE binary64 a + b (round to nearest even)
+fn tr::fadd(a: i64, b: i64) -> i64 {
+  var res
+  var done
+  var x
+  var y
+  var ex
+  var ey
+  var mx
+  var my
+  var sx
+  var sy
+  var rr
+  var dd
+  res = 0
+  done = 0
+  x = 0
+  y = 0
+  ex = 0
+  ey = 0
+  mx = 0
+  my = 0
+  sx = 0
+  sy = 0
+  rr = 0
+  dd = 0
+  let am = a & 9223372036854775807
+  let bm = b & 9223372036854775807
+  if 9218868437227405312 < am {
+    res = a | 2251799813685248
+    done = 1
+  }
+  let nd1 = done == 0
+  if (9218868437227405312 < bm) && nd1 {
+    res = b | 2251799813685248
+    done = 1
+  }
+  let nd2 = done == 0
+  let ax = (am == 9218868437227405312) && nd2
+  let binf = bm == 9218868437227405312
+  if ax {
+    res = a + 0
+    done = 1
+    if binf {
+      if (a ^ b) < 0 {
+        res = -2251799813685248
+      }
+    }
+  }
+  if binf && (done == 0) {
+    res = b + 0
+    done = 1
+  }
+  let nd4 = done == 0
+  let azero = am == 0
+  let bzero = bm == 0
+  if (azero && bzero) && nd4 {
+    let sdiff = (a ^ b) < 0
+    res = 0 + 0
+    if !sdiff {
+      res = a + 0
+    }
+    done = 1
+  }
+  if azero && (done == 0) {
+    res = b + 0
+    done = 1
+  }
+  if bzero && (done == 0) {
+    res = a + 0
+    done = 1
+  }
+  if done == 0 {
+    x = a + 0
+    y = b + 0
+    if am < bm {
+      x = b + 0
+      y = a + 0
+    }
+    sx = x >> 63
+    sy = y >> 63
+    ex = (x >> 52) & 2047
+    ey = (y >> 52) & 2047
+    let mxr = x & 4503599627370495
+    let myr = y & 4503599627370495
+    mx = mxr + 0
+    my = myr + 0
+    let exz = ex == 0
+    if !exz {
+      mx = mx | 4503599627370496
+    }
+    if exz {
+      ex = 1
+    }
+    let eyz = ey == 0
+    if !eyz {
+      my = my | 4503599627370496
+    }
+    if eyz {
+      ey = 1
+    }
+    let ka = mx << 3
+    let kb0 = my << 3
+    dd = ex - ey
+    let kb = tr::fshr(kb0, dd)
+    let same = sx == sy
+    if same {
+      rr = ka + kb
+    }
+    if !same {
+      rr = ka - kb
+    }
+    let rz = rr == 0
+    if rz {
+      res = 0 + 0
+    }
+    if !rz {
+      res = tr::fpack(sx, rr, ex)
+    }
+  }
+  return res
+}
+
+# fsub(a, b): a - b. A NaN b is returned quieted with its own sign, as fadd does.
+fn tr::fsub(a: i64, b: i64) -> i64 {
+  var res = 0
+  let bnan = 9218868437227405312 < (b & 9223372036854775807)
+  if !bnan {
+    res = tr::fadd(a, b ^ (-9223372036854775808))
+  }
+  if bnan {
+    res = tr::fadd(a, b)
+  }
+  return res
+}
+
+# fmul(a, b): IEEE binary64 a * b
+fn tr::fmul(a: i64, b: i64) -> i64 {
+  var res
+  var done
+  var ex
+  var ey
+  var mx
+  var my
+  var sg
+  var ah
+  var al
+  var bh
+  var bl
+  var t2
+  var t1
+  var t0
+  var xx
+  var l1
+  var lm
+  res = 0
+  done = 0
+  ex = 0
+  ey = 0
+  mx = 0
+  my = 0
+  sg = 0
+  ah = 0
+  al = 0
+  bh = 0
+  bl = 0
+  t2 = 0
+  t1 = 0
+  t0 = 0
+  xx = 0
+  l1 = 0
+  lm = 0
+  let am = a & 9223372036854775807
+  let bm = b & 9223372036854775807
+  if 9218868437227405312 < am {
+    res = a | 2251799813685248
+    done = 1
+  }
+  let nd1 = done == 0
+  if (9218868437227405312 < bm) && nd1 {
+    res = b | 2251799813685248
+    done = 1
+  }
+  let sxr = a >> 63
+  let sgn = sxr ^ (b >> 63)
+  sg = sgn << 63
+  let nd2 = done == 0
+  let ainf = am == 9218868437227405312
+  let binf = bm == 9218868437227405312
+  let azero = am == 0
+  let bzero = bm == 0
+  let anyinf = ainf || binf
+  if (anyinf && (azero || bzero)) && nd2 {
+    res = -2251799813685248
+    done = 1
+  }
+  if anyinf && (done == 0) {
+    res = 9218868437227405312 | sg
+    done = 1
+  }
+  let nd4 = done == 0
+  if (azero || bzero) && nd4 {
+    res = sg + 0
+    done = 1
+  }
+  if done == 0 {
+    let ea0 = (a >> 52) & 2047
+    let eaz = ea0 == 0
+    ex = ea0 + 0
+    if eaz {
+      ex = 1
+    }
+    let eb0 = (b >> 52) & 2047
+    let ebz = eb0 == 0
+    ey = eb0 + 0
+    if ebz {
+      ey = 1
+    }
+    let ma0 = a & 4503599627370495
+    let mb0 = b & 4503599627370495
+    mx = ma0 | 4503599627370496
+    my = mb0 | 4503599627370496
+    if eaz {
+      mx = ma0 + 0
+    }
+    if ebz {
+      my = mb0 + 0
+    }
+    if eaz {
+      let sha = 52 - tr::fbitlen(mx)
+      mx = mx << sha
+      ex = 1 - sha
+    }
+    if ebz {
+      let shb = 52 - tr::fbitlen(my)
+      my = my << shb
+      ey = 1 - shb
+    }
+    ah = mx >> 26
+    al = mx & 67108863
+    bh = my >> 26
+    bl = my & 67108863
+    t2 = ah * bh
+    let p1_x = ah * bl
+    t1 = p1_x + (al * bh)
+    t0 = al * bl
+    let t1h = t1 >> 23
+    l1 = (t1 & 8388607) << 26
+    let t0h = t0 >> 49
+    let l1b = l1 + (t0 & 562949953421311)
+    let cy = l1b >> 49
+    lm = l1b & 562949953421311
+    xx = (((t2 << 3) + t1h) + t0h) + cy
+    let rr = xx | i64(!(lm == 0))
+    res = tr::fpack(sgn, rr, (ex + ey) - 1023)
+  }
+  return res
+}
+
+# fdiv(a, b): IEEE binary64 a / b
+fn tr::fdiv(a: i64, b: i64) -> i64 {
+  var res
+  var done
+  var ex
+  var ey
+  var mx
+  var my
+  var sg
+  var r
+  var q
+  var i
+  res = 0
+  done = 0
+  ex = 0
+  ey = 0
+  mx = 0
+  my = 0
+  sg = 0
+  r = 0
+  q = 0
+  i = 0
+  let am = a & 9223372036854775807
+  let bm = b & 9223372036854775807
+  if 9218868437227405312 < am {
+    res = a | 2251799813685248
+    done = 1
+  }
+  let nd1 = done == 0
+  if (9218868437227405312 < bm) && nd1 {
+    res = b | 2251799813685248
+    done = 1
+  }
+  let sxr = a >> 63
+  let sgn = sxr ^ (b >> 63)
+  sg = sgn << 63
+  let ainf = am == 9218868437227405312
+  let binf = bm == 9218868437227405312
+  let azero = am == 0
+  let bzero = bm == 0
+  if ainf && (done == 0) {
+    if ainf && binf {
+      res = -2251799813685248
+    }
+    if !binf {
+      res = 9218868437227405312 | sg
+    }
+    done = 1
+  }
+  if binf && (done == 0) {
+    res = sg + 0
+    done = 1
+  }
+  if bzero && (done == 0) {
+    if azero && bzero {
+      res = -2251799813685248
+    }
+    if !azero {
+      res = 9218868437227405312 | sg
+    }
+    done = 1
+  }
+  if azero && (done == 0) {
+    res = sg + 0
+    done = 1
+  }
+  if done == 0 {
+    let ea0 = (a >> 52) & 2047
+    let eaz = ea0 == 0
+    ex = ea0 + 0
+    if eaz {
+      ex = 1
+    }
+    let eb0 = (b >> 52) & 2047
+    let ebz = eb0 == 0
+    ey = eb0 + 0
+    if ebz {
+      ey = 1
+    }
+    let ma0 = a & 4503599627370495
+    let mb0 = b & 4503599627370495
+    mx = ma0 | 4503599627370496
+    my = mb0 | 4503599627370496
+    if eaz {
+      mx = ma0 + 0
+    }
+    if ebz {
+      my = mb0 + 0
+    }
+    if eaz {
+      let sha = 52 - tr::fbitlen(mx)
+      mx = mx << sha
+      ex = 1 - sha
+    }
+    if ebz {
+      let shb = 52 - tr::fbitlen(my)
+      my = my << shb
+      ey = 1 - shb
+    }
+    r = mx + 0
+    q = 0
+    let ge0 = my < r
+    if ge0 || (my == r) {
+      q = 1
+      r = r - my
+    }
+    i = 0
+    loop {
+      break if 55 < i
+      r = r << 1
+      q = q << 1
+      let h0 = my < r
+      if h0 || (my == r) {
+        q = q + 1
+        r = r - my
+      }
+      i = i + 1
+    }
+    let rr = q | i64(!(r == 0))
+    res = tr::fpack(sgn, rr, (ex - ey) + 1022)
+  }
+  return res
+}
+
+# fcmp(a, b, op): op 0: a > b, 1: a < b, 2: a == b (IEEE: false when either is NaN). Result 0 or 1.
+fn tr::fcmp(a: i64, b: i64, op: i64) -> i64 {
+  var res
+  var ka
+  var kb
+  res = 0
+  ka = 0
+  kb = 0
+  let am = a & 9223372036854775807
+  let bm = b & 9223372036854775807
+  let anan = 9218868437227405312 < am
+  if !(anan || (9218868437227405312 < bm)) {
+    ka = am + 0
+    if (a >> 63) == 1 {
+      ka = 0 - am
+    }
+    kb = bm + 0
+    if (b >> 63) == 1 {
+      kb = 0 - bm
+    }
+    let g = kb < ka
+    let l = ka < kb
+    let e = ka == kb
+    if op == 0 {
+      res = i64(g)
+    }
+    if op == 1 {
+      res = i64(l)
+    }
+    if op == 2 {
+      res = i64(e)
+    }
+  }
+  return res
+}
+
+# fmin(a, b) / fmax(a, b) with the Tier 0 rule of src/engine.rs (eval_arith_tier0): min is
+# `if a < b { a } else { b }`, max is `if a > b { a } else { b }`. A NaN operand therefore gives b.
+fn tr::fmin(a: i64, b: i64) -> i64 {
+  var res = b + 0
+  if tr::fcmp(a, b, 1) == 1 {
+    res = a + 0
+  }
+  return res
+}
+
+fn tr::fmax(p0: i64, p1: i64) -> i64 {
+  var res = p1 + 0
+  if tr::fcmp(p0, p1, 0) == 1 {
+    res = p0 + 0
+  }
+  return res
+}
+
+# fround(a, mode): mode 0 floor, 1 ceil (IEEE roundToIntegralTowardNegative / Positive)
+fn tr::fround(a: i64, mode: i64) -> i64 {
+  var res = a + 0
+  let mag = a & 9223372036854775807
+  let ex = (a >> 52) & 2047
+  let sgn = a >> 63
+  let sneg = sgn == 1
+  let isz = mag == 0
+  let isinf = 2046 < ex
+  let big = 1074 < ex
+  if !((isz || isinf) || big) {
+    let small = ex < 1023
+    if small {
+      if mode == 0 {
+        if sneg {
+          res = -4616189618054758400
+        }
+        if !sneg {
+          res = 0
+        }
+      }
+      if mode == 1 {
+        if !sneg {
+          res = 4607182418800017408
+        }
+        if sneg {
+          res = -9223372036854775808
+        }
+      }
+    }
+    if !small {
+      let k = 1075 - ex
+      let sig = (a & 4503599627370495) | 4503599627370496
+      let ik = sig >> k
+      if !((sig & ((1 << k) - 1)) == 0) {
+        let inc1 = (mode == 0) && sneg
+        let inc2 = mode == 1
+        res = tr::fpack(sgn, ik + i64((inc2 && (!sneg)) || inc1), 1078)
+      }
+    }
+  }
+  return res
+}
+
+# fcast(i): i64 -> f64 (round to nearest even, as `as f64`)
+fn tr::fcast(i: i64) -> i64 {
+  var res = 0
+  if !(i == 0) {
+    let neg = i < 0
+    let mag = (0 - i) + 0
+    if neg {
+      res = tr::fpack(1, mag, 1078)
+    }
+    if !neg {
+      res = tr::fpack(0, i, 1078)
+    }
+  }
+  return res
+}
+
+# isf(fs, pc): 1 when node `pc` (frame base fs) is evaluated by fval: an f64 arithmetic node, or
+# a SelectZero/Min/Max/Abs/Floor/Ceil node (any lane; fval stops with `unsupported` where it has no
+# implementation), a compare with an f64 operand, or a cast from or to f64. Other nodes keep the
+# i64 path of val.
+fn tr::isf(fs: i64, pc: i64) -> i64 {
+  var op
+  var fa
+  var r
+  op = 0
+  fa = 0
+  r = 0
+  op = tr::nop(pc)
+  let isfn = (tr::nlane(pc) >> 4) == 1
+  let o1 = op == "OP_ADD"
+  let o2 = op == "OP_SUB"
+  let o3 = op == "OP_MUL"
+  let o4 = op == "OP_DIV"
+  let o5 = op == "OP_MIN"
+  let o6 = op == "OP_MAX"
+  let o7 = op == "OP_ABS"
+  let o8 = op == "OP_FLOOR"
+  let o9 = op == "OP_CEIL"
+  let oa = op == "OP_SELECTZERO"
+  let ob = op == "OP_CMPGT"
+  let oc = op == "OP_CMPLT"
+  let od = op == "OP_CMPEQ"
+  let oe = op == "OP_CAST"
+  let p1_x = o1 || o2
+  let arith = isfn && (p1_x || (o3 || o4))
+  let p4 = o5 || o6
+  let anysel = ((p4 || (o7 || o8)) || o9) || oa
+  let cmpop = (ob || oc) || od
+  if cmpop || oe {
+    fa = i64((tr::nlane(fs + tr::na(pc)) >> 4) == 1)
+  }
+  let faf = fa == 1
+  let cmpf = cmpop && faf
+  let castf = oe && (isfn || faf)
+  let sel0 = arith || anysel
+  r = i64(sel0 || (cmpf || castf))
+  return r
+}
+
+# f2int(x, el): Cast of the f64 bits x to an integer lane (el 2 i64, 5 u8), as eval_cast_tier0:
+# truncation toward zero; i64 needs -2^63 <= x < 2^63, u8 needs trunc(x) in [0, 255] (-0.9 gives 0);
+# NaN and the rest are CastOutOfRange. Another lane is an invalid operand state.
+fn tr::f2int(x: i64, el: i64) -> i64 {
+  var m
+  var r
+  m = 0
+  r = 0
+  let ex = (x >> 52) & 2047
+  let fr = x & 4503599627370495
+  let neg = (x >> 63) == 1
+  let isi = el == 2
+  let isu = el == 5
+  if !(isi || isu) {
+    tr::tfail(ERR_STATE)
+  }
+  # |x| < 1 truncates to 0 (a signed zero is 0 in both lanes)
+  if ex < 1023 {
+    return 0
+  }
+  if isi {
+    # |x| < 2^63: exponent <= 1085; -2^63 itself is exponent 1086 with no fraction
+    if 1085 < ex {
+      let e86 = ex == 1086
+      if (e86 && (fr == 0)) && neg {
+        return -9223372036854775808
+      }
+      tr::tfail(ERR_CAST)
+    }
+  }
+  if isu {
+    # a negative value of magnitude >= 1, or one of 256 or more (exponent >= 1031)
+    if neg || (1030 < ex) {
+      tr::tfail(ERR_CAST)
+    }
+  }
+  m = fr | 4503599627370496
+  let sh = ex - 1075
+  let up = 0 < sh
+  if up {
+    r = m << sh
+  }
+  if !up {
+    r = m >> (0 - sh)
+  }
+  if neg {
+    r = 0 - r
+  }
+  return r
+}
+
+# fval(fb, fs, pc): the value of an f64 node (or of a compare with f64 operands, or of a cast to or
+# from f64) with the soft-float operations. Cases without an implementation stop with `unsupported`
+# (exit 2); a cast from f64 to an integer truncates (tr::f2int).
+fn tr::fval(fb: i64, fs: i64, pc: i64) -> i64 {
+  var r
+  var op
+  var x
+  var y
+  var a
+  var b
+  var el
+  r = 0
+  op = 0
+  x = 0
+  y = 0
+  a = 0
+  b = 0
+  el = 0
+  op = tr::nop(pc)
+  a = tr::na(pc)
+  b = tr::nbb(pc)
+  el = (tr::nlane(pc) >> 4) + 0
+  let isf = el == 1
+  x = tr::nv(fb, fs, a)
+  let k_add = op == "OP_ADD"
+  let k_sub = op == "OP_SUB"
+  let k_mul = op == "OP_MUL"
+  let k_div = op == "OP_DIV"
+  let k_min = op == "OP_MIN"
+  let k_max = op == "OP_MAX"
+  let k_abs = op == "OP_ABS"
+  let k_flo = op == "OP_FLOOR"
+  let k_cei = op == "OP_CEIL"
+  let k_sel = op == "OP_SELECTZERO"
+  let k_gt = op == "OP_CMPGT"
+  let k_lt = op == "OP_CMPLT"
+  let k_eq = op == "OP_CMPEQ"
+  let k_cast = op == "OP_CAST"
+  let b0 = k_add || k_sub
+  let b1 = k_mul || k_div
+  let b2 = k_min || k_max
+  let binall = (b0 || b1) || b2
+  let cmpall = (k_gt || k_lt) || k_eq
+  if (binall || k_sel) || cmpall {
+    y = tr::nv(fb, fs, b)
+  }
+  if k_add {
+    r = tr::fadd(x, y)
+  }
+  if k_sub {
+    r = tr::fsub(x, y)
+  }
+  if k_mul {
+    r = tr::fmul(x, y)
+  }
+  if k_div {
+    r = tr::fdiv(x, y)
+  }
+  if k_min {
+    r = tr::fmin(x, y)
+  }
+  if k_max {
+    r = tr::fmax(x, y)
+  }
+  if k_abs {
+    r = x & 9223372036854775807
+  }
+  if k_flo {
+    r = tr::fround(x, 0)
+  }
+  if k_cei {
+    r = tr::fround(x, 1)
+  }
+  if k_sel {
+    let m0 = x == 0
+    if !m0 {
+      r = y + 0
+    }
+    if m0 {
+      r = 0
+    }
+  }
+  if cmpall {
+    if k_gt {
+      r = tr::fcmp(x, y, 0)
+    }
+    if k_lt {
+      r = tr::fcmp(x, y, 1)
+    }
+    if k_eq {
+      r = tr::fcmp(x, y, 2)
+    }
+  }
+  if k_cast {
+    if isf && ((tr::nlane(fs + a) >> 4) == 1) {
+      tr::tfail(ERR_STATE)
+    }
+    if isf {
+      r = tr::fcast(x)
+    }
+    if !isf {
+      r = tr::f2int(x, el)
+    }
+  }
+  let uns_u0 = k_min || k_max
+  let uns_u1 = k_abs || k_flo
+  let uns_u3 = (k_cei || uns_u0) || uns_u1
+  let uns_a = uns_u3 && (!isf)
+  if uns_a || uns_a {
+    tr::unsupported(op, pc)
+  }
+  return r
+}
+
+# val(fb, fs, pc): the value of node `pc` for an opcode that `handled` accepts
+fn tr::val(fb: i64, fs: i64, pc: i64) -> i64 {
+  var op
+  var a
+  var b
+  var r
+  var x
+  var y
+  var sh
+  var lix
+  op = 0
+  a = 0
+  b = 0
+  r = 0
+  x = 0
+  y = 0
+  sh = 0
+  lix = 0
+  op = tr::nop(pc)
+  r = 0
+  let u8 = (tr::nlane(pc) >> 4) == 5
+  let u8c = i64(u8)
+  a = tr::na(pc)
+  b = tr::nbb(pc)
+  let sfm = tr::isf(fs, pc) == 1
+  if !sfm {
+    let isc0 = op == "OP_CONSTI64"
+    if isc0 || (op == "OP_CONSTF64") {
+      r = tr::nconst(pc)
+    }
+    if op == "OP_LOCALGET" {
+      lix = fb + a
+      r = r_vals[lix]
+    }
+    if op == "OP_LOCALSET" {
+      x = tr::nv(fb, fs, b)
+      lix = fb + a
+      r_vals[lix] = x
+      r = x + 0
+    }
+    if op == "OP_MASKNOT" {
+      x = tr::nv(fb, fs, a)
+      r = i64(x == 0)
+    }
+    if op == "OP_CAST" {
+      x = tr::nv(fb, fs, a)
+      r = x + 0
+      if u8 {
+        r = x & 255
+      }
+    }
+    let t0 = op == "OP_ADD"
+    let t1 = op == "OP_SUB"
+    let t2 = op == "OP_MUL"
+    let t3 = op == "OP_DIV"
+    let t4 = op == "OP_REM"
+    let t5 = op == "OP_CMPGT"
+    let t6 = op == "OP_CMPLT"
+    let t7 = op == "OP_CMPEQ"
+    let t8 = op == "OP_CMPLTU"
+    let t9 = op == "OP_MASKAND"
+    let ua = op == "OP_MASKOR"
+    let ub = op == "OP_BITAND"
+    let uc = op == "OP_BITOR"
+    let ud = op == "OP_BITXOR"
+    let ue = op == "OP_SHL"
+    let uf = op == "OP_SHRU"
+    let ug = op == "OP_SHRS"
+    let v1 = t0 || t1
+    let v2 = t2 || t3
+    let v3 = t4 || t5
+    let v4 = t6 || t7
+    let v5 = t8 || t9
+    let v6 = ua || ub
+    let v7 = uc || ud
+    let v8 = ue || uf
+    let v9 = ug || v1
+    let w1 = v2 || v3
+    let w2 = v4 || v5
+    let w3 = v6 || v7
+    let w4 = v8 || v9
+    let w5 = w1 || w2
+    if w5 || (w3 || w4) {
+      x = tr::nv(fb, fs, a)
+      y = tr::nv(fb, fs, b)
+      sh = y & 63
+      if u8 {
+        sh = y & 7
+      }
+      if t0 {
+        r = x + y
+      }
+      if t1 {
+        r = x - y
+      }
+      if t2 {
+        r = x * y
+      }
+      if t3 {
+        r = tr::divi(x, y, u8c, 0)
+      }
+      if t4 {
+        r = tr::divi(x, y, u8c, 1)
+      }
+      if t5 {
+        r = i64((x > y))
+      }
+      if t6 {
+        r = i64(x < y)
+      }
+      if t7 {
+        r = i64(x == y)
+      }
+      if t8 {
+        r = i64(x <u y)
+      }
+      if t9 {
+        r = x & y
+      }
+      if ua {
+        r = x | y
+      }
+      if ub {
+        r = x & y
+      }
+      if uc {
+        r = x | y
+      }
+      if ud {
+        r = x ^ y
+      }
+      if ue {
+        r = x << sh
+      }
+      if uf {
+        r = x >> sh
+      }
+      if ug {
+        r = x >>s sh
+      }
+      let wa = t0 || t1
+      if u8 && (wa || (t2 || ue)) {
+        r = r & 255
+      }
+    }
+  }
+  if sfm {
+    r = tr::fval(fb, fs, pc)
+  }
+  if tr::isrgn(op) == 1 {
+    r = tr::rnode(fb, fs, pc)
+  }
+  return r
+}
+
+# ---------------------------------------------------------------- precomputed structure
+
+# ensure region `slot` (used by the caller) can hold `need` words: grows it by the missing amount
+fn tr::prep() -> i64 {
+  var nn
+  var np
+  var len
+  nn = 0
+  np = 0
+  len = 0
+  nn = r_globals[G_NN]
+  np = r_globals[G_NP]
+  len = len(r_funcs)
+  let need3b = (nn * 5) + 5
+  if len < need3b {
+    grow(r_funcs, need3b - len)
+  }
+  len = len(r_nodes)
+  let need6 = nn * 3
+  if len < need6 {
+    grow(r_nodes, need6 - len)
+  }
+  len = len(r_scan)
+  let need9 = nn + 1
+  if len < need9 {
+    grow(r_scan, need9 - len)
+  }
+  len = len(r_calls)
+  if len < 20485 {
+    grow(r_calls, 20485 - len)
+  }
+  return 0
+}
+
+# depthhdr(sp, d): the open construct `d` levels out of the scan stack (region 9 [0, sp)); a depth
+# past the outermost one is an invalid operand state
+fn tr::depthhdr(sp: i64, d: i64) -> i64 {
+  let t = (sp - d) - 1
+  if t < 0 {
+    tr::tfail(ERR_STATE)
+  }
+  return r_scan[t]
+}
+# scan(): fill the function table (region 3), the end / else / branch-target table (region 6)
+# and record the function count and entry. Mirrors `compile_tier0_funcs` in src/engine.rs.
+fn tr::scan() -> i64 {
+  var i = 0
+  var sp = 0
+  var nn = 0
+  var np = 0
+  var w = 0
+  var op = 0
+  var sb = 0
+  var h = 0
+  var t = 0
+  var cur = 0
+  var j = 0
+  nn = r_globals[G_NN]
+  np = r_globals[G_NP]
+  tr::prep()
+  w = np
+  if 255 < np {
+    w = 255
+  }
+  sp = 0
+  cur = nn + 1
+  j = 0
+  r_globals[G_NFUNC] = 0
+  i = 0
+  loop {
+    break if i == nn
+    op = tr::nop(i)
+    sb = i * 3
+    if op == OP_FUNC {
+      let fid = tr::na(i)
+      let fb = fid * 5
+      r_funcs[fb] = i
+      r_funcs[fb + 1] = -1
+      r_funcs[fb + 2] = 0
+      r_funcs[fb + 3] = w
+      r_funcs[fb + 4] = 0
+      let nf = fid + 1
+      let cur2 = r_globals[G_NFUNC]
+      if cur2 < nf {
+        r_globals[G_NFUNC] = nf
+      }
+      r_scan[sp] = i
+      sp = sp + 1
+    }
+    let isblk = op == OP_BLOCK
+    let islp = op == OP_LOOP
+    let isif = op == OP_IF
+    if isblk || islp || isif {
+      r_scan[sp] = i
+      sp = sp + 1
+    }
+    if isif {
+      r_nodes[sb + 1] = -1
+    }
+    if op == OP_ELSE {
+      let tm = sp - 1
+      h = r_scan[tm]
+      let eh = h * 3
+      r_nodes[eh + 1] = i
+    }
+    if op == OP_END {
+      sp = sp - 1
+      h = r_scan[sp]
+      let hb = h * 3
+      r_nodes[hb] = i
+      let hop = tr::nop(h)
+      if hop == OP_IF {
+        let hbe = hb + 1
+        let ee = r_nodes[hbe]
+        if -1 < ee {
+          r_nodes[ee * 3] = i
+        }
+      }
+      if hop == OP_FUNC {
+        let hfid = tr::na(h)
+        let hfb = hfid * 5
+        r_funcs[hfb + 1] = i
+      }
+    }
+    if op == OP_BR {
+      t = tr::na(i)
+      t = sp - t
+      t = t - 1
+      if t < 0 {
+        tr::tfail(ERR_STATE)
+      }
+      h = r_scan[t]
+      r_nodes[i * 3 + 2] = h
+    }
+    if op == OP_BRIF {
+      t = tr::nbb(i)
+      t = sp - t
+      t = t - 1
+      if t < 0 {
+        tr::tfail(ERR_STATE)
+      }
+      h = r_scan[t]
+      r_nodes[i * 3 + 2] = h
+    }
+    # BrTable: its targets go to region 9 after the scan stack, at %cur: the default header, the case
+    # count, the case headers (each the open construct `depth` levels out, as for Br); the node's
+    # target word (region 6) is that position
+    if op == OP_BRTABLE {
+      let btid = tr::nbb(i)
+      let btp = tr::findp(11, btid, 4)
+      if btp < 0 {
+        tr::tfail(ERR_STATE)
+      }
+      let btdef = tr::pf(btp, 1)
+      let btlo = tr::pf(btp, 2)
+      let btn = tr::pf(btp, 3)
+      let btneed0 = cur + 2
+      let btneed = btneed0 + btn
+      let btl9 = len(r_scan)
+      if btl9 < btneed {
+        let btg = btneed - btl9
+        grow(r_scan, btg)
+      }
+      let btdh = tr::depthhdr(sp, btdef)
+      r_scan[cur] = btdh
+      r_scan[cur + 1] = btn
+      j = 0
+      loop {
+        break if j == btn
+        let btj4 = j << 2
+        let btoff = btlo + btj4
+        let btat = tr::cdat(btoff)
+        let btd = tr::in32(btat)
+        let bth = tr::depthhdr(sp, btd)
+        let btc2 = cur + 2
+        let btci = btc2 + j
+        r_scan[btci] = bth
+        j = j + 1
+      }
+      r_nodes[i * 3 + 2] = cur
+      cur = btneed
+    }
+    i = i + 1
+  }
+  # proof windows and arities
+  i = 0
+  loop {
+    break if i == np
+    op = tr::pf(i, 0)
+    if op == 5 {
+      h = tr::pf(i, 1)
+      t = tr::pf(i, 2)
+      let fb5 = h * 5
+      let fa = fb5 + 4
+      r_funcs[fa] = t
+    }
+    if op == 14 {
+      h = tr::pf(i, 1)
+      t = tr::pf(i, 2)
+      let wd = tr::pf(i, 3)
+      let fb6 = h * 5
+      let fw = fb6 + 2
+      r_funcs[fw] = t
+      let fw2 = fb6 + 3
+      r_funcs[fw2] = wd
+    }
+    i = i + 1
+  }
+  let nfn = r_globals[G_NFUNC]
+  if 0 < nfn {
+    let entry = nfn - 1
+    r_globals[G_ENTRY] = entry
+  }
+  return 0
+}
+
+# oflush(): write the stdout buffer (region 1) to fd 1
+fn tr::oflush() -> i64 {
+  var off
+  var n
+  var len = r_globals[G_OLEN]
+  off = 0
+  loop {
+    break if len < 1
+    n = sys_write(1, r_out, off, len)
+    break if n < 1
+    off = off + n
+    len = len - n
+  }
+  return 0
+}
+
+# eflush(): write the stderr buffer of the interpreted program (region 11) to fd 2
+fn tr::eflush() -> i64 {
+  var off
+  var n
+  var len = r_globals[G_SERR]
+  off = 0
+  loop {
+    break if len < 1
+    n = sys_write(2, r_stderr, off, len)
+    break if n < 1
+    off = off + n
+    len = len - n
+  }
+  return 0
+}
+
+# vaddr(fb, fs, j): address in the value stack of node `j` of the frame (fb, fs)
+fn tr::vaddr(fb: i64, fs: i64, j: i64) -> i64 {
+  return fb + ((j - fs) + 64)
+}
+
+# wbase(fid) and wlen(fid): proof window of a function (fid < 0: the top level)
+fn tr::wbase(fid: i64) -> i64 {
+  var r = 0
+  r = 0
+  if !(fid < 0) {
+    r = r_funcs[(fid * 5) + 2]
+  }
+  return r
+}
+
+fn tr::wlen(p0: i64) -> i64 {
+  var r = 0
+  r = r_globals[G_NP]
+  if 255 < r {
+    r = 255
+  }
+  if !(p0 < 0) {
+    r = r_funcs[(p0 * 5) + 3]
+  }
+  return r
+}
+
+# bound(fid, pidx): the declared bound (bound_hi) of the proof `pidx` of function `fid`
+fn tr::bound(fid: i64, pidx: i64) -> i64 {
+  return tr::pf((tr::wbase(fid) + pidx) - 1, 3)
+}
+
+# brto(fb, fs, fid, tgt): next pc after a branch to header `tgt`; a Loop checks and spends one
+# unit of its fuel (src/engine.rs `step_branch_target`)
+fn tr::brto(fb: i64, fs: i64, fid: i64, tgt: i64) -> i64 {
+  var r = 0
+  r = 0
+  let isloop = tr::nop(tgt) == "OP_LOOP"
+  if isloop {
+    let hp = tr::npidx(tgt)
+    if 0 < hp {
+      let sl = tr::vaddr(fb, fs, tgt)
+      let fuel = r_vals[sl]
+      if fuel == 0 {
+        tr::tfloop(tgt, tr::bound(fid, hp))
+      }
+      r_vals[sl] = fuel - 1
+    }
+    r = tgt + 1
+  }
+  if !isloop {
+    r = r_nodes[tgt * 3] + 1
+  }
+  return r
+}
+
+# run(): execute the entry function (or the top level of a program without functions). The
+# result of a function program is left in G_RESULT. Frames: see the header comment.
+fn tr::run() -> i64 {
+  var pc
+  var fs
+  var fe
+  var fb
+  var fid
+  var done
+  var op
+  var ap
+  var bp
+  var cs
+  var ar
+  var cst
+  var cen
+  var nfb
+  var rv
+  var dr
+  var ix
+  var lp
+  var tg
+  var v
+  pc = 0
+  fs = 0
+  fe = 0
+  fb = 0
+  fid = 0
+  done = 0
+  op = 0
+  ap = 0
+  bp = 0
+  cs = 0
+  ar = 0
+  cst = 0
+  cen = 0
+  nfb = 0
+  rv = 0
+  dr = 0
+  ix = 0
+  lp = 0
+  tg = 0
+  v = 0
+  done = 0
+  fb = 0
+  rv = 0
+  r_globals[G_DEPTH] = 0
+  r_globals["G_PENDA"] = -1
+  r_globals["G_PENDB"] = -1
+  let hasf = 0 < r_globals[G_NFUNC]
+  if hasf {
+    let e = r_globals[G_ENTRY]
+    fid = e + 0
+    let eb = e * 5
+    fs = r_funcs[eb]
+    fe = r_funcs[eb + 1]
+    pc = fs + 1
+  }
+  if !hasf {
+    fid = 0 - 1
+    fs = 0
+    fe = r_globals[G_NN] - 1
+    pc = 0
+  }
+  tr::vneed((fe - fs) + 65)
+  loop {
+    let past1 = fe < pc
+    break if past1 || (done == 1)
+    dr = 0
+    op = tr::nop(pc)
+    r_globals[G_ENODE] = pc
+    r_globals[G_BOK] = 0
+    r_globals[G_LOOPN] = -1
+    let c_blk = op == "OP_BLOCK"
+    let c_loop = op == "OP_LOOP"
+    let c_if = op == "OP_IF"
+    let c_else = op == "OP_ELSE"
+    let c_end = op == "OP_END"
+    let c_br = op == "OP_BR"
+    let c_brif = op == "OP_BRIF"
+    let c_ret = op == "OP_RETURN"
+    let c_call = op == "OP_CALL"
+    let c_carg = op == "OP_CALLARG"
+    let c_func = op == "OP_FUNC"
+    let c_exit = op == "OP_SYSEXIT"
+    let c_bt = op == "OP_BRTABLE"
+    let c_ci = op == "OP_CALLINDIRECT"
+    let c_cany = c_call || c_ci
+    let k1 = c_blk || c_loop
+    let k2 = c_if || c_else
+    let k3 = c_end || c_br
+    let k4 = c_brif || c_ret
+    let k5 = c_call || c_carg
+    let k6 = k1 || k2
+    let k7 = k3 || k4
+    let k8b = (k5 || c_func) || c_exit
+    let k8 = k8b || (c_bt || c_ci)
+    let ctl = (k6 || k7) || k8
+    let hdm = tr::handled(op) == 1
+    let unk = !(ctl || hdm)
+    if c_blk {
+      pc = pc + 1
+    }
+    if c_loop {
+      let lp1 = tr::npidx(pc)
+      if 0 < lp1 {
+        lp = tr::bound(fid, lp1)
+        ix = tr::vaddr(fb, fs, pc)
+        r_vals[ix] = lp
+      }
+      pc = pc + 1
+    }
+    if c_if {
+      let cz = tr::nv(fb, fs, tr::na(pc)) == 0
+      if !cz {
+        pc = pc + 1
+      }
+      if cz {
+        let ti = pc * 3
+        let elsei = r_nodes[ti + 1]
+        let noel = elsei == (-1)
+        if !noel {
+          pc = elsei + 1
+        }
+        if noel {
+          pc = r_nodes[ti] + 1
+        }
+      }
+    }
+    if c_else {
+      let endn = r_nodes[pc * 3]
+      if !(tr::nbb(pc) == 0) {
+        tr::setv(fb, fs, endn, tr::nv(fb, fs, tr::na(pc)))
+      }
+      pc = endn + 1
+    }
+    if c_end {
+      let ehasv = !(tr::nbb(pc) == 0)
+      let ea = tr::na(pc)
+      if ehasv {
+        tr::setv(fb, fs, pc, tr::nv(fb, fs, ea))
+      }
+      let isfe = pc == fe
+      if isfe {
+        rv = 0
+        if ehasv {
+          rv = tr::nv(fb, fs, ea)
+        }
+        dr = 1
+      }
+      if !isfe {
+        pc = pc + 1
+      }
+    }
+    if c_br {
+      pc = tr::brto(fb, fs, fid, r_nodes[(pc * 3) + 2])
+    }
+    if c_brif {
+      let cwz = tr::nv(fb, fs, tr::na(pc)) == 0
+      if !cwz {
+        pc = tr::brto(fb, fs, fid, r_nodes[(pc * 3) + 2])
+      }
+      if cwz {
+        pc = pc + 1
+      }
+    }
+    if c_bt {
+      # the selector picks a case header (region 9 list of tr::scan); out of range: the default
+      let bsv = tr::nv(fb, fs, tr::na(pc))
+      let btp = r_nodes[(pc * 3) + 2]
+      let btn = r_scan[btp + 1]
+      tg = r_scan[btp]
+      let bsok0 = (-1) < bsv
+      if bsok0 && (bsv < btn) {
+        tg = r_scan[(btp + 2) + bsv]
+      }
+      pc = tr::brto(fb, fs, fid, tg)
+    }
+    if c_ret {
+      let ra = tr::na(pc)
+      rv = 0
+      if 0 < ra {
+        rv = tr::nv(fb, fs, ra)
+      }
+      dr = 1
+    }
+    if c_cany {
+      if c_call {
+        cs = tr::na(pc)
+      }
+      if c_ci {
+        # in_a: table id (low 16 bits) and the index node (high 16 bits)
+        let cia = tr::na(pc)
+        let cit = cia & 65535
+        cs = tr::ctab(cit, tr::nv(fb, fs, cia >> 16))
+        if !(cs < r_globals[G_NFUNC]) {
+          tr::tfail(ERR_STATE)
+        }
+      }
+      let bn = tr::nbb(pc)
+      ap = bn & 65535
+      bp = bn >> 16
+      let pa = r_globals[G_PENDA]
+      let pbv = r_globals[G_PENDB]
+      let cbase = cs * 5
+      cst = r_funcs[cbase]
+      cen = r_funcs[cbase + 1]
+      ar = r_funcs[cbase + 4]
+      nfb = fb + ((fe - fs) + 65)
+      tr::vneed(nfb + ((cen - cst) + 65))
+      let dep = r_globals[G_DEPTH]
+      if 4095 < dep {
+        tr::tfail(ERR_DEPTH)
+      }
+      if 0 < ar {
+        let v0 = tr::nv(fb, fs, ap)
+        r_vals[nfb + 0] = v0
+      }
+      if 1 < ar {
+        let v1 = tr::nv(fb, fs, bp)
+        r_vals[nfb + 1] = v1
+      }
+      if 2 < ar {
+        let v2 = tr::nv(fb, fs, pa)
+        r_vals[nfb + 2] = v2
+      }
+      if 3 < ar {
+        let v3 = tr::nv(fb, fs, pbv)
+        r_vals[nfb + 3] = v3
+      }
+      let sb = dep * 5
+      r_calls[sb] = pc
+      r_calls[sb + 1] = fs
+      r_calls[sb + 2] = fe
+      r_calls[sb + 3] = fb
+      r_calls[sb + 4] = fid
+      r_globals[G_DEPTH] = dep + 1
+      fs = cst + 0
+      fe = cen + 0
+      fb = nfb + 0
+      fid = cs + 0
+      pc = cst + 1
+      r_globals["G_PENDA"] = -1
+      r_globals["G_PENDB"] = -1
+    }
+    if c_carg {
+      let xa = tr::na(pc)
+      let xb = tr::nbb(pc)
+      r_globals[G_PENDA] = xa
+      r_globals[G_PENDB] = xb
+      pc = pc + 1
+    }
+    if c_func {
+      tr::tfail(ERR_STATE)
+    }
+    if c_exit {
+      tr::texit()
+      done = 1
+    }
+    if hdm {
+      v = tr::val(fb, fs, pc)
+      tr::setv(fb, fs, pc, v)
+      pc = pc + 1
+    }
+    if unk {
+      tr::unsupported(op, pc)
+    }
+    if dr == 1 {
+      let dq = r_globals[G_DEPTH]
+      let top = 0 < dq
+      if !top {
+        done = 1
+        r_globals[G_RESULT] = rv
+      }
+      if top {
+        let dq1 = dq - 1
+        r_globals[G_DEPTH] = dq1
+        let rb = dq1 * 5
+        let rpc = r_calls[rb]
+        let rfs = r_calls[rb + 1]
+        let rfe = r_calls[rb + 2]
+        let rfb = r_calls[rb + 3]
+        let rfid = r_calls[rb + 4]
+        tr::setv(rfb, rfs, rpc, rv)
+        pc = rpc + 1
+        fs = rfs + 0
+        fe = rfe + 0
+        fb = rfb + 0
+        fid = rfid + 0
+      }
+    }
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- stdout buffer and printing
+
+# odecp(v): decimal digits of a non-negative value
+fn tr::odecp(v: i64) -> i64 {
+  if 9 < v {
+    tr::odecp(v / 10)
+  }
+  tr::obyte((v % 10) + 48)
+  return 0
+}
+
+# odec(v): signed decimal; the minimum value is printed from its digits
+fn tr::odec(v: i64) -> i64 {
+  let neg = v < 0
+  if neg {
+    tr::obyte(45)
+    let ismin = v == (-9223372036854775808)
+    if ismin {
+      tr::ostr("K_MAG.off", "K_MAG.len")
+    }
+    if !ismin {
+      tr::odecp(0 - v)
+    }
+  }
+  if !neg {
+    tr::odecp(v)
+  }
+  return 0
+}
+
+# ohex(v, n): low n hex digits of v, most significant first, to the stdout buffer
+fn tr::ohex(v: i64, n: i64) -> i64 {
+  var i = 0
+  i = n
+  loop {
+    break if i < 1
+    let d2 = (v >> ((i - 1) << 2)) & 15
+    let big = 9 < d2
+    let c = d2 + 48
+    if big {
+      tr::obyte(d2 + 87)
+    }
+    if !big {
+      tr::obyte(c)
+    }
+    i = i - 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- trace table (trace_tail)
+#
+# The table is printed after the run, from region 14: two words per node, word 2*j = 1 when
+# node j produced a value (setv was called for it), word 2*j+1 = that value (the last one).
+# The kind of a node comes from its lane (element nibble: 2 i64, 3 mask, 5 u8); a node without a
+# value prints as Unused (LEN 0, zeros, empty sample). Output matches `rul trace` (Rust
+# format_trace_table in src/engine.rs) for the programs of selfhost/golden/tools/trace that this
+# tool accepts; for the rest (tcheck: f64 values, or |value| > 2^53, whose decimal digits differ
+# from the integer ones) tdall prints the dump of `tier2 --trace` and exits 5, and the `rul` driver
+# prints the table (selfhost/cli.rux).
+
+# tsp(n): n spaces (none when n <= 0)
+fn tr::tsp(n: i64) -> i64 {
+  var i = 0
+  i = 0
+  loop {
+    break if !(i < n)
+    tr::obyte(32)
+    i = i + 1
+  }
+  return 0
+}
+
+# tdig(a): number of decimal digits of a non-negative value
+fn tr::tdig(a: i64) -> i64 {
+  var r = 1
+  if 9 < a {
+    let dq = tr::tdig(a / 10)
+    r = dq + 1
+  }
+  return r
+}
+
+# tnumw(v, w): v with 4 decimals, right-justified in w columns (Rust {:>w.4})
+fn tr::tnumw(v: i64, w: i64) -> i64 {
+  var a = v
+  let neg = v < 0
+  if neg {
+    a = 0 - v
+  }
+  let nd = tr::tdig(a)
+  var ng = 0
+  if neg {
+    ng = 1
+  }
+  let len = (nd + ng) + 5
+  let sp = w - len
+  tr::tsp(sp)
+  if neg {
+    tr::obyte(45)
+  }
+  tr::odecp(a)
+  tr::ostr("K_D4.off", "K_D4.len")
+  return 0
+}
+
+# tnum3(v): v with 3 decimals (Rust {:.3}, no padding)
+fn tr::tnum3(v: i64) -> i64 {
+  var a = v
+  if v < 0 {
+    a = 0 - v
+    tr::obyte(45)
+  }
+  tr::odecp(a)
+  tr::ostr("K_D3.off", "K_D3.len")
+  return 0
+}
+
+# tname(base, op): the Debug name of opcode `op` from the name table at `base`; returns its length
+fn tr::tname(base: i64, op: i64) -> i64 {
+  let ra = base + (op * 24)
+  let ln = i64(d0[ra])
+  tr::ostr(ra + 1, ln)
+  return ln
+}
+
+# tvop(base, op): 1 when opcode `op` produces a value in the Rust trace (table K_VALOP at base)
+fn tr::tvop(base: i64, op: i64) -> i64 {
+  return i64(d0[base + op])
+}
+
+# tbad(j): 1 when node j is a value that this tool cannot print exactly (f64, or |v| > 2^53)
+fn tr::tbad(j: i64) -> i64 {
+  var bad = 0
+  let f = r_tab[j * 2]
+  let v = r_tab[(j * 2) + 1]
+  let el = tr::nlane(j) >> 4
+  let vm = tr::tvop("K_VALOP.off", tr::nop(j)) == 1
+  let isex = (f == 1) && vm
+  if isex && (el == 1) {
+    bad = 1
+  }
+  let hb = (9007199254740992 < v) || (v < -9007199254740992)
+  if isex && hb {
+    bad = 1
+  }
+  return bad
+}
+
+# tfunc(nn): a program with functions shows values only for its entry function: the Func node of
+# the entry gets the result of the run, every other node is Unused (as in the Rust trace)
+fn tr::tfunc(nn: i64) -> i64 {
+  var j = 0
+  j = 0
+  loop {
+    break if !(j < nn)
+    r_tab[j * 2] = 0
+    j = j + 1
+  }
+  let e = r_globals[G_ENTRY]
+  let fs = r_funcs[e * 5]
+  let res = r_globals[G_RESULT]
+  let fx = fs * 2
+  r_tab[fx] = 1
+  r_tab[fx + 1] = res
+  return 0
+}
+
+# tcheck(nn): 1 when every node of the program can be printed by tprint
+fn tr::tcheck(nn: i64) -> i64 {
+  var j = 0
+  var ok = 1
+  j = 0
+  ok = 1
+  loop {
+    break if !(j < nn)
+    if tr::tbad(j) == 1 {
+      ok = 0
+    }
+    j = j + 1
+  }
+  return ok
+}
+
+# trow(j): one row of the table (node j)
+fn tr::trow(j: i64) -> i64 {
+  var vv = 0
+  let f = r_tab[j * 2]
+  let v = r_tab[(j * 2) + 1]
+  let el = tr::nlane(j) >> 4
+  let op = tr::nop(j)
+  let isex = (f == 1) && (tr::tvop("K_VALOP.off", op) == 1)
+  let k2 = el == 2
+  let k3 = el == 3
+  let k5 = el == 5
+  let typed = isex && (k2 || k3 || k5)
+  if typed {
+    vv = v
+  }
+  # "#" then the node index in 5 columns, then one space
+  tr::obyte(35)
+  tr::odecp(j)
+  let dj = tr::tdig(j)
+  tr::tsp(5 - dj)
+  tr::obyte(32)
+  # opcode name in 15 columns
+  let lnm = tr::tname("K_OPN.off", op)
+  tr::tsp(15 - lnm)
+  tr::obyte(32)
+  # LIVE: every node is live (the trace reports all nodes of programs with structured control)
+  tr::ostr("K_YES.off", "K_YES.len")
+  # KIND in 11 columns, then one space
+  let nok = !typed
+  if typed && k2 {
+    tr::ostr("K_KI64.off", "K_KI64.len")
+  }
+  if typed && k3 {
+    tr::ostr("K_KMASK.off", "K_KMASK.len")
+  }
+  if typed && k5 {
+    tr::ostr("K_KU8.off", "K_KU8.len")
+  }
+  if nok {
+    tr::ostr("K_KUNU.off", "K_KUNU.len")
+  }
+  # LEN (8 columns), MIN (12), MAX (12), SUM (14), NAN/INF (7)
+  if typed {
+    tr::tsp(7)
+    tr::obyte(49)
+  }
+  if nok {
+    tr::tsp(7)
+    tr::obyte(48)
+  }
+  tr::obyte(32)
+  tr::tnumw(vv, 12)
+  tr::obyte(32)
+  tr::tnumw(vv, 12)
+  tr::obyte(32)
+  tr::tnumw(vv, 14)
+  tr::obyte(32)
+  tr::tsp(6)
+  tr::obyte(48)
+  tr::obyte(32)
+  tr::obyte(32)
+  # SAMPLE[0..4]
+  if typed {
+    tr::obyte(91)
+    tr::tnum3(vv)
+    tr::obyte(93)
+  }
+  if nok {
+    tr::ostr("K_EMPTYS.off", "K_EMPTYS.len")
+  }
+  tr::obyte(10)
+  return 0
+}
+
+# tprint(nn): the header and one row per node
+fn tr::tprint(nn: i64) -> i64 {
+  var j = 0
+  tr::ostr("K_T1.off", "K_T1.len")
+  tr::odecp(nn)
+  tr::ostr("K_T2.off", "K_T2.len")
+  tr::ostr("K_T3.off", "K_T3.len")
+  j = 0
+  loop {
+    break if !(j < nn)
+    tr::trow(j)
+    j = j + 1
+  }
+  return 0
+}
+
+# tdump(j): node j as one line of the dump that `tier2 --trace` prints (selfhost/tier2/tier2.rux,
+# t2::tdump), for a program whose values tprint cannot print exactly (tcheck); the `rul` driver prints
+# the table from it. The kind (plus 8: every node of a structured program is live) and the opcode,
+# then the 16 hex digit fields: length, min, max, sum, non-finite count, sample count, four samples.
+# A Scalar (kind 2) holds f64 bits; a ScalarI64 (4) or ScalarU8 (5) holds the integer, which the
+# driver turns into f64 (`as f64`); a ScalarMask (3) holds the bits of 0.0 or 1.0; Unused (6) is all
+# zero.
+fn tr::tdump(j: i64) -> i64 {
+  var k = 6
+  var v = 0
+  var nf = 0
+  var len = 0
+  let f = r_tab[j * 2]
+  let val = r_tab[(j * 2) + 1]
+  let el = tr::nlane(j) >> 4
+  let op = tr::nop(j)
+  let isex = (f == 1) && (tr::tvop("K_VALOP.off", op) == 1)
+  if isex && (el == 1) {
+    k = 2
+    v = val
+    len = 1
+    let ex = (val >> 52) & 2047
+    if ex == 2047 {
+      nf = 1
+    }
+  }
+  if isex && (el == 2) {
+    k = 4
+    v = val
+    len = 1
+  }
+  if isex && (el == 3) {
+    k = 3
+    len = 1
+    if !(val == 0) {
+      v = 4607182418800017408
+    }
+  }
+  if isex && (el == 5) {
+    k = 5
+    v = val
+    len = 1
+  }
+  tr::ohex(k + 8, 1)
+  tr::obyte(32)
+  tr::ohex(op, 2)
+  tr::obyte(32)
+  tr::ohex(len, 16)
+  tr::obyte(32)
+  tr::ohex(v, 16)
+  tr::obyte(32)
+  tr::ohex(v, 16)
+  tr::obyte(32)
+  tr::ohex(v, 16)
+  tr::obyte(32)
+  tr::ohex(nf, 16)
+  tr::obyte(32)
+  tr::ohex(len, 16)
+  tr::obyte(32)
+  tr::ohex(v, 16)
+  var i = 0
+  loop {
+    break if !(i < 3)
+    tr::obyte(32)
+    tr::ohex(0, 16)
+    i = i + 1
+  }
+  tr::obyte(10)
+  return 0
+}
+
+# tdall(nn): the dump of every node, then exit 5 (the driver prints the table)
+fn tr::tdall(nn: i64) -> i64 {
+  var j = 0
+  j = 0
+  loop {
+    break if !(j < nn)
+    tr::tdump(j)
+    j = j + 1
+  }
+  tr::oflush()
+  sys_exit(5)
+  return 0
+}
+
+# ---------------------------------------------------------------- entry
+
+# args(): our arguments after the optional `--report <file>`: the program's stdin file (read into
+# region 12; `-` is empty) and the program's arguments
+fn tr::args() -> i64 {
+  var b
+  var i
+  var fd
+  var off
+  var n
+  var same
+  b = 0
+  i = 0
+  fd = 0
+  off = 0
+  n = 0
+  same = 1
+  r_globals[G_SLEN] = 0
+  r_globals[G_SPOS] = 0
+  let argc = sys_argc()
+  let z = 0
+  let cap = 1048576
+  let need = cap - len(r_arg)
+  if 0 < need {
+    grow(r_arg, need)
+  }
+  if sys_argv(z, r_arg, z, cap) == 8 {
+    loop {
+      break if !(i < 8)
+      let ci = i64(r_arg[i])
+      if !(ci == i64(d0["K_REPORT.off" + i])) {
+        same = 0
+      }
+      i = i + 1
+    }
+    if same == 1 {
+      b = 2
+    }
+  }
+  let none = argc < b
+  if none || (argc == b) {
+    r_globals[G_ABASE] = argc
+    r_globals[G_NARG] = 0
+    return 0
+  }
+  let ab = b + 1
+  let nar = argc - ab
+  r_globals[G_ABASE] = ab
+  r_globals[G_NARG] = nar
+  let l1 = sys_argv(b, r_arg, z, cap)
+  if l1 == 1 {
+    if i64(r_arg[0]) == 45 {
+      return 0
+    }
+  }
+  let flags = 0
+  let mode = 0
+  let dir = -100
+  fd = sys_open_at(dir, r_arg, z, l1, flags, mode) + 0
+  let neg = fd < 0
+  if neg || (l1 < 1) {
+    r_globals[G_ELEN] = 0
+    tr::emsg("K_ERR_STDIN.off", "K_ERR_STDIN.len")
+    tr::eputc(10)
+    sys_write(2, r_err, 0, r_globals[G_ELEN])
+    sys_exit(2)
+  }
+  loop {
+    let l2 = len(r_stdin)
+    let need2 = off + 65536
+    if l2 < need2 {
+      grow(r_stdin, need2 - l2)
+    }
+    n = sys_read(fd, r_stdin, off, 65536)
+    break if n < 1
+    off = off + n
+  }
+  sys_close(fd)
+  r_globals[G_SLEN] = off
+  return 0
+}
+# main(): the trace tool. Reads the program from stdin, checks its magic, fills the header words,
+# scans it, runs it (recording the node values), then prints the trace table (or exits 5 with the
+# dump for tier2, when the table cannot print the values exactly).
+entry fn tr::main() -> i64 {
+  var off = 0
+  var n = 0
+  var l0 = 0
+  var need = 0
+  var dg = 0
+  loop {
+    l0 = len(r_image)
+    need = off + 65536
+    if l0 < need {
+      dg = need - l0
+      grow(r_image, dg)
+    }
+    n = sys_read(0, r_image, off, 65536)
+    break if n < 1
+    off = off + n
+  }
+  r_globals[G_ILEN] = off
+  tr::args()
+  let magic = tr::in32(0)
+  if !(magic == 5002578) {
+    r_globals[G_ELEN] = 0
+    tr::emsg("K_ERR_RL.off", "K_ERR_RL.len")
+    tr::eputc(10)
+    let en = r_globals[G_ELEN]
+    sys_write(2, r_err, 0, en)
+    sys_exit(1)
+  }
+  let na = tr::in32(24)
+  let np = tr::in32(28)
+  let nn = tr::in32(32)
+  let out = tr::in32(36)
+  let cl = tr::in32(16)
+  let ch = tr::in32(20)
+  let csh = ch << 32
+  let cap = cl | csh
+  let pa16 = na << 4
+  let proofs = 64 + pa16
+  let p16 = np << 4
+  let nodes = proofs + p16
+  r_globals[G_PROOFS] = proofs
+  r_globals[G_NODES] = nodes
+  r_globals[G_NP] = np
+  r_globals[G_NN] = nn
+  r_globals[G_OUT] = out
+  r_globals[G_CAP] = cap
+  r_globals[G_OLEN] = 0
+  grow(r_tab, nn * 2 + 2)
+  tr::scan()
+  r_globals[G_OUTSLOT] = -1
+  tr::rinit()
+  # a program with arena data (ArenaInput, the na words of the header) is NOT PORTED
+  if 0 < na {
+    tr::tnp()
+  }
+  tr::run()
+  let nf = r_globals[G_NFUNC]
+  if 0 < nf {
+    tr::tfunc(nn)
+  }
+  r_globals[G_OLEN] = 0
+  let okp = tr::tcheck(nn)
+  if okp == 0 {
+    tr::tdall(nn)
+  }
+  tr::tprint(nn)
+  tr::oflush()
+  sys_exit(0)
+  return 0
+}
