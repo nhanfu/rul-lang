@@ -214,7 +214,7 @@ SysWrite of a region to fd 1 and fd 2; bounds errors) with goldens in `selfhost/
 
 `golden/tools/inspect/<name>.rl.out` is the stdout of `rul inspect <name>.rl` (Rust oracle, rul 1.3.1) for every `.rl` under `golden/asm/` (106 images), and
 `golden/tools/inspect/wp-tools/inspect_small.rl.out` for `selfhost/tests/wp-tools/inspect_small.rl`.
-The Rul tool `selfhost/tools/inspect/inspect.rul` must match them byte for byte:
+The Rux tool `selfhost/tools/inspect/inspect.rux` must match them byte for byte:
 `selfhost/tools/check_tools.sh inspect` (107 same, 0 different). The outputs are not part of
 `golden/SHA256SUMS`; they are regenerated with `rul inspect` only.
 

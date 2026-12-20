@@ -11,7 +11,15 @@ trap 'rm -rf "$T"' EXIT
 same=0; ndiff=0; unsup=0
 while read -r mode path want; do
   flag=; [ "$mode" = exe ] || flag=--$mode
-  if ! "$B/asm" < "$R/$path" > "$T/p.rl" 2> "$T/err"; then
+  in=$R/$path
+  case $path in
+    *.rux)  # a Rux source is lowered to Rul text first (the lowering of a source that does not compile is a difference)
+      if ! "$B/rux" "$(basename "$path")" < "$R/$path" > "$T/src.rul" 2> "$T/err"; then
+        ndiff=$((ndiff+1)); echo "DIFF $mode $path (rux does not lower it)"; continue
+      fi
+      in=$T/src.rul ;;
+  esac
+  if ! "$B/asm" < "$in" > "$T/p.rl" 2> "$T/err"; then
     unsup=$((unsup+1)); continue
   fi
   code=0

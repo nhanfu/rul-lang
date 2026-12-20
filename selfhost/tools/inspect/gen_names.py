@@ -1,5 +1,5 @@
-# selfhost/tools/inspect/gen_names.py: prints the name tables of inspect.rul (Debug names of the
-# Rust enums, as `rul inspect` prints them) as Rul data lines. Usage: python3 -I gen_names.py SRC_BYTECODE_RS
+# selfhost/tools/inspect/gen_names.py: prints the name tables of inspect.rux (Debug names of the
+# Rust enums, as `rul inspect` prints them) as data lines of the d0 group. Usage: python3 -I gen_names.py SRC_BYTECODE_RS
 # Record layout: 24 bytes per name, byte 0 = length, then the name, zero padded.
 import re, sys
 
