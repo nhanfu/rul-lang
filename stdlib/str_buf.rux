@@ -1,0 +1,252 @@
+# Rul v1.2 Standard Library: Bulk/Span String & RFC 3629 UTF-8 Validation (Plain-Region Variant)
+#
+# Rux port of stdlib/str_buf.rul (the CAP_NONE plain-region variant of stdlib/string.rul).
+# It exports its own Plain regions str.in (input, read by the span routines) and str.out
+# (output, grown by fmt_i64 and append_input_span), so it links into CAP_NONE C-ABI shared
+# libraries with no CAP_STDIO provider module (issue #71).
+# The exported str::* functions, their order and their region effects are the same as in
+# stdlib/string.rul: str.in is Leased -> Leased (read-only, called under an active RegionLease);
+# str.out is Owned -> Owned. Link EITHER string.rul OR str_buf.rul into a program, never both:
+# they export the same str::* symbols (RUL-E073 on duplicates).
+# Callers fill str.in (host memory for RLFX exports, or RegionStore in-process), lease it,
+# call the span routines, and read formatted output bytes back from str.out.
+# In-process callers must grow str.in to the span length before storing bytes (Plain regions
+# start at length 0, unlike host-filled std.io role regions).
+#
+# A module has no private functions (every function of a module is exported), so each routine
+# is written out in full. Every loop has at most 1000000 iterations (the bound the verifier
+# accepts), so a span longer than 999999 bytes is walked in chunks: an outer loop of at most
+# 256 steps, each taking at most 999999 bytes for the inner loop.
+
+cap 0x0
+
+export region str.in: u8 slot 0 min 0 max 134217728
+export region str.out: u8 slot 1 min 0 max 268435456
+
+# Lead-byte class of each byte value. 0 = invalid lead byte (80-C1, F5-FF); 1 = C2-DF;
+# 2 = E0; 3 = E1-EC and EE-EF; 4 = ED; 5 = F0; 6 = F1-F3; 7 = F4; 8 = 00-7F (ASCII, never
+# consulted: str::utf8_validate tests ASCII first).
+data utf8_class {
+  CLASS = hex "08080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000101010101010101010101010101010101010101010101010101010101010203030303030303030303030304030305060606070000000000000000000000"
+}
+
+data digits {
+  DIGIT = "0123456789"
+}
+
+# RFC 3629 well-formedness of str.in[off .. off + n).
+export fn str::utf8_validate(off: i64, n: i64) -> i64 effects(slot 0 leased->leased) {
+  if off < 0 || n < 0 { return 0 }
+  let end = off + n
+  if end > len(str.in) || end < off { return 0 }
+  var i = off
+  while i < end @bound(256) {
+    var stop = i + 999999
+    if stop > end { stop = end }
+    while i < stop @bound(1000000) {
+      if i64(str.in[i]) < 128 {
+        i += 1
+      } else {
+        # the length of the sequence that starts at i (0 when it is invalid)
+        var k = 0
+        switch i64(utf8_class[i64(str.in[i]) & 255] @bound(256)) {
+          1 => {
+            if i + 2 > end { return 0 }
+            if (i64(str.in[i + 1]) & 192) != 128 { return 0 }
+            k = 2
+          }
+          2 => {
+            if i + 3 > end { return 0 }
+            let b1 = i64(str.in[i + 1])
+            if b1 < 160 || b1 > 191 { return 0 }
+            if (i64(str.in[i + 2]) & 192) != 128 { return 0 }
+            k = 3
+          }
+          3 => {
+            if i + 3 > end { return 0 }
+            if (i64(str.in[i + 1]) & 192) != 128 { return 0 }
+            if (i64(str.in[i + 2]) & 192) != 128 { return 0 }
+            k = 3
+          }
+          4 => {
+            if i + 3 > end { return 0 }
+            let b1 = i64(str.in[i + 1])
+            if b1 < 128 || b1 > 159 { return 0 }
+            if (i64(str.in[i + 2]) & 192) != 128 { return 0 }
+            k = 3
+          }
+          5 => {
+            if i + 4 > end { return 0 }
+            let b1 = i64(str.in[i + 1])
+            if b1 < 144 || b1 > 191 { return 0 }
+            if (i64(str.in[i + 2]) & 192) != 128 { return 0 }
+            if (i64(str.in[i + 3]) & 192) != 128 { return 0 }
+            k = 4
+          }
+          6 => {
+            if i + 4 > end { return 0 }
+            if (i64(str.in[i + 1]) & 192) != 128 { return 0 }
+            if (i64(str.in[i + 2]) & 192) != 128 { return 0 }
+            if (i64(str.in[i + 3]) & 192) != 128 { return 0 }
+            k = 4
+          }
+          7 => {
+            if i + 4 > end { return 0 }
+            let b1 = i64(str.in[i + 1])
+            if b1 < 128 || b1 > 143 { return 0 }
+            if (i64(str.in[i + 2]) & 192) != 128 { return 0 }
+            if (i64(str.in[i + 3]) & 192) != 128 { return 0 }
+            k = 4
+          }
+          else => {
+            return 0
+          }
+        }
+        i += k
+      }
+    }
+  }
+  return 1
+}
+
+# 1 when str.in[a .. a + n) and str.in[b .. b + n) hold the same bytes, else 0 (n <= 0 gives 1).
+export fn str::eq_span(a: i64, b: i64, n: i64) -> i64 effects(slot 0 leased->leased) {
+  var i = 0
+  while i < n @bound(256) {
+    var stop = i + 999999
+    if stop > n { stop = n }
+    while i < stop @bound(1000000) {
+      if str.in[a + i] != str.in[b + i] { return 0 }
+      i += 1
+    }
+  }
+  return 1
+}
+
+# First position of the pattern str.in[pat .. pat + pat_len) in str.in[hay .. hay + hay_len),
+# relative to hay; -1 when it is absent; 0 for an empty pattern.
+export fn str::find_substr(hay: i64, hay_len: i64, pat: i64, pat_len: i64) -> i64 effects(slot 0 leased->leased) {
+  if pat_len == 0 { return 0 }
+  if pat_len > hay_len { return -1 }
+  # one past the last start position that fits
+  let stop_all = hay + (hay_len - pat_len) + 1
+  let tail = pat_len - 1
+  let first = str.in[pat]
+  let final = str.in[pat + tail]
+  var p = hay
+  while p < stop_all @bound(256) {
+    var stop = p + 999999
+    if stop > stop_all { stop = stop_all }
+    while p < stop @bound(1000000) {
+      if str.in[p] == first {
+        if str.in[p + tail] == final {
+          # the bytes strictly between the first and the last one must match too
+          var ok = 1
+          var j = 1
+          let mid_end = pat_len - 1
+          while j < mid_end @bound(256) {
+            var stop2 = j + 999999
+            if stop2 > mid_end { stop2 = mid_end }
+            while j < stop2 @bound(1000000) {
+              if str.in[p + j] != str.in[pat + j] {
+                ok = 0
+                j = mid_end
+              } else {
+                j += 1
+              }
+            }
+          }
+          if ok == 1 { return p - hay }
+        }
+      }
+      p += 1
+    }
+  }
+  return -1
+}
+
+# Signed base-10 value of str.in[off .. off + n): an optional '-' or '+', then digits up to the
+# first non-digit. Digits are accumulated as a negative number, so i64::MIN is reached.
+# Returns 0 for n < 1.
+export fn str::parse_i64(off: i64, n: i64) -> i64 effects(slot 0 leased->leased) {
+  if n < 1 { return 0 }
+  let end = off + n
+  var i = off
+  var neg = 0
+  if i64(str.in[i]) == 45 {
+    neg = 1
+    i += 1
+  } else {
+    if i64(str.in[i]) == 43 {
+      i += 1
+    }
+  }
+  var acc = 0
+  while i < end @bound(256) {
+    var stop = i + 999999
+    if stop > end { stop = end }
+    while i < stop @bound(1000000) {
+      let d = i64(str.in[i]) - 48
+      if d <u 10 {
+        acc = acc * 10 - d
+        i += 1
+      } else {
+        if neg == 1 { return acc }
+        return 0 - acc
+      }
+    }
+  }
+  if neg == 1 { return acc }
+  return 0 - acc
+}
+
+# Appends the decimal text of val (with a leading '-' when negative) to str.out; returns its
+# length.
+export fn str::fmt_i64(val: i64) -> i64 effects(slot 1 owned->owned) {
+  if val == 0 {
+    let at = len(str.out)
+    grow(str.out, 1)
+    str.out[at] = digits[0] @bound(10)
+    return 1
+  }
+  let neg = val < 0
+  # the magnitude as a non-positive number, so that i64::MIN needs no special case
+  var mag = val
+  if !neg { mag = 0 - val }
+  var count = 0
+  var t = mag
+  while t != 0 @bound(20) {
+    t = t / 10
+    count += 1
+  }
+  var total = count
+  if neg { total += 1 }
+  let at = len(str.out)
+  let stop = grow(str.out, total)
+  if neg { str.out[at] = u8(45) }
+  var pos = stop - 1
+  var r = mag
+  while r != 0 @bound(20) {
+    str.out[pos] = u8(((0 - (r - (r / 10) * 10)) & 15) + 48)
+    pos -= 1
+    r = r / 10
+  }
+  return total
+}
+
+# Appends a copy of str.in[off .. off + n) to str.out; returns n (0 for n < 1).
+export fn str::append_input_span(off: i64, n: i64) -> i64 effects(slot 0 leased->leased, slot 1 owned->owned) {
+  if n < 1 { return 0 }
+  let at = len(str.out)
+  grow(str.out, n)
+  var i = 0
+  while i < n @bound(256) {
+    var stop = i + 999999
+    if stop > n { stop = n }
+    while i < stop @bound(1000000) {
+      str.out[at + i] = str.in[off + i]
+      i += 1
+    }
+  }
+  return n
+}
