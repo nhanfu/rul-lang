@@ -1,21 +1,17 @@
 #!/bin/sh
-# selfhost/tools/tier0x/gen.sh TOOL: build selfhost/tools/TOOL/TOOL.rul, a developer tool made from the
-# Tier 0 interpreter (selfhost/tier0/[0-8]_*.rul, checked by check_tier0.sh). TOOL is autotune (trace
-# is selfhost/tools/trace/trace.rux, written by hand from selfhost/tier0/tier0.rux; this script refuses it).
-#   trace:    (retired) `rul trace`: the run, then the trace table (trace_tail.rul)
-#   autotune: `rul autotune` in Rul: the Tier 0 baseline and the Rust error of structured programs, then
-#             NOT PORTED for the columnar Tier 2 part (autotune_tail.rul)
-# Both share the changes below: setv records each node's value in region 14 (for the trace table),
-# the run reports its errors with the Rust messages (trace_early.rul: tfail, texit, tfloop), and the
-# data holds the opcode name table (opn.txt), the value and structured tables (valop.txt, structs.txt).
-# Re-run after changing selfhost/tier0 or these files: sh selfhost/tools/tier0x/gen.sh trace
+# selfhost/tools/tier0x/gen.sh TOOL: was the generator of selfhost/tools/TOOL/TOOL.rul, a developer tool made
+# from the Tier 0 interpreter (selfhost/tier0/[0-8]_*.rul, checked by check_tier0.sh). Both tools are
+# written in Rux now, so the generator is retired: it exits 2 for trace and autotune (their sources are
+# selfhost/tools/trace/trace.rux and selfhost/tools/autotune/autotune.rux, written by hand from
+# selfhost/tier0/tier0.rux). Running it again would recreate a Rul file that bootstrap.sh no longer builds.
+# The parts below are kept as the record of the Rul generation (trace_early.rul, trace_tail.rul,
+# autotune_tail.rul, opn.txt, valop.txt, structs.txt); the code after the case statement is not run.
 set -eu
 D=$(cd "$(dirname "$0")" && pwd)
 T=$(cd "$D/../../tier0" && pwd)
-TOOL=${1:?usage: gen.sh trace|autotune}
+TOOL=${1:?usage: gen.sh trace|autotune (retired: both are Rux)}
 case $TOOL in
-  trace) echo "gen.sh: trace is written in Rux (selfhost/tools/trace/trace.rux); it is not generated"; exit 2 ;;
-  autotune) ;;
+  trace|autotune) echo "gen.sh: $TOOL is written in Rux (selfhost/tools/$TOOL/$TOOL.rux); it is not generated"; exit 2 ;;
   *) echo "gen.sh: unknown tool $TOOL"; exit 2 ;;
 esac
 OUTDIR=$(cd "$D/.." && pwd)/$TOOL

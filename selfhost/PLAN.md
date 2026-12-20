@@ -192,7 +192,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     trace = `selfhost/tools/trace/trace.rux` (Rux; the Tier 0 functions of tier0.rux with the trace table, see its header).
     autotune goes through the driver (`selfhost/build/rul autotune`, `cli/8_sauto.rul`): the cost model is
     read first (malformed: the arenas load, then `invalid cost model: ...`); a structured program is
-    verified, then runs in `selfhost/tools/autotune/autotune.rul` (the Tier 0 baseline, its errors, SysExit
+    verified, then runs in `selfhost/tools/autotune/autotune.rux` (Rux; the Tier 0 functions of tier0.rux with the autotune tail, see its header; the Tier 0 baseline, its errors, SysExit
     and the columnar refusal); a columnar one runs in the driver: the baseline is `tier2 --tier0`, each of the
     four candidates one `tier2 --interm` run checked against it, the telemetry is build_telemetry in f64
     and the winner the first best reward. Divergences: exec_ns is the time of the tier2 process (the Rust
