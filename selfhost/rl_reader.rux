@@ -1,0 +1,536 @@
+# selfhost/rl_reader.rux: the `.rl` reader of the Rul compiler, written in Rux.
+#
+# Port of `RulProgram::from_rl_bytes` (src/bytecode.rs) and the frame decoders it calls
+# (`ArenaDescriptor`, `ProofEntry`, `NodeFrame`, `TypeLane`, `ScheduleHint`, `TokenOp`,
+# `Opcode`, `ProofRuleKind`). It reads one `.rl` image on stdin, checks it exactly like the
+# Rust reader (same accept/reject decision, same first error, same error values, same
+# canonical FNV-1a graph hash), and prints a text dump of the decoded program on stdout.
+# The Rust reference that prints the same dump is `tests/selfhost_rl_reader.rs`; both
+# outputs must match byte for byte. Port of selfhost/rl_reader.rul (removed).
+#
+# Dump format (all numbers are fixed-width lowercase hex):
+#   rl 01 <minor:2>
+#   hash <graph_hash:16> cap <capability_mask:16> output <output_node:8>
+#   counts <arenas:8> <proofs:8> <nodes:8>
+#   bytes <const:8> <link:8> <ffi:8> <export:8>
+#   A <arena_id:8> <element_count:8> <elem:2> <width:2> <mutable:2> <alignment:4> <initial_version:4>
+#   P <rule_kind:4> <target_arena:4> <bound_lo:8> <bound_hi:8> <witness_node:8>
+#   N <opcode:2> <elem:2> <width:2> <fusion_group:2> <policy:2> <proof_idx:2> <token_mode:2> <token_arena:4> <token_version:4> <in_a:8> <in_b:8>
+#   S const|link|ffi|export <len:8>, then the section bytes, 32 per line
+#   end
+# On a rejected image the only output is one line `ERR <RulFormatError variant> [values:16]`
+# and the exit code is 1.
+#
+# Regions: r_in = slot 0 (the stdin image, u8:input), r_out = slot 1 (the stdout buffer),
+# r_g = slot 2 (globals; [0] = bytes used in the stdout buffer).
+cap STDIO|DIVERGE
+
+region r_in: u8 slot 0 min 0 max 268435456 input
+region r_out: u8 slot 1 min 65536 max 65536
+region r_g: i64 slot 2 min 8 max 8
+
+const OUT_CAP = 65536
+const FNV_BASIS = -3750763034362895579
+const FNV_PRIME = 0x100000001b3
+
+data d0 {
+  K_HEX = "0123456789abcdef"
+  # 1 where the byte is one of the 105 opcodes of `Opcode::from_u8`.
+  K_OPS = hex "00010101010101010101000000000000010101010101010101010101010101010101010101010101010101010101010101000000000000000101000000000000010000000000000000000000000000000101010101010101010101010100000001010101010101010101010100000000010101010101010101010101010101010101010101010101010101010101010101010100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  # 1 where the byte is a valid `TypeLane` (elem 1,2,3,5 x width 1,4,8).
+  K_LANES = hex "00000000000000000000000000000000000100000100000001000000000000000001000001000000010000000000000000010000010000000100000000000000000000000000000000000000000000000001000001000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  K_RL = "rl 01 "
+  K_HASH = "hash "
+  K_CAP = " cap "
+  K_OUTPUT = " output "
+  K_COUNTS = "counts "
+  K_BYTES = "bytes "
+  K_A = "A "
+  K_P = "P "
+  K_N = "N "
+  K_S_CONST = "S const "
+  K_S_LINK = "S link "
+  K_S_FFI = "S ffi "
+  K_S_EXPORT = "S export "
+  K_END = "end\n"
+  K_ERR = "ERR "
+  E_TRUNC = "TruncatedSection RulHeader"
+  E_MAGIC = "BadMagic"
+  E_RESERVED = "InvalidReservedHeader"
+  E_TOO_LARGE = "SectionTooLarge"
+  E_LENGTH = "LengthMismatch"
+  E_HASH = "HashMismatch"
+  E_OPCODE = "UnknownOpcode"
+  E_LANE = "InvalidTypeLane"
+  E_SCHED = "InvalidScheduleHint"
+  E_TOKEN = "InvalidTokenMode"
+  E_RULE = "InvalidProofRule"
+}
+
+
+# ---------------------------------------------------------------- input bytes
+
+# b8(off) -> byte at `off`
+fn rl::b8(o: i64) -> i64 {
+  return i64(r_in[o])
+}
+
+# b16(off) -> little-endian u16 at `off`
+fn rl::b16(o: i64) -> i64 {
+  return rl::b8(o) | (rl::b8(o + 1) << 8)
+}
+
+# b32(off) -> little-endian u32 at `off`
+fn rl::b32(o: i64) -> i64 {
+  return rl::b16(o) | (rl::b16(o + 2) << 16)
+}
+
+# b64(off) -> little-endian u64 at `off` (as i64 bits)
+fn rl::b64(o: i64) -> i64 {
+  return rl::b32(o) | (rl::b32(o + 4) << 32)
+}
+
+# ---------------------------------------------------------------- output
+
+# flush(): write the whole stdout buffer to fd 1, retrying partial writes
+fn rl::flush() -> i64 {
+  let p = r_g[0]
+  var o = 0
+  loop {
+    break if !(o < p)
+    let w = sys_write(1, r_out, o, p - o)
+    if w < 1 {
+      sys_exit(3)
+    }
+    o = o + w
+  }
+  r_g[0] = 0
+  return 0
+}
+
+# putc(c): append one byte to the stdout buffer, flushing when it is full
+fn rl::putc(c: i64) -> i64 {
+  var p = r_g[0]
+  if p == OUT_CAP {
+    rl::flush()
+    p = 0
+  }
+  r_out[p] = u8(c)
+  r_g[0] = p + 1
+  return 0
+}
+
+# hx(v, n): print the low `n` hex digits of `v`, most significant first
+fn rl::hx(v: i64, n: i64) -> i64 {
+  var i = n - 1
+  loop {
+    break if i < 0
+    let d4 = (v >> (i * 4)) & 15
+    rl::putc(i64(d0[K_HEX.off + d4]))
+    i = i - 1
+  }
+  return 0
+}
+
+# puts(off, len): print `len` bytes of constant data starting at `off`
+fn rl::puts(off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    rl::putc(i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# hexdump(off, len): print input bytes [off, off+len) as hex, 32 bytes per line
+fn rl::hexdump(off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    let col = i & 31
+    if (col == 0) && (0 < i) {
+      rl::putc(10)
+    }
+    let b = rl::b8(off + i)
+    rl::hx(b, 2)
+    i = i + 1
+  }
+  if 0 < len {
+    rl::putc(10)
+  }
+  return 0
+}
+
+# section(name_off, name_len, off, len): print one `S` block
+fn rl::section(no: i64, nl: i64, off: i64, len: i64) -> i64 {
+  rl::puts(no, nl)
+  rl::hx(len, 8)
+  rl::putc(10)
+  rl::hexdump(off, len)
+  return 0
+}
+
+# ---------------------------------------------------------------- errors
+
+# err0(name_off, name_len): print `ERR <name>` and exit 1
+fn rl::err0(no: i64, nl: i64) -> i64 {
+  rl::puts("K_ERR.off", "K_ERR.len")
+  rl::puts(no, nl)
+  rl::putc(10)
+  rl::flush()
+  sys_exit(1)
+  return 0
+}
+
+# err1(name_off, name_len, a): print `ERR <name> <a:16>` and exit 1
+fn rl::err1(no: i64, nl: i64, a: i64) -> i64 {
+  rl::puts("K_ERR.off", "K_ERR.len")
+  rl::puts(no, nl)
+  rl::putc(32)
+  rl::hx(a, 16)
+  rl::putc(10)
+  rl::flush()
+  sys_exit(1)
+  return 0
+}
+
+# err2(name_off, name_len, a, b): print `ERR <name> <a:16> <b:16>` and exit 1
+fn rl::err2(no: i64, nl: i64, a: i64, b: i64) -> i64 {
+  rl::puts("K_ERR.off", "K_ERR.len")
+  rl::puts(no, nl)
+  rl::putc(32)
+  rl::hx(a, 16)
+  rl::putc(32)
+  rl::hx(b, 16)
+  rl::putc(10)
+  rl::flush()
+  sys_exit(1)
+  return 0
+}
+
+# ---------------------------------------------------------------- FNV-1a graph hash
+
+# fnv(h, off, len) -> h folded with input bytes [off, off+len)
+fn rl::fnv(h0: i64, off: i64, len: i64) -> i64 {
+  var h = h0
+  var i = 0
+  loop {
+    break if !(i < len)
+    let bi = i64(r_in[off + i])
+    let x = h ^ bi
+    h = x * FNV_PRIME
+    i = i + 1
+  }
+  return h
+}
+
+# fnvq(h, v) -> h folded with the 8 little-endian bytes of `v`
+fn rl::fnvq(h0: i64, v: i64) -> i64 {
+  var h = h0
+  var i = 0
+  loop {
+    break if i == 8
+    let b = (v >> (i * 8)) & 255
+    let x = h ^ b
+    h = x * FNV_PRIME
+    i = i + 1
+  }
+  return h
+}
+
+# ---------------------------------------------------------------- reader
+
+entry fn main() -> i64 {
+  # 1. Header: 64 bytes, magic "RUL\0", major 1, minor 0 or 1, bytes 6..8 zero.
+  let n = len(r_in)
+  if n < 64 {
+    rl::err0("E_TRUNC.off", "E_TRUNC.len")
+  }
+  let magic = rl::b32(0)
+  let magic_ok = magic == 0x004c5552
+  let ver = rl::b32(4)
+  let ver_mask = ver & 0xffff00ff
+  let major_ok = ver_mask == 1
+  let minor = rl::b8(5)
+  let minor_ok = minor < 2
+  let ok_a = magic_ok && major_ok
+  let ok_b = ok_a && minor_ok
+  if !ok_b {
+    rl::err0("E_MAGIC.off", "E_MAGIC.len")
+  }
+
+  let hash = rl::b64(8)
+  let capm = rl::b64(16)
+  let ac = rl::b32(24)
+  let pc = rl::b32(28)
+  let nc = rl::b32(32)
+  let out = rl::b32(36)
+  let cb = rl::b32(40)
+  let lb = rl::b32(44)
+  let fb = rl::b32(48)
+
+  # 2. Reserved bytes: [52..64) for v1.0; v1.1 keeps export_meta_bytes at [52..56).
+  let r56 = rl::b64(56)
+  let r52 = rl::b32(52)
+  var eb = 0
+  if minor == 0 {
+    if !((r56 | r52) == 0) {
+      rl::err0("E_RESERVED.off", "E_RESERVED.len")
+    }
+  } else {
+    if !(r56 == 0) {
+      rl::err0("E_RESERVED.off", "E_RESERVED.len")
+    }
+    eb = r52
+  }
+
+  # 3. Section limits.
+  let big6 = (ac > 1000000) || (pc > 1000000) || (nc > 1000000) || (cb > 8388608) || (lb > 2097152) || (fb > 2097152) || (eb > 2097152)
+  if big6 {
+    rl::err0("E_TOO_LARGE.off", "E_TOO_LARGE.len")
+  }
+
+  # 4. Exact total length.
+  let frames = ac + pc + nc
+  let soff = frames * 16 + 64
+  let loff = soff + cb
+  let foff = loff + lb
+  let xoff = foff + fb
+  let expected = xoff + eb
+  if !(n == expected) {
+    rl::err2("E_LENGTH.off", "E_LENGTH.len", expected, n)
+  }
+
+  # 5. Arena descriptors: TypeLane, then initial_version must fit in u16.
+  var i = 0
+  loop {
+    break if !(i < ac)
+    let base = i * 16 + 64
+    let lane_v = rl::b8(base + 8)
+    let lane = i64(d0[K_LANES.off + lane_v])
+    if lane == 0 {
+      rl::err1("E_LANE.off", "E_LANE.len", lane_v)
+    }
+    let w = rl::b32(base + 12)
+    if 0xffff < w {
+      rl::err1("E_TOKEN.off", "E_TOKEN.len", w)
+    }
+    i = i + 1
+  }
+
+  # 6. Proof entries: rule_kind in 1..=14; remember FuncProofBase (14) for the v1.1 check.
+  let poff = ac * 16 + 64
+  var any14 = 0
+  i = 0
+  loop {
+    break if !(i < pc)
+    let base = poff + i * 16
+    let v = rl::b16(base)
+    if (v == 0) || (v > 14) {
+      rl::err1("E_RULE.off", "E_RULE.len", v)
+    }
+    if v == 14 {
+      any14 = 1
+    }
+    i = i + 1
+  }
+
+  # 7. Node frames: Opcode, TypeLane, ScheduleHint policy nibble, TokenMode.
+  i = 0
+  loop {
+    break if !(i < nc)
+    let base = (ac + pc + i) * 16 + 64
+    let op = rl::b8(base)
+    let op_ok = i64(d0[K_OPS.off + op])
+    if op_ok == 0 {
+      rl::err1("E_OPCODE.off", "E_OPCODE.len", op)
+    }
+    let lane_v = rl::b8(base + 1)
+    let lane = i64(d0[K_LANES.off + lane_v])
+    if lane == 0 {
+      rl::err1("E_LANE.off", "E_LANE.len", lane_v)
+    }
+    let sch = rl::b8(base + 2)
+    if 3 < (sch & 15) {
+      rl::err1("E_SCHED.off", "E_SCHED.len", sch)
+    }
+    let tok = rl::b32(base + 4)
+    if (tok >> 30) == 3 {
+      rl::err1("E_TOKEN.off", "E_TOKEN.len", tok)
+    }
+    i = i + 1
+  }
+
+  # 8. Container version: minor 1 iff export_meta, RLFF v2 ffi_meta, or FuncProofBase.
+  var req = any14
+  if 0 < eb {
+    req = 1
+  }
+  if 4 < fb {
+    let f_magic = rl::b32(foff)
+    let f_ver = rl::b8(foff + 4)
+    if (f_magic == 0x46464c52) && (f_ver == 2) {
+      req = 1
+    }
+  }
+  if !(req == minor) {
+    rl::err0("E_MAGIC.off", "E_MAGIC.len")
+  }
+
+  # 9. Canonical graph hash: arenas re-encoded (mutable byte becomes 0/1), then the proof and
+  #    node frames, then each non-empty section as tag || len_u64_le || bytes.
+  var h = FNV_BASIS
+  i = 0
+  loop {
+    break if !(i < ac)
+    let base = i * 16 + 64
+    h = rl::fnv(h, base, 9)
+    var mv = 1
+    if rl::b8(base + 9) == 0 {
+      mv = 0
+    }
+    h = (h ^ mv) * FNV_PRIME
+    h = rl::fnv(h, base + 10, 6)
+    i = i + 1
+  }
+  h = rl::fnv(h, poff, (pc + nc) * 16)
+  if 0 < cb {
+    h = (h ^ 0xd5) * FNV_PRIME
+    h = rl::fnvq(h, cb)
+    h = rl::fnv(h, soff, cb)
+  }
+  if 0 < lb {
+    h = (h ^ 0xd6) * FNV_PRIME
+    h = rl::fnvq(h, lb)
+    h = rl::fnv(h, loff, lb)
+  }
+  if 0 < fb {
+    h = (h ^ 0xd7) * FNV_PRIME
+    h = rl::fnvq(h, fb)
+    h = rl::fnv(h, foff, fb)
+  }
+  if 0 < eb {
+    h = (h ^ 0xd8) * FNV_PRIME
+    h = rl::fnvq(h, eb)
+    h = rl::fnv(h, xoff, eb)
+  }
+  if !(h == hash) {
+    rl::err2("E_HASH.off", "E_HASH.len", hash, h)
+  }
+
+  # 10. Dump the decoded program.
+  rl::puts("K_RL.off", "K_RL.len")
+  rl::hx(minor, 2)
+  rl::putc(10)
+  rl::puts("K_HASH.off", "K_HASH.len")
+  rl::hx(hash, 16)
+  rl::puts("K_CAP.off", "K_CAP.len")
+  rl::hx(capm, 16)
+  rl::puts("K_OUTPUT.off", "K_OUTPUT.len")
+  rl::hx(out, 8)
+  rl::putc(10)
+  rl::puts("K_COUNTS.off", "K_COUNTS.len")
+  rl::hx(ac, 8)
+  rl::putc(32)
+  rl::hx(pc, 8)
+  rl::putc(32)
+  rl::hx(nc, 8)
+  rl::putc(10)
+  rl::puts("K_BYTES.off", "K_BYTES.len")
+  rl::hx(cb, 8)
+  rl::putc(32)
+  rl::hx(lb, 8)
+  rl::putc(32)
+  rl::hx(fb, 8)
+  rl::putc(32)
+  rl::hx(eb, 8)
+  rl::putc(10)
+
+  i = 0
+  loop {
+    break if !(i < ac)
+    let base = i * 16 + 64
+    rl::puts("K_A.off", "K_A.len")
+    rl::hx(rl::b32(base), 8)
+    rl::putc(32)
+    rl::hx(rl::b32(base + 4), 8)
+    rl::putc(32)
+    let lane = rl::b8(base + 8)
+    rl::hx(lane >> 4, 2)
+    rl::putc(32)
+    rl::hx(lane & 15, 2)
+    rl::putc(32)
+    var mv = 1
+    if rl::b8(base + 9) == 0 {
+      mv = 0
+    }
+    rl::hx(mv, 2)
+    rl::putc(32)
+    rl::hx(rl::b16(base + 10), 4)
+    rl::putc(32)
+    rl::hx(rl::b32(base + 12), 4)
+    rl::putc(10)
+    i = i + 1
+  }
+
+  i = 0
+  loop {
+    break if !(i < pc)
+    let base = poff + i * 16
+    rl::puts("K_P.off", "K_P.len")
+    rl::hx(rl::b16(base), 4)
+    rl::putc(32)
+    rl::hx(rl::b16(base + 2), 4)
+    rl::putc(32)
+    rl::hx(rl::b32(base + 4), 8)
+    rl::putc(32)
+    rl::hx(rl::b32(base + 8), 8)
+    rl::putc(32)
+    rl::hx(rl::b32(base + 12), 8)
+    rl::putc(10)
+    i = i + 1
+  }
+
+  i = 0
+  loop {
+    break if !(i < nc)
+    let base = poff + pc * 16 + i * 16
+    rl::puts("K_N.off", "K_N.len")
+    rl::hx(rl::b8(base), 2)
+    rl::putc(32)
+    let lane = rl::b8(base + 1)
+    rl::hx(lane >> 4, 2)
+    rl::putc(32)
+    rl::hx(lane & 15, 2)
+    rl::putc(32)
+    let sch = rl::b8(base + 2)
+    rl::hx(sch >> 4, 2)
+    rl::putc(32)
+    rl::hx(sch & 15, 2)
+    rl::putc(32)
+    rl::hx(rl::b8(base + 3), 2)
+    rl::putc(32)
+    let tok = rl::b32(base + 4)
+    rl::hx(tok >> 30, 2)
+    rl::putc(32)
+    rl::hx((tok >> 16) & 0x3fff, 4)
+    rl::putc(32)
+    rl::hx(tok & 0xffff, 4)
+    rl::putc(32)
+    rl::hx(rl::b32(base + 8), 8)
+    rl::putc(32)
+    rl::hx(rl::b32(base + 12), 8)
+    rl::putc(10)
+    i = i + 1
+  }
+
+  rl::section("K_S_CONST.off", "K_S_CONST.len", soff, cb)
+  rl::section("K_S_LINK.off", "K_S_LINK.len", loff, lb)
+  rl::section("K_S_FFI.off", "K_S_FFI.len", foff, fb)
+  rl::section("K_S_EXPORT.off", "K_S_EXPORT.len", xoff, eb)
+  rl::puts("K_END.off", "K_END.len")
+  rl::flush()
+  sys_exit(0)
+  return 0
+}

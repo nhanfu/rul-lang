@@ -21,7 +21,7 @@ while read -r rel want; do
   case $want in
     source-only*) src=$((src+1)); continue ;;
   esac
-  verdict "$R/selfhost/golden/asm/${rel%.rul}.rl"
+  verdict "$R/selfhost/golden/asm/${rel%.*}.rl"
   if [ "$V" = "$want" ]; then same=$((same+1))
   elif [ "$V" = unsupported ]; then unsup=$((unsup+1))
   else echo "DIFF corpus $rel: rul-vfy=[$V] golden=[$want]"; diff=$((diff+1)); fi
