@@ -1,0 +1,978 @@
+# Rul v1.2 Standard Library: Flat 64-Bit Structural JSON Tape Indexer (CAP_NONE, Bounded Loops)
+#
+# Rux port of stdlib/json_tape.rul. Zero-pointer-tree RFC 8259 JSON parser and query engine over
+# Plain lo=0 regions (TaskSpawn worker-safe and RLFX shared-library-safe).
+#
+# Regions (all Plain, lo=0):
+#   - json.src   (slot 0, u8,  0..4194304): raw UTF-8 JSON input bytes
+#   - json.tape  (slot 1, i64, 0..4194304): header [0..8) + 2 i64 words per node
+#       Header: [0]=node_count, [1]=src_len, [2]=last_status (0=OK, <0=error)
+#       Node i at w = 8 + (i << 1):
+#         tape[w+0] = (kind & 0xF) | ((next_idx & 0x3FFFFFFF) << 4) | ((size & 0x3FFFFFFF) << 34)
+#         tape[w+1] = (byte_off & 0xFFFFFFFF) | ((byte_len & 0xFFFFFFFF) << 32)
+#   - json.stack (slot 2, i64, 0..256): explicit nesting stack (MAX_DEPTH=64, 4 words/frame)
+#       frame d: [4d+0] = tape index of the container, [4d+1] = 1 for an object, 0 for an array,
+#                [4d+2] = child count, [4d+3] = byte offset of the opening bracket
+#   - json.out   (slot 3, u8,  0..4194304): key query buffer and unescaped UTF-8 string output
+#
+# Node kinds: 1=NULL, 2=FALSE, 3=TRUE, 4=NUMBER, 5=STRING, 6=ARRAY, 7=OBJECT.
+# For STRING nodes, (byte_off, byte_len) spans the inner bytes between quotes. Every node's next
+# field is the index after the node (containers: after their last descendant); an object's
+# children are its key nodes and value nodes in turn, its size is the number of key/value pairs.
+#
+# Layout of the port:
+#   - A module has no private functions (every function of a module is exported), so the five
+#     routines of the Rul module that were internal are exported here as json::hex4,
+#     json::scan_string, json::scan_number, json::tape_push and json::str_eq_out. The hex digit
+#     function of the Rul is a 256-byte lookup table (data hexval) instead of a function.
+#   - && and || do not short-circuit in Rux, so every index is checked before it is read.
+#   - Every loop has an explicit @bound: the parse loop at most 1000000 (the bound vfy accepts),
+#     the scanners and walks at most MAX_SRC_PARSE (the largest input the parser accepts).
+cap 0
+
+const SRC_MAX_BYTES = 4194304
+const TAPE_MAX_WORDS = 4194304
+const STACK_MAX_WORDS = 256
+const OUT_MAX_BYTES = 4194304
+const HDR_WORDS = 8
+const HDR_COUNT = 0
+const HDR_SRC_LEN = 1
+const HDR_STATUS = 2
+const MAX_DEPTH = 64
+const MAX_SRC_PARSE = 524288
+const KIND_NULL = 1
+const KIND_FALSE = 2
+const KIND_TRUE = 3
+const KIND_NUMBER = 4
+const KIND_STRING = 5
+const KIND_ARRAY = 6
+const KIND_OBJECT = 7
+const MASK_4 = 15
+const MASK_30 = 1073741823
+const MASK_32 = 4294967295
+const I64_LIMIT_DIV10 = -922337203685477580
+
+export region json.src: u8 slot 0 min 0 max 4194304
+export region json.tape: i64 slot 1 min 0 max 4194304
+export region json.stack: i64 slot 2 min 0 max 256
+export region json.out: u8 slot 3 min 0 max 4194304
+
+# hexval[c] is the value of the ASCII hex digit c (0-9, a-f, A-F), or 255 for any other byte.
+data hexval {
+  V = hex "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00010203040506070809ffffffffffffff0a0b0c0d0e0fffffffffffffffffffffffffffffffffffffffffffffffffffff0a0b0c0d0e0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+}
+
+# The 4 hex digits at off (before end), or -1 when they are short or not all hex digits.
+fn json::hex4(off: i64, end: i64) -> i64 effects(slot 0 owned->owned) {
+  if off + 4 > end {
+    return -1
+  }
+  var acc = 0
+  var k = 0
+  while k < 4 @bound(4) {
+    let h = i64(hexval[i64(json.src[off + k]) & 255] @bound(256))
+    if h > 15 {
+      return -1
+    }
+    acc = (acc << 4) | h
+    k += 1
+  }
+  return acc
+}
+
+# End quote offset of the string whose opening quote is at sq, or -1 when the string is not
+# closed before slen or holds a bad escape, a control byte or malformed UTF-8.
+fn json::scan_string(sq: i64, slen: i64) -> i64 effects(slot 0 owned->owned) {
+  var i = sq + 1
+  while i < slen @bound(524288) {
+    let c = i64(json.src[i])
+    if c == 34 {
+      return i
+    }
+    if c < 32 {
+      return -1
+    }
+    if c == 92 {
+      if i + 1 >= slen {
+        return -1
+      }
+      let e = i64(json.src[i + 1])
+      if e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116 {
+        i += 2
+      } else if e == 117 {
+        if json::hex4(i + 2, slen) < 0 {
+          return -1
+        }
+        i += 6
+      } else {
+        return -1
+      }
+      continue
+    }
+    if c < 128 {
+      i += 1
+      continue
+    }
+    if c >= 194 && c <= 223 {
+      if i + 1 >= slen {
+        return -1
+      }
+      if (i64(json.src[i + 1]) & 192) != 128 {
+        return -1
+      }
+      i += 2
+      continue
+    }
+    if c >= 224 && c <= 239 {
+      if i + 2 >= slen {
+        return -1
+      }
+      let c1 = i64(json.src[i + 1])
+      let c2 = i64(json.src[i + 2])
+      if (c2 & 192) != 128 {
+        return -1
+      }
+      if c == 224 {
+        if c1 < 160 || c1 > 191 {
+          return -1
+        }
+      } else if c == 237 {
+        if c1 < 128 || c1 > 159 {
+          return -1
+        }
+      } else {
+        if (c1 & 192) != 128 {
+          return -1
+        }
+      }
+      i += 3
+      continue
+    }
+    if c >= 240 && c <= 244 {
+      if i + 3 >= slen {
+        return -1
+      }
+      let c1 = i64(json.src[i + 1])
+      let c2 = i64(json.src[i + 2])
+      let c3 = i64(json.src[i + 3])
+      if (c2 & 192) != 128 || (c3 & 192) != 128 {
+        return -1
+      }
+      if c == 240 {
+        if c1 < 144 || c1 > 191 {
+          return -1
+        }
+      } else if c == 244 {
+        if c1 < 128 || c1 > 143 {
+          return -1
+        }
+      } else {
+        if (c1 & 192) != 128 {
+          return -1
+        }
+      }
+      i += 4
+      continue
+    }
+    return -1
+  }
+  return -1
+}
+
+# End offset of the JSON number that starts at sp (optional '-', int part without leading zeros,
+# optional fraction, optional exponent), or -1 when the bytes do not form a number.
+fn json::scan_number(sp: i64, slen: i64) -> i64 effects(slot 0 owned->owned) {
+  var p = sp
+  if p < slen {
+    if i64(json.src[p]) == 45 {
+      p += 1
+    }
+  }
+  if p >= slen {
+    return -1
+  }
+  let first = i64(json.src[p])
+  if first == 48 {
+    p += 1
+    if p < slen {
+      let z = i64(json.src[p])
+      if z >= 48 && z <= 57 {
+        return -1
+      }
+    }
+  } else {
+    if first < 49 || first > 57 {
+      return -1
+    }
+    p += 1
+    while p < slen @bound(524288) {
+      let d = i64(json.src[p])
+      if d < 48 || d > 57 {
+        break
+      }
+      p += 1
+    }
+  }
+  if p < slen {
+    if i64(json.src[p]) == 46 {
+      if p + 1 >= slen {
+        return -1
+      }
+      let f = i64(json.src[p + 1])
+      if f < 48 || f > 57 {
+        return -1
+      }
+      p += 2
+      while p < slen @bound(524288) {
+        let d = i64(json.src[p])
+        if d < 48 || d > 57 {
+          break
+        }
+        p += 1
+      }
+    }
+  }
+  if p < slen {
+    let e = i64(json.src[p])
+    if e == 101 || e == 69 {
+      p += 1
+      if p < slen {
+        let s = i64(json.src[p])
+        if s == 43 || s == 45 {
+          p += 1
+        }
+      }
+      if p >= slen {
+        return -1
+      }
+      let x = i64(json.src[p])
+      if x < 48 || x > 57 {
+        return -1
+      }
+      p += 1
+      while p < slen @bound(524288) {
+        let d = i64(json.src[p])
+        if d < 48 || d > 57 {
+          break
+        }
+        p += 1
+      }
+    }
+  }
+  return p
+}
+
+# Appends one node to the tape (growing it in chunks of at least 2048 words, never past
+# TAPE_MAX_WORDS) and returns its index, or -1 when the tape would exceed TAPE_MAX_WORDS.
+# next is set to the node's own index + 1; size is 0.
+fn json::tape_push(kind: i64, off: i64, n: i64) -> i64 effects(slot 1 owned->owned) {
+  let count = json.tape[HDR_COUNT]
+  let need = HDR_WORDS + ((count + 1) << 1)
+  if need > TAPE_MAX_WORDS {
+    return -1
+  }
+  let rl = len(json.tape)
+  if rl < need {
+    var x = need - rl
+    if x < 2048 {
+      x = 2048
+    }
+    if x > TAPE_MAX_WORDS - rl {
+      x = TAPE_MAX_WORDS - rl
+    }
+    grow(json.tape, x)
+  }
+  let w = HDR_WORDS + (count << 1)
+  json.tape[w] = (kind & MASK_4) | (((count + 1) & MASK_30) << 4)
+  json.tape[w + 1] = (off & MASK_32) | ((n & MASK_32) << 32)
+  json.tape[HDR_COUNT] = count + 1
+  return count
+}
+
+# Prepares the tape, stack and out regions (empty regions get their first 4096 bytes; the stack is
+# always recreated with 256 words). Returns 0.
+export fn json::init() -> i64 effects(slot 0 owned->owned, slot 1 owned->owned, slot 2 owned->owned, slot 3 owned->owned) {
+  if len(json.src) == 0 {
+    new(json.src, 4096)
+  }
+  if len(json.tape) < 1024 {
+    new(json.tape, 1024)
+  }
+  json.tape[HDR_COUNT] = 0
+  json.tape[HDR_SRC_LEN] = 0
+  json.tape[HDR_STATUS] = 0
+  new(json.stack, STACK_MAX_WORDS)
+  if len(json.out) == 0 {
+    new(json.out, 4096)
+  }
+  return 0
+}
+
+# Indexes the first slen bytes of json.src as one JSON value (RFC 8259, surrounding whitespace
+# allowed). Returns the node count (>= 1) or a negative error; the header records the status.
+#   -1 bad input or byte, -2 bad string, -3 bad number, -4 truncated, -5 nesting deeper than
+#   MAX_DEPTH, -6 tape full, -7 bytes after the value.
+export fn json::parse(slen: i64) -> i64 effects(slot 0 owned->owned, slot 1 owned->owned, slot 2 owned->owned) {
+  if len(json.tape) < 1024 {
+    new(json.tape, 1024)
+  }
+  if len(json.stack) < STACK_MAX_WORDS {
+    new(json.stack, STACK_MAX_WORDS)
+  }
+  json.tape[HDR_COUNT] = 0
+  json.tape[HDR_SRC_LEN] = slen
+  json.tape[HDR_STATUS] = -1
+  if !(slen > 0) || slen > len(json.src) || slen > MAX_SRC_PARSE {
+    json.tape[HDR_COUNT] = 0
+    json.tape[HDR_STATUS] = -1
+    return -1
+  }
+  # state: 0 value expected, 1 after '{' (key or '}'), 2 key expected after ',',
+  #        3 colon expected, 4 after an object value, 5 after '[' (value or ']'),
+  #        6 after an array element, 7 the top-level value is complete
+  var pos = 0
+  var depth = 0
+  var state = 0
+  var err = 0
+  while pos < slen @bound(1000000) {
+    let c = i64(json.src[pos])
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      pos += 1
+      continue
+    }
+    if state == 7 {
+      err = -7
+      break
+    }
+    if state == 3 {
+      if c != 58 {
+        err = -1
+        break
+      }
+      pos += 1
+      state = 0
+      continue
+    }
+    var closing = 0
+    if state == 4 {
+      if c == 44 {
+        pos += 1
+        state = 2
+        continue
+      }
+      if c != 125 {
+        err = -1
+        break
+      }
+      closing = 1
+    }
+    if state == 6 {
+      if c == 44 {
+        pos += 1
+        state = 0
+        continue
+      }
+      if c != 93 {
+        err = -1
+        break
+      }
+      closing = 2
+    }
+    if state == 1 && c == 125 {
+      closing = 1
+    }
+    if state == 5 && c == 93 {
+      closing = 2
+    }
+    var done = 0
+    if closing != 0 {
+      depth -= 1
+      let fb = depth << 2
+      let fidx = json.stack[fb]
+      let fcount = json.stack[fb + 2]
+      let fstart = json.stack[fb + 3]
+      let nxt = json.tape[HDR_COUNT]
+      var kind = KIND_ARRAY
+      if closing == 1 {
+        kind = KIND_OBJECT
+      }
+      json.tape[HDR_WORDS + (fidx << 1)] = kind | ((nxt & MASK_30) << 4) | ((fcount & MASK_30) << 34)
+      json.tape[HDR_WORDS + (fidx << 1) + 1] = (fstart & MASK_32) | (((pos + 1 - fstart) & MASK_32) << 32)
+      pos += 1
+      done = 1
+    } else if state == 1 || state == 2 {
+      if c != 34 {
+        err = -1
+        break
+      }
+      let se = json::scan_string(pos, slen)
+      if se < 0 {
+        err = -2
+        break
+      }
+      if json::tape_push(KIND_STRING, pos + 1, se - pos - 1) < 0 {
+        err = -6
+        break
+      }
+      pos = se + 1
+      state = 3
+      continue
+    } else if c == 123 || c == 91 {
+      if depth >= MAX_DEPTH {
+        err = -5
+        break
+      }
+      var kind = KIND_ARRAY
+      if c == 123 {
+        kind = KIND_OBJECT
+      }
+      let idx = json::tape_push(kind, pos, 0)
+      if idx < 0 {
+        err = -6
+        break
+      }
+      let fb = depth << 2
+      json.stack[fb] = idx
+      json.stack[fb + 1] = 0
+      if c == 123 {
+        json.stack[fb + 1] = 1
+      }
+      json.stack[fb + 2] = 0
+      json.stack[fb + 3] = pos
+      depth += 1
+      pos += 1
+      state = 5
+      if c == 123 {
+        state = 1
+      }
+      continue
+    } else if c == 34 {
+      let se = json::scan_string(pos, slen)
+      if se < 0 {
+        err = -2
+        break
+      }
+      if json::tape_push(KIND_STRING, pos + 1, se - pos - 1) < 0 {
+        err = -6
+        break
+      }
+      pos = se + 1
+      done = 1
+    } else if c == 116 {
+      if pos + 4 > slen {
+        err = -1
+        break
+      }
+      if !(i64(json.src[pos + 1]) == 114 && i64(json.src[pos + 2]) == 117 && i64(json.src[pos + 3]) == 101) {
+        err = -1
+        break
+      }
+      if json::tape_push(KIND_TRUE, pos, 4) < 0 {
+        err = -6
+        break
+      }
+      pos += 4
+      done = 1
+    } else if c == 102 {
+      if pos + 5 > slen {
+        err = -1
+        break
+      }
+      if !(i64(json.src[pos + 1]) == 97 && i64(json.src[pos + 2]) == 108 && i64(json.src[pos + 3]) == 115 && i64(json.src[pos + 4]) == 101) {
+        err = -1
+        break
+      }
+      if json::tape_push(KIND_FALSE, pos, 5) < 0 {
+        err = -6
+        break
+      }
+      pos += 5
+      done = 1
+    } else if c == 110 {
+      if pos + 4 > slen {
+        err = -1
+        break
+      }
+      if !(i64(json.src[pos + 1]) == 117 && i64(json.src[pos + 2]) == 108 && i64(json.src[pos + 3]) == 108) {
+        err = -1
+        break
+      }
+      if json::tape_push(KIND_NULL, pos, 4) < 0 {
+        err = -6
+        break
+      }
+      pos += 4
+      done = 1
+    } else if c == 45 || (c >= 48 && c <= 57) {
+      let e = json::scan_number(pos, slen)
+      if e < 0 {
+        err = -3
+        break
+      }
+      if json::tape_push(KIND_NUMBER, pos, e - pos) < 0 {
+        err = -6
+        break
+      }
+      pos = e
+      done = 1
+    } else {
+      err = -1
+      break
+    }
+    if done == 1 {
+      if depth == 0 {
+        state = 7
+      } else {
+        let pb = (depth - 1) << 2
+        json.stack[pb + 2] = json.stack[pb + 2] + 1
+        state = 6
+        if json.stack[pb + 1] == 1 {
+          state = 4
+        }
+      }
+    }
+  }
+  if err == 0 && (state != 7 || depth != 0) {
+    err = -4
+  }
+  if err != 0 {
+    json.tape[HDR_COUNT] = 0
+    json.tape[HDR_STATUS] = err
+    return err
+  }
+  json.tape[HDR_STATUS] = 0
+  return json.tape[HDR_COUNT]
+}
+
+# Number of nodes of the last parse (0 when the tape is not initialised).
+export fn json::node_count() -> i64 effects(slot 1 owned->owned) {
+  if len(json.tape) < HDR_WORDS {
+    return 0
+  }
+  return json.tape[HDR_COUNT]
+}
+
+# Kind of node idx, or -1 when idx is out of range.
+export fn json::node_kind(idx: i64) -> i64 effects(slot 1 owned->owned) {
+  if len(json.tape) < HDR_WORDS {
+    return -1
+  }
+  let count = json.tape[HDR_COUNT]
+  if idx < 0 || idx >= count {
+    return -1
+  }
+  return json.tape[HDR_WORDS + (idx << 1)] & MASK_4
+}
+
+# Byte offset of node idx in json.src, or -1 when idx is out of range.
+export fn json::node_off(idx: i64) -> i64 effects(slot 1 owned->owned) {
+  if len(json.tape) < HDR_WORDS {
+    return -1
+  }
+  let count = json.tape[HDR_COUNT]
+  if idx < 0 || idx >= count {
+    return -1
+  }
+  return json.tape[HDR_WORDS + (idx << 1) + 1] & MASK_32
+}
+
+# Byte length of node idx in json.src, or -1 when idx is out of range.
+export fn json::node_len(idx: i64) -> i64 effects(slot 1 owned->owned) {
+  if len(json.tape) < HDR_WORDS {
+    return -1
+  }
+  let count = json.tape[HDR_COUNT]
+  if idx < 0 || idx >= count {
+    return -1
+  }
+  return (json.tape[HDR_WORDS + (idx << 1) + 1] >> 32) & MASK_32
+}
+
+# Number of children of container idx (key/value pairs of an object), or -1 when idx is out of range.
+export fn json::node_size(idx: i64) -> i64 effects(slot 1 owned->owned) {
+  if len(json.tape) < HDR_WORDS {
+    return -1
+  }
+  let count = json.tape[HDR_COUNT]
+  if idx < 0 || idx >= count {
+    return -1
+  }
+  return (json.tape[HDR_WORDS + (idx << 1)] >> 34) & MASK_30
+}
+
+# Index after node idx (its next sibling), or -1 when idx is out of range.
+export fn json::node_next(idx: i64) -> i64 effects(slot 1 owned->owned) {
+  if len(json.tape) < HDR_WORDS {
+    return -1
+  }
+  let count = json.tape[HDR_COUNT]
+  if idx < 0 || idx >= count {
+    return -1
+  }
+  return (json.tape[HDR_WORDS + (idx << 1)] >> 4) & MASK_30
+}
+
+# Status of the last parse (0 = OK, negative = error code of json::parse), or -1 when not initialised.
+export fn json::last_status() -> i64 effects(slot 1 owned->owned) {
+  if len(json.tape) < HDR_WORDS {
+    return -1
+  }
+  return json.tape[HDR_STATUS]
+}
+
+# 1 when the unescaped string at json.src[soff .. soff + slen) equals json.out[koff .. koff + klen),
+# else 0. Escapes are decoded as json::unescape_str does, surrogate pairs included.
+fn json::str_eq_out(soff: i64, slen: i64, koff: i64, klen: i64) -> i64 effects(slot 0 owned->owned, slot 3 owned->owned) {
+  let stop = soff + slen
+  var i = soff
+  var k = 0
+  while i < stop @bound(524288) {
+    let c = i64(json.src[i])
+    if c != 92 {
+      if k >= klen {
+        return 0
+      }
+      if i64(json.out[koff + k]) != c {
+        return 0
+      }
+      k += 1
+      i += 1
+      continue
+    }
+    if i + 1 >= stop {
+      return 0
+    }
+    let e = i64(json.src[i + 1])
+    var cp = 0
+    var nexti = i + 2
+    if e == 117 {
+      let cp1 = json::hex4(i + 2, stop)
+      if cp1 < 0 {
+        return 0
+      }
+      if cp1 >= 56320 && cp1 <= 57343 {
+        return 0
+      }
+      cp = cp1
+      nexti = i + 6
+      if cp1 >= 55296 && cp1 <= 56319 {
+        if nexti + 6 > stop {
+          return 0
+        }
+        if i64(json.src[nexti]) != 92 || i64(json.src[nexti + 1]) != 117 {
+          return 0
+        }
+        let cp2 = json::hex4(nexti + 2, stop)
+        if cp2 < 56320 || cp2 > 57343 {
+          return 0
+        }
+        cp = 65536 + ((cp1 - 55296) << 10) + (cp2 - 56320)
+        nexti = nexti + 6
+      }
+    } else {
+      cp = e
+      if e == 98 {
+        cp = 8
+      }
+      if e == 102 {
+        cp = 12
+      }
+      if e == 110 {
+        cp = 10
+      }
+      if e == 114 {
+        cp = 13
+      }
+      if e == 116 {
+        cp = 9
+      }
+    }
+    # the UTF-8 bytes of cp: nb bytes b0 .. b3
+    var nb = 1
+    var b0 = cp
+    var b1 = 0
+    var b2 = 0
+    var b3 = 0
+    if cp > 127 {
+      if cp <= 2047 {
+        nb = 2
+        b0 = 192 | (cp >> 6)
+        b1 = 128 | (cp & 63)
+      } else if cp <= 65535 {
+        nb = 3
+        b0 = 224 | (cp >> 12)
+        b1 = 128 | ((cp >> 6) & 63)
+        b2 = 128 | (cp & 63)
+      } else {
+        nb = 4
+        b0 = 240 | (cp >> 18)
+        b1 = 128 | ((cp >> 12) & 63)
+        b2 = 128 | ((cp >> 6) & 63)
+        b3 = 128 | (cp & 63)
+      }
+    }
+    var q = 0
+    while q < nb @bound(4) {
+      var bv = b0
+      if q == 1 {
+        bv = b1
+      } else if q == 2 {
+        bv = b2
+      } else if q == 3 {
+        bv = b3
+      }
+      if k >= klen {
+        return 0
+      }
+      if i64(json.out[koff + k]) != bv {
+        return 0
+      }
+      k += 1
+      q += 1
+    }
+    i = nexti
+  }
+  if k == klen {
+    return 1
+  }
+  return 0
+}
+
+# Value index of the first member of object obj_idx whose unescaped key equals json.out[key_off ..
+# key_off + key_len), or -1 when there is none (or obj_idx is not an object).
+export fn json::obj_find_key(obj_idx: i64, key_off: i64, key_len: i64) -> i64 effects(slot 0 owned->owned, slot 1 owned->owned, slot 3 owned->owned) {
+  if json::node_kind(obj_idx) != KIND_OBJECT {
+    return -1
+  }
+  let rl = len(json.out)
+  if key_off < 0 || key_len < 0 || key_off > rl || key_len > rl - key_off {
+    return -1
+  }
+  let stop = json::node_next(obj_idx)
+  var i = obj_idx + 1
+  while i < stop @bound(524288) {
+    if i + 1 >= stop {
+      return -1
+    }
+    if json::str_eq_out(json::node_off(i), json::node_len(i), key_off, key_len) == 1 {
+      return i + 1
+    }
+    let j = json::node_next(i + 1)
+    if !(j > i) {
+      return -1
+    }
+    i = j
+  }
+  return -1
+}
+
+# Node index of element nth of array arr_idx, or -1 when arr_idx is not an array or nth is out of range.
+export fn json::arr_get(arr_idx: i64, nth: i64) -> i64 effects(slot 1 owned->owned) {
+  if json::node_kind(arr_idx) != KIND_ARRAY {
+    return -1
+  }
+  let size = json::node_size(arr_idx)
+  if nth < 0 || nth >= size {
+    return -1
+  }
+  var i = arr_idx + 1
+  var k = 0
+  while k < nth @bound(524288) {
+    let j = json::node_next(i)
+    if j < 0 {
+      return -1
+    }
+    i = j
+    k += 1
+  }
+  return i
+}
+
+# Checked signed 64-bit value of the number node idx (full i64::MIN .. i64::MAX). Returns 0 and sets
+# the status to -1 for a node that is not an integer in range; the status is 0 on success.
+export fn json::read_i64(idx: i64) -> i64 effects(slot 0 owned->owned, slot 1 owned->owned) {
+  if len(json.tape) < HDR_WORDS {
+    return 0
+  }
+  json.tape[HDR_STATUS] = -1
+  if json::node_kind(idx) != KIND_NUMBER {
+    return 0
+  }
+  let off = json::node_off(idx)
+  let n = json::node_len(idx)
+  if n <= 0 || n > 24 {
+    return 0
+  }
+  let stop = off + n
+  var neg = 0
+  var pos = off
+  if i64(json.src[off]) == 45 {
+    neg = 1
+    pos = off + 1
+  }
+  if pos >= stop {
+    return 0
+  }
+  var acc = 0
+  while pos < stop @bound(24) {
+    let c = i64(json.src[pos])
+    if c < 48 || c > 57 {
+      return 0
+    }
+    let d = c - 48
+    if acc < I64_LIMIT_DIV10 {
+      return 0
+    }
+    if acc == I64_LIMIT_DIV10 {
+      var lim = 7
+      if neg == 1 {
+        lim = 8
+      }
+      if d > lim {
+        return 0
+      }
+    }
+    acc = acc * 10 - d
+    pos += 1
+  }
+  json.tape[HDR_STATUS] = 0
+  if neg == 1 {
+    return acc
+  }
+  return 0 - acc
+}
+
+# Decodes the string node idx into json.out at dst (growing json.out as needed) and returns the
+# decoded byte length. Returns -1 for a bad node or a truncated escape, -2 for a lone or reversed
+# surrogate (also sets the status), -3 when dst + length is past the buffer limit.
+export fn json::unescape_str(idx: i64, dst: i64) -> i64 effects(slot 0 owned->owned, slot 1 owned->owned, slot 3 owned->owned) {
+  if len(json.tape) < HDR_WORDS {
+    return -1
+  }
+  json.tape[HDR_STATUS] = -1
+  if json::node_kind(idx) != KIND_STRING || dst < 0 {
+    return -1
+  }
+  let off = json::node_off(idx)
+  let n = json::node_len(idx)
+  var ok = 1
+  if dst > OUT_MAX_BYTES || n > OUT_MAX_BYTES - dst {
+    ok = 0
+  } else {
+    let rl = len(json.out)
+    if rl < dst + n {
+      var amt = dst + n - rl
+      if amt < 4096 {
+        amt = 4096
+        if amt > OUT_MAX_BYTES - rl {
+          amt = OUT_MAX_BYTES - rl
+        }
+      }
+      grow(json.out, amt)
+    }
+  }
+  if ok != 1 {
+    return -3
+  }
+  let stop = off + n
+  var i = off
+  var o = dst
+  while i < stop @bound(524288) {
+    let c = json.src[i]
+    if i64(c) != 92 {
+      json.out[o] = c
+      o += 1
+      i += 1
+      continue
+    }
+    if i + 1 >= stop {
+      return -1
+    }
+    let e = i64(json.src[i + 1])
+    var cp = 0
+    var nexti = i + 2
+    if e == 117 {
+      let cp1 = json::hex4(i + 2, stop)
+      if cp1 < 0 {
+        return -1
+      }
+      if cp1 >= 56320 && cp1 <= 57343 {
+        json.tape[HDR_STATUS] = -2
+        return -2
+      }
+      cp = cp1
+      nexti = i + 6
+      if cp1 >= 55296 && cp1 <= 56319 {
+        if nexti + 6 > stop {
+          json.tape[HDR_STATUS] = -2
+          return -2
+        }
+        if i64(json.src[nexti]) != 92 || i64(json.src[nexti + 1]) != 117 {
+          json.tape[HDR_STATUS] = -2
+          return -2
+        }
+        let cp2 = json::hex4(nexti + 2, stop)
+        if cp2 < 56320 || cp2 > 57343 {
+          json.tape[HDR_STATUS] = -2
+          return -2
+        }
+        cp = 65536 + ((cp1 - 55296) << 10) + (cp2 - 56320)
+        nexti = nexti + 6
+      }
+    } else {
+      cp = e
+      if e == 98 {
+        cp = 8
+      }
+      if e == 102 {
+        cp = 12
+      }
+      if e == 110 {
+        cp = 10
+      }
+      if e == 114 {
+        cp = 13
+      }
+      if e == 116 {
+        cp = 9
+      }
+    }
+    var nb = 1
+    var b0 = cp
+    var b1 = 0
+    var b2 = 0
+    var b3 = 0
+    if cp > 127 {
+      if cp <= 2047 {
+        nb = 2
+        b0 = 192 | (cp >> 6)
+        b1 = 128 | (cp & 63)
+      } else if cp <= 65535 {
+        nb = 3
+        b0 = 224 | (cp >> 12)
+        b1 = 128 | ((cp >> 6) & 63)
+        b2 = 128 | (cp & 63)
+      } else {
+        nb = 4
+        b0 = 240 | (cp >> 18)
+        b1 = 128 | ((cp >> 12) & 63)
+        b2 = 128 | ((cp >> 6) & 63)
+        b3 = 128 | (cp & 63)
+      }
+    }
+    json.out[o] = u8(b0)
+    if nb > 1 {
+      json.out[o + 1] = u8(b1)
+    }
+    if nb > 2 {
+      json.out[o + 2] = u8(b2)
+    }
+    if nb > 3 {
+      json.out[o + 3] = u8(b3)
+    }
+    o += nb
+    i = nexti
+  }
+  json.tape[HDR_STATUS] = 0
+  return o - dst
+}
