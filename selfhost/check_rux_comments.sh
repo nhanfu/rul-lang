@@ -46,7 +46,6 @@ cf5a727 x64.rul x64.rux
 cf5a727 cli.rul cli.rux
 cf5a727 aarch64.rul aarch64.rux
 cf5a727 tier0/tier0.rul tier0/tier0.rux
-cf5a727 tools/graph/graph.rul tools/graph/graph.rux
 05356dc rux.rul rux.rux
 LIST
 [ "$fail" -eq 0 ] && echo "rux comments: ok" || { echo "rux comments: FAIL"; exit 1; }

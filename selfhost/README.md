@@ -147,8 +147,8 @@ case.
 The driver does each command by running the other selfhost tools (`asm`, `vfy`, ...) from its
 own directory through libc `system()`, with temporary files in `/tmp/rul-<pid>`. The bootstrap
 compiles it to `build/rul`, next to the backends and tools it runs (`x64`, `x64w` for Windows,
-`a64`, `a64m` for macOS, `opt`, `hdr`, `tier0`, `tier2`, `inspect`, `graph`, `trace`, `autotune`,
-`decompile`, `report_issue`). Ported so far: `help`, `version`, `check` and `verify` (text
+`a64`, `a64m` for macOS, `opt`, `hdr`, `tier0`, `tier2`, `link`, `report_issue`; the
+debugging tools inspect, graph, trace, autotune and decompile were removed). Ported so far: `help`, `version`, `check` and `verify` (text
 and `--json`, `--module`, `--shared`), `build` and `compile` (`-O`, `--shared`, `--header`, `-o`,
 `--target`), the usage errors of `new` and `init`. Every other command prints
 `rul-selfhost: unsupported subcommand` and exits with code 2. When a backend cannot compile a

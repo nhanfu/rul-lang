@@ -17,7 +17,6 @@ x64.rux 1895
 cli.rux 1622
 aarch64.rux 141
 tier0/tier0.rux 352
-tools/graph/graph.rux 0
 rux.rux 0
 TABLE
 }
