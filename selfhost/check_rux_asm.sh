@@ -33,7 +33,7 @@ done <<EOF
 $(allow)
 EOF
 # every asm block must belong to a listed file
-for f in $(cd "$R/selfhost" && grep -l '^asm {' $(find . -name '*.rux' -not -path './build/*' -not -path './archive/*' -not -path './tests/*' | sed 's|^\./||') 2>/dev/null); do
+for f in $(cd "$R/selfhost" && grep -l '^asm {' $(find . -name '*.rux' -not -path './build/*' -not -path './tests/*' | sed 's|^\./||') 2>/dev/null); do
   allow | grep -q "^$f " || { echo "FAIL $f: has asm { } but is not in the allowlist"; bad=$((bad+1)); }
 done
 echo "rux asm: raw lines $total, allowed $allowed, fail=$bad"

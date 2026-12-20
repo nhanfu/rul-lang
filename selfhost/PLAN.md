@@ -35,8 +35,8 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
    and export metadata (RLFX). Golden outputs for `asm` and `vfy` do not depend on the target.
 2. **Code generation per ISA.**
    - x86_64: `selfhost/x64.rul` (exists, Linux only; needs the same opcode coverage).
-     **`selfhost/x64.rul` is canonical** (decision D5). The split parts and `gen.sh` were archived
-     to `selfhost/archive/x64-parts/` and are not a source; do not run `gen.sh`.
+     **`selfhost/x64.rul` is canonical** (decision D5), now `selfhost/x64.rux`. The split parts and
+     `gen.sh` were removed from the tree (history: `git show eb9743e:selfhost/archive/x64-parts/`).
    - AArch64: new A64 encoder and NEON lowering in Rul.
 3. **Container writers per OS.**
    - ELF: exists for x86_64; add `e_machine = 183` for aarch64; add ET_DYN with dynamic
@@ -91,7 +91,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
       M3 scope list above, so they are M8 too.
     - RegionColumn (0x6A) and RegionColumnStore (0x6B): `RUL50-40` and `selfhost/tests/x64/colfunc_seq.rul`
       match the Rust output byte for byte (stdout, stderr, exit 0). The columnar Func is emitted by
-      the columnar Func code in `selfhost/x64.rul` (the old `selfhost/x64/5_colfunc.rul` part is archived);
+      the columnar Func code in `selfhost/x64.rul` (the old `selfhost/x64/5_colfunc.rul` part is no longer in the tree);
       RUL50-40 is the only golden program that uses these opcodes.
     - Also fixed in this pass: i64 to f64 `Cast`, and f64 `Add`, `Sub`, `Mul`, `Div` in plain Funcs
       (`addsd` etc.). Before the fix a plain f64 add printed the bit pattern of an integer sum with exit 0;
