@@ -18,7 +18,7 @@ O=$S/build
 mkdir -p "$O"
 src_of() { # the source of tool $1: selfhost/<name>.rux when it exists (built through the rux of the same stage), else selfhost/<name>.rul
   case $1 in
-    hdr) echo "$S/hdr/hdr.rul" ;;
+    hdr) echo "$S/hdr/hdr.rux" ;;
     *) if [ -f "$S/$1.rux" ]; then echo "$S/$1.rux"; else echo "$S/$1.rul"; fi ;;
   esac
 }
