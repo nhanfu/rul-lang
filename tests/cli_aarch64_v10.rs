@@ -227,7 +227,7 @@ fn test_install_sh_clean_extraction_and_sha256_verification() -> Result<(), Stri
     };
 
     // Populate mock release archive matching `.github/workflows/release.yml`
-    for bin_name in ["rul", "rul-mcp", "rul-bench"] {
+    for bin_name in ["rul", "rul-bench"] {
         let p = stage.join(bin_name);
         fs::write(&p, format!("#!/usr/bin/env sh\necho {bin_name}-ok\n"))
             .map_err(|e| format!("write {bin_name}: {e}"))?;
@@ -245,7 +245,6 @@ fn test_install_sh_clean_extraction_and_sha256_verification() -> Result<(), Stri
         .arg(&tarball_path)
         .args([
             "rul",
-            "rul-mcp",
             "rul-bench",
             "LICENSE-MIT",
             "LICENSE-APACHE",
@@ -290,7 +289,7 @@ fn test_install_sh_clean_extraction_and_sha256_verification() -> Result<(), Stri
         ));
     }
 
-    for bin_name in ["rul", "rul-mcp", "rul-bench"] {
+    for bin_name in ["rul", "rul-bench"] {
         let installed = install_dir.join(bin_name);
         assert!(installed.is_file(), "missing installed binary {bin_name}");
         let out = Command::new(&installed)

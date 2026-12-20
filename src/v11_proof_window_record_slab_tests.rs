@@ -34,7 +34,6 @@ use crate::engine::{
     execute_tier0_interpreter, ExecError, RuntimeValue,
 };
 use crate::linker::{link_modules, link_shared_modules, LinkOptions};
-use crate::mcp::RulMcpServer;
 use crate::mcp_catalog::{stdlib_module_source, STDLIB_SLAB_RUL};
 use crate::transpiler::{assemble_rul, disassemble_rl, program_to_rul, RulError};
 use crate::verifier::{
@@ -844,24 +843,6 @@ output $s9
     let actual = run_tier0_eq_aot_i64(&prog, "rul_const_record_lower")?;
     assert_eq!(actual, 135);
 
-    // Verify `rul-mcp` tools (`rul_assemble_and_verify` & `rul_test_differential`) accept `const` + `record`!
-    let server = RulMcpServer::new();
-    let escaped = crate::mcp::escape_json_string(schema_rul);
-    let resp_verify = server.handle_line(&format!(
-        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"rul_assemble_and_verify","arguments":{{"rul_source":"{escaped}"}}}}}}"#
-    ));
-    assert!(
-        resp_verify.contains("VERIFIED_OK"),
-        "MCP rul_assemble_and_verify failed: {resp_verify}"
-    );
-    let resp_diff = server.handle_line(&format!(
-        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"rul_test_differential","arguments":{{"rul_source":"{escaped}"}}}}}}"#
-    ));
-    assert!(
-        resp_diff.contains("MATCH") || resp_diff.contains("135"),
-        "MCP rul_test_differential failed: {resp_diff}"
-    );
-
     // =========================================================================
     // 2. Negative single-pass `const` & `record` parser diagnostics -> LineParse
     // =========================================================================
@@ -1367,69 +1348,6 @@ output $fn
     .map_err(|e| format!("x86_64 slab .so compile failed: {e}"))?;
     assert_eq!(x64_so.get(0..4), Some(b"\x7fELF".as_slice()));
 
-    // =========================================================================
-    // 5. End-to-end `rul-mcp` `rul_link_modules` (`stdlib: ["slab"]`) + `record`
-    // =========================================================================
-    let server = RulMcpServer::new();
-    let mcp_caller = "\
-cap NONE
-record Deal { id: i64, amount_cents: i64 }
-import region slab.meta 0
-import region slab.data 1
-import func slab::init 0
-import func slab::alloc 1
-import func slab::set_i64 2
-import func slab::get_i64 3
-export func app::entry 4
-proof 1 rule=region_decl target=0 lo=0 hi=4194304 witness=i64:plain
-proof 2 rule=region_decl target=1 lo=0 hi=268435456 witness=u8:plain
-proof 3 rule=func_sig target=0 lo=2 hi=i64,i64 witness=i64
-proof 4 rule=func_sig target=1 lo=0 hi=0 witness=i64
-proof 5 rule=func_sig target=2 lo=3 hi=i64,i64,i64 witness=i64
-proof 6 rule=func_sig target=3 lo=2 hi=i64,i64 witness=i64
-proof 7 rule=func_sig target=4 lo=0 hi=0 witness=i64
-proof 8 rule=func_region_effect func=0 slot=0 pre=owned post=owned
-proof 9 rule=func_region_effect func=0 slot=1 pre=owned post=owned
-proof 10 rule=func_region_effect func=1 slot=0 pre=owned post=owned
-proof 11 rule=func_region_effect func=1 slot=1 pre=owned post=owned
-proof 12 rule=func_region_effect func=2 slot=0 pre=owned post=owned
-proof 13 rule=func_region_effect func=2 slot=1 pre=owned post=owned
-proof 14 rule=func_region_effect func=3 slot=0 pre=owned post=owned
-proof 15 rule=func_region_effect func=3 slot=1 pre=owned post=owned
-proof 16 rule=func_region_effect func=4 slot=0 pre=owned post=owned
-proof 17 rule=func_region_effect func=4 slot=1 pre=owned post=owned
-node $fn = Func i64x1 a=4 b=0
-node $sz = ConstI64 i64x1 const_i64=Deal.SIZE
-node $two = ConstI64 i64x1 const_i64=2
-node $off = ConstI64 i64x1 const_i64=Deal.amount_cents
-node $val = ConstI64 i64x1 const_i64=99950
-node $r0 = Call i64x1 a=0 b=$sz c=$two
-node $h = Call i64x1 a=1 b=none c=none
-node $ca = CallArg i64x1 a=$val b=none
-node $w = Call i64x1 a=2 b=$h c=$off
-node $r = Call i64x1 a=3 b=$h c=$off
-node $e = End i64x1 a=$r b=1
-output $fn
-";
-    let dir = unique_tmp_dir("mcp_slab")?;
-    let out_rl = dir.join("slab_deal.rl");
-    let escaped_caller = crate::mcp::escape_json_string(mcp_caller);
-    let escaped_rl_path = crate::mcp::escape_json_string(&out_rl.to_string_lossy());
-    let link_resp = server.handle_line(&format!(
-        r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"rul_link_modules","arguments":{{"stdlib":["slab"],"modules":["{escaped_caller}"],"entry":"app::entry","include_linked_rul":false,"output_rl_path":"{escaped_rl_path}"}}}}}}"#
-    ));
-    assert!(
-        link_resp.contains("LINKED_OK"),
-        "MCP rul_link_modules(stdlib: [slab]) failed: {link_resp}"
-    );
-    let diff_resp = server.handle_line(&format!(
-        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"rul_test_differential","arguments":{{"rl_path":"{escaped_rl_path}"}}}}}}"#
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    assert!(
-        diff_resp.contains("99950"),
-        "MCP rul_test_differential on slab_deal.rl failed: {diff_resp}"
-    );
 
     Ok(())
 }

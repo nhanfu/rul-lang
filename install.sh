@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Official One-Line Installer for Rul (.rl) Toolchain (`rul`, `rul-mcp`, `rul-bench`)
+# Official One-Line Installer for Rul (.rl) Toolchain (`rul`, `rul-bench`)
 # Usage: curl -fsSL https://raw.githubusercontent.com/rul-lang/rul/main/install.sh | sh
 # Optional overrides:
 #   RUL_VERSION=v1.3.1           Install a specific GitHub Release tag (defaults to latest)
@@ -52,7 +52,7 @@ if [ -n "$TARBALL" ] && command -v curl >/dev/null 2>&1 && command -v tar >/dev/
     SHA256_URL="${TARBALL_URL}.sha256"
 
     TMP_DIR="$(mktemp -d)"
-    trap 'rm -rf "$TMP_DIR" "$INSTALL_DIR/.rul.tmp.$$" "$INSTALL_DIR/.rul-mcp.tmp.$$" "$INSTALL_DIR/.rul-bench.tmp.$$"' EXIT
+    trap 'rm -rf "$TMP_DIR" "$INSTALL_DIR/.rul.tmp.$$" "$INSTALL_DIR/.rul-bench.tmp.$$"' EXIT
 
     if curl -fsSL "$TARBALL_URL" -o "$TMP_DIR/$TARBALL" 2>/dev/null; then
         if curl -fsSL "$SHA256_URL" -o "$TMP_DIR/${TARBALL}.sha256" 2>/dev/null; then
@@ -72,7 +72,7 @@ if [ -n "$TARBALL" ] && command -v curl >/dev/null 2>&1 && command -v tar >/dev/
         mkdir -p "$TMP_DIR/extract" "$INSTALL_DIR"
         tar -xzf "$TMP_DIR/$TARBALL" -C "$TMP_DIR/extract"
 
-        for bin_name in rul rul-mcp rul-bench; do
+        for bin_name in rul rul-bench; do
             if [ ! -f "$TMP_DIR/extract/$bin_name" ]; then
                 echo "Error: Release archive ${TARBALL} is missing executable '${bin_name}'." >&2
                 exit 1
@@ -85,7 +85,6 @@ if [ -n "$TARBALL" ] && command -v curl >/dev/null 2>&1 && command -v tar >/dev/
 
         echo "==> Installed prebuilt ${ARCH_LABEL} binaries to $INSTALL_DIR (Zero Rust/Cargo required):"
         echo "      $INSTALL_DIR/rul"
-        echo "      $INSTALL_DIR/rul-mcp"
         echo "      $INSTALL_DIR/rul-bench"
         echo "==> Try creating a pure Rul project anywhere:"
         echo "      rul new hello_rul && cd hello_rul && rul run"
@@ -95,7 +94,7 @@ fi
 
 if command -v cargo >/dev/null 2>&1; then
     cargo install --git "$REPO_URL" --bins --force
-    echo "==> Installed from source via cargo: rul, rul-mcp, rul-bench"
+    echo "==> Installed from source via cargo: rul, rul-bench"
     echo "==> Try creating a pure Rul project anywhere:"
     echo "      rul new hello_rul && cd hello_rul && rul run"
 else

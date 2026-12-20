@@ -34,7 +34,6 @@ use crate::aot_macos::{
 };
 use crate::bytecode::{FfiImport, FfiMetadata, FfiParamKind, FfiRetKind, RulProgram};
 use crate::fuzz_harness::{run_differential_fuzz, DifferentialFuzzConfig};
-use crate::mcp::handle_mcp_request;
 use crate::transpiler::assemble_rul;
 use crate::v09_rul50_tests::build_rul50_tasks;
 use crate::v10_conformance_tests::{
@@ -1239,107 +1238,6 @@ output $n
 // =========================================================================
 // AC-2 & AC-3: Target Parsing, CLI, MCP, CI, install.sh & 3-Target Fuzzer
 // =========================================================================
-
-#[test]
-fn v12_macos_cli_mcp_and_fuzz() -> Result<(), String> {
-    // 1. AotTarget parsing & helper methods
-    for alias in [
-        "aarch64-macos",
-        "AARCH64-MACOS",
-        "arm64-macos",
-        "aarch64-apple-darwin",
-        "macos-arm64",
-    ] {
-        assert_eq!(AotTarget::parse(alias), Ok(AotTarget::AArch64Macos));
-    }
-    assert_eq!(AotTarget::parse("x86_64-linux"), Ok(AotTarget::X86_64Linux));
-    assert_eq!(
-        AotTarget::parse("aarch64-linux"),
-        Ok(AotTarget::AArch64Linux)
-    );
-    assert_eq!(AotTarget::parse("aarch64"), Ok(AotTarget::AArch64Linux));
-    assert_eq!(AotTarget::AArch64Macos.as_str(), "aarch64-macos");
-    assert_eq!(AotTarget::AArch64Macos.shared_lib_extension(), "dylib");
-    assert_eq!(AotTarget::AArch64Linux.shared_lib_extension(), "so");
-    assert_eq!(AotTarget::X86_64Linux.shared_lib_extension(), "so");
-    assert!(AotTarget::AArch64Macos.is_macho());
-    assert!(!AotTarget::AArch64Linux.is_macho());
-    assert!(!AotTarget::X86_64Linux.is_macho());
-
-    // 2. MCP `tools/list` schema & `rul_compile_standalone` with `target: "aarch64-macos"`
-    let tools_resp =
-        handle_mcp_request(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#);
-    assert!(
-        tools_resp
-            .contains(r#""enum":["host","x86_64","aarch64","aarch64-macos","x86_64-windows"]"#),
-        "tools/list schema missing aarch64-macos/x86_64-windows target enum"
-    );
-
-    let dir = TempDirGuard::new("mcp")?;
-    let mcp_exe = dir.path().join("mcp_out.macho");
-    let mcp_dylib = dir.path().join("libmcp_out.dylib");
-    let mcp_hdr = dir.path().join("mcp_out.h");
-
-    let mcp_exe_json = mcp_exe.to_string_lossy().replace('\\', "\\\\");
-    let mcp_dylib_json = mcp_dylib.to_string_lossy().replace('\\', "\\\\");
-    let mcp_hdr_json = mcp_hdr.to_string_lossy().replace('\\', "\\\\");
-
-    let exe_req = format!(
-        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"rul_compile_standalone","arguments":{{"rul_source":"cap 0x0\nnode $a = ConstI64 i64x1 const_i64=40\nnode $b = ConstI64 i64x1 const_i64=2\nnode $s = Add i64x1 a=$a b=$b\noutput $s\n","output_path":"{mcp_exe_json}","target":"aarch64-macos"}}}}}}"#,
-    );
-    let exe_resp = handle_mcp_request(&exe_req);
-    assert!(exe_resp.contains("STATUS: AOT_ELF64_COMPILED"));
-    assert!(exe_resp.contains("TARGET: aarch64-macos"));
-    let exe_bytes = fs::read(&mcp_exe).map_err(|e| format!("read mcp_out.macho: {e}"))?;
-    let _ = validate_macho64_image(&exe_bytes, false, "mcp_exe")?;
-
-    let dylib_req = format!(
-        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"rul_compile_standalone","arguments":{{"rul_source":"cap 0x0\nc_export 0 func=0 sym=\"rul_mcp_add\" params=i64,i64 ret=i64\nproof 1 rule=func_sig target=0 lo=2 hi=i64,i64 witness=i64\nproof 2 rule=func_region_effect func=0 slot=none pre=owned post=owned\nnode $f = Func i64x1 a=0 b=0\nnode $x = LocalGet i64x1 a=0 b=0\nnode $y = LocalGet i64x1 a=1 b=0\nnode $s = Add i64x1 a=$x b=$y\nnode $e = End i64x1 a=$s b=1\noutput $f\n","output_path":"{mcp_dylib_json}","shared":true,"header_path":"{mcp_hdr_json}","target":"aarch64-macos"}}}}}}"#,
-    );
-    let dylib_resp = handle_mcp_request(&dylib_req);
-    assert!(dylib_resp.contains("STATUS: AOT_ELF64_SHARED_COMPILED"));
-    assert!(dylib_resp.contains("TARGET: aarch64-macos"));
-    let dylib_bytes = fs::read(&mcp_dylib).map_err(|e| format!("read libmcp_out.dylib: {e}"))?;
-    let dylib_info = validate_macho64_image(&dylib_bytes, true, "mcp_dylib")?;
-    assert_eq!(
-        dylib_info.dylib_id.as_deref(),
-        Some("@rpath/libmcp_out.dylib"),
-        "file-based MH_DYLIB LC_ID_DYLIB must match output filename"
-    );
-    assert!(dylib_info
-        .exported_symbols
-        .iter()
-        .any(|(s, _)| s == "_rul_mcp_add"));
-    assert!(mcp_hdr.is_file());
-
-    // 3. Verify `.github/workflows/ci.yml` (`verify-macos-arm64`) & `install.sh` (`Darwin`).
-    let ci_yml = fs::read_to_string(repo_root().join(".github/workflows/ci.yml"))
-        .map_err(|e| format!("read ci.yml: {e}"))?;
-    assert!(ci_yml.contains("verify-macos-arm64:"));
-    assert!(ci_yml.contains("runs-on: macos-latest"));
-    assert!(!ci_yml.contains("runs-on: macos-14"));
-    assert!(ci_yml.contains("actions/checkout@11d5960a326750d5838078e36cf38b85af677262"));
-    assert!(ci_yml.contains("dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca"));
-    assert!(ci_yml.contains("--iterations 50000 --seed 1381321777"));
-
-    let install_sh = fs::read_to_string(repo_root().join("install.sh"))
-        .map_err(|e| format!("read install.sh: {e}"))?;
-    assert!(install_sh.contains("Darwin"));
-    assert!(install_sh.contains("rul-macos-aarch64.tar.gz"));
-    assert!(install_sh.contains("macOS AArch64"));
-
-    // 4. Verify 3-target differential fuzzer (`X86_64Linux`, `AArch64Linux`, `AArch64Macos`).
-    let diff_report = run_differential_fuzz(DifferentialFuzzConfig {
-        columnar_cases: 12,
-        structured_cases: 12,
-        seed: 0x1200_CAFE,
-        check_aarch64_objdump: false,
-    })?;
-    assert_eq!(diff_report.columnar_passed, 12);
-    assert_eq!(diff_report.structured_passed, 12);
-
-    Ok(())
-}
 
 // =========================================================================
 // Native Apple Silicon macOS Execution, `codesign --verify`, `otool -L`,

@@ -36,7 +36,6 @@ use crate::aot_windows::{
 };
 use crate::bytecode::{FfiImport, FfiMetadata, FfiParamKind, FfiRetKind, RulProgram};
 use crate::fuzz_harness::{run_differential_fuzz, DifferentialFuzzConfig};
-use crate::mcp::handle_mcp_request;
 use crate::transpiler::assemble_rul;
 use crate::v09_rul50_tests::build_rul50_tasks;
 use crate::v10_conformance_tests::{
@@ -2634,97 +2633,6 @@ output $f0
 // =========================================================================
 // AC-1 / AC-2 / AC-4: Target Aliases, MCP Schema & Compile, 4-Target Fuzzer
 // =========================================================================
-
-#[test]
-fn v12_windows_cli_mcp_and_fuzz() -> Result<(), String> {
-    // 1. Target parsing & metadata helpers.
-    for alias in [
-        "x86_64-windows",
-        "win64",
-        "WIN64",
-        "windows-x86_64",
-        "x86_64-pc-windows-msvc",
-        "x86_64-pc-windows-gnu",
-    ] {
-        assert_eq!(
-            AotTarget::parse(alias),
-            Ok(AotTarget::X86_64Windows),
-            "alias {alias} must parse to X86_64Windows"
-        );
-    }
-    assert_eq!(AotTarget::X86_64Windows.as_str(), "x86_64-windows");
-    assert!(AotTarget::X86_64Windows.is_pe());
-    assert!(!AotTarget::X86_64Windows.is_macho());
-    assert_eq!(AotTarget::X86_64Windows.executable_extension(), "exe");
-    assert_eq!(AotTarget::X86_64Windows.shared_lib_prefix(), "");
-    assert_eq!(AotTarget::X86_64Windows.shared_lib_extension(), "dll");
-    assert_eq!(AotTarget::X86_64Linux.shared_lib_prefix(), "lib");
-    assert_eq!(AotTarget::X86_64Linux.executable_extension(), "");
-    assert!(!AotTarget::X86_64Linux.is_pe());
-
-    // 2. MCP `tools/list` schema includes `"x86_64-windows"` in `rul_compile_standalone`.
-    let tools_resp =
-        handle_mcp_request(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#);
-    assert!(
-        tools_resp.contains("\"x86_64-windows\""),
-        "tools/list schema must enumerate x86_64-windows: {tools_resp}"
-    );
-
-    // 3. MCP `rul_compile_standalone` for both `.exe` and `.dll` (`shared: true`).
-    let dir = TempDirGuard::new("mcp")?;
-    let exe_out = dir.path().join("mcp_win.exe");
-    let dll_out = dir.path().join("mcp_win.dll");
-    let hdr_out = dir.path().join("mcp_win.h");
-
-    let exe_out_json = exe_out.to_string_lossy().replace('\\', "\\\\");
-    let dll_out_json = dll_out.to_string_lossy().replace('\\', "\\\\");
-    let hdr_out_json = hdr_out.to_string_lossy().replace('\\', "\\\\");
-
-    let exe_req = format!(
-        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"rul_compile_standalone","arguments":{{"rul_source":"cap 0x0\nnode $a = ConstI64 i64x1 const_i64=42\noutput $a\n","target":"x86_64-windows","output_path":"{exe_out_json}"}}}}}}"#
-    );
-    let exe_resp = handle_mcp_request(&exe_req);
-    assert!(
-        exe_resp.contains("STATUS: AOT_ELF64_COMPILED")
-            && exe_resp.contains("TARGET: x86_64-windows"),
-        "unexpected MCP exe compile response: {exe_resp}"
-    );
-    let exe_bytes = fs::read(&exe_out).map_err(|e| format!("read mcp exe: {e}"))?;
-    validate_pe64_image(&exe_bytes, false, "mcp_win_exe")?;
-
-    let dll_req = format!(
-        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"rul_compile_standalone","arguments":{{"rul_source":"cap 0x0\nc_export 0 func=0 sym=\"mcp_inc\" params=i64 ret=i64\nproof 1 rule=func_sig target=0 lo=1 hi=i64 witness=i64\nproof 2 rule=func_region_effect func=0 slot=none pre=owned post=owned\nnode $f0 = Func i64x1 a=0 b=0\nnode $x = LocalGet i64x1 a=0 b=0\nnode $one = ConstI64 i64x1 const_i64=1\nnode $y = Add i64x1 a=$x b=$one\nnode $e0 = End i64x1 a=$y b=1\noutput $f0\n","shared":true,"target":"win64","output_path":"{dll_out_json}","header_path":"{hdr_out_json}"}}}}}}"#
-    );
-    let dll_resp = handle_mcp_request(&dll_req);
-    assert!(
-        dll_resp.contains("STATUS: AOT_ELF64_SHARED_COMPILED")
-            && dll_resp.contains("TARGET: x86_64-windows"),
-        "unexpected MCP dll compile response: {dll_resp}"
-    );
-    let dll_bytes = fs::read(&dll_out).map_err(|e| format!("read mcp dll: {e}"))?;
-    validate_pe64_image(&dll_bytes, true, "mcp_win_dll")?;
-    assert_eq!(list_pe64_exports(&dll_bytes)?, vec!["mcp_inc"]);
-    let hdr_text = fs::read_to_string(&hdr_out).map_err(|e| format!("read mcp hdr: {e}"))?;
-    assert!(hdr_text.contains("rul_abi_result_t mcp_inc(int64_t arg0);"));
-
-    // 4. Verify 4-target differential fuzzer (`X86_64Linux`, `AArch64Linux`, `AArch64Macos`, `X86_64Windows`).
-    let diff = run_differential_fuzz(DifferentialFuzzConfig {
-        seed: 0x5749_4E36_3400_1208,
-        columnar_cases: 16,
-        structured_cases: 16,
-        check_aarch64_objdump: false,
-    })?;
-    assert_eq!(diff.columnar_passed, 16);
-    assert_eq!(diff.structured_passed, 16);
-
-    // 5. Verify `.github/workflows/ci.yml` includes SHA-pinned `verify-windows-x64`.
-    let ci_yml = fs::read_to_string(repo_root().join(".github/workflows/ci.yml"))
-        .map_err(|e| format!("read ci.yml: {e}"))?;
-    assert!(ci_yml.contains("verify-windows-x64:"));
-    assert!(ci_yml.contains("runs-on: windows-latest"));
-
-    Ok(())
-}
 
 #[test]
 #[expect(

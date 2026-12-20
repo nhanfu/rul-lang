@@ -30,7 +30,6 @@ pub mod issue_report;
 #[cfg(any(test, kani))]
 mod kani_proofs;
 pub mod linker;
-pub mod mcp;
 pub mod mcp_catalog;
 pub mod optimizer;
 pub mod suite10;
@@ -86,7 +85,6 @@ mod v10_conformance_tests;
 #[cfg(test)]
 mod v10_fuzz_tests;
 #[cfg(test)]
-mod v10_mcp_rc2_tests;
 #[cfg(test)]
 mod v11_proof_window_record_slab_tests;
 #[cfg(test)]
@@ -98,7 +96,6 @@ mod v12_client_protocols_tls_tests;
 #[cfg(test)]
 mod v12_macos_macho_kqueue_tests;
 #[cfg(test)]
-mod v12_mcp_paths_lint_tests;
 #[cfg(test)]
 mod v12_optimizer_bulk_tests;
 #[cfg(test)]
@@ -919,7 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn test_autotune_schedule_and_in_memory_mcp_server() {
+    fn test_autotune_schedule() {
         let data: Vec<f64> = (0..4096).map(|i| f64::from(i) * 1.5).collect();
         let mut prog = build_canonical_risk_pipeline(4096, 1000.0);
         let zmap = ArenaZoneMap::build(&data);
@@ -933,48 +930,6 @@ mod tests {
                 assert_eq!(node.schedule, rep.best_schedule);
             }
         }
-
-        // Verify MCP JSON-RPC 2.0 protocol & all 4 tools in-memory
-        let server = crate::mcp::RulMcpServer::new();
-        let init_resp =
-            server.handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
-        assert!(init_resp.contains(r#""name":"rul-mcp""#));
-
-        let list_resp = server.handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
-        assert!(list_resp.contains("rul_assemble_and_verify"));
-        assert!(list_resp.contains("rul_test_differential"));
-        assert!(list_resp.contains("rul_autotune_schedule"));
-        assert!(list_resp.contains("rul_compile_standalone"));
-
-        let verify_req = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"rul_assemble_and_verify","arguments":{"rul_source":"arena 0 len=1024 lane=f64x8\nnode $a = ArenaInput f64x8 a=0\nnode $s = ReduceSum f64x1 a=$a\noutput $s"}}}"#;
-        let verify_resp = server.handle_line(verify_req);
-        assert!(verify_resp.contains("STATUS: VERIFIED_OK"));
-        assert!(verify_resp.contains(r#""isError":false"#));
-
-        let diff_req = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"rul_test_differential","arguments":{"rul_source":"arena 0 len=512 lane=f64x8\nnode $a = ArenaInput f64x8 a=0\nnode $s = ReduceSum f64x1 a=$a\noutput $s","sample_size":512}}}"#;
-        let diff_resp = server.handle_line(diff_req);
-        assert!(diff_resp.contains("STATUS: DIFFERENTIAL_EQUIVALENCE_PASS"));
-        assert!(diff_resp.contains("DATA_SOURCE: SYNTHETIC_PATTERN"));
-
-        let tune_req = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"rul_autotune_schedule","arguments":{"rul_source":"arena 0 len=1024 lane=f64x8\nnode $a = ArenaInput f64x8 a=0\nnode $s = ReduceSum f64x1 a=$a\noutput $s","sample_size":1024}}}"#;
-        let tune_resp = server.handle_line(tune_req);
-        assert!(tune_resp.contains("STATUS: AUTOTUNE_COMPLETE"));
-        assert!(tune_resp.contains("DATA_SOURCE: SYNTHETIC_PATTERN"));
-        assert!(tune_resp.contains("OPTIMIZED_RUL"));
-
-        let tmp_elf = std::env::temp_dir().join("rul_mcp_test_out.elf");
-        let tmp_elf_json = tmp_elf.display().to_string().replace('\\', "\\\\");
-        let compile_req = format!(
-            r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"rul_compile_standalone","arguments":{{"rul_source":"arena 0 len=1024 lane=f64x8\nnode $a = ArenaInput f64x8 a=0\nnode $s = ReduceSum f64x1 a=$a\noutput $s","output_path":"{tmp_elf_json}"}}}}}}"#,
-        );
-        let compile_resp = server.handle_line(&compile_req);
-        assert!(compile_resp.contains("STATUS: AOT_ELF64_COMPILED"));
-        let _ = std::fs::remove_file(&tmp_elf);
-
-        let cas_req = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"rul_cas_intrinsics","arguments":{}}}"#;
-        let cas_resp = server.handle_line(cas_req);
-        assert!(cas_resp.contains("STATUS: RUL_CAS_INTRINSICS_CATALOG"));
-        assert!(cas_resp.contains("std::hash_join_sum_i64"));
     }
 
     #[test]
@@ -1295,13 +1250,6 @@ mod tests {
                 Err(ExecError::GatherIndexOutOfBounds { .. })
             ));
         }
-
-        // 5. MCP `rul_trace` tool test
-        let server = crate::mcp::RulMcpServer::new();
-        let trace_req = r#"{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"rul_trace","arguments":{"rul_source":"arena 0 len=16 lane=f64x8\nnode $a = ArenaInput f64x8 a=0\nnode $s = ReduceSum f64x1 a=$a\noutput $s","sample_size":16}}}"#;
-        let trace_resp = server.handle_line(trace_req);
-        assert!(trace_resp.contains("STATUS: WHITE_BOX_TRACE_OK"));
-        assert!(trace_resp.contains("DATA_SOURCE: SYNTHETIC_PATTERN"));
         Ok(())
     }
 
@@ -4130,19 +4078,6 @@ output $out
         let expected_hint = (0.5_f64.exp() + 4.0).ln() + 1.0;
         assert!((t0_hint - expected_hint).abs() < 1e-12);
         assert!((aot_hint - t0_hint).abs() < 1e-12);
-
-        let mcp = crate::mcp::RulMcpServer::new();
-        for rul_case in [nested_bounded_rul, f64_hint_rul] {
-            let escaped = rul_case.replace('\n', "\\n");
-            let req = format!(
-                r#"{{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{{"name":"rul_test_differential","arguments":{{"rul_source":"{escaped}"}}}}}}"#
-            );
-            let resp = mcp.handle_line(&req);
-            assert!(
-                resp.contains("DIFFERENTIAL_EQUIVALENCE_PASS"),
-                "expected DIFFERENTIAL_EQUIVALENCE_PASS in MCP response, got: {resp}"
-            );
-        }
 
         Ok(())
     }

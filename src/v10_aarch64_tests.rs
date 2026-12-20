@@ -7,7 +7,7 @@
 //!
 //! On `x86_64` hosts this suite validates static and dynamic ELF64 structure, W^X segment
 //! permissions, 64 KiB `p_align` congruence, `PT_INTERP = "/lib/ld-linux-aarch64.so.1"`,
-//! `R_AARCH64_GLOB_DAT = 1025`, `AotCompileReport` metadata, MCP `"target"` dispatch, and
+//! `R_AARCH64_GLOB_DAT = 1025`, `AotCompileReport` metadata, and
 //! full `llvm-objdump --arch=aarch64 -d` disassembly with zero `<unknown>` or `udf`
 //! instructions (including `svc #0` and `ldar`/`stlr`/`ldaxr`/`stlxr` verification).
 //! On native `aarch64` Linux hosts (`#[cfg(all(target_os = "linux", target_arch = "aarch64"))]`, e.g. GitHub Actions
@@ -37,7 +37,6 @@ use crate::engine::{
     execute_tier0_interpreter, execute_tier0_interpreter_with_input, ExecError, RuntimeValue,
 };
 use crate::linker::{link_modules, LinkOptions};
-use crate::mcp::handle_mcp_request;
 use crate::transpiler::{assemble_rul, SymbolicGraphBuilder};
 use crate::verifier::{verify_module, verify_program};
 
@@ -1032,7 +1031,7 @@ fn assert_aarch64_trap_exit(
 }
 
 // =========================================================================
-// AC-1: Target Dispatch, MCP `"target"`, Columnar `NEON` SIMD (suite10,
+// AC-1: Target Dispatch, Columnar `NEON` SIMD (suite10,
 //       BM-HORNER-50, Fma, Ln, Exp, Gather, FilterCompact, RingEnqueue,
 //       ArenaSlice, ArenaMutate, AssertContract) & v0.7 Bridged Kernels
 // =========================================================================
@@ -1499,43 +1498,6 @@ output $f1
         {
             let _ = assert_aarch64_structured_parity("v07_bridge_neon", &prog, b"")?;
         }
-    }
-
-    // 7. MCP `rul_compile_standalone` with `"target": "aarch64"` and unknown target rejection.
-    {
-        let rul_src = "\
-cap NONE
-arena 0 len=64 lane=f64x8 mut=false
-node $a = ArenaInput f64x8 fg=1 pol=simd proof=0 tok=read(0,1) a=0 b=1
-node $k = ConstF64 f64x8 fg=1 pol=simd proof=0 tok=pure const=2.5
-node $p = Mul f64x8 fg=1 pol=simd proof=0 tok=pure a=$a b=$k
-node $s = ReduceSum f64x1 fg=1 pol=simd proof=0 tok=pure a=$p b=0
-output $s
-";
-        let out_elf = tmp_path("mcp_a64", ".elf");
-        let escaped_rul = rul_src.replace('\n', "\\n");
-        let escaped_out = crate::mcp::escape_json_string(&out_elf.display().to_string());
-        let req = format!(
-            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"rul_compile_standalone\",\"arguments\":{{\"rul_source\":\"{escaped_rul}\",\"output_path\":\"{escaped_out}\",\"target\":\"aarch64\"}}}}}}"
-        );
-        let resp = handle_mcp_request(&req);
-        assert!(
-            resp.contains("TARGET: aarch64") && resp.contains("SIMD_VECTORIZED: true"),
-            "unexpected MCP response: {resp}"
-        );
-        let elf_bytes = fs::read(&out_elf).map_err(|e| format!("read MCP ELF: {e}"))?;
-        let _ = fs::remove_file(&out_elf);
-        let _ = verify_aarch64_elf_and_objdump(&elf_bytes, false, "mcp_aarch64")?;
-
-        // Unknown target rejected cleanly.
-        let bad_req = format!(
-            "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"rul_compile_standalone\",\"arguments\":{{\"rul_source\":\"{escaped_rul}\",\"output_path\":\"{escaped_out}\",\"target\":\"mips\"}}}}}}"
-        );
-        let bad_resp = handle_mcp_request(&bad_req);
-        assert!(
-            bad_resp.contains("\"isError\":true") && bad_resp.contains("unknown target"),
-            "expected MCP error for unknown target, got: {bad_resp}"
-        );
     }
 
     Ok(())
