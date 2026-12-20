@@ -1,5 +1,5 @@
 #!/bin/sh
-# selfhost/tier2/check_tier2.sh: the Tier 2 columnar executor (selfhost/tier2/tier2.rul) against the
+# selfhost/tier2/check_tier2.sh: the Tier 2 columnar executor (selfhost/tier2/tier2.rux) against the
 # stored Rust Tier 2 results (selfhost/golden/tier2/<name>.bits and .exit, from the oracle built with
 # `rul run --tier2-bits`; see selfhost/golden/tier2/README.md). For every program in
 # selfhost/golden/tier2/programs the image is assembled with the bootstrap assembler (not verified:
@@ -7,9 +7,9 @@
 # exit code are compared. Needs only selfhost/build (run selfhost/bootstrap.sh first).
 #
 # Two more checks, both in Rul:
-# - zone path vs plain path: a copy of tier2.rul with the tile skip switched off (one line, the
+# - zone path vs plain path: a copy of tier2.rux with the tile skip switched off (one line, the
 #   `$tprm = CmpEq $tpr 1` test becomes `2`, so no tile is skipped) must give the same stdout and exit
-#   code as tier2.rul (the zone-map path) for every program. The copy must differ by exactly that line.
+#   code as tier2.rux (the zone-map path) for every program. The copy must differ by exactly that line.
 # - the Rust FFI zone-map path (rul_embed_exec_tier2_1col) is not run here; it gives the plain path's
 #   bits on the whole-column lane shape, guarded by the Rust test v13_tier2_zonemap_plain_parity_tests.
 # - tolerance rows (golden/tier2/tolerance.txt, `<stem> <rel>`): the result of a listed program must be
@@ -21,12 +21,12 @@ B=$S/build
 G=$S/golden/tier2
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
-"$B/rulc" "$S/tier2/tier2.rul" "$W/tier2"
-sed 's/^\$tprm = CmpEq \$tpr 1$/$tprm = CmpEq $tpr 2/' "$S/tier2/tier2.rul" > "$W/tier2_noskip.rul"
-if [ "$(diff "$S/tier2/tier2.rul" "$W/tier2_noskip.rul" | grep -c '^>')" != 1 ]; then
+"$B/rulc" "$S/tier2/tier2.rux" "$W/tier2"
+sed '/^    if t2::gget(4) == 1 {$/{N;s/^    if t2::gget(4) == 1 {\n      let tti/    if t2::gget(4) == 2 {\n      let tti/}' "$S/tier2/tier2.rux" > "$W/tier2_noskip.rux"
+if [ "$(diff "$S/tier2/tier2.rux" "$W/tier2_noskip.rux" | grep -c '^>')" != 1 ]; then
   echo "check_tier2: the tile-skip switch-off edit did not apply exactly once"; exit 1
 fi
-"$B/rulc" "$W/tier2_noskip.rul" "$W/tier2_plain"
+"$B/rulc" "$W/tier2_noskip.rux" "$W/tier2_plain"
 same=0
 tolc=0
 nd=0
@@ -63,5 +63,5 @@ for p in "$G"/programs/*.rul; do
 done
 echo "check_tier2: $same same, $nd different"
 echo "check_tier2 tolerance rows (within tol.txt, counted in same): $tolc"
-echo "check_tier2 zone vs plain (Rul): $zsame same, $zd different"
+echo "check_tier2 zone vs plain (Rux): $zsame same, $zd different"
 [ "$nd" = 0 ] && [ "$zd" = 0 ]

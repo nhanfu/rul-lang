@@ -1,6 +1,6 @@
 # Tier 2 columnar executor (Rul)
 
-`tier2.rul` is the Tier 2 path of the Rust engine (`execute_tier2_fused` in `src/engine.rs`, sequential)
+`tier2.rux` is the Tier 2 path of the Rust engine (`execute_tier2_fused` in `src/engine.rs`, sequential)
 written in Rul. It is a separate program: `selfhost/tier0/tier0.rul` is not changed and has no
 columnar opcodes.
 
@@ -64,7 +64,7 @@ all-NaN tile is `(+inf, -inf)`). A tile is skipped when every reduction reads `S
 `m` is provably all-false on the tile by the Rust `TilePrunePlan` rules (`CmpGt`, `CmpLt`, `CmpEq` of
 an arena or a constant, `MaskAnd`, `MaskOr`). A skipped tile adds +0.0 to each accumulator. The zone
 maps are built by the executor from the data (a pre-pass over the columns); no zone-map file is read.
-The oracle (`rul run`) does not use zone maps. `check_tier2.sh` runs tier2.rul with the skip and with the
+The oracle (`rul run`) does not use zone maps. `check_tier2.sh` runs tier2.rux with the skip and with the
 skip switched off (a copy that differs by one line) and requires the same bits for every program. The
 skip is live: with every tile skipped, `t2_zone_8191` gives 0. The skipped tile count can be checked
 with a temporary instrumented copy: `t2_zone_8191` skips 3 tiles, `t2_zone_and_8191` 6,
@@ -84,7 +84,7 @@ selfhost/tier2/check_tier2.sh  # goldens in selfhost/golden/tier2
 ```
 
 `check_tier2.sh` assembles each golden program with the bootstrap assembler and does not run the
-verifier on the images (it has no arena support). `rulc` verifies `tier2.rul` itself.
+verifier on the images (it has no arena support). `rulc` verifies `tier2.rux` itself.
 `renumber.py` fixes the function ids after an edit.
 
 ## Whole-column route: FilterCompact and Gather

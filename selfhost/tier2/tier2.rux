@@ -1,0 +1,3496 @@
+# selfhost/tier2/tier2.rux: the Tier 2 columnar executor of the Rul compiler, written in Rul.
+#
+# Reads one `.rl` image of a columnar program (top-level `arena` nodes, no functions) on stdin and
+# runs it with the semantics of the Rust Tier 2 path (src/engine.rs, sequential, `execute_tier2_fused`
+# with no zone map). The arena data file is the first argument: its arenas are back to back, f64
+# little-endian, in arena id order. Prints the bits of the f64 result as 16 lowercase hex digits and
+# a newline (what `rul run --tier2-bits` prints as `[RUL RUN TIER2 BITS] 0x...`, without the prefix).
+# With `--tier0` after the data file it runs the Rust Tier 0 order instead (`execute_tier0_interpreter`,
+# what `rul run` checks Tier 2 against): every ReduceSum adds element i to lane i mod 8 over the whole
+# column, and the same 8-lane tree is applied once at the end; no zone map. With `--interm` it also
+# prints a second line, the intermediate bytes the Rust Tier 1 whole-column route counts (16 hex
+# digits; `rul run` telemetry `interm_alloc`), 0 when the program takes the tile route.
+# `--tier1` takes the whole-column route even when the tile plan exists (the Rust Tier 1 stencil,
+# execute_tier1_stencil: its `--interm` bytes are the Tier 1 telemetry), and `--every` takes it over
+# every node, live or dead (the Rust Tier 0 interpreter; its `--interm` bytes are the Tier 0
+# telemetry); rul_test_differential of the MCP server reports both.
+#
+# Stages: 1 ArenaInput and ReduceSum; 2 elementwise (Add, Sub, Mul, Div, Min, Max), compares (CmpGt,
+# CmpLt, CmpEq), masks (MaskAnd, MaskOr), SelectZero and ConstF64; 3 the L1 tile plan (liveness,
+# several reductions, post-reduce scalar nodes); 4 the tile loop over 1024-element tiles with the
+# column nodes fused per tile, and the ArenaZoneMap tile skip. The tile order (default): the arena is
+# cut into tiles of 1024 elements; inside a tile, element i goes to lane i mod 8 (in order, from
+# +0.0); the tile sum is (((l0+l1)+(l2+l3))+(l4+l5))+(l6+l7); tile sums are added in tile order from
+# +0.0. The exception is the whole-column lane shape, which the Rust oracle uses without a zone map
+# (its ExactPredicatedKernel): a single ReduceSum of SelectZero(CmpGt(column, constant), v), where v
+# is the column, column*column, column*c, c*column, column/c or column+c, and no post-reduce node.
+# Then the lane of element i is i mod 8 over the whole column, and the same 8-lane tree is applied
+# once at the end. Skipping a tile is exact in both shapes (adding +0.0 to a lane that is never -0.0
+# changes nothing). The f64 arithmetic is the soft-float code of `tier0.rul` (copied, lines for
+# `fbitlen` .. `fcast`), so the bits are the IEEE round-to-nearest-even bits.
+#
+# Ln, Exp and Fma are in the tile loop (stage 5). A program the tile plan does not take (the Rust
+# build_l1_tile_plan returns None: a live FilterCompact or Gather, or another shape) runs on the
+# whole-column route of the oracle's Tier 1 (t2::whole, at the end of this file): each node over its
+# whole column, a ReduceSum by the 8-lane stencil of the whole column. Not yet: multi-core (D-T3).
+# A node the route does not cover is an error (exit 2) when it is live; a dead one is not run.
+# ArenaMutate takes a column value only: a constant value is exit 2 (the oracle fails on it, with no
+# bits).
+
+# Exit codes (SysExit clamps to 0..=63): 0 result printed; 1 the image is not a valid columnar `.rl`,
+# or a Gather index is not an integer in [0, bound) (`ERR gather index out of bounds at node <8 hex>
+# index <f64 bits, 16 hex> bound <8 hex>`, the oracle's GatherIndexOutOfBounds error); 2 an opcode
+# or shape the stage does not cover (`ERR unsupported opcode <op> at node <index>`, hex); 3 no data
+# file argument; 4 the data file cannot be opened or is shorter than the arena.
+# The image is not verified (the verifier has no arena support yet); every region access is still
+# bounds-checked by the runtime (exit 71).
+#
+# Regions: 0 = stdin image (u8, grows), 1 = data file (u8, grows), 2 = tile lanes (i64 x 8),
+# 3 = path argument (u8 x 4096), 4 = output and messages (u8 x 128), 5 = tile registers (i64, grows),
+# 6 = node table (i64 x 8 per node), 7 = arena table (i64 x 4 per arena), 8 = zone maps (i64 min, max
+# per tile of each arena), 9 = globals (i64 x 16).
+
+cap STDIO|FS_READ|DIVERGE
+
+region r_image: u8 slot 0 min 0 max 268435456
+region r_data: u8 slot 1 min 0 max 268435456
+region r_lanes: i64 slot 2 min 8 max 8
+region r_path: u8 slot 3 min 4096 max 4096
+region r_out: u8 slot 4 min 128 max 128
+region r_tregs: i64 slot 5 min 0 max 33554432
+region r_nodes: i64 slot 6 min 0 max 16777216
+region r_arenas: i64 slot 7 min 0 max 16777216
+region r_zmaps: i64 slot 8 min 0 max 16777216
+region r_g: i64 slot 9 min 0 max 16777216
+
+const OP_ARENAINPUT = 0x01
+const OP_CONSTF64 = 0x02
+const OP_ADD = 0x10
+const OP_SUB = 0x11
+const OP_MUL = 0x12
+const OP_DIV = 0x13
+const OP_CMPGT = 0x14
+const OP_SELECTZERO = 0x15
+const OP_MIN = 0x16
+const OP_MAX = 0x17
+const OP_CMPLT = 0x18
+const OP_CMPEQ = 0x19
+const OP_REDUCESUM = 0x21
+const OP_REDUCEMAX = 0x22
+const OP_REDUCEMIN = 0x24
+# f64 bits of -inf and +inf (the start of the ReduceMax and ReduceMin accumulators)
+const F64_NEG_INF = -4503599627370496
+const F64_POS_INF = 9218868437227405312
+const OP_MASKAND = 0x25
+const OP_MASKOR = 0x26
+const OP_ABS = 0x1A
+const OP_FLOOR = 0x1C
+const OP_CEIL = 0x1D
+const OP_ARENAMUTATE = 0x04
+const OP_ASSERTCONTRACT = 0x40
+const OP_ARENASLICE = 0x03
+const OP_SQRT = 0x1B
+# the default NaN of an invalid operation (sign set, quiet bit set)
+const F64_DEFAULT_NAN = -2251799813685248
+# stage 5 constants: opcodes Ln, Exp, Fma; f64 bits (|x| mask, quiet bit, 1, 2, -1, 0.5, ln 2 (hi, lo,
+# whole), log2(e), sqrt(2), 710, -746)
+const OP_LN = 0x1E
+const OP_EXP = 0x1F
+const OP_FMA = 0x27
+const OP_FILTERCOMPACT = 0x20
+const OP_GATHER = 0x23
+const OP_RINGENQUEUE = 0x30
+const F64_ABS = 9223372036854775807
+const F64_QUIET = 2251799813685248
+const F64_ONE = 4607182418800017408
+const F64_TWO = 4611686018427387904
+const F64_NEG_ONE = -4616189618054758400
+const F64_HALF = 4602678819172646912
+const F64_LN2_HI = 4604418534311723008
+const F64_LN2_LO = 4461442080421002358
+const F64_LN2 = 4604418534313441775
+const F64_LOG2E = 4609176140021203710
+const F64_SQRT2 = 4609047870845172685
+const F64_710 = 4649456441864749056
+const F64_NEG746 = -4573598935641227264
+# phase flags of a live node (node table field 4)
+const P_CONST = 1
+const P_COL = 2
+const P_RED = 4
+const P_POST = 8
+
+data d0 {
+  K_HEX = "0123456789abcdef"
+  K_ERR_OP = "ERR unsupported opcode "
+  K_AT = " at node "
+  K_ERR_RL = "ERR input is not a valid .rl image\n"
+  K_E_SHORT = "ERR arena data file is missing or too short\n"
+  K_USAGE = "usage: tier2 <arena data file> [--tier0] [--interm] [--trace] [--tier1] [--every] < image.rl\n"
+  K_NL = "\n"
+  K_ERR_CA = "ERR contract assertion failed at node "
+  K_OBS = " observed "
+  K_T0FLAG = "--tier0"
+  K_INFLAG = "--interm"
+  K_TRFLAG = "--trace"
+  K_T1FLAG = "--tier1"
+  K_EVFLAG = "--every"
+  K_SP = " "
+  K_ERR_GA = "ERR gather index out of bounds at node "
+  K_GIDX = " index "
+  K_GBND = " bound "
+}
+
+# ---------------------------------------------------------------- image bytes (region 0)
+
+# ---------------------------------------------------------------- image bytes (region 0)
+
+fn t2::in8(o: i64) -> i64 {
+  return i64(r_image[o])
+}
+
+fn t2::in16(o: i64) -> i64 {
+  return t2::in8(o) | (t2::in8(o + 1) << 8)
+}
+
+fn t2::in32(o: i64) -> i64 {
+  return t2::in16(o) | (t2::in16(o + 2) << 16)
+}
+
+# ---------------------------------------------------------------- data bytes (region 1)
+
+# 8 bytes of the data file at byte offset `off`, little-endian, as an i64 bit pattern
+fn t2::dat8(o: i64) -> i64 {
+  return i64(r_data[o])
+}
+
+fn t2::dat64(o: i64) -> i64 {
+  return t2::dat8(o) | (t2::dat8(o + 1) << 8) | (t2::dat8(o + 2) << 16) | (t2::dat8(o + 3) << 24) | (t2::dat8(o + 4) << 32) | (t2::dat8(o + 5) << 40) | (t2::dat8(o + 6) << 48) | (t2::dat8(o + 7) << 56)
+}
+
+# fbitlen(x): index of the highest set bit of x (x > 0, unsigned; bit 63 gives 63, never shifts by 64)
+fn tr::fbitlen(x: i64) -> i64 {
+  var p = 0
+  loop {
+    break if 62 < p
+    break if (x >> (p + 1)) == 0
+    p = p + 1
+  }
+  return p
+}
+
+# fshr(x, s): x >> s (logical) with the lost bits OR-ed into bit 0 as a sticky bit; s in 0..
+fn tr::fshr(x: i64, s: i64) -> i64 {
+  var res = 0
+  let big = 62 < s
+  if !big {
+    let r = x >> s
+    res = r | i64(!((x - (r << s)) == 0))
+  }
+  if big {
+    res = i64(!(x == 0))
+  }
+  return res
+}
+
+# pack(sign, R, E): round R * 2^(E-1078) to binary64 (R > 0), sign in {0, 1}
+fn tr::fpack(p0: i64, p1: i64, p2: i64) -> i64 {
+  var r
+  var e
+  var q
+  var k
+  var res
+  r = p1 + 0
+  e = p2 + 0
+  q = 0
+  k = 0
+  res = 0
+  let p = tr::fbitlen(r)
+  if 55 < p {
+    let s = p - 55
+    r = tr::fshr(r, s)
+    e = e + s
+  }
+  if p < 55 {
+    k = 55 - p
+    let t0 = e - 1
+    if t0 < k {
+      k = t0 + 0
+    }
+    if k < 0 {
+      k = 0
+    }
+    r = r << k
+    e = e - k
+  }
+  if e < 1 {
+    r = tr::fshr(r, 1 - e)
+    e = 1
+  }
+  let q0 = r >> 3
+  let rem = r & 7
+  let gt4 = 4 < rem
+  let eq4 = rem == 4
+  let up = gt4 || (eq4 && ((q0 & 1) == 1))
+  q = q0 + 0
+  if up {
+    q = q0 + 1
+  }
+  if q == 9007199254740992 {
+    q = q >> 1
+    e = e + 1
+  }
+  let sg = p0 << 63
+  let infe = 2046 < e
+  if infe {
+    res = 9218868437227405312 | sg
+  }
+  if !infe {
+    let hid = 4503599627370495 < q
+    if hid {
+      let ef = e << 52
+      res = (ef + (q - 4503599627370496)) + sg
+    }
+    if !hid {
+      res = q + sg
+    }
+  }
+  return res
+}
+
+# fadd(a, b): IEEE binary64 a + b (round to nearest even)
+fn tr::fadd(a: i64, b: i64) -> i64 {
+  var res
+  var done
+  var x
+  var y
+  var ex
+  var ey
+  var mx
+  var my
+  var sx
+  var sy
+  var rr
+  var dd
+  res = 0
+  done = 0
+  x = 0
+  y = 0
+  ex = 0
+  ey = 0
+  mx = 0
+  my = 0
+  sx = 0
+  sy = 0
+  rr = 0
+  dd = 0
+  let am = a & 9223372036854775807
+  let bm = b & 9223372036854775807
+  if 9218868437227405312 < am {
+    res = a | 2251799813685248
+    done = 1
+  }
+  let nd1 = done == 0
+  if (9218868437227405312 < bm) && nd1 {
+    res = b | 2251799813685248
+    done = 1
+  }
+  let nd2 = done == 0
+  let ax = (am == 9218868437227405312) && nd2
+  let binf = bm == 9218868437227405312
+  if ax {
+    res = a + 0
+    done = 1
+    if binf {
+      if (a ^ b) < 0 {
+        res = -2251799813685248
+      }
+    }
+  }
+  if binf && (done == 0) {
+    res = b + 0
+    done = 1
+  }
+  let nd4 = done == 0
+  let azero = am == 0
+  let bzero = bm == 0
+  if (azero && bzero) && nd4 {
+    let sdiff = (a ^ b) < 0
+    res = 0 + 0
+    if !sdiff {
+      res = a + 0
+    }
+    done = 1
+  }
+  if azero && (done == 0) {
+    res = b + 0
+    done = 1
+  }
+  if bzero && (done == 0) {
+    res = a + 0
+    done = 1
+  }
+  if done == 0 {
+    x = a + 0
+    y = b + 0
+    if am < bm {
+      x = b + 0
+      y = a + 0
+    }
+    sx = x >> 63
+    sy = y >> 63
+    ex = (x >> 52) & 2047
+    ey = (y >> 52) & 2047
+    let mxr = x & 4503599627370495
+    let myr = y & 4503599627370495
+    mx = mxr + 0
+    my = myr + 0
+    let exz = ex == 0
+    if !exz {
+      mx = mx | 4503599627370496
+    }
+    if exz {
+      ex = 1
+    }
+    let eyz = ey == 0
+    if !eyz {
+      my = my | 4503599627370496
+    }
+    if eyz {
+      ey = 1
+    }
+    let ka = mx << 3
+    let kb0 = my << 3
+    dd = ex - ey
+    let kb = tr::fshr(kb0, dd)
+    let same = sx == sy
+    if same {
+      rr = ka + kb
+    }
+    if !same {
+      rr = ka - kb
+    }
+    let rz = rr == 0
+    if rz {
+      res = 0 + 0
+    }
+    if !rz {
+      res = tr::fpack(sx, rr, ex)
+    }
+  }
+  return res
+}
+
+# fsub(a, b): a - b. A NaN b is returned quieted with its own sign, as fadd does.
+fn tr::fsub(a: i64, b: i64) -> i64 {
+  var res = 0
+  let bnan = 9218868437227405312 < (b & 9223372036854775807)
+  if !bnan {
+    res = tr::fadd(a, b ^ (-9223372036854775808))
+  }
+  if bnan {
+    res = tr::fadd(a, b)
+  }
+  return res
+}
+
+# fmul(a, b): IEEE binary64 a * b
+fn tr::fmul(a: i64, b: i64) -> i64 {
+  var res
+  var done
+  var ex
+  var ey
+  var mx
+  var my
+  var sg
+  var ah
+  var al
+  var bh
+  var bl
+  var t2
+  var t1
+  var t0
+  var xx
+  var l1
+  var lm
+  res = 0
+  done = 0
+  ex = 0
+  ey = 0
+  mx = 0
+  my = 0
+  sg = 0
+  ah = 0
+  al = 0
+  bh = 0
+  bl = 0
+  t2 = 0
+  t1 = 0
+  t0 = 0
+  xx = 0
+  l1 = 0
+  lm = 0
+  let am = a & 9223372036854775807
+  let bm = b & 9223372036854775807
+  if 9218868437227405312 < am {
+    res = a | 2251799813685248
+    done = 1
+  }
+  let nd1 = done == 0
+  if (9218868437227405312 < bm) && nd1 {
+    res = b | 2251799813685248
+    done = 1
+  }
+  let sxr = a >> 63
+  let sgn = sxr ^ (b >> 63)
+  sg = sgn << 63
+  let nd2 = done == 0
+  let ainf = am == 9218868437227405312
+  let binf = bm == 9218868437227405312
+  let azero = am == 0
+  let bzero = bm == 0
+  let anyinf = ainf || binf
+  if (anyinf && (azero || bzero)) && nd2 {
+    res = -2251799813685248
+    done = 1
+  }
+  if anyinf && (done == 0) {
+    res = 9218868437227405312 | sg
+    done = 1
+  }
+  let nd4 = done == 0
+  if (azero || bzero) && nd4 {
+    res = sg + 0
+    done = 1
+  }
+  if done == 0 {
+    let ea0 = (a >> 52) & 2047
+    let eaz = ea0 == 0
+    ex = ea0 + 0
+    if eaz {
+      ex = 1
+    }
+    let eb0 = (b >> 52) & 2047
+    let ebz = eb0 == 0
+    ey = eb0 + 0
+    if ebz {
+      ey = 1
+    }
+    let ma0 = a & 4503599627370495
+    let mb0 = b & 4503599627370495
+    mx = ma0 | 4503599627370496
+    my = mb0 | 4503599627370496
+    if eaz {
+      mx = ma0 + 0
+    }
+    if ebz {
+      my = mb0 + 0
+    }
+    if eaz {
+      let sha = 52 - tr::fbitlen(mx)
+      mx = mx << sha
+      ex = 1 - sha
+    }
+    if ebz {
+      let shb = 52 - tr::fbitlen(my)
+      my = my << shb
+      ey = 1 - shb
+    }
+    ah = mx >> 26
+    al = mx & 67108863
+    bh = my >> 26
+    bl = my & 67108863
+    t2 = ah * bh
+    let p1_x = ah * bl
+    t1 = p1_x + (al * bh)
+    t0 = al * bl
+    let t1h = t1 >> 23
+    l1 = (t1 & 8388607) << 26
+    let t0h = t0 >> 49
+    let l1b = l1 + (t0 & 562949953421311)
+    let cy = l1b >> 49
+    lm = l1b & 562949953421311
+    xx = (((t2 << 3) + t1h) + t0h) + cy
+    let rr = xx | i64(!(lm == 0))
+    res = tr::fpack(sgn, rr, (ex + ey) - 1023)
+  }
+  return res
+}
+
+# fdiv(a, b): IEEE binary64 a / b
+fn tr::fdiv(a: i64, b: i64) -> i64 {
+  var res
+  var done
+  var ex
+  var ey
+  var mx
+  var my
+  var sg
+  var r
+  var q
+  var i
+  res = 0
+  done = 0
+  ex = 0
+  ey = 0
+  mx = 0
+  my = 0
+  sg = 0
+  r = 0
+  q = 0
+  i = 0
+  let am = a & 9223372036854775807
+  let bm = b & 9223372036854775807
+  if 9218868437227405312 < am {
+    res = a | 2251799813685248
+    done = 1
+  }
+  let nd1 = done == 0
+  if (9218868437227405312 < bm) && nd1 {
+    res = b | 2251799813685248
+    done = 1
+  }
+  let sxr = a >> 63
+  let sgn = sxr ^ (b >> 63)
+  sg = sgn << 63
+  let ainf = am == 9218868437227405312
+  let binf = bm == 9218868437227405312
+  let azero = am == 0
+  let bzero = bm == 0
+  if ainf && (done == 0) {
+    if ainf && binf {
+      res = -2251799813685248
+    }
+    if !binf {
+      res = 9218868437227405312 | sg
+    }
+    done = 1
+  }
+  if binf && (done == 0) {
+    res = sg + 0
+    done = 1
+  }
+  if bzero && (done == 0) {
+    if azero && bzero {
+      res = -2251799813685248
+    }
+    if !azero {
+      res = 9218868437227405312 | sg
+    }
+    done = 1
+  }
+  if azero && (done == 0) {
+    res = sg + 0
+    done = 1
+  }
+  if done == 0 {
+    let ea0 = (a >> 52) & 2047
+    let eaz = ea0 == 0
+    ex = ea0 + 0
+    if eaz {
+      ex = 1
+    }
+    let eb0 = (b >> 52) & 2047
+    let ebz = eb0 == 0
+    ey = eb0 + 0
+    if ebz {
+      ey = 1
+    }
+    let ma0 = a & 4503599627370495
+    let mb0 = b & 4503599627370495
+    mx = ma0 | 4503599627370496
+    my = mb0 | 4503599627370496
+    if eaz {
+      mx = ma0 + 0
+    }
+    if ebz {
+      my = mb0 + 0
+    }
+    if eaz {
+      let sha = 52 - tr::fbitlen(mx)
+      mx = mx << sha
+      ex = 1 - sha
+    }
+    if ebz {
+      let shb = 52 - tr::fbitlen(my)
+      my = my << shb
+      ey = 1 - shb
+    }
+    r = mx + 0
+    q = 0
+    let ge0 = my < r
+    if ge0 || (my == r) {
+      q = 1
+      r = r - my
+    }
+    i = 0
+    loop {
+      break if 55 < i
+      r = r << 1
+      q = q << 1
+      let h0 = my < r
+      if h0 || (my == r) {
+        q = q + 1
+        r = r - my
+      }
+      i = i + 1
+    }
+    let rr = q | i64(!(r == 0))
+    res = tr::fpack(sgn, rr, (ex - ey) + 1022)
+  }
+  return res
+}
+
+# fcmp(a, b, op): op 0: a > b, 1: a < b, 2: a == b (IEEE: false when either is NaN). Result 0 or 1.
+fn tr::fcmp(a: i64, b: i64, op: i64) -> i64 {
+  var res
+  var ka
+  var kb
+  res = 0
+  ka = 0
+  kb = 0
+  let am = a & 9223372036854775807
+  let bm = b & 9223372036854775807
+  let anan = 9218868437227405312 < am
+  if !(anan || (9218868437227405312 < bm)) {
+    ka = am + 0
+    if (a >> 63) == 1 {
+      ka = 0 - am
+    }
+    kb = bm + 0
+    if (b >> 63) == 1 {
+      kb = 0 - bm
+    }
+    let g = kb < ka
+    let l = ka < kb
+    let e = ka == kb
+    if op == 0 {
+      res = i64(g)
+    }
+    if op == 1 {
+      res = i64(l)
+    }
+    if op == 2 {
+      res = i64(e)
+    }
+  }
+  return res
+}
+
+# fmin(a, b) / fmax(a, b) with the Tier 0 rule of src/engine.rs (eval_arith_tier0): min is
+# `if a < b { a } else { b }`, max is `if a > b { a } else { b }`. A NaN operand therefore gives b.
+fn tr::fmin(a: i64, b: i64) -> i64 {
+  var res = b + 0
+  if tr::fcmp(a, b, 1) == 1 {
+    res = a + 0
+  }
+  return res
+}
+
+fn tr::fmax(p0: i64, p1: i64) -> i64 {
+  var res = p1 + 0
+  if tr::fcmp(p0, p1, 0) == 1 {
+    res = p0 + 0
+  }
+  return res
+}
+
+# fround(a, mode): mode 0 floor, 1 ceil (IEEE roundToIntegralTowardNegative / Positive)
+fn tr::fround(a: i64, mode: i64) -> i64 {
+  var res = a + 0
+  let mag = a & 9223372036854775807
+  let ex = (a >> 52) & 2047
+  let sgn = a >> 63
+  let sneg = sgn == 1
+  let isz = mag == 0
+  let isinf = 2046 < ex
+  let big = 1074 < ex
+  if !((isz || isinf) || big) {
+    let small = ex < 1023
+    if small {
+      if mode == 0 {
+        if sneg {
+          res = -4616189618054758400
+        }
+        if !sneg {
+          res = 0
+        }
+      }
+      if mode == 1 {
+        if !sneg {
+          res = 4607182418800017408
+        }
+        if sneg {
+          res = -9223372036854775808
+        }
+      }
+    }
+    if !small {
+      let k = 1075 - ex
+      let sig = (a & 4503599627370495) | 4503599627370496
+      let ik = sig >> k
+      if !((sig & ((1 << k) - 1)) == 0) {
+        let inc1 = (mode == 0) && sneg
+        let inc2 = mode == 1
+        res = tr::fpack(sgn, ik + i64((inc2 && (!sneg)) || inc1), 1078)
+      }
+    }
+  }
+  return res
+}
+
+# fcast(i): i64 -> f64 (round to nearest even, as `as f64`)
+fn tr::fcast(i: i64) -> i64 {
+  var res = 0
+  if !(i == 0) {
+    let neg = i < 0
+    let mag = (0 - i) + 0
+    if neg {
+      res = tr::fpack(1, mag, 1078)
+    }
+    if !neg {
+      res = tr::fpack(0, i, 1078)
+    }
+  }
+  return res
+}
+# ---------------------------------------------------------------- Fma, Ln, Exp (stage 5): 128-bit helpers
+
+# unsigned a < b (the sign bit flipped, then a signed compare)
+fn t2::ltu(a: i64, b: i64) -> i64 {
+  return i64((a ^ (-9223372036854775808)) < (b ^ (-9223372036854775808)))
+}
+
+# bitlen of the 128-bit value (hi, lo): 0 for zero, else the index of the top bit plus one
+fn tr::wbl(hi: i64, lo: i64) -> i64 {
+  var r = 0
+  if hi != 0 {
+    r = tr::fbitlen(hi) + 65
+  }
+  if (hi == 0) && (lo != 0) {
+    r = tr::fbitlen(lo) + 1
+  }
+  return r
+}
+
+# shift left (hi, lo) by s in 0..=127; returns hi, lo in slot 21
+fn tr::wshl(hi: i64, lo: i64, s: i64) -> i64 {
+  var rh = 0
+  var rl = 0
+  if s == 0 {
+    rh = hi
+    rl = lo
+  }
+  if (0 < s) && (s < 64) {
+    rh = (hi << s) | (lo >> (64 - s))
+    rl = lo << s
+  }
+  if 63 < s {
+    let s64 = s - 64
+    rh = lo << s64
+    rl = 0
+  }
+  r_g[21] = rl
+  return rh
+}
+
+# shift right (hi, lo) by s in 1..=127; returns hi, lo in slot 21 and the sticky bit (some bit shifted
+# out was set) in slot 22
+fn tr::wshr(hi: i64, lo: i64, s: i64) -> i64 {
+  var rh = 0
+  var rl = 0
+  var st = 0
+  if (0 < s) && (s < 64) {
+    let ns = 64 - s
+    let lo1 = lo >> s
+    let t = hi << ns
+    rl = lo1 | t
+    rh = hi >> s
+    let mk = (1 << s) - 1
+    let lostl = lo & mk
+    st = i64(!(lostl == 0))
+  }
+  if (63 < s) && (s < 128) {
+    let s64 = s - 64
+    rl = hi >> s64
+    rh = 0
+    let mk2 = (1 << s64) - 1
+    let losth = hi & mk2
+    let lz2 = lo == 0
+    let lh0 = losth == 0
+    let lall = lz2 && lh0
+    st = i64(!lall)
+  }
+  if 127 < s {
+    rh = 0
+    rl = 0
+    let allz = (hi == 0) && (lo == 0)
+    st = i64(!allz)
+  }
+  r_g[21] = rl
+  r_g[22] = st
+  return rh
+}
+
+# (hi, lo) + (bh, bl) mod 2^128; hi returned, lo in slot 21
+fn tr::wadd(ah: i64, al: i64, bh: i64, bl: i64) -> i64 {
+  let lo = al + bl
+  let c = t2::ltu(lo, al)
+  let hi = ah + bh + c
+  r_g[21] = lo
+  return hi
+}
+
+# (hi, lo) - (bh, bl) mod 2^128; hi returned, lo in slot 21
+fn tr::wsub(ah: i64, al: i64, bh: i64, bl: i64) -> i64 {
+  let lo = al - bl
+  let bw = t2::ltu(al, bl)
+  let hi = ah - bh - bw
+  r_g[21] = lo
+  return hi
+}
+
+# 1 if (ah, al) < (bh, bl) as unsigned 128-bit values, else 0
+fn tr::wlt(ah: i64, al: i64, bh: i64, bl: i64) -> i64 {
+  let hl = t2::ltu(ah, bh)
+  let he = ah == bh
+  let ll = t2::ltu(al, bl)
+  let r = (hl == 1) || (he && (ll == 1))
+  return i64(r)
+}
+
+# the 106-bit product of two integers x, y < 2^53: hi returned, lo in slot 21
+fn tr::mulw(x: i64, y: i64) -> i64 {
+  let x0 = x & 67108863
+  let x1 = x >> 26
+  let y0 = y & 67108863
+  let y1 = y >> 26
+  let t2v = x1 * y1
+  let p1 = x1 * y0
+  let p2 = x0 * y1
+  let t1 = p1 + p2
+  let t0 = x0 * y0
+  let t1h = t1 >> 38
+  let t1ls = t1 & 274877906943
+  let t1l = t1ls << 26
+  let t2h = t2v >> 12
+  let t2ls = t2v & 4095
+  let t2l = t2ls << 52
+  let lo1 = t0 + t1l
+  let c1 = t2::ltu(lo1, t1l)
+  let lo = lo1 + t2l
+  let c2 = t2::ltu(lo, t2l)
+  let h1 = t1h + t2h
+  let h2 = h1 + c1
+  let hi = h2 + c2
+  r_g[21] = lo
+  return hi
+}
+
+# the significand of a finite nonzero f64 (bits x): x = m * 2^xe(x); m < 2^53
+fn tr::sig(x: i64) -> i64 {
+  let ex = (x >> 52) & 2047
+  let fr = x & 4503599627370495
+  var m = fr | 4503599627370496
+  if ex == 0 {
+    m = fr
+  }
+  return m
+}
+
+# the binary exponent e of a finite nonzero f64 (bits x): x = sig(x) * 2^e
+fn tr::xe(x: i64) -> i64 {
+  let ex = (x >> 52) & 2047
+  var e = ex - 1075
+  if ex == 0 {
+    e = 0 - 1074
+  }
+  return e
+}
+
+# the integer value of an integer-valued f64 (bits x) with |x| < 2^52
+fn tr::f2i(x: i64) -> i64 {
+  let ex = (x >> 52) & 2047
+  let fr = x & 4503599627370495
+  let mm = fr | 4503599627370496
+  var v = 0
+  if 1022 < ex {
+    let sh = 1075 - ex
+    v = mm >> sh
+  }
+  let sg = x >> 63
+  if sg == 1 {
+    v = 0 - v
+  }
+  return v
+}
+
+# fnorm(sign, hi, lo, B): round the 128-bit value (hi, lo) * 2^B with sign (0/1) to binary64
+fn tr::fnorm(sg: i64, hi: i64, lo: i64, bb: i64) -> i64 {
+  var res = 0
+  let L = tr::wbl(hi, lo)
+  if (L != 0) && (L < 64) {
+    let ee = bb + 1078
+    res = tr::fpack(sg, lo, ee)
+  }
+  if 63 < L {
+    let k = L - 63
+    let hh = tr::wshr(hi, lo, k)
+    let r0 = r_g[21]
+    let st0 = r_g[22]
+    let rr = r0 | st0
+    let eb = bb + k
+    let ee = eb + 1078
+    res = tr::fpack(sg, rr, ee)
+  }
+  return res
+}
+
+# the general case of fma: a, b, c finite and nonzero, a*b nonzero (see fma)
+fn tr::fmagen(a: i64, b: i64, c: i64) -> i64 {
+  let ma = tr::sig(a)
+  let ea = tr::xe(a)
+  let mb = tr::sig(b)
+  let eb = tr::xe(b)
+  let mc = tr::sig(c)
+  let ec = tr::xe(c)
+  let sa0 = a >> 63
+  let sb0 = b >> 63
+  let sp = sa0 ^ sb0
+  let sc = c >> 63
+  let ph = tr::mulw(ma, mb)
+  let pl = r_g[21]
+  let ep = ea + eb
+  let lp = tr::wbl(ph, pl)
+  let tp = ep + lp - 1
+  let tc = ec + tr::fbitlen(mc)
+  var W = tp
+  let tlt0 = tp < tc
+  if tlt0 {
+    W = tc
+  }
+  let B = W - 126
+  let sP = ep - B
+  let sC = ec - B
+  # place the product (ph, pl) at weight 2^ep: right shift with sticky when ep < B, else left shift
+  var xh = 0
+  var xl = 0
+  var stp = 0
+  if sP < 0 {
+    xh = tr::wshr(ph, pl, 0 - sP)
+    xl = r_g[21]
+    stp = r_g[22]
+  }
+  if !(sP < 0) {
+    xh = tr::wshl(ph, pl, sP)
+    xl = r_g[21]
+    stp = 0
+  }
+  # place the addend mc at weight 2^ec the same way (its hi limb is 0)
+  var ch = 0
+  var cl = 0
+  var stc = 0
+  if sC < 0 {
+    ch = tr::wshr(0, mc, 0 - sC)
+    cl = r_g[21]
+    stc = r_g[22]
+  }
+  if !(sC < 0) {
+    ch = tr::wshl(0, mc, sC)
+    cl = r_g[21]
+    stc = 0
+  }
+  # X is the term with the top bit at W (the product unless the addend is strictly higher)
+  var Xh = xh
+  var Xl = xl
+  var sX = sp
+  var Yh = ch
+  var Yl = cl
+  var sY = sc
+  var stY = stc
+  if tlt0 {
+    Xh = ch
+    Xl = cl
+    sX = sc
+    Yh = xh
+    Yl = xl
+    sY = sp
+    stY = stp
+  }
+  var sr = sX
+  var Dh = 0
+  var Dl = 0
+  if sX == sY {
+    Dh = tr::wadd(Xh, Xl, Yh, Yl)
+    Dl = r_g[21]
+    if stY == 1 {
+      Dl = Dl | 1
+    }
+  }
+  if sX != sY {
+    let ylt = tr::wlt(Xh, Xl, Yh, Yl)
+    if ylt == 1 {
+      Dh = tr::wsub(Yh, Yl, Xh, Xl)
+      Dl = r_g[21]
+      sr = sY
+    }
+    if ylt != 1 {
+      let sty2 = stY == 1
+      if !sty2 {
+        Dh = tr::wsub(Xh, Xl, Yh, Yl)
+        Dl = r_g[21]
+      }
+      if sty2 {
+        let y1h = tr::wadd(Yh, Yl, 0, 1)
+        let y1l = r_g[21]
+        Dh = tr::wsub(Xh, Xl, y1h, y1l)
+        Dl = r_g[21] | 1
+      }
+    }
+  }
+  return tr::fnorm(sr, Dh, Dl, B)
+}
+
+# fma(a, b, c): a * b + c with one rounding (IEEE 754 fusedMultiplyAdd, round to nearest even)
+fn tr::fma(a: i64, b: i64, c: i64) -> i64 {
+  let am = a & F64_ABS
+  let bm = b & F64_ABS
+  let cm = c & F64_ABS
+  let sp = (a >> 63) ^ (b >> 63)
+  let sc = c >> 63
+  let spb = sp << 63
+  var res = 0
+  var done = 0
+  if (F64_POS_INF < am) && (done == 0) {
+    res = a | F64_QUIET
+    done = 1
+  }
+  if (F64_POS_INF < bm) && (done == 0) {
+    res = b | F64_QUIET
+    done = 1
+  }
+  if (F64_POS_INF < cm) && (done == 0) {
+    res = c | F64_QUIET
+    done = 1
+  }
+  let ainf = am == F64_POS_INF
+  let binf = bm == F64_POS_INF
+  let cinf = cm == F64_POS_INF
+  let azero = am == 0
+  let bzero = bm == 0
+  let czero = cm == 0
+  let pinf = ainf || binf
+  let pz = azero || bzero
+  # an infinite product: inf * 0 is invalid; otherwise +-inf, invalid when the addend is an infinity of the other sign
+  let kp = pinf && (done == 0)
+  if kp && pz {
+    res = F64_DEFAULT_NAN
+    done = 1
+  }
+  let kpi = pinf && (done == 0)
+  let cbadn = !(sc == sp)
+  if cinf && cbadn && kpi {
+    res = F64_DEFAULT_NAN
+    done = 1
+  }
+  if pinf && (done == 0) {
+    res = F64_POS_INF | spb
+    done = 1
+  }
+  # an infinite addend with a finite product
+  if cinf && (done == 0) {
+    res = c
+    done = 1
+  }
+  # a zero product (a or b zero, the other finite): the sum is the addend, or a signed zero
+  let kz = pz && (done == 0)
+  if kz && czero {
+    if sp == sc {
+      res = spb
+    }
+    done = 1
+  }
+  if pz && (done == 0) {
+    res = c
+    done = 1
+  }
+  # a zero addend with a nonzero finite product: the correctly rounded product
+  if czero && (done == 0) {
+    res = tr::fmul(a, b)
+    done = 1
+  }
+  if done == 0 {
+    res = tr::fmagen(a, b, c)
+    done = 1
+  }
+  return res
+}
+
+# fln(x): natural logarithm (ln 0 = -inf, ln of a negative number is the default NaN, ln +inf = +inf).
+# x = 2^k * u with u in [sqrt(1/2), sqrt(2)); ln u = 2 atanh(s), s = (u-1)/(u+1), with the series
+# sum s^(2n)/(2n+1), n = 0..10 (|s| <= 0.172, the truncation is below 2^-55 relative).
+fn tr::fln(a: i64) -> i64 {
+  var res = 0
+  var done = 0
+  let ax = a & F64_ABS
+  if F64_POS_INF < ax {
+    res = a | F64_QUIET
+    done = 1
+  }
+  if (ax == 0) && (done == 0) {
+    res = F64_NEG_INF
+    done = 1
+  }
+  if ((a >> 63) == 1) && (done == 0) {
+    res = F64_DEFAULT_NAN
+    done = 1
+  }
+  if (ax == F64_POS_INF) && (done == 0) {
+    res = F64_POS_INF
+    done = 1
+  }
+  if done == 0 {
+    let m = tr::sig(a)
+    let e2 = tr::xe(a)
+    let p = tr::fbitlen(m)
+    let sh = 52 - p
+    let m2 = m << sh
+    var k = e2 - sh + 52
+    let fr2 = m2 & 4503599627370495
+    var u = fr2 | F64_ONE
+    if F64_SQRT2 < u {
+      u = u - 4503599627370496
+      k = k + 1
+    }
+    let f = tr::fadd(u, F64_NEG_ONE)
+    let d = tr::fadd(F64_TWO, f)
+    let s = tr::fdiv(f, d)
+    let s2 = tr::fmul(s, s)
+    var P = 4587023449039406616
+    let nt0 = tr::fmul(s2, P)
+    P = tr::fadd(4587745830934523688, nt0)
+    let nt1 = tr::fmul(s2, P)
+    P = tr::fadd(4588638185040256542, nt1)
+    let nt2 = tr::fmul(s2, P)
+    P = tr::fadd(4589468260265693457, nt2)
+    let nt3 = tr::fmul(s2, P)
+    P = tr::fadd(4590207312512236308, nt3)
+    let nt4 = tr::fmul(s2, P)
+    P = tr::fadd(4591215111030249286, nt4)
+    let nt5 = tr::fmul(s2, P)
+    P = tr::fadd(4592670820000712476, nt5)
+    let nt6 = tr::fmul(s2, P)
+    P = tr::fadd(4594314991293244562, nt6)
+    let nt7 = tr::fmul(s2, P)
+    P = tr::fadd(4596373779694328218, nt7)
+    let nt8 = tr::fmul(s2, P)
+    P = tr::fadd(4599676419421066581, nt8)
+    let nt9 = tr::fmul(s2, P)
+    P = tr::fadd(4607182418800017408, nt9)
+    let kf = tr::fcast(k)
+    let nt10 = tr::fmul(F64_TWO, s)
+    let lnu = tr::fmul(nt10, P)
+    let klog = tr::fmul(kf, F64_LN2)
+    res = tr::fadd(klog, lnu)
+  }
+  return res
+}
+
+# fexp(x): exponential. exp(+inf) = +inf, exp(-inf) = +0, exp(x) = +inf above 710 and +0 below -746.
+# k = floor(x / ln 2 + 1/2), r = x - k ln 2 (two-part ln 2), |r| <= 0.35: exp r by its Taylor series
+# (n = 0..13), then the exact power of two through tr::fpack (one rounding, subnormals included).
+fn tr::fexp(x: i64) -> i64 {
+  var res = 0
+  var done = 0
+  let ax = x & F64_ABS
+  if F64_POS_INF < ax {
+    res = x | F64_QUIET
+    done = 1
+  }
+  if (ax == F64_POS_INF) && (done == 0) {
+    if (x >> 63) == 0 {
+      res = F64_POS_INF
+    }
+    done = 1
+  }
+  if (tr::fcmp(x, F64_710, 0) == 1) && (done == 0) {
+    res = F64_POS_INF
+    done = 1
+  }
+  if (tr::fcmp(x, F64_NEG746, 1) == 1) && (done == 0) {
+    res = 0
+    done = 1
+  }
+  if done == 0 {
+    let t0 = tr::fmul(x, F64_LOG2E)
+    let t1 = tr::fadd(t0, F64_HALF)
+    let kf = tr::fround(t1, 0)
+    let k = tr::f2i(kf)
+    let kh = tr::fmul(kf, F64_LN2_HI)
+    let hi = tr::fsub(x, kh)
+    let kl = tr::fmul(kf, F64_LN2_LO)
+    let r = tr::fsub(hi, kl)
+    var P = 4460272573143870729
+    let nt11 = tr::fmul(P, r)
+    P = tr::fadd(4477122120089393304, nt11)
+    let nt12 = tr::fmul(P, r)
+    P = tr::fadd(4493156764026750180, nt12)
+    let nt13 = tr::fmul(P, r)
+    P = tr::fadd(4508805057796939612, nt13)
+    let nt14 = tr::fmul(P, r)
+    P = tr::fadd(4523617214285662004, nt14)
+    let nt15 = tr::fmul(P, r)
+    P = tr::fadd(4537941361671905306, nt15)
+    let nt16 = tr::fmul(P, r)
+    P = tr::fadd(4551452160554016794, nt16)
+    let nt17 = tr::fmul(P, r)
+    P = tr::fadd(4564047942368979991, nt17)
+    let nt18 = tr::fmul(P, r)
+    P = tr::fadd(4575957461383581969, nt18)
+    let nt19 = tr::fmul(P, r)
+    P = tr::fadd(4586165620538955093, nt19)
+    let nt20 = tr::fmul(P, r)
+    P = tr::fadd(4595172819793696085, nt20)
+    let nt21 = tr::fmul(P, r)
+    P = tr::fadd(4602678819172646912, nt21)
+    let nt22 = tr::fmul(P, r)
+    P = tr::fadd(4607182418800017408, nt22)
+    let nt23 = tr::fmul(P, r)
+    P = tr::fadd(4607182418800017408, nt23)
+    let ym = tr::sig(P)
+    let ey = tr::xe(P)
+    let ee = ey + k + 1078
+    res = tr::fpack(0, ym, ee)
+  }
+  return res
+}
+
+# ---------------------------------------------------------------- output and messages (region 4)
+
+# msg(off, len, fd): the data-seg bytes [off, off+len) written to file descriptor fd
+fn t2::msg(off: i64, len: i64, fd: i64) -> i64 {
+  var j = 0
+  loop {
+    break if j == len
+    r_out[j] = d0[off + j]
+    j = j + 1
+  }
+  return sys_write(fd, r_out, 0, len)
+}
+
+# hexw(v, nd, fd): the low nd hex digits of v (most significant first) written to fd
+fn t2::hexw(v: i64, nd: i64, fd: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < nd)
+    let t = nd - 1
+    let t2v = t - k
+    let sh4 = t2v << 2
+    let nb = v >> sh4
+    let nib = nb & 15
+    r_out[k] = d0[K_HEX.off + nib]
+    k = k + 1
+  }
+  return sys_write(fd, r_out, 0, nd)
+}
+
+# nl(fd): a newline on fd
+fn t2::nl(fd: i64) -> i64 {
+  return t2::msg("K_NL.off", "K_NL.len", fd)
+}
+
+# unsup(op, idx): records the unsupported node (globals 18, 19). Nothing is printed: the planner may
+# fail on a node that the Tier 1 route (t2::whole) then runs. t2::unsup_print prints the record.
+fn t2::unsup(op: i64, idx: i64) -> i64 {
+  r_g[18] = op
+  r_g[19] = idx
+  return 0
+}
+
+# unsup_print: `ERR unsupported opcode <op> at node <idx>` on stderr (hex) for the recorded node, exit
+# code 2 by the caller
+fn t2::unsup_print() -> i64 {
+  let uop = r_g[18]
+  let uidx = r_g[19]
+  let a = t2::msg("K_ERR_OP.off", "K_ERR_OP.len", 2)
+  let b = t2::hexw(uop, 2, 2)
+  let c = t2::msg("K_AT.off", "K_AT.len", 2)
+  let d = t2::hexw(uidx, 8, 2)
+  let e = t2::nl(2)
+  return e
+}
+
+# ---------------------------------------------------------------- columnar executor (stages 2 to 4)
+
+# node table (region 6, 8 i64 per node): field 0 opcode, 1 in_a, 2 in_b, 3 live, 4 phase flags,
+# 5 base element offset of an ArenaInput, 6 all-false flag of the current tile (masks), 7 ConstF64 bits
+fn t2::nt(i: i64, f: i64) -> i64 {
+  return r_nodes[(i << 3) + f]
+}
+
+fn t2::nset(i: i64, f: i64, v: i64) -> i64 {
+  r_nodes[(i << 3) + f] = v
+  return 0
+}
+
+# globals (region 9): 0 nodes, 1 domain length, 2 arena count, 3 output node, 4 prune flag,
+# 5 tiles per arena, 6 byte offset of the node table in the image, 7 reduction count, 8 length set,
+# 9 lanes of the current evaluation (the tile length, or 1 for the post-reduce scalars), 10 the
+# whole-column lane shape (see the header)
+fn t2::gget(k: i64) -> i64 {
+  return r_g[k]
+}
+
+fn t2::gset(k: i64, v: i64) -> i64 {
+  r_g[k] = v
+  return 0
+}
+
+# isbin(op): 1 for the binary opcodes 16..25 (Add .. CmpEq), 37 and 38 (MaskAnd, MaskOr)
+fn t2::isbin(op: i64) -> i64 {
+  let x = (15 < op) && (op < 26)
+  let y = (op == 37) || (op == 38)
+  return i64(x || y)
+}
+
+# iscmp(op): 1 for CmpGt, CmpLt, CmpEq
+fn t2::iscmp(op: i64) -> i64 {
+  return i64((op == OP_CMPGT) || (op == OP_CMPLT) || (op == OP_CMPEQ))
+}
+
+# isvarith(op): 1 for Add, Sub, Mul, Div, Min, Max
+fn t2::isvarith(op: i64) -> i64 {
+  let x = (15 < op) && (op < 20)
+  let y = (op == OP_MIN) || (op == OP_MAX)
+  return i64(x || y)
+}
+
+# isun(op): 1 for the elementwise unary math opcodes Abs, Sqrt, Floor, Ceil, Ln, Exp
+fn t2::isun(op: i64) -> i64 {
+  let u = (op == OP_ABS) || (op == OP_FLOOR) || (op == OP_CEIL) || (op == OP_SQRT) || (op == OP_LN) || (op == OP_EXP)
+  return i64(u)
+}
+
+# isred(op): 1 for the reductions ReduceSum, ReduceMax, ReduceMin
+fn t2::isred(op: i64) -> i64 {
+  return i64((op == OP_REDUCESUM) || (op == OP_REDUCEMAX) || (op == OP_REDUCEMIN))
+}
+
+# ismask(op): 1 for the opcodes whose result is a mask (compares, MaskAnd, MaskOr)
+fn t2::ismask(op: i64) -> i64 {
+  let cm = t2::iscmp(op) == 1
+  let b = (op == OP_MASKAND) || (op == OP_MASKOR)
+  return i64(cm || b)
+}
+
+# isnan(x): 1 if the f64 bits x are a NaN (x is not equal to itself)
+fn t2::isnan(x: i64) -> i64 {
+  let c = tr::fcmp(x, x, 2)
+  return i64(c == 0)
+}
+
+# phase(idx): the phase flags of a live node from its opcode and its operands' phases (operands have
+# lower indices, so their phases are set). Returns 0 for an unsupported node or a type error.
+fn t2::phase(i: i64) -> i64 {
+  var ph = 0
+  let op = t2::nt(i, 0)
+  if op == OP_ARENAINPUT {
+    ph = 2
+  }
+  if op == OP_CONSTF64 {
+    ph = 1
+  }
+  let isv = t2::isvarith(op)
+  let isc = t2::iscmp(op)
+  let vc0 = isv + isc
+  if vc0 == 1 {
+    let pa1 = t2::nt(i, 1)
+    let pb1 = t2::nt(i, 2)
+    let ppa = t2::nt(pa1, 4)
+    let ppb = t2::nt(pb1, 4)
+    let poa = t2::nt(pa1, 0)
+    let pob = t2::nt(pb1, 0)
+    let pma = t2::ismask(poa)
+    let pmb = t2::ismask(pob)
+    let psm = pma + pmb
+    let pnm = psm == 0
+    let pca = ppa == 2
+    let pcb = ppb == 2
+    let phc = pca || pcb
+    let pok1 = ppa < 4
+    let pok2 = ppb < 4
+    let pcc = phc && pok1 && pok2 && pnm
+    if pcc {
+      ph = 2
+    }
+    let pnhc = !phc
+    let pcp0 = pnhc && pnm
+    let pvo = isv == 1
+    if pcp0 && pvo {
+      ph = 8
+    }
+  }
+  let isu = t2::isun(op)
+  if isu == 1 {
+    let ua1 = t2::nt(i, 1)
+    let upa = t2::nt(ua1, 4)
+    let uoa = t2::nt(ua1, 0)
+    let uma = t2::ismask(uoa)
+    let unm = uma == 0
+    let ucol = upa == 2
+    if ucol && unm {
+      ph = 2
+    }
+    let uz = upa == 0
+    let unz = !uz
+    let ucc = !ucol
+    let uow = unz && ucc
+    if uow && unm {
+      ph = 8
+    }
+  }
+  if op == OP_ARENASLICE {
+    let xa1 = t2::nt(i, 1)
+    let xpa = t2::nt(xa1, 4)
+    let xoa = t2::nt(xa1, 0)
+    let xmk = t2::ismask(xoa)
+    let xmn = xmk == 0
+    let xcol = xpa == 2
+    let xok = xcol && xmn
+    let xpp = t2::nt(i, 5)
+    let xpos = 0 < xpp
+    if xok && xpos {
+      ph = 2
+    }
+  }
+  if op == OP_ASSERTCONTRACT {
+    let aca1 = t2::nt(i, 1)
+    let acpa = t2::nt(aca1, 4)
+    let acoa = t2::nt(aca1, 0)
+    let acm = t2::ismask(acoa)
+    let acnm = acm == 0
+    let acz = acpa == 0
+    let acnz = !acz
+    let accol = acpa == 2
+    let acncol = !accol
+    let acok0 = acnz && acncol
+    if acok0 && acnm {
+      ph = 8
+    }
+  }
+  if op == OP_ARENAMUTATE {
+    let mb1 = t2::nt(i, 2)
+    let mpb = t2::nt(mb1, 4)
+    let mbo = t2::nt(mb1, 0)
+    let mbm = t2::ismask(mbo)
+    let mbnm = mbm == 0
+    let mbcol = mpb == 2
+    if mbcol && mbnm {
+      ph = 2
+    }
+  }
+  if (op == OP_MASKAND) || (op == OP_MASKOR) {
+    let qa1 = t2::nt(i, 1)
+    let qb1 = t2::nt(i, 2)
+    let qoa = t2::nt(qa1, 0)
+    let qob = t2::nt(qb1, 0)
+    let qma = t2::ismask(qoa)
+    let qmb = t2::ismask(qob)
+    if (qma == 1) && (qmb == 1) {
+      ph = 2
+    }
+  }
+  if op == OP_SELECTZERO {
+    let ra1 = t2::nt(i, 1)
+    let rb1 = t2::nt(i, 2)
+    let roa = t2::nt(ra1, 0)
+    let rob = t2::nt(rb1, 0)
+    let rma = t2::ismask(roa)
+    let rmb = t2::ismask(rob)
+    let rpb = t2::nt(rb1, 4)
+    let rmA = rma == 1
+    let rnB = rmb == 0
+    let rokb = rpb < 4
+    if rmA && rnB && rokb {
+      ph = 2
+    }
+  }
+  if op == OP_FMA {
+    let fa1 = t2::nt(i, 1)
+    let fb1 = t2::nt(i, 2)
+    let fc1 = t2::nt(i, 5)
+    let fpa = t2::nt(fa1, 4)
+    let fpb = t2::nt(fb1, 4)
+    let fpc = t2::nt(fc1, 4)
+    let foa = t2::nt(fa1, 0)
+    let fob = t2::nt(fb1, 0)
+    let foc = t2::nt(fc1, 0)
+    let fmm1 = t2::ismask(foa)
+    let fmm2 = t2::ismask(fob)
+    let fmm3 = t2::ismask(foc)
+    let fms = fmm1 + fmm2 + fmm3
+    let fnm = fms == 0
+    let fca = fpa == 2
+    let fcb = fpb == 2
+    let fcc = fpc == 2
+    let fany = fca || fcb || fcc
+    let fkall = (fpa < 4) && (fpb < 4) && (fpc < 4)
+    if fany && fkall && fnm {
+      ph = 2
+    }
+    let fnoany = !fany
+    if fnoany && fnm {
+      ph = 8
+    }
+  }
+  if t2::isred(op) == 1 {
+    let sa1 = t2::nt(i, 1)
+    let spa = t2::nt(sa1, 4)
+    let soa = t2::nt(sa1, 0)
+    let sma = t2::ismask(soa)
+    let scol = spa == 2
+    let snm = sma == 0
+    if scol && snm {
+      ph = 4
+    }
+  }
+  return ph
+}
+
+# fastok(r): 1 if the reduction r (its input is SelectZero(CmpGt(column, constant), v) with v one of
+# column, column*column, column*c, c*column, column/c, column+c) has the whole-column lane shape
+fn t2::fastok(r: i64) -> i64 {
+  var ok = 0
+  let fs = t2::nt(r, 1)
+  let fsop = t2::nt(fs, 0)
+  if fsop == OP_SELECTZERO {
+    let fm = t2::nt(fs, 1)
+    let fv = t2::nt(fs, 2)
+    let fmop = t2::nt(fm, 0)
+    if fmop == OP_CMPGT {
+      let fcol = t2::nt(fm, 1)
+      let fthr = t2::nt(fm, 2)
+      let fcop = t2::nt(fcol, 0)
+      let ftop = t2::nt(fthr, 0)
+      if (fcop == OP_ARENAINPUT) && (ftop == OP_CONSTF64) {
+        let fvop = t2::nt(fv, 0)
+        if fv == fcol {
+          ok = 1
+        }
+        if fvop == OP_MUL {
+          let fva = t2::nt(fv, 1)
+          let fvb = t2::nt(fv, 2)
+          let fvaC = fva == fcol
+          let fvbC = fvb == fcol
+          if fvaC && fvbC {
+            ok = 1
+          }
+          let fvbop = t2::nt(fvb, 0)
+          let fvaop = t2::nt(fva, 0)
+          let fbk = fvbop == OP_CONSTF64
+          let fak = fvaop == OP_CONSTF64
+          if fvaC && fbk {
+            ok = 1
+          }
+          if fvbC && fak {
+            ok = 1
+          }
+        }
+        let fvda = (fvop == OP_DIV) || (fvop == OP_ADD)
+        if fvda {
+          let fva2 = t2::nt(fv, 1)
+          let fvb2 = t2::nt(fv, 2)
+          let fvaC2 = fva2 == fcol
+          let fvb2op = t2::nt(fvb2, 0)
+          let fbk2 = fvb2op == OP_CONSTF64
+          if fvaC2 && fbk2 {
+            ok = 1
+          }
+        }
+      }
+    }
+  }
+  return ok
+}
+
+# plan: liveness, phases, checks, the prune flag. Returns 0, 1 (invalid image) or 2 (unsupported;
+# the message is written here). Needs the node table decoded from the image.
+fn t2::plan() -> i64 {
+  var st = 0
+  var pz = 1
+  var nred = 0
+  var npost = 0
+  var fast = 0
+  var fr = 0
+  let out = t2::gget(3)
+  t2::nset(out, 3, 1)
+  var i = out
+  loop {
+    break if i < 0
+    let lv = t2::nt(i, 3)
+    if lv == 1 {
+      let lop = t2::nt(i, 0)
+      let la = t2::nt(i, 1)
+      let lb = t2::nt(i, 2)
+      if t2::isbin(lop) == 1 {
+        let lboth = (la < i) && (lb < i)
+        if !lboth {
+          st = 1
+        }
+        if lboth {
+          t2::nset(la, 3, 1)
+          t2::nset(lb, 3, 1)
+        }
+      }
+      if t2::isred(lop) == 1 {
+        let lkr = la < i
+        if !lkr {
+          st = 1
+        }
+        if lkr {
+          t2::nset(la, 3, 1)
+        }
+      }
+      if t2::isun(lop) == 1 {
+        let lkua = la < i
+        if !lkua {
+          st = 1
+        }
+        if lkua {
+          t2::nset(la, 3, 1)
+        }
+      }
+      if lop == OP_ARENASLICE {
+        let lkas = la < i
+        if !lkas {
+          st = 1
+        }
+        if lkas {
+          t2::nset(la, 3, 1)
+        }
+      }
+      if lop == OP_ASSERTCONTRACT {
+        let lkac = la < i
+        if !lkac {
+          st = 1
+        }
+        if lkac {
+          t2::nset(la, 3, 1)
+        }
+      }
+      if lop == OP_FMA {
+        let lcb = t2::nt(i, 2)
+        let lcc = t2::nt(i, 5)
+        let lkf = (la < i) && (lcb < i) && (lcc < i)
+        if !lkf {
+          st = 1
+        }
+        if lkf {
+          t2::nset(la, 3, 1)
+          t2::nset(lcb, 3, 1)
+          t2::nset(lcc, 3, 1)
+        }
+      }
+      if lop == OP_ARENAMUTATE {
+        let lkmb = lb < i
+        if !lkmb {
+          st = 1
+        }
+        if lkmb {
+          t2::nset(lb, 3, 1)
+        }
+      }
+    }
+    i = i - 1
+  }
+  i = 0
+  loop {
+    let pnn = t2::gget(0)
+    break if !((i < pnn) && (st == 0))
+    let plv = t2::nt(i, 3)
+    if plv == 1 {
+      let pph = t2::phase(i)
+      if pph == 0 {
+        let pop0 = t2::nt(i, 0)
+        t2::unsup(pop0, i)
+        st = 2
+      }
+      if pph != 0 {
+        t2::nset(i, 4, pph)
+        let pop1 = t2::nt(i, 0)
+        if pop1 == OP_ARENAINPUT {
+          let paid = t2::nt(i, 1)
+          let pa4 = paid << 2
+          let pa4c = pa4 + 1
+          let pcnt = r_arenas[pa4c]
+          let plsb = t2::gget(8) == 1
+          let plen = t2::gget(1)
+          let pbad = plsb && (pcnt != plen)
+          if pbad {
+            t2::unsup(pop1, i)
+            st = 2
+          }
+          if !plsb {
+            t2::gset(1, pcnt)
+            t2::gset(8, 1)
+          }
+        }
+        if pop1 == OP_ARENASLICE {
+          let aspi = t2::nt(i, 5)
+          let aspi1 = aspi - 1
+          let asp16 = aspi1 << 4
+          let aspb = t2::gget(15)
+          let asrec = aspb + asp16
+          let aslo = t2::in32(asrec + 4)
+          let ashi = t2::in32(asrec + 8)
+          let asset = t2::gget(14) == 1
+          let aseq = (t2::gget(12) == aslo) && (t2::gget(13) == ashi)
+          let asbad = asset && !aseq
+          if asbad {
+            t2::unsup(pop1, i)
+            st = 2
+          }
+          if !asset {
+            t2::gset(12, aslo)
+            t2::gset(13, ashi)
+            t2::gset(14, 1)
+          }
+        }
+        let pis8n = (pph == 8) && !(pop1 == OP_ASSERTCONTRACT)
+        if pis8n {
+          npost = npost + 1
+        }
+        if pph == 4 {
+          nred = nred + 1
+          let psa = t2::nt(i, 1)
+          let psop = t2::nt(psa, 0)
+          if psop != OP_SELECTZERO {
+            pz = 0
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  if st == 0 {
+    let oph = t2::nt(out, 4)
+    let ookm = (oph == 4) || (oph == 8)
+    if !ookm {
+      let oop = t2::nt(out, 0)
+      t2::unsup(oop, out)
+      st = 2
+    }
+    if nred == 0 {
+      let oop2 = t2::nt(out, 0)
+      t2::unsup(oop2, out)
+      st = 2
+    }
+  }
+  let fcond = (npost == 0) && (nred == 1) && (st == 0)
+  if fcond {
+    i = 0
+    loop {
+      break if !(i < t2::gget(0))
+      let fph = t2::nt(i, 4)
+      if fph == 4 {
+        fr = i
+      }
+      i = i + 1
+    }
+    let fok = t2::fastok(fr)
+    let frop = t2::nt(fr, 0)
+    if (frop == OP_REDUCESUM) && (fok == 1) {
+      fast = 1
+    }
+  }
+  # the domain: the window of the ArenaSlice nodes (global 12 start, 13 end, 14 set), else the whole
+  # arena; the zone skip is off on a window (its tiles are not aligned to the window)
+  let pfl = t2::gget(14)
+  if pfl == 0 {
+    t2::gset(12, 0)
+    t2::gset(13, t2::gget(1))
+  }
+  if pfl == 1 {
+    pz = 0
+  }
+  t2::gset(7, nred)
+  t2::gset(4, pz)
+  t2::gset(10, fast)
+  return st
+}
+
+# bnd(p, ti, which): the zone bound (0 min, 1 max) of operand p on tile ti; a ConstF64 gives its value
+fn t2::bnd(p: i64, ti: i64, which: i64) -> i64 {
+  var v = 0
+  let bop = t2::nt(p, 0)
+  if bop == OP_ARENAINPUT {
+    let baid = t2::nt(p, 1)
+    let ba4 = baid << 2
+    let ba4z = ba4 + 2
+    let bzb = r_arenas[ba4z]
+    let bzi = bzb + ti
+    let bz2 = bzi << 1
+    let bzw = bz2 + which
+    v = r_zmaps[bzw]
+  }
+  if bop == OP_CONSTF64 {
+    v = t2::nt(p, 7)
+  }
+  return v
+}
+
+# pgt(lmax, rmin): 1 if `l > r` is false for every l in [lmin, lmax] and r in [rmin, rmax] (CmpGt:
+# lmax <= rmin); NaN compares false, so a NaN bound proves it too
+fn t2::pgt(a: i64, b: i64) -> i64 {
+  return i64(tr::fcmp(a, b, 0) == 0)
+}
+
+# plt(lmin, rmax): 1 if `l < r` is false for every pair (CmpLt: lmin >= rmax)
+fn t2::plt(a: i64, b: i64) -> i64 {
+  return i64(tr::fcmp(a, b, 1) == 0)
+}
+
+# peq(lmin, lmax, rmin, rmax): 1 if `l == r` is false for every pair (CmpEq: lmax < rmin or
+# lmin > rmax), and also when a bound is NaN
+fn t2::peq(lmin: i64, lmax: i64, rmin: i64, rmax: i64) -> i64 {
+  let e1 = tr::fcmp(lmax, rmin, 1) == 1
+  let e2 = tr::fcmp(lmin, rmax, 0) == 1
+  let n1 = t2::isnan(lmin) == 1
+  let n2 = t2::isnan(lmax) == 1
+  let n3 = t2::isnan(rmin) == 1
+  let n4 = t2::isnan(rmax) == 1
+  return i64(e1 || e2 || n1 || n2 || n3 || n4)
+}
+
+# skiptile(ti): 1 if every reduction's guard mask is provably all-false on tile ti. Computes the
+# all-false flag (node field 6) of every column mask in node order, then checks the guards.
+fn t2::skiptile(ti: i64) -> i64 {
+  var i = 0
+  loop {
+    let snn = t2::gget(0)
+    break if !(i < snn)
+    let sph = t2::nt(i, 4)
+    if sph == 2 {
+      let sop = t2::nt(i, 0)
+      if t2::iscmp(sop) == 1 {
+        let sca = t2::nt(i, 1)
+        let scb = t2::nt(i, 2)
+        let scoa = t2::nt(sca, 0)
+        let scob = t2::nt(scb, 0)
+        let scta = (scoa == OP_ARENAINPUT) || (scoa == OP_CONSTF64)
+        let sctb = (scob == OP_ARENAINPUT) || (scob == OP_CONSTF64)
+        let scbo = scta && sctb
+        let sl = t2::bnd(sca, ti, 0)
+        let sh = t2::bnd(sca, ti, 1)
+        let sl2 = t2::bnd(scb, ti, 0)
+        let sh2 = t2::bnd(scb, ti, 1)
+        let spg = t2::pgt(sh, sl2)
+        let spl = t2::plt(sl, sh2)
+        let spe = t2::peq(sl, sh, sl2, sh2)
+        var spr = 0
+        if sop == OP_CMPGT {
+          spr = spg
+        }
+        if sop == OP_CMPLT {
+          spr = spl
+        }
+        if sop == OP_CMPEQ {
+          spr = spe
+        }
+        let sprm = spr == 1
+        let saf = i64(scbo && sprm)
+        t2::nset(i, 6, saf)
+      }
+      if sop == OP_MASKAND {
+        let maa = t2::nt(i, 1)
+        let mab = t2::nt(i, 2)
+        let maf1 = t2::nt(maa, 6)
+        let maf2 = t2::nt(mab, 6)
+        t2::nset(i, 6, maf1 | maf2)
+      }
+      if sop == OP_MASKOR {
+        let moa = t2::nt(i, 1)
+        let mob = t2::nt(i, 2)
+        let mof1 = t2::nt(moa, 6)
+        let mof2 = t2::nt(mob, 6)
+        t2::nset(i, 6, mof1 & mof2)
+      }
+    }
+    i = i + 1
+  }
+  var all = 1
+  i = 0
+  loop {
+    let rnn = t2::gget(0)
+    break if !(i < rnn)
+    let rph = t2::nt(i, 4)
+    if rph == 4 {
+      let rs = t2::nt(i, 1)
+      let rm = t2::nt(rs, 1)
+      let raf = t2::nt(rm, 6)
+      if raf != 1 {
+        all = 0
+      }
+    }
+    i = i + 1
+  }
+  return all
+}
+
+# zb(start, tl, zi): zone bounds (min, max over the non-NaN values) of the tl elements from element
+# start, stored at zone index zi (region 8, two entries per index)
+fn t2::zb(start: i64, tl: i64, zi: i64) -> i64 {
+  var mn = 9218868437227405312
+  var mx = -4503599627370496
+  var k = 0
+  loop {
+    break if !(k < tl)
+    let ze = start + k
+    let zby = ze << 3
+    let zx = t2::dat64(zby)
+    let znum = tr::fcmp(zx, zx, 2) == 1
+    if znum {
+      if tr::fcmp(zx, mn, 1) == 1 {
+        mn = zx
+      }
+      if tr::fcmp(zx, mx, 0) == 1 {
+        mx = zx
+      }
+    }
+    k = k + 1
+  }
+  let zi2 = zi << 1
+  r_zmaps[zi2] = mn
+  r_zmaps[zi2 + 1] = mx
+  return 0
+}
+
+# zbuild: sizes the zone maps and fills them for every column arena (arena table entry 4j+2 is the
+# first zone index of arena j)
+fn t2::zbuild() -> i64 {
+  let L = t2::gget(1)
+  let T = (L + 1023) >> 10
+  t2::gset(5, T)
+  var zb = 0
+  var j = 0
+  loop {
+    break if !(j < t2::gget(2))
+    let zj4 = j << 2
+    r_arenas[zj4 + 2] = zb
+    zb = zb + T
+    j = j + 1
+  }
+  let zsz = zb << 1
+  grow(r_zmaps, zsz)
+  j = 0
+  loop {
+    break if !(j < t2::gget(2))
+    let zk4 = j << 2
+    let cnt = r_arenas[zk4 + 1]
+    if cnt == L {
+      let base = r_arenas[zk4]
+      let zbase = r_arenas[zk4 + 2]
+      var t = 0
+      loop {
+        break if !(t < T)
+        let tt = t << 10
+        let rem = L - tt
+        var tl = rem
+        if 1024 < rem {
+          tl = 1024
+        }
+        let zst = base + tt
+        let zzi = zbase + t
+        t2::zb(zst, tl, zzi)
+        t = t + 1
+      }
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# ldcol(idx, base, t0, tl): the tile of a column arena (base element offset base + t0) into the tile
+# registers of node idx
+fn t2::ldcol(idx: i64, base: i64, t0: i64, tl: i64) -> i64 {
+  var j = 0
+  loop {
+    break if !(j < tl)
+    let le = base + t0 + j
+    let lby = le << 3
+    let lx = t2::dat64(lby)
+    let sh0 = t2::gget(16)
+    let lrs = idx << sh0
+    let lad = lrs + j
+    r_tregs[lad] = lx
+    j = j + 1
+  }
+  return 0
+}
+
+# elem(idx, op, a, b): the elementwise node idx for lanes 0..tl, tl = global 9 (operands are tile
+# registers)
+fn t2::elem(idx: i64, op: i64, a: i64, b: i64) -> i64 {
+  let tl = t2::gget(9)
+  var j = 0
+  loop {
+    break if !(j < tl)
+    let sh1 = t2::gget(16)
+    let exa = r_tregs[(a << sh1) + j]
+    let sh2 = t2::gget(16)
+    let exb = r_tregs[(b << sh2) + j]
+    var r = 0
+    if op == OP_ADD {
+      r = tr::fadd(exa, exb)
+    }
+    if op == OP_SUB {
+      r = tr::fsub(exa, exb)
+    }
+    if op == OP_MUL {
+      r = tr::fmul(exa, exb)
+    }
+    if op == OP_DIV {
+      r = tr::fdiv(exa, exb)
+    }
+    if op == OP_CMPGT {
+      r = tr::fcmp(exa, exb, 0)
+    }
+    if op == OP_SELECTZERO {
+      if exa == 1 {
+        r = exb
+      }
+    }
+    if op == OP_MIN {
+      r = tr::fmin(exa, exb)
+    }
+    if op == OP_MAX {
+      r = tr::fmax(exa, exb)
+    }
+    if op == OP_CMPLT {
+      r = tr::fcmp(exa, exb, 1)
+    }
+    if op == OP_CMPEQ {
+      r = tr::fcmp(exa, exb, 2)
+    }
+    if op == OP_MASKAND {
+      r = exa & exb
+    }
+    if op == OP_MASKOR {
+      r = exa | exb
+    }
+    if op == OP_ABS {
+      r = exa & 9223372036854775807
+    }
+    if op == OP_FLOOR {
+      r = tr::fround(exa, 0)
+    }
+    if op == OP_CEIL {
+      r = tr::fround(exa, 1)
+    }
+    if op == OP_SQRT {
+      r = tr::fsqrt(exa)
+    }
+    if op == OP_ARENAMUTATE {
+      r = exb
+    }
+    if op == OP_ASSERTCONTRACT {
+      r = exa
+    }
+    if op == OP_ARENASLICE {
+      r = exa
+    }
+    if op == OP_LN {
+      r = tr::fln(exa)
+    }
+    if op == OP_EXP {
+      r = tr::fexp(exa)
+    }
+    let sh3 = t2::gget(16)
+    r_tregs[(idx << sh3) + j] = r
+    j = j + 1
+  }
+  return 0
+}
+
+# elemf(idx, a, b, c): the Fma node idx on lanes 0..tl, a * b + c with one rounding (operands: tile
+# registers of the node indices a, b, c)
+fn t2::elemf(idx: i64, a: i64, b: i64, c: i64) -> i64 {
+  let tl = t2::gget(9)
+  var j = 0
+  loop {
+    break if !(j < tl)
+    let fsh = t2::gget(16)
+    let fxa = r_tregs[(a << fsh) + j]
+    let fxb = r_tregs[(b << fsh) + j]
+    let fxc = r_tregs[(c << fsh) + j]
+    let fv = tr::fma(fxa, fxb, fxc)
+    r_tregs[(idx << fsh) + j] = fv
+    j = j + 1
+  }
+  return 0
+}
+
+# elemany(idx, op, a, b): the elementwise node idx of any opcode of the tile loop and the post-reduce
+# nodes; an Fma takes its addend c from the node table (field 5, see main)
+fn t2::elemany(idx: i64, op: i64, a: i64, b: i64) -> i64 {
+  if op == OP_FMA {
+    let ec = t2::nt(idx, 5)
+    t2::elemf(idx, a, b, ec)
+  }
+  if op != OP_FMA {
+    t2::elem(idx, op, a, b)
+  }
+  return 0
+}
+
+# lanes_add(src, tl): lane j & 7 of the 8 persistent lanes (region 2) += lane j of the tile register src
+fn t2::lanes_add(src: i64, tl: i64) -> i64 {
+  var j = 0
+  loop {
+    break if !(j < tl)
+    let jl = j & 7
+    let jcur = r_lanes[jl]
+    let sh4 = t2::gget(16)
+    let jsr = src << sh4
+    let jx = r_tregs[jsr + j]
+    r_lanes[jl] = tr::fadd(jcur, jx)
+    j = j + 1
+  }
+  return 0
+}
+
+# lanes_sum(dummy): the 8-lane tree of the lanes of region 2
+fn t2::lanes_sum(d: i64) -> i64 {
+  let l0 = r_lanes[0]
+  let l1 = r_lanes[1]
+  let l2 = r_lanes[2]
+  let l3 = r_lanes[3]
+  let l4 = r_lanes[4]
+  let l5 = r_lanes[5]
+  let l6 = r_lanes[6]
+  let l7 = r_lanes[7]
+  let p01 = tr::fadd(l0, l1)
+  let p23 = tr::fadd(l2, l3)
+  let s03 = tr::fadd(p01, p23)
+  let p45 = tr::fadd(l4, l5)
+  let s05 = tr::fadd(s03, p45)
+  let p67 = tr::fadd(l6, l7)
+  return tr::fadd(s05, p67)
+}
+
+# lanes_addn(src, tl, r) / lanes_sumn(r): `lanes_add` / `lanes_sum` with the 8 lanes in words 1..8
+# of the tile register of the reduction r (unused by a reduction: its value is word 0). For
+# `--tier0`: element i of the whole column goes to lane i mod 8 (tiles are 1024 elements), as in
+# stencil_reduce_sum_f64x8, one set of lanes per ReduceSum.
+fn t2::lanes_addn(src: i64, tl: i64, r: i64) -> i64 {
+  var j = 0
+  let sh = t2::gget(16)
+  let rb = (r << sh) + 1
+  let sb = src << sh
+  loop {
+    break if !(j < tl)
+    let jl = j & 7
+    let la = rb + jl
+    let jcur = r_tregs[la]
+    let jx = r_tregs[sb + j]
+    r_tregs[la] = tr::fadd(jcur, jx)
+    j = j + 1
+  }
+  return 0
+}
+
+fn t2::lanes_sumn(r: i64) -> i64 {
+  let sh = t2::gget(16)
+  let rb0 = r << sh
+  let l0 = r_tregs[rb0 + 1]
+  let l1 = r_tregs[rb0 + 2]
+  let l2 = r_tregs[rb0 + 3]
+  let l3 = r_tregs[rb0 + 4]
+  let l4 = r_tregs[rb0 + 5]
+  let l5 = r_tregs[rb0 + 6]
+  let l6 = r_tregs[rb0 + 7]
+  let l7 = r_tregs[rb0 + 8]
+  let p01 = tr::fadd(l0, l1)
+  let p23 = tr::fadd(l2, l3)
+  let s03 = tr::fadd(p01, p23)
+  let p45 = tr::fadd(l4, l5)
+  let s05 = tr::fadd(s03, p45)
+  let p67 = tr::fadd(l6, l7)
+  return tr::fadd(s05, p67)
+}
+
+# tilesum(src, tl): the Tier 2 sum of lanes 0..tl of the tile register src (8 lanes, see the header)
+fn t2::tilesum(src: i64, tl: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < 8)
+    r_lanes[k] = 0
+    k = k + 1
+  }
+  t2::lanes_add(src, tl)
+  return t2::lanes_sum(0)
+}
+
+# cfills: the tile registers of every constant node hold its value in all lanes
+fn t2::cfills() -> i64 {
+  var i = 1
+  loop {
+    let cnn = t2::gget(0)
+    break if !(i < cnn)
+    let cph = t2::nt(i, 4)
+    if cph == 1 {
+      let cbits = t2::nt(i, 7)
+      let cshv = t2::gget(16)
+      let cwid = 1 << cshv
+      var j = 0
+      loop {
+        break if !(j < cwid)
+        let sh5 = t2::gget(16)
+        let cs = i << sh5
+        r_tregs[cs + j] = cbits
+        j = j + 1
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# redinit(dummy): the start of each ReduceMax accumulator is -inf and of each ReduceMin accumulator
+# is +inf (region 5, lane 0 of the reduction's node); ReduceSum accumulators start at +0.0 (zeroed)
+fn t2::redinit(d: i64) -> i64 {
+  var i = 1
+  loop {
+    let rn = t2::gget(0)
+    break if !(i < rn)
+    let rph = t2::nt(i, 4)
+    if rph == 4 {
+      let rop = t2::nt(i, 0)
+      let sh6 = t2::gget(16)
+      let rad = i << sh6
+      if rop == OP_REDUCEMAX {
+        r_tregs[rad] = F64_NEG_INF
+      }
+      if rop == OP_REDUCEMIN {
+        r_tregs[rad] = F64_POS_INF
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# redfold(node, src, tl, is_max): the accumulator of the reduction node (region 5, lane 0) folded
+# with the tile register src, lanes 0..tl in order: acc = max(acc, x) or min(acc, x) (Rust
+# acc.max(x), acc.min(x)); is_max 1 for ReduceMax, 0 for ReduceMin
+fn t2::redfold(node: i64, src: i64, tl: i64, is_max: i64) -> i64 {
+  let sh7 = t2::gget(16)
+  let fa = node << sh7
+  var acc = r_tregs[fa]
+  var j = 0
+  loop {
+    break if !(j < tl)
+    let sh8 = t2::gget(16)
+    let fsb = src << sh8
+    let fx = r_tregs[fsb + j]
+    if is_max == 1 {
+      acc = tr::fmax(acc, fx)
+    }
+    if is_max == 0 {
+      acc = tr::fmin(acc, fx)
+    }
+    j = j + 1
+  }
+  r_tregs[fa] = acc
+  return 0
+}
+
+# tiles: the tile loop of the column nodes and the reductions (or the skip of a tile)
+fn t2::tiles() -> i64 {
+  t2::redinit(0)
+  var t = t2::gget(12)
+  loop {
+    let tL = t2::gget(13)
+    break if !(t < tL)
+    let trem = tL - t
+    var tl = trem
+    if 1024 < trem {
+      tl = 1024
+    }
+    var sk = 0
+    if t2::gget(4) == 1 {
+      let tti = t >> 10
+      sk = t2::skiptile(tti)
+    }
+    if sk == 1 {
+      var i1 = 0
+      loop {
+        break if !(i1 < t2::gget(0))
+        if t2::nt(i1, 4) == 4 {
+          let sh9 = t2::gget(16)
+          let skad = i1 << sh9
+          let skacc = r_tregs[skad]
+          let skop = t2::nt(i1, 0)
+          let skmx = skop == OP_REDUCEMAX
+          let skmn = skop == OP_REDUCEMIN
+          if !(skmx || skmn) {
+            r_tregs[skad] = tr::fadd(skacc, 0)
+          }
+          if skmx {
+            r_tregs[skad] = tr::fmax(skacc, 0)
+          }
+          if skmn {
+            r_tregs[skad] = tr::fmin(skacc, 0)
+          }
+        }
+        i1 = i1 + 1
+      }
+    }
+    if sk != 1 {
+      t2::gset(9, tl)
+      var i2 = 0
+      var ea = 0
+      loop {
+        break if !(i2 < t2::gget(0))
+        if t2::nt(i2, 4) == 2 {
+          let cvop = t2::nt(i2, 0)
+          if cvop == OP_ARENAINPUT {
+            let cvbase = t2::nt(i2, 5)
+            t2::ldcol(i2, cvbase, t, tl)
+          }
+          if cvop != OP_ARENAINPUT {
+            let cva = t2::nt(i2, 1)
+            let cvb = t2::nt(i2, 2)
+            ea = cva
+            if cvop == OP_ARENAMUTATE {
+              ea = cvb
+            }
+            t2::elemany(i2, cvop, ea, cvb)
+          }
+        }
+        i2 = i2 + 1
+      }
+      var i3 = 0
+      loop {
+        break if !(i3 < t2::gget(0))
+        if t2::nt(i3, 4) == 4 {
+          let rdin = t2::nt(i3, 1)
+          let rdfb = t2::gget(10) == 1
+          let rdop = t2::nt(i3, 0)
+          let rdsm = rdop == OP_REDUCESUM
+          let rdnf = (!rdfb) && rdsm && (t2::gget(17) == 0)
+          let rdmx = rdop == OP_REDUCEMAX
+          let rdmn = rdop == OP_REDUCEMIN
+          let rdt0 = t2::gget(17) == 1
+          let rdfs = rdfb && rdsm && (!rdt0)
+          if rdfs {
+            t2::lanes_add(rdin, tl)
+          }
+          let rdts0 = rdt0 && rdsm
+          if rdts0 {
+            t2::lanes_addn(rdin, tl, i3)
+          }
+          if rdmx {
+            t2::redfold(i3, rdin, tl, 1)
+          }
+          if rdmn {
+            t2::redfold(i3, rdin, tl, 0)
+          }
+          if rdnf {
+            let rdts = t2::tilesum(rdin, tl)
+            let sh10 = t2::gget(16)
+            let rdad = i3 << sh10
+            let rdacc = r_tregs[rdad]
+            r_tregs[rdad] = tr::fadd(rdacc, rdts)
+          }
+        }
+        i3 = i3 + 1
+      }
+    }
+    t = t + 1024
+  }
+  let tzf = t2::gget(17)
+  if tzf == 1 {
+    var i4 = 0
+    loop {
+      break if !(i4 < t2::gget(0))
+      if (t2::nt(i4, 4) == 4) && (t2::nt(i4, 0) == OP_REDUCESUM) {
+        let tzts = t2::lanes_sumn(i4)
+        let sh12 = t2::gget(16)
+        let tzad = i4 << sh12
+        r_tregs[tzad] = tzts
+      }
+      i4 = i4 + 1
+    }
+  }
+  if (t2::gget(10) == 1) && (tzf == 0) {
+    var i5 = 0
+    loop {
+      break if !(i5 < t2::gget(0))
+      if t2::nt(i5, 4) == 4 {
+        let fgts = t2::lanes_sum(0)
+        let sh11 = t2::gget(16)
+        let fgad = i5 << sh11
+        r_tregs[fgad] = fgts
+      }
+      i5 = i5 + 1
+    }
+  }
+  return 0
+}
+
+# posts: the post-reduce scalar nodes, once, on lane 0 (their operands are reductions or constants)
+fn t2::posts() -> i64 {
+  t2::gset(9, 1)
+  var i = 0
+  loop {
+    break if !(i < t2::gget(0))
+    if t2::nt(i, 4) == 8 {
+      let poop = t2::nt(i, 0)
+      let poa = t2::nt(i, 1)
+      let pob = t2::nt(i, 2)
+      t2::elemany(i, poop, poa, pob)
+      if poop == OP_ASSERTCONTRACT {
+        let sh12 = t2::gget(16)
+        let poad = i << sh12
+        let pov = r_tregs[poad]
+        let poe = (pov >> 52) & 2047
+        if poe == 2047 {
+          if t2::gget(11) == 0 {
+            t2::gset(11, i + 1)
+            t2::gset(18, pov)
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- whole-column route (Tier 1)
+#
+# When t2::plan returns 2 (the Rust build_l1_tile_plan returns None: a FilterCompact or Gather is
+# live, or another shape the tile loop does not take), the oracle runs its Tier 1 route
+# (execute_tier1_verified): every live node is evaluated over its whole column, in node order, and a
+# ReduceSum is the 8-lane stencil over the whole column (stencil_reduce_sum_f64x8: lane k & 7, then
+# the tree). t2::whole does the same. The length of a node is in node table field 6: n >= 0 for a
+# column of n elements, -1 for a scalar (reduction results and post-reduce values), -2 for a
+# ConstF64 (a scalar that broadcasts). The register stride is 2^sh with sh >= 10 and 2^sh at least
+# the longest arena, so t2::elemany runs on the whole length (global 9 = lanes). A ReduceSum of a
+# column is t2::tilesum over that length (the zero lanes start at +0.0, so the tree is never -0.0).
+
+# wmerge(la, lb): the length of an elementwise node with operand lengths la and lb (see above). A
+# column with a column of the same length gives that length; a column with a constant gives the
+# column; two scalars or constants give -1. Anything else (columns of different length, a column with
+# a reduction result) gives -3: unsupported.
+fn t2::wmerge(la: i64, lb: i64) -> i64 {
+  var r = -3
+  let mac = -1 < la
+  let mbc = -1 < lb
+  let mak = la == -2
+  let mbk = lb == -2
+  if mac && mbc {
+    if la == lb {
+      r = la
+    }
+  }
+  if mac && mbk {
+    r = la
+  }
+  if mbc && mak {
+    r = lb
+  }
+  let mna = !mac
+  let mnb = !mbc
+  if mna && mnb {
+    let mas = (la == -1) || mak
+    let mbs = (lb == -1) || mbk
+    if mas && mbs {
+      r = -1
+    }
+  }
+  return r
+}
+
+# wmark(idx, i): node idx is used by node i (the liveness of the whole-column route)
+fn t2::wmark(idx: i64, i: i64) -> i64 {
+  if idx < i {
+    t2::nset(idx, 3, 1)
+  }
+  return 0
+}
+
+# wlive: the live flags (node table field 3) of the whole-column route: backward from the output.
+# Operands: ArenaInput and ConstF64 have none; ArenaMutate has its value (in_b) only; an Fma has a, b
+# and c (field 5); the binary, mask, select, FilterCompact and Gather nodes have a and b; the rest
+# (unary, reductions, ArenaSlice, AssertContract) have a.
+fn t2::wlive() -> i64 {
+  let wln = t2::gget(0)
+  var i = 0
+  loop {
+    break if !(i < wln)
+    t2::nset(i, 3, 0)
+    i = i + 1
+  }
+  let wlo = t2::gget(3)
+  t2::nset(wlo, 3, 1)
+  i = wln - 1
+  loop {
+    break if i < 0
+    if t2::nt(i, 3) == 1 {
+      let wlop = t2::nt(i, 0)
+      let wla = t2::nt(i, 1)
+      let wlb = t2::nt(i, 2)
+      let wlnone = (wlop == OP_CONSTF64) || (wlop == OP_ARENAINPUT)
+      let wlismu = wlop == OP_ARENAMUTATE
+      if (!wlnone) && (!wlismu) {
+        t2::wmark(wla, i)
+      }
+      let wlisbin = t2::isbin(wlop) == 1
+      let wlisfc = wlop == OP_FILTERCOMPACT
+      let wlisgt = wlop == OP_GATHER
+      let wlisfm = wlop == OP_FMA
+      if wlismu || wlisbin || wlisfc || wlisgt || wlisfm {
+        t2::wmark(wlb, i)
+      }
+      if wlisfm {
+        let wlc = t2::nt(i, 5)
+        t2::wmark(wlc, i)
+      }
+    }
+    i = i - 1
+  }
+  return 0
+}
+
+# wnode(i): evaluates the live node i over its whole column (or as a scalar) into region 5 at
+# i << sh, and sets its length (field 6). Returns 0; 1 for a Gather index out of bounds (the Rust
+# GatherIndexOutOfBounds error); 2 for an opcode or shape this route does not cover.
+fn t2::wnode(i: i64) -> i64 {
+  var res = 2
+  var gerr = 0
+  var gok = 0
+  var gk = 0
+  let wop = t2::nt(i, 0)
+  let wa = t2::nt(i, 1)
+  let wb = t2::nt(i, 2)
+  let wsh = t2::gget(16)
+  let wslot = i << wsh
+  # ConstF64: the value in every lane (a scalar that broadcasts, length -2)
+  if wop == OP_CONSTF64 {
+    let wcbits = t2::nt(i, 7)
+    let wcw = 1 << wsh
+    var j = 0
+    loop {
+      break if !(j < wcw)
+      r_tregs[wslot + j] = wcbits
+      j = j + 1
+    }
+    t2::nset(i, 6, -2)
+    res = 0
+  }
+  # ArenaInput: the whole arena (its base in field 5, its length in the arena table)
+  if wop == OP_ARENAINPUT {
+    let wilen = r_arenas[(wa << 2) + 1]
+    let wibase = t2::nt(i, 5)
+    t2::ldcol(i, wibase, 0, wilen)
+    t2::nset(i, 6, wilen)
+    res = 0
+  }
+  # ArenaSlice: elements [lo, hi) of the source column (the proof window); out of range is unsupported
+  if wop == OP_ARENASLICE {
+    let wsa = t2::nt(wa, 6)
+    let wsp = t2::nt(i, 5)
+    let wsp16 = (wsp - 1) << 4
+    let wspb = t2::gget(15)
+    let wsrec = wspb + wsp16
+    let wslo = t2::in32(wsrec + 4)
+    let wshi = t2::in32(wsrec + 8)
+    let wsbad = (wsa < 0) || (wsa < wshi) || (wshi < wslo)
+    if !wsbad {
+      let wsn = wshi - wslo
+      let wssrc = wa << wsh
+      var j = 0
+      loop {
+        break if !(j < wsn)
+        let wsidx = wslo + j
+        let wsaddr = wssrc + wsidx
+        let wsv = r_tregs[wsaddr]
+        r_tregs[wslot + j] = wsv
+        j = j + 1
+      }
+      t2::nset(i, 6, wsn)
+      res = 0
+    }
+  }
+  # ArenaMutate: the column value (in_b)
+  if wop == OP_ARENAMUTATE {
+    let wmlb = t2::nt(wb, 6)
+    if -1 < wmlb {
+      t2::gset(9, wmlb)
+      t2::elemany(i, wop, wb, wb)
+      t2::nset(i, 6, wmlb)
+      res = 0
+    }
+  }
+  # AssertContract: the identity; a scalar that is not finite is a runtime error (the first one in node
+  # order, as in t2::posts)
+  if wop == OP_ASSERTCONTRACT {
+    let waal = t2::nt(wa, 6)
+    let wacol = -1 < waal
+    if wacol {
+      t2::gset(9, waal)
+      t2::elemany(i, wop, wa, wa)
+      t2::nset(i, 6, waal)
+      res = 0
+    }
+    if !wacol {
+      t2::gset(9, 1)
+      t2::elemany(i, wop, wa, wa)
+      t2::nset(i, 6, -1)
+      let wav = r_tregs[wslot]
+      let wae = (wav >> 52) & 2047
+      if wae == 2047 {
+        if t2::gget(11) == 0 {
+          t2::gset(11, i + 1)
+          t2::gset(18, wav)
+        }
+      }
+      res = 0
+    }
+  }
+  # RingEnqueue: the value of a (Tier 0 clones it): its lanes and its length
+  if wop == OP_RINGENQUEUE {
+    let wqal = t2::nt(wa, 6)
+    let wqs = wqal < 0
+    let wqw = 1 << wsh
+    let wqsrc = wa << wsh
+    var j = 0
+    loop {
+      let wqm1 = j < wqal
+      let wqm2 = j < wqw
+      let wqm = wqm1 || (wqs && wqm2)
+      break if !wqm
+      let wqv = r_tregs[wqsrc + j]
+      r_tregs[wslot + j] = wqv
+      j = j + 1
+    }
+    t2::nset(i, 6, wqal)
+    res = 0
+  }
+  # ReduceSum (the stencil over the whole column), ReduceMax and ReduceMin (fold in order)
+  let wrs = wop == OP_REDUCESUM
+  let wrx = wop == OP_REDUCEMAX
+  let wrn = wop == OP_REDUCEMIN
+  if wrs || wrx || wrn {
+    let wral = t2::nt(wa, 6)
+    if -1 < wral {
+      if wrs {
+        let wrts = t2::tilesum(wa, wral)
+        r_tregs[wslot] = wrts
+      }
+      if wrx {
+        r_tregs[wslot] = F64_NEG_INF
+        t2::redfold(i, wa, wral, 1)
+      }
+      if wrn {
+        r_tregs[wslot] = F64_POS_INF
+        t2::redfold(i, wa, wral, 0)
+      }
+      t2::nset(i, 6, -1)
+      res = 0
+    }
+  }
+  # binary elementwise, select and mask nodes
+  if t2::isbin(wop) == 1 {
+    let wbla = t2::nt(wa, 6)
+    let wblb = t2::nt(wb, 6)
+    let wbL = t2::wmerge(wbla, wblb)
+    if -3 < wbL {
+      var ftl = wbL
+      if wbL < 0 {
+        ftl = 1
+      }
+      t2::gset(9, ftl)
+      t2::elemany(i, wop, wa, wb)
+      t2::nset(i, 6, wbL)
+      res = 0
+    }
+  }
+  # unary elementwise (Abs, Sqrt, Floor, Ceil, Ln, Exp)
+  if t2::isun(wop) == 1 {
+    let wual = t2::nt(wa, 6)
+    let wuL = t2::wmerge(wual, wual)
+    if -3 < wuL {
+      var ftl = wuL
+      if wuL < 0 {
+        ftl = 1
+      }
+      t2::gset(9, ftl)
+      t2::elemany(i, wop, wa, wa)
+      t2::nset(i, 6, wuL)
+      res = 0
+    }
+  }
+  # Fma: a * b + c with the addend c in field 5
+  if wop == OP_FMA {
+    let wfc = t2::nt(i, 5)
+    let wfla = t2::nt(wa, 6)
+    let wflb = t2::nt(wb, 6)
+    let wflc = t2::nt(wfc, 6)
+    let wfl1 = t2::wmerge(wfla, wflb)
+    let wfL = t2::wmerge(wfl1, wflc)
+    if -3 < wfL {
+      var ftl = wfL
+      if wfL < 0 {
+        ftl = 1
+      }
+      t2::gset(9, ftl)
+      t2::elemany(i, wop, wa, wb)
+      t2::nset(i, 6, wfL)
+      res = 0
+    }
+  }
+  # FilterCompact(mask a, value b): the values of b where a is nonzero, in order (a constant b repeats
+  # its value); length = the number of true lanes
+  if wop == OP_FILTERCOMPACT {
+    let wfml = t2::nt(wa, 6)
+    let wfvl = t2::nt(wb, 6)
+    let wfmok = -1 < wfml
+    let wfvcol = -1 < wfvl
+    let wfvk = wfvl == -2
+    let wfvok0 = wfvcol || wfvk
+    let wfleq = wfml == wfvl
+    let wfvsame = wfvk || wfleq
+    let wfgood = wfmok && wfvok0 && wfvsame
+    if wfgood {
+      let wfmb = wa << wsh
+      let wfvb = wb << wsh
+      var k = 0
+      var j = 0
+      loop {
+        break if !(j < wfml)
+        let wfmv = r_tregs[wfmb + j]
+        if wfmv != 0 {
+          var ftl = j
+          if wfvk {
+            ftl = 0
+          }
+          let wfvv = r_tregs[wfvb + ftl]
+          r_tregs[wslot + k] = wfvv
+          k = k + 1
+        }
+        j = j + 1
+      }
+      t2::nset(i, 6, k)
+      res = 0
+    }
+  }
+  # Gather(target a, index b): b[j] must be an integer in [0, bound) of the proof (field 5) and below
+  # the length of a, else the GatherIndexOutOfBounds error (res 1)
+  if wop == OP_GATHER {
+    let wgla = t2::nt(wa, 6)
+    let wglb = t2::nt(wb, 6)
+    let wgboth = (-1 < wgla) && (-1 < wglb)
+    if wgboth {
+      let wgp = t2::nt(i, 5)
+      let wgp16 = (wgp - 1) << 4
+      let wgpb = t2::gget(15)
+      let wgrec = wgpb + wgp16
+      let wghi = t2::in32(wgrec + 8)
+      let wgsrc = wa << wsh
+      let wgidx = wb << wsh
+      var j = 0
+      loop {
+        break if (!(j < wglb)) || (gerr == 1)
+        let wgx = r_tregs[wgidx + j]
+        let wgex = (wgx >> 52) & 2047
+        let wgnf = wgex == 2047
+        let wgng = tr::fcmp(wgx, 0, 1) == 1
+        let wgbg = 1074 < wgex
+        let wgfl = tr::fround(wgx, 0)
+        let wgni = !(wgfl == wgx)
+        let wgbad = wgnf || wgng || wgbg || wgni
+        gok = 0
+        if !wgbad {
+          gk = tr::f2i(wgx)
+          if (gk < wghi) && (gk < wgla) {
+            gok = 1
+          }
+        }
+        if gok != 1 {
+          # the first bad index: node, index bits and bound for the message (globals 24, 25, 26)
+          if gerr == 0 {
+            t2::gset(24, i)
+            t2::gset(25, wgx)
+            t2::gset(26, wghi)
+          }
+          gerr = 1
+        }
+        if gok == 1 {
+          let wgsa = wgsrc + gk
+          let wgv = r_tregs[wgsa]
+          r_tregs[wslot + j] = wgv
+        }
+        j = j + 1
+      }
+      if gerr == 1 {
+        res = 1
+      }
+      if gerr != 1 {
+        t2::nset(i, 6, wglb)
+        res = 0
+      }
+    }
+  }
+  return res
+}
+
+# wborrow(x): 1 when the column of node x is the input arena itself (Rust's Cow::Borrowed): an
+# ArenaInput, or an ArenaSlice or AssertContract of one (operand a), or an ArenaMutate of one (b)
+fn t2::wborrow(x: i64) -> i64 {
+  var xv = x
+  var r = 0
+  var go = 1
+  loop {
+    break if go == 0
+    go = 0
+    let bop = t2::nt(xv, 0)
+    if bop == OP_ARENAINPUT {
+      r = 1
+    }
+    if (bop == OP_ARENASLICE) || (bop == OP_ASSERTCONTRACT) {
+      xv = t2::nt(xv, 1)
+      go = 1
+    }
+    if bop == OP_ARENAMUTATE {
+      xv = t2::nt(xv, 2)
+      go = 1
+    }
+  }
+  return r
+}
+
+# wbytes(i): adds to global 27 the intermediate bytes the Rust Tier 1 whole-column route counts for
+# the node i (its eval_node_tier0): 8 per lane of a new f64 column (the arithmetic, Fma, unary,
+# SelectZero, FilterCompact and Gather nodes, an ArenaSlice of a column that is not the input arena),
+# 1 per lane of a new mask (CmpGt, CmpLt, CmpEq, MaskAnd, MaskOr); scalars and the rest add nothing
+fn t2::wbytes(i: i64) -> i64 {
+  var w = 0
+  let yl = t2::nt(i, 6)
+  let yop = t2::nt(i, 0)
+  if -1 < yl {
+    if t2::isbin(yop) == 1 {
+      w = 8
+    }
+    let ym = (yop == OP_CMPGT) || (yop == OP_CMPLT) || (yop == OP_CMPEQ) || (yop == OP_MASKAND) || (yop == OP_MASKOR)
+    if ym {
+      w = 1
+    }
+    let y8 = (t2::isun(yop) == 1) || (yop == OP_FMA) || (yop == OP_FILTERCOMPACT) || (yop == OP_GATHER)
+    if y8 {
+      w = 8
+    }
+    if yop == OP_ARENASLICE {
+      let ya = t2::nt(i, 1)
+      let ybr = t2::wborrow(ya)
+      if ybr == 0 {
+        w = 8
+      }
+    }
+  }
+  let yadd = yl * w
+  let yold = t2::gget(27)
+  t2::gset(27, yold + yadd)
+  return 0
+}
+
+# argeq(off, n): 1 when the argument in region 4 equals the n bytes of the constant data at off
+fn t2::argeq(off: i64, n: i64) -> i64 {
+  var r = 1
+  var j = 0
+  loop {
+    break if !(j < n)
+    let qc = i64(r_out[j])
+    let qk = i64(d0[off + j])
+    if qc != qk {
+      r = 0
+    }
+    j = j + 1
+  }
+  return r
+}
+
+# flag(k): the k-th argument: 0 none, 1 `--tier0`, 2 `--interm`, 4 `--trace`, 5 `--tier1`, 6
+# `--every`, 3 anything else
+fn t2::flag(k: i64) -> i64 {
+  var r = 0
+  let fa = sys_argv(k, r_out, 0, 128)
+  if 0 < fa {
+    r = 3
+    if fa == 7 {
+      if t2::argeq("K_T0FLAG.off", 7) == 1 {
+        r = 1
+      }
+      if t2::argeq("K_TRFLAG.off", 7) == 1 {
+        r = 4
+      }
+      if t2::argeq("K_T1FLAG.off", 7) == 1 {
+        r = 5
+      }
+      if t2::argeq("K_EVFLAG.off", 7) == 1 {
+        r = 6
+      }
+    }
+    if fa == 8 {
+      if t2::argeq("K_INFLAG.off", 8) == 1 {
+        r = 2
+      }
+    }
+  }
+  return r
+}
+
+# tdump(i): one line of the `--trace` dump for node i (after t2::wnode), what the Rust
+# summarize_eval_value keeps of its value: the kind (one hex digit: 0 ColumnF64, 1 ColumnMask,
+# 2 Scalar, 3 ScalarMask, plus 8 when the node is live), the opcode (2 hex digits), then, each as
+# 16 hex digits after a space: the length, min, max and
+# sum (f64 bits; a mask counts its true lanes), the non-finite count, the sample count and four
+# samples (f64 bits; 0 past the sample count). Field 4 is set to 1 for a mask value (a compare or
+# mask node, or an ArenaMutate or AssertContract of one).
+fn t2::tdump(i: i64) -> i64 {
+  var mk = 0
+  var len = 1
+  var mn = 0
+  var mx = 0
+  var sm = 0
+  var nf = 0
+  var j = 0
+  var kind = 2
+  var ns = 1
+  var trues = 0
+  var x = 0
+  let op = t2::nt(i, 0)
+  let a = t2::nt(i, 1)
+  let b = t2::nt(i, 2)
+  if t2::ismask(op) == 1 {
+    mk = 1
+  }
+  if op == OP_ARENAMUTATE {
+    mk = t2::nt(b, 4)
+  }
+  if (op == OP_ASSERTCONTRACT) || (op == OP_RINGENQUEUE) {
+    mk = t2::nt(a, 4)
+  }
+  t2::nset(i, 4, mk)
+  let sh = t2::gget(16)
+  let base = i << sh
+  let l = t2::nt(i, 6)
+  let mask = mk == 1
+  if l < 0 {
+    x = r_tregs[base]
+    if mask {
+      kind = 3
+      if x == 1 {
+        x = 4607182418800017408
+      } else {
+        x = 0
+      }
+    } else {
+      let ex = (x >> 52) & 2047
+      if ex == 2047 {
+        nf = 1
+      }
+    }
+    mn = x
+    mx = x
+    sm = x
+  } else {
+    len = l
+    ns = l
+    if 4 < ns {
+      ns = 4
+    }
+    if mask {
+      kind = 1
+      loop {
+        break if !(j < len)
+        let mv = r_tregs[base + j]
+        if mv == 1 {
+          trues = trues + 1
+        }
+        j = j + 1
+      }
+      let all = trues == len
+      let nz = 0 < len
+      if all && nz {
+        mn = 4607182418800017408
+      }
+      if 0 < trues {
+        mx = 4607182418800017408
+      }
+      sm = tr::fcast(trues)
+    } else {
+      kind = 0
+      mn = 9218868437227405312
+      mx = -4503599627370496
+      loop {
+        break if !(j < len)
+        let fv = r_tregs[base + j]
+        let fem = (fv >> 52) & 2047
+        if fem == 2047 {
+          nf = nf + 1
+        } else {
+          if tr::fcmp(fv, mn, 1) == 1 {
+            mn = fv
+          }
+          if tr::fcmp(fv, mx, 0) == 1 {
+            mx = fv
+          }
+        }
+        sm = tr::fadd(sm, fv)
+        j = j + 1
+      }
+      if mn == 9218868437227405312 {
+        mn = 9221120237041090560
+        mx = 9221120237041090560
+      }
+    }
+  }
+  let lvb = t2::nt(i, 3) & 1
+  let kd = kind + (lvb << 3)
+  t2::hexw(kd, 1, 1)
+  t2::msg("K_SP.off", "K_SP.len", 1)
+  t2::hexw(op, 2, 1)
+  t2::msg("K_SP.off", "K_SP.len", 1)
+  t2::hexw(len, 16, 1)
+  t2::msg("K_SP.off", "K_SP.len", 1)
+  t2::hexw(mn, 16, 1)
+  t2::msg("K_SP.off", "K_SP.len", 1)
+  t2::hexw(mx, 16, 1)
+  t2::msg("K_SP.off", "K_SP.len", 1)
+  t2::hexw(sm, 16, 1)
+  t2::msg("K_SP.off", "K_SP.len", 1)
+  t2::hexw(nf, 16, 1)
+  t2::msg("K_SP.off", "K_SP.len", 1)
+  t2::hexw(ns, 16, 1)
+  j = 0
+  loop {
+    break if !(j < 4)
+    x = 0
+    if j < ns {
+      x = r_tregs[base + j]
+      if l < 0 {
+        x = mn
+      }
+      if mask {
+        if x == 1 {
+          x = 4607182418800017408
+        }
+      }
+    }
+    t2::msg("K_SP.off", "K_SP.len", 1)
+    t2::hexw(x, 16, 1)
+    j = j + 1
+  }
+  t2::nl(1)
+  return 0
+}
+
+# ---------------------------------------------------------------- whole-column route (Tier 1), continued
+
+# whole(trace): the whole-column route for a program the tile plan does not take (main calls it when
+# t2::plan returns 2). Returns 0 (the output is in region 5 at out << sh), 1 (a Gather index out of
+# bounds; the caller prints nothing more), 2 (unsupported; the node is recorded for t2::unsup_print).
+# trace == 1 (`--trace`): the Rust `rul trace` of a columnar program (trace_program, the Tier 0 order):
+# every node, live or dead, is evaluated in node order and dumped by t2::tdump; the first failed
+# contract stops the run (returns 3, the caller prints the error).
+# trace == 2 (`--every`): the Rust Tier 0 interpreter (execute_tier0_interpreter): every node, live
+# or dead, in node order, no dump; the first failed contract stops the run; the output must be a
+# scalar, and global 27 counts the intermediate bytes of every node.
+fn t2::whole(trace: i64) -> i64 {
+  var st = 0
+  var maxl = 1
+  var sh = 10
+  t2::gset(11, 0)
+  t2::gset(27, 0)
+  # the longest arena sets the stride: 2^sh >= maxl, sh >= 10
+  let wna = t2::gget(2)
+  var i = 0
+  loop {
+    break if !(i < wna)
+    let wal = r_arenas[(i << 2) + 1]
+    if maxl < wal {
+      maxl = wal
+    }
+    i = i + 1
+  }
+  loop {
+    let wpw = 1 << sh
+    break if !(wpw < maxl)
+    sh = sh + 1
+  }
+  # the register file: region 5 held nn << 10 lanes (main); grow it to nn << sh
+  t2::gset(16, sh)
+  let wnn = t2::gget(0)
+  let wnsh = wnn << sh
+  let wn10 = wnn << 10
+  let wext = wnsh - wn10
+  if 0 < wext {
+    grow(r_tregs, wext)
+  }
+  t2::wlive()
+  i = 0
+  loop {
+    let wnn2 = t2::gget(0)
+    break if (!(i < wnn2)) || (0 < st)
+    let wlv1 = t2::nt(i, 3) == 1
+    let wall = 0 < trace
+    if wlv1 || wall {
+      let wr = t2::wnode(i)
+      st = wr
+      if st == 0 {
+        t2::wbytes(i)
+        if trace == 1 {
+          if t2::gget(11) == 0 {
+            t2::tdump(i)
+          } else {
+            st = 3
+          }
+        }
+        if trace == 2 {
+          if t2::gget(11) != 0 {
+            st = 3
+          }
+        }
+      }
+      if st == 2 {
+        let wop = t2::nt(i, 0)
+        t2::unsup(wop, i)
+      }
+    }
+    i = i + 1
+  }
+  # the output is a scalar (a reduction or a post-reduce value); a trace prints every node instead
+  if (st == 0) && (trace != 1) {
+    let wout = t2::gget(3)
+    let wolen = t2::nt(wout, 6)
+    if -1 < wolen {
+      let wout0 = t2::nt(wout, 0)
+      t2::unsup(wout0, wout)
+      st = 2
+    }
+  }
+  return st
+}
+
+# ---------------------------------------------------------------- file open (region 3 holds the path)
+
+# open(dirfd, len): SysOpenAt of the path in region 3 [0, len), read-only (returns the fd or -errno)
+fn t2::open(dirfd: i64, len: i64) -> i64 {
+  return sys_open_at(dirfd, r_path, 0, len, 0, 0)
+}
+
+# fsqrt(x): the square root of the f64 bits x, correctly rounded (IEEE sqrt, as the Rust oracle).
+# NaN: returned quieted; sqrt(+-0) = +-0; sqrt(+inf) = +inf; a negative non-zero operand gives the
+# default NaN. Otherwise the significand m (53 or 54 bits, after normalizing a subnormal and making
+# the exponent ep even) gives R = floor(sqrt(m * 2^58)) by the digit-by-digit method: 56 pairs of
+# bits of m * 2^58 from the top, rem the remainder. R is in [2^55, 2^56), so the result is normal,
+# and the sticky bit s = (rem != 0) goes below the rounding position of R * 2: pack(0, 2R + s,
+# (ep - 58) / 2 + 1077) rounds it with ties to even, exactly.
+fn tr::fsqrt(x: i64) -> i64 {
+  let mag = x & 9223372036854775807
+  let neg = (x >> 63) == 1
+  let isz = mag == 0
+  let isnan = F64_POS_INF < mag
+  let isinf = mag == F64_POS_INF
+  let ee = (x >> 52) & 2047
+  let fr = x & 4503599627370495
+  let frh = fr | 4503599627370496
+  let issub = ee == 0
+  var m = fr
+  var ep = ee - 1075
+  if !issub {
+    m = frh
+  }
+  if issub {
+    ep = ee - 1074
+  }
+  loop {
+    break if !((m < 4503599627370496) && (!isz))
+    m = m << 1
+    ep = ep - 1
+  }
+  if (ep & 1) == 1 {
+    m = m << 1
+    ep = ep - 1
+  }
+  var rt = 0
+  var rm = 0
+  var j = 55
+  loop {
+    break if j < 0
+    var p = 0
+    if 28 < j {
+      let jsh = (j << 1) - 58
+      p = (m >> jsh) & 3
+    }
+    let rmp = (rm << 2) + p
+    let trl = (rt << 2) + 1
+    let rge = !(rmp < trl)
+    rm = rmp
+    rt = rt << 1
+    if rge {
+      rm = rmp - trl
+      rt = rt + 1
+    }
+    j = j - 1
+  }
+  let stki = i64(rm != 0)
+  let r2 = (rt << 1) | stki
+  let g = ep - 58
+  let gh = g >>s 1
+  let e2 = gh + 1077
+  var res = tr::fpack(0, r2, e2)
+  if isz {
+    res = x
+  }
+  if isinf {
+    res = x
+  }
+  if isnan {
+    res = x | 2251799813685248
+  }
+  if neg && (!isz) && (!isnan) {
+    res = F64_DEFAULT_NAN
+  }
+  return res
+}
+
+# ---------------------------------------------------------------- entry
+
+entry fn main() -> i64 {
+  var off = 0
+  var dl = 0
+  var n = 0
+  var j = 1
+  var t0 = 0
+  var im = 0
+  var wm = 0
+  var trc = 0
+  # the image on stdin (region 0)
+  loop {
+    let l0 = len(r_image)
+    let need = off + 65536
+    if l0 < need {
+      grow(r_image, need - l0)
+    }
+    n = sys_read(0, r_image, off, 65536)
+    break if n < 1
+    off = off + n
+  }
+  let il = off
+  # the data file: first argument (path in region 3)
+  let pl = sys_argv(0, r_path, 0, 4096)
+  if pl < 1 {
+    t2::msg("K_USAGE.off", "K_USAGE.len", 2)
+    sys_exit(3)
+  }
+  # optional arguments after the data file: `--tier0` (the sums of the Rust Tier 0 interpreter,
+  # lanes_addn) and `--interm` (a second stdout line: the intermediate bytes of the whole-column route,
+  # 16 hex digits, as the Rust Tier 1 telemetry counts them; 0 for the tile route), in any order
+  loop {
+    let fl = t2::flag(j)
+    break if fl == 0
+    if fl == 1 {
+      t0 = 1
+    }
+    if fl == 2 {
+      im = 1
+    }
+    if fl == 5 {
+      wm = 3
+    }
+    if fl == 6 {
+      wm = 2
+    }
+    if fl == 4 {
+      trc = 1
+    }
+    if (fl == 3) || (2 < j) {
+      t2::msg("K_USAGE.off", "K_USAGE.len", 2)
+      sys_exit(3)
+    }
+    j = j + 1
+  }
+  let fd = t2::open(-100, pl)
+  if fd < 0 {
+    t2::msg("K_E_SHORT.off", "K_E_SHORT.len", 2)
+    sys_exit(4)
+  }
+  loop {
+    let l1 = len(r_data)
+    let need1 = dl + 65536
+    if l1 < need1 {
+      grow(r_data, need1 - l1)
+    }
+    n = sys_read(fd, r_data, dl, 65536)
+    break if n < 1
+    dl = dl + n
+  }
+  sys_close(fd)
+  # the header (see rl_reader.rux): magic, counts, output node
+  let magic = t2::in32(0)
+  if magic != 0x004C5552 {
+    t2::msg("K_ERR_RL.off", "K_ERR_RL.len", 2)
+    sys_exit(1)
+  }
+  let na = t2::in32(24)
+  let np = t2::in32(28)
+  let nn = t2::in32(32)
+  let out = t2::in32(36)
+  let pa = na << 4
+  let pp = np << 4
+  let nodes = (64 + pa) + pp
+  let nend = nodes + (nn << 4)
+  let shortimg = il < nend
+  let outbad = !(out < nn)
+  if shortimg || outbad {
+    t2::msg("K_ERR_RL.off", "K_ERR_RL.len", 2)
+    sys_exit(1)
+  }
+  # arena table (region 7, 4 i64 per arena: element base, element count, zone base, unused); the
+  # arenas are back to back in the data file, all of them, in arena id order
+  grow(r_arenas, na << 2)
+  var s = 0
+  j = 0
+  loop {
+    break if !(j < na)
+    let jb = 64 + (j << 4)
+    let cj = t2::in32(jb + 4)
+    let j4 = j << 2
+    r_arenas[j4] = s
+    r_arenas[j4 + 1] = cj
+    s = s + cj
+    j = j + 1
+  }
+  let need_all = s << 3
+  if dl < need_all {
+    t2::msg("K_E_SHORT.off", "K_E_SHORT.len", 2)
+    sys_exit(4)
+  }
+  # globals, tile registers and the node table
+  grow(r_g, 32)
+  t2::gset(17, t0)
+  t2::gset(16, 10)
+  let sh13 = t2::gget(16)
+  let g5 = nn << sh13
+  grow(r_tregs, g5)
+  let g6 = nn << 3
+  grow(r_nodes, g6)
+  t2::gset(0, nn)
+  t2::gset(2, na)
+  t2::gset(3, out)
+  t2::gset(6, nodes)
+  t2::gset(15, 64 + pa)
+  var i = 0
+  loop {
+    break if !(i < nn)
+    let irec = nodes + (i << 4)
+    let iop = t2::in8(irec)
+    let ia = t2::in32(irec + 8)
+    let ib = t2::in32(irec + 12)
+    let ni = i << 3
+    r_nodes[ni] = iop
+    r_nodes[ni + 1] = ia
+    r_nodes[ni + 2] = ib
+    if iop == OP_CONSTF64 {
+      r_nodes[ni + 7] = ia | (ib << 32)
+    }
+    if iop == OP_ARENAINPUT {
+      if !(ia < na) {
+        t2::msg("K_ERR_RL.off", "K_ERR_RL.len", 2)
+        sys_exit(1)
+      }
+      let a4 = ia << 2
+      r_nodes[ni + 5] = r_arenas[a4]
+    }
+    if iop == OP_ARENASLICE {
+      r_nodes[ni + 5] = t2::in8(irec + 3)
+    }
+    if iop == OP_GATHER {
+      r_nodes[ni + 5] = t2::in8(irec + 3)
+    }
+    if iop == OP_FMA {
+      r_nodes[ni + 2] = ib & 65535
+      r_nodes[ni + 5] = ib >> 16
+    }
+    i = i + 1
+  }
+  # the plan (liveness, phases, checks) and the zone maps
+  let st = t2::plan()
+  if st == 1 {
+    t2::msg("K_ERR_RL.off", "K_ERR_RL.len", 2)
+    sys_exit(1)
+  }
+  # the tile plan is not built (the Rust build_l1_tile_plan returns None): the Tier 1 route (t2::whole)
+  let trm = trc == 1
+  let frc = trm || (0 < wm)
+  let st2 = (st == 2) || frc
+  if trm {
+    wm = 1
+  }
+  if wm == 3 {
+    wm = 0
+  }
+  if st2 {
+    let wr = t2::whole(wm)
+    if wr == 2 {
+      t2::unsup_print()
+      sys_exit(2)
+    }
+    if wr == 1 {
+      t2::msg("K_ERR_GA.off", "K_ERR_GA.len", 2)
+      t2::hexw(t2::gget(24), 8, 2)
+      t2::msg("K_GIDX.off", "K_GIDX.len", 2)
+      t2::hexw(t2::gget(25), 16, 2)
+      t2::msg("K_GBND.off", "K_GBND.len", 2)
+      t2::hexw(t2::gget(26), 8, 2)
+      t2::msg("K_NL.off", "K_NL.len", 2)
+      sys_exit(1)
+    }
+  }
+  if (st == 0) && (!frc) {
+    if t2::gget(4) == 1 {
+      t2::zbuild()
+    }
+    t2::cfills()
+    t2::tiles()
+    t2::posts()
+  }
+  # a failed contract (a non-finite AssertContract operand, the first in node order) is a runtime
+  # error: no result, exit 1 (the oracle's `rul run` error status), and the message
+  # `ERR contract assertion failed at node <index, 8 hex digits> observed <f64 bits, 16 hex digits>`
+  let cfail = t2::gget(11)
+  if cfail != 0 {
+    t2::msg("K_ERR_CA.off", "K_ERR_CA.len", 2)
+    t2::hexw(cfail - 1, 8, 2)
+    t2::msg("K_OBS.off", "K_OBS.len", 2)
+    t2::hexw(t2::gget(18), 16, 2)
+    t2::msg("K_NL.off", "K_NL.len", 2)
+    sys_exit(1)
+  }
+  # a trace has printed its dump
+  if trm {
+    sys_exit(0)
+  }
+  let oa = out << t2::gget(16)
+  t2::hexw(r_tregs[oa], 16, 1)
+  t2::nl(1)
+  if im == 1 {
+    t2::hexw(t2::gget(27), 16, 1)
+    t2::nl(1)
+  }
+  sys_exit(0)
+  return 0
+}
