@@ -114,7 +114,7 @@ for t in "x64w $O/x64w.rux" "a64 $S/aarch64.rux" "a64m $O/aarch64_macos.rux" "op
     "tier0 $S/tier0/tier0.rux" "tier2 $S/tier2/tier2.rux" "inspect $S/tools/inspect/inspect.rux" \
     "graph $S/tools/graph/graph.rux" "trace $S/tools/trace/trace.rux" \
     "autotune $S/tools/autotune/autotune.rux" "decompile $S/tools/decompile/decompile.rux" \
-    "report_issue $S/issue/report_issue.rul" "mcp $S/mcp/mcp.rul" \
+    "report_issue $S/issue/report_issue.rul" \
     "link $S/tools/link/link.rux" "rl_reader $S/rl_reader.rux"; do
   set -- $t
   "$O/rulc" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
