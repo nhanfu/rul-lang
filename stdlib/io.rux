@@ -1,0 +1,128 @@
+# Rux Standard Library: Streaming Stdio, Partial-Write Retry & Decimal Formatting
+# Exports plain U8 scratch regions (io.buf, io.out, io.path — zero declarative Input/Output roles)
+# and reusable partial-write-safe write_all, decimal/cents formatting, and stderr errno helpers.
+cap STDIO | DIVERGE
+
+export region io.buf: u8 slot 0 len 65536
+export region io.out: u8 slot 1 len 65536
+export region io.path: u8 slot 2 len 65536
+
+data io_errno { MSG = ": errno \n" }
+
+# Writes len bytes of io.buf starting at off to fd, retrying short writes.
+# Returns the number of bytes written; stops early on EINTR (-4); returns a negative
+# errno on failure and -5 when the kernel accepts zero bytes.
+export fn io::write_all_buf(fd: i64, off: i64, len: i64) -> i64 effects(slot 0 leased->leased) {
+  var i = 0
+  while i < len {
+    let w = sys_write(fd, io.buf, off + i, len - i)
+    if w == -4 {
+      break
+    }
+    if w < 0 {
+      return w
+    }
+    if w == 0 {
+      return -5
+    }
+    i += w
+  }
+  return i
+}
+
+# Same as io::write_all_buf, but the bytes come from io.out.
+export fn io::write_all_out(fd: i64, off: i64, len: i64) -> i64 effects(slot 1 owned->owned) {
+  var i = 0
+  while i < len {
+    let w = sys_write(fd, io.out, off + i, len - i)
+    if w == -4 {
+      break
+    }
+    if w < 0 {
+      return w
+    }
+    if w == 0 {
+      return -5
+    }
+    i += w
+  }
+  return i
+}
+
+# Writes the decimal digits of val into io.out at dst_off and returns the number of bytes.
+# Zero is written as "0". A negative value writes nothing and returns 0.
+export fn io::fmt_u64_out(dst_off: i64, val: i64) -> i64 effects(slot 1 owned->owned) {
+  if val == 0 {
+    io.out[dst_off] = u8(48)
+    return 1
+  }
+  var q = val
+  var n = 0
+  while q > 0 {
+    io.out[dst_off + n] = u8(q % 10 + 48)
+    n += 1
+    q = q / 10
+  }
+  # The digits were written least significant first: reverse them in place.
+  var lo = dst_off
+  var hi = dst_off + n - 1
+  while lo < hi {
+    let a = io.out[lo]
+    io.out[lo] = io.out[hi]
+    io.out[hi] = a
+    lo += 1
+    hi -= 1
+  }
+  return n
+}
+
+# Writes cents as "[-]D.DD" into io.out at dst_off and returns the number of bytes.
+export fn io::fmt_cents_out(dst_off: i64, cents: i64) -> i64 effects(slot 1 owned->owned) {
+  var p = dst_off
+  var c = cents
+  if c < 0 {
+    io.out[p] = u8(45)
+    p += 1
+    c = 0 - c
+  }
+  let dollars = c / 100
+  let rem = c - dollars * 100
+  let k = io::fmt_u64_out(p, dollars)
+  p += k
+  io.out[p] = u8(46)
+  let tens = rem / 10
+  let ones = rem - tens * 10
+  io.out[p + 1] = u8(tens + 48)
+  io.out[p + 2] = u8(ones + 48)
+  return p + 3 - dst_off
+}
+
+# Writes "<prefix>" (already in io.out), then the path (io.path, clamped to 65000 bytes),
+# then ": errno " and the decimal magnitude of neg_errno, then a newline, to stderr.
+export fn io::finish_errno_stderr(prefix_len: i64, path_off: i64, path_len: i64, neg_errno: i64) -> i64 effects(slots 1,2 owned->owned) {
+  var dst = prefix_len
+  var plen = path_len
+  if plen > 65000 {
+    plen = 65000
+  }
+  var i = 0
+  while i < plen {
+    io.out[dst] = io.path[path_off + i]
+    dst += 1
+    i += 1
+  }
+  var j = 0
+  while j < 8 {
+    io.out[dst] = io_errno[j]
+    dst += 1
+    j += 1
+  }
+  var e = neg_errno
+  if e < 0 {
+    e = 0 - e
+  }
+  let k = io::fmt_u64_out(dst, e)
+  dst += k
+  io.out[dst] = u8(10)
+  return io::write_all_out(2, 0, dst + 1)
+}
