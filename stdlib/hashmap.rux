@@ -1,0 +1,362 @@
+# Rux Standard Library: Open-Addressing Power-of-Two Byte-Keyed I64 HashMap
+# 64-bit FNV-1a hashing, tombstone deletion, compacted key arena, and zero-copy region-swap rehash.
+#
+# Layout (32M max slots = 23.48M live keys @ 0.7 load, 128 MiB compacted key arena):
+#   map.meta (slot 1, i64, 8 slots): [0]=cap, [1]=mask, [2]=live_count,
+#     [3]=used_count, [4]=key_bytes_used, [5]=last_found, [6]=live_key_bytes, [7]=reserved
+#   map.kmeta (slot 2, i64): packed (state << 60) | (koff << 30) | klen   (0=Empty, 1=Occupied, 2=Tombstone)
+#   map.hash (slot 3, i64): 64-bit FNV-1a key hash
+#   map.val (slot 4, i64): stored I64 value
+#   map.keys (slot 5, u8): key byte arena (compacted down to live keys on rehash)
+#   map.{kmeta,hash,val,keys}_scratch (slots 6..9): rehash destinations, swapped in with move()
+# Read-only input key spans are read from std.io.in (u8, input role).
+#
+# Loops are chunked: vfy accepts a loop bound of at most 1000000, so every long scan runs as
+# an outer loop over chunks of at most 999999 steps, each chunk an inner loop with that bound.
+
+cap 0
+
+import region std.io.in: u8 slot 0 min 0 max 134217728 input
+
+export region map.meta: i64 slot 1 len 8
+export region map.kmeta: i64 slot 2 min 0 max 33554432
+export region map.hash: i64 slot 3 min 0 max 33554432
+export region map.val: i64 slot 4 min 0 max 33554432
+export region map.keys: u8 slot 5 min 0 max 134217728
+export region map.kmeta_scratch: i64 slot 6 min 0 max 33554432
+export region map.hash_scratch: i64 slot 7 min 0 max 33554432
+export region map.val_scratch: i64 slot 8 min 0 max 33554432
+export region map.keys_scratch: u8 slot 9 min 0 max 134217728
+
+const MIN_CAP = 8
+const MAX_CAP = 33554432
+const KEYS_MAX = 134217728
+const KEY_GROW_MIN = 4096
+const KEY_SOFT_LIMIT = 16777216
+const KEY_SLACK = 4194304
+const LEN_MASK = 1073741823
+const STATE_OCC = 1152921504606846976
+const STATE_TOMB = 2305843009213693952
+const FNV_OFFSET = -3750763034362895579
+const FNV_PRIME = 1099511628211
+const CHUNK = 999999
+
+# Copy the n input bytes at off into the key arena (map.keys) at koff.
+fn map::key_copy_in(off: i64, koff: i64, n: i64) -> i64 effects(slot 0 leased->leased, slot 5 owned->owned) {
+  var i = 0
+  while i < n @bound(256) {
+    var lim = i + CHUNK
+    if lim > n {
+      lim = n
+    }
+    while i < lim @bound(1000000) {
+      map.keys[koff + i] = std.io.in[off + i]
+      i += 1
+    }
+  }
+  return 0
+}
+
+# Returns 1 when the n input bytes at off equal the n key bytes at koff in map.keys.
+fn map::key_eq(off: i64, koff: i64, n: i64) -> i64 effects(slot 0 leased->leased, slot 5 owned->owned) {
+  var i = 0
+  while i < n @bound(256) {
+    var lim = i + CHUNK
+    if lim > n {
+      lim = n
+    }
+    while i < lim @bound(1000000) {
+      if i64(std.io.in[off + i]) != i64(map.keys[koff + i]) {
+        return 0
+      }
+      i += 1
+    }
+  }
+  return 1
+}
+
+# 64-bit FNV-1a over the n input bytes at off.
+fn map::hash_span(off: i64, n: i64) -> i64 effects(slot 0 leased->leased) {
+  var h = FNV_OFFSET
+  var i = 0
+  while i < n @bound(256) {
+    var lim = i + CHUNK
+    if lim > n {
+      lim = n
+    }
+    while i < lim @bound(1000000) {
+      h = (h ^ i64(std.io.in[off + i])) * FNV_PRIME
+      i += 1
+    }
+  }
+  return h
+}
+
+# Rebuild the table at new_cap slots: compact the live keys into keys_scratch, re-insert every
+# occupied slot into the scratch tables, then swap the scratch regions in (zero copy).
+fn map::rehash(new_cap: i64) -> i64 effects(slots 1,2,3,4,5,6,7,8,9 owned->owned) {
+  var new_mask = new_cap - 1
+  var old_cap = map.meta[0]
+  var live_kb = map.meta[6]
+  new(map.kmeta_scratch, new_cap)
+  new(map.hash_scratch, new_cap)
+  new(map.val_scratch, new_cap)
+  new(map.keys_scratch, live_kb)
+  var koff = 0
+  var i = 0
+  while i < old_cap @bound(256) {
+    var lim = i + CHUNK
+    if lim > old_cap {
+      lim = old_cap
+    }
+    while i < lim @bound(1000000) {
+      var kw = map.kmeta[i]
+      if (kw >> 60) == 1 {
+        var klen = kw & LEN_MASK
+        var koff_old = (kw >> 30) & LEN_MASK
+        var j = 0
+        while j < klen @bound(256) {
+          var jl = j + CHUNK
+          if jl > klen {
+            jl = klen
+          }
+          while j < jl @bound(1000000) {
+            map.keys_scratch[koff + j] = map.keys[koff_old + j]
+            j += 1
+          }
+        }
+        var packed = STATE_OCC | (koff << 30) | klen
+        var h = map.hash[i]
+        var v = map.val[i]
+        koff += klen
+        var p = h & new_mask
+        var placed = 0
+        loop @bound(64) {
+          var n = 0
+          while n < CHUNK @bound(999999) {
+            if map.kmeta_scratch[p] == 0 {
+              map.kmeta_scratch[p] = packed
+              map.hash_scratch[p] = h
+              map.val_scratch[p] = v
+              placed = 1
+              break
+            }
+            p = (p + 1) & new_mask
+            n += 1
+          }
+          if placed == 1 {
+            break
+          }
+        }
+      }
+      i += 1
+    }
+  }
+  drop(map.kmeta)
+  move(map.kmeta_scratch, map.kmeta)
+  new(map.kmeta_scratch, 0)
+  drop(map.hash)
+  move(map.hash_scratch, map.hash)
+  new(map.hash_scratch, 0)
+  drop(map.val)
+  move(map.val_scratch, map.val)
+  new(map.val_scratch, 0)
+  drop(map.keys)
+  move(map.keys_scratch, map.keys)
+  new(map.keys_scratch, 0)
+  map.meta[0] = new_cap
+  map.meta[1] = new_mask
+  map.meta[3] = map.meta[2]
+  map.meta[4] = koff
+  return 0
+}
+
+# Reserve klen bytes at the end of the key arena: grow it when needed and advance key_bytes_used.
+# Returns the offset of the reservation.
+fn map::reserve_keys(klen: i64) -> i64 effects(slot 1 owned->owned, slot 5 owned->owned) {
+  var koff = map.meta[4]
+  var need = koff + klen
+  var rlen = len(map.keys)
+  if need > rlen {
+    var amt = need - rlen
+    if amt < rlen {
+      amt = rlen
+    }
+    if amt < KEY_GROW_MIN {
+      amt = KEY_GROW_MIN
+    }
+    if amt > KEYS_MAX - rlen {
+      amt = KEYS_MAX - rlen
+    }
+    grow(map.keys, amt)
+  }
+  map.meta[4] = need
+  return koff
+}
+
+# Initialise the map with cap slots (clamped to 8..2^25). Returns the capacity.
+export fn map::init(cap_pow2: i64) -> i64 effects(slots 1,2,3,4,5,6,7,8,9 owned->owned) {
+  var c = cap_pow2
+  if c < MIN_CAP {
+    c = MIN_CAP
+  }
+  if c > MAX_CAP {
+    c = MAX_CAP
+  }
+  new(map.kmeta, c)
+  new(map.hash, c)
+  new(map.val, c)
+  new(map.keys, 0)
+  new(map.kmeta_scratch, 0)
+  new(map.hash_scratch, 0)
+  new(map.val_scratch, 0)
+  new(map.keys_scratch, 0)
+  map.meta[0] = c
+  map.meta[1] = c - 1
+  map.meta[2] = 0
+  map.meta[3] = 0
+  map.meta[4] = 0
+  map.meta[5] = 0
+  map.meta[6] = 0
+  return c
+}
+
+# Insert or update the key of the n input bytes at off. Returns 1 when new, 0 when updated.
+export fn map::set_span(off: i64, n: i64, v: i64) -> i64 effects(slot 0 leased->leased, slots 1,2,3,4,5,6,7,8,9 owned->owned) {
+  if map.meta[0] == 0 {
+    map::init(1024)
+  }
+  if (map.meta[3] + 1) * 10 >= map.meta[0] * 7 {
+    if (map.meta[2] << 2) < map.meta[0] || map.meta[0] >= MAX_CAP {
+      map::rehash(map.meta[0])
+    } else {
+      map::rehash(map.meta[0] << 1)
+    }
+  }
+  if (map.meta[4] + n) > KEYS_MAX || (map.meta[4] > KEY_SOFT_LIMIT && map.meta[4] > (map.meta[6] << 1) + KEY_SLACK) {
+    map::rehash(map.meta[0])
+  }
+  var h = map::hash_span(off, n)
+  var mask = map.meta[1]
+  var idx = h & mask
+  var tomb = -1
+  loop @bound(64) {
+    var k = 0
+    while k < CHUNK @bound(999999) {
+      var kw = map.kmeta[idx]
+      var st = kw >> 60
+      if st == 0 {
+        # Insert: reuse the first tombstone, or take the empty slot and count it as used.
+        var dst = idx
+        if tomb >= 0 {
+          dst = tomb
+        } else {
+          map.meta[3] = map.meta[3] + 1
+        }
+        var koff = map::reserve_keys(n)
+        map::key_copy_in(off, koff, n)
+        map.kmeta[dst] = STATE_OCC | (koff << 30) | (n & LEN_MASK)
+        map.hash[dst] = h
+        map.val[dst] = v
+        map.meta[2] = map.meta[2] + 1
+        map.meta[6] = map.meta[6] + n
+        return 1
+      }
+      if st == 1 {
+        if (kw & LEN_MASK) == n {
+          if map.hash[idx] == h {
+            if map::key_eq(off, (kw >> 30) & LEN_MASK, n) == 1 {
+              map.val[idx] = v
+              return 0
+            }
+          }
+        }
+      } else {
+        if tomb < 0 {
+          tomb = idx
+        }
+      }
+      idx = (idx + 1) & mask
+      k += 1
+    }
+  }
+  return 0
+}
+
+# Look up the key of the n input bytes at off. Returns its value (last_found = 1) or 0 (last_found = 0).
+export fn map::get_span(off: i64, n: i64) -> i64 effects(slot 0 leased->leased, slots 1,2,3,4,5 owned->owned) {
+  if map.meta[0] == 0 {
+    map.meta[5] = 0
+    return 0
+  }
+  var h = map::hash_span(off, n)
+  var mask = map.meta[1]
+  var idx = h & mask
+  loop @bound(64) {
+    var k = 0
+    while k < CHUNK @bound(999999) {
+      var kw = map.kmeta[idx]
+      var st = kw >> 60
+      if st == 0 {
+        map.meta[5] = 0
+        return 0
+      }
+      if st == 1 {
+        if (kw & LEN_MASK) == n {
+          if map.hash[idx] == h {
+            if map::key_eq(off, (kw >> 30) & LEN_MASK, n) == 1 {
+              map.meta[5] = 1
+              return map.val[idx]
+            }
+          }
+        }
+      }
+      idx = (idx + 1) & mask
+      k += 1
+    }
+  }
+  return 0
+}
+
+# Delete the key of the n input bytes at off. Returns 1 when deleted, 0 when absent.
+export fn map::del_span(off: i64, n: i64) -> i64 effects(slot 0 leased->leased, slots 1,2,3,4,5 owned->owned) {
+  if map.meta[0] == 0 {
+    return 0
+  }
+  var h = map::hash_span(off, n)
+  var mask = map.meta[1]
+  var idx = h & mask
+  loop @bound(64) {
+    var k = 0
+    while k < CHUNK @bound(999999) {
+      var kw = map.kmeta[idx]
+      var st = kw >> 60
+      if st == 0 {
+        return 0
+      }
+      if st == 1 {
+        if (kw & LEN_MASK) == n {
+          if map.hash[idx] == h {
+            if map::key_eq(off, (kw >> 30) & LEN_MASK, n) == 1 {
+              map.kmeta[idx] = STATE_TOMB
+              map.meta[2] = map.meta[2] - 1
+              map.meta[6] = map.meta[6] - n
+              return 1
+            }
+          }
+        }
+      }
+      idx = (idx + 1) & mask
+      k += 1
+    }
+  }
+  return 0
+}
+
+export fn map::count() -> i64 effects(slot 1 owned->owned) {
+  return map.meta[2]
+}
+
+export fn map::last_found() -> i64 effects(slot 1 owned->owned) {
+  return map.meta[5]
+}

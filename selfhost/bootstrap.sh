@@ -110,9 +110,11 @@ chmod +x "$O/rulc"
 # the other backends and tools, which the `rul` command driver runs from its own directory
 sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" > "$O/x64w.rux"
 sed 's/^const TARGET_DARWIN = 0$/const TARGET_DARWIN = 1/' "$S/aarch64.rux" > "$O/aarch64_macos.rux"
-for t in "x64w $O/x64w.rux" "a64 $S/aarch64.rux" "a64m $O/aarch64_macos.rux" "opt $S/opt/opt.rul" \
+# report-issue: its parts (selfhost/issue/parts/*.rux, in name order) are joined into one program here (not committed)
+cat "$S"/issue/parts/*.rux > "$O/report_issue.rux"
+for t in "x64w $O/x64w.rux" "a64 $S/aarch64.rux" "a64m $O/aarch64_macos.rux" "opt $S/opt/opt.rux" \
     "tier0 $S/tier0/tier0.rux" "tier2 $S/tier2/tier2.rux" "decompile $S/tools/decompile/decompile.rux" \
-    "report_issue $S/issue/report_issue.rul" \
+    "report_issue $O/report_issue.rux" \
     "link $S/tools/link/link.rux" "rl_reader $S/rl_reader.rux"; do
   set -- $t
   "$O/rulc" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }

@@ -1,0 +1,385 @@
+# Rux Standard Library: Region-Backed Multi-Instance Growable Vec (I64 & U8)
+# Port of stdlib/vec.rul (commit 75f5cd5). Same exports, same order, same regions, same layout.
+#
+# Layout in vec.meta (i64, 4096 slots):
+#   Header: meta[0] = num_vecs, meta[1] = i64 arena used, meta[2] = u8 arena used, meta[3] = reserved
+#   Descriptor of id at base = 4 + (id << 2): [kind (0 = none, 1 = I64, 2 = U8), offset, len, cap]
+# Each Vec owns a window [offset, offset + cap) of its arena. When a Vec is full it doubles: if its
+# window is the last one in the arena it grows in place, otherwise it moves to the end of the arena
+# and copies its elements there. Supports >= 2 concurrent logical Vec instances.
+#
+# Growth of an arena to hold `target` slots: grow by target - len, at least len, at least 4096,
+# and never beyond the arena maximum. The rule is written out in each function that grows an arena,
+# because every `fn` of a link module is exported and the export table must stay the same.
+cap 0x0
+
+export region vec.meta: i64 slot 0 len 4096
+export region vec.i64_data: i64 slot 1 min 0 max 4194304
+export region vec.u8_data: u8 slot 2 min 0 max 16777216
+
+# Create an I64 Vec with capacity max(init_cap, 8); returns its id.
+export fn vec::new_i64(init_cap: i64) -> i64 effects(slots 0,1 owned->owned) {
+  var cap = init_cap
+  if cap < 8 {
+    cap = 8
+  }
+  let id = vec.meta[0]
+  vec.meta[0] = id + 1
+  let off = vec.meta[1]
+  let end = off + cap
+  let rlen = len(vec.i64_data)
+  if end > rlen {
+    var g = end - rlen
+    if g < rlen {
+      g = rlen
+    }
+    if g < 4096 {
+      g = 4096
+    }
+    if g > 4194304 - rlen {
+      g = 4194304 - rlen
+    }
+    grow(vec.i64_data, g)
+  }
+  vec.meta[1] = end
+  let b = 4 + (id << 2)
+  vec.meta[b] = 1
+  vec.meta[b + 1] = off
+  vec.meta[b + 2] = 0
+  vec.meta[b + 3] = cap
+  return id
+}
+
+# Create a U8 Vec with capacity max(init_cap, 8); returns its id.
+export fn vec::new_u8(init_cap: i64) -> i64 effects(slots 0,2 owned->owned) {
+  var cap = init_cap
+  if cap < 8 {
+    cap = 8
+  }
+  let id = vec.meta[0]
+  vec.meta[0] = id + 1
+  let off = vec.meta[2]
+  let end = off + cap
+  let rlen = len(vec.u8_data)
+  if end > rlen {
+    var g = end - rlen
+    if g < rlen {
+      g = rlen
+    }
+    if g < 4096 {
+      g = 4096
+    }
+    if g > 16777216 - rlen {
+      g = 16777216 - rlen
+    }
+    grow(vec.u8_data, g)
+  }
+  vec.meta[2] = end
+  let b = 4 + (id << 2)
+  vec.meta[b] = 2
+  vec.meta[b + 1] = off
+  vec.meta[b + 2] = 0
+  vec.meta[b + 3] = cap
+  return id
+}
+
+# Number of elements of Vec `id`.
+export fn vec::len(id: i64) -> i64 effects(slot 0 owned->owned) {
+  return vec.meta[4 + (id << 2) + 2]
+}
+
+# Empty Vec `id` (the length becomes 0; the capacity is kept).
+# Returns 1 for an I64 Vec, 2 for a U8 Vec, -1 for any other kind.
+export fn vec::clear(id: i64) -> i64 effects(slot 0 owned->owned) {
+  let b = 4 + (id << 2)
+  let kind = vec.meta[b]
+  if kind == 1 {
+    vec.meta[b + 2] = 0
+    return 1
+  }
+  if kind == 2 {
+    vec.meta[b + 2] = 0
+    return 2
+  }
+  return -1
+}
+
+# Append `val` to I64 Vec `id`; returns the new length.
+export fn vec::push_i64(id: i64, val: i64) -> i64 effects(slots 0,1 owned->owned) {
+  let b = 4 + (id << 2)
+  let off = vec.meta[b + 1]
+  let count = vec.meta[b + 2]
+  let cap = vec.meta[b + 3]
+  var o = off
+  if count == cap {
+    let ncap = cap << 1
+    let used = vec.meta[1]
+    var inplace = 0
+    var target = used + ncap
+    if off + cap == used {
+      inplace = 1
+      target = off + ncap
+    }
+    let rlen = len(vec.i64_data)
+    if target > rlen {
+      var g = target - rlen
+      if g < rlen {
+        g = rlen
+      }
+      if g < 4096 {
+        g = 4096
+      }
+      if g > 4194304 - rlen {
+        g = 4194304 - rlen
+      }
+      grow(vec.i64_data, g)
+    }
+    vec.meta[1] = target
+    if inplace == 0 {
+      o = used
+      var i = 0
+      while i < count @bound(1000000) {
+        vec.i64_data[o + i] = vec.i64_data[off + i]
+        i = i + 1
+      }
+      vec.meta[b + 1] = o
+    }
+    vec.meta[b + 3] = ncap
+  }
+  vec.i64_data[o + count] = val
+  vec.meta[b + 2] = count + 1
+  return count + 1
+}
+
+# Remove and return the last element of I64 Vec `id`; 0 when it is empty.
+export fn vec::pop_i64(id: i64) -> i64 effects(slots 0,1 owned->owned) {
+  let b = 4 + (id << 2)
+  let count = vec.meta[b + 2]
+  if count == 0 {
+    return 0
+  }
+  let n = count - 1
+  vec.meta[b + 2] = n
+  return vec.i64_data[vec.meta[b + 1] + n]
+}
+
+# Element `idx` of I64 Vec `id`; 0 when `idx` is out of range (idx is compared unsigned).
+export fn vec::get_i64(id: i64, idx: i64) -> i64 effects(slots 0,1 owned->owned) {
+  let b = 4 + (id << 2)
+  let off = vec.meta[b + 1]
+  let count = vec.meta[b + 2]
+  if !(idx <u count) {
+    return 0
+  }
+  return vec.i64_data[off + idx]
+}
+
+# Store `val` at `idx` of I64 Vec `id`; returns 1 on success, 0 when `idx` is out of range.
+export fn vec::set_i64(id: i64, idx: i64, val: i64) -> i64 effects(slots 0,1 owned->owned) {
+  let b = 4 + (id << 2)
+  let off = vec.meta[b + 1]
+  let count = vec.meta[b + 2]
+  if !(idx <u count) {
+    return 0
+  }
+  vec.i64_data[off + idx] = val
+  return 1
+}
+
+# Append all elements of I64 Vec `src` to I64 Vec `dst`; returns the new length of `dst`.
+export fn vec::append_i64(dst: i64, src: i64) -> i64 effects(slots 0,1 owned->owned) {
+  let db = 4 + (dst << 2)
+  let sb = 4 + (src << 2)
+  var doff = vec.meta[db + 1]
+  let dn = vec.meta[db + 2]
+  let dcap = vec.meta[db + 3]
+  let soff = vec.meta[sb + 1]
+  let sn = vec.meta[sb + 2]
+  let need = dn + sn
+  if need > dcap {
+    var ncap = dcap << 1
+    if ncap < need {
+      ncap = need
+    }
+    let used = vec.meta[1]
+    var inplace = 0
+    var target = used + ncap
+    if doff + dcap == used {
+      inplace = 1
+      target = doff + ncap
+    }
+    let rlen = len(vec.i64_data)
+    if target > rlen {
+      var g = target - rlen
+      if g < rlen {
+        g = rlen
+      }
+      if g < 4096 {
+        g = 4096
+      }
+      if g > 4194304 - rlen {
+        g = 4194304 - rlen
+      }
+      grow(vec.i64_data, g)
+    }
+    vec.meta[1] = target
+    if inplace == 0 {
+      var i = 0
+      while i < dn @bound(1000000) {
+        vec.i64_data[used + i] = vec.i64_data[doff + i]
+        i = i + 1
+      }
+      doff = used
+      vec.meta[db + 1] = doff
+    }
+    vec.meta[db + 3] = ncap
+  }
+  let at = doff + dn
+  var j = 0
+  while j < sn @bound(1000000) {
+    vec.i64_data[at + j] = vec.i64_data[soff + j]
+    j = j + 1
+  }
+  vec.meta[db + 2] = need
+  return need
+}
+
+# Append `val` to U8 Vec `id`; returns the new length.
+export fn vec::push_u8(id: i64, val: u8) -> i64 effects(slots 0,2 owned->owned) {
+  let b = 4 + (id << 2)
+  let off = vec.meta[b + 1]
+  let count = vec.meta[b + 2]
+  let cap = vec.meta[b + 3]
+  var o = off
+  if count == cap {
+    let ncap = cap << 1
+    let used = vec.meta[2]
+    var inplace = 0
+    var target = used + ncap
+    if off + cap == used {
+      inplace = 1
+      target = off + ncap
+    }
+    let rlen = len(vec.u8_data)
+    if target > rlen {
+      var g = target - rlen
+      if g < rlen {
+        g = rlen
+      }
+      if g < 4096 {
+        g = 4096
+      }
+      if g > 16777216 - rlen {
+        g = 16777216 - rlen
+      }
+      grow(vec.u8_data, g)
+    }
+    vec.meta[2] = target
+    if inplace == 0 {
+      o = used
+      var i = 0
+      while i < count @bound(1000000) {
+        vec.u8_data[o + i] = vec.u8_data[off + i]
+        i = i + 1
+      }
+      vec.meta[b + 1] = o
+    }
+    vec.meta[b + 3] = ncap
+  }
+  vec.u8_data[o + count] = val
+  vec.meta[b + 2] = count + 1
+  return count + 1
+}
+
+# Remove and return the last element of U8 Vec `id`; 0 when it is empty.
+export fn vec::pop_u8(id: i64) -> u8 effects(slots 0,2 owned->owned) {
+  let b = 4 + (id << 2)
+  let count = vec.meta[b + 2]
+  if count == 0 {
+    return u8(0)
+  }
+  let n = count - 1
+  vec.meta[b + 2] = n
+  return vec.u8_data[vec.meta[b + 1] + n]
+}
+
+# Element `idx` of U8 Vec `id`; 0 when `idx` is out of range (idx is compared unsigned).
+export fn vec::get_u8(id: i64, idx: i64) -> u8 effects(slots 0,2 owned->owned) {
+  let b = 4 + (id << 2)
+  let off = vec.meta[b + 1]
+  let count = vec.meta[b + 2]
+  if !(idx <u count) {
+    return u8(0)
+  }
+  return vec.u8_data[off + idx]
+}
+
+# Store `val` at `idx` of U8 Vec `id`; returns 1 on success, 0 when `idx` is out of range.
+export fn vec::set_u8(id: i64, idx: i64, val: u8) -> i64 effects(slots 0,2 owned->owned) {
+  let b = 4 + (id << 2)
+  let off = vec.meta[b + 1]
+  let count = vec.meta[b + 2]
+  if !(idx <u count) {
+    return 0
+  }
+  vec.u8_data[off + idx] = val
+  return 1
+}
+
+# Append all elements of U8 Vec `src` to U8 Vec `dst`; returns the new length of `dst`.
+export fn vec::append_u8(dst: i64, src: i64) -> i64 effects(slots 0,2 owned->owned) {
+  let db = 4 + (dst << 2)
+  let sb = 4 + (src << 2)
+  var doff = vec.meta[db + 1]
+  let dn = vec.meta[db + 2]
+  let dcap = vec.meta[db + 3]
+  let soff = vec.meta[sb + 1]
+  let sn = vec.meta[sb + 2]
+  let need = dn + sn
+  if need > dcap {
+    var ncap = dcap << 1
+    if ncap < need {
+      ncap = need
+    }
+    let used = vec.meta[2]
+    var inplace = 0
+    var target = used + ncap
+    if doff + dcap == used {
+      inplace = 1
+      target = doff + ncap
+    }
+    let rlen = len(vec.u8_data)
+    if target > rlen {
+      var g = target - rlen
+      if g < rlen {
+        g = rlen
+      }
+      if g < 4096 {
+        g = 4096
+      }
+      if g > 16777216 - rlen {
+        g = 16777216 - rlen
+      }
+      grow(vec.u8_data, g)
+    }
+    vec.meta[2] = target
+    if inplace == 0 {
+      var i = 0
+      while i < dn @bound(1000000) {
+        vec.u8_data[used + i] = vec.u8_data[doff + i]
+        i = i + 1
+      }
+      doff = used
+      vec.meta[db + 1] = doff
+    }
+    vec.meta[db + 3] = ncap
+  }
+  let at = doff + dn
+  var j = 0
+  while j < sn @bound(1000000) {
+    vec.u8_data[at + j] = vec.u8_data[soff + j]
+    j = j + 1
+  }
+  vec.meta[db + 2] = need
+  return need
+}

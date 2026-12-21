@@ -1,0 +1,766 @@
+
+# ---------------------------------------------------------------- processes (git and gh)
+# Rust run_bounded_command without a shell (owner decision D-1, selfhost/design/mcp.md: argv is an
+# array, never a shell). One run is:
+#   1. pr_begin: remove and make a private directory T = /tmp/rul-ri-<pid> (mkdir(2), mode 0700,
+#      so a path that is already there makes the run fail instead of being followed);
+#   2. pr_body (optional): the stdin payload goes to the file T/b (O_CREAT|O_EXCL, mode 0600);
+#   3. pr_prog and pr_arg*: the argument strings, NUL-terminated, in region 3 from offset 0 (word
+#      2309 = their count, words 2310.. = their offsets, then their addresses for execvp);
+#   4. pr_exec: pipe2(O_CLOEXEC) and fork(2). The child opens T/b or /dev/null as stdin and T/o, T/e
+#      (O_CREAT|O_EXCL, 0600) as stdout and stderr, changes to the directory, and calls execvp(3),
+#      which searches PATH like Rust's Command. When a step fails the child writes errno to the
+#      pipe and calls _exit(127). The parent reads the pipe (end of file: the exec worked), reaps
+#      the child with waitpid(2), reads the first 65536 bytes of T/o and T/e (decoded like
+#      String::from_utf8_lossy) and removes T.
+# Word 2373 = the length of argv[0] (the program). Words 2376/2377 = the raw stdout bytes (before
+# the lossy decoding), for the assembler's .rl image.
+# Results: word 2222 = status (0..255 the exit code, -1 the spawn failed with errno in word 2300,
+# -3 a signal stopped it), 2223/2224 stdout, 2225/2226 stderr, 2370 the full size of stdout.
+# Region 3 also holds a path area from PATHO (word 2221 = its length) for T and its files, the
+# directory and /dev/null. The address of region 3 comes from memchr(3) on its first byte.
+
+# c_reset(): empty the argument buffer
+fn rl::c_reset() -> i64 {
+  gl[2220] = 0
+  return 0
+}
+
+# c_byte(b): append one byte to the argument buffer (exit 2 with a message when it is full)
+fn rl::c_byte(b: i64) -> i64 {
+  let n = gl[2220]
+  if 61430 < n {
+    rl::to_fd(2)
+    rl::puts_const(K_CMDLIM_OFF, K_CMDLIM_LEN)
+    rl::flush()
+    sys_exit(2)
+  }
+  cmd[n] = u8(b)
+  gl[2220] = n + 1
+  return 0
+}
+
+# c_const(off, len): append constant data to the command buffer
+fn rl::c_const(off: i64, len: i64) -> i64 {
+  var i = 0
+  while i < len {
+    rl::c_byte(i64(msg[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# c_heap(off, len): append heap bytes to the command buffer
+fn rl::c_heap(off: i64, len: i64) -> i64 {
+  var i = 0
+  while i < len {
+    rl::c_byte(i64(heap[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# p_byte(b): append one byte to the path area (exit 2 with a message when it is full)
+fn rl::p_byte(b: i64) -> i64 {
+  let n = gl[2221]
+  if 4090 < n {
+    rl::to_fd(2)
+    rl::puts_const(K_CMDLIM_OFF, K_CMDLIM_LEN)
+    rl::flush()
+    sys_exit(2)
+  }
+  let at = PATHO + n
+  cmd[at] = u8(b)
+  gl[2221] = n + 1
+  return 0
+}
+
+# p_heap(off, len): append heap bytes to the path area
+fn rl::p_heap(off: i64, len: i64) -> i64 {
+  var i = 0
+  while i < len {
+    rl::p_byte(i64(heap[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# p_const(off, len): append constant data to the path area
+fn rl::p_const(off: i64, len: i64) -> i64 {
+  var i = 0
+  while i < len {
+    rl::p_byte(i64(msg[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# t_name(): the private directory name /tmp/rul-ri-<pid> in the heap (words 2227, 2228), made once
+fn rl::t_name() -> i64 {
+  let have = gl[2228]
+  if 0 < have {
+    return 0
+  }
+  let pid = getpid()
+  let s = rl::app_const(K_TMP_OFF, K_TMP_LEN)
+  rl::app_dec(pid)
+  let e = gl[2]
+  let l = e - s
+  gl[2227] = s
+  gl[2228] = l
+  return 0
+}
+
+# p_file(name): the path area becomes T (name 0) or T/<name byte>, NUL-terminated; returns its
+# length without the NUL
+fn rl::p_file(name: i64) -> i64 {
+  gl[2221] = 0
+  let to = gl[2227]
+  let tl = gl[2228]
+  rl::p_heap(to, tl)
+  if 0 < name {
+    rl::p_byte(47)
+    rl::p_byte(name)
+  }
+  # name `s` is the reproducer T/s.rul (the driver picks .rul by the extension)
+  if name == 115 {
+    rl::p_const(K_DOTRUL_OFF, K_DOTRUL_LEN)
+  }
+  # name `r` is the image T/r.rl that the assembler made (for `rul decompile`)
+  if name == 114 {
+    rl::p_const(K_DOTRL_OFF, K_DOTRL_LEN)
+  }
+  let n = gl[2221]
+  rl::p_byte(0)
+  return n
+}
+
+# f_unlink(n): unlink(2) of the path area (n bytes before its NUL); returns its result
+fn rl::f_unlink(n: i64) -> i64 {
+  let ln = n + 1
+  let po = PATHO + 0
+  let r = unlink(nul(cmd, po, ln))
+  return r
+}
+
+# f_rmdir(n): rmdir(2) of the path area; returns its result
+fn rl::f_rmdir(n: i64) -> i64 {
+  let ln = n + 1
+  let po = PATHO + 0
+  let r = rmdir(nul(cmd, po, ln))
+  return r
+}
+
+# f_chdir(n): chdir(2) to the path area; returns its result
+fn rl::f_chdir(n: i64) -> i64 {
+  let ln = n + 1
+  let po = PATHO + 0
+  let r = chdir(nul(cmd, po, ln))
+  return r
+}
+
+# f_mkdir(n): mkdir(2) of the path area with mode 0700; returns its result
+fn rl::f_mkdir(n: i64) -> i64 {
+  let ln = n + 1
+  let po = PATHO + 0
+  let mode = 448 + 0
+  let r = mkdir(nul(cmd, po, ln), mode)
+  return r
+}
+
+# f_open(n, flags): open the path area (n bytes) with these flags and mode 0600; returns the fd
+fn rl::f_open(n: i64, fl: i64) -> i64 {
+  let z = PATHO + 0
+  let md = 384 + 0
+  let dir = (-100) + 0
+  let fd = sys_open_at(dir, cmd, z, n, fl, md)
+  return fd
+}
+
+# f_ropen(n, flags): open(2) of the path area (n bytes) with these flags and mode 0600; returns the
+# raw descriptor (SysOpenAt gives a handle of the runtime's own, which dup2 cannot use)
+fn rl::f_ropen(n: i64, fl: i64) -> i64 {
+  let ln = n + 1
+  let f = fl + 0
+  let md = 384 + 0
+  let po = PATHO + 0
+  let r = open(nul(cmd, po, ln), f, md)
+  return r
+}
+
+# f_close(fd): close(2) of a raw descriptor
+fn rl::f_close(fd: i64) -> i64 {
+  let f = fd + 0
+  let r = close(f)
+  return r
+}
+
+# t_remove(): remove T/b, T/o, T/e, T/s.rul, T/r.rl and the directory T (each one only when it is there)
+fn rl::t_remove() -> i64 {
+  let nb = rl::p_file(98)
+  rl::f_unlink(nb)
+  let no = rl::p_file(111)
+  rl::f_unlink(no)
+  let ne = rl::p_file(101)
+  rl::f_unlink(ne)
+  let ns = rl::p_file(115)
+  rl::f_unlink(ns)
+  let nr = rl::p_file(114)
+  rl::f_unlink(nr)
+  let nt = rl::p_file(0)
+  rl::f_rmdir(nt)
+  return 0
+}
+
+# pr_begin(doff, dlen): start a run in directory heap[doff, doff+dlen) (dlen -1: the current one).
+# Makes the private directory; word 2235 = 1 when that failed (the run then reports errno 2).
+fn rl::pr_begin(doff: i64, dlen: i64) -> i64 {
+  gl[2232] = doff
+  gl[2233] = dlen
+  gl[2234] = 0
+  gl[2235] = 0
+  rl::t_name()
+  rl::t_remove()
+  let n = rl::p_file(0)
+  let r = rl::f_mkdir(n)
+  if r < 0 {
+    gl[2235] = 1
+  }
+  return 0
+}
+
+# pr_body(off, len): write heap[off, off+len) to T/b, the stdin of the run
+fn rl::pr_body(off: i64, len: i64) -> i64 {
+  rl::pr_wfile(98, off, len)
+  let failed = gl[2235]
+  if failed == 0 {
+    gl[2234] = 1
+  }
+  return 0
+}
+
+# pr_wfile(name, off, len): write heap[off, off+len) to the new file T/<name> (word 2235 = 1 when
+# that fails)
+fn rl::pr_wfile(name: i64, off: i64, len: i64) -> i64 {
+  var done = 0
+  var w = 0
+  let failed = gl[2235]
+  if failed == 1 {
+    return 0
+  }
+  let pl = rl::p_file(name)
+  let fd = rl::f_open(pl, 193)
+  if fd < 0 {
+    gl[2235] = 1
+    return 0
+  }
+  done = 0
+  while done < len {
+    let at = off + done
+    let left = len - done
+    w = sys_write(fd, heap, at, left)
+    let werr = w < 1
+    if werr {
+      gl[2235] = 1
+    }
+    break if werr
+    done = done + w
+  }
+  sys_close(fd)
+  return 0
+}
+
+# a_start(): start the next argument string at the end of the argument buffer (at most 18)
+fn rl::a_start() -> i64 {
+  let k = gl[2309]
+  if 17 < k {
+    rl::to_fd(2)
+    rl::puts_const(K_CMDLIM_OFF, K_CMDLIM_LEN)
+    rl::flush()
+    sys_exit(2)
+  }
+  let w = 2310 + k
+  let o = gl[2220]
+  gl[w] = o
+  gl[2309] = k + 1
+  return 0
+}
+
+# pr_prog(koff, klen): start the argument list with the program constant [koff, koff+klen)
+fn rl::pr_prog(ko: i64, kl: i64) -> i64 {
+  gl[2230] = ko
+  gl[2231] = kl
+  gl[2373] = kl
+  rl::c_reset()
+  gl[2309] = 0
+  rl::a_start()
+  rl::c_const(ko, kl)
+  rl::c_byte(0)
+  return 0
+}
+
+# pr_arg(koff, klen, off, len): one argument, constant [koff, koff+klen) then heap [off, off+len)
+# (len 0 for none)
+fn rl::pr_arg(ko: i64, kl: i64, off: i64, len: i64) -> i64 {
+  rl::a_start()
+  rl::c_const(ko, kl)
+  rl::c_heap(off, len)
+  rl::c_byte(0)
+  return 0
+}
+
+# rd_file(name): the first 65536 bytes of T/<name byte>, raw, appended to the heap; returns their
+# count (G_R+0 = their offset), or -1 when the file cannot be opened
+fn rl::rd_file(name: i64) -> i64 {
+  var n = 0
+  var r = 0
+  var st = 0
+  let pl = rl::p_file(name)
+  let z = PATHO + 0
+  let fl = 0 + 0
+  let md = 0 + 0
+  let dir = (-100) + 0
+  let fd = sys_open_at(dir, cmd, z, pl, fl, md)
+  if fd < 0 {
+    return -1
+  }
+  st = gl[2]
+  let top = st + 65536
+  if HEAP_CAP < top {
+    rl::to_fd(2)
+    rl::puts_const(K_LIMIT_OFF, K_LIMIT_LEN)
+    rl::flush()
+    sys_exit(2)
+  }
+  n = 0
+  loop {
+    let left = 65536 - n
+    break if left < 1
+    let pos = st + n
+    r = sys_read(fd, heap, pos, left)
+    break if r < 1
+    n = n + r
+  }
+  sys_close(fd)
+  gl[2] = st + n
+  gl[120] = st
+  return n
+}
+
+# lossy(off, len): String::from_utf8_lossy of heap[off, off+len), appended to the heap; returns its
+# offset (the length is the heap end minus it). Each maximal invalid prefix of a sequence becomes
+# U+FFFD, as in Rust's Utf8Chunks.
+fn rl::lossy(off: i64, len: i64) -> i64 {
+  var st = 0
+  var i = 0
+  var n = 0
+  var k = 0
+  var lo = 0
+  var hi = 0
+  var a = 0
+  var z = 0
+  var j = 0
+  st = gl[2]
+  i = 0
+  while i < len {
+    let p = off + i
+    let bi = i64(heap[p])
+    n = 0
+    lo = 128
+    hi = 191
+    if bi < 128 {
+      n = 1
+    }
+    if (193 < bi) && (bi < 224) {
+      n = 2
+    }
+    if bi == 224 {
+      lo = 160
+    }
+    if (223 < bi) && (bi < 240) {
+      n = 3
+    }
+    if bi == 237 {
+      hi = 159
+    }
+    if bi == 240 {
+      lo = 144
+    }
+    if (239 < bi) && (bi < 245) {
+      n = 4
+    }
+    if bi == 244 {
+      hi = 143
+    }
+    k = 1
+    loop {
+      break if !(k < n)
+      let q0 = i + k
+      break if !(q0 < len)
+      let q = off + q0
+      let ci = i64(heap[q])
+      a = 128
+      z = 191
+      if k == 1 {
+        a = lo + 0
+        z = hi + 0
+      }
+      break if (ci < a) || (z < ci)
+      k = k + 1
+    }
+    let whole = k == n
+    if whole {
+      j = 0
+      while j < n {
+        let r1 = p + j
+        rl::app_byte(i64(heap[r1]))
+        j = j + 1
+      }
+      i = i + n
+    }
+    let part = !whole
+    if part {
+      rl::app_byte(239)
+      rl::app_byte(191)
+      rl::app_byte(189)
+      i = i + k
+    }
+  }
+  return st
+}
+
+# rd_text(name): T/<name byte> decoded (an absent file reads as empty); G_R+0/+1 = the text
+fn rl::rd_text(name: i64) -> i64 {
+  let n = rl::rd_file(name)
+  if n < 0 {
+    let hp = gl[2]
+    gl[120] = hp
+    gl[121] = 0
+    return 0
+  }
+  let raw = gl[120]
+  gl[2374] = raw
+  gl[2375] = n
+  let s = rl::lossy(raw, n)
+  let e = gl[2]
+  let l = e - s
+  gl[120] = s
+  gl[121] = l
+  return 0
+}
+
+# child_fail(wfd): in the child, write errno to the pipe and leave with _exit(127)
+fn rl::child_fail(wfd: i64) -> i64 {
+  let ep = __errno_location()
+  let four = 4 + 0
+  let wf = wfd + 0
+  let w = write(wf, ep, four)
+  let code = 127 + 0
+  _exit(code)
+  sys_exit(127)
+  return 0
+}
+
+# child_fd(fd, target, wfd): in the child, make fd the descriptor target (dup2); fd < 0 fails
+fn rl::child_fd(fd: i64, tg: i64, wfd: i64) -> i64 {
+  if fd < 0 {
+    rl::child_fail(wfd)
+  }
+  let f = fd + 0
+  let t = tg + 0
+  let r = dup2(f, t)
+  if r < 0 {
+    rl::child_fail(wfd)
+  }
+  if 2 < fd {
+    rl::f_close(fd)
+  }
+  return 0
+}
+
+# pr_child(wfd): the child side of a run (never returns)
+fn rl::pr_child(wfd: i64) -> i64 {
+  var fd = 0
+  fd = -1
+  let hasin = gl[2234]
+  let inf = hasin == 1
+  if inf {
+    let pb = rl::p_file(98)
+    fd = rl::f_ropen(pb, 0)
+  }
+  let nin = !inf
+  if nin {
+    gl[2221] = 0
+    rl::p_const(K_DEVNULL_OFF, K_DEVNULL_LEN)
+    let pn = gl[2221]
+    rl::p_byte(0)
+    fd = rl::f_ropen(pn, 0)
+  }
+  rl::child_fd(fd, 0, wfd)
+  let po = rl::p_file(111)
+  let fo = rl::f_ropen(po, 193)
+  rl::child_fd(fo, 1, wfd)
+  let pe = rl::p_file(101)
+  let fe = rl::f_ropen(pe, 193)
+  rl::child_fd(fe, 2, wfd)
+  let dl = gl[2233]
+  if (-1) < dl {
+    gl[2221] = 0
+    let dof = gl[2232]
+    rl::p_heap(dof, dl)
+    let pd = gl[2221]
+    rl::p_byte(0)
+    let cr = rl::f_chdir(pd)
+    if cr < 0 {
+      rl::child_fail(wfd)
+    }
+  }
+  let kl = gl[2373]
+  let pl = kl + 1
+  let argc = gl[2309]
+  let ac = argc + 1
+  let z = 0 + 0
+  let av = 2310 + 0
+  let er = execvp(nul(cmd, z, pl), mut(gl, av, ac))
+  rl::child_fail(wfd)
+  return 0
+}
+
+# pr_run(): fork and exec the argument list, then wait (see the top); sets words 2222 and 2300
+fn rl::pr_run() -> i64 {
+  var k = 0
+  var base = 0
+  var argc = 0
+  var pid = 0
+  var r = 0
+  var rfd = 0
+  var wfd = 0
+  var got = 0
+  var tries = 0
+  var st = 0
+  let b0i = i64(cmd[0])
+  let z = 0 + 0
+  let one = 1 + 0
+  base = memchr(ro(cmd, z, one), b0i, one)
+  argc = gl[2309]
+  k = 0
+  while k < argc {
+    let wi = 2310 + k
+    let o = gl[wi]
+    gl[wi] = base + o
+    k = k + 1
+  }
+  let wn = 2310 + argc
+  gl[wn] = 0
+  gl[2302] = 0
+  let c2302 = 2302 + 0
+  let cloexec = 524288 + 0
+  let pr = pipe2(mut(gl, c2302, one), cloexec)
+  if pr < 0 {
+    gl[2300] = 24
+    return 0
+  }
+  let fds = gl[2302]
+  rfd = fds & 4294967295
+  wfd = fds >> 32
+  pid = fork()
+  if pid == 0 {
+    rl::pr_child(wfd)
+  }
+  rl::f_close(wfd)
+  let rf = rfd + 0
+  if pid < 0 {
+    rl::f_close(rfd)
+    gl[2300] = 11
+    return 0
+  }
+  let hp = gl[2]
+  let top = hp + 8
+  if HEAP_CAP < top {
+    rl::to_fd(2)
+    rl::puts_const(K_LIMIT_OFF, K_LIMIT_LEN)
+    rl::flush()
+    sys_exit(2)
+  }
+  let zb = u8(0)
+  heap[hp] = zb
+  let h1 = hp + 1
+  let h2 = hp + 2
+  let h3 = hp + 3
+  heap[h1] = zb
+  heap[h2] = zb
+  heap[h3] = zb
+  got = 0
+  loop {
+    let left = 4 - got
+    break if left < 1
+    let pos = hp + got
+    r = read(rf, mut(heap, pos, left), left)
+    break if r < 1
+    got = got + r
+  }
+  rl::f_close(rfd)
+  let cpid = pid + 0
+  let c2303 = 2303 + 0
+  tries = 0
+  loop {
+    gl[2303] = 0
+    let wr = waitpid(cpid, mut(gl, c2303, one), z)
+    break if (-1) < wr
+    tries = tries + 1
+    break if 1000 < tries
+  }
+  let wst = gl[2303]
+  st = wst & 65535
+  if got == 4 {
+    let e0i = i64(heap[hp])
+    let e1i = i64(heap[h1])
+    let e2i = i64(heap[h2])
+    let s1 = e1i * 256
+    let s2 = e2i * 65536
+    let ea = e0i + s1
+    let eb = ea + s2
+    gl[2300] = eb
+    return 0
+  }
+  let sigbits = st & 127
+  let exited = sigbits == 0
+  if exited {
+    let hi8 = st >> 8
+    let code = hi8 & 255
+    gl[2222] = code
+  }
+  let killed = !exited
+  if killed {
+    gl[2222] = -3
+  }
+  return 0
+}
+
+# pr_exec(): run the argument list and collect the status and output (see the top)
+fn rl::pr_exec() -> i64 {
+  gl[2222] = -1
+  gl[2300] = 2
+  let failed = gl[2235]
+  if failed == 0 {
+    rl::pr_run()
+  }
+  gl[2375] = 0
+  rl::rd_text(111)
+  let ro = gl[2374]
+  let rn = gl[2375]
+  gl[2376] = ro
+  gl[2377] = rn
+  let oo = gl[120]
+  let ol = gl[121]
+  gl[2223] = oo
+  gl[2224] = ol
+  rl::rd_text(101)
+  let eo = gl[120]
+  let el = gl[121]
+  gl[2225] = eo
+  gl[2226] = el
+  let osz = rl::t_size(111)
+  gl[2370] = osz
+  rl::t_remove()
+  return 0
+}
+
+# app_strerror(e): append strerror(e) to the heap (the text Rust's io::Error prints)
+fn rl::app_strerror(e: i64) -> i64 {
+  let ev = e + 0
+  let sp = strerror(ev)
+  let n = strlen(sp)
+  let hp = gl[2]
+  let top = hp + n
+  if HEAP_CAP < top {
+    rl::to_fd(2)
+    rl::puts_const(K_LIMIT_OFF, K_LIMIT_LEN)
+    rl::flush()
+    sys_exit(2)
+  }
+  let r = memcpy(mut(heap, hp, n), sp, n)
+  gl[2] = top
+  return 0
+}
+
+# pr_spawn_err(): append "failed to spawn 'PROG': <strerror> (os error N)" for a run with status
+# -1 (errno in word 2300); returns its offset (the length is the heap end minus it)
+fn rl::pr_spawn_err() -> i64 {
+  let s = rl::app_const(K_SPAWN_A_OFF, K_SPAWN_A_LEN)
+  let ko = gl[2230]
+  let kl = gl[2231]
+  rl::app_const(ko, kl)
+  rl::app_const(K_SPAWN_B_OFF, K_SPAWN_B_LEN)
+  let e = gl[2300]
+  rl::app_strerror(e)
+  rl::app_const(K_SPAWN_C_OFF, K_SPAWN_C_LEN)
+  rl::app_dec(e)
+  rl::app_byte(41)
+  return s
+}
+
+# pr_exit_err(koff, klen): append "<constant> exited with status <code>: <detail>" for a run that did
+# not succeed (detail: trimmed stderr, or trimmed stdout when stderr is blank); returns its offset
+fn rl::pr_exit_err(ko: i64, kl: i64) -> i64 {
+  var dof = 0
+  var dl = 0
+  let s = rl::app_const(ko, kl)
+  rl::app_const(K_EXITED_OFF, K_EXITED_LEN)
+  let st = gl[2222]
+  let sig = st == -3
+  if sig {
+    rl::app_const(K_SIGNAL_OFF, K_SIGNAL_LEN)
+  }
+  let nsig = !sig
+  if nsig {
+    rl::app_dec(st)
+  }
+  rl::app_byte(58)
+  rl::app_byte(32)
+  let eo = gl[2225]
+  let el = gl[2226]
+  rl::trim(eo, el)
+  dof = gl[120]
+  dl = gl[121]
+  if dl == 0 {
+    let oo = gl[2223]
+    let ol = gl[2224]
+    rl::trim(oo, ol)
+    dof = gl[120]
+    dl = gl[121]
+  }
+  rl::app_heap(dof, dl)
+  return s
+}
+
+# t_size(name): the size of T/<name byte> (stat(2)), or -1 when it is not there
+fn rl::t_size(name: i64) -> i64 {
+  let pl = rl::p_file(name)
+  let z = PATHO + 0
+  let fl = 0 + 0
+  let dir = (-100) + 0
+  let out = 2240 + 0
+  gl[2240] = -1
+  let sp = sys_stat(dir, cmd, z, pl, fl, gl, out)
+  let ok = sp == 0
+  let sz = gl[2240]
+  if ok {
+    return sz
+  }
+  let m1 = 0 - 1
+  return m1
+}
+
+# pr_prog_h(off, len): start the argument list with the program heap[off, off+len)
+fn rl::pr_prog_h(off: i64, len: i64) -> i64 {
+  gl[2230] = K_RUL_OFF
+  gl[2231] = K_RUL_LEN
+  gl[2373] = len
+  rl::c_reset()
+  gl[2309] = 0
+  rl::a_start()
+  rl::c_heap(off, len)
+  rl::c_byte(0)
+  return 0
+}

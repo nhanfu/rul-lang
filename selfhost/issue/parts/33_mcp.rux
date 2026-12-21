@@ -1,0 +1,156 @@
+# ---------------------------------------------------------------- --mcp-stdin (rul_report_issue)
+# The Rul MCP server (selfhost/mcp, tool rul_report_issue) checks the arguments that Rust's
+# tool_report_issue checks itself (action, target, category, title, summary, the two booleans, the
+# reproducer count and the rul_path read), then runs `report_issue --mcp-stdin` with the request on
+# stdin. The request is 15 slots in order, each an 8-byte little-endian length (all bytes 255:
+# absent) and then the bytes:
+#   0..10  the fields G_FIELD+2k (7, the CLI --target text, is always absent; 10 is the path of the
+#          .rl reproducer to load, a file in the server's private directory for rl_path and rl_hex)
+#   11     the rul text (rul_source, or the rul_path text)
+#   12     an error to answer when the reproducer is loaded (INVALID_REQUEST): the rl_path the
+#          server could not read (D-2), or the rl_hex decode error
+#   13     the rl_path as given (its display path); absent for rl_hex
+#   14     flags: submit, user_confirmed, allow_duplicate, the target code, 1 when slot 11 is rul_path
+#          text (it goes through redact_rul_reproducer first, as tool_report_issue does)
+# The answer is the --json form: one JSON line, exit 0 (outcome) or 1 (error).
+# Words: 2400 the .rl kind (0 --file, 1 rl_path, 2 rl_hex), 2401/2402 the display path,
+# 2403/2404 the error of slot 12 (length -1: none).
+
+# mcp_mode(): 1 when the only argument is --mcp-stdin
+fn rl::mcp_mode() -> i64 {
+  let argc = gl[3]
+  if !(argc == 1) {
+    return 0
+  }
+  rl::arg_at(0)
+  let o = gl[120]
+  let l = gl[121]
+  let m = rl::eq_hc(o, l, K_MCPF_OFF, K_MCPF_LEN)
+  return m
+}
+
+# le8(p): the little-endian i64 of the 8 heap bytes at p
+fn rl::le8(p: i64) -> i64 {
+  var v = 0
+  var j = 7
+  while !(j < 0) {
+    v = (v << 8) | i64(heap[p + j])
+    j = j - 1
+  }
+  return v
+}
+
+# mcp_load(): read the request from stdin into the heap and set the fields, flags, target and
+# reproducer words. Unsupported (exit 2) when the request is malformed.
+fn rl::mcp_load() -> i64 {
+  var st = 0
+  var n = 0
+  var r = 0
+  var p = 0
+  var k = 0
+  var ln = 0
+  var e = 0
+  var fl = 0
+  gl[2360] = 0
+  gl[2363] = 0
+  gl[2366] = -1
+  st = gl[2]
+  n = 0
+  r = 0
+  loop {
+    let pos = st + n
+    let left = HEAP_CAP - pos
+    if left < 65536 {
+      rl::to_fd(2)
+      rl::puts_const(K_LIMIT_OFF, K_LIMIT_LEN)
+      rl::flush()
+      sys_exit(2)
+    }
+    r = sys_read(0, heap, pos, 65536)
+    if r < 1 {
+      break
+    }
+    n = n + r
+  }
+  e = st + n
+  gl[2] = e
+  p = st
+  k = 0
+  fl = -1
+  while !(14 < k) {
+    let hd = p + 8
+    if e < hd {
+      rl::emit_unsupported(2)
+    }
+    ln = rl::le8(p)
+    p = hd
+    if !(ln == -1) {
+      let badl = ln < 0
+      let over = e < (p + ln)
+      if badl || over {
+        rl::emit_unsupported(2)
+      }
+      if k < 11 {
+        let w = (k * 2) + 16
+        gl[w] = p
+        gl[w + 1] = ln
+      }
+      if k == 11 {
+        gl[2360] = 1
+        gl[2361] = p
+        gl[2362] = ln
+      }
+      if k == 12 {
+        gl[2403] = p
+        gl[2404] = ln
+      }
+      if k == 13 {
+        gl[2401] = p
+        gl[2402] = ln
+      }
+      if k == 14 {
+        if ln < 5 {
+          rl::emit_unsupported(2)
+        }
+        fl = p
+      }
+      p = p + ln
+    }
+    k = k + 1
+  }
+  if fl == -1 {
+    rl::emit_unsupported(2)
+  }
+  gl[2100] = i64(heap[fl])
+  gl[2101] = i64(heap[fl + 1])
+  gl[2102] = i64(heap[fl + 2])
+  gl[2103] = 1
+  gl[2106] = i64(heap[fl + 3])
+  # the reproducer: slot 10 (an .rl file) or slot 12 (an error to answer) is mode 2
+  let fll = gl[37]
+  let hasf = -1 < fll
+  let xl = gl[2404]
+  let hasx = -1 < xl
+  if hasf || hasx {
+    gl[2360] = 2
+    gl[2400] = 2
+    let dl = gl[2402]
+    if -1 < dl {
+      gl[2400] = 1
+    }
+  }
+  # rul_path text goes through redact_rul_reproducer first
+  let red = i64(heap[fl + 4]) == 1
+  let mode = gl[2360]
+  let m1 = mode == 1
+  if red && m1 {
+    let xo = gl[2361]
+    let xn = gl[2362]
+    rl::redact_rul(xo, xn)
+    let ro = gl[120]
+    let rn = gl[121]
+    gl[2361] = ro
+    gl[2362] = rn
+  }
+  return 0
+}

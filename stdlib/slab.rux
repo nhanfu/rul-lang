@@ -1,0 +1,299 @@
+# Rul v1.1 Standard Library: Generational Slab Allocator (CAP_NONE, Zero Loops)
+#
+# Manages fixed-stride records inside two Plain lo=0 regions (`TaskSpawn` & `ET_DYN` safe):
+#   - `slab.meta` (slot 0, i64:plain, lo=0 hi=4194304):
+#       Header [0..8):
+#         [0] = stride_bytes (>= 1 when initialized)
+#         [1] = high_water   (monotonic bumped slot count, 0..=MAX_SLOTS)
+#         [2] = free_head    (intrusive O(1) free-list head slot, or -1 if empty)
+#         [3] = live_count   (active live allocated slots)
+#         [4] = meta_cap     (allocated slot capacity in slab.meta)
+#         [5] = data_cap     (allocated byte capacity in slab.data)
+#         [6..8) = reserved (0)
+#       Per-slot metadata at word_base = 8 + (slot << 1):
+#         [word_base + 0] = (generation << 1) | live_bit   (generation in 1..=0x7FFFFFFF)
+#         [word_base + 1] = next_free slot index (or -1)
+#   - `slab.data` (slot 1, u8:plain, lo=0 hi=268435456):
+#       Packed fixed-stride record bytes; slot `s` occupies [s * stride_bytes .. (s + 1) * stride_bytes).
+#
+# 64-bit GenHandle layout:
+#   handle = (generation << 32) | slot_index   (generation in 1..=0x7FFFFFFF, 0 = NULL_HANDLE)
+#   Retires a slot permanently if generation saturates 0x7FFFFFFF (zero wraparound / zero ABA).
+#
+# Every function is straight-line code (no loops). A stale, out-of-range or uninitialized
+# field access traps with code 71 by loading slab.data[-1], which the runtime rejects.
+# Rux exports every function, so this module has no helper functions: the exports are exactly
+# the nine `slab::` functions below, in the order of the Rul original.
+cap 0x0
+
+const META_MAX_WORDS = 4194304
+const DATA_MAX_BYTES = 268435456
+const HDR_WORDS = 8
+const MAX_SLOTS = 2097148
+const HDR_STRIDE = 0
+const HDR_HIGH_WATER = 1
+const HDR_FREE_HEAD = 2
+const HDR_LIVE_COUNT = 3
+const HDR_META_CAP = 4
+const HDR_DATA_CAP = 5
+const SLOT_MASK = 0xffffffff
+const MAX_GEN = 0x7fffffff
+const MIN_META_SLOTS = 64
+const MIN_DATA_BYTES = 4096
+
+export region slab.meta: i64 slot 0 min 0 max META_MAX_WORDS
+export region slab.data: u8 slot 1 min 0 max DATA_MAX_BYTES
+
+# Returns the byte offset of the live slot named by `handle`, or -1 on
+# null/stale/freed/out-of-range handles and on an uninitialized slab.
+export fn slab::offset(handle: i64) -> i64 {
+  if len(slab.meta) < HDR_WORDS {
+    return -1
+  }
+  if handle <= 0 {
+    return -1
+  }
+  let stride = slab.meta[HDR_STRIDE]
+  if stride <= 0 {
+    return -1
+  }
+  let gen = handle >> 32
+  if gen <= 0 {
+    return -1
+  }
+  let slot = handle & SLOT_MASK
+  if slot >= slab.meta[HDR_HIGH_WATER] {
+    return -1
+  }
+  let wbase = HDR_WORDS + (slot << 1)
+  if slab.meta[wbase] != ((gen << 1) | 1) {
+    return -1
+  }
+  return slot * stride
+}
+
+# Sets the record stride and creates both regions for `init_slots` slots.
+# Returns 0 on success, -1 on an invalid stride or slot count.
+export fn slab::init(stride_bytes: i64, init_slots: i64) -> i64 {
+  if stride_bytes < 1 {
+    return -1
+  }
+  if stride_bytes > DATA_MAX_BYTES {
+    return -1
+  }
+  if init_slots < 0 {
+    return -1
+  }
+  if init_slots > MAX_SLOTS {
+    return -1
+  }
+  if init_slots > DATA_MAX_BYTES / stride_bytes {
+    return -1
+  }
+  var mcap = init_slots
+  if mcap < MIN_META_SLOTS {
+    mcap = MIN_META_SLOTS
+  }
+  new(slab.meta, HDR_WORDS + (mcap << 1))
+  new(slab.data, init_slots * stride_bytes)
+  slab.meta[HDR_STRIDE] = stride_bytes
+  slab.meta[HDR_HIGH_WATER] = 0
+  slab.meta[HDR_FREE_HEAD] = -1
+  slab.meta[HDR_LIVE_COUNT] = 0
+  slab.meta[HDR_META_CAP] = mcap
+  slab.meta[HDR_DATA_CAP] = init_slots * stride_bytes
+  return 0
+}
+
+# Pops the free list if it is non-empty, otherwise bumps high_water.
+# Returns a GenHandle, or 0 (NULL_HANDLE) when uninitialized or out of capacity.
+export fn slab::alloc() -> i64 {
+  if len(slab.meta) < HDR_WORDS {
+    return 0
+  }
+  let stride = slab.meta[HDR_STRIDE]
+  if stride <= 0 {
+    return 0
+  }
+  let live1 = slab.meta[HDR_LIVE_COUNT] + 1
+  let fh = slab.meta[HDR_FREE_HEAD]
+  if fh >= 0 {
+    let pw = HDR_WORDS + (fh << 1)
+    let next = slab.meta[pw + 1]
+    let old_tag = slab.meta[pw]
+    let pgen = old_tag >> 1
+    slab.meta[HDR_FREE_HEAD] = next
+    slab.meta[pw] = old_tag | 1
+    slab.meta[HDR_LIVE_COUNT] = live1
+    return (pgen << 32) | fh
+  }
+  let slot = slab.meta[HDR_HIGH_WATER]
+  if slot >= MAX_SLOTS {
+    return 0
+  }
+  if slot >= DATA_MAX_BYTES / stride {
+    return 0
+  }
+  let slot1 = slot + 1
+  let mcap = slab.meta[HDR_META_CAP]
+  if mcap < slot1 {
+    var ncap = mcap << 1
+    if ncap < slot1 {
+      ncap = slot1
+    }
+    if ncap < MIN_META_SLOTS {
+      ncap = MIN_META_SLOTS
+    }
+    if ncap > MAX_SLOTS {
+      ncap = MAX_SLOTS
+    }
+    let target = HDR_WORDS + (ncap << 1)
+    if target > len(slab.meta) {
+      grow(slab.meta, target - len(slab.meta))
+    }
+    slab.meta[HDR_META_CAP] = ncap
+  }
+  let need = slot1 * stride
+  let dcap = slab.meta[HDR_DATA_CAP]
+  if need > dcap {
+    var ncap = dcap << 1
+    if ncap < need {
+      ncap = need
+    }
+    if ncap < MIN_DATA_BYTES {
+      ncap = MIN_DATA_BYTES
+    }
+    if ncap > DATA_MAX_BYTES {
+      ncap = DATA_MAX_BYTES
+    }
+    if ncap > len(slab.data) {
+      grow(slab.data, ncap - len(slab.data))
+    }
+    slab.meta[HDR_DATA_CAP] = ncap
+  }
+  let wbase = HDR_WORDS + (slot << 1)
+  slab.meta[wbase] = 3
+  slab.meta[wbase + 1] = -1
+  slab.meta[HDR_HIGH_WATER] = slot1
+  slab.meta[HDR_LIVE_COUNT] = live1
+  return (1 << 32) | slot
+}
+
+# Frees a live handle. Returns 0 on success, -1 on null/out-of-range/stale/double free.
+# A slot whose generation reaches MAX_GEN is retired (never reused).
+export fn slab::free(handle: i64) -> i64 {
+  if len(slab.meta) < HDR_WORDS {
+    return -1
+  }
+  if handle <= 0 {
+    return -1
+  }
+  let stride = slab.meta[HDR_STRIDE]
+  if stride <= 0 {
+    return -1
+  }
+  let gen = handle >> 32
+  if gen <= 0 {
+    return -1
+  }
+  let slot = handle & SLOT_MASK
+  if slot >= slab.meta[HDR_HIGH_WATER] {
+    return -1
+  }
+  let wbase = HDR_WORDS + (slot << 1)
+  if slab.meta[wbase] != ((gen << 1) | 1) {
+    return -1
+  }
+  slab.meta[HDR_LIVE_COUNT] = slab.meta[HDR_LIVE_COUNT] - 1
+  if gen == MAX_GEN {
+    slab.meta[wbase] = gen << 1
+    slab.meta[wbase + 1] = -1
+    return 0
+  }
+  slab.meta[wbase] = (gen + 1) << 1
+  slab.meta[wbase + 1] = slab.meta[HDR_FREE_HEAD]
+  slab.meta[HDR_FREE_HEAD] = slot
+  return 0
+}
+
+# Number of live slots, or 0 when uninitialized.
+export fn slab::live_count() -> i64 {
+  if len(slab.meta) < HDR_WORDS {
+    return 0
+  }
+  return slab.meta[HDR_LIVE_COUNT]
+}
+
+# Reads one byte at `field_off` inside the record of `handle`. Traps 71 on stale/OOB.
+export fn slab::get_u8(handle: i64, field_off: i64) -> u8 {
+  let off = slab::offset(handle)
+  if off < 0 {
+    return slab.data[-1]
+  }
+  if field_off < 0 || field_off >= slab.meta[HDR_STRIDE] {
+    return slab.data[-1]
+  }
+  return slab.data[off + field_off]
+}
+
+# Writes one byte at `field_off` inside the record of `handle`. Traps 71 on stale/OOB.
+export fn slab::set_u8(handle: i64, field_off: i64, val: u8) -> i64 {
+  let off = slab::offset(handle)
+  if off < 0 {
+    return i64(slab.data[-1])
+  }
+  if field_off < 0 || field_off >= slab.meta[HDR_STRIDE] {
+    return i64(slab.data[-1])
+  }
+  slab.data[off + field_off] = val
+  return 0
+}
+
+# Reads a little-endian i64 at `field_off` (8 bytes). Traps 71 on stale/OOB or stride < 8.
+export fn slab::get_i64(handle: i64, field_off: i64) -> i64 {
+  let off = slab::offset(handle)
+  if off < 0 {
+    return i64(slab.data[-1])
+  }
+  let stride = slab.meta[HDR_STRIDE]
+  if stride < 8 {
+    return i64(slab.data[-1])
+  }
+  if field_off < 0 || field_off > stride - 8 {
+    return i64(slab.data[-1])
+  }
+  let base = off + field_off
+  return i64(slab.data[base])
+    | (i64(slab.data[base + 1]) << 8)
+    | (i64(slab.data[base + 2]) << 16)
+    | (i64(slab.data[base + 3]) << 24)
+    | (i64(slab.data[base + 4]) << 32)
+    | (i64(slab.data[base + 5]) << 40)
+    | (i64(slab.data[base + 6]) << 48)
+    | (i64(slab.data[base + 7]) << 56)
+}
+
+# Writes a little-endian i64 at `field_off` (8 bytes). Traps 71 on stale/OOB or stride < 8.
+export fn slab::set_i64(handle: i64, field_off: i64, val: i64) -> i64 {
+  let off = slab::offset(handle)
+  if off < 0 {
+    return i64(slab.data[-1])
+  }
+  let stride = slab.meta[HDR_STRIDE]
+  if stride < 8 {
+    return i64(slab.data[-1])
+  }
+  if field_off < 0 || field_off > stride - 8 {
+    return i64(slab.data[-1])
+  }
+  let base = off + field_off
+  slab.data[base] = u8(val)
+  slab.data[base + 1] = u8(val >> 8)
+  slab.data[base + 2] = u8(val >> 16)
+  slab.data[base + 3] = u8(val >> 24)
+  slab.data[base + 4] = u8(val >> 32)
+  slab.data[base + 5] = u8(val >> 40)
+  slab.data[base + 6] = u8(val >> 48)
+  slab.data[base + 7] = u8(val >> 56)
+  return 0
+}

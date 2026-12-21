@@ -1,0 +1,3994 @@
+# selfhost/opt/opt.rux: the single-pass SSA optimizer of the Rul compiler, written in Rux.
+#
+# Port of src/optimizer.rs (`optimize_program`, `optimize_ssa_unit`, `remap_frame_operands`,
+# `for_each_ssa_operand`, `is_dce_eligible`, `infer_unit_elems`). It reads one verified `.rl`
+# image on stdin and writes the optimized `.rl` image on stdout, byte for byte what
+# `rul optimize in.rl -o out.rl` writes. Passes per SSA unit (a `Func .. End` unit, or the whole
+# program when it has no Func): dead-code elimination (backward liveness), constant pooling
+# (ConstI64 and bit-identical ConstF64; duplicates at function entry or depth 0 are shared),
+# and sinking of single-use Cmp / MaskNot(Cmp) to the If or BrIf that consumes them.
+#
+# Operands are unit-relative (node 0 of a Func unit is the Func header), as in the Rust code.
+# The input must already verify (selfhost/build/vfy); the output is not verified here, the check
+# script runs the verifier on it. Errors print `ERR opt <what>` and exit 1.
+# With the argument `--json LABEL` it writes the `rul optimize --json` line for the input instead of
+# the image (same counts as the Rust report; see the JSON section).
+#
+# With `--lint CUR_CHARS COMPACT_CHARS CUR_TOKENS COMPACT_TOKENS` it writes the `lint_program` report
+# (the LintReport JSON object, src/optimizer.rs) instead; the caller measures the compact_rul_format
+# figures (the lint section).
+#
+# Regions: r_in = 0 (input image, stdin), r_out = 1 (output image), r_g = 2 (globals),
+# r_f = 3 (frames: 4 sets of 8 words per node: IN, STAGE2, STAGE3, OUT; word 0 opcode, 1 type-lane
+# byte, 2 schedule byte, 3 proof_idx, 4 token word, 5 in_a, 6 in_b), r_s = 4 (per-node scratch
+# arrays, 9 arrays of CAPN), r_h = 5 (constant-pool hash table: stamp, entry pairs), r_e = 6
+# (constant-pool entries, 5 arrays), r_l = 7 (lint only: local-slot arrays in words 0..1023, and the
+# findings log from LOGB).
+#
+# Data: the group `optd` holds the opcode class tables (K_CLS, K_DCE, K_ELEM: one byte per opcode
+# value, taken from the former src/optimizer.rs generator) and every message; `*_OFF` / `*_LEN` are
+# the byte offset and length of each message in the group.
+
+cap STDIO|CLOCK|DIVERGE
+
+region r_in: u8 slot 0 min 0 max 268435456 input
+region r_out: u8 slot 1 min 0 max 268435456
+region r_g: i64 slot 2 min 0 max 512
+region r_f: i64 slot 3 min 0 max 8388608
+region r_s: i64 slot 4 min 0 max 2359296
+region r_h: i64 slot 5 min 0 max 1048576
+region r_e: i64 slot 6 min 0 max 1310720
+region r_l: i64 slot 7 min 0 max 33554432
+
+const CAPN = 262144
+const S2B = 262144
+const S3B = 524288
+const OUTB = 786432
+const HT = 524288
+const HT_MASK = 524287
+const SC_LIVE = 0
+const SC_ELEM = 262144
+const SC_MAP1 = 524288
+const SC_USE = 786432
+const SC_ORD = 1048576
+const SC_MAP2 = 1310720
+const SC_GMAP = 1572864
+const SC_COMP = 1835008
+const SC_ENTOF = 2097152
+const EN_COUNT = 0
+const EN_SRC = 262144
+const EN_DEPTH = 524288
+const EN_CANON = 786432
+const EN_SEEN = 1048576
+const G_N = 0
+const G_NA = 1
+const G_NP = 2
+const G_OUTNODE = 3
+const G_OUTN = 4
+const G_SERIAL = 5
+const G_NENT = 6
+const G_HASFUNC = 7
+const G_PROOF = 9
+const G_NODE = 10
+const G_CONST = 11
+const G_LINK = 12
+const G_FFI = 13
+const G_EXP = 14
+const G_CB = 15
+const G_LB = 16
+const G_FB = 17
+const G_EB = 18
+const G_MINOR = 19
+const G_CHAN = 64
+const G_RN = 20
+const G_POOLED = 21
+const G_DEAD = 22
+const G_SUNK = 23
+const OP_CONSTF64 = 0x02
+const OP_CONSTI64 = 0x05
+const OP_LOCALGET = 0x06
+const OP_CMPGT = 0x14
+const OP_CMPLT = 0x18
+const OP_CMPEQ = 0x19
+const OP_MASKNOT = 0x28
+const OP_CMPLTU = 0x39
+const OP_BLOCK = 0x50
+const OP_LOOP = 0x51
+const OP_IF = 0x52
+const OP_END = 0x54
+const OP_BRIF = 0x56
+const OP_FUNC = 0x57
+const OP_CALLARG = 0x5A
+const OP_SYSOPENAT = 0x72
+const OP_SYSSTAT = 0x76
+const OP_SYSSENDTO = 0x80
+const OP_SYSRECVFROM = 0x81
+const SENT = 0xFFFF
+const FNV_BASIS = -3750763034362895579
+const FNV_PRIME = 0x100000001b3
+const MAXN = 262144
+const K_NOOP = -1
+const OPT_DCE = 1
+const OPT_POOL = 1
+const OPT_SINK = 1
+const G_LP = 30
+const G_LCAP = 31
+const G_NDUP = 32
+const G_NBR = 33
+const G_NSP = 34
+const G_NLP = 35
+const G_AUTO = 36
+const G_TI64 = 37
+const G_TF64 = 38
+const G_TDEAD = 39
+const G_NONBULK = 40
+const G_FCNT = 41
+const G_T0 = 42
+const G_CC = 43
+const G_KC = 44
+const G_CT = 45
+const G_KT = 46
+const G_FID = 47
+const G_HASCALL = 48
+const G_P1 = 49
+const G_P2 = 50
+const G_CD = 51
+const G_CSP = 52
+const G_LSP = 53
+const G_BS = 54
+const G_BN = 55
+const G_BLI = 56
+const G_BLS = 57
+const G_BSL = 58
+const G_OCAP = 59
+const G_B1 = 24
+const G_B2 = 25
+const G_BST = 26
+const G_BEQ = 27
+const G_BEQA = 28
+const G_BEQB = 29
+const G_BNI = 60
+const G_BNIN = 61
+const G_BIF = 62
+const G_BIFC = 63
+const L_LU = 0
+const L_LE = 64
+const L_LS = 128
+const L_LLR = 192
+const L_LTR = 256
+const L_SIG = 320
+const L_SIGT = 330
+const L_REL = 400
+const L_GS = 500
+const L_HOT = 600
+const LOGB = 1024
+const OP_LOCALSET = 0x07
+const OP_CONSTDATALOAD = 0x09
+const OP_ADD = 0x10
+const OP_CAST = 0x29
+const OP_ELSE = 0x53
+const OP_BR = 0x55
+const OP_RETURN = 0x58
+const OP_CALL = 0x59
+const OP_BRTABLE = 0x5B
+const OP_CALLIND = 0x5C
+const OP_REGIONLOAD = 0x63
+const OP_REGIONSTORE = 0x64
+const OP_SYSEXIT = 0x78
+const OP_FFICALL = 0x92
+const G_NMO = 130
+const G_NML = 131
+const G_CHS = 132
+const G_CHP = 133
+const G_TKS = 134
+const G_TKP = 135
+const G_CF = 136
+const G_FIRST = 137
+
+# The data group: opcode class tables, then the messages (the order fixes the offsets below).
+data optd {
+  K_ERR = "ERR opt "
+  K_HEXDIGITS = "0123456789abcdef"
+  K_JFLAG = "--json"
+  K_J1 = "{\"status\":\"ok\",\"input\":\""
+  K_J2 = "\",\"output\":null,\"original_nodes\":"
+  K_J3 = ",\"optimized_nodes\":"
+  K_J4 = ",\"original_const_i64\":"
+  K_J5 = ",\"optimized_const_i64\":"
+  K_J6 = ",\"original_const_f64\":"
+  K_J7 = ",\"optimized_const_f64\":"
+  K_J8 = ",\"pooled_constants\":"
+  K_J9 = ",\"eliminated_dead_nodes\":"
+  K_J10 = ",\"sunk_branch_cmps\":"
+  K_J11 = ",\"elapsed_ns\":0,\"output_bytes\":null}"
+  K_CLS = hex "000000121000001000100000000000001414141414141414141412121212121214121214121414011212141414141414120000000000000014140000000000001200000000000000000000000000000000001213130012000f0507120600000010100010020000000000030400000000000a120a0a120e12120b0b0a140c0a0a0a0a120b0d111100000000141005120000080900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  K_DCE = hex "00000100000101000000000000000000010101020101010101010101010101010101010001010101010301010101010000000000000000000101000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  K_ELEM = hex "00040105060208060208000000000000050505050306010103030101010101010601010501030301030805050505050505000000000000000503000000000000050000000000000000000000000000000808080807080808080808080800000008020208080808080808080800000000020202020202020208020202020202020202020202020202020202020202020202080800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  K_LFLAG = "--lint"
+  K_LH1 = "{\"node_count\":"
+  K_LH2 = ",\"func_count\":"
+  K_LH3 = ",\"lint_ns\":"
+  K_LH4 = ",\"total_findings\":"
+  K_LH5 = ",\"estimated_node_savings\":"
+  K_LH6 = ",\"estimated_token_savings\":"
+  K_LH7 = ",\"advisors\":{\"dup_const_pool\":{\"finding_count\":"
+  K_LD1 = ",\"total_dup_const_i64\":"
+  K_LD2 = ",\"total_dup_const_f64\":"
+  K_LD3 = ",\"total_duplicate_constants\":"
+  K_LD4 = ",\"total_dead_pure_nodes\":"
+  K_LD5 = ",\"total_removable_nodes\":"
+  K_LD7 = ",\"functions\":["
+  K_LFID = "{\"func_id\":"
+  K_LFNM = ",\"func_name\":"
+  K_LNULL = "null"
+  K_LTRUE = "true"
+  K_LFALSE = "false"
+  K_LDF1 = ",\"dup_const_i64\":"
+  K_LDF2 = ",\"dup_const_f64\":"
+  K_LDF3 = ",\"duplicate_constants\":"
+  K_LDF4 = ",\"dead_pure_nodes\":"
+  K_LDF5 = ",\"removable_nodes\":"
+  K_LREC = "],\"recommendation\":\""
+  K_LEND = "\"},"
+  K_LQB = "\"}"
+  K_LDR1 = "Run `rul_lint_and_optimize` with `output_rl_path`/`output_rul_path` (or `rul opt`) to eliminate "
+  K_LDR2 = " duplicate constant(s) and "
+  K_LDR3 = " dead pure SSA node(s) ("
+  K_LDR4 = " nodes total)."
+  K_LDR0 = "No duplicate constants or dead pure SSA nodes detected."
+  K_LB0 = "\"broken_branch_fusion\":{\"finding_count\":"
+  K_LB1 = ",\"auto_fixable_count\":"
+  K_LB2 = ",\"sites\":["
+  K_LBS1 = ",\"branch_node_idx\":"
+  K_LBS2 = ",\"branch_opcode\":\""
+  K_LBS3 = "\",\"cond_node_idx\":"
+  K_LBS4 = ",\"cmp_node_idx\":"
+  K_LBS5 = ",\"cmp_opcode\":\""
+  K_LBS6 = "\",\"via_mask_not\":"
+  K_LBS7 = ",\"distance\":"
+  K_LBS8 = ",\"auto_fixable\":"
+  K_LBS9 = ",\"reason\":\""
+  K_LOPIF = "If"
+  K_LOPBRIF = "BrIf"
+  K_LCGT = "CmpGt"
+  K_LCLT = "CmpLt"
+  K_LCEQ = "CmpEq"
+  K_LCLTU = "CmpLtU"
+  K_LRS0 = "sinkable_by_optimizer"
+  K_LRS1 = "multi_use_condition"
+  K_LRS2 = "intervening_effect_or_compute_ops"
+  K_LBR0 = "All Cmp*/MaskNot(Cmp*) branch conditions are immediately adjacent to their If/BrIf consumers."
+  K_LBR1 = "Found "
+  K_LBR2 = " separated Cmp*/MaskNot(Cmp*) branch site(s); all "
+  K_LBR3 = " are auto-fixable by `rul_lint_and_optimize` (Pass 3 sinking) to restore AOT cmp+jcc fusion."
+  K_LBR4 = " separated Cmp*/MaskNot(Cmp*) branch site(s) ("
+  K_LBR5 = " auto-fixable by optimizer); move Cmp* immediately before its consuming If/BrIf (avoiding intervening LocalSet/Call/side effects) for zero-materialization AOT branch fusion."
+  K_LS0 = "\"register_spill_pressure\":{\"finding_count\":"
+  K_LS1 = ",\"aot_callee_saved_gprs\":6,\"aot_total_gprs\":10,\"max_local_slots\":64,\"functions\":["
+  K_LSF1 = ",\"live_local_slots\":"
+  K_LSF2 = ",\"gpr_home_budget\":"
+  K_LSF3 = ",\"has_call_or_syscall\":"
+  K_LSF4 = ",\"estimated_spilled_slots\":"
+  K_LSF5 = ",\"hot_loop_slots\":["
+  K_LSH1 = "{\"slot\":"
+  K_LSH2 = ",\"score\":"
+  K_LSH3 = ",\"loop_refs\":"
+  K_LSH4 = ",\"total_refs\":"
+  K_LSH5 = ",\"likely_spilled\":"
+  K_LSC1 = "Function uses "
+  K_LSC2 = " live GPR locals across Call/FfiCall/Sys* barriers (AOT preserves 6 callee-saved GPR homes); ~"
+  K_LSC3 = " slot(s) ("
+  K_LSC4 = ") risk spilling to [rbp - disp]. Factor cold/setup code into helper functions or reuse dead local slots."
+  K_LSL1 = "Leaf function uses "
+  K_LSL2 = " live GPR locals (AOT provides 10 total GPR homes); ~"
+  K_LSL4 = ") risk spilling to [rbp - disp]. Reuse dead local slots or split cold branches into helpers."
+  K_LLOC = "local "
+  K_LSR0 = "All functions fit within AOT's GPR home budget (6 callee-saved across calls/syscalls, 10 in leaf functions)."
+  K_LSR1 = " function(s) exceed AOT's GPR home budget (6 with Call/FfiCall/Sys*, 10 leaf) and risk spilling loop-carried locals to [rbp - disp]; reuse dead local slots or split cold paths into helper functions."
+  K_LL0 = "\"scalar_byte_loop\":{\"finding_count\":"
+  K_LL1 = ",\"loops\":["
+  K_LLF1 = ",\"loop_node_idx\":"
+  K_LLF2 = ",\"end_node_idx\":"
+  K_LLF3 = ",\"body_nodes\":"
+  K_LLF4 = ",\"pattern\":\""
+  K_LLF5 = "\",\"u8_region_loads\":"
+  K_LLF6 = ",\"u8_const_loads\":"
+  K_LLF7 = ",\"u8_region_stores\":"
+  K_LLF8 = ",\"u8_compares\":"
+  K_LLF9 = ",\"aot_bulk_fast_path_eligible\":"
+  K_LLF10 = ",\"recommendation\":\""
+  K_LPC = "byte_copy"
+  K_LPM = "byte_compare"
+  K_LPS = "byte_scan_or_transform"
+  K_LLE = "Loop matches AOT's canonical bulk-u8 fast path (8-byte/SIMD lowering); for higher-level string/span operations consider reusing `stdlib/str_buf` helpers (`str::eq_span`, `str::find_substr`, `str::append_input_span`)."
+  K_LLC = "Restructure byte copy into canonical bulk-copy shape (<= 40 nodes: `CmpLt(i, limit) -> MaskNot -> BrIf 1 -> RegionLoad/ConstDataLoad u8x1 -> RegionStore u8x1 -> Add(i, 1) -> LocalSet(i) -> Br 0`) so AOT lowers to the 8-byte/SIMD bulk-copy fast path, or delegate to `stdlib/str_buf` (`str::append_input_span`)."
+  K_LLM = "Restructure byte compare into canonical bulk-eq shape or call `stdlib/str_buf` (`str::eq_span`, `str::find_substr`) to leverage AOT bulk-compare lowering."
+  K_LLS = "1-byte-per-iteration `u8x1` loop detected; consider widening to canonical bulk-copy/bulk-eq loop structure, 8-byte `i64x1` chunk loads where alignment/bounds allow, or `stdlib/str_buf` span helpers."
+  K_LLR0 = "No 1-byte-per-iteration u8x1 scalar loops detected."
+  K_LLR1 = "Detected "
+  K_LLR2 = " u8x1 scalar byte loop(s) ("
+  K_LLR3 = " outside AOT's canonical bulk-u8 fast path); restructure hot byte copy/compare loops into canonical bulk shape or use `stdlib/str_buf` span helpers (`str::eq_span`, `str::find_substr`, `str::append_input_span`)."
+  K_LLR4 = " u8x1 byte loop(s) matching AOT's canonical bulk-u8 fast path; consider `stdlib/str_buf` span helpers for higher-level string ops."
+  K_LC0 = "\"compact_rul_format\":{\"finding_count\":"
+  K_LC1 = ",\"current_chars\":"
+  K_LC2 = ",\"compact_chars\":"
+  K_LC3 = ",\"char_savings\":"
+  K_LC4 = ",\"char_savings_pct\":"
+  K_LC5 = ",\"current_est_tokens\":"
+  K_LC6 = ",\"compact_est_tokens\":"
+  K_LC7 = ",\"token_savings\":"
+  K_LC8 = ",\"token_savings_pct\":"
+  K_LCR1 = "Emit lossless Compact .rul (`output_rul_path` with `emit_compact_rul: true` or `rul decompile --compact`) to save ~"
+  K_LCR2 = " BPE tokens ("
+  K_LCR3 = "%) and "
+  K_LCR4 = " chars ("
+  K_LCR5 = "%)."
+  K_LCR0 = "Source is already at or below Compact .rul token density."
+  K_LRECS = "},\"recommendations\":["
+}
+
+const K_ERR_OFF = 0
+const K_ERR_LEN = 8
+const K_HEXDIGITS_OFF = 8
+const K_HEXDIGITS_LEN = 16
+const K_JFLAG_OFF = 24
+const K_JFLAG_LEN = 6
+const K_J1_OFF = 30
+const K_J1_LEN = 24
+const K_J2_OFF = 54
+const K_J2_LEN = 33
+const K_J3_OFF = 87
+const K_J3_LEN = 19
+const K_J4_OFF = 106
+const K_J4_LEN = 22
+const K_J5_OFF = 128
+const K_J5_LEN = 23
+const K_J6_OFF = 151
+const K_J6_LEN = 22
+const K_J7_OFF = 173
+const K_J7_LEN = 23
+const K_J8_OFF = 196
+const K_J8_LEN = 20
+const K_J9_OFF = 216
+const K_J9_LEN = 25
+const K_J10_OFF = 241
+const K_J10_LEN = 20
+const K_J11_OFF = 261
+const K_J11_LEN = 36
+const K_CLS_OFF = 297
+const K_CLS_LEN = 256
+const K_DCE_OFF = 553
+const K_DCE_LEN = 256
+const K_ELEM_OFF = 809
+const K_ELEM_LEN = 256
+const K_LFLAG_OFF = 1065
+const K_LFLAG_LEN = 6
+const K_LH1_OFF = 1071
+const K_LH1_LEN = 14
+const K_LH2_OFF = 1085
+const K_LH2_LEN = 14
+const K_LH3_OFF = 1099
+const K_LH3_LEN = 11
+const K_LH4_OFF = 1110
+const K_LH4_LEN = 18
+const K_LH5_OFF = 1128
+const K_LH5_LEN = 26
+const K_LH6_OFF = 1154
+const K_LH6_LEN = 27
+const K_LH7_OFF = 1181
+const K_LH7_LEN = 47
+const K_LD1_OFF = 1228
+const K_LD1_LEN = 23
+const K_LD2_OFF = 1251
+const K_LD2_LEN = 23
+const K_LD3_OFF = 1274
+const K_LD3_LEN = 29
+const K_LD4_OFF = 1303
+const K_LD4_LEN = 25
+const K_LD5_OFF = 1328
+const K_LD5_LEN = 25
+const K_LD7_OFF = 1353
+const K_LD7_LEN = 14
+const K_LFID_OFF = 1367
+const K_LFID_LEN = 11
+const K_LFNM_OFF = 1378
+const K_LFNM_LEN = 13
+const K_LNULL_OFF = 1391
+const K_LNULL_LEN = 4
+const K_LTRUE_OFF = 1395
+const K_LTRUE_LEN = 4
+const K_LFALSE_OFF = 1399
+const K_LFALSE_LEN = 5
+const K_LDF1_OFF = 1404
+const K_LDF1_LEN = 17
+const K_LDF2_OFF = 1421
+const K_LDF2_LEN = 17
+const K_LDF3_OFF = 1438
+const K_LDF3_LEN = 23
+const K_LDF4_OFF = 1461
+const K_LDF4_LEN = 19
+const K_LDF5_OFF = 1480
+const K_LDF5_LEN = 19
+const K_LREC_OFF = 1499
+const K_LREC_LEN = 20
+const K_LEND_OFF = 1519
+const K_LEND_LEN = 3
+const K_LQB_OFF = 1522
+const K_LQB_LEN = 2
+const K_LDR1_OFF = 1524
+const K_LDR1_LEN = 96
+const K_LDR2_OFF = 1620
+const K_LDR2_LEN = 27
+const K_LDR3_OFF = 1647
+const K_LDR3_LEN = 24
+const K_LDR4_OFF = 1671
+const K_LDR4_LEN = 14
+const K_LDR0_OFF = 1685
+const K_LDR0_LEN = 55
+const K_LB0_OFF = 1740
+const K_LB0_LEN = 40
+const K_LB1_OFF = 1780
+const K_LB1_LEN = 22
+const K_LB2_OFF = 1802
+const K_LB2_LEN = 10
+const K_LBS1_OFF = 1812
+const K_LBS1_LEN = 19
+const K_LBS2_OFF = 1831
+const K_LBS2_LEN = 18
+const K_LBS3_OFF = 1849
+const K_LBS3_LEN = 18
+const K_LBS4_OFF = 1867
+const K_LBS4_LEN = 16
+const K_LBS5_OFF = 1883
+const K_LBS5_LEN = 15
+const K_LBS6_OFF = 1898
+const K_LBS6_LEN = 17
+const K_LBS7_OFF = 1915
+const K_LBS7_LEN = 12
+const K_LBS8_OFF = 1927
+const K_LBS8_LEN = 16
+const K_LBS9_OFF = 1943
+const K_LBS9_LEN = 11
+const K_LOPIF_OFF = 1954
+const K_LOPIF_LEN = 2
+const K_LOPBRIF_OFF = 1956
+const K_LOPBRIF_LEN = 4
+const K_LCGT_OFF = 1960
+const K_LCGT_LEN = 5
+const K_LCLT_OFF = 1965
+const K_LCLT_LEN = 5
+const K_LCEQ_OFF = 1970
+const K_LCEQ_LEN = 5
+const K_LCLTU_OFF = 1975
+const K_LCLTU_LEN = 6
+const K_LRS0_OFF = 1981
+const K_LRS0_LEN = 21
+const K_LRS1_OFF = 2002
+const K_LRS1_LEN = 19
+const K_LRS2_OFF = 2021
+const K_LRS2_LEN = 33
+const K_LBR0_OFF = 2054
+const K_LBR0_LEN = 93
+const K_LBR1_OFF = 2147
+const K_LBR1_LEN = 6
+const K_LBR2_OFF = 2153
+const K_LBR2_LEN = 50
+const K_LBR3_OFF = 2203
+const K_LBR3_LEN = 92
+const K_LBR4_OFF = 2295
+const K_LBR4_LEN = 46
+const K_LBR5_OFF = 2341
+const K_LBR5_LEN = 173
+const K_LS0_OFF = 2514
+const K_LS0_LEN = 43
+const K_LS1_OFF = 2557
+const K_LS1_LEN = 81
+const K_LSF1_OFF = 2638
+const K_LSF1_LEN = 20
+const K_LSF2_OFF = 2658
+const K_LSF2_LEN = 19
+const K_LSF3_OFF = 2677
+const K_LSF3_LEN = 23
+const K_LSF4_OFF = 2700
+const K_LSF4_LEN = 27
+const K_LSF5_OFF = 2727
+const K_LSF5_LEN = 19
+const K_LSH1_OFF = 2746
+const K_LSH1_LEN = 8
+const K_LSH2_OFF = 2754
+const K_LSH2_LEN = 9
+const K_LSH3_OFF = 2763
+const K_LSH3_LEN = 13
+const K_LSH4_OFF = 2776
+const K_LSH4_LEN = 14
+const K_LSH5_OFF = 2790
+const K_LSH5_LEN = 18
+const K_LSC1_OFF = 2808
+const K_LSC1_LEN = 14
+const K_LSC2_OFF = 2822
+const K_LSC2_LEN = 94
+const K_LSC3_OFF = 2916
+const K_LSC3_LEN = 10
+const K_LSC4_OFF = 2926
+const K_LSC4_LEN = 104
+const K_LSL1_OFF = 3030
+const K_LSL1_LEN = 19
+const K_LSL2_OFF = 3049
+const K_LSL2_LEN = 53
+const K_LSL4_OFF = 3102
+const K_LSL4_LEN = 92
+const K_LLOC_OFF = 3194
+const K_LLOC_LEN = 6
+const K_LSR0_OFF = 3200
+const K_LSR0_LEN = 108
+const K_LSR1_OFF = 3308
+const K_LSR1_LEN = 198
+const K_LL0_OFF = 3506
+const K_LL0_LEN = 36
+const K_LL1_OFF = 3542
+const K_LL1_LEN = 10
+const K_LLF1_OFF = 3552
+const K_LLF1_LEN = 17
+const K_LLF2_OFF = 3569
+const K_LLF2_LEN = 16
+const K_LLF3_OFF = 3585
+const K_LLF3_LEN = 14
+const K_LLF4_OFF = 3599
+const K_LLF4_LEN = 12
+const K_LLF5_OFF = 3611
+const K_LLF5_LEN = 20
+const K_LLF6_OFF = 3631
+const K_LLF6_LEN = 18
+const K_LLF7_OFF = 3649
+const K_LLF7_LEN = 20
+const K_LLF8_OFF = 3669
+const K_LLF8_LEN = 15
+const K_LLF9_OFF = 3684
+const K_LLF9_LEN = 31
+const K_LLF10_OFF = 3715
+const K_LLF10_LEN = 19
+const K_LPC_OFF = 3734
+const K_LPC_LEN = 9
+const K_LPM_OFF = 3743
+const K_LPM_LEN = 12
+const K_LPS_OFF = 3755
+const K_LPS_LEN = 22
+const K_LLE_OFF = 3777
+const K_LLE_LEN = 216
+const K_LLC_OFF = 3993
+const K_LLC_LEN = 309
+const K_LLM_OFF = 4302
+const K_LLM_LEN = 154
+const K_LLS_OFF = 4456
+const K_LLS_LEN = 198
+const K_LLR0_OFF = 4654
+const K_LLR0_LEN = 51
+const K_LLR1_OFF = 4705
+const K_LLR1_LEN = 9
+const K_LLR2_OFF = 4714
+const K_LLR2_LEN = 27
+const K_LLR3_OFF = 4741
+const K_LLR3_LEN = 211
+const K_LLR4_OFF = 4952
+const K_LLR4_LEN = 130
+const K_LC0_OFF = 5082
+const K_LC0_LEN = 38
+const K_LC1_OFF = 5120
+const K_LC1_LEN = 17
+const K_LC2_OFF = 5137
+const K_LC2_LEN = 17
+const K_LC3_OFF = 5154
+const K_LC3_LEN = 16
+const K_LC4_OFF = 5170
+const K_LC4_LEN = 20
+const K_LC5_OFF = 5190
+const K_LC5_LEN = 22
+const K_LC6_OFF = 5212
+const K_LC6_LEN = 22
+const K_LC7_OFF = 5234
+const K_LC7_LEN = 17
+const K_LC8_OFF = 5251
+const K_LC8_LEN = 21
+const K_LCR1_OFF = 5272
+const K_LCR1_LEN = 115
+const K_LCR2_OFF = 5387
+const K_LCR2_LEN = 13
+const K_LCR3_OFF = 5400
+const K_LCR3_LEN = 7
+const K_LCR4_OFF = 5407
+const K_LCR4_LEN = 8
+const K_LCR5_OFF = 5415
+const K_LCR5_LEN = 3
+const K_LCR0_OFF = 5418
+const K_LCR0_LEN = 57
+const K_LRECS_OFF = 5475
+const K_LRECS_LEN = 21
+
+# ---------------------------------------------------------------- input bytes (region 0)
+
+# b8(off) -> byte at `off` of the input image
+fn opt::b8(off: i64) -> i64 {
+  return i64(r_in[off])
+}
+
+# b16(off) -> little-endian u16 at `off`
+fn opt::b16(off: i64) -> i64 {
+  let lo = opt::b8(off)
+  let hi = opt::b8(off + 1)
+  return lo | (hi << 8)
+}
+
+# b32(off) -> little-endian u32 at `off`
+fn opt::b32(off: i64) -> i64 {
+  let lo = opt::b16(off)
+  let hi = opt::b16(off + 2)
+  return lo | (hi << 16)
+}
+
+# ---------------------------------------------------------------- frame words (region 3)
+
+# fget(i, f) -> word f of frame i
+fn opt::fget(i: i64, f: i64) -> i64 {
+  return r_f[i * 8 + f]
+}
+
+# fset(i, f, v): store word f of frame i
+fn opt::fset(i: i64, f: i64, v: i64) -> i64 {
+  r_f[i * 8 + f] = v
+  return 0
+}
+
+# ---------------------------------------------------------------- output bytes (region 1)
+
+# put8(pos, v): store the low byte of v at `pos` of the output image
+fn opt::put8(pos: i64, v: i64) -> i64 {
+  r_out[pos] = u8(v)
+  return 0
+}
+
+# fail(code): print `ERR opt <code>` on stderr and exit 1
+fn opt::fail(code: i64) -> i64 {
+  r_g[128] = 0
+  opt::puts(K_ERR_OFF, K_ERR_LEN)
+  opt::hx(code)
+  opt::putnl()
+  let len = r_g[128]
+  sys_write(2, r_out, 0, len)
+  sys_exit(1)
+  return 0
+}
+
+# puts(off, len): append `len` bytes of constant data at `off` to the output buffer
+fn opt::puts(off: i64, len: i64) -> i64 {
+  var i = 0
+  while i < len {
+    opt::putc(i64(optd[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# putc(c): append one byte to the output buffer (region 1; position in region 2 word 128)
+fn opt::putc(c: i64) -> i64 {
+  let p = r_g[128]
+  r_out[p] = u8(c)
+  r_g[128] = p + 1
+  return 0
+}
+
+# putnl(): one newline
+fn opt::putnl() -> i64 {
+  opt::putc(10)
+  return 0
+}
+
+# hx(v): 16 lowercase hex digits of v
+fn opt::hx(v: i64) -> i64 {
+  var i = 15
+  while i >= 0 {
+    let d4 = (v >> (i * 4)) & 15
+    opt::putc(i64(optd[K_HEXDIGITS_OFF + d4]))
+    i = i - 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- scratch arrays (region 4)
+
+# scget(base, k): scratch word base+k
+fn opt::scget(base: i64, k: i64) -> i64 {
+  return r_s[base + k]
+}
+
+# scset(base, k, v): store scratch word base+k
+fn opt::scset(base: i64, k: i64, v: i64) -> i64 {
+  r_s[base + k] = v
+  return 0
+}
+
+# vis(mode, o, n): one operand o of the current node. mode 1 marks o live, mode 2 counts a use.
+# An o >= n is ignored, as the Rust code ignores an index outside its array.
+fn opt::vis(mode: i64, o: i64, n: i64) -> i64 {
+  if o < n {
+    if mode == 1 {
+      opt::scset(SC_LIVE, o, 1)
+    }
+    if mode == 2 {
+      let u = opt::scget(SC_USE, o)
+      opt::scset(SC_USE, o, u + 1)
+    }
+  }
+  return 0
+}
+
+# visns(mode, o, n): vis unless o is the CallArg sentinel
+fn opt::visns(mode: i64, o: i64, n: i64) -> i64 {
+  if o != SENT {
+    opt::vis(mode, o, n)
+  }
+  return 0
+}
+
+# nextop(sb, k, n): opcode of node k+1 of the unit, or K_NOOP past its end
+fn opt::nextop(sb: i64, k: i64, n: i64) -> i64 {
+  var r = K_NOOP
+  let nx = k + 1
+  if nx < n {
+    r = opt::fget(sb + nx, 0)
+  }
+  return r
+}
+
+# ---------------------------------------------------------------- operand visit (for_each_ssa_operand)
+
+# chanscalar(slot): 1 when channel slot is a scalar channel (region 2 words 64..127), else 0
+fn opt::chanscalar(slot: i64) -> i64 {
+  var r = 0
+  if slot < 64 {
+    r = r_g[64 + slot]
+  }
+  return r
+}
+
+# visit(mode, sb, k, n): visit the SSA operands of node k of the set at sb (unit size n).
+# The arm is K_CLS[opcode] (20 arms, same order as for_each_ssa_operand); fields as in the Rust code.
+fn opt::visit(mode: i64, sb: i64, k: i64, n: i64) -> i64 {
+  let fi = sb + k
+  let op = opt::fget(fi, 0)
+  let pidx = opt::fget(fi, 3)
+  let ina = opt::fget(fi, 5)
+  let inb = opt::fget(fi, 6)
+  let nop = opt::nextop(sb, k, n)
+  let cls = i64(optd[K_CLS_OFF + op])
+  if cls == 1 {
+    opt::vis(mode, ina, n)
+    opt::vis(mode, inb & 65535, n)
+    opt::vis(mode, inb >> 16, n)
+  }
+  if cls == 2 {
+    opt::vis(mode, inb & 65535, n)
+    opt::vis(mode, inb >> 16, n)
+  }
+  if cls == 3 {
+    opt::visns(mode, inb, n)
+  }
+  if cls == 4 {
+    opt::visns(mode, ina >> 16, n)
+    opt::vis(mode, inb, n)
+  }
+  if cls == 5 {
+    opt::visns(mode, inb & 65535, n)
+    opt::visns(mode, inb >> 16, n)
+  }
+  if cls == 6 {
+    opt::vis(mode, ina >> 16, n)
+    opt::visns(mode, inb & 65535, n)
+    opt::visns(mode, inb >> 16, n)
+  }
+  if cls == 7 {
+    var sel = 0
+    if nop == OP_SYSOPENAT {
+      sel = 1
+    }
+    if nop == OP_SYSSTAT {
+      sel = 2
+    }
+    let r7 = (nop == OP_SYSSENDTO) || (nop == OP_SYSRECVFROM)
+    if r7 {
+      sel = 3
+    }
+    let p7 = pidx == 1
+    if p7 {
+      opt::visns(mode, ina & 65535, n)
+      opt::visns(mode, ina >> 16, n)
+      opt::visns(mode, inb & 65535, n)
+      opt::visns(mode, inb >> 16, n)
+    }
+    if !p7 && sel == 1 {
+      opt::vis(mode, ina & 65535, n)
+      opt::vis(mode, ina >> 16, n)
+      opt::vis(mode, inb & 65535, n)
+      opt::vis(mode, inb >> 16, n)
+    }
+    if !p7 && sel == 2 {
+      opt::visns(mode, ina & 65535, n)
+      opt::visns(mode, ina >> 16, n)
+      opt::visns(mode, inb, n)
+    }
+    if !p7 && sel == 3 {
+      opt::visns(mode, ina >> 16, n)
+      opt::visns(mode, inb, n)
+    }
+    if !p7 && sel == 0 {
+      opt::visns(mode, ina, n)
+      opt::visns(mode, inb, n)
+    }
+  }
+  if cls == 8 {
+    opt::vis(mode, inb & 65535, n)
+    opt::vis(mode, inb >> 16, n)
+  }
+  if cls == 9 {
+    opt::visns(mode, ina >> 16, n)
+    opt::visns(mode, inb & 65535, n)
+    opt::visns(mode, inb >> 16, n)
+  }
+  if cls == 10 {
+    opt::vis(mode, ina & 65535, n)
+    opt::vis(mode, inb & 65535, n)
+    opt::vis(mode, inb >> 16, n)
+  }
+  if cls == 11 {
+    opt::vis(mode, ina & 65535, n)
+    opt::vis(mode, ina >> 16, n)
+    opt::vis(mode, inb, n)
+  }
+  if cls == 12 {
+    opt::vis(mode, ina & 65535, n)
+    opt::visns(mode, inb & 65535, n)
+    opt::vis(mode, inb >> 16, n)
+  }
+  if cls == 13 {
+    opt::vis(mode, ina & 65535, n)
+    opt::vis(mode, inb, n)
+  }
+  if cls == 14 {
+    opt::vis(mode, ina & 65535, n)
+    opt::vis(mode, inb >> 16, n)
+  }
+  if cls == 15 {
+    if ina != 0 {
+      opt::vis(mode, ina, n)
+    }
+  }
+  if cls == 16 {
+    opt::vis(mode, inb, n)
+  }
+  if cls == 17 {
+    if opt::chanscalar(ina) == 1 {
+      opt::vis(mode, inb, n)
+    }
+  }
+  if cls == 18 {
+    opt::vis(mode, ina, n)
+  }
+  if cls == 19 {
+    if inb != 0 {
+      opt::vis(mode, ina, n)
+    }
+  }
+  if cls == 20 {
+    opt::vis(mode, ina, n)
+    opt::vis(mode, inb, n)
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- operand remap (remap_frame_operands)
+
+# pk(lo, hi) = lo | hi << 16
+fn opt::pk(lo: i64, hi: i64) -> i64 {
+  return lo | (hi << 16)
+}
+
+# mapv(mb, o, rn): new index of operand o through the map at scratch base mb (rn = map length).
+# Fails when o is out of range or was eliminated (Rust: OperandIndexOverflow).
+fn opt::mapv(mb: i64, o: i64, rn: i64) -> i64 {
+  var r = K_NOOP
+  if o < rn {
+    r = opt::scget(mb, o)
+  }
+  if r < 0 {
+    opt::fail(1)
+  }
+  return r
+}
+
+# mp16(mb, o, rn): mapv, and the result must stay below the 16-bit sentinel
+fn opt::mp16(mb: i64, o: i64, rn: i64) -> i64 {
+  let v = opt::mapv(mb, o, rn)
+  if !(v < SENT) {
+    opt::fail(2)
+  }
+  return v
+}
+
+# mp16s(mb, o, rn): mp16 unless o is the sentinel (kept as is)
+fn opt::mp16s(mb: i64, o: i64, rn: i64) -> i64 {
+  var r = SENT
+  if o != SENT {
+    r = opt::mp16(mb, o, rn)
+  }
+  return r
+}
+
+# mp32s(mb, o, rn): mapv unless o is the sentinel (kept as is)
+fn opt::mp32s(mb: i64, o: i64, rn: i64) -> i64 {
+  var r = SENT
+  if o != SENT {
+    r = opt::mapv(mb, o, rn)
+  }
+  return r
+}
+
+# remap(sb, k, m, mb): rewrite the operands of node k of the set at sb (set length m) through the
+# map at scratch base mb; the map length (operand range) is G_RN. Next opcode from the same set.
+fn opt::remap(sb: i64, k: i64, m: i64, mb: i64) -> i64 {
+  let rn = opt::gget(G_RN)
+  let fi = sb + k
+  let op = opt::fget(fi, 0)
+  let pidx = opt::fget(fi, 3)
+  let ina = opt::fget(fi, 5)
+  let inb = opt::fget(fi, 6)
+  var ina2 = ina
+  var inb2 = inb
+  let nop = opt::nextop(sb, k, m)
+  let cls = i64(optd[K_CLS_OFF + op])
+  if cls == 1 {
+    let nb = opt::mp16(mb, inb & 65535, rn)
+    let nc = opt::mp16(mb, inb >> 16, rn)
+    ina2 = opt::mapv(mb, ina, rn)
+    inb2 = opt::pk(nb, nc)
+  }
+  if cls == 2 {
+    let ni = opt::mp16(mb, inb & 65535, rn)
+    let nv = opt::mp16(mb, inb >> 16, rn)
+    inb2 = opt::pk(ni, nv)
+  }
+  if cls == 3 {
+    if inb != SENT {
+      inb2 = opt::mapv(mb, inb, rn)
+    }
+  }
+  if cls == 4 {
+    let sl4 = ina & 65535
+    let nl4 = opt::mp16s(mb, ina >> 16, rn)
+    ina2 = opt::pk(sl4, nl4)
+    inb2 = opt::mapv(mb, inb, rn)
+  }
+  if cls == 5 {
+    let n5a = opt::mp16s(mb, inb & 65535, rn)
+    let n5b = opt::mp16s(mb, inb >> 16, rn)
+    inb2 = opt::pk(n5a, n5b)
+  }
+  if cls == 6 {
+    let t6 = ina & 65535
+    let ni6 = opt::mp16(mb, ina >> 16, rn)
+    ina2 = opt::pk(t6, ni6)
+    let n6a = opt::mp16s(mb, inb & 65535, rn)
+    let n6b = opt::mp16s(mb, inb >> 16, rn)
+    inb2 = opt::pk(n6a, n6b)
+  }
+  if cls == 7 {
+    var sel = 0
+    if nop == OP_SYSOPENAT {
+      sel = 1
+    }
+    if nop == OP_SYSSTAT {
+      sel = 2
+    }
+    let r7 = (nop == OP_SYSSENDTO) || (nop == OP_SYSRECVFROM)
+    if r7 {
+      sel = 3
+    }
+    let p7 = pidx == 1
+    if p7 {
+      let na7 = opt::mp16s(mb, ina & 65535, rn)
+      let nb7 = opt::mp16s(mb, ina >> 16, rn)
+      let nc7 = opt::mp16s(mb, inb & 65535, rn)
+      let nd7 = opt::mp16s(mb, inb >> 16, rn)
+      ina2 = opt::pk(na7, nb7)
+      inb2 = opt::pk(nc7, nd7)
+    }
+    if !p7 && sel == 0 {
+      ina2 = opt::mp32s(mb, ina, rn)
+      inb2 = opt::mp32s(mb, inb, rn)
+    }
+    if !p7 && sel == 1 {
+      let na8 = opt::mp16(mb, ina & 65535, rn)
+      let nb8 = opt::mp16(mb, ina >> 16, rn)
+      let nc8 = opt::mp16(mb, inb & 65535, rn)
+      let nd8 = opt::mp16(mb, inb >> 16, rn)
+      ina2 = opt::pk(na8, nb8)
+      inb2 = opt::pk(nc8, nd8)
+    }
+    if !p7 && sel == 2 {
+      let na9 = opt::mp16s(mb, ina & 65535, rn)
+      let nb9 = opt::mp16s(mb, ina >> 16, rn)
+      ina2 = opt::pk(na9, nb9)
+      inb2 = opt::mp32s(mb, inb, rn)
+    }
+    if !p7 && sel == 3 {
+      let nh10 = opt::mp16s(mb, ina >> 16, rn)
+      ina2 = opt::pk(ina & 65535, nh10)
+      inb2 = opt::mp32s(mb, inb, rn)
+    }
+  }
+  if cls == 8 {
+    let n8a = opt::mp16(mb, inb & 65535, rn)
+    let n8b = opt::mp16(mb, inb >> 16, rn)
+    inb2 = opt::pk(n8a, n8b)
+  }
+  if cls == 9 {
+    let nh9 = opt::mp16s(mb, ina >> 16, rn)
+    ina2 = opt::pk(ina & 65535, nh9)
+    let n9a = opt::mp16s(mb, inb & 65535, rn)
+    let n9b = opt::mp16s(mb, inb >> 16, rn)
+    inb2 = opt::pk(n9a, n9b)
+  }
+  if cls == 10 {
+    let n10a = opt::mp16(mb, ina & 65535, rn)
+    ina2 = opt::pk(n10a, ina >> 16)
+    let n10c = opt::mp16(mb, inb & 65535, rn)
+    let n10d = opt::mp16(mb, inb >> 16, rn)
+    inb2 = opt::pk(n10c, n10d)
+  }
+  if cls == 11 {
+    let n11a = opt::mp16(mb, ina & 65535, rn)
+    let n11b = opt::mp16(mb, ina >> 16, rn)
+    ina2 = opt::pk(n11a, n11b)
+    inb2 = opt::mapv(mb, inb, rn)
+  }
+  if cls == 12 {
+    let nf12 = opt::mp16(mb, ina & 65535, rn)
+    ina2 = opt::pk(nf12, ina >> 16)
+    let na12 = opt::mp16s(mb, inb & 65535, rn)
+    let nl12 = opt::mp16(mb, inb >> 16, rn)
+    inb2 = opt::pk(na12, nl12)
+  }
+  if cls == 13 {
+    let nep13 = opt::mp16(mb, ina & 65535, rn)
+    ina2 = opt::pk(nep13, ina >> 16)
+    inb2 = opt::mapv(mb, inb, rn)
+  }
+  if cls == 14 {
+    let nfd14 = opt::mp16(mb, ina & 65535, rn)
+    ina2 = opt::pk(nfd14, ina >> 16)
+    let noo14 = opt::mp16(mb, inb >> 16, rn)
+    inb2 = opt::pk(inb & 65535, noo14)
+  }
+  if cls == 15 {
+    if ina != 0 {
+      ina2 = opt::mapv(mb, ina, rn)
+    }
+  }
+  if cls == 16 {
+    inb2 = opt::mapv(mb, inb, rn)
+  }
+  if cls == 17 {
+    if opt::chanscalar(ina) == 1 {
+      inb2 = opt::mapv(mb, inb, rn)
+    }
+  }
+  if cls == 18 {
+    ina2 = opt::mapv(mb, ina, rn)
+  }
+  if cls == 19 {
+    if inb != 0 {
+      ina2 = opt::mapv(mb, ina, rn)
+    }
+  }
+  if cls == 20 {
+    ina2 = opt::mapv(mb, ina, rn)
+    inb2 = opt::mapv(mb, inb, rn)
+  }
+  opt::fset(fi, 5, ina2)
+  opt::fset(fi, 6, inb2)
+  return 0
+}
+
+# ---------------------------------------------------------------- globals (region 2)
+
+# gget(i) / gset(i, v): global word i
+fn opt::gget(i: i64) -> i64 {
+  return r_g[i]
+}
+
+fn opt::gset(i: i64, v: i64) -> i64 {
+  r_g[i] = v
+  return 0
+}
+
+# cpf(src, dst): copy the seven words of frame src (set-relative index) to frame dst
+fn opt::cpf(src: i64, dst: i64) -> i64 {
+  var w = 0
+  while w < 7 {
+    opt::fset(dst, w, opt::fget(src, w))
+    w = w + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- element types (infer_unit_elems)
+
+# infer(s, k): element type of node k of the unit at frame s, using the entries already in SC_ELEM
+fn opt::infer(s: i64, k: i64) -> i64 {
+  let fi = s + k
+  let op = opt::fget(fi, 0)
+  let ln = opt::fget(fi, 1)
+  let own = ln >> 4
+  var r = own
+  let cls = i64(optd[K_ELEM_OFF + op])
+  let ina = opt::fget(fi, 5)
+  let inb = opt::fget(fi, 6)
+  var ea = own
+  var eb = own
+  if ina < k {
+    ea = opt::scget(SC_ELEM, ina)
+  }
+  if inb < k {
+    eb = opt::scget(SC_ELEM, inb)
+  }
+  if cls == 1 {
+    r = 1
+  }
+  if cls == 2 {
+    r = 2
+  }
+  if cls == 3 {
+    r = 3
+  }
+  if cls == 4 {
+    r = 1
+    let nar = opt::gget(G_NA)
+    if ina < nar {
+      let ao = ina * 16 + 72
+      let al = opt::b8(ao)
+      r = al >> 4
+    }
+  }
+  if cls == 5 {
+    r = ea
+  }
+  if cls == 6 {
+    r = eb
+  }
+  if cls == 7 {
+    if inb != 0 {
+      r = ea
+    }
+  }
+  opt::scset(SC_ELEM, k, r)
+  return 0
+}
+
+# elems(s, n): element types of the whole unit
+fn opt::elems(s: i64, n: i64) -> i64 {
+  var k = 0
+  while k < n {
+    opt::infer(s, k)
+    k = k + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- dead-code elimination (is_dce_eligible)
+
+# elig(sb, k, n): 1 when node k of the set at sb is pure, non-trapping and has no proof or token
+fn opt::elig(sb: i64, k: i64, n: i64) -> i64 {
+  var r = 0
+  let fi = sb + k
+  let tok = opt::fget(fi, 4)
+  let pidx = opt::fget(fi, 3)
+  let pure = tok == 0 && pidx == 0
+  if pure {
+    let op = opt::fget(fi, 0)
+    let dce = i64(optd[K_DCE_OFF + op])
+    if dce == 1 {
+      r = 1
+    }
+    if dce == 2 {
+      let ek = opt::scget(SC_ELEM, k)
+      if ek == 1 {
+        r = 1
+      }
+    }
+    if dce == 3 {
+      let ln = opt::fget(fi, 1)
+      let own = ln >> 4
+      if own == 1 {
+        r = 1
+      }
+      let ina = opt::fget(fi, 5)
+      if ina < n {
+        let sel = opt::scget(SC_ELEM, ina)
+        if sel != 1 {
+          r = 1
+        }
+      }
+    }
+  }
+  return r
+}
+
+# live(s, n, root): backward liveness over the unit (SC_LIVE)
+fn opt::live(s: i64, n: i64, root: i64) -> i64 {
+  var k = 0
+  while k < n {
+    opt::scset(SC_LIVE, k, 0)
+    k = k + 1
+  }
+  if root < n && K_NOOP < root {
+    opt::scset(SC_LIVE, root, 1)
+  }
+  k = 0
+  while k < n {
+    let e = opt::elig(s, k, n)
+    if e == 0 || OPT_DCE == 0 {
+      opt::scset(SC_LIVE, k, 1)
+    }
+    k = k + 1
+  }
+  k = n
+  while 0 < k {
+    k = k - 1
+    let lv = opt::scget(SC_LIVE, k)
+    if lv == 1 {
+      opt::visit(1, s, k, n)
+    }
+  }
+  k = 0
+  while k < n {
+    let lv = opt::scget(SC_LIVE, k)
+    if lv == 0 {
+      opt::gset(G_DEAD, opt::gget(G_DEAD) + 1)
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- constant pooling (pass 2)
+
+# enget(f, e) / enset(f, e, v): entry word f + e (f = EN_COUNT, EN_SRC, EN_DEPTH, EN_CANON, EN_SEEN)
+fn opt::enget(f: i64, e: i64) -> i64 {
+  return r_e[f + e]
+}
+
+fn opt::enset(f: i64, e: i64, v: i64) -> i64 {
+  r_e[f + e] = v
+  return 0
+}
+
+# ckey(s, k): 1 when node k is a ConstI64 or ConstF64 with proof 0 and the PURE token
+fn opt::ckey(s: i64, k: i64) -> i64 {
+  var r = 0
+  let fi = s + k
+  let op = opt::fget(fi, 0)
+  let cc = op == OP_CONSTI64 || op == OP_CONSTF64
+  let pidx = opt::fget(fi, 3)
+  let tok = opt::fget(fi, 4)
+  if cc && pidx == 0 && tok == 0 && OPT_POOL == 1 {
+    r = 1
+  }
+  return r
+}
+
+# samekey(i, j): 1 when frames i and j have the same opcode, type lane, schedule and operands
+fn opt::samekey(i: i64, j: i64) -> i64 {
+  var r = 0
+  if opt::fget(i, 0) == opt::fget(j, 0) && opt::fget(i, 1) == opt::fget(j, 1) && opt::fget(i, 2) == opt::fget(j, 2) && opt::fget(i, 5) == opt::fget(j, 5) && opt::fget(i, 6) == opt::fget(j, 6) {
+    r = 1
+  }
+  return r
+}
+
+# hashkey(s, k): hash slot of the constant key of node k, masked to the table size
+fn opt::hashkey(s: i64, k: i64) -> i64 {
+  let fi = s + k
+  let op = opt::fget(fi, 0)
+  let ln = opt::fget(fi, 1)
+  let sc = opt::fget(fi, 2)
+  let a = opt::fget(fi, 5)
+  let b = opt::fget(fi, 6)
+  let s4 = op * 7919 + ln * 104729 + sc * 1299709 + a * 40503 + b * 2654435761
+  return s4 & HT_MASK
+}
+
+# cins(s, k, depth): entry of the constant key of node k in this unit; a new entry when unseen.
+# Table region 5: slot h holds (stamp, entry); a slot whose stamp is not the unit serial is empty.
+fn opt::cins(s: i64, k: i64, depth: i64) -> i64 {
+  var e = 0
+  var h = opt::hashkey(s, k)
+  let serial = opt::gget(G_SERIAL)
+  let ik = s + k
+  loop {
+    let si = h * 2
+    let stamp = r_h[si]
+    let empty = stamp != serial
+    break if empty
+    let ent = r_h[si + 1]
+    let src = opt::enget(EN_SRC, ent)
+    let same = opt::samekey(s + src, ik)
+    break if same == 1
+    h = (h + 1) & HT_MASK
+  }
+  let si2 = h * 2
+  let f2 = r_h[si2] == serial
+  if f2 {
+    e = r_h[si2 + 1]
+    let cnt = opt::enget(EN_COUNT, e)
+    opt::enset(EN_COUNT, e, cnt + 1)
+  }
+  if !f2 {
+    let ne = opt::gget(G_NENT)
+    e = ne
+    opt::gset(G_NENT, ne + 1)
+    r_h[si2] = serial
+    r_h[si2 + 1] = e
+    opt::enset(EN_COUNT, e, 1)
+    opt::enset(EN_SRC, e, k)
+    opt::enset(EN_DEPTH, e, depth)
+    opt::enset(EN_CANON, e, K_NOOP)
+    opt::enset(EN_SEEN, e, 0)
+  }
+  return e
+}
+
+# cpass(s, n): pass 2 over the live nodes of the unit: entries per constant key, ENTOF per node
+fn opt::cpass(s: i64, n: i64) -> i64 {
+  var k = 0
+  var depth = 0
+  opt::gset(G_NENT, 0)
+  let sr = opt::gget(G_SERIAL)
+  opt::gset(G_SERIAL, sr + 1)
+  while k < n {
+    let lv = opt::scget(SC_LIVE, k)
+    if lv == 1 {
+      if opt::ckey(s, k) == 1 {
+        let e = opt::cins(s, k, depth)
+        opt::scset(SC_ENTOF, k, e)
+      }
+    }
+    let op = opt::fget(s + k, 0)
+    if op == OP_BLOCK || op == OP_LOOP || op == OP_IF {
+      depth = depth + 1
+    }
+    if op == OP_END {
+      depth = depth - 1
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- stage 2: keep live nodes, share constants
+
+# hoistall(s, isf, n, m): hoisted duplicate constants (count >= 2, and at depth > 0 or in a
+# function), each copied to stage 2 at m. Done only when n + hoist count <= 65000.
+fn opt::hoistall(s: i64, isf: i64, n: i64, m: i64) -> i64 {
+  var hc = 0
+  var mm = m
+  let ne0 = opt::gget(G_NENT)
+  var e = 0
+  while e < ne0 {
+    let cnt0 = opt::enget(EN_COUNT, e)
+    let dep = opt::enget(EN_DEPTH, e)
+    if 1 < cnt0 && (0 < dep || isf == 1) {
+      hc = hc + 1
+    }
+    e = e + 1
+  }
+  if n + hc < 65001 {
+    e = 0
+    while e < ne0 {
+      let cnt1 = opt::enget(EN_COUNT, e)
+      let dep1 = opt::enget(EN_DEPTH, e)
+      if 1 < cnt1 && (0 < dep1 || isf == 1) {
+        opt::enset(EN_CANON, e, mm)
+        let src1 = opt::enget(EN_SRC, e)
+        opt::cpf(s + src1, S2B + mm)
+        mm = mm + 1
+      }
+      e = e + 1
+    }
+  }
+  return mm
+}
+
+# s2node(s, k, m): stage 2 for node k of the unit at s; returns the new stage 2 length
+fn opt::s2node(s: i64, k: i64, m: i64) -> i64 {
+  var dn = 0
+  var r = m
+  let lvm = opt::scget(SC_LIVE, k) == 1
+  let ckm = opt::ckey(s, k) == 1
+  if lvm && ckm {
+    let e = opt::scget(SC_ENTOF, k)
+    let cnt = opt::enget(EN_COUNT, e)
+    if 1 < cnt {
+      let canon = opt::enget(EN_CANON, e)
+      if K_NOOP < canon {
+        opt::scset(SC_MAP1, k, canon)
+        let seen = opt::enget(EN_SEEN, e)
+        if seen == 1 {
+          opt::gset(G_POOLED, opt::gget(G_POOLED) + 1)
+        }
+        if seen == 0 {
+          opt::enset(EN_SEEN, e, 1)
+        }
+        dn = 1
+      }
+      let nocanon = canon == K_NOOP
+      let dep = opt::enget(EN_DEPTH, e)
+      if nocanon && dep == 0 {
+        opt::enset(EN_CANON, e, m)
+        opt::enset(EN_SEEN, e, 1)
+        opt::scset(SC_MAP1, k, m)
+        opt::cpf(s + k, S2B + m)
+        r = m + 1
+        dn = 1
+      }
+    }
+  }
+  if lvm && dn == 0 {
+    opt::scset(SC_MAP1, k, m)
+    opt::cpf(s + k, S2B + m)
+    r = m + 1
+  }
+  return r
+}
+
+# stage2(s, isf, n): build stage 2 of the unit (Func header first when isf); returns its length
+fn opt::stage2(s: i64, isf: i64, n: i64) -> i64 {
+  var m = 0
+  var k = 0
+  while k < n {
+    opt::scset(SC_MAP1, k, K_NOOP)
+    k = k + 1
+  }
+  if isf == 1 {
+    opt::cpf(s, S2B)
+    opt::scset(SC_MAP1, 0, 0)
+    m = 1
+  }
+  m = opt::hoistall(s, isf, n, m)
+  k = 0
+  if isf == 1 {
+    k = 1
+  }
+  while k < n {
+    m = opt::s2node(s, k, m)
+    k = k + 1
+  }
+  return m
+}
+
+# uses(m, root, n): use counts over stage 2 (SC_USE); the output root counts once
+fn opt::uses(m: i64, root: i64, n: i64) -> i64 {
+  var i = 0
+  while i < m {
+    opt::scset(SC_USE, i, 0)
+    i = i + 1
+  }
+  if root < n && K_NOOP < root {
+    let r = opt::scget(SC_MAP1, root)
+    if r < m && K_NOOP < r {
+      let u = opt::scget(SC_USE, r)
+      opt::scset(SC_USE, r, u + 1)
+    }
+  }
+  i = 0
+  while i < m {
+    opt::visit(2, S2B, i, m)
+    i = i + 1
+  }
+  return 0
+}
+
+# pure1(i): 1 when the stage 2 node at index i is a pure intervening node (const or LocalGet, PURE, proof 0)
+fn opt::pure1(i: i64) -> i64 {
+  var r = 0
+  let fi = S2B + i
+  let op = opt::fget(fi, 0)
+  let tok = opt::fget(fi, 4)
+  let pidx = opt::fget(fi, 3)
+  let c123 = op == OP_CONSTI64 || op == OP_CONSTF64 || op == OP_LOCALGET
+  if tok == 0 && pidx == 0 && c123 {
+    r = 1
+  }
+  return r
+}
+
+# iscmp(op): 1 for CmpGt, CmpLt, CmpEq, CmpLtU
+fn opt::iscmp(op: i64) -> i64 {
+  var r = 0
+  if op == OP_CMPGT || op == OP_CMPLT || op == OP_CMPEQ || op == OP_CMPLTU {
+    r = 1
+  }
+  return r
+}
+
+# allpure(lo, hi, skip): 1 when every stage 2 node in [lo, hi) is skip or pure1
+fn opt::allpure(lo: i64, hi: i64, skip: i64) -> i64 {
+  var r = 1
+  var j = lo
+  while j < hi {
+    let eq = j == skip
+    let pm = opt::pure1(j) == 1
+    if !(eq || pm) {
+      r = 0
+    }
+    j = j + 1
+  }
+  return r
+}
+
+# rot(cond, idx): move ORD[cond] to idx-1, shifting ORD[cond+1..idx) down by one (slice rotate_left)
+fn opt::rot(cond: i64, idx: i64) -> i64 {
+  let t = opt::scget(SC_ORD, cond)
+  var j = cond
+  let im1 = idx - 1
+  while j < im1 {
+    let v = opt::scget(SC_ORD, j + 1)
+    opt::scset(SC_ORD, j, v)
+    j = j + 1
+  }
+  opt::scset(SC_ORD, im1, t)
+  return 0
+}
+
+# cmpmove(cmp, cond, idx): pure nodes of (cmp, idx) keep their order, then cmp, then cond
+fn opt::cmpmove(cmp: i64, cond: i64, idx: i64) -> i64 {
+  var wp = cmp
+  var j = cmp + 1
+  while j < idx {
+    if j != cond {
+      opt::scset(SC_ORD, wp, j)
+      wp = wp + 1
+    }
+    j = j + 1
+  }
+  opt::scset(SC_ORD, wp, cmp)
+  opt::scset(SC_ORD, wp + 1, cond)
+  return 0
+}
+
+# sinkcond(cond, idx): the If/BrIf at idx consumes cond (single use); returns 1 when it was moved
+fn opt::sinkcond(cond: i64, idx: i64) -> i64 {
+  var r = 0
+  let fc = S2B + cond
+  let cop = opt::fget(fc, 0)
+  let ctok = opt::fget(fc, 4)
+  let cp = opt::fget(fc, 3)
+  let ctp = ctok == 0 && cp == 0
+  let cmpok = opt::iscmp(cop) == 1 && ctp
+  if cmpok {
+    let adj = cond + 1
+    if adj != idx {
+      if opt::allpure(adj, idx, K_NOOP) == 1 {
+        opt::rot(cond, idx)
+        r = 1
+      }
+    }
+  }
+  let nt = cop == OP_MASKNOT && ctp
+  if nt {
+    let cmp = opt::fget(fc, 5)
+    if cmp < cond {
+      let cu = opt::scget(SC_USE, cmp)
+      if cu == 1 {
+        let fm = S2B + cmp
+        let mop = opt::fget(fm, 0)
+        let mtok = opt::fget(fm, 4)
+        let mp = opt::fget(fm, 3)
+        let mtp = mtok == 0 && mp == 0
+        let mok = opt::iscmp(mop) == 1 && mtp
+        if mok {
+          let adj1 = cmp + 1 == cond
+          let adj2 = cond + 1 == idx
+          if !(adj1 && adj2) {
+            if opt::allpure(cmp + 1, idx, cond) == 1 {
+              opt::cmpmove(cmp, cond, idx)
+              r = 1
+            }
+          }
+        }
+      }
+    }
+  }
+  return r
+}
+
+# sink(m): branch sinking over stage 2 (SC_ORD is the new order); returns the number of moves
+fn opt::sink(m: i64) -> i64 {
+  var sunk = 0
+  if OPT_SINK == 1 {
+    var i = 0
+    while i < m {
+      opt::scset(SC_ORD, i, i)
+      i = i + 1
+    }
+    i = 0
+    while i < m {
+      let fi = S2B + i
+      let bop = opt::fget(fi, 0)
+      if bop == OP_IF || bop == OP_BRIF {
+        let cond = opt::fget(fi, 5)
+        if cond < i {
+          if opt::scget(SC_USE, cond) == 1 {
+            let d = opt::sinkcond(cond, i)
+            sunk = sunk + d
+          }
+        }
+      }
+      i = i + 1
+    }
+  }
+  return sunk
+}
+
+# emit(s, n, m, sunk): append the unit's stage 2 (or stage 3, after the sink permutation) to OUT
+# and map the unit's nodes through GMAP
+fn opt::emit(s: i64, n: i64, m: i64, sunk: i64) -> i64 {
+  let nb = opt::gget(G_OUTN)
+  var i = 0
+  if sunk == 0 {
+    while i < m {
+      opt::cpf(S2B + i, OUTB + nb + i)
+      i = i + 1
+    }
+    i = 0
+    while i < n {
+      let mp0 = opt::scget(SC_MAP1, i)
+      if K_NOOP < mp0 {
+        opt::scset(SC_GMAP, s + i, nb + mp0)
+      }
+      i = i + 1
+    }
+  }
+  if sunk != 0 {
+    while i < m {
+      let s2i = opt::scget(SC_ORD, i)
+      opt::scset(SC_MAP2, s2i, i)
+      opt::cpf(S2B + s2i, S3B + i)
+      i = i + 1
+    }
+    opt::gset(G_RN, m)
+    i = 0
+    while i < m {
+      opt::remap(S3B, i, m, SC_MAP2)
+      i = i + 1
+    }
+    i = 0
+    while i < n {
+      let mp5 = opt::scget(SC_MAP1, i)
+      if K_NOOP < mp5 {
+        let c5v = opt::scget(SC_MAP2, mp5)
+        opt::scset(SC_GMAP, s + i, nb + c5v)
+      }
+      i = i + 1
+    }
+    i = 0
+    while i < m {
+      opt::cpf(S3B + i, OUTB + nb + i)
+      i = i + 1
+    }
+  }
+  opt::gset(G_OUTN, nb + m)
+  return 0
+}
+
+# ---------------------------------------------------------------- hashing and output words
+
+# put32(pos, v) / put64(pos, v): little-endian words at output position pos
+fn opt::put32(pos: i64, v: i64) -> i64 {
+  opt::put8(pos, v)
+  opt::put8(pos + 1, v >> 8)
+  opt::put8(pos + 2, v >> 16)
+  opt::put8(pos + 3, v >> 24)
+  return 0
+}
+
+fn opt::put64(pos: i64, v: i64) -> i64 {
+  opt::put32(pos, v)
+  opt::put32(pos + 4, v >> 32)
+  return 0
+}
+
+# fnvb(h, v): fold one byte (low 8 bits of v) into the FNV-1a state h
+fn opt::fnvb(h: i64, v: i64) -> i64 {
+  let bv = v & 255
+  let x = h ^ bv
+  return x * FNV_PRIME
+}
+
+# fnvq(h, v): fold the eight little-endian bytes of v
+fn opt::fnvq(h0: i64, v: i64) -> i64 {
+  var h = h0
+  var i = 0
+  while i < 8 {
+    h = opt::fnvb(h, v >> (i * 8))
+    i = i + 1
+  }
+  return h
+}
+
+# fnvr(h, lo, hi): fold output bytes [lo, hi)
+fn opt::fnvr(h0: i64, lo: i64, hi: i64) -> i64 {
+  var h = h0
+  var i = lo
+  while i < hi {
+    h = opt::fnvb(h, i64(r_out[i]))
+    i = i + 1
+  }
+  return h
+}
+
+# flush(n): write the first n bytes of the output buffer to stdout, retrying partial writes
+fn opt::flush(n: i64) -> i64 {
+  var o = 0
+  while o < n {
+    let w = sys_write(1, r_out, o, n - o)
+    if w < 1 {
+      sys_exit(3)
+    }
+    o = o + w
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- reading the input image
+
+# hdr(): globals from the 64-byte header and the section offsets; returns the node count
+fn opt::hdr() -> i64 {
+  let na = opt::b32(24)
+  let np = opt::b32(28)
+  let nn = opt::b32(32)
+  let on = opt::b32(36)
+  let cb = opt::b32(40)
+  let lb = opt::b32(44)
+  let fb = opt::b32(48)
+  let mi = opt::b8(5)
+  opt::gset(G_MINOR, mi)
+  opt::gset(G_NA, na)
+  opt::gset(G_NP, np)
+  opt::gset(G_N, nn)
+  opt::gset(G_OUTNODE, on)
+  opt::gset(G_CB, cb)
+  opt::gset(G_LB, lb)
+  opt::gset(G_FB, fb)
+  if mi == 1 {
+    opt::gset(G_EB, opt::b32(52))
+  }
+  let pr = 64 + na * 16
+  opt::gset(G_PROOF, pr)
+  let nd = pr + np * 16
+  opt::gset(G_NODE, nd)
+  let cs = nd + nn * 16
+  opt::gset(G_CONST, cs)
+  let ls = cs + cb
+  opt::gset(G_LINK, ls)
+  let fs = ls + lb
+  opt::gset(G_FFI, fs)
+  let xs = fs + fb
+  opt::gset(G_EXP, xs)
+  return nn
+}
+
+# loadn(n): the input nodes into frame set IN (frame k = node k)
+fn opt::loadn(n: i64) -> i64 {
+  var k = 0
+  while k < n {
+    let off = opt::gget(G_NODE) + k * 16
+    opt::fset(k, 0, opt::b8(off))
+    opt::fset(k, 1, opt::b8(off + 1))
+    opt::fset(k, 2, opt::b8(off + 2))
+    opt::fset(k, 3, opt::b8(off + 3))
+    opt::fset(k, 4, opt::b32(off + 4))
+    opt::fset(k, 5, opt::b32(off + 8))
+    opt::fset(k, 6, opt::b32(off + 12))
+    k = k + 1
+  }
+  return 0
+}
+
+# chans(): scalar channel slots from the ChanDecl proofs (slot 0..63 -> region 2 word 64+slot)
+fn opt::chans() -> i64 {
+  var p = 0
+  let np = opt::gget(G_NP)
+  let pb = opt::gget(G_PROOF)
+  while p < np {
+    let off = pb + p * 16
+    if opt::b16(off) == 13 {
+      let w = opt::b32(off + 12)
+      if (w >> 16) == 0 {
+        let kind = w & 255
+        let el = (w >> 8) & 255
+        let eok = el == 1 || el == 2 || el == 3 || el == 5
+        let kok = kind == 0 || kind == 1
+        if eok && kok {
+          let slot = opt::b16(off + 2)
+          if slot < 64 {
+            if kind == 0 {
+              opt::gset(G_CHAN + slot, 1)
+            }
+            if kind == 1 {
+              opt::gset(G_CHAN + slot, 0)
+            }
+          }
+        }
+      }
+    }
+    p = p + 1
+  }
+  return 0
+}
+
+# hasfunc(n): 1 when some node is a Func
+fn opt::hasfunc(n: i64) -> i64 {
+  var r = 0
+  var i = 0
+  while i < n {
+    if opt::fget(i, 0) == OP_FUNC {
+      r = 1
+    }
+    i = i + 1
+  }
+  return r
+}
+
+# ---------------------------------------------------------------- the units
+
+# unit(s, n, isf, root): optimize the unit of n nodes at frame s (root: output node or K_NOOP)
+fn opt::unit(s: i64, n: i64, isf: i64, root: i64) -> i64 {
+  var m = 0
+  if 0 < n {
+    opt::elems(s, n)
+    opt::live(s, n, root)
+    opt::cpass(s, n)
+    m = opt::stage2(s, isf, n)
+    opt::remapall(m, n)
+    opt::uses(m, root, n)
+    let sunk = opt::sink(m)
+    opt::gset(G_SUNK, opt::gget(G_SUNK) + sunk)
+    opt::emit(s, n, m, sunk)
+  }
+  return 0
+}
+
+# remapall(m, n): remap every stage 2 node through MAP1 (operand range n)
+fn opt::remapall(m: i64, n: i64) -> i64 {
+  var i = 0
+  opt::gset(G_RN, n)
+  while i < m {
+    opt::remap(S2B, i, m, SC_MAP1)
+    i = i + 1
+  }
+  return 0
+}
+
+# run(n): every top-level unit in input order: a Func .. End unit is optimized, any other
+# top-level node is copied as it is (Rust: defensive pass-through)
+fn opt::run(n: i64) -> i64 {
+  var i = 0
+  while i < n {
+    let op = opt::fget(i, 0)
+    if op == OP_FUNC {
+      let start = i
+      var depth = 1
+      i = i + 1
+      while i < n && 0 < depth {
+        let f = opt::fget(i, 0)
+        if f == OP_BLOCK || f == OP_LOOP || f == OP_IF || f == OP_FUNC {
+          depth = depth + 1
+        }
+        if f == OP_END {
+          depth = depth - 1
+        }
+        i = i + 1
+      }
+      opt::unit(start, i - start, 1, K_NOOP)
+    }
+    if op != OP_FUNC {
+      let og = opt::gget(G_OUTN)
+      opt::scset(SC_GMAP, i, og)
+      opt::cpf(i, OUTB + og)
+      opt::gset(G_OUTN, og + 1)
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- the JSON report (`--json`)
+
+# putnum(v): the decimal digits of v >= 0 at the output position
+fn opt::putnum(v: i64) -> i64 {
+  var p = 1
+  var r = v
+  loop {
+    let lt = r < p * 10
+    break if lt
+    p = p * 10
+  }
+  loop {
+    let d = r / p
+    r = r - d * p
+    opt::putc(d + 48)
+    p = p / 10
+    break if p == 0
+  }
+  return 0
+}
+
+# nconst(base, n, op): how many of the frames base..base+n-1 have opcode op
+fn opt::nconst(base: i64, n: i64, op: i64) -> i64 {
+  var i = 0
+  var c = 0
+  while i < n {
+    if opt::fget(base + i, 0) == op {
+      c = c + 1
+    }
+    i = i + 1
+  }
+  return c
+}
+
+# jsonflag(): 1 when argv[1] is exactly `--json`
+fn opt::jsonflag() -> i64 {
+  var r = 0
+  if sys_argv(0, r_out, 0, 16) == 6 {
+    r = 1
+    var i = 0
+    while i < 6 {
+      if i64(r_out[i]) != i64(optd[K_JFLAG_OFF + i]) {
+        r = 0
+      }
+      i = i + 1
+    }
+  }
+  return r
+}
+
+# report(n): the `rul optimize --json` line for the image on stdin, on stdout. The label is
+# argv[2], copied into the output buffer (region 1) after the first field; the write is skipped.
+# elapsed_ns is always 0 here (the check script removes it on both sides).
+fn opt::report(n: i64) -> i64 {
+  r_g[128] = 0
+  opt::puts(K_J1_OFF, K_J1_LEN)
+  let lp = r_g[128]
+  let ll = sys_argv(1, r_out, lp, 4096)
+  if ll < 0 {
+    opt::fail(6)
+  }
+  r_g[128] = lp + ll
+  opt::puts(K_J2_OFF, K_J2_LEN)
+  opt::putnum(n)
+  opt::puts(K_J3_OFF, K_J3_LEN)
+  let on = opt::gget(G_OUTN)
+  opt::putnum(on)
+  opt::puts(K_J4_OFF, K_J4_LEN)
+  opt::putnum(opt::nconst(0, n, OP_CONSTI64))
+  opt::puts(K_J5_OFF, K_J5_LEN)
+  opt::putnum(opt::nconst(OUTB, on, OP_CONSTI64))
+  opt::puts(K_J6_OFF, K_J6_LEN)
+  opt::putnum(opt::nconst(0, n, OP_CONSTF64))
+  opt::puts(K_J7_OFF, K_J7_LEN)
+  opt::putnum(opt::nconst(OUTB, on, OP_CONSTF64))
+  opt::puts(K_J8_OFF, K_J8_LEN)
+  opt::putnum(opt::gget(G_POOLED))
+  opt::puts(K_J9_OFF, K_J9_LEN)
+  opt::putnum(opt::gget(G_DEAD))
+  opt::puts(K_J10_OFF, K_J10_LEN)
+  opt::putnum(opt::gget(G_SUNK))
+  opt::puts(K_J11_OFF, K_J11_LEN)
+  opt::putnl()
+  opt::flush(r_g[128])
+  return 0
+}
+
+# ---------------------------------------------------------------- writing the output image
+
+# cpyb(src, dst, len): copy len input bytes at src to the output at dst
+fn opt::cpyb(src: i64, dst: i64, len: i64) -> i64 {
+  var i = 0
+  while i < len {
+    opt::put8(dst + i, opt::b8(src + i))
+    i = i + 1
+  }
+  return 0
+}
+
+# wrnodes(dst, outn): the optimized frames as 16-byte node records at dst
+fn opt::wrnodes(dst: i64, outn: i64) -> i64 {
+  var j = 0
+  while j < outn {
+    let fi = OUTB + j
+    let p0 = dst + j * 16
+    opt::put8(p0, opt::fget(fi, 0))
+    opt::put8(p0 + 1, opt::fget(fi, 1))
+    opt::put8(p0 + 2, opt::fget(fi, 2))
+    opt::put8(p0 + 3, opt::fget(fi, 3))
+    opt::put32(p0 + 4, opt::fget(fi, 4))
+    opt::put32(p0 + 8, opt::fget(fi, 5))
+    opt::put32(p0 + 12, opt::fget(fi, 6))
+    j = j + 1
+  }
+  return 0
+}
+
+# wrproofs(dst, np, hf): proof records. GatherIndexInBounds witnesses map through GMAP, but only
+# in a program without Func units (hf == 0), as in the Rust code.
+fn opt::wrproofs(dst: i64, np: i64, hf: i64) -> i64 {
+  let pin = opt::gget(G_PROOF)
+  let n = opt::gget(G_N)
+  var j = 0
+  while j < np {
+    let si = pin + j * 16
+    let di = dst + j * 16
+    opt::cpyb(si, di, 16)
+    let rule = opt::b16(si)
+    if rule == 2 && hf == 0 {
+      let w = opt::b32(si + 12)
+      if w < n {
+        let g = opt::scget(SC_GMAP, w)
+        if K_NOOP < g {
+          opt::put32(di + 12, g)
+        }
+      }
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# secfold(h, tag, len, start): fold one optional section (tag, 8-byte length, bytes) into h
+fn opt::secfold(h0: i64, tag: i64, len: i64, start: i64) -> i64 {
+  var h = h0
+  if 0 < len {
+    h = opt::fnvb(h, tag)
+    h = opt::fnvq(h, len)
+    h = opt::fnvr(h, start, start + len)
+  }
+  return h
+}
+
+# wrhash(bodyend): header hash = FNV-1a over arenas, proofs, nodes, then each optional section
+# (tag 0xD5 const, 0xD6 link, 0xD7 ffi, 0xD8 export) as tag, u64 length, bytes; stored at word 8
+fn opt::wrhash(bodyend: i64) -> i64 {
+  var h = FNV_BASIS
+  h = opt::fnvr(h, 64, bodyend)
+  let cb = opt::gget(G_CB)
+  let lb = opt::gget(G_LB)
+  let fb = opt::gget(G_FB)
+  let eb = opt::gget(G_EB)
+  let ol = bodyend + cb
+  let of = ol + lb
+  let ox = of + fb
+  h = opt::secfold(h, 213, cb, bodyend)
+  h = opt::secfold(h, 214, lb, ol)
+  h = opt::secfold(h, 215, fb, of)
+  h = opt::secfold(h, 216, eb, ox)
+  opt::put64(8, h)
+  return 0
+}
+
+# write(newout, hf): the whole image; returns its length
+fn opt::write(newout: i64, hf: i64) -> i64 {
+  let on = opt::gget(G_OUTN)
+  let na = opt::gget(G_NA)
+  let np = opt::gget(G_NP)
+  let cb = opt::gget(G_CB)
+  let lb = opt::gget(G_LB)
+  let fb = opt::gget(G_FB)
+  let eb = opt::gget(G_EB)
+  let oc0 = opt::gget(G_CONST)
+  let ol0 = opt::gget(G_LINK)
+  let of0 = opt::gget(G_FFI)
+  let ox0 = opt::gget(G_EXP)
+  let pa = na * 16
+  let pout = 64 + pa
+  let nout = pout + np * 16
+  let cout = nout + on * 16
+  let lout = cout + cb
+  let fout = lout + lb
+  let xout = fout + fb
+  let t = xout + eb
+  if 65536 < t {
+    grow(r_out, t - 65536)
+  }
+  opt::cpyb(0, 0, 64)
+  opt::put32(32, on)
+  opt::put32(36, newout)
+  opt::cpyb(64, 64, pa)
+  opt::wrproofs(pout, np, hf)
+  opt::wrnodes(nout, on)
+  opt::cpyb(oc0, cout, cb)
+  opt::cpyb(ol0, lout, lb)
+  opt::cpyb(of0, fout, fb)
+  opt::cpyb(ox0, xout, eb)
+  opt::wrhash(cout)
+  return t
+}
+
+# ginit(n): GMAP[k] = -1 for k < n; the report counters start at 0
+fn opt::ginit(n: i64) -> i64 {
+  var k = 0
+  opt::gset(G_POOLED, 0)
+  opt::gset(G_DEAD, 0)
+  opt::gset(G_SUNK, 0)
+  while k < n {
+    opt::scset(SC_GMAP, k, K_NOOP)
+    k = k + 1
+  }
+  return 0
+}
+
+# outmap(out, n, hf): the output node in the new numbering. A Func program keeps the old index when
+# the node was not mapped; a program without Func units must map it (Rust: map_u32).
+fn opt::outmap(out: i64, n: i64, hf: i64) -> i64 {
+  var r = out
+  if 0 < n && out < n {
+    let g = opt::scget(SC_GMAP, out)
+    let gl = K_NOOP < g
+    if gl {
+      r = g
+    }
+    if hf == 0 && !gl {
+      opt::fail(4)
+    }
+  }
+  return r
+}
+
+# ---------------------------------------------------------------- the lint report (`--lint`)
+#
+# Port of `lint_program` (src/optimizer.rs): four static advisors over each SSA unit, in one forward
+# scan per unit after the element inference, liveness and use counts that the optimizer also uses:
+# dup_const_pool (duplicate constants and dead pure nodes), broken_branch_fusion (Cmp / MaskNot(Cmp)
+# conditions away from their If / BrIf), register_spill_pressure (GPR locals over the AOT home
+# budget) and scalar_byte_loop (u8x1 loops, with the canonical bulk-u8 shape check). The fifth
+# advisor, compact_rul_format, needs the decompiled text, so the caller passes its four figures.
+#
+# Findings go to a log in region 7 (from LOGB) as records [kind, length, func_id, fields...]
+# (kind 1 dup, 2 branch, 3 spill, 4 loop); the report is written from the log at the end, in the
+# field order of LintReport::to_json. Region 7 words 0..1023 hold the per-unit local-slot arrays
+# (L_LU used, L_LE elem, L_LS score, L_LLR loop refs, L_LTR total refs), the FuncSig params (L_SIG),
+# the region elements (L_REL) and the ranked GPR slots (L_GS).
+
+# r7(i) / r7s(i, v) / r7add(i, d): word i of region 7
+fn opt::r7(i: i64) -> i64 {
+  return r_l[i]
+}
+
+fn opt::r7s(i: i64, v: i64) -> i64 {
+  r_l[i] = v
+  return 0
+}
+
+fn opt::r7add(i: i64, d: i64) -> i64 {
+  r_l[i] = r_l[i] + d
+  return 0
+}
+
+# gadd(i, d): global word i += d
+fn opt::gadd(i: i64, d: i64) -> i64 {
+  opt::gset(i, opt::gget(i) + d)
+  return 0
+}
+
+# lpush(v): append v to the findings log, growing region 7 by 1 Mi words when it is full
+fn opt::lpush(v: i64) -> i64 {
+  let p = opt::gget(G_LP)
+  let cap = opt::gget(G_LCAP)
+  if !(p < cap) {
+    grow(r_l, 1048576)
+    opt::gset(G_LCAP, cap + 1048576)
+  }
+  r_l[p] = v
+  opt::gset(G_LP, p + 1)
+  return 0
+}
+
+# lbeg(kind): start a log record for the current unit (G_FID); returns its position
+fn opt::lbeg(kind: i64) -> i64 {
+  let r = opt::gget(G_LP)
+  opt::lpush(kind)
+  opt::lpush(0)
+  opt::lpush(opt::gget(G_FID))
+  return r
+}
+
+# lfin(r): store the length of the record that starts at r
+fn opt::lfin(r: i64) -> i64 {
+  let len = opt::gget(G_LP) - r
+  opt::r7s(r + 1, len)
+  return 0
+}
+
+# lvalel(e): 1 for a valid ElemType byte (1 F64, 2 I64, 3 BoolMask, 5 U8)
+fn opt::lvalel(e: i64) -> i64 {
+  var r = 0
+  if e == 1 || e == 2 || e == 3 || e == 5 {
+    r = 1
+  }
+  return r
+}
+
+# lbar(op): 1 for a Call / CallIndirect / FfiCall / Sys* / Task* barrier (is_call_or_syscall_barrier)
+fn opt::lbar(op: i64) -> i64 {
+  var r = 0
+  if op == OP_CALL || op == OP_CALLIND || op == OP_FFICALL || (0x6F < op && op < 0x85) || op == 0x8B || (0x8C < op && op < 0x91) {
+    r = 1
+  }
+  return r
+}
+
+# lpure(fi, op): 1 when frame fi is a PURE, proof-free ConstI64 / ConstF64 / LocalGet
+# (is_pure_sink_intervening_frame)
+fn opt::lpure(fi: i64, op: i64) -> i64 {
+  var r = 0
+  let tk = opt::fget(fi, 4)
+  let pr = opt::fget(fi, 3)
+  if tk == 0 && pr == 0 && (op == OP_CONSTI64 || op == OP_CONSTF64 || op == OP_LOCALGET) {
+    r = 1
+  }
+  return r
+}
+
+# lsig(fid): arity of the last valid FuncSig proof for fid (params in L_SIG), or -1
+fn opt::lsig(fid: i64) -> i64 {
+  var r = -1
+  let np = opt::gget(G_NP)
+  let pb = opt::gget(G_PROOF)
+  var p = 0
+  while p < np {
+    let off = pb + p * 16
+    let rule = opt::b16(off)
+    let tg = opt::b16(off + 2)
+    if rule == 5 && tg == fid {
+      let lo = opt::b32(off + 4)
+      let hi = opt::b32(off + 8)
+      let w = opt::b32(off + 12)
+      var ok = 1
+      if 4 < lo {
+        ok = 0
+      }
+      if lo <= 4 {
+        if (hi >> (lo * 4)) != 0 {
+          ok = 0
+        }
+        var i = 0
+        while i < lo {
+          if opt::lvalel((hi >> (i * 4)) & 15) == 0 {
+            ok = 0
+          }
+          i = i + 1
+        }
+      }
+      if w != 0 {
+        if opt::lvalel(w) == 0 {
+          ok = 0
+        }
+      }
+      if ok == 1 {
+        r = lo
+        var j = 0
+        while j < lo {
+          opt::r7s(L_SIG + j, (hi >> (j * 4)) & 15)
+          j = j + 1
+        }
+      }
+    }
+    p = p + 1
+  }
+  return r
+}
+
+# lregions(): L_REL[slot] = element of the last valid RegionDecl proof for slot < 64, else -1
+fn opt::lregions() -> i64 {
+  var p = 0
+  while p < 64 {
+    opt::r7s(L_REL + p, -1)
+    p = p + 1
+  }
+  p = 0
+  let np = opt::gget(G_NP)
+  let pb = opt::gget(G_PROOF)
+  while p < np {
+    let off = pb + p * 16
+    if opt::b16(off) == 6 {
+      let tg = opt::b16(off + 2)
+      let w = opt::b32(off + 12)
+      let whz = (w >> 16) == 0
+      let el = w & 255
+      let vok = opt::lvalel(el) == 1
+      let role = (w >> 8) & 255
+      let rok = role < 3
+      let tok = tg < 64
+      if whz && vok && rok && tok {
+        opt::r7s(L_REL + tg, el)
+      }
+    }
+    p = p + 1
+  }
+  return 0
+}
+
+# lrel(slot): the declared element of region slot, or -1
+fn opt::lrel(slot: i64) -> i64 {
+  var r = -1
+  if slot < 64 {
+    r = opt::r7(L_REL + slot)
+  }
+  return r
+}
+
+# ---------------------------------------------------------------- function names
+
+# lnlink(fid): 1 when the link metadata (RLMK v1) is well formed and exports func fid by name; the
+# last such entry wins. The name is at input offset G_NMO, G_NML bytes.
+fn opt::lnlink(fid: i64) -> i64 {
+  var found = 0
+  var ok = 0
+  let lb = opt::gget(G_LB)
+  let ls = opt::gget(G_LINK)
+  let end = ls + lb
+  if 7 < lb {
+    ok = 1
+    let m0 = opt::b8(ls)
+    let m1 = opt::b8(ls + 1)
+    let m2 = opt::b8(ls + 2)
+    let m3 = opt::b8(ls + 3)
+    let ver = opt::b16(ls + 4)
+    let cnt = opt::b16(ls + 6)
+    let q = m0 == 82 && m1 == 76 && m2 == 77 && m3 == 75 && ver == 1 && cnt < 4097
+    if !q {
+      ok = 0
+    }
+    var off = ls + 8
+    var i = 0
+    loop {
+      let go = i < cnt && ok == 1
+      break if !go
+      let f6 = off + 6
+      if end < f6 {
+        ok = 0
+      }
+      if !(end < f6) {
+        let dir = opt::b8(off)
+        let kind = opt::b8(off + 1)
+        let id = opt::b16(off + 2)
+        let nl = opt::b16(off + 4)
+        let nbad = nl == 0 || 128 < nl
+        let ne = f6 + nl
+        let bad = nbad || end < ne
+        if bad {
+          ok = 0
+        }
+        if dir == 0 && kind == 0 && id == fid && !bad {
+          found = 1
+          opt::gset(G_NMO, f6)
+          opt::gset(G_NML, nl)
+        }
+        off = ne
+      }
+      i = i + 1
+    }
+    if off != end {
+      ok = 0
+    }
+  }
+  if ok == 0 {
+    found = 0
+  }
+  return found
+}
+
+# lnexp(fid): 1 when the export metadata (RLFX v1) is well formed and has a record for func fid;
+# the first such record wins. The symbol is at input offset G_NMO, G_NML bytes.
+fn opt::lnexp(fid: i64) -> i64 {
+  var found = 0
+  var ok = 0
+  let eb = opt::gget(G_EB)
+  let es = opt::gget(G_EXP)
+  let end = es + eb
+  if 11 < eb {
+    ok = 1
+    let m0 = opt::b8(es)
+    let m1 = opt::b8(es + 1)
+    let m2 = opt::b8(es + 2)
+    let m3 = opt::b8(es + 3)
+    let ver = opt::b8(es + 4)
+    let cnt = opt::b16(es + 6)
+    let q = m0 == 82 && m1 == 76 && m2 == 70 && m3 == 88 && ver == 1 && 0 < cnt && cnt < 4097
+    if !q {
+      ok = 0
+    }
+    var off = es + 12
+    var i = 0
+    loop {
+      let go = i < cnt && ok == 1
+      break if !go
+      let f18 = off + 18
+      if end < f18 {
+        ok = 0
+      }
+      if !(end < f18) {
+        let id = opt::b16(off)
+        let sl = opt::b16(off + 16)
+        let sbad = sl == 0 || 128 < sl
+        let se = f18 + sl
+        let bad = sbad || end < se
+        if bad {
+          ok = 0
+        }
+        if id == fid && found == 0 && !bad {
+          found = 1
+          opt::gset(G_NMO, f18)
+          opt::gset(G_NML, sl)
+        }
+        off = se
+      }
+      i = i + 1
+    }
+    if off != end {
+      ok = 0
+    }
+  }
+  if ok == 0 {
+    found = 0
+  }
+  return found
+}
+
+# lname(fid): the func_name JSON value: the link export name, else the C export symbol, else null
+fn opt::lname(fid: i64) -> i64 {
+  var f = 0
+  if 0 <= fid {
+    f = opt::lnlink(fid)
+    if f == 0 {
+      f = opt::lnexp(fid)
+    }
+  }
+  if f == 0 {
+    opt::puts(K_LNULL_OFF, K_LNULL_LEN)
+  }
+  if f == 1 {
+    opt::putc(34)
+    let o = opt::gget(G_NMO)
+    let l = opt::gget(G_NML)
+    var i = 0
+    while i < l {
+      opt::putc(opt::b8(o + i))
+      i = i + 1
+    }
+    opt::putc(34)
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- one unit (lint_ssa_unit)
+
+# llocal(fi, k, ld): LocalGet / LocalSet traffic of node k (frame fi) at loop depth ld
+fn opt::llocal(fi: i64, k: i64, ld: i64) -> i64 {
+  let slot = opt::fget(fi, 5)
+  if slot < 64 {
+    var w = ld
+    if 20 < ld {
+      w = 20
+    }
+    let wt = 1 << w
+    let el = opt::scget(SC_ELEM, k)
+    opt::r7s(L_LU + slot, 1)
+    opt::r7s(L_LE + slot, el)
+    opt::r7add(L_LS + slot, wt)
+    opt::r7add(L_LTR + slot, 1)
+    if 0 < ld {
+      opt::r7add(L_LLR + slot, 1)
+    }
+  }
+  return 0
+}
+
+# lsite1(s, k, op): start a branch-site record (branch node, If flag); the caller adds the rest
+fn opt::lsite1(s: i64, k: i64, op: i64) -> i64 {
+  let r = opt::lbeg(2)
+  opt::lpush(s + k)
+  var f = 0
+  if op == OP_IF {
+    f = 1
+  }
+  opt::lpush(f)
+  return r
+}
+
+# lsite2(r, auto, reason): the last fields of a branch site; counts it
+fn opt::lsite2(r: i64, auto: i64, reason: i64) -> i64 {
+  opt::lpush(auto)
+  opt::lpush(reason)
+  opt::lfin(r)
+  opt::gadd(G_NBR, 1)
+  opt::gadd(G_AUTO, auto)
+  return 0
+}
+
+# lbranch(s, k, op): advisor 2 for the If / BrIf at node k
+fn opt::lbranch(s: i64, k: i64, op: i64) -> i64 {
+  let cond = opt::fget(s + k, 5)
+  if cond < k {
+    let cfi = s + cond
+    let cop = opt::fget(cfi, 0)
+    if opt::iscmp(cop) == 1 {
+      let c1 = cond + 1
+      if c1 != k {
+        let uc = opt::scget(SC_USE, cond)
+        let ap = opt::gget(G_P1) < c1
+        let tk = opt::fget(cfi, 4)
+        let pr = opt::fget(cfi, 3)
+        let u1 = uc == 1
+        var auto = 0
+        var reason = 2
+        if u1 && tk == 0 && pr == 0 && ap {
+          auto = 1
+          reason = 0
+        }
+        if !u1 {
+          reason = 1
+        }
+        let r = opt::lsite1(s, k, op)
+        opt::lpush(s + cond)
+        opt::lpush(s + cond)
+        opt::lpush(cop)
+        opt::lpush(0)
+        opt::lpush(k - c1)
+        opt::lsite2(r, auto, reason)
+      }
+    }
+    if cop == OP_MASKNOT {
+      let cmp = opt::fget(cfi, 5)
+      if cmp < cond {
+        let mfi = s + cmp
+        let mop = opt::fget(mfi, 0)
+        let mcm = opt::iscmp(mop) == 1
+        let m1 = cmp + 1
+        let cn1 = cond + 1
+        let both = m1 == cond && cn1 == k
+        if mcm && !both {
+          let ucd = opt::scget(SC_USE, cond)
+          let ucm = opt::scget(SC_USE, cmp)
+          let ap2 = opt::gget(G_P1) == cond && opt::gget(G_P2) < m1
+          let tkd = opt::fget(cfi, 4)
+          let prd = opt::fget(cfi, 3)
+          let tkm = opt::fget(mfi, 4)
+          let prm = opt::fget(mfi, 3)
+          let u11 = ucd == 1 && ucm == 1
+          let z = tkd == 0 && prd == 0 && tkm == 0 && prm == 0
+          var auto = 0
+          var reason = 2
+          if u11 && z && ap2 {
+            auto = 1
+            reason = 0
+          }
+          if !u11 {
+            reason = 1
+          }
+          let r = opt::lsite1(s, k, op)
+          opt::lpush(s + cond)
+          opt::lpush(s + cmp)
+          opt::lpush(mop)
+          opt::lpush(1)
+          opt::lpush((cond - m1) + (k - cn1))
+          opt::lsite2(r, auto, reason)
+        }
+      }
+    }
+  }
+  return 0
+}
+
+# lu8(s, nid, n): 1 when node nid is a u8 value or a Cast of one (advisor 4 compares)
+fn opt::lu8(s: i64, nid: i64, n: i64) -> i64 {
+  var r = 0
+  if nid < n {
+    let e = opt::scget(SC_ELEM, nid)
+    if e == 5 {
+      r = 1
+    }
+    if e != 5 {
+      let fi = s + nid
+      let op = opt::fget(fi, 0)
+      if op == OP_CAST {
+        let a = opt::fget(fi, 5)
+        if a < n {
+          if opt::scget(SC_ELEM, a) == 5 {
+            r = 1
+          }
+        }
+      }
+    }
+  }
+  return r
+}
+
+# lbyte(s, k, n, op): advisor 4 counts of node k in the innermost open Loop
+# (stack slot G_LSP-1: SC_MAP2 region loads, SC_GMAP const loads, SC_COMP stores, SC_ENTOF compares)
+fn opt::lbyte(s: i64, k: i64, n: i64, op: i64) -> i64 {
+  let top = opt::gget(G_LSP) - 1
+  let fi = s + k
+  let lane = opt::fget(fi, 1)
+  let lu = (lane >> 4) == 5
+  let ra = opt::fget(fi, 5)
+  let ru = opt::lrel(ra) == 5
+  let mu = lu || ru
+  if op == OP_REGIONLOAD && mu {
+    opt::scset(SC_MAP2, top, opt::scget(SC_MAP2, top) + 1)
+  }
+  if op == OP_CONSTDATALOAD && lu {
+    opt::scset(SC_GMAP, top, opt::scget(SC_GMAP, top) + 1)
+  }
+  if op == OP_REGIONSTORE && mu {
+    opt::scset(SC_COMP, top, opt::scget(SC_COMP, top) + 1)
+  }
+  if opt::iscmp(op) == 1 {
+    let ib = opt::fget(fi, 6)
+    var u = opt::lu8(s, ra, n)
+    if u == 0 {
+      u = opt::lu8(s, ib, n)
+    }
+    if u == 1 {
+      opt::scset(SC_ENTOF, top, opt::scget(SC_ENTOF, top) + 1)
+    }
+  }
+  return 0
+}
+
+# lloopend(s, k, j): a Loop at stack slot j closed at node k; logs it when it has u8 memory ops
+fn opt::lloopend(s: i64, k: i64, j: i64) -> i64 {
+  let li = opt::scget(SC_ORD, j)
+  let ld = opt::scget(SC_MAP2, j)
+  let cl = opt::scget(SC_GMAP, j)
+  let st = opt::scget(SC_COMP, j)
+  let cm = opt::scget(SC_ENTOF, j)
+  let lc = ld + cl
+  let tot = lc + st
+  if 0 < tot {
+    var pat = 2
+    let hl = 0 < lc
+    let hc = 0 < cm
+    let cmpp = hl && hc && st == 0
+    if cmpp {
+      pat = 1
+    }
+    let cpy = hl && 0 < st
+    if cpy {
+      pat = 0
+    }
+    let el = opt::lbulk(li, k)
+    let r = opt::lbeg(4)
+    opt::lpush(s + li)
+    opt::lpush(s + k)
+    opt::lpush(pat)
+    opt::lpush(ld)
+    opt::lpush(cl)
+    opt::lpush(st)
+    opt::lpush(cm)
+    opt::lpush(el)
+    opt::lfin(r)
+    opt::gadd(G_NLP, 1)
+    if el == 0 {
+      opt::gadd(G_NONBULK, 1)
+    }
+  }
+  return 0
+}
+
+# lctrl(s, k, op): the control stack (SC_MAP1, G_CSP), ctrl_depth (G_CD) and the loop stack
+fn opt::lctrl(s: i64, k: i64, op: i64) -> i64 {
+  if op == OP_FUNC {
+    let csp = opt::gget(G_CSP)
+    opt::scset(SC_MAP1, csp, OP_FUNC)
+    opt::gset(G_CSP, csp + 1)
+  }
+  if op == OP_BLOCK || op == OP_IF || op == OP_LOOP {
+    opt::gadd(G_CD, 1)
+    let csp = opt::gget(G_CSP)
+    opt::scset(SC_MAP1, csp, op)
+    opt::gset(G_CSP, csp + 1)
+  }
+  if op == OP_LOOP {
+    let lsp = opt::gget(G_LSP)
+    opt::scset(SC_ORD, lsp, k)
+    opt::scset(SC_MAP2, lsp, 0)
+    opt::scset(SC_GMAP, lsp, 0)
+    opt::scset(SC_COMP, lsp, 0)
+    opt::scset(SC_ENTOF, lsp, 0)
+    opt::gset(G_LSP, lsp + 1)
+  }
+  if op == OP_END {
+    var csp = opt::gget(G_CSP)
+    if 0 < csp {
+      csp = csp - 1
+      opt::gset(G_CSP, csp)
+      let opened = opt::scget(SC_MAP1, csp)
+      if opened != OP_FUNC {
+        opt::gadd(G_CD, -1)
+      }
+      if opened == OP_LOOP {
+        let lsp = opt::gget(G_LSP) - 1
+        opt::gset(G_LSP, lsp)
+        opt::lloopend(s, k, lsp)
+      }
+    }
+  }
+  return 0
+}
+
+# lnode(s, k, n): the forward scan step for node k of the unit
+fn opt::lnode(s: i64, k: i64, n: i64) -> i64 {
+  let fi = s + k
+  let op = opt::fget(fi, 0)
+  if opt::scget(SC_LIVE, k) == 1 {
+    if opt::ckey(s, k) == 1 {
+      let cd = opt::gget(G_CD)
+      opt::cins(s, k, cd)
+    }
+  }
+  let ld = opt::gget(G_LSP)
+  if opt::lbar(op) == 1 {
+    opt::gset(G_HASCALL, 1)
+  }
+  if op == OP_LOCALGET || op == OP_LOCALSET {
+    opt::llocal(fi, k, ld)
+  }
+  if op == OP_IF || op == OP_BRIF {
+    opt::lbranch(s, k, op)
+  }
+  if 0 < ld {
+    opt::lbyte(s, k, n, op)
+  }
+  opt::lctrl(s, k, op)
+  if opt::lpure(fi, op) == 0 {
+    opt::gset(G_P2, opt::gget(G_P1))
+    opt::gset(G_P1, k)
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- the canonical bulk-u8 loop shape
+#
+# is_canonical_bulk_u8_loop_shape for the Loop at unit node li closed at ei. The unit base is G_BS,
+# its size G_BN; li, the LocalSet index and the loop variable slot are G_BLI, G_BLS, G_BSL; the body
+# scan keeps load1, load2, store value, CmpEq (idx, a, b), MaskNot (idx, in) and If (idx, cond) in
+# G_B1, G_B2, G_BST, G_BEQ, G_BEQA, G_BEQB, G_BNI, G_BNIN, G_BIF, G_BIFC (-1 = none).
+
+# lf(i, w): word w of unit node i
+fn opt::lf(i: i64, w: i64) -> i64 {
+  return opt::fget(opt::gget(G_BS) + i, w)
+}
+
+# bvar(x): 1 when x is a LocalGet of the loop variable inside the loop (before the LocalSet), I64
+fn opt::bvar(x: i64) -> i64 {
+  var r = 0
+  if opt::gget(G_BLI) < x && x < opt::gget(G_BLS) {
+    let op = opt::lf(x, 0)
+    let sl = opt::lf(x, 5)
+    let el = opt::scget(SC_ELEM, x)
+    if op == OP_LOCALGET && sl == opt::gget(G_BSL) && el == 2 {
+      r = 1
+    }
+  }
+  return r
+}
+
+# bbulk(x): 1 when x is an I64 loop bound: a ConstI64, a node before the loop, or a LocalGet of
+# another slot before the LocalSet
+fn opt::bbulk(x: i64) -> i64 {
+  var r = 0
+  if x < opt::gget(G_BN) {
+    if opt::scget(SC_ELEM, x) == 2 {
+      let op = opt::lf(x, 0)
+      if op == OP_CONSTI64 {
+        r = 1
+      }
+      if x < opt::gget(G_BLI) {
+        r = 1
+      }
+      let bl = x < opt::gget(G_BLS)
+      let lg = op == OP_LOCALGET
+      let sl = opt::lf(x, 5)
+      let s64 = sl < 64
+      let other = sl != opt::gget(G_BSL)
+      if bl && lg && s64 && other {
+        r = 1
+      }
+    }
+  }
+  return r
+}
+
+# bidx(x): 1 when x indexes by the loop variable: the variable itself or Add(variable, bound)
+fn opt::bidx(x: i64) -> i64 {
+  var r = opt::bvar(x)
+  if r == 0 {
+    if opt::gget(G_BLI) < x && x < opt::gget(G_BLS) {
+      let op = opt::lf(x, 0)
+      let el = opt::scget(SC_ELEM, x)
+      if op == OP_ADD && el == 2 {
+        let xa = opt::lf(x, 5)
+        let xb = opt::lf(x, 6)
+        if opt::bvar(xa) == 1 {
+          return opt::bbulk(xb)
+        }
+        if opt::bvar(xb) == 1 {
+          r = opt::bbulk(xa)
+        }
+      }
+    }
+  }
+  return r
+}
+
+# bone(x): 1 when x is ConstI64 1
+fn opt::bone(x: i64) -> i64 {
+  var r = 0
+  if x < opt::gget(G_BN) {
+    if opt::lf(x, 0) == OP_CONSTI64 && opt::lf(x, 5) == 1 && opt::lf(x, 6) == 0 {
+      r = 1
+    }
+  }
+  return r
+}
+
+# lskip(p, ls): first index from p (before ls) that is not a LocalGet / ConstI64
+fn opt::lskip(p0: i64, ls: i64) -> i64 {
+  var p = p0
+  while p < ls {
+    let op = opt::lf(p, 0)
+    if !(op == OP_LOCALGET || op == OP_CONSTI64) {
+      return p
+    }
+    p = p + 1
+  }
+  return p
+}
+
+# bload(cur): record a u8 load at cur as load1 or load2; 0 when both are taken
+fn opt::bload(cur: i64) -> i64 {
+  var r = 0
+  let n1 = opt::gget(G_B1) == -1
+  let n2 = opt::gget(G_B2) == -1
+  if n1 {
+    opt::gset(G_B1, cur)
+    r = 1
+  }
+  if !n1 && n2 {
+    opt::gset(G_B2, cur)
+    r = 1
+  }
+  return r
+}
+
+# bif(cur): the If at cur inside the body; returns the index after its End, or -1 when the If does
+# not have the early-exit shape (no Else, no branch to its own End or the loop, ends in an exit)
+fn opt::bif(cur: i64) -> i64 {
+  if opt::gget(G_BIF) != -1 {
+    return -1
+  }
+  let ls = opt::gget(G_BLS)
+  var d = 1
+  var k = cur + 1
+  var found = -1
+  var bad = 0
+  loop {
+    let go = k < ls && found == -1 && bad == 0
+    break if !go
+    let op = opt::lf(k, 0)
+    if op == OP_BLOCK || op == OP_LOOP || op == OP_IF {
+      d = d + 1
+    }
+    if op == OP_END {
+      d = d - 1
+      if d == 0 {
+        found = k
+      }
+    }
+    if op == OP_ELSE && d == 1 {
+      bad = 1
+    }
+    let obr = op == OP_BR
+    let obi = op == OP_BRIF
+    if op == OP_BRTABLE {
+      bad = 1
+    }
+    var dd = -1
+    if obr {
+      dd = opt::lf(k, 5)
+    }
+    if obi {
+      dd = opt::lf(k, 6)
+    }
+    if obr || obi {
+      if dd == d - 1 || dd == d {
+        bad = 1
+      }
+    }
+    k = k + 1
+  }
+  if bad == 1 || found == -1 {
+    return -1
+  }
+  if opt::lf(found, 6) != 0 {
+    return -1
+  }
+  if !(cur + 1 < found) {
+    return -1
+  }
+  let lb = found - 1
+  let lop = opt::lf(lb, 0)
+  let lr = lop == OP_RETURN
+  let lx = lop == OP_SYSEXIT
+  let brx = lop == OP_BR && 1 < opt::lf(lb, 5)
+  if !(lr || lx || brx) {
+    return -1
+  }
+  opt::gset(G_BIF, cur)
+  opt::gset(G_BIFC, opt::lf(cur, 5))
+  return found + 1
+}
+
+# bstep(cur): one body node of the bulk shape check; returns the next index, or -1 on a mismatch
+fn opt::bstep(cur: i64) -> i64 {
+  var r = -1
+  let op = opt::lf(cur, 0)
+  let ina = opt::lf(cur, 5)
+  let inb = opt::lf(cur, 6)
+  let nx = cur + 1
+  if op == OP_LOCALGET || op == OP_CONSTI64 || op == OP_ADD {
+    r = nx
+  }
+  if op == OP_CONSTDATALOAD {
+    let lane = opt::lf(cur, 1)
+    if (lane >> 4) == 5 {
+      if opt::bidx(inb) == 1 {
+        if opt::bload(cur) == 1 {
+          r = nx
+        }
+      }
+    }
+  }
+  if op == OP_REGIONLOAD {
+    if opt::lrel(ina) == 5 {
+      if opt::bidx(inb) == 1 {
+        if opt::bload(cur) == 1 {
+          r = nx
+        }
+      }
+    }
+  }
+  if op == OP_REGIONSTORE {
+    let sfree = opt::gget(G_BST) == -1
+    let ru2 = opt::lrel(ina) == 5
+    if sfree && ru2 {
+      let ix = inb & 65535
+      let val = inb >> 16
+      if opt::bidx(ix) == 1 {
+        opt::gset(G_BST, val)
+        r = nx
+      }
+    }
+  }
+  if op == OP_CMPEQ {
+    if opt::gget(G_BEQ) == -1 {
+      opt::gset(G_BEQ, cur)
+      opt::gset(G_BEQA, ina)
+      opt::gset(G_BEQB, inb)
+      r = nx
+    }
+  }
+  if op == OP_MASKNOT {
+    if opt::gget(G_BNI) == -1 {
+      opt::gset(G_BNI, cur)
+      opt::gset(G_BNIN, ina)
+      r = nx
+    }
+  }
+  if op == OP_IF {
+    r = opt::bif(cur)
+  }
+  return r
+}
+
+# bpat(): 1 when the body is pattern A (one load stored) or pattern B (two loads, CmpEq, MaskNot,
+# If on the MaskNot)
+fn opt::bpat() -> i64 {
+  var r = 0
+  let b1 = opt::gget(G_B1)
+  let b2 = opt::gget(G_B2)
+  let st = opt::gget(G_BST)
+  let eq = opt::gget(G_BEQ)
+  let ea = opt::gget(G_BEQA)
+  let eb = opt::gget(G_BEQB)
+  let ni = opt::gget(G_BNI)
+  let nin = opt::gget(G_BNIN)
+  let bi = opt::gget(G_BIF)
+  let bic = opt::gget(G_BIFC)
+  let g1 = b1 != -1
+  let g2 = b2 != -1
+  let hs = st == -1
+  let gs = st != -1
+  let he = eq == -1
+  let ge = eq != -1
+  let hn = ni == -1
+  let gn = ni != -1
+  let hi = bi == -1
+  let gi = bi != -1
+  let sv = st == b1
+  if g1 && !g2 && gs && he && hn && hi && sv {
+    r = 1
+  }
+  let mt = (ea == b1 && eb == b2) || (ea == b2 && eb == b1)
+  let c1 = nin == eq
+  let c2 = bic == ni
+  if g1 && g2 && hs && ge && gn && gi && mt && c1 && c2 {
+    r = 1
+  }
+  return r
+}
+
+# lbulk(li, ei): 1 when the Loop li .. End ei has the canonical bulk-u8 shape
+fn opt::lbulk(li: i64, ei: i64) -> i64 {
+  if !(li + 5 < ei) {
+    return 0
+  }
+  if 40 < ei - li {
+    return 0
+  }
+  let bi = ei - 1
+  if !(opt::lf(bi, 0) == OP_BR && opt::lf(bi, 5) == 0) {
+    return 0
+  }
+  let ls = ei - 2
+  if opt::lf(ls, 0) != OP_LOCALSET {
+    return 0
+  }
+  let islot = opt::lf(ls, 5)
+  if 63 < islot {
+    return 0
+  }
+  let next = opt::lf(ls, 6)
+  opt::gset(G_BLI, li)
+  opt::gset(G_BLS, ls)
+  opt::gset(G_BSL, islot)
+  let cmp = opt::lskip(li + 1, ls)
+  let cop = opt::lf(cmp, 0)
+  let ca = opt::lf(cmp, 5)
+  let cb = opt::lf(cmp, 6)
+  if !(cop == OP_CMPLT && opt::bvar(ca) == 1 && opt::bbulk(cb) == 1) {
+    return 0
+  }
+  let not = opt::lskip(cmp + 1, ls)
+  let nop = opt::lf(not, 0)
+  let na = opt::lf(not, 5)
+  if !(nop == OP_MASKNOT && na == cmp) {
+    return 0
+  }
+  let brif = opt::lskip(not + 1, ls)
+  let fop = opt::lf(brif, 0)
+  let fa = opt::lf(brif, 5)
+  let fb = opt::lf(brif, 6)
+  if !(fop == OP_BRIF && fa == not && fb == 1) {
+    return 0
+  }
+  if !(brif < next && next < ls) {
+    return 0
+  }
+  let xop = opt::lf(next, 0)
+  let xel = opt::scget(SC_ELEM, next)
+  let xa = opt::lf(next, 5)
+  let xb = opt::lf(next, 6)
+  if !(xop == OP_ADD && xel == 2) {
+    return 0
+  }
+  let va = opt::bvar(xa)
+  let ob = opt::bone(xb)
+  let vb = opt::bvar(xb)
+  let oa = opt::bone(xa)
+  if !(va + ob == 2 || vb + oa == 2) {
+    return 0
+  }
+  opt::gset(G_B1, -1)
+  opt::gset(G_B2, -1)
+  opt::gset(G_BST, -1)
+  opt::gset(G_BEQ, -1)
+  opt::gset(G_BEQA, -1)
+  opt::gset(G_BEQB, -1)
+  opt::gset(G_BNI, -1)
+  opt::gset(G_BNIN, -1)
+  opt::gset(G_BIF, -1)
+  opt::gset(G_BIFC, -1)
+  var cur = brif + 1
+  while cur < ls {
+    cur = opt::bstep(cur)
+    if cur < 0 {
+      return 0
+    }
+  }
+  return opt::bpat()
+}
+
+# ---------------------------------------------------------------- unit results
+
+# ldup(s, n, isf, dead): advisor 1 for the unit: duplicate constants (as the optimizer pools them)
+# and dead pure nodes; logs a finding when any node is removable
+fn opt::ldup(s: i64, n: i64, isf0: i64, dead: i64) -> i64 {
+  let ne = opt::gget(G_NENT)
+  let isf = isf0 == 1
+  var hc = 0
+  var e = 0
+  while e < ne {
+    let cnt = opt::enget(EN_COUNT, e)
+    let dp = opt::enget(EN_DEPTH, e)
+    if 1 < cnt && (isf || 0 < dp) {
+      hc = hc + 1
+    }
+    e = e + 1
+  }
+  let allow = n + hc < 65001
+  var i64c = 0
+  var f64c = 0
+  e = 0
+  while e < ne {
+    let cnt2 = opt::enget(EN_COUNT, e)
+    let dp2 = opt::enget(EN_DEPTH, e)
+    let any = (allow && (isf || 0 < dp2)) || dp2 == 0
+    if 1 < cnt2 && any {
+      let extra = cnt2 - 1
+      let src = opt::enget(EN_SRC, e)
+      let op = opt::fget(s + src, 0)
+      if op == OP_CONSTI64 {
+        i64c = i64c + extra
+      }
+      if op == OP_CONSTF64 {
+        f64c = f64c + extra
+      }
+    }
+    e = e + 1
+  }
+  if 0 < i64c + f64c + dead {
+    let r = opt::lbeg(1)
+    opt::lpush(i64c)
+    opt::lpush(f64c)
+    opt::lpush(dead)
+    opt::lfin(r)
+    opt::gadd(G_NDUP, 1)
+    opt::gadd(G_TI64, i64c)
+    opt::gadd(G_TF64, f64c)
+    opt::gadd(G_TDEAD, dead)
+  }
+  return 0
+}
+
+# lbefore(a, b): 1 when GPR slot a ranks before slot b (score desc, loop refs desc, slot asc)
+fn opt::lbefore(a: i64, b: i64) -> i64 {
+  let sa = opt::r7(L_LS + a)
+  let sb = opt::r7(L_LS + b)
+  let la = opt::r7(L_LLR + a)
+  let lb = opt::r7(L_LLR + b)
+  let g1 = sb < sa
+  let e1 = sa == sb
+  let g2 = lb < la
+  let e2 = la == lb
+  let g3 = a < b
+  if g1 || (e1 && g2) || (e1 && e2 && g3) {
+    return 1
+  }
+  return 0
+}
+
+# lspill(): advisor 3 for the unit: GPR locals (used, not F64) over the AOT home budget
+fn opt::lspill() -> i64 {
+  var cnt = 0
+  var i = 0
+  while i < 64 {
+    if opt::r7(L_LU + i) == 1 && opt::r7(L_LE + i) != 1 {
+      opt::r7s(L_GS + cnt, i)
+      cnt = cnt + 1
+    }
+    i = i + 1
+  }
+  let hc = opt::gget(G_HASCALL)
+  var budget = 10
+  if hc == 1 {
+    budget = 6
+  }
+  if budget < cnt {
+    i = 0
+    while i < cnt {
+      var best = i
+      var j = i + 1
+      while j < cnt {
+        if opt::lbefore(opt::r7(L_GS + j), opt::r7(L_GS + best)) == 1 {
+          best = j
+        }
+        j = j + 1
+      }
+      let is = opt::r7(L_GS + i)
+      let bs2 = opt::r7(L_GS + best)
+      opt::r7s(L_GS + i, bs2)
+      opt::r7s(L_GS + best, is)
+      i = i + 1
+    }
+    let r = opt::lbeg(3)
+    opt::lpush(cnt)
+    opt::lpush(budget)
+    opt::lpush(hc)
+    opt::lpush(cnt - budget)
+    let hp = opt::gget(G_LP)
+    opt::lpush(0)
+    var nh = 0
+    i = 0
+    while i < cnt && nh < 16 {
+      let slot = opt::r7(L_GS + i)
+      let sc = opt::r7(L_LS + slot)
+      let lr = opt::r7(L_LLR + slot)
+      let tr = opt::r7(L_LTR + slot)
+      let likely = !(i < budget)
+      if likely || 0 < lr || i < 4 {
+        var lk = 0
+        if likely {
+          lk = 1
+        }
+        opt::lpush(slot)
+        opt::lpush(sc)
+        opt::lpush(lr)
+        opt::lpush(tr)
+        opt::lpush(lk)
+        nh = nh + 1
+      }
+      i = i + 1
+    }
+    opt::r7s(hp, nh)
+    var j = cnt - budget
+    if 6 < j {
+      j = 6
+    }
+    opt::lpush(j)
+    i = 0
+    while i < j {
+      opt::lpush(opt::r7(L_GS + budget + i))
+      i = i + 1
+    }
+    opt::lfin(r)
+    opt::gadd(G_NSP, 1)
+  }
+  return 0
+}
+
+# lunit(s, n, fid, root): lint the unit of n nodes at frame s (fid -1 without Func units;
+# root: the output node, or K_NOOP)
+fn opt::lunit(s: i64, n: i64, fid: i64, root: i64) -> i64 {
+  opt::gset(G_FID, fid)
+  opt::gset(G_BS, s)
+  opt::gset(G_BN, n)
+  opt::elems(s, n)
+  opt::live(s, n, root)
+  var dead = 0
+  var k = 0
+  while k < n {
+    if opt::scget(SC_LIVE, k) == 0 {
+      dead = dead + 1
+    }
+    opt::scset(SC_USE, k, 0)
+    k = k + 1
+  }
+  k = 0
+  while k < n {
+    opt::visit(2, s, k, n)
+    k = k + 1
+  }
+  if root < n && K_NOOP < root {
+    opt::scset(SC_USE, root, opt::scget(SC_USE, root) + 1)
+  }
+  k = 0
+  while k < 64 {
+    opt::r7s(L_LU + k, 0)
+    opt::r7s(L_LE + k, 2)
+    opt::r7s(L_LS + k, 0)
+    opt::r7s(L_LLR + k, 0)
+    opt::r7s(L_LTR + k, 0)
+    k = k + 1
+  }
+  opt::gset(G_HASCALL, 0)
+  let hf = K_NOOP < fid
+  if hf {
+    let a = opt::lsig(fid)
+    k = 0
+    while k < a {
+      opt::r7s(L_LU + k, 1)
+      opt::r7s(L_LE + k, opt::r7(L_SIG + k))
+      opt::r7s(L_LS + k, 1)
+      k = k + 1
+    }
+  }
+  opt::gset(G_NENT, 0)
+  opt::gadd(G_SERIAL, 1)
+  opt::gset(G_CD, 0)
+  opt::gset(G_CSP, 0)
+  opt::gset(G_LSP, 0)
+  opt::gset(G_P1, -1)
+  opt::gset(G_P2, -1)
+  k = 0
+  while k < n {
+    opt::lnode(s, k, n)
+    k = k + 1
+  }
+  var isf = 0
+  if hf {
+    isf = 1
+  }
+  opt::ldup(s, n, isf, dead)
+  opt::lspill()
+  return 0
+}
+
+# llint(n, hf): lint every unit: each Func .. End unit (func_id = its in_a, at most 65535), or the
+# whole program as one unit (root: the output node) when it has no Func
+fn opt::llint(n: i64, hf: i64) -> i64 {
+  grow(r_l, 1048576)
+  opt::gset(G_LCAP, 1048576)
+  opt::gset(G_LP, LOGB)
+  opt::lregions()
+  if hf == 1 {
+    var i = 0
+    while i < n {
+      let hdr = opt::fget(i, 0) == OP_FUNC
+      if hdr {
+        let start = i
+        var fid = opt::fget(i, 5)
+        if 65535 < fid {
+          fid = 65535
+        }
+        opt::gadd(G_FCNT, 1)
+        var depth = 1
+        i = i + 1
+        while i < n && 0 < depth {
+          let f = opt::fget(i, 0)
+          if f == OP_BLOCK || f == OP_LOOP || f == OP_IF || f == OP_FUNC {
+            depth = depth + 1
+          }
+          if f == OP_END {
+            depth = depth - 1
+          }
+          i = i + 1
+        }
+        opt::lunit(start, i - start, fid, K_NOOP)
+      }
+      if !hdr {
+        i = i + 1
+      }
+    }
+  }
+  if hf == 0 && 0 < n {
+    opt::lunit(0, n, -1, opt::gget(G_OUTNODE))
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- the report (LintReport::to_json)
+
+# lsep(): a comma before every list item but the first (G_FIRST)
+fn opt::lsep() -> i64 {
+  if opt::gget(G_FIRST) == 0 {
+    opt::putc(44)
+  }
+  opt::gset(G_FIRST, 0)
+  return 0
+}
+
+# lbool(v): true / false
+fn opt::lbool(v: i64) -> i64 {
+  if v == 1 {
+    opt::puts(K_LTRUE_OFF, K_LTRUE_LEN)
+  }
+  if v != 1 {
+    opt::puts(K_LFALSE_OFF, K_LFALSE_LEN)
+  }
+  return 0
+}
+
+# lfn(r): `{"func_id":ID,"func_name":NAME` of the record at r (null for both outside Func units)
+fn opt::lfn(r: i64) -> i64 {
+  let fid = opt::r7(r + 2)
+  opt::puts(K_LFID_OFF, K_LFID_LEN)
+  if fid < 0 {
+    opt::puts(K_LNULL_OFF, K_LNULL_LEN)
+  }
+  if !(fid < 0) {
+    opt::putnum(fid)
+  }
+  opt::puts(K_LFNM_OFF, K_LFNM_LEN)
+  opt::lname(fid)
+  return 0
+}
+
+# lkv(off, len, v): a `,"key":` string then the number v
+fn opt::lkv(off: i64, len: i64, v: i64) -> i64 {
+  opt::puts(off, len)
+  opt::putnum(v)
+  return 0
+}
+
+# lw(r, i): word i of the record at r
+fn opt::lw(r: i64, i: i64) -> i64 {
+  return opt::r7(r + i)
+}
+
+# rdup(r): one dup_const_pool function
+fn opt::rdup(r: i64) -> i64 {
+  opt::lfn(r)
+  let i = opt::lw(r, 3)
+  let f = opt::lw(r, 4)
+  let d = opt::lw(r, 5)
+  let dc = i + f
+  let rm = dc + d
+  opt::lkv(K_LDF1_OFF, K_LDF1_LEN, i)
+  opt::lkv(K_LDF2_OFF, K_LDF2_LEN, f)
+  opt::lkv(K_LDF3_OFF, K_LDF3_LEN, dc)
+  opt::lkv(K_LDF4_OFF, K_LDF4_LEN, d)
+  opt::lkv(K_LDF5_OFF, K_LDF5_LEN, rm)
+  opt::putc(125)
+  return 0
+}
+
+# lcmpname(op): the name of a Cmp opcode
+fn opt::lcmpname(op: i64) -> i64 {
+  if op == OP_CMPGT {
+    opt::puts(K_LCGT_OFF, K_LCGT_LEN)
+  }
+  if op == OP_CMPLT {
+    opt::puts(K_LCLT_OFF, K_LCLT_LEN)
+  }
+  if op == OP_CMPEQ {
+    opt::puts(K_LCEQ_OFF, K_LCEQ_LEN)
+  }
+  if op == OP_CMPLTU {
+    opt::puts(K_LCLTU_OFF, K_LCLTU_LEN)
+  }
+  return 0
+}
+
+# rbr(r): one broken_branch_fusion site
+fn opt::rbr(r: i64) -> i64 {
+  opt::lfn(r)
+  opt::lkv(K_LBS1_OFF, K_LBS1_LEN, opt::lw(r, 3))
+  opt::puts(K_LBS2_OFF, K_LBS2_LEN)
+  let isif = opt::lw(r, 4)
+  if isif == 1 {
+    opt::puts(K_LOPIF_OFF, K_LOPIF_LEN)
+  }
+  if isif != 1 {
+    opt::puts(K_LOPBRIF_OFF, K_LOPBRIF_LEN)
+  }
+  opt::lkv(K_LBS3_OFF, K_LBS3_LEN, opt::lw(r, 5))
+  opt::lkv(K_LBS4_OFF, K_LBS4_LEN, opt::lw(r, 6))
+  opt::puts(K_LBS5_OFF, K_LBS5_LEN)
+  opt::lcmpname(opt::lw(r, 7))
+  opt::puts(K_LBS6_OFF, K_LBS6_LEN)
+  opt::lbool(opt::lw(r, 8))
+  opt::lkv(K_LBS7_OFF, K_LBS7_LEN, opt::lw(r, 9))
+  opt::puts(K_LBS8_OFF, K_LBS8_LEN)
+  opt::lbool(opt::lw(r, 10))
+  opt::puts(K_LBS9_OFF, K_LBS9_LEN)
+  let rs = opt::lw(r, 11)
+  if rs == 0 {
+    opt::puts(K_LRS0_OFF, K_LRS0_LEN)
+  }
+  if rs == 1 {
+    opt::puts(K_LRS1_OFF, K_LRS1_LEN)
+  }
+  if rs == 2 {
+    opt::puts(K_LRS2_OFF, K_LRS2_LEN)
+  }
+  opt::puts(K_LQB_OFF, K_LQB_LEN)
+  return 0
+}
+
+# rsp(r): one register_spill_pressure function
+fn opt::rsp(r: i64) -> i64 {
+  opt::lfn(r)
+  let live = opt::lw(r, 3)
+  let bud = opt::lw(r, 4)
+  let hc = opt::lw(r, 5)
+  let sp = opt::lw(r, 6)
+  opt::lkv(K_LSF1_OFF, K_LSF1_LEN, live)
+  opt::lkv(K_LSF2_OFF, K_LSF2_LEN, bud)
+  opt::puts(K_LSF3_OFF, K_LSF3_LEN)
+  opt::lbool(hc)
+  opt::lkv(K_LSF4_OFF, K_LSF4_LEN, sp)
+  opt::puts(K_LSF5_OFF, K_LSF5_LEN)
+  let nh = opt::lw(r, 7)
+  var p = r + 8
+  var i = 0
+  while i < nh {
+    if 0 < i {
+      opt::putc(44)
+    }
+    opt::lkv(K_LSH1_OFF, K_LSH1_LEN, opt::r7(p))
+    opt::lkv(K_LSH2_OFF, K_LSH2_LEN, opt::r7(p + 1))
+    opt::lkv(K_LSH3_OFF, K_LSH3_LEN, opt::r7(p + 2))
+    opt::lkv(K_LSH4_OFF, K_LSH4_LEN, opt::r7(p + 3))
+    opt::puts(K_LSH5_OFF, K_LSH5_LEN)
+    opt::lbool(opt::r7(p + 4))
+    opt::putc(125)
+    p = p + 5
+    i = i + 1
+  }
+  opt::puts(K_LREC_OFF, K_LREC_LEN)
+  let hcm = hc == 1
+  if hcm {
+    opt::puts(K_LSC1_OFF, K_LSC1_LEN)
+    opt::putnum(live)
+    opt::puts(K_LSC2_OFF, K_LSC2_LEN)
+  }
+  if !hcm {
+    opt::puts(K_LSL1_OFF, K_LSL1_LEN)
+    opt::putnum(live)
+    opt::puts(K_LSL2_OFF, K_LSL2_LEN)
+  }
+  opt::putnum(sp)
+  opt::puts(K_LSC3_OFF, K_LSC3_LEN)
+  let nn = opt::r7(p)
+  p = p + 1
+  i = 0
+  while i < nn {
+    if 0 < i {
+      opt::putc(44)
+      opt::putc(32)
+    }
+    opt::puts(K_LLOC_OFF, K_LLOC_LEN)
+    opt::putnum(opt::r7(p + i))
+    i = i + 1
+  }
+  if hcm {
+    opt::puts(K_LSC4_OFF, K_LSC4_LEN)
+  }
+  if !hcm {
+    opt::puts(K_LSL4_OFF, K_LSL4_LEN)
+  }
+  opt::puts(K_LQB_OFF, K_LQB_LEN)
+  return 0
+}
+
+# rlp(r): one scalar_byte_loop loop
+fn opt::rlp(r: i64) -> i64 {
+  opt::lfn(r)
+  let li = opt::lw(r, 3)
+  let ei = opt::lw(r, 4)
+  opt::lkv(K_LLF1_OFF, K_LLF1_LEN, li)
+  opt::lkv(K_LLF2_OFF, K_LLF2_LEN, ei)
+  opt::lkv(K_LLF3_OFF, K_LLF3_LEN, ei - li + 1)
+  opt::puts(K_LLF4_OFF, K_LLF4_LEN)
+  let pat = opt::lw(r, 5)
+  if pat == 0 {
+    opt::puts(K_LPC_OFF, K_LPC_LEN)
+  }
+  if pat == 1 {
+    opt::puts(K_LPM_OFF, K_LPM_LEN)
+  }
+  if pat == 2 {
+    opt::puts(K_LPS_OFF, K_LPS_LEN)
+  }
+  opt::lkv(K_LLF5_OFF, K_LLF5_LEN, opt::lw(r, 6))
+  opt::lkv(K_LLF6_OFF, K_LLF6_LEN, opt::lw(r, 7))
+  opt::lkv(K_LLF7_OFF, K_LLF7_LEN, opt::lw(r, 8))
+  opt::lkv(K_LLF8_OFF, K_LLF8_LEN, opt::lw(r, 9))
+  opt::puts(K_LLF9_OFF, K_LLF9_LEN)
+  let el = opt::lw(r, 10)
+  opt::lbool(el)
+  opt::puts(K_LLF10_OFF, K_LLF10_LEN)
+  if el == 1 {
+    opt::puts(K_LLE_OFF, K_LLE_LEN)
+  }
+  if el != 1 {
+    if pat == 0 {
+      opt::puts(K_LLC_OFF, K_LLC_LEN)
+    }
+    if pat == 1 {
+      opt::puts(K_LLM_OFF, K_LLM_LEN)
+    }
+    if pat == 2 {
+      opt::puts(K_LLS_OFF, K_LLS_LEN)
+    }
+  }
+  opt::puts(K_LQB_OFF, K_LQB_LEN)
+  return 0
+}
+
+# lrecs(kind): every logged record of this kind, comma separated
+fn opt::lrecs(kind: i64) -> i64 {
+  opt::gset(G_FIRST, 1)
+  var r = LOGB
+  loop {
+    let m = r < opt::gget(G_LP)
+    break if !m
+    if opt::r7(r) == kind {
+      opt::lsep()
+      if kind == 1 {
+        opt::rdup(r)
+      }
+      if kind == 2 {
+        opt::rbr(r)
+      }
+      if kind == 3 {
+        opt::rsp(r)
+      }
+      if kind == 4 {
+        opt::rlp(r)
+      }
+    }
+    r = r + opt::r7(r + 1)
+  }
+  return 0
+}
+
+# lpct(saved, total): rounded_pct
+fn opt::lpct(saved: i64, total: i64) -> i64 {
+  var r = 0
+  if 0 < saved && 0 < total {
+    r = (saved * 100 + (total >> 1)) / total
+    if 100 < r {
+      r = 100
+    }
+  }
+  return r
+}
+
+# lsat(a, b): a - b, at least 0
+fn opt::lsat(a: i64, b: i64) -> i64 {
+  var r = 0
+  if b < a {
+    r = a - b
+  }
+  return r
+}
+
+# The five recommendation strings (no JSON escaping needed: none holds `"` or `\`)
+fn opt::rcdup() -> i64 {
+  let rm = opt::lremov()
+  if rm == 0 {
+    opt::puts(K_LDR0_OFF, K_LDR0_LEN)
+  }
+  if rm != 0 {
+    let i = opt::gget(G_TI64)
+    let f = opt::gget(G_TF64)
+    let d = opt::gget(G_TDEAD)
+    opt::puts(K_LDR1_OFF, K_LDR1_LEN)
+    opt::putnum(i + f)
+    opt::puts(K_LDR2_OFF, K_LDR2_LEN)
+    opt::putnum(d)
+    opt::puts(K_LDR3_OFF, K_LDR3_LEN)
+    opt::putnum(rm)
+    opt::puts(K_LDR4_OFF, K_LDR4_LEN)
+  }
+  return 0
+}
+
+fn opt::lremov() -> i64 {
+  return opt::gget(G_TI64) + opt::gget(G_TF64) + opt::gget(G_TDEAD)
+}
+
+fn opt::rcbr() -> i64 {
+  let n = opt::gget(G_NBR)
+  let a = opt::gget(G_AUTO)
+  if n == 0 {
+    opt::puts(K_LBR0_OFF, K_LBR0_LEN)
+  }
+  if n != 0 {
+    opt::puts(K_LBR1_OFF, K_LBR1_LEN)
+    opt::putnum(n)
+    if a == n {
+      opt::puts(K_LBR2_OFF, K_LBR2_LEN)
+      opt::putnum(a)
+      opt::puts(K_LBR3_OFF, K_LBR3_LEN)
+    }
+    if a != n {
+      opt::puts(K_LBR4_OFF, K_LBR4_LEN)
+      opt::putnum(a)
+      opt::puts(K_LBR5_OFF, K_LBR5_LEN)
+    }
+  }
+  return 0
+}
+
+fn opt::rcsp() -> i64 {
+  let n = opt::gget(G_NSP)
+  if n == 0 {
+    opt::puts(K_LSR0_OFF, K_LSR0_LEN)
+  }
+  if n != 0 {
+    opt::putnum(n)
+    opt::puts(K_LSR1_OFF, K_LSR1_LEN)
+  }
+  return 0
+}
+
+fn opt::rclp() -> i64 {
+  let n = opt::gget(G_NLP)
+  let nb = opt::gget(G_NONBULK)
+  if n == 0 {
+    opt::puts(K_LLR0_OFF, K_LLR0_LEN)
+  }
+  if n != 0 {
+    opt::puts(K_LLR1_OFF, K_LLR1_LEN)
+    opt::putnum(n)
+    if 0 < nb {
+      opt::puts(K_LLR2_OFF, K_LLR2_LEN)
+      opt::putnum(nb)
+      opt::puts(K_LLR3_OFF, K_LLR3_LEN)
+    }
+    if !(0 < nb) {
+      opt::puts(K_LLR4_OFF, K_LLR4_LEN)
+    }
+  }
+  return 0
+}
+
+fn opt::rccf() -> i64 {
+  let cf = opt::gget(G_CF)
+  if cf == 0 {
+    opt::puts(K_LCR0_OFF, K_LCR0_LEN)
+  }
+  if cf != 0 {
+    opt::puts(K_LCR1_OFF, K_LCR1_LEN)
+    opt::putnum(opt::gget(G_TKS))
+    opt::puts(K_LCR2_OFF, K_LCR2_LEN)
+    opt::putnum(opt::gget(G_TKP))
+    opt::puts(K_LCR3_OFF, K_LCR3_LEN)
+    opt::putnum(opt::gget(G_CHS))
+    opt::puts(K_LCR4_OFF, K_LCR4_LEN)
+    opt::putnum(opt::gget(G_CHP))
+    opt::puts(K_LCR5_OFF, K_LCR5_LEN)
+  }
+  return 0
+}
+
+# lrq(which): one quoted entry of the recommendations list
+fn opt::lrq(which: i64) -> i64 {
+  opt::lsep()
+  opt::putc(34)
+  if which == 1 {
+    opt::rcdup()
+  }
+  if which == 2 {
+    opt::rcbr()
+  }
+  if which == 3 {
+    opt::rcsp()
+  }
+  if which == 4 {
+    opt::rclp()
+  }
+  if which == 5 {
+    opt::rccf()
+  }
+  opt::putc(34)
+  return 0
+}
+
+# lrender(n): the whole report into the output buffer; returns its length
+fn opt::lrender(n: i64) -> i64 {
+  r_g[128] = 0
+  let words = opt::gget(G_LP) - LOGB
+  grow(r_out, words * 300 + 65536)
+  let cc = opt::gget(G_CC)
+  let kc = opt::gget(G_KC)
+  let ct = opt::gget(G_CT)
+  let kt = opt::gget(G_KT)
+  let chs = opt::lsat(cc, kc)
+  opt::gset(G_CHS, chs)
+  let chp = opt::lpct(chs, cc)
+  opt::gset(G_CHP, chp)
+  let tks = opt::lsat(ct, kt)
+  opt::gset(G_TKS, tks)
+  let tkp = opt::lpct(tks, ct)
+  opt::gset(G_TKP, tkp)
+  let cs = chs + tks
+  var w = 0
+  if 0 < cs {
+    w = 1
+  }
+  opt::gset(G_CF, w)
+  let ndup = opt::gget(G_NDUP)
+  let nbr = opt::gget(G_NBR)
+  let nsp = opt::gget(G_NSP)
+  let nlp = opt::gget(G_NLP)
+  let tot = ndup + nbr + nsp + nlp + w
+  let rem = opt::lremov()
+  let ets = tks + rem * 6
+  var t = sys_clock(1) - opt::gget(G_T0)
+  if t < 0 {
+    t = 0
+  }
+  opt::lkv(K_LH1_OFF, K_LH1_LEN, n)
+  opt::lkv(K_LH2_OFF, K_LH2_LEN, opt::gget(G_FCNT))
+  opt::lkv(K_LH3_OFF, K_LH3_LEN, t)
+  opt::lkv(K_LH4_OFF, K_LH4_LEN, tot)
+  opt::lkv(K_LH5_OFF, K_LH5_LEN, rem)
+  opt::lkv(K_LH6_OFF, K_LH6_LEN, ets)
+  opt::lkv(K_LH7_OFF, K_LH7_LEN, ndup)
+  let i64c = opt::gget(G_TI64)
+  let f64c = opt::gget(G_TF64)
+  let dd = opt::gget(G_TDEAD)
+  opt::lkv(K_LD1_OFF, K_LD1_LEN, i64c)
+  opt::lkv(K_LD2_OFF, K_LD2_LEN, f64c)
+  opt::lkv(K_LD3_OFF, K_LD3_LEN, i64c + f64c)
+  opt::lkv(K_LD4_OFF, K_LD4_LEN, dd)
+  opt::lkv(K_LD5_OFF, K_LD5_LEN, rem)
+  opt::lkv(K_LH6_OFF, K_LH6_LEN, rem * 10)
+  opt::puts(K_LD7_OFF, K_LD7_LEN)
+  opt::lrecs(1)
+  opt::puts(K_LREC_OFF, K_LREC_LEN)
+  opt::rcdup()
+  opt::puts(K_LEND_OFF, K_LEND_LEN)
+  opt::puts(K_LB0_OFF, K_LB0_LEN)
+  opt::putnum(nbr)
+  opt::lkv(K_LB1_OFF, K_LB1_LEN, opt::gget(G_AUTO))
+  opt::puts(K_LB2_OFF, K_LB2_LEN)
+  opt::lrecs(2)
+  opt::puts(K_LREC_OFF, K_LREC_LEN)
+  opt::rcbr()
+  opt::puts(K_LEND_OFF, K_LEND_LEN)
+  opt::puts(K_LS0_OFF, K_LS0_LEN)
+  opt::putnum(nsp)
+  opt::puts(K_LS1_OFF, K_LS1_LEN)
+  opt::lrecs(3)
+  opt::puts(K_LREC_OFF, K_LREC_LEN)
+  opt::rcsp()
+  opt::puts(K_LEND_OFF, K_LEND_LEN)
+  opt::puts(K_LL0_OFF, K_LL0_LEN)
+  opt::putnum(nlp)
+  opt::puts(K_LL1_OFF, K_LL1_LEN)
+  opt::lrecs(4)
+  opt::puts(K_LREC_OFF, K_LREC_LEN)
+  opt::rclp()
+  opt::puts(K_LEND_OFF, K_LEND_LEN)
+  opt::puts(K_LC0_OFF, K_LC0_LEN)
+  opt::putnum(w)
+  opt::lkv(K_LC1_OFF, K_LC1_LEN, cc)
+  opt::lkv(K_LC2_OFF, K_LC2_LEN, kc)
+  opt::lkv(K_LC3_OFF, K_LC3_LEN, chs)
+  opt::lkv(K_LC4_OFF, K_LC4_LEN, chp)
+  opt::lkv(K_LC5_OFF, K_LC5_LEN, ct)
+  opt::lkv(K_LC6_OFF, K_LC6_LEN, kt)
+  opt::lkv(K_LC7_OFF, K_LC7_LEN, tks)
+  opt::lkv(K_LC8_OFF, K_LC8_LEN, tkp)
+  opt::puts(K_LLF10_OFF, K_LLF10_LEN)
+  opt::rccf()
+  opt::puts(K_LQB_OFF, K_LQB_LEN)
+  opt::puts(K_LRECS_OFF, K_LRECS_LEN)
+  opt::gset(G_FIRST, 1)
+  if 0 < ndup {
+    opt::lrq(1)
+  }
+  if 0 < nbr {
+    opt::lrq(2)
+  }
+  if 0 < nsp {
+    opt::lrq(3)
+  }
+  if 0 < nlp {
+    opt::lrq(4)
+  }
+  if 0 < cs {
+    opt::lrq(5)
+  }
+  opt::putc(93)
+  opt::putc(125)
+  return r_g[128]
+}
+
+# largnum(i): argv[i] as a decimal number (fail 5 on anything else)
+fn opt::largnum(i: i64) -> i64 {
+  let len = sys_argv(i, r_out, 0, 32)
+  if len < 1 || 20 < len {
+    opt::fail(5)
+  }
+  var v = 0
+  var k = 0
+  while k < len {
+    let c = i64(r_out[k])
+    if c < 48 || 57 < c {
+      opt::fail(5)
+    }
+    v = v * 10 + (c - 48)
+    k = k + 1
+  }
+  return v
+}
+
+# lintflag(): 1 when argv[0] is `--lint`
+fn opt::lintflag() -> i64 {
+  var r = 0
+  let len = sys_argv(0, r_out, 0, 32)
+  if len == K_LFLAG_LEN {
+    r = 1
+    var i = 0
+    while i < len {
+      if i64(r_out[i]) != i64(optd[K_LFLAG_OFF + i]) {
+        r = 0
+      }
+      i = i + 1
+    }
+  }
+  return r
+}
+
+# main: read the image on stdin, optimize it, write the image on stdout
+entry fn opt::main() -> i64 {
+  grow(r_out, 65536)
+  grow(r_g, 512)
+  grow(r_f, 8388608)
+  grow(r_s, 2359296)
+  grow(r_h, 1048576)
+  grow(r_e, 1310720)
+  let argc = sys_argc()
+  let isjson = argc == 2
+  let islint = argc == 5
+  if !(argc == 0 || isjson || islint) {
+    opt::fail(5)
+  }
+  if isjson && opt::jsonflag() != 1 {
+    opt::fail(5)
+  }
+  if islint {
+    if opt::lintflag() != 1 {
+      opt::fail(5)
+    }
+    opt::gset(G_CC, opt::largnum(1))
+    opt::gset(G_KC, opt::largnum(2))
+    opt::gset(G_CT, opt::largnum(3))
+    opt::gset(G_KT, opt::largnum(4))
+    opt::gset(G_T0, sys_clock(1))
+  }
+  let n = opt::hdr()
+  if !(n < 262145) {
+    opt::fail(3)
+  }
+  opt::loadn(n)
+  opt::chans()
+  let hf = opt::hasfunc(n)
+  if islint {
+    opt::llint(n, hf)
+    let ll = opt::lrender(n)
+    opt::flush(ll)
+    sys_exit(0)
+  }
+  opt::ginit(n)
+  let out = opt::gget(G_OUTNODE)
+  if hf == 1 {
+    opt::run(n)
+  }
+  if hf == 0 && 0 < n {
+    opt::unit(0, n, 0, out)
+  }
+  if isjson {
+    opt::report(n)
+    sys_exit(0)
+  }
+  let newout = opt::outmap(out, n, hf)
+  let total = opt::write(newout, hf)
+  opt::flush(total)
+  sys_exit(0)
+  return 0
+}

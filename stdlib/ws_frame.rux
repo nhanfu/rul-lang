@@ -1,0 +1,376 @@
+# Rux Standard Library: RFC 6455 WebSocket Frame Codec & 32-Bit XOR Masker (CAP_NONE, Bounded LoopBound)
+#
+# Port of stdlib/ws_frame.rul (commit 75f5cd5). Zero-copy streaming RFC 6455 frame
+# encoder/decoder over Plain min 0 regions (TaskSpawn worker-safe and shared-library-safe).
+#
+# Regions:
+#   - ws.rx      (slot 0, u8):  incoming wire frame bytes (up to 64 MiB + 16 B header)
+#   - ws.tx      (slot 1, u8):  outgoing wire frame bytes (up to 64 MiB + 16 B header)
+#   - ws.payload (slot 2, u8):  unmasked payload buffer (encode input / decode output, 64 MiB)
+#   - ws.meta    (slot 3, i64): [0]=fin, [1]=opcode, [2]=payload_len, [3]=close_code (-1 if none),
+#                               [4]=max_payload (default 64 MiB)
+#
+# ws::encode_frame(hdr_flags, payload_off, payload_len, mask_key_u32) -> wire_len or <0:
+#   hdr_flags = (fin << 7) | (mask_flag << 8) | (opcode & 0x0F); bits other than 0-3, 7 and 8 are
+#   rejected. Opcodes: 0=CONT, 1=TEXT, 2=BIN, 8=CLOSE, 9=PING, 10=PONG.
+#   Errors: -1 reserved bits, -2 opcode, -3 payload range or max_payload, -4 control frame
+#   not final or longer than 125, -5 bad CLOSE body, -6 wire frame larger than 64 MiB + 16 B.
+# ws::decode_frame(rx_off, rx_len, require_unmasked) -> consumed (> 0), 0 = need more bytes,
+#   or an error < 0 (see the comments on the function).
+#
+# Rux exports every plain function. The two Rul helpers (is_valid_opcode and
+# is_valid_close_code) are written inline, so the exports are exactly the eight `ws::`
+# functions below, in the order of the Rul original.
+cap 0x0
+
+const WS_MAX_BYTES = 67108880
+const WS_MAX_PAYLOAD = 67108864
+const WS_CHUNK = 4096
+const WS_META_WORDS = 16
+const META_FIN = 0
+const META_OPCODE = 1
+const META_PLEN = 2
+const META_CLOSE_CODE = 3
+const META_MAX_PAYLOAD = 4
+const WS_OP_CLOSE = 8
+
+export region ws.rx: u8 slot 0 min 0 max WS_MAX_BYTES
+export region ws.tx: u8 slot 1 min 0 max WS_MAX_BYTES
+export region ws.payload: u8 slot 2 min 0 max WS_MAX_PAYLOAD
+export region ws.meta: i64 slot 3 min 0 max WS_META_WORDS
+
+# Creates the regions (rx, tx and payload get 4096 bytes when still empty) and resets the
+# close code to -1 and the max payload to 64 MiB. Returns 0.
+export fn ws::init() -> i64 effects(slots 0,1,2,3 owned->owned) {
+  if len(ws.rx) == 0 {
+    new(ws.rx, 4096)
+  }
+  if len(ws.tx) == 0 {
+    new(ws.tx, 4096)
+  }
+  if len(ws.payload) == 0 {
+    new(ws.payload, 4096)
+  }
+  new(ws.meta, WS_META_WORDS)
+  ws.meta[META_CLOSE_CODE] = -1
+  ws.meta[META_MAX_PAYLOAD] = WS_MAX_PAYLOAD
+  return 0
+}
+
+# Encodes one frame into ws.tx from ws.payload[payload_off .. payload_off + payload_len),
+# masking it with mask_key_u32 when the mask flag is set. Returns the wire length, or < 0.
+export fn ws::encode_frame(hdr_flags: i64, payload_off: i64, payload_len: i64, mask_key_u32: i64) -> i64 effects(slots 1,2,3 owned->owned) {
+  if (hdr_flags & -400) != 0 {
+    return -1
+  }
+  let fin = (hdr_flags >> 7) & 1
+  let mask = (hdr_flags >> 8) & 1
+  let op = hdr_flags & 15
+  if !(op == 0 || op == 1 || op == 2 || op == 8 || op == 9 || op == 10) {
+    return -2
+  }
+  # The payload limit is meta[4] when it lies in 1..=WS_MAX_PAYLOAD, else WS_MAX_PAYLOAD.
+  var max_payload = WS_MAX_PAYLOAD
+  if len(ws.meta) >= WS_META_WORDS {
+    let mp = ws.meta[META_MAX_PAYLOAD]
+    if !(mp < 1 || mp > WS_MAX_PAYLOAD) {
+      max_payload = mp
+    }
+  }
+  if payload_off < 0 || payload_len < 0 || payload_len > max_payload || payload_off > len(ws.payload) || payload_len > len(ws.payload) - payload_off {
+    return -3
+  }
+  if op >= WS_OP_CLOSE {
+    if fin == 0 || payload_len > 125 {
+      return -4
+    }
+    if op == WS_OP_CLOSE {
+      if payload_len == 1 {
+        return -5
+      }
+      if payload_len >= 2 {
+        let code = (i64(ws.payload[payload_off]) << 8) | i64(ws.payload[payload_off + 1])
+        let bad = code < 1000 || code >= 5000 || (code >= 1004 && code <= 1006) || (code >= 1015 && code <= 2999)
+        if bad {
+          return -5
+        }
+      }
+    }
+  }
+  # Header length without the mask key: 2, 4 (126 form) or 10 (127 form).
+  var hl = 2
+  if payload_len > 65535 {
+    hl = 10
+  } else {
+    if payload_len > 125 {
+      hl = 4
+    }
+  }
+  var hdr_total = hl
+  if mask == 1 {
+    hdr_total = hl + 4
+  }
+  let total = hdr_total + payload_len
+  var ok = 1
+  if total > WS_MAX_BYTES {
+    ok = 0
+  } else {
+    let rlen = len(ws.tx)
+    if rlen < total {
+      var g = total - rlen
+      if g < 4096 {
+        g = 4096
+        if g > WS_MAX_BYTES - rlen {
+          g = WS_MAX_BYTES - rlen
+        }
+      }
+      grow(ws.tx, g)
+    }
+  }
+  if ok != 1 {
+    return -6
+  }
+  let mbit = mask << 7
+  ws.tx[0] = u8((fin << 7) | op)
+  if payload_len <= 125 {
+    ws.tx[1] = u8(mbit | payload_len)
+  } else {
+    if payload_len <= 65535 {
+      ws.tx[1] = u8(mbit | 126)
+      ws.tx[2] = u8((payload_len >> 8) & 255)
+      ws.tx[3] = u8(payload_len & 255)
+    } else {
+      ws.tx[1] = u8(mbit | 127)
+      ws.tx[2] = u8(0)
+      ws.tx[3] = u8(0)
+      ws.tx[4] = u8(0)
+      ws.tx[5] = u8(0)
+      ws.tx[6] = u8((payload_len >> 24) & 255)
+      ws.tx[7] = u8((payload_len >> 16) & 255)
+      ws.tx[8] = u8((payload_len >> 8) & 255)
+      ws.tx[9] = u8(payload_len & 255)
+    }
+  }
+  # The mask key sits at hl (the header length without it); the payload starts after it.
+  var pos = hl
+  if mask == 1 {
+    ws.tx[hl] = u8((mask_key_u32 >> 24) & 255)
+    ws.tx[hl + 1] = u8((mask_key_u32 >> 16) & 255)
+    ws.tx[hl + 2] = u8((mask_key_u32 >> 8) & 255)
+    ws.tx[hl + 3] = u8(mask_key_u32 & 255)
+    pos = hl + 4
+  }
+  var i = 0
+  while i < payload_len @bound(16385) {
+    var cn = payload_len - i
+    if cn > WS_CHUNK {
+      cn = WS_CHUNK
+    }
+    var j = 0
+    while j < cn @bound(4096) {
+      let idx = i + j
+      var b = i64(ws.payload[payload_off + idx])
+      if mask == 1 {
+        b = b ^ i64(ws.tx[hl + (idx & 3)])
+      }
+      ws.tx[pos + idx] = u8(b)
+      j = j + 1
+    }
+    i = i + cn
+  }
+  return total
+}
+
+# Decodes one frame from ws.rx[rx_off .. rx_off + rx_len) into ws.payload (unmasked) and ws.meta.
+# Returns the number of bytes consumed (> 0). Returns 0 when more bytes are needed, and:
+#   -1 range, -2 reserved bits, -3 opcode, -4 masked frame with require_unmasked,
+#   -5 control frame not final, -6 control frame longer than 125, -7 non-minimal length,
+#   -8 the 64-bit length has its top bit set, -9 payload above the max_payload limit or 64 MiB,
+#   -10 CLOSE with a 1-byte body, -11 CLOSE with a bad status code.
+# On an error the meta words are not changed.
+export fn ws::decode_frame(rx_off: i64, rx_len: i64, require_unmasked: i64) -> i64 effects(slots 0,2,3 owned->owned) {
+  if len(ws.meta) < WS_META_WORDS {
+    new(ws.meta, WS_META_WORDS)
+  }
+  if rx_off < 0 || rx_len < 0 || rx_off > len(ws.rx) || rx_len > len(ws.rx) - rx_off {
+    return -1
+  }
+  if rx_len < 2 {
+    return 0
+  }
+  let b0 = i64(ws.rx[rx_off])
+  let b1 = i64(ws.rx[rx_off + 1])
+  let fin = (b0 >> 7) & 1
+  let rsv = (b0 >> 4) & 7
+  let op = b0 & 15
+  let mask = (b1 >> 7) & 1
+  let plen7 = b1 & 127
+  if rsv != 0 {
+    return -2
+  }
+  if !(op == 0 || op == 1 || op == 2 || op == 8 || op == 9 || op == 10) {
+    return -3
+  }
+  if require_unmasked != 0 && mask != 0 {
+    return -4
+  }
+  if op >= WS_OP_CLOSE {
+    if fin == 0 {
+      return -5
+    }
+    if plen7 > 125 {
+      return -6
+    }
+  }
+  var hl = 2
+  var plen = plen7
+  if plen7 == 126 {
+    if rx_len < 4 {
+      return 0
+    }
+    plen = (i64(ws.rx[rx_off + 2]) << 8) | i64(ws.rx[rx_off + 3])
+    if plen < 126 {
+      return -7
+    }
+    hl = 4
+  } else {
+    if plen7 == 127 {
+      if rx_len < 10 {
+        return 0
+      }
+      if (i64(ws.rx[rx_off + 2]) & 128) != 0 {
+        return -8
+      }
+      let hi = (i64(ws.rx[rx_off + 2]) << 24) | (i64(ws.rx[rx_off + 3]) << 16) | (i64(ws.rx[rx_off + 4]) << 8) | i64(ws.rx[rx_off + 5])
+      let lo = (i64(ws.rx[rx_off + 6]) << 24) | (i64(ws.rx[rx_off + 7]) << 16) | (i64(ws.rx[rx_off + 8]) << 8) | i64(ws.rx[rx_off + 9])
+      if hi != 0 {
+        return -9
+      }
+      if lo < 65536 {
+        return -7
+      }
+      if lo > WS_MAX_PAYLOAD {
+        return -9
+      }
+      plen = lo
+      hl = 10
+    }
+  }
+  # The mask key (when present) sits at key_at; the payload starts after it.
+  let key_at = rx_off + hl
+  if mask == 1 {
+    hl = hl + 4
+  }
+  let mp = ws.meta[META_MAX_PAYLOAD]
+  var limit = mp
+  if mp < 1 || mp > WS_MAX_PAYLOAD {
+    limit = WS_MAX_PAYLOAD
+  }
+  if plen > limit {
+    return -9
+  }
+  if rx_len < hl + plen {
+    return 0
+  }
+  var ok = 1
+  if plen > WS_MAX_PAYLOAD {
+    ok = 0
+  } else {
+    let plen_rlen = len(ws.payload)
+    if plen_rlen < plen {
+      var g = plen - plen_rlen
+      if g < 4096 {
+        g = 4096
+        if g > WS_MAX_PAYLOAD - plen_rlen {
+          g = WS_MAX_PAYLOAD - plen_rlen
+        }
+      }
+      grow(ws.payload, g)
+    }
+  }
+  if ok != 1 {
+    return -9
+  }
+  var i = 0
+  while i < plen @bound(16385) {
+    var cn = plen - i
+    if cn > WS_CHUNK {
+      cn = WS_CHUNK
+    }
+    var j = 0
+    while j < cn @bound(4096) {
+      let idx = i + j
+      var b = i64(ws.rx[rx_off + hl + idx])
+      if mask == 1 {
+        b = b ^ i64(ws.rx[key_at + (idx & 3)])
+      }
+      ws.payload[idx] = u8(b)
+      j = j + 1
+    }
+    i = i + cn
+  }
+  var close_code = -1
+  if op == WS_OP_CLOSE {
+    if plen == 1 {
+      return -10
+    }
+    if plen >= 2 {
+      let code = (i64(ws.payload[0]) << 8) | i64(ws.payload[1])
+      let bad = code < 1000 || code >= 5000 || (code >= 1004 && code <= 1006) || (code >= 1015 && code <= 2999)
+      if bad {
+        return -11
+      }
+      close_code = code
+    }
+  }
+  ws.meta[META_FIN] = fin
+  ws.meta[META_OPCODE] = op
+  ws.meta[META_PLEN] = plen
+  ws.meta[META_CLOSE_CODE] = close_code
+  return hl + plen
+}
+
+# FIN bit of the last decoded frame (0 when meta is missing).
+export fn ws::frame_fin() -> i64 effects(slot 3 owned->owned) {
+  if len(ws.meta) < WS_META_WORDS {
+    return 0
+  }
+  return ws.meta[META_FIN]
+}
+
+# Opcode of the last decoded frame (0 when meta is missing).
+export fn ws::frame_opcode() -> i64 effects(slot 3 owned->owned) {
+  if len(ws.meta) < WS_META_WORDS {
+    return 0
+  }
+  return ws.meta[META_OPCODE]
+}
+
+# Payload length of the last decoded frame (0 when meta is missing).
+export fn ws::frame_payload_len() -> i64 effects(slot 3 owned->owned) {
+  if len(ws.meta) < WS_META_WORDS {
+    return 0
+  }
+  return ws.meta[META_PLEN]
+}
+
+# Close code of the last decoded frame, -1 when none (and when meta is missing).
+export fn ws::frame_close_code() -> i64 effects(slot 3 owned->owned) {
+  if len(ws.meta) < WS_META_WORDS {
+    return -1
+  }
+  return ws.meta[META_CLOSE_CODE]
+}
+
+# Sets the decode limit to limit (1..=64 MiB). Returns 0, or -1 when limit is out of range.
+export fn ws::set_max_payload(limit: i64) -> i64 effects(slot 3 owned->owned) {
+  if limit < 1 || limit > WS_MAX_PAYLOAD {
+    return -1
+  }
+  if len(ws.meta) < WS_META_WORDS {
+    new(ws.meta, WS_META_WORDS)
+    ws.meta[META_CLOSE_CODE] = -1
+  }
+  ws.meta[META_MAX_PAYLOAD] = limit
+  return 0
+}

@@ -1,0 +1,383 @@
+# v0.5 Exit Benchmark: FIPS 180-4 SHA-256 (streaming 64-byte blocks + RegionIndexInBounds proofs)
+# Input: raw message bytes (up to 64 MiB)
+# Output: 32-byte digest
+#
+# The SHA-256 core is the one of stdlib/sha256.rux (its constants and functions, without the
+# export keyword: this program is an entry program, not a link library). The message is the
+# runtime's u8 input region sha256.msg; the digest is written to the 32-byte output region
+# sha256.out.
+cap auto
+
+region sha256.msg: u8 slot 0 min 0 max 67108864 input
+region sha256.key: u8 slot 1 min 0 max 65536
+region sha256.out: u8 slot 2 len 32 output
+region sha256.state: i64 slot 3 min 0 max 256
+
+const SHA256_MAX_MSG = 67108864
+const SHA256_MAX_KEY = 65536
+const SHA256_MAX_OUT = 4096
+const SHA256_STATE_WORDS = 256
+const S_H = 0
+const S_W = 8
+const S_BLK = 72
+const S_K0 = 136
+const S_IHASH = 200
+const MASK32 = 4294967295
+
+data sha256_k {
+  K = hex "428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5d807aa9812835b01243185be550c7dc372be5d7480deb1fe9bdc06a7c19bf174e49b69c1efbe47860fc19dc6240ca1cc2de92c6f4a7484aa5cb0a9dc76f988da983e5152a831c66db00327c8bf597fc7c6e00bf3d5a7914706ca63511429296727b70a852e1b21384d2c6dfc53380d13650a7354766a0abb81c2c92e92722c85a2bfe8a1a81a664bc24b8b70c76c51a3d192e819d6990624f40e3585106aa07019a4c1161e376c082748774c34b0bcb5391c0cb34ed8aa4a5b9cca4f682e6ff3748f82ee78a5636f84c878148cc7020890befffaa4506cebbef9a3f7c67178f2"
+}
+
+# Lowercase hex digits.
+data sha256_digits {
+  DIGITS = "0123456789abcdef"
+}
+
+
+# 32-bit rotate right; x is always a 32-bit value.
+fn sha256::rotr(x: i64, n: i64) -> i64 effects(none) {
+  return ((x >> n) | (x << (32 - n))) & MASK32
+}
+
+fn sha256::big_sigma0(x: i64) -> i64 effects(none) {
+  return sha256::rotr(x, 2) ^ sha256::rotr(x, 13) ^ sha256::rotr(x, 22)
+}
+
+fn sha256::big_sigma1(x: i64) -> i64 effects(none) {
+  return sha256::rotr(x, 6) ^ sha256::rotr(x, 11) ^ sha256::rotr(x, 25)
+}
+
+fn sha256::small_sigma0(x: i64) -> i64 effects(none) {
+  return sha256::rotr(x, 7) ^ sha256::rotr(x, 18) ^ (x >> 3)
+}
+
+fn sha256::small_sigma1(x: i64) -> i64 effects(none) {
+  return sha256::rotr(x, 17) ^ sha256::rotr(x, 19) ^ (x >> 10)
+}
+
+fn sha256::ch(e: i64, f: i64, g: i64) -> i64 effects(none) {
+  return (e & f) ^ ((e ^ MASK32) & g)
+}
+
+fn sha256::maj(a: i64, b: i64, c: i64) -> i64 effects(none) {
+  return (a & b) ^ (a & c) ^ (b & c)
+}
+
+# Big-endian 32-bit word from four state bytes at base..base+3.
+fn sha256::load_be32(base: i64) -> i64 effects(slot 3 owned->owned) {
+  let hi = (sha256.state[base] << 24) | (sha256.state[base + 1] << 16)
+  let lo = (sha256.state[base + 2] << 8) | sha256.state[base + 3]
+  return (hi | lo) & MASK32
+}
+
+# Big-endian round constant K[i].
+fn sha256::k_word(i: i64) -> i64 effects(none) {
+  let p = i * 4
+  let hi = (i64(sha256_k[p]) << 24) | (i64(sha256_k[p + 1]) << 16)
+  let lo = (i64(sha256_k[p + 2]) << 8) | i64(sha256_k[p + 3])
+  return hi | lo
+}
+
+# Writes the eight H words as 32 big-endian bytes at state[base..base+32].
+fn sha256::store_h_bytes(base: i64) -> i64 effects(slot 3 owned->owned) {
+  var i = 0
+  while i < 8 @bound(8) {
+    let w = sha256.state[S_H + i]
+    let p = base + i * 4
+    sha256.state[p] = (w >> 24) & 255
+    sha256.state[p + 1] = (w >> 16) & 255
+    sha256.state[p + 2] = (w >> 8) & 255
+    sha256.state[p + 3] = w & 255
+    i += 1
+  }
+  return 0
+}
+
+fn sha256::zero_block() -> i64 effects(slot 3 owned->owned) {
+  var i = 0
+  while i < 64 @bound(64) {
+    sha256.state[S_BLK + i] = 0
+    i += 1
+  }
+  return 0
+}
+
+# Sets H to the SHA-256 initial hash value.
+fn sha256::init_iv() -> i64 effects(slot 3 owned->owned) {
+  if len(sha256.state) < SHA256_STATE_WORDS {
+    new(sha256.state, SHA256_STATE_WORDS)
+  }
+  sha256.state[0] = 1779033703
+  sha256.state[1] = 3144134277
+  sha256.state[2] = 1013904242
+  sha256.state[3] = 2773480762
+  sha256.state[4] = 1359893119
+  sha256.state[5] = 2600822924
+  sha256.state[6] = 528734635
+  sha256.state[7] = 1541459225
+  return 0
+}
+
+# Compresses the 64-byte block in blk into H.
+fn sha256::compress_block() -> i64 effects(slot 3 owned->owned) {
+  var i = 0
+  while i < 16 @bound(16) {
+    sha256.state[S_W + i] = sha256::load_be32(S_BLK + i * 4)
+    i += 1
+  }
+  while i < 64 @bound(48) {
+    let w16 = sha256.state[S_W + i - 16]
+    let w15 = sha256.state[S_W + i - 15]
+    let w7 = sha256.state[S_W + i - 7]
+    let w2 = sha256.state[S_W + i - 2]
+    sha256.state[S_W + i] = (w16 + sha256::small_sigma0(w15) + w7 + sha256::small_sigma1(w2)) & MASK32
+    i += 1
+  }
+
+  var a = sha256.state[S_H]
+  var b = sha256.state[S_H + 1]
+  var c = sha256.state[S_H + 2]
+  var d = sha256.state[S_H + 3]
+  var e = sha256.state[S_H + 4]
+  var f = sha256.state[S_H + 5]
+  var g = sha256.state[S_H + 6]
+  var h = sha256.state[S_H + 7]
+  i = 0
+  while i < 64 @bound(64) {
+    let t1 = (h + sha256::big_sigma1(e) + sha256::ch(e, f, g) + sha256::k_word(i) + sha256.state[S_W + i]) & MASK32
+    let t2 = (sha256::big_sigma0(a) + sha256::maj(a, b, c)) & MASK32
+    h = g
+    g = f
+    f = e
+    e = (d + t1) & MASK32
+    d = c
+    c = b
+    b = a
+    a = (t1 + t2) & MASK32
+    i += 1
+  }
+
+  sha256.state[S_H] = (sha256.state[S_H] + a) & MASK32
+  sha256.state[S_H + 1] = (sha256.state[S_H + 1] + b) & MASK32
+  sha256.state[S_H + 2] = (sha256.state[S_H + 2] + c) & MASK32
+  sha256.state[S_H + 3] = (sha256.state[S_H + 3] + d) & MASK32
+  sha256.state[S_H + 4] = (sha256.state[S_H + 4] + e) & MASK32
+  sha256.state[S_H + 5] = (sha256.state[S_H + 5] + f) & MASK32
+  sha256.state[S_H + 6] = (sha256.state[S_H + 6] + g) & MASK32
+  sha256.state[S_H + 7] = (sha256.state[S_H + 7] + h) & MASK32
+  return 0
+}
+
+# Pads the rem tail bytes already in blk, appends the 64-bit big-endian bit length, and compresses.
+fn sha256::finish_block(rem: i64, bitlen: i64) -> i64 effects(slot 3 owned->owned) {
+  sha256.state[S_BLK + rem] = 128
+  var z = rem + 1
+  while z < 64 @bound(64) {
+    sha256.state[S_BLK + z] = 0
+    z += 1
+  }
+  if rem >= 56 {
+    sha256::compress_block()
+    sha256::zero_block()
+  }
+  sha256.state[S_BLK + 56] = (bitlen >> 56) & 255
+  sha256.state[S_BLK + 57] = (bitlen >> 48) & 255
+  sha256.state[S_BLK + 58] = (bitlen >> 40) & 255
+  sha256.state[S_BLK + 59] = (bitlen >> 32) & 255
+  sha256.state[S_BLK + 60] = (bitlen >> 24) & 255
+  sha256.state[S_BLK + 61] = (bitlen >> 16) & 255
+  sha256.state[S_BLK + 62] = (bitlen >> 8) & 255
+  sha256.state[S_BLK + 63] = bitlen & 255
+  sha256::compress_block()
+  return 0
+}
+
+# Hashes msg_len bytes at msg_off into H, after prefix_len bytes already absorbed.
+fn sha256::hash_msg_and_finalize(msg_off: i64, msg_len: i64, prefix_len: i64) -> i64 effects(slots 0,3 owned->owned) {
+  let full = msg_len >> 6
+  var base = 0
+  while base < full @bound(1025) {
+    var n = full - base
+    if n > 1024 {
+      n = 1024
+    }
+    var j = 0
+    while j < n @bound(1024) {
+      let src = msg_off + ((base + j) << 6)
+      var k = 0
+      while k < 64 @bound(64) {
+        sha256.state[S_BLK + k] = i64(sha256.msg[src + k])
+        k += 1
+      }
+      sha256::compress_block()
+      j += 1
+    }
+    base += n
+  }
+  let rem = msg_len & 63
+  let tail = msg_off + (full << 6)
+  var q = 0
+  while q < rem @bound(64) {
+    sha256.state[S_BLK + q] = i64(sha256.msg[tail + q])
+    q += 1
+  }
+  sha256::finish_block(rem, (prefix_len + msg_len) << 3)
+  return 0
+}
+
+# K0 = SHA-256(key) zero-padded to 64 bytes (the key is longer than one block).
+fn sha256::hash_key_into_k0(key_off: i64, key_len: i64) -> i64 effects(slots 1,3 owned->owned) {
+  sha256::init_iv()
+  let full = key_len >> 6
+  var base = 0
+  while base < full @bound(1024) {
+    let src = key_off + (base << 6)
+    var k = 0
+    while k < 64 @bound(64) {
+      sha256.state[S_BLK + k] = i64(sha256.key[src + k])
+      k += 1
+    }
+    sha256::compress_block()
+    base += 1
+  }
+  let rem = key_len & 63
+  let tail = key_off + (full << 6)
+  var q = 0
+  while q < rem @bound(64) {
+    sha256.state[S_BLK + q] = i64(sha256.key[tail + q])
+    q += 1
+  }
+  sha256::finish_block(rem, key_len << 3)
+  sha256::store_h_bytes(S_K0)
+  var z = 32
+  while z < 64 @bound(32) {
+    sha256.state[S_K0 + z] = 0
+    z += 1
+  }
+  return 0
+}
+
+# Writes the digest held in H to sha256.out at out_off, raw (32 bytes) or as lowercase hex (64 bytes).
+fn sha256::emit_digest(out_off: i64, as_hex: i64) -> i64 effects(slots 2,3 owned->owned) {
+  var out_len = 32
+  if as_hex != 0 {
+    out_len = 64
+  }
+  if (out_off < 0) || (out_off > SHA256_MAX_OUT) {
+    return -2
+  }
+  if out_len > SHA256_MAX_OUT - out_off {
+    return -2
+  }
+  let need_end = out_off + out_len
+  let have = len(sha256.out)
+  if have < need_end {
+    var grow_by = need_end - have
+    if grow_by < 4096 {
+      grow_by = 4096
+      if grow_by > SHA256_MAX_OUT - have {
+        grow_by = SHA256_MAX_OUT - have
+      }
+    }
+    grow(sha256.out, grow_by)
+  }
+  var i = 0
+  if as_hex != 0 {
+    while i < 8 @bound(8) {
+      let w = sha256.state[S_H + i]
+      let p = out_off + i * 8
+      sha256.out[p] = sha256_digits[(w >> 28) & 15]
+      sha256.out[p + 1] = sha256_digits[(w >> 24) & 15]
+      sha256.out[p + 2] = sha256_digits[(w >> 20) & 15]
+      sha256.out[p + 3] = sha256_digits[(w >> 16) & 15]
+      sha256.out[p + 4] = sha256_digits[(w >> 12) & 15]
+      sha256.out[p + 5] = sha256_digits[(w >> 8) & 15]
+      sha256.out[p + 6] = sha256_digits[(w >> 4) & 15]
+      sha256.out[p + 7] = sha256_digits[w & 15]
+      i += 1
+    }
+  } else {
+    while i < 8 @bound(8) {
+      let w = sha256.state[S_H + i]
+      let p = out_off + i * 4
+      sha256.out[p] = u8((w >> 24) & 255)
+      sha256.out[p + 1] = u8((w >> 16) & 255)
+      sha256.out[p + 2] = u8((w >> 8) & 255)
+      sha256.out[p + 3] = u8(w & 255)
+      i += 1
+    }
+  }
+  return out_len
+}
+
+# HMAC-SHA256 (RFC 2104) of msg under key; leaves the 32-byte tag in H.
+fn sha256::hmac_core(key_off: i64, key_len: i64, msg_off: i64, msg_len: i64) -> i64 effects(slots 0,1,3 owned->owned) {
+  let klen = len(sha256.key)
+  let mlen = len(sha256.msg)
+  if (key_off < 0) || (key_len < 0) || (key_off > klen) || (key_len > klen - key_off) || (msg_off < 0) || (msg_len < 0) || (msg_off > mlen) || (msg_len > mlen - msg_off) {
+    return -1
+  }
+  var i = 0
+  if key_len > 64 {
+    sha256::hash_key_into_k0(key_off, key_len)
+  } else {
+    sha256::init_iv()
+    while i < key_len @bound(64) {
+      sha256.state[S_K0 + i] = i64(sha256.key[key_off + i])
+      i += 1
+    }
+    while i < 64 @bound(64) {
+      sha256.state[S_K0 + i] = 0
+      i += 1
+    }
+  }
+
+  sha256::init_iv()
+  i = 0
+  while i < 64 @bound(64) {
+    sha256.state[S_BLK + i] = sha256.state[S_K0 + i] ^ 54
+    i += 1
+  }
+  sha256::compress_block()
+  sha256::hash_msg_and_finalize(msg_off, msg_len, 64)
+  sha256::store_h_bytes(S_IHASH)
+
+  sha256::init_iv()
+  i = 0
+  while i < 64 @bound(64) {
+    sha256.state[S_BLK + i] = sha256.state[S_K0 + i] ^ 92
+    i += 1
+  }
+  sha256::compress_block()
+  i = 0
+  while i < 32 @bound(32) {
+    sha256.state[S_BLK + i] = sha256.state[S_IHASH + i]
+    i += 1
+  }
+  sha256.state[S_BLK + 32] = 128
+  i = 33
+  while i < 64 @bound(31) {
+    sha256.state[S_BLK + i] = 0
+    i += 1
+  }
+  sha256.state[S_BLK + 62] = 3
+  sha256.state[S_BLK + 63] = 0
+  sha256::compress_block()
+  return 0
+}
+
+fn sha256::digest(msg_off: i64, msg_len: i64, out_off: i64) -> i64 effects(slots 0,2,3 owned->owned) {
+  let mlen = len(sha256.msg)
+  if (msg_off < 0) || (msg_len < 0) || (msg_off > mlen) || (msg_len > mlen - msg_off) {
+    return -1
+  }
+  sha256::init_iv()
+  sha256::hash_msg_and_finalize(msg_off, msg_len, 0)
+  return sha256::emit_digest(out_off, 0)
+}
+
+
+entry fn main() -> i64 {
+  sha256::digest(0, len(sha256.msg), 0)
+  return 0
+}

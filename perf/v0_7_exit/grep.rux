@@ -1,0 +1,435 @@
+# Rux Exit Program 3: Standalone Native `grep` (-F Fixed-Substring) CLI
+# Linked with stdlib/io.rul under CapabilityMask 0x118 (CAP_STDIO | CAP_FS_READ | CAP_DIVERGE).
+# Streams stdin or operand files through a 64 KiB chunk buffer, copies the matching lines to a
+# 64 KiB buffered stdout, and carries a partial line across chunks in a growable region.
+cap STDIO | FS_READ | DIVERGE
+
+import region io.buf: u8 slot 0 len 65536
+import region io.out: u8 slot 1 len 65536
+import region io.path: u8 slot 2 len 65536
+
+import fn io::write_all_buf(fd: i64, off: i64, len: i64) -> i64 effects(slot 0 leased->leased)
+import fn io::write_all_out(fd: i64, off: i64, len: i64) -> i64 effects(slot 1 owned->owned)
+import fn io::finish_errno_stderr(prefix_len: i64, path_off: i64, path_len: i64, neg_errno: i64) -> i64 effects(slots 1,2 owned->owned)
+
+# Pattern bytes (slot 3), line carry (slot 4, growable up to 64 MiB) and scalar state (slot 5).
+region pat_buf: u8 slot 3 len 65536
+region carry_buf: u8 slot 4 min 0 max 67108864
+region grep_state: i64 slot 5 len 8
+
+# grep_state slots: 0 = bytes buffered in io.out, 1 = pattern length, 2 = pattern contains a
+# newline (1 or 0), 3 = print the name prefix (1 when there are two or more operands), 4 = a line
+# matched.
+
+data grep_msg {
+  TEXT = "grep: missing pattern\ngrep: "
+}
+
+# Writes io.out[0..n) to stdout. Returns the write_all_out result, or 0 when nothing is buffered.
+fn grep::flush_out() -> i64 {
+  let n = grep_state[0]
+  if n > 0 {
+    grep_state[0] = 0
+    return io::write_all_out(1, 0, n)
+  }
+  return 0
+}
+
+# Writes "name:" to io.out, where name is the first plen bytes of io.path. Does nothing unless
+# the name prefix is enabled.
+fn grep::emit_prefix(plen: i64) -> i64 {
+  if grep_state[3] == 0 {
+    return 0
+  }
+  if grep_state[0] + plen + 1 > 65536 {
+    grep::flush_out()
+  }
+  var o = grep_state[0]
+  var k = 0
+  while k < plen {
+    io.out[o + k] = io.path[k]
+    k += 1
+  }
+  o += plen
+  io.out[o] = u8(58)
+  grep_state[0] = o + 1
+  return 0
+}
+
+# Emits io.buf[start..start+length) as one output piece, after the name prefix. A piece that
+# does not fit the output buffer flushes it first; a piece longer than 32768 bytes is then
+# written straight from io.buf.
+fn grep::emit_buf_slice(start: i64, length: i64, plen: i64) -> i64 {
+  grep::emit_prefix(plen)
+  if grep_state[0] + length > 65536 {
+    grep::flush_out()
+    if length > 32768 {
+      lease io.buf {
+        io::write_all_buf(1, start, length)
+      }
+      return 0
+    }
+  }
+  var o = grep_state[0]
+  var k = 0
+  while k < length {
+    io.out[o + k] = io.buf[(start + k) & 65535]
+    k += 1
+  }
+  grep_state[0] = o + length
+  return 0
+}
+
+# Makes the line carry at least need bytes long. A growth step is at least the current length
+# and at least 64 KiB, and the carry never exceeds 64 MiB.
+fn grep::ensure_line_cap(need: i64) -> i64 {
+  let rlen = len(carry_buf)
+  if need > rlen {
+    var g = need - rlen
+    if g < rlen {
+      g = rlen
+    }
+    if g < 65536 {
+      g = 65536
+    }
+    let top = 67108864 - rlen
+    if g > top {
+      g = top
+    }
+    grow(carry_buf, g)
+  }
+  return 0
+}
+
+# Returns 1 when the pattern occurs at carry_buf[p..p+m).
+fn grep::carry_matches_at(p: i64, m: i64) -> i64 {
+  var k = 0
+  var ok = 1
+  while k < m {
+    if carry_buf[p + k] != pat_buf[k] {
+      ok = 0
+      break
+    }
+    k += 1
+  }
+  return ok
+}
+
+# Returns 1 when the pattern occurs inside carry_buf[0..content).
+fn grep::carry_has(content: i64, m: i64) -> i64 {
+  var p = 0
+  while p + m <= content {
+    if grep::carry_matches_at(p, m) == 1 {
+      return 1
+    }
+    p += 1
+  }
+  return 0
+}
+
+# Checks the complete line carry_buf[0..raw_len) (raw_len includes the newline when has_nl is 1)
+# against the pattern. A matching line is emitted with the name prefix. Returns 1 on a match.
+fn grep::check_and_emit_line_buf(raw_len: i64, has_nl: i64, plen: i64) -> i64 {
+  let content = raw_len - has_nl
+  let m = grep_state[1]
+  var hit = 0
+  if m == 0 {
+    if raw_len > 0 {
+      hit = 1
+    }
+  } else {
+    if grep_state[2] == 0 {
+      if m <= content {
+        hit = grep::carry_has(content, m)
+      }
+    }
+  }
+  if hit == 1 {
+    grep::emit_prefix(plen)
+    if grep_state[0] + raw_len > 65536 {
+      grep::flush_out()
+      var w = 0
+      while w < raw_len {
+        let t = sys_write(1, carry_buf, w, raw_len - w)
+        if t == -4 {
+          continue
+        }
+        if t < 0 {
+          break
+        }
+        if t == 0 {
+          break
+        }
+        w += t
+      }
+    } else {
+      var o = grep_state[0]
+      var k = 0
+      while k < raw_len {
+        io.out[o + k] = carry_buf[k]
+        k += 1
+      }
+      grep_state[0] = o + raw_len
+    }
+  }
+  return hit
+}
+
+# Returns 1 when the pattern occurs in io.buf at p (the caller guarantees p + m <= 65536).
+fn grep::matches_at(p: i64, m: i64) -> i64 {
+  var k = 0
+  var ok = 1
+  while k < m {
+    if io.buf[(p + k) & 65535] != pat_buf[k] {
+      ok = 0
+      break
+    }
+    k += 1
+  }
+  return ok
+}
+
+# Scans io.buf[lo..hi), where hi is just after a newline and the pattern has no newline. Every
+# line that holds a match is emitted once, in order.
+fn grep::scan_lines(lo: i64, hi: i64, plen: i64) -> i64 {
+  let m = grep_state[1]
+  var p = lo
+  var done = lo
+  while p < hi - m {
+    if grep::matches_at(p, m) == 1 {
+      var ls = p
+      while ls > done {
+        if io.buf[(ls - 1) & 65535] == u8(10) {
+          break
+        }
+        ls -= 1
+      }
+      var le = p + m
+      while io.buf[le & 65535] != u8(10) {
+        le += 1
+      }
+      le += 1
+      grep_state[4] = 1
+      grep::emit_buf_slice(ls, le - ls, plen)
+      done = le
+      p = le
+    } else {
+      p += 1
+    }
+  }
+  return 0
+}
+
+# Returns the end (just after the last newline) of the complete lines in io.buf[start..n), or
+# start when there is no newline in that range.
+fn grep::last_newline_end(start: i64, n: i64) -> i64 {
+  var t = n - 1
+  while t >= start {
+    if io.buf[t & 65535] == u8(10) {
+      return t + 1
+    }
+    t -= 1
+  }
+  return start
+}
+
+# Writes "grep: " to io.out[0..6) and returns 6.
+fn grep::put_prefix() -> i64 {
+  var k = 0
+  while k < 6 {
+    io.out[k] = grep_msg[22 + k]
+    k += 1
+  }
+  return 6
+}
+
+# Reports an error on stderr: the buffered stdout is flushed first, then "grep: NAME: errno N"
+# with the first path_len bytes of io.path as NAME.
+fn grep::report_error(path_len: i64, neg_errno: i64) -> i64 {
+  grep::flush_out()
+  let p = grep::put_prefix()
+  return io::finish_errno_stderr(p, 0, path_len, neg_errno)
+}
+
+# Processes the n bytes of io.buf that were just read. carry is the length of the partial line
+# held in carry_buf. Returns the new carry length.
+fn grep::process_chunk(n: i64, carry: i64, plen: i64) -> i64 {
+  var c = carry
+  var start = 0
+  if c > 0 {
+    var nl = 0
+    while nl < n {
+      if io.buf[nl & 65535] == u8(10) {
+        break
+      }
+      nl += 1
+    }
+    if nl < n {
+      let top = nl + 1
+      let total = c + top
+      grep::ensure_line_cap(total)
+      var k = 0
+      while k < top {
+        carry_buf[c + k] = io.buf[k & 65535]
+        k += 1
+      }
+      if grep::check_and_emit_line_buf(total, 1, plen) == 1 {
+        grep_state[4] = 1
+      }
+      c = 0
+      start = top
+    } else {
+      let total = c + n
+      grep::ensure_line_cap(total)
+      var k = 0
+      while k < n {
+        carry_buf[c + k] = io.buf[k & 65535]
+        k += 1
+      }
+      c = total
+      start = n
+    }
+  }
+  if start < n {
+    let lend = grep::last_newline_end(start, n)
+    if lend > start {
+      if grep_state[1] == 0 {
+        grep_state[4] = 1
+        if grep_state[3] == 0 {
+          grep::emit_buf_slice(start, lend - start, plen)
+        } else {
+          var l = start
+          while l < lend {
+            var e = l
+            while io.buf[e & 65535] != u8(10) {
+              e += 1
+            }
+            e += 1
+            grep::emit_buf_slice(l, e - l, plen)
+            l = e
+          }
+        }
+      } else {
+        if grep_state[2] == 0 {
+          grep::scan_lines(start, lend, plen)
+        }
+      }
+    }
+    let tail = n - lend
+    if tail > 0 {
+      grep::ensure_line_cap(tail)
+      var k = 0
+      while k < tail {
+        carry_buf[k] = io.buf[(lend + k) & 65535]
+        k += 1
+      }
+      c = tail
+    }
+  }
+  return c
+}
+
+# Reads fd to its end in 64 KiB chunks and checks every line. errlen is the name length used
+# in a read error message. Returns 1 when a read error was reported.
+fn grep::scan_fd(fd: i64, plen: i64, errlen: i64) -> i64 {
+  var carry = 0
+  var err = 0
+  loop {
+    let r = sys_read(fd, io.buf, 0, 65536)
+    if r == -4 {
+      continue
+    }
+    if r == 0 {
+      break
+    }
+    if r < 0 {
+      grep::report_error(errlen, r)
+      err = 1
+      carry = 0
+      break
+    }
+    carry = grep::process_chunk(r, carry, plen)
+  }
+  if carry > 0 {
+    if grep::check_and_emit_line_buf(carry, 0, plen) == 1 {
+      grep_state[4] = 1
+    }
+  }
+  return err
+}
+
+# Entry point. The first argument is the pattern. With no other argument stdin is searched;
+# otherwise each operand is searched in turn. Exit status: 0 when a line matched, 1 when none
+# matched, 2 on a usage or I/O error.
+export fn grep::main() -> i64 {
+  let argc = sys_argc()
+  if argc == 0 {
+    var k = 0
+    while k < 22 {
+      io.out[k] = grep_msg[k]
+      k += 1
+    }
+    io::write_all_out(2, 0, 22)
+    sys_exit(2)
+    return 0
+  }
+  let patlen = sys_argv(0, pat_buf, 0, 65536)
+  if patlen < 0 {
+    sys_exit(2)
+    return 0
+  }
+  grep_state[0] = 0
+  grep_state[1] = patlen
+  var has_nl = 0
+  var k = 0
+  while k < patlen {
+    if pat_buf[k] == u8(10) {
+      has_nl = 1
+      break
+    }
+    k += 1
+  }
+  grep_state[2] = has_nl
+  grep_state[3] = 0
+  if argc > 2 {
+    grep_state[3] = 1
+  }
+  grep_state[4] = 0
+  var err = 0
+  if argc == 1 {
+    io.path[0] = u8(45)
+    err = grep::scan_fd(0, 0, 1)
+  } else {
+    var i = 1
+    while i < argc {
+      let n = sys_argv(i, io.path, 0, 4096)
+      if n < 0 {
+        grep::report_error(0, n)
+        err = 1
+      } else {
+        let fd = sys_open_at(AT_FDCWD, io.path, 0, n, O_RDONLY, 0)
+        if fd < 0 {
+          grep::report_error(n, fd)
+          err = 1
+        } else {
+          if grep::scan_fd(fd, n, n) == 1 {
+            err = 1
+          }
+          sys_close(fd)
+        }
+      }
+      i += 1
+    }
+  }
+  grep::flush_out()
+  if err == 1 {
+    sys_exit(2)
+    return 0
+  }
+  if grep_state[4] == 1 {
+    sys_exit(0)
+    return 0
+  }
+  sys_exit(1)
+  return 0
+}

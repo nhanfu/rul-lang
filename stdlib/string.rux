@@ -1,0 +1,324 @@
+# Rux Standard Library: Bulk/Span String & RFC 3629 UTF-8 Validation
+# Imports std.io.in (u8:input) and std.io.out (u8:output).
+# Read-only span routines declare leased effects on std.io.in (Leased -> Leased)
+# so callers invoke them under an active RegionLease.
+#
+# Exported functions (in this order):
+#   - str::utf8_validate(off, count) -> 1 if the span is well-formed UTF-8, else 0
+#   - str::eq_span(a_off, b_off, count) -> 1 if the spans are equal, else 0
+#   - str::find_substr(hay_off, hay_len, pat_off, pat_len) -> offset of the first match
+#     relative to hay_off, 0 for an empty pattern, -1 when there is no match
+#   - str::parse_i64(off, count) -> signed base-10 value (accepts a leading '-' or '+',
+#     stops at the first non-digit, handles i64::MIN, wraps on overflow)
+#   - str::fmt_i64(val) -> number of bytes appended to std.io.out (decimal ASCII)
+#   - str::append_input_span(off, count) -> count, after copying std.io.in to std.io.out
+#
+# Spans are scanned in chunks of CHUNK bytes, so every loop has a fixed @bound.
+cap 0x0
+
+import region std.io.in: u8 slot 0 min 0 max 134217728 input
+import region std.io.out: u8 slot 1 min 0 max 268435456 output
+
+const CHUNK = 999999
+
+# Lead-byte classes for bytes 0x80..0xFF (index is the byte value):
+#   0 invalid (0x80..0xC1, 0xF5..0xFF), 1 two-byte (C2..DF), 2 E0, 3 E1..EC and EE..EF,
+#   4 ED, 5 F0, 6 F1..F3, 7 F4. Bytes 0x00..0x7F are never looked up.
+data utf8_class {
+  CLASS = hex "08080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000101010101010101010101010101010101010101010101010101010101010203030303030303030303030304030305060606070000000000000000000000"
+}
+
+# Decimal digit characters '0'..'9'. fmt_i64 computes each digit with a mask instead.
+data digit_chars {
+  DIGITS = "0123456789"
+}
+
+# str::utf8_validate(off: i64, count: i64) -> i64 (RFC 3629)
+export fn str::utf8_validate(off: i64, count: i64) -> i64 effects(slot 0 leased->leased) {
+  if off < 0 || count < 0 {
+    return 0
+  }
+  let stop = off + count
+  if stop > len(std.io.in) || stop < off {
+    return 0
+  }
+  var i = off
+  while i < stop @bound(256) {
+    var limit = i + CHUNK
+    if limit > stop {
+      limit = stop
+    }
+    while i < limit @bound(1000000) {
+      let b = i64(std.io.in[i])
+      if b < 128 {
+        i += 1
+      } else {
+        let cls = i64(utf8_class[b & 255] @bound(256))
+        switch cls {
+          0 => {
+            return 0
+          }
+          1 => {
+            if i + 2 > stop {
+              return 0
+            }
+            if (i64(std.io.in[i + 1]) & 192) != 128 {
+              return 0
+            }
+            i += 2
+          }
+          2 => {
+            if i + 3 > stop {
+              return 0
+            }
+            let b1 = i64(std.io.in[i + 1])
+            if b1 < 160 || b1 > 191 {
+              return 0
+            }
+            if (i64(std.io.in[i + 2]) & 192) != 128 {
+              return 0
+            }
+            i += 3
+          }
+          3 => {
+            if i + 3 > stop {
+              return 0
+            }
+            if (i64(std.io.in[i + 1]) & 192) != 128 {
+              return 0
+            }
+            if (i64(std.io.in[i + 2]) & 192) != 128 {
+              return 0
+            }
+            i += 3
+          }
+          4 => {
+            if i + 3 > stop {
+              return 0
+            }
+            let b1 = i64(std.io.in[i + 1])
+            if b1 < 128 || b1 > 159 {
+              return 0
+            }
+            if (i64(std.io.in[i + 2]) & 192) != 128 {
+              return 0
+            }
+            i += 3
+          }
+          5 => {
+            if i + 4 > stop {
+              return 0
+            }
+            let b1 = i64(std.io.in[i + 1])
+            if b1 < 144 || b1 > 191 {
+              return 0
+            }
+            if (i64(std.io.in[i + 2]) & 192) != 128 {
+              return 0
+            }
+            if (i64(std.io.in[i + 3]) & 192) != 128 {
+              return 0
+            }
+            i += 4
+          }
+          6 => {
+            if i + 4 > stop {
+              return 0
+            }
+            if (i64(std.io.in[i + 1]) & 192) != 128 {
+              return 0
+            }
+            if (i64(std.io.in[i + 2]) & 192) != 128 {
+              return 0
+            }
+            if (i64(std.io.in[i + 3]) & 192) != 128 {
+              return 0
+            }
+            i += 4
+          }
+          7 => {
+            if i + 4 > stop {
+              return 0
+            }
+            let b1 = i64(std.io.in[i + 1])
+            if b1 < 128 || b1 > 143 {
+              return 0
+            }
+            if (i64(std.io.in[i + 2]) & 192) != 128 {
+              return 0
+            }
+            if (i64(std.io.in[i + 3]) & 192) != 128 {
+              return 0
+            }
+            i += 4
+          }
+          else => {
+            return 0
+          }
+        }
+      }
+    }
+  }
+  return 1
+}
+
+# str::eq_span(a_off: i64, b_off: i64, count: i64) -> i64 (1 = equal, 0 = different)
+export fn str::eq_span(a_off: i64, b_off: i64, count: i64) -> i64 effects(slot 0 leased->leased) {
+  var i = 0
+  while i < count @bound(256) {
+    var limit = i + CHUNK
+    if limit > count {
+      limit = count
+    }
+    while i < limit @bound(1000000) {
+      if std.io.in[a_off + i] != std.io.in[b_off + i] {
+        return 0
+      }
+      i += 1
+    }
+  }
+  return 1
+}
+
+# str::find_substr(hay_off: i64, hay_len: i64, pat_off: i64, pat_len: i64) -> i64
+export fn str::find_substr(hay_off: i64, hay_len: i64, pat_off: i64, pat_len: i64) -> i64 effects(slot 0 leased->leased) {
+  if pat_len == 0 {
+    return 0
+  }
+  if pat_len > hay_len {
+    return -1
+  }
+  # Exclusive end of the candidate start positions.
+  let stop = hay_off + (hay_len - pat_len) + 1
+  let first = i64(std.io.in[pat_off])
+  let last = i64(std.io.in[pat_off + pat_len - 1])
+  var i = hay_off
+  while i < stop @bound(256) {
+    var limit = i + CHUNK
+    if limit > stop {
+      limit = stop
+    }
+    while i < limit @bound(1000000) {
+      if i64(std.io.in[i]) == first {
+        if i64(std.io.in[i + pat_len - 1]) == last {
+          var j = 1
+          var same = 1
+          while j < pat_len - 1 @bound(1000000) {
+            if std.io.in[i + j] != std.io.in[pat_off + j] {
+              same = 0
+              break
+            }
+            j += 1
+          }
+          if same == 1 {
+            return i - hay_off
+          }
+        }
+      }
+      i += 1
+    }
+  }
+  return -1
+}
+
+# str::parse_i64(off: i64, count: i64) -> i64 (signed base-10, handles i64::MIN)
+# Digits are accumulated as a negative number, so i64::MIN parses without overflow.
+export fn str::parse_i64(off: i64, count: i64) -> i64 effects(slot 0 leased->leased) {
+  if count < 1 {
+    return 0
+  }
+  var p = off
+  let stop = off + count
+  var neg = 0
+  let sign = i64(std.io.in[p])
+  if sign == 45 {
+    neg = 1
+    p += 1
+  } else if sign == 43 {
+    p += 1
+  }
+  var acc = 0
+  var done = 0
+  while p < stop @bound(256) {
+    var limit = p + CHUNK
+    if limit > stop {
+      limit = stop
+    }
+    while p < limit @bound(1000000) {
+      let d = i64(std.io.in[p]) - 48
+      if !(d <u 10) {
+        done = 1
+        break
+      }
+      acc = acc * 10 - d
+      p += 1
+    }
+    if done == 1 {
+      break
+    }
+  }
+  if neg == 1 {
+    return acc
+  }
+  return 0 - acc
+}
+
+# str::fmt_i64(val: i64) -> i64 (bytes appended to std.io.out)
+export fn str::fmt_i64(val: i64) -> i64 effects(slot 1 owned->owned) {
+  if val == 0 {
+    let at = len(std.io.out)
+    grow(std.io.out, 1)
+    std.io.out[at] = u8(48)
+    return 1
+  }
+  # mag is the value as a non-positive number, so i64::MIN has no negation overflow.
+  var neg = 0
+  var mag = 0 - val
+  if val < 0 {
+    neg = 1
+    mag = val
+  }
+  var digits = 0
+  var t = mag
+  while t != 0 @bound(32) {
+    t = t / 10
+    digits += 1
+  }
+  let total = digits + neg
+  let base = len(std.io.out)
+  grow(std.io.out, total)
+  if neg == 1 {
+    std.io.out[base] = u8(45)
+  }
+  var pos = base + total - 1
+  t = mag
+  while t != 0 @bound(32) {
+    let q = t / 10
+    let r = t - q * 10
+    std.io.out[pos] = u8(((0 - r) & 15) + 48)
+    pos -= 1
+    t = q
+  }
+  return total
+}
+
+# str::append_input_span(off: i64, count: i64) -> i64 (copies std.io.in[off..off+count] to std.io.out)
+export fn str::append_input_span(off: i64, count: i64) -> i64 effects(slot 0 leased->leased, slot 1 owned->owned) {
+  if count < 1 {
+    return 0
+  }
+  let base = len(std.io.out)
+  grow(std.io.out, count)
+  var i = 0
+  while i < count @bound(256) {
+    var limit = i + CHUNK
+    if limit > count {
+      limit = count
+    }
+    while i < limit @bound(1000000) {
+      std.io.out[base + i] = std.io.in[off + i]
+      i += 1
+    }
+  }
+  return count
+}

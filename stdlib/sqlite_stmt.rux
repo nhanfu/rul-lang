@@ -1,0 +1,447 @@
+# Rux Standard Library: CAP_FFI Generic SQLite3 Statement Wrapper (`sqlite_stmt`)
+#
+# Port of stdlib/sqlite_stmt.rul (commit 75f5cd5). All FFI imports are worker_safe.
+# Capability: cap FFI|DIVERGE (0x408), zero new opcodes, Plain min 0 regions.
+#
+# Companion to stdlib/sqlite.rux: that module wraps one hardcoded key/value `ledger` table;
+# this module exposes the reusable, parameterized statement lifecycle for arbitrary schemas:
+#
+#   lifecycle : init / open / close / exec / wal_enable / busy_timeout / changes
+#   statement : prepare / bind_text / bind_blob / bind_int64 / bind_double /
+#               bind_null / step / reset / clear_bindings / finalize
+#   columns   : column_text / column_blob / column_bytes / column_int64 /
+#               column_double / column_type
+#
+# Handle & safety model:
+#   - sqlitx.handles[0]     = the sqlite3* connection handle (set by `open`)
+#   - sqlitx.handles[slot]  = a prepared sqlite3_stmt* for slot in 1..64
+#   - sqlitx.sql            = caller-writable SQL text (0..=1048575 bytes for `exec`/`open`
+#                             which reserve 1 trailing NUL byte; 0..=1048576 for `prepare`;
+#                             init allocates 4096 B, callers may RegionGrow up to 1 MiB)
+#   - sqlitx.buf            = bind_text/bind_blob source bytes and
+#                             column_text/column_blob destination buffer (init allocates 64 KiB,
+#                             auto-grows via RegionGrow up to 64 MiB on demand)
+#   - Fail-closed handle guards: invalid statement slots (slot < 1 or >= len(handles)),
+#     unprepared statement slots (handles[slot] == 0), uninitialized/closed DB handles
+#     (handles[0] == 0), duplicate open without close, or out-of-range sql/buf lengths
+#     return 21 (SQLITE_MISUSE) instead of corrupting handles[0] or dereferencing NULL
+#     inside libsqlite3. Re-preparing into an active slot automatically finalizes the
+#     previous statement handle first.
+#   - column_text / column_blob distinguish SQL NULL (-1, via sqlite3_column_type == 5)
+#     from zero-length TEXT "" and zero-length BLOB X'' (0 bytes copied), auto-grow
+#     sqlitx.buf on demand up to 64 MiB, and return -2 without trapping if the column
+#     exceeds 64 MiB (67108864 B).
+#
+# Rux exports every plain function, so the exports are exactly the 23 `sqlitx::` functions
+# below, in the order of the Rul original. The internal exec_sql of the Rul original is the
+# body of `sqlitx::exec` (wal_enable calls it), so no helper is added.
+cap FFI|DIVERGE
+
+export region sqlitx.handles: i64 slot 0 min 0 max 64
+export region sqlitx.sql: u8 slot 1 min 0 max 1048576
+export region sqlitx.buf: u8 slot 2 min 0 max 67108864
+export region sqlitx.null: u8 slot 3 min 0 max 16
+
+const SQLITE_MISUSE = 21
+const SQLITE_NULL = 5
+const SQLITE_OPEN_FLAGS = 6
+const BUSY_MS = 5000
+const TRANSIENT = -1
+const BUF_MAX = 67108864
+
+# The bundled PRAGMA batch that `wal_enable` runs (73 bytes).
+data sqlitx_pragma {
+  WAL = "PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA foreign_keys=ON;"
+}
+
+extern "libsqlite3.so.0" fn sqlite3_open_v2(nul, mut, i64, ro) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_prepare_v2(i64, ro, i64, mut, mut) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_bind_text(i64, i64, ro, i64, i64) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_bind_blob(i64, i64, ro, i64, i64) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_bind_int64(i64, i64, i64) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_bind_double(i64, i64, f64) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_bind_null(i64, i64) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_step(i64) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_reset(i64) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_clear_bindings(i64) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_column_text(i64, i64) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_column_blob(i64, i64) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_column_bytes(i64, i64) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_column_int64(i64, i64) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_column_double(i64, i64) -> f64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_column_type(i64, i64) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_finalize(i64) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_close_v2(i64) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_exec(i64, ro, i64, i64, mut) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_busy_timeout(i64, i64) -> i64 worker_safe
+extern "libsqlite3.so.0" fn sqlite3_changes(i64) -> i64 worker_safe
+extern "libc.so.6" fn memcpy(mut, i64, i64) -> i64 worker_safe
+
+# Allocates the four regions: 64 handles, 4096 SQL bytes, 64 KiB buffer, empty null. Returns 0.
+export fn sqlitx::init() -> i64 effects(slots 0,1,2,3 owned->owned) {
+  new(sqlitx.handles, 64)
+  new(sqlitx.sql, 4096)
+  new(sqlitx.buf, 65536)
+  new(sqlitx.null, 0)
+  return 0
+}
+
+# Opens the database whose path is sqlitx.sql[0..path_len] (read-write, created if missing),
+# stores the connection in handles[0] and sets a 5000 ms busy timeout. Returns 21 when the
+# handles or the path length are out of range or a connection is already open.
+export fn sqlitx::open(path_len: i64) -> i64 effects(slots 0,1,3 owned->owned) {
+  if len(sqlitx.handles) < 64 || path_len < 0 || path_len >= len(sqlitx.sql) {
+    return SQLITE_MISUSE
+  }
+  if sqlitx.handles[0] != 0 {
+    return SQLITE_MISUSE
+  }
+  sqlitx.sql[path_len] = u8(0)
+  let rc = sqlite3_open_v2(nul(sqlitx.sql, 0, path_len + 1), mut(sqlitx.handles, 0, 1), SQLITE_OPEN_FLAGS, ro(sqlitx.null, -1, 0))
+  var result = rc
+  if rc == 0 {
+    result = sqlite3_busy_timeout(sqlitx.handles[0], BUSY_MS)
+  } else {
+    let err_db = sqlitx.handles[0]
+    if err_db != 0 {
+      sqlite3_close_v2(err_db)
+      sqlitx.handles[0] = 0
+    }
+  }
+  return result
+}
+
+# Finalizes every live statement in handles[1..len) and closes the connection in handles[0].
+# Returns the close result code, 0 when no connection was open or when handles is empty.
+export fn sqlitx::close() -> i64 effects(slot 0 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  if hlen < 1 {
+    return 0
+  }
+  var i = 1
+  while i < hlen {
+    if sqlitx.handles[i] != 0 {
+      sqlite3_finalize(sqlitx.handles[i])
+      sqlitx.handles[i] = 0
+    }
+    i = i + 1
+  }
+  var result = 0
+  let db = sqlitx.handles[0]
+  if db != 0 {
+    result = sqlite3_close_v2(db)
+    sqlitx.handles[0] = 0
+  }
+  return result
+}
+
+# Runs sqlitx.sql[0..sql_len] with sqlite3_exec (no result rows). NUL-terminates the text in
+# place first, so sql_len must be below len(sqlitx.sql). Returns 21 on misuse, else the rc.
+export fn sqlitx::exec(sql_len: i64) -> i64 effects(slots 0,1,3 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  let slen = len(sqlitx.sql)
+  if hlen < 1 || sql_len < 0 || sql_len >= slen {
+    return SQLITE_MISUSE
+  }
+  let db = sqlitx.handles[0]
+  if db == 0 {
+    return SQLITE_MISUSE
+  }
+  sqlitx.sql[sql_len] = u8(0)
+  return sqlite3_exec(db, ro(sqlitx.sql, 0, sql_len + 1), 0, 0, mut(sqlitx.null, -1, 0))
+}
+
+# Copies the 73-byte PRAGMA batch into sqlitx.sql and runs it. Returns 21 when sql is too short.
+export fn sqlitx::wal_enable() -> i64 effects(slots 0,1,3 owned->owned) {
+  if len(sqlitx.sql) < 74 {
+    return SQLITE_MISUSE
+  }
+  var i = 0
+  while i < 73 {
+    sqlitx.sql[i] = sqlitx_pragma[i]
+    i = i + 1
+  }
+  return sqlitx::exec(73)
+}
+
+# Prepares sqlitx.sql[0..sql_len] into handles[slot] (slot in 1..len(handles)). A previous
+# statement in that slot is finalized first. Returns the prepare rc, or 21 on misuse.
+export fn sqlitx::prepare(sql_len: i64, slot: i64) -> i64 effects(slots 0,1,3 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  let slen = len(sqlitx.sql)
+  if slot < 1 || slot >= hlen || sql_len < 0 || sql_len > slen {
+    return SQLITE_MISUSE
+  }
+  let db = sqlitx.handles[0]
+  if db == 0 {
+    return SQLITE_MISUSE
+  }
+  let old = sqlitx.handles[slot]
+  if old != 0 {
+    sqlite3_finalize(old)
+    sqlitx.handles[slot] = 0
+  }
+  return sqlite3_prepare_v2(db, ro(sqlitx.sql, 0, sql_len), sql_len, mut(sqlitx.handles, slot, 1), mut(sqlitx.null, -1, 0))
+}
+
+# Binds sqlitx.buf[0..len] as TEXT (SQLITE_TRANSIENT) at parameter idx of handles[slot].
+export fn sqlitx::bind_text(slot: i64, idx: i64, nbytes: i64) -> i64 effects(slots 0,2 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  let blen = len(sqlitx.buf)
+  if slot < 1 || slot >= hlen || nbytes < 0 || nbytes > blen {
+    return SQLITE_MISUSE
+  }
+  let stmt = sqlitx.handles[slot]
+  if stmt == 0 {
+    return SQLITE_MISUSE
+  }
+  return sqlite3_bind_text(stmt, idx, ro(sqlitx.buf, 0, nbytes), nbytes, TRANSIENT)
+}
+
+# Binds sqlitx.buf[0..len] as BLOB (SQLITE_TRANSIENT) at parameter idx of handles[slot].
+export fn sqlitx::bind_blob(slot: i64, idx: i64, nbytes: i64) -> i64 effects(slots 0,2 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  let blen = len(sqlitx.buf)
+  if slot < 1 || slot >= hlen || nbytes < 0 || nbytes > blen {
+    return SQLITE_MISUSE
+  }
+  let stmt = sqlitx.handles[slot]
+  if stmt == 0 {
+    return SQLITE_MISUSE
+  }
+  return sqlite3_bind_blob(stmt, idx, ro(sqlitx.buf, 0, nbytes), nbytes, TRANSIENT)
+}
+
+# Binds a 64-bit integer at parameter idx of handles[slot].
+export fn sqlitx::bind_int64(slot: i64, idx: i64, value: i64) -> i64 effects(slot 0 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  if slot < 1 || slot >= hlen {
+    return SQLITE_MISUSE
+  }
+  let stmt = sqlitx.handles[slot]
+  if stmt == 0 {
+    return SQLITE_MISUSE
+  }
+  return sqlite3_bind_int64(stmt, idx, value)
+}
+
+# Binds a double at parameter idx of handles[slot].
+export fn sqlitx::bind_double(slot: i64, idx: i64, value: f64) -> i64 effects(slot 0 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  if slot < 1 || slot >= hlen {
+    return SQLITE_MISUSE
+  }
+  let stmt = sqlitx.handles[slot]
+  if stmt == 0 {
+    return SQLITE_MISUSE
+  }
+  return sqlite3_bind_double(stmt, idx, value)
+}
+
+# Binds NULL at parameter idx of handles[slot].
+export fn sqlitx::bind_null(slot: i64, idx: i64) -> i64 effects(slot 0 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  if slot < 1 || slot >= hlen {
+    return SQLITE_MISUSE
+  }
+  let stmt = sqlitx.handles[slot]
+  if stmt == 0 {
+    return SQLITE_MISUSE
+  }
+  return sqlite3_bind_null(stmt, idx)
+}
+
+# Steps handles[slot] (100 = SQLITE_ROW, 101 = SQLITE_DONE, else an error code).
+export fn sqlitx::step(slot: i64) -> i64 effects(slot 0 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  if slot < 1 || slot >= hlen {
+    return SQLITE_MISUSE
+  }
+  let stmt = sqlitx.handles[slot]
+  if stmt == 0 {
+    return SQLITE_MISUSE
+  }
+  return sqlite3_step(stmt)
+}
+
+# Resets handles[slot] so it can be stepped again.
+export fn sqlitx::reset(slot: i64) -> i64 effects(slot 0 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  if slot < 1 || slot >= hlen {
+    return SQLITE_MISUSE
+  }
+  let stmt = sqlitx.handles[slot]
+  if stmt == 0 {
+    return SQLITE_MISUSE
+  }
+  return sqlite3_reset(stmt)
+}
+
+# Clears every parameter binding of handles[slot].
+export fn sqlitx::clear_bindings(slot: i64) -> i64 effects(slot 0 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  if slot < 1 || slot >= hlen {
+    return SQLITE_MISUSE
+  }
+  let stmt = sqlitx.handles[slot]
+  if stmt == 0 {
+    return SQLITE_MISUSE
+  }
+  return sqlite3_clear_bindings(stmt)
+}
+
+# Finalizes handles[slot] and clears it. Idempotent: 0 for an empty slot.
+export fn sqlitx::finalize(slot: i64) -> i64 effects(slot 0 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  if slot < 1 || slot >= hlen {
+    return SQLITE_MISUSE
+  }
+  let stmt = sqlitx.handles[slot]
+  if stmt == 0 {
+    return 0
+  }
+  let rc = sqlite3_finalize(stmt)
+  sqlitx.handles[slot] = 0
+  return rc
+}
+
+# Copies column col of handles[slot] into sqlitx.buf (auto-grows up to 64 MiB) and returns the
+# byte count; 0 for an empty TEXT; -1 for SQL NULL or misuse; -2 when larger than 64 MiB.
+export fn sqlitx::column_text(slot: i64, col: i64) -> i64 effects(slots 0,2 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  let blen = len(sqlitx.buf)
+  if slot < 1 || slot >= hlen || col < 0 {
+    return -1
+  }
+  let stmt = sqlitx.handles[slot]
+  if stmt == 0 {
+    return -1
+  }
+  if sqlite3_column_type(stmt, col) == SQLITE_NULL {
+    return -1
+  }
+  let ptr = sqlite3_column_text(stmt, col)
+  let bytes = sqlite3_column_bytes(stmt, col)
+  if bytes <= 0 {
+    return 0
+  }
+  if ptr == 0 {
+    return -1
+  }
+  if bytes > BUF_MAX {
+    return -2
+  }
+  if bytes > blen {
+    grow(sqlitx.buf, bytes - blen)
+  }
+  memcpy(mut(sqlitx.buf, 0, bytes), ptr, bytes)
+  return bytes
+}
+
+# Copies column col of handles[slot] (a BLOB) into sqlitx.buf. Same results as column_text.
+export fn sqlitx::column_blob(slot: i64, col: i64) -> i64 effects(slots 0,2 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  let blen = len(sqlitx.buf)
+  if slot < 1 || slot >= hlen || col < 0 {
+    return -1
+  }
+  let stmt = sqlitx.handles[slot]
+  if stmt == 0 {
+    return -1
+  }
+  if sqlite3_column_type(stmt, col) == SQLITE_NULL {
+    return -1
+  }
+  let ptr = sqlite3_column_blob(stmt, col)
+  let bytes = sqlite3_column_bytes(stmt, col)
+  if bytes <= 0 {
+    return 0
+  }
+  if ptr == 0 {
+    return -1
+  }
+  if bytes > BUF_MAX {
+    return -2
+  }
+  if bytes > blen {
+    grow(sqlitx.buf, bytes - blen)
+  }
+  memcpy(mut(sqlitx.buf, 0, bytes), ptr, bytes)
+  return bytes
+}
+
+# Integer value of column col of handles[slot] (0 on an invalid or unprepared slot).
+export fn sqlitx::column_int64(slot: i64, col: i64) -> i64 effects(slot 0 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  if slot < 1 || slot >= hlen || col < 0 {
+    return 0
+  }
+  let stmt = sqlitx.handles[slot]
+  if stmt == 0 {
+    return 0
+  }
+  return sqlite3_column_int64(stmt, col)
+}
+
+# Double value of column col of handles[slot] (0.0 on an invalid or unprepared slot).
+export fn sqlitx::column_double(slot: i64, col: i64) -> f64 effects(slot 0 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  if slot < 1 || slot >= hlen || col < 0 {
+    return 0.0
+  }
+  let stmt = sqlitx.handles[slot]
+  if stmt == 0 {
+    return 0.0
+  }
+  return sqlite3_column_double(stmt, col)
+}
+
+# Byte length of column col of handles[slot] (0 on an invalid or unprepared slot).
+export fn sqlitx::column_bytes(slot: i64, col: i64) -> i64 effects(slot 0 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  if slot < 1 || slot >= hlen || col < 0 {
+    return 0
+  }
+  let stmt = sqlitx.handles[slot]
+  if stmt == 0 {
+    return 0
+  }
+  return sqlite3_column_bytes(stmt, col)
+}
+
+# Type of column col of handles[slot]: 1=INTEGER, 2=FLOAT, 3=TEXT, 4=BLOB, 5=NULL, 0=invalid slot.
+export fn sqlitx::column_type(slot: i64, col: i64) -> i64 effects(slot 0 owned->owned) {
+  let hlen = len(sqlitx.handles)
+  if slot < 1 || slot >= hlen || col < 0 {
+    return 0
+  }
+  let stmt = sqlitx.handles[slot]
+  if stmt == 0 {
+    return 0
+  }
+  return sqlite3_column_type(stmt, col)
+}
+
+# Rows modified by the last INSERT/UPDATE/DELETE; 0 when closed.
+export fn sqlitx::changes() -> i64 effects(slot 0 owned->owned) {
+  if len(sqlitx.handles) < 1 {
+    return 0
+  }
+  let db = sqlitx.handles[0]
+  if db == 0 {
+    return 0
+  }
+  return sqlite3_changes(db)
+}
+
+# Sets the busy timeout of the open connection to ms. 21 when closed.
+export fn sqlitx::busy_timeout(ms: i64) -> i64 effects(slot 0 owned->owned) {
+  if len(sqlitx.handles) < 1 {
+    return SQLITE_MISUSE
+  }
+  let db = sqlitx.handles[0]
+  if db == 0 {
+    return SQLITE_MISUSE
+  }
+  return sqlite3_busy_timeout(db, ms)
+}
