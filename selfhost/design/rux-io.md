@@ -1,6 +1,6 @@
 # Rux I/O and concurrency: spec v0
 
-Status: P1 implemented (Io.blocking); P2 to P5 pending. Supersedes selfhost/design/rux-concurrency.md
+Status: P1 met; P2 and P3 not met (section 17); P4 gate met on Linux x86_64 (section 16); P5 not started. Supersedes selfhost/design/rux-concurrency.md
 (branch rux-concurrency-spec, not merged). Implementation decisions are in section 11; open questions
 are answered in section 10.
 
@@ -151,12 +151,13 @@ These hold for every accepted program. Each has a negative test.
   task lowering found. So Io.threaded is x86_64 Linux only; other targets are PENDING-CI.
 - Q5 (TaskJoin result). Answered by reading: the lowering emits `TaskJoin i64x1` (one i64 lane,
   selfhost/rux.rux `lower_task`). v1 assumes one i64. Guessed: the spec text does not say more.
-- Q6 (Io.evented Linux only). OPEN in the spec sense; decided for v1 as a guess: Linux only (epoll is Linux-only;
-  kqueue and IOCP are not in this repository). To be confirmed in P4.
+- Q6 (Io.evented Linux only). Answered in P4 by grep: the eventfd and epoll opcodes appear in asm.rux, vfy.rux, x64.rux,
+  cli.rux, rux.rux and rt/sys.S only. aarch64.rux has none, and there is no macOS or Windows lowering. v1 is Linux x86_64
+  only. Choosing Linux at all is a guess from the brief; the grep is the evidence for what exists.
 
 ## 11. Implementation decisions (P1)
 
-- L1 (= D-L1). `Io` is a tag, not a struct. Rux `record` is a layout constant, not a value (highlevel.md), so
+- L1 (= D-L1, see section 17). `Io` is a tag, not a struct. Rux `record` is a layout constant, not a value (highlevel.md), so
   an `Io` is an i64 of type `Y_IO`: 0 blocking (P1), 1 threaded (P2), 2 evented (P4). Each operation will
   dispatch with `switch` on the tag from P2 on; P1 has one implementation and emits no switch.
 - L2 (= D-L2). `Future` (`Y_FUT`) carries an i64 result under Io.blocking, and a task handle under Io.threaded.
@@ -298,6 +299,57 @@ Done in the x64 backend and runtime:
 Tests (selfhost/tests/rux): chan_bind_evented and chan_bind_threaded (both exit 10: the epoll wait returns after the
 worker's send, with the same result under Io.evented and Io.threaded); chan_bind_unbound (no bind: the epoll wait
 with timeout 0 returns 0, exit 9); chan_bind_notfd (negative: binding fd 0 is rejected, exit 1); evented_fd_evented
-and evented_fd_threaded (epoll wait on an eventfd written by main, exit 2).
+and evented_fd_threaded (epoll wait on an eventfd written by main, exit 2); chan_bind_unbound_threaded (the threaded
+twin of chan_bind_unbound, exit 9, added at the P4 close-out so that every descriptor-wait test has a threaded twin).
 
 Not done here: cooperative cancellation (section 6, P2). Still a join (L13).
+
+## 17. Close-out of P4; decisions D-L1 to D-L3; status of P2 to P5
+
+Decisions (final, from the brief). Each is recorded with what the code does.
+
+- D-L1. `Io` is a struct holding an enum tag (blocking, threaded, evented). Each operation dispatches on the tag. No
+  function pointers in v1. Implemented differently in wording only: `struct` is a record layout, not a value
+  (highlevel.md:218), so a struct value holding a tag cannot be written. `Io` is an i64 of type `Y_IO` holding the enum
+  tag (0 blocking, 1 threaded, 2 evented). The dispatch is a value `if` on the tag (section 12), not a `switch`. The
+  capability is the same; only the representation differs. The brief should be read with this difference.
+- D-L2. `Future` carries an i64 result only. Implemented as L2 (section 11).
+- D-L3. `Group` and `Queue` are monomorphic on i64. A region goes through a channel, as in chan_region. Implemented as L3,
+  section 13, and section 15.
+
+Status by phase (2026-12-21, commit of this section):
+
+- P1 (Io and Io.blocking): met, as in section 11.
+- P2 (Io.threaded, Group, Future): NOT met. Cooperative cancellation (section 6) is not implemented: `io_cancel` joins
+  (L13, L17). The S9 negative test for channels exists (err_io_chan), but the cancel points and recancel do not. Group
+  is implemented (section 13).
+- P3 (Queue and Select): NOT met. Q3 (channel order with several senders) is still open, and the spec says it is answered
+  in P3. Select covers channel sources only (two to four channels); the gate says "each source", and channels are the only
+  source type in v1.
+- P4 (Io.evented, Linux only): gate met as written. Every descriptor-wait test has a threaded twin with the same result
+  (section 16, plus chan_bind_unbound_threaded). Open inside P4: there is no event loop inside the io operations. Io.evented
+  places tasks on one thread (L20), and its descriptor waits are explicit `sys_epoll_wait` calls, the same under both tags.
+  The brief's "event loop on epoll" is therefore not built as an io-level loop. Recorded here and in the report; not
+  guessed to pass. Other platforms: PENDING-CI (no epoll or eventfd lowering exists on aarch64, macOS or Windows; Q6).
+- P5 (move spawn, join, chan to std.io): NOT STARTED. The brief allows P5 only when P1 to P4 all pass. P2 and P3 do not
+  pass, so the core is unchanged: `spawn`, `join` and `chan` behave as before this section.
+
+Gates at the P4 close-out (real counts from one full run of selfhost/bootstrap.sh and the eight gate commands, on the
+tree that includes chan_bind_unbound_threaded):
+
+- `sh selfhost/bootstrap.sh`: stage 2 == stage 3 (asm 391009, vfy 502901, x64 309870 bytes).
+- `check_rux`: pass=175 fail=0.
+- `check_vfy`: corpus 217 same, 0 different; mutants 684 same, 0 different.
+- `check_x64`: 291 same, 0 different (fixpoint ok).
+- `check_cli`: 115 same, 0 different.
+- `check_summary`: 1219 same, 0 different (5 unsupported).
+- `tier0/check_tier0.sh`: 30 same, 0 different.
+- `tier0/check_tier0_f64.sh`: 20 same, 0 different.
+- `check_bench`: 83 same, 0 different (11 unsupported).
+
+Pre-existing, not changed here: `check_summary` prints "cannot open" for selfhost/tests/wp-tools/inspect_small.rul and
+selfhost/tier0/tier0.rul (exit 0; the count is still 0 different).
+
+Open items, in order: (1) cooperative cancellation, S9 and the section 6 negative tests (P2); (2) Q3 by a test with two
+senders, and the Select sources (P3); (3) an io-level event loop for Io.evented if the brief means more than the explicit
+epoll calls (P4); (4) P5, only after (1) to (3).
