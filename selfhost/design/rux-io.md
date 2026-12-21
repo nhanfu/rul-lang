@@ -440,4 +440,7 @@ before the join, so the poll finds it unless the main thread is descheduled for 
 a margin, not a proof; it is stated in the report.
 
 Status: the negative tests and the positive tests were written first and failed (unknown function io_cancelled, and
-the loop-bound limit of 1000000 found during the first run). The implementation follows in the same pass.
+the loop-bound limit of 1000000 found during the first run). Before the fix, one message was reworded: the block rule
+(K_S635) says "io_protect and io_unprotect must pair within one block", not "io_protect is not ended in the block where
+it began", because an io_unprotect that closes a protect begun outside the block breaks the same rule. The test
+err_io_protect_block was updated to the new text in the same commit as the fix.

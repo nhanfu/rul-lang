@@ -162,6 +162,9 @@ const G_IOT_FT = 993
 const G_IOT_TOK = 994
 const G_IOT_WHICH = 995
 const G_IOT_DEST = 996
+const G_PROT = 997
+const G_PROTTOK = 998
+const G_IOFN = 999
 const E_IFV = 40
 const FN_WORK = 15
 const ENUM_TAB = 128
@@ -1005,6 +1008,16 @@ K_S624 = "BitAnd "
 K_S625 = "io_evented"
 K_S626 = "queue_put"
 K_S627 = "queue_get"
+K_S628 = "io_cancelled"
+K_S629 = "io_recancel"
+K_S630 = "io_protect"
+K_S631 = "io_unprotect"
+K_S632 = "a cancellation builtin is valid only in a worker fn:"
+K_S633 = "a worker fn that reads cancellation can be the function of one io_async or io_concurrent only:"
+K_S634 = "io_unprotect without a matching io_protect:"
+K_S635 = "io_protect and io_unprotect must pair within one block:"
+K_S636 = "io_protect is not ended before this return:"
+K_S637 = "io_protect is not ended before the end of the worker fn:"
 K_PUNCT ="<<=1\x03>>=2\x03->\x00\x10\x02=>\x00\x11\x02==\x00\x22\x02!=\x00#\x02<=\x00 \x02>=\x00!\x02<<\x00\x1b\x02>>\x00\x1c\x02&&\x00&\x02||\x00'\x02+=\x00)\x02-=\x00*\x02*=\x00+\x02/=\x00,\x02%=\x00-\x02&=\x00.\x02|=\x00/\x02^=\x000\x02..\x003\x02::\x004\x02:\x00\x00\x0c\x01{\x00\x00\x05\x01}\x00\x00\x06\x01(\x00\x00\x07\x01)\x00\x00\x08\x01[\x00\x00\x09\x01]\x00\x00\x0a\x01,\x00\x00\x0b\x01;\x00\x00\x0d\x01@\x00\x00\x0e\x01.\x00\x00\x0f\x01=\x00\x00\x12\x01+\x00\x00\x13\x01-\x00\x00\x14\x01*\x00\x00\x15\x01/\x00\x00\x16\x01%\x00\x00\x17\x01&\x00\x00\x18\x01|\x00\x00\x19\x01^\x00\x00\x1a\x01<\x00\x00\x1e\x01>\x00\x00\x1f\x01!\x00\x00(\x01"
 }
 
@@ -3995,7 +4008,8 @@ fn rx::find_chan(tok: i64) -> i64 {
   let n = r_globals[G_NCHAN]
   loop {
     break if !(i < n)
-    if rx::tkeqt(r_globals["G_CHB" + (i * 5)], tok) == 1 {
+    let hid = (r_globals[("G_CHB" + (i * 5)) + 4] & 16) == 0
+    if hid && (rx::tkeqt(r_globals["G_CHB" + (i * 5)], tok) == 1) {
       return i
     }
     i = i + 1
@@ -4038,7 +4052,11 @@ fn rx::put_chan_lines() -> i64 {
     rx::puts("K_S183.off", "K_S183.len")
     rx::putn(i)
     rx::puts("K_S184.off", "K_S184.len")
-    rx::putt(cap)
+    if (r_globals[base2 + 4] & 16) == 0 {
+      rx::putt(cap)
+    } else {
+      rx::putn(cap)
+    }
     rx::puts("K_S185.off", "K_S185.len")
     if 0 < kind {
       rx::puts("K_S186.off", "K_S186.len")
@@ -4391,6 +4409,18 @@ fn rx::io_which(tok: i64) -> i64 {
   }
   if rx::tkeq(tok, "K_S627.off", "K_S627.len") == 1 {
     return 14
+  }
+  if rx::tkeq(tok, "K_S628.off", "K_S628.len") == 1 {
+    return 15
+  }
+  if rx::tkeq(tok, "K_S629.off", "K_S629.len") == 1 {
+    return 16
+  }
+  if rx::tkeq(tok, "K_S630.off", "K_S630.len") == 1 {
+    return 17
+  }
+  if rx::tkeq(tok, "K_S631.off", "K_S631.len") == 1 {
+    return 18
   }
   return 0
 }
@@ -4972,6 +5002,199 @@ fn rx::lower_queue(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
   return 0
 }
 
+# is_cancel_tok(t): 1 when token t names a cancellation builtin (io_cancelled, io_recancel, io_protect, io_unprotect)
+fn rx::is_cancel_tok(t: i64) -> i64 {
+  if rx::tkeq(t, "K_S628.off", "K_S628.len") == 1 {
+    return 1
+  }
+  if rx::tkeq(t, "K_S629.off", "K_S629.len") == 1 {
+    return 1
+  }
+  if rx::tkeq(t, "K_S630.off", "K_S630.len") == 1 {
+    return 1
+  }
+  if rx::tkeq(t, "K_S631.off", "K_S631.len") == 1 {
+    return 1
+  }
+  return 0
+}
+
+# hidden_slot(nt): the slot of the hidden cancel channel of the worker whose name token is nt, -1 when it has none
+fn rx::hidden_slot(nt: i64) -> i64 {
+  var i = 0
+  let n = r_globals[G_NCHAN]
+  loop {
+    break if !(i < n)
+    let base = "G_CHB" + (i * 5)
+    if (r_globals[base + 4] & 16) == 16 {
+      if r_globals[base] == nt {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+# cancel_chan(nt): the hidden cancel channel of the worker named by token nt (selfhost/design/rux-io.md section 19): the next
+# channel index, capacity 1, kind i64, flags 16 (hidden: find_chan does not see it by name). Its max field is 1 once a site
+# of io_async or io_concurrent uses it: a second site is an error (K_S633), checked where io_async names the worker.
+fn rx::cancel_chan(nt: i64) -> i64 {
+  let i = r_globals[G_NCHAN]
+  if !(i < 16) {
+    rx::fail(nt, "K_S180.off", "K_S180.len")
+  }
+  let base = "G_CHB" + (i * 5)
+  r_globals[base] = nt
+  r_globals[base + 1] = 1
+  r_globals[base + 2] = 0
+  r_globals[base + 3] = 0
+  r_globals[base + 4] = 16
+  r_globals[G_NCHAN] = i + 1
+  return 0
+}
+
+# cancel_setup(): a worker fn whose body names a cancellation builtin gets a hidden cancel channel (cancel_chan). The
+# enclosing fn of a builtin is the last `fn` token before it (Rux has no nested fn). Runs before the header is written.
+fn rx::cancel_setup() -> i64 {
+  var t = 0
+  var cur = -1
+  let n = r_globals[G_NT]
+  loop {
+    break if !(t < n)
+    if rx::tkeq(t, "K_S113.off", "K_S113.len") == 1 {
+      cur = rx::find_fn(t + 1)
+    }
+    if (-1) < cur {
+      if rx::is_cancel_tok(t) == 1 {
+        if r_funs[(cur << 4) + "FN_WORK"] == 1 {
+          let nt = r_funs[(cur << 4) + "FN_TOK"]
+          if rx::hidden_slot(nt) < 0 {
+            rx::cancel_chan(nt)
+          }
+        }
+      }
+    }
+    t = t + 1
+  }
+  return 0
+}
+
+# fut_slot(fv): the hidden cancel channel of the worker of future variable fv (its io_async or io_concurrent site), -1 when
+# none. The worker is kept in r_grp[fv * 17] (cell 0, unused by futures: a group uses the row of its own variable) as f + 1.
+fn rx::fut_slot(fv: i64) -> i64 {
+  let wf = r_grp[fv * 17] - 1
+  if !(-1 < wf) {
+    return -1
+  }
+  return rx::hidden_slot(r_funs[(wf << 4) + "FN_TOK"])
+}
+
+# cancel_val(dest, v): the constant v (an i64) into dest
+fn rx::cancel_val(dest: i64, v: i64) -> i64 {
+  r_globals[G_DEST] = dest
+  rx::begin_def()
+  rx::puts("K_S603.off", "K_S603.len")
+  rx::putn(v)
+  rx::putnl()
+  r_globals["G_RT"] = "Y_I64"
+  return 0
+}
+
+# lower_cancel(n, dest, tok, which): io_cancelled (15), io_recancel (16), io_protect (17), io_unprotect (18); valid only in a
+# worker fn and without arguments. io_cancelled is a try-receive of the worker's cancel channel: 1 when a token was
+# consumed, else 0; inside a protected region it is the constant 0 and the token stays pending. io_recancel is a try-send of
+# the token. The protect depth G_PROT is lexical: it is checked per block (lower_block), at a return (lower_ret) and at the
+# end of the body (lower_fnbody).
+fn rx::lower_cancel(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
+  let a = r_ast[(n << 3) + "A_A"]
+  let f = r_globals[G_CURFN]
+  let ch = rx::hidden_slot(r_funs[(f << 4) + "FN_TOK"])
+  let na = rx::ast_count(a)
+  if !(na == 0) {
+    rx::cfailt(tok, "K_S202.off", "K_S202.len")
+    rx::io_bad()
+    return 0
+  }
+  if !(r_funs[(f << 4) + "FN_WORK"] == 1) {
+    rx::cfailt(tok, "K_S632.off", "K_S632.len")
+    rx::io_bad()
+    return 0
+  }
+  if which == 17 {
+    r_globals[G_PROT] = r_globals[G_PROT] + 1
+    r_globals[G_PROTTOK] = tok
+    rx::cancel_val(dest, 0)
+    return 0
+  }
+  if which == 18 {
+    if r_globals[G_PROT] == 0 {
+      rx::cfailt(tok, "K_S634.off", "K_S634.len")
+      rx::io_bad()
+      return 0
+    }
+    r_globals[G_PROT] = r_globals[G_PROT] - 1
+    r_globals[G_PROTTOK] = tok
+    rx::cancel_val(dest, 0)
+    return 0
+  }
+  if ch < 0 {
+    rx::cfailt(tok, "K_S632.off", "K_S632.len")
+    rx::io_bad()
+    return 0
+  }
+  rx::need_cap(512)
+  if which == 16 {
+    rx::io_const(1)
+    let ok = r_globals[G_RK]
+    let ov = r_globals[G_RV]
+    r_globals[G_DEST] = "D_DISCARD"
+    rx::begin_def()
+    rx::put_chan_op(2)
+    rx::puts("K_S209.off", "K_S209.len")
+    rx::putn(ch)
+    rx::puts("K_S210.off", "K_S210.len")
+    rx::put_op(ok, ov)
+    rx::putnl()
+    rx::cancel_val(dest, 0)
+    return 0
+  }
+  if 0 < r_globals[G_PROT] {
+    rx::cancel_val(dest, 0)
+    return 0
+  }
+  r_globals[G_DEST] = "D_NONE"
+  rx::begin_def()
+  rx::put_chan_op(4)
+  rx::puts("K_S209.off", "K_S209.len")
+  rx::putn(ch)
+  rx::puts("K_S210.off", "K_S210.len")
+  rx::putc(48)
+  rx::putnl()
+  let rk = r_globals[G_RK]
+  let rv = r_globals[G_RV]
+  rx::io_const(1)
+  let ok = r_globals[G_RK]
+  let ov = r_globals[G_RV]
+  r_globals[G_DEST] = "D_NONE"
+  rx::begin_def()
+  rx::puts("K_S250.off", "K_S250.len")
+  rx::putsp()
+  rx::put_op(rk, rv)
+  rx::putsp()
+  rx::put_op(ok, ov)
+  rx::putnl()
+  rx::io_if_head(r_globals[G_RK], r_globals[G_RV])
+  rx::io_const(1)
+  rx::puts("K_S565.off", "K_S565.len")
+  rx::put_op(r_globals[G_RK], r_globals[G_RV])
+  rx::putnl()
+  rx::io_const(0)
+  rx::io_end(dest, r_globals[G_RK], r_globals[G_RV])
+  r_globals["G_RT"] = "Y_I64"
+  return 0
+}
+
 # lower_io(n, dest, tok, which): the Io builtins (selfhost/design/rux-io.md). The Io is a tag: 0 Io.blocking, 1 Io.threaded;
 # each operation that differs by tag is a value `if` on the tag (io == 0 is blocking, anything else spawns):
 #   io_blocking() / io_threaded()        -> Io
@@ -4979,8 +5202,12 @@ fn rx::lower_queue(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
 #   io_concurrent(io, f, a?)             -> ConcFuture  blocking: unavailable (value 0); threaded: the task handle
 #   io_status(io, c)                     -> i64         1 when c is unavailable (blocking), else 0
 #   io_await(io, f) / io_cancel(io, f)   -> i64         blocking: the value (await of an unavailable ConcFuture stops with 70); threaded: TaskJoin
-# Cancellation in v1 is a join: no cancel point is implemented (see the spec, section 11).
+# Cancellation (section 19): io_cancel sends the token to a worker that has a cancel channel, then joins; io_cancelled is a
+# try-receive on that channel (lower_cancel).
 fn rx::lower_io(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
+  if 14 < which {
+    return rx::lower_cancel(n, dest, tok, which)
+  }
   if which == 11 {
     return rx::lower_select(n, dest, tok)
   }
@@ -5052,6 +5279,15 @@ fn rx::lower_io(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
     if !(r_funs[(f << 4) + "FN_RET"] == "Y_I64") {
       rx::cfailt(ft, "K_S589.off", "K_S589.len")
     }
+    # a worker with a cancel channel (cancel_setup) is the function of one site only: the channel is one slot
+    let hs = rx::hidden_slot(r_funs[(f << 4) + "FN_TOK"])
+    if (-1) < hs {
+      if r_globals[("G_CHB" + (hs * 5)) + 3] == 1 {
+        rx::cfailt(ft, "K_S633.off", "K_S633.len")
+      }
+      r_globals[("G_CHB" + (hs * 5)) + 3] = 1
+    }
+    r_globals[G_IOFN] = f + 1
     let rest = r_ast[(b << 3) + "A_NEXT"]
     if 3 < na {
       rx::cfailt(tok, "K_S607.off", "K_S607.len")
@@ -5154,6 +5390,23 @@ fn rx::lower_io(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
     rx::puts("K_S565.off", "K_S565.len")
     rx::put_op(fk, fvv)
     rx::putnl()
+  }
+  # threaded arm, cancel (D-L5): a worker with a cancel channel gets the token before the join; io_await sends nothing
+  if which == 6 {
+    let cs = rx::fut_slot(fv)
+    if (-1) < cs {
+      rx::io_const(1)
+      let tk = r_globals[G_RK]
+      let tv = r_globals[G_RV]
+      r_globals[G_DEST] = "D_DISCARD"
+      rx::begin_def()
+      rx::put_chan_op(2)
+      rx::puts("K_S209.off", "K_S209.len")
+      rx::putn(cs)
+      rx::puts("K_S210.off", "K_S210.len")
+      rx::put_op(tk, tv)
+      rx::putnl()
+    }
   }
   # threaded arm: TaskJoin of the handle
   r_globals[G_DEST] = "D_NONE"
@@ -7722,6 +7975,7 @@ fn rx::lower_let(p0: i64) -> i64 {
   r_globals[G_DTOK] = tok
   r_globals[G_DSUF] = suf
   r_globals[G_DUSED] = 0
+  r_globals[G_IOFN] = 0
   r_globals["G_DEST"] = "D_LET"
   rx::lower_val(x)
   r_globals[G_DEST] = 0
@@ -7731,6 +7985,7 @@ fn rx::lower_let(p0: i64) -> i64 {
   r_vars[(e << 3) + "V_SUF"] = suf
   if rx::fut_is(ty) == 1 {
     rx::fut_mark(e, r_globals[G_DEPTH])
+    r_grp[e * 17] = r_globals[G_IOFN]
   }
   if ty == "Y_GRP" {
     r_grp[e * 17] = 0
@@ -8207,6 +8462,9 @@ fn rx::lower_jump(tok: i64, to_loop: i64) -> i64 {
 }
 
 fn rx::lower_ret(p0: i64) -> i64 {
+  if 0 < r_globals[G_PROT] {
+    rx::cfailt(r_globals[G_PROTTOK], "K_S636.off", "K_S636.len")
+  }
   var end = 0
   let mv0 = 0 < r_globals[G_MOVED]
   if mv0 && (r_funs[(r_globals[G_CURFN] << 4) + "FN_EFF"] == 0) {
@@ -8331,12 +8589,16 @@ fn rx::lower_stmt(p0: i64) -> i64 {
 fn rx::lower_block(first: i64) -> i64 {
   var s = 0
   var sv = 0
+  let pr0 = r_globals[G_PROT]
   sv = rx::scope_save()
   s = first + 0
   loop {
     break if s == 0
     rx::lower_stmt(s)
     s = r_ast[(s << 3) + "A_NEXT"]
+  }
+  if !(r_globals[G_PROT] == pr0) {
+    rx::cfailt(r_globals[G_PROTTOK], "K_S635.off", "K_S635.len")
   }
   rx::fut_check_from(sv & 4294967295, "K_S594.off", "K_S594.len")
   rx::scope_restore(sv)
@@ -8361,6 +8623,9 @@ fn rx::lower_fnbody(first: i64) -> i64 {
     s = nx + 0
   }
   rx::fut_check_from(0, "K_S594.off", "K_S594.len")
+  if !(r_globals[G_PROT] == 0) {
+    rx::cfailt(r_globals[G_PROTTOK], "K_S637.off", "K_S637.len")
+  }
   let fm = r_globals[G_MOVED]
   let fu = r_globals[G_UNREACH]
   let fmv = 0 < fm
@@ -9854,6 +10119,7 @@ fn rx::lower_fn(p0: i64) -> i64 {
   r_globals[G_RETSEEN] = 0
   r_globals[G_RETEND] = 0
   r_globals[G_DEST] = 0
+  r_globals[G_PROT] = 0
   fl = r_ast[(p0 << 3) + "A_D"]
   let ret = r_ast[(p0 << 3) + "A_B"]
   r_globals[G_CURRET] = ret
@@ -9920,6 +10186,7 @@ fn rx::lower_fn(p0: i64) -> i64 {
 fn rx::lower_all() -> i64 {
   var n = 0
   r_globals[G_NENTRY] = 0
+  rx::cancel_setup()
   rx::lower_header()
   r_globals[G_DST] = 1
   n = r_globals[G_IFIRST]
