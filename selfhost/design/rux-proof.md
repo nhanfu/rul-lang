@@ -112,12 +112,26 @@ closed: adding a rule is a decision here.
 - D-P6. Contract expressions call only `pure fn`. `pure` is checked by the compiler, not by the kernel.
 - D-P7. Records (rux-types D-T1) are not required by this plan. Add them only if the wp generator or the ledger code cannot be read without them.
 
+- D-P8. Executable in tests (decided by the user, 2026-12-22). Two parts:
+  (a) Contracts (`requires`, `ensures`, `invariant`) are runtime checks in test builds and in release builds in v1.
+      Release checks stay on for business safety. Their cost is measured by a benchmark gate before any release-build
+      check is removed (see section 8, L2).
+  (b) Certificates are checked by the kernel as a test step: a wrong certificate makes the test red. The check runs
+      with the normal test runner (`check_*.sh` style), not as a separate tool.
+  Scope of this decision: L1 and K1 only. It does not claim that any requirement is proved; a passing test is evidence,
+  a checked certificate is proof for the stated rules only.
+  Precondition: the blockers from the Opus review (rule closure, cycle check, the
+  select/store and ite rules, old) must be decided before a certificate for a business requirement is accepted.
+
 ## 8. Phases and gates
+
+- **L2. Benchmark gate for contract overhead (D-P8a).** Measure `debit` with and without contracts on a 16-slot array
+  and a larger one. Gate: the decision to keep release checks is recorded with the numbers. Depends on L1.
 
 Each step: red tests first, then the change, then gates. A step that breaks an existing test stops.
 
-- **L1. Contract syntax and runtime checks.** Red tests: `req_ok` (exit 3), `req_fail` (trap, exit fixed in the spec), `ens_fail`, `inv_fail`, `err_pure_call` (compile error), `err_result_outside_ensures` (compile error). Gate: all pass; `check_rux` zero failures; existing gates unchanged. Depends on: nothing.
-- **K1. Kernel rule R1 (linear) and propositions.** Red tests: a valid Farkas certificate accepted; a wrong coefficient rejected (mutant); a negative coefficient rejected. Gate: as above, plus the rule's mutants. Depends on: K0 approval.
+- **L1. Contract syntax and runtime checks (D-P8a).** Red tests: `req_ok` (exit 3), `req_fail` (trap, exit fixed in the spec), `ens_fail`, `inv_fail`, `err_pure_call` (compile error), `err_result_outside_ensures` (compile error). Gate: all pass; `check_rux` zero failures; existing gates unchanged. Depends on: nothing.
+- **K1. Kernel rule R1 (linear) and propositions (checked in tests, D-P8b).** Red tests: a valid Farkas certificate accepted; a wrong coefficient rejected (mutant); a negative coefficient rejected. Gate: as above, plus the rule's mutants. Depends on: K0 approval.
 - **K2. Rules R2 and R5 (equality, propositional glue).** Same pattern. Depends on K1.
 - **K3. Rule R3 (induction) and R4 (bounded forall).** Depends on K2.
 - **V1. Obligations for straight-line code and `if`.** Gate: `ensures` obligations for the examples above are generated and checked. Depends on K1 and L1.
