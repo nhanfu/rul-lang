@@ -67,20 +67,23 @@ ET_DYN. The mode is never inferred from the export table.
 
 - None. The task programs 027, 032 and 037 (v08_task_epoll) were red (x64 binary exit 75) and are green.
 
-## Tasks (selfhost/rt/sys.S, the tasks section; x64.rul `g_spawn`, `g_join`)
+## Tasks (selfhost/rt/sys.S, the tasks section; x64.rux `g_spawn`, `g_join`)
 
-- A task is a coroutine on the one OS thread: its own native stack (8 MiB) and its own runtime block (a
-  copy of the spawner's block, with fresh buffers for every declared region, depth and stack budget at zero).
-  Regions are per task, as the Rust worker block is.
-- TaskSpawn runs the worker at once (eager) until it finishes or waits. A blocking channel operation (a send to
-  a full channel, a receive from an empty one) and a TaskJoin of a running task wait: they switch to the next
-  running task (round robin) and retry. A non-blocking operation that fails (EAGAIN) yields too, so polling
-  loops let the others run.
+- A task is an OS thread (clone; decision D-P1 in selfhost/design/rux-io.md, section 22): its own native stack
+  (8 MiB, the lowest page a guard) and its own runtime block (a copy of the spawner's block, with fresh buffers for
+  every declared region and depth and stack budget at zero). Regions are per task, as the Rust worker block is.
+  The channel block, the virtual fd table and the task table are shared.
+- TaskSpawn returns at once; the worker runs in parallel. Every channel operation takes the task table lock. A
+  blocking operation (a send to a full channel, a receive from an empty one) sleeps on a futex until another
+  operation makes progress, then retries. A TaskJoin waits for the worker to finish and for its thread to end.
+  A non-blocking operation that fails (EAGAIN) yields the processor (sched_yield).
 - Handles are `gen << 16 | slot` (gen starts at 1 and advances at each join); TaskJoin gives -3 (ESRCH) for a
   stale or unknown handle and -35 (EDEADLK) for a self join. 64 workers can be live at once (-11 otherwise).
-- When every task waits and 4M waits pass without progress, the process exits with 75 (Rust threads would hang).
-- Region channel lengths: the channel stores bytes (the element count times the element size, 8 for i64 and
-  f64); the codegen converts the received byte count back to elements.
+- When every live thread waits, the process exits with 75 (the same as before; Rust threads would hang). A thread
+  blocked in a system call is live but not waiting, so such a hang is not reported.
+- Tests: task_block_read (a worker blocks in the kernel; hangs under coroutines), task_flag_spin (two workers
+  exchange a flag), task_stress_spawn (1500 spawn/join cycles), task_stress_chan (10000 messages from two
+  producers), chan_stat_clobber (a stat between channel operations).
 
 ## Gate and existing coverage (before P11)
 
