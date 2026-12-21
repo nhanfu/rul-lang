@@ -228,16 +228,21 @@ kind/value pairs), reset when the group is bound by let.
 - Gate: negative S2 (region argument), S4 (leak, twice, depth, limit, await through io_await), S5 (err_io_s5);
   S9 (err_io_chan). The err_group_depth diagnostic reuses the future message (K_S597): it is the same rule.
 
-P3: S6 and S7 are implemented and tested. Select is not.
+P3: S6, S7 and Select (two channels) are implemented and tested.
 - S6, closed state: the runtime already does this. `ChanSend`/`ChanTrySend` on a closed channel return -32
   (EPIPE), receives drain and then return 0 (`rt/sys.S` rt_chan_send, rt_chan_recv). Tests: queue_closed_send,
   queue_closed_drain, queue_closed_empty. The status of a send is checked with `i64(d < zero)`, where `zero` comes
   from `close()` (returns 0): a literal operand in a binary expression is not lowered correctly (see L11).
 - S7, capacity: parse_chan rejects a capacity outside 1..=65536 (K_S619), at the capacity token. Before this,
   `cap 0` and `cap 65537` were accepted silently. Tests: err_queue_cap0, err_queue_cap65537, queue_cap_limits.
-- Select: NOT implemented. The brief puts it in P3 but section 3 of this spec marks it v1.1. The design needs a
-  polling loop (`Block`/`Loop`/`BrIf`) over ChanTryRecv, and a decision for the blocking tag when no source is
-  ready. Open.
+- Select: implemented for two scalar channels, `io_select(io, c1, c2)` (L18). Tests: select_index_a/b,
+  select_value, select_none, select_threaded; errors err_select_args, err_select_region, err_select_unknown.
+- L18. io_select returns the index of the first ready channel (0 or 1), or -1 when none is ready. The value is
+  read with `recv_val` after the call. Blocking polls once (nothing else can run, so a wait would stall); threaded
+  polls until a channel is ready. Guessed: the brief puts Select in P3 and section 3 marks it v1.1; implemented as
+  v1 per the brief. Select over more than two channels is not in v1.
+- L19. `recv_val` is emitted with `a=0` for any channel: the verifier requires it, and the received value is kept
+  per thread (CLV). Before this, `recv_val` on a channel other than the first was rejected by the verifier.
 - Queue names: the existing `send`/`recv`/`close` builtins are the bounded queue. The io-parameterised names
   (`queue.put(io, v)`) are not added. Open.
 - Q3 (order with several senders): not answered.
