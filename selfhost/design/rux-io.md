@@ -1,6 +1,8 @@
 # Rux I/O and concurrency: spec v0
 
-Status: P1 met; P2 and P3 not met (section 17); P4 gate met on Linux x86_64 (section 16); P5 not started. Supersedes selfhost/design/rux-concurrency.md
+Status: P1 met; P2 not met, blocked on cancellation (section 18, D-L4 infeasible as written); P3 met on the reading
+in section 18 (Q3 answered by test; S6, S7 and Select on channels); P4 gate met on Linux x86_64 (section 16,
+io-level loop not built, section 18); P5 not started (it needs P1 to P4 to pass). Supersedes selfhost/design/rux-concurrency.md
 (branch rux-concurrency-spec, not merged). Implementation decisions are in section 11; open questions
 are answered in section 10.
 
@@ -353,3 +355,45 @@ selfhost/tier0/tier0.rul (exit 0; the count is still 0 different).
 Open items, in order: (1) cooperative cancellation, S9 and the section 6 negative tests (P2); (2) Q3 by a test with two
 senders, and the Select sources (P3); (3) an io-level event loop for Io.evented if the brief means more than the explicit
 epoll calls (P4); (4) P5, only after (1) to (3).
+
+## 18. D-L4 (cancellation ABI) found infeasible as written; Q3 answered; status after this pass
+
+D-L4 (from the lead's brief): option (a). Each future gets a hidden second i64 parameter, a cancel token that is a channel
+handle, and `io_cancelled()` in the worker is a try-receive on that token. Checked against the code before any change:
+
+- A channel operand is a compile-time slot. `x64.rux` `g_chan` reads the slot as an immediate (`slot = cg::na(i)`), and
+  `chan_decl(slot)` / `chan_off(slot)` are looked up at compile time. A `ChanTryRecv` therefore cannot name a channel
+  that the worker learns at run time from its argument.
+- The verifier requires a `chan_decl` proof for each slot before a channel op (vfy.rux K_S694), and `rux.rux` allows at
+  most 16 channels in a program (K_S180), counting the user's own.
+- The two-argument spawn is available: `TaskSpawn` takes `CallArg` for arg1 (vfy.rux K_S245, K_S247, K_S248), so the
+  hidden parameter could be passed. The obstacle is the receive, not the spawn.
+
+Consequence: the worker cannot find its own token channel. The two workable forms all change more than this phase:
+- (i) one static cancel channel per `io_async` site, the worker cloned per site so that each clone reads its own slot:
+  at most 16 channels in total, and two live futures from one site (a loop body) would share one slot.
+- (ii) a new opcode pair (`TaskCancel` by the handle, `TaskCancelled` read by the worker) backed by a flag in the task
+  metadata of rt/sys.S. This adds opcodes to the spec, asm, vfy, x64 and the runtime blob. docs/rul_spec_v1.md line 342
+  says an incompatible ISA change needs a new RL_MAGIC; adding opcodes must be checked against that rule.
+- (iii) keep cancellation as a join (L13, L17). Section 6 is then not implemented, and P2 is not met.
+
+Decision needed from the lead. Not chosen here, because (ii) changes the VM and (i) is limited in a way the brief did not
+foresee. Until a choice is made: `io_cancel` still joins, and the section 6 negative tests are not written.
+
+Q3 (channel order with several senders): answered by test. `chan_order_threaded` and `chan_order_blocking` (exit 33)
+send ascending runs from two workers on one channel and check that each sender's values stay in order. The threaded
+variant gave 33 in 200 of 200 runs. This shows per-sender order in the tests, not a proof; the order across senders is
+not promised.
+
+Status by phase after this pass:
+- P1: met (section 11).
+- P2: NOT met. Cancellation blocked (above). Group, S2, S4, S5, S8, S9 for channels and the threaded/blocking twins hold
+  as in section 13. The P2 gate needs cancellation.
+- P3: Q3 answered. S6 and S7 met (section 13). Select over channels: `io_select` covers two to four scalar channels.
+  Region channels are not selectable: err_select_region (a region cannot leave a select without a move, which the
+  select builtin does not have). The brief's "each source" is read as "each source kind v1 has": scalar channels. Guessed.
+  Queue operations: queue_put, queue_get (section 15). P3 gate: met on that reading.
+- P4: gate met as written (section 16). An io-level event loop is NOT built. The gate does not need it: each descriptor
+  wait is an explicit epoll call and has a threaded twin with the same result. The brief's phrase "event loop on epoll"
+  is read as the descriptor-wait mechanism, not a loop inside io operations. Guessed; the lead may ask for the loop.
+- P5: NOT started. It requires P1 to P4 to pass, and P2 does not.
