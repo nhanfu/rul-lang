@@ -1,6 +1,6 @@
 #!/bin/sh
-# selfhost/opt/check_opt.sh: check the Rul optimizer (opt.rul) without Rust.
-# Builds opt from opt.rul with selfhost/build (asm, vfy, x64; run selfhost/bootstrap.sh first).
+# selfhost/opt/check_opt.sh: check the optimizer (opt.rux, written in Rux) without Rust.
+# Builds opt from opt.rux with selfhost/build (rux, asm, vfy, x64; run selfhost/bootstrap.sh first).
 # Inputs: the 106 corpus images in golden/asm and the 5 pass tests in golden/opt/in.
 # 1. byte check: the output must equal the frozen Rust output in golden/opt/out (0 different).
 # 2. verifier: every output must be accepted by selfhost/build/vfy (exit 2 = unsupported, counted apart).
@@ -19,7 +19,8 @@ G=$S/golden/opt
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 if [ -z "${OPT:-}" ]; then
-  "$B/asm" < "$S/opt/opt.rul" > "$T/opt.rl" || { echo "check_opt: asm failed"; exit 1; }
+  "$B/rux" opt < "$S/opt/opt.rux" > "$T/opt.rul" || { echo "check_opt: optimizer does not lower"; exit 1; }
+  "$B/asm" < "$T/opt.rul" > "$T/opt.rl" || { echo "check_opt: asm failed"; exit 1; }
   "$B/vfy" < "$T/opt.rl" > "$T/opt.vrl" || { echo "check_opt: optimizer does not verify"; exit 1; }
   "$B/x64" < "$T/opt.vrl" > "$T/opt.bin" || { echo "check_opt: optimizer does not build"; exit 1; }
   chmod +x "$T/opt.bin"
