@@ -1,8 +1,9 @@
 # Rux I/O and concurrency: spec v0
 
-Status (after the P2 pass, 2026-12-21): P1 met (section 11). P2 met (section 19: cancellation implemented; the
-gates are listed in section 20). P3 met on the reading in section 18. P4 met as written (section 16; the io-level
-event loop is not built, section 20). P5 NOT DONE: it needs a `std.io` import form that Rux does not have (section 20).
+Status (plan closed, 2026-12-21; decisions in section 22): P1 met (section 11). P2 met on the stated gate, with cancel
+protection narrower than section 6 (section 19, D-P2 in section 22). P3 met on the reading in section 18. P4 met on the
+written gate only; the io-level event loop is not built (section 16, D-P4 in section 22). P5 DEFERRED (D-P5, section 22):
+it needs a `std.io` import form that Rux does not have (section 20).
 Supersedes selfhost/design/rux-concurrency.md (branch rux-concurrency-spec, not merged). Implementation decisions are in
 section 11; open questions are answered in section 10.
 
@@ -123,6 +124,7 @@ These hold for every accepted program. Each has a negative test.
 - Closures with captures as tasks. Entries are named `worker fn`.
 - Batch I/O (`io.Batch` in Zig). Later, once buffer ownership in batches is specified.
 - Deadlock freedom. Blocking operations can deadlock. This is documented, not checked.
+- An io-level event loop inside io operations (for `Io.evented`). A v2 item; it needs stackless coroutines (D3). Section 22, D-P4.
 
 ## 10. Open questions
 
@@ -512,3 +514,44 @@ selfhost/archive/x64-parts/0_head.rul are the same as on the baseline; they are 
 
 Not checked by any gate: the 5000-line limit of the brief. selfhost/rux.rux was 10368 lines before this pass and is 10660 lines after it; the limit was already
 exceeded and splitting the compiler is outside this pass.
+
+## 22. Close of the I/O plan: decisions D-P5, D-P4, D-P2
+
+Lead decisions, final. Each one says what the code does and why. This close changes no code, no ISA and no golden.
+
+- D-P5. P5 (move `spawn`, `join` and `chan` from core to `std.io`) is DEFERRED and is not built. The brief allows P5
+  only when P1 to P4 all pass, and P4 is met on its written gate only (D-P4). The code is unchanged: `spawn`, `join`,
+  `chan` and `worker fn` stay in core, as the low-level `std.task` layer of section 2. Blockers, from section 20: Rux has
+  no `std.io` import form (rux-open-questions.md item 25), and moving the builtins needs a compiler gate
+  (`lower_task`, `lower_chan`). The 13 moved tests would also get an import line, which shifts the `# NAME.rux:LINE`
+  lines in their goldens. The golden change is the reason to defer, not a fix for it.
+- D-P4. `Io.evented` waits on descriptors are explicit `SysEpollWait` calls (`sys_epoll_wait`). The same calls are made
+  under both tags, so the wait does not depend on the tag. The tag changes only where a task runs (section 14, L20).
+  Evidence: chan_bind_evented and chan_bind_threaded both exit 10; evented_fd_evented and evented_fd_threaded both exit 2.
+  No io operation runs an event loop. That is out of scope for v1 and is a v2 item (section 9). Resuming a suspended io
+  operation needs stackless coroutines (D3, v2) or fibers (D5, excluded). So P4 is met on the written gate of
+  section 16, and the loop gap is stated here, not counted as met.
+- D-P2. Cancellation is D-L5 as the code has it (section 19). The hidden cancel channel is one per worker fn, not one per
+  call site as the lead's wording had it: a `ChanTryRecv` names one compile-time slot, so one worker body cannot read two
+  channels. Per-site channels would need a clone of the worker per site, which is a larger change not made here. So a
+  worker that reads cancellation may be the function of at most one `io_async` or `io_concurrent` site (K_S633). The
+  16-channel limit is kept (K_S180). No opcode is added.
+  Cancel protection and the rest of section 6, exactly as the tests show it:
+  - Cancel points: only `io_cancelled()`, a non-blocking receive (D-L5c). A blocking receive or send is not a cancel
+    point. So section 6's "any io operation that can wait" is NOT met.
+  - Protection (section 6, blocked and unblocked): `io_protect()` and `io_unprotect()` are a lexical region. The test
+    cancel_protect_threaded (exit 5) shows no token inside the region and one after it. Errors: err_io_protect_return
+    (K_S636), err_io_protect_block (K_S635), err_io_unprotect_none (K_S634). No test covers protection under Io.blocking.
+  - Recancel (section 6): `io_recancel()` is a non-blocking send (D-L5d). Tests cancel_recancel_threaded (exit 11) and
+    cancel_recancel_blocking (exit 11).
+  - No `Canceled` value (D-L5f). A cancelled worker reports through its return value.
+  - Timing: the threaded cancel tests poll up to 1000000 times. This is a margin, not a proof.
+  Status against section 6: cancel points are narrower than the section says, protection is implemented under
+  Io.threaded only, and recancel is implemented. The section 6 cancel-point rule is not met for blocking operations.
+- Threading claim (lead, not to be edited beyond this sentence): Io.threaded is concurrent but not parallel on x86_64
+  until the separate parallel-runtime task lands (branch rux-io-parallel).
+
+Gates at the close (run on the tree at this commit's parent, 3efda92, with no code change):
+- `sh selfhost/bootstrap.sh`: exit 0; "bootstrap: ok, asm 391009 bytes, vfy 502901 bytes, x64 309870 bytes, stage 2 == stage 3".
+- `sh selfhost/check_rux.sh`: exit 0; "rux tests: pass=197 fail=0". Same as section 21.
+- No golden was changed.
