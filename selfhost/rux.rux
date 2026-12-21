@@ -1067,11 +1067,11 @@ K_S652 = "expected `fn` after `coro`"
 K_S653 = "the coroutine transform is not built yet (rux-io-v2 section 7, W3):"
 K_S654 = "io_await_fd takes an epoll descriptor and a descriptor:"
 K_S656 = "a coroutine is started while another one of the same coro fn is not awaited:"
-K_S657 = "a local defined before a suspend point is used after it (saved by the transform in W4):"
+K_S657 = "a local of a type other than i64 is used after a suspend point:"
 K_S658 = "a coro fn takes i64 parameters only:"
 K_S659 = "no region slot is free for the coroutines:"
 K_S660 = "a coro fn returns an i64 value:"
-K_S661 = "a var in a coro fn is not built yet (W4):"
+K_S661 = "a var in a coro fn is not built yet (rux-io-v2 section 7):"
 K_S663 = " b="
 K_S664 = " c="
 K_S665 = "SysRead"
@@ -5740,7 +5740,8 @@ fn rx::coro_setup() -> i64 {
       if 4 < np {
         rx::cfailt(nt, "K_S534.off", "K_S534.len")
       }
-      let g = rx::gen_region("Y_I64", rx::free_slot(nt), CO_P0 + np, CO_P0 + np)
+      let nl = rx::coro_lets(r_funs[(f << 4) + "FN_BODY"])
+      let g = rx::gen_region("Y_I64", rx::free_slot(nt), CO_P0 + np + nl, CO_P0 + np + nl)
       r_regs[(g << 3) + "R_TOK"] = nt
       r_regs[(g << 3) + "R_OWNER"] = f + 1
       r_funs[(f << 4) + "FN_NPARAM"] = 0
@@ -5748,6 +5749,20 @@ fn rx::coro_setup() -> i64 {
     f = f + 1
   }
   return 0
+}
+
+# coro_lets(s): the top-level `let` statements of a body (each one keeps its value in the record, W4)
+fn rx::coro_lets(s: i64) -> i64 {
+  var n = 0
+  var x = s
+  loop {
+    break if x == 0
+    if r_ast[(x << 3) + "A_KIND"] == "S_LET" {
+      n = n + 1
+    }
+    x = r_ast[(x << 3) + "A_NEXT"]
+  }
+  return n
 }
 
 # coro_region(f): the record region of coro fn f, -1 when it has none
@@ -5877,18 +5892,17 @@ fn rx::guard_open(rg: i64, e0: i64, np: i64, seg: i64) -> i64 {
   rx::puts("K_S427.off", "K_S427.len")
   rx::put_op(ck, cv)
   rx::putnl()
-  j = 0
+  var e = e0
   loop {
-    break if !(j < np)
-    rx::io_const(CO_P0 + j)
-    let ik = r_globals[G_RK]
-    let iv = r_globals[G_RV]
-    rx::reg_load(rg, ik, iv)
-    let e = e0 + j
-    r_vars[(e << 3) + "V_OK"] = r_globals[G_RK]
-    r_vars[(e << 3) + "V_OV"] = r_globals[G_RV]
-    r_vars[(e << 3) + "V_SLOT"] = seg
-    j = j + 1
+    break if !(e < r_globals[G_VSP])
+    if r_vars[(e << 3) + "V_TYPE"] == "Y_I64" {
+      rx::io_const(CO_P0 + (e - e0))
+      rx::reg_load(rg, r_globals[G_RK], r_globals[G_RV])
+      r_vars[(e << 3) + "V_OK"] = r_globals[G_RK]
+      r_vars[(e << 3) + "V_OV"] = r_globals[G_RV]
+      r_vars[(e << 3) + "V_SLOT"] = seg
+    }
+    e = e + 1
   }
   return 0
 }
@@ -5958,6 +5972,20 @@ fn rx::count_word(rg: i64) -> i64 {
   }
   r_globals[G_RK] = ak
   r_globals[G_RV] = av
+  return 0
+}
+
+# coro_save(rg, e0): the top-level `let` just lowered (the last variable) keeps its i64 value in the record (W4)
+fn rx::coro_save(rg: i64, e0: i64) -> i64 {
+  let e = r_globals[G_VSP] - 1
+  if r_vars[(e << 3) + "V_TYPE"] == "Y_I64" {
+    rx::io_const(CO_P0 + (e - e0))
+    let ik = r_globals[G_RK]
+    let iv = r_globals[G_RV]
+    r_globals[G_CORO_VK] = r_vars[(e << 3) + "V_OK"]
+    r_globals[G_CORO_VV] = r_vars[(e << 3) + "V_OV"]
+    rx::reg_store(rg, ik, iv)
+  }
   return 0
 }
 
@@ -6125,6 +6153,9 @@ fn rx::lower_coro_fn(p0: i64) -> i64 {
       rx::coro_suspend(s, rg, seg)
     } else {
       rx::lower_stmt(s)
+    }
+    if k == "S_LET" {
+      rx::coro_save(rg, e0)
     }
     s = nx + 0
   }

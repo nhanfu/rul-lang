@@ -364,3 +364,14 @@ tests pass with their text. The six run tests stay red, now for run reasons (the
   rux.rux uses no coroutine). check_rux: pass 210, fail 4. `coro_one_step_evented` and `coro_done_resume_evented` pass.
   Still red: the three W4 tests (K_S657, the locals) and `coro_fd_closed_evented`, which hangs in the blocking epoll
   wait of io_await after its eventfd is closed (the wake-up on a closed descriptor is W5).
+- D12-26. W4, locals across suspend points. The record has one slot per top-level `let` of the body, after the
+  parameters (`coro_lets` counts them; slot = CO_P0 + np + k). A top-level `let` of type i64 keeps its value there
+  (`coro_save`, right after the statement, in the same guard block). Each guard reloads every i64 variable of the body
+  so far from its slot (`guard_open`), so the next segment sees the saved values. Block lets are popped at block end,
+  so they never reach the record. A `let` of another type used after a suspend point is still K_S657 (it is not saved).
+  `var` in a coro body is still K_S661 (not part of W4).
+- D12-27. Test state after W4: bootstrap ok (asm 391009, vfy 506997, x64 318470, stage 2 == stage 3). check_rux: pass
+  212, fail 2. `coro_locals_evented` passes (exit 21); `err_coro_lease_across` and `err_coro_nested_suspend` pass.
+  `coro_rewait_evented` already passes (exit 23), although section 7 places it in W5; its re-wait needs no cancellation.
+  Still red: `coro_fd_closed_evented` (W5, hangs as in D12-25) and `coro_move_evented` (W6, `io_async` of a coroutine
+  handle, K_S592).
