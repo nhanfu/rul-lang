@@ -1,0 +1,326 @@
+# Verified Rul Desktop Core (RFC §4.1: Thin Native Shell + Verified Rul Core)
+#
+# Rux form of desktop_core.rul (the original node program, 1185 lines). It links with the stdlib
+# modules slab, json_tape, http_client and ws_frame under CAP_NONE (0x0) and exports three zero-copy
+# CallerBuf C-ABI entrypoints (RLFX v1): rul_core_apply_json_cmd, rul_core_build_http_sync and
+# rul_core_parse_http_and_wrap_ws. Each buffer argument is bound to a leased region (slot 15 for
+# the input, slot 16 for the output) by the wrapper; the body reads them as regions.
+#
+# The region slots, the imports and the region effects are those of the .rul. The effects of the
+# three slab functions free, offset and live_count include slot 1 (slab.data): the stdlib slab
+# touches it, and the three effect proofs 137..139 of the .rul are the same lines here.
+# Check: selfhost/check_desktop_core.sh (the original .rul is the oracle).
+cap NONE
+
+record WorkspaceItem {
+  id: i64
+  amount_cents: i64
+  priority: i64
+  flags: u8
+}
+
+const MAX_BUF = 65536
+const WS_MASKED_TEXT = 0x181
+
+# Text of the request and the JSON keys (82 bytes). Offsets: "items" 0, "delete_id" 5, "id" 14,
+# "amount_cents" 16, "priority" 28, "/v1/sync" 36, "sync.local" 44, "Content-Type" 54,
+# "application/json" 66.
+data desk_text {
+  ALL = "itemsdelete_ididamount_centspriority/v1/syncsync.localContent-Typeapplication/json"
+}
+
+# Imported stdlib regions (the slots of the .rul; the linker matches them by name)
+import region slab.meta: i64 slot 0 min 0 max 4194304
+import region slab.data: u8 slot 1 min 0 max 268435456
+import region json.src: u8 slot 2 min 0 max 4194304
+import region json.tape: i64 slot 3 min 0 max 4194304
+import region json.stack: i64 slot 4 min 0 max 256
+import region json.out: u8 slot 5 min 0 max 4194304
+import region httpc.tx: u8 slot 6 min 0 max 68157440
+import region httpc.rx: u8 slot 7 min 0 max 68157440
+import region httpc.body: u8 slot 8 min 0 max 67108864
+import region httpc.scratch: u8 slot 9 min 0 max 65536
+import region httpc.meta: i64 slot 10 min 0 max 64
+import region ws.rx: u8 slot 11 min 0 max 67108880
+import region ws.tx: u8 slot 12 min 0 max 67108880
+import region ws.payload: u8 slot 13 min 0 max 67108864
+import region ws.meta: i64 slot 14 min 0 max 16
+
+# The C-ABI buffers (slots 15 and 16): bound by the wrapper to the caller's memory on each call
+region desk.inbuf: u8 slot 15 min 0 max MAX_BUF
+region desk.outbuf: u8 slot 16 min 0 max MAX_BUF
+
+# Imported stdlib functions. The effects are the footprint of each function in the .rul.
+import fn slab::init(a: i64, b: i64) -> i64 effects(slots 0,1 owned->owned)
+import fn slab::alloc() -> i64 effects(slots 0,1 owned->owned)
+import fn slab::free(h: i64) -> i64 effects(slots 0,1 owned->owned)
+import fn slab::offset(h: i64) -> i64 effects(slots 0,1 owned->owned)
+import fn slab::live_count() -> i64 effects(slots 0,1 owned->owned)
+import fn slab::set_u8(h: i64, off: i64, v: u8) -> i64 effects(slots 0,1 owned->owned)
+import fn slab::get_i64(h: i64, off: i64) -> i64 effects(slots 0,1 owned->owned)
+import fn slab::set_i64(h: i64, off: i64, v: i64) -> i64 effects(slots 0,1 owned->owned)
+import fn json::init() -> i64 effects(slots 2,3,4,5 owned->owned)
+import fn json::parse(n: i64) -> i64 effects(slots 2,3,4 owned->owned)
+import fn json::node_size(idx: i64) -> i64 effects(slot 3 owned->owned)
+import fn json::obj_find_key(obj: i64, key_off: i64, key_len: i64) -> i64 effects(slots 2,3,5 owned->owned)
+import fn json::arr_get(arr: i64, nth: i64) -> i64 effects(slot 3 owned->owned)
+import fn json::read_i64(idx: i64) -> i64 effects(slots 2,3 owned->owned)
+import fn httpc::init() -> i64 effects(slots 6,7,8,9,10 owned->owned)
+import fn httpc::span(off: i64, n: i64) -> i64 effects(none)
+import fn httpc::req_begin(method: i64, path_span: i64, host_span: i64) -> i64 effects(slots 6,9,10 owned->owned)
+import fn httpc::req_add_header(name_off: i64, name_len: i64, val_off: i64, val_len: i64) -> i64 effects(slots 6,9,10 owned->owned)
+import fn httpc::req_finish(body_off: i64, body_len: i64, keep_alive: i64) -> i64 effects(slots 6,8,10 owned->owned)
+import fn httpc::resp_reset() -> i64 effects(slot 10 owned->owned)
+import fn httpc::resp_parse(rx_len: i64, is_head_req: i64) -> i64 effects(slots 7,8,10 owned->owned)
+import fn httpc::resp_status() -> i64 effects(slot 10 owned->owned)
+import fn httpc::resp_body_len() -> i64 effects(slot 10 owned->owned)
+import fn ws::init() -> i64 effects(slots 11,12,13,14 owned->owned)
+import fn ws::encode_frame(hdr: i64, payload_off: i64, payload_len: i64, mask_key: i64) -> i64 effects(slots 12,13,14 owned->owned)
+import fn ws::decode_frame(rx_off: i64, rx_len: i64, require_unmasked: i64) -> i64 effects(slots 11,13,14 owned->owned)
+import fn ws::frame_payload_len() -> i64 effects(slot 14 owned->owned)
+
+# put64(off, v): the eight bytes of v, least significant first, into desk.outbuf at off
+fn desk::put64(off: i64, v: i64) -> i64 effects(slot 16 owned->owned) {
+  var b = 0
+  while b < 8 @bound(8) {
+    desk.outbuf[off + b] = u8((v >> (b * 8)) & 255)
+    b = b + 1
+  }
+  return 0
+}
+
+# apply_json_cmd(): the JSON command in desk.inbuf (items with id, amount_cents and priority; an
+# optional delete_id) is applied to a workspace held in slab slots. The output header (32 bytes,
+# little endian): live count, total cents, id and priority of the highest priority item. Returns
+# the total cents, or a negative code: -1 bad buffers, -2 not JSON, -3 no items, -4 more than 32
+# items, -5 slab init, -6 a bad item, -7 slab full, -8 delete failed, -9 delete left the item live.
+export fn desk::apply_json_cmd() -> i64 effects(slot 15 leased->leased, slots 0,1,2,3,4,5,10,16 owned->owned) @c_export("rul_core_apply_json_cmd", "buf_ro(15),buf_mut(16)", "i64") {
+  let rin = len(desk.inbuf)
+  let rout = len(desk.outbuf)
+  if (rin <= 0) || (rout < 32) {
+    return -1
+  }
+  json::init()
+  new(json.src, rin)
+  var i = 0
+  while i < rin @bound(65536) {
+    json.src[i] = desk.inbuf[i]
+    i = i + 1
+  }
+  let pr = json::parse(rin)
+  if pr < 1 {
+    return -2
+  }
+  # the key table of the JSON reader: each key at a fixed offset of json.out
+  var k = 0
+  while k < 5 @bound(64) {
+    json.out[k] = desk_text[k]
+    k = k + 1
+  }
+  k = 0
+  while k < 9 @bound(64) {
+    json.out[32 + k] = desk_text[5 + k]
+    k = k + 1
+  }
+  k = 0
+  while k < 2 @bound(64) {
+    json.out[64 + k] = desk_text[14 + k]
+    k = k + 1
+  }
+  k = 0
+  while k < 12 @bound(64) {
+    json.out[96 + k] = desk_text[16 + k]
+    k = k + 1
+  }
+  k = 0
+  while k < 8 @bound(64) {
+    json.out[128 + k] = desk_text[28 + k]
+    k = k + 1
+  }
+  let items = json::obj_find_key(0, 0, 5)
+  if items < 0 {
+    return -3
+  }
+  let nitems = json::node_size(items)
+  if 32 < nitems {
+    return -4
+  }
+  var did = -1
+  let dnode = json::obj_find_key(0, 32, 9)
+  if dnode >= 0 {
+    did = json::read_i64(dnode)
+  }
+  if slab::init(WorkspaceItem.SIZE, 32) != 0 {
+    return -5
+  }
+  new(httpc.meta, 64)
+  var lastid = 0
+  var n = 0
+  while n < nitems @bound(64) {
+    let el = json::arr_get(items, n)
+    if el < 0 {
+      return -6
+    }
+    let fid = json::obj_find_key(el, 64, 2)
+    let famt = json::obj_find_key(el, 96, 12)
+    let fprio = json::obj_find_key(el, 128, 8)
+    if (fid < 0) || (famt < 0) || (fprio < 0) {
+      return -6
+    }
+    let vid = json::read_i64(fid)
+    let vamt = json::read_i64(famt)
+    let vprio = json::read_i64(fprio)
+    let h = slab::alloc()
+    if h == 0 {
+      return -7
+    }
+    slab::set_i64(h, WorkspaceItem.id, vid)
+    slab::set_i64(h, WorkspaceItem.amount_cents, vamt)
+    slab::set_i64(h, WorkspaceItem.priority, vprio)
+    slab::set_u8(h, WorkspaceItem.flags, u8(1))
+    httpc.meta[n] = h
+    if vid == did {
+      lastid = h
+    }
+    n = n + 1
+  }
+  if lastid != 0 {
+    if slab::free(lastid) != 0 {
+      return -8
+    }
+    if slab::offset(lastid) != -1 {
+      return -9
+    }
+  }
+  var total = 0
+  var maxid = 0
+  var maxprio = 0
+  var m = 0
+  while m < nitems @bound(64) {
+    let h2 = httpc.meta[m]
+    if slab::offset(h2) >= 0 {
+      let vid2 = slab::get_i64(h2, WorkspaceItem.id)
+      let vamt2 = slab::get_i64(h2, WorkspaceItem.amount_cents)
+      let vprio2 = slab::get_i64(h2, WorkspaceItem.priority)
+      total = total + vamt2
+      if maxprio < vprio2 {
+        maxprio = vprio2
+        maxid = vid2
+      }
+    }
+    m = m + 1
+  }
+  let live = slab::live_count()
+  desk::put64(0, live)
+  desk::put64(8, total)
+  desk::put64(16, maxid)
+  desk::put64(24, maxprio)
+  return total
+}
+
+# build_http_sync(keep_alive): the request body in desk.inbuf as a POST /v1/sync with the host
+# sync.local and a JSON content type; the wire bytes go to desk.outbuf. Returns the wire length, or
+# -1 request line, -2 header, -3 length or output buffer too small.
+export fn desk::build_http_sync(keep_alive: i64) -> i64 effects(slot 15 leased->leased, slots 6,7,8,9,10,16 owned->owned) @c_export("rul_core_build_http_sync", "buf_ro(15),buf_mut(16),i64", "i64") {
+  let rin = len(desk.inbuf)
+  let rout = len(desk.outbuf)
+  httpc::init()
+  new(httpc.body, rin)
+  var i = 0
+  while i < rin @bound(65536) {
+    httpc.body[i] = desk.inbuf[i]
+    i = i + 1
+  }
+  # the request strings in httpc.scratch at fixed offsets
+  var k = 0
+  while k < 8 @bound(64) {
+    httpc.scratch[k] = desk_text[36 + k]
+    k = k + 1
+  }
+  k = 0
+  while k < 10 @bound(64) {
+    httpc.scratch[32 + k] = desk_text[44 + k]
+    k = k + 1
+  }
+  k = 0
+  while k < 12 @bound(64) {
+    httpc.scratch[64 + k] = desk_text[54 + k]
+    k = k + 1
+  }
+  k = 0
+  while k < 16 @bound(64) {
+    httpc.scratch[96 + k] = desk_text[66 + k]
+    k = k + 1
+  }
+  let path = httpc::span(0, 8)
+  let host = httpc::span(32, 10)
+  if httpc::req_begin(2, path, host) < 0 {
+    return -1
+  }
+  if httpc::req_add_header(64, 12, 96, 16) < 0 {
+    return -2
+  }
+  let wl = httpc::req_finish(0, rin, keep_alive)
+  if (wl <= 0) || (wl > rout) {
+    return -3
+  }
+  var j = 0
+  while j < wl @bound(65536) {
+    desk.outbuf[j] = httpc.tx[j]
+    j = j + 1
+  }
+  return wl
+}
+
+# parse_http_and_wrap_ws(mask_key): the HTTP response in desk.inbuf must be a 200; its body is wrapped
+# in a masked WebSocket text frame, written to desk.outbuf and decoded again as a check. Returns the
+# frame length, or -1 empty input, -2 not HTTP, -3 status not 200, -4 frame does not fit, -5 decode
+# mismatch, -6 payload length mismatch.
+export fn desk::parse_http_and_wrap_ws(mask_key: i64) -> i64 effects(slot 15 leased->leased, slots 6,7,8,9,10,11,12,13,14,16 owned->owned) @c_export("rul_core_parse_http_and_wrap_ws", "buf_ro(15),buf_mut(16),i64", "i64") {
+  let rin = len(desk.inbuf)
+  let rout = len(desk.outbuf)
+  if rin <= 0 {
+    return -1
+  }
+  httpc::init()
+  httpc::resp_reset()
+  ws::init()
+  new(httpc.rx, rin)
+  var i = 0
+  while i < rin @bound(65536) {
+    httpc.rx[i] = desk.inbuf[i]
+    i = i + 1
+  }
+  let rp = httpc::resp_parse(rin, 0)
+  if rp <= 0 {
+    return -2
+  }
+  if httpc::resp_status() != 200 {
+    return -3
+  }
+  let bl = httpc::resp_body_len()
+  new(ws.payload, bl)
+  var j = 0
+  while j < bl @bound(65536) {
+    ws.payload[j] = httpc.body[j]
+    j = j + 1
+  }
+  let fl = ws::encode_frame(WS_MASKED_TEXT, 0, bl, mask_key)
+  if (fl <= 0) || (fl > rout) {
+    return -4
+  }
+  new(ws.rx, fl)
+  var q = 0
+  while q < fl @bound(65536) {
+    ws.rx[q] = ws.tx[q]
+    desk.outbuf[q] = ws.tx[q]
+    q = q + 1
+  }
+  if ws::decode_frame(0, fl, 0) != fl {
+    return -5
+  }
+  if ws::frame_payload_len() != bl {
+    return -6
+  }
+  return fl
+}

@@ -6052,7 +6052,7 @@ fn cg::sh_jmp_epi() -> i64 effects(slots 1,2 owned->owned) {
 }
 
 # sh_init(): once per process: runtime block, Rul stack, constant base
-fn cg::sh_init() -> i64 effects(slots 1,2,11,12 owned->owned) {
+fn cg::sh_init() -> i64 effects(slots 1,2,7,11,12 owned->owned) {
   r_globals[G_SHINIT] = cg::pos()
   cg::mmap("RT_SIZE", "0x22")
   cg::eh("0x4989C7", 3)
@@ -6063,6 +6063,7 @@ fn cg::sh_init() -> i64 effects(slots 1,2,11,12 owned->owned) {
   cg::e4("0x4000000")
   cg::eh("0x488905", 3)
   cg::sh_rip("SH_STK", 0)
+  cg::sh_regs()
   cg::eh("0x488D05", 3)
   r_globals[G_LEAPOS] = cg::pos()
   cg::e4(0)
@@ -6071,13 +6072,253 @@ fn cg::sh_init() -> i64 effects(slots 1,2,11,12 owned->owned) {
   return 0
 }
 
+# sh_regs(): the region descriptors of the declared regions, as the start-up of the executable writes
+# them (base: a fresh mapping; len: min; max; element size). Runs in sh_init with r15 = runtime block.
+# A buffer parameter of an export replaces its base and len on each call (sh_bind).
+fn cg::sh_regs() -> i64 effects(slots 1,2,7,11,12 owned->owned) {
+  var s = 0
+  var sz = 0
+  loop {
+    break if s == 64
+    if cg::rd(s, 0) == 1 {
+      let es = cg::res(s)
+      let mx = cg::rd(s, 4)
+      let mn = cg::rd(s, 3)
+      sz = ((mx * es) + 4095) & (-4096)
+      if sz == 0 {
+        sz = 4096
+      }
+      cg::mmap(sz, "0x4022")
+      cg::stg("RAX", cg::rdisp(s, 0))
+      cg::movi("RAX", mn)
+      cg::stg("RAX", cg::rdisp(s, 1))
+      cg::movi("RAX", mx)
+      cg::stg("RAX", cg::rdisp(s, 2))
+      cg::movi("RAX", es)
+      cg::stg("RAX", cg::rdisp(s, 3))
+    }
+    s = s + 1
+  }
+  return 0
+}
+
+# sh_cdisp(rec, j): frame displacement of the C argument of parameter j of the export record at rec.
+# Integer arguments are the six registers saved at [rbp-160] (8 bytes each), float arguments the xmm
+# registers saved at [rbp-112]. A buffer parameter (kind 2 buf_ro, 3 buf_mut) takes two integer
+# registers: the pointer at the returned displacement and the byte length 8 bytes above it.
+fn cg::sh_cdisp(rec: i64, j: i64) -> i64 effects(slots 0 owned->owned) {
+  var i = 0
+  var ii = 0
+  var fi = 0
+  var d = 0
+  loop {
+    break if i == j
+    let ki = cg::in8(rec + (4 + i))
+    if (ki == 2) || (ki == 3) {
+      ii = ii + 2
+    } else {
+      if ki == 1 {
+        fi = fi + 1
+      } else {
+        ii = ii + 1
+      }
+    }
+    i = i + 1
+  }
+  let kj = cg::in8(rec + (4 + j))
+  if kj == 1 {
+    d = (fi * 8) - 112
+  } else {
+    d = (ii * 8) - 160
+  }
+  return d
+}
+
+# sh_fail(code): the export returns status `code` (< 0) at once, without running a node. The
+# shared epilogue is entered with rsp = rbp-40 and the result in rax:rdx (reserved and bits 0).
+fn cg::sh_fail(code: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::e1("0xB8")
+  cg::e4(code)
+  cg::eh("0x31D2", 2)
+  cg::eh("0x488D65D8", 4)
+  cg::sh_jmp_epi()
+  return 0
+}
+
+# sh_checks(rec, ca): the C-ABI checks of the buffer parameters, before any node runs (RFC 5d):
+# -1 a null pointer with a non-zero length; -2 a pointer or length that is not a multiple of the
+# element size; -3 an element count outside the declared min..max of the region; -4 two buffers
+# whose address ranges overlap (or whose end wraps around). Also refuses (shape 55) an export whose
+# integer arguments do not fit the six integer registers.
+fn cg::sh_checks(rec: i64, ca: i64) -> i64 effects(slots 0,1,2,4,7,8 owned->owned) {
+  var j = 0
+  var ni = 0
+  var k2 = 0
+  var pa = 0
+  var pb = 0
+  var pd = 0
+  var ld = 0
+  var slot = 0
+  var es = 0
+  var mn = 0
+  var mx = 0
+  loop {
+    break if j == ca
+    let kj = cg::in8(rec + (4 + j))
+    if kj != 1 {
+      ni = ni + 1
+    }
+    if 1 < kj {
+      ni = ni + 1
+    }
+    j = j + 1
+  }
+  if 6 < ni {
+    cg::bad_shape(55)
+  }
+  j = 0
+  loop {
+    break if j == ca
+    let kj = cg::in8(rec + (4 + j))
+    if 1 < kj {
+      pd = cg::sh_cdisp(rec, j)
+      ld = pd + 8
+      slot = cg::in8(rec + (10 + j))
+      es = cg::res(slot)
+      mn = cg::rd(slot, 3)
+      mx = cg::rd(slot, 4)
+      # -1: a null pointer with bytes
+      cg::sh_mrbp("0x8B", "RCX", pd)
+      cg::sh_mrbp("0x8B", "RAX", ld)
+      cg::eh("0x4885C9", 3)
+      let pnz = cg::jcc("0x85")
+      cg::eh("0x4885C0", 3)
+      let pz = cg::jcc("0x84")
+      cg::sh_fail(-1)
+      cg::patch_here(pnz)
+      cg::patch_here(pz)
+      # -2: alignment of the pointer and the length (8-byte elements)
+      if es == 8 {
+        cg::sh_mrbp("0x8B", "RDX", pd)
+        cg::sh_mrbp("0x0B", "RDX", ld)
+        cg::eh("0x4883E207", 4)
+        let aok = cg::jcc("0x84")
+        cg::sh_fail(-2)
+        cg::patch_here(aok)
+      }
+      # -3: the element count within min..max
+      cg::sh_mrbp("0x8B", "RAX", ld)
+      if es == 8 {
+        cg::eh("0x48C1E803", 4)
+      }
+      if 0 < mn {
+        cg::eh("0x483D", 2)
+        cg::e4(mn)
+        let cge = cg::jcc("0x83")
+        cg::sh_fail(-3)
+        cg::patch_here(cge)
+      }
+      cg::eh("0x483D", 2)
+      cg::e4(mx)
+      let cle = cg::jcc("0x86")
+      cg::sh_fail(-3)
+      cg::patch_here(cle)
+      # -4: no overlap with an earlier buffer parameter (a + la <= b or b + lb <= a, no wrap)
+      k2 = 0
+      loop {
+        break if k2 == j
+        let kk = cg::in8(rec + (4 + k2))
+        if 1 < kk {
+          pa = cg::sh_cdisp(rec, k2)
+          let la = pa + 8
+          cg::sh_mrbp("0x8B", "RAX", pa)
+          cg::sh_mrbp("0x03", "RAX", la)
+          let c1 = cg::jcc("0x83")
+          cg::sh_fail(-4)
+          cg::patch_here(c1)
+          cg::sh_mrbp("0x3B", "RAX", pd)
+          let ok1 = cg::jcc("0x86")
+          cg::sh_mrbp("0x8B", "RAX", pd)
+          cg::sh_mrbp("0x03", "RAX", ld)
+          let c2 = cg::jcc("0x83")
+          cg::sh_fail(-4)
+          cg::patch_here(c2)
+          cg::sh_mrbp("0x3B", "RAX", pa)
+          let ok2 = cg::jcc("0x86")
+          cg::sh_fail(-4)
+          cg::patch_here(ok1)
+          cg::patch_here(ok2)
+        }
+        k2 = k2 + 1
+      }
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# sh_bind(rec, ca): each buffer parameter becomes its region: base = the pointer, len = the element
+# count (r15 = runtime block; the checks of sh_checks have passed).
+fn cg::sh_bind(rec: i64, ca: i64) -> i64 effects(slots 0,1,2,4,7 owned->owned) {
+  var j = 0
+  var pd = 0
+  var slot = 0
+  var es = 0
+  loop {
+    break if j == ca
+    let kj = cg::in8(rec + (4 + j))
+    if 1 < kj {
+      pd = cg::sh_cdisp(rec, j)
+      slot = cg::in8(rec + (10 + j))
+      es = cg::res(slot)
+      cg::sh_mrbp("0x8B", "RAX", pd)
+      cg::stg("RAX", cg::rdisp(slot, 0))
+      cg::sh_mrbp("0x8B", "RAX", pd + 8)
+      if es == 8 {
+        cg::eh("0x48C1E803", 4)
+      }
+      cg::stg("RAX", cg::rdisp(slot, 1))
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# sh_args(rec, ca): the scalar parameters, in order, into the Rul argument registers RDI, RSI, RDX, RCX
+# (buffer parameters are not Rul arguments: the body reads them as regions). Scalars beyond four are
+# not passed, as before.
+fn cg::sh_args(rec: i64, ca: i64) -> i64 effects(slots 0,1,2 owned->owned) {
+  var j = 0
+  var ra = 0
+  var d = 0
+  loop {
+    break if j == ca
+    let kj = cg::in8(rec + (4 + j))
+    if kj < 2 {
+      d = cg::sh_cdisp(rec, j)
+      if ra == 0 {
+        cg::sh_mrbp("0x8B", "RDI", d)
+      }
+      if ra == 1 {
+        cg::sh_mrbp("0x8B", "RSI", d)
+      }
+      if ra == 2 {
+        cg::sh_mrbp("0x8B", "RDX", d)
+      }
+      if ra == 3 {
+        cg::sh_mrbp("0x8B", "RCX", d)
+      }
+      ra = ra + 1
+    }
+    j = j + 1
+  }
+  return 0
+}
+
 # sh_wrap(rec): the C entry of the export whose RLFX record is at input offset `rec`
-fn cg::sh_wrap(rec: i64) -> i64 effects(slots 0,1,2,4 owned->owned) {
+fn cg::sh_wrap(rec: i64) -> i64 effects(slots 0,1,2,4,7,8 owned->owned) {
   var ca
   var rt
-  var ii
-  var fi
-  var disp
   var fid = cg::in16(rec)
   let c2 = rec + 2
   ca = cg::in8(c2)
@@ -6112,59 +6353,16 @@ fn cg::sh_wrap(rec: i64) -> i64 effects(slots 0,1,2,4 owned->owned) {
   let ni = cg::pos() + 4
   cg::e4(r_globals[G_SHINIT] - ni)
   cg::patch_here(jne)
+  cg::sh_checks(rec, ca)
   cg::eh("0x4C8B3D", 3)
   cg::sh_rip("SH_RT", 0)
   cg::eh("0x31C0", 2)
   cg::stg("RAX", "RT_DEPTH")
   cg::stg("RAX", "RT_UNITS")
+  cg::sh_bind(rec, ca)
   cg::eh("0x488B25", 3)
   cg::sh_rip("SH_STK", 0)
-  ii = 0
-  fi = 0
-  let k0 = cg::in8(rec + 4)
-  if 0 < ca {
-    if k0 == 1 {
-      disp = (fi * 8) + (-112)
-      fi = fi + 1
-    } else {
-      disp = (ii * 8) + (-160)
-      ii = ii + 1
-    }
-    cg::sh_mrbp("0x8B", "RDI", disp)
-  }
-  let k1 = cg::in8(rec + 5)
-  if 1 < ca {
-    if k1 == 1 {
-      disp = (fi * 8) + (-112)
-      fi = fi + 1
-    } else {
-      disp = (ii * 8) + (-160)
-      ii = ii + 1
-    }
-    cg::sh_mrbp("0x8B", "RSI", disp)
-  }
-  let k2 = cg::in8(rec + 6)
-  if 2 < ca {
-    if k2 == 1 {
-      disp = (fi * 8) + (-112)
-      fi = fi + 1
-    } else {
-      disp = (ii * 8) + (-160)
-      ii = ii + 1
-    }
-    cg::sh_mrbp("0x8B", "RDX", disp)
-  }
-  let k3 = cg::in8(rec + 7)
-  if 3 < ca {
-    if k3 == 1 {
-      disp = (fi * 8) + (-112)
-      fi = fi + 1
-    } else {
-      disp = (ii * 8) + (-160)
-      ii = ii + 1
-    }
-    cg::sh_mrbp("0x8B", "RCX", disp)
-  }
+  cg::sh_args(rec, ca)
   cg::e1("0xE8")
   let p = cg::pos()
   cg::e4(0)
@@ -6181,7 +6379,7 @@ fn cg::sh_wrap(rec: i64) -> i64 effects(slots 0,1,2,4 owned->owned) {
 }
 
 # sh_emit(): one wrapper per export record; region 10 gets (position, name offset, name length)
-fn cg::sh_emit() -> i64 effects(slots 0,1,2,4,12 owned->owned) {
+fn cg::sh_emit() -> i64 effects(slots 0,1,2,4,7,8,12 owned->owned) {
   var k
   var n
   var rec
@@ -7220,7 +7418,9 @@ entry fn cg::main() -> i64 {
       if rdone { break }
       let rpres = cg::rd(rs_v, 0)
       let rhas = (rpres == 1)
-      let rbad = (rhas && shp)
+      let rrole = cg::rd(rs_v, 2)
+      let rio = (0 < rrole)
+      let rbad = (rhas && shp) && rio
       if rbad {
         cg::bad_shape(31)
       }
