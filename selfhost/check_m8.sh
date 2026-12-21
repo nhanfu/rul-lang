@@ -14,7 +14,16 @@ sh "$G/mkdata.sh" "$T" || exit 1
 same=0; diff=0; unsup=0
 while read -r rel k want rest; do
   stem=${rel%.rul}
-  if ! ( cd "$T" && "$ASM" < "$R/$rel" > p.rl && "$VFY" < p.rl > p.vrl && "$X64" < p.vrl > p ) 2> "$T/cgerr"; then
+  # a row naming a .rul that was ported to Rux (bench/rul50/ref) is run from its .rux: same golden output
+  src=$rel
+  case $rel in *.rul) [ -f "$R/$rel" ] || [ ! -f "$R/${rel%.rul}.rux" ] || src=${rel%.rul}.rux ;; esac
+  case $src in
+    *.rux) "$S/build/rux" "$(basename "$src")" < "$R/$src" > "$T/src.rul" 2> "$T/cgerr" \
+             || { unsup=$((unsup+1)); echo "UNSUPPORTED $rel $k: rux: $(head -n 1 "$T/cgerr")"; continue; }
+           in=$T/src.rul ;;
+    *) in=$R/$src ;;
+  esac
+  if ! ( cd "$T" && "$ASM" < "$in" > p.rl && "$VFY" < p.rl > p.vrl && "$X64" < p.vrl > p ) 2> "$T/cgerr"; then
     unsup=$((unsup+1)); echo "UNSUPPORTED $rel $k: $(head -n 1 "$T/cgerr")"; continue
   fi
   chmod +x "$T/p"
