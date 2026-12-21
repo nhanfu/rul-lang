@@ -266,3 +266,16 @@ Not done (the P4 gate is NOT met):
 - Io.evented waits on descriptors through an event loop (epoll) inside io operations: not implemented. The
   current evented tag only changes task placement.
 - Other platforms: PENDING-CI (the Io.threaded and Io.evented lowering is Linux x86_64 only).
+
+## 15. Status after the second P3 pass
+
+- Select over two to four scalar channels: `io_select(io, c1, ..., ck)`, index of the first ready one, -1 when none
+  (L18 extended). Tests: select_index_a/b, select_three, select_value, select_none, select_threaded; errors
+  err_select_args (count), err_select_region, err_select_unknown.
+- Queue names of section 3: `queue_put(io, q, v)` is a send and returns its status (0, or -32 when the queue is
+  closed: S6). `queue_get(io, q)` is a receive followed by recv_val and returns the value. Tests: queue_io_blocking,
+  queue_io_threaded, queue_io_closed; error err_queue_args.
+- L22. queue_get on a closed, empty queue returns 0, the same as a received 0. The status is not returned, so a
+  caller that must tell them apart uses `recv` directly. Guessed.
+- Cancellation (section 6): still NOT implemented; io_cancel joins (L13).
+- Descriptor waits (P4): still NOT passed (x64 has no SysEventfd; section 14).
