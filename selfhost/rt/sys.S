@@ -23,7 +23,7 @@
         .set A4, 2336
         .set A5, 2344
         .set A6, 2352
-        .set STB, 2368
+        .set STB, 2112
         .set PATH, 4096
 
 rt_base:
