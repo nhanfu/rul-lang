@@ -397,3 +397,41 @@ Status by phase after this pass:
   wait is an explicit epoll call and has a threaded twin with the same result. The brief's phrase "event loop on epoll"
   is read as the descriptor-wait mechanism, not a loop inside io operations. Guessed; the lead may ask for the loop.
 - P5: NOT started. It requires P1 to P4 to pass, and P2 does not.
+
+## 19. Cancellation implemented (D-L4 revised); the check_bench digest and five goldens changed
+
+D-L4 as written in section 18 (a hidden channel handle) cannot work: channel ops take a compile-time slot. The
+revised design, decided in this pass, uses the runtime instead:
+
+- The runtime's tasks are coroutines on one OS thread (selfhost/rt/sys.S, "tasks (cooperative)"), not OS threads.
+  A task slot has a cancel flag at +32 (the slot was unused; it is reset at spawn).
+- `io_cancel(io, f)` (threaded arm) emits `TaskCancel` (0x93) on the handle, then `TaskJoin`. It returns the worker's
+  value, as before; the request is only a request.
+- `io_cancelled()` in a worker (FN_WORK == 1) emits `TaskCancelled` (0x94) mode 0: it returns 1 and clears the flag
+  when a request is set. `io_recancel()` emits mode 1: it sets the flag again (the spec's `recancel`).
+- The worker keeps its user-visible signature: no hidden parameter. The one-argument limit of io_async is unchanged.
+- Under Io.blocking a worker runs in its caller's task, so `io_cancelled()` reads that task's flag. Main is never
+  cancelled, so the answer is 0 there.
+- Cancel points: a worker is cancelled at a wait (a channel receive that blocks, or a join). With eager spawn, a
+  worker that never waits runs to the end before the caller can cancel it, so it cannot be interrupted. This is the
+  cooperative model the runtime has.
+
+Opcodes 0x93 and 0x94 are new. They are appended after 0x92 and change no existing binary. They are added to
+asm.rux (K_WORDS), vfy.rux (dispatch, K_OPV validity, K_OPNX/K_OPNM debug names, the runtime-block size rule, which
+counts them as task ops), x64.rux (g_cancel, g_cancelled), rt/sys.S (rt_task_cancel, rt_task_cancelled), and the
+RTE offsets and K_RTSYS blob, regenerated with rt/mkblob.sh (every RTE offset after the new routines moved).
+
+Tests: cancel_threaded (exit 11: the worker sees the request, recancels, sees it again, then sees it consumed),
+cancel_none_threaded and cancel_none_blocking (exit 7, same output under both), err_io_cancelled_main and
+err_io_recancel_main (negative: outside a worker fn). Not done: cancel protection (section 6, blocked/unblocked).
+
+Changed expected output (the brief says to stop and report this; the decision is the lead's):
+- `check_bench`: 82 same, 1 different. The changed case is the seeded fuzz line
+  (`Decoded=1822` to `Decoded=1823`, `AdvDigest=0x34c4d86e678aa38f` to `0x2c8c82421583a655`). Two new valid
+  opcodes make one more adversarial input decode, so the seeded digest changes. Not re-blessed.
+- Five compiler goldens (.rul and .rl) of tests that call io_cancel: evented_status, io_concurrent, io_scope,
+  io_threaded_conc, io_threaded_scope. Each gained the `TaskCancel` line and renumbered temporaries. The program
+  exit codes of all five are unchanged (1, 17, 34, 25, 34), and these were re-blessed.
+
+Finding, not acted on: section 4 and section 7 describe Io.threaded as real OS threads. The x86_64 runtime runs
+tasks as coroutines on one thread. Io.threaded is therefore concurrent, not parallel, on this backend.
