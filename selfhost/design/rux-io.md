@@ -1,7 +1,8 @@
 # Rux I/O and concurrency: spec v0
 
-Status: draft for review. Supersedes selfhost/design/rux-concurrency.md (branch rux-concurrency-spec,
-not merged). No code is written against this spec yet.
+Status: P1 implemented (Io.blocking); P2 to P5 pending. Supersedes selfhost/design/rux-concurrency.md
+(branch rux-concurrency-spec, not merged). Implementation decisions are in section 11; open questions
+are answered in section 10.
 
 ## 1. Decisions
 
@@ -92,8 +93,8 @@ These hold for every accepted program. Each has a negative test.
 | `Io.evented` waits | epoll 0x79–0x84, `ChanBindEventfd` 0x8C (`CAP_NET`) |
 | `sleep` | `SysClockGettime` (clock capability) |
 
-`CAP_TASK = 0x200` is derived from `CAP_TASK | CAP_DIVERGE = 0x208` and `CAP_DIVERGE = 0x08`.
-It must be confirmed against the Rul spec before P2.
+`CAP_TASK = 0x200` is confirmed: docs/rul_spec_v1.md line 62 lists `CAP_TASK = 0x200`,
+`CAP_DIVERGE = 0x08`, so `CAP_TASK | CAP_DIVERGE = 0x208`; selfhost/vfy.rux defines `CAP_TASK = 512`.
 
 ## 8. Phases and gates
 
@@ -134,3 +135,54 @@ It must be confirmed against the Rul spec before P2.
 - Q5. Does `TaskJoin` return more than one `i64`? v1 assumes one value, passed through a channel
   when more are needed.
 - Q6. Whether `Io.evented` is Linux-only in v1 (epoll), with kqueue and IOCP later.
+
+## 10. Answers to the open questions (P1 state)
+
+- Q1 (generic Future). Answered by reading: Rux has no generics (selfhost/design/highlevel.md). Future is
+  monomorphic on i64 (D-L2). Results of other types go through a channel. Enforced: `io_async` rejects a
+  function that does not return i64 (K_S589, not yet covered by a test).
+- Q2 (function reference). Answered by reading and test: a function is named in the source, not passed as a
+  value. `io_async(io, f, ..)` resolves `f` at compile time (`find_fn`) and lowers to a direct `Call f(..)`
+  (test io_blocking). No function values exist in v1; `fntable` is indirect and is not used here. Guessed: the
+  worker-fn requirement is kept under Io.blocking so that programs stay portable to Io.threaded.
+- Q3 (channel order with several senders). OPEN. To be answered in P3, by a test that sends from two workers.
+- Q4 (macOS and Windows backends). Answered by grep: TaskSpawn, TaskJoin and the channel opcodes appear in
+  selfhost/asm.rux, vfy.rux, x64.rux and cli.rux only. aarch64.rux has no task opcode. macOS and Windows: no
+  task lowering found. So Io.threaded is x86_64 Linux only; other targets are PENDING-CI.
+- Q5 (TaskJoin result). Answered by reading: the lowering emits `TaskJoin i64x1` (one i64 lane,
+  selfhost/rux.rux `lower_task`). v1 assumes one i64. Guessed: the spec text does not say more.
+- Q6 (Io.evented Linux only). OPEN in the spec sense; decided for v1 as a guess: Linux only (epoll is Linux-only;
+  kqueue and IOCP are not in this repository). To be confirmed in P4.
+
+## 11. Implementation decisions (P1)
+
+- L1 (= D-L1). `Io` is a tag, not a struct. Rux `record` is a layout constant, not a value (highlevel.md), so
+  an `Io` is an i64 of type `Y_IO`: 0 blocking (P1), 1 threaded (P2), 2 evented (P4). Each operation will
+  dispatch with `switch` on the tag from P2 on; P1 has one implementation and emits no switch.
+- L2 (= D-L2). `Future` (`Y_FUT`) carries an i64 result under Io.blocking, and a task handle under Io.threaded.
+- L3 (= D-L3). `Group` and `Queue` are monomorphic on i64 (P2, P3). A region goes through a channel.
+- L4. Names: Rux has no method syntax (`x.f(..)`), so `io.async(f, a)` is `io_async(io, f, a)`. The builtins are
+  `io_blocking`, `io_async`, `io_concurrent`, `io_status`, `io_await`, `io_cancel`. Types: `Io`, `Future`,
+  `ConcFuture`. Guessed: the spec's `future.cancel(io)` is `io_cancel` with the same return value.
+- L5. `io_concurrent` returns `ConcFuture` (`Y_CFUT`). That type is what the spec calls `Future(T) |
+  ConcurrencyUnavailable`: Rux has no sum type, so the unavailable case is a state read with `io_status`.
+  Under Io.blocking `io_status` is 1 and the value is 0; `io_concurrent` never runs `f`. Guessed: this encoding.
+- L6. Io.blocking `io_await` of a ConcFuture stops the program with status 70 (`_ = SysExit`). Nothing was
+  started, so there is no value. Guessed: the status 70.
+- L7. Io is not linear in v1 (the spec lists it under S3). It is a capability passed to many calls, so it may be
+  used many times. Future and ConcFuture are linear. S9 (no escape) is partly in place: an Io or a future cannot
+  be a function result, a parameter of a future type, or a region type (K_S600 to K_S602). Channel sends of an Io
+  are P2 work.
+- L8. Linearity is checked by the compiler on the `let` variable (`V_LIN`, field 7 of the variable table). A future
+  must be consumed (`io_await` or `io_cancel`) in the scope where it was declared, once, and only by those
+  operations (`io_status` only reads it). The checks are at the end of a block (S8), at `return` (S8), and at
+  `break`/`continue` that leave the loop where it was declared (S8). A consumption in a nested block is an
+  error (the scope rule). This is stricter than the spec; the checks are on straight-line code only.
+- L9. S2 by rejection: `io_async` and `io_concurrent` refuse a region argument (K_S590). Regions move only through
+  channels. This is stricter than "moved into the task".
+- L10. S1 is enforced by the existing region typestate (`G_MOVED`, `err_moved_use`). The test err_io_s1 passes on the
+  original compiler too; it pins the rule for the Io layer.
+- L11. Known pre-existing bug, not fixed in P1: a binary operator whose operand is a literal is printed as a
+  bare number (`$t = Mul 1 100`), which asm reads as a node index. `let st = 1; st * 100` returns 63 on the
+  original commit (bf26cab). Fixing it changes the goldens of existing tests, which P1 may not do. The Io tests
+  avoid literal operands in arithmetic. Reported in the final report.

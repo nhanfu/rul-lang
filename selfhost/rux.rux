@@ -155,6 +155,8 @@ const G_AB = 400
 const G_CHB = 100
 const G_NOIB = 990
 const G_MLN = 991
+# 1 while lower_ident may name a future (an operand of io_await, io_cancel or io_status), 0 otherwise
+const G_FUTOK = 992
 const E_IFV = 40
 const FN_WORK = 15
 const ENUM_TAB = 128
@@ -278,6 +280,10 @@ const Y_REGION = 5
 const Y_FN = 6
 const Y_VEC = 7
 const Y_VMASK = 8
+# Io (a capability: the tag of the implementation), Future (an i64 result) and ConcFuture (a Future that may be unavailable)
+const Y_IO = 9
+const Y_FUT = 10
+const Y_CFUT = 11
 
 # operand kinds
 const K_NONE = 0
@@ -328,6 +334,8 @@ const V_SLOT = 3
 const V_SUF = 4
 const V_OK = 5
 const V_OV = 6
+# V_LIN (field 7): 0 for an ordinary name; for a future bound by let, bit 0 = linear, bit 1 = consumed, bits 2.. = the G_DEPTH it was declared at
+const V_LIN = 7
 
 # variable kinds
 const VK_PARAM = 1
@@ -941,7 +949,35 @@ K_S573 = "a value `if` needs `else`"
 K_S574 = "raw"
 K_S575 = "default"
 K_S576 = "loose"
-K_PUNCT = "<<=1\x03>>=2\x03->\x00\x10\x02=>\x00\x11\x02==\x00\x22\x02!=\x00#\x02<=\x00 \x02>=\x00!\x02<<\x00\x1b\x02>>\x00\x1c\x02&&\x00&\x02||\x00'\x02+=\x00)\x02-=\x00*\x02*=\x00+\x02/=\x00,\x02%=\x00-\x02&=\x00.\x02|=\x00/\x02^=\x000\x02..\x003\x02::\x004\x02:\x00\x00\x0c\x01{\x00\x00\x05\x01}\x00\x00\x06\x01(\x00\x00\x07\x01)\x00\x00\x08\x01[\x00\x00\x09\x01]\x00\x00\x0a\x01,\x00\x00\x0b\x01;\x00\x00\x0d\x01@\x00\x00\x0e\x01.\x00\x00\x0f\x01=\x00\x00\x12\x01+\x00\x00\x13\x01-\x00\x00\x14\x01*\x00\x00\x15\x01/\x00\x00\x16\x01%\x00\x00\x17\x01&\x00\x00\x18\x01|\x00\x00\x19\x01^\x00\x00\x1a\x01<\x00\x00\x1e\x01>\x00\x00\x1f\x01!\x00\x00(\x01"
+K_S577 = "Io"
+K_S578 = "Future"
+K_S579 = "ConcFuture"
+K_S580 = "io_blocking"
+K_S581 = "io_async"
+K_S582 = "io_concurrent"
+K_S583 = "io_status"
+K_S584 = "io_await"
+K_S585 = "io_cancel"
+K_S586 = "expected an Io as the first argument of"
+K_S587 = "io_async needs a `worker fn`:"
+K_S588 = "io_concurrent needs a `worker fn`:"
+K_S589 = "a function of io_async or io_concurrent must return i64:"
+K_S590 = "a region cannot be passed to io_async or io_concurrent: send it through a channel:"
+K_S591 = "a future must be bound by let:"
+K_S592 = "a future can only be awaited, cancelled or checked:"
+K_S593 = "a future was already awaited or cancelled:"
+K_S594 = "a future is neither awaited nor cancelled before its scope ends:"
+K_S595 = "a future is neither awaited nor cancelled before this return:"
+K_S596 = "a future is neither awaited nor cancelled before this jump:"
+K_S597 = "a future must be awaited in the scope that created it:"
+K_S598 = "io_await, io_cancel and io_status need a future bound by let:"
+K_S599 = "io_status needs a concurrent future:"
+K_S600 = "a future cannot be a parameter:"
+K_S601 = "an Io or a future cannot be returned from a function:"
+K_S602 = "an Io or a future cannot be a region type:"
+K_S603 = "ConstI64 "
+K_S604 = "SysExit "
+K_PUNCT ="<<=1\x03>>=2\x03->\x00\x10\x02=>\x00\x11\x02==\x00\x22\x02!=\x00#\x02<=\x00 \x02>=\x00!\x02<<\x00\x1b\x02>>\x00\x1c\x02&&\x00&\x02||\x00'\x02+=\x00)\x02-=\x00*\x02*=\x00+\x02/=\x00,\x02%=\x00-\x02&=\x00.\x02|=\x00/\x02^=\x000\x02..\x003\x02::\x004\x02:\x00\x00\x0c\x01{\x00\x00\x05\x01}\x00\x00\x06\x01(\x00\x00\x07\x01)\x00\x00\x08\x01[\x00\x00\x09\x01]\x00\x00\x0a\x01,\x00\x00\x0b\x01;\x00\x00\x0d\x01@\x00\x00\x0e\x01.\x00\x00\x0f\x01=\x00\x00\x12\x01+\x00\x00\x13\x01-\x00\x00\x14\x01*\x00\x00\x15\x01/\x00\x00\x16\x01%\x00\x00\x17\x01&\x00\x00\x18\x01|\x00\x00\x19\x01^\x00\x00\x1a\x01<\x00\x00\x1e\x01>\x00\x00\x1f\x01!\x00\x00(\x01"
 }
 
 # ---------------------------------------------------------------- function table
@@ -1663,6 +1699,18 @@ fn rx::parse_type() -> i64 {
   if rx::tkeq(p, "K_S27.off", "K_S27.len") == 1 {
     rx::adv()
     return "Y_BOOL"
+  }
+  if rx::tkeq(p, "K_S577.off", "K_S577.len") == 1 {
+    rx::adv()
+    return "Y_IO"
+  }
+  if rx::tkeq(p, "K_S578.off", "K_S578.len") == 1 {
+    rx::adv()
+    return "Y_FUT"
+  }
+  if rx::tkeq(p, "K_S579.off", "K_S579.len") == 1 {
+    rx::adv()
+    return "Y_CFUT"
   }
   rx::failt(p, "K_S28.off", "K_S28.len")
   return 0
@@ -2695,6 +2743,9 @@ fn rx::parse_region() -> i64 {
   }
   rx::expect("T_COLON", "K_S88.off", "K_S88.len")
   let ty = rx::parse_type()
+  if (ty == "Y_IO") || (rx::fut_is(ty) == 1) {
+    rx::failt(nt, "K_S602.off", "K_S602.len")
+  }
   if rx::kw("K_S43.off", "K_S43.len") == 0 {
     rx::fail(r_globals[G_P], "K_S44.off", "K_S44.len")
   }
@@ -2785,6 +2836,9 @@ fn rx::parse_fn(flags: i64) -> i64 {
     let pn = rx::name_tok()
     rx::expect("T_COLON", "K_S88.off", "K_S88.len")
     let ty = rx::parse_type()
+    if rx::fut_is(ty) == 1 {
+      rx::failt(pn, "K_S600.off", "K_S600.len")
+    }
     let prm = rx::nnew("D_PARAM", pn)
     r_ast[(prm << 3) + "A_A"] = ty
     first = rx::list_add(first, last, prm)
@@ -2797,7 +2851,11 @@ fn rx::parse_fn(flags: i64) -> i64 {
   }
   rx::expect("T_RPAREN", "K_S33.off", "K_S33.len")
   if rx::accept("T_ARROW") == 1 {
+    let rtp = r_globals[G_P]
     ret = rx::parse_type()
+    if (ret == "Y_IO") || (rx::fut_is(ret) == 1) {
+      rx::failt(rtp, "K_S601.off", "K_S601.len")
+    }
   }
   var id = 0
   var eff = 0
@@ -3219,6 +3277,10 @@ fn rx::parse_all() -> i64 {
   return 0
 }
 fn rx::put_type(p0: i64) -> i64 {
+  if (p0 == "Y_IO") || (rx::fut_is(p0) == 1) {
+    rx::puts("K_S24.off", "K_S24.len")
+    return 0
+  }
   if p0 == "Y_I64" {
     rx::puts("K_S24.off", "K_S24.len")
     return 0
@@ -3623,6 +3685,10 @@ fn rx::put_rlane(type: i64) -> i64 {
 
 # put_wtype(type): the witness name of a type in proofs
 fn rx::put_wtype(type: i64) -> i64 {
+  if (type == "Y_IO") || (rx::fut_is(type) == 1) {
+    rx::puts("K_S24.off", "K_S24.len")
+    return 0
+  }
   if type == "Y_I64" {
     rx::puts("K_S24.off", "K_S24.len")
     return 0
@@ -3743,6 +3809,7 @@ fn rx::var_push(tok: i64, kind: i64, type: i64, slot: i64) -> i64 {
   r_vars[(n << 3) + "V_SUF"] = 0
   r_vars[(n << 3) + "V_OK"] = "K_NONE"
   r_vars[(n << 3) + "V_OV"] = 0
+  r_vars[(n << 3) + "V_LIN"] = 0
   r_globals[G_VSP] = n + 1
   return n
 }
@@ -4232,6 +4299,248 @@ fn rx::lower_task(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
   r_globals["G_RT"] = "Y_I64"
   return 0
 }
+# io_which(tok): 1 io_blocking, 2 io_async, 3 io_concurrent, 4 io_status, 5 io_await, 6 io_cancel, else 0
+fn rx::io_which(tok: i64) -> i64 {
+  if rx::tkeq(tok, "K_S580.off", "K_S580.len") == 1 {
+    return 1
+  }
+  if rx::tkeq(tok, "K_S581.off", "K_S581.len") == 1 {
+    return 2
+  }
+  if rx::tkeq(tok, "K_S582.off", "K_S582.len") == 1 {
+    return 3
+  }
+  if rx::tkeq(tok, "K_S583.off", "K_S583.len") == 1 {
+    return 4
+  }
+  if rx::tkeq(tok, "K_S584.off", "K_S584.len") == 1 {
+    return 5
+  }
+  if rx::tkeq(tok, "K_S585.off", "K_S585.len") == 1 {
+    return 6
+  }
+  return 0
+}
+
+# fut_is(t): 1 when a value of type t is a future (Future or ConcFuture)
+fn rx::fut_is(t: i64) -> i64 {
+  let a = t == "Y_FUT"
+  let b = t == "Y_CFUT"
+  return i64(a || b)
+}
+
+# fut_mark(e, depth): variable e is a future declared at G_DEPTH `depth`; V_LIN = depth << 2 | 1 (linear, not consumed)
+fn rx::fut_mark(e: i64, depth: i64) -> i64 {
+  r_vars[(e << 3) + "V_LIN"] = (depth << 2) | 1
+  return 0
+}
+
+# fut_check_from(vsp, off, len): no future among the variables from entry vsp on may be unconsumed; off/len is the message
+fn rx::fut_check_from(vsp: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  i = vsp + 0
+  loop {
+    break if !(i < r_globals[G_VSP])
+    let st = r_vars[(i << 3) + "V_LIN"]
+    if (st & 3) == 1 {
+      rx::cfailt(r_vars[(i << 3) + "V_TOK"], off, len)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# fut_check_jump(bd): a break or continue leaves the loop whose frame depth is bd; no future declared inside that loop may be unconsumed
+fn rx::fut_check_jump(bd: i64) -> i64 {
+  var i = 0
+  i = 0 + 0
+  loop {
+    break if !(i < r_globals[G_VSP])
+    let st = r_vars[(i << 3) + "V_LIN"]
+    if (st & 3) == 1 {
+      if bd < (st >> 2) {
+        rx::cfailt(r_vars[(i << 3) + "V_TOK"], "K_S596.off", "K_S596.len")
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# io_bad(): the operand of an Io builtin that failed (its error is already reported)
+fn rx::io_bad() -> i64 {
+  r_globals["G_RT"] = "Y_I64"
+  r_globals["G_RK"] = "K_LIT"
+  r_globals[G_RV] = 0
+  return 0
+}
+
+# lower_io(n, dest, tok, which): the Io builtins, Io.blocking only in P1 (selfhost/design/rux-io.md):
+#   io_blocking()                      -> Io
+#   io_async(io, f, args..)            -> Future       (f a worker fn returning i64; runs f now)
+#   io_concurrent(io, f, args..)       -> ConcFuture   (never runs f; under Io.blocking it is unavailable)
+#   io_status(io, c)                   -> i64          (1 when the ConcFuture c is unavailable, else 0)
+#   io_await(io, f) / io_cancel(io, f) -> i64          (consume the future f; the same scope only)
+fn rx::lower_io(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
+  let a = r_ast[(n << 3) + "A_A"]
+  let na = rx::ast_count(a)
+  if which == 1 {
+    if !(na == 0) {
+      rx::cfailt(tok, "K_S202.off", "K_S202.len")
+      rx::io_bad()
+      return 0
+    }
+    r_globals[G_DEST] = dest
+    rx::begin_def()
+    rx::puts("K_S228.off", "K_S228.len")
+    rx::putnl()
+    r_globals["G_RT"] = "Y_IO"
+    return 0
+  }
+  if na < 2 {
+    rx::cfailt(tok, "K_S202.off", "K_S202.len")
+    rx::io_bad()
+    return 0
+  }
+  rx::lower_expr(a)
+  if !(r_globals[G_RT] == "Y_IO") {
+    rx::cfailt(tok, "K_S586.off", "K_S586.len")
+  }
+  let b = r_ast[(a << 3) + "A_NEXT"]
+  if (which == 2) || (which == 3) {
+    if !(r_ast[(b << 3) + "A_KIND"] == "E_IDENT") {
+      rx::cfailt(tok, "K_S215.off", "K_S215.len")
+      rx::io_bad()
+      return 0
+    }
+    let ft = r_ast[(b << 3) + "A_TOK"]
+    let f = rx::find_fn(ft)
+    if f < 0 {
+      rx::cfailt(ft, "K_S216.off", "K_S216.len")
+      rx::io_bad()
+      return 0
+    }
+    if !(dest == "D_LET") {
+      rx::cfailt(tok, "K_S591.off", "K_S591.len")
+    }
+    if !(r_funs[(f << 4) + "FN_WORK"] == 1) {
+      if which == 2 {
+        rx::cfailt(ft, "K_S587.off", "K_S587.len")
+      } else {
+        rx::cfailt(ft, "K_S588.off", "K_S588.len")
+      }
+    }
+    if !(r_funs[(f << 4) + "FN_RET"] == "Y_I64") {
+      rx::cfailt(ft, "K_S589.off", "K_S589.len")
+    }
+    let rest = r_ast[(b << 3) + "A_NEXT"]
+    var x = 0
+    x = rest + 0
+    loop {
+      break if x == 0
+      if r_ast[(x << 3) + "A_KIND"] == "E_IDENT" {
+        let xt = r_ast[(x << 3) + "A_TOK"]
+        if (-1) < rx::find_region(xt) {
+          rx::cfailt(xt, "K_S590.off", "K_S590.len")
+        }
+      }
+      x = r_ast[(x << 3) + "A_NEXT"]
+    }
+    if which == 2 {
+      let cn = rx::nnew("E_CALL", ft)
+      r_ast[(cn << 3) + "A_A"] = rest
+      rx::lower_ucall(cn, dest, f)
+      r_globals["G_RT"] = "Y_FUT"
+      return 0
+    }
+    let base = r_globals[G_ASP]
+    let cnt = rx::lower_args(rest, 0, 0)
+    r_globals[G_ASP] = base
+    if !(cnt == r_funs[(f << 4) + "FN_NPARAM"]) {
+      rx::cfailt(tok, "K_S202.off", "K_S202.len")
+    }
+    rx::check_ptypes(base, cnt, r_funs[(f << 4) + "FN_PTYPES"], tok)
+    r_globals[G_DEST] = dest
+    rx::begin_def()
+    rx::puts("K_S228.off", "K_S228.len")
+    rx::putnl()
+    r_globals["G_RT"] = "Y_CFUT"
+    return 0
+  }
+  # io_status, io_await, io_cancel: (io, future bound by let)
+  if !(na == 2) {
+    rx::cfailt(tok, "K_S202.off", "K_S202.len")
+    rx::io_bad()
+    return 0
+  }
+  if !(r_ast[(b << 3) + "A_KIND"] == "E_IDENT") {
+    rx::cfailt(tok, "K_S598.off", "K_S598.len")
+    rx::io_bad()
+    return 0
+  }
+  let ftok = r_ast[(b << 3) + "A_TOK"]
+  let fv = rx::var_find(ftok)
+  if fv < 0 {
+    rx::cfailt(ftok, "K_S230.off", "K_S230.len")
+    rx::io_bad()
+    return 0
+  }
+  let fst = r_vars[(fv << 3) + "V_LIN"]
+  if !((fst & 1) == 1) {
+    rx::cfailt(ftok, "K_S598.off", "K_S598.len")
+    rx::io_bad()
+    return 0
+  }
+  r_globals[G_FUTOK] = 1
+  rx::lower_expr(b)
+  r_globals[G_FUTOK] = 0
+  let fk = r_globals[G_RK]
+  let fvv = r_globals[G_RV]
+  let isc = r_globals[G_RT] == "Y_CFUT"
+  if which == 4 {
+    if !isc {
+      rx::cfailt(ftok, "K_S599.off", "K_S599.len")
+    }
+    r_globals[G_DEST] = dest
+    rx::begin_def()
+    rx::puts("K_S603.off", "K_S603.len")
+    rx::putn(1)
+    rx::putnl()
+    r_globals["G_RT"] = "Y_I64"
+    return 0
+  }
+  if !((fst >> 2) == r_globals[G_DEPTH]) {
+    rx::cfailt(ftok, "K_S597.off", "K_S597.len")
+  }
+  r_vars[(fv << 3) + "V_LIN"] = fst | 2
+  if isc {
+    if which == 5 {
+      # awaiting a ConcFuture under Io.blocking: no task was started, so the program stops with status 70
+      r_globals["G_DEST"] = "D_NONE"
+      rx::begin_def()
+      rx::puts("K_S603.off", "K_S603.len")
+      rx::putn(70)
+      rx::putnl()
+      let tc = r_globals[G_RV]
+      r_globals["G_DEST"] = "D_DISCARD"
+      rx::begin_def()
+      rx::puts("K_S604.off", "K_S604.len")
+      rx::put_op("K_TMP", tc)
+      rx::putnl()
+    }
+    r_globals["G_DEST"] = "D_NONE"
+    rx::begin_def()
+    rx::puts("K_S228.off", "K_S228.len")
+    rx::putnl()
+    r_globals["G_RT"] = "Y_I64"
+    return 0
+  }
+  r_globals[G_RK] = fk
+  r_globals[G_RV] = fvv
+  r_globals["G_RT"] = "Y_I64"
+  return 0
+}
+
 # lower_val(n): lower an expression that must produce a value
 fn rx::lower_val(n: i64) -> i64 {
   rx::lower_expr(n)
@@ -4279,6 +4588,15 @@ fn rx::lower_ident(p0: i64) -> i64 {
   if isv {
     let kd = r_vars[(e << 3) + "V_KIND"]
     r_globals[G_RT] = r_vars[(e << 3) + "V_TYPE"]
+    let lst = r_vars[(e << 3) + "V_LIN"]
+    if (lst & 1) == 1 {
+      if r_globals[G_FUTOK] == 0 {
+        rx::cfailt(tok, "K_S592.off", "K_S592.len")
+      }
+      if (lst & 2) == 2 {
+        rx::cfailt(tok, "K_S593.off", "K_S593.len")
+      }
+    }
     if kd == "VK_LET" {
       let ok = r_vars[(e << 3) + "V_OK"]
       let ov = r_vars[(e << 3) + "V_OV"]
@@ -5046,6 +5364,11 @@ fn rx::lower_call(p0: i64, p1: i64) -> i64 {
   let tw = rx::task_which(tok)
   if 0 < tw {
     rx::lower_task(p0, p1, tok, tw)
+    return 0
+  }
+  let iw = rx::io_which(tok)
+  if 0 < iw {
+    rx::lower_io(p0, p1, tok, iw)
     return 0
   }
   let nw = rx::net_which(tok)
@@ -6778,6 +7101,9 @@ fn rx::lower_let(p0: i64) -> i64 {
   let used = r_globals[G_DUSED]
   e = rx::var_push(tok, "VK_LET", ty, 0)
   r_vars[(e << 3) + "V_SUF"] = suf
+  if rx::fut_is(ty) == 1 {
+    rx::fut_mark(e, r_globals[G_DEPTH])
+  }
   if used == 1 {
     r_vars[(e << 3) + "V_OK"] = "K_NAMED"
     r_vars[(e << 3) + "V_OV"] = e
@@ -7228,6 +7554,7 @@ fn rx::lower_jump(tok: i64, to_loop: i64) -> i64 {
     rx::lease_fail(tok, "K_S442.off", "K_S442.len")
   }
   let bd = r_frames[(f << 2) + "L_DEPTH"]
+  rx::fut_check_jump(bd)
   let d = r_globals[G_DEPTH]
   let n = (d - (bd + to_loop)) - 1
   if 0 < cn {
@@ -7262,6 +7589,7 @@ fn rx::lower_ret(p0: i64) -> i64 {
   let cr = r_globals[G_CURRET]
   if 0 < x {
     rx::lower_val(x)
+    rx::fut_check_from(0, "K_S595.off", "K_S595.len")
     let ns0 = !(r_globals[G_RT] == cr)
     if ns0 && (r_globals[G_KERNEL] == 0) {
       rx::cfail(tok, "K_S445.off", "K_S445.len")
@@ -7285,6 +7613,7 @@ fn rx::lower_ret(p0: i64) -> i64 {
     rx::put_op(k, v)
     rx::putnl()
   } else {
+    rx::fut_check_from(0, "K_S595.off", "K_S595.len")
     if end == 1 {
       rx::puts("K_S430.off", "K_S430.len")
     } else {
@@ -7378,6 +7707,7 @@ fn rx::lower_block(first: i64) -> i64 {
     rx::lower_stmt(s)
     s = r_ast[(s << 3) + "A_NEXT"]
   }
+  rx::fut_check_from(sv & 4294967295, "K_S594.off", "K_S594.len")
   rx::scope_restore(sv)
   return 0
 }
@@ -7399,6 +7729,7 @@ fn rx::lower_fnbody(first: i64) -> i64 {
     rx::lower_stmt(s)
     s = nx + 0
   }
+  rx::fut_check_from(0, "K_S594.off", "K_S594.len")
   let fm = r_globals[G_MOVED]
   let fu = r_globals[G_UNREACH]
   let fmv = 0 < fm
