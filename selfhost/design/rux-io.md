@@ -510,5 +510,5 @@ The threaded cancel tests were run 15 times: 15 of 15 passed (6 tests per run).
 The check_summary lines "cannot open" for selfhost/tests/wp-tools/inspect_small.rul, selfhost/tier0/tier0.rul and
 selfhost/archive/x64-parts/0_head.rul are the same as on the baseline; they are not new.
 
-Not checked by any gate: the 5000-line limit of the brief. selfhost/rux.rux was 10368 lines before this pass and is 10
-lines more than that after it; the limit was already exceeded and splitting the compiler is outside this pass.
+Not checked by any gate: the 5000-line limit of the brief. selfhost/rux.rux was 10368 lines before this pass and is 10660 lines after it; the limit was already
+exceeded and splitting the compiler is outside this pass.
