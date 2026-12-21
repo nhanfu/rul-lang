@@ -226,3 +226,16 @@ The differential is `selfhost/check_sqlite_service.sh` (16 same, 0 different). S
 removed `.rul` remain in the goldens, which were not re-blessed: `selfhost/golden/vfy/corpus.txt` (line 69),
 `selfhost/golden/check/summary.txt` (line 619), `selfhost/golden/x64/skipped.txt` (line 13) and
 `selfhost/golden/asm/SHA256SUMS` (line 69).
+
+## Decisions on the open items after group B (lead, final)
+
+- D-B5. Golden files that still name the deleted .rul paths (`golden/vfy/corpus.txt`, `golden/check/summary.txt`,
+  `golden/x64/skipped.txt`, `golden/asm/SHA256SUMS`) are NOT re-blessed. The rule is that goldens are not changed to make
+  a gate pass. check_summary reports 0 different with 1169 same and 55 unsupported; the drop from 1172 is only the paths
+  that now resolve to unsupported. Revisit when the golden set is regenerated.
+- D-B6. The checker rejects a call while a region is moved; the verifier needs `http.env` moved at function entry, so the
+  stdlib `pack_shard_req` cannot be used. The port writes the envelope bytes directly (`http_kv::pack_req`). Accepted as
+  a known language gap. Changing the checker or the stdlib is a separate decision.
+- D-B7. http_kv_server is verified with workers=1 only. The x64 runtime runs cooperative tasks on one OS thread, and
+  main blocks in epoll_wait, so workers do not serve while main waits. The original has the same limit. workers=2 and 4
+  are checked at start-up only. Accepted for v1.
