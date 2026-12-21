@@ -216,3 +216,30 @@ Not done in P2 (the P2 gate is NOT met):
   io_scope/io_threaded_scope: the same exit codes). The existing suite does not use Io.
 
 Not started: P3 (Queue, Select), P4 (Io.evented), P5 (moving spawn/join/chan into std.io).
+
+## 13. Status of P2 (complete except cancellation) and P3 (partial)
+
+P2: `io_group`, `group_async`, `group_await` (Group, S4) are implemented. Group is linear: a group that is not
+awaited before its scope ends is an error (K_S608); a group is awaited once, in the scope that made it, and holds
+at most 8 tasks in v1 (K_S609). Its task operands are kept in region `r_grp` (17 cells per group: a count and 8
+kind/value pairs), reset when the group is bound by let.
+- L16. `group_await` returns 0; the task results are dropped in v1 (no result collection). Guessed.
+- L17. Cancellation is still a join (L13). Section 6 is not implemented: no cancel point exists in v1.
+- Gate: negative S2 (region argument), S4 (leak, twice, depth, limit, await through io_await), S5 (err_io_s5);
+  S9 (err_io_chan). The err_group_depth diagnostic reuses the future message (K_S597): it is the same rule.
+
+P3: S6 and S7 are implemented and tested. Select is not.
+- S6, closed state: the runtime already does this. `ChanSend`/`ChanTrySend` on a closed channel return -32
+  (EPIPE), receives drain and then return 0 (`rt/sys.S` rt_chan_send, rt_chan_recv). Tests: queue_closed_send,
+  queue_closed_drain, queue_closed_empty. The status of a send is checked with `i64(d < zero)`, where `zero` comes
+  from `close()` (returns 0): a literal operand in a binary expression is not lowered correctly (see L11).
+- S7, capacity: parse_chan rejects a capacity outside 1..=65536 (K_S619), at the capacity token. Before this,
+  `cap 0` and `cap 65537` were accepted silently. Tests: err_queue_cap0, err_queue_cap65537, queue_cap_limits.
+- Select: NOT implemented. The brief puts it in P3 but section 3 of this spec marks it v1.1. The design needs a
+  polling loop (`Block`/`Loop`/`BrIf`) over ChanTryRecv, and a decision for the blocking tag when no source is
+  ready. Open.
+- Queue names: the existing `send`/`recv`/`close` builtins are the bounded queue. The io-parameterised names
+  (`queue.put(io, v)`) are not added. Open.
+- Q3 (order with several senders): not answered.
+
+P4 (Io.evented): not started.
