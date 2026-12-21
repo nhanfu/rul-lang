@@ -259,3 +259,21 @@ Any step that breaks an existing test stops, and the cause is written here befor
 ## 10. Status
 
 This document is the whole output of this step. No file other than this one and the pointer in `rux-io.md` changed.
+
+## 11. Decisions on section 9 (lead, final)
+
+Each question of section 9 is answered here. The answers are binding for the v2 work; a change needs a new decision.
+
+- V2-6 (answers 1 and 2). v2 does not wait for P5. `Io.coroutine` is a new builtin and moves nothing; P5 stays deferred
+  (rux-io.md section 22, D-P5). Stack switching stays as it is for tasks (the runtime, D-P1). `Io.coroutine` itself never
+  switches stacks, as V2-5 says.
+- V2-7 (answer 3). A suspended coroutine is cancellable. At each re-check, a coroutine calls `io_cancelled` first, as the
+  non-blocking form of D-L5c. Reason: a coroutine that cannot be cancelled would hold a descriptor for ever, and the
+  cancel signal already exists. The cost is one channel try-receive per re-check.
+- V2-8 (answer 4). Suspend points are at the top level of a `coro fn` body in v2. A suspend point inside a nested call or
+  inside a loop is a compile error (a negative test is required). Lifting this is a later decision.
+- V2-9 (answers 5 and 7). The spellings `coro fn`, `io_coroutine`, `io_await_fd` and the exit codes of section 6 are
+  accepted as proposed. Each one can still be renamed before the first red test is committed.
+- V2-10 (answer 6). The new error messages start at `K_S640`.
+- V2-11 (answer 8). `rux-native` is not built for v2. It is revisited only if the v2 gates show that the current lowering
+  path cannot express the transform.
