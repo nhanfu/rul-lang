@@ -24,8 +24,15 @@ sh "$S/golden/mkarena.sh" "$T" || { echo "arena inputs failed"; exit 1; }
 rm -rf "$T/p" && mkdir "$T/p"
 same=0; diff=0; unsup=0
 while read -r rel k want rest; do
-  stem=${rel%.rul}
-  rm -f "$T/p/p" && cp "$R/$rel" "$T/p/p.rul" || { diff=$((diff+1)); echo "MISSING $rel"; continue; }
+  stem=${rel%.rul}; stem=${stem%.rux}
+  rm -f "$T/p/p" "$T/p/p.rul"
+  case $rel in
+    *.rux)  # a Rux source is lowered to Rul text first (a source that does not lower is unsupported)
+      "$S/build/rux" "$(basename "$rel")" < "$R/$rel" > "$T/p/p.rul" 2> "$T/p/cgerr" \
+        || { unsup=$((unsup+1)); echo "UNSUPPORTED $rel: rux: $(head -n 1 "$T/p/cgerr")"; continue; } ;;
+    *)
+      cp "$R/$rel" "$T/p/p.rul" || { diff=$((diff+1)); echo "MISSING $rel"; continue; } ;;
+  esac
   if ! ( cd "$T/p" && "$ASM" < p.rul > p.rl && "$VFY" < p.rl > p.vrl && "$X64" < p.vrl > p ) 2> "$T/p/cgerr"; then
     unsup=$((unsup+1)); echo "UNSUPPORTED $rel: $(head -n 1 "$T/p/cgerr")"; continue
   fi
