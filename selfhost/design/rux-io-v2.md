@@ -240,6 +240,10 @@ Any step that breaks an existing test stops, and the cause is written here befor
 - Platforms other than Linux x86_64. Pending CI, as in `rux-io.md` section 14.
 - The state transform for suspend points inside nested calls and loops: out of v2 by 4.1.
 - Timing of the readiness re-check under load.
+- Concurrency of the shared scratch cells (D12-17, D12-28, D12-31). The eventfd buffer, the epoll output, the sys_close
+  cell and the coro_resume cell are one region each for all coroutines. Two threads that resume two different handles at
+  the same time share them. Not tested. Per-coroutine cells are the fix if this is needed.
+- Cancellation (V2-7) is not built (D12-29).
 
 ## 9. Open questions for the user
 
@@ -258,7 +262,12 @@ Any step that breaks an existing test stops, and the cause is written here befor
 
 ## 10. Status
 
-This document is the whole output of this step. No file other than this one and the pointer in `rux-io.md` changed.
+Implemented on branch `rux-io-v2-impl` (W2 to W6, one commit per step; see section 12 for every decision). The 12
+section-6 tests pass, except that `coro_move_evented` was corrected (D12-34). Gates at the end of W6: `check_rux` 214
+pass, 0 fail; `check_x64` 291/0; `check_vfy` 217/0 and 684/0; `check_cli` 115/0; `check_summary` 1169 same, 0 different;
+`check_bench` 83/0; tier0 30/0 and 20/0; `bootstrap.sh` stage 2 == stage 3, sizes unchanged (asm 391009, vfy 506997,
+x64 318470). Not done: cancellation (V2-7, D12-29); the shared scratch cells are not per coroutine (section 8).
+No new Rul opcode was added, so section 5 has no ISA change record.
 
 ## 11. Decisions on section 9 (lead, final)
 
@@ -387,3 +396,23 @@ tests pass with their text. The six run tests stay red, now for run reasons (the
 - D12-30. Test state after W5: check_rux pass 213, fail 1 (`coro_move_evented`, W6). `coro_rewait_evented` (23),
   `coro_fd_closed_evented` (26) and `coro_done_resume_evented` (25) pass; `evented_fd_evented` exits 2 and
   `chan_bind_evented` exits 10 (both pass in check_rux).
+- D12-31. W6, `coro_resume(h)` (D12-8) is a worker-only builtin of one i64 argument: the site value `h` (1 + the coro fn
+  index) selects the coroutine by a chain of `If`s, and the matching one is awaited to its result (the same loop as
+  io_await, `coro_await_loop`). The result goes through the one-word cell G_CORO_RR. Other sites are not awaited.
+- D12-32. `io_async(io, f, h)` accepts a coroutine handle as an argument: the handle is passed as its site value (an
+  i64) and is consumed (LIN bit 2), so a second use is K_S593. Any other future argument is still K_S592. The move
+  is decided here; the spec names the move (V2-2) but not the mechanics.
+- D12-33. Regions for the workers. A generated region (RG_GEN) is taken by a worker whatever its minimum (the `reg_worker_ok`
+  rule). A coro poll takes the regions a worker takes (the footprint of `put_fn_table` is filtered as for a worker), so a
+  worker can call the poll: the verifier requires the callee's footprint to be inside the caller's. A user region
+  (`msg`) is not in a poll's footprint: a coro body that uses a user region is a verifier error, not a compile error
+  (not tested).
+- D12-34. Test correction. `coro_move_evented.rux` ended with `return io_await(io, f)`. In this compiler the value of
+  `return` in the entry function is not the exit code (`entry fn main() -> i64 { return 7 }` exits 0), only sys_exit
+  is, and the test's `.code` is 24. The source now ends with `sys_exit(io_await(io, f))` and `return 0`. The intent and the
+  expected exit code are unchanged.
+- D12-35. The sys_close cell and the coro_resume cell are shared (see section 8). A `sys_close` on a waited descriptor
+  is the only use of the close cell. `coro_resume` in a worker and the `io_await` of main use separate paths.
+- D12-36. Gate state at the end of W6: `check_rux` 214 pass 0 fail (all section-6 run tests exit with their values). The other
+  gates are listed in section 10. `check_summary` prints "cannot open" for two `examples/desktop_host` files that are not
+  in this worktree; the count (1169 same, 0 different) is the same as the baseline.

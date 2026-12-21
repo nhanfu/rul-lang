@@ -186,6 +186,10 @@ const G_BIN_K = 1013
 const G_BIN_V = 1014
 # the one-word i64 region that sys_close uses to pass its result (index + 1; 0 when there is no coroutine)
 const G_CORO_RES = 1015
+# the one-word i64 region that coro_resume passes its result through (index + 1)
+const G_CORO_RR = 1016
+# set while io_async lowers its arguments: a coroutine handle there is passed as its site value (D12-8)
+const G_CORO_MOVE = 1017
 const E_IFV = 40
 const FN_WORK = 15
 const ENUM_TAB = 128
@@ -1068,7 +1072,6 @@ K_S649 = "coro_resume"
 K_S650 = "coro_resume is valid only in a worker fn:"
 K_S651 = "a coro fn must return i64:"
 K_S652 = "expected `fn` after `coro`"
-K_S653 = "the coroutine transform is not built yet (rux-io-v2 section 7, W3):"
 K_S654 = "io_await_fd takes an epoll descriptor and a descriptor:"
 K_S656 = "a coroutine is started while another one of the same coro fn is not awaited:"
 K_S657 = "a local of a type other than i64 is used after a suspend point:"
@@ -1083,6 +1086,7 @@ K_S666 = " a="
 K_S667 = "Cast"
 K_S668 = "MaskNot"
 K_S669 = "sys_close"
+K_S670 = "coro_resume takes one handle, an i64 value:"
 K_PUNCT ="<<=1\x03>>=2\x03->\x00\x10\x02=>\x00\x11\x02==\x00\x22\x02!=\x00#\x02<=\x00 \x02>=\x00!\x02<<\x00\x1b\x02>>\x00\x1c\x02&&\x00&\x02||\x00'\x02+=\x00)\x02-=\x00*\x02*=\x00+\x02/=\x00,\x02%=\x00-\x02&=\x00.\x02|=\x00/\x02^=\x000\x02..\x003\x02::\x004\x02:\x00\x00\x0c\x01{\x00\x00\x05\x01}\x00\x00\x06\x01(\x00\x00\x07\x01)\x00\x00\x08\x01[\x00\x00\x09\x01]\x00\x00\x0a\x01,\x00\x00\x0b\x01;\x00\x00\x0d\x01@\x00\x00\x0e\x01.\x00\x00\x0f\x01=\x00\x00\x12\x01+\x00\x00\x13\x01-\x00\x00\x14\x01*\x00\x00\x15\x01/\x00\x00\x16\x01%\x00\x00\x17\x01&\x00\x00\x18\x01|\x00\x00\x19\x01^\x00\x00\x1a\x01<\x00\x00\x1e\x01>\x00\x00\x1f\x01!\x00\x00(\x01"
 }
 
@@ -2754,7 +2758,9 @@ fn rx::reg_worker_ok(p0: i64) -> i64 {
   let plain = (r_regs[(p0 << 3) + "R_FLAGS"] & 3) == 0
   let lo = r_regs[(p0 << 3) + "R_LO"]
   let ii = r_toks[(lo << 2) + "TK_KIND"] == "T_INT"
-  return i64(plain && (ii && (rx::tkint(lo) == 0)))
+  # a generated region (a coroutine record or scratch cell, RG_GEN) is sized by the compiler: a worker may take it
+  let gen = (r_regs[(p0 << 3) + "R_FLAGS"] & RG_GEN) == RG_GEN
+  return i64(plain && (ii && ((rx::tkint(lo) == 0) || gen)))
 }
 
 fn rx::find_const(p0: i64) -> i64 {
@@ -5457,7 +5463,13 @@ fn rx::lower_io(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
       rx::cancel_drain(hs)
     }
     rx::set_iot(ft, tok, which, dest)
+    rx::coro_args_check(rest)
+    r_globals[G_FUTOK] = 1
+    r_globals[G_CORO_MOVE] = 1
     rx::io_task(ik, iv, f, rest)
+    r_globals[G_CORO_MOVE] = 0
+    r_globals[G_FUTOK] = 0
+    rx::coro_args_move(rest)
     if which == 2 {
       r_globals["G_RT"] = "Y_FUT"
     } else {
@@ -5616,13 +5628,6 @@ fn rx::coro_io_ok(a: i64, tok: i64) -> i64 {
   return ok
 }
 
-# coro_stub(tok): a coroutine construct whose lowering is not built yet (coro_resume, W6); lower_all stops the compile at the end
-fn rx::coro_stub(tok: i64) -> i64 {
-  if r_globals[G_CORO_STUB] == 0 {
-    r_globals[G_CORO_STUB] = tok + 1
-  }
-  return 0
-}
 
 # ---- coroutines (rux-io-v2 sections 4 and 5): the record of each coro fn, its poll function, io_await's drive loop
 
@@ -5735,6 +5740,7 @@ fn rx::coro_setup() -> i64 {
   }
   nt = r_funs[(first << 4) + "FN_TOK"]
   r_globals[G_CORO_RES] = rx::gen_region("Y_I64", rx::free_slot(nt), 1, 1) + 1
+  r_globals[G_CORO_RR] = rx::gen_region("Y_I64", rx::free_slot(nt), 1, 1) + 1
   r_globals[G_CORO_U8] = rx::gen_region("Y_U8", rx::free_slot(nt), 8, 8)
   r_globals[G_CORO_OUT] = rx::gen_region("Y_I64", rx::free_slot(nt), 16, 16)
   f = 0
@@ -6314,7 +6320,16 @@ fn rx::lower_coro(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
     r_globals["G_RT"] = "Y_CORO"
     return 0
   }
-  rx::coro_stub(tok)
+  if which == 21 {
+    if !(r_funs[(r_globals[G_CURFN] << 4) + "FN_WORK"] == 1) {
+      rx::cfailt(tok, "K_S650.off", "K_S650.len")
+    }
+    if !(na == 1) {
+      rx::cfailt(tok, "K_S670.off", "K_S670.len")
+    }
+    rx::coro_resume_site(a, tok)
+    return 0
+  }
   rx::io_const(0)
   return 0
 }
@@ -6328,10 +6343,9 @@ fn rx::lower_coro_status(a: i64, dest: i64, tok: i64, fv: i64) -> i64 {
 
 # lower_coro_await(a, dest, tok, fv): io_await on a coroutine handle (the handle is already consumed by the caller): polls until
 # the poll is not pending; between two polls it waits on the epoll descriptor (blocking, V2-4); then the result of the record
-fn rx::lower_coro_await(a: i64, dest: i64, tok: i64, fv: i64) -> i64 {
-  var f = 0
-  rx::coro_io_ok(a, tok)
-  f = r_grp[(fv * 17) + 1] - 1
+# coro_await_loop(f, tok): polls coro fn f until its poll is not pending; between two polls it waits blocking on its epoll
+# descriptor (V2-4). Leaves no value; the result is in the record.
+fn rx::coro_await_loop(f: i64, tok: i64) -> i64 {
   let rg = rx::coro_region(f)
   rx::need_cap(64)
   rx::puts("K_S435.off", "K_S435.len")
@@ -6379,9 +6393,101 @@ fn rx::lower_coro_await(a: i64, dest: i64, tok: i64, fv: i64) -> i64 {
   rx::putnl()
   rx::puts("K_S430.off", "K_S430.len")
   rx::putnl()
+  return 0
+}
+
+# lower_coro_await(a, dest, tok, fv): io_await on a handle: the loop, then the result of the record
+fn rx::lower_coro_await(a: i64, dest: i64, tok: i64, fv: i64) -> i64 {
+  var f = 0
+  rx::coro_io_ok(a, tok)
+  f = r_grp[(fv * 17) + 1] - 1
+  rx::coro_await_loop(f, tok)
+  let rg = rx::coro_region(f)
   rx::io_const(CO_RESULT)
   rx::reg_load(rg, r_globals[G_RK], r_globals[G_RV])
   r_globals["G_RT"] = "Y_I64"
+  return 0
+}
+
+# coro_resume(h) in a worker (D12-8): h is the site value of a handle (1 + the coro fn index). The matching coroutine
+# is awaited to its result, which is returned; the result cell is G_CORO_RR.
+fn rx::coro_resume_site(a: i64, tok: i64) -> i64 {
+  var f = 0
+  rx::lower_val(a)
+  if !(r_globals[G_RT] == "Y_I64") {
+    rx::cfailt(tok, "K_S670.off", "K_S670.len")
+  }
+  let hk = r_globals[G_RK]
+  let hv = r_globals[G_RV]
+  let rr = r_globals[G_CORO_RR] - 1
+  rx::io_const(0)
+  rx::res_set(rr, r_globals[G_RK], r_globals[G_RV])
+  f = 0
+  loop {
+    break if !(f < r_globals[G_NFN])
+    if r_funs[(f << 4) + "FN_WORK"] == 3 {
+      rx::io_const(f + 1)
+      r_globals[G_BIN_K] = r_globals[G_RK]
+      r_globals[G_BIN_V] = r_globals[G_RV]
+      rx::binop(2, hk, hv)
+      let mk = r_globals[G_RK]
+      let mv = r_globals[G_RV]
+      rx::open_if(mk, mv)
+      rx::coro_await_loop(f, tok)
+      let rg = rx::coro_region(f)
+      rx::io_const(CO_RESULT)
+      rx::reg_load(rg, r_globals[G_RK], r_globals[G_RV])
+      let vk = r_globals[G_RK]
+      let vv = r_globals[G_RV]
+      rx::res_set(rr, vk, vv)
+      rx::guard_close()
+    }
+    f = f + 1
+  }
+  rx::io_const(0)
+  rx::reg_load(rr, r_globals[G_RK], r_globals[G_RV])
+  r_globals["G_RT"] = "Y_I64"
+  return 0
+}
+
+# coro_args_check(x): the arguments of io_async: a future other than a coroutine handle is K_S592
+fn rx::coro_args_check(x0: i64) -> i64 {
+  var x = x0
+  loop {
+    break if x == 0
+    if r_ast[(x << 3) + "A_KIND"] == "E_IDENT" {
+      let e = rx::var_find(r_ast[(x << 3) + "A_TOK"])
+      if (-1) < e {
+        if (r_vars[(e << 3) + "V_LIN"] & 1) == 1 {
+          if !(r_vars[(e << 3) + "V_TYPE"] == "Y_CORO") {
+            rx::cfailt(r_ast[(x << 3) + "A_TOK"], "K_S592.off", "K_S592.len")
+          }
+        }
+      }
+    }
+    x = r_ast[(x << 3) + "A_NEXT"]
+  }
+  return 0
+}
+
+# coro_args_move(x): a coroutine handle passed to io_async is moved into the worker: it is consumed (LIN bit 2)
+fn rx::coro_args_move(x0: i64) -> i64 {
+  var x = x0
+  loop {
+    break if x == 0
+    if r_ast[(x << 3) + "A_KIND"] == "E_IDENT" {
+      let e = rx::var_find(r_ast[(x << 3) + "A_TOK"])
+      if (-1) < e {
+        if r_vars[(e << 3) + "V_TYPE"] == "Y_CORO" {
+          if (r_vars[(e << 3) + "V_LIN"] & 2) == 2 {
+            rx::cfailt(r_ast[(x << 3) + "A_TOK"], "K_S593.off", "K_S593.len")
+          }
+          r_vars[(e << 3) + "V_LIN"] = r_vars[(e << 3) + "V_LIN"] | 2
+        }
+      }
+    }
+    x = r_ast[(x << 3) + "A_NEXT"]
+  }
   return 0
 }
 
@@ -6432,6 +6538,10 @@ fn rx::lower_ident(p0: i64) -> i64 {
   if isv {
     let kd = r_vars[(e << 3) + "V_KIND"]
     r_globals[G_RT] = r_vars[(e << 3) + "V_TYPE"]
+    # a coroutine handle moved by io_async is passed as its site value (an i64)
+    if (r_globals[G_RT] == "Y_CORO") && (r_globals[G_CORO_MOVE] == 1) {
+      r_globals[G_RT] = "Y_I64"
+    }
     # a let of an earlier segment is not a value of this one (W3 keeps no local across a suspend point; W4 saves it)
     if kd == "VK_LET" {
       if !(r_vars[(e << 3) + "V_SLOT"] == r_globals[G_CORO_SEG]) {
@@ -11268,7 +11378,9 @@ fn rx::put_fn_table() -> i64 {
         let nr = r_globals[G_NREG]
         let noreg0 = nr == 0
         let yw = r_funs[(i << 4) + "FN_WORK"] == 1
-        let noreg = noreg0 || (yw && (rx::worker_regs() == 0))
+        # a coro poll takes the regions a worker takes (its records and scratch regions are such; a worker calls the poll)
+        let ycw = r_funs[(i << 4) + "FN_WORK"] == 3
+        let noreg = noreg0 || ((yw || ycw) && (rx::worker_regs() == 0))
         let eff0 = r_funs[(i << 4) + "FN_EFF"]
         if 0 < eff0 {
           rx::put_effect(eff0, r_funs[(i << 4) + "FN_EFFN"], nt)
@@ -11281,7 +11393,7 @@ fn rx::put_fn_table() -> i64 {
             cn = 0 + 0
             loop {
               break if !(j < nr)
-              if yw && (rx::reg_worker_ok(j) == 0) {
+              if (yw || ycw) && (rx::reg_worker_ok(j) == 0) {
                 j = j + 1
                 continue
               }
@@ -11417,9 +11529,6 @@ fn rx::lower_all() -> i64 {
       f = f + 1
     }
     k = k + 1
-  }
-  if 0 < r_globals[G_CORO_STUB] {
-    rx::fail(r_globals[G_CORO_STUB] - 1, "K_S653.off", "K_S653.len")
   }
   let ne = r_globals[G_NENTRY]
   let noent = ne == 0
