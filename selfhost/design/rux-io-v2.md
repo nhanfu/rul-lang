@@ -337,3 +337,30 @@ tests pass with their text. The six run tests stay red, now for run reasons (the
   to Rul in W2. Removed in W3, which replaces every stub.
 - D12-15. Top-level suspend point: `G_SUSPOK` is 1 only while lowering a top-level `let v = io_await_fd(..)` of a coro fn
   (`rx::suspok`, called from `lower_fnbody`). Any other place is K_S641.
+- D12-16. W3 transform, as built. The poll of a coro fn is one Rul `Func` with the coro fn's name, returning 1 (pending),
+  0 (ready, result in the record) or 5 (done). The Rul signature has no parameters (FN_NPARAM 0): io_coroutine stores the
+  arguments in the record (CO_P0 + i). Only i64 parameters are allowed (K_S658); at most 4 (K_S534).
+- D12-17. Record layout and regions: CO_STATE 0, CO_RESULT 1, CO_EP 2, CO_FD 3, CO_P0 4 + i, CO_DONE 4095. A record is
+  a region with flag RG_GEN (16) and R_OWNER = coro fn + 1; the compiler-declared regions are skipped by name lookup.
+  Slots are taken from 63 down among the unused ones (K_S659 when none is free). Two scratch regions are shared by all
+  coroutines: an 8-byte u8 region (the eventfd read) and a 16-word i64 region (the epoll output).
+- D12-18. Slots and bounds of the generated regions are virtual number tokens (TK_END -1, value in TK_START). `putt`,
+  `tkint` and `tkeq` read them as numbers. No token text is needed.
+- D12-19. The eventfd counter is read as 8 bytes (SysRead into the u8 region) and assembled as the sum of byte_j << 8j
+  with Cast, Shl and BitOr. No new opcode is needed, so section 5 stays as it is.
+- D12-20. Rul has no `CmpLe`. The guard "segment k runs when state <= k" is `CmpLt state (k+1)`.
+- D12-21. The io_await loop breaks when the poll is not pending: `MaskNot` of the `CmpEq` against 1, then `BrIf`. A
+  mask is never compared with an integer (the verifier rejects that).
+- D12-22. The suspend point (V2-4): a zero-timeout re-check of the epoll set, then a pending return that stores the
+  state, the epoll and the waited descriptors, or a ready read of the eventfd. io_await waits blocking (timeout -1) on the
+  record's epoll descriptor between two polls. CallArg is emitted right before SysEpollWait (verifier rule).
+- D12-23. Segment tracking: a `let` records its segment in V_SLOT. A use of a let of an earlier segment is K_S657 and a
+  `var` in a coro body is K_S661 until W4 (the state save of W4 removes both). Two new messages: K_S656 (a second live
+  handle of the same coro fn, checked on r_grp cell 1) and K_S660 (a coro fn without an i64 return).
+- D12-24. Harness fix in `selfhost/check_rux.sh`: the expected `.rl` (`want.rl`) is removed for each test. The scratch
+  directory is shared by all tests, so a golden of one test was compared with the output of the next. This was latent
+  before W3 (the tests did not reach that line); it is fixed here.
+- D12-25. W3 gate state: bootstrap ok, stage 2 == stage 3, sizes asm 391009, vfy 506997, x64 318470 (unchanged, since
+  rux.rux uses no coroutine). check_rux: pass 210, fail 4. `coro_one_step_evented` and `coro_done_resume_evented` pass.
+  Still red: the three W4 tests (K_S657, the locals) and `coro_fd_closed_evented`, which hangs in the blocking epoll
+  wait of io_await after its eventfd is closed (the wake-up on a closed descriptor is W5).
