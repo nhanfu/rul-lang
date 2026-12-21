@@ -118,7 +118,7 @@ Each entry says what the code does and why. Syntax first; the messages are in th
   the tag is read from memory, so the lowering must be total over i64. A vfy mutant checks that the table bounds
   are not weakened (section 9).
 - A1. An array is `region R: [ty; N] slot S`, `ty` one of `i64 u8 f64 bool` (the region element types), `N` an integer
-  literal or a constant name, `N >= 1`. It lowers to a region with `len N`. The type is fixed: no `min`/`max`, and
+  literal, `N >= 1`. (A constant name is not accepted in phase 1: it would need const evaluation in the declaration.) It lowers to a region with `len N`. The type is fixed: no `min`/`max`, and
   grow, new, free, move, drop and lease are refused. `len(R)` is `N`.
 - A2. No array values: no local arrays, array parameters, return values or fields in phase 1. An array is always a
   module-level region. Reason: a local array needs a region allocated per call, which is `RegionNew` and a lifetime
@@ -130,3 +130,18 @@ Each entry says what the code does and why. Syntax first; the messages are in th
 - Scope of W1. The five red tests of section 8 are in `selfhost/tests/rux`. At W1 `check_rux` reports exactly those
   five failures. The two `.err` tests fail on the text (the compiler stops earlier, at the payload `(` or the array
   `[`), the three run tests fail at the same token. All other 214 tests pass.
+
+### Implementation notes (W2)
+
+- `r_globals` grows from 1024 to 4096 words. The member payload table `UM_TAB` (3072, one word per member) is
+  placed above the existing tables. Reason: the member index is global, so the table has to be indexed like `MEM_TAB`.
+- `ENUM_TAB` slot 3 holds the element size `W` of the enum (1 + largest payload; 1 for a plain enum).
+- A region's `R_FLAGS` bits: `RG_FIXED` (32) for an array, `RG_UNION` (64) for a union region; `R_OWNER` of a union
+  region is its enum index + 1 (for the other regions the field keeps its earlier meaning).
+- The region proof of a union region prints its bounds in words (`len N` gives `N*W`), as `put_bound` does.
+- The `.err` of `err_arr_oob` was written with column 3 at W1; the index token `4` is at column 5 (`  a[4] = 1`),
+  so the test expects `6:5`. The message is the one of section 8's table with the index and the array name filled in.
+- A `switch` on a union (`switch R[i]`) checks its arms in W2 (`check_union_arms`: member of the union's enum,
+  one name per payload value, a payload member is matched with its names) and then stops with the placeholder
+  "a switch on a union is not lowered yet". W3 replaces that placeholder with the lowering.
+- A union element read or written outside `switch` (`R[i]` in an expression, `R[i] = ...` before W3) is refused.

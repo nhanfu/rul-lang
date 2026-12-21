@@ -33,7 +33,7 @@ const DECL_CAP = 8192
 region r_src: u8 slot 0 min 0 max SRC_CAP input
 region r_hdr: u8 slot 1 min HDR_CAP max HDR_CAP
 region r_body: u8 slot 2 min BODY_CAP max BODY_CAP
-region r_globals: i64 slot 3 min 1024 max 1024
+region r_globals: i64 slot 3 min 4096 max 4096
 region r_toks: i64 slot 4 min 8000000 max 8000000
 region r_ast: i64 slot 5 min 12000000 max 12000000
 region r_vars: i64 slot 6 min 65536 max 65536
@@ -193,6 +193,7 @@ const G_CORO_MOVE = 1017
 const E_IFV = 40
 const FN_WORK = 15
 const ENUM_TAB = 128
+const UM_TAB = 3072
 const DATA_TAB = 256
 const MEM_TAB = 512
 
@@ -365,6 +366,8 @@ const R_NODE = 6
 # R_OWNER (7): the coro fn + 1 whose record a region is (0 for the others); R_FLAGS RG_GEN: a region the compiler declares
 const R_OWNER = 7
 const RG_GEN = 16
+const RG_FIXED = 32
+const RG_UNION = 64
 # the record of a coroutine (rux-io-v2 section 4.2): words of its i64 region
 const CO_STATE = 0
 const CO_RESULT = 1
@@ -432,6 +435,25 @@ K_LEAK_ID = "`@id(N)` is not Rux: functions are numbered in order"
 K_LEAK_SLOT = "`@slot(N)` is not Rux: locals get their slots in order"
 K_LEAK_DECL = "`declare` is not Rux: a function is declared by its definition"
 K_LEAK_NODE = "raw node forms (`op_`, `nd_`, `st_`, `un_` calls) are not Rux: use the operator or the statement"
+K_UN1 = "a union payload must be i64"
+K_UN2 = "a fixed array or a union region cannot be grown, freed, moved, dropped, leased or measured"
+K_UN3 = "a union region is written as `R[i] = NAME.m(..)` and read by `switch R[i]`"
+K_UN4 = "an array is declared `region R: [ty; N] slot S`"
+K_UN5 = "an array length or a union length is an integer literal of at least 1"
+K_UN6 = "a member with a payload is matched as `NAME.m(x, ..)`"
+K_UN7 = "a payload pattern needs one name per payload value of the member"
+K_UN8 = "a union region is declared `region R: NAME slot S len N`"
+K_UN9 = "an array element is i64, u8, f64 or bool"
+K_UN10 = "a switch on a union is not lowered yet"
+K_UN11 = "an arm of a switch on a union must name a member of that union's enum"
+K_UN12 = "index "
+K_UN13 = " is past the end of the array `"
+K_UN14 = " is past the end of the union region `"
+K_UN15 = "` (length "
+K_UN16 = ")"
+K_UN17 = "expected `;` in an array type"
+K_UN18 = "an array is declared with `slot S` only: its length is in the type"
+K_UN19 = "a union region takes `slot S len N` only"
 K_S5 = "NONE"
 K_S6 = "NET_RING"
 K_S7 = "STORAGE_DMA"
@@ -2476,6 +2498,35 @@ fn rx::skip_to_rbrace() -> i64 {
   return rx::adv()
 }
 
+# enum_named(tok): the index of the enum whose name is the token (no dot), -1 when none
+fn rx::enum_named(tok: i64) -> i64 {
+  var k = 0
+  k = 0 + 0
+  let n = r_globals[G_NENUM]
+  loop {
+    break if !(k < n)
+    let ix1 = (k * 4) + "ENUM_TAB"
+    if rx::tkeqt(r_globals[ix1], tok) == 1 {
+      return k
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+# enum_w(e): the words of one element of union e: the tag and the largest payload
+fn rx::enum_w(e: i64) -> i64 {
+  let ix1 = (e * 4) + "ENUM_TAB"
+  return r_globals[ix1 + 3]
+}
+
+# member_arity(e, i): the number of payload values of member i of enum e
+fn rx::member_arity(e: i64, i: i64) -> i64 {
+  let ix1 = (e * 4) + "ENUM_TAB"
+  let base = r_globals[ix1 + 1]
+  return r_globals[(base + i) + "UM_TAB"]
+}
+
 fn rx::parse_record() -> i64 {
   let first = rx::adv()
   let nt = rx::name_tok()
@@ -2487,11 +2538,35 @@ fn rx::parse_record() -> i64 {
   return n
 }
 
+# parse_payload(): the payload of a union member, `(i64, ..)`; returns the number of values (0 without parentheses)
+fn rx::parse_payload() -> i64 {
+  var n = 0
+  if !(rx::pk() == "T_LPAREN") {
+    return 0
+  }
+  rx::adv()
+  loop {
+    break if rx::pk() == "T_RPAREN"
+    let p = r_globals[G_P]
+    let ty = rx::parse_type()
+    if !(ty == "Y_I64") {
+      rx::fail(p, "K_UN1.off", "K_UN1.len")
+    }
+    n = n + 1
+    if rx::accept("T_COMMA") == 0 {
+      break
+    }
+  }
+  rx::expect("T_RPAREN", "K_S33.off", "K_S33.len")
+  return n
+}
+
 fn rx::parse_enum() -> i64 {
   var nt = 0
   var cnt = 0
   var base = 0
   var k = 0
+  var wmax = 0
   nt = rx::name_tok()
   rx::expect("T_LBRACE", "K_S38.off", "K_S38.len")
   k = r_globals[G_NENUM]
@@ -2500,6 +2575,7 @@ fn rx::parse_enum() -> i64 {
   }
   base = r_globals[G_NMEM]
   cnt = 0 + 0
+  wmax = 0 + 0
   loop {
     break if rx::pk() == "T_RBRACE"
     let mt = rx::name_tok()
@@ -2508,6 +2584,11 @@ fn rx::parse_enum() -> i64 {
       rx::fail(mt, "K_S64.off", "K_S64.len")
     }
     r_globals[room + "MEM_TAB"] = mt
+    let ar = rx::parse_payload()
+    r_globals[room + "UM_TAB"] = ar
+    if wmax < ar {
+      wmax = ar + 0
+    }
     cnt = cnt + 1
     rx::accept("T_COMMA")
   }
@@ -2516,6 +2597,7 @@ fn rx::parse_enum() -> i64 {
   r_globals[e1] = nt
   r_globals[e1 + 1] = base
   r_globals[e1 + 2] = cnt
+  r_globals[e1 + 3] = wmax + 1
   r_globals[G_NENUM] = k + 1
   r_globals[G_NMEM] = base + cnt
   let n = rx::nnew("D_ENUM", nt)
@@ -2881,6 +2963,15 @@ fn rx::parse_region() -> i64 {
     rx::failt(nt, "K_S87.off", "K_S87.len")
   }
   rx::expect("T_COLON", "K_S88.off", "K_S88.len")
+  if rx::pk() == "T_LBRACK" {
+    return rx::parse_array(nt)
+  }
+  if rx::pk() == "T_IDENT" {
+    let eg = rx::enum_named(r_globals[G_P])
+    if (-1) < eg {
+      return rx::parse_union_region(nt, eg)
+    }
+  }
   let ty = rx::parse_type()
   if (ty == "Y_IO") || (rx::fut_is(ty) == 1) {
     rx::failt(nt, "K_S602.off", "K_S602.len")
@@ -2915,6 +3006,16 @@ fn rx::parse_region() -> i64 {
     rx::adv()
     fl = 2 + 0
   }
+  let ri = rx::reg_put(nt, ty, slot, lo)
+  r_regs[(ri << 3) + "R_HI"] = hi
+  r_regs[(ri << 3) + "R_FLAGS"] = fl
+  r_ast[(r_regs[(ri << 3) + "R_NODE"] << 3) + "A_D"] = hi
+  return r_regs[(ri << 3) + "R_NODE"]
+}
+
+# reg_put(nt, ty, slot, lo): a declared region with hi = lo: its table entry (flags 0, owner 0) and its D_REGION node; returns the region index
+fn rx::reg_put(nt: i64, ty: i64, slot: i64, lo: i64) -> i64 {
+  var n = 0
   let i = r_globals[G_NREG]
   if !(i < "REG_CAP") {
     rx::fail(nt, "K_S96.off", "K_S96.len")
@@ -2923,17 +3024,95 @@ fn rx::parse_region() -> i64 {
   r_regs[(i << 3) + "R_TYPE"] = ty
   r_regs[(i << 3) + "R_SLOT"] = slot
   r_regs[(i << 3) + "R_LO"] = lo
-  r_regs[(i << 3) + "R_HI"] = hi
-  r_regs[(i << 3) + "R_FLAGS"] = fl
+  r_regs[(i << 3) + "R_HI"] = lo
+  r_regs[(i << 3) + "R_FLAGS"] = 0
+  r_regs[(i << 3) + "R_OWNER"] = 0
   r_globals[G_NREG] = i + 1
   n = rx::nnew("D_REGION", nt)
   r_ast[(n << 3) + "A_A"] = ty
   r_ast[(n << 3) + "A_B"] = slot
   r_ast[(n << 3) + "A_C"] = lo
-  r_ast[(n << 3) + "A_D"] = hi
-  r_ast[(n << 3) + "A_E"] = fl
+  r_ast[(n << 3) + "A_D"] = lo
+  r_ast[(n << 3) + "A_E"] = 0
   r_regs[(i << 3) + "R_NODE"] = n
-  return n
+  return i
+}
+
+# no_more_clause(): fail when a `min`, `max`, `input`, `output` or `len` clause follows a fixed declaration
+fn rx::no_more_clause(off: i64, len: i64) -> i64 {
+  if rx::kw("K_S89.off", "K_S89.len") == 1 {
+    rx::fail(r_globals[G_P], off, len)
+  }
+  if rx::kw("K_S90.off", "K_S90.len") == 1 {
+    rx::fail(r_globals[G_P], off, len)
+  }
+  if rx::kw("K_S92.off", "K_S92.len") == 1 {
+    rx::fail(r_globals[G_P], off, len)
+  }
+  if rx::kw("K_S94.off", "K_S94.len") == 1 {
+    rx::fail(r_globals[G_P], off, len)
+  }
+  if rx::kw("K_S95.off", "K_S95.len") == 1 {
+    rx::fail(r_globals[G_P], off, len)
+  }
+  return 0
+}
+
+# parse_array(nt): `region NAME: [ty; N] slot S` (after the `:`): a fixed array, its length is in the type
+fn rx::parse_array(nt: i64) -> i64 {
+  rx::expect("T_LBRACK", "K_S30.off", "K_S30.len")
+  let tp = r_globals[G_P]
+  let ty = rx::parse_type()
+  let okt = ((ty == "Y_I64") || (ty == "Y_U8")) || ((ty == "Y_F64") || (ty == "Y_BOOL"))
+  if !okt {
+    rx::fail(tp, "K_UN9.off", "K_UN9.len")
+  }
+  rx::expect("T_SEMI", "K_UN17.off", "K_UN17.len")
+  let lt = r_globals[G_P]
+  if !(r_toks[(lt << 2) + "TK_KIND"] == "T_INT") {
+    rx::fail(lt, "K_UN5.off", "K_UN5.len")
+  }
+  let lo = rx::adv()
+  if !(0 < rx::tkint(lo)) {
+    rx::fail(lt, "K_UN5.off", "K_UN5.len")
+  }
+  rx::expect("T_RBRACK", "K_S31.off", "K_S31.len")
+  if rx::kw("K_S43.off", "K_S43.len") == 0 {
+    rx::fail(r_globals[G_P], "K_S44.off", "K_S44.len")
+  }
+  rx::adv()
+  let slot = rx::value_tok()
+  rx::no_more_clause("K_UN18.off", "K_UN18.len")
+  let ri = rx::reg_put(nt, ty, slot, lo)
+  r_regs[(ri << 3) + "R_FLAGS"] = RG_FIXED
+  return r_regs[(ri << 3) + "R_NODE"]
+}
+
+# parse_union_region(nt, eg): `region NAME: ENUM slot S len N` (after the `:`): N elements of union eg
+fn rx::parse_union_region(nt: i64, eg: i64) -> i64 {
+  rx::adv()
+  if rx::kw("K_S43.off", "K_S43.len") == 0 {
+    rx::fail(r_globals[G_P], "K_S44.off", "K_S44.len")
+  }
+  rx::adv()
+  let slot = rx::value_tok()
+  if !(rx::kw("K_S89.off", "K_S89.len") == 1) {
+    rx::fail(r_globals[G_P], "K_UN8.off", "K_UN8.len")
+  }
+  rx::adv()
+  let lt = r_globals[G_P]
+  if !(r_toks[(lt << 2) + "TK_KIND"] == "T_INT") {
+    rx::fail(lt, "K_UN5.off", "K_UN5.len")
+  }
+  let lo = rx::value_tok()
+  if !(0 < rx::tkint(lo)) {
+    rx::fail(lt, "K_UN5.off", "K_UN5.len")
+  }
+  rx::no_more_clause("K_UN19.off", "K_UN19.len")
+  let ri = rx::reg_put(nt, "Y_I64", slot, lo)
+  r_regs[(ri << 3) + "R_FLAGS"] = RG_UNION
+  r_regs[(ri << 3) + "R_OWNER"] = eg + 1
+  return r_regs[(ri << 3) + "R_NODE"]
 }
 
 # expect_str(): consume a string token; its index plus 1
@@ -6942,7 +7121,15 @@ fn rx::lower_index(p0: i64, p1: i64) -> i64 {
     return 0
   }
   rx::chk_live(bt, r)
+  if (r_regs[(r << 3) + "R_FLAGS"] & RG_UNION) != 0 {
+    rx::cfailt(bt, "K_UN3.off", "K_UN3.len")
+    r_globals["G_RK"] = "K_LIT"
+    r_globals[G_RV] = 0
+    r_globals["G_RT"] = "Y_I64"
+    return 0
+  }
   let ix = r_ast[(p0 << 3) + "A_B"]
+  rx::chk_index(ix, r)
   rx::lower_val(ix)
   let k = r_globals[G_RK]
   let v = r_globals[G_RV]
@@ -7280,6 +7467,18 @@ fn rx::lower_builtin(p0: i64, p1: i64, p2: i64) -> i64 {
   if !(cnt == pl) {
     rx::cfailt(tok, "K_S202.off", "K_S202.len")
   }
+  if 0 < cnt {
+    if r_args[base << 2] == "K_REG" {
+      let rgb = r_args[(base << 2) + 1]
+      let flb = r_regs[(rgb << 3) + "R_FLAGS"]
+      let islen = rx::tkeq(tok, "K_S89.off", "K_S89.len") == 1
+      let refuse_u = (flb & RG_UNION) != 0
+      let refuse_f = ((flb & RG_FIXED) != 0) && (!islen)
+      if refuse_u || refuse_f {
+        rx::cfailt(tok, "K_UN2.off", "K_UN2.len")
+      }
+    }
+  }
   let isgrow = rx::tkeq(tok, "K_S269.off", "K_S269.len")
   let ygf = 0 < (isgrow + rx::tkeq(tok, "K_S270.off", "K_S270.len"))
   if ygf && (0 < cnt) {
@@ -7577,6 +7776,11 @@ fn rx::lower_regop(n: i64, which: i64, tok: i64) -> i64 {
   r1 = rx::regarg(a)
   if r1 < 0 {
     rx::cfailt(tok, "K_S287.off", "K_S287.len")
+    r_globals["G_RT"] = "Y_VOID"
+    return 0
+  }
+  if (r_regs[(r1 << 3) + "R_FLAGS"] & (RG_FIXED | RG_UNION)) != 0 {
+    rx::cfailt(tok, "K_UN2.off", "K_UN2.len")
     r_globals["G_RT"] = "Y_VOID"
     return 0
   }
@@ -8049,6 +8253,10 @@ fn rx::lower_lease(n: i64) -> i64 {
   r = rx::find_region(tok)
   if r < 0 {
     rx::cfailt(tok, "K_S341.off", "K_S341.len")
+    return 0
+  }
+  if (r_regs[(r << 3) + "R_FLAGS"] & (RG_FIXED | RG_UNION)) != 0 {
+    rx::cfailt(tok, "K_UN2.off", "K_UN2.len")
     return 0
   }
   rx::chk_live(tok, r)
@@ -9476,9 +9684,14 @@ fn rx::lower_assign_index(p0: i64) -> i64 {
   }
   rx::chk_live(bt, r)
   rx::chk_wr(bt, r)
+  if (r_regs[(r << 3) + "R_FLAGS"] & RG_UNION) != 0 {
+    rx::cfailt(bt, "K_UN3.off", "K_UN3.len")
+    return 0
+  }
   et = r_regs[(r << 3) + "R_TYPE"]
   let pk = rx::idx_proof(lhs, 0, r)
   let ix = r_ast[(lhs << 3) + "A_B"]
+  rx::chk_index(ix, r)
   rx::lower_val(ix)
   ik = r_globals[G_RK]
   iv = r_globals[G_RV]
@@ -10340,9 +10553,151 @@ fn rx::case_value(p0: i64) -> i64 {
   return -1
 }
 
+# idx_fail(ix, rg, n, uni): a constant index ix past the length n of region rg (the array or the union region)
+fn rx::idx_fail(ixt: i64, rgt: i64, n: i64, uni: i64) -> i64 {
+  var i = 0
+  if r_globals[G_NOCHECK] == 1 {
+    return 0
+  }
+  r_globals[G_DST] = 2
+  r_globals[G_ML] = 1024
+  let fl = r_globals[G_FNAMEL]
+  loop {
+    break if !(i < fl)
+    rx::putc(i64(r_text[i]))
+    i = i + 1
+  }
+  rx::putc("C_COLON")
+  let pos = r_toks[(ixt << 2) + "TK_POS"]
+  rx::putn(pos >> 20)
+  rx::putc("C_COLON")
+  rx::putn(pos & 1048575)
+  rx::putc("C_COLON")
+  rx::putc("C_SP")
+  rx::puts("K_UN12.off", "K_UN12.len")
+  rx::putt(ixt)
+  if uni == 1 {
+    rx::puts("K_UN14.off", "K_UN14.len")
+  } else {
+    rx::puts("K_UN13.off", "K_UN13.len")
+  }
+  rx::putt(rgt)
+  rx::puts("K_UN15.off", "K_UN15.len")
+  rx::putn(n)
+  rx::puts("K_UN16.off", "K_UN16.len")
+  rx::putnl()
+  sys_write(2, r_text, 1024, r_globals[G_ML] - 1024)
+  sys_exit(1)
+  return 0
+}
+
+# chk_index(ix, rg): a constant index of a fixed array or a union region is below its length (`R[k]` with k an integer literal)
+fn rx::chk_index(p0: i64, rg: i64) -> i64 {
+  let fl = r_regs[(rg << 3) + "R_FLAGS"]
+  let fixed = (fl & RG_FIXED) != 0
+  let uni = (fl & RG_UNION) != 0
+  if !(fixed || uni) {
+    return 0
+  }
+  if !(r_ast[(p0 << 3) + "A_KIND"] == "E_INT") {
+    return 0
+  }
+  let k = rx::tkint(r_ast[(p0 << 3) + "A_TOK"])
+  let n = rx::tkint(r_regs[(rg << 3) + "R_HI"])
+  if k < n {
+    return 0
+  }
+  var ut = 0
+  if uni {
+    ut = 1
+  }
+  rx::idx_fail(r_ast[(p0 << 3) + "A_TOK"], r_regs[(rg << 3) + "R_TOK"], n, ut)
+  return 0
+}
+
+# union_of(scr): the union region of a scrutinee `R[i]`, -1 when the scrutinee is not an element of a union region
+fn rx::union_of(scr: i64) -> i64 {
+  if !(r_ast[(scr << 3) + "A_KIND"] == "E_INDEX") {
+    return -1
+  }
+  let base = r_ast[(scr << 3) + "A_A"]
+  if !(r_ast[(base << 3) + "A_KIND"] == "E_IDENT") {
+    return -1
+  }
+  let rg = rx::region_named(r_ast[(base << 3) + "A_TOK"])
+  if rg < 0 {
+    return -1
+  }
+  if (r_regs[(rg << 3) + "R_FLAGS"] & RG_UNION) == 0 {
+    return -1
+  }
+  return rg
+}
+
+# check_union_arms(p0, en): the arms of a switch on a union of enum en: each names a member of en, with one name per payload value
+fn rx::check_union_arms(p0: i64, en: i64) -> i64 {
+  var a = 0
+  var i = 0
+  var n = 0
+  var mi = 0
+  var ar = 0
+  var nm = 0
+  var pa = 0
+  var lk = 0
+  a = r_ast[(p0 << 3) + "A_B"]
+  n = r_ast[(p0 << 3) + "A_D"]
+  i = 0 + 0
+  loop {
+    break if !(i < n)
+    let lab = r_ast[(a << 3) + "A_A"]
+    let lt = r_ast[(lab << 3) + "A_TOK"]
+    lk = r_ast[(lab << 3) + "A_KIND"]
+    let isid = lk == "E_IDENT"
+    let iscall = lk == "E_CALL"
+    if !(isid || iscall) {
+      rx::cfailt(lt, "K_UN11.off", "K_UN11.len")
+      return 0
+    }
+    if !(rx::enum_find(lt) == en) {
+      rx::cfailt(lt, "K_UN11.off", "K_UN11.len")
+      return 0
+    }
+    mi = rx::enum_member_index(en, lt)
+    if mi < 0 {
+      rx::failt(lt, "K_S226.off", "K_S226.len")
+    }
+    ar = rx::member_arity(en, mi)
+    nm = 0 + 0
+    if iscall {
+      pa = r_ast[(lab << 3) + "A_A"]
+      loop {
+        break if pa == 0
+        if !(r_ast[(pa << 3) + "A_KIND"] == "E_IDENT") {
+          rx::cfailt(r_ast[(pa << 3) + "A_TOK"], "K_UN7.off", "K_UN7.len")
+          return 0
+        }
+        nm = nm + 1
+        pa = r_ast[(pa << 3) + "A_NEXT"]
+      }
+      if !(nm == ar) {
+        rx::cfailt(lt, "K_UN7.off", "K_UN7.len")
+        return 0
+      }
+    }
+    if isid && (0 < ar) {
+      rx::cfailt(lt, "K_UN6.off", "K_UN6.len")
+      return 0
+    }
+    a = r_ast[(a << 3) + "A_NEXT"]
+    i = i + 1
+  }
+  return 0
+}
+
 # lower_switch(n): dense `switch` as nested Blocks around a BrTable
 fn rx::lower_switch(p0: i64) -> i64 {
   var n = 0
+  var ur = 0
   var arm = 0
   var i = 0
   var d = 0
@@ -10365,6 +10720,12 @@ fn rx::lower_switch(p0: i64) -> i64 {
   let scr = r_ast[(p0 << 3) + "A_A"]
   arm = r_ast[(p0 << 3) + "A_B"]
   n = r_ast[(p0 << 3) + "A_D"]
+  ur = rx::union_of(scr)
+  if (-1) < ur {
+    rx::check_union_arms(p0, r_regs[(ur << 3) + "R_OWNER"] - 1)
+    rx::cfailt(tok, "K_UN10.off", "K_UN10.len")
+    return 0
+  }
   rx::lower_val(scr)
   sk = r_globals[G_RK]
   sv = r_globals[G_RV]
@@ -11061,6 +11422,17 @@ fn rx::put_cexpr(p0: i64) -> i64 {
   return 0
 }
 
+# put_bound(rg, tok): a bound of region rg as text; a union region gives its length in words (elements times the element size)
+fn rx::put_bound(rg: i64, tok: i64) -> i64 {
+  if (r_regs[(rg << 3) + "R_FLAGS"] & RG_UNION) == 0 {
+    rx::putt(tok)
+    return 0
+  }
+  let w = rx::enum_w(r_regs[(rg << 3) + "R_OWNER"] - 1)
+  rx::putn(rx::tkint(tok) * w)
+  return 0
+}
+
 fn rx::put_region_proof(p0: i64, p1: i64) -> i64 {
   var fl = 0
   let sl = r_regs[(p1 << 3) + "R_SLOT"]
@@ -11073,9 +11445,9 @@ fn rx::put_region_proof(p0: i64, p1: i64) -> i64 {
   rx::puts("K_S518.off", "K_S518.len")
   rx::putt(sl)
   rx::puts("K_S385.off", "K_S385.len")
-  rx::putt(lo)
+  rx::put_bound(p1, lo)
   rx::puts("K_S386.off", "K_S386.len")
-  rx::putt(hi)
+  rx::put_bound(p1, hi)
   rx::puts("K_S394.off", "K_S394.len")
   rx::put_wtype(ty)
   rx::putc("C_COLON")
