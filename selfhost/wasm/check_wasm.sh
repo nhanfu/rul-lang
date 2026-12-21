@@ -1,6 +1,6 @@
 #!/bin/sh
-# selfhost/wasm/check_wasm.sh: compiles every selfhost/wasm/tests/*.rul with the wasm backend (wasm.rul,
-# built by the selfhost toolchain, no Rust) and runs the module under node (run.js).
+# selfhost/wasm/check_wasm.sh: compiles every selfhost/wasm/tests/*.rul with the wasm backend (wasm.rux,
+# lowered by selfhost/build/rux and built by the selfhost toolchain, no Rust) and runs the module under node (run.js).
 # Expected results are the frozen goldens in selfhost/golden/wasm (see golden/FROZEN.md):
 # w1_*, w3_*: the i64 result of `main` (<name>.result, the Output_i64 that `rul run` prints);
 # every program: stdout and exit code of the native binary from `rul build` (<name>.stdout, <name>.exit).
@@ -15,8 +15,9 @@ NODE=${NODE:-node}
 [ -x "$B/asm" ] || { echo "check_wasm: no $B/asm (run selfhost/bootstrap.sh first)"; exit 2; }
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-"$B/asm" < "$S/wasm.rul" > "$T/be.rl" && "$B/vfy" < "$T/be.rl" > "$T/be.vrl" && \
-  "$B/x64" < "$T/be.vrl" > "$T/wasmbe" && chmod +x "$T/wasmbe" || { echo "backend build failed"; exit 1; }
+"$B/rux" wasm.rux < "$S/wasm.rux" > "$T/be.rul" && "$B/asm" < "$T/be.rul" > "$T/be.rl" && \
+  "$B/vfy" < "$T/be.rl" > "$T/be.vrl" && "$B/x64" < "$T/be.vrl" > "$T/wasmbe" && chmod +x "$T/wasmbe" \
+  || { echo "backend build failed"; exit 1; }
 same=0; diff=0; np=0
 for t in "$S"/tests/*.rul; do
   name=$(basename "$t" .rul)

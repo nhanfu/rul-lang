@@ -1,0 +1,3071 @@
+# selfhost/wasm/wasm.rux: WebAssembly backend of the Rul toolchain, written in Rux (reads .rl on stdin, writes .wasm).
+#
+# Port of selfhost/wasm/wasm.rul (git show 66d1b96:selfhost/wasm/wasm.rul): the same functions in the same
+# order, the same node sequence (one `let` per Rul node, named as in the Rul text), the same error messages
+# and exit codes, and the same .wasm bytes. Helper functions are `export` functions (Rux exports every fn).
+# The string constants are the data group wdata: each Rul key K_NAME.off is the const K_NAME (its offset in
+# the group) and K_NAME.len is the const K_NAME_LEN. The errno table is K_ERRTAB (256 bytes).
+
+cap STDIO|DIVERGE
+default @fg(0) @pol(l1)
+
+region image: u8 slot 0 min 0 max 268435456 input
+region modbuf: u8 slot 1 len 8388608
+region glob: i64 slot 2 len 64
+region ftab: i64 slot 3 min 0 max 2097152
+region ctl: i64 slot 4 min 0 max 1048576
+region msg: u8 slot 5 min 0 max 256
+region rtab: i64 slot 6 len 384
+region stab: i64 slot 7 len 48
+region btab: i64 slot 8 len 48
+
+const G_CTL = 0
+const G_START = 1
+const G_ARITY = 2
+const G_RET = 3
+const G_SIZEPOS = 4
+const G_CNTPOS = 5
+const G_NN = 6
+const G_NBASE = 7
+const G_PBASE = 8
+const G_NP = 9
+const G_NFUNC = 10
+const G_ERRLEN = 11
+const G_PA2 = 12
+const G_PA3 = 13
+const G_NFUNCS = 14
+const G_OUT = 15
+const G_CSIZE = 16
+const G_MODLEN = 17
+const G_MEMEND = 18
+const G_INSLOT = 19
+const G_OUTSLOT = 20
+const G_CDBASE = 21
+const G_NSEG = 22
+const G_TBLLO = 23
+const G_TBLCNT = 24
+
+const K_ERR_OP = 0
+const K_ERR_OP_LEN = 23
+const K_ERR_SIG = 23
+const K_ERR_SIG_LEN = 38
+const K_AT = 61
+const K_AT_LEN = 9
+const K_HEX = 70
+const K_HEX_LEN = 16
+const K_ERR_REG = 86
+const K_ERR_REG_LEN = 23
+const K_WASI = 109
+const K_WASI_LEN = 22
+const K_FDW = 131
+const K_FDW_LEN = 8
+const K_PEXIT = 139
+const K_PEXIT_LEN = 9
+const K_MEMORY = 148
+const K_MEMORY_LEN = 6
+const K_MAIN = 154
+const K_MAIN_LEN = 4
+const K_FDR = 158
+const K_FDR_LEN = 7
+const K_ASG = 165
+const K_ASG_LEN = 14
+const K_AG = 179
+const K_AG_LEN = 8
+const K_CTG = 187
+const K_CTG_LEN = 14
+const K_PO = 201
+const K_PO_LEN = 9
+const K_FC = 210
+const K_FC_LEN = 8
+const K_ERRTAB = 218
+const K_ERRTAB_LEN = 256
+
+data wdata {
+  D_ERR_OP = "ERR unsupported opcode "
+  D_ERR_SIG = "ERR unsupported signature of function "
+  D_AT = " at node "
+  D_HEX = "0123456789abcdef"
+  D_ERR_REG = "ERR unsupported region "
+  D_WASI = "wasi_snapshot_preview1"
+  D_FDW = "fd_write"
+  D_PEXIT = "proc_exit"
+  D_MEMORY = "memory"
+  D_MAIN = "main"
+  D_FDR = "fd_read"
+  D_ASG = "args_sizes_get"
+  D_AG = "args_get"
+  D_CTG = "clock_time_get"
+  D_PO = "path_open"
+  D_FC = "fd_close"
+  D_ERRTAB = hex "00070d6263610b72094a107d0a676f682359217a110e1b712b54730416056a1528181f5a4824646665176913020825430c2a5c1c266b142783585f19064b820120475d5b221e1d03746e1a12010505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505"
+}
+
+fn wg::b8(p0: i64) -> i64 {
+  let b = image[p0]
+  let v = i64(b)
+  return v
+}
+
+fn wg::b16(p0: i64) -> i64 {
+  let lo = wg::b8(p0)
+  let o1 = (p0 + 1)
+  let hi = wg::b8(o1)
+  let sh = (hi << 8)
+  let v = (lo | sh)
+  return v
+}
+
+fn wg::b32(p0: i64) -> i64 {
+  let lo = wg::b16(p0)
+  let o2 = (p0 + 2)
+  let hi = wg::b16(o2)
+  let sh = (hi << 16)
+  let v = (lo | sh)
+  return v
+}
+
+fn wg::nbase(p0: i64) -> i64 {
+  let nb = glob[G_NBASE]
+  let r = (p0 * 16)
+  let b = (nb + r)
+  return b
+}
+
+fn wg::emit(p0: i64) -> i64 {
+  let n = glob[G_MODLEN]
+  let c = u8(p0)
+  modbuf[n] = c
+  let n1 = (n + 1)
+  glob[G_MODLEN] = n1
+  return 0
+}
+
+fn wg::st(p0: i64, p1: i64) -> i64 {
+  let c = u8(p1)
+  modbuf[p0] = c
+  return 0
+}
+
+fn wg::uleb(p0: i64) -> i64 {
+  var l_v = 0
+  l_v = p0
+  loop {
+    let low = (l_v & 127)
+    l_v = (l_v >> 7)
+    let more = (l_v > 0)
+    let stop_ = !more
+    if stop_ {
+      wg::emit(low)
+      break
+    }
+    let hb = (low | 128)
+    wg::emit(hb)
+  }
+  return 0
+}
+
+fn wg::sleb(p0: i64) -> i64 {
+  var l_v = 0
+  l_v = p0
+  loop {
+    let low = (l_v & 127)
+    l_v = (l_v >>s 7)
+    let sgn = (low & 64)
+    let z = (l_v == 0)
+    let m1 = (l_v == -1)
+    let pos = (sgn == 0)
+    let neg = !pos
+    let t1 = (z && pos)
+    let t2 = (m1 && neg)
+    let stop_ = (t1 || t2)
+    if stop_ {
+      wg::emit(low)
+      break
+    }
+    let hb = (low | 128)
+    wg::emit(hb)
+  }
+  return 0
+}
+
+fn wg::patch(p0: i64, p1: i64) -> i64 {
+  let b0 = (p1 & 127)
+  let c0 = (b0 | 128)
+  wg::st(p0, c0)
+  let v1 = (p1 >> 7)
+  let b1 = (v1 & 127)
+  let c1 = (b1 | 128)
+  let p1 = (p0 + 1)
+  wg::st(p1, c1)
+  let v2 = (p1 >> 14)
+  let b2 = (v2 & 127)
+  let c2 = (b2 | 128)
+  let p2 = (p0 + 2)
+  wg::st(p2, c2)
+  let v3 = (p1 >> 21)
+  let b3 = (v3 & 127)
+  let c3 = (b3 | 128)
+  let p3 = (p0 + 3)
+  wg::st(p3, c3)
+  let v4 = (p1 >> 28)
+  let b4 = (v4 & 127)
+  let p4 = (p0 + 4)
+  wg::st(p4, b4)
+  return 0
+}
+
+fn wg::lebslot() -> i64 {
+  let p = glob[G_MODLEN]
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(0)
+  return p
+}
+
+fn wg::lget(p0: i64) -> i64 {
+  wg::emit(32)
+  let ix = (p0 + 64)
+  wg::uleb(ix)
+  return 0
+}
+
+fn wg::lset(p0: i64) -> i64 {
+  wg::emit(33)
+  let ix = (p0 + 64)
+  wg::uleb(ix)
+  return 0
+}
+
+fn wg::bin(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  wg::lget(p1)
+  wg::lget(p2)
+  wg::emit(p0)
+  wg::lset(p3)
+  return 0
+}
+
+fn wg::cmp(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  wg::lget(p1)
+  wg::lget(p2)
+  wg::emit(p0)
+  wg::emit(173)
+  wg::lset(p3)
+  return 0
+}
+
+fn wg::ldbool(p0: i64) -> i64 {
+  wg::lget(p0)
+  wg::emit(66)
+  wg::emit(0)
+  wg::emit(82)
+  return 0
+}
+
+fn wg::ctl_push(p0: i64, p1: i64) -> i64 {
+  var l_d = 2
+  l_d = glob[G_CTL]
+  let need = (l_d + 1)
+  let len_ = len(ctl)
+  let short = (len_ < need)
+  if short {
+    let g = (need - len_)
+    grow(ctl, g)
+  }
+  let e4 = (p0 * 4)
+  let ent = (e4 + p1)
+  ctl[l_d] = ent
+  glob[G_CTL] = need
+  return 0
+}
+
+fn wg::ctl_pop() -> i64 {
+  let d = glob[G_CTL]
+  let d1 = (d - 1)
+  glob[G_CTL] = d1
+  let h = ctl[d1]
+  let hr = (h >> 2)
+  return hr
+}
+
+fn wg::ctl_top() -> i64 {
+  let d = glob[G_CTL]
+  let d1 = (d - 1)
+  let h = ctl[d1]
+  let hr = (h >> 2)
+  return hr
+}
+
+fn wg::ctl_at(p0: i64) -> i64 {
+  let d = glob[G_CTL]
+  let d1 = (d - 1)
+  let ix = (d1 - p0)
+  let v = ctl[ix]
+  return v
+}
+
+fn wg::loop_bound(p0: i64) -> i64 {
+  let k0 = (p0 - 1)
+  let pr = (k0 * 16)
+  let pbase = glob[G_PBASE]
+  let pb = (pbase + pr)
+  let pb8 = (pb + 8)
+  let hi = wg::b32(pb8)
+  return hi
+}
+
+fn wg::exit_if(p0: i64) -> i64 {
+  wg::emit(4)
+  wg::emit(64)
+  wg::emit(65)
+  wg::sleb(p0)
+  wg::emit(16)
+  wg::uleb(1)
+  wg::emit(11)
+  return 0
+}
+
+fn wg::fuel_check(p0: i64) -> i64 {
+  wg::lget(p0)
+  wg::emit(80)
+  wg::exit_if(70)
+  wg::lget(p0)
+  wg::emit(66)
+  wg::sleb(1)
+  wg::emit(125)
+  wg::lset(p0)
+  return 0
+}
+
+fn wg::divcheck(p0: i64, p1: i64) -> i64 {
+  let min_ = -9223372036854775808
+  wg::lget(p1)
+  wg::emit(80)
+  wg::exit_if(72)
+  wg::lget(p0)
+  wg::emit(66)
+  wg::sleb(min_)
+  wg::emit(81)
+  wg::lget(p1)
+  wg::emit(66)
+  wg::sleb(-1)
+  wg::emit(81)
+  wg::emit(113)
+  wg::exit_if(72)
+  return 0
+}
+
+fn wg::mask8(p0: i64) -> i64 {
+  wg::lget(p0)
+  wg::emit(66)
+  wg::sleb(255)
+  wg::emit(131)
+  wg::lset(p0)
+  return 0
+}
+
+fn wg::shift8(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  wg::lget(p1)
+  wg::lget(p2)
+  wg::emit(66)
+  wg::sleb(7)
+  wg::emit(131)
+  wg::emit(p0)
+  wg::lset(p3)
+  return 0
+}
+
+fn wg::ctl_fuel(p0: i64, p1: i64) -> i64 {
+  wg::emit(66)
+  wg::sleb(p1)
+  wg::lset(p0)
+  return 0
+}
+
+fn wg::begin_func() -> i64 {
+  let sp = wg::lebslot()
+  glob[G_SIZEPOS] = sp
+  wg::emit(1)
+  let cp = wg::lebslot()
+  glob[G_CNTPOS] = cp
+  wg::emit(126)
+  return 0
+}
+
+fn wg::end_func(p0: i64) -> i64 {
+  wg::emit(11)
+  let end_ = glob[G_MODLEN]
+  let ar = glob[G_ARITY]
+  let cr = (64 - ar)
+  let cnt = (cr + p0)
+  let cnt1 = (cnt + 1)
+  let cp = glob[G_CNTPOS]
+  wg::patch(cp, cnt1)
+  let sp = glob[G_SIZEPOS]
+  let sp5 = (sp + 5)
+  let sz = (end_ - sp5)
+  wg::patch(sp, sz)
+  return 0
+}
+
+fn wg::mputc(p0: i64) -> i64 {
+  var l_p = 1
+  l_p = glob[G_ERRLEN]
+  let room = (l_p < 250)
+  if room {
+    grow(msg, 1)
+    let b = u8(p0)
+    msg[l_p] = b
+    let p1 = (l_p + 1)
+    glob[G_ERRLEN] = p1
+  }
+  return 0
+}
+
+fn wg::mstr(p0: i64, p1: i64) -> i64 {
+  var l_i = 2
+  l_i = 0
+  loop {
+    let done = (l_i == p1)
+    break if done
+    let ix = (p0 + l_i)
+    let c = wdata[ix]
+    let ci = i64(c)
+    wg::mputc(ci)
+    l_i = (l_i + 1)
+  }
+  return 0
+}
+
+fn wg::mhex(p0: i64, p1: i64) -> i64 {
+  var l_i = 2
+  l_i = (p1 - 1)
+  loop {
+    let neg = (l_i < 0)
+    break if neg
+    let s = (l_i << 2)
+    let d = (p0 >> s)
+    let d4 = (d & 15)
+    let ix = (d4 + K_HEX)
+    let c = wdata[ix]
+    let ci = i64(c)
+    wg::mputc(ci)
+    l_i = (l_i - 1)
+  }
+  return 0
+}
+
+fn wg::die() -> i64 {
+  wg::mputc(10)
+  let n = glob[G_ERRLEN]
+  sys_write(2, msg, 0, n)
+  sys_exit(2)
+  return 0
+}
+
+fn wg::unsupported(p0: i64, p1: i64) -> i64 {
+  wg::mstr(K_ERR_OP, K_ERR_OP_LEN)
+  wg::mhex(p0, 2)
+  wg::mstr(K_AT, K_AT_LEN)
+  wg::mhex(p1, 8)
+  wg::die()
+  return 0
+}
+
+fn wg::bad_sig(p0: i64) -> i64 {
+  wg::mstr(K_ERR_SIG, K_ERR_SIG_LEN)
+  wg::mhex(p0, 8)
+  wg::die()
+  return 0
+}
+
+fn wg::scan() -> i64 {
+  var l_i = 0
+  var l_k = 1
+  var l_max = 2
+  var l_np = 3
+  l_np = glob[G_NP]
+  l_max = 0
+  let two = (l_np * 2)
+  let need = (two + 2)
+  grow(ftab, need)
+  l_i = 0
+  loop {
+    let more = (l_i < l_np)
+    let stop_ = !more
+    break if stop_
+    let pr = (l_i * 16)
+    let pbase = glob[G_PBASE]
+    let pb = (pbase + pr)
+    let rule = wg::b16(pb)
+    let isf = (rule == 5)
+    if isf {
+      let pf2 = (pb + 2)
+      let fid = wg::b16(pf2)
+      let pf4 = (pb + 4)
+      let lo = wg::b32(pf4)
+      let pf8 = (pb + 8)
+      let hi = wg::b32(pf8)
+      let pf12 = (pb + 12)
+      let ret = wg::b32(pf12)
+      let big = (lo > 4)
+      if big {
+        wg::bad_sig(fid)
+      }
+      l_k = 0
+      loop {
+        let kd = (l_k == lo)
+        break if kd
+        let sh = (l_k * 4)
+        let nb = (hi >> sh)
+        let nib = (nb & 15)
+        let isi64 = (nib == 2)
+        let notok = !isi64
+        if notok {
+          wg::bad_sig(fid)
+        }
+        l_k = (l_k + 1)
+      }
+      let ret0 = (ret == 0)
+      let ret2 = (ret == 2)
+      let retok = (ret0 || ret2)
+      let retbad = !retok
+      if retbad {
+        wg::bad_sig(fid)
+      }
+      let f2 = (fid * 2)
+      ftab[f2] = lo
+      let f21 = (f2 + 1)
+      let isres = (ret == 2)
+      let resv = i64(isres)
+      ftab[f21] = resv
+      let fid1 = (fid + 1)
+      let bigger = (fid1 > l_max)
+      if bigger {
+        l_max = (fid + 1)
+      }
+    }
+    let isr = (rule == 6)
+    if isr {
+      let pb2 = (pb + 2)
+      let rs = wg::b16(pb2)
+      let pb4 = (pb + 4)
+      let rl = wg::b32(pb4)
+      let pb8 = (pb + 8)
+      let rh = wg::b32(pb8)
+      let pb12 = (pb + 12)
+      let rw = wg::b32(pb12)
+      let rrole = (rw >> 8)
+      let rplain = (rrole == 0)
+      let risin = (rrole == 1)
+      let risout = (rrole == 2)
+      let rolok0 = (rplain || risin)
+      let rolok = (rolok0 || risout)
+      let rlehi = (rl > rh)
+      let rlebad = !rlehi
+      let relem = (rw & 255)
+      let e2 = (relem == 2)
+      let e5 = (relem == 5)
+      let eok = (e2 || e5)
+      let ok1 = (rolok && rlebad)
+      let rok = (ok1 && eok)
+      let rbad = !rok
+      if rbad {
+        wg::bad_region(rs)
+      }
+      let rs1 = (rs + 1)
+      if risin {
+        glob[G_INSLOT] = rs1
+      }
+      if risout {
+        glob[G_OUTSLOT] = rs1
+      }
+      let rfix = (rl == rh)
+      let rgro = !rfix
+      let gi = i64(rgro)
+      let fi = i64(rfix)
+      let rbase0 = glob[G_MEMEND]
+      let cell = (gi * rbase0)
+      let g8 = (gi * 8)
+      let rbase = (rbase0 + g8)
+      let lenconst = (fi * rl)
+      let u8i = i64(e5)
+      let m7 = (u8i * 7)
+      let resz = (8 - m7)
+      let tix = (rs * 6)
+      rtab[tix] = rbase
+      let tix1 = (tix + 1)
+      rtab[tix1] = lenconst
+      let tix2 = (tix + 2)
+      rtab[tix2] = resz
+      let tix3 = (tix + 3)
+      rtab[tix3] = rl
+      let tix4 = (tix + 4)
+      rtab[tix4] = rh
+      let tix5 = (tix + 5)
+      rtab[tix5] = cell
+      let rbytes = (rh * resz)
+      let rend0 = (rbase + rbytes)
+      let rend1 = (rend0 + 7)
+      let rendal = (rend1 & -8)
+      glob[G_MEMEND] = rendal
+    }
+    let isseg = (rule == 9)
+    if isseg {
+      let psid = (pb + 2)
+      let sid = wg::b16(psid)
+      let psl = (pb + 4)
+      let slo = wg::b32(psl)
+      let psn = (pb + 8)
+      let slen = wg::b32(psn)
+      let sbase = glob[G_MEMEND]
+      let slen7 = (slen + 7)
+      let salen = (slen7 & -8)
+      let snew = (sbase + salen)
+      glob[G_MEMEND] = snew
+      let st3 = (sid * 3)
+      stab[st3] = sbase
+      let st31 = (st3 + 1)
+      stab[st31] = slen
+      let st32 = (st3 + 2)
+      stab[st32] = slo
+      let nseg0 = glob[G_NSEG]
+      let nseg1 = (nseg0 + 1)
+      glob[G_NSEG] = nseg1
+    }
+    let iscall = (rule == 12)
+    if iscall {
+      let pct = (pb + 2)
+      let ctid = wg::b16(pct)
+      let isct0 = (ctid == 0)
+      if isct0 {
+        let pct4 = (pb + 4)
+        let ctlo = wg::b32(pct4)
+        glob[G_TBLLO] = ctlo
+        let pct8 = (pb + 8)
+        let ctcnt = wg::b32(pct8)
+        glob[G_TBLCNT] = ctcnt
+      }
+    }
+    let isbt = (rule == 11)
+    if isbt {
+      let pbid = (pb + 12)
+      let bid = wg::b32(pbid)
+      let pdef = (pb + 2)
+      let bdef = wg::b16(pdef)
+      let pl4 = (pb + 4)
+      let blo = wg::b32(pl4)
+      let pc8 = (pb + 8)
+      let bcnt = wg::b32(pc8)
+      let bt3 = (bid * 3)
+      btab[bt3] = blo
+      let bt31 = (bt3 + 1)
+      btab[bt31] = bcnt
+      let bt32 = (bt3 + 2)
+      btab[bt32] = bdef
+    }
+    l_i = (l_i + 1)
+  }
+  glob[G_NFUNCS] = l_max
+  return 0
+}
+
+fn wg::sections() -> i64 {
+  var l_i = 0
+  var l_n = 1
+  var l_sp = 2
+  var l_st = 3
+  var l_k = 4
+  var l_ar = 5
+  var l_rt = 6
+  l_n = glob[G_NFUNCS]
+  wg::emit(0)
+  wg::emit(97)
+  wg::emit(115)
+  wg::emit(109)
+  wg::emit(1)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(1)
+  l_sp = wg::lebslot()
+  l_st = glob[G_MODLEN]
+  let tcount = (l_n + 6)
+  wg::uleb(tcount)
+  wg::emit(96)
+  wg::uleb(4)
+  wg::emit(127)
+  wg::emit(127)
+  wg::emit(127)
+  wg::emit(127)
+  wg::uleb(1)
+  wg::emit(127)
+  wg::emit(96)
+  wg::uleb(1)
+  wg::emit(127)
+  wg::uleb(0)
+  wg::emit(96)
+  wg::uleb(2)
+  wg::emit(127)
+  wg::emit(127)
+  wg::uleb(1)
+  wg::emit(127)
+  wg::emit(96)
+  wg::uleb(3)
+  wg::emit(127)
+  wg::emit(126)
+  wg::emit(127)
+  wg::uleb(1)
+  wg::emit(127)
+  wg::emit(96)
+  wg::uleb(9)
+  wg::emit(127)
+  wg::emit(127)
+  wg::emit(127)
+  wg::emit(127)
+  wg::emit(127)
+  wg::emit(126)
+  wg::emit(126)
+  wg::emit(127)
+  wg::emit(127)
+  wg::uleb(1)
+  wg::emit(127)
+  wg::emit(96)
+  wg::uleb(1)
+  wg::emit(127)
+  wg::uleb(1)
+  wg::emit(127)
+  l_i = 0
+  loop {
+    let more = (l_i < l_n)
+    let stop_ = !more
+    break if stop_
+    wg::emit(96)
+    let f2 = (l_i * 2)
+    l_ar = ftab[f2]
+    wg::uleb(l_ar)
+    l_k = 0
+    loop {
+      let kd = (l_k == l_ar)
+      break if kd
+      wg::emit(126)
+      l_k = (l_k + 1)
+    }
+    let f21 = (f2 + 1)
+    l_rt = ftab[f21]
+    let isres = (l_rt == 1)
+    if isres {
+      wg::uleb(1)
+      wg::emit(126)
+    } else {
+      wg::uleb(0)
+    }
+    l_i = (l_i + 1)
+  }
+  let tend = glob[G_MODLEN]
+  let tsz = (tend - l_st)
+  wg::patch(l_sp, tsz)
+  wg::emit(2)
+  l_sp = wg::lebslot()
+  l_st = glob[G_MODLEN]
+  wg::uleb(8)
+  wg::name(K_WASI, K_WASI_LEN)
+  wg::name(K_FDW, K_FDW_LEN)
+  wg::emit(0)
+  wg::uleb(0)
+  wg::name(K_WASI, K_WASI_LEN)
+  wg::name(K_PEXIT, K_PEXIT_LEN)
+  wg::emit(0)
+  wg::uleb(1)
+  wg::name(K_WASI, K_WASI_LEN)
+  wg::name(K_FDR, K_FDR_LEN)
+  wg::emit(0)
+  wg::uleb(0)
+  wg::name(K_WASI, K_WASI_LEN)
+  wg::name(K_ASG, K_ASG_LEN)
+  wg::emit(0)
+  wg::uleb(2)
+  wg::name(K_WASI, K_WASI_LEN)
+  wg::name(K_AG, K_AG_LEN)
+  wg::emit(0)
+  wg::uleb(2)
+  wg::name(K_WASI, K_WASI_LEN)
+  wg::name(K_CTG, K_CTG_LEN)
+  wg::emit(0)
+  wg::uleb(3)
+  wg::name(K_WASI, K_WASI_LEN)
+  wg::name(K_PO, K_PO_LEN)
+  wg::emit(0)
+  wg::uleb(4)
+  wg::name(K_WASI, K_WASI_LEN)
+  wg::name(K_FC, K_FC_LEN)
+  wg::emit(0)
+  wg::uleb(5)
+  let iend = glob[G_MODLEN]
+  let isz = (iend - l_st)
+  wg::patch(l_sp, isz)
+  wg::emit(3)
+  l_sp = wg::lebslot()
+  l_st = glob[G_MODLEN]
+  wg::uleb(l_n)
+  l_i = 0
+  loop {
+    let more2 = (l_i < l_n)
+    let stop2 = !more2
+    break if stop2
+    let ti = (l_i + 6)
+    wg::uleb(ti)
+    l_i = (l_i + 1)
+  }
+  let fend = glob[G_MODLEN]
+  let fsz = (fend - l_st)
+  wg::patch(l_sp, fsz)
+  let xtcnt = glob[G_TBLCNT]
+  let xhastbl = (xtcnt > 0)
+  if xhastbl {
+    wg::emit(4)
+    l_sp = wg::lebslot()
+    l_st = glob[G_MODLEN]
+    wg::uleb(1)
+    wg::emit(112)
+    wg::emit(0)
+    wg::uleb(xtcnt)
+    let xtend = glob[G_MODLEN]
+    let xtsz = (xtend - l_st)
+    wg::patch(l_sp, xtsz)
+  }
+  wg::emit(5)
+  l_sp = wg::lebslot()
+  l_st = glob[G_MODLEN]
+  wg::uleb(1)
+  wg::emit(0)
+  let me = glob[G_MEMEND]
+  let me1 = (me + 65535)
+  let pages = (me1 >> 16)
+  wg::uleb(pages)
+  let mend = glob[G_MODLEN]
+  let msz = (mend - l_st)
+  wg::patch(l_sp, msz)
+  wg::emit(7)
+  l_sp = wg::lebslot()
+  l_st = glob[G_MODLEN]
+  wg::uleb(2)
+  wg::name(K_MAIN, K_MAIN_LEN)
+  wg::emit(0)
+  let ent = glob[G_OUT]
+  let eidx = (ent + 8)
+  wg::uleb(eidx)
+  wg::name(K_MEMORY, K_MEMORY_LEN)
+  wg::emit(2)
+  wg::uleb(0)
+  let eend = glob[G_MODLEN]
+  let esz = (eend - l_st)
+  wg::patch(l_sp, esz)
+  let xetc = glob[G_TBLCNT]
+  let xehas = (xetc > 0)
+  if xehas {
+    wg::emit(9)
+    l_sp = wg::lebslot()
+    l_st = glob[G_MODLEN]
+    wg::uleb(1)
+    wg::emit(0)
+    wg::emit(65)
+    wg::sleb(0)
+    wg::emit(11)
+    wg::uleb(xetc)
+    let xecdb = glob[G_CDBASE]
+    let xelo = glob[G_TBLLO]
+    let xebase = (xecdb + xelo)
+    l_i = 0
+    loop {
+      let xemore = (l_i < xetc)
+      let xestop = !xemore
+      break if xestop
+      let xeoff = (l_i * 4)
+      let xep = (xebase + xeoff)
+      let xef = wg::b32(xep)
+      let xef8 = (xef + 8)
+      wg::uleb(xef8)
+      l_i = (l_i + 1)
+    }
+    let xeend2 = glob[G_MODLEN]
+    let xesz2 = (xeend2 - l_st)
+    wg::patch(l_sp, xesz2)
+  }
+  return 0
+}
+
+fn wg::func_begin(p0: i64, p1: i64) -> i64 {
+  glob[G_START] = p0
+  let nf = glob[G_NFUNC]
+  let ok = (p1 == nf)
+  let bad = !ok
+  if bad {
+    wg::unsupported(87, p0)
+  }
+  let ar2 = (p1 * 2)
+  let arity = ftab[ar2]
+  glob[G_ARITY] = arity
+  let rt = (ar2 + 1)
+  let ret = ftab[rt]
+  glob[G_RET] = ret
+  let nf1 = (nf + 1)
+  glob[G_NFUNC] = nf1
+  wg::begin_func()
+  let gout0 = glob[G_OUT]
+  let isent0 = (p1 == gout0)
+  if isent0 {
+    wg::entry_init()
+  }
+  return 0
+}
+
+fn wg::translate() -> i64 {
+  var l_i = 0
+  var l_nn = 1
+  var l_base = 2
+  var l_op = 3
+  var l_a = 4
+  var l_b = 5
+  var l_rel = 6
+  var l_hit = 7
+  var l_st = 8
+  var l_depth = 9
+  var l_lane = 11
+  l_nn = glob[G_NN]
+  l_i = 0
+  loop {
+    let more = (l_i < l_nn)
+    let stop_ = !more
+    break if stop_
+    l_base = wg::nbase(l_i)
+    l_op = wg::b8(l_base)
+    let a8 = (l_base + 8)
+    l_a = wg::b32(a8)
+    let b12 = (l_base + 12)
+    l_b = wg::b32(b12)
+    l_st = glob[G_START]
+    l_rel = (l_i - l_st)
+    l_hit = 0
+    l_depth = glob[G_CTL]
+    let lnx = (l_base + 1)
+    l_lane = wg::b8(lnx)
+    let lh8 = (l_lane >> 4)
+    let isu8 = (lh8 == 5)
+    let at0 = (l_depth == 0)
+    let atn = (l_depth > 0)
+    let isend = (l_op == 84)
+    let fnend = (isend && at0)
+    let scend = (isend && atn)
+    let kfunc = (l_op == 87)
+    if kfunc {
+      l_hit = 1
+      wg::func_begin(l_i, l_a)
+    }
+    let k5 = (l_op == 5)
+    if k5 {
+      l_hit = 1
+      let sh = (l_b << 32)
+      let v = (l_a | sh)
+      wg::emit(66)
+      wg::sleb(v)
+      wg::lset(l_rel)
+    }
+    let k6 = (l_op == 6)
+    if k6 {
+      l_hit = 1
+      wg::emit(32)
+      wg::uleb(l_a)
+      wg::lset(l_rel)
+    }
+    let k7 = (l_op == 7)
+    if k7 {
+      l_hit = 1
+      wg::lget(l_b)
+      wg::emit(33)
+      wg::uleb(l_a)
+    }
+    let k16 = (l_op == 16)
+    if k16 {
+      l_hit = 1
+      wg::bin(124, l_a, l_b, l_rel)
+      if isu8 {
+        wg::mask8(l_rel)
+      }
+    }
+    let k17 = (l_op == 17)
+    if k17 {
+      l_hit = 1
+      wg::bin(125, l_a, l_b, l_rel)
+      if isu8 {
+        wg::mask8(l_rel)
+      }
+    }
+    let k18 = (l_op == 18)
+    if k18 {
+      l_hit = 1
+      wg::bin(126, l_a, l_b, l_rel)
+      if isu8 {
+        wg::mask8(l_rel)
+      }
+    }
+    let k42 = (l_op == 42)
+    if k42 {
+      l_hit = 1
+      wg::bin(131, l_a, l_b, l_rel)
+    }
+    let k43 = (l_op == 43)
+    if k43 {
+      l_hit = 1
+      wg::bin(132, l_a, l_b, l_rel)
+    }
+    let k44 = (l_op == 44)
+    if k44 {
+      l_hit = 1
+      wg::bin(133, l_a, l_b, l_rel)
+    }
+    let k45 = (l_op == 45)
+    if k45 {
+      l_hit = 1
+      if isu8 {
+        wg::shift8(134, l_a, l_b, l_rel)
+        wg::mask8(l_rel)
+      } else {
+        wg::bin(134, l_a, l_b, l_rel)
+      }
+    }
+    let k46 = (l_op == 46)
+    if k46 {
+      l_hit = 1
+      if isu8 {
+        wg::shift8(136, l_a, l_b, l_rel)
+      } else {
+        wg::bin(136, l_a, l_b, l_rel)
+      }
+    }
+    let k56 = (l_op == 56)
+    if k56 {
+      l_hit = 1
+      wg::bin(135, l_a, l_b, l_rel)
+    }
+    let k19 = (l_op == 19)
+    if k19 {
+      l_hit = 1
+      wg::divcheck(l_a, l_b)
+      wg::bin(127, l_a, l_b, l_rel)
+      if isu8 {
+        wg::mask8(l_rel)
+      }
+    }
+    let k47 = (l_op == 47)
+    if k47 {
+      l_hit = 1
+      wg::divcheck(l_a, l_b)
+      wg::bin(129, l_a, l_b, l_rel)
+    }
+    let k20 = (l_op == 20)
+    if k20 {
+      l_hit = 1
+      wg::cmp(85, l_a, l_b, l_rel)
+    }
+    let k24 = (l_op == 24)
+    if k24 {
+      l_hit = 1
+      wg::cmp(83, l_a, l_b, l_rel)
+    }
+    let k25 = (l_op == 25)
+    if k25 {
+      l_hit = 1
+      wg::cmp(81, l_a, l_b, l_rel)
+    }
+    let k57 = (l_op == 57)
+    if k57 {
+      l_hit = 1
+      wg::cmp(84, l_a, l_b, l_rel)
+    }
+    let k37 = (l_op == 37)
+    if k37 {
+      l_hit = 1
+      wg::bin(131, l_a, l_b, l_rel)
+    }
+    let k38 = (l_op == 38)
+    if k38 {
+      l_hit = 1
+      wg::bin(132, l_a, l_b, l_rel)
+    }
+    let k40 = (l_op == 40)
+    if k40 {
+      l_hit = 1
+      wg::lget(l_a)
+      wg::emit(80)
+      wg::emit(173)
+      wg::lset(l_rel)
+    }
+    let k80 = (l_op == 80)
+    if k80 {
+      l_hit = 1
+      wg::emit(2)
+      wg::emit(64)
+      wg::ctl_push(l_rel, 0)
+    }
+    let k81 = (l_op == 81)
+    if k81 {
+      l_hit = 1
+      let lpa = (l_base + 3)
+      let lpf = wg::b8(lpa)
+      let lfuel = (lpf > 0)
+      if lfuel {
+        let lhi = wg::loop_bound(lpf)
+        wg::ctl_fuel(l_rel, lhi)
+      }
+      let lkind = i64(lfuel)
+      wg::emit(3)
+      wg::emit(64)
+      wg::ctl_push(l_rel, lkind)
+    }
+    let k82 = (l_op == 82)
+    if k82 {
+      l_hit = 1
+      wg::ldbool(l_a)
+      wg::emit(4)
+      wg::emit(64)
+      wg::ctl_push(l_rel, 0)
+    }
+    let k83 = (l_op == 83)
+    if k83 {
+      l_hit = 1
+      let elv = (l_b == 1)
+      if elv {
+        let eh = wg::ctl_top()
+        wg::lget(l_a)
+        wg::lset(eh)
+      }
+      wg::emit(5)
+    }
+    if scend {
+      l_hit = 1
+      let bv = (l_b == 1)
+      let h = wg::ctl_pop()
+      if bv {
+        wg::lget(l_a)
+        wg::lset(h)
+      }
+      wg::emit(11)
+      if bv {
+        wg::lget(h)
+        wg::lset(l_rel)
+      }
+    }
+    if fnend {
+      l_hit = 1
+      let rq = glob[G_RET]
+      let isr = (rq == 1)
+      let nfc = glob[G_NFUNC]
+      let curf = (nfc - 1)
+      let gout1 = glob[G_OUT]
+      let isent = (curf == gout1)
+      let isri = i64(isr)
+      if isent {
+        wg::entry_flush(l_a, isri)
+      }
+      if isr {
+        wg::lget(l_a)
+      }
+      wg::end_func(l_rel)
+    }
+    let k85 = (l_op == 85)
+    if k85 {
+      l_hit = 1
+      let bent = wg::ctl_at(l_a)
+      let bkind = (bent & 1)
+      let bfuel = (bkind == 1)
+      let brel = (bent >> 2)
+      if bfuel {
+        wg::fuel_check(brel)
+      }
+      wg::emit(12)
+      wg::uleb(l_a)
+    }
+    let k86 = (l_op == 86)
+    if k86 {
+      l_hit = 1
+      let bient = wg::ctl_at(l_b)
+      let bikind = (bient & 1)
+      let bifuel = (bikind == 1)
+      let birel = (bient >> 2)
+      let bib1 = (l_b + 1)
+      if bifuel {
+        wg::ldbool(l_a)
+        wg::emit(4)
+        wg::emit(64)
+        wg::fuel_check(birel)
+        wg::emit(12)
+        wg::uleb(bib1)
+        wg::emit(11)
+      } else {
+        wg::ldbool(l_a)
+        wg::emit(13)
+        wg::uleb(l_b)
+      }
+    }
+    let k88 = (l_op == 88)
+    if k88 {
+      l_hit = 1
+      let rq2 = glob[G_RET]
+      let isr2 = (rq2 == 1)
+      let nfc2 = glob[G_NFUNC]
+      let curf2 = (nfc2 - 1)
+      let gout2 = glob[G_OUT]
+      let isent2 = (curf2 == gout2)
+      let isr2i = i64(isr2)
+      if isent2 {
+        wg::entry_flush(l_a, isr2i)
+      }
+      if isr2 {
+        wg::lget(l_a)
+      }
+      wg::emit(15)
+    }
+    let k89 = (l_op == 89)
+    if k89 {
+      l_hit = 1
+      let cf2 = (l_a * 2)
+      let nar = ftab[cf2]
+      let cf21 = (cf2 + 1)
+      let crt = ftab[cf21]
+      let ca0 = (l_b & 65535)
+      let ca1 = (l_b >> 16)
+      let cg0 = (nar > 0)
+      if cg0 {
+        wg::lget(ca0)
+      }
+      let cg1 = (nar > 1)
+      if cg1 {
+        wg::lget(ca1)
+      }
+      let cg2 = (nar > 2)
+      if cg2 {
+        let cpa2 = glob[G_PA2]
+        wg::lget(cpa2)
+      }
+      let cg3 = (nar > 3)
+      if cg3 {
+        let cpa3 = glob[G_PA3]
+        wg::lget(cpa3)
+      }
+      wg::emit(16)
+      let cfi = (l_a + 8)
+      wg::uleb(cfi)
+      let crn = (crt == 1)
+      if crn {
+        wg::lset(l_rel)
+      }
+    }
+    let k90 = (l_op == 90)
+    if k90 {
+      l_hit = 1
+      glob[G_PA2] = l_a
+      glob[G_PA3] = l_b
+    }
+    let k29 = (l_op == 41)
+    if k29 {
+      l_hit = 1
+      let lh = (l_lane >> 4)
+      let tou8 = (lh == 5)
+      let tou8i = i64(tou8)
+      wg::cast(l_a, l_rel, tou8i)
+    }
+    let k96 = (l_op == 96)
+    if k96 {
+      l_hit = 1
+      wg::rnew(l_a, l_b, l_rel)
+    }
+    let k97 = (l_op == 97)
+    if k97 {
+      l_hit = 1
+      wg::rgrow(l_a, l_b, l_rel)
+    }
+    let k8 = (l_op == 8)
+    if k8 {
+      l_hit = 1
+      wg::cdlen(l_a, l_rel)
+    }
+    let k9 = (l_op == 9)
+    if k9 {
+      l_hit = 1
+      let isi64c = (lh8 == 2)
+      let isi64 = i64(isi64c)
+      wg::cdload(l_a, l_b, l_rel, isi64)
+    }
+    let k91 = (l_op == 91)
+    if k91 {
+      l_hit = 1
+      wg::brtable(l_a, l_b)
+    }
+    let k92 = (l_op == 92)
+    if k92 {
+      l_hit = 1
+      wg::calli(l_a, l_b, l_rel)
+    }
+    let k101 = (l_op == 101)
+    let k105 = (l_op == 105)
+    let kfree = (k101 || k105)
+    if kfree {
+      l_hit = 1
+      wg::rfree(l_a)
+    }
+    let k102 = (l_op == 102)
+    let k103 = (l_op == 103)
+    let klease = (k102 || k103)
+    if klease {
+      l_hit = 1
+    }
+    let k104 = (l_op == 104)
+    if k104 {
+      l_hit = 1
+      wg::rmove(l_a, l_b)
+    }
+    let k98 = (l_op == 98)
+    if k98 {
+      l_hit = 1
+      wg::rlen(l_a, l_rel)
+    }
+    let k99 = (l_op == 99)
+    if k99 {
+      l_hit = 1
+      wg::rload(l_a, l_b, l_rel)
+    }
+    let k100 = (l_op == 100)
+    if k100 {
+      l_hit = 1
+      let sidx = (l_b & 65535)
+      let sval = (l_b >> 16)
+      wg::rstore(l_a, sidx, sval)
+    }
+    let k112 = (l_op == 112)
+    if k112 {
+      l_hit = 1
+      wg::sys_argc()
+      wg::lset(l_rel)
+    }
+    let k113 = (l_op == 113)
+    if k113 {
+      l_hit = 1
+      let av_idx = (l_a & 65535)
+      let av_slot = (l_a >> 16)
+      let av_off = (l_b & 65535)
+      let av_len = (l_b >> 16)
+      wg::sys_argv(av_idx, av_slot, av_off, av_len)
+      wg::lset(l_rel)
+    }
+    let k114 = (l_op == 114)
+    if k114 {
+      l_hit = 1
+      let oa_p2 = glob[G_PA2]
+      let oa_p3 = glob[G_PA3]
+      wg::sys_openat(l_a, l_b, oa_p2, oa_p3)
+      wg::lset(l_rel)
+    }
+    let k115 = (l_op == 115)
+    if k115 {
+      l_hit = 1
+      let rd_fd = (l_a & 65535)
+      let rd_slot = (l_a >> 16)
+      let rd_off = (l_b & 65535)
+      let rd_len = (l_b >> 16)
+      wg::sys_read(rd_fd, rd_slot, rd_off, rd_len)
+      wg::lset(l_rel)
+    }
+    let k117 = (l_op == 117)
+    if k117 {
+      l_hit = 1
+      wg::sys_close(l_a)
+      wg::lset(l_rel)
+    }
+    let k119 = (l_op == 119)
+    if k119 {
+      l_hit = 1
+      wg::sys_clock(l_a)
+      wg::lset(l_rel)
+    }
+    let k116 = (l_op == 116)
+    if k116 {
+      l_hit = 1
+      wg::syswrite(l_a, l_b, l_rel)
+    }
+    let k120 = (l_op == 120)
+    if k120 {
+      l_hit = 1
+      wg::sysexit(l_a, l_rel)
+    }
+    let nohit = (l_hit == 0)
+    if nohit {
+      wg::unsupported(l_op, l_i)
+    }
+    l_i = (l_i + 1)
+  }
+  return 0
+}
+
+fn wg::i32c(p0: i64) -> i64 {
+  wg::emit(65)
+  wg::sleb(p0)
+  return 0
+}
+
+fn wg::i64c(p0: i64) -> i64 {
+  wg::emit(66)
+  wg::sleb(p0)
+  return 0
+}
+
+fn wg::ldi32(p0: i64) -> i64 {
+  wg::i32c(p0)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  return 0
+}
+
+fn wg::ldi64(p0: i64) -> i64 {
+  wg::i32c(p0)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  return 0
+}
+
+fn wg::st32() -> i64 {
+  wg::emit(54)
+  wg::emit(2)
+  wg::emit(0)
+  return 0
+}
+
+fn wg::st64() -> i64 {
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  return 0
+}
+
+fn wg::errmap() -> i64 {
+  wg::emit(65)
+  wg::sleb(8336)
+  wg::emit(106)
+  wg::emit(45)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(173)
+  wg::emit(66)
+  wg::sleb(-1)
+  wg::emit(126)
+  return 0
+}
+
+fn wg::c_range(p0: i64) -> i64 {
+  wg::lget(p0)
+  wg::i64c(3)
+  wg::emit(89)
+  wg::lget(p0)
+  wg::i64c(1024)
+  wg::emit(83)
+  wg::emit(113)
+  return 0
+}
+
+fn wg::vfd_val(p0: i64) -> i64 {
+  wg::lget(p0)
+  wg::i64c(0)
+  wg::c_range(p0)
+  wg::emit(27)
+  wg::i64c(8)
+  wg::emit(126)
+  wg::i64c(16)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  return 0
+}
+
+fn wg::valid_fd(p0: i64) -> i64 {
+  wg::lget(p0)
+  wg::i64c(0)
+  wg::emit(81)
+  wg::vfd_val(p0)
+  wg::i64c(0)
+  wg::emit(82)
+  wg::emit(114)
+  return 0
+}
+
+fn wg::std_fd(p0: i64) -> i64 {
+  wg::lget(p0)
+  wg::i64c(1)
+  wg::emit(81)
+  wg::lget(p0)
+  wg::i64c(2)
+  wg::emit(81)
+  wg::emit(114)
+  return 0
+}
+
+fn wg::rights(p0: i64) -> i64 {
+  wg::lget(p0)
+  wg::i64c(3)
+  wg::emit(131)
+  wg::i64c(1)
+  wg::emit(82)
+  wg::emit(173)
+  wg::i64c(2)
+  wg::emit(126)
+  wg::lget(p0)
+  wg::i64c(3)
+  wg::emit(131)
+  wg::i64c(0)
+  wg::emit(82)
+  wg::emit(173)
+  wg::i64c(64)
+  wg::emit(126)
+  wg::emit(124)
+  return 0
+}
+
+fn wg::slice_check(p0: i64, p1: i64, p2: i64) -> i64 {
+  wg::lget(p0)
+  wg::i64c(0)
+  wg::emit(83)
+  wg::lget(p1)
+  wg::i64c(0)
+  wg::emit(83)
+  wg::emit(114)
+  wg::lget(p0)
+  wg::lenemit(p2)
+  wg::emit(85)
+  wg::emit(114)
+  wg::lget(p1)
+  wg::lenemit(p2)
+  wg::lget(p0)
+  wg::emit(125)
+  wg::emit(85)
+  wg::emit(114)
+  wg::exit_if(71)
+  return 0
+}
+
+fn wg::iov_set(p0: i64, p1: i64, p2: i64) -> i64 {
+  wg::i32c(0)
+  wg::i64c(p0)
+  wg::lget(p1)
+  wg::emit(124)
+  wg::emit(167)
+  wg::st32()
+  wg::i32c(4)
+  wg::lget(p2)
+  wg::emit(167)
+  wg::st32()
+  return 0
+}
+
+fn wg::sys_argc() -> i64 {
+  wg::i32c(0)
+  wg::i32c(8)
+  wg::emit(16)
+  wg::uleb(3)
+  wg::emit(26)
+  wg::emit(65)
+  wg::sleb(0)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::emit(66)
+  wg::sleb(1)
+  wg::emit(125)
+  return 0
+}
+
+fn wg::sys_clock(p0: i64) -> i64 {
+  wg::i32c(8208)
+  wg::lget(p0)
+  wg::emit(167)
+  wg::i64c(1)
+  wg::i32c(0)
+  wg::emit(16)
+  wg::uleb(5)
+  wg::st32()
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::errmap()
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(0)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(11)
+  return 0
+}
+
+fn wg::sys_close(p0: i64) -> i64 {
+  wg::lget(p0)
+  wg::i64c(0)
+  wg::emit(83)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(-9)
+  wg::emit(5)
+  wg::lget(p0)
+  wg::i64c(2)
+  wg::emit(87)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(-1)
+  wg::emit(5)
+  wg::vfd_val(p0)
+  wg::i64c(0)
+  wg::emit(82)
+  wg::emit(4)
+  wg::emit(126)
+  wg::vfd_val(p0)
+  wg::emit(167)
+  wg::emit(16)
+  wg::uleb(7)
+  wg::emit(26)
+  wg::i64c(16)
+  wg::lget(p0)
+  wg::i64c(8)
+  wg::emit(126)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(66)
+  wg::sleb(0)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(66)
+  wg::sleb(0)
+  wg::emit(5)
+  wg::emit(66)
+  wg::sleb(-9)
+  wg::emit(11)
+  wg::emit(11)
+  wg::emit(11)
+  return 0
+}
+
+fn wg::sys_read(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  let rb = wg::rtab(p1, 0)
+  wg::slice_check(p2, p3, p1)
+  wg::valid_fd(p0)
+  wg::emit(4)
+  wg::emit(126)
+  wg::iov_set(rb, p2, p3)
+  wg::i32c(8208)
+  wg::vfd_val(p0)
+  wg::emit(167)
+  wg::i32c(0)
+  wg::i32c(1)
+  wg::i32c(8)
+  wg::emit(16)
+  wg::uleb(2)
+  wg::st32()
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::errmap()
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(8)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::emit(11)
+  wg::emit(5)
+  wg::emit(66)
+  wg::sleb(-9)
+  wg::emit(11)
+  return 0
+}
+
+fn wg::sys_write(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  let rb = wg::rtab(p1, 0)
+  wg::slice_check(p2, p3, p1)
+  wg::std_fd(p0)
+  wg::vfd_val(p0)
+  wg::i64c(0)
+  wg::emit(82)
+  wg::emit(114)
+  wg::emit(4)
+  wg::emit(126)
+  wg::iov_set(rb, p2, p3)
+  wg::i32c(8208)
+  wg::lget(p0)
+  wg::vfd_val(p0)
+  wg::std_fd(p0)
+  wg::emit(27)
+  wg::emit(167)
+  wg::i32c(0)
+  wg::i32c(1)
+  wg::i32c(8)
+  wg::emit(16)
+  wg::uleb(0)
+  wg::st32()
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::errmap()
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(8)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::emit(11)
+  wg::emit(5)
+  wg::emit(66)
+  wg::sleb(-9)
+  wg::emit(11)
+  return 0
+}
+
+fn wg::sys_argv(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  let rb = wg::rtab(p1, 0)
+  wg::slice_check(p2, p3, p1)
+  wg::i32c(0)
+  wg::i32c(8)
+  wg::emit(16)
+  wg::uleb(3)
+  wg::emit(26)
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(63)
+  wg::emit(0)
+  wg::emit(173)
+  wg::i64c(65536)
+  wg::emit(126)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8216)
+  wg::emit(65)
+  wg::sleb(0)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::i64c(4)
+  wg::emit(126)
+  wg::emit(65)
+  wg::sleb(8)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::emit(124)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8216)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(16)
+  wg::emit(136)
+  wg::i64c(1)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(64)
+  wg::emit(0)
+  wg::emit(26)
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(167)
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(0)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::i64c(4)
+  wg::emit(126)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(16)
+  wg::uleb(4)
+  wg::emit(26)
+  wg::lget(p0)
+  wg::emit(65)
+  wg::sleb(0)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::i64c(1)
+  wg::emit(125)
+  wg::emit(84)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(65)
+  wg::sleb(8224)
+  wg::emit(65)
+  wg::sleb(8208)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::lget(p0)
+  wg::i64c(4)
+  wg::emit(126)
+  wg::emit(124)
+  wg::i64c(4)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(66)
+  wg::sleb(0)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(2)
+  wg::emit(64)
+  wg::emit(3)
+  wg::emit(64)
+  wg::emit(65)
+  wg::sleb(8224)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(45)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(69)
+  wg::emit(13)
+  wg::emit(1)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(66)
+  wg::sleb(1)
+  wg::emit(124)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(12)
+  wg::emit(0)
+  wg::emit(11)
+  wg::emit(11)
+  wg::emit(65)
+  wg::sleb(8232)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8232)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::lget(p3)
+  wg::emit(86)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(-34)
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(66)
+  wg::sleb(0)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(2)
+  wg::emit(64)
+  wg::emit(3)
+  wg::emit(64)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8232)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(90)
+  wg::emit(13)
+  wg::emit(1)
+  wg::i64c(rb)
+  wg::lget(p2)
+  wg::emit(124)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(65)
+  wg::sleb(8224)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(45)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(58)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(65)
+  wg::sleb(8240)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(66)
+  wg::sleb(1)
+  wg::emit(124)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(12)
+  wg::emit(0)
+  wg::emit(11)
+  wg::emit(11)
+  wg::emit(65)
+  wg::sleb(8232)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(11)
+  wg::emit(5)
+  wg::emit(66)
+  wg::sleb(-22)
+  wg::emit(11)
+  return 0
+}
+
+fn wg::sys_openat(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  let rb = wg::rtab(p1, 0)
+  let po = (p2 & 65535)
+  let pl = (p2 >> 16)
+  let fn_ = (p3 & 65535)
+  wg::slice_check(po, pl, p1)
+  wg::lget(fn_)
+  wg::i64c(-593604)
+  wg::emit(131)
+  wg::i64c(0)
+  wg::emit(82)
+  wg::lget(fn_)
+  wg::i64c(3)
+  wg::emit(131)
+  wg::i64c(3)
+  wg::emit(81)
+  wg::emit(114)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(-22)
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(8248)
+  wg::emit(66)
+  wg::sleb(0)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8256)
+  wg::emit(66)
+  wg::sleb(0)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(2)
+  wg::emit(64)
+  wg::emit(3)
+  wg::emit(64)
+  wg::emit(65)
+  wg::sleb(8256)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::lget(pl)
+  wg::emit(90)
+  wg::emit(13)
+  wg::emit(1)
+  wg::emit(65)
+  wg::sleb(8248)
+  wg::emit(65)
+  wg::sleb(8248)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(rb)
+  wg::lget(po)
+  wg::emit(124)
+  wg::emit(65)
+  wg::sleb(8256)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(45)
+  wg::emit(0)
+  wg::emit(0)
+  wg::emit(69)
+  wg::emit(173)
+  wg::emit(124)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8256)
+  wg::emit(65)
+  wg::sleb(8256)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(66)
+  wg::sleb(1)
+  wg::emit(124)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(12)
+  wg::emit(0)
+  wg::emit(11)
+  wg::emit(11)
+  wg::lget(pl)
+  wg::i64c(0)
+  wg::emit(81)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(-2)
+  wg::emit(5)
+  wg::lget(pl)
+  wg::i64c(4096)
+  wg::emit(89)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(-36)
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(8248)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(0)
+  wg::emit(82)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(-22)
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(8264)
+  wg::emit(66)
+  wg::sleb(3)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(2)
+  wg::emit(64)
+  wg::emit(3)
+  wg::emit(64)
+  wg::emit(65)
+  wg::sleb(8264)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(1024)
+  wg::emit(90)
+  wg::emit(13)
+  wg::emit(1)
+  wg::i64c(16)
+  wg::emit(65)
+  wg::sleb(8264)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(8)
+  wg::emit(126)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(80)
+  wg::emit(13)
+  wg::emit(1)
+  wg::emit(65)
+  wg::sleb(8264)
+  wg::emit(65)
+  wg::sleb(8264)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(66)
+  wg::sleb(1)
+  wg::emit(124)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(12)
+  wg::emit(0)
+  wg::emit(11)
+  wg::emit(11)
+  wg::emit(65)
+  wg::sleb(8264)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(1024)
+  wg::emit(90)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(-24)
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(8280)
+  wg::i64c(3)
+  wg::vfd_val(p0)
+  wg::lget(p0)
+  wg::i64c(-100)
+  wg::emit(81)
+  wg::emit(27)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8280)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(0)
+  wg::emit(82)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(65)
+  wg::sleb(8272)
+  wg::emit(65)
+  wg::sleb(8280)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(167)
+  wg::i32c(1)
+  wg::i64c(rb)
+  wg::lget(po)
+  wg::emit(124)
+  wg::emit(167)
+  wg::lget(pl)
+  wg::emit(167)
+  wg::lget(fn_)
+  wg::i64c(64)
+  wg::emit(131)
+  wg::i64c(6)
+  wg::emit(136)
+  wg::lget(fn_)
+  wg::i64c(65536)
+  wg::emit(131)
+  wg::i64c(15)
+  wg::emit(136)
+  wg::emit(132)
+  wg::lget(fn_)
+  wg::i64c(128)
+  wg::emit(131)
+  wg::i64c(5)
+  wg::emit(136)
+  wg::emit(132)
+  wg::lget(fn_)
+  wg::i64c(512)
+  wg::emit(131)
+  wg::i64c(6)
+  wg::emit(136)
+  wg::emit(132)
+  wg::emit(167)
+  wg::rights(fn_)
+  wg::rights(fn_)
+  wg::lget(fn_)
+  wg::i64c(1024)
+  wg::emit(131)
+  wg::i64c(10)
+  wg::emit(136)
+  wg::lget(fn_)
+  wg::i64c(2048)
+  wg::emit(131)
+  wg::i64c(9)
+  wg::emit(136)
+  wg::emit(132)
+  wg::emit(167)
+  wg::emit(65)
+  wg::sleb(8)
+  wg::emit(16)
+  wg::uleb(6)
+  wg::emit(54)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8272)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(4)
+  wg::emit(126)
+  wg::emit(65)
+  wg::sleb(8272)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::errmap()
+  wg::emit(5)
+  wg::emit(65)
+  wg::sleb(8264)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(8)
+  wg::emit(126)
+  wg::i64c(16)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(65)
+  wg::sleb(8)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8264)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(11)
+  wg::emit(5)
+  wg::emit(66)
+  wg::sleb(-9)
+  wg::emit(11)
+  wg::emit(11)
+  wg::emit(11)
+  wg::emit(11)
+  wg::emit(11)
+  wg::emit(11)
+  return 0
+}
+
+fn wg::datasec() -> i64 {
+  var l_i = 0
+  var l_sp = 1
+  var l_st = 2
+  var l_j = 3
+  wg::emit(11)
+  l_sp = wg::lebslot()
+  l_st = glob[G_MODLEN]
+  let dsn = glob[G_NSEG]
+  let dsc = (dsn + 1)
+  wg::uleb(dsc)
+  wg::emit(0)
+  wg::emit(65)
+  wg::sleb(8336)
+  wg::emit(11)
+  wg::uleb(256)
+  l_i = 0
+  loop {
+    let more = (l_i < 256)
+    let stop_ = !more
+    break if stop_
+    let ix = (K_ERRTAB + l_i)
+    let c = wdata[ix]
+    let ci = i64(c)
+    wg::emit(ci)
+    l_i = (l_i + 1)
+  }
+  l_i = 0
+  loop {
+    let sn = glob[G_NSEG]
+    let sm = (l_i < sn)
+    let sstop = !sm
+    break if sstop
+    let sb3 = (l_i * 3)
+    let saddr = stab[sb3]
+    let sl1 = (sb3 + 1)
+    let slen = stab[sl1]
+    let sl2 = (sb3 + 2)
+    let slo = stab[sl2]
+    let scdb = glob[G_CDBASE]
+    let sfrom = (scdb + slo)
+    wg::emit(0)
+    wg::emit(65)
+    wg::sleb(saddr)
+    wg::emit(11)
+    wg::uleb(slen)
+    l_j = 0
+    loop {
+      let jm = (l_j < slen)
+      let jstop = !jm
+      break if jstop
+      let jix = (sfrom + l_j)
+      let jb = image[jix]
+      let jbi = i64(jb)
+      wg::emit(jbi)
+      l_j = (l_j + 1)
+    }
+    l_i = (l_i + 1)
+  }
+  let dend = glob[G_MODLEN]
+  let dsz = (dend - l_st)
+  wg::patch(l_sp, dsz)
+  return 0
+}
+
+fn wg::writeout() -> i64 {
+  var l_o = 0
+  var l_p = 1
+  var l_w = 2
+  l_p = glob[G_MODLEN]
+  l_o = 0
+  loop {
+    let more = (l_o < l_p)
+    let stop_ = !more
+    break if stop_
+    let len_ = (l_p - l_o)
+    l_w = sys_write(1, modbuf, l_o, len_)
+    let bad = (l_w < 1)
+    if bad {
+      sys_exit(3)
+    }
+    l_o = (l_o + l_w)
+  }
+  return 0
+}
+
+fn wg::rtab(p0: i64, p1: i64) -> i64 {
+  let s3 = (p0 * 6)
+  let ix = (s3 + p1)
+  let v = rtab[ix]
+  return v
+}
+
+fn wg::dstr(p0: i64, p1: i64) -> i64 {
+  var l_i = 2
+  l_i = 0
+  loop {
+    let more = (l_i < p1)
+    let stop_ = !more
+    break if stop_
+    let ix = (p0 + l_i)
+    let c = wdata[ix]
+    let ci = i64(c)
+    wg::emit(ci)
+    l_i = (l_i + 1)
+  }
+  return 0
+}
+
+fn wg::name(p0: i64, p1: i64) -> i64 {
+  wg::uleb(p1)
+  wg::dstr(p0, p1)
+  return 0
+}
+
+fn wg::bounds(p0: i64, p1: i64) -> i64 {
+  wg::lget(p0)
+  wg::lenemit(p1)
+  wg::emit(90)
+  wg::emit(4)
+  wg::emit(64)
+  wg::emit(65)
+  wg::sleb(71)
+  wg::emit(16)
+  wg::emit(1)
+  wg::emit(11)
+  return 0
+}
+
+fn wg::addr(p0: i64, p1: i64, p2: i64) -> i64 {
+  wg::lget(p0)
+  wg::emit(66)
+  wg::sleb(p2)
+  wg::emit(126)
+  wg::emit(66)
+  wg::sleb(p1)
+  wg::emit(124)
+  wg::emit(167)
+  return 0
+}
+
+fn wg::rload(p0: i64, p1: i64, p2: i64) -> i64 {
+  let rbase = wg::rtab(p0, 0)
+  let resz = wg::rtab(p0, 2)
+  wg::bounds(p1, p0)
+  wg::addr(p1, rbase, resz)
+  let isu8 = (resz == 1)
+  if isu8 {
+    wg::emit(45)
+    wg::emit(0)
+    wg::emit(0)
+    wg::emit(173)
+  } else {
+    wg::emit(41)
+    wg::emit(3)
+    wg::emit(0)
+  }
+  wg::lset(p2)
+  return 0
+}
+
+fn wg::rstore(p0: i64, p1: i64, p2: i64) -> i64 {
+  let rbase = wg::rtab(p0, 0)
+  let resz = wg::rtab(p0, 2)
+  wg::bounds(p1, p0)
+  wg::addr(p1, rbase, resz)
+  let isu8 = (resz == 1)
+  if isu8 {
+    wg::lget(p2)
+    wg::emit(167)
+    wg::emit(58)
+    wg::emit(0)
+    wg::emit(0)
+  } else {
+    wg::lget(p2)
+    wg::emit(55)
+    wg::emit(3)
+    wg::emit(0)
+  }
+  return 0
+}
+
+fn wg::rlen(p0: i64, p1: i64) -> i64 {
+  wg::lenemit(p0)
+  wg::lset(p1)
+  return 0
+}
+
+fn wg::syswrite(p0: i64, p1: i64, p2: i64) -> i64 {
+  let fdn = (p0 & 65535)
+  let slot = (p0 >> 16)
+  let offn = (p1 & 65535)
+  let lenn = (p1 >> 16)
+  wg::sys_write(fdn, slot, offn, lenn)
+  wg::lset(p2)
+  return 0
+}
+
+fn wg::sysexit(p0: i64, p1: i64) -> i64 {
+  wg::lget(p0)
+  wg::lset(p1)
+  wg::emit(66)
+  wg::sleb(63)
+  wg::lget(p1)
+  wg::lget(p1)
+  wg::emit(66)
+  wg::sleb(63)
+  wg::emit(85)
+  wg::emit(27)
+  wg::lset(p1)
+  wg::emit(66)
+  wg::sleb(0)
+  wg::lget(p1)
+  wg::lget(p1)
+  wg::emit(66)
+  wg::sleb(0)
+  wg::emit(83)
+  wg::emit(27)
+  wg::lset(p1)
+  wg::lget(p1)
+  wg::emit(167)
+  wg::emit(16)
+  wg::emit(1)
+  return 0
+}
+
+fn wg::cast(p0: i64, p1: i64, p2: i64) -> i64 {
+  wg::lget(p0)
+  let tt = (p2 == 1)
+  if tt {
+    wg::emit(66)
+    wg::sleb(255)
+    wg::emit(131)
+  }
+  wg::lset(p1)
+  return 0
+}
+
+fn wg::bad_region(p0: i64) -> i64 {
+  wg::mstr(K_ERR_REG, K_ERR_REG_LEN)
+  wg::mhex(p0, 2)
+  wg::die()
+  return 0
+}
+
+fn wg::lenemit(p0: i64) -> i64 {
+  let cell = wg::rtab(p0, 5)
+  let nocell = (cell == 0)
+  if nocell {
+    let cl = wg::rtab(p0, 1)
+    wg::emit(66)
+    wg::sleb(cl)
+  } else {
+    wg::emit(65)
+    wg::sleb(cell)
+    wg::emit(41)
+    wg::emit(3)
+    wg::emit(0)
+  }
+  return 0
+}
+
+fn wg::rnew(p0: i64, p1: i64, p2: i64) -> i64 {
+  let base = wg::rtab(p0, 0)
+  let esz = wg::rtab(p0, 2)
+  let mn = wg::rtab(p0, 3)
+  let mx = wg::rtab(p0, 4)
+  let cell = wg::rtab(p0, 5)
+  wg::lget(p1)
+  wg::i64c(mn)
+  wg::emit(84)
+  wg::lget(p1)
+  wg::i64c(mx)
+  wg::emit(86)
+  wg::emit(114)
+  wg::exit_if(74)
+  wg::i32c(base)
+  wg::i32c(0)
+  wg::lget(p1)
+  wg::i64c(esz)
+  wg::emit(126)
+  wg::emit(167)
+  wg::emit(252)
+  wg::uleb(11)
+  wg::emit(0)
+  let nocell = (cell == 0)
+  let hascell = !nocell
+  if hascell {
+    wg::i32c(cell)
+    wg::lget(p1)
+    wg::emit(55)
+    wg::emit(3)
+    wg::emit(0)
+  }
+  wg::lget(p1)
+  wg::lset(p2)
+  return 0
+}
+
+fn wg::rgrow(p0: i64, p1: i64, p2: i64) -> i64 {
+  let base = wg::rtab(p0, 0)
+  let esz = wg::rtab(p0, 2)
+  let mn = wg::rtab(p0, 3)
+  let mx = wg::rtab(p0, 4)
+  let cell = wg::rtab(p0, 5)
+  wg::lget(p1)
+  wg::i64c(0)
+  wg::emit(83)
+  wg::lenemit(p0)
+  wg::lget(p1)
+  wg::emit(124)
+  wg::i64c(mn)
+  wg::emit(83)
+  wg::emit(114)
+  wg::lenemit(p0)
+  wg::lget(p1)
+  wg::emit(124)
+  wg::i64c(mx)
+  wg::emit(85)
+  wg::emit(114)
+  wg::exit_if(74)
+  wg::i32c(base)
+  wg::lenemit(p0)
+  wg::i64c(esz)
+  wg::emit(126)
+  wg::emit(167)
+  wg::emit(106)
+  wg::i32c(0)
+  wg::lget(p1)
+  wg::i64c(esz)
+  wg::emit(126)
+  wg::emit(167)
+  wg::emit(252)
+  wg::uleb(11)
+  wg::emit(0)
+  let nocell = (cell == 0)
+  let hascell = !nocell
+  if hascell {
+    wg::i32c(cell)
+    wg::lenemit(p0)
+    wg::lget(p1)
+    wg::emit(124)
+    wg::emit(55)
+    wg::emit(3)
+    wg::emit(0)
+  }
+  wg::lenemit(p0)
+  wg::lget(p1)
+  wg::emit(124)
+  wg::lset(p2)
+  return 0
+}
+
+fn wg::entry_init() -> i64 {
+  var l_i = 0
+  l_i = 0
+  loop {
+    let more = (l_i < 8)
+    let stop_ = !more
+    break if stop_
+    let cell = wg::rtab(l_i, 5)
+    let hascell = (cell > 0)
+    if hascell {
+      let mn = wg::rtab(l_i, 3)
+      wg::i32c(cell)
+      wg::i64c(mn)
+      wg::emit(55)
+      wg::emit(3)
+      wg::emit(0)
+    }
+    l_i = (l_i + 1)
+  }
+  let inslot = glob[G_INSLOT]
+  let hasin = (inslot > 0)
+  if hasin {
+    let sl = (inslot - 1)
+    wg::prefill(sl)
+  }
+  return 0
+}
+
+fn wg::prefill(p0: i64) -> i64 {
+  let base = wg::rtab(p0, 0)
+  let mx = wg::rtab(p0, 4)
+  let cell = wg::rtab(p0, 5)
+  let mx1 = (mx + 1)
+  wg::emit(2)
+  wg::emit(64)
+  wg::emit(3)
+  wg::emit(64)
+  wg::i32c(0)
+  wg::i64c(base)
+  wg::i32c(cell)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(124)
+  wg::emit(167)
+  wg::emit(54)
+  wg::emit(2)
+  wg::emit(0)
+  wg::i32c(4)
+  wg::i64c(mx1)
+  wg::i32c(cell)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::emit(125)
+  wg::emit(167)
+  wg::emit(54)
+  wg::emit(2)
+  wg::emit(0)
+  wg::i32c(0)
+  wg::i32c(0)
+  wg::i32c(1)
+  wg::i32c(16)
+  wg::emit(16)
+  wg::uleb(2)
+  wg::emit(26)
+  wg::i32c(16)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(69)
+  wg::emit(13)
+  wg::uleb(1)
+  wg::i32c(cell)
+  wg::i32c(cell)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i32c(16)
+  wg::emit(40)
+  wg::emit(2)
+  wg::emit(0)
+  wg::emit(173)
+  wg::emit(124)
+  wg::emit(55)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i32c(cell)
+  wg::emit(41)
+  wg::emit(3)
+  wg::emit(0)
+  wg::i64c(mx)
+  wg::emit(85)
+  wg::exit_if(74)
+  wg::emit(12)
+  wg::uleb(0)
+  wg::emit(11)
+  wg::emit(11)
+  return 0
+}
+
+fn wg::entry_flush(p0: i64, p1: i64) -> i64 {
+  let outslot = glob[G_OUTSLOT]
+  let hasout = (outslot > 0)
+  if hasout {
+    let so = (outslot - 1)
+    let obase = wg::rtab(so, 0)
+    let oesz = wg::rtab(so, 2)
+    wg::i32c(0)
+    wg::i32c(obase)
+    wg::emit(54)
+    wg::emit(2)
+    wg::emit(0)
+    wg::i32c(4)
+    wg::lenemit(so)
+    wg::i64c(oesz)
+    wg::emit(126)
+    wg::emit(167)
+    wg::emit(54)
+    wg::emit(2)
+    wg::emit(0)
+  } else {
+    wg::i32c(8)
+    let hasret = (p1 == 1)
+    if hasret {
+      wg::lget(p0)
+    } else {
+      wg::i64c(0)
+    }
+    wg::emit(55)
+    wg::emit(3)
+    wg::emit(0)
+    wg::i32c(0)
+    wg::i32c(8)
+    wg::emit(54)
+    wg::emit(2)
+    wg::emit(0)
+    wg::i32c(4)
+    wg::i32c(8)
+    wg::emit(54)
+    wg::emit(2)
+    wg::emit(0)
+  }
+  wg::i32c(1)
+  wg::i32c(0)
+  wg::i32c(1)
+  wg::i32c(16)
+  wg::emit(16)
+  wg::uleb(0)
+  wg::emit(26)
+  return 0
+}
+
+fn wg::cdlen(p0: i64, p1: i64) -> i64 {
+  let t1 = (p0 * 3)
+  let ix = (t1 + 1)
+  let len_ = stab[ix]
+  wg::i64c(len_)
+  wg::lset(p1)
+  return 0
+}
+
+fn wg::cdload(p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  let t3 = (p0 * 3)
+  let base = stab[t3]
+  let isi = (p3 == 1)
+  if isi {
+    wg::i32c(base)
+    wg::lget(p1)
+    wg::emit(167)
+    wg::emit(106)
+    wg::emit(41)
+    wg::emit(3)
+    wg::emit(0)
+  } else {
+    wg::i32c(base)
+    wg::lget(p1)
+    wg::emit(167)
+    wg::emit(106)
+    wg::emit(45)
+    wg::emit(0)
+    wg::emit(0)
+    wg::emit(173)
+  }
+  wg::lset(p2)
+  return 0
+}
+
+fn wg::brtarget(p0: i64) -> i64 {
+  let ent = wg::ctl_at(p0)
+  let bk = (ent & 1)
+  let isb = (bk == 1)
+  if isb {
+    wg::unsupported(91, 0)
+  }
+  wg::uleb(p0)
+  return 0
+}
+
+fn wg::brtable(p0: i64, p1: i64) -> i64 {
+  var l_i = 2
+  let t3 = (p1 * 3)
+  let tlo = btab[t3]
+  let tc1 = (t3 + 1)
+  let tcnt = btab[tc1]
+  let tc2 = (t3 + 2)
+  let tdef = btab[tc2]
+  let cdb = glob[G_CDBASE]
+  let base0 = (cdb + tlo)
+  wg::lget(p0)
+  wg::emit(167)
+  wg::i32c(tcnt)
+  wg::lget(p0)
+  wg::i64c(tcnt)
+  wg::emit(84)
+  wg::emit(27)
+  wg::emit(14)
+  wg::uleb(tcnt)
+  l_i = 0
+  loop {
+    let more = (l_i < tcnt)
+    let stop_ = !more
+    break if stop_
+    let ii = (l_i * 4)
+    let pos = (base0 + ii)
+    let dep = wg::b32(pos)
+    wg::brtarget(dep)
+    l_i = (l_i + 1)
+  }
+  wg::brtarget(tdef)
+  return 0
+}
+
+fn wg::calli(p0: i64, p1: i64, p2: i64) -> i64 {
+  let tid = (p0 & 65535)
+  let inode = (p0 >> 16)
+  let tbad = (tid > 0)
+  if tbad {
+    wg::unsupported(92, 0)
+  }
+  let cdb = glob[G_CDBASE]
+  let elo = glob[G_TBLLO]
+  let ebase = (cdb + elo)
+  let f0 = wg::b32(ebase)
+  let f0x2 = (f0 * 2)
+  let nar = ftab[f0x2]
+  let f0r = (f0x2 + 1)
+  let crt = ftab[f0r]
+  let typ = (f0 + 6)
+  let ca0 = (p1 & 65535)
+  let ca1 = (p1 >> 16)
+  let cg0 = (nar > 0)
+  if cg0 {
+    wg::lget(ca0)
+  }
+  let cg1 = (nar > 1)
+  if cg1 {
+    wg::lget(ca1)
+  }
+  let cg2 = (nar > 2)
+  if cg2 {
+    wg::unsupported(92, 0)
+  }
+  let cnt = glob[G_TBLCNT]
+  wg::lget(inode)
+  wg::i64c(cnt)
+  wg::emit(84)
+  wg::emit(69)
+  wg::exit_if(76)
+  wg::lget(inode)
+  wg::emit(167)
+  wg::emit(17)
+  wg::uleb(typ)
+  wg::emit(0)
+  let crn = (crt == 1)
+  if crn {
+    wg::lset(p2)
+  }
+  return 0
+}
+
+fn wg::rfree(p0: i64) -> i64 {
+  let fcell = wg::rtab(p0, 5)
+  let fhas = (fcell > 0)
+  if fhas {
+    wg::i32c(fcell)
+    wg::i64c(0)
+    wg::emit(55)
+    wg::emit(3)
+    wg::emit(0)
+  }
+  return 0
+}
+
+fn wg::rmove(p0: i64, p1: i64) -> i64 {
+  let mbs = wg::rtab(p0, 0)
+  let mbd = wg::rtab(p1, 0)
+  let mesz = wg::rtab(p0, 2)
+  let mscell = wg::rtab(p0, 5)
+  let mdcell = wg::rtab(p1, 5)
+  wg::i32c(mbd)
+  wg::i32c(mbs)
+  wg::lenemit(p0)
+  wg::i64c(mesz)
+  wg::emit(126)
+  wg::emit(167)
+  wg::emit(252)
+  wg::uleb(10)
+  wg::emit(0)
+  wg::emit(0)
+  let mdhas = (mdcell > 0)
+  if mdhas {
+    wg::i32c(mdcell)
+    wg::lenemit(p0)
+    wg::emit(55)
+    wg::emit(3)
+    wg::emit(0)
+  }
+  let mshas = (mscell > 0)
+  if mshas {
+    wg::i32c(mscell)
+    wg::i64c(0)
+    wg::emit(55)
+    wg::emit(3)
+    wg::emit(0)
+  }
+  return 0
+}
+
+entry fn wg::main() -> i64 {
+  let ac = wg::b32(24)
+  let pc = wg::b32(28)
+  let nc = wg::b32(32)
+  let out_ = wg::b32(36)
+  glob[G_NN] = nc
+  glob[G_NP] = pc
+  let acn = (ac * 16)
+  let pbase = (acn + 64)
+  glob[G_PBASE] = pbase
+  let pcn = (pc * 16)
+  let nbase = (pbase + pcn)
+  glob[G_NBASE] = nbase
+  let ncb = (nc * 16)
+  let cdb = (nbase + ncb)
+  glob[G_CDBASE] = cdb
+  let obase = (out_ * 16)
+  let ofr = (nbase + obase)
+  let ofr8 = (ofr + 8)
+  let ofid = wg::b32(ofr8)
+  glob[G_OUT] = ofid
+  glob[G_NFUNC] = 0
+  glob[G_CTL] = 0
+  glob[G_ERRLEN] = 0
+  glob[G_MEMEND] = 8592
+  wg::scan()
+  wg::sections()
+  wg::emit(10)
+  let csp = wg::lebslot()
+  glob[G_CSIZE] = csp
+  let cst = glob[G_MODLEN]
+  let nf = glob[G_NFUNCS]
+  wg::uleb(nf)
+  wg::translate()
+  let nf2 = glob[G_NFUNC]
+  let same = (nf2 == nf)
+  let diff = !same
+  if diff {
+    wg::unsupported(0, 0)
+  }
+  let cend = glob[G_MODLEN]
+  let csz = (cend - cst)
+  wg::patch(csp, csz)
+  wg::datasec()
+  wg::writeout()
+  sys_exit(0)
+  return 0
+}
+
