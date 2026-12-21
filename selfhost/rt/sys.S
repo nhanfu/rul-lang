@@ -1569,3 +1569,38 @@ rt_leave:
         pop rbx
         pop rbp
         ret
+
+# SysEventfd: A0 init (u32), A1 flags (EFD_SEMAPHORE 1, EFD_NONBLOCK 0x800; EFD_CLOEXEC is always set).
+# Claims a guest fd in the VFD table with kind 4 (eventfd), as rt_epoll_create does with kind 3.
+        .globl rt_eventfd
+rt_eventfd:
+        mov r14, [r15 + A0]
+        mov r13, [r15 + A1]
+        mov rax, r14
+        shr rax, 32
+        jnz .Lr_einval
+        mov rax, 0x80801
+        not rax
+        test r13, rax
+        jnz .Lr_einval
+        or r13, 0x80000
+        call rt_valloc
+        test rax, rax
+        js .Lr_ret
+        mov rdi, r14
+        mov rsi, r13
+        mov eax, 290
+        syscall
+        test rax, rax
+        js 1f
+        call rt_relocate
+        test rax, rax
+        js .Lr_ret
+        mov rcx, [r15 + VFD]
+        lea rcx, [rcx + r8*8]
+        mov [rcx], eax
+        mov dword ptr [rcx + 4], 4
+        mov rax, r8
+        ret
+1:      call rt_vfree
+        ret
