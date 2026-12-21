@@ -62,39 +62,142 @@ Gates after this change (from the worktree): bootstrap stage 2 == stage 3 (30526
 and 51: the csv_kernel.rul path is gone); tier0 30/0 and tier0_f64 20/0; check_bench 83/0;
 check_issue 199 same, 47 different, 69 unsupported (unchanged; the 47 are the pre-existing ones).
 
-## desktop_core (D-B1): not ported yet (status)
+## desktop_core (D-B1): done
 
-- Import contracts: desktop_core.rul declares region effects for slot 0 only (for slab::free,
-  slab::offset, slab::live_count) where the lowered stdlib/slab.rux also touches slab.data (slot 1).
-  Linking against the current stdlib fails with RUL-E078 on slab::free. The three missing effects
-  were added to a local copy as proofs 137..139 (new numbers at the end, no renumbering), and the
-  link then passes. That copy was reverted (not committed); the port must carry this fix.
-- Shared build of the same program: `x64 --shared` reports `ERR unsupported program shape 1f`
-  (bad_shape 31). A minimal reproducer also fails: `region inbuf: u8 slot 0` and
-  `export fn f(n) effects(slot 0 leased->leased) @c_export("f", "buf_ro(0),i64", "i64")` gives
-  the same error, so the cause is the CallerBuf export, not the stdlib. Scalar shared exports build.
-- Not found: which code path raises 31. The only literal 31 is in cg::c_phase, which is reached only
-  from cg::c_main (under colm). A debug marker in c_main did not fire for the buffer image, so the
-  path is still unknown. A change to cg::c_is (shared images are not columnar) did not remove the
-  error and was reverted.
-- Still to do: the CallerBuf wrapper in sh_wrap (pairs of C registers, leased/owned region binding,
-  null and overlap checks, status < 0 without running nodes), the Rux port (1185 lines), and a C
-  host harness (cc is available) for differential tests.
+Port: examples/desktop_host/rul_core/desktop_core.rux; desktop_core.rul is removed (git rm).
+Check: selfhost/check_desktop_core.sh (new). Red before the fix: `FAIL: oracle build --shared:
+rul-selfhost: ERR unsupported program shape 1f`. Green: `desktop_core: 27 calls, subject == oracle`.
 
-## http_kv_server (D-B3): blocked (status)
+Oracle (decided): the original desktop_core.rul (read from commit f2c0d9f, the last commit with the
+file), linked with `rul link --shared` against the stdlib lowered from stdlib/*.rux, and built with
+`rul build --shared`. The oracle is that .rul with
+three lines added (the proofs 137..139: `func_region_effect` slot 1 for slab::free,
+slab::offset, slab::live_count; without them the link fails with RUL-E078, since the stdlib slab
+touches slab.data). Both libraries are loaded by a C harness (cc) and given the same 27 calls: JSON
+command sets, request bodies, HTTP responses, and the buffer contract cases (empty, null, null with
+bytes, too short, overlapping). The status, the bits and every output buffer must be identical, the
+first JSON total must be 1750, and the contract cases must give -1 (null) and -4 (overlap). Why this
+oracle: the .rul is the program's own statement of behaviour and the Rust reference is not runnable
+here. Limit: the oracle and the port share the x64 backend and the stdlib, so a fault common to both
+is not seen.
 
-- The original .rul links and vfy accepts it, but no backend runs it: x64 reports
-  `unsupported opcode 8c` (ChanBindEventfd), tier0 reports `unsupported opcode 8b` (SysEventfd).
-  Without a reference output the port cannot be differential-tested, so it is not ported.
-- The 17-channel and spawn arity errors are real (`too many channels (16 at most)`,
-  `wrong number of arguments for spawn`), but the program never reaches them.
-- Unblock: x64 and tier0 lowering for SysEventfd (0x8B) and ChanBindEventfd (0x8C), or a reference
-  run on another machine.
+x64 fix (selfhost/x64.rux, the shared-library section; no ISA or verifier change):
+- The shape 1f came from main, not from cg::c_phase: `rbad = rhas && shp` refused every declared
+  region in a shared image (bad_shape 31). Now only input and output regions are refused.
+- sh_regs (called by sh_init): the descriptors of the declared regions as the executable's start-up
+  writes them (base = fresh mapping, len = min, max, element size).
+- sh_cdisp: the C argument of each export parameter. A buf_ro or buf_mut takes two integer
+  registers (pointer, byte length).
+- sh_checks, before any node runs: -1 null pointer with bytes; -2 pointer or length not a multiple of
+  the element size (checked for 8-byte elements; u8 has none); -3 element count outside the region's
+  min..max; -4 two buffers overlap or their range wraps. More than six integer argument registers
+  is shape 55.
+- sh_bind: the region's base and len (in elements) are set for each call.
+- sh_args: the scalar parameters go to RDI, RSI, RDX, RCX in order; buffers are not Rul arguments.
+  Scalars beyond four are still not passed (unchanged).
+- Not done: the RFC's runtime limits on leased buffers (no grow or free). The wrapper does not
+  enforce them; the port never grows or frees them.
 
-## sqlite_service (D-B4): not ported yet
+Imports: the port declares each import with `effects(...)` (`import fn slab::free(h: i64) -> i64
+effects(slots 0,1 owned->owned)`), which rux turns into `func_region_effect` proofs. The slab
+imports carry slot 1 (the three added proofs). The other imports and the three exports carry the
+footprints of the .rul proofs 51..136 (the export effects give slot 15 leased, the rest owned).
 
-Status: the check is in place and red (`selfhost/check_sqlite_service.sh`, commit 1dbd441). The Rux
-program `perf/v0_9_exit/sqlite_service.rux` is not written, and the `.rul` is not removed.
+Port notes: the three node functions 27, 28, 29 are the three c_exports, with the same order of
+side effects (slab allocation order decides the handles) and the same region slots. The constant
+text (82 bytes, `desk_text`) is copied at the offsets the .rul uses: json.out at 0, 32, 64, 96, 128
+and httpc.scratch at 0, 32, 64, 96. The 32-byte header of apply_json_cmd is written by put64.
+Observed behaviour (identical in the oracle): a delete_id that matches an item deletes it and the
+total excludes it (the first JSON gives 1750; with delete_id 2 it gives 500).
+
+Not verified: buffers with 8-byte elements (the desktop has only u8 buffers); shape 55; the max
+bound (-3) and the min bound (the harness line is limited to 8 KiB, and the regions have min 0); the
+Rust host (examples/desktop_host, cargo) was not run; the export table order is apply, build, parse.
+
+Gates (worktree rux-rest, after this change): bootstrap stage 2 == stage 3 (318062 bytes x64);
+check_x64 291/0 (fixpoint ok); check_vfy corpus 217/0, mutants 684/0; check_cli 115/0; check_csv_kernel
+9 same, 0 different; check_m7 all PASS; check_rux 197 pass, 0 fail; check_desktop_core green.
+
+## http_kv_server (D-B3): ported, check green for workers=1
+
+Status: `perf/v0_8_exit/http_kv_server.rux` is written and compiles; `selfhost/check_http_kv_server.sh`
+prints `http_kv_server: 27 same, 0 different` (17 workers=1 scenarios, 8 CLI cases, and a start-up check
+for workers=2 and 4). `perf/v0_8_exit/http_kv_server.rul` is removed with `git rm`.
+
+Decisions:
+
+1. Channels: 8 inboxes (one per worker; requests and responses share it, a response has 8 added to the
+   op byte at envelope offset 16), plus start-up (i64) and gate (i64): 10 channels, within the 16 limit.
+   The envelope pool of the .rul is dropped (it needs a region received back while it is moved).
+2. Spawn argument: one packed i64, `worker id | workers << 8 | port << 16`. Spawn arity is unchanged.
+3. Checker rule (`selfhost/rux.rux`, `G_MOVED`, per function body): no call while any region of the
+   body is moved or dropped; a send moves its region; branches and loop passes must leave the same
+   set. So the worker loop is: an inline `try_recv` (no call before it), all calls while `http.env` is
+   owned, and the single `send` (or `drop`) as the last action. At most one envelope leaves per
+   iteration. A second forward is deferred: the connection keeps its request bytes in rxbuf and the
+   flag FL_FWD (16), and it is packed in a later iteration. Equal behaviour for workers=1, where no
+   forward ever happens.
+4. The stdlib packer `http::pack_shard_req` is not called. Its effect needs `http.env` moved at entry,
+   and the verifier (`RegionTypestateMismatch`, "callee precondition") rejects an owned env at that
+   call, while the Rux checker rejects a moved or dropped env. No call can satisfy both. The port writes
+   the same envelope bytes inline (`http_kv::pack_req`, same header and the same 256/65536 limits).
+5. `/shutdown` only sets the flag and queues the inbox close (`wst[10]`); the worker loop closes the
+   inboxes at the end of that iteration, before the send/drop (a call under a moved region is refused).
+6. Effects: the channel helpers declare `slot 22` only. Without an effect the verifier gives them every
+   slot, which exceeds the footprint of a worker.
+
+Runtime limit found (not a port bug; the original has it too): the x64 runtime runs tasks as
+cooperative green threads on ONE OS thread, and main blocks in kernel `epoll_wait`, which never yields.
+Spawned workers never run their loop: with workers=2 about half the connections time out, with 4
+almost all do, and `/shutdown` does not exit (strace shows one pid). So the check runs the multi-worker
+cases as a start-up check only (READY line, process alive). Multi-worker serving needs a runtime that
+yields in `epoll_wait`; that is outside this port.
+
+## sqlite_service (D-B4): done
+
+Status: `perf/v0_9_exit/sqlite_service.rux` is written, `perf/v0_9_exit/sqlite_service.rul` is removed
+(git rm), and `selfhost/check_sqlite_service.sh` is green: `sqlite_service: 16 same, 0 different`
+against the original binary built from `360f169` (the check itself is unchanged).
+
+What the port does, mirroring the decompiled original (`selfhost/build/decompile --compact` of the
+linked reference, node functions 13..20 of the .rul):
+
+- Same structure: one epoll loop over a 64-event batch and 32 connection slots, listener accept with
+  `sys_accept(fd, 2048)`, per-slot rx buffer (128 KiB) and tx buffer (256 KiB), the same record of 8
+  i64 fields per slot (fd, rx length, tx position, tx length, close-after-drain, shutdown, registered
+  events, peer EOF; the comment at the head of the file names them), `EPOLL_CTL_MOD` to EPOLLOUT while
+  a tx backlog exists and back to EPOLLIN when the rx side has room.
+- The response bytes, the 503 `db busy` pair (keep-alive and close variants, copied from the .rul
+  data group), the stats text `<count> <sum>\n` and the 65-byte hex answer of PUT are the same.
+- The `/stats` path test is the .rul's `is_stats_path` (first space-delimited token of the request
+  line is exactly `/stats`).
+- Each `lease http.rx { }` around `parse_req` and `fmt_resp_rx_body`, and `lease sqlite.val { }` around
+  SHA256, follows the .rul's RegionLease pairs.
+
+Decisions taken on points the brief did not cover (D-B4 follow-up):
+
+- D-S1. SHA256 is declared `extern "libcrypto.so.3" fn SHA256(ro, i64, mut) -> i64`. Rux has no void
+  extern; the .rul's `ret=void` is replaced by an ignored i64 result. Same call, same buffers.
+- D-S2. `sys_setsockopt` is written with the .rul's literal arguments: listener `(fd, 1, 1)`, accepted
+  `(fd, 2, 1)`. The values are copied as they are; their meaning is the runtime's, not this port's.
+- D-S3. The argument count is `sys_argc()` of Rux, which counts the user arguments (not argv[0]); the
+  .rul's `SysArgc < 2` test becomes `sys_argc() < 2`, the same one-argument and no-argument exits.
+- D-S4. Rux `@bound` is a checked loop limit (trap 70 when exceeded). The first draft had 65600 on
+  the response copy in `append_tx` and on the request scan of `is_stats_path`; a 64 KiB GET answers
+  65628 bytes and the run died with exit 70. Both bounds are now 131072 (the rx and tx buffer sizes).
+  This is a bound on the loop, not a change of behaviour.
+- D-S5. `break` in Rux leaves only the innermost loop, so the .rul's `Br 2`/`Br 3` exits are written as
+  a flag (`backlog`) or as a return from the helper (`serve` returns the stop flag).
+
+Verification beyond the check (scratch scripts in the job tmp directory, not committed): 10 extra
+scenarios against the same reference binary, all same: pipelined requests on one connection, DELETE
+of missing and present keys, PATCH and POST on known routes (405), 400 on a bad request line, a
+`Connection: close` request, a stats call after writes, POST /stats, five concurrent connections,
+64 KiB values with twelve pipelined GETs (787690 bytes of answers, the EPOLLOUT path), an empty
+connection, a request split over two writes, and a POST /shutdown in the middle of a pipeline. A restart
+test on the same database file: the value written before shutdown is read back and the stats match.
+Not verified: the 503 `db busy` answers (they need a locked database), the EINTR and EAGAIN paths of
+the epoll loop, and any run with more than 32 simultaneous connections.
 
 D-B4 decision: no language change is needed. `sys_accept(fd, flags)`, the two-argument form, lowers
 to `SysAccept a=$fd b=none c=none d=$flags`. That is the original's shape: `a=$sk b=none c=none
@@ -119,9 +222,7 @@ the port (0..65535). argc below 3 exits 1. Exit codes: 2 open failed, 3 ledger i
 POST /shutdown, GET /stats (answers `<count> <sum>`), 405 for a known route with another method, 404
 otherwise, 400 and 413 from the request parser.
 
-Remaining work: transcribe `process_conn_rx` (node function 18, about 380 nodes: request
-accumulation, routing, sqlite calls, response choice, consumed bytes), the epoll loop and slot table
-of `sqlite_svc::main` (node function 20), `flush_conn_tx` (16), `close_conn` (17), and the helper
-functions 13 (sha256 hex), 14 (is_stats_path), 15 (append to tx) and 19 (decimal parse of the port).
-The differential is `selfhost/check_sqlite_service.sh`; its self-test with the reference on both
-sides gives 16 same, 0 different.
+The differential is `selfhost/check_sqlite_service.sh` (16 same, 0 different). Stale references to the
+removed `.rul` remain in the goldens, which were not re-blessed: `selfhost/golden/vfy/corpus.txt` (line 69),
+`selfhost/golden/check/summary.txt` (line 619), `selfhost/golden/x64/skipped.txt` (line 13) and
+`selfhost/golden/asm/SHA256SUMS` (line 69).

@@ -1,0 +1,987 @@
+# Rux form of the v0.8 exit program: a thread-per-core HTTP/1.1 key-value server (http_kv_server).
+# Linked with stdlib/io.rux and stdlib/http.rux; the reference is the .rul at f2c0d9f and the check is
+# selfhost/check_http_kv_server.sh.
+#
+# Structure as in the .rul: main is worker 0 and spawns workers 1..n-1. Each worker has its own
+# SO_REUSEPORT listener, epoll set, connection table and key-value shard. A request for another shard
+# travels as the region envelope http.env through the inbox channel of the target worker.
+#
+# Deviations (D-B3, see selfhost/design/port-group-b.md):
+#  - one inbox channel per worker carries requests and responses; a response has 8 added to the op byte
+#    at envelope offset 16 (receiver subtracts it);
+#  - spawn argument packs worker id | workers << 8 | port << 16;
+#  - the checker rule "no call while a region is moved or dropped" (selfhost/rux.rux, G_MOVED) means the
+#    envelope is sent only as the LAST action of a worker-loop iteration. Each iteration starts with an
+#    inline receive, runs all calls while http.env is owned, and ends with the one send or a drop.
+#    At most one envelope leaves per iteration; further forwards wait in the connection (FL_FWD).
+#  - a deferred forward keeps its request bytes in rxbuf and is parsed again when it is packed.
+#
+# Channels: 0..7 the inboxes (one per worker), 8 the start-up channel (i64), 9 the start gate (i64).
+
+cap STDIO | NET | TASK | DIVERGE
+
+import region io.out: u8 slot 0 len 65536
+import region http.rx: u8 slot 1 min 0 max 1048576
+import region http.tx: u8 slot 2 min 0 max 1048576
+import region http.req: i64 slot 3 min 0 max 16
+import region http.env: u8 slot 4 min 0 max 73728
+import region http.env_meta: i64 slot 5 min 0 max 16
+import region http.kv_meta: i64 slot 6 min 0 max 16
+import region http.kv_kmeta: i64 slot 7 min 0 max 1048576
+import region http.kv_hash: i64 slot 8 min 0 max 1048576
+import region http.kv_vmeta: i64 slot 9 min 0 max 1048576
+import region http.kv_keys: u8 slot 10 min 0 max 16777216
+import region http.kv_vals: u8 slot 11 min 0 max 67108864
+import region http.kv_kmeta_s: i64 slot 12 min 0 max 1048576
+import region http.kv_hash_s: i64 slot 13 min 0 max 1048576
+import region http.kv_vmeta_s: i64 slot 14 min 0 max 1048576
+import region http.kv_keys_s: u8 slot 15 min 0 max 16777216
+import region http.kv_vals_s: u8 slot 16 min 0 max 67108864
+
+# Per-worker state, allocated by worker_init in the task that runs the worker.
+region conns: i64 slot 17 min 0 max 2048
+region rxbuf: u8 slot 18 min 0 max 20971520
+region txbuf: u8 slot 19 min 0 max 20971520
+region evs: i64 slot 20 min 0 max 256
+region sa: u8 slot 21 min 0 max 64
+region wst: i64 slot 22 min 0 max 16
+region handles: i64 slot 23 min 0 max 16
+
+import fn io::write_all_out(fd: i64, off: i64, len: i64) -> i64 effects(slot 0 owned->owned)
+import fn io::fmt_u64_out(dst_off: i64, val: i64) -> i64 effects(slot 0 owned->owned)
+import fn http::parse_req(rx_off: i64, rx_len: i64) -> i64 effects(slot 1 leased->leased, slot 3 owned->owned)
+import fn http::fmt_resp_fixed(out: i64, kind: i64, keep_alive: i64) -> i64 effects(slot 2 owned->owned)
+import fn http::key_shard(key_off: i64, key_len: i64, worker_count: i64) -> i64 effects(slot 1 leased->leased)
+import fn http::unpack_shard_req() -> i64 effects(slot 4 owned->owned, slot 5 owned->owned)
+import fn http::unpack_shard_resp() -> i64 effects(slot 4 owned->owned, slot 5 owned->owned)
+import fn http::fmt_resp_env(out: i64) -> i64 effects(slot 2 owned->owned, slot 4 owned->owned, slot 5 owned->owned)
+import fn http::kv_init(cap_pow2: i64) -> i64 effects(slots 6,7,8,9,10,11,12,13,14,15,16 owned->owned)
+import fn http::kv_put(key_off: i64, key_len: i64, val_off: i64, val_len: i64) -> i64 effects(slot 4 owned->owned, slots 6,7,8,9,10,11,12,13,14,15,16 owned->owned)
+import fn http::kv_get(key_off: i64, key_len: i64) -> i64 effects(slot 4 owned->owned, slots 6,7,8,9,10 owned->owned)
+import fn http::kv_del(key_off: i64, key_len: i64) -> i64 effects(slot 4 owned->owned, slots 6,7,8,9,10 owned->owned)
+import fn http::pack_shard_resp(origin: i64, conn: i64, status_kind: i64, keep_alive: i64) -> i64 effects(slot 4 owned->owned, slot 6 owned->owned, slot 11 owned->owned)
+import fn http::kv_put_rx(key_off: i64, key_len: i64, val_off: i64, val_len: i64) -> i64 effects(slot 1 leased->leased, slots 6,7,8,9,10,11,12,13,14,15,16 owned->owned)
+import fn http::kv_get_rx(key_off: i64, key_len: i64) -> i64 effects(slot 1 leased->leased, slots 6,7,8,9,10 owned->owned)
+import fn http::kv_del_rx(key_off: i64, key_len: i64) -> i64 effects(slot 1 leased->leased, slots 6,7,8,9,10 owned->owned)
+import fn http::fmt_resp_kv(out: i64, keep_alive: i64) -> i64 effects(slot 2 owned->owned, slot 6 owned->owned, slot 11 owned->owned)
+
+const RX_SLOT = 81920
+const MAX_CONNS = 256
+const LISTEN_BACKLOG = 1024
+const ACCEPT_FLAGS = 2048
+const EVENT_CAP = 128
+const EPOLL_IN = 1
+const EPOLL_CTL_ADD_OP = 1
+const EPOLL_OUT = 4
+const EPOLL_ERR_HUP = 24
+const REG_IN = 8
+const REG_OUT = 4
+const FL_CLOSE = 1
+const FL_EOF = 2
+const FL_FWD = 16
+const FL_KEEP = 19
+const FL_REGISTERED = 12
+const SO_REUSEADDR_OPT = 1
+const TCP_NODELAY_OPT = 2
+const SO_REUSEPORT_OPT = 3
+const RSP_BIAS = 8
+const SPAWN_SHIFT_W = 8
+const SPAWN_SHIFT_P = 16
+const ENV_CAP = 73728
+
+chan inbox0: slot 0 cap 2048 kind region u8 max 73728
+chan inbox1: slot 1 cap 2048 kind region u8 max 73728
+chan inbox2: slot 2 cap 2048 kind region u8 max 73728
+chan inbox3: slot 3 cap 2048 kind region u8 max 73728
+chan inbox4: slot 4 cap 2048 kind region u8 max 73728
+chan inbox5: slot 5 cap 2048 kind region u8 max 73728
+chan inbox6: slot 6 cap 2048 kind region u8 max 73728
+chan inbox7: slot 7 cap 2048 kind region u8 max 73728
+chan startup: slot 8 cap 16 kind i64
+chan gate: slot 9 cap 1 kind i64
+
+data ready_msg { MSG = "READY " }
+
+# Binds the inbox of worker wid to the eventfd evfd.
+fn http_kv::ch_bind(wid: i64, evfd: i64) -> i64 effects(slot 22 owned->owned) {
+  var st = 0
+  switch wid {
+    0 => { st = bind_eventfd(inbox0, evfd) }
+    1 => { st = bind_eventfd(inbox1, evfd) }
+    2 => { st = bind_eventfd(inbox2, evfd) }
+    3 => { st = bind_eventfd(inbox3, evfd) }
+    4 => { st = bind_eventfd(inbox4, evfd) }
+    5 => { st = bind_eventfd(inbox5, evfd) }
+    6 => { st = bind_eventfd(inbox6, evfd) }
+    else => { st = bind_eventfd(inbox7, evfd) }
+  }
+  return st
+}
+
+fn http_kv::ch_close(idx: i64) -> i64 effects(slot 22 owned->owned) {
+  var st = 0
+  switch idx {
+    0 => { st = close(inbox0) }
+    1 => { st = close(inbox1) }
+    2 => { st = close(inbox2) }
+    3 => { st = close(inbox3) }
+    4 => { st = close(inbox4) }
+    5 => { st = close(inbox5) }
+    6 => { st = close(inbox6) }
+    else => { st = close(inbox7) }
+  }
+  return st
+}
+
+fn http_kv::close_all_req(workers: i64) -> i64 effects(slot 22 owned->owned) {
+  var i = 0
+  while i < workers @bound(8) {
+    let c = http_kv::ch_close(i)
+    i += 1
+  }
+  return 0
+}
+
+# Binds 127.0.0.1:port with SO_REUSEADDR and SO_REUSEPORT and listens; returns the descriptor or -errno.
+fn http_kv::bind_listener(port: i64) -> i64 effects(slot 21 owned->owned) {
+  new(sa, 64)
+  sa[0] = u8(2)
+  sa[2] = u8(port >> 8)
+  sa[3] = u8(port)
+  sa[4] = u8(127)
+  sa[7] = u8(1)
+  let fd = sys_socket(2, 1, ACCEPT_FLAGS)
+  if fd < 0 {
+    return fd
+  }
+  let o1 = sys_setsockopt(fd, SO_REUSEADDR_OPT, 1)
+  let o2 = sys_setsockopt(fd, SO_REUSEPORT_OPT, 1)
+  let bn = sys_bind(fd, sa, 0, 16)
+  if bn < 0 {
+    let cl = sys_close(fd)
+    return bn
+  }
+  let ls = sys_listen(fd, LISTEN_BACKLOG)
+  if ls < 0 {
+    let cl = sys_close(fd)
+    return ls
+  }
+  return fd
+}
+
+# Registers connection c with epoll for the events it wants: read while its receive side is open and
+# idle, write while transmit bytes are pending.
+fn http_kv::conn_update_epoll(c: i64) -> i64 effects(slots 17,22 owned->owned) {
+  let base = c << 3
+  let fd = conns[base]
+  if fd < 3 {
+    return 0
+  }
+  var fl = conns[base + 6]
+  var reg = 0
+  if (fl & REG_IN) > 0 {
+    reg = 1
+  }
+  if (fl & REG_OUT) > 0 {
+    reg = reg | 4
+  }
+  var want = 0
+  if ((fl & 3) == 0) && (conns[base + 2] < RX_SLOT) && ((fl & FL_FWD) == 0) {
+    want = 1
+  }
+  if conns[base + 4] > 0 {
+    want = want | 4
+  }
+  if reg == want {
+    return 0
+  }
+  var op = 3
+  if want == 0 {
+    op = 2
+  } else {
+    if reg == 0 {
+      op = 1
+    }
+  }
+  var ev = want
+  if ev == 0 {
+    ev = 1
+  }
+  let ctl = sys_epoll_ctl(wst[2], op, fd, ev, c + 2)
+  fl = fl & FL_KEEP
+  if (want & 1) > 0 {
+    fl = fl | REG_IN
+  }
+  if (want & 4) > 0 {
+    fl = fl | REG_OUT
+  }
+  conns[base + 6] = fl
+  return 0
+}
+
+fn http_kv::conn_close(c: i64) -> i64 effects(slots 17,22 owned->owned) {
+  let base = c << 3
+  let fd = conns[base]
+  if fd < 3 {
+    return 0
+  }
+  if (conns[base + 6] & FL_REGISTERED) > 0 {
+    let d = sys_epoll_ctl(wst[2], 2, fd, 1, c + 2)
+  }
+  let cl = sys_close(fd)
+  conns[base] = -1
+  conns[base + 2] = 0
+  conns[base + 3] = 0
+  conns[base + 4] = 0
+  conns[base + 5] = 0
+  conns[base + 6] = 0
+  return 0
+}
+
+# Writes the pending transmit bytes of connection c. Returns 0 drained, 1 closed, 2 still pending.
+fn http_kv::conn_flush_tx(c: i64) -> i64 effects(slots 17,19,22 owned->owned) {
+  let base = c << 3
+  let fd = conns[base]
+  if fd < 3 {
+    return 1
+  }
+  let dst = c * RX_SLOT
+  var off = conns[base + 3]
+  var len = conns[base + 4]
+  while len > 0 @bound(81920) {
+    let w = sys_write(fd, txbuf, dst + off, len)
+    if w == -4 {
+      continue
+    }
+    if w == -11 {
+      conns[base + 3] = off
+      conns[base + 4] = len
+      let u = http_kv::conn_update_epoll(c)
+      return 2
+    }
+    if !(w > 0) {
+      let cl = http_kv::conn_close(c)
+      return 1
+    }
+    off = off + w
+    len = len - w
+  }
+  conns[base + 3] = 0
+  conns[base + 4] = 0
+  if (conns[base + 6] & FL_CLOSE) > 0 {
+    let cl = http_kv::conn_close(c)
+    return 1
+  }
+  let u = http_kv::conn_update_epoll(c)
+  return 0
+}
+
+# Writes wlen bytes of http.tx to connection c; the rest, when the socket is full, is kept in txbuf.
+# Returns 0 ok, 1 closed, 2 partial (pending).
+fn http_kv::conn_send_tx(c: i64, wlen: i64, close_after: i64) -> i64 effects(slots 2,17,19,22 owned->owned) {
+  let base = c << 3
+  let fd = conns[base]
+  if fd < 3 {
+    return 1
+  }
+  var off = 0
+  var len = wlen
+  while len > 0 @bound(1000000) {
+    let w = sys_write(fd, http.tx, off, len)
+    if w == -4 {
+      continue
+    }
+    if w == -11 {
+      let dst = c * RX_SLOT
+      var i = 0
+      while i < len @bound(81920) {
+        txbuf[dst + i] = http.tx[off + i]
+        i += 1
+      }
+      conns[base + 3] = 0
+      conns[base + 4] = len
+      if close_after > 0 {
+        conns[base + 6] = conns[base + 6] | FL_CLOSE
+      }
+      let u = http_kv::conn_update_epoll(c)
+      return 2
+    }
+    if !(w > 0) {
+      let cl = http_kv::conn_close(c)
+      return 1
+    }
+    off = off + w
+    len = len - w
+  }
+  if close_after > 0 {
+    let cl = http_kv::conn_close(c)
+    return 1
+  }
+  return 0
+}
+
+# Keeps the rem unparsed bytes of http.rx (from cur) for connection c in rxbuf.
+fn http_kv::save_rx_tail(c: i64, cur: i64, rem: i64) -> i64 effects(slots 1,17,18 owned->owned) {
+  let base = c << 3
+  if rem > 0 {
+    let dst = c * RX_SLOT
+    var i = 0
+    while i < rem @bound(81920) {
+      rxbuf[dst + i] = http.rx[cur + i]
+      i += 1
+    }
+    conns[base + 2] = rem
+  } else {
+    conns[base + 2] = 0
+  }
+  return 0
+}
+
+# Parses and answers the requests of connection c in http.rx (total_len bytes). A request for another
+# shard is not packed here: the connection waits with FL_FWD and its request bytes stay in rxbuf.
+fn http_kv::conn_process_rx(c: i64, total_len: i64) -> i64 effects(slots 1,2,3,6,7,8,9,10,11,12,13,14,15,16,17,18,19,22 owned->owned) {
+  var cur = 0
+  var rem = total_len
+  let wid = wst[0]
+  let workers = wst[1]
+  let base = c << 3
+  while rem > 0 @bound(1000000) {
+    var st = 0
+    lease http.rx {
+      st = http::parse_req(cur, rem)
+    }
+    let consumed = http.req[1]
+    let method = http.req[2]
+    let route = http.req[3]
+    let key_off = http.req[4]
+    let key_len = http.req[5]
+    let body_off = http.req[6]
+    let body_len = http.req[7]
+    let keep = http.req[8]
+    if st == 0 {
+      let sv = http_kv::save_rx_tail(c, cur, rem)
+      let up = http_kv::conn_update_epoll(c)
+      return 0
+    }
+    var resp_len = 0
+    var close_after = 1 - keep
+    if st == 1 {
+      if route == 1 {
+        resp_len = http::fmt_resp_fixed(0, 0, keep)
+      } else {
+        if route == 3 {
+          resp_len = http::fmt_resp_fixed(0, 2, 0)
+          let sd = http_kv::conn_send_tx(c, resp_len, 1)
+          wst[5] = 1
+          wst[10] = 1
+          return 0
+        }
+        var target = 0
+        lease http.rx {
+          target = http::key_shard(key_off, key_len, workers)
+        }
+        if target == wid {
+          if method == 1 {
+            lease http.rx {
+              let g = http::kv_get_rx(key_off, key_len)
+            }
+            resp_len = http::fmt_resp_kv(0, keep)
+          } else {
+            if method == 2 {
+              lease http.rx {
+                let p = http::kv_put_rx(key_off, key_len, body_off, body_len)
+              }
+              resp_len = http::fmt_resp_fixed(0, 0, keep)
+            } else {
+              var dres = 0
+              lease http.rx {
+                dres = http::kv_del_rx(key_off, key_len)
+              }
+              if dres == 1 {
+                resp_len = http::fmt_resp_fixed(0, 1, keep)
+              } else {
+                resp_len = http::fmt_resp_fixed(0, 4, keep)
+              }
+            }
+          }
+        } else {
+          # Forward: defer the packing to the worker loop (one envelope per iteration).
+          conns[base + 7] = target
+          conns[base + 6] = conns[base + 6] | FL_FWD
+          conns[base + 5] = 1
+          let sv = http_kv::save_rx_tail(c, cur, rem)
+          let up = http_kv::conn_update_epoll(c)
+          return 0
+        }
+      }
+    } else {
+      resp_len = http::fmt_resp_fixed(0, st, keep)
+      if st == 400 || st == 413 || consumed == 0 {
+        close_after = 1
+      }
+    }
+    cur = cur + consumed
+    rem = rem - consumed
+    let sres = http_kv::conn_send_tx(c, resp_len, close_after)
+    if sres == 1 {
+      return 0
+    }
+    if sres == 2 {
+      if close_after == 0 {
+        let sv = http_kv::save_rx_tail(c, cur, rem)
+      }
+      let up = http_kv::conn_update_epoll(c)
+      return 0
+    }
+  }
+  conns[base + 2] = 0
+  if (conns[base + 6] & FL_EOF) > 0 {
+    let cl = http_kv::conn_close(c)
+  } else {
+    let up = http_kv::conn_update_epoll(c)
+  }
+  return 0
+}
+
+# Runs the bytes parked for connection c through conn_process_rx.
+fn http_kv::conn_resume_rx(c: i64) -> i64 effects(slots 1,2,3,6,7,8,9,10,11,12,13,14,15,16,17,18,19,22 owned->owned) {
+  let base = c << 3
+  let n = conns[base + 2]
+  if !(n > 0) {
+    return 0
+  }
+  let src = c * RX_SLOT
+  var i = 0
+  while i < n @bound(81920) {
+    http.rx[i] = rxbuf[src + i]
+    i += 1
+  }
+  conns[base + 2] = 0
+  let pr = http_kv::conn_process_rx(c, n)
+  return 0
+}
+
+# Builds the request envelope of the parsed request in http.req from http.rx into http.env, with the
+# same bytes as http::pack_shard_req of stdlib/http.rux (which cannot be called from Rux: its effect
+# needs http.env moved, and the checker forbids a call while a region is moved). The region is written
+# only inline, so no call happens while http.env is moved. Returns the envelope length.
+fn http_kv::pack_req(origin: i64, conn: i64, op: i64, keep: i64) -> i64 effects(slot 1 leased->leased, slot 3 owned->owned, slot 4 owned->owned) {
+  let key_off = http.req[4]
+  var key_len = http.req[5]
+  let body_off = http.req[6]
+  var body_len = 0
+  if op == 2 {
+    body_len = http.req[7]
+  }
+  if (key_len < 0) || (key_len > 256) {
+    key_len = 0
+  }
+  if (body_len < 0) || (body_len > 65536) {
+    body_len = 0
+  }
+  let total = key_len + 24 + body_len
+  new(http.env, total)
+  var i = 0
+  while i < 8 @bound(8) {
+    http.env[i] = u8(origin >> (i * 8))
+    http.env[8 + i] = u8(conn >> (i * 8))
+    i += 1
+  }
+  http.env[16] = u8(op)
+  http.env[17] = u8(keep)
+  http.env[18] = u8(key_len)
+  http.env[19] = u8(key_len >> 8)
+  http.env[20] = u8(body_len)
+  http.env[21] = u8(body_len >> 8)
+  http.env[22] = u8(body_len >> 16)
+  http.env[23] = u8(body_len >> 24)
+  i = 0
+  while i < key_len @bound(256) {
+    http.env[24 + i] = http.rx[key_off + i]
+    i += 1
+  }
+  let b = key_len + 24
+  i = 0
+  while i < body_len @bound(65536) {
+    http.env[b + i] = http.rx[body_off + i]
+    i += 1
+  }
+  return total
+}
+
+# Packs the deferred forward of connection c into http.env (owned) and records the target in wst[9].
+# The request is parsed again from rxbuf; the bytes after it are parked for the connection.
+fn http_kv::perform_forward(c: i64) -> i64 effects(slots 1,2,3,4,5,17,18,22 owned->owned) {
+  let base = c << 3
+  let n = conns[base + 2]
+  let src = c * RX_SLOT
+  var i = 0
+  while i < n @bound(81920) {
+    http.rx[i] = rxbuf[src + i]
+    i += 1
+  }
+  var st = 0
+  lease http.rx {
+    st = http::parse_req(0, n)
+  }
+  let consumed = http.req[1]
+  let method = http.req[2]
+  let keep = http.req[8]
+  let tok = (conns[base + 1] << 16) | c
+  lease http.rx {
+    let pk = http_kv::pack_req(wst[0], tok, method, keep)
+  }
+  wst[9] = conns[base + 7] + 1
+  conns[base + 6] = conns[base + 6] & (FL_KEEP)
+  let rest = n - consumed
+  i = 0
+  while i < rest @bound(81920) {
+    rxbuf[src + i] = http.rx[consumed + i]
+    i += 1
+  }
+  conns[base + 2] = rest
+  return 0
+}
+
+# Accepts the pending connections of the listener and registers them.
+fn http_kv::accept_all(lsock: i64) -> i64 effects(slots 17,22 owned->owned) {
+  var more = 1
+  while more == 1 @bound(1000000) {
+    let fd = sys_accept(lsock, ACCEPT_FLAGS)
+    if fd == -4 {
+      continue
+    }
+    if fd < 0 {
+      more = 0
+    } else {
+      var slot = -1
+      var k = 0
+      while k < MAX_CONNS @bound(256) {
+        if slot < 0 {
+          if conns[k << 3] < 3 {
+            slot = k
+          }
+        }
+        k += 1
+      }
+      if slot < 0 {
+        let cl = sys_close(fd)
+      } else {
+        let nd = sys_setsockopt(fd, TCP_NODELAY_OPT, 1)
+        let seq = wst[7] + 1
+        wst[7] = seq
+        if slot > wst[8] {
+          wst[8] = slot
+        }
+        let b = slot << 3
+        conns[b] = fd
+        conns[b + 1] = seq
+        conns[b + 2] = 0
+        conns[b + 3] = 0
+        conns[b + 4] = 0
+        conns[b + 5] = 0
+        conns[b + 6] = REG_IN
+        let ctl = sys_epoll_ctl(wst[2], 1, fd, EPOLL_IN, slot + 2)
+      }
+    }
+  }
+  return 0
+}
+
+# Handles one readiness event of connection c.
+fn http_kv::conn_event(c: i64, evflags: i64) -> i64 effects(slots 1,2,3,6,7,8,9,10,11,12,13,14,15,16,17,18,19,22 owned->owned) {
+  let base = c << 3
+  if conns[base] < 3 {
+    return 0
+  }
+  if ((evflags & EPOLL_ERR_HUP) > 0) && ((evflags & EPOLL_IN) == 0) {
+    let cl = http_kv::conn_close(c)
+    return 0
+  }
+  if ((evflags & EPOLL_OUT) > 0) && (conns[base + 4] > 0) {
+    let fl = http_kv::conn_flush_tx(c)
+    if (fl == 0) && (conns[base + 5] == 0) {
+      if conns[base + 2] > 0 {
+        let rs = http_kv::conn_resume_rx(c)
+      } else {
+        if (conns[base + 6] & FL_EOF) > 0 {
+          let cl = http_kv::conn_close(c)
+        }
+      }
+    }
+  }
+  if conns[base] < 3 {
+    return 0
+  }
+  if (evflags & EPOLL_IN) > 0 {
+    let pend = conns[base + 2]
+    if (conns[base + 5] == 0) && (conns[base + 4] == 0) {
+      let src = c * RX_SLOT
+      var i = 0
+      while i < pend @bound(81920) {
+        http.rx[i] = rxbuf[src + i]
+        i += 1
+      }
+      let space = RX_SLOT - pend
+      var r = -11
+      if space > 0 {
+        var again = 1
+        while again == 1 @bound(1000000) {
+          r = sys_read(conns[base], http.rx, pend, space)
+          if r == -4 {
+            continue
+          }
+          again = 0
+        }
+      }
+      if r > 0 {
+        conns[base + 2] = 0
+        let pr = http_kv::conn_process_rx(c, pend + r)
+      } else {
+        if r == 0 {
+          conns[base + 6] = conns[base + 6] | FL_EOF
+          if pend > 0 {
+            conns[base + 2] = 0
+            let pr = http_kv::conn_process_rx(c, pend)
+          }
+          if !(conns[base] < 3) && ((conns[base + 5] == 0) && (conns[base + 4] == 0)) {
+            let cl = http_kv::conn_close(c)
+          }
+        } else {
+          if !(r == -11) {
+            let cl = http_kv::conn_close(c)
+          }
+        }
+      }
+    } else {
+      let space = RX_SLOT - pend
+      if space > 0 {
+        let dst = c * RX_SLOT + pend
+        var r = 0
+        var again = 1
+        while again == 1 @bound(1000000) {
+          r = sys_read(conns[base], rxbuf, dst, space)
+          if r == -4 {
+            continue
+          }
+          again = 0
+        }
+        if r > 0 {
+          conns[base + 2] = pend + r
+          let up = http_kv::conn_update_epoll(c)
+        } else {
+          if r == 0 {
+            conns[base + 6] = conns[base + 6] | FL_EOF
+            let up = http_kv::conn_update_epoll(c)
+          } else {
+            if !(r == -11) {
+              let cl = http_kv::conn_close(c)
+            }
+          }
+        }
+      } else {
+        let up = http_kv::conn_update_epoll(c)
+      }
+    }
+  }
+  return 0
+}
+
+# Handles the one message just received into http.env (owned). A response finishes a waiting
+# connection. A request is answered: the response replaces the envelope and is left in wst[9] for the
+# send at the end of the iteration.
+fn http_kv::process_msg() -> i64 effects(slots 1,2,3,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,22 owned->owned, slot 4 owned->owned) {
+  if i64(http.env[16]) >= RSP_BIAS {
+    let ku = http::unpack_shard_resp()
+    http.env_meta[2] = http.env_meta[2] - RSP_BIAS
+    let ct = http.env_meta[1]
+    let keep = http.env_meta[3]
+    let slot = ct & 65535
+    let seq = ct >> 16
+    var n = 0
+    if slot < MAX_CONNS {
+      let b = slot << 3
+      if !(conns[b] < 3) && (conns[b + 1] == seq) {
+        n = http::fmt_resp_env(0)
+      }
+    }
+    if n > 0 {
+      let b = slot << 3
+      conns[b + 5] = 0
+      let sc = http_kv::conn_send_tx(slot, n, 1 - keep)
+      if sc == 0 {
+        if conns[b + 2] > 0 {
+          let rs = http_kv::conn_resume_rx(slot)
+        } else {
+          if (conns[b + 6] & FL_EOF) > 0 {
+            let cl = http_kv::conn_close(slot)
+          }
+        }
+      }
+    }
+  } else {
+    let op = http::unpack_shard_req()
+    let origin = http.env_meta[0]
+    let tok = http.env_meta[1]
+    let keep = http.env_meta[3]
+    let koff = http.env_meta[4]
+    let klen = http.env_meta[5]
+    let voff = http.env_meta[6]
+    let vlen = http.env_meta[7]
+    var status = 4
+    if op == 1 {
+      if http::kv_get(koff, klen) == 1 {
+        status = 1
+      }
+    } else {
+      if op == 2 {
+        let kp = http::kv_put(koff, klen, voff, vlen)
+        status = 2
+      } else {
+        if http::kv_del(koff, klen) == 1 {
+          status = 3
+        }
+      }
+    }
+    let ps = http::pack_shard_resp(origin, tok, status, keep)
+    http.env[16] = u8(i64(http.env[16]) + RSP_BIAS)
+    wst[9] = origin + 1
+  }
+  return 0
+}
+
+# The event loop of one worker. Each iteration: an inline receive (so no call sees a moved region), then
+# all calls while http.env is owned, then the single send (or a drop) as the last action. The loop
+# ends when the shutdown flag is set; the inboxes and the connections are closed after it.
+fn http_kv::worker_loop() -> i64 effects(slots 1,2,3,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22 owned->owned, slot 4 owned->owned) {
+  drop(http.env)
+  while wst[5] == 0 @bound(1000000) {
+    var st = 0
+    switch wst[0] {
+      0 => { st = try_recv(inbox0, http.env) }
+      1 => { st = try_recv(inbox1, http.env) }
+      2 => { st = try_recv(inbox2, http.env) }
+      3 => { st = try_recv(inbox3, http.env) }
+      4 => { st = try_recv(inbox4, http.env) }
+      5 => { st = try_recv(inbox5, http.env) }
+      6 => { st = try_recv(inbox6, http.env) }
+      else => { st = try_recv(inbox7, http.env) }
+    }
+    if st != 1 {
+      new(http.env, ENV_CAP)
+    }
+    if st == 1 {
+      let pm = http_kv::process_msg()
+    } else {
+      if st == 0 {
+        wst[5] = 1
+      }
+      let rd = sys_read(wst[4], sa, 0, 8)
+    }
+    var fc = -1
+    var k = 0
+    while k < MAX_CONNS @bound(256) {
+      if fc < 0 {
+        if (conns[(k << 3) + 6] & FL_FWD) > 0 {
+          fc = k
+        }
+      }
+      k += 1
+    }
+    if fc >= 0 {
+      if wst[9] == 0 {
+        let pf = http_kv::perform_forward(fc)
+      }
+    }
+    var to = -1
+    if (wst[5] > 0) || (wst[9] != 0) || (fc >= 0) {
+      to = 0
+    }
+    let n = sys_epoll_wait(wst[2], evs, 0, EVENT_CAP, to)
+    if n > 0 {
+      var i = 0
+      while i < n @bound(128) {
+        let evflags = evs[i << 1]
+        let tok = evs[(i << 1) + 1]
+        if tok == 0 {
+          let aa = http_kv::accept_all(wst[3])
+        } else {
+          if tok >= 2 {
+            let c = tok - 2
+            if c < MAX_CONNS {
+              let ce = http_kv::conn_event(c, evflags)
+            }
+          }
+        }
+        i += 1
+      }
+    }
+    if wst[10] == 1 {
+      wst[10] = 2
+      let ca = http_kv::close_all_req(wst[1])
+    }
+    if wst[9] != 0 {
+      var tgt = wst[9] - 1
+      var sst = 0
+      switch tgt {
+        0 => { sst = send(inbox0, http.env) }
+        1 => { sst = send(inbox1, http.env) }
+        2 => { sst = send(inbox2, http.env) }
+        3 => { sst = send(inbox3, http.env) }
+        4 => { sst = send(inbox4, http.env) }
+        5 => { sst = send(inbox5, http.env) }
+        6 => { sst = send(inbox6, http.env) }
+        else => { sst = send(inbox7, http.env) }
+      }
+      wst[9] = 0
+    } else {
+      drop(http.env)
+    }
+  }
+  new(http.env, ENV_CAP)
+  var k2 = 0
+  while k2 <= wst[8] @bound(256) {
+    let cl = http_kv::conn_close(k2)
+    k2 += 1
+  }
+  let c1 = sys_close(wst[2])
+  let c2 = sys_close(wst[3])
+  let c3 = sys_close(wst[4])
+  return 0
+}
+
+# Allocates the regions of this worker, the connection table, the epoll set and the eventfd, and
+# registers the listener and the eventfd with epoll.
+fn http_kv::worker_init(wid: i64, lsock: i64, workers: i64) -> i64 effects(slots 1,2,3,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22 owned->owned, slot 4 owned->owned) {
+  new(http.rx, RX_SLOT)
+  new(http.tx, RX_SLOT)
+  new(http.req, 16)
+  new(http.env_meta, 16)
+  new(conns, 2048)
+  new(rxbuf, 20971520)
+  new(txbuf, 20971520)
+  new(evs, 256)
+  new(sa, 64)
+  new(wst, 16)
+  var i = 0
+  while i < MAX_CONNS @bound(256) {
+    conns[i << 3] = -1
+    i += 1
+  }
+  let ki = http::kv_init(2048)
+  let ep = sys_epoll_create(0)
+  let evfd = sys_eventfd(0, ACCEPT_FLAGS)
+  let bd = http_kv::ch_bind(wid, evfd)
+  let c1 = sys_epoll_ctl(ep, EPOLL_CTL_ADD_OP, lsock, EPOLL_IN, 0)
+  let c2 = sys_epoll_ctl(ep, EPOLL_CTL_ADD_OP, evfd, EPOLL_IN, 1)
+  wst[0] = wid
+  wst[1] = workers
+  wst[2] = ep
+  wst[3] = lsock
+  wst[4] = evfd
+  return 0
+}
+
+# Entry of a spawned worker: arg packs the worker id (bits 0..7), the worker count (bits 8..15) and
+# the port (bits 16..31). Reports the start, waits for the gate and serves.
+worker fn http_kv::worker_entry(arg: i64) -> i64 effects(slots 1,2,3,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22 owned->owned, slot 4 owned->owned) {
+  let wid = arg & 255
+  let workers = (arg >> SPAWN_SHIFT_W) & 255
+  let port = arg >> SPAWN_SHIFT_P
+  let lsock = http_kv::bind_listener(port)
+  if lsock < 0 {
+    let s = send(startup, -1)
+    return -1
+  }
+  let wi = http_kv::worker_init(wid, lsock, workers)
+  let s2 = send(startup, 1)
+  let g = recv(gate)
+  let wl = http_kv::worker_loop()
+  return 0
+}
+
+# Parses argument idx as a decimal number of at most 10 digits; -1 when it is not one.
+fn http_kv::parse_u64_arg(idx: i64) -> i64 effects(slot 21 owned->owned) {
+  let n = sys_argv(idx, sa, 0, 32)
+  if !(n > 0) || (n > 10) {
+    return -1
+  }
+  var val = 0
+  var i = 0
+  while i < n @bound(10) {
+    let d = i64(sa[i])
+    if (d < 48) || (d > 57) {
+      return -1
+    }
+    val = (val * 10) + (d - 48)
+    i += 1
+  }
+  return val
+}
+
+entry fn http_kv::main() -> i64 effects(slot 0 owned->owned, slots 1,2,3,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23 owned->owned, slot 4 owned->owned) {
+  new(sa, 64)
+  new(handles, 16)
+  let argc = sys_argc()
+  var port = 0
+  var workers = 1
+  if argc > 0 {
+    port = http_kv::parse_u64_arg(0)
+  }
+  if argc > 1 {
+    workers = http_kv::parse_u64_arg(1)
+  }
+  if (port < 0) || (port > 65535) || (workers < 1) || (workers > 8) {
+    sys_exit(1)
+  }
+  let lsock = http_kv::bind_listener(port)
+  if lsock < 0 {
+    sys_exit(1)
+  }
+  let gs = sys_getsockname(lsock, sa, 0, 16)
+  if gs < 16 {
+    let cl = sys_close(lsock)
+    sys_exit(1)
+  }
+  let bound = (i64(sa[2]) << 8) | i64(sa[3])
+  let wi = http_kv::worker_init(0, lsock, workers)
+  var w = 1
+  while w < workers @bound(8) {
+    handles[w] = spawn(http_kv::worker_entry, w | (workers << SPAWN_SHIFT_W) | (bound << SPAWN_SHIFT_P))
+    w += 1
+  }
+  var ok = 1
+  w = 1
+  while w < workers @bound(8) {
+    let s = recv(startup)
+    if recv_val(startup) != 1 {
+      ok = 0
+    }
+    w += 1
+  }
+  if ok == 1 {
+    let cg = close(gate)
+    var i = 0
+    while i < 6 @bound(6) {
+      io.out[i] = ready_msg[i]
+      i += 1
+    }
+    let nd = io::fmt_u64_out(6, bound)
+    io.out[6 + nd] = u8(10)
+    let wo = io::write_all_out(1, 0, 6 + nd + 1)
+    let wl = http_kv::worker_loop()
+  } else {
+    let ca = http_kv::close_all_req(workers)
+    let cg = close(gate)
+    wst[5] = 1
+    let wl = http_kv::worker_loop()
+  }
+  let ca2 = http_kv::close_all_req(workers)
+  w = 1
+  while w < workers @bound(8) {
+    let jn = join(handles[w])
+    w += 1
+  }
+  sys_exit(1 - ok)
+  return 0
+}
