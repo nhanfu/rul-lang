@@ -1,5 +1,7 @@
 # Rux I/O and concurrency: spec v0
 
+Status (D-P1, section 22): on x86_64 Linux, Io.threaded tasks are OS threads and run in parallel. Earlier passes follow.
+
 Status (after the P2 pass, 2026-12-21): P1 met (section 11). P2 met (section 19: cancellation implemented; the
 gates are listed in section 20). P3 met on the reading in section 18. P4 met as written (section 16; the io-level
 event loop is not built, section 20). P5 NOT DONE: it needs a `std.io` import form that Rux does not have (section 20).
@@ -60,6 +62,10 @@ or copy as in rux-concurrency.md section 2.
 `Io.blocking` is the test implementation. A program with no I/O must produce the same output under
 `Io.blocking` and `Io.threaded`.
 
+On x86_64 Linux the `Io.threaded` row is met as written: each task is an OS thread, so `concurrent` runs in parallel
+(D-P1, section 22). Before D-P1 the x86_64 backend ran the tasks as coroutines on one thread, so `concurrent` was
+concurrent but not parallel there.
+
 ## 5. Safety rules
 
 These hold for every accepted program. Each has a negative test.
@@ -94,6 +100,10 @@ These hold for every accepted program. Each has a negative test.
 | queue send/recv | `ChanSend` 0x85, `ChanRecv` 0x87, `ChanTrySend` 0x86, `ChanTryRecv` 0x88, `ChanClose` 0x8A |
 | `Io.evented` waits | epoll 0x79–0x84, `ChanBindEventfd` 0x8C (`CAP_NET`) |
 | `sleep` | `SysClockGettime` (clock capability) |
+
+Thread model (D-P1, section 22): `TaskSpawn` creates an OS thread on x86_64 Linux and `TaskJoin` waits for its
+end. The channel operations take the task table lock and sleep on a futex when they must wait. The opcodes and
+their operands are unchanged, so the ISA and the verifier do not change.
 
 `CAP_TASK = 0x200` is confirmed: docs/rul_spec_v1.md line 62 lists `CAP_TASK = 0x200`,
 `CAP_DIVERGE = 0x08`, so `CAP_TASK | CAP_DIVERGE = 0x208`; selfhost/vfy.rux defines `CAP_TASK = 512`.
@@ -403,8 +413,8 @@ Status by phase after this pass:
 D-L5 (lead, final): the compiler declares one channel per call site of io_async and io_concurrent, using the existing
 channel declaration. The worker reads its cancel signal with ChanTryRecv on that channel. io_cancel sends on it before
 joining. The 16-channel limit stays; exceeding it is a compile error. The cancel channel carries only i64 and no region.
-No opcode is added and the ISA is unchanged. Io.threaded is concurrent but not parallel on the x86_64 backend (sections
-4 and 7).
+No opcode is added and the ISA is unchanged. Io.threaded was concurrent but not parallel on the x86_64 backend (sections
+4 and 7) at the P2 pass; D-P1 (section 22) makes it parallel there.
 
 What the code does (decisions made in P2 to fit D-L5 to section 18; each is a guess, listed in the report):
 
@@ -512,3 +522,105 @@ selfhost/archive/x64-parts/0_head.rul are the same as on the baseline; they are 
 
 Not checked by any gate: the 5000-line limit of the brief. selfhost/rux.rux was 10368 lines before this pass and is 10660 lines after it; the limit was already
 exceeded and splitting the compiler is outside this pass.
+
+## 22. D-P1: tasks are OS threads on x86_64 Linux (parallel Io.threaded)
+
+Lead brief, item by item. The decision is D-P1. The ISA, the verifier and the opcode operands are unchanged. The
+change is in the x86_64 runtime (selfhost/rt/sys.S, sections "channels and tasks" and "tasks (OS threads)") and in
+three exit sites of selfhost/x64.rux.
+
+What the code does:
+
+- D-P1a. TaskSpawn (`rt_task_spawn`) claims a slot of the task table under the lock, maps a runtime block (a copy of
+  the spawner's block, with fresh buffers for every declared region and depth and stack budget zero) and an 8 MiB
+  stack (its lowest page is a guard), and calls clone with CLONE_VM, CLONE_FS, CLONE_FILES, CLONE_SIGHAND,
+  CLONE_THREAD, CLONE_SYSVSEM, CLONE_PARENT_SETTID and CLONE_CHILD_CLEARTID. The child starts on its own stack with
+  its block in r15 and calls the worker. Its result goes to its slot, and then the slot is marked done under the lock.
+- D-P1b. TaskJoin (`rt_task_join`) waits until the slot is done (rt_wait), then until the kernel clears the thread id
+  (CLONE_CHILD_CLEARTID, so the thread has finished with its stack). Then it unmaps the stack, the buffers of the
+  declared regions (the un-dropped regions are reclaimed here) and the block, and it frees the slot with gen + 1.
+  The handle rules are unchanged: -3 (ESRCH) for a stale handle, -35 (EDEADLK) for a self join.
+- D-P1c. The shared state is the channel block (r15 + CHB), the virtual fd table (r15 + VFD) and the task table
+  (r15 + TASKS). Each is a pointer copied into every block. Everything else in a block is written only by its own
+  thread: the regions, the depth and stack budget, the event buffer, the path and stat scratch, the arguments. The
+  constant base (CDBASE) is read-only.
+- D-P1d. Every channel operation runs under the task table lock (rt_lock, a futex mutex) when the program has tasks.
+  A program with no task never takes it (TASKS is 0), so its code path is the same as before, apart from the stat fix.
+- D-P1e. A blocking operation that cannot proceed calls rt_wait: it records the progress word, counts itself in nwait,
+  releases the lock and sleeps (FUTEX_WAIT on the word). Every operation that changes state calls rt_progress: it
+  advances the word, clears nwait and wakes the sleepers. A non-blocking operation that fails (EAGAIN) calls
+  sched_yield, so polling loops let the other threads run.
+- D-P1f. Deadlock: when rt_wait finds nwait + 1 == live (every live thread is waiting, this one included), the process
+  exits with 75. Before, this was after 4 million unsuccessful waits; now it is at once. Without tasks the result is
+  the same.
+- D-P1g. The program ends with exit_group (231), not exit (60), at the end of main, at SysExit and in the trap routine.
+  With exit a thread would end alone and the process would stay alive while a worker runs. Single-thread programs
+  behave the same.
+- D-P1h. A stat between channel operations was a memory-safety bug in the coroutine runtime too: the struct stat was
+  written at STB = 2368, which overlapped the channel base (2400) and TASKS (2424). It segfaulted (test
+  chan_stat_clobber). STB is now at 2112, the free gap of the runtime block. The routine offsets do not change.
+- D-P1i. TaskSpawn no longer runs the worker to its first wait (the coroutine model's eager start). The spawner
+  continues while the worker runs. The output order of concurrent prints is not fixed by the runtime, which is what
+  the Rust threads do too; the tests therefore print only after joining.
+
+Why the shared accesses are race free (the reasoning this section asks for; the verifier is unchanged, so this is the
+runtime's part):
+
+1. Share-nothing: a region buffer, a block, a stack and a scalar cell are reachable only through the block of their
+   thread. A region moves through a channel by copying its bytes into the ring under the lock (rt_chan_send_r), and
+   the sender's length cell is set to 0 in the sender's own block. No pointer to a region leaves its thread.
+2. Channel ring and task table: all reads and writes of a ring slot, a head, a count, a closed flag, a slot state, a
+   result and a counter happen with the table lock held. The lock is a futex mutex. lock cmpxchg and xchg are full
+   barriers on x86_64 (TSO), so the next holder sees what the last holder wrote. A worker writes its result before it
+   takes the lock, and a joiner reads it after it has seen the slot done under the lock.
+3. Lost wake-up: a waiter reads the progress word under the lock, counts itself in nwait and releases the lock, and
+   then FUTEX_WAIT with that value. A change of the word between the two returns at once. Every change of the word is
+   made under the lock and followed by a wake when nwait was not 0. A waiter counted in nwait is asleep on the current
+   word, or about to be, and the wake covers it.
+4. Deadlock exit: a thread is counted in nwait only while it sleeps on the current word, and progress resets the
+   count. So when nwait + 1 == live, every live thread is counted, that is, asleep on the same word, and none can make
+   progress. A thread in a system call (a blocking read or epoll_wait) is live but not counted, so the process is not
+   reported as deadlocked; it waits, as a Rust thread would.
+5. Lifetime: the stack and the block are unmapped only after the kernel cleared the thread id, that is, after the
+   thread's last instruction. The slot is freed only after that unmap, under the lock, and its gen then advances, so
+   a stale handle is refused.
+6. The virtual fd table was already claimed with lock cmpxchg (rt_valloc). Its entries are written by their owner,
+   and the free of an entry is a single store.
+
+What is not verified:
+
+- No formal proof and no model checking. The argument above is by hand. What supports it is the tests: the gates
+  listed below, and the stress and parallel tests run 100 out of 100 times.
+- The AArch64 backend is not changed and is not covered. Its memory-order rules (acquire-release on the rings and on
+  the handoff) are still to be done; this decision is about x86_64 Linux only.
+- The clone-failure path (EAGAIN from the kernel), the guard page and the 64-live limit under memory pressure are not
+  exercised by any test. The futex progress word wraps at 2^32; a wrap is harmless because the wait compares the exact
+  value, but it has not been run through a wrap.
+- A blocking system call in a worker that waits for the main thread (or the reverse) is not reported as a deadlock.
+- The eventfd bindings (BIND) are per block, as before: a bind made by one task is not seen by the others.
+- Timing: the parallel test (task_flag_spin) passes under both models, so it does not show parallelism. The
+  parallelism is shown by task_block_read, which hangs under the coroutines.
+
+Tests (selfhost/tests/rux): task_block_read (exit 8; hangs under coroutines, exit 124 under timeout 20), task_flag_spin
+(exit 41: the two workers exchange a flag through two channels; it passes under both models), task_stress_spawn (1500
+spawn and join cycles, output "spawn ok"), task_stress_chan (10000 messages from two producers through an 8-slot
+channel, the sum checked, output "chan ok"), chan_stat_clobber (exit 15; segfault before D-P1h). check_rux.sh now puts
+timeout 20 on the program runs of the .out cases, so a hung program fails the gate instead of stalling it.
+
+Observed, not changed: sys_exit codes are clamped to 0..63 on the x86_64 backend (g_exit). A value above 63 exits with
+63 and a negative value exits with 0. The tests keep their codes within 0..63.
+
+Gates after D-P1 (real counts, one run on the tree of this commit; baseline on 9cc56b0 is in the same order):
+`sh selfhost/bootstrap.sh`: stage 2 == stage 3; asm 391009, vfy 506997, x64 310278 bytes (the blob grew by 408 bytes;
+vfy by one page). `check_rux`: pass=202 fail=0 (197 before, plus the 5 task and channel tests). `check_vfy`: corpus 217
+same, 0 different; mutants 684 same, 0 different. `check_x64`: fixpoint ok (310278 bytes); 291 same, 0 different.
+`check_cli`: 115 same, 0 different (15 unsupported). `check_summary`: 1219 same, 0 different (5 unsupported).
+`tier0/check_tier0.sh`: 30 same, 0 different. `tier0/check_tier0_f64.sh`: 20 same, 0 different. `check_bench`:
+83 same, 0 different (11 unsupported). `check_rux_coverage`: rows=137 fail=0. `check_m8` (not in the gate): 26 same,
+0 different.
+
+Repeated runs: task_block_read, task_flag_spin, task_stress_spawn, task_stress_chan and chan_stat_clobber, each 100 runs,
+100 of 100 passed on the stdout and the exit code. Extra probes, not committed: 200 runs of three workers and two
+consumers on a capacity-1 channel (exact total, 200 of 200); 50 runs with 64 workers blocked at once on a channel
+(50 of 50); 400 concurrent region fills checked against the expected sums; the deadlock probes exit 75 in about 3 ms.
+
