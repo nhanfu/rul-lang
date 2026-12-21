@@ -180,3 +180,19 @@ Each entry says what the code does and why. Syntax first; the messages are in th
   to 31 under `@bound(16)` (vfy rejects the proof); `tag_depth` changes a `BrTable` target depth from 3 to 9 (vfy
   rejects it as a control-flow error). Reason: the tag is read from memory, so the `BrTable` table must not depend
   on the tag value except through the default.
+
+### Implementation notes (W5) and negative tests
+
+- `pool_tree_sum` is an iterative post-order sum over a pool of `Node` values with an explicit stack in the fixed
+  array `stack`. A recursive version needs `cap DIVERGE` (a cycle in the call graph), and the design's test
+  does not ask for recursion; the stack version also exercises W4. The loop runs under `@bound(11)`: each of the
+  eleven nodes is popped at most once.
+- Goldens (`.rul`, `.rl`) are blessed for the new run tests `enum_payload_match`, `pool_tree_sum`,
+  `arr_index_rw`, `arr_bound_rw`.
+- Negative tests (each is a compile error; section 9 asks for one per misuse). Each `.err` is the stderr of `rux`:
+  `err_union_arity` (a payload value count that does not match), `err_union_grow` (a region operation on a union),
+  `err_union_read` (a union element in an expression), `err_union_payload_u8` (a payload that is not i64),
+  `err_union_other_enum` (an arm that names a member of another enum), `err_union_arm_names` (a payload pattern
+  with the wrong number of names), `err_arr_fixed_grow` (a region operation on a fixed array).
+- Messages in `rux.rux`: `K_UN1` to `K_UN25`. Reason for the placement of the text: the token of the error is printed
+  after the message, as for every other error of the compiler.
