@@ -1,10 +1,10 @@
 # Rux I/O and concurrency: spec v0
 
-Status: P1 met; P2 not met, blocked on cancellation (section 18, D-L4 infeasible as written); P3 met on the reading
-in section 18 (Q3 answered by test; S6, S7 and Select on channels); P4 gate met on Linux x86_64 (section 16,
-io-level loop not built, section 18); P5 not started (it needs P1 to P4 to pass). Supersedes selfhost/design/rux-concurrency.md
-(branch rux-concurrency-spec, not merged). Implementation decisions are in section 11; open questions
-are answered in section 10.
+Status (after the P2 pass, 2026-12-21): P1 met (section 11). P2 met (section 19: cancellation implemented; the
+gates are listed in section 20). P3 met on the reading in section 18. P4 met as written (section 16; the io-level
+event loop is not built, section 20). P5 NOT DONE: it needs a `std.io` import form that Rux does not have (section 20).
+Supersedes selfhost/design/rux-concurrency.md (branch rux-concurrency-spec, not merged). Implementation decisions are in
+section 11; open questions are answered in section 10.
 
 ## 1. Decisions
 
@@ -426,21 +426,89 @@ What the code does (decisions made in P2 to fit D-L5 to section 18; each is a gu
 - D-L5f. io_cancel returns the worker's own i64 result, as in L13. There is no Canceled value: Rux has no sum type, so a
   cancelled worker reports through its return value. Guessed.
 - D-L5g. The cancellation builtins are valid only in a worker fn (K_S632) and take no argument (K_S202).
+- D-L5h. Before each spawn of a worker with a cancel channel, the channel is drained (a non-blocking receive, cancel_drain).
+  A loop reuses one io_async site, so a token left by an earlier instance (an unpolled io_cancel, or an io_recancel) must
+  not reach the next instance. Test cancel_loop_threaded: exit 7; without the drain it is 9.
+- D-L5i. A worker that reads cancellation may be started only by io_async or io_concurrent, once per site. group_async
+  (K_S638) and plain spawn (K_S639) of such a worker are errors: a group holds its tasks until group_await, so a loop
+  would start several live instances on one channel.
 
 Tests (selfhost/tests/rux): cancel_threaded (exit 11: the worker polls until the token arrives); cancel_recancel_threaded
 (exit 11: one token is consumed, recancel restores it, a second is consumed, the third check finds none);
 cancel_protect_threaded (exit 5: no token is seen inside the protected region, one is seen after it); cancel_none_threaded
-and cancel_none_blocking (exit 7 under both tags: no cancel, so the result is the same under Io.threaded and Io.blocking).
+and cancel_none_blocking (exit 7 under both tags: no cancel, so the result is the same under Io.threaded and Io.blocking);
+cancel_blocking (exit 7: io_cancel under Io.blocking, the worker ran inline before the cancel), cancel_recancel_blocking
+(exit 11), cancel_name_clash_threaded (exit 7: a user channel named like the worker; the hidden channel is not found by
+name), cancel_loop_threaded (exit 7: D-L5h).
 Negative: err_io_cancelled_main, err_io_recancel_main, err_io_protect_main (K_S632), err_io_cancelled_args (K_S202),
 err_io_cancel_shared (K_S633), err_io_protect_return (K_S636), err_io_protect_block (K_S635), err_io_unprotect_none
-(K_S634), err_io_cancel_limit (K_S180: 16 channels plus a cancellable worker).
+(K_S634), err_io_cancel_limit (K_S180: 16 channels plus a cancellable worker), err_io_cancel_group (K_S638),
+err_io_cancel_spawn (K_S639).
 
 Timing margin: the threaded cancel tests poll up to 1000000 times (vfy bound limit) for the token. The token is sent
 before the join, so the poll finds it unless the main thread is descheduled for longer than the poll loop runs. This is
 a margin, not a proof; it is stated in the report.
 
-Status: the negative tests and the positive tests were written first and failed (unknown function io_cancelled, and
-the loop-bound limit of 1000000 found during the first run). Before the fix, one message was reworded: the block rule
-(K_S635) says "io_protect and io_unprotect must pair within one block", not "io_protect is not ended in the block where
-it began", because an io_unprotect that closes a protect begun outside the block breaks the same rule. The test
-err_io_protect_block was updated to the new text in the same commit as the fix.
+Status of the red-first order: the 14 tests of the first commit (963382a) failed on fbb4d02 (unknown function io_cancelled,
+and the loop-bound limit of 1000000 found in the first run). Before the fix, one message was reworded: the block rule (K_S635)
+says "io_protect and io_unprotect must pair within one block", not "io_protect is not ended in the block where it began",
+because an io_unprotect that closes a protect begun outside the block breaks the same rule. err_io_protect_block was updated
+to the new text in the commit of the fix. After the fix, the tests cancel_blocking, cancel_recancel_blocking,
+cancel_name_clash_threaded, cancel_loop_threaded and err_io_cancel_group, err_io_cancel_spawn were added; they were not written
+red first, and the report says so. The loop test failed red with exit 9 (the stale token), and the drain fixed it.
+Goldens: the .rul and .rl goldens of the cancel tests were re-blessed once, because the drain adds one line
+(`_ = ChanTryRecv i64x1 a=S b=0`) before each spawn; the exit codes did not change. The goldens of programs that name no
+cancellation builtin did not change (no existing test has a golden change).
+
+## 20. Status by phase after the P2 pass (2026-12-21)
+
+- P1 (Io and Io.blocking): met (section 11).
+- P2 (Io.threaded, Group, Future, cancellation): met on the stated gate. Cancellation is implemented as D-L5 (section 19).
+  Gate items: (a) output of the Io programs under Io.threaded equals Io.blocking, checked on the pairs io_blocking/io_threaded,
+  io_param/io_threaded_param, io_scope/io_threaded_scope, cancel_none_blocking/cancel_none_threaded and the pair
+  chan_order_blocking/chan_order_threaded. Read as "every program that uses Io": a program with no Io has no tag to vary.
+  (b) negative tests for S2, S4, S5, S8, S9 are in section 13 and for section 6 in section 19. (c) CAP_TASK = 0x200 was
+  confirmed in section 7 (docs/rul_spec_v1.md line 62, selfhost/vfy.rux).
+- P3 (Queue and Select): met on the reading in section 18 (Select over scalar channels; the only source kind in v1).
+- P4 (Io.evented, Linux only): met as written (section 16). The io-level event loop is NOT built, and it cannot be in v1
+  by the decisions: an Io.evented task runs to completion inline (L20), so an io operation has no suspended task to
+  resume; resuming needs stackless coroutines (D3, v2) or fibers (D5, excluded). The descriptor-wait gate needs only the
+  explicit epoll calls, which pass. Other platforms: PENDING-CI.
+- P5 (move spawn, join, chan to std.io): NOT DONE. The brief allows it once P1 to P4 pass, so it is now in scope, and it
+  is blocked by a missing language feature: Rux has no `use` or std module (rux-open-questions.md item 25, `use stdlib::X`
+  is not a Rux keyword; the only prepend form is the generated interface text of `rul2rux --rxi`). Moving the builtins also
+  needs a compiler gate (lower_task and lower_chan refuse without the import), and the moved tests (13 files: chan_* (11),
+  showcase_conc, err_spawn_plain) would have an added import line, which shifts the line numbers in their goldens
+  (`# NAME.rux:LINE`). That is a change of expected output, so the brief says to stop. A decision is needed from the lead:
+  the form of the import, and whether golden line numbers may change.
+
+Gates at the end of this pass: see the report that accompanies commit history; counts are in section 21.
+
+## 21. Gate counts at the end of the P2 pass
+
+Real counts from one full run of the gate set (selfhost/bootstrap.sh and the gate commands), on the tree of commit 4bfd8a4
+(the spec commit after it does not change code). Baseline on fbb4d02, the same commands before any change:
+
+| Gate | fbb4d02 (baseline) | now |
+|---|---|---|
+| `sh selfhost/bootstrap.sh` | stage 2 == stage 3; asm 391009, vfy 502901, x64 309870 | same |
+| `check_rux` | pass=177 fail=0 | pass=197 fail=0 |
+| `check_vfy` corpus | 217 same, 0 different | same |
+| `check_vfy` mutants | 684 same, 0 different | same |
+| `check_x64` | 291 same, 0 different | same |
+| `check_cli` | 115 same, 0 different (15 unsupported) | same |
+| `check_summary` | 1219 same, 0 different (5 unsupported) | same |
+| `tier0/check_tier0.sh` | 30 same, 0 different | same |
+| `tier0/check_tier0_f64.sh` | 20 same, 0 different | same |
+| `check_bench` | 83 same, 0 different (11 unsupported) | same |
+| `check_rux_coverage` | (not in the brief's list) | rows=137 fail=0 |
+
+The 20 new rux tests are the 14 of the red commit, the 4 added after the fix (cancel_blocking, cancel_recancel_blocking,
+cancel_name_clash_threaded, cancel_loop_threaded) and 2 error tests (err_io_cancel_group, err_io_cancel_spawn): 177 + 20 = 197.
+The threaded cancel tests were run 15 times: 15 of 15 passed (6 tests per run).
+
+The check_summary lines "cannot open" for selfhost/tests/wp-tools/inspect_small.rul, selfhost/tier0/tier0.rul and
+selfhost/archive/x64-parts/0_head.rul are the same as on the baseline; they are not new.
+
+Not checked by any gate: the 5000-line limit of the brief. selfhost/rux.rux was 10368 lines before this pass and is 10
+lines more than that after it; the limit was already exceeded and splitting the compiler is outside this pass.
