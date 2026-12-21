@@ -23,7 +23,7 @@
         .set A4, 2336
         .set A5, 2344
         .set A6, 2352
-        .set STB, 2368
+        .set STB, 2112
         .set PATH, 4096
 
 rt_base:
@@ -1131,41 +1131,268 @@ rt_epoll_wait:
 6:      mov rax, r8
 9:      ret
 
-# ---------------------------------------------------------------- channels (single thread)
+# ---------------------------------------------------------------- channels and tasks (OS threads)
 #
 # A bounded channel is a header and a ring of `cap` slots in the channel block of the program
-# (r15 + CHB holds its base): [hdr] head index, [hdr+8] count, [hdr+16] closed flag, [hdr+24]
-# the slots. A scalar slot is 8 bytes; a region slot is a length word and `max` bytes, `stride`
-# bytes in all. Tasks are coroutines on one thread (see the tasks section below): a blocking send to a
-# full channel or a blocking receive from an empty open one waits (rt_block) and retries, so the
-# other tasks run. A non-blocking operation that fails (EAGAIN) yields too, so a polling loop lets the
-# others run. With no other task that can make progress the process exits with status 75.
+# (r15 + CHB holds its base, the same in every task): [hdr] head index, [hdr+8] count, [hdr+16] closed flag,
+# [hdr+24] the slots. A scalar slot is 8 bytes; a region slot is a length word and `max` bytes, `stride` bytes
+# in all. Tasks are OS threads (see the tasks section below), so every channel operation runs under the task
+# table lock (rt_lock) when the program has tasks. A blocking send to a full channel or a blocking receive from
+# an empty open one waits (rt_wait: a futex sleep on the progress word of the task table) and then retries from
+# the start. Every operation that changes a channel is progress: it wakes the sleepers (rt_progress). A
+# non-blocking operation that fails (EAGAIN) gives the processor to the other threads (sched_yield), so a
+# polling loop lets them run. When every live thread waits, the process exits with status 75; without tasks a
+# blocking operation that cannot proceed exits with 75 at once.
 #
-# Arguments: A0 header address, A1 value (scalar) or source address (region), A2 cap (scalar) or
-# length in bytes (region send) or destination capacity (region receive), A3 cap, A4 max bytes,
-# A5 mode (1: non-blocking), A6 slot stride. Results in rax: 0 ok / closed; 1 got; -11 EAGAIN;
-# -32 EPIPE. The received value goes to CLV, the received length to CLL; both are 0 unless the
-# receive got an item (Rust: last_chan_val and the destination length are 0 on EAGAIN and on closed).
-# A region send (rt_chan_send_r) gets the offset (from r15) of the source region's length cell in
-# A7 and sets that cell to 0 when the send succeeds (the region is moved).
+# Arguments: A0 header address, A1 value (scalar) or source address (region), A2 cap (scalar) or length in bytes
+# (region send) or destination capacity (region receive), A3 cap, A4 max bytes, A5 mode (1: non-blocking), A6 slot
+# stride. Results in rax: 0 ok / closed; 1 got; -11 EAGAIN; -32 EPIPE. The received value goes to CLV, the received
+# length to CLL; both are 0 unless the receive got an item (Rust: last_chan_val and the destination length are 0 on
+# EAGAIN and on closed). A region send (rt_chan_send_r) gets the offset (from r15) of the source region's length cell
+# in A7 and sets that cell to 0 when the send succeeds (the region is moved).
 
         .set CHB, 2400
         .set CLV, 2408
         .set CLL, 2416
 
         .set TASKS, 2424
+        .set TSEQ, 2432
+        .set TSLOT, 2440
         .set TSTK, 8388608
         .set TBLK, 20480
 
-        .macro PROGRESS
-        mov rax, [r15 + TASKS]
-        test rax, rax
-        jz 9f
-        mov qword ptr [rax + 8], 0
-9:
-        .endm
+# rt_lock: takes the task table lock (a futex mutex; the word at TASKS+0 is 0 free, 1 held, 2 held with sleepers).
+# Does nothing when the program has no tasks: then only the main thread exists. Preserves every register but the
+# flags.
+rt_lock:
+        push rax
+        push rcx
+        push rdx
+        push rdi
+        push rsi
+        push r10
+        push r11
+        mov rcx, [r15 + TASKS]
+        test rcx, rcx
+        jz 8f
+        xor eax, eax
+        mov edx, 1
+        lock cmpxchg dword ptr [rcx], edx
+        jz 8f
+1:      mov eax, 2
+        xchg dword ptr [rcx], eax
+        test eax, eax
+        jz 8f
+        mov rdi, rcx
+        xor esi, esi
+        mov edx, 2
+        xor r10d, r10d
+        mov eax, 202
+        syscall
+        mov rcx, [r15 + TASKS]
+        jmp 1b
+8:      pop r11
+        pop r10
+        pop rsi
+        pop rdi
+        pop rdx
+        pop rcx
+        pop rax
+        ret
+
+# rt_unlock: releases the task table lock and wakes one sleeper of the lock when there is one. Preserves every
+# register but the flags.
+rt_unlock:
+        push rax
+        push rcx
+        push rdx
+        push rdi
+        push rsi
+        push r10
+        push r11
+        mov rcx, [r15 + TASKS]
+        test rcx, rcx
+        jz 8f
+        xor eax, eax
+        xchg dword ptr [rcx], eax
+        cmp eax, 2
+        jne 8f
+        mov rdi, rcx
+        mov esi, 1
+        mov edx, 1
+        mov eax, 202
+        syscall
+8:      pop r11
+        pop r10
+        pop rsi
+        pop rdi
+        pop rdx
+        pop rcx
+        pop rax
+        ret
+
+# rt_progress (lock held): the state of a channel or a task changed. Advances the progress word and, when threads
+# sleep in rt_wait, wakes them all and clears nwait (they count themselves again when they sleep once more).
+# Preserves every register but the flags.
+rt_progress:
+        push rax
+        push rcx
+        push rdx
+        push rdi
+        push rsi
+        push r10
+        push r11
+        mov rcx, [r15 + TASKS]
+        test rcx, rcx
+        jz 8f
+        inc dword ptr [rcx + 8]
+        cmp qword ptr [rcx + 16], 0
+        je 8f
+        mov qword ptr [rcx + 16], 0
+        lea rdi, [rcx + 8]
+        mov esi, 1
+        mov edx, 0x7fffffff
+        mov eax, 202
+        syscall
+8:      pop r11
+        pop r10
+        pop rsi
+        pop rdi
+        pop rdx
+        pop rcx
+        pop rax
+        ret
+
+# rt_wait (lock held): the running operation has to wait for another thread. Deadlock: when every live thread already
+# waits (nwait + 1 == live: the count includes this thread), no thread can make progress, so the process exits with
+# 75. Otherwise this thread counts itself in nwait, records the progress word, releases the lock and sleeps until the
+# progress word changes (FUTEX_WAIT returns at once when it has already changed). Returns with the lock released;
+# the caller retries.
+rt_wait:
+        mov rcx, [r15 + TASKS]
+        test rcx, rcx
+        jz .Ldead
+        mov eax, [rcx + 8]
+        mov [r15 + TSEQ], rax
+        mov rsi, [rcx + 16]
+        inc rsi
+        cmp rsi, [rcx + 24]
+        jae .Ldead
+        mov [rcx + 16], rsi
+        call rt_unlock
+        mov rdi, [r15 + TASKS]
+        add rdi, 8
+        xor esi, esi
+        mov rdx, [r15 + TSEQ]
+        xor r10d, r10d
+        mov eax, 202
+        syscall
+        ret
+.Ldead:
+        mov edi, 75
+        mov eax, 231
+        syscall
+
+# rt_os_yield: lets another thread run (sched_yield). Only when the program has tasks.
+rt_os_yield:
+        cmp qword ptr [r15 + TASKS], 0
+        je 9f
+        mov eax, 24
+        syscall
+9:      ret
+
+# The channel operations. Each one takes the lock, runs its body (.L*_try: it returns 0 or 1 when it did the
+# operation, -32 when the channel is closed for a send, -11 when it would wait, and changes nothing in that case),
+# and on -11 either gives up (non-blocking: sched_yield, -11) or waits (rt_wait) and starts again.
 
 rt_chan_send:
+1:      call rt_lock
+        call .Lsend_try
+        cmp rax, -11
+        jne 2f
+        cmp qword ptr [r15 + A5], 0
+        jne 3f
+        call rt_wait
+        jmp 1b
+2:      cmp rax, 1
+        ja 4f
+        call rt_progress
+4:      call rt_unlock
+        ret
+3:      call rt_unlock
+        call rt_os_yield
+        mov rax, -11
+        ret
+
+rt_chan_recv:
+1:      call rt_lock
+        call .Lrecv_try
+        cmp rax, -11
+        jne 2f
+        cmp qword ptr [r15 + A5], 0
+        jne 3f
+        call rt_wait
+        jmp 1b
+2:      cmp rax, 1
+        ja 4f
+        call rt_progress
+4:      call rt_unlock
+        ret
+3:      call rt_unlock
+        call rt_os_yield
+        mov rax, -11
+        ret
+
+rt_chan_send_r:
+1:      call rt_lock
+        call .Lsend_r_try
+        cmp rax, -11
+        jne 2f
+        cmp qword ptr [r15 + A5], 0
+        jne 3f
+        call rt_wait
+        jmp 1b
+2:      cmp rax, 1
+        ja 4f
+        call rt_progress
+4:      call rt_unlock
+        ret
+3:      call rt_unlock
+        call rt_os_yield
+        mov rax, -11
+        ret
+
+rt_chan_recv_r:
+1:      call rt_lock
+        call .Lrecv_r_try
+        cmp rax, -11
+        jne 2f
+        cmp qword ptr [r15 + A5], 0
+        jne 3f
+        call rt_wait
+        jmp 1b
+2:      cmp rax, 1
+        ja 4f
+        call rt_progress
+4:      call rt_unlock
+        ret
+3:      call rt_unlock
+        call rt_os_yield
+        mov rax, -11
+        ret
+
+rt_chan_close:
+        call rt_lock
+        mov rbx, [r15 + A0]
+        mov qword ptr [rbx + 16], 1
+        call rt_wake
+        call rt_progress
+        call rt_unlock
+        xor eax, eax
+        ret
+
+# .Lsend_try (lock held): a scalar send.
+.Lsend_try:
         mov rbx, [r15 + A0]
         cmp qword ptr [rbx + 16], 0
         jne .Lc_epipe
@@ -1173,9 +1400,7 @@ rt_chan_send:
         mov rax, [rbx + 8]
         cmp rax, rcx
         jb 1f
-        cmp qword ptr [r15 + A5], 0
-        jne .Lc_eagain
-        jmp .Lr_send
+        jmp .Lc_full
 1:      mov rdx, [rbx]
         add rdx, rax
         cmp rdx, rcx
@@ -1185,20 +1410,18 @@ rt_chan_send:
         mov [rbx + rdx*8 + 24], rsi
         inc qword ptr [rbx + 8]
         call rt_wake
-        PROGRESS
         xor eax, eax
         ret
 
-rt_chan_recv:
+# .Lrecv_try (lock held): a scalar receive.
+.Lrecv_try:
         mov qword ptr [r15 + CLV], 0
         mov rbx, [r15 + A0]
         cmp qword ptr [rbx + 8], 0
         jne 1f
         cmp qword ptr [rbx + 16], 0
         jne .Lc_closed
-        cmp qword ptr [r15 + A5], 0
-        jne .Lc_eagain
-        jmp .Lr_recv
+        jmp .Lc_full
 1:      mov rcx, [r15 + A3]
         mov rdx, [rbx]
         mov rsi, [rbx + rdx*8 + 24]
@@ -1209,11 +1432,11 @@ rt_chan_recv:
         xor edx, edx
 2:      mov [rbx], rdx
         dec qword ptr [rbx + 8]
-        PROGRESS
         mov eax, 1
         ret
 
-rt_chan_send_r:
+# .Lsend_r_try (lock held): a region send.
+.Lsend_r_try:
         mov rbx, [r15 + A0]
         cmp qword ptr [rbx + 16], 0
         jne .Lc_epipe
@@ -1221,9 +1444,7 @@ rt_chan_send_r:
         mov rax, [rbx + 8]
         cmp rax, rcx
         jb 1f
-        cmp qword ptr [r15 + A5], 0
-        jne .Lc_eagain
-        jmp .Lr_send_r
+        jmp .Lc_full
 1:      mov rdx, [rbx]
         add rdx, rax
         cmp rdx, rcx
@@ -1244,20 +1465,18 @@ rt_chan_send_r:
         mov rcx, [r15 + A7]
         mov qword ptr [r15 + rcx], 0
         call rt_wake
-        PROGRESS
         xor eax, eax
         ret
 
-rt_chan_recv_r:
+# .Lrecv_r_try (lock held): a region receive.
+.Lrecv_r_try:
         mov qword ptr [r15 + CLL], 0
         mov rbx, [r15 + A0]
         cmp qword ptr [rbx + 8], 0
         jne 1f
         cmp qword ptr [rbx + 16], 0
         jne .Lc_closed
-        cmp qword ptr [r15 + A5], 0
-        jne .Lc_eagain
-        jmp .Lr_recv_r
+        jmp .Lc_full
 1:      mov rsi, [rbx]
         imul rsi, qword ptr [r15 + A6]
         lea rsi, [rbx + rsi + 24]
@@ -1278,52 +1497,38 @@ rt_chan_recv_r:
         xor edx, edx
 3:      mov [rbx], rdx
         dec qword ptr [rbx + 8]
-        PROGRESS
         mov eax, 1
-        ret
-
-rt_chan_close:
-        mov rbx, [r15 + A0]
-        mov qword ptr [rbx + 16], 1
-        call rt_wake
-        PROGRESS
-        xor eax, eax
         ret
 
 .Lc_closed:
         xor eax, eax
         ret
-.Lc_eagain:
-        call rt_yield
+.Lc_full:
         mov rax, -11
         ret
 .Lc_epipe:
         mov rax, -32
         ret
-.Lr_send:
-        call rt_block
-        jmp rt_chan_send
-.Lr_send_r:
-        call rt_block
-        jmp rt_chan_send_r
-.Lr_recv:
-        call rt_block
-        jmp rt_chan_recv
-.Lr_recv_r:
-        call rt_block
-        jmp rt_chan_recv_r
 
-# ---------------------------------------------------------------- tasks (cooperative)
+# ---------------------------------------------------------------- tasks (OS threads)
 #
-# A task is a coroutine on the one OS thread. Its native stack (TSTK bytes) and its runtime block (a copy of
-# the spawner's block, TBLK bytes, with fresh buffers for every declared region and depth and stack budget at
-# zero) are mapped at spawn. The blocks share the task table (r15 + TASKS): a header (+0 cur: the running
-# slot, +8 idle: waits since the last progress) and 65 slots of 64 bytes at 64 + 64*i: +0 state (0 free,
-# 1 running, 2 done), +8 gen (starts at 1; handle = gen << 16 | slot), +16 saved rsp, +24 result. Slot 0 is
-# the main task. TaskSpawn runs the worker at once (eager) until it finishes or waits. A channel operation
-# that would wait, and a TaskJoin of a running task, call rt_block: that switches to the next running task
-# (round robin) and retries. Progress (a channel operation, a spawn, a task end, a join) clears idle. When
-# every task waits and 4M waits pass without progress, the process exits with 75 (Rust threads would hang).
+# A task is an OS thread: clone with CLONE_VM, CLONE_THREAD and the kernel's thread id word (CLONE_PARENT_SETTID sets
+# it, CLONE_CHILD_CLEARTID clears it and wakes its futex at the thread's exit). Its native stack (TSTK bytes, the
+# lowest page is a guard page) and its runtime block (a copy of the spawner's block, TBLK bytes, with fresh buffers
+# for every declared region and depth and stack budget at zero) are mapped at spawn. Regions are per task. The
+# channel block (r15 + CHB), the virtual fd table (r15 + VFD) and the task table (r15 + TASKS) are pointers copied
+# into every block: they are the shared state, and each one is accessed with atomic instructions or under the lock.
+#
+# The task table (mapped by the first TaskSpawn, when only the main thread exists; 8192 bytes): +0 lock (dword: the
+# futex mutex of rt_lock), +8 progress (dword: the futex word of rt_wait), +16 nwait (threads asleep on the current
+# progress word), +24 live (threads that have not ended, the main thread included), and 65 slots of 64 bytes at
+# 64 + 64*i: +0 state (0 free, 1 running, 2 done), +8 gen (starts at 1; handle = gen << 16 | slot), +16 tid (the
+# kernel's thread id), +24 result, +32 stack base, +40 runtime block. Slot 0 is the main thread.
+#
+# Ordering: every shared word (a channel, a slot, the counters) is read and written with the lock held. lock cmpxchg
+# and xchg are full barriers on x86_64 (TSO), so the next acquirer sees what the last holder wrote. A worker writes its
+# result before it takes the lock to mark its slot done, and a joiner reads the result after it saw the slot done.
+# TaskSpawn fills in the new block and stack before the clone, so the new thread starts with its complete state.
 
 # rt_mmap: rsi = bytes -> rax = address (negative errno on failure)
 rt_mmap:
@@ -1342,39 +1547,46 @@ rt_mmap:
         syscall
 
 # rt_task_spawn: A0 = entry address of the worker, A1..A4 = its arguments (copied into the child block).
-# rax = handle (gen << 16 | slot), or -11 (EAGAIN) when all 64 slots are in use. The worker runs first.
+# rax = handle (gen << 16 | slot), or -11 (EAGAIN) when all 64 slots are in use or the kernel refuses a thread.
+# The worker runs in its own thread; the spawner continues at once.
 rt_task_spawn:
         mov rbx, [r15 + TASKS]
         test rbx, rbx
-        jnz 2f
+        jnz 1f
         mov esi, 8192
         call rt_mmap
         test rax, rax
         js .Loom
         mov [r15 + TASKS], rax
         mov rbx, rax
+        mov qword ptr [rbx + 24], 1
         xor ecx, ecx
-3:      mov rdx, rcx
+2:      mov rdx, rcx
         shl rdx, 6
         lea rdx, [rbx + rdx + 64]
-        mov qword ptr [rdx], 0
         mov qword ptr [rdx + 8], 1
         inc rcx
         cmp rcx, 65
-        jb 3b
+        jb 2b
         mov qword ptr [rbx + 64], 1
-2:      mov ecx, 1
-4:      mov rdx, rcx
+1:      call rt_lock
+        mov ecx, 1
+3:      mov rdx, rcx
         shl rdx, 6
         lea rdx, [rbx + rdx + 64]
         cmp qword ptr [rdx], 0
-        je 5f
+        je 4f
         inc rcx
         cmp rcx, 65
-        jb 4b
+        jb 3b
+        call rt_unlock
         mov rax, -11
         ret
-5:      mov r12, rcx
+4:      mov qword ptr [rdx], 1
+        inc qword ptr [rbx + 24]
+        mov r12, rcx
+        mov r13, rdx
+        call rt_unlock
         mov esi, TBLK
         call rt_mmap
         test rax, rax
@@ -1386,13 +1598,14 @@ rt_task_spawn:
         rep movsb
         mov qword ptr [r14], 0
         mov qword ptr [r14 + 40], 0
+        mov [r14 + TSLOT], r13
         xor ebx, ebx
-6:      mov r13, rbx
-        shl r13, 5
-        cmp qword ptr [r15 + r13 + 80], 0
+5:      mov r9, rbx
+        shl r9, 5
+        cmp qword ptr [r15 + r9 + 80], 0
         je 7f
-        mov rsi, [r15 + r13 + 80]
-        imul rsi, qword ptr [r15 + r13 + 88]
+        mov rsi, [r15 + r9 + 80]
+        imul rsi, qword ptr [r15 + r9 + 88]
         test rsi, rsi
         jnz 8f
         mov esi, 4096
@@ -1401,191 +1614,171 @@ rt_task_spawn:
         call rt_mmap
         test rax, rax
         js .Loom
-        mov [r14 + r13 + 64], rax
-        mov qword ptr [r14 + r13 + 72], 0
+        mov r9, rbx
+        shl r9, 5
+        mov [r14 + r9 + 64], rax
+        mov qword ptr [r14 + r9 + 72], 0
 7:      inc rbx
         cmp rbx, 64
-        jb 6b
+        jb 5b
         mov esi, TSTK
         call rt_mmap
         test rax, rax
         js .Loom
-        lea rdx, [rax + TSTK - 64]
-        mov [rdx], r14
-        mov qword ptr [rdx + 8], 0
-        mov qword ptr [rdx + 16], 0
-        mov qword ptr [rdx + 24], 0
-        mov qword ptr [rdx + 32], 0
-        mov qword ptr [rdx + 40], 0
-        lea rsi, [rip + rt_task_start]
-        mov [rdx + 48], rsi
-        mov qword ptr [rdx + 56], 0
-        mov rax, [r15 + TASKS]
-        mov rsi, r12
-        shl rsi, 6
-        lea rsi, [rax + rsi + 64]
-        mov qword ptr [rsi], 1
-        mov [rsi + 16], rdx
-        mov qword ptr [rsi + 24], 0
-        mov rax, [rsi + 8]
+        mov [r13 + 32], rax
+        mov [r13 + 40], r14
+        mov qword ptr [r13 + 16], 0
+        mov rdi, rax
+        mov esi, 4096
+        xor edx, edx
+        mov eax, 10
+        syscall
+        mov rsi, [r13 + 32]
+        add rsi, TSTK
+        lea rdx, [r13 + 16]
+        mov r10, rdx
+        mov edi, 0x350F00
+        xor r8d, r8d
+        mov rbx, r15
+        mov r15, r14
+        mov eax, 56
+        syscall
+        test rax, rax
+        jz .Lt_child
+        mov r15, rbx
+        js .Lt_clonefail
+        mov rax, [r13 + 8]
         shl rax, 16
         or rax, r12
-        push rax
-        PROGRESS
-        mov rsi, r12
-        call rt_switch_to
-        pop rax
         ret
 
-# rt_task_join: A0 = handle -> rax = the worker's result; -3 (ESRCH) when the handle is not live, -35
-# (EDEADLK) when the task joins itself. Waits (rt_block) while the worker runs; the slot is freed and
-# its gen advanced.
-rt_task_join:
-        mov rbx, [r15 + A0]
-        mov rcx, rbx
-        and rcx, 65535
-        mov r12, rbx
-        shr r12, 16
-        mov r13, [r15 + TASKS]
-        test r13, r13
-        jz 8f
-        test rcx, rcx
-        jz 8f
-        cmp rcx, 64
-        ja 8f
-        mov rdx, rcx
-        shl rdx, 6
-        lea r14, [r13 + rdx + 64]
-        cmp qword ptr [r14], 0
-        je 8f
-        cmp qword ptr [r14 + 8], r12
-        jne 8f
-        cmp rcx, qword ptr [r13]
-        je 7f
-1:      cmp qword ptr [r14], 2
-        je 2f
-        cmp qword ptr [r14], 0
-        je 8f
-        cmp qword ptr [r14 + 8], r12
-        jne 8f
-        call rt_block
-        jmp 1b
-2:      mov rax, [r14 + 24]
-        mov qword ptr [r14], 0
-        inc qword ptr [r14 + 8]
-        mov qword ptr [r13 + 8], 0
-        ret
-7:      mov rax, -35
-        ret
-8:      mov rax, -3
+# .Lt_clonefail: the kernel refused the thread. The slot is still claimed: its block and stack are released first,
+# then the slot is freed and the claim undone.
+.Lt_clonefail:
+        call rt_task_release
+        call rt_lock
+        mov rcx, [r15 + TASKS]
+        dec qword ptr [rcx + 24]
+        mov qword ptr [r13], 0
+        call rt_progress
+        call rt_unlock
+        mov rax, -11
         ret
 
-# rt_block: the running task has to wait for another task. Counts the wait (idle), then lets the next
-# running task run. Returns when this task is resumed; the caller retries.
-rt_block:
-        mov rax, [r15 + TASKS]
-        test rax, rax
-        jz .Ldead
-        inc qword ptr [rax + 8]
-        cmp qword ptr [rax + 8], 4194304
-        ja .Ldead
-        jmp rt_yield
-.Ldead:
-        mov edi, 75
-        mov eax, 231
-        syscall
-
-# rt_yield: switch to the next running task after the current one (round robin). Returns at once when no
-# other task is running.
-rt_yield:
-        mov rax, [r15 + TASKS]
-        test rax, rax
-        jz 9f
-        mov rcx, [rax]
-        mov rdx, rcx
-1:      inc rdx
-        cmp rdx, 65
-        jb 2f
-        xor edx, edx
-2:      cmp rdx, rcx
-        je 9f
-        mov rsi, rdx
-        shl rsi, 6
-        cmp qword ptr [rax + rsi + 64], 1
-        jne 1b
-        mov rsi, rdx
-        jmp rt_switch_to
-9:      ret
-
-# rt_switch_to: rsi = target slot. Saves the callee-saved registers and rsp of the running task in its slot,
-# then resumes the target (its saved frame: r15 r14 r13 r12 rbx rbp, return address).
-rt_switch_to:
-        push rbp
-        push rbx
-        push r12
-        push r13
-        push r14
-        push r15
-        mov rax, [r15 + TASKS]
-        mov rdx, [rax]
-        mov rcx, rdx
-        shl rcx, 6
-        lea rcx, [rax + rcx + 64]
-        mov [rcx + 16], rsp
-        mov [rax], rsi
-        mov rcx, rsi
-        shl rcx, 6
-        lea rcx, [rax + rcx + 64]
-        mov rsp, [rcx + 16]
-        pop r15
-        pop r14
-        pop r13
-        pop r12
-        pop rbx
-        pop rbp
-        ret
-
-# rt_task_start: first run of a task (its initial frame returns here with r15 = its block). rax = table.
-rt_task_start:
+# .Lt_child: the first code of a task thread: r15 = its block, rsp = its stack top. Runs the worker, stores its
+# result, marks the slot done and ends the thread (the kernel clears the thread id and wakes a joiner waiting on it).
+.Lt_child:
         mov rdi, [r15 + A1]
         mov rsi, [r15 + A2]
         mov rdx, [r15 + A3]
         mov rcx, [r15 + A4]
         call qword ptr [r15 + A0]
         mov rbx, rax
-        mov rax, [r15 + TASKS]
-        mov rdx, [rax]
-        mov rsi, rdx
-        shl rsi, 6
-        lea rsi, [rax + rsi + 64]
-        mov [rsi + 24], rbx
-        mov qword ptr [rsi], 2
-        mov qword ptr [rax + 8], 0
-        jmp rt_leave
+        mov rdx, [r15 + TSLOT]
+        mov [rdx + 24], rbx
+        call rt_lock
+        mov rdx, [r15 + TSLOT]
+        mov qword ptr [rdx], 2
+        mov rcx, [r15 + TASKS]
+        dec qword ptr [rcx + 24]
+        call rt_progress
+        call rt_unlock
+        xor edi, edi
+        mov eax, 60
+        syscall
 
-# rt_leave: the running task is done. Resumes the next running task (the main task is always one); nothing
-# is saved. rax = table.
-rt_leave:
-        mov rdx, [rax]
-1:      inc rdx
-        cmp rdx, 65
-        jb 2f
-        xor edx, edx
-2:      mov rsi, rdx
-        shl rsi, 6
-        cmp qword ptr [rax + rsi + 64], 1
-        jne 1b
-        mov [rax], rdx
-        mov rsi, rdx
-        shl rsi, 6
-        lea rsi, [rax + rsi + 64]
-        mov rsp, [rsi + 16]
-        pop r15
-        pop r14
-        pop r13
-        pop r12
-        pop rbx
-        pop rbp
+# rt_task_join: A0 = handle -> rax = the worker's result; -3 (ESRCH) when the handle is not live, -35 (EDEADLK) when
+# the task joins itself. Waits (rt_wait) until the worker is done, waits until its thread has ended (its tid is
+# cleared), then releases its stack, its block and the buffers of its declared regions (the un-dropped regions are
+# reclaimed here) and frees the slot (its gen advances).
+rt_task_join:
+        mov rbx, [r15 + A0]
+        mov rcx, rbx
+        and rcx, 65535
+        mov r12, rbx
+        shr r12, 16
+        test rcx, rcx
+        jz .Lj_esrch
+        cmp rcx, 64
+        ja .Lj_esrch
+        mov r13, [r15 + TASKS]
+        test r13, r13
+        jz .Lj_esrch
+        mov rdx, rcx
+        shl rdx, 6
+        lea r13, [r13 + rdx + 64]
+1:      call rt_lock
+        cmp qword ptr [r13], 0
+        je .Lj_unlock_esrch
+        cmp qword ptr [r13 + 8], r12
+        jne .Lj_unlock_esrch
+        cmp r13, qword ptr [r15 + TSLOT]
+        je .Lj_unlock_edeadlk
+        cmp qword ptr [r13], 2
+        je 2f
+        call rt_wait
+        jmp 1b
+2:      mov r14, [r13 + 40]
+        mov r12, [r13 + 24]
+        call rt_unlock
+3:      mov eax, [r13 + 16]
+        test eax, eax
+        jz 4f
+        lea rdi, [r13 + 16]
+        mov edx, eax
+        xor esi, esi
+        xor r10d, r10d
+        mov eax, 202
+        syscall
+        jmp 3b
+4:      call rt_task_release
+        call rt_lock
+        mov qword ptr [r13], 0
+        inc qword ptr [r13 + 8]
+        call rt_unlock
+        mov rax, r12
+        ret
+.Lj_esrch:
+        mov rax, -3
+        ret
+.Lj_unlock_esrch:
+        call rt_unlock
+        mov rax, -3
+        ret
+.Lj_unlock_edeadlk:
+        call rt_unlock
+        mov rax, -35
+        ret
+
+# rt_task_release: unmaps a finished task's stack, the buffers of its declared regions and its block. r13 = its slot,
+# r14 = its block; the slot is still claimed by the caller, so no other thread touches these fields. Clobbers rbx.
+rt_task_release:
+        mov rdi, [r13 + 32]
+        mov esi, TSTK
+        mov eax, 11
+        syscall
+        xor ebx, ebx
+1:      mov r9, rbx
+        shl r9, 5
+        cmp qword ptr [r14 + r9 + 80], 0
+        je 2f
+        mov rsi, [r14 + r9 + 80]
+        imul rsi, qword ptr [r14 + r9 + 88]
+        test rsi, rsi
+        jnz 3f
+        mov esi, 4096
+3:      add rsi, 4095
+        and rsi, -4096
+        mov rdi, [r14 + r9 + 64]
+        mov eax, 11
+        syscall
+2:      inc rbx
+        cmp rbx, 64
+        jb 1b
+        mov rdi, r14
+        mov esi, TBLK
+        mov eax, 11
+        syscall
         ret
 
 # SysEventfd: A0 init (u32), A1 flags (EFD_SEMAPHORE 1, EFD_NONBLOCK 0x800; EFD_CLOEXEC is always set).

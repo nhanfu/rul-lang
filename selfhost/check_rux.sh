@@ -84,9 +84,9 @@ for n in $names; do
     in=/dev/null; [ -f "$T/$n.in" ] && in=$T/$n.in
     if [ -f "$T/$n.runargs" ]; then
       rd=$(sed -n 1p "$T/$n.runargs"); ra=$(sed -n 2p "$T/$n.runargs")
-      (cd "$R/selfhost/tests/$rd" && "$W/exe" $ra < "$in" > "$W/stdout" 2> /dev/null); code=$?
+      (cd "$R/selfhost/tests/$rd" && timeout 20 "$W/exe" $ra < "$in" > "$W/stdout" 2> /dev/null); code=$?
     else
-      "$W/exe" < "$in" > "$W/stdout" 2> /dev/null; code=$?
+      timeout 20 "$W/exe" < "$in" > "$W/stdout" 2> /dev/null; code=$?
     fi
     cmp -s "$W/stdout" "$T/$n.out" || { bad "$n" "program output differs"; ok=0; }
     if [ -f "$T/$n.code" ]; then [ "$code" = "$(cat "$T/$n.code")" ] || { bad "$n" "exit code $code"; ok=0; }; fi
