@@ -397,3 +397,47 @@ Status by phase after this pass:
   wait is an explicit epoll call and has a threaded twin with the same result. The brief's phrase "event loop on epoll"
   is read as the descriptor-wait mechanism, not a loop inside io operations. Guessed; the lead may ask for the loop.
 - P5: NOT started. It requires P1 to P4 to pass, and P2 does not.
+
+## 19. D-L5: cancellation by a hidden cancel channel (lead decision, final); status of this pass
+
+D-L5 (lead, final): the compiler declares one channel per call site of io_async and io_concurrent, using the existing
+channel declaration. The worker reads its cancel signal with ChanTryRecv on that channel. io_cancel sends on it before
+joining. The 16-channel limit stays; exceeding it is a compile error. The cancel channel carries only i64 and no region.
+No opcode is added and the ISA is unchanged. Io.threaded is concurrent but not parallel on the x86_64 backend (sections
+4 and 7).
+
+What the code does (decisions made in P2 to fit D-L5 to section 18; each is a guess, listed in the report):
+
+- D-L5a. One hidden channel per worker fn, not per call site. A ChanTryRecv names a compile-time slot (section 18), so
+  one worker body cannot read two channels, and cloning the worker per site is a larger change. Therefore a worker that
+  reads cancellation (its body uses io_cancelled, io_recancel, io_protect or io_unprotect) may be the function of at most
+  one io_async or io_concurrent site in the program. A second site is a compile error (K_S633). Under this rule each
+  live future of such a worker has its own channel, as D-L5 intends. A worker that does not read cancellation has no
+  channel and may be used at any number of sites.
+- D-L5b. io_cancel sends the cancel token only when the worker reads cancellation. Otherwise it joins, as in L13. So
+  programs that do not use cancellation compile to the same code as before (no golden changes).
+- D-L5c. The cancel point is io_cancelled() only. It is a non-blocking receive of the token: 1 when a token was consumed,
+  else 0. A blocking recv or send is not a cancel point in v1 (section 6 says any io operation that can wait; v1 has no
+  cancellable wait, so this is narrower).
+- D-L5d. io_recancel() sends the token again (section 6, recancel). It is a non-blocking send.
+- D-L5e. Cancel protection is io_protect() and io_unprotect() in the worker, a lexical region (section 6, blocked and
+  unblocked). Inside it io_cancelled() is the constant 0 and the token stays pending. Protect and unprotect must balance
+  within one block; a return inside a protected region is an error (K_S636, K_S635, K_S634). The names are a guess.
+- D-L5f. io_cancel returns the worker's own i64 result, as in L13. There is no Canceled value: Rux has no sum type, so a
+  cancelled worker reports through its return value. Guessed.
+- D-L5g. The cancellation builtins are valid only in a worker fn (K_S632) and take no argument (K_S202).
+
+Tests (selfhost/tests/rux): cancel_threaded (exit 11: the worker polls until the token arrives); cancel_recancel_threaded
+(exit 11: one token is consumed, recancel restores it, a second is consumed, the third check finds none);
+cancel_protect_threaded (exit 5: no token is seen inside the protected region, one is seen after it); cancel_none_threaded
+and cancel_none_blocking (exit 7 under both tags: no cancel, so the result is the same under Io.threaded and Io.blocking).
+Negative: err_io_cancelled_main, err_io_recancel_main, err_io_protect_main (K_S632), err_io_cancelled_args (K_S202),
+err_io_cancel_shared (K_S633), err_io_protect_return (K_S636), err_io_protect_block (K_S635), err_io_unprotect_none
+(K_S634), err_io_cancel_limit (K_S180: 16 channels plus a cancellable worker).
+
+Timing margin: the threaded cancel tests poll up to 1000000 times (vfy bound limit) for the token. The token is sent
+before the join, so the poll finds it unless the main thread is descheduled for longer than the poll loop runs. This is
+a margin, not a proof; it is stated in the report.
+
+Status: the negative tests and the positive tests were written first and failed (unknown function io_cancelled, and
+the loop-bound limit of 1000000 found during the first run). The implementation follows in the same pass.
