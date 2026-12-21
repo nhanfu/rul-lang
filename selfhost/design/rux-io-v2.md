@@ -375,3 +375,15 @@ tests pass with their text. The six run tests stay red, now for run reasons (the
   `coro_rewait_evented` already passes (exit 23), although section 7 places it in W5; its re-wait needs no cancellation.
   Still red: `coro_fd_closed_evented` (W5, hangs as in D12-25) and `coro_move_evented` (W6, `io_async` of a coroutine
   handle, K_S592).
+- D12-28. W5, the descriptor rule (5.3, D12-7), built as a compile-time-shaped runtime check. Only in a program with a coro
+  fn (`G_CORO_RES`, a one-word i64 region declared by `coro_setup`): `sys_close(fd)` first stores 0 in that cell; each
+  coro fn's record whose state is in 1 .. CO_DONE-1 (suspended) and whose CO_FD equals fd stores -16; the real close
+  runs only while the cell is 0; the value of the expression is the cell. Programs without coroutines compile as before.
+  Rul has no integer select, so the cell carries the result. The result is a temporary (the destination of the `let` is
+  not used by this path).
+- D12-29. W5, V2-7 (cancellation at each re-check, `io_cancelled`) is NOT implemented. It needs the Io value in the record
+  and the io_cancelled lowering, and no test of section 6 covers it. It stays open; section 9 of this document is the place
+  to decide it. A cancelled suspended coroutine currently waits like a blocking operation.
+- D12-30. Test state after W5: check_rux pass 213, fail 1 (`coro_move_evented`, W6). `coro_rewait_evented` (23),
+  `coro_fd_closed_evented` (26) and `coro_done_resume_evented` (25) pass; `evented_fd_evented` exits 2 and
+  `chan_bind_evented` exits 10 (both pass in check_rux).
