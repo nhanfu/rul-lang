@@ -95,3 +95,38 @@ cause is written here before the next step.
 - Tagged union layout on aarch64, macOS and Windows (only x86_64 Linux is gated).
 - Performance: no measurement exists yet.
 - Phase 2 (records as values) is not designed in detail here.
+
+## 11. Decisions made while implementing phase 1 (not covered by sections 1 to 10)
+
+Each entry says what the code does and why. Syntax first; the messages are in the `.err` files of section 8.
+
+- U1. Union members. `enum NAME { m, m(i64, ..) }`: a member with a payload lists its payload types, and each
+  must be `i64` (other types are refused: "a union payload must be i64"). A member without parentheses has arity 0.
+  The tag of a member is its position in the enum, which is the value of the existing constant `NAME_m`, so plain
+  enums and unions share one numbering. Reason: the verifier and `switch` already work on integer tags; a payload
+  type other than i64 would need a second layout rule.
+- U2. A union value is never a local, parameter, return value or field in phase 1. It exists only as an element of a
+  union region. Store: `R[i] = NAME.m(e, ..)` (or `R[i] = NAME.m` for arity 0). Read: `switch R[i] { NAME.m(x, ..) => {..}
+  NAME.m => {..} else => {..} }`. The payload names are read-only locals of their arm. Reason: values in regions are the
+  only storage the verifier checks (typestate, bounds); a value local would need records as values (phase 2).
+- U3. A union region is `region R: NAME slot S len N`. Element `i` occupies the words `i*W .. i*W+W-1` of the region,
+  where `W = 1 + (the largest payload arity of NAME)`. The region is fixed: `min`/`max`, grow, new, free, move, drop,
+  lease and `len(R)` are refused for it. Reason: the element count is what the program declares; growing a union
+  region would change the stride of every element.
+- U4. Tag out of range. A tag word that holds a value other than a member index goes to `else` (or to no arm when
+  there is no `else`), because `BrTable` sends an index outside its table to its default. It never traps. Reason:
+  the tag is read from memory, so the lowering must be total over i64. A vfy mutant checks that the table bounds
+  are not weakened (section 9).
+- A1. An array is `region R: [ty; N] slot S`, `ty` one of `i64 u8 f64 bool` (the region element types), `N` an integer
+  literal or a constant name, `N >= 1`. It lowers to a region with `len N`. The type is fixed: no `min`/`max`, and
+  grow, new, free, move, drop and lease are refused. `len(R)` is `N`.
+- A2. No array values: no local arrays, array parameters, return values or fields in phase 1. An array is always a
+  module-level region. Reason: a local array needs a region allocated per call, which is `RegionNew` and a lifetime
+  rule the design does not cover.
+- A3. Constant index. `R[k]` where `k` is an integer literal outside `0 .. N-1` is a compile error: "index 4 is past
+  the end of the array `a` (length 4)". A runtime index keeps the existing bounds check (the load or store traps when
+  the index is out of range, as for every region). Reason: the design asks for a refusal of a constant index; a
+  runtime index is already safe.
+- Scope of W1. The five red tests of section 8 are in `selfhost/tests/rux`. At W1 `check_rux` reports exactly those
+  five failures. The two `.err` tests fail on the text (the compiler stops earlier, at the payload `(` or the array
+  `[`), the three run tests fail at the same token. All other 214 tests pass.
