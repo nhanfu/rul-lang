@@ -1,0 +1,665 @@
+# Rux form of the v0.9 exit program: the standalone HTTP/1.1 + SQLite3 + SHA-256 ledger service
+# (sqlite_service). Port of perf/v0_9_exit/sqlite_service.rul (last at 360f169), linked with
+# stdlib/io.rux, stdlib/http.rux and stdlib/sqlite.rux under CapabilityMask FFI|STDIO|NET|DIVERGE.
+#
+# Usage: sqlite_service <db path> <port>. Prints "READY <port>" on stdout once listening, serves
+# one epoll loop over 32 connection slots on 127.0.0.1, and stops after POST /shutdown.
+# Exit codes: 1 bad arguments, 2 open failed, 3 ledger init failed, 4 socket, 5 bind, 6 listen,
+# 7 close failed at shutdown, 0 otherwise.
+#
+# Connection table (region conn, 8 i64 fields per slot, slot c at c*8):
+#   [0] fd (-1 free), [1] rx length in rxbuf, [2] tx position, [3] tx length (bytes in txbuf),
+#   [4] close after the tx drains (set by a response with keep-alive off), [5] shutdown after the
+#   tx drains, [6] events registered with epoll (0, 1 = EPOLLIN, 4 = EPOLLOUT), [7] peer EOF seen.
+# rxbuf and txbuf hold 128 KiB and 256 KiB per slot. Request bodies and the stats text are built at
+# http.rx offset 131072 (the body scratch), then formatted into http.tx by fmt_resp_rx_body.
+#
+# Deviations: none in behaviour. Rux has no void extern, so SHA256 is declared to return i64 and its
+# result is ignored; the .rul declared the return as void. Loops that the .rul wrote as blocks with
+# branches to outer blocks are written with flags, since Rux `break` leaves only the innermost loop.
+cap FFI | STDIO | NET | DIVERGE
+
+import region io.out: u8 slot 0 len 65536
+import region http.rx: u8 slot 1 min 0 max 1048576
+import region http.tx: u8 slot 2 min 0 max 1048576
+import region http.req: i64 slot 3 min 0 max 16
+import region sqlite.handles: i64 slot 4 min 0 max 16
+import region sqlite.sql: u8 slot 5 min 0 max 512
+import region sqlite.key: u8 slot 6 min 0 max 512
+import region sqlite.val: u8 slot 7 min 0 max 65536
+import region sqlite.hex: u8 slot 8 min 0 max 128
+import region sqlite.null: u8 slot 9 min 0 max 16
+
+region conn: i64 slot 10 len 256
+region rxbuf: u8 slot 11 len 4194304
+region txbuf: u8 slot 12 len 8388608
+region events: i64 slot 13 len 256
+region sockaddr: u8 slot 14 len 64
+
+import fn io::write_all_out(fd: i64, off: i64, len: i64) -> i64 effects(slot 0 owned->owned)
+import fn io::fmt_u64_out(dst_off: i64, val: i64) -> i64 effects(slot 0 owned->owned)
+import fn http::parse_req(rx_off: i64, rx_len: i64) -> i64 effects(slot 1 leased->leased, slot 3 owned->owned)
+import fn http::fmt_resp_fixed(out: i64, kind: i64, keep_alive: i64) -> i64 effects(slot 2 owned->owned)
+import fn http::fmt_resp_rx_body(out: i64, body_off: i64, body_len: i64, keep_alive: i64) -> i64 effects(slot 1 leased->leased, slot 2 owned->owned)
+import fn sqlite::init() -> i64 effects(slots 4,5,6,7,8,9 owned->owned)
+import fn sqlite::open(path_len: i64) -> i64 effects(slots 4,5,9 owned->owned)
+import fn sqlite::ledger_init() -> i64 effects(slots 4,5,9 owned->owned)
+import fn sqlite::ledger_put(key_len: i64, val_len: i64) -> i64 effects(slots 4,6,7,8 owned->owned)
+import fn sqlite::ledger_get(key_len: i64) -> i64 effects(slots 4,6,7 owned->owned)
+import fn sqlite::ledger_del(key_len: i64) -> i64 effects(slots 4,6 owned->owned)
+import fn sqlite::ledger_stats() -> i64 effects(slots 4 owned->owned)
+import fn sqlite::close() -> i64 effects(slots 4 owned->owned)
+
+extern "libcrypto.so.3" fn SHA256(ro, i64, mut) -> i64
+
+const SLOTS = 32
+const RX_CAP = 131072
+const TX_CAP = 262144
+const TX_BACKLOG = 192144
+const BODY_OFF = 131072
+const F_RXLEN = 1
+const F_TXPOS = 2
+const F_TXLEN = 3
+const F_CLOSE = 4
+const F_SHUT = 5
+const F_EVT = 6
+const F_EOF = 7
+
+data svc_ready { READY = "READY " }
+data svc_hex { DIGITS = "0123456789abcdef" }
+data svc_stats { PATH = "/stats" }
+data svc_busy {
+  BUSY = hex "485454502f312e3120353033205365727669636520556e617661696c61626c650d0a436f6e74656e742d547970653a20746578742f706c61696e0d0a436f6e74656e742d4c656e6774683a20370d0a436f6e6e656374696f6e3a206b6565702d616c6976650d0a0d0a64622062757379485454502f312e3120353033205365727669636520556e617661696c61626c650d0a436f6e74656e742d547970653a20746578742f706c61696e0d0a436f6e74656e742d4c656e6774683a20370d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a64622062757379"
+}
+
+# Writes the 64 hex digits of sqlite.val[0..n] SHA-256 into sqlite.hex[0..64) and a newline at 64.
+fn sqlite_svc::sha256_hex(n: i64) -> i64 {
+  var r = 0
+  lease sqlite.val {
+    r = SHA256(ro(sqlite.val, 0, n), n, mut(sqlite.hex, 80, 32))
+  }
+  var i = 0
+  while i < 32 @bound(32) {
+    let b = i64(sqlite.hex[80 + i])
+    sqlite.hex[2 * i] = svc_hex[(b >> 4) & 15]
+    sqlite.hex[2 * i + 1] = svc_hex[b & 15]
+    i += 1
+  }
+  sqlite.hex[64] = u8(10)
+  return 0
+}
+
+# Returns 1 when the request target at http.rx[pos..pos+consumed) is exactly "/stats" (the first
+# space-delimited token of the request line), else 0.
+fn sqlite_svc::is_stats_path(pos: i64, consumed: i64) -> i64 {
+  let end = pos + consumed
+  var i = pos
+  var sp = -1
+  while i < end @bound(131072) {
+    let c = i64(http.rx[i])
+    if c == 32 {
+      sp = i
+      break
+    }
+    if c == 13 {
+      break
+    }
+    i += 1
+  }
+  if sp < 0 {
+    return 0
+  }
+  if sp + 8 > end {
+    return 0
+  }
+  var k = 0
+  while k < 6 @bound(6) {
+    if http.rx[sp + 1 + k] != svc_stats[k] {
+      return 0
+    }
+    k += 1
+  }
+  if http.rx[sp + 7] == u8(32) {
+    return 1
+  }
+  return 0
+}
+
+# Appends n bytes of http.tx to the tx buffer of slot cid.
+fn sqlite_svc::append_tx(cid: i64, n: i64) -> i64 {
+  let b = cid * 8
+  let tl = conn[b + F_TXLEN]
+  let dst = cid * TX_CAP + tl
+  var i = 0
+  while i < n @bound(131072) {
+    txbuf[dst + i] = http.tx[i]
+    i += 1
+  }
+  conn[b + F_TXLEN] = tl + n
+  return 0
+}
+
+# Releases slot cid: epoll DEL, close the socket, mark the slot free and clear its fields.
+fn sqlite_svc::close_conn(ep: i64, cid: i64) -> i64 {
+  let b = cid * 8
+  let fd = conn[b]
+  if fd < 0 {
+    return 0
+  }
+  sys_epoll_ctl(ep, 2, fd, 0, 0)
+  sys_close(fd)
+  conn[b] = -1
+  var i = 1
+  while i < 8 @bound(8) {
+    conn[b + i] = 0
+    i += 1
+  }
+  return 0
+}
+
+# Writes the tx buffer of slot cid to its socket. Returns 0 (still open, waiting for EPOLLOUT),
+# 1 (closed) or 2 (closed by the shutdown request).
+fn sqlite_svc::flush_tx(ep: i64, cid: i64) -> i64 {
+  let b = cid * 8
+  let fd = conn[b]
+  if fd < 0 {
+    return 1
+  }
+  let base = cid * TX_CAP
+  loop {
+    let pos = conn[b + F_TXPOS]
+    let rem = conn[b + F_TXLEN] - pos
+    if rem <= 0 {
+      break
+    }
+    let w = sys_write(fd, txbuf, base + pos, rem)
+    if w == -4 {
+      continue
+    }
+    if w == -11 {
+      return 0
+    }
+    if w <= 0 {
+      let sh = conn[b + F_SHUT]
+      sqlite_svc::close_conn(ep, cid)
+      if sh == 1 {
+        return 2
+      }
+      return 1
+    }
+    conn[b + F_TXPOS] = pos + w
+  }
+  conn[b + F_TXPOS] = 0
+  conn[b + F_TXLEN] = 0
+  if conn[b + F_SHUT] == 1 {
+    sqlite_svc::close_conn(ep, cid)
+    return 2
+  }
+  if conn[b + F_CLOSE] == 1 {
+    sqlite_svc::close_conn(ep, cid)
+    return 1
+  }
+  if conn[b + F_EOF] == 1 {
+    if conn[b + F_RXLEN] == 0 {
+      sqlite_svc::close_conn(ep, cid)
+      return 1
+    }
+  }
+  return 0
+}
+
+# Parses and answers every complete request in the rx bytes of slot cid. Returns 0, or the flush
+# result when the connection was closed by the flush. The unanswered rest of rx moves to the front.
+fn sqlite_svc::process_rx(ep: i64, cid: i64) -> i64 {
+  let b = cid * 8
+  let rb = cid * RX_CAP
+  if conn[b + F_CLOSE] != 0 {
+    conn[b + F_RXLEN] = 0
+    return 0
+  }
+  let n = conn[b + F_RXLEN]
+  if n == 0 {
+    return 0
+  }
+  var i = 0
+  while i < n @bound(131072) {
+    http.rx[i] = rxbuf[rb + i]
+    i += 1
+  }
+  var pos = 0
+  var backlog = 0
+  loop {
+    let rem = n - pos
+    if rem <= 0 {
+      break
+    }
+    if conn[b + F_TXLEN] > TX_BACKLOG {
+      let fr = sqlite_svc::flush_tx(ep, cid)
+      if fr != 0 {
+        return fr
+      }
+      if conn[b + F_TXLEN] > 0 {
+        backlog = 1
+        break
+      }
+    }
+    var st = 0
+    lease http.rx {
+      st = http::parse_req(pos, rem)
+    }
+    if st == 0 {
+      break
+    }
+    if st == 400 || st == 413 {
+      sqlite_svc::append_tx(cid, http::fmt_resp_fixed(0, st, 0))
+      conn[b + F_CLOSE] = 1
+      pos = n
+      break
+    }
+    let consumed = http.req[1]
+    let method = http.req[2]
+    let route = http.req[3]
+    let koff = http.req[4]
+    let klen = http.req[5]
+    let boff = http.req[6]
+    let blen = http.req[7]
+    var keep = http.req[8]
+    var shut = 0
+    # resp: 0 means 404 (set below), -1 a body at http.rx[BODY_OFF..], -2 a database error,
+    # otherwise the length of a response already written to http.tx.
+    var resp = 0
+    var body = 0
+    if st == 404 {
+      if sqlite_svc::is_stats_path(pos, consumed) == 1 {
+        if method == 1 {
+          let rc = sqlite::ledger_stats()
+          if rc == 0 {
+            let p1 = io::fmt_u64_out(0, sqlite.handles[6])
+            io.out[p1] = u8(32)
+            let p2 = p1 + 1
+            let p3 = p2 + io::fmt_u64_out(p2, sqlite.handles[7])
+            io.out[p3] = u8(10)
+            body = p3 + 1
+            var j = 0
+            while j < body @bound(64) {
+              http.rx[BODY_OFF + j] = io.out[j]
+              j += 1
+            }
+            resp = -1
+          } else {
+            resp = -2
+          }
+        } else {
+          resp = http::fmt_resp_fixed(0, 405, keep)
+        }
+      }
+    } else if st == 405 {
+      resp = http::fmt_resp_fixed(0, 405, keep)
+    } else if route == 1 {
+      resp = http::fmt_resp_fixed(0, 0, keep)
+    } else if route == 3 {
+      resp = http::fmt_resp_fixed(0, 2, 0)
+      keep = 0
+      conn[b + F_CLOSE] = 1
+      conn[b + F_SHUT] = 1
+    } else {
+      var q = 0
+      while q < klen @bound(512) {
+        sqlite.key[q] = http.rx[koff + q]
+        q += 1
+      }
+      if method == 2 {
+        var v = 0
+        while v < blen @bound(65536) {
+          sqlite.val[v] = http.rx[boff + v]
+          v += 1
+        }
+        sqlite_svc::sha256_hex(blen)
+        if sqlite::ledger_put(klen, blen) == 0 {
+          var h = 0
+          while h < 65 @bound(65) {
+            http.rx[BODY_OFF + h] = sqlite.hex[h]
+            h += 1
+          }
+          body = 65
+          resp = -1
+        } else {
+          resp = -2
+        }
+      } else if method == 1 {
+        let g = sqlite::ledger_get(klen)
+        if g == 1 {
+          let vl = sqlite.handles[8]
+          var w = 0
+          while w < vl @bound(65536) {
+            http.rx[BODY_OFF + w] = sqlite.val[w]
+            w += 1
+          }
+          body = vl
+          resp = -1
+        } else {
+          if g < 0 {
+            resp = -2
+          }
+        }
+      } else {
+        let d = sqlite::ledger_del(klen)
+        if d == 1 {
+          resp = http::fmt_resp_fixed(0, 1, keep)
+        } else {
+          if d < 0 {
+            resp = -2
+          }
+        }
+      }
+    }
+    if resp == 0 {
+      resp = http::fmt_resp_fixed(0, 404, keep)
+    } else if resp == -1 {
+      lease http.rx {
+        resp = http::fmt_resp_rx_body(0, BODY_OFF, body, keep)
+      }
+    } else if resp == -2 {
+      var off = 112
+      var len = 107
+      if keep == 1 {
+        off = 0
+        len = 112
+      }
+      var t = 0
+      while t < len @bound(112) {
+        http.tx[t] = svc_busy[off + t]
+        t += 1
+      }
+      resp = len
+    }
+    sqlite_svc::append_tx(cid, resp)
+    pos = pos + consumed
+    if keep == 0 {
+      conn[b + F_CLOSE] = 1
+      pos = n
+      break
+    }
+  }
+  let rest = n - pos
+  var r = 0
+  while r < rest @bound(131072) {
+    rxbuf[rb + r] = http.rx[pos + r]
+    r += 1
+  }
+  conn[b + F_RXLEN] = rest
+  if backlog != 0 {
+    return 0
+  }
+  return sqlite_svc::flush_tx(ep, cid)
+}
+
+# Accepts every pending connection of the listening socket lfd into a free slot.
+fn sqlite_svc::accept_all(ep: i64, lfd: i64) -> i64 {
+  loop {
+    let cfd = sys_accept(lfd, 2048)
+    if cfd < 0 {
+      break
+    }
+    sys_setsockopt(cfd, 2, 1)
+    var free = -1
+    var s = 0
+    while s < SLOTS @bound(32) {
+      if conn[s * 8] < 0 {
+        free = s
+        break
+      }
+      s += 1
+    }
+    if free < 0 {
+      sys_close(cfd)
+    } else {
+      conn[free * 8] = cfd
+      conn[free * 8 + F_EVT] = 1
+      sys_epoll_ctl(ep, 1, cfd, 1, free + 1)
+    }
+  }
+  return 0
+}
+
+# Handles one ready event of slot cid with the epoll flags. Returns 1 when the server must stop.
+fn sqlite_svc::serve(ep: i64, cid: i64, flags: i64) -> i64 {
+  let b = cid * 8
+  let fd = conn[b]
+  if fd < 0 {
+    return 0
+  }
+  let rb = cid * RX_CAP
+  var stop = 0
+  var acted = 0
+  if (flags & 28) != 0 {
+    if conn[b + F_TXLEN] > conn[b + F_TXPOS] {
+      let r = sqlite_svc::flush_tx(ep, cid)
+      acted = r
+      if r == 2 {
+        stop = 1
+      } else {
+        if r == 0 {
+          if conn[b + F_TXLEN] == 0 {
+            if conn[b + F_RXLEN] > 0 {
+              if conn[b + F_CLOSE] == 0 {
+                let p = sqlite_svc::process_rx(ep, cid)
+                acted = p
+                if p == 2 {
+                  stop = 1
+                } else {
+                  if p == 0 {
+                    if conn[b + F_TXLEN] == 0 {
+                      if conn[b + F_EOF] == 1 {
+                        sqlite_svc::close_conn(ep, cid)
+                        acted = 1
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if acted == 0 {
+    if stop == 0 {
+      if conn[b + F_CLOSE] == 0 {
+        if conn[b + F_EOF] == 0 {
+          if conn[b + F_TXPOS] == conn[b + F_TXLEN] {
+            if (flags & 25) != 0 {
+              loop {
+                let f1 = conn[b + F_RXLEN]
+                let free = RX_CAP - f1
+                if free <= 0 {
+                  break
+                }
+                let rd = sys_read(fd, rxbuf, rb + f1, free)
+                if rd == -4 {
+                  continue
+                }
+                if rd == -11 {
+                  break
+                }
+                if rd <= 0 {
+                  conn[b + F_EOF] = 1
+                  break
+                }
+                conn[b + F_RXLEN] = f1 + rd
+              }
+            }
+            let p = sqlite_svc::process_rx(ep, cid)
+            acted = p
+            if p == 2 {
+              stop = 1
+            } else {
+              if p == 0 {
+                if conn[b + F_EOF] == 1 {
+                  if conn[b + F_TXPOS] == conn[b + F_TXLEN] {
+                    sqlite_svc::close_conn(ep, cid)
+                    acted = 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if acted == 0 {
+    if stop == 0 {
+      var want = 0
+      if conn[b + F_TXLEN] > conn[b + F_TXPOS] {
+        want = 4
+      } else {
+        if conn[b + F_RXLEN] < RX_CAP {
+          if conn[b + F_CLOSE] == 0 {
+            if conn[b + F_EOF] == 0 {
+              want = 1
+            }
+          }
+        }
+      }
+      if want != conn[b + F_EVT] {
+        sys_epoll_ctl(ep, 3, fd, want, cid + 1)
+        conn[b + F_EVT] = want
+      }
+    }
+  }
+  return stop
+}
+
+# Parses the decimal digits of io.out[0..n); -1 for an empty or non-digit argument.
+fn sqlite_svc::parse_u64(n: i64) -> i64 {
+  if n <= 0 {
+    return -1
+  }
+  var v = 0
+  var i = 0
+  while i < n @bound(32) {
+    let d = i64(io.out[i]) - 48
+    if d < 0 || d > 9 {
+      return -1
+    }
+    v = v * 10 + d
+    i += 1
+  }
+  return v
+}
+
+entry fn sqlite_svc::main() -> i64 {
+  new(http.rx, 262144)
+  new(http.tx, 131072)
+  new(http.req, 16)
+  new(conn, 256)
+  new(rxbuf, 4194304)
+  new(txbuf, 8388608)
+  new(events, 256)
+  new(sockaddr, 64)
+  sqlite::init()
+  var s = 0
+  while s < SLOTS @bound(32) {
+    conn[s * 8] = -1
+    s += 1
+  }
+
+  if sys_argc() < 2 {
+    sys_exit(1)
+  }
+  let dbn = sys_argv(0, sqlite.sql, 0, 500)
+  if dbn <= 0 {
+    sys_exit(1)
+  }
+  let pn = sys_argv(1, io.out, 0, 32)
+  let port = sqlite_svc::parse_u64(pn)
+  if port < 0 || port > 65535 {
+    sys_exit(1)
+  }
+  if sqlite::open(dbn) != 0 {
+    sys_exit(2)
+  }
+  if sqlite::ledger_init() != 0 {
+    sqlite::close()
+    sys_exit(3)
+  }
+
+  let lfd = sys_socket(2, 1, 2048)
+  if lfd < 0 {
+    sqlite::close()
+    sys_exit(4)
+  }
+  sys_setsockopt(lfd, 1, 1)
+  sockaddr[0] = u8(2)
+  sockaddr[2] = u8(port >> 8)
+  sockaddr[3] = u8(port & 255)
+  sockaddr[4] = u8(127)
+  sockaddr[7] = u8(1)
+  if sys_bind(lfd, sockaddr, 0, 16) < 0 {
+    sys_close(lfd)
+    sqlite::close()
+    sys_exit(5)
+  }
+  if sys_listen(lfd, 128) < 0 {
+    sys_close(lfd)
+    sqlite::close()
+    sys_exit(6)
+  }
+  sys_getsockname(lfd, sockaddr, 0, 16)
+  let bport = i64(sockaddr[2]) * 256 + i64(sockaddr[3])
+
+  var k = 0
+  while k < 6 @bound(6) {
+    io.out[k] = svc_ready[k]
+    k += 1
+  }
+  let pl = io::fmt_u64_out(6, bport)
+  io.out[6 + pl] = u8(10)
+  io::write_all_out(1, 0, 6 + pl + 1)
+
+  let ep = sys_epoll_create(0)
+  sys_epoll_ctl(ep, 1, lfd, 1, 0)
+  var stop = 0
+  loop {
+    if stop == 1 {
+      break
+    }
+    let nev = sys_epoll_wait(ep, events, 0, 64, 500)
+    if nev == -4 {
+      continue
+    }
+    if nev < 0 {
+      break
+    }
+    var e = 0
+    while e < nev @bound(64) {
+      let flags = events[2 * e]
+      let tok = events[2 * e + 1]
+      if tok == 0 {
+        sqlite_svc::accept_all(ep, lfd)
+      } else {
+        stop = sqlite_svc::serve(ep, tok - 1, flags)
+      }
+      if stop == 1 {
+        break
+      }
+      e += 1
+    }
+  }
+
+  var c = 0
+  while c < SLOTS @bound(32) {
+    sqlite_svc::close_conn(ep, c)
+    c += 1
+  }
+  sys_close(lfd)
+  sys_close(ep)
+  if sqlite::close() != 0 {
+    sys_exit(7)
+  }
+  sys_exit(0)
+  return 0
+}
+
