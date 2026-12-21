@@ -159,3 +159,24 @@ Each entry says what the code does and why. Syntax first; the messages are in th
   opcode, no slot, and a name read in another arm does not see them.
 - A union value in an expression (`let x = NAME.m(..)`) is not accepted: it is refused by the call lowering, as
   before (the name is not a function).
+
+### Implementation notes (W4)
+
+- A fixed array lowers to a region with `len N` and the `RG_FIXED` flag: the same `RegionLoad`/`RegionStore` as
+  any region, no new opcode. `len(R)` is the region's `RegionLen`, which is `N` for a fixed region.
+- Two bound checks exist and they are different. (a) The compiler refuses a constant index past `N` (A3): this is
+  the design's `err_arr_oob`. (b) vfy checks an index with a proof: `R[i] @bound(N)` needs `i` to be `x & MASK`
+  with `MASK < N` (or a constant), and vfy rejects a wrong mask with `InvalidRefinementProof`. A load or store with
+  no proof is checked at run time (the runtime trap of the region). Finding: vfy alone does not reject a constant
+  index past `N` (`RegionStore i64x1 0 4 1` on a region of 4 is accepted; the runtime check traps). So the
+  compile-time refusal is the only static check of a constant index; vfy's check applies to the `@bound` form.
+- New tests: `arr_bound_rw` (run, exit 7), `verr_arr_index_unbounded` and `verr_arr_index_wide` (vfy rejects the
+  unbounded index and the wide mask, the same messages as the scalar-region tests `verr_index_unbounded` and
+  `verr_index_wide`). Goldens `.rul`/`.rl` of `arr_index_rw` and `arr_bound_rw` are blessed (new tests).
+- Vfy mutants of the value types: `golden/vfy/mutants/rux/` (four images made from rux output, `arr_ok`,
+  `arr_oob`, `tag_ok`, `tag_depth`), listed in `golden/vfy/mutants-rux.txt` and checked by `check_vfy.sh` as a
+  separate line ("rux mutants"). The 684 frozen mutants and the 217 corpus entries are not changed. The verdicts of
+  these four come from this verifier: there is no Rust reference for them. `arr_oob` changes the index mask from 15
+  to 31 under `@bound(16)` (vfy rejects the proof); `tag_depth` changes a `BrTable` target depth from 3 to 9 (vfy
+  rejects it as a control-flow error). Reason: the tag is read from memory, so the `BrTable` table must not depend
+  on the tag value except through the default.

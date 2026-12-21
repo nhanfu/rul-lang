@@ -35,4 +35,13 @@ while read -r rel want; do
   else echo "DIFF mutant $rel: rul-vfy=[$V] golden=[$want]"; diff=$((diff+1)); fi
 done < "$G/mutants.txt"
 echo "mutants: same=$same diff=$diff unsupported=$unsup"
+# the mutants of the Rux value types (rux-types W4): images made from rux output, verdicts from this verifier (no Rust reference)
+same=0; diff=0; unsup=0
+while read -r rel want; do
+  verdict "$G/mutants/$rel"
+  if [ "$V" = "$want" ]; then same=$((same+1))
+  elif [ "$V" = unsupported ]; then unsup=$((unsup+1))
+  else echo "DIFF rux-mutant $rel: rul-vfy=[$V] golden=[$want]"; diff=$((diff+1)); fi
+done < "$G/mutants-rux.txt"
+echo "rux mutants: same=$same diff=$diff unsupported=$unsup"
 [ $diff -eq 0 ]
