@@ -248,3 +248,21 @@ P3: S6, S7 and Select (two channels) are implemented and tested.
 - Q3 (order with several senders): not answered.
 
 P4 (Io.evented): not started.
+
+## 14. Status of P4 (Io.evented): partial
+
+Implemented: `io_evented()` is tag 2 (one thread). The inline test is now `(io & 1) == 0`, so tags 0 and 2 run
+`io_async` inline and tag 1 spawns. `io_concurrent` under Io.evented is unavailable, as under Io.blocking
+(status 1; io_cancel gives 0). Tests: evented_feed_{evented,threaded,blocking} (same exit 9), evented_status (1).
+- L20. Io.evented runs tasks inline on the one thread. A feeder that sends into a channel has already run when the
+  program waits, so a select or a receive that depends on it returns the same value as under Io.threaded.
+- L21. io_select under Io.evented polls once, like Io.blocking (nothing else can run on the one thread).
+
+Not done (the P4 gate is NOT met):
+- The descriptor-wait gate: a test that waits on a bound eventfd with `sys_epoll_wait` cannot run on the selfhost
+  x64 backend, which rejects `SysEventfd` (opcode 0x8B) with "unsupported opcode 8b". That test was written, failed
+  for this reason, and was removed; the gate needs x64 support for 0x8B (and the epoll opcodes) or another runner.
+  Not passed; not weakened.
+- Io.evented waits on descriptors through an event loop (epoll) inside io operations: not implemented. The
+  current evented tag only changes task placement.
+- Other platforms: PENDING-CI (the Io.threaded and Io.evented lowering is Linux x86_64 only).
