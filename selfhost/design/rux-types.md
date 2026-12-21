@@ -130,6 +130,28 @@ Each entry says what the code does and why. Syntax first; the messages are in th
 - Scope of W1. The five red tests of section 8 are in `selfhost/tests/rux`. At W1 `check_rux` reports exactly those
   five failures. The two `.err` tests fail on the text (the compiler stops earlier, at the payload `(` or the array
   `[`), the three run tests fail at the same token. All other 214 tests pass.
+- V-1. Constant index past the region size: decided, not implemented (blocked by the frozen corpus). Section 9
+  asks for a vfy mutant for array out-of-bounds; this entry records why vfy does not refuse it yet.
+  What the code does: vfy checks a RegionLoad / RegionStore index only through its RegionIndexInBounds proof
+  (`ridx_proof`). With no proof (proof_idx 0) a constant index past the region is accepted, and the run-time check
+  traps. The Rux compiler refuses the same access in an array (A3, `err_arr_oob`).
+  The rule tried: refuse a constant index c with c < 0 or c >= max_len (`rd_max`, the region's declared maximum).
+  max_len bounds the length at run time (min_len <= len <= max_len), so such an access traps on every run, and the
+  rule is sound. It changes frozen verdicts. `selfhost/tests/wp-tier0/r05_bounds.rul` (RegionLoad index 2 on a
+  region of length 2) and `selfhost/wasm/tests/w2_oob.rul` (RegionStore index 4 on length 4) are accepted in
+  golden/vfy/corpus.txt. With the rule the corpus has 2 diffs and the mutants have 5 (r04_out_region.3,
+  r05_bounds.1, r05_bounds.2, w2_oob.2, w4x_file.2), plus one changed error text (w2_oob.3, which now fails at node
+  4 instead of the golden NonTopologicalEdge at node 7). The task keeps the 217 corpus and 684 mutant results.
+  Why no narrower rule: a rux array `[i64; N]` and a Rul region of N with no RegionNew give the same image: a
+  `region_decl` proof with lo = hi = N and no array flag (compare `selfhost/tests/rux/arr_bound_rw.rul` with
+  `selfhost/wasm/tests/w2_oob.rul`). min_len does not separate them either, since min = max in both. The verifier
+  therefore cannot tell a fixed array from the frozen region.
+  Options, for the user to choose: (a) mark arrays in the image (a new proof witness or rule; a format change for
+  asm, vfy and the Rust reference); (b) re-bless the two corpus accepts and the five mutant verdicts, so that every
+  constant index past max_len is a verifier error (this changes frozen verdicts); (c) keep the current state: the
+  compiler refuses a constant out-of-bounds array access, a run-time index is covered by its proof, and a constant
+  index in a hand-written `.rul` traps at run time.
+  Status: no code change for V-1. The red test and the mutant were not committed, because they fail the gate.
 
 ### Implementation notes (W2)
 
