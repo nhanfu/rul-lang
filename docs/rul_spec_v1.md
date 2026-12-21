@@ -239,8 +239,6 @@ Byte:  8..11 (32-bit)                       12..15 (32-bit)
    - `0x8E` `TaskJoin`: Join worker task handle, reclaiming stack, thread metadata, and un-dropped worker regions (requires `CAP_TASK | CAP_DIVERGE = 0x208`).
    - `0x8F` `TaskSelf`: Read current thread handle (`0` on `main`, `(gen << 16) | slot` on worker; requires `CAP_TASK`).
    - `0x90` `SysCpuCount`: Query available hardware CPU count `>= 1` (requires `CAP_TASK`).
-   - `0x93` `TaskCancel`: Request cancellation of worker handle `in_a` by setting its cancel flag; returns `0`, `-1` for `main`, `-3` when the handle is not live (requires `CAP_TASK`). Nothing is interrupted: the worker reads the flag with `0x94` at its next wait.
-   - `0x94` `TaskCancelled`: `in_a = 0` consumes the running task's cancel request (returns `1` when one was set, else `0`); `in_a = 1` sets the running task's request again and returns `0` (requires `CAP_TASK`).
 
 9. **Bounds- & Typestate-Checked C ABI FFI (`0x91..=0x92` — 2 opcodes, `CAP_FFI = 0x400`)**:
    - `0x91` `FfiBuf`: Construct non-escaping epoch-bound region slice descriptor (`0 = PtrRo`, `1 = PtrNul`, `2 = PtrMut`; `off = -1, len = 0` encodes C `NULL` for `PtrRo`/`PtrMut`).

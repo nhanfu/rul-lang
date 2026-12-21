@@ -1427,7 +1427,6 @@ rt_task_spawn:
         mov qword ptr [rsi], 1
         mov [rsi + 16], rdx
         mov qword ptr [rsi + 24], 0
-        mov qword ptr [rsi + 32], 0
         mov rax, [rsi + 8]
         shl rax, 16
         or rax, r12
@@ -1479,62 +1478,6 @@ rt_task_join:
 7:      mov rax, -35
         ret
 8:      mov rax, -3
-        ret
-
-# rt_task_cancel: A0 = handle -> rax = 0 when the request is set (or the task is already done), -1 (EPERM) for
-# the main task, -3 (ESRCH) when the handle is not live. Sets the cancel flag (+32 of the slot); the worker reads
-# it with rt_task_cancelled at its next cancel point. Nothing is interrupted.
-rt_task_cancel:
-        mov rbx, [r15 + A0]
-        mov rcx, rbx
-        and rcx, 65535
-        mov r12, rbx
-        shr r12, 16
-        mov r13, [r15 + TASKS]
-        test r13, r13
-        jz 8f
-        test rcx, rcx
-        jz 7f
-        cmp rcx, 64
-        ja 8f
-        mov rdx, rcx
-        shl rdx, 6
-        lea r14, [r13 + rdx + 64]
-        cmp qword ptr [r14], 0
-        je 8f
-        cmp qword ptr [r14 + 8], r12
-        jne 8f
-        cmp qword ptr [r14], 2
-        je 9f
-        mov qword ptr [r14 + 32], 1
-9:      xor eax, eax
-        ret
-7:      mov rax, -1
-        ret
-8:      mov rax, -3
-        ret
-
-# rt_task_cancelled: A0 = mode -> rax. Mode 0 (io_cancelled): 1 when the running task has a cancel request, and
-# the request is consumed (the flag is cleared); else 0. Mode 1 (io_recancel): sets the running task's flag again
-# and returns 0. The running task is the slot at [TASKS]+0; with no task table (no spawn yet) the answer is 0.
-rt_task_cancelled:
-        mov r13, [r15 + TASKS]
-        test r13, r13
-        jz 1f
-        mov rcx, [r13]
-        mov rdx, rcx
-        shl rdx, 6
-        lea r14, [r13 + rdx + 64]
-        mov rax, [r15 + A0]
-        test rax, rax
-        jnz 2f
-        cmp qword ptr [r14 + 32], 0
-        je 1f
-        mov qword ptr [r14 + 32], 0
-        mov eax, 1
-        ret
-2:      mov qword ptr [r14 + 32], 1
-1:      xor eax, eax
         ret
 
 # rt_block: the running task has to wait for another task. Counts the wait (idle), then lets the next
