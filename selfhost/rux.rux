@@ -167,6 +167,11 @@ const G_PROTTOK = 998
 const G_IOFN = 999
 const G_ORDN = 1000
 const G_ORDCYC = 1001
+# coroutines (rux-io-v2): the Io kind of the last Io builtin (12 io_evented); 1 while the top-level statement of a coro fn is
+# `let v = io_await_fd(..)`; the position + 1 of the first placeholder (W2) that stops the compile; 0 when none
+const G_IOKIND = 1002
+const G_SUSPOK = 1003
+const G_CORO_STUB = 1004
 const E_IFV = 40
 const FN_WORK = 15
 const ENUM_TAB = 128
@@ -296,6 +301,8 @@ const Y_IO = 9
 const Y_FUT = 10
 const Y_CFUT = 11
 const Y_GRP = 12
+# the handle of a coroutine (rux-io-v2 section 3): a future of kind coroutine, internal only, never written in source
+const Y_CORO = 13
 
 # operand kinds
 const K_NONE = 0
@@ -1023,6 +1030,21 @@ K_S636 = "io_protect is not ended before this return:"
 K_S637 = "io_protect is not ended before the end of the worker fn:"
 K_S638 = "a worker that reads cancellation cannot be started by group_async:"
 K_S639 = "a worker that reads cancellation can be started only by io_async or io_concurrent:"
+K_S640 = "io_coroutine runs only on Io.evented:"
+K_S641 = "io_await_fd must be the value of a top-level let in a coro fn:"
+K_S642 = "a lease is live across a suspend point:"
+K_S643 = "io_coroutine takes an io, a coro fn and its arguments:"
+K_S644 = "a coro fn is started only by io_coroutine:"
+K_S645 = "io_await_fd is valid only in a coro fn:"
+K_S646 = "io_coroutine"
+K_S647 = "io_await_fd"
+K_S648 = "coro"
+K_S649 = "coro_resume"
+K_S650 = "coro_resume is valid only in a worker fn:"
+K_S651 = "a coro fn must return i64:"
+K_S652 = "expected `fn` after `coro`"
+K_S653 = "the coroutine transform is not built yet (rux-io-v2 section 7, W3):"
+K_S654 = "io_await_fd takes an epoll descriptor and a descriptor:"
 K_PUNCT ="<<=1\x03>>=2\x03->\x00\x10\x02=>\x00\x11\x02==\x00\x22\x02!=\x00#\x02<=\x00 \x02>=\x00!\x02<<\x00\x1b\x02>>\x00\x1c\x02&&\x00&\x02||\x00'\x02+=\x00)\x02-=\x00*\x02*=\x00+\x02/=\x00,\x02%=\x00-\x02&=\x00.\x02|=\x00/\x02^=\x000\x02..\x003\x02::\x004\x02:\x00\x00\x0c\x01{\x00\x00\x05\x01}\x00\x00\x06\x01(\x00\x00\x07\x01)\x00\x00\x08\x01[\x00\x00\x09\x01]\x00\x00\x0a\x01,\x00\x00\x0b\x01;\x00\x00\x0d\x01@\x00\x00\x0e\x01.\x00\x00\x0f\x01=\x00\x00\x12\x01+\x00\x00\x13\x01-\x00\x00\x14\x01*\x00\x00\x15\x01/\x00\x00\x16\x01%\x00\x00\x17\x01&\x00\x00\x18\x01|\x00\x00\x19\x01^\x00\x00\x1a\x01<\x00\x00\x1e\x01>\x00\x00\x1f\x01!\x00\x00(\x01"
 }
 
@@ -3161,6 +3183,26 @@ fn rx::parse_item() -> i64 {
     r_funs[_g1181] = 1
     return n__8
   }
+  # `coro fn` (rux-io-v2 section 3): FN_WORK 3 marks a coroutine body; it is started only by io_coroutine (K_S644)
+  let iscoro = rx::kw("K_S648.off", "K_S648.len")
+  let ycoro = (iscoro == 1)
+  if ycoro {
+    rx::adv()
+    let isf10 = rx::kw("K_S113.off", "K_S113.len")
+    let nf10 = (isf10 == 0)
+    if nf10 {
+      let pc = r_globals[G_P]
+      rx::fail(pc, "K_S652.off", "K_S652.len")
+    }
+    rx::adv()
+    let n__10 = rx::parse_fn(0)
+    let ix10 = r_ast[(n__10 << 3) + "A_E"]
+    if !(r_funs[(ix10 << 4) + "FN_RET"] == "Y_I64") {
+      rx::failt(r_funs[(ix10 << 4) + "FN_TOK"], "K_S651.off", "K_S651.len")
+    }
+    r_funs[(ix10 << 4) + "FN_WORK"] = 3
+    return n__10
+  }
   let isreg = rx::kw("K_S121.off", "K_S121.len")
   let yr = (isreg == 1)
   if yr {
@@ -4448,6 +4490,15 @@ fn rx::io_which(tok: i64) -> i64 {
   if rx::tkeq(tok, "K_S631.off", "K_S631.len") == 1 {
     return 18
   }
+  if rx::tkeq(tok, "K_S646.off", "K_S646.len") == 1 {
+    return 20
+  }
+  if rx::tkeq(tok, "K_S647.off", "K_S647.len") == 1 {
+    return 19
+  }
+  if rx::tkeq(tok, "K_S649.off", "K_S649.len") == 1 {
+    return 21
+  }
   return 0
 }
 
@@ -4456,7 +4507,8 @@ fn rx::fut_is(t: i64) -> i64 {
   let a = t == "Y_FUT"
   let b = t == "Y_CFUT"
   let c = t == "Y_GRP"
-  return i64(a || b || c)
+  let d = t == "Y_CORO"
+  return i64(a || b || c || d)
 }
 
 # fut_mark(e, depth): variable e is a future declared at G_DEPTH `depth`; V_LIN = depth << 2 | 1 (linear, not consumed)
@@ -5248,6 +5300,9 @@ fn rx::lower_cancel(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
 # Cancellation (section 19): io_cancel sends the token to a worker that has a cancel channel, then joins; io_cancelled is a
 # try-receive on that channel (lower_cancel).
 fn rx::lower_io(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
+  if (19 <= which) && (which <= 21) {
+    return rx::lower_coro(n, dest, tok, which)
+  }
   if 14 < which {
     return rx::lower_cancel(n, dest, tok, which)
   }
@@ -5269,6 +5324,7 @@ fn rx::lower_io(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
       return 0
     }
     r_globals[G_DEST] = dest
+    r_globals[G_IOKIND] = which
     rx::begin_def()
     if which == 1 {
       rx::puts("K_S228.off", "K_S228.len")
@@ -5392,6 +5448,9 @@ fn rx::lower_io(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
   let fk = r_globals[G_RK]
   let fvv = r_globals[G_RV]
   let isc = r_globals[G_RT] == "Y_CFUT"
+  if (which == 4) && (r_globals[G_RT] == "Y_CORO") {
+    return rx::lower_coro_status(a, dest, tok)
+  }
   if which == 4 {
     if !isc {
       rx::cfailt(ftok, "K_S599.off", "K_S599.len")
@@ -5411,6 +5470,9 @@ fn rx::lower_io(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
     rx::cfailt(ftok, "K_S597.off", "K_S597.len")
   }
   r_vars[(fv << 3) + "V_LIN"] = fst | 2
+  if r_globals[G_RT] == "Y_CORO" {
+    return rx::lower_coro_await(a, dest, tok, fv)
+  }
   rx::need_cap(512)
   rx::need_cap(8)
   rx::io_cond(ik, iv)
@@ -5465,6 +5527,127 @@ fn rx::lower_io(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
   let bv = r_globals[G_RV]
   rx::io_end(dest, bk, bv)
   r_globals["G_RT"] = "Y_I64"
+  return 0
+}
+
+# suspok(s, k): 1 when statement s (of kind k) is a top-level `let v = io_await_fd(..)`, the only place a suspend point may be (V2-8)
+fn rx::suspok(s: i64, k: i64) -> i64 {
+  if !(k == "S_LET") {
+    return 0
+  }
+  let x = r_ast[(s << 3) + "A_A"]
+  if x == 0 {
+    return 0
+  }
+  if !(r_ast[(x << 3) + "A_KIND"] == "E_CALL") {
+    return 0
+  }
+  return i64(rx::tkeq(r_ast[(x << 3) + "A_TOK"], "K_S647.off", "K_S647.len") == 1)
+}
+
+# coro_io_ok(a, tok): the Io argument a of a coroutine builtin is a let-bound Io made by io_evented (K_S640 at tok otherwise)
+fn rx::coro_io_ok(a: i64, tok: i64) -> i64 {
+  var ok = 0
+  if r_ast[(a << 3) + "A_KIND"] == "E_IDENT" {
+    let e = rx::var_find(r_ast[(a << 3) + "A_TOK"])
+    if (-1) < e {
+      if r_vars[(e << 3) + "V_KIND"] == "VK_LET" {
+        if r_vars[(e << 3) + "V_TYPE"] == "Y_IO" {
+          if r_grp[(e * 17) + 2] == 12 {
+            ok = 1
+          }
+        }
+      }
+    }
+  }
+  if ok == 0 {
+    rx::cfailt(tok, "K_S640.off", "K_S640.len")
+  }
+  return ok
+}
+
+# coro_stub(tok): a coroutine construct whose transform is not built yet (W2 only); lower_all stops the compile at the end
+fn rx::coro_stub(tok: i64) -> i64 {
+  if r_globals[G_CORO_STUB] == 0 {
+    r_globals[G_CORO_STUB] = tok + 1
+  }
+  return 0
+}
+
+# lower_coro(n, dest, tok, which): the coroutine builtins (rux-io-v2 section 3): io_await_fd (19), io_coroutine (20), coro_resume (21)
+fn rx::lower_coro(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
+  let a = r_ast[(n << 3) + "A_A"]
+  let na = rx::ast_count(a)
+  if which == 19 {
+    if !(r_funs[(r_globals[G_CURFN] << 4) + "FN_WORK"] == 3) {
+      rx::cfailt(tok, "K_S645.off", "K_S645.len")
+    }
+    if (0 < r_globals[G_LEASED]) || (0 < r_globals[G_LEASELSP]) {
+      rx::cfailt(tok, "K_S642.off", "K_S642.len")
+    }
+    if !(r_globals[G_SUSPOK] == 1) {
+      rx::cfailt(tok, "K_S641.off", "K_S641.len")
+    }
+    if !(na == 2) {
+      rx::cfailt(tok, "K_S654.off", "K_S654.len")
+    }
+    rx::lower_val(a)
+    rx::lower_val(r_ast[(a << 3) + "A_NEXT"])
+    rx::coro_stub(tok)
+    rx::io_const(0)
+    return 0
+  }
+  if which == 20 {
+    if na < 2 {
+      rx::cfailt(tok, "K_S643.off", "K_S643.len")
+      rx::io_bad()
+      return 0
+    }
+    rx::coro_io_ok(a, tok)
+    let b = r_ast[(a << 3) + "A_NEXT"]
+    var f = -1
+    if r_ast[(b << 3) + "A_KIND"] == "E_IDENT" {
+      f = rx::find_fn(r_ast[(b << 3) + "A_TOK"])
+    }
+    var fok = 0
+    if (-1) < f {
+      if r_funs[(f << 4) + "FN_WORK"] == 3 {
+        if na == (2 + r_funs[(f << 4) + "FN_NPARAM"]) {
+          fok = 1
+        }
+      }
+    }
+    if fok == 0 {
+      rx::cfailt(tok, "K_S643.off", "K_S643.len")
+      rx::io_bad()
+      return 0
+    }
+    rx::coro_stub(tok)
+    rx::io_const(f + 1)
+    r_globals["G_RT"] = "Y_CORO"
+    return 0
+  }
+  if !(r_funs[(r_globals[G_CURFN] << 4) + "FN_WORK"] == 1) {
+    rx::cfailt(tok, "K_S650.off", "K_S650.len")
+  }
+  rx::coro_stub(tok)
+  rx::io_const(0)
+  return 0
+}
+
+# lower_coro_status(a, dest, tok): io_status on a coroutine handle (W2 stub; the poll of W3)
+fn rx::lower_coro_status(a: i64, dest: i64, tok: i64) -> i64 {
+  rx::coro_io_ok(a, tok)
+  rx::coro_stub(tok)
+  rx::io_const(0)
+  return 0
+}
+
+# lower_coro_await(a, dest, tok, fv): io_await on a coroutine handle (W2 stub; the drive loop of W3)
+fn rx::lower_coro_await(a: i64, dest: i64, tok: i64, fv: i64) -> i64 {
+  rx::coro_io_ok(a, tok)
+  rx::coro_stub(tok)
+  rx::io_const(0)
   return 0
 }
 
@@ -6255,6 +6438,9 @@ fn rx::lower_call(p0: i64, p1: i64) -> i64 {
   }
   let f = rx::find_fn(tok)
   if (-1) < f {
+    if r_funs[(f << 4) + "FN_WORK"] == 3 {
+      rx::cfailt(tok, "K_S644.off", "K_S644.len")
+    }
     if r_funs[(f << 4) + "FN_FLAGS"] == 4 {
       rx::lower_ffi(p0, p1, f)
       return 0
@@ -8131,6 +8317,10 @@ fn rx::lower_let(p0: i64) -> i64 {
   if ty == "Y_GRP" {
     r_grp[e * 17] = 0
   }
+  # the Io kind of a let-bound Io (r_grp cell 2 of the variable; 12 is io_evented), read by io_coroutine (K_S640)
+  if ty == "Y_IO" {
+    r_grp[(e * 17) + 2] = r_globals[G_IOKIND]
+  }
   if used == 1 {
     r_vars[(e << 3) + "V_OK"] = "K_NAMED"
     r_vars[(e << 3) + "V_OV"] = e
@@ -8760,7 +8950,9 @@ fn rx::lower_fnbody(first: i64) -> i64 {
     if last && (k == "S_RET") {
       r_globals[G_RETEND] = 1
     }
+    r_globals[G_SUSPOK] = rx::suspok(s, k)
     rx::lower_stmt(s)
+    r_globals[G_SUSPOK] = 0
     s = nx + 0
   }
   rx::fut_check_from(0, "K_S594.off", "K_S594.len")
@@ -10352,6 +10544,9 @@ fn rx::lower_all() -> i64 {
       f = f + 1
     }
     k = k + 1
+  }
+  if 0 < r_globals[G_CORO_STUB] {
+    rx::fail(r_globals[G_CORO_STUB] - 1, "K_S653.off", "K_S653.len")
   }
   let ne = r_globals[G_NENTRY]
   let noent = ne == 0

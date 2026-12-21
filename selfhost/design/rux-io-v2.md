@@ -317,3 +317,23 @@ not caused by v2.
 - D12-9. Rewait (`coro_rewait_evented`): with the eager start and io_status polls from `main`, the coroutine's second
   suspend point is polled after its first wake has been consumed, and is not ready again: it re-waits (V2-4). The test is
   deterministic in both result and path, because no thread is involved.
+
+**W2 (front end, done).** Parse and type of `coro fn`, `io_coroutine`, `io_await_fd`, and the handle; the six `err_coro_*`
+tests pass with their text. The six run tests stay red, now for run reasons (the stub of D12-14).
+
+- D12-10. The handle has an internal type `Y_CORO` (13), a future kind: `fut_is` counts it, so S3 and S8 come from the
+  existing Future machinery (K_S593, K_S594) unchanged. A handle's runtime value is the coro fn index + 1 (the site).
+- D12-11. The Io kind of a let-bound Io is kept in r_grp cell 2 of its variable (12 is `io_evented`, 7 threaded, 1
+  blocking). `io_coroutine`, `io_status` and `io_await` on a handle accept only a let-bound evented Io; otherwise K_S640 at
+  the builtin's token. Reason: under Io.evented the tag is a runtime value, but the origin is known statically from the
+  let.
+- D12-12. A coro fn is marked by FN_WORK = 3 (the worker marker is 1). FN_FLAGS is not used, because several places
+  compare it by exact value. A direct call of a coro fn is K_S644 (the coro fn is started only by io_coroutine).
+- D12-13. Message numbers: K_S640 to K_S645 and K_S650 to K_S652 as in D12-5 and their use below; K_S646 to K_S649 are the
+  keywords `io_coroutine`, `io_await_fd`, `coro`, `coro_resume`; K_S651 is "a coro fn must return i64"; K_S654 is the
+  argument count of `io_await_fd`. The lease check (K_S642) comes before the top-level check (K_S641) (D12-5).
+- D12-14. W2 stub. `io_await_fd`, `io_coroutine`, the handle's status and await, and `coro_resume` lower to constants and set
+  `G_CORO_STUB`; `lower_all` then stops with K_S653 before any output is written. So no program with a coroutine compiles
+  to Rul in W2. Removed in W3, which replaces every stub.
+- D12-15. Top-level suspend point: `G_SUSPOK` is 1 only while lowering a top-level `let v = io_await_fd(..)` of a coro fn
+  (`rx::suspok`, called from `lower_fnbody`). Any other place is K_S641.
