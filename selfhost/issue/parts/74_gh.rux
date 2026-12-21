@@ -1,0 +1,598 @@
+
+# ---------------------------------------------------------------- gh issue list / gh issue create
+# Rust query_duplicate_issues, parse_gh_issue_list_json (with slice_json_object_bounded,
+# find_obj_field_start and parse_escaped_json_string) and create_github_issue.
+# Duplicates: word 2250 = count (at most 5); issue k has 8 words at 2252 + 8k: number, title
+# (redacted), state and url, each offset then length. A failure message is in words 2244, 2245;
+# the created issue's URL in 2246, 2247.
+
+# skip_ws(p, e): the first position in [p, e) that is not Unicode white space (Rust trim_start)
+fn rl::skip_ws(p: i64, e: i64) -> i64 {
+  var n = 0
+  var cp = 0
+  while p < e {
+    cp = rl::cp_at(p, p)
+    n = gl[121]
+    let w = rl::is_ws(cp)
+    break if w == 0
+    p = p + n
+  }
+  return p
+}
+
+# hb(p, e): the heap byte at p when p < e, else -1
+fn rl::hb(p: i64, e: i64) -> i64 {
+  var r = -1
+  if p < e {
+    r = i64(heap[p])
+  }
+  return r
+}
+
+# app_cp(cp): append code point cp as UTF-8
+fn rl::app_cp(cp: i64) -> i64 {
+  if cp < 128 {
+    rl::app_byte(cp)
+    return 0
+  }
+  if cp < 2048 {
+    rl::app_byte((cp >> 6) + 192)
+    rl::app_byte((cp & 63) + 128)
+    return 0
+  }
+  if cp < 65536 {
+    rl::app_byte((cp >> 12) + 224)
+    rl::app_byte(((cp >> 6) & 63) + 128)
+    rl::app_byte((cp & 63) + 128)
+    return 0
+  }
+  rl::app_byte((cp >> 18) + 240)
+  rl::app_byte(((cp >> 12) & 63) + 128)
+  rl::app_byte(((cp >> 6) & 63) + 128)
+  rl::app_byte((cp & 63) + 128)
+  return 0
+}
+
+# hexv(b): the value of ASCII hex digit b, or -1
+fn rl::hexv(b: i64) -> i64 {
+  var r = -1
+  if 47 < b && b < 58 {
+    r = b - 48
+  }
+  if 96 < b && b < 103 {
+    r = b - 87
+  }
+  if 64 < b && b < 71 {
+    r = b - 55
+  }
+  return r
+}
+
+# hex4(p, e): u32::from_str_radix of the 4 bytes at p (a leading '+' is accepted), or -1 when they
+# are not there or not hex
+fn rl::hex4(p: i64, e: i64) -> i64 {
+  var i = 0
+  var v = 0
+  var ok = 0
+  if e < p + 4 {
+    return -1
+  }
+  v = 0
+  ok = 1
+  i = 0
+  if i64(heap[p]) == 43 {
+    i = 1
+  }
+  while i < 4 {
+    let h = rl::hexv(i64(heap[p + i]))
+    if h < 0 {
+      ok = 0
+      break
+    }
+    v = v * 16 + h
+    i = i + 1
+  }
+  if ok == 1 {
+    return v
+  }
+  return -1
+}
+
+# jstr(p, e): Rust parse_escaped_json_string over heap[p, e) (p is just after the opening quote).
+# Returns 1 with the decoded text in words 2242, 2243, or 0 (None)
+fn rl::jstr(p: i64, e: i64) -> i64 {
+  var i = 0
+  var st = 0
+  var h = 0
+  var lo = 0
+  var n = 0
+  var k = 0
+  st = gl[2]
+  i = p
+  loop {
+    let at = rl::hb(i, e)
+    if at < 0 {
+      return 0
+    }
+    if at == 34 {
+      let hp = gl[2]
+      gl[2242] = st
+      gl[2243] = hp - st
+      return 1
+    }
+    let bs = at == 92
+    if !bs {
+      rl::app_byte(at)
+      i = i + 1
+    }
+    if bs {
+      let j = i + 1
+      let c = rl::hb(j, e)
+      if c < 0 {
+        return 0
+      }
+      n = -1
+      if c == 110 {
+        n = 10
+      }
+      if c == 114 {
+        n = 13
+      }
+      if c == 116 {
+        n = 9
+      }
+      if c == 98 {
+        n = 8
+      }
+      if c == 102 {
+        n = 12
+      }
+      let isu = c == 117
+      let simple = -1 < n
+      if simple {
+        rl::app_byte(n)
+        i = j + 1
+      }
+      if !simple && !isu {
+        let cl = rl::utf8_len(c)
+        k = 0
+        while k < cl {
+          rl::app_byte(i64(heap[j + k]))
+          k = k + 1
+        }
+        i = j + cl
+      }
+      if isu {
+        h = rl::hex4(j + 1, e)
+        if h < 0 {
+          return 0
+        }
+        i = j + 5
+        let high = 55295 < h && h < 56320
+        let low = 56319 < h && h < 57344
+        if !high && !low {
+          rl::app_cp(h)
+        }
+        if low {
+          rl::app_cp(65533)
+        }
+        if high {
+          lo = -1
+          let l0 = rl::hb(i, e)
+          let l1 = rl::hb(i + 1, e)
+          if l0 == 92 && l1 == 117 {
+            lo = rl::hex4(i + 2, e)
+          }
+          let pair = 56319 < lo && lo < 57344
+          if pair {
+            rl::app_cp((h - 55296) * 1024 + (lo - 56320) + 65536)
+            i = i + 6
+          }
+          if !pair {
+            rl::app_cp(65533)
+          }
+        }
+      }
+    }
+  }
+  return 0
+}
+
+# jobj(p, e): Rust slice_json_object_bounded: the byte length of the object that starts at p, or -1
+fn rl::jobj(p: i64, e: i64) -> i64 {
+  var i = 0
+  var d = 0
+  var ins = 0
+  var esc = 0
+  var r = -1
+  if rl::hb(p, e) != 123 {
+    return -1
+  }
+  d = 0
+  ins = 0
+  esc = 0
+  i = p
+  while i < e {
+    let bi = i64(heap[i])
+    let was = ins == 1
+    if was {
+      let ise = esc == 1
+      if ise {
+        esc = 0
+      }
+      if !ise {
+        if bi == 92 {
+          esc = 1
+        }
+        if bi == 34 {
+          ins = 0
+        }
+      }
+    }
+    if !was {
+      if bi == 34 {
+        ins = 1
+      }
+      if bi == 123 {
+        d = d + 1
+      }
+      if bi == 125 {
+        if 0 < d {
+          d = d - 1
+        }
+        if d == 0 {
+          r = i - p + 1
+        }
+      }
+    }
+    break if -1 < r
+    i = i + 1
+  }
+  return r
+}
+
+# jfield(p, e, koff, klen): Rust find_obj_field_start over the object heap[p, e): the position of
+# the value of key constant [koff, koff+klen) (white space skipped), or -1
+fn rl::jfield(p: i64, e: i64, ko: i64, kl: i64) -> i64 {
+  var i = 0
+  var d = 0
+  var j = 0
+  var esc = 0
+  var r = -1
+  i = rl::skip_ws(p, e)
+  d = 0
+  while i < e {
+    let bi = i64(heap[i])
+    let op = bi == 123 || bi == 91
+    let cl = bi == 125 || bi == 93
+    let qt = bi == 34
+    let other = !((op || cl) || qt)
+    if op {
+      d = d + 1
+      i = i + 1
+    }
+    if cl {
+      if 0 < d {
+        d = d - 1
+      }
+      i = i + 1
+    }
+    if other {
+      i = i + 1
+    }
+    if qt {
+      let ss = i + 1
+      j = ss
+      esc = 0
+      while j < e {
+        let ci = i64(heap[j])
+        let ise = esc == 1
+        let isb = ci == 92
+        let isq = ci == 34
+        break if !ise && isq
+        if ise {
+          esc = 0
+        }
+        if !ise && isb {
+          esc = 1
+        }
+        j = j + 1
+      }
+      if !(j < e) {
+        return -1
+      }
+      if d == 1 {
+        if rl::eq_hc(ss, j - ss, ko, kl) == 1 {
+          let aq = rl::skip_ws(j + 1, e)
+          if rl::hb(aq, e) == 58 {
+            let ac = rl::skip_ws(aq + 1, e)
+            return ac
+          }
+        }
+      }
+      i = j + 1
+    }
+  }
+  return r
+}
+
+# jfield_str(p, e, koff, klen): Rust extract_obj_string_field; 1 with the text in words 2242,
+# 2243, or 0
+fn rl::jfield_str(p: i64, e: i64, ko: i64, kl: i64) -> i64 {
+  let v = rl::jfield(p, e, ko, kl)
+  if v < 0 {
+    return 0
+  }
+  if rl::hb(v, e) != 34 {
+    return 0
+  }
+  return rl::jstr(v + 1, e)
+}
+
+# jfield_num(p, e): Rust extract_obj_u64_field for "number": 1 with the decimal digits (no leading
+# zeros) in words 2242, 2243, or 0 (absent, no digits, or over u64::MAX)
+fn rl::jfield_num(p: i64, e: i64) -> i64 {
+  var i = 0
+  var s = 0
+  var n = 0
+  let v = rl::jfield(p, e, K_JK_NUMBER_OFF, K_JK_NUMBER_LEN)
+  if v < 0 {
+    return 0
+  }
+  i = v
+  loop {
+    let b = rl::hb(i, e)
+    break if !(47 < b && b < 58)
+    i = i + 1
+  }
+  if i == v {
+    return 0
+  }
+  s = v
+  while s + 1 < i {
+    break if i64(heap[s]) != 48
+    s = s + 1
+  }
+  n = i - s
+  if 20 < n {
+    return 0
+  }
+  if n == 20 {
+    if 0 < rl::cmp_hc(s, 20, K_U64MAX_OFF) {
+      return 0
+    }
+  }
+  gl[2242] = s
+  gl[2243] = n
+  return 1
+}
+
+# cmp_hc(off, len, koff): compare heap[off, off+len) with constant [koff, koff+len) byte by byte:
+# -1, 0 or 1
+fn rl::cmp_hc(off: i64, len: i64, ko: i64) -> i64 {
+  var i = 0
+  var r = 0
+  r = 0
+  i = 0
+  while i < len {
+    let ai = i64(heap[off + i])
+    let bi = i64(msg[ko + i])
+    let lt = ai < bi
+    let gt = bi < ai
+    if lt {
+      r = -1
+    }
+    if gt {
+      r = 1
+    }
+    break if lt || gt
+    i = i + 1
+  }
+  return r
+}
+
+# gh_msg(start): record heap[start, heap end) as the failure message (words 2244, 2245); returns 1
+fn rl::gh_msg(s: i64) -> i64 {
+  let e = gl[2]
+  gl[2244] = s
+  gl[2245] = e - s
+  return 1
+}
+
+# gh_msgk(koff, klen): a constant failure message; returns 1
+fn rl::gh_msgk(ko: i64, kl: i64) -> i64 {
+  let s = rl::app_const(ko, kl)
+  return rl::gh_msg(s)
+}
+
+# gh_parse(off, len): Rust parse_gh_issue_list_json; 0 ok (duplicates recorded), 1 failure message
+fn rl::gh_parse(off: i64, len: i64) -> i64 {
+  var p = 0
+  var e = 0
+  var ol = 0
+  var k = 0
+  var w = 0
+  gl[2250] = 0
+  rl::trim(off, len)
+  p = gl[120]
+  let tl = gl[121]
+  e = p + tl
+  if rl::hb(p, e) != 91 {
+    rl::gh_msgk(K_GJ_ARRAY_OFF, K_GJ_ARRAY_LEN)
+    return 1
+  }
+  p = rl::skip_ws(p + 1, e)
+  if rl::hb(p, e) == 93 {
+    return 0
+  }
+  loop {
+    ol = rl::jobj(p, e)
+    if ol < 0 {
+      rl::gh_msgk(K_GJ_OBJ_OFF, K_GJ_OBJ_LEN)
+      return 1
+    }
+    let oe = p + ol
+    if rl::jfield_num(p, oe) == 0 {
+      rl::gh_msgk(K_GJ_NUM_OFF, K_GJ_NUM_LEN)
+      return 1
+    }
+    let no = gl[2242]
+    let nl = gl[2243]
+    if rl::jfield_str(p, oe, K_JK_TITLE_OFF, K_JK_TITLE_LEN) == 0 {
+      rl::gh_msgk(K_GJ_TITLE_OFF, K_GJ_TITLE_LEN)
+      return 1
+    }
+    let to = gl[2242]
+    let tl2 = gl[2243]
+    if rl::jfield_str(p, oe, K_JK_STATE_OFF, K_JK_STATE_LEN) == 0 {
+      rl::gh_msgk(K_GJ_STATE_OFF, K_GJ_STATE_LEN)
+      return 1
+    }
+    let so = gl[2242]
+    let sl = gl[2243]
+    if rl::jfield_str(p, oe, K_JK_URL_OFF, K_JK_URL_LEN) == 0 {
+      rl::gh_msgk(K_GJ_URL_OFF, K_GJ_URL_LEN)
+      return 1
+    }
+    let uo = gl[2242]
+    let ul = gl[2243]
+    k = gl[2250]
+    if k < 5 {
+      rl::redact_text(to, tl2)
+      let rto = gl[120]
+      let rtl = gl[121]
+      w = k * 8 + 2252
+      gl[w] = no
+      gl[w + 1] = nl
+      gl[w + 2] = rto
+      gl[w + 3] = rtl
+      gl[w + 4] = so
+      gl[w + 5] = sl
+      gl[w + 6] = uo
+      gl[w + 7] = ul
+      gl[2250] = k + 1
+    }
+    p = rl::skip_ws(oe, e)
+    let sep = rl::hb(p, e)
+    let comma = sep == 44
+    if sep == 93 {
+      return 0
+    }
+    if !comma {
+      rl::gh_msgk(K_GJ_SEP_OFF, K_GJ_SEP_LEN)
+      return 1
+    }
+    p = rl::skip_ws(p + 1, e)
+  }
+  return 0
+}
+
+# gh_run_fail(koff, klen): after a gh run, record the failure message for a run that did not
+# succeed (spawn failure, or "<constant> exited with status ..."); returns 1, or 0 when it succeeded
+fn rl::gh_run_fail(ko: i64, kl: i64) -> i64 {
+  let st = gl[2222]
+  if st == -1 || st == -2 {
+    let s = rl::pr_spawn_err()
+    rl::gh_msg(s)
+    return 1
+  }
+  if st != 0 {
+    let s2 = rl::pr_exit_err(ko, kl)
+    rl::gh_msg(s2)
+    return 1
+  }
+  return 0
+}
+
+# gh_list(): Rust query_duplicate_issues for the target repository and fingerprint; 0 ok, 1 failure
+fn rl::gh_list() -> i64 {
+  gl[2250] = 0
+  rl::pr_begin(0, -1)
+  rl::pr_prog(K_GH_OFF, K_GH_LEN)
+  rl::pr_arg(K_A_ISSUE_OFF, K_A_ISSUE_LEN, 0, 0)
+  rl::pr_arg(K_A_LIST_OFF, K_A_LIST_LEN, 0, 0)
+  let ro = gl[2134]
+  let rl = gl[2135]
+  rl::pr_arg(K_A_REPO_OFF, K_A_REPO_LEN, ro, rl)
+  rl::pr_arg(K_A_STATE_OFF, K_A_STATE_LEN, 0, 0)
+  let fo = gl[2136]
+  let fl = gl[2137]
+  rl::pr_arg(K_A_SEARCH_OFF, K_A_SEARCH_LEN, fo, fl)
+  rl::pr_arg(K_A_LIMIT_OFF, K_A_LIMIT_LEN, 0, 0)
+  rl::pr_arg(K_A_JSONF_OFF, K_A_JSONF_LEN, 0, 0)
+  rl::pr_exec()
+  if rl::gh_run_fail(K_GH_LIST_OFF, K_GH_LIST_LEN) == 1 {
+    return 1
+  }
+  let oo = gl[2223]
+  let ol = gl[2224]
+  return rl::gh_parse(oo, ol)
+}
+
+# gh_create(): Rust create_github_issue with the title and body; 0 ok (URL in words 2246, 2247), 1
+# failure message
+fn rl::gh_create() -> i64 {
+  var i = 0
+  var ls = 0
+  var lo = 0
+  var ll = 0
+  var e = 0
+  rl::pr_begin(0, -1)
+  let bo = gl[2140]
+  let bl = gl[2141]
+  rl::pr_body(bo, bl)
+  rl::pr_prog(K_GH_OFF, K_GH_LEN)
+  rl::pr_arg(K_A_ISSUE_OFF, K_A_ISSUE_LEN, 0, 0)
+  rl::pr_arg(K_A_CREATE_OFF, K_A_CREATE_LEN, 0, 0)
+  let ro = gl[2134]
+  let rl = gl[2135]
+  rl::pr_arg(K_A_REPO_OFF, K_A_REPO_LEN, ro, rl)
+  let to = gl[2124]
+  let tl = gl[2125]
+  rl::pr_arg(K_A_TITLE_OFF, K_A_TITLE_LEN, to, tl)
+  rl::pr_arg(K_A_BODYF_OFF, K_A_BODYF_LEN, 0, 0)
+  rl::pr_exec()
+  if rl::gh_run_fail(K_GH_CREATE_OFF, K_GH_CREATE_LEN) == 1 {
+    return 1
+  }
+  let oo = gl[2223]
+  let ol = gl[2224]
+  e = oo + ol
+  lo = -1
+  ll = 0
+  ls = oo
+  i = oo
+  loop {
+    let at = i < e
+    let eol = i == e
+    let b = rl::hb(i, e)
+    if eol || b == 10 {
+      rl::trim(ls, i - ls)
+      let tl2 = gl[121]
+      if 0 < tl2 {
+        lo = gl[120]
+        ll = tl2
+      }
+      ls = i + 1
+    }
+    break if !at
+    i = i + 1
+  }
+  if lo < 0 {
+    rl::gh_msgk(K_GC_EMPTY_OFF, K_GC_EMPTY_LEN)
+    return 1
+  }
+  let h1c = rl::eq_hc(lo, 8, K_HTTPS_OFF, K_HTTPS_LEN)
+  let h2c = rl::eq_hc(lo, 7, K_HTTP_OFF, K_HTTP_LEN)
+  let url = (7 < ll && h1c == 1) || (6 < ll && h2c == 1)
+  if !url {
+    let s = rl::app_const(K_GC_BAD_A_OFF, K_GC_BAD_A_LEN)
+    rl::app_heap(lo, ll)
+    rl::app_byte(39)
+    rl::gh_msg(s)
+    return 1
+  }
+  gl[2246] = lo
+  gl[2247] = ll
+  return 0
+}

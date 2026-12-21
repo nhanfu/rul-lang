@@ -1,13 +1,22 @@
-# selfhost/issue: `rul report-issue` in Rul (WP-issue)
+# selfhost/issue: `rul report-issue` in Rux (WP-issue)
 
-Rul port of the Rust `report-issue` command (`src/issue_report.rs`).
+Rux port of the Rust `report-issue` command (`src/issue_report.rs`), first written in Rul and
+translated part by part (the Rul parts are removed; the translation kept their behaviour).
 
 ## Layout
 
-- `parts/*.rul`: the source. Edit the parts, not the joined file.
-- `gen.py`: joins the parts in name order into `report_issue.rul` (adds the `export func`,
-  `func_sig` and `func_region_effect` lines from the `# NAME(args): ...` comments).
-- `report_issue.rul`: the joined program. It is what `selfhost/build/rulc` compiles.
+- `parts/*.rux`: the source, 24 parts in name order. Edit the parts. Each is under 5000 lines; the
+  joined program is about 7800 lines and is not committed.
+- `bootstrap.sh` and `check_issue.sh` join them with `cat parts/*.rux` into a temporary
+  `report_issue.rux` and build it with `selfhost/build/rulc` (rux, asm, vfy, x64).
+- `cls.py`: prints the K_CLS line of `parts/99_data.rux` (the byte classes of `cl(b, k)`).
+- `parts/99_data.rux`: the message group `msg` and the offset and length constants `K_X_OFF` /
+  `K_X_LEN` of each message (generated once from the former Rul data segment).
+
+Differential: the Rux port and the former Rul port (the same cases as `check_issue.sh`, with the
+old binary built from the Rul parts of commit 534cdf5) give the same stdout, stderr and exit code on
+every case of `golden/issue/cases.txt`: 199 same, 47 different and 69 unsupported, in both
+(the 47 differ from the Rust oracle in both; see the status below).
 
 ## Check
 

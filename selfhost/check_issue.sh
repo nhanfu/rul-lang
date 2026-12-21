@@ -1,5 +1,5 @@
 #!/bin/bash
-# selfhost/check_issue.sh: compare the Rul port of `rul report-issue` (selfhost/issue/report_issue.rul)
+# selfhost/check_issue.sh: compare the Rux port of `rul report-issue` (selfhost/issue/parts/*.rux, joined)
 # with the Rust oracle recorded in selfhost/golden/issue (see selfhost/golden/issue/regen.sh).
 # The port is built with selfhost/build/rulc (no Rust). A missing toolchain or port exits 1 or 2.
 # Each case in cases.txt is run with the same stub `gh` (golden/issue/gh_stub.sh, never the network),
@@ -10,11 +10,13 @@
 # Exit status: 1 if any case differs, else 0. UNSUPPORTED alone does not fail the check.
 R=$(cd "$(dirname "$0")/.." && pwd)
 RULC=${RULC:-$R/selfhost/build/rulc}   # Rul toolchain from selfhost/bootstrap.sh: no Rust
-PORT=${PORT:-$R/selfhost/issue/report_issue.rul}
 G=$R/selfhost/golden/issue
 W=$(mktemp -d "${TMPDIR:-/tmp}/issue-check.XXXXXX")
 trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/bin" "$W/fixture"
+# the port is the parts of selfhost/issue/parts/*.rux joined in name order (the joined file is not committed)
+cat "$R"/selfhost/issue/parts/*.rux > "$W/report_issue.rux" || exit 1
+PORT=${PORT:-$W/report_issue.rux}
 cp "$G/gh_stub.sh" "$W/bin/gh" && chmod +x "$W/bin/gh" || exit 1
 ( cd "$W/fixture" && git init -q . && git remote add origin https://github.com/example-org/example-app.git ) || exit 1
 # --file reproducers (relative to the fixture, the working directory of a case): the files in

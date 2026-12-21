@@ -1,0 +1,1092 @@
+# ---------------------------------------------------------------- redaction (redact_sensitive_text)
+# The six passes of src/issue_report.rs (PEM private keys, URL credentials, Authorization and
+# Bearer values, KEY=VALUE secrets, prefixed tokens, home directories). Each pass reads the heap
+# bytes [G_RB, G_RE) (words 2200, 2201) and appends its output to the heap; the result is in G_R+0
+# and G_R+1. The passes work byte by byte: every pattern starts with an ASCII byte, so this is the
+# same as the char-by-char loops of the Rust code on valid UTF-8 text.
+
+# cl(b, k): 1 when byte b (-1 = none) is in class k of the K_CLS table (selfhost/issue/cls.py), else 0
+fn rl::cl(b: i64, k: i64) -> i64 {
+  var r = 0
+  if b > -1 {
+    let ix = (k >> 3) * 256 + b + K_CLS_OFF
+    let bi = i64(msg[ix])
+    r = (bi >> (k & 7)) & 1
+  }
+  return r
+}
+
+# at(p): the heap byte at p when G_RB <= p < G_RE, else -1
+fn rl::at(p: i64) -> i64 {
+  var r = -1
+  let b = gl[2200]
+  let e = gl[2201]
+  if !(p < b) && p < e {
+    r = i64(heap[p])
+  }
+  return r
+}
+
+# stc(p, koff, klen): 1 when the input bytes at p equal constant [koff, koff+klen)
+fn rl::stc(p: i64, ko: i64, kl: i64) -> i64 {
+  var r = 1
+  var i = 0
+  while i < kl {
+    let a = rl::at(p + i)
+    let kbi = i64(msg[ko + i])
+    if a != kbi {
+      r = 0
+      break
+    }
+    i = i + 1
+  }
+  return r
+}
+
+# stci(p, koff, klen): stc ignoring ASCII case
+fn rl::stci(p: i64, ko: i64, kl: i64) -> i64 {
+  var r = 1
+  var i = 0
+  while i < kl {
+    let a = rl::at(p + i)
+    let al = rl::lower(a)
+    let kbi = i64(msg[ko + i])
+    let kl2 = rl::lower(kbi)
+    if al != kl2 {
+      r = 0
+      break
+    }
+    i = i + 1
+  }
+  return r
+}
+
+# findc(a, e, koff, klen): first p in [a, e - klen] where stc(p, koff, klen), or -1
+fn rl::findc(a: i64, e: i64, ko: i64, kl: i64) -> i64 {
+  var r = -1
+  var p = a
+  let last = e - kl
+  while !(last < p) {
+    if rl::stc(p, ko, kl) == 1 {
+      r = p
+      break
+    }
+    p = p + 1
+  }
+  return r
+}
+
+# findci(a, e, koff, klen): findc ignoring ASCII case
+fn rl::findci(a: i64, e: i64, ko: i64, kl: i64) -> i64 {
+  var r = -1
+  var p = a
+  let last = e - kl
+  while !(last < p) {
+    if rl::stci(p, ko, kl) == 1 {
+      r = p
+      break
+    }
+    p = p + 1
+  }
+  return r
+}
+
+# span(p, k): the first position at or after p whose byte is not in class k (or the input end)
+fn rl::span(p: i64, k: i64) -> i64 {
+  loop {
+    let b = rl::at(p)
+    if rl::cl(b, k) == 0 {
+      break
+    }
+    p = p + 1
+  }
+  return p
+}
+
+# upto(p, k): the first position at or after p whose byte is in class k, or the input end
+fn rl::upto(p: i64, k: i64) -> i64 {
+  loop {
+    let b = rl::at(p)
+    if b == -1 {
+      break
+    }
+    if rl::cl(b, k) == 1 {
+      break
+    }
+    p = p + 1
+  }
+  return p
+}
+
+# back(p, k): move p back while p > G_RB and the byte before p is not in class k
+fn rl::back(p: i64, k: i64) -> i64 {
+  let lo = gl[2200]
+  while lo < p {
+    let pm = p - 1
+    let b = rl::at(pm)
+    if rl::cl(b, k) == 1 {
+      break
+    }
+    p = pm
+  }
+  return p
+}
+
+# lastc(a, e, c): the last position in [a, e) whose byte is c, or -1
+fn rl::lastc(a: i64, e: i64, c: i64) -> i64 {
+  var r = -1
+  var p = a
+  while p < e {
+    if rl::at(p) == c {
+      r = p
+    }
+    p = p + 1
+  }
+  return r
+}
+
+# pass_begin(off, len): set the pass input [off, off+len); returns the heap offset of the output
+fn rl::pass_begin(off: i64, len: i64) -> i64 {
+  gl[2200] = off
+  gl[2201] = off + len
+  return gl[2]
+}
+
+# pass_end(st): the output [st, heap end) as the pass result in G_R+0 and G_R+1
+fn rl::pass_end(st: i64) -> i64 {
+  gl[120] = st
+  let hp = gl[2]
+  gl[121] = hp - st
+  return 0
+}
+
+# idb(p): 1 when p is the input start or the byte before p is not an identifier byte (alnum or _)
+fn rl::idb(p: i64) -> i64 {
+  var r = 1
+  let lo = gl[2200]
+  if lo < p {
+    let b = rl::at(p - 1)
+    if rl::cl(b, 14) == 1 {
+      r = 0
+    }
+    # redact_kv_secrets_impl(preserve_rul_sigil_bindings): word 2367 = 1 also refuses `$` and `%`
+    let pvm = gl[2367] == 1
+    let sig = b == 36 || b == 37
+    if pvm && sig {
+      r = 0
+    }
+  }
+  return r
+}
+
+# pem_body(a, e): is_pem_body_line of the line [a, e): trimmed length >= 8, all base64/url bytes
+fn rl::pem_body(a: i64, e: i64) -> i64 {
+  var p = 0
+  var r = 0
+  var t = 0
+  rl::trim(a, e - a)
+  p = gl[120]
+  let tl = gl[121]
+  t = p + tl
+  r = 0
+  if 7 < tl {
+    r = 1
+    while p < t {
+      let b = rl::at(p)
+      if rl::cl(b, 17) == 0 {
+        r = 0
+        break
+      }
+      p = p + 1
+    }
+  }
+  return r
+}
+
+# pem_end(hend, e): redact_pem_private_keys' search for the END line of a private key after the
+# header (hend = first byte after it); the end of the block, or -1 when there is none
+fn rl::pem_end(hend: i64, e: i64) -> i64 {
+  var so = 0
+  var es = 0
+  var r = -1
+  so = hend
+  loop {
+    es = rl::findc(so, e, K_PEM_END_OFF, K_PEM_END_LEN)
+    if es == -1 {
+      break
+    }
+    let rs = es + K_PEM_END_LEN
+    let rle = rl::upto(rs, 23)
+    let ec = rl::findc(rs, rle, K_PEM_DASH_OFF, K_PEM_DASH_LEN)
+    if ec > -1 {
+      let pk = rl::findci(rs, ec, K_PEM_PK_OFF, K_PEM_PK_LEN)
+      if pk > -1 {
+        r = ec + K_PEM_DASH_LEN
+      }
+    }
+    if r > -1 {
+      break
+    }
+    so = es + K_PEM_END_LEN
+  }
+  return r
+}
+
+# pem_tail(cur, hend): the end of a truncated block: the base64 body lines after the header line
+fn rl::pem_tail(cur: i64, hend: i64) -> i64 {
+  var an = 0
+  var nl = 0
+  loop {
+    let c0 = rl::at(cur)
+    let c1 = rl::at(cur + 1)
+    an = -1
+    if c0 == 13 && c1 == 10 {
+      an = cur + 2
+    } else {
+      if rl::cl(c0, 23) == 1 {
+        an = cur + 1
+      }
+    }
+    if an == -1 {
+      break
+    }
+    nl = rl::upto(an, 23)
+    if rl::pem_body(an, nl) == 0 {
+      break
+    }
+    cur = nl
+  }
+  if hend < cur {
+    return cur
+  }
+  return hend
+}
+
+# p_pem(off, len): redact_pem_private_keys
+fn rl::p_pem(off: i64, len: i64) -> i64 {
+  var i = 0
+  var e = 0
+  var st = 0
+  var done = 0
+  var le = 0
+  var bend = 0
+  st = rl::pass_begin(off, len)
+  e = off + len
+  i = off
+  while i < e {
+    done = 0
+    if rl::stc(i, K_PEM_BEGIN_OFF, K_PEM_BEGIN_LEN) == 1 {
+      le = rl::upto(i, 23)
+      let ab = i + K_PEM_BEGIN_LEN
+      let cle = rl::findc(ab, le, K_PEM_DASH_OFF, K_PEM_DASH_LEN)
+      if cle > -1 {
+        let pk = rl::findci(ab, cle, K_PEM_PK_OFF, K_PEM_PK_LEN)
+        if pk > -1 {
+          let hend = cle + K_PEM_DASH_LEN
+          bend = rl::pem_end(hend, e)
+          if bend == -1 {
+            bend = rl::pem_tail(le, hend)
+          }
+          rl::app_const(K_R_PK_OFF, K_R_PK_LEN)
+          i = bend
+          done = 1
+        }
+      }
+    }
+    if done == 0 {
+      rl::app_byte(rl::at(i))
+      i = i + 1
+    }
+  }
+  rl::pass_end(st)
+  return 0
+}
+
+# scheme_len(s): match_uri_scheme_len: length of `scheme://` at s, or 0
+fn rl::scheme_len(s: i64) -> i64 {
+  var r = 0
+  var c = 0
+  var ok = 0
+  let f = rl::at(s)
+  if rl::cl(f, 2) == 1 {
+    ok = 1
+    let lo = gl[2200]
+    if lo < s {
+      let pv = rl::at(s - 1)
+      if rl::cl(pv, 18) == 1 {
+        ok = 0
+      }
+    }
+    if ok == 1 {
+      c = rl::span(s + 1, 15)
+      if rl::stc(c, K_SCHEME_SEP_OFF, K_SCHEME_SEP_LEN) == 1 {
+        r = c + 3 - s
+      }
+    }
+  }
+  return r
+}
+
+# host_len(s): scan_url_host_len of the text at s (bracketed IPv6 with an optional port, or a name)
+fn rl::host_len(s: i64) -> i64 {
+  var idx = 0
+  var closed = 0
+  var p = 0
+  let f = rl::at(s)
+  if f == 91 {
+    idx = s + 1
+    closed = 0
+    loop {
+      let b = rl::at(idx)
+      if b == -1 {
+        break
+      }
+      if b == 93 {
+        idx = idx + 1
+        closed = 1
+      } else {
+        if rl::cl(b, 21) == 0 {
+          return 0
+        }
+        idx = idx + 1
+      }
+      if closed == 1 {
+        break
+      }
+    }
+    if closed == 0 {
+      return 0
+    }
+    if idx - s < 3 {
+      return 0
+    }
+    if rl::at(idx) == 58 {
+      let i1 = idx + 1
+      p = rl::span(i1, 3)
+      if i1 < p {
+        idx = p
+      }
+    }
+    return idx - s
+  }
+  idx = rl::span(s, 16)
+  return idx - s
+}
+
+# p_url(off, len): redact_url_credentials
+fn rl::p_url(off: i64, len: i64) -> i64 {
+  var i = 0
+  var e = 0
+  var st = 0
+  var done = 0
+  st = rl::pass_begin(off, len)
+  e = off + len
+  i = off
+  while i < e {
+    done = 0
+    let sl = rl::scheme_len(i)
+    if 0 < sl {
+      let as0 = i + sl
+      let ae = rl::upto(as0, 8)
+      let atp = rl::lastc(as0, ae, 64)
+      if atp > -1 {
+        let h0 = atp + 1
+        let hl = rl::host_len(h0)
+        let hb = rl::at(h0)
+        let han = rl::cl(hb, 4)
+        let h2 = han == 1 || hb == 91 || hb == 95
+        let hv = h2 && 0 < hl
+        let col = rl::lastc(as0, atp, 58)
+        if hv && col > -1 {
+          rl::app_heap(i, sl)
+          rl::app_const(K_R_CRED_OFF, K_R_CRED_LEN)
+          rl::app_heap(h0, hl)
+          i = h0 + hl
+          done = 1
+        }
+      }
+    }
+    if done == 0 {
+      rl::app_byte(rl::at(i))
+      i = i + 1
+    }
+  }
+  rl::pass_end(st)
+  return 0
+}
+
+# qscan(vs, q): the end of an Authorization value quoted with q at vs (backslash escapes, stops at
+# a line end); G_R+0 = 1 when the closing quote was found
+fn rl::qscan(vs: i64, q: i64) -> i64 {
+  var cur = 0
+  var closed = 0
+  cur = vs + 1
+  closed = 0
+  loop {
+    let vb = rl::at(cur)
+    if vb == -1 {
+      break
+    }
+    let nx = rl::at(cur + 1)
+    let isbs = vb == 92
+    let nxok = nx > -1
+    let nxcr = rl::cl(nx, 23)
+    let esc = isbs && nxok && nxcr == 0
+    if esc {
+      cur = cur + 2
+    } else {
+      if vb == q {
+        cur = cur + 1
+        closed = 1
+      }
+    }
+    if closed == 1 {
+      break
+    }
+    let lc = rl::cl(vb, 23)
+    if lc == 1 && !esc {
+      break
+    }
+    if !esc {
+      cur = cur + 1
+    }
+  }
+  gl[120] = closed
+  return cur
+}
+
+# auth_at(i): the Authorization rule of redact_auth_and_bearer at i; the next input position when
+# it redacted something, else -1
+fn rl::auth_at(i: i64) -> i64 {
+  var ws = 0
+  var kq = 0
+  var vs = 0
+  var cur = 0
+  var inner = 0
+  var ve = 0
+  if rl::stci(i, K_AUTH_OFF, K_AUTH_LEN) == 0 {
+    return -1
+  }
+  kq = -1
+  let lo = gl[2200]
+  if lo < i {
+    let pv = rl::at(i - 1)
+    if rl::cl(pv, 24) == 1 {
+      kq = pv
+    }
+  }
+  let aa = i + K_AUTH_LEN
+  ws = aa
+  if kq > -1 {
+    if rl::at(aa) == kq {
+      ws = aa + 1
+    }
+  }
+  ws = rl::span(ws, 22)
+  if !(rl::at(ws) == 58) {
+    return -1
+  }
+  vs = rl::span(ws + 1, 22)
+  let vq = rl::at(vs)
+  if rl::cl(vq, 24) == 1 {
+    cur = rl::qscan(vs, vq)
+    let cm = gl[120] == 1
+    inner = cur - (vs + 1)
+    if cm {
+      inner = inner - 1
+    }
+    if 0 < inner {
+      rl::app_heap(i, vs - i)
+      rl::app_byte(vq)
+      rl::app_const(K_R_SECRET_OFF, K_R_SECRET_LEN)
+      rl::app_byte(vq)
+      return cur
+    }
+    return -1
+  }
+  ve = rl::upto(vs, 25)
+  if vs < ve {
+    rl::app_heap(i, ws + 1 - i)
+    rl::app_byte(32)
+    rl::app_const(K_R_SECRET_OFF, K_R_SECRET_LEN)
+    return ve
+  }
+  return -1
+}
+
+# bearer_at(i): the Bearer rule of redact_auth_and_bearer at i; the next position, or -1
+fn rl::bearer_at(i: i64) -> i64 {
+  var ts = 0
+  var te = 0
+  if rl::stci(i, K_BEARER_OFF, K_BEARER_LEN) == 0 {
+    return -1
+  }
+  let ab = i + K_BEARER_LEN
+  let f = rl::at(ab)
+  if rl::cl(f, 22) == 0 {
+    return -1
+  }
+  ts = rl::span(ab, 22)
+  if rl::stc(ts, K_R_SECRET_OFF, K_R_SECRET_LEN) == 1 {
+    let te0 = ts + K_R_SECRET_LEN
+    rl::app_heap(i, te0 - i)
+    return te0
+  }
+  te = rl::upto(ts, 7)
+  if ts < te {
+    rl::app_heap(i, ts - i)
+    rl::app_const(K_R_SECRET_OFF, K_R_SECRET_LEN)
+    return te
+  }
+  return -1
+}
+
+# p_auth(off, len): redact_auth_and_bearer
+fn rl::p_auth(off: i64, len: i64) -> i64 {
+  var i = 0
+  var e = 0
+  var st = 0
+  var n = 0
+  st = rl::pass_begin(off, len)
+  e = off + len
+  i = off
+  while i < e {
+    n = -1
+    if rl::idb(i) == 1 {
+      n = rl::auth_at(i)
+      if n == -1 {
+        n = rl::bearer_at(i)
+      }
+    }
+    if n == -1 {
+      rl::app_byte(rl::at(i))
+      n = i + 1
+    }
+    i = n
+  }
+  rl::pass_end(st)
+  return 0
+}
+
+# issecret(a, e): is_secret_kv_key of the key [a, e): its upper case ends with one of the K_SFX names
+fn rl::issecret(a: i64, e: i64) -> i64 {
+  var p = 0
+  var s = 0
+  var r = 0
+  var end = 0
+  r = 0
+  p = K_SFX_OFF
+  end = K_SFX_OFF + K_SFX_LEN
+  while p < end {
+    s = p
+    while p < end {
+      if i64(msg[p]) == 124 {
+        break
+      }
+      p = p + 1
+    }
+    let n = p - s
+    let kl = e - a
+    if !(kl < n) {
+      if rl::stci(e - n, s, n) == 1 {
+        r = 1
+      }
+    }
+    p = p + 1
+  }
+  return r
+}
+
+# kv_at(i): redact_kv_secrets at i (boundary already checked); the next position, or -1
+fn rl::kv_at(i: i64) -> i64 {
+  var ke = 0
+  var vs = 0
+  var esq = 0
+  var qc = 0
+  var ve = 0
+  var cur = 0
+  let b = rl::at(i)
+  let ba = rl::cl(b, 2)
+  let start = ba == 1 || b == 95
+  if !start {
+    return -1
+  }
+  ke = rl::span(i, 14)
+  if rl::issecret(i, ke) == 0 {
+    return -1
+  }
+  let eq = rl::span(ke, 22)
+  if !(rl::at(eq) == 61) {
+    return -1
+  }
+  vs = rl::span(eq + 1, 22)
+  let a0 = rl::at(vs)
+  let a1 = rl::at(vs + 1)
+  esq = -1
+  qc = -1
+  let isbs = a0 == 92
+  let q1 = rl::cl(a1, 24)
+  if isbs && q1 == 1 {
+    esq = a1
+  }
+  if rl::cl(a0, 24) == 1 {
+    qc = a0
+  }
+  let hesq = esq > -1
+  let hqc = qc > -1
+  if hesq {
+    cur = vs + 2
+    loop {
+      let vb = rl::at(cur)
+      if vb == -1 {
+        break
+      }
+      let isb2 = vb == 92
+      let nb = rl::at(cur + 1)
+      let close = isb2 && nb == esq
+      if close {
+        cur = cur + 2
+      }
+      if close {
+        break
+      }
+      let lc = rl::cl(vb, 23)
+      if lc == 1 || vb == esq {
+        break
+      }
+      cur = cur + 1
+    }
+    ve = cur
+  } else {
+    if hqc {
+      cur = vs + 1
+      loop {
+        let vb2 = rl::at(cur)
+        if vb2 == -1 {
+          break
+        }
+        let isq2 = vb2 == qc
+        if isq2 {
+          cur = cur + 1
+        }
+        if isq2 {
+          break
+        }
+        if rl::cl(vb2, 23) == 1 {
+          break
+        }
+        cur = cur + 1
+      }
+      ve = cur
+    } else {
+      if rl::stc(vs, K_R_SECRET_OFF, K_R_SECRET_LEN) == 1 {
+        ve = vs + K_R_SECRET_LEN
+      } else {
+        ve = rl::upto(vs, 7)
+      }
+    }
+  }
+  if !(vs < ve) {
+    return -1
+  }
+  rl::app_heap(i, vs - i)
+  if hesq {
+    rl::app_byte(92)
+    rl::app_byte(esq)
+    rl::app_const(K_R_SECRET_OFF, K_R_SECRET_LEN)
+    rl::app_byte(92)
+    rl::app_byte(esq)
+  } else {
+    if hqc {
+      rl::app_byte(qc)
+      rl::app_const(K_R_SECRET_OFF, K_R_SECRET_LEN)
+      rl::app_byte(qc)
+    } else {
+      rl::app_const(K_R_SECRET_OFF, K_R_SECRET_LEN)
+    }
+  }
+  return ve
+}
+
+# p_kv(off, len): redact_kv_secrets
+fn rl::p_kv(off: i64, len: i64) -> i64 {
+  var i = 0
+  var e = 0
+  var st = 0
+  var n = 0
+  st = rl::pass_begin(off, len)
+  e = off + len
+  i = off
+  while i < e {
+    n = -1
+    if rl::idb(i) == 1 {
+      n = rl::kv_at(i)
+    }
+    if n == -1 {
+      rl::app_byte(rl::at(i))
+      n = i + 1
+    }
+    i = n
+  }
+  rl::pass_end(st)
+  return 0
+}
+
+# gh_tok(s): match_github_token: the end of a GitHub token (K_GHP prefixes) at s, or -1
+fn rl::gh_tok(s: i64) -> i64 {
+  var p = 0
+  var q = 0
+  var r = 0
+  var end = 0
+  r = -1
+  p = K_GHP_OFF
+  end = K_GHP_OFF + K_GHP_LEN
+  while p < end {
+    q = p
+    while q < end {
+      if i64(msg[q]) == 124 {
+        break
+      }
+      q = q + 1
+    }
+    let n = q - p
+    let m = rl::stc(s, p, n)
+    if m == 1 && r == -1 {
+      let sp = s + n
+      let te = rl::span(sp, 14)
+      if sp < te {
+        r = te
+      }
+    }
+    p = q + 1
+  }
+  return r
+}
+
+# pfx_tok(s, koff, klen, cls_min): a token of constant prefix [koff, koff+klen) at s followed by
+# bytes of class (cls_min & 255), at least (cls_min >> 8) bytes long in all; its end, or -1
+fn rl::pfx_tok(s: i64, ko: i64, kl: i64, cm: i64) -> i64 {
+  if rl::stc(s, ko, kl) == 0 {
+    return -1
+  }
+  let k = cm & 255
+  let mn = cm >> 8
+  let te = rl::span(s + kl, k)
+  if te < s + mn {
+    return -1
+  }
+  return te
+}
+
+# p_tok(off, len): redact_prefixed_tokens
+fn rl::p_tok(off: i64, len: i64) -> i64 {
+  var i = 0
+  var e = 0
+  var st = 0
+  var n = 0
+  st = rl::pass_begin(off, len)
+  e = off + len
+  i = off
+  while i < e {
+    n = -1
+    if rl::idb(i) == 1 {
+      n = rl::gh_tok(i)
+      if n == -1 {
+        n = rl::pfx_tok(i, K_SK_OFF, K_SK_LEN, 1562)
+      }
+      if n == -1 {
+        n = rl::pfx_tok(i, K_AKIA_OFF, K_AKIA_LEN, 2075)
+      }
+      if n > -1 {
+        rl::app_const(K_R_SECRET_OFF, K_R_SECRET_LEN)
+      }
+    }
+    if n == -1 {
+      rl::app_byte(rl::at(i))
+      n = i + 1
+    }
+    i = n
+  }
+  rl::pass_end(st)
+  return 0
+}
+
+# in_url(pos): is_in_url_with_host: the token before pos holds `scheme://` with a non-empty host
+fn rl::in_url(pos: i64) -> i64 {
+  var st = 0
+  var idx = 0
+  var ss = 0
+  var r = 0
+  r = 0
+  st = rl::back(pos, 20)
+  idx = st
+  loop {
+    let i3 = idx + 3
+    if pos < i3 {
+      break
+    }
+    if rl::stc(idx, K_SCHEME_SEP_OFF, K_SCHEME_SEP_LEN) == 1 {
+      ss = idx
+      while st < ss {
+        let sm = ss - 1
+        let sb = rl::at(sm)
+        if rl::cl(sb, 15) == 0 {
+          break
+        }
+        ss = sm
+      }
+      let lt = ss < idx
+      let fb = rl::at(ss)
+      let fa = rl::cl(fb, 2)
+      let valid = lt && fa == 1
+      let hin = i3 < pos
+      let hb = rl::at(i3)
+      let host = hin && !(hb == 47)
+      if valid && host {
+        r = 1
+        idx = pos
+      }
+    }
+    idx = idx + 1
+  }
+  return r
+}
+
+# home_ok(i): unix_home_prefix_allowed
+fn rl::home_ok(i: i64) -> i64 {
+  var ps = 0
+  let lo = gl[2200]
+  if i == lo {
+    return 1
+  }
+  if 5 < i - lo {
+    if rl::stc(i - 6, K_HOME_OFF, K_HOME_LEN) == 1 {
+      return 0
+    }
+  }
+  if rl::in_url(i) == 1 {
+    return 0
+  }
+  if rl::idb(i) == 1 {
+    return 1
+  }
+  ps = rl::back(i, 19)
+  if rl::at(ps) == 47 {
+    return 1
+  }
+  return 0
+}
+
+# home_user(us, segk, userk, sepk): the user part after a home prefix ending at us. segk is the
+# class that ends the user segment (separator included), userk the class that ends the bare user,
+# sepk the separator class. Appends <HOME>/ or <HOME> and returns the next position, or -1
+fn rl::home_user(us: i64, sk: i64, uk: i64, pk: i64) -> i64 {
+  let se = rl::upto(us, sk)
+  let ne = us < se
+  let sb = rl::at(se)
+  let sbc = rl::cl(sb, pk)
+  let sbm = sbc == 1
+  let fb = rl::at(us)
+  let nfsp = !(fb == 32)
+  let lb = rl::at(se - 1)
+  let nlsp = !(lb == 32)
+  if ne && sbm && nfsp && nlsp {
+    let as0 = rl::span(se, pk)
+    rl::app_const(K_HOME_OFF, K_HOME_LEN)
+    rl::app_byte(47)
+    return as0
+  }
+  let ue = rl::upto(us, uk)
+  if us < ue {
+    rl::app_const(K_HOME_OFF, K_HOME_LEN)
+    return ue
+  }
+  return -1
+}
+
+# win_home(i): the Windows `<Drive>:\Users\<user>` rule at i (boundary already checked); next or -1
+fn rl::win_home(i: i64) -> i64 {
+  let d = rl::at(i)
+  let da = rl::cl(d, 2)
+  let c = rl::at(i + 1)
+  if !(da == 1 && c == 58) {
+    return -1
+  }
+  let i2 = i + 2
+  let s1 = rl::span(i2, 13)
+  if !(i2 < s1) {
+    return -1
+  }
+  if rl::stci(s1, K_USERS_OFF, K_USERS_LEN) == 0 {
+    return -1
+  }
+  let ue = s1 + K_USERS_LEN
+  let s2 = rl::span(ue, 13)
+  if !(ue < s2) {
+    return -1
+  }
+  return rl::home_user(s2, 30, 31, 13)
+}
+
+# p_home(off, len): redact_home_directories
+fn rl::p_home(off: i64, len: i64) -> i64 {
+  var i = 0
+  var e = 0
+  var st = 0
+  var n = 0
+  var pl = 0
+  st = rl::pass_begin(off, len)
+  e = off + len
+  i = off
+  while i < e {
+    n = -1
+    pl = 0
+    if rl::stc(i, K_P_HOME_OFF, K_P_HOME_LEN) == 1 {
+      pl = K_P_HOME_LEN
+    }
+    if rl::stc(i, K_P_USERS_OFF, K_P_USERS_LEN) == 1 {
+      pl = K_P_USERS_LEN
+    }
+    if 0 < pl {
+      if rl::home_ok(i) == 1 {
+        n = rl::home_user(i + pl, 28, 29, 32)
+      }
+    }
+    if n == -1 {
+      if rl::idb(i) == 1 {
+        n = rl::win_home(i)
+      }
+    }
+    if n == -1 {
+      rl::app_byte(rl::at(i))
+      n = i + 1
+    }
+    i = n
+  }
+  rl::pass_end(st)
+  return 0
+}
+
+# redact_text(off, len): redact_sensitive_text of heap[off, off+len). Result in G_R+0/+1.
+fn rl::redact_text(off: i64, len: i64) -> i64 {
+  rl::p_pem(off, len)
+  rl::p_url(gl[120], gl[121])
+  rl::p_auth(gl[120], gl[121])
+  rl::p_kv(gl[120], gl[121])
+  rl::p_tok(gl[120], gl[121])
+  rl::p_home(gl[120], gl[121])
+  return 0
+}
+
+# kv_seg(a, b): redact_kv_secrets of the input slice [a, b) on its own, appended to the heap (the
+# pass bounds are kept)
+fn rl::kv_seg(a: i64, b: i64) -> i64 {
+  let sb = gl[2200]
+  let se = gl[2201]
+  rl::p_kv(a, b - a)
+  gl[2200] = sb
+  gl[2201] = se
+  return 0
+}
+
+# p_rkv(off, len): redact_rul_kv_in_comments_and_strings: KEY=VALUE secrets in `#` comments (to the
+# end of the line) and in quoted strings (backslash escapes an ASCII byte other than CR and LF)
+fn rl::p_rkv(off: i64, len: i64) -> i64 {
+  var i = 0
+  var e = 0
+  var st = 0
+  var cur = 0
+  var go = 0
+  var closed = 0
+  st = rl::pass_begin(off, len)
+  e = off + len
+  i = off
+  while i < e {
+    let b = rl::at(i)
+    let hash = b == 35
+    let quo = b == 34 || b == 39
+    let plain = !(hash || quo)
+    if hash {
+      cur = i
+      go = 1
+      while go == 1 {
+        let cb = rl::at(cur)
+        let cstop = cb == -1 || cb == 10 || cb == 13
+        if cstop {
+          go = 0
+        }
+        if !cstop {
+          cur = cur + 1
+        }
+      }
+      rl::kv_seg(i, cur)
+      i = cur
+    }
+    if quo {
+      cur = i + 1
+      closed = 0
+      go = 1
+      while go == 1 {
+        let sb = rl::at(cur)
+        let send = sb == -1
+        if send {
+          go = 0
+        }
+        if !send {
+          let bs = sb == 92
+          let nb = rl::at(cur + 1)
+          let na = nb > -1 && nb < 128
+          let nnl = !(nb == 10 || nb == 13)
+          let esc = bs && na && nnl
+          if esc {
+            cur = cur + 2
+          }
+          if !esc {
+            let isq = sb == b
+            if isq {
+              closed = 1
+              go = 0
+            }
+            let snl = sb == 10 || sb == 13
+            if snl {
+              go = 0
+            }
+            if !isq && !snl {
+              cur = cur + 1
+            }
+          }
+        }
+      }
+      rl::app_byte(b)
+      rl::kv_seg(i + 1, cur)
+      if closed == 1 {
+        rl::app_byte(b)
+        i = cur + 1
+      } else {
+        i = cur
+      }
+    }
+    if plain {
+      rl::app_byte(b)
+      i = i + 1
+    }
+  }
+  rl::pass_end(st)
+  return 0
+}
+
+# redact_rul(off, len): redact_rul_reproducer of heap[off, off+len). Result in G_R+0/+1.
+fn rl::redact_rul(off: i64, len: i64) -> i64 {
+  rl::p_pem(off, len)
+  rl::p_url(gl[120], gl[121])
+  rl::p_auth(gl[120], gl[121])
+  rl::p_rkv(gl[120], gl[121])
+  let o4 = gl[120]
+  let l4 = gl[121]
+  gl[2367] = 1
+  rl::p_kv(o4, l4)
+  gl[2367] = 0
+  rl::p_tok(gl[120], gl[121])
+  rl::p_home(gl[120], gl[121])
+  return 0
+}

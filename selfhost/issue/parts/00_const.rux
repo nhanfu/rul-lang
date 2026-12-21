@@ -1,0 +1,94 @@
+# selfhost/issue/report_issue.rux: `rul report-issue` in Rux (port of src/issue_report.rs and the
+# report-issue part of src/bin/rul.rs, the former Rul port in report_issue.rul).
+# Source parts are in selfhost/issue/parts/*.rux, joined in name order by bootstrap.sh and
+# check_issue.sh (the joined program is not committed); edit the parts.
+#
+# Ported (see selfhost/issue/README.md): argument parsing, help, validation, the git origin
+# lookup, secret and home-path redaction, the preview with the `gh issue list` duplicate check,
+# the submit gates and `gh issue create`, and the JSON / text output. git and gh run with fork(2)
+# and execvp(3), never through a shell (part 70_proc.rux). `--file` reproducers run the driver and
+# the assembler next to the port (part 38_repro.rux, 39_triage.rux).
+#
+# Regions: heap (u8, slot 0) = argv copies and every derived string, bump-allocated.
+#          outbuf (u8, slot 1) = stdout/stderr buffer.
+#          gl (i64, slot 2) = globals (the G_* words, see below).
+#          cmd (u8, slot 3) = the argument strings of a git or gh run, and a path area from PATHO
+#                             (see 70_proc.rux).
+
+const OUT_CAP = 8192
+const HEAP_CAP = 4194304
+const GW = 4096
+const CMD_CAP = 65536
+const PATHO = 61440
+
+region heap: u8 slot 0 len 4194304
+region outbuf: u8 slot 1 len 8192
+region gl: i64 slot 2 len 4096
+region cmd: u8 slot 3 len 65536
+
+# global word indexes (region gl)
+const G_OUTLEN = 0
+const G_HP = 2
+const G_ARGC = 3
+const G_FD = 8
+const G_R = 120
+const G_FIELD = 16
+const G_ARG = 64
+const G_FLAG = 2100
+const G_ERR = 2110
+const G_TARGET = 2106
+const G_ERRKIND = 2119
+
+# field indexes (G_FIELD + 2k = offset, + 1 = length, -1 = absent)
+const F_CATEGORY = 0
+const F_TITLE = 1
+const F_SUMMARY = 2
+const F_EXPECTED = 3
+const F_ACTUAL = 4
+const F_LOG = 5
+const F_REPO = 6
+const F_TARGET = 7
+const F_PROJECT_DIR = 8
+const F_CONFIRM = 9
+const F_FILE = 10
+
+# flag words (G_FLAG + k)
+const FL_SUBMIT = 0
+const FL_YES = 1
+const FL_ALLOW = 2
+const FL_JSON = 3
+const FL_HELP = 4
+
+# error record words (G_ERR + k): status off/len, message off/len, repo off/len, category, fp off/len
+const E_STATUS = 0
+const E_MSG = 2
+const E_REPO = 4
+const E_CAT = 6
+const E_FP = 7
+
+cap STDIO|FS_READ|FS_WRITE|FFI|DIVERGE
+default @fg(0) @pol(l1)
+
+# ---------------------------------------------------------------- libc calls (the former `ffi` table)
+# `nul` is a NUL-terminated byte string in a region, `ro` / `mut` a read-only / writable one.
+extern "libc.so.6" fn fork() -> i64
+extern "libc.so.6" fn getpid() -> i64
+extern "libc.so.6" fn mkdir(nul, i64) -> i64
+extern "libc.so.6" fn execvp(nul, mut) -> i64
+extern "libc.so.6" fn dup2(i64, i64) -> i64
+extern "libc.so.6" fn chdir(nul) -> i64
+extern "libc.so.6" fn _exit(i64) -> i64
+extern "libc.so.6" fn waitpid(i64, mut, i64) -> i64
+extern "libc.so.6" fn pipe2(mut, i64) -> i64
+extern "libc.so.6" fn __errno_location() -> i64
+extern "libc.so.6" fn write(i64, i64, i64) -> i64
+extern "libc.so.6" fn memchr(ro, i64, i64) -> i64
+extern "libc.so.6" fn strerror(i64) -> i64
+extern "libc.so.6" fn strlen(i64) -> i64
+extern "libc.so.6" fn memcpy(mut, i64, i64) -> i64
+extern "libc.so.6" fn unlink(nul) -> i64
+extern "libc.so.6" fn rmdir(nul) -> i64
+extern "libc.so.6" fn open(nul, i64, i64) -> i64
+extern "libc.so.6" fn close(i64) -> i64
+extern "libc.so.6" fn read(i64, mut, i64) -> i64
+extern "libc.so.6" fn readlink(nul, mut, i64) -> i64

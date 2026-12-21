@@ -1,0 +1,645 @@
+# ---------------------------------------------------------------- upstream triage of the reproducer
+# Rust verify_program_for_upstream: a --file reproducer for rul-lang/rul with a category that needs
+# a verified program (differential_mismatch, aot_codegen_error, roundtrip_mismatch) must assemble,
+# load and verify, or the report is refused (REJECTED_UNVERIFIED_PROGRAM) with the structured
+# diagnostic. The port takes that diagnostic from the Rul driver: `rul check --json [--module |
+# --shared] FILE` prints it as `"diagnostic":{...}`. The verify mode follows Rust: a program with
+# an `import` in Section 5b (link_meta) is a module, else one with Section 5d (export_meta) bytes
+# (`ExportMeta=NB` in `rul inspect`) is a shared library, else an executable. The link_meta
+# entries come from `rul decompile` (for .rul text: of the image the sibling assembler `asm`
+# makes); raw `link_meta hex` is decoded here like LinkMetadata::from_bytes, and a malformed one is
+# the format diagnostic RUL-E012 (has_unresolved_imports fails before any verification).
+# Words: 2374/2375 the raw bytes of the last rd_text, 2376/2377 the raw stdout of the last run,
+# 2378/2379 the assembler path (heap), 2380 1 when the error carries a diagnostic, 2381/2382 its
+# raw JSON from "stage" to "opcode", 2383/2384 code, 2385/2386 message, 2387/2388 expected
+# (length -1: null), 2389/2390 actual, 2391/2392 repair_hint, 2393/2394 example_fix, 2396/2397
+# the link_meta error reason (constant), 2398 LinkMeta bytes, 2399 ExportMeta bytes.
+
+# need_up(): 1 when the target is rul-lang/rul and the category needs a verified program
+fn rl::need_up() -> i64 {
+  let up = gl[2134]
+  let ul = gl[2135]
+  let isup = rl::eq_hc(up, ul, K_UPSTREAM_OFF, K_UPSTREAM_LEN)
+  let isupm = isup == 1
+  let ci = gl[2120]
+  let c0 = ci == 0
+  let c1 = ci == 1
+  let c3 = ci == 3
+  let ccat = (c0 || c1) || c3
+  if isupm && ccat {
+    return 1
+  }
+  return 0
+}
+
+# drv_path(off, len): the path argument heap[off, off+len); a path that starts with `-` gets `./`
+# in front so the driver does not read it as a flag
+fn rl::drv_path(off: i64, len: i64) -> i64 {
+  let e = off + len
+  let b = rl::hb(off, e)
+  if b == 45 {
+    rl::pr_arg(K_DOTSL_OFF, K_DOTSL_LEN, off, len)
+    return 0
+  }
+  rl::pr_arg(0, 0, off, len)
+  return 0
+}
+
+# jend(p, e): p is at an opening quote; the position after the closing quote, or -1
+fn rl::jend(p: i64, e: i64) -> i64 {
+  var i = 0
+  var r = -1
+  i = p + 1
+  loop {
+    let c = rl::hb(i, e)
+    break if c < 0
+    if c == 34 {
+      r = i + 1
+      i = e + 0
+    }
+    if c == 92 {
+      i = i + 1
+    }
+    i = i + 1
+  }
+  return r + 0
+}
+
+# jkv(p, e, koff, klen): when heap[p..] starts with the key constant, decode the value after it
+# (a string, or null) into words G_R+2 (offset) and G_R+3 (length, -1 for null); returns the
+# position after the value, or -1
+fn rl::jkv(p: i64, e: i64, ko: i64, kl: i64) -> i64 {
+  let ke = p + kl
+  if e < ke {
+    return -1
+  }
+  let m = rl::eq_hc(p, kl, ko, kl)
+  if m == 0 {
+    return -1
+  }
+  let c = rl::hb(ke, e)
+  if c == 34 {
+    let vs = ke + 1
+    let ok = rl::jstr(vs, e)
+    if ok == 0 {
+      return -1
+    }
+    let so = gl[2242]
+    let sl = gl[2243]
+    gl[122] = so
+    gl[123] = sl
+    let r = rl::jend(ke, e)
+    return r
+  }
+  let ne = ke + 4
+  if e < ne {
+    return -1
+  }
+  let isn = rl::eq_hc(ke, 4, K_NULL_OFF, K_NULL_LEN)
+  if isn == 1 {
+    gl[122] = 0
+    gl[123] = -1
+    return ne
+  }
+  return 0 - 1
+}
+
+# dg_kv(p, e, w): the key of word w (2385 message, 2387 expected, 2389 actual, 2391 repair_hint,
+# 2393 example_fix, the order of StructuredDiagnostic::to_json) at p, its value into words w, w+1;
+# returns the next position or -1
+fn rl::dg_kv(p: i64, e: i64, w: i64) -> i64 {
+  var r = -1
+  if w == 2385 {
+    r = rl::jkv(p, e, K_JK_MSG_OFF, K_JK_MSG_LEN)
+  }
+  if w == 2387 {
+    r = rl::jkv(p, e, K_JK_EXP_OFF, K_JK_EXP_LEN)
+  }
+  if w == 2389 {
+    r = rl::jkv(p, e, K_JK_ACT_OFF, K_JK_ACT_LEN)
+  }
+  if w == 2391 {
+    r = rl::jkv(p, e, K_JK_HINT_OFF, K_JK_HINT_LEN)
+  }
+  if w == 2393 {
+    r = rl::jkv(p, e, K_JK_FIX_OFF, K_JK_FIX_LEN)
+  }
+  if r < 0 {
+    return -1
+  }
+  let vo = gl[122]
+  let vl = gl[123]
+  gl[w] = vo
+  gl[w + 1] = vl
+  return r + 0
+}
+
+# dg_parse(): the "diagnostic" object of the driver's `check --json` stdout into words 2381..2394;
+# returns 1, or 0 when there is none
+fn rl::dg_parse() -> i64 {
+  var p = 0
+  let oo = gl[2223]
+  let ol = gl[2224]
+  let e = oo + ol
+  let at = rl::find_c(oo, ol, K_JDIAG_OFF, K_JDIAG_LEN)
+  if at < 0 {
+    return 0
+  }
+  let s0 = oo + at
+  let s = s0 + K_JDIAG_LEN
+  let s1 = s - 1
+  let rest = e - s1
+  let mp = rl::find_c(s1, rest, K_JK_MSG_OFF, K_JK_MSG_LEN)
+  if mp < 0 {
+    return 0
+  }
+  gl[2381] = s1
+  gl[2382] = mp
+  let cp = rl::find_c(s1, mp, K_CODEQ_OFF, K_CODEQ_LEN)
+  if cp < 0 {
+    return 0
+  }
+  let c0 = s1 + cp
+  let cs = c0 + K_CODEQ_LEN
+  let cok = rl::jstr(cs, e)
+  if cok == 0 {
+    return 0
+  }
+  let co = gl[2242]
+  let cl = gl[2243]
+  gl[2383] = co
+  gl[2384] = cl
+  p = s1 + mp
+  p = rl::dg_kv(p, e, 2385)
+  if p < 0 {
+    return 0
+  }
+  p = rl::dg_kv(p, e, 2387)
+  if p < 0 {
+    return 0
+  }
+  p = rl::dg_kv(p, e, 2389)
+  if p < 0 {
+    return 0
+  }
+  p = rl::dg_kv(p, e, 2391)
+  if p < 0 {
+    return 0
+  }
+  p = rl::dg_kv(p, e, 2393)
+  if p < 0 {
+    return 0
+  }
+  return 1
+}
+
+# dg_red(w): words w, w+1 (when the length is not -1) through redact_rul_reproducer
+fn rl::dg_red(w: i64) -> i64 {
+  let w1 = w + 1
+  let l = gl[w1]
+  if -1 < l {
+    let o = gl[w]
+    rl::redact_rul(o, l)
+    let ro = gl[120]
+    let rl = gl[121]
+    gl[w] = ro
+    gl[w1] = rl
+  }
+  return 0
+}
+
+# dg_reject(): REJECTED_UNVERIFIED_PROGRAM with the diagnostic in words 2381..2394. Returns 1.
+fn rl::dg_reject() -> i64 {
+  var n = 0
+  var k = 0
+  let co = gl[2383]
+  let cl = gl[2384]
+  n = 0
+  k = 5
+  while k < cl {
+    let bi = i64(heap[co + k])
+    let d = bi - 48
+    n = (n * 10) + d
+    k = k + 1
+  }
+  rl::err_rej(n)
+  gl[2380] = 1
+  return 1
+}
+
+# chk(mode, file): run `rul check --json` (mode 1: --module, 2: --shared) on T/s.rul (file 1) or
+# the --file path (file 2). Returns 0 when it verified, 1 with the REJECTED error recorded
+# (the assembler's diagnostic for T/s.rul goes through redact_rul_reproducer).
+fn rl::chk(mode: i64, file: i64) -> i64 {
+  rl::drv_start(K_CHECK_OFF, K_CHECK_LEN)
+  rl::pr_arg(K_JSONF_OFF, K_JSONF_LEN, 0, 0)
+  if mode == 1 {
+    rl::pr_arg(K_MODULE_OFF, K_MODULE_LEN, 0, 0)
+  }
+  if mode == 2 {
+    rl::pr_arg(K_SHARED_OFF, K_SHARED_LEN, 0, 0)
+  }
+  let f1 = file == 1
+  if f1 {
+    rl::t_name()
+    let to = gl[2227]
+    let tl = gl[2228]
+    let ps = rl::app_heap(to, tl)
+    rl::app_const(K_SRUL_OFF, K_SRUL_LEN)
+    let pe = gl[2]
+    let psl = pe - ps
+    let xo = gl[2361]
+    let xl = gl[2362]
+    rl::pr_wfile(115, xo, xl)
+    rl::pr_arg(0, 0, ps, psl)
+  }
+  if file == 2 {
+    let po = gl[36]
+    let pl = gl[37]
+    rl::drv_path(po, pl)
+  }
+  rl::pr_exec()
+  rl::drv_check()
+  let oo = gl[2223]
+  let ol = gl[2224]
+  if !(ol < K_JOK_LEN) {
+    let ok = rl::eq_hc(oo, K_JOK_LEN, K_JOK_OFF, K_JOK_LEN)
+    if ok == 1 {
+      return 0
+    }
+  }
+  let dp = rl::dg_parse()
+  if dp == 0 {
+    rl::emit_unsupported(7)
+  }
+  if f1 {
+    rl::dg_red(2385)
+    rl::dg_red(2387)
+    rl::dg_red(2389)
+    rl::dg_red(2391)
+  }
+  rl::dg_reject()
+  return 1
+}
+
+# hdr_num(koff, klen): the decimal after the constant in the driver's stdout (`LinkMeta=` or
+# `ExportMeta=` of `rul inspect`), or -1
+fn rl::hdr_num(ko: i64, kl: i64) -> i64 {
+  var v = 0
+  var i = 0
+  let oo = gl[2223]
+  let ol = gl[2224]
+  let e = oo + ol
+  let at = rl::find_c(oo, ol, ko, kl)
+  if at < 0 {
+    return -1
+  }
+  let s0 = oo + at
+  i = s0 + kl
+  v = -1
+  loop {
+    let c = rl::hb(i, e)
+    let lo = 47 < c
+    let hi = c < 58
+    break if !(lo && hi)
+    if v < 0 {
+      v = 0
+    }
+    let d = c - 48
+    v = (v * 10) + d
+    i = i + 1
+  }
+  return v + 0
+}
+
+# hdr(): words 2398 / 2399 = LinkMeta / ExportMeta byte counts of the last `rul inspect`
+fn rl::hdr() -> i64 {
+  let l = rl::hdr_num(K_LINKEQ_OFF, K_LINKEQ_LEN)
+  gl[2398] = l
+  let x = rl::hdr_num(K_EXPEQ_OFF, K_EXPEQ_LEN)
+  gl[2399] = x
+  return 0
+}
+
+# lr(koff, klen): record the link_meta error reason; returns 2
+fn rl::lr(ko: i64, kl: i64) -> i64 {
+  gl[2396] = ko
+  gl[2397] = kl
+  return 2
+}
+
+# u16le(p): the little-endian u16 at heap p
+fn rl::u16le(p: i64) -> i64 {
+  let i0 = i64(heap[p])
+  let i1 = i64(heap[p + 1])
+  return (i1 << 8) | i0
+}
+
+# nm_ok(off, len): 1 when every byte is ASCII alphanumeric or one of _ . : / -
+fn rl::nm_ok(off: i64, len: i64) -> i64 {
+  var i = 0
+  var r = 1
+  r = 1
+  i = 0
+  while i < len {
+    let c = i64(heap[off + i])
+    let dg = (47 < c) && (c < 58)
+    let up = (64 < c) && (c < 91)
+    let lw = (96 < c) && (c < 123)
+    let us = c == 95
+    let dt = c == 46
+    let cl = c == 58
+    let sl = c == 47
+    let ds = c == 45
+    let a7 = ((((((dg || up) || lw) || us) || dt) || cl) || sl) || ds
+    if !a7 {
+      r = 0
+      i = len + 0
+    }
+    i = i + 1
+  }
+  return r + 0
+}
+
+# rlmk(off, len): LinkMetadata::from_bytes of heap[off, off+len): 0 no import, 1 an import, 2 an
+# error (reason in words 2396/2397)
+fn rl::rlmk(off: i64, len: i64) -> i64 {
+  var p = 0
+  var n = 0
+  var k = 0
+  var imp = 0
+  var nl = 0
+  if 2097152 < len {
+    let r0 = rl::lr(K_LR13_OFF, K_LR13_LEN)
+    return r0
+  }
+  if len < 8 {
+    let r1 = rl::lr(K_LR1_OFF, K_LR1_LEN)
+    return r1
+  }
+  let mg = rl::eq_hc(off, 4, K_RLMK_OFF, K_RLMK_LEN)
+  if mg == 0 {
+    let r2 = rl::lr(K_LR2_OFF, K_LR2_LEN)
+    return r2
+  }
+  let ver = rl::u16le(off + 4)
+  if !(ver == 1) {
+    let r3 = rl::lr(K_LR3_OFF, K_LR3_LEN)
+    return r3
+  }
+  n = rl::u16le(off + 6)
+  if 4096 < n {
+    let r4 = rl::lr(K_LR4_OFF, K_LR4_LEN)
+    return r4
+  }
+  p = 8
+  imp = 0
+  k = 0
+  while k < n {
+    let fe = p + 6
+    if len < fe {
+      let r5 = rl::lr(K_LR5_OFF, K_LR5_LEN)
+      return r5
+    }
+    let ap = off + p
+    let dir = i64(heap[ap])
+    let kind = i64(heap[ap + 1])
+    if 1 < dir {
+      let r6 = rl::lr(K_LR6_OFF, K_LR6_LEN)
+      return r6
+    }
+    if 2 < kind {
+      let r7 = rl::lr(K_LR7_OFF, K_LR7_LEN)
+      return r7
+    }
+    nl = rl::u16le(ap + 4)
+    let z = nl == 0
+    let lg = 128 < nl
+    if z || lg {
+      let r8 = rl::lr(K_LR8_OFF, K_LR8_LEN)
+      return r8
+    }
+    let ne = fe + nl
+    if len < ne {
+      let r9 = rl::lr(K_LR9_OFF, K_LR9_LEN)
+      return r9
+    }
+    let so = off + fe
+    let u8v = rl::utf8_check(so, nl)
+    if u8v == 1 {
+      let r10 = rl::lr(K_LR10_OFF, K_LR10_LEN)
+      return r10
+    }
+    let okn = rl::nm_ok(so, nl)
+    if okn == 0 {
+      let r11 = rl::lr(K_LR11_OFF, K_LR11_LEN)
+      return r11
+    }
+    if dir == 1 {
+      imp = 1
+    }
+    p = ne + 0
+    k = k + 1
+  }
+  if !(p == len) {
+    let r12 = rl::lr(K_LR12_OFF, K_LR12_LEN)
+    return r12
+  }
+  return imp + 0
+}
+
+# lk_scan(off, len): the link_meta of a `rul decompile` text: 0 no import, 1 an import, 2 a
+# malformed link_meta (reason in words 2396/2397), 3 no link_meta line found
+fn rl::lk_scan(off: i64, len: i64) -> i64 {
+  var i = 0
+  var found = 0
+  var r = 0
+  var j = 0
+  let e = off + len
+  found = 0
+  r = -1
+  i = off + 0
+  while i < e {
+    # i is at the start of a line
+    let left = e - i
+    if K_IMPORTSP_LEN < left {
+      let mi = rl::eq_hc(i, K_IMPORTSP_LEN, K_IMPORTSP_OFF, K_IMPORTSP_LEN)
+      if mi == 1 {
+        r = 1
+        i = e + 0
+      }
+      let mx = rl::eq_hc(i, K_EXPORTSP_LEN, K_EXPORTSP_OFF, K_EXPORTSP_LEN)
+      if mx == 1 {
+        found = 1
+      }
+    }
+    let fh = K_LMHEX_LEN < left
+    let open = r < 0
+    if fh && open {
+      let mh = rl::eq_hc(i, K_LMHEX_LEN, K_LMHEX_OFF, K_LMHEX_LEN)
+      if mh == 1 {
+        let hs = i + K_LMHEX_LEN
+        let hl0 = e - hs
+        let q = rl::find_c(hs, hl0, K_DQ_OFF, K_DQ_LEN)
+        if q < 0 {
+          return 3
+        }
+        let bo = gl[2]
+        j = 0
+        while j < q {
+          let ha = hs + j
+          let hc0 = i64(heap[ha])
+          let hc1 = i64(heap[ha + 1])
+          let v0 = rl::hexv(hc0)
+          let v1 = rl::hexv(hc1)
+          rl::app_byte((v0 << 4) | v1)
+          j = j + 2
+        }
+        let bl = q >> 1
+        r = rl::rlmk(bo, bl)
+        i = e + 0
+      }
+    }
+    # to the next line
+    while i < e {
+      let ci = i64(heap[i])
+      i = i + 1
+      break if ci == 10
+    }
+  }
+  if -1 < r {
+    return r + 0
+  }
+  if found == 1 {
+    return 0
+  }
+  return 3
+}
+
+# lk_reject(): REJECTED_UNVERIFIED_PROGRAM with the format diagnostic RUL-E012 for the reason in
+# words 2396/2397 (diagnose_format_error of InvalidLinkMetadata). Returns 1.
+fn rl::lk_reject() -> i64 {
+  let ro = gl[2396]
+  let rl = gl[2397]
+  let p = rl::app_const(K_D012P_OFF, K_D012P_LEN)
+  gl[2381] = p
+  gl[2382] = K_D012P_LEN + 0
+  let c = rl::app_const(K_E012_OFF, K_E012_LEN)
+  gl[2383] = c
+  gl[2384] = K_E012_LEN + 0
+  let m = rl::app_const(K_D012M_OFF, K_D012M_LEN)
+  rl::app_const(ro, rl)
+  let me = gl[2]
+  let ml = me - m
+  gl[2385] = m
+  gl[2386] = ml
+  let x = rl::app_const(K_D012X_OFF, K_D012X_LEN)
+  gl[2387] = x
+  gl[2388] = K_D012X_LEN + 0
+  let a = rl::app_const(ro, rl)
+  gl[2389] = a
+  gl[2390] = rl
+  let h = rl::app_const(K_D012H_OFF, K_D012H_LEN)
+  rl::app_const(ro, rl)
+  rl::app_const(K_D012H2_OFF, K_D012H2_LEN)
+  let he = gl[2]
+  let hl = he - h
+  gl[2391] = h
+  gl[2392] = hl
+  let f = rl::app_const(K_D012F_OFF, K_D012F_LEN)
+  gl[2393] = f
+  gl[2394] = K_D012F_LEN + 0
+  rl::dg_reject()
+  return 1
+}
+
+# vmode(imp): the verify mode for chk: 1 module (an import), 2 shared (export_meta bytes), 0
+fn rl::vmode(imp: i64) -> i64 {
+  if imp == 1 {
+    return 1
+  }
+  let x = gl[2399]
+  if 0 < x {
+    return 2
+  }
+  return 0
+}
+
+# up_rul(): the upstream check of rul_source text that assembled (after `rul inspect T/s.rul`,
+# words 2398/2399 set). Returns 0 verified, 1 error recorded.
+fn rl::up_rul() -> i64 {
+  var imp = 0
+  imp = 0
+  let lm = gl[2398]
+  if 0 < lm {
+    # the image from the sibling assembler, then `rul decompile` of it
+    rl::pr_begin(0, -1)
+    let ao = gl[2378]
+    let al = gl[2379]
+    rl::pr_prog_h(ao, al)
+    let xo = gl[2361]
+    let xl = gl[2362]
+    rl::pr_body(xo, xl)
+    rl::pr_exec()
+    let ast = gl[2222]
+    if !(ast == 0) {
+      rl::emit_unsupported(8)
+    }
+    let isz = gl[2370]
+    if 65536 < isz {
+      rl::emit_unsupported(9)
+    }
+    let io = gl[2376]
+    let il = gl[2377]
+    rl::drv_start(K_DECOMPILE_OFF, K_DECOMPILE_LEN)
+    rl::t_name()
+    let to = gl[2227]
+    let tl = gl[2228]
+    let ps = rl::app_heap(to, tl)
+    rl::app_const(K_RRL_OFF, K_RRL_LEN)
+    let pe = gl[2]
+    let psl = pe - ps
+    rl::pr_wfile(114, io, il)
+    rl::pr_arg(0, 0, ps, psl)
+    rl::pr_exec()
+    rl::drv_check()
+    let dst = gl[2222]
+    if !(dst == 0) {
+      rl::emit_unsupported(7)
+    }
+    let dof = gl[2223]
+    let dl = gl[2224]
+    imp = rl::lk_scan(dof, dl)
+    if imp == 2 {
+      rl::lk_reject()
+      return 1
+    }
+    if imp == 3 {
+      rl::emit_unsupported(9)
+    }
+  }
+  let md = rl::vmode(imp)
+  let r = rl::chk(md, 1)
+  return r
+}
+
+# up_rl(doff, dlen, dsz): the upstream check of an rl_path that loaded, with its decompiled text
+# heap[doff, doff+dlen) (dsz bytes in all) and words 2398/2399 set. Returns 0 verified, 1 error.
+fn rl::up_rl(doff: i64, dlen: i64, dsz: i64) -> i64 {
+  var imp = 0
+  imp = 0
+  let lm = gl[2398]
+  if 0 < lm {
+    imp = rl::lk_scan(doff, dlen)
+    if imp == 2 {
+      rl::lk_reject()
+      return 1
+    }
+    if imp == 3 {
+      rl::emit_unsupported(9)
+    }
+  }
+  let md = rl::vmode(imp)
+  let r = rl::chk(md, 2)
+  return r
+}

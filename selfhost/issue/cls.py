@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# selfhost/issue/cls.py: prints the K_CLS line of parts/99_data.rul, the byte classes of the
-# redaction passes (parts/62_redact.rul `cl(b, k)`): table k >> 3, bit k & 7 of byte b. The classes
+# selfhost/issue/cls.py: prints the K_CLS line of parts/99_data.rux, the byte classes of the
+# redaction passes (parts/62_redact.rux `cl(b, k)`): table k >> 3, bit k & 7 of byte b. The classes
 # follow the byte predicates of src/issue_report.rs (is_token_delimiter, is_url_userinfo_hard_stop,
 # is_unix_home_seg_stop, ...).
 ws=set(b'\t\n\x0c\r ')
