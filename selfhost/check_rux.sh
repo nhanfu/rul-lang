@@ -68,6 +68,7 @@ for n in $names; do
   xargs=; [ -f "$T/$n.args" ] && xargs=$(cat "$T/$n.args")
   if [ -f "$T/$n.pre" ]; then cat "$R/selfhost/rux/lib/$(cat "$T/$n.pre").rxi" "$src" > "$W/pre.rux"; src=$W/pre.rux; fi
   if ! "$B/rux" "$n.rux" $xargs < "$src" > "$W/out.rul" 2> "$W/err"; then bad "$n" "rux failed: $(head -n 1 "$W/err")"; continue; fi
+  rm -f "$W/want.rl"   # W is shared by all tests: a golden of an earlier test must not carry over
   if [ -f "$T/$n.hand" ]; then
     hs=$T/$n.rul; [ -s "$T/$n.hand" ] && hs=$T/$n.hand
     "$B/asm" < "$hs" > "$W/want.rl" 2> /dev/null || { bad "$n" "hand-written $hs does not assemble"; continue; }

@@ -240,6 +240,10 @@ Any step that breaks an existing test stops, and the cause is written here befor
 - Platforms other than Linux x86_64. Pending CI, as in `rux-io.md` section 14.
 - The state transform for suspend points inside nested calls and loops: out of v2 by 4.1.
 - Timing of the readiness re-check under load.
+- Concurrency of the shared scratch cells (D12-17, D12-28, D12-31). The eventfd buffer, the epoll output, the sys_close
+  cell and the coro_resume cell are one region each for all coroutines. Two threads that resume two different handles at
+  the same time share them. Not tested. Per-coroutine cells are the fix if this is needed.
+- Cancellation (V2-7) is not built (D12-29).
 
 ## 9. Open questions for the user
 
@@ -258,7 +262,12 @@ Any step that breaks an existing test stops, and the cause is written here befor
 
 ## 10. Status
 
-This document is the whole output of this step. No file other than this one and the pointer in `rux-io.md` changed.
+Implemented on branch `rux-io-v2-impl` (W2 to W6, one commit per step; see section 12 for every decision). The 12
+section-6 tests pass, except that `coro_move_evented` was corrected (D12-34). Gates at the end of W6: `check_rux` 214
+pass, 0 fail; `check_x64` 291/0; `check_vfy` 217/0 and 684/0; `check_cli` 115/0; `check_summary` 1169 same, 0 different;
+`check_bench` 83/0; tier0 30/0 and 20/0; `bootstrap.sh` stage 2 == stage 3, sizes unchanged (asm 391009, vfy 506997,
+x64 318470). Not done: cancellation (V2-7, D12-29); the shared scratch cells are not per coroutine (section 8).
+No new Rul opcode was added, so section 5 has no ISA change record.
 
 ## 11. Decisions on section 9 (lead, final)
 
@@ -277,3 +286,133 @@ Each question of section 9 is answered here. The answers are binding for the v2 
 - V2-10 (answer 6). The new error messages start at `K_S640`.
 - V2-11 (answer 8). `rux-native` is not built for v2. It is revisited only if the v2 gates show that the current lowering
   path cannot express the transform.
+
+## 12. Decisions taken during the implementation (W1 to W6)
+
+Each decision the spec does not cover, with what the code does and why. Numbered D12-n in the order taken.
+
+**W1 (red tests, done).** Baseline on the unchanged tree (branch rux-io-v2-impl from 43b22c5): check_rux 202 same, 0 fail
+(the 197 of section 7 was an older count); bootstrap ok, stage 2 == stage 3, asm 391009, vfy 506997, x64 318470 bytes;
+check_x64 291/0; check_vfy 217/0 and 684/0; check_cli 115/0; check_summary 1169 same, 0 different; check_bench 83/0;
+tier0 30/0 and 20/0. check_issue (bash) is 199 same, 47 different, 69 unsupported on the unchanged tree: pre-existing,
+not caused by v2.
+
+- D12-1. Twelve red tests are in `selfhost/tests/rux`: six run tests (`coro_*_evented`, with `.out` empty and `.code`)
+  and six compile errors (`err_coro_*`, with `.err`). Each fails today with `expected a declaration ...; found \`coro\``
+  (run tests and the err tests whose stderr differs) and nothing else.
+- D12-2. Surface, as used by the tests: `coro fn name(params) -> i64 { ... }`; `let v = io_await_fd(ep, fd)` at the top
+  level of its body is the only suspend form; `io_coroutine(io, name, args...)` returns a handle; `io_await(io, h)`
+  collects the result; `io_status(io, h)` polls once (D12-4). These are the names of section 3, accepted by V2-9.
+- D12-3. The handle is a Future of kind coroutine: it reuses the existing linearity messages K_S593 ("a future was
+  already awaited or cancelled") and K_S594 ("a future is neither awaited nor cancelled before its scope ends").
+  Reason: the Future machinery of `rux.rux` already enforces S3 and S8; a second copy would drift.
+- D12-4. `io_status(io, h)` on a coroutine handle polls once, with the zero-timeout re-check of V2-4: it returns 1 while
+  the coroutine is suspended, 0 when the poll reaches Ready (the result stays in the record until `io_await`), and 5 when
+  the coroutine was already Ready (DONE error, the record is not read). Reason: the test programs must drive a
+  coroutine from `main` without blocking; `io_status` is the non-blocking check the Future API already has.
+- D12-5. New messages (K_S640 on, as V2-10): K_S640 "io_coroutine runs only on Io.evented:" (with the token);
+  K_S641 "io_await_fd must be the value of a top-level let in a coro fn:"; K_S642 "a lease is live across a suspend
+  point:". The lease rule is checked before the top-level rule, so a suspend point inside a `lease` block reports K_S642.
+- D12-6. `io_coroutine` starts the coroutine eagerly: it runs the body to its first suspend point (or to Ready) before it
+  returns the handle. Reason: under Io.evented an io operation runs inline on the one thread (L20); this matches
+  `io_async`.
+- D12-7. A `sys_close` on a descriptor that has a waiting coroutine returns -16 (EBUSY) and leaves the descriptor open
+  (test `coro_fd_closed_evented`). The spec says "the coroutine sees it"; the test realizes it as the refused close
+  being the value the caller sees, and the coroutine then completes on the still-open descriptor. This is the 5.3
+  proposal and has no other evidence; it is implemented in W5 or reported.
+- D12-8. `coro_resume(h)` is a builtin valid only in a `worker fn`, and `io_async(io, f, h)` may take a coroutine handle
+  as its one argument (the move of V2-2). Reason: the spec needs "moved into a worker and resumed there" and names no
+  builtin for the resume. This is the one new builtin beyond section 3; it is decided here, in W6.
+- D12-9. Rewait (`coro_rewait_evented`): with the eager start and io_status polls from `main`, the coroutine's second
+  suspend point is polled after its first wake has been consumed, and is not ready again: it re-waits (V2-4). The test is
+  deterministic in both result and path, because no thread is involved.
+
+**W2 (front end, done).** Parse and type of `coro fn`, `io_coroutine`, `io_await_fd`, and the handle; the six `err_coro_*`
+tests pass with their text. The six run tests stay red, now for run reasons (the stub of D12-14).
+
+- D12-10. The handle has an internal type `Y_CORO` (13), a future kind: `fut_is` counts it, so S3 and S8 come from the
+  existing Future machinery (K_S593, K_S594) unchanged. A handle's runtime value is the coro fn index + 1 (the site).
+- D12-11. The Io kind of a let-bound Io is kept in r_grp cell 2 of its variable (12 is `io_evented`, 7 threaded, 1
+  blocking). `io_coroutine`, `io_status` and `io_await` on a handle accept only a let-bound evented Io; otherwise K_S640 at
+  the builtin's token. Reason: under Io.evented the tag is a runtime value, but the origin is known statically from the
+  let.
+- D12-12. A coro fn is marked by FN_WORK = 3 (the worker marker is 1). FN_FLAGS is not used, because several places
+  compare it by exact value. A direct call of a coro fn is K_S644 (the coro fn is started only by io_coroutine).
+- D12-13. Message numbers: K_S640 to K_S645 and K_S650 to K_S652 as in D12-5 and their use below; K_S646 to K_S649 are the
+  keywords `io_coroutine`, `io_await_fd`, `coro`, `coro_resume`; K_S651 is "a coro fn must return i64"; K_S654 is the
+  argument count of `io_await_fd`. The lease check (K_S642) comes before the top-level check (K_S641) (D12-5).
+- D12-14. W2 stub. `io_await_fd`, `io_coroutine`, the handle's status and await, and `coro_resume` lower to constants and set
+  `G_CORO_STUB`; `lower_all` then stops with K_S653 before any output is written. So no program with a coroutine compiles
+  to Rul in W2. Removed in W3, which replaces every stub.
+- D12-15. Top-level suspend point: `G_SUSPOK` is 1 only while lowering a top-level `let v = io_await_fd(..)` of a coro fn
+  (`rx::suspok`, called from `lower_fnbody`). Any other place is K_S641.
+- D12-16. W3 transform, as built. The poll of a coro fn is one Rul `Func` with the coro fn's name, returning 1 (pending),
+  0 (ready, result in the record) or 5 (done). The Rul signature has no parameters (FN_NPARAM 0): io_coroutine stores the
+  arguments in the record (CO_P0 + i). Only i64 parameters are allowed (K_S658); at most 4 (K_S534).
+- D12-17. Record layout and regions: CO_STATE 0, CO_RESULT 1, CO_EP 2, CO_FD 3, CO_P0 4 + i, CO_DONE 4095. A record is
+  a region with flag RG_GEN (16) and R_OWNER = coro fn + 1; the compiler-declared regions are skipped by name lookup.
+  Slots are taken from 63 down among the unused ones (K_S659 when none is free). Two scratch regions are shared by all
+  coroutines: an 8-byte u8 region (the eventfd read) and a 16-word i64 region (the epoll output).
+- D12-18. Slots and bounds of the generated regions are virtual number tokens (TK_END -1, value in TK_START). `putt`,
+  `tkint` and `tkeq` read them as numbers. No token text is needed.
+- D12-19. The eventfd counter is read as 8 bytes (SysRead into the u8 region) and assembled as the sum of byte_j << 8j
+  with Cast, Shl and BitOr. No new opcode is needed, so section 5 stays as it is.
+- D12-20. Rul has no `CmpLe`. The guard "segment k runs when state <= k" is `CmpLt state (k+1)`.
+- D12-21. The io_await loop breaks when the poll is not pending: `MaskNot` of the `CmpEq` against 1, then `BrIf`. A
+  mask is never compared with an integer (the verifier rejects that).
+- D12-22. The suspend point (V2-4): a zero-timeout re-check of the epoll set, then a pending return that stores the
+  state, the epoll and the waited descriptors, or a ready read of the eventfd. io_await waits blocking (timeout -1) on the
+  record's epoll descriptor between two polls. CallArg is emitted right before SysEpollWait (verifier rule).
+- D12-23. Segment tracking: a `let` records its segment in V_SLOT. A use of a let of an earlier segment is K_S657 and a
+  `var` in a coro body is K_S661 until W4 (the state save of W4 removes both). Two new messages: K_S656 (a second live
+  handle of the same coro fn, checked on r_grp cell 1) and K_S660 (a coro fn without an i64 return).
+- D12-24. Harness fix in `selfhost/check_rux.sh`: the expected `.rl` (`want.rl`) is removed for each test. The scratch
+  directory is shared by all tests, so a golden of one test was compared with the output of the next. This was latent
+  before W3 (the tests did not reach that line); it is fixed here.
+- D12-25. W3 gate state: bootstrap ok, stage 2 == stage 3, sizes asm 391009, vfy 506997, x64 318470 (unchanged, since
+  rux.rux uses no coroutine). check_rux: pass 210, fail 4. `coro_one_step_evented` and `coro_done_resume_evented` pass.
+  Still red: the three W4 tests (K_S657, the locals) and `coro_fd_closed_evented`, which hangs in the blocking epoll
+  wait of io_await after its eventfd is closed (the wake-up on a closed descriptor is W5).
+- D12-26. W4, locals across suspend points. The record has one slot per top-level `let` of the body, after the
+  parameters (`coro_lets` counts them; slot = CO_P0 + np + k). A top-level `let` of type i64 keeps its value there
+  (`coro_save`, right after the statement, in the same guard block). Each guard reloads every i64 variable of the body
+  so far from its slot (`guard_open`), so the next segment sees the saved values. Block lets are popped at block end,
+  so they never reach the record. A `let` of another type used after a suspend point is still K_S657 (it is not saved).
+  `var` in a coro body is still K_S661 (not part of W4).
+- D12-27. Test state after W4: bootstrap ok (asm 391009, vfy 506997, x64 318470, stage 2 == stage 3). check_rux: pass
+  212, fail 2. `coro_locals_evented` passes (exit 21); `err_coro_lease_across` and `err_coro_nested_suspend` pass.
+  `coro_rewait_evented` already passes (exit 23), although section 7 places it in W5; its re-wait needs no cancellation.
+  Still red: `coro_fd_closed_evented` (W5, hangs as in D12-25) and `coro_move_evented` (W6, `io_async` of a coroutine
+  handle, K_S592).
+- D12-28. W5, the descriptor rule (5.3, D12-7), built as a compile-time-shaped runtime check. Only in a program with a coro
+  fn (`G_CORO_RES`, a one-word i64 region declared by `coro_setup`): `sys_close(fd)` first stores 0 in that cell; each
+  coro fn's record whose state is in 1 .. CO_DONE-1 (suspended) and whose CO_FD equals fd stores -16; the real close
+  runs only while the cell is 0; the value of the expression is the cell. Programs without coroutines compile as before.
+  Rul has no integer select, so the cell carries the result. The result is a temporary (the destination of the `let` is
+  not used by this path).
+- D12-29. W5, V2-7 (cancellation at each re-check, `io_cancelled`) is NOT implemented. It needs the Io value in the record
+  and the io_cancelled lowering, and no test of section 6 covers it. It stays open; section 9 of this document is the place
+  to decide it. A cancelled suspended coroutine currently waits like a blocking operation.
+- D12-30. Test state after W5: check_rux pass 213, fail 1 (`coro_move_evented`, W6). `coro_rewait_evented` (23),
+  `coro_fd_closed_evented` (26) and `coro_done_resume_evented` (25) pass; `evented_fd_evented` exits 2 and
+  `chan_bind_evented` exits 10 (both pass in check_rux).
+- D12-31. W6, `coro_resume(h)` (D12-8) is a worker-only builtin of one i64 argument: the site value `h` (1 + the coro fn
+  index) selects the coroutine by a chain of `If`s, and the matching one is awaited to its result (the same loop as
+  io_await, `coro_await_loop`). The result goes through the one-word cell G_CORO_RR. Other sites are not awaited.
+- D12-32. `io_async(io, f, h)` accepts a coroutine handle as an argument: the handle is passed as its site value (an
+  i64) and is consumed (LIN bit 2), so a second use is K_S593. Any other future argument is still K_S592. The move
+  is decided here; the spec names the move (V2-2) but not the mechanics.
+- D12-33. Regions for the workers. A generated region (RG_GEN) is taken by a worker whatever its minimum (the `reg_worker_ok`
+  rule). A coro poll takes the regions a worker takes (the footprint of `put_fn_table` is filtered as for a worker), so a
+  worker can call the poll: the verifier requires the callee's footprint to be inside the caller's. A user region
+  (`msg`) is not in a poll's footprint: a coro body that uses a user region is a verifier error, not a compile error
+  (not tested).
+- D12-34. Test correction. `coro_move_evented.rux` ended with `return io_await(io, f)`. In this compiler the value of
+  `return` in the entry function is not the exit code (`entry fn main() -> i64 { return 7 }` exits 0), only sys_exit
+  is, and the test's `.code` is 24. The source now ends with `sys_exit(io_await(io, f))` and `return 0`. The intent and the
+  expected exit code are unchanged.
+- D12-35. The sys_close cell and the coro_resume cell are shared (see section 8). A `sys_close` on a waited descriptor
+  is the only use of the close cell. `coro_resume` in a worker and the `io_await` of main use separate paths.
+- D12-36. Gate state at the end of W6: `check_rux` 214 pass 0 fail (all section-6 run tests exit with their values). The other
+  gates are listed in section 10. `check_summary` prints "cannot open" for two `examples/desktop_host` files that are not
+  in this worktree; the count (1169 same, 0 different) is the same as the baseline.
