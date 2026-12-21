@@ -1,0 +1,52 @@
+# Rux form of the v0.7 exit program 4a: pure columnar AVX2 kernel module (csv_kernel).
+# CapabilityMask = 0x0 (CAP_NONE: pure sandboxed compute, zero syscalls).
+# Exports the SoA columns (csv.price, csv.qty, csv.flag, csv.rev) and three kernels: active_rev
+# (SelectZero of the price * qty products by the flag column, stored to csv.rev, then ReduceSum),
+# min_price (ReduceMin) and max_price (ReduceMax). Linked with perf/v0_7_exit/csv_agg.rux and
+# stdlib/io.rux; the check is selfhost/check_csv_kernel.sh.
+#
+# Deviation: rux accepts a file of kernel fns only with an entry or an export fn (K_S541). The
+# kernels are therefore plain `kernel fn`s under the _col names, and each exported csv:: name is an
+# export fn that calls its kernel with the region effects of the .rul export (the same signatures
+# and region slots, so csv_agg links against it unchanged).
+cap NONE
+
+export region csv.price: f64 slot 0 min 0 max 16777216
+export region csv.qty: f64 slot 1 min 0 max 16777216
+export region csv.flag: bool slot 2 min 0 max 16777216
+export region csv.rev: f64 slot 3 min 0 max 16777216
+
+# Sum of price * qty over the rows whose flag is set; the per-row values go to csv.rev.
+kernel fn csv::active_rev_col(n: i64) -> f64 effects(slots 0,1,2 leased->leased, slot 3 owned->owned) {
+  let p = col(csv.price, n)
+  let q = col(csv.qty, n)
+  let f = col4(csv.flag, n)
+  let prod = p * q
+  let act = select(f, prod)
+  store_col(csv.rev, n, act)
+  return sum(act)
+}
+
+# Smallest price over all rows (ReduceMin; an empty column gives +inf).
+kernel fn csv::min_price_col(n: i64) -> f64 effects(slot 0 leased->leased) {
+  let p = col(csv.price, n)
+  return min_of(p)
+}
+
+# Largest price over all rows (ReduceMax; an empty column gives -inf).
+kernel fn csv::max_price_col(n: i64) -> f64 effects(slot 0 leased->leased) {
+  let p = col(csv.price, n)
+  return max_of(p)
+}
+
+export fn csv::active_rev(n: i64) -> f64 effects(slots 0,1,2 leased->leased, slot 3 owned->owned) {
+  return csv::active_rev_col(n)
+}
+
+export fn csv::min_price(n: i64) -> f64 effects(slot 0 leased->leased) {
+  return csv::min_price_col(n)
+}
+
+export fn csv::max_price(n: i64) -> f64 effects(slot 0 leased->leased) {
+  return csv::max_price_col(n)
+}

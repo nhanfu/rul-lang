@@ -6175,7 +6175,7 @@ fn cg::sh_emit() -> i64 effects(slots 0,1,2,4,12 owned->owned) {
 
 # col_node(i, mode, rk): evaluate node i for the current element. mode 0 runs in the loop, mode 1
 # after it (only reductions behave differently: accumulate in the loop, fold after it).
-fn cg::col_node(i: i64, mode: i64, rk: i64) -> i64 effects(slots 0,1,2,8,11,12 owned->owned) {
+fn cg::col_node(i: i64, mode: i64, rk: i64) -> i64 effects(slots 0,1,2,7,8,11,12 owned->owned) {
   var c117_bb
   var c117_cc
   var c117_done = 0
@@ -6345,9 +6345,15 @@ fn cg::col_node(i: i64, mode: i64, rk: i64) -> i64 effects(slots 0,1,2,8,11,12 o
   if c117_op == "OP_RCOL" {
     let c117_rdb = cg::rdisp(c117_a, 0)
     cg::r15op("0x8B", 0, "RT_COLK")
-    cg::eh("0x48C1E003", 4)
-    cg::r15op("0x03", 0, c117_rdb)
-    cg::eh("0x488B00", 3)
+    if cg::res(c117_a) == 8 {
+      cg::eh("0x48C1E003", 4)
+      cg::r15op("0x03", 0, c117_rdb)
+      cg::eh("0x488B00", 3)
+    } else {
+      # a mask or u8 column has 1-byte elements: element k is byte k, zero-extended (0 or 1)
+      cg::r15op("0x03", 0, c117_rdb)
+      cg::eh("0x0FB600", 3)
+    }
     cg::stn("RAX", i)
     c117_done = 1
   }
@@ -6409,6 +6415,14 @@ fn cg::colfn_kind(p0: i64) -> i64 effects(slots 0,2,8 owned->owned) {
   }
   let cb0 = op == "OP_REDMAX"
   let cb1 = op == "OP_REDMIN"
+  # the ReduceMax and ReduceMin folds are kind 2 like ReduceSum (accumulators start at -inf and +inf);
+  # SelectZero is an element (kind 1): its mask a and value b are per-lane 0/1 and f64 bits
+  if cb0 || cb1 {
+    kind = 2
+  }
+  if op == "OP_SELECTZERO" {
+    kind = 1
+  }
   let cb2 = op == "OP_MIN"
   let cb3 = op == "OP_MAX"
   let cb4 = op == "OP_ABS"
@@ -6432,7 +6446,7 @@ fn cg::colfn_kind(p0: i64) -> i64 effects(slots 0,2,8 owned->owned) {
   let cb22 = op == "OP_BRIF"
   let cb23 = op == "OP_CALL"
   let cb24 = op == "OP_CALLARG"
-  if (((((((((((((((((((((((cb0 || cb1) || cb2) || cb3) || cb4) || cb5) || cb6) || cb7) || cb8) || cb9) || cb10) || cb11) || cb12) || cb13) || cb14) || cb15) || cb16) || cb17) || cb18) || cb19) || cb20) || cb21) || cb22) || cb23) || cb24 {
+  if cb2 || cb3 || cb4 || cb5 || cb6 || cb7 || cb8 || cb9 || cb10 || cb11 || cb13 || cb14 || cb15 || cb16 || cb17 || cb18 || cb19 || cb20 || cb21 || cb22 || cb23 || cb24 {
     kind = 3
     cg::unsupported(op, p0)
   }
@@ -6473,11 +6487,16 @@ fn cg::colfn_check(j: i64, fs: i64, first: i64) -> i64 effects(slots 0,2,8 owned
     let c_div = op == "OP_DIV"
     let c_b1 = c_add || c_sub
     let c_bin = c_b1 || (c_mul || c_div)
-    let c_rs = op == "OP_REDSUM"
+    let c_rs = (op == "OP_REDSUM") || (op == "OP_REDMAX") || (op == "OP_REDMIN")
+    let c_sz = op == "OP_SELECTZERO"
     let c_rc = op == "OP_RCOL"
     let c_rcs = op == "OP_RCOLST"
     if c_bin || c_rs {
       cg::colfn_need(a, fs, first)
+    }
+    if c_sz {
+      cg::colfn_need(a, fs, first)
+      cg::colfn_need(b, fs, first)
     }
     if c_bin {
       cg::colfn_need(b, fs, first)
@@ -6612,14 +6631,23 @@ fn cg::colfn(i: i64) -> i64 effects(slots 0,1,2,3,4,5,6,7,8,9,10,11,12 owned->ow
     cg::stg("RAX", "RT_COLN")
     cg::colfn_bounds(i, end, lo)
   }
-  # pass 5: the accumulators of each reduction start at +0.0
+  # pass 5: the accumulators of each reduction start at +0.0 (ReduceSum), -inf (ReduceMax) and +inf
+  # (ReduceMin), the oracle's redinit
   rk = 0
   j = i + 1
   loop {
     break if !(j < end)
     kind = cg::colfn_kind(j)
     if kind == 2 {
-      cg::col_initacc(rk, 0)
+      let op5 = cg::nop(j)
+      var bits5 = 0
+      if op5 == "OP_REDMAX" {
+        bits5 = -4503599627370496
+      }
+      if op5 == "OP_REDMIN" {
+        bits5 = 9218868437227405312
+      }
+      cg::col_initacc(rk, bits5)
       rk = rk + 1
     }
     j = j + 1
