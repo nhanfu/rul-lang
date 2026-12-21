@@ -123,7 +123,8 @@ their operands are unchanged, so the ISA and the verifier do not change.
   `selfhost/tests/rux/chan_*`, `showcase_conc` and `err_spawn_plain` move to `std.io`. Gate: the
   same goldens, with the new source, produce the same output.
 - **v2. `Io.coroutine`.** A separate spec, after P5. It needs the Rux IR (`rux-native`) to exist
-  first, because the state-machine transform is an IR pass.
+  first, because the state-machine transform is an IR pass. Pointer: the v2 spec is `selfhost/design/rux-io-v2.md`
+  (decisions V2-1 to V2-5; V2-1 withdraws the `rux-native` prerequisite stated here).
 
 ## 9. Not in v1
 

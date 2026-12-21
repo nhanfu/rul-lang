@@ -1,0 +1,279 @@
+# Rux I/O v2: stackless coroutines (`Io.coroutine`), spec v2.0
+
+Status (2026-12-21): spec only. No code, ISA or golden is changed by this document. It follows the I/O plan in
+`rux-io.md` (v0, closed in its section 22). Its decisions are V2-1 to V2-5 (section 1). Its own order (`rux-io.md`
+section 8, item v2) is changed where V2-1 says so. Nothing here is built; the work starts with the red tests in
+section 6.
+
+Terms. In this repository "coroutine" already names the stack-switching tasks of the runtime (`selfhost/rt/sys.S`,
+the tasks section; `selfhost/TESTS.md`, Tasks). This document means something else by `Io.coroutine`: a stackless
+state machine whose state is a region. The two are kept apart throughout. The task runtime is not changed by v2.
+
+## 1. Decisions
+
+Lead decisions, final. Each says what it means and why.
+
+- **V2-1. Do not wait for `rux-native`.** The state-machine transform for `Io.coroutine` runs on the current lowering
+  path: the Rux front end (`selfhost/rux.rux`) lowers a `coro fn` to ordinary Rul, which then goes through the existing
+  assembler and verifier. No IR is built in v2.
+  Why: `rux-native` does not exist. `git ls-files` has no file for it, and `rux-io.md` is the only file that names it.
+  Waiting for it would block v2 with no end date.
+  Change: the prerequisite that `rux-io.md` section 8 (item v2) states, "it needs the Rux IR (`rux-native`) to exist
+  first", is withdrawn. `rux-native` stays an option to revisit later, not a gate.
+
+- **V2-2. State lives in a region owned by the handle.** A suspended coroutine's live locals and its state tag are the
+  fields of one region, owned by the `Io.coroutine` handle. No pointer into a stack frame exists. The region moves when
+  the handle moves, as any region does.
+  Why: Rul already has typestate for regions (`Owned`, `Leased`, `Moved`, rule S1). A region-backed state keeps every
+  existing rule and adds no new kind of memory.
+  Consequence: no lease of a region may be live across a suspend point (section 5).
+
+- **V2-3. `Io.coroutine` runs on `Io.evented` only.** `io_coroutine` under `io_threaded` or `io_blocking` is a compile
+  error (a new message; see section 9). `Io.blocking` and `Io.threaded` keep their current behaviour and get no
+  coroutines in v2.
+  Why: a suspended coroutine must be resumed by an event loop. Only `Io.evented` has one planned (D-P4). `Io.blocking`
+  has no loop. `Io.threaded` already has a runtime for concurrency (tasks), and mixing a second model into it is not
+  in v2.
+
+- **V2-4. The v2 loop belongs to `Io.evented` and uses the explicit epoll calls already present.** The loop is driven by
+  `SysEpollWait` (opcodes 0x79 to 0x84, `rux-io.md` section 7). Each resume re-checks the readiness of its descriptor
+  with a zero-timeout `SysEpollWait` before it reads or writes. A readiness event is a hint, so a stale or repeated
+  event does no harm.
+  Why: a level-triggered descriptor can be ready for another reader, and an event can outlive the condition that caused
+  it. Re-checking on every resume makes the result depend on the descriptor's state, not on the number of events.
+
+- **V2-5. No fibers and no stack switching for `Io.coroutine`. D5 stands. No new Rul opcode unless the spec proves one
+  is needed.** `Io.coroutine` allocates no native stack and never changes `rsp`. The existing task runtime
+  (`sys.S`, tasks section) already switches stacks; v2 does not change it and `Io.coroutine` does not use it. A new
+  opcode, if one is ever needed, is a separate decision for the user.
+  Why: D5 excludes fibers and green threads. A stack switch would add a second scheduler beside the task runtime and
+  would break the one-thread argument in `rux-io.md` section 14 (L20).
+
+## 2. Prerequisites and their status
+
+| Item | Status | Evidence |
+|---|---|---|
+| P1: `Io`, `Io.blocking` | met | `rux-io.md` sections 11, 22 |
+| P2: `Io.threaded`, `Group`, `Future` | met on its gate; cancel points narrower than section 6 | `rux-io.md` sections 19, 22 (D-P2) |
+| P3: `Queue`, `Select` | met on the reading in section 18 | `rux-io.md` section 18 |
+| P4: `Io.evented` | met on its written gate only; the io-level event loop is NOT built | `rux-io.md` sections 16, 22 (D-P4) |
+| P5: move `spawn`/`join`/`chan` to `std.io` | DEFERRED (not built) | `rux-io.md` section 22 (D-P5) |
+| `rux-native` (IR) | does not exist | `git ls-files` has no such file; only `rux-io.md` names it |
+| Rux front end emitting Rul | exists: `selfhost/rux.rux`; assembler `asm.rux`; verifier `vfy.rux` | file list; `rux.rux` has the `io_*` builtins |
+| Stackless coroutine support | none: no `coro` keyword or `io_coroutine` in `rux.rux`, `x64.rux`, `vfy.rux` | grep of these three files |
+| Io-level event loop for `Io.evented` | not built | `rux-io.md` section 14, D-P4 |
+| `SysEpollWait`, `SysEpollCtl`, `SysEventfd`, `ChanBindEventfd` | exist on Linux x86_64 | `rux-io.md` section 16 |
+| Fibers and stack switching | excluded (D5); the task runtime already switches stacks | `rux-io.md` section 9; `sys.S` tasks section |
+
+Consequence. Of the prerequisites, only the Io-level event loop and the state transform are missing for v2. P5 is
+deferred, and this spec does not wait for it (see section 9, question 1).
+
+## 3. Shape of the feature
+
+- `coro fn name(params) -> T { ... }` declares a coroutine body. It is not valid Rux today. The keyword is a proposal.
+- `io_coroutine(io, name, args...)` starts one and returns a handle. Valid only when `io` is `Io.evented` (V2-3).
+- `io_await_fd(ep, fd)` is a suspend point. It returns the count of ready events when `fd` is readable. Otherwise it
+  suspends the coroutine until the loop resumes it (V2-4).
+- `io_await(io, h)` collects the result of a finished coroutine, as for `Future` in `rux-io.md`. The handle is linear
+  (S3): it is consumed by exactly one `io_await` or one cancel.
+
+All four names are proposals. They are fixed when W2 (section 7) is written.
+
+## 4. The state transform
+
+### 4.1 Scope in v2
+
+This is a working scope, not a V2-n decision. It can be changed by the user (section 9, question 4).
+
+- A suspend point (`io_await_fd`) may appear only at the top level of a `coro fn` body. It may not appear inside a
+  nested call, a loop or a branch, in v2.
+- Locals may be any scalar or region the current front end accepts.
+- A `coro fn` may call ordinary `fn` and `worker fn` values. It may not call another `coro fn` except through
+  `io_coroutine`.
+
+### 4.2 Example: an `async`-style function turned into states
+
+Source (proposed syntax, not valid Rux today):
+
+```
+coro fn sum_two(ev: i64, ep: i64) -> i64 {
+  let a = io_await_fd(ep, ev)     // suspend point 1
+  let b = io_await_fd(ep, ev)     // suspend point 2
+  return a + b
+}
+```
+
+`a` is live across suspend point 2, so it is stored in the record. `b` is not live across any suspend point, so it stays
+a plain local of the resume step. The record is a region owned by the handle. Its size is the largest live set, so it
+is known at compile time, as the region declarations of `selfhost/tests/rux/evented_fd_evented.rux` already are.
+
+Lowered form (illustrative pseudo-code, not Rux or Rul syntax):
+
+```
+record R (region, owned by handle H):
+    state: i64 (0 start, 1 at point 1, 2 at point 2, 4 done)
+    ep, ev: i64          // arguments, copied in at start
+    a: i64               // live across point 2, so saved
+    result: i64
+
+poll(H):                              // called only by the Io.evented loop, one call at a time
+    if R.state == 0: R.ep = <arg ep>; R.ev = <arg ev>; R.state = 1
+    if R.state == 1:
+        n = SysEpollWait(R.ep, buf, 0, 8, 0)     // zero timeout: re-check (V2-4)
+        if n == 0: return Pending                // stay in state 1
+        consume one event on R.ev                // read the eventfd
+        R.a = n; R.state = 2
+    if R.state == 2:
+        n = SysEpollWait(R.ep, buf, 0, 8, 0)
+        if n == 0: return Pending                // stay in state 2
+        consume one event on R.ev
+        R.result = R.a + n; R.state = 4
+        return Ready(R.result)
+    return Error(DONE)                    // state 4 or later: resumed after Ready
+```
+
+Each `SysEpollWait`, `read` and region access in the lowered form is an existing Rul operation. Only the state
+dispatch and the `Pending` return are new, and both are plain control flow over the record.
+
+### 4.3 Rules the transform must keep
+
+- Every value live across a suspend point is saved in the record. No value is saved that is not live, so the record
+  has no dead slots.
+- A suspend point is a return from `poll` with `Pending`. A `Leased` region is never live at that return (section 5).
+- Resumption always starts at the saved state. A state is never skipped.
+
+## 5. Memory-safety argument
+
+The claim: a `coro fn` that passes the verifier cannot touch memory it does not own, and the runtime does not reuse
+a record that is still live. The argument is split into what the verifier checks and what the runtime must guarantee.
+
+### 5.1 What the verifier and front end still check
+
+- Region bounds: every record access is a region access, and region bounds are checked as for any region (the
+  `min`/`max` declarations of a region). The transform does not add an unchecked access.
+- Typestate: the record is `Owned` by the handle. It moves when the handle moves (V2-2). A moved handle cannot be used
+  (S2, S3).
+- Linearity of the handle: `io_await` or cancel consumes it once (S3). Negative test `err_coro_handle_twice` (section 6).
+- Unawaited handle: a handle neither awaited nor cancelled before its scope ends is a compile error (S8). Test
+  `err_coro_unawaited`.
+
+### 5.2 What the transform must guarantee
+
+- No lease across a suspend point. Whether the verifier already rejects a `Leased` region live at a `return` is not
+  known; test `err_coro_lease_across` decides it. If the verifier does not reject it, the front end must, and the
+  transform is not done until it does.
+- Resumption after `Ready` returns an error and does not read the record (state 4 in section 4.2). Test
+  `coro_done_resume_evented`.
+
+### 5.3 What the runtime must guarantee
+
+- One resume at a time. `Io.evented` runs on one thread (`rux-io.md` section 14, L20), and the handle is linear, so
+  no two `poll` calls for one record overlap.
+- A registration is removed before its record is released. A handle dropped while suspended removes its epoll
+  registration first.
+- A readiness event never causes a wrong result. The re-check of V2-4 makes a stale event harmless.
+- A descriptor closed or reused while a coroutine waits on it is refused. A `sys_close` on a descriptor that has a
+  waiting coroutine returns an error. This is a proposal, not yet a verified property (section 8).
+
+### 5.4 What is not verified
+
+See section 8. In short: the transform is checked by tests, not by a proof of equivalence; the descriptor-reuse rule
+is a proposal; and progress (a coroutine whose descriptor never becomes ready waits forever, like a blocking
+operation) is not checked, as section 9 of `rux-io.md` says for blocking operations.
+
+## 6. Red tests to write first
+
+These tests are NOT written by this document. They are the first step of the work (W1). Each has a proposed name and
+expected result. Names and results are fixed when the programs are written. Runtime tests use a `.code` file and
+exit with the value shown. Compile-error tests use an `.err` file: `rux` exits 1 with empty stdout (the
+`check_rux.sh` convention for `NAME.err`).
+
+Every runtime test is red today for one reason: `coro`, `io_coroutine` and `io_await_fd` are unknown to `rux`, so the
+compile fails and the exit code is not the one shown.
+
+| Name | Kind | Expected | What it tests |
+|---|---|---|---|
+| `coro_one_step_evented` | run, exit 3 | 3 | one suspend point; result returned after one event |
+| `coro_locals_evented` | run, exit 21 | 21 | `a` stored across point 2 (10 + 11) |
+| `coro_rewait_evented` | run, exit 23 | 23 | after one wake the descriptor is not ready again; the coroutine re-waits (V2-4) |
+| `coro_move_evented` | run, exit 24 | 24 | the handle is moved into a worker and resumed there (V2-2) |
+| `coro_fd_closed_evented` | run, exit 26 | 26 | `sys_close` on a waited descriptor returns an error; the coroutine sees it (5.3) |
+| `coro_done_resume_evented` | run, exit 25 | 25 | a resume after `Ready` returns the DONE error and does not read the record (5.2) |
+| `err_coro_threaded` | compile error (`.err`) | exit 1, empty stdout | `io_coroutine` under `io_threaded` is refused (V2-3) |
+| `err_coro_blocking` | compile error (`.err`) | exit 1, empty stdout | `io_coroutine` under `io_blocking` is refused (V2-3) |
+| `err_coro_lease_across` | compile error (`.err`) | exit 1, empty stdout | a lease live across `io_await_fd` is refused (5.2) |
+| `err_coro_handle_twice` | compile error (`.err`) | exit 1, empty stdout | the handle is used after `io_await` (S3) |
+| `err_coro_unawaited` | compile error (`.err`) | exit 1, empty stdout | a handle neither awaited nor cancelled (S8) |
+| `err_coro_nested_suspend` | compile error (`.err`) | exit 1, empty stdout | `io_await_fd` inside a nested call or a loop (4.1) |
+
+Not given an exit code yet: a dropped handle with a registration (5.3). Its observable effect needs a design first.
+
+## 7. Order of the work, with gates
+
+Each step has a gate. A step does not start until the gate before it has passed.
+
+- **W0. This spec.** Gate: the user accepts or changes V2-1 to V2-5 and section 9.
+- **W1. Red tests (section 6).** Gate: each red test fails for its stated reason; `check_rux.sh` reports exactly as
+  many failures as there are red tests, and the rest stay green (the 197 existing tests of section 21 of `rux-io.md`).
+- **W2. Front end: parse and type `coro fn`, `io_coroutine`, `io_await_fd`; refuse the four `err_coro_*` cases.**
+  Gate: all `err_coro_*` tests pass with their `.err` text. The run tests stay red, now for run reasons.
+- **W3. Transform with one suspend point, no loop.** Gate: `coro_one_step_evented` exits 3 under `Io.evented`.
+  Bootstrap runs and the size of asm, vfy and x64 is recorded (it changes, since the compiler changes).
+- **W4. Locals across suspend points.** Gate: `coro_locals_evented` exits 21. `err_coro_lease_across` passes, and
+  `err_coro_nested_suspend` passes.
+- **W5. Re-check and the descriptor rule.** Gate: `coro_rewait_evented`, `coro_fd_closed_evented` and
+  `coro_done_resume_evented` pass. The existing `evented_fd_evented` still exits 2 and `chan_bind_evented` still exits 10.
+- **W6. Move, and close-out.** Gate: `coro_move_evented` exits 24. `check_rux.sh` has zero failures. No golden changed
+  except new ones. `rux-io-v2.md` status is updated with the evidence.
+
+Any step that breaks an existing test stops, and the cause is written here before the next step.
+
+## 8. What is not verified
+
+- The transform is correct by tests only. No proof of equivalence with the source semantics exists.
+- Progress: a coroutine waiting on a descriptor that never becomes ready waits forever. This is the same as a blocking
+  operation (`rux-io.md` section 9), documented, not checked.
+- Fairness among coroutines on one `Io.evented` loop. Not specified.
+- The descriptor-reuse rule (5.3) is a proposal. It has no negative test yet.
+- Cancellation at a suspend point. `rux-io.md` section 6 says any waiting operation is a cancel point, and section 22
+  (D-P2) says that is not met even for threaded blocking operations. For coroutines it is undecided (section 9, question 3).
+- Platforms other than Linux x86_64. Pending CI, as in `rux-io.md` section 14.
+- The state transform for suspend points inside nested calls and loops: out of v2 by 4.1.
+- Timing of the readiness re-check under load.
+
+## 9. Open questions for the user
+
+1. **P5 ordering.** `rux-io.md` section 8 says v2 comes after P5. P5 is deferred (D-P5). This spec does not wait for
+   it, because `Io.coroutine` is a new builtin and does not move `spawn`, `join` or `chan`. Confirm, or name the reason
+   P5 must come first.
+2. **Stack switching.** V2-5 forbids stack switching for `Io.coroutine`. The task runtime already switches stacks. This
+   spec leaves it unchanged. Confirm that reading.
+3. **Cancellation at a suspend point.** Undecided. The options are: check `io_cancelled` at each re-check (the D-L5c
+   non-blocking form), or leave a suspended coroutine uncancellable in v2.
+4. **Scope of suspend points (4.1).** Top level only, in v2. Confirm, or name the case that must be allowed.
+5. **Spelling.** `coro fn`, `io_coroutine`, `io_await_fd` are proposals.
+6. **Error numbers.** The highest `K_S` message in `selfhost/rux.rux` is `K_S639`. The new messages take `K_S640` on.
+7. **Exit codes in section 6** are proposals.
+8. **`rux-native`.** Left as an option (V2-1). Decide whether it is ever built.
+
+## 10. Status
+
+This document is the whole output of this step. No file other than this one and the pointer in `rux-io.md` changed.
+
+## 11. Decisions on section 9 (lead, final)
+
+Each question of section 9 is answered here. The answers are binding for the v2 work; a change needs a new decision.
+
+- V2-6 (answers 1 and 2). v2 does not wait for P5. `Io.coroutine` is a new builtin and moves nothing; P5 stays deferred
+  (rux-io.md section 22, D-P5). Stack switching stays as it is for tasks (the runtime, D-P1). `Io.coroutine` itself never
+  switches stacks, as V2-5 says.
+- V2-7 (answer 3). A suspended coroutine is cancellable. At each re-check, a coroutine calls `io_cancelled` first, as the
+  non-blocking form of D-L5c. Reason: a coroutine that cannot be cancelled would hold a descriptor for ever, and the
+  cancel signal already exists. The cost is one channel try-receive per re-check.
+- V2-8 (answer 4). Suspend points are at the top level of a `coro fn` body in v2. A suspend point inside a nested call or
+  inside a loop is a compile error (a negative test is required). Lifting this is a later decision.
+- V2-9 (answers 5 and 7). The spellings `coro fn`, `io_coroutine`, `io_await_fd` and the exit codes of section 6 are
+  accepted as proposed. Each one can still be renamed before the first red test is committed.
+- V2-10 (answer 6). The new error messages start at `K_S640`.
+- V2-11 (answer 8). `rux-native` is not built for v2. It is revisited only if the v2 gates show that the current lowering
+  path cannot express the transform.
