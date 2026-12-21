@@ -194,6 +194,7 @@ const E_IFV = 40
 const FN_WORK = 15
 const ENUM_TAB = 128
 const UM_TAB = 3072
+const G_SWUNI = 3600
 const DATA_TAB = 256
 const MEM_TAB = 512
 
@@ -454,6 +455,9 @@ K_UN16 = ")"
 K_UN17 = "expected `;` in an array type"
 K_UN18 = "an array is declared with `slot S` only: its length is in the type"
 K_UN19 = "a union region takes `slot S len N` only"
+K_UN20 = "a member with a payload is written as `NAME.m(e, ..)`"
+K_UN21 = "a payload value is an i64 expression"
+K_UN22 = "a union value has one expression per payload value of its member"
 K_S5 = "NONE"
 K_S6 = "NET_RING"
 K_S7 = "STORAGE_DMA"
@@ -9685,7 +9689,7 @@ fn rx::lower_assign_index(p0: i64) -> i64 {
   rx::chk_live(bt, r)
   rx::chk_wr(bt, r)
   if (r_regs[(r << 3) + "R_FLAGS"] & RG_UNION) != 0 {
-    rx::cfailt(bt, "K_UN3.off", "K_UN3.len")
+    rx::lower_union_store(lhs, rhs, r)
     return 0
   }
   et = r_regs[(r << 3) + "R_TYPE"]
@@ -10541,6 +10545,13 @@ fn rx::enum_member_index(p0: i64, tok: i64) -> i64 {
 fn rx::case_value(p0: i64) -> i64 {
   let k = r_ast[(p0 << 3) + "A_KIND"]
   let t = r_ast[(p0 << 3) + "A_TOK"]
+  let uen = r_globals[G_SWUNI]
+  if (-1) < uen {
+    if rx::enum_find(t) == uen {
+      return rx::enum_member_index(uen, t)
+    }
+    return -1
+  }
   if k == "E_INT" {
     return rx::tkint(t)
   }
@@ -10694,6 +10705,164 @@ fn rx::check_union_arms(p0: i64, en: i64) -> i64 {
   return 0
 }
 
+# union_base(k, v, e): the operand of element (k, v) of a union of enum e in words: `$t = Mul k W` (k, v itself when W is 1); the result in G_RK, G_RV
+fn rx::union_base(k: i64, v: i64, e: i64) -> i64 {
+  let w = rx::enum_w(e)
+  if w == 1 {
+    r_globals[G_RK] = k
+    r_globals[G_RV] = v
+    return 0
+  }
+  r_globals[G_DEST] = "D_NONE"
+  rx::begin_def()
+  rx::puts("K_S233.off", "K_S233.len")
+  rx::putsp()
+  rx::put_op(k, v)
+  rx::putsp()
+  rx::putn(w)
+  rx::putnl()
+  return 0
+}
+
+# union_index(k, v, off): the operand of word `off` of the element at (k, v): `$t = Add k off`; the result in G_RK, G_RV
+fn rx::union_index(k: i64, v: i64, off: i64) -> i64 {
+  r_globals[G_DEST] = "D_NONE"
+  rx::begin_def()
+  rx::puts("K_S231.off", "K_S231.len")
+  rx::putsp()
+  rx::put_op(k, v)
+  rx::putsp()
+  rx::putn(off)
+  rx::putnl()
+  return 0
+}
+
+# union_bind(tok, rg, k, v): the payload name tok of a switch arm is a variable: `$tok = RegionLoad i64x1 <rg> <index>`
+fn rx::union_bind(tok: i64, rg: i64, k: i64, v: i64) -> i64 {
+  let suf = rx::decl_count(tok)
+  r_globals[G_DTOK] = tok
+  r_globals[G_DSUF] = suf
+  r_globals[G_DUSED] = 0
+  r_globals["G_DEST"] = "D_LET"
+  rx::begin_def()
+  rx::puts("K_S261.off", "K_S261.len")
+  rx::put_lane("Y_I64")
+  rx::putsp()
+  rx::put_op("K_REG", rg)
+  rx::putsp()
+  rx::put_op(k, v)
+  rx::putnl()
+  let e = rx::var_push(tok, "VK_LET", "Y_I64", r_globals[G_CORO_SEG])
+  r_vars[(e << 3) + "V_SUF"] = suf
+  r_vars[(e << 3) + "V_OK"] = "K_NAMED"
+  r_vars[(e << 3) + "V_OV"] = e
+  return 0
+}
+
+# union_arm_bind(lab, rg, k, v): the payload names of an arm `NAME.m(x, ..)` of a switch on the union in region rg at element (k, v)
+fn rx::union_arm_bind(lab: i64, rg: i64, k: i64, v: i64) -> i64 {
+  if !(r_ast[(lab << 3) + "A_KIND"] == "E_CALL") {
+    return 0
+  }
+  var pa = r_ast[(lab << 3) + "A_A"]
+  var j = 0
+  loop {
+    break if pa == 0
+    rx::union_index(k, v, j + 1)
+    let ik = r_globals[G_RK]
+    let iv = r_globals[G_RV]
+    rx::union_bind(r_ast[(pa << 3) + "A_TOK"], rg, ik, iv)
+    j = j + 1
+    pa = r_ast[(pa << 3) + "A_NEXT"]
+  }
+  return 0
+}
+
+# lower_union_store(lhs, rhs, rg): `R[i] = NAME.m(e, ..)` (or `R[i] = NAME.m`): the tag, then the payload values, left to right
+fn rx::lower_union_store(lhs: i64, rhs: i64, rg: i64) -> i64 {
+  var pa = 0
+  var nm = 0
+  var j = 0
+  let en = r_regs[(rg << 3) + "R_OWNER"] - 1
+  let ix = r_ast[(lhs << 3) + "A_B"]
+  let rk = r_ast[(rhs << 3) + "A_KIND"]
+  let rtok = r_ast[(rhs << 3) + "A_TOK"]
+  rx::lower_val(ix)
+  if !(r_globals[G_RT] == "Y_I64") {
+    rx::cfailt(r_ast[(ix << 3) + "A_TOK"], "K_S260.off", "K_S260.len")
+  }
+  rx::union_base(r_globals[G_RK], r_globals[G_RV], en)
+  let bk = r_globals[G_RK]
+  let bv = r_globals[G_RV]
+  let isid = rk == "E_IDENT"
+  let iscall = rk == "E_CALL"
+  if !(isid || iscall) {
+    rx::cfailt(rtok, "K_UN3.off", "K_UN3.len")
+    return 0
+  }
+  if !(rx::enum_find(rtok) == en) {
+    rx::cfailt(rtok, "K_UN3.off", "K_UN3.len")
+    return 0
+  }
+  let mi = rx::enum_member_index(en, rtok)
+  if mi < 0 {
+    rx::failt(rtok, "K_S226.off", "K_S226.len")
+  }
+  let ar = rx::member_arity(en, mi)
+  if iscall {
+    pa = r_ast[(rhs << 3) + "A_A"]
+    loop {
+      break if pa == 0
+      nm = nm + 1
+      pa = r_ast[(pa << 3) + "A_NEXT"]
+    }
+  }
+  if isid && (0 < ar) {
+    rx::cfailt(rtok, "K_UN20.off", "K_UN20.len")
+    return 0
+  }
+  if !(nm == ar) {
+    rx::cfailt(rtok, "K_UN22.off", "K_UN22.len")
+    return 0
+  }
+  rx::puts("K_S426.off", "K_S426.len")
+  rx::put_lane("Y_I64")
+  rx::putsp()
+  rx::put_op("K_REG", rg)
+  rx::putsp()
+  rx::put_op(bk, bv)
+  rx::putsp()
+  rx::putn(mi)
+  rx::putnl()
+  if iscall {
+    pa = r_ast[(rhs << 3) + "A_A"]
+    loop {
+      break if pa == 0
+      rx::lower_val(pa)
+      if !(r_globals[G_RT] == "Y_I64") {
+        rx::cfailt(r_ast[(pa << 3) + "A_TOK"], "K_UN21.off", "K_UN21.len")
+      }
+      let vk = r_globals[G_RK]
+      let vv = r_globals[G_RV]
+      rx::union_index(bk, bv, j + 1)
+      let ik = r_globals[G_RK]
+      let iv = r_globals[G_RV]
+      rx::puts("K_S426.off", "K_S426.len")
+      rx::put_lane("Y_I64")
+      rx::putsp()
+      rx::put_op("K_REG", rg)
+      rx::putsp()
+      rx::put_op(ik, iv)
+      rx::putsp()
+      rx::put_op(vk, vv)
+      rx::putnl()
+      j = j + 1
+      pa = r_ast[(pa << 3) + "A_NEXT"]
+    }
+  }
+  return 0
+}
+
 # lower_switch(n): dense `switch` as nested Blocks around a BrTable
 fn rx::lower_switch(p0: i64) -> i64 {
   var n = 0
@@ -10721,12 +10890,25 @@ fn rx::lower_switch(p0: i64) -> i64 {
   arm = r_ast[(p0 << 3) + "A_B"]
   n = r_ast[(p0 << 3) + "A_D"]
   ur = rx::union_of(scr)
+  var uen = 0 - 1
+  var ubk = 0
+  var ubv = 0
   if (-1) < ur {
-    rx::check_union_arms(p0, r_regs[(ur << 3) + "R_OWNER"] - 1)
-    rx::cfailt(tok, "K_UN10.off", "K_UN10.len")
-    return 0
+    uen = r_regs[(ur << 3) + "R_OWNER"] - 1
+    rx::check_union_arms(p0, uen)
+    let ui = r_ast[(scr << 3) + "A_B"]
+    rx::lower_val(ui)
+    if !(r_globals[G_RT] == "Y_I64") {
+      rx::cfailt(r_ast[(ui << 3) + "A_TOK"], "K_S260.off", "K_S260.len")
+    }
+    rx::union_base(r_globals[G_RK], r_globals[G_RV], uen)
+    ubk = r_globals[G_RK]
+    ubv = r_globals[G_RV]
+    rx::reg_load(ur, ubk, ubv)
+  } else {
+    rx::lower_val(scr)
   }
-  rx::lower_val(scr)
+  r_globals[G_SWUNI] = uen
   sk = r_globals[G_RK]
   sv = r_globals[G_RV]
   if !(r_globals[G_RT] == "Y_I64") {
@@ -10791,6 +10973,7 @@ fn rx::lower_switch(p0: i64) -> i64 {
   }
   rx::putnl()
   r_globals[G_DST] = 1
+  r_globals[G_SWUNI] = 0 - 1
   d = r_globals[G_DEPTH]
   i = 0 + 0
   let nb = n + 2
@@ -10839,7 +11022,12 @@ fn rx::lower_switch(p0: i64) -> i64 {
     r_globals[G_DEPTH] = d + (op + 1)
     r_globals[G_MOVED] = pre
     r_globals[G_UNREACH] = 0
+    let scu = rx::scope_save()
+    if (-1) < uen {
+      rx::union_arm_bind(r_ast[(a2 << 3) + "A_A"], ur, ubk, ubv)
+    }
     rx::lower_block(r_ast[(a2 << 3) + "A_B"])
+    rx::scope_restore(scu)
     if r_globals[G_UNREACH] == 0 {
       let mm = r_globals[G_MOVED]
       let dv = accset == 1

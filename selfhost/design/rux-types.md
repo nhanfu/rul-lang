@@ -145,3 +145,17 @@ Each entry says what the code does and why. Syntax first; the messages are in th
   one name per payload value, a payload member is matched with its names) and then stops with the placeholder
   "a switch on a union is not lowered yet". W3 replaces that placeholder with the lowering.
 - A union element read or written outside `switch` (`R[i]` in an expression, `R[i] = ...` before W3) is refused.
+
+### Implementation notes (W3)
+
+- A store `R[i] = NAME.m(e, ..)` lowers to: the element base `b = Mul i W` (`b = i` when W is 1); the tag
+  `RegionStore i64x1 R b m`; then each payload value `RegionStore i64x1 R (b + k + 1) e_k`, with the values
+  evaluated left to right. The index is evaluated first. Reason: the same order as an ordinary `r[i] = e`.
+- A `switch R[i]` lowers to: the base `b`, the tag `$t = RegionLoad i64x1 R b`, then the existing `BrTable` lowering.
+  The labels are members of the union through `G_SWUNI` (set for the duration of the table, then reset to -1).
+  The tag comes from memory, so an out-of-range tag takes the default target, which is `else` (U4).
+- The payload names of an arm are emitted as `$name = RegionLoad i64x1 R (b + k + 1)` at the start of the arm, as
+  `let` does: they are read-only SSA values, scoped to the arm (`scope_save`/`scope_restore`). Reason: no new
+  opcode, no slot, and a name read in another arm does not see them.
+- A union value in an expression (`let x = NAME.m(..)`) is not accepted: it is refused by the call lowering, as
+  before (the name is not a function).
