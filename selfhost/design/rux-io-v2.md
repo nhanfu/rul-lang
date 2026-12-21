@@ -277,3 +277,43 @@ Each question of section 9 is answered here. The answers are binding for the v2 
 - V2-10 (answer 6). The new error messages start at `K_S640`.
 - V2-11 (answer 8). `rux-native` is not built for v2. It is revisited only if the v2 gates show that the current lowering
   path cannot express the transform.
+
+## 12. Decisions taken during the implementation (W1 to W6)
+
+Each decision the spec does not cover, with what the code does and why. Numbered D12-n in the order taken.
+
+**W1 (red tests, done).** Baseline on the unchanged tree (branch rux-io-v2-impl from 43b22c5): check_rux 202 same, 0 fail
+(the 197 of section 7 was an older count); bootstrap ok, stage 2 == stage 3, asm 391009, vfy 506997, x64 318470 bytes;
+check_x64 291/0; check_vfy 217/0 and 684/0; check_cli 115/0; check_summary 1169 same, 0 different; check_bench 83/0;
+tier0 30/0 and 20/0. check_issue (bash) is 199 same, 47 different, 69 unsupported on the unchanged tree: pre-existing,
+not caused by v2.
+
+- D12-1. Twelve red tests are in `selfhost/tests/rux`: six run tests (`coro_*_evented`, with `.out` empty and `.code`)
+  and six compile errors (`err_coro_*`, with `.err`). Each fails today with `expected a declaration ...; found \`coro\``
+  (run tests and the err tests whose stderr differs) and nothing else.
+- D12-2. Surface, as used by the tests: `coro fn name(params) -> i64 { ... }`; `let v = io_await_fd(ep, fd)` at the top
+  level of its body is the only suspend form; `io_coroutine(io, name, args...)` returns a handle; `io_await(io, h)`
+  collects the result; `io_status(io, h)` polls once (D12-4). These are the names of section 3, accepted by V2-9.
+- D12-3. The handle is a Future of kind coroutine: it reuses the existing linearity messages K_S593 ("a future was
+  already awaited or cancelled") and K_S594 ("a future is neither awaited nor cancelled before its scope ends").
+  Reason: the Future machinery of `rux.rux` already enforces S3 and S8; a second copy would drift.
+- D12-4. `io_status(io, h)` on a coroutine handle polls once, with the zero-timeout re-check of V2-4: it returns 1 while
+  the coroutine is suspended, 0 when the poll reaches Ready (the result stays in the record until `io_await`), and 5 when
+  the coroutine was already Ready (DONE error, the record is not read). Reason: the test programs must drive a
+  coroutine from `main` without blocking; `io_status` is the non-blocking check the Future API already has.
+- D12-5. New messages (K_S640 on, as V2-10): K_S640 "io_coroutine runs only on Io.evented:" (with the token);
+  K_S641 "io_await_fd must be the value of a top-level let in a coro fn:"; K_S642 "a lease is live across a suspend
+  point:". The lease rule is checked before the top-level rule, so a suspend point inside a `lease` block reports K_S642.
+- D12-6. `io_coroutine` starts the coroutine eagerly: it runs the body to its first suspend point (or to Ready) before it
+  returns the handle. Reason: under Io.evented an io operation runs inline on the one thread (L20); this matches
+  `io_async`.
+- D12-7. A `sys_close` on a descriptor that has a waiting coroutine returns -16 (EBUSY) and leaves the descriptor open
+  (test `coro_fd_closed_evented`). The spec says "the coroutine sees it"; the test realizes it as the refused close
+  being the value the caller sees, and the coroutine then completes on the still-open descriptor. This is the 5.3
+  proposal and has no other evidence; it is implemented in W5 or reported.
+- D12-8. `coro_resume(h)` is a builtin valid only in a `worker fn`, and `io_async(io, f, h)` may take a coroutine handle
+  as its one argument (the move of V2-2). Reason: the spec needs "moved into a worker and resumed there" and names no
+  builtin for the resume. This is the one new builtin beyond section 3; it is decided here, in W6.
+- D12-9. Rewait (`coro_rewait_evented`): with the eager start and io_status polls from `main`, the coroutine's second
+  suspend point is polled after its first wake has been consumed, and is not ready again: it re-waits (V2-4). The test is
+  deterministic in both result and path, because no thread is involved.
