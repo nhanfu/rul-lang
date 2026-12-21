@@ -46,37 +46,52 @@ decisions in section 5. This is a change to the core language, so it is gated li
 - Memory safety comes from the existing rules: bounds (vfy), typestate (move, leased, owned), and the region size proofs.
 - A new misuse must be a compile error or a vfy rejection. Each one gets a negative test (section 6).
 
-## 5. Decisions the user must approve
+## 5. Scope and phases (narrowed for the biz proof kernel)
 
-- D-T1. Records are move-only in v1 (no implicit copy).
-- D-T2. No recursive types; trees are pools with index children.
-- D-T3. Arrays are fixed-size with a compile-time N; no growable arrays in the core.
-- D-T4. No new opcode. If one becomes necessary, stop and report (same rule as coroutine v2).
+Phase 1 is T2 (tagged unions with payload) and T3 (fixed arrays). Phase 2 is T1 (records as values), and it
+starts only if the kernel code is hard to read without it. T4 is T2 used for results; it needs no separate work.
 
-## 6. Red tests to write first (W1)
+Reason for the order: the Farkas kernel (biz K1) needs a formula tree and a coefficient list. Ledger state can
+be a flat region in phase 1, as selfhost already does for node tables.
+
+## 6. Decisions (recommended; each needs the user's approval before its step starts)
+
+- D-T1. Records are move-only in v1 (no implicit copy). Status: recommended, phase 2.
+- D-T2. No recursive types; a tree is a pool of nodes in one region, children are indices. Status: recommended, phase 1.
+- D-T3. Arrays have a compile-time size N; no growable arrays in the core (`vec` stays in stdlib). Status: recommended, phase 1.
+- D-T4. No new Rul opcode. If one becomes necessary, stop and report, as for coroutine v2. Status: recommended, all phases.
+
+## 7. Plan with gates
+
+Every step: red tests first, then the change, then the gates. A step that breaks an existing test stops, and the
+cause is written here before the next step.
+
+- P1-W1. Red tests for phase 1 (table below). Gate: each fails for its stated reason; `check_rux` reports exactly those failures; all other tests stay green.
+- P1-W2. Parse and check the tagged union and the fixed array types. Gate: the two compile-error tests pass with their `.err` text.
+- P1-W3. Tagged unions lower to a tag word plus payload in a region; `switch` on the tag. Gate: `enum_payload_match` exit 9, `enum_bad_arm` refused.
+- P1-W4. Fixed arrays lower to a region of N slots with bounds. Gate: `arr_index_rw` exit 15, `err_arr_oob` refused.
+- P1-W5. Pool trees: `pool_tree_sum` exit 21 (uses W3 and W4). Gate: passes.
+- P1-W6. Close-out. Gate: `check_rux` zero failures; bootstrap stage 2 == stage 3 with sizes recorded; check_x64 291/0; check_vfy 217/0 and 684/0; check_cli 115/0; check_summary 0 different; check_bench 83/0; tier0 30/0 and 20/0; check_issue 199 same, 47 different (baseline). No golden changed except new ones.
+- P2 (only after P1 passes and the user approves). Records as values: `rec_field_rw`, `rec_move`, `err_rec_use_after_move`, with steps P2-W1 to P2-W3 in the same pattern.
+
+## 8. Red tests for phase 1
 
 | Name | Kind | Expected |
 |---|---|---|
-| `rec_field_rw` | run, exit 12 | record field write then read |
-| `rec_move` | run, exit 7 | a record passed to a function is moved |
-| `err_rec_use_after_move` | compile error, exit 1 | use after move is refused |
 | `enum_payload_match` | run, exit 9 | tag selects the arm; payload read |
 | `enum_bad_arm` | compile error, exit 1 | an arm name not in the enum is refused |
 | `arr_index_rw` | run, exit 15 | fixed array write then read |
 | `err_arr_oob` | compile error or vfy rejection, exit 1 | constant index past N is refused |
 | `pool_tree_sum` | run, exit 21 | a tree stored as a pool sums its leaves |
 
-## 7. Gates
+## 9. Memory safety
 
-- W1: the eight tests above are red for their stated reasons; `check_rux` reports exactly eight failures.
-- W2: types parse and check; the compile error tests pass.
-- W3: records (T1) run; their tests pass.
-- W4: tagged unions (T2) run.
-- W5: fixed arrays (T3) run.
-- W6: all tests pass; `check_rux` zero failures; bootstrap stage 2 == stage 3; check_x64 291/0, check_vfy 217/0 and 684/0, check_cli 115/0, check_summary 0 different, check_bench 83/0, tier0 30/0 and 20/0, check_issue 199 same, 47 different (baseline).
-- Any step that changes an existing golden stops and is recorded before the next step.
+- Values live in regions, so vfy's existing bounds, typestate and region-size checks apply.
+- Each misuse is a compile error or a vfy rejection, with a negative test.
+- New vfy mutants are added for array out-of-bounds and tag-out-of-range; existing mutants do not change.
 
-## 8. What is not verified
+## 10. What is not verified
 
-- The layout of tagged unions on aarch64, macOS and Windows (only x86_64 Linux is gated).
-- Performance: a record in a region costs a load per field; no measurement exists yet.
+- Tagged union layout on aarch64, macOS and Windows (only x86_64 Linux is gated).
+- Performance: no measurement exists yet.
+- Phase 2 (records as values) is not designed in detail here.
