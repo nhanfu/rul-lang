@@ -361,7 +361,21 @@ rt_close:
         jz .Lr_ebadf
         cmp rdi, 1024
         jae .Lr_ebadf
-        lea rcx, [rcx + rdi*8]
+        lea r9, [r15 + BIND]
+        xor r10d, r10d
+5:      cmp r10, 16
+        jae 6f
+        mov r11, r10
+        shl r11, 4
+        cmp qword ptr [r9 + r11 + 8], rdi
+        jne 7f
+        cmp qword ptr [r9 + r11], 0
+        je 7f
+        mov qword ptr [r9 + r11], 0
+        mov qword ptr [r9 + r11 + 8], 0
+7:      inc r10
+        jmp 5b
+6:      lea rcx, [rcx + rdi*8]
 1:      mov rax, [rcx]
         mov rdx, rax
         sar rdx, 32
@@ -487,6 +501,7 @@ rt_clock:
 
         .set A7, 2360
         .set EVB, 2560
+        .set BIND, 3328
         .set NSC, 3584
 
 .Lr_enotsock:
@@ -1169,6 +1184,7 @@ rt_chan_send:
 2:      mov rsi, [r15 + A1]
         mov [rbx + rdx*8 + 24], rsi
         inc qword ptr [rbx + 8]
+        call rt_wake
         PROGRESS
         xor eax, eax
         ret
@@ -1227,6 +1243,7 @@ rt_chan_send_r:
         # the source region is moved: its length (the cell at offset A7 from r15) becomes 0
         mov rcx, [r15 + A7]
         mov qword ptr [r15 + rcx], 0
+        call rt_wake
         PROGRESS
         xor eax, eax
         ret
@@ -1268,6 +1285,7 @@ rt_chan_recv_r:
 rt_chan_close:
         mov rbx, [r15 + A0]
         mov qword ptr [rbx + 16], 1
+        call rt_wake
         PROGRESS
         xor eax, eax
         ret
@@ -1599,8 +1617,112 @@ rt_eventfd:
         mov rcx, [r15 + VFD]
         lea rcx, [rcx + r8*8]
         mov [rcx], eax
-        mov dword ptr [rcx + 4], 4
+        mov dword ptr [rcx + 4], 0x34
         mov rax, r8
         ret
 1:      call rt_vfree
+        ret
+
+# rt_wake: rbx = channel header. Writes 1 to every eventfd bound to this channel (BIND table: 16 entries of
+# [header address, guest fd]). Preserves all registers.
+rt_wake:
+        push rax
+        push rcx
+        push rdx
+        push rsi
+        push rdi
+        push r8
+        push r9
+        push r10
+        push r11
+        lea r9, [r15 + BIND]
+        xor r10d, r10d
+1:      cmp r10, 16
+        jae 3f
+        mov r11, r10
+        shl r11, 4
+        cmp qword ptr [r9 + r11], rbx
+        jne 2f
+        mov r8, [r9 + r11 + 8]
+        mov rcx, [r15 + VFD]
+        movsxd rdi, dword ptr [rcx + r8*8]
+        push 1
+        mov rsi, rsp
+        mov edx, 8
+        mov eax, 1
+        syscall
+        pop rax
+2:      inc r10
+        jmp 1b
+3:      pop r11
+        pop r10
+        pop r9
+        pop r8
+        pop rdi
+        pop rsi
+        pop rdx
+        pop rcx
+        pop rax
+        ret
+
+# ChanBindEventfd: A0 channel header address, A1 guest fd of an eventfd (VFD kind 4), or -1 to unbind the channel.
+# A bind replaces an earlier bind of the same channel. Returns 0, -9 (EBADF), -22 (EINVAL), or -12 (ENOMEM: 16 binds in use).
+rt_chan_bind:
+        mov rbx, [r15 + A0]
+        mov r8, [r15 + A1]
+        cmp r8, -1
+        je 8f
+        cmp r8, 1024
+        jae .Lr_ebadf
+        mov rcx, [r15 + VFD]
+        test rcx, rcx
+        jz .Lr_ebadf
+        lea rdx, [rcx + r8*8]
+        mov eax, [rdx + 4]
+        and eax, 15
+        cmp eax, 4
+        jne .Lr_einval
+        lea r9, [r15 + BIND]
+        mov r11, -1
+        xor r10d, r10d
+1:      cmp r10, 16
+        jae 4f
+        mov rdx, r10
+        shl rdx, 4
+        mov rax, [r9 + rdx]
+        cmp rax, rbx
+        je 3f
+        test rax, rax
+        jnz 2f
+        cmp r11, -1
+        jne 2f
+        mov r11, r10
+2:      inc r10
+        jmp 1b
+3:      mov r11, r10
+        jmp 5f
+4:      cmp r11, -1
+        je .Lb_full
+5:      mov rdx, r11
+        shl rdx, 4
+        mov [r9 + rdx], rbx
+        mov [r9 + rdx + 8], r8
+        xor eax, eax
+        ret
+8:      lea r9, [r15 + BIND]
+        xor r10d, r10d
+9:      cmp r10, 16
+        jae 10f
+        mov rdx, r10
+        shl rdx, 4
+        cmp qword ptr [r9 + rdx], rbx
+        jne 11f
+        mov qword ptr [r9 + rdx], 0
+        mov qword ptr [r9 + rdx + 8], 0
+11:     inc r10
+        jmp 9b
+10:     xor eax, eax
+        ret
+.Lb_full:
+        mov rax, -12
         ret

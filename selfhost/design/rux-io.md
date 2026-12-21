@@ -278,21 +278,26 @@ Not done (the P4 gate is NOT met):
 - L22. queue_get on a closed, empty queue returns 0, the same as a received 0. The status is not returned, so a
   caller that must tell them apart uses `recv` directly. Guessed.
 - Cancellation (section 6): still NOT implemented; io_cancel joins (L13).
-- Descriptor waits (P4): still NOT passed (x64 has no SysEventfd; section 14).
+- Descriptor waits (P4): passed on Linux (section 16).
 
-## 16. P4 descriptor work: the backend part, and what is still missing
+## 16. P4 descriptor gate: passed on Linux (x86_64)
 
-Done: the x64 backend runs SysEventfd (opcode 0x8B). A new runtime routine `rt_eventfd` (selfhost/rt/sys.S, eventfd2
-with CLOEXEC, flags checked) claims a VFD entry of kind 4; `g_evf` in x64.rux calls it; the VFD table is allocated for
-programs that use it. The blob (K_RTSYS) and the RTE_* offsets are regenerated with rt/mkblob.sh. Checked: sys_eventfd
-returns a guest fd natively, and the epoll create path still works.
+Done in the x64 backend and runtime:
+- `SysEventfd` (0x8B): `rt_eventfd` (eventfd2, CLOEXEC, flags checked) claims a VFD entry with tag 0x34
+  (kind 4 eventfd, can read, can write). `g_evf` in x64.rux calls it.
+- Read and write on an eventfd go through the VFD table (`rt_fdent`), not the descriptor table. Checked: a 8-byte
+  write returns 8, the read returns 8.
+- `ChanBindEventfd` (0x8C): `rt_chan_bind` keeps a 16-entry table at r15+BIND (3328, 16 bytes each: channel header
+  address, guest fd; the free bytes between EVB and NSC). A bind replaces an earlier bind of the same channel;
+  -1 unbinds; a fd that is not an eventfd gives -22 (EINVAL), a full table -12 (ENOMEM).
+- A successful scalar or region send, and `close`, call `rt_wake`, which writes 1 to each eventfd bound to the
+  channel. `SysClose` of a bound eventfd removes its bindings (spec 0x8C: the bind is removed with the fd).
+- `SysEpollWait` returns the ready eventfd.
+- The blob (K_RTSYS) and the RTE_* offsets are regenerated with rt/mkblob.sh.
 
-Not done (P4 descriptor gate NOT passed):
-- Writing to or reading from an eventfd: rt_write/rt_read index the descriptor table (rt_desc: 32-byte entries at
-  r15+64), not the VFD table where eventfds live. A write to a VFD eventfd therefore goes to another descriptor and
-  returns 0. Fix: route VFD kind-4 descriptors in rt_read/rt_write.
-- ChanBindEventfd (opcode 0x8C): the channel header has no cell for the bound eventfd (layout: head, count, closed,
-  slots at +24), so ChanSend/ChanClose cannot wake an epoll waiter. Fix: a bind cell in the channel block, the wake
-  write in the send and close paths, and the x64 case for 0x8C.
-- Until both are done, no test waits on an eventfd. The two attempts (channel-bound and direct write) were removed;
-  the direct-write version hung in epoll_wait because of the first item.
+Tests (selfhost/tests/rux): chan_bind_evented and chan_bind_threaded (both exit 10: the epoll wait returns after the
+worker's send, with the same result under Io.evented and Io.threaded); chan_bind_unbound (no bind: the epoll wait
+with timeout 0 returns 0, exit 9); chan_bind_notfd (negative: binding fd 0 is rejected, exit 1); evented_fd_evented
+and evented_fd_threaded (epoll wait on an eventfd written by main, exit 2).
+
+Not done here: cooperative cancellation (section 6, P2). Still a join (L13).
