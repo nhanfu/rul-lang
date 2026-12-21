@@ -90,3 +90,38 @@ check_issue 199 same, 47 different, 69 unsupported (unchanged; the 47 are the pr
   `wrong number of arguments for spawn`), but the program never reaches them.
 - Unblock: x64 and tier0 lowering for SysEventfd (0x8B) and ChanBindEventfd (0x8C), or a reference
   run on another machine.
+
+## sqlite_service (D-B4): not ported yet
+
+Status: the check is in place and red (`selfhost/check_sqlite_service.sh`, commit 1dbd441). The Rux
+program `perf/v0_9_exit/sqlite_service.rux` is not written, and the `.rul` is not removed.
+
+D-B4 decision: no language change is needed. `sys_accept(fd, flags)`, the two-argument form, lowers
+to `SysAccept a=$fd b=none c=none d=$flags`. That is the original's shape: `a=$sk b=none c=none
+d=$ci` with `ConstI64 2048` (SOCK_NONBLOCK) as the flags. The premise of the brief that `d` is a
+region is wrong: `d` is the flags value. The four-argument form `sys_accept(fd, region, off, flags)`
+is the address form. Checked with `cat selfhost/rux/lib/net.rxi probe.rux | selfhost/build/rux`.
+The `none` probe failure in the brief came from writing `none` as a literal; the two-argument form
+is the spelling.
+
+Oracle: the original runs natively. `rul link svc.rul io.rul http.rul sqlite.rul --entry
+sqlite_svc::main`, then `rul build`, with the original stdlib .rul files from the history commits
+`2752496^` (sqlite.rul), `f0cd737^` (http.rul) and `918d333^` (io.rul). `rul run` of the original
+does not work: the selfhost Tier 0 stops at `unsupported opcode 92` (FfiCall). The selfhost x64
+build of the linked original succeeds (vfy and x64 exit 0), so the `stage-0 build failed` entry in
+`selfhost/golden/x64/skipped.txt` is stale for the linked form. The server answers only after the
+client half-closes the request (it reads to EOF), so the driver shuts down the write side.
+
+Program facts (from the node text): argv[1] is the database path (at most 500 bytes) and argv[2]
+the port (0..65535). argc below 3 exits 1. Exit codes: 2 open failed, 3 ledger init failed, 4 socket,
+5 bind, 6 listen, 7 close failed at shutdown, 0 after POST /shutdown. READY is printed as `READY
+<port>\n`. Routes: GET /health, GET/PUT/DELETE /kv/<key> (PUT answers the sha256 hex of the value),
+POST /shutdown, GET /stats (answers `<count> <sum>`), 405 for a known route with another method, 404
+otherwise, 400 and 413 from the request parser.
+
+Remaining work: transcribe `process_conn_rx` (node function 18, about 380 nodes: request
+accumulation, routing, sqlite calls, response choice, consumed bytes), the epoll loop and slot table
+of `sqlite_svc::main` (node function 20), `flush_conn_tx` (16), `close_conn` (17), and the helper
+functions 13 (sha256 hex), 14 (is_stats_path), 15 (append to tx) and 19 (decimal parse of the port).
+The differential is `selfhost/check_sqlite_service.sh`; its self-test with the reference on both
+sides gives 16 same, 0 different.
