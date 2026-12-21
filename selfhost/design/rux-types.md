@@ -57,9 +57,9 @@ be a flat region in phase 1, as selfhost already does for node tables.
 ## 6. Decisions (recommended; each needs the user's approval before its step starts)
 
 - D-T1. Records are move-only in v1 (no implicit copy). Status: recommended, phase 2.
-- D-T2. No recursive types; a tree is a pool of nodes in one region, children are indices. Status: recommended, phase 1.
-- D-T3. Arrays have a compile-time size N; no growable arrays in the core (`vec` stays in stdlib). Status: recommended, phase 1.
-- D-T4. No new Rul opcode. If one becomes necessary, stop and report, as for coroutine v2. Status: recommended, all phases.
+- D-T2. No recursive types; a tree is a pool of nodes in one region, children are indices. Status: APPROVED by the user, phase 1.
+- D-T3. Arrays have a compile-time size N; no growable arrays in the core (`vec` stays in stdlib). Status: APPROVED by the user, phase 1.
+- D-T4. No new Rul opcode. If one becomes necessary, stop and report, as for coroutine v2. Status: APPROVED by the user, all phases.
 
 ## 7. Plan with gates
 
