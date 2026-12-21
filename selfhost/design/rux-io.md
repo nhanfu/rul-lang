@@ -186,3 +186,33 @@ These hold for every accepted program. Each has a negative test.
   bare number (`$t = Mul 1 100`), which asm reads as a node index. `let st = 1; st * 100` returns 63 on the
   original commit (bf26cab). Fixing it changes the goldens of existing tests, which P1 may not do. The Io tests
   avoid literal operands in arithmetic. Reported in the final report.
+
+## 12. Status of P2 (threaded) and what is not done
+
+Implemented: `io_threaded()` (tag 1). `io_async`, `io_concurrent`, `io_status`, `io_await` and `io_cancel`
+dispatch on the tag with a value `if` (`If proof=k (io == 0)`, the blocking arm, `Else`, the threaded arm,
+`End`). The threaded arm spawns with `TaskSpawn` (CAP_TASK | CAP_DIVERGE, 0x208) and joins with `TaskJoin`.
+The compiler emits these; the tests run real threads (io_threaded*). Section 11 L1 is superseded: there is a
+dispatch from P2 on, not one implementation.
+
+Decisions added in P2:
+- L12. `io_async` and `io_concurrent` take at most one argument in v1, under both tags (K_S607). `TaskSpawn`
+  takes one argument in the existing lowering; more would need CallArg chains. Guessed limit.
+- L13. Cancellation is a join in v1: `io_cancel` waits for the task and returns its result. No cancel point
+  exists, because a worker cannot read a cancel flag (share-nothing: the signal would need a channel). This
+  deviates from section 6 of the spec. Guessed to be acceptable for P2; not done.
+- L14. S9 for channels: an Io variable cannot be sent through a channel (K_S606, checked before the arguments
+  are lowered). Returning an Io or storing one in a region was already rejected in P1.
+- L15. S5 is the existing rule: a worker that calls FFI is rejected (err_io_s5 reproduces err_worker_ffi through
+  io_async).
+
+Not done in P2 (the P2 gate is NOT met):
+- `Group` (group.async, group.await, S4: join at scope end, regions dropped at join). No design for dynamic
+  handle storage in this language yet (static regions only; a handle table needs region stores with bounds
+  proofs inside the emitted dispatch). The S4 negative test is missing.
+- Cooperative cancellation (cancel points, `recancel`, cancel protection, section 6).
+- The gate "for every test program without I/O, output under Io.threaded equals output under Io.blocking" is
+  checked on the Io test programs only (io_blocking/io_threaded, io_param/io_threaded_param,
+  io_scope/io_threaded_scope: the same exit codes). The existing suite does not use Io.
+
+Not started: P3 (Queue, Select), P4 (Io.evented), P5 (moving spawn/join/chan into std.io).
