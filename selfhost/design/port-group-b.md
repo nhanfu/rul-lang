@@ -61,3 +61,32 @@ Gates after this change (from the worktree): bootstrap stage 2 == stage 3 (30526
 291/0 (fixpoint ok); check_cli 115/0; check_summary 1172 same, 0 different, 52 unsupported (was 1173
 and 51: the csv_kernel.rul path is gone); tier0 30/0 and tier0_f64 20/0; check_bench 83/0;
 check_issue 199 same, 47 different, 69 unsupported (unchanged; the 47 are the pre-existing ones).
+
+## desktop_core (D-B1): not ported yet (status)
+
+- Import contracts: desktop_core.rul declares region effects for slot 0 only (for slab::free,
+  slab::offset, slab::live_count) where the lowered stdlib/slab.rux also touches slab.data (slot 1).
+  Linking against the current stdlib fails with RUL-E078 on slab::free. The three missing effects
+  were added to a local copy as proofs 137..139 (new numbers at the end, no renumbering), and the
+  link then passes. That copy was reverted (not committed); the port must carry this fix.
+- Shared build of the same program: `x64 --shared` reports `ERR unsupported program shape 1f`
+  (bad_shape 31). A minimal reproducer also fails: `region inbuf: u8 slot 0` and
+  `export fn f(n) effects(slot 0 leased->leased) @c_export("f", "buf_ro(0),i64", "i64")` gives
+  the same error, so the cause is the CallerBuf export, not the stdlib. Scalar shared exports build.
+- Not found: which code path raises 31. The only literal 31 is in cg::c_phase, which is reached only
+  from cg::c_main (under colm). A debug marker in c_main did not fire for the buffer image, so the
+  path is still unknown. A change to cg::c_is (shared images are not columnar) did not remove the
+  error and was reverted.
+- Still to do: the CallerBuf wrapper in sh_wrap (pairs of C registers, leased/owned region binding,
+  null and overlap checks, status < 0 without running nodes), the Rux port (1185 lines), and a C
+  host harness (cc is available) for differential tests.
+
+## http_kv_server (D-B3): blocked (status)
+
+- The original .rul links and vfy accepts it, but no backend runs it: x64 reports
+  `unsupported opcode 8c` (ChanBindEventfd), tier0 reports `unsupported opcode 8b` (SysEventfd).
+  Without a reference output the port cannot be differential-tested, so it is not ported.
+- The 17-channel and spawn arity errors are real (`too many channels (16 at most)`,
+  `wrong number of arguments for spawn`), but the program never reaches them.
+- Unblock: x64 and tier0 lowering for SysEventfd (0x8B) and ChanBindEventfd (0x8C), or a reference
+  run on another machine.
