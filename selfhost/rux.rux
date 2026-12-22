@@ -125,6 +125,11 @@ const G_NLEM = 3628
 const G_OBR13 = 3629
 const G_OBR13K = 3630
 const G_OBR13L = 3631
+# D-P38 (run 16): the congruence with the value of a constant index (kernel r9_check_x): ext 1 adds ge, gne
+const G_R9EXT = 3632
+const G_R9GE = 3633
+const G_R9GNE = 3634
+const G_R9XT = 3635
 const G_SPECP = 3606
 const G_OBVC = 2106
 const G_OBNM = 2107
@@ -16072,7 +16077,8 @@ fn rx::ob_row_zero(row: i64) -> i64 {
 # ob_cert9(goal, h0, nh): a certificate of R9 over the nh facts from h0 (all in the window), the two derived facts
 # G_R9FE and G_R9FNE, and the negated goal. The kernel repeats the sum (R1 with two more atoms). Returns the mask (0: none).
 fn rx::ob_cert9(goal: i64, h0: i64, nh: i64) -> i64 {
-  let m = nh + 3
+  let ext = r_globals[G_R9EXT]
+  let m = nh + 3 + 2 * ext
   if 16 < m {
     return 0
   }
@@ -16084,7 +16090,13 @@ fn rx::ob_cert9(goal: i64, h0: i64, nh: i64) -> i64 {
   }
   r_ob[OB_TMP + 160 + nh] = rx::ob_tighten(r_globals[G_R9FE])
   r_ob[OB_TMP + 160 + nh + 1] = rx::ob_tighten(r_globals[G_R9FNE])
-  r_ob[OB_TMP + 160 + nh + 2] = rx::ob_tighten(rx::ob_lin_sum(rx::ob_lin_const(-1), goal, -1))
+  var gi = nh + 2
+  if ext == 1 {
+    r_ob[OB_TMP + 160 + nh + 2] = rx::ob_tighten(r_globals[G_R9GE])
+    r_ob[OB_TMP + 160 + nh + 3] = rx::ob_tighten(r_globals[G_R9GNE])
+    gi = nh + 4
+  }
+  r_ob[OB_TMP + 160 + gi] = rx::ob_tighten(rx::ob_lin_sum(rx::ob_lin_const(-1), goal, -1))
   let total = 1 << m
   var mk = 1
   loop {
@@ -16137,25 +16149,66 @@ fn rx::ob_r9_cert_sel(goal: i64, h0: i64, nh: i64) -> i64 {
   r_globals[G_R9NH] = nh
   r_globals[G_R9CODE] = code
   r_globals[G_R9BASE] = r_globals[G_OBCBS]
+  r_globals[G_R9XT] = r_globals[G_R9EXT]
   return 1
 }
 
-# ob_r9_base_try(j, goal, nf): kind 9, the atom j is F(c) with c = 0 or 1: the derived facts A - V and V - A
+# ob_evalok(idx, c) and ob_evalv(idx, c): the value F(c) of spec idx at a constant c, as the kernel's evalspec (D-P37):
+# F(0) = V0, F(1) = V1, F(n) = C1 F(n-1) + C2 F(n-2) + C0; ok only for 0 <= c <= 1024 and every value within 2^24
+fn rx::ob_evalok(idx: i64, c: i64) -> i64 {
+  if c < 0 || c > 1024 {
+    return 0
+  }
+  var p = r_ob[OB_SPREC + 8 * idx + 3]
+  var q = r_ob[OB_SPREC + 8 * idx + 4]
+  if c == 0 {
+    return 1
+  }
+  var n = 1
+  loop {
+    break if !(n < c)
+    let nx = r_ob[OB_SPREC + 8 * idx] * q + r_ob[OB_SPREC + 8 * idx + 1] * p + r_ob[OB_SPREC + 8 * idx + 2]
+    if nx > 16777216 || nx < 0 - 16777216 {
+      return 0
+    }
+    p = q
+    q = nx
+    n = n + 1
+  }
+  return 1
+}
+
+fn rx::ob_evalv(idx: i64, c: i64) -> i64 {
+  var p = r_ob[OB_SPREC + 8 * idx + 3]
+  var q = r_ob[OB_SPREC + 8 * idx + 4]
+  if c == 0 {
+    return p
+  }
+  var n = 1
+  loop {
+    break if !(n < c)
+    let nx = r_ob[OB_SPREC + 8 * idx] * q + r_ob[OB_SPREC + 8 * idx + 1] * p + r_ob[OB_SPREC + 8 * idx + 2]
+    p = q
+    q = nx
+    n = n + 1
+  }
+  return q
+}
+
+# ob_r9_base_try(j, goal, nf): kind 9, the atom j is F(c) with c a constant that ob_evalok accepts (D-M35; D-P37 widens
+# c from 0 and 1): the derived facts A - V and V - A
 fn rx::ob_r9_base_try(j: i64, goal: i64, nf: i64) -> i64 {
+  r_globals[G_R9EXT] = 0
   let idx = r_ob[OB_SPA + 4 * j]
   let a = r_ob[OB_SPA + 4 * j + 1]
   if !(r_ob[OB_LIN + a * 24] == 0) {
     return 0
   }
   let c = r_ob[OB_LIN + a * 24 + 1]
-  var v = 0
-  if c == 0 {
-    v = r_ob[OB_SPREC + 8 * idx + 3]
-  } else if c == 1 {
-    v = r_ob[OB_SPREC + 8 * idx + 4]
-  } else {
+  if rx::ob_evalok(idx, c) == 0 {
     return 0
   }
+  let v = rx::ob_evalv(idx, c)
   let sa = r_ob[OB_SPA + 4 * j + 2]
   r_globals[G_R9FE] = rx::ob_lin_sum(rx::ob_lin_var(sa), rx::ob_lin_const(0 - v), 1)
   r_globals[G_R9FNE] = rx::ob_lin_sum(rx::ob_lin_const(v), rx::ob_lin_var(sa), -1)
@@ -16167,6 +16220,7 @@ fn rx::ob_r9_base_try(j: i64, goal: i64, nf: i64) -> i64 {
 # ob_r9_rec_try(j, goal, nf): kind 11, the atom j is F(L + 2) with the fact L >= 0 in the window: F(L+2) - C1 F(L+1)
 # - C2 F(L) - C0 = 0 (the atoms F(L+1) and F(L) are made when they are missing)
 fn rx::ob_r9_rec_try(j: i64, goal: i64, nf: i64) -> i64 {
+  r_globals[G_R9EXT] = 0
   let idx = r_ob[OB_SPA + 4 * j]
   let la = r_ob[OB_SPA + 4 * j + 1]
   let tok = r_ob[OB_SPA + 4 * j + 3]
@@ -16261,7 +16315,55 @@ fn rx::ob_r9_cong_try(j: i64, k: i64, goal: i64, nf: i64) -> i64 {
   r_globals[G_R9K] = 10
   r_globals[G_R9A] = sa
   r_globals[G_R9B] = sb
+  # D-P38: the second index a constant c: its value V (ob_evalv) gives the facts B - V >= 0 and V - B >= 0
+  r_globals[G_R9EXT] = 0
+  let argb = r_ob[OB_SPA + 4 * k + 1]
+  if r_ob[OB_LIN + argb * 24] == 0 {
+    let idxb = r_ob[OB_SPA + 4 * k]
+    let cb = r_ob[OB_LIN + argb * 24 + 1]
+    if rx::ob_evalok(idxb, cb) == 0 {
+      return 0
+    }
+    let vb = rx::ob_evalv(idxb, cb)
+    r_globals[G_R9GE] = rx::ob_lin_sum(rx::ob_lin_var(sb), rx::ob_lin_const(0 - vb), 1)
+    r_globals[G_R9GNE] = rx::ob_lin_sum(rx::ob_lin_const(vb), rx::ob_lin_var(sb), -1)
+    r_globals[G_R9EXT] = 1
+  }
   return rx::ob_r9_cert_sel(goal, h0, nh)
+}
+
+# ob_r9_entry_try(j, goal, nf): D-P38, the congruence of an atom with a variable index to the atom of a constant index.
+# A fact f of the window with LA - f a constant c (the same variable part) gives the constant index c: the atom F(c) is
+# made when it is missing, then ob_r9_cong_try(j, F(c)) finds the hyps f >= 0 and -f >= 0 (the entry of a loop: i == 0)
+fn rx::ob_r9_entry_try(j: i64, goal: i64, nf: i64) -> i64 {
+  let idx = r_ob[OB_SPA + 4 * j]
+  let la = r_ob[OB_SPA + 4 * j + 1]
+  let tok = r_ob[OB_SPA + 4 * j + 3]
+  if r_ob[OB_LIN + la * 24] == 0 {
+    return 0
+  }
+  var h0 = 0
+  if 64 < nf {
+    h0 = nf - 64
+  }
+  var f = h0
+  loop {
+    break if !(f < nf)
+    let d = rx::ob_lin_sum(la, r_ob[OB_FACT + f], -1)
+    if r_ob[OB_LIN + d * 24] == 0 {
+      let c = r_ob[OB_LIN + d * 24 + 1]
+      if 0 <= c && c <= 1024 {
+        let jc = rx::spec_atom_idx(idx, rx::ob_lin_const(c), tok)
+        if 0 <= jc && jc != j {
+          if rx::ob_r9_cong_try(j, jc, goal, nf) == 1 {
+            return 1
+          }
+        }
+      }
+    }
+    f = f + 1
+  }
+  return 0
 }
 
 # ob_r9_try(goal, nf): the first rule R9 (base, then recurrence, then congruence) that certifies goal
@@ -16296,6 +16398,14 @@ fn rx::ob_r9_try(goal: i64, nf: i64) -> i64 {
     }
     j = j + 1
   }
+  j = 0
+  loop {
+    break if !(j < n)
+    if rx::ob_r9_entry_try(j, goal, nf) == 1 {
+      return 1
+    }
+    j = j + 1
+  }
   return 0
 }
 
@@ -16321,7 +16431,7 @@ fn rx::ob_r9_line(nh: i64, mask: i64) -> i64 {
   }
   var j = 0
   loop {
-    break if !(j < nh + 3)
+    break if !(j < nh + 3 + 2 * r_globals[G_R9XT])
     rx::putsp()
     rx::putn(rx::ob_digit(mask, j, r_globals[G_OBCBS]))
     j = j + 1

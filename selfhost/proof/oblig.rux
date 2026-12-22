@@ -2059,7 +2059,7 @@ fn ob::r11(o: i64) -> i64 {
     return 0
   }
   let kd = r_ob[bb + OB_KIND]
-  if kd != 3 && kd != K_R3P {
+  if kd != 3 && kd != K_R3P && kd != 4 {
     return 0
   }
   let v = r_ob[b + OB_VAR]
@@ -2069,6 +2069,16 @@ fn ob::r11(o: i64) -> i64 {
   let w = r_ob[b + OB_B2]
   if ob::inhyps(w, b) == 0 {
     return 0
+  }
+  # D-P39 (run 16): a bounded forall (R4) holds for VAR in [0, HI), so its instance needs HI - 1 - W >= 0 as a hyp too
+  if kd == 4 {
+    let up = ob::upperdom(r_ob[bb + OB_HI], w)
+    if up < 0 {
+      return 0
+    }
+    if ob::inhyps(up, b) == 0 {
+      return 0
+    }
   }
   if ob::hypsin(bb, b) == 0 {
     return 0
@@ -2081,6 +2091,29 @@ fn ob::r11(o: i64) -> i64 {
     return 0
   }
   return 1
+}
+
+# upperdom(hi, w): the canonical form hi - 1 - w (the domain of an instance at w below the bound hi), or -1 (D-P39)
+fn ob::upperdom(hi: i64, w: i64) -> i64 {
+  let nt = r_lin[3 * hi + LF_NT]
+  let t0 = r_lin[3 * hi + LF_T0]
+  let nw = r_lin[3 * w + LF_NT]
+  let w0 = r_lin[3 * w + LF_T0]
+  let raw = ob::newform()
+  var i = 0
+  loop {
+    break if !(i < nt)
+    ob::addterm(raw, r_term[2 * (t0 + i)], r_term[2 * (t0 + i) + 1])
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < nw)
+    ob::addterm(raw, 0 - r_term[2 * (w0 + i)], r_term[2 * (w0 + i) + 1])
+    i = i + 1
+  }
+  r_lin[3 * raw + LF_C] = r_lin[3 * hi + LF_C] - 1 - r_lin[3 * w + LF_C]
+  return ob::canon(raw)
 }
 
 # plainform(f): no term of f is an app atom or a monomial (a value W of a substitution has only names, D-P36)
@@ -2748,13 +2781,38 @@ fn ob::addterm(f: i64, c: i64, nid: i64) -> i64 {
 # negated goal, with the certificate of rule R9 (H + 3 coefficients). Accepted when the sum has no name and a
 # negative constant. The derived facts are not hyps: the kernel makes them from the spec (D-M28).
 fn ob::r9_check(o: i64, fe: i64, fne: i64) -> i64 {
+  return ob::r9_check_x(o, fe, fne, -1)
+}
+
+# negform(f): the form -f (D-P38), a new form
+fn ob::negform(f: i64) -> i64 {
+  let nt = r_lin[3 * f + LF_NT]
+  let t0 = r_lin[3 * f + LF_T0]
+  let g = ob::newform()
+  var i = 0
+  loop {
+    break if !(i < nt)
+    ob::addterm(g, 0 - r_term[2 * (t0 + i)], r_term[2 * (t0 + i) + 1])
+    i = i + 1
+  }
+  r_lin[3 * g + LF_C] = 0 - r_lin[3 * f + LF_C]
+  return g
+}
+
+# r9_check_x(o, fe, fne, ge): as r9_check (D-P38). When ge >= 0, the second atom has a constant index, and its value gives
+# two more derived facts ge >= 0 and -ge >= 0: the certificate then has nh + 5 coefficients (hyps, fe, fne, ge, -ge, goal).
+fn ob::r9_check_x(o: i64, fe: i64, fne: i64, ge: i64) -> i64 {
   let b = o * OBF
   let nh = r_ob[b + OB_NH]
   let cf = r_ob[b + OB_CF]
+  var ext = 0
+  if ge >= 0 {
+    ext = 2
+  }
   r_st[ST_SUM] = 0
   r_st[ST_TN] = 0
   var ok = 0
-  if r_ob[b + OB_NCF] == nh + 3 {
+  if r_ob[b + OB_NCF] == nh + 3 + ext {
     var i = 0
     loop {
       break if !(i < nh)
@@ -2763,7 +2821,11 @@ fn ob::r9_check(o: i64, fe: i64, fne: i64) -> i64 {
     }
     ob::addatom(fe, 0, r_coef[cf + nh])
     ob::addatom(fne, 0, r_coef[cf + nh + 1])
-    ob::addatom(r_ob[b + OB_GL], 1, r_coef[cf + nh + 2])
+    if ext == 2 {
+      ob::addatom(ge, 0, r_coef[cf + nh + 2])
+      ob::addatom(ob::negform(ge), 0, r_coef[cf + nh + 3])
+    }
+    ob::addatom(r_ob[b + OB_GL], 1, r_coef[cf + nh + 2 + ext])
     ok = 1
     if r_st[ST_SUM] >= 0 {
       ok = 0
@@ -2825,25 +2887,28 @@ fn ob::r9base(o: i64) -> i64 {
   if nt < 1 {
     return 0
   }
+  # D-P39 (run 16): a name of the goal is allowed (the derived facts are about the app atoms only, and R1 uses the hyps
+  # for the rest); the facts are one pair per app atom, so the count is nh + 2 * na + 1 with na the app terms
   var has_a = 0
+  var na = 0
   var i = 0
   loop {
     break if !(i < nt)
     let nid = r_term[2 * (t0 + i) + 1]
     let j = ob::app_index(nid)
-    if j < 0 {
-      return 0
-    }
-    if nid == a {
-      has_a = 1
-    }
-    let lf = r_spec[APP_BASE + 4 * j + 2]
-    if r_lin[3 * lf + LF_NT] != 0 {
-      return 0
-    }
-    ob::evalspec(r_spec[APP_BASE + 4 * j + 1], r_lin[3 * lf + LF_C])
-    if r_st[ST_EVB] == 1 {
-      return 0
+    if j >= 0 {
+      if nid == a {
+        has_a = 1
+      }
+      let lf = r_spec[APP_BASE + 4 * j + 2]
+      if r_lin[3 * lf + LF_NT] != 0 {
+        return 0
+      }
+      ob::evalspec(r_spec[APP_BASE + 4 * j + 1], r_lin[3 * lf + LF_C])
+      if r_st[ST_EVB] == 1 {
+        return 0
+      }
+      na = na + 1
     }
     i = i + 1
   }
@@ -2851,7 +2916,7 @@ fn ob::r9base(o: i64) -> i64 {
     return 0
   }
   let nh = r_ob[b + OB_NH]
-  if r_ob[b + OB_NCF] != nh + 2 * nt + 1 {
+  if r_ob[b + OB_NCF] != nh + 2 * na + 1 {
     return 0
   }
   let cf = r_ob[b + OB_CF]
@@ -2863,30 +2928,46 @@ fn ob::r9base(o: i64) -> i64 {
     ob::addatom(r_ob[b + OB_H0] + h, 0, r_coef[cf + h])
     h = h + 1
   }
+  var ii = 0
   i = 0
   loop {
     break if !(i < nt)
     let nid = r_term[2 * (t0 + i) + 1]
     let j = ob::app_index(nid)
-    let f = r_spec[APP_BASE + 4 * j + 1]
-    let lf = r_spec[APP_BASE + 4 * j + 2]
-    let v = ob::evalspec(f, r_lin[3 * lf + LF_C])
-    let fe = ob::newform()
-    ob::addterm(fe, 1, nid)
-    r_lin[3 * fe + LF_C] = 0 - v
-    ob::addatom(fe, 0, r_coef[cf + nh + 2 * i])
-    let fne = ob::newform()
-    ob::addterm(fne, -1, nid)
-    r_lin[3 * fne + LF_C] = v
-    ob::addatom(fne, 0, r_coef[cf + nh + 2 * i + 1])
+    if j >= 0 {
+      let f = r_spec[APP_BASE + 4 * j + 1]
+      let lf = r_spec[APP_BASE + 4 * j + 2]
+      let v = ob::evalspec(f, r_lin[3 * lf + LF_C])
+      let fe = ob::newform()
+      ob::addterm(fe, 1, nid)
+      r_lin[3 * fe + LF_C] = 0 - v
+      ob::addatom(fe, 0, r_coef[cf + nh + 2 * ii])
+      let fne = ob::newform()
+      ob::addterm(fne, -1, nid)
+      r_lin[3 * fne + LF_C] = v
+      ob::addatom(fne, 0, r_coef[cf + nh + 2 * ii + 1])
+      ii = ii + 1
+    }
     i = i + 1
   }
-  ob::addatom(gl, 1, r_coef[cf + nh + 2 * nt])
+  ob::addatom(gl, 1, r_coef[cf + nh + 2 * na])
   var ok = 0
   if r_st[ST_SUM] < 0 {
     ok = 1
   }
-  ob::subst_reset()
+  # the names must cancel (a name left over is not a fact of the check), then the accumulators are cleared
+  var t = 0
+  loop {
+    break if !(t < r_st[ST_TN])
+    let nid = r_touch[t]
+    if r_acc[nid] != 0 {
+      ok = 0
+    }
+    r_acc[nid] = 0
+    t = t + 1
+  }
+  r_st[ST_TN] = 0
+  r_st[ST_SUM] = 0
   return ok
 }
 
@@ -2935,7 +3016,19 @@ fn ob::r9cong(o: i64) -> i64 {
   let fne = ob::newform()
   ob::addterm(fne, -1, r_ob[b + OB_VAR])
   ob::addterm(fne, 1, r_ob[b + OB_B2])
-  return ob::r9_check(o, fe, fne)
+  # D-P38 (run 16): B = F(c) with a constant index c has the value V of the spec (evalspec, as R9 base): the fact B - V >= 0
+  let lb = r_spec[APP_BASE + 4 * jb + 2]
+  if r_lin[3 * lb + LF_NT] != 0 {
+    return ob::r9_check(o, fe, fne)
+  }
+  let vb = ob::evalspec(r_spec[APP_BASE + 4 * jb + 1], r_lin[3 * lb + LF_C])
+  if r_st[ST_EVB] == 1 {
+    return 0
+  }
+  let ge = ob::newform()
+  ob::addterm(ge, 1, r_ob[b + OB_B2])
+  r_lin[3 * ge + LF_C] = 0 - vb
+  return ob::r9_check_x(o, fe, fne, ge)
 }
 
 # r9rec(o): kind 11. A = F(LA), B = F(LB), C = F(LC) of one spec fn with LA = LB + 1 = LC + 2, and LC >= 0 a hyp
