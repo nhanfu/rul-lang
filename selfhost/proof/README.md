@@ -98,3 +98,13 @@ Meaning:
   the tests: `linear form is not canonical`, `certificate coefficient is not a natural number`.
 - `oblig --print < F`: prints the parsed file in the canonical form above. For a file in canonical form the output is
   byte for byte the input (`ir/*.oblig`).
+
+## Header `use` (D-P42, D-P43, run 18)
+
+A program may name a library certificate in its header, one `use NAME` item per line (before or between the functions,
+no arguments). The harness (`selfhost/check_proof.sh`) merges `packages/math/NAME.oblig` in front of the program's
+obligations with `merge_use.sh`; a missing file is refused by the merge (NAME.merr). The names bit 1 `fib_bound` and bit 2
+`fib_nonneg` also make the generator write the lemma instances at the recurrence of a sum F(L) + F(L + 1) (rule R11, with the
+bounds of the argument as obligations). The claims are the generator's table; the kernel checks each instance against the
+library's claim (the goal of R11 is the renamed goal of its body). Tests: `ok_fib_use`, `bad_fib_use_90`, `bad_use_missing`,
+`bad_fib_nouse`, `mutants/fib_use_arg`.

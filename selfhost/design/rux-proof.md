@@ -1509,3 +1509,65 @@ check_vfy 217 same / 0 diff, mutants 684 same / 0 diff, rux mutants 4 same / 0 d
 unsupported; tier0 30 same / 0; tier0_f64 20 same / 0; bootstrap stage 2 == stage 3 (asm 391009, vfy 506997, x64 318470).
 Business (biz rux-proof-b3, no change this run, run with RUX/RULC/OBLIG set to the built binaries): check.sh pass=7 fail=0;
 check_proof.sh pass=2 fail=0; check_assumptions ok.
+
+## 26. Status after run 18 (brief-unified-10: items 1 to 6; start commit 02bb9d0; commit 29b7693 (fib from source))
+
+Result in one line: the source gate of ok_fib_iter is MET (a program with `use fib_bound` and `use fib_nonneg` in its header
+is proved for n <= 34 and refused at the bound obligation for n <= 90), with D-P42 (generator) and D-P43 (harness). The kernel
+is unchanged at 3473 lines (cap 3550, not raised). Region reads (item 3) are OPEN and stopped at the cap, so items 4 and 5
+(business) are BLOCKED, as in run 17.
+
+Item 1 (source gate for fib, decision 1 of brief-unified-10). DONE.
+- The generator emits the sum a + b of two windows F(L) = a, F(L + 1) = b (a Fibonacci spec) as F(L + 2) (D-P42): it writes
+  the lemma instances at W = L + 2 (kinds 12, 13 for the bounds W >= 0 and HI - 1 - W >= 0, then rule R11 on the library
+  claim), and then the bounds of the sum (kind 5). The instance goals become facts of the window.
+- The side fact `1*i >= 0` of the R9 recurrence is found in the whole fact list (the window of the last 64 facts lost it at
+  the end of the body), and a second, explicit R9 selection is tried after the selection by relation (ob_r9_explicit): the
+  facts whose symbols all lie among those of the goal, the side fact and the atoms of the recurrence, closed through the
+  equalities of the window. At most 13 hyps (ob_cert9 limit). The explicit selection runs only with a header `use` (G_USEN),
+  so programs without a use keep the selection of run 17 (test relation, D-M34, unchanged).
+- Gates: `ok_fib_use` (requires 0 <= n && n <= 34, `use fib_bound`, `use fib_nonneg`): `proved 104`.
+  `bad_fib_use_90` (n <= 90): refused, `lemma argument may be at or above its bound` at 24:15 (the bound obligation).
+  `bad_fib_nouse` (the same program, no use): refused as before (the loop invariant is not preserved, D-M14 unchanged).
+- Deviation (recorded): the brief's decision 2 writes the instance as `use NAME(args)` in requires. Not implemented: the
+  instance is generated at the recurrence (the lead's decision 1 says so: "the fact fits(a + b) follows from the R11 instance
+  of fib_bound at i + 2"). A requires conjunct cannot refer to the loop variable i, so a user-written instance form would need
+  an invariant or statement form (a parser change), which is not needed for the gate. Not built.
+
+Item 2 (certificate merge, the source form of `use`, D-P28 / D-P43). DONE for the gate; the instance form is as item 1.
+- The header `use NAME` (item level, parse_usefile) names a library; the harness (selfhost/check_proof.sh) reads the names
+  from the program and merges packages/math/NAME.oblig with selfhost/proof/merge_use.sh before the kernel.
+- Gates: `bad_use_missing` (`use fib_missing`): the merge refuses (`merge_use: use of a missing lemma file fib_missing.oblig`,
+  NAME.merr). A wrong argument: the mutant `mutants/fib_use_arg` (the R11 instance at W = i + 3 instead of i + 2) is refused
+  (its goal is not the claim renamed at W), and `bad_fib_use_90` refuses a domain argument at the source level.
+
+Item 3 (region read in a spec body, D-P29 / D-P35). OPEN, STOPPED AT THE CAP (brief rule: stop and report the number).
+- Not written: no kernel line, no generator change, no change to bad_spec_region.rux / .gerr (the guard test is still the
+  refusal of run 15).
+- The number: the kernel is at 3473 lines, the approved cap is 3550, so 77 lines are free. The design estimate (D-P29, run 14
+  and 15, not measured) is 100 to 150 kernel lines for the R9 cell term plus the state versions, and the frame claim (item
+  (iv) of run 15) needs an R3 induction over n with a case split on the store index, which has no emitter yet. So the
+  change would exceed the cap by at least 23 and at most 73 lines, before the front end (a spec body with a cell term).
+- The business gate (ok_ledger_n for n in 4..10) needs the frame claim, so it is not reachable under the current cap.
+
+Item 4 (B4, REQ-002 for n accounts). BLOCKED by item 3. Biz repo not changed (no B4 case written).
+Item 5 (B6, two currencies). BLOCKED by items 4 and 3. Not started.
+Item 6 (existential D-P30, two-word tableau D-P31). DEFERRED, unchanged. mono trust (D-P33) stays, risk recorded (D-P33).
+
+New decisions of run 18 (TCB effect):
+- D-P42 (item 1): the lemma instances of a header `use` are written by the generator at the recurrence of a sum (rule R11 with
+  the bounds of the argument as obligations). The claims of fib_bound (HI = 37, M = 2^24) and fib_nonneg are a table in the
+  generator (rux.rux, LEM_FB_HI, LEM_FB_M, the R11 variable of each library); a claim that differs from the library file is
+  refused by the kernel (rule R11: the goal must be the renamed goal of the body). Policy: with a `use` of a lemma, the sum
+  of two windows F(L), F(L + 1) is obligations, so an unprovable bound refuses the program; without a use the opaque value of
+  D-M14 is unchanged (no program refused for it). The explicit R9 selection (ob_r9_explicit) only with a use. TCB +0.
+  Risk: the generator's claim table is outside the trusted base; a wrong table can only make the kernel refuse.
+- D-P43 (item 2): the header `use NAME` is read by the front end (parse_usefile, bit 1 fib_bound, bit 2 fib_nonneg) and by the
+  harness (check_proof.sh greps the names, merge_use.sh merges, NAME.merr for a missing file). Both outside the TCB. TCB +0.
+
+Gates (measured at the end of run 18, tree 29b7693 + the design section; kernel 3473 lines, cap 3550):
+bootstrap stage 2 == stage 3 (asm 391009, vfy 506997, x64 318470); check_proof 165/0 (was 160/0; +5: ok_fib_use,
+bad_fib_use_90, bad_use_missing, bad_fib_nouse, mutant fib_use_arg); check_rux 240/0; check_vfy corpus 217 same / 0 diff, mutants
+684 same / 0 diff, rux mutants 4 same / 0 diff; check_x64 291 same, fixpoint ok (318470); check_cli 115 same / 15 unsupported;
+check_summary 1069 same / 140 unsupported; check_bench 83 same / 11 unsupported; tier0 30 same / 0; tier0_f64 20 same / 0.
+Business (biz rux-proof-b3, no change): check.sh pass=7 fail=0; check_proof.sh pass=2 fail=0; check_assumptions ok.
