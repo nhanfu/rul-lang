@@ -184,5 +184,29 @@ else
   fi
 fi
 
+# D-M36: packages/math. README.md lists the lemmas (line `lemmas: NAME...`). Each listed NAME has NAME.oblig, which the
+# kernel must accept with stdout NAME.out and which must be canonical. Every NAME.oblig in the directory must be listed.
+MT=$R/packages/math
+if [ -f "$MT/README.md" ]; then
+  lemmas=$(sed -n 's/^lemmas: //p' "$MT/README.md")
+  for n in $lemmas; do
+    f=$MT/$n.oblig
+    if [ ! -f "$f" ]; then bad "math/$n" "missing certificate $n.oblig"; continue; fi
+    if ! "$W/oblig" < "$f" > "$W/out" 2> "$W/err"; then bad "math/$n" "kernel refuses: $(head -n 1 "$W/err")"; continue; fi
+    [ -f "$MT/$n.out" ] && cmp -s "$W/out" "$MT/$n.out" || { bad "math/$n" "kernel output differs from $n.out"; continue; }
+    if ! "$W/oblig" --print < "$f" > "$W/p" 2> "$W/err"; then bad "math/$n" "kernel rejects the IR: $(head -n 1 "$W/err")"; continue; fi
+    cmp -s "$W/p" "$f" || { bad "math/$n" "round trip differs"; continue; }
+    ok
+  done
+  for f in "$MT"/*.oblig; do
+    [ -f "$f" ] || continue
+    n=$(basename "$f" .oblig)
+    case " $lemmas " in
+      *" $n "*) ;;
+      *) bad "math/$n" "certificate not listed in packages/math/README.md" ;;
+    esac
+  done
+fi
+
 echo "proof tests: pass=$pass fail=$fail"
 [ $fail -eq 0 ]
