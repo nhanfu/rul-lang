@@ -57,6 +57,7 @@ const G_OBNM = 2107
 const G_OBRQ = 2108
 const G_OBMD = 2109
 const G_OBNC = 2110
+const G_OBMATH = 2111
 
 region r_src: u8 slot 0 min 0 max SRC_CAP input
 region r_hdr: u8 slot 1 min HDR_CAP max HDR_CAP
@@ -1069,6 +1070,9 @@ K_OB_L1 = "loop invariant may not hold on entry"
 K_OB_L2 = "make the invariant true before the loop"
 K_OB_L3 = "loop invariant may not be preserved by the loop body"
 K_OB_L4 = "make the loop body keep the invariant true"
+K_OB_O1 = "arithmetic may overflow i64"
+K_OB_O2 = "cannot show |operand| <= 16777216"
+K_OB_O3 = "bound the operand with a requires or a guard (the proof slice keeps |x| <= 16777216)"
 K_S553 = "--no-check"
 K_S554 = "--target=any"
 K_S555 = "<stdin>"
@@ -12816,6 +12820,104 @@ fn rx::ob_lin_mul(a: i64, b: i64) -> i64 {
   return rx::ob_opaque()
 }
 
+# ob_fits(row): 1 when the generator can show |row| <= 2^24 (D-M6): a constant by its value, a form by two
+# certificates from the facts in scope (2^24 - row >= 0 and row + 2^24 >= 0). Nothing is written when 0.
+fn rx::ob_fits(row: i64) -> i64 {
+  if r_ob[OB_LIN + row * 24] == 0 {
+    let c = r_ob[OB_LIN + row * 24 + 1]
+    if -16777216 <= c {
+      if c <= 16777216 {
+        return 1
+      }
+    }
+    return 0
+  }
+  let nf = r_globals[G_OBNF]
+  var h0 = 0
+  if 64 < nf {
+    h0 = nf - 64
+  }
+  let nh = nf - h0
+  let up = rx::ob_lin_sum(rx::ob_lin_const(16777216), row, -1)
+  if rx::ob_cert(up, h0, nh) == 0 {
+    return 0
+  }
+  let dn = rx::ob_lin_sum(row, rx::ob_lin_const(16777216), 1)
+  if rx::ob_cert(dn, h0, nh) == 0 {
+    return 0
+  }
+  return 1
+}
+
+# ob_bound_emit(row, at): the two bounds of a form as obligations (kind 5); a constant has none (ob_fits)
+fn rx::ob_bound_emit(row: i64, at: i64) -> i64 {
+  if r_ob[OB_LIN + row * 24] == 0 {
+    return 0
+  }
+  rx::ob_emit(5, at, rx::ob_lin_sum(rx::ob_lin_const(16777216), row, -1), 0)
+  rx::ob_emit(5, at, rx::ob_lin_sum(row, rx::ob_lin_const(16777216), 1), 0)
+  return 0
+}
+
+# ob_arith(a, b, f, site): a + f * b (D-M6). Both operands must be within 2^24, so the i64 result cannot wrap
+# and the fact is the integer fact. When they are not shown to be, the result is an opaque value: no fact, which
+# is always sound. site = 2 * TOKEN + EMIT: with EMIT = 1 the bounds are written as obligations the kernel checks
+# at TOKEN (a function takes at most 4 parameters, hence the packing). Contracts (G_OBMATH = 1) keep the integer
+# meaning (section 10 of the design).
+fn rx::ob_arith(a: i64, b: i64, f: i64, site: i64) -> i64 {
+  if r_globals[G_OBMATH] == 1 {
+    return rx::ob_lin_sum(a, b, f)
+  }
+  if rx::ob_fits(a) == 0 {
+    return rx::ob_opaque()
+  }
+  if rx::ob_fits(b) == 0 {
+    return rx::ob_opaque()
+  }
+  if (site & 1) == 1 {
+    rx::ob_bound_emit(a, site >> 1)
+    rx::ob_bound_emit(b, site >> 1)
+  }
+  return rx::ob_lin_sum(a, b, f)
+}
+
+# ob_arith_mul(a, b, at, emit): a * b, as ob_arith, for a product with a constant (two forms: opaque, as before)
+fn rx::ob_arith_mul(a: i64, b: i64, site: i64) -> i64 {
+  if r_globals[G_OBMATH] == 1 {
+    return rx::ob_lin_mul(a, b)
+  }
+  if r_ob[OB_LIN + a * 24] != 0 {
+    if r_ob[OB_LIN + b * 24] != 0 {
+      return rx::ob_opaque()
+    }
+  }
+  if rx::ob_fits(a) == 0 {
+    return rx::ob_opaque()
+  }
+  if rx::ob_fits(b) == 0 {
+    return rx::ob_opaque()
+  }
+  if (site & 1) == 1 {
+    rx::ob_bound_emit(a, site >> 1)
+    rx::ob_bound_emit(b, site >> 1)
+  }
+  return rx::ob_lin_mul(a, b)
+}
+
+# ob_site(tok, emit): the packed site of ob_arith (token and emit flag)
+fn rx::ob_site(tok: i64, emit: i64) -> i64 {
+  return 2 * tok + emit
+}
+
+# ob_cond_math(c): the facts of c with the integer meaning (contracts: requires and invariants)
+fn rx::ob_cond_math(c: i64) -> i64 {
+  let sv = r_globals[G_OBMATH]
+  r_globals[G_OBMATH] = 1
+  rx::ob_cond(c, 0, 0, 1)
+  r_globals[G_OBMATH] = sv
+  return 0
+}
+
 # ob_fact(row): push a hypothesis row >= 0 on the fact stack
 fn rx::ob_fact(row: i64) -> i64 {
   let f = r_globals[G_OBNF]
@@ -12909,7 +13011,7 @@ fn rx::ob_expr(e: i64, mode: i64, emit: i64) -> i64 {
     let op = r_toks[(t << 2) + "TK_KIND"]
     let a = rx::ob_expr(r_ast[(e << 3) + "A_A"], mode, emit)
     if op == "T_MINUS" {
-      return rx::ob_lin_sum(rx::ob_lin_const(0), a, -1)
+      return rx::ob_arith(rx::ob_lin_const(0), a, -1, rx::ob_site(t, emit))
     }
     return rx::ob_opaque()
   }
@@ -12918,13 +13020,13 @@ fn rx::ob_expr(e: i64, mode: i64, emit: i64) -> i64 {
     let a = rx::ob_expr(r_ast[(e << 3) + "A_A"], mode, emit)
     let b = rx::ob_expr(r_ast[(e << 3) + "A_B"], mode, emit)
     if op == "T_PLUS" {
-      return rx::ob_lin_sum(a, b, 1)
+      return rx::ob_arith(a, b, 1, rx::ob_site(t, emit))
     }
     if op == "T_MINUS" {
-      return rx::ob_lin_sum(a, b, -1)
+      return rx::ob_arith(a, b, -1, rx::ob_site(t, emit))
     }
     if op == "T_STAR" {
-      return rx::ob_lin_mul(a, b)
+      return rx::ob_arith_mul(a, b, rx::ob_site(t, emit))
     }
     return rx::ob_opaque()
   }
@@ -13140,7 +13242,7 @@ fn rx::ob_call_reqs(f: i64, ct: i64) -> i64 {
   loop {
     break if c == 0
     let mark = r_globals[G_OBNF]
-    rx::ob_cond(r_ast[(c << 3) + "A_A"], 0, 0, 1)
+    rx::ob_cond_math(r_ast[(c << 3) + "A_A"])
     let nf1 = r_globals[G_OBNF]
     r_globals[G_OBNF] = mark
     var i = mark
@@ -13415,10 +13517,10 @@ fn rx::ob_stmt(s: i64) -> i64 {
       val = rv
     }
     if op == "T_PLUSEQ" {
-      val = rx::ob_lin_sum(rx::ob_lin_var(old), rv, 1)
+      val = rx::ob_arith(rx::ob_lin_var(old), rv, 1, rx::ob_site(t, 1))
     }
     if op == "T_MINUSEQ" {
-      val = rx::ob_lin_sum(rx::ob_lin_var(old), rv, -1)
+      val = rx::ob_arith(rx::ob_lin_var(old), rv, -1, rx::ob_site(t, 1))
     }
     let nsym = rx::ob_sym(1, vt, rx::ob_nextver())
     if 0 <= val {
@@ -13458,7 +13560,7 @@ fn rx::ob_stmt(s: i64) -> i64 {
     if !(inv == 0) {
       let ie = r_ast[(inv << 3) + "A_A"]
       rx::ob_no_index(ie)
-      rx::ob_cond(ie, 0, 0, 1)
+      rx::ob_cond_math(ie)
       let nf1 = r_globals[G_OBNF]
       r_globals[G_OBNF] = nf0
       var i = nf0
@@ -13473,14 +13575,14 @@ fn rx::ob_stmt(s: i64) -> i64 {
     let sh = rx::ob_snap_save()
     let nv0 = r_globals[G_OBNV]
     if !(inv == 0) {
-      rx::ob_cond(r_ast[(inv << 3) + "A_A"], 0, 0, 1)
+      rx::ob_cond_math(r_ast[(inv << 3) + "A_A"])
     }
     let nf3 = r_globals[G_OBNF]
     rx::ob_cond(cond, 0, 1, 1)
     rx::ob_stmts(body)
     let nfb = r_globals[G_OBNF]
     if !(inv == 0) {
-      rx::ob_cond(r_ast[(inv << 3) + "A_A"], 0, 0, 1)
+      rx::ob_cond_math(r_ast[(inv << 3) + "A_A"])
       let nf5 = r_globals[G_OBNF]
       var i2 = nfb
       loop {
@@ -13732,6 +13834,10 @@ fn rx::ob_name_out(p: i64) -> i64 {
 }
 
 fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 5 {
+    rx::puts("K_OB_O1.off", "K_OB_O1.len")
+    return 0
+  }
   if kind == 1 {
     rx::puts("K_OB_I1.off", "K_OB_I1.len")
     if !(p1 == 0) {
@@ -13762,6 +13868,10 @@ fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
 }
 
 fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 5 {
+    rx::puts("K_OB_O2.off", "K_OB_O2.len")
+    return 0
+  }
   if kind == 1 {
     rx::puts("K_OB_N1.off", "K_OB_N1.len")
     rx::ob_name_out(p1)
@@ -13781,6 +13891,10 @@ fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
 }
 
 fn rx::ob_help(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 5 {
+    rx::puts("K_OB_O3.off", "K_OB_O3.len")
+    return 0
+  }
   if kind == 1 {
     rx::puts("K_OB_H1.off", "K_OB_H1.len")
     rx::ob_name_out(p1)
@@ -13903,7 +14017,7 @@ fn rx::oblig_fn(f: i64) -> i64 {
       rx::failt(r_ast[(c << 3) + "A_TOK"], "K_OB_E4.off", "K_OB_E4.len")
     }
     rx::ob_no_index(r_ast[(c << 3) + "A_A"])
-    rx::ob_cond(r_ast[(c << 3) + "A_A"], 0, 0, 1)
+    rx::ob_cond_math(r_ast[(c << 3) + "A_A"])
     c = r_ast[(c << 3) + "A_NEXT"]
   }
   rx::ob_block(r_funs[(f << 4) + "FN_BODY"])

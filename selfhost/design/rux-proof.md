@@ -213,7 +213,7 @@ closed: adding a rule is a decision here.
 - D-M6. Arithmetic is over the mathematical integers. The i64 wrap-around of `+`, `-`, `*` is not modelled. A program
   whose index arithmetic may overflow is therefore not proved: this is a known gap, not a claim. It is listed in
   section 10. How to apply: before a proof of an index that involves arithmetic on large values, model the wrap-around
-  as an obligation of its own (a new decision), never as an assumption.
+  as an obligation of its own (a new decision), never as an assumption. (Partly decided by D-M14.)
 
 - D-M7. `requires` and `invariant` are parsed by every `rux` run and ignored by lowering: no runtime check is emitted
   (L1 is not done). Why: the proofs of the slice cover every call site of the proven programs, so the runtime check
@@ -265,6 +265,24 @@ closed: adding a rule is a decision here.
   the two bounds differ. How to apply: a value taken from a token is always read with `tkint`; the test names the
   bug, so the same mistake fails a test.
 
+- D-M14. Wrap-around of `+`, `-`, `*` and unary `-` (D-M6 decided; the user did not specify it, so the simplest sound
+  option was chosen). An operation gives its integer fact only when both operands are shown to lie in
+  [-2^24, 2^24] (`ob_fits`): a constant by its value, a form by two certificates from the facts in scope. Then
+  |a + b| <= 2^25 and |a * c| <= 2^48 cannot leave i64, so the integer fact is the real one. The bounds are written
+  as obligations (kind 5) and the kernel checks them. Otherwise the result is an opaque value (no fact): dropping a
+  fact is always sound, so this costs precision, not soundness, and no program is refused for it. Why this option:
+  the IR bounds integers to 2^24 (D-M2), so a bound such as 2^63 cannot be written in an obligation; the bound
+  2^24 on the operands is the largest the IR can state. Tests: `ok_overflow` (proved, the bound comes from the
+  requires), `bad_overflow` (refused: a requires with no upper bound made the branch contradict the integer fact).
+  Mutation check: `ob_fits` always 1 makes the kernel refuse the bounds obligations (message kind 5).
+  Scope: requires and invariants keep the integer meaning (G_OBMATH, `ob_cond_math`): the callee's requires is an
+  integer claim that every call site proves, and an invariant is an integer claim proved by its preservation
+  obligations. At run time (L1) the same expressions wrap, so a contract whose arithmetic can overflow is not
+  shown equal to its runtime check: this is in section 10. Division, modulo and products of two variables stay
+  opaque (as before). How to apply: a new arithmetic operator takes ob_arith (or ob_arith_mul) and its site.
+  The counts of `ok_debit`, `ok_encode` and `ok_sum` changed (14, 10, 8) because the bounds are now obligations.
+  Limit: ob_cert searches at most 13 hyps (14 with the goal) in the last 64 facts; a form past that is opaque.
+
 
 ## 8. Phases and gates
 
@@ -295,5 +313,5 @@ Each step: red tests first, then the change, then gates. A step that breaks an e
 - Performance of runtime checks (none measured).
 - Whether R1 to R5 are sufficient for REQ-003 (decided in B2; may need a new rule, which is a decision in section 7).
 - Anything beyond linear arithmetic, induction over naturals, and bounded quantifiers is out of scope for this plan.
-- The i64 wrap-around of `+`, `-`, `*` (D-M6): a program whose index arithmetic can overflow is not proved by the first slice, and no proof claims it is safe.
+- The i64 wrap-around (D-M6, D-M14): an operation's integer fact is written only when its operands are shown within 2^24. Contracts (requires, invariants) keep the integer meaning, so a contract whose arithmetic can wrap at run time is not shown to match its runtime check; L1 must either bound those operands or check the arithmetic with the wrap. Also: `ob_cert` searches at most 13 hyps, so a long function loses facts (opaque, sound).
 - The first slice has no `forall` producer, no select/store (R6), no `old()`, `ite`, quantifier over records, contracts on calls through the function table, or `ensures`; these are K1 items left out of the slice (see D-M4).
