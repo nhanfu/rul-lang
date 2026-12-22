@@ -226,6 +226,24 @@ closed: adding a rule is a decision here.
   proof (rux-types W4). Why: no double check, and the existing check stays the one that proves it. How to apply: a
   program in the slice that uses `@bound` on an access is accepted by the pipeline for that access only.
 
+- D-M9. The generator is a separate pass in `rux.rux`: mode `--oblig` (flag `K_OBL`, mode 4) runs `lower_all` as before
+  and then `oblig_all`, which walks the AST and writes the `.oblig` text to stdout. Lowering, vfy and x64 are not
+  changed. `requires` clauses are stored per function in `r_ob` (OB_REQ), and an `invariant` on a `while` in its A_E
+  slot (A_D is the label slot). Facts are linear rows of `r_ob` (OB_LIN); symbols are named in `r_nm`. Why: every
+  existing gate stays a byte-identical check. How to apply: a new construct goes into `oblig_*`/`ob_*` as a case that
+  either writes a fact the generator can justify or refuses with `failt` (never silently drops a check).
+
+- D-M10. Regions added to `rux.rux`: `r_ob` (slot 15, OB_TOT entries) and `r_nm` (slot 16, NM_CAP bytes); NREGIONS 14 to 17.
+  Why: the generator needs a fixed table of rows and names, as the rest of the compiler does. How to apply: the sizes
+  are constants at the top of the generator block; raise them with a test that hits the limit, not by guessing.
+
+- D-M11. Size of the proof files, as found on 2026-12-22. `selfhost/proof/oblig.rux` has 1131 lines: over the 600-line
+  design target of section 3.3 and under the 5000-line limit of the brief. `selfhost/rux.rux` has about 13,860 lines
+  (12,550 before this slice): it was already over the 5000-line limit before this slice. Splitting it is a separate step
+  (not done here, reported). How to apply: the generator block is the one to move first (it has no dependency on the
+  parser other than the AST layout).
+
+
 ## 8. Phases and gates
 
 - **L2. Benchmark gate for contract overhead (D-P8a).** Measure `debit` with and without contracts on a 16-slot array
@@ -255,3 +273,5 @@ Each step: red tests first, then the change, then gates. A step that breaks an e
 - Performance of runtime checks (none measured).
 - Whether R1 to R5 are sufficient for REQ-003 (decided in B2; may need a new rule, which is a decision in section 7).
 - Anything beyond linear arithmetic, induction over naturals, and bounded quantifiers is out of scope for this plan.
+- The i64 wrap-around of `+`, `-`, `*` (D-M6): a program whose index arithmetic can overflow is not proved by the first slice, and no proof claims it is safe.
+- The first slice has no `forall` producer, no select/store (R6), no `old()`, `ite`, quantifier over records, contracts on calls through the function table, or `ensures`; these are K1 items left out of the slice (see D-M4).
