@@ -1894,3 +1894,60 @@ same / 0.
 
 Next run (the decisions of section 31 (d) first): the leaf split of (b) with the virtual base store of (a); then the ledger
 programs ok_ledger_n for n = 4 to 10 and the mutant with the same atom before and after the write.
+
+## 32. Status after run 24 (brief-unified-11, ok_ledger_n; start commit 80ca3fc; NO code change, the gate stays OPEN)
+
+Result in one line: the lead's decisions (1) to (4) cannot close the gate as written. The blocker is in the kernel rule R5
+(ob::r5), not in the size of the work: a leaf of the split by exact values cannot carry its cell facts. No code is changed,
+no test is added, nothing is pushed (the gate is not green). The blocker needs a TCB decision from the lead (D-P53).
+
+Decisions of the lead, status:
+- (1) MAXOB 4096 -> 8192: NOT applied. Alone it changes no gated result. It also needs the derived constants MAXLIN and
+  MAXCOEF (both 4096 * 66 = 270336, literal) and the region sizes r_ob (98304), r_lin (811008), r_coef (270336) and r_term
+  (2097152) that follow from them. Estimate of the ledger: about 4n^3 + 2n^2 obligations (about 4400 for n = 10, not measured).
+- (2) virtual store at the base version: NOT built. It needs a link between a cell at a symbolic index and a cell at a constant
+  index (see (b) below), which no rule has.
+- (3) generator up to 700 new lines for this part: not used (0 lines written).
+- (4) split by exact values of a and b (n^2 leaves): NOT built. The leaves are the blocker below.
+
+D-P53 (found in run 24, OPEN; needs the lead's decision). A case split needs its leaves to carry the cell facts of the
+case. Three facts about the kernel make this impossible as the design stands:
+(a) ob::r5: a child's hyps are its parent's hyps or its own LIN (and -LIN-1 in the second child). So a leaf of an R5 tree
+    cannot get a cell hyp (tag 5) that is not in the root. A cell fact of the frame of R[k] for a store at a symbolic index a
+    holds only under the case (k < a, or k > a, or k = a). It is not in the root, so it is not in any leaf.
+    The frame in each branch needs R14 with its case fact, and the R14 obligation is not an R5 child.
+(b) ob::r14 (CASE 2 and CASE 0/1) requires the index forms of OLD and NEW to be the same linear form (lineq). The base read
+    bal[a] (a symbolic cell C_a at the start version) and the constant cell bal[K] of the requires (the sum rapp) therefore have
+    no link, even under a = K. The virtual store of decision (2) is also a store with index a, so it does not help.
+(c) Under a = K the case facts of the frames are the literal forms a - k - 1 >= 0 (k < K, CASE 0), k - a - 1 >= 0 (CASE 1) and
+    both k - a >= 0 and a - k >= 0 (CASE 2). R5 on the atoms a - k - 1 and a - k gives exactly these as LIN, so the case facts
+    are reachable as LIN. What is missing is only (a).
+
+The two rule changes that would close it (not applied; both are TCB changes; the lead decides):
+- Option A (0 new lines in oblig.rux; a condition in ob::r5): a child of R5 may also have a hyp tagged cell (r_htag = 5) that is
+  not in the parent. No new trust: check_all already runs ob::cells_backed on every obligation (the cell hyp needs an accepted R14
+  earlier with that goal AND its case fact as a hyp of the child, D-P51). The rule text (README, R5) changes; a test with a
+  cell fact in a child and a mutant with the case fact removed are needed.
+- Option B (about 8 to 12 new lines in ob::r14): CASE 2 accepts OLD and NEW whose index forms differ, when their difference
+  is zero by the two hyps of the case (a - k >= 0 and k - a >= 0 both present). Kernel 3996 -> about 4005 to 4010: OVER the cap
+  of 4000 (D-P50). Either the cap is raised again (lead's decision (1) style) or the option is not taken.
+Without A and B the ledger gate has no proof, and B4 and B6 stay runtime-checked. With A and B the leaves are n^2 with about 4n
+frame obligations each (estimate, not built). Option A alone does not close (b).
+
+Business (biz repo, branch rux-proof-b3, commit 65fc41d, unchanged): B4 (REQ-002, n = 4 to 10) and B6 (REQ-002 per currency) are
+runtime contracts only. No proof claim is made.
+
+Gates (measured in run 24 on 80ca3fc, the tree of run 23 with no code change; bootstrap first):
+- bootstrap: ok, asm 391009, vfy 506997, x64 318470 bytes, stage 2 == stage 3.
+- check_proof: 202 pass / 0 fail (minimum 197). check_rux: 240 pass / 0. check_vfy: corpus 217 same / 0 diff (source-only 84),
+  mutants 684 same / 0 diff, rux mutants 4 same / 0 diff. check_x64: 291 same, fixpoint ok (318470). check_cli: 115 same / 15
+  unsupported. check_summary: 1069 same / 140 unsupported (it prints one stderr line, a missing packages/ws_frame/ws_frame.rul;
+  its exit is 0, the same as before). check_bench: 83 same / 11 unsupported. tier0: 30 same / 0. tier0_f64: 20 same / 0.
+- biz (rux-proof-b3, 65fc41d): check.sh 24 pass / 0 fail, check_proof.sh 2 pass / 0 fail, check_assumptions ok (24 certificates,
+  3 requirements). The biz scripts find rux, rulc and the kernel only through RUX, RULC and OBLIG; their defaults point at a
+  job directory that does not exist any more, so the run used the binaries of selfhost/build of this worktree.
+
+Next run (the lead decides first):
+(i) approve or refuse Option A (D-P53) and Option B (cap 4000 -> about 4010, or leave the gate open);
+(ii) with A (and B if approved): the leaf generator for ok_ledger_n (n = 4 to 10): the split of a and b into exact values by
+     R5 (atoms a - k - 1 and a - k), the frames per leaf, the base link of (b), and MAXOB 8192 with MAXLIN and MAXCOEF.
