@@ -123,6 +123,26 @@ closed: adding a rule is a decision here.
   Precondition: the blockers from the Opus review (rule closure, cycle check, the
   select/store and ite rules, old) must be decided before a certificate for a business requirement is accepted.
 
+- D-P9. Out-of-range index is a compile error (decided by the user, 2026-12-22).
+  Scope: every region or fixed-array index `R[e]` in a `.rux` program, constant or not.
+  Rule: the compiler generates `0 <= e < N` for each access and tries to discharge it with the kernel rules, using
+  the facts in scope (`requires`, loop guards, invariants, earlier assignments). If the obligation is not discharged,
+  the compile fails. No fallback to a run-time trap for this case.
+  The run-time bounds check stays in the Rul output as a second line of defence; D-P9 does not remove it.
+  Message format (proposed, not implemented):
+      error: index `i` may be out of range for `tab` (length 8)
+        --> main.rux:4:3
+         | cannot show 0 <= i < 8
+         = help: add a guard `if i < 8 { ... }` or `requires 0 <= i && i < 8`
+  Constant index past N keeps the A3 message (`index 4 is past the end of the array`).
+  Precondition: K1 (R1, R4), the select/store rule and the call-site obligation (see below) exist. Until then the
+  rule is not enabled.
+  Compatibility: programs already in the frozen corpus are `.rul` and are not affected. Any `.rux` program that uses
+  a variable index without a proof will fail to compile once D-P9 is on; each such program is listed in the gate
+  before the switch, and its source is fixed (not the golden) in the same change.
+  Gate G9: a red test per case (guard too weak, loop bound off by one, parameter without `requires`, call site
+  passing an out-of-range value), and the existing `check_rux` passes after the source fixes.
+
 ## 8. Phases and gates
 
 - **L2. Benchmark gate for contract overhead (D-P8a).** Measure `debit` with and without contracts on a 16-slot array
