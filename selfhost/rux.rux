@@ -60,7 +60,16 @@ const OB_FSEL = 4245904
 const OB_SPREC = 4327824
 const OB_SPA = 4327888
 const SPA_MAX = 256
-const OB_TOT = 4329168
+# D-P21 (G11, run 11): the coefficients of an R1 certificate found by the rational simplex (ob_lp): OB_COEF[j] is the
+# coefficient of row j (16 slots); OB_LP is the integer tableau (67 rows of 96 columns, the rhs in column 95) and
+# OB_LPB the basic column of each row; OB_LPS the symbols of the rows (64 slots)
+const OB_COEF = 4329168
+const OB_LP = 4329200
+const OB_LPB = 4335632
+const OB_LPS = 4335700
+# D-P21 (run 11): the facts of a selection (ob_select_x) by position (32 slots), out of the temporary slots
+const OB_SEL = 4335768
+const OB_TOT = 4335800
 const NM_CAP = 1048576
 const X_CTR = 43
 const E_FORALL = 44
@@ -72,7 +81,7 @@ const G_OBNV = 2104
 const G_OBNSN = 2105
 # D-M21: the base of the certificate found by ob_cert (2: 0/1 coefficients, 3: 0/1/2)
 const G_OBCBS = 2118
-# D-M27: 1 when the facts of a certificate are the selection (OB_TMP + 240 + j), 0 when they are the last facts
+# D-M27: 1 when the facts of a certificate are the selection (OB_SEL + j), 0 when they are the last facts
 const G_OBSELM = 2119
 const G_OBSELC = 2120
 const G_OBEPOCH = 2121
@@ -92,6 +101,8 @@ const G_R9H0 = 3617
 const G_R9NH = 3618
 const G_R9CODE = 3619
 const G_R9BASE = 3620
+# D-P21: 1 when the last ob_cert returned coefficients from OB_COEF (the simplex), not from a mask
+const G_OBLP = 3621
 const G_SPECP = 3606
 const G_OBVC = 2106
 const G_OBNM = 2107
@@ -14910,7 +14921,7 @@ fn rx::ob_select_x(goal: i64, extra: i64, h0: i64) -> i64 {
     loop {
       break if !(h0 <= f)
       if !(r_ob[OB_FSEL + f] == ep) {
-        if cnt < 13 {
+        if cnt < 24 {
           if rx::ob_row_marked(r_ob[OB_FACT + f], ep) == 1 {
             r_ob[OB_FSEL + f] = ep
             cnt = cnt + 1
@@ -14927,7 +14938,7 @@ fn rx::ob_select_x(goal: i64, extra: i64, h0: i64) -> i64 {
   loop {
     break if !(f2 < nf)
     if r_ob[OB_FSEL + f2] == ep {
-      r_ob[OB_TMP + 240 + c2] = f2
+      r_ob[OB_SEL + c2] = f2
       c2 = c2 + 1
     }
     f2 = f2 + 1
@@ -14939,7 +14950,7 @@ fn rx::ob_select_x(goal: i64, extra: i64, h0: i64) -> i64 {
 # ob_fact_at(j, h0): the fact index of the j-th hypothesis of the next certificate
 fn rx::ob_fact_at(j: i64, h0: i64) -> i64 {
   if r_globals[G_OBSELM] == 1 {
-    return r_ob[OB_TMP + 240 + j]
+    return r_ob[OB_SEL + j]
   }
   return h0 + j
 }
@@ -14947,10 +14958,8 @@ fn rx::ob_fact_at(j: i64, h0: i64) -> i64 {
 # ob_cert(goal, h0, nh): a coefficient mask (bit j: hypothesis h0 + j, bit nh: the negated goal -g-1) for which
 # the kernel's check holds, or 0 when none is found with coefficients in {0,1} (the generator is not trusted)
 fn rx::ob_cert(goal: i64, h0: i64, nh: i64) -> i64 {
+  r_globals[G_OBLP] = 0
   let m = nh + 1
-  if 14 < m {
-    return 0
-  }
   var j = 0
   loop {
     break if !(j < nh)
@@ -14958,6 +14967,15 @@ fn rx::ob_cert(goal: i64, h0: i64, nh: i64) -> i64 {
     j = j + 1
   }
   r_ob[OB_TMP + 160 + nh] = rx::ob_tighten(rx::ob_lin_sum(rx::ob_lin_const(-1), goal, -1))
+  if 14 < m {
+    # D-P21: more than 14 rows: no mask search (its cost is 2^m), the simplex only
+    if rx::ob_lp(m) == 1 {
+      r_globals[G_OBLP] = 1
+      r_globals[G_OBCBS] = 0
+      return 1
+    }
+    return 0
+  }
   let total = 1 << m
   var mk = 1
   loop {
@@ -15009,7 +15027,345 @@ fn rx::ob_cert(goal: i64, h0: i64, nh: i64) -> i64 {
       code17 = code17 + 1
     }
   }
+  # D-P21 (G11): no small coefficient set works: the rational simplex (ob_lp) gives the coefficients, printed from OB_COEF
+  if rx::ob_lp(m) == 1 {
+    r_globals[G_OBLP] = 1
+    r_globals[G_OBCBS] = 0
+    return 1
+  }
   return 0
+}
+
+# D-P21 (G11, run 11): the coefficients of R1 by a rational simplex, in the generator only (the kernel is unchanged).
+# When no certificate has coefficients in the sets of ob_cert, ob_lp looks for lambda >= 0 over the m rows with
+# sum_j lambda_j * row_j having no symbol and a negative constant. It solves the feasibility problem
+#   A lambda = 0 (one equation per symbol) and -sum_j c_j lambda_j - t = 1, with lambda, t >= 0,
+# by phase 1 of the simplex (Bland's rule) on an integer tableau: a pivot multiplies the other rows by the pivot element
+# (> 0) and divides each row by the gcd of its entries, so the entries stay integers. The basic solution is rational;
+# its lcm-scaled integers satisfy A lambda = 0 exactly and have a constant <= -D < 0. ob_coef_ok checks the integers
+# again, so a fault here makes the search fail, never a wrong certificate. Limits (the search gives up): 64 symbols,
+# 14 rows, tableau entries up to 2^30, coefficients up to 2^24 (the IR bound, D-M2).
+fn rx::ob_gcd(a: i64, b: i64) -> i64 {
+  var x = a
+  var y = b
+  if x < 0 {
+    x = 0 - x
+  }
+  if y < 0 {
+    y = 0 - y
+  }
+  loop {
+    break if !(0 < y)
+    let t = x % y
+    x = y
+    y = t
+  }
+  return x
+}
+
+# ob_lp_pivot(r, e, nr): pivot the tableau on row r and column e (the entry is > 0); nr rows, the objective row last
+fn rx::ob_lp_pivot(r: i64, e: i64, nr: i64) -> i64 {
+  let p = r_ob[OB_LP + r * 96 + e]
+  var i = 0
+  loop {
+    break if !(i < nr)
+    if i != r {
+      let a = r_ob[OB_LP + i * 96 + e]
+      if a != 0 {
+        var g = 0
+        var k = 0
+        loop {
+          break if !(k < 96)
+          let v = p * r_ob[OB_LP + i * 96 + k] - a * r_ob[OB_LP + r * 96 + k]
+          r_ob[OB_LP + i * 96 + k] = v
+          g = rx::ob_gcd(g, v)
+          k = k + 1
+        }
+        if 1 < g {
+          k = 0
+          loop {
+            break if !(k < 96)
+            r_ob[OB_LP + i * 96 + k] = r_ob[OB_LP + i * 96 + k] / g
+            k = k + 1
+          }
+        }
+        k = 0
+        loop {
+          break if !(k < 96)
+          let v2 = r_ob[OB_LP + i * 96 + k]
+          if 1073741824 < v2 || v2 < 0 - 1073741824 {
+            return 0
+          }
+          k = k + 1
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# ob_coef_ok(m): the coefficients of OB_COEF (m rows) give a contradiction: no symbol, constant < 0, each |d| <= 2^24
+fn rx::ob_coef_ok(m: i64) -> i64 {
+  var nt = 0
+  var cst = 0
+  var j = 0
+  loop {
+    break if !(j < m)
+    let d = r_ob[OB_COEF + j]
+    if d < 0 - 16777216 || 16777216 < d {
+      return 0
+    }
+    if d != 0 {
+      let row = r_ob[OB_TMP + 160 + j]
+      let b = OB_LIN + row * 24
+      let n = r_ob[b]
+      cst = cst + d * r_ob[b + 1]
+      var k = 0
+      loop {
+        break if !(k < n)
+        let s = r_ob[b + 2 + 2 * k]
+        let c = r_ob[b + 3 + 2 * k]
+        var q = 0
+        var found = 0
+        loop {
+          break if !(q < nt)
+          if r_ob[OB_TMP + 2 * q] == s {
+            r_ob[OB_TMP + 2 * q + 1] = r_ob[OB_TMP + 2 * q + 1] + c * d
+            found = 1
+            break
+          }
+          q = q + 1
+        }
+        if found == 0 {
+          if 64 <= nt {
+            return 0
+          }
+          r_ob[OB_TMP + 2 * nt] = s
+          r_ob[OB_TMP + 2 * nt + 1] = c * d
+          nt = nt + 1
+        }
+        k = k + 1
+      }
+    }
+    j = j + 1
+  }
+  var q2 = 0
+  loop {
+    break if !(q2 < nt)
+    if !(r_ob[OB_TMP + 2 * q2 + 1] == 0) {
+      return 0
+    }
+    q2 = q2 + 1
+  }
+  if cst < 0 {
+    return 1
+  }
+  return 0
+}
+
+# ob_lp(m): the simplex of D-P21 over the m tightened rows at OB_TMP + 160 (ob_cert). Returns 1 and writes OB_COEF.
+fn rx::ob_lp(m: i64) -> i64 {
+  var ns = 0
+  var j = 0
+  loop {
+    break if !(j < m)
+    let row = r_ob[OB_TMP + 160 + j]
+    let b = OB_LIN + row * 24
+    let n = r_ob[b]
+    var k = 0
+    loop {
+      break if !(k < n)
+      let s = r_ob[b + 2 + 2 * k]
+      var q = 0
+      var f = 0
+      loop {
+        break if !(q < ns)
+        if r_ob[OB_LPS + q] == s {
+          f = 1
+          break
+        }
+        q = q + 1
+      }
+      if f == 0 {
+        if 64 <= ns {
+          return 0
+        }
+        r_ob[OB_LPS + ns] = s
+        ns = ns + 1
+      }
+      k = k + 1
+    }
+    j = j + 1
+  }
+  # rows 0..ns-1: one per symbol (rhs 0); row ns: the constant row (rhs 1). Columns: lambda (0..m-1), t (m), the
+  # artificial of row i (m + 1 + i). The objective row is row nr = ns + 1; the rhs is column 95.
+  let nr = ns + 1
+  let ro = nr
+  var i = 0
+  loop {
+    break if !(i < nr + 1)
+    var k = 0
+    loop {
+      break if !(k < 96)
+      r_ob[OB_LP + i * 96 + k] = 0
+      k = k + 1
+    }
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < ns)
+    var jj = 0
+    loop {
+      break if !(jj < m)
+      let row = r_ob[OB_TMP + 160 + jj]
+      let b = OB_LIN + row * 24
+      let n = r_ob[b]
+      var k = 0
+      loop {
+        break if !(k < n)
+        if r_ob[b + 2 + 2 * k] == r_ob[OB_LPS + i] {
+          r_ob[OB_LP + i * 96 + jj] = r_ob[b + 3 + 2 * k]
+        }
+        k = k + 1
+      }
+      jj = jj + 1
+    }
+    r_ob[OB_LP + i * 96 + m + 1 + i] = 1
+    r_ob[OB_LPB + i] = m + 1 + i
+    i = i + 1
+  }
+  var jc = 0
+  loop {
+    break if !(jc < m)
+    let row = r_ob[OB_TMP + 160 + jc]
+    r_ob[OB_LP + ns * 96 + jc] = 0 - r_ob[OB_LIN + row * 24 + 1]
+    jc = jc + 1
+  }
+  r_ob[OB_LP + ns * 96 + m] = 0 - 1
+  r_ob[OB_LP + ns * 96 + m + 1 + ns] = 1
+  r_ob[OB_LP + ns * 96 + 95] = 1
+  r_ob[OB_LPB + ns] = m + 1 + ns
+  # phase 1 objective: minimise the sum of the artificials. Its reduced costs are -(column sums), its rhs -1.
+  var kk = 0
+  loop {
+    break if !(kk < m + 1)
+    var s = 0
+    var ii = 0
+    loop {
+      break if !(ii < nr)
+      s = s + r_ob[OB_LP + ii * 96 + kk]
+      ii = ii + 1
+    }
+    r_ob[OB_LP + ro * 96 + kk] = 0 - s
+    kk = kk + 1
+  }
+  r_ob[OB_LP + ro * 96 + 95] = 0 - 1
+  var it = 0
+  loop {
+    break if !(it < 1000)
+    var e = -1
+    var jj2 = 0
+    loop {
+      break if !(jj2 < m + 1)
+      if r_ob[OB_LP + ro * 96 + jj2] < 0 {
+        e = jj2
+        break
+      }
+      jj2 = jj2 + 1
+    }
+    break if e < 0
+    var r = -1
+    var ii2 = 0
+    loop {
+      break if !(ii2 < nr)
+      let a = r_ob[OB_LP + ii2 * 96 + e]
+      if 0 < a {
+        if r < 0 {
+          r = ii2
+        } else {
+          let lhs = r_ob[OB_LP + ii2 * 96 + 95] * r_ob[OB_LP + r * 96 + e]
+          let rhs = r_ob[OB_LP + r * 96 + 95] * a
+          if lhs < rhs {
+            r = ii2
+          }
+          if lhs == rhs {
+            if r_ob[OB_LPB + ii2] < r_ob[OB_LPB + r] {
+              r = ii2
+            }
+          }
+        }
+      }
+      ii2 = ii2 + 1
+    }
+    if r < 0 {
+      return 0
+    }
+    if rx::ob_lp_pivot(r, e, nr + 1) == 0 {
+      return 0
+    }
+    r_ob[OB_LPB + r] = e
+    it = it + 1
+  }
+  # feasible when the objective value is 0 (all artificials are 0)
+  if !(r_ob[OB_LP + ro * 96 + 95] == 0) {
+    return 0
+  }
+  # the basic lambdas: value rhs / pivot. Scale by the lcm of the pivots: integers.
+  var den = 1
+  var ii3 = 0
+  loop {
+    break if !(ii3 < nr)
+    let b3 = r_ob[OB_LPB + ii3]
+    if b3 < m {
+      let a3 = r_ob[OB_LP + ii3 * 96 + b3]
+      let v3 = r_ob[OB_LP + ii3 * 96 + 95]
+      if a3 <= 0 {
+        return 0
+      }
+      if v3 < 0 {
+        return 0
+      }
+      # the value rhs / pivot in lowest terms: its denominator d3
+      let d3 = a3 / rx::ob_gcd(v3, a3)
+      if 4194304 < d3 {
+        return 0
+      }
+      den = den / rx::ob_gcd(den, d3) * d3
+      if 1099511627776 < den {
+        return 0
+      }
+    }
+    ii3 = ii3 + 1
+  }
+  var jz = 0
+  loop {
+    break if !(jz < m)
+    r_ob[OB_COEF + jz] = 0
+    jz = jz + 1
+  }
+  ii3 = 0
+  loop {
+    break if !(ii3 < nr)
+    let b4 = r_ob[OB_LPB + ii3]
+    if b4 < m {
+      let a4 = r_ob[OB_LP + ii3 * 96 + b4]
+      let v4 = r_ob[OB_LP + ii3 * 96 + 95]
+      let g4 = rx::ob_gcd(v4, a4)
+      let nu4 = v4 / g4
+      let mu4 = den / (a4 / g4)
+      if 16777216 < nu4 || 16777216 < mu4 {
+        return 0
+      }
+      r_ob[OB_COEF + b4] = nu4 * mu4
+    }
+    ii3 = ii3 + 1
+  }
+  if rx::ob_coef_ok(m) == 0 {
+    return 0
+  }
+  return 1
 }
 
 # ob_digit(code, j, base): digit j of code in base (base 2: bit j, the coefficient of a 0/1 certificate)
@@ -15874,7 +16230,11 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
   loop {
     break if !(j < nh + 1)
     rx::putsp()
-    rx::putn(rx::ob_digit(mask, j, r_globals[G_OBCBS]))
+    if r_globals[G_OBLP] == 1 {
+      rx::putn(r_ob[OB_COEF + j])
+    } else {
+      rx::putn(rx::ob_digit(mask, j, r_globals[G_OBCBS]))
+    }
     j = j + 1
   }
   rx::putnl()

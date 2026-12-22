@@ -1029,3 +1029,65 @@ as in runs 5 to 9), check_bench 83 same / 11 unsupported, tier0 30/0, tier0_f64 
 Pre-existing, not changed in run 10: selfhost/check_proof.sh is mode 644 in git (run it with `sh`), and selfhost/rux.rux is
 16013 lines (15893 at 7128e55), over the 5000-line target of the brief; splitting it is a separate task. The file header
 still names selfhost/rux/gen.py as the generator; it is stale (rux.rux is the source).
+
+## 19. Status after run 11 (brief-unified-3: G11 simplex, C, partial A and B; D, E, F, G not started)
+
+Repo: rux-memsafe-proof. Kernel `selfhost/proof/oblig.rux` unchanged (3201 lines, TCB unchanged, cap 3400). Business repo
+(biz, local only): rux-proof-b3 at 16bccd1, no new commit in run 11 (B4 and B6 need D, which is not started).
+
+New decisions, each with its TCB effect (all generator-only, TCB +0):
+
+- D-P21, G11 (rational simplex, generator only; the lead's item A). `rx::ob_lp` in selfhost/rux.rux runs when no mask of
+  ob_cert works (coefficients in {0,1}, {0,1,2}, {0..16} and base 3), and at once for more than 14 rows. Phase 1 of the
+  simplex (Bland's rule) on an integer tableau (OB_LP: 67 rows of 96 columns, rhs in column 95) solves
+  A lambda = 0 and -sum c_j lambda_j - t = 1 with lambda, t >= 0. A pivot multiplies the other rows by the pivot element
+  (positive) and divides each row by the gcd of its entries. The basic solution is rational: each basic value rhs/pivot is
+  reduced, and the lcm of the denominators scales it to integers. The integers are checked by ob_coef_ok (the kernel's
+  contradiction test: no symbol, constant < 0, |d| <= 2^24) before they are printed from OB_COEF (G_OBLP = 1). The kernel
+  checks the printed rule as before, so a fault here can only make the search fail. Limits (the search gives up, nothing is
+  emitted): 64 symbols, a tableau entry above 2^30 (the pivot guard), a denominator above 2^40, a coefficient above 2^24,
+  1000 pivots. Why: the bounds of coefficient 256 (ok_divmod_upper, D-P15 open item) and 17 (ok_coef17) need coefficients
+  beyond the sets of ob_cert.
+- D-P21, window (generator only). ob_select_x keeps all facts when at most 13 are in scope (unchanged). Above 13 it selects
+  up to 24 facts that share a symbol with the goal (was 13). The positions of the selection are in OB_SEL (32 slots); they were
+  in OB_TMP+240, which would have overlapped OB_CELL at 24. Why: sum_to needs the requires of n among the facts of its
+  preservation obligations, and the 13-fact window dropped them (obligation 20 of ok_sum_to).
+- C (zero constant in a monomial): MET without new code. `let i = 0` sets the definition of its symbol to the constant 0
+  (S_LET, OB_DEF), so ob_expand gives i*i = 0. Test ok_zero_mono (proved 10). Decision recorded: a monomial with a literal 0
+  factor is the zero polynomial by this expansion; TCB +0.
+- Loop step (part of B, a finding): the preservation of `2*s == i*(i+1)` needs mono(i5,i5) = mono(i3,i3) + 2 i3 + 1 from
+  i5 = i3 + 1. The assignment definition already gives it (obligations 17 and 18 of ok_sum_to show mono5 + 2 i3 + 1). R2 and
+  R12 cannot do this step: their X = A - B has no constant, and i5 = i3 + 1 has one. They are needed for the loop exit
+  (`i == n` gives i*i = n*n, R12), which is not written yet.
+
+Test changes (not golden files; the reason is recorded):
+- bad_coef17 claimed y >= 0 from 0 <= x and 17 x <= y. The claim is true (x >= 0 gives 17 x >= 0). Its refusal (D-M37) was the
+  search limit of 16 that D-P21 removes. Split: ok_coef17 (accepted, proved 3) and a new bad_coef17 with a false claim
+  (`result >= 1` at x = 0, y = 0), refused by the kernel; its .err is the kernel's output.
+- New: ok_divmod_upper (x / 256 < 256 for x < 65536, proved 5) and bad_divmod_upper (x < 65537, refused), both through the
+  simplex; ok_zero_mono (C).
+
+Items not met, with the reason and the next step:
+
+- A, the gate sum_to with n <= 1000: NOT met. Obligations 19, 21, 22 and 23 of ok_sum_to get no certificate. Two causes, read
+  from the trace of the simplex: (a) a tableau entry passes 2^30 (the pivot guard fires in 2 of the 5 calls), because the rows
+  carry constants near 2^20 and 2^24 and the entries grow with each pivot; (b) in 3 calls the phase 1 ends with an objective
+  value above 0 (no certificate in the window). Next step: multi-word integers in the tableau (or a split of the constant
+  column), then the window of 24 facts is re-checked.
+- B, the producers: NOT met. R11 (ok_fib_iter), R2 (exit) and R12 (monomial equality, `i*i >= n*n` from `i == n`, ok_sum_to's
+  exit) are not written in this run. ok_sum_to with n <= 10 is refused (the same obligations as above; its constants 20 and 60
+  are small; its obligations were not traced in run 11, so the cause is not known).
+- D (D-P19, the region read at a variable index, B4): NOT started. The brief's decision (an opaque atom `bal$k`, total(R, n) by
+  its equation as for fib) is not implemented; no test was written.
+- E (witness term, G4 and G12) and F (named lemmas, G1): NOT started. Both need source syntax (`use NAME(args)`, a witness term)
+  and parser work in rux.rux, not done in this run.
+- G (B6) and the business B4: blocked by D.
+
+Gates at the commit of this section (real numbers, one battery run after the last source change; bootstrap stage 2 == stage 3,
+asm 391009, vfy 506997, x64 318470 bytes): check_proof 117/0 (baseline 113 at 04e4917; +1 for each of ok_coef17 split, the
+divmod upper pair and ok_zero_mono), check_rux 240/0, check_vfy corpus 217 same / 0 diff, mutants 684 same, rux mutants 4
+same, check_x64 291 same, fixpoint ok (318470 bytes), check_cli 115 same / 15 unsupported, check_summary 1069 same / 140
+unsupported (the stderr lines about the missing stdlib/vec and packages/ws_frame files are the same as in runs 5 to 10),
+check_bench 83 same / 11 unsupported, tier0 30/0, tier0_f64 20/0. biz (rux-proof-b3, 16bccd1, with the binaries of
+selfhost/build): check.sh pass=7 fail=0, check_proof.sh (B2) pass=2 fail=0, check_assumptions ok (3 requirements, 7
+certificates). tests/assumptions not rerun in this run.
