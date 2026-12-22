@@ -102,6 +102,8 @@ const OB_B4 = 21
 const K_R3P = 12
 # D-P14: the instance rule `rule R11 VAR BODY W` (kind K_INST): the goal of BODY, a universal fact over VAR, at the name W
 const K_INST = 13
+# D-P18: the monomial equality rule `rule R12 I J K BODY` (kind K_R12): R2 with the goal of o renamed under A := B
+const K_R12 = 14
 
 # D-M32: monomial m at MONO_BASE + 3m: [name, A, B] for the declaration `mono NAME A B` (name = A * B)
 const MONO_BASE = 2048
@@ -147,6 +149,7 @@ data d0 {
   KW_R4 = "rule R4"
   KW_R5 = "rule R5"
   KW_R11 = "rule R11"
+  KW_R12 = "rule R12"
   KW_PRINT = "--print"
   KW_T_REQ = "req"
   KW_T_INV = "inv"
@@ -778,9 +781,12 @@ fn ob::assume_all() -> i64 {
 
 # rule_kind(): the number of the rule on the current line (1 to 5), or 0 when the line starts no rule
 fn ob::rule_kind() -> i64 {
-  # "rule R11" starts with "rule R1", so it is tested first (D-P14)
+  # "rule R11" and "rule R12" start with "rule R1", so they are tested first (D-P14, D-P18)
   if ob::is("KW_R11.off", "KW_R11.len") == 1 {
     return 11
+  }
+  if ob::is("KW_R12.off", "KW_R12.len") == 1 {
+    return 12
   }
   if ob::is("KW_R1.off", "KW_R1.len") == 1 {
     return 1
@@ -1141,6 +1147,8 @@ fn ob::obligation() -> i64 {
     r_ob[b + OB_BODY] = body
   } else if rk == 11 {
     ob::parse_r11(b)
+  } else if rk == 12 {
+    ob::parse_r12(b)
   } else if rk == 9 {
     ob::parse_r9(b)
   } else {
@@ -2035,6 +2043,30 @@ fn ob::renamef(f: i64, v: i64, w: i64) -> i64 {
   return id
 }
 
+# parse_r12(b): `rule R12 I J K BODY` (D-P18), the arguments of rule R2 after a 9-byte keyword. The integers go to OB_VAR,
+# OB_B2, OB_KV and OB_BODY as in parse_r2.
+fn ob::parse_r12(b: i64) -> i64 {
+  let e = r_st[ST_LE]
+  let s = r_st[ST_LS]
+  if s + 9 > e {
+    ob::fail("E_RULEARG.off", "E_RULEARG.len")
+  }
+  if ob::at(s + 8) != 32 {
+    ob::fail("E_RULE.off", "E_RULE.len")
+  }
+  r_st[ST_CP] = s + 9
+  r_ob[b + OB_VAR] = ob::int_tok(e)
+  r_ob[b + OB_B2] = ob::int_tok(e)
+  r_ob[b + OB_KV] = ob::int_tok(e)
+  r_ob[b + OB_BODY] = ob::int_tok(e)
+  ob::rule_done(e)
+  if r_ob[b + OB_VAR] < 0 || r_ob[b + OB_B2] < 0 || r_ob[b + OB_BODY] < 0 {
+    ob::fail("E_RULEARG.off", "E_RULEARG.len")
+  }
+  r_ob[b + OB_KIND] = K_R12
+  return 0
+}
+
 # parse_r11(b): `rule R11 VAR BODY W` (D-P14, the instance of a universal fact). VAR is the name of the universal variable
 # (it must be the variable of obligation BODY), W the name the variable is instantiated at. VAR goes to OB_VAR, BODY to
 # OB_BODY, W to OB_B2.
@@ -2119,6 +2151,12 @@ fn ob::r11(o: i64) -> i64 {
 # are hyps of o or images of them under the substitution of X (D-M32, hypsin_sig), and (3) goal(o) - goal(BODY) - K * X
 # is identically zero. Then goal(o) = goal(BODY) >= 0.
 fn ob::r2(o: i64) -> i64 {
+  return ob::r2gen(o, 0)
+}
+
+# r2gen(o, img): the body of rules R2 (img = 0) and R12 (img = 1, D-P18). With img = 1 the goal of o is replaced by its
+# image under the substitution of X (xadd_sig), and a failed image is refused with the accumulator cleared.
+fn ob::r2gen(o: i64, img: i64) -> i64 {
   let b = o * OBF
   let body = r_ob[b + OB_BODY]
   if body < 1 || body > o {
@@ -2141,7 +2179,19 @@ fn ob::r2(o: i64) -> i64 {
   if ob::xzero() == 0 {
     return 0
   }
-  ob::xadd(r_ob[b + OB_GL], 1)
+  if img == 1 {
+    let a0 = ob::subpair(fi, 0)
+    let b0 = ob::subpair(fi, 1)
+    if a0 < 0 || b0 < 0 {
+      return 0
+    }
+    if ob::xadd_sig(r_ob[b + OB_GL], 1, a0, b0) == 0 {
+      ob::xzero()
+      return 0
+    }
+  } else {
+    ob::xadd(r_ob[b + OB_GL], 1)
+  }
   ob::xadd(r_ob[bb + OB_GL], 0 - 1)
   ob::xadd(fi, 0 - r_ob[b + OB_KV])
   if ob::xzero() == 0 {
@@ -2151,6 +2201,13 @@ fn ob::r2(o: i64) -> i64 {
     return 0
   }
   return 1
+}
+
+# r12(o): rule R12 I J K BODY (D-P18, monomial equality). Same hyps and same X as r2, but the goal of o is renamed under
+# A := B (X = A - B, see subpair and sig) before it is compared with goal(BODY) + K * X. Under the hyps X = 0, so the image has
+# the value of goal(o) (the same substitution as hypsin_sig). Example: from i == n, the goal i*i >= n*n becomes n*n >= n*n.
+fn ob::r12(o: i64) -> i64 {
+  return ob::r2gen(o, 1)
 }
 
 # r3(o): rule R3 VAR BASE STEP (D-M19, induction over the naturals). Claim: for every VAR >= 0, if the hyps
@@ -2787,6 +2844,8 @@ fn ob::check_all() -> i64 {
       ok = ob::r3p(o)
     } else if kind == K_INST {
       ok = ob::r11(o)
+    } else if kind == K_R12 {
+      ok = ob::r12(o)
     } else if kind == 5 {
       ok = ob::r5(o)
     } else if kind == K_R9_BASE {
@@ -3015,6 +3074,17 @@ fn ob::print_all() -> i64 {
         ob::putc(32)
         ob::putnat(r_ob[b + OB_B4])
       }
+    } else if r_ob[b + OB_KIND] == K_R12 {
+      # rule R12 I J K BODY (D-P18), printed as rule R2 with its own keyword
+      ob::puts("KW_R12.off", "KW_R12.len")
+      ob::putc(32)
+      ob::putnat(r_ob[b + OB_VAR])
+      ob::putc(32)
+      ob::putnat(r_ob[b + OB_B2])
+      ob::putc(32)
+      ob::putint(r_ob[b + OB_KV])
+      ob::putc(32)
+      ob::putnat(r_ob[b + OB_BODY])
     } else if r_ob[b + OB_KIND] == K_INST {
       # rule R11 VAR BODY W (D-P14)
       ob::puts("KW_R11.off", "KW_R11.len")

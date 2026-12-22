@@ -908,3 +908,32 @@ of `fib_iter` is written by the generator; no producer is written, D-M41), so `o
 Limits (open, each a decision if needed): a rename whose target `W` already occurs in the goal or in an app argument is
 refused (a merge of terms is not written); a monomial with VAR in the goal is refused; the instance at `i + 1` is not
 supported. The fact that an app with VAR in its argument is not rewritten by `r3` is closed by refusing it, not by rewriting it.
+
+D-P18 (monomial equality, kernel rule R12, kind 14; brief item 4 of run 9, closes the rule part of D-M40 (b) and D-M29 (a)).
+Syntax: `rule R12 I J K BODY`, the arguments of R2. Same hyps X >= 0 and -X >= 0, same BODY condition and same hyp images as R2
+(D-M32). The difference: the goal of this obligation is renamed under A := B (X = A - B, the substitution of D-M32: a name A is
+renamed to B, a monomial with A in its pair is renamed to its declared B-monomial) and the renamed goal is compared with
+goal(BODY) + K * X. Why: R2 renames only the hyps, so `i*i >= n*n` from `i == n` (the exit of sum_to with `return i*i`) cannot be
+written: the monomial of i is a different atom. Soundness: under the hyps X = 0, so A and B have the same value, and a declared
+monomial pair gives the same product; the renamed goal has the value of the goal. The kernel code is `r2gen(o, img)`, with r2 =
+img 0 and r12 = img 1: the R2 path is unchanged (its tests are the same). TCB: +70 lines (3131 to 3201; cumulative 3201 against
+the cap of 3400, D-P17). Tests: `accept/mono_eq` (proved 2: the goal `i*i >= n*n` from `i == n`, with `goal 0` by R1), mutants
+`mono_eq_as_r2` (the same file with R2: refused, the monomial is not cancelled), `mono_eq_wrong_k` (K = 1: refused),
+`mono_eq_same_hyp` (I and J the same hyp: refused, no negated pair), `mono_eq_undeclared` (no declaration of n*n: refused).
+Gate status: the kernel part is met. NOT MET: `ok_sum_to` (n <= 10) through the generator. The producer of R2 and R12 is not
+written (D-M40), and the R1 window of the generator is still 12 rows; so `pending/ok_sum_to.rux` is not proved by the pipeline.
+D-P15 (division and modulo by a constant, decided in run 9; the brief's rule "simplest option that keeps the TCB small").
+No new kernel rule (TCB +0). A division x / d and a remainder x % d with d a constant are linear in the atoms q and r:
+x = d*q + r (two inequalities), 0 <= r and r <= d - 1, all with constant coefficients. R1 decides every fact of this form, so a
+rule R10 would check nothing that R1 does not. What is trusted is the definition itself, that q and r are the quotient and
+remainder of the program's `/` and `%`; that is a producer's claim, recorded with the tag `ssa` like every other definition of
+the generator (D-M5), not a kernel rule. Gate (kernel level): `accept/divmod_256` (the sum of an encode/decode identity with
+d = 256, proved), `mutants/divmod_wrong_const` (the identity with 255 in place of 256, the same certificate: refused). The generator side (`/ 256`
+and `% 256` in a .rux program) is NOT done: it needs the producer of D-M5 for these operators.
+D-P16 (the bridge from integers to i64, G10): DEFERRED, not started. Why: the IR bounds every integer by 2^24 (D-M2), and 2^63
+needs big-number arithmetic in the kernel and an IR format change, which breaks the overflow argument of the kernel header.
+The business gates do not need it: B amounts are bounded by a requires, 0 <= amt <= 2^24 (business spec 8.4). A later step, with
+its own decision and TCB charge, when a requirement needs an amount above 2^24.
+G8 (well-founded recursion on a natural measure): NO new kernel rule. Induction on a natural measure is R3 with VAR the measure
+(its claim is for every VAR >= 0, D-M19); the decrease of the measure is an ordinary R1 obligation of the step. A measure that is
+not a natural number is outside the plan (its well-foundedness is not in the kernel). Test: NOT written in run 9. Open.
