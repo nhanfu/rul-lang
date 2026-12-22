@@ -283,6 +283,18 @@ closed: adding a rule is a decision here.
   The counts of `ok_debit`, `ok_encode` and `ok_sum` changed (14, 10, 8) because the bounds are now obligations.
   Limit: ob_cert searches at most 13 hyps (14 with the goal) in the last 64 facts; a form past that is opaque.
 
+- D-M15. `forall` syntax and the R4 producer (decided here; the plan asked for the syntax, the producer is the
+  smallest use that makes R4 a tested rule). Syntax: `forall i in 0..N: body`, in a contract only (requires or
+  invariant). `forall` is a word only in a contract followed by a name and `in`; elsewhere it is an identifier, so no
+  program breaks. The range starts at 0 (R4 needs 0 <= VAR < HI). The body is one comparison in `<`, `<=`, `>`, `>=`
+  (anything else is refused, K_FA_E3). Where it is used: a `requires` at a call site gives two obligations: the body
+  for a fresh symbol v with the facts 0 <= v and HI - 1 - v >= 0 (kind 6, checked by R1), then the forall itself with
+  rule `R4 v HI BODY` (kind 7), which the kernel checks against the body. In the callee the forall gives no fact
+  (dropped, sound). A forall in an invariant is refused (K_OB_E2). Test: `ok_forall` (proved 2), `bad_forall`
+  (refused at the call: `fill(9)` with body `i < 8`). The node is E_FORALL = 44. Why the body is a comparison: one
+  goal per R4 obligation, and the kernel's goal is one linear form. How to apply: a conjunction in the body gives one
+  forall per conjunct; a forall in an invariant needs its own decision (preservation of a forall).
+
 
 ## 8. Phases and gates
 

@@ -46,6 +46,7 @@ const OB_CELL_MAX = 64
 const OB_TOT = 3883456
 const NM_CAP = 1048576
 const X_CTR = 43
+const E_FORALL = 44
 const G_OBN = 2100
 const G_OBNS = 2101
 const G_OBNL = 2102
@@ -58,6 +59,9 @@ const G_OBRQ = 2108
 const G_OBMD = 2109
 const G_OBNC = 2110
 const G_OBMATH = 2111
+const G_OBBT = 2112
+const G_OBBR = 2113
+const G_OBR4 = 2114
 
 region r_src: u8 slot 0 min 0 max SRC_CAP input
 region r_hdr: u8 slot 1 min HDR_CAP max HDR_CAP
@@ -1073,6 +1077,18 @@ K_OB_L4 = "make the loop body keep the invariant true"
 K_OB_O1 = "arithmetic may overflow i64"
 K_OB_O2 = "cannot show |operand| <= 16777216"
 K_OB_O3 = "bound the operand with a requires or a guard (the proof slice keeps |x| <= 16777216)"
+K_OB_F1 = "forall body may not hold for every value in range"
+K_OB_F2 = "cannot show the body for every value of the bound variable"
+K_OB_F3 = "make the body follow from the requires for every value in range"
+K_OB_F4 = "forall may not hold for every value in range"
+K_OB_F5 = "its body obligation above is not proved"
+K_OB_F6 = "narrow the range or prove the body for every value"
+K_RULE4 = "rule R4 "
+K_FA_KW = "forall"
+K_FA_IN = "in"
+K_FA_E1 = "a forall ranges from 0: write forall i in 0..N: body"
+K_FA_E2 = "a forall needs .. and a colon: forall i in 0..N: body"
+K_FA_E3 = "the body of a forall must be one comparison in the proof slice"
 K_S553 = "--no-check"
 K_S554 = "--target=any"
 K_S555 = "<stdin>"
@@ -2000,6 +2016,32 @@ fn rx::list_add(first: i64, last: i64, n: i64) -> i64 {
   return first
 }
 
+# parse_forall(): `forall i in 0..N: body` after the word forall (only inside a contract, see parse_primary).
+# The node E_FORALL: A_A the body, A_B the bound N, A_C the token of i. The range starts at 0 (D-P3, R4).
+fn rx::parse_forall() -> i64 {
+  let fp = r_globals[G_P]
+  rx::adv()
+  let vt = rx::adv()
+  rx::adv()
+  let zp = r_globals[G_P]
+  if !(rx::pk() == "T_INT") {
+    rx::fail(zp, "K_FA_E1.off", "K_FA_E1.len")
+  }
+  let zt = rx::adv()
+  if !(rx::tkint(zt) == 0) {
+    rx::fail(zp, "K_FA_E1.off", "K_FA_E1.len")
+  }
+  rx::expect("T_DOTDOT", "K_FA_E2.off", "K_FA_E2.len")
+  let hi = rx::parse_expr(0)
+  rx::expect("T_COLON", "K_FA_E2.off", "K_FA_E2.len")
+  let body = rx::parse_expr(0)
+  let n = rx::nnew(E_FORALL, fp)
+  r_ast[(n << 3) + "A_A"] = body
+  r_ast[(n << 3) + "A_B"] = hi
+  r_ast[(n << 3) + "A_C"] = vt
+  return n
+}
+
 fn rx::parse_primary() -> i64 {
   var first_v = 0
   var last_v = 1
@@ -2011,6 +2053,17 @@ fn rx::parse_primary() -> i64 {
   t_v = 0
   let p = r_globals[G_P]
   let k = rx::pk()
+  if r_globals[G_NOIB] == 1 {
+    if k == "T_IDENT" {
+      if rx::tkeq(p, "K_FA_KW.off", "K_FA_KW.len") == 1 {
+        if r_toks[((p + 1) << 2) + "TK_KIND"] == "T_IDENT" {
+          if rx::tkeq(p + 2, "K_FA_IN.off", "K_FA_IN.len") == 1 {
+            return rx::parse_forall()
+          }
+        }
+      }
+    }
+  }
   let isint = (k == T_INT)
   if isint {
     rx::adv()
@@ -12963,6 +13016,12 @@ fn rx::ob_var_add(tok: i64, sym: i64) -> i64 {
 # ob_name(t, mode): the value of a name. mode 0: a variable in scope; mode 1: a parameter of the callee G_OBRQ
 # (a placeholder). Any other name (a constant) is an opaque value.
 fn rx::ob_name(t: i64, mode: i64) -> i64 {
+  let bt = r_globals[G_OBBT]
+  if 0 < bt {
+    if rx::tkeqt(bt - 1, t) == 1 {
+      return r_globals[G_OBBR]
+    }
+  }
   if mode == 1 {
     let f = r_globals[G_OBRQ]
     var p = r_funs[(f << 4) + "FN_PARAMS"]
@@ -13233,6 +13292,67 @@ fn rx::ob_subst(src: i64) -> i64 {
   return r
 }
 
+# ob_forall_req(fe, ct): a requires `forall v in 0..HI: a op b` at a call (D-M15). A fresh symbol v; the body
+# obligation (kind 6) with the facts 0 <= v and HI - 1 - v >= 0 added; then the forall (kind 7), rule R4 VAR HI BODY,
+# with the facts of the call. The body is one comparison (op in < <= > >=) in the callee's placeholders.
+fn rx::ob_forall_req(fe: i64, ct: i64) -> i64 {
+  let vt = r_ast[(fe << 3) + "A_C"]
+  let body = r_ast[(fe << 3) + "A_A"]
+  let hi = r_ast[(fe << 3) + "A_B"]
+  rx::ob_no_index(hi)
+  rx::ob_no_index(body)
+  if !(r_ast[(body << 3) + "A_KIND"] == "E_BIN") {
+    rx::failt(vt, "K_FA_E3.off", "K_FA_E3.len")
+  }
+  let sm = r_globals[G_OBMATH]
+  r_globals[G_OBMATH] = 1
+  let hrow = rx::ob_subst(rx::ob_expr(hi, 1, 0))
+  let op = r_toks[(r_ast[(body << 3) + "A_TOK"] << 2) + "TK_KIND"]
+  if !(op == "T_LT") {
+    if !(op == "T_LE") {
+      if !(op == "T_GT") {
+        if !(op == "T_GE") {
+          rx::failt(vt, "K_FA_E3.off", "K_FA_E3.len")
+        }
+      }
+    }
+  }
+  let vsym = rx::ob_sym(1, vt, rx::ob_nextver())
+  let vrow = rx::ob_lin_var(vsym)
+  let sbt = r_globals[G_OBBT]
+  let sbr = r_globals[G_OBBR]
+  r_globals[G_OBBT] = vt + 1
+  r_globals[G_OBBR] = vrow
+  let l0 = rx::ob_expr(r_ast[(body << 3) + "A_A"], 1, 0)
+  let r0 = rx::ob_expr(r_ast[(body << 3) + "A_B"], 1, 0)
+  r_globals[G_OBBT] = sbt
+  r_globals[G_OBBR] = sbr
+  var g0 = 0
+  if (op == "T_LE") || (op == "T_LT") {
+    g0 = rx::ob_lin_sum(r0, l0, -1)
+  } else {
+    g0 = rx::ob_lin_sum(l0, r0, -1)
+  }
+  if (op == "T_LT") || (op == "T_GT") {
+    r_ob[OB_LIN + g0 * 24 + 1] = r_ob[OB_LIN + g0 * 24 + 1] - 1
+  }
+  let goal = rx::ob_subst(g0)
+  let mark = r_globals[G_OBNF]
+  rx::ob_fact(vrow)
+  rx::ob_fact(rx::ob_lin_sum(rx::ob_lin_sum(hrow, rx::ob_lin_const(-1), 1), vrow, -1))
+  rx::ob_emit(6, ct, goal, 0)
+  let bodyno = r_globals[G_OBN]
+  r_globals[G_OBNF] = mark
+  r_ob[OB_TMP + 230] = vsym
+  r_ob[OB_TMP + 231] = hrow
+  r_ob[OB_TMP + 232] = bodyno
+  r_globals[G_OBR4] = 1
+  rx::ob_emit(7, ct, goal, 0)
+  r_globals[G_OBR4] = 0
+  r_globals[G_OBMATH] = sm
+  return 0
+}
+
 # ob_call_reqs(f, ct): for each clause of requires of f, one obligation per atom, with the arguments substituted.
 fn rx::ob_call_reqs(f: i64, ct: i64) -> i64 {
   var c = r_ob[OB_REQ + f]
@@ -13241,8 +13361,14 @@ fn rx::ob_call_reqs(f: i64, ct: i64) -> i64 {
   r_globals[G_OBMD] = 1
   loop {
     break if c == 0
+    let fe = r_ast[(c << 3) + "A_A"]
+    if r_ast[(fe << 3) + "A_KIND"] == E_FORALL {
+      rx::ob_forall_req(fe, ct)
+    }
     let mark = r_globals[G_OBNF]
-    rx::ob_cond_math(r_ast[(c << 3) + "A_A"])
+    if !(r_ast[(fe << 3) + "A_KIND"] == E_FORALL) {
+      rx::ob_cond_math(fe)
+    }
     let nf1 = r_globals[G_OBNF]
     r_globals[G_OBNF] = mark
     var i = mark
@@ -13834,6 +13960,14 @@ fn rx::ob_name_out(p: i64) -> i64 {
 }
 
 fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 6 {
+    rx::puts("K_OB_F1.off", "K_OB_F1.len")
+    return 0
+  }
+  if kind == 7 {
+    rx::puts("K_OB_F4.off", "K_OB_F4.len")
+    return 0
+  }
   if kind == 5 {
     rx::puts("K_OB_O1.off", "K_OB_O1.len")
     return 0
@@ -13868,6 +14002,14 @@ fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
 }
 
 fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 6 {
+    rx::puts("K_OB_F2.off", "K_OB_F2.len")
+    return 0
+  }
+  if kind == 7 {
+    rx::puts("K_OB_F5.off", "K_OB_F5.len")
+    return 0
+  }
   if kind == 5 {
     rx::puts("K_OB_O2.off", "K_OB_O2.len")
     return 0
@@ -13891,6 +14033,14 @@ fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
 }
 
 fn rx::ob_help(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 6 {
+    rx::puts("K_OB_F3.off", "K_OB_F3.len")
+    return 0
+  }
+  if kind == 7 {
+    rx::puts("K_OB_F6.off", "K_OB_F6.len")
+    return 0
+  }
   if kind == 5 {
     rx::puts("K_OB_O3.off", "K_OB_O3.len")
     return 0
@@ -13932,6 +14082,19 @@ fn rx::ob_setp(p2: i64, p3: i64) -> i64 {
   return 0
 }
 
+# ob_sym_out(sym): the name of a symbol, as printed in the IR
+fn rx::ob_sym_out(sym: i64) -> i64 {
+  let off = r_ob[OB_SYM + (sym << 2) + 1]
+  let len = r_ob[OB_SYM + (sym << 2) + 2]
+  var i = 0
+  loop {
+    break if !(i < len)
+    rx::putc(i64(r_nm[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
 fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
   let p2 = r_ob[OB_TMP + 220]
   let p3 = r_ob[OB_TMP + 221]
@@ -13941,7 +14104,10 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
     h0 = nf - 64
   }
   let nh = nf - h0
-  let mask = rx::ob_cert(goal, h0, nh)
+  var mask = 0
+  if r_globals[G_OBR4] == 0 {
+    mask = rx::ob_cert(goal, h0, nh)
+  }
   let on = r_globals[G_OBN] + 1
   r_globals[G_OBN] = on
   rx::puts("K_OB_OBL.off", "K_OB_OBL.len")
@@ -13981,6 +14147,16 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
   rx::puts("K_OB_GOAL.off", "K_OB_GOAL.len")
   rx::ob_print_lin(goal)
   rx::putnl()
+  if r_globals[G_OBR4] == 1 {
+    rx::puts("K_RULE4.off", "K_RULE4.len")
+    rx::ob_sym_out(r_ob[OB_TMP + 230])
+    rx::putsp()
+    rx::ob_print_lin(r_ob[OB_TMP + 231])
+    rx::putsp()
+    rx::putn(r_ob[OB_TMP + 232])
+    rx::putnl()
+    return 0
+  }
   rx::puts("K_OB_RULE.off", "K_OB_RULE.len")
   var j = 0
   loop {
@@ -14016,8 +14192,10 @@ fn rx::oblig_fn(f: i64) -> i64 {
     if entry {
       rx::failt(r_ast[(c << 3) + "A_TOK"], "K_OB_E4.off", "K_OB_E4.len")
     }
-    rx::ob_no_index(r_ast[(c << 3) + "A_A"])
-    rx::ob_cond_math(r_ast[(c << 3) + "A_A"])
+    if !(r_ast[(r_ast[(c << 3) + "A_A"] << 3) + "A_KIND"] == E_FORALL) {
+      rx::ob_no_index(r_ast[(c << 3) + "A_A"])
+      rx::ob_cond_math(r_ast[(c << 3) + "A_A"])
+    }
     c = r_ast[(c << 3) + "A_NEXT"]
   }
   rx::ob_block(r_funs[(f << 4) + "FN_BODY"])
