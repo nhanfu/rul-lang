@@ -64,6 +64,9 @@ const ST_NSRC = 17
 const ST_NAPP = 18
 # D-M32: the number of monomial declarations (`mono NAME A B`)
 const ST_NMONO = 19
+# D-P37 (run 16): set to 1 by evalspec when a value of a spec fn at a constant leaves |x| <= LIMIT (or the index is above EVAL_MAX)
+const ST_EVB = 20
+const EVAL_MAX = 1024
 
 # r_ob fields of one obligation (obligation N is at slot (N-1) * OBF)
 const OB_AO = 0
@@ -1963,95 +1966,6 @@ fn ob::sortform(f: i64) -> i64 {
   return 0
 }
 
-# renamearg(arg, v, w): the argument form arg with the name v renamed to w (D-P14), as a new canonical form. Refused (-1)
-# when arg holds an app or a monomial, or already has the name w (a merge of two terms is not written here).
-fn ob::renamearg(arg: i64, v: i64, w: i64) -> i64 {
-  let nt = r_lin[3 * arg + LF_NT]
-  let t0 = r_lin[3 * arg + LF_T0]
-  if ob::hasvar(arg, w) == 1 {
-    return -1
-  }
-  var i = 0
-  loop {
-    break if !(i < nt)
-    let nid = r_term[2 * (t0 + i) + 1]
-    if ob::app_index(nid) >= 0 || ob::mono_index(nid) >= 0 {
-      return -1
-    }
-    i = i + 1
-  }
-  let id = ob::newform()
-  i = 0
-  loop {
-    break if !(i < nt)
-    var nid = r_term[2 * (t0 + i) + 1]
-    if nid == v {
-      nid = w
-    }
-    ob::addterm(id, r_term[2 * (t0 + i)], nid)
-    i = i + 1
-  }
-  r_lin[3 * id + LF_C] = r_lin[3 * arg + LF_C]
-  if ob::sortform(id) < 0 {
-    return -1
-  }
-  return id
-}
-
-# renamef(f, v, w): the form f with the name v renamed to w (D-P14), as a new canonical form, or -1 when it cannot be
-# written as a rename: w already occurs in f, a monomial of f has v in its pair, or an app of f has v in its argument
-# and its renamed argument is not declared (app_at). An app is replaced by the declared app of the same spec fn at the
-# renamed argument. The targets are computed first (in r_touch) so that the new form is the last one made.
-fn ob::renamef(f: i64, v: i64, w: i64) -> i64 {
-  if ob::hasvar(f, w) == 1 {
-    return -1
-  }
-  if ob::monovar(f, v) == 1 {
-    return -1
-  }
-  let nt = r_lin[3 * f + LF_NT]
-  let t0 = r_lin[3 * f + LF_T0]
-  var i = 0
-  loop {
-    break if !(i < nt)
-    let nid = r_term[2 * (t0 + i) + 1]
-    var tgt = nid
-    if nid == v {
-      tgt = w
-    } else {
-      let j = ob::app_index(nid)
-      if j >= 0 {
-        let arg = r_spec[APP_BASE + 4 * j + 2]
-        if ob::hasvar(arg, v) == 1 {
-          let na = ob::renamearg(arg, v, w)
-          if na < 0 {
-            return -1
-          }
-          tgt = ob::app_at(r_spec[APP_BASE + 4 * j + 1], na)
-          if tgt < 0 {
-            return -1
-          }
-        }
-      }
-    }
-    r_touch[i] = tgt
-    r_touch[8 + i] = r_term[2 * (t0 + i)]
-    i = i + 1
-  }
-  let id = ob::newform()
-  i = 0
-  loop {
-    break if !(i < nt)
-    ob::addterm(id, r_touch[8 + i], r_touch[i])
-    i = i + 1
-  }
-  r_lin[3 * id + LF_C] = r_lin[3 * f + LF_C]
-  if ob::sortform(id) < 0 {
-    return -1
-  }
-  return id
-}
-
 # parse_r12(b): `rule R12 I J K BODY` (D-P18), the arguments of rule R2 after a 9-byte keyword. The integers go to OB_VAR,
 # OB_B2, OB_KV and OB_BODY as in parse_r2.
 fn ob::parse_r12(b: i64) -> i64 {
@@ -2098,9 +2012,9 @@ fn ob::parse_r13(b: i64) -> i64 {
   return 0
 }
 
-# parse_r11(b): `rule R11 VAR BODY W` (D-P14, the instance of a universal fact). VAR is the name of the universal variable
-# (it must be the variable of obligation BODY), W the name the variable is instantiated at. VAR goes to OB_VAR, BODY to
-# OB_BODY, W to OB_B2.
+# parse_r11(b): `rule R11 VAR BODY W` (D-P14, the instance of a universal fact; D-P36 makes W a linear form). VAR is the name
+# of the universal variable (it must be the variable of obligation BODY), W the linear form the variable is instantiated
+# at (a canonical LIN, to the end of the line). VAR goes to OB_VAR, BODY to OB_BODY, the form W to OB_B2.
 fn ob::parse_r11(b: i64) -> i64 {
   let e = r_st[ST_LE]
   # the keyword `rule R11` is 8 bytes, so the arguments start after the space at byte 8 (rule_args_start is for one digit)
@@ -2120,14 +2034,8 @@ fn ob::parse_r11(b: i64) -> i64 {
   r_ob[b + OB_VAR] = ob::intern(p, q - p)
   r_st[ST_CP] = q + 1
   r_ob[b + OB_BODY] = ob::int_tok(e)
-  let p2 = r_st[ST_CP]
-  let q2 = ob::tok(p2, e)
-  if q2 == p2 || ob::name_ok(p2, q2) == 0 {
-    ob::fail("E_TERM.off", "E_TERM.len")
-  }
-  r_ob[b + OB_B2] = ob::intern(p2, q2 - p2)
-  r_st[ST_CP] = q2 + 1
-  ob::rule_done(e)
+  # D-P36 (run 16): W is a canonical linear form (the rest of the line), the instance at W; OB_B2 holds its form
+  r_ob[b + OB_B2] = ob::lin(e)
   if r_ob[b + OB_BODY] < 0 {
     ob::fail("E_RULEARG.off", "E_RULEARG.len")
   }
@@ -2135,11 +2043,11 @@ fn ob::parse_r11(b: i64) -> i64 {
   return 0
 }
 
-# r11(o): rule R11 VAR BODY W (D-P14, instance of a universal fact). BODY is an earlier accepted obligation of rule R3
-# (single or pair form) whose universal variable is VAR, so it claims: for every VAR >= 0, its hyps imply its goal G(VAR).
-# Accepted when (1) the instance W is a name with 1*W >= 0 a hyp of o (the domain of VAR), (2) every hyp of BODY is a hyp
-# of o (BODY's hyps have no dependence on VAR, see r3 and r3p), and (3) goal(o) is goal(BODY) with VAR renamed to W
-# (renamef). Then goal(o) holds under the hyps of o: the claim at W. Refused whenever the rename is not written (renamef).
+# r11(o): rule R11 VAR BODY W (D-P14, instance of a universal fact; D-P36, W a linear form). BODY is an earlier accepted
+# obligation of rule R3 (single or pair form) whose universal variable is VAR, so it claims: for every VAR >= 0, its hyps
+# imply its goal G(VAR). Accepted when (1) the form W is a hyp of o (W >= 0, the domain of the instance), (2) every hyp of
+# BODY is a hyp of o (BODY's hyps have no dependence on VAR, see r3 and r3p), and (3) goal(o) is goal(BODY) with VAR
+# replaced by W (substlin). Then goal(o) holds under the hyps of o: the claim at W.
 fn ob::r11(o: i64) -> i64 {
   let b = o * OBF
   let body = r_ob[b + OB_BODY]
@@ -2159,15 +2067,13 @@ fn ob::r11(o: i64) -> i64 {
     return 0
   }
   let w = r_ob[b + OB_B2]
-  let dom = ob::newform()
-  ob::addterm(dom, 1, w)
-  if ob::inhyps(dom, b) == 0 {
+  if ob::inhyps(w, b) == 0 {
     return 0
   }
   if ob::hypsin(bb, b) == 0 {
     return 0
   }
-  let g = ob::renamef(r_ob[bb + OB_GL], v, w)
+  let g = ob::substlin(r_ob[bb + OB_GL], v, w)
   if g < 0 {
     return 0
   }
@@ -2175,6 +2081,172 @@ fn ob::r11(o: i64) -> i64 {
     return 0
   }
   return 1
+}
+
+# plainform(f): no term of f is an app atom or a monomial (a value W of a substitution has only names, D-P36)
+fn ob::plainform(f: i64) -> i64 {
+  let nt = r_lin[3 * f + LF_NT]
+  let t0 = r_lin[3 * f + LF_T0]
+  var i = 0
+  loop {
+    break if !(i < nt)
+    let nid = r_term[2 * (t0 + i) + 1]
+    if ob::app_index(nid) >= 0 || ob::mono_index(nid) >= 0 {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# canon(raw): the canonical form of raw (D-P36). Terms of raw may repeat a name; equal names are added and zero
+# coefficients dropped, then the names are put in order. -1 when more than 8 terms remain (the limit of a form).
+fn ob::canon(raw: i64) -> i64 {
+  let nt = r_lin[3 * raw + LF_NT]
+  let t0 = r_lin[3 * raw + LF_T0]
+  let id = ob::newform()
+  let t1 = r_lin[3 * id + LF_T0]
+  var i = 0
+  loop {
+    break if !(i < nt)
+    let a = r_term[2 * (t0 + i)]
+    let nid = r_term[2 * (t0 + i) + 1]
+    var j = 0
+    var found = -1
+    loop {
+      break if !(j < r_lin[3 * id + LF_NT])
+      if r_term[2 * (t1 + j) + 1] == nid {
+        found = j
+      }
+      j = j + 1
+    }
+    if found >= 0 {
+      r_term[2 * (t1 + found)] = r_term[2 * (t1 + found)] + a
+    } else {
+      ob::addterm(id, a, nid)
+    }
+    i = i + 1
+  }
+  # drop the zero terms (in place, the terms of id are the last ones made)
+  var kept = 0
+  var m = 0
+  loop {
+    break if !(m < r_lin[3 * id + LF_NT])
+    if r_term[2 * (t1 + m)] != 0 {
+      r_term[2 * (t1 + kept)] = r_term[2 * (t1 + m)]
+      r_term[2 * (t1 + kept) + 1] = r_term[2 * (t1 + m) + 1]
+      kept = kept + 1
+    }
+    m = m + 1
+  }
+  r_lin[3 * id + LF_NT] = kept
+  if kept > 8 {
+    return -1
+  }
+  if ob::sortform(id) < 0 {
+    return -1
+  }
+  r_lin[3 * id + LF_C] = r_lin[3 * raw + LF_C]
+  return id
+}
+
+# substlin_arg(arg, v, w): the argument form arg (no app, no monomial) with the name v replaced by the form w (D-P36).
+# Canonical result, or -1 when arg is not plain.
+fn ob::substlin_arg(arg: i64, v: i64, w: i64) -> i64 {
+  if ob::plainform(arg) == 0 {
+    return -1
+  }
+  let nt = r_lin[3 * arg + LF_NT]
+  let t0 = r_lin[3 * arg + LF_T0]
+  let raw = ob::newform()
+  var i = 0
+  loop {
+    break if !(i < nt)
+    let a = r_term[2 * (t0 + i)]
+    let nid = r_term[2 * (t0 + i) + 1]
+    if nid == v {
+      let nw = r_lin[3 * w + LF_NT]
+      let w0 = r_lin[3 * w + LF_T0]
+      var k = 0
+      loop {
+        break if !(k < nw)
+        ob::addterm(raw, a * r_term[2 * (w0 + k)], r_term[2 * (w0 + k) + 1])
+        k = k + 1
+      }
+      r_lin[3 * raw + LF_C] = r_lin[3 * raw + LF_C] + a * r_lin[3 * w + LF_C]
+    } else {
+      ob::addterm(raw, a, nid)
+    }
+    i = i + 1
+  }
+  r_lin[3 * raw + LF_C] = r_lin[3 * raw + LF_C] + r_lin[3 * arg + LF_C]
+  return ob::canon(raw)
+}
+
+# substlin(f, v, w): the form f with the name v replaced by the linear form w (D-P36, the substitution of R11). w must
+# not hold v and must be plain. An app of f whose argument has v becomes the declared app of the same spec fn at the
+# substituted argument (app_at, else refused). A monomial of f with v is refused (monovar). The result is canonical, or
+# -1 when any of these fails. Pass 1 fixes the target of each term in r_touch (2 slots per term), pass 2 builds the form.
+fn ob::substlin(f: i64, v: i64, w: i64) -> i64 {
+  if ob::hasvar(w, v) == 1 || ob::plainform(w) == 0 {
+    return -1
+  }
+  if ob::monovar(f, v) == 1 {
+    return -1
+  }
+  let nt = r_lin[3 * f + LF_NT]
+  let t0 = r_lin[3 * f + LF_T0]
+  var i = 0
+  loop {
+    break if !(i < nt)
+    let a = r_term[2 * (t0 + i)]
+    let nid = r_term[2 * (t0 + i) + 1]
+    var tgt = nid
+    if nid == v {
+      tgt = -1
+    } else {
+      let j = ob::app_index(nid)
+      if j >= 0 {
+        let arg = r_spec[APP_BASE + 4 * j + 2]
+        if ob::hasvar(arg, v) == 1 {
+          let na = ob::substlin_arg(arg, v, w)
+          if na < 0 {
+            return -1
+          }
+          tgt = ob::app_at(r_spec[APP_BASE + 4 * j + 1], na)
+          if tgt < 0 {
+            return -1
+          }
+        }
+      }
+    }
+    r_touch[2 * i] = a
+    r_touch[2 * i + 1] = tgt
+    i = i + 1
+  }
+  let raw = ob::newform()
+  let nw = r_lin[3 * w + LF_NT]
+  let w0 = r_lin[3 * w + LF_T0]
+  r_lin[3 * raw + LF_C] = r_lin[3 * f + LF_C]
+  i = 0
+  loop {
+    break if !(i < nt)
+    let a = r_touch[2 * i]
+    let tgt = r_touch[2 * i + 1]
+    if tgt >= 0 {
+      ob::addterm(raw, a, tgt)
+    } else {
+      var k = 0
+      loop {
+        break if !(k < nw)
+        ob::addterm(raw, a * r_term[2 * (w0 + k)], r_term[2 * (w0 + k) + 1])
+        k = k + 1
+      }
+      r_lin[3 * raw + LF_C] = r_lin[3 * raw + LF_C] + a * r_lin[3 * w + LF_C]
+    }
+    i = i + 1
+  }
+  return ob::canon(raw)
 }
 
 # r2(o): rule R2 I J K BODY (D-M19, equality substitution). Accepted when (1) hyps I and J are X >= 0 and
@@ -2712,11 +2784,39 @@ fn ob::r9_check(o: i64, fe: i64, fne: i64) -> i64 {
   return ok
 }
 
-# r9base(o): kind 9. A = F(c), c = 0 or 1 (a constant argument): the fact A - V = 0 with V = F(c) of the spec.
+# evalspec(f, c): the value F(c) of the spec record f at the constant c (D-P37): F(0) = V0, F(1) = V1 and
+# F(n) = C1 F(n-1) + C2 F(n-2) + C0 for n >= 2 (the shape of K_SPEC_SHAPE). Every value must stay within LIMIT and
+# c within EVAL_MAX; otherwise ST_EVB is set to 1 and the result is 0 (the caller refuses).
+fn ob::evalspec(f: i64, c: i64) -> i64 {
+  r_st[ST_EVB] = 0
+  if c < 0 || c > EVAL_MAX {
+    r_st[ST_EVB] = 1
+    return 0
+  }
+  var p = r_spec[SP_REC + 8 * f + 4]
+  var q = r_spec[SP_REC + 8 * f + 5]
+  if c == 0 {
+    return p
+  }
+  var n = 1
+  loop {
+    break if !(n < c)
+    let nx = r_spec[SP_REC + 8 * f + 1] * q + r_spec[SP_REC + 8 * f + 2] * p + r_spec[SP_REC + 8 * f + 3]
+    if nx > LIMIT || nx < 0 - LIMIT {
+      r_st[ST_EVB] = 1
+      return 0
+    }
+    p = q
+    q = nx
+    n = n + 1
+  }
+  return q
+}
+
+# r9base(o): kind 9. A = F(c), c a constant argument (D-M35; D-P37 widens c from 0 and 1 to any constant that evalspec
+# computes): the fact A - V = 0 with V = F(c) of the spec. The certificate has the hyps, then the two derived facts of each
+# atom in the order of the goal's terms, then the negated goal: hyps + 2 * atoms + 1 coefficients.
 fn ob::r9base(o: i64) -> i64 {
-  # D-M35: the goal may hold several base atoms (a difference F(1) - F(0) >= 0 needs both values). Each atom of the goal
-  # is F(c) with c = 0 or 1, and OB_VAR is one of them. The certificate has the hyps, then the two derived facts of each
-  # atom in the order of the goal's terms, then the negated goal: hyps + 2 * atoms + 1 coefficients.
   let b = o * OBF
   let a = r_ob[b + OB_VAR]
   let gl = r_ob[b + OB_GL]
@@ -2741,8 +2841,8 @@ fn ob::r9base(o: i64) -> i64 {
     if r_lin[3 * lf + LF_NT] != 0 {
       return 0
     }
-    let c = r_lin[3 * lf + LF_C]
-    if c != 0 && c != 1 {
+    ob::evalspec(r_spec[APP_BASE + 4 * j + 1], r_lin[3 * lf + LF_C])
+    if r_st[ST_EVB] == 1 {
       return 0
     }
     i = i + 1
@@ -2770,12 +2870,7 @@ fn ob::r9base(o: i64) -> i64 {
     let j = ob::app_index(nid)
     let f = r_spec[APP_BASE + 4 * j + 1]
     let lf = r_spec[APP_BASE + 4 * j + 2]
-    var v = 0
-    if r_lin[3 * lf + LF_C] == 0 {
-      v = r_spec[SP_REC + 8 * f + 4]
-    } else {
-      v = r_spec[SP_REC + 8 * f + 5]
-    }
+    let v = ob::evalspec(f, r_lin[3 * lf + LF_C])
     let fe = ob::newform()
     ob::addterm(fe, 1, nid)
     r_lin[3 * fe + LF_C] = 0 - v
@@ -3170,14 +3265,14 @@ fn ob::print_all() -> i64 {
       ob::putc(32)
       ob::putlin(r_ob[b + OB_VAR])
     } else if r_ob[b + OB_KIND] == K_INST {
-      # rule R11 VAR BODY W (D-P14)
+      # rule R11 VAR BODY W (D-P14; D-P36: W is the linear form, printed as the rest of the line)
       ob::puts("KW_R11.off", "KW_R11.len")
       ob::putc(32)
       ob::putin(r_name[2 * r_ob[b + OB_VAR]], r_name[2 * r_ob[b + OB_VAR] + 1])
       ob::putc(32)
       ob::putnat(r_ob[b + OB_BODY])
       ob::putc(32)
-      ob::putin(r_name[2 * r_ob[b + OB_B2]], r_name[2 * r_ob[b + OB_B2] + 1])
+      ob::putlin(r_ob[b + OB_B2])
     } else if r_ob[b + OB_KIND] == K_R9_BASE || r_ob[b + OB_KIND] == K_R9_CONG || r_ob[b + OB_KIND] == K_R9_REC {
       # rule R9 A CERT (base), rule R9 A B I J CERT (congruence), rule R9 A B C CERT (recurrence)
       let kd = r_ob[b + OB_KIND]
