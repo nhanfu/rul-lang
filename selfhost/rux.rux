@@ -109,6 +109,8 @@ const G_OBSELM = 2119
 const G_OBSELC = 2120
 const G_OBEPOCH = 2121
 const G_OBPI = 2122
+# D-P54 (run 26): the function whose obligations are written (G_OBRQ is the callee while a call checks its requires)
+const G_OBCF = 2123
 # D-M28 (generator): app atoms, spec fns, and the chosen rule R9 (kind, names, hyp numbers, window, certificate)
 const G_OBSPN = 3607
 const G_OBSPC = 3608
@@ -1271,7 +1273,6 @@ K_CTR_E3 = "a forall body must be linear in its variable, and this operator is n
 K_CTR_E4 = "a forall is not supported in an invariant:"
 K_CTR_E5 = "a contract is not supported on a coroutine yet:"
 K_CTR_E6 = "ensures needs a function that returns a value:"
-K_CTR_E7 = "a contract may not index a region:"
 K_CTR_E8 = "a forall must be a whole clause or a conjunct of one:"
 K_PURE_E1 = "a contract or a pure fn may call only a pure fn, not"
 K_PURE_E2 = "a pure fn may not write a region:"
@@ -7654,10 +7655,7 @@ fn rx::lower_un(p0: i64, p1: i64) -> i64 {
 
 fn rx::lower_index(p0: i64, p1: i64) -> i64 {
   var r = 0
-  # L1: a contract reads no region (the proof slice does not check such a read either, K_OB_E3)
-  if 0 < r_globals[G_CTR] {
-    rx::cfailt(r_ast[(p0 << 3) + "A_TOK"], "K_CTR_E7.off", "K_CTR_E7.len")
-  }
+  # L1 (run 26, D-P54): a contract may read a region at an index (the proof slice checks the read in ob_index)
   let base = r_ast[(p0 << 3) + "A_A"]
   let bk = r_ast[(base << 3) + "A_KIND"]
   let bt = r_ast[(base << 3) + "A_TOK"]
@@ -14436,7 +14434,9 @@ fn rx::rf_cell(ri: i64, kk: i64, ver: i64) -> i64 {
   if !(nc < RF_CELL_MAX) {
     return -1
   }
-  let sym = rx::ob_sym(2, 0, rx::ob_nextver())
+  # D-P54 (run 26): the cell lines are printed for the whole program, so the name of a cell of function f is
+  # offset by f * 2^20 (the version counter restarts in every function; f = 0 keeps the old names)
+  let sym = rx::ob_sym(2, 0, rx::ob_nextver() + 1048576 * r_globals[G_OBCF])
   let b = OB_CLT + 4 * nc
   r_ob[b] = sym
   r_ob[b + 1] = ri
@@ -14565,15 +14565,13 @@ fn rx::rf_read(ri: i64, kk: i64, at: i64) -> i64 {
   }
   let w = r_ob[OB_RV + ri]
   if rx::rf_store_at(ri, w) < 0 {
-    # D-P52: no store leads to the version: a read at a constant index is the base cell of the region (an atom, no fact)
-    if r_ob[OB_LIN + kk * 24] == 0 {
-      let c0 = rx::rf_cell(ri, kk, w)
-      if c0 < 0 {
-        return -1
-      }
-      return rx::ob_lin_var(c0)
+    # D-P52: no store leads to the version: a read is the base cell of the region (an atom, no fact). D-P54 (run 26):
+    # the index may be symbolic (the cell is REG[kk] in the state of the version; no record links it)
+    let c0 = rx::rf_cell(ri, kk, w)
+    if c0 < 0 {
+      return -1
     }
-    return -1
+    return rx::ob_lin_var(c0)
   }
   let cw = rx::rf_cell(ri, kk, w)
   if cw < 0 {
@@ -14656,14 +14654,21 @@ fn rx::rf_decls() -> i64 {
 # ob_index(e, mode, emit): the value of R[i] (D-M12): the latest value stored at the same index, else (D-P47, with emit) the
 # value by the frame links of rf_read, else an opaque value. The bounds are written by ob_bounds.
 fn rx::ob_index(e: i64, mode: i64, emit: i64) -> i64 {
-  let idx = rx::ob_bounds(e, mode, emit)
+  var idx = rx::ob_bounds(e, mode, emit)
   let rn = r_ast[(e << 3) + "A_A"]
   let ri = rx::find_region(r_ast[(rn << 3) + "A_TOK"])
+  # D-P54 (run 26): a requires of a callee, read at a call (G_OBMD = 1), has the callee's placeholders in its index: the
+  # index is substituted by the arguments first, so the cell is the caller's cell at its current version
+  if r_globals[G_OBMD] == 1 {
+    idx = rx::ob_subst(idx)
+  }
   let v = rx::ob_cell_get(ri, idx)
   if 0 <= v {
     return v
   }
-  if emit == 1 {
+  # D-P54 (run 26): without emit, rf_read may still give a base cell (no store leads to the version: no obligation is written);
+  # an ensures at a return (G_OBRES = 1) reads its regions as the body does: the frame links are written there
+  if emit == 1 || r_globals[G_OBRES] == 1 || rx::rf_store_at(ri, r_ob[OB_RV + ri]) < 0 {
     let f = rx::rf_read(ri, idx, r_ast[(rn << 3) + "A_TOK"])
     if 0 <= f {
       return f
@@ -14750,8 +14755,8 @@ fn rx::ob_call(e: i64, mode: i64, emit: i64) -> i64 {
       return rx::ob_lin_var(r_ob[OB_SPA + 4 * aj + 2])
     }
   }
-  # the callee may write any region (no effect summary): every cell is forgotten (D-M12)
-  rx::ob_cell_clear()
+  # D-P54 (run 26): the requires of the callee are checked in the state before the call (its region reads are the
+  # cells of this state), so they come before the forgetting of the cells below
   if emit == 1 {
     let f = rx::find_fn(ct)
     if 0 <= f {
@@ -14760,6 +14765,13 @@ fn rx::ob_call(e: i64, mode: i64, emit: i64) -> i64 {
       r_ob[OB_TMP + 202] = a2
       r_ob[OB_TMP + 203] = a3
       rx::ob_call_reqs(f, ct)
+    }
+  }
+  # the callee may write any region (no effect summary): every cell is forgotten (D-M12)
+  rx::ob_cell_clear()
+  if emit == 1 {
+    let f = rx::find_fn(ct)
+    if 0 <= f {
       rx::ob_call_fin(f, ct)
     }
   }
@@ -14930,8 +14942,9 @@ fn rx::ob_call_reqs(f: i64, ct: i64) -> i64 {
 # ob_no_index(e): a contract may not read a region or call: the proof slice does not check them there
 fn rx::ob_no_index(e: i64) -> i64 {
   let k = r_ast[(e << 3) + "A_KIND"]
+  # D-P54 (run 26): a region read is a cell of the state at entry (ob_index), not refused
   if k == "E_INDEX" {
-    rx::failt(r_ast[(e << 3) + "A_TOK"], "K_OB_E3.off", "K_OB_E3.len")
+    return 0
   }
   if k == "E_CALL" {
     # D-M28: a call of a spec fn is allowed in a contract (it is an atom); any other call is refused
@@ -17848,6 +17861,7 @@ fn rx::oblig_fn(f: i64) -> i64 {
     return 0
   }
   r_globals[G_OBNC] = 0
+  r_globals[G_OBCF] = f
   # D-P47: the region versions of a function start are fresh (the callers may have written any region)
   rx::rf_havoc()
   r_globals[G_OBNF] = 0

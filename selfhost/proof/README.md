@@ -95,6 +95,12 @@ Meaning:
   the rule). Before D-P51 the case was not required: a cell fact of i <> j was used where i = j (mutants/cell_scope). The generator writes the two R14 obligations
   of a link (the frame, or the write) before the two facts of the link. Tests: accept/cell_link (linked), mutants/cell_unbacked.
 - R3 (D-P14 note): a hyp or the goal that has VAR through an app argument or a monomial is refused (the name test does not see it).
+- Region reads in contracts (D-P54, run 26; the kernel is unchanged). A requires may read a region at a symbolic index: the
+  read is the cell of the state at entry (a base cell, an atom with no fact), and an ensures reads its regions as the body
+  does (the frame links R14 are written at the return). A call's requires are checked before the cells are forgotten, and
+  their index is substituted by the arguments. A cell line names the function it belongs to (the name offset is f * 2^20),
+  so the names are unique over the program. Tests: accept/ and mutants are in tests/proof: ok_req_index, ok_frame_req,
+  ok_same_index, ok_cells_two_fns; bad_frame_req, bad_same_atom, bad_req_index, bad_call_req.
 - R5 (case split, D-M19). `rule R5 LIN B1 B2`: B1 and B2 < this number and accepted; both goals equal the goal; the hyps
   of B1 are hyps of this obligation or equal LIN; the hyps of B2 are hyps of this obligation or equal -LIN - 1. A hyp
   tagged `cell` (D-P53, run 25) may be a hyp of a child only (not of this obligation): the child is then checked by
