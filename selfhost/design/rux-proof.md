@@ -1246,3 +1246,87 @@ Gates at this commit (real numbers): check_proof 135/0 (run 12: 120/0; +1 invari
 +1 self-check), check_rux 240/0, check_vfy corpus 217 same / 0 diff, mutants 684 same / 0 diff, rux mutants 4 same, check_x64 291
 same, fixpoint ok (318470 bytes), check_cli 115 same / 15 unsupported, check_summary 1069 same / 140 unsupported, check_bench 83
 same / 11 unsupported, tier0 30/0, tier0_f64 20/0, bootstrap stage 2 == stage 3 (asm 391009, vfy 506997, x64 318470 bytes).
+
+## 22. Status after run 14 (brief-unified-6: decisions 1 to 8; no kernel or generator change; start commit f7569b9)
+
+Result in one line: no kernel line and no generator line changed in this run. Three decisions were checked against the code
+and found to need a design step first (mono check, fib lemma form, D-P24). Two were deferred by the brief. The budget is
+unchanged. The gates are the same as at f7569b9 (measured again at the start of this run, see the end of this section).
+
+Decision 1 (the R13 trust, `mono` lines). NOT MET as written; the trust D-M21 / D-M32 is kept (D-P26).
+- The check asked for is that `mono NAME A B` agrees with NAME's SSA definition in the IR. The IR has no such definition.
+  A monomial appears only as an atom in hyps and goals (accept/mono_eq, accept/sq_amgm, accept/sum_exit): the `mono` line is
+  its only meaning, and the kernel reads the pair only in R2's substitution (sig) and in R12/R13 (mono_find). A product of two
+  program variables is never written as an equation over the pair. So a check of the pair against an IR definition would compare
+  the line with itself. The check needs a product form in the IR (for example `prod y A B`); that form would then be trusted in
+  the same way, so the trust moves, it does not go away.
+- Where the risk lies: the generator maps a program product to a pair (ob_mono, keyed by the pair, rux.rux 13567) and writes
+  the declared pair (mono_decls, rux.rux 16042). A wrong pair in either would make an R12/R13 proof sound only for the wrong
+  product. Recorded as the risk; nothing in the kernel can see it.
+- Not done: a kernel line for it (estimated 0 lines of real check). TCB +0.
+
+Decision 2 (fib: `use fib_mono(i)`, `use fib_nonneg(i)`, ok_fib_iter). OPEN, with two decisions recorded (D-P27, D-P28).
+- Bound: the brief's fib(90) cannot be a bound of the proof. fib(90) = 2880067194370816120 > 2^31 (the simplex guard) and
+  > 2^24 (the limit of every constant, ob_fits, D-M6). The sum a + b of the loop is fib(i+2). The largest i with
+  fib(i+2) <= 2^24 is i = 34 (fib(36) = 14930352 <= 16777216 < fib(37) = 24157817). This is D-P27: the program's requires
+  is `0 <= i` and `i <= 34`. TCB +0. (D-M42 said 33; 34 is the exact bound.)
+- Form and producer: the generator has no producer for rule R3 (no `rule R3` is written by rux.rux) and none for rule R11
+  (`rule R11` is not written by rux.rux either). Both kernel rules exist (D-M19, D-M35, D-P14). Missing: (a) a source form for a
+  lemma with a proof; the source has only the empty-body lemma of F (D-P25); (b) the BODY of R11 must be an accepted obligation
+  of the same file, and the fib pair certificate exists only as packages/math/fib_mono.oblig and fib_nonneg.oblig.
+  D-P28 (recommended, not decided by code): the program's .oblig is the concatenation of the library .oblig and the program's
+  obligations (the kernel checks the whole file), and the generator writes R11 with BODY = the library's obligation number plus
+  the offset of the library (its count is a constant of the library file, checked by the kernel's header). A fixed text copy
+  of the certificate inside rux.rux is refused: it would be a second copy of packages/math.
+- Also still open for ok_fib_iter: the R9 congruence at loop entry (a == fib(i) at i = 0, D-M41 (a)) and the variable-index
+  bound of the sum (D-M41 (b)). Not implemented in this run.
+
+Decision 3 (D-P24: R9 extended to a region read R[k] in a spec fn body, the equation of total(R, n)). NOT IMPLEMENTED. Superseded
+by D-P29, which the brief's gate cannot be met without.
+- Why the decision as written is unsound: a spec app atom is keyed by (spec index, argument form) only (rux.rux spec_atom_idx,
+  15935; the call of a spec fn, 14110: "its value, no effect on the cells"). A spec fn that reads a region has a value that
+  depends on the state of the region. With the atom keyed by the argument alone, total(bal, n) before a store and after it would
+  be the same atom, and an ensures that uses the difference would be proved from a false equation. So R9 can be extended for a
+  cell term only with state versions (below).
+- The gate (ok_ledger_n for n in 4..10, a conserving transfer accepted, a non-conserving one refused) needs the state, because
+  the claim is total after the transfer == total before it. A fixed-region spec (no store in scope) would be sound with the
+  R9 extension, but it is not REQ-002.
+- D-P29 (the design that can meet the gate): (a) a version of each region, incremented at each store (the cell table of
+  ob_cell_put already has the stores in order); (b) the app atom of a spec fn keyed by (spec index, argument form, region version);
+  (c) the cell atom R[lin] keyed by (region, version, index form), with the index bounds as R1 facts (D-M8); (d) the frame claim
+  total(R', n) - total(R, n) is an R3 induction over n, with a case split (R5) on whether the index of each store is below k.
+  The kernel change is R9 with a cell term (kind 11 with a fourth argument) plus the case split, estimated at 100 to 150 lines,
+  which does not fit the 115 lines left under the cap (D-P17) unless the cap is raised. This is a decision for the lead; it is
+  the blocker of decisions 5 and 6.
+- TCB: +0 in this run (nothing written).
+
+Decision 4 (E, the existential witness). DEFERRED (the brief's decision). Reason: no REQ or example in the business layer or in
+packages/ needs an existential. No parser change (D-P30).
+
+Decision 5 (B4, REQ-002 for n accounts). OPEN, blocked by decision 3 (D-P29). The gate (check.sh, check_proof.sh,
+check_assumptions.sh with a B4 case) is NOT MET: no B4 case was added, because the case cannot be proved yet. The REQ-002 row of
+spec/evidence.md now names this blocker (the status is unchanged: runtime-checked for 3 accounts).
+
+Decision 6 (B6, two currencies). OPEN, blocked by decision 5 and by decision 3. Not started.
+
+Decision 7 (two-word tableau entries, the brief's "item 8"). DEFERRED (the brief's decision). Reason: needed only for
+obligations with entries above 2^31; n <= 10 and the fib and REQ-002 examples do not need it. The LP guard stays at 2^31
+(D-P23). No code (D-P31).
+
+Decision 8 (budget). DONE, no change: oblig.rux is 3285 lines, cap 3400 (D-P17), 115 lines left. No rule was added in run 14.
+
+New decisions of run 14 (TCB effect; none adds kernel code):
+- D-P26 (decision 1): the mono pair is trusted (D-M21, D-M32); no kernel check. TCB +0.
+- D-P27 (decision 2): fib bound i <= 34 (fib(i+2) <= 2^24), not fib(90). TCB +0.
+- D-P28 (decision 2): a lemma with a proof is a library .oblig concatenated before the program's obligations; R11 BODY by
+  number (recommended; not implemented). TCB +0 now.
+- D-P29 (decision 3): D-P24 superseded; a region read in a spec body needs state versions (estimate 100 to 150 kernel lines,
+  not charged). TCB +0 now.
+- D-P30 (decision 4): E deferred. TCB +0.
+- D-P31 (decision 7): two-word tableau deferred. TCB +0.
+
+Gates (the same tree as f7569b9; the numbers below were measured at the start of run 14 and are repeated at the final commit):
+check_proof 135/0; check_rux 240/0; check_vfy 217 same / 0 diff, mutants 684 same / 0 diff, rux mutants 4 same / 0 diff;
+check_x64 291 same, fixpoint ok (318470 bytes); check_cli 115 same / 15 unsupported; check_summary 1069 same / 140 unsupported;
+check_bench 83 same / 11 unsupported; tier0 30/0; tier0_f64 20/0; bootstrap stage 2 == stage 3 (asm 391009, vfy 506997,
+x64 318470 bytes). Business (biz rux-proof-b3): check.sh pass=7 fail=0; check_proof.sh pass=2 fail=0; check_assumptions ok.
