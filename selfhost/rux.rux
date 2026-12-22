@@ -1156,6 +1156,9 @@ K_OB_L4 = "make the loop body keep the invariant true"
 K_OB_O1 = "arithmetic may overflow i64"
 K_OB_O2 = "cannot show |operand| <= 16777216"
 K_OB_O3 = "bound the operand with a requires or a guard (the proof slice keeps |x| <= 16777216)"
+K_OB_D1 = "the dividend of a division or remainder by a constant may be negative"
+K_OB_D2 = "cannot show the dividend is not negative (division truncates toward zero)"
+K_OB_D3 = "prove the dividend is not negative from the requires or a guard"
 K_OB_F1 = "forall body may not hold for every value in range"
 K_OB_F2 = "cannot show the body for every value of the bound variable"
 K_OB_F3 = "make the body follow from the requires for every value in range"
@@ -13599,6 +13602,47 @@ fn rx::ob_arith_mul(a: i64, b: i64, site: i64) -> i64 {
   return rx::ob_lin_mul(a, b)
 }
 
+# ob_divmod(a, dn, is_rem, site): x / d or x % d for a constant divisor d, 1 <= d <= 2^24 (D-P15, run 10). No rule:
+# the definitions x = d*q + r and 0 <= r <= d - 1 are linear in the fresh atoms q and r, tagged ssa (D-M5). The
+# backend divides with idiv, which truncates toward zero: the two facts hold for a dividend that is not negative only.
+# So with EMIT the obligation a >= 0 is written at TOKEN (kind 10) first, and the definitions follow it. Without EMIT,
+# or when the operand does not fit, the result is opaque (always sound). A divisor that is not an integer literal is opaque.
+fn rx::ob_divmod(a: i64, dn: i64, is_rem: i64, site: i64) -> i64 {
+  if r_ast[(dn << 3) + "A_KIND"] != "E_INT" {
+    return rx::ob_opaque()
+  }
+  let d = rx::tkint(r_ast[(dn << 3) + "A_TOK"])
+  if d < 1 || 16777216 < d {
+    return rx::ob_opaque()
+  }
+  if r_globals[G_OBMATH] == 1 {
+    return rx::ob_opaque()
+  }
+  if rx::ob_fits(a) == 0 {
+    return rx::ob_opaque()
+  }
+  if (site & 1) == 0 {
+    return rx::ob_opaque()
+  }
+  rx::ob_emit(10, site >> 1, a, 0)
+  let q = rx::ob_sym(2, 0, rx::ob_nextver())
+  let r = rx::ob_sym(2, 0, rx::ob_nextver())
+  let dqr = rx::ob_lin_var(r)
+  rx::ob_lin_addt(dqr, q, d)
+  r_globals[G_OBTAG] = 4
+  rx::ob_fact_eq(a, dqr)
+  rx::ob_fact(rx::ob_lin_var(r))
+  rx::ob_fact(rx::ob_lin_sum(rx::ob_lin_const(d - 1), rx::ob_lin_var(r), -1))
+  if is_rem == 1 {
+    return rx::ob_lin_var(r)
+  }
+  # q >= 0 follows from x >= 0, x = d*q + r and r <= d - 1, but only by integer rounding of the sum, which R1 does not
+  # do (ob_tighten rounds each row alone; the certificate would need the negated goal with coefficient d). It is added
+  # as a second ssa fact: a consequence of the definition and of the obligation above, so no new claim (D-P15, run 10).
+  rx::ob_fact(rx::ob_lin_var(q))
+  return rx::ob_lin_var(q)
+}
+
 # ob_site(tok, emit): the packed site of ob_arith (token and emit flag)
 fn rx::ob_site(tok: i64, emit: i64) -> i64 {
   return 2 * tok + emit
@@ -13755,6 +13799,12 @@ fn rx::ob_expr(e: i64, mode: i64, emit: i64) -> i64 {
     }
     if op == "T_STAR" {
       return rx::ob_arith_mul(a, b, rx::ob_site(t, emit))
+    }
+    if op == "T_SLASH" {
+      return rx::ob_divmod(a, r_ast[(e << 3) + "A_B"], 0, rx::ob_site(t, emit))
+    }
+    if op == "T_PERCENT" {
+      return rx::ob_divmod(a, r_ast[(e << 3) + "A_B"], 1, rx::ob_site(t, emit))
     }
     return rx::ob_opaque()
   }
@@ -14954,6 +15004,10 @@ fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
     rx::puts("K_OB_O1.off", "K_OB_O1.len")
     return 0
   }
+  if kind == 10 {
+    rx::puts("K_OB_D1.off", "K_OB_D1.len")
+    return 0
+  }
   if kind == 1 {
     rx::puts("K_OB_I1.off", "K_OB_I1.len")
     if !(p1 == 0) {
@@ -15005,6 +15059,10 @@ fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
     rx::puts("K_OB_O2.off", "K_OB_O2.len")
     return 0
   }
+  if kind == 10 {
+    rx::puts("K_OB_D2.off", "K_OB_D2.len")
+    return 0
+  }
   if kind == 1 {
     rx::puts("K_OB_N1.off", "K_OB_N1.len")
     rx::ob_name_out(p1)
@@ -15042,6 +15100,10 @@ fn rx::ob_help(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
   }
   if kind == 5 {
     rx::puts("K_OB_O3.off", "K_OB_O3.len")
+    return 0
+  }
+  if kind == 10 {
+    rx::puts("K_OB_D3.off", "K_OB_D3.len")
     return 0
   }
   if kind == 1 {
