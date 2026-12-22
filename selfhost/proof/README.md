@@ -96,7 +96,11 @@ Meaning:
   of a link (the frame, or the write) before the two facts of the link. Tests: accept/cell_link (linked), mutants/cell_unbacked.
 - R3 (D-P14 note): a hyp or the goal that has VAR through an app argument or a monomial is refused (the name test does not see it).
 - R5 (case split, D-M19). `rule R5 LIN B1 B2`: B1 and B2 < this number and accepted; both goals equal the goal; the hyps
-  of B1 are hyps of this obligation or equal LIN; the hyps of B2 are hyps of this obligation or equal -LIN - 1.
+  of B1 are hyps of this obligation or equal LIN; the hyps of B2 are hyps of this obligation or equal -LIN - 1. A hyp
+  tagged `cell` (D-P53, run 25) may be a hyp of a child only (not of this obligation): the child is then checked by
+  cells_backed like any obligation, so its R14 and that R14's case fact must be hyps listed in the child itself (the child's
+  own hyps, not the parent's). Tests: accept/cell_child; mutants/cell_child_nor14 (no R14 for the cell),
+  mutants/cell_child_nocase (the case fact is missing from the child).
 - An obligation is accepted when its rule holds. Obligations are checked in file order and a rule may refer only to
   earlier obligations, so there are no cycles.
 
