@@ -104,11 +104,12 @@ for f in "$T"/mutants/*.oblig; do
 done
 
 # D-M26: the generator checks that every call of a function with requires has its obligation (ob_call_reqs). A copy of
-# the generator whose loop of ob_call_reqs skips the first fact of each requires must refuse ok_encode (a call with a requires),
+# the generator whose loop of ob_call_reqs skips the first goal of each requires must refuse ok_encode (a call with a requires),
 # and the real generator must accept it. The copy is built by the bootstrap steps (rux, asm, vfy, x64).
+# D-P56 (run 27): the goal loop of ob_call_reqs starts at 0 (`var i = 0`); the mutation is on that line.
 M=$W/gen_mut
 mkdir -p "$M"
-sed '/^fn rx::ob_call_reqs(/,/^}/ s/^    var i = mark$/    var i = mark + 1/' "$R/selfhost/rux.rux" > "$M/rux.rux"
+sed '/^fn rx::ob_call_reqs(/,/^}/ s/^    var i = 0$/    var i = 1/' "$R/selfhost/rux.rux" > "$M/rux.rux"
 if cmp -s "$M/rux.rux" "$R/selfhost/rux.rux"; then
   bad "selfcheck" "the mutation did not apply to selfhost/rux.rux"
 elif ! "$B/rux" rux.rux < "$M/rux.rux" > "$M/low.rul" 2> /dev/null \
@@ -200,7 +201,7 @@ fi
 # before thirteen lets. The copy is built by the bootstrap steps (rux, asm, vfy, x64).
 M4=$W/gen_r9
 mkdir -p "$M4"
-sed '/^fn rx::ob_select_x(/,/^}/ s/if rx::ob_row_marked(r_ob\[OB_FACT + f\], ep) == 1 {/if 1 == 1 {/' "$R/selfhost/rux.rux" > "$M4/rux.rux"
+sed '/^fn rx::ob_select_np(/,/^}/ s/if rx::ob_row_marked(r_ob\[OB_FACT + f\], ep) == 1 {/if 1 == 1 {/' "$R/selfhost/rux.rux" > "$M4/rux.rux"
 if cmp -s "$M4/rux.rux" "$R/selfhost/rux.rux"; then
   bad "relation" "the mutation did not apply to selfhost/rux.rux"
 elif ! "$B/rux" rux.rux < "$M4/rux.rux" > "$M4/low.rul" 2> /dev/null \

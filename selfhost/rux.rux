@@ -69,6 +69,8 @@ const OB_LPB = 4335632
 const OB_LPS = 4335700
 # D-P21 (run 11): the facts of a selection (ob_select_x) by position (32 slots), out of the temporary slots
 const OB_SEL = 4335768
+# D-P58 (run 27): the facts a certificate selects (one slot each in OB_SEL, which ends at OB_MDECL)
+const OB_SEL_MAX = 24
 # D-P22 (run 12): the monomials declared by a rule R12 (OB_MDECL + k, k < G_R12N), printed as `mono` lines in the header
 const OB_MDECL = 4335800
 const OB_MDECL_MAX = 64
@@ -96,6 +98,11 @@ const OB_TOT = 4353320
 const OB_RAPP = 4328912
 const RAPP_MAX = 48
 const G_OBRAN = 3641
+# D-M12 (run 27): the regions written since the mark (bit ri; -1 = every region). An if forgets the cells and the versions
+# of the regions its branches write, and of no other region (ob_cell_clear_mask)
+const G_OBWR = 3642
+# D-P58 (run 27): the relation passes of the fact selection of a bound (ob_fits, ob_bound_emit): 1; 0 is the default (3 passes)
+const G_OBSELP = 3643
 const NM_CAP = 1048576
 const X_CTR = 43
 const E_FORALL = 44
@@ -13735,12 +13742,12 @@ fn rx::ob_fits(row: i64) -> i64 {
   }
   let nh = nf - h0
   let up = rx::ob_lin_sum(rx::ob_lin_const(16777216), row, -1)
-  let nu = rx::ob_select(up, h0)
+  let nu = rx::ob_select_np(up, -1, h0, 1)
   if rx::ob_cert(up, h0, nu) == 0 {
     return 0
   }
   let dn = rx::ob_lin_sum(row, rx::ob_lin_const(16777216), 1)
-  let nd = rx::ob_select(dn, h0)
+  let nd = rx::ob_select_np(dn, -1, h0, 1)
   if rx::ob_cert(dn, h0, nd) == 0 {
     return 0
   }
@@ -13752,8 +13759,11 @@ fn rx::ob_bound_emit(row: i64, at: i64) -> i64 {
   if r_ob[OB_LIN + row * 24] == 0 {
     return 0
   }
+  # D-P58 (run 27): the two bounds select their facts by one pass (as ob_fits did, so the kernel sees the same certificate)
+  r_globals[G_OBSELP] = 1
   rx::ob_emit(5, at, rx::ob_lin_sum(rx::ob_lin_const(16777216), row, -1), 0)
   rx::ob_emit(5, at, rx::ob_lin_sum(row, rx::ob_lin_const(16777216), 1), 0)
+  r_globals[G_OBSELP] = 0
   return 0
 }
 
@@ -14290,8 +14300,29 @@ fn rx::ob_lin_same(a: i64, b: i64) -> i64 {
   return 1
 }
 
+# ob_wr_mark(ri): region ri is written (its cells and its version change): bit ri of G_OBWR (all bits when ri >= 62)
+fn rx::ob_wr_mark(ri: i64) -> i64 {
+  if 62 <= ri {
+    r_globals[G_OBWR] = -1
+    return 0
+  }
+  r_globals[G_OBWR] = r_globals[G_OBWR] | (1 << ri)
+  return 0
+}
+
+# ob_wr_in(m, ri): 1 when region ri is in the set m of written regions (every region when m is -1 or ri >= 62)
+fn rx::ob_wr_in(m: i64, ri: i64) -> i64 {
+  if m == -1 || 62 <= ri {
+    return 1
+  }
+  if ((m >> ri) & 1) == 1 {
+    return 1
+  }
+  return 0
+}
+
 # ob_cell_clear(): forget every region cell (a fact dropped: always sound). Cells are cleared at the start of a
-# function, at a call, at the start and end of a loop, and after each branch of an if (D-M12).
+# function, at a call, and at the start and end of a loop (every region is written, or may be).
 fn rx::ob_cell_clear() -> i64 {
   r_globals[G_OBNC] = 0
   # D-P47: the versions of the regions are forgotten with the cells (a fresh version: no store links it back)
@@ -14299,8 +14330,40 @@ fn rx::ob_cell_clear() -> i64 {
   return 0
 }
 
+# ob_cell_clear_mask(m) (D-M12, run 27): forget the cells and the versions of the regions in m, and no others: a branch
+# that does not write region S leaves its cells and its version to the code after the if. The regions cleared are marked.
+fn rx::ob_cell_clear_mask(m: i64) -> i64 {
+  if m == 0 {
+    return 0
+  }
+  let nc = r_globals[G_OBNC]
+  var i = 0
+  var n = 0
+  loop {
+    break if !(i < nc)
+    if rx::ob_wr_in(m, r_ob[OB_CELL + 3 * i]) == 0 {
+      r_ob[OB_CELL + 3 * n] = r_ob[OB_CELL + 3 * i]
+      r_ob[OB_CELL + 3 * n + 1] = r_ob[OB_CELL + 3 * i + 1]
+      r_ob[OB_CELL + 3 * n + 2] = r_ob[OB_CELL + 3 * i + 2]
+      n = n + 1
+    }
+    i = i + 1
+  }
+  r_globals[G_OBNC] = n
+  var ri = 0
+  loop {
+    break if !(ri < r_globals[G_NREG])
+    if rx::ob_wr_in(m, ri) == 1 {
+      rx::rf_havoc1(ri)
+    }
+    ri = ri + 1
+  }
+  return 0
+}
+
 # ob_cell_put(ri, idx, val): region ri holds val at index idx (a row) from here on. A full table is cleared first.
 fn rx::ob_cell_put(ri: i64, idx: i64, val: i64) -> i64 {
+  rx::ob_wr_mark(ri)
   var n = r_globals[G_OBNC]
   if !(n < OB_CELL_MAX) {
     rx::ob_cell_clear()
@@ -14340,6 +14403,7 @@ fn rx::ob_cell_get(ri: i64, idx: i64) -> i64 {
 
 # rf_havoc(): every region gets a fresh version (no record links it to the earlier state)
 fn rx::rf_havoc() -> i64 {
+  r_globals[G_OBWR] = -1
   var ri = 0
   let nv = r_globals[G_OBRC]
   loop {
@@ -14353,10 +14417,22 @@ fn rx::rf_havoc() -> i64 {
 
 # rf_havoc1(ri): the region ri gets a fresh version
 fn rx::rf_havoc1(ri: i64) -> i64 {
+  rx::ob_wr_mark(ri)
   let nv = r_globals[G_OBRC]
   r_ob[OB_RV + ri] = nv
   r_globals[G_OBRC] = nv + RF_STEP
   return 0
+}
+
+# rf_const_of(row) (D-P57, run 27): the value c >= 0 of a row with no symbol (a natural constant), or -1
+fn rx::rf_const_of(row: i64) -> i64 {
+  if r_ob[OB_LIN + row * 24] == 0 {
+    let c = r_ob[OB_LIN + row * 24 + 1]
+    if 0 <= c {
+      return c
+    }
+  }
+  return -1
 }
 
 # rf_var_of(row): the symbol S of the row 1*S (no constant), or -1
@@ -14409,18 +14485,27 @@ fn rx::rf_name_ok(ri: i64) -> i64 {
 fn rx::rf_store(ri: i64, idx: i64, val: i64, plain: i64) -> i64 {
   let ns = r_globals[G_OBNST]
   let sym = rx::rf_var_of(idx)
-  if plain == 0 || sym < 0 || !(ns < RF_STORE_MAX) || rx::rf_name_ok(ri) == 0 {
+  # D-P57 (run 27): a plain store at a constant index c >= 0 is a record too (the name is -1, the number is in slot 5, as the
+  # kernel reads `store REG V W c LIN`); the walk decides its case by the numbers (kernel const_case)
+  let cst = rx::rf_const_of(idx)
+  if plain == 0 || (sym < 0 && cst < 0) || !(ns < RF_STORE_MAX) || rx::rf_name_ok(ri) == 0 {
     rx::rf_havoc1(ri)
     return 0
   }
+  rx::ob_wr_mark(ri)
   let v = r_ob[OB_RV + ri]
   let b = OB_STR + 6 * ns
   r_ob[b] = ri
   r_ob[b + 1] = v
   r_ob[b + 2] = v + 1
-  r_ob[b + 3] = sym
+  if sym < 0 {
+    r_ob[b + 3] = -1
+    r_ob[b + 5] = cst
+  } else {
+    r_ob[b + 3] = sym
+    r_ob[b + 5] = 0
+  }
   r_ob[b + 4] = val
-  r_ob[b + 5] = 0
   r_ob[OB_RV + ri] = v + 1
   r_globals[G_OBNST] = ns + 1
   return 0
@@ -14487,14 +14572,14 @@ fn rx::rf_has_fact(row: i64) -> i64 {
 
 # rf_eq_fact(sym, kk): 2 when both K - S >= 0 and S - K >= 0 are facts of the window (R14 CASE 2 by two case facts,
 # D-P55: the index equals the store index), -1 otherwise
-fn rx::rf_eq_fact(sym: i64, kk: i64) -> i64 {
+fn rx::rf_eq_fact(srow: i64, kk: i64) -> i64 {
   let nf = r_globals[G_OBNF]
   var h0 = 0
   if 64 < nf {
     h0 = nf - 64
   }
-  let e2 = rx::ob_lin_sum(kk, rx::ob_lin_var(sym), -1)
-  let e3 = rx::ob_lin_sum(rx::ob_lin_var(sym), kk, -1)
+  let e2 = rx::ob_lin_sum(kk, srow, -1)
+  let e3 = rx::ob_lin_sum(srow, kk, -1)
   var a = 0
   var b = 0
   var f = h0
@@ -14516,14 +14601,26 @@ fn rx::rf_eq_fact(sym: i64, kk: i64) -> i64 {
 
 # rf_case(sym, kk): the case fact of kk against the store index sym, among the facts of the window (the last 64): 0 when
 # sym - kk - 1 >= 0 is a fact (kk < sym), 1 when kk - sym - 1 >= 0 is one (kk > sym), -1 when neither is
-fn rx::rf_case(sym: i64, kk: i64) -> i64 {
+fn rx::rf_case(srow: i64, kk: i64) -> i64 {
+  # D-P57 (run 27): two numbers decide the case (kernel const_case: no hyp is needed for a constant store index and a constant read)
+  let cs = rx::rf_const_of(srow)
+  let ck = rx::rf_const_of(kk)
+  if 0 <= cs && 0 <= ck {
+    if ck < cs {
+      return 0
+    }
+    if cs < ck {
+      return 1
+    }
+    return 2
+  }
   let nf = r_globals[G_OBNF]
   var h0 = 0
   if 64 < nf {
     h0 = nf - 64
   }
-  let e0 = rx::ob_lin_sum(rx::ob_lin_sum(rx::ob_lin_var(sym), kk, -1), rx::ob_lin_const(-1), 1)
-  let e1 = rx::ob_lin_sum(rx::ob_lin_sum(kk, rx::ob_lin_var(sym), -1), rx::ob_lin_const(-1), 1)
+  let e0 = rx::ob_lin_sum(rx::ob_lin_sum(srow, kk, -1), rx::ob_lin_const(-1), 1)
+  let e1 = rx::ob_lin_sum(rx::ob_lin_sum(kk, srow, -1), rx::ob_lin_const(-1), 1)
   var f = h0
   loop {
     break if !(f < nf)
@@ -14535,7 +14632,7 @@ fn rx::rf_case(sym: i64, kk: i64) -> i64 {
     }
     f = f + 1
   }
-  return rx::rf_eq_fact(sym, kk)
+  return rx::rf_eq_fact(srow, kk)
 }
 
 # rf_print(at, goal, cd, pr): one obligation of rule R14 (D-P47). Its hyps are the facts of the window (the last 64, the case
@@ -14628,6 +14725,14 @@ fn rx::rf_pair(cs: i64, pr: i64, val: i64, at: i64) -> i64 {
   return 0
 }
 
+# rf_srow(sb): the index row of the store record at sb (D-P57): the symbol S (1*S), or the constant c of a constant store
+fn rx::rf_srow(sb: i64) -> i64 {
+  if r_ob[sb + 3] < 0 {
+    return rx::ob_lin_const(r_ob[sb + 5])
+  }
+  return rx::ob_lin_var(r_ob[sb + 3])
+}
+
 # rf_read(ri, kk, at): the row of R[kk] at the current version of region ri, by the frame links of D-P47, or -1 when no link
 # is known (the caller then takes an opaque value). At most RF_DEPTH stores back.
 fn rx::rf_read(ri: i64, kk: i64, at: i64) -> i64 {
@@ -14661,13 +14766,13 @@ fn rx::rf_read(ri: i64, kk: i64, at: i64) -> i64 {
     }
     let sb = OB_STR + 6 * s
     let vs = r_ob[sb + 1]
-    let sym = r_ob[sb + 3]
+    let srow = rx::rf_srow(sb)
     let val = r_ob[sb + 4]
     let old = rx::rf_cell(ri, kk, vs)
     if old < 0 {
       return -1
     }
-    if rx::rf_var_of(kk) == sym {
+    if rx::ob_lin_same(kk, srow) == 1 {
       # the write: the index of the read is the index of the store, so the cell is the stored value. The two hyps
       # K - S >= 0 and S - K >= 0 of R14 CASE 2 are both the zero form here: a zero fact is pushed for them
       let tg4 = r_globals[G_OBTAG]
@@ -14677,7 +14782,7 @@ fn rx::rf_read(ri: i64, kk: i64, at: i64) -> i64 {
       rx::rf_pair(2, old * 262144 + cur, val, at)
       return rx::ob_lin_var(cw)
     }
-    let cs = rx::rf_case(sym, kk)
+    let cs = rx::rf_case(srow, kk)
     if cs == 2 {
       # D-P55 (run 26): the two case facts K - S >= 0 and S - K >= 0 are in the window: the write case (R14 CASE 2)
       rx::rf_pair(2, old * 262144 + cur, val, at)
@@ -14688,7 +14793,7 @@ fn rx::rf_read(ri: i64, kk: i64, at: i64) -> i64 {
       # the split is on K - S when no fact says K - S >= 0; with that fact, on K - S - 1 (its children are CASE 1 and, with
       # the fact, the equality of CASE 2): each child then has its case fact (no split repeats)
       if r_globals[G_OBSPL] == 1 && r_globals[G_OBUNR] < 0 {
-        let y = rx::ob_lin_sum(kk, rx::ob_lin_var(sym), -1)
+        let y = rx::ob_lin_sum(kk, srow, -1)
         var lin = y
         if rx::rf_has_fact(y) == 1 {
           lin = rx::ob_lin_sum(y, rx::ob_lin_const(-1), 1)
@@ -14733,7 +14838,12 @@ fn rx::rf_decls() -> i64 {
     rx::putsp()
     rx::putn(r_ob[sb + 2])
     rx::putsp()
-    rx::ob_sym_out(r_ob[sb + 3])
+    # D-P57 (run 27): a constant store index is printed as its number (the kernel reads it as a constant index)
+    if r_ob[sb + 3] < 0 {
+      rx::putn(r_ob[sb + 5])
+    } else {
+      rx::ob_sym_out(r_ob[sb + 3])
+    }
     rx::putsp()
     rx::ob_print_lin(r_ob[sb + 4])
     rx::putnl()
@@ -15009,17 +15119,37 @@ fn rx::ob_call_reqs(f: i64, ct: i64) -> i64 {
       rx::ob_cond_math(fe)
     }
     let nf1 = r_globals[G_OBNF]
-    r_globals[G_OBNF] = mark
-    want = want + (nf1 - mark)
-    var i = mark
+    # D-P56 (run 27): the cell facts of the clause (tag 5: the R15 facts of a region app and the R14 links of its reads, both
+    # in the caller's terms: a call substitutes the index first, D-P54) stay in the window as hyps of the goals. Only the goal
+    # facts (the other tags) get a call-site obligation; the cell facts are backed by their own R14 and R15 obligations.
+    # The goal facts are copied past the window (nf1 + j) before the window is compacted.
+    var ng = 0
+    var nk = mark
+    var q = mark
     loop {
-      break if !(i < nf1)
-      let g = rx::ob_subst(r_ob[OB_FACT + i])
+      break if !(q < nf1)
+      if r_ob[OB_FTAG + q] == 5 {
+        r_ob[OB_FACT + nk] = r_ob[OB_FACT + q]
+        r_ob[OB_FTAG + nk] = 5
+        nk = nk + 1
+      } else {
+        r_ob[OB_FACT + nf1 + ng] = r_ob[OB_FACT + q]
+        ng = ng + 1
+      }
+      q = q + 1
+    }
+    r_globals[G_OBNF] = nk
+    want = want + ng
+    var i = 0
+    loop {
+      break if !(i < ng)
+      let g = rx::ob_subst(r_ob[OB_FACT + nf1 + i])
       rx::ob_setp(r_ast[(c << 3) + "A_B"], r_ast[(c << 3) + "A_C"])
       rx::ob_emit(2, ct, g, ct)
       got = got + 1
       i = i + 1
     }
+    r_globals[G_OBNF] = mark
     c = r_ast[(c << 3) + "A_NEXT"]
   }
   if !(got == want) {
@@ -15616,9 +15746,14 @@ fn rx::ob_stmt(s: i64) -> i64 {
     r_globals[G_OBTAG] = 3
     rx::ob_cond(c, 0, 1, 1)
     let sn = rx::ob_snap_save()
+    # D-M12 (run 27): the regions the then branch writes (the bits of G_OBWR) lose their cells and versions before the
+    # else branch; the other regions keep theirs. The bits of the enclosing scope are restored with the union below.
+    let wm0 = r_globals[G_OBWR]
+    r_globals[G_OBWR] = 0
     rx::ob_block(r_ast[(s << 3) + "A_B"])
-    # cells stored by the then branch are not known in the else branch or after the if (D-M12)
-    rx::ob_cell_clear()
+    let wt = r_globals[G_OBWR]
+    rx::ob_cell_clear_mask(wt)
+    r_globals[G_OBWR] = 0
     r_globals[G_OBNF] = nf0
     rx::ob_snap_restore(sn)
     r_globals[G_OBTAG] = 3
@@ -15627,7 +15762,9 @@ fn rx::ob_stmt(s: i64) -> i64 {
     if !(el == 0) {
       rx::ob_block(el)
     }
-    rx::ob_cell_clear()
+    let we = r_globals[G_OBWR]
+    rx::ob_cell_clear_mask(we | wt)
+    r_globals[G_OBWR] = wm0 | wt | we
     # V1: a then branch that ends in a return and no else: the statement after the if is reached only with the
     # negated condition, which stays in the facts (the fact stack is not cut back)
     let keep = (el == 0) && (rx::ob_ends_ret(r_ast[(s << 3) + "A_B"]) == 1)
@@ -15935,6 +16072,16 @@ fn rx::ob_select(goal: i64, h0: i64) -> i64 {
 # ob_select_x(goal, extra, h0): as ob_select, and the symbols of the form extra (when extra >= 0) count as those of the
 # goal (D-M34): the argument of an R9 instance, e.g. the side fact L >= 0 of F(L + 2), is then selected by relation too
 fn rx::ob_select_x(goal: i64, extra: i64, h0: i64) -> i64 {
+  var np = r_globals[G_OBSELP]
+  if np == 0 {
+    np = 3
+  }
+  return rx::ob_select_np(goal, extra, h0, np)
+}
+
+# ob_select_np(goal, extra, h0, np): ob_select_x with np passes of the relation (3 in general; 1 for a bound of ob_fits, D-P58:
+# only the facts that share a symbol with the goal, so that the certificate stays within 14 rows, the mask search)
+fn rx::ob_select_np(goal: i64, extra: i64, h0: i64, np: i64) -> i64 {
   let nf = r_globals[G_OBNF]
   r_globals[G_OBSELM] = 0
   r_globals[G_OBSELC] = nf - h0
@@ -15954,12 +16101,12 @@ fn rx::ob_select_x(goal: i64, extra: i64, h0: i64) -> i64 {
   var cnt = 0
   var pass = 0
   loop {
-    break if !(pass < 3)
+    break if !(pass < np)
     var f = nf - 1
     loop {
       break if !(h0 <= f)
       if !(r_ob[OB_FSEL + f] == ep) {
-        if cnt < 24 {
+        if cnt < OB_SEL_MAX {
           if rx::ob_row_marked(r_ob[OB_FACT + f], ep) == 1 {
             r_ob[OB_FSEL + f] = ep
             cnt = cnt + 1
@@ -16979,6 +17126,16 @@ fn rx::rapp_goal(j: i64, dir: i64, at: i64) -> i64 {
 # rapp_facts(j, at) (D-P52): the two claims of the region app j are facts (tag cell: the kernel takes them when the R15 pair
 # proves them, D-P47) from here on, in the window of the current clause; a later use of the atom pushes them again
 fn rx::rapp_facts(j: i64, at: i64) -> i64 {
+  # D-P57 (run 27): each cell of the sum is linked to the earlier versions of its region by the frame walk (rf_read at the
+  # current version, the version of the app): the R15 sum is then over the cells the stores of the function leave
+  let jr = OB_RAPP + 5 * j
+  let rr = r_ob[jr + 2]
+  var k = 0
+  loop {
+    break if !(k < r_ob[jr + 4])
+    rx::rf_read(rr, rx::ob_lin_const(k), at)
+    k = k + 1
+  }
   let otag = r_globals[G_OBTAG]
   r_globals[G_OBTAG] = 5
   rx::ob_fact(rx::rapp_goal(j, 0, at))
