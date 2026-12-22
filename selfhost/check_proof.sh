@@ -195,7 +195,7 @@ mkgen() { # mkgen DIR SEDSCRIPT: a copy of the generator built by the bootstrap 
     && "$B/vfy" < "$1/m.rl" > "$1/m.vrl" 2> /dev/null && "$B/x64" < "$1/m.vrl" > "$1/rux_mut" 2> /dev/null && chmod +x "$1/rux_mut"
 }
 M5=$W/gen_fin_call
-mkgen "$M5" '/^fn rx::ob_call(/,/^}/ s/rx::ob_call_fin(f, ct)/0/'
+mkgen "$M5" '/^fn rx::ob_call(/,/^}/ s/rx::ob_call_fin(f, ct)/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 case $? in
   2) bad "fin-call" "the mutation did not apply to selfhost/rux.rux" ;;
   0) if (cd "$T" && "$M5/rux_mut" bad_fin_call.rux --oblig < "$T/bad_fin_call.rux") > "$M5/obl" 2> /dev/null \
@@ -204,7 +204,7 @@ case $? in
   *) bad "fin-call" "the mutant generator does not build" ;;
 esac
 M6=$W/gen_fin_facts
-mkgen "$M6" '/^fn rx::oblig_fn(/,/^}/ s/rx::ob_fin_facts(f)/0/'
+mkgen "$M6" '/^fn rx::oblig_fn(/,/^}/ s/rx::ob_fin_facts(f)/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 case $? in
   2) bad "fin-facts" "the mutation did not apply to selfhost/rux.rux" ;;
   0) if (cd "$T" && "$M6/rux_mut" ok_fin.rux --oblig < "$T/ok_fin.rux") > "$M6/obl" 2> /dev/null \

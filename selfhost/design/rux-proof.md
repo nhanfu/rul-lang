@@ -600,6 +600,26 @@ closed: adding a rule is a decision here.
   decision for the user. How to apply: until the user decides, a test that expects 63 for a contract failure cannot prove
   that the contract failed; the `assume`/refusal text is the only other evidence.
 
+- D-M39. `Fin N` parameter type (run 8, D-P11, brief run8 step 1). DONE. Syntax: a parameter `x: Fin N`, N an integer
+  literal with 1 <= N <= 16777216 (the proof slice bound, D-M6). At run time x is an i64, as before: the parser stores N in
+  the parameter node (A_B), and Rul and the code generator do not change. Why: the proof of 0 <= x < N is made where the
+  value is passed (the call site), so a read `R[x]` needs no obligation of its own; no generic parameter, no kernel change.
+  Rules: (1) the body gets two facts for x, tagged req like a requires: x >= 0 and N - 1 - x >= 0 (`ob_fin_facts`). A read
+  R[x] still writes its two index obligations, and the kernel discharges them from these facts; a region shorter than N is
+  refused (`bad_fin_len`). (2) A call writes two obligations of kind 9 for each Fin argument (`ob_call_fin`): a >= 0 and
+  N - 1 - a >= 0; the refusal reads "call to `f` may not pass an argument in range of `Fin N`". (3) The facts are about the
+  value the parameter had at entry (SSA): a copy moved out of range is an index like any other (`bad_fin_assign`). (4) Fin
+  elsewhere (a let, a var, a region element, a return type) is refused by the parser (`bad_fin_let`). A parameter of the
+  entry function is refused by the parser already ("the `entry fn` takes no parameters"), so no check of it is needed.
+  Limits: the obligations of the body are written when the program is proved (--oblig); a plain build has no check, as for a
+  requires without the proof. This is not a memory-safety hole: a read of a region is still bounds-checked by vfy. The
+  `assume req` lines of the kernel output list the two facts of each Fin parameter (they are checked at the call sites).
+  Not done (open): a Fin value made by a let (the construction site would be the let: a rule for the annotation), and a
+  generic N (D-P12). Tests: `ok_fin` (kernel: proved 12); refused at the call site: `bad_fin_call` (constant 8),
+  `bad_fin_var` (an argument with only `0 <= k`); `bad_fin_len`; `bad_fin_assign`; `bad_fin_let` (rux); self-checks in
+  check_proof: a generator without `ob_call_fin` accepts `bad_fin_call`; a generator without `ob_fin_facts` does not prove
+  `ok_fin`. How to apply: a function with a Fin parameter needs its call sites to prove the bound (a requires of the caller or
+  a guard); write the index of a Fin value without a check.
 - D-P11. Value-dependent types, first step: `Fin N` (decided by the user, 2026-12-22, "ok theo bạn").
   `Fin N` is a type whose values are proven to satisfy `0 <= i < N` at construction. A read `R[i]` of type `Fin N`
   needs no extra obligation. This moves the D-P9 obligation to the point where the value is made, and adds no
