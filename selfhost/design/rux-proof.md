@@ -444,6 +444,30 @@ closed: adding a rule is a decision here.
   bound on `x`: refused at the return). Mutant: selection off (threshold 1000) makes `ok_select` refused.
   Limit: at most 13 facts are kept; a goal that needs two groups of facts that share no symbol with the goal is refused.
 
+- D-M22. Spec functions and the unfold rule R9 (run 4): NOT IMPLEMENTED in this run. Why not: it is a language
+  feature (a `spec fn` form: parser, no code generation, a compile error when a normal body calls it, calls allowed only in
+  contracts) plus a new kernel rule, and the rule needs a decision first: where the defining equation comes from. Option A:
+  the generator reads the spec body and tags the instance `F(k+2) = F(k+1) + F(k)` with a new source tag (a change to the
+  closed tag list of D-M17, a decision). Option B (D-M18 as written): the IR carries the equation of each spec fn and the
+  kernel checks the instance; a closed rule with mutants (wrong equation, side condition dropped). Recommended: B, because
+  it keeps the body out of the trusted part. Needed by V2 (`fib_iter`) and M1 (fib monotone). Not started: no `spec` word
+  in `selfhost/rux.rux`.
+- D-M23. M1, `packages/math` (run 4): NOT STARTED, blocked. The package holds only the lemmas the examples use:
+  `sum_to` closed form (blocked by D-M21 (a) and (b)) and `fib` monotone (blocked by D-M22). A lemma without its
+  certificate is not added (section 5), so nothing is written for it.
+- D-M24. Business B2 (run 4, in repo `biz`, branch `rux-proof-b2` from `rux-proof-b1`, local only; no remote): REQ-003 as
+  a state transition for 1 to 4 legs (`src/ok_post_tx.rux` proved; `src/bad_post_tx_step.rux` refused at preservation;
+  `src/check_proof.sh`). Decisions: the bound 4 is a finite enumeration written in the requires; the R3 producer (induction
+  over an unbounded number of legs) is NOT written: the loop-invariant obligations cover the bounded case, and the
+  unbounded case stays open. A-005 and A-006 are hypotheses in the spec text, not `requires` (the kernel lists what a
+  proof rests on). Spec: `spec/b2-state-transitions.md` in biz.
+- D-M25. G9, the D-P9 switch for every `.rux` program (run 4): NOT SWITCHED, blocked. The pre-switch list
+  (`selfhost/design/d-p9-list.txt`) counts 387 files: 146 get obligations (25 of them refused by the kernel, 13 of which
+  are intended refusals in `selfhost/tests/proof`), and 241 get none (63 regions without a fixed length, 17 statements or
+  expressions outside the slice, 13 undeclared index regions, and others). A global switch would refuse every one of the
+  241 and the 12 non-test refusals, so `check_rux` could not stay green without rewriting about 250 sources (not
+  goldens). That is a separate step with a decision on the slice's scope (section 11).
+
 ## 8. Phases and gates
 
 - **L2. Benchmark gate for contract overhead (D-P8a).** Measure `debit` with and without contracts on a 16-slot array
@@ -544,3 +568,25 @@ Known limits found in run 3 (not fixed; each is a decision or a later step):
   although its entry and preservation obligations discharge it.
 - The exit code of a failed contract is 63 (D-M16 AMENDED). A program's own `sys_exit(63)` gives the same code.
 - `selfhost/rux.rux` is over 5000 lines (14,559+), the open exception of D-M11, not split in this run.
+
+## 12. Status after run 4 (brief run4: D-M21 to D-M27)
+
+Gates after the last commit of run 4 (real numbers): check_proof 55/0 (run 3: 49), check_rux 240/0, check_vfy corpus
+217/0 diff, mutants 684/0, rux mutants 4/0, check_x64 291 same, fixpoint ok, check_cli 115 same, check_summary 1069 same,
+check_bench 83 same, tier0 30/0, tier0_f64 20/0, bootstrap stage 2 == stage 3. The five proof programs of run 3 keep
+their `.out` (no change; the run added only `ok_square`, `bad_square`, `ok_select`, `bad_select`).
+
+- D-P9 / G9: NOT SWITCHED (D-M25, blocked).
+- D-M18 / spec fn: NOT STARTED (D-M22, a decision on the trust of the unfold equation first).
+- V2: debit, encode/decode proved (run 3). `sum_to` is still NOT proved. D-M21 gives the monomial atoms, the expansion by
+  definitions and the 0/1/2 search; two blockers remain, both decisions: (a) the exit value `i == n` of the loop is pinned by
+  two inequalities and a monomial in `i` cannot be rewritten in `n` (no rule for it); (b) the entry of a bound such as
+  `s <= 1000 * i` needs coefficient 1000, the search is {0, 1, 2}.
+- M1: NOT STARTED (D-M23), blocked by V2 and D-M22.
+- B1 (biz, rux-proof-b1): unchanged by run 4 (its gate is `src/check.sh`: pass=3 with the staged binaries).
+- B2: core framework (run 3) plus biz B2 (D-M24, run 4, branch rux-proof-b2): proof gate 2/0, runtime gate 5/0 in biz
+  (`src/check.sh`, B1 and B2 together).
+- Limits closed in run 4: the 13-hypothesis search limit (D-M27; the selection keeps the relevant facts); the call-site
+  self-check (D-M26).
+- Limits still open: the exit code of a failed contract is 63, which a program's own `sys_exit(63)` shares (D-M16
+  amended; a decision for the user, the ISA is frozen). `selfhost/rux.rux` is over 5000 lines (D-M11, not split).
