@@ -68,6 +68,8 @@ const G_OBBT = 2112
 const G_OBBR = 2113
 const G_OBR4 = 2114
 const G_OBTAG = 2115
+const G_OBRES = 2116
+const G_OBRR = 2117
 
 region r_src: u8 slot 0 min 0 max SRC_CAP input
 region r_hdr: u8 slot 1 min HDR_CAP max HDR_CAP
@@ -1060,6 +1062,11 @@ K_OB_E5 = "a call with more than 4 arguments is not supported by the proof slice
 K_OB_E6 = "an expression with more than 8 variables is not supported by the proof slice"
 K_OB_E7 = "the proof slice ran out of space"
 K_OB_E10 = "internal: a hypothesis has no source tag"
+K_OB_E12 = "a return without a value in a function with ensures"
+K_OB_E13 = "forall in an ensures is not in the proof slice"
+K_OB_E14 = "an ensures atom the proof slice does not model"
+K_OB_R1 = "ensures may not hold at this return"
+K_OB_R2 = "the returned value must meet the ensures"
 K_OB_E8 = "a region needs a fixed length (min equal to max) for the proof slice"
 K_OB_E9 = "the region of this index is not declared"
 K_OB_OBL = "obligation "
@@ -13342,6 +13349,12 @@ fn rx::ob_var_add(tok: i64, sym: i64) -> i64 {
 # ob_name(t, mode): the value of a name. mode 0: a variable in scope; mode 1: a parameter of the callee G_OBRQ
 # (a placeholder). Any other name (a constant) is an opaque value.
 fn rx::ob_name(t: i64, mode: i64) -> i64 {
+  # V1: inside an ensures at a return, `result` is the returned row
+  if r_globals[G_OBRES] == 1 {
+    if rx::tkeq(t, "K_RESULT.off", "K_RESULT.len") == 1 {
+      return r_globals[G_OBRR]
+    }
+  }
   let bt = r_globals[G_OBBT]
   if 0 < bt {
     if rx::tkeqt(bt - 1, t) == 1 {
@@ -13903,6 +13916,66 @@ fn rx::ob_havoc(first: i64) -> i64 {
 }
 
 # ob_stmts(first): the statements of a block, facts kept (the loop body is checked with its facts)
+# ob_ens_ret(row, rt): at a return of a value, each atom of each ensures of the current function must hold with
+# `result` = row (V1). Each atom is an obligation of kind 8; the facts in scope are its hyps. A forall or an index or a
+# call in an ensures is refused here: the proof slice does not model it at a return.
+fn rx::ob_ens_ret(row: i64, rt: i64) -> i64 {
+  let f = r_globals[G_OBRQ]
+  var c = r_ob[OB_ENS + f]
+  if c == 0 {
+    return 0
+  }
+  let sres = r_globals[G_OBRES]
+  let srow = r_globals[G_OBRR]
+  r_globals[G_OBRES] = 1
+  r_globals[G_OBRR] = row
+  loop {
+    break if c == 0
+    let ce = r_ast[(c << 3) + "A_A"]
+    if r_ast[(ce << 3) + "A_KIND"] == E_FORALL {
+      rx::failt(r_ast[(c << 3) + "A_TOK"], "K_OB_E13.off", "K_OB_E13.len")
+    }
+    rx::ob_no_index(ce)
+    let mark = r_globals[G_OBNF]
+    r_globals[G_OBTAG] = 3
+    rx::ob_cond_math(ce)
+    let nf1 = r_globals[G_OBNF]
+    if nf1 == mark {
+      rx::failt(r_ast[(c << 3) + "A_TOK"], "K_OB_E14.off", "K_OB_E14.len")
+    }
+    r_globals[G_OBNF] = mark
+    var i = mark
+    loop {
+      break if !(i < nf1)
+      rx::ob_setp(r_ast[(c << 3) + "A_B"], r_ast[(c << 3) + "A_C"])
+      rx::ob_emit(8, rt, r_ob[OB_FACT + i], 0)
+      i = i + 1
+    }
+    c = r_ast[(c << 3) + "A_NEXT"]
+  }
+  r_globals[G_OBRES] = sres
+  r_globals[G_OBRR] = srow
+  return 0
+}
+
+# ob_ends_ret(first): the block ends with a return, so no path of it reaches the statement after the block (V1)
+fn rx::ob_ends_ret(first: i64) -> i64 {
+  var s = first
+  var last = 0
+  loop {
+    break if s == 0
+    last = s
+    s = r_ast[(s << 3) + "A_NEXT"]
+  }
+  if last == 0 {
+    return 0
+  }
+  if r_ast[(last << 3) + "A_KIND"] == "S_RET" {
+    return 1
+  }
+  return 0
+}
+
 fn rx::ob_stmts(first: i64) -> i64 {
   var s = first
   loop {
@@ -14004,7 +14077,12 @@ fn rx::ob_stmt(s: i64) -> i64 {
       rx::ob_block(el)
     }
     rx::ob_cell_clear()
-    r_globals[G_OBNF] = nf0
+    # V1: a then branch that ends in a return and no else: the statement after the if is reached only with the
+    # negated condition, which stays in the facts (the fact stack is not cut back)
+    let keep = (el == 0) && (rx::ob_ends_ret(r_ast[(s << 3) + "A_B"]) == 1)
+    if !keep {
+      r_globals[G_OBNF] = nf0
+    }
     rx::ob_havoc(r_ast[(s << 3) + "A_B"])
     rx::ob_havoc(el)
     return 0
@@ -14067,7 +14145,12 @@ fn rx::ob_stmt(s: i64) -> i64 {
   if k == "S_RET" {
     let e = r_ast[(s << 3) + "A_A"]
     if !(e == 0) {
-      rx::ob_expr(e, 0, 1)
+      let rrow = rx::ob_expr(e, 0, 1)
+      rx::ob_ens_ret(rrow, t)
+    } else {
+      if !(r_ob[OB_ENS + r_globals[G_OBRQ]] == 0) {
+        rx::failt(t, "K_OB_E12.off", "K_OB_E12.len")
+      }
     }
     return 0
   }
@@ -14298,6 +14381,10 @@ fn rx::ob_name_out(p: i64) -> i64 {
 }
 
 fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 8 {
+    rx::puts("K_OB_R1.off", "K_OB_R1.len")
+    return 0
+  }
   if kind == 6 {
     rx::puts("K_OB_F1.off", "K_OB_F1.len")
     return 0
@@ -14371,6 +14458,10 @@ fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
 }
 
 fn rx::ob_help(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 8 {
+    rx::puts("K_OB_R2.off", "K_OB_R2.len")
+    return 0
+  }
   if kind == 6 {
     rx::puts("K_OB_F3.off", "K_OB_F3.len")
     return 0

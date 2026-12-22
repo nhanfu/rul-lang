@@ -380,6 +380,18 @@ closed: adding a rule is a decision here.
     break it: a non-negation pair, a wrong K, a body hyp that is not in the obligation, a missing induction hypothesis,
     a wrong base, the VAR in a hyp, a missing VAR >= 0, a wrong branch hyp, an extra branch hyp).
 
+- D-M20. Ensures at a return, and the path fact after an `if` that returns (V1, run 3; the simplest sound option).
+  Each atom of an `ensures` is an obligation of kind 8 at every `return e` of the function, with `result` replaced by the
+  row of `e` (the generator's `G_OBRES`/`G_OBRR` binding in `ob_name`). The facts in scope are its hyps. A `return`
+  without a value in a function with ensures is refused (K_OB_E12); a forall in an ensures is refused (K_OB_E13); an
+  ensures whose atom gives no fact is refused (K_OB_E14), so no ensures is silently dropped. Message: "ensures may not
+  hold at this return". Path fact: when the then branch of an `if` without `else` ends in a `return`, the statement after
+  the `if` is reached only through the negated condition, so that fact stays in the stack (`ob_ends_ret`). Why: without it
+  `if n > 1000 { return 1000 } return n` could not prove `n <= 1000`. Open (not done, a decision): a call does not assume
+  the callee's ensures after it. That needs a new hyp tag (its source is the callee's contract, not a req or inv), which
+  is a change to the closed tag list of D-M17, so it waits for the user. Tests: `ok_ensures`, `ok_ensures_if` (proved),
+  `bad_ensures` (refused at the return, exact text).
+
 ## 8. Phases and gates
 
 - **L2. Benchmark gate for contract overhead (D-P8a).** Measure `debit` with and without contracts on a 16-slot array
@@ -402,6 +414,9 @@ Each step: red tests first, then the change, then gates. A step that breaks an e
 - **K2. Rules R2 and R5 (equality, propositional glue).** Same pattern. Depends on K1.
 - **K3. Rule R3 (induction) and R4 (bounded forall).** Depends on K2.
 - **V1. Obligations for straight-line code and `if`.** Gate: `ensures` obligations for the examples above are generated and checked. Depends on K1 and L1.
+  STATUS (run 3): done for `ensures` at `return` (D-M20): `ok_ensures`, `ok_ensures_if` proved, `bad_ensures` refused. The example
+  `withdraw` of section 2 is NOT proved: `return bal` needs `0 <= bal`, which its requires does not give (a real gap in the example:
+  a negative balance breaks the ensures at run time too). Callee ensures after a call: not done (D-M20, open decision).
 - **V2. Obligations for `while` with `invariant` and `@bound`.** Gate: `sum_to` is proved (K3 needed for the `2 * s == i * (i + 1)` step, or R1 if linear enough). Depends on V1 and K3.
 - **M1. `packages/math/` with `sum_to` and two more lemmas.** Depends on V2.
 - **B1. `biz`: `post` with REQ-001 and REQ-002 as contracts; runtime checks first, obligations when V1 and V2 are done.** Depends on L1 (runtime) and M1 (obligations).
