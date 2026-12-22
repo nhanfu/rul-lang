@@ -46,6 +46,8 @@ const OB_CELL_MAX = 64
 # L1 (D-M16): the ensures clauses of each function (OB_ENS + f) and its pure flag (OB_PURE + f), one entry per function
 const OB_ENS = 3883456
 const OB_PURE = 3899840
+# D-M28: 1 for a spec fn (ghost: no code, called only in a contract), by fn index (OB_SPEC + f)
+const OB_SPEC = 4311440
 # D-M17: the source tag of each fact of OB_FACT (same index): 1 req, 2 inv, 3 guard, 4 ssa, 5 cell
 const OB_FTAG = 3916224
 # D-M21: the defining row of each symbol (OB_DEF + sym; -1: none), used to expand a product of forms
@@ -53,7 +55,12 @@ const OB_DEF = 3981760
 # D-M27: the relevance selection of facts (ob_select): a mark per symbol and a selected flag per fact, both by epoch
 const OB_MARK = 4112832
 const OB_FSEL = 4245904
-const OB_TOT = 4311440
+# D-M28: spec records (8 per spec fn: C1, C2, C0, V0, V1, name token, fn index) and app atoms (4 per atom: spec index,
+# argument row, symbol, token). Both are program-wide (never reset per function).
+const OB_SPREC = 4327824
+const OB_SPA = 4327888
+const SPA_MAX = 256
+const OB_TOT = 4329168
 const NM_CAP = 1048576
 const X_CTR = 43
 const E_FORALL = 44
@@ -70,6 +77,22 @@ const G_OBSELM = 2119
 const G_OBSELC = 2120
 const G_OBEPOCH = 2121
 const G_OBPI = 2122
+# D-M28 (generator): app atoms, spec fns, and the chosen rule R9 (kind, names, hyp numbers, window, certificate)
+const G_OBSPN = 3607
+const G_OBSPC = 3608
+const G_R9K = 3609
+const G_R9A = 3610
+const G_R9B = 3611
+const G_R9C = 3612
+const G_R9I = 3613
+const G_R9J = 3614
+const G_R9FE = 3615
+const G_R9FNE = 3616
+const G_R9H0 = 3617
+const G_R9NH = 3618
+const G_R9CODE = 3619
+const G_R9BASE = 3620
+const G_SPECP = 3606
 const G_OBVC = 2106
 const G_OBNM = 2107
 const G_OBRQ = 2108
@@ -1067,6 +1090,9 @@ K_REQ = "requires"
 K_INV = "invariant"
 K_OBL = "--oblig"
 K_PI = "# proof_index"
+K_SPEC = "spec"
+K_SPEC_E2 = "a spec fn is not compiled: it may be called only in a contract"
+K_SPEC_END = "End 0"
 K_OB_E1 = "the proof slice does not support this statement"
 K_OB_E2 = "the proof slice does not support this expression"
 K_OB_E3 = "index and calls are not supported in a contract of the proof slice"
@@ -1097,6 +1123,11 @@ K_TAG_SSA = "ssa "
 K_TAG_CELL = "cell "
 K_OB_GOAL = "goal "
 K_OB_RULE = "rule R1"
+K_OB_R9 = "rule R9"
+K_SPEC_SHAPE = "a spec fn has the form: if n == 0 { return a }, if n == 1 { return b }, then return an integer combination of f(n - 1) and f(n - 2)"
+K_SPEC_KW = "spec "
+K_SRC_KW = "src "
+K_APP_KW = "app "
 K_OB_NOIDX = "index"
 K_OB_I1 = "index "
 K_OB_I2 = "may be out of range for `"
@@ -3527,6 +3558,8 @@ fn rx::parse_fn(flags: i64) -> i64 {
   r_ob[OB_ENS + ix] = ens_first
   r_ob[OB_PURE + ix] = r_globals[G_PUREP]
   r_globals[G_PUREP] = 0
+  r_ob[OB_SPEC + ix] = r_globals[G_SPECP]
+  r_globals[G_SPECP] = 0
   if (0 < ens_first) && (ret == "Y_VOID") {
     rx::failt(nt, "K_CTR_E6.off", "K_CTR_E6.len")
   }
@@ -3561,6 +3594,11 @@ fn rx::parse_item() -> i64 {
   n_v = 0
   fl_v = 0
   # L1 (D-M16 section 2): `pure` is a modifier only before `fn` (it stays an identifier elsewhere, as in vfy.rux)
+  # D-M28: `spec fn` is a ghost function (see OB_SPEC). `spec` stays an identifier unless a fn follows it
+  if rx::kw("K_SPEC.off", "K_SPEC.len") == 1 && rx::kw1("K_S113.off", "K_S113.len") == 1 {
+    rx::adv()
+    r_globals[G_SPECP] = 1
+  }
   if rx::kw("K_PURE.off", "K_PURE.len") == 1 {
     rx::adv()
     if !(rx::kw("K_S113.off", "K_S113.len") == 1) {
@@ -7880,6 +7918,9 @@ fn rx::lower_call(p0: i64, p1: i64) -> i64 {
     }
   }
   if (-1) < f {
+    if r_ob[OB_SPEC + f] == 1 {
+      rx::failt(tok, "K_SPEC_E2.off", "K_SPEC_E2.len")
+    }
     if r_funs[(f << 4) + "FN_WORK"] == 3 {
       rx::cfailt(tok, "K_S644.off", "K_S644.len")
     }
@@ -10297,8 +10338,47 @@ fn rx::ck_expr(e: i64) -> i64 {
   return rx::ck_cond(e)
 }
 
+# has_spec(e): the expression calls a spec fn (D-M28), at any depth of the operators and call arguments
+fn rx::has_spec(e: i64) -> i64 {
+  if e == 0 {
+    return 0
+  }
+  let k = r_ast[(e << 3) + "A_KIND"]
+  if k == "E_CALL" {
+    let f = rx::find_fn(r_ast[(e << 3) + "A_TOK"])
+    if (-1) < f {
+      if r_ob[OB_SPEC + f] == 1 {
+        return 1
+      }
+    }
+    var x = r_ast[(e << 3) + "A_A"]
+    loop {
+      break if x == 0
+      if rx::has_spec(x) == 1 {
+        return 1
+      }
+      x = r_ast[(x << 3) + "A_NEXT"]
+    }
+    return 0
+  }
+  if (k == "E_BIN") || (k == "E_INDEX") {
+    if rx::has_spec(r_ast[(e << 3) + "A_A"]) == 1 {
+      return 1
+    }
+    return rx::has_spec(r_ast[(e << 3) + "A_B"])
+  }
+  if k == "E_UN" {
+    return rx::has_spec(r_ast[(e << 3) + "A_A"])
+  }
+  return 0
+}
+
 # ck_clause(c, mode): one clause (an X_CTR node) as checks; mode is G_CTR: 1 requires, 2 ensures, 3 invariant
 fn rx::ck_clause(c: i64, mode: i64) -> i64 {
+  # D-M28: a clause that calls a spec fn is ghost: the proof checks it, the program never evaluates it
+  if rx::has_spec(r_ast[(c << 3) + "A_A"]) == 1 {
+    return 0
+  }
   let save = r_globals[G_CTR]
   r_globals[G_CTR] = mode
   rx::ck_expr(r_ast[(c << 3) + "A_A"])
@@ -12545,6 +12625,14 @@ fn rx::lower_fn(p0: i64) -> i64 {
   rx::putsp()
   rx::put_fname(tok)
   rx::putnl()
+  # D-M28: a spec fn has no code. Its function keeps its number (the ids are dense) with an empty body; it is never
+  # called (lower_call refuses a call outside a contract) and its contracts are ghost (ck_clause).
+  if r_ob[OB_SPEC + r_globals[G_CURFN]] == 1 {
+    rx::puts("K_SPEC_END.off", "K_SPEC_END.len")
+    rx::putnl()
+    rx::putnl()
+    return 0
+  }
   # L1: each requires is checked on entry, inside the function, before the body (D-M16)
   rx::ck_list(r_ob[OB_REQ + r_globals[G_CURFN]], 1)
   rx::lower_fnbody(r_ast[(p0 << 3) + "A_C"])
@@ -13076,6 +13164,14 @@ fn rx::ob_sym(kind: i64, tok: i64, ver: i64) -> i64 {
     rx::ob_nbn(ver)
   }
   if kind == 2 {
+    rx::ob_nb(36)
+    rx::ob_nbn(ver)
+  }
+  if kind == 5 {
+    # D-M28: a spec atom is named app$<index in the table of app atoms>
+    rx::ob_nb(97)
+    rx::ob_nb(112)
+    rx::ob_nb(112)
     rx::ob_nb(36)
     rx::ob_nbn(ver)
   }
@@ -13785,6 +13881,17 @@ fn rx::ob_call(e: i64, mode: i64, emit: i64) -> i64 {
     na = na + 1
     x = r_ast[(x << 3) + "A_NEXT"]
   }
+  # D-M28: a call of a spec fn is an atom of the spec (its value, no effect on the cells)
+  let sf = rx::find_fn(ct)
+  if 0 <= sf {
+    if r_ob[OB_SPEC + sf] == 1 {
+      if !(na == 1) {
+        rx::failt(ct, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+      }
+      let aj = rx::spec_atom_idx(rx::spec_idx(sf), a0, ct)
+      return rx::ob_lin_var(r_ob[OB_SPA + 4 * aj + 2])
+    }
+  }
   # the callee may write any region (no effect summary): every cell is forgotten (D-M12)
   rx::ob_cell_clear()
   if emit == 1 {
@@ -13938,6 +14045,13 @@ fn rx::ob_no_index(e: i64) -> i64 {
     rx::failt(r_ast[(e << 3) + "A_TOK"], "K_OB_E3.off", "K_OB_E3.len")
   }
   if k == "E_CALL" {
+    # D-M28: a call of a spec fn is allowed in a contract (it is an atom); any other call is refused
+    let sf = rx::find_fn(r_ast[(e << 3) + "A_TOK"])
+    if 0 <= sf {
+      if r_ob[OB_SPEC + sf] == 1 {
+        return 0
+      }
+    }
     rx::failt(r_ast[(e << 3) + "A_TOK"], "K_OB_E3.off", "K_OB_E3.len")
   }
   if k == "E_BIN" {
@@ -14871,6 +14985,531 @@ fn rx::pi_header() -> i64 {
   return 1
 }
 
+# ---------------------------------------------------------------- spec functions (D-M28, generator)
+# spec_idx(f): the index of the spec fn f among the spec fns (the order of the records), or -1
+fn rx::spec_idx(f: i64) -> i64 {
+  if f < 0 {
+    return -1
+  }
+  if !(r_ob[OB_SPEC + f] == 1) {
+    return -1
+  }
+  var g = 0
+  var k = 0
+  loop {
+    break if !(g < f)
+    if r_ob[OB_SPEC + g] == 1 {
+      k = k + 1
+    }
+    g = g + 1
+  }
+  return k
+}
+
+# spec_base(s, nt, c): the statement s is `if n == c { return V }` (no else), and V is returned
+fn rx::spec_base(s: i64, nt: i64, c: i64) -> i64 {
+  if !(r_ast[(s << 3) + "A_KIND"] == "S_IF") {
+    rx::failt(r_ast[(s << 3) + "A_TOK"], "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+  }
+  let cd = r_ast[(s << 3) + "A_A"]
+  if !(r_ast[(cd << 3) + "A_KIND"] == "E_BIN") {
+    rx::failt(r_ast[(s << 3) + "A_TOK"], "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+  }
+  if !(r_toks[(r_ast[(cd << 3) + "A_TOK"] << 2) + "TK_KIND"] == "T_EQ") {
+    rx::failt(r_ast[(s << 3) + "A_TOK"], "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+  }
+  let x = r_ast[(cd << 3) + "A_A"]
+  let y = r_ast[(cd << 3) + "A_B"]
+  if !(r_ast[(x << 3) + "A_KIND"] == "E_IDENT") || !(rx::tkeqt(r_ast[(x << 3) + "A_TOK"], nt) == 1) {
+    rx::failt(r_ast[(s << 3) + "A_TOK"], "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+  }
+  if !(r_ast[(y << 3) + "A_KIND"] == "E_INT") || !(rx::tkint(r_ast[(y << 3) + "A_TOK"]) == c) {
+    rx::failt(r_ast[(s << 3) + "A_TOK"], "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+  }
+  let b = r_ast[(s << 3) + "A_B"]
+  if r_ast[(s << 3) + "A_C"] != 0 || b == 0 || r_ast[(b << 3) + "A_NEXT"] != 0 {
+    rx::failt(r_ast[(s << 3) + "A_TOK"], "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+  }
+  if !(r_ast[(b << 3) + "A_KIND"] == "S_RET") {
+    rx::failt(r_ast[(s << 3) + "A_TOK"], "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+  }
+  let v = r_ast[(b << 3) + "A_A"]
+  if v == 0 || !(r_ast[(v << 3) + "A_KIND"] == "E_INT") {
+    rx::failt(r_ast[(s << 3) + "A_TOK"], "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+  }
+  return rx::tkint(r_ast[(v << 3) + "A_TOK"])
+}
+
+# spec_sum(e, sgn, f, nt): add sgn times the value of e to the accumulators OB_TMP+180 (the coefficient of f(n - 1)),
+# OB_TMP+181 (of f(n - 2)) and OB_TMP+182 (the constant). Only + - * by a constant, unary -, integers and f(n - 1), f(n - 2).
+fn rx::spec_sum(e: i64, sgn: i64, f: i64, nt: i64) -> i64 {
+  let k = r_ast[(e << 3) + "A_KIND"]
+  let t = r_ast[(e << 3) + "A_TOK"]
+  if k == "E_INT" {
+    r_ob[OB_TMP + 182] = r_ob[OB_TMP + 182] + sgn * rx::tkint(t)
+    return 0
+  }
+  if k == "E_UN" {
+    if !(r_toks[(t << 2) + "TK_KIND"] == "T_MINUS") {
+      rx::failt(t, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+    }
+    return rx::spec_sum(r_ast[(e << 3) + "A_A"], 0 - sgn, f, nt)
+  }
+  if k == "E_BIN" {
+    let op = r_toks[(t << 2) + "TK_KIND"]
+    let a = r_ast[(e << 3) + "A_A"]
+    let b = r_ast[(e << 3) + "A_B"]
+    if op == "T_PLUS" {
+      rx::spec_sum(a, sgn, f, nt)
+      return rx::spec_sum(b, sgn, f, nt)
+    }
+    if op == "T_MINUS" {
+      rx::spec_sum(a, sgn, f, nt)
+      return rx::spec_sum(b, 0 - sgn, f, nt)
+    }
+    if op == "T_STAR" {
+      if r_ast[(a << 3) + "A_KIND"] == "E_INT" {
+        return rx::spec_sum(b, sgn * rx::tkint(r_ast[(a << 3) + "A_TOK"]), f, nt)
+      }
+      if r_ast[(b << 3) + "A_KIND"] == "E_INT" {
+        return rx::spec_sum(a, sgn * rx::tkint(r_ast[(b << 3) + "A_TOK"]), f, nt)
+      }
+    }
+    rx::failt(t, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+  }
+  if k == "E_CALL" {
+    if !(rx::find_fn(t) == f) {
+      rx::failt(t, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+    }
+    let arg = r_ast[(e << 3) + "A_A"]
+    if arg == 0 || !(r_ast[(arg << 3) + "A_NEXT"] == 0) {
+      rx::failt(t, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+    }
+    if !(r_ast[(arg << 3) + "A_KIND"] == "E_BIN") || !(r_toks[(r_ast[(arg << 3) + "A_TOK"] << 2) + "TK_KIND"] == "T_MINUS") {
+      rx::failt(t, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+    }
+    let x = r_ast[(arg << 3) + "A_A"]
+    let y = r_ast[(arg << 3) + "A_B"]
+    if !(r_ast[(x << 3) + "A_KIND"] == "E_IDENT") || !(rx::tkeqt(r_ast[(x << 3) + "A_TOK"], nt) == 1) {
+      rx::failt(t, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+    }
+    if !(r_ast[(y << 3) + "A_KIND"] == "E_INT") {
+      rx::failt(t, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+    }
+    let d = rx::tkint(r_ast[(y << 3) + "A_TOK"])
+    if d == 1 {
+      r_ob[OB_TMP + 180] = r_ob[OB_TMP + 180] + sgn
+    } else if d == 2 {
+      r_ob[OB_TMP + 181] = r_ob[OB_TMP + 181] + sgn
+    } else {
+      rx::failt(t, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+    }
+    return 0
+  }
+  rx::failt(t, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+  return 0
+}
+
+# spec_extract(f): the record of the spec fn f from its body (one parameter n; `if n == 0 { return a }`, `if n == 1 { return b }`,
+# `return <combination of f(n - 1) and f(n - 2) and an integer>`). The kernel gets the same values twice (spec and src).
+fn rx::spec_extract(f: i64) -> i64 {
+  let frec = r_funs[(f << 4) + "FN_NODE"]
+  let decl = r_ast[(frec << 3) + "A_D"]
+  let ftok = r_ast[(decl << 3) + "A_TOK"]
+  let ps = r_funs[(f << 4) + "FN_PARAMS"]
+  if ps == 0 || !(r_ast[(ps << 3) + "A_NEXT"] == 0) {
+    rx::failt(ftok, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+  }
+  let nt = r_ast[(ps << 3) + "A_TOK"]
+  let s1 = r_ast[(decl << 3) + "A_C"]
+  if s1 == 0 {
+    rx::failt(ftok, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+  }
+  let s2 = r_ast[(s1 << 3) + "A_NEXT"]
+  if s2 == 0 {
+    rx::failt(ftok, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+  }
+  let s3 = r_ast[(s2 << 3) + "A_NEXT"]
+  if s3 == 0 || !(r_ast[(s3 << 3) + "A_NEXT"] == 0) {
+    rx::failt(ftok, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+  }
+  let v0 = rx::spec_base(s1, nt, 0)
+  let v1 = rx::spec_base(s2, nt, 1)
+  if !(r_ast[(s3 << 3) + "A_KIND"] == "S_RET") {
+    rx::failt(ftok, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+  }
+  let e = r_ast[(s3 << 3) + "A_A"]
+  if e == 0 {
+    rx::failt(ftok, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+  }
+  r_ob[OB_TMP + 180] = 0
+  r_ob[OB_TMP + 181] = 0
+  r_ob[OB_TMP + 182] = 0
+  rx::spec_sum(e, 1, f, nt)
+  let idx = rx::spec_idx(f)
+  let rb = OB_SPREC + 8 * idx
+  r_ob[rb] = r_ob[OB_TMP + 180]
+  r_ob[rb + 1] = r_ob[OB_TMP + 181]
+  r_ob[rb + 2] = r_ob[OB_TMP + 182]
+  r_ob[rb + 3] = v0
+  r_ob[rb + 4] = v1
+  r_ob[rb + 5] = ftok
+  r_ob[rb + 6] = f
+  r_globals[G_OBSPC] = idx + 1
+  return 0
+}
+
+# spec_atom_idx(idx, arg, tok): the index of the app atom "spec idx applied to arg" (the argument is expanded by the
+# definitions of its symbols first); a new atom is made when none has this spec and this argument (D-M28)
+fn rx::spec_atom_idx(idx: i64, arg: i64, tok: i64) -> i64 {
+  let ea = rx::ob_expand(arg, 6)
+  var a = arg
+  if 0 <= ea {
+    a = ea
+  }
+  let n = r_globals[G_OBSPN]
+  var j = 0
+  loop {
+    break if !(j < n)
+    if r_ob[OB_SPA + 4 * j] == idx {
+      if rx::ob_lin_eqv(r_ob[OB_SPA + 4 * j + 1], a) == 1 {
+        return j
+      }
+    }
+    j = j + 1
+  }
+  if !(n < SPA_MAX) {
+    rx::fail(tok, "K_OB_E7.off", "K_OB_E7.len")
+  }
+  let sym = rx::ob_sym(5, tok, n)
+  r_ob[OB_SPA + 4 * n] = idx
+  r_ob[OB_SPA + 4 * n + 1] = a
+  r_ob[OB_SPA + 4 * n + 2] = sym
+  r_ob[OB_SPA + 4 * n + 3] = tok
+  r_globals[G_OBSPN] = n + 1
+  return n
+}
+
+# ob_lin_eqv(a, b): the rows a and b are the same form (their difference has no term and no constant)
+fn rx::ob_lin_eqv(a: i64, b: i64) -> i64 {
+  let d = rx::ob_lin_sum(a, b, -1)
+  if !(r_ob[OB_LIN + d * 24] == 0) {
+    return 0
+  }
+  if !(r_ob[OB_LIN + d * 24 + 1] == 0) {
+    return 0
+  }
+  return 1
+}
+
+# spec_decls(): the spec lines, the src lines (the same records) and the app lines, into the header (written first)
+fn rx::spec_decls() -> i64 {
+  r_globals[G_DST] = 0
+  let ns = r_globals[G_OBSPC]
+  var pass = 0
+  loop {
+    break if !(pass < 2)
+    var i = 0
+    loop {
+      break if !(i < ns)
+      if pass == 0 {
+        rx::puts("K_SPEC_KW.off", "K_SPEC_KW.len")
+      } else {
+        rx::puts("K_SRC_KW.off", "K_SRC_KW.len")
+      }
+      let rb = OB_SPREC + 8 * i
+      rx::putt(r_ob[rb + 5])
+      var k = 0
+      loop {
+        break if !(k < 5)
+        rx::putsp()
+        rx::putn(r_ob[rb + k])
+        k = k + 1
+      }
+      rx::putnl()
+      i = i + 1
+    }
+    pass = pass + 1
+  }
+  var j = 0
+  loop {
+    break if !(j < r_globals[G_OBSPN])
+    let rb = OB_SPREC + 8 * r_ob[OB_SPA + 4 * j]
+    rx::puts("K_APP_KW.off", "K_APP_KW.len")
+    rx::ob_sym_out(r_ob[OB_SPA + 4 * j + 2])
+    rx::putsp()
+    rx::putt(r_ob[rb + 5])
+    rx::putsp()
+    rx::ob_print_lin(r_ob[OB_SPA + 4 * j + 1])
+    rx::putnl()
+    j = j + 1
+  }
+  return 0
+}
+
+# ob_row_zero(row): the row has no term and no constant
+fn rx::ob_row_zero(row: i64) -> i64 {
+  if !(r_ob[OB_LIN + row * 24] == 0) {
+    return 0
+  }
+  if !(r_ob[OB_LIN + row * 24 + 1] == 0) {
+    return 0
+  }
+  return 1
+}
+
+# ---------------------------------------------------------------- rule R9 (D-M28, generator)
+# ob_cert9(goal, h0, nh): a certificate of R9 over the nh facts from h0 (all in the window), the two derived facts
+# G_R9FE and G_R9FNE, and the negated goal. The kernel repeats the sum (R1 with two more atoms). Returns the mask (0: none).
+fn rx::ob_cert9(goal: i64, h0: i64, nh: i64) -> i64 {
+  let m = nh + 3
+  if 14 < m {
+    return 0
+  }
+  var j = 0
+  loop {
+    break if !(j < nh)
+    r_ob[OB_TMP + 160 + j] = rx::ob_tighten(r_ob[OB_FACT + h0 + j])
+    j = j + 1
+  }
+  r_ob[OB_TMP + 160 + nh] = rx::ob_tighten(r_globals[G_R9FE])
+  r_ob[OB_TMP + 160 + nh + 1] = rx::ob_tighten(r_globals[G_R9FNE])
+  r_ob[OB_TMP + 160 + nh + 2] = rx::ob_tighten(rx::ob_lin_sum(rx::ob_lin_const(-1), goal, -1))
+  let total = 1 << m
+  var mk = 1
+  loop {
+    break if !(mk < total)
+    if rx::ob_mask_ok(mk, m, 2) == 1 {
+      r_globals[G_OBCBS] = 2
+      return mk
+    }
+    mk = mk + 1
+  }
+  if m <= 12 {
+    var total3 = 1
+    var t = 0
+    loop {
+      break if !(t < m)
+      total3 = total3 * 3
+      t = t + 1
+    }
+    var code = 1
+    loop {
+      break if !(code < total3)
+      if rx::ob_mask_ok(code, m, 3) == 1 {
+        r_globals[G_OBCBS] = 3
+        return code
+      }
+      code = code + 1
+    }
+  }
+  return 0
+}
+
+# ob_r9_go(goal, nf): the window of the facts (the last 11 in scope) and a certificate of R9 over it; the choice is kept
+fn rx::ob_r9_go(goal: i64, nf: i64) -> i64 {
+  var nh = nf
+  if 11 < nh {
+    nh = 11
+  }
+  let h0 = nf - nh
+  let code = rx::ob_cert9(goal, h0, nh)
+  if code == 0 {
+    return 0
+  }
+  r_globals[G_R9H0] = h0
+  r_globals[G_R9NH] = nh
+  r_globals[G_R9CODE] = code
+  r_globals[G_R9BASE] = r_globals[G_OBCBS]
+  return 1
+}
+
+# ob_r9_base_try(j, goal, nf): kind 9, the atom j is F(c) with c = 0 or 1: the derived facts A - V and V - A
+fn rx::ob_r9_base_try(j: i64, goal: i64, nf: i64) -> i64 {
+  let idx = r_ob[OB_SPA + 4 * j]
+  let a = r_ob[OB_SPA + 4 * j + 1]
+  if !(r_ob[OB_LIN + a * 24] == 0) {
+    return 0
+  }
+  let c = r_ob[OB_LIN + a * 24 + 1]
+  var v = 0
+  if c == 0 {
+    v = r_ob[OB_SPREC + 8 * idx + 3]
+  } else if c == 1 {
+    v = r_ob[OB_SPREC + 8 * idx + 4]
+  } else {
+    return 0
+  }
+  let sa = r_ob[OB_SPA + 4 * j + 2]
+  r_globals[G_R9FE] = rx::ob_lin_sum(rx::ob_lin_var(sa), rx::ob_lin_const(0 - v), 1)
+  r_globals[G_R9FNE] = rx::ob_lin_sum(rx::ob_lin_const(v), rx::ob_lin_var(sa), -1)
+  r_globals[G_R9K] = 9
+  r_globals[G_R9A] = sa
+  return rx::ob_r9_go(goal, nf)
+}
+
+# ob_r9_rec_try(j, goal, nf): kind 11, the atom j is F(L + 2) with the fact L >= 0 in the window: F(L+2) - C1 F(L+1)
+# - C2 F(L) - C0 = 0 (the atoms F(L+1) and F(L) are made when they are missing)
+fn rx::ob_r9_rec_try(j: i64, goal: i64, nf: i64) -> i64 {
+  let idx = r_ob[OB_SPA + 4 * j]
+  let la = r_ob[OB_SPA + 4 * j + 1]
+  let tok = r_ob[OB_SPA + 4 * j + 3]
+  let ll = rx::ob_lin_sum(la, rx::ob_lin_const(2), -1)
+  var nh = nf
+  if 11 < nh {
+    nh = 11
+  }
+  let h0 = nf - nh
+  var side = 0
+  var f = h0
+  loop {
+    break if !(f < nf)
+    if rx::ob_lin_eqv(r_ob[OB_FACT + f], ll) == 1 {
+      side = 1
+    }
+    f = f + 1
+  }
+  if side == 0 {
+    return 0
+  }
+  let jb = rx::spec_atom_idx(idx, rx::ob_lin_sum(la, rx::ob_lin_const(1), -1), tok)
+  let jc = rx::spec_atom_idx(idx, ll, tok)
+  let sa = r_ob[OB_SPA + 4 * j + 2]
+  let sb = r_ob[OB_SPA + 4 * jb + 2]
+  let sc = r_ob[OB_SPA + 4 * jc + 2]
+  let c1 = r_ob[OB_SPREC + 8 * idx]
+  let c2 = r_ob[OB_SPREC + 8 * idx + 1]
+  let c0 = r_ob[OB_SPREC + 8 * idx + 2]
+  var fe = rx::ob_lin_var(sa)
+  if !(c1 == 0) {
+    fe = rx::ob_lin_sum(fe, rx::ob_lin_var(sb), 0 - c1)
+  }
+  if !(c2 == 0) {
+    fe = rx::ob_lin_sum(fe, rx::ob_lin_var(sc), 0 - c2)
+  }
+  fe = rx::ob_lin_sum(fe, rx::ob_lin_const(0 - c0), 1)
+  r_globals[G_R9FE] = fe
+  r_globals[G_R9FNE] = rx::ob_lin_sum(rx::ob_lin_const(0), fe, -1)
+  r_globals[G_R9K] = 11
+  r_globals[G_R9A] = sa
+  r_globals[G_R9B] = sb
+  r_globals[G_R9C] = sc
+  return rx::ob_r9_go(goal, nf)
+}
+
+# ob_r9_cong_try(j, k, goal, nf): kind 10, the atoms j and k of one spec fn with the args LA and LB: the window has the
+# hyps X >= 0 and -X >= 0 for X = LA - LB; the derived facts A_j - A_k and A_k - A_j
+fn rx::ob_r9_cong_try(j: i64, k: i64, goal: i64, nf: i64) -> i64 {
+  if j == k {
+    return 0
+  }
+  if !(r_ob[OB_SPA + 4 * j] == r_ob[OB_SPA + 4 * k]) {
+    return 0
+  }
+  let x = rx::ob_lin_sum(r_ob[OB_SPA + 4 * j + 1], r_ob[OB_SPA + 4 * k + 1], -1)
+  var nh = nf
+  if 11 < nh {
+    nh = 11
+  }
+  let h0 = nf - nh
+  var p = -1
+  var q = -1
+  var f = h0
+  loop {
+    break if !(f < nf)
+    if p < 0 {
+      if rx::ob_lin_eqv(r_ob[OB_FACT + f], x) == 1 {
+        p = f
+      }
+    }
+    if q < 0 {
+      if rx::ob_row_zero(rx::ob_lin_sum(r_ob[OB_FACT + f], x, 1)) == 1 {
+        q = f
+      }
+    }
+    f = f + 1
+  }
+  if p < 0 || q < 0 {
+    return 0
+  }
+  let sa = r_ob[OB_SPA + 4 * j + 2]
+  let sb = r_ob[OB_SPA + 4 * k + 2]
+  r_globals[G_R9I] = p - h0 + 1
+  r_globals[G_R9J] = q - h0 + 1
+  r_globals[G_R9FE] = rx::ob_lin_sum(rx::ob_lin_var(sa), rx::ob_lin_var(sb), -1)
+  r_globals[G_R9FNE] = rx::ob_lin_sum(rx::ob_lin_var(sb), rx::ob_lin_var(sa), -1)
+  r_globals[G_R9K] = 10
+  r_globals[G_R9A] = sa
+  r_globals[G_R9B] = sb
+  return rx::ob_r9_go(goal, nf)
+}
+
+# ob_r9_try(goal, nf): the first rule R9 (base, then recurrence, then congruence) that certifies goal
+fn rx::ob_r9_try(goal: i64, nf: i64) -> i64 {
+  let n = r_globals[G_OBSPN]
+  var j = 0
+  loop {
+    break if !(j < n)
+    if rx::ob_r9_base_try(j, goal, nf) == 1 {
+      return 1
+    }
+    j = j + 1
+  }
+  j = 0
+  loop {
+    break if !(j < n)
+    if rx::ob_r9_rec_try(j, goal, nf) == 1 {
+      return 1
+    }
+    j = j + 1
+  }
+  j = 0
+  loop {
+    break if !(j < n)
+    var k = 0
+    loop {
+      break if !(k < n)
+      if rx::ob_r9_cong_try(j, k, goal, nf) == 1 {
+        return 1
+      }
+      k = k + 1
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# ob_r9_line(nh, mask): the rule of the chosen R9 (its names, the hyp numbers of a congruence, then the certificate)
+fn rx::ob_r9_line(nh: i64, mask: i64) -> i64 {
+  let kd = r_globals[G_R9K]
+  rx::puts("K_OB_R9.off", "K_OB_R9.len")
+  rx::putsp()
+  rx::ob_sym_out(r_globals[G_R9A])
+  if kd == 10 {
+    rx::putsp()
+    rx::ob_sym_out(r_globals[G_R9B])
+    rx::putsp()
+    rx::putn(r_globals[G_R9I])
+    rx::putsp()
+    rx::putn(r_globals[G_R9J])
+  }
+  if kd == 11 {
+    rx::putsp()
+    rx::ob_sym_out(r_globals[G_R9B])
+    rx::putsp()
+    rx::ob_sym_out(r_globals[G_R9C])
+  }
+  var j = 0
+  loop {
+    break if !(j < nh + 3)
+    rx::putsp()
+    rx::putc("C_ZERO" + rx::ob_digit(mask, j, r_globals[G_OBCBS]))
+    j = j + 1
+  }
+  rx::putnl()
+  return 0
+}
+
 fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
   let p2 = r_ob[OB_TMP + 220]
   let p3 = r_ob[OB_TMP + 221]
@@ -14879,10 +15518,22 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
   if 64 < nf {
     h0 = nf - 64
   }
-  let nh = rx::ob_select(goal, h0)
+  var nh = rx::ob_select(goal, h0)
   var mask = 0
+  var r9 = 0
   if r_globals[G_OBR4] == 0 {
     mask = rx::ob_cert(goal, h0, nh)
+  }
+  # D-M28: no certificate of R1: a spec fact (the unfolding of an app atom) may give one, by rule R9
+  if mask == 0 && r_globals[G_OBR4] == 0 && 0 < r_globals[G_OBSPN] {
+    if rx::ob_r9_try(goal, nf) == 1 {
+      r9 = 1
+      h0 = r_globals[G_R9H0]
+      nh = r_globals[G_R9NH]
+      mask = r_globals[G_R9CODE]
+      r_globals[G_OBCBS] = r_globals[G_R9BASE]
+      r_globals[G_OBSELM] = 0
+    }
   }
   # D-M31: under the proof_index switch an index obligation without a certificate is a compile error (the kernel is not asked)
   if kind == 1 && mask == 0 && r_globals[G_OBR4] == 0 && r_globals[G_OBPI] == 1 {
@@ -14939,6 +15590,10 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
     rx::putnl()
     return 0
   }
+  if r9 == 1 {
+    rx::ob_r9_line(nh, mask)
+    return 0
+  }
   rx::puts("K_OB_RULE.off", "K_OB_RULE.len")
   var j = 0
   loop {
@@ -14953,6 +15608,9 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
 
 # oblig_fn(f): the parameter symbols of function f, then its requires and body
 fn rx::oblig_fn(f: i64) -> i64 {
+  if r_ob[OB_SPEC + f] == 1 {
+    return 0
+  }
   r_globals[G_OBNC] = 0
   r_globals[G_OBNF] = 0
   r_globals[G_OBNV] = 0
@@ -14989,7 +15647,16 @@ fn rx::oblig_fn(f: i64) -> i64 {
 fn rx::oblig_all() -> i64 {
   r_globals[G_DST] = 1
   r_globals[G_OBN] = 0
+  # D-M28: the records of the spec fns, read from their bodies (a body of another form is refused here)
   var f = 0
+  loop {
+    break if !(f < r_globals[G_NFN])
+    if r_ob[OB_SPEC + f] == 1 {
+      rx::spec_extract(f)
+    }
+    f = f + 1
+  }
+  f = 0
   loop {
     break if !(f < r_globals[G_NFN])
     let frec = r_funs[(f << 4) + "FN_NODE"]
@@ -15000,6 +15667,7 @@ fn rx::oblig_all() -> i64 {
     }
     f = f + 1
   }
+  rx::spec_decls()
   return 0
 }
 

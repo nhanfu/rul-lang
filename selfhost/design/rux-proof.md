@@ -482,6 +482,32 @@ closed: adding a rule is a decision here.
   whose check is off (`r_globals[G_OBPI] == 9`) writes the obligations of `bad_proof_index.rux` and the kernel refuses them.
   Result: check_proof 55/0 -> 57/0 (`bad_proof_index` and the switch mutant).
 
+- D-M28. Spec fn, option B (run 5). A `spec fn` is compiled to nothing: a call of it is refused in a body (`K_SPEC_E2`,
+  rux.rux) and allowed in a contract, where it is an atom `app$N` of the proof. The IR carries the equation of each spec fn
+  (`spec NAME C1 C2 C0 V0 V1`: f(n) = C1 f(n-1) + C2 f(n-2) + C0 for n >= 2, f(0) = V0, f(1) = V1) and the same equation
+  from the source (`src ...`). The kernel checks the two lines are equal (E_SRC), so a wrong equation in the IR is refused
+  by the source check, and a wrong recurrence is refused by R9. The app atoms are `app NAME FUN LIN` (the argument LIN).
+  R9 (kernel, `parse_r9`): base `f(c) = V` for c = 0 or 1; congruence (two atoms of one fn with args X and X: hyps X >= 0,
+  -X >= 0); recurrence (`f(L+2) = C1 f(L+1) + C2 f(L) + C0` for a fact L >= 0). R9 is R1 with two more derived facts
+  (the unfolding), not a trusted rule: the kernel repeats the sum. Generator (rux.rux, `--oblig`): spec records from the
+  body (`spec_extract`, the shape `if n == 0 { return a }`, `if n == 1 { return b }`, `return` a combination of f(n-1), f(n-2)),
+  app atoms in contracts (`spec_atom_idx`), R9 candidates when R1 has no certificate (`ob_r9_try`), the declarations in the header.
+  Gates: kernel tests `accept/spec_base`, `spec_fib_step`, `spec_cong` accepted; mutants `spec_wrong_rec`, `spec_src_mismatch`,
+  `spec_no_side`, `spec_app_gap`, `spec_cong_args` refused; `bad_spec_call.rerr` (a spec call in a body). The gate
+  `ok_fib_iter` is NOT met (BLOCKED, see section 13): `fib_iter` needs |fib(i)| <= 2^24 in the kernel (`ob_fits`, the proof
+  slice's bound), which no fact gives; the sum a + b is then opaque. Bound lemmas (fib monotone or bounded for 0 <= n <= 20)
+  come with D-M30. Also open: the generator's R9 window is the last 11 facts; the side facts of an invariant may be earlier
+  (needs a relevance selection by symbol, as `ob_select`). `bad_fib_iter` is not written (it would pass trivially until the ok case works).
+- D-M29. sum_to (run 5): BLOCKED, a decision for the user. The strengthened invariant `2*s == i*(i+1)` is linear over the
+  monomial atoms (D-M21), but the exit step needs `i*i == n*n` from `i == n`, which is not linear: R2 substitutes an atom
+  for an atom (`i` for `n`), it cannot rewrite a monomial `i*i` (the atom of `i*i`) in `n`. The fallback `n <= 1000` does not
+  help: R1 cannot derive `i*i - n*n == 0` from `i - n == 0`. Options: (a) a new rule R10 (substitution under a monomial,
+  checked by the kernel as `poly(i) - poly(n) = (i - n) * q` with q a small polynomial); (b) state the exit as `2*s == n*(n+1)`
+  and prove `i*(i+1) == n*(n+1)` from `i == n` with a rule that substitutes in a monomial (the same as (a)).
+  Not implemented in run 5.
+- D-M30. M1 lemmas in packages/math: NOT STARTED. Red test first (the brief). Depends on D-M28 (the spec fn) and D-M29
+  (sum closed form); a fib bound lemma (fib(n) <= 6765 for 0 <= n <= 20) is the input `ok_fib_iter` needs (section 13).
+
 ## 8. Phases and gates
 
 - **L2. Benchmark gate for contract overhead (D-P8a).** Measure `debit` with and without contracts on a 16-slot array
@@ -604,3 +630,23 @@ their `.out` (no change; the run added only `ok_square`, `bad_square`, `ok_selec
   self-check (D-M26).
 - Limits still open: the exit code of a failed contract is 63, which a program's own `sys_exit(63)` shares (D-M16
   amended; a decision for the user, the ISA is frozen). `selfhost/rux.rux` is over 5000 lines (D-M11, not split).
+
+## 13. Status after run 5 (brief run5: D-M28 to D-M31)
+
+Gates after the run-5 changes (real numbers): check_proof 66/0 (run 4: 55), check_rux 240/0, check_vfy corpus 217/0 diff,
+mutants 684/0, rux mutants 4/0, check_x64 291 same, fixpoint ok (318470 bytes), check_cli 115 same, check_summary 1069 same,
+check_bench 83 same, tier0 30/0, tier0_f64 20/0, bootstrap stage 2 == stage 3. The check_summary stderr lines ("cannot open
+packages/tls/tls.rul", "stdlib/vec.rul", "packages/ws_frame") are older than run 5 and do not change the counts.
+
+- D-M31 (proof_index switch): DONE, committed 3084a46.
+- D-M28 (spec fn): PARTLY DONE. The kernel (R9, spec/src/app lines, the source check), the parser (spec fn, ghost contracts,
+  refused calls in bodies) and the generator (records, atoms, R9 candidates, declarations) are in place and their tests pass.
+  The gate `ok_fib_iter` is NOT met. Its test program is kept outside the harness (it has no `.out`): it is blocked on the
+  fib bound (D-M28 text). Decision needed from the user: prove a bound lemma for fib first (in packages/math, D-M30), or
+  accept the test as a spec-only example with a bounded domain (n <= 2, which needs fib(2) and fib(3) from R9 recurrences).
+- D-M29 (sum_to): BLOCKED on a new rule (monomial substitution, D-M29 text). Decision needed from the user: option (a),
+  a rule R10 for substitution under a monomial, or drop the exit obligation and state the loop invariant without the closed form.
+- D-M30 (M1 lemmas in packages/math): NOT STARTED, blocked by D-M28 (ok case) and D-M29.
+- Known conflict (D-M16 amended, not resolved): a failed contract exits with 63, which a program's own `sys_exit(63)` shares.
+  The ISA is frozen; a decision for the user.
+- Biz repo (`/home/nhanjs/projects/biz`): no change in run 5 (B1 on rux-proof-b1, B2 on rux-proof-b2 from run 4, unchanged).
