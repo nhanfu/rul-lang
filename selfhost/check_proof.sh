@@ -63,6 +63,18 @@ for f in "$T"/ir/*.oblig; do
   ok
 done
 
+# For every selfhost/tests/proof/accept/NAME.oblig (D-M19): the kernel must accept it, stdout = NAME.out, and the file
+# must be canonical (`oblig --print` reproduces it byte for byte).
+for f in "$T"/accept/*.oblig; do
+  [ -f "$f" ] || continue
+  n=$(basename "$f" .oblig)
+  if ! "$W/oblig" < "$f" > "$W/out" 2> "$W/err"; then bad "accept/$n" "kernel refuses: $(head -n 1 "$W/err")"; continue; fi
+  cmp -s "$W/out" "$T/accept/$n.out" || { bad "accept/$n" "kernel output differs"; continue; }
+  if ! "$W/oblig" --print < "$f" > "$W/p" 2> "$W/err"; then bad "accept/$n" "kernel rejects the IR: $(head -n 1 "$W/err")"; continue; fi
+  cmp -s "$W/p" "$f" || { bad "accept/$n" "round trip differs"; continue; }
+  ok
+done
+
 for f in "$T"/mutants/*.oblig; do
   [ -f "$f" ] || continue
   n=$(basename "$f" .oblig)
