@@ -13,6 +13,9 @@ The kernel reads only the `.oblig` text. It does not read Rux source and does no
 
 A file starts with its declarations, in this order (D-M28, D-M32): `spec NAME C1 C2 C0 V0 V1` and `src ...`
 for each spec fn, `app NAME F LIN` for each app atom, and `mono NAME A B` for each monomial (NAME = A * B, D-M32).
+Then, after the monos (D-P46): `cell NAME REG VER LIN` for each cell atom (NAME is REG[LIN] in state VER, a natural number),
+then `store REG V W S LIN` for each store (region REG written at the index name S with the value LIN, from state V to W = V + 1;
+one store per (REG, V)). All cell lines come before all store lines.
 Then the obligations. Each obligation is exactly these lines, in this order:
 
     obligation N           N = 1, 2, 3, ... in file order (consecutive, from 1)
@@ -77,6 +80,14 @@ Meaning:
   goal - L * L - K is identically zero. Claim: goal = L * L + K >= 0. The hyps are not read. Used for `use NAME(e)` of the
   lemma `lemma NAME(x: i64) ensures x * x >= 0 {}` (the generator's item F). Trust: the `mono` lines mean the products
   of their pairs (the same trust as R12, D-M21).
+- R14 (cell frame and write, D-P46). `rule R14 CASE DIR OLD NEW`: OLD and NEW are cells of one region with the same index form K;
+  OLD is at version V of a store (S, VAL), NEW at version W. CASE 0 (K < S) or 1 (K > S): the case fact `S - K - 1 >= 0` (resp.
+  `K - S - 1 >= 0`) is a hyp of this obligation; CASE 2 (K = S, the write): the hyps `K - S >= 0` and `S - K >= 0` are both there.
+  The goal must be identically NEW - OLD (CASE 0, 1) or NEW - VAL (CASE 2) when DIR 0, and the negative of that when DIR 1 (an exact
+  sum, xzero). Claim: the goal holds, since the store leaves R[K] unchanged for K < S and K > S, and writes VAL at K = S.
+  Trust: the `cell` and `store` lines state the meaning of the atoms and the store; the kernel checks their use, not their source
+  (the generator writes them). A frame at K = S (a store name S with no other index) is accepted only when the hyps are
+  contradictory, which is vacuous. Refused: the same atom before and after a store (the versions must be V and V + 1).
 - R3 (D-P14 note): a hyp or the goal that has VAR through an app argument or a monomial is refused (the name test does not see it).
 - R5 (case split, D-M19). `rule R5 LIN B1 B2`: B1 and B2 < this number and accepted; both goals equal the goal; the hyps
   of B1 are hyps of this obligation or equal LIN; the hyps of B2 are hyps of this obligation or equal -LIN - 1.

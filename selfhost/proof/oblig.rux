@@ -67,6 +67,9 @@ const ST_NMONO = 19
 # D-P37 (run 16): set to 1 by evalspec when a value of a spec fn at a constant leaves |x| <= LIMIT (or the index is above EVAL_MAX)
 const ST_EVB = 20
 const EVAL_MAX = 1024
+# D-P46: the number of cell lines and of store lines
+const ST_NCELL = 21
+const ST_NSTORE = 22
 
 # r_ob fields of one obligation (obligation N is at slot (N-1) * OBF)
 const OB_AO = 0
@@ -110,6 +113,12 @@ const K_R12 = 14
 # D-P25 (run 13): the square rule `rule R13 K L` (kind K_R13): goal(o) = L * L + K with K >= 0, L a linear form whose
 # square the kernel expands over the declared monomials (the instance of the lemma x * x >= 0 at L, rule F of the plan)
 const K_R13 = 15
+# D-P46 (run 20): `rule R14 CASE DIR OLD NEW` (kind K_R14); the cell and store lines (ob::cell_line, ob::store_line)
+const K_R14 = 16
+const CELL_BASE = 2304
+const CELL_MAX = 64
+const STORE_BASE = 2560
+const STORE_MAX = 32
 
 # D-M32: monomial m at MONO_BASE + 3m: [name, A, B] for the declaration `mono NAME A B` (name = A * B)
 const MONO_BASE = 2048
@@ -214,6 +223,11 @@ data d0 {
   E_DUPMONO = "monomial declared twice"
   KW_PAIR = "pair "
   E_PAIR = "a pair line needs rule R3 and the rule needs five numbers: VAR, base, step, pair base, pair step"
+  KW_CELL = "cell "
+  KW_STORE = "store "
+  KW_R14 = "rule R14"
+  E_CELL = "a cell or store line is malformed, repeated, or out of order"
+  E_R14 = "rule R14 needs CASE (0, 1 or 2), DIR (0 or 1), and two declared cells"
 }
 
 # ---------------------------------------------------------------- output
@@ -798,6 +812,10 @@ fn ob::rule_kind() -> i64 {
   if ob::is("KW_R13.off", "KW_R13.len") == 1 {
     return 13
   }
+  # "rule R14" starts with "rule R1", so it is tested before R1 (D-P46)
+  if ob::is("KW_R14.off", "KW_R14.len") == 1 {
+    return 14
+  }
   if ob::is("KW_R1.off", "KW_R1.len") == 1 {
     return 1
   }
@@ -1161,6 +1179,8 @@ fn ob::obligation() -> i64 {
     ob::parse_r12(b)
   } else if rk == 13 {
     ob::parse_r13(b)
+  } else if rk == 14 {
+    ob::parse_r14(b)
   } else if rk == 9 {
     ob::parse_r9(b)
   } else {
@@ -1388,6 +1408,102 @@ fn ob::mono_line() -> i64 {
   return 0
 }
 
+# tokn(p, e): tok(p, e), or e when p is past the end of the line (D-P46)
+fn ob::tokn(p: i64, e: i64) -> i64 {
+  if p >= e {
+    return e
+  }
+  return ob::tok(p, e)
+}
+
+# decl_nat(p, q): the natural number in [p, q) of a cell or store line; otherwise the line is refused (D-P46)
+fn ob::decl_nat(p: i64, q: i64) -> i64 {
+  let v = ob::sint(p, q)
+  if r_st[ST_BAD] == 1 || v < 0 {
+    ob::fail("E_CELL.off", "E_CELL.len")
+  }
+  return v
+}
+
+# cell_index(sym): the cell atom named sym, or -1 (D-P46)
+fn ob::cell_index(sym: i64) -> i64 {
+  var j = 0
+  loop {
+    break if !(j < r_st[ST_NCELL])
+    if r_spec[CELL_BASE + 4 * j] == sym {
+      return j
+    }
+    j = j + 1
+  }
+  return -1
+}
+
+# store_index(reg, v): the store of region reg from state v, or -1 (D-P46)
+fn ob::store_index(reg: i64, v: i64) -> i64 {
+  var j = 0
+  loop {
+    break if !(j < r_st[ST_NSTORE])
+    if r_spec[STORE_BASE + 5 * j] == reg && r_spec[STORE_BASE + 5 * j + 1] == v {
+      return j
+    }
+    j = j + 1
+  }
+  return -1
+}
+
+# cell_line(): `cell NAME REG VER LIN` (D-P46): NAME is REG[LIN] in state VER. The record [NAME, REG, VER, LIN] is at
+# CELL_BASE + 4j. Cells come before the stores; names are unique.
+fn ob::cell_line() -> i64 {
+  let e = r_st[ST_LE]
+  let p = r_st[ST_LS] + 5
+  let q = ob::tokn(p, e)
+  let q2 = ob::tokn(q + 1, e)
+  let q3 = ob::tokn(q2 + 1, e)
+  let sym = ob::decl_name(p, q)
+  let reg = ob::decl_name(q + 1, q2)
+  let ver = ob::decl_nat(q2 + 1, q3)
+  if r_st[ST_NCELL] == CELL_MAX || r_st[ST_NSTORE] > 0 || q3 >= e || ob::cell_index(sym) >= 0 {
+    ob::fail("E_CELL.off", "E_CELL.len")
+  }
+  r_st[ST_CP] = q3 + 1
+  let form = ob::lin(e)
+  let base = CELL_BASE + 4 * r_st[ST_NCELL]
+  r_spec[base] = sym
+  r_spec[base + 1] = reg
+  r_spec[base + 2] = ver
+  r_spec[base + 3] = form
+  r_st[ST_NCELL] = r_st[ST_NCELL] + 1
+  return 0
+}
+
+# store_line(): `store REG V W S LIN` (D-P46): region REG is written at the index name S with the value LIN, from state V
+# to state W = V + 1. The record [REG, V, W, S, LIN] is at STORE_BASE + 5j; one store per (REG, V).
+fn ob::store_line() -> i64 {
+  let e = r_st[ST_LE]
+  let p = r_st[ST_LS] + 6
+  let q = ob::tokn(p, e)
+  let q2 = ob::tokn(q + 1, e)
+  let q3 = ob::tokn(q2 + 1, e)
+  let q4 = ob::tokn(q3 + 1, e)
+  let reg = ob::decl_name(p, q)
+  let v = ob::decl_nat(q + 1, q2)
+  let w = ob::decl_nat(q2 + 1, q3)
+  let idx = ob::decl_name(q3 + 1, q4)
+  if r_st[ST_NSTORE] == STORE_MAX || w != v + 1 || q4 >= e || ob::store_index(reg, v) >= 0 {
+    ob::fail("E_CELL.off", "E_CELL.len")
+  }
+  r_st[ST_CP] = q4 + 1
+  let val = ob::lin(e)
+  let base = STORE_BASE + 5 * r_st[ST_NSTORE]
+  r_spec[base] = reg
+  r_spec[base + 1] = v
+  r_spec[base + 2] = w
+  r_spec[base + 3] = idx
+  r_spec[base + 4] = val
+  r_st[ST_NSTORE] = r_st[ST_NSTORE] + 1
+  return 0
+}
+
 # item(): one line of the declarations (spec, src, app) or the next obligation. A line is read, and when it is an
 # obligation it is read again by obligation(). The three kinds keep their order (spec, src, app, obligations).
 fn ob::item() -> i64 {
@@ -1426,6 +1542,18 @@ fn ob::item() -> i64 {
       ob::fail("E_SRCMISS.off", "E_SRCMISS.len")
     }
     ob::mono_line()
+    return 0
+  }
+  # D-P46: the cell lines, then the store lines, both before the obligations
+  if ob::is("KW_CELL.off", "KW_CELL.len") == 1 || ob::is("KW_STORE.off", "KW_STORE.len") == 1 {
+    if 0 < r_st[ST_NOB] || r_st[ST_NSRC] != r_st[ST_NSP] {
+      ob::fail("E_CELL.off", "E_CELL.len")
+    }
+    if ob::is("KW_CELL.off", "KW_CELL.len") == 1 {
+      ob::cell_line()
+    } else {
+      ob::store_line()
+    }
     return 0
   }
   r_st[ST_POS] = pos
@@ -2012,6 +2140,37 @@ fn ob::parse_r13(b: i64) -> i64 {
   return 0
 }
 
+# parse_r14(b): `rule R14 CASE DIR OLD NEW` (D-P46). CASE 0 (K < S), 1 (K > S) or 2 (K = S, the write); DIR 0 or 1 (the sign
+# of the goal); OLD and NEW are cell names. OB_KV = 2 * CASE + DIR, OB_B3 = OLD, OB_B4 = NEW.
+fn ob::parse_r14(b: i64) -> i64 {
+  let e = r_st[ST_LE]
+  let s = r_st[ST_LS]
+  if s + 9 > e {
+    ob::fail("E_R14.off", "E_R14.len")
+  }
+  if ob::at(s + 8) != 32 {
+    ob::fail("E_RULE.off", "E_RULE.len")
+  }
+  r_st[ST_CP] = s + 9
+  let cs = ob::int_tok(e)
+  let dr = ob::int_tok(e)
+  let p = r_st[ST_CP]
+  let q = ob::tokn(p, e)
+  let q2 = ob::tokn(q + 1, e)
+  let old = ob::decl_name(p, q)
+  let nw = ob::decl_name(q + 1, q2)
+  if cs < 0 || cs > 2 || dr < 0 || dr > 1 || ob::cell_index(old) < 0 || ob::cell_index(nw) < 0 {
+    ob::fail("E_R14.off", "E_R14.len")
+  }
+  r_st[ST_CP] = q2 + 1
+  ob::rule_done(e)
+  r_ob[b + OB_KV] = 2 * cs + dr
+  r_ob[b + OB_B3] = old
+  r_ob[b + OB_B4] = nw
+  r_ob[b + OB_KIND] = K_R14
+  return 0
+}
+
 # parse_r11(b): `rule R11 VAR BODY W` (D-P14, the instance of a universal fact; D-P36 makes W a linear form). VAR is the name
 # of the universal variable (it must be the variable of obligation BODY), W the linear form the variable is instantiated
 # at (a canonical LIN, to the end of the line). VAR goes to OB_VAR, BODY to OB_BODY, the form W to OB_B2.
@@ -2387,6 +2546,73 @@ fn ob::r13(o: i64) -> i64 {
     i = i + 1
   }
   ob::xadd_const(0 - c0 * c0 - k)
+  return ob::xzero()
+}
+
+# hyp_is(b, s, k, ca): a hyp of the obligation at b is the case fact of the store name s against the index form k (D-P46):
+# ca 0: s - k - 1 >= 0; ca 1: k - s - 1 >= 0; ca 2: k - s >= 0; ca 3: s - k >= 0. The test is an exact sum: hyp - (a*s + c*k + k0)
+# is identically zero, with c = -a.
+fn ob::hyp_is(b: i64, s: i64, k: i64, ca: i64) -> i64 {
+  var a = 1
+  if ca == 1 || ca == 2 {
+    a = 0 - 1
+  }
+  var k0 = 0 - 1
+  if ca > 1 {
+    k0 = 0
+  }
+  let nh = r_ob[b + OB_NH]
+  let h0 = r_ob[b + OB_H0]
+  var i = 0
+  loop {
+    break if !(i < nh)
+    ob::xadd(h0 + i, 1)
+    ob::xadd_var(s, 0 - a)
+    ob::xadd(k, a)
+    ob::xadd_const(0 - k0)
+    if ob::xzero() == 1 {
+      return 1
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# r14(o): rule R14 CASE DIR OLD NEW (D-P46). OLD and NEW are cells of one region with one index form K: OLD at the version V
+# of a store (S, VAL), NEW at its version W. CASE 0 and 1 (the frame) need the case fact of K against S as a hyp; CASE 2 (the
+# write, K = S) needs the hyps K - S >= 0 and S - K >= 0. The goal must be identically NEW - OLD (DIR 0) or OLD - NEW (DIR 1)
+# for the frame, NEW - VAL or VAL - NEW for the write (xzero). The store is trusted, not checked (selfhost/proof/README.md, R14).
+fn ob::r14(o: i64) -> i64 {
+  let b = o * OBF
+  let cs = r_ob[b + OB_KV] / 2
+  let sg = 1 - 2 * (r_ob[b + OB_KV] - 2 * cs)
+  let cb = CELL_BASE + 4 * ob::cell_index(r_ob[b + OB_B3])
+  let nb = CELL_BASE + 4 * ob::cell_index(r_ob[b + OB_B4])
+  if r_spec[cb + 1] != r_spec[nb + 1] || ob::lineq(r_spec[cb + 3], r_spec[nb + 3]) == 0 {
+    return 0
+  }
+  let st = ob::store_index(r_spec[cb + 1], r_spec[cb + 2])
+  if st < 0 {
+    return 0
+  }
+  let sb = STORE_BASE + 5 * st
+  if r_spec[sb + 2] != r_spec[nb + 2] {
+    return 0
+  }
+  var ok = ob::hyp_is(b, r_spec[sb + 3], r_spec[cb + 3], cs)
+  if cs == 2 {
+    ok = ob::hyp_is(b, r_spec[sb + 3], r_spec[cb + 3], 2) * ob::hyp_is(b, r_spec[sb + 3], r_spec[cb + 3], 3)
+  }
+  if ok == 0 {
+    return 0
+  }
+  ob::xadd(r_ob[b + OB_GL], 1)
+  ob::xadd_var(r_ob[b + OB_B4], 0 - sg)
+  if cs < 2 {
+    ob::xadd_var(r_ob[b + OB_B3], sg)
+  } else {
+    ob::xadd(r_spec[sb + 4], sg)
+  }
   return ob::xzero()
 }
 
@@ -3111,6 +3337,8 @@ fn ob::check_all() -> i64 {
       ok = ob::r12(o)
     } else if kind == K_R13 {
       ok = ob::r13(o)
+    } else if kind == K_R14 {
+      ok = ob::r14(o)
     } else if kind == 5 {
       ok = ob::r5(o)
     } else if kind == K_R9_BASE {
@@ -3250,6 +3478,50 @@ fn ob::print_decls() -> i64 {
     ob::putc(10)
     i = i + 1
   }
+  ob::print_cells()
+  return 0
+}
+
+# putname(id): the name id (a name of r_name), printed
+fn ob::putname(id: i64) -> i64 {
+  ob::putin(r_name[2 * id], r_name[2 * id + 1])
+  return 0
+}
+
+# print_cells(): the cell lines, then the store lines (D-P46), after the mono lines
+fn ob::print_cells() -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_st[ST_NCELL])
+    let c = CELL_BASE + 4 * i
+    ob::puts("KW_CELL.off", "KW_CELL.len")
+    ob::putname(r_spec[c])
+    ob::putc(32)
+    ob::putname(r_spec[c + 1])
+    ob::putc(32)
+    ob::putnat(r_spec[c + 2])
+    ob::putc(32)
+    ob::putlin(r_spec[c + 3])
+    ob::putc(10)
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < r_st[ST_NSTORE])
+    let c = STORE_BASE + 5 * i
+    ob::puts("KW_STORE.off", "KW_STORE.len")
+    ob::putname(r_spec[c])
+    ob::putc(32)
+    ob::putnat(r_spec[c + 1])
+    ob::putc(32)
+    ob::putnat(r_spec[c + 2])
+    ob::putc(32)
+    ob::putname(r_spec[c + 3])
+    ob::putc(32)
+    ob::putlin(r_spec[c + 4])
+    ob::putc(10)
+    i = i + 1
+  }
   return 0
 }
 
@@ -3357,6 +3629,18 @@ fn ob::print_all() -> i64 {
       ob::putint(r_ob[b + OB_KV])
       ob::putc(32)
       ob::putlin(r_ob[b + OB_VAR])
+    } else if r_ob[b + OB_KIND] == K_R14 {
+      # rule R14 CASE DIR OLD NEW (D-P46); OB_KV = 2 * CASE + DIR
+      let kv = r_ob[b + OB_KV]
+      ob::puts("KW_R14.off", "KW_R14.len")
+      ob::putc(32)
+      ob::putnat(kv / 2)
+      ob::putc(32)
+      ob::putnat(kv - 2 * (kv / 2))
+      ob::putc(32)
+      ob::putname(r_ob[b + OB_B3])
+      ob::putc(32)
+      ob::putname(r_ob[b + OB_B4])
     } else if r_ob[b + OB_KIND] == K_INST {
       # rule R11 VAR BODY W (D-P14; D-P36: W is the linear form, printed as the rest of the line)
       ob::puts("KW_R11.off", "KW_R11.len")
