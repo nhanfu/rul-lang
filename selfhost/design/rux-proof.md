@@ -1818,3 +1818,79 @@ Open for the lead:
 (b) the generator (the next run): the spec shape, the rapp atoms and R15 pairs, the base cells and constant store indices, and
     the split of k against S (lead's (3)). Estimate 250 to 350 lines; the brief's 500-line stop rule is not reached.
 (c) the symbolic transfer (a, b symbolic, the induction over n) is a separate design: it is not in this gate.
+
+## 31. Status after run 23 (brief-unified-11, ok_ledger_n; start commit 8c58fe9; commits 9e07dc8, 96d21d2)
+
+Result in one line: a soundness hole of the cell hyps is fixed (D-P51), the region form of a spec fn with rapp atoms and
+rule R15 is in the generator (D-P52), and the business B4 and B6 are runtime-checked; the proof gate of ok_ledger_n (n
+accounts, symbolic indices) is NOT met (OPEN, the design needs a decision, see below). Nothing is pushed (the gate of the
+spec is not green); the commits are local.
+
+Decisions of run 23:
+- D-P50 (lead's decision (1)): the cap of selfhost/proof/oblig.rux is 4000 lines (was 3950). This is the final level. The
+  kernel is 3996 lines after D-P51: 4 lines free. The cap is a convention (no script checks it).
+- D-P51 (soundness, found in run 23; a fix, not a new rule). A cell hyp (tag cell) was accepted when an accepted R14 proves
+  the same goal earlier, but the case fact of that R14 did not have to be a hyp of the obligation that uses it. Found with
+  `mutants/cell_scope.oblig`: with i = j, a write changes bal[i], yet an obligation claiming bal[i] unchanged was proved
+  (`proved 3`). Now ob::cells_backed also requires ob::case_in(o, jb): the case fact of that R14 (CASE 0 or 1: one hyp; CASE
+  2: both hyps; none for a constant store index) is a hyp of the using obligation. accept/cell_link got the case fact in its
+  obligation 3 (the test changed on purpose). Kernel +23 lines (3973 to 3996). The generator's own proofs pass unchanged.
+- D-P52 (the generator, run 23; item 3 of the brief, the part that is feasible now). A spec fn `if n == 0 { return 0 }` then
+  `return f(n - 1) + R[n - 1]` (or the sum the other way) is a region spec (spec_region; no spec line; its record has the
+  region at field 7). Its atom at a constant argument LIN (0 to 16) and the version VER of the region at the call is a rapp
+  line `rapp NAME REG VER LIN` (rapp_atom; table OB_RAPP, 5 words, 48 atoms, in the gap after OB_SPA, so R9 never sees it).
+  The two rule R15 obligations of the atom are written when it is made (rapp_r15, rapp_goal): goal APP - sum and sum - APP
+  over the cells REG[0] to REG[LIN - 1] at VER (the cells are made at VER: rf_cell). Their two claims are facts with tag cell
+  (rapp_facts). A later use of the atom pushes them again (a clause's window is cut by ob_ens_ret, which keeps the cell facts
+  and emits the goals from saved rows, OB_TMP+240). A read of a region at a constant index with no store leading to its
+  version is the base cell (an atom, no fact): the base cells of a function start come from this.
+  Trust: the shape of the spec fn is checked by the generator (K_RAPP_SHAPE); the rapp atom means the sum (as the cell lines
+  mean their cells, D-P46). A non-constant argument is refused (K_RAPP_ARG).
+  Size: selfhost/rux.rux 17703 to 17960 lines (+257; the brief's estimate 250 to 350; the stop rule is 500).
+  Not in D-P52: the split of k against S (lead's (3)), the symbolic transfer; see below.
+
+Tests (selfhost/tests/proof; check_proof.sh 202 pass / 0 fail; run 22: 197):
+- accept/ok_region_sum.rux (`ensures result == total(1)`, `return bal[0]`, `proved 6`).
+- bad_region_sum.rux (`total(2)` for `return bal[0]`: refused by the kernel, text in .err).
+- bad_spec_region.rux (REWRITTEN on purpose: the region is read at n, not n - 1; refused by K_RAPP_SHAPE; before run 23 the
+  refusal was K_SPEC_SHAPE for the base case that reads a region, which is still refused, with the old text, by spec_base).
+- bad_region_arg.rux (the argument is a parameter: K_RAPP_ARG).
+- mutant gen_r15 (check_proof.sh M10: the generator without the R15 pair must not prove ok_region_sum).
+- Not claimed: the sum of two unbounded reads (`return bal[0] + bal[1]`) stays opaque: the integer model (D-M14, ob_fits)
+  needs a bound on each read; the tests read one cell.
+
+Business (biz repo, branch rux-proof-b3 in /home/nhanjs/projects/biz-wt/rux-proof-b3, commit 65fc41d; no remote):
+- B4 (REQ-002, n accounts, D-B11): src/ok_ledger_n4 to ok_ledger_n10 (exit 0) and bad_ledger_n4 to bad_ledger_n10 (exit 63:
+  the post loses one unit, the ensures fails). A runtime contract, not a proof: the evidence row says runtime-checked.
+- B6 (REQ-002 per currency, D-B11): src/ok_two_ccy (exit 0), bad_two_ccy_leak (exit 63), bad_two_ccy_cross (exit 63: a
+  cross-currency post fails its requires).
+- spec/evidence.md: the REQ-002 row names these and the open proof; a section "Decisions of run 23" (D-B11).
+- Gates: check.sh 24 pass / 0 fail; check_proof.sh (biz, ok_post/bad_post) 2 / 0; check_assumptions ok; tests/assumptions 2 / 0.
+
+OPEN: the proof of ok_ledger_n (n = 4 to 10, the symbolic indices a and b of a transfer). Facts found in run 23 (corrected
+from the first reading): the kernel DOES take cells with a linear index (cell_link: `cell $1 bal 0 1*i#0`), so a read at a
+symbolic index is a cell atom. What is missing:
+(a) A read at a symbolic index at the function start (no store yet) must be linked to the constant cells of the sum
+    (rapp uses constant cells). R14 cannot link two cells without a store. Option: a virtual store at the base version
+    (record (REG, V_pre, V0, a, C_a) with C_a the symbolic cell itself: an identity; R14 CASE 2 then gives cell_V0[K] = C_a
+    under a = K). Trust: the same as a store line (the identity writes the read's own value). To be reviewed.
+(b) The ensures needs the frames of every constant cell against the symbolic store indices. The case facts must be hyps of
+    the obligation that uses them (D-P51), and R5 children may add only their LIN. So the ensures is split into one leaf per
+    exact value of each index (a = K0 and b = K1), with the derived case facts pushed as guard hyps of the leaf (true in the
+    leaf, not checked by the kernel, as the guards of the program path). Leaves: n^2, each with about 4n frame obligations.
+(c) Count: about 4n^3 + 2n^2 obligations for n = 10 (about 4400, estimate, not measured). The kernel limit is 4096 obligations
+    (selfhost/proof/README.md, Limits). Raising the limit is a constant change (no line of the cap), but it is a resource
+    decision.
+(d) The generator would gain about 200 lines more: 257 + 200 is over the brief's 500-line stop rule only if the estimate is
+    too low. Decision needed: (i) the limit (4096 to about 6000), (ii) the leaf design of (b) against the brief's split of k
+    against S (R5 binary splits), (iii) whether the stop rule of 500 lines applies to the generator as a whole.
+Until then the gate ok_ledger_n is not met: no ledger program is in selfhost/tests/proof, and biz B4 and B6 have no proof.
+
+Gates (measured at the end of run 23, tree 96d21d2, bootstrap first: stage 2 == stage 3, asm 391009, vfy 506997, x64 318470):
+check_proof 202 pass / 0 fail (197 minimum); check_rux 240 pass / 0; check_vfy corpus 217 same / 0 diff (source-only 84),
+mutants 684 same / 0 diff, rux mutants 4 same / 0 diff; check_x64 291 same, fixpoint ok (318470); check_cli 115 same / 15
+unsupported; check_summary 1069 same / 140 unsupported; check_bench 83 same / 11 unsupported; tier0 30 same / 0; tier0_f64 20
+same / 0.
+
+Next run (the decisions of section 31 (d) first): the leaf split of (b) with the virtual base store of (a); then the ledger
+programs ok_ledger_n for n = 4 to 10 and the mutant with the same atom before and after the write.
