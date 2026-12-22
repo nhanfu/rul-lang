@@ -104,6 +104,9 @@ const K_R3P = 12
 const K_INST = 13
 # D-P18: the monomial equality rule `rule R12 I J K BODY` (kind K_R12): R2 with the goal of o renamed under A := B
 const K_R12 = 14
+# D-P25 (run 13): the square rule `rule R13 K L` (kind K_R13): goal(o) = L * L + K with K >= 0, L a linear form whose
+# square the kernel expands over the declared monomials (the instance of the lemma x * x >= 0 at L, rule F of the plan)
+const K_R13 = 15
 
 # D-M32: monomial m at MONO_BASE + 3m: [name, A, B] for the declaration `mono NAME A B` (name = A * B)
 const MONO_BASE = 2048
@@ -150,6 +153,7 @@ data d0 {
   KW_R5 = "rule R5"
   KW_R11 = "rule R11"
   KW_R12 = "rule R12"
+  KW_R13 = "rule R13"
   KW_PRINT = "--print"
   KW_T_REQ = "req"
   KW_T_INV = "inv"
@@ -788,6 +792,9 @@ fn ob::rule_kind() -> i64 {
   if ob::is("KW_R12.off", "KW_R12.len") == 1 {
     return 12
   }
+  if ob::is("KW_R13.off", "KW_R13.len") == 1 {
+    return 13
+  }
   if ob::is("KW_R1.off", "KW_R1.len") == 1 {
     return 1
   }
@@ -1149,6 +1156,8 @@ fn ob::obligation() -> i64 {
     ob::parse_r11(b)
   } else if rk == 12 {
     ob::parse_r12(b)
+  } else if rk == 13 {
+    ob::parse_r13(b)
   } else if rk == 9 {
     ob::parse_r9(b)
   } else {
@@ -2067,6 +2076,28 @@ fn ob::parse_r12(b: i64) -> i64 {
   return 0
 }
 
+# parse_r13(b): `rule R13 K L` (D-P25). K is the integer slack (goal = L * L + K), L the linear form to square; the
+# arguments are the rest of the line. K goes to OB_KV, the form id of L to OB_VAR. Nothing is checked here (r13 does).
+fn ob::parse_r13(b: i64) -> i64 {
+  let e = r_st[ST_LE]
+  let s = r_st[ST_LS]
+  if s + 9 > e {
+    ob::fail("E_RULEARG.off", "E_RULEARG.len")
+  }
+  if ob::at(s + 8) != 32 {
+    ob::fail("E_RULE.off", "E_RULE.len")
+  }
+  r_st[ST_CP] = s + 9
+  let k = ob::int_tok(e)
+  if r_st[ST_CP] >= e {
+    ob::fail("E_RULEARG.off", "E_RULEARG.len")
+  }
+  r_ob[b + OB_KV] = k
+  r_ob[b + OB_VAR] = ob::lin(e)
+  r_ob[b + OB_KIND] = K_R13
+  return 0
+}
+
 # parse_r11(b): `rule R11 VAR BODY W` (D-P14, the instance of a universal fact). VAR is the name of the universal variable
 # (it must be the variable of obligation BODY), W the name the variable is instantiated at. VAR goes to OB_VAR, BODY to
 # OB_BODY, W to OB_B2.
@@ -2208,6 +2239,50 @@ fn ob::r2gen(o: i64, img: i64) -> i64 {
 # the value of goal(o) (the same substitution as hypsin_sig). Example: from i == n, the goal i*i >= n*n becomes n*n >= n*n.
 fn ob::r12(o: i64) -> i64 {
   return ob::r2gen(o, 1)
+}
+
+# r13(o): rule R13 K L (D-P25, the square of a linear form). The kernel expands L * L itself: each square term c * n gives
+# c^2 times the monomial of (n, n), each pair c1 * n1, c2 * n2 gives 2 c1 c2 times the monomial of (n1, n2) (both looked up
+# by mono_find, so a pair that is not declared refuses), each name gives 2 c0 c * n, and the constant gives c0^2. Accepted
+# when goal(o) - L * L - K is identically zero and K >= 0: then goal(o) = L * L + K >= 0 whatever the hyps (not read here).
+fn ob::r13(o: i64) -> i64 {
+  let b = o * OBF
+  let k = r_ob[b + OB_KV]
+  let f = r_ob[b + OB_VAR]
+  if k < 0 {
+    return 0
+  }
+  let nt = r_lin[3 * f + LF_NT]
+  let t0 = r_lin[3 * f + LF_T0]
+  let c0 = r_lin[3 * f + LF_C]
+  ob::xadd(r_ob[b + OB_GL], 1)
+  var i = 0
+  loop {
+    break if !(i < nt)
+    let ci = r_term[2 * (t0 + i)]
+    let ni = r_term[2 * (t0 + i) + 1]
+    let mii = ob::mono_find(ni, ni)
+    if mii < 0 {
+      ob::xzero()
+      return 0
+    }
+    ob::xadd_var(mii, 0 - ci * ci)
+    ob::xadd_var(ni, 0 - 2 * c0 * ci)
+    var j = i + 1
+    loop {
+      break if !(j < nt)
+      let mij = ob::mono_find(ni, r_term[2 * (t0 + j) + 1])
+      if mij < 0 {
+        ob::xzero()
+        return 0
+      }
+      ob::xadd_var(mij, 0 - 2 * ci * r_term[2 * (t0 + j)])
+      j = j + 1
+    }
+    i = i + 1
+  }
+  ob::xadd_const(0 - c0 * c0 - k)
+  return ob::xzero()
 }
 
 # r3(o): rule R3 VAR BASE STEP (D-M19, induction over the naturals). Claim: for every VAR >= 0, if the hyps
@@ -2846,6 +2921,8 @@ fn ob::check_all() -> i64 {
       ok = ob::r11(o)
     } else if kind == K_R12 {
       ok = ob::r12(o)
+    } else if kind == K_R13 {
+      ok = ob::r13(o)
     } else if kind == 5 {
       ok = ob::r5(o)
     } else if kind == K_R9_BASE {
@@ -3085,6 +3162,13 @@ fn ob::print_all() -> i64 {
       ob::putint(r_ob[b + OB_KV])
       ob::putc(32)
       ob::putnat(r_ob[b + OB_BODY])
+    } else if r_ob[b + OB_KIND] == K_R13 {
+      # rule R13 K L (D-P25): the form L is printed as the rest of the line
+      ob::puts("KW_R13.off", "KW_R13.len")
+      ob::putc(32)
+      ob::putint(r_ob[b + OB_KV])
+      ob::putc(32)
+      ob::putlin(r_ob[b + OB_VAR])
     } else if r_ob[b + OB_KIND] == K_INST {
       # rule R11 VAR BODY W (D-P14)
       ob::puts("KW_R11.off", "KW_R11.len")

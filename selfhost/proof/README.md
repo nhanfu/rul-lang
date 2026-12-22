@@ -72,6 +72,11 @@ Meaning:
 - R12 (monomial equality, D-P18). `rule R12 I J K BODY`: the arguments and hyp conditions of R2. The goal of this
   obligation is renamed under A := B (the substitution of X = A - B, monomials by their declared pairs), and the renamed
   goal must equal goal(BODY) + K * X. Accepted only when every name of the goal has its image declared (mono).
+- R13 (square of a linear form, D-P25). `rule R13 K L`: K is an integer >= 0 and L a canonical linear form. The kernel
+  expands L * L over the declared monomials (a pair of names must have a `mono` line, either order) and accepts when
+  goal - L * L - K is identically zero. Claim: goal = L * L + K >= 0. The hyps are not read. Used for `use NAME(e)` of the
+  lemma `lemma NAME(x: i64) ensures x * x >= 0 {}` (the generator's item F). Trust: the `mono` lines mean the products
+  of their pairs (the same trust as R12, D-M21).
 - R3 (D-P14 note): a hyp or the goal that has VAR through an app argument or a monomial is refused (the name test does not see it).
 - R5 (case split, D-M19). `rule R5 LIN B1 B2`: B1 and B2 < this number and accepted; both goals equal the goal; the hyps
   of B1 are hyps of this obligation or equal LIN; the hyps of B2 are hyps of this obligation or equal -LIN - 1.
