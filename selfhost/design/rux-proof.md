@@ -430,6 +430,20 @@ closed: adding a rule is a decision here.
   requires it never checked, and the count is independent of the loop that emits. How to apply: a new emission for a
   requires must go through the same counter, or the self-check fails. Gate: proof 53/0 (51 + 2 selfcheck).
 
+- D-M27. Relevance selection of the facts of a certificate (run 4; closes the 13-hypothesis limit of D-M14 for the
+  common case). Before run 4 `ob_cert` searched every fact in scope and refused the search above 13 facts, so a
+  function with a few lets (two facts each) proved nothing. Now, when more than 13 facts are in scope and the
+  obligation is not an R4 one, `ob_select(goal)` keeps at most 13 facts: those sharing a symbol with the goal, then
+  those sharing a symbol with a kept fact, three passes, most recent first. The kept facts are printed as the `hyp`
+  lines and the certificate has one coefficient per kept hyp; the rest are dropped. Why: dropping a fact is always
+  sound (D-M5), and the kernel checks the printed obligation only, so no kernel rule changes. With at most 13 facts in
+  scope nothing changes (the selection is off), so every existing `.oblig` and `.out` is unchanged (the 55 proof tests
+  of run 4 pass with their goldens). How to apply: a relevance filter is a generator change; an obligation that needs a
+  fact outside the selection is refused (sound), not proved wrongly. Tests: `ok_select` (nine lets, then the bound of
+  `x` is selected for `x + 1` to fit 2^24: proved 6, the `assume` lines list the two requires), `bad_select` (no upper
+  bound on `x`: refused at the return). Mutant: selection off (threshold 1000) makes `ok_select` refused.
+  Limit: at most 13 facts are kept; a goal that needs two groups of facts that share no symbol with the goal is refused.
+
 ## 8. Phases and gates
 
 - **L2. Benchmark gate for contract overhead (D-P8a).** Measure `debit` with and without contracts on a 16-slot array
