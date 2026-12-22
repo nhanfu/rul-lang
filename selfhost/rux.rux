@@ -74,7 +74,11 @@ const OB_MDECL = 4335800
 const OB_MDECL_MAX = 64
 # D-P22: the selection of the obligation being written, saved while the body of R12 is selected (32 slots)
 const OB_RSV = 4335864
-const OB_TOT = 4335896
+# D-P25 (run 13): OB_USE + f, the `use` clauses of function f (a list of X_CTR nodes); OB_LEM + k, the name token of lemma k
+const OB_USE = 4335896
+const OB_LEM = 4352280
+const OB_LEM_MAX = 16
+const OB_TOT = 4352296
 const NM_CAP = 1048576
 const X_CTR = 43
 const E_FORALL = 44
@@ -116,6 +120,11 @@ const G_R12B = 3624
 const G_R12G = 3625
 const G_R12C = 3626
 const G_R12N = 3627
+# D-P25 (run 13, item F): the number of lemmas declared, the flag of an obligation written as rule R13 (its K and its form L)
+const G_NLEM = 3628
+const G_OBR13 = 3629
+const G_OBR13K = 3630
+const G_OBR13L = 3631
 const G_SPECP = 3606
 const G_OBVC = 2106
 const G_OBNM = 2107
@@ -1213,6 +1222,14 @@ K_CTR_E9 = "a forall bound must be an i64:"
 K_CTR_E10 = "a contract is not supported in a kernel fn:"
 K_RULE4 = "rule R4 "
 K_OB_R12R = "rule R12 "
+K_OB_R13R = "rule R13 "
+K_LEMMA = "lemma"
+K_USE = "use"
+K_LEM_ZERO = "0"
+K_LEM_E1 = "a lemma has the shape lemma NAME(x: i64) ensures x * x >= 0 with an empty body (the square fact)"
+K_LEM_E2 = "too many lemmas (at most 16)"
+K_LEM_E3 = "a lemma of this name is already declared"
+K_USE_E1 = "use of a lemma that is not declared above this function (only the square lemma exists)"
 K_MONO_KW = "mono "
 K_FA_KW = "forall"
 K_FA_IN = "in"
@@ -3445,6 +3462,8 @@ fn rx::parse_fn(flags: i64) -> i64 {
   var reqs_last = 0
   var ens_first = 0
   var ens_last = 0
+  var use_first = 0
+  var use_last = 0
   reqs_first = 0 + 0
   reqs_last = 0 + 0
   ens_first = 0 + 0
@@ -3515,7 +3534,26 @@ fn rx::parse_fn(flags: i64) -> i64 {
     let isat = rx::pk() == "T_AT"
     let isreq = rx::kw("K_REQ.off", "K_REQ.len") == 1
     let isens = rx::kw("K_ENS.off", "K_ENS.len") == 1
-    break if !(isat || isreq || isens || (rx::kw("K_S99.off", "K_S99.len") == 1))
+    let isuse = rx::kw("K_USE.off", "K_USE.len") == 1
+    break if !(isat || isreq || isens || isuse || (rx::kw("K_S99.off", "K_S99.len") == 1))
+    # D-P25 (item F): `use NAME(e)` in the header: the instance e of the lemma NAME is a fact for the ensures of this
+    # function (rule R13 at each atom it proves, see ob_r13_try). The lemma must be declared above.
+    if isuse {
+      rx::adv()
+      let ut = rx::name_tok()
+      if rx::lem_find(ut) < 0 {
+        rx::failt(ut, "K_USE_E1.off", "K_USE_E1.len")
+      }
+      rx::expect("T_LPAREN", "K_S32.off", "K_S32.len")
+      let ue = rx::parse_expr(0)
+      rx::expect("T_RPAREN", "K_S33.off", "K_S33.len")
+      let un = rx::nnew("X_CTR", ut)
+      r_ast[(un << 3) + "A_A"] = ue
+      r_ast[(un << 3) + "A_B"] = ut
+      use_first = rx::list_add(use_first, use_last, un)
+      use_last = r_globals[G_RV]
+      continue
+    }
     if isreq {
       rx::adv()
       let rq = rx::parse_contract()
@@ -3624,6 +3662,7 @@ fn rx::parse_fn(flags: i64) -> i64 {
   r_ob[OB_REQ + ix] = reqs_first
   # L1: the ensures list and the pure flag of the function (G_PUREP is set by `pure` before the fn keyword)
   r_ob[OB_ENS + ix] = ens_first
+  r_ob[OB_USE + ix] = use_first
   r_ob[OB_PURE + ix] = r_globals[G_PUREP]
   r_globals[G_PUREP] = 0
   r_ob[OB_SPEC + ix] = r_globals[G_SPECP]
@@ -3656,6 +3695,74 @@ fn rx::parse_fn(flags: i64) -> i64 {
   return n
 }
 
+# lem_find(nt): the index of the lemma whose name token has the text of token nt, or -1 (D-P25)
+fn rx::lem_find(nt: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < r_globals[G_NLEM])
+    if rx::tkeqt(r_ob[OB_LEM + k], nt) == 1 {
+      return k
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+# parse_lemma(): `lemma NAME(x: i64) ensures x * x >= 0 {}` (D-P25, item F). The only lemma the proof slice knows is the
+# square fact: the square of an integer is not negative. Its shape is checked token by token, so no other lemma can be
+# used (a `use` of it is then the fact L * L >= 0, see ob_r13_try). The name goes to the table OB_LEM; the item is D_DECL.
+fn rx::parse_lemma() -> i64 {
+  let kt = r_globals[G_P]
+  rx::adv()
+  let nt = rx::name_tok()
+  if r_globals[G_NLEM] == OB_LEM_MAX {
+    rx::failt(kt, "K_LEM_E2.off", "K_LEM_E2.len")
+  }
+  if 0 <= rx::lem_find(nt) {
+    rx::failt(nt, "K_LEM_E3.off", "K_LEM_E3.len")
+  }
+  rx::expect("T_LPAREN", "K_S32.off", "K_S32.len")
+  let xt = rx::name_tok()
+  if !(r_toks[(r_globals[G_P] << 2) + "TK_KIND"] == "T_COLON") {
+    rx::failt(kt, "K_LEM_E1.off", "K_LEM_E1.len")
+  }
+  rx::adv()
+  rx::name_tok()
+  rx::expect("T_RPAREN", "K_S33.off", "K_S33.len")
+  if !(rx::kw("K_ENS.off", "K_ENS.len") == 1) {
+    rx::failt(kt, "K_LEM_E1.off", "K_LEM_E1.len")
+  }
+  rx::adv()
+  r_globals[G_NOIB] = 1
+  let st = r_globals[G_P]
+  rx::parse_expr(0)
+  r_globals[G_NOIB] = 0
+  let en = r_globals[G_P]
+  # the expression is exactly x * x >= 0 (five tokens: x, *, x, >=, 0)
+  var ok = en == st + 5
+  if ok {
+    ok = r_toks[(st << 2) + "TK_KIND"] == "T_IDENT" && rx::tkeqt(st, xt) == 1
+    ok = ok && r_toks[((st + 1) << 2) + "TK_KIND"] == "T_STAR"
+    ok = ok && r_toks[((st + 2) << 2) + "TK_KIND"] == "T_IDENT" && rx::tkeqt(st + 2, xt) == 1
+    ok = ok && r_toks[((st + 3) << 2) + "TK_KIND"] == "T_GE"
+    ok = ok && r_toks[((st + 4) << 2) + "TK_KIND"] == "T_INT" && rx::tkeq(st + 4, "K_LEM_ZERO.off", "K_LEM_ZERO.len") == 1
+  }
+  if !ok {
+    rx::failt(kt, "K_LEM_E1.off", "K_LEM_E1.len")
+  }
+  if !(r_toks[(r_globals[G_P] << 2) + "TK_KIND"] == "T_LBRACE") {
+    rx::failt(kt, "K_LEM_E1.off", "K_LEM_E1.len")
+  }
+  rx::adv()
+  if !(r_toks[(r_globals[G_P] << 2) + "TK_KIND"] == "T_RBRACE") {
+    rx::failt(kt, "K_LEM_E1.off", "K_LEM_E1.len")
+  }
+  rx::adv()
+  r_ob[OB_LEM + r_globals[G_NLEM]] = nt
+  r_globals[G_NLEM] = r_globals[G_NLEM] + 1
+  return rx::nnew("D_DECL", nt)
+}
+
 fn rx::parse_item() -> i64 {
   var n_v = 0
   var fl_v = 1
@@ -3680,6 +3787,10 @@ fn rx::parse_item() -> i64 {
   let no = !id
   if no {
     rx::fail(p, "K_S107.off", "K_S107.len")
+  }
+  # D-P25: `lemma NAME(x: i64) ensures x * x >= 0 {}` at item level (`lemma` followed by a name)
+  if rx::kw("K_LEMMA.off", "K_LEMMA.len") == 1 && r_toks[((r_globals[G_P] + 1) << 2) + "TK_KIND"] == "T_IDENT" {
+    return rx::parse_lemma()
   }
   let ismod = rx::kw("K_S108.off", "K_S108.len")
   let ym = (ismod == 1)
@@ -14419,7 +14530,10 @@ fn rx::ob_ens_ret(row: i64, rt: i64) -> i64 {
     loop {
       break if !(i < nf1)
       rx::ob_setp(r_ast[(c << 3) + "A_B"], r_ast[(c << 3) + "A_C"])
+      # D-P25: an atom that is the square of a `use` (plus a constant) is written as rule R13, not by the search
+      rx::ob_r13_try(r_ob[OB_FACT + i], f)
       rx::ob_emit(8, rt, r_ob[OB_FACT + i], 0)
+      r_globals[G_OBR13] = 0
       i = i + 1
     }
     }
@@ -14427,6 +14541,46 @@ fn rx::ob_ens_ret(row: i64, rt: i64) -> i64 {
   }
   r_globals[G_OBRES] = sres
   r_globals[G_OBRR] = srow
+  return 0
+}
+
+# ob_r13_try(goal, f) (D-P25, item F): for each `use` of function f, the form L of its argument. When goal - L * L is a
+# constant K >= 0, the obligation is written as rule R13 K L: G_OBR13 = 1, G_OBR13K = K, G_OBR13L = L. The monomials of
+# L * L are declared (mono lines), so the kernel can expand them. Otherwise the goal is left to the search (G_OBR13 = 0).
+fn rx::ob_r13_try(goal: i64, f: i64) -> i64 {
+  var u = r_ob[OB_USE + f]
+  loop {
+    break if u == 0
+    # the lemma is about integers (G_OBMATH = 1, as the contract facts): no overflow check, so a - b is the form a - b
+    let svm = r_globals[G_OBMATH]
+    r_globals[G_OBMATH] = 1
+    let lrow = rx::ob_expr(r_ast[(u << 3) + "A_A"], 0, 0)
+    r_globals[G_OBMATH] = svm
+    var sq = -1
+    if 0 <= lrow {
+      sq = rx::ob_poly_mul(lrow, lrow)
+    }
+    if 0 <= sq {
+      let d = rx::ob_lin_sum(goal, sq, -1)
+      let kk = r_ob[OB_LIN + d * 24 + 1]
+      if r_ob[OB_LIN + d * 24] == 0 && 0 <= kk {
+        var t = 0
+        loop {
+          break if !(t < r_ob[OB_LIN + sq * 24])
+          let sym = r_ob[OB_LIN + sq * 24 + 2 + 2 * t]
+          if r_ob[OB_SYM + (sym << 2)] == 4 {
+            rx::ob_mdecl(sym)
+          }
+          t = t + 1
+        }
+        r_globals[G_OBR13] = 1
+        r_globals[G_OBR13K] = kk
+        r_globals[G_OBR13L] = lrow
+        return 1
+      }
+    }
+    u = r_ast[(u << 3) + "A_NEXT"]
+  }
   return 0
 }
 
@@ -16187,11 +16341,11 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
   var nh = rx::ob_select(goal, h0)
   var mask = 0
   var r9 = 0
-  if r_globals[G_OBR4] == 0 {
+  if r_globals[G_OBR4] == 0 && r_globals[G_OBR13] == 0 {
     mask = rx::ob_cert(goal, h0, nh)
   }
   # D-M28: no certificate of R1: a spec fact (the unfolding of an app atom) may give one, by rule R9
-  if mask == 0 && r_globals[G_OBR4] == 0 && 0 < r_globals[G_OBSPN] {
+  if mask == 0 && r_globals[G_OBR4] == 0 && r_globals[G_OBR13] == 0 && 0 < r_globals[G_OBSPN] {
     if rx::ob_r9_try(goal, nf) == 1 {
       r9 = 1
       h0 = r_globals[G_R9H0]
@@ -16208,7 +16362,7 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
   var r12 = 0
   let lp0 = r_globals[G_OBLP]
   let cbs0 = r_globals[G_OBCBS]
-  if mask == 0 && r9 == 0 && r_globals[G_OBR4] == 0 {
+  if mask == 0 && r9 == 0 && r_globals[G_OBR4] == 0 && r_globals[G_OBR13] == 0 {
     if rx::ob_r12_find(goal, h0, nh) == 1 {
       r12 = 1
       rx::ob_emit(kind, at, r_globals[G_R12G], p1)
@@ -16271,6 +16425,15 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
     rx::ob_print_lin(r_ob[OB_TMP + 231])
     rx::putsp()
     rx::putn(r_ob[OB_TMP + 232])
+    rx::putnl()
+    return 0
+  }
+  # D-P25: rule R13 K L (the square of L plus the constant K, written by ob_r13_try)
+  if r_globals[G_OBR13] == 1 {
+    rx::puts("K_OB_R13R.off", "K_OB_R13R.len")
+    rx::putn(r_globals[G_OBR13K])
+    rx::putsp()
+    rx::ob_print_lin(r_globals[G_OBR13L])
     rx::putnl()
     return 0
   }

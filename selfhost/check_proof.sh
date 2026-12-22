@@ -145,6 +145,29 @@ else
   fi
 fi
 
+# D-P25 (run 13): a copy of the generator whose ob_r13_try never sets the flag of rule R13 gives ok_amgm only the search,
+# which has no certificate: the kernel must refuse it. The real generator writes R13 for it (checked by the test above).
+M4=$W/gen_r13
+mkdir -p "$M4"
+sed '/^fn rx::ob_r13_try(/,/^}/ s/r_globals\[G_OBR13\] = 1$/r_globals[G_OBR13] = 0/' "$R/selfhost/rux.rux" > "$M4/rux.rux"
+if cmp -s "$M4/rux.rux" "$R/selfhost/rux.rux"; then
+  bad "r13" "the mutation did not apply to selfhost/rux.rux"
+elif ! "$B/rux" rux.rux < "$M4/rux.rux" > "$M4/low.rul" 2> /dev/null \
+     || ! "$B/asm" < "$M4/low.rul" > "$M4/m.rl" 2> /dev/null \
+     || ! "$B/vfy" < "$M4/m.rl" > "$M4/m.vrl" 2> /dev/null \
+     || ! "$B/x64" < "$M4/m.vrl" > "$M4/rux_mut" 2> /dev/null; then
+  bad "r13" "the mutant generator does not build"
+else
+  chmod +x "$M4/rux_mut"
+  if ! (cd "$T" && "$M4/rux_mut" ok_amgm.rux --oblig < "$T/ok_amgm.rux") > "$M4/obl" 2> /dev/null; then
+    bad "r13" "the mutant generator refused ok_amgm"
+  elif "$W/oblig" < "$M4/obl" > /dev/null 2> /dev/null; then
+    bad "r13" "the kernel accepted ok_amgm without rule R13"
+  else
+    ok
+  fi
+fi
+
 # D-M32: the substitution of rule R2 inside products. A copy of the kernel whose sig never renames a monomial (its lookup
 # of the monomial is forced to -1) must refuse accept/sum_exit.oblig, which needs that renaming; the real kernel accepts it
 # (accept/ check above). The copy is compiled by rulc, the kernel's own compiler.
