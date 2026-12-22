@@ -23,7 +23,9 @@ Then the obligations. Each obligation is exactly these lines, in this order:
     hyp TAG LIN            zero or more; each hypothesis is LIN >= 0, with its source TAG (D-M17):
                            req, inv, guard, ssa or cell; no tag or another word is a malformed file
     goal LIN               exactly one; the claim is LIN >= 0
+    pair LIN               optional (D-M35), after goal, only before `rule R3`: the partner claim H of a pair induction
     rule R1 C1 ... CK      K = (number of hyp lines) + 1; natural numbers
+    rule R3 VAR B S        VAR a name, B and S obligation numbers; with a pair line: rule R3 VAR B S PB PS (five numbers)
     rule R4 VAR HI BODY    VAR a name, HI a LIN, BODY an obligation number
 
 Every line ends with one newline. No blank lines, no comments, no leading spaces.
@@ -53,6 +55,15 @@ Meaning:
 - R3 (induction over the naturals, D-M19). `rule R3 VAR BASE STEP`: VAR is in no hyp; BASE and STEP < this number and
   accepted; goal(BASE) = goal - a*VAR and goal(STEP) = goal + a, a the coefficient of VAR in goal; the hyps of BASE are
   hyps of this obligation; the hyps of STEP contain the hyps of this obligation, the goal, and `1*VAR`.
+- R3 in pair form (D-M35). With a `pair H` line, `rule R3 VAR B S PB PS`: the goal G(VAR) and the partner H(VAR) are proved
+  together. B and PB < this number and accepted, with goal G(0) and H(0); S and PS < this number and accepted, with goal G(VAR+1)
+  and H(VAR+1), where the substitution VAR := VAR+1 (or := 0) replaces VAR in the terms and in the arguments of the app atoms
+  (an app of the same spec fn at the new argument must be declared, else refused; an argument with an app atom is refused).
+  The hyps of B and PB are hyps of this obligation; the hyps of S and PS contain the hyps of this obligation, G, H and `1*VAR`;
+  VAR is in no hyp of this obligation. The two claims are one induction (simultaneous, so a step may use either one).
+- R9 (spec fn unfolding, D-M28, D-M35). A base obligation (`rule R9 A` followed by the certificate) has as goal a linear form
+  whose terms are all app atoms with constant argument 0 or 1 (A is one of them). The certificate has the hyps, then the two
+  derived facts (value - V and V - value) of each atom in the order of the goal's terms, then the negated goal.
 - R5 (case split, D-M19). `rule R5 LIN B1 B2`: B1 and B2 < this number and accepted; both goals equal the goal; the hyps
   of B1 are hyps of this obligation or equal LIN; the hyps of B2 are hyps of this obligation or equal -LIN - 1.
 - An obligation is accepted when its rule holds. Obligations are checked in file order and a rule may refer only to

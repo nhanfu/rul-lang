@@ -95,6 +95,11 @@ const APP_BASE = 64
 const SRC_BASE = 1100
 const OB_B2 = 18
 const OB_KV = 19
+# D-M35: the pair form of rule R3 (kind 12): HI holds the partner claim H, BODY and B2 the base and step of the goal,
+# B3 and B4 the base and step of the partner H.
+const OB_B3 = 20
+const OB_B4 = 21
+const K_R3P = 12
 
 # D-M32: monomial m at MONO_BASE + 3m: [name, A, B] for the declaration `mono NAME A B` (name = A * B)
 const MONO_BASE = 2048
@@ -194,6 +199,8 @@ data d0 {
   KW_MONO = "mono "
   E_MANYMONO = "more than 64 monomials"
   E_DUPMONO = "monomial declared twice"
+  KW_PAIR = "pair "
+  E_PAIR = "a pair line needs rule R3 and the rule needs five numbers: VAR, base, step, pair base, pair step"
 }
 
 # ---------------------------------------------------------------- output
@@ -857,7 +864,7 @@ fn ob::parse_r2(b: i64) -> i64 {
 }
 
 # parse_r3(b): `rule R3 VAR BASE STEP` (D-M19). VAR is a name, BASE and STEP are obligation numbers.
-fn ob::parse_r3(b: i64) -> i64 {
+fn ob::parse_r3(b: i64, pairh: i64) -> i64 {
   let e = r_st[ST_LE]
   ob::rule_args_start(e)
   let p = r_st[ST_CP]
@@ -869,9 +876,18 @@ fn ob::parse_r3(b: i64) -> i64 {
   r_st[ST_CP] = q + 1
   r_ob[b + OB_BODY] = ob::int_tok(e)
   r_ob[b + OB_B2] = ob::int_tok(e)
+  if pairh == 1 {
+    # D-M35: the pair form has two more numbers, the base and the step of the partner claim (OB_HI)
+    r_ob[b + OB_B3] = ob::int_tok(e)
+    r_ob[b + OB_B4] = ob::int_tok(e)
+    r_ob[b + OB_KIND] = K_R3P
+  }
   ob::rule_done(e)
   if r_ob[b + OB_BODY] < 0 || r_ob[b + OB_B2] < 0 {
     ob::fail("E_RULEARG.off", "E_RULEARG.len")
+  }
+  if pairh == 1 && (r_ob[b + OB_B3] < 0 || r_ob[b + OB_B4] < 0) {
+    ob::fail("E_PAIR.off", "E_PAIR.len")
   }
   return 0
 }
@@ -1048,9 +1064,20 @@ fn ob::obligation() -> i64 {
   r_ob[b + OB_GL] = ob::lin(r_st[ST_LE])
 
   ob::line()
+  var pairh = 0
+  if ob::is("KW_PAIR.off", "KW_PAIR.len") == 1 {
+    # D-M35: `pair H`, the partner claim of a pair induction; the rule line must be rule R3
+    r_st[ST_CP] = r_st[ST_LS] + 5
+    r_ob[b + OB_HI] = ob::lin(r_st[ST_LE])
+    pairh = 1
+    ob::line()
+  }
   let rk = ob::rule_kind()
   if rk == 0 {
     ob::fail("E_RULE.off", "E_RULE.len")
+  }
+  if pairh == 1 && rk != 3 {
+    ob::fail("E_PAIR.off", "E_PAIR.len")
   }
   if rk == 1 {
     r_ob[b + OB_KIND] = 1
@@ -1112,7 +1139,7 @@ fn ob::obligation() -> i64 {
     if rk == 2 {
       ob::parse_r2(b)
     } else if rk == 3 {
-      ob::parse_r3(b)
+      ob::parse_r3(b, pairh)
     } else {
       ob::parse_r5(b)
     }
@@ -1938,6 +1965,240 @@ fn ob::r3(o: i64) -> i64 {
   return 1
 }
 
+# app_at(f, arg): the symbol of the declared app of spec fn f (a spec index) at the argument form arg, or -1 (D-M35)
+fn ob::app_at(f: i64, arg: i64) -> i64 {
+  var j = 0
+  loop {
+    break if !(j < r_st[ST_NAPP])
+    if r_spec[APP_BASE + 4 * j + 1] == f {
+      if ob::lineq(r_spec[APP_BASE + 4 * j + 2], arg) == 1 {
+        return r_spec[APP_BASE + 4 * j]
+      }
+    }
+    j = j + 1
+  }
+  return -1
+}
+
+# subst_arg(arg, v, c): the argument form arg with VAR v replaced by 0 (c = 0) or v + 1 (c = 1), as a new form (D-M35).
+# An argument that holds an app atom is refused (-1): its value could depend on VAR in a way this check does not follow.
+fn ob::subst_arg(arg: i64, v: i64, c: i64) -> i64 {
+  let nt = r_lin[3 * arg + LF_NT]
+  let t0 = r_lin[3 * arg + LF_T0]
+  var cst = r_lin[3 * arg + LF_C]
+  var i = 0
+  loop {
+    break if !(i < nt)
+    if ob::app_index(r_term[2 * (t0 + i) + 1]) >= 0 {
+      return -1
+    }
+    i = i + 1
+  }
+  let id = ob::newform()
+  i = 0
+  loop {
+    break if !(i < nt)
+    let a = r_term[2 * (t0 + i)]
+    let nid = r_term[2 * (t0 + i) + 1]
+    if nid == v {
+      if c == 1 {
+        ob::addterm(id, a, nid)
+        cst = cst + a
+      }
+    } else {
+      ob::addterm(id, a, nid)
+    }
+    i = i + 1
+  }
+  r_lin[3 * id + LF_C] = cst
+  return id
+}
+
+# subst_reset(): clear the exact-sum accumulators touched by subst (D-M35)
+fn ob::subst_reset() -> i64 {
+  var t = 0
+  loop {
+    break if !(t < r_st[ST_TN])
+    r_acc[r_touch[t]] = 0
+    t = t + 1
+  }
+  r_st[ST_TN] = 0
+  r_st[ST_SUM] = 0
+  return 0
+}
+
+# subst(f, v, c): the form f with VAR v replaced by 0 (c = 0) or by v + 1 (c = 1), as a new form (D-M35). An app atom
+# whose argument has v becomes the app of the same spec fn at the substituted argument, which must be declared; when
+# it is not, the result is -1. Terms are put back in the canonical order (names strictly increasing).
+fn ob::subst(f: i64, v: i64, c: i64) -> i64 {
+  let nt = r_lin[3 * f + LF_NT]
+  let t0 = r_lin[3 * f + LF_T0]
+  r_st[ST_SUM] = r_lin[3 * f + LF_C]
+  r_st[ST_TN] = 0
+  var i = 0
+  loop {
+    break if !(i < nt)
+    let a = r_term[2 * (t0 + i)]
+    let nid = r_term[2 * (t0 + i) + 1]
+    var tgt = nid
+    if nid == v {
+      if c == 1 {
+        r_st[ST_SUM] = r_st[ST_SUM] + a
+      } else {
+        tgt = -1
+      }
+    } else {
+      let j = ob::app_index(nid)
+      if j >= 0 {
+        let arg = r_spec[APP_BASE + 4 * j + 2]
+        if ob::hasvar(arg, v) == 1 {
+          let na = ob::subst_arg(arg, v, c)
+          if na < 0 {
+            ob::subst_reset()
+            return -1
+          }
+          tgt = ob::app_at(r_spec[APP_BASE + 4 * j + 1], na)
+          if tgt < 0 {
+            ob::subst_reset()
+            return -1
+          }
+        }
+      }
+    }
+    if tgt >= 0 {
+      r_acc[tgt] = r_acc[tgt] + a
+      r_touch[r_st[ST_TN]] = tgt
+      r_st[ST_TN] = r_st[ST_TN] + 1
+    }
+    i = i + 1
+  }
+  let id = ob::newform()
+  var last = -1
+  loop {
+    var best = -1
+    var t = 0
+    loop {
+      break if !(t < r_st[ST_TN])
+      let nid = r_touch[t]
+      # ob::less returns 1 for two equal names (the loop ends at i == l1 first), so equal ids are tested before it;
+      # with distinct ids the names differ and less is the strict order.
+      var after = 1
+      if last >= 0 {
+        if nid == last {
+          after = 0
+        } else {
+          after = ob::less(r_name[2 * last], r_name[2 * last + 1], r_name[2 * nid], r_name[2 * nid + 1])
+        }
+      }
+      if r_acc[nid] != 0 && after == 1 {
+        var smaller = 1
+        if best >= 0 {
+          if nid == best {
+            smaller = 0
+          } else {
+            smaller = ob::less(r_name[2 * nid], r_name[2 * nid + 1], r_name[2 * best], r_name[2 * best + 1])
+          }
+        }
+        if smaller == 1 {
+          best = nid
+        }
+      }
+      t = t + 1
+    }
+    break if best < 0
+    ob::addterm(id, r_acc[best], best)
+    last = best
+  }
+  r_lin[3 * id + LF_C] = r_st[ST_SUM]
+  ob::subst_reset()
+  return id
+}
+
+# r3p(o): rule R3 in its pair form (kind K_R3P, D-M35). The goal G(VAR) and the partner H(VAR) (OB_HI) are proved by
+# one induction on VAR >= 0: BASE and PBASE are the goals G(0) and H(0); STEP and PSTEP are the goals G(VAR + 1) and
+# H(VAR + 1) (the substitution of subst, checked by the kernel). Each STEP and PSTEP has the hyps of o, both G(VAR) and
+# H(VAR) as hyps (the induction hypotheses), and the fact 1*VAR. VAR is in no hyp of o. The two claims are proved
+# together, so a step may use either one (simultaneous induction).
+fn ob::r3p(o: i64) -> i64 {
+  let b = o * OBF
+  let v = r_ob[b + OB_VAR]
+  let g = r_ob[b + OB_GL]
+  let h = r_ob[b + OB_HI]
+  let b1 = r_ob[b + OB_BODY]
+  let s1 = r_ob[b + OB_B2]
+  let b2 = r_ob[b + OB_B3]
+  let s2 = r_ob[b + OB_B4]
+  if b1 < 1 || b1 > o || s1 < 1 || s1 > o || b2 < 1 || b2 > o || s2 < 1 || s2 > o {
+    return 0
+  }
+  let bb1 = (b1 - 1) * OBF
+  let ss1 = (s1 - 1) * OBF
+  let bb2 = (b2 - 1) * OBF
+  let ss2 = (s2 - 1) * OBF
+  if r_ob[bb1 + OB_OK] != 1 || r_ob[ss1 + OB_OK] != 1 || r_ob[bb2 + OB_OK] != 1 || r_ob[ss2 + OB_OK] != 1 {
+    return 0
+  }
+  let nh = r_ob[b + OB_NH]
+  let h0 = r_ob[b + OB_H0]
+  var i = 0
+  loop {
+    break if !(i < nh)
+    if ob::hasvar(h0 + i, v) == 1 {
+      return 0
+    }
+    i = i + 1
+  }
+  let g0 = ob::subst(g, v, 0)
+  let h0f = ob::subst(h, v, 0)
+  let g1 = ob::subst(g, v, 1)
+  let h1 = ob::subst(h, v, 1)
+  if g0 < 0 || h0f < 0 || g1 < 0 || h1 < 0 {
+    return 0
+  }
+  if ob::lineq(r_ob[bb1 + OB_GL], g0) == 0 || ob::lineq(r_ob[bb2 + OB_GL], h0f) == 0 {
+    return 0
+  }
+  if ob::lineq(r_ob[ss1 + OB_GL], g1) == 0 || ob::lineq(r_ob[ss2 + OB_GL], h1) == 0 {
+    return 0
+  }
+  if ob::hypsin(bb1, b) == 0 || ob::hypsin(bb2, b) == 0 {
+    return 0
+  }
+  if ob::pairstep(ss1, b) == 0 || ob::pairstep(ss2, b) == 0 {
+    return 0
+  }
+  return 1
+}
+
+# pairstep(sb, b): the step at slot sb has the hyps of o (slot b), the goal and the partner of o as hyps, and the fact
+# 1*VAR (D-M35). The goal, the partner and VAR are read from the slot of o.
+fn ob::pairstep(sb: i64, b: i64) -> i64 {
+  let g = r_ob[b + OB_GL]
+  let h = r_ob[b + OB_HI]
+  let v = r_ob[b + OB_VAR]
+  if ob::inhyps(g, sb) == 0 || ob::inhyps(h, sb) == 0 {
+    return 0
+  }
+  if ob::hypsin(b, sb) == 0 {
+    return 0
+  }
+  let sbn = r_ob[sb + OB_NH]
+  let sh0 = r_ob[sb + OB_H0]
+  var has1 = 0
+  var k = 0
+  loop {
+    break if !(k < sbn)
+    if ob::hasunit(sh0 + k, v) == 1 {
+      has1 = 1
+    }
+    k = k + 1
+  }
+  if has1 == 0 {
+    return 0
+  }
+  return 1
+}
+
 # r5(o): rule R5 LIN B1 B2 (D-M19, case split on the integer atom c = LIN). Either c >= 0 or -c - 1 >= 0.
 # Accepted when BASE B1 (under c >= 0) and B2 (under -c - 1 >= 0) are earlier accepted obligations with the
 # goal of o, B1's hyps are hyps of o or c, and B2's hyps are hyps of o or -c - 1.
@@ -2051,33 +2312,85 @@ fn ob::r9_check(o: i64, fe: i64, fne: i64) -> i64 {
 
 # r9base(o): kind 9. A = F(c), c = 0 or 1 (a constant argument): the fact A - V = 0 with V = F(c) of the spec.
 fn ob::r9base(o: i64) -> i64 {
+  # D-M35: the goal may hold several base atoms (a difference F(1) - F(0) >= 0 needs both values). Each atom of the goal
+  # is F(c) with c = 0 or 1, and OB_VAR is one of them. The certificate has the hyps, then the two derived facts of each
+  # atom in the order of the goal's terms, then the negated goal: hyps + 2 * atoms + 1 coefficients.
   let b = o * OBF
   let a = r_ob[b + OB_VAR]
-  let j = ob::app_index(a)
-  if j < 0 {
+  let gl = r_ob[b + OB_GL]
+  let nt = r_lin[3 * gl + LF_NT]
+  let t0 = r_lin[3 * gl + LF_T0]
+  if nt < 1 {
     return 0
   }
-  let f = r_spec[APP_BASE + 4 * j + 1]
-  let lf = r_spec[APP_BASE + 4 * j + 2]
-  if r_lin[3 * lf + LF_NT] != 0 {
+  var has_a = 0
+  var i = 0
+  loop {
+    break if !(i < nt)
+    let nid = r_term[2 * (t0 + i) + 1]
+    let j = ob::app_index(nid)
+    if j < 0 {
+      return 0
+    }
+    if nid == a {
+      has_a = 1
+    }
+    let lf = r_spec[APP_BASE + 4 * j + 2]
+    if r_lin[3 * lf + LF_NT] != 0 {
+      return 0
+    }
+    let c = r_lin[3 * lf + LF_C]
+    if c != 0 && c != 1 {
+      return 0
+    }
+    i = i + 1
+  }
+  if has_a == 0 {
     return 0
   }
-  let c = r_lin[3 * lf + LF_C]
-  var v = 0
-  if c == 0 {
-    v = r_spec[SP_REC + 8 * f + 4]
-  } else if c == 1 {
-    v = r_spec[SP_REC + 8 * f + 5]
-  } else {
+  let nh = r_ob[b + OB_NH]
+  if r_ob[b + OB_NCF] != nh + 2 * nt + 1 {
     return 0
   }
-  let fe = ob::newform()
-  ob::addterm(fe, 1, a)
-  r_lin[3 * fe + LF_C] = 0 - v
-  let fne = ob::newform()
-  ob::addterm(fne, -1, a)
-  r_lin[3 * fne + LF_C] = v
-  return ob::r9_check(o, fe, fne)
+  let cf = r_ob[b + OB_CF]
+  r_st[ST_SUM] = 0
+  r_st[ST_TN] = 0
+  var h = 0
+  loop {
+    break if !(h < nh)
+    ob::addatom(r_ob[b + OB_H0] + h, 0, r_coef[cf + h])
+    h = h + 1
+  }
+  i = 0
+  loop {
+    break if !(i < nt)
+    let nid = r_term[2 * (t0 + i) + 1]
+    let j = ob::app_index(nid)
+    let f = r_spec[APP_BASE + 4 * j + 1]
+    let lf = r_spec[APP_BASE + 4 * j + 2]
+    var v = 0
+    if r_lin[3 * lf + LF_C] == 0 {
+      v = r_spec[SP_REC + 8 * f + 4]
+    } else {
+      v = r_spec[SP_REC + 8 * f + 5]
+    }
+    let fe = ob::newform()
+    ob::addterm(fe, 1, nid)
+    r_lin[3 * fe + LF_C] = 0 - v
+    ob::addatom(fe, 0, r_coef[cf + nh + 2 * i])
+    let fne = ob::newform()
+    ob::addterm(fne, -1, nid)
+    r_lin[3 * fne + LF_C] = v
+    ob::addatom(fne, 0, r_coef[cf + nh + 2 * i + 1])
+    i = i + 1
+  }
+  ob::addatom(gl, 1, r_coef[cf + nh + 2 * nt])
+  var ok = 0
+  if r_st[ST_SUM] < 0 {
+    ok = 1
+  }
+  ob::subst_reset()
+  return ok
 }
 
 # r9cong(o): kind 10. A = F(LA) and B = F(LB) of one spec fn, and the hyps I and J are X >= 0 and -X >= 0 with
@@ -2200,6 +2513,8 @@ fn ob::check_all() -> i64 {
       ok = ob::r2(o)
     } else if kind == 3 {
       ok = ob::r3(o)
+    } else if kind == K_R3P {
+      ok = ob::r3p(o)
     } else if kind == 5 {
       ok = ob::r5(o)
     } else if kind == K_R9_BASE {
@@ -2378,6 +2693,11 @@ fn ob::print_all() -> i64 {
     ob::puts("KW_GOAL.off", "KW_GOAL.len")
     ob::putlin(r_ob[b + OB_GL])
     ob::putc(10)
+    if r_ob[b + OB_KIND] == K_R3P {
+      ob::puts("KW_PAIR.off", "KW_PAIR.len")
+      ob::putlin(r_ob[b + OB_HI])
+      ob::putc(10)
+    }
     if r_ob[b + OB_KIND] == 1 {
       ob::puts("KW_R1.off", "KW_R1.len")
       var k = 0
@@ -2407,8 +2727,8 @@ fn ob::print_all() -> i64 {
       ob::putint(r_ob[b + OB_KV])
       ob::putc(32)
       ob::putnat(r_ob[b + OB_BODY])
-    } else if r_ob[b + OB_KIND] == 3 {
-      # rule R3 VAR BASE STEP
+    } else if r_ob[b + OB_KIND] == 3 || r_ob[b + OB_KIND] == K_R3P {
+      # rule R3 VAR BASE STEP, or with the pair (D-M35): rule R3 VAR BASE STEP PAIR_BASE PAIR_STEP
       ob::puts("KW_R3.off", "KW_R3.len")
       ob::putc(32)
       let nid = r_ob[b + OB_VAR]
@@ -2417,6 +2737,12 @@ fn ob::print_all() -> i64 {
       ob::putnat(r_ob[b + OB_BODY])
       ob::putc(32)
       ob::putnat(r_ob[b + OB_B2])
+      if r_ob[b + OB_KIND] == K_R3P {
+        ob::putc(32)
+        ob::putnat(r_ob[b + OB_B3])
+        ob::putc(32)
+        ob::putnat(r_ob[b + OB_B4])
+      }
     } else if r_ob[b + OB_KIND] == K_R9_BASE || r_ob[b + OB_KIND] == K_R9_CONG || r_ob[b + OB_KIND] == K_R9_REC {
       # rule R9 A CERT (base), rule R9 A B I J CERT (congruence), rule R9 A B C CERT (recurrence)
       let kd = r_ob[b + OB_KIND]
