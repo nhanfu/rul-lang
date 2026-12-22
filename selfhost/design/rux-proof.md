@@ -937,3 +937,27 @@ its own decision and TCB charge, when a requirement needs an amount above 2^24.
 G8 (well-founded recursion on a natural measure): NO new kernel rule. Induction on a natural measure is R3 with VAR the measure
 (its claim is for every VAR >= 0, D-M19); the decrease of the measure is an ordinary R1 obligation of the step. A measure that is
 not a natural number is outside the plan (its well-foundedness is not in the kernel). Test: NOT written in run 9. Open.
+
+Status of the unified plan after run 9 (selfhost/design/rux-kernel-general.md, brief-unified). Commits: 6993a42 (plan, start),
+d1d3597 (D-P14, R11, R3 fix), 99ff39e (D-P18, R12, D-P15 test). Business repo `biz`, branch rux-proof-b3 (local): 2d00133 (B3),
+16bccd1 (B5). Not pushed: the kernel phase gate is not met (below), so the brief does not allow a push.
+
+- K: G6 audit DONE (2850 lines at start); D-P17 budget DONE (300 lines per rule, cap 3400; now 3201). D-P14 (R11) kernel DONE,
+  generator producer NOT DONE. D-P18 (R12) kernel DONE, generator producer NOT DONE. R2 producer (D-M40): NOT DONE. fib_iter:
+  NOT MET (no producer, and the upper bound of fib at a variable index is D-M35 (2)). sum_to with n <= 10 through the generator:
+  NOT MET (the kernel step `i*i >= n*n` from `i == n` is proved by R12, the full loop is not). G1, G3, G4, G5, G12: not started
+  in run 9 (not in the brief's ordered list).
+- M: G8 DECIDED, no kernel rule (induction on a natural measure is R3; no lemma test written). G9 (D-P15) DECIDED, TCB +0, kernel
+  gate met, generator side not done. G10 (D-P16) DEFERRED (2^63 needs a kernel format change; business does not need it, see
+  D-B8/8.4). G11 (LP search, generator only): NOT STARTED (depends on the R2 producer). New lemma files in packages/math: NONE.
+- B: B1, B2 unchanged. B3 DONE (2d00133). B5 DONE as a runtime contract (16bccd1; the induction over legs remains open).
+  B4 BLOCKED: REQ-002 for n accounts needs a sum over a region at a variable index and its induction; no kernel decision for
+  that yet (the instance rule of D-P14 covers a universal fact, not a sum over region cells). B6 BLOCKED by B4.
+
+Gates at 99ff39e (the tree of the kernel was not changed after the gate run; real numbers): check_proof 105/0 (baseline 92/0),
+check_rux 240/0, check_vfy corpus 217 same/0 diff, mutants 684 same, rux mutants 4 same, check_x64 291 same, fixpoint ok (318470
+bytes), check_cli 115 same / 15 unsupported, check_summary 1069 same / 140 unsupported, check_bench 83 same / 11 unsupported,
+tier0 30/0, tier0_f64 20/0, bootstrap stage 2 == stage 3. The check_summary stderr lines (missing stdlib/packages files) are the
+same as in runs 5 to 8. biz (rux-proof-b3, 16bccd1): check.sh pass=7 fail=0 (B1, B2, B5); check_proof.sh (B2) pass=2 fail=0;
+check_assumptions ok; tests/assumptions pass=2 fail=0. The biz scripts were run with the binaries of selfhost/build and the kernel
+built from 99ff39e, because the staged binaries of the default paths lack `asm`.
