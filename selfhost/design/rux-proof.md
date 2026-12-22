@@ -1571,3 +1571,54 @@ bad_fib_use_90, bad_use_missing, bad_fib_nouse, mutant fib_use_arg); check_rux 2
 684 same / 0 diff, rux mutants 4 same / 0 diff; check_x64 291 same, fixpoint ok (318470); check_cli 115 same / 15 unsupported;
 check_summary 1069 same / 140 unsupported; check_bench 83 same / 11 unsupported; tier0 30 same / 0; tier0_f64 20 same / 0.
 Business (biz rux-proof-b3, no change): check.sh pass=7 fail=0; check_proof.sh pass=2 fail=0; check_assumptions ok.
+
+## 27. Status after run 19 (brief-unified-11: items 3 to 5; start commit 17700a0; no kernel or generator line changed)
+
+Result in one line: the lead's cap raise is recorded (D-P45: oblig.rux cap 3550 to 3650, kernel 3473, 177 lines free, TCB +0).
+Item 3 (region read in a spec body) is OPEN: measured in this run, it needs a change of the verification-condition model of
+regions in the generator, which the design did not count (D-P44). Nothing was written for it, so it is not partly built.
+Items 4 and 5 (business) are BLOCKED by item 3, as in runs 15 to 18. The gates are unchanged (see the end of this section).
+
+Item 3 (D-P29 / D-P35). OPEN. Findings of this run, from the code (not from the run 14 estimate):
+- The generator's VC model of a region is a row table (rux.rux, rx::ob_cell_put at 14250, rx::ob_cell_get at 14265). A store
+  records (region, index row, value). A read at a different row, or at a symbolic index that is not the row of the last store
+  of that region, gives an opaque value (rx::ob_index at 14280 calls rx::ob_opaque). So no atom stands for "the value of R[k] in
+  state v", and two states of one region cannot be related at all.
+- The kernel accepts the hypothesis tag 5 `cell` (oblig.rux tag_at at 680, D-M17), but the generator never emits it (no
+  `G_OBTAG = 5` in rux.rux). So the frame fact "a store to s leaves R[k] unchanged for k != s" has no source today.
+- The frame claim total(R') - total(R) = [s < n] * d is not linear in n. An R3 induction (base at 0, D-M19) carries only a
+  claim that is linear in its variable, so it cannot carry the indicator. The proof must split on s against n first (R5), then
+  prove each side by induction; the side s < n needs an induction that starts at s + 1, which R3 (base at 0) does not express.
+- The design's kernel part (D-P29 (b) and (c): R9 with a cell term, 100 to 150 lines) is not the whole cost. The new parts are:
+  (i) versioned cell atoms in the IR (the atom of R[k] in state v, with its index form as argument, so that appvar and the
+  substitution of R3 see the dependence on the variable); (ii) the generator's VC model of regions, which gives such atoms for
+  symbolic indices and the frame facts per store (replacing the row table of ob_cell_put for the cases that matter); (iii) the
+  frame claim with its split and its offset induction (kernel, not counted before). Estimate, NOT measured: kernel 140 to 230
+  lines (the cap has 177 free, so the kernel part may fit, but not with margin); generator 300 to 500 lines in rux.rux. The
+  generator change alters the bootstrap fixpoint (check_x64, stage 2 == stage 3), so every step must be gated on it.
+- Gate of item 3 (not met): the guard test bad_spec_region.gerr is NOT rewritten (the refusal is still the generator's, run 15),
+  no mutant with a cell atom, no ok_ledger_n for n in 4..10. Nothing in the proof gate changed.
+
+Item 4 (B4, REQ-002 for n accounts). BLOCKED by item 3. The biz repo is not changed: REQ-002 in spec/evidence.md names the
+blocker (run 15 text, still true). The runtime check for 3 accounts stands (runtime-checked).
+Item 5 (B6, two currencies). BLOCKED by items 3 and 4. Not started.
+
+New decisions of run 19 (TCB effect):
+- D-P44 (item 3, re-scoped): a region read in a spec body needs (i) versioned cell atoms in the IR, (ii) the generator's VC
+  model of regions for symbolic indices, (iii) the frame claim by a split on the store index and two inductions (one of them with
+  an offset). Replaces the estimate of D-P29 (100 to 150 lines) for the kernel part only. Not built. TCB +0 now; each part is
+  charged when written (D-P17: at most 300 lines per rule). Next step (recommended, for the lead to confirm): first the kernel
+  rule for the cell atom and the frame split on the IR alone, with hand-written .oblig tests (accept and mutants), before the
+  generator changes. Risk: the generator part is the larger one and is not measured.
+- D-P45 (lead's decision, D-P32 extended): the cap of selfhost/proof/oblig.rux is 3650 lines (was 3550). Kernel 3473 lines, so 177
+  lines are free. No script enforces the cap (checked: no reference to 3400 or 3550 outside the design doc and two unrelated
+  tools). TCB +0 in this run: no kernel line was written.
+
+Gates (measured at the end of run 19, tree 17700a0 with this section; bootstrap run, then each gate):
+bootstrap stage 2 == stage 3 (asm 391009, vfy 506997, x64 318470); check_proof 165/0 (run 18: 165/0, unchanged); check_rux 240/0;
+check_vfy corpus 217 same / 0 diff (source-only 84), mutants 684 same / 0 diff, rux mutants 4 same / 0 diff; check_x64 291 same,
+fixpoint ok (318470); check_cli 115 same / 15 unsupported; check_summary 1069 same / 140 unsupported (the script prints one "cannot
+open" line per unsupported case (140 lines, the missing .rul inputs of this tree); the counts are the run 18 counts); check_bench 83 same / 11 unsupported;
+tier0 30 same / 0; tier0_f64 20 same / 0.
+Business (biz rux-proof-b3 at 7f1a7d6, no change): check.sh pass=7 fail=0; check_proof.sh pass=2 fail=0 (kernel built to the job
+tmp dir and passed as OBLIG; check_proof.sh needs it); check_assumptions ok.
