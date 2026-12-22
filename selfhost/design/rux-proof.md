@@ -546,6 +546,59 @@ closed: adding a rule is a decision here.
   thirteen lets; the recurrence is a requires `a == fib(n + 2) - fib(n + 1)`; `main` does not call `pick`, see the bug above);
   the mutant with the relation filter off (`if 1 == 1`) does not prove it (check_proof). NOT MET: `ok_fib_iter` (needs D-M33).
   Also: the window of the congruence is the selection too (the old contiguous window is gone).
+- D-M35. Pair induction (run 7, brief run7, option (a) of D-M33). DONE in the kernel (`selfhost/proof/oblig.rux`, `pair` line
+  and `rule R3 VAR B S PB PS`, function `ob::r3p`); the generator has NO producer for it (open). Why: the nonnegativity and
+  the monotonicity of fib need two hypotheses at once (fib(k) >= 0 and fib(k+1) >= 0 give fib(k+2) >= 0), and no single
+  linear goal is inductive (D-M33). The kernel proves G and its partner H in one induction, simultaneously: the bases are
+  G(0) and H(0), the steps are G(VAR+1) and H(VAR+1) with both G(VAR) and H(VAR) as hyps (sound: the simultaneous induction
+  of two claims). The substitution VAR := VAR+1 (or 0) is done in the terms and in the arguments of the app atoms; an app
+  at the new argument must be declared (else refused), and an argument that holds an app atom is refused (its value could
+  depend on VAR in a way the check does not follow). The fix found on the way: `ob::less` returns 1 for two equal names,
+  so the ids are compared first (a loop without this check never ends and traps 71).
+  R9 base (D-M28) now takes several app atoms with constant argument in one goal (`rule R9 A` followed by 2k+1 coefficients):
+  F(1) - F(0) >= 0 needs both values in one obligation, and the old base took one atom. Why not two base obligations: a
+  rule can use only its own hyps, and an obligation's facts are not passed to the next one.
+  Gates: packages/math/fib_nonneg and fib_mono accepted (`proved 5` each, with the assume lines of the induction hypotheses,
+  D-M17); seven refusal mutants in `mutants/` (fib_pair_drop_second_hyp: the second hypothesis is dropped from the step, the
+  brief's mutant; fib_pair_step_no_partner; fib_pair_wrong_rec: fib(k+2) = fib(k+1) - fib(k); fib_pair_wrong_partner;
+  fib_pair_step_shift: the step claims G(VAR+2); fib_mono_drop_partner; fib_mono_no_pair_line).
+  NOT MET: `ok_fib_iter` (the gate of D-M33). Two blockers, and the second one is not a generator gap: (1) the generator has no
+  producer for R3 pair and for the R9 congruence at the entry of the loop (`a == fib(i)` with i = 0 from SSA); (2) `ob_fits`
+  (D-M6) needs BOTH bounds 2^24 - row >= 0 and row + 2^24 >= 0 of the sum a + b, where a = fib(i) and b = fib(i+1) have a
+  VARIABLE index i. Nonnegativity and monotonicity give no upper bound. A linear upper bound on fib(k) for every k >= 0 is
+  impossible (fib grows exponentially: a linear bound a*k + b with the step fib(k+2) <= bound(k+2) holds only for k <= 1 when b >= 0). An exponential bound (a second spec fn
+  pw with pw(k+1) = 2 pw(k)) gives fib(k) <= pw(k) by the pair rule, but pw(i) <= 2^24 for the variable i <= 20 is not
+  uniform in k, and its constant value needs 20 unfoldings (one R9 certificate carries at most 3 derived facts). So a
+  decision is needed: (a) a bounded-domain fact per spec value, produced by a chain of lemma obligations (a finite table of
+  fib(0..20), R9 per value, the bound by R2 on a fixed index) plus a case split over i (R5), or (b) state the bound of the
+  loop as a requires of the example (not sound for other callers), or (c) keep the example to a fixed domain. Not decided
+  in run 7; recorded for the user. `bad_fib_iter` (wrong recurrence) is covered at the lemma level by fib_pair_wrong_rec.
+  How to apply: write a lemma as a certificate file in packages/math (D-M36); each `pair` obligation needs its base and step
+  obligations earlier in the file, and each step lists the induction hypotheses as hyps (tag inv, listed by assume).
+- D-M36. `packages/math/` layout (run 7). Flat: `packages/math/README.md` (with the line `lemmas: NAME...`) and, per lemma,
+  `NAME.oblig` (the certificate, the kernel's IR) and `NAME.out` (its expected stdout). `selfhost/check_proof.sh` checks each
+  listed lemma (kernel accepts, stdout = NAME.out, canonical round trip) and refuses a `.oblig` that is not listed. Red test
+  first: the README listed fib_nonneg and fib_mono with no files, so check_proof failed on both (commit 3480205). Why: the
+  lemma of a package must be checked by the kernel like any proof, with a name a reader finds. Certificates are hand-written
+  in run 7: no generator producer exists for the pair (D-M35). Trust: the `spec` and `src` lines of a certificate are checked
+  against each other only; that they equal the spec fn of the source is the producer's claim (open, as in D-M28). Open lemmas:
+  the closed form of sum_to (needs the loop, see D-M37 and section 15) and a bound of fib (see D-M35). How to apply: add the
+  certificate and its .out, then list the name in the `lemmas:` line.
+- D-M37. Coefficient search of the generator (run 7, the sum_to block). DONE, narrower than the brief: a third pass of
+  `ob_cert` takes coefficients in {0, ..., 16} (base 17) for at most 4 rows (17^4 vectors); the search still stops at 14 rows
+  (D-M14), and the base-2 and base-3 passes are unchanged. The certificate digits are printed as decimal (`rx::putn`), which
+  is the same text for 0, 1, 2. Why not all rows: 17^m vectors for m up to 14 are not searchable (17^12 is 5.8e14), so a
+  larger range needs a linear-programming search (open, the brief's "LP" item). The brief said {0..16} "covers sum_to": that
+  is wrong. sum_to needs coefficients 20 to 2000 for n <= 1000 (D-M32), and `pending/ok_sum_to.rux` is still refused (7
+  obligations: the loop invariant preservation and the ensures). Gates: `ok_coef5` (a certificate with coefficient 5 on the
+  fact x >= 0: 5x <= y gives y >= 0) accepted, `bad_coef17` (coefficient 17) refused. How to apply: a larger coefficient is
+  a new search (LP over the facts, open), not a larger constant in this loop.
+- D-M38. Exit code of a failed contract (D-M16 amended, run 7): KEEP 63. Conflict, recorded, not changed: a failed contract
+  and a program's own `sys_exit(63)` exit with the same code, and the test suite cannot tell them apart. The ISA is frozen:
+  `SysExit` clamps to 0..63 (so 71 is impossible), and 70..76 are trap codes. Measured again in run 7: `sys_exit(70)` exits
+  with 63 too. Why not change now: the ISA is frozen by D-M16, and a new code for contracts is an ISA or spec change, a
+  decision for the user. How to apply: until the user decides, a test that expects 63 for a contract failure cannot prove
+  that the contract failed; the `assume`/refusal text is the only other evidence.
 
 ## 8. Phases and gates
 
@@ -713,3 +766,32 @@ same class as in run 5 and do not change the counts.
   shares. The ISA is frozen; a decision for the user.
 - Open, found in run 6: a spec call with a parameter in a requires is opaque at its call site (D-M34 fix). The fix that
   keeps the fact is to substitute the argument of the atom at the call site (the atom is re-made with the actual argument).
+
+## 15. Status after run 7 (brief run7: D-M35 to D-M38)
+
+Gates after the run-7 changes (real numbers, one full run of the gate list after the last change): check_proof 84/0 (run 6:
+73), check_rux 240/0, check_vfy corpus 217/0 diff, mutants 684/0, rux mutants 4/0, check_x64 291 same, fixpoint ok (318470
+bytes), check_cli 115 same, check_summary 1069 same, check_bench 83 same, tier0 30/0, tier0_f64 20/0, bootstrap stage 2 ==
+stage 3. The check_summary stderr lines (missing `stdlib/*.rul`, `packages/tls`, `packages/ws_frame`) are the same as in runs
+5 and 6. The 10 new proof tests are the 2 lemma certificates, 7 refusal mutants of them, and `ok_coef5` / `bad_coef17`.
+
+- D-M35 (pair induction, R3 pair form, R9 base with several atoms): kernel DONE; generator producer OPEN. Gate `ok_fib_iter`
+  NOT MET (see D-M35: the upper bound of fib at a variable index, and no producer). The lemma gates are met: fib_nonneg and
+  fib_mono accepted, seven refusal mutants refused, including the brief's "drops the second hypothesis" mutant.
+- D-M36 (packages/math layout): DONE (red test first, commit 3480205). Lemmas: fib_nonneg, fib_mono.
+- D-M37 (coefficient search): DONE for at most 4 rows with {0, ..., 16}. The brief's "covers sum_to" is wrong: sum_to
+  is still refused (`pending/ok_sum_to.rux`, 7 obligations). The search for more rows and larger coefficients is an LP
+  search, OPEN.
+- D-M38 (exit code 63 for a failed contract): KEPT, the conflict with a program's `sys_exit(63)` recorded. The user decides.
+- D-M30 (M1 lemmas): partly. fib_nonneg and fib_mono are in packages/math. The sum closed form is still open (it needs the
+  loop certificate, which needs the producer of R2 (D-M32, gap 2) and the coefficients of D-M37).
+- Biz repo (`/home/nhanjs/projects/biz`): not touched in run 7 (the brief does not list it).
+
+Open after run 7, and why:
+1. The generator has no producer for R3 pair and for the R9 congruence at the loop entry (`a == fib(i)` with i = 0). Without it
+   no obligation of a program uses the pair rule; the lemma files are hand-written.
+2. The upper bound of fib at a variable index (D-M35): a decision for the user (options in D-M35).
+3. sum_to (D-M32, D-M37): the coefficients 20 to 2000 for n <= 1000 need an LP search; for n <= 10 the coefficients are small,
+   and the producer of R2 (D-M32, gap 2) is still missing.
+4. The exit code of a failed contract (D-M38): the ISA is frozen; a decision for the user.
+5. `selfhost/rux.rux` is 15,761 lines (over the 5000-line rule of D-M11; the exception is kept, not split in this run).
