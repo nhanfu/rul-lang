@@ -1450,3 +1450,62 @@ Item status (brief-unified-8):
 Next steps in order: (a) generator: emit R11 for an R4 body at the loop index (ob_r9-style dispatch); (b) table lemma in
 packages/math; (c) invariant with bounds on a and b, which makes the preservation obligations provable; (d) item 2 merge of
 `use` certificates; (e) item 6, then items 7 and 8.
+
+## 25. Status after run 17 (brief-unified-9: items 1 to 7; start commit 0eb8f13 (f3de659 docs); commit d787cad)
+
+Result in one line: the fib bound table (packages/math/fib_bound, D-P40) and the `use` merge (selfhost/proof/merge_use.sh,
+D-P41) are in, with tests at the IR level. The kernel is unchanged at 3473 lines (cap 3550, not raised: no rule added).
+The source-level gate of ok_fib_iter (n <= 34 accepted, n <= 90 refused) is NOT MET; the region-state work (item 3) is NOT
+STARTED, so the business items 4 and 5 are blocked.
+
+Item 1 (table lemma for the bound, D-P40). PARTIAL.
+- DONE: packages/math/fib_bound.oblig, 74 obligations: for every v with 0 <= v < 37, fib(v) <= 16777216. Binary case split
+  (R5) over v, one R9 congruence with a constant index per leaf (value of F(c), D-P37), R4 at the root. Accepted, `proved 74`.
+  Tight at fib(36) = 14930352 (M = fib(36) accepted, M - 1 refused). Over v < 38 refused at v = 37.
+  Producer: packages/math/gen_fib_bound.py (outside the TCB; check_proof checks its output is the file).
+- NOT DONE: the source gate. The probe ok_fib_iter (tmp/probe) still refuses 2 obligations (13 and 14, the invariant step
+  b' = a + b = fib(i+2)). Findings: (a) the generator has ob_r9_rec_try (kind 11, fib(L+2) = fib(L+1) + fib(L) with L >= 0
+  in the window), but the window of obligations 13/14 holds no inv/guard fact `1*i >= 0`, so the recurrence is not emitted;
+  (b) the generator emits no overflow obligation for `a + b`: a function without a contract gets no obligation at all
+  (probe add2, no output), and in ok_fib_iter only `i + 1` is checked (25:11). So the bound on a + b is not the blocker that
+  the brief names; the blockers are the window of (a) and the source form of `use` for a library lemma (not in the parser).
+  Next steps: fix the window (a) and decide the overflow obligation of a + b (b) as a generator decision, then the `use` form.
+
+Item 2 (certificate merge, D-P28 / D-P41). PARTIAL: the harness and its refusals are DONE; the source form is OPEN.
+- DONE: selfhost/proof/merge_use.sh LIBDIR NAME... < program.oblig. Declarations of all files are merged (a same-name
+  declaration must be the same line), library obligations come first, every rule reference is shifted by its file offset
+  (R2, R3 incl. pair, R4, R5, R11, R12), `@NAME` refers to the claim (last obligation) of a used library. A missing file, a
+  conflicting declaration and an unused `@NAME` are refused (exit 1, no output). The merge is outside the TCB.
+- Tests (selfhost/tests/proof/merge): fib_iter_bound (R11 at W = i + 2 on the table, and R11 on fib_nonneg at W = i): merged
+  81 obligations, `proved 81`. fib_iter_bound_90 (i <= 89): refused by the kernel at the bound obligation. missing_use,
+  decl_conflict, unused_ref: refused by the merge (.merr).
+- OPEN: the source `use NAME(args)` for a library lemma (the parser only knows the square lemma of D-P25), and the generator
+  emission of R11 with W from the source. The R11 instance hyps (1*W >= 0 and HI - 1 - W >= 0) are literal hyps, so the
+  generator must emit them; they are tagged inv, so `assume` prints them (no silent trust).
+
+Item 3 (region read in a spec body, D-P29 / D-P35). NOT STARTED, OPEN. Estimate unchanged from run 15: kernel cell terms in
+R9 (100 to 150 lines), state versions in the generator, and the frame claim as an R3 induction with a case split (no emitter).
+The cap 3550 is approved (D-P32) but not needed yet (3473 is inside 3400+). bad_spec_region.gerr is NOT changed (not reached).
+The gate (total() before/after a write, mutant, ok_ledger_n for n in 4..10) is NOT MET.
+
+Item 4 (B4, REQ-002 for n accounts). BLOCKED by item 3. Biz repo not changed.
+Item 5 (B6, two currencies). BLOCKED by item 4 and item 3. Not started.
+Item 6 (existential D-P30, two-word tableau D-P31). DEFERRED, unchanged; mono trust (D-P33) stays, risk recorded (D-P33).
+Item 7 (cap). The cap 3550 is approved, not raised (3473 lines, D-P32). No rule uses the extra room yet.
+Note: brief-unified-9 lists 7 items; its final-report template says "items 1 to 8". Reported here as 1 to 7 (no item 8 exists).
+
+New decisions of run 17 (TCB effect):
+- D-P40 (item 1): fib_bound table, the claim for v in [0, 37) with M = 2^24. Uses only the existing rules R4, R5, R9 (cong
+  with value facts). TCB +0 (no kernel line). The table's correctness is the kernel's check, not the producer's.
+- D-P41 (item 2): the `use` merge is a harness step outside the TCB; refusal of missing files and of conflicting
+  declarations. Program-side references use `@NAME`, which the merge resolves; a wrong number can only make the kernel refuse.
+  TCB +0. Risk recorded: the R11 instance hyps (1*W >= 0, HI-1-W >= 0) are literal hyps of the obligation; when the
+  generator emits them as inv they are printed by `assume`; a guard tag would be silent (the generator must not do that).
+
+Gates (measured at the end of run 17, tree d787cad + this section):
+check_proof 160/0 (was 151/0; +9: generator check, fib_bound listed, 2 mutants, 5 merge tests); check_rux 240/0;
+check_vfy 217 same / 0 diff, mutants 684 same / 0 diff, rux mutants 4 same / 0 diff; check_x64 291 same, fixpoint ok
+(318470 bytes); check_cli 115 same / 15 unsupported; check_summary 1069 same / 140 unsupported; check_bench 83 same / 11
+unsupported; tier0 30 same / 0; tier0_f64 20 same / 0; bootstrap stage 2 == stage 3 (asm 391009, vfy 506997, x64 318470).
+Business (biz rux-proof-b3, no change this run, run with RUX/RULC/OBLIG set to the built binaries): check.sh pass=7 fail=0;
+check_proof.sh pass=2 fail=0; check_assumptions ok.
