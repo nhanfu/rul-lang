@@ -1622,3 +1622,58 @@ open" line per unsupported case (140 lines, the missing .rul inputs of this tree
 tier0 30 same / 0; tier0_f64 20 same / 0.
 Business (biz rux-proof-b3 at 7f1a7d6, no change): check.sh pass=7 fail=0; check_proof.sh pass=2 fail=0 (kernel built to the job
 tmp dir and passed as OBLIG; check_proof.sh needs it); check_assumptions ok.
+
+## 28. Status after run 20 (brief-unified-11, D-P44 step 1; start commit 2077998; kernel commit c8df57c)
+
+Result in one line: step 1 of D-P44 is DONE in the kernel (declarations `cell` and `store`, rule R14, one accept test, 16 mutants).
+The kernel is now 3757 lines, 107 over the cap of 3650 (D-P45). That overrun is NOT resolved: the cap needs the lead's decision
+(see "Cap" below). Step 2 (the generator, selfhost/rux.rux) is OPEN and was not started. Items 4 and 5 stay BLOCKED by item 3.
+
+Step 1 (kernel, IR only). Added to selfhost/proof/oblig.rux (+284 lines; 3473 to 3757):
+- Declarations after the mono lines, cells before stores (ob::cell_line, ob::store_line, printed by --print):
+  `cell NAME REG VER LIN` (NAME is the atom REG[LIN] in state VER), `store REG V W S LIN` (REG written at the index name S with
+  the value LIN, from state V to W = V + 1; one store per (REG, V)).
+- Rule `rule R14 CASE DIR OLD NEW` (kind K_R14, ob::parse_r14, ob::r14, ob::hyp_is). CASE 0 (K < S) and 1 (K > S) need the case
+  fact as a hyp (S - K - 1 >= 0, resp. K - S - 1 >= 0); CASE 2 (K = S, the write) needs K - S >= 0 and S - K >= 0. OLD is at the
+  version V of the store, NEW at W, both in the same region with the same index form K. The goal must be identically NEW - OLD
+  (frame) or NEW - VAL (write) for DIR 0, and the negative for DIR 1 (exact sum, xzero). The store is not checked against source.
+- Not in step 1: the same-index frame (K = S) is not refused by a shape check (run 20 dropped it). It is accepted only when the
+  hyps are contradictory, which is vacuous, so it is sound.
+
+Tests (selfhost/tests/proof): accept/r14_frame (four obligations: frame with K < S and K > S, write in both directions; `proved 4`;
+the round trip is byte for byte). mutants/cell_* and store_* (16): same atom before and after the store (cell_same_atom), the same
+version (cell_version_same), NEW at another version (cell_store_version), another region (cell_region_other), another index form
+(cell_index_other), frame without the case fact (cell_frame_no_case), strict goal (cell_frame_strict), write with one index hyp
+(cell_write_one_hyp), write with the wrong value (cell_write_wrong_value), undeclared cell (cell_undeclared), bad CASE (cell_bad_case),
+cell after store (cell_after_store), duplicate cell (cell_dup), cell without a form (cell_no_form), store with W != V + 1
+(store_bad_version), duplicate store (store_dup).
+
+TCB (D-P17, at most 300 lines per rule), measured with awk on the file:
+- the rule R14: parse_r14 28 + r14 33 + hyp_is 25, plus its dispatch, rule_kind test and print branch (about 22): about 108 lines.
+- the declarations, which are not a rule: cell_line 22, store_line 25, print_cells 35, cell_index 11, store_index 11, decl_nat 7,
+  tokn 6, putname 4, item branch and constants and strings about 30: about 150 lines. They are charged here, under D-P46.
+- D-P46 (decision of run 20, recommended): the cell and store lines and R14, +284 lines of oblig.rux. Trust: the meaning of a
+  cell or store line (and so the frame of a store) is trusted, as for mono (D-P26); the kernel checks the use of the frame, not
+  the source. The generator is to write these lines; until it does, no obligation uses them.
+
+Cap (D-P45, lead's decision). oblig.rux is 3757 lines, the cap is 3650: over by 107. The room was 177 lines. Compacting the code
+(one-line ifs, shared helpers, no same_idx check) reached 284 added lines; the rule and the declarations do not fit in 177 without
+removing the print of the declarations, which the round trip of the accept test needs. The overrun is not hidden and not decided
+here. Choices for the lead: (a) raise the cap to 3760 (D-P45 extended), or (b) a smaller declaration form, to be designed.
+
+Step 2 (generator, OPEN, not started). Finding from the code (selfhost/rux.rux, rx::ob_cell_put at 14250, rx::ob_cell_get at 14265):
+a read R[k] at a version V cannot be one linear form. Its value is VAL when k = S (the write) and R[k] at V - 1 when k is not S
+(the frame), so the generator must split the verification condition by the case of k against S (like R5) and carry the case fact
+into each branch, and emit the cell lines, the store lines, and R14 instances per read. D-P44 (ii) did not count this split. The
+line count of this part is NOT measured (the stop rule of the brief, 500 lines of generator, was not reached because nothing was
+written). The bootstrap is unchanged: stage 2 == stage 3, sizes below.
+
+Gates (measured at the end of run 20, tree c8df57c plus this section; bootstrap run first, then each gate):
+bootstrap stage 2 == stage 3 (asm 391009, vfy 506997, x64 318470); check_proof 182/0 (165 before, plus 1 accept and 16 mutants);
+check_rux 240/0; check_vfy corpus 217 same / 0 diff, mutants 684 same / 0 diff, rux mutants 4 same / 0 diff; check_x64 291 same,
+fixpoint ok (318470); check_cli 115 same / 15 unsupported; check_summary 1069 same / 140 unsupported; check_bench 83 same / 11
+unsupported; tier0 30 same / 0; tier0_f64 20 same / 0.
+
+Item 3 (D-P29 / D-P35): OPEN. Step 1 of D-P44 is in the kernel only. The gate of item 3 is not met: bad_spec_region.gerr is still
+refused by the generator (run 15), no generator change, no ok_ledger_n for n in 4..10.
+Item 4 (B4) and item 5 (B6): BLOCKED by item 3, as before. The biz repo is not changed.
