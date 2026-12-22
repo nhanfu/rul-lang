@@ -507,6 +507,45 @@ closed: adding a rule is a decision here.
   Not implemented in run 5.
 - D-M30. M1 lemmas in packages/math: NOT STARTED. Red test first (the brief). Depends on D-M28 (the spec fn) and D-M29
   (sum closed form); a fib bound lemma (fib(n) <= 6765 for 0 <= n <= 20) is the input `ok_fib_iter` needs (section 13).
+- D-M32. R2 substitutes inside products (run 6, D-M29 option (b)). Kernel part DONE (commit 55ab655), generator producer OPEN.
+  The IR has a declaration `mono NAME A B` (NAME = A * B, after the app lines, before the obligations). R2 `rule R2 I J K BODY`
+  keeps its check (goal(o) - goal(BODY) - K*X = 0 identically), and BODY's hyps may now be images of hyps of o under the
+  substitution A := B given by the hyp I: X = 1*A - 1*B (no constant). The image renames A to B in linear terms, and a
+  monomial whose pair contains A is renamed to the declared monomial of the renamed pair (undeclared: refused). Why: a
+  monomial `i*i` is an atom of its own (D-M21), so `i == n` gives no relation between `i*i` and `n*n` without renaming
+  inside the product; this is the smallest change that keeps the rule set (no new rule number, the same R2 check).
+  Trust: the pair of a declaration is the generator's claim, the same trust as the product expansion (D-M21); the kernel
+  only renames with it. How to apply: a generator that writes an R2 must emit the `mono` lines of the monomials it uses and
+  emit BODY as an obligation before o. Gate: `accept/sum_exit` accepted (the loop exit of sum_to, hand-written IR: two
+  obligations); mutants `sum_exit_nomono` (BODY's monomial not renamed), `sum_exit_const` (wrong constant in the invariant),
+  `sum_exit_undeclared` (renamed monomial not declared) refused; check_proof builds a kernel whose sig never renames a
+  monomial and requires it to refuse `sum_exit` (the mutant of the brief). NOT MET: `ok_sum_to` through the generator
+  (the program `selfhost/proof/pending/ok_sum_to.rux`). Two gaps, both in the generator: (1) the fits of `s + i` (ob_fits)
+  need bounds on `s` derived by R1 from the invariant, and with n <= 1000 those derivations need coefficients of 20 to 2000,
+  while the certificate search takes coefficients in {0, 1, 2} (D-M21); (2) the producer of R2 and of BODY is not written.
+  Decision for the user: a wider certificate search (an LP over the facts, or coefficients up to the constants) or a
+  smaller domain for the example (n <= 10 keeps the coefficients small, not tried).
+- D-M33. Fib bounds, the lemmas fib_nonneg and fib_mono (run 6): BLOCKED, a decision for the user. Why: R3 has one induction
+  hypothesis (the goal of the obligation). Nonnegativity of fib needs two: fib(k) >= 0 and fib(k+1) >= 0 give fib(k+2) >= 0,
+  and no single linear goal G(n) makes the step closed (`fib(n) >= 0` alone is not inductive; `fib(n) + fib(n+1) >= 0` is not
+  either). An upper bound by a linear invariant is impossible too (fib grows exponentially, and a linear bound on a and b
+  is not preserved by the step). So `ok_fib_iter` (|fib(i)| <= 2^24 for the sum a + b) has no certificate in this rule set.
+  Options: (a) R3 takes a pair of goals with a shared induction (a rule-shape change; recommended: the TCB grows by one
+  check), (b) state the fib bound as an assumption of the program (`requires` on fib values; not sound for a user who
+  calls it with other values, so not recommended), (c) drop the bound for the test and keep the spec fn example only.
+  Not implemented. The gate `ok_fib_iter` stays NOT MET; `bad_fib_iter` not written.
+- D-M34. R9 facts by relation (run 6, D-M28 open item): DONE in the generator (commit pending in run 6). The window of R9 was
+  the last 11 facts; now `ob_select_x` (ob_select with an extra row) takes, from the last 64 facts, at most 13 facts sharing a
+  symbol with the goal or with the extra row (the argument form L of the side fact L >= 0 for the recurrence, X for the
+  congruence), transitively, as ob_select does. The R9 certificate has up to 16 rows (13 facts, 3 derived). The congruence
+  finds its hyps X >= 0 and -X >= 0 in the selection. A failed attempt restores the selection of the obligation.
+  Bug found on the way and fixed (D-M34 fix): a spec call in a callee's requires, evaluated at a call site, had the callee's
+  placeholders in its argument; the atom was declared with a nameless symbol and the kernel refused the file (`bad term in
+  linear form`). Now such a call is opaque at the call site (sound: no fact); the fix to substitute the argument of the atom
+  at the call site is open. Gate: `ok_r9_window` accepted (a loop-free R9 test: the side fact `0 <= n` is a requires before
+  thirteen lets; the recurrence is a requires `a == fib(n + 2) - fib(n + 1)`; `main` does not call `pick`, see the bug above);
+  the mutant with the relation filter off (`if 1 == 1`) does not prove it (check_proof). NOT MET: `ok_fib_iter` (needs D-M33).
+  Also: the window of the congruence is the selection too (the old contiguous window is gone).
 
 ## 8. Phases and gates
 
@@ -650,3 +689,27 @@ packages/tls/tls.rul", "stdlib/vec.rul", "packages/ws_frame") are older than run
 - Known conflict (D-M16 amended, not resolved): a failed contract exits with 63, which a program's own `sys_exit(63)` shares.
   The ISA is frozen; a decision for the user.
 - Biz repo (`/home/nhanjs/projects/biz`): no change in run 5 (B1 on rux-proof-b1, B2 on rux-proof-b2 from run 4, unchanged).
+
+## 14. Status after run 6 (brief run6: D-M32 to D-M34, D-M30)
+
+Gates after the run-6 changes (real numbers, full run of `gates6.sh` after the last generator change): check_proof 73/0
+(run 5: 66), check_rux 240/0, check_vfy corpus 217/0 diff, mutants 684/0, rux mutants 4/0, check_x64 291 same, fixpoint ok
+(318470 bytes), check_cli 115 same, check_summary 1069 same, check_bench 83 same, tier0 30/0, tier0_f64 20/0, bootstrap
+stage 2 == stage 3. The check_summary stderr lines (missing `stdlib/*.rul`, `packages/tls`, `packages/ws_frame`) are the
+same class as in run 5 and do not change the counts.
+
+- D-M32 (R2 with a substitution inside products): kernel DONE (commit 55ab655); the generator does not write R2 yet; the
+  `ok_sum_to` program is NOT proved through the generator (two gaps, see D-M32). The kernel proves the loop exit of
+  sum_to by hand-written IR (`accept/sum_exit`).
+- D-M34 (R9 facts by relation): DONE in the generator (ob_select_x, the 16-row R9 certificate). Gate `ok_r9_window` proved,
+  mutant (relation filter off) not. Fixed on the way: placeholders in the argument of a spec atom at a call site of a
+  requires (the file was refused by the kernel with `bad term in linear form`). Now opaque, sound, no fact.
+- D-M33 (fib bounds): BLOCKED (a decision for the user, see D-M33: R3 needs a pair induction). `ok_fib_iter` NOT met.
+- D-M30 (M1 lemmas in packages/math): NOT STARTED. `packages/` holds http, sqlite, tls, ws_frame and no math package; the
+  layout is a decision. The fib lemmas are blocked by D-M33. The sum closed form has its exit step in the kernel (D-M32); its
+  loop certificate (entry, preservation) is not written by hand (the generator would write it, and it needs D-M32's
+  producer and the bounds of D-M32 (1)).
+- Known conflict (D-M16 amended, not resolved): a failed contract exits with 63, which a program's own `sys_exit(63)`
+  shares. The ISA is frozen; a decision for the user.
+- Open, found in run 6: a spec call with a parameter in a requires is opaque at its call site (D-M34 fix). The fix that
+  keeps the fact is to substitute the argument of the atom at the call site (the atom is re-made with the actual argument).

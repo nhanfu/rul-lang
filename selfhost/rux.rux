@@ -13889,6 +13889,10 @@ fn rx::ob_call(e: i64, mode: i64, emit: i64) -> i64 {
         rx::failt(ct, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
       }
       let aj = rx::spec_atom_idx(rx::spec_idx(sf), a0, ct)
+      # D-M34 (fix): an argument with the callee's placeholders (a call site of a requires) has no atom: opaque (no fact)
+      if aj < 0 {
+        return rx::ob_opaque()
+      }
       return rx::ob_lin_var(r_ob[OB_SPA + 4 * aj + 2])
     }
   }
@@ -14699,6 +14703,12 @@ fn rx::ob_row_marked(row: i64, ep: i64) -> i64 {
 
 # ob_select(goal, h0): sets the facts of the next certificate; returns their number
 fn rx::ob_select(goal: i64, h0: i64) -> i64 {
+  return rx::ob_select_x(goal, -1, h0)
+}
+
+# ob_select_x(goal, extra, h0): as ob_select, and the symbols of the form extra (when extra >= 0) count as those of the
+# goal (D-M34): the argument of an R9 instance, e.g. the side fact L >= 0 of F(L + 2), is then selected by relation too
+fn rx::ob_select_x(goal: i64, extra: i64, h0: i64) -> i64 {
   let nf = r_globals[G_OBNF]
   r_globals[G_OBSELM] = 0
   r_globals[G_OBSELC] = nf - h0
@@ -14712,6 +14722,9 @@ fn rx::ob_select(goal: i64, h0: i64) -> i64 {
   let ep = r_globals[G_OBEPOCH] + 1
   r_globals[G_OBEPOCH] = ep
   rx::ob_mark_row(goal, ep)
+  if 0 <= extra {
+    rx::ob_mark_row(extra, ep)
+  }
   var cnt = 0
   var pass = 0
   loop {
@@ -15162,6 +15175,9 @@ fn rx::spec_extract(f: i64) -> i64 {
 # spec_atom_idx(idx, arg, tok): the index of the app atom "spec idx applied to arg" (the argument is expanded by the
 # definitions of its symbols first); a new atom is made when none has this spec and this argument (D-M28)
 fn rx::spec_atom_idx(idx: i64, arg: i64, tok: i64) -> i64 {
+  if rx::ob_has_ph(arg) == 1 {
+    return -1
+  }
   let ea = rx::ob_expand(arg, 6)
   var a = arg
   if 0 <= ea {
@@ -15188,6 +15204,22 @@ fn rx::spec_atom_idx(idx: i64, arg: i64, tok: i64) -> i64 {
   r_ob[OB_SPA + 4 * n + 3] = tok
   r_globals[G_OBSPN] = n + 1
   return n
+}
+
+# ob_has_ph(row): 1 when the form has a placeholder (kind 3: a parameter of the callee, at a call site of its requires).
+# An atom whose argument has one would be declared with a nameless symbol (D-M34, found by the R9 test)
+fn rx::ob_has_ph(row: i64) -> i64 {
+  let b = OB_LIN + row * 24
+  let n = r_ob[b]
+  var k = 0
+  loop {
+    break if !(k < n)
+    if r_ob[OB_SYM + (r_ob[b + 2 + 2 * k] << 2)] == 3 {
+      return 1
+    }
+    k = k + 1
+  }
+  return 0
 }
 
 # ob_lin_eqv(a, b): the rows a and b are the same form (their difference has no term and no constant)
@@ -15263,13 +15295,13 @@ fn rx::ob_row_zero(row: i64) -> i64 {
 # G_R9FE and G_R9FNE, and the negated goal. The kernel repeats the sum (R1 with two more atoms). Returns the mask (0: none).
 fn rx::ob_cert9(goal: i64, h0: i64, nh: i64) -> i64 {
   let m = nh + 3
-  if 14 < m {
+  if 16 < m {
     return 0
   }
   var j = 0
   loop {
     break if !(j < nh)
-    r_ob[OB_TMP + 160 + j] = rx::ob_tighten(r_ob[OB_FACT + h0 + j])
+    r_ob[OB_TMP + 160 + j] = rx::ob_tighten(r_ob[OB_FACT + rx::ob_fact_at(j, h0)])
     j = j + 1
   }
   r_ob[OB_TMP + 160 + nh] = rx::ob_tighten(r_globals[G_R9FE])
@@ -15306,13 +15338,19 @@ fn rx::ob_cert9(goal: i64, h0: i64, nh: i64) -> i64 {
   return 0
 }
 
-# ob_r9_go(goal, nf): the window of the facts (the last 11 in scope) and a certificate of R9 over it; the choice is kept
-fn rx::ob_r9_go(goal: i64, nf: i64) -> i64 {
-  var nh = nf
-  if 11 < nh {
-    nh = 11
+# ob_r9_go(goal, nf, extra): the facts of the R9 certificate are selected by relation to the goal and to extra (D-M34,
+# ob_select_x, at most 13 of the last 64 in scope; the last 11 before), then a certificate of R9 over them
+fn rx::ob_r9_go(goal: i64, nf: i64, extra: i64) -> i64 {
+  var h0 = 0
+  if 64 < nf {
+    h0 = nf - 64
   }
-  let h0 = nf - nh
+  let nh = rx::ob_select_x(goal, extra, h0)
+  return rx::ob_r9_cert_sel(goal, h0, nh)
+}
+
+# ob_r9_cert_sel(goal, h0, nh): a certificate of R9 over the facts that ob_fact_at(j, h0) gives for j < nh; the choice is kept
+fn rx::ob_r9_cert_sel(goal: i64, h0: i64, nh: i64) -> i64 {
   let code = rx::ob_cert9(goal, h0, nh)
   if code == 0 {
     return 0
@@ -15345,7 +15383,7 @@ fn rx::ob_r9_base_try(j: i64, goal: i64, nf: i64) -> i64 {
   r_globals[G_R9FNE] = rx::ob_lin_sum(rx::ob_lin_const(v), rx::ob_lin_var(sa), -1)
   r_globals[G_R9K] = 9
   r_globals[G_R9A] = sa
-  return rx::ob_r9_go(goal, nf)
+  return rx::ob_r9_go(goal, nf, -1)
 }
 
 # ob_r9_rec_try(j, goal, nf): kind 11, the atom j is F(L + 2) with the fact L >= 0 in the window: F(L+2) - C1 F(L+1)
@@ -15355,11 +15393,10 @@ fn rx::ob_r9_rec_try(j: i64, goal: i64, nf: i64) -> i64 {
   let la = r_ob[OB_SPA + 4 * j + 1]
   let tok = r_ob[OB_SPA + 4 * j + 3]
   let ll = rx::ob_lin_sum(la, rx::ob_lin_const(2), -1)
-  var nh = nf
-  if 11 < nh {
-    nh = 11
+  var h0 = 0
+  if 64 < nf {
+    h0 = nf - 64
   }
-  let h0 = nf - nh
   var side = 0
   var f = h0
   loop {
@@ -15374,6 +15411,9 @@ fn rx::ob_r9_rec_try(j: i64, goal: i64, nf: i64) -> i64 {
   }
   let jb = rx::spec_atom_idx(idx, rx::ob_lin_sum(la, rx::ob_lin_const(1), -1), tok)
   let jc = rx::spec_atom_idx(idx, ll, tok)
+  if jb < 0 || jc < 0 {
+    return 0
+  }
   let sa = r_ob[OB_SPA + 4 * j + 2]
   let sb = r_ob[OB_SPA + 4 * jb + 2]
   let sc = r_ob[OB_SPA + 4 * jc + 2]
@@ -15394,7 +15434,7 @@ fn rx::ob_r9_rec_try(j: i64, goal: i64, nf: i64) -> i64 {
   r_globals[G_R9A] = sa
   r_globals[G_R9B] = sb
   r_globals[G_R9C] = sc
-  return rx::ob_r9_go(goal, nf)
+  return rx::ob_r9_go(goal, nf, ll)
 }
 
 # ob_r9_cong_try(j, k, goal, nf): kind 10, the atoms j and k of one spec fn with the args LA and LB: the window has the
@@ -15407,41 +15447,43 @@ fn rx::ob_r9_cong_try(j: i64, k: i64, goal: i64, nf: i64) -> i64 {
     return 0
   }
   let x = rx::ob_lin_sum(r_ob[OB_SPA + 4 * j + 1], r_ob[OB_SPA + 4 * k + 1], -1)
-  var nh = nf
-  if 11 < nh {
-    nh = 11
+  var h0 = 0
+  if 64 < nf {
+    h0 = nf - 64
   }
-  let h0 = nf - nh
+  # D-M34: the facts are selected by relation to the goal and to x; the hyps X >= 0 and -X >= 0 are then found among them
+  let nh = rx::ob_select_x(goal, x, h0)
   var p = -1
   var q = -1
-  var f = h0
+  var jj = 0
   loop {
-    break if !(f < nf)
+    break if !(jj < nh)
+    let f = rx::ob_fact_at(jj, h0)
     if p < 0 {
       if rx::ob_lin_eqv(r_ob[OB_FACT + f], x) == 1 {
-        p = f
+        p = jj
       }
     }
     if q < 0 {
       if rx::ob_row_zero(rx::ob_lin_sum(r_ob[OB_FACT + f], x, 1)) == 1 {
-        q = f
+        q = jj
       }
     }
-    f = f + 1
+    jj = jj + 1
   }
   if p < 0 || q < 0 {
     return 0
   }
   let sa = r_ob[OB_SPA + 4 * j + 2]
   let sb = r_ob[OB_SPA + 4 * k + 2]
-  r_globals[G_R9I] = p - h0 + 1
-  r_globals[G_R9J] = q - h0 + 1
+  r_globals[G_R9I] = p + 1
+  r_globals[G_R9J] = q + 1
   r_globals[G_R9FE] = rx::ob_lin_sum(rx::ob_lin_var(sa), rx::ob_lin_var(sb), -1)
   r_globals[G_R9FNE] = rx::ob_lin_sum(rx::ob_lin_var(sb), rx::ob_lin_var(sa), -1)
   r_globals[G_R9K] = 10
   r_globals[G_R9A] = sa
   r_globals[G_R9B] = sb
-  return rx::ob_r9_go(goal, nf)
+  return rx::ob_r9_cert_sel(goal, h0, nh)
 }
 
 # ob_r9_try(goal, nf): the first rule R9 (base, then recurrence, then congruence) that certifies goal
@@ -15532,7 +15574,9 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
       nh = r_globals[G_R9NH]
       mask = r_globals[G_R9CODE]
       r_globals[G_OBCBS] = r_globals[G_R9BASE]
-      r_globals[G_OBSELM] = 0
+    } else {
+      # D-M34: the failed attempts changed the selection; the window of the first attempt is selected again
+      nh = rx::ob_select(goal, h0)
     }
   }
   # D-M31: under the proof_index switch an index obligation without a certificate is a compile error (the kernel is not asked)

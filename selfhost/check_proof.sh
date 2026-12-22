@@ -161,5 +161,28 @@ else
   ok
 fi
 
+# D-M34: the R9 facts are selected by relation (ob_select_x). A copy of the generator whose selection ignores the relation
+# (every fact of the window is taken, the most recent first) must not prove ok_r9_window.rux: its side fact n >= 0 sits
+# before thirteen lets. The copy is built by the bootstrap steps (rux, asm, vfy, x64).
+M4=$W/gen_r9
+mkdir -p "$M4"
+sed '/^fn rx::ob_select_x(/,/^}/ s/if rx::ob_row_marked(r_ob\[OB_FACT + f\], ep) == 1 {/if 1 == 1 {/' "$R/selfhost/rux.rux" > "$M4/rux.rux"
+if cmp -s "$M4/rux.rux" "$R/selfhost/rux.rux"; then
+  bad "relation" "the mutation did not apply to selfhost/rux.rux"
+elif ! "$B/rux" rux.rux < "$M4/rux.rux" > "$M4/low.rul" 2> /dev/null \
+     || ! "$B/asm" < "$M4/low.rul" > "$M4/m.rl" 2> /dev/null \
+     || ! "$B/vfy" < "$M4/m.rl" > "$M4/m.vrl" 2> /dev/null \
+     || ! "$B/x64" < "$M4/m.vrl" > "$M4/rux_mut" 2> /dev/null; then
+  bad "relation" "the mutant generator does not build"
+else
+  chmod +x "$M4/rux_mut"
+  if (cd "$T" && "$M4/rux_mut" ok_r9_window.rux --oblig < "$T/ok_r9_window.rux") > "$M4/obl" 2> /dev/null \
+     && "$W/oblig" < "$M4/obl" > /dev/null 2> /dev/null; then
+    bad "relation" "the generator without the relation filter still proves ok_r9_window"
+  else
+    ok
+  fi
+fi
+
 echo "proof tests: pass=$pass fail=$fail"
 [ $fail -eq 0 ]

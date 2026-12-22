@@ -11,7 +11,9 @@ The kernel reads only the `.oblig` text. It does not read Rux source and does no
 
 ## The IR (`.oblig`, version 1)
 
-One file is a sequence of obligations. Each obligation is exactly these lines, in this order:
+A file starts with its declarations, in this order (D-M28, D-M32): `spec NAME C1 C2 C0 V0 V1` and `src ...`
+for each spec fn, `app NAME F LIN` for each app atom, and `mono NAME A B` for each monomial (NAME = A * B, D-M32).
+Then the obligations. Each obligation is exactly these lines, in this order:
 
     obligation N           N = 1, 2, 3, ... in file order (consecutive, from 1)
     at TEXT                source position, free text to end of line
@@ -43,8 +45,11 @@ Meaning:
   0 <= VAR < HI, G holds. Accepted when: VAR does not occur in any hyp of H or in HI; BODY < this number and BODY was
   accepted; the goal of BODY equals G; every hyp of H is a hyp of BODY; BODY has the hyp `1*VAR` and the hyp `HI - 1 - VAR`
   (after canonical form).
-- R2 (equality substitution, D-M19). `rule R2 I J K BODY`: hyps I and J are X >= 0 and -X >= 0; BODY < this number and
-  accepted; the hyps of BODY are hyps of this obligation; goal - goal(BODY) - K * X is identically zero.
+- R2 (equality substitution, D-M19, D-M32). `rule R2 I J K BODY`: hyps I and J are X >= 0 and -X >= 0; BODY < this number
+  and accepted; goal - goal(BODY) - K * X is identically zero. Each hyp of BODY is a hyp of this obligation, or the image
+  of one under the substitution A := B, where X = 1*A - 1*B (no constant): A is renamed to B in the linear terms, and a
+  monomial whose pair (declared by `mono`) contains A is renamed to the declared monomial of the new pair (refused when
+  that monomial is not declared). The renaming is the generator's claim about the pairs, as the expansion is (D-M21).
 - R3 (induction over the naturals, D-M19). `rule R3 VAR BASE STEP`: VAR is in no hyp; BASE and STEP < this number and
   accepted; goal(BASE) = goal - a*VAR and goal(STEP) = goal + a, a the coefficient of VAR in goal; the hyps of BASE are
   hyps of this obligation; the hyps of STEP contain the hyps of this obligation, the goal, and `1*VAR`.
