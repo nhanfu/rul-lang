@@ -1412,3 +1412,41 @@ New decisions of run 15 (TCB effect; none adds kernel code):
 - D-P30 (E deferred) and D-P31 (two-word tableau deferred) stand. TCB +0.
 
 Test added: selfhost/tests/proof/bad_spec_region.rux (+ .gerr, the generator's refusal). check_proof 136/0 (was 135/0).
+
+## 24. Status after run 16 (brief-unified-8: items 1 to 9; start commit 7525a52; commits 7d5e005, 0eb8f13)
+
+Kernel 3473 lines (cap 3550, D-P32 approved; raised only if needed, not raised yet since 3473 < 3550 is inside the cap).
+check_proof 151/0. Full compiler gate set green (check_rux 240/0, check_vfy 217/0 + 684/0 + 4/0, check_x64 291 same + fixpoint,
+check_cli 115 same, check_summary 1069 same, check_bench 83 same, tier0 30/0, tier0_f64 20/0, bootstrap stage 2 == stage 3).
+
+- D-P36 (R11 at a linear form W, item 4): R11 takes W as a canonical linear form; the kernel checks W >= 0 as a hyp and
+  substitutes W for the variable (ob::substlin, refuses if W contains the variable). TCB about +69 lines (R11, substlin, canon).
+- D-P37 (R9 base at any constant index, item 3 entry): evalspec computes F(c) from the spec record; LIMIT and EVAL_MAX=1024 bound it.
+  TCB about +35 lines. Consequence: fib(36) <= 2^24 is checkable by evaluation; fib(37) is refused.
+- D-P38 (R9 congruence with a constant second index): the value fact (B - V >= 0, and V - B >= 0) enters the certificate
+  (ext 1, nh + 5 coefficients). TCB about +40 lines.
+- D-P39 (R9 base with names in the goal; R11 on a bounded forall body): the base rule allows plain names, gives facts only
+  per app term, and checks that the names cancel (this check was missing before: a soundness gap, now refused by test
+  mutant r9_leftover_name). R11 on an R4 body needs HI - 1 - W >= 0 as a hyp (upperdom). TCB about +25 lines.
+
+Item status (brief-unified-8):
+- 1 cap: DONE, no raise needed (3473 <= 3550).
+- 2 certificate merge (`use` of packages/math .oblig, missing-file refusal): NOT STARTED. OPEN.
+- 3 entry congruence: DONE in the kernel and generator (ob_r9_entry_try). All entry obligations of the probe ok_fib_iter
+  are accepted. A committed program test for it is OPEN.
+- 4 term instance for R11: DONE (accept inst_term, mutants inst_term_no_hyp/_var/_goal; accept inst_fib_mono at 1*i).
+  Also accept inst_r4 (R11 on a bounded forall) and mutants inst_r4_no_upper, inst_r4_goal.
+- 5 upper bound chain and R3 emitter: PARTIAL. The kernel side (R4 + R11, R9 base/cong with values) is in place.
+  The generator does not yet emit R11 for an R4 body, and the table lemma fib(v) <= M for v in [0, 36] is not written.
+  Probe ok_fib_iter: 18 obligations, 2 refused ("loop invariant may not be preserved by the loop body"): the bound of
+  a + b is missing. The brief's n <= 34 accepted / n <= 90 refused gate is NOT MET. The brief's R3-based chain is replaced
+  by the table lemma (a case split plus R4 plus R9 values), as decided in run 16.
+- 6 region reads in spec bodies (D-P29/D-P35): NOT STARTED. Estimate: the kernel needs cell terms in R9 (100-150 lines); the
+  front end must change bad_spec_region.rux/.gerr on purpose. OPEN; it was not reached in this run.
+- 7 biz B4 (REQ-002, n accounts): BLOCKED by item 6. Not started. Biz repo not touched.
+- 8 biz B6 (two currencies): BLOCKED by item 7. Not started.
+- 9 existential (D-P30) and two-word tableau (D-P31): DEFERRED, TCB +0. mono trust (D-P33) stays, risk recorded.
+
+Next steps in order: (a) generator: emit R11 for an R4 body at the loop index (ob_r9-style dispatch); (b) table lemma in
+packages/math; (c) invariant with bounds on a and b, which makes the preservation obligations provable; (d) item 2 merge of
+`use` certificates; (e) item 6, then items 7 and 8.
