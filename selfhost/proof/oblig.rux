@@ -70,6 +70,7 @@ const EVAL_MAX = 1024
 # D-P46: the number of cell lines and of store lines
 const ST_NCELL = 21
 const ST_NSTORE = 22
+const ST_NRAPP = 23
 
 # r_ob fields of one obligation (obligation N is at slot (N-1) * OBF)
 const OB_AO = 0
@@ -118,6 +119,11 @@ const K_R14 = 16
 const CELL_BASE = 2304
 const CELL_MAX = 64
 const STORE_BASE = 2560
+# D-P49: region apps `rapp NAME REG VER LIN` at RAPP_BASE + 4j: [name, REG, VER + 1, LIN form] (the sum of REG[0..LIN-1] of VER)
+const RAPP_BASE = 2752
+const RAPP_MAX = 32
+const RAPP_MAXN = 16
+const K_R15 = 17
 const STORE_MAX = 32
 
 # D-M32: monomial m at MONO_BASE + 3m: [name, A, B] for the declaration `mono NAME A B` (name = A * B)
@@ -226,6 +232,10 @@ data d0 {
   KW_CELL = "cell "
   KW_STORE = "store "
   KW_R14 = "rule R14"
+  KW_R15 = "rule R15"
+  KW_RAPP = "rapp "
+  E_R15 = "rule R15 needs DIR (0 or 1) and a declared rapp whose cells REG[0] to REG[LIN - 1] are all declared"
+  E_RAPP = "rapp needs a name, a region, a state and a constant LIN, all declared once"
   E_CELL = "a cell or store line is malformed, repeated, or out of order"
   E_R14 = "rule R14 needs CASE (0, 1 or 2), DIR (0 or 1), and two declared cells"
 }
@@ -812,7 +822,10 @@ fn ob::rule_kind() -> i64 {
   if ob::is("KW_R13.off", "KW_R13.len") == 1 {
     return 13
   }
-  # "rule R14" starts with "rule R1", so it is tested before R1 (D-P46)
+  # "rule R15" (D-P49) and "rule R14" start with "rule R1", so they are tested before R1
+  if ob::is("KW_R15.off", "KW_R15.len") == 1 {
+    return 15
+  }
   if ob::is("KW_R14.off", "KW_R14.len") == 1 {
     return 14
   }
@@ -1181,6 +1194,8 @@ fn ob::obligation() -> i64 {
     ob::parse_r13(b)
   } else if rk == 14 {
     ob::parse_r14(b)
+  } else if rk == 15 {
+    ob::parse_r15(b)
   } else if rk == 9 {
     ob::parse_r9(b)
   } else {
@@ -1443,7 +1458,7 @@ fn ob::store_index(reg: i64, v: i64) -> i64 {
   var j = 0
   loop {
     break if !(j < r_st[ST_NSTORE])
-    if r_spec[STORE_BASE + 5 * j] == reg && r_spec[STORE_BASE + 5 * j + 1] == v {
+    if r_spec[STORE_BASE + 6 * j] == reg && r_spec[STORE_BASE + 6 * j + 1] == v {
       return j
     }
     j = j + 1
@@ -1477,7 +1492,7 @@ fn ob::cell_line() -> i64 {
 }
 
 # store_line(): `store REG V W S LIN` (D-P46): region REG is written at the index name S with the value LIN, from state V
-# to state W = V + 1. The record [REG, V, W, S, LIN] is at STORE_BASE + 5j; one store per (REG, V).
+# to state W = V + 1. The record [REG, V, W, S, LIN, constant S] is at STORE_BASE + 6j (S = -1 for a constant index); one store per (REG, V).
 fn ob::store_line() -> i64 {
   let e = r_st[ST_LE]
   let p = r_st[ST_LS] + 6
@@ -1488,19 +1503,153 @@ fn ob::store_line() -> i64 {
   let reg = ob::decl_name(p, q)
   let v = ob::decl_nat(q + 1, q2)
   let w = ob::decl_nat(q2 + 1, q3)
-  let idx = ob::decl_name(q3 + 1, q4)
+  # D-P49: the index is a name, or a constant (the record's name is then -1 and its value is in slot 5)
+  var idx = -1
+  var cidx = 0
+  if ob::is_num_at(q3 + 1, q4) == 1 {
+    cidx = ob::decl_nat(q3 + 1, q4)
+  } else {
+    idx = ob::decl_name(q3 + 1, q4)
+  }
   if r_st[ST_NSTORE] == STORE_MAX || w != v + 1 || q4 >= e || ob::store_index(reg, v) >= 0 {
     ob::fail("E_CELL.off", "E_CELL.len")
   }
   r_st[ST_CP] = q4 + 1
   let val = ob::lin(e)
-  let base = STORE_BASE + 5 * r_st[ST_NSTORE]
+  let base = STORE_BASE + 6 * r_st[ST_NSTORE]
   r_spec[base] = reg
   r_spec[base + 1] = v
   r_spec[base + 2] = w
   r_spec[base + 3] = idx
   r_spec[base + 4] = val
+  r_spec[base + 5] = cidx
   r_st[ST_NSTORE] = r_st[ST_NSTORE] + 1
+  return 0
+}
+
+# rapp_index(sym), cell_at(reg, ver, i): the region app sym, the cell record of REG[i] at state ver, or -1 (D-P49)
+fn ob::rapp_index(sym: i64) -> i64 {
+  var j = 0
+  loop {
+    break if !(j < r_st[ST_NRAPP])
+    if r_spec[RAPP_BASE + 4 * j] == sym {
+      return j
+    }
+    j = j + 1
+  }
+  return -1
+}
+
+fn ob::cell_at(reg: i64, ver: i64, i: i64) -> i64 {
+  var j = 0
+  loop {
+    break if !(j < r_st[ST_NCELL])
+    let c = CELL_BASE + 4 * j
+    let f = r_spec[c + 3]
+    if r_spec[c + 1] == reg && r_spec[c + 2] == ver && r_lin[3 * f + LF_NT] == 0 && r_lin[3 * f + LF_C] == i {
+      return c
+    }
+    j = j + 1
+  }
+  return -1
+}
+
+# rapp_line(): `rapp NAME REG VER LIN` (D-P49): NAME is the spec sum over REG at state VER, at the constant LIN (0 to
+# RAPP_MAXN): REG[0] + ... + REG[LIN - 1] of VER (rule R15). The record [NAME, REG, VER + 1, LIN] is at RAPP_BASE + 4j.
+fn ob::rapp_line() -> i64 {
+  let e = r_st[ST_LE]
+  let j = r_st[ST_NRAPP]
+  let p = r_st[ST_LS] + 5
+  if j == RAPP_MAX || p >= e {
+    ob::fail("E_RAPP.off", "E_RAPP.len")
+  }
+  let q = ob::tok(p, e)
+  let q2 = ob::tokn(q + 1, e)
+  let q3 = ob::tokn(q2 + 1, e)
+  let sym = ob::decl_name(p, q)
+  let reg = ob::decl_name(q + 1, q2)
+  let ver = ob::decl_nat(q2 + 1, q3)
+  if q3 >= e || ob::cell_index(sym) >= 0 || ob::app_index(sym) >= 0 || ob::rapp_index(sym) >= 0 {
+    ob::fail("E_RAPP.off", "E_RAPP.len")
+  }
+  r_st[ST_CP] = q3 + 1
+  let form = ob::lin(e)
+  let c = r_lin[3 * form + LF_C]
+  if r_lin[3 * form + LF_NT] != 0 || c < 0 || RAPP_MAXN < c {
+    ob::fail("E_RAPP.off", "E_RAPP.len")
+  }
+  let base = RAPP_BASE + 4 * j
+  r_spec[base] = sym
+  r_spec[base + 1] = reg
+  r_spec[base + 2] = ver + 1
+  r_spec[base + 3] = form
+  r_st[ST_NRAPP] = j + 1
+  return 0
+}
+
+# parse_r15(b): `rule R15 DIR APP` (D-P49). OB_KV = DIR, OB_B3 = APP (a declared rapp)
+fn ob::parse_r15(b: i64) -> i64 {
+  let e = r_st[ST_LE]
+  let s = r_st[ST_LS]
+  if s + 9 > e || ob::at(s + 8) != 32 {
+    ob::fail("E_R15.off", "E_R15.len")
+  }
+  r_st[ST_CP] = s + 9
+  let dr = ob::int_tok(e)
+  let p = r_st[ST_CP]
+  let q = ob::tokn(p, e)
+  let sym = ob::decl_name(p, q)
+  if dr < 0 || dr > 1 || ob::rapp_index(sym) < 0 {
+    ob::fail("E_R15.off", "E_R15.len")
+  }
+  r_st[ST_CP] = q + 1
+  ob::rule_done(e)
+  r_ob[b + OB_KV] = dr
+  r_ob[b + OB_B3] = sym
+  r_ob[b + OB_KIND] = K_R15
+  return 0
+}
+
+# r15(o): rule R15 DIR APP (D-P49): APP is the sum of REG[0] .. REG[LIN - 1] of its state. DIR 0: the goal is identically
+# APP - sum, DIR 1: sum - APP. A missing cell makes the check fail; the accumulators are cleared by xzero in any case.
+fn ob::r15(o: i64) -> i64 {
+  let b = o * OBF
+  let rb = RAPP_BASE + 4 * ob::rapp_index(r_ob[b + OB_B3])
+  let c = r_lin[3 * r_spec[rb + 3] + LF_C]
+  let sg = 1 - 2 * r_ob[b + OB_KV]
+  var ok = 1
+  ob::xadd(r_ob[b + OB_GL], 1)
+  ob::xadd_var(r_spec[rb], 0 - sg)
+  var i = 0
+  loop {
+    break if !(i < c)
+    let cc = ob::cell_at(r_spec[rb + 1], r_spec[rb + 2] - 1, i)
+    if cc < 0 {
+      ok = 0
+    } else {
+      ob::xadd_var(r_spec[cc], sg)
+    }
+    i = i + 1
+  }
+  return ok * ob::xzero()
+}
+
+# const_case(sv, fk, cs): the case cs (0: K < S, 1: K > S, 2: K = S) for the constant store index sv and the constant
+# read index fk (D-P49): the numbers decide it, so no hyp is needed.
+fn ob::const_case(sv: i64, fk: i64, cs: i64) -> i64 {
+  if r_lin[3 * fk + LF_NT] != 0 {
+    return 0
+  }
+  let k = r_lin[3 * fk + LF_C]
+  if cs == 0 && k < sv {
+    return 1
+  }
+  if cs == 1 && sv < k {
+    return 1
+  }
+  if cs == 2 && k == sv {
+    return 1
+  }
   return 0
 }
 
@@ -1545,12 +1694,14 @@ fn ob::item() -> i64 {
     return 0
   }
   # D-P46: the cell lines, then the store lines, both before the obligations
-  if ob::is("KW_CELL.off", "KW_CELL.len") == 1 || ob::is("KW_STORE.off", "KW_STORE.len") == 1 {
+  if ob::is("KW_CELL.off", "KW_CELL.len") == 1 || ob::is("KW_STORE.off", "KW_STORE.len") == 1 || ob::is("KW_RAPP.off", "KW_RAPP.len") == 1 {
     if 0 < r_st[ST_NOB] || r_st[ST_NSRC] != r_st[ST_NSP] {
       ob::fail("E_CELL.off", "E_CELL.len")
     }
     if ob::is("KW_CELL.off", "KW_CELL.len") == 1 {
       ob::cell_line()
+    } else if ob::is("KW_RAPP.off", "KW_RAPP.len") == 1 {
+      ob::rapp_line()
     } else {
       ob::store_line()
     }
@@ -2595,13 +2746,19 @@ fn ob::r14(o: i64) -> i64 {
   if st < 0 {
     return 0
   }
-  let sb = STORE_BASE + 5 * st
+  let sb = STORE_BASE + 6 * st
   if r_spec[sb + 2] != r_spec[nb + 2] {
     return 0
   }
-  var ok = ob::hyp_is(b, r_spec[sb + 3], r_spec[cb + 3], cs)
-  if cs == 2 {
-    ok = ob::hyp_is(b, r_spec[sb + 3], r_spec[cb + 3], 2) * ob::hyp_is(b, r_spec[sb + 3], r_spec[cb + 3], 3)
+  # D-P49: a constant store index decides the case by the numbers of the read (the read must be constant too)
+  var ok = 0
+  if r_spec[sb + 3] == -1 {
+    ok = ob::const_case(r_spec[sb + 5], r_spec[cb + 3], cs)
+  } else {
+    ok = ob::hyp_is(b, r_spec[sb + 3], r_spec[cb + 3], cs)
+    if cs == 2 {
+      ok = ob::hyp_is(b, r_spec[sb + 3], r_spec[cb + 3], 2) * ob::hyp_is(b, r_spec[sb + 3], r_spec[cb + 3], 3)
+    }
   }
   if ok == 0 {
     return 0
@@ -3329,7 +3486,7 @@ fn ob::cells_backed(o: i64) -> i64 {
       loop {
         break if !(j < o)
         let jb = j * OBF
-        if r_ob[jb + OB_KIND] == K_R14 && r_ob[jb + OB_OK] == 1 && ob::lineq(r_ob[jb + OB_GL], h) == 1 {
+        if (r_ob[jb + OB_KIND] == K_R14 || r_ob[jb + OB_KIND] == K_R15) && r_ob[jb + OB_OK] == 1 && ob::lineq(r_ob[jb + OB_GL], h) == 1 {
           found = 1
         }
         j = j + 1
@@ -3367,6 +3524,8 @@ fn ob::check_all() -> i64 {
       ok = ob::r13(o)
     } else if kind == K_R14 {
       ok = ob::r14(o)
+    } else if kind == K_R15 {
+      ok = ob::r15(o)
     } else if kind == 5 {
       ok = ob::r5(o)
     } else if kind == K_R9_BASE {
@@ -3523,6 +3682,21 @@ fn ob::putname(id: i64) -> i64 {
 fn ob::print_cells() -> i64 {
   var i = 0
   loop {
+    break if !(i < r_st[ST_NRAPP])
+    let c = RAPP_BASE + 4 * i
+    ob::puts("KW_RAPP.off", "KW_RAPP.len")
+    ob::putname(r_spec[c])
+    ob::putc(32)
+    ob::putname(r_spec[c + 1])
+    ob::putc(32)
+    ob::putnat(r_spec[c + 2] - 1)
+    ob::putc(32)
+    ob::putlin(r_spec[c + 3])
+    ob::putc(10)
+    i = i + 1
+  }
+  i = 0
+  loop {
     break if !(i < r_st[ST_NCELL])
     let c = CELL_BASE + 4 * i
     ob::puts("KW_CELL.off", "KW_CELL.len")
@@ -3539,7 +3713,7 @@ fn ob::print_cells() -> i64 {
   i = 0
   loop {
     break if !(i < r_st[ST_NSTORE])
-    let c = STORE_BASE + 5 * i
+    let c = STORE_BASE + 6 * i
     ob::puts("KW_STORE.off", "KW_STORE.len")
     ob::putname(r_spec[c])
     ob::putc(32)
@@ -3547,7 +3721,11 @@ fn ob::print_cells() -> i64 {
     ob::putc(32)
     ob::putnat(r_spec[c + 2])
     ob::putc(32)
-    ob::putname(r_spec[c + 3])
+    if r_spec[c + 3] == -1 {
+      ob::putnat(r_spec[c + 5])
+    } else {
+      ob::putname(r_spec[c + 3])
+    }
     ob::putc(32)
     ob::putlin(r_spec[c + 4])
     ob::putc(10)
@@ -3660,6 +3838,13 @@ fn ob::print_all() -> i64 {
       ob::putint(r_ob[b + OB_KV])
       ob::putc(32)
       ob::putlin(r_ob[b + OB_VAR])
+    } else if r_ob[b + OB_KIND] == K_R15 {
+      # rule R15 DIR APP (D-P49)
+      ob::puts("KW_R15.off", "KW_R15.len")
+      ob::putc(32)
+      ob::putnat(r_ob[b + OB_KV])
+      ob::putc(32)
+      ob::putname(r_ob[b + OB_B3])
     } else if r_ob[b + OB_KIND] == K_R14 {
       # rule R14 CASE DIR OLD NEW (D-P46); OB_KV = 2 * CASE + DIR
       let kv = r_ob[b + OB_KV]

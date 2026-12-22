@@ -1750,3 +1750,71 @@ Open for the lead:
     a later run, or accept the spec gate as a separate project (the business items 4 and 5 stay blocked).
 (b) the R5-style split (the design's step 2 wording) is not built: the straight-line frames use the program's own case facts.
     Decide if reads whose case is unknown should be split by the generator (more obligations, no kernel change).
+
+## 30. Status after run 22 (brief-unified-11, ok_ledger_n, kernel part; start commit 5961a14; STOPPED at the cap)
+
+Result in one line: the kernel part of the spec gate is written and tested (region app sums `rapp`, rule R15, constant store
+indices). The kernel is 3973 lines, 23 over the cap of 3950 (D-P45 extended by the lead), so the run stopped as the brief says.
+The generator is NOT started: no spec shape, no split of k against S, bad_spec_region.gerr NOT rewritten. Items 3, 4 and 5 stay
+OPEN / BLOCKED. The commit is local, not pushed (the gate of the spec is not met).
+
+Decision of run 22 (D-P49, applied in the kernel; lead's decision (2), kernel part):
+- A region spec is not a spec record. `rapp NAME REG VER LIN` declares the atom of a spec that sums REG over its argument, at
+  state VER and the constant argument LIN (0 to RAPP_MAXN = 16). Its meaning is REG[0] + ... + REG[LIN - 1] of VER (trusted, as
+  the cell lines are, D-P46; the generator reads the spec shape). The record is at RAPP_BASE + 4j, a table apart from the app
+  table, so R9 never sees a region app.
+- `rule R15 DIR APP` (kind K_R15 = 17): DIR 0 the goal is identically APP - sum, DIR 1 sum - APP. The cells are found by their
+  declarations (ob::cell_at: REG, VER, constant index), not by the rule line; a missing cell refuses. The accumulators are
+  cleared by xzero in every case (no early return after an xadd).
+- The unfolding is one step at a constant argument (a sum, no induction): for n <= 10 the frame is per cell (R14), so no offset
+  induction is needed. This replaces the "offset invariant" of the brief (decision (2)) for constant n only. A symbolic account
+  index (a transfer from a to b) needs an induction over n and a case split per cell: NOT built, the gate uses constant accounts.
+- Store lines accept a constant index: `store REG V W 0 LIN`. The record is [REG, V, W, S, LIN, constant] with stride 6 and
+  S = -1 for a constant index (STORE_BASE + 6j, RAPP_BASE = 2752 after it). R14 decides the case by the numbers (ob::const_case)
+  when the store index is constant and the read index is constant; no hyp is needed.
+- cells_backed (D-P47) accepts an R15 goal as the proof of a cell hyp (tag 5), as it accepts R14.
+
+Cap (lead's decision (1), NOT met): the kernel diff is +198 / -13, net +185 (3788 -> 3973). Room was 162 (cap 3950): over by 23.
+Compacting the new code by 5 lines (one loop in r15 instead of two, a condition removed) was not enough and every remaining line is
+in a rule, a declaration or its printing. The lead decides: (a) raise the cap to 3975 or more (D-P45 extended again), or (b) cut the
+constant store index (about 40 lines), which the ledger gate needs (its writes are at constant accounts), so (b) makes the gate
+impossible without the symbolic-index induction. The working tree and the local commit hold the 3973-line version.
+
+Tests (selfhost/tests/proof, check_proof.sh 197 pass / 0 fail; run 21: 190):
+- accept/rapp_sum (two cells, the sum in both directions, `proved 2`; the round trip is byte for byte).
+- accept/store_const (a write at the constant index 0 with CASE 2 in both directions, and a frame at the constant index 1 with
+  CASE 1 in both directions, `proved 4`).
+- mutants/rapp_missing (rapp over LIN 3, one cell undeclared: refused), rapp_sum_wrong (the goal misses one cell: refused),
+  rapp_version (rapp at state 1 over the cells of state 0: the atom before and after a write is the same atom: refused),
+  store_const_value (the value 6 for the write of 5: refused), store_const_case (CASE 0 claimed for 1 > 0: refused).
+
+Not done (generator, OPEN; the brief's stop rule was reached before it):
+- the spec shape `if n == 0 { return 0 }, return f(n - 1) + R[n - 1]` (rx::spec_base refuses it today, K_SPEC_SHAPE);
+- the rapp atom at the current region version in ob_call (a constant argument), the R15 pair of obligations, the cell atoms of
+  each constant index at that version (rf_read walks the stores back; a version with no store needs the base cell, which rf_read
+  refuses today, so the requires at function start and the write `bal[0] = bal[0] - 1` read an opaque value);
+- the constant index for plain stores (today a store at a constant index is a fresh version: rf_havoc1);
+- lead's (3), the split of k against S when no case fact exists (two obligation branches, no kernel change): not built.
+  The constant-index test does not need it; a symbolic index does.
+- Estimate (not measured): 250 to 350 lines of rux.rux (the cap of the brief is 500).
+- bad_spec_region.gerr: NOT rewritten. Its refusal is still the generator's (K_SPEC_SHAPE).
+- The gate ok_ledger_n (n in 4..10, the conserving transfer from account 0 to account 1 accepted, the mutant with the same atom
+  before and after the write refused): NOT MET. Planned file set: one program per n (7 files), a spec total(n) over bal and the
+  requires total(n) == t, ensures total(n) == t.
+
+Tests of the rest (unchanged code paths; the generator is not changed, so the bootstrap fixpoint is unchanged).
+
+Gates (measured at the end of run 22, tree 5961a14 + the kernel change, bootstrap run first, then each gate):
+bootstrap stage 2 == stage 3 (asm 391009, vfy 506997, x64 318470); check_proof 197/0 (190 minimum; run 21: 190); check_rux 240/0;
+check_vfy corpus 217 same / 0 diff (source-only 84), mutants 684 same / 0 diff, rux mutants 4 same / 0 diff; check_x64 291 same,
+fixpoint ok (318470); check_cli 115 same / 15 unsupported; check_summary 1069 same / 140 unsupported; check_bench 83 same / 11
+unsupported; tier0 30 same / 0; tier0_f64 20 same / 0.
+
+Business (B4, B6): not touched. The biz repo is not changed; the gate of the spec is not green, so no biz item is claimed.
+
+Open for the lead:
+(a) the cap: 3950 is exceeded by 23. Raise it to 3975 (or more), or redesign the constant store (see Cap). Until then the local
+    commit is not pushed.
+(b) the generator (the next run): the spec shape, the rapp atoms and R15 pairs, the base cells and constant store indices, and
+    the split of k against S (lead's (3)). Estimate 250 to 350 lines; the brief's 500-line stop rule is not reached.
+(c) the symbolic transfer (a, b symbolic, the induction over n) is a separate design: it is not in this gate.
