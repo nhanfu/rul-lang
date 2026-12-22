@@ -600,6 +600,19 @@ closed: adding a rule is a decision here.
   decision for the user. How to apply: until the user decides, a test that expects 63 for a contract failure cannot prove
   that the contract failed; the `assume`/refusal text is the only other evidence.
 
+- D-P11. Value-dependent types, first step: `Fin N` (decided by the user, 2026-12-22, "ok theo bạn").
+  `Fin N` is a type whose values are proven to satisfy `0 <= i < N` at construction. A read `R[i]` of type `Fin N`
+  needs no extra obligation. This moves the D-P9 obligation to the point where the value is made, and adds no
+  generic parameter. Kernel: no change beyond the rules already in R1-R9.
+  Gate: a program using `Fin N` as an index passes; a `Fin N` made from an unproven value is refused at the
+  construction site; a mutant that accepts it is refused.
+- D-P12. `Vec<T, n>` (length in the type) is an OPEN item, not scheduled. It needs generic parameters with values and
+  arithmetic on them (`n + m`) in the type checker. It does not need closures (those belong to `flat_map`-style
+  code, a separate feature). Revisit when a business requirement needs a list whose length is a type.
+- D-P13. Rul does not change for D-P11 or D-P12. Types are checked in Rux and erased in lowering, as the existing
+  fixed arrays are (`len N`, `RegionIndexInBounds`). A change to Rul (carrying type certificates in `.rl`, so vfy
+  rechecks them) is out of scope until an independent check of types is required.
+
 ## 8. Phases and gates
 
 - **L2. Benchmark gate for contract overhead (D-P8a).** Measure `debit` with and without contracts on a 16-slot array
