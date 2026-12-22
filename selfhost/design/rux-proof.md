@@ -620,6 +620,37 @@ closed: adding a rule is a decision here.
   check_proof: a generator without `ob_call_fin` accepts `bad_fin_call`; a generator without `ob_fin_facts` does not prove
   `ok_fin`. How to apply: a function with a Fin parameter needs its call sites to prove the bound (a requires of the caller or
   a guard); write the index of a Fin value without a check.
+- D-M40. R2 producer (run 8, brief item 4; D-M32 gap 2). BLOCKED for the gate; producer built, not committed. Rule: when the
+  R1 and R9 certificates of an obligation fail, look for two selected hyps X >= 0 and -X >= 0 with X = A - B (exactly two
+  terms, coefficients 1 and -1, no constant). Write the images of the other selected hyps under A := B (monomials that
+  contain A are renamed through `mono` lines), check the body with R1 (nothing is written before the check), then write the
+  body and the obligation `rule R2 I J 0 BODY`. The producer fires: on `ok_sum_to` (n <= 10) it writes one R2 and the
+  `mono` lines; the kernel accepts those, and the refused count of that run is 1 (the others are accepted). Gate NOT MET: `ok_sum_to` still fails
+  because (a) the one remaining obligation (preservation of `2 * s == i * (i + 1)`) has 14 rows, and the base-3 search of
+  R1 is limited to 12 rows (D-M37); raising the limit to 14 rows does not prove it either (15 s, refused); (b) the exit goal
+  `result == n * n` with `return i * i` cannot be proved by R2: the kernel checks goal(o) - goal(BODY) - K * X = 0 on linear
+  forms, so a renamed monomial in the goal (mono(i,i) to mono(n,n)) is not a multiple of X. Closing (b) is a kernel change
+  (a monomial equality rule), so it needs a decision (D-M41 candidate). The producer is saved as a patch outside the repo
+  (not committed: the brief asks for red tests before code, and no test of it is green yet). How to apply: R2 is sound only
+  for goals that are linear in the symbols; do not use it for a goal with a monomial in A.
+- D-M41. Blocker, item 2 (R3 pair producer and R9 congruence at loop entry, gate `ok_fib_iter`): NOT MET. The kernel
+  rules D-M35 have no producer: (a) at loop entry the R9 certificate derives facts only from atoms in the goal, and the
+  constant atom fib(0) of `a == fib(i)` at i = 0 is not in the goal; (b) a proven universal lemma (fib_nonneg, fib_mono) cannot
+  be used as a hypothesis at a variable index (R4/R5 do not instantiate); (c) the overflow obligations of `a + b` need bounds
+  at a variable index, so they need (b). Options for the user: a new instantiation rule (a kernel change, a TCB decision), or
+  a different invariant that uses only constant indexes. Not decided in this run.
+- D-M42. Deviation, item 3 (fib upper bound at a variable index, `fib(90)` literal in requires): infeasible as written. fib(90)
+  = 2880067194370816120, far above the 2^24 bound on constants and forms (ob_fits, D-M6), so the fib(90) literal cannot be
+  a constant of the proof. For n <= 33, fib(34) = 5702887 fits, but the gate still needs the consumer of D-M41. Recorded as a
+  deviation; the bound is not written. How to apply: do not write a fib bound above 2^24 in requires; use fib_mono with a
+  bound that fits.
+- D-M43. Item 4 (sum_to, n <= 10, R2 producer): PARTLY DONE. The sum_to example with n <= 10 is written
+  (`pending/ok_sum_to.rux` is unchanged); its gate is not met, see D-M40 (a) and (b). The red tests for the gate
+  (`bad_sum_to` refused) are not written in this run, because the accepted side is not met yet.
+- D-M44. Item 5 (exit code 63 of a failed contract, D-M38): kept, no change. Conflict recorded here only: the ISA is frozen, so
+  the code 63 stays; a decision for the user (D-M38 open item 4).
+- D-M45. Item 6 (`selfhost/rux.rux` size, D-M11): the exception is kept; the file is not split in this run.
+
 - D-P11. Value-dependent types, first step: `Fin N` (decided by the user, 2026-12-22, "ok theo bạn").
   `Fin N` is a type whose values are proven to satisfy `0 <= i < N` at construction. A read `R[i]` of type `Fin N`
   needs no extra obligation. This moves the D-P9 obligation to the point where the value is made, and adds no
@@ -828,3 +859,13 @@ Open after run 7, and why:
    and the producer of R2 (D-M32, gap 2) is still missing.
 4. The exit code of a failed contract (D-M38): the ISA is frozen; a decision for the user.
 5. `selfhost/rux.rux` is 15,761 lines (over the 5000-line rule of D-M11; the exception is kept, not split in this run).
+
+## 16. Status after run 8 (brief run8: D-M39 to D-M45, D-P11)
+
+Done: D-P11 `Fin N` (D-M39), commits 2d7ea2b (red tests) and 298350a (implementation, tests, self-checks M5 and M6). Not
+done, with the reasons in the D-M entries: item 2 (D-M41, no producer, no consumer), item 3 (D-M42, fib(90) > 2^24), item 4
+(D-M40 and D-M43, R2 producer built and sound, gate blocked by the R1 window and by the linear kernel goal). Items 5 and 6 are
+kept as they were (D-M44, D-M45). Decisions for the user: the new instantiation rule or invariant design for D-M41; a
+monomial equality rule for D-M40 (b); the exit code for D-M44.
+
+Gates: the real numbers of the final run are in the report of this run (not repeated here).
