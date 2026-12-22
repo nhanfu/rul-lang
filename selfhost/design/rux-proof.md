@@ -440,3 +440,53 @@ Each step: red tests first, then the change, then gates. A step that breaks an e
   wraps at run time is checked with the wrap while the proof keeps the integer meaning (the gap above). A `forall`
   at run time relies on linearity of its body (checked by `ck_lin`), not on the kernel.
 - The first slice has no `forall` producer, no select/store (R6), no `old()`, `ite`, quantifier over records, contracts on calls through the function table, or `ensures`; these are K1 items left out of the slice (see D-M4).
+
+## 11. Status after run 3 and what blocks the rest
+
+Run 3 (decided by the lead, see the brief). Gates after each commit: check_proof, check_rux, vfy, x64, cli, summary,
+bench, tier0, tier0_f64, bootstrap, all green with the baseline numbers (proof grows from 25 to 49).
+
+- K2, K3 (R2, R3, R5 in the kernel, D-M19): done. One accepted test and mutants per rule. No producer yet.
+- D-M17 (source tags, `assume`): done, except the generator self-check for a dropped call-site obligation (its mutant
+  test is not written; see the D-M17 status).
+- D-M18 (unfold rule R9 for spec fns): NOT STARTED. Blocker: Rux has no `spec fn` syntax, so there is nothing to unfold.
+  Adding it is a language feature (parser, lowering, its obligation), a decision for the user.
+- V1 (ensures at return, D-M20): done. Callee ensures after a call: open decision (needs a new hyp tag).
+- V2 (debit, encode/decode, fib_iter, sum_to as certificates with mutants): partly.
+  - debit and encode/decode: proved (`ok_debit`, `ok_encode`), with refusals for a weaker invariant and a weaker requires
+    (`bad_debit_inv`, `bad_encode_req`). Done.
+  - sum_to: BLOCKED. `2 * s == i * (i + 1)` is not linear (a product of two variables is opaque), and R3 has no producer
+    that writes the induction over `i`. The kernel is linear over the integers (D-P2, D-M2), so a polynomial step needs a
+    new closed rule (ring normalisation), a decision for the user.
+  - fib_iter: BLOCKED by D-M18 (no spec fn).
+- M1 (`packages/math`, finite lemma set): NOT STARTED, after V2 by the plan. The business conservation lemma is linear
+  and could be the first entry; a decision on the package layout is needed first.
+- B1 (biz, rux-proof-b1): verified by the lead's rule with this branch's tools: `src/check.sh` pass=3 fail=0 (ok_ledger exit
+  0, bad_conservation and bad_overdraft exit 63). Not changed in run 3.
+- B2 core framework (Init, Step, Inv; obligation Inv and Step give Inv'): tests added: `ok_trans` proved;
+  `bad_trans_step` refused at the preservation, `bad_trans_init` refused at the entry. The framework is the loop
+  invariant obligations of the generator (no new mechanism).
+- B2 in biz (rux-proof-b2, REQ-003 by finite enumeration and induction): NOT STARTED. Blockers: the induction over the number
+  of legs needs the R3 producer (not written), the enumeration bound is a business decision (assumptions A-005, A-006 not
+  read in this run), and no biz branch rux-proof-b2 is created.
+- G9 (D-P9 on for .rux programs): NOT SWITCHED. The pre-switch list is in `selfhost/design/d-p9-list.txt`: of 387 .rux
+  files, 241 get no obligations at all (63 regions without a fixed length, 17 statements not in the slice, 13 undeclared
+  index regions, and others), and 25 have index obligations the kernel refuses (7 of them outside the proof tests and
+  `bench/`: `selfhost/tests/rux/arith.rux`, `effects.rux`, `index_mask.rux`, `arr_index_rw.rux`, `task_stress_chan.rux`,
+  `bench/rul50/ref/RUL50-32.rux`, `selfhost/port_check/import_effects/link_lib.rux`). Turning it on needs a decision on the
+  scope: the slice only, or every program (then the generator must model the whole language).
+- G10 (IR parser and printer for the D-M17 format; round trip; kernel mutants): done for the format: round trip for
+  `ir/`, `accept/`; mutants for a changed goal (`flip_goal`), a dropped hyp (`drop_hyp`), a swapped rule (`rule_swapped`),
+  an untagged and an unknown tag (`untagged_hyp`, `unknown_tag`), a non-canonical form, a negative certificate.
+- L1, L2: done in runs 1 and 2 (no change in run 3).
+
+Known limits found in run 3 (not fixed; each is a decision or a later step):
+- The certificate search of the generator takes at most 13 hyps (`ob_cert`, D-M14): a function with more facts in
+  scope proves nothing, silently (refused). The fix is a relevance filter (facts that share names with the goal, up to 13)
+  and a certificate that maps the selected coefficients back to the printed hyps. Not done: it changes how the mask is printed.
+- An integer fact of `s + 1` needs both bounds of `s` within 2^24 from the facts in scope (D-M14). An unbounded counter
+  (`while true` with `s = s + 1`) has no fact, so its invariant is not preserved. The test `ok_trans` bounds `n <= 100`.
+- The `assume` listing shows every req and inv hyp (D-M17 decision), so a loop invariant is listed as an assumption
+  although its entry and preservation obligations discharge it.
+- The exit code of a failed contract is 63 (D-M16 AMENDED). A program's own `sys_exit(63)` gives the same code.
+- `selfhost/rux.rux` is over 5000 lines (14,559+), the open exception of D-M11, not split in this run.
