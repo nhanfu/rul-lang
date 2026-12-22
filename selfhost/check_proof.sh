@@ -326,5 +326,30 @@ for f in "$MG"/*.oblig; do
   ok
 done
 
+# D-P47 (run 21): the frame links of a region read (rf_case, rf_read). A copy of the generator whose case takes the fact
+# K > S for K < S (rf_case returns 0 for the case fact of K > S) must not prove ok_frame2, which reads above its store index;
+# a copy whose frame takes the cell of the store's own version (the atom before and after the store is one atom) must not
+# prove ok_frame, whose read crosses a store. The real generator proves both (the .out checks above).
+M8=$W/gen_rf_case
+mkgen "$M8" '/^fn rx::rf_case(/,/^}/ s/^      return 1$/      return 0/'
+case $? in
+  2) bad "rf-case" "the mutation did not apply to selfhost/rux.rux" ;;
+  0) if (cd "$T" && "$M8/rux_mut" ok_frame2.rux --oblig < "$T/ok_frame2.rux") > "$M8/obl" 2> /dev/null \
+        && "$W/oblig" < "$M8/obl" > /dev/null 2> /dev/null; then
+       bad "rf-case" "the generator with the swapped case still proves ok_frame2"
+     else ok; fi ;;
+  *) bad "rf-case" "the mutant generator does not build" ;;
+esac
+M9=$W/gen_rf_same
+mkgen "$M9" '/^fn rx::rf_read(/,/^}/ s/^    let old = rx::rf_cell(ri, kk, vs)$/    let old = cur/'
+case $? in
+  2) bad "rf-same" "the mutation did not apply to selfhost/rux.rux" ;;
+  0) if (cd "$T" && "$M9/rux_mut" ok_frame.rux --oblig < "$T/ok_frame.rux") > "$M9/obl" 2> /dev/null \
+        && "$W/oblig" < "$M9/obl" > /dev/null 2> /dev/null; then
+       bad "rf-same" "the generator with the same atom before and after a store still proves ok_frame"
+     else ok; fi ;;
+  *) bad "rf-same" "the mutant generator does not build" ;;
+esac
+
 echo "proof tests: pass=$pass fail=$fail"
 [ $fail -eq 0 ]

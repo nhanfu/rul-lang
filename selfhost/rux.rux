@@ -78,7 +78,17 @@ const OB_RSV = 4335864
 const OB_USE = 4335896
 const OB_LEM = 4352280
 const OB_LEM_MAX = 16
-const OB_TOT = 4352296
+# D-P47 (run 21, D-P44 step 2): the region versions (OB_RV + region: the current version), the store records (OB_STR + 6k:
+# region, V, W, S, VAL, 0) and the cell records (OB_CLT + 4j: symbol, region, version, index form). The counts match the
+# kernel limits (STORE_MAX 32, CELL_MAX 64).
+const OB_RV = 4352296
+const OB_STR = 4352360
+const OB_CLT = 4352552
+const RF_STORE_MAX = 32
+const RF_CELL_MAX = 64
+const RF_DEPTH = 4
+const RF_STEP = 64
+const OB_TOT = 4352808
 const NM_CAP = 1048576
 const X_CTR = 43
 const E_FORALL = 44
@@ -133,6 +143,10 @@ const G_R9XT = 3635
 # D-P42 (run 18): the header `use NAME` lemmas of the table: bit 1 fib_bound, bit 2 fib_nonneg (ob_lemma_sum)
 const G_USEN = 3636
 const G_R11LEM = 3637
+# D-P47: the next version of the regions (fresh versions step by RF_STEP), the store and cell record counts
+const G_OBRC = 3638
+const G_OBNST = 3639
+const G_OBNCL = 3640
 const LEM_FB_HI = 37
 const LEM_FB_M = 16777216
 const G_SPECP = 3606
@@ -1218,6 +1232,12 @@ K_OB_HB2 = "cannot show HI - 1 - argument >= 0 for the bounded lemma"
 K_OB_LM1 = "lemma instance at the argument of a sum (rule R11)"
 K_OB_LM2 = "the claim of the lemma at the argument, from its library certificate"
 K_OB_LM3 = "the library certificate is merged by name (a `use NAME` in the header)"
+K_OB_FR1 = "a region read after a store to another index (rule R14, the frame of the store)"
+K_OB_FR2 = "the frame needs the case fact of the read index against the store index as a hyp"
+K_OB_FR3 = "a read of a region is proved only through the stores the program makes (D-P47)"
+K_OB_R14R = "rule R14 "
+K_CELL_KW = "cell "
+K_STORE_KW = "store "
 K_LEMN_FB = "fib_bound"
 K_LEMN_FN = "fib_nonneg"
 K_LEMR_RULE = "rule R11 "
@@ -14243,6 +14263,8 @@ fn rx::ob_lin_same(a: i64, b: i64) -> i64 {
 # function, at a call, at the start and end of a loop, and after each branch of an if (D-M12).
 fn rx::ob_cell_clear() -> i64 {
   r_globals[G_OBNC] = 0
+  # D-P47: the versions of the regions are forgotten with the cells (a fresh version: no store links it back)
+  rx::rf_havoc()
   return 0
 }
 
@@ -14277,8 +14299,344 @@ fn rx::ob_cell_get(ri: i64, idx: i64) -> i64 {
   return -1
 }
 
-# ob_index(e, mode, emit): the value of R[i] (D-M12): the latest value stored at the same index, else an opaque
-# value. The bounds are written by ob_bounds.
+# D-P47 (run 21, D-P44 step 2): the frame of a region read. A region has a version (OB_RV): a plain store R[S] = VAL from
+# version V gives the store record (R, V, V + 1, S, VAL) and moves R to V + 1; a call, a branch, a loop or a function start
+# gives fresh versions (rx::rf_havoc), so no record links them to the earlier state. A read R[k] at the current version W is
+# the cell atom of (R, k, W). Walking back the records of R: when k is the index S of the store at W, the cell is VAL (rule
+# R14 CASE 2); when the case fact of k against S is a hyp of the window (S - k - 1 >= 0: CASE 0, k - S - 1 >= 0: CASE 1),
+# the cell equals the cell of the version before (R14 CASE 0 or 1). Each link is one R14 obligation per direction, and its
+# two facts (tag cell) are hyps of the obligations after it; the kernel accepts a cell hyp only when an R14 proves it.
+
+# rf_havoc(): every region gets a fresh version (no record links it to the earlier state)
+fn rx::rf_havoc() -> i64 {
+  var ri = 0
+  let nv = r_globals[G_OBRC]
+  loop {
+    break if !(ri < r_globals[G_NREG])
+    r_ob[OB_RV + ri] = nv
+    ri = ri + 1
+  }
+  r_globals[G_OBRC] = nv + RF_STEP
+  return 0
+}
+
+# rf_havoc1(ri): the region ri gets a fresh version
+fn rx::rf_havoc1(ri: i64) -> i64 {
+  let nv = r_globals[G_OBRC]
+  r_ob[OB_RV + ri] = nv
+  r_globals[G_OBRC] = nv + RF_STEP
+  return 0
+}
+
+# rf_var_of(row): the symbol S of the row 1*S (no constant), or -1
+fn rx::rf_var_of(row: i64) -> i64 {
+  let b = OB_LIN + row * 24
+  if r_ob[b] == 1 && r_ob[b + 1] == 0 && r_ob[b + 3] == 1 {
+    return r_ob[b + 2]
+  }
+  return -1
+}
+
+# rf_name_ok(ri): the region has a declared name of letters, digits and _ (the name of a cell or store line); else 0
+fn rx::rf_name_ok(ri: i64) -> i64 {
+  let t = r_regs[(ri << 3) + "R_TOK"]
+  if t == 0 {
+    return 0
+  }
+  let s = r_toks[(t << 2) + "TK_START"]
+  let e = r_toks[(t << 2) + "TK_END"]
+  if e <= s {
+    return 0
+  }
+  var i = s
+  loop {
+    break if !(i < e)
+    let c = i64(r_src[i])
+    var ok = 0
+    if 48 <= c && c <= 57 {
+      ok = 1
+    }
+    if 65 <= c && c <= 90 {
+      ok = 1
+    }
+    if 97 <= c && c <= 122 {
+      ok = 1
+    }
+    if c == 95 {
+      ok = 1
+    }
+    if ok == 0 {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# rf_store(ri, idx, val, plain): the store R[idx] = val (D-P47). A store record when it is plain (`=`), idx is a variable S
+# (the row 1*S) and the table has room; the version of R moves from V to V + 1. Otherwise R gets a fresh version.
+fn rx::rf_store(ri: i64, idx: i64, val: i64, plain: i64) -> i64 {
+  let ns = r_globals[G_OBNST]
+  let sym = rx::rf_var_of(idx)
+  if plain == 0 || sym < 0 || !(ns < RF_STORE_MAX) || rx::rf_name_ok(ri) == 0 {
+    rx::rf_havoc1(ri)
+    return 0
+  }
+  let v = r_ob[OB_RV + ri]
+  let b = OB_STR + 6 * ns
+  r_ob[b] = ri
+  r_ob[b + 1] = v
+  r_ob[b + 2] = v + 1
+  r_ob[b + 3] = sym
+  r_ob[b + 4] = val
+  r_ob[b + 5] = 0
+  r_ob[OB_RV + ri] = v + 1
+  r_globals[G_OBNST] = ns + 1
+  return 0
+}
+
+# rf_store_at(ri, ver): the store record of region ri whose version after the store is ver, or -1
+fn rx::rf_store_at(ri: i64, ver: i64) -> i64 {
+  var j = 0
+  loop {
+    break if !(j < r_globals[G_OBNST])
+    let b = OB_STR + 6 * j
+    if r_ob[b] == ri && r_ob[b + 2] == ver {
+      return j
+    }
+    j = j + 1
+  }
+  return -1
+}
+
+# rf_cell(ri, kk, ver): the cell atom of R[kk] at version ver (D-P47), its symbol: made when it is new, -1 when the table
+# of cells is full. The index form is a copy of kk (rows are never changed after they are made, so the copy is kept).
+fn rx::rf_cell(ri: i64, kk: i64, ver: i64) -> i64 {
+  let nc = r_globals[G_OBNCL]
+  var j = 0
+  loop {
+    break if !(j < nc)
+    let b = OB_CLT + 4 * j
+    if r_ob[b + 1] == ri && r_ob[b + 2] == ver && rx::ob_lin_same(r_ob[b + 3], kk) == 1 {
+      return r_ob[b]
+    }
+    j = j + 1
+  }
+  if !(nc < RF_CELL_MAX) {
+    return -1
+  }
+  let sym = rx::ob_sym(2, 0, rx::ob_nextver())
+  let b = OB_CLT + 4 * nc
+  r_ob[b] = sym
+  r_ob[b + 1] = ri
+  r_ob[b + 2] = ver
+  r_ob[b + 3] = rx::ob_lin_sum(rx::ob_lin_const(0), kk, 1)
+  r_globals[G_OBNCL] = nc + 1
+  return sym
+}
+
+# rf_case(sym, kk): the case fact of kk against the store index sym, among the facts of the window (the last 64): 0 when
+# sym - kk - 1 >= 0 is a fact (kk < sym), 1 when kk - sym - 1 >= 0 is one (kk > sym), -1 when neither is
+fn rx::rf_case(sym: i64, kk: i64) -> i64 {
+  let nf = r_globals[G_OBNF]
+  var h0 = 0
+  if 64 < nf {
+    h0 = nf - 64
+  }
+  let e0 = rx::ob_lin_sum(rx::ob_lin_sum(rx::ob_lin_var(sym), kk, -1), rx::ob_lin_const(-1), 1)
+  let e1 = rx::ob_lin_sum(rx::ob_lin_sum(kk, rx::ob_lin_var(sym), -1), rx::ob_lin_const(-1), 1)
+  var f = h0
+  loop {
+    break if !(f < nf)
+    if rx::ob_lin_same(r_ob[OB_FACT + f], e0) == 1 {
+      return 0
+    }
+    if rx::ob_lin_same(r_ob[OB_FACT + f], e1) == 1 {
+      return 1
+    }
+    f = f + 1
+  }
+  return -1
+}
+
+# rf_print(at, goal, cd, pr): one obligation of rule R14 (D-P47). Its hyps are the facts of the window (the last 64, the case
+# fact among them), its goal is goal, and its rule line is `rule R14 CASE DIR OLD NEW`, with cd = 2 * CASE + DIR and
+# pr = OLD * 262144 + NEW (symbols are below 131072: OB_SYM_MAX; two words keep the function within four parameters).
+fn rx::rf_print(at: i64, goal: i64, cd: i64, pr: i64) -> i64 {
+  let cs = cd / 2
+  let dir = cd - 2 * cs
+  let old = pr / 262144
+  let nw = pr - 262144 * old
+  let nf = r_globals[G_OBNF]
+  var h0 = 0
+  if 64 < nf {
+    h0 = nf - 64
+  }
+  let on = r_globals[G_OBN] + 1
+  r_globals[G_OBN] = on
+  rx::puts("K_OB_OBL.off", "K_OB_OBL.len")
+  rx::putn(on)
+  rx::putnl()
+  rx::puts("K_OB_AT.off", "K_OB_AT.len")
+  let fl = r_globals[G_FNAMEL]
+  var i = 0
+  loop {
+    break if !(i < fl)
+    rx::putc(i64(r_text[i]))
+    i = i + 1
+  }
+  let pos = r_toks[(at << 2) + "TK_POS"]
+  rx::putc("C_COLON")
+  rx::putn(pos >> 20)
+  rx::putc("C_COLON")
+  rx::putn(pos & 1048575)
+  rx::putnl()
+  rx::puts("K_OB_WHAT.off", "K_OB_WHAT.len")
+  rx::ob_what(15, 0, 0, 0)
+  rx::putnl()
+  rx::puts("K_OB_NOTE.off", "K_OB_NOTE.len")
+  rx::ob_note(15, 0, 0, 0)
+  rx::putnl()
+  rx::puts("K_OB_HELP.off", "K_OB_HELP.len")
+  rx::ob_help(15, 0, 0, 0)
+  rx::putnl()
+  var pj = h0
+  loop {
+    break if !(pj < nf)
+    rx::puts("K_OB_HYP.off", "K_OB_HYP.len")
+    rx::ob_tag_out(r_ob[OB_FTAG + pj])
+    rx::ob_print_lin(r_ob[OB_FACT + pj])
+    rx::putnl()
+    pj = pj + 1
+  }
+  rx::puts("K_OB_GOAL.off", "K_OB_GOAL.len")
+  rx::ob_print_lin(goal)
+  rx::putnl()
+  rx::puts("K_OB_R14R.off", "K_OB_R14R.len")
+  rx::putn(cs)
+  rx::putsp()
+  rx::putn(dir)
+  rx::putsp()
+  rx::ob_sym_out(old)
+  rx::putsp()
+  rx::ob_sym_out(nw)
+  rx::putnl()
+  return 0
+}
+
+# rf_pair(cs, pr, val, at): the link of the cell OLD to the cell NEW of pr = OLD * 262144 + NEW (D-P47): two R14 obligations
+# (cs 0 or 1, the frame: goals NEW - OLD and OLD - NEW; cs 2, the write: goals NEW - val and val - NEW), then the two facts
+# of the link (tag cell).
+fn rx::rf_pair(cs: i64, pr: i64, val: i64, at: i64) -> i64 {
+  let old = pr / 262144
+  let nw = pr - 262144 * old
+  let rn = rx::ob_lin_var(nw)
+  let ro = rx::ob_lin_var(old)
+  var g0 = rx::ob_lin_sum(rn, ro, -1)
+  var g1 = rx::ob_lin_sum(ro, rn, -1)
+  if cs == 2 {
+    g0 = rx::ob_lin_sum(rn, val, -1)
+    g1 = rx::ob_lin_sum(val, rn, -1)
+  }
+  rx::rf_print(at, g0, 2 * cs, pr)
+  rx::rf_print(at, g1, 2 * cs + 1, pr)
+  r_globals[G_OBTAG] = 5
+  rx::ob_fact(g0)
+  rx::ob_fact(g1)
+  return 0
+}
+
+# rf_read(ri, kk, at): the row of R[kk] at the current version of region ri, by the frame links of D-P47, or -1 when no link
+# is known (the caller then takes an opaque value). At most RF_DEPTH stores back.
+fn rx::rf_read(ri: i64, kk: i64, at: i64) -> i64 {
+  if rx::rf_name_ok(ri) == 0 {
+    return -1
+  }
+  let w = r_ob[OB_RV + ri]
+  # no store leads to the current version: no cell is made (the table of cells is limited)
+  if rx::rf_store_at(ri, w) < 0 {
+    return -1
+  }
+  let cw = rx::rf_cell(ri, kk, w)
+  if cw < 0 {
+    return -1
+  }
+  var ver = w
+  var cur = cw
+  var k = 0
+  loop {
+    break if !(k < RF_DEPTH)
+    let s = rx::rf_store_at(ri, ver)
+    if s < 0 {
+      return -1
+    }
+    let sb = OB_STR + 6 * s
+    let vs = r_ob[sb + 1]
+    let sym = r_ob[sb + 3]
+    let val = r_ob[sb + 4]
+    let old = rx::rf_cell(ri, kk, vs)
+    if old < 0 {
+      return -1
+    }
+    if rx::rf_var_of(kk) == sym {
+      # the write: the index of the read is the index of the store, so the cell is the stored value. The two hyps
+      # K - S >= 0 and S - K >= 0 of R14 CASE 2 are both the zero form here: a zero fact is pushed for them
+      r_globals[G_OBTAG] = 4
+      rx::ob_fact(rx::ob_lin_const(0))
+      rx::rf_pair(2, old * 262144 + cur, val, at)
+      return rx::ob_lin_var(cw)
+    }
+    let cs = rx::rf_case(sym, kk)
+    if cs < 0 {
+      return -1
+    }
+    rx::rf_pair(cs, old * 262144 + cur, 0, at)
+    ver = vs
+    cur = old
+    k = k + 1
+  }
+  return -1
+}
+
+# rf_decls(): the cell lines, then the store lines (D-P46 forms), from the records of D-P47; printed in the header
+fn rx::rf_decls() -> i64 {
+  var j = 0
+  loop {
+    break if !(j < r_globals[G_OBNCL])
+    let b = OB_CLT + 4 * j
+    rx::puts("K_CELL_KW.off", "K_CELL_KW.len")
+    rx::ob_sym_out(r_ob[b])
+    rx::putsp()
+    rx::putt(r_regs[(r_ob[b + 1] << 3) + "R_TOK"])
+    rx::putsp()
+    rx::putn(r_ob[b + 2])
+    rx::putsp()
+    rx::ob_print_lin(r_ob[b + 3])
+    rx::putnl()
+    j = j + 1
+  }
+  var s = 0
+  loop {
+    break if !(s < r_globals[G_OBNST])
+    let sb = OB_STR + 6 * s
+    rx::puts("K_STORE_KW.off", "K_STORE_KW.len")
+    rx::putt(r_regs[(r_ob[sb] << 3) + "R_TOK"])
+    rx::putsp()
+    rx::putn(r_ob[sb + 1])
+    rx::putsp()
+    rx::putn(r_ob[sb + 2])
+    rx::putsp()
+    rx::ob_sym_out(r_ob[sb + 3])
+    rx::putsp()
+    rx::ob_print_lin(r_ob[sb + 4])
+    rx::putnl()
+    s = s + 1
+  }
+  return 0
+}
+
+# ob_index(e, mode, emit): the value of R[i] (D-M12): the latest value stored at the same index, else (D-P47, with emit) the
+# value by the frame links of rf_read, else an opaque value. The bounds are written by ob_bounds.
 fn rx::ob_index(e: i64, mode: i64, emit: i64) -> i64 {
   let idx = rx::ob_bounds(e, mode, emit)
   let rn = r_ast[(e << 3) + "A_A"]
@@ -14286,6 +14644,12 @@ fn rx::ob_index(e: i64, mode: i64, emit: i64) -> i64 {
   let v = rx::ob_cell_get(ri, idx)
   if 0 <= v {
     return v
+  }
+  if emit == 1 {
+    let f = rx::rf_read(ri, idx, r_ast[(rn << 3) + "A_TOK"])
+    if 0 <= f {
+      return f
+    }
   }
   return rx::ob_opaque()
 }
@@ -14955,6 +15319,12 @@ fn rx::ob_stmt(s: i64) -> i64 {
       let srn = r_ast[(lhs << 3) + "A_A"]
       let sri = rx::find_region(r_ast[(srn << 3) + "A_TOK"])
       rx::ob_cell_put(sri, sidx, sval)
+      # D-P47: the store record of the region versions (a plain `=` with a variable index only)
+      var plain = 0
+      if op == "T_ASSIGN" {
+        plain = 1
+      }
+      rx::rf_store(sri, sidx, sval, plain)
       return 0
     }
     let vi = rx::ob_var_find(r_ast[(lhs << 3) + "A_TOK"])
@@ -15807,6 +16177,10 @@ fn rx::ob_name_out(p: i64) -> i64 {
 }
 
 fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 15 {
+    rx::puts("K_OB_FR1.off", "K_OB_FR1.len")
+    return 0
+  }
   if kind == 12 {
     rx::puts("K_OB_LB1.off", "K_OB_LB1.len")
     return 0
@@ -15877,6 +16251,10 @@ fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
 }
 
 fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 15 {
+    rx::puts("K_OB_FR2.off", "K_OB_FR2.len")
+    return 0
+  }
   if kind == 12 {
     rx::puts("K_OB_LB2.off", "K_OB_LB2.len")
     return 0
@@ -15933,6 +16311,10 @@ fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
 }
 
 fn rx::ob_help(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 15 {
+    rx::puts("K_OB_FR3.off", "K_OB_FR3.len")
+    return 0
+  }
   if kind == 12 || kind == 13 {
     rx::puts("K_OB_LB3.off", "K_OB_LB3.len")
     return 0
@@ -16309,6 +16691,8 @@ fn rx::spec_decls() -> i64 {
     j = j + 1
   }
   rx::mono_decls()
+  # D-P47: the cell and store lines after the monos (the kernel's order: cells, then stores, then the obligations)
+  rx::rf_decls()
   return 0
 }
 
@@ -17207,6 +17591,8 @@ fn rx::oblig_fn(f: i64) -> i64 {
     return 0
   }
   r_globals[G_OBNC] = 0
+  # D-P47: the region versions of a function start are fresh (the callers may have written any region)
+  rx::rf_havoc()
   r_globals[G_OBNF] = 0
   r_globals[G_OBNV] = 0
   r_globals[G_OBNSN] = 0
@@ -17244,6 +17630,9 @@ fn rx::oblig_all() -> i64 {
   r_globals[G_DST] = 1
   r_globals[G_OBN] = 0
   r_globals[G_R12N] = 0
+  r_globals[G_OBRC] = 0
+  r_globals[G_OBNST] = 0
+  r_globals[G_OBNCL] = 0
   # D-M28: the records of the spec fns, read from their bodies (a body of another form is refused here)
   var f = 0
   loop {
