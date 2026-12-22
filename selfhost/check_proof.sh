@@ -49,6 +49,17 @@ for n in $names; do
   if ! (cd "$T" && "$B/rux" "$n.rux" --oblig < "$src") > "$W/obl" 2> "$W/err"; then
     bad "$n" "rux --oblig failed: $(head -n 1 "$W/err")"; continue
   fi
+  # D-P42 (run 18): a header `use NAME` names a library certificate (packages/math/NAME.oblig). The merge (merge_use.sh)
+  # puts it in front of the program's obligations; a missing file is refused there (NAME.merr = its stderr).
+  uses=$(sed -n 's/^use \([A-Za-z_][A-Za-z0-9_]*\)$/\1/p' "$src")
+  if [ -n "$uses" ]; then
+    if ! sh "$R/selfhost/proof/merge_use.sh" "$R/packages/math" $uses < "$W/obl" > "$W/merged" 2> "$W/merr"; then
+      if [ -f "$T/$n.merr" ] && cmp -s "$W/merr" "$T/$n.merr"; then ok; else bad "$n" "merge refused: $(head -n 1 "$W/merr")"; fi
+      continue
+    fi
+    [ -f "$T/$n.merr" ] && { bad "$n" "the merge accepted a use that must fail"; continue; }
+    mv "$W/merged" "$W/obl"
+  fi
   if [ -f "$T/$n.oblig" ]; then
     cmp -s "$W/obl" "$T/$n.oblig" || { bad "$n" "obligations differ from $n.oblig"; continue; }
   fi

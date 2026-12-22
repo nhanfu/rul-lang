@@ -130,6 +130,11 @@ const G_R9EXT = 3632
 const G_R9GE = 3633
 const G_R9GNE = 3634
 const G_R9XT = 3635
+# D-P42 (run 18): the header `use NAME` lemmas of the table: bit 1 fib_bound, bit 2 fib_nonneg (ob_lemma_sum)
+const G_USEN = 3636
+const G_R11LEM = 3637
+const LEM_FB_HI = 37
+const LEM_FB_M = 16777216
 const G_SPECP = 3606
 const G_OBVC = 2106
 const G_OBNM = 2107
@@ -1204,6 +1209,22 @@ K_OB_F3 = "make the body follow from the requires for every value in range"
 K_OB_F4 = "forall may not hold for every value in range"
 K_OB_F5 = "its body obligation above is not proved"
 K_OB_F6 = "narrow the range or prove the body for every value"
+# D-P42 (run 18): the lemma instances of a header `use NAME` (kinds 12 to 14) and their names in the library files
+K_OB_LB1 = "lemma argument may be below 0"
+K_OB_LB2 = "cannot show the argument of the lemma instance is at least 0"
+K_OB_LB3 = "use the lemma only at an argument that the requires and the guards keep in its domain"
+K_OB_HB1 = "lemma argument may be at or above its bound"
+K_OB_HB2 = "cannot show HI - 1 - argument >= 0 for the bounded lemma"
+K_OB_LM1 = "lemma instance at the argument of a sum (rule R11)"
+K_OB_LM2 = "the claim of the lemma at the argument, from its library certificate"
+K_OB_LM3 = "the library certificate is merged by name (a `use NAME` in the header)"
+K_LEMN_FB = "fib_bound"
+K_LEMN_FN = "fib_nonneg"
+K_LEMR_RULE = "rule R11 "
+K_LEMR_V = "v"
+K_LEMR_K = "k"
+K_LEMR_FB = "@fib_bound"
+K_LEMR_FN = "@fib_nonneg"
 K_ENS = "ensures"
 K_PURE = "pure"
 K_RESULT = "result"
@@ -4094,7 +4115,25 @@ fn rx::parse_all() -> i64 {
   r_globals[G_NN] = 1
   loop {
     break if rx::pk() == "T_EOF"
-    rx::item_add(rx::parse_item())
+    if rx::kw("K_USE.off", "K_USE.len") == 1 {
+      rx::parse_usefile()
+    } else {
+      rx::item_add(rx::parse_item())
+    }
+  }
+  return 0
+}
+
+# parse_usefile(): the item `use NAME` of the header (D-P42, run 18). It sets the bit of a lemma of the table (G_USEN);
+# another name is only a library for the harness, which merges it (selfhost/proof/merge_use.sh) and refuses a missing file
+fn rx::parse_usefile() -> i64 {
+  rx::adv()
+  let nt = rx::name_tok()
+  if rx::tkeq(nt, "K_LEMN_FB.off", "K_LEMN_FB.len") == 1 {
+    r_globals[G_USEN] = r_globals[G_USEN] | 1
+  }
+  if rx::tkeq(nt, "K_LEMN_FN.off", "K_LEMN_FN.len") == 1 {
+    r_globals[G_USEN] = r_globals[G_USEN] | 2
   }
   return 0
 }
@@ -13691,10 +13730,15 @@ fn rx::ob_arith(a: i64, b: i64, f: i64, site: i64) -> i64 {
   if r_globals[G_OBMATH] == 1 {
     return rx::ob_lin_sum(a, b, f)
   }
-  if rx::ob_fits(a) == 0 {
-    return rx::ob_opaque()
-  }
-  if rx::ob_fits(b) == 0 {
+  if rx::ob_fits(a) == 0 || rx::ob_fits(b) == 0 {
+    # D-P42 (run 18): with a header `use` of a lemma, the sum of two windows F(L), F(L + 1) gets its bounds from the lemma
+    # instances (ob_lemma_sum). Without a `use`, or when the operands are not of that shape, the value is opaque (D-M14).
+    if (site & 1) == 1 && 0 < r_globals[G_USEN] {
+      let sr = rx::ob_lemma_sum(a, b, f, site >> 1)
+      if 0 <= sr {
+        return sr
+      }
+    }
     return rx::ob_opaque()
   }
   if (site & 1) == 1 {
@@ -13702,6 +13746,199 @@ fn rx::ob_arith(a: i64, b: i64, f: i64, site: i64) -> i64 {
     rx::ob_bound_emit(b, site >> 1)
   }
   return rx::ob_lin_sum(a, b, f)
+}
+
+# ob_win_eq(row): 1 when the window (the last 64 facts) holds row >= 0 and -row >= 0, that is row = 0 (D-P42)
+fn rx::ob_win_eq(row: i64) -> i64 {
+  let nf = r_globals[G_OBNF]
+  let nrow = rx::ob_lin_sum(rx::ob_lin_const(0), row, -1)
+  var p = 0
+  var q = 0
+  var f = 0
+  loop {
+    break if !(f < nf)
+    if rx::ob_lin_eqv(r_ob[OB_FACT + f], row) == 1 {
+      p = 1
+    }
+    if rx::ob_lin_eqv(r_ob[OB_FACT + f], nrow) == 1 {
+      q = 1
+    }
+    f = f + 1
+  }
+  if p == 1 && q == 1 {
+    return 1
+  }
+  return 0
+}
+
+# ob_app_eq(a): the index of a spec atom F(L) with a = F(L) by the window (the equality of its two facts), or -1 (D-P42)
+fn rx::ob_app_eq(a: i64) -> i64 {
+  let n = r_globals[G_OBSPN]
+  var j = 0
+  loop {
+    break if !(j < n)
+    let x = rx::ob_lin_sum(a, rx::ob_lin_var(r_ob[OB_SPA + 4 * j + 2]), -1)
+    if r_ob[OB_LIN + x * 24] == 0 && r_ob[OB_LIN + x * 24 + 1] == 0 {
+      return j
+    }
+    if rx::ob_win_eq(x) == 1 {
+      return j
+    }
+    j = j + 1
+  }
+  return -1
+}
+
+# ob_lemma_sum(a, b, f, at) (D-P42, run 18): the sum a + b of the windows F(L) = a and F(L + 1) = b of a Fibonacci spec
+# (C1 = C2 = 1, C0 = 0, V0 = 0, V1 = 1) is F(L + 2) by the recurrence (rule R9, kind 11). With the header uses (G_USEN),
+# each lemma instance at W = L + 2 is written: its bounds of the argument first (kinds 12, 13), then rule R11 on the
+# library claim, whose goal becomes a fact of the window; then the bounds of the sum are obligations (kind 5). The
+# obligations are written when the header names the lemma, so a wrong bound is refused at its obligation (no silent
+# opaque value). Returns the sum row, or -1 when the operands have no such shape (the caller keeps the opaque value).
+fn rx::ob_lemma_sum(a: i64, b: i64, f: i64, at: i64) -> i64 {
+  if !(f == 1) {
+    return -1
+  }
+  let ja = rx::ob_app_eq(a)
+  if ja < 0 {
+    return -1
+  }
+  let jb = rx::ob_app_eq(b)
+  if jb < 0 {
+    return -1
+  }
+  let s = r_ob[OB_SPA + 4 * ja]
+  if !(r_ob[OB_SPA + 4 * jb] == s) {
+    return -1
+  }
+  if !(r_ob[OB_SPREC + 8 * s] == 1 && r_ob[OB_SPREC + 8 * s + 1] == 1 && r_ob[OB_SPREC + 8 * s + 2] == 0) {
+    return -1
+  }
+  if !(r_ob[OB_SPREC + 8 * s + 3] == 0 && r_ob[OB_SPREC + 8 * s + 4] == 1) {
+    return -1
+  }
+  let la = r_ob[OB_SPA + 4 * ja + 1]
+  let lb = r_ob[OB_SPA + 4 * jb + 1]
+  if !(rx::ob_lin_eqv(lb, rx::ob_lin_sum(la, rx::ob_lin_const(1), 1)) == 1) {
+    return -1
+  }
+  let w = rx::ob_lin_sum(la, rx::ob_lin_const(2), 1)
+  let jw = rx::spec_atom_idx(s, w, at)
+  if jw < 0 {
+    return -1
+  }
+  let fw = rx::ob_lin_var(r_ob[OB_SPA + 4 * jw + 2])
+  let uw = r_globals[G_USEN]
+  if (uw & 1) == 1 {
+    rx::ob_lemma_fb(w, fw, at)
+  }
+  if (uw & 2) == 2 {
+    rx::ob_lemma_fn(w, fw, at)
+  }
+  let sum = rx::ob_lin_sum(a, b, 1)
+  rx::ob_bound_emit(sum, at)
+  return sum
+}
+
+# ob_lemma_fb(w, fw, at): the instance of fib_bound at W (D-P40): the claim 2^24 - F(W) >= 0 by rule R11 with the body
+# of the library (its bounded forall, R4). The hyps W >= 0 and HI - 1 - W >= 0 are obligations of their own (kinds 12
+# and 13), so the instance rests on proved bounds. Its goal becomes a fact of the window, with the two bounds.
+fn rx::ob_lemma_fb(w: i64, fw: i64, at: i64) -> i64 {
+  let hi = rx::ob_lin_sum(rx::ob_lin_const(LEM_FB_HI - 1), w, -1)
+  rx::ob_emit(12, at, w, 0)
+  rx::ob_emit(13, at, hi, 0)
+  let goal = rx::ob_lin_sum(rx::ob_lin_const(LEM_FB_M), fw, -1)
+  r_globals[G_R11LEM] = 1
+  rx::ob_emit_r11(at, goal, w, hi)
+  let tg = r_globals[G_OBTAG]
+  r_globals[G_OBTAG] = 4
+  rx::ob_fact(w)
+  rx::ob_fact(hi)
+  rx::ob_fact(goal)
+  r_globals[G_OBTAG] = tg
+  return 0
+}
+
+# ob_lemma_fn(w, fw, at): the instance of fib_nonneg at W (the pair induction of the library): F(W) >= 0 by rule R11,
+# with the bound W >= 0 (kind 12) as its only hyp
+fn rx::ob_lemma_fn(w: i64, fw: i64, at: i64) -> i64 {
+  rx::ob_emit(12, at, w, 0)
+  r_globals[G_R11LEM] = 2
+  rx::ob_emit_r11(at, fw, w, -1)
+  let tg = r_globals[G_OBTAG]
+  r_globals[G_OBTAG] = 4
+  rx::ob_fact(w)
+  rx::ob_fact(fw)
+  r_globals[G_OBTAG] = tg
+  return 0
+}
+
+# ob_emit_r11(at, goal, w, hi, lem): one obligation of rule R11 (D-P14, D-P42): the hyps are the given bounds (hi = -1
+# when there is none), the rule names the library certificate of lem (1 fib_bound, VAR v, its bounded body; 2 fib_nonneg,
+# VAR k) and the argument w. The kernel checks the goal against the claim of the library (the renamed goal of its body)
+fn rx::ob_emit_r11(at: i64, goal: i64, w: i64, hi: i64) -> i64 {
+  let lem = r_globals[G_R11LEM]
+  let on = r_globals[G_OBN] + 1
+  r_globals[G_OBN] = on
+  rx::puts("K_OB_OBL.off", "K_OB_OBL.len")
+  rx::putn(on)
+  rx::putnl()
+  rx::puts("K_OB_AT.off", "K_OB_AT.len")
+  rx::ob_at_out(at)
+  rx::putnl()
+  rx::puts("K_OB_WHAT.off", "K_OB_WHAT.len")
+  rx::ob_what(14, lem, 0, 0)
+  rx::putnl()
+  rx::puts("K_OB_NOTE.off", "K_OB_NOTE.len")
+  rx::ob_note(14, lem, 0, 0)
+  rx::putnl()
+  rx::puts("K_OB_HELP.off", "K_OB_HELP.len")
+  rx::ob_help(14, lem, 0, 0)
+  rx::putnl()
+  rx::puts("K_OB_HYP.off", "K_OB_HYP.len")
+  rx::ob_tag_out(4)
+  rx::ob_print_lin(w)
+  rx::putnl()
+  if 0 <= hi {
+    rx::puts("K_OB_HYP.off", "K_OB_HYP.len")
+    rx::ob_tag_out(4)
+    rx::ob_print_lin(hi)
+    rx::putnl()
+  }
+  rx::puts("K_OB_GOAL.off", "K_OB_GOAL.len")
+  rx::ob_print_lin(goal)
+  rx::putnl()
+  rx::puts("K_LEMR_RULE.off", "K_LEMR_RULE.len")
+  if lem == 1 {
+    rx::puts("K_LEMR_V.off", "K_LEMR_V.len")
+    rx::putsp()
+    rx::puts("K_LEMR_FB.off", "K_LEMR_FB.len")
+  } else {
+    rx::puts("K_LEMR_K.off", "K_LEMR_K.len")
+    rx::putsp()
+    rx::puts("K_LEMR_FN.off", "K_LEMR_FN.len")
+  }
+  rx::putsp()
+  rx::ob_print_lin(w)
+  rx::putnl()
+  return 0
+}
+
+# ob_at_out(at): the position of a token in the obligation's `at` line (file name, line, column)
+fn rx::ob_at_out(at: i64) -> i64 {
+  let fl = r_globals[G_FNAMEL]
+  var i = 0
+  loop {
+    break if !(i < fl)
+    rx::putc(i64(r_text[i]))
+    i = i + 1
+  }
+  let pos = r_toks[(at << 2) + "TK_POS"]
+  rx::putc("C_COLON")
+  rx::putn(pos >> 20)
+  rx::putc("C_COLON")
+  rx::putn(pos & 1048575)
+  return 0
 }
 
 # ob_arith_mul(a, b, at, emit): a * b, as ob_arith, for a product with a constant (two forms: opaque, as before)
@@ -15570,6 +15807,18 @@ fn rx::ob_name_out(p: i64) -> i64 {
 }
 
 fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 12 {
+    rx::puts("K_OB_LB1.off", "K_OB_LB1.len")
+    return 0
+  }
+  if kind == 13 {
+    rx::puts("K_OB_HB1.off", "K_OB_HB1.len")
+    return 0
+  }
+  if kind == 14 {
+    rx::puts("K_OB_LM1.off", "K_OB_LM1.len")
+    return 0
+  }
   if kind == 9 {
     rx::puts("K_OB_C1.off", "K_OB_C1.len")
     rx::putt(p1)
@@ -15628,6 +15877,18 @@ fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
 }
 
 fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 12 {
+    rx::puts("K_OB_LB2.off", "K_OB_LB2.len")
+    return 0
+  }
+  if kind == 13 {
+    rx::puts("K_OB_HB2.off", "K_OB_HB2.len")
+    return 0
+  }
+  if kind == 14 {
+    rx::puts("K_OB_LM2.off", "K_OB_LM2.len")
+    return 0
+  }
   if kind == 9 {
     if p3 == 0 {
       rx::puts("K_OB_FN3.off", "K_OB_FN3.len")
@@ -15672,6 +15933,14 @@ fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
 }
 
 fn rx::ob_help(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 12 || kind == 13 {
+    rx::puts("K_OB_LB3.off", "K_OB_LB3.len")
+    return 0
+  }
+  if kind == 14 {
+    rx::puts("K_OB_LM3.off", "K_OB_LM3.len")
+    return 0
+  }
   if kind == 9 {
     rx::puts("K_OB_C5.off", "K_OB_C5.len")
     return 0
@@ -16062,6 +16331,98 @@ fn rx::mono_decls() -> i64 {
   return 0
 }
 
+# ob_row_has_sym(row, sym): 1 when the symbol sym occurs in row (D-P42)
+fn rx::ob_row_has_sym(row: i64, sym: i64) -> i64 {
+  let b = OB_LIN + row * 24
+  let n = r_ob[b]
+  var k = 0
+  loop {
+    break if !(k < n)
+    if r_ob[b + 2 + 2 * k] == sym {
+      return 1
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# ob_row_allmarked(row, ep): 1 when row has a symbol and every symbol of row is marked with ep (D-P42)
+fn rx::ob_row_allmarked(row: i64, ep: i64) -> i64 {
+  let b = OB_LIN + row * 24
+  let n = r_ob[b]
+  if n == 0 {
+    return 0
+  }
+  var k = 0
+  loop {
+    break if !(k < n)
+    if !(r_ob[OB_MARK + r_ob[b + 2 + 2 * k]] == ep) {
+      return 0
+    }
+    k = k + 1
+  }
+  return 1
+}
+
+# ob_r9_explicit(goal, ll, withsa) (D-P42, run 18): the hyps of an R9 certificate are the window facts whose symbols all
+# lie among those of the goal, of the side form ll and of the atoms of the marks (the claim atom and its two recurrence
+# atoms); the equalities of the marks and the side fact, and with withsa = 1 also the facts of the claim atom. At most
+# 13 of them, else no certificate. ob_select_x is transitive (its marks follow every fact), so
+# it takes every fact of the variables; this selection stays with the atoms of the claim
+fn rx::ob_r9_explicit(goal: i64, ll: i64, withsa: i64) -> i64 {
+  let nf = r_globals[G_OBNF]
+  var h0 = 0
+  if 64 < nf {
+    h0 = nf - 64
+  }
+  let ep = r_globals[G_OBEPOCH] + 1
+  r_globals[G_OBEPOCH] = ep
+  rx::ob_mark_row(goal, ep)
+  rx::ob_mark_row(ll, ep)
+  rx::ob_mark_row(rx::ob_lin_var(r_globals[G_R9A]), ep)
+  rx::ob_mark_row(rx::ob_lin_var(r_globals[G_R9B]), ep)
+  rx::ob_mark_row(rx::ob_lin_var(r_globals[G_R9C]), ep)
+  # the marks follow the equalities (a pair X >= 0, -X >= 0 of the window), twice: b' = t = a + b and a = F(L), b = F(L + 1)
+  var pass = 0
+  loop {
+    break if !(pass < 2)
+    var g = 0
+    loop {
+      break if !(g < nf)
+      if rx::ob_row_marked(r_ob[OB_FACT + g], ep) == 1 && rx::ob_win_eq(r_ob[OB_FACT + g]) == 1 {
+        rx::ob_mark_row(r_ob[OB_FACT + g], ep)
+      }
+      g = g + 1
+    }
+    pass = pass + 1
+  }
+  # the selected facts: the equalities of the marked symbols, the facts of the claim atom sa (its bounds), and the side fact
+  var cnt = 0
+  var f = 0
+  loop {
+    break if !(f < nf)
+    let fr = r_ob[OB_FACT + f]
+    var keep = 0
+    if rx::ob_win_eq(fr) == 1 || rx::ob_lin_eqv(fr, ll) == 1 {
+      keep = 1
+    }
+    if withsa == 1 && rx::ob_row_has_sym(fr, r_globals[G_R9A]) == 1 {
+      keep = 1
+    }
+    if keep == 1 && rx::ob_row_allmarked(fr, ep) == 1 {
+      if cnt == 13 {
+        return 0
+      }
+      r_ob[OB_SEL + cnt] = f
+      cnt = cnt + 1
+    }
+    f = f + 1
+  }
+  r_globals[G_OBSELM] = 1
+  r_globals[G_OBSELC] = cnt
+  return rx::ob_r9_cert_sel(goal, h0, cnt)
+}
+
 # ob_row_zero(row): the row has no term and no constant
 fn rx::ob_row_zero(row: i64) -> i64 {
   if !(r_ob[OB_LIN + row * 24] == 0) {
@@ -16230,7 +16591,7 @@ fn rx::ob_r9_rec_try(j: i64, goal: i64, nf: i64) -> i64 {
     h0 = nf - 64
   }
   var side = 0
-  var f = h0
+  var f = 0
   loop {
     break if !(f < nf)
     if rx::ob_lin_eqv(r_ob[OB_FACT + f], ll) == 1 {
@@ -16266,7 +16627,19 @@ fn rx::ob_r9_rec_try(j: i64, goal: i64, nf: i64) -> i64 {
   r_globals[G_R9A] = sa
   r_globals[G_R9B] = sb
   r_globals[G_R9C] = sc
-  return rx::ob_r9_go(goal, nf, ll)
+  let rr = rx::ob_r9_go(goal, nf, ll)
+  if rr == 1 {
+    return 1
+  }
+  # D-P42 (run 18): the selection by relation takes too many facts (ob_cert9 takes at most 13). With a header `use` (G_USEN),
+  # the explicit selection is tried after it: the facts whose symbols all lie in the goal, the side fact and the three atoms
+  if 0 < r_globals[G_USEN] {
+    if rx::ob_r9_explicit(goal, ll, 0) == 1 {
+      return 1
+    }
+    return rx::ob_r9_explicit(goal, ll, 1)
+  }
+  return 0
 }
 
 # ob_r9_cong_try(j, k, goal, nf): kind 10, the atoms j and k of one spec fn with the args LA and LB: the window has the
