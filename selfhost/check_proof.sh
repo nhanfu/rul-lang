@@ -274,5 +274,46 @@ if [ -f "$MT/README.md" ]; then
   done
 fi
 
+# D-P40 (run 17): packages/math/fib_bound.oblig is the output of its producer packages/math/gen_fib_bound.py (default
+# arguments). The producer is outside the trusted base (the kernel checks the file); this keeps the two in step. Skipped
+# when python3 is not installed (the kernel check above still runs).
+if command -v python3 > /dev/null 2>&1; then
+  if python3 "$R/packages/math/gen_fib_bound.py" | cmp -s - "$R/packages/math/fib_bound.oblig"; then
+    ok
+  else
+    bad "math/fib_bound" "fib_bound.oblig differs from gen_fib_bound.py"
+  fi
+fi
+
+# D-P41 (run 17): the `use` merge, selfhost/proof/merge_use.sh (D-P28). Each selfhost/tests/proof/merge/NAME.oblig is a
+# program; NAME.use lists the library lemmas it uses (packages/math). The merge must succeed and the kernel must check the
+# merged file: stdout = NAME.out, or refusal text = NAME.err. NAME.merr is the refusal of the merge itself (exit 1, stderr
+# = NAME.merr). A program without its NAME.use, or a merge that accepts a program with a .merr, is a failure.
+MG=$T/merge
+MU=$R/selfhost/proof/merge_use.sh
+for f in "$MG"/*.oblig; do
+  [ -f "$f" ] || continue
+  n=$(basename "$f" .oblig)
+  names=$(cat "$MG/$n.use" 2> /dev/null)
+  [ -n "$names" ] || { bad "merge/$n" "no $n.use"; continue; }
+  if [ -f "$MG/$n.merr" ]; then
+    if sh "$MU" "$MT" $names < "$f" > "$W/mg" 2> "$W/err"; then bad "merge/$n" "merge accepted a program that must be refused"; continue; fi
+    [ -s "$W/mg" ] && { bad "merge/$n" "stdout not empty on merge refusal"; continue; }
+    cmp -s "$W/err" "$MG/$n.merr" || { bad "merge/$n" "merge text differs: $(head -n 1 "$W/err")"; continue; }
+    ok
+    continue
+  fi
+  if ! sh "$MU" "$MT" $names < "$f" > "$W/mg" 2> "$W/err"; then bad "merge/$n" "merge refuses: $(head -n 1 "$W/err")"; continue; fi
+  if [ -f "$MG/$n.err" ]; then
+    if "$W/oblig" < "$W/mg" > "$W/out" 2> "$W/err2"; then bad "merge/$n" "kernel accepted the merged file"; continue; fi
+    [ -s "$W/out" ] && { bad "merge/$n" "stdout not empty on refusal"; continue; }
+    cmp -s "$W/err2" "$MG/$n.err" || { bad "merge/$n" "refusal text differs: $(head -n 1 "$W/err2")"; continue; }
+  else
+    if ! "$W/oblig" < "$W/mg" > "$W/out" 2> "$W/err2"; then bad "merge/$n" "kernel refuses: $(head -n 1 "$W/err2")"; continue; fi
+    cmp -s "$W/out" "$MG/$n.out" || { bad "merge/$n" "kernel output differs from $n.out"; continue; }
+  fi
+  ok
+done
+
 echo "proof tests: pass=$pass fail=$fail"
 [ $fail -eq 0 ]
