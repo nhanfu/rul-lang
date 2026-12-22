@@ -1677,3 +1677,76 @@ unsupported; tier0 30 same / 0; tier0_f64 20 same / 0.
 Item 3 (D-P29 / D-P35): OPEN. Step 1 of D-P44 is in the kernel only. The gate of item 3 is not met: bad_spec_region.gerr is still
 refused by the generator (run 15), no generator change, no ok_ledger_n for n in 4..10.
 Item 4 (B4) and item 5 (B6): BLOCKED by item 3, as before. The biz repo is not changed.
+
+## 29. Status after run 21 (brief-unified-11, D-P44 step 2, straight-line part; start commit d943114; commits f9c28b5, e5621a0)
+
+Result in one line: step 2 of D-P44 is PARTIAL. The generator writes the cell and store lines and one R14 obligation per
+direction for each frame of a region read, for straight-line code (not spec bodies). The spec gate (ok_ledger_n, the rewrite
+of bad_spec_region.gerr) is OPEN: it needs kernel rules that are not in the cap (see "Spec gate" below). The kernel is 3788
+lines, cap 3800 (D-P45 extended by the lead): 12 lines free.
+
+What the generator does now (selfhost/rux.rux, rx::rf_* at the ob_index and ob_cell_clear points; +392 lines, 3 changed):
+- Region versions. A region has a current version (OB_RV). A plain store R[S] = VAL (S a variable, the row 1*S) gives the
+  store record (R, V, V + 1, S, VAL) and moves R to V + 1. Any other store gives R a fresh version (rf_havoc1).
+- Fresh versions are never reused: rf_havoc moves a counter by RF_STEP = 64, so the versions of one chain (at most
+  RF_STORE_MAX = 32 records) cannot meet a later fresh one. Fresh versions come at function start (oblig_fn), at every call
+  (ob_call), at every branch end and at every loop head and end (ob_cell_clear, which now also calls rf_havoc).
+- A read R[k] (emit = 1 only; contracts and invariants are emit = 0) first tries the old row table (ob_cell_get, D-M12). If that
+  gives nothing, rf_read walks the store records back from the current version, at most RF_DEPTH = 4 stores:
+  - the store index S is the index of the read (rf_var_of(k) == S): the cell is VAL. R14 CASE 2 (two obligations, goals
+    NEW - VAL and VAL - NEW), with a zero fact pushed for the two hyps K - S >= 0 and S - K >= 0 (both the zero form);
+  - else the case fact of k against S is a hyp of the window (the last 64 facts, rf_case): S - k - 1 >= 0 gives CASE 0,
+    k - S - 1 >= 0 gives CASE 1. Two R14 obligations (goals NEW - OLD and OLD - NEW), then the two facts (tag cell);
+  - else the read is opaque (no split, see "Not done").
+- Each R14 obligation (rf_print) has every fact of the window as hyps (so the case fact is among them) and the rule line
+  `rule R14 CASE DIR OLD NEW`. Cell atoms are records (rf_cell: symbol, region, version, a copy of the index form; at most 64).
+- The header prints the cell lines, then the store lines (rf_decls), after the mono lines, as the IR requires (D-P46 order).
+- Region names are checked (rf_name_ok): a generated region or a name with a dot is not framed (no record, no cell).
+
+Kernel (selfhost/proof/oblig.rux, D-P47): ob::cells_backed (25 code lines) refuses an obligation with a hyp tagged cell unless
+an accepted R14 obligation earlier in the file has that goal (the same form, ob::lineq). Before this run a cell hyp was taken
+with no check (tag 5 is not printed as an assume), so a generator could state any cell fact. The check closes that. The
+cell and store lines themselves keep their trust (D-P46): their meaning is trusted, the use is checked.
+
+Decisions of run 21:
+- D-P47 (recommended, applied): the generator frame links above (straight-line only), and the cell-hyp link check in the
+  kernel. TCB: the kernel check 25 code lines + 3 lines of the call in check_all, about 30 lines of kernel (the R14 rule of
+  D-P46 is unchanged). The generator is not in the TCB (D-P10); its store and cell records are trusted in meaning (D-P46).
+  Cap: oblig.rux 3757 to 3788 lines (cap 3800, lead's D-P45 extended); 12 lines free.
+- D-P48 (test change, applied): accept/tags.oblig had an unproved cell hyp (1*u) on the goal 0 >= 0; the new link check
+  refuses it. The hyp is removed (rule R1 with four numbers), the assume lines are unchanged. The cell tag keeps its
+  coverage in accept/cell_link (linked, with the two R14 obligations) and mutants/cell_unbacked (refused). Not a golden.
+
+Not done (step 2 gaps, stated in full):
+- No R5-style split by k against S: a read whose index has no case fact in the window is opaque. The program's own guards
+  (if k < s, requires) give the case facts; a read in a branch that does not carry the fact stays opaque (sound).
+- The spec gate is OPEN. ok_ledger_n (a region read in a spec body, total(R, n) for n in 4..10) needs (i) state-indexed spec
+  atoms (the atom of total at version V), (ii) the R9 unfolding with a cell term, and (iii) the offset induction of the frame
+  (D-P44 (iii)): the kernel has none of them. Estimate (run 19, not measured here): 140 to 230 kernel lines; the cap has 12.
+  Stopped here, as the brief says: a blocker for the lead (cap and rules), not a change to the gate. bad_spec_region.gerr is
+  NOT rewritten: the generator still refuses a region read in a spec body (K_SPEC_SHAPE, unchanged).
+- Item 3 (D-P29 / D-P35): OPEN, as before. Item 4 (B4) and item 5 (B6): BLOCKED by item 3. The biz repo is not changed.
+
+Tests (selfhost/tests/proof, check_proof.sh 190 pass / 0 fail; run 20: 182):
+- ok_frame (k < s: frame at CASE 0, then the write at k), ok_frame2 (k > s: CASE 1, then the write): both accepted, 17 obligations
+  each, the same assume lines as their requires.
+- bad_frame_call (a call between the stores; the callee may write any region): refused (ensures). bad_frame_nocase (no case
+  fact): refused (ensures). The read is not known in either case, as it should be.
+- accept/cell_link (two R14 frames and one use with cell hyps, proved 3), mutants/cell_unbacked (a cell hyp with no R14: refused
+  with the file's own text).
+- check_proof.sh, two generator copies (mkgen): rf-case (the case of K > S taken for K < S) must not prove ok_frame2; rf-same (the
+  frame takes the cell of the store's own version, so the atom before and after the store is one atom) must not prove ok_frame.
+  Both are refused, as the gate requires. The kernel mutant cell_same_atom (D-P46) is unchanged.
+
+Gates (measured at the end of run 21, tree f9c28b5 + e5621a0, bootstrap run first, then each gate):
+bootstrap stage 2 == stage 3 (asm 391009, vfy 506997, x64 318470, unchanged); check_proof 190/0 (165 minimum; run 20: 182/0);
+check_rux 240/0; check_vfy corpus 217 same / 0 diff (source-only 84), mutants 684 same / 0 diff, rux mutants 4 same / 0 diff;
+check_x64 291 same, fixpoint ok (318470); check_cli 115 same / 15 unsupported; check_summary 1069 same / 140 unsupported (the
+140 "cannot open" lines are the missing .rul inputs of this tree, as in run 19); check_bench 83 same / 11 unsupported;
+tier0 30 same / 0; tier0_f64 20 same / 0.
+
+Open for the lead:
+(a) the spec gate needs a kernel part of 140 to 230 lines beyond the 12 free: choose a cap (3950 or more) and let it be built in
+    a later run, or accept the spec gate as a separate project (the business items 4 and 5 stay blocked).
+(b) the R5-style split (the design's step 2 wording) is not built: the straight-line frames use the program's own case facts.
+    Decide if reads whose case is unknown should be split by the generator (more obligations, no kernel change).
