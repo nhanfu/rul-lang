@@ -468,6 +468,20 @@ closed: adding a rule is a decision here.
   241 and the 12 non-test refusals, so `check_rux` could not stay green without rewriting about 250 sources (not
   goldens). That is a separate step with a decision on the slice's scope (section 11).
 
+- D-M31. G9 scope: the proof_index switch (run 5; decides the scope of D-M25 without a global switch). A program opts in
+  with its first line `# proof_index`. Under the switch the generator (`rux NAME.rux --oblig`) refuses an index
+  obligation (`0 <= i < N`) for which its own certificate search finds nothing: a compile error (K_OB_E16, the message
+  names the index token), so the kernel is not asked. A program without the header is unchanged: the kernel decides, as before.
+  Only the accepting proof examples opt in (the 11 `ok_*.rux` of `selfhost/tests/proof`); the bad programs keep their
+  `.err` (their line numbers are in the goldens, so a header line would change them). The corpus, `check_rux` and the other
+  gates are unchanged (check_rux 240/0). Why: D-P9 says "the compile fails when the obligation is not discharged"; the
+  global switch needs the 241 unmodelled programs fixed first (D-M25), so the switch is per program and opt-in.
+  How to apply: a proof program that indexes a region adds `# proof_index` as its first line. A refusal under the switch is
+  sound but may be false, because the search is limited (at most 13 facts, D-M27; at most 14 rows, 3^12 for coefficients
+  {0,1,2}, D-M21). Test kind: `NAME.gerr` = the generator's stderr when it refuses (check_proof.sh). Gate: the mutant
+  whose check is off (`r_globals[G_OBPI] == 9`) writes the obligations of `bad_proof_index.rux` and the kernel refuses them.
+  Result: check_proof 55/0 -> 57/0 (`bad_proof_index` and the switch mutant).
+
 ## 8. Phases and gates
 
 - **L2. Benchmark gate for contract overhead (D-P8a).** Measure `debit` with and without contracts on a 16-slot array

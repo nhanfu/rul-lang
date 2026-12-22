@@ -38,6 +38,14 @@ for n in $names; do
   if ! (cd "$T" && "$B/rulc" "$n.rux" "$W/$n.exe") > /dev/null 2> "$W/err"; then
     bad "$n" "rulc rejects the program: $(head -n 1 "$W/err")"; continue
   fi
+  if [ -f "$T/$n.gerr" ]; then
+    # D-M31: the generator itself refuses the program (the proof_index switch): stdout empty, stderr = NAME.gerr
+    if (cd "$T" && "$B/rux" "$n.rux" --oblig < "$src") > "$W/out" 2> "$W/err"; then bad "$n" "rux --oblig accepted a program that must fail"; continue; fi
+    [ -s "$W/out" ] && { bad "$n" "stdout not empty on generator refusal"; continue; }
+    cmp -s "$W/err" "$T/$n.gerr" || { bad "$n" "generator text differs: $(head -n 1 "$W/err")"; continue; }
+    ok
+    continue
+  fi
   if ! (cd "$T" && "$B/rux" "$n.rux" --oblig < "$src") > "$W/obl" 2> "$W/err"; then
     bad "$n" "rux --oblig failed: $(head -n 1 "$W/err")"; continue
   fi
@@ -108,6 +116,30 @@ else
   fi
   if ! (cd "$T" && "$B/rux" ok_encode.rux --oblig < "$T/ok_encode.rux") > /dev/null 2>&1; then
     bad "selfcheck" "the real generator refuses ok_encode"
+  else
+    ok
+  fi
+fi
+
+# D-M31: the proof_index switch. A copy of the generator whose check in ob_emit never runs (the header test compares with 9
+# instead of 1) must write the obligations of bad_proof_index.rux, and the kernel must refuse them; the real generator
+# must refuse it with NAME.gerr (checked above).
+M2=$W/gen_pi
+mkdir -p "$M2"
+sed '/^fn rx::ob_emit(/,/^}/ s/r_globals\[G_OBPI\] == 1 {/r_globals[G_OBPI] == 9 {/' "$R/selfhost/rux.rux" > "$M2/rux.rux"
+if cmp -s "$M2/rux.rux" "$R/selfhost/rux.rux"; then
+  bad "switch" "the mutation did not apply to selfhost/rux.rux"
+elif ! "$B/rux" rux.rux < "$M2/rux.rux" > "$M2/low.rul" 2> /dev/null \
+     || ! "$B/asm" < "$M2/low.rul" > "$M2/m.rl" 2> /dev/null \
+     || ! "$B/vfy" < "$M2/m.rl" > "$M2/m.vrl" 2> /dev/null \
+     || ! "$B/x64" < "$M2/m.vrl" > "$M2/rux_mut" 2> /dev/null; then
+  bad "switch" "the mutant generator does not build"
+else
+  chmod +x "$M2/rux_mut"
+  if ! (cd "$T" && "$M2/rux_mut" bad_proof_index.rux --oblig < "$T/bad_proof_index.rux") > "$M2/obl" 2> "$M2/err"; then
+    bad "switch" "the mutant generator refused bad_proof_index.rux: $(head -n 1 "$M2/err")"
+  elif "$W/oblig" < "$M2/obl" > /dev/null 2> /dev/null; then
+    bad "switch" "the kernel accepted the obligations of the mutant generator"
   else
     ok
   fi
