@@ -10,4 +10,4 @@ Certificates are written by hand in this run: the generator has no producer for 
 (`pair` lines, rule R3 of D-M35). Each `spec` and `src` line of a certificate must equal the spec fn of the
 source it certifies; the kernel checks the two lines against each other, not against the Rux source.
 
-lemmas: fib_nonneg fib_mono
+lemmas: fib_nonneg fib_mono divmod_256 divmod_256_upper
