@@ -143,6 +143,21 @@ closed: adding a rule is a decision here.
   Gate G9: a red test per case (guard too weak, loop bound off by one, parameter without `requires`, call site
   passing an out-of-range value), and the existing `check_rux` passes after the source fixes.
 
+- D-P10. Own kernel, plus an intermediate obligation format (decided by the user, 2026-12-22; the user rejected
+  Lean as kernel for now and asked for one more layer between the compiler and the kernel).
+  Layers, from the source down:
+  1. `rux` front end: reads contracts, loops, regions, calls. Generates obligations. No proof search here.
+  2. Obligation IR (`.oblig`, text): one line per obligation with its hypotheses and its goal, in the closed rule set
+     R1-R8 (and R9 when added). The IR is the only thing the kernel reads. It carries no Rux syntax.
+  3. Kernel: checks each IR entry against the closed rules. It does not read Rux source or the IR producer.
+  Why: the producer (wp generator) and the checker (kernel) can be tested separately; a bug in the producer shows up
+  as a wrong IR entry, which the kernel rejects or which a mutant test catches.
+  Not decided here: any external prover (Lean or other) as kernel. Lean stays a test tool, not a trusted step.
+  Not decided here: compiling Mathlib to `.rl`. Mathlib needs Lean's elaborator, tactics and typeclass resolution,
+  and `.rl` carries programs, not proof terms. Scope is limited to the finite lemma set of `packages/math` (M layer).
+  Gate G10: the IR format has a parser and a printer; round trip is byte-identical on the corpus of D-P9 and K1
+  examples; the kernel rejects each mutated IR entry (goal changed, hypothesis dropped, rule swapped).
+
 ## 8. Phases and gates
 
 - **L2. Benchmark gate for contract overhead (D-P8a).** Measure `debit` with and without contracts on a 16-slot array
