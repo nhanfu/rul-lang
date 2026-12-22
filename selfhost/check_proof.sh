@@ -184,6 +184,36 @@ else
   fi
 fi
 
+# D-P11 (D-M39): the Fin bound of a parameter. A copy of the generator whose call does not emit the obligations of a Fin
+# argument (ob_call_fin) must accept bad_fin_call.rux, which passes an unproven value; the real generator refuses it (checked above).
+# A copy whose body does not get the facts of a Fin parameter (ob_fin_facts) must not prove ok_fin.rux, whose reads need them.
+mkgen() { # mkgen DIR SEDSCRIPT: a copy of the generator built by the bootstrap steps; prints nothing, sets $? 0 when built
+  mkdir -p "$1"
+  sed "$2" "$R/selfhost/rux.rux" > "$1/rux.rux"
+  cmp -s "$1/rux.rux" "$R/selfhost/rux.rux" && return 2
+  "$B/rux" rux.rux < "$1/rux.rux" > "$1/low.rul" 2> /dev/null && "$B/asm" < "$1/low.rul" > "$1/m.rl" 2> /dev/null \
+    && "$B/vfy" < "$1/m.rl" > "$1/m.vrl" 2> /dev/null && "$B/x64" < "$1/m.vrl" > "$1/rux_mut" 2> /dev/null && chmod +x "$1/rux_mut"
+}
+M5=$W/gen_fin_call
+mkgen "$M5" '/^fn rx::ob_call(/,/^}/ s/rx::ob_call_fin(f, ct)/0/'
+case $? in
+  2) bad "fin-call" "the mutation did not apply to selfhost/rux.rux" ;;
+  0) if (cd "$T" && "$M5/rux_mut" bad_fin_call.rux --oblig < "$T/bad_fin_call.rux") > "$M5/obl" 2> /dev/null \
+        && "$W/oblig" < "$M5/obl" > /dev/null 2> /dev/null; then ok
+     else bad "fin-call" "the generator without the Fin check does not accept bad_fin_call"; fi ;;
+  *) bad "fin-call" "the mutant generator does not build" ;;
+esac
+M6=$W/gen_fin_facts
+mkgen "$M6" '/^fn rx::oblig_fn(/,/^}/ s/rx::ob_fin_facts(f)/0/'
+case $? in
+  2) bad "fin-facts" "the mutation did not apply to selfhost/rux.rux" ;;
+  0) if (cd "$T" && "$M6/rux_mut" ok_fin.rux --oblig < "$T/ok_fin.rux") > "$M6/obl" 2> /dev/null \
+        && "$W/oblig" < "$M6/obl" > /dev/null 2> /dev/null; then
+       bad "fin-facts" "the generator without the Fin facts still proves ok_fin"
+     else ok; fi ;;
+  *) bad "fin-facts" "the mutant generator does not build" ;;
+esac
+
 # D-M36: packages/math. README.md lists the lemmas (line `lemmas: NAME...`). Each listed NAME has NAME.oblig, which the
 # kernel must accept with stdout NAME.out and which must be canonical. Every NAME.oblig in the directory must be listed.
 MT=$R/packages/math
