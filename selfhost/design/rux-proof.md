@@ -1171,3 +1171,78 @@ diff, mutants 684 same / 0 diff, rux mutants 4 same, check_x64 291 same, fixpoin
 unsupported, check_summary 1069 same / 140 unsupported, check_bench 83 same / 11 unsupported, tier0 30/0, tier0_f64 20/0.
 biz (rux-proof-b3, 16bccd1, no new commit; gate run with the current selfhost/build binaries, the scripts' default paths point
 at another job's directory): check.sh pass=7 fail=0, check_proof.sh (B2) pass=2 fail=0, check_assumptions ok.
+
+## 21. Status after run 13 (brief-unified-5: items 1 to 9; rule R13, the lemma F; commit on rux-memsafe-proof)
+
+Kernel `selfhost/proof/oblig.rux`: 3285 lines (was 3201; +84 for rule R13, D-P25; cap 3400, D-P17, 115 lines left).
+
+Item 1 (review of the invariant 55 to 104 in ok_sum_to, D-P22). DONE, the change is kept.
+- The postcondition `2 * result == n * (n + 1)` follows from the invariant conjunct `2 * s == i * (i + 1)` and the exit
+  (`!(i < n)` with `i <= n` gives `i == n`, so `2 * s == n * (n + 1)`). It does not use the bound on s. So the bound can be
+  anything that the loop keeps, and the postcondition holds whatever the bound.
+- The bound `s <= 104` is true at every state: for n <= 10, s = i(i+1)/2 <= 55 always. It is not a weakening that makes the
+  claim false; it is a looser true bound. It is inductive from the other conjuncts (kernel-checked, obligations of the loop),
+  because `i*i <= 20*i` and `i <= 9` in the body give `2*s <= 189`, so `2*s' <= 209` and `s' <= 104`.
+- Test added: `bad_sum_to_inv.rux` (the same loop without the equation `2*s == i*(i+1)`, the bounds only): refused by the kernel at
+  the preservation of the invariant and at the ensures, its .err (green). This is the required mutant with a weaker invariant
+  that does not imply the postcondition.
+
+Item 2 (F, named lemma and `use`). DONE for the square lemma; the form differs from the brief in one point (D-P25).
+- Source: `lemma NAME(x: i64) ensures x * x >= 0 {}` at item level (the only shape; the body must be empty; any other shape
+  is refused at its declaration, `bad_lemma_shape.rerr`). `use NAME(e)` in the header of a function (between its requires,
+  ensures and the body) is a fact for the ensures of that function. A `use` of a name that is not a declared lemma above the
+  function is refused (`bad_use_unnamed.rerr`).
+- Why R13, not R11 (D-P25): R11 takes a name for the instance (D-P14). `use sq_nonneg(a - b)` is a term, so it cannot be an R11
+  instance without a fresh name and an equation (not available). R13 takes the linear form L and the kernel expands L * L.
+- Generator: `rx::ob_r13_try` writes an ensures atom as `rule R13 K L` when goal - L*L is a constant K >= 0. The argument is
+  evaluated with G_OBMATH = 1 (the integer meaning, as the contract facts): without it `ob_arith` returns an opaque symbol
+  for `a - b` (found in run 13, the first version proved nothing). The monomials of L*L are declared by `ob_mdecl`.
+- Not done: `use` in a `requires` (a call-site obligation of the instance is not written: the use is only read for ensures);
+  a `use` as an atom of an `||` ensures (ob_ens_or is not changed); a lemma with a body; a non-square lemma.
+- Gate met: `ok_amgm.rux` (a*a + b*b >= 2*a*b, `use sq_nonneg(a - b)`): proved 1. `ok_amgm_slack.rux` (with +1): proved 1.
+  Refused: `bad_amgm_ineq.rux` (3ab, false), `bad_amgm_arg.rux` (use sq_nonneg(a + b): the claim is true, the instance does not
+  prove it), `bad_use_unnamed.rux`, `bad_lemma_shape.rux`. Kernel IR tests: accept/sq_amgm (proved 1, round trip), ir/r13_basic
+  (round trip), mutants r13_bad_arg, r13_bad_ineq, r13_neg_k, r13_slack_wrong, r13_nodecl. Self-check `r13`: a generator whose
+  ob_r13_try never sets the flag must give ok_amgm an obligation the kernel refuses.
+
+Item 3 (R11 producer for ok_fib_iter, from a named universal fact). OPEN. Reasons: (a) the generator has no R3 emitter, so the
+pair induction of fib_mono exists only as the hand-written certificate packages/math/fib_mono.oblig (accepted in accept/
+inst_fib_mono); (b) F supports only the square lemma; a named fib fact needs its body as an R3 certificate, which R11 requires
+(BODY is kind 3 or R3-pair); (c) no test program ok_fib_iter exists in selfhost/tests/proof. Next: an R3 pair emitter for a
+lemma with a body, then the R11 producer and the test.
+
+Item 4 (D-P19, D-P24: the region read R[k] at a variable index, total(R, n)). OPEN, not decided here. The lead's plan (the defining
+equation registered as a named universal lemma through F, the use at a variable index by R11) needs two things that do not exist:
+(a) F for a lemma that is not the square fact; (b) a BODY of R11 that is an accepted R3 certificate of the equation. The equation
+total(R,k+1) = total(R,k) + R[k] has the cell atom R[k]; the spec record of R9 (C1, C2, C0 over apps) cannot state it. So either the
+equation is a trusted axiom (TCB, not counted as +0: the kernel would accept a fact it does not check) or R9 needs the cell term
+(a new record form). This is a decision for the lead; no D-P24 is recorded and no code was written for it.
+
+Item 5 (E, existential witness). OPEN, design recorded. The witness must be a value at run time as well as in the proof: an
+ensures is also checked at each return by the program (rux.rux, D-M16, the ensures before the return), so a name `k` of the
+witness would need a run-time local, and the front end refuses an unknown name in an ensures (ck_clause). A proof-only witness
+(substitution of TERM for k, through the binder G_OBBT/G_OBBR of ob_name) is sound but leaves the program's own check
+unresolved. No exists in the IR, and no R11 with a term: the instance of a witness is a direct substitution. Decision for the lead:
+bind the witness as a run-time local at the return (codegen change) or keep it proof-only.
+
+Item 6 (B4, REQ-002 for n accounts). OPEN, blocked by item 4 (no total spec fn, no D-P24). biz unchanged: REQ-002 stays
+runtime-checked for 3 accounts (src/ok_ledger.rux, src/bad_conservation.rux).
+
+Item 7 (B6, two currencies). OPEN, blocked by item 6.
+
+Item 8 (sum_to with n <= 1000, two-word tableau entries; run 12 item 4). PARTIAL, not done in this run (the lead's decision).
+Reason: run 12's measurement, obligation 22 needs tableau entries above 2^31, and the two-word entry is a multi-word arithmetic
+change in ob_lp (not started). The split of the constant column was not tried.
+
+Item 9 (budget). DONE. oblig.rux 3285 lines, cap 3400 (D-P17). The only new kernel rule is R13: 84 lines, within the 300 of D-P17.
+
+D-P25 (rule R13, item 2; brief item 2 of run 13). TCB: +84 lines of kernel; the rule is a check of goal - L*L - K == 0 with
+K >= 0. Trust added: none new in kind, but R13 uses the meaning of the `mono` lines (NAME = A * B) which R12 already trusts (D-M21,
+D-M32). The kernel does not check that a `mono` line is the product of its pair: a generator bug there would be unsound for R12
+and R13 alike. Decision for the lead: keep it as the generator's trust (as D-M21 says), or check the products in the kernel.
+Budget: 84 of 300 lines.
+
+Gates at this commit (real numbers): check_proof 135/0 (run 12: 120/0; +1 invariant test, +6 F tests, +1 accept, +1 ir, +5 mutants,
++1 self-check), check_rux 240/0, check_vfy corpus 217 same / 0 diff, mutants 684 same / 0 diff, rux mutants 4 same, check_x64 291
+same, fixpoint ok (318470 bytes), check_cli 115 same / 15 unsupported, check_summary 1069 same / 140 unsupported, check_bench 83
+same / 11 unsupported, tier0 30/0, tier0_f64 20/0, bootstrap stage 2 == stage 3 (asm 391009, vfy 506997, x64 318470 bytes).
