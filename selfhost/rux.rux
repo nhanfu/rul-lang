@@ -89,6 +89,10 @@ const RF_CELL_MAX = 64
 const RF_DEPTH = 4
 const RF_STEP = 64
 const OB_TOT = 4352808
+# D-P52 (run 23): the region apps of the spec fns of region form: [sym, spec fn, region, version, LIN] (5 words), RAPP_MAX of them
+const OB_RAPP = 4328912
+const RAPP_MAX = 48
+const G_OBRAN = 3641
 const NM_CAP = 1048576
 const X_CTR = 43
 const E_FORALL = 44
@@ -1236,6 +1240,13 @@ K_OB_FR1 = "a region read after a store to another index (rule R14, the frame of
 K_OB_FR2 = "the frame needs the case fact of the read index against the store index as a hyp"
 K_OB_FR3 = "a read of a region is proved only through the stores the program makes (D-P47)"
 K_OB_R14R = "rule R14 "
+K_RAPP_KW = "rapp "
+K_RAPP_R15 = "rule R15 "
+K_RAPP_WHAT = "the spec sum of a region at a constant index (rule R15)"
+K_RAPP_NOTE = "the spec value is REG[0] + ... + REG[LIN - 1] of its state"
+K_RAPP_HELP = "check the sum of the cells of the state"
+K_RAPP_SHAPE = "a region spec has the form: if n == 0 { return 0 }, then return f(n - 1) + R[n - 1]"
+K_RAPP_ARG = "a region spec is called with a constant argument from 0 to 16"
 K_CELL_KW = "cell "
 K_STORE_KW = "store "
 K_LEMN_FB = "fib_bound"
@@ -14553,8 +14564,15 @@ fn rx::rf_read(ri: i64, kk: i64, at: i64) -> i64 {
     return -1
   }
   let w = r_ob[OB_RV + ri]
-  # no store leads to the current version: no cell is made (the table of cells is limited)
   if rx::rf_store_at(ri, w) < 0 {
+    # D-P52: no store leads to the version: a read at a constant index is the base cell of the region (an atom, no fact)
+    if r_ob[OB_LIN + kk * 24] == 0 {
+      let c0 = rx::rf_cell(ri, kk, w)
+      if c0 < 0 {
+        return -1
+      }
+      return rx::ob_lin_var(c0)
+    }
     return -1
   }
   let cw = rx::rf_cell(ri, kk, w)
@@ -14719,6 +14737,10 @@ fn rx::ob_call(e: i64, mode: i64, emit: i64) -> i64 {
     if r_ob[OB_SPEC + sf] == 1 {
       if !(na == 1) {
         rx::failt(ct, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+      }
+      # D-P52: a region spec (the record's field 7) is an atom of the region sum at its version (rapp_atom)
+      if r_ob[OB_SPREC + 8 * rx::spec_idx(sf) + 7] != 0 {
+        return rx::ob_lin_var(rx::rapp_atom(sf, a0, ct))
       }
       let aj = rx::spec_atom_idx(rx::spec_idx(sf), a0, ct)
       # D-M34 (fix): an argument with the callee's placeholders (a call site of a requires) has no atom: opaque (no fact)
@@ -15131,17 +15153,38 @@ fn rx::ob_ens_ret(row: i64, rt: i64) -> i64 {
     if nf1 == mark {
       rx::failt(r_ast[(c << 3) + "A_TOK"], "K_OB_E14.off", "K_OB_E14.len")
     }
-    r_globals[G_OBNF] = mark
-    var i = mark
+    # D-P52 (run 23): the goal facts (tag 3) are saved in OB_TMP+240.., the cell facts (tag 5: the R15 facts of a region app
+    # made by this clause) stay in the window for the proofs of the goals, which are then emitted from the saved rows
+    var ng = 0
+    var nk = mark
+    var q = mark
     loop {
-      break if !(i < nf1)
+      break if !(q < nf1)
+      if r_ob[OB_FTAG + q] == 5 {
+        r_ob[OB_FACT + nk] = r_ob[OB_FACT + q]
+        r_ob[OB_FTAG + nk] = 5
+        nk = nk + 1
+      } else {
+        if !(ng < 16) {
+          rx::failt(r_ast[(c << 3) + "A_TOK"], "K_OB_E7.off", "K_OB_E7.len")
+        }
+        r_ob[OB_TMP + 240 + ng] = r_ob[OB_FACT + q]
+        ng = ng + 1
+      }
+      q = q + 1
+    }
+    r_globals[G_OBNF] = nk
+    var i = 0
+    loop {
+      break if !(i < ng)
       rx::ob_setp(r_ast[(c << 3) + "A_B"], r_ast[(c << 3) + "A_C"])
       # D-P25: an atom that is the square of a `use` (plus a constant) is written as rule R13, not by the search
-      rx::ob_r13_try(r_ob[OB_FACT + i], f)
-      rx::ob_emit(8, rt, r_ob[OB_FACT + i], 0)
+      rx::ob_r13_try(r_ob[OB_TMP + 240 + i], f)
+      rx::ob_emit(8, rt, r_ob[OB_TMP + 240 + i], 0)
       r_globals[G_OBR13] = 0
       i = i + 1
     }
+    r_globals[G_OBNF] = mark
     }
     c = r_ast[(c << 3) + "A_NEXT"]
   }
@@ -16556,6 +16599,10 @@ fn rx::spec_extract(f: i64) -> i64 {
   if s2 == 0 {
     rx::failt(ftok, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
   }
+  # D-P52: the region form has two statements (a return after the base case), see spec_region
+  if r_ast[(s2 << 3) + "A_KIND"] == "S_RET" {
+    return rx::spec_region(f, nt, s1, ftok)
+  }
   let s3 = r_ast[(s2 << 3) + "A_NEXT"]
   if s3 == 0 || !(r_ast[(s3 << 3) + "A_NEXT"] == 0) {
     rx::failt(ftok, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
@@ -16583,6 +16630,197 @@ fn rx::spec_extract(f: i64) -> i64 {
   r_ob[rb + 5] = ftok
   r_ob[rb + 6] = f
   r_globals[G_OBSPC] = idx + 1
+  return 0
+}
+
+# spec_region(f, nt, s1, ftok) (D-P52, run 23): the region form of a spec fn, `if n == 0 { return 0 }` then
+# `return f(n - 1) + R[n - 1]` (or R[n - 1] + f(n - 1)): its value at n is REG[0] + ... + REG[n - 1] of the state of each call
+# (rule R15, one pair of obligations per atom). The record has no spec line; field 7 is the region + 1 (0: not a region spec).
+fn rx::spec_region(f: i64, nt: i64, s1: i64, ftok: i64) -> i64 {
+  let s2 = r_ast[(s1 << 3) + "A_NEXT"]
+  if !(rx::spec_base(s1, nt, 0) == 0) || !(r_ast[(s2 << 3) + "A_NEXT"] == 0) {
+    rx::failt(ftok, "K_RAPP_SHAPE.off", "K_RAPP_SHAPE.len")
+  }
+  let e = r_ast[(s2 << 3) + "A_A"]
+  if e == 0 || !(r_ast[(e << 3) + "A_KIND"] == "E_BIN") || !(r_toks[(r_ast[(e << 3) + "A_TOK"] << 2) + "TK_KIND"] == "T_PLUS") {
+    rx::failt(ftok, "K_RAPP_SHAPE.off", "K_RAPP_SHAPE.len")
+  }
+  var c = r_ast[(e << 3) + "A_A"]
+  var r = r_ast[(e << 3) + "A_B"]
+  if r_ast[(c << 3) + "A_KIND"] == "E_INDEX" {
+    c = r_ast[(e << 3) + "A_B"]
+    r = r_ast[(e << 3) + "A_A"]
+  }
+  if !(rx::spec_call_ok(c, nt, f) == 1) || !(r_ast[(r << 3) + "A_KIND"] == "E_INDEX") {
+    rx::failt(ftok, "K_RAPP_SHAPE.off", "K_RAPP_SHAPE.len")
+  }
+  let ri = rx::find_region(r_ast[(r_ast[(r << 3) + "A_A"] << 3) + "A_TOK"])
+  if ri < 0 || !(rx::spec_minus1(r_ast[(r << 3) + "A_B"], nt) == 1) {
+    rx::failt(ftok, "K_RAPP_SHAPE.off", "K_RAPP_SHAPE.len")
+  }
+  let idx = rx::spec_idx(f)
+  let rb = OB_SPREC + 8 * idx
+  var k = 0
+  loop {
+    break if !(k < 5)
+    r_ob[rb + k] = 0
+    k = k + 1
+  }
+  r_ob[rb + 5] = ftok
+  r_ob[rb + 6] = f
+  r_ob[rb + 7] = ri + 1
+  r_globals[G_OBSPC] = idx + 1
+  return 0
+}
+
+# spec_call_ok(c, nt, f): the expression c is a call f(n - 1) of the spec fn f (one argument, n - 1), else 0
+fn rx::spec_call_ok(c: i64, nt: i64, f: i64) -> i64 {
+  if c == 0 || !(r_ast[(c << 3) + "A_KIND"] == "E_CALL") || !(rx::find_fn(r_ast[(c << 3) + "A_TOK"]) == f) {
+    return 0
+  }
+  let arg = r_ast[(c << 3) + "A_A"]
+  if arg == 0 || !(r_ast[(arg << 3) + "A_NEXT"] == 0) {
+    return 0
+  }
+  return rx::spec_minus1(arg, nt)
+}
+
+# spec_minus1(e, nt): the expression e is n - 1 (1 when so, else 0)
+fn rx::spec_minus1(e: i64, nt: i64) -> i64 {
+  if e == 0 || !(r_ast[(e << 3) + "A_KIND"] == "E_BIN") || !(r_toks[(r_ast[(e << 3) + "A_TOK"] << 2) + "TK_KIND"] == "T_MINUS") {
+    return 0
+  }
+  let x = r_ast[(e << 3) + "A_A"]
+  let y = r_ast[(e << 3) + "A_B"]
+  if !(r_ast[(x << 3) + "A_KIND"] == "E_IDENT") || !(rx::tkeqt(r_ast[(x << 3) + "A_TOK"], nt) == 1) {
+    return 0
+  }
+  if !(r_ast[(y << 3) + "A_KIND"] == "E_INT") || !(rx::tkint(r_ast[(y << 3) + "A_TOK"]) == 1) {
+    return 0
+  }
+  return 1
+}
+
+# rapp_atom(sf, arg, tok) (D-P52): the atom of the region spec sf at the constant argument arg (0 to 16) and the current
+# version of its region: a new atom makes its two rule R15 obligations (rapp_r15). The atom is a symbol of the table OB_RAPP.
+fn rx::rapp_atom(sf: i64, arg: i64, tok: i64) -> i64 {
+  let ri = r_ob[OB_SPREC + 8 * rx::spec_idx(sf) + 7] - 1
+  let b = OB_LIN + arg * 24
+  let lin = r_ob[b + 1]
+  if !(r_ob[b] == 0) || lin < 0 || 16 < lin {
+    rx::failt(tok, "K_RAPP_ARG.off", "K_RAPP_ARG.len")
+  }
+  let ver = r_ob[OB_RV + ri]
+  let n = r_globals[G_OBRAN]
+  var j = 0
+  loop {
+    break if !(j < n)
+    let jb = OB_RAPP + 5 * j
+    if r_ob[jb + 1] == sf && r_ob[jb + 2] == ri && r_ob[jb + 3] == ver && r_ob[jb + 4] == lin {
+      rx::rapp_facts(j, tok)
+      return r_ob[jb]
+    }
+    j = j + 1
+  }
+  if !(n < RAPP_MAX) {
+    rx::fail(tok, "K_OB_E7.off", "K_OB_E7.len")
+  }
+  let sym = rx::ob_sym(5, tok, 1000000 + n)
+  let jb = OB_RAPP + 5 * n
+  r_ob[jb] = sym
+  r_ob[jb + 1] = sf
+  r_ob[jb + 2] = ri
+  r_ob[jb + 3] = ver
+  r_ob[jb + 4] = lin
+  r_globals[G_OBRAN] = n + 1
+  rx::rapp_r15(n, tok)
+  return sym
+}
+
+# rapp_goal(j, dir, at) (D-P52): the claim of rule R15 DIR of the region app j: APP - sum (DIR 0) or sum - APP (DIR 1), the sum of
+# the cells REG[0] to REG[LIN - 1] of its version (the cells are made here: a full table refuses)
+fn rx::rapp_goal(j: i64, dir: i64, at: i64) -> i64 {
+  let jb = OB_RAPP + 5 * j
+  let ri = r_ob[jb + 2]
+  let ver = r_ob[jb + 3]
+  let lin = r_ob[jb + 4]
+  var sum = rx::ob_lin_const(0)
+  var k = 0
+  loop {
+    break if !(k < lin)
+    let c = rx::rf_cell(ri, rx::ob_lin_const(k), ver)
+    if c < 0 {
+      rx::fail(at, "K_OB_E7.off", "K_OB_E7.len")
+    }
+    sum = rx::ob_lin_sum(sum, rx::ob_lin_var(c), 1)
+    k = k + 1
+  }
+  let app = rx::ob_lin_var(r_ob[jb])
+  if dir == 0 {
+    return rx::ob_lin_sum(app, sum, -1)
+  }
+  return rx::ob_lin_sum(sum, app, -1)
+}
+
+# rapp_facts(j, at) (D-P52): the two claims of the region app j are facts (tag cell: the kernel takes them when the R15 pair
+# proves them, D-P47) from here on, in the window of the current clause; a later use of the atom pushes them again
+fn rx::rapp_facts(j: i64, at: i64) -> i64 {
+  let otag = r_globals[G_OBTAG]
+  r_globals[G_OBTAG] = 5
+  rx::ob_fact(rx::rapp_goal(j, 0, at))
+  rx::ob_fact(rx::rapp_goal(j, 1, at))
+  r_globals[G_OBTAG] = otag
+  return 0
+}
+
+# rapp_r15(j, at) (D-P52): the two obligations of rule R15 of the region app j (rapp_print), then its facts (rapp_facts)
+fn rx::rapp_r15(j: i64, at: i64) -> i64 {
+  rx::rapp_print(at, rx::rapp_goal(j, 0, at), 2 * r_ob[OB_RAPP + 5 * j])
+  rx::rapp_print(at, rx::rapp_goal(j, 1, at), 2 * r_ob[OB_RAPP + 5 * j] + 1)
+  rx::rapp_facts(j, at)
+  return 0
+}
+
+# rapp_print(at, goal, pr) (D-P52): one obligation of rule R15 with no hyps; pr = 2 * sym + DIR (the rule line `rule R15 DIR sym`)
+fn rx::rapp_print(at: i64, goal: i64, pr: i64) -> i64 {
+  let sym = pr / 2
+  let dir = pr - 2 * sym
+  let on = r_globals[G_OBN] + 1
+  r_globals[G_OBN] = on
+  rx::puts("K_OB_OBL.off", "K_OB_OBL.len")
+  rx::putn(on)
+  rx::putnl()
+  rx::puts("K_OB_AT.off", "K_OB_AT.len")
+  let fl = r_globals[G_FNAMEL]
+  var i = 0
+  loop {
+    break if !(i < fl)
+    rx::putc(i64(r_text[i]))
+    i = i + 1
+  }
+  let pos = r_toks[(at << 2) + "TK_POS"]
+  rx::putc("C_COLON")
+  rx::putn(pos >> 20)
+  rx::putc("C_COLON")
+  rx::putn(pos & 1048575)
+  rx::putnl()
+  rx::puts("K_OB_WHAT.off", "K_OB_WHAT.len")
+  rx::puts("K_RAPP_WHAT.off", "K_RAPP_WHAT.len")
+  rx::putnl()
+  rx::puts("K_OB_NOTE.off", "K_OB_NOTE.len")
+  rx::puts("K_RAPP_NOTE.off", "K_RAPP_NOTE.len")
+  rx::putnl()
+  rx::puts("K_OB_HELP.off", "K_OB_HELP.len")
+  rx::puts("K_RAPP_HELP.off", "K_RAPP_HELP.len")
+  rx::putnl()
+  rx::puts("K_OB_GOAL.off", "K_OB_GOAL.len")
+  rx::ob_print_lin(goal)
+  rx::putnl()
+  rx::puts("K_RAPP_R15.off", "K_RAPP_R15.len")
+  rx::putn(dir)
+  rx::putsp()
+  rx::ob_sym_out(sym)
+  rx::putnl()
   return 0
 }
 
@@ -16658,21 +16896,24 @@ fn rx::spec_decls() -> i64 {
     var i = 0
     loop {
       break if !(i < ns)
-      if pass == 0 {
-        rx::puts("K_SPEC_KW.off", "K_SPEC_KW.len")
-      } else {
-        rx::puts("K_SRC_KW.off", "K_SRC_KW.len")
-      }
       let rb = OB_SPREC + 8 * i
-      rx::putt(r_ob[rb + 5])
-      var k = 0
-      loop {
-        break if !(k < 5)
-        rx::putsp()
-        rx::putn(r_ob[rb + k])
-        k = k + 1
+      # D-P52: a region spec has no spec or src line (its atoms are rapp lines)
+      if r_ob[rb + 7] == 0 {
+        if pass == 0 {
+          rx::puts("K_SPEC_KW.off", "K_SPEC_KW.len")
+        } else {
+          rx::puts("K_SRC_KW.off", "K_SRC_KW.len")
+        }
+        rx::putt(r_ob[rb + 5])
+        var k = 0
+        loop {
+          break if !(k < 5)
+          rx::putsp()
+          rx::putn(r_ob[rb + k])
+          k = k + 1
+        }
+        rx::putnl()
       }
-      rx::putnl()
       i = i + 1
     }
     pass = pass + 1
@@ -16689,6 +16930,22 @@ fn rx::spec_decls() -> i64 {
     rx::ob_print_lin(r_ob[OB_SPA + 4 * j + 1])
     rx::putnl()
     j = j + 1
+  }
+  # D-P52: the region apps `rapp NAME REG VER LIN` (rule R15), after the spec apps
+  var ra = 0
+  loop {
+    break if !(ra < r_globals[G_OBRAN])
+    let jb = OB_RAPP + 5 * ra
+    rx::puts("K_RAPP_KW.off", "K_RAPP_KW.len")
+    rx::ob_sym_out(r_ob[jb])
+    rx::putsp()
+    rx::putt(r_regs[(r_ob[jb + 2] << 3) + "R_TOK"])
+    rx::putsp()
+    rx::putn(r_ob[jb + 3])
+    rx::putsp()
+    rx::putn(r_ob[jb + 4])
+    rx::putnl()
+    ra = ra + 1
   }
   rx::mono_decls()
   # D-P47: the cell and store lines after the monos (the kernel's order: cells, then stores, then the obligations)

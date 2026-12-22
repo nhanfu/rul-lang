@@ -351,5 +351,18 @@ case $? in
   *) bad "rf-same" "the mutant generator does not build" ;;
 esac
 
+# D-P52 (run 23): the rule R15 pair of a region spec app. A copy of the generator that makes no R15 pair (rapp_r15 never runs)
+# must not prove ok_region_sum.rux, whose ensures needs the sum of the cells; the real generator proves it (the .out check above).
+M10=$W/gen_r15
+mkgen "$M10" '/^fn rx::rapp_atom(/,/^}/ s/^  rx::rapp_r15(n, tok)$/  r_globals[G_OBTAG] = r_globals[G_OBTAG]/'
+case $? in
+  2) bad "r15" "the mutation did not apply to selfhost/rux.rux" ;;
+  0) if (cd "$T" && "$M10/rux_mut" ok_region_sum.rux --oblig < "$T/ok_region_sum.rux") > "$M10/obl" 2> /dev/null \
+        && "$W/oblig" < "$M10/obl" > /dev/null 2> /dev/null; then
+       bad "r15" "the generator without the R15 pair still proves ok_region_sum"
+     else ok; fi ;;
+  *) bad "r15" "the mutant generator does not build" ;;
+esac
+
 echo "proof tests: pass=$pass fail=$fail"
 [ $fail -eq 0 ]
