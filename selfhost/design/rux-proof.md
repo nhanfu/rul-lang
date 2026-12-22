@@ -1951,3 +1951,58 @@ Next run (the lead decides first):
 (i) approve or refuse Option A (D-P53) and Option B (cap 4000 -> about 4010, or leave the gate open);
 (ii) with A (and B if approved): the leaf generator for ok_ledger_n (n = 4 to 10): the split of a and b into exact values by
      R5 (atoms a - k - 1 and a - k), the frames per leaf, the base link of (b), and MAXOB 8192 with MAXLIN and MAXCOEF.
+
+## 33. Status after run 25 (brief-unified-11, ok_ledger_n; start commit b267eba; commit f5e73c8 = D-P53 option A)
+
+Result in one line: D-P53 is decided and built (option A, the R5 child may hold a cell hyp; the cell link is checked by
+cells_backed as for every obligation). The gate ok_ledger_n is still OPEN: running the generator on its sources shows three
+more language blockers (below) that the run 24 plan did not cover. No generator line is written, MAXOB is not raised.
+
+Decisions of the lead (run 25):
+- D-P53 option A: DONE (f5e73c8). ob::r5: a hyp of B1 or B2 tagged cell (r_htag = 5) may be absent from the parent. TCB: no new
+  trust; cells_backed (D-P51) checks the cell hyp in the child with its R14 and that R14's case fact (hyps of the child, not of
+  the parent, ob::hyp_is(b, ...)). Kernel 3996 -> 3997 lines (one comment line); cap 4000 (D-P50) kept.
+  Tests: accept/cell_child (proved 4; the old kernel refuses it at the R5 obligation, measured); mutants/cell_child_nor14 (the
+  child uses a cell that no R14 proves) and mutants/cell_child_nocase (the R14 case fact is missing from the child); both
+  refused with the .err text. The README R5 bullet is updated.
+- Option B (cap 4000 -> about 4010): NOT taken (lead's decision). The cap is unchanged.
+- (1) MAXOB 4096 -> 8192: NOT applied. No obligation is generated for ok_ledger_n yet, so nothing exceeds 4096.
+- (2) virtual store at the base version: NOT built (link (b) of run 24 still open, see below).
+- (3) generator 700 new lines: 0 lines written. Stop rule not reached (the blockers below come first).
+- (4) split by exact values of a and b: NOT built.
+
+Blockers found in run 25 (each checked by running selfhost/build/rux --oblig; biz sources at 65fc41d are unchanged):
+(a) `loop` in a pure fn is refused: "the proof slice does not support this statement `loop`" (loopsum test; the sources
+    ok_ledger_n*.rux have `total()` with `loop @bound(n)`). A sum over a region is only the recursive spec form of D-P52
+    (`if n == 0 { return 0 }` then `return f(n - 1) + R[n - 1]`), so the sources must change shape (a business source edit).
+(b) A contract may not index a region: `requires amt <= bal[src]` is refused ("a contract may not index a region", ledger test
+    at line 24). The sources read the balance through `bal_of(src)`, which the proof slice does not take either ("index and
+    calls are not supported in a contract of the proof slice `bal_of`").
+(c) A spec fn reads a region only at a constant argument (K_RAPP_ARG, D-P52). `spec fn cell(a) { return bal[a] }` is refused
+    with the spec shape message (symread test). So the symbolic read a of the transfer has no spec form at all.
+(d) The frame of a sum (rapp) under a store at a symbolic index: no rule and no generator code (the split of k against S).
+(e) Link (b) of run 24 (bal[a] at a symbolic a and bal[K] of the sum under a = K): unchanged. Option A does not close it.
+    It needs Option B (cap, lead's decision) or leaves that are generated with the index substituted by the constant K (a new
+    trust: the generator would state the specialization, which the kernel does not check). A TCB decision for the lead.
+Estimate (not measured, unchanged): about 4n^3 + 2n^2 obligations, about 4400 at n = 10 (above 4096: MAXOB must be raised with
+its derived constants when the generator writes them).
+
+Business (biz, branch rux-proof-b3, commit 65fc41d, no remote, unchanged): B4 (n = 4 to 10) and B6 stay runtime contracts. The
+biz gates pass with the new kernel: check.sh 24 pass / 0 fail; check_proof.sh 2 pass / 0 fail; check_assumptions ok (24
+certificates, 3 requirements). The biz scripts were run with RUX and RULC from selfhost/build of this worktree and OBLIG = the
+kernel built from f5e73c8.
+
+Gates (measured on f5e73c8, bootstrap first; the Rux binaries are unchanged by the kernel change, the sizes are the same):
+- bootstrap: ok, asm 391009, vfy 506997, x64 318470 bytes, stage 2 == stage 3.
+- check_proof: 205 pass / 0 fail (was 202; +3: accept/cell_child, mutants/cell_child_nor14, mutants/cell_child_nocase). Minimum 202.
+- check_rux 240 pass / 0. check_vfy: corpus 217 same / 0 diff (source-only 84), mutants 684 same / 0 diff, rux mutants 4 same / 0 diff.
+- check_x64: 291 same, fixpoint ok (318470 bytes). check_cli: 115 same / 15 unsupported. check_summary: 1069 same / 140
+  unsupported (the same stderr line about packages/ws_frame/ws_frame.rul as before; exit 0). check_bench: 83 same / 11 unsupported.
+- tier0: 30 same / 0 different. tier0_f64: 20 same / 0 different.
+
+Next run (the lead decides first):
+(i) approve a source change of the ok_ledger_n sites (a: total() as the recursive spec form; b: the requires in the recursive or
+    constant form) or a language extension for symbolic region reads in contracts and spec fns (blockers (a) to (c));
+(ii) decide link (b): Option B (cap 4000 -> about 4010) or specialization leaves (a new TCB trust);
+(iii) then the sum frame under a symbolic store (d), the generator for the split of a and b, and MAXOB 8192 with MAXLIN and
+     MAXCOEF (the derived constants of run 24).
