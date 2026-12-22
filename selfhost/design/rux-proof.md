@@ -1330,3 +1330,85 @@ check_proof 135/0; check_rux 240/0; check_vfy 217 same / 0 diff, mutants 684 sam
 check_x64 291 same, fixpoint ok (318470 bytes); check_cli 115 same / 15 unsupported; check_summary 1069 same / 140 unsupported;
 check_bench 83 same / 11 unsupported; tier0 30/0; tier0_f64 20/0; bootstrap stage 2 == stage 3 (asm 391009, vfy 506997,
 x64 318470 bytes). Business (biz rux-proof-b3): check.sh pass=7 fail=0; check_proof.sh pass=2 fail=0; check_assumptions ok.
+
+## 23. Status after run 15 (brief-unified-7: items 1 to 9; no kernel or generator rule added; start commit aaf202d)
+
+Result in one line: one test added (the guard of D-P35); the kernel is unchanged at 3285 lines, cap 3400. Items 1 to 6 are
+NOT MET, and the reason is in the design, not in the budget: the fib lemma pipeline needs three things the IR and the
+generator do not have (D-P34), and the state-aware spec atoms need a front-end extension that the brief did not count (D-P35).
+The brief says to stop and report with the number when an item needs more; this run does that for item 4 and the items after it.
+
+Gates at the start of run 15 (the tree at aaf202d, measured first): bootstrap stage 2 == stage 3 (asm 391009, vfy 506997,
+x64 318470 bytes); check_proof 135/0; check_rux 240/0; check_vfy 217 same / 0 diff, mutants 684 same / 0 diff, rux mutants
+4 same / 0 diff; check_x64 291 same, fixpoint ok; check_cli 115 same / 15 unsupported; check_summary 1069 same / 140
+unsupported; check_bench 83 same / 11 unsupported; tier0 30/0; tier0_f64 20/0. Business (biz rux-proof-b3): check.sh pass=7
+fail=0; check_proof.sh pass=2 fail=0; check_assumptions ok. Note: selfhost/check_proof.sh is not executable in the checkout
+(it is run as `sh selfhost/check_proof.sh`, as before).
+
+Item 1 (D-P27, fib bound i <= 34). PARTIAL: the decision stands (D-P27, TCB +0); the gate is NOT MET. ok_fib_iter is not
+accepted: the loop of iterative fib with `requires 0 <= n && n <= 34` is refused at its first obligation, the entry of the loop
+(`a == fib(i)` and `b == fib(i + 1)` at i = 0 need fib(0) = 0 for the variable i: the congruence of D-M41 (a), not written).
+The same program with n <= 90 is refused at the same obligation, so that run does not isolate the bound. No test was added
+for the accepted case (it would be a known failure); no .err was written to hide the gap.
+
+Item 2 (D-P28, a proved lemma as a .oblig file, `use NAME(args)` loads it). OPEN, not implemented. Three blockers, in order:
+(a) The generator reads stdin only (rux NAME.rux --oblig < NAME.rux). A certificate in packages/math reaches the program's
+    file only through a merge step in the harness: the declarations of both files (spec, src, app, mono) must come first,
+    then the obligations, and the obligation numbers and the rule references of the program must be shifted by the count of the
+    library. The kernel keeps the whole check (no copy of the certificate in rux.rux), but the merge is a new harness step,
+    and it has to be written and tested before any `use` can be accepted.
+(b) The instance of R11 takes a variable name for W (D-P14). `use fib_mono(i)` is such an instance. The upper bound of fib
+    needs instances at a term (for example W = 35 - m in an induction on m), which the IR does not have (D-P34 (b)).
+(c) The lemma statement of a file is checked against the program's source only by the kernel (the goal of R11 must equal the
+    renamed goal of its BODY). That is sound, but the BODY of R11 must be an accepted R3 certificate of the same file, so
+    the merge of (a) is needed before the first `use` can even be refused for the right reason.
+
+Item 3 (R3 and R11 producers for fib_iter's invariant). OPEN. The generator has no R3 emitter (no `rule R3` in rux.rux), and
+the invariant `a == fib(i) && b == fib(i + 1)` also needs (2) and the entry congruence (item 1). The loop itself needs an
+upper bound on fib(i + 2) for the overflow of a + b (|operand| <= 2^24). A linear invariant cannot give it: fib grows
+exponentially, so no bound L(i) = d + c*i is preserved by a + b. The bound has to be a bounded forall over fib, by R4 or by
+an R3 induction with R11 at a term (D-P34 (b), (c)). Not written.
+
+Item 4 (D-P29, state-aware spec atoms; the cap raise to 3550 as D-P32). NOT MET; stopped with the number (the brief's rule).
+- A probe found that the current generator refuses a region read in a spec body: the base cases of a spec fn must be integer
+  literals and the step must be an integer combination of f(n - 1) and f(n - 2) (K_SPEC_SHAPE). `bad_spec_region.rux` (in
+  the new .gerr test, D-P35) shows the refusal. So the state-blind app atom of run 14 is NOT reachable today: no spec atom
+  depends on the state of a region. D-P29 is needed only when the shape is extended. The "unsound case" of run 14 is a
+  design argument, not an existing hole.
+- The extension needs, each part not written: (i) the front end: a spec body with a cell term (`return cellv(n - 1) +
+  bal[n - 1]`) and a single-parameter total over a region; (ii) the kernel: R9 with a cell term (the spec record C1, C2, C0 is
+  over app atoms only), 100 to 150 lines (the run 14 estimate, not measured); (iii) the state versions of D-P29 in the
+  generator (app atom keyed by the region version, cell atom keyed by region, version and index form); (iv) the frame claim
+  total(R', n) - total(R, n) = [a < n] * (new - old) per store, an R3 induction over n with a case split on the store index,
+  which has no emitter (see item 3). Items (i) and (iv) are not counted in run 14's estimate.
+- The cap: D-P32 (3400 to 3550) is NOT applied. A cap is raised for a rule that exists; no rule uses the new 150 lines yet, so
+  raising it now would only add trusted-budget room for nothing. TCB +0. The cap stays at 3400 (D-P17), 115 lines left.
+- Gate NOT MET: no total() program, no ok_ledger_n, no mutant with the same atom.
+
+Item 5 (B4, REQ-002 for n accounts). BLOCKED by item 4. No B4 case added; the REQ-002 row of biz spec/evidence.md names the
+blocker of this section (biz commit in the rux-proof-b3 branch, see the report). Biz gates unchanged and green.
+
+Item 6 (B6, two currencies). BLOCKED by items 5 and 4. Not started.
+
+Item 7 (mono trust, R13). DONE as a record (the brief's item): the risk is in D-P26, D-P33 below. No check written, per the brief.
+
+Item 8 (E, two-word tableau). DEFERRED, unchanged (D-P30, D-P31). No code.
+
+Item 9 (budget). DONE, measured: selfhost/proof/oblig.rux 3285 lines, cap 3400 (D-P17), 115 lines left. No rule added.
+
+New decisions of run 15 (TCB effect; none adds kernel code):
+- D-P32 (item 4, the cap 3550): NOT applied (see item 4). Cap 3400. TCB +0.
+- D-P33 (item 7, the mono risk): the trust of the `mono` pairs (D-M21, D-M32, D-P26) is the only trust of R12 and R13 in
+  the pair meaning. The risk is a wrong pair in the generator's ob_mono (rux.rux 13567) or in mono_decls (16042): an R12 or
+  R13 proof would then hold for the wrong product. Not checked in the kernel. TCB +0.
+- D-P34 (items 1 to 3, the fib lemma pipeline): the next steps in order, with the gate of each: (1) the entry congruence of
+  D-M41 (a) (a variable index equal to a constant by the hyps, the atom of fib(0) declared); (2) a term instance for R11 (an
+  IR form with a linear term W, the kernel checks `1*W >= 0` as a hyp, TCB estimate about 40 lines, not written); (3) the merge
+  step of the harness (a), with the obligation numbering of D-P28; (4) the upper bound chain fib(k) <= fib(36) for k <= 36
+  (R3 on the distance, R11 at a term); (5) the R3 emitter for ok_fib_iter's invariant. TCB +0 now; the rule of (2) is charged
+  when written (D-P17: at most 300 lines).
+- D-P35 (item 4, the current shape): a region read in a spec body is refused by the generator (K_SPEC_SHAPE). The guard test
+  is selfhost/tests/proof/bad_spec_region.rux with its .gerr: it must change on purpose when D-P29 is implemented. TCB +0.
+- D-P30 (E deferred) and D-P31 (two-word tableau deferred) stand. TCB +0.
+
+Test added: selfhost/tests/proof/bad_spec_region.rux (+ .gerr, the generator's refusal). check_proof 136/0 (was 135/0).
