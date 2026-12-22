@@ -214,6 +214,19 @@ case $? in
   *) bad "fin-facts" "the mutant generator does not build" ;;
 esac
 
+# D-P22 (run 12, item 2): the renaming of rule R12. A copy of the generator whose producer does not rename the goal (G' = G)
+# must not prove ok_sum_to.rux, whose exit obligations need the substitution i := n; the real generator proves it (below).
+M7=$W/gen_r12
+mkgen "$M7" '/^fn rx::ob_r12_find(/,/^}/ s/var g2 = rx::ob_rename(goal, a, b)/var g2 = goal/'
+case $? in
+  2) bad "r12-rename" "the mutation did not apply to selfhost/rux.rux" ;;
+  0) if (cd "$T" && "$M7/rux_mut" ok_sum_to.rux --oblig < "$T/ok_sum_to.rux") > "$M7/obl" 2> /dev/null \
+        && "$W/oblig" < "$M7/obl" > /dev/null 2> /dev/null; then
+       bad "r12-rename" "the generator without the renaming still proves ok_sum_to"
+     else ok; fi ;;
+  *) bad "r12-rename" "the mutant generator does not build" ;;
+esac
+
 # D-M36: packages/math. README.md lists the lemmas (line `lemmas: NAME...`). Each listed NAME has NAME.oblig, which the
 # kernel must accept with stdout NAME.out and which must be canonical. Every NAME.oblig in the directory must be listed.
 MT=$R/packages/math
