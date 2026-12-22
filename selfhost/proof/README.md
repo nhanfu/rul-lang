@@ -64,6 +64,12 @@ Meaning:
 - R9 (spec fn unfolding, D-M28, D-M35). A base obligation (`rule R9 A` followed by the certificate) has as goal a linear form
   whose terms are all app atoms with constant argument 0 or 1 (A is one of them). The certificate has the hyps, then the two
   derived facts (value - V and V - value) of each atom in the order of the goal's terms, then the negated goal.
+- R11 (instance of a universal fact, D-P14). `rule R11 VAR BODY W`: BODY < this number and accepted, of rule R3 (single or
+  pair form) with universal variable VAR. Accepted when `1*W >= 0` is a hyp of this obligation, every hyp of BODY is a hyp of
+  this obligation, and the goal of this obligation is the goal of BODY with VAR renamed to W (an app of VAR in its argument
+  is replaced by the declared app of the same spec fn at the renamed argument; a monomial with VAR, or W already in the
+  goal, is refused). Claim: for every VAR >= 0, the hyps imply the goal, so the instance at W holds.
+- R3 (D-P14 note): a hyp or the goal that has VAR through an app argument or a monomial is refused (the name test does not see it).
 - R5 (case split, D-M19). `rule R5 LIN B1 B2`: B1 and B2 < this number and accepted; both goals equal the goal; the hyps
   of B1 are hyps of this obligation or equal LIN; the hyps of B2 are hyps of this obligation or equal -LIN - 1.
 - An obligation is accepted when its rule holds. Obligations are checked in file order and a rule may refer only to

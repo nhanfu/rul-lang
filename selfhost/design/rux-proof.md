@@ -869,3 +869,42 @@ kept as they were (D-M44, D-M45). Decisions for the user: the new instantiation 
 monomial equality rule for D-M40 (b); the exit code for D-M44.
 
 Gates: the real numbers of the final run are in the report of this run (not repeated here).
+
+## 17. Status after run 9 (unified plan, selfhost/design/rux-kernel-general.md; D-P14 to D-P18)
+
+G6 audit (run 9, before any new rule; brief order step 1). Kernel `selfhost/proof/oblig.rux` at 6993a42: 2850 lines, against
+the 600-line target of section 3.3. Not met, and not reachable without a split of the kernel (a separate decision). Rule
+text: R1 to R5, R9 (base, congruence, recurrence), the pair form of R3, and the instance rule of D-P14. Mutants per rule
+(selfhost/tests/proof/mutants, 33 at 6993a42): R1 has no own file, its refusals are `flip_goal`, `drop_hyp`, `negative_cert`,
+`noncanonical`; R2 6 (`r2_*`, `sum_exit_*`); R3 and its pair 8 plus 7 `fib_pair_*`/`fib_mono_*`; R4 2 (`cyclic_r4`,
+`drop_side_r4`); R5 4; R9 5 (`spec_*`). Gate: no rule without a mutant holds. Result: check_proof 92/0 at 6993a42.
+
+D-P17 (TCB budget, the brief's rule; set in run 9). The kernel is charged per rule. Budget: a new rule may add at most 300
+lines of Rux to `oblig.rux` and needs an accepting test, a refusal with its exact text, and at least two mutants. The total is
+capped at 3400 lines until a split is decided (D-P17 does not split the kernel). Why 300: the instance rule of D-P14 measured
+281 lines, the same order as R2 with its helpers. A rule over the budget is refused in review, not silently accepted.
+
+D-P14 (instance of a universal fact, kernel rule R11, kind 13; decided in run 9 by the brief, the blocker of D-M41 (b)).
+Syntax: `rule R11 VAR BODY W`. BODY is an earlier accepted obligation of rule R3 (single or pair form, D-M19, D-M35) whose
+universal variable is VAR: its claim is that for every VAR >= 0 its hyps imply its goal G(VAR). Accepted when (1) VAR is the
+variable of BODY, (2) the hyp `1*W >= 0` is a hyp of this obligation (the domain of VAR), (3) every hyp of BODY is a hyp of this
+obligation, (4) goal(this) equals goal(BODY) with VAR renamed to W (`renamef`: an app of VAR in its argument is replaced by the
+declared app of the same spec fn at the renamed argument, otherwise refused). Why a rename, not a substitution by a form: the
+gate needs a variable index (`fib_mono` at `i`), and a rename keeps the check to one name; a substitution by `i + 1` needs
+merging of terms, which is not written (refused, see Limits). Soundness: the claim at W is the claim at VAR with VAR := W, which
+the rename computes; the apps are the same spec values at the renamed argument.
+Found on the way, a soundness gap of R3 (pre-existing, fixed here as part of D-P14): the rules `r3` and `r3p` tested "VAR is in no
+hyp" and read the coefficient of VAR by the name only. A term that depends on VAR through an app atom (`fib(k)` is the symbol
+`fk` with argument `1*k`) or a monomial (`k*k` is a symbol with pair k, k) is not seen by that test. The accepted obligation
+"hyp `fk >= 1`, goal `fk >= 1`, R3 over k" then gave the instance `fib(i) >= 1` from `fib(k) >= 1` through R11. Fix: `r3` refuses a
+hyp or goal term that depends on VAR (`dep`); `r3p` refuses such a hyp (`dep`) and a monomial in the goal (`monovar`), since its
+`subst` rewrites apps but not monomials. The fib pair of `packages/math` has no hyp in its universal obligation, so it is unchanged.
+TCB: +281 lines (2850 to 3131), within D-P17's 300. Kernel mutants and tests: `accept/inst_fib_mono` (fib_mono at the variable
+index i: proved 6), `mutants/inst_wrong_app` (goal `fib(i+2) - fib(i)`: refused), `inst_no_domain` (no hyp `i >= 0`: refused),
+`inst_body_not_universal` (BODY is a R9 base: refused), `r3_app_var_goal` (the R3 fix: the false claim refused),
+`r3_app_var_inst` (the R3 fix seen through R11). Gate for D-P14 as the brief states it: fib_mono used at a variable index is
+accepted and a wrong instance is refused (both met at the kernel level). NOT MET: the generator producer for it (the invariant
+of `fib_iter` is written by the generator; no producer is written, D-M41), so `ok_fib_iter` stays NOT MET.
+Limits (open, each a decision if needed): a rename whose target `W` already occurs in the goal or in an app argument is
+refused (a merge of terms is not written); a monomial with VAR in the goal is refused; the instance at `i + 1` is not
+supported. The fact that an app with VAR in its argument is not rewritten by `r3` is closed by refusing it, not by rewriting it.
