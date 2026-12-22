@@ -1138,8 +1138,8 @@ Items of brief-unified-4 (DONE, PARTIAL or OPEN, with the reason):
    entries then overflows i64. The next step (not done): a two-word tableau entry (a product and a gcd of two-word values), or
    a split of the constant column as the lead allowed; either is a multi-word arithmetic change in ob_lp. The wrong-constant
    refusal for n <= 1000 is not written (it is refused by the same kernel path as bad_sum_to).
-   The decision "split the constant column" was not taken: it does not remove the product growth by itself (measured with
-   the entries above 2^31 in obligation 22).
+   The lead's "split the constant column" option was not tried in run 12 (not measured). The measured fact is only that
+   obligation 22 needs entries above 2^31 in the tableau.
 5. OPEN (design gap, not started). D-P19: the region read R[k] at a variable index and total(R, n), with its equation as for
    fib (D-M28). The D-M28 pattern unfolds a spec fn only at constant arguments (R9: args 0 or 1). total(R, k+1) = total(R, k) +
    R[k] at a variable k is an instance of a universal equation; the equation has no proof in the kernel (it is a definition),
