@@ -84,5 +84,34 @@ for f in "$T"/mutants/*.oblig; do
   ok
 done
 
+# D-M26: the generator checks that every call of a function with requires has its obligation (ob_call_reqs). A copy of
+# the generator whose loop of ob_call_reqs skips the first fact of each requires must refuse ok_encode (a call with a requires),
+# and the real generator must accept it. The copy is built by the bootstrap steps (rux, asm, vfy, x64).
+M=$W/gen_mut
+mkdir -p "$M"
+sed '/^fn rx::ob_call_reqs(/,/^}/ s/^    var i = mark$/    var i = mark + 1/' "$R/selfhost/rux.rux" > "$M/rux.rux"
+if cmp -s "$M/rux.rux" "$R/selfhost/rux.rux"; then
+  bad "selfcheck" "the mutation did not apply to selfhost/rux.rux"
+elif ! "$B/rux" rux.rux < "$M/rux.rux" > "$M/low.rul" 2> /dev/null \
+     || ! "$B/asm" < "$M/low.rul" > "$M/m.rl" 2> /dev/null \
+     || ! "$B/vfy" < "$M/m.rl" > "$M/m.vrl" 2> /dev/null \
+     || ! "$B/x64" < "$M/m.vrl" > "$M/rux_mut" 2> /dev/null; then
+  bad "selfcheck" "the mutant generator does not build"
+else
+  chmod +x "$M/rux_mut"
+  if (cd "$T" && "$M/rux_mut" ok_encode.rux --oblig < "$T/ok_encode.rux") > /dev/null 2> "$M/err"; then
+    bad "selfcheck" "the mutant generator accepted a call without its obligation"
+  elif ! grep -q "self-check" "$M/err"; then
+    bad "selfcheck" "the mutant refused for another reason: $(head -n 1 "$M/err")"
+  else
+    ok
+  fi
+  if ! (cd "$T" && "$B/rux" ok_encode.rux --oblig < "$T/ok_encode.rux") > /dev/null 2>&1; then
+    bad "selfcheck" "the real generator refuses ok_encode"
+  else
+    ok
+  fi
+fi
+
 echo "proof tests: pass=$pass fail=$fail"
 [ $fail -eq 0 ]
