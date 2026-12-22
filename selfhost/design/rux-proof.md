@@ -195,10 +195,8 @@ closed: adding a rule is a decision here.
   Why: the side conditions are what makes the body hold for every value in range; each one has a mutant.
   The rule has no producer in this slice (no `forall` syntax yet): it is tested only through the IR (`ir/forall.oblig`,
   `mutants/drop_side_r4`, `mutants/cyclic_r4`).
-  R6 (select/store, read after write) is NOT implemented in this slice. Reason: the bounds obligations use the indexes
-  only, and an index read from a region is an opaque symbol with no fact, so an obligation on it is refused, which is safe.
-  A rule with no obligation that needs it would be untested trusted code. How to apply: add R6 with its own decision
-  when a program needs a value read after a write, with a region-version model in the IR.
+  R6 (select/store, read after write): first decided here as "not in the slice" (no program needed it). Superseded by
+  D-M12, which implements read after write for the equal-index case in the generator.
 
 - D-M5. Facts the generator uses, and what is sound. Facts in scope: the `requires` of the function (split at `&&`); the
   conditions of enclosing `while` loops and `if` branches (the negation for an `else`, for comparisons only); the
@@ -242,6 +240,30 @@ closed: adding a rule is a decision here.
   (12,550 before this slice): it was already over the 5000-line limit before this slice. Splitting it is a separate step
   (not done here, reported). How to apply: the generator block is the one to move first (it has no dependency on the
   parser other than the AST layout).
+
+- D-M12. Read after write on regions (R6 step, decided 2026-12-22; supersedes the R6 note of D-M4). Examples:
+  `selfhost/tests/proof/ok_debit.rux` (an account id stored in a region and read back as an index: proved) and
+  `ok_encode.rux` (a code word written and read back as an index into a table: proved). Refusals: `bad_r6_other_cell`
+  (another index), `bad_r6_branch` and `bad_r6_else` (a store in one branch), `bad_r6_call` (a call in between),
+  `bad_r6_loop` (a store in the loop body seen at the head). Decision: a store `R[e] = v` records the cell (R, row of e,
+  row of v) in a table of the generator (OB_CELL, 64 cells). A read `R[e]` gets the row of v when the latest cell of R
+  has the same index row (same terms, same order, same constant), else an opaque value. The table is cleared at the
+  start of each function, at every call, at the head of each loop and after its body, and after each branch of an
+  `if`; a full table is cleared (a fact dropped). A compound store (`+=`) records an opaque value.
+  Why not a kernel rule: the read needs a region-version term in the IR (a new IR version, a new closed rule and its
+  mutants) for no example beyond equal indexes. Trust: the cell is a fact the generator writes, the same kind of fact
+  as the SSA equalities of D-M5. Note: D-P10 says the kernel is the only trusted part, but hyps are not checked by the
+  kernel; this is already so for every fact of D-M5. Decision needed from the user: check each hyp by a rule, or
+  accept the generator's facts as trusted (see section 10). How to apply: a new fact kind goes into the same table
+  discipline (clear at every point where the table could be wrong) and gets a bad_* test that breaks if that clear is
+  removed (mutation checked for loop head, call, and both branch boundaries).
+- D-M13. Fixed-array length used the token index (found by test `bad_len_token`, fixed in this step). `parse_array`
+  keeps the token of the length `N`, not its value, and `ob_index` used that token index as the length. For
+  `region tab: [i64; 4]` the token index of `4` is 8, so `tab[k]` under `requires k < 8` was accepted: an out-of-range
+  access proved. The existing test `bad_index_guard` passed only because its length 8 equalled that token index.
+  Fix: `ob_len` reads the value of the token (`tkint`) and refuses (K_OB_E8) when the token is not an integer or
+  the two bounds differ. How to apply: a value taken from a token is always read with `tkint`; the test names the
+  bug, so the same mistake fails a test.
 
 
 ## 8. Phases and gates
