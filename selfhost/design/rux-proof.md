@@ -338,6 +338,33 @@ closed: adding a rule is a decision here.
   test and mutants (wrong equation, side condition dropped). It is needed by V2 (`fib_iter`) and is done after the
   other phases; V2 does not wait for it. Why: the plan's `fib` example needs the recursion and no other rule gives it.
 
+- D-M19. Rules R2, R3 and R5 of the kernel (K2, K3; the lead decided the open blockers of run 3, the simplest
+  sound option is taken). Each is an IR rule line with its own accepted and mutant tests (`selfhost/tests/proof/accept`,
+  `mutants/r2_*`, `r3_*`, `r5_*`). The rule list is still closed: R1 to R5 here, R9 (D-M18) is the only one planned.
+  - R2 `rule R2 I J K BODY` (equality substitution). I and J are hyp numbers (1-based), K a signed integer, BODY an
+    obligation number. Accepted when hyp I is X >= 0 and hyp J is -X >= 0 (so I + J is identically zero), BODY is an
+    earlier accepted obligation whose hyps are all hyps of this one, and goal - goal(BODY) - K * X is identically zero.
+    Then goal = goal(BODY) >= 0 under the hyps. Why not a separate `refl`: reflexivity is R1 (the goal is a constant
+    or a hyp). How to apply: a producer uses R2 to reuse an accepted fact under an equality of terms.
+  - R3 `rule R3 VAR BASE STEP` (induction over the naturals). Claim: for every VAR >= 0, the hyps imply the goal G.
+    Accepted when VAR is in no hyp of this obligation, BASE (goal G - a*VAR, where a is the coefficient of VAR in G)
+    and STEP (goal G + a) are earlier accepted obligations, BASE's hyps are hyps of this one, and STEP's hyps contain
+    every hyp of this one, the induction hypothesis G itself, and `1*VAR` (VAR >= 0). Why: the step is checked for an
+    arbitrary VAR, so the claim holds for every natural by induction. Unbounded forms are not in the kernel (D-P3).
+  - R5 `rule R5 LIN B1 B2` (case split on the integer atom c = LIN): either c >= 0 or -c - 1 >= 0 (integers). Accepted
+    when B1 and B2 are earlier accepted obligations with the goal of this one, B1's hyps are hyps of this one or c, and
+    B2's hyps are hyps of this one or -c - 1. Why not `and_intro` and `implies_intro` as rules: a conjunction in a goal
+    is two obligations, a conjunction in a hyp is two hyp lines, and an implication with a linear goal is a hyp line.
+    The propositional glue the IR can state is therefore the case split, so R5 is the case rule only. This is a
+    decision that changes D-P2 wording: R5 means `case`, the other two names are not rules.
+  - Exact sums: R2, R3 and R5 test equality of forms with exact integer sums (no gcd tightening, which is only sound
+    for the Farkas test of R1). How to apply: a new equality check uses the same helpers, never addatom.
+  - Not done here: producers for R2, R3, R5. The `sum_to` step `2 * s == i * (i + 1)` is not linear (a product of
+    two variables is opaque in the generator), so V2 needs R3 with a producer; that is the next step of V2.
+  - Tests: 3 accepted obligations (`r2_subst`, `r3_induct`, `r5_case`) and 9 refusals (one per rule and per way to
+    break it: a non-negation pair, a wrong K, a body hyp that is not in the obligation, a missing induction hypothesis,
+    a wrong base, the VAR in a hyp, a missing VAR >= 0, a wrong branch hyp, an extra branch hyp).
+
 ## 8. Phases and gates
 
 - **L2. Benchmark gate for contract overhead (D-P8a).** Measure `debit` with and without contracts on a 16-slot array

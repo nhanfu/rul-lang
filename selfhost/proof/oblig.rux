@@ -1,8 +1,11 @@
 # selfhost/proof/oblig.rux: the kernel of the Rux proof pipeline (layer 3, see selfhost/proof/README.md).
 #
 # It reads one `.oblig` file (IR version 1) on stdin and checks each obligation against the closed
-# rules R1 and R4 (decisions D-M2, D-M3, D-M4). It does not read Rux source and does not search:
+# rules R1 to R5 (decisions D-M2, D-M3, D-M4, D-M19). It does not read Rux source and does not search:
 # a certificate is accepted or refused, nothing else.
+#   R1 linear arithmetic (Farkas, D-M3)          R4 bounded forall (D-M4)
+#   R2 equality substitution (D-M19)             R3 induction over naturals (D-M19)
+#   R5 case split on a linear atom (D-M19)
 #
 # Usage:
 #   oblig < F            check every obligation. All accepted: stdout `proved N`, exit 0.
@@ -75,6 +78,8 @@ const OB_VAR = 14
 const OB_HI = 15
 const OB_BODY = 16
 const OB_OK = 17
+const OB_B2 = 18
+const OB_KV = 19
 
 # r_lin fields of one linear form (form F is at slot 3 * F)
 const LF_T0 = 0
@@ -103,7 +108,10 @@ data d0 {
   KW_HYP = "hyp "
   KW_GOAL = "goal "
   KW_R1 = "rule R1"
+  KW_R2 = "rule R2"
+  KW_R3 = "rule R3"
   KW_R4 = "rule R4"
+  KW_R5 = "rule R5"
   KW_PRINT = "--print"
   K_ERR = "error: "
   K_ARROW = "  --> "
@@ -122,7 +130,7 @@ data d0 {
   E_HELP = "expected 'help'"
   E_HG = "expected 'hyp' or 'goal'"
   E_GOAL = "expected 'goal'"
-  E_RULE = "expected 'rule R1' or 'rule R4'"
+  E_RULE = "expected 'rule R1' to 'rule R5'"
   E_RULEARG = "bad arguments of the rule"
   E_NOEOL = "last line is not ended by a newline"
   E_EOF = "file ends inside an obligation"
@@ -582,6 +590,148 @@ fn ob::nats(p: i64, e: i64) -> i64 {
   return n
 }
 
+# rule_kind(): the number of the rule on the current line (1 to 5), or 0 when the line starts no rule
+fn ob::rule_kind() -> i64 {
+  if ob::is("KW_R1.off", "KW_R1.len") == 1 {
+    return 1
+  }
+  if ob::is("KW_R2.off", "KW_R2.len") == 1 {
+    return 2
+  }
+  if ob::is("KW_R3.off", "KW_R3.len") == 1 {
+    return 3
+  }
+  if ob::is("KW_R4.off", "KW_R4.len") == 1 {
+    return 4
+  }
+  if ob::is("KW_R5.off", "KW_R5.len") == 1 {
+    return 5
+  }
+  return 0
+}
+
+# tok(p, e): the end of the token that starts at p (the next space, or e)
+fn ob::tok(p: i64, e: i64) -> i64 {
+  var q = p
+  loop {
+    break if q == e
+    break if ob::at(q) == 32
+    q = q + 1
+  }
+  return q
+}
+
+# int_tok(e): the next space-separated integer of the rule arguments, from ST_CP (D-M19). It is refused
+# (K_BODY reason) when it is empty or not canonical, and the arguments must end exactly at e.
+fn ob::int_tok(e: i64) -> i64 {
+  let p = r_st[ST_CP]
+  if p >= e {
+    ob::fail("E_RULEARG.off", "E_RULEARG.len")
+  }
+  let q = ob::tok(p, e)
+  if q == p {
+    ob::fail("E_RULEARG.off", "E_RULEARG.len")
+  }
+  let v = ob::sint(p, q)
+  if r_st[ST_BAD] == 1 {
+    ob::fail("E_BODY.off", "E_BODY.len")
+  }
+  r_st[ST_CP] = q + 1
+  return v
+}
+
+# rule_args_start(): ST_CP is set after `rule Rn ` (8 bytes); the line must have that space
+fn ob::rule_args_start(e: i64) -> i64 {
+  let s = r_st[ST_LS]
+  if s + 8 > e {
+    ob::fail("E_RULEARG.off", "E_RULEARG.len")
+  }
+  if ob::at(s + 7) != 32 {
+    ob::fail("E_RULE.off", "E_RULE.len")
+  }
+  r_st[ST_CP] = s + 8
+  return 0
+}
+
+# rule_done(e): the arguments ended exactly at e (no extra token)
+fn ob::rule_done(e: i64) -> i64 {
+  if r_st[ST_CP] != e + 1 {
+    ob::fail("E_RULEARG.off", "E_RULEARG.len")
+  }
+  return 0
+}
+
+# parse_r2(b): `rule R2 I J K BODY` (D-M19). I and J are hyp numbers (1-based), K a signed integer,
+# BODY an obligation number. The four integers are stored in OB_VAR, OB_B2, OB_KV and OB_BODY.
+fn ob::parse_r2(b: i64) -> i64 {
+  let e = r_st[ST_LE]
+  ob::rule_args_start(e)
+  r_ob[b + OB_VAR] = ob::int_tok(e)
+  r_ob[b + OB_B2] = ob::int_tok(e)
+  r_ob[b + OB_KV] = ob::int_tok(e)
+  r_ob[b + OB_BODY] = ob::int_tok(e)
+  ob::rule_done(e)
+  if r_ob[b + OB_VAR] < 0 || r_ob[b + OB_B2] < 0 || r_ob[b + OB_BODY] < 0 {
+    ob::fail("E_RULEARG.off", "E_RULEARG.len")
+  }
+  return 0
+}
+
+# parse_r3(b): `rule R3 VAR BASE STEP` (D-M19). VAR is a name, BASE and STEP are obligation numbers.
+fn ob::parse_r3(b: i64) -> i64 {
+  let e = r_st[ST_LE]
+  ob::rule_args_start(e)
+  let p = r_st[ST_CP]
+  let q = ob::tok(p, e)
+  if q == p || ob::name_ok(p, q) == 0 {
+    ob::fail("E_TERM.off", "E_TERM.len")
+  }
+  r_ob[b + OB_VAR] = ob::intern(p, q - p)
+  r_st[ST_CP] = q + 1
+  r_ob[b + OB_BODY] = ob::int_tok(e)
+  r_ob[b + OB_B2] = ob::int_tok(e)
+  ob::rule_done(e)
+  if r_ob[b + OB_BODY] < 0 || r_ob[b + OB_B2] < 0 {
+    ob::fail("E_RULEARG.off", "E_RULEARG.len")
+  }
+  return 0
+}
+
+# parse_r5(b): `rule R5 LIN B1 B2` (D-M19). The two numbers are the last two tokens; LIN is what is
+# between the rule keyword and B1. LIN goes to OB_HI, B1 to OB_BODY and B2 to OB_B2.
+fn ob::parse_r5(b: i64) -> i64 {
+  let s = r_st[ST_LS]
+  let e = r_st[ST_LE]
+  ob::rule_args_start(e)
+  var s2 = e - 1
+  loop {
+    if s2 < s + 8 {
+      ob::fail("E_RULEARG.off", "E_RULEARG.len")
+    }
+    break if ob::at(s2) == 32
+    s2 = s2 - 1
+  }
+  var s1 = s2 - 1
+  loop {
+    if s1 < s + 8 {
+      ob::fail("E_RULEARG.off", "E_RULEARG.len")
+    }
+    break if ob::at(s1) == 32
+    s1 = s1 - 1
+  }
+  r_st[ST_CP] = s + 8
+  r_ob[b + OB_HI] = ob::lin(s1)
+  r_ob[b + OB_BODY] = ob::sint(s1 + 1, s2)
+  if r_st[ST_BAD] == 1 || r_ob[b + OB_BODY] < 0 {
+    ob::fail("E_BODY.off", "E_BODY.len")
+  }
+  r_ob[b + OB_B2] = ob::sint(s2 + 1, e)
+  if r_st[ST_BAD] == 1 || r_ob[b + OB_B2] < 0 {
+    ob::fail("E_BODY.off", "E_BODY.len")
+  }
+  return 0
+}
+
 # obligation(): parse the obligation whose number is the next one, and store it at its slot
 fn ob::obligation() -> i64 {
   let o = r_st[ST_NOB]
@@ -650,10 +800,11 @@ fn ob::obligation() -> i64 {
   r_ob[b + OB_GL] = ob::lin(r_st[ST_LE])
 
   ob::line()
-  if ob::is("KW_R1.off", "KW_R1.len") == 0 && ob::is("KW_R4.off", "KW_R4.len") == 0 {
+  let rk = ob::rule_kind()
+  if rk == 0 {
     ob::fail("E_RULE.off", "E_RULE.len")
   }
-  if ob::is("KW_R1.off", "KW_R1.len") == 1 {
+  if rk == 1 {
     r_ob[b + OB_KIND] = 1
     let p = r_st[ST_LS] + 7
     let e = r_st[ST_LE]
@@ -667,7 +818,7 @@ fn ob::obligation() -> i64 {
       r_ob[b + OB_CF] = r_st[ST_NC]
       r_ob[b + OB_NCF] = 0
     }
-  } else {
+  } else if rk == 4 {
     r_ob[b + OB_KIND] = 4
     # rule R4 VAR HI BODY: VAR is the first token, BODY the last one, HI is what is between.
     let p = r_st[ST_LS] + 7
@@ -706,6 +857,15 @@ fn ob::obligation() -> i64 {
       ob::fail("E_BODY.off", "E_BODY.len")
     }
     r_ob[b + OB_BODY] = body
+  } else {
+    r_ob[b + OB_KIND] = rk
+    if rk == 2 {
+      ob::parse_r2(b)
+    } else if rk == 3 {
+      ob::parse_r3(b)
+    } else {
+      ob::parse_r5(b)
+    }
   }
   r_st[ST_NOB] = o + 1
   return 0
@@ -929,6 +1089,263 @@ fn ob::r4(o: i64) -> i64 {
   return 1
 }
 
+# Exact sums (D-M19). Unlike addatom, these do not tighten: xadd(f, c) adds c * f to a running sum that
+# keeps one accumulator per name (r_acc) and the constant (ST_SUM). xzero() says whether the sum is
+# identically zero, and resets it. They are used for equalities of forms, never for the Farkas test.
+fn ob::xadd(f: i64, c: i64) -> i64 {
+  let nt = r_lin[3 * f + LF_NT]
+  let t0 = r_lin[3 * f + LF_T0]
+  r_st[ST_SUM] = r_st[ST_SUM] + c * r_lin[3 * f + LF_C]
+  var i = 0
+  loop {
+    break if !(i < nt)
+    let nid = r_term[2 * (t0 + i) + 1]
+    r_acc[nid] = r_acc[nid] + c * r_term[2 * (t0 + i)]
+    r_touch[r_st[ST_TN]] = nid
+    r_st[ST_TN] = r_st[ST_TN] + 1
+    i = i + 1
+  }
+  return 0
+}
+
+# xadd_var(v, c): add c * VAR to the exact sum
+fn ob::xadd_var(v: i64, c: i64) -> i64 {
+  r_acc[v] = r_acc[v] + c
+  r_touch[r_st[ST_TN]] = v
+  r_st[ST_TN] = r_st[ST_TN] + 1
+  return 0
+}
+
+# xadd_const(c): add c to the constant of the exact sum
+fn ob::xadd_const(c: i64) -> i64 {
+  r_st[ST_SUM] = r_st[ST_SUM] + c
+  return 0
+}
+
+# xzero(): the exact sum is identically zero (no name, constant 0). Resets the sum.
+fn ob::xzero() -> i64 {
+  var ok = 1
+  if r_st[ST_SUM] != 0 {
+    ok = 0
+  }
+  r_st[ST_SUM] = 0
+  var t = 0
+  loop {
+    break if !(t < r_st[ST_TN])
+    let nid = r_touch[t]
+    if r_acc[nid] != 0 {
+      ok = 0
+    }
+    r_acc[nid] = 0
+    t = t + 1
+  }
+  r_st[ST_TN] = 0
+  return ok
+}
+
+# coef(f, v): the coefficient of name v in form f (0 when v is not a term of f)
+fn ob::coef(f: i64, v: i64) -> i64 {
+  let nt = r_lin[3 * f + LF_NT]
+  let t0 = r_lin[3 * f + LF_T0]
+  var i = 0
+  loop {
+    break if !(i < nt)
+    if r_term[2 * (t0 + i) + 1] == v {
+      return r_term[2 * (t0 + i)]
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# inhyps(f, b): the form f is one of the hyps of the obligation whose slot is b (= its number times OBF)
+fn ob::inhyps(f: i64, b: i64) -> i64 {
+  let nh = r_ob[b + OB_NH]
+  let h0 = r_ob[b + OB_H0]
+  var i = 0
+  loop {
+    break if !(i < nh)
+    if ob::lineq(f, h0 + i) == 1 {
+      return 1
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# hypsin(bb, b): every hyp of the obligation at bb is a hyp of the obligation at b
+fn ob::hypsin(bb: i64, b: i64) -> i64 {
+  let bnh = r_ob[bb + OB_NH]
+  let bh0 = r_ob[bb + OB_H0]
+  var j = 0
+  loop {
+    break if !(j < bnh)
+    if ob::inhyps(bh0 + j, b) == 0 {
+      return 0
+    }
+    j = j + 1
+  }
+  return 1
+}
+
+# r2(o): rule R2 I J K BODY (D-M19, equality substitution). Accepted when (1) hyps I and J are X >= 0 and
+# -X >= 0 for one form X (so X = 0 under the hyps), (2) BODY is an earlier accepted obligation whose hyps
+# are all hyps of o, and (3) goal(o) - goal(BODY) - K * X is identically zero. Then goal(o) = goal(BODY) >= 0.
+fn ob::r2(o: i64) -> i64 {
+  let b = o * OBF
+  let body = r_ob[b + OB_BODY]
+  if body < 1 || body > o {
+    return 0
+  }
+  let bb = (body - 1) * OBF
+  if r_ob[bb + OB_OK] != 1 {
+    return 0
+  }
+  let nh = r_ob[b + OB_NH]
+  let i1 = r_ob[b + OB_VAR]
+  let j1 = r_ob[b + OB_B2]
+  if i1 < 1 || i1 > nh || j1 < 1 || j1 > nh {
+    return 0
+  }
+  let fi = r_ob[b + OB_H0] + i1 - 1
+  let fj = r_ob[b + OB_H0] + j1 - 1
+  ob::xadd(fi, 1)
+  ob::xadd(fj, 1)
+  if ob::xzero() == 0 {
+    return 0
+  }
+  ob::xadd(r_ob[b + OB_GL], 1)
+  ob::xadd(r_ob[bb + OB_GL], 0 - 1)
+  ob::xadd(fi, 0 - r_ob[b + OB_KV])
+  if ob::xzero() == 0 {
+    return 0
+  }
+  if ob::hypsin(bb, b) == 0 {
+    return 0
+  }
+  return 1
+}
+
+# r3(o): rule R3 VAR BASE STEP (D-M19, induction over the naturals). Claim: for every VAR >= 0, if the hyps
+# of o hold then goal G(VAR) holds. Accepted when (1) VAR is in no hyp of o, (2) BASE and STEP are earlier
+# accepted obligations, (3) goal(BASE) = G(0) = G - a*VAR and goal(STEP) = G(VAR+1) = G + a, where a is the
+# coefficient of VAR in G, (4) the hyps of BASE are hyps of o, (5) the hyps of STEP contain the hyps of o,
+# the induction hypothesis G, and the fact 1*VAR (VAR >= 0).
+fn ob::r3(o: i64) -> i64 {
+  let b = o * OBF
+  let v = r_ob[b + OB_VAR]
+  let base = r_ob[b + OB_BODY]
+  let step = r_ob[b + OB_B2]
+  if base < 1 || base > o || step < 1 || step > o {
+    return 0
+  }
+  let bb = (base - 1) * OBF
+  let sb = (step - 1) * OBF
+  if r_ob[bb + OB_OK] != 1 || r_ob[sb + OB_OK] != 1 {
+    return 0
+  }
+  let nh = r_ob[b + OB_NH]
+  let h0 = r_ob[b + OB_H0]
+  var i = 0
+  loop {
+    break if !(i < nh)
+    if ob::hasvar(h0 + i, v) == 1 {
+      return 0
+    }
+    i = i + 1
+  }
+  let g = r_ob[b + OB_GL]
+  let a = ob::coef(g, v)
+  ob::xadd(r_ob[bb + OB_GL], 1)
+  ob::xadd(g, 0 - 1)
+  ob::xadd_var(v, a)
+  if ob::xzero() == 0 {
+    return 0
+  }
+  ob::xadd(r_ob[sb + OB_GL], 1)
+  ob::xadd(g, 0 - 1)
+  ob::xadd_const(0 - a)
+  if ob::xzero() == 0 {
+    return 0
+  }
+  if ob::hypsin(bb, b) == 0 {
+    return 0
+  }
+  let sbn = r_ob[sb + OB_NH]
+  let sh0 = r_ob[sb + OB_H0]
+  if ob::inhyps(g, sb) == 0 {
+    return 0
+  }
+  var has1 = 0
+  var k = 0
+  loop {
+    break if !(k < sbn)
+    if ob::hasunit(sh0 + k, v) == 1 {
+      has1 = 1
+    }
+    k = k + 1
+  }
+  if has1 == 0 {
+    return 0
+  }
+  i = 0
+  loop {
+    break if !(i < nh)
+    if ob::inhyps(h0 + i, sb) == 0 {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# r5(o): rule R5 LIN B1 B2 (D-M19, case split on the integer atom c = LIN). Either c >= 0 or -c - 1 >= 0.
+# Accepted when BASE B1 (under c >= 0) and B2 (under -c - 1 >= 0) are earlier accepted obligations with the
+# goal of o, B1's hyps are hyps of o or c, and B2's hyps are hyps of o or -c - 1.
+fn ob::r5(o: i64) -> i64 {
+  let b = o * OBF
+  let c = r_ob[b + OB_HI]
+  let b1 = r_ob[b + OB_BODY]
+  let b2 = r_ob[b + OB_B2]
+  if b1 < 1 || b1 > o || b2 < 1 || b2 > o {
+    return 0
+  }
+  let bb1 = (b1 - 1) * OBF
+  let bb2 = (b2 - 1) * OBF
+  if r_ob[bb1 + OB_OK] != 1 || r_ob[bb2 + OB_OK] != 1 {
+    return 0
+  }
+  let g = r_ob[b + OB_GL]
+  if ob::lineq(g, r_ob[bb1 + OB_GL]) == 0 || ob::lineq(g, r_ob[bb2 + OB_GL]) == 0 {
+    return 0
+  }
+  var j = 0
+  loop {
+    break if !(j < r_ob[bb1 + OB_NH])
+    let h = r_ob[bb1 + OB_H0] + j
+    if ob::lineq(h, c) == 0 && ob::inhyps(h, b) == 0 {
+      return 0
+    }
+    j = j + 1
+  }
+  j = 0
+  loop {
+    break if !(j < r_ob[bb2 + OB_NH])
+    let h = r_ob[bb2 + OB_H0] + j
+    if ob::inhyps(h, b) == 0 {
+      # h must be -c - 1: h + c + 1 is identically zero
+      ob::xadd(h, 1)
+      ob::xadd(c, 1)
+      ob::xadd_const(1)
+      if ob::xzero() == 0 {
+        return 0
+      }
+    }
+    j = j + 1
+  }
+  return 1
+}
+
 # check_all(): check every obligation in file order and record its status in OB_OK (1 accepted)
 fn ob::check_all() -> i64 {
   let nob = r_st[ST_NOB]
@@ -937,8 +1354,15 @@ fn ob::check_all() -> i64 {
     break if !(o < nob)
     let b = o * OBF
     var ok = 0
-    if r_ob[b + OB_KIND] == 1 {
+    let kind = r_ob[b + OB_KIND]
+    if kind == 1 {
       ok = ob::r1(o)
+    } else if kind == 2 {
+      ok = ob::r2(o)
+    } else if kind == 3 {
+      ok = ob::r3(o)
+    } else if kind == 5 {
+      ok = ob::r5(o)
     } else {
       ok = ob::r4(o)
     }
@@ -1052,7 +1476,7 @@ fn ob::print_all() -> i64 {
         ob::putnat(r_coef[r_ob[b + OB_CF] + k])
         k = k + 1
       }
-    } else {
+    } else if r_ob[b + OB_KIND] == 4 {
       ob::puts("KW_R4.off", "KW_R4.len")
       ob::putc(32)
       let nid = r_ob[b + OB_VAR]
@@ -1061,6 +1485,36 @@ fn ob::print_all() -> i64 {
       ob::putlin(r_ob[b + OB_HI])
       ob::putc(32)
       ob::putnat(r_ob[b + OB_BODY])
+    } else if r_ob[b + OB_KIND] == 2 {
+      # rule R2 I J K BODY
+      ob::puts("KW_R2.off", "KW_R2.len")
+      ob::putc(32)
+      ob::putnat(r_ob[b + OB_VAR])
+      ob::putc(32)
+      ob::putnat(r_ob[b + OB_B2])
+      ob::putc(32)
+      ob::putint(r_ob[b + OB_KV])
+      ob::putc(32)
+      ob::putnat(r_ob[b + OB_BODY])
+    } else if r_ob[b + OB_KIND] == 3 {
+      # rule R3 VAR BASE STEP
+      ob::puts("KW_R3.off", "KW_R3.len")
+      ob::putc(32)
+      let nid = r_ob[b + OB_VAR]
+      ob::putin(r_name[2 * nid], r_name[2 * nid + 1])
+      ob::putc(32)
+      ob::putnat(r_ob[b + OB_BODY])
+      ob::putc(32)
+      ob::putnat(r_ob[b + OB_B2])
+    } else {
+      # rule R5 LIN B1 B2
+      ob::puts("KW_R5.off", "KW_R5.len")
+      ob::putc(32)
+      ob::putlin(r_ob[b + OB_HI])
+      ob::putc(32)
+      ob::putnat(r_ob[b + OB_BODY])
+      ob::putc(32)
+      ob::putnat(r_ob[b + OB_B2])
     }
     ob::putc(10)
     o = o + 1

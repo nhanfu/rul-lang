@@ -42,6 +42,13 @@ Meaning:
   0 <= VAR < HI, G holds. Accepted when: VAR does not occur in any hyp of H or in HI; BODY < this number and BODY was
   accepted; the goal of BODY equals G; every hyp of H is a hyp of BODY; BODY has the hyp `1*VAR` and the hyp `HI - 1 - VAR`
   (after canonical form).
+- R2 (equality substitution, D-M19). `rule R2 I J K BODY`: hyps I and J are X >= 0 and -X >= 0; BODY < this number and
+  accepted; the hyps of BODY are hyps of this obligation; goal - goal(BODY) - K * X is identically zero.
+- R3 (induction over the naturals, D-M19). `rule R3 VAR BASE STEP`: VAR is in no hyp; BASE and STEP < this number and
+  accepted; goal(BASE) = goal - a*VAR and goal(STEP) = goal + a, a the coefficient of VAR in goal; the hyps of BASE are
+  hyps of this obligation; the hyps of STEP contain the hyps of this obligation, the goal, and `1*VAR`.
+- R5 (case split, D-M19). `rule R5 LIN B1 B2`: B1 and B2 < this number and accepted; both goals equal the goal; the hyps
+  of B1 are hyps of this obligation or equal LIN; the hyps of B2 are hyps of this obligation or equal -LIN - 1.
 - An obligation is accepted when its rule holds. Obligations are checked in file order and a rule may refer only to
   earlier obligations, so there are no cycles.
 
