@@ -88,9 +88,11 @@ Meaning:
   Trust: the `cell` and `store` lines state the meaning of the atoms and the store; the kernel checks their use, not their source
   (the generator writes them). A frame at K = S (a store name S with no other index) is accepted only when the hyps are
   contradictory, which is vacuous. Refused: the same atom before and after a store (the versions must be V and V + 1).
-- Cell hyps (D-P47, run 21). A hyp tagged `cell` is taken without a check of its own, so the kernel checks its link: it must
-  be the goal (the same linear form) of an accepted rule R14 obligation that comes earlier in the file. Otherwise the
-  obligation is refused (ob::cells_backed, run in check_all after the rule). The generator writes the two R14 obligations
+- Cell hyps (D-P47, run 21; D-P51, run 23). A hyp tagged `cell` is taken without a check of its own, so the kernel checks its
+  link: it must be the goal (the same linear form) of an accepted rule R14 obligation that comes earlier in the file, AND the
+  case fact of that R14 (its hyp CASE 0/1, or both hyps of CASE 2; none for a constant store index) must be a hyp of the
+  obligation that uses the cell hyp. Otherwise the obligation is refused (ob::cells_backed, ob::case_in, run in check_all after
+  the rule). Before D-P51 the case was not required: a cell fact of i <> j was used where i = j (mutants/cell_scope). The generator writes the two R14 obligations
   of a link (the frame, or the write) before the two facts of the link. Tests: accept/cell_link (linked), mutants/cell_unbacked.
 - R3 (D-P14 note): a hyp or the goal that has VAR through an app argument or a monomial is refused (the name test does not see it).
 - R5 (case split, D-M19). `rule R5 LIN B1 B2`: B1 and B2 < this number and accepted; both goals equal the goal; the hyps
