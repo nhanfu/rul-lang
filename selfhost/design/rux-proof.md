@@ -342,6 +342,11 @@ closed: adding a rule is a decision here.
 
 - **L2. Benchmark gate for contract overhead (D-P8a).** Measure `debit` with and without contracts on a 16-slot array
   and a larger one. Gate: the decision to keep release checks is recorded with the numbers. Depends on L1.
+  STATUS (run 2): measured with `selfhost/proof/bench_l2.sh 7` (16,000,000 debit calls per run; median of 7 runs; both
+  builds exit 0). N=16: 204 ms with contracts, 117 ms without (+74%). N=4096: 193 ms with, 100 ms without (+93%).
+  About 5 ns per call of `debit` (3 requires, 1 ensures, 2 invariant checks per inner iteration, measured on a trivial body).
+  Decision (D-P8a holds): release checks stay on in v1. The numbers are the record; a hot path that needs them off is a
+  new decision for the user, not a silent removal.
 
 Each step: red tests first, then the change, then gates. A step that breaks an existing test stops.
 
