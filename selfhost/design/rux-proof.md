@@ -392,6 +392,37 @@ closed: adding a rule is a decision here.
   is a change to the closed tag list of D-M17, so it waits for the user. Tests: `ok_ensures`, `ok_ensures_if` (proved),
   `bad_ensures` (refused at the return, exact text).
 
+- D-M21. Products of forms: monomial atoms, expansion by definitions, and a wider certificate search (run 4).
+  A product of two forms with variables is a polynomial. Each monomial of two symbols is an atom of its own (kind 4,
+  named `mono<id>#`, one symbol per pair, found by its pair of ids). The kernel reads a monomial as an ordinary name:
+  no new rule (D-P2 stays closed). Before the product each form is expanded: a symbol whose SSA equality (`let`, `var`
+  or an assignment with a linear value) is known is replaced by that value (table OB_DEF), up to depth 6, so the
+  monomials are over the symbols at the start of the chain. A product with more than 8 terms is opaque.
+  Why: the step of a loop invariant `2*s == i*(i+1)` is a linear identity over the atoms only when the monomial of the
+  new `i` is written in the old `i`; without the expansion the two monomials are unrelated atoms.
+  Soundness: an SSA definition is an equality of the program, immutable, valid in the scope where its symbol exists
+  (a branch-local symbol is not used after its branch). The expansion is used only inside a product, so no linear
+  form, no existing `.oblig` and no existing `.out` changed (the 49 tests of run 3 are unchanged).
+  Bounds: in normal mode both operands are shown within 2^24 (`ob_fits`) as before, and their bound obligations are
+  written only when the product is produced. In contract mode (G_OBMATH) the integer meaning is kept, no bound.
+  Certificate search (D-M3 extended): when no 0/1 certificate exists, `ob_cert` tries coefficients {0, 1, 2} for at
+  most 12 rows (base-3 code; the printed digits are the coefficients). Why: a goal `2*s >= 0` needs coefficient 2 on
+  `s >= 0`, and the tightening of R1 does not give it. The kernel already accepts any natural coefficient; only the
+  generator's search is wider. How to apply: a wider search is a generator change; the kernel is not touched.
+  Tests: `ok_square` (`let y = x + 1; return y * y` with `ensures result == x*x + 2*x + 1`: proved 10, the `assume` lines
+  list the two requires), `bad_square` (`... + 2` at the end: refused at the return). Mutant: expansion depth 0 makes
+  `ok_square` refused, so the test depends on the expansion.
+  NOT DONE (blocked, decisions for the user; V2 `sum_to` and M1 wait for them):
+  (a) the closed form at the exit of `while i < n` needs `i == n` at exit: the exit value of `i` is only pinned by two
+      inequalities (`i >= n` from the guard, `i <= n` from an invariant), and a monomial in `i` cannot be rewritten
+      as one in `n` without a product of an equality with a term (not R2, whose multiplier is an integer). A new
+      closed rule or a pinned-variable substitution is a decision.
+  (b) an invariant with a variable bound (`s <= 1000 * i`) needs the coefficient 1000 at the entry (i = 0 is known
+      only as an equality): the search is {0, 1, 2}. A richer search is an open decision (cost: the search is
+      exponential in the rows).
+  (c) the loop test of the closed form (`ok_sum_to`, with the bounds it needs for `fits`) was written and removed:
+      it failed for reasons (a) and (b); it is not in the tree.
+
 ## 8. Phases and gates
 
 - **L2. Benchmark gate for contract overhead (D-P8a).** Measure `debit` with and without contracts on a 16-slot array

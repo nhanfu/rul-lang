@@ -48,7 +48,9 @@ const OB_ENS = 3883456
 const OB_PURE = 3899840
 # D-M17: the source tag of each fact of OB_FACT (same index): 1 req, 2 inv, 3 guard, 4 ssa, 5 cell
 const OB_FTAG = 3916224
-const OB_TOT = 3981760
+# D-M21: the defining row of each symbol (OB_DEF + sym; -1: none), used to expand a product of forms
+const OB_DEF = 3981760
+const OB_TOT = 4112832
 const NM_CAP = 1048576
 const X_CTR = 43
 const E_FORALL = 44
@@ -58,6 +60,8 @@ const G_OBNL = 2102
 const G_OBNF = 2103
 const G_OBNV = 2104
 const G_OBNSN = 2105
+# D-M21: the base of the certificate found by ob_cert (2: 0/1 coefficients, 3: 0/1/2)
+const G_OBCBS = 2118
 const G_OBVC = 2106
 const G_OBNM = 2107
 const G_OBRQ = 2108
@@ -13038,6 +13042,16 @@ fn rx::ob_sym(kind: i64, tok: i64, ver: i64) -> i64 {
   r_ob[base + 1] = off
   r_ob[base + 2] = 0
   r_ob[base + 3] = ver
+  r_ob[OB_DEF + id] = -1
+  if kind == 4 {
+    # D-M21: a monomial is named mono<id># (a name no variable has: variables end in #<version>)
+    rx::ob_nb(109)
+    rx::ob_nb(111)
+    rx::ob_nb(110)
+    rx::ob_nb(111)
+    rx::ob_nbn(id)
+    rx::ob_nb(35)
+  }
   if kind == 1 {
     let s = r_toks[(tok << 2) + "TK_START"]
     let e = r_toks[(tok << 2) + "TK_END"]
@@ -13185,6 +13199,157 @@ fn rx::ob_lin_mul(a: i64, b: i64) -> i64 {
   return rx::ob_opaque()
 }
 
+# D-M21: products of forms. A form is a polynomial whose monomials are atoms of the kernel: a monomial of two
+# symbols is a symbol of its own (kind 4, one per pair). ob_try_addt is ob_lin_addt that reports a full row (1)
+# instead of refusing the program; the caller then takes the opaque value (no fact, always sound).
+fn rx::ob_try_addt(row: i64, sym: i64, c: i64) -> i64 {
+  if c == 0 {
+    return 0
+  }
+  let b = OB_LIN + row * 24
+  let n = r_ob[b]
+  var k = 0
+  loop {
+    break if !(k < n)
+    if r_ob[b + 2 + 2 * k] == sym {
+      rx::ob_lin_addt(row, sym, c)
+      return 0
+    }
+    k = k + 1
+  }
+  if n < 8 {
+    rx::ob_lin_addt(row, sym, c)
+    return 0
+  }
+  return 1
+}
+
+# ob_try_acc(row, src, f): row += f * src; 1 when a term does not fit (row may be partly filled: the caller drops it)
+fn rx::ob_try_acc(row: i64, src: i64, f: i64) -> i64 {
+  let sb = OB_LIN + src * 24
+  let n = r_ob[sb]
+  var k = 0
+  loop {
+    break if !(k < n)
+    if rx::ob_try_addt(row, r_ob[sb + 2 + 2 * k], f * r_ob[sb + 3 + 2 * k]) == 1 {
+      return 1
+    }
+    k = k + 1
+  }
+  let rb = OB_LIN + row * 24
+  r_ob[rb + 1] = r_ob[rb + 1] + f * r_ob[sb + 1]
+  return 0
+}
+
+# ob_expand(row, depth): row with each symbol replaced by its defining row (D-M21), depth times at most. The
+# definitions are equalities of the program (SSA, immutable), so the expanded form is equal to row under the facts
+# in scope; the caller uses it only to build a product. -1 when a row would have more than 8 terms.
+fn rx::ob_expand(row: i64, depth: i64) -> i64 {
+  let r = rx::ob_lin_new()
+  let b = OB_LIN + row * 24
+  r_ob[OB_LIN + r * 24 + 1] = r_ob[b + 1]
+  let n = r_ob[b]
+  var k = 0
+  loop {
+    break if !(k < n)
+    let s = r_ob[b + 2 + 2 * k]
+    let c = r_ob[b + 3 + 2 * k]
+    let d = r_ob[OB_DEF + s]
+    var done = 0
+    if 0 <= d {
+      if 0 < depth {
+        let e = rx::ob_expand(d, depth - 1)
+        if e < 0 {
+          return -1
+        }
+        if rx::ob_try_acc(r, e, c) == 1 {
+          return -1
+        }
+        done = 1
+      }
+    }
+    if done == 0 {
+      if rx::ob_try_addt(r, s, c) == 1 {
+        return -1
+      }
+    }
+    k = k + 1
+  }
+  return r
+}
+
+# ob_mono(s, t): the monomial s * t of two symbols (the same symbol for the same pair)
+fn rx::ob_mono(s: i64, t: i64) -> i64 {
+  var a = s
+  var b = t
+  if t < s {
+    a = t
+    b = s
+  }
+  let key = a * OB_SYM_MAX + b
+  let n = r_globals[G_OBNS]
+  var i = 0
+  loop {
+    break if !(i < n)
+    if r_ob[OB_SYM + (i << 2)] == 4 {
+      if r_ob[OB_SYM + (i << 2) + 3] == key {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  return rx::ob_sym(4, 0, key)
+}
+
+# ob_poly_mul(a, b): the product of two forms as a form over monomials; -1 when it does not fit in 8 terms
+fn rx::ob_poly_mul(a: i64, b: i64) -> i64 {
+  let ea = rx::ob_expand(a, 6)
+  if ea < 0 {
+    return -1
+  }
+  let eb = rx::ob_expand(b, 6)
+  if eb < 0 {
+    return -1
+  }
+  let ka = r_ob[OB_LIN + ea * 24 + 1]
+  let kb = r_ob[OB_LIN + eb * 24 + 1]
+  let r = rx::ob_lin_const(ka * kb)
+  let na = r_ob[OB_LIN + ea * 24]
+  let nb = r_ob[OB_LIN + eb * 24]
+  var i = 0
+  loop {
+    break if !(i < na)
+    if rx::ob_try_addt(r, r_ob[OB_LIN + ea * 24 + 2 + 2 * i], r_ob[OB_LIN + ea * 24 + 3 + 2 * i] * kb) == 1 {
+      return -1
+    }
+    i = i + 1
+  }
+  var j = 0
+  loop {
+    break if !(j < nb)
+    if rx::ob_try_addt(r, r_ob[OB_LIN + eb * 24 + 2 + 2 * j], r_ob[OB_LIN + eb * 24 + 3 + 2 * j] * ka) == 1 {
+      return -1
+    }
+    j = j + 1
+  }
+  i = 0
+  loop {
+    break if !(i < na)
+    j = 0
+    loop {
+      break if !(j < nb)
+      let m = rx::ob_mono(r_ob[OB_LIN + ea * 24 + 2 + 2 * i], r_ob[OB_LIN + eb * 24 + 2 + 2 * j])
+      let c = r_ob[OB_LIN + ea * 24 + 3 + 2 * i] * r_ob[OB_LIN + eb * 24 + 3 + 2 * j]
+      if rx::ob_try_addt(r, m, c) == 1 {
+        return -1
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return r
+}
+
 # ob_fits(row): 1 when the generator can show |row| <= 2^24 (D-M6): a constant by its value, a form by two
 # certificates from the facts in scope (2^24 - row >= 0 and row + 2^24 >= 0). Nothing is written when 0.
 fn rx::ob_fits(row: i64) -> i64 {
@@ -13248,13 +13413,31 @@ fn rx::ob_arith(a: i64, b: i64, f: i64, site: i64) -> i64 {
 
 # ob_arith_mul(a, b, at, emit): a * b, as ob_arith, for a product with a constant (two forms: opaque, as before)
 fn rx::ob_arith_mul(a: i64, b: i64, site: i64) -> i64 {
-  if r_globals[G_OBMATH] == 1 {
-    return rx::ob_lin_mul(a, b)
-  }
   if r_ob[OB_LIN + a * 24] != 0 {
     if r_ob[OB_LIN + b * 24] != 0 {
-      return rx::ob_opaque()
+      # D-M21: two forms with variables: a polynomial over monomial atoms (opaque when it does not fit)
+      let p = rx::ob_poly_mul(a, b)
+      if p < 0 {
+        return rx::ob_opaque()
+      }
+      if r_globals[G_OBMATH] == 1 {
+        return p
+      }
+      if rx::ob_fits(a) == 0 {
+        return rx::ob_opaque()
+      }
+      if rx::ob_fits(b) == 0 {
+        return rx::ob_opaque()
+      }
+      if (site & 1) == 1 {
+        rx::ob_bound_emit(a, site >> 1)
+        rx::ob_bound_emit(b, site >> 1)
+      }
+      return p
     }
+  }
+  if r_globals[G_OBMATH] == 1 {
+    return rx::ob_lin_mul(a, b)
   }
   if rx::ob_fits(a) == 0 {
     return rx::ob_opaque()
@@ -14005,6 +14188,7 @@ fn rx::ob_stmt(s: i64) -> i64 {
     let sym = rx::ob_sym(1, t, rx::ob_nextver())
     r_globals[G_OBTAG] = 4
     rx::ob_fact_eq(rx::ob_lin_var(sym), row)
+    r_ob[OB_DEF + sym] = row
     rx::ob_var_add(t, sym)
     return 0
   }
@@ -14013,6 +14197,7 @@ fn rx::ob_stmt(s: i64) -> i64 {
     let sym = rx::ob_sym(1, t, rx::ob_nextver())
     r_globals[G_OBTAG] = 4
     rx::ob_fact_eq(rx::ob_lin_var(sym), row)
+    r_ob[OB_DEF + sym] = row
     rx::ob_var_add(t, sym)
     return 0
   }
@@ -14055,6 +14240,7 @@ fn rx::ob_stmt(s: i64) -> i64 {
     if 0 <= val {
       r_globals[G_OBTAG] = 4
       rx::ob_fact_eq(rx::ob_lin_var(nsym), val)
+      r_ob[OB_DEF + nsym] = val
     }
     r_ob[OB_VAR + 2 * vi + 1] = nsym
     return 0
@@ -14290,17 +14476,18 @@ fn rx::ob_tighten(src: i64) -> i64 {
 
 # ob_mask_ok(mk, m): the sum of the tightened atoms selected by bit j of mk (j < m) has no variable and a
 # negative constant
-fn rx::ob_mask_ok(mk: i64, m: i64) -> i64 {
+fn rx::ob_mask_ok(mk: i64, m: i64, base: i64) -> i64 {
   var nt = 0
   var cst = 0
   var j = 0
   loop {
     break if !(j < m)
-    if ((mk >> j) & 1) == 1 {
+    let d = rx::ob_digit(mk, j, base)
+    if d != 0 {
       let rw = r_ob[OB_TMP + 160 + j]
       let b = OB_LIN + rw * 24
       let n = r_ob[b]
-      cst = cst + r_ob[b + 1]
+      cst = cst + d * r_ob[b + 1]
       var k = 0
       loop {
         break if !(k < n)
@@ -14311,7 +14498,7 @@ fn rx::ob_mask_ok(mk: i64, m: i64) -> i64 {
         loop {
           break if !(q < nt)
           if r_ob[OB_TMP + 2 * q] == s {
-            r_ob[OB_TMP + 2 * q + 1] = r_ob[OB_TMP + 2 * q + 1] + c
+            r_ob[OB_TMP + 2 * q + 1] = r_ob[OB_TMP + 2 * q + 1] + c * d
             found = 1
             break
           }
@@ -14322,7 +14509,7 @@ fn rx::ob_mask_ok(mk: i64, m: i64) -> i64 {
             return 0
           }
           r_ob[OB_TMP + 2 * nt] = s
-          r_ob[OB_TMP + 2 * nt + 1] = c
+          r_ob[OB_TMP + 2 * nt + 1] = c * d
           nt = nt + 1
         }
         k = k + 1
@@ -14362,12 +14549,48 @@ fn rx::ob_cert(goal: i64, h0: i64, nh: i64) -> i64 {
   var mk = 1
   loop {
     break if !(mk < total)
-    if rx::ob_mask_ok(mk, m) == 1 {
+    if rx::ob_mask_ok(mk, m, 2) == 1 {
+      r_globals[G_OBCBS] = 2
       return mk
     }
     mk = mk + 1
   }
+  # D-M21: a second pass with coefficients in {0, 1, 2} for at most 12 rows (3^12 vectors). A coefficient 2 is
+  # needed when a goal has a factor 2 (2 * s >= 0 from s >= 0). The vector is the code of base 3 (digit j: row j).
+  if m <= 12 {
+    var total3 = 1
+    var t = 0
+    loop {
+      break if !(t < m)
+      total3 = total3 * 3
+      t = t + 1
+    }
+    var code = 1
+    loop {
+      break if !(code < total3)
+      if rx::ob_mask_ok(code, m, 3) == 1 {
+        r_globals[G_OBCBS] = 3
+        return code
+      }
+      code = code + 1
+    }
+  }
   return 0
+}
+
+# ob_digit(code, j, base): digit j of code in base (base 2: bit j, the coefficient of a 0/1 certificate)
+fn rx::ob_digit(code: i64, j: i64, base: i64) -> i64 {
+  if base < 2 {
+    return 0
+  }
+  var c = code
+  var k = 0
+  loop {
+    break if !(k < j)
+    c = c / base
+    k = k + 1
+  }
+  return c % base
 }
 
 # ob_what / ob_note / ob_help: the text of the three lines of an obligation (kinds 1..4, see ob_emit)
@@ -14592,7 +14815,7 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
   loop {
     break if !(j < nh + 1)
     rx::putsp()
-    rx::putc("C_ZERO" + ((mask >> j) & 1))
+    rx::putc("C_ZERO" + rx::ob_digit(mask, j, r_globals[G_OBCBS]))
     j = j + 1
   }
   rx::putnl()
