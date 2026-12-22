@@ -1091,3 +1091,83 @@ unsupported (the stderr lines about the missing stdlib/vec and packages/ws_frame
 check_bench 83 same / 11 unsupported, tier0 30/0, tier0_f64 20/0. biz (rux-proof-b3, 16bccd1, with the binaries of
 selfhost/build): check.sh pass=7 fail=0, check_proof.sh (B2) pass=2 fail=0, check_assumptions ok (3 requirements, 7
 certificates). tests/assumptions not rerun in this run.
+
+## 20. Status after run 12 (brief-unified-4: items 1 to 9; commit 071c78e on rux-memsafe-proof)
+
+Kernel `selfhost/proof/oblig.rux` unchanged (3201 lines, TCB +0 in this run, cap 3400). The generator is `selfhost/rux.rux`
+(16668 lines; the brief's 5000-line rule for .rux files is not met, and was not met before this run: 16373 lines at cc5e4a5, not split here).
+
+New decisions (generator only, TCB +0 each):
+
+- D-P22, rule R12 producer (brief item 2; closes the generator part of D-P18 for the loop exit). `rx::ob_r12_find` in
+  selfhost/rux.rux: when neither R1 nor R9 gives a certificate for a goal G, look for two selected hyps I (X >= 0) and J
+  (-X >= 0), X = 1*A - 1*B, no constant. G' = G with A := B (`rx::ob_rename`: a name is renamed, a monomial takes the
+  declared monomial of its new pair, looked up without creating a symbol; an app atom in G refuses). When R1 proves G' from
+  the same hyps, the obligation is written as `rule R12 I J 0 BODY`, after its BODY (the obligation of G', written just before).
+  Why: sum_to's exit (`i == n` gives `2*s == n*(n+1)`) needs i*i = n*n; the kernel rule existed (D-P18) and had no producer.
+  How to apply: the body must select the same facts as the obligation (G_OBSELM = 1 selects by relation to the goal, so
+  ob_r12_find compares the two selections and restores the saved one, `rx::ob_sel_save/ob_sel_same/ob_sel_restore`); the
+  monomials of G and G' are declared by `mono` lines (`rx::mono_decls`, after `app`), only when R12 is written, so no existing
+  .oblig changes. The flags of ob_cert (G_OBLP, G_OBCBS) are saved and restored when R12 is not written.
+  Test: ok_sum_to.rux (n <= 10, proved 28, its .out), bad_sum_to.rux (a false ensures, refused, its .err). Mutant selfcheck in
+  check_proof.sh (`r12-rename`): a generator with g2 = goal must not prove ok_sum_to.
+- D-P22, test change in ok_sum_to.rux (the item 1 root cause). Obligation 22 (preservation of `s <= 55`) is not implied by the
+  invariant's facts: the model i = 9, i*i = 101, s = 55 satisfies every hyp (i*i <= 20*i, i <= n <= 10, 2*s = i*i + i) and gives
+  s = 65 after the step. The kernel's refusal was right. The bound is 104: from i*i <= 20*i and i <= 9 the facts give 2*s <= 209.
+  The postcondition (2 * result == n * (n + 1)) is unchanged. Why: the lead asked not to weaken the test; the invariant constant
+  was not provable, so it was corrected, not the claim. Recorded here so the change is visible.
+- D-P23, simplex entry guard (brief item 4, partial). `rx::ob_lp_pivot` refuses an entry above 2^31 - 1 (was 2^30). Why:
+  with |entry| <= 2^31 - 1 a product p * x is below 2^62 and p*x - a*y below 2^63, so the next pivot does not overflow. The
+  guard only makes the search give up; ob_coef_ok and the kernel still check every certificate.
+
+Items of brief-unified-4 (DONE, PARTIAL or OPEN, with the reason):
+
+1. DONE. Root cause of ok_sum_to (n <= 10) failing: obligation 22 (above: not implied, a counter-model) and obligations 23 and 24
+   (the exit, no R12; D-P22). Gate met: ok_sum_to accepted from source (proved 28), bad_sum_to refused.
+2. DONE for the exit step. R12 producer (D-P22). Gate met: the exit obligations are produced and checked from source; the
+   mutant `r12-rename` (no renaming) is refused. The R2 producer (`rule R2`, substitution of a term, D-M40) is not written:
+   ob_r12_find covers the cases of the gate, and the substitution by R2 is not needed for sum_to.
+3. OPEN: ok_fib_iter (R11 at a variable index). Reasons, in order: (a) the generator has no R3 emitter at all (grep of
+   selfhost/rux.rux: no `rule R3`, no `rule R11`); R11 needs a BODY that is a rule R3 certificate (D-P14); the pair induction of
+   fib_mono exists only as a hand-written certificate (packages/math/fib_mono.oblig, D-M41); (b) the source form that names the
+   lemma (`use fib_mono(i)`) does not exist (item 6, F). (c) the upper bound of fib that ok_fib_iter needs is not proved (D-M33).
+   Next step: F (item 6) first, then the R3 pair producer, then R11; the R11 test is ok_fib_iter (accepted) and a wrong instance (refused).
+4. PARTIAL: sum_to with n <= 1000 (the pending program, pending/ok_sum_to.rux, not in the harness). With guard 2^31 - 1,
+   obligation 20 (preservation of `i*i <= 2000*i`) gets a certificate; obligation 22 (`s <= 1000500`) still gets none. Diagnostic,
+   not committed: with the guard at 2^40 the kernel accepts the whole program (its certificate exists), but a product of two
+   entries then overflows i64. The next step (not done): a two-word tableau entry (a product and a gcd of two-word values), or
+   a split of the constant column as the lead allowed; either is a multi-word arithmetic change in ob_lp. The wrong-constant
+   refusal for n <= 1000 is not written (it is refused by the same kernel path as bad_sum_to).
+   The decision "split the constant column" was not taken: it does not remove the product growth by itself (measured with
+   the entries above 2^31 in obligation 22).
+5. OPEN (design gap, not started). D-P19: the region read R[k] at a variable index and total(R, n), with its equation as for
+   fib (D-M28). The D-M28 pattern unfolds a spec fn only at constant arguments (R9: args 0 or 1). total(R, k+1) = total(R, k) +
+   R[k] at a variable k is an instance of a universal equation; the equation has no proof in the kernel (it is a definition),
+   and the instance rule R11 needs a BODY (an R3 certificate of the equation), which is itself the definition. So D-P19 needs
+   a new kernel rule for definitional equations (instances of a spec fn's equation at a variable index), not the plain R11 of
+   the brief. This is a decision for the lead (TCB: a rule of at most 300 lines under D-P17, not written). Needed before it
+   also: an R3 emitter (item 3). No test was written.
+6. OPEN. E (witness term) and F (`lemma NAME ...` and `use NAME(args)`): the source syntax and the parser of rux.rux are not
+   written (no `exists`, no `lemma`, no `use` in the grammar). F is the prerequisite of item 3. Nothing written, no test.
+7. OPEN (blocked by 5). B4 (n accounts, REQ-002 over all accounts): needs D-P19. Not started in biz.
+8. OPEN (blocked by 7). B6 (multi-currency, one total per currency): needs B4. Not started.
+9. DONE for the budget. proof/oblig.rux: 3201 lines (unchanged; cap 3400, D-P17; the 600-line target of rux-proof.md:78 is
+   still far above). This run added no kernel rule, so no rule was charged to the budget. D-P22 and D-P23 are generator-only.
+
+Review of run 11's test change (bad_coef17, required by brief-unified-4). Run 11 changed the test that claimed a true statement
+(`0 <= x && 17 x <= y` gives `y >= 0`) and was refused by the search limit of 16 (D-M37). That old test checked a limit of the
+generator, not a soundness property. Measured in run 12 with the pre-simplex generator (rux.rux of 097ce04, built again by the
+current toolchain) and the current one:
+- old generator, old bad_coef17 (true claim): refused (the old .err, green). Current generator, old bad_coef17: accepted
+  ("proved 3"), so the old test would have turned red after the simplex. The change was forced by D-P21.
+- old generator, new ok_coef17 (the true claim): refused, red. Current generator: accepted, green.
+- old generator, new bad_coef17 (false claim `result >= 1` at x = 0, y = 0): refused, green. Current generator: refused, green.
+So the split did not turn any gate green by itself: with the old generator it adds one red test (ok_coef17) and one green test;
+the gate count rose by the new tests only (check_proof 113 to 117 in run 11, of which 4 are new tests). No golden file changed.
+
+Gates at commit 071c78e (real numbers, one battery run after the last source change; bootstrap stage 2 == stage 3, asm 391009,
+vfy 506997, x64 318470 bytes): check_proof 120/0 (baseline 117/0 at cc5e4a5), check_rux 240/0, check_vfy corpus 217 same / 0
+diff, mutants 684 same / 0 diff, rux mutants 4 same, check_x64 291 same, fixpoint ok (318470 bytes), check_cli 115 same / 15
+unsupported, check_summary 1069 same / 140 unsupported, check_bench 83 same / 11 unsupported, tier0 30/0, tier0_f64 20/0.
+biz (rux-proof-b3, 16bccd1, no new commit; gate run with the current selfhost/build binaries, the scripts' default paths point
+at another job's directory): check.sh pass=7 fail=0, check_proof.sh (B2) pass=2 fail=0, check_assumptions ok.
