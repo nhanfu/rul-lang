@@ -961,3 +961,71 @@ tier0 30/0, tier0_f64 20/0, bootstrap stage 2 == stage 3. The check_summary stde
 same as in runs 5 to 8. biz (rux-proof-b3, 16bccd1): check.sh pass=7 fail=0 (B1, B2, B5); check_proof.sh (B2) pass=2 fail=0;
 check_assumptions ok; tests/assumptions pass=2 fail=0. The biz scripts were run with the binaries of selfhost/build and the kernel
 built from 99ff39e, because the staged binaries of the default paths lack `asm`.
+
+## 18. Status after run 10 (brief-unified and brief-unified-2; D-P15 generator, D-P19, D-P20, math lemmas)
+
+Commits on rux-memsafe-proof: 7128e55 pushed (origin 6993a42..7128e55, gates green at 99ff39e before it), 9497797 (D-P15
+generator side and its tests), 4ef1e09 (divmod lemmas in packages/math, red first), 04e4917 (G3, the disjunction split).
+Business repo (biz, local only): rux-proof-b3 at 16bccd1, no new commit in run 10 (B3 and B5 were run 9).
+
+New decisions, each with its TCB effect (budget D-P17: 3201 lines of oblig.rux, cap 3400, unchanged this run):
+
+- D-P15, generator side (run 10). `x / d` and `x % d` with an integer literal 1 <= d <= 2^24 (ob_divmod in rux.rux). The
+  backend divides with idiv, which truncates toward zero, so the Euclidean facts hold for a dividend that is not negative
+  only. Therefore the generator first writes the obligation `x >= 0` at the operator (kind 10, message "the dividend of a
+  division or remainder by a constant may be negative"), then the ssa definitions `x = d*q + r`, `0 <= r`, `r <= d-1`, and,
+  for `/`, `q >= 0`. The last fact is a consequence of the definition and of the obligation (256q = x - r >= -255 gives
+  q >= 0 by integer rounding), added because R1 rounds each row alone (D-M3), and the certificate of `q >= 0` needs
+  coefficient d on the negated goal (the generator's ob_cert searches {0,1,2} only). TCB +0 (no kernel rule).
+  Tests: ok_divmod (encode with `%` and both bounds, decode with `/` and `0 <= result`; accepted from source, proved 9),
+  bad_divmod_sign (requires -100 <= x <= 100 only: refused with kind 10), bad_divmod_const (`% 256` with ensures < 255:
+  refused). Open: the upper bound of `/` (`result < 256` for x < 65536) needs coefficient 256 on the negated goal (G11).
+
+- D-P20, G3: propositional split in the generator, no kernel rule (run 10). An ensures `A || B`, each disjunct a conjunction
+  of at most two comparisons (ob_is_or, ob_ens_or in rux.rux), becomes two obligations: under b0 >= 0 (b0 the first row of B)
+  every row of B holds; under -b0 - 1 >= 0 every row of A holds. Over the integers these two cases cover A || B, so the
+  program's claim is their conjunction, and the kernel needs no split rule. The R5 rule of D-M19 is still in the kernel and
+  still unused by the generator. TCB +0. Tests: ok_or_goal (`1 <= result || result <= x`, accepted, proved 4), bad_or_leaf
+  (`2 <= result || result <= x - 1`, false at x = 0: refused in the second case). Limits, refused with K_OB_OR1: an equality
+  disjunct (its split needs three cases), a nested `||`, more than two comparisons in a disjunct. Why not R5: R5 needs one
+  claim for both cases, and `A || B` is not a linear row.
+
+- D-P19, the region spec fn of B4 (`total(R, n)`, run 10 item 10): NOT implemented. Why: the defining equation
+  total(R, k+1) = total(R, k) + R[k] reads a region cell at a variable index k, and the cell facts of D-M12 are for constant
+  indices; the induction over n (R3) must then carry the cell read through R2 and R11. No IR form for a variable-index cell
+  exists. Decision needed from the user: the IR form of a region cell at a variable index (with its bounds as R1 facts),
+  and whether the induction over n is a pair induction (D-M35). B4 and B6 are blocked by this; nothing was written for them.
+
+Items of run 10 not met, with the reason (the brief's decision, the blocker, the next step):
+
+- Item 2, producers for R11 and R2/R12 (ok_fib_iter, ok_sum_to with n <= 10): NOT met. The generator emits R1 and R9 only
+  (grep of rux.rux: no other `rule` emitter). Two blockers found in run 10 by reading the rules: (a) with `i#0 = 0` the monomial `i*i` cannot
+  be renamed to 0: R2 renames names, not constants (D-M32), so the entry obligation of sum_to needs a zero symbol with a
+  monomial declaration, or a monomial-to-constant step; this is a design choice, not a generator fix. (b) the R1 window of
+  12 rows and the coefficient search of ob_cert (see G11). For ok_fib_iter also: no source form names the lemma fib_mono (the
+  R11 instance needs the lemma's certificate in the same file), and the upper bound of fib (D-M35 (2)) is open.
+- Item 3, G11 (LP over rationals, generator only): NOT started. Why not a small change: the rule line of ob_emit prints
+  coefficients by ob_digit in base 2 or 3 (G_OBCBS), so an LP solution needs a storage slot for arbitrary coefficients and a
+  new print path. The OB_TMP scratch area has 256 slots (OB_CELL starts at OB_TMP + 256), and ob_cert uses 160..174 of it; the selection
+  of ob_select writes 240 + c for each selected fact, so it can pass 255 and overlap OB_CELL (not checked in run 10). Next step: a separate slot region in r_ob, then the simplex, then the rule print. The kernel
+  does not change (it accepts any coefficient, see accept/divmod_256 with 256). Gate sum_to n <= 1000 also needs item 2.
+- Item 4, G1 (named rulesets): NOT started. The generator has no source form for a lemma name; decision needed.
+- Item 5, G4 and G12 (existential with a witness): NOT started. The source has no `exists`, the IR has no exists, and R11
+  takes a variable name as its instance (D-P14), not a term. A term witness needs an IR form: decision needed.
+- Item 6, G5 (Vec<T, n>): not implemented, as decided (waits for a business need; B4 is blocked, so the need is not met).
+- Item 8, G10 (bridge to i64): deferred (D-P16), as decided. Business amounts stay within 2^24 by their requires (A-001).
+- Item 9, math lemmas: packages/math has fib_nonneg, fib_mono (run 7) and divmod_256, divmod_256_upper (run 10, red first,
+  one mutant divmod_upper_coef255, refused). The sum closed form for n <= 1000 needs G11: not written.
+- Item 11, B6: blocked by B4.
+
+Gates at 04e4917 (one battery run of this session, real numbers; the tree was not changed after it):
+check_proof 113/0 (baseline 105/0 at 7128e55, run 9), check_rux 240/0, check_vfy corpus 217 same / 0 diff, mutants 684 same,
+rux mutants 4 same, check_x64 291 same, fixpoint ok (318470 bytes), check_cli 115 same / 15 unsupported, check_summary 1069
+same / 140 unsupported (the stderr lines about the missing packages/tls, stdlib/vec and packages/ws_frame files are the same
+as in runs 5 to 9), check_bench 83 same / 11 unsupported, tier0 30/0, tier0_f64 20/0, bootstrap: stage 2 == stage 3 (asm
+391009, vfy 506997, x64 318470 bytes). biz (rux-proof-b3, 16bccd1, with selfhost/build rux and rulc and the kernel built from
+04e4917): check.sh pass=7 fail=0, check_proof.sh (B2) pass=2 fail=0, check_assumptions ok (3 requirements, 7 certificates).
+
+Pre-existing, not changed in run 10: selfhost/check_proof.sh is mode 644 in git (run it with `sh`), and selfhost/rux.rux is
+16013 lines (15893 at 7128e55), over the 5000-line target of the brief; splitting it is a separate task. The file header
+still names selfhost/rux/gen.py as the generator; it is stale (rux.rux is the source).
