@@ -2006,3 +2006,63 @@ Next run (the lead decides first):
 (ii) decide link (b): Option B (cap 4000 -> about 4010) or specialization leaves (a new TCB trust);
 (iii) then the sum frame under a symbolic store (d), the generator for the split of a and b, and MAXOB 8192 with MAXLIN and
      MAXCOEF (the derived constants of run 24).
+
+## 34. Status after run 26 (brief-unified-11, ok_ledger_n, continued; start commit 72a3c35; D-P54 2a8e398, D-P55 aa0c49d)
+
+Result in one line: the frame of a read under a store at a symbolic index works (D-P54 contracts, D-P55 split on the index
+against the store index), with the kernel unchanged (3997 lines, cap 4000). The ok_ledger_n gate is still OPEN: the sources
+need the remaining steps below, measured this run.
+
+Decisions (run 26):
+- D-P54 (done in 2a8e398): region reads in requires and ensures at a symbolic index (the cell of the state at entry; the
+  base cell links to the stores by R14). TCB: none new (the kernel's R14 and R1 check each link). Kernel unchanged.
+- D-P55 (done in aa0c49d): an ensures read after a store at a symbolic index is split by R5 on K-S (children K-S >= 0 and
+  -(K-S)-1 >= 0, exhaustive over the integers). The parent's window is its entry window. The case fact of R14 is the
+  window fact of its child (rf_eq_fact compares linear forms term by term, order-independent). TCB: none new (R5 and R14
+  exist). Kernel unchanged. Generator for D-P54+D-P55: +242/-41 lines against 2a8e398 (under the 700 stop rule).
+- MAXOB: not changed (no ok_ledger_n obligation count is measured yet; see the blockers).
+- Cap D-P50 (kernel <= 4000): 3997 lines, not exceeded.
+
+Bugs found and fixed in run 26 (each one made a sound refusal or an unsound silence; now refused or proved as is right):
+- a walk that reached a version with no store returned -1 (opaque) instead of the cell: now the cell of the current version.
+- R14 facts of the second case got tag 5 (cell) instead of 3 (guard): the tag is restored after each fact.
+- a goal-less atom (all its facts are cell facts) was accepted silently: now refused (K_OB_E14).
+- the R5 parent emitted with the window of child B (its fact -LIN-1 and cell facts): now the entry window.
+- the equality of linear forms compared terms by position: now by name.
+
+Gate (measured on aa0c49d, bootstrap first, all from $CLAUDE_JOB_DIR logs of this run):
+- bootstrap: ok, asm 391009, vfy 506997, x64 318470 bytes, stage 2 == stage 3.
+- check_proof 215 pass / 0 fail (was 205 at f5e73c8; 213 at 2a8e398; +2 new: ok_split_frame, bad_split_frame). Minimum 202.
+  Golden updates, made in this run for the tests of D-P54: ok_frame_req.out (proved 11 -> 13: the read of a call-site cell
+  is now the current cell) and bad_frame_req.err (the refusal is now the ensures refusal, the right one).
+- check_rux 240 / 0. check_vfy: corpus 217 same / 0 diff (source-only 84), mutants 684 same / 0 diff, rux mutants 4 same / 0 diff.
+- check_x64: 291 same, fixpoint ok (318470 bytes). check_cli 115 same / 0 diff / 15 unsupported. check_summary 1069 same / 0 diff
+  / 140 unsupported (the same missing packages/stdlib stderr lines as before; exit 0). check_bench 83 same / 0 diff / 11
+  unsupported. tier0 30 same / 0 diff. tier0_f64 20 same / 0 diff.
+- biz (branch rux-proof-b3, 65fc41d, local only, unchanged): check.sh 24 / 0; check_proof 2 / 0; check_assumptions ok (24
+  certificates, 3 requirements). Run with RUX and RULC of selfhost/build and OBLIG = the kernel of this worktree.
+
+Business, measured (the lead's items 1 to 3; the biz sources are NOT changed in the repo this run):
+- The loop in pure fn total() is refused (blocker a): the source must change. A recursive region spec (D-P52) with a constant
+  argument works in a contract: the copy ok_ledger_n4 with `spec fn total(n)` and `total(4) == snap[0]` gives obligations.
+- A spec fn cannot be called in a body or in main (K_SPEC_E2): the runtime sum needs a separate fn with no spec call, and its
+  link to the spec sum (call ensures instantiation, gap (c) of run 25) is not built. So the body sums are written out.
+- `spec fn snap_val() { return snap[0] }` is refused by the region spec form (D-P52 allows the recursive form only): the
+  source reads snap[0] in the contract directly.
+- With those edits (scratch copy, not committed) the generator writes 70 obligations and the kernel refuses 3:
+  (1) ensures total(4) == snap[0] at the return of post: the sum must be framed under three symbolic stores (src, dst, 3):
+      the frame of a sum under a store at a symbolic index (d of run 25) is still not built (the split is for a read only);
+  (2) call to post: amt <= bal[src] after `if amt > bal[src] { return 0 }`: the branch clears the cells (D-M12), so the
+      guard's fact on bal[src] is lost before the call. A source change (read the balance once into a local and check
+      that local) or a generator rule for the branch fact is needed.
+  The bounds: ob_fits needs the balances bounded (+-2^24); no state invariant gives it. Not in the lead's plan.
+
+Next (the lead decides):
+(i) the frame of a sum under a store at a symbolic index (the sum of R15 split by the index, for the three stores of post);
+(ii) the branch fact on a cell after an if (D-M12 clears it): either keep the fact for a guard on the cell's own atom, or the
+     source computes the amounts before the if;
+(iii) the call-ensures instantiation (result of a callee = its ensures at the call's arguments), for snap[0] = total(4);
+(iv) the bounds invariant of the balances (a state invariant, D-B?) for ob_fits;
+(v) MAXOB 8192 and the derived constants (MAXLIN, MAXCOEF) once the obligation count of ok_ledger_n is measured (about 4400
+    at n = 10, the estimate of run 25; not measured).
+

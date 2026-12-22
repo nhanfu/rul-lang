@@ -101,6 +101,11 @@ Meaning:
   their index is substituted by the arguments. A cell line names the function it belongs to (the name offset is f * 2^20),
   so the names are unique over the program. Tests: accept/ and mutants are in tests/proof: ok_req_index, ok_frame_req,
   ok_same_index, ok_cells_two_fns; bad_frame_req, bad_same_atom, bad_req_index, bad_call_req.
+- Case split of an ensures on a symbolic index (D-P55, run 26; the kernel is unchanged). A region read after a store at a
+  symbolic index is split by R5 on the read index against the store index (LIN and -LIN-1, both children). Each R5 parent
+  has the window of its entry; the children carry the split facts and the cell facts. A walk that ends at a version with no
+  store returns the cell of the current version, the same atom in every case. Tests: ok_split_frame (proved 26),
+  bad_split_frame (refused).
 - R5 (case split, D-M19). `rule R5 LIN B1 B2`: B1 and B2 < this number and accepted; both goals equal the goal; the hyps
   of B1 are hyps of this obligation or equal LIN; the hyps of B2 are hyps of this obligation or equal -LIN - 1. A hyp
   tagged `cell` (D-P53, run 25) may be a hyp of a child only (not of this obligation): the child is then checked by
