@@ -43,7 +43,10 @@ const OB_REQ = 3866624
 const OB_TMP = 3883008
 const OB_CELL = 3883264
 const OB_CELL_MAX = 64
-const OB_TOT = 3883456
+# L1 (D-M16): the ensures clauses of each function (OB_ENS + f) and its pure flag (OB_PURE + f), one entry per function
+const OB_ENS = 3883456
+const OB_PURE = 3899840
+const OB_TOT = 3916224
 const NM_CAP = 1048576
 const X_CTR = 43
 const E_FORALL = 44
@@ -230,6 +233,13 @@ const FN_WORK = 15
 const ENUM_TAB = 128
 const UM_TAB = 3072
 const G_SWUNI = 3600
+# L1: contract lowering. G_CTR: 0 outside a contract, 1 requires, 2 ensures, 3 invariant. G_RESK, G_RESV, G_RESTY: the
+# operand and type of `result` in an ensures. G_PUREP: the next fn is `pure fn`.
+const G_CTR = 3601
+const G_RESK = 3602
+const G_RESV = 3603
+const G_RESTY = 3604
+const G_PUREP = 3605
 const DATA_TAB = 256
 const MEM_TAB = 512
 
@@ -1083,6 +1093,27 @@ K_OB_F3 = "make the body follow from the requires for every value in range"
 K_OB_F4 = "forall may not hold for every value in range"
 K_OB_F5 = "its body obligation above is not proved"
 K_OB_F6 = "narrow the range or prove the body for every value"
+K_ENS = "ensures"
+K_PURE = "pure"
+K_RESULT = "result"
+K_AMP = "&&"
+K_OP_MUL = "*"
+K_OP_ADD = "+"
+K_OP_SUB = "-"
+K_CK_SYS = "_ = SysExit 63"
+K_CK_LT = "CmpLt "
+K_CTR_E1 = "only an ensures clause may use"
+K_CTR_E2 = "`pure` must be followed by `fn`, not"
+K_CTR_E3 = "a forall body must be linear in its variable, and this operator is not allowed:"
+K_CTR_E4 = "a forall is not supported in an invariant:"
+K_CTR_E5 = "a contract is not supported on a coroutine yet:"
+K_CTR_E6 = "ensures needs a function that returns a value:"
+K_CTR_E7 = "a contract may not index a region:"
+K_CTR_E8 = "a forall must be a whole clause or a conjunct of one:"
+K_PURE_E1 = "a contract or a pure fn may call only a pure fn, not"
+K_PURE_E2 = "a pure fn may not write a region:"
+K_CTR_E9 = "a forall bound must be an i64:"
+K_CTR_E10 = "a contract is not supported in a kernel fn:"
 K_RULE4 = "rule R4 "
 K_FA_KW = "forall"
 K_FA_IN = "in"
@@ -3291,8 +3322,12 @@ fn rx::parse_fn(flags: i64) -> i64 {
   ret = "Y_VOID" + 0
   var reqs_first = 0
   var reqs_last = 0
+  var ens_first = 0
+  var ens_last = 0
   reqs_first = 0 + 0
   reqs_last = 0 + 0
+  ens_first = 0 + 0
+  ens_last = 0 + 0
   let nt = rx::name_tok()
   let f = rx::find_fn(nt)
   let dup = (-1) < f
@@ -3349,12 +3384,20 @@ fn rx::parse_fn(flags: i64) -> i64 {
   loop {
     let isat = rx::pk() == "T_AT"
     let isreq = rx::kw("K_REQ.off", "K_REQ.len") == 1
-    break if !(isat || isreq || (rx::kw("K_S99.off", "K_S99.len") == 1))
+    let isens = rx::kw("K_ENS.off", "K_ENS.len") == 1
+    break if !(isat || isreq || isens || (rx::kw("K_S99.off", "K_S99.len") == 1))
     if isreq {
       rx::adv()
       let rq = rx::parse_contract()
       reqs_first = rx::list_add(reqs_first, reqs_last, rq)
       reqs_last = r_globals[G_RV]
+      continue
+    }
+    if isens {
+      rx::adv()
+      let eq = rx::parse_contract()
+      ens_first = rx::list_add(ens_first, ens_last, eq)
+      ens_last = r_globals[G_RV]
       continue
     }
     if isat {
@@ -3449,6 +3492,13 @@ fn rx::parse_fn(flags: i64) -> i64 {
   r_funs[(ix << 4) + "FN_CX1"] = cx1
   r_funs[(ix << 4) + "FN_CX2"] = cx2
   r_ob[OB_REQ + ix] = reqs_first
+  # L1: the ensures list and the pure flag of the function (G_PUREP is set by `pure` before the fn keyword)
+  r_ob[OB_ENS + ix] = ens_first
+  r_ob[OB_PURE + ix] = r_globals[G_PUREP]
+  r_globals[G_PUREP] = 0
+  if (0 < ens_first) && (ret == "Y_VOID") {
+    rx::failt(nt, "K_CTR_E6.off", "K_CTR_E6.len")
+  }
   let frec = rx::nnew("X_FNREC", nt)
   r_ast[(frec << 3) + "A_E"] = ix
   r_ast[(frec << 3) + "A_C"] = 0 - 1
@@ -3479,6 +3529,14 @@ fn rx::parse_item() -> i64 {
   var fl_v = 1
   n_v = 0
   fl_v = 0
+  # L1 (D-M16 section 2): `pure` is a modifier only before `fn` (it stays an identifier elsewhere, as in vfy.rux)
+  if rx::kw("K_PURE.off", "K_PURE.len") == 1 {
+    rx::adv()
+    if !(rx::kw("K_S113.off", "K_S113.len") == 1) {
+      rx::fail(r_globals[G_P], "K_CTR_E2.off", "K_CTR_E2.len")
+    }
+    r_globals[G_PUREP] = 1
+  }
   let p = r_globals[G_P]
   let k = rx::pk()
   let id = (k == T_IDENT)
@@ -6856,6 +6914,16 @@ fn rx::lower_val(n: i64) -> i64 {
 fn rx::lower_ident(p0: i64) -> i64 {
   var e = 0
   let tok = r_ast[(p0 << 3) + "A_TOK"]
+  # L1: inside a contract `result` is the returned value of an ensures (D-M16); elsewhere it is an ordinary name
+  if (0 < r_globals[G_CTR]) && (rx::tkeq(tok, "K_RESULT.off", "K_RESULT.len") == 1) {
+    if r_globals[G_CTR] == 2 {
+      r_globals[G_RK] = r_globals[G_RESK]
+      r_globals[G_RV] = r_globals[G_RESV]
+      r_globals[G_RT] = r_globals[G_RESTY]
+      return 0
+    }
+    rx::cfailt(tok, "K_CTR_E1.off", "K_CTR_E1.len")
+  }
   let ts = r_toks[(tok << 2) + "TK_START"]
   if (-1) < rx::dot_at(ts, r_toks[(tok << 2) + "TK_END"]) && (rx::region_named(tok) < 0) {
     let en = rx::enum_find(tok)
@@ -7263,6 +7331,10 @@ fn rx::lower_un(p0: i64, p1: i64) -> i64 {
 
 fn rx::lower_index(p0: i64, p1: i64) -> i64 {
   var r = 0
+  # L1: a contract reads no region (the proof slice does not check such a read either, K_OB_E3)
+  if 0 < r_globals[G_CTR] {
+    rx::cfailt(r_ast[(p0 << 3) + "A_TOK"], "K_CTR_E7.off", "K_CTR_E7.len")
+  }
   let base = r_ast[(p0 << 3) + "A_A"]
   let bk = r_ast[(base << 3) + "A_KIND"]
   let bt = r_ast[(base << 3) + "A_TOK"]
@@ -7770,6 +7842,12 @@ fn rx::lower_call(p0: i64, p1: i64) -> i64 {
     return 0
   }
   let f = rx::find_fn(tok)
+  # L1 (D-P6): a contract, and a pure fn, calls only pure fns; a builtin is not pure
+  if (0 < r_globals[G_CTR]) || (r_ob[OB_PURE + r_globals[G_CURFN]] == 1) {
+    if (f < 0) || (r_ob[OB_PURE + f] == 0) {
+      rx::cfailt(tok, "K_PURE_E1.off", "K_PURE_E1.len")
+    }
+  }
   if (-1) < f {
     if r_funs[(f << 4) + "FN_WORK"] == 3 {
       rx::cfailt(tok, "K_S644.off", "K_S644.len")
@@ -7873,6 +7951,10 @@ fn rx::lower_expr(p0: i64) -> i64 {
   r_globals[G_DEST] = 0
   let k = r_ast[(p0 << 3) + "A_KIND"]
   let tok = r_ast[(p0 << 3) + "A_TOK"]
+  # L1: a forall is a whole clause or a conjunct of one; ck_expr checks it (D-M15, D-M16)
+  if k == E_FORALL {
+    rx::cfailt(tok, "K_CTR_E8.off", "K_CTR_E8.len")
+  }
   if k == "E_INT" {
     r_globals["G_RK"] = "K_LIT"
     r_globals[G_RV] = tok << 1
@@ -9843,6 +9925,10 @@ fn rx::lower_assign_var(p0: i64) -> i64 {
 
 fn rx::lower_assign_index(p0: i64) -> i64 {
   var r = 0
+  # L1 (D-P6): a pure fn reads regions but writes none
+  if r_ob[OB_PURE + r_globals[G_CURFN]] == 1 {
+    rx::cfailt(r_ast[(p0 << 3) + "A_TOK"], "K_PURE_E2.off", "K_PURE_E2.len")
+  }
   var op = 0
   var ik = 0
   var iv = 0
@@ -10014,6 +10100,192 @@ fn rx::loop_proof(p0: i64, p1: i64) -> i64 {
   return 0
 }
 
+# ---------------------------------------------------------------- contracts at run time (L1, D-M16)
+# A contract is checked where it applies: each requires on entry to its fn, each ensures before a `return` with a value
+# (`result` is that value), each invariant at the head of its while (before the first test and after every iteration).
+# A false clause runs `_ = SysExit 71`: the program stops (fail-stop). Exit 70 stays for the backend's LoopBound.
+
+# ck_cond(e): one Bool contract expression as a check: `$t = MaskNot <e>`, `If $t`, `_ = SysExit 63`, `End` (exit 71 is not possible: SysExit clamps to 0..63, D-M16)
+fn rx::ck_cond(e: i64) -> i64 {
+  # the failing branch stops the program with SysExit, which needs CAP_STDIO (D-M16): a contract needs the cap
+  rx::need_cap("CAP_STDIO")
+  rx::lower_cond(e)
+  let k = r_globals[G_RK]
+  let v = r_globals[G_RV]
+  r_globals[G_DEST] = 0
+  rx::begin_def()
+  rx::puts("K_S251.off", "K_S251.len")
+  rx::put_op(k, v)
+  rx::putnl()
+  let tn = r_globals[G_RV]
+  rx::puts("K_S427.off", "K_S427.len")
+  rx::put_op("K_TMP", tn)
+  rx::putnl()
+  rx::puts("K_CK_SYS.off", "K_CK_SYS.len")
+  rx::putnl()
+  rx::puts("K_S430.off", "K_S430.len")
+  rx::putnl()
+  return 0
+}
+
+# ck_has(e, itok): 1 when the expression e names the variable itok
+fn rx::ck_has(e: i64, itok: i64) -> i64 {
+  let k = r_ast[(e << 3) + "A_KIND"]
+  if k == E_IDENT {
+    return rx::tkeqt(r_ast[(e << 3) + "A_TOK"], itok)
+  }
+  if k == E_BIN {
+    let a = rx::ck_has(r_ast[(e << 3) + "A_A"], itok)
+    if a == 1 {
+      return 1
+    }
+    return rx::ck_has(r_ast[(e << 3) + "A_B"], itok)
+  }
+  if k == E_UN {
+    return rx::ck_has(r_ast[(e << 3) + "A_A"], itok)
+  }
+  return 0
+}
+
+# ck_lin(e, itok): refuses a forall body that is not linear in its variable: + and -, a constant times it (never a
+# product of two terms that both name it), unary minus. Only such a body has its extreme values at both ends of the range.
+fn rx::ck_lin(e: i64, itok: i64) -> i64 {
+  let k = r_ast[(e << 3) + "A_KIND"]
+  let t = r_ast[(e << 3) + "A_TOK"]
+  if k == E_INT {
+    return 0
+  }
+  if k == E_IDENT {
+    return 0
+  }
+  if (k == E_UN) && (rx::tkeq(t, "K_OP_SUB.off", "K_OP_SUB.len") == 1) {
+    return rx::ck_lin(r_ast[(e << 3) + "A_A"], itok)
+  }
+  if k == E_BIN {
+    let a = r_ast[(e << 3) + "A_A"]
+    let b = r_ast[(e << 3) + "A_B"]
+    if rx::tkeq(t, "K_OP_MUL.off", "K_OP_MUL.len") == 1 {
+      if (rx::ck_has(a, itok) == 1) && (rx::ck_has(b, itok) == 1) {
+        rx::failt(t, "K_CTR_E3.off", "K_CTR_E3.len")
+      }
+    } else {
+      if !((rx::tkeq(t, "K_OP_ADD.off", "K_OP_ADD.len") == 1) || (rx::tkeq(t, "K_OP_SUB.off", "K_OP_SUB.len") == 1)) {
+        rx::failt(t, "K_CTR_E3.off", "K_CTR_E3.len")
+      }
+    }
+    rx::ck_lin(a, itok)
+    rx::ck_lin(b, itok)
+    return 0
+  }
+  rx::failt(t, "K_CTR_E3.off", "K_CTR_E3.len")
+  return 0
+}
+
+# ck_forall(e): `forall i in 0..N: B` at run time (D-M15). B is a comparison linear in i (ck_lin), so B holds for every
+# i in 0..N-1 when it holds at i = 0 and at i = N-1; an empty range (N < 1) holds. Two checks, no loop: a loop of
+# unknown length would need a proof of its bound. i is a let-like name bound to an operand (0, then the temporary of N-1).
+fn rx::ck_forall(e: i64) -> i64 {
+  let body = r_ast[(e << 3) + "A_A"]
+  let hi = r_ast[(e << 3) + "A_B"]
+  let itok = r_ast[(e << 3) + "A_C"]
+  let ftok = r_ast[(e << 3) + "A_TOK"]
+  if r_globals[G_CTR] == 3 {
+    rx::failt(ftok, "K_CTR_E4.off", "K_CTR_E4.len")
+  }
+  if !(r_ast[(body << 3) + "A_KIND"] == E_BIN) {
+    rx::failt(ftok, "K_CTR_E3.off", "K_CTR_E3.len")
+  }
+  rx::ck_lin(r_ast[(body << 3) + "A_A"], itok)
+  rx::ck_lin(r_ast[(body << 3) + "A_B"], itok)
+  rx::lower_val(hi)
+  if !(r_globals[G_RT] == "Y_I64") {
+    rx::failt(ftok, "K_CTR_E9.off", "K_CTR_E9.len")
+  }
+  let nk = r_globals[G_RK]
+  let nv = r_globals[G_RV]
+  let vsp = r_globals[G_VSP]
+  # empty range: $e = N < 1; $g = !$e; If $g (the checks below)
+  r_globals[G_DEST] = 0
+  rx::begin_def()
+  rx::puts("K_CK_LT.off", "K_CK_LT.len")
+  rx::put_op(nk, nv)
+  rx::puts("K_S439.off", "K_S439.len")
+  rx::putnl()
+  let et = r_globals[G_RV]
+  r_globals[G_DEST] = 0
+  rx::begin_def()
+  rx::puts("K_S251.off", "K_S251.len")
+  rx::put_op("K_TMP", et)
+  rx::putnl()
+  let gt = r_globals[G_RV]
+  rx::puts("K_S427.off", "K_S427.len")
+  rx::put_op("K_TMP", gt)
+  rx::putnl()
+  # i = 0, as the temporary $z0 = N - N (no literal operand of its own)
+  r_globals[G_DEST] = 0
+  rx::begin_def()
+  rx::puts("K_S499.off", "K_S499.len")
+  rx::put_op(nk, nv)
+  rx::putsp()
+  rx::put_op(nk, nv)
+  rx::putnl()
+  let z0t = r_globals[G_RV]
+  let vi = rx::var_push(itok, "VK_LET", "Y_I64", 0)
+  r_vars[(vi << 3) + "V_OK"] = "K_TMP"
+  r_vars[(vi << 3) + "V_OV"] = z0t
+  rx::ck_cond(body)
+  # i = N - 1
+  r_globals[G_DEST] = 0
+  rx::begin_def()
+  rx::puts("K_S499.off", "K_S499.len")
+  rx::put_op(nk, nv)
+  rx::puts("K_S439.off", "K_S439.len")
+  rx::putnl()
+  let zt = r_globals[G_RV]
+  r_vars[(vi << 3) + "V_OK"] = "K_TMP"
+  r_vars[(vi << 3) + "V_OV"] = zt
+  rx::ck_cond(body)
+  rx::puts("K_S430.off", "K_S430.len")
+  rx::putnl()
+  r_globals[G_VSP] = vsp
+  return 0
+}
+
+# ck_expr(e): a contract expression as checks. `&&` splits (the operands are pure, so the order does not matter),
+# a forall is ck_forall, anything else is one check.
+fn rx::ck_expr(e: i64) -> i64 {
+  let k = r_ast[(e << 3) + "A_KIND"]
+  if k == E_FORALL {
+    return rx::ck_forall(e)
+  }
+  if (k == E_BIN) && (rx::tkeq(r_ast[(e << 3) + "A_TOK"], "K_AMP.off", "K_AMP.len") == 1) {
+    rx::ck_expr(r_ast[(e << 3) + "A_A"])
+    rx::ck_expr(r_ast[(e << 3) + "A_B"])
+    return 0
+  }
+  return rx::ck_cond(e)
+}
+
+# ck_clause(c, mode): one clause (an X_CTR node) as checks; mode is G_CTR: 1 requires, 2 ensures, 3 invariant
+fn rx::ck_clause(c: i64, mode: i64) -> i64 {
+  let save = r_globals[G_CTR]
+  r_globals[G_CTR] = mode
+  rx::ck_expr(r_ast[(c << 3) + "A_A"])
+  r_globals[G_CTR] = save
+  return 0
+}
+
+# ck_list(first, mode): every clause of a list of X_CTR nodes (the requires or ensures of a function)
+fn rx::ck_list(first: i64, mode: i64) -> i64 {
+  var c = first
+  loop {
+    break if c == 0
+    rx::ck_clause(c, mode)
+    c = r_ast[(c << 3) + "A_NEXT"]
+  }
+  return 0
+}
+
 fn rx::lower_loop_head(p0: i64, p1: i64) -> i64 {
   var k = 0
   k = rx::loop_proof(p0, p1)
@@ -10072,6 +10344,11 @@ fn rx::lower_while(p0: i64) -> i64 {
   let bd = r_ast[(p0 << 3) + "A_C"]
   let tok = r_ast[(p0 << 3) + "A_TOK"]
   rx::lower_loop_head(bd, tok)
+  # L1: the invariant is checked at the head: before the first test and after every iteration (D-M16)
+  let inv = r_ast[(p0 << 3) + "A_E"]
+  if 0 < inv {
+    rx::ck_clause(inv, 3)
+  }
   rx::lower_cond(cond)
   let k = r_globals[G_RK]
   let v = r_globals[G_RV]
@@ -10185,6 +10462,16 @@ fn rx::lower_ret(p0: i64) -> i64 {
     }
     let k = r_globals[G_RK]
     let v = r_globals[G_RV]
+    # L1: each ensures is checked before the return; `result` is the returned operand (D-M16)
+    let ens = r_ob[OB_ENS + r_globals[G_CURFN]]
+    if 0 < ens {
+      r_globals[G_RESK] = k
+      r_globals[G_RESV] = v
+      r_globals[G_RESTY] = cr
+      rx::ck_list(ens, 2)
+      r_globals[G_RK] = k
+      r_globals[G_RV] = v
+    }
     if r_globals[G_KERNEL] == 1 {
       rx::puts("K_S446.off", "K_S446.len")
       rx::put_op(k, v)
@@ -12172,7 +12459,11 @@ fn rx::lower_fn(p0: i64) -> i64 {
   r_globals[G_CURRET] = ret
   r_globals[G_CORO_SEG] = 0
   r_globals[G_CORO_REC] = 0
+  r_globals[G_CTR] = 0
   if r_funs[(r_globals[G_CURFN] << 4) + "FN_WORK"] == 3 {
+    if (0 < r_ob[OB_REQ + r_globals[G_CURFN]]) || (0 < r_ob[OB_ENS + r_globals[G_CURFN]]) {
+      rx::failt(tok, "K_CTR_E5.off", "K_CTR_E5.len")
+    }
     return rx::lower_coro_fn(p0)
   }
   p = r_ast[(p0 << 3) + "A_A"]
@@ -12190,6 +12481,9 @@ fn rx::lower_fn(p0: i64) -> i64 {
   }
   rx::cmt(tok)
   if r_globals[G_KERNEL] == 1 {
+    if (0 < r_ob[OB_REQ + r_globals[G_CURFN]]) || (0 < r_ob[OB_ENS + r_globals[G_CURFN]]) {
+      rx::failt(tok, "K_CTR_E10.off", "K_CTR_E10.len")
+    }
     rx::lower_fnbody(r_ast[(p0 << 3) + "A_C"])
     return 0
   }
@@ -12220,6 +12514,8 @@ fn rx::lower_fn(p0: i64) -> i64 {
   rx::putsp()
   rx::put_fname(tok)
   rx::putnl()
+  # L1: each requires is checked on entry, inside the function, before the body (D-M16)
+  rx::ck_list(r_ob[OB_REQ + r_globals[G_CURFN]], 1)
   rx::lower_fnbody(r_ast[(p0 << 3) + "A_C"])
   if r_globals[G_RETSEEN] == 0 {
     if ret == "Y_VOID" {
