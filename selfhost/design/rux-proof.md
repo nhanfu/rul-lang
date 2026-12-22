@@ -150,6 +150,10 @@ closed: adding a rule is a decision here.
   2. Obligation IR (`.oblig`, text): one line per obligation with its hypotheses and its goal, in the closed rule set
      R1-R8 (and R9 when added). The IR is the only thing the kernel reads. It carries no Rux syntax.
   3. Kernel: checks each IR entry against the closed rules. It does not read Rux source or the IR producer.
+     Trust (D-M17, run 2): a certificate is a conditional proof. Each program hypothesis is a tagged `hyp` line (`req`,
+     `inv`, `guard`, `ssa`, `cell`); the kernel refuses an untagged one and prints the open ones as `assume` lines.
+     The kernel checks the rules; it does not check that a tagged hypothesis is a fact of the program. That is the
+     producer's job, and the tag shows what each conclusion rests on.
   Why: the producer (wp generator) and the checker (kernel) can be tested separately; a bug in the producer shows up
   as a wrong IR entry, which the kernel rejects or which a mutant test catches.
   Not decided here: any external prover (Lean or other) as kernel. Lean stays a test tool, not a trusted step.
@@ -240,6 +244,9 @@ closed: adding a rule is a decision here.
   (12,550 before this slice): it was already over the 5000-line limit before this slice. Splitting it is a separate step
   (not done here, reported). How to apply: the generator block is the one to move first (it has no dependency on the
   parser other than the AST layout).
+  Open exception (run 2, decided by the user): `selfhost/rux.rux` is now 14,263 lines, over the 5000-line limit of the
+  brief. It is not split in this run. The exception stays open until the generator block is moved out; the gate
+  numbers do not change because of the split, so it is a separate, reviewed step.
 
 - D-M12. Read after write on regions (R6 step, decided 2026-12-22; supersedes the R6 note of D-M4). Examples:
   `selfhost/tests/proof/ok_debit.rux` (an account id stored in a region and read back as an index: proved) and
@@ -295,6 +302,41 @@ closed: adding a rule is a decision here.
   goal per R4 obligation, and the kernel's goal is one linear form. How to apply: a conjunction in the body gives one
   forall per conjunct; a forall in an invariant needs its own decision (preservation of a forall).
 
+- D-M16. Failed contract stops the program with exit 71 (decided by the user, brief of 2026-12-22, run 2). A failed
+  `requires`, `ensures` or `invariant` calls `sys_exit(71)` and stops (fail-stop). Exit 70 stays for a real `LoopBound`
+  (the backend's `@bound` check). Why not `AssertContract` (opcode 0x40): it traps with 70 and checks only that an f64
+  is finite, so it cannot carry a contract. Why not the `@bound(1)` loop trick: it reuses 70 and hides the cause.
+  How to apply: the lowering emits `If !e` / `_ = SysExit <code>` / `End` (an `If` on the negated mask). No ISA change.
+  The cap: the exit needs `CAP_STDIO`, so the compiler asks for it (`need_cap`) in every program with a runtime
+  check. A proof source that had `cap NONE` and contracts got `cap STDIO` (13 files of `selfhost/tests/proof`; their
+  `.oblig` and `.out` are unchanged). Gate: a red test per contract kind expects the fail code (`contract_req_fail`,
+  `contract_ens_fail`, `contract_inv_fail`); a loop-bound test still expects 70.
+  AMENDED (run 2, found while implementing): code 71 is NOT possible. `SysExit` clamps the user code to 0..=63
+  (`docs/rul_spec_v1.md` 0x78: `sys_exit(71)` exits with 63, measured), and 70..=76 are frozen ISA trap codes
+  (`docs/rul_spec_v1.md` 259), so 71 needs an ISA change, which D-M16 forbids. Provisional choice: 63, the largest
+  user code, distinct from 70 and from every trap code. It is one constant (`K_CK_SYS` in `selfhost/rux.rux`).
+  Open for the user: keep 63 (it can clash with a program's own `sys_exit(63)`), or change the frozen spec to give
+  contract failures a code of their own. Until then the tests expect 63.
+
+- D-M17. Trust model of certificates: a certificate is a conditional proof (decided by the user, run 2). Every
+  hypothesis that comes from the program (`requires`, loop `invariant`, loop or `if` guard, an assignment equality,
+  a region cell of D-M12) is written into `.oblig` with a source tag: `hyp TAG LIN`, TAG one word from the closed
+  list `req inv guard ssa cell`. The kernel accepts a line with no tag, or with a tag outside the list, as a refusal.
+  A `requires` of a function becomes a call-site obligation, emitted by the generator at every call of that function
+  (`ob_call_reqs`). A hypothesis still open at the top level (a `req` or `inv` that no obligation of the program
+  discharges) is printed by the kernel as `assume TAG LIN`, so the output lists what the proof assumes.
+  Why: a proof of `ensures` or of an index is only as good as its hypotheses; the tags make the trust visible in the
+  output instead of hiding it in the generator. Changes: D-P10 wording (below) and the goldens of `.oblig` (the
+  format changes, so every golden is regenerated from the generator and reviewed; no golden is edited by hand).
+  How to apply: a new hypothesis source gets its own tag in the closed list (a decision). Gate: a mutant that drops a
+  call-site obligation makes the program fail to compile (the generator checks that each call of a function with
+  `requires` has its obligation before it writes the file), plus the existing `bad_call_site` test.
+
+- D-M18. Unfold rule for spec functions (decided by the user, run 2; implemented later, not blocking). A spec fn is
+  structural recursion on `Nat` with explicit base cases. The new rule R9 `unfold` instantiates the defining equation
+  for a term `k+2` with `0 <= k`. It is added to the closed rule list of D-P2 by this entry, with its own valid-proof
+  test and mutants (wrong equation, side condition dropped). It is needed by V2 (`fib_iter`) and is done after the
+  other phases; V2 does not wait for it. Why: the plan's `fib` example needs the recursion and no other rule gives it.
 
 ## 8. Phases and gates
 
@@ -304,6 +346,11 @@ closed: adding a rule is a decision here.
 Each step: red tests first, then the change, then gates. A step that breaks an existing test stops.
 
 - **L1. Contract syntax and runtime checks (D-P8a).** Red tests: `req_ok` (exit 3), `req_fail` (trap, exit fixed in the spec), `ens_fail`, `inv_fail`, `err_pure_call` (compile error), `err_result_outside_ensures` (compile error). Gate: all pass; `check_rux` zero failures; existing gates unchanged. Depends on: nothing.
+  STATUS (run 2): done. `check_rux` 239/0 (the 10 contract tests and `contract_loop_bound_fail` included); every
+  other gate unchanged (numbers in the run 2 report). Exit code of a failed contract: 63 provisional (D-M16 AMENDED,
+  needs the user). `pure fn` (D-P6) is parsed only before `fn`; `forall` at run time is two checks at i = 0 and
+  i = N-1 (linear bodies only, see `ck_lin`); an index, a call that is not pure, or a `result` outside an ensures is
+  a compile error.
 - **K1. Kernel rule R1 (linear) and propositions (checked in tests, D-P8b).** Red tests: a valid Farkas certificate accepted; a wrong coefficient rejected (mutant); a negative coefficient rejected. Gate: as above, plus the rule's mutants. Depends on: K0 approval.
 - **K2. Rules R2 and R5 (equality, propositional glue).** Same pattern. Depends on K1.
 - **K3. Rule R3 (induction) and R4 (bounded forall).** Depends on K2.
@@ -326,4 +373,8 @@ Each step: red tests first, then the change, then gates. A step that breaks an e
 - Whether R1 to R5 are sufficient for REQ-003 (decided in B2; may need a new rule, which is a decision in section 7).
 - Anything beyond linear arithmetic, induction over naturals, and bounded quantifiers is out of scope for this plan.
 - The i64 wrap-around (D-M6, D-M14): an operation's integer fact is written only when its operands are shown within 2^24. Contracts (requires, invariants) keep the integer meaning, so a contract whose arithmetic can wrap at run time is not shown to match its runtime check; L1 must either bound those operands or check the arithmetic with the wrap. Also: `ob_cert` searches at most 13 hyps, so a long function loses facts (opaque, sound).
+- Run-time contracts (L1): a failed contract exits 63, not 71 (D-M16 AMENDED: SysExit clamps to 0..63). A program's own
+  `sys_exit(63)` looks the same; the test suite cannot tell them apart. A `requires` or `invariant` whose arithmetic
+  wraps at run time is checked with the wrap while the proof keeps the integer meaning (the gap above). A `forall`
+  at run time relies on linearity of its body (checked by `ck_lin`), not on the kernel.
 - The first slice has no `forall` producer, no select/store (R6), no `old()`, `ite`, quantifier over records, contracts on calls through the function table, or `ensures`; these are K1 items left out of the slice (see D-M4).
