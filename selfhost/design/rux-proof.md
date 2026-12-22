@@ -471,9 +471,11 @@ bench, tier0, tier0_f64, bootstrap, all green with the baseline numbers (proof g
   read in this run), and no biz branch rux-proof-b2 is created.
 - G9 (D-P9 on for .rux programs): NOT SWITCHED. The pre-switch list is in `selfhost/design/d-p9-list.txt`: of 387 .rux
   files, 241 get no obligations at all (63 regions without a fixed length, 17 statements not in the slice, 13 undeclared
-  index regions, and others), and 25 have index obligations the kernel refuses (7 of them outside the proof tests and
-  `bench/`: `selfhost/tests/rux/arith.rux`, `effects.rux`, `index_mask.rux`, `arr_index_rw.rux`, `task_stress_chan.rux`,
-  `bench/rul50/ref/RUL50-32.rux`, `selfhost/port_check/import_effects/link_lib.rux`). Turning it on needs a decision on the
+  index regions, and others), and 25 are refused by the kernel: 13 proof tests that must be refused, and 12 others. Of the 12, 7 have
+  index obligations (`selfhost/tests/rux/arith.rux`, `effects.rux`, `index_mask.rux`, `arr_index_rw.rux`,
+  `task_stress_chan.rux`, `bench/rul50/ref/RUL50-32.rux`, `selfhost/port_check/import_effects/link_lib.rux`) and 5 have
+  only contract obligations (`selfhost/tests/rux/contract_*.rux`; `contract_ens_ok.rux` is a passing run-time test that the
+  proof refuses, because its ensures has no certificate: a run-time check is not a proof). Turning it on needs a decision on the
   scope: the slice only, or every program (then the generator must model the whole language).
 - G10 (IR parser and printer for the D-M17 format; round trip; kernel mutants): done for the format: round trip for
   `ir/`, `accept/`; mutants for a changed goal (`flip_goal`), a dropped hyp (`drop_hyp`), a swapped rule (`rule_swapped`),
