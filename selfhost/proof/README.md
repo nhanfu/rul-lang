@@ -18,7 +18,8 @@ One file is a sequence of obligations. Each obligation is exactly these lines, i
     what TEXT              headline of a refusal
     note TEXT              second line of a refusal
     help TEXT              third line of a refusal
-    hyp LIN                zero or more; each hypothesis is LIN >= 0
+    hyp TAG LIN            zero or more; each hypothesis is LIN >= 0, with its source TAG (D-M17):
+                           req, inv, guard, ssa or cell; no tag or another word is a malformed file
     goal LIN               exactly one; the claim is LIN >= 0
     rule R1 C1 ... CK      K = (number of hyp lines) + 1; natural numbers
     rule R4 VAR HI BODY    VAR a name, HI a LIN, BODY an obligation number
@@ -54,7 +55,9 @@ Meaning:
 
 ## Kernel behaviour
 
-- `oblig < F`: checks every obligation. If all are accepted, prints `proved N` to stdout (N = count) and exits 0.
+- `oblig < F`: checks every obligation. If all are accepted, prints one `assume TAG LIN` line for each distinct
+  hypothesis tagged req or inv (D-M17, a superset of the undischarged ones, see rux-proof.md), then `proved N` to
+  stdout (N = count), and exits 0.
   Otherwise prints nothing to stdout, prints one block per refused obligation to stderr, and exits 1.
   A refused obligation prints exactly:
       error: WHAT

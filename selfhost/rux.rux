@@ -46,7 +46,9 @@ const OB_CELL_MAX = 64
 # L1 (D-M16): the ensures clauses of each function (OB_ENS + f) and its pure flag (OB_PURE + f), one entry per function
 const OB_ENS = 3883456
 const OB_PURE = 3899840
-const OB_TOT = 3916224
+# D-M17: the source tag of each fact of OB_FACT (same index): 1 req, 2 inv, 3 guard, 4 ssa, 5 cell
+const OB_FTAG = 3916224
+const OB_TOT = 3981760
 const NM_CAP = 1048576
 const X_CTR = 43
 const E_FORALL = 44
@@ -65,6 +67,7 @@ const G_OBMATH = 2111
 const G_OBBT = 2112
 const G_OBBR = 2113
 const G_OBR4 = 2114
+const G_OBTAG = 2115
 
 region r_src: u8 slot 0 min 0 max SRC_CAP input
 region r_hdr: u8 slot 1 min HDR_CAP max HDR_CAP
@@ -1056,6 +1059,7 @@ K_OB_E4 = "requires on the entry function is not supported: no caller can prove 
 K_OB_E5 = "a call with more than 4 arguments is not supported by the proof slice"
 K_OB_E6 = "an expression with more than 8 variables is not supported by the proof slice"
 K_OB_E7 = "the proof slice ran out of space"
+K_OB_E10 = "internal: a hypothesis has no source tag"
 K_OB_E8 = "a region needs a fixed length (min equal to max) for the proof slice"
 K_OB_E9 = "the region of this index is not declared"
 K_OB_OBL = "obligation "
@@ -1064,6 +1068,11 @@ K_OB_WHAT = "what "
 K_OB_NOTE = "note "
 K_OB_HELP = "help "
 K_OB_HYP = "hyp "
+K_TAG_REQ = "req "
+K_TAG_INV = "inv "
+K_TAG_GUARD = "guard "
+K_TAG_SSA = "ssa "
+K_TAG_CELL = "cell "
 K_OB_GOAL = "goal "
 K_OB_RULE = "rule R1"
 K_OB_NOIDX = "index"
@@ -13267,13 +13276,34 @@ fn rx::ob_cond_math(c: i64) -> i64 {
   return 0
 }
 
-# ob_fact(row): push a hypothesis row >= 0 on the fact stack
+# ob_tag_out(t): the tag word of a source tag (D-M17), with its space
+fn rx::ob_tag_out(t: i64) -> i64 {
+  if t == 1 {
+    rx::puts("K_TAG_REQ.off", "K_TAG_REQ.len")
+  } else if t == 2 {
+    rx::puts("K_TAG_INV.off", "K_TAG_INV.len")
+  } else if t == 3 {
+    rx::puts("K_TAG_GUARD.off", "K_TAG_GUARD.len")
+  } else if t == 4 {
+    rx::puts("K_TAG_SSA.off", "K_TAG_SSA.len")
+  } else {
+    rx::puts("K_TAG_CELL.off", "K_TAG_CELL.len")
+  }
+  return 0
+}
+
+# ob_fact(row): push a hypothesis row >= 0 on the fact stack, with the source tag set in G_OBTAG (D-M17)
 fn rx::ob_fact(row: i64) -> i64 {
   let f = r_globals[G_OBNF]
   if !(f < OB_FACT_MAX) {
     rx::fail(0, "K_OB_E7.off", "K_OB_E7.len")
   }
+  let tg = r_globals[G_OBTAG]
+  if tg == 0 {
+    rx::fail(0, "K_OB_E10.off", "K_OB_E10.len")
+  }
   r_ob[OB_FACT + f] = row
+  r_ob[OB_FTAG + f] = tg
   r_globals[G_OBNF] = f + 1
   return 0
 }
@@ -13634,6 +13664,7 @@ fn rx::ob_forall_req(fe: i64, ct: i64) -> i64 {
   }
   let goal = rx::ob_subst(g0)
   let mark = r_globals[G_OBNF]
+  r_globals[G_OBTAG] = 3
   rx::ob_fact(vrow)
   rx::ob_fact(rx::ob_lin_sum(rx::ob_lin_sum(hrow, rx::ob_lin_const(-1), 1), vrow, -1))
   rx::ob_emit(6, ct, goal, 0)
@@ -13663,6 +13694,7 @@ fn rx::ob_call_reqs(f: i64, ct: i64) -> i64 {
     }
     let mark = r_globals[G_OBNF]
     if !(r_ast[(fe << 3) + "A_KIND"] == E_FORALL) {
+      r_globals[G_OBTAG] = 1
       rx::ob_cond_math(fe)
     }
     let nf1 = r_globals[G_OBNF]
@@ -13898,6 +13930,7 @@ fn rx::ob_stmt(s: i64) -> i64 {
   if k == "S_LET" {
     let row = rx::ob_expr(r_ast[(s << 3) + "A_A"], 0, 1)
     let sym = rx::ob_sym(1, t, rx::ob_nextver())
+    r_globals[G_OBTAG] = 4
     rx::ob_fact_eq(rx::ob_lin_var(sym), row)
     rx::ob_var_add(t, sym)
     return 0
@@ -13905,6 +13938,7 @@ fn rx::ob_stmt(s: i64) -> i64 {
   if k == "S_VAR" {
     let row = rx::ob_expr(r_ast[(s << 3) + "A_A"], 0, 1)
     let sym = rx::ob_sym(1, t, rx::ob_nextver())
+    r_globals[G_OBTAG] = 4
     rx::ob_fact_eq(rx::ob_lin_var(sym), row)
     rx::ob_var_add(t, sym)
     return 0
@@ -13946,6 +13980,7 @@ fn rx::ob_stmt(s: i64) -> i64 {
     }
     let nsym = rx::ob_sym(1, vt, rx::ob_nextver())
     if 0 <= val {
+      r_globals[G_OBTAG] = 4
       rx::ob_fact_eq(rx::ob_lin_var(nsym), val)
     }
     r_ob[OB_VAR + 2 * vi + 1] = nsym
@@ -13954,6 +13989,7 @@ fn rx::ob_stmt(s: i64) -> i64 {
   if k == "S_IF" {
     let c = r_ast[(s << 3) + "A_A"]
     let nf0 = r_globals[G_OBNF]
+    r_globals[G_OBTAG] = 3
     rx::ob_cond(c, 0, 1, 1)
     let sn = rx::ob_snap_save()
     rx::ob_block(r_ast[(s << 3) + "A_B"])
@@ -13961,6 +13997,7 @@ fn rx::ob_stmt(s: i64) -> i64 {
     rx::ob_cell_clear()
     r_globals[G_OBNF] = nf0
     rx::ob_snap_restore(sn)
+    r_globals[G_OBTAG] = 3
     rx::ob_cond(c, 1, 0, 1)
     let el = r_ast[(s << 3) + "A_C"]
     if !(el == 0) {
@@ -13982,6 +14019,7 @@ fn rx::ob_stmt(s: i64) -> i64 {
     if !(inv == 0) {
       let ie = r_ast[(inv << 3) + "A_A"]
       rx::ob_no_index(ie)
+      r_globals[G_OBTAG] = 2
       rx::ob_cond_math(ie)
       let nf1 = r_globals[G_OBNF]
       r_globals[G_OBNF] = nf0
@@ -13997,13 +14035,16 @@ fn rx::ob_stmt(s: i64) -> i64 {
     let sh = rx::ob_snap_save()
     let nv0 = r_globals[G_OBNV]
     if !(inv == 0) {
+      r_globals[G_OBTAG] = 2
       rx::ob_cond_math(r_ast[(inv << 3) + "A_A"])
     }
     let nf3 = r_globals[G_OBNF]
+    r_globals[G_OBTAG] = 3
     rx::ob_cond(cond, 0, 1, 1)
     rx::ob_stmts(body)
     let nfb = r_globals[G_OBNF]
     if !(inv == 0) {
+      r_globals[G_OBTAG] = 2
       rx::ob_cond_math(r_ast[(inv << 3) + "A_A"])
       let nf5 = r_globals[G_OBNF]
       var i2 = nfb
@@ -14018,6 +14059,7 @@ fn rx::ob_stmt(s: i64) -> i64 {
     rx::ob_snap_restore(sh)
     r_globals[G_OBNF] = nf3
     r_globals[G_OBNV] = nv0
+    r_globals[G_OBTAG] = 3
     rx::ob_cond(cond, 1, 0, 1)
     rx::ob_cell_clear()
     return 0
@@ -14436,6 +14478,7 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
   loop {
     break if !(i < nf)
     rx::puts("K_OB_HYP.off", "K_OB_HYP.len")
+    rx::ob_tag_out(r_ob[OB_FTAG + i])
     rx::ob_print_lin(r_ob[OB_FACT + i])
     rx::putnl()
     i = i + 1
@@ -14490,6 +14533,7 @@ fn rx::oblig_fn(f: i64) -> i64 {
     }
     if !(r_ast[(r_ast[(c << 3) + "A_A"] << 3) + "A_KIND"] == E_FORALL) {
       rx::ob_no_index(r_ast[(c << 3) + "A_A"])
+      r_globals[G_OBTAG] = 1
       rx::ob_cond_math(r_ast[(c << 3) + "A_A"])
     }
     c = r_ast[(c << 3) + "A_NEXT"]

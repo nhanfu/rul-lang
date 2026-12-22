@@ -82,6 +82,7 @@ const OB_B2 = 18
 const OB_KV = 19
 
 # r_lin fields of one linear form (form F is at slot 3 * F)
+const FH_N = 524288
 const LF_T0 = 0
 const LF_NT = 1
 const LF_C = 2
@@ -98,6 +99,10 @@ region r_hash: i64 slot 8 min 2097152 max 2097152
 region r_acc: i64 slot 9 min 1052672 max 1052672
 region r_touch: i64 slot 10 min 1024 max 1024
 region r_coef: i64 slot 11 min 270336 max 270336
+# the source tag of each hypothesis, by its form id (D-M17): 1 req, 2 inv, 3 guard, 4 ssa, 5 cell
+region r_htag: i64 slot 12 min 270336 max 270336
+# the printed `assume` forms (D-M17), a hash table of form ids + 1 (0 = empty); it holds at most 270336 forms
+region r_fhash: i64 slot 13 min 524288 max 524288
 
 data d0 {
   KW_OBL = "obligation "
@@ -113,6 +118,12 @@ data d0 {
   KW_R4 = "rule R4"
   KW_R5 = "rule R5"
   KW_PRINT = "--print"
+  KW_T_REQ = "req"
+  KW_T_INV = "inv"
+  KW_T_GUARD = "guard"
+  KW_T_SSA = "ssa"
+  KW_T_CELL = "cell"
+  K_ASSUME = "assume "
   K_ERR = "error: "
   K_ARROW = "  --> "
   K_BAR = "   | "
@@ -144,6 +155,7 @@ data d0 {
   E_MANYO = "more than 4096 obligations"
   E_MANYTERM = "more than 1048576 terms in the file"
   E_MANYCF = "more than 270336 certificate coefficients"
+  E_TAG = "hypothesis has no known source tag (req, inv, guard, ssa or cell)"
 }
 
 # ---------------------------------------------------------------- output
@@ -590,6 +602,132 @@ fn ob::nats(p: i64, e: i64) -> i64 {
   return n
 }
 
+# is_at(p, q, off, len): the input bytes [p, q) are the data text d0[off .. off + len)
+fn ob::is_at(p: i64, q: i64, off: i64, len: i64) -> i64 {
+  if q - p != len {
+    return 0
+  }
+  var i = 0
+  loop {
+    break if !(i < len)
+    if ob::at(p + i) != i64(d0[off + i]) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# tag_at(e): the source tag of a hyp line, from ST_CP up to the space before its form (D-M17). Moves ST_CP past
+# the tag and its space. Returns the tag code 1 req, 2 inv, 3 guard, 4 ssa, 5 cell; any other word is refused.
+fn ob::tag_at(e: i64) -> i64 {
+  let p = r_st[ST_CP]
+  let q = ob::tok(p, e)
+  if q == e {
+    ob::fail("E_TAG.off", "E_TAG.len")
+  }
+  var code = 0
+  if ob::is_at(p, q, "KW_T_REQ.off", "KW_T_REQ.len") == 1 {
+    code = 1
+  }
+  if ob::is_at(p, q, "KW_T_INV.off", "KW_T_INV.len") == 1 {
+    code = 2
+  }
+  if ob::is_at(p, q, "KW_T_GUARD.off", "KW_T_GUARD.len") == 1 {
+    code = 3
+  }
+  if ob::is_at(p, q, "KW_T_SSA.off", "KW_T_SSA.len") == 1 {
+    code = 4
+  }
+  if ob::is_at(p, q, "KW_T_CELL.off", "KW_T_CELL.len") == 1 {
+    code = 5
+  }
+  if code == 0 {
+    ob::fail("E_TAG.off", "E_TAG.len")
+  }
+  r_st[ST_CP] = q + 1
+  return code
+}
+
+# tag_out(code): the tag word of a code (see tag_at)
+fn ob::tag_out(code: i64) -> i64 {
+  if code == 1 {
+    ob::puts("KW_T_REQ.off", "KW_T_REQ.len")
+  } else if code == 2 {
+    ob::puts("KW_T_INV.off", "KW_T_INV.len")
+  } else if code == 3 {
+    ob::puts("KW_T_GUARD.off", "KW_T_GUARD.len")
+  } else if code == 4 {
+    ob::puts("KW_T_SSA.off", "KW_T_SSA.len")
+  } else {
+    ob::puts("KW_T_CELL.off", "KW_T_CELL.len")
+  }
+  return 0
+}
+
+# fhash(f): a hash of the canonical form f (its terms and constant), in [0, FH_N)
+fn ob::fhash(f: i64) -> i64 {
+  let nt = r_lin[3 * f + LF_NT]
+  let t0 = r_lin[3 * f + LF_T0]
+  var h = (r_lin[3 * f + LF_C] + 16777217) & (FH_N - 1)
+  var i = 0
+  loop {
+    break if !(i < nt)
+    let c = r_term[2 * (t0 + i)] + 16777217
+    let nid = r_term[2 * (t0 + i) + 1]
+    h = (h * 31 + c + nid * 7) & (FH_N - 1)
+    i = i + 1
+  }
+  return h
+}
+
+# assume_seen(h): the hyp form h with its tag is already printed as an assumption (then 1). Otherwise it is
+# recorded and 0 is returned. Two hyps are the same assumption when their tags and their forms are equal.
+fn ob::assume_seen(h: i64) -> i64 {
+  var k = ob::fhash(h)
+  loop {
+    let s = r_fhash[k]
+    if s == 0 {
+      r_fhash[k] = h + 1
+      return 0
+    }
+    if r_htag[s - 1] == r_htag[h] && ob::lineq(s - 1, h) == 1 {
+      return 1
+    }
+    k = (k + 1) & (FH_N - 1)
+  }
+  return 0
+}
+
+# assume_all(): after every obligation is accepted, one `assume TAG LIN` line for each distinct hypothesis tagged
+# req or inv (D-M17), in the order of first use. Every such hypothesis is listed, also one that another obligation
+# discharges: the kernel does not match a discharge across functions or across the SSA versions of a loop (a decision).
+fn ob::assume_all() -> i64 {
+  r_st[ST_FD] = 1
+  var o = 0
+  loop {
+    break if !(o < r_st[ST_NOB])
+    let b = o * OBF
+    var i = 0
+    loop {
+      break if !(i < r_ob[b + OB_NH])
+      let h = r_ob[b + OB_H0] + i
+      let t = r_htag[h]
+      if (t == 1 || t == 2) && ob::assume_seen(h) == 0 {
+        ob::puts("K_ASSUME.off", "K_ASSUME.len")
+        ob::tag_out(t)
+        ob::putc(32)
+        ob::putlin(h)
+        ob::putc(10)
+      }
+      i = i + 1
+    }
+    o = o + 1
+  }
+  ob::flush()
+  return 0
+}
+
 # rule_kind(): the number of the rule on the current line (1 to 5), or 0 when the line starts no rule
 fn ob::rule_kind() -> i64 {
   if ob::is("KW_R1.off", "KW_R1.len") == 1 {
@@ -789,7 +927,9 @@ fn ob::obligation() -> i64 {
       ob::fail("E_MANYH.off", "E_MANYH.len")
     }
     r_st[ST_CP] = r_st[ST_LS] + 4
-    ob::lin(r_st[ST_LE])
+    let tg = ob::tag_at(r_st[ST_LE])
+    let hid = ob::lin(r_st[ST_LE])
+    r_htag[hid] = tg
     nh = nh + 1
   }
   r_ob[b + OB_NH] = nh
@@ -1460,6 +1600,8 @@ fn ob::print_all() -> i64 {
     loop {
       break if !(i < r_ob[b + OB_NH])
       ob::puts("KW_HYP.off", "KW_HYP.len")
+      ob::tag_out(r_htag[r_ob[b + OB_H0] + i])
+      ob::putc(32)
       ob::putlin(r_ob[b + OB_H0] + i)
       ob::putc(10)
       i = i + 1
@@ -1575,6 +1717,7 @@ entry fn main() -> i64 {
     ob::report()
     sys_exit(1)
   }
+  ob::assume_all()
   r_st[ST_FD] = 1
   ob::puts("K_PROVED.off", "K_PROVED.len")
   ob::putnat(r_st[ST_NOB])
