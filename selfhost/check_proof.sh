@@ -1,0 +1,76 @@
+#!/bin/sh
+# selfhost/check_proof.sh [NAME...]: the memory-safety proof pipeline (selfhost/design/rux-proof.md, D-P10, D-M1).
+#
+# The kernel selfhost/proof/oblig.rux is built with rulc. Then, for every selfhost/tests/proof/NAME.rux (or the NAMEs given):
+#   NAME.rerr   plain `rux` must fail with exactly this stderr and an empty stdout
+#   otherwise   plain `rulc` must build the program; `rux NAME.rux --oblig` must write the obligations; the kernel must
+#               accept them: stdout = NAME.out, exit 0. With NAME.err the kernel must refuse them instead: stderr =
+#               NAME.err, stdout empty, exit 1. NAME.oblig (when it exists) must equal the obligations byte for byte.
+# For every selfhost/tests/proof/ir/NAME.oblig: `oblig --print` must reproduce the file byte for byte (IR round trip).
+# For every selfhost/tests/proof/mutants/NAME.oblig: the kernel must refuse it: stdout empty, exit 1, stderr = mutants/NAME.err.
+R=$(cd "$(dirname "$0")/.." && pwd)
+B=$R/selfhost/build
+T=$R/selfhost/tests/proof
+W=$(mktemp -d)
+trap 'rm -rf "$W"' EXIT
+pass=0; fail=0
+bad() { echo "FAIL $1: $2"; fail=$((fail+1)); }
+ok() { pass=$((pass+1)); }
+
+if ! "$B/rulc" "$R/selfhost/proof/oblig.rux" "$W/oblig" > /dev/null 2> "$W/kerr"; then
+  echo "FAIL kernel: $(head -n 1 "$W/kerr")"
+  echo "proof tests: pass=0 fail=1"
+  exit 1
+fi
+
+if [ $# -gt 0 ]; then names=$*; else names=$(cd "$T" && ls *.rux | sed 's/\.rux$//'); fi
+for n in $names; do
+  src=$T/$n.rux
+  [ -f "$src" ] || { bad "$n" "missing $src"; continue; }
+  ok=1
+  if [ -f "$T/$n.rerr" ]; then
+    if (cd "$T" && "$B/rux" "$n.rux" < "$src" > "$W/out" 2> "$W/err"); then bad "$n" "rux accepted a program that must fail"; continue; fi
+    [ -s "$W/out" ] && { bad "$n" "stdout not empty on error"; continue; }
+    cmp -s "$W/err" "$T/$n.rerr" || { bad "$n" "error text differs: $(head -n 1 "$W/err")"; continue; }
+    ok
+    continue
+  fi
+  if ! (cd "$T" && "$B/rulc" "$n.rux" "$W/$n.exe") > /dev/null 2> "$W/err"; then
+    bad "$n" "rulc rejects the program: $(head -n 1 "$W/err")"; continue
+  fi
+  if ! (cd "$T" && "$B/rux" "$n.rux" --oblig < "$src") > "$W/obl" 2> "$W/err"; then
+    bad "$n" "rux --oblig failed: $(head -n 1 "$W/err")"; continue
+  fi
+  if [ -f "$T/$n.oblig" ]; then
+    cmp -s "$W/obl" "$T/$n.oblig" || { bad "$n" "obligations differ from $n.oblig"; continue; }
+  fi
+  if [ -f "$T/$n.err" ]; then
+    if "$W/oblig" < "$W/obl" > "$W/out" 2> "$W/err"; then bad "$n" "kernel accepted the obligations"; continue; fi
+    [ -s "$W/out" ] && { bad "$n" "stdout not empty on refusal"; continue; }
+    cmp -s "$W/err" "$T/$n.err" || { bad "$n" "refusal text differs: $(head -n 1 "$W/err")"; continue; }
+  else
+    if ! "$W/oblig" < "$W/obl" > "$W/out" 2> "$W/err"; then bad "$n" "kernel refuses: $(head -n 1 "$W/err")"; continue; fi
+    cmp -s "$W/out" "$T/$n.out" || { bad "$n" "kernel output differs"; continue; }
+  fi
+  ok
+done
+
+for f in "$T"/ir/*.oblig; do
+  [ -f "$f" ] || continue
+  n=$(basename "$f" .oblig)
+  if ! "$W/oblig" --print < "$f" > "$W/p" 2> "$W/err"; then bad "ir/$n" "kernel rejects the IR: $(head -n 1 "$W/err")"; continue; fi
+  cmp -s "$W/p" "$f" || { bad "ir/$n" "round trip differs"; continue; }
+  ok
+done
+
+for f in "$T"/mutants/*.oblig; do
+  [ -f "$f" ] || continue
+  n=$(basename "$f" .oblig)
+  if "$W/oblig" < "$f" > "$W/out" 2> "$W/err"; then bad "mutant/$n" "kernel accepted a mutant"; continue; fi
+  [ -s "$W/out" ] && { bad "mutant/$n" "stdout not empty on refusal"; continue; }
+  cmp -s "$W/err" "$T/mutants/$n.err" || { bad "mutant/$n" "refusal text differs: $(head -n 1 "$W/err")"; continue; }
+  ok
+done
+
+echo "proof tests: pass=$pass fail=$fail"
+[ $fail -eq 0 ]

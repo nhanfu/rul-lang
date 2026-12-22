@@ -1,0 +1,60 @@
+# selfhost/proof: the kernel of the Rux proof pipeline
+
+Design: `selfhost/design/rux-proof.md` (D-P10 layers, D-M1..D-M8 for this slice).
+Pipeline and tests: `selfhost/check_proof.sh`, tests in `selfhost/tests/proof`.
+
+    rux NAME.rux --oblig < NAME.rux > NAME.oblig     front end (layer 1): writes the obligations
+    oblig < NAME.oblig                              kernel (layer 3): checks them
+    oblig --print < NAME.oblig                      prints the canonical IR (round trip)
+
+The kernel reads only the `.oblig` text. It does not read Rux source and does not search: it checks.
+
+## The IR (`.oblig`, version 1)
+
+One file is a sequence of obligations. Each obligation is exactly these lines, in this order:
+
+    obligation N           N = 1, 2, 3, ... in file order (consecutive, from 1)
+    at TEXT                source position, free text to end of line
+    what TEXT              headline of a refusal
+    note TEXT              second line of a refusal
+    help TEXT              third line of a refusal
+    hyp LIN                zero or more; each hypothesis is LIN >= 0
+    goal LIN               exactly one; the claim is LIN >= 0
+    rule R1 C1 ... CK      K = (number of hyp lines) + 1; natural numbers
+    rule R4 VAR HI BODY    VAR a name, HI a LIN, BODY an obligation number
+
+Every line ends with one newline. No blank lines, no comments, no leading spaces.
+
+A linear form LIN is one or more terms separated by a single space, or the single word `0`:
+- a term is `COEF*NAME` (COEF a signed integer, written without `+`) or a plain integer (the constant);
+- a NAME matches `[A-Za-z_$#][A-Za-z0-9_$#]*`;
+- canonical: the names are in strictly increasing bytewise order, no name repeats, no coefficient is 0, a
+  constant comes last and is omitted when 0, and integers have no leading `+`, no leading zero, no `-0`.
+- A non-canonical LIN is refused, not rewritten.
+- Limits: |integer| <= 2^24, at most 8 terms per LIN, at most 64 hyp lines per obligation, at most 4096 obligations.
+
+Meaning:
+- R1 (linear, over the integers, with tightening). Let H be the hyps and g the goal. Use -g-1 (the negated goal). Tighten
+  each atom a (a LIN >= 0): let d be the gcd of its variable coefficients (d = 1 when there are none); the atom becomes
+  (each coefficient / d) and the constant floor(constant / d). The certificate C1..CK (K = H+1) is accepted when
+  C1*h1 + ... + CH*hH + C(H+1)*(-g-1), with the tightened atoms, has no variable and a negative constant.
+- R4 (bounded forall). `rule R4 VAR HI BODY` on an obligation with goal G and hyps H claims: for all VAR with
+  0 <= VAR < HI, G holds. Accepted when: VAR does not occur in any hyp of H or in HI; BODY < this number and BODY was
+  accepted; the goal of BODY equals G; every hyp of H is a hyp of BODY; BODY has the hyp `1*VAR` and the hyp `HI - 1 - VAR`
+  (after canonical form).
+- An obligation is accepted when its rule holds. Obligations are checked in file order and a rule may refer only to
+  earlier obligations, so there are no cycles.
+
+## Kernel behaviour
+
+- `oblig < F`: checks every obligation. If all are accepted, prints `proved N` to stdout (N = count) and exits 0.
+  Otherwise prints nothing to stdout, prints one block per refused obligation to stderr, and exits 1.
+  A refused obligation prints exactly:
+      error: WHAT
+        --> AT
+         | NOTE
+         = help: HELP
+- A malformed file: prints `oblig: line L: REASON` to stderr, prints nothing to stdout, exits 1 and stops. Reasons used by
+  the tests: `linear form is not canonical`, `certificate coefficient is not a natural number`.
+- `oblig --print < F`: prints the parsed file in the canonical form above. For a file in canonical form the output is
+  byte for byte the input (`ir/*.oblig`).

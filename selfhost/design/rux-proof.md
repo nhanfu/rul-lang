@@ -158,6 +158,74 @@ closed: adding a rule is a decision here.
   Gate G10: the IR format has a parser and a printer; round trip is byte-identical on the corpus of D-P9 and K1
   examples; the kernel rejects each mutated IR entry (goal changed, hypothesis dropped, rule swapped).
 
+- D-M1. First proof slice: pipeline and scope (decided while implementing; the user asked for the slice on 2026-12-22).
+  The slice proves that every region index of a few opt-in `.rux` programs is in bounds (D-P9, 0 <= e < N), and that an
+  out-of-range program is refused. Pipeline: `rux NAME.rux --oblig` (the front end, layer 1, writes `.oblig`); the kernel
+  `selfhost/proof/oblig.rux` (layer 3) reads it; `selfhost/check_proof.sh` runs both over `selfhost/tests/proof`.
+  `check_rux.sh` is unchanged: it runs `rux` only, and the proof tests need the kernel. The D-P9 switch is per program
+  (the programs of the slice), not global: a global switch needs the list of every corpus program with an unproven index
+  and its source fix, which is a separate step. Why: keeps the bootstrap, the corpus and every gate number unchanged.
+  How to apply: a program joins the slice by being added to `selfhost/tests/proof` with `NAME.out` (proved) or `NAME.err`
+  (refused). Do not add a global check without the list of programs first.
+
+- D-M2. Obligation IR v1 (`.oblig`, text, the only input of the kernel). Each obligation is 6 fixed lines plus hypotheses
+  and one rule line, in this order: `obligation N` (N counts from 1), `at FILE:LINE:COL`, `what TEXT`, `note TEXT`,
+  `help TEXT`, `hyp LIN` (zero or more), `goal LIN`, `rule R1 C1 .. CK` or `rule R4 VAR HI BODY`. A linear form LIN is
+  terms separated by one space: `COEF*NAME` or an integer; names match `[A-Za-z_$#][A-Za-z0-9_$#]*`, the constant comes last,
+  names are sorted bytewise and not repeated, zero coefficients and a zero constant are omitted, and the empty form is `0`.
+  A LIN is an integer expression, read as `LIN >= 0` for hyp and goal. Integers have |x| <= 2^24 and a LIN has at most 8
+  terms. Why: one canonical text makes the round trip (`oblig --print` reproduces the file) a real test, and the bound
+  keeps every product and sum of the kernel far from i64 overflow, so a bad input cannot fake a contradiction.
+  The kernel refuses a non-canonical LIN instead of normalising it. How to apply: the generator prints canonical text;
+  the kernel is the only reader. The format is written down in `selfhost/proof/README.md`.
+
+- D-M3. Rule R1 (linear arithmetic over the integers, with tightening). For hypotheses h_1..h_H and the goal g, the
+  kernel uses the negated goal -g-1 >= 0 and tightens each atom: with g_a the gcd of its variable coefficients,
+  the atom becomes (coefficients / g_a) and the constant floor(c / g_a) (valid because the left side is an integer).
+  The certificate has H+1 natural numbers (at most 2^24): one per hypothesis, then one for the negated goal. It is
+  accepted when the weighted sum has no variable and a negative constant. Why: that is the Farkas check over the integers
+  and nothing else. The search for the certificate is in the generator, which is outside the trusted base; a wrong or
+  missing certificate is refused. How to apply: the generator searches coefficients in {0,1}; a richer search is a
+  generator change only.
+
+- D-M4. Rule R4 (bounded forall, fresh variable). `rule R4 VAR HI BODY` on an obligation with goal G and hypotheses H
+  claims: for every VAR with 0 <= VAR < HI, G holds. Accepted when VAR occurs in neither H nor HI, BODY is an earlier
+  obligation (BODY < N, so there are no cycles) that the kernel has accepted, its goal equals G, its hypotheses contain
+  every hypothesis of H, `1*VAR` (the side condition 0 <= VAR) and `HI - 1 - VAR` (the side condition VAR < HI).
+  Why: the side conditions are what makes the body hold for every value in range; each one has a mutant.
+  The rule has no producer in this slice (no `forall` syntax yet): it is tested only through the IR (`ir/forall.oblig`,
+  `mutants/drop_side_r4`, `mutants/cyclic_r4`).
+  R6 (select/store, read after write) is NOT implemented in this slice. Reason: the bounds obligations use the indexes
+  only, and an index read from a region is an opaque symbol with no fact, so an obligation on it is refused, which is safe.
+  A rule with no obligation that needs it would be untested trusted code. How to apply: add R6 with its own decision
+  when a program needs a value read after a write, with a region-version model in the IR.
+
+- D-M5. Facts the generator uses, and what is sound. Facts in scope: the `requires` of the function (split at `&&`); the
+  conditions of enclosing `while` loops and `if` branches (the negation for an `else`, for comparisons only); the
+  `invariant` of enclosing loops. Each `var`/`let` and assignment makes a new symbol `NAME#V` (SSA) with an equality as
+  two hypotheses. A value the generator cannot write as a linear form is an opaque symbol `$V` with no fact. Variables
+  assigned in a loop body are replaced by fresh symbols at the loop head, and after an `if` by fresh symbols when a
+  branch assigns them. Each loop invariant atom gives two obligations: on entry, and after the body (preservation).
+  An invariant is assumed only because these obligations are checked. Why: an invariant that is assumed without its
+  preservation proof is unsound (a body can set i to 100 and the invariant still be assumed). Dropping a fact is always
+  sound; adding one is not, so every construct the generator does not model is dropped or made opaque.
+  A `requires` on the entry function is refused: no caller can prove it and its runtime check is L1 (not in this slice).
+  How to apply: a new construct first gets a red test in `selfhost/tests/proof`.
+
+- D-M6. Arithmetic is over the mathematical integers. The i64 wrap-around of `+`, `-`, `*` is not modelled. A program
+  whose index arithmetic may overflow is therefore not proved: this is a known gap, not a claim. It is listed in
+  section 10. How to apply: before a proof of an index that involves arithmetic on large values, model the wrap-around
+  as an obligation of its own (a new decision), never as an assumption.
+
+- D-M7. `requires` and `invariant` are parsed by every `rux` run and ignored by lowering: no runtime check is emitted
+  (L1 is not done). Why: the proofs of the slice cover every call site of the proven programs, so the runtime check
+  adds nothing to them, and the check itself is a separate step (D-P8a, L1). How to apply: L1 adds `If !e Trap End`
+  for each contract; until then a contract is a proof obligation only.
+
+- D-M8. An index with `@bound(N)` (`R[e] @bound(N)`) is not an obligation of the pipeline: vfy already checks its mask
+  proof (rux-types W4). Why: no double check, and the existing check stays the one that proves it. How to apply: a
+  program in the slice that uses `@bound` on an access is accepted by the pipeline for that access only.
+
 ## 8. Phases and gates
 
 - **L2. Benchmark gate for contract overhead (D-P8a).** Measure `debit` with and without contracts on a 16-slot array
