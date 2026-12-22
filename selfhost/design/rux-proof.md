@@ -2066,3 +2066,77 @@ Next (the lead decides):
 (v) MAXOB 8192 and the derived constants (MAXLIN, MAXCOEF) once the obligation count of ok_ledger_n is measured (about 4400
     at n = 10, the estimate of run 25; not measured).
 
+
+## 35. Status after run 27 (brief-unified-11, ok_ledger_n, n = 4; start commit 41edd36; NO generator change kept, the gate stays OPEN)
+
+Result in one line: the two gate items of run 27 are OPEN. The ensures total(4) == snap[0] of the n = 4 ledger is still
+refused, and the frame of the sum under symbolic stores (item 2) is not built. The cause of the refusal is not the one
+the brief named (see below). The experiment that made the store values linear is kept as a diff, not in the sources.
+
+Corrections to the brief (run 27 inputs):
+- There is no run 27 section in this file before this one: the last section was 34 (run 26). The commits d69795e and 41edd36
+  carry D-P56 to D-P58 and D-M12 (refinement); their text is in the code comments only.
+- D-P56 is taken (call-site requires, d69795e). The decision for item 2 is numbered D-P60 here; the chain selection of this
+  run is D-P59 (not adopted).
+- The error "exit 72" was not reproduced. No exit code 72 is defined in the generator, the kernel or this file. The
+  reproducible refusal is the kernel's exit 1 (ensures may not hold, at the ensures line of the return of post).
+
+Measured on 41edd36 (bootstrap ok, stage 2 == stage 3; check_proof 218 pass / 0 fail, 12.7 s; the baseline is the archive of
+HEAD built in a clean copy):
+- The n = 4 scratch program (spec fn total(n) recursive, total(4) == snap[0] in requires and ensures of post; the sum of the
+  body written out in transfer; the copy is not committed, the biz source is untouched): 1041 obligations, 29851 lines; the
+  kernel refuses at the ensures (exit 1). The two ensures obligations (goal total(4) - snap[0] >= 0 and <= 0) carry 24 hyps
+  each and an R1 certificate that is printed as zeros (no certificate found). The goal has 25 rows (> 14, the mask search
+  limit): ob_lp is tried and gives nothing.
+- Why the sum cannot be framed (cause, measured by probes; not the fact cut the brief assumed): the store values are opaque
+  symbols. ob_arith (D-M14) makes bal[src] - amt opaque when a bound of bal[src] is not provable from the facts in scope.
+  Bounds on the entry cells can be written as requires (|bal[i]| <= 10^6 for each constant index and for bal[src], bal[dst];
+  the literal 16777216 is not a constant of ob_expr, which takes v < 2^24: use a smaller bound). With them, a store
+  `bal[src] = bal[src] - amt` is linear, but `bal[dst] = bal[dst] + amt - fee` after it stays opaque: the bound of the
+  cell at version 1 needs the R14 link, which the bound check does not use. Reading the values into locals first
+  (`let b = bal[dst]`) makes the store linear only when the bound chain is selected: b = cell (an equality), the cell bounds
+  (pass 2), and for fee the chain fee >= 0 with fee <= amt <= 10^6 (two inequalities, pass 2 of the relation).
+- Selection (ob_select_np, D-P58): for a bound np = 1, so the cell bounds of a 2-hop chain are not reached (the probe with
+  let a and let b, and the store at dst only, shows the same). With np = 3 the chain is reached, but the selected set then
+  has more than 13 rows and the mask search is skipped; the LP does not find a certificate on that set. The selection
+  cap (OB_SEL_MAX 24 -> 32) changes nothing: the count of selected facts is set by the relation, not by the cap.
+- A debug build (failt messages as flags, removed after use) showed: the failing check is the upper bound of b + amt,
+  the selected set holds the dst cell bound, and its size is above 13 (the LP path).
+
+Experiment D-P59 (chain selection as fallback, generator only, kernel unchanged; kept as selfhost/design/rux-proof-run27-d59-selection.diff,
+not applied):
+- ob_select_np tries, when the default selection has no certificate (checked by ob_cert), a chain selection (3 passes; an
+  equality marks its symbols, an inequality does not), then the default with 3 passes, and keeps the default when all fail
+  (the output of the failing case is unchanged). Candidates are checked with the 0/1 mask search only, at most 13 rows
+  (cheap mode, no 3^12, 17^4 or LP pass). Candidates run only for bound checks (ob_fits and ob_bound_emit, the same
+  decision in both). ob_cert has a memo keyed by (goal, window, count, facts, selection id).
+- Result: check_proof 218 pass / 0 fail with the goldens unchanged (no existing .oblig or .out is edited). The n = 4 body
+  with the locals gets linear store values (1061 obligations); the ensures is still refused (item 2 is missing).
+  Cost: check_proof 35 s against 12.7 s (the fib tests bad_fib_nouse 0.25 s -> 13 s: the failing bound checks of a fib
+  program run the candidates). The 10-row cheap limit makes the n = 4 stores opaque again; 13 rows restores them.
+  A probe with twelve duplicate requires of fee (more than 13 facts share a symbol) refuses the chain again: the
+  fallback is fragile, not a rule.
+- The check of the cheap mode and the memo was done on bisected builds (the ob_cert memo is neutral in time; the
+  candidates account for the whole cost). Not adopted: no gate item is reached, and the cost is 2.8 times on check_proof.
+
+Item 2 (the frame of the sum under symbolic stores), not built. Proposal D-P60 (for the next run):
+- The sum over the region at a version is the spec sum (R15, the rapp atoms). A store at a symbolic index S from version v
+  to v + 1 changes exactly one cell: the frame needs one R14 per cell and per direction (4 cells, 2 directions, 3 stores:
+  24 links), each with its case fact as a hyp (D-P51). That is linear in the stores, not a product, provided each R14 is
+  one obligation (the case split of R5 is not used here). The sum then needs one certificate over those 24 links and the
+  store values: 25 to 30 rows, above the mask limit (LP only).
+- Fixed split: split by the index of the first store only (the three stores of post are src, dst, 3; the constant 3 needs
+  no split), giving at most 2 x 2 children (src vs 0..3 is decided by the requires src < 4 and src != 3, dst the same).
+  This is the "3 stores fixed" option of the brief; the product over all stores is 2^(cells x stores) and is not built.
+- TCB: none new (R14 and R1 exist). Kernel unchanged (3997 lines, cap 4000 D-P50 kept). Generator: not estimated (the
+  selection of 25 to 30 rows needs an LP that accepts them; measure first).
+
+Business and recommendation (the lead decides):
+- B4 (n = 4 accounts, symbolic src and dst) needs three generator items: the bound chain of the stores (D-P59, costly as
+  measured, or a state invariant of the balances, which is a source change in biz), the sum frame under symbolic stores
+  (D-P60, not built), and the call-ensures instantiation (snap[0] = total(4) at the call of post). Each is one or more
+  runs, and the check cost of the proof gate grows with each.
+- Recommendation: narrow B4 and B6 to constant-index stores for the next run (a transfer between constant accounts, or
+  the source keeps the sum over locals), and keep ok_ledger_n (symbolic index) as its own item under D-P60. Continue B4
+  only after the bounds invariant (iv) is decided: it removes the chain problem at its root.
+- The mutant of item 1 (bal[1] = bal[1] + amt + 1) was not run: the ensures it targets is not accepted yet.

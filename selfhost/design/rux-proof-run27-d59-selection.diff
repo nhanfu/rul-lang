@@ -1,0 +1,252 @@
+diff --git a/selfhost/check_proof.sh b/selfhost/check_proof.sh
+index b70929e..4178a45 100644
+--- a/selfhost/check_proof.sh
++++ b/selfhost/check_proof.sh
+@@ -201,7 +201,7 @@ fi
+ # before thirteen lets. The copy is built by the bootstrap steps (rux, asm, vfy, x64).
+ M4=$W/gen_r9
+ mkdir -p "$M4"
+-sed '/^fn rx::ob_select_np(/,/^}/ s/if rx::ob_row_marked(r_ob\[OB_FACT + f\], ep) == 1 {/if 1 == 1 {/' "$R/selfhost/rux.rux" > "$M4/rux.rux"
++sed '/^fn rx::ob_select_pass(/,/^}/ s/if rx::ob_row_marked(r_ob\[OB_FACT + f\], ep) == 1 {/if 1 == 1 {/' "$R/selfhost/rux.rux" > "$M4/rux.rux"
+ if cmp -s "$M4/rux.rux" "$R/selfhost/rux.rux"; then
+   bad "relation" "the mutation did not apply to selfhost/rux.rux"
+ elif ! "$B/rux" rux.rux < "$M4/rux.rux" > "$M4/low.rul" 2> /dev/null \
+diff --git a/selfhost/rux.rux b/selfhost/rux.rux
+index 6b9cbfc..26868fc 100644
+--- a/selfhost/rux.rux
++++ b/selfhost/rux.rux
+@@ -103,6 +103,20 @@ const G_OBRAN = 3641
+ const G_OBWR = 3642
+ # D-P58 (run 27): the relation passes of the fact selection of a bound (ob_fits, ob_bound_emit): 1; 0 is the default (3 passes)
+ const G_OBSELP = 3643
++# D-P59 (run 27): the memo of ob_cert (ON, goal, h0, nh, facts, selection id at the call, selection id, result, CBS, LP)
++const G_CMK_ON = 3644
++const G_CMK_GOAL = 3645
++const G_CMK_H0 = 3646
++const G_CMK_NH = 3647
++const G_CMK_NF = 3648
++const G_CMK_SEL = 3649
++const G_CMK_SID = 3650
++const G_CMK_RES = 3651
++const G_CMK_CBS = 3652
++const G_CMK_LP = 3653
++const G_CMK_CHEAP = 3654
++# D-P59: 1 while a bound is checked (ob_fits) or emitted (ob_bound_emit): only then the chain candidates are tried
++const G_CMK_FB = 3655
+ const NM_CAP = 1048576
+ const X_CTR = 43
+ const E_FORALL = 44
+@@ -13726,6 +13740,13 @@ fn rx::ob_poly_mul(a: i64, b: i64) -> i64 {
+ # ob_fits(row): 1 when the generator can show |row| <= 2^24 (D-M6): a constant by its value, a form by two
+ # certificates from the facts in scope (2^24 - row >= 0 and row + 2^24 >= 0). Nothing is written when 0.
+ fn rx::ob_fits(row: i64) -> i64 {
++  r_globals[G_CMK_FB] = 1
++  let fr = rx::ob_fits_raw(row)
++  r_globals[G_CMK_FB] = 0
++  return fr
++}
++
++fn rx::ob_fits_raw(row: i64) -> i64 {
+   if r_ob[OB_LIN + row * 24] == 0 {
+     let c = r_ob[OB_LIN + row * 24 + 1]
+     if -16777216 <= c {
+@@ -13761,8 +13782,10 @@ fn rx::ob_bound_emit(row: i64, at: i64) -> i64 {
+   }
+   # D-P58 (run 27): the two bounds select their facts by one pass (as ob_fits did, so the kernel sees the same certificate)
+   r_globals[G_OBSELP] = 1
++  r_globals[G_CMK_FB] = 1
+   rx::ob_emit(5, at, rx::ob_lin_sum(rx::ob_lin_const(16777216), row, -1), 0)
+   rx::ob_emit(5, at, rx::ob_lin_sum(row, rx::ob_lin_const(16777216), 1), 0)
++  r_globals[G_CMK_FB] = 0
+   r_globals[G_OBSELP] = 0
+   return 0
+ }
+@@ -16083,6 +16106,7 @@ fn rx::ob_select_x(goal: i64, extra: i64, h0: i64) -> i64 {
+ # only the facts that share a symbol with the goal, so that the certificate stays within 14 rows, the mask search)
+ fn rx::ob_select_np(goal: i64, extra: i64, h0: i64, np: i64) -> i64 {
+   let nf = r_globals[G_OBNF]
++  r_globals[G_CMK_SID] = r_globals[G_CMK_SID] + 1
+   r_globals[G_OBSELM] = 0
+   r_globals[G_OBSELC] = nf - h0
+   if nf - h0 <= 13 {
+@@ -16092,6 +16116,37 @@ fn rx::ob_select_np(goal: i64, extra: i64, h0: i64, np: i64) -> i64 {
+     return nf - h0
+   }
+   r_globals[G_OBSELM] = 1
++  let c2 = rx::ob_select_pass(goal, extra, h0, 2 * np)
++  # D-P59 (run 27): the default selection has no certificate: the next candidates are tried in order, each by its own
++  # certificate search: a chain selection (3 passes; an equality marks its symbols, an inequality does not), then the
++  # default with 3 passes. When none of them has a certificate, the default selection is written again (output unchanged).
++  if r_globals[G_CMK_FB] == 1 && rx::ob_cert(goal, h0, c2) == 0 {
++    r_globals[G_CMK_CHEAP] = 1
++    let c3 = rx::ob_select_pass(goal, extra, h0, 7)
++    if rx::ob_cert(goal, h0, c3) != 0 {
++      r_globals[G_CMK_CHEAP] = 0
++      return c3
++    }
++    let c4 = rx::ob_select_pass(goal, extra, h0, 6)
++    if rx::ob_cert(goal, h0, c4) != 0 {
++      r_globals[G_CMK_CHEAP] = 0
++      return c4
++    }
++    r_globals[G_CMK_CHEAP] = 0
++    let d = rx::ob_select_pass(goal, extra, h0, 2 * np)
++    rx::ob_cmk_set(goal, h0, d, 0)
++    return d
++  }
++  return c2
++}
++
++# ob_select_pass(goal, extra, h0, mode): np = mode / 2 passes of the relation (D-P58), the selection in OB_SEL; returns its count.
++# mode & 1 = 0: every picked fact marks its symbols; = 1: only an equality (ob_row_is_eq) marks its symbols (D-P59)
++fn rx::ob_select_pass(goal: i64, extra: i64, h0: i64, mode: i64) -> i64 {
++  let np = mode >> 1
++  let chain = mode & 1
++  r_globals[G_CMK_SID] = r_globals[G_CMK_SID] + 1
++  let nf = r_globals[G_OBNF]
+   let ep = r_globals[G_OBEPOCH] + 1
+   r_globals[G_OBEPOCH] = ep
+   rx::ob_mark_row(goal, ep)
+@@ -16110,7 +16165,13 @@ fn rx::ob_select_np(goal: i64, extra: i64, h0: i64, np: i64) -> i64 {
+           if rx::ob_row_marked(r_ob[OB_FACT + f], ep) == 1 {
+             r_ob[OB_FSEL + f] = ep
+             cnt = cnt + 1
+-            rx::ob_mark_row(r_ob[OB_FACT + f], ep)
++            if chain == 0 {
++              rx::ob_mark_row(r_ob[OB_FACT + f], ep)
++            } else {
++              if rx::ob_row_is_eq(r_ob[OB_FACT + f], h0) == 1 {
++                rx::ob_mark_row(r_ob[OB_FACT + f], ep)
++              }
++            }
+           }
+         }
+       }
+@@ -16132,6 +16193,55 @@ fn rx::ob_select_np(goal: i64, extra: i64, h0: i64, np: i64) -> i64 {
+   return c2
+ }
+ 
++# ob_lin_negeq(a, b): 1 when a + b is the zero form (the same symbols with opposite coefficients, the constants summing to 0).
++# It allocates no row (ob_lin_new is never reset, so the check must not allocate).
++fn rx::ob_lin_negeq(a: i64, b: i64) -> i64 {
++  let ba = OB_LIN + a * 24
++  let bb = OB_LIN + b * 24
++  let n = r_ob[ba]
++  if !(n == r_ob[bb]) {
++    return 0
++  }
++  if !(r_ob[ba + 1] + r_ob[bb + 1] == 0) {
++    return 0
++  }
++  var k = 0
++  loop {
++    break if !(k < n)
++    var j = 0
++    var found = 0
++    loop {
++      break if !(j < n)
++      if r_ob[bb + 2 + 2 * j] == r_ob[ba + 2 + 2 * k] {
++        if r_ob[bb + 3 + 2 * j] + r_ob[ba + 3 + 2 * k] == 0 {
++          found = 1
++        }
++        break
++      }
++      j = j + 1
++    }
++    if found == 0 {
++      return 0
++    }
++    k = k + 1
++  }
++  return 1
++}
++
++# ob_row_is_eq(row, h0): 1 when the window (facts h0..nf) holds the fact -row (so row is an equality: a cell link or an ssa definition, D-P59)
++fn rx::ob_row_is_eq(row: i64, h0: i64) -> i64 {
++  let nf = r_globals[G_OBNF]
++  var f = h0
++  loop {
++    break if !(f < nf)
++    if rx::ob_lin_negeq(row, r_ob[OB_FACT + f]) == 1 {
++      return 1
++    }
++    f = f + 1
++  }
++  return 0
++}
++
+ # ob_fact_at(j, h0): the fact index of the j-th hypothesis of the next certificate
+ fn rx::ob_fact_at(j: i64, h0: i64) -> i64 {
+   if r_globals[G_OBSELM] == 1 {
+@@ -16142,7 +16252,39 @@ fn rx::ob_fact_at(j: i64, h0: i64) -> i64 {
+ 
+ # ob_cert(goal, h0, nh): a coefficient mask (bit j: hypothesis h0 + j, bit nh: the negated goal -g-1) for which
+ # the kernel's check holds, or 0 when none is found with coefficients in {0,1} (the generator is not trusted)
++# D-P59 (run 27): ob_cert with a memo of the last call: the selection calls it, then its caller calls it again with the same
++# goal, window, count and selection, so the second call returns the first (G_CMK_*: the selection id bumps at each selection)
+ fn rx::ob_cert(goal: i64, h0: i64, nh: i64) -> i64 {
++  let nf = r_globals[G_OBNF]
++  if r_globals[G_CMK_ON] == 1 {
++    if r_globals[G_CMK_GOAL] == goal && r_globals[G_CMK_H0] == h0 && r_globals[G_CMK_NH] == nh {
++      if r_globals[G_CMK_NF] == nf && r_globals[G_CMK_SEL] == r_globals[G_CMK_SID] {
++        r_globals[G_OBLP] = r_globals[G_CMK_LP]
++        r_globals[G_OBCBS] = r_globals[G_CMK_CBS]
++        return r_globals[G_CMK_RES]
++      }
++    }
++  }
++  let res = rx::ob_cert_raw(goal, h0, nh)
++  rx::ob_cmk_set(goal, h0, nh, res)
++  return res
++}
++
++# ob_cmk_set(goal, h0, nh, res): the memo of ob_cert holds this result for the current selection (G_CMK_SID)
++fn rx::ob_cmk_set(goal: i64, h0: i64, nh: i64, res: i64) -> i64 {
++  r_globals[G_CMK_ON] = 1
++  r_globals[G_CMK_GOAL] = goal
++  r_globals[G_CMK_H0] = h0
++  r_globals[G_CMK_NH] = nh
++  r_globals[G_CMK_NF] = r_globals[G_OBNF]
++  r_globals[G_CMK_SEL] = r_globals[G_CMK_SID]
++  r_globals[G_CMK_RES] = res
++  r_globals[G_CMK_CBS] = r_globals[G_OBCBS]
++  r_globals[G_CMK_LP] = r_globals[G_OBLP]
++  return 0
++}
++
++fn rx::ob_cert_raw(goal: i64, h0: i64, nh: i64) -> i64 {
+   r_globals[G_OBLP] = 0
+   let m = nh + 1
+   var j = 0
+@@ -16154,6 +16296,9 @@ fn rx::ob_cert(goal: i64, h0: i64, nh: i64) -> i64 {
+   r_ob[OB_TMP + 160 + nh] = rx::ob_tighten(rx::ob_lin_sum(rx::ob_lin_const(-1), goal, -1))
+   if 14 < m {
+     # D-P21: more than 14 rows: no mask search (its cost is 2^m), the simplex only
++    if r_globals[G_CMK_CHEAP] == 1 {
++      return 0
++    }
+     if rx::ob_lp(m) == 1 {
+       r_globals[G_OBLP] = 1
+       r_globals[G_OBCBS] = 0
+@@ -16161,6 +16306,10 @@ fn rx::ob_cert(goal: i64, h0: i64, nh: i64) -> i64 {
+     }
+     return 0
+   }
++  # D-P59: the cheap mode (a candidate selection) searches only up to 13 rows
++  if r_globals[G_CMK_CHEAP] == 1 && 13 < m {
++    return 0
++  }
+   let total = 1 << m
+   var mk = 1
+   loop {
+@@ -16171,6 +16320,10 @@ fn rx::ob_cert(goal: i64, h0: i64, nh: i64) -> i64 {
+     }
+     mk = mk + 1
+   }
++  # D-P59: a candidate selection is checked with the 0/1 mask only, at most 10 rows (cheap mode, G_CMK_CHEAP)
++  if r_globals[G_CMK_CHEAP] == 1 {
++    return 0
++  }
+   # D-M21: a second pass with coefficients in {0, 1, 2} for at most 12 rows (3^12 vectors). A coefficient 2 is
+   # needed when a goal has a factor 2 (2 * s >= 0 from s >= 0). The vector is the code of base 3 (digit j: row j).
+   if m <= 12 {
