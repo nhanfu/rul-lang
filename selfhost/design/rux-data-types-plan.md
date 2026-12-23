@@ -6,9 +6,9 @@ Each step is gated like the I/O work: red tests first, then the change, then the
 
 ## 1. Goal
 
-Programs can model real data (records, variants with data, optional values, results) and the proof kernel still
-accepts only what is memory safe. Every new type lowers to regions, so the existing bounds, typestate and region size
-checks keep applying. A new type adds no new trusted rule unless a decision in section 5 says so.
+Programs can model real data (records, variants with data, optional values, results, generic containers) and the
+proof kernel still accepts only what is memory safe. Every new type lowers to regions, so the existing bounds, typestate
+and region size checks keep applying. A new type adds no new trusted rule unless a decision in section 4 says so.
 
 ## 2. Current state (verified in the tree, commit 0b4c3be)
 
@@ -23,6 +23,8 @@ checks keep applying. A new type adds no new trusted rule unless a decision in s
 - No references as values, no generics, no traits, no closures, no recursive types, no strings beyond bytes.
 - Region lifetimes: `new`, `grow`, `free` (only when `min 0`), `drop`, `move`, `lease`. There is no operation that
   shrinks a region's length. Removing an element means shifting and keeping a count (verified: `shift_dyn.rux`).
+- The proof kernel does not derive an upper bound for a product of two variables, except a square or a product fixed by
+  an equality (`rux-proof.md`, section 49, "Open"). This matters for generics, see D-D15.
 
 ## 3. What Rust and Rattle do, and what Rux takes
 
@@ -32,25 +34,27 @@ checks keep applying. A new type adds no new trusted rule unless a decision in s
 | Enums with data, `match` | yes, must be exhaustive | yes, a linear arm must take its fields | phase 1, exhaustive `switch` (D-D5) |
 | Fixed arrays `[T; N]` | yes | yes | phase 1, as `rux-types.md` T3 |
 | `Option`, `Result` | library enums, `?` sugar | library enums | library over enums, `?` deferred (D-D8) |
+| Generics | monomorphised (one copy per type) | compiled once | phase 3, compiled once, with a type descriptor (D-D11) |
+| Traits (bounds on `T`) | yes | yes, with contracts that each impl proves | phase 3, with bounds and impl checks (D-D12) |
 | References `&`, `&mut` | yes, checked by borrow checker | yes, `&` and `&mut`, checked and proved | no references as values (D-D3) |
 | Heap, `Box`, `Vec` | yes | `Vec` is a library type with contracts | no heap objects; pools of indices and growable regions |
 | Recursive types | through `Box` | yes | not in v1; trees are pools (D-D2) |
-| Generics | yes, monomorphised | yes, compiled once | phase 3, monomorphised (D-D9, D-D11 to D-D13) |
 | Drop and destructors | yes | yes, a linear type has no implicit drop | `drop` is an explicit region operation, no user destructor |
 | Proof of memory safety | borrow checker, unsafe is trusted | proofs per function, unsafe is proved | kernel and vfy on regions, no unsafe in Rux |
 
-Rattle's useful lesson for Rux: a linear value must be consumed exactly once, and an arm that does not consume its
-fields is an error. Rux's typestate (`owned`, `leased`, `moved`, `dropped`) already gives this for regions. The plan
-extends it to values that live in regions.
+Rattle's useful lessons for Rux: a linear value must be consumed exactly once, and an arm that does not consume its
+fields is an error (Rux's typestate already does this for regions); a generic function is compiled once; a trait's
+operations come with contracts that every impl must meet.
 
 ## 4. Decisions
 
-Each decision is recommended. The consequence example shows what goes wrong with the other choice.
+Each decision is recommended. Decisions D-D9, D-D11 and D-D12 are the user's own choices (approved). The others are
+the plan's recommendations, and each consequence example shows what goes wrong with the other choice.
 
 - D-D1. Scope order: enums with data and fixed arrays first (phase 1, `rux-types.md` T2 and T3), records as values
-  second (phase 2), generics third (phase 3), then the library types (phase 4), which use generics. Reason: the proof kernel needs a tagged formula tree first. Other
-  choice: records first. Consequence: a record value needs a copy or move rule before any proof uses it, so the kernel
-  work would wait longer.
+  second (phase 2), generics and traits third (phase 3), then the library types (phase 4), which use them. Reason: the
+  proof kernel needs a tagged formula tree first. Other choice: records first. Consequence: a record value needs a copy
+  or move rule before any proof uses it, so the kernel work would wait longer.
 
 - D-D2. No recursive types. A tree is a pool of nodes in one region, and children are indices. Reason: Rux has no
   pointers, and a recursive type needs a heap or boxes. Other choice: `Box`-like recursive enums. Consequence: a node
@@ -86,26 +90,42 @@ Each decision is recommended. The consequence example shows what goes wrong with
   needs early return from a nested expression, which the lowering does not have. Other choice: built-in keywords.
   Consequence: the library form costs one `match` per use, which is verbose but has no new rule to prove.
 
-- D-D9. Generics are in scope, as phase 3. Reason: the library types in phase 4 (`Option<T>`, `Result<T, E>`,
-  typed vectors and maps) are not useful without them. Other choice: keep three copies of each type. Consequence:
-  three copies of `Option` for `i64`, `u8` and a record would triple the code to maintain and to prove.
+- D-D9 (user decision: generics are in scope). Generics are added in phase 3, for type parameters over scalars,
+  records and enums. Reason: the library types in phase 4 (`Option<T>`, `Result<T, E>`, typed vectors and maps) need
+  them. Other choice: three copies of each library type. Consequence: three copies of `Option` for `i64`, `u8` and a
+  record would triple the code to maintain and to prove.
 
-- D-D11. Generic code is monomorphised at lowering: each instantiation is its own function with its own proof. Reason:
-  a region's layout depends on its element type (`i64` is 8 bytes, `u8` is 1), and the kernel has no type parameter.
-  Other choice: compile once, as Rattle does, with the element size passed as a value. Consequence example: a
-  `get<T>(v, i)` compiled once reads 8 bytes per element; called with `T = u8` it reads the next 7 bytes of the
-  neighbouring element and returns a wrong value, with no error. Per-instance copies read exactly one byte.
+- D-D11 (user decision: compile once, with type information passed as a value). A generic function or type is compiled
+  once per declaration. Each call passes a type descriptor: a value that gives the type's size in bytes, its alignment,
+  its kind (scalar, record, enum), and for a record its field offsets, and for an enum its variant count and payload size.
+  Reason: one copy of the code, and a type's layout is read from its descriptor at run time, as in Rattle. Other choice:
+  one copy per type, as in Rust. Consequence example: `get<T>(v, i)` reads at `i * size`, where `size` comes from the
+  descriptor. A descriptor with `size = 8` passed for `u8` would read 8 bytes per element and return a wrong value,
+  without an error, unless the descriptor is checked (see D-D14).
 
-- D-D12. A type parameter has no trait bounds in v1, so a generic body may only load, store, pass and return values of
-  type `T`. Arithmetic, comparison and `==` on `T` are refused at the definition. Reason: without traits the body cannot
-  assume an operation exists for every `T`. Consequence example: `fn max<T>(a: T, b: T) -> T { if a < b { b } else { a } }`
-  is refused once, at the definition, not once per instance. Without this rule, the error would show up only for the
-  types that the body happens to be used at.
+- D-D12 (user decision: traits are allowed). A trait is a set of named operations, with contracts that each impl must
+  prove. A generic may use an operation on `T` only if `T` has a bound that names it, as in `fn max<T: Ord>(a: T, b: T)`.
+  Reason: without a bound the body cannot assume the operation exists, and with a bound the kernel can check the call
+  against the contract. Other choice: no traits. Consequence example: `fn max<T>(a: T, b: T) -> T { if a < b { b } else { a } }`
+  is refused at the definition, because `<` is not in a bound on `T`. Without this rule the error would show only for the
+  types the body happens to be used at.
 
-- D-D13. Each generic declaration may have at most 16 instances in one program; the 17th is a compile error. Reason:
-  each instance is a copy of code and a separate proof, so an unbounded count makes compile time unbounded. Other
-  choice: no limit. Consequence example: a recursive generic that instantiates itself with a larger type each step would
-  never finish; the limit turns that into a clear error.
+- D-D13 (recommended, not decided by the user). No limit on the number of instances. Reason: with one copy of the code,
+  an instance costs a descriptor (data), not a copy of code or a proof. Other choice: a limit of 16 instances, which is
+  the plan's earlier proposal. It is now not needed, and the user's direction removes its reason.
+
+- D-D14 (recommended, needs the user's approval). The type descriptor is an input from the generator, and the generator's
+  facts are not checked by the kernel (D-M17). So a wrong descriptor is a trusted-base fault: the proof passes and the
+  program reads the wrong bytes. Recommendation: the descriptor is computed by the compiler from the declaration only, the
+  kernel receives the descriptor's size as a fact tied to the declaration, and each descriptor field gets a vfy mutant.
+  Other choice: trust the generator. Consequence: a bad `size` for `u8` is invisible to the kernel and to the tests that
+  only run valid programs.
+
+- D-D15 (recommended, a known gap). Generic indexing reads at `i * size`, a product of a variable and a value that is
+  only known at run time. The kernel does not derive an upper bound for such a product (see section 2). Recommendation:
+  phase 3 starts with the kernel gap study (step P3-W0), and no generic indexing is enabled until its red test passes.
+  Other choice: prove each generic access by hand. Consequence: without the gap closed, every generic vector access is
+  refused by the kernel, which blocks the library types in phase 4.
 
 - D-D10. Each new construct gets its facts from the generator, and each fact is listed in `rux-proof.md`. For a tag
   test, the arm gets the fact `tag == k`. For a payload read, the fact is the arm's variant. Reason: without the fact
@@ -118,29 +138,39 @@ Each step: red tests first, then the change, then the gates in section 8. A step
 and the cause is written here before the next step.
 
 - P1 (enums with data, fixed arrays). Follows the plan in `rux-types.md` section 7 (steps W1 to W6). Red tests from
-  section 6 of that file. No new step is added here.
+  section 8 of that file. No new step is added here.
 
 - P2 (records as values, D-D4).
-  - P2-W1: red tests `rec_value_rw` (exit: a field written through a value and read back), `rec_move`
-    (a moved record is not readable: compile error), `err_rec_use_after_move` (refused).
+  - P2-W1: red tests `rec_value_rw` (a field written through a value and read back), `rec_move` (a moved record is
+    not readable: compile error), `err_rec_use_after_move` (refused).
   - P2-W2: a record value is a region slot. `let`, passing and returning move it. Gate: the three tests above.
   - P2-W3: field access on a value lowers to the same offset as `hdrs[i].field`. Gate: `rec_field_rw` (from 3c59014)
-    still passes, and a new test with a value and an element access give the same result.
+    still passes, and a value access and an element access give the same result.
 
-- P3 (generics, D-D9, D-D11 to D-D13).
-  - P3-W1: red tests `gen_fn_i64_u8` (one generic function used at `i64` and `u8`, exit code), `gen_bad_op` (`<` on
-    a type parameter is refused at the definition), `gen_instance_limit` (17 instances refused).
-  - P3-W2: monomorphisation at lowering. Each instance gets its own function name and its own proof facts. Gate: the
-    first test passes with the layout of each instance, and `gen_bad_op` is refused with its `.err` text.
-  - P3-W3: generic declarations `struct Pool<T>`. Red test `gen_pool_two_types` (exit code for `i64` and `u8`).
-  - P3-W4: instance limit. Gate: `gen_instance_limit` refused.
+- P3 (generics and traits, D-D9, D-D11, D-D12, D-D14, D-D15).
+  - P3-W0: kernel gap study for a product `i * size` with `size` a run-time value. Red test `gen_index_product`
+    (an access `v[i * size]` with `i < n` and `n * size <= len`). Gate: the test is proved, or the gap is written here
+    with the rule that would close it, and P3-W3 waits for it.
+  - P3-W1: red tests `gen_fn_i64_u8` (one generic function at `i64` and `u8`, exit code), `gen_bad_op` (`<` on an
+    unbounded type parameter is refused at the definition), `gen_trait_ok` (a bounded `max<T: Ord>` at `i64`, exit
+    code), `gen_trait_missing_impl` (a call at a type without the impl is refused), `gen_desc_mutant` (a descriptor with
+    a wrong size is refused by the kernel, D-D14).
+  - P3-W2: the descriptor. The compiler emits one per instantiation from the declaration. Gate: `gen_desc_mutant`
+    refused; each descriptor field has a vfy mutant that is refused.
+  - P3-W3: compile once. A call passes the descriptor. Gate: `gen_fn_i64_u8` passes with the same code for both types;
+    P3-W0 is closed.
+  - P3-W4: traits. Declaration with operations and contracts, bounds, impl check. Gate: `gen_trait_ok` passes,
+    `gen_bad_op` and `gen_trait_missing_impl` refused with their `.err` text.
+  - P3-W5: generic declarations `struct Pool<T>`. Red test `gen_pool_two_types` (exit code for `i64` and `u8`).
 
 - P4 (library types, uses P3).
   - P4-W1: `Option<T>` and `Result<T, E>` in `packages/`. Red tests: `opt_some_none` (exit code), `res_err_path`
     (exit code).
   - P4-W2: a `match` over `Result` that misses `Err` is refused (D-D5).
+  - P4-W3: a bounded `max` and a hash map over a bounded key (D-D12). Red tests `map_key_bound` (exit code) and
+    `map_key_missing` (refused).
 
-## 6. Red tests (phase 2 and 3)
+## 6. Red tests (phases 2 to 4)
 
 | Name | Kind | Expected |
 |---|---|---|
@@ -149,18 +179,23 @@ and the cause is written here before the next step.
 | `err_rec_use_after_move` | compile error | reading the first `let` after the move is refused |
 | `enum_missing_arm` | compile error | a `match` without `Tail` and without `_` is refused |
 | `enum_wrong_payload` | compile error | a payload read in the wrong arm is refused (D-D6) |
-| `gen_fn_i64_u8` | run | one generic function used at `i64` and `u8` gives the right results at both |
-| `gen_bad_op` | compile error | `<` on a type parameter is refused at the generic definition |
-| `gen_instance_limit` | compile error | the 17th instance of one generic is refused |
+| `gen_index_product` | proof | `v[i * size]` with `i < n` and `n * size <= len` is proved (D-D15) |
+| `gen_fn_i64_u8` | run | one generic function, one copy of code, right results at `i64` and `u8` |
+| `gen_bad_op` | compile error | `<` on an unbounded type parameter is refused at the definition |
+| `gen_trait_ok` | run | `max<T: Ord>` at `i64` gives the larger value |
+| `gen_trait_missing_impl` | compile error | a call at a type with no `Ord` impl is refused |
+| `gen_desc_mutant` | compile error | a descriptor with a wrong size is refused (D-D14) |
 | `gen_pool_two_types` | run | a generic `Pool<T>` used at two types, exit code matches |
 | `opt_some_none` | run | `Option<i64>` built and matched in both arms |
 | `res_err_path` | run | `Result<i64, i64>` error path returns the error code |
+| `map_key_bound` | run | a map with a key type that has the bound, exit code matches |
+| `map_key_missing` | compile error | a map with a key type without the bound is refused |
 
 ## 7. Memory safety
 
 - Every value lives in a region or is a scalar. A new construct cannot create a pointer.
 - Each misuse is a compile error, a vfy rejection, or a bounds trap (71). Each gets a negative test.
-- New vfy mutants: a tag out of range, a payload read in the wrong arm, a moved record read.
+- New vfy mutants: a tag out of range, a payload read in the wrong arm, a moved record read, a wrong descriptor field.
 - Existing mutants do not change. A change to an existing mutant needs a reason written here.
 
 ## 8. Gates
@@ -173,15 +208,18 @@ the shared tests. A new gate is added only when a step needs one, and it is writ
 ## 9. What is not verified
 
 - Layout on aarch64, macOS and Windows. Only x86_64 Linux is gated.
-- Performance of `match` on large enums. No measurement exists.
-- The `?` operator is not designed here (D-D8). Generics (D-D9, D-D11 to D-D13) have no trait bounds in v1, so
-  operations on a type parameter are not designed; that needs a later decision.
-- Whether the proof kernel's facts for tags (D-D10) are complete. Each fact needs a kernel test before it is used.
+- Performance of `match` on large enums, and of descriptor lookup at run time. No measurement exists.
+- The `?` operator is not designed here (D-D8).
+- Whether the proof kernel's facts for tags (D-D10) and for descriptors (D-D14) are complete. Each fact needs a kernel
+  test before it is used.
+- User-visible reflection (for example `Hdr.COUNT` or field names as data) is not in this plan. The descriptor is internal
+  to generics. Reflection for programs is a separate decision, deferred by the user.
 
 ## 10. Open questions for the user
 
 1. Phase 2 (records as values): approve before P2-W1 starts?
 2. `Option` and `Result` in the library (D-D8): approve the library form?
-3. Generics (D-D11 to D-D13): approve monomorphisation and the limit of 16 instances per generic declaration?
-4. Generics and traits: is a trait system (operations on `T`, such as `<` or `==`) needed for the library types in
-   phase 4, or is the v1 rule (no operations on `T`) enough?
+3. D-D14: should the kernel check the descriptor's size as a fact (a new kernel rule, with a Lean argument), or should
+   the descriptor stay in the trusted base, with mutants only?
+4. D-D13: confirm that the limit of 16 instances is dropped.
+5. Reflection: confirm that only the internal descriptor is in scope now, and user-visible reflection stays deferred.
