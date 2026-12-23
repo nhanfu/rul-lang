@@ -97,7 +97,9 @@ const OB_RMAG = 4353960
 const OB_SMAG = 4485032
 const OB_OPT = 4616104
 const OB_OPT_MAX = 256
-const OB_TOT = 8811432
+const OB_FREC = 8811432
+const OB_FRG = 8827816
+const OB_TOT = 8844200
 const OB_TERMS = 15
 const OB_NOFOLD = 1073741824
 # H3 (D-P66): the arguments of the calls being walked, 3 words each (value, FFI length, argument node), for the ranges of
@@ -149,6 +151,9 @@ const G_LPIN = 3666
 const NM_CAP = 1048576
 const X_CTR = 43
 const E_FORALL = 44
+const E_REC = 45
+const E_RFLD = 46
+const X_FINIT = 47
 const G_OBN = 2100
 const G_OBNS = 2101
 const G_OBNL = 2102
@@ -414,6 +419,8 @@ const REC_TAB = 3704
 const FLD_TAB = 3780
 const REGREC = 3972
 const RPFX_TAB = 4040
+const G_RECM = 3690
+const G_RMV = 3691
 const MEM_TAB = 512
 
 # token kinds
@@ -611,6 +618,7 @@ const V_LIN = 7
 const VK_PARAM = 1
 const VK_VAR = 2
 const VK_LET = 3
+const VK_REC = 4
 
 # loop frame fields (region 11)
 const L_DEPTH = 0
@@ -687,6 +695,21 @@ K_RC8 = "a field that holds a record is not a value, name one of its fields:"
 K_RC9 = "only an i64 or u8 field can be read or written:"
 K_RC10 = "an element of a record region takes no @bound: its index is checked at run time"
 K_RC11 = "a record region takes no further clause"
+K_RC12 = "a record value is declared with `let`, not `var`:"
+K_RC13 = "expected a record value (a literal `NAME { f: e, .. }`, the name of a record value or a call that returns one):"
+K_RC14 = "the record value has another type than the one expected here:"
+K_RC15 = "use of a record value that was moved:"
+K_RC16 = "a record value declared outside a loop cannot be moved inside it:"
+K_RC17 = "a record value cannot be assigned, bind it with a new `let`:"
+K_RC18 = "the value of this field is a record literal:"
+K_RC19 = "a record field takes an i64 value:"
+K_RC20 = "a record literal gives every field a value, a field is missing in"
+K_RC21 = "too many regions and record values (at most 64 together):"
+K_RC22 = "a record value is used only by the entry and by ordinary functions without an `effects` clause, not by"
+K_RC23 = "a function with a record value cannot call itself, directly or through another function:"
+K_RC24 = "a function that takes or returns a record is called by its name in this program only:"
+K_RC25 = "a constant has the name of a field of this record value:"
+K_RC26 = "a record value is not a number, name one of its fields:"
 K_UN24 = "the value stored in a union region is a member of its enum, `NAME.m(..)`, not:"
 K_S5 = "NONE"
 K_S6 = "NET_RING"
@@ -2567,6 +2590,44 @@ fn rx::parse_expr(p0: i64) -> i64 {
   }
   return lhs
 }
+
+fn rx::rec_type_at() -> i64 {
+  if !(rx::pk() == "T_IDENT") {
+    return 0
+  }
+  return rx::record_named(r_globals[G_P]) + 1
+}
+
+fn rx::parse_init() -> i64 {
+  if (0 < rx::rec_type_at()) && (rx::pk1() == "T_LBRACE") {
+    return rx::parse_reclit()
+  }
+  return rx::parse_expr(0)
+}
+
+fn rx::parse_reclit() -> i64 {
+  var first = 0
+  var last = 0
+  let rk = rx::rec_type_at() - 1
+  let nt = rx::adv()
+  rx::adv()
+  loop {
+    break if rx::pk() == "T_RBRACE"
+    let ft = rx::name_tok()
+    rx::expect("T_COLON", "K_S88.off", "K_S88.len")
+    let v = rx::parse_init()
+    let c = rx::nnew(X_FINIT, ft)
+    r_ast[(c << 3) + "A_A"] = v
+    first = rx::list_add(first, last, c)
+    last = r_globals[G_RV]
+    break if rx::accept("T_COMMA") == 0
+  }
+  rx::expect("T_RBRACE", "K_S40.off", "K_S40.len")
+  let n = rx::nnew(E_REC, nt)
+  r_ast[(n << 3) + "A_A"] = first
+  r_ast[(n << 3) + "A_B"] = rk
+  return n
+}
 # parse_bound(): an optional `@bound(N)`; returns the token index of N plus one, 0 when absent
 fn rx::parse_bound() -> i64 {
   if !(rx::pk() == "T_AT") {
@@ -2644,8 +2705,14 @@ fn rx::parse_let(p0: i64) -> i64 {
     sl = rx::adv()
     rx::expect("T_RPAREN", "K_S33.off", "K_S33.len")
   }
+  var rty = 0
   if rx::accept("T_COLON") == 1 {
-    ty = rx::parse_type()
+    rty = rx::rec_type_at()
+    if 0 < rty {
+      rx::adv()
+    } else {
+      ty = rx::parse_type()
+    }
   }
   let noinit = (yat || isvar == 1) && (!(rx::pk() == "T_ASSIGN"))
   var e0 = 0
@@ -2654,13 +2721,17 @@ fn rx::parse_let(p0: i64) -> i64 {
     let nn0 = 0 + 0
   } else {
     rx::expect("T_ASSIGN", "K_S46.off", "K_S46.len")
-    e0 = rx::parse_expr(0)
+    e0 = rx::parse_init()
   }
   let e = e0 + 0
+  if isvar == 1 && ((0 < rty) || (r_ast[(e << 3) + "A_KIND"] == E_REC)) {
+    rx::failt(nt, "K_RC12.off", "K_RC12.len")
+  }
   let n = rx::nnew(p0, nt)
   r_ast[(n << 3) + "A_A"] = e
   r_ast[(n << 3) + "A_B"] = ty
   r_ast[(n << 3) + "A_C"] = sl
+  r_ast[(n << 3) + "A_D"] = rty
   return n
 }
 
@@ -2786,7 +2857,7 @@ fn rx::parse_stmt() -> i64 {
       rx::adv()
       let n__10 = rx::nnew("S_RET", p)
       if 0 < r_globals[G_CURRET] {
-        let e = rx::parse_expr(0)
+        let e = rx::parse_init()
         r_ast[(n__10 << 3) + "A_A"] = e
       }
       return n__10
@@ -3123,9 +3194,12 @@ fn rx::rec_field_find(r: i64, s: i64, se: i64) -> i64 {
 # rec_path(rec, ft): the cell offset of the field path of token ft (`a` or `a.x`) in record rec; -1 no such field,
 # -2 the path ends at a record, -3 it ends at a scalar other than i64 and u8
 fn rx::rec_path(rec: i64, ft: i64) -> i64 {
+  return rx::rec_path_at(rec, r_toks[(ft << 2) + "TK_START"], r_toks[(ft << 2) + "TK_END"])
+}
+
+fn rx::rec_path_at(rec: i64, from: i64, e: i64) -> i64 {
   var r = rec + 0
-  var s = r_toks[(ft << 2) + "TK_START"]
-  let e = r_toks[(ft << 2) + "TK_END"]
+  var s = from + 0
   var off = 0
   loop {
     let d = rx::dot_at(s, e)
@@ -3156,6 +3230,19 @@ fn rx::rec_path(rec: i64, ft: i64) -> i64 {
     s = d + 1
   }
   return -1
+}
+
+fn rx::rec_off_fail(off: i64, ft: i64) -> i64 {
+  if off == (0 - 1) {
+    rx::failt(ft, "K_RC7.off", "K_RC7.len")
+  }
+  if off == (0 - 2) {
+    rx::failt(ft, "K_RC8.off", "K_RC8.len")
+  }
+  if off == (0 - 3) {
+    rx::failt(ft, "K_RC9.off", "K_RC9.len")
+  }
+  return 0
 }
 
 # synth_tok(kind, like): a token with no source text, placed where token like is
@@ -3194,15 +3281,7 @@ fn rx::rec_field(n: i64) -> i64 {
     rx::fail(dt, "K_RC10.off", "K_RC10.len")
   }
   let off = rx::rec_path(rr, ft)
-  if off == (0 - 1) {
-    rx::failt(ft, "K_RC7.off", "K_RC7.len")
-  }
-  if off == (0 - 2) {
-    rx::failt(ft, "K_RC8.off", "K_RC8.len")
-  }
-  if off == (0 - 3) {
-    rx::failt(ft, "K_RC9.off", "K_RC9.len")
-  }
+  rx::rec_off_fail(off, ft)
   let st = r_globals[(rr << 2) + "REC_TAB" + 3]
   let ix = r_ast[(n << 3) + "A_B"]
   let m = rx::nnew("E_BIN", rx::synth_tok("T_STAR", ft))
@@ -3520,6 +3599,9 @@ fn rx::emit_fntable(p0: i64) -> i64 {
     if f < 0 {
       rx::cfailt(tk, "K_S76.off", "K_S76.len")
       return 0
+    }
+    if rx::rec_sig(f) == 1 {
+      rx::cfailt(tk, "K_RC24.off", "K_RC24.len")
     }
     let na = r_funs[(f << 4) + "FN_NPARAM"]
     let nb = r_funs[(f0 << 4) + "FN_NPARAM"]
@@ -4151,6 +4233,7 @@ fn rx::parse_fn(flags: i64) -> i64 {
   reqs_last = 0 + 0
   ens_first = 0 + 0
   ens_last = 0 + 0
+  var rret = 0
   let nt = rx::name_tok()
   let f = rx::find_fn(nt)
   let dup = (-1) < f
@@ -4171,6 +4254,16 @@ fn rx::parse_fn(flags: i64) -> i64 {
     # D-P11: `Fin N` is an i64 with a bound: A_B of the parameter is N (0 for an ordinary parameter)
     var fb = 0
     var ty = 0
+    let prec = rx::rec_type_at()
+    if 0 < prec {
+      rx::adv()
+      let rprm = rx::nnew("D_PARAM", pn)
+      r_ast[(rprm << 3) + "A_C"] = prec
+      first = rx::list_add(first, last, rprm)
+      last = r_globals[G_RV]
+      break if rx::accept("T_COMMA") == 0
+      continue
+    }
     if rx::kw("K_FIN.off", "K_FIN.len") == 1 {
       fb = rx::parse_fin()
       ty = "Y_I64" + 0
@@ -4194,7 +4287,12 @@ fn rx::parse_fn(flags: i64) -> i64 {
   rx::expect("T_RPAREN", "K_S33.off", "K_S33.len")
   if rx::accept("T_ARROW") == 1 {
     let rtp = r_globals[G_P]
-    ret = rx::parse_type()
+    rret = rx::rec_type_at()
+    if 0 < rret {
+      rx::adv()
+    } else {
+      ret = rx::parse_type()
+    }
     if (ret == "Y_IO") || (rx::fut_is(ret) == 1) {
       rx::failt(rtp, "K_S601.off", "K_S601.len")
     }
@@ -4344,6 +4442,7 @@ fn rx::parse_fn(flags: i64) -> i64 {
   r_funs[(ix << 4) + "FN_CX1"] = cx1
   r_funs[(ix << 4) + "FN_CX2"] = cx2
   r_ob[OB_REQ + ix] = reqs_first
+  r_ob[OB_FREC + ix] = rret
   # L1: the ensures list and the pure flag of the function (G_PUREP is set by `pure` before the fn keyword)
   r_ob[OB_ENS + ix] = ens_first
   r_ob[OB_USE + ix] = use_first
@@ -4360,6 +4459,9 @@ fn rx::parse_fn(flags: i64) -> i64 {
   r_ast[(frec << 3) + "A_D"] = 0
   r_funs[(ix << 4) + "FN_NODE"] = frec
   r_globals[G_CURRET] = ret
+  if 0 < rret {
+    r_globals[G_CURRET] = 15
+  }
   let isdecl0 = flags == 3
   if isdecl0 || (flags == 5) {
     n = rx::nnew("D_DECL", nt)
@@ -5070,7 +5172,11 @@ fn rx::dump_item(p0: i64) -> i64 {
     break if a == 0
     rx::putt(r_ast[(a << 3) + "A_TOK"])
     rx::puts("K_S160.off", "K_S160.len")
-    rx::put_type(r_ast[(a << 3) + "A_A"])
+    if 0 < r_ast[(a << 3) + "A_C"] {
+      rx::putt(r_globals[((r_ast[(a << 3) + "A_C"] - 1) << 2) + "REC_TAB"])
+    } else {
+      rx::put_type(r_ast[(a << 3) + "A_A"])
+    }
     a = r_ast[(a << 3) + "A_NEXT"]
     if 0 < a {
       rx::puts("K_S161.off", "K_S161.len")
@@ -5081,6 +5187,11 @@ fn rx::dump_item(p0: i64) -> i64 {
   if 0 < rt {
     rx::puts("K_S162.off", "K_S162.len")
     rx::put_type(rt)
+  }
+  let rfr = r_ob[OB_FREC + r_ast[(p0 << 3) + "A_E"]]
+  if 0 < rfr {
+    rx::puts("K_S162.off", "K_S162.len")
+    rx::putt(r_globals[((rfr - 1) << 2) + "REC_TAB"])
   }
   rx::putnl()
   rx::dump_stmts(r_ast[(p0 << 3) + "A_C"], 1)
@@ -7160,6 +7271,508 @@ fn rx::coro_region(f: i64) -> i64 {
   return 0 - 1
 }
 
+fn rx::rec_region(rec: i64, tok: i64) -> i64 {
+  if !(r_globals[G_NREG] < REG_CAP) {
+    rx::failt(tok, "K_RC21.off", "K_RC21.len")
+  }
+  let g = rx::gen_region("Y_I64", rx::free_slot(tok), 0, r_globals[(rec << 2) + "REC_TAB" + 3])
+  r_globals[g + "REGREC"] = rec + 1
+  r_globals[G_RECM] = r_globals[G_RECM] | (1 << g)
+  return g + 1
+}
+
+fn rx::rec_param(f: i64) -> i64 {
+  var p = r_funs[(f << 4) + "FN_PARAMS"]
+  if r_funs[(f << 4) + "FN_FLAGS"] == 4 {
+    return 0
+  }
+  loop {
+    break if p == 0
+    if 0 < r_ast[(p << 3) + "A_C"] {
+      return 1
+    }
+    p = r_ast[(p << 3) + "A_NEXT"]
+  }
+  return 0
+}
+
+fn rx::rec_sig(f: i64) -> i64 {
+  if 0 < r_ob[OB_FREC + f] {
+    return 1
+  }
+  return rx::rec_param(f)
+}
+
+fn rx::rec_named_before(f: i64, n: i64, tok: i64) -> i64 {
+  let frec = r_funs[(f << 4) + "FN_NODE"]
+  var m = n - 1
+  loop {
+    break if m < r_ast[(frec << 3) + "A_A"]
+    if (r_ast[(m << 3) + "A_KIND"] == "S_LET") && (0 < r_ast[(m << 3) + "A_C"]) {
+      if rx::tkeqt(r_ast[(m << 3) + "A_TOK"], tok) == 1 {
+        return r_globals[r_ast[(m << 3) + "A_C"] - 1 + "REGREC"]
+      }
+    }
+    m = m - 1
+  }
+  var p = r_funs[(f << 4) + "FN_PARAMS"]
+  loop {
+    break if p == 0
+    if rx::tkeqt(r_ast[(p << 3) + "A_TOK"], tok) == 1 {
+      return r_ast[(p << 3) + "A_C"]
+    }
+    p = r_ast[(p << 3) + "A_NEXT"]
+  }
+  return 0
+}
+
+fn rx::rec_of_let(f: i64, n: i64) -> i64 {
+  if 0 < r_ast[(n << 3) + "A_D"] {
+    return r_ast[(n << 3) + "A_D"]
+  }
+  let x = r_ast[(n << 3) + "A_A"]
+  let k = r_ast[(x << 3) + "A_KIND"]
+  let t = r_ast[(x << 3) + "A_TOK"]
+  if k == E_REC {
+    return r_ast[(x << 3) + "A_B"] + 1
+  }
+  if k == E_CALL {
+    let c = rx::find_fn(t)
+    if (-1) < c {
+      return r_ob[OB_FREC + c]
+    }
+  }
+  if k == E_IDENT {
+    return rx::rec_named_before(f, n, t)
+  }
+  return 0
+}
+
+fn rx::rec_setup_fn(f: i64) -> i64 {
+  let nt = r_funs[(f << 4) + "FN_TOK"]
+  let fl = r_funs[(f << 4) + "FN_FLAGS"]
+  let frec = r_funs[(f << 4) + "FN_NODE"]
+  var any = rx::rec_sig(f)
+  var np = 0
+  if frec == 0 {
+    return 0
+  }
+  if (any == 1) && ((fl == 2) || (fl == 5) || (0 < r_funs[(f << 4) + "FN_CX0"])) {
+    rx::failt(nt, "K_RC24.off", "K_RC24.len")
+  }
+  var p = r_funs[(f << 4) + "FN_PARAMS"]
+  loop {
+    break if p == 0
+    if 0 < r_ast[(p << 3) + "A_C"] {
+      r_ast[(p << 3) + "A_D"] = rx::rec_region(r_ast[(p << 3) + "A_C"] - 1, r_ast[(p << 3) + "A_TOK"])
+    }
+    np = np + 1
+    p = r_ast[(p << 3) + "A_NEXT"]
+  }
+  if (any == 1) && (4 < np) {
+    rx::failt(nt, "K_S534.off", "K_S534.len")
+  }
+  if 0 < r_ob[OB_FREC + f] {
+    r_ob[OB_FRG + f] = rx::rec_region(r_ob[OB_FREC + f] - 1, nt)
+  }
+  var n = r_ast[(frec << 3) + "A_A"]
+  loop {
+    break if !(n < r_ast[(frec << 3) + "A_B"])
+    if r_ast[(n << 3) + "A_KIND"] == "S_LET" {
+      let rec = rx::rec_of_let(f, n)
+      if 0 < rec {
+        any = 1
+        r_ast[(n << 3) + "A_C"] = rx::rec_region(rec - 1, r_ast[(n << 3) + "A_TOK"])
+      }
+    }
+    n = n + 1
+  }
+  if any == 0 {
+    return 0
+  }
+  let ghost = r_ob[OB_PURE + f] | r_ob[OB_SPEC + f]
+  if (0 < ghost) || (0 < r_funs[(f << 4) + "FN_WORK"]) || (0 < r_funs[(f << 4) + "FN_EFF"]) || (r_globals[G_KERNEL] == 1) {
+    rx::failt(nt, "K_RC22.off", "K_RC22.len")
+  }
+  if rx::rec_reach(f, f) == 1 {
+    rx::failt(nt, "K_RC23.off", "K_RC23.len")
+  }
+  return 0
+}
+
+fn rx::rec_setup() -> i64 {
+  var f = 0
+  r_globals[G_RECM] = 0
+  loop {
+    break if !(f < r_globals[G_NFN])
+    rx::rec_setup_fn(f)
+    f = f + 1
+  }
+  return 0
+}
+
+fn rx::rec_reach(f: i64, g: i64) -> i64 {
+  let frec = r_funs[(f << 4) + "FN_NODE"]
+  if frec == 0 {
+    return 0
+  }
+  if r_ast[(frec << 3) + "A_NEXT"] == g + 1 {
+    return 0
+  }
+  r_ast[(frec << 3) + "A_NEXT"] = g + 1
+  var n = r_ast[(frec << 3) + "A_A"]
+  loop {
+    break if !(n < r_ast[(frec << 3) + "A_B"])
+    let k = r_ast[(n << 3) + "A_KIND"]
+    let t = r_ast[(n << 3) + "A_TOK"]
+    if (k == E_CALL) || (k == E_IDENT) {
+      if rx::rec_edge(rx::find_fn(t), g) == 1 {
+        return 1
+      }
+    }
+    if k == E_CCALL {
+      let ft = rx::ft_find(t)
+      var i = 0
+      loop {
+        break if ft < 0
+        break if !(i < r_globals[((ft * 4) + "FT_TAB") + 2])
+        if rx::rec_edge(rx::ft_member(ft, i), g) == 1 {
+          return 1
+        }
+        i = i + 1
+      }
+    }
+    n = n + 1
+  }
+  return 0
+}
+
+fn rx::rec_edge(c: i64, g: i64) -> i64 {
+  if c < 0 {
+    return 0
+  }
+  if c == g {
+    return 1
+  }
+  return rx::rec_reach(c, g)
+}
+
+fn rx::rec_bind(tok: i64, rg: i64, depth: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_globals[G_NCONST])
+    let ct = r_consts[i << 1]
+    let cs = r_toks[(ct << 2) + "TK_START"]
+    let d = rx::dot_at(cs, r_toks[(ct << 2) + "TK_END"])
+    if ((-1) < d) && ((d - cs) == rx::tklen(tok)) {
+      if rx::bytes_eq(cs, r_toks[(tok << 2) + "TK_START"], d - cs) == 1 {
+        rx::failt(ct, "K_RC25.off", "K_RC25.len")
+      }
+    }
+    i = i + 1
+  }
+  let e = rx::var_push(tok, VK_REC, "Y_VOID", rg)
+  r_vars[(e << 3) + "V_OK"] = depth
+  r_globals[G_RMV] = r_globals[G_RMV] & ((1 << rg) ^ (-1))
+  return e
+}
+
+fn rx::rec_var(tok: i64) -> i64 {
+  let s = r_toks[(tok << 2) + "TK_START"]
+  let d = rx::dot_at(s, r_toks[(tok << 2) + "TK_END"])
+  if d < 0 {
+    return -1
+  }
+  var i = r_globals[G_VSP]
+  loop {
+    break if !(0 < i)
+    i = i - 1
+    let t = r_vars[(i << 3) + "V_TOK"]
+    if (0 < r_vars[(i << 3) + "V_KIND"]) && (rx::tklen(t) == (d - s)) {
+      if rx::bytes_eq(r_toks[(t << 2) + "TK_START"], s, d - s) == 1 {
+        if r_vars[(i << 3) + "V_KIND"] == VK_REC {
+          return i
+        }
+        return -1
+      }
+    }
+  }
+  return -1
+}
+
+fn rx::rec_live(e: i64, tok: i64) -> i64 {
+  if (r_globals[G_RMV] & (1 << r_vars[(e << 3) + "V_SLOT"])) != 0 {
+    rx::cfailt(tok, "K_RC15.off", "K_RC15.len")
+  }
+  return 0
+}
+
+fn rx::rec_cell(e: i64, tok: i64) -> i64 {
+  let s = r_toks[(tok << 2) + "TK_START"]
+  let te = r_toks[(tok << 2) + "TK_END"]
+  let rec = r_globals[r_vars[(e << 3) + "V_SLOT"] + "REGREC"] - 1
+  let off = rx::rec_path_at(rec, rx::dot_at(s, te) + 1, te)
+  rx::rec_off_fail(off, tok)
+  return rx::vnum(off) << 1
+}
+
+fn rx::rec_load(e: i64, tok: i64) -> i64 {
+  rx::rec_live(e, tok)
+  let iv = rx::rec_cell(e, tok)
+  return rx::reg_load(r_vars[(e << 3) + "V_SLOT"], K_LIT, iv)
+}
+
+fn rx::rec_new(rg: i64) -> i64 {
+  rx::puts("K_S288.off", "K_S288.len")
+  rx::put_lane("Y_I64")
+  rx::putsp()
+  rx::put_op("K_REG", rg)
+  rx::putsp()
+  rx::putt(r_regs[(rg << 3) + "R_HI"])
+  rx::putnl()
+  r_globals[G_MOVED] = r_globals[G_MOVED] & ((1 << rg) ^ (-1))
+  return 0
+}
+
+fn rx::rec_heal() -> i64 {
+  var i = 0
+  loop {
+    break if (r_globals[G_MOVED] & r_globals[G_RECM]) == 0
+    if (r_globals[G_MOVED] & r_globals[G_RECM] & (1 << i)) != 0 {
+      rx::rec_new(i)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn rx::rec_shift(src: i64, dst: i64) -> i64 {
+  let bs = 1 << src
+  let bd = 1 << dst
+  if (r_globals[G_MOVED] & bd) == 0 {
+    rx::puts("K_S291.off", "K_S291.len")
+    rx::put_lane("Y_I64")
+    rx::putsp()
+    rx::put_op("K_REG", dst)
+    rx::putnl()
+  }
+  rx::puts("K_S294.off", "K_S294.len")
+  rx::put_lane("Y_I64")
+  rx::putsp()
+  rx::put_op("K_REG", src)
+  rx::putsp()
+  rx::put_op("K_REG", dst)
+  rx::putnl()
+  r_globals[G_MOVED] = (r_globals[G_MOVED] | bs) & (bd ^ (-1))
+  return 0
+}
+
+fn rx::rec_take(x: i64, rec: i64, ret: i64) -> i64 {
+  let tok = r_ast[(x << 3) + "A_TOK"]
+  var e = 0 - 1
+  if r_ast[(x << 3) + "A_KIND"] == E_IDENT {
+    e = rx::var_find(tok)
+  }
+  if (-1) < e {
+    if !(r_vars[(e << 3) + "V_KIND"] == VK_REC) {
+      e = 0 - 1
+    }
+  }
+  if e < 0 {
+    rx::failt(tok, "K_RC13.off", "K_RC13.len")
+  }
+  let rg = r_vars[(e << 3) + "V_SLOT"]
+  if !(r_globals[rg + "REGREC"] == rec) {
+    rx::failt(tok, "K_RC14.off", "K_RC14.len")
+  }
+  rx::rec_live(e, tok)
+  if (ret == 0) && (r_vars[(e << 3) + "V_OK"] < r_globals[G_LSP]) {
+    rx::cfailt(tok, "K_RC16.off", "K_RC16.len")
+  }
+  r_globals[G_RMV] = r_globals[G_RMV] | (1 << rg)
+  return rg
+}
+
+fn rx::rec_fill(x: i64, dst: i64, base: i64) -> i64 {
+  let rk = r_ast[(x << 3) + "A_B"]
+  var n = 0
+  var c = r_ast[(x << 3) + "A_A"]
+  loop {
+    break if c == 0
+    let ft = r_ast[(c << 3) + "A_TOK"]
+    let v = r_ast[(c << 3) + "A_A"]
+    let vk = r_ast[(v << 3) + "A_KIND"]
+    let fi = rx::rec_field_find(rk, r_toks[(ft << 2) + "TK_START"], r_toks[(ft << 2) + "TK_END"])
+    if fi < 0 {
+      rx::failt(ft, "K_RC7.off", "K_RC7.len")
+    }
+    var d = r_ast[(x << 3) + "A_A"]
+    loop {
+      break if d == c
+      if rx::tkeqt(r_ast[(d << 3) + "A_TOK"], ft) == 1 {
+        rx::failt(ft, "K_RC4.off", "K_RC4.len")
+      }
+      d = r_ast[(d << 3) + "A_NEXT"]
+    }
+    let code = r_globals[(fi << 2) + "FLD_TAB" + 1]
+    let off = base + r_globals[(fi << 2) + "FLD_TAB" + 2]
+    if 2 < code {
+      if !(vk == E_REC) {
+        rx::failt(ft, "K_RC18.off", "K_RC18.len")
+      }
+      if !(r_ast[(v << 3) + "A_B"] == (code - 3)) {
+        rx::failt(ft, "K_RC14.off", "K_RC14.len")
+      }
+      rx::rec_fill(v, dst, off)
+    } else {
+      if code == 2 {
+        rx::failt(ft, "K_RC9.off", "K_RC9.len")
+      }
+      rx::lower_val(v)
+      if !(r_globals[G_RT] == "Y_I64") {
+        rx::cfailt(ft, "K_RC19.off", "K_RC19.len")
+      }
+      r_globals[G_CORO_VK] = r_globals[G_RK]
+      r_globals[G_CORO_VV] = r_globals[G_RV]
+      rx::reg_store(dst, K_LIT, rx::vnum(off) << 1)
+    }
+    n = n + 1
+    c = r_ast[(c << 3) + "A_NEXT"]
+  }
+  if !(n == r_globals[(rk << 2) + "REC_TAB" + 2]) {
+    rx::failt(r_ast[(x << 3) + "A_TOK"], "K_RC20.off", "K_RC20.len")
+  }
+  return 0
+}
+
+fn rx::rec_into(dst: i64, x: i64, ret: i64) -> i64 {
+  let k = r_ast[(x << 3) + "A_KIND"]
+  let tok = r_ast[(x << 3) + "A_TOK"]
+  let rec = r_globals[dst + "REGREC"]
+  if k == E_REC {
+    if !(r_ast[(x << 3) + "A_B"] + 1 == rec) {
+      rx::failt(tok, "K_RC14.off", "K_RC14.len")
+    }
+    rx::rec_new(dst)
+    rx::rec_fill(x, dst, 0)
+    return 0
+  }
+  if k == E_CALL {
+    let f = rx::find_fn(tok)
+    if (-1) < f {
+      if 0 < r_ob[OB_FREC + f] {
+        if !(r_ob[OB_FREC + f] == rec) {
+          rx::failt(tok, "K_RC14.off", "K_RC14.len")
+        }
+        rx::lower_ucall(x, D_DISCARD, f)
+        rx::rec_shift(r_ob[OB_FRG + f] - 1, dst)
+        return 0
+      }
+    }
+  }
+  let src = rx::rec_take(x, rec, ret)
+  rx::rec_shift(src, dst)
+  return 0
+}
+
+fn rx::rec_args(p0: i64, f: i64) -> i64 {
+  let tok = r_ast[(p0 << 3) + "A_TOK"]
+  var a = r_ast[(p0 << 3) + "A_A"]
+  var p = r_funs[(f << 4) + "FN_PARAMS"]
+  var cnt = 0
+  if !(rx::ast_count(a) == rx::ast_count(p)) {
+    rx::failt(tok, "K_S202.off", "K_S202.len")
+  }
+  loop {
+    break if a == 0
+    let nx = r_ast[(a << 3) + "A_NEXT"]
+    if 0 < r_ast[(p << 3) + "A_C"] {
+      rx::rec_take(a, r_ast[(p << 3) + "A_C"], 0)
+    } else {
+      r_ast[(a << 3) + "A_NEXT"] = 0
+      cnt = cnt + rx::lower_args(a, 0, 0)
+      r_ast[(a << 3) + "A_NEXT"] = nx
+    }
+    a = nx
+    p = r_ast[(p << 3) + "A_NEXT"]
+  }
+  a = r_ast[(p0 << 3) + "A_A"]
+  p = r_funs[(f << 4) + "FN_PARAMS"]
+  loop {
+    break if a == 0
+    if 0 < r_ast[(p << 3) + "A_C"] {
+      let e = rx::var_find(r_ast[(a << 3) + "A_TOK"])
+      rx::rec_shift(r_vars[(e << 3) + "V_SLOT"], r_ast[(p << 3) + "A_D"] - 1)
+    }
+    a = r_ast[(a << 3) + "A_NEXT"]
+    p = r_ast[(p << 3) + "A_NEXT"]
+  }
+  return cnt
+}
+
+fn rx::lower_let_rec(p0: i64) -> i64 {
+  let rg = r_ast[(p0 << 3) + "A_C"] - 1
+  let tok = r_ast[(p0 << 3) + "A_TOK"]
+  let x = r_ast[(p0 << 3) + "A_A"]
+  if rg < 0 {
+    return 0
+  }
+  if (r_ast[(p0 << 3) + "A_D"] == 0) && (r_ast[(x << 3) + "A_KIND"] == E_IDENT) {
+    let e = rx::var_find(r_ast[(x << 3) + "A_TOK"])
+    if e < 0 {
+      return 0
+    }
+    if !(r_vars[(e << 3) + "V_KIND"] == VK_REC) {
+      return 0
+    }
+  }
+  if 0 < r_ast[(p0 << 3) + "A_B"] {
+    rx::failt(tok, "K_RC14.off", "K_RC14.len")
+  }
+  rx::rec_into(rg, x, 0)
+  rx::rec_bind(tok, rg, r_globals[G_LSP])
+  return 1
+}
+
+fn rx::lower_assign_rec(p0: i64, e: i64) -> i64 {
+  let tok = r_ast[(p0 << 3) + "A_TOK"]
+  let lhs = r_ast[(p0 << 3) + "A_A"]
+  let lt = r_ast[(lhs << 3) + "A_TOK"]
+  let rhs = r_ast[(p0 << 3) + "A_B"]
+  let rg = r_vars[(e << 3) + "V_SLOT"]
+  let iv = rx::rec_cell(e, lt)
+  let op = rx::assign_op(r_toks[(tok << 2) + "TK_KIND"])
+  r_ast[(lhs << 3) + "A_KIND"] = E_RFLD
+  if op == 0 {
+    rx::lower_val(rhs)
+  } else {
+    rx::rec_load(e, lt)
+    let lk = r_globals[G_RK]
+    let lv = r_globals[G_RV]
+    rx::lower_val(rhs)
+    let k2 = r_globals[G_RK]
+    let v2 = r_globals[G_RV]
+    let t2 = r_globals[G_RT]
+    r_globals[G_X1K] = lk
+    r_globals[G_X1V] = lv
+    r_globals[G_X1T] = "Y_I64"
+    r_globals[G_X2K] = k2
+    r_globals[G_X2V] = v2
+    r_globals[G_X2T] = t2
+    rx::emit_bin(op, 0, tok)
+  }
+  if !(r_globals[G_RT] == "Y_I64") {
+    rx::cfail(tok, "K_S425.off", "K_S425.len")
+  }
+  let vk = r_globals[G_RK]
+  let vv = r_globals[G_RV]
+  rx::rec_live(e, lt)
+  r_globals[G_CORO_VK] = vk
+  r_globals[G_CORO_VV] = vv
+  rx::reg_store(rg, K_LIT, iv)
+  return 0
+}
+
 # reg_load(rg, ik, iv): `$t = RegionLoad i64x1 <slot> <index>` into a temporary; the operand is left in G_RK/G_RV
 fn rx::reg_load(rg: i64, ik: i64, iv: i64) -> i64 {
   return rx::reg_load_ty(rg, ik, iv, "Y_I64")
@@ -7891,6 +8504,11 @@ fn rx::lower_ident(p0: i64) -> i64 {
     }
     rx::cfailt(tok, "K_CTR_E1.off", "K_CTR_E1.len")
   }
+  let rv = rx::rec_var(tok)
+  if (-1) < rv {
+    r_ast[(p0 << 3) + "A_KIND"] = E_RFLD
+    return rx::rec_load(rv, tok)
+  }
   let ts = r_toks[(tok << 2) + "TK_START"]
   if (-1) < rx::dot_at(ts, r_toks[(tok << 2) + "TK_END"]) && (rx::region_named(tok) < 0) {
     let en = rx::enum_find(tok)
@@ -7917,6 +8535,13 @@ fn rx::lower_ident(p0: i64) -> i64 {
   }
   if isv {
     let kd = r_vars[(e << 3) + "V_KIND"]
+    if kd == VK_REC {
+      rx::cfailt(tok, "K_RC26.off", "K_RC26.len")
+      r_globals["G_RK"] = "K_LIT"
+      r_globals[G_RV] = rx::vnum(0) << 1
+      r_globals["G_RT"] = "Y_I64"
+      return 0
+    }
     r_globals[G_RT] = r_vars[(e << 3) + "V_TYPE"]
     # a coroutine handle moved by io_async is passed as its site value (an i64)
     if (r_globals[G_RT] == "Y_CORO") && (r_globals[G_CORO_MOVE] == 1) {
@@ -8743,7 +9368,12 @@ fn rx::lower_ucall(p0: i64, p1: i64, p2: i64) -> i64 {
   let iso = r_globals[G_ISOL]
   r_globals[G_ISOL] = 0
   base = r_globals[G_ASP]
-  cnt = rx::lower_args(a, 0, 0)
+  if rx::rec_param(p2) == 1 {
+    cnt = rx::rec_args(p0, p2)
+  } else {
+    cnt = rx::lower_args(a, 0, 0)
+  }
+  rx::rec_heal()
   np = r_funs[(p2 << 4) + "FN_NPARAM"]
   if !(cnt == np) {
     rx::cfailt(tok, "K_S202.off", "K_S202.len")
@@ -8864,21 +9494,25 @@ fn rx::lower_call(p0: i64, p1: i64) -> i64 {
   }
   let cw = rx::chan_which(tok)
   if 0 < cw {
+    rx::rec_heal()
     rx::lower_chan(p0, p1, tok, cw)
     return 0
   }
   let tw = rx::task_which(tok)
   if 0 < tw {
+    rx::rec_heal()
     rx::lower_task(p0, p1, tok, tw)
     return 0
   }
   let iw = rx::io_which(tok)
   if 0 < iw {
+    rx::rec_heal()
     rx::lower_io(p0, p1, tok, iw)
     return 0
   }
   let nw = rx::net_which(tok)
   if 0 < nw {
+    rx::rec_heal()
     rx::lower_net(p0, p1, tok, nw)
     return 0
   }
@@ -8958,7 +9592,10 @@ fn rx::lower_expr(p0: i64) -> i64 {
     r_globals["G_RT"] = "Y_F64"
     return 0
   }
-  if k == "E_IDENT" {
+  if k == E_REC {
+    rx::failt(tok, "K_S225.off", "K_S225.len")
+  }
+  if (k == "E_IDENT") || (k == E_RFLD) {
     rx::lower_ident(p0)
     return 0
   }
@@ -10847,6 +11484,9 @@ fn rx::lower_let(p0: i64) -> i64 {
   var suf = 0
   let tok = r_ast[(p0 << 3) + "A_TOK"]
   let x = r_ast[(p0 << 3) + "A_A"]
+  if rx::lower_let_rec(p0) == 1 {
+    return 0
+  }
   if rx::tkeq(tok, "K_S417.off", "K_S417.len") == 1 {
     r_globals["G_DEST"] = "D_DISCARD"
     rx::lower_val(x)
@@ -11002,6 +11642,10 @@ fn rx::lower_assign_var(p0: i64) -> i64 {
     rx::cfailt(lt, "K_S422.off", "K_S422.len")
     return 0
   }
+  if r_vars[(e << 3) + "V_KIND"] == VK_REC {
+    rx::cfailt(lt, "K_RC17.off", "K_RC17.len")
+    return 0
+  }
   if r_vars[(e << 3) + "V_KIND"] == "VK_LET" {
     rx::cfailt(lt, "K_S423.off", "K_S423.len")
     return 0
@@ -11131,6 +11775,11 @@ fn rx::lower_assign_index(p0: i64) -> i64 {
 fn rx::lower_assign(p0: i64) -> i64 {
   if r_ast[(r_ast[(p0 << 3) + "A_A"] << 3) + "A_KIND"] == "E_INDEX" {
     rx::lower_assign_index(p0)
+    return 0
+  }
+  let rv = rx::rec_var(r_ast[(r_ast[(p0 << 3) + "A_A"] << 3) + "A_TOK"])
+  if (-1) < rv {
+    rx::lower_assign_rec(p0, rv)
   } else {
     rx::lower_assign_var(p0)
   }
@@ -11145,6 +11794,8 @@ fn rx::lower_if(p0: i64) -> i64 {
   rx::lower_cond(r_ast[(p0 << 3) + "A_A"])
   let k = r_globals[G_RK]
   let v = r_globals[G_RV]
+  rx::rec_heal()
+  let rm0 = r_globals[G_RMV]
   rx::puts("K_S427.off", "K_S427.len")
   rx::put_op(k, v)
   rx::putnl()
@@ -11155,6 +11806,11 @@ fn rx::lower_if(p0: i64) -> i64 {
   rx::lower_block(r_ast[(p0 << 3) + "A_B"])
   m1 = r_globals[G_MOVED]
   u1 = r_globals[G_UNREACH]
+  var rm1 = r_globals[G_RMV]
+  if u1 == 1 {
+    rm1 = rm0
+  }
+  r_globals[G_RMV] = rm0
   r_globals[G_MOVED] = pre
   r_globals[G_UNREACH] = 0
   c = r_ast[(p0 << 3) + "A_C"]
@@ -11165,6 +11821,11 @@ fn rx::lower_if(p0: i64) -> i64 {
   }
   let m2 = r_globals[G_MOVED]
   let u2 = r_globals[G_UNREACH]
+  if u2 == 1 {
+    r_globals[G_RMV] = rm1
+  } else {
+    r_globals[G_RMV] = r_globals[G_RMV] | rm1
+  }
   let d1b = u1 == 1
   let d2b = u2 == 1
   let both = i64(d1b && d2b)
@@ -11272,7 +11933,7 @@ fn rx::ck_lin(e: i64, itok: i64) -> i64 {
   if k == E_INT {
     return 0
   }
-  if k == E_IDENT {
+  if (k == E_IDENT) || (k == E_RFLD) {
     return 0
   }
   if (k == E_UN) && (rx::tkeq(t, "K_OP_SUB.off", "K_OP_SUB.len") == 1) {
@@ -11494,6 +12155,8 @@ fn rx::loop_join(p0: i64, p1: i64) -> i64 {
 
 fn rx::lower_while(p0: i64) -> i64 {
   var em = 0
+  rx::rec_heal()
+  let rm0 = r_globals[G_RMV]
   em = r_globals[G_MOVED]
   r_globals[G_LLAB] = r_ast[(p0 << 3) + "A_D"]
   let cond = r_ast[(p0 << 3) + "A_A"]
@@ -11521,11 +12184,14 @@ fn rx::lower_while(p0: i64) -> i64 {
   rx::lower_block(r_ast[(p0 << 3) + "A_B"])
   rx::lower_loop_tail()
   rx::loop_join(tok, em)
+  r_globals[G_RMV] = rm0
   return 0
 }
 
 fn rx::lower_loop(p0: i64) -> i64 {
   var em = 0
+  rx::rec_heal()
+  let rm0 = r_globals[G_RMV]
   em = r_globals[G_MOVED]
   r_globals[G_LLAB] = r_ast[(p0 << 3) + "A_D"]
   let bd = r_ast[(p0 << 3) + "A_C"]
@@ -11534,6 +12200,7 @@ fn rx::lower_loop(p0: i64) -> i64 {
   rx::lower_block(r_ast[(p0 << 3) + "A_B"])
   rx::lower_loop_tail()
   rx::loop_join(tok, em)
+  r_globals[G_RMV] = rm0
   return 0
 }
 
@@ -11577,6 +12244,7 @@ fn rx::lower_jump(tok: i64, to_loop: i64) -> i64 {
     rx::lower_cond(cn)
     let ck = r_globals[G_RK]
     let cv = r_globals[G_RV]
+    rx::rec_heal()
     rx::puts("K_S438.off", "K_S438.len")
     rx::put_op(ck, cv)
     rx::putsp()
@@ -11584,6 +12252,7 @@ fn rx::lower_jump(tok: i64, to_loop: i64) -> i64 {
     rx::putnl()
     return 0
   }
+  rx::rec_heal()
   rx::puts("K_S443.off", "K_S443.len")
   rx::putn(n)
   rx::putnl()
@@ -11599,16 +12268,21 @@ fn rx::lower_ret(p0: i64) -> i64 {
     rx::cfailt(r_globals[G_PROTTOK], "K_S636.off", "K_S636.len")
   }
   var end = 0
-  let mv0 = 0 < r_globals[G_MOVED]
+  let mv0 = 0 < (r_globals[G_MOVED] & (r_globals[G_RECM] ^ (-1)))
   if mv0 && (r_funs[(r_globals[G_CURFN] << 4) + "FN_EFF"] == 0) {
     rx::cfail(r_ast[(p0 << 3) + "A_TOK"], "K_S444.off", "K_S444.len")
   }
   r_globals[G_UNREACH] = 1
   end = r_globals[G_RETEND]
   r_globals[G_RETEND] = 0
-  let x = r_ast[(p0 << 3) + "A_A"]
+  var x = r_ast[(p0 << 3) + "A_A"]
   let tok = r_ast[(p0 << 3) + "A_TOK"]
   let cr = r_globals[G_CURRET]
+  let frg = r_ob[OB_FRG + r_globals[G_CURFN]]
+  if 0 < frg {
+    rx::rec_into(frg - 1, x, 1)
+    x = 0
+  }
   if 0 < x {
     rx::lower_val(x)
     rx::fut_check_from(0, "K_S595.off", "K_S595.len")
@@ -11635,6 +12309,7 @@ fn rx::lower_ret(p0: i64) -> i64 {
       r_globals[G_RETSEEN] = 1
       return 0
     }
+    rx::rec_heal()
     if end == 1 {
       rx::puts("K_S430.off", "K_S430.len")
     } else {
@@ -11646,6 +12321,7 @@ fn rx::lower_ret(p0: i64) -> i64 {
     rx::putnl()
   } else {
     rx::fut_check_from(0, "K_S595.off", "K_S595.len")
+    rx::rec_heal()
     if end == 1 {
       rx::puts("K_S430.off", "K_S430.len")
     } else {
@@ -11740,6 +12416,9 @@ fn rx::lower_block(first: i64) -> i64 {
     rx::lower_stmt(s)
     s = r_ast[(s << 3) + "A_NEXT"]
   }
+  if r_globals[G_UNREACH] == 0 {
+    rx::rec_heal()
+  }
   if !(r_globals[G_PROT] == pr0) {
     rx::cfailt(r_globals[G_PROTTOK], "K_S635.off", "K_S635.len")
   }
@@ -11752,6 +12431,7 @@ fn rx::lower_block(first: i64) -> i64 {
 fn rx::lower_fnbody(first: i64) -> i64 {
   var s = 0
   r_globals[G_MOVED] = 0
+  r_globals[G_RMV] = 0
   r_globals[G_UNREACH] = 0
   s = first + 0
   loop {
@@ -11770,6 +12450,9 @@ fn rx::lower_fnbody(first: i64) -> i64 {
   rx::fut_check_from(0, "K_S594.off", "K_S594.len")
   if !(r_globals[G_PROT] == 0) {
     rx::cfailt(r_globals[G_PROTTOK], "K_S637.off", "K_S637.len")
+  }
+  if r_globals[G_UNREACH] == 0 {
+    rx::rec_heal()
   }
   let fm = r_globals[G_MOVED]
   let fu = r_globals[G_UNREACH]
@@ -12559,6 +13242,9 @@ fn rx::lower_switch(p0: i64) -> i64 {
   } else {
     rx::lower_val(scr)
   }
+  rx::rec_heal()
+  let rm0 = r_globals[G_RMV]
+  var rma = 0
   r_globals[G_SWUNI] = uen
   sk = r_globals[G_RK]
   sv = r_globals[G_RV]
@@ -12672,6 +13358,7 @@ fn rx::lower_switch(p0: i64) -> i64 {
     let op = n - i
     r_globals[G_DEPTH] = d + (op + 1)
     r_globals[G_MOVED] = pre
+    r_globals[G_RMV] = rm0
     r_globals[G_UNREACH] = 0
     let scu = rx::scope_save()
     if (-1) < uen {
@@ -12686,6 +13373,7 @@ fn rx::lower_switch(p0: i64) -> i64 {
         rx::cfail(r_ast[(a2 << 3) + "A_TOK"], "K_S501.off", "K_S501.len")
       }
       accm = mm + 0
+      rma = rma | r_globals[G_RMV]
       accset = 1 + 0
       alldiv = 0 + 0
       rx::puts("K_S443.off", "K_S443.len")
@@ -12699,6 +13387,7 @@ fn rx::lower_switch(p0: i64) -> i64 {
   rx::putnl()
   r_globals[G_DEPTH] = d + 1
   r_globals[G_MOVED] = pre
+  r_globals[G_RMV] = rm0
   r_globals[G_UNREACH] = 0
   let els = r_ast[(p0 << 3) + "A_C"]
   if 0 < els {
@@ -12711,6 +13400,7 @@ fn rx::lower_switch(p0: i64) -> i64 {
       rx::cfail(tok, "K_S501.off", "K_S501.len")
     }
     accm = mm2 + 0
+    rma = rma | r_globals[G_RMV]
     accset = 1 + 0
     alldiv = 0 + 0
   }
@@ -12718,6 +13408,7 @@ fn rx::lower_switch(p0: i64) -> i64 {
   rx::putnl()
   r_globals[G_DEPTH] = d
   r_globals[G_MOVED] = accm
+  r_globals[G_RMV] = rma
   r_globals[G_UNREACH] = alldiv
   return 0
 }
@@ -12792,6 +13483,7 @@ fn rx::lower_ccall(p0: i64, p1: i64) -> i64 {
   let _g802 = (_g801 + FN_PTYPES)
   let pt = r_funs[_g802]
   let m = rx::check_ptypes(base_v, cnt_v, pt, tok)
+  rx::rec_heal()
   let mvd = r_globals[G_MOVED]
   let anym = (0 < mvd)
   if anym {
@@ -13439,6 +14131,10 @@ fn rx::put_ptypes(p0: i64) -> i64 {
   }
   loop {
     break if p == 0
+    if 0 < r_ast[(p << 3) + "A_C"] {
+      p = r_ast[(p << 3) + "A_NEXT"]
+      continue
+    }
     if first == 0 {
       rx::putc("C_COMMA")
     }
@@ -13717,6 +14413,11 @@ fn rx::lower_fn(p0: i64) -> i64 {
   loop {
     break if p == 0
     let pt = r_ast[(p << 3) + "A_TOK"]
+    if 0 < r_ast[(p << 3) + "A_C"] {
+      rx::rec_bind(pt, r_ast[(p << 3) + "A_D"] - 1, 0)
+      p = r_ast[(p << 3) + "A_NEXT"]
+      continue
+    }
     rx::var_push(pt, "VK_PARAM", r_ast[(p << 3) + "A_A"], i)
     i = i + 1
     p = r_ast[(p << 3) + "A_NEXT"]
@@ -13775,7 +14476,7 @@ fn rx::lower_fn(p0: i64) -> i64 {
   }
   rx::lower_fnbody(r_ast[(p0 << 3) + "A_C"])
   if r_globals[G_RETSEEN] == 0 {
-    if ret == "Y_VOID" {
+    if (ret == "Y_VOID") && (r_ob[OB_FRG + r_globals[G_CURFN]] == 0) {
       rx::puts("K_S430.off", "K_S430.len")
       rx::putnl()
     } else {
@@ -13794,6 +14495,7 @@ fn rx::lower_all() -> i64 {
   var f = 0
   var frec = 0
   r_globals[G_NENTRY] = 0
+  rx::rec_setup()
   rx::coro_setup()
   rx::order_fns()
   rx::cancel_setup()
@@ -14189,6 +14891,7 @@ fn rx::lower_ifv(n: i64, dest: i64) -> i64 {
   rx::lower_cond(r_ast[(n << 3) + "A_A"])
   let ck = r_globals[G_RK]
   let cv = r_globals[G_RV]
+  rx::rec_heal()
   let k = r_globals[G_NPROOF]
   if 255 < k {
     rx::cfailt(tt, "K_S431.off", "K_S431.len")
@@ -15791,6 +16494,18 @@ fn rx::ob_expr(e: i64, mode: i64, emit: i64) -> i64 {
   }
   if k == "E_IDENT" {
     return rx::ob_name(t, mode)
+  }
+  if k == E_RFLD {
+    return rx::ob_opaque()
+  }
+  if k == E_REC {
+    var c = r_ast[(e << 3) + "A_A"]
+    loop {
+      break if c == 0
+      rx::ob_expr(r_ast[(c << 3) + "A_A"], mode, emit)
+      c = r_ast[(c << 3) + "A_NEXT"]
+    }
+    return rx::ob_opaque()
   }
   if k == "E_FLOAT" {
     return rx::ob_opaque()
@@ -18838,6 +19553,10 @@ fn rx::ob_stmt(s: i64) -> i64 {
     let lhs = r_ast[(s << 3) + "A_A"]
     let rhs = r_ast[(s << 3) + "A_B"]
     let op = r_toks[(t << 2) + "TK_KIND"]
+    if r_ast[(lhs << 3) + "A_KIND"] == E_RFLD {
+      rx::ob_expr(rhs, 0, 1)
+      return 0
+    }
     if r_ast[(lhs << 3) + "A_KIND"] == "E_INDEX" {
       # a store (D-M12): the bounds, then the value (a call in it forgets the cells), then the cell. A compound
       # store (+=, -=) stores an opaque value: only plain `=` gives the value of the right side.
