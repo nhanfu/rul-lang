@@ -255,7 +255,7 @@ esac
 # D-P22 (run 12, item 2): the renaming of rule R12. A copy of the generator whose producer does not rename the goal (G' = G)
 # must not prove ok_sum_to_bound.rux, whose exit obligations need the substitution i := n; the real generator proves it (below).
 M7=$W/gen_r12
-mkgen "$M7" '/^fn rx::ob_r12_find(/,/^}/ s/var g2 = rx::ob_rename(goal, a, b)/var g2 = goal/'
+mkgen "$M7" '/^fn rx::ob_r12_find(/,/^}/ s/var g2 = rx::ob_rename(goal, a, b)/var g2 = goal/;/^fn rx::ob_r12_find(/,/^}/ s/return rx::ob_r12_gen(goal, h0, nh)$/return 0/'
 case $? in
   2) bad "r12-rename" "the mutation did not apply to selfhost/rux.rux" ;;
   0) if (cd "$T" && "$M7/rux_mut" ok_sum_to_bound.rux --oblig < "$T/ok_sum_to_bound.rux") > "$M7/obl" 2> /dev/null \
@@ -297,6 +297,45 @@ ctr_mutant range-off bad_sys_neg '/^fn rx::ob_range(/,/^}/ s/rx::ob_emit(16, at,
 ctr_mutant range-len bad_sys_negn '/^fn rx::ob_range(/,/^}/ s/rx::ob_emit(16, at, rx::ob_lin_sum(n, .*)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 ctr_mutant range-end bad_sys_end '/^fn rx::ob_range(/,/^}/ s/rx::ob_emit(16, at, end, at)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 ctr_mutant range-const bad_sys_len '/^fn rx::ob_range(/,/^}/ s/ \&\& b <= lo - a {$/ {/'
+
+opm() {
+  mkgen "$W/gen_opm_$1" "$4"
+  case $? in
+    2) echo "the mutation did not apply to selfhost/rux.rux"; return ;;
+    0) ;;
+    *) echo "the mutant generator does not build"; return ;;
+  esac
+  for x in $3; do
+    got=refuse
+    if (cd "$T" && "$W/gen_opm_$1/rux_mut" "$x.rux" --oblig < "$T/$x.rux") > "$W/gen_opm_$1/$x" 2> /dev/null \
+      && "$W/oblig" < "$W/gen_opm_$1/$x" > /dev/null 2> /dev/null; then got=accept; fi
+    [ $got = "$2" ] || echo "the mutant generator: $x is $got, want $2"
+  done
+}
+NN='/^fn rx::ob_nn3(/,/^}/ s/^  let nl = r_globals\[G_OBNL\]$/  if 0 <= row {\n    return 1\n  }\n&/'
+PE='/^fn rx::ob_prem_emit(/,/^}/ s/^  let sv = r_globals\[G_OBSELP\]$/  if 0 <= row {\n    return 0\n  }\n&/'
+OPS="bad_div_neg bad_div_var bad_div_quot bad_bit_and bad_bit_or bad_bit_or_pow bad_bit_xor bad_shift_var bad_shift_neg bad_shift_down bad_shift_hash bad_wrap_add bad_wrap_sub bad_wrap_abs bad_wrap_mul bad_wrap_guard"
+opm unchecked refuse "$OPS" "$NN" > "$W/opm.unchecked" &
+opm premises accept "bad_div_neg bad_bit_and bad_bit_xor bad_shift_neg bad_wrap_add bad_wrap_sub" "$NN;$PE" > "$W/opm.premises" &
+opm float accept bad_float_guard '/^fn rx::ob_cond(/,/^}/ s/r_ast\[(c << 3) + "A_E"\] == "Y_F64" || //' > "$W/opm.float" &
+opm reqrest accept "bad_req_ne bad_req_or" '/^fn rx::ob_call_reqs(/,/^}/ s/rx::ob_req_rest(fe, 0, ct, c)$/unm = 0/' > "$W/opm.reqrest" &
+opm ensparam accept bad_ens_param '/^fn rx::ob_ens_names(/,/^}/ s/return 1 - rx::ob_cnt_touches(.*)$/return 1/' > "$W/opm.ensparam" &
+opm enscall refuse "ok_ens_call ok_ens_rec" '/^fn rx::ob_call(/,/^}/ s/rx::ob_call_ens(g, res)$/r_globals[G_OBMD] = r_globals[G_OBMD]/' > "$W/opm.enscall" &
+opm r12gen refuse "ok_pin_exit ok_pin_big ok_pin_shift" '/^fn rx::ob_r12_find(/,/^}/ s/return rx::ob_r12_gen(goal, h0, nh)$/return 0/' > "$W/opm.r12gen" &
+opm lpscale refuse ok_sum_thousand '/^fn rx::ob_lp(/,/^}/ s/sc == 12/sc == 0/' > "$W/opm.lpscale" &
+wait
+for x in unchecked premises float reqrest ensparam enscall r12gen lpscale; do
+  if [ -s "$W/opm.$x" ]; then bad "op-$x" "$(head -n 1 "$W/opm.$x")"; else ok; fi
+done
+
+mkdir -p "$W/kern_wrap"
+sed '/^fn ob::xprod(/,/^}/ s/if cp > 268435456 || cp < -268435456 {/if cp != cp {/' "$R/selfhost/proof/oblig.rux" > "$W/kern_wrap/oblig.rux"
+if cmp -s "$W/kern_wrap/oblig.rux" "$R/selfhost/proof/oblig.rux"; then
+  bad "r12-wrap" "the mutation did not apply to selfhost/proof/oblig.rux"
+elif ! "$B/rulc" "$W/kern_wrap/oblig.rux" "$W/kern_wrap/oblig" > /dev/null 2> "$W/kern_wrap/err"; then
+  bad "r12-wrap" "the mutant kernel does not build: $(head -n 1 "$W/kern_wrap/err")"
+elif "$W/kern_wrap/oblig" < "$T/mutants/r12_wrap.oblig" > /dev/null 2> /dev/null; then ok
+else bad "r12-wrap" "the kernel without the bound refuses r12_wrap"; fi
 
 # H3 (D-P68): the columns of a kernel fn. selfhost/tests/proof/kern/NAME.rux are programs that rulc does not build (a
 # requires in a columnar kernel fn is a branch, which vfy refuses; a whole-region `col(R)` traps in x64), so only the
