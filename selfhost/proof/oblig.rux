@@ -127,6 +127,7 @@ const RAPP_BASE = 2752
 const RAPP_MAX = 32
 const RAPP_MAXN = 16
 const K_R15 = 17
+const K_R16 = 18
 const STORE_MAX = 32
 
 # D-M32: monomial m at MONO_BASE + 3m: [name, A, B] for the declaration `mono NAME A B` (name = A * B)
@@ -237,6 +238,7 @@ data d0 {
   KW_STORE = "store "
   KW_R14 = "rule R14"
   KW_R15 = "rule R15"
+  KW_R16 = "rule R16"
   KW_RAPP = "rapp "
   E_R15 = "rule R15 needs DIR (0 or 1) and a declared rapp whose cells REG[0] to REG[LIN - 1] are all declared"
   E_RAPP = "rapp needs a name, a region, a state and a constant LIN, all declared once"
@@ -838,6 +840,9 @@ fn ob::rule_kind() -> i64 {
   if ob::is("KW_R14.off", "KW_R14.len") == 1 {
     return 14
   }
+  if ob::is("KW_R16.off", "KW_R16.len") == 1 {
+    return 16
+  }
   if ob::is("KW_R1.off", "KW_R1.len") == 1 {
     return 1
   }
@@ -1205,6 +1210,8 @@ fn ob::obligation() -> i64 {
     ob::parse_r14(b)
   } else if rk == 15 {
     ob::parse_r15(b)
+  } else if rk == 16 {
+    ob::parse_r16(b)
   } else if rk == 9 {
     ob::parse_r9(b)
   } else {
@@ -1791,7 +1798,14 @@ fn ob::r1(o: i64) -> i64 {
   r_st[ST_SUM] = 0
   r_st[ST_TN] = 0
   var ok = 0
-  if r_ob[b + OB_NCF] == nh + 1 {
+  var pr = 1
+  if r_ob[b + OB_KIND] == K_R16 {
+    pr = 0
+    if 0 < r_ob[b + OB_BODY] && r_ob[b + OB_BODY] <= nh && 0 < r_ob[b + OB_B2] && r_ob[b + OB_B2] <= nh && r_ob[b + OB_NCF] == nh + 2 {
+      pr = 2 * ob::xprod(r_coef[cf + nh + 1], 0 - r_ob[b + OB_H0] - r_ob[b + OB_BODY], 0 - r_ob[b + OB_H0] - r_ob[b + OB_B2])
+    }
+  }
+  if 0 < pr && r_ob[b + OB_NCF] == nh + pr {
     var i = 0
     loop {
       break if !(i < nh)
@@ -1804,20 +1818,8 @@ fn ob::r1(o: i64) -> i64 {
       ok = 0
     }
   }
-  # reset the accumulators of the touched names, whatever the result
-  var t = 0
-  loop {
-    break if !(t < r_st[ST_TN])
-    let nid = r_touch[t]
-    if r_acc[nid] != 0 {
-      ok = 0
-    }
-    r_acc[nid] = 0
-    t = t + 1
-  }
-  r_st[ST_TN] = 0
   r_st[ST_SUM] = 0
-  return ok
+  return ok * ob::xzero()
 }
 
 # hasunit(f, v): the form f is the hyp 1*v (D-M4: 0 <= VAR)
@@ -2081,8 +2083,12 @@ fn ob::subst_of(fi: i64) -> i64 {
 # fx(p, j, w): the factor p after A := L (ST_SA, ST_SL), a form (L when p is a0, else the unit form 1 * p). w 0: its number n of
 # terms; for j < n, w 1 is the coefficient and w 2 the name of term j; j == n is the constant: w 1 its value, w 2 is -1.
 fn ob::fx(p: i64, j: i64, w: i64) -> i64 {
-  let a0 = r_st[ST_SA]
-  let l = r_st[ST_SL]
+  var a0 = r_st[ST_SA]
+  var l = r_st[ST_SL]
+  if p < 0 {
+    a0 = p
+    l = -1 - p
+  }
   var n = 1
   if p == a0 {
     n = r_lin[3 * l + LF_NT]
@@ -2316,6 +2322,22 @@ fn ob::parse_r13(b: i64) -> i64 {
   r_ob[b + OB_KV] = k
   r_ob[b + OB_VAR] = ob::lin(e)
   r_ob[b + OB_KIND] = K_R13
+  return 0
+}
+
+fn ob::parse_r16(b: i64) -> i64 {
+  let e = r_st[ST_LE]
+  r_st[ST_CP] = r_st[ST_LS] + 9
+  if e < r_st[ST_LS] + 9 || ob::at(r_st[ST_LS] + 8) != 32 {
+    ob::fail("E_RULE.off", "E_RULE.len")
+  }
+  r_ob[b + OB_BODY] = ob::int_tok(e)
+  r_ob[b + OB_B2] = ob::int_tok(e)
+  r_ob[b + OB_KIND] = K_R16
+  r_ob[b + OB_CF] = r_st[ST_NC]
+  if r_st[ST_CP] < e {
+    r_ob[b + OB_NCF] = ob::nats(r_st[ST_CP], e)
+  }
   return 0
 }
 
@@ -2688,10 +2710,8 @@ fn ob::r12(o: i64) -> i64 {
   return ob::r2gen(o, 1)
 }
 
-# r13(o): rule R13 K L (D-P25, the square of a linear form). The kernel expands L * L itself: each square term c * n gives
-# c^2 times the monomial of (n, n), each pair c1 * n1, c2 * n2 gives 2 c1 c2 times the monomial of (n1, n2) (both looked up
-# by mono_find, so a pair that is not declared refuses), each name gives 2 c0 c * n, and the constant gives c0^2. Accepted
-# when goal(o) - L * L - K is identically zero and K >= 0: then goal(o) = L * L + K >= 0 whatever the hyps (not read here).
+# r13(o): rule R13 K L (D-P25, the square of a linear form). The kernel expands L * L itself (xprod, over the declared monomials).
+# Accepted when goal(o) - L * L - K is identically zero and K >= 0: then goal(o) = L * L + K >= 0 whatever the hyps (not read here).
 fn ob::r13(o: i64) -> i64 {
   let b = o * OBF
   let k = r_ob[b + OB_KV]
@@ -2699,36 +2719,12 @@ fn ob::r13(o: i64) -> i64 {
   if k < 0 {
     return 0
   }
-  let nt = r_lin[3 * f + LF_NT]
-  let t0 = r_lin[3 * f + LF_T0]
-  let c0 = r_lin[3 * f + LF_C]
   ob::xadd(r_ob[b + OB_GL], 1)
-  var i = 0
-  loop {
-    break if !(i < nt)
-    let ci = r_term[2 * (t0 + i)]
-    let ni = r_term[2 * (t0 + i) + 1]
-    let mii = ob::mono_find(ni, ni)
-    if mii < 0 {
-      ob::xzero()
-      return 0
-    }
-    ob::xadd_var(mii, 0 - ci * ci)
-    ob::xadd_var(ni, 0 - 2 * c0 * ci)
-    var j = i + 1
-    loop {
-      break if !(j < nt)
-      let mij = ob::mono_find(ni, r_term[2 * (t0 + j) + 1])
-      if mij < 0 {
-        ob::xzero()
-        return 0
-      }
-      ob::xadd_var(mij, 0 - 2 * ci * r_term[2 * (t0 + j)])
-      j = j + 1
-    }
-    i = i + 1
+  if ob::xprod(-1, -1 - f, -1 - f) == 0 {
+    ob::xzero()
+    return 0
   }
-  ob::xadd_const(0 - c0 * c0 - k)
+  ob::xadd_const(0 - k)
   return ob::xzero()
 }
 
@@ -3531,7 +3527,7 @@ fn ob::check_all() -> i64 {
     let b = o * OBF
     var ok = 0
     let kind = r_ob[b + OB_KIND]
-    if kind == 1 {
+    if kind == 1 || kind == K_R16 {
       ok = ob::r1(o)
     } else if kind == 2 {
       ok = ob::r2(o)
@@ -3798,8 +3794,16 @@ fn ob::print_all() -> i64 {
       ob::putlin(r_ob[b + OB_HI])
       ob::putc(10)
     }
-    if r_ob[b + OB_KIND] == 1 {
-      ob::puts("KW_R1.off", "KW_R1.len")
+    if r_ob[b + OB_KIND] == 1 || r_ob[b + OB_KIND] == K_R16 {
+      if r_ob[b + OB_KIND] == 1 {
+        ob::puts("KW_R1.off", "KW_R1.len")
+      } else {
+        ob::puts("KW_R16.off", "KW_R16.len")
+        ob::putc(32)
+        ob::putnat(r_ob[b + OB_BODY])
+        ob::putc(32)
+        ob::putnat(r_ob[b + OB_B2])
+      }
       var k = 0
       loop {
         break if !(k < r_ob[b + OB_NCF])

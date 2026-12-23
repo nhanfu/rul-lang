@@ -80,6 +80,9 @@ Meaning:
   goal - L * L - K is identically zero. Claim: goal = L * L + K >= 0. The hyps are not read. Used for `use NAME(e)` of the
   lemma `lemma NAME(x: i64) ensures x * x >= 0 {}` (the generator's item F). Trust: the `mono` lines mean the products
   of their pairs (the same trust as R12, D-M21).
+- R16 (product of two hyps, D-D16 of rux-data-types-plan.md). `rule R16 I J C1 ... CK`: K = (number of hyp lines) + 2. I and J are hyp numbers
+  (1-based, between 1 and the number of hyps). The kernel expands hyp I * hyp J over the declared monomials (refused when a pair has no
+  `mono` line) and checks the certificate as in R1, with the product as a last atom that is not tightened; its coefficient is CK.
 - R14 (cell frame and write, D-P46). `rule R14 CASE DIR OLD NEW`: OLD and NEW are cells of one region with the same index form K;
   OLD is at version V of a store (S, VAL), NEW at version W. CASE 0 (K < S) or 1 (K > S): the case fact `S - K - 1 >= 0` (resp.
   `K - S - 1 >= 0`) is a hyp of this obligation; CASE 2 (K = S, the write): the hyps `K - S >= 0` and `S - K >= 0` are both there.

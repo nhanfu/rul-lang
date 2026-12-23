@@ -148,6 +148,8 @@ const G_LPSC = 3663
 const G_LPOV = 3664
 const G_R12D = 3665
 const G_LPIN = 3666
+const G_PRI = 3667
+const G_PRJ = 3668
 const NM_CAP = 1048576
 const X_CTR = 43
 const E_FORALL = 44
@@ -1413,6 +1415,7 @@ K_RULE4 = "rule R4 "
 K_RULE5 = "rule R5 "
 K_OB_R12R = "rule R12 "
 K_OB_R13R = "rule R13 "
+K_OB_R16R = "rule R16 "
 K_LEMMA = "lemma"
 K_USE = "use"
 K_LEM_ZERO = "0"
@@ -21902,6 +21905,7 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
   # D-P22 (run 12): no certificate of R1 or R9: rule R12 with its body (the goal renamed under an equality of two hyps).
   # The body is emitted first, as an obligation of its own; the printing flags of ob_cert are kept when R12 is not found.
   var r12 = 0
+  var r16 = 0
   let lp0 = r_globals[G_OBLP]
   let cbs0 = r_globals[G_OBCBS]
   if mask == 0 && r9 == 0 && r_globals[G_OBR4] == 0 && r_globals[G_OBR13] == 0 {
@@ -21925,6 +21929,15 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
       }
       nh = rx::ob_select(goal, h0)
       mask = rx::ob_cert(goal, h0, nh)
+    }
+  }
+  if mask == 0 && r9 == 0 && r12 == 0 && r_globals[G_OBR4] == 0 && r_globals[G_OBR13] == 0 {
+    if rx::ob_pr_try(goal, h0) == 1 {
+      nh = r_globals[G_OBSELC]
+      mask = 1
+      r16 = 1
+    } else {
+      nh = rx::ob_select(goal, h0)
     }
   }
   # D-M31: under the proof_index switch an index obligation without a certificate is a compile error (the kernel is not asked)
@@ -22007,10 +22020,17 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
     rx::putnl()
     return 0
   }
-  rx::puts("K_OB_RULE.off", "K_OB_RULE.len")
+  if r16 == 1 {
+    rx::puts("K_OB_R16R.off", "K_OB_R16R.len")
+    rx::putn(r_globals[G_PRI])
+    rx::putsp()
+    rx::putn(r_globals[G_PRJ])
+  } else {
+    rx::puts("K_OB_RULE.off", "K_OB_RULE.len")
+  }
   var j = 0
   loop {
-    break if !(j < nh + 1)
+    break if !(j < nh + 1 + r16)
     rx::putsp()
     if r_globals[G_OBLP] == 1 {
       rx::putn(r_ob[OB_COEF + j])
@@ -22255,6 +22275,93 @@ fn rx::ob_sq_try(goal: i64, at: i64) -> i64 {
   }
   if 0 < done {
     return 1
+  }
+  return 0
+}
+
+fn rx::ob_pr_pair(goal: i64, h0: i64, f: i64, g: i64) -> i64 {
+  let p = rx::ob_poly_mul(r_ob[OB_FACT + f], r_ob[OB_FACT + g])
+  if p < 0 || rx::ob_wide(p) == 1 {
+    return 0
+  }
+  let nh = rx::ob_select_x(goal, p, h0)
+  var fi = 0
+  var gi = 0
+  var j = 0
+  loop {
+    break if !(j < nh)
+    let x = rx::ob_fact_at(j, h0)
+    r_ob[OB_TMP + 160 + j] = rx::ob_tighten(r_ob[OB_FACT + x])
+    if x == f {
+      fi = j + 1
+    }
+    if x == g {
+      gi = j + 1
+    }
+    j = j + 1
+  }
+  if fi == 0 || gi == 0 {
+    return 0
+  }
+  r_ob[OB_TMP + 160 + nh] = rx::ob_tighten(rx::ob_lin_sum(rx::ob_lin_const(-1), goal, -1))
+  r_ob[OB_TMP + 161 + nh] = p
+  if rx::ob_lp(nh + 2) == 0 {
+    return 0
+  }
+  rx::ob_mdecl_goal(p)
+  r_globals[G_OBLP] = 1
+  r_globals[G_OBCBS] = 0
+  r_globals[G_PRI] = fi
+  r_globals[G_PRJ] = gi
+  r_globals[G_OBSELC] = nh
+  return 1
+}
+
+fn rx::ob_pr_mono(goal: i64, h0: i64, s: i64, c: i64) -> i64 {
+  let key = r_ob[OB_SYM + (s << 2) + 3]
+  let x = key >> 17
+  let y = key & 131071
+  let nf = r_globals[G_OBNF]
+  var f = nf - 1
+  loop {
+    break if f < h0
+    let fx = rx::ob_coef_of(r_ob[OB_FACT + f], x)
+    let fy = rx::ob_coef_of(r_ob[OB_FACT + f], y)
+    var g = nf - 1
+    loop {
+      break if g < h0 || (fx == 0 && fy == 0)
+      let gx = rx::ob_coef_of(r_ob[OB_FACT + g], x)
+      let gy = rx::ob_coef_of(r_ob[OB_FACT + g], y)
+      if f <= g && 0 < (fx * gy + fy * gx) * c {
+        let ns = r_globals[G_OBNS]
+        let nm = r_globals[G_OBNM]
+        let nl = r_globals[G_OBNL]
+        if rx::ob_pr_pair(goal, h0, f, g) == 1 {
+          return 1
+        }
+        r_globals[G_OBNS] = ns
+        r_globals[G_OBNM] = nm
+        r_globals[G_OBNL] = nl
+      }
+      g = g - 1
+    }
+    f = f - 1
+  }
+  return 0
+}
+
+fn rx::ob_pr_try(goal: i64, h0: i64) -> i64 {
+  let b = OB_LIN + goal * 32
+  var k = 0
+  loop {
+    break if !(k < r_ob[b])
+    let s = r_ob[b + 2 + 2 * k]
+    if r_ob[OB_SYM + (s << 2)] == 4 && r_ob[OB_SYM + (s << 2) + 3] >> 17 != (r_ob[OB_SYM + (s << 2) + 3] & 131071) {
+      if rx::ob_pr_mono(goal, h0, s, r_ob[b + 3 + 2 * k]) == 1 {
+        return 1
+      }
+    }
+    k = k + 1
   }
   return 0
 }

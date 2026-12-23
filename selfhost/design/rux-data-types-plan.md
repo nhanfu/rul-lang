@@ -1,4 +1,4 @@
-# Rux data types: plan (status: approved by the user; phase 2 done)
+# Rux data types: plan (status: approved by the user; phase 2 done, phase 3 in progress)
 
 Status: approved by the user on the recommendations in section 10 (phase 1 as in `rux-types.md`, phase 2 next). Earlier text: This plan extends `rux-types.md`, which covers tagged unions, fixed arrays and records. It adds what
 Rust and Rattle offer that Rux lacks, and fixes the order, the decisions and the gates. Nothing here changes code.
@@ -253,3 +253,31 @@ the shared tests. A new gate is added only when a step needs one, and it is writ
    the descriptor stay in the trusted base, with mutants only?
 4. D-D13: confirm that the limit of 16 instances is dropped.
 5. Reflection: confirm that only the internal descriptor is in scope now, and user-visible reflection stays deferred.
+
+## 11. Decisions made during phase 3
+
+- D-D16 (P3-W0). The gap of D-D15 is closed by a kernel rule, R16: rule R1 with one more atom, the product of two hyps of the
+  obligation. `rule R16 I J C1 .. CK` names the hyps I and J, the kernel expands their product over the declared monomials, and the last
+  number is the coefficient of the product. For `v[i * size]` with `i < n`, `1 <= size`, `n * size <= len`, the product
+  (n - 1 - i) * (size - 1) >= 0 and the hyps give len - 1 - i * size >= 0.
+  Reason: no rule had the product of two different values (R13 is a square, R10 needs an equality).
+  Other choice: a fact of the generator (tag `ssa`), as for division (D-P78), with no kernel change. Consequence example: a generator that
+  writes the fact `(n - i) * size >= size` for `i <= n` proves `v[n * size]`, one element past the end, and the kernel does not see it. With R16 the
+  same obligation has no certificate (`bad_gen_index_product`, mutant `r16_off_by_one`).
+  Soundness: `r16_sound` in `lean-proof/RulSem/Kernel/R16.lean`; the only condition is the meaning of the `mono` lines, as for R12 and R13.
+- D-D17 (P3-W0). The kernel keeps its cap of 4000 lines: R13 now calls the product function of R10 (`ob::xprod`) and R1 ends with
+  `ob::xzero`, which it repeated. The file has 4000 lines. Reason: the cap bounds the trusted base (D-P50). Other choice: raise the cap.
+  Consequence example: every later rule could ask for the same, and the kernel stops being a file that one person can read.
+- D-D18 (P3-W0). The producer of R16 (`ob_pr_try`) handles a product of two different values in the goal, and leaves a square to D-P76.
+  Reason: with squares, `ok_pin_big` gets a second proof and the check `op-r12gen` of `check_proof.sh`, which shows that this program needs
+  R12, stops working. Other choice: change that check. Consequence example: a fault in the producer of R12 would no longer fail a test.
+
+### Implementation notes (P3-W0)
+
+- Before the change `gen_index_product` was refused: "index may be out of range for `v` (length 4096)", at `v[i * size]`. The lower bound
+  `0 <= i * size` was proved already (D-P79), the upper bound had no certificate.
+- Tests: `gen_index_product`, `gen_index_field` (`v[i * size + k]` with `k < size`, the field of a generic record), `bad_gen_index_product` (`i <= n`),
+  `bad_gen_index_field` (`n * size <= len + 1`), `accept/r16_index`, the mutants `r16_no_mono`, `r16_off_by_one`, `r16_goal_as_hyp`, `r16_hyp_zero`,
+  `r16_short`, `r16_wrap`, and two mutant kernels in `check_proof.sh`: without the bound of a partial product (accepts `r16_wrap`) and
+  without the range check of I (accepts `r16_goal_as_hyp`, a proof that uses its own goal).
+- Limits. n, size and i need a constant bound (2^24 or less), else the product may wrap and is opaque (D-P79). One product per obligation.

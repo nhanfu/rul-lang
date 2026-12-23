@@ -2612,6 +2612,7 @@ calls and edge arguments; each one the kernel accepts runs with all run-time che
 of the generator: 396 accepted programs of about 6250, no trap 71 and no exit 63 (earlier versions of this change: 648 more, none). The same test with the premises removed from the generator finds 51 such programs in 12 seconds.
 
 Open. The generator facts are not checked by the kernel (D-M17), and Lean does not prove that an unassigned parameter keeps its value through a body. An
-upper bound of a product of two variables (`a*b <= 100` from a, b <= 10) is not derived, except for a square (D-P76) or from an equality. Constants above 2^24
+upper bound of a product of two variables (`a*b <= 100` from a, b <= 10) is not derived, except for a square (D-P76) or from an equality. (Closed
+for one product of two hyps by rule R16, D-D16 of `rux-data-types-plan.md`.) Constants above 2^24
 stay opaque in contracts. A requires `a == 1 || a == 2` is proved at the call and gives no fact in the body. An ensures over a region gives
 no fact after the call.

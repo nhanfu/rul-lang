@@ -336,6 +336,17 @@ elif ! "$B/rulc" "$W/kern_wrap/oblig.rux" "$W/kern_wrap/oblig" > /dev/null 2> "$
   bad "r12-wrap" "the mutant kernel does not build: $(head -n 1 "$W/kern_wrap/err")"
 elif "$W/kern_wrap/oblig" < "$T/mutants/r12_wrap.oblig" > /dev/null 2> /dev/null; then ok
 else bad "r12-wrap" "the kernel without the bound refuses r12_wrap"; fi
+if "$W/kern_wrap/oblig" < "$T/mutants/r16_wrap.oblig" > /dev/null 2> /dev/null; then ok
+else bad "r16-wrap" "the kernel without the bound refuses r16_wrap"; fi
+
+mkdir -p "$W/kern_r16"
+sed '/^fn ob::r1(/,/^}/ s/r_ob\[b + OB_BODY\] <= nh \&\& /r_ob[b + OB_BODY] <= nh + 1 \&\& /' "$R/selfhost/proof/oblig.rux" > "$W/kern_r16/oblig.rux"
+if cmp -s "$W/kern_r16/oblig.rux" "$R/selfhost/proof/oblig.rux"; then
+  bad "r16-range" "the mutation did not apply to selfhost/proof/oblig.rux"
+elif ! "$B/rulc" "$W/kern_r16/oblig.rux" "$W/kern_r16/oblig" > /dev/null 2> "$W/kern_r16/err"; then
+  bad "r16-range" "the mutant kernel does not build: $(head -n 1 "$W/kern_r16/err")"
+elif "$W/kern_r16/oblig" < "$T/mutants/r16_goal_as_hyp.oblig" > /dev/null 2> /dev/null; then ok
+else bad "r16-range" "the kernel without the range check refuses r16_goal_as_hyp"; fi
 
 # H3 (D-P68): the columns of a kernel fn. selfhost/tests/proof/kern/NAME.rux are programs that rulc does not build (a
 # requires in a columnar kernel fn is a branch, which vfy refuses; a whole-region `col(R)` traps in x64), so only the
