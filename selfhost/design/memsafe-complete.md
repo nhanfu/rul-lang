@@ -202,11 +202,6 @@ capability (`FailExit`), so a `cap NONE` program with a `requires` is accepted.
 
 Open, not done:
 - An `extern` buffer has no length in the signature; checking it needs new syntax.
-- After a `--shared` export returns, the slot of its buffer parameter (or the slot a `move` gave the buffer to)
-  still refers to the caller's buffer. A later call of an export that uses this slot as its own region writes into that
-  buffer, which the caller may have freed (measured: an export that takes `b` and one that does `new(b, 100)`; cell 0 of
-  the caller's buffer changed). A length past the caller's buffer traps with 74. Closing it needs the wrapper to put the
-  slot's own buffer back at the return and at a trap. No test yet.
 
 Fixed or decided:
 - `ok_02_param_req`, a `cap NONE` program with a `requires`, was refused by `vfy` because the check ended in
@@ -233,6 +228,12 @@ Fixed or decided:
 - a buffer parameter of a `--shared` export could be grown past the caller's buffer. `cg::sh_bind` set the base and
   the length of the slot but left the capacity at the declared maximum; the capacity is now the caller's element count,
   so `new` and `grow` past it trap with 74, the status of the export. Test: `tests/shared/param_grow`.
+- after a `--shared` export returned, the library kept the address of the caller's buffer, and a later export that used
+  the slot as its own region wrote into it, also after the caller had freed it. `cg::sh_bind` now keeps the library's own
+  buffer of the slot (`cg::sh_save`, `RT_UNB` in the runtime block) and `rt_unbind` (`rt/sys.S`) gives it back when the
+  export returns (`cg::sh_wrap`) and when it traps (`cg::sh_trap`), to the slot that holds the caller's buffer at that
+  moment. When a receive replaced the caller's buffer, the replacement is unmapped. The later export then runs on its own
+  buffer. Tests: `tests/attack/ok_sharedstale_01` to `05` (libraries with a host program, see `run.sh` there).
 
 Fixed: `cap auto` now sees a call through a function table. `rx::ft_edges` (called from the `call ops[i](...)`
 lowering) adds a call edge from the current function to every member of the table, so a cycle through a table

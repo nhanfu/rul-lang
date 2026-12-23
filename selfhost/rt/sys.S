@@ -1922,3 +1922,63 @@ rt_chan_bind:
 .Lb_full:
         mov rax, -12
         ret
+
+# rt_unbind: gives back the buffers of the library after a call of a --shared export (normal return or trap). The bind
+# (cg::sh_bind) wrote for buffer parameter j (0..2) a tag byte at UNB + j (0x80 | slot, plus 0x40 when the slot owned its
+# buffer: OWN) and 32 bytes at UNB + 8 + 32*j: the caller's address, then base, length and capacity of the slot before
+# the call. The slot that holds the caller's address now (a move can have changed it) gets that buffer. When no slot
+# holds it (a receive replaced it, or a trap ended an inline call), the slot of the parameter gets its buffer back and
+# the one it has now, which only its descriptor refers to, is unmapped. The element sizes must agree: two parameters can
+# have one address when a length is 0. The tag is cleared, so a second call does nothing.
+        .set UNB, 2456
+        .globl rt_unbind
+rt_unbind:
+        xor ebx, ebx
+1:      movzx r12d, byte ptr [r15 + rbx + UNB]
+        test r12d, r12d
+        jz 6f
+        mov byte ptr [r15 + rbx + UNB], 0
+        mov r13, rbx
+        shl r13, 5
+        lea r13, [r15 + r13 + UNB + 8]
+        mov r14d, r12d
+        and r14d, 63
+        mov r8, r14
+        shl r8, 5
+        mov rdx, [r15 + r8 + 88]
+        mov rax, [r13]
+        xor ecx, ecx
+2:      mov r9, rcx
+        shl r9, 5
+        cmp [r15 + r9 + 88], rdx
+        jne 3f
+        cmp [r15 + r9 + 64], rax
+        je 5f
+3:      inc ecx
+        cmp ecx, 64
+        jb 2b
+        mov rdi, [r15 + r8 + 64]
+        mov rsi, [r15 + r8 + 80]
+        imul rsi, rdx
+        test rsi, rsi
+        jnz 4f
+        mov esi, 4096
+4:      mov eax, 11
+        syscall
+        mov ecx, r14d
+        mov r9, rcx
+        shl r9, 5
+5:      mov rax, [r13 + 8]
+        mov [r15 + r9 + 64], rax
+        mov rax, [r13 + 16]
+        mov [r15 + r9 + 72], rax
+        mov rax, [r13 + 24]
+        mov [r15 + r9 + 80], rax
+        btr qword ptr [r15 + OWN], rcx
+        test r12d, 64
+        jz 6f
+        bts qword ptr [r15 + OWN], rcx
+6:      inc ebx
+        cmp ebx, 3
+        jb 1b
+        ret
