@@ -2344,3 +2344,36 @@ Open:
   a monomial atom.
 - Found on the way, present before: a call-site goal of a requires with a constant above 2^24 (`-16777215 <= x` with the
   argument 3) is written as is, and the kernel stops with `number out of range`.
+
+## 43. D-P72: goldens of D-P71 updated (decision of the user)
+
+The user approved the 15 goldens of section 42. Each new text is the current kernel output. The `.rux` sources, the
+mutants of `check_proof.sh` and every other golden are unchanged. The file names stay: for the seven files that are now
+refused the prefix `ok_` is history, and the `.err` file next to it states the verdict.
+
+| file | golden | reason (overflow obligation of D-P71) |
+|---|---|---|
+| ok_amgm | .out -> .err | products of the unbounded a, b in the ensures |
+| ok_amgm_slack | .out -> .err | products of the unbounded a, b in the ensures |
+| ok_coef17 | .out -> .err | `17 * x` in the requires, x has no upper bound |
+| ok_coef5 | .out -> .err | `5 * x` in the requires, x has no upper bound |
+| ok_r9_window | .out -> .err | operands of `fib(n + 2) - fib(n + 1)` in the requires, n has no upper bound |
+| ok_square | .out -> .err | `x * x + 2 * x` in the ensures: no bounds for a monomial atom |
+| ok_sum_to | .out -> .err | `2 * s` in the invariant (line 13): s is bounded only by a later conjunct |
+| ok_fib_use | .out 104 -> 106 | two more obligations, both proved |
+| ok_select | .out 6 -> 8 | two more obligations, both proved |
+| bad_amgm_arg | .err | refused as before, plus the overflow messages of ok_amgm |
+| bad_amgm_ineq | .err | refused as before, plus the overflow messages of ok_amgm |
+| bad_coef17 | .err | refused as before, plus `17 * x` |
+| bad_select | .err | refused as before, plus one overflow message (line 8) |
+| bad_square | .err | refused as before, plus the overflow messages of line 7 |
+| bad_sum_to | .err | refused as before, plus the overflow messages of line 12 |
+
+Open (NOT pushed because of it): three mutants of `check_proof.sh` use one of the files that are now refused and pass
+when the mutant is refused. The unmodified generator is refused too, so each passes without testing its rule.
+
+- `r13` (D-P25, ok_amgm), `relation` (D-M34, ok_r9_window), `r12-rename` (D-P22, ok_sum_to).
+- Measured: the three rules still matter. Each mutant's kernel stderr has an `ensures may not hold` error that the run
+  of the real generator does not have. The gate does not compare this.
+- Choices: give each mutant a fixture that the real generator still proves (bounded inputs), or make the check require a
+  refusal that the real generator does not give. Both change a test, so they wait for a decision.
