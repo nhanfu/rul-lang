@@ -49,7 +49,7 @@ Meaning:
 - R4 (bounded forall). `rule R4 VAR HI BODY` on an obligation with goal G and hyps H claims: for all VAR with
   0 <= VAR < HI, G holds. Accepted when: VAR does not occur in any hyp of H or in HI; BODY < this number and BODY was
   accepted; the goal of BODY equals G; every hyp of H is a hyp of BODY; BODY has the hyp `1*VAR` and the hyp `HI - 1 - VAR`
-  (after canonical form).
+  (after canonical form), and no other hyp.
 - R2 (equality substitution, D-M19, D-M32). `rule R2 I J K BODY`: hyps I and J are X >= 0 and -X >= 0; BODY < this number
   and accepted; goal - goal(BODY) - K * X is identically zero. Each hyp of BODY is a hyp of this obligation, or the image
   of one under the substitution A := B, where X = 1*A - 1*B (no constant): A is renamed to B in the linear terms, and a
@@ -57,12 +57,12 @@ Meaning:
   that monomial is not declared). The renaming is the generator's claim about the pairs, as the expansion is (D-M21).
 - R3 (induction over the naturals, D-M19). `rule R3 VAR BASE STEP`: VAR is in no hyp; BASE and STEP < this number and
   accepted; goal(BASE) = goal - a*VAR and goal(STEP) = goal + a, a the coefficient of VAR in goal; the hyps of BASE are
-  hyps of this obligation; the hyps of STEP contain the hyps of this obligation, the goal, and `1*VAR`.
+  hyps of this obligation; the hyps of STEP are exactly the hyps of this obligation, the goal, and `1*VAR`.
 - R3 in pair form (D-M35). With a `pair H` line, `rule R3 VAR B S PB PS`: the goal G(VAR) and the partner H(VAR) are proved
   together. B and PB < this number and accepted, with goal G(0) and H(0); S and PS < this number and accepted, with goal G(VAR+1)
   and H(VAR+1), where the substitution VAR := VAR+1 (or := 0) replaces VAR in the terms and in the arguments of the app atoms
   (an app of the same spec fn at the new argument must be declared, else refused; an argument with an app atom is refused).
-  The hyps of B and PB are hyps of this obligation; the hyps of S and PS contain the hyps of this obligation, G, H and `1*VAR`;
+  The hyps of B and PB are hyps of this obligation; the hyps of S and PS are exactly the hyps of this obligation, G, H and `1*VAR`;
   VAR is in no hyp of this obligation. The two claims are one induction (simultaneous, so a step may use either one).
 - R9 (spec fn unfolding, D-M28, D-M35). A base obligation (`rule R9 A` followed by the certificate) has as goal a linear form
   whose terms are all app atoms with constant argument 0 or 1 (A is one of them). The certificate has the hyps, then the two
@@ -112,6 +112,8 @@ Meaning:
   cells_backed like any obligation, so its R14 and that R14's case fact must be hyps listed in the child itself (the child's
   own hyps, not the parent's). Tests: accept/cell_child; mutants/cell_child_nor14 (no R14 for the cell),
   mutants/cell_child_nocase (the case fact is missing from the child).
+- A BODY, BASE, STEP or case child of R2, R3, R4, R5 and R12 holds for every value of its names: an obligation of rule R3
+  (single or pair form) or R4 holds only on its domain and is refused there (only R11 takes one).
 - An obligation is accepted when its rule holds. Obligations are checked in file order and a rule may refer only to
   earlier obligations, so there are no cycles.
 
