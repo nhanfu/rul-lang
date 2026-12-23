@@ -290,6 +290,40 @@ ctr_mutant range-len bad_sys_negn '/^fn rx::ob_range(/,/^}/ s/rx::ob_emit(16, at
 ctr_mutant range-end bad_sys_end '/^fn rx::ob_range(/,/^}/ s/rx::ob_emit(16, at, end, at)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 ctr_mutant range-const bad_sys_len '/^fn rx::ob_range(/,/^}/ s/ \&\& b <= lo - a {$/ {/'
 
+# H3 (D-P68): the columns of a kernel fn. selfhost/tests/proof/kern/NAME.rux are programs that rulc does not build (a
+# requires in a columnar kernel fn is a branch, which vfy refuses; a whole-region `col(R)` traps in x64), so only the
+# generator and the kernel see them: NAME.out = accepted with this stdout, NAME.err = refused with this stderr.
+for f in "$T"/kern/*.rux; do
+  [ -f "$f" ] || continue
+  n=$(basename "$f" .rux)
+  if ! (cd "$T/kern" && "$B/rux" "$n.rux" --oblig < "$n.rux") > "$W/obl" 2> "$W/err"; then bad "kern/$n" "rux --oblig failed: $(head -n 1 "$W/err")"; continue; fi
+  if [ -f "$T/kern/$n.err" ]; then
+    if "$W/oblig" < "$W/obl" > "$W/out" 2> "$W/err"; then bad "kern/$n" "kernel accepted the obligations"; continue; fi
+    [ -s "$W/out" ] && { bad "kern/$n" "stdout not empty on refusal"; continue; }
+    cmp -s "$W/err" "$T/kern/$n.err" || { bad "kern/$n" "refusal text differs: $(head -n 1 "$W/err")"; continue; }
+  else
+    if ! "$W/oblig" < "$W/obl" > "$W/out" 2> "$W/err"; then bad "kern/$n" "kernel refuses: $(head -n 1 "$W/err")"; continue; fi
+    cmp -s "$W/out" "$T/kern/$n.out" || { bad "kern/$n" "kernel output differs"; continue; }
+  fi
+  ok
+done
+
+# H3 (D-P68): a copy of the generator without the column obligations (all of them; the later columns; the equality of
+# whole-region columns) must accept the fixture that needs them.
+ctr_mutant col-all bad_col_len '/^fn rx::ob_call_ranges(/,/^}/ s/rx::ob_col_range(ct, ab, na)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant col-later bad_col_second '/^fn rx::ob_col_range(/,/^}/ s/^  let mode = r_globals\[G_OBCOLM\]$/&\n  if mode != 0 {\n    return 0\n  }/'
+kern_mutant() { # kern_mutant NAME FIXTURE SEDSCRIPT: as ctr_mutant, for a fixture of kern/
+  mkgen "$W/gen_kern_$1" "$3"
+  case $? in
+    2) bad "kern-$1" "the mutation did not apply to selfhost/rux.rux" ;;
+    0) if (cd "$T/kern" && "$W/gen_kern_$1/rux_mut" "$2.rux" --oblig < "$2.rux") > "$W/gen_kern_$1/obl" 2> /dev/null \
+          && "$W/oblig" < "$W/gen_kern_$1/obl" > /dev/null 2> /dev/null; then ok
+       else bad "kern-$1" "the generator without the obligations does not accept $2"; fi ;;
+    *) bad "kern-$1" "the mutant generator does not build" ;;
+  esac
+}
+kern_mutant col-equal bad_col_long '/^fn rx::ob_col_range(/,/^}/ s/rx::ob_emit(17, ct, diff, ct)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+
 # D-M36: packages/math. README.md lists the lemmas (line `lemmas: NAME...`). Each listed NAME has NAME.oblig, which the
 # kernel must accept with stdout NAME.out and which must be canonical. Every NAME.oblig in the directory must be listed.
 MT=$R/packages/math
