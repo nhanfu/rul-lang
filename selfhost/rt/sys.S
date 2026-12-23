@@ -1982,3 +1982,132 @@ rt_unbind:
         cmp ebx, 3
         jb 1b
         ret
+
+# ---- per-thread state of a --shared library
+# Each host thread that calls an export has its own runtime block and Rul stack: the block is made on the thread's first
+# call (cg::sh_init) and its address is kept in the thread's TLS word. The library image holds two process-wide words,
+# the lock (dword) and the list head (+8); the list links every block through SHT_NEXT. The lock is taken only while a
+# new thread links its block, never during a call. A block whose thread has ended is unmapped by the next first call of
+# any thread: its thread id is gone (tgkill gives ESRCH) or it is the id of the thread making the first call, which has
+# no block yet. A block of another process (fork) or one that spawned tasks (TASKS set: the tasks share its tables) is
+# kept.
+        .set SHT_LAND, 3840
+        .set SHT_STK, 3848
+        .set SHT_NEXT, 3856
+        .set SHT_TID, 3864
+        .set SHT_PID, 3872
+        .set SHT_CHSZ, 3880
+        .set SH_STKSZ, 0x4000000
+
+# rt_sh_reclaim: rdi = the lock word of the library. Takes the lock, then unlinks and unmaps every block whose thread
+# has ended. Returns with the lock held. Clobbers every register except rsp, rbp and r15.
+        .globl rt_sh_reclaim
+rt_sh_reclaim:
+        mov rbx, rdi
+1:      mov eax, 1
+        xchg eax, dword ptr [rbx]
+        test eax, eax
+        jz 2f
+        mov eax, 24
+        syscall
+        jmp 1b
+2:      mov eax, 39
+        syscall
+        mov r12, rax
+        mov eax, 186
+        syscall
+        mov r13, rax
+        lea r14, [rbx + 8]
+3:      mov r9, [r14]
+        test r9, r9
+        jz 6f
+        cmp [r9 + SHT_PID], r12
+        jne 5f
+        cmp qword ptr [r9 + TASKS], 0
+        jne 5f
+        mov rsi, [r9 + SHT_TID]
+        cmp rsi, r13
+        je 4f
+        mov rdi, r12
+        xor edx, edx
+        mov eax, 234
+        syscall
+        cmp rax, -3
+        jne 5f
+4:      mov rax, [r9 + SHT_NEXT]
+        mov [r14], rax
+        call rt_sh_free
+        jmp 3b
+5:      lea r14, [r9 + SHT_NEXT]
+        jmp 3b
+6:      ret
+
+# rt_sh_free: r9 = a block no thread uses. Closes its open descriptors (guest fd 3 and up), unmaps the buffers of its declared regions, its
+# channel block, its Rul stack and the block. Clobbers rax, rcx, rdx, rsi, rdi, r8, r10, r11.
+rt_sh_free:
+        mov rdx, [r9 + VFD]
+        test rdx, rdx
+        jz 2f
+        mov r8d, 3
+1:      mov eax, [rdx + r8*8 + 4]
+        and eax, 15
+        jz 3f
+        movsxd rdi, dword ptr [rdx + r8*8]
+        mov eax, 3
+        push rdx
+        syscall
+        pop rdx
+3:      inc r8
+        cmp r8, 1024
+        jb 1b
+2:      xor r8d, r8d
+4:      mov r10, r8
+        shl r10, 5
+        cmp qword ptr [r9 + r10 + 80], 0
+        je 5f
+        mov rsi, [r9 + r10 + 80]
+        imul rsi, qword ptr [r9 + r10 + 88]
+        test rsi, rsi
+        jnz 6f
+        mov esi, 4096
+6:      add rsi, 4095
+        and rsi, -4096
+        mov rdi, [r9 + r10 + 64]
+        mov eax, 11
+        syscall
+5:      inc r8
+        cmp r8, 64
+        jb 4b
+        mov rdi, [r9 + CHB]
+        test rdi, rdi
+        jz 7f
+        mov rsi, [r9 + SHT_CHSZ]
+        mov eax, 11
+        syscall
+7:      mov rdi, [r9 + SHT_STK]
+        sub rdi, SH_STKSZ
+        mov esi, SH_STKSZ
+        mov eax, 11
+        syscall
+        mov rdi, r9
+        mov esi, TBLK
+        mov eax, 11
+        syscall
+        ret
+
+# rt_sh_link: rdi = the lock word of the library (held), r15 = the new block of this thread. Records the process and
+# thread id in the block, puts it at the head of the list and releases the lock.
+        .globl rt_sh_link
+rt_sh_link:
+        mov rbx, rdi
+        mov eax, 39
+        syscall
+        mov [r15 + SHT_PID], rax
+        mov eax, 186
+        syscall
+        mov [r15 + SHT_TID], rax
+        mov rax, [rbx + 8]
+        mov [r15 + SHT_NEXT], rax
+        mov [rbx + 8], r15
+        mov dword ptr [rbx], 0
+        ret
