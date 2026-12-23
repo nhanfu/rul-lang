@@ -1,5 +1,6 @@
-/* The caller's buffer is on its own pages and is unmapped after each call that gets it: a later write through an address
- * the library kept is a segmentation fault. */
+/* The caller's buffer is on its own pages and is unmapped after each call that gets it: a later read through an address
+ * the library kept is a segmentation fault. The library writes its results into its own regions; the host reads them
+ * with get_out and get_b. */
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,7 +16,7 @@ static res take(const char *sym, int64_t cells, int64_t arg) {
     munmap(p, 8192);
     return r;
 }
-static res own(const char *sym, int64_t arg) { return ((res(*)(int64_t))dlsym(lib, sym))(arg); }
+static res call1(const char *sym, int64_t arg) { return ((res(*)(int64_t))dlsym(lib, sym))(arg); }
 static long pages(void) {
     long n = 0;
     FILE *f = fopen("/proc/self/statm", "r");
@@ -26,8 +27,10 @@ static long pages(void) {
 int main(int argc, char **argv) {
     int64_t v = 0;
     if (argc != 2 || !(lib = dlopen(argv[1], RTLD_NOW))) return 2;
-    v = take("take", 1000, 1).value * 10000;
-    v += own("own_b", 999).value;
-    (void)take; (void)own; (void)pages;
+    take("take", 1000, 1);
+    v = call1("get_out", 0).value * 10000;
+    call1("own_b", 999);
+    v += call1("get_b", 999).value;
+    (void)take; (void)call1; (void)pages;
     return write(1, &v, 8) == 8 ? 0 : 1;
 }

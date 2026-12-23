@@ -8,14 +8,17 @@
 #include <stdio.h>
 #include <unistd.h>
 typedef struct { int32_t status; uint32_t reserved; int64_t value; } res;
-typedef res (*f_t)(int64_t *, int64_t, int64_t);
-static f_t first;
+typedef res (*put_t)(int64_t);
+typedef res (*get_t)(void);
+static put_t put;
+static get_t get;
 static long right;
 static void *run(void *arg) {
-    int64_t t = (int64_t)(long)arg, p[4] = {0};
+    int64_t t = (int64_t)(long)arg;
     for (int i = 0; i < 10; i++) {
-        res r = first(p, sizeof p, t);
-        if (r.status == 0 && r.value == t && p[0] == t) __sync_fetch_and_add(&right, 1);
+        res p = put(t);
+        res g = get();
+        if (p.status == 0 && g.status == 0 && g.value == t) __sync_fetch_and_add(&right, 1);
     }
     return 0;
 }
@@ -32,7 +35,8 @@ int main(int argc, char **argv) {
     if (argc < 2) return 2;
     void *lib = dlopen(argv[1], RTLD_NOW);
     if (!lib) return 2;
-    first = (f_t)dlsym(lib, "first");
+    put = (put_t)dlsym(lib, "put");
+    get = (get_t)dlsym(lib, "get");
     for (int round = 0; round < 400; round++) {
         pthread_t th[4];
         for (long i = 0; i < 4; i++) pthread_create(&th[i], 0, run, (void *)(i + 1));
