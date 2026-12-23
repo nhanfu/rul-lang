@@ -279,6 +279,17 @@ ctr_mutant requires bad_ctr_req '/^fn rx::oblig_fn(/,/^}/ s/rx::ob_ctr_list(r_ob
 ctr_mutant ensures bad_ctr_ens '/^fn rx::ob_ens_ret(/,/^}/ s/rx::ob_ctr_list(c, 3)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 ctr_mutant invariant bad_ctr_inv '/^fn rx::ob_stmt(/,/^}/ s/rx::ob_ctr_walk(r_ast\[(inv << 3) + "A_A"\])$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 
+# H3 (D-P66): a copy of the generator without the range obligations of the syscalls or of the FFI buffers (all of them, one
+# kind of call, one of the three goals) must accept the fixture that needs them (the real generator refuses it: the .err
+# checks above). The last one widens the constant ranges that are decided without obligations.
+ctr_mutant range-all bad_sys_len '/^fn rx::ob_call(/,/^}/ s/rx::ob_call_ranges(ct, ab, na)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant range-sys bad_sys_off '/^fn rx::ob_sys_range(/,/^}/ s/rx::ob_range(ct, .*)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant range-ffi bad_ffi_range '/^fn rx::ob_call_ranges(/,/^}/ s/rx::ob_ffi_range(x, .*)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant range-off bad_sys_neg '/^fn rx::ob_range(/,/^}/ s/rx::ob_emit(16, at, off, at)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant range-len bad_sys_negn '/^fn rx::ob_range(/,/^}/ s/rx::ob_emit(16, at, rx::ob_lin_sum(n, .*)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant range-end bad_sys_end '/^fn rx::ob_range(/,/^}/ s/rx::ob_emit(16, at, end, at)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant range-const bad_sys_len '/^fn rx::ob_range(/,/^}/ s/ \&\& b <= lo - a {$/ {/'
+
 # D-M36: packages/math. README.md lists the lemmas (line `lemmas: NAME...`). Each listed NAME has NAME.oblig, which the
 # kernel must accept with stdout NAME.out and which must be canonical. Every NAME.oblig in the directory must be listed.
 MT=$R/packages/math
