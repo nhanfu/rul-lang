@@ -15680,6 +15680,120 @@ fn rx::ob_no_index(e: i64) -> i64 {
   return 0
 }
 
+# ob_ctr_idx(e) (H1, D-P65): the bounds obligations of every index in the contract expression e, as in the body (the index
+# arithmetic is not the integer one of the contract facts: its overflow obligations are written too). A contract runs, so
+# R[i] in a requires, an ensures, an invariant or the bound of a forall is an access of the program.
+fn rx::ob_ctr_idx(e: i64) -> i64 {
+  let k = r_ast[(e << 3) + "A_KIND"]
+  if k == "E_INDEX" {
+    # ob_bounds walks the index expression itself, so an index inside an index has its obligations too
+    let sm = r_globals[G_OBMATH]
+    r_globals[G_OBMATH] = 0
+    rx::ob_bounds(e, 0, 1)
+    r_globals[G_OBMATH] = sm
+    return 0
+  }
+  if k == "E_BIN" {
+    rx::ob_ctr_idx(r_ast[(e << 3) + "A_A"])
+    rx::ob_ctr_idx(r_ast[(e << 3) + "A_B"])
+  }
+  if k == "E_UN" {
+    rx::ob_ctr_idx(r_ast[(e << 3) + "A_A"])
+  }
+  if k == "E_CALL" {
+    var x = r_ast[(e << 3) + "A_A"]
+    loop {
+      break if x == 0
+      rx::ob_ctr_idx(x)
+      x = r_ast[(x << 3) + "A_NEXT"]
+    }
+  }
+  if k == E_FORALL {
+    # the body of a forall has no index (ck_lin refuses it)
+    rx::ob_ctr_idx(r_ast[(e << 3) + "A_B"])
+  }
+  if k == "E_IFV" || k == E_CCALL {
+    # not modelled (ob_expr refuses them in a clause; the bound of a forall is walked here only)
+    rx::failt(r_ast[(e << 3) + "A_TOK"], "K_OB_E2.off", "K_OB_E2.len")
+  }
+  return 0
+}
+
+# ob_has_idx(e): 1 when the contract expression e holds an index (ob_ctr_idx has something to write)
+fn rx::ob_has_idx(e: i64) -> i64 {
+  let k = r_ast[(e << 3) + "A_KIND"]
+  if k == "E_INDEX" || k == "E_IFV" || k == E_CCALL {
+    return 1
+  }
+  if k == "E_BIN" {
+    if rx::ob_has_idx(r_ast[(e << 3) + "A_A"]) == 1 {
+      return 1
+    }
+    return rx::ob_has_idx(r_ast[(e << 3) + "A_B"])
+  }
+  if k == "E_UN" {
+    return rx::ob_has_idx(r_ast[(e << 3) + "A_A"])
+  }
+  if k == E_FORALL {
+    return rx::ob_has_idx(r_ast[(e << 3) + "A_B"])
+  }
+  if k == "E_CALL" {
+    var x = r_ast[(e << 3) + "A_A"]
+    loop {
+      break if x == 0
+      if rx::ob_has_idx(x) == 1 {
+        return 1
+      }
+      x = r_ast[(x << 3) + "A_NEXT"]
+    }
+  }
+  return 0
+}
+
+# ob_ctr_walk(e): the obligations of the indexes of the clause e, in the order ck_expr runs it: a top-level `&&` is two
+# checks, so the right side has the facts of the left one; every other operator does not short circuit (D-P64). The facts
+# of the parts walked stay in the window (the caller drops them).
+fn rx::ob_ctr_walk(e: i64) -> i64 {
+  if r_ast[(e << 3) + "A_KIND"] == "E_BIN" && r_toks[(r_ast[(e << 3) + "A_TOK"] << 2) + "TK_KIND"] == "T_ANDAND" {
+    rx::ob_ctr_walk(r_ast[(e << 3) + "A_A"])
+    rx::ob_ctr_walk(r_ast[(e << 3) + "A_B"])
+    return 0
+  }
+  rx::ob_ctr_idx(e)
+  if !(r_ast[(e << 3) + "A_KIND"] == E_FORALL) {
+    rx::ob_cond_math(e)
+  }
+  return 0
+}
+
+# ob_ctr_list(first, tag): the index obligations of the clauses of a contract (X_CTR nodes), in order: a clause is checked
+# at run time before the next one, so it may use the facts of the clauses before it (tag is their source, D-M17). The fact
+# stack is left as it was: the caller adds the facts of the clauses its own way.
+fn rx::ob_ctr_list(first: i64, tag: i64) -> i64 {
+  var c = first
+  var any = 0
+  loop {
+    break if c == 0
+    if rx::ob_has_idx(r_ast[(c << 3) + "A_A"]) == 1 {
+      any = 1
+    }
+    c = r_ast[(c << 3) + "A_NEXT"]
+  }
+  if any == 0 {
+    return 0
+  }
+  let mark = r_globals[G_OBNF]
+  c = first
+  loop {
+    break if c == 0
+    r_globals[G_OBTAG] = tag
+    rx::ob_ctr_walk(r_ast[(c << 3) + "A_A"])
+    c = r_ast[(c << 3) + "A_NEXT"]
+  }
+  r_globals[G_OBNF] = mark
+  return 0
+}
+
 # ob_cmp_fact(op, l, r, neg): the fact of l op r (negated when neg = 1) over the integers
 fn rx::ob_cmp_fact(op: i64, l: i64, r: i64, neg: i64) -> i64 {
   var code = 0
@@ -15901,6 +16015,8 @@ fn rx::ob_ens_ret(row: i64, rt: i64) -> i64 {
   let srow = r_globals[G_OBRR]
   r_globals[G_OBRES] = 1
   r_globals[G_OBRR] = row
+  # H1: the indexes of the ensures, in the state of the return
+  rx::ob_ctr_list(c, 3)
   loop {
     break if c == 0
     let ce = r_ast[(c << 3) + "A_A"]
@@ -16647,6 +16763,19 @@ fn rx::ob_stmt(s: i64) -> i64 {
     rx::ob_havoc(body)
     let sh = rx::ob_snap_save()
     let nv0 = r_globals[G_OBNV]
+    # H1: the indexes of the invariant, in the state of the head of any iteration (the first one is one of them), before
+    # the facts of the invariant; the counter invariant (D-P62) is proved above, so it may be used
+    if !(inv == 0) && rx::ob_has_idx(r_ast[(inv << 3) + "A_A"]) == 1 {
+      let nfi = r_globals[G_OBNF]
+      if cc != 0 {
+        let hs0 = r_ob[OB_VAR + 2 * rx::ob_var_find(r_ast[(rx::ob_cnt_id(cc) << 3) + "A_TOK"]) + 1]
+        r_globals[G_OBTAG] = 2
+        rx::ob_fact(rx::ob_lin_sum(rx::ob_lin_var(hs0), rx::ob_lin_const(c0), -1))
+      }
+      r_globals[G_OBTAG] = 2
+      rx::ob_ctr_walk(r_ast[(inv << 3) + "A_A"])
+      r_globals[G_OBNF] = nfi
+    }
     if !(inv == 0) {
       r_globals[G_OBTAG] = 2
       rx::ob_cond_math(r_ast[(inv << 3) + "A_A"])
@@ -19117,6 +19246,8 @@ fn rx::oblig_fn(f: i64) -> i64 {
     p = r_ast[(p << 3) + "A_NEXT"]
   }
   rx::ob_fin_facts(f)
+  # H1: the indexes of the requires, before their facts are assumed for the body
+  rx::ob_ctr_list(r_ob[OB_REQ + f], 1)
   var c = r_ob[OB_REQ + f]
   loop {
     break if c == 0
