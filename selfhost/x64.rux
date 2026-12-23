@@ -25,7 +25,7 @@ cap STDIO|DIVERGE
 
 region r_image: u8 slot 0 min 0 max 268435456 input
 region r_out: u8 slot 1 min 0 max 67108864
-region r_globals: i64 slot 2 min 67 max 67
+region r_globals: i64 slot 2 min 68 max 68
 region r_funcs: i64 slot 3 min 0 max 196608
 region r_patches: i64 slot 4 min 0 max 4194304
 region r_ctl: i64 slot 5 min 0 max 393216
@@ -98,6 +98,7 @@ const G_FA4 = 53
 const G_FA5 = 54
 const G_SHARED = 57
 const G_SHEPI = 58
+const G_SHTRAP = 67
 const G_SHINIT = 59
 const G_SHEXO = 60
 const G_SHNEXP = 61
@@ -135,6 +136,8 @@ const RT_CLL = 2416
 # start of a task (rt_task_spawn) or of an inline call (iso_enter), or by a region receive (g_chan). A later receive
 # that replaces it unmaps it. Every other buffer (start-up, the caller of a --shared export) has the bit clear.
 const RT_OWN = 2448
+# RT_TSLOT: the task table slot of this thread (rt_task_spawn), 0 in the thread that is not a task
+const RT_TSLOT = 2440
 const RT_SIZE = 20480
 const RT_VFDTAB = 8192
 # columnar Func (5_colfunc): runtime slots of the element loop, the element count and the reduction accumulators
@@ -667,18 +670,12 @@ fn cg::trap(code: i64) -> i64 effects(slots 1,2,11,12 owned->owned) {
     cg::win_call(0)
   } else {
     if r_globals[G_SHARED] == 1 {
-      # shared object: mov rbp,[rip+LAND]; lea rsp,[rbp-40]; mov eax,code; xor edx,edx; jmp epilogue
-      cg::e1("0x48")
-      cg::e1("0x8B")
-      cg::e1("0x2D")
-      cg::e4("SH_LAND" - (cg::pos() + 4))
-      cg::eh("0x488D65D8", 4)
+      # shared object: mov eax,code; jmp trap stub (sh_trap)
       cg::e1("0xB8")
       cg::e4(code)
-      cg::eh("0x31D2", 2)
       cg::e1("0xE9")
       let tn2 = cg::pos() + 4
-      cg::e4(r_globals[G_SHEPI] - tn2)
+      cg::e4(r_globals["G_SHTRAP"] - tn2)
     } else {
       cg::e1("0xBF")
       cg::e4(code)
@@ -5195,18 +5192,9 @@ fn cg::mmap(size: i64, flags: i64) -> i64 effects(slots 1,2,11,12 owned->owned) 
   return 0
 }
 
-# start(): the `_start` runtime: runtime block, stack, constant base, regions, stdin
-# input, call of the entry function, result output, exit 0
-fn cg::start() -> i64 effects(slots 0,1,2,7,8,11,12 owned->owned) {
-  var s_v = 0
-  var in_v = 1
-  var out_v = 2
-  var top_v = 3
-  var sz_v = 4
-  var len0_v = 5
-  cg::eh(0x4889E3, 3)
-  cg::mmap(RT_SIZE, 0x22)
-  cg::eh(0x4989C7, 3)
+# rt_init(): the words of the runtime block that the runtime routines and the channel operations read, for an
+# executable (start) and for a library (sh_init): capabilities, virtual fd table, channel block. r15 = runtime block.
+fn cg::rt_init() -> i64 effects(slots 0,1,2,11,12 owned->owned) {
   let capv = r_globals[G_CAP]
   cg::movi(RAX, capv)
   cg::stg(RAX, RT_CAP)
@@ -5225,6 +5213,30 @@ fn cg::start() -> i64 effects(slots 0,1,2,7,8,11,12 owned->owned) {
     cg::mmap(chpages, 0x22)
     cg::stg(RAX, RT_CHAN)
   }
+  return 0
+}
+
+# rt_routines(): the code of the runtime routines (selfhost/rt/sys.S), the targets of rtcall
+fn cg::rt_routines() -> i64 effects(slots 1,2 owned->owned) {
+  let rp = cg::pos()
+  r_globals[G_RTSYS] = rp
+  cg::eblob("K_RTSYS.off", "K_RTSYS.len")
+  return 0
+}
+
+# start(): the `_start` runtime: runtime block, stack, constant base, regions, stdin
+# input, call of the entry function, result output, exit 0
+fn cg::start() -> i64 effects(slots 0,1,2,7,8,11,12 owned->owned) {
+  var s_v = 0
+  var in_v = 1
+  var out_v = 2
+  var top_v = 3
+  var sz_v = 4
+  var len0_v = 5
+  cg::eh(0x4889E3, 3)
+  cg::mmap(RT_SIZE, 0x22)
+  cg::eh(0x4989C7, 3)
+  cg::rt_init()
   cg::eh(0x488B03, 3)
   cg::eh(0x31D2, 2)
   cg::eh(0x4883E801, 4)
@@ -5338,9 +5350,7 @@ fn cg::start() -> i64 effects(slots 0,1,2,7,8,11,12 owned->owned) {
   cg::eh(0x31FF, 2)
   cg::eh(0xB8E7000000, 5)
   cg::eh(0x0F05, 2)
-  let rp = cg::pos()
-  r_globals[G_RTSYS] = rp
-  cg::eblob("K_RTSYS.off", "K_RTSYS.len")
+  cg::rt_routines()
   return 0
 }
 
@@ -6191,15 +6201,38 @@ fn cg::col_initacc(rk: i64, bits: i64) -> i64 effects(slots 1,2 owned->owned) {
 # most 4). File layout, vaddr == file offset, one RWX PT_LOAD at 0:
 #   0..64 ELF header, 64..232 three program headers (PT_LOAD, PT_DYNAMIC, PT_GNU_STACK),
 #   232..240 zero, 240 LAND (saved rbp of the innermost export wrapper, for traps),
-#   248 RT (runtime block pointer), 256 STK (top of the Rul stack), 264 shared epilogue,
-#   then init, the Rul functions, one wrapper per export, rodata, DT_HASH, .dynsym, .dynstr,
+#   248 RT (runtime block pointer), 256 STK (top of the Rul stack), 264 trap stub, shared epilogue,
+#   then the runtime routines, init, the Rul functions, one wrapper per export, rodata, DT_HASH, .dynsym, .dynstr,
 #   .dynamic, .shstrtab and the section header table.
 # Each export wrapper is a SysV function returning rul_abi_result_t in rax:rdx (status|reserved<<32
 # in rax, bits in rdx). It saves the C callee-saved registers, initialises the runtime once
 # (init), switches to the Rul stack, calls the Rul function and returns. A trap in shared mode
-# jumps to the shared epilogue with rax = trap code and rdx = 0.
+# jumps to the trap stub (sh_trap) with eax = trap code.
 # Wrapper positions are kept in region 12 as (position, name offset, name length) triples. Section
 # headers (.text, .hash, .dynsym, .dynstr, .dynamic, .shstrtab) follow the dynamic section.
+
+# sh_trap(): the target of every trap of a library, eax = trap code. In the thread that called the export: the export
+# returns the code as its status (falls into the shared epilogue, which must follow). In a task: the process ends with
+# the code, as in an executable; the export's frame belongs to another thread. r15 = 0 while sh_init has no block yet.
+fn cg::sh_trap() -> i64 effects(slots 1,2 owned->owned) {
+  r_globals["G_SHTRAP"] = cg::pos()
+  cg::eh("0x31D2", 2)
+  cg::eh("0x4D85FF", 3)
+  let j0 = cg::jcc("0x84")
+  cg::eh("0x4983BF", 3)
+  cg::e4("RT_TSLOT")
+  cg::e1(0)
+  let j1 = cg::jcc("0x84")
+  cg::eh("0x89C7", 2)
+  cg::eh("0xB8E7000000", 5)
+  cg::eh("0x0F05", 2)
+  cg::patch_here(j0)
+  cg::patch_here(j1)
+  cg::eh("0x488B2D", 3)
+  cg::sh_rip("SH_LAND", 0)
+  cg::eh("0x488D65D8", 4)
+  return 0
+}
 
 # shared epilogue: pop r15, r14, r13, r12, rbx, rbp; ret (rsp must be rbp-40 on entry)
 fn cg::sh_epi() -> i64 effects(slots 1,2 owned->owned) {
@@ -6241,13 +6274,15 @@ fn cg::sh_jmp_epi() -> i64 effects(slots 1,2 owned->owned) {
   return 0
 }
 
-# sh_init(): once per process: runtime block, Rul stack, constant base
-fn cg::sh_init() -> i64 effects(slots 1,2,7,11,12 owned->owned) {
+# sh_init(): once per process: runtime block (rt_init), Rul stack, constant base
+fn cg::sh_init() -> i64 effects(slots 0,1,2,7,11,12 owned->owned) {
   r_globals[G_SHINIT] = cg::pos()
+  cg::eh("0x4531FF", 3)
   cg::mmap("RT_SIZE", "0x22")
   cg::eh("0x4989C7", 3)
   cg::eh("0x4C893D", 3)
   cg::sh_rip("SH_RT", 0)
+  cg::rt_init()
   cg::mmap("0x4000000", "0x4022")
   cg::eh("0x4881C0", 3)
   cg::e4("0x4000000")
@@ -7632,7 +7667,9 @@ entry fn cg::main() -> i64 {
       continue
     }
   if shp {
+    cg::sh_trap()
     cg::sh_epi()
+    cg::rt_routines()
     cg::sh_init()
   }
   let shnot = !shp

@@ -222,6 +222,11 @@ Open, not done:
 - STDIO and `SysExit`: decided to keep the rule (lead, after the cost measurement: 8 `vfy` mutants change, 4 stop
   rejecting; `check_proof` 2 warning texts change). `ok_02_param_req` stays open.
 - An `extern` buffer has no length in the signature; checking it needs new syntax.
+- Fixed: a `--shared` library that used a channel, a task or a file descriptor crashed at the call. `cg::sh_init` did not
+  set the channel block, the descriptor table and the capability word, and the runtime routines were not in the library,
+  so `cg::rtcall` jumped into its ELF header. `cg::rt_init` and `cg::rt_routines` (`x64.rux`) now serve executables and
+  libraries. A trap goes through `cg::sh_trap`: in a task of the library it ends the process with the trap code, because
+  the frame of the export belongs to another thread. Tests: `tests/shared` (`run.sh`).
 - A buffer parameter of a `--shared` export can be grown past the caller's buffer (seen in the code, no test).
 
 Fixed: `cap auto` now sees a call through a function table. `rx::ft_edges` (called from the `call ops[i](...)`
