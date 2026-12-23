@@ -231,7 +231,7 @@ def substLin (g : Lin) (v : Name) (w : Lin) : Lin :=
   { terms := g.terms.flatMap fun t => if t.2 = v then scale t.1 w.terms else [t],
     const := g.const + coeff g.terms v * w.const }
 
-theorem sumTerms_substTerms (ρ : Val) (v : Name) (w : Lin) (hw : ∀ t ∈ w.terms, t.2 ≠ v)
+theorem sumTerms_substTerms (ρ : Val) (v : Name) (w : Lin)
     (ts : List (Int × Name)) :
     sumTerms ρ (ts.flatMap fun t => if t.2 = v then scale t.1 w.terms else [t]) =
     sumTerms (Function.update ρ v (w.eval ρ)) ts - coeff ts v * w.const := by
@@ -245,9 +245,9 @@ theorem sumTerms_substTerms (ρ : Val) (v : Name) (w : Lin) (hw : ∀ t ∈ w.te
     · simp only [h, if_false, sumTerms_cons, sumTerms_nil, Function.update_of_ne h]
       ring
 
-theorem substLin_eval (ρ : Val) (g : Lin) (v : Name) (w : Lin) (hw : ∀ t ∈ w.terms, t.2 ≠ v) :
+theorem substLin_eval (ρ : Val) (g : Lin) (v : Name) (w : Lin) :
     (substLin g v w).eval ρ = g.eval (Function.update ρ v (w.eval ρ)) := by
-  simp only [substLin, Lin.eval, sumTerms_substTerms ρ v w hw]
+  simp only [substLin, Lin.eval, sumTerms_substTerms ρ v w]
   ring
 
 def R11Check (o u : Ob) (v : Name) (w : Lin) : Prop :=
@@ -260,13 +260,13 @@ theorem r11_r3_sound (D : Val → Prop) (o u : Ob) (v : Name) (w : Lin)
     (hc : R11Check o u v w) (hnv : ∀ h ∈ u.hyps, ∀ t ∈ h.terms, t.2 ≠ v)
     (hVF : ∀ ρ k, D ρ → D (Function.update ρ v k))
     (hu : Holds D (fun ρ => 0 ≤ ρ v) u) : Holds D Top o := by
-  obtain ⟨hw, hsub, hwv, hz⟩ := hc
+  obtain ⟨hw, hsub, _, hz⟩ := hc
   intro ρ hρ _ hs
   have hk := hs w hw
   have := hu (Function.update ρ v (w.eval ρ)) (hVF ρ _ hρ) (by simpa using hk)
     (Sat_update hnv (fun h hh => hs h (hsub h hh)))
   have e := eval_eq_of_isZero (ρ := ρ) hz
-  rw [e, substLin_eval ρ u.goal v w hwv]
+  rw [e, substLin_eval ρ u.goal v w]
   exact this
 
 /-- **Soundness of R11 for an R4 body.** The extra fact `HI - 1 - w >= 0` is a hyp of `o`. -/
@@ -276,7 +276,7 @@ theorem r11_r4_sound (D : Val → Prop) (o u : Ob) (v : Name) (w hi up : Lin)
     (hupe : ∀ ρ, up.eval ρ = hi.eval ρ - 1 - w.eval ρ)
     (hVF : ∀ ρ k, D ρ → D (Function.update ρ v k))
     (hu : Holds D (fun ρ => 0 ≤ ρ v ∧ ρ v < hi.eval ρ) u) : Holds D Top o := by
-  obtain ⟨hw, hsub, hwv, hz⟩ := hc
+  obtain ⟨hw, hsub, _, hz⟩ := hc
   intro ρ hρ _ hs
   have hk := hs w hw
   have hk2 := hs up hup
@@ -287,7 +287,7 @@ theorem r11_r4_sound (D : Val → Prop) (o u : Ob) (v : Name) (w hi up : Lin)
     ⟨by simpa using hk, by rw [hhe]; simp; omega⟩
     (Sat_update hnv (fun h hh => hs h (hsub h hh)))
   have e := eval_eq_of_isZero (ρ := ρ) hz
-  rw [e, substLin_eval ρ u.goal v w hwv]
+  rw [e, substLin_eval ρ u.goal v w]
   exact this
 
 #print axioms r5_sound
