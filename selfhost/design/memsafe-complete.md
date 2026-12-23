@@ -167,3 +167,17 @@ Exceptions (not done, by decision):
   by Lean. It is guarded by the mutants and the tests of `check_proof.sh` (K-1 to K-4 were found this way).
 
 What the scope claims: every program the kernel accepts has obligations proved by a rule that Lean has shown sound, given the trusted base in E3. Section 0 and section 3 are unchanged; the compiler-level theorem (L3) is not claimed.
+
+## 8. Attack run on the default build path (rux, asm, vfy, x64)
+
+Found: move then re-declare was not memory safe. `move(a, b)` gives `b` the buffer of `a`, but `new`, `grow` and a
+region receive on `b` checked the declared maximum of `b`, not the size of the buffer it now held. Programs wrote
+past the buffer (a segmentation fault, or silent damage to another region).
+
+Fixed: the capacity travels with the buffer in the runtime descriptor, and `new`, `grow` and a region receive check
+it as well as the declared maximum; past it they trap with exit 74. Tests: `tests/attack/trap_rgnmove_*` and
+`ok_rgnmove_10_recapacity`.
+
+Not covered by this fix (found by reading, no test): in a `--shared` export, a buffer parameter binds the caller's
+pointer and length but keeps the declared maximum as capacity, so `new` or `grow` on it can pass the caller's buffer.
+A region moved out of a buffer parameter also keeps the caller's pointer across calls.
