@@ -1158,6 +1158,7 @@ rt_epoll_wait:
         .set TASKS, 2424
         .set TSEQ, 2432
         .set TSLOT, 2440
+        .set OWN, 2448
         .set TSTK, 8388608
         .set TBLK, 20480
 
@@ -1599,6 +1600,7 @@ rt_task_spawn:
         mov qword ptr [r14], 0
         mov qword ptr [r14 + 40], 0
         mov [r14 + TSLOT], r13
+        mov qword ptr [r14 + OWN], 0
         xor ebx, ebx
 5:      mov r9, rbx
         shl r9, 5
