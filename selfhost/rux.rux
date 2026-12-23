@@ -93,7 +93,11 @@ const RF_STEP = 64
 # D-P55 (run 26): the obligation numbers of the atoms of a split (OB_SPLT + depth * 32 + j); OB_TOT grows by its size
 const OB_SPLT = 4352808
 const OB_SPLT_MAX = 6
-const OB_TOT = 4353448
+const OB_TOT = 4353960
+# H3 (D-P66): the arguments of the calls being walked, 3 words each (value, FFI length, argument node), for the ranges of
+# the syscalls and FFI buffers; OB_ARGS_MAX words, the stack pointer is G_OBASP
+const OB_ARGS = 4353448
+const OB_ARGS_MAX = 512
 # L2.1 (D-P63): how each region's length may change (OB_LVM + region): 1 changed, 2 may be below min, 4 may be above max
 const OB_LVM = 4353384
 # L2.1 (D-P63): the current length symbol of each region with a variable length (OB_LV + region; -1: none yet)
@@ -114,6 +118,10 @@ const G_OBLF = 3644
 const G_OBTOP = 3645
 # D-P64: the number of facts set aside by ob_cond_both (kept at the top of OB_FACT)
 const G_OBSTASH = 3646
+const G_OBASP = 3647
+# H3: the offset and length rows of the last ro / mut / nul (read by the extern call that holds it)
+const G_OBFO = 3648
+const G_OBFL = 3649
 const NM_CAP = 1048576
 const X_CTR = 43
 const E_FORALL = 44
@@ -1211,6 +1219,14 @@ K_OB_PGR = "group_"
 K_OB_PCO = "coro_"
 K_OB_ELSE = "else"
 K_OB_LENOF = "len("
+K_OB_SRD = "sys_read"
+K_OB_SWR = "sys_write"
+K_OB_SAV = "sys_argv"
+K_OB_RG1 = "the range given to `"
+K_OB_RG2 = "` may be out of range for `"
+K_OB_RG3 = "cannot show 0 <= offset, 0 <= length and offset + length <= "
+K_OB_RG4 = "cannot show 0 <= offset, 1 <= length and offset + length <= "
+K_OB_RG5 = "add a guard or a `requires` clause that bounds the offset and the length"
 K_OB_E9 = "the region of this index is not declared"
 K_OB_OBL = "obligation "
 K_OB_AT = "at "
@@ -15398,9 +15414,22 @@ fn rx::ob_call(e: i64, mode: i64, emit: i64) -> i64 {
   var a3 = -1
   var na = 0
   var x = r_ast[(e << 3) + "A_A"]
+  # H3 (D-P66): the arguments are kept in OB_ARGS; an inner call writes above this one's entries and takes them away
+  let ab = r_globals[G_OBASP]
   loop {
     break if x == 0
+    r_globals[G_OBASP] = ab + 3 * na
     let v = rx::ob_expr(x, mode, emit)
+    if !(ab + 3 * na + 3 <= OB_ARGS_MAX) {
+      rx::failt(ct, "K_OB_E7.off", "K_OB_E7.len")
+    }
+    r_ob[OB_ARGS + ab + 3 * na] = v
+    r_ob[OB_ARGS + ab + 3 * na + 1] = -1
+    r_ob[OB_ARGS + ab + 3 * na + 2] = x
+    if rx::ob_ffi_ptr_call(x) == 1 {
+      r_ob[OB_ARGS + ab + 3 * na] = r_globals[G_OBFO]
+      r_ob[OB_ARGS + ab + 3 * na + 1] = r_globals[G_OBFL]
+    }
     if na == 0 {
       a0 = v
     }
@@ -15415,6 +15444,14 @@ fn rx::ob_call(e: i64, mode: i64, emit: i64) -> i64 {
     }
     na = na + 1
     x = r_ast[(x << 3) + "A_NEXT"]
+  }
+  r_globals[G_OBASP] = ab
+  if emit == 1 {
+    rx::ob_call_ranges(ct, ab, na)
+  }
+  if rx::ob_ffi_ptr_call(e) == 1 {
+    r_globals[G_OBFO] = a1
+    r_globals[G_OBFL] = a2
   }
   # D-M28: a call of a spec fn is an atom of the spec (its value, no effect on the cells)
   let sf = rx::find_fn(ct)
@@ -15467,6 +15504,173 @@ fn rx::ob_call(e: i64, mode: i64, emit: i64) -> i64 {
     }
   }
   return rx::ob_opaque()
+}
+
+# ob_ffi_ptr_call(x): 1 when the node is ro(R, off, n), mut(R, off, n) or nul(R, off, n) (not a function of the program)
+fn rx::ob_ffi_ptr_call(x: i64) -> i64 {
+  if !(r_ast[(x << 3) + "A_KIND"] == "E_CALL") {
+    return 0
+  }
+  let t = r_ast[(x << 3) + "A_TOK"]
+  let k = rx::ffi_kind(t)
+  if 0 < k && k < 4 && rx::find_fn(t) < 0 {
+    return 1
+  }
+  return 0
+}
+
+# ob_call_ranges(ct, ab, na): H3 (D-P66): the ranges of a call, from its arguments in OB_ARGS (entry j at ab + 3 j):
+# the ro / mut / nul buffers of an extern fn, and the (region, offset, length) of the syscall builtins (the run-time checks
+# of rt/sys.S and x64.rux: offset >= 0, length >= 0, offset + length <= len(R)). Written after every argument, since a later
+# argument can change a length.
+fn rx::ob_call_ranges(ct: i64, ab: i64, na: i64) -> i64 {
+  let f = rx::find_fn(ct)
+  if 0 <= f {
+    if !(r_funs[(f << 4) + "FN_FLAGS"] == 4) {
+      return 0
+    }
+    var j = 0
+    loop {
+      break if !(j < na)
+      let x = r_ob[OB_ARGS + ab + 3 * j + 2]
+      if rx::ob_ffi_ptr_call(x) == 1 {
+        rx::ob_ffi_range(x, r_ob[OB_ARGS + ab + 3 * j], r_ob[OB_ARGS + ab + 3 * j + 1])
+      }
+      j = j + 1
+    }
+    return 0
+  }
+  if rx::tkeq(ct, "K_OB_SRD.off", "K_OB_SRD.len") == 1 || rx::tkeq(ct, "K_OB_SWR.off", "K_OB_SWR.len") == 1 {
+    rx::ob_sys_range(ct, ab + 3, na - 1, 0)
+    return 0
+  }
+  if rx::tkeq(ct, "K_OB_SAV.off", "K_OB_SAV.len") == 1 || rx::tkeq(ct, "K_S271.off", "K_S271.len") == 1 {
+    rx::ob_sys_range(ct, ab + 3, na - 1, 0)
+    return 0
+  }
+  # bind, getsockname, connect
+  if rx::tkeq(ct, "K_S453.off", "K_S453.len") == 1 || rx::tkeq(ct, "K_S456.off", "K_S456.len") == 1
+     || rx::tkeq(ct, "K_S457.off", "K_S457.len") == 1 {
+    rx::ob_sys_range(ct, ab + 3, na - 1, 0)
+    return 0
+  }
+  # sendto, recvfrom: the payload, and with 7 arguments the address
+  if rx::tkeq(ct, "K_S458.off", "K_S458.len") == 1 || rx::tkeq(ct, "K_S459.off", "K_S459.len") == 1 {
+    rx::ob_sys_range(ct, ab + 3, na - 1, 0)
+    if na == 7 {
+      rx::ob_sys_range(ct, ab + 12, na - 4, 0)
+    }
+    return 0
+  }
+  # stat: the path, and the 8 words of the result
+  if rx::tkeq(ct, "K_S272.off", "K_S272.len") == 1 {
+    rx::ob_sys_range(ct, ab + 3, na - 1, 0)
+    rx::ob_sys_range(ct, ab + 15, na - 5, 8)
+    return 0
+  }
+  if rx::tkeq(ct, "K_S273.off", "K_S273.len") == 1 {
+    rx::ob_sys_range(ct, ab + 3, na - 1, 8)
+    return 0
+  }
+  # accept with a buffer: 28 bytes of address
+  if rx::tkeq(ct, "K_S455.off", "K_S455.len") == 1 {
+    if na == 4 {
+      rx::ob_sys_range(ct, ab + 3, na - 1, 28)
+    }
+    return 0
+  }
+  # epoll_wait: 2 words per event
+  if rx::tkeq(ct, "K_S462.off", "K_S462.len") == 1 {
+    rx::ob_sys_range(ct, ab + 3, na - 1, -2)
+  }
+  return 0
+}
+
+# ob_sys_range(ct, rb, left, kn): the range of the region argument whose OB_ARGS entry is at rb (left arguments from it
+# on): the offset is the next argument; the length is the constant kn when kn > 0, else the argument after the offset
+# (times 2 when kn = -2). A call with too few arguments has been refused already.
+fn rx::ob_sys_range(ct: i64, rb: i64, left: i64, kn: i64) -> i64 {
+  var need = 3
+  if 0 < kn {
+    need = 2
+  }
+  if left < need {
+    return 0
+  }
+  let x = r_ob[OB_ARGS + rb + 2]
+  if !(r_ast[(x << 3) + "A_KIND"] == "E_IDENT") {
+    return 0
+  }
+  var n = 0
+  if 0 < kn {
+    n = rx::ob_lin_const(kn)
+  } else {
+    n = r_ob[OB_ARGS + rb + 6]
+    if kn == -2 {
+      n = rx::ob_lin_sum(n, n, 1)
+    }
+  }
+  rx::ob_range(ct, r_ast[(x << 3) + "A_TOK"], r_ob[OB_ARGS + rb + 3], n)
+  return 0
+}
+
+# ob_ffi_range(x, off, n): the range of ro / mut / nul (x). nul needs at least one byte (its NUL). ro and mut with the
+# literal offset -1 and length 0 pass C NULL: no access (x64 cg::ffi_bptr).
+fn rx::ob_ffi_range(x: i64, off: i64, n: i64) -> i64 {
+  let t = r_ast[(x << 3) + "A_TOK"]
+  let r = r_ast[(x << 3) + "A_A"]
+  if r == 0 || !(r_ast[(r << 3) + "A_KIND"] == "E_IDENT") {
+    return 0
+  }
+  if !(rx::ffi_kind(t) == 3) && rx::ob_is_const(off, -1) == 1 && rx::ob_is_const(n, 0) == 1 {
+    return 0
+  }
+  rx::ob_range(t, r_ast[(r << 3) + "A_TOK"], off, n)
+  return 0
+}
+
+# ob_is_const(row, c): 1 when the row is the constant c
+fn rx::ob_is_const(row: i64, c: i64) -> i64 {
+  if r_ob[OB_LIN + row * 24] == 0 && r_ob[OB_LIN + row * 24 + 1] == c {
+    return 1
+  }
+  return 0
+}
+
+# ob_range(at, rtok, off, n): the obligations (kind 16) off >= 0, n >= 0 (n >= 1 for nul) and len(R) - off - n >= 0 of a
+# range given to the call at. A constant range inside a region of fixed length is decided here, without obligations (D-P66).
+fn rx::ob_range(at: i64, rtok: i64, off: i64, n: i64) -> i64 {
+  var nmin = 0
+  if rx::ffi_kind(at) == 3 {
+    nmin = 1
+  }
+  let ri = rx::find_region(rtok)
+  if ri < 0 {
+    return 0
+  }
+  rx::ob_len_ok(ri, rtok)
+  let lo = rx::ob_fixed(ri)
+  if 0 <= lo && r_ob[OB_LIN + off * 24] == 0 && r_ob[OB_LIN + n * 24] == 0 {
+    let a = r_ob[OB_LIN + off * 24 + 1]
+    let b = r_ob[OB_LIN + n * 24 + 1]
+    if 0 <= a && a <= lo && nmin <= b && b <= lo - a {
+      return 0
+    }
+  }
+  var len = 0
+  if lo < 0 {
+    len = rx::ob_len_row(ri)
+  } else {
+    len = rx::ob_lin_const(lo)
+  }
+  rx::ob_setp(rtok, lo)
+  rx::ob_emit(16, at, off, at)
+  rx::ob_setp(rtok, lo)
+  rx::ob_emit(16, at, rx::ob_lin_sum(n, rx::ob_lin_const(nmin), -1), at)
+  let end = rx::ob_lin_sum(rx::ob_lin_sum(len, off, -1), n, -1)
+  rx::ob_setp(rtok, lo)
+  rx::ob_emit(16, at, end, at)
+  return 0
 }
 
 # ob_call_fin(f, ct): at a call of f (D-P11), the argument of each Fin parameter (N) has to satisfy a >= 0 and
@@ -17589,6 +17793,16 @@ fn rx::ob_name_out(p: i64) -> i64 {
 }
 
 fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 16 {
+    rx::puts("K_OB_RG1.off", "K_OB_RG1.len")
+    rx::putt(p1)
+    rx::puts("K_OB_RG2.off", "K_OB_RG2.len")
+    rx::putt(p2)
+    rx::puts("K_OB_I3.off", "K_OB_I3.len")
+    rx::ob_len_out(p2, p3)
+    rx::putc("C_RPAREN")
+    return 0
+  }
   if kind == 15 {
     rx::puts("K_OB_FR1.off", "K_OB_FR1.len")
     return 0
@@ -17663,6 +17877,15 @@ fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
 }
 
 fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 16 {
+    if rx::ffi_kind(p1) == 3 {
+      rx::puts("K_OB_RG4.off", "K_OB_RG4.len")
+    } else {
+      rx::puts("K_OB_RG3.off", "K_OB_RG3.len")
+    }
+    rx::ob_len_out(p2, p3)
+    return 0
+  }
   if kind == 15 {
     rx::puts("K_OB_FR2.off", "K_OB_FR2.len")
     return 0
@@ -17723,6 +17946,10 @@ fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
 }
 
 fn rx::ob_help(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 16 {
+    rx::puts("K_OB_RG5.off", "K_OB_RG5.len")
+    return 0
+  }
   if kind == 15 {
     rx::puts("K_OB_FR3.off", "K_OB_FR3.len")
     return 0
