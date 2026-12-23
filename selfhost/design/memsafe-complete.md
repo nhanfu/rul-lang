@@ -237,6 +237,28 @@ Fixed or decided:
   export returns (`cg::sh_wrap`) and when it traps (`cg::sh_trap`), to the slot that holds the caller's buffer at that
   moment. When a receive replaced the caller's buffer, the replacement is unmapped. The later export then runs on its own
   buffer. Tests: `tests/attack/ok_sharedstale_01` to `05` (libraries with a host program, see `run.sh` there).
+- host threads calling a `--shared` library at once crashed (exit 139 with 2 or 8 threads): the runtime block, the Rul
+  stack, the saved frame for traps (library words `SH_RT`, `SH_STK`, `SH_LAND`), `RT_DEPTH`, `RT_UNITS` and the
+  `RT_UNB` record of `cg::sh_bind` were one copy for the process. Decision of the lead (option 2, per-thread state):
+  threads share only the code, the constants and the list of blocks; every word a call writes is the calling thread's
+  own. `cg::sh_init` makes a runtime block and a Rul stack (`MAP_NORESERVE`) on the thread's first call and keeps the
+  block in a TLS word (`PT_TLS`, relocation `R_X86_64_TPOFF64`, `DF_STATIC_TLS`); `cg::sh_wrap` reads it on each call,
+  and `cg::sh_bind` and `rt_unbind` write only into it (`RT_SHLAND`, `RT_SHSTK`). One-time lock: the list of blocks is
+  changed under a lock in the library image that a thread takes once, when it links its first block
+  (`rt_sh_reclaim`, `rt_sh_link` in `rt/sys.S`), never during a call and never while code that can trap runs. The
+  block of a thread that has ended is unmapped by the next first call of any thread (`rt_sh_free`: descriptors from 3
+  up, region buffers, channel block, Rul stack, block). Tests: `tests/attack/ok_shared_threads_2`,
+  `ok_shared_threads_8` (1, 2 and 8 threads, exit 0), `ok_shared_threads_reclaim` (1600 short-lived threads, mapping
+  count bounded).
+  Still open: a block is unmapped at the next first call of another thread, not when its thread ends (the library has
+  no hook at thread exit); a block that spawned tasks (its task table is set) or that belongs to the parent of a `fork`
+  is kept, not unmapped; a task handle is valid only in the host thread whose call spawned it.
+- BUG (open, not fixed): the typestate rule for shared writable buffers does not hold across host threads. A
+  `buf_mut` parameter makes the export hold the caller's buffer as `owned` for the call, so two calls must not hold one
+  buffer at once; but two host threads that pass the same writable buffer to one export at once are not refused: `rux`,
+  `asm`, `vfy` and `x64` accept the library, and the host runs with exit 0 (the two calls write the same cells).
+  Neither `rux` nor `vfy` sees the host program, so no build-time rule can refuse it as the library is built today.
+  Case: `tests/attack/refuse_shared_same_buffer` (fails in `run.sh` as a bypass until this is decided).
 
 Fixed: `cap auto` now sees a call through a function table. `rx::ft_edges` (called from the `call ops[i](...)`
 lowering) adds a call edge from the current function to every member of the table, so a cycle through a table
