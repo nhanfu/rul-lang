@@ -2140,3 +2140,47 @@ Business and recommendation (the lead decides):
   the source keeps the sum over locals), and keep ok_ledger_n (symbolic index) as its own item under D-P60. Continue B4
   only after the bounds invariant (iv) is decided: it removes the chain problem at its root.
 - The mutant of item 1 (bal[1] = bal[1] + amt + 1) was not run: the ensures it targets is not accepted yet.
+
+## 36. Status after run 28 (memsafe-complete.md, L2 items 1 to 4; start commit 5c20db4; commits 84c144a, a8681d9, 60a2dd8, 04b280d, db70964)
+
+Generator only. `selfhost/proof/oblig.rux` is unchanged (3997 lines, cap 4000, D-P50).
+
+Measured on the same 198 region files (rux --oblig, then the kernel):
+
+| After | Accepted | Refused | Outside the fragment |
+|---|---|---|---|
+| start (5c20db4) | 43 | 29 | 126 |
+| L2.2 masks and shifts | 45 | 27 | 126 |
+| L2.3 counter invariant | 46 | 26 | 126 |
+| L2.1 lengths as values | 56 | 39 | 103 |
+| L2.4 calls over 4 arguments | 73 | 39 | 86 |
+
+No file accepted at the start is refused or outside at the end. "Fixed length" refusals 50 -> 0; "more than 4
+arguments" 13 -> 0. 13 files that were outside are now refused: 10 read the input region without a length test and
+trap 71 on empty input (run), 3 are safe but need a written fact (RUL50-26: `len(buf) == i` across `grow`;
+regmove.rux and sys.rux: a requires).
+
+Decisions and TCB:
+
+- D-P61 (L2.2). `x & m` (literal m >= 0): fresh atom in [0, m]. `x << k`: `x * 2^k`. `x >>s k`: `x = 2^k q + r`.
+  `x >> k`: the same, only when the generator proves `x >= 0` (then also a kind 10 obligation). TCB: +0 kernel
+  lines; new generator facts (tag ssa) about `and`, `shl`, `shr`, `sar`.
+- D-P62 (L2.3). The generator writes the invariant `i >= c0` of a simple counter with its obligations (kinds 3, 4).
+  TCB: none: the kernel checks them.
+- D-P63 (L2.1). A variable length is a symbol with `0 <= len <= max`, and `len >= min` unless a move or a receive
+  can set it; `new`, `grow`, `free`, `drop` set it; a program scan says which regions can change. TCB: +0 kernel
+  lines; new generator facts about the run-time behaviour of region lengths (x64 region init, RegionNew, RegionGrow,
+  RegionFree, RegionMove, channel receive) and trust in that scan (a builtin missing from `ob_resize_name` would be
+  unsound). A `new`, `grow`, `free` or `drop` inside a larger expression only forgets the length.
+- D-P64 (soundness fix, found in this run). `&&` and `||` do not short circuit, but the right operand's obligations
+  used the facts of the left one: `if i < 16 && a[i] > 0` with i = 100 was proved and trapped 71. TCB: removes a
+  false trust.
+- L2.4. A program function takes at most 4 parameters, so the gate of the plan ("a 5-argument call with a requires")
+  cannot be written. Calls with more arguments are builtins and externs; all arguments are evaluated.
+- A generator fix on the way: a bound obligation of a form like `n - 1` had the constant 2^24 + 1, which the kernel
+  refuses; it is lowered to 2^24 (a stronger goal).
+
+Open, found in this run, not fixed: an index inside a contract has no bounds obligation
+(`requires a[i] == a[i]`, i = 100: accepted, traps 71). See `rux-semantics-l0.md` section 8 (H1 to H3).
+
+L0: design written (`rux-semantics-l0.md`), no Lean code.

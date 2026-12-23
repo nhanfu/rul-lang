@@ -1,0 +1,147 @@
+# Memory safety, complete and general: plan
+
+Status: PLAN, not started. Written from measurements, not estimates. Base commit: 5c20db4 (rux-memsafe-proof).
+
+## 0. The claim, stated exactly
+
+Today's claim is narrower than "memory safe", and must stay so until the work below is done:
+
+> For a program in the proof fragment, the kernel accepts a certificate that every array access is in bounds, and
+> the runtime check is still present as a second layer.
+
+The target claim, to be proved, is:
+
+> For every Rux program P that the front end accepts, every region access executed by P is in bounds, and the
+> emitted x86-64 code performs the same accesses as the source semantics (no access is added, removed or moved).
+
+Two things must hold for the target claim: (a) the checker accepts every safe program (completeness, otherwise it is
+useless), and (b) it accepts no unsafe program (soundness). Today (b) is tested, (a) is not: measured in run 29's
+probe, 126 of 198 region programs are not checked at all, and at least 2 of the 5 non-fixture refusals are false alarms.
+
+## 1. Measured baseline (commit 5c20db4)
+
+Measured with rux --oblig and the kernel, all 198 files that declare a region (scratch script, not committed):
+
+| Outcome | Files | Meaning |
+|---|---|---|
+| Kernel accepts | 43 | 38 are proof fixtures, 5 are bench programs |
+| Kernel refuses | 29 | 24 are intentional `bad_` fixtures, 5 are other |
+| Outside the fragment | 126 | not checked at all (64%) |
+
+Reasons for "outside the fragment" (first error line of the generator):
+- 50: region needs a fixed length (min equal to max) for the proof slice
+- 13: call with more than 4 arguments
+- 12: statement not supported by the proof slice
+- 8: index uses a region that is not declared
+- the rest: moves, leases, capabilities, io_async (these are ownership rules, not bounds)
+
+Bench programs (bench/rul50): 40 files, 5 accepted, 1 refused, 34 outside the fragment.
+
+Known false alarms among the 5 non-fixture refusals:
+- index_mask.rux: `ring[i & 15]` on 16 cells is safe, refused, because `&` is not modelled.
+- arr_index_rw.rux: `a[i]` in `while i < 16` with no invariant; safe, refused, because `i >= 0` is not inferred across iterations.
+- RUL50-32.rux, arith.rux, effects.rux: not yet examined.
+
+Known soundness-relevant gaps (not false alarms):
+- vfy accepts a constant index past the region size (V-1). Only the compiler refuses it (A3).
+- Trust in the generator's meaning of `mono`, `cell`, `store` lines (D-P26, D-P46). The kernel checks their use only.
+
+## 2. What "complete and general" needs
+
+Five layers. Each has a gate, and a layer is not started until the one below it passes.
+
+### L0. Formal semantics (prerequisite, nothing else can be claimed without it)
+
+- A small-step semantics for the Rux source subset that the proof covers: integers as i64 with wrap-around, regions as
+  fixed-size arrays, loops, calls, contracts.
+- A small-step semantics for Rul (SSA text), derived from docs/rul_spec_v1.md and checked against the golden corpus.
+  Golden files are regression only (user rule: never change a golden to pass a gate).
+- Gate: the semantics runs the 1069-case corpus and matches the existing outputs. Mismatch is a spec bug to fix in the
+  spec, not in the golden.
+- Where it lives: a Lean 4 file in the existing lean-proof project (decision in D-P25: Lean is a checker of the
+  semantics, not a trusted kernel for Rux).
+
+### L1. Soundness of the checker against L0
+
+- Prove, in Lean, that every obligation rule (R1 to R15) is sound with respect to L0: if the kernel accepts the
+  certificate, the bound holds in every execution.
+- This is the only place Lean proves a claim about Rux. The kernel (oblig.rux) stays the trusted runtime checker;
+  Lean checks that its rules are right.
+- Gate: one Lean theorem per rule. R13 (square of a linear form) first, since it is the smallest.
+
+### L2. Completeness of the fragment (where the 64% comes from)
+
+Each item is a separate change with its own test and a measured before/after count on the 198 files.
+
+1. Region length as a value, not a literal (removes most of the 50 "fixed length" refusals). Gate: a region of
+   length n (variable, with a requires) is checked; the count of "fixed length" refusals drops.
+2. Bitmask index `i & (2^k - 1)` and shifts by constants. Gate: index_mask.rux accepted.
+3. Invariant inference for simple counters: `i` starts at a constant and only increases by a constant under a loop
+   test `i < c`, so `0 <= i` holds. Gate: arr_index_rw.rux accepted without a hand-written invariant.
+4. Calls with more than 4 arguments (the generator's call frame). Gate: a 5-argument call with a requires is checked.
+5. Statements in the 12-case list, one at a time, each with a fixture.
+
+Every item that adds a kernel rule is charged to the rule budget (D-P17: at most 300 lines per rule) and to the kernel
+cap, which is 4000 lines today. If the cap is reached, the next item needs a decision on the cap, not a silent change.
+
+### L3. Compiler correctness for bounds (vfy and x64)
+
+- vfy's RegionIndexInBounds check must be shown to imply the L0 bound. Fix V-1 in vfy (refuse a constant index past the
+  size). This changes vfy's behaviour, so the frozen corpus (217 same, 684 mutants) must stay green; V-1 is recorded as a
+  decision because the Rul corpus is frozen.
+- x64 must emit the same accesses as the Rul it reads. Method: differential testing on the 1069 corpus and on random
+  programs (generated from the L0 grammar) comparing L0 traces with x64 traces. Zig is allowed for the test driver (user
+  rule: tests in Zig), not as proof.
+- Gate: zero trace differences on the corpus, and at least 10^5 random programs.
+
+### L4. Runtime backstop (kept forever)
+
+- The runtime bounds check stays in the emitted code. Proofs remove it only as an optimisation, and only after L1 and L3
+  both pass. Until then, a bad index is a trap, not undefined behaviour.
+
+### L5. Trusted base, stated as a list
+
+- Kernel oblig.rux (trusted for its checks), generator rux.rux (not trusted: its output is checked), vfy, x64, the
+  semantics of L0, the Lean proof checker. Each item gets a line in the design doc saying what it is trusted for.
+- Gödel limit: a compiler written in Rux cannot prove itself correct inside Rux. L1 and L3 therefore use an external
+  checker (Lean) for the metatheory, and Rux only for the per-program certificates.
+
+## 3. What is not promised
+
+- Full proof of the Rux compiler in Rux: not possible in the way the question asks. The external-checker route in L1 and
+  L3 is the honest form.
+- Real numbers (ℝ): not in scope. Rux has i64 and bounded integers. See the earlier answer on ℚ.
+- Existentials and the two-word tableau: deferred (D-P30, D-P31), unchanged.
+
+## 4. Decisions needed from the lead before L0
+
+1. Target: (a) per-program certificates only (current), or (b) a compiler-level theorem in Lean (L1 + L3). Recommended: (b),
+   since (a) cannot say anything about programs outside the fragment.
+2. Lean as checker of the semantics (not trusted kernel): recommended, as in D-P25.
+3. V-1 change to vfy: needs approval, because it changes a frozen behaviour.
+4. Budget: L0 + L1 is a separate project, estimated in weeks, not in runs. Confirm before starting.
+
+## 5. Order and gates (summary)
+
+| Step | Needs | Gate |
+|---|---|---|
+| L0 semantics for Rux subset | decision 2 | runs 1069 corpus, matches outputs |
+| L1 Lean soundness, R13 first | L0 | theorem for R13 |
+| L2.1 region length as value | none | fixed-length refusals drop |
+| L2.2 bitmask | none | index_mask accepted |
+| L2.3 invariant inference | none | arr_index_rw accepted |
+| L2.4 calls over 4 args | none | fixture accepted |
+| L3 V-1 and differential tests | decision 3 | zero trace differences |
+| L4 keep runtime check | L1 and L3 | always on |
+
+L2 can start now and is independent of L0 and L1; it improves completeness only, not soundness. L0 and L1 are what make
+the claim general.
+
+## 6. Lead decisions and status (run 28)
+
+Decisions: (a) target is the compiler-level theorem in Lean (b); (b) Lean checks the semantics, it is not a trusted
+kernel (D-P25); (c) V-1 in vfy is NOT done: it changes frozen behaviour and **waits for separate approval**;
+(d) this run does L2 items 1 to 4 and the L0 design document, no Lean code.
+
+Status: L2.1 to L2.4 done (`rux-proof.md` section 36, with counts). L0 design: `rux-semantics-l0.md`. L1, L3 not
+started. The claim of section 0 does not hold yet: see H1 to H3 in `rux-semantics-l0.md` section 8.
