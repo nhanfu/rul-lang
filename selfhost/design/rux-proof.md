@@ -2469,3 +2469,51 @@ requires check that the kernel has already accepted at all call sites, and vfy p
 Test first: `ok_02_param_req` was `REFUSED at vfy` (needs STDIO); after the change it is built and returns 0. New fixture
 `tests/proof/ok_param_req.rux` (+ `.out`) does the same through `check_proof.sh`. The adversarial runner now goes through `rulc`:
 all other cases keep their verdict (those refused by vfy or trapping are now refused by rulc earlier, still PASS).
+
+## 48. D-P76: R10, substitution under a product (rules R2 and R12 take the substitution A := L)
+
+The rule that memsafe-complete.md section 7 (E1) left out is now in the kernel. It is not a new rule line: R2 and R12 keep their
+syntax (`rule R12 I J K BODY`), and the substitution they apply is generalised from the renaming `A := B` to `A := L`, with L any
+linear form (a name, a constant, or a sum). The kernel reads the equality hyp X (hyp I, with hyp J = -X) as follows
+(`ob::subst_of`): A is the first term of X with coefficient 1 and L = A - X (the other terms negated, the constant negated).
+The image of a form (`ob::xadd_sig`) replaces the name A by L, and a declared monomial whose pair holds A by the product of the
+images of its pair, expanded over the declared monomials (`ob::xprod`, `ob::mono_find`; an undeclared monomial refuses).
+Examples: `i - 3 = 0` turns the monomial i*i into 9; `i#9 - i#3 - 1 = 0` turns i#9*i#9 into i#3*i#3 + 2*i#3 + 1. With L = B it is the old
+renaming of D-M32 and D-P18, so every old certificate and mutant behaves as before.
+
+Hypothesis of the soundness proof (Lean, `RulSem/Kernel/R10.lean`, lean-proof commit 84a90fb): as R2, the `mono` lines mean what they
+say (`MonoHolds`) and BODY holds without a domain (K-3). No `NoDep` condition: an atom the substitution does not touch (an app atom with
+A in its argument, a monomial without A) is kept as it is, and the valuation does not change (unlike R3 and R11). Theorems:
+`r10_sound` (the R12 form: goal and hyps of BODY are images) and `r10_r2_sound` (the R2 form: hyps of BODY are images, goal as
+written). Axioms: propext, Classical.choice, Quot.sound. No sorry.
+
+Kernel size: 3975 -> 3986 lines (cap 4000). The functions `sig`, `subpair`, `sigeq`, `sigin` are replaced by `subst_of`, `fx`, `xprod`
+and a shorter `xadd_sig` and `hypsin_sig` (two new r_st slots, ST_SA and ST_SL). The mutation test `nosig` of check_proof.sh follows the
+function: it now forces `xadd_sig` to rewrite no monomial, and also refuses `accept/r10_const` and `accept/r10_shift`.
+
+Producer (generator, not trusted: `ob_sq_*` in rux.rux). When an obligation has no certificate (no R1, R9 or R12), a square monomial
+a*a of the goal or of the facts, with a variable a that has constant bounds lo <= a <= hi among the facts (hi - lo <= 15), gets three lemma
+facts, tagged ssa: a*a >= 0 (rule R13), the secant (lo + hi)*a - lo*hi - a*a >= 0, and M - a*a >= 0 with M = max(lo*lo, hi*hi). Each
+of the last two is an obligation proved by a chain of rule R5 over the cases a = hi, hi - 1, ..., lo; each case is a rule R12 (X = a - t,
+the substitution a := t, rule R10) whose body is the constant (t - lo)*(hi - t) (resp. M - t*t) >= 0 by R1. R1 is then tried again. Two
+related changes: `ob_fits` and the two bound obligations of `ob_bound_emit` retry with three selection passes when one pass gives no
+certificate (the lemma facts are two symbols away from the operand); the new kind 18 gives the three texts of the lemma obligations.
+
+Tests first. Before the change the kernel refused `accept/r10_const.oblig` and `accept/r10_shift.oblig` (hand-written, the cases of the
+two examples above), and `rux` refused `ok_nl_sq_k` (index `k` with k == i*i in a region of 16: no certificate) and `ok_nl_sq16`
+(invariant `0 <= i*i <= 4*i`: not preserved). Now accepted: `ok_nl_sq_k` (proved 47), `ok_nl_sq16` (proved 49), `accept/r10_const`,
+`accept/r10_shift` (proved 2 each). Refused: mutants `r10_wrong_const`, `r10_no_decl`, `r10_no_unit`, `r10_shift_wrong` (the body is proved alone,
+the image does not match), `bad_nl_oob` (the same program as ok_nl_sq_k with a region of 8: index 9 may occur, refused by the generator,
+`.gerr`).
+
+Finding that changes the brief: the program `nl_ok` as written, with the invariant `i*i <= 3*i`, is not true. At the head of the loop
+the invariant is checked after `i = i + 1`: for i = 3 the next value is 4 and 4*4 = 16 > 12 = 3*4. No sound rule can prove it, and the kernel
+refuses obligation 26 of that program (`-2*i + 3*i' - i*i - 1 >= 0` at i = 3, i*i = 9: -4). It is kept as `bad_nl_inv_false` (refused by
+the kernel, `.err`). The same program with the true invariant `i*i <= 4*i` (true at i = 4, preserved: (i+1)^2 <= 4(i+1) for i <= 3) is
+`ok_nl_sq16`, accepted. R10 alone does not make `ok_nl_sq_k` or `ok_nl_sq16` provable: the facts about i*i in the loop need the bounds
+of the square that the producer above derives by cases, and the substitution under a product is what proves each case.
+
+Gates, before -> after: `check_proof.sh` 306 pass, 0 fail -> 316 pass, 0 fail (new: 4 fixtures, 2 accept, 4 mutants; no golden changed).
+`check_vfy` corpus 217 same, 0 diff -> 217 same, 0 diff; mutants 684 same -> 684 same; rux mutants 7 same -> 7 same. `check_rux.sh` 240 pass.
+`rux` rebuilt by `rulc selfhost/rux.rux` is a fixpoint (a second build is byte for byte equal). `check_rux_comments.sh` fails in the same way
+before and after (one comment line of rux.rul, `fn_dense`), not caused by this change.

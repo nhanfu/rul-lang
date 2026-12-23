@@ -71,6 +71,9 @@ const EVAL_MAX = 1024
 const ST_NCELL = 21
 const ST_NSTORE = 22
 const ST_NRAPP = 23
+# D-P76: the substitution A := L of rule R10 (the name A and the form id of L)
+const ST_SA = 24
+const ST_SL = 25
 
 # r_ob fields of one obligation (obligation N is at slot (N-1) * OBF)
 const OB_AO = 0
@@ -2036,34 +2039,98 @@ fn ob::hypsin(bb: i64, b: i64) -> i64 {
   return 1
 }
 
-# sig(nid, a0, b0): the name nid after the substitution A0 := B0 (D-M32): a0 maps to b0, and a monomial whose pair
-# contains a0 maps to the declared monomial with the pair renamed. -1 when that monomial is not declared.
-fn ob::sig(nid: i64, a0: i64, b0: i64) -> i64 {
-  if nid == a0 {
-    return b0
+# D-P76 (R10, substitution under a product). The hyp X = fi gives the substitution A := L: A is the first term of X with
+# coefficient 1 and L = A - X (the other terms negated, a new form). A goes to ST_SA (-1: X has no such term), L to ST_SL.
+fn ob::subst_of(fi: i64) -> i64 {
+  r_st[ST_SA] = -1
+  let nt = r_lin[3 * fi + LF_NT]
+  let t0 = r_lin[3 * fi + LF_T0]
+  var k = -1
+  var i = 0
+  loop {
+    break if !(i < nt)
+    if k < 0 && r_term[2 * (t0 + i)] == 1 {
+      k = i
+    }
+    i = i + 1
   }
-  let k = ob::mono_index(nid)
   if k < 0 {
-    return nid
+    return 0
   }
-  let pa = r_spec[MONO_BASE + 3 * k + 1]
-  let pb = r_spec[MONO_BASE + 3 * k + 2]
-  var na = pa
-  var nb = pb
-  if pa == a0 {
-    na = b0
+  let l = ob::newform()
+  i = 0
+  loop {
+    break if !(i < nt)
+    if i != k {
+      ob::addterm(l, 0 - r_term[2 * (t0 + i)], r_term[2 * (t0 + i) + 1])
+    }
+    i = i + 1
   }
-  if pb == a0 {
-    nb = b0
-  }
-  if na == pa && nb == pb {
-    return nid
-  }
-  return ob::mono_find(na, nb)
+  r_lin[3 * l + LF_C] = 0 - r_lin[3 * fi + LF_C]
+  r_st[ST_SA] = r_term[2 * (t0 + k) + 1]
+  r_st[ST_SL] = l
+  return 1
 }
 
-# xadd_sig(f, c, a0, b0): as xadd, with each name passed through sig. Returns 0 when a name has no image.
-fn ob::xadd_sig(f: i64, c: i64, a0: i64, b0: i64) -> i64 {
+# fx(p, j, w): the factor p after A := L (ST_SA, ST_SL), a form (L when p is a0, else the unit form 1 * p). w 0: its number n of
+# terms; for j < n, w 1 is the coefficient and w 2 the name of term j; j == n is the constant: w 1 its value, w 2 is -1.
+fn ob::fx(p: i64, j: i64, w: i64) -> i64 {
+  let a0 = r_st[ST_SA]
+  let l = r_st[ST_SL]
+  var n = 1
+  if p == a0 {
+    n = r_lin[3 * l + LF_NT]
+  }
+  if w == 0 {
+    return n
+  }
+  if j == n {
+    if w == 1 && p == a0 {
+      return r_lin[3 * l + LF_C]
+    }
+    return 0 - w + 1
+  }
+  if p != a0 {
+    return p * (w - 1) + 2 - w
+  }
+  return r_term[2 * (r_lin[3 * l + LF_T0] + j) + w - 1]
+}
+
+# xprod(c, p, q): add c * (p after A := L) * (q after A := L) to the exact sum, the product of two names being
+# their declared monomial (mono_find). Returns 0 when one is not declared.
+fn ob::xprod(c: i64, p: i64, q: i64) -> i64 {
+  var ok = 1
+  var i = 0
+  loop {
+    break if ob::fx(p, 0, 0) < i
+    var j = 0
+    loop {
+      break if ob::fx(q, 0, 0) < j
+      let cc = c * ob::fx(p, i, 1) * ob::fx(q, j, 1)
+      let ni = ob::fx(p, i, 2)
+      let nj = ob::fx(q, j, 2)
+      if ni < 0 && nj < 0 {
+        ob::xadd_const(cc)
+      } else if ni < 0 {
+        ob::xadd_var(nj, cc)
+      } else if nj < 0 {
+        ob::xadd_var(ni, cc)
+      } else if ob::mono_find(ni, nj) < 0 {
+        ok = 0
+      } else {
+        ob::xadd_var(ob::mono_find(ni, nj), cc)
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return ok
+}
+
+# xadd_sig(f, c): as xadd, with A := L (ST_SA, ST_SL) in every term: the name a0 becomes L and a monomial whose pair has a0 becomes
+# the product of the images of its pair (xprod). Returns 0 when a monomial of that product is not declared.
+fn ob::xadd_sig(f: i64, c: i64) -> i64 {
+  let a0 = r_st[ST_SA]
   let nt = r_lin[3 * f + LF_NT]
   let t0 = r_lin[3 * f + LF_T0]
   r_st[ST_SUM] = r_st[ST_SUM] + c * r_lin[3 * f + LF_C]
@@ -2071,93 +2138,41 @@ fn ob::xadd_sig(f: i64, c: i64, a0: i64, b0: i64) -> i64 {
   var i = 0
   loop {
     break if !(i < nt)
-    let nid = ob::sig(r_term[2 * (t0 + i) + 1], a0, b0)
-    if nid < 0 {
-      ok = 0
+    if 900 < r_st[ST_TN] {
+      return 0
+    }
+    let ci = c * r_term[2 * (t0 + i)]
+    let ni = r_term[2 * (t0 + i) + 1]
+    let m = ob::mono_index(ni)
+    if ni == a0 {
+      ob::xadd(r_st[ST_SL], ci)
+    } else if 0 <= m && (r_spec[MONO_BASE + 3 * m + 1] == a0 || r_spec[MONO_BASE + 3 * m + 2] == a0) {
+      ok = ok * ob::xprod(ci, r_spec[MONO_BASE + 3 * m + 1], r_spec[MONO_BASE + 3 * m + 2])
     } else {
-      r_acc[nid] = r_acc[nid] + c * r_term[2 * (t0 + i)]
-      r_touch[r_st[ST_TN]] = nid
-      r_st[ST_TN] = r_st[ST_TN] + 1
+      ob::xadd_var(ni, ci)
     }
     i = i + 1
   }
   return ok
 }
 
-# sigeq(bh, h, a0, b0): the form bh equals the image of the form h under A0 := B0 (exact, as the R2 sum)
-fn ob::sigeq(bh: i64, h: i64, a0: i64, b0: i64) -> i64 {
-  ob::xadd(bh, 1)
-  let ok = ob::xadd_sig(h, 0 - 1, a0, b0)
-  let z = ob::xzero()
-  if ok == 1 {
-    if z == 1 {
-      return 1
-    }
-  }
-  return 0
-}
-
-# subpair(fi, which): the names of X = A - B (the hyp fi is X >= 0, a form with exactly two terms with coefficients
-# 1 and -1 and no constant). which = 0 gives A (coefficient 1), which = 1 gives B. -1 when fi has another shape.
-fn ob::subpair(fi: i64, which: i64) -> i64 {
-  if r_lin[3 * fi + LF_NT] != 2 {
-    return -1
-  }
-  if r_lin[3 * fi + LF_C] != 0 {
-    return -1
-  }
-  let t0 = r_lin[3 * fi + LF_T0]
-  let c0 = r_term[2 * t0]
-  let c1 = r_term[2 * (t0 + 1)]
-  let n0 = r_term[2 * t0 + 1]
-  let n1 = r_term[2 * (t0 + 1) + 1]
-  if c0 == 1 && c1 == 0 - 1 {
-    if which == 0 {
-      return n0
-    }
-    return n1
-  }
-  if c0 == 0 - 1 && c1 == 1 {
-    if which == 0 {
-      return n1
-    }
-    return n0
-  }
-  return -1
-}
-
-# sigin(bh, b, fi): the form bh is the image under the substitution of X = fi of some hyp of the obligation at b
-fn ob::sigin(bh: i64, b: i64, fi: i64) -> i64 {
-  let a0 = ob::subpair(fi, 0)
-  if a0 < 0 {
-    return 0
-  }
-  let b0 = ob::subpair(fi, 1)
-  let nh = r_ob[b + OB_NH]
-  let h0 = r_ob[b + OB_H0]
-  var i = 0
-  loop {
-    break if !(i < nh)
-    if ob::sigeq(bh, h0 + i, a0, b0) == 1 {
-      return 1
-    }
-    i = i + 1
-  }
-  return 0
-}
-
-# hypsin_sig(bb, b, fi): every hyp of the obligation at bb is a hyp of the obligation at b or the image under the
-# substitution of X = fi of one of its hyps (D-M32, the rule R2 with a substitution inside products)
-fn ob::hypsin_sig(bb: i64, b: i64, fi: i64) -> i64 {
-  let bnh = r_ob[bb + OB_NH]
-  let bh0 = r_ob[bb + OB_H0]
+# hypsin_sig(bb, b): every hyp of the obligation at bb is a hyp of the obligation at b or equal (exactly) to the image of one
+# of them under the substitution of subst_of (ST_SA, ST_SL; D-M32 and D-P76, the rule R2 with a substitution inside products)
+fn ob::hypsin_sig(bb: i64, b: i64) -> i64 {
   var j = 0
   loop {
-    break if !(j < bnh)
-    if ob::inhyps(bh0 + j, b) == 0 {
-      if ob::sigin(bh0 + j, b, fi) == 0 {
-        return 0
-      }
+    break if !(j < r_ob[bb + OB_NH])
+    var found = ob::inhyps(r_ob[bb + OB_H0] + j, b)
+    var i = 0
+    loop {
+      break if !(i < r_ob[b + OB_NH]) || 0 < found || r_st[ST_SA] < 0
+      ob::xadd(r_ob[bb + OB_H0] + j, 1)
+      let ok = ob::xadd_sig(r_ob[b + OB_H0] + i, 0 - 1)
+      found = ok * ob::xzero()
+      i = i + 1
+    }
+    if found == 0 {
+      return 0
     }
     j = j + 1
   }
@@ -2636,13 +2651,9 @@ fn ob::r2gen(o: i64, img: i64) -> i64 {
   if ob::xzero() == 0 {
     return 0
   }
+  ob::subst_of(fi)
   if img == 1 {
-    let a0 = ob::subpair(fi, 0)
-    let b0 = ob::subpair(fi, 1)
-    if a0 < 0 || b0 < 0 {
-      return 0
-    }
-    if ob::xadd_sig(r_ob[b + OB_GL], 1, a0, b0) == 0 {
+    if r_st[ST_SA] < 0 || ob::xadd_sig(r_ob[b + OB_GL], 1) == 0 {
       ob::xzero()
       return 0
     }
@@ -2654,14 +2665,14 @@ fn ob::r2gen(o: i64, img: i64) -> i64 {
   if ob::xzero() == 0 {
     return 0
   }
-  if ob::hypsin_sig(bb, b, fi) == 0 {
+  if ob::hypsin_sig(bb, b) == 0 {
     return 0
   }
   return 1
 }
 
 # r12(o): rule R12 I J K BODY (D-P18, monomial equality). Same hyps and same X as r2, but the goal of o is renamed under
-# A := B (X = A - B, see subpair and sig) before it is compared with goal(BODY) + K * X. Under the hyps X = 0, so the image has
+# A := L (X = A - L, see subst_of and xadd_sig, D-P76) before it is compared with goal(BODY) + K * X. Under the hyps X = 0, so the image has
 # the value of goal(o) (the same substitution as hypsin_sig). Example: from i == n, the goal i*i >= n*n becomes n*n >= n*n.
 fn ob::r12(o: i64) -> i64 {
   return ob::r2gen(o, 1)

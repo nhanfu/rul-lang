@@ -181,18 +181,20 @@ else
   fi
 fi
 
-# D-M32: the substitution of rule R2 inside products. A copy of the kernel whose sig never renames a monomial (its lookup
-# of the monomial is forced to -1) must refuse accept/sum_exit.oblig, which needs that renaming; the real kernel accepts it
+# D-M32: the substitution of rule R2 inside products. A copy of the kernel whose xadd_sig never rewrites a monomial (its lookup
+# of the monomial is forced to -1; D-P76 replaced the function sig by xadd_sig) must refuse accept/sum_exit.oblig, which needs that renaming; the real kernel accepts it
 # (accept/ check above). The copy is compiled by rulc, the kernel's own compiler.
 M3=$W/kern_nosig
 mkdir -p "$M3"
-sed '/^fn ob::sig(/,/^}/ s/  let k = ob::mono_index(nid)/  let k = -1/' "$R/selfhost/proof/oblig.rux" > "$M3/oblig.rux"
+sed '/^fn ob::xadd_sig(/,/^}/ s/  let m = ob::mono_index(ni)/  let m = -1/' "$R/selfhost/proof/oblig.rux" > "$M3/oblig.rux"
 if cmp -s "$M3/oblig.rux" "$R/selfhost/proof/oblig.rux"; then
   bad "nosig" "the mutation did not apply to selfhost/proof/oblig.rux"
 elif ! "$B/rulc" "$M3/oblig.rux" "$M3/oblig" > /dev/null 2> "$M3/err"; then
   bad "nosig" "the mutant kernel does not build: $(head -n 1 "$M3/err")"
 elif "$M3/oblig" < "$T/accept/sum_exit.oblig" > /dev/null 2> /dev/null; then
   bad "nosig" "the kernel without the monomial substitution accepted sum_exit"
+elif "$M3/oblig" < "$T/accept/r10_const.oblig" > /dev/null 2> /dev/null || "$M3/oblig" < "$T/accept/r10_shift.oblig" > /dev/null 2> /dev/null; then
+  bad "nosig" "the kernel without the monomial substitution accepted r10_const or r10_shift (D-P76)"
 else
   ok
 fi

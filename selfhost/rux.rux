@@ -126,6 +126,13 @@ const G_OBFL = 3649
 # region (G_OBCOLN: the region)
 const G_OBCOLM = 3650
 const G_OBCOLN = 3651
+# D-P76: the bounds of a variable found by ob_sq_bounds (values and fact indexes)
+const G_SQLO = 3652
+const G_SQHI = 3653
+const G_SQFL = 3654
+const G_SQFH = 3655
+const G_SQC0 = 3656
+const G_SQCA = 3657
 const NM_CAP = 1048576
 const X_CTR = 43
 const E_FORALL = 44
@@ -1296,6 +1303,9 @@ K_OB_LM3 = "the library certificate is merged by name (a `use NAME` in the heade
 K_OB_FR1 = "a region read after a store to another index (rule R14, the frame of the store)"
 K_OB_FR2 = "the frame needs the case fact of the read index against the store index as a hyp"
 K_OB_FR3 = "a read of a region is proved only through the stores the program makes (D-P47)"
+K_OB_SQ1 = "a square of a bounded variable stays under its secant (cases of the variable, rules R5 and R12)"
+K_OB_SQ2 = "the secant (lo + hi) * a - lo * hi is at least a * a for lo <= a <= hi: one case a = c is (c - lo) * (hi - c) >= 0"
+K_OB_SQ3 = "each case substitutes a := c in the monomial a * a (rule R12 with the constant c, D-P76)"
 K_OB_R14R = "rule R14 "
 K_RAPP_KW = "rapp "
 K_RAPP_R15 = "rule R15 "
@@ -13793,12 +13803,19 @@ fn rx::ob_fits(row: i64) -> i64 {
   let up = rx::ob_lin_sum(rx::ob_lin_const(16777216), row, -1)
   let nu = rx::ob_select_np(up, -1, h0, 1)
   if rx::ob_cert(up, h0, nu) == 0 {
-    return 0
+    # D-P76: a bound that rests on a lemma fact about a monomial (the facts are two symbols away): three passes
+    let nu3 = rx::ob_select_np(up, -1, h0, 3)
+    if rx::ob_cert(up, h0, nu3) == 0 {
+      return 0
+    }
   }
   let dn = rx::ob_lin_sum(row, rx::ob_lin_const(16777216), 1)
   let nd = rx::ob_select_np(dn, -1, h0, 1)
   if rx::ob_cert(dn, h0, nd) == 0 {
-    return 0
+    let nd3 = rx::ob_select_np(dn, -1, h0, 3)
+    if rx::ob_cert(dn, h0, nd3) == 0 {
+      return 0
+    }
   }
   return 1
 }
@@ -17949,6 +17966,10 @@ fn rx::ob_name_out(p: i64) -> i64 {
 }
 
 fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 18 {
+    rx::puts("K_OB_SQ1.off", "K_OB_SQ1.len")
+    return 0
+  }
   if kind == 16 || kind == 17 {
     rx::puts("K_OB_RG1.off", "K_OB_RG1.len")
     rx::putt(p1)
@@ -18033,6 +18054,10 @@ fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
 }
 
 fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 18 {
+    rx::puts("K_OB_SQ2.off", "K_OB_SQ2.len")
+    return 0
+  }
   if kind == 17 {
     rx::puts("K_OB_COL1.off", "K_OB_COL1.len")
     return 0
@@ -18106,6 +18131,10 @@ fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
 }
 
 fn rx::ob_help(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 18 {
+    rx::puts("K_OB_SQ3.off", "K_OB_SQ3.len")
+    return 0
+  }
   if kind == 17 {
     rx::puts("K_OB_COL2.off", "K_OB_COL2.len")
     return 0
@@ -19238,6 +19267,16 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
   if r_globals[G_OBR4] == 0 && r_globals[G_OBR13] == 0 {
     mask = rx::ob_cert(goal, h0, nh)
   }
+  # D-P76: the two bounds of ob_bound_emit select by one pass (as ob_fits); with no certificate they select by three, as ob_fits does
+  if mask == 0 && r_globals[G_OBSELP] == 1 && r_globals[G_OBR4] == 0 && r_globals[G_OBR13] == 0 {
+    r_globals[G_OBSELP] = 3
+    nh = rx::ob_select(goal, h0)
+    mask = rx::ob_cert(goal, h0, nh)
+    r_globals[G_OBSELP] = 1
+    if mask == 0 {
+      nh = rx::ob_select(goal, h0)
+    }
+  }
   # D-M28: no certificate of R1: a spec fact (the unfolding of an app atom) may give one, by rule R9
   if mask == 0 && r_globals[G_OBR4] == 0 && r_globals[G_OBR13] == 0 && 0 < r_globals[G_OBSPN] {
     if rx::ob_r9_try(goal, nf) == 1 {
@@ -19266,6 +19305,18 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
   if r12 == 0 {
     r_globals[G_OBLP] = lp0
     r_globals[G_OBCBS] = cbs0
+  }
+  # D-P76: no certificate and no R12: the bounds of a square a * a of a variable with constant bounds (cases of the variable,
+  # rules R5 and R12 with the constant; ob_sq_try writes them as obligations and pushes them as facts), then R1 again
+  if mask == 0 && r9 == 0 && r12 == 0 && r_globals[G_OBR4] == 0 && r_globals[G_OBR13] == 0 {
+    if rx::ob_sq_try(goal, at) == 1 {
+      h0 = 0
+      if 64 < r_globals[G_OBNF] {
+        h0 = r_globals[G_OBNF] - 64
+      }
+      nh = rx::ob_select(goal, h0)
+      mask = rx::ob_cert(goal, h0, nh)
+    }
   }
   # D-M31: under the proof_index switch an index obligation without a certificate is a compile error (the kernel is not asked)
   if kind == 1 && mask == 0 && r12 == 0 && r_globals[G_OBR4] == 0 && r_globals[G_OBPI] == 1 {
@@ -19360,6 +19411,242 @@ fn rx::ob_emit(kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
     j = j + 1
   }
   rx::putnl()
+  return 0
+}
+
+# D-P76 (R10, the producer for a square). A monomial a * a of the goal or of a fact, with a variable a that has constant bounds
+# lo <= a <= hi among the facts of the window (hi - lo <= 15), gets two lemma facts: a * a >= 0 (rule R13) and the secant
+# (lo + hi) * a - lo * hi - a * a >= 0. The secant is proved by the cases a = hi, hi - 1, ..., lo: a chain of rule R5 (case a - t >= 0
+# or its negation); each case is a rule R12 (X = a - t, the substitution a := t of rule R10) whose body is a constant
+# (lo + hi) * t - lo * hi - t * t = (t - lo) * (hi - t) >= 0, by R1. The lemma facts carry the tag ssa (no new assumption: their
+# hyps are the bound facts of the window).
+fn rx::ob_sq_bounds(a: i64, h0: i64) -> i64 {
+  let nf = r_globals[G_OBNF]
+  var hasl = 0
+  var hash = 0
+  var lo = 0
+  var hi = 0
+  var fl = 0
+  var fh = 0
+  var f = h0
+  loop {
+    break if !(f < nf)
+    let b = OB_LIN + r_ob[OB_FACT + f] * 24
+    if r_ob[b] == 1 && r_ob[b + 2] == a {
+      let c = r_ob[b + 1]
+      if r_ob[b + 3] == 1 {
+        if hasl == 0 || lo < 0 - c {
+          lo = 0 - c
+          fl = f
+          hasl = 1
+        }
+      }
+      if r_ob[b + 3] == -1 {
+        if hash == 0 || c < hi {
+          hi = c
+          fh = f
+          hash = 1
+        }
+      }
+    }
+    f = f + 1
+  }
+  if hasl == 0 || hash == 0 {
+    return 0
+  }
+  if hi < lo || 15 < hi - lo {
+    return 0
+  }
+  r_globals[G_SQLO] = lo
+  r_globals[G_SQHI] = hi
+  r_globals[G_SQFL] = fl
+  r_globals[G_SQFH] = fh
+  return 1
+}
+
+fn rx::ob_sq_hdr(at: i64) -> i64 {
+  let on = r_globals[G_OBN] + 1
+  r_globals[G_OBN] = on
+  rx::puts("K_OB_OBL.off", "K_OB_OBL.len")
+  rx::putn(on)
+  rx::putnl()
+  rx::puts("K_OB_AT.off", "K_OB_AT.len")
+  rx::ob_at_out(at)
+  rx::putnl()
+  rx::puts("K_OB_WHAT.off", "K_OB_WHAT.len")
+  rx::ob_what(18, 0, 0, 0)
+  rx::putnl()
+  rx::puts("K_OB_NOTE.off", "K_OB_NOTE.len")
+  rx::ob_note(18, 0, 0, 0)
+  rx::putnl()
+  rx::puts("K_OB_HELP.off", "K_OB_HELP.len")
+  rx::ob_help(18, 0, 0, 0)
+  rx::putnl()
+  return on
+}
+
+fn rx::ob_sq_hyp(tag: i64, row: i64) -> i64 {
+  rx::puts("K_OB_HYP.off", "K_OB_HYP.len")
+  rx::ob_tag_out(tag)
+  rx::ob_print_lin(row)
+  rx::putnl()
+  return 0
+}
+
+fn rx::ob_sq_goal(row: i64) -> i64 {
+  rx::puts("K_OB_GOAL.off", "K_OB_GOAL.len")
+  rx::ob_print_lin(row)
+  rx::putnl()
+  return 0
+}
+
+# ob_sq_chain(at, a, g): the obligations of g = c0 + ca * a - a * a >= 0 (c0, ca in G_SQC0, G_SQCA) for lo <= a <= hi (bounds in G_SQ*), bottom up
+fn rx::ob_sq_chain(at: i64, a: i64, g: i64) -> i64 {
+  let c0 = r_globals[G_SQC0]
+  let ca = r_globals[G_SQCA]
+  let lo = r_globals[G_SQLO]
+  let hi = r_globals[G_SQHI]
+  let fl = r_globals[G_SQFL]
+  let fh = r_globals[G_SQFH]
+  var prev = 0
+  var t = lo
+  loop {
+    break if hi < t
+    let bid = rx::ob_sq_hdr(at)
+    rx::ob_sq_goal(rx::ob_lin_const(c0 + ca * t - t * t))
+    rx::puts("K_OB_RULE.off", "K_OB_RULE.len")
+    rx::putsp()
+    rx::putn(1)
+    rx::putnl()
+    let at_row = rx::ob_lin_sum(rx::ob_lin_var(a), rx::ob_lin_const(t), -1)
+    let ta_row = rx::ob_lin_sum(rx::ob_lin_const(t), rx::ob_lin_var(a), -1)
+    var tg1 = 3
+    var tg2 = 3
+    if t == lo {
+      tg1 = r_ob[OB_FTAG + fl]
+    }
+    if t == hi {
+      tg2 = r_ob[OB_FTAG + fh]
+    }
+    let lid = rx::ob_sq_hdr(at)
+    rx::ob_sq_hyp(tg1, at_row)
+    rx::ob_sq_hyp(tg2, ta_row)
+    rx::ob_sq_goal(g)
+    rx::puts("K_OB_R12R.off", "K_OB_R12R.len")
+    rx::putn(1)
+    rx::putsp()
+    rx::putn(2)
+    rx::putsp()
+    rx::putn(0)
+    rx::putsp()
+    rx::putn(bid)
+    rx::putnl()
+    if lo < t {
+      rx::ob_sq_hdr(at)
+      rx::ob_sq_hyp(r_ob[OB_FTAG + fl], r_ob[OB_FACT + fl])
+      rx::ob_sq_hyp(tg2, ta_row)
+      rx::ob_sq_goal(g)
+      rx::puts("K_RULE5.off", "K_RULE5.len")
+      rx::ob_print_lin(at_row)
+      rx::putsp()
+      rx::putn(lid)
+      rx::putsp()
+      rx::putn(prev)
+      rx::putnl()
+      prev = r_globals[G_OBN]
+    } else {
+      prev = lid
+    }
+    t = t + 1
+  }
+  return 0
+}
+
+# ob_sq_lemma(s, a, h0, at): the lemma facts of the monomial s = a * a (see above). 1 when facts were added
+fn rx::ob_sq_lemma(s: i64, a: i64, h0: i64, at: i64) -> i64 {
+  if r_ob[OB_SYM + (a << 2)] != 1 {
+    return 0
+  }
+  if rx::ob_sq_bounds(a, h0) == 0 {
+    return 0
+  }
+  let lo = r_globals[G_SQLO]
+  let hi = r_globals[G_SQHI]
+  let g1 = rx::ob_lin_sum(rx::ob_lin_const(0 - lo * hi), rx::ob_lin_var(a), lo + hi)
+  let g = rx::ob_lin_sum(g1, rx::ob_lin_var(s), -1)
+  var f = h0
+  loop {
+    break if !(f < r_globals[G_OBNF])
+    if rx::ob_lin_eqv(r_ob[OB_FACT + f], g) == 1 {
+      return 0
+    }
+    f = f + 1
+  }
+  rx::ob_mdecl(s)
+  rx::ob_sq_hdr(at)
+  rx::ob_sq_goal(rx::ob_lin_var(s))
+  rx::puts("K_OB_R13R.off", "K_OB_R13R.len")
+  rx::putn(0)
+  rx::putsp()
+  rx::ob_print_lin(rx::ob_lin_var(a))
+  rx::putnl()
+  r_globals[G_SQC0] = 0 - lo * hi
+  r_globals[G_SQCA] = lo + hi
+  rx::ob_sq_chain(at, a, g)
+  var m = lo * lo
+  if m < hi * hi {
+    m = hi * hi
+  }
+  let g2 = rx::ob_lin_sum(rx::ob_lin_const(m), rx::ob_lin_var(s), -1)
+  r_globals[G_SQC0] = m
+  r_globals[G_SQCA] = 0
+  rx::ob_sq_chain(at, a, g2)
+  let tg = r_globals[G_OBTAG]
+  r_globals[G_OBTAG] = 4
+  rx::ob_fact(rx::ob_lin_var(s))
+  rx::ob_fact(g)
+  rx::ob_fact(g2)
+  r_globals[G_OBTAG] = tg
+  return 1
+}
+
+# ob_sq_row(row, h0, nf0, at): ob_sq_lemma for every square monomial of the row
+fn rx::ob_sq_row(row: i64, h0: i64, at: i64) -> i64 {
+  let b = OB_LIN + row * 24
+  var done = 0
+  var k = 0
+  loop {
+    break if !(k < r_ob[b])
+    let s = r_ob[b + 2 + 2 * k]
+    if r_ob[OB_SYM + (s << 2)] == 4 {
+      let key = r_ob[OB_SYM + (s << 2) + 3]
+      let x = key >> 17
+      if x == (key & 131071) {
+        done = done + rx::ob_sq_lemma(s, x, h0, at)
+      }
+    }
+    k = k + 1
+  }
+  return done
+}
+
+# ob_sq_try(goal, at): the lemma facts of every square monomial of the goal and of the facts of the window. 1 when any was added
+fn rx::ob_sq_try(goal: i64, at: i64) -> i64 {
+  let nf0 = r_globals[G_OBNF]
+  var h0 = 0
+  if 64 < nf0 {
+    h0 = nf0 - 64
+  }
+  var done = rx::ob_sq_row(goal, h0, at)
+  var f = h0
+  loop {
+    break if !(f < nf0)
+    done = done + rx::ob_sq_row(r_ob[OB_FACT + f], h0, at)
+    f = f + 1
+  }
+  if 0 < done {
+    return 1
+  }
   return 0
 }
 
