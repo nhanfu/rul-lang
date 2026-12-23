@@ -1620,6 +1620,7 @@ rt_task_spawn:
         shl r9, 5
         mov [r14 + r9 + 64], rax
         mov qword ptr [r14 + r9 + 72], 0
+        bts qword ptr [r14 + OWN], rbx
 7:      inc rbx
         cmp rbx, 64
         jb 5b

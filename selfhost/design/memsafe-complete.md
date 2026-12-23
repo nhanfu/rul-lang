@@ -209,17 +209,16 @@ Open, not done:
   D-M16 forbids an ISA change), the `vfy` mutants assert it, and dropping it would let a `cap NONE` program produce
   a user exit code that the spec keeps apart from trap codes. `rulc` already builds the program (D-P77).
 - Fixed: a region receive takes the channel maximum. `move(a, b)` swaps the buffers, so `b` can hold a buffer smaller than its declared maximum; `drop(b)` keeps that buffer. `cg::g_chan` (`x64.rux`) now compares the capacity of the destination with the channel maximum before the receive and, when it is smaller, maps a fresh zeroed buffer of the channel maximum and sets base and capacity. `vfy` already refuses a destination whose declared maximum is below the channel maximum (`golden/vfy/mutants/rux/recv_small_dest.rl`, `tests/attack/refuse_recv_small_dest`), so the new buffer never exceeds the declared maximum. Tests: `ok_recv_option1`, `ok_rgnmove_07_recv`, `ok_rgnmove_09_recv` (value 3).
-- Buffer release at a receive, partly done. The runtime word `RT_OWN` (r15 + 2448, one bit per region slot) says that
-  the slot's buffer was mapped by a receive of this thread. `cg::g_chan` unmaps such a buffer when a later receive
-  replaces it and sets the bit for the new one; `cg::g_rmove` exchanges the two bits with the two buffers and unmaps
-  nothing; `rt_task_spawn` and `cg::iso_enter` start with the word 0 (`cg::iso_leave` restores it); `cg::sh_bind`
-  clears the bit of a slot that gets a caller's buffer. Start-up buffers, the start buffers of a task or an inline
-  call and `--shared` buffers never have the bit and are never unmapped by a receive.
-  A move and receive loop in one thread was already bounded: capacities only grow, so each start buffer is replaced
-  at most once (`tests/attack_div/bounded_loop_move_recv`, growth 0).
-  Open: a task (or an inline call) that moves a small buffer into a region and then receives into it still loses its
-  start buffer, one mapping per task, without limit when tasks are spawned in a loop (`bounded_task_two_recv`: 300
-  pages per 100 tasks before, 100 now). Closing it needs a receive or the join to unmap a task's start buffer.
+- Fixed: buffer release at a receive. The runtime word `RT_OWN` (r15 + 2448, one bit per region slot) says that this
+  thread's own code mapped the slot's buffer: `rt_task_spawn` for the start buffers of a task, `cg::iso_enter` for those
+  of an inline call, `cg::g_chan` for a receive. `cg::g_chan` unmaps such a buffer when a receive replaces it;
+  `cg::g_rmove` exchanges the two bits with the two buffers and unmaps nothing, so a buffer always has exactly one
+  descriptor and a buffer that a move gave to another region stays mapped until that region replaces it or the task
+  ends. `rt_task_release` (at the join) and `cg::iso_leave` unmap the buffers that are left. `cg::iso_leave` restores the
+  caller's word; `cg::sh_bind` clears the bit of a slot that gets a caller's buffer. The start-up buffers of the main
+  thread and the `--shared` buffers never have the bit; capacities only grow, so each start-up buffer is replaced at most
+  once. Tests in `tests/attack_div`: `bounded_loop_move_recv`, `bounded_task_two_recv`, `bounded_inline_two_recv` (growth
+  0), `ok_moverecv_01_lastround`, `ok_moverecv_02_startbuffer` (values).
 - STDIO and `SysExit`: decided to keep the rule (lead, after the cost measurement: 8 `vfy` mutants change, 4 stop
   rejecting; `check_proof` 2 warning texts change). `ok_02_param_req` stays open.
 - An `extern` buffer has no length in the signature; checking it needs new syntax.
