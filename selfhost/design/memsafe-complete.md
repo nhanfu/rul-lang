@@ -181,3 +181,8 @@ it as well as the declared maximum; past it they trap with exit 74. Tests: `test
 Not covered by this fix (found by reading, no test): in a `--shared` export, a buffer parameter binds the caller's
 pointer and length but keeps the declared maximum as capacity, so `new` or `grow` on it can pass the caller's buffer.
 A region moved out of a buffer parameter also keeps the caller's pointer across calls.
+
+Found: an index into a union region was multiplied by the element size before the bounds check, so a large index
+wrapped back into the region and read or wrote another element. Fixed in `rux`: an index not below the element count
+becomes -1 before the multiplication and traps with exit 71. Tests: `tests/attack/trap_idxunion_*`. The Rul text of
+`tests/rux/enum_payload_match` and `pool_tree_sum` changed with it.
