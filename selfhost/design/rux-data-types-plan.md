@@ -1,6 +1,6 @@
-# Rux data types: plan (status: proposal, not started)
+# Rux data types: plan (status: approved by the user; phase 2 next)
 
-Status: proposal. This plan extends `rux-types.md`, which covers tagged unions, fixed arrays and records. It adds what
+Status: approved by the user on the recommendations in section 10 (phase 1 as in `rux-types.md`, phase 2 next). Earlier text: This plan extends `rux-types.md`, which covers tagged unions, fixed arrays and records. It adds what
 Rust and Rattle offer that Rux lacks, and fixes the order, the decisions and the gates. Nothing here changes code.
 Each step is gated like the I/O work: red tests first, then the change, then the gates in section 8.
 
@@ -215,7 +215,7 @@ the shared tests. A new gate is added only when a step needs one, and it is writ
 - User-visible reflection (for example `Hdr.COUNT` or field names as data) is not in this plan. The descriptor is internal
   to generics. Reflection for programs is a separate decision, deferred by the user.
 
-## 10. Open questions for the user
+## 10. Questions for the user (answered: all recommendations approved; D-D13 limit dropped; reflection scope as stated in section 9)
 
 1. Phase 2 (records as values): approve before P2-W1 starts?
 2. `Option` and `Result` in the library (D-D8): approve the library form?
