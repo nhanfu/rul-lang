@@ -93,7 +93,11 @@ const RF_STEP = 64
 # D-P55 (run 26): the obligation numbers of the atoms of a split (OB_SPLT + depth * 32 + j); OB_TOT grows by its size
 const OB_SPLT = 4352808
 const OB_SPLT_MAX = 6
-const OB_TOT = 4353320
+const OB_TOT = 4353448
+# L2.1 (D-P63): how each region's length may change (OB_LVM + region): 1 changed, 2 may be below min, 4 may be above max
+const OB_LVM = 4353384
+# L2.1 (D-P63): the current length symbol of each region with a variable length (OB_LV + region; -1: none yet)
+const OB_LV = 4353320
 # D-P52 (run 23): the region apps of the spec fns of region form: [sym, spec fn, region, version, LIN] (5 words), RAPP_MAX of them
 const OB_RAPP = 4328912
 const RAPP_MAX = 48
@@ -103,6 +107,11 @@ const G_OBRAN = 3641
 const G_OBWR = 3642
 # D-P58 (run 27): the relation passes of the fact selection of a bound (ob_fits, ob_bound_emit): 1; 0 is the default (3 passes)
 const G_OBSELP = 3643
+# L2.1 (D-P63): 1 when some region length may change (ob_len_flags)
+const G_OBLF = 3644
+# D-P63: the expression node that is the whole expression of the current statement: only there is new, grow, free or
+# drop executed exactly once
+const G_OBTOP = 3645
 const NM_CAP = 1048576
 const X_CTR = 43
 const E_FORALL = 44
@@ -1193,6 +1202,13 @@ K_OB_FN4 = "cannot show that this argument is at most "
 K_OB_R1 = "ensures may not hold at this return"
 K_OB_R2 = "the returned value must meet the ensures"
 K_OB_E8 = "a region needs a fixed length (min equal to max) for the proof slice"
+K_OB_IMPORT = "import"
+K_OB_PIO = "io_"
+K_OB_PQU = "queue_"
+K_OB_PGR = "group_"
+K_OB_PCO = "coro_"
+K_OB_ELSE = "else"
+K_OB_LENOF = "len("
 K_OB_E9 = "the region of this index is not declared"
 K_OB_OBL = "obligation "
 K_OB_AT = "at "
@@ -3327,6 +3343,7 @@ fn rx::parse_const() -> i64 {
   r_consts[i << 1] = nt
   r_globals[G_NCONST] = i + 1
   let n = rx::nnew("D_CONST", nt)
+  r_consts[(i << 1) + 1] = n
   r_ast[(n << 3) + "A_A"] = e
   return n
 }
@@ -13761,10 +13778,19 @@ fn rx::ob_bound_emit(row: i64, at: i64) -> i64 {
   }
   # D-P58 (run 27): the two bounds select their facts by one pass (as ob_fits did, so the kernel sees the same certificate)
   r_globals[G_OBSELP] = 1
-  rx::ob_emit(5, at, rx::ob_lin_sum(rx::ob_lin_const(16777216), row, -1), 0)
-  rx::ob_emit(5, at, rx::ob_lin_sum(row, rx::ob_lin_const(16777216), 1), 0)
+  rx::ob_emit(5, at, rx::ob_clamp(rx::ob_lin_sum(rx::ob_lin_const(16777216), row, -1)), 0)
+  rx::ob_emit(5, at, rx::ob_clamp(rx::ob_lin_sum(row, rx::ob_lin_const(16777216), 1)), 0)
   r_globals[G_OBSELP] = 0
   return 0
+}
+
+# ob_clamp(goal): the kernel takes constants up to 2^24; a larger one is lowered to 2^24, which only makes the goal
+# stronger (row >= 0 with a smaller constant implies it)
+fn rx::ob_clamp(row: i64) -> i64 {
+  if 16777216 < r_ob[OB_LIN + row * 24 + 1] {
+    r_ob[OB_LIN + row * 24 + 1] = 16777216
+  }
+  return row
 }
 
 # ob_arith(a, b, f, site): a + f * b (D-M6). Both operands must be within 2^24, so the i64 result cannot wrap
@@ -14267,6 +14293,13 @@ fn rx::ob_name(t: i64, mode: i64) -> i64 {
   }
   let vi = rx::ob_var_find(t)
   if vi < 0 {
+    # D-P63: a const with a literal value
+    if 0 <= rx::find_const(t) {
+      let cv = rx::ob_cval(t)
+      if 0 <= cv && cv < 16777216 {
+        return rx::ob_lin_const(cv)
+      }
+    }
     return rx::ob_opaque()
   }
   return rx::ob_lin_var(r_ob[OB_VAR + 2 * vi + 1])
@@ -14340,24 +14373,363 @@ fn rx::ob_expr(e: i64, mode: i64, emit: i64) -> i64 {
   return 0
 }
 
-# ob_len(ri, rtok): the fixed length N of region ri as an integer. R_LO and R_HI hold the tokens of the
-# length (parse_array keeps the token of `N`, not its value), so the value is read from the token. Both must
-# be integer tokens and equal, else the proof slice refuses (K_OB_E8). Before this, the token index was used
-# as the length, which accepted out-of-range indexes (test bad_len_token).
-fn rx::ob_len(ri: i64, rtok: i64) -> i64 {
-  let lt = r_regs[(ri << 3) + "R_LO"]
-  let ht = r_regs[(ri << 3) + "R_HI"]
-  if !(r_toks[(lt << 2) + "TK_KIND"] == "T_INT") {
+# L2.1 (D-P63): region lengths as values. The x64 runtime checks an index against the current length of the region and
+# keeps 0 <= length <= max: a region starts with min elements (the input region with 0, and vfy asks it for min 0: its
+# bytes are read before the entry), new sets it (min..max), grow adds (up to max), free and drop give 0, a receive or a
+# move may set any length. A region that is never below min and never above max, with min = max, has the fixed length N
+# (as before); any other one has a length symbol with those facts.
+
+# ob_cval(tok): the value of a region bound: an integer token or a const whose value is an integer literal; -1: unknown
+fn rx::ob_cval(tok: i64) -> i64 {
+  if r_toks[(tok << 2) + "TK_KIND"] == "T_INT" {
+    return rx::tkint(tok)
+  }
+  let ci = rx::find_const(tok)
+  if ci < 0 {
+    return -1
+  }
+  let e = r_ast[(r_consts[(ci << 1) + 1] << 3) + "A_A"]
+  if r_ast[(e << 3) + "A_KIND"] != "E_INT" {
+    return -1
+  }
+  return rx::tkint(r_ast[(e << 3) + "A_TOK"])
+}
+
+fn rx::ob_rlo(ri: i64) -> i64 {
+  if (r_regs[(ri << 3) + "R_FLAGS"] & 3) == 1 || (r_ob[OB_LVM + ri] & 2) != 0 {
+    return 0
+  }
+  return rx::ob_cval(r_regs[(ri << 3) + "R_LO"])
+}
+
+# ob_fixed(ri): the length N when it is always N; -1: variable
+fn rx::ob_fixed(ri: i64) -> i64 {
+  let hi = rx::ob_cval(r_regs[(ri << 3) + "R_HI"])
+  if (r_ob[OB_LVM + ri] & 4) != 0 || hi < 0 || rx::ob_rlo(ri) != hi {
+    return -1
+  }
+  return hi
+}
+
+# ob_len_ok(ri, rtok): refuse a region whose bounds the slice cannot read (a union region, a computed const)
+fn rx::ob_len_ok(ri: i64, rtok: i64) -> i64 {
+  if (r_regs[(ri << 3) + "R_FLAGS"] & RG_UNION) != 0 || rx::ob_cval(r_regs[(ri << 3) + "R_LO"]) < 0 || rx::ob_cval(r_regs[(ri << 3) + "R_HI"]) < 0 {
     rx::failt(rtok, "K_OB_E8.off", "K_OB_E8.len")
   }
-  if !(r_toks[(ht << 2) + "TK_KIND"] == "T_INT") {
-    rx::failt(rtok, "K_OB_E8.off", "K_OB_E8.len")
+  return 0
+}
+
+fn rx::ob_fact_once(row: i64) -> i64 {
+  if rx::rf_has_fact(row) == 0 {
+    r_globals[G_OBTAG] = 4
+    rx::ob_fact(row)
   }
-  let lo = rx::tkint(lt)
-  if !(lo == rx::tkint(ht)) {
-    rx::failt(rtok, "K_OB_E8.off", "K_OB_E8.len")
+  return 0
+}
+
+# ob_len_facts(ri, sym): the bounds of the length symbol and, when it was set, its defining equality; pushed again when
+# they are no longer in the window (they are facts about this symbol wherever it is the current one)
+fn rx::ob_len_facts(ri: i64, sym: i64) -> i64 {
+  let hi = rx::ob_cval(r_regs[(ri << 3) + "R_HI"])
+  if (r_ob[OB_LVM + ri] & 4) == 0 && 0 <= hi && hi <= 16777216 {
+    rx::ob_fact_once(rx::ob_lin_sum(rx::ob_lin_const(hi), rx::ob_lin_var(sym), -1))
   }
-  return lo
+  let lo = rx::ob_rlo(ri)
+  if 0 <= lo && lo <= 16777216 {
+    rx::ob_fact_once(rx::ob_lin_sum(rx::ob_lin_var(sym), rx::ob_lin_const(lo), -1))
+  }
+  let d = r_ob[OB_DEF + sym]
+  if 0 <= d {
+    rx::ob_fact_once(rx::ob_lin_sum(rx::ob_lin_var(sym), d, -1))
+    rx::ob_fact_once(rx::ob_lin_sum(d, rx::ob_lin_var(sym), -1))
+  }
+  return 0
+}
+
+# ob_len_row(ri): the current length of the region
+fn rx::ob_len_row(ri: i64) -> i64 {
+  let n = rx::ob_fixed(ri)
+  if 0 <= n {
+    return rx::ob_lin_const(n)
+  }
+  var sym = r_ob[OB_LV + ri]
+  if sym < 0 {
+    sym = rx::ob_sym(2, 0, rx::ob_nextver())
+    r_ob[OB_LV + ri] = sym
+  }
+  rx::ob_len_facts(ri, sym)
+  return rx::ob_lin_var(sym)
+}
+
+# ob_len_set(ri, def): the region has the new length def (new, grow, free, drop)
+fn rx::ob_len_set(ri: i64, def: i64) -> i64 {
+  if 0 <= rx::ob_fixed(ri) {
+    return 0
+  }
+  let sym = rx::ob_sym(2, 0, rx::ob_nextver())
+  r_ob[OB_DEF + sym] = def
+  r_ob[OB_LV + ri] = sym
+  rx::ob_len_facts(ri, sym)
+  return 0
+}
+
+# ob_lv_init(): no length symbol (a function starts)
+fn rx::ob_lv_init() -> i64 {
+  var ri = 0
+  loop {
+    break if !(ri < r_globals[G_NREG])
+    r_ob[OB_LV + ri] = -1
+    ri = ri + 1
+  }
+  return 0
+}
+
+# ob_lv_reset(): the changed regions is forgotten (the next use takes a fresh one with the bounds of the declaration)
+fn rx::ob_lv_reset() -> i64 {
+  var ri = 0
+  loop {
+    break if !(ri < r_globals[G_NREG])
+    if (r_ob[OB_LVM + ri] & 1) != 0 {
+      r_ob[OB_LV + ri] = -1
+    }
+    ri = ri + 1
+  }
+  return 0
+}
+
+fn rx::ob_pfx(t: i64, off: i64, len: i64) -> i64 {
+  if rx::tklen(t) < len {
+    return 0
+  }
+  var i = 0
+  loop {
+    break if !(i < len)
+    if rx::tkbyte(t, i) != i64(d0[off + i]) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# ob_resize_name(t): what a builtin with a region argument does to its length: 0 nothing; 1 new, grow, free, drop (the
+# length stays within min..max, free and drop give 0 only for min 0); 3 send, receive, queue, spawn (it may set any
+# length); 7 move (and above max)
+fn rx::ob_resize_name(t: i64) -> i64 {
+  if rx::tkeq(t, "K_S279.off", "K_S279.len") == 1 {
+    return 7
+  }
+  if rx::tkeq(t, "K_S278.off", "K_S278.len") == 1 || rx::tkeq(t, "K_S269.off", "K_S269.len") == 1 {
+    return 1
+  }
+  if rx::tkeq(t, "K_S270.off", "K_S270.len") == 1 || rx::tkeq(t, "K_S277.off", "K_S277.len") == 1 {
+    return 1
+  }
+  if rx::tkeq(t, "K_S188.off", "K_S188.len") == 1 || rx::tkeq(t, "K_S189.off", "K_S189.len") == 1 {
+    return 3
+  }
+  if rx::tkeq(t, "K_S190.off", "K_S190.len") == 1 || rx::tkeq(t, "K_S191.off", "K_S191.len") == 1 {
+    return 3
+  }
+  if rx::tkeq(t, "K_S192.off", "K_S192.len") == 1 || rx::tkeq(t, "K_S211.off", "K_S211.len") == 1 {
+    return 3
+  }
+  if rx::ob_pfx(t, "K_OB_PQU.off", "K_OB_PQU.len") == 1 {
+    return 3
+  }
+  return 0
+}
+
+fn rx::ob_is_call_tok(t: i64) -> i64 {
+  if r_toks[(t << 2) + "TK_KIND"] != "T_IDENT" || r_toks[((t + 1) << 2) + "TK_KIND"] != "T_LPAREN" {
+    return 0
+  }
+  return 1
+}
+
+# ob_len_mark(t, fl): the call at token t has a length effect fl on each region that is one of its arguments (the
+# first argument only for new, grow, free, drop)
+fn rx::ob_len_mark(t: i64, fl: i64) -> i64 {
+  var i = t + 2
+  var depth = 1
+  var arg = 0
+  loop {
+    break if !(i < r_globals[G_NT]) || depth == 0
+    let k = r_toks[(i << 2) + "TK_KIND"]
+    if k == "T_LPAREN" {
+      depth = depth + 1
+    }
+    if k == "T_RPAREN" {
+      depth = depth - 1
+    }
+    if depth == 1 && k == "T_COMMA" {
+      arg = arg + 1
+    }
+    if depth == 1 && k == "T_IDENT" && (fl != 1 || arg == 0) && rx::ob_is_call_tok(i) == 0 {
+      let ri = rx::find_region(i)
+      if 0 <= ri {
+        r_ob[OB_LVM + ri] = r_ob[OB_LVM + ri] | fl
+        r_globals[G_OBLF] = 1
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# ob_len_flags(): OB_LVM of every region and G_OBLF, from the whole program; a linked region (exported or imported) may be
+# changed by another module
+fn rx::ob_len_flags() -> i64 {
+  r_globals[G_OBLF] = 0
+  var ri = 0
+  loop {
+    break if !(ri < r_globals[G_NREG])
+    r_ob[OB_LVM + ri] = 0
+    if (r_regs[(ri << 3) + "R_FLAGS"] & 12) != 0 {
+      r_ob[OB_LVM + ri] = 3
+      r_globals[G_OBLF] = 1
+    }
+    ri = ri + 1
+  }
+  var t = 0
+  loop {
+    break if !(t + 1 < r_globals[G_NT])
+    if rx::ob_is_call_tok(t) == 1 && rx::find_fn(t) < 0 {
+      let fl = rx::ob_resize_name(t)
+      if fl != 0 {
+        rx::ob_len_mark(t, fl)
+      }
+    }
+    t = t + 1
+  }
+  return 0
+}
+
+# ob_call_resizes(t): the call named t may change a region length
+fn rx::ob_call_resizes(t: i64) -> i64 {
+  let f = rx::find_fn(t)
+  if 0 <= f {
+    if r_ob[OB_SPEC + f] == 1 {
+      return 0
+    }
+    return r_globals[G_OBLF] & 1
+  }
+  if rx::ob_resize_name(t) != 0 {
+    return r_globals[G_OBLF]
+  }
+  # a call that runs or waits for a task: the task may change a length of this program
+  if rx::tkeq(t, "K_S212.off", "K_S212.len") == 1 || rx::ob_pfx(t, "K_OB_PIO.off", "K_OB_PIO.len") == 1 {
+    return r_globals[G_OBLF]
+  }
+  if rx::ob_pfx(t, "K_OB_PGR.off", "K_OB_PGR.len") == 1 || rx::ob_pfx(t, "K_OB_PCO.off", "K_OB_PCO.len") == 1 {
+    return r_globals[G_OBLF]
+  }
+  return 0
+}
+
+# ob_scan_resizes(s): 1 when a call in the blocks of the if or while statement at token s may change a length. The
+# blocks are found by their braces (a condition holds none), with the `else` chain.
+fn rx::ob_scan_resizes(s: i64) -> i64 {
+  if (r_globals[G_OBLF] & 1) == 0 {
+    return 0
+  }
+  var t = s
+  var depth = 0
+  var opened = 0
+  loop {
+    break if !(t < r_globals[G_NT])
+    let k = r_toks[(t << 2) + "TK_KIND"]
+    if k == "T_LBRACE" {
+      depth = depth + 1
+      opened = 1
+    }
+    if k == "T_RBRACE" {
+      depth = depth - 1
+    }
+    if rx::ob_is_call_tok(t) == 1 {
+      if rx::ob_call_resizes(t) == 1 {
+        return 1
+      }
+    }
+    if opened == 1 && depth == 0 {
+      if rx::tkeq(t + 1, "K_OB_ELSE.off", "K_OB_ELSE.len") == 0 {
+        return 0
+      }
+      opened = 0
+    }
+    t = t + 1
+  }
+  return 1
+}
+
+# ob_reg_arg(x): the region named by the argument node x, or -1
+fn rx::ob_reg_arg(x: i64) -> i64 {
+  if x == 0 || r_ast[(x << 3) + "A_KIND"] != "E_IDENT" {
+    return -1
+  }
+  return rx::find_region(r_ast[(x << 3) + "A_TOK"])
+}
+
+# ob_len_call(e, ri, a1): the builtins on the length of region ri; returns the value of len and grow, else an opaque value
+fn rx::ob_len_call(e: i64, ri: i64, a1: i64) -> i64 {
+  let ct = r_ast[(e << 3) + "A_TOK"]
+  if rx::tkeq(ct, "K_S89.off", "K_S89.len") == 1 {
+    return rx::ob_len_row(ri)
+  }
+  rx::ob_cell_clear()
+  # inside another expression (a condition, walked twice by the generator) the effect is not counted: the length is
+  # forgotten
+  if e != r_globals[G_OBTOP] {
+    r_ob[OB_LV + ri] = -1
+    return rx::ob_opaque()
+  }
+  # a new length outside the numbers of the kernel is not written
+  if r_ob[OB_LIN + a1 * 24] == 0 && rx::tkeq(ct, "K_S278.off", "K_S278.len") == 1 {
+    let c = r_ob[OB_LIN + a1 * 24 + 1]
+    if c < 0 || 16777216 < c {
+      r_ob[OB_LV + ri] = -1
+      return rx::ob_opaque()
+    }
+  }
+  if rx::tkeq(ct, "K_S278.off", "K_S278.len") == 1 {
+    rx::ob_len_set(ri, a1)
+    return rx::ob_opaque()
+  }
+  if rx::tkeq(ct, "K_S269.off", "K_S269.len") == 1 {
+    let old = rx::ob_len_row(ri)
+    r_globals[G_OBTAG] = 4
+    rx::ob_fact(a1)
+    rx::ob_len_set(ri, rx::ob_lin_sum(old, a1, 1))
+    return rx::ob_len_row(ri)
+  }
+  rx::ob_len_set(ri, rx::ob_lin_const(0))
+  return rx::ob_opaque()
+}
+
+# ob_len_builtin(t): len, new, grow, free, drop
+fn rx::ob_len_builtin(t: i64) -> i64 {
+  if rx::tkeq(t, "K_S89.off", "K_S89.len") == 1 || rx::tkeq(t, "K_S278.off", "K_S278.len") == 1 {
+    return 1
+  }
+  if rx::tkeq(t, "K_S269.off", "K_S269.len") == 1 || rx::tkeq(t, "K_S270.off", "K_S270.len") == 1 {
+    return 1
+  }
+  if rx::tkeq(t, "K_S277.off", "K_S277.len") == 1 {
+    return 1
+  }
+  return 0
+}
+
+# ob_len_out(p2, p3): the length in an index message: the number, or len(R) when the length is variable (p3 < 0)
+fn rx::ob_len_out(p2: i64, p3: i64) -> i64 {
+  if 0 <= p3 {
+    rx::putn(p3)
+    return 0
+  }
+  rx::puts("K_OB_LENOF.off", "K_OB_LENOF.len")
+  rx::putt(p2)
+  rx::putc("C_RPAREN")
+  return 0
 }
 
 # ob_lin_same(a, b): two rows hold the same terms in the same order and the same constant (a sufficient test:
@@ -14987,14 +15359,24 @@ fn rx::ob_bounds(e: i64, mode: i64, emit: i64) -> i64 {
   let idx = rx::ob_expr(it, mode, emit)
   if emit == 1 {
     if r_ast[(e << 3) + "A_C"] == 0 {
-      let lo = rx::ob_len(ri, rtok)
+      rx::ob_len_ok(ri, rtok)
+      let lo = rx::ob_fixed(ri)
+      var lr = -1
+      if lo < 0 {
+        lr = rx::ob_len_row(ri)
+      }
       var nm = 0
       if r_ast[(it << 3) + "A_KIND"] == "E_IDENT" {
         nm = r_ast[(it << 3) + "A_TOK"]
       }
       rx::ob_setp(rtok, lo)
       rx::ob_emit(1, r_ast[(it << 3) + "A_TOK"], idx, nm)
-      let up = rx::ob_lin_sum(rx::ob_lin_const(lo - 1), idx, -1)
+      var up = 0
+      if lo < 0 {
+        up = rx::ob_lin_sum(rx::ob_lin_sum(lr, rx::ob_lin_const(1), -1), idx, -1)
+      } else {
+        up = rx::ob_lin_sum(rx::ob_lin_const(lo - 1), idx, -1)
+      }
       rx::ob_setp(rtok, lo)
       rx::ob_emit(1, r_ast[(it << 3) + "A_TOK"], up, nm)
     }
@@ -15052,6 +15434,14 @@ fn rx::ob_call(e: i64, mode: i64, emit: i64) -> i64 {
       return rx::ob_lin_var(r_ob[OB_SPA + 4 * aj + 2])
     }
   }
+  # D-P63: len, new, grow, free and drop of a region
+  if sf < 0 && rx::ob_len_builtin(ct) == 1 {
+    let ri = rx::ob_reg_arg(r_ast[(e << 3) + "A_A"])
+    if 0 <= ri {
+      rx::ob_len_ok(ri, ct)
+      return rx::ob_len_call(e, ri, a1)
+    }
+  }
   # D-P54 (run 26): the requires of the callee are checked in the state before the call (its region reads are the
   # cells of this state), so they come before the forgetting of the cells below
   if emit == 1 {
@@ -15066,6 +15456,9 @@ fn rx::ob_call(e: i64, mode: i64, emit: i64) -> i64 {
   }
   # the callee may write any region (no effect summary): every cell is forgotten (D-M12)
   rx::ob_cell_clear()
+  if rx::ob_call_resizes(ct) == 1 {
+    rx::ob_lv_reset()
+  }
   if emit == 1 {
     let f = rx::find_fn(ct)
     if 0 <= f {
@@ -15264,8 +15657,11 @@ fn rx::ob_no_index(e: i64) -> i64 {
     return 0
   }
   if k == "E_CALL" {
-    # D-M28: a call of a spec fn is allowed in a contract (it is an atom); any other call is refused
+    # D-M28: a call of a spec fn is allowed in a contract (it is an atom); any other call is refused (but len, D-P63)
     let sf = rx::find_fn(r_ast[(e << 3) + "A_TOK"])
+    if sf < 0 && rx::tkeq(r_ast[(e << 3) + "A_TOK"], "K_S89.off", "K_S89.len") == 1 {
+      return 0
+    }
     if 0 <= sf {
       if r_ob[OB_SPEC + sf] == 1 {
         return 0
@@ -15785,22 +16181,48 @@ fn rx::ob_cnt_cmp(c: i64) -> i64 {
     return rx::ob_cnt_cmp(b)
   }
   var v = -1
-  var lit = -1
+  var bd = -1
   if op == "T_LT" || op == "T_LE" {
     v = a
-    lit = rx::ob_lit(b)
+    bd = b
   }
   if op == "T_GT" || op == "T_GE" {
     v = b
-    lit = rx::ob_lit(a)
+    bd = a
   }
-  if v < 0 || lit < 0 || 8388608 <= lit {
+  if v < 0 {
+    return 0
+  }
+  let lit = rx::ob_cnt_max(bd)
+  if lit < 0 || 8388608 <= lit {
     return 0
   }
   if r_ast[(v << 3) + "A_KIND"] != "E_IDENT" {
     return 0
   }
   return c
+}
+
+# ob_cnt_max(bd): the largest value of the bound node: a literal, len(R) with its declared max, or a variable (0: it is
+# checked by ob_cnt_of); -1: not a bound
+fn rx::ob_cnt_max(bd: i64) -> i64 {
+  if r_ast[(bd << 3) + "A_KIND"] == "E_CALL" {
+    let ct = r_ast[(bd << 3) + "A_TOK"]
+    if rx::find_fn(ct) < 0 && rx::tkeq(ct, "K_S89.off", "K_S89.len") == 1 {
+      let ri = rx::ob_reg_arg(r_ast[(bd << 3) + "A_A"])
+      if 0 <= ri && (r_ob[OB_LVM + ri] & 4) == 0 {
+        return rx::ob_cval(r_regs[(ri << 3) + "R_HI"])
+      }
+    }
+    return -1
+  }
+  if r_ast[(bd << 3) + "A_KIND"] == "E_IDENT" {
+    if rx::ob_var_find(r_ast[(bd << 3) + "A_TOK"]) < 0 && 0 <= rx::find_const(r_ast[(bd << 3) + "A_TOK"]) {
+      return rx::ob_cval(r_ast[(bd << 3) + "A_TOK"])
+    }
+    return 0
+  }
+  return rx::ob_lit(bd)
 }
 
 # ob_cnt_id(cc): the counter node of a comparison of ob_cnt_cmp
@@ -15812,19 +16234,26 @@ fn rx::ob_cnt_id(cc: i64) -> i64 {
   return r_ast[(cc << 3) + "A_A"]
 }
 
-# ob_cnt_hi(cc): the largest value of the counter under the loop test
-fn rx::ob_cnt_hi(cc: i64) -> i64 {
+# ob_cnt_up(cc, hs): the row of the loop test on the counter symbol hs: bound - hs - 1 >= 0 (or bound - hs >= 0)
+fn rx::ob_cnt_up(cc: i64, hs: i64) -> i64 {
   let op = r_toks[(r_ast[(cc << 3) + "A_TOK"] << 2) + "TK_KIND"]
-  if op == "T_LT" {
-    return rx::ob_lit(r_ast[(cc << 3) + "A_B"]) - 1
+  var bd = r_ast[(cc << 3) + "A_B"]
+  var strict = 0
+  if op == "T_GT" || op == "T_GE" {
+    bd = r_ast[(cc << 3) + "A_A"]
   }
-  if op == "T_LE" {
-    return rx::ob_lit(r_ast[(cc << 3) + "A_B"])
+  if op == "T_LT" || op == "T_GT" {
+    strict = 1
   }
-  if op == "T_GT" {
-    return rx::ob_lit(r_ast[(cc << 3) + "A_A"]) - 1
+  var br = 0
+  if r_ast[(bd << 3) + "A_KIND"] == "E_CALL" {
+    br = rx::ob_len_row(rx::ob_reg_arg(r_ast[(bd << 3) + "A_A"]))
+  } else if r_ast[(bd << 3) + "A_KIND"] == "E_IDENT" && 0 <= rx::ob_var_find(r_ast[(bd << 3) + "A_TOK"]) {
+    br = rx::ob_lin_var(r_ob[OB_VAR + 2 * rx::ob_var_find(r_ast[(bd << 3) + "A_TOK"]) + 1])
+  } else {
+    br = rx::ob_lin_const(rx::ob_cnt_max(bd))
   }
-  return rx::ob_lit(r_ast[(cc << 3) + "A_A"])
+  return rx::ob_lin_sum(rx::ob_lin_sum(br, rx::ob_lin_const(strict), -1), rx::ob_lin_var(hs), -1)
 }
 
 # ob_cnt_is_step(s, tok): s is `tok += k` or `tok = tok + k`, k a literal with 1 <= k < 2^20
@@ -15972,6 +16401,28 @@ fn rx::ob_cnt_of(s: i64) -> i64 {
   if rx::ob_cnt_step(r_ast[(s << 3) + "A_B"], tok) == 0 {
     return 0
   }
+  # a variable bound: not changed in the loop, and within the bounds of the IR on entry
+  let op = r_toks[(r_ast[(cc << 3) + "A_TOK"] << 2) + "TK_KIND"]
+  var bd = r_ast[(cc << 3) + "A_B"]
+  if op == "T_GT" || op == "T_GE" {
+    bd = r_ast[(cc << 3) + "A_A"]
+  }
+  if r_ast[(bd << 3) + "A_KIND"] == "E_IDENT" && rx::ob_cnt_max(bd) == 0 {
+    let bt = r_ast[(bd << 3) + "A_TOK"]
+    let bi = rx::ob_var_find(bt)
+    if bi < 0 || rx::ob_cnt_touches(r_ast[(s << 3) + "A_B"], bt) == 1 {
+      return 0
+    }
+    if rx::ob_fits(rx::ob_lin_var(r_ob[OB_VAR + 2 * bi + 1])) == 0 {
+      return 0
+    }
+  }
+  # a len bound must be the same symbol at the step as in the loop test
+  if r_ast[(bd << 3) + "A_KIND"] == "E_CALL" && (r_ob[OB_LVM + rx::ob_reg_arg(r_ast[(bd << 3) + "A_A"])] & 1) != 0 {
+    if rx::ob_scan_resizes(r_ast[(s << 3) + "A_TOK"]) == 1 {
+      return 0
+    }
+  }
   return cc
 }
 
@@ -16000,7 +16451,9 @@ fn rx::ob_stmt(s: i64) -> i64 {
   let k = r_ast[(s << 3) + "A_KIND"]
   let t = r_ast[(s << 3) + "A_TOK"]
   if k == "S_LET" {
+    r_globals[G_OBTOP] = r_ast[(s << 3) + "A_A"]
     let row = rx::ob_expr(r_ast[(s << 3) + "A_A"], 0, 1)
+    r_globals[G_OBTOP] = 0
     let sym = rx::ob_sym(1, t, rx::ob_nextver())
     r_globals[G_OBTAG] = 4
     rx::ob_fact_eq(rx::ob_lin_var(sym), row)
@@ -16009,7 +16462,9 @@ fn rx::ob_stmt(s: i64) -> i64 {
     return 0
   }
   if k == "S_VAR" {
+    r_globals[G_OBTOP] = r_ast[(s << 3) + "A_A"]
     let row = rx::ob_expr(r_ast[(s << 3) + "A_A"], 0, 1)
+    r_globals[G_OBTOP] = 0
     let sym = rx::ob_sym(1, t, rx::ob_nextver())
     r_globals[G_OBTAG] = 4
     rx::ob_fact_eq(rx::ob_lin_var(sym), row)
@@ -16047,7 +16502,9 @@ fn rx::ob_stmt(s: i64) -> i64 {
     }
     let vt = r_ob[OB_VAR + 2 * vi]
     let old = r_ob[OB_VAR + 2 * vi + 1]
+    r_globals[G_OBTOP] = rhs
     let rv = rx::ob_expr(rhs, 0, 1)
+    r_globals[G_OBTOP] = 0
     var val = -1
     if op == "T_ASSIGN" {
       val = rv
@@ -16083,11 +16540,19 @@ fn rx::ob_stmt(s: i64) -> i64 {
     r_globals[G_OBWR] = 0
     r_globals[G_OBNF] = nf0
     rx::ob_snap_restore(sn)
+    # D-P63: a branch that may change a length leaves no length known to the other branch nor after the if
+    let rz = rx::ob_scan_resizes(t)
+    if rz == 1 {
+      rx::ob_lv_reset()
+    }
     r_globals[G_OBTAG] = 3
     rx::ob_cond(c, 1, 0, 1)
     let el = r_ast[(s << 3) + "A_C"]
     if !(el == 0) {
       rx::ob_block(el)
+    }
+    if rz == 1 {
+      rx::ob_lv_reset()
     }
     let we = r_globals[G_OBWR]
     rx::ob_cell_clear_mask(we | wt)
@@ -16136,6 +16601,10 @@ fn rx::ob_stmt(s: i64) -> i64 {
         i = i + 1
       }
     }
+    let rz = rx::ob_scan_resizes(t)
+    if rz == 1 {
+      rx::ob_lv_reset()
+    }
     rx::ob_havoc(body)
     let sh = rx::ob_snap_save()
     let nv0 = r_globals[G_OBNV]
@@ -16149,7 +16618,7 @@ fn rx::ob_stmt(s: i64) -> i64 {
     if cc != 0 {
       let hs = r_ob[OB_VAR + 2 * rx::ob_var_find(r_ast[(rx::ob_cnt_id(cc) << 3) + "A_TOK"]) + 1]
       hrow = rx::ob_lin_sum(rx::ob_lin_var(hs), rx::ob_lin_const(c0), -1)
-      urow = rx::ob_lin_sum(rx::ob_lin_const(rx::ob_cnt_hi(cc)), rx::ob_lin_var(hs), -1)
+      urow = rx::ob_cnt_up(cc, hs)
       r_globals[G_OBTAG] = 2
       rx::ob_fact(hrow)
     }
@@ -16192,6 +16661,9 @@ fn rx::ob_stmt(s: i64) -> i64 {
     r_globals[G_OBNF] = nf3
     r_globals[G_OBNV] = nv0
     r_globals[G_OBTAG] = 3
+    if rz == 1 {
+      rx::ob_lv_reset()
+    }
     rx::ob_cond(cond, 1, 0, 1)
     rx::ob_cell_clear()
     return 0
@@ -16209,7 +16681,9 @@ fn rx::ob_stmt(s: i64) -> i64 {
     return 0
   }
   if k == "S_EXPR" {
+    r_globals[G_OBTOP] = r_ast[(s << 3) + "A_A"]
     rx::ob_expr(r_ast[(s << 3) + "A_A"], 0, 1)
+    r_globals[G_OBTOP] = 0
     return 0
   }
   rx::failt(t, "K_OB_E1.off", "K_OB_E1.len")
@@ -17002,7 +17476,7 @@ fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
     rx::puts("K_OB_I2.off", "K_OB_I2.len")
     rx::putt(p2)
     rx::puts("K_OB_I3.off", "K_OB_I3.len")
-    rx::putn(p3)
+    rx::ob_len_out(p2, p3)
     rx::putc("C_RPAREN")
     return 0
   }
@@ -17066,7 +17540,7 @@ fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
     rx::puts("K_OB_N1.off", "K_OB_N1.len")
     rx::ob_name_out(p1)
     rx::puts("K_OB_N2.off", "K_OB_N2.len")
-    rx::putn(p3)
+    rx::ob_len_out(p2, p3)
     return 0
   }
   if kind == 2 {
@@ -17121,13 +17595,13 @@ fn rx::ob_help(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
     rx::puts("K_OB_H1.off", "K_OB_H1.len")
     rx::ob_name_out(p1)
     rx::puts("K_OB_N2.off", "K_OB_N2.len")
-    rx::putn(p3)
+    rx::ob_len_out(p2, p3)
     rx::puts("K_OB_H2.off", "K_OB_H2.len")
     rx::ob_name_out(p1)
     rx::puts("K_OB_H3.off", "K_OB_H3.len")
     rx::ob_name_out(p1)
     rx::puts("K_OB_N2.off", "K_OB_N2.len")
-    rx::putn(p3)
+    rx::ob_len_out(p2, p3)
     rx::putc("C_BT")
     return 0
   }
@@ -18588,6 +19062,7 @@ fn rx::oblig_fn(f: i64) -> i64 {
   r_globals[G_OBCF] = f
   # D-P47: the region versions of a function start are fresh (the callers may have written any region)
   rx::rf_havoc()
+  rx::ob_lv_init()
   r_globals[G_OBNF] = 0
   r_globals[G_OBNV] = 0
   r_globals[G_OBNSN] = 0
@@ -18623,6 +19098,8 @@ fn rx::oblig_fn(f: i64) -> i64 {
 # oblig_all(): the obligations of every function with a body, in function order
 fn rx::oblig_all() -> i64 {
   r_globals[G_DST] = 1
+  r_globals[G_OBTOP] = 0
+  rx::ob_len_flags()
   r_globals[G_OBN] = 0
   r_globals[G_R12N] = 0
   r_globals[G_OBRC] = 0
