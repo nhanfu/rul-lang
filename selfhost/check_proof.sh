@@ -279,6 +279,11 @@ ctr_mutant requires bad_ctr_req '/^fn rx::oblig_fn(/,/^}/ s/rx::ob_ctr_list(r_ob
 ctr_mutant ensures bad_ctr_ens '/^fn rx::ob_ens_ret(/,/^}/ s/rx::ob_ctr_list(c, 3)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 ctr_mutant invariant bad_ctr_inv '/^fn rx::ob_stmt(/,/^}/ s/rx::ob_ctr_walk(r_ast\[(inv << 3) + "A_A"\])$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 
+# D-P71: a copy of the generator that drops the overflow obligations of contracts (all operations; the body of a forall;
+# only the right operand) must accept the fixture that needs them.
+ctr_mutant over-all bad_ctr_over_ens '/^fn rx::ob_ctr_fit(/,/^}/ s/^  let sm = r_globals\[G_OBMATH\]$/  if 0 <= x {\n    return 0\n  }\n&/'
+ctr_mutant over-forall bad_ctr_over_forall '/^fn rx::ob_ctr_idx(/,/^}/ s/rx::ob_ctr_forall(e)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+
 # H3 (D-P66): a copy of the generator without the range obligations of the syscalls or of the FFI buffers (all of them, one
 # kind of call, one of the three goals) must accept the fixture that needs them (the real generator refuses it: the .err
 # checks above). The last one widens the constant ranges that are decided without obligations.

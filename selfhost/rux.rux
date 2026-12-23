@@ -15951,6 +15951,45 @@ fn rx::ob_no_index(e: i64) -> i64 {
   return 0
 }
 
+# ob_ctr_arith(e) (D-P71): 1 when the node e itself computes a value that can wrap in i64: + - * <<, and the unary
+# minus of anything but a literal. / % >> & cannot (a divisor is a positive literal or the value is opaque).
+fn rx::ob_ctr_arith(e: i64) -> i64 {
+  let k = r_ast[(e << 3) + "A_KIND"]
+  if k == "E_UN" {
+    let op = r_toks[(r_ast[(e << 3) + "A_TOK"] << 2) + "TK_KIND"]
+    if op == "T_MINUS" && r_ast[(r_ast[(e << 3) + "A_A"] << 3) + "A_KIND"] != "E_INT" {
+      return 1
+    }
+  }
+  if k == "E_BIN" {
+    let op = r_toks[(r_ast[(e << 3) + "A_TOK"] << 2) + "TK_KIND"]
+    if op == "T_PLUS" || op == "T_MINUS" || op == "T_STAR" || op == "T_SHL" {
+      return 1
+    }
+  }
+  return 0
+}
+
+# ob_ctr_fit(x, at) (D-P71): the operand x of a contract operation is within 2^24, as the body asks of an operand
+# (ob_arith, D-M14): the obligations are always written, so an operand with no such bound refuses the program (a contract
+# may not fall back to an opaque value as the body does: it runs, and a wrap would falsify what was proved). The form
+# of x has the integer meaning; its own operations have their obligations already (ob_ctr_idx walks bottom up).
+fn rx::ob_ctr_fit(x: i64, at: i64) -> i64 {
+  let sm = r_globals[G_OBMATH]
+  r_globals[G_OBMATH] = 1
+  let row = rx::ob_expr(x, 0, 0)
+  r_globals[G_OBMATH] = sm
+  if r_ob[OB_LIN + row * 24] == 0 {
+    # a constant is decided here (ob_bound_emit writes nothing); out of range: a goal that does not hold
+    if rx::ob_fits(row) == 0 {
+      rx::ob_emit(5, at, rx::ob_lin_const(-1), 0)
+    }
+    return 0
+  }
+  rx::ob_bound_emit(row, at)
+  return 0
+}
+
 # ob_ctr_idx(e) (H1, D-P65): the bounds obligations of every index in the contract expression e, as in the body (the index
 # arithmetic is not the integer one of the contract facts: its overflow obligations are written too). A contract runs, so
 # R[i] in a requires, an ensures, an invariant or the bound of a forall is an access of the program.
@@ -15971,6 +16010,15 @@ fn rx::ob_ctr_idx(e: i64) -> i64 {
   if k == "E_UN" {
     rx::ob_ctr_idx(r_ast[(e << 3) + "A_A"])
   }
+  # D-P71: the overflow obligations of the operation, after those of its operands. `<<` shifts by a literal or is opaque:
+  # its left operand only
+  if rx::ob_ctr_arith(e) == 1 {
+    let at = r_ast[(e << 3) + "A_TOK"]
+    rx::ob_ctr_fit(r_ast[(e << 3) + "A_A"], at)
+    if k == "E_BIN" && r_toks[(at << 2) + "TK_KIND"] != "T_SHL" {
+      rx::ob_ctr_fit(r_ast[(e << 3) + "A_B"], at)
+    }
+  }
   if k == "E_CALL" {
     var x = r_ast[(e << 3) + "A_A"]
     loop {
@@ -15982,6 +16030,7 @@ fn rx::ob_ctr_idx(e: i64) -> i64 {
   if k == E_FORALL {
     # the body of a forall has no index (ck_lin refuses it)
     rx::ob_ctr_idx(r_ast[(e << 3) + "A_B"])
+    rx::ob_ctr_forall(e)
   }
   if k == "E_IFV" || k == E_CCALL {
     # not modelled (ob_expr refuses them in a clause; the bound of a forall is walked here only)
@@ -15990,10 +16039,39 @@ fn rx::ob_ctr_idx(e: i64) -> i64 {
   return 0
 }
 
-# ob_has_idx(e): 1 when the contract expression e holds an index (ob_ctr_idx has something to write)
+# ob_ctr_forall(e) (D-P71): the body of `forall v in 0..HI` under 0 <= v <= HI - 1, v fresh (the run-time check
+# evaluates it at v = 0 and v = HI - 1, ck_forall). The facts of v are dropped after the body.
+fn rx::ob_ctr_forall(e: i64) -> i64 {
+  let body = r_ast[(e << 3) + "A_A"]
+  if rx::ob_has_idx(body) == 0 {
+    return 0
+  }
+  let vt = r_ast[(e << 3) + "A_C"]
+  let sm = r_globals[G_OBMATH]
+  r_globals[G_OBMATH] = 1
+  let hrow = rx::ob_expr(r_ast[(e << 3) + "A_B"], 0, 0)
+  r_globals[G_OBMATH] = sm
+  let vrow = rx::ob_lin_var(rx::ob_sym(1, vt, rx::ob_nextver()))
+  let sbt = r_globals[G_OBBT]
+  let sbr = r_globals[G_OBBR]
+  r_globals[G_OBBT] = vt + 1
+  r_globals[G_OBBR] = vrow
+  let mark = r_globals[G_OBNF]
+  r_globals[G_OBTAG] = 3
+  rx::ob_fact(vrow)
+  rx::ob_fact(rx::ob_lin_sum(rx::ob_lin_sum(hrow, rx::ob_lin_const(-1), 1), vrow, -1))
+  rx::ob_ctr_idx(body)
+  r_globals[G_OBNF] = mark
+  r_globals[G_OBBT] = sbt
+  r_globals[G_OBBR] = sbr
+  return 0
+}
+
+# ob_has_idx(e): 1 when the contract expression e holds an index or an operation that can wrap (D-P71), that is when
+# ob_ctr_idx has something to write
 fn rx::ob_has_idx(e: i64) -> i64 {
   let k = r_ast[(e << 3) + "A_KIND"]
-  if k == "E_INDEX" || k == "E_IFV" || k == E_CCALL {
+  if k == "E_INDEX" || k == "E_IFV" || k == E_CCALL || rx::ob_ctr_arith(e) == 1 {
     return 1
   }
   if k == "E_BIN" {
@@ -16006,6 +16084,9 @@ fn rx::ob_has_idx(e: i64) -> i64 {
     return rx::ob_has_idx(r_ast[(e << 3) + "A_A"])
   }
   if k == E_FORALL {
+    if rx::ob_has_idx(r_ast[(e << 3) + "A_A"]) == 1 {
+      return 1
+    }
     return rx::ob_has_idx(r_ast[(e << 3) + "A_B"])
   }
   if k == "E_CALL" {
