@@ -1,4 +1,4 @@
-# Rux data types: plan (status: approved by the user; phase 2 next)
+# Rux data types: plan (status: approved by the user; phase 2 done)
 
 Status: approved by the user on the recommendations in section 10 (phase 1 as in `rux-types.md`, phase 2 next). Earlier text: This plan extends `rux-types.md`, which covers tagged unions, fixed arrays and records. It adds what
 Rust and Rattle offer that Rux lacks, and fixes the order, the decisions and the gates. Nothing here changes code.
@@ -169,6 +169,36 @@ and the cause is written here before the next step.
   - P4-W2: a `match` over `Result` that misses `Err` is refused (D-D5).
   - P4-W3: a bounded `max` and a hash map over a bounded key (D-D12). Red tests `map_key_bound` (exit code) and
     `map_key_missing` (refused).
+
+### Implementation notes (P2)
+
+- V1. Forms. `let r: NAME = <value>` or `let r = <value>`, where the value is a literal `NAME { f: e, .. }` (every field
+  once, a nested record as a nested literal), the name of a record value, or a call that returns a record. `return` takes
+  the same three forms. An argument is the name of a record value. `r.f` and `r.f.g` are read and written. `var` and
+  the assignment of a whole record are refused.
+- V2. Storage. Each record `let`, record parameter and record result is a region that the compiler declares (`min 0`, `max`
+  the stride of the record), on a slot that no program region uses. A program has at most 64 regions and record values.
+  The offset of `r.f` comes from the same function as the offset of `hdrs[i].f` (`rec_path_at`).
+- V3. Move. A move is `RegionDrop` of the target and `RegionMove`, which exchanges two buffers and copies no cell. The
+  source is given a new zeroed buffer content (`RegionNew`) before the next call, branch, loop or return, because the
+  verifier takes the same region states at each join. No new node kind; vfy and x64 are not changed.
+- V4. Two checks of a moved record. The compiler refuses the read or the write after the move, over branches and `switch`
+  arms, and refuses a move inside a loop of a record declared outside it. vfy refuses the access as `UseOfMovedRegion`
+  until the source gets its new content (`err_rec_use_after_move.nocheck`). After that point only the compiler's check holds:
+  the access would read zeros, which is memory safe and wrong.
+- V5. No recursion. A function with a record value has one region per name, so a second activation would overwrite the first.
+  A function that can reach itself through calls, a function table or a function name is refused.
+- V6. Refused places: a worker, coroutine, kernel, pure or spec function, a function with an `effects` clause, and a record
+  parameter or result on an exported, imported or table function. An ordinary function with record values may be called
+  from a worker: each thread has its own regions.
+- V7. Proof generator. No fact is added: a field of a record value is an opaque value in the obligations. So
+  `if r.i < n { v[r.i] = 0 }` is refused by the kernel; `let i = r.i` first makes it provable. A `requires` on a field of a record
+  parameter is checked at run time under `--no-kernel`, and the kernel refuses each call because it cannot show it.
+- V8. Mutants (`golden/vfy/mutants/rux/`): `rec_ok` (accept), `rec_moved_read`, `rec_moved_write` and `rec_field_offset`
+  (rejected). `rec_field_offset` reads past the record. An offset of another field inside the same record is accepted
+  by vfy, which does not know the fields; the run tests cover that case (`rec_value_elem`).
+- V9. The test named `rec_field_rw` in P2-W3 does not exist: commit 3c59014 added `rec_rw`, `rec_nested`, `rec_oob` and
+  `rec_unknown_field`. The gate uses these four.
 
 ## 6. Red tests (phases 2 to 4)
 
