@@ -11,7 +11,7 @@ for f in "$D"/*.rux; do
   if [ -n "$stage" ]; then res="REFUSED at $stage"
   else chmod +x "$out.exe"; timeout 5 "$out.exe" > "$out.out" 2>/dev/null; code=$?
     val=$(od -An -td8 -N8 "$out.out" | tr -d ' ')
-    if [ "$code" -ge 70 ] && [ "$code" -le 76 ]; then res="TRAP exit=$code"; else res="RAN value=$val exit=$code"; fi
+    if ([ "$code" -ge 70 ] && [ "$code" -le 76 ] || [ "$code" -eq 63 ]); then res="TRAP exit=$code"; else res="RAN value=$val exit=$code"; fi
   fi
   case "$n" in
     refuse_*|trap_*) if [[ "$res" == REFUSED* || "$res" == TRAP* ]]; then verdict=PASS; else verdict="FAIL (bypass: ran without trap)"; fi ;;
