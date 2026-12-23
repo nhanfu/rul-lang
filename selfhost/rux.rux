@@ -390,6 +390,17 @@ const G_RESTY = 3604
 const G_PUREP = 3605
 const G_PROVED = 3652
 const DATA_TAB = 256
+# records: G_NREC records (REC_TAB, 4 words each: name token, first field, field count, stride in cells), G_NFLD fields
+# (FLD_TAB, 4 words: name token, type code, cell offset, type token; code 0 i64, 1 u8, 2 other scalar, 3 + k record k),
+# REGREC: the record of each region plus one (0: not a record region), RPFX_TAB: the names of the nested fields being printed
+const G_NREC = 3700
+const G_RPN = 3701
+const G_NFLD = 3702
+const G_RFIRST = 3703
+const REC_TAB = 3704
+const FLD_TAB = 3780
+const REGREC = 3972
+const RPFX_TAB = 4040
 const MEM_TAB = 512
 
 # token kinds
@@ -653,6 +664,16 @@ K_UN19 = "a union region takes `slot S len N` only"
 K_UN20 = "a member with a payload is written as `NAME.m(e, ..)`"
 K_UN21 = "a payload value is an i64 expression"
 K_UN22 = "a union value has one expression per payload value of its member"
+K_RC2 = "too many records (at most 16)"
+K_RC3 = "too many record fields (at most 48)"
+K_RC4 = "duplicate record field"
+K_RC5 = "a record region is declared `slot S len N` or `slot S min A max B` with integer bounds"
+K_RC6 = "the element is not a record: the region does not hold records"
+K_RC7 = "no such field in the record:"
+K_RC8 = "a field that holds a record is not a value, name one of its fields:"
+K_RC9 = "only an i64 or u8 field can be read or written:"
+K_RC10 = "an element of a record region takes no @bound: its index is checked at run time"
+K_RC11 = "a record region takes no further clause"
 K_UN24 = "the value stored in a union region is a member of its enum, `NAME.m(..)`, not:"
 K_S5 = "NONE"
 K_S6 = "NET_RING"
@@ -2503,6 +2524,9 @@ fn rx::parse_unary() -> i64 {
       }
     }
     e = n2 + 0
+    if rx::pk() == "T_DOT" {
+      e = rx::rec_field(n2)
+    }
   }
   return e
 }
@@ -2978,10 +3002,196 @@ fn rx::parse_record() -> i64 {
   let first = rx::adv()
   let nt = rx::name_tok()
   rx::expect("T_LBRACE", "K_S38.off", "K_S38.len")
-  let rb = rx::skip_to_rbrace()
+  let rk = r_globals[G_NREC]
+  if !(rk < 16) {
+    rx::failt(nt, "K_RC2.off", "K_RC2.len")
+  }
+  let f0 = r_globals[G_NFLD]
+  var nf = 0
+  var cells = 0
+  var hasnest = 0
+  loop {
+    break if rx::pk() == "T_RBRACE"
+    let ft = rx::name_tok()
+    var j = 0
+    loop {
+      break if !(j < nf)
+      if rx::tkeqt(r_globals[((f0 + j) << 2) + "FLD_TAB"], ft) == 1 {
+        rx::failt(ft, "K_RC4.off", "K_RC4.len")
+      }
+      j = j + 1
+    }
+    rx::expect("T_COLON", "K_S88.off", "K_S88.len")
+    let tt = rx::name_tok()
+    var code = 2
+    var w = 1
+    if rx::tkeq(tt, "K_S24.off", "K_S24.len") == 1 {
+      code = 0
+    }
+    if rx::tkeq(tt, "K_S25.off", "K_S25.len") == 1 {
+      code = 1
+    }
+    let rr = rx::record_named(tt)
+    if (-1) < rr {
+      code = 3 + rr
+      w = r_globals[(rr << 2) + "REC_TAB" + 3]
+      hasnest = 1
+    }
+    let fi = f0 + nf
+    if !(fi < 48) {
+      rx::failt(ft, "K_RC3.off", "K_RC3.len")
+    }
+    let fx = (fi << 2) + "FLD_TAB"
+    r_globals[fx] = ft
+    r_globals[fx + 1] = code
+    r_globals[fx + 2] = cells
+    r_globals[fx + 3] = tt
+    cells = cells + w
+    nf = nf + 1
+    rx::accept("T_COMMA")
+  }
+  let rb = rx::adv()
+  let rx0 = (rk << 2) + "REC_TAB"
+  r_globals[rx0] = nt
+  r_globals[rx0 + 1] = f0
+  r_globals[rx0 + 2] = nf
+  r_globals[rx0 + 3] = cells
+  r_globals[G_NREC] = rk + 1
+  r_globals[G_NFLD] = f0 + nf
   let n = rx::nnew("D_REC", nt)
   r_ast[(n << 3) + "A_A"] = first
   r_ast[(n << 3) + "A_B"] = rb
+  r_ast[(n << 3) + "A_C"] = rk
+  r_ast[(n << 3) + "A_D"] = hasnest
+  return n
+}
+
+# record_named(tok): the index of the record whose name is the token, -1 when none
+fn rx::record_named(tok: i64) -> i64 {
+  var k = 0
+  let n = r_globals[G_NREC]
+  loop {
+    break if !(k < n)
+    if rx::tkeqt(r_globals[(k << 2) + "REC_TAB"], tok) == 1 {
+      return k
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+# rec_field_find(r, s, se): the field index of the field of record r named by the source bytes [s, se), -1 when none
+fn rx::rec_field_find(r: i64, s: i64, se: i64) -> i64 {
+  var j = 0
+  let f0 = r_globals[(r << 2) + "REC_TAB" + 1]
+  let nf = r_globals[(r << 2) + "REC_TAB" + 2]
+  loop {
+    break if !(j < nf)
+    let nt = r_globals[((f0 + j) << 2) + "FLD_TAB"]
+    let ns = r_toks[(nt << 2) + "TK_START"]
+    let nl = r_toks[(nt << 2) + "TK_END"] - ns
+    if nl == (se - s) {
+      if rx::bytes_eq(ns, s, nl) == 1 {
+        return f0 + j
+      }
+    }
+    j = j + 1
+  }
+  return -1
+}
+
+# rec_path(rec, ft): the cell offset of the field path of token ft (`a` or `a.x`) in record rec; -1 no such field,
+# -2 the path ends at a record, -3 it ends at a scalar other than i64 and u8
+fn rx::rec_path(rec: i64, ft: i64) -> i64 {
+  var r = rec + 0
+  var s = r_toks[(ft << 2) + "TK_START"]
+  let e = r_toks[(ft << 2) + "TK_END"]
+  var off = 0
+  loop {
+    let d = rx::dot_at(s, e)
+    var se = e + 0
+    if (-1) < d {
+      se = d + 0
+    }
+    let fi = rx::rec_field_find(r, s, se)
+    if fi < 0 {
+      return -1
+    }
+    let fx = (fi << 2) + "FLD_TAB"
+    off = off + r_globals[fx + 2]
+    let code = r_globals[fx + 1]
+    if d < 0 {
+      if 2 < code {
+        return -2
+      }
+      if code == 2 {
+        return -3
+      }
+      return off
+    }
+    if code < 3 {
+      return -1
+    }
+    r = code - 3
+    s = d + 1
+  }
+  return -1
+}
+
+# synth_tok(kind, like): a token with no source text, placed where token like is
+fn rx::synth_tok(kind: i64, like: i64) -> i64 {
+  let n = r_globals[G_NT]
+  rx::tok(kind, 0, 0)
+  r_toks[(n << 2) + "TK_POS"] = r_toks[(like << 2) + "TK_POS"]
+  return n
+}
+
+# synth_int(v, like): a number token of value v, placed where token like is
+fn rx::synth_int(v: i64, like: i64) -> i64 {
+  let n = rx::vnum(v)
+  r_toks[(n << 2) + "TK_POS"] = r_toks[(like << 2) + "TK_POS"]
+  return n
+}
+
+# rec_field(n): the index node n = `R[i]` followed by `.f`: the cell index i * stride + offset of field f of the record region R
+fn rx::rec_field(n: i64) -> i64 {
+  let dt = rx::adv()
+  let ft = rx::name_tok()
+  let base = r_ast[(n << 3) + "A_A"]
+  let bt = r_ast[(base << 3) + "A_TOK"]
+  var rg = 0 - 1
+  if r_ast[(base << 3) + "A_KIND"] == "E_IDENT" {
+    rg = rx::region_named(bt)
+  }
+  var rr = 0 - 1
+  if (-1) < rg {
+    rr = r_globals[rg + "REGREC"] - 1
+  }
+  if rr < 0 {
+    rx::fail(dt, "K_RC6.off", "K_RC6.len")
+  }
+  if 0 < r_ast[(n << 3) + "A_C"] {
+    rx::fail(dt, "K_RC10.off", "K_RC10.len")
+  }
+  let off = rx::rec_path(rr, ft)
+  if off == (0 - 1) {
+    rx::failt(ft, "K_RC7.off", "K_RC7.len")
+  }
+  if off == (0 - 2) {
+    rx::failt(ft, "K_RC8.off", "K_RC8.len")
+  }
+  if off == (0 - 3) {
+    rx::failt(ft, "K_RC9.off", "K_RC9.len")
+  }
+  let st = r_globals[(rr << 2) + "REC_TAB" + 3]
+  let ix = r_ast[(n << 3) + "A_B"]
+  let m = rx::nnew("E_BIN", rx::synth_tok("T_STAR", ft))
+  r_ast[(m << 3) + "A_A"] = ix
+  r_ast[(m << 3) + "A_B"] = rx::nnew("E_INT", rx::synth_int(st, ft))
+  let a = rx::nnew("E_BIN", rx::synth_tok("T_PLUS", ft))
+  r_ast[(a << 3) + "A_A"] = m
+  r_ast[(a << 3) + "A_B"] = rx::nnew("E_INT", rx::synth_int(off, ft))
+  r_ast[(n << 3) + "A_B"] = a
   return n
 }
 
@@ -3085,11 +3295,70 @@ fn rx::data_find(tok: i64) -> i64 {
 }
 
 fn rx::emit_record(p0: i64) -> i64 {
+  if r_ast[(p0 << 3) + "A_D"] == 1 {
+    rx::emit_record_flat(p0)
+    return 0
+  }
   let a = r_ast[(p0 << 3) + "A_A"]
   let b = r_ast[(p0 << 3) + "A_B"]
   let s = r_toks[(a << 2) + "TK_START"]
   rx::putr(s, r_toks[(b << 2) + "TK_END"])
   rx::putnl()
+  return 0
+}
+
+# emit_record_flat(p0): a record with nested records, written for the assembler with the inner fields in line (`a_x`)
+fn rx::emit_record_flat(p0: i64) -> i64 {
+  let rk = r_ast[(p0 << 3) + "A_C"]
+  rx::puts("K_S148.off", "K_S148.len")
+  rx::putt(r_ast[(p0 << 3) + "A_TOK"])
+  rx::putc("C_SP")
+  rx::putc(123)
+  rx::putc("C_SP")
+  r_globals[G_RPN] = 0
+  r_globals[G_RFIRST] = 0
+  rx::put_flat(rk)
+  rx::putc("C_SP")
+  rx::putc(125)
+  rx::putnl()
+  return 0
+}
+
+# put_flat(rec): the fields of record rec as `name: type, ..`, a nested record's fields prefixed with its field name and `_`
+fn rx::put_flat(rec: i64) -> i64 {
+  var j = 0
+  let f0 = r_globals[(rec << 2) + "REC_TAB" + 1]
+  let nf = r_globals[(rec << 2) + "REC_TAB" + 2]
+  loop {
+    break if !(j < nf)
+    let fx = ((f0 + j) << 2) + "FLD_TAB"
+    let code = r_globals[fx + 1]
+    if 2 < code {
+      let d = r_globals[G_RPN]
+      r_globals[d + "RPFX_TAB"] = r_globals[fx]
+      r_globals[G_RPN] = d + 1
+      rx::put_flat(code - 3)
+      r_globals[G_RPN] = d
+    } else {
+      if r_globals[G_RFIRST] == 1 {
+        rx::putc(44)
+        rx::putc("C_SP")
+      }
+      r_globals[G_RFIRST] = 1
+      var q = 0
+      loop {
+        break if !(q < r_globals[G_RPN])
+        rx::putt(r_globals[q + "RPFX_TAB"])
+        rx::putc(95)
+        q = q + 1
+      }
+      rx::putt(r_globals[fx])
+      rx::putc("C_COLON")
+      rx::putc("C_SP")
+      rx::putt(r_globals[fx + 3])
+    }
+    j = j + 1
+  }
   return 0
 }
 
@@ -3528,6 +3797,12 @@ fn rx::parse_region() -> i64 {
       return rx::parse_union_region(nt, eg)
     }
   }
+  if rx::pk() == "T_IDENT" {
+    let rr = rx::record_named(r_globals[G_P])
+    if (-1) < rr {
+      return rx::parse_record_region(nt, rr)
+    }
+  }
   let ty = rx::parse_type()
   if (ty == "Y_IO") || (rx::fut_is(ty) == 1) {
     rx::failt(nt, "K_S602.off", "K_S602.len")
@@ -3566,6 +3841,55 @@ fn rx::parse_region() -> i64 {
   r_regs[(ri << 3) + "R_HI"] = hi
   r_regs[(ri << 3) + "R_FLAGS"] = fl
   r_ast[(r_regs[(ri << 3) + "R_NODE"] << 3) + "A_D"] = hi
+  return r_regs[(ri << 3) + "R_NODE"]
+}
+
+# parse_record_region(nt, rr): `region NAME: RECORD slot S (len N | min A max B)` (after the `:`): an i64 region of cells whose
+# bounds are the element counts times the stride of record rr
+fn rx::parse_record_region(nt: i64, rr: i64) -> i64 {
+  rx::adv()
+  if rx::kw("K_S43.off", "K_S43.len") == 0 {
+    rx::fail(r_globals[G_P], "K_S44.off", "K_S44.len")
+  }
+  rx::adv()
+  let slot = rx::value_tok()
+  let st = r_globals[(rr << 2) + "REC_TAB" + 3]
+  var lo = 0
+  var hi = 0
+  let p = r_globals[G_P]
+  if rx::kw("K_S89.off", "K_S89.len") == 1 {
+    rx::adv()
+    let lt = r_globals[G_P]
+    if !(rx::pk() == "T_INT") {
+      rx::fail(lt, "K_RC5.off", "K_RC5.len")
+    }
+    lo = rx::tkint(rx::adv()) * st
+    hi = lo + 0
+  } else {
+    if !(rx::kw("K_S90.off", "K_S90.len") == 1) {
+      rx::fail(p, "K_RC5.off", "K_RC5.len")
+    }
+    rx::adv()
+    if !(rx::pk() == "T_INT") {
+      rx::fail(r_globals[G_P], "K_RC5.off", "K_RC5.len")
+    }
+    lo = rx::tkint(rx::adv()) * st
+    if rx::kw("K_S92.off", "K_S92.len") == 0 {
+      rx::fail(r_globals[G_P], "K_S93.off", "K_S93.len")
+    }
+    rx::adv()
+    if !(rx::pk() == "T_INT") {
+      rx::fail(r_globals[G_P], "K_RC5.off", "K_RC5.len")
+    }
+    hi = rx::tkint(rx::adv()) * st
+  }
+  rx::no_more_clause("K_RC11.off", "K_RC11.len")
+  let lot = rx::synth_int(lo, nt)
+  let hit = rx::synth_int(hi, nt)
+  let ri = rx::reg_put(nt, "Y_I64", slot, lot)
+  r_regs[(ri << 3) + "R_HI"] = hit
+  r_ast[(r_regs[(ri << 3) + "R_NODE"] << 3) + "A_D"] = hit
+  r_globals[ri + "REGREC"] = rr + 1
   return r_regs[(ri << 3) + "R_NODE"]
 }
 
