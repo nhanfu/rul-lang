@@ -162,4 +162,8 @@ Exceptions (not done, by decision):
 - E2. The check against the Lean semantics covers 83 of the 1069 corpus cases (all 83 match, 0 mismatch). The other 986 are outside the modelled subset (real numbers, external calls, dynamic arrays, cases without a runnable binary). The claim is "matches on the 83 comparable cases", not "matches the corpus".
 - E3. The build tools (rulc, vfy, the x64 back end) have no Lean proof. They are in the trusted base (section 2, L5). Their evidence is the differential tests (check_vfy, check_x64) and the fixed-point check (check_x64). This is stated as trust, not as proof.
 
+- E4. The kernel `oblig.rux` is trusted for its checks. It is not proved in Lean line by line. Lean proves that
+  its rules are sound against L0 (section E1 and the L1 table). A bug in the kernel's code, not in a rule, is not caught
+  by Lean. It is guarded by the mutants and the tests of `check_proof.sh` (K-1 to K-4 were found this way).
+
 What the scope claims: every program the kernel accepts has obligations proved by a rule that Lean has shown sound, given the trusted base in E3. Section 0 and section 3 are unchanged; the compiler-level theorem (L3) is not claimed.
