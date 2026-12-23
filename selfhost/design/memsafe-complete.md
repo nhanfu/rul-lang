@@ -207,6 +207,16 @@ Open, not done:
   requirement stays because the frozen ISA states it (`docs/rul_spec_v1.md`, `0x78 SysExit ... requires CAP_STDIO`,
   D-M16 forbids an ISA change), the `vfy` mutants assert it, and dropping it would let a `cap NONE` program produce
   a user exit code that the spec keeps apart from trap codes. `rulc` already builds the program (D-P77).
+- `ok_rgnmove_07_recv` is a known false trap (exit 74, safe). `move(a, b)` swaps the buffers, so `b` holds the
+  1 element buffer of `a`; `drop(b)` (`x64.rux`, `OP_RDROP`) only zeroes the length and keeps the buffer and its
+  capacity, so a later `new(b, 0)`, `grow` or region receive of 100000 elements is stopped by the capacity check of
+  7f63ae5. The program is valid for the spec and `vfy` (`RegionMove` has no size rule), so the expected value 3 is kept.
+  A fix needs the runtime to allocate a fresh buffer when `new` or `grow` finds the capacity below the declared maximum,
+  and to unmap only buffers the runtime itself allocated (a `--shared` buffer parameter or a task buffer must never be
+  unmapped). Not done; the alternative is to refuse at build time a `move` whose destination maximum is larger than the
+  source maximum.
+- STDIO and `SysExit`: decided to keep the rule (lead, after the cost measurement: 8 `vfy` mutants change, 4 stop
+  rejecting; `check_proof` 2 warning texts change). `ok_02_param_req` stays open.
 - An inline worker that receives a coroutine handle still sees the caller's regions.
 - An `extern` buffer has no length in the signature; checking it needs new syntax.
 - A buffer parameter of a `--shared` export can be grown past the caller's buffer (seen in the code, no test).
