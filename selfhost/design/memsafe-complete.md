@@ -201,7 +201,18 @@ already joined handle returns -3 (checked in `rt/sys.S`). A `requires` check nee
 
 Open, not done:
 - `ok_02_param_req` is a known false refusal: bare `rux` output of a `cap NONE` program with a `requires` is refused
-  by `vfy` (the check needs `STDIO`). Kept open by decision; the capability rules are unchanged.
+  by `vfy` (the check needs `STDIO`). Kept open by decision; the capability rules are unchanged. Re-examined: the
+  trap is `SysExit 63` (`rux.rux` `rx::ck_cond`); `vf::gate` in `vfy.rux` maps `OP_EXIT` to `CAP_STDIO`, although
+  `vf::s_exit` and `cg::g_exit` touch no descriptor or buffer, so mechanically it needs only an exit code. The
+  requirement stays because the frozen ISA states it (`docs/rul_spec_v1.md`, `0x78 SysExit ... requires CAP_STDIO`,
+  D-M16 forbids an ISA change), the `vfy` mutants assert it, and dropping it would let a `cap NONE` program produce
+  a user exit code that the spec keeps apart from trap codes. `rulc` already builds the program (D-P77).
 - An inline worker that receives a coroutine handle still sees the caller's regions.
 - An `extern` buffer has no length in the signature; checking it needs new syntax.
 - A buffer parameter of a `--shared` export can be grown past the caller's buffer (seen in the code, no test).
+
+Fixed: `cap auto` now sees a call through a function table. `rx::ft_edges` (called from the `call ops[i](...)`
+lowering) adds a call edge from the current function to every member of the table, so a cycle through a table
+needs `DIVERGE`; a member that is the current function needs it at once. The union of the capabilities of the
+members was already granted, since `cap auto` collects the needs of every function of the program. Test:
+`tests/attack/ok_recmutual_03_autocap` (value 3; it was refused by `vfy`, `MissingCapability { required: 8 }`).
