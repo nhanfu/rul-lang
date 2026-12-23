@@ -1479,6 +1479,12 @@ K_ISOL = " fg=15"
 K_S670 = "coro_resume takes one handle, an i64 value:"
 K_SLOTS = "slots"
 K_S671 = "a worker fn that receives a coroutine handle must declare this region in effects(...):"
+K_S672 = "bytes"
+K_S673 = "expected a parameter number k in bytes(k)"
+K_S674 = "bytes(k): k must name another parameter of this extern function"
+K_S675 = "bytes(k): parameter k must be a buffer (ro or mut)"
+K_S676 = "bytes("
+K_S677 = ")"
 K_PUNCT ="<<=1\x03>>=2\x03->\x00\x10\x02=>\x00\x11\x02==\x00\x22\x02!=\x00#\x02<=\x00 \x02>=\x00!\x02<<\x00\x1b\x02>>\x00\x1c\x02&&\x00&\x02||\x00'\x02+=\x00)\x02-=\x00*\x02*=\x00+\x02/=\x00,\x02%=\x00-\x02&=\x00.\x02|=\x00/\x02^=\x000\x02..\x003\x02::\x004\x02:\x00\x00\x0c\x01{\x00\x00\x05\x01}\x00\x00\x06\x01(\x00\x00\x07\x01)\x00\x00\x08\x01[\x00\x00\x09\x01]\x00\x00\x0a\x01,\x00\x00\x0b\x01;\x00\x00\x0d\x01@\x00\x00\x0e\x01.\x00\x00\x0f\x01=\x00\x00\x12\x01+\x00\x00\x13\x01-\x00\x00\x14\x01*\x00\x00\x15\x01/\x00\x00\x16\x01%\x00\x00\x17\x01&\x00\x00\x18\x01|\x00\x00\x19\x01^\x00\x00\x1a\x01<\x00\x00\x1e\x01>\x00\x00\x1f\x01!\x00\x00(\x01"
 }
 
@@ -8902,9 +8908,20 @@ fn rx::parse_extern() -> i64 {
       rx::fail(kt, "K_S327.off", "K_S327.len")
     }
     if rx::ffi_kind(kt) == 0 {
-      rx::fail(kt, "K_S327.off", "K_S327.len")
+      if rx::tkeq(kt, "K_S672.off", "K_S672.len") == 0 {
+        rx::fail(kt, "K_S327.off", "K_S327.len")
+      }
+      # bytes(k): this i64 argument is a byte count that must not exceed the length of the buffer argument k
+      rx::adv()
+      rx::expect("T_LPAREN", "K_S32.off", "K_S32.len")
+      if !(rx::pk() == "T_INT") {
+        rx::fail(r_globals[G_P], "K_S673.off", "K_S673.len")
+      }
+      rx::adv()
+      rx::expect("T_RPAREN", "K_S33.off", "K_S33.len")
+    } else {
+      rx::adv()
     }
-    rx::adv()
     np = np + 1
     break if rx::accept("T_COMMA") == 0
   }
@@ -8913,6 +8930,7 @@ fn rx::parse_extern() -> i64 {
   if 6 < np {
     rx::failt(nt, "K_S328.off", "K_S328.len")
   }
+  rx::ffi_bytes_chk(start, np)
   if rx::accept("T_ARROW") == 1 {
     if rx::kw("K_S135.off", "K_S135.len") == 1 {
       rx::adv()
@@ -8955,15 +8973,113 @@ fn rx::parse_extern() -> i64 {
   return n
 }
 
+# ffi_ptok(st, j): the token of parameter j of an extern declaration whose first parameter is token st. A bytes(k)
+# parameter is five tokens with its comma (bytes ( k ) ,), any other parameter two (kind ,)
+fn rx::ffi_ptok(st: i64, j: i64) -> i64 {
+  var t = st
+  var i = 0
+  loop {
+    break if !(i < j)
+    if rx::tkeq(t, "K_S672.off", "K_S672.len") == 1 {
+      t = t + 5
+    } else {
+      t = t + 2
+    }
+    i = i + 1
+  }
+  return t
+}
+
+# ffi_pk(f, j): the kind of parameter j of extern fn f (ffi_kind's numbers); a bytes(k) parameter is an i64 (4)
+fn rx::ffi_pk(f: i64, j: i64) -> i64 {
+  let t = rx::ffi_ptok(r_funs[(f << 4) + "FN_EFF"], j)
+  if rx::tkeq(t, "K_S672.off", "K_S672.len") == 1 {
+    return 4
+  }
+  return rx::ffi_kind(t)
+}
+
+# ffi_bk(f, j): k of parameter j of extern fn f when it is bytes(k), else -1
+fn rx::ffi_bk(f: i64, j: i64) -> i64 {
+  let t = rx::ffi_ptok(r_funs[(f << 4) + "FN_EFF"], j)
+  if rx::tkeq(t, "K_S672.off", "K_S672.len") == 1 {
+    return rx::tkint(t + 2)
+  }
+  return -1
+}
+
+# ffi_bytes_chk(start, np): each bytes(k) parameter names an earlier or later parameter k that is a buffer (ro or mut)
+fn rx::ffi_bytes_chk(start: i64, np: i64) -> i64 {
+  var q = 0
+  loop {
+    break if !(q < np)
+    let t = rx::ffi_ptok(start, q)
+    if rx::tkeq(t, "K_S672.off", "K_S672.len") == 1 {
+      let bk = rx::tkint(t + 2)
+      if !((bk < np) && !(bk == q)) {
+        rx::failt(t, "K_S674.off", "K_S674.len")
+      }
+      let tk = rx::ffi_kind(rx::ffi_ptok(start, bk))
+      if !((tk == 1) || (tk == 2)) {
+        rx::failt(t, "K_S675.off", "K_S675.len")
+      }
+    }
+    q = q + 1
+  }
+  return 0
+}
+
+# nth_arg(n, k): the argument node k (0-based) of the call node n
+fn rx::nth_arg(n: i64, k: i64) -> i64 {
+  var a = r_ast[(n << 3) + "A_A"]
+  var m = 0
+  loop {
+    break if !(m < k)
+    a = r_ast[(a << 3) + "A_NEXT"]
+    m = m + 1
+  }
+  return a
+}
+
+# bytes_sub(ak, av, bk, bv): a new i64 temporary `a - b`; returns its number
+fn rx::bytes_sub(ak: i64, av: i64, bk: i64, bv: i64) -> i64 {
+  r_globals["G_DEST"] = "D_NONE"
+  rx::begin_def()
+  rx::puts("K_S232.off", "K_S232.len")
+  rx::putsp()
+  rx::put_op(ak, av)
+  rx::putsp()
+  rx::put_op(bk, bv)
+  rx::putnl()
+  return r_globals[G_RV]
+}
+
+# bytes_fbuf(mk, slot, ok, ov): one FfiBuf descriptor of region slot `slot` in the mode of the buffer's kind mk (1 ptr_ro,
+# 2 ptr_mut) at offset (ok, ov) and length 0; its slice check traps with 71 unless 0 <= off and off <= the region length
+fn rx::bytes_fbuf(mk: i64, slot: i64, ok: i64, ov: i64) -> i64 {
+  rx::io_const(0)
+  let zl = r_globals[G_RV]
+  r_globals["G_DEST"] = "D_NONE"
+  rx::begin_def()
+  rx::puts("K_S352.off", "K_S352.len")
+  rx::putt(slot)
+  rx::puts("K_S210.off", "K_S210.len")
+  rx::put_ffikind(mk)
+  rx::puts("K_S353.off", "K_S353.len")
+  rx::put_op(ok, ov)
+  rx::puts("K_S354.off", "K_S354.len")
+  rx::put_op("K_TMP", zl)
+  rx::putnl()
+  return 0
+}
+
 # put_ffi(i): the `ffi` header line of the extern function i
 fn rx::put_ffi(i: i64) -> i64 {
   var j = 0
-  var t = 0
   let id = r_funs[(i << 4) + "FN_ID"]
   let nt = r_funs[(i << 4) + "FN_TOK"]
   let lib = r_funs[(i << 4) + "FN_PTYPES"]
   let np = r_funs[(i << 4) + "FN_NPARAM"]
-  let st = r_funs[(i << 4) + "FN_EFF"]
   rx::puts("K_S331.off", "K_S331.len")
   rx::putn(id)
   rx::puts("K_S332.off", "K_S332.len")
@@ -8980,8 +9096,14 @@ fn rx::put_ffi(i: i64) -> i64 {
     if 0 < j {
       rx::putc("C_COMMA")
     }
-    t = st + (j * 2)
-    rx::put_ffikind(rx::ffi_kind(t))
+    let bk = rx::ffi_bk(i, j)
+    if 0 <= bk {
+      rx::puts("K_S676.off", "K_S676.len")
+      rx::putn(bk)
+      rx::puts("K_S677.off", "K_S677.len")
+    } else {
+      rx::put_ffikind(rx::ffi_pk(i, j))
+    }
     j = j + 1
   }
   rx::puts("K_S335.off", "K_S335.len")
@@ -9242,8 +9364,7 @@ fn rx::lower_ffi(n: i64, dest: i64, f: i64) -> i64 {
   j = 0 + 0
   loop {
     break if !(j < np)
-    let kt = st + (j * 2)
-    kind = rx::ffi_kind(kt)
+    kind = rx::ffi_pk(f, j)
     row = base + (j * 3)
     if kind < 4 {
       r = rx::ffi_ptr(a, row, kind, tok)
@@ -9264,8 +9385,7 @@ fn rx::lower_ffi(n: i64, dest: i64, f: i64) -> i64 {
   j = 0 + 0
   loop {
     break if !(j < np)
-    let kt2 = st + (j * 2)
-    kind = rx::ffi_kind(kt2)
+    kind = rx::ffi_pk(f, j)
     row = base + (j * 3)
     if kind < 4 {
       let ro1 = row + 1
@@ -9284,8 +9404,7 @@ fn rx::lower_ffi(n: i64, dest: i64, f: i64) -> i64 {
   j = 0 + 0
   loop {
     break if !(j < np)
-    let kt3 = st + (j * 2)
-    kind = rx::ffi_kind(kt3)
+    kind = rx::ffi_pk(f, j)
     row = base + (j * 3)
     if kind < 4 {
       let pa = r_ast[(a << 3) + "A_A"]
@@ -9321,8 +9440,7 @@ fn rx::lower_ffi(n: i64, dest: i64, f: i64) -> i64 {
   j = 0 + 0
   loop {
     break if !(j < np)
-    let kt4 = st + (j * 2)
-    kind = rx::ffi_kind(kt4)
+    kind = rx::ffi_pk(f, j)
     row = base + (j * 3)
     if kind < 4 {
       let pa4 = r_ast[(a << 3) + "A_A"]
@@ -9352,6 +9470,30 @@ fn rx::lower_ffi(n: i64, dest: i64, f: i64) -> i64 {
     }
     j = j + 1
     a = r_ast[(a << 3) + "A_NEXT"]
+  }
+  # bytes(k): the count of argument j must lie in 0..L, where L is the length of buffer argument k. Two FfiBuf descriptors
+  # of buffer k with length 0 and offsets L - count - 1 and count - 1 pass the slice check (trap 71 otherwise) exactly then:
+  # offset -1 with length 0 is the NULL sentinel of a pointer argument, so it passes, and it is reached only when count = L
+  # (first) or count = 0 (second), both legal.
+  j = 0 + 0
+  loop {
+    break if !(j < np)
+    let bkj = rx::ffi_bk(f, j)
+    if 0 <= bkj {
+      let rcn = base + (j * 3)
+      let rln = base + (bkj * 3) + 2
+      let rk = rx::regarg(r_ast[(rx::nth_arg(n, bkj) << 3) + "A_A"])
+      let slk = r_regs[(rk << 3) + "R_SLOT"]
+      let mk = rx::ffi_pk(f, bkj)
+      let dl = rx::bytes_sub(r_args[rln << 2], r_args[(rln << 2) + 1], r_args[rcn << 2], r_args[(rcn << 2) + 1])
+      rx::io_const(1)
+      let one = r_globals[G_RV]
+      let o1 = rx::bytes_sub("K_TMP", dl, "K_TMP", one)
+      rx::bytes_fbuf(mk, slk, "K_TMP", o1)
+      let o2 = rx::bytes_sub(r_args[rcn << 2], r_args[(rcn << 2) + 1], "K_TMP", one)
+      rx::bytes_fbuf(mk, slk, "K_TMP", o2)
+    }
+    j = j + 1
   }
   if 3 < np {
     r_globals["G_DEST"] = "D_NONE"
