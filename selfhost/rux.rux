@@ -112,6 +112,8 @@ const G_OBLF = 3644
 # D-P63: the expression node that is the whole expression of the current statement: only there is new, grow, free or
 # drop executed exactly once
 const G_OBTOP = 3645
+# D-P64: the number of facts set aside by ob_cond_both (kept at the top of OB_FACT)
+const G_OBSTASH = 3646
 const NM_CAP = 1048576
 const X_CTR = 43
 const E_FORALL = 44
@@ -15757,8 +15759,7 @@ fn rx::ob_cond(c: i64, neg: i64, emit: i64, facts: i64) -> i64 {
     let b = r_ast[(c << 3) + "A_B"]
     if op == "T_ANDAND" {
       if neg == 0 {
-        rx::ob_cond(a, 0, emit, facts)
-        rx::ob_cond(b, 0, emit, facts)
+        rx::ob_cond_both(a, b, 0, 2 * emit + facts)
         return 0
       }
       rx::ob_cond(a, 0, emit, 0)
@@ -15767,8 +15768,7 @@ fn rx::ob_cond(c: i64, neg: i64, emit: i64, facts: i64) -> i64 {
     }
     if op == "T_OROR" {
       if neg == 1 {
-        rx::ob_cond(a, 1, emit, facts)
-        rx::ob_cond(b, 1, emit, facts)
+        rx::ob_cond_both(a, b, 1, 2 * emit + facts)
         return 0
       }
       rx::ob_cond(a, 0, emit, 0)
@@ -15786,6 +15786,46 @@ fn rx::ob_cond(c: i64, neg: i64, emit: i64, facts: i64) -> i64 {
     }
   }
   rx::ob_expr(c, mode, emit)
+  return 0
+}
+
+# ob_cond_both(a, b, neg, ef): the facts of two conditions that both hold (ef = 2 * emit + facts). `&&` and `||` do not
+# short circuit: b is evaluated whatever a gives, so its obligations (and the fits of its arithmetic) must not use the
+# facts of a (D-P64). The facts of a are set aside while b is walked, then put back before those of b.
+fn rx::ob_cond_both(a: i64, b: i64, neg: i64, ef: i64) -> i64 {
+  let nf0 = r_globals[G_OBNF]
+  rx::ob_cond(a, neg, ef >> 1, ef & 1)
+  let na = r_globals[G_OBNF] - nf0
+  let sp = r_globals[G_OBSTASH]
+  var i = 0
+  loop {
+    break if !(i < na)
+    let to = OB_FACT_MAX - 1 - sp - i
+    r_ob[OB_FACT + to] = r_ob[OB_FACT + nf0 + i]
+    r_ob[OB_FTAG + to] = r_ob[OB_FTAG + nf0 + i]
+    i = i + 1
+  }
+  r_globals[G_OBSTASH] = sp + na
+  r_globals[G_OBNF] = nf0
+  rx::ob_cond(b, neg, ef >> 1, ef & 1)
+  r_globals[G_OBSTASH] = sp
+  let nb = r_globals[G_OBNF] - nf0
+  var j = nb - 1
+  loop {
+    break if !(0 <= j)
+    r_ob[OB_FACT + nf0 + na + j] = r_ob[OB_FACT + nf0 + j]
+    r_ob[OB_FTAG + nf0 + na + j] = r_ob[OB_FTAG + nf0 + j]
+    j = j - 1
+  }
+  i = 0
+  loop {
+    break if !(i < na)
+    let from = OB_FACT_MAX - 1 - sp - i
+    r_ob[OB_FACT + nf0 + i] = r_ob[OB_FACT + from]
+    r_ob[OB_FTAG + nf0 + i] = r_ob[OB_FTAG + from]
+    i = i + 1
+  }
+  r_globals[G_OBNF] = nf0 + na + nb
   return 0
 }
 
@@ -19099,6 +19139,7 @@ fn rx::oblig_fn(f: i64) -> i64 {
 fn rx::oblig_all() -> i64 {
   r_globals[G_DST] = 1
   r_globals[G_OBTOP] = 0
+  r_globals[G_OBSTASH] = 0
   rx::ob_len_flags()
   r_globals[G_OBN] = 0
   r_globals[G_R12N] = 0
