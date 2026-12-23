@@ -122,6 +122,10 @@ const G_OBASP = 3647
 # H3: the offset and length rows of the last ro / mut / nul (read by the extern call that holds it)
 const G_OBFO = 3648
 const G_OBFL = 3649
+# H3 (D-P68): the columns of a kernel fn: 0 none yet, 1 the first has a length (G_OBCOLN: its row), 2 the first is a whole
+# region (G_OBCOLN: the region)
+const G_OBCOLM = 3650
+const G_OBCOLN = 3651
 const NM_CAP = 1048576
 const X_CTR = 43
 const E_FORALL = 44
@@ -1222,6 +1226,8 @@ K_OB_LENOF = "len("
 K_OB_SRD = "sys_read"
 K_OB_SWR = "sys_write"
 K_OB_SAV = "sys_argv"
+K_OB_COL1 = "the columns of a kernel fn run with the length of the first one; this region may be longer than it"
+K_OB_COL2 = "make the regions the same length, or give each column a length"
 K_OB_RG1 = "the range given to `"
 K_OB_RG2 = "` may be out of range for `"
 K_OB_RG3 = "cannot show 0 <= offset, 0 <= length and offset + length <= "
@@ -15540,6 +15546,9 @@ fn rx::ob_call_ranges(ct: i64, ab: i64, na: i64) -> i64 {
     }
     return 0
   }
+  if r_funs[(r_globals[G_OBCF] << 4) + "FN_WORK"] == 2 {
+    rx::ob_col_range(ct, ab, na)
+  }
   if rx::tkeq(ct, "K_OB_SRD.off", "K_OB_SRD.len") == 1 || rx::tkeq(ct, "K_OB_SWR.off", "K_OB_SWR.len") == 1 {
     rx::ob_sys_range(ct, ab + 3, na - 1, 0)
     return 0
@@ -15583,6 +15592,64 @@ fn rx::ob_call_ranges(ct: i64, ab: i64, na: i64) -> i64 {
   if rx::tkeq(ct, "K_S462.off", "K_S462.len") == 1 {
     rx::ob_sys_range(ct, ab + 3, na - 1, -2)
   }
+  return 0
+}
+
+# ob_col_range(ct, ab, na): H3 (D-P68): col / col4 / col1(R [, n]) and store_col(R [, n], v) inside a kernel fn. All the
+# columns of the function run with the length of the first one (cg::col_bchk): 0 <= n <= len(R) for every column region,
+# with n the FIRST length (the own length of a later column is not used). When the first column has no length it is
+# len(its region), and every later region needs exactly that length.
+fn rx::ob_col_range(ct: i64, ab: i64, na: i64) -> i64 {
+  var lenat = 2
+  if rx::tkeq(ct, "K_S371.off", "K_S371.len") == 1 {
+    lenat = 3
+  } else {
+    if !(rx::tkeq(ct, "K_S370.off", "K_S370.len") == 1 || rx::tkeq(ct, "K_S561.off", "K_S561.len") == 1
+         || rx::tkeq(ct, "K_S562.off", "K_S562.len") == 1) {
+      return 0
+    }
+  }
+  if na < 1 {
+    return 0
+  }
+  let x = r_ob[OB_ARGS + ab + 2]
+  if !(r_ast[(x << 3) + "A_KIND"] == "E_IDENT") {
+    return 0
+  }
+  let rtok = r_ast[(x << 3) + "A_TOK"]
+  let ri = rx::find_region(rtok)
+  if ri < 0 {
+    return 0
+  }
+  rx::ob_len_ok(ri, rtok)
+  let mode = r_globals[G_OBCOLM]
+  if mode == 0 {
+    if na == lenat {
+      r_globals[G_OBCOLM] = 1
+      r_globals[G_OBCOLN] = r_ob[OB_ARGS + ab + 3]
+      rx::ob_range(ct, rtok, rx::ob_lin_const(0), r_globals[G_OBCOLN])
+    } else {
+      r_globals[G_OBCOLM] = 2
+      r_globals[G_OBCOLN] = ri
+    }
+    return 0
+  }
+  if mode == 1 {
+    rx::ob_range(ct, rtok, rx::ob_lin_const(0), r_globals[G_OBCOLN])
+    return 0
+  }
+  let first = rx::ob_len_row(r_globals[G_OBCOLN])
+  rx::ob_range(ct, rtok, rx::ob_lin_const(0), first)
+  let lo = rx::ob_fixed(ri)
+  var len = 0
+  if lo < 0 {
+    len = rx::ob_len_row(ri)
+  } else {
+    len = rx::ob_lin_const(lo)
+  }
+  let diff = rx::ob_lin_sum(first, len, -1)
+  rx::ob_setp(rtok, lo)
+  rx::ob_emit(17, ct, diff, ct)
   return 0
 }
 
@@ -17793,7 +17860,7 @@ fn rx::ob_name_out(p: i64) -> i64 {
 }
 
 fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
-  if kind == 16 {
+  if kind == 16 || kind == 17 {
     rx::puts("K_OB_RG1.off", "K_OB_RG1.len")
     rx::putt(p1)
     rx::puts("K_OB_RG2.off", "K_OB_RG2.len")
@@ -17877,6 +17944,10 @@ fn rx::ob_what(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
 }
 
 fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 17 {
+    rx::puts("K_OB_COL1.off", "K_OB_COL1.len")
+    return 0
+  }
   if kind == 16 {
     if rx::ffi_kind(p1) == 3 {
       rx::puts("K_OB_RG4.off", "K_OB_RG4.len")
@@ -17946,6 +18017,10 @@ fn rx::ob_note(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
 }
 
 fn rx::ob_help(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  if kind == 17 {
+    rx::puts("K_OB_COL2.off", "K_OB_COL2.len")
+    return 0
+  }
   if kind == 16 {
     rx::puts("K_OB_RG5.off", "K_OB_RG5.len")
     return 0
@@ -19455,6 +19530,7 @@ fn rx::oblig_fn(f: i64) -> i64 {
   }
   r_globals[G_OBNC] = 0
   r_globals[G_OBCF] = f
+  r_globals[G_OBCOLM] = 0
   # D-P47: the region versions of a function start are fresh (the callers may have written any region)
   rx::rf_havoc()
   rx::ob_lv_init()
