@@ -2377,3 +2377,16 @@ when the mutant is refused. The unmodified generator is refused too, so each pas
   of the real generator does not have. The gate does not compare this.
 - Choices: give each mutant a fixture that the real generator still proves (bounded inputs), or make the check require a
   refusal that the real generator does not give. Both change a test, so they wait for a decision.
+
+## 44. D-P73: bounded fixtures for the three vacuous mutants of section 43
+
+`r13`, `relation` and `r12-rename` now read `ok_amgm_bound`, `ok_r9_window_bound` and `ok_sum_to_bound`. The mutations
+and the pass conditions of `check_proof.sh` are unchanged, and so are the files of section 43. TCB: +0.
+
+The real generator proves all three. Each mutant is refused with `ensures may not hold at this return` and no other
+message (measured by hand; the gate only checks that the kernel refuses).
+
+- ok_amgm_bound: |a|, |b| <= 1000 and the squares bounded in the requires. `main` does not call `amgm`: at a call with
+  constants the four goals on `a * a`, `b * b` are not proved.
+- ok_r9_window_bound: n <= 30 and `fib(n + 2)`, `fib(n + 1)` bounded in the requires.
+- ok_sum_to_bound: the bounds of s are stated before `2 * s` in the invariant.

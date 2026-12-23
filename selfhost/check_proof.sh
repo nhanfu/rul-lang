@@ -157,7 +157,7 @@ else
   fi
 fi
 
-# D-P25 (run 13): a copy of the generator whose ob_r13_try never sets the flag of rule R13 gives ok_amgm only the search,
+# D-P25 (run 13): a copy of the generator whose ob_r13_try never sets the flag of rule R13 gives ok_amgm_bound only the search,
 # which has no certificate: the kernel must refuse it. The real generator writes R13 for it (checked by the test above).
 M4=$W/gen_r13
 mkdir -p "$M4"
@@ -171,10 +171,10 @@ elif ! "$B/rux" rux.rux < "$M4/rux.rux" > "$M4/low.rul" 2> /dev/null \
   bad "r13" "the mutant generator does not build"
 else
   chmod +x "$M4/rux_mut"
-  if ! (cd "$T" && "$M4/rux_mut" ok_amgm.rux --oblig < "$T/ok_amgm.rux") > "$M4/obl" 2> /dev/null; then
-    bad "r13" "the mutant generator refused ok_amgm"
+  if ! (cd "$T" && "$M4/rux_mut" ok_amgm_bound.rux --oblig < "$T/ok_amgm_bound.rux") > "$M4/obl" 2> /dev/null; then
+    bad "r13" "the mutant generator refused ok_amgm_bound"
   elif "$W/oblig" < "$M4/obl" > /dev/null 2> /dev/null; then
-    bad "r13" "the kernel accepted ok_amgm without rule R13"
+    bad "r13" "the kernel accepted ok_amgm_bound without rule R13"
   else
     ok
   fi
@@ -197,7 +197,7 @@ else
 fi
 
 # D-M34: the R9 facts are selected by relation (ob_select_x). A copy of the generator whose selection ignores the relation
-# (every fact of the window is taken, the most recent first) must not prove ok_r9_window.rux: its side fact n >= 0 sits
+# (every fact of the window is taken, the most recent first) must not prove ok_r9_window_bound.rux: its side fact n >= 0 sits
 # before thirteen lets. The copy is built by the bootstrap steps (rux, asm, vfy, x64).
 M4=$W/gen_r9
 mkdir -p "$M4"
@@ -211,9 +211,9 @@ elif ! "$B/rux" rux.rux < "$M4/rux.rux" > "$M4/low.rul" 2> /dev/null \
   bad "relation" "the mutant generator does not build"
 else
   chmod +x "$M4/rux_mut"
-  if (cd "$T" && "$M4/rux_mut" ok_r9_window.rux --oblig < "$T/ok_r9_window.rux") > "$M4/obl" 2> /dev/null \
+  if (cd "$T" && "$M4/rux_mut" ok_r9_window_bound.rux --oblig < "$T/ok_r9_window_bound.rux") > "$M4/obl" 2> /dev/null \
      && "$W/oblig" < "$M4/obl" > /dev/null 2> /dev/null; then
-    bad "relation" "the generator without the relation filter still proves ok_r9_window"
+    bad "relation" "the generator without the relation filter still proves ok_r9_window_bound"
   else
     ok
   fi
@@ -250,14 +250,14 @@ case $? in
 esac
 
 # D-P22 (run 12, item 2): the renaming of rule R12. A copy of the generator whose producer does not rename the goal (G' = G)
-# must not prove ok_sum_to.rux, whose exit obligations need the substitution i := n; the real generator proves it (below).
+# must not prove ok_sum_to_bound.rux, whose exit obligations need the substitution i := n; the real generator proves it (below).
 M7=$W/gen_r12
 mkgen "$M7" '/^fn rx::ob_r12_find(/,/^}/ s/var g2 = rx::ob_rename(goal, a, b)/var g2 = goal/'
 case $? in
   2) bad "r12-rename" "the mutation did not apply to selfhost/rux.rux" ;;
-  0) if (cd "$T" && "$M7/rux_mut" ok_sum_to.rux --oblig < "$T/ok_sum_to.rux") > "$M7/obl" 2> /dev/null \
+  0) if (cd "$T" && "$M7/rux_mut" ok_sum_to_bound.rux --oblig < "$T/ok_sum_to_bound.rux") > "$M7/obl" 2> /dev/null \
         && "$W/oblig" < "$M7/obl" > /dev/null 2> /dev/null; then
-       bad "r12-rename" "the generator without the renaming still proves ok_sum_to"
+       bad "r12-rename" "the generator without the renaming still proves ok_sum_to_bound"
      else ok; fi ;;
   *) bad "r12-rename" "the mutant generator does not build" ;;
 esac
