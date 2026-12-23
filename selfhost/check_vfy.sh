@@ -2,14 +2,14 @@
 # selfhost/check_vfy.sh: check the Rul verifier (selfhost/build/vfy) against the frozen Rust verdicts in
 # selfhost/golden/vfy, without Rust. 1. every corpus image that Rust builds (golden/asm/*.rl): accept, and
 # the verifier copies it unchanged; 2. every golden mutant (golden/vfy/mutants): same verdict and error text.
-# Source-only corpus entries have no image, so they are not checked. Exit 2 (unsupported) is counted apart.
+# Source-only corpus entries have no image, so they are not checked. Exit 2 (unsupported) is counted apart. A mutant under shared/ is verified with --shared.
 R=$(cd "$(dirname "$0")/.." && pwd)
 VFY=${VFY:-$R/selfhost/build/vfy}
 G=$R/selfhost/golden/vfy
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-verdict() { # image -> V: "accept", "reject: <first error line>", or "unsupported"
-  "$VFY" < "$1" > "$T/vout" 2> "$T/verr"; rc=$?
+verdict() { # image [flag] -> V: "accept", "reject: <first error line>", or "unsupported"
+  "$VFY" $2 < "$1" > "$T/vout" 2> "$T/verr"; rc=$?
   case $rc in
     0) if cmp -s "$T/vout" "$1"; then V=accept; else V="copy differs"; fi ;;
     2) V=unsupported ;;
@@ -29,7 +29,9 @@ done < "$G/corpus.txt"
 echo "corpus: same=$same diff=$diff unsupported=$unsup source-only=$src"
 same=0; diff=0; unsup=0
 while read -r rel want; do
-  verdict "$G/mutants/$rel"
+  flag=
+  case $rel in shared/*) flag=--shared ;; esac
+  verdict "$G/mutants/$rel" $flag
   if [ "$V" = "$want" ]; then same=$((same+1))
   elif [ "$V" = unsupported ]; then unsup=$((unsup+1))
   else echo "DIFF mutant $rel: rul-vfy=[$V] golden=[$want]"; diff=$((diff+1)); fi

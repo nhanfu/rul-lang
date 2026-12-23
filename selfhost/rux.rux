@@ -1485,6 +1485,11 @@ K_S674 = "bytes(k): k must name another parameter of this extern function"
 K_S675 = "bytes(k): parameter k must be a buffer (ro or mut)"
 K_S676 = "bytes("
 K_S677 = ")"
+K_S678 = "buf_mut"
+K_S679 = "c_export "
+K_S680 = ": parameter "
+K_S681 = " "
+K_S682 = " is refused: a c_export takes no writable caller buffer (a --shared library must not take one); use buf_ro, and let a getter or a read-back export return the result"
 K_PUNCT ="<<=1\x03>>=2\x03->\x00\x10\x02=>\x00\x11\x02==\x00\x22\x02!=\x00#\x02<=\x00 \x02>=\x00!\x02<<\x00\x1b\x02>>\x00\x1c\x02&&\x00&\x02||\x00'\x02+=\x00)\x02-=\x00*\x02*=\x00+\x02/=\x00,\x02%=\x00-\x02&=\x00.\x02|=\x00/\x02^=\x000\x02..\x003\x02::\x004\x02:\x00\x00\x0c\x01{\x00\x00\x05\x01}\x00\x00\x06\x01(\x00\x00\x07\x01)\x00\x00\x08\x01[\x00\x00\x09\x01]\x00\x00\x0a\x01,\x00\x00\x0b\x01;\x00\x00\x0d\x01@\x00\x00\x0e\x01.\x00\x00\x0f\x01=\x00\x00\x12\x01+\x00\x00\x13\x01-\x00\x00\x14\x01*\x00\x00\x15\x01/\x00\x00\x16\x01%\x00\x00\x17\x01&\x00\x00\x18\x01|\x00\x00\x19\x01^\x00\x00\x1a\x01<\x00\x00\x1e\x01>\x00\x00\x1f\x01!\x00\x00(\x01"
 }
 
@@ -3674,6 +3679,96 @@ fn rx::expect_str() -> i64 {
   return rx::adv() + 1
 }
 
+# bufmut_at(q, pe, off, len): 1 when the source bytes at q are the constant text at off, len and end before pe
+fn rx::bufmut_at(q: i64, pe: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  if !(q + len <= pe) {
+    return 0
+  }
+  loop {
+    break if !(i < len)
+    let a = i64(r_src[q + i])
+    if !(a == i64(d0[off + i])) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# refuse_bufmut(name, params): a c_export parameter `buf_mut(<n>)` is refused at build time, in every
+# build: a --shared library takes no writable caller buffer, so no writable memory of the caller
+# crosses the call. name and params are string tokens (their index + 1); the message names the
+# export and the parameter (1-based, in the order of params).
+fn rx::refuse_bufmut(name: i64, params: i64) -> i64 {
+  var q = 0
+  var k = 0
+  var pst = 0
+  var hk = -1
+  var hs = 0
+  var he = 0
+  let ps = r_toks[((params - 1) << 2) + "TK_START"]
+  let pe = r_toks[((params - 1) << 2) + "TK_END"]
+  q = ps
+  pst = ps + 1
+  loop {
+    break if !(q < pe)
+    if hk < 0 {
+      if rx::bufmut_at(q, pe - 1, "K_S678.off", "K_S678.len") == 1 {
+        hk = k
+        hs = pst
+        he = q
+        loop {
+          break if !(he < pe - 1)
+          break if i64(r_src[he]) == 44
+          he = he + 1
+        }
+      }
+    }
+    if i64(r_src[q]) == 44 {
+      k = k + 1
+      pst = q + 1
+    }
+    q = q + 1
+  }
+  if hk < 0 {
+    return 0
+  }
+  rx::fail_bufmut(name, hs, he, hk)
+  return 0
+}
+
+# fail_bufmut(name, hs, he, hk): the refusal of refuse_bufmut, on stderr as `name:line:col: message`
+fn rx::fail_bufmut(name: i64, hs: i64, he: i64, hk: i64) -> i64 {
+  var i = 0
+  r_globals[G_DST] = 2
+  r_globals[G_ML] = 1024
+  let fl = r_globals[G_FNAMEL]
+  loop {
+    break if !(i < fl)
+    rx::putc(i64(r_text[i]))
+    i = i + 1
+  }
+  rx::putc("C_COLON")
+  let pos = r_toks[((name - 1) << 2) + "TK_POS"]
+  rx::putn(pos >> 20)
+  rx::putc("C_COLON")
+  rx::putn(pos & 1048575)
+  rx::putc("C_COLON")
+  rx::putc("C_SP")
+  rx::puts("K_S679.off", "K_S679.len")
+  rx::putr(r_toks[((name - 1) << 2) + "TK_START"], r_toks[((name - 1) << 2) + "TK_END"])
+  rx::puts("K_S680.off", "K_S680.len")
+  rx::putn(hk + 1)
+  rx::puts("K_S681.off", "K_S681.len")
+  rx::putr(hs, he)
+  rx::puts("K_S682.off", "K_S682.len")
+  rx::putnl()
+  sys_write(2, r_text, 1024, r_globals[G_ML] - 1024)
+  sys_exit(1)
+  return 0
+}
+
 # parse_fn(flags): after the `fn` keyword
 # parse_contract(): one clause of requires or invariant: an X_CTR node with the expression in A_A and the token
 # range [A_B, A_C) of the clause. The clause ends at the body's `{`, so G_NOIB is set while it is parsed.
@@ -3848,6 +3943,7 @@ fn rx::parse_fn(flags: i64) -> i64 {
         cx0 = rx::expect_str()
         if rx::accept("T_COMMA") == 1 {
           cx1 = rx::expect_str()
+          rx::refuse_bufmut(cx0, cx1)
           if rx::accept("T_COMMA") == 1 {
             cx2 = rx::expect_str()
           }
