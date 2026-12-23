@@ -197,19 +197,23 @@ crashes). The signature names types only (`mut`, `ro`, `i64`), so no rule can te
 without new syntax. Foreign functions are in the trusted base.
 
 Attack run results that are not memory bugs: an unbounded spawn loop runs under `DIVERGE`; `join` of a forged or
-already joined handle returns -3 (checked in `rt/sys.S`). A `requires` check needs `STDIO`, so bare `rux` output of a
-`cap NONE` program with a `requires` is refused by `vfy`; `rulc`, which proves it first, accepts it.
+already joined handle returns -3 (checked in `rt/sys.S`). A `requires` check needs no
+capability (`FailExit`), so a `cap NONE` program with a `requires` is accepted.
 
 Open, not done:
-- `ok_02_param_req` is a known false refusal: bare `rux` output of a `cap NONE` program with a `requires` is refused
-  by `vfy` (the check needs `STDIO`). Kept open by decision; the capability rules are unchanged. Re-examined: the
-  trap is `SysExit 63` (`rux.rux` `rx::ck_cond`); `vf::gate` in `vfy.rux` maps `OP_EXIT` to `CAP_STDIO`, although
-  `vf::s_exit` and `cg::g_exit` touch no descriptor or buffer, so mechanically it needs only an exit code. The
-  requirement stays because the frozen ISA states it (`docs/rul_spec_v1.md`, `0x78 SysExit ... requires CAP_STDIO`,
-  D-M16 forbids an ISA change), the `vfy` mutants assert it, and dropping it would let a `cap NONE` program produce
-  a user exit code that the spec keeps apart from trap codes. `rulc` already builds the program (D-P77).
-- Fixed: a region receive takes the channel maximum. `move(a, b)` swaps the buffers, so `b` can hold a buffer smaller than its declared maximum; `drop(b)` keeps that buffer. `cg::g_chan` (`x64.rux`) now compares the capacity of the destination with the channel maximum before the receive and, when it is smaller, maps a fresh zeroed buffer of the channel maximum and sets base and capacity. `vfy` already refuses a destination whose declared maximum is below the channel maximum (`golden/vfy/mutants/rux/recv_small_dest.rl`, `tests/attack/refuse_recv_small_dest`), so the new buffer never exceeds the declared maximum. Tests: `ok_recv_option1`, `ok_rgnmove_07_recv`, `ok_rgnmove_09_recv` (value 3).
-- Fixed: buffer release at a receive. The runtime word `RT_OWN` (r15 + 2448, one bit per region slot) says that this
+- An `extern` buffer has no length in the signature; checking it needs new syntax.
+- After a `--shared` export returns, the slot of its buffer parameter (or the slot a `move` gave the buffer to)
+  still refers to the caller's buffer. A later call of an export that uses this slot as its own region writes into that
+  buffer, which the caller may have freed (measured: an export that takes `b` and one that does `new(b, 100)`; cell 0 of
+  the caller's buffer changed). A length past the caller's buffer traps with 74. Closing it needs the wrapper to put the
+  slot's own buffer back at the return and at a trap. No test yet.
+
+Fixed or decided:
+- `ok_02_param_req`, a `cap NONE` program with a `requires`, was refused by `vfy` because the check ended in
+  `SysExit 63`, which needs `STDIO`. A failed contract now ends in `FailExit` (0x93, exit 63, no capability; D-M46,
+  commit bc1f331), and `vfy` accepts the program.
+- a region receive takes the channel maximum. `move(a, b)` swaps the buffers, so `b` can hold a buffer smaller than its declared maximum; `drop(b)` keeps that buffer. `cg::g_chan` (`x64.rux`) now compares the capacity of the destination with the channel maximum before the receive and, when it is smaller, maps a fresh zeroed buffer of the channel maximum and sets base and capacity. `vfy` already refuses a destination whose declared maximum is below the channel maximum (`golden/vfy/mutants/rux/recv_small_dest.rl`, `tests/attack/refuse_recv_small_dest`), so the new buffer never exceeds the declared maximum. Tests: `ok_recv_option1`, `ok_rgnmove_07_recv`, `ok_rgnmove_09_recv` (value 3).
+- buffer release at a receive. The runtime word `RT_OWN` (r15 + 2448, one bit per region slot) says that this
   thread's own code mapped the slot's buffer: `rt_task_spawn` for the start buffers of a task, `cg::iso_enter` for those
   of an inline call, `cg::g_chan` for a receive. `cg::g_chan` unmaps such a buffer when a receive replaces it;
   `cg::g_rmove` exchanges the two bits with the two buffers and unmaps nothing, so a buffer always has exactly one
@@ -219,22 +223,16 @@ Open, not done:
   thread and the `--shared` buffers never have the bit; capacities only grow, so each start-up buffer is replaced at most
   once. Tests in `tests/attack_div`: `bounded_loop_move_recv`, `bounded_task_two_recv`, `bounded_inline_two_recv` (growth
   0), `ok_moverecv_01_lastround`, `ok_moverecv_02_startbuffer` (values).
-- STDIO and `SysExit`: decided to keep the rule (lead, after the cost measurement: 8 `vfy` mutants change, 4 stop
-  rejecting; `check_proof` 2 warning texts change). `ok_02_param_req` stays open.
-- An `extern` buffer has no length in the signature; checking it needs new syntax.
-- Fixed: a `--shared` library that used a channel, a task or a file descriptor crashed at the call. `cg::sh_init` did not
+- STDIO and `SysExit`: `SysExit` keeps `CAP_STDIO` for the exit codes of the user (lead's decision, after the cost
+  measurement: 8 `vfy` mutants change, 4 stop rejecting). `ok_02_param_req` passes since `FailExit`.
+- a `--shared` library that used a channel, a task or a file descriptor crashed at the call. `cg::sh_init` did not
   set the channel block, the descriptor table and the capability word, and the runtime routines were not in the library,
   so `cg::rtcall` jumped into its ELF header. `cg::rt_init` and `cg::rt_routines` (`x64.rux`) now serve executables and
   libraries. A trap goes through `cg::sh_trap`: in a task of the library it ends the process with the trap code, because
   the frame of the export belongs to another thread. Tests: `tests/shared` (`run.sh`).
-- Fixed: a buffer parameter of a `--shared` export could be grown past the caller's buffer. `cg::sh_bind` set the base and
+- a buffer parameter of a `--shared` export could be grown past the caller's buffer. `cg::sh_bind` set the base and
   the length of the slot but left the capacity at the declared maximum; the capacity is now the caller's element count,
   so `new` and `grow` past it trap with 74, the status of the export. Test: `tests/shared/param_grow`.
-- Open: after a `--shared` export returns, the slot of its buffer parameter (or the slot a `move` gave the buffer to)
-  still refers to the caller's buffer. A later call of an export that uses this slot as its own region writes into that
-  buffer, which the caller may have freed (measured: an export that takes `b` and one that does `new(b, 100)`; cell 0 of
-  the caller's buffer changed). A length past the caller's buffer traps with 74. Closing it needs the wrapper to put the
-  slot's own buffer back at the return and at a trap. No test yet.
 
 Fixed: `cap auto` now sees a call through a function table. `rx::ft_edges` (called from the `call ops[i](...)`
 lowering) adds a call edge from the current function to every member of the table, so a cycle through a table
