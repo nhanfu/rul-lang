@@ -43,7 +43,7 @@ Known false alarms among the 5 non-fixture refusals:
 - RUL50-32.rux, arith.rux, effects.rux: not yet examined.
 
 Known soundness-relevant gaps (not false alarms):
-- vfy accepts a constant index past the region size (V-1). Only the compiler refuses it (A3).
+- V-1 (vfy accepted a constant index past the region size): done, vfy now refuses it (D-P75, rux-proof.md section 46, commit SHA_PLACEHOLDER).
 - Trust in the generator's meaning of `mono`, `cell`, `store` lines (D-P26, D-P46). The kernel checks their use only.
 
 ## 2. What "complete and general" needs
@@ -140,14 +140,14 @@ the claim general.
 ## 6. Lead decisions and status (run 28)
 
 Decisions: (a) target is the compiler-level theorem in Lean (b); (b) Lean checks the semantics, it is not a trusted
-kernel (D-P25); (c) V-1 in vfy is NOT done: it changes frozen behaviour and **waits for separate approval**;
+kernel (D-P25); (c) V-1 in vfy: done later, by decision of the lead (D-P75, commit SHA_PLACEHOLDER);
 (d) this run does L2 items 1 to 4 and the L0 design document, no Lean code.
 
 Status: L2.1 to L2.4 done (`rux-proof.md` section 36, with counts). L0 design: `rux-semantics-l0.md`. L1, L3 not
 started. The claim of section 0 does not hold yet: see H1 to H3 in `rux-semantics-l0.md` section 8.
 
 Later run: H1 done (D-P65, `rux-proof.md` section 37). H3 done (D-P66 and D-P68, sections 38
-and 40; a `kernel fn` with a length parameter cannot be proved). H2 (V-1) is open, so the claim of section 0 still does not hold.
+and 40; a `kernel fn` with a length parameter cannot be proved). H2 (V-1) is now done (D-P75, commit SHA_PLACEHOLDER).
 
 ## 7. Completion under the agreed scope (D-P74 and later)
 

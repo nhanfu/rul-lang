@@ -2406,3 +2406,36 @@ the same test that R3 and R3p use. Kernel size unchanged at 3975 lines. TCB: +0 
 Fixture: `mutants/r11_r4_app_hyp.oblig` (a hand-written certificate, as for K-1 to K-3: the generator cannot emit an R4
 with such a hyp). The previous kernel printed `proved 3`; it now refuses obligations 2 and 3 (`r11_r4_app_hyp.err`).
 Gate: `check_proof.sh` 305 -> 306 pass, 0 fail. No golden changed.
+
+## 46. D-P75: vfy refuses a constant index past the region size (V-1 done, lead decision, option 1)
+
+D-P74 was already used (section 45, K-4), so this entry is D-P75. It supersedes D-P69 (section 41), which left V-1 unchanged.
+
+Change: `vf::ridx_proof` in `selfhost/vfy.rux`. When a region access has no proof of its index and the index node is a
+constant, the constant must be below the region maximum length, else vfy reports
+`RegionIndexOutOfBounds { slot: S, index: I, max_len: N }` (the same error family the compiler reports at A3).
+TCB: +1 small check in vfy, no kernel change.
+
+Test first: before the change `build/vfy` returned exit 0 (accept) on all three fixtures
+`golden/vfy/mutants/rux/const_idx_ok.rl`, `const_idx_store.rl`, `const_idx_load.rl`. After the change the ok image is accepted
+and the store and load images are refused with `RegionIndexOutOfBounds { slot: 0, index: 4, max_len: 4 }`.
+
+Goldens that change, listed before they were changed (verdict before -> after). Reason of each: the program indexes a
+region with a constant at or past its size; it exists to test the runtime trap, so refusing it in vfy is the intended result.
+- corpus `selfhost/tests/wp-tier0/r05_bounds.rul`: accept -> refuse (`index: 2, max_len: 2`, load at index 2 of a region of 2).
+- corpus `selfhost/wasm/tests/w2_oob.rul`: accept -> refuse (`index: 4, max_len: 4`, store at index 4 of a region of 4).
+- mutant `selfhost/tests/wp-tier0/r05_bounds.1.rl`: accept -> refuse (`index: 2, max_len: 2`, same load, mutation keeps the index).
+- mutant `selfhost/tests/wp-tier0/r05_bounds.2.rl`: accept -> refuse (`index: 2, max_len: 2`, same reason).
+- mutant `selfhost/tests/wp-tier0/r04_out_region.3.rl`: accept -> refuse (`index: 65, max_len: 2`, the mutation moves the index past the region).
+- mutant `selfhost/wasm/tests/w2_oob.2.rl`: accept -> refuse (`index: 4, max_len: 4`, same store).
+- mutant `selfhost/wasm/tests/w4x_file.2.rl`: accept -> refuse (`index: 97, max_len: 16`, the mutation puts a constant past a 16 byte region).
+- mutant `selfhost/wasm/tests/w2_oob.3.rl`: refuse -> refuse with another first error. It was `NonTopologicalEdge { input_node: 7 }`;
+  the new check reaches the constant index at node #4 first, so the first error line is `RegionIndexOutOfBounds { slot: 0, index: 4, max_len: 4 }`.
+  Not an accept to refuse change, but the golden text had to follow.
+- new: `mutants-rux.txt` gets the three fixtures above (ok accept, store refuse, load refuse); `SHA256SUMS` follows the changed files.
+No other golden changed.
+
+Gates, before -> after: `check_vfy` corpus 217 same 0 diff -> 217 same 0 diff (two entries now record refusals); mutants 684 same 0 diff
+-> 684 same 0 diff (seven entries now record the new verdicts); rux mutants 4 -> 7 same, 0 diff. `check_x64` fixpoint ok (318470 bytes),
+291 same 0 different -> 291 same 0 different. `check_cli` 115 same, 0 different, 15 unsupported -> unchanged.
+Bootstrap: stage 2 equals stage 3.
