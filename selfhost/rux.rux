@@ -14069,6 +14069,96 @@ fn rx::ob_divmod(a: i64, dn: i64, is_rem: i64, site: i64) -> i64 {
   return rx::ob_lin_var(q)
 }
 
+# ob_lit(n): the value of the integer literal node n when it is 0 <= v < 2^24, else -1
+fn rx::ob_lit(n: i64) -> i64 {
+  if r_ast[(n << 3) + "A_KIND"] != "E_INT" {
+    return -1
+  }
+  let v = rx::tkint(r_ast[(n << 3) + "A_TOK"])
+  if v < 0 || 16777216 <= v {
+    return -1
+  }
+  return v
+}
+
+# ob_mask(an, bn, site): x & m with a literal m, 0 <= m < 2^24 (D-P61). The result of an i64 and of a non-negative m
+# is in [0, m] for every x (wrapped or not): a fresh atom with those two facts, tagged ssa. Contracts keep it opaque.
+fn rx::ob_mask(an: i64, bn: i64, site: i64) -> i64 {
+  var m = rx::ob_lit(bn)
+  if m < 0 {
+    m = rx::ob_lit(an)
+  }
+  if m < 0 || r_globals[G_OBMATH] == 1 {
+    return rx::ob_opaque()
+  }
+  let r = rx::ob_sym(2, 0, rx::ob_nextver())
+  r_globals[G_OBTAG] = 4
+  rx::ob_fact(rx::ob_lin_var(r))
+  rx::ob_fact(rx::ob_lin_sum(rx::ob_lin_const(m), rx::ob_lin_var(r), -1))
+  return rx::ob_lin_var(r)
+}
+
+# ob_nonneg(a): 1 when the certificate search finds a >= 0 (the trial of ob_fits: nothing is written)
+fn rx::ob_nonneg(a: i64) -> i64 {
+  let nf = r_globals[G_OBNF]
+  var h0 = 0
+  if 64 < nf {
+    h0 = nf - 64
+  }
+  let nu = rx::ob_select_np(a, -1, h0, 1)
+  if rx::ob_cert(a, h0, nu) == 0 {
+    return 0
+  }
+  return 1
+}
+
+# ob_shift(a, bn, op, site): a shift by a literal k, 0 <= k < 24 (D-P61). `<<` is a * 2^k (ob_arith_mul: it asks the
+# bounds of a). `>>s` is the floor of a / 2^k: a = 2^k q + r, 0 <= r < 2^k, with |a| <= 2^24, so |q| <= 2^(24-k); the
+# bounds of a are obligations the kernel checks. `>>` (logical) is that floor only for a >= 0: the facts are given only
+# when the search proves a >= 0, and it is then an obligation too (kind 10), so no program is refused that was accepted.
+fn rx::ob_shift(a: i64, bn: i64, op: i64, site: i64) -> i64 {
+  let k = rx::ob_lit(bn)
+  if k < 0 || 24 <= k || r_globals[G_OBMATH] == 1 {
+    return rx::ob_opaque()
+  }
+  if k == 0 {
+    return a
+  }
+  if op == "T_SHL" {
+    return rx::ob_arith_mul(a, rx::ob_lin_const(1 << k), site)
+  }
+  if (site & 1) == 0 || rx::ob_fits(a) == 0 {
+    return rx::ob_opaque()
+  }
+  let nn = rx::ob_nonneg(a)
+  if op == "T_SHR" {
+    if nn == 0 {
+      return rx::ob_opaque()
+    }
+    r_globals[G_OBSELP] = 1
+    rx::ob_emit(10, site >> 1, a, 0)
+    r_globals[G_OBSELP] = 0
+  }
+  rx::ob_bound_emit(a, site >> 1)
+  let d = 1 << k
+  let q = rx::ob_sym(2, 0, rx::ob_nextver())
+  let r = rx::ob_sym(2, 0, rx::ob_nextver())
+  let dqr = rx::ob_lin_var(r)
+  rx::ob_lin_addt(dqr, q, d)
+  r_globals[G_OBTAG] = 4
+  rx::ob_fact_eq(a, dqr)
+  rx::ob_fact(rx::ob_lin_var(r))
+  rx::ob_fact(rx::ob_lin_sum(rx::ob_lin_const(d - 1), rx::ob_lin_var(r), -1))
+  let qb = 16777216 >> k
+  rx::ob_fact(rx::ob_lin_sum(rx::ob_lin_const(qb), rx::ob_lin_var(q), -1))
+  if nn == 1 {
+    rx::ob_fact(rx::ob_lin_var(q))
+  } else {
+    rx::ob_fact(rx::ob_lin_sum(rx::ob_lin_var(q), rx::ob_lin_const(qb), 1))
+  }
+  return rx::ob_lin_var(q)
+}
+
 # ob_site(tok, emit): the packed site of ob_arith (token and emit flag)
 fn rx::ob_site(tok: i64, emit: i64) -> i64 {
   return 2 * tok + emit
@@ -14231,6 +14321,12 @@ fn rx::ob_expr(e: i64, mode: i64, emit: i64) -> i64 {
     }
     if op == "T_PERCENT" {
       return rx::ob_divmod(a, r_ast[(e << 3) + "A_B"], 1, rx::ob_site(t, emit))
+    }
+    if op == "T_AMP" {
+      return rx::ob_mask(r_ast[(e << 3) + "A_A"], r_ast[(e << 3) + "A_B"], rx::ob_site(t, emit))
+    }
+    if op == "T_SHL" || op == "T_SHR" || op == "T_SHRS" {
+      return rx::ob_shift(a, r_ast[(e << 3) + "A_B"], op, rx::ob_site(t, emit))
     }
     return rx::ob_opaque()
   }
