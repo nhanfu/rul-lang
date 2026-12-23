@@ -2313,3 +2313,34 @@ D-P70 (lengths taken from a parameter or a syscall result, col and syscall range
 generator. Generating the obligation at the call site cannot help, because the length itself is unknown there. The five
 refused files need the program to check its own length: a guard, or a requires on the length. Those files are bench and
 test programs, not goldens; their change is a program change and is out of this decision. TCB: +0.
+
+## 42. D-P71: overflow obligations in contracts (NOT green: 15 goldens change, waiting for a decision)
+
+Hole (found by L1 R13, branch lean-proof 7a17202): contracts had the integer meaning with no overflow obligation, but
+they run in i64. `ensures x * x >= 0` with `use sq_nonneg(x)` was `proved 1`, and `f(3037000500)` exits 63.
+
+Decision (lead): every operation of a requires, ensures, invariant and forall bound has the body's overflow
+obligation. Generator only (`ob_ctr_fit`, in the walk of D-P65): for `+ - *`, unary minus and `<<` in a contract, both
+operands (the left one of `<<`) are shown within 2^24, kind 5. Unlike the body there is no opaque fallback. A forall
+body is walked under `0 <= v <= HI - 1`. TCB: +0 kernel lines (3997). New trusted item: the list of operations that can
+wrap (`ob_ctr_arith`).
+
+Tests: `bad_ctr_over_{ens,req,inv,forall,hi}`, `ok_ctr_over`; mutant generators `over-all`, `over-forall`.
+The 198 region files of section 36: 63 accept, 49 refuse, 86 outside before and after.
+
+check_proof: 279 pass, 15 fail. No golden was changed.
+- Accepted before, refused now (7): ok_amgm, ok_amgm_slack, ok_coef17, ok_coef5, ok_r9_window, ok_square, ok_sum_to.
+- Still accepted, more obligations (2): ok_fib_use 104 -> 106, ok_select 6 -> 8.
+- Still refused, extra overflow messages (6): bad_amgm_arg, bad_amgm_ineq, bad_coef17, bad_select, bad_square,
+  bad_sum_to.
+
+Open:
+- A clause that calls a spec fn is ghost (D-M28): it never runs. Measured: not writing the obligations for such a
+  conjunct restores ok_r9_window (proved 2) and ok_fib_use (proved 104). The decision says every operation, so this is
+  not done.
+- `-2^31 < x && x < 2^31` cannot be stated: a literal from 2^24 on is opaque and the kernel takes |k| <= 2^24, so such a
+  requires is refused at the call site (before this change too). The body rule is |operand| <= 2^24.
+- The 2^24 rule refuses products of monomials (`x * x + 2 * x` with x <= 100, ok_square): the search has no bounds for
+  a monomial atom.
+- Found on the way, present before: a call-site goal of a requires with a constant above 2^24 (`-16777215 <= x` with the
+  argument 3) is written as is, and the kernel stops with `number out of range`.
