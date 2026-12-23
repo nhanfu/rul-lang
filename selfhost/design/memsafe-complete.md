@@ -227,7 +227,14 @@ Open, not done:
   so `cg::rtcall` jumped into its ELF header. `cg::rt_init` and `cg::rt_routines` (`x64.rux`) now serve executables and
   libraries. A trap goes through `cg::sh_trap`: in a task of the library it ends the process with the trap code, because
   the frame of the export belongs to another thread. Tests: `tests/shared` (`run.sh`).
-- A buffer parameter of a `--shared` export can be grown past the caller's buffer (seen in the code, no test).
+- Fixed: a buffer parameter of a `--shared` export could be grown past the caller's buffer. `cg::sh_bind` set the base and
+  the length of the slot but left the capacity at the declared maximum; the capacity is now the caller's element count,
+  so `new` and `grow` past it trap with 74, the status of the export. Test: `tests/shared/param_grow`.
+- Open: after a `--shared` export returns, the slot of its buffer parameter (or the slot a `move` gave the buffer to)
+  still refers to the caller's buffer. A later call of an export that uses this slot as its own region writes into that
+  buffer, which the caller may have freed (measured: an export that takes `b` and one that does `new(b, 100)`; cell 0 of
+  the caller's buffer changed). A length past the caller's buffer traps with 74. Closing it needs the wrapper to put the
+  slot's own buffer back at the return and at a trap. No test yet.
 
 Fixed: `cap auto` now sees a call through a function table. `rx::ft_edges` (called from the `call ops[i](...)`
 lowering) adds a call edge from the current function to every member of the table, so a cycle through a table
