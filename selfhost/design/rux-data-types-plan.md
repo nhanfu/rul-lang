@@ -35,7 +35,7 @@ checks keep applying. A new type adds no new trusted rule unless a decision in s
 | References `&`, `&mut` | yes, checked by borrow checker | yes, `&` and `&mut`, checked and proved | no references as values (D-D3) |
 | Heap, `Box`, `Vec` | yes | `Vec` is a library type with contracts | no heap objects; pools of indices and growable regions |
 | Recursive types | through `Box` | yes | not in v1; trees are pools (D-D2) |
-| Generics | yes, monomorphised | yes, compiled once | out of scope v1 (D-D9) |
+| Generics | yes, monomorphised | yes, compiled once | phase 3, monomorphised (D-D9, D-D11 to D-D13) |
 | Drop and destructors | yes | yes, a linear type has no implicit drop | `drop` is an explicit region operation, no user destructor |
 | Proof of memory safety | borrow checker, unsafe is trusted | proofs per function, unsafe is proved | kernel and vfy on regions, no unsafe in Rux |
 
@@ -48,7 +48,7 @@ extends it to values that live in regions.
 Each decision is recommended. The consequence example shows what goes wrong with the other choice.
 
 - D-D1. Scope order: enums with data and fixed arrays first (phase 1, `rux-types.md` T2 and T3), records as values
-  second (phase 2), then the library types (phase 3). Reason: the proof kernel needs a tagged formula tree first. Other
+  second (phase 2), generics third (phase 3), then the library types (phase 4), which use generics. Reason: the proof kernel needs a tagged formula tree first. Other
   choice: records first. Consequence: a record value needs a copy or move rule before any proof uses it, so the kernel
   work would wait longer.
 
@@ -86,10 +86,26 @@ Each decision is recommended. The consequence example shows what goes wrong with
   needs early return from a nested expression, which the lowering does not have. Other choice: built-in keywords.
   Consequence: the library form costs one `match` per use, which is verbose but has no new rule to prove.
 
-- D-D9. No generics in v1. Each library type exists for its scalar and record element types only. Reason: each
-  instantiation is a separate proof, and the kernel has no notion of a type parameter. Other choice: monomorphisation
-  at lowering. Consequence: a generic `Stack<T>` would need one copy per type; that is acceptable for three or four
-  types and is revisited if the copies grow.
+- D-D9. Generics are in scope, as phase 3. Reason: the library types in phase 4 (`Option<T>`, `Result<T, E>`,
+  typed vectors and maps) are not useful without them. Other choice: keep three copies of each type. Consequence:
+  three copies of `Option` for `i64`, `u8` and a record would triple the code to maintain and to prove.
+
+- D-D11. Generic code is monomorphised at lowering: each instantiation is its own function with its own proof. Reason:
+  a region's layout depends on its element type (`i64` is 8 bytes, `u8` is 1), and the kernel has no type parameter.
+  Other choice: compile once, as Rattle does, with the element size passed as a value. Consequence example: a
+  `get<T>(v, i)` compiled once reads 8 bytes per element; called with `T = u8` it reads the next 7 bytes of the
+  neighbouring element and returns a wrong value, with no error. Per-instance copies read exactly one byte.
+
+- D-D12. A type parameter has no trait bounds in v1, so a generic body may only load, store, pass and return values of
+  type `T`. Arithmetic, comparison and `==` on `T` are refused at the definition. Reason: without traits the body cannot
+  assume an operation exists for every `T`. Consequence example: `fn max<T>(a: T, b: T) -> T { if a < b { b } else { a } }`
+  is refused once, at the definition, not once per instance. Without this rule, the error would show up only for the
+  types that the body happens to be used at.
+
+- D-D13. Each generic declaration may have at most 16 instances in one program; the 17th is a compile error. Reason:
+  each instance is a copy of code and a separate proof, so an unbounded count makes compile time unbounded. Other
+  choice: no limit. Consequence example: a recursive generic that instantiates itself with a larger type each step would
+  never finish; the limit turns that into a clear error.
 
 - D-D10. Each new construct gets its facts from the generator, and each fact is listed in `rux-proof.md`. For a tag
   test, the arm gets the fact `tag == k`. For a payload read, the fact is the arm's variant. Reason: without the fact
@@ -111,9 +127,18 @@ and the cause is written here before the next step.
   - P2-W3: field access on a value lowers to the same offset as `hdrs[i].field`. Gate: `rec_field_rw` (from 3c59014)
     still passes, and a new test with a value and an element access give the same result.
 
-- P3 (library types).
-  - P3-W1: `Option` and `Result` in `packages/`. Red tests: `opt_some_none` (exit code), `res_err_path` (exit code).
-  - P3-W2: a `match` over `Result` that misses `Err` is refused (D-D5).
+- P3 (generics, D-D9, D-D11 to D-D13).
+  - P3-W1: red tests `gen_fn_i64_u8` (one generic function used at `i64` and `u8`, exit code), `gen_bad_op` (`<` on
+    a type parameter is refused at the definition), `gen_instance_limit` (17 instances refused).
+  - P3-W2: monomorphisation at lowering. Each instance gets its own function name and its own proof facts. Gate: the
+    first test passes with the layout of each instance, and `gen_bad_op` is refused with its `.err` text.
+  - P3-W3: generic declarations `struct Pool<T>`. Red test `gen_pool_two_types` (exit code for `i64` and `u8`).
+  - P3-W4: instance limit. Gate: `gen_instance_limit` refused.
+
+- P4 (library types, uses P3).
+  - P4-W1: `Option<T>` and `Result<T, E>` in `packages/`. Red tests: `opt_some_none` (exit code), `res_err_path`
+    (exit code).
+  - P4-W2: a `match` over `Result` that misses `Err` is refused (D-D5).
 
 ## 6. Red tests (phase 2 and 3)
 
@@ -124,8 +149,12 @@ and the cause is written here before the next step.
 | `err_rec_use_after_move` | compile error | reading the first `let` after the move is refused |
 | `enum_missing_arm` | compile error | a `match` without `Tail` and without `_` is refused |
 | `enum_wrong_payload` | compile error | a payload read in the wrong arm is refused (D-D6) |
-| `opt_some_none` | run | `Option` built and matched in both arms |
-| `res_err_path` | run | `Result` error path returns the error code |
+| `gen_fn_i64_u8` | run | one generic function used at `i64` and `u8` gives the right results at both |
+| `gen_bad_op` | compile error | `<` on a type parameter is refused at the generic definition |
+| `gen_instance_limit` | compile error | the 17th instance of one generic is refused |
+| `gen_pool_two_types` | run | a generic `Pool<T>` used at two types, exit code matches |
+| `opt_some_none` | run | `Option<i64>` built and matched in both arms |
+| `res_err_path` | run | `Result<i64, i64>` error path returns the error code |
 
 ## 7. Memory safety
 
@@ -145,11 +174,14 @@ the shared tests. A new gate is added only when a step needs one, and it is writ
 
 - Layout on aarch64, macOS and Windows. Only x86_64 Linux is gated.
 - Performance of `match` on large enums. No measurement exists.
-- The `?` operator and generics (D-D8, D-D9) are not designed here.
+- The `?` operator is not designed here (D-D8). Generics (D-D9, D-D11 to D-D13) have no trait bounds in v1, so
+  operations on a type parameter are not designed; that needs a later decision.
 - Whether the proof kernel's facts for tags (D-D10) are complete. Each fact needs a kernel test before it is used.
 
 ## 10. Open questions for the user
 
 1. Phase 2 (records as values): approve before P2-W1 starts?
 2. `Option` and `Result` in the library (D-D8): approve the library form?
-3. Generics (D-D9): stay out of v1, or is it needed for the planned library types?
+3. Generics (D-D11 to D-D13): approve monomorphisation and the limit of 16 instances per generic declaration?
+4. Generics and traits: is a trait system (operations on `T`, such as `<` or `==`) needed for the library types in
+   phase 4, or is the v1 rule (no operations on `T`) enough?
