@@ -166,6 +166,10 @@ Exceptions (not done, by decision):
   its rules are sound against L0 (section E1 and the L1 table). A bug in the kernel's code, not in a rule, is not caught
   by Lean. It is guarded by the mutants and the tests of `check_proof.sh` (K-1 to K-4 were found this way).
 
+- E5. The facts of operators (`rux-proof.md` section 49, D-P78 to D-P83) are hyps the generator writes. Each schema is a Lean theorem over the L0 operators
+  (`RulSem/OpFacts.lean`) and its premises are obligations the kernel checks. That the generator writes the right premises is guarded by mutants and by a
+  random test, not by a proof.
+
 What the scope claims: every program the kernel accepts has obligations proved by a rule that Lean has shown sound, given the trusted base in E3. Section 0 and section 3 are unchanged; the compiler-level theorem (L3) is not claimed.
 
 ## 8. Attack run on the default build path (rux, asm, vfy, x64)

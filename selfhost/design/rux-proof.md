@@ -744,7 +744,7 @@ bench, tier0, tier0_f64, bootstrap, all green with the baseline numbers (proof g
   test is not written; see the D-M17 status).
 - D-M18 (unfold rule R9 for spec fns): NOT STARTED. Blocker: Rux has no `spec fn` syntax, so there is nothing to unfold.
   Adding it is a language feature (parser, lowering, its obligation), a decision for the user.
-- V1 (ensures at return, D-M20): done. Callee ensures after a call: open decision (needs a new hyp tag).
+- V1 (ensures at return, D-M20): done. Callee ensures after a call: done (D-P83, hyp tag `ens`).
 - V2 (debit, encode/decode, fib_iter, sum_to as certificates with mutants): partly.
   - debit and encode/decode: proved (`ok_debit`, `ok_encode`), with refusals for a weaker invariant and a weaker requires
     (`bad_debit_inv`, `bad_encode_req`). Done.
@@ -2538,3 +2538,80 @@ Gates, before -> after: `check_proof.sh` 306 pass, 0 fail -> 316 pass, 0 fail (n
 `check_vfy` corpus 217 same, 0 diff -> 217 same, 0 diff; mutants 684 same -> 684 same; rux mutants 7 same -> 7 same. `check_rux.sh` 240 pass.
 `rux` rebuilt by `rulc selfhost/rux.rux` is a fixpoint (a second build is byte for byte equal). `check_rux_comments.sh` fails in the same way
 before and after (one comment line of rux.rul, `fn_dense`), not caused by this change.
+
+## 49. D-P78 to D-P84: the remaining algebraic operations
+
+The operations of memsafe-complete.md section 3: division and remainder, bit operators and shifts, i64 wrap-around, polynomial equalities, the
+ensures of a callee. No kernel rule line is added. The kernel changes are a bound on a product (K-5), the limit of terms (8 to 15) and one hyp tag
+(`ens`). oblig.rux: 3986 -> 3996 lines (cap 4000).
+
+The trust boundary is that of D-M17: the kernel checks the premise obligations and the certificate, and takes the hyps as given. Each `ssa` fact schema
+of the generator below is a Lean theorem over the L0 operators (`lean-proof/RulSem/OpFacts.lean`). That the generator writes the premises
+is tested, not proved: mutants `op-unchecked` and `op-premises` of check_proof.sh, and the random test described under "Evidence".
+
+- D-P78. Division, remainder, bit operators and shifts are facts of the generator, not kernel rules.
+  Reason: the facts are linear in the operands and in one atom for the result, so R1 uses them as they are, and the kernel has 4 free lines.
+  Other choice: a rule per operator in the kernel. It does not fit in the cap; raising the cap makes the trusted part larger for facts that Lean already
+  proves once. Example: `tab[x % n]` with 0 <= x, 1 <= n <= 16 needs the two facts r >= 0 and n - 1 - r >= 0 and two obligations (x >= 0, n - 1 >= 0).
+  Facts (each line: premise, checked by the kernel => fact):
+  - `x / d`, `x % d`, literal d >= 1: x = d*q + r, |r| <= d - 1, for every x; x >= 0 => r >= 0, q >= 0.
+  - `x / y`, `x % y`: x = y*q + r (a monomial); x >= 0 => 0 <= r <= x, -x <= q <= x; y >= 1 => |r| <= y - 1; both => q >= 0; |x| <= 2^24 => |q|, |r| <= 2^24.
+  - a form whose coefficients are all divisible by d, or two constants: the exact result.
+  - `x & y`: y >= 0 => 0 <= r <= y (and the same for x). `x | y`: both >= 0 => r >= x, r >= y, r <= x + y. `x ^ y`: both >= 0 => 0 <= r <= x + y.
+    Both <= 2^k - 1 => r <= 2^k - 1 for `|` and `^`.
+  - `x << y`: 0 <= x <= 2^24, 0 <= y <= K <= 24 => x <= r <= 2^K * x; `1 << y` >= y + 1.
+  - `x >> y`: x >= 0 => 0 <= r <= x for every count; a literal count n >= 1 => r >= 0, and n >= 40 => r <= 2^(64-n) - 1, for every x.
+    `x >>s n`: x = 2^n * q + r, 0 <= r <= 2^n - 1, for every x.
+  - The same operator on the same operands is one atom, so `ensures result == x % n` meets the `x % n` of the body.
+- D-P78a. A dividend that may be negative is not an error any more. Until now `x % 16` of such an x was refused (kind 10). Other choice: keep the refusal.
+  Example: `let r = x % 16  if r < 0 { return tab[r + 16] }  return tab[r]` is safe and was refused (`ok_div_neg`). `tab[x % 16]` alone is still
+  refused, at the index (`bad_div_neg`: x = -1 gives -1). The text of `bad_divmod_sign` changes for this reason; it is still refused.
+- D-P78b. No obligation that a divisor is not zero. Division by zero stops the program with trap 72 and reads no memory, so it is outside the claim
+  (memory safety). Other choice: an obligation. Then `total / n` in a program that never checks n stops building although it cannot touch memory.
+- D-P78c (K-5, kernel fault, fixed). `ob::xprod` multiplied three integers of the file, up to 2^72, in i64. `-65536 * 2^24 * 2^24` wrapped to 0
+  and the kernel accepted `-65536 * (i*i) >= 0`, which is false (`mutants/r12_wrap`, accepted before: `proved 2`). A partial product above 2^28 is
+  now refused, so every sum stays below 2^63 (Lean `xprod_fits`). Other choice: a smaller limit for all integers of the IR (2^20). Then the bound
+  2^24 of the operands (D-M14) is no longer printable and every arithmetic obligation is lost. Mutant `r12-wrap`: without the bound the kernel accepts it.
+- D-P79. An operation does not wrap when its integer result lies between two values of the program. D-M14 asks |operand| <= 2^24, so `i + 1` with
+  i < n and no bound of n was opaque. Now, in this order: both operands within 2^24 (as before); both operands with a known power-of-two size,
+  sum at most 2^62 (`a*b + c` with a, b, c <= 100000); a difference of two values >= 0; lo <= result <= hi with lo and hi each a constant or a
+  64-bit value in scope (`i <= i + 1 <= n`). The bounds are obligations. Otherwise the result is opaque: no fact, always sound.
+  Other choice: take the integer fact without a proof. Example: `if i + 1 < 16 { tab[i] }` with i = 2^63 - 1: i + 1 is -2^63, the guard holds and the index
+  is out of range (`bad_wrap_guard`, trap 71 at run time). Another choice: model `mod 2^64` in the kernel. Then every sum needs a case split
+  on the wrap, and `x + 1 > x` stays unprovable, which is right, for a much larger kernel. The quotient of `x / y` is not used as hi or lo: MIN / -1 is 2^63.
+- D-P79a. Contracts use the same size rule. `ensures result == x*x + 2*x + 1` with x <= 100 was refused because no fact bounds x*x by 2^24, although it
+  cannot wrap: `ok_square` is now proved (its `.err` is gone). The `bad_ctr_over_*` programs are still refused.
+- D-P80 (generator fault, fixed). A comparison of `f64` gives no fact. The generator took `a < n` false as `a >= n`; with n = NaN every comparison
+  is false, the facts contradict each other and any index was accepted (`bad_float_guard`: was `proved 2`, trap 71 at run time). The lowering now records the
+  type of each operator. Other choice: only `<` true gives a fact, `<` false none. Sound, but rounding still makes `x + 1.0 > x` false for large x.
+- D-P81 (generator fault, fixed). Every conjunct of a requires has an obligation at the call. `a != 0`, `a == 1 || a == 2`, a `bool` and a comparison of
+  `f64` gave none, and an accepted program has no run-time check of its requires: `f(0)` ran with `requires a != 0` (`bad_req_ne`, `bad_req_or`: was
+  `proved 0`). Now `!=` is proved on one side, `||` by one disjunct or by the split of `ob_ens_or`; for a `bool` or an `f64` the generator
+  refuses, so the program keeps its run-time checks. Other choice: assume them with a tag. Then the caller breaks the contract and nothing reports it.
+  A guard or a contract `a != b` with a >= b known gives a >= b + 1 (`n != 0` and n >= 0 give n >= 1).
+- D-P82. Polynomial equalities. (1) R12 takes any equality hyp A = L from the generator, not only A = B: after `while i < 10` with i <= 10 the goal
+  i*i == 100 becomes 100 == 100 (`ok_pin_exit`, `ok_pin_big`), and i + 1 = n gives (n-1)*(n-1) (`ok_pin_shift`). The kernel had this rule (D-P76).
+  (2) At most 15 terms in a form, not 8: `(a+b+c+1)*(a+b+c+1)` has 10 (`ok_many_terms`). 15 and not 16: a certificate of R9 has up to 69 forms and
+  the accumulator TOUCHN is 2048 names (it was 1024); 64 terms would need 69 * 64 = 4416 names and the kernel would stop with trap 71 on a valid file.
+  (3) The simplex gives up when an entry passes 2^31. It now tries again with the constants divided by 2^6 and 2^12, rounded to the safe side; the integers
+  found are checked exactly by the generator and by the kernel. Other choice: 128-bit entries. Slower, and not needed for the case that is open:
+  sum_to with n <= 1000 is proved (`ok_sum_thousand`, was refused). The invariant writes the bound of s before `2 * s`: contract checks run left to right
+  (D-P65), so `pending/ok_sum_to.rux`, which writes it after, is still refused; the messages name the multiplication and the invariant.
+  (4) Before the search of small coefficients the simplex decides that no certificate exists. The certificates found are the same, byte for byte.
+- D-P83. After a call the ensures of the callee are hyps with the tag `ens`, with result := the returned value and the parameters := the arguments
+  (D-M20 closed). They are proved at each return of the callee, and their run-time checks stay. The kernel lists them (`assume ens ...`).
+  A clause that names a parameter the callee assigns is skipped: `fn step(n) ensures result > n { n = 0  return 1 }` is proved for the last value of n, and
+  step(20) returns 1 (`bad_ens_param`; mutant `op-ensparam` accepts a wrong index). A clause that reads a region or a length is skipped.
+  Other choice: refuse a function that assigns a parameter named in its ensures. That stops programs that build today. A tag of its own and not `ssa`:
+  with `ssa` the list of assumptions of a proved program would not show that it rests on the ensures of another function.
+- D-P84. Expected outputs changed: 13 `ok_*.out` and 3 `.oblig` gain obligations or `ens` lines (no proof was lost), 3 `bad_*.err` lose lines
+  (`bad_shr_neg` and `bad_square` report only what is really open), 2 mutants name the new tag. The mutant `r12-rename` now turns off both producers of R12.
+
+Evidence. `check_proof.sh` 317 pass, 0 fail -> 385 pass, 0 fail. Random test (not in the repository): programs with random operators, guards, loops,
+calls and edge arguments; each one the kernel accepts runs with all run-time checks on, for up to 12 argument tuples. The last version
+of the generator: 396 accepted programs of about 6250, no trap 71 and no exit 63 (earlier versions of this change: 648 more, none). The same test with the premises removed from the generator finds 51 such programs in 12 seconds.
+
+Open. The generator facts are not checked by the kernel (D-M17), and Lean does not prove that an unassigned parameter keeps its value through a body. An
+upper bound of a product of two variables (`a*b <= 100` from a, b <= 10) is not derived, except for a square (D-P76) or from an equality. Constants above 2^24
+stay opaque in contracts. A requires `a == 1 || a == 2` is proved at the call and gives no fact in the body. An ensures over a region gives
+no fact after the call.
