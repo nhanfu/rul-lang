@@ -375,6 +375,7 @@ const G_CORO_RES = 1015
 const G_CORO_RR = 1016
 # set while io_async lowers its arguments: a coroutine handle there is passed as its site value (D12-8)
 const G_CORO_MOVE = 1017
+const G_HWORK = 1018
 const E_IFV = 40
 const FN_WORK = 15
 const ENUM_TAB = 128
@@ -1476,6 +1477,8 @@ K_S668 = "MaskNot"
 K_S669 = "sys_close"
 K_ISOL = " fg=15"
 K_S670 = "coro_resume takes one handle, an i64 value:"
+K_SLOTS = "slots"
+K_S671 = "a worker fn that receives a coroutine handle must declare this region in effects(...):"
 K_PUNCT ="<<=1\x03>>=2\x03->\x00\x10\x02=>\x00\x11\x02==\x00\x22\x02!=\x00#\x02<=\x00 \x02>=\x00!\x02<<\x00\x1b\x02>>\x00\x1c\x02&&\x00&\x02||\x00'\x02+=\x00)\x02-=\x00*\x02*=\x00+\x02/=\x00,\x02%=\x00-\x02&=\x00.\x02|=\x00/\x02^=\x000\x02..\x003\x02::\x004\x02:\x00\x00\x0c\x01{\x00\x00\x05\x01}\x00\x00\x06\x01(\x00\x00\x07\x01)\x00\x00\x08\x01[\x00\x00\x09\x01]\x00\x00\x0a\x01,\x00\x00\x0b\x01;\x00\x00\x0d\x01@\x00\x00\x0e\x01.\x00\x00\x0f\x01=\x00\x00\x12\x01+\x00\x00\x13\x01-\x00\x00\x14\x01*\x00\x00\x15\x01/\x00\x00\x16\x01%\x00\x00\x17\x01&\x00\x00\x18\x01|\x00\x00\x19\x01^\x00\x00\x1a\x01<\x00\x00\x1e\x01>\x00\x00\x1f\x01!\x00\x00(\x01"
 }
 
@@ -3265,6 +3268,9 @@ fn rx::find_region(p0: i64) -> i64 {
       if rx::reg_worker_ok(i) == 0 {
         rx::cfailt(p0, "K_S79.off", "K_S79.len")
       }
+      if (r_globals[G_HWORK] == 1) && (rx::eff_slot(r_globals[G_CURFN], i) == 0) {
+        rx::cfailt(p0, "K_S671.off", "K_S671.len")
+      }
     }
   }
   return i
@@ -3285,6 +3291,92 @@ fn rx::region_named(p0: i64) -> i64 {
     i = i + 1
   }
   return -1
+}
+
+# eff_slot(f, r): 1 when the effects clause of fn f names the slot of region r
+fn rx::eff_slot(f: i64, r: i64) -> i64 {
+  var t = r_funs[(f << 4) + "FN_EFF"]
+  if t == 0 {
+    return 0
+  }
+  let end = r_funs[(f << 4) + "FN_EFFN"]
+  var list = 0
+  loop {
+    break if !(t < end)
+    if (rx::tkeq(t, "K_S43.off", "K_S43.len") == 1) || (rx::tkeq(t, "K_SLOTS.off", "K_SLOTS.len") == 1) {
+      list = 1
+    } else {
+      if r_toks[(t << 2) + "TK_KIND"] == "T_INT" {
+        if (list == 1) && (rx::tkint(t) == rx::tkint(r_regs[(r << 3) + "R_SLOT"])) {
+          return 1
+        }
+      } else {
+        if !(r_toks[(t << 2) + "TK_KIND"] == "T_COMMA") {
+          list = 0
+        }
+      }
+    }
+    t = t + 1
+  }
+  return 0
+}
+
+# let_coro(at, name): 1 when the enclosing fn of token `at` has `let name = io_coroutine` before it
+fn rx::let_coro(at: i64, name: i64) -> i64 {
+  var t = at
+  loop {
+    break if !(0 < t)
+    t = t - 1
+    break if rx::tkeq(t, "K_S113.off", "K_S113.len") == 1
+    if rx::tkeq(t, "K_S52.off", "K_S52.len") == 1 {
+      if (rx::tkeqt(t + 1, name) == 1) && (rx::tkeq(t + 3, "K_S646.off", "K_S646.len") == 1) {
+        return 1
+      }
+    }
+  }
+  return 0
+}
+
+# handle_worker(f): 1 when some io_async of the program passes a coroutine handle to the worker fn f
+fn rx::handle_worker(f: i64) -> i64 {
+  if !(r_funs[(f << 4) + "FN_WORK"] == 1) {
+    return 0
+  }
+  let name = r_funs[(f << 4) + "FN_TOK"]
+  let n = r_globals[G_NT]
+  var t = 0
+  loop {
+    break if !((t + 1) < n)
+    if (rx::tkeq(t, "K_S581.off", "K_S581.len") == 1) && (r_toks[((t + 1) << 2) + "TK_KIND"] == "T_LPAREN") {
+      var u = t + 2
+      var depth = 0
+      loop {
+        break if !(u < n)
+        let k = r_toks[(u << 2) + "TK_KIND"]
+        break if (depth == 0) && (k == "T_COMMA")
+        if k == "T_LPAREN" {
+          depth = depth + 1
+        }
+        if k == "T_RPAREN" {
+          depth = depth - 1
+        }
+        u = u + 1
+      }
+      if ((u + 3) < n) && (rx::tkeqt(u + 1, name) == 1) {
+        u = u + 3
+        loop {
+          break if !(u < n)
+          break if !(r_toks[(u << 2) + "TK_KIND"] == "T_LPAREN")
+          u = u + 1
+        }
+        if rx::let_coro(t, u) == 1 {
+          return 1
+        }
+      }
+    }
+    t = t + 1
+  }
+  return 0
 }
 
 # reg_worker_ok(r): 1 for a plain region whose minimum length is the literal 0
@@ -5565,6 +5657,9 @@ fn rx::io_task(ik: i64, iv: i64, f: i64, rest: i64) -> i64 {
         if (-1) < e {
           if r_vars[(e << 3) + "V_TYPE"] == "Y_CORO" {
             r_globals[G_ISOL] = 0
+            if rx::handle_worker(f) == 0 {
+              rx::cfailt(tok, "K_S671.off", "K_S671.len")
+            }
           }
         }
       }
@@ -12859,6 +12954,41 @@ fn rx::worker_regs() -> i64 {
   return c
 }
 
+# gen_regs(): the number of regions the compiler declares (coroutine records and scratch cells)
+fn rx::gen_regs() -> i64 {
+  var j = 0
+  var c = 0
+  let n = r_globals[G_NREG]
+  loop {
+    break if !(j < n)
+    if (r_regs[(j << 3) + "R_FLAGS"] & RG_GEN) == RG_GEN {
+      c = c + 1
+    }
+    j = j + 1
+  }
+  return c
+}
+
+fn rx::put_gen_effect() -> i64 {
+  var j = 0
+  var c = 0
+  let n = r_globals[G_NREG]
+  rx::puts("K_S532.off", "K_S532.len")
+  loop {
+    break if !(j < n)
+    if (r_regs[(j << 3) + "R_FLAGS"] & RG_GEN) == RG_GEN {
+      if 0 < c {
+        rx::putc("C_COMMA")
+      }
+      c = c + 1
+      rx::putt(r_regs[(j << 3) + "R_SLOT"])
+    }
+    j = j + 1
+  }
+  rx::puts("K_S533.off", "K_S533.len")
+  return 0
+}
+
 fn rx::put_fn_table() -> i64 {
   var i = 0
   var j = 0
@@ -12914,10 +13044,30 @@ fn rx::put_fn_table() -> i64 {
         let ycw = r_funs[(i << 4) + "FN_WORK"] == 3
         let noreg = noreg0 || ((yw || ycw) && (rx::worker_regs() == 0))
         let eff0 = r_funs[(i << 4) + "FN_EFF"]
+        let yh = rx::handle_worker(i)
         if 0 < eff0 {
-          rx::put_effect(eff0, r_funs[(i << 4) + "FN_EFFN"], nt)
+          let both = (yh == 1) && (0 < rx::gen_regs())
+          if both && (rx::tkeq(eff0, "K_S219.off", "K_S219.len") == 1) {
+            rx::put_gen_effect()
+          } else {
+            rx::put_effect(eff0, r_funs[(i << 4) + "FN_EFFN"], nt)
+            if both {
+              rx::putnl()
+              rx::puts("K_S530.off", "K_S530.len")
+              rx::put_fname(nt)
+              rx::putsp()
+              rx::put_gen_effect()
+            }
+          }
         } else {
-          if noreg {
+          if yh == 1 {
+            if rx::gen_regs() == 0 {
+              rx::puts("K_S531.off", "K_S531.len")
+              rx::puts("K_S533.off", "K_S533.len")
+            } else {
+              rx::put_gen_effect()
+            }
+          } else { if noreg {
             rx::puts("K_S531.off", "K_S531.len")
           } else {
             rx::puts("K_S532.off", "K_S532.len")
@@ -12938,6 +13088,7 @@ fn rx::put_fn_table() -> i64 {
             }
           }
           rx::puts("K_S533.off", "K_S533.len")
+          }
         }
         rx::putnl()
     }
@@ -13004,6 +13155,7 @@ fn rx::lower_fn(p0: i64) -> i64 {
   let cwk = r_funs[(r_globals[G_CURFN] << 4) + "FN_WORK"]
   r_globals[G_CURKERN] = i64(cwk == 2)
   r_globals[G_CURWORK] = i64(cwk == 1)
+  r_globals[G_HWORK] = rx::handle_worker(r_globals[G_CURFN])
   r_globals[G_KLT] = 0
   if hdl == 2 {
     rx::puts("K_S535.off", "K_S535.len")

@@ -188,8 +188,9 @@ becomes -1 before the multiplication and traps with exit 71. Tests: `tests/attac
 `tests/rux/enum_payload_match` and `pool_tree_sum` changed with it.
 
 Found: a task run inline (`io_blocking`, `io_evented`) read, wrote and freed the caller's regions. Fixed for calls
-without a coroutine handle (`rux-io.md`, last section); tests `tests/attack/*thrinline*`. Still open: an inline worker
-that receives a coroutine handle shares all of the caller's regions.
+without a coroutine handle (`rux-io.md`, last section); tests `tests/attack/*thrinline*`. An inline worker that
+receives a coroutine handle shares only the regions named in its `effects(...)` clause; tests
+`tests/attack_div/*coroeff*`, mutant `golden/vfy/mutants/rux/coro_handle_undeclared.rl`.
 
 Exception: an `extern` call can be given a length larger than the buffer (`memset(mut(b, 0, 16), 65, 10000000)`
 crashes). The signature names types only (`mut`, `ro`, `i64`), so no rule can tell which argument is the length
@@ -210,7 +211,6 @@ Open, not done:
 - Fixed: a region receive takes the channel maximum. `move(a, b)` swaps the buffers, so `b` can hold a buffer smaller than its declared maximum; `drop(b)` keeps that buffer. `cg::g_chan` (`x64.rux`) now compares the capacity of the destination with the channel maximum before the receive and, when it is smaller, maps a fresh zeroed buffer of the channel maximum and sets base and capacity. `vfy` already refuses a destination whose declared maximum is below the channel maximum (`golden/vfy/mutants/rux/recv_small_dest.rl`, `tests/attack/refuse_recv_small_dest`), so the new buffer never exceeds the declared maximum. Tests: `ok_recv_option1`, `ok_rgnmove_07_recv`, `ok_rgnmove_09_recv` (value 3). Known cost: the replaced buffer is not unmapped (it may be a `--shared` buffer or a task buffer), so each move that shrinks a region followed by a receive leaks one mapping.
 - STDIO and `SysExit`: decided to keep the rule (lead, after the cost measurement: 8 `vfy` mutants change, 4 stop
   rejecting; `check_proof` 2 warning texts change). `ok_02_param_req` stays open.
-- An inline worker that receives a coroutine handle still sees the caller's regions.
 - An `extern` buffer has no length in the signature; checking it needs new syntax.
 - A buffer parameter of a `--shared` export can be grown past the caller's buffer (seen in the code, no test).
 

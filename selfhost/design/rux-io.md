@@ -675,5 +675,9 @@ call with `fg=15`, and the x86_64 backend gives the call fresh, empty buffers fo
 starting state as a spawned task) and restores the caller's regions after it returns. Without this the worker read,
 wrote and freed the caller's regions, against D4 and S1.
 
-Exception: a call that receives a coroutine handle is not marked, because the coroutine state lives in regions that
-move with the handle (V2-2). Such a worker still sees all of the caller's regions.
+A call that receives a coroutine handle is not marked, because the coroutine state lives in regions that move with
+the handle (V2-2). The footprint of such a worker is therefore only the regions the compiler declares plus the slots
+of its `effects(...)` clause. A declared region is the caller's buffer, not a fresh one. `rux` refuses a direct use of
+an undeclared region; `vfy` refuses an indirect one (a helper or a `coro_resume` whose footprint holds the region), so
+a worker that resumes a coroutine must declare every region in the footprint of that coroutine. `vfy` does not know
+about handles: it only checks the footprint that `rux` writes.
