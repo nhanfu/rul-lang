@@ -310,6 +310,37 @@ theorem ne_ge {a b : Int} (h : a ≠ b) (hg : 0 ≤ a - b) : 0 ≤ a - b - 1 := 
 /-- `<` of the semantics is `<` of the signed values. -/
 theorem slt_iff (a b : I64) : a.slt b = true ↔ a.toInt < b.toInt := by simp [BitVec.slt]
 
+/-- `|r| <= m` for a constant bound `m` of `|x|`, every divisor. -/
+theorem rem_mag {a : I64} (b : I64) {m : Int} (h1 : -m ≤ a.toInt) (h2 : a.toInt ≤ m) :
+    -m ≤ (a.srem b).toInt ∧ (a.srem b).toInt ≤ m := by
+  rw [rem_toInt]
+  have p := fun (x : Int) (hx : 0 ≤ x) => tmod_le_self b.toInt hx
+  have q := fun (x : Int) (hx : 0 ≤ x) => Int.tmod_nonneg b.toInt hx
+  rcases le_total 0 a.toInt with h | h
+  · have := p _ h; have := q _ h; omega
+  · have h' : 0 ≤ -a.toInt := by omega
+    have h3 := p _ h'; have h4 := q _ h'
+    rw [Int.neg_tmod] at h3 h4; omega
+
+/-- A form with every coefficient divisible by the literal `d >= 1`: the quotient is exact, the remainder is 0. -/
+theorem div_exact {x k d : Int} (hd : 1 ≤ d) (h : x = d * k) : x.tdiv d = k ∧ x.tmod d = 0 := by
+  subst h
+  exact ⟨Int.mul_tdiv_cancel_left _ (by omega), Int.mul_tmod_right _ _⟩
+
+/-- The difference of two values that are not negative does not wrap. -/
+theorem sub_nonneg_exact {a b : I64} (ha : 0 ≤ a.toInt) (hb : 0 ≤ b.toInt) :
+    (a - b).toInt = a.toInt - b.toInt := by
+  rw [BitVec.toInt_sub]
+  have h1 := (word_range a).2
+  have h2 := (word_range b).2
+  exact bmod_exact (by omega) (by omega)
+
+/-- The product of two values that are not negative is not negative. -/
+theorem mul_sign {x y : Int} (hx : 0 ≤ x) (hy : 0 ≤ y) : 0 ≤ x * y := Int.mul_nonneg hx hy
+
+#print axioms rem_mag
+#print axioms div_exact
+#print axioms sub_nonneg_exact
 #print axioms divmod_eq
 #print axioms or_pow
 #print axioms xor_pow
