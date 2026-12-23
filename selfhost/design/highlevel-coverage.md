@@ -139,7 +139,7 @@ narrower is an error; wider is a warning. A reviewer sees least privilege in the
 |---|---|
 | `ffi N lib= sym= params= ret= worker_safe=` | `extern "libcrypto.so.3" fn SHA256(ro, i64, mut) -> void` (`worker_safe` flag) |
 | `RegionLease`, `FfiBuf`, `FfiCall`, `RegionEndLease` | `SHA256(ro(in, 0, n), n, mut(out, 0, 32))`; `nul(r, off, len)`; `null`. Compiler orders lease and checks aliasing |
-| `c_export` + RLFX | `c_export fn rul_scale_sum(buf_ro(0), buf_mut(1), i64) -> i64` |
+| `c_export` + RLFX | `c_export fn rul_scale_sum(buf_ro(0), i64) -> i64` writes its result into the library's own region; `c_export fn rul_scale_sum_get(i64) -> i64` reads it back. `buf_mut` is refused at build time in a `--shared` library |
 | `cap FFI` | from `cap auto` |
 
 ### 4.7 Modules

@@ -180,7 +180,8 @@ it as well as the declared maximum; past it they trap with exit 74. Tests: `test
 
 Not covered by this fix (found by reading, no test): in a `--shared` export, a buffer parameter binds the caller's
 pointer and length but keeps the declared maximum as capacity, so `new` or `grow` on it can pass the caller's buffer.
-A region moved out of a buffer parameter also keeps the caller's pointer across calls.
+A region moved out of a buffer parameter also keeps the caller's pointer across calls. Both points are closed by the
+decision on `buf_mut` below: a `--shared` export takes no writable caller buffer.
 
 Found: an index into a union region was multiplied by the element size before the bounds check, so a large index
 wrapped back into the region and read or wrote another element. Fixed in `rux`: an index not below the element count
@@ -230,13 +231,13 @@ Fixed or decided:
   the frame of the export belongs to another thread. Tests: `tests/shared` (`run.sh`).
 - a buffer parameter of a `--shared` export could be grown past the caller's buffer. `cg::sh_bind` set the base and
   the length of the slot but left the capacity at the declared maximum; the capacity is now the caller's element count,
-  so `new` and `grow` past it trap with 74, the status of the export. Test: `tests/shared/param_grow`.
+  so `new` and `grow` past it trap with 74, the status of the export. Test: `tests/shared/param_grow` (removed by the `buf_mut` decision below).
 - after a `--shared` export returned, the library kept the address of the caller's buffer, and a later export that used
   the slot as its own region wrote into it, also after the caller had freed it. `cg::sh_bind` now keeps the library's own
   buffer of the slot (`cg::sh_save`, `RT_UNB` in the runtime block) and `rt_unbind` (`rt/sys.S`) gives it back when the
   export returns (`cg::sh_wrap`) and when it traps (`cg::sh_trap`), to the slot that holds the caller's buffer at that
   moment. When a receive replaced the caller's buffer, the replacement is unmapped. The later export then runs on its own
-  buffer. Tests: `tests/attack/ok_sharedstale_01` to `05` (libraries with a host program, see `run.sh` there).
+  buffer. Tests: `tests/attack/ok_sharedstale_01` to `05` (libraries with a host program, see `run.sh` there; 03 and 05 were removed and 01, 02, 04 rewritten without `buf_mut` by the decision below).
 - host threads calling a `--shared` library at once crashed (exit 139 with 2 or 8 threads): the runtime block, the Rul
   stack, the saved frame for traps (library words `SH_RT`, `SH_STK`, `SH_LAND`), `RT_DEPTH`, `RT_UNITS` and the
   `RT_UNB` record of `cg::sh_bind` were one copy for the process. Decision of the lead (option 2, per-thread state):
@@ -253,12 +254,23 @@ Fixed or decided:
   Still open: a block is unmapped at the next first call of another thread, not when its thread ends (the library has
   no hook at thread exit); a block that spawned tasks (its task table is set) or that belongs to the parent of a `fork`
   is kept, not unmapped; a task handle is valid only in the host thread whose call spawned it.
-- BUG (open, not fixed): the typestate rule for shared writable buffers does not hold across host threads. A
-  `buf_mut` parameter makes the export hold the caller's buffer as `owned` for the call, so two calls must not hold one
-  buffer at once; but two host threads that pass the same writable buffer to one export at once are not refused: `rux`,
-  `asm`, `vfy` and `x64` accept the library, and the host runs with exit 0 (the two calls write the same cells).
-  Neither `rux` nor `vfy` sees the host program, so no build-time rule can refuse it as the library is built today.
-  Case: `tests/attack/refuse_shared_same_buffer` (fails in `run.sh` as a bypass until this is decided).
+- BUG (closed by the rule below): two host threads that passed the same writable buffer (`buf_mut`) to one export at
+  once were not refused: `rux`, `asm`, `vfy` and `x64` accepted the library, and the host ran with exit 0 (the two calls
+  wrote the same cells). Case: `tests/attack/refuse_shared_same_buffer`, now REFUSED at compiler.
+- Decision (lead, final): a `c_export` function in a `--shared` library must not take a `buf_mut` parameter. It is
+  refused at build time: by `rux` at the `c_export` attribute (`rx::refuse_bufmut` in `selfhost/rux.rux`, every build,
+  since `rux` does not know the build mode), and by `vfy --shared` in the export record (`vf::e_bufmut` in
+  `selfhost/vfy.rux`, `rlfx_rec`, for a `.rul` input). The message names the symbol and the parameter. `buf_ro` stays
+  allowed. Callers get results by the library writing into its own region and the host reading it through a separate
+  call (a getter or a read-only export), so no writable caller memory crosses a call. Consequences: the same-buffer bug
+  is closed by the rule; the overlap-table design (a runtime table of caller buffers that two host threads may not
+  share) is not needed; the stale-pointer fix (`cg::sh_bind`, `rt_unbind`, `ok_sharedstale_*`) stays, because a `buf_ro`
+  caller buffer is still bound and released per call. Regions of a `--shared` library are per host thread (see above),
+  so a getter reads the value that the same thread wrote. Test cases rewritten without `buf_mut`: `ok_shared_threads_2`,
+  `ok_shared_threads_8`, `ok_shared_threads_reclaim`, `ok_sharedstale_01_return`, `ok_sharedstale_02_trap`,
+  `ok_sharedstale_04_two`; deleted: `ok_sharedstale_03_moved` (a move of a leased buffer is refused: "region b is written
+  while it is leased") and `ok_sharedstale_05_replaced` (a receive into a leased region is refused: "a region is in the wrong owned or leased state"), and
+  `tests/shared/param_grow` (its capacity check is for a writable caller buffer, which no longer exists).
 
 Fixed: `cap auto` now sees a call through a function table. `rx::ft_edges` (called from the `call ops[i](...)`
 lowering) adds a call edge from the current function to every member of the table, so a cycle through a table
