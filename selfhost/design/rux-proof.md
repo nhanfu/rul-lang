@@ -2184,3 +2184,28 @@ Open, found in this run, not fixed: an index inside a contract has no bounds obl
 (`requires a[i] == a[i]`, i = 100: accepted, traps 71). See `rux-semantics-l0.md` section 8 (H1 to H3).
 
 L0: design written (`rux-semantics-l0.md`), no Lean code.
+
+## 37. H1: an index inside a contract (start commit dc6bfca)
+
+A contract runs (D-M16), so `R[e]` in a `requires`, an `ensures`, an `invariant` or the bound of a `forall` is a real
+access. Before this run it had no obligation: `requires a[i] == a[i]` with `i = 100` was accepted and trapped 71.
+
+- D-P65. The generator writes the two bounds obligations (kind 1, and the overflow obligations of the index arithmetic)
+  for every index of a contract, with the body path (`ob_bounds`, integer arithmetic as in the body). Facts allowed: the
+  state at that point and the parts of the contract checked before it at run time (earlier clauses, and the left side of
+  a top-level `&&`). No other operator short circuits (D-P64). In an invariant they are written once, at the head of an
+  arbitrary iteration (the first iteration is one of them). An `if` expression or a cross call in the bound of a `forall`
+  is refused. A clause with a spec call is not executed, but gets the obligations too (stricter).
+  TCB: +0 kernel lines (`oblig.rux` 3997, cap 4000, D-P50; no new rule, D-P17 not used). The generator's trusted
+  "obligation list is complete" now covers contracts.
+
+Tests: `ok_ctr_req`, `ok_ctr_inv`, `bad_ctr_{req,order,or,inv,ens,forall}.rux` (.err), `bad_ctr_ifv` (.gerr), and four
+mutant generators in `check_proof.sh` (obligations off everywhere, in requires, in ensures, in invariant): each one
+accepts its fixture.
+
+The 198 region files of section 36: 73 accept, 39 refuse, 86 outside, before and after; no file changed class.
+
+`proved N` grows for programs with an index in a contract (the assume lines do not change): `ok_cells_two_fns` 8 -> 16,
+`ok_frame_req` 13 -> 21, `ok_if_else_keep` 10 -> 12, `ok_if_keep` 8 -> 10, `ok_req_index` 8 -> 12, `ok_same_index`
+8 -> 14, `ok_split_frame` 26 -> 36.
+

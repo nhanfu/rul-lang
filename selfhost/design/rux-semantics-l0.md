@@ -72,7 +72,7 @@ Configuration: `(code, locals, regions, stack, trace)`. A step is deterministic 
 - `new(R, n)`: trap 74 unless `min <= n <= max`; the contents become `n` zeros. `grow(R, k)`: trap 74 if `k < 0` or
   `len + k > max`; returns the new length. `free(R)`, `drop(R)`: length 0 (only `min = 0`).
 - Contracts are run-time checks **and** they execute: an index in a `requires`, `ensures` or `invariant` is a real
-  access (see section 8, open hole H1).
+  access (see section 8, H1, closed by D-P65).
 
 ## 6. Rul semantics
 
@@ -124,10 +124,10 @@ The obligation list itself must be complete: **every access of the program has i
 a kernel property. L1 needs either a proof about the generator's traversal, or an independent Lean function that
 lists the accesses of the source and compares them with the certificate. The second is smaller and is recommended.
 
-Open holes found so far (they make the claim of section 1 false today):
+Holes found so far (the open ones make the claim of section 1 false today):
 
-- H1. An index inside a contract has no bounds obligation. `requires a[i] == a[i]` with `i = 100` is accepted and
-  traps 71 (measured at run 28). The fix is to write bounds obligations for the accesses of every contract.
+- H1. CLOSED (D-P65, `rux-proof.md` section 37). An index inside a contract had no bounds obligation:
+  `requires a[i] == a[i]` with `i = 100` was accepted and trapped 71. Every index of a contract now has its obligations.
 - H2. vfy accepts a constant index past the region size (V-1 of the plan). Waits for approval: it changes a frozen
   behaviour.
 - H3. Ranges given to builtins and FFI buffers (`sys_write(fd, R, off, n)`, `ro(R, off, n)`) have no obligation;
@@ -137,4 +137,4 @@ Open holes found so far (they make the claim of section 1 false today):
 
 1. H3: are builtin and FFI ranges inside the claim? Recommended: inside, as a later L2 item.
 2. Completeness of the obligation list: the independent Lean lister (recommended) or a proof about `rux.rux`.
-3. Contracts (H1): obligations (recommended) or refuse an index in a contract.
+3. Contracts (H1): decided, obligations (D-P65).
