@@ -192,16 +192,19 @@ without a coroutine handle (`rux-io.md`, last section); tests `tests/attack/*thr
 receives a coroutine handle shares only the regions named in its `effects(...)` clause; tests
 `tests/attack_div/*coroeff*`, mutant `golden/vfy/mutants/rux/coro_handle_undeclared.rl`.
 
-Exception: an `extern` call can be given a length larger than the buffer (`memset(mut(b, 0, 16), 65, 10000000)`
-crashes). The signature names types only (`mut`, `ro`, `i64`), so no rule can tell which argument is the length
-without new syntax. Foreign functions are in the trusted base.
+Exception (closed): an `extern` call could be given a length larger than the buffer (`memset(mut(b, 0, 16), 65, 10000000)`
+crashed). The syntax decision is `bytes(k)` on an extern parameter: that argument is a byte count which must lie in
+0..L, where L is the length of the buffer passed as argument k (0-based, which must be a `ro` or `mut` buffer). The
+compiler lowers the check to two `FfiBuf` descriptors of length 0 (offsets `L - count - 1` and `count - 1`, in the
+mode of the buffer), so the existing slice check traps with 71 exactly when the count is negative or above L. A
+constant count above L is refused by `vfy` (`FfiCall byte count bytes(k) ...`). `vfy` does not verify the runtime
+check for a non-constant count; that rests on the lowering in `rux.rux`. Foreign functions are otherwise in the
+trusted base. Tests: `tests/attack/ok_extern_bytes_*`, `tests/attack/trap_extern_bytes_*`,
+`tests/attack_div/refuse_ffitrust_01_memsetlen`; mutant `golden/vfy/mutants/rux/ffi_bytes_over.rl`.
 
 Attack run results that are not memory bugs: an unbounded spawn loop runs under `DIVERGE`; `join` of a forged or
 already joined handle returns -3 (checked in `rt/sys.S`). A `requires` check needs no
 capability (`FailExit`), so a `cap NONE` program with a `requires` is accepted.
-
-Open, not done:
-- An `extern` buffer has no length in the signature; checking it needs new syntax.
 
 Fixed or decided:
 - `ok_02_param_req`, a `cap NONE` program with a `requires`, was refused by `vfy` because the check ended in
