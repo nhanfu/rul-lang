@@ -198,3 +198,10 @@ without new syntax. Foreign functions are in the trusted base.
 Attack run results that are not memory bugs: an unbounded spawn loop runs under `DIVERGE`; `join` of a forged or
 already joined handle returns -3 (checked in `rt/sys.S`). A `requires` check needs `STDIO`, so bare `rux` output of a
 `cap NONE` program with a `requires` is refused by `vfy`; `rulc`, which proves it first, accepts it.
+
+Open, not done:
+- `ok_02_param_req` is a known false refusal: bare `rux` output of a `cap NONE` program with a `requires` is refused
+  by `vfy` (the check needs `STDIO`). Kept open by decision; the capability rules are unchanged.
+- An inline worker that receives a coroutine handle still sees the caller's regions.
+- An `extern` buffer has no length in the signature; checking it needs new syntax.
+- A buffer parameter of a `--shared` export can be grown past the caller's buffer (seen in the code, no test).
