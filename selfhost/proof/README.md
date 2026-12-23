@@ -24,7 +24,7 @@ Then the obligations. Each obligation is exactly these lines, in this order:
     note TEXT              second line of a refusal
     help TEXT              third line of a refusal
     hyp TAG LIN            zero or more; each hypothesis is LIN >= 0, with its source TAG (D-M17):
-                           req, inv, guard, ssa or cell; no tag or another word is a malformed file
+                           req, inv, guard, ssa, cell or ens; no tag or another word is a malformed file
     goal LIN               exactly one; the claim is LIN >= 0
     pair LIN               optional (D-M35), after goal, only before `rule R3`: the partner claim H of a pair induction
     rule R1 C1 ... CK      K = (number of hyp lines) + 1; natural numbers
@@ -39,7 +39,7 @@ A linear form LIN is one or more terms separated by a single space, or the singl
 - canonical: the names are in strictly increasing bytewise order, no name repeats, no coefficient is 0, a
   constant comes last and is omitted when 0, and integers have no leading `+`, no leading zero, no `-0`.
 - A non-canonical LIN is refused, not rewritten.
-- Limits: |integer| <= 2^24, at most 8 terms per LIN, at most 64 hyp lines per obligation, at most 4096 obligations.
+- Limits: |integer| <= 2^24, at most 15 terms per LIN, at most 64 hyp lines per obligation, at most 4096 obligations.
 
 Meaning:
 - R1 (linear, over the integers, with tightening). Let H be the hyps and g the goal. Use -g-1 (the negated goal). Tighten
