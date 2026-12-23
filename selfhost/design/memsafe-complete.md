@@ -190,3 +190,11 @@ becomes -1 before the multiplication and traps with exit 71. Tests: `tests/attac
 Found: a task run inline (`io_blocking`, `io_evented`) read, wrote and freed the caller's regions. Fixed for calls
 without a coroutine handle (`rux-io.md`, last section); tests `tests/attack/*thrinline*`. Still open: an inline worker
 that receives a coroutine handle shares all of the caller's regions.
+
+Exception: an `extern` call can be given a length larger than the buffer (`memset(mut(b, 0, 16), 65, 10000000)`
+crashes). The signature names types only (`mut`, `ro`, `i64`), so no rule can tell which argument is the length
+without new syntax. Foreign functions are in the trusted base.
+
+Attack run results that are not memory bugs: an unbounded spawn loop runs under `DIVERGE`; `join` of a forged or
+already joined handle returns -3 (checked in `rt/sys.S`). A `requires` check needs `STDIO`, so bare `rux` output of a
+`cap NONE` program with a `requires` is refused by `vfy`; `rulc`, which proves it first, accepts it.
