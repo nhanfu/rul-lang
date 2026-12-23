@@ -48,7 +48,7 @@ done
 for t in asm vfy x64 hdr rux; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
 cat > "$O/rulc" <<'SH'
 #!/bin/sh
-# rulc [--shared] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
+# rulc [--shared] [--no-kernel] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
 # (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
 # For a .rux file a verifier error `node #N` is reported as `prog.rux:LINE: ...`, using the `# prog.rux:LINE`
@@ -61,10 +61,34 @@ X=$(mktemp)
 E=$(mktemp)
 trap 'rm -f "$T" "$V" "$X" "$E"' EXIT
 SH=
-if [ "$1" = --shared ]; then SH=--shared; shift; fi
+NK=
+while :; do
+  case $1 in
+    --shared) SH=--shared; shift ;;
+    --no-kernel) NK=1; shift ;;
+    *) break ;;
+  esac
+done
+PR=
 case $1 in
   *.rux)
-    "$D/rux" "$1" < "$1" > "$X"
+    if [ -z "$NK" ] && [ -z "$SH" ]; then
+      if [ ! -x "$D/oblig" ]; then echo "rulc: the proof kernel $D/oblig is missing (build it first, or pass --no-kernel)" >&2; exit 1; fi
+      O=$(mktemp)
+      trap 'rm -f "$T" "$V" "$X" "$E" "$O" "$O.g" "$O.m"' EXIT
+      if "$D/rux" "$1" --oblig < "$1" > "$O" 2> "$O.g"; then
+        U=$(sed -n 's/^use \([A-Za-z_][A-Za-z0-9_]*\)$/\1/p' "$1")
+        if [ -n "$U" ]; then
+          if ! sh "$D/../proof/merge_use.sh" "$D/../../packages/math" $U < "$O" > "$O.m" 2> "$E"; then cat "$E" >&2; exit 1; fi
+          mv "$O.m" "$O"
+        fi
+        if ! "$D/oblig" < "$O" > /dev/null 2> "$E"; then cat "$E" >&2; exit 1; fi
+        PR=--proved
+      elif [ "$(head -n 1 "$1")" = "# proof_index" ]; then
+        cat "$O.g" >&2; exit 1
+      fi
+    fi
+    "$D/rux" "$1" $PR < "$1" > "$X"
     "$D/asm" < "$X" > "$T" ;;
   *) "$D/asm" < "$1" > "$T" ;;
 esac
@@ -115,15 +139,15 @@ cat "$S"/issue/parts/*.rux > "$O/report_issue.rux"
 for t in "x64w $O/x64w.rux" "a64 $S/aarch64.rux" "a64m $O/aarch64_macos.rux" "opt $S/opt/opt.rux" \
     "tier0 $S/tier0/tier0.rux" "tier2 $S/tier2/tier2.rux" "decompile $S/tools/decompile/decompile.rux" \
     "report_issue $O/report_issue.rux" \
-    "link $S/tools/link/link.rux" "rl_reader $S/rl_reader.rux"; do
+    "link $S/tools/link/link.rux" "rl_reader $S/rl_reader.rux" "oblig $S/proof/oblig.rux"; do
   set -- $t
-  "$O/rulc" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
+  "$O/rulc" --no-kernel "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
 done
 rm -f "$O/x64w.rux" "$O/aarch64_macos.rux"
 # the `rul` command driver
-"$O/rulc" "$S/cli.rux" "$O/rul"
+"$O/rulc" --no-kernel "$S/cli.rux" "$O/rul"
 # rul-bench: the same driver with BENCH = 1 (the bench functions of selfhost/cli.rux)
 sed 's/^const BENCH = 0$/const BENCH = 1/' "$S/cli.rux" > "$O/bench.rux"
-"$O/rulc" "$O/bench.rux" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }
+"$O/rulc" --no-kernel "$O/bench.rux" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }
 rm -f "$O/bench.rux"
 echo "bootstrap: ok, asm $(wc -c < "$O/asm") bytes, vfy $(wc -c < "$O/vfy") bytes, x64 $(wc -c < "$O/x64") bytes, stage 2 == stage 3"

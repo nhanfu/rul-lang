@@ -2439,3 +2439,33 @@ Gates, before -> after: `check_vfy` corpus 217 same 0 diff -> 217 same 0 diff (t
 -> 684 same 0 diff (seven entries now record the new verdicts); rux mutants 4 -> 7 same, 0 diff. `check_x64` fixpoint ok (318470 bytes),
 291 same 0 different -> 291 same 0 different. `check_cli` 115 same, 0 different, 15 unsupported -> unchanged.
 Bootstrap: stage 2 equals stage 3.
+
+## 47. D-P77: the build tool rulc runs the proof kernel (lead decision, option A)
+
+D-P76 is already taken by the substitution of rule R10 in the kernel (uncommitted work of another session), so this entry is D-P77.
+
+Problem: the kernel was a separate test step. A program whose safety depends on a `requires` (adversarial case `ok_02_param_req`: `fn f(n) requires 0 <= n && n < 8 { return tab[n] }`)
+was refused by `rulc`: the run-time check of the requires is `SysExit 63`, which needs the capability STDIO, although the kernel
+proves the requires at every call site.
+
+Design, all in the build tool (`selfhost/bootstrap.sh` writes `build/rulc`), in two passes before the build:
+1. Obligations and kernel. For a `.rux` program (not `--shared`): `rux NAME --oblig` writes the obligations; a `use` header is merged
+   with the library certificates (`proof/merge_use.sh`, `packages/math`); `oblig` checks them. A refused obligation prints the kernel
+   message and stops the build (exit 1). When the generator itself refuses, the build goes on as before (the program is outside the proof
+   fragment and keeps its run-time checks), except for a program whose first line is `# proof_index`, which stops with the generator message.
+2. Build. When the kernel accepted, rux runs with the new flag `--proved`: the run-time check of each `requires` is left out (the call
+   sites proved it; the generator self-check D-M26 makes sure every fact of every requires has its call-site obligation). Every other check
+   stays: ensures, invariants, the region bounds trap of the backend (exit 71), loop bounds, and the vfy verification.
+   `--shared` builds keep all checks, since an exported function can be called by code the kernel has not seen.
+
+`rulc --no-kernel` skips both passes. Used by `bootstrap.sh` for the toolchain itself (the kernel does not exist yet when it starts) and by
+`check_proof.sh` only for the programs that must be refused by the kernel, the generator or the merge (`.err`, `.gerr`, `.merr`), whose
+expected text comes from those stages. `build/oblig` is now a bootstrap product; a missing kernel without `--no-kernel` is an error, not a skip.
+
+Trusted base: unchanged. `vfy` and the kernel `oblig.rux` are not touched; the code added is in the untrusted generator and driver
+(`rux.rux`: one flag, one skipped call; `rulc`: the shell steps). The kernel decides acceptance; a wrong `--proved` could only remove a
+requires check that the kernel has already accepted at all call sites, and vfy plus the backend trap (71) still guard every access.
+
+Test first: `ok_02_param_req` was `REFUSED at vfy` (needs STDIO); after the change it is built and returns 0. New fixture
+`tests/proof/ok_param_req.rux` (+ `.out`) does the same through `check_proof.sh`. The adversarial runner now goes through `rulc`:
+all other cases keep their verdict (those refused by vfy or trapping are now refused by rulc earlier, still PASS).

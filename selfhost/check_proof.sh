@@ -35,7 +35,8 @@ for n in $names; do
     ok
     continue
   fi
-  if ! (cd "$T" && "$B/rulc" "$n.rux" "$W/$n.exe") > /dev/null 2> "$W/err"; then
+  nk=; [ -f "$T/$n.err" ] || [ -f "$T/$n.gerr" ] || [ -f "$T/$n.merr" ] && nk=--no-kernel
+  if ! (cd "$T" && "$B/rulc" $nk "$n.rux" "$W/$n.exe") > /dev/null 2> "$W/err"; then
     bad "$n" "rulc rejects the program: $(head -n 1 "$W/err")"; continue
   fi
   if [ -f "$T/$n.gerr" ]; then
