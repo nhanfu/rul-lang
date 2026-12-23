@@ -667,3 +667,13 @@ Repeated runs: task_block_read, task_flag_spin, task_stress_spawn, task_stress_c
 consumers on a capacity-1 channel (exact total, 200 of 200); 50 runs with 64 workers blocked at once on a channel
 (50 of 50); 400 concurrent region fills checked against the expected sums; the deadlock probes exit 75 in about 3 ms.
 
+
+## Inline tasks do not share regions (attack run fix)
+
+The blocking and evented arm of `io_async` and `group_async` calls the worker on the caller's thread. Rux marks that
+call with `fg=15`, and the x86_64 backend gives the call fresh, empty buffers for every declared region (the same
+starting state as a spawned task) and restores the caller's regions after it returns. Without this the worker read,
+wrote and freed the caller's regions, against D4 and S1.
+
+Exception: a call that receives a coroutine handle is not marked, because the coroutine state lives in regions that
+move with the handle (V2-2). Such a worker still sees all of the caller's regions.

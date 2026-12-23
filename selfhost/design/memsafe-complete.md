@@ -186,3 +186,7 @@ Found: an index into a union region was multiplied by the element size before th
 wrapped back into the region and read or wrote another element. Fixed in `rux`: an index not below the element count
 becomes -1 before the multiplication and traps with exit 71. Tests: `tests/attack/trap_idxunion_*`. The Rul text of
 `tests/rux/enum_payload_match` and `pool_tree_sum` changed with it.
+
+Found: a task run inline (`io_blocking`, `io_evented`) read, wrote and freed the caller's regions. Fixed for calls
+without a coroutine handle (`rux-io.md`, last section); tests `tests/attack/*thrinline*`. Still open: an inline worker
+that receives a coroutine handle shares all of the caller's regions.
