@@ -218,6 +218,7 @@ Open, not done:
 - STDIO and `SysExit`: decided to keep the rule (lead, after the cost measurement: 8 `vfy` mutants change, 4 stop
   rejecting; `check_proof` 2 warning texts change). `ok_02_param_req` stays open.
 - An inline worker that receives a coroutine handle still sees the caller's regions.
+- A region received from a channel into a dropped region takes no capacity: the receive traps with 74 (formerly ok_rgnmove_07_recv, now trap_rgnmove_07_recv). Safe. Open design question: whether a received region should take the channel's declared capacity.
 - An `extern` buffer has no length in the signature; checking it needs new syntax.
 - A buffer parameter of a `--shared` export can be grown past the caller's buffer (seen in the code, no test).
 
