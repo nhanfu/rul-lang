@@ -2301,3 +2301,15 @@ Open:
   an obligation at the call sites made from the kernel fn's columns (changes the generator only).
 - `col(R)` / `store_col(R, v)` without a length in a `kernel fn` trap 71 inside x64 when compiled (found here, not
   fixed, present before).
+
+## 41. D-P69 and D-P70: decisions delegated by the user (V-1 and lengths from parameters)
+
+D-P69 (V-1, constant index past the region size in vfy): NOT changed. The compiler already refuses it (A3, err_arr_oob),
+and it is the only path that emits code. A vfy change would alter a frozen checker without adding protection on that path.
+Residual risk, recorded: vfy alone accepts such an index; the compiler refuses it and the runtime check traps (exit 71).
+TCB: +0. Reopen only if vfy becomes an independent gate for untrusted Rul.
+
+D-P70 (lengths taken from a parameter or a syscall result, col and syscall ranges, D-P66 and D-P68): NOT changed in the
+generator. Generating the obligation at the call site cannot help, because the length itself is unknown there. The five
+refused files need the program to check its own length: a guard, or a requires on the length. Those files are bench and
+test programs, not goldens; their change is a program change and is out of this decision. TCB: +0.
