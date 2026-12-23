@@ -262,6 +262,23 @@ case $? in
   *) bad "r12-rename" "the mutant generator does not build" ;;
 esac
 
+# H1 (D-P65): a copy of the generator that drops the bounds obligations of the indexes in one kind of contract must accept
+# the fixture of that kind (the real generator refuses each one: the .err checks above).
+ctr_mutant() { # ctr_mutant NAME FIXTURE SEDSCRIPT
+  mkgen "$W/gen_ctr_$1" "$3"
+  case $? in
+    2) bad "ctr-$1" "the mutation did not apply to selfhost/rux.rux" ;;
+    0) if (cd "$T" && "$W/gen_ctr_$1/rux_mut" "$2.rux" --oblig < "$T/$2.rux") > "$W/gen_ctr_$1/obl" 2> /dev/null \
+          && "$W/oblig" < "$W/gen_ctr_$1/obl" > /dev/null 2> /dev/null; then ok
+       else bad "ctr-$1" "the generator without the obligations does not accept $2"; fi ;;
+    *) bad "ctr-$1" "the mutant generator does not build" ;;
+  esac
+}
+ctr_mutant all bad_ctr_req '/^fn rx::ob_ctr_idx(/,/^}/ s/rx::ob_bounds(e, 0, 1)$/rx::ob_bounds(e, 0, 0)/'
+ctr_mutant requires bad_ctr_req '/^fn rx::oblig_fn(/,/^}/ s/rx::ob_ctr_list(r_ob\[OB_REQ + f\], 1)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant ensures bad_ctr_ens '/^fn rx::ob_ens_ret(/,/^}/ s/rx::ob_ctr_list(c, 3)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant invariant bad_ctr_inv '/^fn rx::ob_stmt(/,/^}/ s/rx::ob_ctr_walk(r_ast\[(inv << 3) + "A_A"\])$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+
 # D-M36: packages/math. README.md lists the lemmas (line `lemmas: NAME...`). Each listed NAME has NAME.oblig, which the
 # kernel must accept with stdout NAME.out and which must be canonical. Every NAME.oblig in the directory must be listed.
 MT=$R/packages/math
