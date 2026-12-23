@@ -146,4 +146,5 @@ kernel (D-P25); (c) V-1 in vfy is NOT done: it changes frozen behaviour and **wa
 Status: L2.1 to L2.4 done (`rux-proof.md` section 36, with counts). L0 design: `rux-semantics-l0.md`. L1, L3 not
 started. The claim of section 0 does not hold yet: see H1 to H3 in `rux-semantics-l0.md` section 8.
 
-Later run: H1 done (D-P65, `rux-proof.md` section 37). H2 (V-1) and H3 are open, so the claim of section 0 still does not hold.
+Later run: H1 done (D-P65, `rux-proof.md` section 37). H3 done for syscalls and FFI buffers, open for `col(R, n)`
+(D-P66, section 38). H2 (V-1) is open, so the claim of section 0 still does not hold.

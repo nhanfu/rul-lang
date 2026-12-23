@@ -2209,3 +2209,42 @@ The 198 region files of section 36: 73 accept, 39 refuse, 86 outside, before and
 `ok_frame_req` 13 -> 21, `ok_if_else_keep` 10 -> 12, `ok_if_keep` 8 -> 10, `ok_req_index` 8 -> 12, `ok_same_index`
 8 -> 14, `ok_split_frame` 26 -> 36.
 
+
+## 38. H3: ranges of syscalls and FFI buffers (start commit 5ff9087)
+
+A syscall builtin and an `ro` / `mut` / `nul` buffer take a range of a region. The runtime checks it (trap 71), and
+before this run it had no obligation: `sys_write(1, buf, 0, 100)` on 64 bytes was accepted.
+
+- D-P66. For every such range the generator writes three obligations (kind 16): `off >= 0`, `n >= 0` (`n >= 1` for
+  `nul`), and `len(R) - off - n >= 0`. They are written after all arguments of the call, since a later argument can
+  change a length. The ranges, read from `rt/sys.S` and `x64.rux`: `sys_read`, `sys_write`, `sys_argv`, `sys_open_at`,
+  `sys_bind`, `sys_connect`, `sys_getsockname` (off, n); `sys_sendto`, `sys_recvfrom` (payload, and with 7 arguments
+  the address); `sys_stat` (path, and 8 words of the result); `sys_fstat` (8 words); `sys_accept` with 4 arguments
+  (28 bytes); `sys_epoll_wait` (2 n words; stricter than the runtime for n > 1024, which returns an error without an
+  access); every `ro` / `mut` / `nul` of an extern call.
+  Two cases have no obligation: `ro(R, -1, 0)` / `mut(R, -1, 0)` (C NULL, no access), and a range with constant
+  offset and length that lies inside a region of fixed length. The second is decided by the generator, unlike an array
+  index, which always goes to the kernel: this keeps the `proved N` of existing outputs (`ok_ffi_six`), and is part of
+  the trusted "obligation list is complete".
+  TCB: +0 kernel lines (`oblig.rux` 3997, cap 4000). New trusted items: the table of ranges above and the constant case.
+
+Tests: `ok_sys_range`, `ok_sys_var`, `ok_ffi_range`, 15 `bad_{sys,ffi}_*.rux` (.err), and seven mutant generators in
+`check_proof.sh` (no range obligations; no syscall ranges; no FFI ranges; each of the three goals; a wider constant
+case). Each mutant accepts its fixture.
+
+The 198 region files of section 36: 73 accept, 39 refuse, 86 outside before; 68, 44, 86 after. 75 of the 198 call a
+syscall or take an FFI buffer; 12 of them get range obligations (57 in all). Five files changed from accept to refuse:
+
+| File | Cause | Trap 71 when run |
+|---|---|---|
+| `bench/rul50/ref/RUL50-38.rux` | `sys_argv` result used as a length, can be negative | no argument |
+| `bench/rul50/ref/RUL50-39.rux` | same pattern | not run |
+| `bench/rul50/ref/RUL50-45.rux` | `nul(inp, 0, len(inp))`, length can be 0 | empty input |
+| `selfhost/tests/rux/ffi_six.rux` | regions with `min 0` and no `new`: length 0 | by reading (does not load) |
+| `selfhost/tests/rux/x64_io.rux` | `sys_read` result used as a length, can be an error | stdin closed |
+
+Completeness gap: the generator has no fact about the result of a syscall (`sys_read` returns at most n), so a length
+taken from it needs a guard.
+
+Open: `col(R, n)` on a region (columnar `kernel fn`) is also a range with only a run-time check: `col(a, 100)` on 16
+elements is accepted and traps 71. H3 is therefore closed for syscalls and FFI, not for every builtin.

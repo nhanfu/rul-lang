@@ -130,11 +130,12 @@ Holes found so far (the open ones make the claim of section 1 false today):
   `requires a[i] == a[i]` with `i = 100` was accepted and trapped 71. Every index of a contract now has its obligations.
 - H2. vfy accepts a constant index past the region size (V-1 of the plan). Waits for approval: it changes a frozen
   behaviour.
-- H3. Ranges given to builtins and FFI buffers (`sys_write(fd, R, off, n)`, `ro(R, off, n)`) have no obligation;
-  only the run-time check guards them. The claim "every region access" must either add them or exclude them in words.
+- H3. PARTLY CLOSED (D-P66, `rux-proof.md` section 38). Ranges of syscalls and FFI buffers
+  (`sys_write(fd, R, off, n)`, `ro(R, off, n)`) now have obligations. Still open: `col(R, n)` on a region (columnar
+  `kernel fn`) has only the run-time check.
 
 ## 9. Decisions for the lead
 
-1. H3: are builtin and FFI ranges inside the claim? Recommended: inside, as a later L2 item.
+1. H3: syscall and FFI ranges are inside the claim (D-P66). Open: the region columns `col(R, n)`.
 2. Completeness of the obligation list: the independent Lean lister (recommended) or a proof about `rux.rux`.
 3. Contracts (H1): decided, obligations (D-P65).
