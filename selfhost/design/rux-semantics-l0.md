@@ -130,12 +130,13 @@ Holes found so far (the open ones make the claim of section 1 false today):
   `requires a[i] == a[i]` with `i = 100` was accepted and trapped 71. Every index of a contract now has its obligations.
 - H2. vfy accepts a constant index past the region size (V-1 of the plan). Waits for approval: it changes a frozen
   behaviour.
-- H3. PARTLY CLOSED (D-P66, `rux-proof.md` section 38). Ranges of syscalls and FFI buffers
-  (`sys_write(fd, R, off, n)`, `ro(R, off, n)`) now have obligations. Still open: `col(R, n)` on a region (columnar
-  `kernel fn`) has only the run-time check.
+- H3. CLOSED for the obligations (D-P66 and D-P68, `rux-proof.md` sections 38 and 40). Ranges of syscalls and FFI
+  buffers and the columns of a `kernel fn` (`col(R, n)`, `store_col`) have obligations. Limit: a `requires` in a columnar
+  `kernel fn` does not build (vfy refuses the branch), so a column length taken from a parameter cannot be proved.
 
 ## 9. Decisions for the lead
 
-1. H3: syscall and FFI ranges are inside the claim (D-P66). Open: the region columns `col(R, n)`.
+1. H3: ranges are inside the claim (D-P66, D-P68). Open: how a `kernel fn` states a fact about its length parameter
+   (`rux-proof.md` section 40).
 2. Completeness of the obligation list: the independent Lean lister (recommended) or a proof about `rux.rux`.
 3. Contracts (H1): decided, obligations (D-P65).

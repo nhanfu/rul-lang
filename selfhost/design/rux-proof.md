@@ -2269,3 +2269,35 @@ TCB: +0. The kernel is unchanged (3997 lines). Gates after the change: check_pro
 217 same / 0 diff (mutants 684, rux mutants 4), check_x64 291 same (fixpoint ok, 318470 bytes), check_cli 115, check_summary
 1069, check_bench 83. The goldens were NOT changed to make a gate pass: the verdicts were already accepted, and the only
 change is the count of extra obligations the stronger check now proves.
+
+## 40. H3: the columns of a kernel fn (start commit b9c7d5e)
+
+`col` / `col4` / `col1` `(R [, n])` and `store_col(R [, n], v)` in a `kernel fn` access elements `0 .. n-1` of a region.
+Before this run they had only the run-time check: `col(a, 100)` on 16 elements was accepted and trapped 71.
+
+The run-time check (`cg::col_bchk`) uses the length of the FIRST column of the function for every column region. vfy
+refuses columns with different length keys, and resizes, calls, branches and scalar accesses in such a function. A
+`var n` that changes between two columns keeps the first value.
+
+- D-P68. For every column the generator writes the three range obligations of kind 16 with offset 0 and the first
+  column's length `n`: `0 >= 0`, `n >= 0`, `len(R) - n >= 0`. The own length of a later column is not used. A constant
+  length inside a region of fixed length has no obligation (as in D-P66). When the first column is a whole region
+  (`col(R)`), every later region needs `len(S) >= len(R)` (kind 16) and `len(R) >= len(S)` (kind 17).
+  TCB: +0 kernel lines. New trusted item: this model of `col_bchk`.
+
+Tests: `ok_col`, `bad_col_{len,neg,param,second}` (.err); `kern/{ok_col_req,ok_col_whole,bad_col_req,bad_col_short,
+bad_col_long}` (generator and kernel only: rulc does not build them); mutant generators `col-all`, `col-later`,
+`col-equal`.
+
+The 198 region files of section 36: 68 accept, 44 refuse, 86 outside before; 63, 49, 86 after. Five files changed from
+accept to refuse: `bench/rul50/ref/RUL50-40.rux`, `selfhost/tests/rux/{kernel_mask,kernel_mask8,kernel_region,
+verr_kernel_mask1}.rux`. Each takes the column length from a parameter. These are false refusals: the four that are
+meant to run are called with a length that fits (`verr_kernel_mask1` is a compile-error fixture).
+
+Open:
+- A `requires` on a columnar `kernel fn` is lowered to a branch, which vfy refuses. So a length parameter cannot be
+  proved in a program that builds. Today only a constant length (inside a fixed or `min` length) and `len(R)` of the
+  same region can be proved. Choices: check the `requires` of a `kernel fn` at its call sites (changes the lowering), or
+  an obligation at the call sites made from the kernel fn's columns (changes the generator only).
+- `col(R)` / `store_col(R, v)` without a length in a `kernel fn` trap 71 inside x64 when compiled (found here, not
+  fixed, present before).
