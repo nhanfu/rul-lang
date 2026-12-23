@@ -6,10 +6,14 @@ import RulSem.Kernel.R10
 `ob::xprod` adds `c * p * q` to the exact sum of rules R2 and R12, with `c` a coefficient of the form and `p`, `q`
 coefficients of the substituted form, each at most `2^24`. The product is at most `2^72`, so it can wrap to 0 in i64 and
 a false goal is accepted (`mutants/r12_wrap`). The model of `R10.lean` computes in `Int` and refuses that file. The fix refuses `|c * p| > 2^28`;
-then each summand is at most `2^52`, and a sum of at most 1024 of them (`TOUCHN`) stays in i64, so the i64 sum is the
+then each summand is at most `2^52`, and a sum of at most 2047 of them (below `TOUCHN`) stays in i64, so the i64 sum is the
 integer sum of the model.
 -/
 namespace RulSem.K
+
+/-! With 15 terms in a form (D-P82) an R9 certificate touches at most `69 * 15 = 1035` names, and `ob::xadd_sig` stops above
+900 names and adds at most 256 more for one monomial: both are below `TOUCHN = 2048`. -/
+example : 69 * 15 < 2048 ∧ 900 + 16 * 16 < 2048 := by decide
 
 open RulSem.R13
 
@@ -47,9 +51,9 @@ theorem sumProd_le (l : List (Int × Int)) (h : ∀ x ∈ l, x.1.natAbs ≤ 2 ^ 
     rw [sumProd, List.length_cons, Nat.add_mul, Nat.one_mul]
     exact le_trans h4 (by rw [Nat.add_comm]; exact Nat.add_le_add h2 h3)
 
-/-- A sum of at most 1024 summands `cp * q` with `|cp| <= 2^28` and `|q| <= 2^24` stays in i64. -/
+/-- A sum of at most 2047 summands `cp * q` with `|cp| <= 2^28` and `|q| <= 2^24` stays in i64. -/
 theorem xprod_fits (l : List (Int × Int)) (h : ∀ x ∈ l, x.1.natAbs ≤ 2 ^ 28 ∧ x.2.natAbs ≤ 2 ^ 24)
-    (hl : l.length ≤ 1024) : (sumProd l).natAbs < 2 ^ 63 :=
+    (hl : l.length ≤ 2047) : (sumProd l).natAbs < 2 ^ 63 :=
   lt_of_le_of_lt (le_trans (sumProd_le l h) (Nat.mul_le_mul_right _ hl)) (by norm_num)
 
 #print axioms r12_wrap_false
