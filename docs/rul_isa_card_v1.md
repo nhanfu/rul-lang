@@ -230,6 +230,7 @@ Worker `Func`s MUST have `func_region_effect` touching NO `Input`/`Output` regio
   - `ptr_mut` REQUIRES `<slot>` (`U8` or `I64`, `Plain`/`Output`) to be `Owned` and NOT leased; never alias two `ptr_mut` or `ptr_ro`+`ptr_mut` on the same slot in one `FfiCall`.
   - C `NULL` sentinel (allowed for `ptr_ro`/`ptr_mut`, NOT `ptr_nul`): `off = -1`, `len = 0`.
 - `FfiCall` (`0x92`): `FfiCall <i64x1|f64x1> a=<ffi_id> b=<$a0|none> c=<$a1|none> d=<$a2|none>` (use `i64x1` for `void` return, yielding `0`).
+- `FailExit` (`0x93`, post-`v1.0`): `_ = FailExit` takes no operand and no capability; it stops the program with exit code `63` (a failed runtime contract). User exits stay on `SysExit` (`0x78`, `CAP_STDIO`).
   - For 4–6 arguments, place `CallArg i64x1 proof=1 a=$a3 b=<$a4|none> c=<$a5|none>` IMMEDIATELY before `FfiCall` (`proof=1` is MANDATORY!).
 
 ### 6.4 Native Compilation Targets (`x86_64`, `aarch64`, `aarch64-macos`, & `x86_64-windows`)

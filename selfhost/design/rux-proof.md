@@ -651,6 +651,27 @@ closed: adding a rule is a decision here.
   the code 63 stays; a decision for the user (D-M38 open item 4).
 - D-M45. Item 6 (`selfhost/rux.rux` size, D-M11): the exception is kept; the file is not split in this run.
 
+- D-M46. Fail exit is its own opcode (decided by the user, 2026-12-23; amends D-M16 and D-M38). New opcode `FailExit`,
+  number 0x93: the next free value after `FfiCall` 0x92, the highest in use (the table 0x01..0x92 has no free number
+  above 0x92; 0x93 is the first value after the socket, epoll, channel, task and FFI ranges). It takes no operand
+  (`in_a = in_b = 0`, `proof_idx = 0`), needs no capability, ends the program with exit code 63, and has bottom
+  typestate like `SysExit`. `SysExit` (0x78) is unchanged: every user exit still needs `CAP_STDIO`. Why: a program
+  under `cap NONE` with a `requires` could not stop on a failed contract, so `vfy` refused it (attack test
+  `ok_02_param_req`); the user exit and the failure exit are different things. How to apply: `rx::ck_cond` emits
+  `_ = FailExit` for `requires`, `ensures` and `invariant` (loop invariants and loop bounds written as contracts) and no
+  longer asks for `CAP_STDIO`. `vfy` maps 0x93 with no capability and refuses an operand; `x64` and `aarch64` emit
+  `exit_group(63)` (Windows: `ExitProcess(63)`); `tier0` stops with 63; `asm` and `asm/opcodes.txt` name it. The exit
+  code 63 still equals a user `sys_exit(63)` (D-M38): the conflict is not solved, only the capability is. Gates: attack
+  `ok_02_param_req` accepted (value 0), `trap_failexit_01_req_nocap` exits 63 under `cap NONE`; vfy rux mutants
+  `failexit_nocap` accepted and `sysexit_nocap` refused (`MissingCapability { required: 256, actual: 0 }`);
+  `tests/rux/contract_nocap_fail` (exit 63). Not done, open: (1) the spec says a binary that uses a post-v1.0 opcode must
+  raise the minor version byte of the header; `asm` still writes minor 0 and `vfy` does not require 1, because `link` and
+  the reader also read that byte (decision for the user). (2) The Lean semantics in `lean-proof` is outside this repo and
+  has no `FailExit` yet. (3) `opt` does not treat `FailExit` as an early exit in its loop shape (`OP_SYSEXIT` only); this
+  only loses an optimisation. (4) 13 proof sources keep `cap STDIO` added by D-M16; they now draw the warning "cap is
+  wider than needed" (two of them, `bad_ctr_ifv` and `bad_nl_oob`, were changed back to `cap NONE` because the warning
+  changed their expected generator text).
+
 - D-P11. Value-dependent types, first step: `Fin N` (decided by the user, 2026-12-22, "ok theo bạn").
   `Fin N` is a type whose values are proven to satisfy `0 <= i < N` at construction. A read `R[i]` of type `Fin N`
   needs no extra obligation. This moves the D-P9 obligation to the point where the value is made, and adds no

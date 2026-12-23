@@ -111,6 +111,7 @@ Checked by `selfhost/check_rux_coverage.sh`: every opcode of `selfhost/asm/opcod
 | SysCpuCount | `cpu_count()` | chan_basic |
 | FfiBuf | `ro(r, off, len)`, `mut(r, off, len)` in an extern call | ffi_sha |
 | FfiCall | `extern "lib" fn NAME(...)` call | ffi_worker_safe |
+| FailExit | a failed `requires`, `ensures` or `invariant` (no source form of its own) | contract_nocap_fail |
 
 ## Directives
 
