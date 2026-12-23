@@ -148,3 +148,18 @@ started. The claim of section 0 does not hold yet: see H1 to H3 in `rux-semantic
 
 Later run: H1 done (D-P65, `rux-proof.md` section 37). H3 done (D-P66 and D-P68, sections 38
 and 40; a `kernel fn` with a length parameter cannot be proved). H2 (V-1) is open, so the claim of section 0 still does not hold.
+
+## 7. Completion under the agreed scope (D-P74 and later)
+
+Agreed by the lead: the plan is complete for the scope below. The three items left out are recorded as exceptions, not as open work.
+
+Done:
+- Kernel soundness fixes K-1, K-2, K-3 (commit 31a5f22) and K-4 (commit abadc67, D-P74). `check_proof.sh`: 306 pass, 0 fail.
+- Lean proofs in lean-proof of soundness for the rules the kernel has: R1 to R5, R9, R11 to R15, R3 in pair form and R11 when app atoms hold VAR (commits 7066f91, fab72c2, 222e24d, 60ae7ef, ef68c1d). Build green, no sorry, standard axioms only.
+
+Exceptions (not done, by decision):
+- E1. Rules R6, R7, R8, R10 are not in the kernel. R6 (read after write on regions) is covered by R14 and R15. R7 and R8 are not needed by any program in scope. R10 (substitution under a monomial) is not added; a program that needs it is refused by the generator, which fails closed. Add R10 only when a real program needs it.
+- E2. The check against the Lean semantics covers 83 of the 1069 corpus cases (all 83 match, 0 mismatch). The other 986 are outside the modelled subset (real numbers, external calls, dynamic arrays, cases without a runnable binary). The claim is "matches on the 83 comparable cases", not "matches the corpus".
+- E3. The build tools (rulc, vfy, the x64 back end) have no Lean proof. They are in the trusted base (section 2, L5). Their evidence is the differential tests (check_vfy, check_x64) and the fixed-point check (check_x64). This is stated as trust, not as proof.
+
+What the scope claims: every program the kernel accepts has obligations proved by a rule that Lean has shown sound, given the trusted base in E3. Section 0 and section 3 are unchanged; the compiler-level theorem (L3) is not claimed.
