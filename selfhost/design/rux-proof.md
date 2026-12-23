@@ -2248,3 +2248,24 @@ taken from it needs a guard.
 
 Open: `col(R, n)` on a region (columnar `kernel fn`) is also a range with only a run-time check: `col(a, 100)` on 16
 elements is accepted and traps 71. H3 is therefore closed for syscalls and FFI, not for every builtin.
+
+## 39. D-P67: golden counts of the H1 change (user approval A)
+
+The user approved (A) updating seven `proved N` lines after D-P65 (indexes in contracts get bounds obligations). Only the
+count line changed in each file; the assume lines and verdicts are unchanged. Every added obligation is a bounds obligation
+for an index that appears in a requires, ensures, invariant or forall bound, and the kernel proved each one.
+
+| File | proved old -> new | added | reason |
+|---|---|---|---|
+| ok_cells_two_fns | 8 -> 16 | 8 | indexes in requires of the two functions |
+| ok_frame_req | 13 -> 21 | 8 | index in requires of the frame call |
+| ok_if_else_keep | 10 -> 12 | 2 | index in an ensures of the else branch |
+| ok_if_keep | 8 -> 10 | 2 | index in an ensures of the then branch |
+| ok_req_index | 8 -> 12 | 4 | index in requires |
+| ok_same_index | 8 -> 14 | 6 | same index in requires and body |
+| ok_split_frame | 26 -> 36 | 10 | indexes in contracts across split frames |
+
+TCB: +0. The kernel is unchanged (3997 lines). Gates after the change: check_proof 273/0, check_rux 240/0, check_vfy corpus
+217 same / 0 diff (mutants 684, rux mutants 4), check_x64 291 same (fixpoint ok, 318470 bytes), check_cli 115, check_summary
+1069, check_bench 83. The goldens were NOT changed to make a gate pass: the verdicts were already accepted, and the only
+change is the count of extra obligations the stronger check now proves.
