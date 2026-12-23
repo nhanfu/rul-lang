@@ -2390,3 +2390,19 @@ message (measured by hand; the gate only checks that the kernel refuses).
   constants the four goals on `a * a`, `b * b` are not proved.
 - ok_r9_window_bound: n <= 30 and `fib(n + 2)`, `fib(n + 1)` bounded in the requires.
 - ok_sum_to_bound: the bounds of s are stated before `2 * s` in the invariant.
+
+## 45. D-P74: R4 refuses hyps and HI that hold an app atom of VAR (K-4)
+
+Bug K-4 (kernel soundness). Rule R11 with a BODY of rule R4 instantiates the bounded claim at W by rewriting VAR to W in
+the goal. `ob::r4` tested the hyps of the claim and `HI` only with `hasvar` (the name test). A hyp like `fib(v) - 1 >= 0`
+holds the app atom `fib(v)` whose argument has VAR, and `hasvar` does not see it. The R4 claim then held only for the
+hyp at VAR, but the R11 instance rewrote the goal to `fib(W)` and kept the hyp at `fib(v)`, so a false goal was proved.
+The Lean model has the counterexample `r11_r4_dep_hyp_counterexample` (RulSem/Kernel/AppSub.lean) and the sound statement
+`r11_app_r4_sound`, which needs `NoDep` for the hyps of the body and for `HI`.
+
+Fix: `ob::r4` refuses a hyp of the obligation, and `HI`, when `ob::dep(_, VAR)` is 1 (an app atom or a monomial with VAR),
+the same test that R3 and R3p use. Kernel size unchanged at 3975 lines. TCB: +0 (two conditions on existing tests).
+
+Fixture: `mutants/r11_r4_app_hyp.oblig` (a hand-written certificate, as for K-1 to K-3: the generator cannot emit an R4
+with such a hyp). The previous kernel printed `proved 3`; it now refuses obligations 2 and 3 (`r11_r4_app_hyp.err`).
+Gate: `check_proof.sh` 305 -> 306 pass, 0 fail. No golden changed.
