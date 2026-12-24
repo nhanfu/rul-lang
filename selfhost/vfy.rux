@@ -548,6 +548,14 @@ K_S120 = "FuncProofBase witness_node must be 0"
 K_S121 = "FuncProofBase window_len must be in 1..=255"
 K_S122 = "FuncProofBase proof_base + window_len overflows u32"
 K_S123 = "FuncProofBase window exceeds proof table length"
+K_DS_FORM = "type descriptor table is malformed"
+K_DS_SIZE = "type descriptor size differs from the declaration"
+K_DS_ALIGN = "type descriptor alignment differs from the declaration"
+K_DS_KIND = "type descriptor kind differs from the declaration"
+K_DS_COUNT = "type descriptor count differs from the declaration"
+K_DS_PAY = "type descriptor payload size differs from the declaration"
+K_DS_ID = "type descriptor number differs from its place"
+K_DS_OFF = "type descriptor field offset differs from the declaration"
 K_S124 = "ConstDataSeg requires witness_node == 0"
 K_S125 = "ConstDataSeg range is out of bounds, unordered, or overlaps a previous table"
 K_S126 = "BrTableSpec case_count must be in 1..=4096"
@@ -3775,6 +3783,156 @@ fn vf::sg_set(p0: i64, p1: i64, p2: i64) -> i64 {
   return 0
 }
 
+fn vf::ds_at(base: i64, k: i64) -> i64 {
+  let at = r_globals[G_CDOFF] + base + 8 * k
+  if vf::u32(at + 4) != 0 {
+    vf::e_cdt("K_DS_FORM.off", "K_DS_FORM.len")
+  }
+  return vf::u32(at)
+}
+
+fn vf::ds_word(base: i64, n: i64, k: i64) -> i64 {
+  if !(k < n) {
+    vf::e_cdt("K_DS_FORM.off", "K_DS_FORM.len")
+    return 0
+  }
+  return vf::ds_at(base, k)
+}
+
+fn vf::ds_find(base: i64, n: i64, want: i64) -> i64 {
+  var k = 1
+  var i = 0
+  loop {
+    let kind = vf::ds_word(base, n, k)
+    let c = vf::ds_word(base, n, k + 1)
+    var skip = k + 2
+    if 0 < kind {
+      skip = skip + c
+    }
+    if i == want {
+      return skip
+    }
+    k = skip + 6
+    if kind == 1 {
+      k = k + c
+    }
+    i = i + 1
+    break if !(k < n)
+  }
+  vf::e_cdt("K_DS_FORM.off", "K_DS_FORM.len")
+  return 0
+}
+
+fn vf::ds_record(base: i64, n: i64, d: i64, i: i64) -> i64 {
+  let c = vf::ds_word(base, n, d + 3)
+  var at = 0
+  var al = 1
+  var j = 0
+  loop {
+    break if !(j < c)
+    let code = vf::ds_word(base, n, d - c + j)
+    var fs = 8
+    var fa = 8
+    if code != 62 {
+      if !(code < i) {
+        vf::e_cdt("K_DS_FORM.off", "K_DS_FORM.len")
+        return 0
+      }
+      let q = vf::ds_find(base, n, code)
+      fs = vf::ds_word(base, n, q)
+      fa = vf::ds_word(base, n, q + 1)
+    }
+    at = ((at + fa - 1) / fa) * fa
+    if vf::ds_word(base, n, d + 6 + j) != at {
+      vf::e_cdt("K_DS_OFF.off", "K_DS_OFF.len")
+    }
+    at = at + fs
+    if al < fa {
+      al = fa + 0
+    }
+    j = j + 1
+  }
+  vf::ds_same(base, d, ((at + al - 1) / al) * al, al)
+  return 0
+}
+
+fn vf::ds_same(base: i64, d: i64, size: i64, al: i64) -> i64 {
+  if vf::ds_at(base, d) != size {
+    vf::e_cdt("K_DS_SIZE.off", "K_DS_SIZE.len")
+  }
+  if vf::ds_at(base, d + 1) != al {
+    vf::e_cdt("K_DS_ALIGN.off", "K_DS_ALIGN.len")
+  }
+  return 0
+}
+
+fn vf::ds_enum(base: i64, n: i64, d: i64) -> i64 {
+  let c = vf::ds_word(base, n, d + 3)
+  var m = 0
+  var j = 0
+  loop {
+    break if !(j < c)
+    let a = vf::ds_word(base, n, d - c + j)
+    if m < a {
+      m = a + 0
+    }
+    j = j + 1
+  }
+  vf::ds_same(base, d, 8 + 8 * m, 8)
+  return 8 * m
+}
+
+fn vf::ds_table(base: i64, len: i64) -> i64 {
+  let n = len / 8
+  if len % 8 != 0 || n < 1 {
+    vf::e_cdt("K_DS_FORM.off", "K_DS_FORM.len")
+    return 0
+  }
+  let nt = vf::ds_at(base, 0)
+  var k = 1
+  var i = 0
+  loop {
+    break if !(i < nt)
+    let kind = vf::ds_word(base, n, k)
+    let c = vf::ds_word(base, n, k + 1)
+    var d = k + 2
+    if 0 < kind {
+      d = d + c
+    }
+    vf::ds_word(base, n, d + 5)
+    if 2 < kind || (i < 2 && (kind | c) != 0) || (1 < i && kind == 0) {
+      vf::e_cdt("K_DS_FORM.off", "K_DS_FORM.len")
+    }
+    if vf::ds_at(base, d + 2) != kind {
+      vf::e_cdt("K_DS_KIND.off", "K_DS_KIND.len")
+    }
+    if vf::ds_at(base, d + 3) != c {
+      vf::e_cdt("K_DS_COUNT.off", "K_DS_COUNT.len")
+    }
+    if vf::ds_at(base, d + 5) != i {
+      vf::e_cdt("K_DS_ID.off", "K_DS_ID.len")
+    }
+    var pay = 0
+    k = d + 6
+    if i < 2 {
+      vf::ds_same(base, d, 8 - 7 * i, 8 - 7 * i)
+    } else if kind == 1 {
+      vf::ds_record(base, n, d, i)
+      k = k + c
+    } else {
+      pay = vf::ds_enum(base, n, d)
+    }
+    if vf::ds_at(base, d + 4) != pay {
+      vf::e_cdt("K_DS_PAY.off", "K_DS_PAY.len")
+    }
+    i = i + 1
+  }
+  if k != n {
+    vf::e_cdt("K_DS_FORM.off", "K_DS_FORM.len")
+  }
+  return 0
+}
+
 # scan_consts(): ConstDataSeg, BrTableSpec and CallTable proofs (`scan_const_data_tables`).
 # The proof loop runs them in table order with one shared `prev_end` (%prev). Raw BrTableSpec
 # records (4 words: id, default depth, offset, count) go to region 10 and raw CallTable records
@@ -3797,7 +3955,7 @@ fn vf::scan_consts() -> i64 {
     break if !(i < np)
     let rule = vf::p_rule(i)
     if rule == "R_CDSEG" {
-      if 0 < vf::p_wit(i) {
+      if 1 < vf::p_wit(i) {
         vf::e_cdt("K_S124.off", "K_S124.len")
       }
       let lo = vf::p_lo(i)
@@ -3805,6 +3963,9 @@ fn vf::scan_consts() -> i64 {
       let b1 = lo < prev
       if b1 || (cdl < hi) {
         vf::e_cdt("K_S125.off", "K_S125.len")
+      }
+      if vf::p_wit(i) == 1 {
+        vf::ds_table(lo, vf::p_hi(i))
       }
       prev = hi + 0
       n = n + 1

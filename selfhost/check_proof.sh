@@ -485,5 +485,35 @@ case $? in
   *) bad "r15" "the mutant generator does not build" ;;
 esac
 
+desc_mutant() {
+  D=$W/gen_desc_$1; r=ok; n=$(basename "$2")
+  mkgen "$D" "$3"
+  case $? in
+    2) r="the mutation did not apply to selfhost/rux.rux" ;;
+    0) if ! "$D/rux_mut" "$n" --oblig < "$2" > "$D/obl" 2> "$D/err"; then r="the mutant generator refuses the program"
+       elif "$W/oblig" < "$D/obl" > /dev/null 2> "$D/err"; then r="the kernel accepts the wrong descriptor"
+       elif ! head -n 1 "$D/err" | grep -q 'descriptor of a type'; then r="refused for another reason: $(head -n 1 "$D/err")"
+       elif ! "$D/rux_mut" "$n" < "$2" 2> /dev/null | "$B/asm" > "$D/i.rl" 2> /dev/null; then r="the image does not assemble"
+       elif "$B/vfy" < "$D/i.rl" > /dev/null 2> "$D/err"; then r="the verifier accepts the wrong descriptor"
+       elif ! head -n 1 "$D/err" | grep -q 'type descriptor'; then r="the verifier refused for another reason: $(head -n 1 "$D/err")"
+       fi ;;
+    *) r="the mutant generator does not build" ;;
+  esac
+  echo "$r" > "$D.res"
+}
+RX=$R/selfhost/tests/rux/gen_desc_mutant.rux; FX=$T/gen_desc_fields.rux
+desc_mutant size "$RX" '/^fn rx::gn_put(/,/^}/ s/DS_SIZE\] = size$/DS_SIZE] = size + 7/' &
+desc_mutant align "$FX" '/^fn rx::gn_put(/,/^}/ s/DS_ALIGN\] = al$/DS_ALIGN] = al + al/' &
+desc_mutant payload "$FX" '/^fn rx::gn_put(/,/^}/ s/DS_PAY\] = pay$/DS_PAY] = pay + 8/' &
+desc_mutant kind "$FX" '/^fn rx::gn_head(/,/^}/ s/gn_push(kind)$/gn_push(kind + 1)/' &
+desc_mutant count "$FX" '/^fn rx::gn_head(/,/^}/ s/gn_push(count)$/gn_push(count + 1)/' &
+desc_mutant number "$FX" '/^fn rx::gn_head(/,/^}/ s/gn_push(rx::gn_ord(targ))$/gn_push(rx::gn_ord(targ) + 1)/' &
+desc_mutant offset "$FX" '/^fn rx::gn_record(/,/^}/ s/gn_push(at)$/gn_push(at + 1)/' &
+wait
+for m in size align payload kind count number offset; do
+  r=$(cat "$W/gen_desc_$m.res")
+  if [ "$r" = ok ]; then ok; else bad "desc-$m" "$r"; fi
+done
+
 echo "proof tests: pass=$pass fail=$fail"
 [ $fail -eq 0 ]
