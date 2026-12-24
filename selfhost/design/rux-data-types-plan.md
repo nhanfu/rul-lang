@@ -399,7 +399,7 @@ not in the later 0.17). A program puts the files it needs before its own text: `
   into an `ArrayList` stays valid when it grows. Consequence example: nothing it does is missing except addresses, which Rux does not have.
 - D-D34. There is no value as a type parameter, so the capacity of `BoundedArray` and `LinearFifo` (256 at most) and of `RingBuffer` (4096 at most) is
   given to `init`. Consequence example: `BoundedArray(u8, 300)` is a legal type in Zig;
-  here `ba::init` with 300 stops with code 70, and the program must use `ArrayList<u8>`.
+  here `ba::init` with 300 returns -1 (Overflow), and the program must use `ArrayList<u8>`.
 - D-D35. One type parameter (D-D20). Maps have keys `T` and values `i64`; `Result<T>` has an `i64` error code. Queues carry an `i64` with each key.
   Reason: a second parameter needs a fifth argument. Consequence example: a map to records keeps the records in an `ArrayList` and maps
   to the index. An order on records is made the same way: the field is the key, the index is the value.
