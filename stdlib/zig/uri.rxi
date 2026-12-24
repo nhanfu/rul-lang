@@ -1,0 +1,334 @@
+struct Uri<T> {
+  port: i64,
+  span: [i64; 16],
+  text: [T; 4096]
+}
+
+fn uri::sep(c: i64, kind: i64) -> i64 {
+  if c == 35 {
+    return 1
+  }
+  if c == 63 && kind < 2 {
+    return 1
+  }
+  if c == 47 && kind == 0 {
+    return 1
+  }
+  return 0
+}
+
+fn uri::until(q: Bytes<u8>, from: i64, kind: i64) -> i64 {
+  var i = from
+  while i < q.len @bound(4096) {
+    if uri::sep(i64(bytes::at(q, i)), kind) == 1 {
+      return i
+    }
+    i += 1
+  }
+  return i
+}
+
+fn uri::peek(q: Bytes<u8>, i: i64) -> i64 {
+  if i < q.len {
+    return i64(bytes::at(q, i))
+  }
+  return 0
+}
+
+fn uri::mark(p: Uri<u8>, k: i64, from: i64, end: i64) -> i64 {
+  if 0 <= k && k < 8 {
+    p.span[k * 2] = from
+    p.span[k * 2 + 1] = end
+  }
+  return 0
+}
+
+fn uri::from(p: Uri<u8>, k: i64) -> i64 {
+  if 0 <= k && k < 8 {
+    return p.span[k * 2]
+  }
+  std::panic()
+  return 0
+}
+
+fn uri::end(p: Uri<u8>, k: i64) -> i64 {
+  if 0 <= k && k < 8 {
+    return p.span[k * 2 + 1]
+  }
+  std::panic()
+  return 0
+}
+
+fn uri::is_alnum(c: i64) -> i64 {
+  if 48 <= c && c <= 57 || 65 <= c && c <= 90 || 97 <= c && c <= 122 {
+    return 1
+  }
+  return 0
+}
+
+fn uri::is_sub(c: i64) -> i64 {
+  if c == 33 || c == 36 || c == 59 || c == 61 {
+    return 1
+  }
+  if 38 <= c && c <= 44 {
+    return 1
+  }
+  return 0
+}
+
+fn uri::is_valid(c: i64, class: i64) -> i64 {
+  if uri::is_alnum(c) == 1 || c == 45 || c == 46 || c == 95 || c == 126 {
+    return 1
+  }
+  if class == 0 {
+    return 0
+  }
+  if uri::is_sub(c) == 1 {
+    return 1
+  }
+  if c == 58 && 2 <= class {
+    return 1
+  }
+  if class == 3 && (c == 91 || c == 93) {
+    return 1
+  }
+  if 4 <= class && (c == 47 || c == 64) {
+    return 1
+  }
+  if 5 <= class && c == 63 {
+    return 1
+  }
+  return 0
+}
+
+fn uri::read_port(p: Uri<u8>, q: Bytes<u8>, from: i64, end: i64) -> i64 {
+  if number::parse(q, from, end, 10) != 1 {
+    return 0 - 3
+  }
+  let v = number::value()
+  if v < 0 || 65535 < v {
+    return 0 - 3
+  }
+  p.port = v
+  return 1
+}
+
+fn uri::authority(p: Uri<u8>, q: Bytes<u8>, from: i64, end: i64) -> i64 {
+  var host = from
+  let sign = bytes::index_of(q, from, end, 64)
+  if 0 <= sign {
+    host = sign + 1
+    let colon = bytes::index_of(q, from, sign, 58)
+    if 0 <= colon {
+      uri::mark(p, 1, from, colon)
+      if colon + 1 < sign {
+        uri::mark(p, 2, colon + 1, sign)
+      }
+    } else {
+      uri::mark(p, 1, from, sign)
+    }
+  }
+  if end <= host {
+    return 1
+  }
+  let head = uri::peek(q, host)
+  if head == 93 {
+    return 0 - 2
+  }
+  var stop = end
+  var least = host
+  if head == 91 {
+    let close = bytes::last_index_of(q, from, end, 93)
+    if close < 0 {
+      return 0 - 2
+    }
+    stop = close + 1
+    least = stop
+  }
+  let last = bytes::last_index_of(q, from, end, 58)
+  if 0 <= last && least <= last {
+    if last < stop {
+      stop = last
+    }
+    let good = uri::read_port(p, q, last + 1, end)
+    if good < 0 {
+      return good
+    }
+  }
+  if stop <= host {
+    return 0 - 2
+  }
+  uri::mark(p, 3, host, stop)
+  return 1
+}
+
+fn uri::parse(p: Uri<u8>, q: Bytes<u8>) -> i64 {
+  var k = 0
+  p.port = 0 - 1
+  while k < 8 @bound(8) {
+    uri::mark(p, k, 0 - 1, 0 - 1)
+    k += 1
+  }
+  var i = 0
+  var more = 1
+  while more == 1 @bound(4097) {
+    let c = uri::peek(q, i)
+    if uri::is_alnum(c) == 1 || c == 43 || c == 45 || c == 46 {
+      i += 1
+    } else {
+      more = 0
+    }
+  }
+  if q.len <= i {
+    return 0 - 2
+  }
+  if uri::peek(q, i) != 58 {
+    return 0 - 1
+  }
+  uri::mark(p, 0, 0, i)
+  i += 1
+  if uri::peek(q, i) == 47 && uri::peek(q, i + 1) == 47 {
+    i += 2
+    let end = uri::until(q, i, 0)
+    if end == i {
+      if uri::peek(q, i) != 47 {
+        return 0 - 2
+      }
+    } else {
+      let good = uri::authority(p, q, i, end)
+      if good < 0 {
+        return good
+      }
+    }
+    i = end
+  }
+  let path = uri::until(q, i, 1)
+  uri::mark(p, 4, i, path)
+  i = path
+  if uri::peek(q, i) == 63 {
+    let query = uri::until(q, i + 1, 2)
+    uri::mark(p, 5, i + 1, query)
+    i = query
+  }
+  if uri::peek(q, i) == 35 {
+    uri::mark(p, 6, i + 1, q.len)
+  }
+  k = 0
+  while 0 <= k && k < q.len && k < 4096 @bound(4096) {
+    p.text[k] = bytes::at(q, k)
+    k += 1
+  }
+  return 1
+}
+
+fn uri::has(p: Uri<u8>, k: i64) -> i64 {
+  if uri::from(p, k) < 0 {
+    return 0
+  }
+  return 1
+}
+
+fn uri::append(p: Uri<u8>, k: i64, q: Bytes<u8>) -> i64 {
+  var i = uri::from(p, k)
+  let end = uri::end(p, k)
+  while 0 <= i && i < end && i < 4096 @bound(4096) {
+    bytes::push(q, p.text[i])
+    i += 1
+  }
+  return 0
+}
+
+fn uri::part(p: Uri<u8>, k: i64, q: Bytes<u8>) -> i64 {
+  bytes::clear(q)
+  uri::append(p, k, q)
+  return uri::has(p, k)
+}
+
+fn uri::port(p: Uri<u8>) -> i64 {
+  return p.port
+}
+
+fn uri::format(p: Uri<u8>, q: Bytes<u8>) -> i64 {
+  bytes::clear(q)
+  uri::append(p, 0, q)
+  bytes::push(q, u8(58))
+  if uri::has(p, 3) == 1 {
+    bytes::push_word(q, 0x2f2f, 2)
+    if uri::has(p, 1) == 1 {
+      uri::append(p, 1, q)
+      if uri::has(p, 2) == 1 {
+        bytes::push(q, u8(58))
+        uri::append(p, 2, q)
+      }
+      bytes::push(q, u8(64))
+    }
+    uri::append(p, 3, q)
+    if 0 <= p.port {
+      bytes::push(q, u8(58))
+      bytes::push_int(q, p.port)
+    }
+  }
+  if uri::from(p, 4) == uri::end(p, 4) {
+    bytes::push(q, u8(47))
+  }
+  uri::append(p, 4, q)
+  if uri::has(p, 5) == 1 {
+    bytes::push(q, u8(63))
+    uri::append(p, 5, q)
+  }
+  if uri::has(p, 6) == 1 {
+    bytes::push(q, u8(35))
+    uri::append(p, 6, q)
+  }
+  return 1
+}
+
+fn uri::percent_decode(q: Bytes<u8>, dst: Bytes<u8>) -> i64 {
+  bytes::clear(dst)
+  var i = 0
+  while i < q.len @bound(4096) {
+    let c = bytes::at(q, i)
+    var step = 1
+    if i64(c) == 37 && i + 2 < q.len {
+      if number::parse(q, i + 1, i + 3, 16) == 1 {
+        bytes::push(dst, u8(number::value() & 255))
+        step = 3
+      }
+    }
+    if step == 1 {
+      bytes::push(dst, c)
+    }
+    i = i + step
+  }
+  return 1
+}
+
+fn uri::hex(v: i64) -> i64 {
+  if v < 10 {
+    return 48 + v
+  }
+  return 55 + v
+}
+
+fn uri::percent_encode(q: Bytes<u8>, dst: Bytes<u8>, class: i64) -> i64 {
+  bytes::clear(dst)
+  var good = 1
+  var i = 0
+  while i < q.len @bound(4096) {
+    let c = i64(bytes::at(q, i))
+    if uri::is_valid(c, class) == 1 {
+      good = good & bytes::push(dst, u8(c))
+    } else {
+      bytes::push(dst, u8(37))
+      bytes::push(dst, u8(uri::hex(c / 16)))
+      good = good & bytes::push(dst, u8(uri::hex(c % 16)))
+    }
+    i += 1
+  }
+  if good == 0 {
+    bytes::clear(dst)
+    return 0 - 1
+  }
+  return 1
+}
+
