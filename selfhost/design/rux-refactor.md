@@ -545,11 +545,12 @@ the same bytes as without the line.
 | library | `sha1`, `md5` | `rotl` | `bits::rotate_left` |
 | library | `bit_set`, `dyn_bit_set` | the choice of the operation in `merge`, `put_range` | `bits::combine`, `bits::assign` |
 | (b) | `tier0` | the loop of `tr::fbitlen` | `bits::length` |
-| (b) | `report_issue` | `rl::is_alnum`, `rl::lower`, the ranges of `rl::hexv` | `ascii::is_alphanumeric`, `ascii::to_lower`, `ascii::digit` |
-| (c) | `rux` | `rx::isdig`, the ranges of `rx::isidst` and `rx::isidc` | `ascii::is_digit`, `ascii::is_alphabetic`, `ascii::is_alphanumeric` |
+| (b) | `report_issue` | `rl::is_alnum`, `rl::lower`, the ranges of `rl::hexv` and `rl::nm_ok`, one digit test | `ascii::is_alphanumeric`, `ascii::to_lower`, `ascii::digit`, `ascii::is_digit` |
+| (c) | `rux` | `rx::isdig`, the ranges of `rx::isidst`, `rx::isidc` and `rx::ishex` | `ascii::is_digit`, `ascii::is_alphabetic`, `ascii::is_alphanumeric`, `ascii::digit` |
 | (c) | `asm` | `as::isdigit`, `as::bl64`, the ranges of `as::isalnum` and `as::hexval` | `ascii::is_digit`, `bits::length`, `ascii::is_alphanumeric`, `ascii::digit` |
-| (c) | `vfy` | the ranges of `vf::ident_start` and `vf::ident_char` | `ascii::is_alphabetic`, `ascii::is_alphanumeric` |
-| (c) | `cli` | `rl::fz_ugt`, the loop of `rl::fbitlen`, the ranges of `rl::fz_digit` | `u64::less`, `bits::length`, `ascii::digit` |
+| (c) | `vfy` | the ranges of `vf::ident_start`, `vf::ident_char`, `vf::ok_char` and one loop over a name | `ascii::is_alphabetic`, `ascii::is_alphanumeric` |
+| (c) | `cli` | `rl::fz_ugt`, `rl::ad_lc`, `rl::low`, the loop of `rl::fbitlen`, the ranges of `rl::fz_digit` and of four loops over digits | `u64::less`, `ascii::to_lower`, `bits::length`, `ascii::digit`, `ascii::is_digit` |
+| (c) | `oblig` | the ranges of `ob::name_ok` and of the test for the start of a number | `ascii::is_alphabetic`, `ascii::is_digit` |
 
 - D-R13. The tests of ASCII characters are a module of their own, `zig.ascii`, as `std.ascii` is in Zig. They were in `zig.uri` and `zig.number`. Reason: a module brings its
   regions and types (D-R5), and the compilers need only the tests of characters. Consequence example: `rux` with `zig.ascii` has no region more than before.
@@ -564,7 +565,50 @@ the same bytes as without the line.
   files are as they were at 84998fa. To replace the copies, the four lines of that file (modes `exe` and `module`) must first be allowed to change.
 - The four tests of section 3. The causes there do not come from the conditions of section 6: an `impl` of a used module is always in force (D-R5), so the
   expected refusal would still go away, and `gen_trait_ok` would still have two orders for one type.
-- `x64`, `aarch64` and `oblig`: a second search found no copy, also not in part.
+- `x64`, `aarch64`, `opt`, `wasm`, `hdr` and `rl_reader`: a second search, for ranges of characters, loops over bits and unsigned comparisons, found no copy, also not in part.
+- Four readers of hexadecimal digits: `rl::fe_hexv` and `rl::hexnum` (`cli`), one loop in `link` and one in `38_repro.rux`. They take only small letters and give another
+  number than `ascii::digit` for `A` to `F`. `link` also has its number of nodes in `golden/check/summary.txt`.
 - The other functions of `sha1` and `md5` (`word`, `update`, `hash`). They use the private words of their module and call its `block`. A shared buffer would mix
   the two hashes when a program computes both at the same time, and a function cannot be given as an argument.
 - The other functions of `bit_set` and `dyn_bit_set`. A parameter names its struct (`StaticBitSet<i64>` or `DynamicBitSet<i64>`); there is no parameter that takes either.
+
+- D-R15. The proof kernel uses `zig.ascii` too. Reason: it is in the scope of this work. Its cost: the code that must be trusted is now `oblig.rux` (3997 lines, below its
+  limit of 4000) and the 31 lines of `ascii.rxi`. Consequence example: a mistake in `ascii::is_alphabetic` could let the kernel read a wrong name, so a change of `ascii.rxi`
+  needs `check_proof.sh` as a change of `oblig.rux` does.
+
+## 11. Sizes and gates
+
+Sizes in bytes of `selfhost/build`. An executable is filled up to whole pages of 4096 bytes, so a small change of the code often does not show.
+
+| Tool | 84998fa | Now |
+|---|---|---|
+| rux | 1602965 | 1619349 |
+| report_issue | 348488 | 352584 |
+| asm | 395240 | 395240 |
+| vfy | 528284 | 528284 |
+| x64, x64w | 335451 | 335451 |
+| a64, a64m | 135719 | 135719 |
+| rul, rul-bench | 680248 | 680248 |
+| oblig | 268103 | 268103 |
+| tier0 | 189137 | 189137 |
+| tier2, decompile, link, opt, hdr, rl_reader | 160103, 195688, 173707, 185720, 22040, 33552 | the same bytes |
+| seed-rux/rux (in the repository) | 513218 | 1619349 |
+
+| Gate | 84998fa | Now |
+|---|---|---|
+| bootstrap | stage 2 equal to stage 3 | the same |
+| attack | 643 PASS | 643 PASS |
+| attack_div | 146 PASS, 0 FAIL, 4 without a verdict | the same |
+| check_proof | pass 418, fail 0 | the same |
+| check_vfy | 217, 685 and 27 same | the same |
+| check_x64 | fixpoint ok, 291 same | the same |
+| check_cli | 115 same, 15 unsupported | the same |
+| check_m7 | all PASS | all PASS |
+| check_rux | pass 427, fail 1 (`verr_kernel_mask1`) | pass 432, fail 1 (`verr_kernel_mask1`) |
+| check_modules | pass 50, fail 0 | pass 51, fail 0 |
+| tests/shared | 4 PASS | 4 PASS |
+| check_summary | 1052 same, 17 different, 140 unsupported | the same |
+
+`ok_thrspawnloop_02_churn` in attack_div starts 5000 threads within 5 seconds; it can run out of time when other gates run beside it, so run it alone.
+`check_rux_comments.sh` failed before this work and fails now. It asks for the comments of the old `.rul` texts, and it now also names those of functions that were removed here
+(`as::isdigit`, `as::bl64`, `rl::ad_lc`, `rl::low`, `rl::fz_ugt`).
