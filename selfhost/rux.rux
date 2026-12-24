@@ -300,7 +300,10 @@ const MOD_I = 16384
 const MOD_IMAX = 16384
 const MOD_K = 81920
 const MOD_KMAX = 8192
-const MOD_CAP = 90112
+const MOD_R = 90112
+const MOD_Q = 106496
+const MOD_D = 122880
+const MOD_CAP = 139264
 const PTH_CAP = 8192
 const PTH_B = 4096
 const M_NU = 0
@@ -320,6 +323,8 @@ const M_LIST = 13
 const M_KIND = 14
 const MOD_HDR = 12
 const M_ORIG = 15
+const M_QN = 19
+const M_DEAD = 20
 const MU_TOK = 0
 const MU_T0 = 1
 const MU_T1 = 2
@@ -6030,6 +6035,135 @@ fn rx::mod_names(u: i64) -> i64 {
   return 0
 }
 
+fn rx::mod_fnword(t: i64) -> i64 {
+  var i = t
+  if rx::mod_isspec(i) == 1 {
+    i = i + 1
+  }
+  if rx::mod_kind(i) == T_IDENT && rx::tkeq(i, "K_PURE.off", "K_PURE.len") == 1 {
+    i = i + 1
+  }
+  if rx::mod_kind(i) == T_IDENT {
+    if rx::mod_word(i) == MW_FN {
+      return i
+    }
+  }
+  return -1
+}
+
+fn rx::mod_fnend(t: i64, end: i64) -> i64 {
+  var i = t
+  loop {
+    break if !(i < end) || rx::mod_kind(i) == T_LBRACE
+    i = i + 1
+  }
+  return rx::mod_close(i, end)
+}
+
+fn rx::mod_index(u: i64, t: i64) -> i64 {
+  var i = r_mod[MOD_U + 16 * u + MU_I0]
+  loop {
+    break if r_mod[MOD_I + 4 * i] == t
+    i = i + 1
+  }
+  return i
+}
+
+fn rx::mod_mark(t: i64) -> i64 {
+  let s = r_toks[(t << 2) + TK_START]
+  if rx::mod_kind(t) != T_IDENT || s < r_mod[M_POOL] + MOD_HDR {
+    return 0
+  }
+  let v = rx::mod_rd(s - MOD_HDR)
+  if v == 0 {
+    return 0
+  }
+  let p = r_mod[MOD_U + 16 * v + MU_TOK]
+  let i = rx::mod_item(v, s + rx::mod_e(p) - rx::mod_s(p) + 3, r_toks[(t << 2) + TK_END])
+  if 0 <= i {
+    if r_mod[MOD_R + i] == 1 {
+      r_mod[MOD_R + i] = 2
+      r_mod[MOD_Q + r_mod[M_QN]] = i
+      r_mod[M_QN] = r_mod[M_QN] + 1
+    }
+  }
+  return 0
+}
+
+fn rx::mod_walk(from: i64, to: i64) -> i64 {
+  var t = from
+  loop {
+    break if !(t < to)
+    rx::mod_mark(t)
+    t = t + 1
+  }
+  return 0
+}
+
+fn rx::mod_top(u: i64, pass: i64) -> i64 {
+  let end = r_mod[MOD_U + 16 * u + MU_T1]
+  var t = r_mod[MOD_U + 16 * u + MU_T0]
+  loop {
+    break if !(t < end)
+    let f = rx::mod_fnword(t)
+    if 0 <= f {
+      if pass == 0 {
+        r_mod[MOD_R + rx::mod_index(u, f + 1)] = 1
+      }
+      t = rx::mod_fnend(f, end)
+      continue
+    }
+    var e = t + 1
+    if rx::mod_kind(t) == T_LBRACE {
+      e = rx::mod_close(t, end)
+    }
+    if pass == 1 {
+      rx::mod_walk(t, e)
+    }
+    t = e
+  }
+  return 0
+}
+
+fn rx::mod_reach() -> i64 {
+  var u = 1
+  loop {
+    break if !(u < r_mod[M_NU])
+    rx::mod_top(u, 0)
+    u = u + 1
+  }
+  rx::mod_walk(0, r_mod[MOD_U + MU_T1])
+  u = 1
+  loop {
+    break if !(u < r_mod[M_NU])
+    rx::mod_top(u, 1)
+    u = u + 1
+  }
+  var q = 0
+  loop {
+    break if !(q < r_mod[M_QN])
+    let t = r_mod[MOD_I + 4 * r_mod[MOD_Q + q]]
+    rx::mod_walk(t, rx::mod_fnend(t, r_globals[G_NT]))
+    q = q + 1
+  }
+  return 0
+}
+
+fn rx::mod_unused(u: i64) -> i64 {
+  if u == 0 || r_mod[M_SELF] == 1 {
+    return 0
+  }
+  let f = rx::mod_fnword(r_globals[G_P])
+  if f < 0 {
+    return 0
+  }
+  return i64(r_mod[MOD_R + rx::mod_index(u, f + 1)] == 1)
+}
+
+fn rx::fn_dead(f: i64) -> i64 {
+  return r_mod[MOD_D + f]
+}
+
 fn rx::mod_all() -> i64 {
   r_mod[M_NU] = 1
   r_mod[MOD_U + MU_T1] = r_globals[G_NT] - 1
@@ -6049,6 +6183,9 @@ fn rx::mod_all() -> i64 {
     break if !(u < r_mod[M_NU])
     rx::mod_names(r_mod[MOD_O + u])
     u = u + 1
+  }
+  if r_mod[M_SELF] == 0 {
+    rx::mod_reach()
   }
   return 0
 }
@@ -6152,6 +6289,9 @@ fn rx::parse_all() -> i64 {
       break if rx::pk() == "T_EOF"
       if rx::mod_isuse(r_globals[G_P]) == 1 {
         r_globals[G_P] = rx::mod_useend(r_globals[G_P])
+      } else if rx::mod_unused(u) == 1 {
+        rx::item_add(rx::parse_item())
+        r_mod[MOD_D + r_globals[G_NFN] - 1] = 1
       } else if rx::kw("K_USE.off", "K_USE.len") == 1 {
         rx::parse_usefile()
       } else {
@@ -12030,28 +12170,43 @@ fn rx::order_fns() -> i64 {
   var frec = 0
   r_globals[G_ORDN] = 0 + 0
   r_globals[G_ORDCYC] = 0 + 0
-  f = 0 + 0
+  rx::order_part(0)
+  let cyc = r_globals[G_ORDCYC]
+  rx::order_part(1)
+  r_globals[G_ORDCYC] = cyc
+  let keep = (r_globals[G_CAPAUTO] != 1) && ((r_globals[G_CAPMASK] & CAP_DIVERGE) != 0)
+  if keep || (r_globals[G_ORDCYC] == 1) {
+    var n = 0
+    var dead = 0
+    loop {
+      break if 1 < dead
+      f = 0
+      loop {
+        break if !(f < r_globals[G_NFN])
+        frec = r_funs[(f << 4) + "FN_NODE"]
+        if !(frec == 0) && rx::fn_dead(f) == dead {
+          r_ast[(frec << 3) + "A_C"] = n
+          n = n + 1
+        }
+        f = f + 1
+      }
+      dead = dead + 1
+    }
+  }
+  return 0
+}
+
+fn rx::order_part(dead: i64) -> i64 {
+  var f = 0
   loop {
     break if !(f < r_globals[G_NFN])
-    frec = r_funs[(f << 4) + "FN_NODE"]
-    if !(frec == 0) {
-      if r_ast[(frec << 3) + "A_C"] == (0 - 1) {
+    let frec = r_funs[(f << 4) + FN_NODE]
+    if !(frec == 0) && rx::fn_dead(f) == dead {
+      if r_ast[(frec << 3) + A_C] == -1 {
         rx::order_visit(f)
       }
     }
     f = f + 1
-  }
-  let keep = (r_globals[G_CAPAUTO] != 1) && ((r_globals[G_CAPMASK] & CAP_DIVERGE) != 0)
-  if keep || (r_globals[G_ORDCYC] == 1) {
-    f = 0 + 0
-    loop {
-      break if !(f < r_globals[G_NFN])
-      frec = r_funs[(f << 4) + "FN_NODE"]
-      if !(frec == 0) {
-        r_ast[(frec << 3) + "A_C"] = f
-      }
-      f = f + 1
-    }
   }
   return 0
 }
@@ -14917,6 +15072,9 @@ fn rx::lower_ccall(p0: i64, p1: i64) -> i64 {
 # need_cap(mask): record the capability a builtin needs; a mask with several bits needs any one of them
 fn rx::need_cap(mask: i64) -> i64 {
   var i = 0
+  if r_mod[M_DEAD] == 1 {
+    return 0
+  }
   if (mask & (mask - 1)) == 0 {
     r_globals[G_CAPUSE] = r_globals[G_CAPUSE] | mask
     return 0
@@ -14956,6 +15114,9 @@ fn rx::pref_bit(mask: i64) -> i64 {
 fn rx::add_edge(caller: i64, callee: i64) -> i64 {
   var i = 0
   var code = 0
+  if r_mod[M_DEAD] == 1 {
+    return 0
+  }
   code = (caller * 100000) + callee
   let n = r_globals[G_NEDGE]
   i = 0 + 0
@@ -15622,7 +15783,7 @@ fn rx::put_fn_table() -> i64 {
     }
     let isdc = (fl == 3) || (fl == 6)
     let isd0 = (isdc || isim) || isx4
-    let isd = isd0
+    let isd = isd0 || rx::fn_dead(i) == 1
     if !isd {
         rx::puts("K_S528.off", "K_S528.len")
         rx::put_fname(nt)
@@ -15817,6 +15978,22 @@ fn rx::lower_fn(p0: i64) -> i64 {
   return 0
 }
 
+fn rx::lower_dead(n: i64) -> i64 {
+  let hl = r_globals[G_HL]
+  let bl = r_globals[G_BL]
+  let np = r_globals[G_NPROOF]
+  let caps = r_globals[G_CAPMASK]
+  r_mod[M_DEAD] = 1
+  r_globals[G_CAPMASK] = 65535
+  rx::lower_fn(n)
+  r_mod[M_DEAD] = 0
+  r_globals[G_CAPMASK] = caps
+  r_globals[G_HL] = hl
+  r_globals[G_BL] = bl
+  r_globals[G_NPROOF] = np
+  return 0
+}
+
 fn rx::lower_all() -> i64 {
   var n = 0
   var k = 0
@@ -15841,7 +16018,11 @@ fn rx::lower_all() -> i64 {
         if r_ast[(frec << 3) + "A_C"] == k {
           n = r_ast[(frec << 3) + "A_D"]
           if !(n == 0) {
-            rx::lower_fn(n)
+            if rx::fn_dead(f) == 1 {
+              rx::lower_dead(n)
+            } else {
+              rx::lower_fn(n)
+            }
           }
         }
       }
@@ -26219,7 +26400,7 @@ fn rx::oblig_all() -> i64 {
     break if !(f < r_globals[G_NFN])
     let frec = r_funs[(f << 4) + "FN_NODE"]
     if !(frec == 0) {
-      if !(r_ast[(frec << 3) + "A_D"] == 0) {
+      if !(r_ast[(frec << 3) + "A_D"] == 0) && rx::fn_dead(f) == 0 {
         rx::oblig_fn(f)
       }
     }

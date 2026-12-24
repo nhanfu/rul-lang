@@ -52,6 +52,7 @@ Each decision has its reason, the other choice, and one consequence example.
 - D-N10. A module holds only `use`, `const`, `region`, `record`, `enum`, `struct`, `trait`, `impl` and `fn` (with `pure` and `spec`). `cap`, `entry`, `export`,
   `extern`, `chan`, `data`, certificates and the rest are refused. Reason: capabilities and links are decisions of the program. Consequence example: a
   module that prints makes the program fail until the program declares `cap STDIO`.
+  Since D-R3 (rux-refactor.md, section 9) this holds only when the program reaches the function that prints.
 - D-N11. Dependencies are loaded depth first and compiled before the files that use them. A missing file and a cycle are errors at the `use`. Reason: each module can
   then be checked before its users. Consequence example: `a` uses `b` and `b` uses `a`: `mods/cycle_b.rxi:1:5: modules use each other in a cycle`;
   the shared part must move to a third module.
@@ -61,6 +62,7 @@ Each decision has its reason, the other choice, and one consequence example.
   the size of the shared memory of the generic structs depends on the program. Consequence example: a module with an unguarded index is refused by
   its own name (`the module mods/bad_proof.rxi is refused by the proof kernel`). The cost: compiling takes about twice as long
   (`std_big_int` 0.6 s before, 1.3 s now).
+  Since D-R1 the program holds only the functions of a module that it reaches; `--module` still gives all of them.
 - D-N13. When a module cannot be proved because it uses a statement outside the proof, `rulc` builds with run-time checks, as it does for a program without modules.
   Consequence example: one `loop` in a module takes the proof from the whole program. `check_modules.sh` and `.proved` tests see it.
 - D-N14. The library keeps its place and its extension: `stdlib/zig/NAME.rxi`, used as `zig.NAME`. The test helpers stay in `selfhost/rux/lib` as `lib.trace`,
