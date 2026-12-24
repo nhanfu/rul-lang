@@ -6,6 +6,8 @@ cd "$(dirname "$0")" || exit 1
 C=$(mktemp -d)
 trap 'rm -rf "$C"' EXIT
 for n in "$@"; do
-  { "$Z" build-exe "$n.zig" -O ReleaseSafe -femit-bin="$C/$n" --cache-dir "$C/c.$n" && "$C/$n" > "$C/$n.out" && mv "$C/$n.out" "../$n.out" && echo "wrote $n.out"; } &
+  { "$Z" build-exe "$n.zig" -O ReleaseSafe -femit-bin="$C/$n" --cache-dir "$C/c.$n" && "$C/$n" > "$C/$n.out" && {
+    if [ -f "../$n.link" ]; then sed -i "2s/.*/Output_i64=$(cat "$C/$n.out")/" "../$n.link" && echo "wrote $n.link"
+    else mv "$C/$n.out" "../$n.out" && echo "wrote $n.out"; fi; }; } &
 done
 wait

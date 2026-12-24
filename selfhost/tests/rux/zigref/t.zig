@@ -26,3 +26,15 @@ pub fn int(v: i64) void {
 pub fn show() void {
     int(@bitCast(h));
 }
+pub fn text(p: []const u8) void {
+    std.io.getStdOut().writer().print("{s}\n", .{p}) catch unreachable;
+}
+pub fn st(r: anyerror!void) void {
+    int(if (r) |_| 1 else |_| -1);
+}
+pub fn opt(v: anytype) void {
+    int(if (v) |x| @intCast(x) else -1);
+}
+pub fn stop(_: []const u8, _: ?usize) noreturn {
+    std.process.exit(0);
+}
