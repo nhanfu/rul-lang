@@ -48,7 +48,7 @@ done
 for t in asm vfy x64 hdr rux; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
 cat > "$O/rulc" <<'SH'
 #!/bin/sh
-# rulc [--shared] [--no-kernel] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
+# rulc [--shared] [--no-kernel] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
 # (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
 # For a .rux file a verifier error `node #N` is reported as `prog.rux:LINE: ...`, using the `# prog.rux:LINE`
@@ -62,10 +62,15 @@ E=$(mktemp)
 trap 'rm -f "$T" "$V" "$X" "$E"' EXIT
 SH=
 NK=
+L=
+NL='
+'
+rux() { (IFS=$NL; set -f; exec "$D/rux" "$@" $L "--lib=$D/../../stdlib" "--lib=$D/../rux"); }
 while :; do
   case $1 in
     --shared) SH=--shared; shift ;;
     --no-kernel) NK=1; shift ;;
+    --lib=*) L="$L$NL$1"; shift ;;
     *) break ;;
   esac
 done
@@ -75,8 +80,17 @@ case $1 in
     if [ -z "$NK" ] && [ -z "$SH" ]; then
       if [ ! -x "$D/oblig" ]; then echo "rulc: the proof kernel $D/oblig is missing (build it first, or pass --no-kernel)" >&2; exit 1; fi
       O=$(mktemp)
-      trap 'rm -f "$T" "$V" "$X" "$E" "$O" "$O.g" "$O.m"' EXIT
-      if "$D/rux" "$1" --oblig < "$1" > "$O" 2> "$O.g"; then
+      trap 'rm -f "$T" "$V" "$X" "$E" "$O" "$O.g" "$O.m" "$O.u" "$O.n"' EXIT
+      if grep -q 'use  *[A-Za-z_][A-Za-z0-9_]*\.' "$1"; then
+        rux "$1" --units < "$1" > "$O.u"
+        while read -r m f; do
+          rux "$m" --module "--lib=$(dirname "$1")" < "$f"
+          if rux "$m" --module --oblig "--lib=$(dirname "$1")" < "$f" > "$O.n" 2> /dev/null; then
+            if ! "$D/oblig" < "$O.n" > /dev/null 2> "$E"; then echo "rulc: the module $m is refused by the proof kernel" >&2; cat "$E" >&2; exit 1; fi
+          fi
+        done < "$O.u"
+      fi
+      if rux "$1" --oblig < "$1" > "$O" 2> "$O.g"; then
         U=$(sed -n 's/^use \([A-Za-z_][A-Za-z0-9_]*\)$/\1/p' "$1")
         if [ -n "$U" ]; then
           if ! sh "$D/../proof/merge_use.sh" "$D/../../packages/math" $U < "$O" > "$O.m" 2> "$E"; then cat "$E" >&2; exit 1; fi
@@ -88,7 +102,7 @@ case $1 in
         cat "$O.g" >&2; exit 1
       fi
     fi
-    "$D/rux" "$1" $PR < "$1" > "$X"
+    rux "$1" $PR < "$1" > "$X"
     "$D/asm" < "$X" > "$T" ;;
   *) "$D/asm" < "$1" > "$T" ;;
 esac

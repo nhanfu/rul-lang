@@ -2,7 +2,7 @@
 # (the `func NAME N` or `export func NAME N` line of the .rul); an id without a name stays a plain
 # `function` with no number.
 FNR == NR {
-  if ($1 == "export" && $2 == "func") { name[$4] = $3 }
+  if ($1 == "export" && $2 == "func") { sub(/^program::/, "", $3); name[$4] = $3 }
   else if ($1 == "func") { name[$3] = $2 }
   next
 }
