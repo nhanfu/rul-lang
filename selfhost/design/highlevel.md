@@ -224,7 +224,7 @@ Everything above is the original design. This section is what `selfhost/rux.rux`
 ```
 file     = item*
 item     = module NAME | cap (NAME ("|" NAME)* | auto | NUM) | default attr* | const NAME = expr
-         | record NAME { f: ty, .. } | enum NAME { a, b(i64, ..), .. } | data NAME { K = "text" | hex "..", .. }
+         | record NAME { f: ty, f: [ty; N], .. } | enum NAME { a, b(i64, ..), .. } | data NAME { K = "text" | hex "..", .. }
          | region NAME: ty slot N (len L | min A max B) [input|output] | export region .. | import region ..
          | region NAME: ENUM slot N len L          (a union region: N elements, see rux-types.md section 11)
          | region NAME: [ty; N] slot S              (a fixed array: no grow, free, move, drop, lease)

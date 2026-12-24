@@ -123,6 +123,7 @@ Each entry says what the code does and why. Syntax first; the messages are in th
 - A2. No array values: no local arrays, array parameters, return values or fields in phase 1. An array is always a
   module-level region. Reason: a local array needs a region allocated per call, which is `RegionNew` and a lifetime
   rule the design does not cover.
+  Changed later: a record may have array fields (`rux-data-types-plan.md`, section 13, D-D48 to D-D57).
 - A3. Constant index. `R[k]` where `k` is an integer literal outside `0 .. N-1` is a compile error: "index 4 is past
   the end of the array `a` (length 4)". A runtime index keeps the existing bounds check (the load or store traps when
   the index is out of range, as for every region). Reason: the design asks for a refusal of a constant index; a

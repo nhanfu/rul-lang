@@ -496,3 +496,62 @@ Differences that stay, and that no decision above covers:
 - The kernel refused two real mistakes: `at + 2 < 256` as a guard in `sort`, which wraps for a large `at`, and a missing `0 <= i` in `semver::parse`.
 - Outside the repository: 100000 entries in a hash map, a list and a queue together; 262144 entries in an `ArrayHashMap`; `pdq` and `heap` on 1000000
   random, falling, rising and 4-valued elements.
+
+## 13. Array fields in a record
+
+`record File { size: i64, name: [u8; 16] }`, as `struct { name: [u8; 16] }` in Rust and `struct { name: [16]u8 }` in Zig. An element is read and written
+as `files[i].name[j]` (a region of records) or `f.name[j]` (a record value).
+
+### Decisions
+
+- D-D48. A field type may be `[ty; N]`, `ty` one of `i64 u8 bool f64`, `N` an integer literal from 1 to 65536 (the limit of a generic struct). An array of
+  records and an array of arrays are refused; a record inside a record may have arrays. Reason: the element types are those of a module-level array
+  (`rux-types.md` A1), so an element needs no second path. Other choice: arrays of records. Consequence example: `pts: [Pt; 4]` stops with "the elements
+  of an array field are i64, u8, bool or f64, not `Pt`"; the program keeps the points in a region of `Pt` and an index in the record.
+- D-D49. Layout and alignment. Fields stay in the order of the declaration and each starts at a new cell of 8 bytes. `[i64; N]` takes N cells; `[u8; N]` and
+  `[bool; N]` take one byte for each element, rounded up to whole cells. Reason: a scalar field already takes one cell, a record without arrays keeps its
+  layout and its bytes, and a cell belongs to one field only. Other choices: one cell for each `u8` (16 bytes of name would take 128), or arrays after the scalars as
+  in D-D27 (the order would differ from the text). Consequence example: in `{ size: i64, name: [u8; 13], mode: i64 }` `size` is cell 0, `name` cells 1 and 2 with
+  3 bytes unused, `mode` cell 3. A write of `name[12]` reads and writes cell 2 only, so it cannot change `mode`.
+- D-D50. `[f64; N]` is in a second region of type `f64` that the compiler declares: one for each region of records, one for each record value, moved together
+  with the first. Reason: a load must have the type of its region, and there is no instruction that turns the bits of an `i64` into an `f64`; a new opcode is
+  excluded (D-T4). Other choice: refuse `f64`. Consequence example: `region ps: P slot 0 len 2` with `w: [f64; 4]` uses slot 0 and one free slot, so such a region has a fixed
+  `len`, and `new`, `grow`, `move`, `send` and the others are refused for it: `new(ps, 2)` would clear the integers and keep the old numbers of `w`. A function
+  with an `effects` clause cannot use the `f64` field, because the clause cannot name the second slot. The other fields have none of these limits.
+- D-D51. Element access and the guard on j. The kernel gets four goals: `0 <= j`, `j <= N - 1`, and for the first cell c of the field `0 <= c`, `c + w <= length`,
+  with w the cells of the field. The two on j are those of a module-level array, with the same message; no kernel rule is added. For `[i64; N]` in a region the third and
+  fourth are the ones of the region access itself, at cell `c + j`, so a stored value can be known afterwards and read in a contract. A guard is any fact
+  on j: `while j < 16`, `if 0 <= j && j < 16`, `requires 0 <= j && j < 16`. Reason: the check against N must be separate from the one of the region. Other choice: only the
+  check of the region. Consequence example: `files[1].name[16]` is inside the region, it is the `size` of `files[2]`; without the check on j the program would change it and
+  nothing would stop. Without the proof the check runs and the program ends with exit code 63; a literal index past N is a compile error.
+- D-D52. What is trusted. The generator, not the kernel, concludes that cell `c + (j >> 3)` is in the region from `0 <= j < N` and `c + w <= length`. Other choice: a goal on
+  `c + (j >> 3)`. Consequence example: a fault that gives `[u8; 9]` one cell in place of two is not seen by the kernel. It is seen by the tests, and the access
+  still has the run-time check of the region, so memory outside the region is never reached.
+- D-D53. A record literal gives an array field as `[e; N]` or `[a, b, ..]`, with exactly N elements of the element type, as Rust does. `[0; N]` costs nothing, because a new
+  record is zero. Another repeated value is written cell by cell, up to 512 cells; above that the compiler asks for a loop. Reason: D-D4 and `K_RC20` ask for
+  every field. Consequence example: `name: [u8(1), u8(2), u8(3)]` for `[u8; 4]` is refused; Zig and Rust refuse it too.
+- D-D54. An array field is not a value: no `p.name = q.name`, no array parameter. The record moves with its arrays, and is not usable after. Reason: `rux-types.md` A2 and D-D4.
+  Consequence example: copying a name takes a loop over j.
+- D-D55. A record with an array field is not a type argument (`Pool<File>`, `size_of(File)`). Reason: the type descriptor lists scalar fields, and the verifier computes it
+  again (D-D21), so it would need a new form in both. The table holds such a record with no fields, and nothing refers to it. Consequence example: `ArrayList<File>` is refused; the list
+  holds indexes into a region of `File`.
+- D-D56. `File.name` as a constant is the byte offset in the layout of C, as for the other fields: an array has the alignment of its element. The assembler reads
+  `name: u8*16` in a `record` line; no opcode and no byte of an image changes. Reason: these constants describe data from outside. Consequence example: in
+  `{ a: u8, name: [u8; 5], b: i64 }` `P.name` is 1 and `P.b` is 8, while in a region of `P` `name` is in cell 1.
+- D-D57. `r.name[j] @bound(N)` is refused, as for a field of a region of records (`K_RC10`). An element of a `u8`, `bool` or `f64` array, or of any array of a record value, is not
+  read in a contract. Reason: the kernel has no value for them. Consequence example: `requires ps[0].name[1] == u8(1)` is refused; the caller passes `i64(ps[0].name[1])` as a parameter.
+
+### Limits
+
+- `ps[i].big[j]` on an `i64` array with both indexes variable is proved up to 46340 elements (measured; the search for a certificate stops there), and a region up to 2^24
+  cells. A larger one is refused by `rulc` with "index may be out of range", although it is correct. A `u8` array has no such limit below 65536.
+- `r.c[j] += u8(1)` is refused, as for a module-level `u8` array: arithmetic is on `i64` and `f64`.
+
+### Implementation notes
+
+- Red tests before the change: `rec_arr_rw`, `rec_arr_oob`, `rec_arr_oob_run`, `rec_arr_oob_const`, `rec_arr_two`, `rec_arr_move`, `rec_arr_nested_refuse`, `rec_arr_nested_refuse2`: 0 pass, 8 fail, each with "expected a name" at the `[`.
+- `rec_arr_oob.verr` was written by hand as "index may be out of range"; for an index that is a name the message is "index `j` may be out of range", as for a module-level
+  array (checked with the same program on a `[u8; 16]`). The new expected text was corrected; no text that existed before was changed.
+- Random test (not in the repository): 1860 programs with random records, nested records, literals, moves and calls, compared with a model, with and without the run-time checks: 1860
+  right, and in the programs with an array field the versions with `j <= N` and with `i <= n` were refused. Compilers with one fault (cells rounded down, wrong offset of
+  `f64`, goal on j or on the cell too weak) were each caught by it.
