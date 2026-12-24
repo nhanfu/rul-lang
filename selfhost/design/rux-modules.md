@@ -116,4 +116,4 @@ The `.pre` lists are gone. In the `std_err_*` tests the uses are on line 2, whic
 - A module is a source file: there is no compiled form, so each program compiles its modules again.
 - `worker`, `coro`, `extern`, `data` and `chan` in a module; a private function (every `fn` of a module can be called).
 - `stdlib/*.rux` (`base64`, `vec`, ...) are linked modules of the older kind and were not changed.
-- The compiler itself is still one file, `selfhost/rux.rux`, because the seed compiler has no modules.
+- The compiler itself is still one file, `selfhost/rux.rux`. The seed has modules now (D-R9 in rux-refactor.md), so it can use the library.

@@ -19,7 +19,7 @@ G=$S/golden/opt
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 if [ -z "${OPT:-}" ]; then
-  "$B/rux" opt < "$S/opt/opt.rux" > "$T/opt.rul" || { echo "check_opt: optimizer does not lower"; exit 1; }
+  "$B/rux" opt "--lib=$S/../stdlib" < "$S/opt/opt.rux" > "$T/opt.rul" || { echo "check_opt: optimizer does not lower"; exit 1; }
   "$B/asm" < "$T/opt.rul" > "$T/opt.rl" || { echo "check_opt: asm failed"; exit 1; }
   "$B/vfy" < "$T/opt.rl" > "$T/opt.vrl" || { echo "check_opt: optimizer does not verify"; exit 1; }
   "$B/x64" < "$T/opt.vrl" > "$T/opt.bin" || { echo "check_opt: optimizer does not build"; exit 1; }

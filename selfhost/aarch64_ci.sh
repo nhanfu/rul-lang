@@ -10,7 +10,7 @@ mkdir -p "$OUT"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cd "$T"
-"$S/build/rux" aarch64.rux < "$S/aarch64.rux" | "$S/build/asm" > a64.rl
+"$S/build/rux" aarch64.rux "--lib=$R/stdlib" < "$S/aarch64.rux" | "$S/build/asm" > a64.rl
 "$S/build/vfy" < a64.rl > a64.vrl
 "$S/build/x64" < a64.vrl > a64
 chmod +x a64

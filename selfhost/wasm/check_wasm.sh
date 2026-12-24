@@ -15,7 +15,7 @@ NODE=${NODE:-node}
 [ -x "$B/asm" ] || { echo "check_wasm: no $B/asm (run selfhost/bootstrap.sh first)"; exit 2; }
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-"$B/rux" wasm.rux < "$S/wasm.rux" > "$T/be.rul" && "$B/asm" < "$T/be.rul" > "$T/be.rl" && \
+"$B/rux" wasm.rux "--lib=$R/stdlib" < "$S/wasm.rux" > "$T/be.rul" && "$B/asm" < "$T/be.rul" > "$T/be.rl" && \
   "$B/vfy" < "$T/be.rl" > "$T/be.vrl" && "$B/x64" < "$T/be.vrl" > "$T/wasmbe" && chmod +x "$T/wasmbe" \
   || { echo "backend build failed"; exit 1; }
 same=0; diff=0; np=0

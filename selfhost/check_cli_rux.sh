@@ -6,7 +6,7 @@ R=$(cd "$(dirname "$0")/.." && pwd)
 B=$R/selfhost/build
 T=$(mktemp -d "${TMPDIR:-/tmp}/checkclirux.XXXXXX")
 trap 'rm -rf "$T"' EXIT
-"$B/rux" --check cli.rul < "$R/selfhost/cli.rux" > /dev/null || { echo "check_cli_rux: rux --check rejects cli.rux"; exit 1; }
-"$B/rux" cli.rul < "$R/selfhost/cli.rux" > "$T/cli.rul" || { echo "check_cli_rux: rux failed on cli.rux"; exit 1; }
+"$B/rux" --check cli.rul "--lib=$R/stdlib" < "$R/selfhost/cli.rux" > /dev/null || { echo "check_cli_rux: rux --check rejects cli.rux"; exit 1; }
+"$B/rux" cli.rul "--lib=$R/stdlib" < "$R/selfhost/cli.rux" > "$T/cli.rul" || { echo "check_cli_rux: rux failed on cli.rux"; exit 1; }
 "$B/asm" < "$T/cli.rul" > "$T/cli.rl" || { echo "check_cli_rux: asm rejects the lowered cli.rux"; exit 1; }
 sh "$R/selfhost/check_cli.sh"

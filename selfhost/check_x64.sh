@@ -16,7 +16,7 @@ G=$S/golden/x64
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cd "$T" || exit 1
-"$S/build/rux" x64.rux < "$S/x64.rux" | "$ASM" > x64.rl && "$VFY" < x64.rl > x64.vrl && "$X64" < x64.vrl > x64.s1 && chmod +x x64.s1 \
+"$S/build/rux" x64.rux "--lib=$R/stdlib" < "$S/x64.rux" | "$ASM" > x64.rl && "$VFY" < x64.rl > x64.vrl && "$X64" < x64.vrl > x64.s1 && chmod +x x64.s1 \
   || { echo "x64 failed on its own source"; exit 1; }
 ./x64.s1 < x64.vrl > x64.s2 && cmp -s x64.s1 x64.s2 && echo "fixpoint: ok ($(wc -c < x64.s1) bytes)" \
   || { echo "fixpoint: MISMATCH"; exit 1; }

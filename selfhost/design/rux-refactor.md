@@ -516,3 +516,17 @@ The texts that must be absent are in `NAME.absent`, which `check_rux.sh` reads.
 
 With both conditions, `use zig.u64` with no other change was added to rux, asm, vfy, x64, aarch64, cli, tier0 and tier2: all are built, and each has the same
 bytes as without the line. Before, the first seven did not pass the assembler.
+
+### Condition 3: the seed and the library in the build
+
+- D-R9. `seed-rux/rux` is now the stage 3 `rux` of commit a2c6910, taken with `cp selfhost/build/rux selfhost/seed-rux/rux`. `seed/asm` and `seed/x64` and the three stages are as
+  before. Reason: the old seed has no modules, so `rux.rux` could not use the library. Other choice: a list of files pasted in front of `rux.rux` for stage 1
+  only, which would build stage 1 from another text than stage 2. Consequence example: a `use` line in `rux.rux` gave ``expected a declaration ... found `use` `` in stage 1; now it is built.
+- D-R10. `bootstrap.sh` and each check script that gives a tool source to `rux` directly name the library with `--lib`. `rulc` did so already. Reason: `rux` has no
+  built-in place for the library (D-N2). Consequence example: a new script that runs `rux asm.rux < asm.rux` without `--lib` stops with
+  a message that the module is missing; the library directory is `stdlib` of the same tree.
+- D-R11. A change of a library file that `rux.rux` uses is a change of the compiler. Reason: stage 1 reads the library too. Consequence example: a mistake in
+  a function of the library that `rux` calls shows in `bootstrap.sh`, so it must run after an edit of such a file.
+
+Test: a copy of the tree with `use zig.u64` in rux, asm, vfy and x64. Before, `bootstrap.sh` stopped in stage 1. Now stage 2 equals stage 3, and all four tools have
+the same bytes as without the line.

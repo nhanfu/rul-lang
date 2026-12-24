@@ -18,7 +18,7 @@ G=$S/golden
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cd "$T" || exit 1
-sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" | "$S/build/rux" x64.rux > w.rul
+sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" | "$S/build/rux" x64.rux "--lib=$R/stdlib" > w.rul
 "$ASM" < w.rul > w.rl && "$VFY" < w.rl > w.vrl && "$X64" < w.vrl > wpe && chmod +x wpe \
   || { echo "backend build failed"; exit 1; }
 echo "backend: ok ($(wc -c < wpe) bytes)"

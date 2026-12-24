@@ -17,9 +17,9 @@ ASM=$S/build/asm; VFY=$S/build/vfy; X64=$S/build/x64
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cd "$T"
-sed 's/^const TARGET_DARWIN = 0$/const TARGET_DARWIN = 1/' "$S/aarch64.rux" | "$S/build/rux" aarch64.rux | "$ASM" > m.rl && "$VFY" < m.rl > m.vrl && "$X64" < m.vrl > a64m && chmod +x a64m
+sed 's/^const TARGET_DARWIN = 0$/const TARGET_DARWIN = 1/' "$S/aarch64.rux" | "$S/build/rux" aarch64.rux "--lib=$R/stdlib" | "$ASM" > m.rl && "$VFY" < m.rl > m.vrl && "$X64" < m.vrl > a64m && chmod +x a64m
 if [ "${SELFHOST_PE:-1}" = 1 ]; then
-sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" | "$S/build/rux" x64.rux > w.rul
+sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" | "$S/build/rux" x64.rux "--lib=$R/stdlib" > w.rul
 "$ASM" < w.rul > w.rl && "$VFY" < w.rl > w.vrl && "$X64" < w.vrl > wpe && chmod +x wpe
 fi
 fail=0

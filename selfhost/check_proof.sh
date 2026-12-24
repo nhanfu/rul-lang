@@ -113,7 +113,7 @@ mkdir -p "$M"
 sed '/^fn rx::ob_call_reqs(/,/^}/ s/^    var i = 0$/    var i = 1/' "$R/selfhost/rux.rux" > "$M/rux.rux"
 if cmp -s "$M/rux.rux" "$R/selfhost/rux.rux"; then
   bad "selfcheck" "the mutation did not apply to selfhost/rux.rux"
-elif ! "$B/rux" rux.rux < "$M/rux.rux" > "$M/low.rul" 2> /dev/null \
+elif ! "$B/rux" rux.rux "--lib=$R/stdlib" < "$M/rux.rux" > "$M/low.rul" 2> /dev/null \
      || ! "$B/asm" < "$M/low.rul" > "$M/m.rl" 2> /dev/null \
      || ! "$B/vfy" < "$M/m.rl" > "$M/m.vrl" 2> /dev/null \
      || ! "$B/x64" < "$M/m.vrl" > "$M/rux_mut" 2> /dev/null; then
@@ -142,7 +142,7 @@ mkdir -p "$M2"
 sed '/^fn rx::ob_emit(/,/^}/ s/r_globals\[G_OBPI\] == 1 {/r_globals[G_OBPI] == 9 {/' "$R/selfhost/rux.rux" > "$M2/rux.rux"
 if cmp -s "$M2/rux.rux" "$R/selfhost/rux.rux"; then
   bad "switch" "the mutation did not apply to selfhost/rux.rux"
-elif ! "$B/rux" rux.rux < "$M2/rux.rux" > "$M2/low.rul" 2> /dev/null \
+elif ! "$B/rux" rux.rux "--lib=$R/stdlib" < "$M2/rux.rux" > "$M2/low.rul" 2> /dev/null \
      || ! "$B/asm" < "$M2/low.rul" > "$M2/m.rl" 2> /dev/null \
      || ! "$B/vfy" < "$M2/m.rl" > "$M2/m.vrl" 2> /dev/null \
      || ! "$B/x64" < "$M2/m.vrl" > "$M2/rux_mut" 2> /dev/null; then
@@ -165,7 +165,7 @@ mkdir -p "$M4"
 sed '/^fn rx::ob_r13_try(/,/^}/ s/r_globals\[G_OBR13\] = 1$/r_globals[G_OBR13] = 0/' "$R/selfhost/rux.rux" > "$M4/rux.rux"
 if cmp -s "$M4/rux.rux" "$R/selfhost/rux.rux"; then
   bad "r13" "the mutation did not apply to selfhost/rux.rux"
-elif ! "$B/rux" rux.rux < "$M4/rux.rux" > "$M4/low.rul" 2> /dev/null \
+elif ! "$B/rux" rux.rux "--lib=$R/stdlib" < "$M4/rux.rux" > "$M4/low.rul" 2> /dev/null \
      || ! "$B/asm" < "$M4/low.rul" > "$M4/m.rl" 2> /dev/null \
      || ! "$B/vfy" < "$M4/m.rl" > "$M4/m.vrl" 2> /dev/null \
      || ! "$B/x64" < "$M4/m.vrl" > "$M4/rux_mut" 2> /dev/null; then
@@ -207,7 +207,7 @@ mkdir -p "$M4"
 sed '/^fn rx::ob_select_np(/,/^}/ s/if rx::ob_row_marked(r_ob\[OB_FACT + f\], ep) == 1 {/if 1 == 1 {/' "$R/selfhost/rux.rux" > "$M4/rux.rux"
 if cmp -s "$M4/rux.rux" "$R/selfhost/rux.rux"; then
   bad "relation" "the mutation did not apply to selfhost/rux.rux"
-elif ! "$B/rux" rux.rux < "$M4/rux.rux" > "$M4/low.rul" 2> /dev/null \
+elif ! "$B/rux" rux.rux "--lib=$R/stdlib" < "$M4/rux.rux" > "$M4/low.rul" 2> /dev/null \
      || ! "$B/asm" < "$M4/low.rul" > "$M4/m.rl" 2> /dev/null \
      || ! "$B/vfy" < "$M4/m.rl" > "$M4/m.vrl" 2> /dev/null \
      || ! "$B/x64" < "$M4/m.vrl" > "$M4/rux_mut" 2> /dev/null; then
@@ -229,7 +229,7 @@ mkgen() { # mkgen DIR SEDSCRIPT: a copy of the generator built by the bootstrap 
   mkdir -p "$1"
   sed "$2" "$R/selfhost/rux.rux" > "$1/rux.rux"
   cmp -s "$1/rux.rux" "$R/selfhost/rux.rux" && return 2
-  "$B/rux" rux.rux < "$1/rux.rux" > "$1/low.rul" 2> /dev/null && "$B/asm" < "$1/low.rul" > "$1/m.rl" 2> /dev/null \
+  "$B/rux" rux.rux "--lib=$R/stdlib" < "$1/rux.rux" > "$1/low.rul" 2> /dev/null && "$B/asm" < "$1/low.rul" > "$1/m.rl" 2> /dev/null \
     && "$B/vfy" < "$1/m.rl" > "$1/m.vrl" 2> /dev/null && "$B/x64" < "$1/m.vrl" > "$1/rux_mut" 2> /dev/null && chmod +x "$1/rux_mut"
 }
 M5=$W/gen_fin_call

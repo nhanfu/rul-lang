@@ -18,7 +18,7 @@ G=$S/golden
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cd "$T" || exit 1
-sed 's/^const TARGET_DARWIN = 0$/const TARGET_DARWIN = 1/' "$S/aarch64.rux" | "$S/build/rux" aarch64.rux | "$ASM" > m.rl && "$VFY" < m.rl > m.vrl && "$X64" < m.vrl > a64m && chmod +x a64m \
+sed 's/^const TARGET_DARWIN = 0$/const TARGET_DARWIN = 1/' "$S/aarch64.rux" | "$S/build/rux" aarch64.rux "--lib=$R/stdlib" | "$ASM" > m.rl && "$VFY" < m.rl > m.vrl && "$X64" < m.vrl > a64m && chmod +x a64m \
   || { echo "backend build failed"; exit 1; }
 echo "backend: ok ($(wc -c < a64m) bytes)"
 bad=0; ok=0; pend=0
