@@ -519,7 +519,7 @@ bytes as without the line. Before, the first seven did not pass the assembler.
 
 ### Condition 3: the seed and the library in the build
 
-- D-R9. `seed-rux/rux` is now the stage 3 `rux` of commit a2c6910, taken with `cp selfhost/build/rux selfhost/seed-rux/rux`. `seed/asm` and `seed/x64` and the three stages are as
+- D-R9. `seed-rux/rux` is now the stage 3 `rux` of the commit that adds D-R12, taken with `cp selfhost/build/rux selfhost/seed-rux/rux`. `seed/asm` and `seed/x64` and the three stages are as
   before. Reason: the old seed has no modules, so `rux.rux` could not use the library. Other choice: a list of files pasted in front of `rux.rux` for stage 1
   only, which would build stage 1 from another text than stage 2. Consequence example: a `use` line in `rux.rux` gave ``expected a declaration ... found `use` `` in stage 1; now it is built.
 - D-R10. `bootstrap.sh` and each check script that gives a tool source to `rux` directly name the library with `--lib`. `rulc` did so already. Reason: `rux` has no
@@ -530,3 +530,7 @@ bytes as without the line. Before, the first seven did not pass the assembler.
 
 Test: a copy of the tree with `use zig.u64` in rux, asm, vfy and x64. Before, `bootstrap.sh` stopped in stage 1. Now stage 2 equals stage 3, and all four tools have
 the same bytes as without the line.
+
+- D-R12. The items of the files are found through a table of hashes, and two names are compared from the last byte. Reason: every name of a program with modules
+  starts with its file (`program::`), and `rux.rux` has about 4000 items; with a search from the start, `rux` needed 3.9 s for its own source in place of
+  0.3 s, and `bootstrap.sh` 21 s in place of 4 s. Consequence example: `rux.rux` with one `use` line now takes 0.34 s; the output is the same bytes.
