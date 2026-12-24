@@ -2,7 +2,8 @@ const std = @import("std");
 const t = @import("t.zig");
 fn all(p: anytype) void {
     t.int(@intCast(p.count));
-    for (0..p.count) |i| t.int(@intCast(p.peekItem(i)));
+    for (0..p.count) |i| t.mix(@intCast(p.peekItem(i)));
+    t.show();
 }
 fn back(p: anytype) void {
     if (p.count == 0) return t.int(0);
@@ -21,7 +22,7 @@ fn run(comptime T: type, comptime n: usize) void {
     const p = &q;
     front(p);
     all(p);
-    for (0..n + 1) |i| t.st(p.writeItem(@truncate(i + 1)));
+    for (0..n + 1) |i| t.mix(if (p.writeItem(@truncate(i + 1))) |_| 1 else |_| -1);
     t.st(p.unget(&.{99}));
     t.int(@intCast(p.writableLength()));
     all(p);
@@ -41,6 +42,7 @@ fn run(comptime T: type, comptime n: usize) void {
     all(p);
 }
 pub fn main() void {
+    t.seed(1);
     run(u63, 4);
     run(u63, 5);
     run(u8, 256);
