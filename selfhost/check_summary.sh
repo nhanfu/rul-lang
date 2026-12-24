@@ -14,7 +14,7 @@ while read -r mode path want; do
   in=$R/$path
   case $path in
     *.rux)  # a Rux source is lowered to Rul text first (the lowering of a source that does not compile is a difference)
-      if ! "$B/rux" "$(basename "$path")" < "$R/$path" > "$T/src.rul" 2> "$T/err"; then
+      if ! "$B/rux" "$(basename "$path")" "--lib=$R/stdlib" < "$R/$path" > "$T/src.rul" 2> "$T/err"; then
         ndiff=$((ndiff+1)); echo "DIFF $mode $path (rux does not lower it)"; continue
       fi
       in=$T/src.rul ;;

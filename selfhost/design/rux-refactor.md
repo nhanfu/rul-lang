@@ -534,3 +534,37 @@ the same bytes as without the line.
 - D-R12. The items of the files are found through a table of hashes, and two names are compared from the last byte. Reason: every name of a program with modules
   starts with its file (`program::`), and `rux.rux` has about 4000 items; with a search from the start, `rux` needed 3.9 s for its own source in place of
   0.3 s, and `bootstrap.sh` 21 s in place of 4 s. Consequence example: `rux.rux` with one `use` line now takes 0.34 s; the output is the same bytes.
+
+## 10. The replacements
+
+| Group | Program | Copy | Now |
+|---|---|---|---|
+| library | `big_int` | `big::less`, `big::digit` | `u64::less`, `ascii::digit` |
+| library | `number`, `semantic_version` | `number::digit` | `ascii::digit` |
+| library | `uri` | `is_alnum` | `ascii::is_alphanumeric` |
+| library | `sha1`, `md5` | `rotl` | `bits::rotate_left` |
+| library | `bit_set`, `dyn_bit_set` | the choice of the operation in `merge`, `put_range` | `bits::combine`, `bits::assign` |
+| (b) | `tier0` | the loop of `tr::fbitlen` | `bits::length` |
+| (b) | `report_issue` | `rl::is_alnum`, `rl::lower`, the ranges of `rl::hexv` | `ascii::is_alphanumeric`, `ascii::to_lower`, `ascii::digit` |
+| (c) | `rux` | `rx::isdig`, the ranges of `rx::isidst` and `rx::isidc` | `ascii::is_digit`, `ascii::is_alphabetic`, `ascii::is_alphanumeric` |
+| (c) | `asm` | `as::isdigit`, `as::bl64`, the ranges of `as::isalnum` and `as::hexval` | `ascii::is_digit`, `bits::length`, `ascii::is_alphanumeric`, `ascii::digit` |
+| (c) | `vfy` | the ranges of `vf::ident_start` and `vf::ident_char` | `ascii::is_alphabetic`, `ascii::is_alphanumeric` |
+| (c) | `cli` | `rl::fz_ugt`, the loop of `rl::fbitlen`, the ranges of `rl::fz_digit` | `u64::less`, `bits::length`, `ascii::digit` |
+
+- D-R13. The tests of ASCII characters are a module of their own, `zig.ascii`, as `std.ascii` is in Zig. They were in `zig.uri` and `zig.number`. Reason: a module brings its
+  regions and types (D-R5), and the compilers need only the tests of characters. Consequence example: `rux` with `zig.ascii` has no region more than before.
+  `std_ascii` compares all 256 bytes, and `bits::length` and `bits::rotate_left`, with the output of Zig 0.14.
+- D-R14. A function that differs from the library in one character keeps its name and calls the library for the rest. Reason: section 2 counted these as no
+  copies, because a call alone does not replace them, but their ranges are copies. Consequence example: `rx::isidc(c)` is `ascii::is_alphanumeric(c) == 1 || c == 95`.
+
+### Not replaced
+
+- `tier2` (`t2::ltu`, `tr::fbitlen`) and `decompile` (`dc::bitlen`). They were replaced and passed `check_tier2.sh` and `check_tools.sh`, but `golden/check/summary.txt` holds the number of
+  nodes of these two programs: 7515 and 8907 are expected, 7583 and 8962 were the result (`check_summary.sh`). An expected output may not change, so both
+  files are as they were at 84998fa. To replace the copies, the four lines of that file (modes `exe` and `module`) must first be allowed to change.
+- The four tests of section 3. The causes there do not come from the conditions of section 6: an `impl` of a used module is always in force (D-R5), so the
+  expected refusal would still go away, and `gen_trait_ok` would still have two orders for one type.
+- `x64`, `aarch64` and `oblig`: a second search found no copy, also not in part.
+- The other functions of `sha1` and `md5` (`word`, `update`, `hash`). They use the private words of their module and call its `block`. A shared buffer would mix
+  the two hashes when a program computes both at the same time, and a function cannot be given as an argument.
+- The other functions of `bit_set` and `dyn_bit_set`. A parameter names its struct (`StaticBitSet<i64>` or `DynamicBitSet<i64>`); there is no parameter that takes either.
