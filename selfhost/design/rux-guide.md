@@ -60,7 +60,7 @@ sh selfhost/bootstrap.sh && sh selfhost/check_rux.sh && sh selfhost/check_rux_co
  && sh selfhost/tier0/check_tier0_f64.sh && sh selfhost/tools/check_tools.sh && sh selfhost/check_bench.sh && sh selfhost/check_rux_comments.sh
 ```
 
-`check_rux.sh --bless NAME` rewrites the `.rul` and `.rl` goldens of a test; the markers of a test are `.ast .rul .rl .hand .err .nocheck .verr .out .in .code .skip .gold .conv .module .link .args .pre .runargs` (see the head of the script). Test programs are in `selfhost/tests/rux`.
+`check_rux.sh --bless NAME` rewrites the `.rul` and `.rl` goldens of a test; the markers of a test are `.ast .rul .rl .hand .err .nocheck .verr .out .in .code .skip .gold .conv .module .link .args .runargs` (see the head of the script). Test programs are in `selfhost/tests/rux`. Modules (`use DIRECTORY.FILE`) are in `rux-modules.md`; `check_modules.sh` checks each library module alone.
 
 To list the messages again: `grep -E '^\s*K_S[0-9]+ = "' selfhost/rux.rux` (the data groups of the compiler).
 

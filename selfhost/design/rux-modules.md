@@ -1,0 +1,116 @@
+# Rux modules
+
+A module is one source file with the extension `.rxi`. A program, or another module, names it with `use`. The compiler (`selfhost/rux.rux`)
+reads the file itself; no text is pasted into the program. This file records the decisions, the tests and what is open.
+
+```
+use zig.store
+use zig.array_list as list { ArrayList }
+
+region xs: ArrayList<i64>
+
+entry fn main() -> i64 {
+  list::append(xs, 5)
+  return store::get(0)
+}
+```
+
+## 1. Decisions
+
+Each decision has its reason, the other choice, and one consequence example.
+
+- D-N1. Syntax: `use DIRECTORY.FILE [as NAME] [{ ITEM, ITEM }]` at the top level, anywhere in the file, several on one line if wanted. The path has
+  exactly two parts. Reason: `use NAME` (one part) already names a proof certificate of `packages/math`, so the dot tells the two apart, and two
+  parts make the internal names unique. Other choice: a new word such as `import`, which is taken by linked functions. Consequence example:
+  `use fib_bound` is still a certificate and `use mods.fib_bound` is a module; `use a.b.c` is refused.
+- D-N2. Library root: `DIRECTORY/FILE.rxi` is looked for in the directory of the program, then in each `--lib=DIR` in the order given. `rulc` adds
+  `stdlib` and `selfhost/rux` of its own tree at the end. The first file found is taken. Reason: a program carries its own modules without a flag, and the
+  library needs no path in the source. Other choice: only a flag. Consequence example: a program with its own `zig/store.rxi` beside it uses that file
+  in place of the library's, also for the library modules it loads. A path inside a module is searched in the same way, not from the module's directory.
+- D-N3. The qualifier is the file name, or the name after `as`. It belongs to the file that has the `use`. Reason: two modules may have the same file name or
+  the same items. Two uses with the same qualifier are refused. Consequence example: `use mods.left` and `use mods.right as other` give `left::value()` and
+  `other::value()`; without `as`, `use a.sort` and `use b.sort` in one file are an error.
+- D-N4. Items in braces are used without a qualifier. An item can be a name (`ArrayList`) or a prefix (`earr`, for the functions `earr::get`, `earr::set`).
+  Nothing comes in unqualified on its own. Reason: a type is written often, and a silent import could change the meaning of a name when the library
+  grows. Consequence example: a program that has its own `Point` and writes `use shapes.flat { Point }` is refused (two meanings).
+- D-N5. Each file sees only its own items, the modules it uses, and the built-in names. Inside the compiler an item has a name made of the path and the item, such
+  as `zig::array_list::push`; an item of the program has `program::`. Entry, export, import, extern, worker, coro, kernel and spec functions of the
+  program keep their names. Reason: names of two files cannot meet. Consequence example: a module that writes `low[1]` does not reach the region `low` of
+  the program; it is an error. A region of the program may now be called `p` although the library has parameters `p`; with pasted text this was refused.
+- D-N6. An item of a file hides a built-in of the same name in that file only. Reason: `ring::len` and `table::drop` are natural names. Consequence example: in
+  `ring_buffer.rxi`, `len(p)` is the function of the module, and the length of a region cannot be read there with `len`.
+- D-N7. A module exports `const`, `record`, `enum`, `struct`, `trait` (with its operations) and `fn`. A region is private. An `impl` has no name; it holds for the
+  whole program when its module is loaded. Reason: with private regions, only the functions of a module can break its data; an impl belongs to a type and
+  not to a file. Consequence example: `store::store_mem[0]` is refused, `store::get(0)` works; `use zig.ord_asc` and `use zig.ord_desc` together are
+  refused, as both give `Ord` for `i64`.
+- D-N8. The compiler assigns the slots of module regions: the highest number below 64 that no other region has. A module that writes `slot` is refused. A program that uses
+  modules writes its own slots as numbers, not as constants. Reason: a module cannot know the slots of the program or of other modules. Other choice: a reserved
+  range for each module, which fails at the second library. Consequence example: a program with `slot 63`, and two modules with one region each, get
+  63, 62 and 61. The limit of 64 regions counts all files. A slot can change when a module is added, so nothing may depend on its number.
+- D-N9. A module is loaded once, and its regions exist once. Reason: two copies would make two stores. Consequence example: if `count_a` and `count_b` both use
+  `count`, they add to the same counter (`mod_shared`).
+- D-N10. A module holds only `use`, `const`, `region`, `record`, `enum`, `struct`, `trait`, `impl` and `fn` (with `pure` and `spec`). `cap`, `entry`, `export`,
+  `extern`, `chan`, `data`, certificates and the rest are refused. Reason: capabilities and links are decisions of the program. Consequence example: a
+  module that prints makes the program fail until the program declares `cap STDIO`.
+- D-N11. Dependencies are loaded depth first and compiled before the files that use them. A missing file and a cycle are errors at the `use`. Reason: each module can
+  then be checked before its users. Consequence example: `a` uses `b` and `b` uses `a`: `mods/cycle_b.rxi:1:5: modules use each other in a cycle`;
+  the shared part must move to a third module.
+- D-N12. Each module is checked alone, then linked. `rux --module` compiles a file as a module without a program: it needs no entry, takes all capabilities, and has
+  one region of `i64` elements for each generic struct. `rulc` does this for every module (names and types, then the proof kernel) before the program.
+  The obligations of the modules are then checked again with the program, and only that second check is what the build without index checks relies on, because
+  the size of the shared memory of the generic structs depends on the program. Consequence example: a module with an unguarded index is refused by
+  its own name (`the module mods/bad_proof.rxi is refused by the proof kernel`). The cost: compiling takes about twice as long
+  (`std_big_int` 0.6 s before, 1.3 s now).
+- D-N13. When a module cannot be proved because it uses a statement outside the proof, `rulc` builds with run-time checks, as it does for a program without modules.
+  Consequence example: one `loop` in a module takes the proof from the whole program. `check_modules.sh` and `.proved` tests see it.
+- D-N14. The library keeps its place and its extension: `stdlib/zig/NAME.rxi`, used as `zig.NAME`. The test helpers stay in `selfhost/rux/lib` as `lib.trace`,
+  `lib.text` and `lib.net`. Reason: `.rxi` files are not programs, and the scripts take every `.rux` as one. Consequence example: `use zig.array_list`
+  is the file `stdlib/zig/array_list.rxi`.
+- D-N15. Linking is inside one compilation: the output is one `.rul` text with the existing node kinds. The assembler, the verifier, the backends and the proof kernel are
+  unchanged. Constants, records, enums and regions are written `m2_NAME` there (2 is the number of the module, 0 the program), because the
+  assembler takes no `::` in them. Error messages show the names and positions of the source. Consequence example: `rul link` and
+  `import fn` are not touched and stay the way to link separately compiled files.
+
+## 2. How it works
+
+`mod_load` reads a file, `lex` splits it into its own range of tokens, `mod_scan` lists its items and uses. When all files are read, `mod_names` gives every name that
+means an item its full name; the original spelling is kept for messages. A field name, a member of an enum, a word after `@` or `.`, and the words of a region
+declaration are not names of items. `parse_all` then parses the files in the order of D-N11, and `mod_slots` assigns the slots. The position of a token
+holds the number of its file. A program without `use DIRECTORY.FILE` skips all this.
+
+Options of `rux`: `--lib=DIR` (may be repeated), `--module`, `--units` (lists the modules of a program and their files, dependencies first).
+
+## 3. Limits
+
+- 128 modules, 1024 uses, 4096 names in braces, 16384 items in one program. The other limits of a program (64 regions, 8 generic structs, 16
+  regions of them, 16 records) count all files together.
+- A constant named by a string (`r[i + "NAME"]`, the old form in the compiler sources) is not found in a program that uses modules.
+- `rulc` replaces the slot number in a verifier message by the region name only for regions of the program.
+
+## 4. Tests
+
+`selfhost/tests/rux/mod_*` with the modules in `tests/rux/mods`. The first five were red before the change:
+
+| Test | Shows | Before |
+|---|---|---|
+| `mod_use_basic` | a function of a module, exit code 42 | unknown function `arith::double` |
+| `mod_qualified_two` | the same names in two modules and the program | `as` is not a declaration |
+| `mod_missing` | a missing module is refused | the program was accepted |
+| `mod_cycle` | a cycle is refused | unknown function, not the cycle |
+| `mod_region_slot` | equal region names, slots 0 and 63 in the program | unknown function `cells_a::put` |
+
+Added with the implementation: `mod_items` (records, enums, structs, traits, constants), `mod_const`, `mod_shared`, `mod_requires`, `mod_proof_alone`,
+and the refusals `mod_private_region`, `mod_no_item`, `mod_slot_number`, `mod_leak_region`, `mod_leak_entry`, `mod_bad_item`, `mod_two_names`,
+`mod_owner`, `mod_bad_path`, `mod_type_in_module`.
+
+`selfhost/check_modules.sh` checks every library module alone, with the proof kernel.
+
+The `.pre` lists are gone. In the `std_err_*` tests the uses are on line 2, which was empty, so the line numbers of the expected errors did not change.
+`net_epoll` has a golden `.rul` text with plain constant names, so its constants are now written in the test itself; `mod_const` uses `lib.net`.
+
+## 5. Open
+
+- A module is a source file: there is no compiled form, so each program compiles its modules again.
+- `worker`, `coro`, `extern`, `data` and `chan` in a module; a private function (every `fn` of a module can be called).
+- `stdlib/*.rux` (`base64`, `vec`, ...) are linked modules of the older kind and were not changed.
+- The compiler itself is still one file, `selfhost/rux.rux`, because the seed compiler has no modules.
