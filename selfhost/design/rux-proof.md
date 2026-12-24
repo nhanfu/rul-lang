@@ -2616,3 +2616,9 @@ upper bound of a product of two variables (`a*b <= 100` from a, b <= 10) is not 
 for one product of two hyps by rule R16, D-D16 of `rux-data-types-plan.md`.) Constants above 2^24
 stay opaque in contracts. A requires `a == 1 || a == 2` is proved at the call and gives no fact in the body. An ensures over a region gives
 no fact after the call.
+
+Facts of phase 3 of the data types (D-D10, D-D19 to D-D27). At the entry of a generic function: 1 <= size_of(T) <= 65536. For each parameter
+`p: Pool<T>`, with W the words of the common region, C the words of the `i64` fields and M the number of T elements: p >= 0, W - p >= 0 and
+8 * (W - C) - 8 * p - M * size_of(T) >= 0. All of them are obligations at every call, so they are not assumptions of the program. After the two
+obligations of an index `p.items[i]` they are hyps of the address obligation. The ensures of a trait operation are hyps after its call
+(tag `ens`) and obligations at each return of each impl.

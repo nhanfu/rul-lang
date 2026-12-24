@@ -1,4 +1,4 @@
-# Rux data types: plan (status: approved by the user; phase 2 done, phase 3 in progress)
+# Rux data types: plan (status: approved by the user; phases 2 and 3 done)
 
 Status: approved by the user on the recommendations in section 10 (phase 1 as in `rux-types.md`, phase 2 next). Earlier text: This plan extends `rux-types.md`, which covers tagged unions, fixed arrays and records. It adds what
 Rust and Rattle offer that Rux lacks, and fixes the order, the decisions and the gates. Nothing here changes code.
@@ -272,6 +272,44 @@ the shared tests. A new gate is added only when a step needs one, and it is writ
   Reason: with squares, `ok_pin_big` gets a second proof and the check `op-r12gen` of `check_proof.sh`, which shows that this program needs
   R12, stops working. Other choice: change that check. Consequence example: a fault in the producer of R12 would no longer fail a test.
 
+- D-D19 (P3-W3). A generic function is one ordinary function with one hidden last parameter: the byte offset of the descriptor of T in a
+  constant data segment. A value of T is carried as an i64; a `u8` argument is widened at the call and the result is cast back.
+  Reason: one copy of code, no new opcode (D-T4), and the arguments keep their positions. Other choice: the descriptor first. Consequence
+  example: every contract, message and register of the explicit parameters would move by one. Limits: at most 3 explicit parameters.
+- D-D20 (P3-W3). One type parameter for each declaration, taken from the types of the arguments. Reason: each one costs a register parameter
+  of the four. Other choice: two. Consequence example: `Result<T, E>` of P4-W1 cannot be written as a generic struct with both; P4 must
+  lift this first. A `T` that is in no parameter type is refused at the definition (`fn zero<T>(n: i64)`).
+- D-D21 (P3-W2). The descriptor table holds, for `i64`, `u8`, each record and each enum, the declaration (kind, count, field types or
+  payload counts) and then the descriptor (size, alignment, kind, count, payload size, number, field offsets), in natural byte layout.
+  It is written when the program has a generic declaration. The verifier recomputes each descriptor from the declaration part. The segment
+  is marked by the witness of its `ConstDataSeg` proof (0: plain data, as before; 1: descriptors), written `data seg N types hex "..."`.
+  Reason: no new opcode and no new proof rule. Other choice: a new rule. Consequence example: every tool that reads an image would need it.
+  The table has one descriptor for each type that can be an argument, not only for those used: D-D11 asked for one per instantiation. The header
+  is written before the bodies are lowered, so the set in use is not known yet; an unused one costs 48 bytes or more of data and no code.
+- D-D22 (P3-W2, D-D14). The kernel gets, for each descriptor field, the goals `written - declared >= 0` and `declared - written >= 0`. The declared
+  value comes from a second computation over the declaration (`gn_want_*`), which shares no code with the one that writes the bytes. No kernel rule
+  is added. Other choice: a rule that reads the declaration. Consequence example: `size = 8` written for `u8` gives the goal -7 >= 0,
+  which has no certificate. What stays trusted: that the second computation reads the declaration correctly.
+- D-D23 (P3-W3). `size_of(T)` in a proof is the hidden parameter itself, with the facts 1 <= size <= 65536. Each call proves both for the
+  size it passes. Reason: `requires n * size_of(T) <= 80` then works as any contract. Other choice: facts of the generator with no obligation.
+  Consequence example: a record of 70000 bytes would break the bound and no check would see it.
+- D-D24 (P3-W3, D-D9). A function that reads or writes values of T takes only `i64` or `u8`; one that uses only the size or a `Pool<T>`
+  takes a record too. The compiler follows the calls between generic functions to decide. Reason: a record is not one word. Consequence
+  example: `get(recs, 0)` is refused, while `room(recs)` and `recs.items[0].x` are accepted. An enum has a descriptor and `size_of`, but
+  `Pool<E>` is refused: there is no way to write its elements yet.
+- D-D25 (P3-W4). `trait Ord { fn lt(a: Self, b: Self) -> i64 ensures .. }` and `impl Ord for i64 { lt = lt_i64 }`: an impl names ordinary
+  functions. The contracts of the trait are added to these functions, so the kernel proves them for each impl. The function has no `requires` of
+  its own, and the same parameter names if the trait has contracts. Consequence example: `lt_i64` that returns 2 is refused at its `return`
+  (`bad_gen_trait_impl`); if it had its own `requires`, a generic caller could not know it. An operation returns i64.
+- D-D26 (P3-W4). An operation is called through a branch on the number of the type in the descriptor, or directly with one impl. Other choice:
+  an indirect call. Consequence example: a call table needs one signature, and `lt(i64, i64)` and `lt(u8, u8)` have two.
+  Operators are never mapped to a trait: `a < b` on a bounded T is refused too, and the message says to call the operation.
+- D-D27 (P3-W5). `struct Pool<T> { used: i64, items: [T; 16] }` has fields `i64`, `[i64; N]` and `[T; N]`. `region a: Pool<u8>` takes no slot: the
+  compiler places all these regions in one i64 region, and passing one passes its first word. Reason: a region number is fixed in the code,
+  so one copy of code can reach two pools only inside one region. The `i64` fields come first, then the arrays of T packed by size.
+  Consequence example: an index past `items` of one pool could reach the next pool and not trap by itself, so each index has its own
+  check against N (at run time without the proof, `gen_pool_oob`) and the address has a proof obligation too (rule R16).
+
 ### Implementation notes (P3-W0)
 
 - Before the change `gen_index_product` was refused: "index may be out of range for `v` (length 4096)", at `v[i * size]`. The lower bound
@@ -281,3 +319,19 @@ the shared tests. A new gate is added only when a step needs one, and it is writ
   `r16_short`, `r16_wrap`, and two mutant kernels in `check_proof.sh`: without the bound of a partial product (accepts `r16_wrap`) and
   without the range check of I (accepts `r16_goal_as_hyp`, a proof that uses its own goal).
 - Limits. n, size and i need a constant bound (2^24 or less), else the product may wrap and is opaque (D-P79). One product per obligation.
+
+### Implementation notes (P3-W1 to P3-W5)
+
+- Failures before the change: `gen_fn_i64_u8`, `gen_bad_op`, `gen_desc_mutant`: "3:7" or "3:8: expected `(`"; `gen_trait_ok`, `gen_trait_missing_impl`:
+  "3:1: expected a declaration .. found `trait`"; `gen_pool_two_types`: the same with `struct`.
+- `gen_trait_missing_impl.err` was written by hand with line 24; the call is on line 25 of the program. The number was corrected.
+- `gen_desc_mutant` is a correct program. `check_proof.sh` builds seven generators that each write one wrong field (`desc-size`, `desc-align`,
+  `desc-kind`, `desc-count`, `desc-payload`, `desc-number`, `desc-offset`); the kernel and the verifier must both refuse each. The images are in
+  `golden/vfy/mutants/rux/desc_*.rl`.
+- One copy of code: `gen_fn_i64_u8.rul` has one `Func pick`, called with descriptor 24 (`i64`) and 88 (`u8`).
+- Fault of P3-W0 found by a random test: two functions with the same parameter names declared one product under two names, and the kernel took the
+  first, so the second function was refused (`gen_index_two_fns`). It refused correct code; it accepted no wrong code. Fixed in `ob_mono`.
+- Random test (not in the repository): 150 programs with random records, fields and pools of `i64`, `u8` and records, compared with a model: 150 right.
+- Open: a wrong choice of descriptor at a call (that of `i64` for a `u8` argument) is seen by no check, only by tests; it is memory safe. A user
+  index `v[i * size]` with `i` bound by `let` from another value may be refused: the producer of R16 looks for facts on the first name.
+  No two type parameters, no element of T in a contract, no `Pool<Enum>`, no trait operation that returns `Self`.
