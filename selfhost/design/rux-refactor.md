@@ -503,3 +503,16 @@ Each decision has its reason and one consequence example.
 | `mod_unused_cap` | an unused function that reads a file and two that call each other need no `cap` | missing capability for `sys_read` |
 
 The texts that must be absent are in `NAME.absent`, which `check_rux.sh` reads.
+
+### Condition 2: constants named by a string
+
+- D-R7. In a program with modules, a string in an expression that names a constant or a member of an enum is read as that name, with the rules for names (own file,
+  braces, qualifier). Any other string goes to the assembler as before. Reason: the compiler sources have more than 5000 such strings; to rewrite them is
+  a large change without a gain, and the names must get the prefix of D-N15 in any case. Other choice: sources without strings. Consequence example: with
+  `const LIMIT = 20` in the program and `const LIMIT = 5` in `mods/plain_name`, `"LIMIT"` is 20 in the program and 5 in the module, and
+  `"plain_name::LIMIT"` in the program is 5 (`mod_string_const`; before, the assembler stopped with unknown node symbol or immediate 'LIMIT').
+- D-R8. Strings that are text keep their text: the value of a `data` item, `extern "C"`, `@c_export("...")`. Reason: they are not in an expression, so they never name a
+  constant. Consequence example: `data K_A = "LIMIT"` still holds the five letters, and `"K_A.off"` still gives its position.
+
+With both conditions, `use zig.u64` with no other change was added to rux, asm, vfy, x64, aarch64, cli, tier0 and tier2: all are built, and each has the same
+bytes as without the line. Before, the first seven did not pass the assembler.

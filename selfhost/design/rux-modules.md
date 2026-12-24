@@ -86,7 +86,8 @@ Options of `rux`: `--lib=DIR` (may be repeated), `--module`, `--units` (lists th
 
 - 128 modules, 1024 uses, 4096 names in braces, 16384 items in one program. The other limits of a program (64 regions, 8 generic structs, 16
   regions of them, 16 records) count all files together.
-- A constant named by a string (`r[i + "NAME"]`, the old form in the compiler sources) is not found in a program that uses modules.
+- A string that names a constant (`r[i + "NAME"]`, the old form in the compiler sources) follows the rules for names (D-R7 in rux-refactor.md). A name that is not found
+  is reported by the assembler and not by `rux`.
 - `rulc` replaces the slot number in a verifier message by the region name only for regions of the program.
 
 ## 4. Tests
