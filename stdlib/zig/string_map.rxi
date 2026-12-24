@@ -1,0 +1,295 @@
+struct StringMap<T> {
+  count: i64,
+  cap: i64,
+  off: i64,
+  size: i64,
+  tab: i64,
+  slots: i64,
+  found: i64,
+  value: i64,
+  spare: [T; 1]
+}
+
+fn str::hash(q: Bytes<u8>) -> i64 {
+  var h = q.len * 0x1e3779b97f4a7c15
+  var i = 0
+  while i * 8 < q.len @bound(512) {
+    h = (h ^ bytes::word(q, i)) * (0 - 4658895280553007687)
+    h = h ^ ((h >> 29) & 0x7ffffffff)
+    i += 1
+  }
+  return h
+}
+
+fn str::save(q: Bytes<u8>) -> i64 {
+  let off = store::take((q.len + 7) / 8 + 1)
+  if off < 0 {
+    return 0 - 1
+  }
+  var i = 0
+  while i * 8 < q.len @bound(512) {
+    store::set(off + i, bytes::word(q, i))
+    i += 1
+  }
+  return off
+}
+
+fn str::size(n: i64) -> i64 {
+  return store::room((n + 7) / 8 + 1)
+}
+
+fn str::load(off: i64, n: i64, q: Bytes<u8>) -> i64 {
+  bytes::clear(q)
+  var i = 0
+  while i < n @bound(4096) {
+    let w = store::get(off + i / 8)
+    bytes::push(q, u8((w >> ((i % 8) * 8)) & 255))
+    i += 1
+  }
+  return 0
+}
+
+fn str::same(off: i64, n: i64, q: Bytes<u8>) -> i64 {
+  if n != q.len {
+    return 0
+  }
+  var i = 0
+  while i * 8 < n @bound(512) {
+    if store::get(off + i) != bytes::word(q, i) {
+      return 0
+    }
+    i += 1
+  }
+  return 1
+}
+
+fn strmap::index_of(p: StringMap<i64>, q: Bytes<u8>) -> i64 {
+  if p.slots < 1 {
+    return 0 - 1
+  }
+  let h = str::hash(q)
+  let mask = p.slots - 1
+  var i = h & mask
+  while 1 == 1 @bound(1000000) {
+    let e = store::get(p.tab + i * 2)
+    if e == 0 {
+      return 0 - 1
+    }
+    if store::get(p.tab + i * 2 + 1) == h {
+      let at = p.off + (e - 1) * 8
+      if str::same(store::get(at), store::get(at + 2), q) == 1 {
+        return e - 1
+      }
+    }
+    i = (i + 1) & mask
+  }
+  return 0 - 1
+}
+
+fn strmap::reindex(p: StringMap<i64>) -> i64 {
+  store::fill(p.tab, p.slots * 2, 0)
+  var i = 0
+  while i < p.count @bound(1000000) {
+    table::add(p.tab, p.slots, store::get(p.off + i * 8 + 3), i)
+    i += 1
+  }
+  return 0
+}
+
+fn strmap::reserve(p: StringMap<i64>, n: i64) -> i64 {
+  if n <= p.cap {
+    return 1
+  }
+  if 131072 < n {
+    return 0 - 1
+  }
+  let size = store::room(n * 8)
+  let slots = size / 4
+  let tab = store::take(slots * 2)
+  if tab < 0 {
+    return 0 - 1
+  }
+  let to = store::move(p.off, p.size, size, p.count * 8)
+  if to < 0 {
+    store::give(tab, slots * 2)
+    return 0 - 1
+  }
+  store::give(p.tab, p.slots * 2)
+  p.off = to
+  p.size = size
+  p.cap = size / 8
+  p.tab = tab
+  p.slots = slots
+  strmap::reindex(p)
+  return 1
+}
+
+fn strmap::check(p: StringMap<i64>, i: i64) -> i64 {
+  if i < 0 || p.count <= i {
+    std::panic()
+  }
+  return p.off + i * 8
+}
+
+fn strmap::key_at(p: StringMap<i64>, i: i64, q: Bytes<u8>) -> i64 {
+  let at = strmap::check(p, i)
+  return str::load(store::get(at), store::get(at + 2), q)
+}
+
+fn strmap::value_at(p: StringMap<i64>, i: i64) -> i64 {
+  return store::get(strmap::check(p, i) + 4)
+}
+
+fn strmap::set_value_at(p: StringMap<i64>, i: i64, v: i64) -> i64 {
+  store::set(strmap::check(p, i) + 4, v)
+  return 0
+}
+
+fn strmap::get_or_put(p: StringMap<i64>, q: Bytes<u8>) -> i64 {
+  let old = strmap::index_of(p, q)
+  if 0 <= old {
+    p.found = 1
+    return old
+  }
+  p.found = 0
+  let n = p.count
+  if strmap::reserve(p, n + 1) < 0 {
+    return 0 - 1
+  }
+  let text = str::save(q)
+  if text < 0 {
+    return 0 - 1
+  }
+  let h = str::hash(q)
+  let at = p.off + n * 8
+  store::fill(at, 8, 0)
+  store::set(at, text)
+  store::set(at + 1, str::size(q.len))
+  store::set(at + 2, q.len)
+  store::set(at + 3, h)
+  p.count = n + 1
+  table::add(p.tab, p.slots, h, n)
+  return n
+}
+
+fn strmap::fetch_put(p: StringMap<i64>, q: Bytes<u8>, v: i64) -> i64 {
+  let i = strmap::get_or_put(p, q)
+  if i < 0 {
+    return 0 - 1
+  }
+  p.value = strmap::value_at(p, i)
+  strmap::set_value_at(p, i, v)
+  return p.found
+}
+
+fn strmap::put(p: StringMap<i64>, q: Bytes<u8>, v: i64) -> i64 {
+  if strmap::fetch_put(p, q, v) < 0 {
+    return 0 - 1
+  }
+  return 1
+}
+
+fn strmap::get(p: StringMap<i64>, q: Bytes<u8>) -> i64 {
+  let i = strmap::index_of(p, q)
+  if i < 0 {
+    return 0
+  }
+  p.value = strmap::value_at(p, i)
+  return 1
+}
+
+fn strmap::contains(p: StringMap<i64>, q: Bytes<u8>) -> i64 {
+  if strmap::index_of(p, q) < 0 {
+    return 0
+  }
+  return 1
+}
+
+fn strmap::free_entry(p: StringMap<i64>, i: i64) -> i64 {
+  let at = strmap::check(p, i)
+  store::give(store::get(at), store::get(at + 1))
+  store::give(store::get(at + 5), store::get(at + 6))
+  return 0
+}
+
+fn strmap::take_out(p: StringMap<i64>, i: i64) -> i64 {
+  let at = strmap::check(p, i)
+  p.value = store::get(at + 4)
+  let s = table::slot(p.tab, p.slots, store::get(at + 3), i)
+  table::drop(p.tab, p.slots, s)
+  strmap::free_entry(p, i)
+  return 0
+}
+
+fn strmap::swap_remove_at(p: StringMap<i64>, i: i64) -> i64 {
+  strmap::take_out(p, i)
+  let n = p.count - 1
+  if i < n {
+    let from = p.off + n * 8
+    let s = table::slot(p.tab, p.slots, store::get(from + 3), n)
+    store::set(p.tab + s * 2, i + 1)
+    store::copy(from, p.off + i * 8, 8)
+  }
+  p.count = n
+  return 0
+}
+
+fn strmap::ordered_remove_at(p: StringMap<i64>, i: i64) -> i64 {
+  strmap::take_out(p, i)
+  let n = p.count - 1
+  let at = p.off + i * 8
+  store::copy(at + 8, at, (n - i) * 8)
+  table::close_gap(p.tab, p.slots, i)
+  p.count = n
+  return 0
+}
+
+fn strmap::swap_remove(p: StringMap<i64>, q: Bytes<u8>) -> i64 {
+  let i = strmap::index_of(p, q)
+  if i < 0 {
+    return 0
+  }
+  strmap::swap_remove_at(p, i)
+  return 1
+}
+
+fn strmap::ordered_remove(p: StringMap<i64>, q: Bytes<u8>) -> i64 {
+  let i = strmap::index_of(p, q)
+  if i < 0 {
+    return 0
+  }
+  strmap::ordered_remove_at(p, i)
+  return 1
+}
+
+fn strmap::pop(p: StringMap<i64>) -> i64 {
+  if p.count < 1 {
+    return 0
+  }
+  strmap::swap_remove_at(p, p.count - 1)
+  return 1
+}
+
+fn strmap::clear(p: StringMap<i64>) -> i64 {
+  var i = 0
+  while i < p.count @bound(1000000) {
+    strmap::free_entry(p, i)
+    i += 1
+  }
+  p.count = 0
+  strmap::reindex(p)
+  return 0
+}
+
+fn strmap::deinit(p: StringMap<i64>) -> i64 {
+  strmap::clear(p)
+  store::give(p.off, p.size)
+  store::give(p.tab, p.slots * 2)
+  p.cap = 0
+  p.off = 0
+  p.size = 0
+  p.tab = 0
+  p.slots = 0
+  return 0
+}
+
