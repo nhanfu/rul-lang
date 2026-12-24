@@ -11,6 +11,7 @@
 # A test that has a `use DIRECTORY.FILE` finds the module in tests/rux, in stdlib or in selfhost/rux (design/rux-modules.md).
 #   NAME.proved  the obligations of the program must be written and accepted by the proof kernel, and the program
 #              compiled without the run-time index checks (--proved, as rulc does) must give NAME.out and NAME.code too
+#   NAME.absent  texts, one on each line, that must not occur in the output of `rux`: functions of a module that the program does not reach
 #   NAME.runargs  line 1: directory under selfhost/tests to run in, line 2: arguments of the compiled program
 #   NAME.out   stdout of the compiled program, with NAME.in as stdin when it exists (and the exit code in NAME.code when it exists)
 #   NAME.conv  path under selfhost/tests/conv (without .rul): stdout, stderr and exit code on empty stdin must equal golden/conv
@@ -70,6 +71,7 @@ for n in $names; do
   fi
   xargs=; [ -f "$T/$n.args" ] && xargs=$(cat "$T/$n.args")
   if ! rux "$n.rux" $xargs < "$src" > "$W/out.rul" 2> "$W/err"; then bad "$n" "rux failed: $(head -n 1 "$W/err")"; continue; fi
+  if [ -f "$T/$n.absent" ] && grep -nFf "$T/$n.absent" "$W/out.rul" > "$W/err"; then bad "$n" "the output has code that must be left out: $(head -n 1 "$W/err")"; ok=0; fi
   rm -f "$W/want.rl"   # W is shared by all tests: a golden of an earlier test must not carry over
   if [ -f "$T/$n.hand" ]; then
     hs=$T/$n.rul; [ -s "$T/$n.hand" ] && hs=$T/$n.hand
