@@ -1,5 +1,8 @@
-region crc_table: i64 slot 51 len 256
-region crc_state: i64 slot 50 len 2
+use zig.bytes { Bytes }
+use zig.panic as std
+
+region crc_table: i64 len 256
+region crc_state: i64 len 2
 
 const CRC32_ISO_HDLC = 0
 const CRC32_ISCSI = 1
@@ -12,7 +15,7 @@ const CRC64_REDIS = 7
 const CRC64_WE = 8
 const CRC64_MS = 9
 
-fn crc::poly(kind: i64) -> i64 {
+fn poly(kind: i64) -> i64 {
   if kind == 0 || kind == 2 || kind == 3 {
     return 79764919
   }
@@ -35,35 +38,35 @@ fn crc::poly(kind: i64) -> i64 {
   return 0
 }
 
-fn crc::reflected(kind: i64) -> i64 {
+fn reflected(kind: i64) -> i64 {
   if kind == 2 || kind == 3 || kind == 5 || kind == 8 {
     return 0
   }
   return 1
 }
 
-fn crc::first(kind: i64) -> i64 {
+fn first(kind: i64) -> i64 {
   if kind == 2 || kind == 5 || kind == 7 {
     return 0
   }
   return 0 - 1
 }
 
-fn crc::last(kind: i64) -> i64 {
+fn last(kind: i64) -> i64 {
   if kind == 3 || kind == 5 || kind == 7 || kind == 9 {
     return 0
   }
   return 0 - 1
 }
 
-fn crc::width(kind: i64) -> i64 {
+fn width(kind: i64) -> i64 {
   if kind < 4 {
     return 32
   }
   return 64
 }
 
-fn crc::reverse(v: i64, width: i64) -> i64 {
+fn reverse(v: i64, width: i64) -> i64 {
   var out = 0
   var i = 0
   while i < width @bound(64) {
@@ -73,12 +76,12 @@ fn crc::reverse(v: i64, width: i64) -> i64 {
   return out
 }
 
-fn crc::entry(kind: i64, i: i64) -> i64 {
-  let width = crc::width(kind)
+fn entry(kind: i64, i: i64) -> i64 {
+  let width = width(kind)
   var c = i
   var k = 0
-  if crc::reflected(kind) == 1 {
-    let back = crc::reverse(crc::poly(kind), width)
+  if reflected(kind) == 1 {
+    let back = reverse(poly(kind), width)
     while k < 8 @bound(8) {
       let bit = c & 1
       c = (c >> 1) ^ (back * bit)
@@ -86,7 +89,7 @@ fn crc::entry(kind: i64, i: i64) -> i64 {
     }
     return c
   }
-  let top = crc::poly(kind) << (64 - width)
+  let top = poly(kind) << (64 - width)
   c = i << 56
   while k < 8 @bound(8) {
     let bit = c >> 63
@@ -96,24 +99,24 @@ fn crc::entry(kind: i64, i: i64) -> i64 {
   return c
 }
 
-fn crc::init(kind: i64) -> i64 {
-  crc::poly(kind)
+fn init(kind: i64) -> i64 {
+  poly(kind)
   if crc_state[1] != kind + 1 {
     var i = 0
     while i < 256 @bound(256) {
-      crc_table[i] = crc::entry(kind, i)
+      crc_table[i] = entry(kind, i)
       i += 1
     }
     crc_state[1] = kind + 1
   }
-  crc_state[0] = crc::first(kind) << (64 - crc::width(kind))
-  if crc::reflected(kind) == 1 {
-    crc_state[0] = crc::first(kind) >> (64 - crc::width(kind))
+  crc_state[0] = first(kind) << (64 - width(kind))
+  if reflected(kind) == 1 {
+    crc_state[0] = first(kind) >> (64 - width(kind))
   }
   return 0
 }
 
-fn crc::word(i: i64) -> i64 {
+fn word(i: i64) -> i64 {
   let at = i & 255
   if 0 <= at && at < 256 {
     return crc_table[at]
@@ -121,16 +124,16 @@ fn crc::word(i: i64) -> i64 {
   return 0
 }
 
-fn crc::update(q: Bytes<u8>) -> i64 {
-  let back = crc::reflected(crc_state[1] - 1)
+fn update(q: Bytes<u8>) -> i64 {
+  let back = reflected(crc_state[1] - 1)
   var s = crc_state[0]
   var i = 0
   while i < q.len @bound(4096) {
     let c = i64(bytes::at(q, i))
     if back == 1 {
-      s = crc::word(s ^ c) ^ (s >> 8)
+      s = word(s ^ c) ^ (s >> 8)
     } else {
-      s = crc::word((s >> 56) ^ c) ^ (s << 8)
+      s = word((s >> 56) ^ c) ^ (s << 8)
     }
     i += 1
   }
@@ -138,29 +141,29 @@ fn crc::update(q: Bytes<u8>) -> i64 {
   return 0
 }
 
-fn crc::final() -> i64 {
+fn final() -> i64 {
   let kind = crc_state[1] - 1
   var s = crc_state[0]
-  if crc::width(kind) == 64 {
-    return s ^ crc::last(kind)
+  if width(kind) == 64 {
+    return s ^ last(kind)
   }
-  if crc::reflected(kind) == 0 {
+  if reflected(kind) == 0 {
     s = s >> 32
   }
-  return (s ^ crc::last(kind)) & 0xffffffff
+  return (s ^ last(kind)) & 0xffffffff
 }
 
-fn crc::hash(kind: i64, q: Bytes<u8>) -> i64 {
-  crc::init(kind)
-  crc::update(q)
-  return crc::final()
+fn hash(kind: i64, q: Bytes<u8>) -> i64 {
+  init(kind)
+  update(q)
+  return final()
 }
 
-fn crc::crc32(q: Bytes<u8>) -> i64 {
-  return crc::hash(0, q)
+fn crc32(q: Bytes<u8>) -> i64 {
+  return hash(0, q)
 }
 
-fn crc::crc64(q: Bytes<u8>) -> i64 {
-  return crc::hash(4, q)
+fn crc64(q: Bytes<u8>) -> i64 {
+  return hash(4, q)
 }
 
