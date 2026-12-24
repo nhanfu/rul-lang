@@ -8,7 +8,10 @@
 #   NAME.link  line 1: another test whose .rux is compiled and linked with this one (`rul link`, entry main); line 2: text that `rul run` must print
 #   NAME.module  the program is a link module: only `rul link` verifies it (standalone vfy rejects imports and a missing entry)
 #   NAME.args  extra rux arguments (for example --target=any)
-#   NAME.pre  name of a file in selfhost/rux/lib (without .rxi) that is prepended to the source
+#   NAME.pre  names of the files (one for each line, without .rxi) that are prepended to the source: selfhost/rux/lib/NAME.rxi or
+#              stdlib/zig/NAME.rxi. In NAME.err the lines of the program count from its own first line, not from the prepended text.
+#   NAME.proved  the obligations of the program (with its .pre) must be written and accepted by the proof kernel, and the program
+#              compiled without the run-time index checks (--proved, as rulc does) must give NAME.out and NAME.code too
 #   NAME.runargs  line 1: directory under selfhost/tests to run in, line 2: arguments of the compiled program
 #   NAME.out   stdout of the compiled program, with NAME.in as stdin when it exists (and the exit code in NAME.code when it exists)
 #   NAME.conv  path under selfhost/tests/conv (without .rul): stdout, stderr and exit code on empty stdin must equal golden/conv
@@ -25,6 +28,21 @@ W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 pass=0; fail=0
 bad() { echo "FAIL $1: $2"; fail=$((fail+1)); }
+prepend() { # prepend NAME SRC OUT: the .pre files of the test and then SRC; sets PL to the number of lines before SRC
+  PL=0; : > "$3"
+  while read -r pn; do
+    [ -n "$pn" ] || continue
+    pf=$R/selfhost/rux/lib/$pn.rxi; [ -f "$pf" ] || pf=$R/stdlib/zig/$pn.rxi
+    [ -f "$pf" ] || { echo "missing $pn.rxi"; return 1; }
+    cat "$pf" >> "$3"
+  done < "$T/$1.pre"
+  PL=$(wc -l < "$3")
+  cat "$2" >> "$3"
+}
+own_lines() { # own_lines NAME: the lines of the messages on stdin, counted from the first line of the program
+  awk -v n="$1.rux:" -v pl="$PL" '{ i = index($0, n); if (i == 0) { print; next }
+    r = substr($0, i + length(n)); l = r + 0; sub(/^[0-9]+/, "", r); print substr($0, 1, i + length(n) - 1) (l - pl) r }'
+}
 bless=0
 if [ "$1" = --bless ]; then bless=1; shift; fi
 if [ $# -gt 0 ]; then names=$*; else names=$(cd "$T" && ls *.rux | sed 's/\.rux$//'); fi
@@ -34,7 +52,7 @@ for n in $names; do
   [ -f "$src" ] || { bad "$n" "missing $src"; continue; }
   ok=1
   if [ $bless = 1 ]; then
-    if [ -f "$T/$n.pre" ]; then cat "$R/selfhost/rux/lib/$(cat "$T/$n.pre").rxi" "$src" > "$W/pre.rux"; src=$W/pre.rux; fi
+    if [ -f "$T/$n.pre" ]; then prepend "$n" "$src" "$W/pre.rux"; src=$W/pre.rux; fi
     [ -f "$T/$n.ast" ] && "$B/rux" "$n.rux" --ast < "$src" > "$T/$n.ast"
     xa=; [ -f "$T/$n.args" ] && xa=$(cat "$T/$n.args"); "$B/rux" "$n.rux" $xa < "$src" > "$T/$n.rul" && "$B/asm" < "$T/$n.rul" > "$T/$n.rl" && echo "blessed $n"
     continue
@@ -50,9 +68,11 @@ for n in $names; do
     continue
   fi
   if [ -f "$T/$n.err" ]; then
+    if [ -f "$T/$n.pre" ]; then prepend "$n" "$src" "$W/pre.rux" > "$W/perr" || { bad "$n" "$(cat "$W/perr")"; continue; }; src=$W/pre.rux; fi
     if "$B/rux" "$n.rux" < "$src" > "$W/out" 2> "$W/err"; then bad "$n" "rux accepted a program that must fail"; ok=0
     else
       [ -s "$W/out" ] && { bad "$n" "stdout not empty on error"; ok=0; }
+      if [ -f "$T/$n.pre" ]; then own_lines "$n" < "$W/err" > "$W/err2"; mv "$W/err2" "$W/err"; fi
       cmp -s "$W/err" "$T/$n.err" || { bad "$n" "error text differs: $(head -n 1 "$W/err")"; ok=0; }
     fi
     if [ -f "$T/$n.nocheck" ]; then
@@ -66,7 +86,7 @@ for n in $names; do
     continue
   fi
   xargs=; [ -f "$T/$n.args" ] && xargs=$(cat "$T/$n.args")
-  if [ -f "$T/$n.pre" ]; then cat "$R/selfhost/rux/lib/$(cat "$T/$n.pre").rxi" "$src" > "$W/pre.rux"; src=$W/pre.rux; fi
+  if [ -f "$T/$n.pre" ]; then prepend "$n" "$src" "$W/pre.rux" > "$W/perr" || { bad "$n" "$(cat "$W/perr")"; continue; }; src=$W/pre.rux; fi
   if ! "$B/rux" "$n.rux" $xargs < "$src" > "$W/out.rul" 2> "$W/err"; then bad "$n" "rux failed: $(head -n 1 "$W/err")"; continue; fi
   rm -f "$W/want.rl"   # W is shared by all tests: a golden of an earlier test must not carry over
   if [ -f "$T/$n.hand" ]; then
@@ -91,6 +111,17 @@ for n in $names; do
     fi
     cmp -s "$W/stdout" "$T/$n.out" || { bad "$n" "program output differs"; ok=0; }
     if [ -f "$T/$n.code" ]; then [ "$code" = "$(cat "$T/$n.code")" ] || { bad "$n" "exit code $code"; ok=0; }; fi
+  fi
+  if [ -f "$T/$n.proved" ]; then
+    if ! "$B/rux" "$n.rux" --oblig < "$src" > "$W/obl" 2> "$W/err"; then bad "$n" "no obligations: $(head -n 1 "$W/err")"; ok=0
+    elif ! "$B/oblig" < "$W/obl" > /dev/null 2> "$W/err"; then bad "$n" "the kernel refuses: $(head -n 2 "$W/err" | tr '\n' ' ')"; ok=0
+    elif ! { "$B/rux" "$n.rux" --proved < "$src" | "$B/asm" | "$B/vfy" | "$B/x64" > "$W/exe"; } 2> "$W/err"; then bad "$n" "the proved build fails: $(head -n 1 "$W/err")"; ok=0
+    else
+      chmod +x "$W/exe"
+      timeout 20 "$W/exe" < "$in" > "$W/stdout" 2> /dev/null; code=$?
+      cmp -s "$W/stdout" "$T/$n.out" || { bad "$n" "output of the proved build differs"; ok=0; }
+      if [ -f "$T/$n.code" ]; then [ "$code" = "$(cat "$T/$n.code")" ] || { bad "$n" "exit code $code of the proved build"; ok=0; }; fi
+    fi
   fi
   if [ -f "$T/$n.conv" ]; then
     rel=$(cat "$T/$n.conv"); G=$R/selfhost/golden/conv
