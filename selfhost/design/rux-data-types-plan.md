@@ -458,6 +458,29 @@ not in the later 0.17). A program puts the files it needs before its own text: `
   for `Option` and `Result`.
 - `Uri`: no `resolve_inplace` (a relative link against a base). `unicode`: no UTF-16 and no WTF-8.
 
+### Review against Zig 0.14.1
+
+61 edge tests (`std_edge_*`) compare the types with programs built with Zig 0.14.1 (base32: with RFC 4648). Nine failed; the modules were fixed:
+
+- `ba::insert` and `ba::open` with an index past the length return -1 (Zig: `error.Overflow`); they stopped the program. An index below 0 still stops it.
+- `ring::read_some` on an empty buffer stops the program (Zig: `assert`); it returned an old byte and made the length wrong.
+- `epoch::year` is right up to the end of the year 65535; its loop bound stopped it for late years.
+- `bigint::set_string` and `bigint::to_string` return -3 for a base outside 2..36 (Zig: `error.InvalidBase`), `bigint::sqrt` returns -2 for a
+  negative number (Zig: `error.SqrtOfNegativeNumber`); they stopped the program.
+- `sort::heap`, `sort::pdq` and `sort::binary_search` leave equal elements in the order, or at the index, of Zig 0.14.
+
+Differences that stay, and that no decision above covers:
+
+- `sort::pdq` changes to heap sort after about log2(n) unbalanced partitions, Zig 0.14 after about n. The result differs only in the order of equal
+  elements, for an input made to be unbalanced. Taking Zig's limit would allow quadratic time.
+- `ring::init` refuses a capacity of 0; Zig accepts it, and a write then divides by 0.
+- Zig 0.14 has no `Deque`; `deque::` is compared with a dynamic `LinearFifo`.
+- Not provided (most used of the missing functions, not a full list): `sort.block`, `equalRange`, `partitionPoint`; `getLastOrNull`, `insertSlice` and
+  `replaceRange` of the lists; slice reads and writes of `LinearFifo` and `RingBuffer`; the iterators of a bit set over unset bits or backwards;
+  `complement` and `xorWith` of `EnumSet`; `fetchPut` and `fetchRemove` of `EnumMap`; `EnumMultiset`; `clone` and `putNoClobber` of the maps, `sort`
+  of `ArrayHashMap`; `resize`, `sortSpan` and `sortUnstable` of `MultiArrayList`; `popCount`, `fits` and `bitCountTwosComp` of a big integer; `peek`
+  of `Utf8Iterator`; `SemanticVersion.Range`; `addSlice` and `fromOwnedSlice` of `PriorityQueue`.
+
 ### Excluded
 
 `std.mem.Allocator` and all allocators (D-D30), threads and atomics, files, network, process, clocks and entropy (I/O, not data types).
