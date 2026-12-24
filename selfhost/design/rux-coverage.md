@@ -134,7 +134,7 @@ Checked by `selfhost/check_rux_coverage.sh`: every opcode of `selfhost/asm/opcod
 | default | `fg=1 pol=simd` | `default @fg(n) @pol(p)`: the attributes of every node of the file | pipeline_select |
 | br_table | `^br_table` | `switch` | switch |
 | call_table | `^call_table` | `fntable` | showcase |
-| record | `^record ` | `record Name { f: type }` | showcase |
+| record | `^record ` | `struct Name { f: type }` | showcase |
 
 ## Proof rules (ProofRuleKind)
 

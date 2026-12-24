@@ -6,7 +6,7 @@ decisions in section 5. This is a change to the core language, so it is gated li
 ## 1. Current state (verified on develop)
 
 - Scalars: `i64`, `u8`, `f64`, `bool` (mask). Region element types.
-- `record NAME { f: ty, .. }` gives field offsets only (highlevel.md:218). A record is not a value: there is no `let r: NAME`.
+- `record NAME { f: ty, .. }` (written `struct NAME { f: ty, .. }` since D-D58) gives field offsets only (highlevel.md:218). A record is not a value: there is no `let r: NAME`.
 - `enum NAME { a, b }` gives integer constants (`NAME_a`), used by `switch`. Members carry no payload.
 - No tagged union with payload, no fixed-size array value, no recursive type.
 - Values live in regions (`r[i]`, `RegionLoad`/`RegionStore`), with typestate (Owned, Leased, Moved) checked by vfy.

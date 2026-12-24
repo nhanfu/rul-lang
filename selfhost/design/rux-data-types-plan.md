@@ -555,3 +555,66 @@ as `files[i].name[j]` (a region of records) or `f.name[j]` (a record value).
 - Random test (not in the repository): 1860 programs with random records, nested records, literals, moves and calls, compared with a model, with and without the run-time checks: 1860
   right, and in the programs with an array field the versions with `j <= N` and with `i <= n` were refused. Compilers with one fault (cells rounded down, wrong offset of
   `f64`, goal on j or on the cell too weak) were each caught by it.
+
+## 14. One declaration form: `struct`
+
+`struct Pt { x: i64, y: i64 }` and `struct Str<T> { len: i64, items: [T; 8] }` are the same declaration, with and without a type parameter. A field may have any
+struct type: `struct File { size: i64, name: Str<u8>, at: Pt }`. Sections 1 to 13 were written before and say `record` for a struct without a type parameter;
+where they differ from this section, this section holds. In this section a struct is "bound" when it holds, at any depth, a struct with a type argument.
+
+### Decisions
+
+- D-D58. One form. `struct NAME { .. }` or `struct NAME<T> { .. }`, with no or one type parameter. Reason: the two words described one idea, and a field of the type `Str<u8>` was not
+  possible in either. Other choice: keep `record` for the layout and `struct` for the generic form. Consequence example: `struct F { n: i64 }` followed by `struct F<T> { n: i64 }`
+  is refused, "this name is taken", because a type has one name whatever its form.
+- D-D59. The word `record` is removed in the same step, not kept as an alias. Reason: every use in the tree is changed in the same commit, the compiler and its seed use none, and an alias would keep
+  two spellings that no test needs. Other choice: accept `record` for one step. Consequence example: `record Pt { x: i64 }` stops with "`record` is not a word of Rux any more, write
+  `struct NAME { .. }`". `record` in a `.rul` file is a word of the assembler and stays: `struct Pt { .. }` is still lowered to `record Pt { .. }`. `record` as a name of a variable
+  is still allowed.
+- D-D60. The order of struct declarations is free, and a field type that does not exist is an error of the compiler. Reason: a cycle through a second struct can only be written if a struct may name a later
+  one, so it could not be refused with its own message before. Other choice: declare before use. Consequence example: `struct F { s: Nope }` stops at `Nope`; before, `rux` accepted it and the assembler
+  stopped later at a line of the lowered text. A region still comes after its struct.
+- D-D61. A cycle is refused at the field type that closes it: "a struct cannot contain itself, directly or through another struct". Reason: a nested struct is stored in its parent, so the size would be infinite;
+  Rust and Zig refuse it too, and Rux has no pointer field that would end the chain. Consequence example: `struct Node { v: i64, next: Node }` is refused; the program keeps `next: i64`, the index of
+  a node in a region of `Node`.
+- D-D62. Layout. A nested struct takes a contiguous run of whole cells of 8 bytes in its parent, in the order of the declaration; every field starts at a new cell (D-D49), so every struct has the
+  alignment 8. Reason: it is the layout of nested records without a change, no existing byte moves, and a struct has the same inner layout wherever it is. Other choice: the layout of C with smaller alignments. Consequence
+  example: in `File { size: i64, name: Str<u8>, mode: u8 }` `size` is cell 0, `name.len` cell 1, `name.items` cell 2 and `mode` cell 3.
+- D-D63. Layout of a struct with a type parameter: first the cells that do not depend on T in the order of the declaration (as in D-D27), then the arrays of T, then the nested structs `G<T>`. When such a
+  nested struct exists, the arrays of T are counted as a multiple of 8 elements. Reason: the function that takes the struct is compiled once for all T, so an offset must be a constant plus a constant
+  multiple of the size of T; rounding up bytes is not of this form. Other choice: compile the function for each T. Consequence example: in `Outer<T> { xs: [T; 5], in: Inner<T> }` with T = `u8`
+  `in` starts 8 bytes after `xs`, not 5, and with T = `i64` 64 bytes after, not 40.
+- D-D64. Access. `region[i].inner.field`, `region[i].inner.items[j]` and, when T is a struct, `region[i].inner.items[j].f`; on a value `f.inner.field` and `f.inner.items[j]`. The depth is free.
+  Reason: it is the form of the nested records and of the array fields. Consequence example: `files[1].name.items[0] = u8(65)` writes one byte of one name.
+- D-D65. A nested struct with a type argument is passed whole to a function that takes that type, by reference: `str::push(files[i].name, u8(65))`. Nothing is moved. Reason: this is how a region
+  `s: Str<u8>` is passed (D-D21), so a library works on a field without a change. It is not a value by itself: `let g = f.name` and `files[0].name = files[1].name` are refused. Other choice: a partial move, which
+  leaves a struct with a hole. Consequence example: `str::push(f.name, c)` twice adds two bytes to the same `f`; after `let g = f` it is refused, `f` was moved.
+- D-D66. Storage. Bound structs, both regions and values, are in the memory region the compiler already keeps for generic structs; `region files: File len N` has no `slot`. Structs that are not bound keep their own
+  region and their exact output. Reason: a function that takes `Str<u8>` gets an address in that one region (D-D21), so the field must be there. Other choice: put every struct there, which changes every existing
+  expected output. Consequence example: `region files: File slot 0 len 4` stops with a message that says to leave out `slot`; the assembler text of a program with only `struct Pt` is the same byte for byte as before.
+- D-D67. Moves. A bound value is move-only as the others (D-D4). The move copies its cells: up to 32 one by one, above that in a loop; a new literal clears the place first. Reason: the values share a
+  region, so the region cannot be handed over. Other choice: one region for each value, which a function that takes `Str<u8>` could not address. Consequence example: moving a struct with `big: [i64; 1000]`
+  and a `Str<u8>` costs about 1000 loads and stores; the same struct without the `Str<u8>` moves in one instruction.
+- D-D68. Checks and goals. An index into a region of bound structs gives the goals `0 <= i` and `i <= N - 1`, an index into an array field `0 <= j` and `j <= M - 1`, and the access itself the goals of the shared region
+  (rux-types.md A1, A3; D-D48, D-D51). No kernel rule is added. The generator forgets what it knows about the shared region when a bound value is made, moved, returned or given to a call. Reason: these copies are made
+  after the obligations are written, so the generator does not see them. Consequence example: `let g = F { n: 9, .. }` then `let k = g` then `fs[k.n].n` is refused; with `if 0 <= k.n && k.n < 4 { .. }` around it, it is accepted.
+- D-D69. What is trusted. As in D-D52 the generator, not the kernel, knows that `i * stride + offset` is the field of element i. Consequence example: a wrong stride that stays in the shared region would change
+  another field, and the kernel would not see it; the random test below is the check for that.
+- D-D70. A bound struct has no byte offsets: `File.name` as a constant is refused. Reason: these constants describe data from outside in the layout of C (D-D56), and the assembler has no line for a struct
+  with a type parameter. Consequence example: `struct Hdr { a: u8, b: i64 }` still gives `Hdr.b` = 8; add a `Str<u8>` field and `Hdr.b` is an error.
+
+### Limits
+
+- At most 16 structs without and 8 with a type parameter, 64 fields in the structs with one, 32 declarations, one type parameter.
+- An array of structs is only `[T; N]` in a struct with a type parameter; `[Pt; 4]` as a field is still refused (D-D48). In a literal such an array is `[0; N]`.
+- A type argument is `i64`, `u8` or a struct of scalar fields: `Pool<File>` is refused when `File` holds an array or a struct with a type argument (D-D55), and so is `Str<Str<u8>>`.
+- A bound value is not used by a worker, a coroutine or a function that calls itself, as before for every struct value.
+- Some messages still say "record" for a struct (for example "use of a record value that was moved"). They are the text of existing expected outputs, which this step does not change.
+
+### Implementation notes
+
+- Red tests before the change: `struct_nested_rw`, `struct_generic_field`, `struct_cycle_refuse`, `struct_cycle_refuse2`, `struct_record_keyword`, `struct_nonparam_move`: 0 pass, 6 fail.
+- The three red tests that run gave their result as the value of `main`, which goes to stdout and not to the exit code, and an exit code above 63 is cut to 63. They were corrected to `sys_exit(run())` and
+  `sys_exit(run() - 64)`; the totals they check (49, 73 and 124) are the ones written before the change.
+- Random test (not in the repository): 2000 programs with random structs of both forms, nested in each other, in regions and as values, with literals, moves, calls and generic functions, compared with a model:
+  2000 right. With the proof kernel 133 of 150 were accepted and right; 17 were refused with "more than 4096 obligations", an existing limit of the kernel.

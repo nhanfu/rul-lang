@@ -39,7 +39,7 @@ Each decision has its reason, the other choice, and one consequence example.
   the program; it is an error. A region of the program may now be called `p` although the library has parameters `p`; with pasted text this was refused.
 - D-N6. An item of a file hides a built-in of the same name in that file only. Reason: `ring::len` and `table::drop` are natural names. Consequence example: in
   `ring_buffer.rxi`, `len(p)` is the function of the module, and the length of a region cannot be read there with `len`.
-- D-N7. A module exports `const`, `record`, `enum`, `struct`, `trait` (with its operations) and `fn`. A region is private. An `impl` has no name; it holds for the
+- D-N7. A module exports `const`, `enum`, `struct`, `trait` (with its operations) and `fn`. A region is private. An `impl` has no name; it holds for the
   whole program when its module is loaded. Reason: with private regions, only the functions of a module can break its data; an impl belongs to a type and
   not to a file. Consequence example: `store::store_mem[0]` is refused, `store::get(0)` works; `use zig.ord_asc` and `use zig.ord_desc` together are
   refused, as both give `Ord` for `i64`.
@@ -49,7 +49,7 @@ Each decision has its reason, the other choice, and one consequence example.
   63, 62 and 61. The limit of 64 regions counts all files. A slot can change when a module is added, so nothing may depend on its number.
 - D-N9. A module is loaded once, and its regions exist once. Reason: two copies would make two stores. Consequence example: if `count_a` and `count_b` both use
   `count`, they add to the same counter (`mod_shared`).
-- D-N10. A module holds only `use`, `const`, `region`, `record`, `enum`, `struct`, `trait`, `impl` and `fn` (with `pure` and `spec`). `cap`, `entry`, `export`,
+- D-N10. A module holds only `use`, `const`, `region`, `enum`, `struct`, `trait`, `impl` and `fn` (with `pure` and `spec`). `cap`, `entry`, `export`,
   `extern`, `chan`, `data`, certificates and the rest are refused. Reason: capabilities and links are decisions of the program. Consequence example: a
   module that prints makes the program fail until the program declares `cap STDIO`.
   Since D-R3 (rux-refactor.md, section 9) this holds only when the program reaches the function that prints.

@@ -92,7 +92,7 @@ Syntax is a proposal; names can change, the mapping cannot. "D" = proof derived 
 | Rul | Rux |
 |---|---|
 | `const N = expr` | `const N = expr` (same folding rules) |
-| `record Name { f: type }`, `Name.f`, `.SIZE`, `.ALIGN` | `record Name { f: type }` with identical layout rules |
+| `record Name { f: type }`, `Name.f`, `.SIZE`, `.ALIGN` | `struct Name { f: type }` with identical layout rules |
 | hand-numbered `F_*`, `FN_*`, `G_*` blocks | `enum Frame { kind, hdr, res }` gives dense indices and `Frame.COUNT` (new sugar, lowers to `const`) |
 | `data seg N "..."`, named `{ K = "..." }`, `K.off`, `K.len` | `data name { K = "..."; B = hex "0d0a" }` |
 | `ConstDataLoad u8/i64`, `ConstDataLen` | `name[i]`, `name.i64[i]`, `len(name)` |
