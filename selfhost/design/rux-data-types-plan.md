@@ -335,3 +335,141 @@ the shared tests. A new gate is added only when a step needs one, and it is writ
 - Open: a wrong choice of descriptor at a call (that of `i64` for a `u8` argument) is seen by no check, only by tests; it is memory safe. A user
   index `v[i * size]` with `i` bound by `let` from another value may be refused: the producer of R16 looks for facts on the first name.
   No two type parameters, no element of T in a contract, no `Pool<Enum>`, no trait operation that returns `Self`.
+
+## 12. The data types of Zig's standard library
+
+The library is in `stdlib/zig/*.rxi`. The reference is the std of Zig 0.14 (`BoundedArray`, `RingBuffer`, `LinearFifo` and `SegmentedList` are
+not in the later 0.17). A program puts the files it needs before its own text: `cat panic.rxi store.rxi array_list.rxi prog.rux > all.rux`.
+
+| Zig | Files (after `panic`) | Names |
+|---|---|---|
+| `ArrayList`, `ArrayListUnmanaged` | `store array_list` | `ArrayList<T>`, `list::` |
+| `BoundedArray` | `bounded_array` | `ba::` |
+| `Deque` | `store deque` | `deque::` |
+| `LinearFifo`, `RingBuffer` | `fifo`; `ring_buffer` | `fifo::`, `ring::` |
+| `StaticBitSet`; `DynamicBitSet` | `bits bit_set`; `store bits dyn_bit_set` | `bitset::`, `dynbits::` |
+| `std.sort` (insertion, heap, pdq, searches) | `store array_list ord ord_asc sort` (or `ord_desc`) | trait `Ord`, `sort::` |
+| `HashMap`, `AutoHashMap` | `store key auto_key hash_map` | trait `Key`, `HashMap<T>`, `map::` |
+| `ArrayHashMap`, `AutoArrayHashMap` | `store key auto_key table array_hash_map` | `ArrayHashMap<T>`, `amap::` |
+| `StringHashMap`, `StringArrayHashMap` | `store bytes table string_map` | `StringMap<i64>`, `strmap::`, `Bytes<u8>` |
+| `BufMap`, `BufSet` | the same, and `buf_map`, `buf_set` | `bufmap::`, `bufset::` |
+| `EnumArray`, `EnumMap`, `EnumSet` | `bits enums` | `earr::`, `emap::`, `eset::` |
+| `DoublyLinkedList`, `SinglyLinkedList` | `store doubly_linked_list`, `store singly_linked_list` | `dlist::`, `slist::` |
+| `PriorityQueue`, `PriorityDequeue` | `store ord ord_asc priority_queue` or `priority_dequeue` | `pq::`, `pdq::` |
+| `MultiArrayList` | `store ord ord_asc multi_array_list` | `multi::` |
+| `?T`, `E!T` | `option`, `result` | `opt::`, `res::` |
+| `math.Complex(f64)` | `complex` | `complex::` |
+| `math.big.int` | `bytes big_int` | `BigInt<i64>`, `bigint::` |
+| `time.epoch`, durations, `time.Instant` | `epoch`, `bytes duration`, `instant` | `epoch::`, `duration::`, `instant::` |
+| `unicode` (UTF-8) | `bytes utf8` | `utf8::` |
+| `hash.crc`, `crypto.hash.Md5`, `Sha1` | `bytes crc`, `bytes md5`, `bytes sha1` | `crc::`, `md5::`, `sha1::` |
+| not in Zig: RFC 4648 base32 | `bytes base32` | `base32::` |
+| `SemanticVersion`, `Uri` | `u64 bytes number`, then `semantic_version` or `uri` | `semver::`, `uri::` |
+| `Random` over `DefaultPrng` (xoshiro256++) | `u64 bytes random`; `store array_list shuffle` | `rng::`, `shuffle::` |
+
+`base64.rux`, `hex.rux` and `sha256.rux` existed before and are not changed.
+
+### What is proved and what is only tested
+
+- Proved by the kernel for each test program with a `.proved` file: every index of a region or of a field array is in range, every range given
+  to a call is in range, and each `requires`. `check_rux.sh` also builds the program with no run-time index checks and compares the output.
+- Not proved: that a container returns the right values. The tests compare it with Zig over thousands of random operations.
+- Not proved: that two windows of `store_mem` do not overlap (see the gaps below).
+
+### Decisions
+
+- D-D28 (M0). The compiler reads and writes a byte of a generic element (`byte_at(p.items[i], k)`), and converts `i64(x)` and `T(w)` for a type
+  parameter. The byte index is checked against `size_of(T)`. No kernel rule is added. Reason: a library could not move a record. Other choice:
+  containers of `i64` and `u8` only. Consequence example: an `ArrayList` of a 24-byte record would have to be written again by each user.
+- D-D29 (M0). The generator states a fact of an index check once in a function, and states the size and room facts again after 48 facts. Reason:
+  the producer of R16 looks at the last facts only, and copies of one fact filled its list. Consequence example: the second `byte_at` in one
+  function was refused although it was correct. The facts are the same as before, so nothing new is trusted.
+- D-D30. Storage. Zig passes an allocator; Rux has none. A container that grows takes a window of one region, `store_mem`: it starts empty, grows
+  with `grow`, up to 4194304 words (32 MB), and `store::deinit` frees it with `free`. `deinit` of a container gives its window back to a list
+  of free windows of that size. A container of fixed size is wholly inside its own region. Reason: a region number is fixed in the code, so
+  one copy of generic code can serve many containers only inside one region (D-D27). Other choice: one region for each container.
+  Consequence example: two `ArrayList<i64>` would need two copies of the code. The cost: the 32 MB are shared; a hash map, a list and a
+  queue of 300000 entries each do not fit together, and `put` returns -1.
+- D-D31. Results. 1 is done, 0 is "no value" (null in Zig), -1 is OutOfMemory or Overflow, a lower number is another error of the function.
+  The value found is in a field (`p.item[0]`, `p.value`). Reason: a function returns one word. Consequence example: `list::pop(p)` returns 1
+  and puts the element in `p.item[0]`; a caller that reads `p.item[0]` after a 0 reads the old element, as with an unchecked `.?`.
+- D-D32. A broken precondition (an `assert` in Zig) ends the program with code 70 through `std::panic()`. Reason: Zig stops in its safe builds
+  too. Other choice: `requires` on each function. Consequence example: `list::get(p, n)` with `n` from a file would need a proof by each caller.
+- D-D33. `SegmentedList` is not provided. Reason: in Zig it exists to keep pointers valid while it grows; here a user holds an index, and an index
+  into an `ArrayList` stays valid when it grows. Consequence example: nothing it does is missing except addresses, which Rux does not have.
+- D-D34. There is no value as a type parameter, so the capacity of `BoundedArray` and `LinearFifo` (256 at most) and of `RingBuffer` (4096 at most) is
+  given to `init`. Consequence example: `BoundedArray(u8, 300)` is a legal type in Zig;
+  here `ba::init` with 300 stops with code 70, and the program must use `ArrayList<u8>`.
+- D-D35. One type parameter (D-D20). Maps have keys `T` and values `i64`; `Result<T>` has an `i64` error code. Queues carry an `i64` with each key.
+  Reason: a second parameter needs a fifth argument. Consequence example: a map to records keeps the records in an `ArrayList` and maps
+  to the index. An order on records is made the same way: the field is the key, the index is the value.
+- D-D36. `stdlib/hashmap.rux` is not used under the new maps; its method (open addressing, tombstones) is. Reason: its keys are spans of
+  `std.io.in`, and it uses `loop` and `break`, which the proof does not cover. Consequence example: a map over it could not be proved.
+- D-D37. The hash of a map is not Zig's (Wyhash). Reason: Zig says that the hash and the order of iteration are not fixed. Consequence example:
+  `map::next` gives another order than Zig. `ArrayHashMap` and `StringMap` keep the order of insertion, equal to Zig, and `StringMap` serves
+  `StringHashMap` too.
+- D-D38. `PriorityDequeue`: `remove_index` and `update` differ from Zig 0.14 on purpose. Zig only moves the replacing element down. In a random
+  test, 536 of 20000 dequeues gave a wrong order after one `removeIndex`. Here it moves up first, then down. Reason: the documented
+  behaviour is an ordered queue. Consequence example: a scheduler that cancels a task would run a later task first. `std_dequeue_index` compares
+  with a sorted list, not with Zig.
+- D-D39. `big_int`: at most 4096 bits (128 digits of 32 bits). A larger result returns -1 and leaves 0. Reason: no allocator, and the size must
+  be known. Consequence example: `2^4095` works and `2^4096` returns -1. `bitOr` in Zig 0.14 is wrong for some operands of opposite sign (40
+  of 300 random pairs; `-aaaa...` in place of `-af43...`), and right in 0.17 for the pair tried; the reference computes `x + y - (x & y)`.
+  Python agreed with this library on all 300. Not provided: the operations that wrap or saturate at a bit count, `toFloat`, the byte order functions.
+- D-D40. `complex::` works on 256 numbered values in one `f64` region. Reason: a function returns one word, and a generic struct has no `f64`
+  field. The square root is computed with integers and rounded as IEEE, because the x64 backend has no `sqrt`. Consequence example:
+  `complex::mul(2, 0, 1)` is `c2 = c0 * c1`. The functions of `std.math.complex` that need `exp`, `log`, `sin` or `atan` are not provided.
+- D-D41. Time. Zig's std has no calendar: `std.time.epoch` turns seconds after 1970 into year, day, month and time, and that part is provided. There
+  is no date before 1970, no date to seconds, no zone, no week day. Reading a clock is I/O and is excluded. Consequence example: `epoch::day(0 - 1)`
+  stops with code 70. `Duration` is a number of nanoseconds in an `i64` (292 years); Zig 0.17 uses 96 bits.
+- D-D42. A string is a `Bytes<u8>` of at most 4096 bytes. Reason: a function cannot take a slice of an unknown region. Consequence example: hashing a
+  longer text takes `init`, several `update` and `final`. `ArrayList<u8>` has no such limit.
+- D-D43. Zig's behaviour is kept where it is odd but defined. `SemanticVersion` and the port of `Uri` accept `1_0` for 10, and the port `+80`,
+  because `parseInt` does. Consequence example: `1_0.2_3.4` is version 10.23.4 in both.
+- D-D44. base32 was in the request but Zig has none. It follows RFC 4648, strict (padding needed, unused bits 0, upper case); the expected
+  output comes from the module `base64` of Python. Consequence example: `MZ======` is refused, as its unused bits are not 0.
+- D-D45. The tables of crc and md5 are filled at run time. Reason: a constant data segment is not in the part of the language that the proof covers.
+  Consequence example: changing the kind of crc costs 256 steps.
+- D-D46. `Random` has no entropy source and no `floatNorm`, `floatExp`, `weightedIndex`. `float` equals Zig for each bit. Consequence example: the
+  seed is always given by the caller, so a program gives the same numbers each time.
+- D-D47. Tests. A `.pre` file may list several files; a `.proved` file asks for the proof and for the build without checks. Outputs in `.out` are
+  written by `zigref/gen.sh` from Zig programs. Reason: `rulc` builds a program with run-time checks, without a word, when the proof does not cover
+  it, so a passing run does not show a proof. Consequence example: a `break` in a library would remove the proof, and only `.proved` sees it.
+
+### Limits a user meets
+
+- `&&` and `||` run both sides (D-P64). `if op == 6 && next() == 0` calls `next()` each time.
+- A region of a generic struct cannot have the name of a parameter or local of the library (`p`, `q`, `at`, `mine`, `dst` ..); the compiler refuses it.
+- At most 8 generic structs and 16 regions of them in one program. One impl of a trait for a type: `ord_asc` or `ord_desc`, not both.
+- Maximum counts: `ArrayList<i64>` 1048576, `HashMap` 400000, `ArrayHashMap` 262144, `StringMap` 131072, a list 524288 nodes, a sort 1000000.
+- A list is new when its region is 0: read `dlist::first(p)`, not `p.first`, which is 0 and not -1 before the first insertion.
+- After `dlist::concat(p, q)` the nodes of `q` have new numbers in `p`; Zig keeps the addresses.
+
+### Gaps
+
+- No milestone needed a new kernel rule, and the kernel file is unchanged.
+- Windows. `store::get` checks its index against the length of `store_mem`, not against the window. A fault in a container could change another
+  container, inside the region. To prove it, the kernel would need a rule about a table of disjoint ranges: from `lo_i <= x < hi_i`, `lo_j <= y < hi_j`
+  and `i != j` in a table with `hi_k <= lo_(k+1)`, conclude `x != y`. The table changes at run time, so an invariant over a region is needed first.
+- An enum member as an index (`p.items[Color.red]`) is refused by the generator, which does not know its value. `earr::key(p, Color.red)` works.
+- When the scope of an `i64` `var` ends, the compiler may give its place to an `f64` local, and the verifier refuses the program
+  (`LocalTypeMismatch`). It is safe but refuses correct code. The library avoids it (`rng::float_zeros`); the compiler is not changed.
+- `loop`, `break`, `switch` and constant data are not covered by the proof. An enum with data (`Option { none, some(i64) }`) is therefore not used
+  for `Option` and `Result`.
+- `Uri`: no `resolve_inplace` (a relative link against a base). `unicode`: no UTF-16 and no WTF-8.
+
+### Excluded
+
+`std.mem.Allocator` and all allocators (D-D30), threads and atomics, files, network, process, clocks and entropy (I/O, not data types).
+
+### Implementation notes
+
+- Red tests before the code: M0 6 and 3 proof fixtures, M1 22, M2 12, M3 11, M4 12, M5 14; all failed, those of M1 to M5 because the library file did not exist.
+- Expected texts written by hand and corrected after the first run with the library (the test commits hold the corrected form): positions or names in `.err` of
+  `std_err_list_type`, `std_err_fifo_elem`, `std_err_ring_byte`, `std_err_dynbits_elem`, `std_err_map_key`, `std_err_strmap_key`, `std_err_complex_int`,
+  `std_err_random_elem`, `std_err_utf8_byte`, `std_err_semver_kind`. In each the program was refused for the reason expected. No test that existed before
+  was changed.
+- Tests that used `&&` with a call, a raw `p.first`, or a call with 5 arguments were changed too; no `.out` was edited to match Rux.
+- The kernel refused two real mistakes: `at + 2 < 256` as a guard in `sort`, which wraps for a large `at`, and a missing `0 <= i` in `semver::parse`.
+- Outside the repository: 100000 entries in a hash map, a list and a queue together; 262144 entries in an `ArrayHashMap`; `pdq` and `heap` on 1000000
+  random, falling, rising and 4-valued elements.
