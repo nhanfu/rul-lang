@@ -1,6 +1,6 @@
 # Bộ cấp phát bộ nhớ và chuỗi dùng chung cho Rux: kế hoạch
 
-Trạng thái: giai đoạn 1 ĐÃ LÀM (mục 13); giai đoạn 2 và 3 chưa làm. Bản đầu viết trên commit `3f736f07`; bản này sửa trên `1e49849e`, thêm việc dồn kho và lấy chứng minh an toàn bộ nhớ làm kết quả chính.
+Trạng thái: giai đoạn 1 ĐÃ LÀM (mục 13); giai đoạn 2 ĐÃ LÀM (mục 14); giai đoạn 3 chưa làm. Bản đầu viết trên commit `3f736f07`; bản này sửa trên `1e49849e`, thêm việc dồn kho và lấy chứng minh an toàn bộ nhớ làm kết quả chính.
 Các câu hỏi người dùng phải quyết định nằm ở mục 11.
 Thứ tự ưu tiên của người dùng: (1) an toàn bộ nhớ, có chứng minh; (2) điều gì quyết định được khi biên dịch thì quyết định khi biên dịch.
 
@@ -527,3 +527,22 @@ Giới hạn đã đo:
 - In 20000 nhân viên (tệp 10 MB) mất 1,43 giây thay vì 0,87 giây, vì `at` kiểm lại số hàng và độ dài ở mỗi byte. Kết quả in ra giống nhau từng byte.
 - Nhân chấp nhận mọi module của ví dụ nhân viên, nhưng bộ sinh không viết được nghĩa vụ cho tệp chính `employee.rux` (dòng 81, vùng `words` khai báo trong khối `data`). Điều này có từ trước. Tệp chính giữ kiểm tra lúc chạy.
 - Chỉ thử trên Linux x86_64.
+
+## 14. Kết quả giai đoạn 2
+
+Mọi quyết định của giai đoạn 2 được làm như đã viết (D-A8, D-A17 đến D-A20, D-A22 đến D-A24).
+
+| Phần | Ở đâu |
+|---|---|
+| Hiệu ứng `moves` | `selfhost/rux.rux`: các hàm `rx::ow_*`. Ba luật đi qua `rx::ow_fail` với tên `OW_MOVED`, `OW_ARG`, `OW_MISS`, nên tắt được từng luật |
+| Thư viện | `stdlib/rux/arena.rux`: bảng hàng và bảng khối 1024 mục, lớn thêm theo D-A8, `compact`, `free_bytes`, `largest_free`, `free_blocks`; nhân chấp nhận cả module |
+| Lean | `lean-proof/RulSem/Arena/Seg.lean` và `Compact.lean`, không còn `sorry`; `lake exe arena_seg` chạy mô hình |
+| So thư viện với mô hình | `selfhost/check_arena_grow.sh`, chương trình `selfhost/tests/arena/grow_drive.rux`: 35 bản thư viện cố ý sai, cả 35 bị bắt, trong đó có ba bản kế hoạch yêu cầu |
+| Luật của trình biên dịch | `selfhost/check_arena.sh`: các định lý Lean và 15 luật tắt từng cái (39 test thất bại đúng như phải) |
+
+Các điều cụ thể hơn bản kế hoạch, không đổi quyết định nào:
+
+- Giới hạn của giai đoạn 2 thay giới hạn của giai đoạn 1, nên kết quả mong đợi của ba test của giai đoạn 1 đổi, đã được người dùng duyệt: `arena_text_rw` (byte 1025 được nhận), `arena_full` (khối thứ 1025 bị từ chối, thay cho khối thứ 65), `arena_push_loop` (lần thêm thứ hai đủ 1000 byte, chuỗi dài 2000).
+- Thư viện giai đoạn 1 không còn, nên `check_arena.sh` không còn so với `arena_step`; `drive.rux`, `ops.awk` và `wrong.txt` được bỏ, phần so với mô hình nằm trong `check_arena_grow.sh`.
+- Bản "không ghi lại khối nào thuộc hàng nào" được bắt bởi phép kiểm của chính thư viện (dừng với mã 61) ở hàm `grow`, và bởi so với mô hình ở hàm `compact`.
+- `err_moves_type` (`moves` đứng trước kiểu không có) là lỗi khai báo thường, không đi qua `rx::ow_fail`, nên không nằm trong danh sách luật tắt được.
