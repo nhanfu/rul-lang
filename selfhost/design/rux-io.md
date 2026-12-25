@@ -290,8 +290,16 @@ Not done (the P4 gate is NOT met):
 - Queue names of section 3: `queue_put(io, q, v)` is a send and returns its status (0, or -32 when the queue is
   closed: S6). `queue_get(io, q)` is a receive followed by recv_val and returns the value. Tests: queue_io_blocking,
   queue_io_threaded, queue_io_closed; error err_queue_args.
-- L22. queue_get on a closed, empty queue returns 0, the same as a received 0. The status is not returned, so a
-  caller that must tell them apart uses `recv` directly. Guessed.
+- L22. queue_get on a closed, empty queue stops the program (L23). The status is not returned, so a caller that
+  must go on after the queue is drained uses `recv` directly and reads the value only when the status is 1.
+- L23. `recv_val` returns the value of the last scalar receive of the thread. When that receive got nothing (the
+  channel was empty or closed), or the thread did no receive, the program writes `rux: recv_val: no value was
+  received (the channel was empty or closed)` to stderr and exits with status 77 (the `rul run --tier0`
+  interpreter exits with status 2). `recv` and `try_recv` still return their status: 1 got, 0 closed, -11 empty.
+  A spawned worker starts with no received value.
+- L24. A program that receives from a channel (`recv`, `try_recv`, `queue_get`) and has no `send`, `try_send` or
+  `queue_put` for it is refused. Not checked for an `export chan` or `import chan`, or in a module compiled alone
+  (`--module`). `io_select` is not a receive for this rule.
 - Cancellation (section 6): still NOT implemented; io_cancel joins (L13).
 - Descriptor waits (P4): passed on Linux (section 16).
 

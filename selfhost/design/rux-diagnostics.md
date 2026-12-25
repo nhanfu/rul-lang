@@ -16,6 +16,7 @@ Messages of the compiler (`rux`), extracted from the constant data of `rux.rux`;
 - a local slot is below 64:
 - a loop needs `@bound(N)` or `cap DIVERGE`
 - a mut buffer must not overlap a leased or ro region:
+- a receive needs a send, and the program has none for the channel:
 - an argument has the wrong type in a call to
 - an extern function returns i64, f64 or void
 - an extern function takes at most 6 arguments

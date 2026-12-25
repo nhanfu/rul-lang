@@ -1154,6 +1154,7 @@ rt_epoll_wait:
         .set CHB, 2400
         .set CLV, 2408
         .set CLL, 2416
+        .set CLGOT, 2368
 
         .set TASKS, 2424
         .set TSEQ, 2432
@@ -1382,6 +1383,17 @@ rt_chan_recv_r:
         mov rax, -11
         ret
 
+rt_chan_noval:
+        mov edi, 2
+        lea rsi, [rip + .Lnoval_text]
+        mov edx, .Lnoval_end - .Lnoval_text
+        mov eax, 1
+        syscall
+        ret
+.Lnoval_text:
+        .ascii "rux: recv_val: no value was received (the channel was empty or closed)\n"
+.Lnoval_end:
+
 rt_chan_close:
         call rt_lock
         mov rbx, [r15 + A0]
@@ -1417,6 +1429,7 @@ rt_chan_close:
 # .Lrecv_try (lock held): a scalar receive.
 .Lrecv_try:
         mov qword ptr [r15 + CLV], 0
+        mov qword ptr [r15 + CLGOT], 0
         mov rbx, [r15 + A0]
         cmp qword ptr [rbx + 8], 0
         jne 1f
@@ -1427,6 +1440,7 @@ rt_chan_close:
         mov rdx, [rbx]
         mov rsi, [rbx + rdx*8 + 24]
         mov [r15 + CLV], rsi
+        mov qword ptr [r15 + CLGOT], 1
         inc rdx
         cmp rdx, rcx
         jb 2f
@@ -1600,6 +1614,7 @@ rt_task_spawn:
         mov qword ptr [r14], 0
         mov qword ptr [r14 + 40], 0
         mov [r14 + TSLOT], r13
+        mov qword ptr [r14 + CLGOT], 0
         mov qword ptr [r14 + OWN], 0
         xor ebx, ebx
 5:      mov r9, rbx
