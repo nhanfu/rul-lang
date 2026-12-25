@@ -10,9 +10,10 @@ bad=0
 fail() { echo "FAIL $1"; bad=1; }
 LIB=${LIB:-$R/stdlib}
 export R S T W LIB
+. "$S/run_cache.sh"
 
 if [ -d "$L" ]; then
-  sh "$L/check_arena.sh" > "$W/lean" 2>&1 || fail "the Lean theorems: $(tail -n 1 "$W/lean")"
+  cached_lean "$L" "$W/lean" || fail "the Lean theorems: $(tail -n 1 "$W/lean")"
   tail -n 1 "$W/lean"
 fi
 
