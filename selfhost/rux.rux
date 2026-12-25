@@ -185,6 +185,7 @@ const Y_U32 = 21
 const Y_U64 = 22
 const SZ_MARK = 512
 const SZ_CONV = 65536
+const SZ_LIT = 32768
 const SZ_WRAP = 131072
 const SZ_CODE = 1024
 const SZL_MAX = 8192
@@ -1142,6 +1143,10 @@ K_SZ_D1 = "the division may overflow "
 K_SZ_D2 = "cannot show the divisor is not negative"
 K_SZ_D3 = "add a guard or a `requires` that keeps the divisor not negative"
 K_SZ_SYM = "max#"
+K_SZ_WADD = "wrapping_add"
+K_SZ_WSUB = "wrapping_sub"
+K_SZ_WMUL = "wrapping_mul"
+K_SZ_WARG = "a wrapping operation takes two values of one integer type:"
 K_S136 = "(index "
 K_S137 = "(call "
 K_S138 = " @bound("
@@ -3007,6 +3012,9 @@ fn rx::sz_conv(n: i64, dest: i64, to: i64) -> i64 {
     if rx::int_ty(to) == 1 {
       lit = rx::sz_literal(a, to, tok)
     }
+    if lit == 1 {
+      r_ast[(n << 3) + A_E] = r_ast[(n << 3) + A_E] + SZ_LIT
+    }
     if src && lit == 0 && rx::sz_fits(t, to) == 0 {
       rx::sz_list(n)
     }
@@ -3023,6 +3031,92 @@ fn rx::sz_conv(n: i64, dest: i64, to: i64) -> i64 {
   rx::put_op(k, v)
   rx::putnl()
   r_globals[G_RT] = to
+  return 0
+}
+
+fn rx::sz_wrap_op(t: i64) -> i64 {
+  if rx::tkeq(t, "K_SZ_WADD.off", "K_SZ_WADD.len") == 1 {
+    return T_PLUS
+  }
+  if rx::tkeq(t, "K_SZ_WSUB.off", "K_SZ_WSUB.len") == 1 {
+    return T_MINUS
+  }
+  if rx::tkeq(t, "K_SZ_WMUL.off", "K_SZ_WMUL.len") == 1 {
+    return T_STAR
+  }
+  return 0
+}
+
+fn rx::sz_wrapping(n: i64, dest: i64, op: i64) -> i64 {
+  let tok = r_ast[(n << 3) + A_TOK]
+  let a = r_ast[(n << 3) + A_A]
+  var b = 0
+  if 0 < a {
+    b = r_ast[(a << 3) + A_NEXT]
+  }
+  if b == 0 || 0 < r_ast[(b << 3) + A_NEXT] {
+    rx::failt(tok, "K_SZ_WARG.off", "K_SZ_WARG.len")
+  }
+  rx::lower_val(a)
+  let k1 = r_globals[G_RK]
+  let v1 = r_globals[G_RV]
+  let t = r_globals[G_RT]
+  rx::lower_val(b)
+  if !(r_globals[G_RT] == t && (t == Y_I64 || t == Y_U8 || rx::int_ty(t) == 1)) {
+    rx::cfailt(tok, "K_SZ_WARG.off", "K_SZ_WARG.len")
+  }
+  var k2 = r_globals[G_RK]
+  var v2 = r_globals[G_RV]
+  var x1 = k1
+  var y1 = v1
+  if t == Y_U8 {
+    y1 = rx::sz_un("K_S264.off", "K_S264.len", k1, v1)
+    x1 = K_TMP
+    v2 = rx::sz_un("K_S264.off", "K_S264.len", k2, v2)
+    k2 = K_TMP
+  }
+  rx::sz_set(x1, y1, k2, v2)
+  r_ast[(n << 3) + A_E] = SZ_WRAP + t
+  let bits = rx::sz_bits(t)
+  var last = dest
+  if bits < 64 {
+    last = 0
+  }
+  r_globals[G_DEST] = last
+  rx::begin_def()
+  rx::put_binname(op)
+  rx::put_x(1)
+  rx::putnl()
+  if bits < 64 {
+    let raw = r_globals[G_RV]
+    if t == Y_U8 {
+      r_globals[G_DEST] = dest
+      rx::begin_def()
+      rx::puts("K_S264.off", "K_S264.len")
+      rx::put_lane(t)
+      rx::putsp()
+      rx::put_op(K_TMP, raw)
+      rx::putnl()
+    } else if rx::sz_signed(t) == 1 {
+      let sh = rx::vnum(64 - bits) << 1
+      rx::sz_set(K_TMP, raw, K_LIT, sh)
+      let up = rx::sz_emit("K_S239.off", "K_S239.len")
+      rx::sz_set(K_TMP, up, K_LIT, sh)
+      r_globals[G_DEST] = dest
+      rx::begin_def()
+      rx::put_binname(T_SHRS)
+      rx::put_x(1)
+      rx::putnl()
+    } else {
+      rx::sz_set(K_TMP, raw, K_LIT, rx::vnum((1 << bits) - 1) << 1)
+      r_globals[G_DEST] = dest
+      rx::begin_def()
+      rx::put_binname(T_AMP)
+      rx::put_x(1)
+      rx::putnl()
+    }
+  }
+  r_globals[G_RT] = t
   return 0
 }
 
@@ -12813,6 +12907,9 @@ fn rx::lower_call(p0: i64, p1: i64) -> i64 {
     rx::lower_conv(p0, p1, sz)
     return 0
   }
+  if f < 0 && 0 < rx::sz_wrap_op(tok) {
+    return rx::sz_wrapping(p0, p1, rx::sz_wrap_op(tok))
+  }
   if f < 0 && rx::gn_is_t(r_globals[G_CURFN], tok) == 1 {
     return rx::lower_tconv(p0)
   }
@@ -20136,7 +20233,7 @@ fn rx::sz_ob_call(e: i64, mode: i64, emit: i64) -> i64 {
     rx::sz_scope(row, row)
     let tok = r_ast[(e << 3) + A_TOK]
     if rx::sz_fits(s, t) == 0 {
-      let lit = r_ob[OB_LIN + row * 32] == 0
+      let lit = r_ob[OB_LIN + row * 32] == 0 || (c & SZ_LIT) != 0
       if !lit {
         if rx::sz_signed(s) == 1 {
           rx::ob_emit(31, tok, rx::sz_low(t, row), t)
