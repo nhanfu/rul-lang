@@ -30,6 +30,17 @@ entry fn main() -> i64 {
   return 0
 }
 EOF
+cat > "$W/gap.rux" <<'EOF'
+cap STDIO
+
+entry fn main() -> i64 {
+  switch sys_argc() {
+    0 => { sys_exit(3) }
+    2 => { sys_exit(4) }
+  }
+  return 0
+}
+EOF
 cat > "$W/proved.rux" <<'EOF'
 entry fn main() -> i64 {
   return 0
@@ -113,9 +124,12 @@ build data_oob.rux
 build data_gap.rux; refused "data_gap" data_gap.rux
 grep -q 'the proof kernel refuses' "$W/err" && ok || bad "data_gap: the kernel message is missing"
 build --allow-unverified data_gap.rux; allowed "data_gap allowed" data_gap.rux
-build loop.rux; refused "loop" loop.rux
-build --allow-unverified loop.rux; allowed "loop allowed" loop.rux
-[ -x "$W/out" ] && { "$W/out"; [ $? = 3 ] && ok || bad "loop: wrong exit code"; }
+build gap.rux; refused "gap" gap.rux
+grep -q 'the proof obligations cannot be written: gap.rux:4:3: the cases leave a gap' "$W/err" && ok || bad "gap: the reason is missing"
+build --allow-unverified gap.rux; allowed "gap allowed" gap.rux
+[ -x "$W/out" ] && { "$W/out"; [ $? = 3 ] && ok || bad "gap: wrong exit code"; }
+build loop.rux
+[ "$code" = 0 ] && ! grep -q 'NOT VERIFIED' "$W/err" && { "$W/out"; [ $? = 3 ]; } && ok || bad "a proved loop: $(head -n 1 "$W/err")"
 build proved.rux
 [ "$code" = 0 ] && [ -x "$W/out" ] && ! grep -q 'NOT VERIFIED' "$W/err" && ok || bad "a proved program: $(head -n 1 "$W/err")"
 build --shared shared.rux; refused "shared" shared.rux
@@ -124,5 +138,7 @@ build --allow-unverified sized.rux
 [ "$code" != 0 ] && grep -q 'must be proved' "$W/err" && ok || bad "a sized integer program is built without a proof"
 build --no-kernel loop.rux
 [ "$code" = 0 ] && ok || bad "--no-kernel: $(head -n 1 "$W/err")"
+D=$(sed -n 's/^const \(G_[A-Z0-9_]*\) = \([0-9][0-9]*\)$/\2/p' "$R/selfhost/rux.rux" | sort | uniq -d)
+[ -z "$D" ] && ok || bad "rux.rux gives two G_ slots the value $D"
 echo "unverified: pass=$pass fail=$fail"
 [ $fail -eq 0 ]
