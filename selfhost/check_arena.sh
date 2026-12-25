@@ -10,7 +10,8 @@ W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 bad=0
 fail() { echo "FAIL $1"; bad=1; }
-export R S T W
+LIB=${LIB:-$R/stdlib}
+export R S T W LIB
 
 if [ -d "$L" ]; then
   sh "$L/check_arena.sh" > "$W/lean" 2>&1 || fail "the Lean theorems: $(tail -n 1 "$W/lean")"
@@ -67,8 +68,8 @@ off() {
   "$W/$1.bin" own_flow.rux "--lib=$R/stdlib" < own_flow.rux > /dev/null 2>&1 || { echo "missed $1: the compiler without the rule does not work"; return; }
   while read -r rule test; do
     [ "$rule" = "$1" ] || continue
-    "$S/build/rux" "$test.rux" "--lib=$R/stdlib" < "$test.rux" 2>&1 > /dev/null | cmp -s - "$test.err" || echo "missed $1: $test does not pass with the rule on"
-    timeout 20 "$W/$1.bin" "$test.rux" "--lib=$R/stdlib" < "$test.rux" > /dev/null 2> "$W/$1.out"
+    "$S/build/rux" "$test.rux" "--lib=$LIB" "--lib=$R/stdlib" < "$test.rux" 2>&1 > /dev/null | cmp -s - "$test.err" || echo "missed $1: $test does not pass with the rule on"
+    timeout 20 "$W/$1.bin" "$test.rux" "--lib=$LIB" "--lib=$R/stdlib" < "$test.rux" > /dev/null 2> "$W/$1.out"
     code=$?
     if cmp -s "$W/$1.out" "$test.err"; then echo "missed $1: $test still passes with the rule off"
     elif [ $code -gt 1 ]; then echo "missed $1: the compiler without the rule stops with $code on $test"

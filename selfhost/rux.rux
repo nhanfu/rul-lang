@@ -125,11 +125,15 @@ const OB_AV = 8914152
 const OB_OWG = 8914280
 const OB_OWR = 8914288
 const OB_OWF = 8914304
-const OB_TOT = 8930688
+const OB_OWM = 8930688
+const OB_TOT = 8947072
 const G_OWN = 4080
 const G_OWA = 4081
 const G_OWB = 4082
 const G_OWC = 4083
+const G_OWM = 4084
+const G_OWV = 4085
+const G_OWT = 4086
 const OW_READ = 1
 const OW_MAKE = 2
 const OW_TWO = 3
@@ -142,6 +146,12 @@ const OW_TWICE = 9
 const OW_SET = 10
 const OW_TYPE = 11
 const OW_DECL = 12
+const OW_MOVED = 13
+const OW_ARG = 14
+const OW_MISS = 15
+const MV_T = 4611686018427387904
+const MV_ANY = 9223372036854775807
+const MV_SH = 30
 const ST_MAX = 32
 const GS_CODE = 1048576
 const Y_SREG = 2097152
@@ -944,6 +954,10 @@ K_OW_TWICE = "a parameter is passed twice in one call that has an `own` paramete
 K_OW_SET = "a parameter that names an `opaque` struct or is `own` is not assigned:"
 K_OW_TYPE = "`own` stands before a parameter whose type is a struct with a type argument:"
 K_OW_DECL = "`opaque` and `unique` stand before a struct with a type parameter:"
+K_OW_MOV = "moves"
+K_OW_MOVED = "use of a borrowed parameter after a call that moves the data of its pool, take it from its region again:"
+K_OW_ARG = "this call moves the data of a pool, so it is not an argument of a call that borrows from the pool:"
+K_OW_MISS = "a function that calls a function with `moves` has the same `moves` in its own signature, it is missing for:"
 K_UN24 = "the value stored in a union region is a member of its enum, `NAME.m(..)`, not:"
 K_S5 = "NONE"
 K_S6 = "NET_RING"
@@ -5437,6 +5451,7 @@ fn rx::parse_fn(flags: i64) -> i64 {
   var eff = 0
   var effn = 0
   var hdr = 0
+  var mv = 0
   var cx0 = 0
   var cx1 = 0
   var cx2 = 0
@@ -5452,6 +5467,11 @@ fn rx::parse_fn(flags: i64) -> i64 {
     let isreq = rx::kw("K_REQ.off", "K_REQ.len") == 1
     let isens = rx::kw("K_ENS.off", "K_ENS.len") == 1
     let isuse = rx::kw("K_USE.off", "K_USE.len") == 1
+    if rx::ow_moves(r_globals[G_P]) == 1 {
+      rx::adv()
+      mv = mv | rx::ow_parse()
+      continue
+    }
     break if !(isat || isreq || isens || isuse || (rx::kw("K_S99.off", "K_S99.len") == 1))
     # D-P25 (item F): `use NAME(e)` in the header: the instance e of the lemma NAME is a fact for the ensures of this
     # function (rule R13 at each atom it proves, see ob_r13_try). The lemma must be declared above.
@@ -5577,6 +5597,8 @@ fn rx::parse_fn(flags: i64) -> i64 {
   r_funs[(ix << 4) + "FN_CX0"] = cx0
   r_funs[(ix << 4) + "FN_CX1"] = cx1
   r_funs[(ix << 4) + "FN_CX2"] = cx2
+  r_ob[OB_OWM + ix] = mv
+  r_globals[G_OWV] = r_globals[G_OWV] | mv
   r_ob[OB_REQ + ix] = reqs_first
   r_ob[OB_FREC + ix] = rret
   # L1: the ensures list and the pure flag of the function (G_PUREP is set by `pure` before the fn keyword)
@@ -6919,6 +6941,9 @@ fn rx::mod_plain(t: i64, ctx: i64, d: i64) -> i64 {
   }
   if nk == T_IDENT {
     if 0 < rx::ow_head(t) || rx::ow_own(t) == 1 {
+      return 0
+    }
+    if ctx == MW_FN && d == 0 && rx::ow_moves(t) == 1 {
       return 0
     }
   }
@@ -27747,6 +27772,32 @@ fn rx::ow_own(t: i64) -> i64 {
   return rx::tkeq(t, "K_OW_OWN.off", "K_OW_OWN.len")
 }
 
+fn rx::ow_moves(t: i64) -> i64 {
+  if rx::mod_kind(t) != T_IDENT || rx::mod_kind(t + 1) != T_IDENT {
+    return 0
+  }
+  return rx::tkeq(t, "K_OW_MOV.off", "K_OW_MOV.len")
+}
+
+fn rx::ow_brand(a: i64) -> i64 {
+  if a == TA_T {
+    return MV_T
+  }
+  return 1 << a
+}
+
+fn rx::ow_parse() -> i64 {
+  let t = rx::name_tok()
+  let a = rx::gn_targ(t)
+  if a < 0 {
+    rx::failt(t, "K_S28.off", "K_S28.len")
+  }
+  if !(a < TA_ENUM) && a != TA_T {
+    rx::failt(t, "K_GN_ENUM.off", "K_GN_ENUM.len")
+  }
+  return rx::ow_brand(a)
+}
+
 fn rx::ow_unit(t: i64) -> i64 {
   let s = r_toks[(t << 2) + TK_START]
   if r_mod[M_POOL] == 0 || s < r_mod[M_POOL] + MOD_HDR {
@@ -28010,8 +28061,212 @@ fn rx::ow_use(t: i64, st: i64) -> i64 {
     if (st & rx::ow_bit(p)) != 0 {
       rx::ow_fail(OW_USED, t, "K_OW_USED.off", "K_OW_USED.len")
     }
+    if (st & (rx::ow_bit(p) << MV_SH)) != 0 {
+      rx::ow_fail(OW_MOVED, t, "K_OW_MOVED.off", "K_OW_MOVED.len")
+    }
   }
   return st
+}
+
+fn rx::ow_type(f: i64, n: i64) -> i64 {
+  let k = r_ast[(n << 3) + A_KIND]
+  let t = r_ast[(n << 3) + A_TOK]
+  if k != E_IDENT && k != E_APATH {
+    return 0
+  }
+  var leaf = 0
+  if k == E_APATH {
+    leaf = rx::gp_locate(f, n)
+  } else {
+    var p = r_funs[(f << 4) + FN_PARAMS]
+    loop {
+      break if p == 0
+      if rx::tkeqt(r_ast[(p << 3) + A_TOK], t) == 1 {
+        return r_ast[(p << 3) + A_A]
+      }
+      p = r_ast[(p << 3) + A_NEXT]
+    }
+    let r = rx::gn_pool_named(t)
+    if 0 <= r {
+      return r_ob[OB_PL + 4 * r + 1]
+    }
+    r_globals[G_GEF] = f
+    leaf = rx::gn_find(f, t)
+  }
+  if leaf != 4 {
+    return 0
+  }
+  return r_globals[G_GPV] - GS_CODE + Y_POOL
+}
+
+fn rx::ow_borrows(ty: i64) -> i64 {
+  if rx::ow_holds(ty) == 0 {
+    return 0
+  }
+  if !(ty < Y_SREG) {
+    return MV_ANY
+  }
+  let m = r_ob[OB_OWG + ((ty - Y_POOL) >> 6)]
+  if (m & 2) != 0 {
+    return 0
+  }
+  if (m & 1) == 0 {
+    return MV_ANY
+  }
+  return rx::ow_brand(ty & 63)
+}
+
+fn rx::ow_clash(moved: i64, held: i64) -> i64 {
+  if moved == 0 || held == 0 {
+    return 0
+  }
+  return i64((moved & held) != 0 || ((moved | held) & MV_T) != 0)
+}
+
+fn rx::ow_mask(c: i64) -> i64 {
+  if c < 0 {
+    return 0
+  }
+  var m = r_ob[OB_OWM + c]
+  if r_funs[(c << 4) + FN_FLAGS] == 6 {
+    let k = r_ob[OB_GENB + c] - 1
+    let i = c - r_ob[OB_TR + 4 * k + 1]
+    var a = 0
+    loop {
+      break if !(a < 2)
+      let g = rx::gn_impl_fn(k, a, i)
+      if 0 <= g {
+        m = m | r_ob[OB_OWM + g]
+      }
+      a = a + 1
+    }
+  }
+  return m
+}
+
+fn rx::ow_table(t: i64) -> i64 {
+  let ft = rx::ft_find(t)
+  var m = 0
+  var i = 0
+  loop {
+    break if ft < 0
+    break if !(i < r_globals[(ft * 4) + FT_TAB + 2])
+    m = m | rx::ow_mask(rx::ft_member(ft, i))
+    i = i + 1
+  }
+  return m
+}
+
+fn rx::ow_effect(f: i64, n: i64) -> i64 {
+  let k = r_ast[(n << 3) + A_KIND]
+  let t = r_ast[(n << 3) + A_TOK]
+  if r_globals[G_OWV] == 0 {
+    return 0
+  }
+  if k == E_CCALL {
+    return rx::ow_table(t)
+  }
+  if k != E_CALL && k != E_IDENT {
+    return 0
+  }
+  let c = rx::find_fn(t)
+  let m = rx::ow_mask(c)
+  if (m & MV_T) == 0 || k == E_IDENT {
+    return m
+  }
+  var p = r_funs[(c << 4) + FN_PARAMS]
+  var a = r_ast[(n << 3) + A_A]
+  loop {
+    break if p == 0 || a == 0
+    let w = r_ast[(p << 3) + A_A]
+    if !(w < Y_POOL) && (w & 63) == TA_T {
+      let ty = rx::ow_type(f, a)
+      if !(ty < Y_POOL) && ty < Y_SREG {
+        return (m ^ MV_T) | rx::ow_brand(ty & 63)
+      }
+    }
+    p = r_ast[(p << 3) + A_NEXT]
+    a = r_ast[(a << 3) + A_NEXT]
+  }
+  return m ^ MV_T
+}
+
+fn rx::ow_stale(st: i64, m: i64) -> i64 {
+  if m == 0 || st < 0 {
+    return st
+  }
+  var out = st
+  var p = r_funs[(r_globals[G_OWN] << 4) + FN_PARAMS]
+  loop {
+    break if p == 0
+    if rx::ow_clash(m, rx::ow_borrows(r_ast[(p << 3) + A_A])) == 1 {
+      out = out | (rx::ow_bit(p) << MV_SH)
+    }
+    p = r_ast[(p << 3) + A_NEXT]
+  }
+  return out
+}
+
+fn rx::ow_run(n: i64, st: i64) -> i64 {
+  let m = rx::ow_effect(r_globals[G_OWN], n)
+  if m != 0 {
+    r_globals[G_OWM] = r_globals[G_OWM] | m
+    r_globals[G_OWT] = r_ast[(n << 3) + A_TOK]
+  }
+  return rx::ow_stale(st, m)
+}
+
+fn rx::ow_inner(first: i64) -> i64 {
+  var a = first
+  loop {
+    break if a == 0
+    if rx::ow_clash(r_globals[G_OWM], rx::ow_borrows(rx::ow_type(r_globals[G_OWN], a))) == 1 {
+      rx::ow_fail(OW_ARG, r_globals[G_OWT], "K_OW_ARG.off", "K_OW_ARG.len")
+    }
+    a = r_ast[(a << 3) + A_NEXT]
+  }
+  return 0
+}
+
+fn rx::ow_calls(f: i64, need: i64) -> i64 {
+  let frec = r_funs[(f << 4) + FN_NODE]
+  if frec == 0 {
+    return 0
+  }
+  var all = 0
+  var n = r_ast[(frec << 3) + A_A]
+  loop {
+    break if !(n < r_ast[(frec << 3) + A_B])
+    let m = rx::ow_effect(f, n)
+    all = all | m
+    if need == 1 && (m & r_ob[OB_OWM + f]) != m {
+      rx::ow_fail(OW_MISS, r_ast[(n << 3) + A_TOK], "K_OW_MISS.off", "K_OW_MISS.len")
+    }
+    n = n + 1
+  }
+  return all
+}
+
+fn rx::ow_signed() -> i64 {
+  if r_globals[G_OWV] == 0 {
+    return 0
+  }
+  var pass = 0
+  loop {
+    break if !(pass < 2)
+    var f = 0
+    loop {
+      break if !(f < r_globals[G_NFN])
+      let entry = i64(r_funs[(f << 4) + FN_FLAGS] == 1)
+      if entry != pass {
+        let m = rx::ow_calls(f, pass)
+        r_ob[OB_OWM + f] = r_ob[OB_OWM + f] | m
+      }
+      f = f + 1
+    }
+    pass = pass + 1
+  }
+  return 0
 }
 
 fn rx::ow_name(a: i64) -> i64 {
@@ -28042,7 +28297,13 @@ fn rx::ow_twice(first: i64) -> i64 {
 fn rx::ow_call(n: i64, st0: i64) -> i64 {
   let first = r_ast[(n << 3) + A_A]
   let f = rx::find_fn(r_ast[(n << 3) + A_TOK])
+  let before = r_globals[G_OWM]
+  r_globals[G_OWM] = 0
   var st = rx::ow_list(first, st0)
+  if r_globals[G_OWM] != 0 {
+    rx::ow_inner(first)
+  }
+  r_globals[G_OWM] = r_globals[G_OWM] | before
   var a = first
   var p = 0
   if 0 <= f {
@@ -28076,7 +28337,7 @@ fn rx::ow_call(n: i64, st0: i64) -> i64 {
   if st < 0 {
     return st
   }
-  return st | (gone >> 1)
+  return rx::ow_run(n, st | (gone >> 1))
 }
 
 fn rx::ow_list(first: i64, st0: i64) -> i64 {
@@ -28098,7 +28359,7 @@ fn rx::ow_expr(n: i64, st: i64) -> i64 {
   let a = r_ast[(n << 3) + A_A]
   let b = r_ast[(n << 3) + A_B]
   if k == E_IDENT {
-    return rx::ow_use(r_ast[(n << 3) + A_TOK], st)
+    return rx::ow_run(n, rx::ow_use(r_ast[(n << 3) + A_TOK], st))
   }
   if k == E_CALL {
     return rx::ow_call(n, st)
@@ -28107,7 +28368,7 @@ fn rx::ow_expr(n: i64, st: i64) -> i64 {
     return rx::ow_expr(b, rx::ow_expr(a, st))
   }
   if k == E_CCALL {
-    return rx::ow_list(a, rx::ow_expr(b, st))
+    return rx::ow_run(n, rx::ow_list(a, rx::ow_expr(b, st)))
   }
   if k == E_APATH {
     return rx::ow_expr(r_ast[(n << 3) + A_C], rx::ow_expr(a, st))
@@ -28242,11 +28503,13 @@ fn rx::ow_check() -> i64 {
     return 0
   }
   rx::ow_workers()
+  rx::ow_signed()
   loop {
     break if !(f < r_globals[G_NFN])
     if r_funs[(f << 4) + FN_NODE] != 0 {
-      if rx::gn_sig(f) == 1 {
+      if rx::gn_sig(f) == 1 || r_globals[G_OWV] != 0 {
         r_globals[G_OWN] = f
+        r_globals[G_OWM] = 0
         r_globals[G_OWA] = 0
         r_globals[G_OWB] = 0
         r_globals[G_OWC] = 0
