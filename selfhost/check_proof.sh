@@ -11,6 +11,7 @@
 R=$(cd "$(dirname "$0")/.." && pwd)
 B=$R/selfhost/build
 T=$R/selfhost/tests/proof
+. "$R/selfhost/run_cache.sh"
 ok() { echo "@ok"; }
 bad() { echo "FAIL $1: $2"; }
 test_one() {
@@ -107,13 +108,9 @@ mkdir -p "$M"
 sed '/^fn rx::ob_call_reqs(/,/^}/ s/^    var i = 0$/    var i = 1/' "$R/selfhost/rux.rux" > "$M/rux.rux"
 if cmp -s "$M/rux.rux" "$R/selfhost/rux.rux"; then
   bad "selfcheck" "the mutation did not apply to selfhost/rux.rux"
-elif ! "$B/rux" rux.rux "--lib=$R/stdlib" < "$M/rux.rux" > "$M/low.rul" 2> /dev/null \
-     || ! "$B/asm" < "$M/low.rul" > "$M/m.rl" 2> /dev/null \
-     || ! "$B/vfy" < "$M/m.rl" > "$M/m.vrl" 2> /dev/null \
-     || ! "$B/x64" < "$M/m.vrl" > "$M/rux_mut" 2> /dev/null; then
+elif ! cached_gen "$B" "$R/stdlib" "$M"; then
   bad "selfcheck" "the mutant generator does not build"
 else
-  chmod +x "$M/rux_mut"
   if (cd "$T" && "$M/rux_mut" ok_encode.rux --oblig < "$T/ok_encode.rux") > /dev/null 2> "$M/err"; then
     bad "selfcheck" "the mutant generator accepted a call without its obligation"
   elif ! grep -q "self-check" "$M/err"; then
@@ -137,13 +134,9 @@ mkdir -p "$M2"
 sed '/^fn rx::ob_emit(/,/^}/ s/r_globals\[G_OBPI\] == 1 {/r_globals[G_OBPI] == 9 {/' "$R/selfhost/rux.rux" > "$M2/rux.rux"
 if cmp -s "$M2/rux.rux" "$R/selfhost/rux.rux"; then
   bad "switch" "the mutation did not apply to selfhost/rux.rux"
-elif ! "$B/rux" rux.rux "--lib=$R/stdlib" < "$M2/rux.rux" > "$M2/low.rul" 2> /dev/null \
-     || ! "$B/asm" < "$M2/low.rul" > "$M2/m.rl" 2> /dev/null \
-     || ! "$B/vfy" < "$M2/m.rl" > "$M2/m.vrl" 2> /dev/null \
-     || ! "$B/x64" < "$M2/m.vrl" > "$M2/rux_mut" 2> /dev/null; then
+elif ! cached_gen "$B" "$R/stdlib" "$M2"; then
   bad "switch" "the mutant generator does not build"
 else
-  chmod +x "$M2/rux_mut"
   if ! (cd "$T" && "$M2/rux_mut" bad_proof_index.rux --oblig < "$T/bad_proof_index.rux") > "$M2/obl" 2> "$M2/err"; then
     bad "switch" "the mutant generator refused bad_proof_index.rux: $(head -n 1 "$M2/err")"
   elif "$W/oblig" < "$M2/obl" > /dev/null 2> /dev/null; then
@@ -161,13 +154,9 @@ mkdir -p "$M4"
 sed '/^fn rx::ob_r13_try(/,/^}/ s/r_globals\[G_OBR13\] = 1$/r_globals[G_OBR13] = 0/' "$R/selfhost/rux.rux" > "$M4/rux.rux"
 if cmp -s "$M4/rux.rux" "$R/selfhost/rux.rux"; then
   bad "r13" "the mutation did not apply to selfhost/rux.rux"
-elif ! "$B/rux" rux.rux "--lib=$R/stdlib" < "$M4/rux.rux" > "$M4/low.rul" 2> /dev/null \
-     || ! "$B/asm" < "$M4/low.rul" > "$M4/m.rl" 2> /dev/null \
-     || ! "$B/vfy" < "$M4/m.rl" > "$M4/m.vrl" 2> /dev/null \
-     || ! "$B/x64" < "$M4/m.vrl" > "$M4/rux_mut" 2> /dev/null; then
+elif ! cached_gen "$B" "$R/stdlib" "$M4"; then
   bad "r13" "the mutant generator does not build"
 else
-  chmod +x "$M4/rux_mut"
   if ! (cd "$T" && "$M4/rux_mut" ok_amgm_bound.rux --oblig < "$T/ok_amgm_bound.rux") > "$M4/obl" 2> /dev/null; then
     bad "r13" "the mutant generator refused ok_amgm_bound"
   elif "$W/oblig" < "$M4/obl" > /dev/null 2> /dev/null; then
@@ -205,13 +194,9 @@ mkdir -p "$M4"
 sed '/^fn rx::ob_select_np(/,/^}/ s/if rx::ob_row_marked(r_ob\[OB_FACT + f\], ep) == 1 {/if 1 == 1 {/' "$R/selfhost/rux.rux" > "$M4/rux.rux"
 if cmp -s "$M4/rux.rux" "$R/selfhost/rux.rux"; then
   bad "relation" "the mutation did not apply to selfhost/rux.rux"
-elif ! "$B/rux" rux.rux "--lib=$R/stdlib" < "$M4/rux.rux" > "$M4/low.rul" 2> /dev/null \
-     || ! "$B/asm" < "$M4/low.rul" > "$M4/m.rl" 2> /dev/null \
-     || ! "$B/vfy" < "$M4/m.rl" > "$M4/m.vrl" 2> /dev/null \
-     || ! "$B/x64" < "$M4/m.vrl" > "$M4/rux_mut" 2> /dev/null; then
+elif ! cached_gen "$B" "$R/stdlib" "$M4"; then
   bad "relation" "the mutant generator does not build"
 else
-  chmod +x "$M4/rux_mut"
   if (cd "$T" && "$M4/rux_mut" ok_r9_window_bound.rux --oblig < "$T/ok_r9_window_bound.rux") > "$M4/obl" 2> /dev/null \
      && "$W/oblig" < "$M4/obl" > /dev/null 2> /dev/null; then
     bad "relation" "the generator without the relation filter still proves ok_r9_window_bound"
@@ -227,8 +212,7 @@ mkgen() { # mkgen DIR SEDSCRIPT: a copy of the generator built by the bootstrap 
   mkdir -p "$1"
   sed "$2" "$R/selfhost/rux.rux" > "$1/rux.rux"
   cmp -s "$1/rux.rux" "$R/selfhost/rux.rux" && return 2
-  "$B/rux" rux.rux "--lib=$R/stdlib" < "$1/rux.rux" > "$1/low.rul" 2> /dev/null && "$B/asm" < "$1/low.rul" > "$1/m.rl" 2> /dev/null \
-    && "$B/vfy" < "$1/m.rl" > "$1/m.vrl" 2> /dev/null && "$B/x64" < "$1/m.vrl" > "$1/rux_mut" 2> /dev/null && chmod +x "$1/rux_mut"
+  cached_gen "$B" "$R/stdlib" "$1"
 }
 j_fin_call() {
 M5=$W/gen_fin_call

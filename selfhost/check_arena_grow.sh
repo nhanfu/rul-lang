@@ -13,6 +13,7 @@ bad=0
 fail() { echo "FAIL $1"; bad=1; }
 export R S T W LIB
 . "$S/run_cache.sh"
+export -f gate_sum gate_store run_key cached_run
 JOBS=${JOBS:-$(nproc 2> /dev/null || echo 6)}
 
 if [ -d "$L" ]; then

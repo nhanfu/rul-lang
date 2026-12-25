@@ -199,10 +199,11 @@ the module source and the path and content of every file the module uses. The pr
 check that an entry belongs to the source, so only the user that runs `rulc` may write the directory. Nothing removes old entries.
 `check_oblig_cache.sh` tests the cache.
 
-`check_arena.sh` and `check_arena_grow.sh` keep two kinds of results in `$HOME/.cache/rux-gate`, or the directory that `RUX_GATE_CACHE`
+`check_arena.sh`, `check_arena_grow.sh` and `check_proof.sh` keep slow results in `$HOME/.cache/rux-gate`, or the directory that `RUX_GATE_CACHE`
 names; an empty `RUX_GATE_CACHE` turns it off. The result of the Lean theorem check is named by the hash of the Lean sources and build
 files; a program run (the Lean model, the library driver, each wrong library) by the hash of the program's bytes and of its input. Only
-passing theorem checks and runs that end with 0 or 61 without stderr are kept. `check_run_cache.sh` tests the cache.
+passing theorem checks and runs that end with 0 or 61 without stderr are kept. `check_proof.sh` keeps each changed copy of the compiler
+that it builds, named by the hash of the four tools, the copy and the library files it uses. `check_run_cache.sh` tests the cache.
 
 `rulc` checks the modules side by side, one job per core, and reports them in the order of `rux --units`. For quick edit loops,
 `rulc --dev prog.rux out` writes no obligations and does not run the proof kernel. It prints a warning that the program is not

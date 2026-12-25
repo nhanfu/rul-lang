@@ -46,4 +46,22 @@ cached_lean() {
   if [ -n "$k" ] && [ "$k" = "$(lean_key "$1")" ]; then gate_store "$2" "$k.lean"; fi
 }
 
-export -f gate_sum gate_store run_key cached_run
+gen_key() {
+  local n p
+  { echo gen; for n in rux asm vfy x64; do gate_sum < "$1/$n"; done; gate_sum < "$2"
+    printf '%s\n' "$3" | while read -r n p; do [ -z "$p" ] || { printf '%s %s ' "$n" "$p"; gate_sum < "$p"; }; done; } | gate_sum
+}
+
+cached_gen() {
+  local k= u=
+  if [ -n "$RUX_GATE_CACHE" ] && u=$("$1/rux" rux.rux --units "--lib=$2" < "$3/rux.rux" 2> /dev/null); then
+    k=$(gen_key "$1" "$3/rux.rux" "$u")
+    if [ -n "$k" ] && [ -s "$RUX_GATE_CACHE/$k.gen" ] && cp "$RUX_GATE_CACHE/$k.gen" "$3/rux_mut" 2> /dev/null; then
+      chmod +x "$3/rux_mut"
+      return
+    fi
+  fi
+  "$1/rux" rux.rux "--lib=$2" < "$3/rux.rux" > "$3/low.rul" 2> /dev/null && "$1/asm" < "$3/low.rul" > "$3/m.rl" 2> /dev/null \
+    && "$1/vfy" < "$3/m.rl" > "$3/m.vrl" 2> /dev/null && "$1/x64" < "$3/m.vrl" > "$3/rux_mut" 2> /dev/null && chmod +x "$3/rux_mut" || return 1
+  if [ -n "$k" ] && [ "$k" = "$(gen_key "$1" "$3/rux.rux" "$u")" ]; then gate_store "$3/rux_mut" "$k.gen"; fi
+}

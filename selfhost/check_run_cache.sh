@@ -81,5 +81,40 @@ echo 'echo "theorems ok"; echo run >> "$N"; exit 1' > "$L/check_arena.sh"
 lean "failing check" 1 5
 lean "a failure is not cached" 1 6
 
+B=$W/tools
+mkdir -p "$B" "$W/g"
+cat > "$B/rux" <<'SH'
+#!/bin/sh
+if [ "$2" = --units ]; then [ -f "$UNIT" ] && echo "lib $UNIT"; exit 0; fi
+echo run >> "$N"
+printf '#!/bin/sh\n'
+cat
+SH
+for t in asm vfy x64; do printf '#!/bin/sh\ncat\n' > "$B/$t"; done
+chmod +x "$B/rux" "$B/asm" "$B/vfy" "$B/x64"
+export UNIT=$W/unit
+echo one > "$UNIT"
+echo 'echo gen' > "$W/g/rux.rux"
+: > "$N"
+gen() {
+  rm -f "$W/g/rux_mut"
+  cached_gen "$B" "$W/lib" "$W/g"
+  local code=$?
+  [ $code = "$2" ] && [ "$(runs)" = "$3" ] && { [ $code != 0 ] || [ -x "$W/g/rux_mut" ]; } && ok || bad "$1: exit $code, $(runs) runs, not exit $2, $3 runs"
+}
+gen "first build" 0 1
+cp "$W/g/rux_mut" "$W/first"
+gen "unchanged generator" 0 1
+cmp -s "$W/g/rux_mut" "$W/first" && ok || bad "a hit gives another generator"
+echo 'echo other' > "$W/g/rux.rux"
+gen "changed generator source" 0 2
+echo two > "$UNIT"
+gen "changed library file" 0 3
+echo >> "$B/x64"
+gen "changed tool" 0 4
+printf '#!/bin/sh\nexit 1\n' > "$B/vfy"
+gen "failing build" 1 5
+gen "a failed build is not cached" 1 6
+
 echo "run cache tests: pass=$pass fail=$fail"
 [ $fail -eq 0 ]
