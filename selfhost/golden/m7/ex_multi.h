@@ -39,7 +39,7 @@ typedef struct rul_abi_result_t {
 #define RUL_TRAP_INT_DIV_ERR        72
 #define RUL_TRAP_CAST_ERR           73
 #define RUL_TRAP_REGION_OOM         74
-#define RUL_TRAP_STACK_OVERFLOW     75
+#define RUL_TRAP_STACK_OVERFLOW     78
 #define RUL_TRAP_INDIRECT_CALL_OOB  76
 
 #endif /* RUL_ABI_TYPES_DEFINED */

@@ -27,7 +27,7 @@ for f in "$1"; do
   else chmod +x "$out.exe"; run=("$out.exe"); if [ -n "$sh" ]; then run=("$out.host" "$out.exe"); fi
     timeout 5 "${run[@]}" > "$out.out" 2>/dev/null; code=$?
     val=$(od -An -td8 -N8 "$out.out" | tr -d ' ')
-    if ([ "$code" -ge 70 ] && [ "$code" -le 76 ] || [ "$code" -eq 63 ]); then res="TRAP exit=$code"; else res="RAN value=$val exit=$code"; fi
+    if ([ "$code" -ge 70 ] && [ "$code" -le 76 ] || [ "$code" -eq 63 ] || [ "$code" -eq 78 ]); then res="TRAP exit=$code"; else res="RAN value=$val exit=$code"; fi
   fi
   case "$n" in
     refuse_*|trap_*) if [[ "$res" == REFUSED* || "$res" == TRAP* ]]; then verdict=PASS; else verdict="FAIL (bypass: ran without trap)"; fi ;;
