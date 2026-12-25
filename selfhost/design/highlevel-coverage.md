@@ -148,7 +148,7 @@ narrower is an error; wider is a warning. A reviewer sees least privilege in the
 |---|---|
 | `export func/region/chan` | `export fn`, `export region`, `export chan` |
 | `import func/region/chan` + stub proofs | `import fn math::add1(x: i64) -> i64` (compiler emits `func_sig` and effect) |
-| `rul link --stdlib vec` | `use stdlib::vec` reads an interface file `vec.rxi` generated from the stdlib `.rul` exports; linking stays `rul link` |
+| `rul link --stdlib vec` | `use stdlib::vec` reads an interface file generated from the stdlib `.rul` exports; linking stays `rul link` |
 | `FuncProofBase` | emitted by the linker as today; Rux warns near 255 proofs per function |
 
 ### 4.8 Columnar dataflow (Tier A, `arena` and `node`)
@@ -267,7 +267,7 @@ Each card: goal, deliverable, gate. Order is a dependency order; cards on one li
 | T12 | Syscalls and `cap auto` (C4) | compiler | `tests/x64/io.rul`, `files*.rul` | T11 |
 | T13 | Leases, move, drop, FFI call form, `c_export` (C5) | compiler | `v09_ffi*`, `v11_rlfx*` programs | T9, T12 |
 | T14 | Channels, tasks, `worker fn` (C6) | compiler | `v08_*` programs | T12 |
-| T15 | Modules, `use stdlib::*`, interface files (C7) | compiler, `.rxi` generator | link tests | T11 |
+| T15 | Modules, `use stdlib::*`, interface files (C7) | compiler, generator of the interface files | link tests | T11 |
 | T16 | ZoneMap and multi-column inventory in `src/`, then columnar `pipeline` and `kernel fn` (C8) | note, then compiler | Tier A programs | T1, T11 |
 | T17 | `rul2rux` Level 1 and port `selfhost/*.rul` file by file (C9) | ported sources | goldens unchanged; `asm { }` count reaches zero | T8, T13 to T15 |
 | T18 | Rewrite `rux` in Rux, check in seed (C10) | `rux.rux`, seed | stage 2 == stage 3 for four tools | T17 |

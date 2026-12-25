@@ -488,7 +488,7 @@ cancellation builtin did not change (no existing test has a golden change).
   explicit epoll calls, which pass. Other platforms: PENDING-CI.
 - P5 (move spawn, join, chan to std.io): NOT DONE. The brief allows it once P1 to P4 pass, so it is now in scope, and it
   is blocked by a missing language feature: Rux has no `use` or std module (rux-open-questions.md item 25, `use stdlib::X`
-  is not a Rux keyword; the only prepend form is the generated interface text of `rul2rux --rxi`). Moving the builtins also
+  is not a Rux keyword; the only prepend form is the generated interface text of the removed converter `rul2rux`). Moving the builtins also
   needs a compiler gate (lower_task and lower_chan refuse without the import), and the moved tests (13 files: chan_* (11),
   showcase_conc, err_spawn_plain) would have an added import line, which shifts the line numbers in their goldens
   (`# NAME.rux:LINE`). That is a change of expected output, so the brief says to stop. A decision is needed from the lead:

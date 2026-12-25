@@ -145,8 +145,8 @@ No source of the compiler has a copy of a library function except `cli.rux` (`rl
 3. A new seed for `rux.rux`, and `--lib` in the build and check scripts.
 4. A decision that the bytes of the tools may change, checked by the outputs of the tools.
 
-Seen in the library and not changed: `big_int.rxi` has its own `big::less` and `big::digit`, equal to `u64::less` and `number::digit`; `sha1.rxi` and `md5.rxi`
-have the same `word`, `rotl`, `update` and `hash`; `bit_set.rxi` and `dyn_bit_set.rxi` have 19 functions with equal bodies.
+Seen in the library and not changed: `big_int.rux` has its own `big::less` and `big::digit`, equal to `u64::less` and `number::digit`; `sha1.rux` and `md5.rux`
+have the same `word`, `rotl`, `update` and `hash`; `bit_set.rux` and `dyn_bit_set.rux` have 19 functions with equal bodies.
 
 ## 7. Gates
 
@@ -487,7 +487,7 @@ Each decision has its reason and one consequence example.
   Consequence example: `use zig.u64` with one call of `u64::less` adds one function; `div`, `rem`, `mul_high` and the module `zig.panic` add none.
 - D-R2. A function that is left out is still parsed and checked, after all others, and its text is thrown away. Reason: a mistake in a module must not be hidden because no
   one calls the function yet. The first version skipped such functions before the parser, and `mod_type_in_module` was then accepted. Consequence
-  example: `x + u8(1)` in a function that nothing calls is still ``mods/bad_type.rxi:2:12`` with the same text as before.
+  example: `x + u8(1)` in a function that nothing calls is still ``mods/bad_type.rux:2:12`` with the same text as before.
 - D-R3. A function that is left out does not need a capability and does not count as recursion. Reason: a capability belongs to code that runs. Consequence
   example: a module with one function that reads a file (`mods/greedy`) can be used by a program without `cap FS_READ`, as long as the program does not reach that function (`mod_unused_cap`).
 - D-R4. The obligations of a function that is left out are not written with the program. Reason: they protect code that is not in the output, and `rulc` has proved
@@ -573,7 +573,7 @@ the same bytes as without the line.
 - The other functions of `bit_set` and `dyn_bit_set`. A parameter names its struct (`StaticBitSet<i64>` or `DynamicBitSet<i64>`); there is no parameter that takes either.
 
 - D-R15. The proof kernel uses `zig.ascii` too. Reason: it is in the scope of this work. Its cost: the code that must be trusted is now `oblig.rux` (3997 lines, below its
-  limit of 4000) and the 31 lines of `ascii.rxi`. Consequence example: a mistake in `ascii::is_alphabetic` could let the kernel read a wrong name, so a change of `ascii.rxi`
+  limit of 4000) and the 31 lines of `ascii.rux`. Consequence example: a mistake in `ascii::is_alphabetic` could let the kernel read a wrong name, so a change of `ascii.rux`
   needs `check_proof.sh` as a change of `oblig.rux` does.
 
 ## 11. Sizes and gates

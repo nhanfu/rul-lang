@@ -1,6 +1,6 @@
 # Rux modules
 
-A module is one source file with the extension `.rxi`. A program, or another module, names it with `use`. The compiler (`selfhost/rux.rux`)
+A module is one source file with the extension `.rux` and no `entry fn main`. A program, or another module, names it with `use`. The compiler (`selfhost/rux.rux`)
 reads the file itself; no text is pasted into the program. This file records the decisions, the tests and what is open.
 
 ```
@@ -23,9 +23,9 @@ Each decision has its reason, the other choice, and one consequence example.
   exactly two parts. Reason: `use NAME` (one part) already names a proof certificate of `packages/math`, so the dot tells the two apart, and two
   parts make the internal names unique. Other choice: a new word such as `import`, which is taken by linked functions. Consequence example:
   `use fib_bound` is still a certificate and `use mods.fib_bound` is a module; `use a.b.c` is refused.
-- D-N2. Library root: `DIRECTORY/FILE.rxi` is looked for in the directory of the program, then in each `--lib=DIR` in the order given. `rulc` adds
+- D-N2. Library root: `DIRECTORY/FILE.rux` is looked for in the directory of the program, then in each `--lib=DIR` in the order given. `rulc` adds
   `stdlib` and `selfhost/rux` of its own tree at the end. The first file found is taken. Reason: a program carries its own modules without a flag, and the
-  library needs no path in the source. Other choice: only a flag. Consequence example: a program with its own `zig/store.rxi` beside it uses that file
+  library needs no path in the source. Other choice: only a flag. Consequence example: a program with its own `zig/store.rux` beside it uses that file
   in place of the library's, also for the library modules it loads. A path inside a module is searched in the same way, not from the module's directory.
 - D-N3. The qualifier is the file name, or the name after `as`. It belongs to the file that has the `use`. Reason: two modules may have the same file name or
   the same items. Two uses with the same qualifier are refused. Consequence example: `use mods.left` and `use mods.right as other` give `left::value()` and
@@ -38,7 +38,7 @@ Each decision has its reason, the other choice, and one consequence example.
   program keep their names. Reason: names of two files cannot meet. Consequence example: a module that writes `low[1]` does not reach the region `low` of
   the program; it is an error. A region of the program may now be called `p` although the library has parameters `p`; with pasted text this was refused.
 - D-N6. An item of a file hides a built-in of the same name in that file only. Reason: `ring::len` and `table::drop` are natural names. Consequence example: in
-  `ring_buffer.rxi`, `len(p)` is the function of the module, and the length of a region cannot be read there with `len`.
+  `ring_buffer.rux`, `len(p)` is the function of the module, and the length of a region cannot be read there with `len`.
 - D-N7. A module exports `const`, `enum`, `struct`, `trait` (with its operations) and `fn`. A region is private. An `impl` has no name; it holds for the
   whole program when its module is loaded. Reason: with private regions, only the functions of a module can break its data; an impl belongs to a type and
   not to a file. Consequence example: `store::store_mem[0]` is refused, `store::get(0)` works; `use zig.ord_asc` and `use zig.ord_desc` together are
@@ -54,24 +54,35 @@ Each decision has its reason, the other choice, and one consequence example.
   module that prints makes the program fail until the program declares `cap STDIO`.
   Since D-R3 (rux-refactor.md, section 9) this holds only when the program reaches the function that prints.
 - D-N11. Dependencies are loaded depth first and compiled before the files that use them. A missing file and a cycle are errors at the `use`. Reason: each module can
-  then be checked before its users. Consequence example: `a` uses `b` and `b` uses `a`: `mods/cycle_b.rxi:1:5: modules use each other in a cycle`;
+  then be checked before its users. Consequence example: `a` uses `b` and `b` uses `a`: `mods/cycle_b.rux:1:5: modules use each other in a cycle`;
   the shared part must move to a third module.
 - D-N12. Each module is checked alone, then linked. `rux --module` compiles a file as a module without a program: it needs no entry, takes all capabilities, and has
   one region of `i64` elements for each generic struct. `rulc` does this for every module (names and types, then the proof kernel) before the program.
   The obligations of the modules are then checked again with the program, and only that second check is what the build without index checks relies on, because
   the size of the shared memory of the generic structs depends on the program. Consequence example: a module with an unguarded index is refused by
-  its own name (`the module mods/bad_proof.rxi is refused by the proof kernel`). The cost: compiling takes about twice as long
+  its own name (`the module mods/bad_proof.rux is refused by the proof kernel`). The cost: compiling takes about twice as long
   (`std_big_int` 0.6 s before, 1.3 s now).
   Since D-R1 the program holds only the functions of a module that it reaches; `--module` still gives all of them.
 - D-N13. When a module cannot be proved because it uses a statement outside the proof, `rulc` builds with run-time checks, as it does for a program without modules.
   Consequence example: one `loop` in a module takes the proof from the whole program. `check_modules.sh` and `.proved` tests see it.
-- D-N14. The library keeps its place and its extension: `stdlib/zig/NAME.rxi`, used as `zig.NAME`. The test helpers stay in `selfhost/rux/lib` as `lib.trace`,
-  `lib.text` and `lib.net`. Reason: `.rxi` files are not programs, and the scripts take every `.rux` as one. Consequence example: `use zig.array_list`
-  is the file `stdlib/zig/array_list.rxi`.
+- D-N14. The library keeps its place: `stdlib/zig/NAME.rux`, used as `zig.NAME`. The test helpers stay in `selfhost/rux/lib` as `lib.trace`,
+  `lib.text` and `lib.net`. Reason: the place gives the name in `use`. Consequence example: `use zig.array_list` is the file `stdlib/zig/array_list.rux`.
+  The extension of a module was another one before D-N16.
 - D-N15. Linking is inside one compilation: the output is one `.rul` text with the existing node kinds. The assembler, the verifier, the backends and the proof kernel are
   unchanged. Constants, records, enums and regions are written `m2_NAME` there (2 is the number of the module, 0 the program), because the
   assembler takes no `::` in them. Error messages show the names and positions of the source. Consequence example: `rul link` and
   `import fn` are not touched and stay the way to link separately compiled files.
+- D-N16. `.rux` is the only extension of a source file (decided by the user). A module is a `.rux` file without `entry fn main`; what makes a file a module is a
+  `use` that names it, not its name. Reason: one language has one extension, so an editor, a search or a script needs no second rule. Other choice:
+  the old extension `.rxi`, which told a script which files are programs. Consequence example: a script that takes every `.rux` file under `stdlib/zig` as a program
+  now stops with "no entry"; the check scripts take programs from the top of a directory only, and the modules of the tests are in `tests/rux/mods`.
+  A file with an `entry fn` that is named in a `use` is refused by D-N10 (`a module holds only`, and so on, with the word `entry` at the end).
+  Seven expected outputs of older tests hold the name of a module file with its extension (`mod_bad_item`, `mod_cycle`, `mod_leak_entry`, `mod_leak_region`,
+  `mod_proof_alone`, `mod_slot_number`, `mod_type_in_module`). They were not edited, so these tests fail until the change is approved.
+- D-N17. A module that exists only as a `.rxi` file is refused with its own message, and is not read. Reason: "no file for this module" beside a file with that name
+  sends the reader to the wrong place; reading it would keep two formats alive. The `.rux` file is looked for in all directories first. Consequence example:
+  with only `mods/old_ext.rxi`, `use mods.old_ext` gives ``a module is a `.rux` file, rename the `.rxi` file of this module to `.rux`: `mods.old_ext` ``; with a
+  `mods/old_ext.rux` in a later `--lib` directory that file is taken and the `.rxi` file is ignored. The test needs one `.rxi` file, `tests/rux/mods/old_ext.rxi`, the only one left.
 
 ## 2. How it works
 
@@ -101,6 +112,8 @@ Options of `rux`: `--lib=DIR` (may be repeated), `--module`, `--units` (lists th
 | `mod_missing` | a missing module is refused | the program was accepted |
 | `mod_cycle` | a cycle is refused | unknown function, not the cycle |
 | `mod_region_slot` | equal region names, slots 0 and 63 in the program | unknown function `cells_a::put` |
+
+For D-N16 and D-N17: `mod_ext_rux` (red before: no file for this module) and `mod_ext_rxi_refused` (red before: the program was accepted).
 
 Added with the implementation: `mod_items` (records, enums, structs, traits, constants), `mod_const`, `mod_shared`, `mod_requires`, `mod_proof_alone`,
 and the refusals `mod_private_region`, `mod_no_item`, `mod_slot_number`, `mod_leak_region`, `mod_leak_entry`, `mod_bad_item`, `mod_two_names`,

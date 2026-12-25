@@ -338,7 +338,7 @@ the shared tests. A new gate is added only when a step needs one, and it is writ
 
 ## 12. The data types of Zig's standard library
 
-The library is in `stdlib/zig/*.rxi`. The reference is the std of Zig 0.14 (`BoundedArray`, `RingBuffer`, `LinearFifo` and `SegmentedList` are
+The library is in `stdlib/zig/*.rux`. The reference is the std of Zig 0.14 (`BoundedArray`, `RingBuffer`, `LinearFifo` and `SegmentedList` are
 not in the later 0.17). Each file is a module (`rux-modules.md`): `use zig.array_list as list { ArrayList }`. A module loads what it needs itself, so a program names
 only what it uses, and `ord_asc`, `ord_desc` or `auto_key` when it needs that order or hash. The second column lists all files that are loaded.
 

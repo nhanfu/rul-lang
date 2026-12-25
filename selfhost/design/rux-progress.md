@@ -124,7 +124,7 @@ Housekeeping: `git status` showed no deleted tracked files (the earlier accident
 
 ## Item 2 (modules)
 
-link_app + link_lib (`import fn`/`export fn`) and link_reg_app + link_reg_lib (`import region`/`export region`) link with `rul link` and print Output_i64=6 and 8; default_attrs parses `default @fg @pol`. `rul2rux --rxi` makes interface text. Open: stdlib `.rxi` (node DSL, item 11), dotted link names, `export chan` (item 6). See decision 25.
+link_app + link_lib (`import fn`/`export fn`) and link_reg_app + link_reg_lib (`import region`/`export region`) link with `rul link` and print Output_i64=6 and 8; default_attrs parses `default @fg @pol`. `rul2rux` makes interface text. Open: stdlib interface files (node DSL, item 11), dotted link names, `export chan` (item 6). See decision 25.
 
 ## Item 3 (floats, raw cli functions)
 
@@ -132,7 +132,7 @@ check_rux pass=69 fail=0; check_rul2rux files=1185 ok=932 fail=0 converted_lines
 
 ## Item 4 (network syscalls)
 
-net_epoll covers all 13 builtins (vfy-accepted, bytes blessed); constants in rux/lib/net.rxi; check_rux pass=70 fail=0. See decision 27.
+net_epoll covers all 13 builtins (vfy-accepted, bytes blessed); constants in rux/lib/net.rux; check_rux pass=70 fail=0. See decision 27.
 
 ## Item 5 (c_export, FFI > 3 args, worker_safe, lease jumps)
 
@@ -275,7 +275,7 @@ PENDING-CI (cannot run here): check_aarch64 execution (28 programs, host is not 
 | C4 syscalls, `cap auto` | done | |
 | C5 leases, move, drop, FFI, `c_export` | done | |
 | C6 channels, tasks, `worker fn` | done | |
-| C7 modules, `.rxi`, link tests | done | the port of `stdlib/*.rul` is not done (see above) |
+| C7 modules, interface files, link tests | done | the port of `stdlib/*.rul` is not done (see above) |
 | C8 columnar pipelines, kernels | done | forms and tests; `bench/` and `examples/` programs convert only as `nd_` node programs |
 | C9 rul2rux level 1, port of the selfhost sources | partly | eight tools cut over; raw `asm { }` lines 9463 at 7523e58, 6090 now (allowlist `check_rux_asm.sh`, decision 41); the count did not reach zero; tier2, opt, hdr, mcp, issue, wasm, inspect, trace, autotune, decompile, link, rl_reader, rul2rux and stdlib stay Rul |
 | C10 rux in Rux, seed | done | `rux.rux`, `seed-rux/rux`, stage 2 == stage 3 for rux, asm, vfy, x64, hdr |
@@ -285,7 +285,7 @@ PENDING-CI (cannot run here): check_aarch64 execution (28 programs, host is not 
 | T7, T9 `rux check` parts 1 and 2 | done | 0 false positives (627 programs) |
 | T8 rul2rux level 0 | done | |
 | T10 to T14 C2 to C6 | done | |
-| T15 modules and `.rxi` | done | link tests in `tests/rux` |
+| T15 modules and interface files | done | link tests in `tests/rux` |
 | T16 ZoneMap note and columnar forms | done | decision 30 |
 | T17 port and `asm { }` reaches zero | partly | the gate "asm count reaches zero" is not met: 6090 raw lines remain (decision 41) |
 | T18 rux in Rux | done | |

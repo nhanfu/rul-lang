@@ -203,7 +203,7 @@ D-B4 decision: no language change is needed. `sys_accept(fd, flags)`, the two-ar
 to `SysAccept a=$fd b=none c=none d=$flags`. That is the original's shape: `a=$sk b=none c=none
 d=$ci` with `ConstI64 2048` (SOCK_NONBLOCK) as the flags. The premise of the brief that `d` is a
 region is wrong: `d` is the flags value. The four-argument form `sys_accept(fd, region, off, flags)`
-is the address form. Checked with `cat selfhost/rux/lib/net.rxi probe.rux | selfhost/build/rux`.
+is the address form. Checked with `cat selfhost/rux/lib/net.rux probe.rux | selfhost/build/rux`.
 The `none` probe failure in the brief came from writing `none` as a literal; the two-argument form
 is the spelling.
 
