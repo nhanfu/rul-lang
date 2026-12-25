@@ -146,6 +146,9 @@ done
 staff 20 | sed '/"id": 13,/s/"salary":/"salary"/' > staff.json
 run 3 staff.json find 1
 is err 'employee: an object is not valid JSON (employee number 13 in FILE)\n'
+printf '[{"id":1,"name":"%s","role":"b","salary":1}]' "$(printf '%01001d' 0)" > long.json
+run 3 long.json list
+is err 'employee: an object needs whole numbers id and salary, a name of at most 1000 bytes and a role of at most 500 (employee number 1 in FILE)\n'
 run 3 none.json list
 is err 'employee: cannot open FILE\n'
 run 3 . list
@@ -214,7 +217,9 @@ cp staff.json before
 run 2 staff.json update 1 name "$(printf '%01001d' 0)"
 is err 'employee: NAME must be UTF-8 text of 1 to 1000 bytes\n'
 run 2 staff.json add 3 "$(printf '%0700d' 0 | tr 0 '\001')" dev 1
-is err 'employee: NAME must be UTF-8 text of 1 to 1000 bytes\n'
+is err 'employee: NAME is too long as JSON text: at most 1024 bytes, where a quote or backslash takes 2 and a control character 6\n'
+run 2 staff.json add 3 Ann "$(printf '%0200d' 0 | tr 0 '\001')" 1
+is err 'employee: ROLE is too long as JSON text: at most 1024 bytes, where a quote or backslash takes 2 and a control character 6\n'
 cmp -s staff.json before || bad "the file changed after a refused change"
 run 0 staff.json find 1
 finish
