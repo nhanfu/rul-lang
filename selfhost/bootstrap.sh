@@ -147,7 +147,7 @@ case $1 in
         cat "$O.g" >&2; exit 1
       fi
     fi
-    rux "$1" $PR < "$1" > "$X"
+    rux "$1" $PR --mark-narrowing < "$1" > "$X"
     if [ -z "$NK" ] && [ -z "$PR" ] && grep -q '^# sized integers:' "$X"; then
       echo "rulc: $1 uses a sized integer type and must be proved" >&2
       [ -z "$SH" ] && cat "$O.g" >&2

@@ -194,6 +194,8 @@ const SZ_WRAP = 131072
 const SZ_CODE = 1024
 const SZL_MAX = 8192
 const G_SIZED = 8996224
+const G_NARMARK = 8996236
+const G_NARSEEN = 8996237
 const G_SZN = 8996225
 const G_OBVTY = 8996226
 const G_SZS = 8996228
@@ -1590,6 +1592,7 @@ K_REQ = "requires"
 K_INV = "invariant"
 K_OBL = "--oblig"
 K_PROVED = "--proved"
+K_MARK_NAR = "--mark-narrowing"
 K_PI = "# proof_index"
 K_SPEC = "spec"
 K_SPEC_E2 = "a spec fn is not compiled: it may be called only in a contract"
@@ -3057,6 +3060,32 @@ fn rx::sz_literal(a: i64, to: i64, tok: i64) -> i64 {
   return 1
 }
 
+fn rx::u8_static(n: i64) -> i64 {
+  let k = r_ast[(n << 3) + A_KIND]
+  let tok = r_ast[(n << 3) + A_TOK]
+  if k == E_INT {
+    let v = rx::tkint(tok)
+    return i64(0 <= v && v < 256)
+  }
+  if k == E_IDENT {
+    if 0 <= rx::var_find(tok) || rx::find_const(tok) < 0 {
+      return 0
+    }
+    let v = rx::ob_cval(tok)
+    return i64(0 <= v && v < 256)
+  }
+  if k == E_BIN && r_toks[(tok << 2) + TK_KIND] == T_AMP {
+    return rx::u8_static(r_ast[(n << 3) + A_A]) | rx::u8_static(r_ast[(n << 3) + A_B])
+  }
+  if k == E_BIN && r_toks[(tok << 2) + TK_KIND] == T_PIPE {
+    return rx::u8_static(r_ast[(n << 3) + A_A]) & rx::u8_static(r_ast[(n << 3) + A_B])
+  }
+  if k == E_CALL {
+    return i64(r_ast[(n << 3) + A_E] == SZ_CONV + (Y_U8 << 10) + Y_I64)
+  }
+  return 0
+}
+
 fn rx::sz_conv(n: i64, dest: i64, to: i64) -> i64 {
   let tok = r_ast[(n << 3) + A_TOK]
   let a = r_ast[(n << 3) + A_A]
@@ -3072,17 +3101,26 @@ fn rx::sz_conv(n: i64, dest: i64, to: i64) -> i64 {
     if !src {
       rx::cfailt(tok, "K_SZ_FROM.off", "K_SZ_FROM.len")
     }
-    r_ob[G_SIZED] = 1
+    let nar = to == Y_U8 && t == Y_I64
+    if !nar {
+      r_ob[G_SIZED] = 1
+    }
     r_ast[(n << 3) + A_E] = SZ_CONV + (t << 10) + to
     var lit = 0
-    if rx::int_ty(to) == 1 {
+    if rx::int_ty(to) == 1 || to == Y_U8 {
       lit = rx::sz_literal(a, to, tok)
+    }
+    if nar && lit == 0 {
+      lit = rx::u8_static(a)
     }
     if lit == 1 {
       r_ast[(n << 3) + A_E] = r_ast[(n << 3) + A_E] + SZ_LIT
     }
     if src && lit == 0 && rx::sz_fits(t, to) == 0 {
       rx::sz_list(n)
+      if nar && r_globals[G_CTR] == 0 && r_mod[M_DEAD] != 1 {
+        r_ob[G_NARSEEN] = 1
+      }
     }
     if t == to || (rx::int_ty(to) == 1 && !(t == Y_U8)) || (to == Y_I64 && !(t == Y_U8)) {
       r_globals[G_RT] = to
@@ -12736,8 +12774,11 @@ fn rx::lower_conv(n: i64, dest: i64, to: i64) -> i64 {
     r_globals[G_RT] = Y_I64
     return 0
   }
-  if rx::int_ty(t) == 1 || rx::int_ty(to) == 1 {
+  if rx::int_ty(t) == 1 || rx::int_ty(to) == 1 || (to == Y_U8 && (t == Y_I64 || t == Y_F64)) {
     return rx::sz_conv(n, dest, to)
+  }
+  if to == Y_I64 && (t == Y_I64 || t == Y_U8) {
+    r_ast[(n << 3) + A_E] = SZ_CONV + (t << 10) + to
   }
   if t == Y_F32 && to != Y_F32 && to != Y_F64 {
     rx::cfailt(tok, "K_SZ_FROMF32.off", "K_SZ_FROMF32.len")
@@ -18486,7 +18527,7 @@ fn rx::lower_all() -> i64 {
     k = k + 1
   }
   rx::gn_values()
-  if 0 < r_ob[G_SIZED] {
+  if 0 < r_ob[G_SIZED] || (r_ob[G_NARSEEN] == 1 && r_ob[G_NARMARK] == 1) {
     let sv = r_globals[G_DST]
     r_globals[G_DST] = 0
     rx::puts("K_SZ_MARK.off", "K_SZ_MARK.len")
@@ -18741,6 +18782,10 @@ fn rx::args() -> i64 {
     if a7 == 1 {
       r_globals[G_PROVED] = 1
     }
+    let a9 = rx::arg_is(l, "K_MARK_NAR.off", "K_MARK_NAR.len")
+    if a9 == 1 {
+      r_ob[G_NARMARK] = 1
+    }
     var a8 = rx::arg_is(l, "K_MOD_SELF.off", "K_MOD_SELF.len")
     if a8 == 1 {
       r_mod[M_SELF] = 1
@@ -18759,7 +18804,7 @@ fn rx::args() -> i64 {
     if a5 == 1 {
       r_globals[G_TARGET] = 1
     }
-    let notflag = !(0 < ((((((a1 + a2) + a3) + a5) + a4) + a6) + a7 + a8))
+    let notflag = !(0 < ((((((a1 + a2) + a3) + a5) + a4) + a6) + a7 + a8 + a9))
     if notflag && (named == 0) {
       named = 1 + 0
       j = 0 + 0
@@ -20622,21 +20667,37 @@ fn rx::sz_ob_call(e: i64, mode: i64, emit: i64) -> i64 {
     rx::sz_range(s, row)
     rx::sz_scope(row, row)
     let tok = r_ast[(e << 3) + A_TOK]
-    if rx::sz_fits(s, t) == 0 {
-      let lit = r_ob[OB_LIN + row * 32] == 0 || (c & SZ_LIT) != 0
-      if !lit {
-        if rx::sz_signed(s) == 1 {
-          rx::ob_emit(31, tok, rx::sz_low(t, row), t)
-        }
-        if rx::sz_bits(t) - rx::sz_signed(t) < rx::sz_bits(s) - rx::sz_signed(s) {
-          rx::ob_emit(31, tok, rx::ob_lin_sum(rx::sz_hi(t), row, -1), t)
-        }
-      }
+    if rx::sz_fits(s, t) == 0 && (c & SZ_LIT) == 0 {
+      rx::sz_need(s, t, tok, row)
     }
     r_ast[(e << 3) + A_E] = c | SZ_MARK
     rx::sz_range(t, row)
   }
   return row
+}
+
+fn rx::sz_const_out(t: i64, v: i64) -> i64 {
+  let b = rx::sz_bits(t)
+  if rx::sz_signed(t) == 1 {
+    return i64(b < 64 && !((0 - (1 << (b - 1))) <= v && v < (1 << (b - 1))))
+  }
+  return i64(v < 0 || (b < 64 && !(v < (1 << b))))
+}
+
+fn rx::sz_need(s: i64, t: i64, tok: i64, row: i64) -> i64 {
+  if r_ob[OB_LIN + row * 32] == 0 {
+    if rx::sz_const_out(t, r_ob[OB_LIN + row * 32 + 1]) == 1 {
+      rx::ob_emit(31, tok, rx::ob_lin_const(-1), t)
+    }
+    return 0
+  }
+  if rx::sz_signed(s) == 1 {
+    rx::ob_emit(31, tok, rx::sz_low(t, row), t)
+  }
+  if rx::sz_bits(t) - rx::sz_signed(t) < rx::sz_bits(s) - rx::sz_signed(s) {
+    rx::ob_emit(31, tok, rx::ob_lin_sum(rx::sz_hi(t), row, -1), t)
+  }
+  return 0
 }
 
 fn rx::sz_checked() -> i64 {
