@@ -52,8 +52,6 @@ cat > "$O/rulc" <<'SH'
 # (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
 # --dev is for quick edit loops: no obligations and no kernel check, and a warning that the program is not proved.
-# A .rux program whose obligations cannot be written (and every .rux library built with --shared) is NOT VERIFIED: rulc
-# fails unless --allow-unverified is given, which builds it with the run-time checks and prints a warning.
 # For a .rux file a verifier error `node #N` is reported as `prog.rux:LINE: ...`, using the `# prog.rux:LINE`
 # comments that rux writes before each statement.
 set -e
