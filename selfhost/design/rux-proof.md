@@ -2622,3 +2622,12 @@ Facts of phase 3 of the data types (D-D10, D-D19 to D-D27). At the entry of a ge
 8 * (W - C) - 8 * p - M * size_of(T) >= 0. All of them are obligations at every call, so they are not assumptions of the program. After the two
 obligations of an index `p.items[i]` they are hyps of the address obligation. The ensures of a trait operation are hyps after its call
 (tag `ens`) and obligations at each return of each impl.
+
+## 50. D-P85: the coefficient search skips codes that cannot cancel
+
+`ob_cert` tries the coefficient vectors in numeric order (D-M14, D-M21, D-M37). `ob_search` keeps that order and takes the same first vector, but it
+skips a block of codes when the high digits of the block already rule it out: for some symbol, or for the constant, no choice of the lower digits gives a
+sum of zero, or a negative one. `ob_mask_ok` still decides every code that is not skipped. A coefficient above 2^40 in absolute value turns the skip off
+for that certificate, and a constant above 2^40 turns off the skip on the constant, so a sum that wraps is decided as before. Reason: 93% to 96% of the
+time of the generator was in this search. Consequence example: the module `staff/page.rux` of `examples/employee` took 3.2 s and takes 0.25 s; the
+obligations are the same bytes. The search of the cheap mode (`ob_cert9`) is not changed.
