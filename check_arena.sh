@@ -7,7 +7,7 @@ lake build Proof RulSem > "$W/build" 2>&1 || { tail -n 20 "$W/build"; echo "aren
 names="fixed_init fixed_step fixed_run fixed_disjoint fixed_partition fixed_in_block fixed_reads fixed_writes fixed_frame fixed_push_text fixed_drop_text fixed_clear_text fixed_copy_text fixed_swap_text two_holders_false"
 names="$names seg_disjoint seg_partition seg_row_unique seg_init seg_step seg_run seg_in_block seg_writes seg_frame seg_push_text seg_largest seg_drop_text seg_clear_text seg_copy_text seg_swap_text"
 names="$names slide_spec slide_up_false compact_below compact_read compact_text compact_free compact_alloc compact_in_block"
-{ echo "import RulSem.Arena.Compact"; for n in $names; do echo "#print axioms RulSem.Arena.$n"; done; } > "$W/axioms.lean"
+{ echo "import RulSem.Arena.Seg"; for n in $names; do echo "#print axioms RulSem.Arena.$n"; done; } > "$W/axioms.lean"
 lake env lean "$W/axioms.lean" > "$W/out" 2>&1 || { cat "$W/out"; exit 1; }
 cat "$W/out"
 want=$(echo $names | wc -w)

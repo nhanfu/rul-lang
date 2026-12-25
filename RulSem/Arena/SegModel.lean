@@ -210,7 +210,7 @@ structure Tiled (l : List Seg) : Prop where
   cap_unit : ∀ s ∈ l, UNIT ∣ s.cap ∧ 0 < s.cap
   fits : total l ≤ SIZE
   row_le : ∀ s ∈ l, s.row ≤ LIMIT
-  once : ((l.map Seg.row).filter (· ≠ 0)).Nodup
+  once : ∀ r, r ≠ 0 → (l.map Seg.row).count r ≤ 1
 
 structure SegInv {H : Type} (w : Pool H) : Prop extends Tiled w.segs where
   row_seg : ∀ h, w.row h ≠ 0 → w.row h ∈ w.segs.map Seg.row
