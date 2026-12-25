@@ -126,9 +126,11 @@ compiler inserts the `Cast` that `.rul` needs only when the source writes `i64(b
 `rux | asm | vfy` pipeline does not. The same rule holds where an `i64` flows into a `u8` without a call: a `let` or
 `var` declared `u8`, and a `u8` field of a struct (assignment, literal and compound assignment). An in-range literal or
 constant, `x & m` with `m` in 0..255, `a \| b` of two such values and `i64(b)` of a `u8` need no proof, and neither does
-a `+` of such values and of `i64(c)` of a `bool` whose largest possible sum is at most 255. `x += 1` on a
-`u8` record field cannot be proved: write `x = i64(truncate_u8(x + 1))`. A program outside the proof slice can use only
-the forms that need no proof, or `truncate_u8`. Not checked: `T(x)` in a generic `fn` with `T = u8` keeps the low bits.
+a `+` of such values and of `i64(c)` of a `bool` whose largest possible sum is at most 255. `x += n` and `x -= n` on a
+`u8` record field are accepted when a guard shows that the result stays in 0..255, for example
+`if 0 <= r[i].a && r[i].a < 255 { r[i].a += 1 }`. A program outside the proof slice can use only the forms that need no
+proof, or `truncate_u8`. In a generic `fn`, `T(x)` needs an argument that is statically a byte when the function is used
+with `T = u8`; `truncate_t(x)` keeps the low bytes of the size of `T` on purpose (the whole value for `T = i64`).
 `truncate_u8(x)`, `truncate_i8`, `truncate_i16`, `truncate_i32`, `truncate_i64`, `truncate_u16`, `truncate_u32`,
 `truncate_u64`, `truncate_usize` and `truncate_isize` take one integer and keep its low bits on purpose, read as a
 two's-complement value of the target type: `truncate_u8(70000)` is `112`, `truncate_i8(200)` is `-56`. One name per
