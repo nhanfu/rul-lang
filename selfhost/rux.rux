@@ -133,7 +133,22 @@ const G_DIVAT = 8996227
 const G_NRP = 8996229
 const OB_NAR = 9012624
 const OB_VU8 = 9016720
-const OB_TOT = 9024912
+const OB_EDG = 9024912
+const OB_EDG_MAX = 262144
+const OB_LFR = 9287056
+const OB_LFR_MAX = 64
+const G_OBET = 9287568
+const G_OBLFN = 9287569
+const G_OBJUMP = 9287570
+const OB_TOT = 9287576
+const LFR_LABEL = 0
+const LFR_BASE = 1
+const LFR_NV = 2
+const LFR_EDGES = 3
+const LFR_INV = 4
+const LFR_CC = 5
+const LFR_C0 = 6
+const LFR_HROW = 7
 const NAR_MAX = 4096
 const NAR_VAL = 1
 const NAR_STMT = 2
@@ -1606,6 +1621,7 @@ K_INV = "invariant"
 K_OBL = "--oblig"
 K_PROVED = "--proved"
 K_OBL_DATA = "--oblig-data"
+K_OBL_JUMP = "--oblig-jumps"
 K_MARK_NAR = "--mark-narrowing"
 K_PI = "# proof_index"
 K_SPEC = "spec"
@@ -1696,6 +1712,11 @@ K_OB_L1 = "loop invariant may not hold on entry"
 K_OB_L2 = "make the invariant true before the loop"
 K_OB_L3 = "loop invariant may not be preserved by the loop body"
 K_OB_L4 = "make the loop body keep the invariant true"
+K_OB_SW1 = "the value of this switch may be outside its cases and there is no `else`"
+K_OB_SW2 = "cannot show "
+K_OB_SW3 = " <= value <= "
+K_OB_SW4 = "add an `else` arm, or a guard or a `requires` that keeps the value in the cases"
+K_OB_SW5 = "the cases leave a gap and there is no `else` in this"
 K_OB_O1 = "arithmetic may overflow i64"
 K_OB_O2 = "cannot show |operand| <= 16777216"
 K_OB_O3 = "bound the operand with a requires or a guard (the proof slice keeps |x| <= 16777216)"
@@ -4037,6 +4058,7 @@ fn rx::parse_switch() -> i64 {
       rx::adv()
       rx::expect("T_FATARROW", "K_S61.off", "K_S61.len")
       els = rx::parse_block()
+      r_ast[(n << 3) + A_E] = 1
     } else {
       let ap = r_globals[G_P]
       let lab = rx::parse_expr(0)
@@ -18957,6 +18979,12 @@ fn rx::args() -> i64 {
     if a10 == 1 {
       r_globals[G_MODE] = 4
       r_ob[G_OBDATA] = 1
+      r_ob[G_OBJUMP] = 1
+    }
+    let a11 = rx::arg_is(l, "K_OBL_JUMP.off", "K_OBL_JUMP.len")
+    if a11 == 1 {
+      r_globals[G_MODE] = 4
+      r_ob[G_OBJUMP] = 1
     }
     let a9 = rx::arg_is(l, "K_MARK_NAR.off", "K_MARK_NAR.len")
     if a9 == 1 {
@@ -18980,7 +19008,7 @@ fn rx::args() -> i64 {
     if a5 == 1 {
       r_globals[G_TARGET] = 1
     }
-    let notflag = !(0 < ((((((a1 + a2) + a3) + a5) + a4) + a6) + a7 + a8 + a9 + a10))
+    let notflag = !(0 < ((((((a1 + a2) + a3) + a5) + a4) + a6) + a7 + a8 + a9 + a10 + a11))
     if notflag && (named == 0) {
       named = 1 + 0
       j = 0 + 0
@@ -23507,8 +23535,12 @@ fn rx::ob_havoc(first: i64) -> i64 {
       rx::ob_havoc(r_ast[(s << 3) + "A_B"])
       rx::ob_havoc(r_ast[(s << 3) + "A_C"])
     }
-    if k == "S_WHILE" {
+    if k == "S_WHILE" || k == S_LOOP || k == S_ARM {
       rx::ob_havoc(r_ast[(s << 3) + "A_B"])
+    }
+    if k == S_SWITCH {
+      rx::ob_havoc(r_ast[(s << 3) + A_B])
+      rx::ob_havoc(r_ast[(s << 3) + A_C])
     }
     s = r_ast[(s << 3) + "A_NEXT"]
   }
@@ -23813,9 +23845,29 @@ fn rx::ob_ends_ret(first: i64) -> i64 {
     return 1
   }
   if r_ast[(last << 3) + A_KIND] == S_IF && r_ast[(last << 3) + A_C] != 0 {
-    if rx::ob_ends_ret(r_ast[(last << 3) + A_B]) == 1 {
-      return rx::ob_ends_ret(r_ast[(last << 3) + A_C])
+    let e1 = rx::ob_ends_ret(r_ast[(last << 3) + A_B])
+    let e2 = rx::ob_ends_ret(r_ast[(last << 3) + A_C])
+    if e1 == 0 || e2 == 0 {
+      return 0
     }
+    return e1 | e2
+  }
+  if r_ast[(last << 3) + A_KIND] == S_BREAK || r_ast[(last << 3) + A_KIND] == S_CONT {
+    return 2 * i64(r_ast[(last << 3) + A_B] == 0)
+  }
+  if r_ast[(last << 3) + A_KIND] == S_SWITCH && r_ast[(last << 3) + A_C] != 0 {
+    var all = rx::ob_ends_ret(r_ast[(last << 3) + A_C])
+    var a = r_ast[(last << 3) + A_B]
+    loop {
+      break if a == 0 || all == 0
+      let e = rx::ob_ends_ret(r_ast[(a << 3) + A_B])
+      if e == 0 {
+        return 0
+      }
+      all = all | e
+      a = r_ast[(a << 3) + A_NEXT]
+    }
+    return all
   }
   return 0
 }
@@ -23846,41 +23898,91 @@ fn rx::ob_block(first: i64) -> i64 {
 # body changes i by one statement only, a direct statement `i += k` (k a literal), so no nested loop or branch moves it.
 
 # ob_cnt_cmp(c): the comparison `i < L`, `i <= L`, `L > i`, `L >= i` (L a literal below 2^23) in c or in a conjunct of c; 0: none
-fn rx::ob_cnt_cmp(c: i64) -> i64 {
-  if r_ast[(c << 3) + "A_KIND"] != "E_BIN" {
-    return 0
+fn rx::ob_cnt_cmp(c0: i64) -> i64 {
+  var c = c0
+  var neg = 0
+  if c0 < 0 {
+    c = 0 - c0
+    neg = 1
   }
   let op = r_toks[(r_ast[(c << 3) + "A_TOK"] << 2) + "TK_KIND"]
   let a = r_ast[(c << 3) + "A_A"]
   let b = r_ast[(c << 3) + "A_B"]
-  if op == "T_ANDAND" {
-    let l = rx::ob_cnt_cmp(a)
+  if neg == 1 && r_ast[(c << 3) + A_KIND] == E_UN && op == T_BANG {
+    return rx::ob_cnt_cmp(a)
+  }
+  if r_ast[(c << 3) + "A_KIND"] != "E_BIN" {
+    return 0
+  }
+  if (op == "T_ANDAND" && neg == 0) || (op == T_OROR && neg == 1) {
+    let l = rx::ob_cnt_cmp(a * (1 - 2 * neg))
     if l != 0 {
       return l
     }
-    return rx::ob_cnt_cmp(b)
+    return rx::ob_cnt_cmp(b * (1 - 2 * neg))
   }
-  var v = -1
-  var bd = -1
-  if op == "T_LT" || op == "T_LE" {
-    v = a
-    bd = b
-  }
-  if op == "T_GT" || op == "T_GE" {
-    v = b
-    bd = a
-  }
-  if v < 0 {
+  if op != T_LT && op != T_LE && op != T_GT && op != T_GE {
     return 0
   }
-  let lit = rx::ob_cnt_max(bd)
+  let lit = rx::ob_cnt_max(rx::ob_cnt_bd(c0))
   if lit < 0 || 8388608 <= lit {
     return 0
   }
-  if r_ast[(v << 3) + "A_KIND"] != "E_IDENT" {
+  if r_ast[(rx::ob_cnt_id(c0) << 3) + "A_KIND"] != "E_IDENT" {
     return 0
   }
-  return c
+  return c0
+}
+
+fn rx::ob_cnt_node(cc: i64) -> i64 {
+  if cc < 0 {
+    return 0 - cc
+  }
+  return cc
+}
+
+fn rx::ob_cnt_left(cc: i64) -> i64 {
+  let op = r_toks[(r_ast[(rx::ob_cnt_node(cc) << 3) + A_TOK] << 2) + TK_KIND]
+  if cc < 0 {
+    return i64(op == T_GT || op == T_GE)
+  }
+  return i64(op == T_LT || op == T_LE)
+}
+
+fn rx::ob_cnt_strict(cc: i64) -> i64 {
+  let op = r_toks[(r_ast[(rx::ob_cnt_node(cc) << 3) + A_TOK] << 2) + TK_KIND]
+  if cc < 0 {
+    return i64(op == T_LE || op == T_GE)
+  }
+  return i64(op == T_LT || op == T_GT)
+}
+
+fn rx::ob_cnt_bd(cc: i64) -> i64 {
+  let c = rx::ob_cnt_node(cc)
+  if rx::ob_cnt_left(cc) == 1 {
+    return r_ast[(c << 3) + A_B]
+  }
+  return r_ast[(c << 3) + A_A]
+}
+
+fn rx::ob_cnt_test(s: i64) -> i64 {
+  if r_ast[(s << 3) + A_KIND] == S_WHILE {
+    return r_ast[(s << 3) + A_A]
+  }
+  let f = r_ast[(s << 3) + A_B]
+  if f == 0 {
+    return 0
+  }
+  let k = r_ast[(f << 3) + A_KIND]
+  if k == S_BREAK {
+    return 0 - r_ast[(f << 3) + A_B]
+  }
+  if k == S_IF && r_ast[(f << 3) + A_C] == 0 {
+    if rx::ob_ends_ret(r_ast[(f << 3) + A_B]) != 0 {
+      return 0 - r_ast[(f << 3) + A_A]
+    }
+  }
+  return 0
 }
 
 # ob_cnt_max(bd): the largest value of the bound node: a literal, len(R) with its declared max, or a variable (0: it is
@@ -23907,24 +24009,17 @@ fn rx::ob_cnt_max(bd: i64) -> i64 {
 
 # ob_cnt_id(cc): the counter node of a comparison of ob_cnt_cmp
 fn rx::ob_cnt_id(cc: i64) -> i64 {
-  let op = r_toks[(r_ast[(cc << 3) + "A_TOK"] << 2) + "TK_KIND"]
-  if op == "T_GT" || op == "T_GE" {
-    return r_ast[(cc << 3) + "A_B"]
+  let c = rx::ob_cnt_node(cc)
+  if rx::ob_cnt_left(cc) == 1 {
+    return r_ast[(c << 3) + A_A]
   }
-  return r_ast[(cc << 3) + "A_A"]
+  return r_ast[(c << 3) + A_B]
 }
 
 # ob_cnt_up(cc, hs): the row of the loop test on the counter symbol hs: bound - hs - 1 >= 0 (or bound - hs >= 0)
 fn rx::ob_cnt_up(cc: i64, hs: i64) -> i64 {
-  let op = r_toks[(r_ast[(cc << 3) + "A_TOK"] << 2) + "TK_KIND"]
-  var bd = r_ast[(cc << 3) + "A_B"]
-  var strict = 0
-  if op == "T_GT" || op == "T_GE" {
-    bd = r_ast[(cc << 3) + "A_A"]
-  }
-  if op == "T_LT" || op == "T_GT" {
-    strict = 1
-  }
+  let bd = rx::ob_cnt_bd(cc)
+  let strict = rx::ob_cnt_strict(cc)
   var br = 0
   if r_ast[(bd << 3) + "A_KIND"] == "E_CALL" {
     br = rx::ob_len_row(rx::ob_reg_arg(r_ast[(bd << 3) + "A_A"]))
@@ -24001,10 +24096,16 @@ fn rx::ob_cnt_touch1(s: i64, tok: i64) -> i64 {
     }
     return rx::ob_cnt_touches(r_ast[(s << 3) + "A_C"], tok)
   }
-  if k == "S_WHILE" {
+  if k == "S_WHILE" || k == S_LOOP || k == S_ARM {
     return rx::ob_cnt_touches(r_ast[(s << 3) + "A_B"], tok)
   }
-  if k == "S_RET" || k == "S_EXPR" {
+  if k == S_SWITCH {
+    if rx::ob_cnt_touches(r_ast[(s << 3) + A_B], tok) == 1 {
+      return 1
+    }
+    return rx::ob_cnt_touches(r_ast[(s << 3) + A_C], tok)
+  }
+  if k == "S_RET" || k == "S_EXPR" || k == S_BREAK || k == S_CONT {
     return 0
   }
   return 1
@@ -24052,7 +24153,11 @@ fn rx::ob_cnt_named(e: i64, tok: i64) -> i64 {
 
 # ob_cnt_of(s): the comparison of the counter of the while statement s, when the counter can be given its invariant; 0: none
 fn rx::ob_cnt_of(s: i64) -> i64 {
-  let cc = rx::ob_cnt_cmp(r_ast[(s << 3) + "A_A"])
+  let test = rx::ob_cnt_test(s)
+  if test == 0 {
+    return 0
+  }
+  let cc = rx::ob_cnt_cmp(test)
   if cc == 0 {
     return 0
   }
@@ -24082,11 +24187,7 @@ fn rx::ob_cnt_of(s: i64) -> i64 {
     return 0
   }
   # a variable bound: not changed in the loop, and within the bounds of the IR on entry
-  let op = r_toks[(r_ast[(cc << 3) + "A_TOK"] << 2) + "TK_KIND"]
-  var bd = r_ast[(cc << 3) + "A_B"]
-  if op == "T_GT" || op == "T_GE" {
-    bd = r_ast[(cc << 3) + "A_A"]
-  }
+  let bd = rx::ob_cnt_bd(cc)
   if r_ast[(bd << 3) + "A_KIND"] == "E_IDENT" && rx::ob_cnt_max(bd) == 0 {
     let bt = r_ast[(bd << 3) + "A_TOK"]
     let bi = rx::ob_var_find(bt)
@@ -24121,8 +24222,360 @@ fn rx::ob_cnt_goal(cc: i64, c0: i64) -> i64 {
 
 # ob_cnt_emit(kind, cc, goal, t): the obligation of the counter invariant, on entry (3) or after the body (4)
 fn rx::ob_cnt_emit(kind: i64, cc: i64, goal: i64, t: i64) -> i64 {
-  rx::ob_setp(r_ast[(r_ast[(cc << 3) + "A_A"] << 3) + "A_TOK"], r_ast[(r_ast[(cc << 3) + "A_B"] << 3) + "A_TOK"] + 1)
+  let c = rx::ob_cnt_node(cc)
+  rx::ob_setp(r_ast[(r_ast[(c << 3) + "A_A"] << 3) + "A_TOK"], r_ast[(r_ast[(c << 3) + "A_B"] << 3) + "A_TOK"] + 1)
   rx::ob_emit(kind, t, goal, t)
+  return 0
+}
+
+fn rx::ob_lfr_push(s: i64, base: i64) -> i64 {
+  let n = r_ob[G_OBLFN]
+  if !(n < OB_LFR_MAX) {
+    rx::fail(r_ast[(s << 3) + A_TOK], "K_OB_E7.off", "K_OB_E7.len")
+  }
+  let fr = OB_LFR + 8 * n
+  r_ob[fr + LFR_LABEL] = r_ast[(s << 3) + A_D]
+  r_ob[fr + LFR_BASE] = base
+  r_ob[fr + LFR_NV] = r_globals[G_OBNV]
+  r_ob[fr + LFR_EDGES] = 0
+  r_ob[fr + LFR_INV] = r_ast[(s << 3) + A_E]
+  r_ob[G_OBLFN] = n + 1
+  return fr
+}
+
+fn rx::ob_lfr_pop() -> i64 {
+  r_ob[G_OBLFN] = r_ob[G_OBLFN] - 1
+  return 0
+}
+
+fn rx::ob_lfr_find(lab: i64, t: i64) -> i64 {
+  var i = r_ob[G_OBLFN] - 1
+  loop {
+    break if i < 0
+    let fr = OB_LFR + 8 * i
+    if lab == 0 {
+      return fr
+    }
+    if 0 < r_ob[fr + LFR_LABEL] {
+      if rx::tkeqt(r_ob[fr + LFR_LABEL], lab) == 1 {
+        return fr
+      }
+    }
+    i = i - 1
+  }
+  rx::failt(t, "K_S440.off", "K_S440.len")
+  return -1
+}
+
+fn rx::ob_edge(prev: i64, base: i64, nv: i64) -> i64 {
+  let at = r_ob[G_OBET]
+  let nf = r_globals[G_OBNF]
+  if nf < base || !(at + 3 + nv + 2 * (nf - base) <= OB_EDG_MAX) {
+    rx::fail(0, "K_OB_E7.off", "K_OB_E7.len")
+  }
+  let b = OB_EDG + at
+  r_ob[b] = prev
+  var i = 0
+  loop {
+    break if !(i < nv)
+    r_ob[b + 2 + i] = r_ob[OB_VAR + 2 * i + 1]
+    i = i + 1
+  }
+  let fb = b + 2 + nv
+  var n = 0
+  i = base
+  loop {
+    break if !(i < nf)
+    if r_ob[OB_FTAG + i] != 5 {
+      r_ob[fb + 2 * n] = r_ob[OB_FACT + i]
+      r_ob[fb + 2 * n + 1] = r_ob[OB_FTAG + i]
+      n = n + 1
+    }
+    i = i + 1
+  }
+  r_ob[b + 1] = n
+  r_ob[G_OBET] = at + 2 + nv + 2 * n
+  return at + 1
+}
+
+fn rx::ob_edge_map(row: i64, e0: i64, e: i64, nv: i64) -> i64 {
+  let b = OB_LIN + row * 32
+  let out = rx::ob_lin_const(r_ob[b + 1])
+  var k = 0
+  loop {
+    break if !(k < r_ob[b])
+    var sym = r_ob[b + 2 + 2 * k]
+    var i = 0
+    loop {
+      break if !(i < nv)
+      if r_ob[e0 + 2 + i] == sym {
+        if e == 0 {
+          sym = r_ob[OB_VAR + 2 * i + 1]
+        } else {
+          sym = r_ob[e + 2 + i]
+        }
+        break
+      }
+      i = i + 1
+    }
+    rx::ob_lin_addt(out, sym, r_ob[b + 3 + 2 * k])
+    k = k + 1
+  }
+  return out
+}
+
+fn rx::ob_edge_has(e: i64, nv: i64, row: i64) -> i64 {
+  let fb = e + 2 + nv
+  var j = 0
+  loop {
+    break if !(j < r_ob[e + 1])
+    if rx::ob_lin_same(r_ob[fb + 2 * j], row) == 1 {
+      return 1
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+fn rx::ob_edge_const(e: i64, i: i64) -> i64 {
+  let d = r_ob[OB_DEF + r_ob[e + 2 + i]]
+  if d < 0 {
+    return 16777217
+  }
+  if r_ob[OB_LIN + d * 32] != 0 {
+    return 16777217
+  }
+  let c = r_ob[OB_LIN + d * 32 + 1]
+  if c < -16777216 || 16777216 < c {
+    return 16777217
+  }
+  return c
+}
+
+fn rx::ob_join_var(list: i64, i: i64) -> i64 {
+  let e0 = OB_EDG + list - 1
+  let s0 = r_ob[e0 + 2 + i]
+  var same = 1
+  var lo = rx::ob_edge_const(e0, i)
+  var hi = lo
+  var e = r_ob[e0]
+  loop {
+    break if e == 0
+    let b = OB_EDG + e - 1
+    if r_ob[b + 2 + i] != s0 {
+      same = 0
+    }
+    let c = rx::ob_edge_const(b, i)
+    if c < lo {
+      lo = c
+    }
+    if hi < c {
+      hi = c
+    }
+    e = r_ob[b]
+  }
+  if same == 1 {
+    r_ob[OB_VAR + 2 * i + 1] = s0
+    return 0
+  }
+  let sym = rx::ob_sym(1, r_ob[OB_VAR + 2 * i], rx::ob_nextver())
+  r_ob[OB_VAR + 2 * i + 1] = sym
+  if hi <= 16777216 {
+    r_globals[G_OBTAG] = 4
+    rx::ob_fact(rx::ob_lin_sum(rx::ob_lin_var(sym), rx::ob_lin_const(lo), -1))
+    rx::ob_fact(rx::ob_lin_sum(rx::ob_lin_const(hi), rx::ob_lin_var(sym), -1))
+  }
+  return 0
+}
+
+fn rx::ob_join(list: i64, base: i64, nv: i64) -> i64 {
+  r_globals[G_OBNF] = base
+  r_globals[G_OBNV] = nv
+  if list == 0 {
+    return 0
+  }
+  let e0 = OB_EDG + list - 1
+  var i = 0
+  loop {
+    break if !(i < nv)
+    rx::ob_join_var(list, i)
+    i = i + 1
+  }
+  let fb = e0 + 2 + nv
+  var j = 0
+  loop {
+    break if !(j < r_ob[e0 + 1])
+    let row = r_ob[fb + 2 * j]
+    var keep = 1
+    var e = r_ob[e0]
+    loop {
+      break if e == 0 || keep == 0
+      let b = OB_EDG + e - 1
+      keep = rx::ob_edge_has(b, nv, rx::ob_edge_map(row, e0, b, nv))
+      e = r_ob[b]
+    }
+    if keep == 1 {
+      r_globals[G_OBTAG] = r_ob[fb + 2 * j + 1]
+      rx::ob_fact(rx::ob_edge_map(row, e0, 0, nv))
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+fn rx::ob_back(fr: i64, t: i64) -> i64 {
+  let cc = r_ob[fr + LFR_CC]
+  let c0 = r_ob[fr + LFR_C0]
+  let hrow = r_ob[fr + LFR_HROW]
+  let inv = r_ob[fr + LFR_INV]
+  let nv1 = r_globals[G_OBNV]
+  r_globals[G_OBNV] = r_ob[fr + LFR_NV]
+  let nfb = r_globals[G_OBNF]
+  if cc != 0 {
+    r_globals[G_OBTAG] = 2
+    rx::ob_fact(hrow)
+    rx::ob_cnt_emit(4, cc, rx::ob_cnt_goal(cc, c0), t)
+    r_globals[G_OBNF] = nfb
+  }
+  if !(inv == 0) {
+    rx::ob_opf(r_ast[(inv << 3) + "A_A"])
+    let ng2 = r_globals[G_OBNF]
+    r_globals[G_OBTAG] = 2
+    rx::ob_cond_math(r_ast[(inv << 3) + "A_A"])
+    let nf5 = r_globals[G_OBNF]
+    var i2 = ng2
+    loop {
+      break if !(i2 < nf5)
+      r_globals[G_OBNF] = ng2
+      rx::ob_setp(r_ast[(inv << 3) + "A_B"], r_ast[(inv << 3) + "A_C"])
+      rx::ob_emit(4, t, r_ob[OB_FACT + i2], t)
+      i2 = i2 + 1
+    }
+  }
+  r_globals[G_OBNV] = nv1
+  return 0
+}
+
+fn rx::ob_jump(s: i64) -> i64 {
+  let t = r_ast[(s << 3) + A_TOK]
+  let c = r_ast[(s << 3) + A_B]
+  let fr = rx::ob_lfr_find(r_ast[(s << 3) + A_A], t)
+  let nf0 = r_globals[G_OBNF]
+  if c != 0 {
+    r_globals[G_OBTAG] = 3
+    rx::ob_cond(c, 0, 1, 1)
+    rx::ob_sharpen(c, 0, 0)
+  }
+  if r_ast[(s << 3) + A_KIND] == S_BREAK {
+    r_ob[fr + LFR_EDGES] = rx::ob_edge(r_ob[fr + LFR_EDGES], r_ob[fr + LFR_BASE], r_ob[fr + LFR_NV])
+  } else {
+    rx::ob_back(fr, t)
+  }
+  r_globals[G_OBNF] = nf0
+  if c != 0 {
+    r_globals[G_OBTAG] = 3
+    rx::ob_cond(c, 1, 0, 1)
+    rx::ob_sharpen(c, 1, 0)
+  }
+  return 0
+}
+
+fn rx::ob_sw_enum(arm: i64, n: i64) -> i64 {
+  var a = arm
+  var en = -1
+  loop {
+    break if a == 0
+    let lab = r_ast[(a << 3) + A_A]
+    if r_ast[(lab << 3) + A_KIND] != E_IDENT {
+      return 0
+    }
+    let e = rx::enum_find(r_ast[(lab << 3) + A_TOK])
+    if e < 0 || (0 <= en && e != en) {
+      return 0
+    }
+    en = e
+    a = r_ast[(a << 3) + A_NEXT]
+  }
+  if en < 0 {
+    return 0
+  }
+  return i64(r_globals[(en << 2) + ENUM_TAB + 2] == n)
+}
+
+fn rx::ob_switch(s: i64) -> i64 {
+  let t = r_ast[(s << 3) + A_TOK]
+  let scr = r_ast[(s << 3) + A_A]
+  let els = r_ast[(s << 3) + A_C]
+  let n = r_ast[(s << 3) + A_D]
+  var fall = r_ast[(s << 3) + A_E]
+  if 0 <= rx::union_of(scr) {
+    rx::failt(t, "K_OB_E1.off", "K_OB_E1.len")
+  }
+  r_globals[G_SWUNI] = -1
+  let sel = rx::ob_expr(scr, 0, 1)
+  let nf0 = r_globals[G_OBNF]
+  let nv0 = r_globals[G_OBNV]
+  var a = r_ast[(s << 3) + A_B]
+  var lo = rx::case_value(r_ast[(a << 3) + A_A])
+  var hi = lo
+  loop {
+    break if a == 0
+    let v = rx::case_value(r_ast[(a << 3) + A_A])
+    if v < lo {
+      lo = v
+    }
+    if hi < v {
+      hi = v
+    }
+    a = r_ast[(a << 3) + A_NEXT]
+  }
+  a = r_ast[(s << 3) + A_B]
+  if fall == 0 {
+    fall = rx::ob_sw_enum(a, n)
+    if fall == 0 {
+      if hi - lo + 1 != n {
+        rx::failt(t, "K_OB_SW5.off", "K_OB_SW5.len")
+      }
+      rx::ob_setp(lo, hi)
+      rx::ob_emit(11, t, rx::ob_lin_sum(sel, rx::ob_lin_const(lo), -1), t)
+      rx::ob_setp(lo, hi)
+      rx::ob_emit(11, t, rx::ob_lin_sum(rx::ob_lin_const(hi), sel, -1), t)
+    }
+  }
+  let rz = rx::ob_scan_resizes(t)
+  let wm0 = r_globals[G_OBWR]
+  var wm = 0
+  var list = 0
+  var i = 0
+  loop {
+    break if n < i
+    var body = els
+    r_globals[G_OBTAG] = 3
+    if i < n {
+      body = r_ast[(a << 3) + A_B]
+      rx::ob_fact_eq(sel, rx::ob_lin_const(rx::case_value(r_ast[(a << 3) + A_A])))
+      a = r_ast[(a << 3) + A_NEXT]
+    }
+    let sn = rx::ob_snap_save()
+    r_globals[G_OBWR] = 0
+    rx::ob_stmts(body)
+    if rx::ob_ends_ret(body) == 0 && (i < n || fall == 1) {
+      list = rx::ob_edge(list, nf0, nv0)
+    }
+    r_globals[G_OBNF] = nf0
+    r_globals[G_OBNV] = nv0
+    rx::ob_snap_restore(sn)
+    let w = r_globals[G_OBWR]
+    rx::ob_cell_clear_mask(w)
+    wm = wm | w
+    if rz == 1 {
+      rx::ob_lv_reset()
+    }
+    i = i + 1
+  }
+  rx::ob_cell_clear_mask(wm)
+  r_globals[G_OBWR] = wm0 | wm
+  rx::ob_join(list, nf0, nv0)
   return 0
 }
 
@@ -24271,15 +24724,27 @@ fn rx::ob_stmt(s: i64) -> i64 {
     r_globals[G_OBWR] = wm0 | wt | we
     # V1: a then branch that ends in a return and no else: the statement after the if is reached only with the
     # negated condition, which stays in the facts (the fact stack is not cut back)
-    let keep = (el == 0) && (rx::ob_ends_ret(r_ast[(s << 3) + "A_B"]) == 1)
+    let ends = rx::ob_ends_ret(r_ast[(s << 3) + "A_B"])
+    let keep = (el == 0) && ends != 0
     if !keep {
       r_globals[G_OBNF] = nf0
     }
-    rx::ob_havoc(r_ast[(s << 3) + "A_B"])
+    if ends < 2 {
+      rx::ob_havoc(r_ast[(s << 3) + "A_B"])
+    }
     rx::ob_havoc(el)
     return 0
   }
-  if k == "S_WHILE" {
+  if (k == S_LOOP || k == S_SWITCH || k == S_BREAK || k == S_CONT) && r_ob[G_OBJUMP] == 0 {
+    rx::failt(t, "K_OB_E1.off", "K_OB_E1.len")
+  }
+  if k == S_SWITCH {
+    return rx::ob_switch(s)
+  }
+  if k == S_BREAK || k == S_CONT {
+    return rx::ob_jump(s)
+  }
+  if k == "S_WHILE" || k == S_LOOP {
     let inv = r_ast[(s << 3) + "A_E"]
     let cond = r_ast[(s << 3) + "A_A"]
     let body = r_ast[(s << 3) + "A_B"]
@@ -24353,9 +24818,15 @@ fn rx::ob_stmt(s: i64) -> i64 {
       rx::ob_fact(hrow)
     }
     let nf3 = r_globals[G_OBNF]
-    r_globals[G_OBTAG] = 3
-    rx::ob_cond(cond, 0, 1, 1)
-    rx::ob_sharpen(cond, 0, 0)
+    if k == "S_WHILE" {
+      r_globals[G_OBTAG] = 3
+      rx::ob_cond(cond, 0, 1, 1)
+      rx::ob_sharpen(cond, 0, 0)
+    }
+    let fr = rx::ob_lfr_push(s, nf3)
+    r_ob[fr + LFR_CC] = cc
+    r_ob[fr + LFR_C0] = c0
+    r_ob[fr + LFR_HROW] = hrow
     var bs = body
     loop {
       break if bs == 0
@@ -24368,28 +24839,10 @@ fn rx::ob_stmt(s: i64) -> i64 {
       rx::ob_stmt(bs)
       bs = r_ast[(bs << 3) + "A_NEXT"]
     }
-    let nfb = r_globals[G_OBNF]
-    if cc != 0 {
-      r_globals[G_OBTAG] = 2
-      rx::ob_fact(hrow)
-      rx::ob_cnt_emit(4, cc, rx::ob_cnt_goal(cc, c0), t)
-      r_globals[G_OBNF] = nfb
+    if rx::ob_ends_ret(body) < 2 {
+      rx::ob_back(fr, t)
     }
-    if !(inv == 0) {
-      rx::ob_opf(r_ast[(inv << 3) + "A_A"])
-      let ng2 = r_globals[G_OBNF]
-      r_globals[G_OBTAG] = 2
-      rx::ob_cond_math(r_ast[(inv << 3) + "A_A"])
-      let nf5 = r_globals[G_OBNF]
-      var i2 = ng2
-      loop {
-        break if !(i2 < nf5)
-        r_globals[G_OBNF] = ng2
-        rx::ob_setp(r_ast[(inv << 3) + "A_B"], r_ast[(inv << 3) + "A_C"])
-        rx::ob_emit(4, t, r_ob[OB_FACT + i2], t)
-        i2 = i2 + 1
-      }
-    }
+    let edges = r_ob[fr + LFR_EDGES]
     rx::ob_snap_restore(sh)
     r_globals[G_OBNF] = nf3
     r_globals[G_OBNV] = nv0
@@ -24397,8 +24850,18 @@ fn rx::ob_stmt(s: i64) -> i64 {
     if rz == 1 {
       rx::ob_lv_reset()
     }
-    rx::ob_cond(cond, 1, 0, 1)
-    rx::ob_sharpen(cond, 1, 0)
+    if k == "S_WHILE" {
+      rx::ob_cond(cond, 1, 0, 1)
+      rx::ob_sharpen(cond, 1, 0)
+    }
+    if edges != 0 {
+      if k == S_WHILE {
+        rx::ob_join(rx::ob_edge(edges, nf3, nv0), nf3, nv0)
+      } else {
+        rx::ob_join(edges, nf3, nv0)
+      }
+    }
+    rx::ob_lfr_pop()
     rx::ob_cell_clear()
     return 0
   }
@@ -25382,6 +25845,10 @@ fn rx::ob_what_text(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
     rx::putc("C_RPAREN")
     return 0
   }
+  if kind == 11 {
+    rx::puts("K_OB_SW1.off", "K_OB_SW1.len")
+    return 0
+  }
   if kind == 15 {
     rx::puts("K_OB_FR1.off", "K_OB_FR1.len")
     return 0
@@ -25487,6 +25954,13 @@ fn rx::ob_note_text(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
     rx::ob_len_out(p2, p3)
     return 0
   }
+  if kind == 11 {
+    rx::puts("K_OB_SW2.off", "K_OB_SW2.len")
+    rx::putn(p2)
+    rx::puts("K_OB_SW3.off", "K_OB_SW3.len")
+    rx::putn(p3)
+    return 0
+  }
   if kind == 15 {
     rx::puts("K_OB_FR2.off", "K_OB_FR2.len")
     return 0
@@ -25571,6 +26045,10 @@ fn rx::ob_help_text(kind: i64, p1: i64, p2: i64, p3: i64) -> i64 {
   }
   if kind == 16 {
     rx::puts("K_OB_RG5.off", "K_OB_RG5.len")
+    return 0
+  }
+  if kind == 11 {
+    rx::puts("K_OB_SW4.off", "K_OB_SW4.len")
     return 0
   }
   if kind == 15 {
@@ -27596,6 +28074,8 @@ fn rx::oblig_fn(f: i64) -> i64 {
     return 0
   }
   r_globals[G_OBNC] = 0
+  r_ob[G_OBET] = 0
+  r_ob[G_OBLFN] = 0
   r_globals[G_OBCF] = f
   r_globals[G_OBCOLM] = 0
   # D-P47: the region versions of a function start are fresh (the callers may have written any region)

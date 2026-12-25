@@ -93,6 +93,12 @@ module() {
     echo alone
   fi > "$P.s"
 }
+merged() {
+  U=$(sed -n 's/^use \([A-Za-z_][A-Za-z0-9_]*\)$/\1/p' "$1")
+  if [ -n "$U" ]; then
+    sh "$D/../proof/merge_use.sh" "$D/../../packages/math" $U < "$O" > "$O.m" 2> "$E" && mv "$O.m" "$O"
+  fi
+}
 while :; do
   case $1 in
     --shared) SH=--shared; shift ;;
@@ -140,26 +146,24 @@ case $1 in
       fi
       wait
       if [ "$(cat "$O.s")" = proved ]; then
-        U=$(sed -n 's/^use \([A-Za-z_][A-Za-z0-9_]*\)$/\1/p' "$1")
-        if [ -n "$U" ]; then
-          if ! sh "$D/../proof/merge_use.sh" "$D/../../packages/math" $U < "$O" > "$O.m" 2> "$E"; then cat "$E" >&2; exit 1; fi
-          mv "$O.m" "$O"
-        fi
+        if ! merged "$1"; then cat "$E" >&2; exit 1; fi
         if ! "$D/oblig" < "$O" > /dev/null 2> "$E"; then cat "$E" >&2; exit 1; fi
         PR=--proved
       elif [ "$(head -n 1 "$1")" = "# proof_index" ]; then
-        cat "$O.g" >&2; exit 1
+        if ! rux "$1" --oblig-jumps < "$1" > "$O" 2> "$O.g"; then cat "$O.g" >&2; exit 1; fi
+        if ! merged "$1" || ! "$D/oblig" < "$O" > /dev/null 2> "$E"; then cat "$E" >&2; exit 1; fi
+        PR=--proved
       else
-        NV="the proof obligations cannot be written: $(grep -v '^warning:' "$O.g" | head -n 1)"
-        if rux "$1" --oblig-data < "$1" > "$O" 2> /dev/null; then
-          U=$(sed -n 's/^use \([A-Za-z_][A-Za-z0-9_]*\)$/\1/p' "$1")
-          if [ -z "$U" ] || { sh "$D/../proof/merge_use.sh" "$D/../../packages/math" $U < "$O" > "$O.m" 2> "$E" && mv "$O.m" "$O"; }; then
-            if "$D/oblig" < "$O" > /dev/null 2> "$E"; then
-              NV=; PR=--proved
-            else
-              NV="the proof kernel refuses the obligations: $(head -n 1 "$E"), $(sed -n 's/^ *--> //p' "$E" | head -n 1)"
-            fi
-          fi
+        NV="the proof obligations cannot be written"
+        if ! rux "$1" --oblig-data < "$1" > "$O" 2> "$O.g"; then
+          NV="$NV: $(grep -v '^warning:' "$O.g" | head -n 1)"
+        elif ! merged "$1"; then
+          NV="$NV: $(head -n 1 "$E")"
+        elif "$D/oblig" < "$O" > /dev/null 2> "$E"; then
+          NV=; PR=--proved
+        else
+          cp "$E" "$O.g"
+          NV="the proof kernel refuses the obligations: $(head -n 1 "$E"), $(sed -n 's/^ *--> //p' "$E" | head -n 1)"
         fi
       fi
     fi
