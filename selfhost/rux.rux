@@ -131,7 +131,14 @@ const OB_VTY = 8963456
 const OB_NORET = 8996240
 const G_DIVAT = 8996227
 const G_NRP = 8996229
-const OB_TOT = 9012624
+const OB_NAR = 9012624
+const OB_VU8 = 9016720
+const OB_TOT = 9024912
+const NAR_MAX = 4096
+const NAR_VAL = 1
+const NAR_STMT = 2
+const NAR_FIELD = 3
+const NAR_SEEN = 4
 const OB_RIX = 8947072
 const OB_RACC = 8947296
 const OB_RSYM = 8947520
@@ -194,6 +201,8 @@ const SZ_WRAP = 131072
 const SZ_CODE = 1024
 const SZL_MAX = 8192
 const G_SIZED = 8996224
+const G_NNAR = 8996234
+const G_FCODE = 8996235
 const G_NARMARK = 8996236
 const G_NARSEEN = 8996237
 const G_SZN = 8996225
@@ -3060,6 +3069,40 @@ fn rx::sz_literal(a: i64, to: i64, tok: i64) -> i64 {
   return 1
 }
 
+fn rx::nar_find(kind: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_ob[G_NNAR])
+    let e = r_ob[OB_NAR + i]
+    if (e >> 3) == n && (e & 3) == kind {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn rx::nar_put(kind: i64, n: i64) -> i64 {
+  if 0 <= rx::nar_find(kind, n) {
+    return 0
+  }
+  let k = r_ob[G_NNAR]
+  if !(k < NAR_MAX) {
+    rx::fail(r_ast[(n << 3) + A_TOK], "K_SZ_PROOF.off", "K_SZ_PROOF.len")
+  }
+  r_ob[OB_NAR + k] = (n << 3) + kind
+  r_ob[G_NNAR] = k + 1
+  return 0
+}
+
+fn rx::nar_need(kind: i64, n: i64) -> i64 {
+  if 0 < r_globals[G_CTR] || r_mod[M_DEAD] == 1 {
+    return 0
+  }
+  r_ob[G_NARSEEN] = 1
+  return rx::nar_put(kind, n)
+}
+
 fn rx::u8_static(n: i64) -> i64 {
   let k = r_ast[(n << 3) + A_KIND]
   let tok = r_ast[(n << 3) + A_TOK]
@@ -3084,6 +3127,13 @@ fn rx::u8_static(n: i64) -> i64 {
     return i64(r_ast[(n << 3) + A_E] == SZ_CONV + (Y_U8 << 10) + Y_I64)
   }
   return 0
+}
+
+fn rx::nar_sink(v: i64, tok: i64) -> i64 {
+  if r_globals[G_RT] != Y_I64 || rx::sz_literal(v, Y_U8, tok) == 1 || rx::u8_static(v) == 1 {
+    return 0
+  }
+  return rx::nar_need(NAR_VAL, v)
 }
 
 fn rx::sz_conv(n: i64, dest: i64, to: i64) -> i64 {
@@ -4515,6 +4565,7 @@ fn rx::rec_path_at(rec: i64, from: i64, e: i64) -> i64 {
       if code == 2 {
         return -3
       }
+      r_ob[G_FCODE] = code
       return off
     }
     if code < 3 {
@@ -4592,6 +4643,9 @@ fn rx::rec_field(n: i64) -> i64 {
     return rx::ra_region_elem(n, rr, ft)
   }
   rx::rec_off_fail(off, ft)
+  if r_ob[G_FCODE] == 1 {
+    rx::nar_put(NAR_FIELD, n)
+  }
   let st = r_globals[(rr << 2) + "REC_TAB" + 3]
   r_ast[(n << 3) + "A_B"] = rx::rec_cell_node(r_ast[(n << 3) + "A_B"], st, off, ft)
   return n
@@ -8664,6 +8718,7 @@ fn rx::var_push(tok: i64, kind: i64, type: i64, slot: i64) -> i64 {
   r_vars[(n << 3) + "V_OK"] = "K_NONE"
   r_vars[(n << 3) + "V_OV"] = 0
   r_vars[(n << 3) + "V_LIN"] = 0
+  r_ob[OB_VU8 + n] = 0
   r_globals[G_VSP] = n + 1
   return n
 }
@@ -10806,6 +10861,9 @@ fn rx::av_put(v: i64, code: i64, at: i64, ft: i64) -> i64 {
   if r_globals[G_RT] != Y_I64 {
     rx::cfailt(ft, "K_RC19.off", "K_RC19.len")
   }
+  if code == 1 {
+    rx::nar_sink(v, ft)
+  }
   r_globals[G_CORO_VK] = r_globals[G_RK]
   r_globals[G_CORO_VV] = r_globals[G_RV]
   return rx::reg_store(r, K_LIT, rx::gn_lit(at))
@@ -11297,6 +11355,9 @@ fn rx::rec_fill(x: i64, dst: i64, base: i64, fbase: i64) -> i64 {
       if !(r_globals[G_RT] == "Y_I64") {
         rx::cfailt(ft, "K_RC19.off", "K_RC19.len")
       }
+      if code == 1 {
+        rx::nar_sink(v, ft)
+      }
       r_globals[G_CORO_VK] = r_globals[G_RK]
       r_globals[G_CORO_VV] = r_globals[G_RV]
       rx::reg_store(dst, K_LIT, rx::vnum(off) << 1)
@@ -11413,8 +11474,15 @@ fn rx::lower_assign_rec(p0: i64, e: i64) -> i64 {
   let iv = rx::rec_cell(e, lt)
   let op = rx::assign_op(r_toks[(tok << 2) + "TK_KIND"])
   r_ast[(lhs << 3) + "A_KIND"] = E_RFLD
+  let u8f = r_ob[G_FCODE] == 1
+  if u8f && op != 0 {
+    rx::nar_need(NAR_STMT, p0)
+  }
   if op == 0 {
     rx::lower_val(rhs)
+    if u8f {
+      rx::nar_sink(rhs, tok)
+    }
   } else {
     rx::rec_load(e, lt)
     let lk = r_globals[G_RK]
@@ -15447,6 +15515,9 @@ fn rx::sz_decl(n: i64, ty: i64) -> i64 {
   if rx::int_ty(ty) == 1 {
     r_ast[(n << 3) + A_E] = ty
   }
+  if want == Y_U8 && ty == Y_I64 {
+    rx::nar_sink(r_ast[(n << 3) + A_A], r_ast[(n << 3) + A_TOK])
+  }
   return 0
 }
 
@@ -15469,6 +15540,9 @@ fn rx::lower_var(p0: i64) -> i64 {
   rx::puts("K_S67.off", "K_S67.len")
   rx::putn(slot)
   rx::putnl()
+  if r_ast[(p0 << 3) + A_B] == Y_U8 {
+    r_ob[OB_VU8 + e] = 1
+  }
   if x == 0 {
     r_vars[(e << 3) + "V_KIND"] = "VK_VAR"
     r_vars[(e << 3) + "V_TYPE"] = "Y_I64"
@@ -15576,7 +15650,13 @@ fn rx::lower_assign_var(p0: i64) -> i64 {
     if r_globals[G_DUSED] == 0 {
       rx::emit_assign(e)
     }
+    if r_ob[OB_VU8 + e] == 1 {
+      rx::nar_sink(rhs, tok)
+    }
     return 0
+  }
+  if r_ob[OB_VU8 + e] == 1 && vt == Y_I64 {
+    rx::nar_need(NAR_STMT, p0)
   }
   rx::lower_val(rhs)
   let k2 = r_globals[G_RK]
@@ -15640,8 +15720,15 @@ fn rx::lower_assign_index(p0: i64) -> i64 {
   }
   op = r_toks[(tok << 2) + "TK_KIND"]
   op = rx::assign_op(op)
+  let u8f = rx::nar_find(NAR_FIELD, lhs) >= 0
+  if u8f && op != 0 {
+    rx::nar_need(NAR_STMT, p0)
+  }
   if op == 0 {
     rx::lower_val(rhs)
+    if u8f {
+      rx::nar_sink(rhs, tok)
+    }
   } else {
     rx::begin_def()
     rx::puts("K_S261.off", "K_S261.len")
@@ -20700,8 +20787,37 @@ fn rx::sz_need(s: i64, t: i64, tok: i64, row: i64) -> i64 {
   return 0
 }
 
+fn rx::nar_ob(tok: i64, row: i64) -> i64 {
+  if row < 0 {
+    rx::ob_emit(31, tok, rx::ob_lin_const(-1), Y_U8)
+    return 0
+  }
+  rx::sz_scope(row, row)
+  rx::sz_need(Y_I64, Y_U8, tok, row)
+  rx::sz_range(Y_U8, row)
+  return 0
+}
+
+fn rx::nar_stmt(s: i64, tok: i64, row: i64) -> i64 {
+  let k = rx::nar_find(NAR_STMT, s)
+  if 0 <= k {
+    r_ob[OB_NAR + k] = r_ob[OB_NAR + k] | NAR_SEEN
+    rx::nar_ob(tok, row)
+  }
+  return 0
+}
+
 fn rx::sz_checked() -> i64 {
   var i = 0
+  var j = 0
+  loop {
+    break if !(j < r_ob[G_NNAR])
+    let e = r_ob[OB_NAR + j]
+    if (e & 3) != NAR_FIELD && (e & NAR_SEEN) == 0 {
+      rx::failt(r_ast[((e >> 3) << 3) + A_TOK], "K_SZ_PROOF.off", "K_SZ_PROOF.len")
+    }
+    j = j + 1
+  }
   loop {
     break if !(i < r_ob[G_SZN])
     let n = r_ob[OB_SZL + i]
@@ -20794,6 +20910,18 @@ fn rx::ob_name(t: i64, mode: i64) -> i64 {
 # ob_expr(e, mode, emit): the linear form of the integer expression e. emit = 1 writes the obligations of the
 # index accesses and calls inside e; with emit = 0 they are not written (used for facts walked a second time).
 fn rx::ob_expr(e: i64, mode: i64, emit: i64) -> i64 {
+  let row = rx::ob_expr_at(e, mode, emit)
+  if 0 < r_ob[G_NNAR] && emit == 1 && r_globals[G_OBMATH] == 0 {
+    let k = rx::nar_find(NAR_VAL, e)
+    if 0 <= k {
+      r_ob[OB_NAR + k] = r_ob[OB_NAR + k] | NAR_SEEN
+      rx::nar_ob(r_ast[(e << 3) + A_TOK], row)
+    }
+  }
+  return row
+}
+
+fn rx::ob_expr_at(e: i64, mode: i64, emit: i64) -> i64 {
   let k = r_ast[(e << 3) + "A_KIND"]
   let t = r_ast[(e << 3) + "A_TOK"]
   if k == "E_INT" {
@@ -23928,6 +24056,7 @@ fn rx::ob_stmt(s: i64) -> i64 {
     }
     if r_ast[(lhs << 3) + "A_KIND"] == E_RFLD {
       rx::ob_expr(rhs, 0, 1)
+      rx::nar_stmt(s, t, -1)
       return 0
     }
     if r_ast[(lhs << 3) + "A_KIND"] == "E_INDEX" {
@@ -23941,6 +24070,7 @@ fn rx::ob_stmt(s: i64) -> i64 {
       }
       let srn = r_ast[(lhs << 3) + "A_A"]
       let sri = rx::find_region(r_ast[(srn << 3) + "A_TOK"])
+      rx::nar_stmt(s, t, -1)
       rx::ob_cell_put(sri, sidx, sval)
       # D-P47: the store record of the region versions (a plain `=` with a variable index only)
       var plain = 0
@@ -23970,6 +24100,7 @@ fn rx::ob_stmt(s: i64) -> i64 {
         val = rx::ob_binop(rx::assign_op(op), rx::ob_lin_var(old), rv, rx::ob_site(t, 1))
       }
     }
+    rx::nar_stmt(s, t, val)
     let nsym = rx::ob_sym(1, vt, rx::ob_nextver())
     if 0 <= val {
       r_globals[G_OBTAG] = 4
