@@ -84,9 +84,10 @@ case $1 in
       if grep -q 'use  *[A-Za-z_][A-Za-z0-9_]*\.' "$1"; then
         rux "$1" --units < "$1" > "$O.u"
         while read -r m f; do
-          rux "$m" --module "--lib=$(dirname "$1")" < "$f"
           if rux "$m" --module --oblig "--lib=$(dirname "$1")" < "$f" > "$O.n" 2> /dev/null; then
             if ! "$D/oblig" < "$O.n" > /dev/null 2> "$E"; then echo "rulc: the module $m is refused by the proof kernel" >&2; cat "$E" >&2; exit 1; fi
+          else
+            rux "$m" --module "--lib=$(dirname "$1")" < "$f"
           fi
         done < "$O.u"
       fi
