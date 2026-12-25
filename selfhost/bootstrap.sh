@@ -48,10 +48,12 @@ done
 for t in asm vfy x64 hdr rux; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
 cat > "$O/rulc" <<'SH'
 #!/bin/sh
-# rulc [--shared] [--no-kernel] [--dev] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
+# rulc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
 # (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
 # --dev is for quick edit loops: no obligations and no kernel check, and a warning that the program is not proved.
+# A .rux program whose obligations cannot be written (and every .rux library built with --shared) is NOT VERIFIED: rulc
+# fails unless --allow-unverified is given, which builds it with the run-time checks and prints a warning.
 # For a .rux file a verifier error `node #N` is reported as `prog.rux:LINE: ...`, using the `# prog.rux:LINE`
 # comments that rux writes before each statement.
 set -e
@@ -64,6 +66,7 @@ trap 'rm -f "$T" "$V" "$X" "$E"' EXIT
 SH=
 NK=
 DEV=
+AU=
 L=
 NL='
 '
@@ -97,14 +100,17 @@ while :; do
     --shared) SH=--shared; shift ;;
     --no-kernel) NK=1; shift ;;
     --dev) NK=1; DEV=1; shift ;;
+    --allow-unverified) AU=1; shift ;;
     --lib=*) L="$L$NL$1"; shift ;;
     *) break ;;
   esac
 done
 [ -z "$DEV" ] || echo "rulc: warning: --dev: $1 is NOT PROVED: no obligations and no proof kernel; do not release this program" >&2
 PR=
+NV=
 case $1 in
   *.rux)
+    if [ -z "$NK" ] && [ -n "$SH" ]; then NV="a --shared library gets no proof obligations"; fi
     if [ -z "$NK" ] && [ -z "$SH" ]; then
       if [ ! -x "$D/oblig" ]; then echo "rulc: the proof kernel $D/oblig is missing (build it first, or pass --no-kernel)" >&2; exit 1; fi
       O=$(mktemp)
@@ -145,6 +151,8 @@ case $1 in
         PR=--proved
       elif [ "$(head -n 1 "$1")" = "# proof_index" ]; then
         cat "$O.g" >&2; exit 1
+      else
+        NV="the proof obligations cannot be written: $(grep -v '^warning:' "$O.g" | head -n 1)"
       fi
     fi
     rux "$1" $PR --mark-narrowing < "$1" > "$X"
@@ -189,6 +197,14 @@ if ! "$D/vfy" $SH < "$T" > "$V" 2> "$E"; then
     *) cat "$E" >&2 ;;
   esac
   exit 1
+fi
+if [ -n "$NV" ]; then
+  if [ -z "$AU" ]; then
+    echo "rulc: NOT VERIFIED: $1: $NV" >&2
+    echo "rulc: nothing is written; --allow-unverified builds it with the run-time checks and without a proof" >&2
+    exit 1
+  fi
+  echo "rulc: warning: NOT VERIFIED: $1: $NV" >&2
 fi
 "$D/x64" $SH < "$V" > "$2"
 chmod +x "$2"
