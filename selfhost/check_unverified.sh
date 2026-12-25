@@ -1,0 +1,73 @@
+#!/bin/sh
+R=$(cd "$(dirname "$0")/.." && pwd)
+RULC=${RULC:-$R/selfhost/build/rulc}
+W=$(mktemp -d)
+trap 'rm -rf "$W"' EXIT
+export RUX_OBLIG_CACHE=
+pass=0; fail=0
+ok() { pass=$((pass+1)); }
+bad() { echo "FAIL $1"; fail=$((fail+1)); }
+build() { rm -f "$W/out"; (cd "$W" && "$RULC" "$@" out) > "$W/log" 2> "$W/err"; code=$?; }
+refused() {
+  [ "$code" != 0 ] || bad "$1: exit 0"
+  grep -q "^rulc: NOT VERIFIED: $2" "$W/err" || bad "$1: no NOT VERIFIED line: $(head -n 1 "$W/err")"
+  [ ! -e "$W/out" ] && ok || bad "$1: an output file is written"
+}
+allowed() {
+  [ "$code" = 0 ] && [ -x "$W/out" ] || { bad "$1: does not build: $(head -n 1 "$W/err")"; return; }
+  grep -q "^rulc: warning: NOT VERIFIED: $2" "$W/err" && ok || bad "$1: no warning"
+}
+cat > "$W/loop.rux" <<'EOF'
+cap STDIO | DIVERGE
+
+entry fn main() -> i64 {
+  var i = 0
+  loop {
+    break if i == 3
+    i += 1
+  }
+  sys_exit(i)
+  return 0
+}
+EOF
+cat > "$W/proved.rux" <<'EOF'
+entry fn main() -> i64 {
+  return 0
+}
+EOF
+cat > "$W/shared.rux" <<'EOF'
+export fn twice(x: i64) -> i64 @c_export("twice") {
+  return x + x
+}
+
+entry fn main() -> i64 {
+  return 0
+}
+EOF
+cat > "$W/sized.rux" <<'EOF'
+cap STDIO | DIVERGE
+
+entry fn main() -> i64 {
+  var x: u8 = 1
+  var i = 0
+  loop {
+    break if i == 3
+    i += 1
+  }
+  sys_exit(i64(x))
+  return 0
+}
+EOF
+build loop.rux; refused "loop" loop.rux
+build --allow-unverified loop.rux; allowed "loop allowed" loop.rux
+[ -x "$W/out" ] && { "$W/out"; [ $? = 3 ] && ok || bad "loop: wrong exit code"; }
+build proved.rux
+[ "$code" = 0 ] && [ -x "$W/out" ] && ! grep -q 'NOT VERIFIED' "$W/err" && ok || bad "a proved program: $(head -n 1 "$W/err")"
+build --shared shared.rux; refused "shared" shared.rux
+build --shared --allow-unverified shared.rux; allowed "shared allowed" shared.rux
+build --allow-unverified sized.rux
+[ "$code" != 0 ] && grep -q 'must be proved' "$W/err" && ok || bad "a sized integer program is built without a proof"
+build --no-kernel loop.rux
+[ "$code" = 0 ] && ok || bad "--no-kernel: $(head -n 1 "$W/err")"
+echo "unverified: pass=$pass fail=$fail"
+[ $fail -eq 0 ]
