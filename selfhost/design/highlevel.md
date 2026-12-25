@@ -125,7 +125,8 @@ compiler inserts the `Cast` that `.rul` needs only when the source writes `i64(b
 `T(x)` into a narrower type, `u8` included, is refused unless the value is proved to fit; `rulc` checks it, the plain
 `rux | asm | vfy` pipeline does not. The same rule holds where an `i64` flows into a `u8` without a call: a `let` or
 `var` declared `u8`, and a `u8` field of a struct (assignment, literal and compound assignment). An in-range literal or
-constant, `x & m` with `m` in 0..255, `a \| b` of two such values and `i64(b)` of a `u8` need no proof. `x += 1` on a
+constant, `x & m` with `m` in 0..255, `a \| b` of two such values and `i64(b)` of a `u8` need no proof, and neither does
+a `+` of such values and of `i64(c)` of a `bool` whose largest possible sum is at most 255. `x += 1` on a
 `u8` record field cannot be proved: write `x = i64(truncate_u8(x + 1))`. A program outside the proof slice can use only
 the forms that need no proof, or `truncate_u8`. Not checked: `T(x)` in a generic `fn` with `T = u8` keeps the low bits.
 `truncate_u8(x)`, `truncate_i8`, `truncate_i16`, `truncate_i32`, `truncate_i64`, `truncate_u16`, `truncate_u32`,
