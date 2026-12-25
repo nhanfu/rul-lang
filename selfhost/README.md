@@ -199,6 +199,10 @@ the module source and the path and content of every file the module uses. The pr
 check that an entry belongs to the source, so only the user that runs `rulc` may write the directory. Nothing removes old entries.
 `check_oblig_cache.sh` tests the cache.
 
+`rulc` checks the modules side by side, one job per core, and reports them in the order of `rux --units`. For quick edit loops,
+`rulc --dev prog.rux out` writes no obligations and does not run the proof kernel. It prints a warning that the program is not
+proved; the run-time index checks stay. Never use it for a release or a test that asks for a proof (`selfhost/check_dev.sh`).
+
 ## Rux sources and the second seed
 
 `rux` (the Rux compiler, `rux < x.rux > x.rul`) is written in Rux itself: the source is `selfhost/rux.rux`. Most other tools are Rux sources too (`cli`, `vfy`, `asm`, `x64`, `aarch64`, `tier0`, `tools/graph`, `tools/link`); the Rul-only ones are listed in `design/rux-progress.md`. `bootstrap.sh` builds in three stages. `rux` goes first in every stage, because each `<tool>.rux` is lowered with the `rux` of the same stage before the stage assembler sees it:

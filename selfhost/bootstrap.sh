@@ -48,9 +48,10 @@ done
 for t in asm vfy x64 hdr rux; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
 cat > "$O/rulc" <<'SH'
 #!/bin/sh
-# rulc [--shared] [--no-kernel] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
+# rulc [--shared] [--no-kernel] [--dev] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
 # (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
+# --dev is for quick edit loops: no obligations and no kernel check, and a warning that the program is not proved.
 # For a .rux file a verifier error `node #N` is reported as `prog.rux:LINE: ...`, using the `# prog.rux:LINE`
 # comments that rux writes before each statement.
 set -e
@@ -62,6 +63,7 @@ E=$(mktemp)
 trap 'rm -f "$T" "$V" "$X" "$E"' EXIT
 SH=
 NK=
+DEV=
 L=
 NL='
 '
@@ -94,10 +96,12 @@ while :; do
   case $1 in
     --shared) SH=--shared; shift ;;
     --no-kernel) NK=1; shift ;;
+    --dev) NK=1; DEV=1; shift ;;
     --lib=*) L="$L$NL$1"; shift ;;
     *) break ;;
   esac
 done
+[ -z "$DEV" ] || echo "rulc: warning: --dev: $1 is NOT PROVED: no obligations and no proof kernel; do not release this program" >&2
 PR=
 case $1 in
   *.rux)
