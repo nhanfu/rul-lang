@@ -176,9 +176,9 @@ reason, the other choice where there was one, and one consequence example.
   of the file. Other choices: read the whole file into the JSON module, which ends at 524288 bytes, or keep an index file, which can disagree with the data.
   Consequence example: `find 9` takes one page of 8 and a second one; a file of 60000 employees (more than 2 MB) works, and each command reads all of it.
 - D-E4. Limits: an object has at most 4096 bytes, so the JSON text of a page has at most 8 * 4096 + 9 = 32777 bytes and at most about 16400 nodes, far below
-  the limits of D-N20. A name has at most 128 bytes, a role 64, a number 64 bits. At most 1000000 blanks before an object and 8000000 employees. Each limit
+  the limits of D-N20. A name has at most 1000 bytes and a role 500, each at most 1024 bytes as JSON text when it comes from an argument, a number 64 bits. At most 1000000 blanks before an object and 8000000 employees. Each limit
   has a message; none cuts data off. Reason: every loop then has a bound, so the program needs no capability `DIVERGE` and always ends.
-  Consequence example: a name of 129 bytes in the file stops the command with the number of the employee, where a shorter copy would show a wrong name.
+  Consequence example: a name of 1001 bytes in the file stops the command with the number of the employee, where a shorter copy would show a wrong name.
 - D-E5. A change writes `FILE.tmp` during the one pass and then renames it to `FILE`. Reason: a reader sees the old file or the new one, never half of one, and an
   error in the middle leaves the old file. Other choice: write into the file itself, which fails when an object gets longer. Consequence example: `add` with an ID that exists in the
   last page has already written the other pages; it removes `FILE.tmp`, and `FILE` has the same bytes as before.
