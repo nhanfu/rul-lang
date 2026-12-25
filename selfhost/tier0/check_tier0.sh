@@ -13,8 +13,8 @@ B=$S/build
 G=$S/golden/tier0
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
-"$B/rulc" "$S/tier0/tier0.rux" "$W/tier0"
-"$B/rulc" "$S/tier0/tier0.rux" "$W/tier0.again"
+"$B/rulc" --allow-unverified "$S/tier0/tier0.rux" "$W/tier0"
+"$B/rulc" --allow-unverified "$S/tier0/tier0.rux" "$W/tier0.again"
 cmp -s "$W/tier0" "$W/tier0.again" || { echo "check_tier0: tier0 build is not deterministic"; exit 1; }
 same=0
 diff=0

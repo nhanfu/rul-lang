@@ -9,7 +9,7 @@ if [ $# -gt 0 ]; then list=$*; else
     tests/rux/decls tests/rux/loops tests/rux/port_vfy tests/rux/switch tests/rux/cmp"
 fi
 for s in $list; do
-  if (cd "$R/selfhost/$(dirname "$s")" && "$R/selfhost/build/rulc" "$(basename "$s").rux" "$W/exe") > /dev/null 2> "$W/err"; then
+  if (cd "$R/selfhost/$(dirname "$s")" && "$R/selfhost/build/rulc" --allow-unverified "$(basename "$s").rux" "$W/exe") > /dev/null 2> "$W/err"; then
     pass=$((pass+1))
   else
     echo "FAIL $s: $(grep -v '^rulc:.*warning' "$W/err" | head -n 2 | tr '\n' ' ')"; fail=$((fail+1))

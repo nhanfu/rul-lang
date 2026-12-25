@@ -205,6 +205,12 @@ files; a program run (the Lean model, the library driver, each wrong library) by
 passing theorem checks and runs that end with 0 or 61 without stderr are kept. `check_proof.sh` keeps each changed copy of the compiler
 that it builds, named by the hash of the four tools, the copy and the library files it uses. `check_run_cache.sh` tests the cache.
 
+A `.rux` program is proved or `rulc` fails. When the obligations of the program cannot be written (a statement the proof slice
+does not support, for example), or for a `--shared` library, which gets no obligations, `rulc` prints `NOT VERIFIED` and writes
+nothing. `--allow-unverified` builds it anyway, with the run-time checks and a warning; it does not override a refusal by the
+proof kernel or a byte narrowing that must be proved. A program that reads a `data` block is tried a second time with
+`rux --oblig-data`; the read keeps its run-time index check. `check_unverified.sh` tests this.
+
 `rulc` checks the modules side by side, one job per core, and reports them in the order of `rux --units`. For quick edit loops,
 `rulc --dev prog.rux out` writes no obligations and does not run the proof kernel. It prints a warning that the program is not
 proved; the run-time index checks stay. Never use it for a release or a test that asks for a proof (`selfhost/check_dev.sh`).

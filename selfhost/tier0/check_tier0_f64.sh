@@ -10,7 +10,7 @@ B=$S/build
 G=$S/golden/tier0-f64
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
-"$B/rulc" "$S/tier0/tier0.rux" "$W/tier0"
+"$B/rulc" --allow-unverified "$S/tier0/tier0.rux" "$W/tier0"
 same=0
 diff=0
 for p in "$S"/tests/wp-tier0-f64/*.rul; do

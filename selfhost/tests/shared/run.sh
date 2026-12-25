@@ -7,7 +7,7 @@ cc -O0 -o "$W/harness" "$D/harness.c" -ldl || { echo "FAIL harness build"; exit 
 fail=0
 for f in "$D"/*.rux; do
   n=$(basename "$f" .rux)
-  if ! "$B/rulc" --shared "$f" "$W/$n.so" 2> "$W/err"; then echo "$n | FAIL (does not build: $(head -n 1 "$W/err"))"; fail=1; continue; fi
+  if ! "$B/rulc" --shared --allow-unverified "$f" "$W/$n.so" 2> "$W/err"; then echo "$n | FAIL (does not build: $(head -n 1 "$W/err"))"; fail=1; continue; fi
   { timeout 10 "$W/harness" "$W/$n.so" < "$D/$n.calls"; echo "exit=$?"; } > "$W/out" 2> "$W/err"
   if cmp -s "$W/out" "$D/$n.out"; then echo "$n | PASS"; else echo "$n | FAIL"; diff "$W/out" "$D/$n.out"; fail=1; fi
 done

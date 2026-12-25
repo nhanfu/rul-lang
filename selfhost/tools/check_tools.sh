@@ -32,7 +32,7 @@ build_tool() { # tool -> $W/tool-<tool>, from selfhost/tools/<tool>/<tool>.rux (
   src=$S/tools/$1/$1.rux
   [ -f "$src" ] || src=$S/tools/$1/$1.rul
   [ -f "$src" ] || { echo "check_tools: $1: no source $src"; return 1; }
-  "$RULC" "$src" "$W/tool-$1" || { echo "check_tools: $1: does not compile"; return 1; }
+  "$RULC" --allow-unverified "$src" "$W/tool-$1" || { echo "check_tools: $1: does not compile"; return 1; }
 }
 
 # proj FILE: the fields that every run of the oracle agrees on for a trace (NODE OPCODE LIVE KIND LEN)

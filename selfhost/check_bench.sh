@@ -19,7 +19,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/checkbench.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 BENCH=${BENCH:-$R/selfhost/build/rul-bench}
 sed 's/^const BENCH = 0$/const BENCH = 1/' "$R/selfhost/cli.rux" > "$T/bench.rux"
-"$RULC" "$T/bench.rux" "$BENCH" || { echo "check_bench: rulc failed on selfhost/cli.rux (BENCH = 1)"; exit 1; }
+"$RULC" --allow-unverified "$T/bench.rux" "$BENCH" || { echo "check_bench: rulc failed on selfhost/cli.rux (BENCH = 1)"; exit 1; }
 norm() { sed -e 's/[0-9][0-9]* ns/N ns/g' -e 's/Time=[0-9.]* us/Time=N us/' \
   -e 's/ELF64=[0-9]* B (MachineCode=[0-9]* B)/ELF64=N B (MachineCode=N B)/'; }
 setup() {
