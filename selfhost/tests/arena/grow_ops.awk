@@ -3,6 +3,8 @@ function op(k, a, b) { print k, a, b; ops++ }
 function who() { return rand() < 0.5 ? r(6) : r(70) }
 function add(a, n) { op(20 + n, a, r(200)) }
 function look() { op(9, 0, 0); op(10, 0, 0); op(11, 0, 0) }
+function exact(a, n) { op(7, a, 0); add(a, n); op(1, a, n + 1); op(1, a, n + 2) }
+function last(a, b, c) { op(4, a, b); op(0, a, c); op(0, b, c + 1); op(5, a, b); op(5, b, a) }
 function some() { return rand() < 0.4 ? 64 * (1 + r(8)) : rand() < 0.8 ? 1 + r(200) : 1 + r(3000) }
 function wide(  i) {
   for (i = 0; i < 1100; i++) op(0, i, i % 256)
@@ -25,6 +27,7 @@ BEGIN {
   look()
   for (i = 0; i < 70; i++) add(i, 64 * (1 + i % 3))
   op(7, 3, 0); op(4, 69, 5); op(4, 3, 5); op(6, 3, 5); look(); op(8, 0, 0); look(); op(8, 0, 0)
+  exact(9, 65); exact(8, 128); last(8, 9, 7); last(9, 10, 7)
   while (ops < n) {
     if (rand() < 0.01) for (j = 0; j < 70; j++) if (rand() < 0.5) op(7, j, 0); else add(j, some())
     x = rand()
@@ -39,6 +42,8 @@ BEGIN {
     else if (x < 0.70) op(7, a, 0)
     else if (x < 0.74) op(8, 0, 0)
     else if (x < 0.78) look()
+    else if (x < 0.80) exact(a, some())
+    else if (x < 0.82) last(a, a == b ? 69 - a : b, r(200))
     else add(a, some())
   }
 }
