@@ -1,6 +1,11 @@
 opaque unique struct Arena<T> {
-  used: [i64; 65],
-  size: [i64; 65],
+  count: i64,
+  top: i64,
+  from: [i64; 1024],
+  room: [i64; 1024],
+  held: [i64; 1024],
+  seat: [i64; 1024],
+  size: [i64; 1024],
   data: [u8; 65536],
   tag: [T; 1]
 }
@@ -15,49 +20,181 @@ fn fault() -> i64 {
   return 0
 }
 
-fn row<T>(s: Text<T>) -> i64 ensures 0 <= result && result <= 64 {
-  let r = s.row
-  if r < 0 || 64 < r {
+fn within(v: i64, most: i64) -> i64 requires 0 <= most ensures 0 <= result && result <= most {
+  if v < 0 || most < v {
     fault()
     return 0
   }
-  return r
+  return v
 }
 
-fn count<T>(p: Arena<T>, r: i64) -> i64 requires 0 <= r && r <= 64 ensures 0 <= result && result <= 1024 {
-  let n = p.size[r]
-  if n < 0 || 1024 < n {
-    fault()
-    return 0
+fn larger(a: i64, b: i64) -> i64 requires 0 <= a && a <= 131072 && 0 <= b && b <= 131072 ensures 0 <= result && result <= 131072 {
+  if a < b {
+    return b
   }
-  return n
+  return a
 }
 
-fn find<T>(p: Arena<T>) -> i64 ensures 0 <= result && result <= 64 {
-  var k = 1
-  while k < 65 @bound(64) invariant 1 <= k && k <= 65 {
-    if p.used[k] == 0 {
-      return k
+fn row<T>(s: Text<T>) -> i64 ensures 0 <= result && result <= 1024 {
+  return within(s.row, 1024)
+}
+
+fn blocks<T>(p: Arena<T>) -> i64 ensures 0 <= result && result <= 1024 {
+  return within(p.count, 1024)
+}
+
+fn used<T>(p: Arena<T>) -> i64 ensures 0 <= result && result <= 65536 {
+  return within(p.top, 65536)
+}
+
+fn block<T>(p: Arena<T>, r: i64) -> i64 requires 1 <= r && r <= 1024 ensures 0 <= result && result <= 1023 {
+  return within(p.seat[r - 1], 1023)
+}
+
+fn length<T>(p: Arena<T>, r: i64) -> i64 requires 1 <= r && r <= 1024 ensures 0 <= result && result <= 65536 {
+  return within(p.size[r - 1], 65536)
+}
+
+fn start<T>(p: Arena<T>, b: i64) -> i64 requires 0 <= b && b <= 1023 ensures 0 <= result && result <= 65536 {
+  return within(p.from[b], 65536)
+}
+
+fn span<T>(p: Arena<T>, b: i64) -> i64 requires 0 <= b && b <= 1023 ensures 0 <= result && result <= 65536 {
+  return within(p.room[b], 65536)
+}
+
+fn rounded(n: i64) -> i64 requires 0 <= n && n <= 65600 ensures 0 <= result && result <= 131072 {
+  let m = n + 63
+  let q = m % 64
+  return m - q
+}
+
+fn free_row<T>(p: Arena<T>) -> i64 ensures 0 <= result && result <= 1024 {
+  var r = 1
+  while r < 1025 @bound(1024) invariant 1 <= r && r <= 1025 {
+    let b = block(p, r)
+    if p.held[b] != r {
+      return r
     }
-    k += 1
+    r += 1
   }
   return 0
 }
 
-fn room<T>(p: Arena<T>, s: Text<T>) -> i64 ensures 0 <= result && result <= 64 {
-  let r = row(s)
-  if 0 < r {
-    return r
+fn take<T>(p: Arena<T>, r: i64, need: i64) -> i64 requires 0 <= need && need <= 131072 ensures 0 - 1 <= result && result <= 1023 {
+  let n = blocks(p)
+  let a = used(p)
+  if a + need <= 65536 && n < 1024 {
+    p.from[n] = a
+    p.room[n] = need
+    p.held[n] = r
+    p.count = n + 1
+    p.top = a + need
+    return n
   }
-  return find(p)
+  var k = 0
+  while k < n @bound(1024) invariant 0 <= k {
+    if p.held[k] == 0 && need <= p.room[k] {
+      p.held[k] = r
+      return k
+    }
+    k += 1
+  }
+  return -1
 }
 
-fn len<T>(p: Arena<T>, s: Text<T>) -> i64 ensures 0 <= result && result <= 1024 {
+fn blit_down<T>(p: Arena<T>, r: i64, d: i64) -> i64 requires 1 <= r && r <= 1024 && 0 <= d && d <= 1023 {
+  let a = start(p, block(p, r))
+  let e = a + length(p, r)
+  let g = a - start(p, d)
+  if g < 0 || 65536 < e {
+    return fault()
+  }
+  var x = a
+  while x < e @bound(65536) invariant g <= x && x <= 65536 {
+    p.data[x - g] = p.data[x]
+    x += 1
+  }
+  return 0
+}
+
+fn blit_up<T>(p: Arena<T>, r: i64, d: i64) -> i64 requires 1 <= r && r <= 1024 && 0 <= d && d <= 1023 {
+  let to = start(p, d)
+  let e = to + length(p, r)
+  let g = to - start(p, block(p, r))
+  if g < 0 || 65536 < e {
+    return fault()
+  }
+  var x = to
+  while x < e @bound(65536) invariant g <= x && x <= 65536 {
+    p.data[x] = p.data[x - g]
+    x += 1
+  }
+  return 0
+}
+
+fn blit<T>(p: Arena<T>, r: i64, d: i64) -> i64 requires 1 <= r && r <= 1024 && 0 <= d && d <= 1023 {
+  if start(p, d) < start(p, block(p, r)) {
+    return blit_down(p, r, d)
+  }
+  return blit_up(p, r, d)
+}
+
+fn widen<T>(p: Arena<T>, b: i64, need: i64) -> i64 requires 0 <= b && b <= 1023 && 0 <= need && need <= 131072 {
+  let a = start(p, b)
+  if b + 1 != p.count || 65536 < a + need {
+    return 0
+  }
+  p.room[b] = need
+  p.top = a + need
+  return 1
+}
+
+fn grow<T>(p: Arena<T>, r: i64, need: i64) -> i64 requires 1 <= r && r <= 1024 && 0 <= need && need <= 65600 ensures 0 - 1 <= result && result <= 1023 {
+  let b = block(p, r)
+  let c = span(p, b)
+  if need <= c {
+    return b
+  }
+  let v = rounded(need)
+  if widen(p, b, v) == 1 {
+    return b
+  }
+  let d = take(p, r, larger(v, 2 * c))
+  if d < 0 {
+    return -1
+  }
+  blit(p, r, d)
+  p.held[b] = 0
+  p.seat[r - 1] = d
+  return d
+}
+
+fn reserve<T>(p: Arena<T>, s: Text<T>, need: i64) -> i64 requires 0 <= need && need <= 65537 ensures 0 - 1 <= result && result <= 1023 {
+  var r = row(s)
+  if 0 < r {
+    return grow(p, r, need)
+  }
+  r = free_row(p)
+  if r < 1 {
+    return -1
+  }
+  let b = take(p, r, rounded(need))
+  if b < 0 {
+    return -1
+  }
+  p.seat[r - 1] = b
+  p.size[r - 1] = 0
+  s.row = r
+  return b
+}
+
+fn len<T>(p: Arena<T>, s: Text<T>) -> i64 ensures 0 <= result && result <= 65536 {
   let r = row(s)
   if r < 1 {
     return 0
   }
-  return count(p, r)
+  return length(p, r)
 }
 
 fn at<T>(p: Arena<T>, s: Text<T>, i: i64) -> i64 {
@@ -65,62 +202,83 @@ fn at<T>(p: Arena<T>, s: Text<T>, i: i64) -> i64 {
   if r < 1 || i < 0 {
     return -1
   }
-  let n = count(p, r)
+  let n = length(p, r)
   if n <= i {
     return -1
   }
-  return i64(p.data[(r - 1) * 1024 + i])
+  let x = start(p, block(p, r)) + i
+  if 65535 < x {
+    return fault()
+  }
+  return i64(p.data[x])
 }
 
 fn push<T>(p: Arena<T>, s: Text<T>, c: u8) -> i64 {
   let n = len(p, s)
-  let r = room(p, s)
-  if 1023 < n || r < 1 {
+  let b = reserve(p, s, n + 1)
+  if b < 0 {
     return -1
   }
-  p.data[(r - 1) * 1024 + n] = c
-  p.used[r] = 1
-  p.size[r] = n + 1
-  s.row = r
+  let x = start(p, b) + n
+  let r = row(s)
+  if 65535 < x || r < 1 {
+    return fault()
+  }
+  p.data[x] = c
+  p.size[r - 1] = n + 1
   return 1
 }
 
 fn clear<T>(p: Arena<T>, s: Text<T>) -> i64 {
   let r = row(s)
   if 0 < r {
-    p.size[r] = 0
+    p.size[r - 1] = 0
   }
   return 0
 }
 
 fn copy<T>(p: Arena<T>, to: Text<T>, from: Text<T>) -> i64 {
-  let a = row(from)
-  if a == row(to) {
+  let k = row(from)
+  if k == row(to) {
     return 1
   }
   let n = len(p, from)
-  if n < 1 || a < 1 {
+  if n < 1 || k < 1 {
     clear(p, to)
     return 1
   }
-  let r = room(p, to)
-  if r < 1 {
+  let b = reserve(p, to, n)
+  if b < 0 {
     return -1
   }
-  var i = 0
-  while i < n @bound(1024) invariant 0 <= i {
-    p.data[(r - 1) * 1024 + i] = p.data[(a - 1) * 1024 + i]
-    i += 1
+  let r = row(to)
+  if r < 1 {
+    return fault()
   }
-  p.used[r] = 1
-  p.size[r] = n
-  to.row = r
+  blit(p, k, b)
+  p.size[r - 1] = n
+  return 1
+}
+
+fn same<T>(p: Arena<T>, r: i64, k: i64) -> i64 requires 1 <= r && r <= 1024 && 1 <= k && k <= 1024 {
+  let a = start(p, block(p, r))
+  let e = a + length(p, r)
+  let g = a - start(p, block(p, k))
+  if g < 0 || 65536 < e {
+    return fault()
+  }
+  var x = a
+  while x < e @bound(65536) invariant g <= x && x <= 65536 {
+    if p.data[x - g] != p.data[x] {
+      return 0
+    }
+    x += 1
+  }
   return 1
 }
 
 fn eq<T>(p: Arena<T>, a: Text<T>, b: Text<T>) -> i64 {
-  let n = len(p, a)
-  if n != len(p, b) {
+  if len(p, a) != len(p, b) {
     return 0
   }
   let r = row(a)
@@ -128,14 +286,10 @@ fn eq<T>(p: Arena<T>, a: Text<T>, b: Text<T>) -> i64 {
   if r < 1 || k < 1 {
     return 1
   }
-  var i = 0
-  while i < n @bound(1024) invariant 0 <= i {
-    if p.data[(r - 1) * 1024 + i] != p.data[(k - 1) * 1024 + i] {
-      return 0
-    }
-    i += 1
+  if start(p, block(p, k)) <= start(p, block(p, r)) {
+    return same(p, r, k)
   }
-  return 1
+  return same(p, k, r)
 }
 
 fn swap<T>(p: Arena<T>, a: Text<T>, b: Text<T>) -> i64 {
@@ -149,9 +303,97 @@ fn swap<T>(p: Arena<T>, a: Text<T>, b: Text<T>) -> i64 {
 fn drop<T>(p: Arena<T>, own s: Text<T>) -> i64 {
   let r = row(s)
   if 0 < r {
-    p.used[r] = 0
-    p.size[r] = 0
+    let b = block(p, r)
+    p.held[b] = 0
+    p.size[r - 1] = 0
     s.row = 0
   }
   return 0
+}
+
+fn settle<T>(p: Arena<T>, k: i64) -> i64 requires 0 <= k && k <= 1023 {
+  let r = within(p.held[k], 1024)
+  let j = blocks(p)
+  let d = used(p)
+  let a = start(p, k)
+  let c = span(p, k)
+  let e = a + c
+  let g = a - d
+  if r < 1 || k < j || g < 0 || 65536 < e {
+    return fault()
+  }
+  var x = a
+  while x < e @bound(65536) invariant g <= x && x <= 65536 {
+    p.data[x - g] = p.data[x]
+    x += 1
+  }
+  p.from[j] = d
+  p.room[j] = c
+  p.held[j] = r
+  p.seat[r - 1] = j
+  p.count = j + 1
+  p.top = d + c
+  return 0
+}
+
+fn compact<T>(p: Arena<T>) -> i64 moves T {
+  let n = blocks(p)
+  let old = used(p)
+  p.count = 0
+  p.top = 0
+  var k = 0
+  while k < n @bound(1024) invariant 0 <= k {
+    if p.held[k] != 0 {
+      settle(p, k)
+    }
+    k += 1
+  }
+  return old - used(p)
+}
+
+fn empty<T>(p: Arena<T>, k: i64) -> i64 requires 0 <= k && k <= 1023 ensures 0 <= result && result <= 1 {
+  if p.held[k] == 0 {
+    return 1
+  }
+  return 0
+}
+
+fn gap<T>(p: Arena<T>, k: i64) -> i64 requires 0 <= k && k <= 1023 ensures 0 <= result && result <= 65536 {
+  if p.held[k] == 0 {
+    return span(p, k)
+  }
+  return 0
+}
+
+fn free_blocks<T>(p: Arena<T>) -> i64 {
+  let n = blocks(p)
+  var k = 0
+  var v = 0
+  while k < n @bound(1024) invariant 0 <= k && 0 <= v && v <= k {
+    v += empty(p, k)
+    k += 1
+  }
+  return v
+}
+
+fn free_bytes<T>(p: Arena<T>) -> i64 ensures 0 <= result && result <= 65536 {
+  let n = blocks(p)
+  var k = 0
+  var v = 65536 - used(p)
+  while k < n @bound(1024) invariant 0 <= k && 0 <= v && v <= 65536 {
+    v = within(v + gap(p, k), 65536)
+    k += 1
+  }
+  return v
+}
+
+fn largest_free<T>(p: Arena<T>) -> i64 ensures 0 <= result && result <= 131072 {
+  let n = blocks(p)
+  var k = 0
+  var v = 65536 - used(p)
+  while k < n @bound(1024) invariant 0 <= k && 0 <= v && v <= 131072 {
+    v = larger(v, gap(p, k))
+    k += 1
+  }
+  return v
 }
