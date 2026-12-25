@@ -33,6 +33,19 @@ bad() { echo "FAIL $1: $2"; fail=$((fail+1)); }
 bless=0
 if [ "$1" = --bless ]; then bless=1; shift; fi
 if [ $# -gt 0 ]; then names=$*; else names=$(cd "$T" && ls *.rux | sed 's/\.rux$//'); fi
+if [ $bless = 0 ] && [ -z "$RUX_WORKER" ]; then
+  i=0
+  for n in $names; do i=$((i+1)); printf '%s\n%s\n' "$W/out.$i" "$n"; done \
+    | RUX_WORKER=1 xargs -n 2 -P "${JOBS:-8}" sh -c 'sh "$0" "$2" > "$1" 2>&1' "$R/selfhost/check_rux.sh"
+  i=0
+  for n in $names; do
+    i=$((i+1))
+    grep -v '^rux tests: ' "$W/out.$i"
+    set -- $(sed -n 's/^rux tests: pass=\([0-9]*\) fail=\([0-9]*\)$/\1 \2/p' "$W/out.$i")
+    if [ $# = 2 ]; then pass=$((pass + $1)); fail=$((fail + $2)); else bad "$n" "the worker did not end"; fi
+  done
+  names=
+fi
 for n in $names; do
   src=$T/$n.rux
   [ -f "$T/$n.skip" ] && continue

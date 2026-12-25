@@ -2,10 +2,10 @@
 R=$(cd "$(dirname "$0")/.." && pwd)
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
-pass=0; fail=0; name=; ok=1
-begin() { name=$1; ok=1; rm -rf "$W/t"; mkdir "$W/t"; cd "$W/t" || exit 1; }
+name=; ok=1; names=
+begin() { name=$1; ok=1; mkdir "$W/t.$name"; cd "$W/t.$name" || exit 1; }
 bad() { echo "FAIL $name: $1"; ok=0; }
-finish() { if [ $ok = 1 ]; then echo "PASS $name"; pass=$((pass+1)); else fail=$((fail+1)); fi; }
+finish() { if [ $ok = 1 ]; then echo "PASS $name"; fi; }
 run() { want=$1; shift; timeout 60 "$W/employee" "$@" < /dev/null > out 2> err; code=$?; [ "$code" = "$want" ] || bad "exit $code, not $want: employee $* ($(head -n 1 err))"; }
 is() { printf "$2" > want; cmp -s "$1" want || bad "$1 differs: $(head -n 2 "$1" | tr '\n' ' ')"; }
 staff() {
@@ -13,6 +13,8 @@ staff() {
 }
 "$R/selfhost/build/rulc" "$R/examples/employee/employee.rux" "$W/employee" 2> "$W/build.err" || echo "the app does not build: $(head -n 1 "$W/build.err")"
 
+names="$names app_add_list"
+(
 begin app_add_list
 : > staff.json
 run 0 staff.json add 7 "Ann Lee" dev 1200
@@ -20,7 +22,10 @@ run 0 staff.json list
 is out '7\tAnn Lee\tdev\t1200\n'
 is err ''
 finish
+) > "$W/log.app_add_list" 2>&1 &
 
+names="$names app_paged_find"
+(
 begin app_paged_find
 staff 20 > staff.json
 run 0 staff.json find 9
@@ -28,7 +33,10 @@ is out '9\tName 9\trole0\t90\n'
 run 0 staff.json find 20
 is out '20\tName 20\trole2\t200\n'
 finish
+) > "$W/log.app_paged_find" 2>&1 &
 
+names="$names app_pages"
+(
 begin app_pages
 for n in 0 1 7 8 9 16 17; do
   staff $n > staff.json
@@ -42,7 +50,10 @@ for n in 0 1 7 8 9 16 17; do
   is out '100\tNew\tdev\t5\n'
 done
 finish
+) > "$W/log.app_pages" 2>&1 &
 
+names="$names app_new_file"
+(
 begin app_new_file
 run 0 staff.json add 1 Ann dev 0
 is staff.json '[\n  {"id": 1, "name": "Ann", "role": "dev", "salary": 0}\n]\n'
@@ -52,7 +63,10 @@ is staff.json '[]\n'
 run 0 staff.json list
 is out ''
 finish
+) > "$W/log.app_new_file" 2>&1 &
 
+names="$names app_update"
+(
 begin app_update
 staff 12 > staff.json
 chmod 640 staff.json
@@ -64,7 +78,10 @@ is out '11\tA "b" \\ é\tchief\t999999999999999999\n'
 [ "$(stat -c %a staff.json)" = 640 ] || bad "mode $(stat -c %a staff.json)"
 staff 12 | grep -v '"id": 11,' > left; grep -v '"id": 11,' staff.json | cmp -s - left || bad "another employee changed"
 finish
+) > "$W/log.app_update" 2>&1 &
 
+names="$names app_remove"
+(
 begin app_remove
 staff 10 > staff.json
 run 0 staff.json remove 9
@@ -75,7 +92,10 @@ is out '10\tName 10\trole1\t100\n'
 run 0 staff.json list
 [ "$(wc -l < out)" -eq 9 ] || bad "$(wc -l < out) lines"
 finish
+) > "$W/log.app_remove" 2>&1 &
 
+names="$names app_other_fields"
+(
 begin app_other_fields
 printf '[{"team":{"x":[1,"]}"]},"salary":5,"id":3,"name":"\\u0041nn\\n","role":""}]' > staff.json
 run 0 staff.json update 3 salary 60
@@ -83,7 +103,10 @@ is staff.json '[\n  {"team":{"x":[1,"]}"]},"salary":60,"id":3,"name":"\\u0041nn\
 run 0 staff.json find 3
 is out '3\tAnn?\t\t60\n'
 finish
+) > "$W/log.app_other_fields" 2>&1 &
 
+names="$names app_refused_change"
+(
 begin app_refused_change
 staff 9 > staff.json; cp staff.json before
 run 1 staff.json add 9 Ann dev 1
@@ -107,7 +130,10 @@ cmp -s staff.json before || bad "the file changed"
 run 0 staff.json add 10 "$(printf '%01000d' 0)" "$(printf '%0500d' 0)" 1
 run 0 staff.json find 10
 finish
+) > "$W/log.app_refused_change" 2>&1 &
 
+names="$names app_bad_file"
+(
 begin app_bad_file
 for t in '{}' '[' '[{}' '[{}]' '[1]' '[{"id":1,"name":"a","role":"b","salary":1},]' '[] x' \
   '[{"id":1,"name":"a","role":"b","salary":1.5}]' '[{"id":"1","name":"a","role":"b","salary":1}]' '[{"id":1,"name":"a","role":"b"]}'; do
@@ -125,7 +151,10 @@ is err 'employee: cannot open FILE\n'
 run 3 . list
 is err 'employee: cannot read FILE\n'
 finish
+) > "$W/log.app_bad_file" 2>&1 &
 
+names="$names app_long_object"
+(
 begin app_long_object
 pad=$(printf '%04000d' 0)
 printf '[{"id":1,"name":"a","role":"b","salary":1,"note":"%s"}]' "$pad" > staff.json; cp staff.json before
@@ -140,7 +169,10 @@ cmp -s staff.json before || bad "the file changed"
 printf '[{"id":1,"name":"a","role":"b","salary":1,"note":"%s%s"}]' "$pad" "$pad" > staff.json
 run 3 staff.json list
 finish
+) > "$W/log.app_long_object" 2>&1 &
 
+names="$names app_busy"
+(
 begin app_busy
 staff 3 > staff.json; cp staff.json before; : > staff.json.tmp
 run 3 staff.json remove 1
@@ -148,7 +180,10 @@ run 0 staff.json find 1
 cmp -s staff.json before || bad "the file changed"
 [ -e staff.json.tmp ] || bad "the file of the other change was removed"
 finish
+) > "$W/log.app_busy" 2>&1 &
 
+names="$names app_large_file"
+(
 begin app_large_file
 staff 60000 > staff.json
 [ "$(wc -c < staff.json)" -gt 2097152 ] || bad "the file is too small for this test"
@@ -160,7 +195,10 @@ run 0 staff.json list
 [ "$(wc -l < out)" -eq 59999 ] || bad "$(wc -l < out) lines"
 [ "$(grep -c chief out)" -eq 1 ] || bad "the update is lost"
 finish
+) > "$W/log.app_large_file" 2>&1 &
 
+names="$names app_long_text"
+(
 begin app_long_text
 name1000=$(printf '%01000d' 7 | tr 7 b)
 role500=$(printf '%0500d' 7 | tr 7 r)
@@ -180,6 +218,13 @@ is err 'employee: NAME must be UTF-8 text of 1 to 1000 bytes\n'
 cmp -s staff.json before || bad "the file changed after a refused change"
 run 0 staff.json find 1
 finish
+) > "$W/log.app_long_text" 2>&1 &
 
+wait
+pass=0; fail=0
+for n in $names; do
+  cat "$W/log.$n"
+  if grep -qx "PASS $n" "$W/log.$n"; then pass=$((pass+1)); else fail=$((fail+1)); fi
+done
 echo "employee tests: pass=$pass fail=$fail"
 [ $fail -eq 0 ]

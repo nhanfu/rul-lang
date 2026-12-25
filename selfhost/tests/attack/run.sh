@@ -2,8 +2,19 @@
 # A case with NAME.host.c is a --shared library: the host program is built with it (argv[1] = the library) and run in
 # its place; it writes its value as 8 bytes.
 R=$(cd "$(dirname "$0")/../../.." && pwd); B=$R/selfhost/build
-D=$(cd "$(dirname "$0")" && pwd); W=$(mktemp -d -p "$D")
-for f in "$D"/*.rux; do
+D=$(cd "$(dirname "$0")" && pwd)
+if [ $# = 0 ]; then
+  W=$(mktemp -d -p "$D")
+  printf '%s\0' "$D"/*.rux | xargs -0 -P "${JOBS:-8}" -I{} bash -c 'bash "$0" "$1" "$2" > "$2/$(basename "$1" .rux).line"' "$D/run.sh" {} "$W"
+  for f in "$D"/*.rux; do
+    n=$(basename "$f" .rux)
+    if [ -s "$W/$n.line" ]; then cat "$W/$n.line"; else echo "$n | no result | FAIL"; fi
+  done
+  rm -rf "$W"
+  exit 0
+fi
+W=$2
+for f in "$1"; do
   n=$(basename "$f" .rux); out="$W/$n"; stage=""; code=""; val=""; sh=""
   host="${f%.rux}.host.c"; if [ -f "$host" ]; then sh=--shared; fi
   if ! "$B/rux" < "$f" > "$out.rul" 2> "$out.e1"; then stage="compiler"
@@ -24,4 +35,3 @@ for f in "$D"/*.rux; do
   esac
   echo "$n | $res | $verdict"
 done
-rm -rf "$W"
