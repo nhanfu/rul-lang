@@ -1,6 +1,6 @@
 # Bộ cấp phát bộ nhớ và chuỗi dùng chung cho Rux: kế hoạch
 
-Trạng thái: ĐỀ XUẤT, chưa viết code. Bản đầu viết trên commit `3f736f07`; bản này sửa trên `1e49849e`, thêm việc dồn kho và lấy chứng minh an toàn bộ nhớ làm kết quả chính.
+Trạng thái: giai đoạn 1 ĐÃ LÀM (mục 13); giai đoạn 2 và 3 chưa làm. Bản đầu viết trên commit `3f736f07`; bản này sửa trên `1e49849e`, thêm việc dồn kho và lấy chứng minh an toàn bộ nhớ làm kết quả chính.
 Các câu hỏi người dùng phải quyết định nằm ở mục 11.
 Thứ tự ưu tiên của người dùng: (1) an toàn bộ nhớ, có chứng minh; (2) điều gì quyết định được khi biên dịch thì quyết định khi biên dịch.
 
@@ -242,6 +242,8 @@ fn tidy() -> i64 moves Names {
 | Kho còn chỗ không | 1 | Phụ thuộc dữ liệu |
 | `i < len` khi đọc | 1 | Độ dài do dữ liệu quyết định; cũng xử lý trường hợp 8 và 13 |
 | Số hàng, số khối, vị trí và sức chứa đọc từ bảng nằm trong khoảng của chúng | 1, 2 | Lean chứng minh chúng luôn đúng, nhưng nhân không dùng được kết quả của Lean. Giai đoạn 3 có thể bỏ |
+| Độ dài đọc từ bảng nằm trong 0..1024 | 1 | Như dòng trên: nhân không giữ sự kiện nào về số đọc từ bảng. Sai thì dừng với mã 61 (D-A24) |
+| Ô có đang rỗng không (số hàng bằng 0) | 1 | Ô rỗng là một chuỗi rỗng hợp lệ (D-A7), và chỉ dữ liệu lúc chạy cho biết ô nào rỗng |
 | Khối còn đủ sức chứa, có nằm cuối kho không | 2 | Phụ thuộc thứ tự các lời gọi |
 | Trong `compact`: đích không nằm sau nguồn, khối nằm trọn trong kho | 2 | Như dòng thứ ba. Kiểm một lần mỗi khối, không kiểm ở từng byte |
 
@@ -497,3 +499,31 @@ Không sửa kết quả mong đợi cũ để cho qua một cổng. Chương tr
 - Bản thử kho khối cố định của bản đầu dùng danh sách khối trống và để số khối trong thẻ. Bản theo D-A18 chưa được thử.
 - Trong Lean chỉ có `slide_spec`, `compact_below` và `compact_read` đã được chứng minh, ở thư mục tạm. Các định lý khác mới có phát biểu bằng lời; phát biểu có thể phải sửa khi chứng minh. Bản thử dùng số tự nhiên không giới hạn, nên không nói gì về tràn số; phần đó do nhân lo.
 - Chưa đo tốc độ: ba lần đọc bảng cho mỗi byte, tìm khối trống, và một lần dồn. Chưa thử đổi ví dụ nhân viên. Chỉ thử trên Linux x86_64.
+
+## 13. Kết quả giai đoạn 1
+
+Mọi quyết định của giai đoạn 1 được làm như đã viết. `moves` thuộc giai đoạn 2 (mục 9) nên chưa có trong ngôn ngữ.
+
+| Phần | Ở đâu |
+|---|---|
+| Luật của trình biên dịch | các hàm `rx::ow_*` trong `selfhost/rux.rux`. Mọi lỗi đi qua `rx::ow_fail(luật, ...)`, nên tắt được từng luật |
+| Thư viện | `stdlib/rux/arena.rux`, nhân chấp nhận cả module (`proved 368`) |
+| Lean | `lean-proof/RulSem/Arena/Model.lean` và `Fixed.lean`: mười định lý ở mục 7.4 và năm định lý thêm (`fixed_reads`, `fixed_writes`, `fixed_clear_text`, `fixed_copy_text`, `fixed_swap_text`), không còn `sorry` |
+| So thư viện với `step` | `selfhost/check_arena.sh`, chương trình `selfhost/tests/arena/drive.rux` và `lake exe arena_step` |
+| Ví dụ | `examples/employee/staff/page.rux` |
+
+`check_arena.sh` cần kho mã `lean-proof` ở `~/projects/lean-proof`, hoặc ở nơi ghi trong biến `LEAN_PROOF`.
+
+Các điều cụ thể hơn bản kế hoạch, không đổi quyết định nào:
+
+- `opaque` và `unique` chỉ đứng trước struct có tham số kiểu. Struct khác có thể nằm trong vùng nhớ thô, nơi luật của trường không đủ để giữ kín. Test `err_opaque_plain`.
+- `own` chỉ đứng trước tham số có kiểu là struct có đối số kiểu. Test `err_own_type`.
+- Không được gán cho một tham số giữ thẻ. Trước thay đổi này `s = t` dịch được: nó cho phép trả một thẻ chỉ mượn qua một tên `own`, trái với D-A7. Test `err_own_assign`.
+- Luật cấm `worker` và `coro` đi theo lời gọi qua hàm khác, bảng hàm và trait.
+
+Giới hạn đã đo:
+
+- Bộ sinh nghĩa vụ mất khoảng 3,6 giây cho module `arena` và 4,3 giây cho `staff/page.rux`. Dựng ví dụ nhân viên mất 10 giây thay vì 0,8 giây. Lý do: bộ sinh thử nhiều tập con của các sự kiện; nhân chỉ mất 14 ms.
+- In 20000 nhân viên (tệp 10 MB) mất 1,43 giây thay vì 0,87 giây, vì `at` kiểm lại số hàng và độ dài ở mỗi byte. Kết quả in ra giống nhau từng byte.
+- Nhân chấp nhận mọi module của ví dụ nhân viên, nhưng bộ sinh không viết được nghĩa vụ cho tệp chính `employee.rux` (dòng 81, vùng `words` khai báo trong khối `data`). Điều này có từ trước. Tệp chính giữ kiểm tra lúc chạy.
+- Chỉ thử trên Linux x86_64.
