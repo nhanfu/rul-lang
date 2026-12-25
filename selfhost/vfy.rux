@@ -41,7 +41,7 @@ region r_globals: i64 slot 2 min 256 max 256
 region r_meta: i64 slot 3 min 0 max 3000000
 region r_scope: i64 slot 4 min 0 max 1000000
 region r_ctl: i64 slot 5 min 0 max 1048576
-region r_funcs: i64 slot 6 min 0 max 1310720
+region r_funcs: i64 slot 6 min 0 max 1441792
 region r_regdecl: i64 slot 7 min 320 max 320
 region r_cdata: i64 slot 8 min 0 max 1000000
 region r_linkmeta: i64 slot 9 min 0 max 16384
@@ -158,6 +158,9 @@ const R_CDIDX = 10
 const R_BRTABLE = 11
 const R_CALLTABLE = 12
 const R_PROOFBASE = 14
+const R_DEPTH = 15
+const G_OPEN = 253
+const G_CCLOSED = 254
 const R_SLICE = 1
 const R_GATHER = 2
 # shape codes (ValueShape as one i64): 0 Scalar; Column(n) = n + 1 (kind bits clear); otherwise bits
@@ -233,7 +236,7 @@ const F_DA = 18
 const F_DX = 19
 
 # function table fields (FN_SIZE words per func id in region 6)
-const FN_SIZE = 20
+const FN_SIZE = 22
 const FN_SIG = 0
 const FN_ARITY = 1
 const FN_PARAMS = 2
@@ -255,6 +258,8 @@ const FN_STEPS = 16
 const FN_DEPTH = 17
 const FN_UNITS = 18
 const FN_DONE = 19
+const FN_BOUND = 20
+const FN_OPEN = 21
 
 # node metadata flags (word 0 of 3 in region 3)
 const M_VOID = 1
@@ -504,6 +509,8 @@ K_S73 = "malformed FuncSig proof entry"
 K_S74 = "FuncSig count exceeds u16 func_id space (65,536)"
 K_S75 = "FuncSig func_id is out of dense 0..N range"
 K_S76 = "duplicate FuncSig for func_id"
+K_DB_BAD = "depth_bound requires a FuncSig target, lo=0, witness=0, hi in 1..=4096 and one bound per function"
+K_DB_CHAIN = "a call chain from a function with @depth is deeper than its bound"
 K_S77 = "truncated link_meta header"
 K_S78 = "invalid link_meta magic (expected RLMK)"
 K_S79 = "unsupported link_meta version (expected 1)"
@@ -2131,7 +2138,7 @@ fn vf::load() -> i64 {
       if pst { break }
       let rule = vf::p_rule(i_v)
       let rlo = (rule < 1)
-      let rhi = (14 < rule)
+      let rhi = (15 < rule)
       let rb = (rlo || rhi)
       let rbi = i64(rb)
       vf::bad(rbi)
@@ -3202,6 +3209,30 @@ fn vf::scan_sigs() -> i64 {
       vf::fn_set(fid, "FN_ARITY", vf::p_lo(i))
       vf::fn_set(fid, "FN_PARAMS", vf::p_hi(i))
       vf::fn_set(fid, "FN_RET", vf::p_wit(i))
+    }
+    i = i + 1
+  }
+  vf::scan_depths()
+  return 0
+}
+
+fn vf::scan_depths() -> i64 {
+  var i = 0
+  let np = r_globals[G_NP]
+  loop {
+    break if !(i < np)
+    if vf::p_rule(i) == "R_DEPTH" {
+      let fid = vf::p_target(i)
+      let hi = vf::p_hi(i)
+      var ok = fid < r_globals[G_NF]
+      ok = ok && (vf::p_lo(i) == 0) && (vf::p_wit(i) == 0) && (0 < hi) && !(4096 < hi)
+      if !ok {
+        vf::e_cdt("K_DB_BAD.off", "K_DB_BAD.len")
+      }
+      if 0 < vf::fn_get(fid, "FN_BOUND") {
+        vf::e_cdt("K_DB_BAD.off", "K_DB_BAD.len")
+      }
+      vf::fn_set(fid, "FN_BOUND", hi)
     }
     i = i + 1
   }
@@ -7601,7 +7632,7 @@ fn vf::s_call() -> i64 {
   let local = vf::fn_get(tg, "FN_IMPORT") == 0
   let fwd = !(tg < me)
   let nod = (r_globals[G_CAP] & "CAP_DIVERGE") == 0
-  if (local && fwd) && nod {
+  if (local && fwd) && nod && (vf::fn_get(tg, "FN_BOUND") == 0) {
     vf::e_cap(n, "CAP_DIVERGE")
   }
   let pend = r_globals[G_PEND]
@@ -8027,8 +8058,21 @@ fn vf::cost_func() -> i64 {
       u = cu + 0
     }
   }
-  let units = vf::u32s(u + r_globals[G_CUNI])
-  let depth = vf::u32s(r_globals[G_CDEP] + 1)
+  var units = vf::u32s(u + r_globals[G_CUNI])
+  var depth = vf::u32s(r_globals[G_CDEP] + 1)
+  let bound = vf::fn_get(fid, "FN_BOUND")
+  if 0 < bound {
+    if bound < vf::u32s(r_globals[G_CCLOSED] + 1) {
+      vf::e_fsig(vf::node(), fid, "K_DB_CHAIN.off", "K_DB_CHAIN.len")
+    }
+    if r_globals[G_OPEN] == 1 {
+      depth = bound + 0
+      units = 1048576 + 0
+    }
+  }
+  vf::fn_set(fid, "FN_OPEN", r_globals[G_OPEN])
+  r_globals[G_OPEN] = 0
+  r_globals[G_CCLOSED] = 0
   vf::fn_set(fid, "FN_STEPS", vf::umax(r_globals[G_STEPS], 1))
   vf::fn_set(fid, "FN_DEPTH", depth)
   vf::fn_set(fid, "FN_UNITS", units)
@@ -8044,6 +8088,8 @@ fn vf::cost_reset() -> i64 {
   r_globals[G_STEPS] = 0
   r_globals[G_CDEP] = 0
   r_globals[G_CUNI] = 0
+  r_globals[G_OPEN] = 0
+  r_globals[G_CCLOSED] = 0
   r_globals[G_KRED] = 0
   r_globals[G_KVM] = 0
   return 0
@@ -8071,6 +8117,17 @@ fn vf::cost_call(callee: i64) -> i64 {
     let s = vf::fn_get(callee, "FN_STEPS")
     let d = vf::fn_get(callee, "FN_DEPTH")
     vf::cost_callee(s, d, vf::fn_get(callee, "FN_UNITS"))
+    if vf::fn_get(callee, "FN_OPEN") == 1 {
+      r_globals[G_OPEN] = 1
+    } else {
+      r_globals[G_CCLOSED] = vf::umax(r_globals[G_CCLOSED], d)
+    }
+    return 0
+  }
+  let bound = vf::fn_get(callee, "FN_BOUND")
+  if 0 < bound {
+    r_globals[G_OPEN] = 1
+    vf::cost_callee(-1, bound, 1048576)
     return 0
   }
   r_globals[G_STEPS] = vf::sadd(r_globals[G_STEPS], 1)
@@ -8106,6 +8163,11 @@ fn vf::cost_calli(table: i64) -> i64 {
           ms = vf::umax(ms, vf::fn_get(fid, "FN_STEPS"))
           md = vf::umax(md, vf::fn_get(fid, "FN_DEPTH"))
           mu = vf::umax(mu, vf::fn_get(fid, "FN_UNITS"))
+          if vf::fn_get(fid, "FN_OPEN") == 1 {
+            r_globals[G_OPEN] = 1
+          } else {
+            r_globals[G_CCLOSED] = vf::umax(r_globals[G_CCLOSED], vf::fn_get(fid, "FN_DEPTH"))
+          }
         }
       }
       j = j + 1

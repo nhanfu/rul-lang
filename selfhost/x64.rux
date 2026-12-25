@@ -25,7 +25,7 @@ cap STDIO|DIVERGE
 
 region r_image: u8 slot 0 min 0 max 268435456 input
 region r_out: u8 slot 1 min 0 max 67108864
-region r_globals: i64 slot 2 min 69 max 69
+region r_globals: i64 slot 2 min 72 max 72
 region r_funcs: i64 slot 3 min 0 max 196608
 region r_patches: i64 slot 4 min 0 max 4194304
 region r_ctl: i64 slot 5 min 0 max 393216
@@ -100,6 +100,9 @@ const G_SHARED = 57
 const G_SHEPI = 58
 const G_SHTRAP = 67
 const G_STKSTUB = 68
+const G_HASDEPTH = 69
+const G_BOUND = 70
+const G_SAVED = 71
 const G_SHINIT = 59
 const G_SHEXO = 60
 const G_SHNEXP = 61
@@ -148,6 +151,7 @@ const RT_UNB = 2456
 const RT_SHLAND = 3840
 const RT_SHSTK = 3848
 const RT_SHCHSZ = 3880
+const RT_CUT = 3888
 const RT_SIZE = 20480
 const RT_VFDTAB = 8192
 # columnar Func (5_colfunc): runtime slots of the element loop, the element count and the reduction accumulators
@@ -1102,6 +1106,46 @@ fn cg::stack_guard() -> i64 effects(slots 1,2,11,12 owned->owned) {
   return 0
 }
 
+fn cg::depth_guard() -> i64 effects(slots 1,2,11,12 owned->owned) {
+  var keep
+  if r_globals[G_HASDEPTH] == 0 {
+    return 0
+  }
+  if 0 < r_globals[G_BOUND] {
+    cg::ldg("RAX", "RT_CUT")
+    cg::st("RAX", r_globals[G_SAVED])
+    cg::movi("RAX", 4097 - r_globals[G_BOUND])
+    cg::r15op("0x2B", "RAX", "RT_DEPTH")
+    cg::r15op("0x3B", "RAX", "RT_CUT")
+    keep = cg::jcc("0x8E")
+    cg::stg("RAX", "RT_CUT")
+    cg::patch_here(keep)
+  }
+  cg::ldg("RAX", "RT_DEPTH")
+  cg::r15op("0x03", "RAX", "RT_CUT")
+  cg::eh("0x483D", 2)
+  cg::e4(4096)
+  cg::trap_if("0x8F", 70)
+  return 0
+}
+
+fn cg::depth_of(fid: i64) -> i64 effects(slots 0 owned->owned, slots 2 owned->owned) {
+  var k = 0
+  var r = 0
+  let np = r_globals[G_NP]
+  loop {
+    break if k == np
+    if cg::pf(k, 0) == 15 {
+      r_globals[G_HASDEPTH] = 1
+      if cg::pf(k, 1) == fid {
+        r = cg::pf(k, 3)
+      }
+    }
+    k = k + 1
+  }
+  return r
+}
+
 fn cg::stack_stub() -> i64 effects(slots 1,2,11,12 owned->owned) {
   var text = 0
   var i = 0
@@ -1132,7 +1176,11 @@ fn cg::stack_stub() -> i64 effects(slots 1,2,11,12 owned->owned) {
 fn cg::prologue(n: i64) -> i64 effects(slots 1,2,11,12 owned->owned) {
   var units = n + 72
   r_globals[G_UNITS] = units
-  let fr = ((n + 66) * 8) & (-16)
+  var fr = ((n + 66) * 8) & (-16)
+  if 0 < r_globals[G_BOUND] {
+    fr = fr + 16
+    r_globals[G_SAVED] = 0 - fr
+  }
   cg::eh("0x554889E5", 4)
   cg::eh("0x4881EC", 3)
   cg::e4(fr)
@@ -1140,6 +1188,7 @@ fn cg::prologue(n: i64) -> i64 effects(slots 1,2,11,12 owned->owned) {
   cg::r15op("0x81", 7, "RT_DEPTH")
   cg::e4(4096)
   cg::stack_guard()
+  cg::depth_guard()
   cg::r15op("0x81", 0, "RT_UNITS")
   cg::e4(units)
   cg::r15op("0x81", 7, "RT_UNITS")
@@ -1157,6 +1206,10 @@ fn cg::epilogue() -> i64 effects(slots 1,2 owned->owned) {
   cg::r15op("0xFF", 1, "RT_DEPTH")
   cg::r15op("0x81", 5, "RT_UNITS")
   cg::e4(units)
+  if 0 < r_globals[G_BOUND] {
+    cg::ld("RCX", r_globals[G_SAVED])
+    cg::stg("RCX", "RT_CUT")
+  }
   cg::eh("0xC9C3", 2)
   return 0
 }
@@ -1737,6 +1790,7 @@ fn cg::g_func(i: i64) -> i64 effects(slots 0,1,2,3,5,11,12 owned->owned) {
   cg::ft_set(fid, 2, cg::pos())
   r_globals[G_PBASE] = cg::ft(fid, 3)
   r_globals[G_PLEN] = cg::ft(fid, 4)
+  r_globals[G_BOUND] = cg::depth_of(fid)
   cg::prologue(n)
   cg::ctl_push(3, i)
   return 0
@@ -5774,8 +5828,16 @@ fn cg::start_win() -> i64 effects(slots 0,1,2,7,8,11,12 owned->owned) {
   } else {
     # no runtime block: the body's prologue still counts depth and budget in [r15+0] and [r15+0x28],
     # so r15 points at a 64-byte scratch area reserved on the stack (the body's frame lies below it)
-    cg::eh("0x4883EC40", 4)
-    cg::eh("0x4989E7", 3)
+    if r_globals[G_HASDEPTH] == 1 {
+      cg::eh("0x4881EC", 3)
+      cg::e4(3904)
+      cg::eh("0x4989E7", 3)
+      cg::eh("0x31C0", 2)
+      cg::stg("RAX", "RT_CUT")
+    } else {
+      cg::eh("0x4883EC40", 4)
+      cg::eh("0x4989E7", 3)
+    }
   }
   cg::e1("0xE8")
   r_globals[G_ENTRY] = cg::pos()
@@ -6741,6 +6803,7 @@ fn cg::sh_wrap(rec: i64) -> i64 effects(slots 0,1,2,4,7,8 owned->owned) {
   cg::sh_checks(rec, ca)
   cg::eh("0x31C0", 2)
   cg::stg("RAX", "RT_DEPTH")
+  cg::stg("RAX", "RT_CUT")
   cg::stg("RAX", "RT_UNITS")
   cg::sh_bind(rec, ca)
   cg::ldg(4, "RT_SHSTK")
@@ -7809,6 +7872,7 @@ entry fn cg::main() -> i64 {
     }
   cg::scan_regions()
   cg::scan_funcs()
+  cg::depth_of(-1)
   fm_v = r_globals[G_FUNCMODE]
   let is_fm = (fm_v == 1)
   if is_fm {

@@ -427,7 +427,8 @@ const MOD_D = 122880
 const MOD_H = 139264
 const MOD_X = 155648
 const MOD_S = 172032
-const MOD_CAP = 188416
+const MOD_DEPTH = 188416
+const MOD_CAP = 204800
 const PTH_CAP = 8192
 const PTH_B = 4096
 const M_NU = 0
@@ -1738,6 +1739,11 @@ K_LEMR_FB = "@fib_bound"
 K_LEMR_FN = "@fib_nonneg"
 K_ENS = "ensures"
 K_PURE = "pure"
+K_DEPTH_W = "depth"
+K_DEPTH_E = "@depth(N) needs a whole number N from 1 to 4096"
+K_DEPTH_R = "proof auto rule=depth_bound target="
+K_DEPTH_H = " lo=0 hi="
+K_DEPTH_T = " witness=0"
 K_RESULT = "result"
 K_AMP = "&&"
 K_OP_MUL = "*"
@@ -6205,6 +6211,8 @@ fn rx::parse_fn(flags: i64) -> i64 {
   ens_first = 0 + 0
   ens_last = 0 + 0
   var rret = 0
+  var depthn = 0
+  depthn = 0 + 0
   let node0 = r_globals[G_NN]
   let nt = rx::name_tok()
   let f = rx::find_fn(nt)
@@ -6364,6 +6372,21 @@ fn rx::parse_fn(flags: i64) -> i64 {
     }
     if isat {
       rx::adv()
+      if rx::kw("K_DEPTH_W.off", "K_DEPTH_W.len") == 1 {
+        rx::adv()
+        rx::expect("T_LPAREN", "K_S32.off", "K_S32.len")
+        let dt = r_globals[G_P]
+        if !(rx::pk() == "T_INT") {
+          rx::fail(dt, "K_DEPTH_E.off", "K_DEPTH_E.len")
+        }
+        depthn = rx::tkint(dt)
+        if !(0 < depthn && depthn <= 4096) {
+          rx::fail(dt, "K_DEPTH_E.off", "K_DEPTH_E.len")
+        }
+        rx::adv()
+        rx::expect("T_RPAREN", "K_S33.off", "K_S33.len")
+        continue
+      }
       if rx::kw("K_S100.off", "K_S100.len") == 1 {
         rx::fail(r_globals[G_P], "K_LEAK_HDR.off", "K_LEAK_HDR.len")
       }
@@ -6487,6 +6510,7 @@ fn rx::parse_fn(flags: i64) -> i64 {
   r_ast[(frec << 3) + "A_E"] = ix
   r_ast[(frec << 3) + "A_C"] = 0 - 1
   r_ast[(frec << 3) + "A_D"] = 0
+  r_mod[MOD_DEPTH + ix] = depthn
   r_funs[(ix << 4) + "FN_NODE"] = frec
   r_globals[G_CURRET] = ret
   if 0 < rret {
@@ -13300,7 +13324,8 @@ fn rx::lower_ucall(p0: i64, p1: i64, p2: i64) -> i64 {
     rx::cfailt(tok, "K_S274.off", "K_S274.len")
   }
   let cf = r_globals[G_CURFN]
-  if cf == p2 {
+  if 0 < rx::fn_depth(p2) {
+  } else if cf == p2 {
     rx::need_cap("CAP_DIVERGE")
   } else {
     rx::add_edge(cf, p2)
@@ -14658,6 +14683,13 @@ fn rx::fn_dense(i: i64) -> i64 {
   return c
 }
 
+fn rx::fn_depth(f: i64) -> i64 {
+  if f < 0 {
+    return 0
+  }
+  return r_mod[MOD_DEPTH + f]
+}
+
 # order_fns(): ranks the functions so that a function comes after every function it calls (the verifier takes
 # a call to a function that is not earlier in the module as a possible cycle and needs CAP_DIVERGE for it).
 # The rank is A_C of the function's X_FNREC. The declaration order is kept when the declared cap has
@@ -14694,11 +14726,17 @@ fn rx::order_fns() -> i64 {
 }
 
 fn rx::order_part(dead: i64) -> i64 {
+  rx::order_pass(dead, 1)
+  rx::order_pass(dead, 0)
+  return 0
+}
+
+fn rx::order_pass(dead: i64, bounded: i64) -> i64 {
   var f = 0
   loop {
     break if !(f < r_globals[G_NFN])
     let frec = r_funs[(f << 4) + FN_NODE]
-    if !(frec == 0) && rx::fn_dead(f) == dead {
+    if !(frec == 0) && rx::fn_dead(f) == dead && i64(0 < rx::fn_depth(f)) == bounded {
       if r_ast[(frec << 3) + A_C] == -1 {
         rx::order_visit(f)
       }
@@ -14720,7 +14758,7 @@ fn rx::order_visit(f: i64) -> i64 {
     break if !(n < r_ast[(frec << 3) + "A_B"])
     if r_ast[(n << 3) + "A_KIND"] == "E_CALL" {
       c = rx::find_fn(r_ast[(n << 3) + "A_TOK"])
-      if (-1) < c {
+      if (-1) < c && rx::fn_depth(c) == 0 {
         if r_funs[(c << 4) + FN_FLAGS] == 6 {
           rx::order_trait(c)
         }
@@ -18417,6 +18455,14 @@ fn rx::put_fn_table() -> i64 {
         rx::puts("K_S394.off", "K_S394.len")
         rx::put_wtype(r_funs[(i << 4) + "FN_RET"])
         rx::putnl()
+        if 0 < rx::fn_depth(i) {
+          rx::puts("K_DEPTH_R.off", "K_DEPTH_R.len")
+          rx::put_fname(nt)
+          rx::puts("K_DEPTH_H.off", "K_DEPTH_H.len")
+          rx::putn(rx::fn_depth(i))
+          rx::puts("K_DEPTH_T.off", "K_DEPTH_T.len")
+          rx::putnl()
+        }
         rx::puts("K_S530.off", "K_S530.len")
         rx::put_fname(nt)
         rx::putsp()
@@ -28644,7 +28690,8 @@ fn rx::gn_opcall(f: i64, base: i64, cnt: i64, dest: i64) -> i64 {
     i = i + 1
     p = r_ast[(p << 3) + A_NEXT]
   }
-  if r_globals[G_CURFN] == f {
+  if 0 < rx::fn_depth(f) {
+  } else if r_globals[G_CURFN] == f {
     rx::need_cap(CAP_DIVERGE)
   } else {
     rx::add_edge(r_globals[G_CURFN], f)
