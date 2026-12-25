@@ -115,7 +115,9 @@ The `proof` and `func_region_effect` lines disappear: the compiler derives them 
 - String literals with the escapes `asm` already accepts (`\x00`), usable only in `data`.
 
 ### Types
-`i64`, `u8`, `f64`, `bool` (mask), plus region/data element types. Narrowing and widening are
+`i64`, `u8`, `f64`, `bool` (mask), plus region/data element types. `i8 i16 i32 u16 u32 u64 usize isize`
+are 64-bit values whose range is a proof obligation (`usize` is `u64`, `isize` is `i64`). `f32` is an `f64` rounded
+to single precision after every operation (x86_64 only); it converts only from and to `f64`. Narrowing and widening are
 explicit calls: `u8(x)`, `i64(x)`, `f64(x)`. `bool` and `i64` never convert implicitly; the
 compiler inserts the `Cast` that `.rul` needs only when the source writes `i64(b)`.
 

@@ -50,6 +50,7 @@ Checked by `selfhost/check_rux_coverage.sh`: every opcode of `selfhost/asm/opcod
 | RingEnqueue | pipeline fn: `ring_enqueue(x)` | pipeline_slices |
 | ShrS | `a >>s b` | arith |
 | CmpLtU | `a <u b` | cmp |
+| RoundF32 | `f32(x)` of an `f64`, and the result of every `f32` `+ - * /` | f32_arith |
 | AssertContract | pipeline fn: `assert_finite(x)` | pipeline_mul2 |
 | Block | `switch`, loop frames (`while`, `loop`, `for`) | brif |
 | Loop | `while`, `loop { }` | brif |

@@ -183,6 +183,7 @@ const Y_I32 = 19
 const Y_U16 = 20
 const Y_U32 = 21
 const Y_U64 = 22
+const Y_F32 = 23
 const SZ_MARK = 512
 const SZ_CONV = 65536
 const SZ_LIT = 32768
@@ -1121,6 +1122,10 @@ K_SZ_U32 = "u32"
 K_SZ_U64 = "u64"
 K_SZ_USIZE = "usize"
 K_SZ_ISIZE = "isize"
+K_SZ_F32 = "f32"
+K_SZ_ROUND = "RoundF32 "
+K_SZ_FROMF32 = "f32 converts only to f64, use f64() first:"
+K_SZ_TOF32 = "a value converts to f32 only from f64, use f64() first:"
 K_SZ_MARK = "# sized integers: the program must be proved"
 K_SZ_LIT = "the literal does not fit"
 K_SZ_DECL = "the value does not have the declared type of"
@@ -1129,9 +1134,9 @@ K_SZ_F64 = "a u64 does not convert to f64:"
 K_SZ_NEG = "cannot negate an unsigned value:"
 K_SZ_SHL = "a left shift is not supported on a sized integer, multiply instead:"
 K_SZ_SHR = "use `>>` on an unsigned value and `>>s` on a signed one:"
-K_SZ_FIFTH = "a sized integer parameter must be one of the first four:"
-K_SZ_SIG = "sized integers are not supported in a fntable, a c_export or a coroutine:"
-K_SZ_ELEM = "a region or channel element cannot be a sized integer:"
+K_SZ_FIFTH = "a sized integer or f32 parameter must be one of the first four:"
+K_SZ_SIG = "sized integers and f32 are not supported in a fntable, a c_export or a coroutine:"
+K_SZ_ELEM = "a region or channel element cannot be a sized integer or f32:"
 K_SZ_PROOF = "a sized integer operation is outside the proof slice:"
 K_SZ_O1 = "arithmetic may overflow "
 K_SZ_O2 = "cannot show the result is in the range of "
@@ -2697,6 +2702,9 @@ fn rx::parse_type() -> i64 {
 }
 
 fn rx::sz_named(t: i64) -> i64 {
+  if rx::tkeq(t, "K_SZ_F32.off", "K_SZ_F32.len") == 1 {
+    return Y_F32
+  }
   if rx::tkeq(t, "K_SZ_I8.off", "K_SZ_I8.len") == 1 {
     return Y_I8
   }
@@ -2726,6 +2734,42 @@ fn rx::sz_named(t: i64) -> i64 {
 
 fn rx::int_ty(t: i64) -> i64 {
   return i64(Y_I8 <= t && t <= Y_U64)
+}
+
+fn rx::ext_ty(t: i64) -> i64 {
+  return i64(Y_I8 <= t && t <= Y_F32)
+}
+
+fn rx::is_fp(t: i64) -> i64 {
+  return i64(t == Y_F64 || t == Y_F32)
+}
+
+fn rx::sz_round(k: i64, v: i64, dest: i64, to: i64) -> i64 {
+  r_globals[G_DEST] = dest
+  rx::begin_def()
+  rx::puts("K_SZ_ROUND.off", "K_SZ_ROUND.len")
+  rx::put_lane(Y_F64)
+  rx::putsp()
+  rx::put_op(k, v)
+  rx::putnl()
+  r_globals[G_RT] = to
+  return 0
+}
+
+fn rx::f32_bin(opkind: i64, dest: i64, optok: i64) -> i64 {
+  if opkind == T_PLUS || opkind == T_MINUS || opkind == T_STAR || opkind == T_SLASH {
+    r_globals[G_DEST] = 0
+    rx::begin_def()
+    rx::put_binname(opkind)
+    rx::put_lane(Y_F64)
+    rx::put_x(1)
+    rx::putnl()
+    return rx::sz_round(K_TMP, r_globals[G_RV], dest, Y_F32)
+  }
+  if opkind != T_EQ && opkind != T_NE && opkind != T_LT && opkind != T_GT && opkind != T_LE && opkind != T_GE {
+    rx::cfail(optok, "K_S246.off", "K_S246.len")
+  }
+  return 0
 }
 
 fn rx::sz_signed(t: i64) -> i64 {
@@ -2792,20 +2836,20 @@ fn rx::sz_list(n: i64) -> i64 {
 }
 
 fn rx::sz_no_elem(t: i64, at: i64) -> i64 {
-  if rx::int_ty(t) == 1 {
+  if rx::ext_ty(t) == 1 {
     rx::failt(at, "K_SZ_ELEM.off", "K_SZ_ELEM.len")
   }
   return 0
 }
 
 fn rx::sz_sig(f: i64) -> i64 {
-  if rx::int_ty(r_funs[(f << 4) + FN_RET]) == 1 {
+  if rx::ext_ty(r_funs[(f << 4) + FN_RET]) == 1 {
     return 1
   }
   var p = r_funs[(f << 4) + FN_PARAMS]
   loop {
     break if p == 0
-    if r_ast[(p << 3) + A_C] == 0 && rx::int_ty(r_ast[(p << 3) + A_A]) == 1 {
+    if r_ast[(p << 3) + A_C] == 0 && rx::ext_ty(r_ast[(p << 3) + A_A]) == 1 {
       return 1
     }
     p = r_ast[(p << 3) + A_NEXT]
@@ -5919,11 +5963,11 @@ fn rx::parse_fn(flags: i64) -> i64 {
     last = r_globals[G_RV]
     if np < 4 {
       var pty = ty
-      if Y_CORO < ty && rx::int_ty(ty) == 0 {
+      if Y_CORO < ty && rx::ext_ty(ty) == 0 {
         pty = Y_I64
       }
       pt = pt | (pty << (np * 8))
-    } else if rx::int_ty(ty) == 1 {
+    } else if rx::ext_ty(ty) == 1 {
       rx::failt(pn, "K_SZ_FIFTH.off", "K_SZ_FIFTH.len")
     }
     np = np + 1
@@ -7854,7 +7898,7 @@ fn rx::put_type(p0: i64) -> i64 {
     rx::puts("K_S25.off", "K_S25.len")
     return 0
   }
-  if p0 == "Y_F64" {
+  if rx::is_fp(p0) == 1 {
     rx::puts("K_S26.off", "K_S26.len")
     return 0
   }
@@ -8229,7 +8273,7 @@ fn rx::put_lane(type: i64) -> i64 {
     rx::puts("K_S166.off", "K_S166.len")
     return 0
   }
-  if type == "Y_F64" {
+  if rx::is_fp(type) == 1 {
     rx::puts("K_S167.off", "K_S167.len")
     return 0
   }
@@ -8242,7 +8286,7 @@ fn rx::put_lane(type: i64) -> i64 {
 # put_lane_opt(type): the lane word only for u8 and f64 (the default lane is i64x1)
 fn rx::put_lane_opt(type: i64) -> i64 {
   let b = type == "Y_U8"
-  if b || (type == "Y_F64") {
+  if b || (rx::is_fp(type) == 1) {
     rx::put_lane(type)
   }
   return 0
@@ -8259,6 +8303,10 @@ fn rx::put_rlane(type: i64) -> i64 {
 
 # put_wtype(type): the witness name of a type in proofs
 fn rx::put_wtype(type: i64) -> i64 {
+  if type == Y_F32 {
+    rx::puts("K_S26.off", "K_S26.len")
+    return 0
+  }
   if (type == "Y_IO") || (rx::fut_is(type) == 1) || (Y_CORO < type) {
     rx::puts("K_S24.off", "K_S24.len")
     return 0
@@ -12103,7 +12151,7 @@ fn rx::emit_bin(opkind: i64, dest: i64, optok: i64) -> i64 {
   var cls = 0
   t = r_globals[G_X1T]
   let t2 = r_globals[G_X2T]
-  if (Y_CORO < t && rx::int_ty(t) == 0) || (Y_CORO < t2 && rx::int_ty(t2) == 0) {
+  if (Y_CORO < t && rx::ext_ty(t) == 0) || (Y_CORO < t2 && rx::ext_ty(t2) == 0) {
     rx::failt(optok, "K_GN_OP.off", "K_GN_OP.len")
   }
   let v1 = t == "Y_VEC"
@@ -12123,6 +12171,15 @@ fn rx::emit_bin(opkind: i64, dest: i64, optok: i64) -> i64 {
   }
   if t == t2 && rx::int_ty(t) == 1 {
     if rx::sz_bin(opkind, dest, optok) == 1 {
+      return 0
+    }
+  }
+  if t == t2 && t == Y_F32 {
+    if rx::f32_bin(opkind, dest, optok) == 0 {
+      if opkind == T_PLUS || opkind == T_MINUS || opkind == T_STAR || opkind == T_SLASH {
+        return 0
+      }
+    } else {
       return 0
     }
   }
@@ -12194,7 +12251,7 @@ fn rx::emit_bin(opkind: i64, dest: i64, optok: i64) -> i64 {
   let n1 = t == "Y_I64"
   let n2 = t == "Y_U8"
   let n3 = t == "Y_F64"
-  if !((n1 || n2) || n3 || rx::int_ty(t) == 1) {
+  if !((n1 || n2) || n3 || rx::ext_ty(t) == 1) {
     rx::cfail(optok, "K_S248.off", "K_S248.len")
   }
   let u1 = opkind == "T_LTU"
@@ -12321,7 +12378,7 @@ fn rx::lower_un(p0: i64, p1: i64) -> i64 {
       r_globals["G_RT"] = "Y_I64"
       return 0
     }
-    if t == "Y_F64" {
+    if rx::is_fp(t) == 1 {
       rx::begin_def()
       rx::puts("K_S255.off", "K_S255.len")
       rx::putnl()
@@ -12333,7 +12390,7 @@ fn rx::lower_un(p0: i64, p1: i64) -> i64 {
       rx::putsp()
       rx::put_op(k, v)
       rx::putnl()
-      r_globals["G_RT"] = "Y_F64"
+      r_globals[G_RT] = t
       return 0
     }
     rx::cfail(op, "K_S257.off", "K_S257.len")
@@ -12431,6 +12488,23 @@ fn rx::lower_conv(n: i64, dest: i64, to: i64) -> i64 {
   }
   if rx::int_ty(t) == 1 || rx::int_ty(to) == 1 {
     return rx::sz_conv(n, dest, to)
+  }
+  if t == Y_F32 && to != Y_F32 && to != Y_F64 {
+    rx::cfailt(tok, "K_SZ_FROMF32.off", "K_SZ_FROMF32.len")
+  }
+  if to == Y_F32 {
+    if t == Y_F64 {
+      return rx::sz_round(k, v, dest, to)
+    }
+    if t != Y_F32 {
+      rx::cfailt(tok, "K_SZ_TOF32.off", "K_SZ_TOF32.len")
+    }
+    r_globals[G_RT] = to
+    return 0
+  }
+  if t == Y_F32 && to == Y_F64 {
+    r_globals[G_RT] = to
+    return 0
   }
   if Y_CORO < t {
     rx::failt(tok, "K_GN_OP.off", "K_GN_OP.len")
@@ -12558,7 +12632,7 @@ fn rx::lower_args(p0: i64, p1: i64, p2: i64) -> i64 {
     r_args[(sp << 2) + 1] = v
     r_args[(sp << 2) + 2] = t
     let at2 = r_ast[(a << 3) + "A_TOK"]
-    if i < p2 && Y_CORO < t && rx::int_ty(t) == 0 {
+    if i < p2 && Y_CORO < t && rx::ext_ty(t) == 0 {
       rx::failt(at2, "K_GN_VAL.off", "K_GN_VAL.len")
     }
     if t == "Y_VOID" {
@@ -15015,7 +15089,7 @@ fn rx::lower_let(p0: i64) -> i64 {
   rx::lower_val(x)
   r_globals[G_DEST] = 0
   let ty = r_globals[G_RT]
-  if Y_T < ty && rx::int_ty(ty) == 0 {
+  if Y_T < ty && rx::ext_ty(ty) == 0 {
     rx::failt(tok, "K_GN_BINDP.off", "K_GN_BINDP.len")
   }
   rx::sz_decl(p0, ty)
@@ -15044,7 +15118,7 @@ fn rx::lower_let(p0: i64) -> i64 {
   let k = r_globals[G_RK]
   let v = r_globals[G_RV]
   if k == "K_LOC" {
-    if !((ty == "Y_I64") || (ty == Y_T) || rx::int_ty(ty) == 1) {
+    if !((ty == "Y_I64") || (ty == Y_T) || rx::ext_ty(ty) == 1) {
       rx::cfail(tok, "K_S418.off", "K_S418.len")
     }
     rx::putc("C_DOLLAR")
@@ -15064,7 +15138,7 @@ fn rx::lower_let(p0: i64) -> i64 {
 
 fn rx::sz_decl(n: i64, ty: i64) -> i64 {
   let want = r_ast[(n << 3) + A_B]
-  if (rx::int_ty(want) == 1 || (want != Y_VOID && rx::int_ty(ty) == 1)) && want != ty {
+  if (rx::ext_ty(want) == 1 || (want != Y_VOID && rx::ext_ty(ty) == 1)) && want != ty {
     rx::cfailt(r_ast[(n << 3) + A_TOK], "K_SZ_DECL.off", "K_SZ_DECL.len")
   }
   if rx::int_ty(ty) == 1 {
@@ -15103,7 +15177,7 @@ fn rx::lower_var(p0: i64) -> i64 {
   rx::lower_val(x)
   r_globals[G_DEST] = 0
   let ty = r_globals[G_RT]
-  if Y_T < ty && rx::int_ty(ty) == 0 {
+  if Y_T < ty && rx::ext_ty(ty) == 0 {
     rx::failt(tok, "K_GN_BINDP.off", "K_GN_BINDP.len")
   }
   rx::sz_decl(p0, ty)
@@ -20394,7 +20468,7 @@ fn rx::ob_expr(e: i64, mode: i64, emit: i64) -> i64 {
     if 0 < rx::sz_of(e) {
       return rx::sz_ob(e, rx::ob_lin_const(0), a, emit)
     }
-    if op == "T_MINUS" && r_ast[(e << 3) + "A_E"] != "Y_F64" {
+    if op == "T_MINUS" && rx::is_fp(r_ast[(e << 3) + "A_E"]) == 0 {
       return rx::ob_arith(rx::ob_lin_const(0), a, -1, rx::ob_site(t, emit))
     }
     return rx::ob_opaque()
@@ -20403,7 +20477,7 @@ fn rx::ob_expr(e: i64, mode: i64, emit: i64) -> i64 {
     let op = r_toks[(t << 2) + "TK_KIND"]
     let a = rx::ob_expr(r_ast[(e << 3) + "A_A"], mode, emit)
     let b = rx::ob_expr(r_ast[(e << 3) + "A_B"], mode, emit)
-    if r_ast[(e << 3) + "A_E"] == "Y_F64" {
+    if rx::is_fp(r_ast[(e << 3) + "A_E"]) == 1 {
       return rx::ob_opaque()
     }
     if 0 < rx::sz_of(e) && rx::sz_cmp_op(op) == 0 {
@@ -23504,7 +23578,7 @@ fn rx::ob_stmt(s: i64) -> i64 {
     if op == "T_ASSIGN" {
       val = rv
     }
-    if op != "T_ASSIGN" && r_ast[(s << 3) + "A_E"] != "Y_F64" {
+    if op != "T_ASSIGN" && rx::is_fp(r_ast[(s << 3) + "A_E"]) == 0 {
       if 0 < rx::sz_of(s) {
         val = rx::sz_ob(s, rx::ob_lin_var(old), rv, 1)
       } else {
