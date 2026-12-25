@@ -128,7 +128,10 @@ const OB_OWF = 8914304
 const OB_OWM = 8930688
 const OB_SZL = 8955264
 const OB_VTY = 8963456
-const OB_TOT = 8996240
+const OB_NORET = 8996240
+const G_DIVAT = 8996227
+const G_NRP = 8996229
+const OB_TOT = 9012624
 const OB_RIX = 8947072
 const OB_RACC = 8947296
 const OB_RSYM = 8947520
@@ -1123,6 +1126,12 @@ K_SZ_U64 = "u64"
 K_SZ_USIZE = "usize"
 K_SZ_ISIZE = "isize"
 K_SZ_F32 = "f32"
+K_NR_WORD = "noreturn"
+K_NR_EXIT = "sys_exit"
+K_NR_RET = "a noreturn function cannot return:"
+K_NR_END = "a noreturn function must end in sys_exit or a call of a noreturn function:"
+K_NR_VALUE = "a noreturn function has no value:"
+K_NR_KIND = "only an ordinary function can be noreturn:"
 K_SZ_ROUND = "RoundF32 "
 K_SZ_FROMF32 = "f32 converts only to f64, use f64() first:"
 K_SZ_TOF32 = "a value converts to f32 only from f64, use f64() first:"
@@ -3754,6 +3763,9 @@ fn rx::parse_stmt() -> i64 {
     if rx::kw("K_S59.off", "K_S59.len") == 1 {
       rx::adv()
       let n__10 = rx::nnew("S_RET", p)
+      if r_ob[G_NRP] == 1 {
+        rx::failt(p, "K_NR_RET.off", "K_NR_RET.len")
+      }
       if 0 < r_globals[G_CURRET] {
         let e = rx::parse_init()
         r_ast[(n__10 << 3) + "A_A"] = e
@@ -5974,10 +5986,19 @@ fn rx::parse_fn(flags: i64) -> i64 {
     break if rx::accept("T_COMMA") == 0
   }
   rx::expect("T_RPAREN", "K_S33.off", "K_S33.len")
+  var nr = 0
   if rx::accept("T_ARROW") == 1 {
     let rtp = r_globals[G_P]
-    rret = rx::rec_type_at()
-    if 0 < rret {
+    if rx::kw("K_NR_WORD.off", "K_NR_WORD.len") == 1 {
+      rx::adv()
+      nr = 1
+      ret = Y_I64
+    } else {
+      rret = rx::rec_type_at()
+    }
+    if nr == 1 {
+      rret = 0
+    } else if 0 < rret {
       rx::adv()
     } else {
       ret = rx::gn_type()
@@ -6157,6 +6178,10 @@ fn rx::parse_fn(flags: i64) -> i64 {
     rx::failt(nt, "K_CTR_E6.off", "K_CTR_E6.len")
   }
   r_ob[OB_GENS + ix] = node0
+  r_ob[OB_NORET + ix] = nr
+  if nr == 1 && (0 < tpar || (2 < flags && flags < 7) || r_ob[OB_PURE + ix] == 1 || r_ob[OB_SPEC + ix] == 1) {
+    rx::failt(nt, "K_NR_KIND.off", "K_NR_KIND.len")
+  }
   if 0 < tpar {
     rx::gn_params(ix, tpar)
     r_globals[G_TPAR] = 0
@@ -6182,7 +6207,9 @@ fn rx::parse_fn(flags: i64) -> i64 {
     return n
   }
   r_ast[(frec << 3) + "A_A"] = r_globals[G_NN]
+  r_ob[G_NRP] = nr
   let body = rx::parse_block()
+  r_ob[G_NRP] = 0
   r_ast[(frec << 3) + "A_B"] = r_globals[G_NN]
   n = rx::nnew("D_FN", nt)
   r_ast[(frec << 3) + "A_D"] = n
@@ -12881,6 +12908,12 @@ fn rx::lower_ucall(p0: i64, p1: i64, p2: i64) -> i64 {
   var np = 0
   let tok = r_ast[(p0 << 3) + "A_TOK"]
   let a = r_ast[(p0 << 3) + "A_A"]
+  if r_ob[OB_NORET + p2] == 1 {
+    if p1 != "D_DISCARD" {
+      rx::cfailt(tok, "K_NR_VALUE.off", "K_NR_VALUE.len")
+    }
+    r_ob[G_DIVAT] = p0
+  }
   let iso = r_globals[G_ISOL]
   r_globals[G_ISOL] = 0
   base = r_globals[G_ASP]
@@ -13080,6 +13113,9 @@ fn rx::lower_call(p0: i64, p1: i64) -> i64 {
   }
   let b = rx::bi_find(tok)
   if (-1) < b {
+    if rx::tkeq(tok, "K_NR_EXIT.off", "K_NR_EXIT.len") == 1 {
+      r_ob[G_DIVAT] = p0
+    }
     rx::lower_builtin(p0, p1, b)
     return 0
   }
@@ -15985,9 +16021,59 @@ fn rx::lower_exprstmt(p0: i64) -> i64 {
     return 0
   }
   r_globals["G_DEST"] = "D_DISCARD"
+  r_ob[G_DIVAT] = 0
   rx::lower_expr(x)
   r_globals[G_DEST] = 0
+  if r_ob[G_DIVAT] == x {
+    r_ast[(p0 << 3) + A_B] = 1
+  }
   return 0
+}
+
+fn rx::diverges(first: i64) -> i64 {
+  var s = first
+  var last = 0
+  loop {
+    break if s == 0
+    last = s
+    s = r_ast[(s << 3) + A_NEXT]
+  }
+  if last == 0 {
+    return 0
+  }
+  let k = r_ast[(last << 3) + A_KIND]
+  if k == S_EXPR {
+    return i64(r_ast[(last << 3) + A_B] == 1)
+  }
+  if k == S_IF && r_ast[(last << 3) + A_C] != 0 {
+    if rx::diverges(r_ast[(last << 3) + A_B]) == 1 {
+      return rx::diverges(r_ast[(last << 3) + A_C])
+    }
+  }
+  return 0
+}
+
+fn rx::nr_end(tok: i64, ret: i64, body: i64) -> i64 {
+  let nr = r_ob[OB_NORET + r_globals[G_CURFN]]
+  if rx::diverges(body) == 0 {
+    if nr == 1 {
+      rx::cfailt(tok, "K_NR_END.off", "K_NR_END.len")
+    }
+    return 0
+  }
+  if ret == Y_VOID || r_ob[OB_FRG + r_globals[G_CURFN]] != 0 {
+    return 0
+  }
+  if ret != Y_I64 && rx::int_ty(ret) == 0 {
+    return 0
+  }
+  rx::puts("K_S430.off", "K_S430.len")
+  rx::putsp()
+  rx::put_rlane(ret)
+  rx::putsp()
+  rx::putn(0)
+  rx::putnl()
+  return 1
 }
 
 fn rx::lower_stmt(p0: i64) -> i64 {
@@ -18103,6 +18189,9 @@ fn rx::lower_fn(p0: i64) -> i64 {
     rx::ck_list(r_ob[OB_REQ + r_globals[G_CURFN]], 1)
   }
   rx::lower_fnbody(r_ast[(p0 << 3) + "A_C"])
+  if r_globals[G_RETSEEN] == 0 {
+    r_globals[G_RETSEEN] = rx::nr_end(tok, ret, r_ast[(p0 << 3) + A_C])
+  }
   if r_globals[G_RETSEEN] == 0 {
     if (ret == "Y_VOID") && (r_ob[OB_FRG + r_globals[G_CURFN]] == 0) {
       rx::puts("K_S430.off", "K_S430.len")
@@ -23190,6 +23279,14 @@ fn rx::ob_ends_ret(first: i64) -> i64 {
   }
   if r_ast[(last << 3) + "A_KIND"] == "S_RET" {
     return 1
+  }
+  if r_ast[(last << 3) + A_KIND] == S_EXPR && r_ast[(last << 3) + A_B] == 1 {
+    return 1
+  }
+  if r_ast[(last << 3) + A_KIND] == S_IF && r_ast[(last << 3) + A_C] != 0 {
+    if rx::ob_ends_ret(r_ast[(last << 3) + A_B]) == 1 {
+      return rx::ob_ends_ret(r_ast[(last << 3) + A_C])
+    }
   }
   return 0
 }
