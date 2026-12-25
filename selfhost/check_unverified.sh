@@ -58,6 +58,61 @@ entry fn main() -> i64 {
   return 0
 }
 EOF
+cat > "$W/data.rux" <<'EOF'
+cap STDIO
+
+data words {
+  A = "ab\ncd\x41"
+}
+
+region out: u8 slot 0 len 16
+
+entry fn main() -> i64 {
+  var i = 0
+  while i < A.len @bound(16) {
+    if 0 <= i && i < 16 {
+      out[i] = words[A.off + i]
+    }
+    i += 1
+  }
+  sys_write(1, out, 0, 6)
+  sys_exit(0)
+  return 0
+}
+EOF
+cat > "$W/data_oob.rux" <<'EOF'
+cap STDIO
+
+data words {
+  A = "abc"
+}
+
+entry fn main() -> i64 {
+  sys_exit(i64(words[sys_argc() + 3]))
+  return 0
+}
+EOF
+cat > "$W/data_gap.rux" <<'EOF'
+cap STDIO
+
+data words {
+  A = "abc"
+}
+
+region out: u8 slot 0 len 16
+
+entry fn main() -> i64 {
+  out[sys_argc()] = words[0]
+  return 0
+}
+EOF
+build data.rux
+[ "$code" = 0 ] && ! grep -q 'NOT VERIFIED' "$W/err" && [ "$("$W/out" | od -An -tx1 | tr -d ' \n')" = 61620a636441 ] && ok || bad "a proved program that reads data: $(head -n 1 "$W/err")"
+build data_oob.rux
+[ "$code" = 0 ] && { "$W/out"; [ $? = 71 ]; } && ok || bad "a read past the data is not stopped by the run-time check: $(head -n 1 "$W/err")"
+build data_gap.rux; refused "data_gap" data_gap.rux
+grep -q 'the proof kernel refuses' "$W/err" && ok || bad "data_gap: the kernel message is missing"
+build --allow-unverified data_gap.rux; allowed "data_gap allowed" data_gap.rux
 build loop.rux; refused "loop" loop.rux
 build --allow-unverified loop.rux; allowed "loop allowed" loop.rux
 [ -x "$W/out" ] && { "$W/out"; [ $? = 3 ] && ok || bad "loop: wrong exit code"; }

@@ -153,6 +153,16 @@ case $1 in
         cat "$O.g" >&2; exit 1
       else
         NV="the proof obligations cannot be written: $(grep -v '^warning:' "$O.g" | head -n 1)"
+        if rux "$1" --oblig-data < "$1" > "$O" 2> /dev/null; then
+          U=$(sed -n 's/^use \([A-Za-z_][A-Za-z0-9_]*\)$/\1/p' "$1")
+          if [ -z "$U" ] || { sh "$D/../proof/merge_use.sh" "$D/../../packages/math" $U < "$O" > "$O.m" 2> "$E" && mv "$O.m" "$O"; }; then
+            if "$D/oblig" < "$O" > /dev/null 2> "$E"; then
+              NV=; PR=--proved
+            else
+              NV="the proof kernel refuses the obligations: $(head -n 1 "$E"), $(sed -n 's/^ *--> //p' "$E" | head -n 1)"
+            fi
+          fi
+        fi
       fi
     fi
     rux "$1" $PR --mark-narrowing < "$1" > "$X"
