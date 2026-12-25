@@ -55,7 +55,7 @@ or copy as in rux-concurrency.md section 2.
 | Implementation | Behaviour | Mechanism | Phase |
 |---|---|---|---|
 | `Io.blocking` | One thread. `async` runs `f` immediately. `concurrent` returns `ConcurrencyUnavailable`. Deterministic. | Direct call | P1 |
-| `Io.threaded` | Real threads. `concurrent` is parallel. `async` may run inline when no thread is free. Bounded by `cpu_count`. | `TaskSpawn` 0x8D, `TaskJoin` 0x8E | P2 |
+| `Io.threaded` | Real threads. `concurrent` is parallel. At most 64 tasks are live at once. `async` does not run inline when all 64 are in use (section 23, D-P1j). | `TaskSpawn` 0x8D, `TaskJoin` 0x8E | P2 |
 | `Io.evented` | One thread, event loop. Waits on file descriptors and channels. | epoll 0x79–0x84, `ChanBindEventfd` 0x8C | P4 |
 | `Io.coroutine` (v2) | Stackless tasks compiled to state machines, run on `Io.evented` | Compiler transform | v2 |
 
@@ -72,10 +72,11 @@ These hold for every accepted program. Each has a negative test.
 
 - S1. A region is owned by one task at a time (Rul typestate `Owned`/`Leased`/`Moved`).
 - S2. A region passed to `group.async`, `io.concurrent` or a channel send is `Moved` in the caller.
-- S3. `Future`, `Group`, `Queue`, `Io` handles are linear: consumed exactly once.
+- S3. `Future`, `Group`, `Queue` handles are linear: consumed exactly once. `Io` is not linear (L7).
 - S4. A group's tasks all finish before the group's scope ends. Un-dropped regions are dropped at
   join. Results come back as values, never as shared references.
-- S5. `FfiCall` is forbidden inside a `worker fn` (Rul rule).
+- S5. A `worker fn` may call an `extern` function only when it is declared `worker_safe` (RFC 2.3); any other `FfiCall`
+  in a worker is rejected.
 - S6. Sending on a closed queue returns `Closed`; receiving drains, then returns `Closed`.
 - S7. Capacity is `1..=65536`. Out of range is an error from std, not undefined behaviour.
 - S8. A `Future` that is neither awaited nor cancelled before its scope ends is a compile error.
@@ -182,8 +183,8 @@ their operands are unchanged, so the ISA and the verifier do not change.
 - L5. `io_concurrent` returns `ConcFuture` (`Y_CFUT`). That type is what the spec calls `Future(T) |
   ConcurrencyUnavailable`: Rux has no sum type, so the unavailable case is a state read with `io_status`.
   Under Io.blocking `io_status` is 1 and the value is 0; `io_concurrent` never runs `f`. Guessed: this encoding.
-- L6. Io.blocking `io_await` of a ConcFuture stops the program with status 70 (`_ = SysExit`). Nothing was
-  started, so there is no value. Guessed: the status 70.
+- L6. Io.blocking `io_await` of a ConcFuture stops the program with status 63: the lowering asks for 70 (`_ = SysExit`) and
+  `sys_exit` caps the status at 63. Nothing was started, so there is no value.
 - L7. Io is not linear in v1 (the spec lists it under S3). It is a capability passed to many calls, so it may be
   used many times. Future and ConcFuture are linear. S9 (no escape) is partly in place: an Io or a future cannot
   be a function result, a parameter of a future type, or a region type (K_S600 to K_S602). Channel sends of an Io
@@ -566,8 +567,7 @@ Lead decisions, final. Each one says what the code does and why. This close chan
   - Timing: the threaded cancel tests poll up to 1000000 times. This is a margin, not a proof.
   Status against section 6: cancel points are narrower than the section says, protection is implemented under
   Io.threaded only, and recancel is implemented. The section 6 cancel-point rule is not met for blocking operations.
-- Threading claim (lead, not to be edited beyond this sentence): Io.threaded is concurrent but not parallel on x86_64
-  until the separate parallel-runtime task lands (branch rux-io-parallel).
+- Threading claim: Io.threaded is concurrent and parallel on x86_64 Linux (section 23).
 
 Gates at the close (run on the tree at this commit's parent, 3efda92, with no code change):
 - `sh selfhost/bootstrap.sh`: exit 0; "bootstrap: ok, asm 391009 bytes, vfy 502901 bytes, x64 309870 bytes, stage 2 == stage 3".
@@ -613,6 +613,10 @@ What the code does:
 - D-P1i. TaskSpawn no longer runs the worker to its first wait (the coroutine model's eager start). The spawner
   continues while the worker runs. The output order of concurrent prints is not fixed by the runtime, which is what
   the Rust threads do too; the tests therefore print only after joining.
+
+- D-P1j. The limit is 64 live tasks. A `spawn` past it returns the handle -11 (EAGAIN). Under Io.threaded, `io_async`
+  and `io_concurrent` do not then run `f` inline: `f` does not run, and `io_await` returns -3 (ESRCH, the join of an
+  invalid handle), a value a worker can also return. `io_status` still reads 0 for such a `ConcFuture`.
 
 Why the shared accesses are race free (the reasoning this section asks for; the verifier is unchanged, so this is the
 runtime's part):

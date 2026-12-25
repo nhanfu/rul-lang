@@ -242,7 +242,7 @@ Byte:  8..11 (32-bit)                       12..15 (32-bit)
 
 9. **Bounds- & Typestate-Checked C ABI FFI (`0x91..=0x92` — 2 opcodes, `CAP_FFI = 0x400`)**:
    - `0x91` `FfiBuf`: Construct non-escaping epoch-bound region slice descriptor (`0 = PtrRo`, `1 = PtrNul`, `2 = PtrMut`; `off = -1, len = 0` encodes C `NULL` for `PtrRo`/`PtrMut`).
-   - `0x92` `FfiCall`: Invoke Section 5c foreign function `ffi_id` (`0..=6` args; statically forbids mutable aliasing and execution inside `TaskSpawn` workers).
+   - `0x92` `FfiCall`: Invoke Section 5c foreign function `ffi_id` (`0..=6` args; statically forbids mutable aliasing and execution inside `TaskSpawn` workers, except, from `v1.1`, imports marked `worker_safe=true` (RFC 2.3)).
 
 10. **Post-`v1.0` Fail Exit (`0x93` — 1 opcode, no capability)**:
    - `0x93` `FailExit`: Terminate immediately with exit code `63` when a compiler-emitted runtime contract (`requires`, `ensures`, `invariant`) fails. No operands (`in_a = in_b = 0`, `proof_idx = 0`), no capability requirement, bottom typestate `⊥` as `SysExit`. Separate from `SysExit` (`0x78`), which still requires `CAP_STDIO` for every user exit code. The opcode is assigned by a minor release (design entry `D-M46` in `selfhost/design/rux-proof.md`); the minor-version bump of the image header is not yet applied by the selfhost assembler.

@@ -269,6 +269,8 @@ raw      = op_Name(args) | un_Name(..) | st_Name(..) | nd_Name("lane", "k=v", ..
 | `extern` call with `ro/mut` | `FfiBuf`, `FfiCall` |
 | `sys_*` | `SysArgc .. SysExit`, network syscalls (`cap NET`) |
 | `send recv try_* recv_val close bind_eventfd`, `spawn join task_self cpu_count` | `Chan*`, `Task*`, `SysCpuCount` |
+
+`task_self` and `cpu_count` are not supported on x86-64: the backend refuses a program that reaches one and names it.
 | `col`, `store_col`, `sum`, `max_of`, `min_of`, `select`, `compact`, `slice`, `gather`, `assert_finite`, `ring_enqueue` | pipeline: `ArenaInput`, `ArenaMutate`, `Reduce*`, `SelectZero`, `FilterCompact`, `ArenaSlice`, `Gather`, `AssertContract`, `RingEnqueue`; kernel: `RegionColumn`, `RegionColumnStore` |
 | `len(data)`, `data[i]` | `ConstDataLen`, `ConstDataLoad` |
 
