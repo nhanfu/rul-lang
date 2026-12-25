@@ -122,7 +122,26 @@ const OB_BW = 8913992
 const OB_BND = 8914008
 const OB_STD = 8914024
 const OB_AV = 8914152
-const OB_TOT = 8914280
+const OB_OWG = 8914280
+const OB_OWR = 8914288
+const OB_OWF = 8914304
+const OB_TOT = 8930688
+const G_OWN = 4080
+const G_OWA = 4081
+const G_OWB = 4082
+const G_OWC = 4083
+const OW_READ = 1
+const OW_MAKE = 2
+const OW_TWO = 3
+const OW_FIELD = 4
+const OW_HOLD = 5
+const OW_WORK = 6
+const OW_USED = 7
+const OW_LENT = 8
+const OW_TWICE = 9
+const OW_SET = 10
+const OW_TYPE = 11
+const OW_DECL = 12
 const ST_MAX = 32
 const GS_CODE = 1048576
 const Y_SREG = 2097152
@@ -910,6 +929,21 @@ K_ST_IX = "a region of structs is used by the fields of its elements, as in `R[i
 K_ST_VAL = "a struct with a type parameter is not a value by itself, make it a field of another struct:"
 K_ST_TARR = "an array of structs takes only the literal `[0; N]`, write its elements one by one:"
 K_ST_OFF = "a struct that holds a struct with a type parameter has no byte offsets:"
+K_OW_OPQ = "opaque"
+K_OW_UNQ = "unique"
+K_OW_OWN = "own"
+K_OW_READ = "a field of an `opaque` struct is used only in the module that declares the struct:"
+K_OW_MAKE = "a value of an `opaque` struct is written only in the module that declares the struct:"
+K_OW_TWO = "a `unique` struct has one region for each type argument, this is a second one:"
+K_OW_FIELD = "a `unique` struct is a region by itself, not a field of another struct:"
+K_OW_HOLD = "a struct that holds an `opaque` struct stays in a region, it is not a variable, a parameter or a result:"
+K_OW_WORK = "a `worker`, `coro` or `kernel` function cannot reach a region that holds an `opaque` struct:"
+K_OW_USED = "use of an `own` parameter after it was given away:"
+K_OW_LENT = "an `own` parameter takes a place in a region or an `own` parameter, not one that is only borrowed:"
+K_OW_TWICE = "a parameter is passed twice in one call that has an `own` parameter:"
+K_OW_SET = "a parameter that names an `opaque` struct or is `own` is not assigned:"
+K_OW_TYPE = "`own` stands before a parameter whose type is a struct with a type argument:"
+K_OW_DECL = "`opaque` and `unique` stand before a struct with a type parameter:"
 K_UN24 = "the value stored in a union region is a member of its enum, `NAME.m(..)`, not:"
 K_S5 = "NONE"
 K_S6 = "NET_RING"
@@ -2913,6 +2947,9 @@ fn rx::parse_reclit() -> i64 {
   let nt = r_globals[G_P]
   if rk < 0 {
     rk = rx::st_inst(nt)
+    if rx::ow_closed(rk, r_mod[M_CUR]) == 1 {
+      rx::ow_fail(OW_MAKE, nt, "K_OW_MAKE.off", "K_OW_MAKE.len")
+    }
   } else {
     rx::adv()
   }
@@ -3419,6 +3456,7 @@ fn rx::parse_record() -> i64 {
   var hasnest = 0
   var wide = 0
   var bound = 0
+  var hold = 0
   loop {
     break if rx::pk() == "T_RBRACE"
     let ft = rx::name_tok()
@@ -3466,6 +3504,7 @@ fn rx::parse_record() -> i64 {
         rx::failt(tt, "K_ST_FLD.off", "K_ST_FLD.len")
       }
     }
+    hold = hold | rx::ow_field(code, tt)
     if arr == 1 {
       code = rx::ra_type(tt)
       w = rx::ra_cells(code)
@@ -3505,6 +3544,7 @@ fn rx::parse_record() -> i64 {
   }
   r_ob[OB_BW + rk] = wide
   r_ob[OB_BND + rk] = bound
+  r_ob[OB_OWR + rk] = hold
   r_ob[OB_RF + rk] = fwords
   r_ob[OB_RA + rk] = hasarr
   let rb = rx::adv()
@@ -3652,6 +3692,7 @@ fn rx::parse_struct() -> i64 {
   } else {
     n = rx::parse_record()
   }
+  rx::ow_struct(p)
   r_ob[OB_STD + 4 * k + 1] = r_globals[G_P]
   r_ob[OB_STD + 4 * k + 2] = n
   return n
@@ -5321,12 +5362,21 @@ fn rx::parse_fn(flags: i64) -> i64 {
   rx::expect("T_LPAREN", "K_S32.off", "K_S32.len")
   loop {
     break if rx::pk() == "T_RPAREN"
+    let own = rx::ow_own(r_globals[G_P])
+    if own == 1 {
+      rx::adv()
+    }
     let pn = rx::name_tok()
     rx::expect("T_COLON", "K_S88.off", "K_S88.len")
     # D-P11: `Fin N` is an i64 with a bound: A_B of the parameter is N (0 for an ordinary parameter)
     var fb = 0
     var ty = 0
     let prec = rx::rec_type_at()
+    if own == 1 {
+      if 0 < prec || rx::gn_struct_named(r_globals[G_P]) < 0 {
+        rx::ow_fail(OW_TYPE, pn, "K_OW_TYPE.off", "K_OW_TYPE.len")
+      }
+    }
     if 0 < prec {
       rx::adv()
       let rprm = rx::nnew("D_PARAM", pn)
@@ -5354,6 +5404,7 @@ fn rx::parse_fn(flags: i64) -> i64 {
     let prm = rx::nnew("D_PARAM", pn)
     r_ast[(prm << 3) + "A_A"] = ty
     r_ast[(prm << 3) + "A_B"] = fb
+    r_ast[(prm << 3) + "A_E"] = own
     first = rx::list_add(first, last, prm)
     last = r_globals[G_RV]
     if np < 4 {
@@ -5650,6 +5701,10 @@ fn rx::parse_item() -> i64 {
   var fl_v = 1
   n_v = 0
   fl_v = 0
+  loop {
+    break if rx::ow_head(r_globals[G_P]) == 0
+    rx::adv()
+  }
   # L1 (D-M16 section 2): `pure` is a modifier only before `fn` (it stays an identifier elsewhere, as in vfy.rux)
   # D-M28: `spec fn` is a ghost function (see OB_SPEC). `spec` stays an identifier unless a fn follows it
   if rx::kw("K_SPEC.off", "K_SPEC.len") == 1 && rx::kw1("K_S113.off", "K_S113.len") == 1 {
@@ -6861,6 +6916,11 @@ fn rx::mod_plain(t: i64, ctx: i64, d: i64) -> i64 {
   let nk = rx::mod_kind(t + 1)
   if pk == T_AT || pk == T_DOT || ctx == MW_HEAD {
     return 0
+  }
+  if nk == T_IDENT {
+    if 0 < rx::ow_head(t) || rx::ow_own(t) == 1 {
+      return 0
+    }
   }
   if ctx == MW_STRUCT && 0 < d && nk == T_COLON {
     return 0
@@ -9664,6 +9724,9 @@ fn rx::av_base(id: i64) -> i64 {
 }
 
 fn rx::av_new(rec: i64, tok: i64) -> i64 {
+  if r_ob[OB_OWR + rec] != 0 {
+    rx::ow_fail(OW_HOLD, tok, "K_OW_HOLD.off", "K_OW_HOLD.len")
+  }
   if r_ob[OB_BND + rec] == 0 {
     return AV_PEND + rec + 1
   }
@@ -26382,12 +26445,14 @@ fn rx::st_field(b: i64, e: i64, arr: i64, tt: i64) -> i64 {
     code = 1
   } else if 0 <= rr {
     code = 3 + rr
+    rx::ow_mark(b, code, tt)
     w = r_ob[OB_BW + rr]
     if 0 < r_ob[OB_RF + rr] {
       r_globals[G_AF64] = 1
     }
   } else if 0 <= rx::gn_struct_named(tt) {
     code = rx::st_inst(tt)
+    rx::ow_mark(b, code, tt)
     if (code & 63) == TA_T {
       let g = rx::st_of(code)
       r_ob[e + 1] = 4
@@ -26419,6 +26484,9 @@ fn rx::parse_pool_region(nt: i64) -> i64 {
   rx::gn_type_free(nt)
   if 0 <= rx::gn_pool_named(nt) {
     rx::failt(nt, "K_S87.off", "K_S87.len")
+  }
+  if (r_ob[OB_OWG + ((ty - Y_POOL) >> 6)] & 2) != 0 {
+    rx::ow_unique(nt, ty)
   }
   r_ob[OB_PL + 4 * n] = nt
   r_ob[OB_PL + 4 * n + 1] = ty
@@ -27182,6 +27250,9 @@ fn rx::gp_step(cur: i64, s: i64, se: i64, t: i64) -> i64 {
     return 3
   }
   let g = rx::st_of(cur)
+  if rx::ow_closed(cur, rx::ow_unit(r_funs[(r_globals[G_GEF] << 4) + FN_TOK])) == 1 {
+    rx::ow_fail(OW_READ, t, "K_OW_READ.off", "K_OW_READ.len")
+  }
   let e = rx::gn_field(g, s, se, t)
   let k = r_ob[e + 1]
   let a = cur & 63
@@ -27567,6 +27638,7 @@ fn rx::gn_sizeof(f: i64, n: i64) -> i64 {
 }
 
 fn rx::gn_node(f: i64, n: i64) -> i64 {
+  r_globals[G_GEF] = f
   let k = r_ast[(n << 3) + A_KIND]
   let t = r_ast[(n << 3) + A_TOK]
   if k == E_IDENT {
@@ -27638,10 +27710,559 @@ fn rx::gn_shadow(f: i64, t: i64) -> i64 {
   return 0
 }
 
+fn rx::ow_fail(rule: i64, tok: i64, off: i64, len: i64) -> i64 {
+  return rx::failt(tok, off, len)
+}
+
+fn rx::ow_head(t: i64) -> i64 {
+  if rx::mod_kind(t) != T_IDENT || rx::mod_kind(t + 1) != T_IDENT {
+    return 0
+  }
+  var m = 0
+  if rx::tkeq(t, "K_OW_OPQ.off", "K_OW_OPQ.len") == 1 {
+    m = 1
+  }
+  if rx::tkeq(t, "K_OW_UNQ.off", "K_OW_UNQ.len") == 1 {
+    m = 2
+  }
+  if m == 0 {
+    return 0
+  }
+  if rx::tkeq(t + 1, "K_GN_STRUCT.off", "K_GN_STRUCT.len") == 1 && rx::mod_kind(t + 2) == T_IDENT {
+    return m
+  }
+  if rx::ow_head(t + 1) == 0 {
+    return 0
+  }
+  return m
+}
+
+fn rx::ow_own(t: i64) -> i64 {
+  if rx::mod_kind(t) != T_IDENT || rx::mod_kind(t + 1) != T_IDENT || rx::mod_kind(t + 2) != T_COLON {
+    return 0
+  }
+  if rx::mod_kind(t - 1) != T_LPAREN && rx::mod_kind(t - 1) != T_COMMA {
+    return 0
+  }
+  return rx::tkeq(t, "K_OW_OWN.off", "K_OW_OWN.len")
+}
+
+fn rx::ow_unit(t: i64) -> i64 {
+  let s = r_toks[(t << 2) + TK_START]
+  if r_mod[M_POOL] == 0 || s < r_mod[M_POOL] + MOD_HDR {
+    return 0
+  }
+  return rx::mod_rd(s - MOD_HDR)
+}
+
+fn rx::ow_closed(code: i64, u: i64) -> i64 {
+  if (r_ob[OB_OWG + ((code - GS_CODE) >> 6)] & 1) == 0 {
+    return 0
+  }
+  return i64(rx::ow_unit(r_ob[rx::st_of(code)]) != u)
+}
+
+fn rx::ow_struct(p: i64) -> i64 {
+  var m = 0
+  var t = p - 1
+  loop {
+    break if rx::ow_head(t) == 0 || rx::mod_kind(t - 1) == T_ASSIGN
+    m = m | rx::ow_head(t)
+    t = t - 1
+  }
+  if rx::mod_kind(p + 2) == T_LT {
+    let g = OB_OWG + r_globals[G_NGS] - 1
+    r_ob[g] = r_ob[g] | m | ((m & 1) << 2)
+  } else if 0 < m {
+    rx::ow_fail(OW_DECL, p + 1, "K_OW_DECL.off", "K_OW_DECL.len")
+  }
+  return 0
+}
+
+fn rx::ow_field(code: i64, tt: i64) -> i64 {
+  if GS_CODE <= code {
+    let m = r_ob[OB_OWG + ((code - GS_CODE) >> 6)]
+    if (m & 2) != 0 {
+      rx::ow_fail(OW_FIELD, tt, "K_OW_FIELD.off", "K_OW_FIELD.len")
+    }
+    return m & 4
+  }
+  if 2 < code && code < RA_CODE {
+    return r_ob[OB_OWR + code - 3]
+  }
+  return 0
+}
+
+fn rx::ow_mark(b: i64, code: i64, tt: i64) -> i64 {
+  let g = OB_OWG + ((b - OB_GS) >> 3)
+  r_ob[g] = r_ob[g] | rx::ow_field(code, tt)
+  return 0
+}
+
+fn rx::ow_unique(nt: i64, ty: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < r_globals[G_NPL])
+    if r_ob[OB_PL + 4 * k + 1] == ty {
+      rx::ow_fail(OW_TWO, nt, "K_OW_TWO.off", "K_OW_TWO.len")
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+fn rx::ow_holds(ty: i64) -> i64 {
+  if ty < Y_POOL {
+    return 0
+  }
+  if ty < Y_SREG {
+    return r_ob[OB_OWG + ((ty - Y_POOL) >> 6)] & 4
+  }
+  return r_ob[OB_OWR + ty - Y_SREG]
+}
+
+fn rx::ow_same(q: i64, t: i64) -> i64 {
+  let s = r_toks[(t << 2) + TK_START]
+  let d = rx::dot_at(s, r_toks[(t << 2) + TK_END])
+  if d < 0 {
+    return rx::tkeqt(q, t)
+  }
+  if rx::tklen(q) != d - s {
+    return 0
+  }
+  return rx::bytes_eq(r_toks[(q << 2) + TK_START], s, d - s)
+}
+
+fn rx::ow_touch(f: i64) -> i64 {
+  var p = r_funs[(f << 4) + FN_PARAMS]
+  loop {
+    break if p == 0
+    if rx::ow_holds(r_ast[(p << 3) + A_A]) != 0 {
+      return 1
+    }
+    p = r_ast[(p << 3) + A_NEXT]
+  }
+  let frec = r_funs[(f << 4) + FN_NODE]
+  if frec == 0 {
+    return 0
+  }
+  var n = r_ob[OB_GENS + f]
+  loop {
+    break if !(n < r_ast[(frec << 3) + A_B])
+    let k = r_ast[(n << 3) + A_KIND]
+    if k == E_IDENT || k == E_APATH {
+      var i = 0
+      loop {
+        break if !(i < r_globals[G_NPL])
+        if rx::ow_holds(r_ob[OB_PL + 4 * i + 1]) != 0 {
+          if rx::ow_same(r_ob[OB_PL + 4 * i], r_ast[(n << 3) + A_TOK]) == 1 {
+            return 1
+          }
+        }
+        i = i + 1
+      }
+    }
+    n = n + 1
+  }
+  return 0
+}
+
+fn rx::ow_far(c: i64) -> i64 {
+  if c < 0 {
+    return 0
+  }
+  if r_funs[(c << 4) + FN_FLAGS] == 6 {
+    let k = r_ob[OB_GENB + c] - 1
+    let i = c - r_ob[OB_TR + 4 * k + 1]
+    var a = 0
+    loop {
+      break if !(a < 2)
+      let m = rx::gn_impl_fn(k, a, i)
+      if 0 <= m {
+        if r_ob[OB_OWF + m] == 1 {
+          return 1
+        }
+      }
+      a = a + 1
+    }
+    return 0
+  }
+  return r_ob[OB_OWF + c]
+}
+
+fn rx::ow_reach(f: i64) -> i64 {
+  let frec = r_funs[(f << 4) + FN_NODE]
+  if frec == 0 {
+    return 0
+  }
+  var n = r_ast[(frec << 3) + A_A]
+  loop {
+    break if !(n < r_ast[(frec << 3) + A_B])
+    let k = r_ast[(n << 3) + A_KIND]
+    let t = r_ast[(n << 3) + A_TOK]
+    if k == E_CALL || k == E_IDENT {
+      if rx::ow_far(rx::find_fn(t)) == 1 {
+        return 1
+      }
+    }
+    if k == E_CCALL {
+      let ft = rx::ft_find(t)
+      var i = 0
+      loop {
+        break if ft < 0
+        break if !(i < r_globals[(ft * 4) + FT_TAB + 2])
+        if rx::ow_far(rx::ft_member(ft, i)) == 1 {
+          return 1
+        }
+        i = i + 1
+      }
+    }
+    n = n + 1
+  }
+  return 0
+}
+
+fn rx::ow_workers() -> i64 {
+  let n = r_globals[G_NFN]
+  var f = 0
+  var any = 0
+  loop {
+    break if !(f < n)
+    if r_funs[(f << 4) + FN_WORK] != 0 {
+      any = 1
+    }
+    f = f + 1
+  }
+  if any == 0 {
+    return 0
+  }
+  f = 0
+  loop {
+    break if !(f < n)
+    r_ob[OB_OWF + f] = rx::ow_touch(f)
+    f = f + 1
+  }
+  var more = 1
+  loop {
+    break if more == 0
+    more = 0
+    f = 0
+    loop {
+      break if !(f < n)
+      if r_ob[OB_OWF + f] == 0 {
+        if rx::ow_reach(f) == 1 {
+          r_ob[OB_OWF + f] = 1
+          more = 1
+        }
+      }
+      f = f + 1
+    }
+  }
+  f = 0
+  loop {
+    break if !(f < n)
+    if r_funs[(f << 4) + FN_WORK] != 0 && r_ob[OB_OWF + f] == 1 {
+      rx::ow_fail(OW_WORK, r_funs[(f << 4) + FN_TOK], "K_OW_WORK.off", "K_OW_WORK.len")
+    }
+    f = f + 1
+  }
+  return 0
+}
+
+fn rx::ow_param(t: i64) -> i64 {
+  var p = r_funs[(r_globals[G_OWN] << 4) + FN_PARAMS]
+  loop {
+    break if p == 0
+    if !(r_ast[(p << 3) + A_A] < Y_POOL) {
+      if rx::ow_same(r_ast[(p << 3) + A_TOK], t) == 1 {
+        return p
+      }
+    }
+    p = r_ast[(p << 3) + A_NEXT]
+  }
+  return 0
+}
+
+fn rx::ow_bit(p0: i64) -> i64 {
+  var b = 1
+  var p = r_funs[(r_globals[G_OWN] << 4) + FN_PARAMS]
+  loop {
+    break if p == p0
+    b = b << 1
+    p = r_ast[(p << 3) + A_NEXT]
+  }
+  return b
+}
+
+fn rx::ow_join(a: i64, b: i64) -> i64 {
+  if a < 0 {
+    return b
+  }
+  if b < 0 {
+    return a
+  }
+  return a | b
+}
+
+fn rx::ow_use(t: i64, st: i64) -> i64 {
+  let p = rx::ow_param(t)
+  if 0 < p && 0 < st {
+    if (st & rx::ow_bit(p)) != 0 {
+      rx::ow_fail(OW_USED, t, "K_OW_USED.off", "K_OW_USED.len")
+    }
+  }
+  return st
+}
+
+fn rx::ow_name(a: i64) -> i64 {
+  if r_ast[(a << 3) + A_KIND] != E_IDENT {
+    return 0
+  }
+  return rx::ow_param(r_ast[(a << 3) + A_TOK])
+}
+
+fn rx::ow_twice(first: i64) -> i64 {
+  var a = first
+  loop {
+    break if a == 0
+    let p = rx::ow_name(a)
+    var b = first
+    loop {
+      break if b == a || p == 0
+      if rx::ow_name(b) == p {
+        rx::ow_fail(OW_TWICE, r_ast[(a << 3) + A_TOK], "K_OW_TWICE.off", "K_OW_TWICE.len")
+      }
+      b = r_ast[(b << 3) + A_NEXT]
+    }
+    a = r_ast[(a << 3) + A_NEXT]
+  }
+  return 0
+}
+
+fn rx::ow_call(n: i64, st0: i64) -> i64 {
+  let first = r_ast[(n << 3) + A_A]
+  let f = rx::find_fn(r_ast[(n << 3) + A_TOK])
+  var st = rx::ow_list(first, st0)
+  var a = first
+  var p = 0
+  if 0 <= f {
+    p = r_funs[(f << 4) + FN_PARAMS]
+  }
+  var gone = 0
+  loop {
+    break if a == 0
+    if 0 < rx::ow_name(a) {
+      rx::ow_use(r_ast[(a << 3) + A_TOK], st)
+    }
+    if 0 < p {
+      if r_ast[(p << 3) + A_E] == 1 && !(r_ast[(p << 3) + A_A] < Y_POOL) {
+        let q = rx::ow_name(a)
+        gone = gone | 1
+        if 0 < q {
+          if r_ast[(q << 3) + A_E] == 1 {
+            gone = gone | (rx::ow_bit(q) << 1)
+          } else {
+            rx::ow_fail(OW_LENT, r_ast[(a << 3) + A_TOK], "K_OW_LENT.off", "K_OW_LENT.len")
+          }
+        }
+      }
+      p = r_ast[(p << 3) + A_NEXT]
+    }
+    a = r_ast[(a << 3) + A_NEXT]
+  }
+  if 0 < gone {
+    rx::ow_twice(first)
+  }
+  if st < 0 {
+    return st
+  }
+  return st | (gone >> 1)
+}
+
+fn rx::ow_list(first: i64, st0: i64) -> i64 {
+  var st = st0
+  var a = first
+  loop {
+    break if a == 0
+    st = rx::ow_expr(a, st)
+    a = r_ast[(a << 3) + A_NEXT]
+  }
+  return st
+}
+
+fn rx::ow_expr(n: i64, st: i64) -> i64 {
+  if n == 0 {
+    return st
+  }
+  let k = r_ast[(n << 3) + A_KIND]
+  let a = r_ast[(n << 3) + A_A]
+  let b = r_ast[(n << 3) + A_B]
+  if k == E_IDENT {
+    return rx::ow_use(r_ast[(n << 3) + A_TOK], st)
+  }
+  if k == E_CALL {
+    return rx::ow_call(n, st)
+  }
+  if k == E_BIN || k == E_INDEX || k == E_RARR {
+    return rx::ow_expr(b, rx::ow_expr(a, st))
+  }
+  if k == E_CCALL {
+    return rx::ow_list(a, rx::ow_expr(b, st))
+  }
+  if k == E_APATH {
+    return rx::ow_expr(r_ast[(n << 3) + A_C], rx::ow_expr(a, st))
+  }
+  if k == E_IFV {
+    let c = rx::ow_expr(a, st)
+    return rx::ow_join(rx::ow_expr(b, c), rx::ow_expr(r_ast[(n << 3) + A_C], c))
+  }
+  if k == E_UN || k == E_PIDX || k == X_FINIT {
+    return rx::ow_expr(a, st)
+  }
+  if k == E_REC || k == E_ALIT {
+    return rx::ow_list(a, st)
+  }
+  return st
+}
+
+fn rx::ow_block(first: i64, st0: i64) -> i64 {
+  var st = st0
+  var s = first
+  loop {
+    break if s == 0
+    st = rx::ow_stmt(s, st)
+    s = r_ast[(s << 3) + A_NEXT]
+  }
+  return st
+}
+
+fn rx::ow_jump(s: i64, st: i64) -> i64 {
+  let c = r_ast[(s << 3) + A_B]
+  let at = rx::ow_expr(c, st)
+  if 0 < at {
+    let far = r_ast[(s << 3) + A_A]
+    if 0 < far || r_ast[(s << 3) + A_KIND] == S_BREAK {
+      r_globals[G_OWA] = r_globals[G_OWA] | at
+    }
+    if 0 < far || r_ast[(s << 3) + A_KIND] == S_CONT {
+      r_globals[G_OWC] = r_globals[G_OWC] | at
+    }
+    if 0 < far {
+      r_globals[G_OWB] = r_globals[G_OWB] | at
+    }
+  }
+  if c == 0 {
+    return -1
+  }
+  return at
+}
+
+fn rx::ow_loop(s: i64, st: i64) -> i64 {
+  let brk = r_globals[G_OWA]
+  let far = r_globals[G_OWB]
+  let cont = r_globals[G_OWC]
+  let test = r_ast[(s << 3) + A_KIND] == S_WHILE
+  var head = st
+  var out = st
+  var i = 0
+  loop {
+    break if !(i < 2) || st < 0
+    r_globals[G_OWA] = 0
+    r_globals[G_OWB] = 0
+    r_globals[G_OWC] = 0
+    if test {
+      head = rx::ow_expr(r_ast[(s << 3) + A_A], head)
+    }
+    let end = rx::ow_block(r_ast[(s << 3) + A_B], head)
+    out = r_globals[G_OWA]
+    if test {
+      out = out | head
+    }
+    head = rx::ow_join(st, end) | r_globals[G_OWC]
+    i = i + 1
+  }
+  r_globals[G_OWA] = brk | r_globals[G_OWB]
+  r_globals[G_OWC] = cont | r_globals[G_OWB]
+  r_globals[G_OWB] = far | r_globals[G_OWB]
+  return out
+}
+
+fn rx::ow_stmt(s: i64, st: i64) -> i64 {
+  let k = r_ast[(s << 3) + A_KIND]
+  let a = r_ast[(s << 3) + A_A]
+  let b = r_ast[(s << 3) + A_B]
+  if k == S_LET || k == S_VAR || k == S_EXPR {
+    return rx::ow_expr(a, st)
+  }
+  if k == S_ASSIGN {
+    let p = rx::ow_name(a)
+    if 0 < p {
+      let t = r_ast[(a << 3) + A_TOK]
+      let own = r_ast[(p << 3) + A_E] == 1 || rx::ow_holds(r_ast[(p << 3) + A_A]) != 0
+      if own && rx::tkeqt(r_ast[(p << 3) + A_TOK], t) == 1 {
+        rx::ow_fail(OW_SET, t, "K_OW_SET.off", "K_OW_SET.len")
+      }
+    }
+    return rx::ow_expr(a, rx::ow_expr(b, st))
+  }
+  if k == S_IF {
+    let c = rx::ow_expr(a, st)
+    return rx::ow_join(rx::ow_block(b, c), rx::ow_block(r_ast[(s << 3) + A_C], c))
+  }
+  if k == S_WHILE || k == S_LOOP {
+    return rx::ow_loop(s, st)
+  }
+  if k == S_BREAK || k == S_CONT {
+    return rx::ow_jump(s, st)
+  }
+  if k == S_RET {
+    rx::ow_expr(a, st)
+    return -1
+  }
+  if k == S_SWITCH {
+    let c = rx::ow_expr(a, st)
+    var out = rx::ow_block(r_ast[(s << 3) + A_C], c)
+    var m = b
+    loop {
+      break if m == 0
+      out = rx::ow_join(out, rx::ow_block(r_ast[(m << 3) + A_B], c))
+      m = r_ast[(m << 3) + A_NEXT]
+    }
+    return out
+  }
+  if k == S_LEASE {
+    return rx::ow_block(b, st)
+  }
+  return st
+}
+
+fn rx::ow_check() -> i64 {
+  var f = 0
+  if r_globals[G_NGS] == 0 {
+    return 0
+  }
+  rx::ow_workers()
+  loop {
+    break if !(f < r_globals[G_NFN])
+    if r_funs[(f << 4) + FN_NODE] != 0 {
+      if rx::gn_sig(f) == 1 {
+        r_globals[G_OWN] = f
+        r_globals[G_OWA] = 0
+        r_globals[G_OWB] = 0
+        r_globals[G_OWC] = 0
+        rx::ow_block(r_funs[(f << 4) + FN_BODY], 0)
+      }
+    }
+    f = f + 1
+  }
+  return 0
+}
+
 fn rx::gn_setup() -> i64 {
   rx::gn_build()
   rx::gn_layout()
   rx::gn_impls()
+  rx::ow_check()
   var f = 0
   loop {
     break if !(f < r_globals[G_NFN])
