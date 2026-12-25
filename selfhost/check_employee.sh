@@ -95,16 +95,16 @@ run 2 staff.json add 10 '' dev 1
 run 2 staff.json add 10 Ann dev -1
 run 2 staff.json add 10 Ann dev 1.5
 "$W/employee" staff.json add 10 "$(printf 'a\377')" dev 1 2> err; [ $? = 2 ] || bad "a name that is not UTF-8 is accepted"
-is err 'employee: NAME must be UTF-8 text of 1 to 128 bytes\n'
-run 2 staff.json add 10 "$(printf '%0129d' 0)" dev 1
-run 2 staff.json add 10 Ann "$(printf '%065d' 0)" 1
+is err 'employee: NAME must be UTF-8 text of 1 to 1000 bytes\n'
+run 2 staff.json add 10 "$(printf '%01001d' 0)" dev 1
+run 2 staff.json add 10 Ann "$(printf '%0501d' 0)" 1
 run 2 staff.json update 9 id 1
 run 2 staff.json add 10 Ann dev
 run 2 staff.json
 run 2
 cmp -s staff.json before || bad "the file changed"
 [ ! -e staff.json.tmp ] || bad "the temporary file is left"
-run 0 staff.json add 10 "$(printf '%0128d' 0)" "$(printf '%064d' 0)" 1
+run 0 staff.json add 10 "$(printf '%01000d' 0)" "$(printf '%0500d' 0)" 1
 run 0 staff.json find 10
 finish
 
@@ -159,6 +159,26 @@ run 0 staff.json remove 59999
 run 0 staff.json list
 [ "$(wc -l < out)" -eq 59999 ] || bad "$(wc -l < out) lines"
 [ "$(grep -c chief out)" -eq 1 ] || bad "the update is lost"
+finish
+
+begin app_long_text
+name1000=$(printf '%01000d' 7 | tr 7 b)
+role500=$(printf '%0500d' 7 | tr 7 r)
+: > staff.json
+run 0 staff.json add 1 "$name1000" "$role500" 5
+run 0 staff.json find 1
+is out "1\t$name1000\t$role500\t5\n"
+cp staff.json before
+run 2 staff.json add 2 "$(printf '%01001d' 0)" dev 1
+run 2 staff.json add 2 Ann "$(printf '%0501d' 0)" 1
+run 0 staff.json update 1 name "$(printf '%01000d' 0)"
+cp staff.json before
+run 2 staff.json update 1 name "$(printf '%01001d' 0)"
+is err 'employee: NAME must be UTF-8 text of 1 to 1000 bytes\n'
+run 2 staff.json add 3 "$(printf '%0700d' 0 | tr 0 '\001')" dev 1
+is err 'employee: NAME must be UTF-8 text of 1 to 1000 bytes\n'
+cmp -s staff.json before || bad "the file changed after a refused change"
+run 0 staff.json find 1
 finish
 
 echo "employee tests: pass=$pass fail=$fail"
