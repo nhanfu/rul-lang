@@ -66,6 +66,23 @@ L=
 NL='
 '
 rux() { (IFS=$NL; set -f; exec "$D/rux" "$@" $L "--lib=$D/../../stdlib" "--lib=$D/../rux" "--lib=$D/../.."); }
+sum() { sha256sum | cut -c1-64; }
+key() {
+  rux "$1" --module --units "--lib=$2" < "$3" > "$O.d" 2> /dev/null || return 1
+  { printf '%s\n' "$RH" "$D" "$L" "$1" "$2"; sum < "$3"
+    while read -r n p; do printf '%s %s\n' "$n" "$p"; sum < "$p" || return 1; done < "$O.d"; } | sum
+}
+obligations() {
+  K=
+  if [ -n "$C" ]; then
+    K=$(key "$1" "$2" "$3") || K=
+    if [ -n "$K" ] && [ -s "$C/$K" ] && cp "$C/$K" "$O.n" 2> /dev/null; then return 0; fi
+  fi
+  rux "$1" --module --oblig "--lib=$2" < "$3" > "$O.n" 2> /dev/null || return 1
+  if [ -n "$K" ] && [ "$K" = "$(key "$1" "$2" "$3")" ] && mkdir -p "$C" 2> /dev/null; then
+    cp "$O.n" "$C/tmp.$$" 2> /dev/null && mv "$C/tmp.$$" "$C/$K" 2> /dev/null || rm -f "$C/tmp.$$"
+  fi
+}
 while :; do
   case $1 in
     --shared) SH=--shared; shift ;;
@@ -80,11 +97,13 @@ case $1 in
     if [ -z "$NK" ] && [ -z "$SH" ]; then
       if [ ! -x "$D/oblig" ]; then echo "rulc: the proof kernel $D/oblig is missing (build it first, or pass --no-kernel)" >&2; exit 1; fi
       O=$(mktemp)
-      trap 'rm -f "$T" "$V" "$X" "$E" "$O" "$O.g" "$O.m" "$O.u" "$O.n"' EXIT
+      trap 'rm -f "$T" "$V" "$X" "$E" "$O" "$O.g" "$O.m" "$O.u" "$O.n" "$O.d"' EXIT
+      C=${RUX_OBLIG_CACHE-${HOME:+$HOME/.cache/rux-oblig}}
       if grep -q 'use  *[A-Za-z_][A-Za-z0-9_]*\.' "$1"; then
         rux "$1" --units < "$1" > "$O.u"
+        if [ -n "$C" ]; then RH=$(sum < "$D/rux"); fi
         while read -r m f; do
-          if rux "$m" --module --oblig "--lib=$(dirname "$1")" < "$f" > "$O.n" 2> /dev/null; then
+          if obligations "$m" "$(dirname "$1")" "$f"; then
             if ! "$D/oblig" < "$O.n" > /dev/null 2> "$E"; then echo "rulc: the module $m is refused by the proof kernel" >&2; cat "$E" >&2; exit 1; fi
           else
             rux "$m" --module "--lib=$(dirname "$1")" < "$f"

@@ -193,6 +193,12 @@ The seeds are a fixpoint: the bootstrap reproduces them byte for byte. To refres
 change to `asm.rul` or `x64.rul`, run the bootstrap and copy `build/asm` and `build/x64` over
 `seed/`. `rulc` refuses any program the verifier rejects or cannot check yet.
 
+`rulc` keeps the obligations of each module of a `.rux` program in a cache, `$HOME/.cache/rux-oblig` or the directory that
+`RUX_OBLIG_CACHE` names; an empty `RUX_OBLIG_CACHE` turns it off. The name of an entry is the hash of the `rux` binary, the arguments,
+the module source and the path and content of every file the module uses. The proof kernel checks every entry again, but it does not
+check that an entry belongs to the source, so only the user that runs `rulc` may write the directory. Nothing removes old entries.
+`check_oblig_cache.sh` tests the cache.
+
 ## Rux sources and the second seed
 
 `rux` (the Rux compiler, `rux < x.rux > x.rul`) is written in Rux itself: the source is `selfhost/rux.rux`. Most other tools are Rux sources too (`cli`, `vfy`, `asm`, `x64`, `aarch64`, `tier0`, `tools/graph`, `tools/link`); the Rul-only ones are listed in `design/rux-progress.md`. `bootstrap.sh` builds in three stages. `rux` goes first in every stage, because each `<tool>.rux` is lowered with the `rux` of the same stage before the stage assembler sees it:
