@@ -2631,3 +2631,27 @@ sum of zero, or a negative one. `ob_mask_ok` still decides every code that is no
 for that certificate, and a constant above 2^40 turns off the skip on the constant, so a sum that wraps is decided as before. Reason: 93% to 96% of the
 time of the generator was in this search. Consequence example: the module `staff/page.rux` of `examples/employee` took 3.2 s and takes 0.25 s; the
 obligations are the same bytes. The search of the cheap mode (`ob_cert9`) is not changed.
+
+## 51. D-P86 to D-P91: `loop`, `switch`, `break` and `continue`
+
+- D-P86. A jump carries its own state. At each `break` and at the end of each `switch` arm the generator records the variables, the region versions, the
+  region lengths and the facts of that path. After the statement a variable that has the same symbol on every path keeps it; another one gets a new symbol with
+  the smallest and largest constant of the paths, when all are constants. A fact stays only if every path has it. Consequence example: `if x < 4 { break }`
+  proves `r[x]` after a loop when it is the only way out, and not when a second `break` has no such test (`refuse_two_breaks`).
+- D-P87. `continue` is a path to the head, so the `invariant` and the counter facts are proved at each `continue` too. At the head of a loop everything that the
+  loop can change is unknown. `loop` has no `invariant` clause; a counter bound is found only when its first statement is a `break if`, or an `if` that leaves
+  the loop, with `<`, `<=`, `>` or `>=`. `break if i == n` gives no upper bound.
+- D-P88. The selector of a `switch` without `else` must be proved to lie in the range of the cases (obligation kind 11), and a gap in the cases is refused.
+  Cases that name every member of one enum are accepted without it. An enum is not a type, so the path on which no arm runs still counts after the
+  `switch` (`refuse_switch_enum_no_arm`). With `else` there is no such obligation: the jump table sends every other value to `else`.
+- D-P89. The four statements are in the second attempt of `rulc` (`--oblig-data`, `--oblig-jumps`), not in `--oblig`. A refusal by the kernel in the first
+  attempt is final, so programs that build today with `--allow-unverified` would stop building. Cost: `check_proof.sh` uses `--oblig` and does not
+  cover them; `check_jumps.sh` does. `--oblig` still writes the same bytes as before.
+- D-P90. The `invariant` is proved at the end of the body for the variables that it names, not for a `let` in the body with the same name. Before, the kernel
+  accepted a loop that sets `i = 100` against `i < 8` and then writes `let i = 0` (`refuse_shadow_invariant`; the run-time check still stopped it),
+  and refused the harmless opposite. This changes every loop, not only the new statements.
+- D-P91. Out of the slice: a `switch` on a union region, and jumps out of a `lease` block.
+
+Evidence. `check_jumps.sh`: 44 cases, 38 of them written before the change (2 passed then). Random test (not in the repository): programs with nested loops, switches and jumps
+run and give the values that reach a point; the generator must not prove a bound that leaves out one of them. 0 wrong in 8000 on the last version. Nine generators
+broken on purpose: the cases find eight; the ninth only gives up counter bounds. The generator facts are still not checked by the kernel (D-M17).

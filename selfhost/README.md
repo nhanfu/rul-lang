@@ -208,8 +208,9 @@ that it builds, named by the hash of the four tools, the copy and the library fi
 A `.rux` program is proved or `rulc` fails. When the obligations of the program cannot be written (a statement the proof slice
 does not support, for example), or for a `--shared` library, which gets no obligations, `rulc` prints `NOT VERIFIED` and writes
 nothing. `--allow-unverified` builds it anyway, with the run-time checks and a warning; it does not override a refusal by the
-proof kernel or a byte narrowing that must be proved. A program that reads a `data` block is tried a second time with
-`rux --oblig-data`; the read keeps its run-time index check. `check_unverified.sh` tests this.
+proof kernel or a byte narrowing that must be proved. A program that reads a `data` block, or that has a
+`loop`, `switch`, `break` or `continue`, is tried a second time with `rux --oblig-data`; a `data` read keeps its run-time index check. A program
+with a `# proof_index` line gets `rux --oblig-jumps` instead: the same jumps, no `data` reads. `check_unverified.sh` and `check_jumps.sh` test this.
 
 `rulc` checks the modules side by side, one job per core, and reports them in the order of `rux --units`. For quick edit loops,
 `rulc --dev prog.rux out` writes no obligations and does not run the proof kernel. It prints a warning that the program is not

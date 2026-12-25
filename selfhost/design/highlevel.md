@@ -293,6 +293,10 @@ With `cap DIVERGE` loops and recursion need no bound. The call stack still ends 
 
 `cap auto` adds `DIVERGE` for a loop without `@bound` and for a call cycle without `@depth`, including a cycle through a `fntable`.
 
+`@depth` is checked by the x64 backend and by the interpreter `tier0`. The aarch64 and wasm backends do not count calls, so they refuse a program with `@depth` and name it.
+
+The proof of memory safety covers `loop`, `switch`, `break` and `continue` (`rux-proof.md`, section 51). For a loop without `@bound` it says nothing about the end of the loop; the accesses of every iteration are still proved.
+
 ## Proof forms added in the last round
 
 - `r[i] @bound(N)` and `group[i] @bound(N)`: `region_index_in_bounds` and `const_data_in_bounds` proofs on a load or store (vfy proves `i` is a constant or `x & MASK` below N).
