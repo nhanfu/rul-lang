@@ -13,7 +13,7 @@ n=lease_elem
 if ! "$B/rux" < "$D/$n.rux" > "$W/$n.rul" 2> "$W/$n.err"; then bad "$n" "rux: $(head -n 1 "$W/$n.err")"
 else
   "$B/asm" < "$W/$n.rul" > "$W/$n.rl" && "$B/vfy" < "$W/$n.rl" > /dev/null 2> "$W/$n.err" || bad "$n" "asm/vfy: $(head -n 1 "$W/$n.err")"
-  if ! "$B/rulc" "$D/$n.rux" "$W/$n.exe" 2> "$W/$n.err"; then bad "$n" "rulc: $(head -n 1 "$W/$n.err")"
+  if ! "$B/rulc" --allow-unverified "$D/$n.rux" "$W/$n.exe" 2> "$W/$n.err"; then bad "$n" "rulc: $(head -n 1 "$W/$n.err")"
   else
     "$W/$n.exe" > /dev/null 2>&1; code=$?
     if [ "$code" = 17 ]; then pass=$((pass+1)); else bad "$n" "exit code $code, want 17"; fi

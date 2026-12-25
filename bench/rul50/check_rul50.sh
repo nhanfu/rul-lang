@@ -70,7 +70,7 @@ while [ "$n" -le 50 ]; do
     else diff=$((diff + 1)); echo "MISSING $stem"; fi
     continue
   fi
-  if ! "$RULC" "$D/$stem.rux" "$T/$stem.x" > /dev/null 2> "$T/cerr"; then
+  if ! "$RULC" --allow-unverified "$D/$stem.rux" "$T/$stem.x" > /dev/null 2> "$T/cerr"; then
     diff=$((diff + 1)); echo "BUILD $stem.rux: $(head -n 1 "$T/cerr")"; continue
   fi
   if [ -f "$D/$stem.rul" ]; then

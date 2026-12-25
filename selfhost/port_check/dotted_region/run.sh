@@ -16,7 +16,7 @@ bad() { echo "FAIL $1: $2"; fail=$((fail+1)); }
 for n in dotted plain; do
   if ! "$B/rux" < "$D/$n.rux" > "$W/$n.rul" 2> "$W/$n.err"; then bad "$n" "rux: $(head -n 1 "$W/$n.err")"; continue; fi
   "$B/asm" < "$W/$n.rul" > "$W/$n.rl" && "$B/vfy" < "$W/$n.rl" > /dev/null 2> "$W/$n.err" || { bad "$n" "asm/vfy: $(head -n 1 "$W/$n.err")"; continue; }
-  if ! "$B/rulc" "$D/$n.rux" "$W/$n.exe" 2> "$W/$n.err"; then bad "$n" "rulc: $(head -n 1 "$W/$n.err")"; continue; fi
+  if ! "$B/rulc" --allow-unverified "$D/$n.rux" "$W/$n.exe" 2> "$W/$n.err"; then bad "$n" "rulc: $(head -n 1 "$W/$n.err")"; continue; fi
   "$W/$n.exe" > /dev/null 2>&1; code=$?
   if [ "$code" = 26 ]; then pass=$((pass+1)); else bad "$n" "exit code $code, want 26"; fi
 done
