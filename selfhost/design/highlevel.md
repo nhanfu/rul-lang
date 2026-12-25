@@ -122,6 +122,13 @@ to single precision after every operation (x86_64 only); it converts only from a
 it has no value, and a branch that ends in such a call ends the path. A loop does not count. Narrowing and widening are
 explicit calls: `u8(x)`, `i64(x)`, `f64(x)`. `bool` and `i64` never convert implicitly; the
 compiler inserts the `Cast` that `.rul` needs only when the source writes `i64(b)`.
+`T(x)` into a narrower sized type is refused unless the value is proved to fit. One exception is still open: `u8(x)` of an
+`i64` is not checked and keeps the low 8 bits.
+`truncate_u8(x)`, `truncate_i8`, `truncate_i16`, `truncate_i32`, `truncate_i64`, `truncate_u16`, `truncate_u32`,
+`truncate_u64`, `truncate_usize` and `truncate_isize` take one integer and keep its low bits on purpose, read as a
+two's-complement value of the target type: `truncate_u8(70000)` is `112`, `truncate_i8(200)` is `-56`. One name per
+type, like the conversions, so the target is written at the call and no generic syntax is needed. A contract may not
+call them.
 
 ### Expressions (precedence high to low)
 `f(x)` `a[i]` | unary `-` `!` | `* / %` | `+ -` | `<< >>` | `&` | `^` | `\|` | `< <= > >= == !=` | `&&` | `\|\|`
