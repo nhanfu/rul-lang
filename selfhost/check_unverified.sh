@@ -48,7 +48,7 @@ cat > "$W/sized.rux" <<'EOF'
 cap STDIO | DIVERGE
 
 entry fn main() -> i64 {
-  var x: u8 = 1
+  var x: u8 = sys_argc()
   var i = 0
   loop {
     break if i == 3
