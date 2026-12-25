@@ -55,6 +55,31 @@ def move (m : Nat → UInt8) (a d : Nat) : Nat → Nat → UInt8
 
 def slide (m : Nat → UInt8) (a g n : Nat) : Nat → UInt8 := move m a (a - g) n
 
+def slideFast (m : Nat → UInt8) (a g n : Nat) : Nat → UInt8 := blit m (a - g) a n
+
+@[csimp] theorem slide_fast : @slide = @slideFast := by
+  funext m a g n
+  unfold slide slideFast
+  have l : a - g ≤ a := Nat.sub_le a g
+  revert l
+  generalize a - g = d
+  intro l
+  induction n with
+  | zero =>
+    funext x
+    simp only [move, blit]
+    rw [ite_eq_right (by omega)]
+  | succ n ih =>
+    funext x
+    simp only [move, ih, put, blit]
+    by_cases q : x = d + n
+    · rw [ite_eq_left q, ite_eq_right (by omega), ite_eq_left (by omega)]
+      congr 1; omega
+    · rw [ite_eq_right q]
+      by_cases k : d ≤ x ∧ x < d + n
+      · rw [ite_eq_left k, ite_eq_left (by omega)]
+      · rw [ite_eq_right k, ite_eq_right (by omega)]
+
 def compact (m : Nat → UInt8) : Nat → Nat → List Seg → (Nat → UInt8) × List Seg
   | _, _, [] => (m, [])
   | a, d, s :: t =>
