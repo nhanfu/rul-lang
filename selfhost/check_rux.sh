@@ -16,7 +16,7 @@
 #   NAME.out   stdout of the compiled program, with NAME.in as stdin when it exists (and the exit code in NAME.code when it exists)
 #   NAME.conv  path under selfhost/tests/conv (without .rul): stdout, stderr and exit code on empty stdin must equal golden/conv
 #   NAME.gold  path of a selfhost/tests/x64 program: the compiled program must reproduce its stdout, stderr and exit code in golden/x64/cases.txt
-#   NAME.verr  the stderr of `rulc NAME.rux out` when the verifier rejects the lowered program (the node mapped to its .rux line)
+#   NAME.verr  the stderr of `rulc NAME.rux out` (of `rulc NAME.rul out` when NAME.hand exists: a hand-written source) when the verifier rejects the lowered program (the node mapped to its .rux line)
 #   NAME.err   the stderr of a failing `rux` run (exit code 1, empty stdout); with NAME.nocheck present, `rux --no-check`
 #              must succeed and `asm | vfy` of its output must reject the program
 # and that every output of `rux` passes `vfy` (unless NAME.err exists).
@@ -61,7 +61,8 @@ for n in $names; do
     cmp -s "$W/ast" "$T/$n.ast" || { bad "$n" "ast differs"; ok=0; }
   fi
   if [ -f "$T/$n.verr" ]; then
-    if (cd "$T" && "$B/rulc" "$n.rux" "$W/exe") 2> "$W/err"; then bad "$n" "rulc accepted a program that vfy must reject"; ok=0
+    vs=$n.rux; [ -f "$T/$n.hand" ] && vs=$n.rul
+    if (cd "$T" && "$B/rulc" "$vs" "$W/exe") 2> "$W/err"; then bad "$n" "rulc accepted a program that vfy must reject"; ok=0
     else cmp -s "$W/err" "$T/$n.verr" || { bad "$n" "verifier error text differs: $(head -n 1 "$W/err")"; ok=0; }; fi
     [ $ok = 1 ] && pass=$((pass+1))
     continue
