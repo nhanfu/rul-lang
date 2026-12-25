@@ -416,3 +416,8 @@ tests pass with their text. The six run tests stay red, now for run reasons (the
 - D12-36. Gate state at the end of W6: `check_rux` 214 pass 0 fail (all section-6 run tests exit with their values). The other
   gates are listed in section 10. `check_summary` prints "cannot open" for two `examples/desktop_host` files that are not
   in this worktree; the count (1169 same, 0 different) is the same as the baseline.
+- D12-37. Replaces the first sentence of D12-33. A task thread starts every region with length 0, so a spawned worker
+  does not take a generated region whose minimum is above 0 (arena and generic storage, coroutine regions). The same
+  default list is given to a function without an `effects` clause that a spawned worker can reach through calls. A worker
+  that receives a coroutine handle runs inline only: it keeps the generated regions, and `io_async` or `io_concurrent`
+  with a handle emits no `TaskSpawn` and requires an `Io.evented` value.

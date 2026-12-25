@@ -392,7 +392,8 @@ const MOD_Q = 106496
 const MOD_D = 122880
 const MOD_H = 139264
 const MOD_X = 155648
-const MOD_CAP = 172032
+const MOD_S = 172032
+const MOD_CAP = 188416
 const PTH_CAP = 8192
 const PTH_B = 4096
 const M_NU = 0
@@ -4886,9 +4887,91 @@ fn rx::reg_worker_ok(p0: i64) -> i64 {
   let plain = (r_regs[(p0 << 3) + "R_FLAGS"] & 3) == 0
   let lo = r_regs[(p0 << 3) + "R_LO"]
   let ii = r_toks[(lo << 2) + "TK_KIND"] == "T_INT"
-  # a generated region (a coroutine record or scratch cell, RG_GEN) is sized by the compiler: a worker may take it
   let gen = (r_regs[(p0 << 3) + "R_FLAGS"] & RG_GEN) == RG_GEN
   return i64(plain && (ii && ((rx::tkint(lo) == 0) || gen)))
+}
+
+fn rx::reg_spawn_ok(p0: i64) -> i64 {
+  if (r_regs[(p0 << 3) + R_FLAGS] & RG_GEN) == RG_GEN {
+    if rx::tkint(r_regs[(p0 << 3) + R_LO]) != 0 {
+      return 0
+    }
+  }
+  return rx::reg_worker_ok(p0)
+}
+
+fn rx::spawn_mark(f: i64) -> i64 {
+  if f < 0 {
+    return 0
+  }
+  if r_mod[MOD_S + f] != 0 || r_funs[(f << 4) + FN_WORK] != 0 {
+    return 0
+  }
+  r_mod[MOD_S + f] = 1
+  return 1
+}
+
+fn rx::spawn_callees(f: i64) -> i64 {
+  let frec = r_funs[(f << 4) + FN_NODE]
+  if frec == 0 {
+    return 0
+  }
+  var more = 0
+  var n = r_ast[(frec << 3) + A_A]
+  loop {
+    break if !(n < r_ast[(frec << 3) + A_B])
+    let k = r_ast[(n << 3) + A_KIND]
+    let t = r_ast[(n << 3) + A_TOK]
+    if k == E_CALL {
+      more = more | rx::spawn_mark(rx::find_fn(t))
+    }
+    if k == E_CCALL {
+      let ft = rx::ft_find(t)
+      var i = 0
+      loop {
+        break if ft < 0
+        break if !(i < r_globals[(ft * 4) + FT_TAB + 2])
+        more = more | rx::spawn_mark(rx::ft_member(ft, i))
+        i = i + 1
+      }
+    }
+    n = n + 1
+  }
+  return more
+}
+
+fn rx::spawn_reach() -> i64 {
+  var f = 0
+  loop {
+    break if !(f < r_globals[G_NFN])
+    r_mod[MOD_S + f] = i64(r_funs[(f << 4) + FN_WORK] == 1 && rx::handle_worker(f) == 0)
+    f = f + 1
+  }
+  var more = 1
+  loop {
+    break if more == 0
+    more = 0
+    f = 0
+    loop {
+      break if !(f < r_globals[G_NFN])
+      if r_mod[MOD_S + f] == 1 {
+        more = more | rx::spawn_callees(f)
+      }
+      f = f + 1
+    }
+  }
+  return 0
+}
+
+fn rx::spawn_regs() -> i64 {
+  var j = 0
+  var c = 0
+  loop {
+    break if !(j < r_globals[G_NREG])
+    c = c + rx::reg_spawn_ok(j)
+    j = j + 1
+  }
+  return c
 }
 
 fn rx::find_const(p0: i64) -> i64 {
@@ -17311,6 +17394,7 @@ fn rx::put_fn_table() -> i64 {
     return 0
   }
   rx::put_c_exports()
+  rx::spawn_reach()
   i = 0 + 0
   let n = r_globals[G_NFN]
   loop {
@@ -17353,10 +17437,10 @@ fn rx::put_fn_table() -> i64 {
         rx::putsp()
         let nr = r_globals[G_NREG]
         let noreg0 = nr == 0
-        let yw = r_funs[(i << 4) + "FN_WORK"] == 1
+        let ys = r_mod[MOD_S + i] == 1
         # a coro poll takes the regions a worker takes (its records and scratch regions are such; a worker calls the poll)
         let ycw = r_funs[(i << 4) + "FN_WORK"] == 3
-        let noreg = noreg0 || ((yw || ycw) && (rx::worker_regs() == 0))
+        let noreg = noreg0 || (ys && rx::spawn_regs() == 0) || (ycw && rx::worker_regs() == 0)
         let eff0 = r_funs[(i << 4) + "FN_EFF"]
         let yh = rx::handle_worker(i)
         if 0 < eff0 {
@@ -17389,7 +17473,7 @@ fn rx::put_fn_table() -> i64 {
             cn = 0 + 0
             loop {
               break if !(j < nr)
-              if (yw || ycw) && (rx::reg_worker_ok(j) == 0) {
+              if (ys && rx::reg_spawn_ok(j) == 0) || (ycw && rx::reg_worker_ok(j) == 0) {
                 j = j + 1
                 continue
               }
