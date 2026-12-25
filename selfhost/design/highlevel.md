@@ -250,7 +250,7 @@ item     = module NAME | cap (NAME ("|" NAME)* | auto | NUM) | default attr* | c
          | fntable NAME = [f, g, ..]
          | [export|import] [worker|kernel|pipeline|entry] fn NAME(p: ty, ..) -> ty [effects(..)] attr* block
          | asm { raw .rul lines }
-attr     = @id(N) | @hdr | @label | @c_export("sym"[, "params"[, "ret"]]) | @fg(N) | @pol(p)
+attr     = @depth(N) | @id(N) | @hdr | @label | @c_export("sym"[, "params"[, "ret"]]) | @fg(N) | @pol(p)
 stmt     = let | var | assignment | if/else | while c @bound(N) | loop | for | switch | break/continue [if c]
          | return | lease NAME = r[a..b] { } | call-statement
 expr     = precedence table above; calls f(x); r[i]; conversions i64() u8() f64(); call table[i](args)
@@ -271,6 +271,7 @@ raw      = op_Name(args) | un_Name(..) | st_Name(..) | nd_Name("lane", "k=v", ..
 | `switch` | `Block`s around `BrTable` with `br_table` (dense cases, any order, gaps go to `else`) |
 | `r[i]`, `r[i] = v`, `len`, `new`, `grow`, `free`, `move`, `drop`, `lease` | `RegionLoad/Store/Len/New/Grow/Free/Move/Drop`, `RegionLease`/`RegionEndLease` |
 | `f(x)`, `call t[i](x)` | `Call` (+`CallArg`), `CallIndirect` with `call_table` |
+| `fn f(..) @depth(N)` | `proof auto rule=depth_bound target=f lo=0 hi=N witness=0` |
 | `extern` call with `ro/mut` | `FfiBuf`, `FfiCall` |
 | `sys_*` | `SysArgc .. SysExit`, network syscalls (`cap NET`) |
 | `send recv try_* recv_val close bind_eventfd`, `spawn join task_self cpu_count` | `Chan*`, `Task*`, `SysCpuCount` |
@@ -278,6 +279,17 @@ raw      = op_Name(args) | un_Name(..) | st_Name(..) | nd_Name("lane", "k=v", ..
 `task_self` and `cpu_count` are not supported on x86-64: the backend refuses a program that reaches one and names it.
 | `col`, `store_col`, `sum`, `max_of`, `min_of`, `select`, `compact`, `slice`, `gather`, `assert_finite`, `ring_enqueue` | pipeline: `ArenaInput`, `ArenaMutate`, `Reduce*`, `SelectZero`, `FilterCompact`, `ArenaSlice`, `Gather`, `AssertContract`, `RingEnqueue`; kernel: `RegionColumn`, `RegionColumnStore` |
 | `len(data)`, `data[i]` | `ConstDataLen`, `ConstDataLoad` |
+
+## Loops, recursion and `DIVERGE`
+
+A program without `cap DIVERGE` always ends. It has two ways to say where a repetition stops, and both are checked while it runs:
+
+- `while c @bound(N)`: the loop exits with code 70 when it passes N iterations.
+- `fn f(..) @depth(N)`, N from 1 to 4096: from the entry of `f` at most N frames, `f` included, are on the call stack; one more exits with code 70. Every call cycle needs `@depth` on one of its functions. A chain of calls outside cycles that is already deeper than N is refused at compile time (only without `DIVERGE`). `@depth` does not cover recursion through a `fntable`, which needs `DIVERGE`.
+
+With `cap DIVERGE` loops and recursion need no bound. The call stack still ends at 4096 frames or 1048576 frame units: exit code 78 and the line `stack limit exceeded (call depth over 4096 or frame budget over 1048576)` on stderr (a `--shared` library and the Windows target give the code without the line). Code 75 means a blocked program.
+
+`cap auto` adds `DIVERGE` for a loop without `@bound` and for a call cycle without `@depth`, including a cycle through a `fntable`.
 
 ## Proof forms added in the last round
 

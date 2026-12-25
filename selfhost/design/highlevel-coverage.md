@@ -122,7 +122,9 @@ Each builtin is 1:1 with its opcode; the region argument is passed by name; `Cal
 | Constants | a prelude with `AT_FDCWD`, `O_*`, `AF_*`, `SOCK_*`, `EPOLL*`, `EFD_*` |
 
 `cap auto`: the compiler computes the minimal `cap` from the builtins used. A declared `cap` that is
-narrower is an error; wider is a warning. A reviewer sees least privilege in the diff.
+narrower is an error; wider is a warning. A reviewer sees least privilege in the diff. `DIVERGE` is added for a loop without
+`@bound` and for a call cycle without `@depth`, direct, mutual or through a `fntable` (highlevel.md, "Loops, recursion and
+`DIVERGE`").
 
 ### 4.5 Concurrency
 
