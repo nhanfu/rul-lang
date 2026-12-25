@@ -65,7 +65,7 @@ NK=
 L=
 NL='
 '
-rux() { (IFS=$NL; set -f; exec "$D/rux" "$@" $L "--lib=$D/../../stdlib" "--lib=$D/../rux"); }
+rux() { (IFS=$NL; set -f; exec "$D/rux" "$@" $L "--lib=$D/../../stdlib" "--lib=$D/../rux" "--lib=$D/../.."); }
 while :; do
   case $1 in
     --shared) SH=--shared; shift ;;

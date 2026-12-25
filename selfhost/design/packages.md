@@ -27,7 +27,7 @@ module, checked by grep), and which capability it uses.
 
 ## Kept in stdlib/ (not moved)
 
-`io`, `vec`, `string`, `str_buf`, `hashmap`, `slab`, `hex`, `base64`, `sha256`, `json_tape`.
+`io`, `vec`, `string`, `str_buf`, `hashmap`, `slab`, `hex`, `base64`, `sha256`, `json_tape` (a module since D-N19 in `rux-modules.md`).
 Reason: these are what other languages also ship in their standard library (I/O, growable
 arrays, strings and byte buffers, maps, handle slabs, codecs, hashing, JSON parsing).
 

@@ -13,6 +13,7 @@ one() {
 if [ $# -eq 2 ]; then one "$1" "$2"; exit 0; fi
 { for f in "$R"/stdlib/*/*.rux; do printf '%s\0%s\0' "$R/stdlib" "$f"; done
   for f in "$R"/selfhost/rux/*/*.rux; do printf '%s\0%s\0' "$R/selfhost/rux" "$f"; done
+  printf '%s\0%s\0' "$R" "$R/stdlib/json_tape.rux"
 } | xargs -0 -n 2 -P "${JOBS:-$(($(nproc) / 2 + 1))}" "$0" > "$W/all"
 grep '^FAIL' "$W/all" | sort
 pass=$(grep -c '^ok' "$W/all"); fail=$(grep -c '^FAIL' "$W/all")

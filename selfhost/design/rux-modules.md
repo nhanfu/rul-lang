@@ -83,6 +83,24 @@ Each decision has its reason, the other choice, and one consequence example.
   sends the reader to the wrong place; reading it would keep two formats alive. The `.rux` file is looked for in all directories first. Consequence example:
   with only `mods/old_ext.rxi`, `use mods.old_ext` gives ``a module is a `.rux` file, rename the `.rxi` file of this module to `.rux`: `mods.old_ext` ``; with a
   `mods/old_ext.rux` in a later `--lib` directory that file is taken and the `.rxi` file is ignored. The test needs one `.rxi` file, `tests/rux/mods/old_ext.rxi`, the only one left.
+- D-N18. `rulc` also looks in the root of its own tree, after `stdlib` and `selfhost/rux`; `check_rux.sh` does the same. A file directly in `stdlib` is then
+  `use stdlib.NAME`. Reason: a module name has two parts (D-N1), and a one-part `use NAME` is a proof certificate. Other choices: move the file to a
+  directory below `stdlib`, or make `use json_tape` a module when no certificate has that name, which gives one line two meanings. Consequence example:
+  `use stdlib.json_tape as json` loads `stdlib/json_tape.rux`; `use stdlib.base64` finds a file too and is refused with `a module holds only ...`, as that file still
+  has a `cap` line (section 5).
+- D-N19. `stdlib/json_tape.rux` is a module and no longer a program part for `rul link`. Its regions are private, so a program writes the text with
+  `json::src_put(i, c)`, calls `json::parse(n)`, and reads strings with `json::out_at(i)`; a key to look for is written with `json::out_put(i, c)`. The names, the results
+  and the error numbers of the other functions are the old ones. Outside the range `src_at` and `out_at` give -1. Reason: D-N7 and D-N10 allow
+  neither a public region nor `cap`, `export`, `data` and `slot`. Consequence example: `json.src[0] = u8(123)` becomes `json::src_put(0, 123)`; a program that linked the
+  old file with `import region json.src` must change to `use`.
+- D-N20. The memory of the JSON module is fixed: 524288 bytes of text, 524288 bytes of output, 524424 words of nodes. Reason: the proof kernel accepts every index of a fixed array
+  behind a guard, and the text limit is the one `parse` always had. The nodes cannot run out: a node takes at least two bytes
+  of text (its own and a separator), except for at most 64 open brackets and the last node, so 262208 nodes are enough. Other choice: regions that grow, as before.
+  Consequence example: a text of 524289 bytes gives -1, as before, and the caller must read a larger file in parts (section 6).
+- D-N21. The loops of the module have no `continue` and the parser is one function for each step. Reason: the proof does not support `continue` (D-N13), and one such statement
+  takes the proof from every program that uses the module. Consequence example: `rulc` checks the module alone with the proof kernel (60 facts), so a wrong index in it stops
+  the compilation. A program that reads a `data` text by index, as `json_import_basic` does, is itself outside the proof and is built with run-time checks. The new code was compared with
+  the old one on 6000 random texts, two thirds of them damaged: the same nodes, strings, numbers and error numbers.
 
 ## 2. How it works
 
@@ -115,11 +133,13 @@ Options of `rux`: `--lib=DIR` (may be repeated), `--module`, `--units` (lists th
 
 For D-N16 and D-N17: `mod_ext_rux` (red before: no file for this module) and `mod_ext_rxi_refused` (red before: the program was accepted).
 
+For D-N18 and D-N19: `json_import_basic` (red before: no file for this module `stdlib.json_tape`).
+
 Added with the implementation: `mod_items` (records, enums, structs, traits, constants), `mod_const`, `mod_shared`, `mod_requires`, `mod_proof_alone`,
 and the refusals `mod_private_region`, `mod_no_item`, `mod_slot_number`, `mod_leak_region`, `mod_leak_entry`, `mod_bad_item`, `mod_two_names`,
 `mod_owner`, `mod_bad_path`, `mod_type_in_module`.
 
-`selfhost/check_modules.sh` checks every library module alone, with the proof kernel.
+`selfhost/check_modules.sh` checks every library module alone, with the proof kernel: 53 since `json_tape` is one (52 before).
 
 The `.pre` lists are gone. In the `std_err_*` tests the uses are on line 2, which was empty, so the line numbers of the expected errors did not change.
 `net_epoll` has a golden `.rul` text with plain constant names, so its constants are now written in the test itself; `mod_const` uses `lib.net`.
@@ -128,5 +148,5 @@ The `.pre` lists are gone. In the `std_err_*` tests the uses are on line 2, whic
 
 - A module is a source file: there is no compiled form, so each program compiles its modules again.
 - `worker`, `coro`, `extern`, `data` and `chan` in a module; a private function (every `fn` of a module can be called).
-- `stdlib/*.rux` (`base64`, `vec`, ...) are linked modules of the older kind and were not changed.
+- The other files directly in `stdlib` (`base64`, `vec`, ...) are linked modules of the older kind (`cap`, `export fn`, `slot`) and were not changed; only `json_tape` is a module.
 - The compiler itself is still one file, `selfhost/rux.rux`. The seed has modules now (D-R9 in rux-refactor.md), so it can use the library.

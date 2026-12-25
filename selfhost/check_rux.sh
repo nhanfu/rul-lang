@@ -8,7 +8,7 @@
 #   NAME.link  line 1: another test whose .rux is compiled and linked with this one (`rul link`, entry main); line 2: text that `rul run` must print
 #   NAME.module  the program is a link module: only `rul link` verifies it (standalone vfy rejects imports and a missing entry)
 #   NAME.args  extra rux arguments (for example --target=any)
-# A test that has a `use DIRECTORY.FILE` finds the module in tests/rux, in stdlib or in selfhost/rux (design/rux-modules.md).
+# A test that has a `use DIRECTORY.FILE` finds the module in tests/rux, in stdlib, in selfhost/rux or in the root of the repository (design/rux-modules.md).
 #   NAME.proved  the obligations of the program must be written and accepted by the proof kernel, and the program
 #              compiled without the run-time index checks (--proved, as rulc does) must give NAME.out and NAME.code too
 #   NAME.absent  texts, one on each line, that must not occur in the output of `rux`: functions of a module that the program does not reach
@@ -27,7 +27,7 @@ T=$R/selfhost/tests/rux
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 pass=0; fail=0
-rux() { "$B/rux" "$@" "--lib=$R/stdlib" "--lib=$R/selfhost/rux"; }
+rux() { "$B/rux" "$@" "--lib=$R/stdlib" "--lib=$R/selfhost/rux" "--lib=$R"; }
 cd "$T" || exit 1
 bad() { echo "FAIL $1: $2"; fail=$((fail+1)); }
 bless=0
