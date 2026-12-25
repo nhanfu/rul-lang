@@ -35,7 +35,7 @@
 #
 # Regions: 0 = input image, 1 = stdout of the interpreted program (written at exit), 2 = globals, 3 = function table (5 words per
 # function: start, end, proof window base, window length, arity), 4 = value stack, 5 = call
-# stack (5 words per frame), 6 = node tables, 7 = interpreted region descriptors (5 words per
+# stack (6 words per frame), 6 = node tables, 7 = interpreted region descriptors (5 words per
 # slot: base, len, max, elem, role), 8 = interpreted region words, 9 = scan stack, 10 = our
 # error message buffer, 11 = stderr of the interpreted program (written at exit), 12 = the
 # program's stdin bytes, 13 = scratch for one of our arguments.
@@ -58,6 +58,7 @@ region r_err: u8 slot 10 min 0 max 1048576
 region r_stderr: u8 slot 11 min 0 max 268435456
 region r_stdin: u8 slot 12 min 0 max 268435456
 region r_arg: u8 slot 13 min 0 max 1048576
+region r_bound: i64 slot 14 min 0 max 65536
 
 # globals (region 2)
 const G_NN = 0
@@ -99,6 +100,7 @@ const G_CHT = 29
 const G_CHV = 30
 const G_CHFR = 31
 const G_CHGOT = 32
+const G_CUT = 33
 const FDT = 80
 # sockets: the largest payload of one native call, and the region 13 offset of a sockaddr
 const NETA = 1044480
@@ -159,6 +161,7 @@ const MAX_CALL_DEPTH = 4096
 const ERR_DIV = 1
 const ERR_LOOP = 2
 const ERR_DEPTH = 3
+const ERR_CALLS = 10
 const ERR_STATE = 4
 const ERR_REGION = 5
 const ERR_BOUNDS = 6
@@ -178,6 +181,8 @@ K_E_LOOP = "loop bound exceeded at Loop node #"
 K_E_LIMIT = ": back-edge limit "
 K_E_EXH = " exhausted"
 K_E_DEPTH = "call stack guard exceeded"
+K_E_CALLS = "call depth bound exceeded at Call node #"
+K_E_CALLS2 = ": more calls on the stack than an @depth(N) allows"
 K_E_STATE = "invalid operand state at node #"
 K_E_REGION = "region allocation or length constraint failed for slot #"
 K_E_BOUNDS = "region bounds out of range at node #"
@@ -364,6 +369,11 @@ fn tr::fail(code: i64) -> i64 {
   }
   if code == "ERR_DEPTH" {
     tr::emsg("K_E_DEPTH.off", "K_E_DEPTH.len")
+  }
+  if code == ERR_CALLS {
+    tr::emsg("K_E_CALLS.off", "K_E_CALLS.len")
+    tr::edec(r_globals[G_ENODE])
+    tr::emsg("K_E_CALLS2.off", "K_E_CALLS2.len")
   }
   if code == "ERR_REGION" {
     tr::emsg("K_E_REGION.off", "K_E_REGION.len")
@@ -725,6 +735,26 @@ fn tr::span(slot: i64, off: i64, len: i64) -> i64 {
 }
 
 # rinit(): declare the regions of the program (RegionDecl proofs); the minimum length is zeroed
+fn tr::bound_set(fid: i64, n: i64) -> i64 {
+  let len = len(r_bound)
+  if !(fid < len) {
+    grow(r_bound, fid + 1 - len)
+  }
+  r_bound[fid] = n
+  return 0
+}
+
+fn tr::bound_cut(fid: i64, frame: i64) -> i64 {
+  let cut = r_globals[G_CUT]
+  if fid < len(r_bound) {
+    let last = frame + r_bound[fid] - 1
+    if 0 < r_bound[fid] && last < cut {
+      return last
+    }
+  }
+  return cut
+}
+
 fn tr::rinit() -> i64 {
   var k
   var np
@@ -740,7 +770,7 @@ fn tr::rinit() -> i64 {
   loop {
     break if k == np
     if tr::pf(k, 0) == 15 {
-      tr::unsupported(15, k)
+      tr::bound_set(tr::pf(k, 1), tr::pf(k, 3))
     }
     if tr::pf(k, 0) == 6 {
       sl = tr::pf(k, 1)
@@ -3250,8 +3280,8 @@ fn tr::prep() -> i64 {
     grow(r_scan, need9 - len)
   }
   len = len(r_calls)
-  if len < 20485 {
-    grow(r_calls, 20485 - len)
+  if len < 24582 {
+    grow(r_calls, 24582 - len)
   }
   return 0
 }
@@ -3591,6 +3621,7 @@ fn tr::run() -> i64 {
   fb = 0
   rv = 0
   r_globals[G_DEPTH] = 0
+  r_globals[G_CUT] = MAX_CALL_DEPTH
   r_globals["G_PENDA"] = -1
   r_globals["G_PENDB"] = -1
   let hasf = 0 < r_globals[G_NFUNC]
@@ -3600,6 +3631,7 @@ fn tr::run() -> i64 {
     let eb = e * 5
     fs = r_funcs[eb]
     fe = r_funcs[eb + 1]
+    r_globals[G_CUT] = tr::bound_cut(e, 0)
     pc = fs + 1
   }
   if !hasf {
@@ -3758,6 +3790,11 @@ fn tr::run() -> i64 {
       if 4095 < dep {
         tr::fail("ERR_DEPTH")
       }
+      let cut = r_globals[G_CUT]
+      r_globals[G_CUT] = tr::bound_cut(cs, dep + 1)
+      if r_globals[G_CUT] < dep + 1 {
+        tr::fail(ERR_CALLS)
+      }
       if 0 < ar {
         let v0 = tr::nv(fb, fs, ap)
         r_vals[nfb + 0] = v0
@@ -3774,12 +3811,13 @@ fn tr::run() -> i64 {
         let v3 = tr::nv(fb, fs, pbv)
         r_vals[nfb + 3] = v3
       }
-      let sb = dep * 5
+      let sb = dep * 6
       r_calls[sb] = pc
       r_calls[sb + 1] = fs
       r_calls[sb + 2] = fe
       r_calls[sb + 3] = fb
       r_calls[sb + 4] = fid
+      r_calls[sb + 5] = cut
       r_globals[G_DEPTH] = dep + 1
       fs = cst + 0
       fe = cen + 0
@@ -3823,12 +3861,13 @@ fn tr::run() -> i64 {
       if top {
         let dq1 = dq - 1
         r_globals[G_DEPTH] = dq1
-        let rb = dq1 * 5
+        let rb = dq1 * 6
         let rpc = r_calls[rb]
         let rfs = r_calls[rb + 1]
         let rfe = r_calls[rb + 2]
         let rfb = r_calls[rb + 3]
         let rfid = r_calls[rb + 4]
+        r_globals[G_CUT] = r_calls[rb + 5]
         tr::setv(rfb, rfs, rpc, rv)
         pc = rpc + 1
         fs = rfs + 0
