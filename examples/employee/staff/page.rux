@@ -1,0 +1,351 @@
+use staff.out
+use stdlib.json_tape as json
+
+const SIZE = 8
+const RECORD_MAX = 4096
+const NAME_MAX = 128
+const ROLE_MAX = 64
+const KEY_ID = 0x6469
+const KEY_NAME = 0x656d616e
+const KEY_ROLE = 0x656c6f72
+const KEY_SALARY = 0x7972616c6173
+const E_READ = -1
+const E_FORM = -2
+const E_LONG = -3
+const E_JSON = -4
+const E_FIELD = -5
+const P_FD = 0
+const P_POS = 1
+const P_HAVE = 2
+const P_STATE = 3
+const P_SEEN = 4
+const P_BAD = 5
+const P_LEN = 6
+const S_START = 0
+const S_FIRST = 1
+const S_AFTER = 2
+const S_NEXT = 3
+const S_END = 4
+
+struct Employee {
+  id: i64,
+  salary: i64,
+  name_len: i64,
+  role_len: i64,
+  name: [u8; 128],
+  role: [u8; 64]
+}
+
+region cache: Employee len 8
+region page_buf: [u8; 65536]
+region page_run: [i64; 7]
+region page_from: [i64; 8]
+
+fn begin(fd: i64) -> i64 {
+  page_run[P_FD] = fd
+  page_run[P_POS] = 0
+  page_run[P_HAVE] = 0
+  page_run[P_STATE] = S_START
+  page_run[P_SEEN] = 0
+  page_run[P_BAD] = 0
+  return 0
+}
+
+fn peek() -> i64 {
+  if page_run[P_POS] >= page_run[P_HAVE] {
+    if page_run[P_FD] < 0 || page_run[P_HAVE] < 0 {
+      return -1
+    }
+    page_run[P_POS] = 0
+    let n = sys_read(page_run[P_FD], page_buf, 0, 65536)
+    page_run[P_HAVE] = n
+    if n < 1 {
+      page_run[P_FD] = -1
+      return -1
+    }
+  }
+  let i = page_run[P_POS]
+  if 0 <= i && i < 65536 {
+    return i64(page_buf[i])
+  }
+  return -1
+}
+
+fn skip() -> i64 {
+  page_run[P_POS] = page_run[P_POS] + 1
+  return 0
+}
+
+fn is_blank(c: i64) -> i64 {
+  if c == 32 || c == 9 || c == 10 || c == 13 {
+    return 1
+  }
+  return 0
+}
+
+fn next() -> i64 {
+  var n = 0
+  while n < 1000000 && is_blank(peek()) == 1 @bound(1000000) {
+    skip()
+    n += 1
+  }
+  return peek()
+}
+
+fn add(c: i64) -> i64 {
+  json::src_put(page_run[P_LEN], c)
+  page_run[P_LEN] = page_run[P_LEN] + 1
+  return 0
+}
+
+fn copy_record() -> i64 {
+  var n = 0
+  var depth = 0
+  var quoted = 0
+  var more = 1
+  while more == 1 && n < RECORD_MAX @bound(4096) {
+    let c = peek()
+    if c < 0 {
+      return E_FORM
+    }
+    add(c)
+    skip()
+    n += 1
+    if quoted == 2 {
+      quoted = 1
+    } else if quoted == 1 {
+      if c == 92 {
+        quoted = 2
+      }
+      if c == 34 {
+        quoted = 0
+      }
+    } else if c == 34 {
+      quoted = 1
+    } else if c == 123 || c == 91 {
+      depth += 1
+    } else if c == 125 || c == 93 {
+      depth -= 1
+      if depth == 0 {
+        more = 0
+      }
+    }
+  }
+  if more == 1 {
+    return E_LONG
+  }
+  return 1
+}
+
+fn finish() -> i64 {
+  skip()
+  if next() >= 0 {
+    return E_FORM
+  }
+  if page_run[P_HAVE] < 0 {
+    return E_READ
+  }
+  page_run[P_STATE] = S_END
+  return 0
+}
+
+fn next_record() -> i64 {
+  var c = next()
+  if page_run[P_HAVE] < 0 {
+    return E_READ
+  }
+  if page_run[P_STATE] == S_START {
+    if c < 0 {
+      page_run[P_STATE] = S_END
+      return 0
+    }
+    if c != 91 {
+      return E_FORM
+    }
+    skip()
+    c = next()
+    page_run[P_STATE] = S_FIRST
+  }
+  if page_run[P_STATE] == S_FIRST && c == 93 {
+    return finish()
+  }
+  if page_run[P_STATE] == S_AFTER {
+    if c == 93 {
+      return finish()
+    }
+    if c != 44 {
+      return E_FORM
+    }
+    skip()
+    c = next()
+  }
+  if c != 123 {
+    return E_FORM
+  }
+  page_run[P_STATE] = S_AFTER
+  return copy_record()
+}
+
+fn field(k: i64, key: i64) -> i64 {
+  var w = key
+  var n = 0
+  while w != 0 @bound(8) {
+    json::out_put(n, w & 255)
+    w = w >> 8
+    n += 1
+  }
+  return json::obj_find_key(json::arr_get(0, k), 0, n)
+}
+
+fn read_int(k: i64, key: i64) -> i64 {
+  let v = json::read_i64(field(k, key))
+  if json::last_status() != 0 {
+    page_run[P_BAD] = 1
+  }
+  return v
+}
+
+fn read_text(k: i64, key: i64, most: i64) -> i64 {
+  let n = json::unescape_str(field(k, key), 0)
+  if n < 0 || most < n {
+    page_run[P_BAD] = 1
+    return 0
+  }
+  return n
+}
+
+fn decode(k: i64) -> i64 {
+  if k < 0 || 7 < k {
+    return 0
+  }
+  page_run[P_BAD] = 0
+  let id = read_int(k, KEY_ID)
+  cache[k].id = id
+  let salary = read_int(k, KEY_SALARY)
+  cache[k].salary = salary
+  let n = read_text(k, KEY_NAME, NAME_MAX)
+  cache[k].name_len = n
+  var i = 0
+  while 0 <= i && i < n && i < 128 @bound(128) {
+    cache[k].name[i] = u8(json::out_at(i) & 255)
+    i += 1
+  }
+  let m = read_text(k, KEY_ROLE, ROLE_MAX)
+  cache[k].role_len = m
+  i = 0
+  while 0 <= i && i < m && i < 64 @bound(64) {
+    cache[k].role[i] = u8(json::out_at(i) & 255)
+    i += 1
+  }
+  return page_run[P_BAD]
+}
+
+fn bad_record(n: i64) -> i64 {
+  let at = json::stopped_at()
+  var k = 0
+  while 0 <= k && k < 7 && k < n - 1 @bound(8) {
+    if at < page_from[k + 1] {
+      return k
+    }
+    k += 1
+  }
+  return k
+}
+
+fn fill() -> i64 {
+  var n = 0
+  var got = 1
+  page_run[P_LEN] = 0
+  add(91)
+  if page_run[P_STATE] == S_END {
+    return 0
+  }
+  while got == 1 && 0 <= n && n < 8 @bound(8) {
+    if 0 < n {
+      add(44)
+    }
+    page_from[n] = page_run[P_LEN]
+    got = next_record()
+    if got == 1 {
+      n += 1
+    }
+  }
+  if got < 0 {
+    page_run[P_SEEN] = page_run[P_SEEN] + n + 1
+    if page_run[P_HAVE] < 0 {
+      return E_READ
+    }
+    return got
+  }
+  if n == 0 {
+    return 0
+  }
+  if n < 8 {
+    page_run[P_LEN] = page_run[P_LEN] - 1
+  }
+  add(93)
+  if json::parse(page_run[P_LEN]) < 0 {
+    page_run[P_SEEN] = page_run[P_SEEN] + bad_record(n) + 1
+    return E_JSON
+  }
+  var k = 0
+  while k < n @bound(8) {
+    page_run[P_SEEN] = page_run[P_SEEN] + 1
+    if decode(k) != 0 {
+      return E_FIELD
+    }
+    k += 1
+  }
+  return n
+}
+
+fn seen() -> i64 {
+  return page_run[P_SEEN]
+}
+
+fn id(k: i64) -> i64 {
+  if 0 <= k && k < 8 {
+    return cache[k].id
+  }
+  return -1
+}
+
+fn show(k: i64) -> i64 {
+  if k < 0 || 7 < k {
+    return 0
+  }
+  out::number(cache[k].id)
+  out::put(9)
+  var i = 0
+  while 0 <= i && i < cache[k].name_len && i < 128 @bound(128) {
+    out::shown(i64(cache[k].name[i]))
+    i += 1
+  }
+  out::put(9)
+  i = 0
+  while 0 <= i && i < cache[k].role_len && i < 64 @bound(64) {
+    out::shown(i64(cache[k].role[i]))
+    i += 1
+  }
+  out::put(9)
+  out::number(cache[k].salary)
+  return out::put(10)
+}
+
+fn record_start(k: i64) -> i64 {
+  return json::node_off(json::arr_get(0, k))
+}
+
+fn record_end(k: i64) -> i64 {
+  let v = json::arr_get(0, k)
+  return json::node_off(v) + json::node_len(v)
+}
+
+fn value_start(k: i64, key: i64) -> i64 {
+  return json::node_off(field(k, key))
+}
+
+fn value_end(k: i64, key: i64) -> i64 {
+  let v = field(k, key)
+  return json::node_off(v) + json::node_len(v)
+}

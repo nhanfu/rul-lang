@@ -90,7 +90,7 @@ Each decision has its reason, the other choice, and one consequence example.
   has a `cap` line (section 5).
 - D-N19. `stdlib/json_tape.rux` is a module and no longer a program part for `rul link`. Its regions are private, so a program writes the text with
   `json::src_put(i, c)`, calls `json::parse(n)`, and reads strings with `json::out_at(i)`; a key to look for is written with `json::out_put(i, c)`. The names, the results
-  and the error numbers of the other functions are the old ones. Outside the range `src_at` and `out_at` give -1. Reason: D-N7 and D-N10 allow
+  and the error numbers of the other functions are the old ones. Outside the range `src_at` and `out_at` give -1. New is `json::stopped_at()`, the byte where the last `parse` stopped. Reason: D-N7 and D-N10 allow
   neither a public region nor `cap`, `export`, `data` and `slot`. Consequence example: `json.src[0] = u8(123)` becomes `json::src_put(0, 123)`; a program that linked the
   old file with `import region json.src` must change to `use`.
 - D-N20. The memory of the JSON module is fixed: 524288 bytes of text, 524288 bytes of output, 524424 words of nodes. Reason: the proof kernel accepts every index of a fixed array
@@ -150,3 +150,63 @@ The `.pre` lists are gone. In the `std_err_*` tests the uses are on line 2, whic
 - `worker`, `coro`, `extern`, `data` and `chan` in a module; a private function (every `fn` of a module can be called).
 - The other files directly in `stdlib` (`base64`, `vec`, ...) are linked modules of the older kind (`cap`, `export fn`, `slot`) and were not changed; only `json_tape` is a module.
 - The compiler itself is still one file, `selfhost/rux.rux`. The seed has modules now (D-R9 in rux-refactor.md), so it can use the library.
+
+## 6. An example: the employee program
+
+`examples/employee/employee.rux` keeps employees in a JSON file. Build: `selfhost/build/rulc examples/employee/employee.rux employee`.
+
+```
+usage: employee FILE COMMAND
+  employee FILE add ID NAME ROLE SALARY
+  employee FILE list
+  employee FILE find ID
+  employee FILE update ID name|role|salary VALUE
+  employee FILE remove ID
+```
+
+Decided by the user: the file is always an argument, and the 8 employees in memory are a cache and not the limit of the data. The rest was decided here. Each decision has its
+reason, the other choice where there was one, and one consequence example.
+
+- D-E1. The file comes first, then the command, then the ID. Reason: the file is in every command, so it has one place. Other choice: the command first, as in `git`.
+  Consequence example: in a shell, `employee staff.json find 9` becomes `employee staff.json remove 9` by changing one word.
+- D-E2. The file is one JSON array of objects with `id`, `name`, `role` and `salary`. Reason: other programs read and write it too. Other choice: one object on each line, which is
+  easier to split but is not one JSON text. Consequence example: `python3 -m json.tool staff.json` reads the file. A file of 0 bytes counts as an empty list.
+- D-E3. Every command reads the file once from start to end, 65536 bytes at a time, and holds one page of at most 8 employees (`cache: Employee len 8` in
+  `staff/page.rux`). The text of the page is put together as `[a,b,...]` and given to the JSON module; then the next page takes its place. Reason: the memory does not depend on the size
+  of the file. Other choices: read the whole file into the JSON module, which ends at 524288 bytes, or keep an index file, which can disagree with the data.
+  Consequence example: `find 9` takes one page of 8 and a second one; a file of 60000 employees (more than 2 MB) works, and each command reads all of it.
+- D-E4. Limits: an object has at most 4096 bytes, so the JSON text of a page has at most 8 * 4096 + 9 = 32777 bytes and at most about 16400 nodes, far below
+  the limits of D-N20. A name has at most 128 bytes, a role 64, a number 64 bits. At most 1000000 blanks before an object and 8000000 employees. Each limit
+  has a message; none cuts data off. Reason: every loop then has a bound, so the program needs no capability `DIVERGE` and always ends.
+  Consequence example: a name of 129 bytes in the file stops the command with the number of the employee, where a shorter copy would show a wrong name.
+- D-E5. A change writes `FILE.tmp` during the one pass and then renames it to `FILE`. Reason: a reader sees the old file or the new one, never half of one, and an
+  error in the middle leaves the old file. Other choice: write into the file itself, which fails when an object gets longer. Consequence example: `add` with an ID that exists in the
+  last page has already written the other pages; it removes `FILE.tmp`, and `FILE` has the same bytes as before.
+- D-E6. `FILE.tmp` is created only if it does not exist, and before `FILE` is read. It is thus a lock. Reason: two changes at the same time would each start from
+  the old file, and one would be lost. Consequence example: a second `add` during a long `add` stops with `FILE.tmp exists`. After a crash the user must remove
+  `FILE.tmp`; the message says so. `list` and `find` do not need the lock.
+- D-E7. An object that is not changed is copied byte for byte, and an update replaces only the bytes of the value. Reason: the program must not lose fields it does not know. Other choice: write each object
+  again from the cache. Consequence example: with `"team": {...}` in an object, `update 3 salary 60` keeps it; only the blanks and line ends between the objects become uniform.
+  An update that would make an object longer than 4096 bytes is refused, because the program could not read the file again.
+- D-E8. The user gives the ID, a whole number with at most 18 digits; `add` refuses one that exists. Reason: the number of an employee usually comes from elsewhere. Other choice: the highest ID plus
+  one, which gives the ID of a removed employee to a new one. Consequence example: `add 7 ...` twice: the second one ends with exit code 1.
+- D-E9. IDs that are twice in a file made by another program are not reported. `find`, `update` and `remove` take all of them. Reason: a check needs all IDs in memory. Consequence
+  example: with two employees 7, `find 7` prints two lines and `remove 7` removes both.
+- D-E10. Output is one line for each employee, `ID TAB NAME TAB ROLE TAB SALARY`; control characters are shown as `?`. A change prints nothing. Reason: `cut` and `sort` can read it, and a name cannot
+  send commands to the terminal or make a second line. Consequence example: a name with a line end is shown as `Ann?`, and the file keeps it.
+- D-E11. Exit codes: 0 done, 1 no such employee or the ID exists, 2 wrong arguments, 3 the file cannot be read, written or understood. Reason: a script can tell "not
+  there" from "broken". Consequence example: `employee staff.json find 9 || ...` with code 3 must not lead to an `add`. `list` may have printed pages before the damaged one.
+- D-E12. A missing file is an empty list only for `add`. Reason: a wrong name for the file should not look like an empty company. Consequence example: `list` on `staf.json` ends with
+  `cannot open FILE`; `add` makes the file, readable by its owner only (mode 600), because it holds salaries. An existing file keeps its mode, but not its owner,
+  and a symbolic link is replaced by a file.
+- D-E13. `rename`, `unlink` and `chmod` are functions of the C library (`cap FFI`). Reason: Rux has no built-in for them, and a new instruction is not worth one program. Consequence
+  example: the program runs on Linux with glibc only. It does not call `fsync`: after a loss of power, not after a crash of the program, the last change may be missing or the file may be empty.
+- D-E14. The reader, the text fields and the output are modules (`staff/page.rux`, `staff/field.rux`, `staff/out.rux`); the program holds the messages and the commands. Reason: the proof kernel
+  accepts the modules alone (319, 117 and 102 facts), and a program with `data` texts is outside the proof. Consequence example: a wrong index into the
+  cache stops the compilation; an index into the messages is checked when the program runs.
+- D-E15. The tests are a script of their own, `selfhost/check_employee.sh`. Reason: each one runs the program several times on one file and looks at the file after it;
+  `check_rux.sh` runs a program once and compares its output. Consequence example: `app_paged_find` makes 20 employees and asks for number 9 and number 20.
+
+Tests: `app_add_list` and `app_paged_find` (red before: the program did not exist), `app_new_file` and `app_long_object` (red with the first version: mode 644; an update made an object
+too long to read), `app_pages` (0, 1, 7, 8, 9, 16 and 17 employees), `app_update`, `app_remove`, `app_other_fields`, `app_refused_change`, `app_bad_file`, `app_busy`, `app_large_file`.
+Also compared once with a model in Python: 3600 random commands and 3000 damaged files. The only difference was a number above 64 bits, which the program refuses (D-E4).

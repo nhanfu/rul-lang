@@ -1,0 +1,479 @@
+cap STDIO | FS_READ | FS_WRITE | FFI
+
+use staff.field
+use staff.out
+use staff.page
+
+extern "libc.so.6" fn rename(nul, nul) -> i64
+extern "libc.so.6" fn unlink(nul) -> i64
+extern "libc.so.6" fn chmod(nul, i64) -> i64
+
+const LIST = 0
+const FIND = 1
+const ADD = 2
+const UPDATE = 3
+const REMOVE = 4
+const PATH_MAX = 4000
+const ARG_MAX = 1024
+const NUMBER_MAX = 18
+const NEW_FLAGS = 193
+const NOT_FOUND = -2
+const EXISTS = -17
+
+region path: u8 slot 0 len 4096
+region temp: u8 slot 1 len 4096
+region arg: u8 slot 2 len 1024
+region info: i64 slot 3 len 8
+region state: i64 slot 4 len 8
+
+const PATH_LEN = 0
+const ARG_LEN = 1
+const FOUND = 2
+const WRITTEN = 3
+const TEMP_FD = 4
+const FILE_FD = 5
+
+data words {
+  W_LIST = "list"
+  W_FIND = "find"
+  W_ADD = "add"
+  W_UPDATE = "update"
+  W_REMOVE = "remove"
+  W_NAME = "name"
+  W_ROLE = "role"
+  W_SALARY = "salary"
+  T_USAGE = "usage: employee FILE COMMAND\n  employee FILE add ID NAME ROLE SALARY\n  employee FILE list\n  employee FILE find ID\n  employee FILE update ID name|role|salary VALUE\n  employee FILE remove ID\n"
+  T_APP = "employee: "
+  T_PATH = "the name of the file must have 1 to 4000 bytes"
+  T_ID = "ID must be a whole number from 0 to 999999999999999999"
+  T_SALARY = "SALARY must be a whole number from 0 to 999999999999999999"
+  T_NAME = "NAME must be UTF-8 text of 1 to 128 bytes"
+  T_ROLE = "ROLE must be UTF-8 text of 1 to 64 bytes"
+  T_FIELD = "the field to update must be name, role or salary"
+  T_NONE = "no employee has this ID"
+  T_TAKEN = "an employee with this ID exists"
+  T_BUSY = "FILE.tmp exists: another change is running, or one was stopped; remove FILE.tmp if none is running"
+  T_TEMP = "cannot create FILE.tmp"
+  T_OPEN = "cannot open FILE"
+  T_WRITE = "cannot write; FILE is not changed"
+  T_GROWN = "the changed object would have more than 4096 bytes"
+  T_MANY = "FILE has more than 8000000 employees"
+  T_AT = " (employee number "
+  T_IN = " in FILE)"
+  T_READ = "cannot read FILE"
+  T_FORM = "FILE is not a JSON array of objects"
+  T_LONG = "an object has more than 4096 bytes, or 1000000 blanks precede it"
+  T_JSON = "an object is not valid JSON"
+  T_PART = "an object needs whole numbers id and salary, a name of at most 128 bytes and a role of at most 64"
+  J_OPEN = "[\n  "
+  J_NEXT = ",\n  "
+  J_CLOSE = "\n]\n"
+  J_EMPTY = "[]\n"
+  J_ID = "{\"id\": "
+  J_NAME = ", \"name\": \""
+  J_ROLE = "\", \"role\": \""
+  J_SALARY = "\", \"salary\": "
+}
+
+fn text(off: i64, n: i64) -> i64 {
+  var i = 0
+  while i < n @bound(1024) {
+    out::put(i64(words[off + i]))
+    i += 1
+  }
+  return 0
+}
+
+fn drop_temp() -> i64 {
+  if state[TEMP_FD] >= 0 {
+    sys_close(state[TEMP_FD])
+    state[TEMP_FD] = -1
+    unlink(nul(temp, 0, state[PATH_LEN] + 5))
+  }
+  return 0
+}
+
+fn stop(code: i64, off: i64, n: i64) -> i64 {
+  drop_temp()
+  out::begin(2)
+  text(T_APP.off, T_APP.len)
+  text(off, n)
+  out::put(10)
+  out::flush()
+  sys_exit(code)
+  return 0
+}
+
+fn usage() -> i64 {
+  out::begin(2)
+  text(T_USAGE.off, T_USAGE.len)
+  out::flush()
+  sys_exit(2)
+  return 0
+}
+
+fn stop_page(e: i64) -> i64 {
+  drop_temp()
+  out::begin(2)
+  text(T_APP.off, T_APP.len)
+  if e == page::E_READ {
+    text(T_READ.off, T_READ.len)
+  }
+  if e == page::E_FORM {
+    text(T_FORM.off, T_FORM.len)
+  }
+  if e == page::E_LONG {
+    text(T_LONG.off, T_LONG.len)
+  }
+  if e == page::E_JSON {
+    text(T_JSON.off, T_JSON.len)
+  }
+  if e == page::E_FIELD {
+    text(T_PART.off, T_PART.len)
+  }
+  if e != page::E_READ {
+    text(T_AT.off, T_AT.len)
+    out::number(page::seen())
+    text(T_IN.off, T_IN.len)
+  }
+  out::put(10)
+  out::flush()
+  sys_exit(3)
+  return 0
+}
+
+fn read_arg(i: i64) -> i64 {
+  state[ARG_LEN] = sys_argv(i, arg, 0, ARG_MAX)
+  return state[ARG_LEN]
+}
+
+fn arg_is(off: i64, n: i64) -> i64 {
+  if state[ARG_LEN] != n {
+    return 0
+  }
+  var i = 0
+  while i < n @bound(16) {
+    if arg[i] != words[off + i] {
+      return 0
+    }
+    i += 1
+  }
+  return 1
+}
+
+fn arg_number(i: i64) -> i64 {
+  let n = read_arg(i)
+  var v = 0
+  var k = 0
+  if n < 1 || NUMBER_MAX < n {
+    return -1
+  }
+  while k < n @bound(18) {
+    let c = i64(arg[k])
+    if c < 48 || 57 < c {
+      return -1
+    }
+    v = v * 10 + c - 48
+    k += 1
+  }
+  return v
+}
+
+fn arg_id() -> i64 {
+  let id = arg_number(2)
+  if id < 0 {
+    stop(2, T_ID.off, T_ID.len)
+  }
+  return id
+}
+
+fn arg_salary(i: i64) -> i64 {
+  let v = arg_number(i)
+  if v < 0 {
+    stop(2, T_SALARY.off, T_SALARY.len)
+  }
+  return v
+}
+
+fn arg_text(i: i64, k: i64, most: i64) -> i64 {
+  let n = read_arg(i)
+  field::clear(k)
+  if n < 1 || most < n {
+    return 0
+  }
+  var j = 0
+  while j < n @bound(128) {
+    if field::put(k, i64(arg[j])) != 0 {
+      return 0
+    }
+    j += 1
+  }
+  if field::check(k) != n {
+    return 0
+  }
+  return 1
+}
+
+fn arg_name(i: i64) -> i64 {
+  if arg_text(i, field::NAME, page::NAME_MAX) == 0 {
+    stop(2, T_NAME.off, T_NAME.len)
+  }
+  return page::KEY_NAME
+}
+
+fn arg_role(i: i64) -> i64 {
+  if arg_text(i, field::ROLE, page::ROLE_MAX) == 0 {
+    stop(2, T_ROLE.off, T_ROLE.len)
+  }
+  return page::KEY_ROLE
+}
+
+fn read_path() -> i64 {
+  let n = sys_argv(0, path, 0, PATH_MAX)
+  if n < 1 {
+    stop(2, T_PATH.off, T_PATH.len)
+  }
+  state[PATH_LEN] = n
+  var i = 0
+  while i < n @bound(4000) {
+    temp[i] = path[i]
+    i += 1
+  }
+  temp[n] = u8(46)
+  temp[n + 1] = u8(116)
+  temp[n + 2] = u8(109)
+  temp[n + 3] = u8(112)
+  return n
+}
+
+fn open_temp() -> i64 {
+  let n = state[PATH_LEN]
+  let fd = sys_open_at(AT_FDCWD, temp, 0, n + 4, NEW_FLAGS, 384)
+  if fd == EXISTS {
+    stop(3, T_BUSY.off, T_BUSY.len)
+  }
+  if fd < 0 {
+    stop(3, T_TEMP.off, T_TEMP.len)
+  }
+  state[TEMP_FD] = fd
+  return 0
+}
+
+fn open_file(command: i64) -> i64 {
+  let fd = sys_open_at(AT_FDCWD, path, 0, state[PATH_LEN], O_RDONLY, 0)
+  if fd < 0 && (fd != NOT_FOUND || command != ADD) {
+    stop(3, T_OPEN.off, T_OPEN.len)
+  }
+  state[FILE_FD] = fd
+  var mode = 384
+  if fd >= 0 {
+    if sys_fstat(fd, info, 0) != 0 {
+      stop(3, T_READ.off, T_READ.len)
+    }
+    mode = info[1] & 511
+  }
+  if state[TEMP_FD] >= 0 {
+    if chmod(nul(temp, 0, state[PATH_LEN] + 5), mode) != 0 {
+      stop(3, T_TEMP.off, T_TEMP.len)
+    }
+  }
+  page::begin(fd)
+  return 0
+}
+
+fn separate() -> i64 {
+  if state[WRITTEN] == 0 {
+    text(J_OPEN.off, J_OPEN.len)
+  } else {
+    text(J_NEXT.off, J_NEXT.len)
+  }
+  state[WRITTEN] = 1
+  return 0
+}
+
+fn copy(k: i64) -> i64 {
+  separate()
+  return out::source(page::record_start(k), page::record_end(k))
+}
+
+fn write_value(key: i64, salary: i64) -> i64 {
+  if key == page::KEY_SALARY {
+    return out::number(salary)
+  }
+  if key == page::KEY_NAME {
+    return field::write(field::NAME)
+  }
+  return field::write(field::ROLE)
+}
+
+fn value_size(key: i64) -> i64 {
+  if key == page::KEY_SALARY {
+    return NUMBER_MAX
+  }
+  if key == page::KEY_NAME {
+    return field::size(field::NAME)
+  }
+  return field::size(field::ROLE)
+}
+
+fn change(k: i64, key: i64, salary: i64) -> i64 {
+  let from = page::record_start(k)
+  let left = page::value_start(k, key)
+  let right = page::value_end(k, key)
+  let end = page::record_end(k)
+  if page::RECORD_MAX < left - from + value_size(key) + end - right {
+    stop(3, T_GROWN.off, T_GROWN.len)
+  }
+  separate()
+  out::source(from, left)
+  write_value(key, salary)
+  return out::source(right, end)
+}
+
+fn write_new(id: i64, salary: i64) -> i64 {
+  separate()
+  text(J_ID.off, J_ID.len)
+  out::number(id)
+  text(J_NAME.off, J_NAME.len)
+  field::write(field::NAME)
+  text(J_ROLE.off, J_ROLE.len)
+  field::write(field::ROLE)
+  text(J_SALARY.off, J_SALARY.len)
+  out::number(salary)
+  return out::put(125)
+}
+
+fn visit(k: i64, command: i64, id: i64) -> i64 {
+  if command == LIST {
+    return page::show(k)
+  }
+  let hit = page::id(k) == id
+  if hit {
+    state[FOUND] = 1
+  }
+  if command == FIND {
+    if hit {
+      page::show(k)
+    }
+    return 0
+  }
+  if command == ADD && hit {
+    stop(1, T_TAKEN.off, T_TAKEN.len)
+  }
+  if hit {
+    return 1
+  }
+  return copy(k)
+}
+
+fn scan(command: i64, id: i64, key: i64, salary: i64) -> i64 {
+  var n = page::SIZE
+  var pages = 0
+  while n == page::SIZE && pages < 1000000 @bound(1000000) {
+    n = page::fill()
+    if n < 0 {
+      if command == FIND || command == LIST {
+        out::flush()
+      }
+      stop_page(n)
+    }
+    var k = 0
+    while k < n @bound(8) {
+      if visit(k, command, id) == 1 && command == UPDATE {
+        change(k, key, salary)
+      }
+      k += 1
+    }
+    pages += 1
+  }
+  if n == page::SIZE {
+    if page::fill() != 0 {
+      stop(3, T_MANY.off, T_MANY.len)
+    }
+  }
+  if command != ADD && command != LIST && state[FOUND] == 0 {
+    stop(1, T_NONE.off, T_NONE.len)
+  }
+  return 0
+}
+
+fn read_only(command: i64, id: i64) -> i64 {
+  open_file(command)
+  out::begin(1)
+  scan(command, id, 0, 0)
+  if out::flush() != 0 {
+    stop(3, T_WRITE.off, T_WRITE.len)
+  }
+  return 0
+}
+
+fn rewrite(command: i64, id: i64, key: i64, salary: i64) -> i64 {
+  open_temp()
+  open_file(command)
+  out::begin(state[TEMP_FD])
+  scan(command, id, key, salary)
+  if command == ADD {
+    write_new(id, salary)
+  }
+  if state[WRITTEN] == 0 {
+    text(J_EMPTY.off, J_EMPTY.len)
+  } else {
+    text(J_CLOSE.off, J_CLOSE.len)
+  }
+  if out::flush() != 0 {
+    stop(3, T_WRITE.off, T_WRITE.len)
+  }
+  if sys_close(state[TEMP_FD]) != 0 {
+    stop(3, T_WRITE.off, T_WRITE.len)
+  }
+  let n = state[PATH_LEN] + 1
+  if rename(nul(temp, 0, n + 4), nul(path, 0, n)) != 0 {
+    stop(3, T_WRITE.off, T_WRITE.len)
+  }
+  return 0
+}
+
+fn update(id: i64) -> i64 {
+  read_arg(3)
+  if arg_is(W_NAME.off, W_NAME.len) == 1 {
+    return rewrite(UPDATE, id, arg_name(4), 0)
+  }
+  if arg_is(W_ROLE.off, W_ROLE.len) == 1 {
+    return rewrite(UPDATE, id, arg_role(4), 0)
+  }
+  if arg_is(W_SALARY.off, W_SALARY.len) == 1 {
+    return rewrite(UPDATE, id, page::KEY_SALARY, arg_salary(4))
+  }
+  return stop(2, T_FIELD.off, T_FIELD.len)
+}
+
+fn add(id: i64) -> i64 {
+  arg_name(3)
+  arg_role(4)
+  return rewrite(ADD, id, 0, arg_salary(5))
+}
+
+entry fn main() -> i64 {
+  let n = sys_argc()
+  state[TEMP_FD] = -1
+  if n < 2 {
+    usage()
+  }
+  read_path()
+  read_arg(1)
+  if n == 2 && arg_is(W_LIST.off, W_LIST.len) == 1 {
+    read_only(LIST, 0)
+  } else if n == 3 && arg_is(W_FIND.off, W_FIND.len) == 1 {
+    read_only(FIND, arg_id())
+  } else if n == 6 && arg_is(W_ADD.off, W_ADD.len) == 1 {
+    add(arg_id())
+  } else if n == 5 && arg_is(W_UPDATE.off, W_UPDATE.len) == 1 {
+    update(arg_id())
+  } else if n == 3 && arg_is(W_REMOVE.off, W_REMOVE.len) == 1 {
+    rewrite(REMOVE, arg_id(), 0, 0)
+  } else {
+    usage()
+  }
+  sys_exit(0)
+  return 0
+}
