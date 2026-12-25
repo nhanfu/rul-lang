@@ -1,5 +1,6 @@
 use staff.out
 use stdlib.json_tape as json
+use rux.arena { Arena, Text }
 
 const SIZE = 8
 const RECORD_MAX = 4096
@@ -27,15 +28,16 @@ const S_AFTER = 2
 const S_NEXT = 3
 const S_END = 4
 
+struct Words { byte: u8 }
+
 struct Employee {
   id: i64,
   salary: i64,
-  name_len: i64,
-  role_len: i64,
-  name: [u8; 1000],
-  role: [u8; 500]
+  name: Text<Words>,
+  role: Text<Words>
 }
 
+region words: Arena<Words>
 region cache: Employee len 8
 region page_buf: [u8; 65536]
 region page_run: [i64; 7]
@@ -205,11 +207,20 @@ fn read_int(k: i64, key: i64) -> i64 {
   return v
 }
 
-fn read_text(k: i64, key: i64, most: i64) -> i64 {
-  let n = json::unescape_str(field(k, key), 0)
+fn read_text(s: Text<Words>, value: i64, most: i64) -> i64 {
+  let n = json::unescape_str(value, 0)
+  arena::clear(words, s)
   if n < 0 || most < n {
     page_run[P_BAD] = 1
     return 0
+  }
+  var i = 0
+  while i < n @bound(1000) {
+    if arena::push(words, s, u8(json::out_at(i) & 255)) != 1 {
+      page_run[P_BAD] = 1
+      return 0
+    }
+    i += 1
   }
   return n
 }
@@ -223,20 +234,8 @@ fn decode(k: i64) -> i64 {
   cache[k].id = id
   let salary = read_int(k, KEY_SALARY)
   cache[k].salary = salary
-  let n = read_text(k, KEY_NAME, NAME_MAX)
-  cache[k].name_len = n
-  var i = 0
-  while 0 <= i && i < n && i < 1000 @bound(1000) {
-    cache[k].name[i] = u8(json::out_at(i) & 255)
-    i += 1
-  }
-  let m = read_text(k, KEY_ROLE, ROLE_MAX)
-  cache[k].role_len = m
-  i = 0
-  while 0 <= i && i < m && i < 500 @bound(500) {
-    cache[k].role[i] = u8(json::out_at(i) & 255)
-    i += 1
-  }
+  read_text(cache[k].name, field(k, KEY_NAME), NAME_MAX)
+  read_text(cache[k].role, field(k, KEY_ROLE), ROLE_MAX)
   return page_run[P_BAD]
 }
 
@@ -310,23 +309,25 @@ fn id(k: i64) -> i64 {
   return -1
 }
 
+fn show_text(s: Text<Words>) -> i64 {
+  let n = arena::len(words, s)
+  var i = 0
+  while i < n @bound(1024) {
+    out::shown(arena::at(words, s, i))
+    i += 1
+  }
+  return n
+}
+
 fn show(k: i64) -> i64 {
   if k < 0 || 7 < k {
     return 0
   }
   out::number(cache[k].id)
   out::put(9)
-  var i = 0
-  while 0 <= i && i < cache[k].name_len && i < 1000 @bound(1000) {
-    out::shown(i64(cache[k].name[i]))
-    i += 1
-  }
+  show_text(cache[k].name)
   out::put(9)
-  i = 0
-  while 0 <= i && i < cache[k].role_len && i < 500 @bound(500) {
-    out::shown(i64(cache[k].role[i]))
-    i += 1
-  }
+  show_text(cache[k].role)
   out::put(9)
   out::number(cache[k].salary)
   return out::put(10)
