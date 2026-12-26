@@ -1,6 +1,7 @@
 import os
 import random
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 
 import corpus
 import mutate
@@ -138,7 +139,17 @@ def edges():
         yield "coefficient-%d" % steps, file(block("f", (), "1", ["zero", "loop 1 4095", "loop 2 %d" % steps], 3))
 
 
+def cases(threads):
+    programs = corpus.module(os.path.join(FOLDER, "test_programs.py"), "test_programs")
+    names = [name for name, want in programs.cases()]
+    for name, text in zip(names, threads.map(programs.certificate, names)):
+        if text is not None:
+            yield "cost cases", "cost-case:" + name, text.encode()
+
+
 def collect(pool):
+    with ThreadPoolExecutor(corpus.JOBS) as threads:
+        yield from cases(threads)
     good = []
     for name, verdict, data in test_extension.examples():
         yield "cost examples", "cost-example:" + name, data

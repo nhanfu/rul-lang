@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,11 +16,11 @@ COUNTER = os.path.join(HERE, "interpret.py")
 STEP = re.compile(r"\s+(let |var |return|break|continue|[a-z]\w*(\[[^]]*\])? [-+*]?= |[a-z]\w*\().*[^{]\Z")
 
 
-def certificate(path):
+def certificate(path, folder):
     with open(path) as f:
         text = f.read()
     for flag in ("--oblig", "--oblig-jumps"):
-        made = subprocess.run([RUX, path, flag], input=text, capture_output=True, text=True)
+        made = subprocess.run([RUX, path, flag, "--lib=" + folder], input=text, capture_output=True, text=True)
         if made.returncode == 0:
             return made.stdout
     return None
@@ -48,11 +49,26 @@ def shorter(text):
             yield number, "\n".join(lines[:number] + lines[number + 1:])
 
 
+def other_calls(text):
+    lines = text.split("\n")
+    blocks = [line.split()[1] for line in lines if line.startswith("cost ")]
+    for number, line in enumerate(lines):
+        words = line.split(" ")
+        if words[0] != "part" or words[2] != "call":
+            continue
+        changes = [" ".join(words[:3] + [name] + words[4:]) for name in blocks if name != words[3]]
+        if line.count(" | ") > 1:
+            changes.append(re.sub(r" \| [^|]* \| ", " | ", line, count=1))
+        for change in changes:
+            yield number, "\n".join(lines[:number] + [change] + lines[number + 1:])
+
+
 def one(name):
     path = os.path.join(HERE, name + ".rux")
-    faults, count = [], dict(blocks=0, runs=0, fewer=0, more=0)
+    folder = os.path.dirname(path)
+    faults, count = [], dict(blocks=0, runs=0, fewer=0, more=0, calls=0)
     with tempfile.TemporaryDirectory() as work:
-        text = certificate(path)
+        text = certificate(path, folder)
         if text is None:
             return ["no certificate"], count
         blocks = len(re.findall(r"^cost ", text, re.M))
@@ -65,13 +81,20 @@ def one(name):
             count["runs"] = len(re.findall(r"runs=", steps.stdout))
             if steps.returncode != 0 or count["runs"] != blocks:
                 faults.append("steps: " + steps.stdout)
+        for number, other in other_calls(text):
+            count["calls"] += 1
+            answer = bridged(work, path, other)
+            if not any("FAIL" in line for line in answer):
+                faults.append("certificate line %d has another call, the bridge says: %s" % (number + 1, "; ".join(answer)))
         with open(path) as f:
             source = f.read()
+        for module in set(re.findall(r"^use (\w+)\.", source, re.M)):
+            shutil.copytree(os.path.join(folder, module), os.path.join(work, module))
         changed = os.path.join(work, "changed.rux")
         for number, less in shorter(source):
             with open(changed, "w") as f:
                 f.write(less)
-            made = certificate(changed)
+            made = certificate(changed, folder)
             for way, answer in (("more", bridged(work, changed, text)), ("fewer", bridged(work, path, made) if made else None)):
                 if answer is None:
                     continue
@@ -85,7 +108,7 @@ def main():
     with open(os.path.join(HERE, "cases.txt")) as f:
         names = [line.split(" ")[0] for line in f if line.split(" ")[1].strip().isdigit()]
     names = [name for name in names if not name.startswith("ghost/")]
-    totals, bad = dict(blocks=0, runs=0, fewer=0, more=0), 0
+    totals, bad = dict(blocks=0, runs=0, fewer=0, more=0, calls=0), 0
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         for name, (faults, count) in zip(names, pool.map(one, names)):
             for fault in faults:
@@ -93,8 +116,8 @@ def main():
             bad += bool(faults)
             for key in totals:
                 totals[key] += count[key]
-    print("cost bounds: programs=%d bridged=%d counted=%d caught: certificate with a step less=%d source with a step less=%d fail=%d"
-          % (len(names), totals["blocks"], totals["runs"], totals["fewer"], totals["more"], bad))
+    print("cost bounds: programs=%d bridged=%d counted=%d caught: certificate with a step less=%d source with a step less=%d another call=%d fail=%d"
+          % (len(names), totals["blocks"], totals["runs"], totals["fewer"], totals["more"], totals["calls"], bad))
     return 1 if bad or not totals["fewer"] else 0
 
 

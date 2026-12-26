@@ -28,13 +28,13 @@ Unknown, Unusable = type("Unknown", (Exception,), {}), type("Unusable", (Excepti
 
 class Function:
     def __init__(self, name, module):
-        self.name, self.module = name, module
+        self.name, self.module, self.place = name, module, ""
         self.parameters, self.types, self.definitions = [], [], {}
         self.clauses = {word: [] for word in HEAD_WORDS}
         self.depth, self.body, self.fault = ("number", 0), None, None
 
     def block_name(self):
-        return self.module + "$" + self.name if self.module else self.name
+        return self.place + "$" + self.name if self.place else self.name
 
 
 class Node:
@@ -241,10 +241,14 @@ class Reader:
 class Source:
     def __init__(self, path):
         self.functions, self.constants = {}, {}
-        self.modules, self.missing, self.seen = set(), set(), set()
+        self.modules, self.missing, self.seen, self.places = set(), set(), set(), {}
         self.root = os.path.dirname(os.path.abspath(path))
         with open(path, encoding="latin-1") as handle:
             self.read(handle.read(), "")
+        if self.places:
+            self.places[""] = "program"
+        for function in self.functions.values():
+            function.place = self.places.get(function.module, function.module)
 
     def read(self, text, module):
         part = tokens(text)
@@ -266,11 +270,13 @@ class Source:
         if len(words) < 2 or path in self.seen:
             return
         self.seen.add(path)
+        if self.places.setdefault(words[-1], "$".join(words)) != "$".join(words):
+            raise NotBridged("two modules named " + words[-1])
         if os.path.exists(path):
             with open(path, encoding="latin-1") as handle:
                 self.read(handle.read(), words[-1])
         else:
-            self.missing.add(words[-1])
+            self.missing.add("$".join(words))
 
     def const(self, part, index, module):
         words = [token.text for token in part[index + 1:index + 30] if token.line == part[index].line]
@@ -680,7 +686,7 @@ def results(path, certificate):
         except Fault as reason:
             yield name, "FAIL %s" % reason
     for name in blocks:
-        module = name.partition("$")[0]
+        module = name.rpartition("$")[0]
         yield name, "not bridged: the module %s was not found" % module if module in source.missing else "FAIL no function with this cost clause in the source"
 
 

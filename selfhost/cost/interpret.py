@@ -1,5 +1,6 @@
 import collections
 import itertools
+import os
 import random
 import re
 import sys
@@ -227,8 +228,19 @@ class Parser:
             raise Unsupported("the type " + name)
 
 
+def renamed(value, names):
+    if isinstance(value, list):
+        return [renamed(inner, names) for inner in value]
+    if not isinstance(value, tuple):
+        return value
+    if value and value[0] in ("name", "read", "call") and value[1] in names:
+        value = (value[0], names[value[1]], *value[2:])
+    return tuple(renamed(inner, names) for inner in value)
+
+
 class Program:
-    def __init__(self, text):
+    def __init__(self, text, folder=None):
+        self.folder = folder
         self.stream = lexemes(text)
         self.routines = {}
         self.constants = {}
@@ -244,7 +256,7 @@ class Program:
             self.at += 1
         elif word == "fn":
             self.routine()
-        elif word in ("const", "region"):
+        elif word in ("const", "region", "use"):
             stop = self.at
             while stop < len(self.stream) and self.stream[stop].line == line:
                 stop += 1
@@ -264,6 +276,22 @@ class Program:
             self.constants[part[0].text] = Parser(part[2:]).value()
         except (Unsupported, IndexError):
             pass
+
+    def use(self, part):
+        words = [lexeme.text for lexeme in part if lexeme.text != "."]
+        path = os.path.join(self.folder or "", *words) + ".rux"
+        if self.folder is None or len(words) < 2 or not os.path.exists(path):
+            return
+        with open(path, encoding="latin-1") as handle:
+            module = Program(handle.read(), self.folder)
+        names = {name: words[-1] + "::" + name for name in (*module.routines, *module.constants, *module.regions) if "::" not in name}
+        for routine in module.routines.values():
+            routine.name = names.get(routine.name, routine.name)
+            for field in ("requires", "cost", "depth", "body"):
+                setattr(routine, field, renamed(getattr(routine, field), names))
+            self.routines[routine.name] = routine
+        self.constants.update({names.get(name, name): renamed(value, names) for name, value in module.constants.items()})
+        self.regions.update({names.get(name, name): sizes for name, sizes in module.regions.items()})
 
     def region(self, part):
         words = [lexeme.text for lexeme in part]
@@ -610,7 +638,7 @@ def report(path, tight):
     with open(path, encoding="latin-1") as handle:
         text = handle.read()
     try:
-        program = Program(text)
+        program = Program(text, os.path.dirname(os.path.abspath(path)))
     except Unsupported as fault:
         print("%s: not run: %s" % (path, fault))
         return False
