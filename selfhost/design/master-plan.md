@@ -18,7 +18,7 @@ Nothing here is pushed to a remote unless the user says so.
 | Math library (min, max, ilog2, pow2) | math-library.md | DONE (098ce04b, 58201ca6), with three open compiler gaps | see math-library.md |
 | Long files: split into modules | section 2 of this document | NOT STARTED (decided to plan only) | plan, then user decides the order |
 | Kernel proof gaps (`!=` on integers in contracts) | rux-proof.md | NOT STARTED; found in cost-coverage | a small red test first |
-| Sandbox from capabilities and the package file (rux-package.json) | package-config.md; the example is in selfhost/design/examples/ | DRAFT, waiting for the user to approve the example; level 1 (syscall filter from caps) first | approve the example and the decisions in package-config.md section 3 |
+| Sandbox from capabilities and the package file (rux-package.json) | package-config.md; the example is in selfhost/design/examples/ (TOML, with package locations and registry) | DRAFT, waiting for the user to approve the example; level 1 (syscall filter from caps) first | approve the example and decide the questions in package-config.md section 5 |
 | Cost of data-dependent exits (T6): lower bounds for loops with break, return or a second condition, cost by a data quantity such as inversions, and the tight case by a named input | cost-coverage.md, section "Lower bounds and sorting", item T6 | NOT STARTED; separate plan, after the fixed-loop phase of cost_min is merged | write the plan for T6 as its own document, then decide the order with the user |
 | Licence and publishing of the editor extension | tooling-plan.md, section 8 | DECISION FOR THE USER | none until decided |
 
