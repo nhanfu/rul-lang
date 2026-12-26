@@ -6,7 +6,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LEAN = os.environ.get("LEAN_PROOF", os.path.expanduser("~/projects/lean-proof"))
+LEAN = os.environ.get("LEAN_PROOF", os.path.normpath(os.path.join(HERE, "..", "..", "lean")))
 TRIALS = (
     ("rule R14 without its case fact", "CrossCheckerRules.lean",
      "      (caseFacts case r.place r.store.index).all o.facts.contains &&\n      o.goal", "      o.goal", "agreement theorems", "agreement theorems"),

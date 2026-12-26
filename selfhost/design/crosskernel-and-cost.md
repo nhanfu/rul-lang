@@ -187,7 +187,7 @@ their mutants in P3 matter more.
 ### P5. Optional: Lean proof of the core rules
 
 - Entry condition: P4 has been green while the rules did not change, and the user asks for it.
-- Starting point: the Lean project `/home/nhanjs/projects/lean-proof` already has statements and proofs about the rules (`RulSem/Kernel`: R1, R2 with
+- Starting point: the Lean project `lean/` in this repository already has statements and proofs about the rules (`RulSem/Kernel`: R1, R2 with
   R12, R3, the pair form of R3, R4, R5, R9, R10, R11, R14, R15, R16; `RulSem/Sound.lean`). No `sorry` and no `axiom` line was found in `RulSem`
   (searched, not built, for this plan).
 - What is missing is the step from a rule to a program that checks it: a checking function in Lean that reads a parsed certificate, and the theorem
@@ -799,7 +799,7 @@ Found while reading. The other documents were not changed.
 
 | Document | Statement | State now |
 |---|---|---|
-| `rux-semantics-l0.md`, status and section 7 | "No Lean code is written"; the Lean files are "not created" | `/home/nhanjs/projects/lean-proof/RulSem` has 20 Lean files with 5276 lines, and `CORPUS.md` there reports a comparison with 83 programs |
+| `rux-semantics-l0.md`, status and section 7 | "No Lean code is written"; the Lean files are "not created" | `lean/RulSem` has 20 Lean files with 5276 lines, and `CORPUS.md` there reports a comparison with 83 programs |
 | `rux-semantics-l0.md`, section 8, H2 | the verifier accepts a constant index past the region size, "waits for approval" | closed by D-P75 (`rux-proof.md` section 46) |
 | `rux-semantics-l0.md`, sections 2 and 3 | past the limit of the call stack the run traps with 75 | exit code 78; 75 means a blocked program (`highlevel.md`, `docs/rul_spec_v1.md`) |
 | `rux-semantics-l0.md`, section 4 | `loop`, `switch`, `continue` and leases are outside the subset | still true of that document's model, but the generator has handled them since D-P86 to D-P95 |

@@ -1,6 +1,6 @@
 #!/bin/sh
 D=$(cd "$(dirname "$0")" && pwd)
-LEAN_PROOF=${LEAN_PROOF:-$HOME/projects/lean-proof}
+LEAN_PROOF=${LEAN_PROOF:-$(cd "$D/../../lean" && pwd)}
 PATH=$HOME/.elan/bin:$PATH
 PARTS=${PARTS:-agreement theorems}
 export LEAN_PROOF PATH PYTHONDONTWRITEBYTECODE=1

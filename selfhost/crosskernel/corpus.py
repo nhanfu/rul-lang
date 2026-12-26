@@ -22,7 +22,7 @@ Result = collections.namedtuple("Result", "verdict out err")
 
 
 def tracked(pattern):
-    names = subprocess.run(["git", "ls-files", "-z", pattern], cwd=ROOT, capture_output=True, check=True).stdout
+    names = subprocess.run(["git", "ls-files", "-z", pattern, ":(exclude)lean"], cwd=ROOT, capture_output=True, check=True).stdout
     return sorted(name.decode() for name in names.split(b"\0") if name)
 
 

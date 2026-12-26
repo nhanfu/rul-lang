@@ -1,7 +1,7 @@
 #!/bin/sh
 D=$(cd "$(dirname "$0")" && pwd)
 R=$(cd "$D/../.." && pwd)
-L=${LEAN_PROOF:-$HOME/projects/lean-proof}
+L=${LEAN_PROOF:-$R/lean}
 T=${TABLE:-$R/selfhost/design/math-library.md}
 PATH=$HOME/.elan/bin:$PATH
 export PYTHONDONTWRITEBYTECODE=1

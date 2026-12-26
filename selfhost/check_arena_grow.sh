@@ -2,7 +2,7 @@
 R=$(cd "$(dirname "$0")/.." && pwd)
 S=$R/selfhost
 T=$S/tests/arena
-L=${LEAN_PROOF:-$HOME/projects/lean-proof}
+L=${LEAN_PROOF:-$R/lean}
 LIB=${LIB:-$R/stdlib}
 STEPS=${STEPS:-1200}
 SEEDS=${SEEDS:-"1 2 3 4 full wide"}

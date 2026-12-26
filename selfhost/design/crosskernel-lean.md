@@ -19,7 +19,7 @@ added the same day, after C4 to C7 of Part B.
 | here | `cost_mutants.py` | more inputs for the comparison: the examples of `cost-format.md`, blocks at the limits, certificates of random programs with a `cost` clause, and 6000 changed certificates |
 | here | `lean_theorems.py`, `lean_theorems.txt` | the build of the theorems, the search for open proofs, and the axioms of each theorem |
 
-The Lean project is `~/projects/lean-proof`, or `LEAN_PROOF`.
+The Lean project is `lean/` in this repository, or `LEAN_PROOF`.
 
 ## What is proved
 
