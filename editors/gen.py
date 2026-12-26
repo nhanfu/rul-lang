@@ -125,10 +125,10 @@ def collect(root, config):
         rul[group] = unique(word for _, word in lists.get(number, []))
     for number in sorted(set(lists) - listed):
         problems.append(f"the list {number} of K_WORDS has no group: {lists[number][:6]}")
-    for group, (number, value) in config["rul"]["picks"].items():
-        rul[group] = unique(word for v, word in lists.get(number, []) if v == value)
+    for group, (number, *values) in config["rul"]["picks"].items():
+        rul[group] = unique(word for v, word in lists.get(number, []) if v in values)
         if not rul[group]:
-            problems.append(f"the list {number} of K_WORDS has no value {value} for {group}")
+            problems.append(f"the list {number} of K_WORDS has none of {values} for {group}")
     if problems:
         raise GenError("\n".join(problems))
     groups.pop("ignored", None)

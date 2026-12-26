@@ -130,10 +130,10 @@ def rux_grammar(words, punctuation):
         b.rule((word("fn_item", "lemma_item"), item), BLANK, (NAME, "entity.name.function")),
         b.rule((fn, item)),
         b.rule((word("type_item"), item), BLANK, (NAME, "entity.name.type")),
-        b.rule((word("item"), item), r"(?=\s+[A-Za-z_])"),
+        b.rule((word("item", "data_item"), item), r"(?=\s+[A-Za-z_])"),
         b.rule(r"^\s*", (word("default_item"), item), r"(?=\s+@)"),
         b.rule((word("fn_modifier"), modifier), r"(?=\s+" + fn + ")"),
-        b.rule((word("item_modifier"), modifier), r"(?=\s+" + word("fn_item", "region_item", "chan_item") + ")"),
+        b.rule((word("item_modifier", "entry_item"), modifier), r"(?=\s+" + word("fn_item", "region_item", "chan_item") + ")"),
         b.rule((word("struct_modifier"), modifier), r"(?=\s+" + word("struct_modifier", "type_item") + ")"),
         b.rule((word("param_modifier"), modifier), r"(?=\s+" + NAME + r"\s*:)"),
         b.block("ensures", [(word("ensures"), contract), follows], [
