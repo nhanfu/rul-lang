@@ -2685,6 +2685,6 @@ broken on purpose: the cases find eight; the ninth only gives up counter bounds.
   versions of the file refine these states, in Lean: `RulSem/Kernel/R14.lean` assumes one memory that fits all lines (`CellDecl`) and does not relate it to a
   program. Not started: a check of only a part would look like a guarantee.
 
-Evidence. `check_jumps.sh` 50 -> 93 cases, `check_proof.sh` 418 -> 433 (15 mutants, all accepted by the kernel before). 0 programs lost their proof. Random programs with exits on `==`, leases
+Evidence. `check_jumps.sh` 44 -> 93 cases, `check_proof.sh` 418 -> 433 (15 mutants, all accepted by the kernel before). 0 programs lost their proof. Random programs with exits on `==`, leases
 and unions: no wrong bound proved. Expected outputs changed: files with a monomial (its new name, and the order of terms that follows from it), and
 `err_lease_break`, `err_lease_return`, which recorded the rule that D-P94 removes.
