@@ -21,6 +21,7 @@ cap STDIO|DIVERGE
 
 use zig.ascii
 use proof.laws
+use proof.cost
 
 const INPUT_MAX = 4194304
 const LIMIT = 16777216
@@ -71,6 +72,8 @@ const ST_MV = 26
 const ST_DV = 27
 const ST_IN = 28
 const ST_NGH = 29
+const ST_CB = 30
+const ST_CL = 31
 const GH_BASE = 2944
 const GH_MAX = 64
 const T_LAW = 7
@@ -176,13 +179,7 @@ data d0 {
   KW_R12 = "rule R12"
   KW_R13 = "rule R13"
   KW_PRINT = "--print"
-  KW_T_REQ = "req"
-  KW_T_INV = "inv"
-  KW_T_GUARD = "guard"
-  KW_T_SSA = "ssa"
-  KW_T_CELL = "cell"
-  KW_T_ENS = "ens"
-  KW_T_LAW = "law"
+  K_TAGS = "     req  inv  guardssa  cell ens  law  "
   KW_ILOG2 = "ilog2 "
   KW_MIN = "min "
   L_LEFT = "min_eq_left"
@@ -190,6 +187,17 @@ data d0 {
   L_NONNEG = "ilog2_nonneg"
   L_BELOW = "pow2_ilog2_le"
   L_ABOVE = "lt_pow2_ilog2"
+  KW_COST = "cost "
+  KW_PART = "part "
+  KW_TOTAL = "total "
+  E_COST = "a cost block is malformed or out of order"
+  E_MANYBLOCK = "more than 1024 cost blocks"
+  E_MANYPART = "more than 8192 parts in one cost block"
+  E_MANYARG = "more than 32768 parts and arguments"
+  K_THECOST = "error: the cost of `"
+  K_NOTSHOWN = "` is not shown: "
+  K_BOUND = "bound "
+  K_PLACE = "     head part total"
   E_GHOST = "an ilog2 or min line is malformed or out of order"
   E_MANYGH = "more than 64 ilog2 and min lines"
   E_R17 = "rule R17 needs the name of a law, DIR (0 or 1) for min, and declared names"
@@ -390,15 +398,7 @@ fn ob::is(off: i64, len: i64) -> i64 {
   if r_st[ST_LE] - ls < len {
     return 0
   }
-  var i = 0
-  loop {
-    break if !(i < len)
-    if ob::at(ls + i) != i64(d0[off + i]) {
-      return 0
-    }
-    i = i + 1
-  }
-  return 1
+  return ob::is_at(ls, ls + len, off, len)
 }
 
 fn ob::same(o1: i64, l1: i64, o2: i64, l2: i64) -> i64 {
@@ -552,12 +552,7 @@ fn ob::lin(end: i64) -> i64 {
   var seen_c = 0
   var prev = -1
   loop {
-    var q = p
-    loop {
-      break if q == end
-      break if ob::at(q) == 32
-      q = q + 1
-    }
+    let q = ob::tok(p, end)
     if q == p {
       ob::fail("E_NONCAN.off", "E_NONCAN.len")
     }
@@ -658,23 +653,21 @@ fn ob::hasvar(f: i64, v: i64) -> i64 {
 
 # ---------------------------------------------------------------- parsing one obligation
 
+fn ob::fail_if(bad: i64, off: i64, len: i64) -> i64 {
+  if bad == 1 {
+    ob::fail(off, len)
+  }
+  return 0
+}
+
 fn ob::nats(p: i64, e: i64) -> i64 {
   var n = 0
   var s = p
   loop {
-    var q = s
-    loop {
-      break if q == e
-      break if ob::at(q) == 32
-      q = q + 1
-    }
+    let q = ob::tok(s, e)
     let v = ob::sint(s, q)
-    if r_st[ST_BAD] == 1 || v < 0 {
-      ob::fail("E_NAT.off", "E_NAT.len")
-    }
-    if r_st[ST_NC] == MAXCOEF {
-      ob::fail("E_MANYCF.off", "E_MANYCF.len")
-    }
+    ob::fail_if(i64(r_st[ST_BAD] == 1 || v < 0), "E_NAT.off", "E_NAT.len")
+    ob::fail_if(i64(r_st[ST_NC] == MAXCOEF), "E_MANYCF.off", "E_MANYCF.len")
     r_coef[r_st[ST_NC]] = v
     r_st[ST_NC] = r_st[ST_NC] + 1
     n = n + 1
@@ -701,58 +694,30 @@ fn ob::is_at(p: i64, q: i64, off: i64, len: i64) -> i64 {
   return 1
 }
 
+fn ob::tag_len(code: i64) -> i64 {
+  var n = 0
+  loop {
+    break if n == 5 || i64(d0[K_TAGS.off + 5 * code + n]) == 32
+    n = n + 1
+  }
+  return n
+}
+
 fn ob::tag_at(e: i64) -> i64 {
   let p = r_st[ST_CP]
   let q = ob::tok(p, e)
-  if q == e {
-    ob::fail("E_TAG.off", "E_TAG.len")
-  }
-  var code = 0
-  if ob::is_at(p, q, "KW_T_REQ.off", "KW_T_REQ.len") == 1 {
-    code = 1
-  }
-  if ob::is_at(p, q, "KW_T_INV.off", "KW_T_INV.len") == 1 {
-    code = 2
-  }
-  if ob::is_at(p, q, "KW_T_GUARD.off", "KW_T_GUARD.len") == 1 {
-    code = 3
-  }
-  if ob::is_at(p, q, "KW_T_SSA.off", "KW_T_SSA.len") == 1 {
-    code = 4
-  }
-  if ob::is_at(p, q, "KW_T_CELL.off", "KW_T_CELL.len") == 1 {
-    code = 5
-  }
-  if ob::is_at(p, q, "KW_T_ENS.off", "KW_T_ENS.len") == 1 {
-    code = 6
-  }
-  if ob::is_at(p, q, "KW_T_LAW.off", "KW_T_LAW.len") == 1 {
-    code = T_LAW
-  }
-  if code == 0 {
-    ob::fail("E_TAG.off", "E_TAG.len")
+  var code = 1
+  loop {
+    ob::fail_if(i64(q == e || code > T_LAW), "E_TAG.off", "E_TAG.len")
+    break if ob::is_at(p, q, K_TAGS.off + 5 * code, ob::tag_len(code)) == 1
+    code = code + 1
   }
   r_st[ST_CP] = q + 1
   return code
 }
 
 fn ob::tag_out(code: i64) -> i64 {
-  if code == 1 {
-    ob::puts("KW_T_REQ.off", "KW_T_REQ.len")
-  } else if code == 2 {
-    ob::puts("KW_T_INV.off", "KW_T_INV.len")
-  } else if code == 3 {
-    ob::puts("KW_T_GUARD.off", "KW_T_GUARD.len")
-  } else if code == 4 {
-    ob::puts("KW_T_SSA.off", "KW_T_SSA.len")
-  } else if code == 6 {
-    ob::puts("KW_T_ENS.off", "KW_T_ENS.len")
-  } else if code == T_LAW {
-    ob::puts("KW_T_LAW.off", "KW_T_LAW.len")
-  } else {
-    ob::puts("KW_T_CELL.off", "KW_T_CELL.len")
-  }
-  return 0
+  return ob::puts(K_TAGS.off + 5 * code, ob::tag_len(code))
 }
 
 fn ob::fhash(f: i64) -> i64 {
@@ -836,17 +801,11 @@ fn ob::tok(p: i64, e: i64) -> i64 {
 
 fn ob::int_tok(e: i64) -> i64 {
   let p = r_st[ST_CP]
-  if p >= e {
-    ob::fail("E_RULEARG.off", "E_RULEARG.len")
-  }
+  ob::fail_if(i64(p >= e), "E_RULEARG.off", "E_RULEARG.len")
   let q = ob::tok(p, e)
-  if q == p {
-    ob::fail("E_RULEARG.off", "E_RULEARG.len")
-  }
+  ob::fail_if(i64(q == p), "E_RULEARG.off", "E_RULEARG.len")
   let v = ob::sint(p, q)
-  if r_st[ST_BAD] == 1 {
-    ob::fail("E_BODY.off", "E_BODY.len")
-  }
+  ob::fail_if(i64(r_st[ST_BAD] == 1), "E_BODY.off", "E_BODY.len")
   r_st[ST_CP] = q + 1
   return v
 }
@@ -857,20 +816,14 @@ fn ob::rule_args_start(e: i64) -> i64 {
 
 fn ob::rule_args_at(e: i64, n: i64) -> i64 {
   let s = r_st[ST_LS]
-  if s + n > e {
-    ob::fail("E_RULEARG.off", "E_RULEARG.len")
-  }
-  if ob::at(s + n - 1) != 32 {
-    ob::fail("E_RULE.off", "E_RULE.len")
-  }
+  ob::fail_if(i64(s + n > e), "E_RULEARG.off", "E_RULEARG.len")
+  ob::fail_if(i64(ob::at(s + n - 1) != 32), "E_RULE.off", "E_RULE.len")
   r_st[ST_CP] = s + n
   return 0
 }
 
 fn ob::rule_done(e: i64) -> i64 {
-  if r_st[ST_CP] != e + 1 {
-    ob::fail("E_RULEARG.off", "E_RULEARG.len")
-  }
+  ob::fail_if(i64(r_st[ST_CP] != e + 1), "E_RULEARG.off", "E_RULEARG.len")
   return 0
 }
 
@@ -887,9 +840,7 @@ fn ob::r2_args(b: i64, e: i64) -> i64 {
   r_ob[b + OB_KV] = ob::int_tok(e)
   r_ob[b + OB_BODY] = ob::int_tok(e)
   ob::rule_done(e)
-  if r_ob[b + OB_VAR] < 0 || r_ob[b + OB_B2] < 0 || r_ob[b + OB_BODY] < 0 {
-    ob::fail("E_RULEARG.off", "E_RULEARG.len")
-  }
+  ob::fail_if(i64(r_ob[b + OB_VAR] < 0 || r_ob[b + OB_B2] < 0 || r_ob[b + OB_BODY] < 0), "E_RULEARG.off", "E_RULEARG.len")
   return 0
 }
 
@@ -898,9 +849,7 @@ fn ob::parse_r3(b: i64, pairh: i64) -> i64 {
   ob::rule_args_start(e)
   let p = r_st[ST_CP]
   let q = ob::tok(p, e)
-  if q == p || ob::name_ok(p, q) == 0 {
-    ob::fail("E_TERM.off", "E_TERM.len")
-  }
+  ob::fail_if(i64(q == p || ob::name_ok(p, q) == 0), "E_TERM.off", "E_TERM.len")
   r_ob[b + OB_VAR] = ob::intern(p, q - p)
   r_st[ST_CP] = q + 1
   r_ob[b + OB_BODY] = ob::int_tok(e)
@@ -911,12 +860,8 @@ fn ob::parse_r3(b: i64, pairh: i64) -> i64 {
     r_ob[b + OB_KIND] = K_R3P
   }
   ob::rule_done(e)
-  if r_ob[b + OB_BODY] < 0 || r_ob[b + OB_B2] < 0 {
-    ob::fail("E_RULEARG.off", "E_RULEARG.len")
-  }
-  if pairh == 1 && (r_ob[b + OB_B3] < 0 || r_ob[b + OB_B4] < 0) {
-    ob::fail("E_PAIR.off", "E_PAIR.len")
-  }
+  ob::fail_if(i64(r_ob[b + OB_BODY] < 0 || r_ob[b + OB_B2] < 0), "E_RULEARG.off", "E_RULEARG.len")
+  ob::fail_if(i64(pairh == 1 && (r_ob[b + OB_B3] < 0 || r_ob[b + OB_B4] < 0)), "E_PAIR.off", "E_PAIR.len")
   return 0
 }
 
@@ -926,30 +871,22 @@ fn ob::parse_r5(b: i64) -> i64 {
   ob::rule_args_start(e)
   var s2 = e - 1
   loop {
-    if s2 < s + 8 {
-      ob::fail("E_RULEARG.off", "E_RULEARG.len")
-    }
+    ob::fail_if(i64(s2 < s + 8), "E_RULEARG.off", "E_RULEARG.len")
     break if ob::at(s2) == 32
     s2 = s2 - 1
   }
   var s1 = s2 - 1
   loop {
-    if s1 < s + 8 {
-      ob::fail("E_RULEARG.off", "E_RULEARG.len")
-    }
+    ob::fail_if(i64(s1 < s + 8), "E_RULEARG.off", "E_RULEARG.len")
     break if ob::at(s1) == 32
     s1 = s1 - 1
   }
   r_st[ST_CP] = s + 8
   r_ob[b + OB_HI] = ob::lin(s1)
   r_ob[b + OB_BODY] = ob::sint(s1 + 1, s2)
-  if r_st[ST_BAD] == 1 || r_ob[b + OB_BODY] < 0 {
-    ob::fail("E_BODY.off", "E_BODY.len")
-  }
+  ob::fail_if(i64(r_st[ST_BAD] == 1 || r_ob[b + OB_BODY] < 0), "E_BODY.off", "E_BODY.len")
   r_ob[b + OB_B2] = ob::sint(s2 + 1, e)
-  if r_st[ST_BAD] == 1 || r_ob[b + OB_B2] < 0 {
-    ob::fail("E_BODY.off", "E_BODY.len")
-  }
+  ob::fail_if(i64(r_st[ST_BAD] == 1 || r_ob[b + OB_B2] < 0), "E_BODY.off", "E_BODY.len")
   return 0
 }
 
@@ -968,12 +905,8 @@ fn ob::parse_r9(b: i64) -> i64 {
   let e = r_st[ST_LE]
   ob::rule_args_start(e)
   let p = r_st[ST_CP]
-  if p >= e {
-    ob::fail("E_R9ARG.off", "E_R9ARG.len")
-  }
-  if ob::is_num_at(p, e) == 1 {
-    ob::fail("E_R9ARG.off", "E_R9ARG.len")
-  }
+  ob::fail_if(i64(p >= e), "E_R9ARG.off", "E_R9ARG.len")
+  ob::fail_if(i64(ob::is_num_at(p, e) == 1), "E_R9ARG.off", "E_R9ARG.len")
   let q = ob::tok(p, e)
   r_ob[b + OB_VAR] = ob::decl_name(p, q)
   var s = q + 1
@@ -1008,6 +941,13 @@ fn ob::parse_r9(b: i64) -> i64 {
   return 0
 }
 
+fn ob::text(at: i64, off: i64, len: i64) -> i64 {
+  ob::line()
+  r_ob[at] = r_st[ST_LS] + len
+  r_ob[at + 1] = r_st[ST_LE] - r_st[ST_LS] - len
+  return ob::is(off, len)
+}
+
 fn ob::obligation() -> i64 {
   let o = r_st[ST_NOB]
   let b = o * OBF
@@ -1016,43 +956,15 @@ fn ob::obligation() -> i64 {
     ob::fail("E_MANYO.off", "E_MANYO.len")
   }
   ob::line()
-  if ob::is("KW_OBL.off", "KW_OBL.len") == 0 {
-    ob::fail("E_OBL.off", "E_OBL.len")
-  }
+  ob::fail_if(i64(ob::is("KW_OBL.off", "KW_OBL.len") == 0), "E_OBL.off", "E_OBL.len")
   r_st[ST_CP] = r_st[ST_LS] + 11
   let num = ob::sint(r_st[ST_CP], r_st[ST_LE])
-  if r_st[ST_BAD] == 1 || num != o + 1 {
-    ob::fail("E_ORDER.off", "E_ORDER.len")
-  }
+  ob::fail_if(i64(r_st[ST_BAD] == 1 || num != o + 1), "E_ORDER.off", "E_ORDER.len")
 
-  ob::line()
-  if ob::is("KW_AT.off", "KW_AT.len") == 0 {
-    ob::fail("E_AT.off", "E_AT.len")
-  }
-  r_ob[b + OB_AO] = r_st[ST_LS] + 3
-  r_ob[b + OB_AL] = r_st[ST_LE] - r_st[ST_LS] - 3
-
-  ob::line()
-  if ob::is("KW_WHAT.off", "KW_WHAT.len") == 0 {
-    ob::fail("E_WHAT.off", "E_WHAT.len")
-  }
-  r_ob[b + OB_WO] = r_st[ST_LS] + 5
-  r_ob[b + OB_WL] = r_st[ST_LE] - r_st[ST_LS] - 5
-
-  ob::line()
-  if ob::is("KW_NOTE.off", "KW_NOTE.len") == 0 {
-    ob::fail("E_NOTE.off", "E_NOTE.len")
-  }
-  r_ob[b + OB_NO] = r_st[ST_LS] + 5
-  r_ob[b + OB_NL] = r_st[ST_LE] - r_st[ST_LS] - 5
-
-  ob::line()
-  if ob::is("KW_HELP.off", "KW_HELP.len") == 0 {
-    ob::fail("E_HELP.off", "E_HELP.len")
-  }
-  r_ob[b + OB_HO] = r_st[ST_LS] + 5
-  r_ob[b + OB_HL] = r_st[ST_LE] - r_st[ST_LS] - 5
-
+  ob::fail_if(i64(ob::text(b + OB_AO, "KW_AT.off", "KW_AT.len") == 0), "E_AT.off", "E_AT.len")
+  ob::fail_if(i64(ob::text(b + OB_WO, "KW_WHAT.off", "KW_WHAT.len") == 0), "E_WHAT.off", "E_WHAT.len")
+  ob::fail_if(i64(ob::text(b + OB_NO, "KW_NOTE.off", "KW_NOTE.len") == 0), "E_NOTE.off", "E_NOTE.len")
+  ob::fail_if(i64(ob::text(b + OB_HO, "KW_HELP.off", "KW_HELP.len") == 0), "E_HELP.off", "E_HELP.len")
   r_ob[b + OB_H0] = r_st[ST_NL]
   var nh = 0
   loop {
@@ -1060,9 +972,7 @@ fn ob::obligation() -> i64 {
     if ob::is("KW_HYP.off", "KW_HYP.len") == 0 {
       break
     }
-    if nh == 64 {
-      ob::fail("E_MANYH.off", "E_MANYH.len")
-    }
+    ob::fail_if(i64(nh == 64), "E_MANYH.off", "E_MANYH.len")
     r_st[ST_CP] = r_st[ST_LS] + 4
     let tg = ob::tag_at(r_st[ST_LE])
     let hid = ob::lin(r_st[ST_LE])
@@ -1070,9 +980,7 @@ fn ob::obligation() -> i64 {
     nh = nh + 1
   }
   r_ob[b + OB_NH] = nh
-  if ob::is("KW_GOAL.off", "KW_GOAL.len") == 0 {
-    ob::fail("E_HG.off", "E_HG.len")
-  }
+  ob::fail_if(i64(ob::is("KW_GOAL.off", "KW_GOAL.len") == 0), "E_HG.off", "E_HG.len")
   r_st[ST_CP] = r_st[ST_LS] + 5
   r_ob[b + OB_GL] = ob::lin(r_st[ST_LE])
 
@@ -1086,20 +994,14 @@ fn ob::obligation() -> i64 {
   }
   r_ob[b + OB_LN] = r_st[ST_LN]
   let rk = ob::rule_kind()
-  if rk == 0 {
-    ob::fail("E_RULE.off", "E_RULE.len")
-  }
-  if pairh == 1 && rk != 3 {
-    ob::fail("E_PAIR.off", "E_PAIR.len")
-  }
+  ob::fail_if(i64(rk == 0), "E_RULE.off", "E_RULE.len")
+  ob::fail_if(i64(pairh == 1 && rk != 3), "E_PAIR.off", "E_PAIR.len")
   if rk == 1 {
     r_ob[b + OB_KIND] = 1
     let p = r_st[ST_LS] + 7
     let e = r_st[ST_LE]
     if p < e {
-      if ob::at(p) != 32 {
-        ob::fail("E_RULE.off", "E_RULE.len")
-      }
+      ob::fail_if(i64(ob::at(p) != 32), "E_RULE.off", "E_RULE.len")
       r_ob[b + OB_CF] = r_st[ST_NC]
       r_ob[b + OB_NCF] = ob::nats(p + 1, e)
     } else {
@@ -1110,39 +1012,22 @@ fn ob::obligation() -> i64 {
     r_ob[b + OB_KIND] = 4
     let p = r_st[ST_LS] + 7
     let e = r_st[ST_LE]
-    if p + 1 >= e {
-      ob::fail("E_RULEARG.off", "E_RULEARG.len")
-    }
-    if ob::at(p) != 32 {
-      ob::fail("E_RULE.off", "E_RULE.len")
-    }
-    var q = p + 1
-    loop {
-      break if q == e
-      break if ob::at(q) == 32
-      q = q + 1
-    }
-    if ob::name_ok(p + 1, q) == 0 {
-      ob::fail("E_TERM.off", "E_TERM.len")
-    }
+    ob::fail_if(i64(p + 1 >= e), "E_RULEARG.off", "E_RULEARG.len")
+    ob::fail_if(i64(ob::at(p) != 32), "E_RULE.off", "E_RULE.len")
+    let q = ob::tok(p + 1, e)
+    ob::fail_if(i64(ob::name_ok(p + 1, q) == 0), "E_TERM.off", "E_TERM.len")
     r_ob[b + OB_VAR] = ob::intern(p + 1, q - p - 1)
     var s = e - 1
     loop {
-      if s < q {
-        ob::fail("E_RULEARG.off", "E_RULEARG.len")
-      }
+      ob::fail_if(i64(s < q), "E_RULEARG.off", "E_RULEARG.len")
       break if ob::at(s) == 32
       s = s - 1
     }
-    if s == q {
-      ob::fail("E_RULEARG.off", "E_RULEARG.len")
-    }
+    ob::fail_if(i64(s == q), "E_RULEARG.off", "E_RULEARG.len")
     r_st[ST_CP] = q + 1
     r_ob[b + OB_HI] = ob::lin(s)
     let body = ob::sint(s + 1, e)
-    if r_st[ST_BAD] == 1 || body < 0 {
-      ob::fail("E_BODY.off", "E_BODY.len")
-    }
+    ob::fail_if(i64(r_st[ST_BAD] == 1 || body < 0), "E_BODY.off", "E_BODY.len")
     r_ob[b + OB_BODY] = body
   } else if rk == 11 {
     ob::parse_r11(b)
@@ -1177,9 +1062,7 @@ fn ob::obligation() -> i64 {
 # ---------------------------------------------------------------- spec functions (D-M28)
 
 fn ob::decl_name(p: i64, q: i64) -> i64 {
-  if ob::name_ok(p, q) == 0 {
-    ob::fail("E_TERM.off", "E_TERM.len")
-  }
+  ob::fail_if(i64(ob::name_ok(p, q) == 0), "E_TERM.off", "E_TERM.len")
   return ob::intern(p, q - p)
 }
 
@@ -1217,15 +1100,11 @@ fn ob::decl_vals(base: i64, e: i64) -> i64 {
 fn ob::spec_line() -> i64 {
   let e = r_st[ST_LE]
   let n = r_st[ST_NSP]
-  if n == SP_MAX {
-    ob::fail("E_MANYSP.off", "E_MANYSP.len")
-  }
+  ob::fail_if(i64(n == SP_MAX), "E_MANYSP.off", "E_MANYSP.len")
   let p = r_st[ST_LS] + 5
   let q = ob::tokn(p, e)
   let nm = ob::decl_name(p, q)
-  if ob::spec_index(nm) >= 0 {
-    ob::fail("E_DUPSPEC.off", "E_DUPSPEC.len")
-  }
+  ob::fail_if(i64(ob::spec_index(nm) >= 0), "E_DUPSPEC.off", "E_DUPSPEC.len")
   let base = SP_REC + 8 * n
   r_spec[base] = nm
   r_st[ST_CP] = q + 1
@@ -1237,9 +1116,7 @@ fn ob::spec_line() -> i64 {
 fn ob::src_line() -> i64 {
   let e = r_st[ST_LE]
   let k = r_st[ST_NSRC]
-  if !(k < r_st[ST_NSP]) {
-    ob::fail("E_DECL.off", "E_DECL.len")
-  }
+  ob::fail_if(i64(!(k < r_st[ST_NSP])), "E_DECL.off", "E_DECL.len")
   let p = r_st[ST_LS] + 4
   let q = ob::tokn(p, e)
   let nm = ob::decl_name(p, q)
@@ -1251,9 +1128,7 @@ fn ob::src_line() -> i64 {
   var m = 0
   loop {
     break if !(m < 6)
-    if r_spec[base + m] != r_spec[sb + m] {
-      ob::fail("E_SRC.off", "E_SRC.len")
-    }
+    ob::fail_if(i64(r_spec[base + m] != r_spec[sb + m]), "E_SRC.off", "E_SRC.len")
     m = m + 1
   }
   r_st[ST_NSRC] = k + 1
@@ -1263,23 +1138,15 @@ fn ob::src_line() -> i64 {
 fn ob::app_line() -> i64 {
   let e = r_st[ST_LE]
   let j = r_st[ST_NAPP]
-  if j == APP_MAX {
-    ob::fail("E_MANYAPP.off", "E_MANYAPP.len")
-  }
+  ob::fail_if(i64(j == APP_MAX), "E_MANYAPP.off", "E_MANYAPP.len")
   let p = r_st[ST_LS] + 4
   let q = ob::tokn(p, e)
   let sym = ob::decl_name(p, q)
-  if ob::app_index(sym) >= 0 {
-    ob::fail("E_DUPAPP.off", "E_DUPAPP.len")
-  }
+  ob::fail_if(i64(ob::app_index(sym) >= 0), "E_DUPAPP.off", "E_DUPAPP.len")
   let q2 = ob::tokn(q + 1, e)
-  if q2 >= e {
-    ob::fail("E_RULEARG.off", "E_RULEARG.len")
-  }
+  ob::fail_if(i64(q2 >= e), "E_RULEARG.off", "E_RULEARG.len")
   let f = ob::spec_index(ob::decl_name(q + 1, q2))
-  if f < 0 {
-    ob::fail("E_NOSPEC.off", "E_NOSPEC.len")
-  }
+  ob::fail_if(i64(f < 0), "E_NOSPEC.off", "E_NOSPEC.len")
   r_st[ST_CP] = q2 + 1
   let form = ob::lin(e)
   r_spec[APP_BASE + 4 * j] = sym
@@ -1330,22 +1197,16 @@ fn ob::mono_named(p: i64, q: i64, e: i64) -> i64 {
 fn ob::mono_line() -> i64 {
   let e = r_st[ST_LE]
   let j = r_st[ST_NMONO]
-  if j == MONO_MAX {
-    ob::fail("E_MANYMONO.off", "E_MANYMONO.len")
-  }
+  ob::fail_if(i64(j == MONO_MAX), "E_MANYMONO.off", "E_MANYMONO.len")
   let p = r_st[ST_LS] + 5
   let q = ob::tokn(p, e)
   let q2 = ob::tokn(q + 1, e)
   let sym = ob::decl_name(p, q)
-  if ob::mono_index(sym) >= 0 {
-    ob::fail("E_DUPMONO.off", "E_DUPMONO.len")
-  }
+  ob::fail_if(i64(ob::mono_index(sym) >= 0), "E_DUPMONO.off", "E_DUPMONO.len")
   r_spec[MONO_BASE + 3 * j] = sym
   r_spec[MONO_BASE + 3 * j + 1] = ob::decl_name(q + 1, q2)
   r_spec[MONO_BASE + 3 * j + 2] = ob::decl_name(q2 + 1, e)
-  if ob::mono_named(p, q, e) == 0 {
-    ob::fail("E_MONONAME.off", "E_MONONAME.len")
-  }
+  ob::fail_if(i64(ob::mono_named(p, q, e) == 0), "E_MONONAME.off", "E_MONONAME.len")
   r_st[ST_NMONO] = j + 1
   return 0
 }
@@ -1359,9 +1220,7 @@ fn ob::tokn(p: i64, e: i64) -> i64 {
 
 fn ob::decl_nat(p: i64, q: i64) -> i64 {
   let v = ob::sint(p, q)
-  if r_st[ST_BAD] == 1 || v < 0 {
-    ob::fail("E_CELL.off", "E_CELL.len")
-  }
+  ob::fail_if(i64(r_st[ST_BAD] == 1 || v < 0), "E_CELL.off", "E_CELL.len")
   return v
 }
 
@@ -1383,9 +1242,7 @@ fn ob::store_index(reg: i64, v: i64) -> i64 {
 
 fn ob::cell_line() -> i64 {
   let e = r_st[ST_LE]
-  if r_st[ST_NCELL] == CELL_MAX {
-    ob::fail("E_MANYCELL.off", "E_MANYCELL.len")
-  }
+  ob::fail_if(i64(r_st[ST_NCELL] == CELL_MAX), "E_MANYCELL.off", "E_MANYCELL.len")
   let p = r_st[ST_LS] + 5
   let q = ob::tokn(p, e)
   let q2 = ob::tokn(q + 1, e)
@@ -1393,9 +1250,7 @@ fn ob::cell_line() -> i64 {
   let sym = ob::decl_name(p, q)
   let reg = ob::decl_name(q + 1, q2)
   let ver = ob::decl_nat(q2 + 1, q3)
-  if r_st[ST_NSTORE] > 0 || q3 >= e || ob::cell_index(sym) >= 0 {
-    ob::fail("E_CELL.off", "E_CELL.len")
-  }
+  ob::fail_if(i64(r_st[ST_NSTORE] > 0 || q3 >= e || ob::cell_index(sym) >= 0), "E_CELL.off", "E_CELL.len")
   r_st[ST_CP] = q3 + 1
   let form = ob::lin(e)
   let base = CELL_BASE + 4 * r_st[ST_NCELL]
@@ -1409,9 +1264,7 @@ fn ob::cell_line() -> i64 {
 
 fn ob::store_line() -> i64 {
   let e = r_st[ST_LE]
-  if r_st[ST_NSTORE] == STORE_MAX {
-    ob::fail("E_MANYSTORE.off", "E_MANYSTORE.len")
-  }
+  ob::fail_if(i64(r_st[ST_NSTORE] == STORE_MAX), "E_MANYSTORE.off", "E_MANYSTORE.len")
   let p = r_st[ST_LS] + 6
   let q = ob::tokn(p, e)
   let q2 = ob::tokn(q + 1, e)
@@ -1427,9 +1280,7 @@ fn ob::store_line() -> i64 {
   } else {
     idx = ob::decl_name(q3 + 1, q4)
   }
-  if w != v + 1 || q4 >= e || ob::store_index(reg, v) >= 0 {
-    ob::fail("E_CELL.off", "E_CELL.len")
-  }
+  ob::fail_if(i64(w != v + 1 || q4 >= e || ob::store_index(reg, v) >= 0), "E_CELL.off", "E_CELL.len")
   r_st[ST_CP] = q4 + 1
   let val = ob::lin(e)
   let base = STORE_BASE + 6 * r_st[ST_NSTORE]
@@ -1465,27 +1316,19 @@ fn ob::rapp_line() -> i64 {
   let e = r_st[ST_LE]
   let j = r_st[ST_NRAPP]
   let p = r_st[ST_LS] + 5
-  if j == RAPP_MAX {
-    ob::fail("E_MANYRAPP.off", "E_MANYRAPP.len")
-  }
-  if p >= e {
-    ob::fail("E_RAPP.off", "E_RAPP.len")
-  }
+  ob::fail_if(i64(j == RAPP_MAX), "E_MANYRAPP.off", "E_MANYRAPP.len")
+  ob::fail_if(i64(p >= e), "E_RAPP.off", "E_RAPP.len")
   let q = ob::tok(p, e)
   let q2 = ob::tokn(q + 1, e)
   let q3 = ob::tokn(q2 + 1, e)
   let sym = ob::decl_name(p, q)
   let reg = ob::decl_name(q + 1, q2)
   let ver = ob::decl_nat(q2 + 1, q3)
-  if q3 >= e || ob::cell_index(sym) >= 0 || ob::app_index(sym) >= 0 || ob::rapp_index(sym) >= 0 {
-    ob::fail("E_RAPP.off", "E_RAPP.len")
-  }
+  ob::fail_if(i64(q3 >= e || ob::cell_index(sym) >= 0 || ob::app_index(sym) >= 0 || ob::rapp_index(sym) >= 0), "E_RAPP.off", "E_RAPP.len")
   r_st[ST_CP] = q3 + 1
   let form = ob::lin(e)
   let c = r_lin[3 * form + LF_C]
-  if r_lin[3 * form + LF_NT] != 0 || c < 0 || RAPP_MAXN < c {
-    ob::fail("E_RAPP.off", "E_RAPP.len")
-  }
+  ob::fail_if(i64(r_lin[3 * form + LF_NT] != 0 || c < 0 || RAPP_MAXN < c), "E_RAPP.off", "E_RAPP.len")
   let base = RAPP_BASE + 4 * j
   r_spec[base] = sym
   r_spec[base + 1] = reg
@@ -1502,9 +1345,7 @@ fn ob::ghost_index(sym: i64) -> i64 {
 fn ob::ghost_line(two: i64) -> i64 {
   let e = r_st[ST_LE]
   let j = r_st[ST_NGH]
-  if j == GH_MAX {
-    ob::fail("E_MANYGH.off", "E_MANYGH.len")
-  }
+  ob::fail_if(i64(j == GH_MAX), "E_MANYGH.off", "E_MANYGH.len")
   let p = r_st[ST_LS] + 6 - 2 * two
   let q = ob::tokn(p, e)
   var s = q + 1
@@ -1513,9 +1354,7 @@ fn ob::ghost_line(two: i64) -> i64 {
     break if ob::at(s) == 124
     s = s + 1
   }
-  if q + 1 >= e || 0 < r_st[ST_NOB] || r_st[ST_NSRC] != r_st[ST_NSP] || (two == 1 && (s < q + 3 || e < s + 3)) {
-    ob::fail("E_GHOST.off", "E_GHOST.len")
-  }
+  ob::fail_if(i64(q + 1 >= e || 0 < r_st[ST_NOB] || r_st[ST_NSRC] != r_st[ST_NSP] || (two == 1 && (s < q + 3 || e < s + 3))), "E_GHOST.off", "E_GHOST.len")
   let g = GH_BASE + 4 * j
   r_spec[g] = ob::decl_name(p, q)
   r_spec[g + 1] = two
@@ -1524,9 +1363,7 @@ fn ob::ghost_line(two: i64) -> i64 {
     r_spec[g + 2] = ob::lin(e)
     r_spec[g + 3] = r_spec[g + 2]
   } else {
-    if ob::at(s - 1) != 32 || ob::at(s + 1) != 32 {
-      ob::fail("E_GHOST.off", "E_GHOST.len")
-    }
+    ob::fail_if(i64(ob::at(s - 1) != 32 || ob::at(s + 1) != 32), "E_GHOST.off", "E_GHOST.len")
     r_spec[g + 2] = ob::lin(s - 1)
     r_st[ST_CP] = s + 2
     r_spec[g + 3] = ob::lin(e)
@@ -1539,9 +1376,7 @@ fn ob::law_at(p: i64, q: i64) -> i64 {
   let low = ob::is_at(p, q, "L_LEFT.off", "L_LEFT.len") + 2 * ob::is_at(p, q, "L_RIGHT.off", "L_RIGHT.len")
   let mid = 3 * ob::is_at(p, q, "L_NONNEG.off", "L_NONNEG.len") + 4 * ob::is_at(p, q, "L_BELOW.off", "L_BELOW.len")
   let law = low + mid + 5 * ob::is_at(p, q, "L_ABOVE.off", "L_ABOVE.len") - 1
-  if law < 0 {
-    ob::fail("E_R17.off", "E_R17.len")
-  }
+  ob::fail_if(i64(law < 0), "E_R17.off", "E_R17.len")
   return law
 }
 
@@ -1565,12 +1400,8 @@ fn ob::parse_r17(b: i64) -> i64 {
     r_ob[b + OB_B4] = ob::app_index(ob::decl_name(q2 + 1, q3))
     r_st[ST_CP] = q3 + 1
   }
-  if j < 0 || r_ob[b + OB_B4] < 0 || r_ob[b + OB_BODY] < 0 || r_ob[b + OB_BODY] > 1 {
-    ob::fail("E_R17.off", "E_R17.len")
-  }
-  if r_spec[GH_BASE + 4 * j + 1] != laws::directed(law) {
-    ob::fail("E_R17.off", "E_R17.len")
-  }
+  ob::fail_if(i64(j < 0 || r_ob[b + OB_B4] < 0 || r_ob[b + OB_BODY] < 0 || r_ob[b + OB_BODY] > 1), "E_R17.off", "E_R17.len")
+  ob::fail_if(i64(r_spec[GH_BASE + 4 * j + 1] != laws::directed(law)), "E_R17.off", "E_R17.len")
   ob::rule_done(e)
   r_ob[b + OB_CF] = r_st[ST_LS]
   r_ob[b + OB_NCF] = e - r_st[ST_LS]
@@ -1626,17 +1457,13 @@ fn ob::r17(o: i64) -> i64 {
 fn ob::parse_r15(b: i64) -> i64 {
   let e = r_st[ST_LE]
   let s = r_st[ST_LS]
-  if s + 9 > e || ob::at(s + 8) != 32 {
-    ob::fail("E_R15.off", "E_R15.len")
-  }
+  ob::fail_if(i64(s + 9 > e || ob::at(s + 8) != 32), "E_R15.off", "E_R15.len")
   r_st[ST_CP] = s + 9
   let dr = ob::int_tok(e)
   let p = r_st[ST_CP]
   let q = ob::tokn(p, e)
   let sym = ob::decl_name(p, q)
-  if dr < 0 || dr > 1 || ob::rapp_index(sym) < 0 {
-    ob::fail("E_R15.off", "E_R15.len")
-  }
+  ob::fail_if(i64(dr < 0 || dr > 1 || ob::rapp_index(sym) < 0), "E_R15.off", "E_R15.len")
   r_st[ST_CP] = q + 1
   ob::rule_done(e)
   r_ob[b + OB_KV] = dr
@@ -1684,6 +1511,169 @@ fn ob::const_case(sv: i64, fk: i64, cs: i64) -> i64 {
   return 0
 }
 
+fn ob::feed(f: i64) -> i64 {
+  var i = 0
+  loop {
+    break if i == r_lin[3 * f + LF_NT]
+    let t = 2 * (r_lin[3 * f + LF_T0] + i)
+    cost::term(r_term[t], r_term[t + 1])
+    i = i + 1
+  }
+  return cost::form(r_lin[3 * f + LF_C])
+}
+
+fn ob::feed_oblig(k: i64) -> i64 {
+  let o = cost::ask(k)
+  if o == 0 {
+    return 0
+  }
+  let b = (o - 1) * OBF
+  var h = r_ob[b + OB_H0]
+  loop {
+    break if h == r_ob[b + OB_H0] + r_ob[b + OB_NH]
+    ob::feed(h)
+    cost::hyp(i64(r_htag[h] == 1 || r_htag[h] == T_LAW))
+    h = h + 1
+  }
+  ob::feed(r_ob[b + OB_GL])
+  let kind = r_ob[b + OB_KIND]
+  return cost::goal(k, i64(kind != 3 && kind != K_R3P && kind != 4))
+}
+
+fn ob::feed_decls() -> i64 {
+  var j = 0
+  loop {
+    break if j == APP_MAX
+    let a = APP_BASE + 4 * j
+    let m = MONO_BASE + 3 * j
+    let g = GH_BASE + 4 * j
+    if j < r_st[ST_NAPP] {
+      ob::feed(r_spec[a + 2])
+      cost::define(r_spec[a], 3, 0, r_spec[a + 1])
+    }
+    if j < r_st[ST_NMONO] {
+      cost::define(r_spec[m], 1, r_spec[m + 1], r_spec[m + 2])
+    }
+    if j < r_st[ST_NGH] {
+      ob::feed(r_spec[g + 2])
+      if r_spec[g + 1] == 1 {
+        ob::feed(r_spec[g + 3])
+      }
+      cost::define(r_spec[g], 2 + 2 * r_spec[g + 1], 0, 0)
+    }
+    if j < r_st[ST_NCELL] {
+      cost::define(r_spec[CELL_BASE + 4 * j], 0, 0, 0)
+    }
+    if j < r_st[ST_NRAPP] {
+      cost::define(r_spec[RAPP_BASE + 4 * j], 0, 0, 0)
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+fn ob::bad_cost(bad: i64) -> i64 {
+  if bad == 2 {
+    ob::fail("E_MANYBLOCK.off", "E_MANYBLOCK.len")
+  }
+  if bad == 3 {
+    ob::fail("E_MANYPART.off", "E_MANYPART.len")
+  }
+  if bad == 4 {
+    ob::fail("E_MANYARG.off", "E_MANYARG.len")
+  }
+  if bad == 1 {
+    ob::fail("E_COST.off", "E_COST.len")
+  }
+  return 0
+}
+
+fn ob::cost_words(from: i64) -> i64 {
+  let e = r_st[ST_LE]
+  var p = from
+  loop {
+    let q = ob::tok(p, e)
+    ob::bad_cost(i64(p >= e || q == p))
+    break if ob::at(p) == 124
+    if ascii::is_digit(ob::at(p)) == 1 {
+      cost::word(ob::sint(p, q), 0)
+      ob::bad_cost(r_st[ST_BAD])
+    } else {
+      ob::bad_cost(1 - ob::name_ok(p, q))
+      var code = 0
+      var i = p
+      loop {
+        break if i == q
+        code = (code & 281474976710655) * 256 + ob::at(i)
+        i = i + 1
+      }
+      cost::word(ob::intern(p, q - p), code)
+    }
+    if q == e {
+      return 0
+    }
+    p = q + 1
+  }
+  loop {
+    var q = p + 1
+    loop {
+      break if q == e || ob::at(q) == 124
+      q = q + 1
+    }
+    let end = q - i64(q < e)
+    ob::bad_cost(i64(end < p + 3 || ob::at(p + 1) != 32 || (q < e && ob::at(end) != 32)))
+    let nl = r_st[ST_NL]
+    let nt = r_st[ST_NT]
+    r_st[ST_CP] = p + 2
+    ob::feed(ob::lin(end))
+    r_st[ST_NL] = nl
+    r_st[ST_NT] = nt
+    if q == e {
+      return 0
+    }
+    p = q
+  }
+  return 0
+}
+
+fn ob::blocks(judge: i64) -> i64 {
+  r_st[ST_POS] = r_st[ST_CB]
+  r_st[ST_LN] = r_st[ST_CL]
+  cost::start(r_st[ST_NOB])
+  ob::feed_decls()
+  if judge == 1 {
+    cost::ground()
+  }
+  loop {
+    break if r_st[ST_POS] == r_st[ST_IN]
+    ob::line()
+    let kind = ob::is("KW_COST.off", "KW_COST.len") + 2 * ob::is("KW_PART.off", "KW_PART.len") + 3 * ob::is("KW_TOTAL.off", "KW_TOTAL.len")
+    ob::bad_cost(i64(kind == 0))
+    cost::begin(kind)
+    ob::cost_words(r_st[ST_LS] + 5 + i64(kind == 3))
+    ob::bad_cost(cost::check())
+    if judge == 1 {
+      ob::feed_oblig(0)
+      ob::feed_oblig(1)
+      if cost::judge() == 0 {
+        r_st[ST_FD] = 2
+        ob::puts("K_THECOST.off", "K_THECOST.len")
+        ob::putname(cost::head_name())
+        ob::puts("K_NOTSHOWN.off", "K_NOTSHOWN.len")
+        ob::puts(K_PLACE.off + 5 * kind, 5 - i64(kind == 1))
+        if kind == 2 {
+          ob::putnat(cost::place())
+        }
+        ob::putc(10)
+        ob::flush()
+        sys_exit(1)
+      }
+    }
+  }
+  ob::bad_cost(cost::unfinished())
+  return 0
+}
+
 fn ob::item() -> i64 {
   let pos = r_st[ST_POS]
   let ln = r_st[ST_LN]
@@ -1702,25 +1692,18 @@ fn ob::item() -> i64 {
     ob::src_line()
     return 0
   }
-  if ob::is("KW_APP.off", "KW_APP.len") == 1 {
+  let app = ob::is("KW_APP.off", "KW_APP.len")
+  if app == 1 || ob::is("KW_MONO.off", "KW_MONO.len") == 1 {
     if 0 < r_st[ST_NOB] {
       ob::fail("E_DECL.off", "E_DECL.len")
     }
     if r_st[ST_NSRC] != r_st[ST_NSP] {
       ob::fail("E_SRCMISS.off", "E_SRCMISS.len")
     }
-    ob::app_line()
-    return 0
-  }
-  if ob::is("KW_MONO.off", "KW_MONO.len") == 1 {
-    if 0 < r_st[ST_NOB] {
-      ob::fail("E_DECL.off", "E_DECL.len")
+    if app == 1 {
+      return ob::app_line()
     }
-    if r_st[ST_NSRC] != r_st[ST_NSP] {
-      ob::fail("E_SRCMISS.off", "E_SRCMISS.len")
-    }
-    ob::mono_line()
-    return 0
+    return ob::mono_line()
   }
   if ob::is("KW_CELL.off", "KW_CELL.len") == 1 || ob::is("KW_STORE.off", "KW_STORE.len") == 1 || ob::is("KW_RAPP.off", "KW_RAPP.len") == 1 {
     if 0 < r_st[ST_NOB] || r_st[ST_NSRC] != r_st[ST_NSP] {
@@ -1744,6 +1727,11 @@ fn ob::item() -> i64 {
   r_st[ST_LN] = ln
   if r_st[ST_NSRC] != r_st[ST_NSP] {
     ob::fail("E_SRCMISS.off", "E_SRCMISS.len")
+  }
+  if ob::is("KW_COST.off", "KW_COST.len") == 1 {
+    r_st[ST_CB] = pos
+    r_st[ST_CL] = ln
+    return ob::blocks(0)
   }
   ob::obligation()
   return 0
@@ -3551,6 +3539,12 @@ fn ob::check_all() -> i64 {
   return 0
 }
 
+fn ob::show(at: i64, off: i64, len: i64) -> i64 {
+  ob::puts(off, len)
+  ob::putin(r_ob[at], r_ob[at + 1])
+  return ob::putc(10)
+}
+
 fn ob::report() -> i64 {
   r_st[ST_FD] = 2
   var o = 0
@@ -3558,18 +3552,10 @@ fn ob::report() -> i64 {
     break if !(o < r_st[ST_NOB])
     let b = o * OBF
     if r_ob[b + OB_OK] == 0 {
-      ob::puts("K_ERR.off", "K_ERR.len")
-      ob::putin(r_ob[b + OB_WO], r_ob[b + OB_WL])
-      ob::putc(10)
-      ob::puts("K_ARROW.off", "K_ARROW.len")
-      ob::putin(r_ob[b + OB_AO], r_ob[b + OB_AL])
-      ob::putc(10)
-      ob::puts("K_BAR.off", "K_BAR.len")
-      ob::putin(r_ob[b + OB_NO], r_ob[b + OB_NL])
-      ob::putc(10)
-      ob::puts("K_HELP.off", "K_HELP.len")
-      ob::putin(r_ob[b + OB_HO], r_ob[b + OB_HL])
-      ob::putc(10)
+      ob::show(b + OB_WO, "K_ERR.off", "K_ERR.len")
+      ob::show(b + OB_AO, "K_ARROW.off", "K_ARROW.len")
+      ob::show(b + OB_NO, "K_BAR.off", "K_BAR.len")
+      ob::show(b + OB_HO, "K_HELP.off", "K_HELP.len")
     }
     o = o + 1
   }
@@ -3608,9 +3594,23 @@ fn ob::putlin(f: i64) -> i64 {
   return 0
 }
 
+fn ob::sp_nat(v: i64) -> i64 {
+  ob::putc(32)
+  return ob::putnat(v)
+}
+
+fn ob::sp_lin(f: i64) -> i64 {
+  ob::putc(32)
+  return ob::putlin(f)
+}
+
+fn ob::sp_name(id: i64) -> i64 {
+  ob::putc(32)
+  return ob::putname(id)
+}
+
 fn ob::putdecl(base: i64) -> i64 {
-  let nid = r_spec[base]
-  ob::putin(r_name[2 * nid], r_name[2 * nid + 1])
+  ob::putname(r_spec[base])
   var k = 1
   loop {
     break if !(k < 6)
@@ -3645,11 +3645,9 @@ fn ob::print_decls() -> i64 {
     let f = r_spec[base + 1]
     let fnm = r_spec[SP_REC + 8 * f]
     ob::puts("KW_APP.off", "KW_APP.len")
-    ob::putin(r_name[2 * sym], r_name[2 * sym + 1])
-    ob::putc(32)
-    ob::putin(r_name[2 * fnm], r_name[2 * fnm + 1])
-    ob::putc(32)
-    ob::putlin(r_spec[base + 2])
+    ob::putname(sym)
+    ob::sp_name(fnm)
+    ob::sp_lin(r_spec[base + 2])
     ob::putc(10)
     i = i + 1
   }
@@ -3663,8 +3661,7 @@ fn ob::print_decls() -> i64 {
       ob::puts("KW_ILOG2.off", "KW_ILOG2.len")
     }
     ob::putname(r_spec[base])
-    ob::putc(32)
-    ob::putlin(r_spec[base + 2])
+    ob::sp_lin(r_spec[base + 2])
     if r_spec[base + 1] == 1 {
       ob::puts(K_BAR.off + 2, 3)
       ob::putlin(r_spec[base + 3])
@@ -3677,11 +3674,9 @@ fn ob::print_decls() -> i64 {
     break if !(i < r_st[ST_NMONO])
     let base = MONO_BASE + 3 * i
     ob::puts("KW_MONO.off", "KW_MONO.len")
-    ob::putin(r_name[2 * r_spec[base]], r_name[2 * r_spec[base] + 1])
-    ob::putc(32)
-    ob::putin(r_name[2 * r_spec[base + 1]], r_name[2 * r_spec[base + 1] + 1])
-    ob::putc(32)
-    ob::putin(r_name[2 * r_spec[base + 2]], r_name[2 * r_spec[base + 2] + 1])
+    ob::putname(r_spec[base])
+    ob::sp_name(r_spec[base + 1])
+    ob::sp_name(r_spec[base + 2])
     ob::putc(10)
     i = i + 1
   }
@@ -3701,12 +3696,9 @@ fn ob::print_cells() -> i64 {
     let c = RAPP_BASE + 4 * i
     ob::puts("KW_RAPP.off", "KW_RAPP.len")
     ob::putname(r_spec[c])
-    ob::putc(32)
-    ob::putname(r_spec[c + 1])
-    ob::putc(32)
-    ob::putnat(r_spec[c + 2] - 1)
-    ob::putc(32)
-    ob::putlin(r_spec[c + 3])
+    ob::sp_name(r_spec[c + 1])
+    ob::sp_nat(r_spec[c + 2] - 1)
+    ob::sp_lin(r_spec[c + 3])
     ob::putc(10)
     i = i + 1
   }
@@ -3716,12 +3708,9 @@ fn ob::print_cells() -> i64 {
     let c = CELL_BASE + 4 * i
     ob::puts("KW_CELL.off", "KW_CELL.len")
     ob::putname(r_spec[c])
-    ob::putc(32)
-    ob::putname(r_spec[c + 1])
-    ob::putc(32)
-    ob::putnat(r_spec[c + 2])
-    ob::putc(32)
-    ob::putlin(r_spec[c + 3])
+    ob::sp_name(r_spec[c + 1])
+    ob::sp_nat(r_spec[c + 2])
+    ob::sp_lin(r_spec[c + 3])
     ob::putc(10)
     i = i + 1
   }
@@ -3731,24 +3720,20 @@ fn ob::print_cells() -> i64 {
     let c = STORE_BASE + 6 * i
     ob::puts("KW_STORE.off", "KW_STORE.len")
     ob::putname(r_spec[c])
-    ob::putc(32)
-    ob::putnat(r_spec[c + 1])
-    ob::putc(32)
-    ob::putnat(r_spec[c + 2])
+    ob::sp_nat(r_spec[c + 1])
+    ob::sp_nat(r_spec[c + 2])
     ob::putc(32)
     if r_spec[c + 3] == -1 {
       ob::putnat(r_spec[c + 5])
     } else {
       ob::putname(r_spec[c + 3])
     }
-    ob::putc(32)
-    ob::putlin(r_spec[c + 4])
+    ob::sp_lin(r_spec[c + 4])
     ob::putc(10)
     i = i + 1
   }
   return 0
 }
-
 
 fn ob::print_all() -> i64 {
   r_st[ST_FD] = 1
@@ -3760,25 +3745,16 @@ fn ob::print_all() -> i64 {
     ob::puts("KW_OBL.off", "KW_OBL.len")
     ob::putnat(o + 1)
     ob::putc(10)
-    ob::puts("KW_AT.off", "KW_AT.len")
-    ob::putin(r_ob[b + OB_AO], r_ob[b + OB_AL])
-    ob::putc(10)
-    ob::puts("KW_WHAT.off", "KW_WHAT.len")
-    ob::putin(r_ob[b + OB_WO], r_ob[b + OB_WL])
-    ob::putc(10)
-    ob::puts("KW_NOTE.off", "KW_NOTE.len")
-    ob::putin(r_ob[b + OB_NO], r_ob[b + OB_NL])
-    ob::putc(10)
-    ob::puts("KW_HELP.off", "KW_HELP.len")
-    ob::putin(r_ob[b + OB_HO], r_ob[b + OB_HL])
-    ob::putc(10)
+    ob::show(b + OB_AO, "KW_AT.off", "KW_AT.len")
+    ob::show(b + OB_WO, "KW_WHAT.off", "KW_WHAT.len")
+    ob::show(b + OB_NO, "KW_NOTE.off", "KW_NOTE.len")
+    ob::show(b + OB_HO, "KW_HELP.off", "KW_HELP.len")
     var i = 0
     loop {
       break if !(i < r_ob[b + OB_NH])
       ob::puts("KW_HYP.off", "KW_HYP.len")
       ob::tag_out(r_htag[r_ob[b + OB_H0] + i])
-      ob::putc(32)
-      ob::putlin(r_ob[b + OB_H0] + i)
+      ob::sp_lin(r_ob[b + OB_H0] + i)
       ob::putc(10)
       i = i + 1
     }
@@ -3795,126 +3771,95 @@ fn ob::print_all() -> i64 {
         ob::puts("KW_R1.off", "KW_R1.len")
       } else {
         ob::puts("KW_R16.off", "KW_R16.len")
-        ob::putc(32)
-        ob::putnat(r_ob[b + OB_BODY])
-        ob::putc(32)
-        ob::putnat(r_ob[b + OB_B2])
+        ob::sp_nat(r_ob[b + OB_BODY])
+        ob::sp_nat(r_ob[b + OB_B2])
       }
       var k = 0
       loop {
         break if !(k < r_ob[b + OB_NCF])
-        ob::putc(32)
-        ob::putnat(r_coef[r_ob[b + OB_CF] + k])
+        ob::sp_nat(r_coef[r_ob[b + OB_CF] + k])
         k = k + 1
       }
     } else if r_ob[b + OB_KIND] == 4 {
       ob::puts("KW_R4.off", "KW_R4.len")
       ob::putc(32)
-      let nid = r_ob[b + OB_VAR]
-      ob::putin(r_name[2 * nid], r_name[2 * nid + 1])
-      ob::putc(32)
-      ob::putlin(r_ob[b + OB_HI])
-      ob::putc(32)
-      ob::putnat(r_ob[b + OB_BODY])
+      ob::putname(r_ob[b + OB_VAR])
+      ob::sp_lin(r_ob[b + OB_HI])
+      ob::sp_nat(r_ob[b + OB_BODY])
     } else if r_ob[b + OB_KIND] == 2 || r_ob[b + OB_KIND] == K_R12 {
       if r_ob[b + OB_KIND] == 2 {
         ob::puts("KW_R2.off", "KW_R2.len")
       } else {
         ob::puts("KW_R12.off", "KW_R12.len")
       }
-      ob::putc(32)
-      ob::putnat(r_ob[b + OB_VAR])
-      ob::putc(32)
-      ob::putnat(r_ob[b + OB_B2])
+      ob::sp_nat(r_ob[b + OB_VAR])
+      ob::sp_nat(r_ob[b + OB_B2])
       ob::putc(32)
       ob::putint(r_ob[b + OB_KV])
-      ob::putc(32)
-      ob::putnat(r_ob[b + OB_BODY])
+      ob::sp_nat(r_ob[b + OB_BODY])
     } else if r_ob[b + OB_KIND] == 3 || r_ob[b + OB_KIND] == K_R3P {
       ob::puts("KW_R3.off", "KW_R3.len")
       ob::putc(32)
-      let nid = r_ob[b + OB_VAR]
-      ob::putin(r_name[2 * nid], r_name[2 * nid + 1])
-      ob::putc(32)
-      ob::putnat(r_ob[b + OB_BODY])
-      ob::putc(32)
-      ob::putnat(r_ob[b + OB_B2])
+      ob::putname(r_ob[b + OB_VAR])
+      ob::sp_nat(r_ob[b + OB_BODY])
+      ob::sp_nat(r_ob[b + OB_B2])
       if r_ob[b + OB_KIND] == K_R3P {
-        ob::putc(32)
-        ob::putnat(r_ob[b + OB_B3])
-        ob::putc(32)
-        ob::putnat(r_ob[b + OB_B4])
+        ob::sp_nat(r_ob[b + OB_B3])
+        ob::sp_nat(r_ob[b + OB_B4])
       }
     } else if r_ob[b + OB_KIND] == K_R13 {
       ob::puts("KW_R13.off", "KW_R13.len")
       ob::putc(32)
       ob::putint(r_ob[b + OB_KV])
-      ob::putc(32)
-      ob::putlin(r_ob[b + OB_VAR])
+      ob::sp_lin(r_ob[b + OB_VAR])
     } else if r_ob[b + OB_KIND] == K_R15 {
       ob::puts("KW_R15.off", "KW_R15.len")
-      ob::putc(32)
-      ob::putnat(r_ob[b + OB_KV])
-      ob::putc(32)
-      ob::putname(r_ob[b + OB_B3])
+      ob::sp_nat(r_ob[b + OB_KV])
+      ob::sp_name(r_ob[b + OB_B3])
     } else if r_ob[b + OB_KIND] == K_R17 {
       ob::putin(r_ob[b + OB_CF], r_ob[b + OB_NCF])
     } else if r_ob[b + OB_KIND] == K_R14 {
       let kv = r_ob[b + OB_KV]
       ob::puts("KW_R14.off", "KW_R14.len")
-      ob::putc(32)
-      ob::putnat(kv / 2)
-      ob::putc(32)
-      ob::putnat(kv - 2 * (kv / 2))
-      ob::putc(32)
-      ob::putname(r_ob[b + OB_B3])
-      ob::putc(32)
-      ob::putname(r_ob[b + OB_B4])
+      ob::sp_nat(kv / 2)
+      ob::sp_nat(kv - 2 * (kv / 2))
+      ob::sp_name(r_ob[b + OB_B3])
+      ob::sp_name(r_ob[b + OB_B4])
     } else if r_ob[b + OB_KIND] == K_INST {
       ob::puts("KW_R11.off", "KW_R11.len")
-      ob::putc(32)
-      ob::putin(r_name[2 * r_ob[b + OB_VAR]], r_name[2 * r_ob[b + OB_VAR] + 1])
-      ob::putc(32)
-      ob::putnat(r_ob[b + OB_BODY])
-      ob::putc(32)
-      ob::putlin(r_ob[b + OB_B2])
+      ob::sp_name(r_ob[b + OB_VAR])
+      ob::sp_nat(r_ob[b + OB_BODY])
+      ob::sp_lin(r_ob[b + OB_B2])
     } else if r_ob[b + OB_KIND] == K_R9_BASE || r_ob[b + OB_KIND] == K_R9_CONG || r_ob[b + OB_KIND] == K_R9_REC {
       let kd = r_ob[b + OB_KIND]
       ob::puts("KW_R9.off", "KW_R9.len")
-      ob::putc(32)
-      ob::putin(r_name[2 * r_ob[b + OB_VAR]], r_name[2 * r_ob[b + OB_VAR] + 1])
+      ob::sp_name(r_ob[b + OB_VAR])
       if kd == K_R9_CONG {
-        ob::putc(32)
-        ob::putin(r_name[2 * r_ob[b + OB_B2]], r_name[2 * r_ob[b + OB_B2] + 1])
-        ob::putc(32)
-        ob::putnat(r_ob[b + OB_BODY])
-        ob::putc(32)
-        ob::putnat(r_ob[b + OB_KV])
+        ob::sp_name(r_ob[b + OB_B2])
+        ob::sp_nat(r_ob[b + OB_BODY])
+        ob::sp_nat(r_ob[b + OB_KV])
       }
       if kd == K_R9_REC {
-        ob::putc(32)
-        ob::putin(r_name[2 * r_ob[b + OB_B2]], r_name[2 * r_ob[b + OB_B2] + 1])
-        ob::putc(32)
-        ob::putin(r_name[2 * r_ob[b + OB_KV]], r_name[2 * r_ob[b + OB_KV] + 1])
+        ob::sp_name(r_ob[b + OB_B2])
+        ob::sp_name(r_ob[b + OB_KV])
       }
       var k = 0
       loop {
         break if !(k < r_ob[b + OB_NCF])
-        ob::putc(32)
-        ob::putnat(r_coef[r_ob[b + OB_CF] + k])
+        ob::sp_nat(r_coef[r_ob[b + OB_CF] + k])
         k = k + 1
       }
     } else {
       ob::puts("KW_R5.off", "KW_R5.len")
-      ob::putc(32)
-      ob::putlin(r_ob[b + OB_HI])
-      ob::putc(32)
-      ob::putnat(r_ob[b + OB_BODY])
-      ob::putc(32)
-      ob::putnat(r_ob[b + OB_B2])
+      ob::sp_lin(r_ob[b + OB_HI])
+      ob::sp_nat(r_ob[b + OB_BODY])
+      ob::sp_nat(r_ob[b + OB_B2])
     }
     ob::putc(10)
     o = o + 1
+  }
+  if r_st[ST_CB] > 0 {
+    ob::putin(r_st[ST_CB], r_st[ST_IN] - r_st[ST_CB])
   }
   ob::flush()
   return 0
@@ -3983,7 +3928,19 @@ entry fn main() -> i64 {
     ob::report()
     sys_exit(1)
   }
+  if r_st[ST_CB] > 0 {
+    ob::blocks(1)
+  }
   ob::assume_all()
+  r_st[ST_POS] = r_st[ST_CB]
+  loop {
+    break if r_st[ST_CB] == 0 || r_st[ST_POS] == n
+    ob::line()
+    if ob::is("KW_COST.off", "KW_COST.len") == 1 {
+      ob::puts("K_BOUND.off", "K_BOUND.len")
+      ob::putin(r_st[ST_LS] + 5, r_st[ST_LE] - r_st[ST_LS] - 4)
+    }
+  }
   r_st[ST_FD] = 1
   ob::puts("K_PROVED.off", "K_PROVED.len")
   ob::putnat(r_st[ST_NOB])

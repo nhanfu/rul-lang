@@ -60,6 +60,15 @@ function rulefix(line, off,    n, t, i, kind, res) {
   for (i = 2; i <= n; i++) res = res " " t[i]
   return res
 }
+function costfix(line, off,    n, t, i, res) {
+  n = split(line, t, " ")
+  if (t[1] == "total") t[3] += off
+  if (t[1] == "part" && (t[3] == "alt" || t[3] == "iter")) { t[6] += off; t[7] += off }
+  if (t[1] == "part" && t[3] == "call") { t[5] += off; t[6] += off }
+  res = t[1]
+  for (i = 2; i <= n; i++) res = res " " t[i]
+  return res
+}
 function decl(kind, line,    key) {
   key = kind SUBSEP $2
   if (key in declline) {
@@ -95,6 +104,9 @@ FNR == 1 {
 /^src /  { decl("src", $0); next }
 /^app /  { decl("app", $0); next }
 /^mono / { decl("mono", $0); next }
+/^ilog2 / { decl("ilog2", $0); next }
+/^min / { decl("min", $0); next }
+/^(cost|part|total) / { costs[++ncost] = costfix($0, off); next }
 /^obligation / {
   lastnum = $2
   body[++nout] = "obligation " (off + $2)
@@ -105,12 +117,13 @@ FNR == 1 {
 END {
   if (failed) exit 1
   finish()
-  split("spec src app mono", order, " ")
-  for (o = 1; o <= 4; o++)
+  split("spec src app mono ilog2 min", order, " ")
+  for (o = 1; o <= 6; o++)
     for (d = 1; d <= ndecl; d++) {
       split(dorder[d], kp, SUBSEP)
       if (kp[1] == order[o]) print declline[dorder[d]]
     }
   for (k = 1; k <= nout; k++) print body[k]
+  for (k = 1; k <= ncost; k++) print costs[k]
 }
 ' $files -

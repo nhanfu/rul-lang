@@ -1,0 +1,1022 @@
+const POLY = 577
+const TERMS = 64
+const ENTRY = 9
+const ATOMS = 8
+const WIDE = 17
+const BOUND = 16777216
+const FUNCS = 2097152
+const DEFS = 448
+const ARGS = 896
+const TMP = 2688
+const LEFT = 2703
+const RIGHT = 2704
+const DIFF = 2705
+const LIMIT = 2706
+const SHOWN = 2707
+const NEED = 2708
+const GOAL = 2709
+const HYP = 2711
+const PARTS = 2712
+const MAXPART = 8192
+const MAXBLOCK = 1024
+const MAXTOTAL = 32768
+const FORM = 32
+const HEADS = 512
+const LINE = 1536
+const MAXFORM = 32840
+const MAXWORD = 32784
+
+const W_ZERO = 2053468783
+const W_ONE = 7302757
+const W_SEQ = 7562609
+const W_ALT = 6384756
+const W_LOOP = 1819242352
+const W_ITER = 1769235826
+const W_CALL = 1667329132
+const W_SELF = 1936026726
+
+const HEAD = 1
+const PART = 2
+const TOTAL = 3
+
+const S_LINE = 0
+const S_WORDS = 1
+const S_FORMS = 2
+const S_BLOCKS = 3
+const S_PARTS = 4
+const S_OPEN = 5
+const S_STAMP = 6
+const S_COUNT = 7
+const S_OBS = 8
+const S_DEFS = 9
+const S_ORDER = 10
+const S_ATOMS = 11
+const S_FIXED = 12
+const S_ACC = 13
+const S_BASE = 14
+const S_CLOSED = 15
+const S_CALL = 16
+const S_NAMES = 17
+const S_BAD = 18
+const S_BLOCK = 19
+
+region cost_state: i64 len 32
+region cost_word: i64 len 32784
+region cost_kind: i64 len 32784
+region cost_form: i64 len 1100000
+region cost_poly: i64 len 6300000
+region cost_sum: i64 len 72000
+region cost_index: i64 len 4200
+region cost_def: i64 len 1052672
+region cost_own: i64 len 1052672
+region cost_bind: i64 len 1052672
+region cost_slot: i64 len 1052672
+region cost_table: i64 len 4096
+region cost_order: i64 len 1024
+region cost_atom: i64 len 2048
+region cost_shut: i64 len 1024
+region cost_head: i64 len 8192
+region cost_names: i64 len 32784
+region cost_self: i64 len 8200
+region cost_used: i64 len 8200
+region cost_oblig: i64 len 8
+
+fn start(obligations: i64) -> i64 {
+  let stamp = cost_state[S_STAMP] + 1
+  var i = 0
+  loop {
+    break if i == 32
+    cost_state[i] = 0
+    i = i + 1
+  }
+  cost_state[S_STAMP] = stamp
+  cost_state[S_OBS] = obligations
+  return 0
+}
+
+fn term(factor: i64, name: i64) -> i64 {
+  let n = cost_state[S_OPEN]
+  let f = cost_state[S_BASE] + cost_state[S_FORMS]
+  if f < LINE + MAXFORM - 8 {
+    cost_form[f * FORM + 2 + 2 * n] = factor
+    cost_form[f * FORM + 3 + 2 * n] = name
+  }
+  cost_state[S_OPEN] = n + 1
+  return 0
+}
+
+fn form(rest: i64) -> i64 {
+  let f = cost_state[S_BASE] + cost_state[S_FORMS]
+  if f < LINE + MAXFORM - 8 {
+    cost_form[f * FORM] = cost_state[S_OPEN]
+    cost_form[f * FORM + 1] = rest
+    cost_state[S_FORMS] = cost_state[S_FORMS] + 1
+  }
+  cost_state[S_OPEN] = 0
+  return 0
+}
+
+fn define(name: i64, kind: i64, left: i64, right: i64) -> i64 {
+  if kind == 0 {
+    cost_def[name] = -1
+    return 0
+  }
+  let d = cost_state[S_DEFS]
+  cost_def[name] = d + 1
+  cost_table[4 * d] = kind
+  let f = cost_state[S_FORMS] - 1
+  cost_table[4 * d + 1] = left
+  cost_table[4 * d + 2] = right
+  if kind > 1 {
+    cost_table[4 * d + 1] = f - i64(kind == 4)
+  }
+  if kind == 4 {
+    cost_table[4 * d + 2] = f
+  }
+  cost_state[S_DEFS] = d + 1
+  return 0
+}
+
+fn begin(kind: i64) -> i64 {
+  cost_state[S_BASE] = LINE
+  cost_state[S_LINE] = kind
+  cost_state[S_WORDS] = 0
+  cost_state[S_FORMS] = 0
+  return 0
+}
+
+fn word(value: i64, code: i64) -> i64 {
+  let n = cost_state[S_WORDS]
+  if n < MAXWORD {
+    cost_word[n] = value
+    cost_kind[n] = code
+  }
+  cost_state[S_WORDS] = n + 1
+  return 0
+}
+
+fn part_before(at: i64) -> i64 {
+  let v = cost_word[at]
+  return i64(cost_kind[at] == 0 && 1 <= v && v <= cost_state[S_PARTS])
+}
+
+fn oblig_at(at: i64) -> i64 {
+  let v = cost_word[at]
+  return i64(cost_kind[at] == 0 && 1 <= v && v <= cost_state[S_OBS])
+}
+
+fn shape(words: i64, forms: i64) -> i64 {
+  return i64(cost_state[S_WORDS] == words && cost_state[S_FORMS] == forms)
+}
+
+fn check_head() -> i64 {
+  let n = cost_state[S_WORDS]
+  if cost_state[S_BLOCK] == 1 || n < 2 || cost_state[S_FORMS] != 1 || cost_kind[0] == 0 || cost_kind[1] != 0 {
+    return 1
+  }
+  if cost_word[1] > 4096 {
+    return 1
+  }
+  let stamp = cost_state[S_STAMP] + 1
+  cost_state[S_STAMP] = stamp
+  var i = 2
+  loop {
+    break if !(i < n)
+    if cost_kind[i] == 0 {
+      return 1
+    }
+    if cost_def[cost_word[i]] != 0 || cost_own[cost_word[i]] == stamp {
+      return 1
+    }
+    cost_own[cost_word[i]] = stamp
+    i = i + 1
+  }
+  if cost_state[S_BLOCKS] == MAXBLOCK {
+    return 2
+  }
+  cost_state[S_BLOCKS] = cost_state[S_BLOCKS] + 1
+  cost_state[S_COUNT] = cost_state[S_COUNT] + n - 2
+  cost_state[S_PARTS] = 0
+  cost_state[S_BLOCK] = 1
+  return 0
+}
+
+fn check_part() -> i64 {
+  let n = cost_state[S_WORDS]
+  if cost_state[S_BLOCK] == 0 || n < 2 || cost_kind[0] != 0 || cost_word[0] != cost_state[S_PARTS] + 1 {
+    return 1
+  }
+  let w = cost_kind[1]
+  var good = 0
+  if w == W_ZERO || w == W_ONE || w == W_SELF {
+    good = shape(2, 0)
+  } else if w == W_SEQ && shape(4, 0) == 1 {
+    good = i64(part_before(2) == 1 && part_before(3) == 1 && cost_word[2] != cost_word[3])
+  } else if w == W_LOOP && shape(4, 0) == 1 {
+    good = i64(part_before(2) == 1 && cost_kind[3] == 0)
+  } else if w == W_ALT && shape(6, 1) == 1 {
+    good = i64(part_before(2) == 1 && part_before(3) == 1 && cost_word[2] != cost_word[3] && oblig_at(4) == 1 && oblig_at(5) == 1)
+  } else if w == W_ITER && shape(6, 1) == 1 {
+    if cost_kind[3] != 0 && part_before(2) == 1 && oblig_at(4) == 1 && oblig_at(5) == 1 {
+      good = i64(cost_def[cost_word[3]] == 0 && cost_own[cost_word[3]] != cost_state[S_STAMP])
+    }
+  } else if w == W_CALL && n == 5 && cost_state[S_FORMS] >= 1 {
+    good = i64(cost_kind[2] != 0 && oblig_at(3) == 1 && oblig_at(4) == 1)
+    cost_state[S_COUNT] = cost_state[S_COUNT] + cost_state[S_FORMS] - 1
+  }
+  if good == 0 {
+    return 1
+  }
+  if cost_state[S_PARTS] == MAXPART {
+    return 3
+  }
+  cost_state[S_PARTS] = cost_state[S_PARTS] + 1
+  cost_state[S_COUNT] = cost_state[S_COUNT] + 1
+  return 0
+}
+
+fn check() -> i64 {
+  if cost_state[S_WORDS] > MAXWORD {
+    return 4
+  }
+  let kind = cost_state[S_LINE]
+  var bad = 0
+  if kind == HEAD {
+    bad = check_head()
+  } else if kind == PART {
+    bad = check_part()
+  } else {
+    bad = i64(cost_state[S_BLOCK] == 0 || shape(2, 0) == 0 || cost_state[S_PARTS] == 0)
+    if bad == 0 {
+      bad = i64(part_before(0) == 0 || oblig_at(1) == 0)
+    }
+    cost_state[S_BLOCK] = 0
+  }
+  if bad == 0 && cost_state[S_COUNT] > MAXTOTAL {
+    return 4
+  }
+  return bad
+}
+
+fn unfinished() -> i64 {
+  return cost_state[S_BLOCK]
+}
+
+fn entry_order(a: i64, b: i64) -> i64 {
+  var i = 1
+  loop {
+    break if i == WIDE
+    let x = cost_sum[a * WIDE + i]
+    let y = cost_sum[b * WIDE + i]
+    if x != y {
+      return x - y
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn clear() -> i64 {
+  cost_state[S_ACC] = 0
+  cost_state[S_BAD] = 0
+  return 0
+}
+
+fn put(factor: i64) -> i64 {
+  let e = cost_state[S_ACC]
+  cost_sum[e * WIDE] = factor
+  var lo = 0
+  var hi = e
+  loop {
+    break if lo == hi
+    let mid = (lo + hi) / 2
+    let c = entry_order(cost_index[mid], e)
+    if c == 0 {
+      let at = cost_index[mid] * WIDE
+      cost_sum[at] = cost_sum[at] + factor
+      return 0
+    }
+    if c < 0 {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  var i = e
+  loop {
+    break if i == lo
+    cost_index[i] = cost_index[i - 1]
+    i = i - 1
+  }
+  cost_index[lo] = e
+  cost_state[S_ACC] = e + 1
+  return 0
+}
+
+fn blank() -> i64 {
+  let at = cost_state[S_ACC] * WIDE
+  var i = 0
+  loop {
+    break if i == WIDE
+    cost_sum[at + i] = 0
+    i = i + 1
+  }
+  return at
+}
+
+fn add_const(value: i64) -> i64 {
+  blank()
+  return put(value)
+}
+
+fn add_atom(atom: i64, factor: i64) -> i64 {
+  let at = blank()
+  cost_sum[at + 1] = atom
+  return put(factor)
+}
+
+fn add(p: i64, factor: i64) -> i64 {
+  let n = cost_poly[p * POLY]
+  if n < 0 {
+    cost_state[S_BAD] = 1
+    return 0
+  }
+  var i = 0
+  loop {
+    break if i == n
+    let from = p * POLY + 1 + i * ENTRY
+    let at = blank()
+    var j = 1
+    loop {
+      break if j == ENTRY
+      cost_sum[at + j] = cost_poly[from + j]
+      j = j + 1
+    }
+    put(factor * cost_poly[from])
+    i = i + 1
+  }
+  return 0
+}
+
+fn add_product(p: i64, q: i64) -> i64 {
+  let n = cost_poly[p * POLY]
+  let m = cost_poly[q * POLY]
+  if n < 0 || m < 0 {
+    cost_state[S_BAD] = 1
+    return 0
+  }
+  var i = 0
+  loop {
+    break if i == n
+    let a = p * POLY + 1 + i * ENTRY
+    var j = 0
+    loop {
+      break if j == m
+      let b = q * POLY + 1 + j * ENTRY
+      let at = blank()
+      var x = 1
+      var y = 1
+      var k = 1
+      loop {
+        break if k == WIDE
+        var u = 0
+        var v = 0
+        if x < ENTRY {
+          u = cost_poly[a + x]
+        }
+        if y < ENTRY {
+          v = cost_poly[b + y]
+        }
+        break if u == 0 && v == 0
+        if v == 0 || (u != 0 && u < v) {
+          cost_sum[at + k] = u
+          x = x + 1
+        } else {
+          cost_sum[at + k] = v
+          y = y + 1
+        }
+        k = k + 1
+      }
+      put(cost_poly[a] * cost_poly[b])
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn store(p: i64) -> i64 {
+  let n = cost_state[S_ACC]
+  var bad = cost_state[S_BAD]
+  var m = 0
+  var i = 0
+  loop {
+    break if i == n || bad == 1
+    let at = cost_index[i] * WIDE
+    let c = cost_sum[at]
+    if c != 0 {
+      if c < 0 - BOUND || c > BOUND || cost_sum[at + ENTRY] != 0 || m == TERMS {
+        bad = 1
+      } else {
+        let to = p * POLY + 1 + m * ENTRY
+        var j = 0
+        loop {
+          break if j == ENTRY
+          cost_poly[to + j] = cost_sum[at + j]
+          j = j + 1
+        }
+        m = m + 1
+      }
+    }
+    i = i + 1
+  }
+  if bad == 1 {
+    m = -1
+  }
+  cost_poly[p * POLY] = m
+  return i64(bad == 0)
+}
+
+fn poly_order(p: i64, q: i64) -> i64 {
+  let n = cost_poly[p * POLY]
+  if n != cost_poly[q * POLY] {
+    return n - cost_poly[q * POLY]
+  }
+  var i = 1
+  loop {
+    break if i > n * ENTRY
+    let d = cost_poly[p * POLY + i] - cost_poly[q * POLY + i]
+    if d != 0 {
+      return d
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn same(p: i64, q: i64) -> i64 {
+  return i64(cost_poly[p * POLY] >= 0 && poly_order(p, q) == 0)
+}
+
+fn copy(p: i64, q: i64) -> i64 {
+  clear()
+  add(q, 1)
+  return store(p)
+}
+
+fn sum(f: i64, p: i64, env: i64) -> i64 {
+  clear()
+  let n = cost_form[f * FORM]
+  var i = 0
+  loop {
+    break if i == n
+    let c = cost_form[f * FORM + 2 + 2 * i]
+    let name = cost_form[f * FORM + 3 + 2 * i]
+    let d = cost_def[name]
+    if d > 0 {
+      add(d - 1 + env * DEFS, c)
+    } else if env == 1 && cost_bind[name] == cost_state[S_CALL] {
+      add(TMP + i, c)
+    } else {
+      add_atom(name + 1, c)
+    }
+    i = i + 1
+  }
+  add_const(cost_form[f * FORM + 1])
+  return store(p)
+}
+
+fn norm(f: i64, p: i64, env: i64) -> i64 {
+  if env == 1 {
+    let n = cost_form[f * FORM]
+    var i = 0
+    loop {
+      break if i == n
+      let name = cost_form[f * FORM + 3 + 2 * i]
+      if cost_bind[name] == cost_state[S_CALL] {
+        sum(cost_slot[name], TMP + i, 0)
+      }
+      i = i + 1
+    }
+  }
+  return sum(f, p, env)
+}
+
+fn single(name: i64, p: i64, env: i64) -> i64 {
+  let d = cost_def[name]
+  if d > 0 {
+    return copy(p, d - 1 + env * DEFS)
+  }
+  if env == 1 && cost_bind[name] == cost_state[S_CALL] {
+    return sum(cost_slot[name], p, 0)
+  }
+  clear()
+  add_atom(name + 1, 1)
+  return store(p)
+}
+
+fn atom(kind: i64, name: i64) -> i64 {
+  let n = cost_state[S_ATOMS]
+  var i = 0
+  loop {
+    break if i == n
+    if cost_atom[2 * i] == kind && cost_atom[2 * i + 1] == name {
+      if same(ARGS + 2 * i, LEFT) == 1 && same(ARGS + 2 * i + 1, RIGHT) == 1 {
+        return FUNCS + i
+      }
+    }
+    i = i + 1
+  }
+  cost_atom[2 * n] = kind
+  cost_atom[2 * n + 1] = name
+  copy(ARGS + 2 * n, LEFT)
+  copy(ARGS + 2 * n + 1, RIGHT)
+  cost_state[S_ATOMS] = n + 1
+  return FUNCS + n
+}
+
+fn constant() -> i64 {
+  let n = cost_state[S_ACC]
+  var i = 0
+  var found = 0
+  loop {
+    break if i == n
+    let at = cost_index[i] * WIDE
+    if cost_sum[at] != 0 && cost_sum[at + 1] != 0 {
+      return 0
+    }
+    if cost_sum[at + 1] == 0 && cost_sum[at] < 0 {
+      found = 1
+    }
+    i = i + 1
+  }
+  return 1 + found
+}
+
+fn value(d: i64, env: i64) -> i64 {
+  let p = d + env * DEFS
+  let kind = cost_table[4 * d]
+  let left = cost_table[4 * d + 1]
+  let right = cost_table[4 * d + 2]
+  if kind == 1 {
+    single(left, LEFT, env)
+    single(right, RIGHT, env)
+    clear()
+    add_product(LEFT, RIGHT)
+    return store(p)
+  }
+  var good = norm(left, LEFT, env)
+  if kind == 4 {
+    good = i64(norm(right, RIGHT, env) == 1 && good == 1)
+  } else {
+    clear()
+    store(RIGHT)
+  }
+  if good == 0 {
+    cost_poly[p * POLY] = -1
+    return 0
+  }
+  if kind == 4 {
+    clear()
+    add(RIGHT, 1)
+    add(LEFT, -1)
+    let side = constant()
+    if side == 1 {
+      return copy(p, LEFT)
+    }
+    if side == 2 {
+      return copy(p, RIGHT)
+    }
+    if poly_order(LEFT, RIGHT) > 0 {
+      copy(DIFF, LEFT)
+      copy(LEFT, RIGHT)
+      copy(RIGHT, DIFF)
+    }
+  }
+  var name = 0
+  if kind == 3 {
+    name = right
+  }
+  let a = atom(kind, name)
+  clear()
+  add_atom(a, 1)
+  return store(p)
+}
+
+fn names_done(name: i64) -> i64 {
+  let d = cost_def[name]
+  if d <= 0 {
+    return 1
+  }
+  return i64(cost_table[4 * d - 1] == 1)
+}
+
+fn form_done(f: i64) -> i64 {
+  let n = cost_form[f * FORM]
+  var i = 0
+  loop {
+    break if i == n
+    if names_done(cost_form[f * FORM + 3 + 2 * i]) == 0 {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+fn ready(d: i64) -> i64 {
+  let kind = cost_table[4 * d]
+  if kind == 1 {
+    return i64(names_done(cost_table[4 * d + 1]) == 1 && names_done(cost_table[4 * d + 2]) == 1)
+  }
+  if kind == 4 && form_done(cost_table[4 * d + 2]) == 0 {
+    return 0
+  }
+  return form_done(cost_table[4 * d + 1])
+}
+
+fn ground() -> i64 {
+  let n = cost_state[S_DEFS]
+  var d = 0
+  loop {
+    break if d == n
+    cost_table[4 * d + 3] = 0
+    d = d + 1
+  }
+  var k = 0
+  loop {
+    let before = k
+    d = 0
+    loop {
+      break if d == n
+      if cost_table[4 * d + 3] == 0 && ready(d) == 1 {
+        value(d, 0)
+        cost_table[4 * d + 3] = 1
+        cost_order[k] = d
+        k = k + 1
+      }
+      d = d + 1
+    }
+    break if k == before
+  }
+  cost_state[S_ORDER] = k
+  cost_state[S_FIXED] = cost_state[S_ATOMS]
+  return 0
+}
+
+fn mark_form(f: i64) -> i64 {
+  let n = cost_form[f * FORM]
+  var i = 0
+  loop {
+    break if i == n
+    let d = cost_def[cost_form[f * FORM + 3 + 2 * i]]
+    if d > 0 {
+      cost_table[4 * d - 1] = 2
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn mark_name(name: i64) -> i64 {
+  let d = cost_def[name]
+  if d > 0 {
+    cost_table[4 * d - 1] = 2
+  }
+  return 0
+}
+
+fn at_call(f: i64) -> i64 {
+  let n = cost_state[S_ORDER]
+  mark_form(f)
+  var k = n
+  loop {
+    break if k == 0
+    k = k - 1
+    let d = cost_order[k]
+    if cost_table[4 * d + 3] == 2 {
+      let kind = cost_table[4 * d]
+      if kind == 1 {
+        mark_name(cost_table[4 * d + 1])
+        mark_name(cost_table[4 * d + 2])
+      } else {
+        mark_form(cost_table[4 * d + 1])
+        if kind == 4 {
+          mark_form(cost_table[4 * d + 2])
+        }
+      }
+    }
+  }
+  k = 0
+  loop {
+    break if k == n
+    let d = cost_order[k]
+    if cost_table[4 * d + 3] == 2 {
+      value(d, 1)
+      cost_table[4 * d + 3] = 1
+    }
+    k = k + 1
+  }
+  return norm(f, SHOWN, 1)
+}
+
+fn closed(p: i64) -> i64 {
+  let n = cost_poly[p * POLY]
+  if n < 0 {
+    return 0
+  }
+  var i = 0
+  loop {
+    break if i == n
+    var j = 1
+    loop {
+      break if j == ENTRY
+      let a = cost_poly[p * POLY + 1 + i * ENTRY + j]
+      break if a == 0
+      if a < FUNCS {
+        if cost_own[a - 1] != cost_state[S_STAMP] {
+          return 0
+        }
+      } else if cost_shut[a - FUNCS] == 0 {
+        return 0
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+fn ask(k: i64) -> i64 {
+  cost_state[S_CLOSED] = 1
+  let kind = cost_state[S_LINE]
+  if kind == TOTAL && k == 0 {
+    return cost_word[1]
+  }
+  if kind != PART {
+    return 0
+  }
+  let w = cost_kind[1]
+  if w == W_ALT || w == W_ITER {
+    return cost_word[4 + k]
+  }
+  if w == W_CALL {
+    return cost_word[3 + k]
+  }
+  return 0
+}
+
+fn last(p: i64) -> i64 {
+  let n = cost_state[S_FORMS] - 1
+  cost_state[S_FORMS] = n
+  norm(LINE + n, p, 0)
+  return closed(p)
+}
+
+fn hyp(tag: i64) -> i64 {
+  if last(HYP) == 0 || tag == 0 {
+    cost_state[S_CLOSED] = 0
+  }
+  return 0
+}
+
+fn goal(k: i64, usable: i64) -> i64 {
+  let shut = last(GOAL + k)
+  cost_oblig[2 * k] = usable
+  cost_oblig[2 * k + 1] = i64(shut == 1 && usable == 1 && cost_state[S_CLOSED] == 1)
+  return 0
+}
+
+fn goal_is(k: i64, minus: i64, rest: i64) -> i64 {
+  clear()
+  add(LIMIT, 1)
+  add(minus, -1)
+  add_const(rest)
+  if store(NEED) == 0 || cost_oblig[2 * k] == 0 {
+    return 0
+  }
+  return same(NEED, GOAL + k)
+}
+
+fn block_of(name: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if i == n
+    if cost_head[4 * i] == name {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn judge_head() -> i64 {
+  let b = cost_state[S_BLOCKS] - 1
+  let n = cost_state[S_WORDS] - 2
+  let at = cost_state[S_NAMES]
+  cost_state[S_NAMES] = at + n
+  cost_head[4 * b] = cost_word[0]
+  cost_head[4 * b + 1] = cost_word[1]
+  cost_head[4 * b + 2] = at
+  cost_head[4 * b + 3] = n
+  var i = 0
+  loop {
+    break if i == n
+    cost_names[at + i] = cost_word[2 + i]
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if i == FORM
+    cost_form[(HEADS + b) * FORM + i] = cost_form[LINE * FORM + i]
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if i == cost_state[S_FIXED]
+    cost_shut[i] = i64(closed(ARGS + 2 * i) == 1 && closed(ARGS + 2 * i + 1) == 1)
+    i = i + 1
+  }
+  norm(HEADS + b, SHOWN, 0)
+  return i64(block_of(cost_word[0], b) < 0 && closed(SHOWN) == 1)
+}
+
+fn use_part(a: i64) -> i64 {
+  let fresh = 1 - cost_used[a]
+  cost_used[a] = 1
+  return fresh
+}
+
+fn repeat_part(a: i64, count: i64, p: i64) -> i64 {
+  if cost_self[a] != 0 {
+    return 0
+  }
+  clear()
+  add(PARTS + a, 1)
+  add_const(1)
+  if store(LEFT) == 0 {
+    return 0
+  }
+  clear()
+  add_product(LEFT, count)
+  if store(RIGHT) == 0 {
+    return 0
+  }
+  clear()
+  add(RIGHT, 1)
+  add_const(1)
+  return store(p)
+}
+
+fn judge_call(p: i64) -> i64 {
+  let b = block_of(cost_word[2], cost_state[S_BLOCKS] - 1)
+  let n = cost_state[S_FORMS] - 1
+  if b < 0 || cost_word[2] == cost_head[4 * cost_state[S_BLOCKS] - 4] {
+    return 0
+  }
+  if cost_head[4 * b + 3] != n || cost_oblig[3] == 0 || norm(LINE + n, LIMIT, 0) == 0 || closed(LIMIT) == 0 {
+    return 0
+  }
+  let turn = cost_state[S_CALL] + 1
+  cost_state[S_CALL] = turn
+  var i = 0
+  loop {
+    break if i == n
+    if norm(LINE + i, NEED, 0) == 0 {
+      return 0
+    }
+    let name = cost_names[cost_head[4 * b + 2] + i]
+    cost_bind[name] = turn
+    cost_slot[name] = LINE + i
+    i = i + 1
+  }
+  let good = at_call(HEADS + b)
+  let fits = goal_is(0, SHOWN, 0)
+  cost_state[S_ATOMS] = cost_state[S_FIXED]
+  clear()
+  store(LEFT)
+  return i64(good == 1 && fits == 1 && same(LIMIT, GOAL + 1) == 1 && copy(p, LIMIT) == 1)
+}
+
+fn judge_part() -> i64 {
+  let n = cost_word[0]
+  let p = PARTS + n
+  let w = cost_kind[1]
+  cost_used[n] = 0
+  cost_self[n] = 0
+  if w == W_CALL {
+    return judge_call(p)
+  }
+  clear()
+  if w == W_ONE {
+    add_const(1)
+  }
+  if w == W_ZERO || w == W_ONE {
+    return store(p)
+  }
+  if w == W_SELF {
+    cost_self[n] = 1
+    store(p)
+    return i64(cost_head[4 * cost_state[S_BLOCKS] - 3] > 0)
+  }
+  let a = cost_word[2]
+  let b = cost_word[3]
+  if use_part(a) == 0 {
+    return 0
+  }
+  if w == W_LOOP {
+    add_const(b)
+    if store(LIMIT) == 0 {
+      return 0
+    }
+    return repeat_part(a, LIMIT, p)
+  }
+  if w == W_ITER {
+    if norm(LINE, LIMIT, 0) == 0 || closed(LIMIT) == 0 || cost_oblig[1] == 0 || same(LIMIT, GOAL) == 0 {
+      return 0
+    }
+    clear()
+    add_atom(b + 1, 1)
+    store(DIFF)
+    if goal_is(1, DIFF, -1) == 0 {
+      return 0
+    }
+    return repeat_part(a, LIMIT, p)
+  }
+  if use_part(b) == 0 {
+    return 0
+  }
+  if w == W_SEQ {
+    cost_self[n] = cost_self[a] + cost_self[b]
+    clear()
+    add(PARTS + a, 1)
+    add(PARTS + b, 1)
+    return store(p)
+  }
+  cost_self[n] = cost_self[a]
+  if cost_self[a] < cost_self[b] {
+    cost_self[n] = cost_self[b]
+  }
+  if norm(LINE, LIMIT, 0) == 0 || closed(LIMIT) == 0 || cost_oblig[1] == 0 || cost_oblig[3] == 0 {
+    return 0
+  }
+  if goal_is(0, PARTS + a, 0) == 0 || goal_is(1, PARTS + b, 0) == 0 {
+    return 0
+  }
+  return copy(p, LIMIT)
+}
+
+fn judge_total() -> i64 {
+  let n = cost_state[S_PARTS]
+  var i = 1
+  loop {
+    break if i == n
+    if cost_used[i] == 0 {
+      return 0
+    }
+    i = i + 1
+  }
+  let b = cost_state[S_BLOCKS] - 1
+  let depth = cost_head[4 * b + 1]
+  if cost_word[0] != n || cost_self[n] > 1 || cost_oblig[1] == 0 {
+    return 0
+  }
+  clear()
+  if depth == 0 {
+    add(PARTS + n, 1)
+  } else {
+    add(PARTS + n, 1)
+    if constant() == 0 {
+      return 0
+    }
+    clear()
+    add(PARTS + n, depth)
+  }
+  if store(LEFT) == 0 {
+    return 0
+  }
+  norm(HEADS + b, LIMIT, 0)
+  return goal_is(0, LEFT, 0)
+}
+
+fn judge() -> i64 {
+  let kind = cost_state[S_LINE]
+  if kind == HEAD {
+    return judge_head()
+  }
+  if kind == PART {
+    return judge_part()
+  }
+  return judge_total()
+}
+
+fn head_name() -> i64 {
+  return cost_head[4 * cost_state[S_BLOCKS] - 4]
+}
+
+fn place() -> i64 {
+  if cost_state[S_LINE] == PART {
+    return cost_word[0]
+  }
+  return 0
+}

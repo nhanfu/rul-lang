@@ -432,7 +432,7 @@ iterations. So L >= 0 must follow from the `requires` alone, not from the state 
 - O, O1, O2 are obligations of the file that were accepted, whose rule is not R3 (in either form) and not R4. O1 and O2 may be the same.
 - F is not the name of an earlier block. The parameters are different names, and none is declared by a line of the second part of the file.
 - DEPTH is at most 4096. A block has at most 8192 parts (message of the kernel when there are more: `more than 8192 parts in one cost block`), a file at most 1024 blocks (`more
-  than 1024 cost blocks`) and at most 32768 parts and arguments together (`more than 32768 parts and arguments`). Above these the file is over a limit.
+  than 1024 cost blocks`) and at most 32768 parts, parameters and arguments together (`more than 32768 parts and arguments`). Above these the file is over a limit.
 
 ### 5.5 Verdicts and output
 
@@ -490,9 +490,9 @@ cost f 0 n#0 | 2*mono$3$n#0$n#0 2*n#0 1 ; part 1 one ; part 2 iter 1 q#2 1 3 | 1
 ```
 A call: the clause of g is 3 * m + 1, so at 2 * n + 1 it is 6 * n + 4.
 ```accepted
-obligation 1 ; hyp req 1*m#0 ; goal 3*m#0 ; rule R1 3 1
+obligation 1 ; hyp req 1*m#0 ; goal 3*m#0 ; rule R1 1 1
 obligation 2 ; goal 0 ; rule R1 1
-obligation 3 ; hyp req 1*n#0 ; goal 6*n#0 4 ; rule R1 6 1
+obligation 3 ; hyp req 1*n#0 ; goal 6*n#0 4 ; rule R1 1 1
 cost g 0 m#0 | 3*m#0 1 ; part 1 one ; total 1 1
 cost f 0 n#0 | 6*n#0 5 ; part 1 one ; part 2 call g 2 3 | 2*n#0 1 | 6*n#0 4 ; part 3 seq 1 2 ; total 3 2
 ```
@@ -516,7 +516,7 @@ cost f 10 n#0 | 20 ; part 1 one ; part 2 self ; part 3 zero ; part 4 alt 2 3 1 1
 The clause of g has a product, a `min` and an `ilog2`; the names at the call are other names with the same normal form. min(b, a) is min(a, b).
 ```accepted
 min m 1*a | 1*b ; min w 1*y | 1*x ; ilog2 l 1*b ; ilog2 v 1*y ; mono mono$1$a$b a b ; mono mono$1$x$y x y
-obligation 1 ; hyp req 1*m 1*l 1*mono$1$a$b -1 ; goal 1*m 1*l 1*mono$1$a$b -1 ; rule R1 1 1
+obligation 1 ; hyp req 1*l 1*m 1*mono$1$a$b -1 ; goal 1*l 1*m 1*mono$1$a$b -1 ; rule R1 1 1
 obligation 2 ; goal 0 ; rule R1 1
 obligation 3 ; hyp req 1*mono$1$x$y 1*v 1*w ; goal 1*mono$1$x$y 1*v 1*w ; rule R1 1 1
 cost g 0 a b | 1*l 1*m 1*mono$1$a$b ; part 1 one ; total 1 1
