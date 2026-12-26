@@ -72,10 +72,10 @@ A checker gives exactly one verdict for a file.
 | accepted | the file is well formed, inside the limits, and every obligation is accepted | the `assume` lines, then `proved N` on stdout | 0 |
 | refused | well formed and inside the limits, but at least one obligation is not accepted | nothing on stdout; one block for each refused obligation on stderr | 1 |
 | malformed | a line does not follow section 2 or a declaration does not follow section 3 | nothing on stdout; `oblig: line L: REASON` on stderr | 1 |
-| over a limit | a limit of section 9 is passed | nothing on stdout; mostly `oblig: line L: REASON` on stderr, sometimes nothing `[Q2]` | 1, 71 or 74 `[Q2]` |
+| over a limit | a limit of section 9 is passed | nothing on stdout; `oblig: line L: REASON` on stderr; for the size of the file `oblig: input is larger than 4 MiB` | 1 `[Q2]` |
 
 The Rux kernel does not separate the last three by its exit code. The second checker must separate them in its own output. Exit codes of the kernel that are not about
-the file: 2 for a wrong command line, 3 when it cannot write its output.
+the file: 2 for a wrong command line, 3 when it cannot read its input or write its output.
 
 ### 1.1 Order of the checks
 
@@ -758,7 +758,7 @@ The file is over a limit when one of these is passed. "Message" is the text of t
 
 | Limit | Value | Message of the kernel |
 |---|---|---|
-| size of the file | 4194304 bytes | `oblig: input is larger than 4 MiB`, without a line number. Above 8388608 bytes: no message, exit 74 `[F5]` |
+| size of the file | 4194304 bytes | `oblig: input is larger than 4 MiB`, without a line number `[F5]` |
 | absolute value of every integer of the file | 2^24 = 16777216 | `number out of range` |
 | terms with a name in one LIN | 15 `[Q6]` | `more than 15 terms in one linear form` |
 | hyps of an obligation | 64 | `more than 64 hyp lines in one obligation` |
@@ -1419,9 +1419,12 @@ The old kernel read past the end of the input: exit 71 and no text. When another
 
 Corrected: `bad arguments of the rule` for the first, and the text for a wrong `mono` name for the second, also when another line follows. Tests: `last_r11`, `last_mono`.
 
-### F5. A file above 8 MiB gives exit 74 without a text
+### F5. A file above 8 MiB gave exit 74 without a text
 
-Between 4 MiB and 8 MiB the message is there. Above it, the input has no room and the program ends before it can write one. The right verdict is "over a limit".
+Between 4 MiB and 8 MiB the message was there. Above it, the input had no room and the program ended before it could write one. The right verdict is "over a limit".
+
+Corrected: the kernel reads its input itself and stops with the message when it has read more than 4 MiB. The limit is the same. An input that cannot be read (a closed stdin, a
+directory) gave `proved 0`; now it gives `oblig: the input cannot be read` and exit 3. Tests: `size_8mib`, `size_4mib_1`, `size_4mib` (accepted).
 
 ### F6. A `spec` line without its `src` line is accepted at the end of the file
 

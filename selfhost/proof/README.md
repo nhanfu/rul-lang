@@ -52,8 +52,8 @@ its gcd d >= 1. A check sums at most 65 atoms (64 hyps and the negated goal), ea
 certificate of at most 2^24. Therefore every coefficient of the sum is below 65 * 2^24 * 2^24 < 2^55 and
 every constant is below 65 * 2^24 * (2^24 + 1) < 2^55: no intermediate value leaves i64.
 
-Region sizes follow from the same limits and from the 4 MiB input cap (INPUT_MAX; the input region
-allows 8 MiB so that main can print the clear message for a larger file). A term takes at
+Region sizes follow from the same limits and from the 4 MiB input cap (INPUT_MAX; the kernel
+stops reading above it and prints a message, whatever the size of the file). A term takes at
 least 4 bytes of input (`C*x` plus one separator or newline), so at most 2^20 terms fit (MAXTERM).
 Names are interned, so there are at most MAXTERM names plus one VAR per obligation (MAXNAME).
 An obligation has at most 64 hyps, one goal and one HI form, and the declarations have at most 384 forms, so a file has at most

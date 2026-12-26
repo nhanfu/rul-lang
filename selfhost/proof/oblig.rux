@@ -67,6 +67,7 @@ const ST_SA = 24
 const ST_SL = 25
 const ST_MV = 26
 const ST_DV = 27
+const ST_IN = 28
 
 # r_ob fields of one obligation (obligation N is at slot (N-1) * OBF)
 const OB_AO = 0
@@ -134,7 +135,7 @@ const LF_T0 = 0
 const LF_NT = 1
 const LF_C = 2
 
-region r_in: u8 slot 0 min 0 max 8388608 input
+region r_in: u8 slot 0 min 4259840 max 4259840
 region r_out: u8 slot 1 min 65536 max 65536
 region r_st: i64 slot 2 min 32 max 32
 region r_arg: u8 slot 3 len 16
@@ -188,6 +189,7 @@ data d0 {
   K_COLON = ": "
   K_USAGE = "oblig: usage: oblig [--print] < FILE\n"
   K_BIG = "oblig: input is larger than 4 MiB\n"
+  K_READ = "oblig: the input cannot be read\n"
   E_OBL = "expected 'obligation'"
   E_ORDER = "obligation numbers must be 1, 2, 3, ... in order"
   E_AT = "expected 'at'"
@@ -324,6 +326,14 @@ fn ob::putint(v: i64) -> i64 {
   return 0
 }
 
+fn ob::stop(off: i64, len: i64, code: i64) -> i64 {
+  r_st[ST_FD] = 2
+  ob::puts(off, len)
+  ob::flush()
+  sys_exit(code)
+  return 0
+}
+
 # fail(reason): print `oblig: line L: REASON` on stderr and exit 1. The line is the last one read.
 fn ob::fail(reason_off: i64, reason_len: i64) -> i64 {
   r_st[ST_FD] = 2
@@ -348,7 +358,7 @@ fn ob::at(i: i64) -> i64 {
 # Every line must end with a newline (README: "Every line ends with one newline").
 fn ob::line() -> i64 {
   let s = r_st[ST_POS]
-  let n = len(r_in)
+  let n = r_st[ST_IN]
   r_st[ST_LN] = r_st[ST_LN] + 1
   if s == n {
     ob::fail("E_EOF.off", "E_EOF.len")
@@ -896,14 +906,18 @@ fn ob::int_tok(e: i64) -> i64 {
 
 # rule_args_start(): ST_CP is set after `rule Rn ` (8 bytes); the line must have that space
 fn ob::rule_args_start(e: i64) -> i64 {
+  return ob::rule_args_at(e, 8)
+}
+
+fn ob::rule_args_at(e: i64, n: i64) -> i64 {
   let s = r_st[ST_LS]
-  if s + 8 > e {
+  if s + n > e {
     ob::fail("E_RULEARG.off", "E_RULEARG.len")
   }
-  if ob::at(s + 7) != 32 {
+  if ob::at(s + n - 1) != 32 {
     ob::fail("E_RULE.off", "E_RULE.len")
   }
-  r_st[ST_CP] = s + 8
+  r_st[ST_CP] = s + n
   return 0
 }
 
@@ -920,6 +934,11 @@ fn ob::rule_done(e: i64) -> i64 {
 fn ob::parse_r2(b: i64) -> i64 {
   let e = r_st[ST_LE]
   ob::rule_args_start(e)
+  ob::r2_args(b, e)
+  return 0
+}
+
+fn ob::r2_args(b: i64, e: i64) -> i64 {
   r_ob[b + OB_VAR] = ob::int_tok(e)
   r_ob[b + OB_B2] = ob::int_tok(e)
   r_ob[b + OB_KV] = ob::int_tok(e)
@@ -2355,36 +2374,15 @@ fn ob::sortform(f: i64) -> i64 {
 
 fn ob::parse_r12(b: i64) -> i64 {
   let e = r_st[ST_LE]
-  let s = r_st[ST_LS]
-  if s + 9 > e {
-    ob::fail("E_RULEARG.off", "E_RULEARG.len")
-  }
-  if ob::at(s + 8) != 32 {
-    ob::fail("E_RULE.off", "E_RULE.len")
-  }
-  r_st[ST_CP] = s + 9
-  r_ob[b + OB_VAR] = ob::int_tok(e)
-  r_ob[b + OB_B2] = ob::int_tok(e)
-  r_ob[b + OB_KV] = ob::int_tok(e)
-  r_ob[b + OB_BODY] = ob::int_tok(e)
-  ob::rule_done(e)
-  if r_ob[b + OB_VAR] < 0 || r_ob[b + OB_B2] < 0 || r_ob[b + OB_BODY] < 0 {
-    ob::fail("E_RULEARG.off", "E_RULEARG.len")
-  }
+  ob::rule_args_at(e, 9)
+  ob::r2_args(b, e)
   r_ob[b + OB_KIND] = K_R12
   return 0
 }
 
 fn ob::parse_r13(b: i64) -> i64 {
   let e = r_st[ST_LE]
-  let s = r_st[ST_LS]
-  if s + 9 > e {
-    ob::fail("E_RULEARG.off", "E_RULEARG.len")
-  }
-  if ob::at(s + 8) != 32 {
-    ob::fail("E_RULE.off", "E_RULE.len")
-  }
-  r_st[ST_CP] = s + 9
+  ob::rule_args_at(e, 9)
   let k = ob::int_tok(e)
   if r_st[ST_CP] >= e {
     ob::fail("E_RULEARG.off", "E_RULEARG.len")
@@ -2442,15 +2440,7 @@ fn ob::parse_r14(b: i64) -> i64 {
 
 fn ob::parse_r11(b: i64) -> i64 {
   let e = r_st[ST_LE]
-  # the keyword `rule R11` is 8 bytes, so the arguments start after the space at byte 8 (rule_args_start is for one digit)
-  let s = r_st[ST_LS]
-  if s + 9 > e {
-    ob::fail("E_RULEARG.off", "E_RULEARG.len")
-  }
-  if ob::at(s + 8) != 32 {
-    ob::fail("E_RULE.off", "E_RULE.len")
-  }
-  r_st[ST_CP] = s + 9
+  ob::rule_args_at(e, 9)
   let p = r_st[ST_CP]
   let q = ob::tok(p, e)
   if q == p || ob::name_ok(p, q) == 0 {
@@ -3943,14 +3933,25 @@ fn ob::isprint() -> i64 {
 
 # ---------------------------------------------------------------- main
 
-entry fn main() -> i64 {
-  let n = len(r_in)
-  if n > INPUT_MAX {
-    r_st[ST_FD] = 2
-    ob::puts("K_BIG.off", "K_BIG.len")
-    ob::flush()
-    sys_exit(1)
+fn ob::read_all() -> i64 {
+  var n = 0
+  loop {
+    let r = sys_read(0, r_in, n, 65536)
+    break if r == 0
+    if r < 0 {
+      ob::stop("K_READ.off", "K_READ.len", 3)
+    }
+    n = n + r
+    if n > INPUT_MAX {
+      ob::stop("K_BIG.off", "K_BIG.len", 1)
+    }
   }
+  r_st[ST_IN] = n
+  return n
+}
+
+entry fn main() -> i64 {
+  let n = ob::read_all()
   var pmode = 0
   let argc = sys_argc()
   if argc > 1 {
@@ -3959,10 +3960,7 @@ entry fn main() -> i64 {
   if argc == 1 {
     let al = sys_argv(0, r_arg, 0, 16)
     if al != 7 || ob::isprint() == 0 {
-      r_st[ST_FD] = 2
-      ob::puts("K_USAGE.off", "K_USAGE.len")
-      ob::flush()
-      sys_exit(2)
+      ob::stop("K_USAGE.off", "K_USAGE.len", 2)
     }
     pmode = 1
   }
