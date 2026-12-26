@@ -452,6 +452,21 @@ No decision asks for a change of `selfhost/proof/oblig.rux`.
 
 ## Lower bounds and sorting
 
+### Decisions taken
+
+Taken on 2026-12-26, before the first change. They answer L.8 and hold where the plan below says something else.
+
+| # | Decision |
+|---|---|
+| D-L1 | The order of L.7 is followed: the upper-bound cases (T1, T2) come first, then `cost_min` |
+| D-L2 | `cost_min` starts with straight code, branches, calls, and loops whose count is fixed: from a constant to n, step 1. The generator derives the count. There is no new loop syntax |
+| D-L3 | The claim is about runs that return, and the count of a loop must fit its `@bound` |
+| D-L4 | A function that is called and has no `cost_min` counts 0 |
+| D-L5 | A lower bound over an exit that depends on data (T6) is not done in this run |
+| D-L6 | The lower bound of comparison sorting (kind (d)) is not in the compiler |
+| D-L7 | Cost clauses stay optional |
+| D-L8 | `selfhost/proof/oblig.rux` stays frozen. It knows only the line words `cost`, `part` and `total`, so the block of L.3 begins with `cost min F`, not with `costmin F`. An old checker still refuses the file as malformed, because it needs a number after the first name |
+
 Status: plan only. Nothing in this section is built. Written 2026-12-26 at head `256165fa`.
 
 Files read for this section: this file, `crosskernel-and-cost.md` (Part B, C.1 to C.3, the decisions), `cost-format.md`, `cost-clauses.md`, `rux-proof.md` (D-P100 to D-P102, by search),
