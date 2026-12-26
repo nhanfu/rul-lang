@@ -181,7 +181,8 @@ const G_CSL = 10501986
 const OB_KS = 10501992
 const OB_KF = 10502120
 const OB_IT = 10502192
-const OB_TOT = 10518576
+const OB_CSS = 10518576
+const OB_TOT = 10526776
 const IT_MAX = 4096
 const CS_PARAMS = 64
 const CS_NODES = 4096
@@ -1703,7 +1704,10 @@ K_IT_USED = "the name of the iterations is used already:"
 K_IT_OPEN = "the bound of the iterations is not over the parameters or changes in the loop:"
 K_IT_MORE = "the loop may take more iterations than its clause allows"
 K_IT_LOW = "the iterations of a loop may be below 0"
-K_CS_BIG = "the cost of this function has too many terms or too many parts"
+K_CS_BIG = "the cost of this function has too many terms or parts, or a number above 16777216"
+K_CS_SELF = "a call to itself needs @depth(N) for a cost:"
+K_CS_PATH = "a cost allows one call to itself on a path, and none in a loop:"
+K_CS_FRAME = "with @depth the steps of one frame must be a constant:"
 K_CS_OPEN = "the cost of this call has no bound over the parameters of the caller:"
 K_CS_THE = "the cost of `"
 K_CS_HIGH = "` may be higher than its clause"
@@ -1720,6 +1724,7 @@ K_CS_ONE = " one"
 K_CS_SEQ = " seq"
 K_CS_ALT = " alt"
 K_CS_CALL = " call "
+K_CS_ME = " self"
 K_CS_LP = " loop"
 K_CS_IT = " iter"
 K_GH_NEED = "a contract with a ghost function needs a proved program"
@@ -17630,6 +17635,9 @@ fn rx::cs_loop(s: i64) -> i64 {
   let first = rx::cs_expr(c)
   let again = rx::cs_expr(c)
   let body = rx::cs_some(rx::cs_seq(again, rx::cs_stmts(r_ast[(s << 3) + A_B])))
+  if 0 < r_ob[OB_CSS + body] {
+    rx::cs_path()
+  }
   let one = rx::ob_lin_const(1)
   let each = rx::cs_sum(rx::cs_u(body), one, 1)
   if rx::it_of(s) == 0 {
@@ -18152,6 +18160,7 @@ fn rx::cs_part(row: i64, off: i64, len: i64) -> i64 {
   }
   r_ob[G_CSPART] = n
   r_ob[OB_CSU + n] = row
+  r_ob[OB_CSS + n] = 0
   r_globals[G_DST] = 3
   rx::puts("K_CS_PART.off", "K_CS_PART.len")
   rx::putn(n)
@@ -18182,6 +18191,10 @@ fn rx::cs_some(p: i64) -> i64 {
   return rx::cs_end()
 }
 
+fn rx::cs_path() -> i64 {
+  return rx::failt(r_funs[(r_globals[G_OBCF] << 4) + FN_TOK], "K_CS_PATH.off", "K_CS_PATH.len")
+}
+
 fn rx::cs_seq(p: i64, q: i64) -> i64 {
   if p == 0 {
     return q
@@ -18189,7 +18202,11 @@ fn rx::cs_seq(p: i64, q: i64) -> i64 {
   if q == 0 {
     return p
   }
-  rx::cs_part(rx::cs_sum(rx::cs_u(p), rx::cs_u(q), 1), "K_CS_SEQ.off", "K_CS_SEQ.len")
+  let n = rx::cs_part(rx::cs_sum(rx::cs_u(p), rx::cs_u(q), 1), "K_CS_SEQ.off", "K_CS_SEQ.len")
+  r_ob[OB_CSS + n] = r_ob[OB_CSS + p] + r_ob[OB_CSS + q]
+  if 1 < r_ob[OB_CSS + n] {
+    rx::cs_path()
+  }
   rx::cs_num(p)
   rx::cs_num(q)
   return rx::cs_end()
@@ -18221,7 +18238,12 @@ fn rx::cs_invoke(e: i64, g: i64) -> i64 {
     rx::failt(t, "K_CS_NONE.off", "K_CS_NONE.len")
   }
   if f == g {
-    rx::failt(t, "K_CS_CIRCLE.off", "K_CS_CIRCLE.len")
+    if r_mod[MOD_DEPTH + f] == 0 {
+      rx::failt(t, "K_CS_SELF.off", "K_CS_SELF.len")
+    }
+    let n = rx::cs_part(rx::ob_lin_const(0), "K_CS_ME.off", "K_CS_ME.len")
+    r_ob[OB_CSS + n] = 1
+    return rx::cs_end()
   }
   let r = rx::cs_find(e)
   if r < 0 {
@@ -18311,7 +18333,8 @@ fn rx::cs_alt(p: i64, q: i64, t: i64) -> i64 {
   let ft = r_funs[(r_globals[G_OBCF] << 4) + FN_TOK]
   let o1 = rx::cs_ob(43, rx::cs_sum(top, a, -1), t, ft)
   let o2 = rx::cs_ob(43, rx::cs_sum(top, b, -1), t, ft)
-  rx::cs_part(top, "K_CS_ALT.off", "K_CS_ALT.len")
+  let n = rx::cs_part(top, "K_CS_ALT.off", "K_CS_ALT.len")
+  r_ob[OB_CSS + n] = r_ob[OB_CSS + p] | r_ob[OB_CSS + q]
   rx::cs_num(p)
   rx::cs_num(q)
   rx::cs_num(o1)
@@ -18386,7 +18409,8 @@ fn rx::cs_leave(f: i64) -> i64 {
   r_globals[G_DST] = 3
   rx::puts("K_CS_COST.off", "K_CS_COST.len")
   rx::cs_name(f)
-  rx::cs_num(0)
+  let depth = r_mod[MOD_DEPTH + f]
+  rx::cs_num(depth)
   i = 0
   loop {
     break if i == r_ob[G_CSNP]
@@ -18397,7 +18421,15 @@ fn rx::cs_leave(f: i64) -> i64 {
   rx::cs_bar(most)
   rx::cs_end()
   let root = rx::cs_some(rx::cs_stmts(r_funs[(f << 4) + FN_BODY]))
-  let o = rx::cs_ob(43, rx::cs_sum(most, rx::cs_u(root), -1), ft, ft)
+  let u = rx::cs_u(root)
+  var times = -1
+  if 0 < depth {
+    if r_ob[OB_LIN + 32 * u] != 0 {
+      rx::failt(ft, "K_CS_FRAME.off", "K_CS_FRAME.len")
+    }
+    times = 0 - depth
+  }
+  let o = rx::cs_ob(43, rx::cs_sum(most, rx::cs_sum(rx::ob_lin_const(0), u, 0 - times), -1), ft, ft)
   r_globals[G_DST] = 3
   rx::puts("K_CS_TOTAL.off", "K_CS_TOTAL.len")
   rx::putn(root)
