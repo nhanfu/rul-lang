@@ -98,7 +98,8 @@ def agree(name, want):
 
 def refused(work, name, want):
     last, out = build(work, name, "--allow-unverified")
-    if (last.returncode == 0) != (ERASED.search(source(name)) is None):
+    unproved = ERASED.search(source(name)) is None and not want.startswith("error: ")
+    if (last.returncode == 0) != unproved:
         return ["--allow-unverified: exit code %d" % last.returncode]
     done, out = build(work, name)
     if done.returncode == 0 or os.path.exists(out):

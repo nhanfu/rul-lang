@@ -2700,5 +2700,10 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
 - D-P100 (plan `cost-coverage.md`, M1). After an `if` the generator keeps, for a variable that an arm assigns, only a new name with no fact. When the `if` is the last statement of a loop
   body and a part of the invariant cannot be shown from the merged facts, the generator now writes that part once per path, each with the facts of its own path. This runs only where the
   program was refused before, so every other certificate keeps its bytes. A path must give the same number of parts as the merged state, else the merged obligation is written and refused.
-  The first version, never committed, lost a path: the goals of the later parts lie above the facts and were overwritten. The kernel accepted that certificate, because it checks the obligations
+  The first version, never committed, lost a path: the goals of the later parts lie above the facts and were overwritten (see D-P101). The kernel accepted that certificate, because it checks the obligations
   that it gets, not that all are there. `selfhost/cost/random_paths.py` found it, and `log/wrong_merge_goal.rux` is the smallest case.
+- D-P101 (generator fault, fixed; older than the cost work). The parts of an invariant, and those of a `requires` at a call, were computed first and kept in the slots above the facts. A fact
+  that the proof of one part pushes (a law of `math::min`, `math::max`, `ilog2`, `pow2`, or a square lemma of D-P76) was written over the next part, so that part got no obligation.
+  `invariant math::min(i, n) <= n && 0 <= x && x <= 2` with x = 7 was `proved 52`, and the program read outside its region. A program without ghost functions is touched through the square
+  lemma: `invariant y * y <= 81 && x <= 2`. The parts are now kept in a table of their own (`ob_hold`). Tests: `selfhost/cost/lost/`, and `random_paths.py` with square parts finds it too.
+  One accepted program had a certificate with a missing part: `cost/ghost/ok_invariant.rux`, 28 obligations before and 30 after. No other program of the repository changes.

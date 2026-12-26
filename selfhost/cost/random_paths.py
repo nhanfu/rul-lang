@@ -11,8 +11,8 @@ BUILD = os.path.join(SELFHOST, "build")
 RUX = os.environ.get("RUX", os.path.join(BUILD, "rux"))
 CHECK = os.path.join(SELFHOST, "crosskernel", "check.py")
 NAMES = ["x", "y", "z"]
-PARTS = ["x <= y", "y <= z", "x <= z", "x + y <= 2 * n", "z <= y + 3"]
-CALLS = (0, 1, 2, 3, 7, 20)
+PARTS = ["x <= y", "y <= z", "x <= z", "x + y <= 2 * n", "z <= y + 3", "x * x <= 225", "y * y <= 225"]
+CALLS = (0, 1, 2, 3, 7, 15)
 
 
 def moved(name, count):
@@ -50,7 +50,7 @@ def program(seed):
     pick = random.Random(seed)
     parts = ["0 <= " + name for name in NAMES] + [name + " <= n" for name in NAMES] + PARTS
     invariant = " && ".join(pick.sample(parts, pick.randint(1, 4)))
-    lines = ["cap auto", "", "fn f(n: i64) -> i64", "  requires 0 <= n && n <= 20", "{", "  var i = 0"]
+    lines = ["cap auto", "", "fn f(n: i64) -> i64", "  requires 0 <= n && n <= 15", "{", "  var i = 0"]
     lines += ["  var %s = %s" % (name, pick.choice(["0", "n", "1"])) for name in NAMES]
     lines += ["  while i < 12 @bound(12) invariant %s {" % invariant, "    let m = (x + y) / 2"]
     body = [assignment(pick) for _ in range(pick.randint(0, 1))] + ["i += 1"] + branch(pick, 2)
