@@ -9,6 +9,7 @@ HELPERS = ("contradiction", "hyp_number", "inherited", "exact_hyps", "only_throu
 CHANGED = [
     ("tightening rounds up", "value[1] // divisor", "-(-value[1] // divisor)"),
     ("negated goal without the minus one", "return add(number(-1), value, -1)", "return add(number(0), value, -1)"),
+    ("negated goal with minus two", "return add(number(-1), value, -1)", "return add(number(-2), value, -1)"),
     ("dependence is not followed", "self.dependence[key] = any(self.depends(other, name) for other in depends_directly(self.file, node))",
      "self.dependence[key] = name in depends_directly(self.file, node)"),
     ("an earlier store is not seen", " + [(region, version - 1)]", ""),

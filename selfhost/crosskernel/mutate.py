@@ -13,6 +13,7 @@ import witness
 RANDOM_SEED = 20261226
 PER_RULE = 150
 UNKNOWN = 6000
+LARGE = 20000
 NOT_ACCEPTED = ("refused", "malformed", "limit")
 
 Mutant = collections.namedtuple("Mutant", "name rule kind verdict data")
@@ -227,12 +228,14 @@ def survivors(job):
     check = weaken.load(source)
     other = None
     for mutant, right in TARGETS:
-        got = corpus.in_process(check, mutant.data).verdict
-        if got == "accepted":
+        if other and (len(mutant.data) > LARGE or mutant.kind == "seed"):
+            break
+        got = corpus.in_process(check, mutant.data)
+        if got.verdict == "accepted" != right.verdict:
             return index, "accepted", mutant.name
-        if got != right and other is None:
-            other = mutant.name
-    return index, "other verdict" if other else "not caught", other
+        if other is None and (got.verdict != right.verdict or (got.verdict == "refused" and got.err != right.err)):
+            other = "%s: %s" % (mutant.name, got.verdict)
+    return index, "other" if other else "not caught", other
 
 
 def main():
@@ -251,7 +254,8 @@ def main():
             print("FAIL %s: only %d mutants with values" % (label, count["values", label]))
     print("mutants: right=%d wrong by values=%d wrong by structure=%d stored=%d unknown=%d two faults in one line=%d fail=%d" % (
         count["seed"], count["values"], count["structure"], count["stored"], count["unknown"], count["two faults in one line"], failed))
-    TARGETS = [(mutant, corpus.in_process(CHECK, mutant.data).verdict) for mutant in bad if len(mutant.data) < 20000]
+    order = sorted(bad, key=lambda mutant: (len(mutant.data) > LARGE, mutant.kind != "structure")) + good
+    TARGETS = [(mutant, corpus.in_process(CHECK, mutant.data)) for mutant in order]
     sources = list(weaken.variants(corpus.CHECKER))
     result = collections.Counter()
     with ProcessPoolExecutor(corpus.JOBS, mp_context=context) as pool:
@@ -262,8 +266,8 @@ def main():
             if kind == "not caught":
                 failed += 1
                 print("FAIL condition not caught: " + sources[index][0])
-    print("conditions: removed=%d a wrong certificate passes=%d another verdict=%d not caught=%d" % (
-        len(sources), result["accepted"], result["other verdict"], result["not caught"]))
+    print("conditions: removed=%d a wrong certificate passes=%d another verdict or list=%d not caught=%d" % (
+        len(sources), result["accepted"], result["other"], result["not caught"]))
     return 1 if failed else 0
 
 

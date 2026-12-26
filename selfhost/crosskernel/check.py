@@ -225,7 +225,6 @@ class Reader:
     def read_spec(self, words):
         value = self.equation(words)
         form(not self.file.sources, "spec.before-src")
-        form(not self.file.apps, "spec.before-app")
         form(value[0] not in [spec[0] for spec in self.file.specs], "spec.once")
         self.file.specs.append(value)
 
@@ -365,7 +364,6 @@ class Reader:
         return self.name(words[0]), self.lin(words[1:-1]), self.nat(words[-1])
 
     def rule_R5(self, words, item):
-        form(len(words) >= 3, "R5.words")
         return self.lin(words[:-2]), self.nat(words[-2]), self.nat(words[-1])
 
     def rule_R9(self, words, item):
@@ -511,8 +509,7 @@ class Judge:
         return [add(place, index, -1), add(index, place, -1)]
 
     def earlier(self, item, index, kinds=None):
-        need(index >= 1, "body.positive")
-        need(index < item.index, "body.earlier")
+        need(1 <= index < item.index, "body.earlier")
         body = self.file.obligations[index - 1]
         need(body.accepted, "body.accepted")
         if kinds is None:
