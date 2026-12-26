@@ -1439,8 +1439,11 @@ the same with and without a next line. Test: `src_missing_end`.
 
 ### F7. A space at the end of a rule line without numbers
 
-`rule R1 ` with a space at the end, and in the same way `rule R16 1 1 `, is refused and not malformed. With numbers before the space it is malformed. This document says malformed in both cases
-(section 2.1). No file is accepted because of it.
+`rule R1 ` with a space at the end, and in the same way `rule R16 1 1 ` and `rule R9 a `, was refused and not malformed. With numbers before the space it was malformed. This document says
+malformed in both cases (section 2.1). No file was accepted because of it.
+
+Corrected: malformed, with `certificate coefficient is not a natural number`, the text for a space after the numbers. `rule R1` without a space is still refused, for the wrong count.
+Tests: `space_r1`, `space_r9`, `space_r16`.
 
 ### F8. Messages that do not name the fault
 
