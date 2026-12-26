@@ -11,6 +11,7 @@ BUILD = os.path.join(ROOT, "selfhost", "build")
 RULC = os.path.join(BUILD, "rulc")
 CHECK = os.path.join(ROOT, "selfhost", "crosskernel", "check.py")
 GHOST = re.compile(r"math::(min|max|ilog2|pow2)\(")
+ERASED = re.compile(r"math::|^use |^\s+cost |\biterations\b", re.M)
 UNPROVED = " needs a proved program"
 
 
@@ -18,8 +19,8 @@ def run(args, data=None):
     return subprocess.run(args, input=data, capture_output=True, text=True)
 
 
-def cases():
-    with open(os.path.join(HERE, "cases.txt")) as f:
+def cases(listed="cases.txt"):
+    with open(os.path.join(HERE, listed)) as f:
         for line in f:
             name, want = line.rstrip("\n").split(" ", 1)
             yield name, want
@@ -92,10 +93,12 @@ def agree(name, want):
 
 
 def refused(work, name, want):
-    for flags in ([], ["--allow-unverified"]):
-        done, out = build(work, name, *flags)
-        if done.returncode == 0 or os.path.exists(out):
-            return ["builds " + " ".join(flags)]
+    last, out = build(work, name, "--allow-unverified")
+    if (last.returncode == 0) != (ERASED.search(source(name)) is None):
+        return ["--allow-unverified: exit code %d" % last.returncode]
+    done, out = build(work, name)
+    if done.returncode == 0 or os.path.exists(out):
+        return ["builds"]
     if want not in done.stderr:
         return ["another message: " + done.stderr.strip().split("\n")[0]]
     if want.startswith("error: "):
@@ -112,12 +115,25 @@ def export(work, name):
     return faults
 
 
+def pending(work, name, want):
+    done, out = build(work, name)
+    if done.returncode != 0:
+        return ["it is refused now: move the row to cases.txt"]
+    got = subprocess.run([out], capture_output=True).returncode
+    return [] if str(got) == want else ["exit code %d, not %s" % (got, want)]
+
+
 def main():
     with tempfile.TemporaryDirectory() as work, ThreadPoolExecutor(os.cpu_count()) as pool:
         jobs = [(name, pool.submit(export, work, name)) for name in ("ghost/export_ghost", "clause/export_cost", "loop/export_iterations")]
         for name, want in cases():
             which = accepted if want.isdigit() else refused
             jobs.append((name, pool.submit(which, work, name, want)))
+        waiting = [(name, pool.submit(pending, work, name, want)) for name, want in cases(os.path.join("f64", "pending.txt"))]
+        for name, job in waiting:
+            if not job.result():
+                print("still built: %s" % name)
+        jobs += waiting
         bad = 0
         for name, job in jobs:
             faults = job.result()
