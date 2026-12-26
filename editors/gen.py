@@ -65,9 +65,15 @@ def packed_words(text):
     return lists
 
 
-def punctuation(text):
-    rows = [text[i:i + 5] for i in range(0, len(text), 5)]
-    return [row[:ord(row[4])] for row in rows]
+def punctuation(text, source):
+    special = re.findall(r'rx::tok\("(T_SHRS|T_LTU|T_GTU)"', source)
+    kinds = dict(re.findall(r"(?m)^const (T_\w+) = (\d+)$", source))
+    spell = {"T_SHRS": ">>s", "T_LTU": "<u", "T_GTU": ">u"}
+    marks = [{"text": spell[name], "kind": int(kinds[name])} for name in special]
+    for i in range(0, len(text), 5):
+        row = text[i:i + 5]
+        marks.append({"text": row[:ord(row[4])], "kind": ord(row[3])})
+    return marks
 
 
 def unique(words):
@@ -121,7 +127,7 @@ def collect(root, config):
         raise GenError("\n".join(problems))
     groups.pop("ignored", None)
     rul.pop("ignored", None)
-    return {"rux": groups, "rul": rul, "punctuation": punctuation(rux["K_PUNCT"])}
+    return {"rux": groups, "rul": rul, "punctuation": punctuation(rux["K_PUNCT"], rux_source)}
 
 
 def outputs(words):
