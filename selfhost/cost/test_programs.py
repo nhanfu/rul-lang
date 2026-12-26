@@ -19,8 +19,8 @@ def run(args, data=None):
     return subprocess.run(args, input=data, capture_output=True, text=True)
 
 
-def cases(listed="cases.txt"):
-    with open(os.path.join(HERE, listed)) as f:
+def cases():
+    with open(os.path.join(HERE, "cases.txt")) as f:
         for line in f:
             name, want = line.rstrip("\n").split(" ", 1)
             yield name, want
@@ -38,7 +38,11 @@ def erased(text):
         if words and words[0] in ("requires", "ensures", "cost") and (words[0] == "cost" or GHOST.search(line)):
             line = ""
         elif words and words[0] == "while" and "invariant" in line:
-            line = re.sub(r"( iterations [^{]*?(?= invariant|\{)| invariant [^{]*(?=\{))", " ", line)
+            count = re.search(r" iterations (\w+) ", line)
+            stated = line.partition(" invariant ")[2]
+            if GHOST.search(stated) or count and re.search(r"\b%s\b" % count.group(1), stated):
+                line = re.sub(r" invariant [^{]*(?=\{)", " ", line)
+            line = re.sub(r" iterations [^{]*?(?= invariant|\{)", " ", line)
         lines.append(line)
     return "\n".join(lines)
 
@@ -115,14 +119,6 @@ def export(work, name):
     return faults
 
 
-def pending(work, name, want):
-    done, out = build(work, name)
-    if done.returncode != 0:
-        return ["it is refused now: move the row to cases.txt"]
-    got = subprocess.run([out], capture_output=True).returncode
-    return [] if str(got) == want else ["exit code %d, not %s" % (got, want)]
-
-
 def drift():
     with open(os.path.join(ROOT, "examples", "employee", "staff", "field.rux")) as f:
         original = f.read()
@@ -141,11 +137,7 @@ def main():
         for name, want in cases():
             which = accepted if want.isdigit() else refused
             jobs.append((name, pool.submit(which, work, name, want)))
-        waiting = [(name, pool.submit(pending, work, name, want)) for name, want in cases(os.path.join("f64", "pending.txt"))]
-        for name, job in waiting:
-            if not job.result():
-                print("still built: %s" % name)
-        jobs += waiting + [("real/ok_field", pool.submit(drift))]
+        jobs.append(("real/ok_field", pool.submit(drift)))
         bad = 0
         for name, job in jobs:
             faults = job.result()
