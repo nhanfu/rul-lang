@@ -703,7 +703,7 @@ No hyp is used. A cell with an index that is not constant is never used here.
 4. With the tightened hyps t1 ... tH and u the tightened form of -g - 1, the sum C1*t1 + ... + CH*tH + C(H+1)*u + CK*P has no name and a negative constant.
    P is not tightened.
 5. The sum has at most 1024 entries. The number of entries is the number of terms of all hyps and of the goal, plus (a + 1) * (b + 1) - 1, with a and b the numbers of terms
-   of hI and hJ. Constants are not counted in a and b. More is over a limit `[Q26]`. The conditions 1 to 3 are tested first. The kernel stops with a trap here `[F2]`.
+   of hI and hJ. Constants are not counted in a and b. More is over a limit `[Q26]`, `[F2]`. The conditions 1 to 3 are tested first.
 
 I and J may not point at the goal. A checker that forgets the upper limit H for them accepts a proof that uses its own goal.
 
@@ -771,7 +771,7 @@ The file is over a limit when one of these is passed. "Message" is the text of t
 | `rapp` lines | 32 `[Q27]` | `rapp needs a name, a region, a state and a constant LIN, all declared once` |
 | certificate numbers of the whole file | 270336 = 4096 * 66 | `more than 270336 certificate coefficients` |
 | linear forms of the whole file: every LIN of a hyp, goal, pair, rule or declaration line | 270336 = 4096 * 66 | no message, exit 71 `[F3]` |
-| entries of the sum of one R16 | 1024 `[Q26]` | no message, exit 71 `[F2]` |
+| entries of the sum of one R16 | 1024 `[Q26]` | `the sum of rule R16 has more than 1024 terms`, with the line of the rule `[F2]` |
 
 These bounds give refused (or malformed for the first one), not "over a limit":
 
@@ -1294,7 +1294,7 @@ obligation 3 ; hyp guard 1*k -1*s -1 ; hyp cell 1*n -1*o ; goal 1*n -1*o ; rule 
 Decision: one R9 may have 95 certificate numbers. The kernel has room for 1024 entries in one sum, counted with repetition. Only R16 can pass it, and the verdict is then "over a limit".
 Section 5.13.
 
-Run: an R16 with 64 hyps of 13 to 15 terms and a product, 1024 entries: accepted. The same with one more term: exit 71. Finding F2 tells how to build it.
+Run: an R16 with 64 hyps of 13 to 15 terms and a product, 1024 entries: accepted. The same with one more term: exit 71 with the old kernel, a message now. Finding F2 tells how to build it.
 
 #### Q27. The number of declarations
 
@@ -1385,9 +1385,11 @@ Corrected: `ob::lin` refuses the line when the new name is the name before, with
 
 ### F2. A right R16 can stop the kernel with a trap
 
-An R16 inside all documented limits ends with exit 71 and without a text when its sum has more than 1024 entries (section 5.13). To build one: 64 hyps of 15 terms, hyp 2 replaced by
+With the old kernel an R16 inside all other limits ended with exit 71 and without a text when its sum has more than 1024 entries (section 5.13). To build one: 64 hyps of 15 terms, hyp 2 replaced by
 a form of 3 other names, the 45 `mono` lines for the products, and I = 1, J = 2: 1026 entries. Nothing false is accepted. The largest number of terms seen in the hyps and the goal of one generated
-obligation is 120. Proposal: more room, or a message.
+obligation is 120.
+
+Corrected: the limit stays, and the kernel gives a message. Tests: `r16_sum_1024` (accepted), `r16_sum_1025`.
 
 ### F3. The room for forms and terms can be full during the check
 
