@@ -1,14 +1,19 @@
 import collections
+import hashlib
+import importlib.util
 import os
 import re
 import subprocess
+import sys
 
+sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SPEC = os.path.join(ROOT, "selfhost", "design", "oblig-format.md")
 BUILD = os.environ.get("BUILD", os.path.join(ROOT, "selfhost", "build"))
 KERNEL = os.environ.get("KERNEL", os.path.join(BUILD, "oblig"))
 CHECKER = os.environ.get("CHECKER", os.path.join(HERE, "check.py"))
+RUX = os.environ.get("RUX", os.path.join(BUILD, "rux"))
 JOBS = int(os.environ.get("JOBS", os.cpu_count() or 1))
 
 LIMIT_TEXT = re.compile(r"oblig: (input is larger|line \d+: (number out of range|more than|the sum of rule R16 has more than))")
@@ -87,3 +92,59 @@ def expand(lines):
 
 def rules(data):
     return sorted({line.split(b" ")[1].decode("latin-1") for line in data.split(b"\n") if line.startswith(b"rule ")})
+
+
+MODES = ("--oblig", "--oblig-jumps", "--oblig-data")
+LIBS = ["--lib=" + os.path.join(ROOT, name) for name in ("stdlib", "selfhost/rux", "")]
+MERGE = os.path.join(ROOT, "selfhost", "proof", "merge_use.sh")
+MATH = os.path.join(ROOT, "packages", "math")
+USE = re.compile(rb"^use ([A-Za-z_][A-Za-z0-9_]*)$", re.M)
+
+
+def merged(data, names):
+    return subprocess.run(["sh", MERGE, MATH, *names], input=data, capture_output=True)
+
+
+def generate(name, mode):
+    source = read(name)
+    folder, base = os.path.split(os.path.join(ROOT, name))
+    done = subprocess.run([RUX, base, mode, *LIBS], input=source, capture_output=True, cwd=folder)
+    if done.returncode:
+        return None
+    uses = [use.decode() for use in USE.findall(source)]
+    if uses:
+        done = merged(done.stdout, uses)
+        if done.returncode:
+            return None
+    return done.stdout
+
+
+def awk_file(name):
+    done = subprocess.run(["awk", "-f", os.path.join(ROOT, name)], capture_output=True, check=True, env={**os.environ, "LC_ALL": "C"})
+    return done.stdout
+
+
+def merge_case(name):
+    uses = read(name[:-len(".oblig")] + ".use").decode().split()
+    done = merged(read(name), uses)
+    return None if done.returncode else done.stdout
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def module(path, name="checker_module"):
+    spec = importlib.util.spec_from_file_location(name, path)
+    value = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(value)
+    return value
+
+
+def in_process(check, data, only_print=False):
+    try:
+        verdict, out, err = check(data, only_print)[:3]
+    except Exception as fault:
+        return Result("crash", b"", repr(fault).encode())
+    return Result(verdict, out.encode("latin-1"), err.encode("latin-1"))
