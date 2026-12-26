@@ -784,6 +784,15 @@ Two more questions came up while writing:
 6. Is the extra clause `iterations K <= E` accepted? Recommendation: yes. Without it every cost is a constant, because `@bound` takes only constants.
    The other choice is to allow a variable in `@bound`; that changes the compiled program and the verifier, for a fact that only the proof needs.
 
+## Decisions taken (recorded by the lead, approved by the user)
+
+- Q2: ghost functions may appear in the `ensures` of a public function, only in a program that is proved; not in a function exported from a `--shared` library.
+- Q3: a call through a function table has no cost in the first version: it is refused.
+- Q4: Part B starts after P4 of Part A. Done (`63fddcef`).
+- Q5: the kernel limit of 4000 lines is NOT raised. New code goes into separate files under selfhost/proof/ of at most 1500 lines each.
+- Q6: the clause `iterations K <= E` is accepted.
+- The laws of the ghost functions come from selfhost/design/math-library.md (one source), with the names math::min, math::max, math::ilog2, math::pow2.
+
 # Appendix. Statements in other documents that are out of date
 
 Found while reading. The other documents were not changed.
