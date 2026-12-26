@@ -11,7 +11,7 @@ BUILD = os.path.join(ROOT, "selfhost", "build")
 RULC = os.path.join(BUILD, "rulc")
 CHECK = os.path.join(ROOT, "selfhost", "crosskernel", "check.py")
 GHOST = re.compile(r"math::(min|max|ilog2|pow2)\(")
-ERASED = re.compile(r"math::|^use |^\s+cost |\biterations\b", re.M)
+ERASED = re.compile(r"math::|^use |^\s+cost(_min)? |\biterations\b", re.M)
 UNPROVED = " needs a proved program"
 
 
@@ -35,7 +35,7 @@ def erased(text):
     lines = []
     for line in text.split("\n"):
         words = line.split()
-        if words and words[0] in ("requires", "ensures", "cost") and (words[0] == "cost" or GHOST.search(line)):
+        if words and words[0] in ("requires", "ensures", "cost", "cost_min") and (words[0].startswith("cost") or GHOST.search(line)):
             line = ""
         elif words and words[0] == "while" and "invariant" in line:
             count = re.search(r" iterations (\w+) ", line)
