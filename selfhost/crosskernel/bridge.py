@@ -8,7 +8,7 @@ UNKNOWN_WORDS = {"lease", "spawn", "thread", "coro", "async", "await", "chan", "
                  "kernel", "asm", "for", "match", "lemma", "arena", "task", "select", "defer", "pub", "type", "parallel", "forall", "move",
                  "unsafe", "where", "nowrap", "proof", "switch", "record", "grad", "tensor", "join", "actor", "yield"}
 ITEM_WORDS = {"cap", "use", "region", "const", "spec", "fn", "entry"}
-CLAUSES = ("requires", "ensures", "cost")
+CLAUSES = ("requires", "ensures", "cost", "cost_min")
 CONVERSIONS = {"i64", "u8", "u16", "u32", "i8", "i16", "i32", "u64", "f64"}
 HARMLESS = re.compile(r"(sys_\w+|len|i64|u8|u16|u32|u64|i8|i16|i32|f64|old|trap|trap_if|assert|abs|size_of)\Z")
 CHANGES = {"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="}
@@ -49,6 +49,7 @@ class Function:
         self.requires = []
         self.ensures = []
         self.cost = []
+        self.cost_min = []
         self.body = []
 
 

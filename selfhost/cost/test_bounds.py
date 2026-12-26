@@ -46,7 +46,7 @@ def shorter(text):
     for number, line in enumerate(lines):
         if line.startswith(("fn ", "entry ")):
             costed = body = False
-        costed = costed or line.startswith("  cost ")
+        costed = costed or line.startswith(("  cost ", "  cost_min "))
         body = body or line == "{"
         if costed and body and STEP.match(line):
             yield number, "\n".join(lines[:number] + lines[number + 1:])
@@ -64,9 +64,13 @@ def arms(text):
 
 def other_calls(text):
     lines = text.split("\n")
-    blocks = [line.split()[1] for line in lines if line.startswith("cost ")]
+    heads = [("cost min " if line.startswith("cost min ") else "cost ", line) for line in lines if line.startswith("cost ")]
+    names = {kind: [line[len(kind):].split(" ")[0] for other, line in heads if other == kind] for kind, line in heads}
+    blocks = []
     for number, line in enumerate(lines):
         words = line.split(" ")
+        if words[0] == "cost":
+            blocks = names["cost min " if line.startswith("cost min ") else "cost "]
         if words[0] != "part" or words[2] != "call":
             continue
         changes = [" ".join(words[:3] + [name] + words[4:]) for name in blocks if name != words[3]]
