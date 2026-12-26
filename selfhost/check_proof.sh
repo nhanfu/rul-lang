@@ -175,7 +175,7 @@ mkdir -p "$M3"
 sed '/^fn ob::xadd_sig(/,/^}/ s/  let m = ob::mono_index(ni)/  let m = -1/' "$R/selfhost/proof/oblig.rux" > "$M3/oblig.rux"
 if cmp -s "$M3/oblig.rux" "$R/selfhost/proof/oblig.rux"; then
   bad "nosig" "the mutation did not apply to selfhost/proof/oblig.rux"
-elif ! "$B/rulc" --allow-unverified "$M3/oblig.rux" "$M3/oblig" > /dev/null 2> "$M3/err"; then
+elif ! "$B/rulc" --allow-unverified "--lib=$R/selfhost" "$M3/oblig.rux" "$M3/oblig" > /dev/null 2> "$M3/err"; then
   bad "nosig" "the mutant kernel does not build: $(head -n 1 "$M3/err")"
 elif "$M3/oblig" < "$T/accept/sum_exit.oblig" > /dev/null 2> /dev/null; then
   bad "nosig" "the kernel without the monomial substitution accepted sum_exit"
@@ -360,7 +360,7 @@ mkdir -p "$W/kern_wrap"
 sed '/^fn ob::xprod(/,/^}/ s/if cp > 268435456 || cp < -268435456 {/if cp != cp {/' "$R/selfhost/proof/oblig.rux" > "$W/kern_wrap/oblig.rux"
 if cmp -s "$W/kern_wrap/oblig.rux" "$R/selfhost/proof/oblig.rux"; then
   bad "r12-wrap" "the mutation did not apply to selfhost/proof/oblig.rux"
-elif ! "$B/rulc" --allow-unverified "$W/kern_wrap/oblig.rux" "$W/kern_wrap/oblig" > /dev/null 2> "$W/kern_wrap/err"; then
+elif ! "$B/rulc" --allow-unverified "--lib=$R/selfhost" "$W/kern_wrap/oblig.rux" "$W/kern_wrap/oblig" > /dev/null 2> "$W/kern_wrap/err"; then
   bad "r12-wrap" "the mutant kernel does not build: $(head -n 1 "$W/kern_wrap/err")"
 elif "$W/kern_wrap/oblig" < "$T/mutants/r12_wrap.oblig" > /dev/null 2> /dev/null; then ok
 else bad "r12-wrap" "the kernel without the bound refuses r12_wrap"; fi
@@ -372,7 +372,7 @@ mkdir -p "$W/kern_r16"
 sed '/^fn ob::r1(/,/^}/ s/r_ob\[b + OB_BODY\] <= nh \&\& /r_ob[b + OB_BODY] <= nh + 1 \&\& /' "$R/selfhost/proof/oblig.rux" > "$W/kern_r16/oblig.rux"
 if cmp -s "$W/kern_r16/oblig.rux" "$R/selfhost/proof/oblig.rux"; then
   bad "r16-range" "the mutation did not apply to selfhost/proof/oblig.rux"
-elif ! "$B/rulc" --allow-unverified "$W/kern_r16/oblig.rux" "$W/kern_r16/oblig" > /dev/null 2> "$W/kern_r16/err"; then
+elif ! "$B/rulc" --allow-unverified "--lib=$R/selfhost" "$W/kern_r16/oblig.rux" "$W/kern_r16/oblig" > /dev/null 2> "$W/kern_r16/err"; then
   bad "r16-range" "the mutant kernel does not build: $(head -n 1 "$W/kern_r16/err")"
 elif "$W/kern_r16/oblig" < "$T/mutants/r16_goal_as_hyp.oblig" > /dev/null 2> /dev/null; then ok
 else bad "r16-range" "the kernel without the range check refuses r16_goal_as_hyp"; fi
@@ -599,7 +599,7 @@ W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 pass=0; fail=0
 
-if ! "$B/rulc" --allow-unverified "$R/selfhost/proof/oblig.rux" "$W/oblig" > /dev/null 2> "$W/kerr"; then
+if ! "$B/rulc" --allow-unverified "--lib=$R/selfhost" "$R/selfhost/proof/oblig.rux" "$W/oblig" > /dev/null 2> "$W/kerr"; then
   echo "FAIL kernel: $(head -n 1 "$W/kerr")"
   echo "proof tests: pass=0 fail=1"
   exit 1

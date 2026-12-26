@@ -232,6 +232,11 @@ obligation 4 ; hyp law 1*k 1 ; goal 1*k 1 ; rule R1 1 1
 ```
 A `law` hyp that supports itself, two that support each other, and one that rests on a `cell` hyp.
 ```refused
+obligation 1 ; hyp guard 1*v ; hyp guard -1*v 2 ; goal -1*v 2 ; rule R1 0 1 1
+obligation 2 ; goal -1*v 2 ; rule R4 v 3 1
+obligation 3 ; hyp law -1*v 2 ; goal -1*v 2 ; rule R1 1 1
+```
+```refused
 obligation 1 ; hyp guard 1*x ; goal 1*x ; rule R1 1 1
 obligation 2 ; hyp law 1*x ; goal 1*x ; rule R1 1 1
 ```
@@ -246,11 +251,23 @@ obligation 1 ; hyp guard -1*i 1*s -1 ; goal -1*a0 1*a1 ; rule R14 0 0 a0 a1
 obligation 2 ; hyp guard -1*a0 1*a1 ; hyp guard 1*a0 ; goal 1*a1 ; rule R1 1 1 1
 obligation 3 ; hyp guard -1*i 1*s -1 ; hyp guard 1*a0 ; hyp cell -1*a0 1*a1 ; hyp law 1*a1 ; goal 1*a1 ; rule R1 0 0 0 1 1
 ```
-The case fact of a `law` hyp in a child of R5 is not there.
+A `law` hyp whose condition is not in the list.
 ```refused
 min m 1*a | 1*b
 obligation 1 ; hyp guard -1*a 1*b ; goal 1*a -1*m ; rule R17 min_eq_left 1 m
 obligation 2 ; hyp law 1*a -1*m ; goal 1*a -1*m ; rule R1 1 1
+```
+Point 3 counts a `law` hyp of M too: obligation 3 needs x + 1 >= 0 in its list.
+```refused
+obligation 1 ; hyp guard 1*x ; goal 1*x 1 ; rule R1 1 1
+obligation 2 ; hyp guard 1*x ; hyp law 1*x 1 ; goal 1*x 2 ; rule R1 1 0 1
+obligation 3 ; hyp guard 1*x ; hyp law 1*x 2 ; goal 1*x 2 ; rule R1 0 1 1
+```
+A hyp of a child that stands there with the tag `law` and with another tag counts for the other tag: the parent needs it.
+```refused
+obligation 1 ; hyp guard 1*x ; goal 1*x 1 ; rule R1 1 1
+obligation 2 ; hyp guard 1*x 1 ; hyp guard 1*x ; hyp law 1*x 1 ; goal 1*x 2 ; rule R1 1 0 0 1
+obligation 3 ; hyp guard 1*x ; goal 1*x 2 ; rule R5 1*x 2 2
 ```
 The step of R3 lacks a hyp of the parent; a claim depends on VAR through a `min` or an `ilog2` atom.
 ```refused
@@ -283,6 +300,12 @@ ilog2 l
 ilog2 l 1*l
 ```
 ```malformed
+ilog2 l 1*n ; ilog2 l 1*q
+```
+```malformed
+min l 1*a | 1*b ; min l 1*a | 1*b
+```
+```malformed
 min m 1*a | 1*l ; ilog2 l 1*m
 ```
 ```malformed
@@ -298,6 +321,13 @@ obligation 1 ; hyp req 1*n -1 ; goal 1*l ; rule R17 ilog2_pow2 l
 ```malformed
 ilog2 l 1*n
 obligation 1 ; hyp req 1*n -1 ; goal 1*l ; rule R17 ilog2_nonneg m
+```
+```malformed
+obligation 1 ; goal 1 ; rule R17
+```
+```malformed
+ilog2 l 1*n
+obligation 1 ; hyp req 1*n -1 ; goal 1*n -1*p ; rule R17 pow2_ilog2_le l p
 ```
 ```malformed
 min m 1*a | 1*b

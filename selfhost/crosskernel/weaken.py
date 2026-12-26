@@ -3,8 +3,8 @@ import copy
 import types
 
 CONDITIONS = ("form", "limit", "need")
-HELPERS = ("contradiction", "hyp_number", "inherited", "exact_hyps", "only_through_apps", "cells_supported", "sources_complete",
-           "declared_together", "body_hyps_or_images")
+HELPERS = ("contradiction", "hyp_number", "inherited", "exact_hyps", "only_through_apps", "cells_supported", "laws_supported",
+           "sources_complete", "declared_together", "body_hyps_or_images")
 
 CHANGED = [
     ("tightening rounds up", "value[1] // divisor", "-(-value[1] // divisor)"),

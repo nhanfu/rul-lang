@@ -8,15 +8,19 @@ TERM_LIMIT = 15
 HYP_LIMIT = 64
 OBLIGATION_LIMIT = 4096
 CERTIFICATE_LIMIT = 270336
-DECLARATION_LIMIT = {"spec": 8, "app": 256, "mono": 64, "cell": 64, "store": 32, "rapp": 32}
+DECLARATION_LIMIT = {"spec": 8, "app": 256, "mono": 64, "cell": 64, "store": 32, "rapp": 32, "ilog2": 64, "min": 64}
 ELEMENT_LIMIT = 16
 SCALE_LIMIT = 2 ** 28
 ARGUMENT_LIMIT = 1024
 ENTRY_LIMIT = 1024
 
-TAGS = ("req", "inv", "guard", "ssa", "cell", "ens")
+TAGS = ("req", "inv", "guard", "ssa", "cell", "ens", "law")
 LISTED_TAGS = ("req", "inv", "ens")
 EXIT = {"accepted": 0, "refused": 11, "malformed": 12, "limit": 13, "unsupported": 14}
+LAWS = {"min_eq_left": ("min", True), "min_eq_right": ("min", True), "ilog2_nonneg": ("ilog2", False),
+        "pow2_ilog2_le": ("ilog2", False), "lt_pow2_ilog2": ("ilog2", False)}
+POWER_LAWS = ("pow2_ilog2_le", "lt_pow2_ilog2")
+POWER_OF_TWO = (2, 0, 0, 1, 2)
 
 NAT = re.compile(r"(?:0|[1-9][0-9]*)\Z")
 INT = re.compile(r"(?:0|-?[1-9][0-9]*)\Z")
@@ -116,12 +120,16 @@ class Obligation:
     def facts(self):
         return {value for tag, value in self.hyps}
 
+    def facts_without_laws(self):
+        return {value for tag, value in self.hyps if tag != "law"}
+
 
 class File:
     def __init__(self):
         self.specs = []
         self.sources = []
         self.apps = {}
+        self.ghosts = {}
         self.monos = {}
         self.cells = {}
         self.rapps = {}
@@ -204,7 +212,8 @@ class Reader:
             form(not self.file.obligations, "order.declaration-first")
             if kind in DECLARATION_LIMIT:
                 present = {"spec": self.file.specs, "app": self.file.apps, "mono": self.file.monos, "cell": self.file.cells,
-                           "store": self.file.stores, "rapp": self.file.rapps}[kind]
+                           "store": self.file.stores, "rapp": self.file.rapps,
+                           "ilog2": self.file.ghosts, "min": self.file.ghosts}[kind]
                 limit(len(present) < DECLARATION_LIMIT[kind], "count." + kind)
             if kind not in ("spec", "src"):
                 self.sources_complete()
@@ -243,6 +252,20 @@ class Reader:
         form(function in [spec[0] for spec in self.file.specs], "app.function")
         form(name not in self.file.apps, "app.once")
         self.file.apps[name] = (function, argument)
+
+    def read_ilog2(self, words):
+        name = self.name("".join(words[:1]))
+        value = self.lin(words[1:])
+        form(name not in self.file.ghosts, "ilog2.once")
+        self.file.ghosts[name] = ("ilog2", (value,))
+
+    def read_min(self, words):
+        form("|" in words, "min.bar")
+        bar = words.index("|")
+        name = self.name(words[0])
+        left, right = self.lin(words[1:bar]), self.lin(words[bar + 1:])
+        form(name not in self.file.ghosts, "min.once")
+        self.file.ghosts[name] = ("min", (left, right))
 
     def read_mono(self, words):
         form(len(words) == 3, "mono.words")
@@ -285,7 +308,7 @@ class Reader:
     def declared_together(self):
         file = self.file
         seen = set()
-        for group in (file.apps, file.monos, file.rapps, file.cells):
+        for group in (file.apps, file.ghosts, file.monos, file.rapps, file.cells):
             for name in group:
                 form(name not in seen, "declared.once")
                 seen.add(name)
@@ -410,9 +433,25 @@ class Reader:
         item.certificate = [self.nat(word) for word in words[2:]]
         return self.int(words[0]), self.int(words[1])
 
+    def rule_R17(self, words, item):
+        form(words and words[0] in LAWS, "R17.law")
+        law = words[0]
+        kind, directed = LAWS[law]
+        form(len(words) == 2 + directed + (law in POWER_LAWS), "R17.words")
+        arguments = [law]
+        if directed:
+            direction = self.nat(words[1])
+            form(direction <= 1, "R17.direction")
+            arguments.append(direction)
+        names = [self.name(word) for word in words[1 + directed:]]
+        form(self.file.ghosts.get(names[0], ("",))[0] == kind, "R17." + kind)
+        if law in POWER_LAWS:
+            form(names[1] in self.file.apps, "R17.app")
+        return (*arguments, *names)
 
-DECLARATIONS = ("spec", "src", "app", "mono", "rapp", "cell", "store")
-RULES = ("R1", "R2", "R3", "R4", "R5", "R9", "R11", "R12", "R13", "R14", "R15", "R16")
+
+DECLARATIONS = ("spec", "src", "app", "ilog2", "min", "mono", "rapp", "cell", "store")
+RULES = ("R1", "R2", "R3", "R4", "R5", "R9", "R11", "R12", "R13", "R14", "R15", "R16", "R17")
 
 
 def depends_directly(file, node):
@@ -424,6 +463,8 @@ def depends_directly(file, node):
         return names_of(index) + names_of(value) + [(region, version - 1)]
     if node in file.apps:
         return names_of(file.apps[node][1])
+    if node in file.ghosts:
+        return [name for value in file.ghosts[node][1] for name in names_of(value)]
     if node in file.monos:
         return list(file.monos[node])
     if node in file.cells:
@@ -466,13 +507,16 @@ class Judge:
         self.specs = {spec[0]: spec[1:] for spec in file.specs}
         self.dependence = {}
         self.cell_goals = {}
+        self.law_goals = {}
 
     def run(self):
         for item in self.file.obligations:
             try:
                 getattr(self, "judge_" + item.rule)(item, *item.arguments)
                 self.cells_supported(item)
+                self.laws_supported(item)
                 item.accepted = True
+                self.law_goals.setdefault(item.goal, []).append(item)
                 if item.rule in ("R14", "R15"):
                     self.cell_goals.setdefault(item.goal, []).append(item)
             except Refused as fault:
@@ -492,6 +536,28 @@ class Judge:
         try:
             if other.rule == "R14":
                 need(all(fact in facts for fact in self.case_facts(other)), "cell.case-fact")
+            return True
+        except Refused:
+            return False
+
+    def laws_supported(self, item):
+        facts = item.facts()
+        cells = {value for tag, value in item.hyps if tag == "cell"}
+        laws = {value for tag, value in item.hyps if tag == "law"}
+        usable = {value for tag, value in item.hyps if tag not in ("cell", "law")}
+        for tag, value in item.hyps:
+            if tag == "law":
+                need(any(self.shows(other, facts, usable, cells, laws) for other in self.law_goals.get(value, ())), "law.supported")
+                usable.add(value)
+
+    def shows(self, other, facts, usable, cells, laws):
+        try:
+            need(other.rule != "R3", "law.not-r3")
+            need(other.rule != "R4", "law.not-r4")
+            for fact in other.facts() - usable:
+                need(fact in facts, "law.hyp")
+                need(fact not in cells, "law.not-cell")
+                need(fact not in laws, "law.before")
             return True
         except Refused:
             return False
@@ -532,7 +598,7 @@ class Judge:
 
     def declared(self, name):
         file = self.file
-        return name in file.apps or name in file.monos or name in file.cells or name in file.rapps
+        return name in file.apps or name in file.ghosts or name in file.monos or name in file.cells or name in file.rapps
 
     def product(self, left, right, scale):
         total = {}
@@ -587,7 +653,7 @@ class Judge:
 
     def body_hyps_or_images(self, item, body, name, new):
         facts = item.facts()
-        missing = body.facts() - facts
+        missing = body.facts_without_laws() - facts
         if missing:
             images = set()
             if name is not None:
@@ -595,7 +661,7 @@ class Judge:
             need(missing <= images, "equality.hyps")
 
     def inherited(self, item, body):
-        need(body.facts() <= item.facts(), "body.hyps")
+        need(body.facts_without_laws() <= item.facts(), "body.hyps")
 
     def substituted(self, value, name, new, condition):
         total = number(value[1])
@@ -689,9 +755,8 @@ class Judge:
             self.exact_hyps(body, allowed, "R3")
 
     def exact_hyps(self, body, allowed, condition):
-        facts = body.facts()
-        need(facts <= allowed, condition + ".extra-hyp")
-        need(allowed <= facts, condition + ".missing-hyp")
+        need(body.facts_without_laws() <= allowed, condition + ".extra-hyp")
+        need(allowed <= body.facts(), condition + ".missing-hyp")
 
     def judge_R4(self, item, name, bound, index):
         need(not self.declared(name), "R4.declared")
@@ -708,7 +773,7 @@ class Judge:
             body = self.earlier(item, index)
             need(body.goal == item.goal, "R5.goal")
             for tag, value in body.hyps:
-                need(value in facts or value == case or tag == "cell", "R5.hyp")
+                need(value in facts or value == case or tag == "cell" or tag == "law", "R5.hyp")
 
     def judge_R9(self, item, *arguments):
         names = [word for word in arguments if isinstance(word, str)]
@@ -824,12 +889,37 @@ class Judge:
         limit(entries <= ENTRY_LIMIT, "R16.entries")
         self.certified(item, [], [result])
 
+    def judge_R17(self, item, law, *arguments):
+        if law in ("min_eq_left", "min_eq_right"):
+            direction, name = arguments
+            left, right = self.file.ghosts[name][1]
+            same, other = (left, right) if law == "min_eq_left" else (right, left)
+            condition = add(other, same, -1)
+            goal = add(same, variable(name), -1) if direction else add(variable(name), same, -1)
+        else:
+            name = arguments[0]
+            value = self.file.ghosts[name][1][0]
+            condition = add(value, number(-1))
+            goal = variable(name)
+            if law in POWER_LAWS:
+                power = arguments[1]
+                function, argument = self.file.apps[power]
+                need(self.specs[function] == POWER_OF_TWO, "R17.power-of-two")
+                above = law == "lt_pow2_ilog2"
+                need(argument == add(variable(name), number(int(above))), "R17.argument")
+                goal = add(value, variable(power), -1)
+                if above:
+                    goal = negated(goal)
+        need(condition in item.facts(), "R17.condition")
+        need(item.goal == goal, "R17.goal")
+
 
 def printed(file):
     lines = []
     for word, group in (("spec", file.specs), ("src", file.sources)):
         lines += ["%s %s %d %d %d %d %d" % (word, *value) for value in group]
     lines += ["app %s %s %s" % (name, value[0], show(value[1])) for name, value in file.apps.items()]
+    lines += ["%s %s %s" % (kind, name, " | ".join(show(value) for value in values)) for name, (kind, values) in file.ghosts.items()]
     lines += ["mono %s %s %s" % (name, *value) for name, value in file.monos.items()]
     lines += ["rapp %s %s %d %d" % (name, *value) for name, value in file.rapps.items()]
     lines += ["cell %s %s %d %s" % (name, value[0], value[1], show(value[2])) for name, value in file.cells.items()]

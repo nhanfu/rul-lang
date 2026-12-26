@@ -233,7 +233,7 @@ for t in "x64w $O/x64w.rux" "a64 $S/aarch64.rux" "a64m $O/aarch64_macos.rux" "op
     "report_issue $O/report_issue.rux" \
     "link $S/tools/link/link.rux" "rl_reader $S/rl_reader.rux" "oblig $S/proof/oblig.rux"; do
   set -- $t
-  "$O/rulc" --no-kernel "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
+  "$O/rulc" --no-kernel "--lib=$S" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
 done
 rm -f "$O/x64w.rux" "$O/aarch64_macos.rux"
 # the `rul` command driver

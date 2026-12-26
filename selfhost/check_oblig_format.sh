@@ -6,7 +6,7 @@ trap 'rm -rf "$W"' EXIT
 K=${KERNEL:-$W/oblig}
 pass=0; fail=0
 bad() { echo "FAIL $1: $2"; fail=$((fail+1)); }
-if [ -z "$KERNEL" ] && ! "$R/selfhost/build/rulc" --allow-unverified "$R/selfhost/proof/oblig.rux" "$K" > /dev/null 2> "$W/kerr"; then
+if [ -z "$KERNEL" ] && ! "$R/selfhost/build/rulc" --allow-unverified "--lib=$R/selfhost" "$R/selfhost/proof/oblig.rux" "$K" > /dev/null 2> "$W/kerr"; then
   echo "FAIL kernel: $(head -n 1 "$W/kerr")"
   exit 1
 fi

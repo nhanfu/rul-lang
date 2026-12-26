@@ -1,4 +1,5 @@
 import corpus
+import test_extension
 
 MACROS = {
     "@SPEC": "spec f 1 1 0 0 1 ; src f 1 1 0 0 1",
@@ -263,9 +264,15 @@ def cases():
         yield rule + ": " + name, rule, verdict, expanded(text)
     for rule, verdict, name, data in built():
         yield rule + ": " + name, rule, verdict, data
+    for name, verdict, data in test_extension.examples():
+        if verdict != "accepted":
+            yield "extension: " + name, "extension", verdict, data
 
 
 def accepted():
+    for name, verdict, data in test_extension.examples():
+        if verdict == "accepted":
+            yield "extension: " + name, data
     for line in table(ACCEPTED):
         name, text = line.split(" | ", 1)
         yield name, expanded(text)

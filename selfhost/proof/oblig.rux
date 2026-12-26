@@ -14,11 +14,13 @@
 # A malformed file prints `oblig: line L: REASON` on stderr, nothing on stdout, and exits 1.
 #
 # Bounds of the numbers and of the regions: README, "Bounds of the kernel".
+# The laws of rule R17 are in laws.rux (selfhost/design/cost-format.md).
 module oblig
 
 cap STDIO|DIVERGE
 
 use zig.ascii
+use proof.laws
 
 const INPUT_MAX = 4194304
 const LIMIT = 16777216
@@ -68,6 +70,11 @@ const ST_SL = 25
 const ST_MV = 26
 const ST_DV = 27
 const ST_IN = 28
+const ST_NGH = 29
+const GH_BASE = 2944
+const GH_MAX = 64
+const T_LAW = 7
+const K_R17 = 19
 
 # r_ob fields of one obligation (obligation N is at slot (N-1) * OBF)
 const OB_AO = 0
@@ -129,7 +136,6 @@ const STORE_MAX = 32
 const MONO_BASE = 2048
 const MONO_MAX = 64
 
-# r_lin fields of one linear form (form F is at slot 3 * F)
 const FH_N = 524288
 const LF_T0 = 0
 const LF_NT = 1
@@ -147,12 +153,8 @@ region r_hash: i64 slot 8 min 2097152 max 2097152
 region r_acc: i64 slot 9 min 1052672 max 1052672
 region r_touch: i64 slot 10 min TOUCHN max TOUCHN
 region r_coef: i64 slot 11 min 270336 max 270336
-# the source tag of each hypothesis, by its form id (D-M17): 1 req, 2 inv, 3 guard, 4 ssa, 5 cell
 region r_htag: i64 slot 12 min MAXLIN max MAXLIN
-# the printed `assume` forms (D-M17), a hash table of form ids + 1 (0 = empty); it holds at most 262144 forms
 region r_fhash: i64 slot 13 min 524288 max 524288
-# D-M28: spec record F at SP_REC + 8F: [name, C1, C2, C0, V0, V1]; source record k at SRC_BASE + 8k (same layout);
-# app J at APP_BASE + 4J: [symbol, spec index, form of the argument]
 region r_spec: i64 slot 14 min 4096 max 4096
 region r_mark: i64 slot 15 min 1052672 max 1052672
 
@@ -164,6 +166,7 @@ data d0 {
   KW_HELP = "help "
   KW_HYP = "hyp "
   KW_GOAL = "goal "
+  KW_RULE = "rule R"
   KW_R1 = "rule R1"
   KW_R2 = "rule R2"
   KW_R3 = "rule R3"
@@ -179,6 +182,17 @@ data d0 {
   KW_T_SSA = "ssa"
   KW_T_CELL = "cell"
   KW_T_ENS = "ens"
+  KW_T_LAW = "law"
+  KW_ILOG2 = "ilog2 "
+  KW_MIN = "min "
+  L_LEFT = "min_eq_left"
+  L_RIGHT = "min_eq_right"
+  L_NONNEG = "ilog2_nonneg"
+  L_BELOW = "pow2_ilog2_le"
+  L_ABOVE = "lt_pow2_ilog2"
+  E_GHOST = "an ilog2 or min line is malformed or out of order"
+  E_MANYGH = "more than 64 ilog2 and min lines"
+  E_R17 = "rule R17 needs the name of a law, DIR (0 or 1) for min, and declared names"
   K_ASSUME = "assume "
   K_ERR = "error: "
   K_ARROW = "  --> "
@@ -254,7 +268,6 @@ data d0 {
 
 # ---------------------------------------------------------------- output
 
-# flush(): write the output buffer to fd ST_FD, retrying partial writes
 fn ob::flush() -> i64 {
   let p = r_st[ST_OP]
   let fd = r_st[ST_FD]
@@ -271,7 +284,6 @@ fn ob::flush() -> i64 {
   return 0
 }
 
-# putc(c): append one byte to the output buffer, flushing when it is full
 fn ob::putc(c: i64) -> i64 {
   if r_st[ST_OP] == OUT_CAP {
     ob::flush()
@@ -282,7 +294,6 @@ fn ob::putc(c: i64) -> i64 {
   return 0
 }
 
-# puts(off, len): append constant text from data d0
 fn ob::puts(off: i64, len: i64) -> i64 {
   var i = 0
   loop {
@@ -293,7 +304,6 @@ fn ob::puts(off: i64, len: i64) -> i64 {
   return 0
 }
 
-# putin(off, len): append input bytes [off, off + len)
 fn ob::putin(off: i64, len: i64) -> i64 {
   var i = 0
   loop {
@@ -304,7 +314,6 @@ fn ob::putin(off: i64, len: i64) -> i64 {
   return 0
 }
 
-# putnat(v): append v >= 0 in decimal
 fn ob::putnat(v: i64) -> i64 {
   var d = 1
   loop {
@@ -319,7 +328,6 @@ fn ob::putnat(v: i64) -> i64 {
   return 0
 }
 
-# putint(v): append v in decimal with a leading `-` when negative (no `+`)
 fn ob::putint(v: i64) -> i64 {
   if v < 0 {
     ob::putc(45)
@@ -338,7 +346,6 @@ fn ob::stop(off: i64, len: i64, code: i64) -> i64 {
   return 0
 }
 
-# fail(reason): print `oblig: line L: REASON` on stderr and exit 1. The line is the last one read.
 fn ob::fail(reason_off: i64, reason_len: i64) -> i64 {
   r_st[ST_FD] = 2
   ob::puts("K_PFX.off", "K_PFX.len")
@@ -353,13 +360,10 @@ fn ob::fail(reason_off: i64, reason_len: i64) -> i64 {
 
 # ---------------------------------------------------------------- lines and tokens
 
-# at(i): the input byte at i as i64 (region elements are u8; comparisons are done on i64)
 fn ob::at(i: i64) -> i64 {
   return i64(r_in[i])
 }
 
-# line(): move to the next line of the input and set ST_LS (start), ST_LE (the newline) and ST_LN.
-# Every line must end with a newline (README: "Every line ends with one newline").
 fn ob::line() -> i64 {
   let s = r_st[ST_POS]
   let n = r_st[ST_IN]
@@ -381,7 +385,6 @@ fn ob::line() -> i64 {
   return 0
 }
 
-# is(off, len): the current line starts with the data text d0[off .. off + len)
 fn ob::is(off: i64, len: i64) -> i64 {
   let ls = r_st[ST_LS]
   if r_st[ST_LE] - ls < len {
@@ -398,7 +401,6 @@ fn ob::is(off: i64, len: i64) -> i64 {
   return 1
 }
 
-# same(o1, l1, o2, l2): the two input slices are equal bytewise
 fn ob::same(o1: i64, l1: i64, o2: i64, l2: i64) -> i64 {
   if l1 != l2 {
     return 0
@@ -414,7 +416,6 @@ fn ob::same(o1: i64, l1: i64, o2: i64, l2: i64) -> i64 {
   return 1
 }
 
-# less(o1, l1, o2, l2): bytewise order of two names (a proper prefix is smaller)
 fn ob::less(o1: i64, l1: i64, o2: i64, l2: i64) -> i64 {
   var i = 0
   loop {
@@ -437,9 +438,6 @@ fn ob::less(o1: i64, l1: i64, o2: i64, l2: i64) -> i64 {
   return 0
 }
 
-# sint(p, q): the integer token [p, q). Canonical: optional `-`, then digits with no leading zero
-# and no `-0`. A non-canonical token sets ST_BAD = 1 (the caller picks the reason). |value| > 2^24
-# is a range error. Digits are checked before the range, so the loop never overflows i64.
 fn ob::sint(p: i64, q: i64) -> i64 {
   r_st[ST_BAD] = 0
   var i = p
@@ -481,7 +479,6 @@ fn ob::sint(p: i64, q: i64) -> i64 {
   return v
 }
 
-# name_ok(p, q): the token [p, q) matches [A-Za-z_$#][A-Za-z0-9_$#]*
 fn ob::name_ok(p: i64, q: i64) -> i64 {
   if q <= p {
     return 0
@@ -506,8 +503,6 @@ fn ob::name_ok(p: i64, q: i64) -> i64 {
   return 1
 }
 
-# intern(p, l): the id of the name [p, l) in r_name, adding it when new. Open addressing over a hash
-# (r_hash holds id + 1, 0 = empty). The hash is kept below HASHN, so it never overflows.
 fn ob::intern(p: i64, l: i64) -> i64 {
   var h = 0
   var i = 0
@@ -538,10 +533,6 @@ fn ob::intern(p: i64, l: i64) -> i64 {
 
 # ---------------------------------------------------------------- linear forms
 
-# lin(end): parse the linear form from ST_CP up to `end` (exclusive), append it to r_lin and r_term,
-# and return its id. The form must be canonical (README): terms separated by one space, names strictly
-# increasing bytewise, no zero coefficient, constant last and not 0, and the single word `0` for the
-# empty form. A non-canonical form is refused by the parser, never rewritten.
 fn ob::lin(end: i64) -> i64 {
   let id = r_st[ST_NL]
   r_st[ST_NL] = id + 1
@@ -604,7 +595,6 @@ fn ob::lin(end: i64) -> i64 {
         ob::fail("E_TERM.off", "E_TERM.len")
       }
       let nid = ob::intern(star + 1, q - star - 1)
-      # names strictly increase: the previous name must be smaller (this also rejects a repeat)
       if prev >= 0 {
         if nid == prev || ob::less(r_name[2 * prev], r_name[2 * prev + 1], r_name[2 * nid], r_name[2 * nid + 1]) == 0 {
           ob::fail("E_NONCAN.off", "E_NONCAN.len")
@@ -628,7 +618,6 @@ fn ob::lin(end: i64) -> i64 {
   return id
 }
 
-# lineq(a, b): two canonical forms are equal (same terms in the same order, same constant)
 fn ob::lineq(a: i64, b: i64) -> i64 {
   if r_lin[3 * a + LF_NT] != r_lin[3 * b + LF_NT] {
     return 0
@@ -653,7 +642,6 @@ fn ob::lineq(a: i64, b: i64) -> i64 {
   return 1
 }
 
-# hasvar(f, v): the form f has a term on name v
 fn ob::hasvar(f: i64, v: i64) -> i64 {
   let nt = r_lin[3 * f + LF_NT]
   let t0 = r_lin[3 * f + LF_T0]
@@ -670,9 +658,6 @@ fn ob::hasvar(f: i64, v: i64) -> i64 {
 
 # ---------------------------------------------------------------- parsing one obligation
 
-# nats(p, e): the certificate coefficients in [p, e), separated by one space. Appends them to r_coef
-# and returns how many. An empty token or a non-natural number is refused (the reason is fixed in the
-# spec). The count is checked against hyps + 1 later, by the rule, not here.
 fn ob::nats(p: i64, e: i64) -> i64 {
   var n = 0
   var s = p
@@ -701,7 +686,6 @@ fn ob::nats(p: i64, e: i64) -> i64 {
   return n
 }
 
-# is_at(p, q, off, len): the input bytes [p, q) are the data text d0[off .. off + len)
 fn ob::is_at(p: i64, q: i64, off: i64, len: i64) -> i64 {
   if q - p != len {
     return 0
@@ -717,8 +701,6 @@ fn ob::is_at(p: i64, q: i64, off: i64, len: i64) -> i64 {
   return 1
 }
 
-# tag_at(e): the source tag of a hyp line, from ST_CP up to the space before its form (D-M17). Moves ST_CP past
-# the tag and its space. Returns the tag code 1 req, 2 inv, 3 guard, 4 ssa, 5 cell; any other word is refused.
 fn ob::tag_at(e: i64) -> i64 {
   let p = r_st[ST_CP]
   let q = ob::tok(p, e)
@@ -744,6 +726,9 @@ fn ob::tag_at(e: i64) -> i64 {
   if ob::is_at(p, q, "KW_T_ENS.off", "KW_T_ENS.len") == 1 {
     code = 6
   }
+  if ob::is_at(p, q, "KW_T_LAW.off", "KW_T_LAW.len") == 1 {
+    code = T_LAW
+  }
   if code == 0 {
     ob::fail("E_TAG.off", "E_TAG.len")
   }
@@ -751,7 +736,6 @@ fn ob::tag_at(e: i64) -> i64 {
   return code
 }
 
-# tag_out(code): the tag word of a code (see tag_at)
 fn ob::tag_out(code: i64) -> i64 {
   if code == 1 {
     ob::puts("KW_T_REQ.off", "KW_T_REQ.len")
@@ -763,13 +747,14 @@ fn ob::tag_out(code: i64) -> i64 {
     ob::puts("KW_T_SSA.off", "KW_T_SSA.len")
   } else if code == 6 {
     ob::puts("KW_T_ENS.off", "KW_T_ENS.len")
+  } else if code == T_LAW {
+    ob::puts("KW_T_LAW.off", "KW_T_LAW.len")
   } else {
     ob::puts("KW_T_CELL.off", "KW_T_CELL.len")
   }
   return 0
 }
 
-# fhash(f): a hash of the canonical form f (its terms and constant), in [0, FH_N)
 fn ob::fhash(f: i64) -> i64 {
   let nt = r_lin[3 * f + LF_NT]
   let t0 = r_lin[3 * f + LF_T0]
@@ -785,8 +770,6 @@ fn ob::fhash(f: i64) -> i64 {
   return h
 }
 
-# assume_seen(h): the hyp form h with its tag is already printed as an assumption (then 1). Otherwise it is
-# recorded and 0 is returned. Two hyps are the same assumption when their tags and their forms are equal.
 fn ob::assume_seen(h: i64) -> i64 {
   var k = ob::fhash(h)
   loop {
@@ -803,9 +786,6 @@ fn ob::assume_seen(h: i64) -> i64 {
   return 0
 }
 
-# assume_all(): after every obligation is accepted, one `assume TAG LIN` line for each distinct hypothesis tagged
-# req or inv (D-M17), in the order of first use. Every such hypothesis is listed, also one that another obligation
-# discharges: the kernel does not match a discharge across functions or across the SSA versions of a loop (a decision).
 fn ob::assume_all() -> i64 {
   r_st[ST_FD] = 1
   var o = 0
@@ -832,50 +812,18 @@ fn ob::assume_all() -> i64 {
   return 0
 }
 
-# rule_kind(): the number of the rule on the current line (1 to 5), or 0 when the line starts no rule
 fn ob::rule_kind() -> i64 {
-  # "rule R11" and "rule R12" start with "rule R1", so they are tested first (D-P14, D-P18)
-  if ob::is("KW_R11.off", "KW_R11.len") == 1 {
-    return 11
+  let p = r_st[ST_LS] + 6
+  if ob::is("KW_RULE.off", "KW_RULE.len") == 0 || ob::tokn(p, r_st[ST_LE]) > p + 2 {
+    return 0
   }
-  if ob::is("KW_R12.off", "KW_R12.len") == 1 {
-    return 12
+  let k = ob::sint(p, ob::tokn(p, r_st[ST_LE]))
+  if r_st[ST_BAD] == 1 || k < 1 || k > 17 || k == 6 || k == 7 || k == 8 || k == 10 {
+    return 0
   }
-  if ob::is("KW_R13.off", "KW_R13.len") == 1 {
-    return 13
-  }
-  # "rule R15" (D-P49) and "rule R14" start with "rule R1", so they are tested before R1
-  if ob::is("KW_R15.off", "KW_R15.len") == 1 {
-    return 15
-  }
-  if ob::is("KW_R14.off", "KW_R14.len") == 1 {
-    return 14
-  }
-  if ob::is("KW_R16.off", "KW_R16.len") == 1 {
-    return 16
-  }
-  if ob::is("KW_R1.off", "KW_R1.len") == 1 {
-    return 1
-  }
-  if ob::is("KW_R2.off", "KW_R2.len") == 1 {
-    return 2
-  }
-  if ob::is("KW_R3.off", "KW_R3.len") == 1 {
-    return 3
-  }
-  if ob::is("KW_R4.off", "KW_R4.len") == 1 {
-    return 4
-  }
-  if ob::is("KW_R5.off", "KW_R5.len") == 1 {
-    return 5
-  }
-  if ob::is("KW_R9.off", "KW_R9.len") == 1 {
-    return 9
-  }
-  return 0
+  return k
 }
 
-# tok(p, e): the end of the token that starts at p (the next space, or e)
 fn ob::tok(p: i64, e: i64) -> i64 {
   var q = p
   loop {
@@ -886,8 +834,6 @@ fn ob::tok(p: i64, e: i64) -> i64 {
   return q
 }
 
-# int_tok(e): the next space-separated integer of the rule arguments, from ST_CP (D-M19). It is refused
-# (K_BODY reason) when it is empty or not canonical, and the arguments must end exactly at e.
 fn ob::int_tok(e: i64) -> i64 {
   let p = r_st[ST_CP]
   if p >= e {
@@ -905,7 +851,6 @@ fn ob::int_tok(e: i64) -> i64 {
   return v
 }
 
-# rule_args_start(): ST_CP is set after `rule Rn ` (8 bytes); the line must have that space
 fn ob::rule_args_start(e: i64) -> i64 {
   return ob::rule_args_at(e, 8)
 }
@@ -922,7 +867,6 @@ fn ob::rule_args_at(e: i64, n: i64) -> i64 {
   return 0
 }
 
-# rule_done(e): the arguments ended exactly at e (no extra token)
 fn ob::rule_done(e: i64) -> i64 {
   if r_st[ST_CP] != e + 1 {
     ob::fail("E_RULEARG.off", "E_RULEARG.len")
@@ -930,8 +874,6 @@ fn ob::rule_done(e: i64) -> i64 {
   return 0
 }
 
-# parse_r2(b): `rule R2 I J K BODY` (D-M19). I and J are hyp numbers (1-based), K a signed integer,
-# BODY an obligation number. The four integers are stored in OB_VAR, OB_B2, OB_KV and OB_BODY.
 fn ob::parse_r2(b: i64) -> i64 {
   let e = r_st[ST_LE]
   ob::rule_args_start(e)
@@ -951,7 +893,6 @@ fn ob::r2_args(b: i64, e: i64) -> i64 {
   return 0
 }
 
-# parse_r3(b): `rule R3 VAR BASE STEP` (D-M19). VAR is a name, BASE and STEP are obligation numbers.
 fn ob::parse_r3(b: i64, pairh: i64) -> i64 {
   let e = r_st[ST_LE]
   ob::rule_args_start(e)
@@ -965,7 +906,6 @@ fn ob::parse_r3(b: i64, pairh: i64) -> i64 {
   r_ob[b + OB_BODY] = ob::int_tok(e)
   r_ob[b + OB_B2] = ob::int_tok(e)
   if pairh == 1 {
-    # D-M35: the pair form has two more numbers, the base and the step of the partner claim (OB_HI)
     r_ob[b + OB_B3] = ob::int_tok(e)
     r_ob[b + OB_B4] = ob::int_tok(e)
     r_ob[b + OB_KIND] = K_R3P
@@ -980,8 +920,6 @@ fn ob::parse_r3(b: i64, pairh: i64) -> i64 {
   return 0
 }
 
-# parse_r5(b): `rule R5 LIN B1 B2` (D-M19). The two numbers are the last two tokens; LIN is what is
-# between the rule keyword and B1. LIN goes to OB_HI, B1 to OB_BODY and B2 to OB_B2.
 fn ob::parse_r5(b: i64) -> i64 {
   let s = r_st[ST_LS]
   let e = r_st[ST_LE]
@@ -1015,7 +953,6 @@ fn ob::parse_r5(b: i64) -> i64 {
   return 0
 }
 
-# is_num_at(p, e): the token at p is a number (it starts with a digit or a minus sign), not a name (D-M28)
 fn ob::is_num_at(p: i64, e: i64) -> i64 {
   if p >= e {
     return 0
@@ -1027,10 +964,6 @@ fn ob::is_num_at(p: i64, e: i64) -> i64 {
   return ascii::is_digit(c)
 }
 
-# parse_r9(b): `rule R9 A CERT` (base, kind 9), `rule R9 A B I J CERT` (congruence, kind 10), `rule R9 A B C CERT`
-# (recurrence, kind 11). The names come first (1 to 3), then, for the congruence, the hyp numbers I and J (1-based),
-# then the certificate: one coefficient per hyp, one for each derived fact and one for the negated goal (H + 3 in all).
-# A, B, C go to OB_VAR, OB_B2, OB_KV; I and J to OB_BODY and OB_KV (congruence); the certificate to OB_CF, OB_NCF.
 fn ob::parse_r9(b: i64) -> i64 {
   let e = r_st[ST_LE]
   ob::rule_args_start(e)
@@ -1075,7 +1008,6 @@ fn ob::parse_r9(b: i64) -> i64 {
   return 0
 }
 
-# obligation(): parse the obligation whose number is the next one, and store it at its slot
 fn ob::obligation() -> i64 {
   let o = r_st[ST_NOB]
   let b = o * OBF
@@ -1147,7 +1079,6 @@ fn ob::obligation() -> i64 {
   ob::line()
   var pairh = 0
   if ob::is("KW_PAIR.off", "KW_PAIR.len") == 1 {
-    # D-M35: `pair H`, the partner claim of a pair induction; the rule line must be rule R3
     r_st[ST_CP] = r_st[ST_LS] + 5
     r_ob[b + OB_HI] = ob::lin(r_st[ST_LE])
     pairh = 1
@@ -1177,7 +1108,6 @@ fn ob::obligation() -> i64 {
     }
   } else if rk == 4 {
     r_ob[b + OB_KIND] = 4
-    # rule R4 VAR HI BODY: VAR is the first token, BODY the last one, HI is what is between.
     let p = r_st[ST_LS] + 7
     let e = r_st[ST_LE]
     if p + 1 >= e {
@@ -1226,6 +1156,8 @@ fn ob::obligation() -> i64 {
     ob::parse_r15(b)
   } else if rk == 16 {
     ob::parse_r16(b)
+  } else if rk == 17 {
+    ob::parse_r17(b)
   } else if rk == 9 {
     ob::parse_r9(b)
   } else {
@@ -1243,12 +1175,7 @@ fn ob::obligation() -> i64 {
 }
 
 # ---------------------------------------------------------------- spec functions (D-M28)
-# A spec fn F is a record in r_spec: F(k+2) = C1*F(k+1) + C2*F(k) + C0 for every k >= 0, F(0) = V0, F(1) = V1.
-# Each `spec` line is followed by its `src` line (same order, same six values): the kernel does not read Rux, so
-# the producer writes the equation twice, once from the spec fn body and once as the equation the rule uses, and
-# the kernel refuses a file where the two differ (K_SPEC_SRC). An `app NAME F LIN` line makes NAME the value F(LIN).
 
-# decl_name(p, q): the name in [p, q) (a name, interned)
 fn ob::decl_name(p: i64, q: i64) -> i64 {
   if ob::name_ok(p, q) == 0 {
     ob::fail("E_TERM.off", "E_TERM.len")
@@ -1256,25 +1183,11 @@ fn ob::decl_name(p: i64, q: i64) -> i64 {
   return ob::intern(p, q - p)
 }
 
-# spec_index(nm): the index of the spec fn named nm, or -1
-fn ob::spec_index(nm: i64) -> i64 {
-  var i = 0
-  loop {
-    break if !(i < r_st[ST_NSP])
-    if r_spec[SP_REC + 8 * i] == nm {
-      return i
-    }
-    i = i + 1
-  }
-  return -1
-}
-
-# app_index(sym): the index of the app whose symbol is sym, or -1
-fn ob::app_index(sym: i64) -> i64 {
+fn ob::decl_index(base: i64, size: i64, n: i64, sym: i64) -> i64 {
   var j = 0
   loop {
-    break if !(j < r_st[ST_NAPP])
-    if r_spec[APP_BASE + 4 * j] == sym {
+    break if !(j < n)
+    if r_spec[base + size * j] == sym {
       return j
     }
     j = j + 1
@@ -1282,7 +1195,14 @@ fn ob::app_index(sym: i64) -> i64 {
   return -1
 }
 
-# decl_vals(base, e): the five integers C1 C2 C0 V0 V1 from ST_CP to the end of the line go to r_spec[base + 1 ..]
+fn ob::spec_index(nm: i64) -> i64 {
+  return ob::decl_index(SP_REC, 8, r_st[ST_NSP], nm)
+}
+
+fn ob::app_index(sym: i64) -> i64 {
+  return ob::decl_index(APP_BASE, 4, r_st[ST_NAPP], sym)
+}
+
 fn ob::decl_vals(base: i64, e: i64) -> i64 {
   var k = 1
   loop {
@@ -1294,7 +1214,6 @@ fn ob::decl_vals(base: i64, e: i64) -> i64 {
   return 0
 }
 
-# spec_line(): `spec NAME C1 C2 C0 V0 V1`
 fn ob::spec_line() -> i64 {
   let e = r_st[ST_LE]
   let n = r_st[ST_NSP]
@@ -1315,7 +1234,6 @@ fn ob::spec_line() -> i64 {
   return 0
 }
 
-# src_line(): `src NAME C1 C2 C0 V0 V1`, the source of the next spec: the same name and values, else refused
 fn ob::src_line() -> i64 {
   let e = r_st[ST_LE]
   let k = r_st[ST_NSRC]
@@ -1342,7 +1260,6 @@ fn ob::src_line() -> i64 {
   return 0
 }
 
-# app_line(): `app NAME F LIN`: NAME is the value of the spec fn F at the linear form LIN
 fn ob::app_line() -> i64 {
   let e = r_st[ST_LE]
   let j = r_st[ST_NAPP]
@@ -1373,15 +1290,7 @@ fn ob::app_line() -> i64 {
 }
 
 fn ob::mono_index(sym: i64) -> i64 {
-  var j = 0
-  loop {
-    break if !(j < r_st[ST_NMONO])
-    if r_spec[MONO_BASE + 3 * j] == sym {
-      return j
-    }
-    j = j + 1
-  }
-  return -1
+  return ob::decl_index(MONO_BASE, 3, r_st[ST_NMONO], sym)
 }
 
 fn ob::mono_find(a: i64, b: i64) -> i64 {
@@ -1441,7 +1350,6 @@ fn ob::mono_line() -> i64 {
   return 0
 }
 
-# tokn(p, e): tok(p, e), or e when p is past the end of the line (D-P46)
 fn ob::tokn(p: i64, e: i64) -> i64 {
   if p >= e {
     return e
@@ -1449,7 +1357,6 @@ fn ob::tokn(p: i64, e: i64) -> i64 {
   return ob::tok(p, e)
 }
 
-# decl_nat(p, q): the natural number in [p, q) of a cell or store line; otherwise the line is refused (D-P46)
 fn ob::decl_nat(p: i64, q: i64) -> i64 {
   let v = ob::sint(p, q)
   if r_st[ST_BAD] == 1 || v < 0 {
@@ -1458,20 +1365,10 @@ fn ob::decl_nat(p: i64, q: i64) -> i64 {
   return v
 }
 
-# cell_index(sym): the cell atom named sym, or -1 (D-P46)
 fn ob::cell_index(sym: i64) -> i64 {
-  var j = 0
-  loop {
-    break if !(j < r_st[ST_NCELL])
-    if r_spec[CELL_BASE + 4 * j] == sym {
-      return j
-    }
-    j = j + 1
-  }
-  return -1
+  return ob::decl_index(CELL_BASE, 4, r_st[ST_NCELL], sym)
 }
 
-# store_index(reg, v): the store of region reg from state v, or -1 (D-P46)
 fn ob::store_index(reg: i64, v: i64) -> i64 {
   var j = 0
   loop {
@@ -1484,8 +1381,6 @@ fn ob::store_index(reg: i64, v: i64) -> i64 {
   return -1
 }
 
-# cell_line(): `cell NAME REG VER LIN` (D-P46): NAME is REG[LIN] in state VER. The record [NAME, REG, VER, LIN] is at
-# CELL_BASE + 4j. Cells come before the stores; names are unique.
 fn ob::cell_line() -> i64 {
   let e = r_st[ST_LE]
   if r_st[ST_NCELL] == CELL_MAX {
@@ -1512,8 +1407,6 @@ fn ob::cell_line() -> i64 {
   return 0
 }
 
-# store_line(): `store REG V W S LIN` (D-P46): region REG is written at the index name S with the value LIN, from state V
-# to state W = V + 1. The record [REG, V, W, S, LIN, constant S] is at STORE_BASE + 6j (S = -1 for a constant index); one store per (REG, V).
 fn ob::store_line() -> i64 {
   let e = r_st[ST_LE]
   if r_st[ST_NSTORE] == STORE_MAX {
@@ -1527,7 +1420,6 @@ fn ob::store_line() -> i64 {
   let reg = ob::decl_name(p, q)
   let v = ob::decl_nat(q + 1, q2)
   let w = ob::decl_nat(q2 + 1, q3)
-  # D-P49: the index is a name, or a constant (the record's name is then -1 and its value is in slot 5)
   var idx = -1
   var cidx = 0
   if ob::is_num_at(q3 + 1, q4) == 1 {
@@ -1551,17 +1443,8 @@ fn ob::store_line() -> i64 {
   return 0
 }
 
-# rapp_index(sym), cell_at(reg, ver, i): the region app sym, the cell record of REG[i] at state ver, or -1 (D-P49)
 fn ob::rapp_index(sym: i64) -> i64 {
-  var j = 0
-  loop {
-    break if !(j < r_st[ST_NRAPP])
-    if r_spec[RAPP_BASE + 4 * j] == sym {
-      return j
-    }
-    j = j + 1
-  }
-  return -1
+  return ob::decl_index(RAPP_BASE, 4, r_st[ST_NRAPP], sym)
 }
 
 fn ob::cell_at(reg: i64, ver: i64, i: i64) -> i64 {
@@ -1578,8 +1461,6 @@ fn ob::cell_at(reg: i64, ver: i64, i: i64) -> i64 {
   return -1
 }
 
-# rapp_line(): `rapp NAME REG VER LIN` (D-P49): NAME is the spec sum over REG at state VER, at the constant LIN (0 to
-# RAPP_MAXN): REG[0] + ... + REG[LIN - 1] of VER (rule R15). The record [NAME, REG, VER + 1, LIN] is at RAPP_BASE + 4j.
 fn ob::rapp_line() -> i64 {
   let e = r_st[ST_LE]
   let j = r_st[ST_NRAPP]
@@ -1611,6 +1492,134 @@ fn ob::rapp_line() -> i64 {
   r_spec[base + 2] = ver + 1
   r_spec[base + 3] = form
   r_st[ST_NRAPP] = j + 1
+  return 0
+}
+
+fn ob::ghost_index(sym: i64) -> i64 {
+  return ob::decl_index(GH_BASE, 4, r_st[ST_NGH], sym)
+}
+
+fn ob::ghost_line(two: i64) -> i64 {
+  let e = r_st[ST_LE]
+  let j = r_st[ST_NGH]
+  if j == GH_MAX {
+    ob::fail("E_MANYGH.off", "E_MANYGH.len")
+  }
+  let p = r_st[ST_LS] + 6 - 2 * two
+  let q = ob::tokn(p, e)
+  var s = q + 1
+  loop {
+    break if s >= e || two == 0
+    break if ob::at(s) == 124
+    s = s + 1
+  }
+  if q + 1 >= e || 0 < r_st[ST_NOB] || r_st[ST_NSRC] != r_st[ST_NSP] || (two == 1 && (s < q + 3 || e < s + 3)) {
+    ob::fail("E_GHOST.off", "E_GHOST.len")
+  }
+  let g = GH_BASE + 4 * j
+  r_spec[g] = ob::decl_name(p, q)
+  r_spec[g + 1] = two
+  r_st[ST_CP] = q + 1
+  if two == 0 {
+    r_spec[g + 2] = ob::lin(e)
+    r_spec[g + 3] = r_spec[g + 2]
+  } else {
+    if ob::at(s - 1) != 32 || ob::at(s + 1) != 32 {
+      ob::fail("E_GHOST.off", "E_GHOST.len")
+    }
+    r_spec[g + 2] = ob::lin(s - 1)
+    r_st[ST_CP] = s + 2
+    r_spec[g + 3] = ob::lin(e)
+  }
+  r_st[ST_NGH] = j + 1
+  return 0
+}
+
+fn ob::law_at(p: i64, q: i64) -> i64 {
+  let low = ob::is_at(p, q, "L_LEFT.off", "L_LEFT.len") + 2 * ob::is_at(p, q, "L_RIGHT.off", "L_RIGHT.len")
+  let mid = 3 * ob::is_at(p, q, "L_NONNEG.off", "L_NONNEG.len") + 4 * ob::is_at(p, q, "L_BELOW.off", "L_BELOW.len")
+  let law = low + mid + 5 * ob::is_at(p, q, "L_ABOVE.off", "L_ABOVE.len") - 1
+  if law < 0 {
+    ob::fail("E_R17.off", "E_R17.len")
+  }
+  return law
+}
+
+fn ob::parse_r17(b: i64) -> i64 {
+  let e = r_st[ST_LE]
+  ob::rule_args_at(e, 9)
+  let q = ob::tokn(r_st[ST_CP], e)
+  let law = ob::law_at(r_st[ST_CP], q)
+  r_st[ST_CP] = q + 1
+  if laws::directed(law) == 1 {
+    r_ob[b + OB_BODY] = ob::int_tok(e)
+  }
+  let p = r_st[ST_CP]
+  let q2 = ob::tokn(p, e)
+  let j = ob::ghost_index(ob::decl_name(p, q2))
+  r_ob[b + OB_KV] = law
+  r_ob[b + OB_B3] = GH_BASE + 4 * j
+  r_st[ST_CP] = q2 + 1
+  if laws::names(law) == 2 {
+    let q3 = ob::tokn(q2 + 1, e)
+    r_ob[b + OB_B4] = ob::app_index(ob::decl_name(q2 + 1, q3))
+    r_st[ST_CP] = q3 + 1
+  }
+  if j < 0 || r_ob[b + OB_B4] < 0 || r_ob[b + OB_BODY] < 0 || r_ob[b + OB_BODY] > 1 {
+    ob::fail("E_R17.off", "E_R17.len")
+  }
+  if r_spec[GH_BASE + 4 * j + 1] != laws::directed(law) {
+    ob::fail("E_R17.off", "E_R17.len")
+  }
+  ob::rule_done(e)
+  r_ob[b + OB_CF] = r_st[ST_LS]
+  r_ob[b + OB_NCF] = e - r_st[ST_LS]
+  r_ob[b + OB_KIND] = K_R17
+  return 0
+}
+
+fn ob::r17(o: i64) -> i64 {
+  let b = o * OBF
+  let law = r_ob[b + OB_KV]
+  let g = r_ob[b + OB_B3]
+  let sg = 2 * r_ob[b + OB_BODY] - 1
+  var ok = 1
+  ob::xadd(r_ob[b + OB_GL], 1)
+  ob::xadd_var(r_spec[g], sg * laws::atom(law))
+  ob::xadd(r_spec[g + 2], sg * laws::first(law))
+  ob::xadd(r_spec[g + 3], sg * laws::second(law))
+  ob::xadd_const(sg * laws::rest(law))
+  if laws::names(law) == 2 {
+    let a = APP_BASE + 4 * r_ob[b + OB_B4]
+    ob::xadd_var(r_spec[a], sg * laws::power(law))
+    ok = ob::xzero()
+    ob::xadd(r_spec[a + 2], 1)
+    ob::xadd_var(r_spec[g], -1)
+    ob::xadd_const(0 - laws::shift(law))
+    var k = 1
+    loop {
+      break if k == 6
+      if r_spec[SP_REC + 8 * r_spec[a + 1] + k] != laws::doubling(k) {
+        ok = 0
+      }
+      k = k + 1
+    }
+  }
+  if ob::xzero() * ok == 0 {
+    return 0
+  }
+  var i = 0
+  loop {
+    break if !(i < r_ob[b + OB_NH])
+    ob::xadd(r_ob[b + OB_H0] + i, -1)
+    ob::xadd(r_spec[g + 2], laws::when_first(law))
+    ob::xadd(r_spec[g + 3], laws::when_second(law))
+    ob::xadd_const(laws::when_rest(law))
+    if ob::xzero() == 1 {
+      return 1
+    }
+    i = i + 1
+  }
   return 0
 }
 
@@ -1658,8 +1667,6 @@ fn ob::r15(o: i64) -> i64 {
   return ok * ob::xzero()
 }
 
-# const_case(sv, fk, cs): the case cs (0: K < S, 1: K > S, 2: K = S) for the constant store index sv and the constant
-# read index fk (D-P49): the numbers decide it, so no hyp is needed.
 fn ob::const_case(sv: i64, fk: i64, cs: i64) -> i64 {
   if r_lin[3 * fk + LF_NT] != 0 {
     return 0
@@ -1677,8 +1684,6 @@ fn ob::const_case(sv: i64, fk: i64, cs: i64) -> i64 {
   return 0
 }
 
-# item(): one line of the declarations (spec, src, app) or the next obligation. A line is read, and when it is an
-# obligation it is read again by obligation(). The three kinds keep their order (spec, src, app, obligations).
 fn ob::item() -> i64 {
   let pos = r_st[ST_POS]
   let ln = r_st[ST_LN]
@@ -1717,7 +1722,6 @@ fn ob::item() -> i64 {
     ob::mono_line()
     return 0
   }
-  # D-P46: the cell lines, then the store lines, both before the obligations
   if ob::is("KW_CELL.off", "KW_CELL.len") == 1 || ob::is("KW_STORE.off", "KW_STORE.len") == 1 || ob::is("KW_RAPP.off", "KW_RAPP.len") == 1 {
     if 0 < r_st[ST_NOB] || r_st[ST_NSRC] != r_st[ST_NSP] {
       ob::fail("E_CELL.off", "E_CELL.len")
@@ -1731,6 +1735,11 @@ fn ob::item() -> i64 {
     }
     return 0
   }
+  let two = ob::is("KW_MIN.off", "KW_MIN.len")
+  if two == 1 || ob::is("KW_ILOG2.off", "KW_ILOG2.len") == 1 {
+    ob::ghost_line(two)
+    return 0
+  }
   r_st[ST_POS] = pos
   r_st[ST_LN] = ln
   if r_st[ST_NSRC] != r_st[ST_NSP] {
@@ -1742,10 +1751,6 @@ fn ob::item() -> i64 {
 
 # ---------------------------------------------------------------- checking
 
-# addatom(f, neg, c): add c * atom to the running sum, where atom = f >= 0, or -f - 1 >= 0 when neg = 1.
-# The atom is tightened first (D-M3): d = gcd of its variable coefficients (1 when none); each
-# coefficient becomes coef / d and the constant becomes floor(const / d). The running sum keeps one
-# accumulator per name (r_acc, indexed by name id) and the list of touched names (r_touch).
 fn ob::addatom(f: i64, neg: i64, c: i64) -> i64 {
   let nt = r_lin[3 * f + LF_NT]
   let t0 = r_lin[3 * f + LF_T0]
@@ -1780,7 +1785,6 @@ fn ob::addatom(f: i64, neg: i64, c: i64) -> i64 {
     s = 0 - 1
     k = 0 - k - 1
   }
-  # floor(k / d) for d >= 1: truncate, then step down when the truncated value rounds up
   var q = k / d
   if q * d > k {
     q = q - 1
@@ -1799,9 +1803,6 @@ fn ob::addatom(f: i64, neg: i64, c: i64) -> i64 {
   return 0
 }
 
-# r1(o): rule R1 on obligation o (0-based). The certificate needs hyps + 1 natural numbers (one per
-# hyp, then one for the negated goal). Accepted when the weighted sum has no variable and a negative
-# constant. A coefficient count that is not hyps + 1 is a refusal, not a parse error.
 fn ob::r1(o: i64) -> i64 {
   let b = o * OBF
   let nh = r_ob[b + OB_NH]
@@ -1833,7 +1834,6 @@ fn ob::r1(o: i64) -> i64 {
   return ok * ob::xzero()
 }
 
-# hasunit(f, v): the form f is the hyp 1*v (D-M4: 0 <= VAR)
 fn ob::hasunit(f: i64, v: i64) -> i64 {
   if r_lin[3 * f + LF_NT] != 1 || r_lin[3 * f + LF_C] != 0 {
     return 0
@@ -1847,8 +1847,6 @@ fn ob::hasunit(f: i64, v: i64) -> i64 {
   return 1
 }
 
-# hasupper(f, v, hi): the form f is HI - 1 - VAR (D-M4: VAR < HI), with VAR not in HI.
-# The form has the terms of HI and the term -1*VAR; its constant is HI's constant minus 1.
 fn ob::hasupper(f: i64, v: i64, hi: i64) -> i64 {
   let nf = r_lin[3 * f + LF_NT]
   let nh = r_lin[3 * hi + LF_NT]
@@ -1870,7 +1868,6 @@ fn ob::hasupper(f: i64, v: i64, hi: i64) -> i64 {
       }
       vfound = 1
     } else {
-      # the term must be a term of HI with the same coefficient
       var found = 0
       var j = 0
       loop {
@@ -1891,9 +1888,6 @@ fn ob::hasupper(f: i64, v: i64, hi: i64) -> i64 {
   return vfound
 }
 
-# r4(o): rule R4 on obligation o (0-based). Claims: for all VAR with 0 <= VAR < HI, the goal holds.
-# Accepted when (D-M4): VAR is in neither the hyps nor HI; BODY is an earlier obligation (1 <= BODY < N)
-# that was accepted; the goals are equal; the hyps of BODY are those of o, 1*VAR and HI-1-VAR.
 fn ob::r4(o: i64) -> i64 {
   let b = o * OBF
   let body = r_ob[b + OB_BODY]
@@ -1948,7 +1942,7 @@ fn ob::r4(o: i64) -> i64 {
     if ob::hasupper(bh0 + j, v, hi) == 1 {
       hasu = 1
     }
-    if ob::hasunit(bh0 + j, v) == 0 && ob::hasupper(bh0 + j, v, hi) == 0 && ob::inhyps(bh0 + j, b) == 0 {
+    if r_htag[bh0 + j] != T_LAW && ob::hasunit(bh0 + j, v) == 0 && ob::hasupper(bh0 + j, v, hi) == 0 && ob::inhyps(bh0 + j, b) == 0 {
       return 0
     }
     j = j + 1
@@ -1959,9 +1953,6 @@ fn ob::r4(o: i64) -> i64 {
   return 1
 }
 
-# Exact sums (D-M19). Unlike addatom, these do not tighten: xadd(f, c) adds c * f to a running sum that
-# keeps one accumulator per name (r_acc) and the constant (ST_SUM). xzero() says whether the sum is
-# identically zero, and resets it. They are used for equalities of forms, never for the Farkas test.
 fn ob::xadd(f: i64, c: i64) -> i64 {
   let nt = r_lin[3 * f + LF_NT]
   let t0 = r_lin[3 * f + LF_T0]
@@ -1978,7 +1969,6 @@ fn ob::xadd(f: i64, c: i64) -> i64 {
   return 0
 }
 
-# xadd_var(v, c): add c * VAR to the exact sum
 fn ob::xadd_var(v: i64, c: i64) -> i64 {
   r_acc[v] = r_acc[v] + c
   r_touch[r_st[ST_TN]] = v
@@ -1986,13 +1976,11 @@ fn ob::xadd_var(v: i64, c: i64) -> i64 {
   return 0
 }
 
-# xadd_const(c): add c to the constant of the exact sum
 fn ob::xadd_const(c: i64) -> i64 {
   r_st[ST_SUM] = r_st[ST_SUM] + c
   return 0
 }
 
-# xzero(): the exact sum is identically zero (no name, constant 0). Resets the sum.
 fn ob::xzero() -> i64 {
   var ok = 1
   if r_st[ST_SUM] != 0 {
@@ -2013,7 +2001,6 @@ fn ob::xzero() -> i64 {
   return ok
 }
 
-# coef(f, v): the coefficient of name v in form f (0 when v is not a term of f)
 fn ob::coef(f: i64, v: i64) -> i64 {
   let nt = r_lin[3 * f + LF_NT]
   let t0 = r_lin[3 * f + LF_T0]
@@ -2028,7 +2015,6 @@ fn ob::coef(f: i64, v: i64) -> i64 {
   return 0
 }
 
-# inhyps(f, b): the form f is one of the hyps of the obligation whose slot is b (= its number times OBF)
 fn ob::inhyps(f: i64, b: i64) -> i64 {
   let nh = r_ob[b + OB_NH]
   let h0 = r_ob[b + OB_H0]
@@ -2043,14 +2029,17 @@ fn ob::inhyps(f: i64, b: i64) -> i64 {
   return 0
 }
 
-# hypsin(bb, b): every hyp of the obligation at bb is a hyp of the obligation at b
 fn ob::hypsin(bb: i64, b: i64) -> i64 {
+  return ob::hypsbut(bb, b, T_LAW)
+}
+
+fn ob::hypsbut(bb: i64, b: i64, tag: i64) -> i64 {
   let bnh = r_ob[bb + OB_NH]
   let bh0 = r_ob[bb + OB_H0]
   var j = 0
   loop {
     break if !(j < bnh)
-    if ob::inhyps(bh0 + j, b) == 0 {
+    if r_htag[bh0 + j] != tag && ob::inhyps(bh0 + j, b) == 0 {
       return 0
     }
     j = j + 1
@@ -2058,8 +2047,6 @@ fn ob::hypsin(bb: i64, b: i64) -> i64 {
   return 1
 }
 
-# D-P76 (R10, substitution under a product). The hyp X = fi gives the substitution A := L: A is the first term of X with
-# coefficient 1 and L = A - X (the other terms negated, a new form). A goes to ST_SA (-1: X has no such term), L to ST_SL.
 fn ob::subst_of(fi: i64) -> i64 {
   r_st[ST_SA] = -1
   let nt = r_lin[3 * fi + LF_NT]
@@ -2091,8 +2078,6 @@ fn ob::subst_of(fi: i64) -> i64 {
   return 1
 }
 
-# fx(p, j, w): the factor p after A := L (ST_SA, ST_SL), a form (L when p is a0, else the unit form 1 * p). w 0: its number n of
-# terms; for j < n, w 1 is the coefficient and w 2 the name of term j; j == n is the constant: w 1 its value, w 2 is -1.
 fn ob::fx(p: i64, j: i64, w: i64) -> i64 {
   var a0 = r_st[ST_SA]
   var l = r_st[ST_SL]
@@ -2119,8 +2104,6 @@ fn ob::fx(p: i64, j: i64, w: i64) -> i64 {
   return r_term[2 * (r_lin[3 * l + LF_T0] + j) + w - 1]
 }
 
-# xprod(c, p, q): add c * (p after A := L) * (q after A := L) to the exact sum, the product of two names being
-# their declared monomial (mono_find). Returns 0 when one is not declared.
 fn ob::xprod(c: i64, p: i64, q: i64) -> i64 {
   var ok = 1
   var i = 0
@@ -2154,8 +2137,6 @@ fn ob::xprod(c: i64, p: i64, q: i64) -> i64 {
   return ok
 }
 
-# xadd_sig(f, c): as xadd, with A := L (ST_SA, ST_SL) in every term: the name a0 becomes L and a monomial whose pair has a0 becomes
-# the product of the images of its pair (xprod). Returns 0 when a monomial of that product is not declared.
 fn ob::xadd_sig(f: i64, c: i64) -> i64 {
   let a0 = r_st[ST_SA]
   let nt = r_lin[3 * f + LF_NT]
@@ -2183,13 +2164,11 @@ fn ob::xadd_sig(f: i64, c: i64) -> i64 {
   return ok
 }
 
-# hypsin_sig(bb, b): every hyp of the obligation at bb is a hyp of the obligation at b or equal (exactly) to the image of one
-# of them under the substitution of subst_of (ST_SA, ST_SL; D-M32 and D-P76, the rule R2 with a substitution inside products)
 fn ob::hypsin_sig(bb: i64, b: i64) -> i64 {
   var j = 0
   loop {
     break if !(j < r_ob[bb + OB_NH])
-    var found = ob::inhyps(r_ob[bb + OB_H0] + j, b)
+    var found = i64(r_htag[r_ob[bb + OB_H0] + j] == T_LAW || ob::inhyps(r_ob[bb + OB_H0] + j, b) == 1)
     var i = 0
     loop {
       break if !(i < r_ob[b + OB_NH]) || 0 < found || r_st[ST_SA] < 0
@@ -2262,6 +2241,10 @@ fn ob::flow(on: i64) -> i64 {
       if j < r_st[ST_NCELL] {
         ob::settle(r_spec[c], ob::marked(r_spec[c + 3]) + ob::state_marked(r_spec[c + 1], r_spec[c + 2]), on)
       }
+      if j < r_st[ST_NGH] {
+        let g = GH_BASE + 4 * j
+        ob::settle(r_spec[g], ob::marked(r_spec[g + 2]) + ob::marked(r_spec[g + 3]), on)
+      }
       if j < r_st[ST_NRAPP] {
         ob::settle(r_spec[r], ob::state_marked(r_spec[r + 1], r_spec[r + 2] - 1), on)
       }
@@ -2285,7 +2268,7 @@ fn ob::put_marks(base: i64, size: i64, n: i64, to: i64) -> i64 {
 }
 
 fn ob::mark_all(to: i64) -> i64 {
-  let n = ob::put_marks(APP_BASE, 4, r_st[ST_NAPP], to) + ob::put_marks(MONO_BASE, 3, r_st[ST_NMONO], to)
+  let n = ob::put_marks(APP_BASE, 4, r_st[ST_NAPP], to) + ob::put_marks(MONO_BASE, 3, r_st[ST_NMONO], to) + ob::put_marks(GH_BASE, 4, r_st[ST_NGH], to)
   return n + ob::put_marks(CELL_BASE, 4, r_st[ST_NCELL], to) + ob::put_marks(RAPP_BASE, 4, r_st[ST_NRAPP], to)
 }
 
@@ -2310,7 +2293,7 @@ fn ob::spread(v: i64) -> i64 {
     r_st[ST_DV] = v + 1
     ob::flow(1)
   }
-  if ob::app_index(v) >= 0 || ob::mono_index(v) >= 0 || ob::cell_index(v) >= 0 || ob::rapp_index(v) >= 0 {
+  if ob::app_index(v) >= 0 || ob::mono_index(v) >= 0 || ob::cell_index(v) >= 0 || ob::rapp_index(v) >= 0 || ob::ghost_index(v) >= 0 {
     return 1
   }
   return 0
@@ -2460,7 +2443,6 @@ fn ob::parse_r11(b: i64) -> i64 {
   if e < r_st[ST_CP] {
     ob::fail("E_RULEARG.off", "E_RULEARG.len")
   }
-  # D-P36 (run 16): W is a canonical linear form (the rest of the line), the instance at W; OB_B2 holds its form
   r_ob[b + OB_B2] = ob::lin(e)
   if r_ob[b + OB_BODY] < 0 {
     ob::fail("E_RULEARG.off", "E_RULEARG.len")
@@ -2491,7 +2473,6 @@ fn ob::r11(o: i64) -> i64 {
   if ob::inhyps(w, b) == 0 {
     return 0
   }
-  # D-P39 (run 16): a bounded forall (R4) holds for VAR in [0, HI), so its instance needs HI - 1 - W >= 0 as a hyp too
   if kd == 4 {
     let up = ob::upperdom(r_ob[bb + OB_HI], w)
     if up < 0 {
@@ -2577,7 +2558,6 @@ fn ob::canon(raw: i64) -> i64 {
     }
     i = i + 1
   }
-  # drop the zero terms (in place, the terms of id are the last ones made)
   var kept = 0
   var m = 0
   loop {
@@ -2600,8 +2580,6 @@ fn ob::canon(raw: i64) -> i64 {
   return id
 }
 
-# substlin_arg(arg, v, w): the argument form arg (no app, no monomial) with the name v replaced by the form w (D-P36).
-# Canonical result, or -1 when arg is not plain.
 fn ob::substlin_arg(arg: i64, v: i64, w: i64) -> i64 {
   if ob::plainform(arg) == 0 {
     return -1
@@ -2703,10 +2681,6 @@ fn ob::flat(bb: i64) -> i64 {
   return 1
 }
 
-# r2(o): rule R2 I J K BODY (D-M19, equality substitution). Accepted when (1) hyps I and J are X >= 0 and
-# -X >= 0 for one form X (so X = 0 under the hyps), (2) BODY is an earlier accepted obligation whose hyps
-# are hyps of o or images of them under the substitution of X (D-M32, hypsin_sig), and (3) goal(o) - goal(BODY) - K * X
-# is identically zero. Then goal(o) = goal(BODY) >= 0.
 fn ob::r2(o: i64) -> i64 {
   return ob::r2gen(o, 0)
 }
@@ -2817,7 +2791,6 @@ fn ob::r14(o: i64) -> i64 {
   if r_spec[sb + 2] != r_spec[nb + 2] {
     return 0
   }
-  # D-P49: a constant store index decides the case by the numbers of the read (the read must be constant too)
   var ok = 0
   if r_spec[sb + 3] == -1 {
     ok = ob::const_case(r_spec[sb + 5], r_spec[cb + 3], cs)
@@ -2864,8 +2837,6 @@ fn ob::r3(o: i64) -> i64 {
     i = i + 1
   }
   let g = r_ob[b + OB_GL]
-  # D-P14: a term that depends on VAR through an app or a monomial is not rewritten by this rule, so the claim would not
-  # be a claim for every VAR (a hyp `fib(k) >= 1` and goal `fib(k) >= 1` gave a false instance). Refused.
   if ob::dep(g, v) == 1 {
     return 0
   }
@@ -2888,7 +2859,6 @@ fn ob::r3(o: i64) -> i64 {
   return ob::stepin(sb, b, g)
 }
 
-# app_at(f, arg): the symbol of the declared app of spec fn f (a spec index) at the argument form arg, or -1 (D-M35)
 fn ob::app_at(f: i64, arg: i64) -> i64 {
   var j = 0
   loop {
@@ -2997,8 +2967,6 @@ fn ob::subst(f: i64, v: i64, c: i64) -> i64 {
     loop {
       break if !(t < r_st[ST_TN])
       let nid = r_touch[t]
-      # ob::less returns 1 for two equal names (the loop ends at i == l1 first), so equal ids are tested before it;
-      # with distinct ids the names differ and less is the strict order.
       var after = 1
       if last >= 0 {
         if nid == last {
@@ -3088,7 +3056,7 @@ fn ob::r3p(o: i64) -> i64 {
 fn ob::stepin(sb: i64, b: i64, h: i64) -> i64 {
   let g = r_ob[b + OB_GL]
   let v = r_ob[b + OB_VAR]
-  if ob::inhyps(g, sb) == 0 || ob::inhyps(h, sb) == 0 || ob::hypsin(b, sb) == 0 {
+  if ob::inhyps(g, sb) == 0 || ob::inhyps(h, sb) == 0 || ob::hypsbut(b, sb, 0) == 0 {
     return 0
   }
   var has1 = 0
@@ -3098,7 +3066,7 @@ fn ob::stepin(sb: i64, b: i64, h: i64) -> i64 {
     let f = r_ob[sb + OB_H0] + k
     if ob::hasunit(f, v) == 1 {
       has1 = 1
-    } else if ob::inhyps(f, b) == 0 && ob::lineq(f, g) == 0 && ob::lineq(f, h) == 0 {
+    } else if r_htag[f] != T_LAW && ob::inhyps(f, b) == 0 && ob::lineq(f, g) == 0 && ob::lineq(f, h) == 0 {
       return 0
     }
     k = k + 1
@@ -3127,7 +3095,7 @@ fn ob::r5(o: i64) -> i64 {
   loop {
     break if !(j < r_ob[bb1 + OB_NH])
     let h = r_ob[bb1 + OB_H0] + j
-    if ob::lineq(h, c) == 0 && ob::inhyps(h, b) == 0 && r_htag[h] != 5 {
+    if ob::lineq(h, c) == 0 && ob::inhyps(h, b) == 0 && r_htag[h] != 5 && r_htag[h] != T_LAW {
       return 0
     }
     j = j + 1
@@ -3136,8 +3104,7 @@ fn ob::r5(o: i64) -> i64 {
   loop {
     break if !(j < r_ob[bb2 + OB_NH])
     let h = r_ob[bb2 + OB_H0] + j
-    if ob::inhyps(h, b) == 0 && r_htag[h] != 5 {
-      # h must be -c - 1: h + c + 1 is identically zero
+    if ob::inhyps(h, b) == 0 && r_htag[h] != 5 && r_htag[h] != T_LAW {
       ob::xadd(h, 1)
       ob::xadd(c, 1)
       ob::xadd_const(1)
@@ -3150,8 +3117,6 @@ fn ob::r5(o: i64) -> i64 {
   return 1
 }
 
-# check_all(): check every obligation in file order and record its status in OB_OK (1 accepted)
-# newform(): a new linear form with no term; addterm adds its terms (they go to the end of the term pool)
 fn ob::newform() -> i64 {
   let id = r_st[ST_NL]
   if id == MAXLIN {
@@ -3164,7 +3129,6 @@ fn ob::newform() -> i64 {
   return id
 }
 
-# addterm(f, c, nid): add the term c * nid to the form f, which must be the last form made by newform
 fn ob::addterm(f: i64, c: i64, nid: i64) -> i64 {
   let t = r_st[ST_NT]
   r_term[2 * t] = c
@@ -3174,14 +3138,10 @@ fn ob::addterm(f: i64, c: i64, nid: i64) -> i64 {
   return 0
 }
 
-# r9_check(o, fe, fne): R1 over the hyps of o, the two derived facts fe >= 0 and fne >= 0 (each a form), and the
-# negated goal, with the certificate of rule R9 (H + 3 coefficients). Accepted when the sum has no name and a
-# negative constant. The derived facts are not hyps: the kernel makes them from the spec (D-M28).
 fn ob::r9_check(o: i64, fe: i64, fne: i64) -> i64 {
   return ob::r9_check_x(o, fe, fne, -1)
 }
 
-# negform(f): the form -f (D-P38), a new form
 fn ob::negform(f: i64) -> i64 {
   let nt = r_lin[3 * f + LF_NT]
   let t0 = r_lin[3 * f + LF_T0]
@@ -3196,8 +3156,6 @@ fn ob::negform(f: i64) -> i64 {
   return g
 }
 
-# r9_check_x(o, fe, fne, ge): as r9_check (D-P38). When ge >= 0, the second atom has a constant index, and its value gives
-# two more derived facts ge >= 0 and -ge >= 0: the certificate then has nh + 5 coefficients (hyps, fe, fne, ge, -ge, goal).
 fn ob::r9_check_x(o: i64, fe: i64, fne: i64, ge: i64) -> i64 {
   let b = o * OBF
   let nh = r_ob[b + OB_NH]
@@ -3232,9 +3190,6 @@ fn ob::r9_check_x(o: i64, fe: i64, fne: i64, ge: i64) -> i64 {
   return ok * ob::xzero()
 }
 
-# evalspec(f, c): the value F(c) of the spec record f at the constant c (D-P37): F(0) = V0, F(1) = V1 and
-# F(n) = C1 F(n-1) + C2 F(n-2) + C0 for n >= 2 (the shape of K_SPEC_SHAPE). Every value must stay within LIMIT and
-# c within EVAL_MAX; otherwise ST_EVB is set to 1 and the result is 0 (the caller refuses).
 fn ob::evalspec(f: i64, c: i64) -> i64 {
   r_st[ST_EVB] = 0
   if c < 0 || c > EVAL_MAX {
@@ -3270,8 +3225,6 @@ fn ob::r9base(o: i64) -> i64 {
   if nt < 1 {
     return 0
   }
-  # D-P39 (run 16): a name of the goal is allowed (the derived facts are about the app atoms only, and R1 uses the hyps
-  # for the rest); the facts are one pair per app atom, so the count is nh + 2 * na + 1 with na the app terms
   var has_a = 0
   var na = 0
   var i = 0
@@ -3338,7 +3291,6 @@ fn ob::r9base(o: i64) -> i64 {
   if r_st[ST_SUM] < 0 {
     ok = 1
   }
-  # the names must cancel (a name left over is not a fact of the check), then the accumulators are cleared
   r_st[ST_SUM] = 0
   return ok * ob::xzero()
 }
@@ -3386,7 +3338,6 @@ fn ob::r9cong(o: i64) -> i64 {
   let fne = ob::newform()
   ob::addterm(fne, -1, r_ob[b + OB_VAR])
   ob::addterm(fne, 1, r_ob[b + OB_B2])
-  # D-P38 (run 16): B = F(c) with a constant index c has the value V of the spec (evalspec, as R9 base): the fact B - V >= 0
   let lb = r_spec[APP_BASE + 4 * jb + 2]
   if r_lin[3 * lb + LF_NT] != 0 {
     return ob::r9_check(o, fe, fne)
@@ -3477,12 +3428,53 @@ fn ob::case_in(b: i64, jb: i64) -> i64 {
   return ob::hyp_is(b, r_spec[sb + 3], r_spec[cb + 3], cs)
 }
 
+fn ob::law_in(b: i64, i: i64, jb: i64) -> i64 {
+  var m = 0
+  loop {
+    break if !(m < r_ob[jb + OB_NH])
+    var k = 0
+    var found = 0
+    loop {
+      break if !(k < r_ob[b + OB_NH])
+      let t = r_htag[r_ob[b + OB_H0] + k]
+      if (t != 5 && t != T_LAW || t == T_LAW && k < i) && ob::lineq(r_ob[b + OB_H0] + k, r_ob[jb + OB_H0] + m) == 1 {
+        found = 1
+      }
+      k = k + 1
+    }
+    if found == 0 {
+      return 0
+    }
+    m = m + 1
+  }
+  return 1
+}
+
+fn ob::law_backed(o: i64, i: i64) -> i64 {
+  let b = o * OBF
+  var j = 0
+  loop {
+    break if !(j < o)
+    let jb = j * OBF
+    if ob::lineq(r_ob[jb + OB_GL], r_ob[b + OB_H0] + i) == 1 {
+      if ob::flat(jb) == 1 && ob::law_in(b, i, jb) == 1 {
+        return 1
+      }
+    }
+    j = j + 1
+  }
+  return 0
+}
+
 fn ob::cells_backed(o: i64) -> i64 {
   let b = o * OBF
   var i = 0
   loop {
     break if !(i < r_ob[b + OB_NH])
     let h = r_ob[b + OB_H0] + i
+    if r_htag[h] == T_LAW && ob::law_backed(o, i) == 0 {
+      return 0
+    }
     if r_htag[h] == 5 {
       var j = 0
       var found = 0
@@ -3534,6 +3526,8 @@ fn ob::check_all() -> i64 {
       ok = ob::r14(o)
     } else if kind == K_R15 {
       ok = ob::r15(o)
+    } else if kind == K_R17 {
+      ok = ob::r17(o)
     } else if kind == 5 {
       ok = ob::r5(o)
     } else if kind == K_R9_BASE {
@@ -3557,7 +3551,6 @@ fn ob::check_all() -> i64 {
   return 0
 }
 
-# report(): one 4-line block per refused obligation, on stderr, in file order
 fn ob::report() -> i64 {
   r_st[ST_FD] = 2
   var o = 0
@@ -3586,7 +3579,6 @@ fn ob::report() -> i64 {
 
 # ---------------------------------------------------------------- printing (canonical form)
 
-# putlin(f): the form in canonical text (`0` for the empty form)
 fn ob::putlin(f: i64) -> i64 {
   let nt = r_lin[3 * f + LF_NT]
   let t0 = r_lin[3 * f + LF_T0]
@@ -3616,7 +3608,6 @@ fn ob::putlin(f: i64) -> i64 {
   return 0
 }
 
-# putdecl(base): the name and the five integers of a spec or source record, then the newline (D-M28)
 fn ob::putdecl(base: i64) -> i64 {
   let nid = r_spec[base]
   ob::putin(r_name[2 * nid], r_name[2 * nid + 1])
@@ -3631,7 +3622,6 @@ fn ob::putdecl(base: i64) -> i64 {
   return 0
 }
 
-# print_decls(): the spec lines, the src lines and the app lines, in this order (D-M28)
 fn ob::print_decls() -> i64 {
   var i = 0
   loop {
@@ -3665,6 +3655,25 @@ fn ob::print_decls() -> i64 {
   }
   i = 0
   loop {
+    break if !(i < r_st[ST_NGH])
+    let base = GH_BASE + 4 * i
+    if r_spec[base + 1] == 1 {
+      ob::puts("KW_MIN.off", "KW_MIN.len")
+    } else {
+      ob::puts("KW_ILOG2.off", "KW_ILOG2.len")
+    }
+    ob::putname(r_spec[base])
+    ob::putc(32)
+    ob::putlin(r_spec[base + 2])
+    if r_spec[base + 1] == 1 {
+      ob::puts(K_BAR.off + 2, 3)
+      ob::putlin(r_spec[base + 3])
+    }
+    ob::putc(10)
+    i = i + 1
+  }
+  i = 0
+  loop {
     break if !(i < r_st[ST_NMONO])
     let base = MONO_BASE + 3 * i
     ob::puts("KW_MONO.off", "KW_MONO.len")
@@ -3680,13 +3689,11 @@ fn ob::print_decls() -> i64 {
   return 0
 }
 
-# putname(id): the name id (a name of r_name), printed
 fn ob::putname(id: i64) -> i64 {
   ob::putin(r_name[2 * id], r_name[2 * id + 1])
   return 0
 }
 
-# print_cells(): the cell lines, then the store lines (D-P46), after the mono lines
 fn ob::print_cells() -> i64 {
   var i = 0
   loop {
@@ -3742,7 +3749,7 @@ fn ob::print_cells() -> i64 {
   return 0
 }
 
-# print_all(): every obligation in canonical form, the same bytes as a canonical input
+
 fn ob::print_all() -> i64 {
   r_st[ST_FD] = 1
   ob::print_decls()
@@ -3810,7 +3817,6 @@ fn ob::print_all() -> i64 {
       ob::putc(32)
       ob::putnat(r_ob[b + OB_BODY])
     } else if r_ob[b + OB_KIND] == 2 || r_ob[b + OB_KIND] == K_R12 {
-      # rule R2 I J K BODY
       if r_ob[b + OB_KIND] == 2 {
         ob::puts("KW_R2.off", "KW_R2.len")
       } else {
@@ -3825,7 +3831,6 @@ fn ob::print_all() -> i64 {
       ob::putc(32)
       ob::putnat(r_ob[b + OB_BODY])
     } else if r_ob[b + OB_KIND] == 3 || r_ob[b + OB_KIND] == K_R3P {
-      # rule R3 VAR BASE STEP, or with the pair (D-M35): rule R3 VAR BASE STEP PAIR_BASE PAIR_STEP
       ob::puts("KW_R3.off", "KW_R3.len")
       ob::putc(32)
       let nid = r_ob[b + OB_VAR]
@@ -3841,21 +3846,20 @@ fn ob::print_all() -> i64 {
         ob::putnat(r_ob[b + OB_B4])
       }
     } else if r_ob[b + OB_KIND] == K_R13 {
-      # rule R13 K L (D-P25): the form L is printed as the rest of the line
       ob::puts("KW_R13.off", "KW_R13.len")
       ob::putc(32)
       ob::putint(r_ob[b + OB_KV])
       ob::putc(32)
       ob::putlin(r_ob[b + OB_VAR])
     } else if r_ob[b + OB_KIND] == K_R15 {
-      # rule R15 DIR APP (D-P49)
       ob::puts("KW_R15.off", "KW_R15.len")
       ob::putc(32)
       ob::putnat(r_ob[b + OB_KV])
       ob::putc(32)
       ob::putname(r_ob[b + OB_B3])
+    } else if r_ob[b + OB_KIND] == K_R17 {
+      ob::putin(r_ob[b + OB_CF], r_ob[b + OB_NCF])
     } else if r_ob[b + OB_KIND] == K_R14 {
-      # rule R14 CASE DIR OLD NEW (D-P46); OB_KV = 2 * CASE + DIR
       let kv = r_ob[b + OB_KV]
       ob::puts("KW_R14.off", "KW_R14.len")
       ob::putc(32)
@@ -3867,7 +3871,6 @@ fn ob::print_all() -> i64 {
       ob::putc(32)
       ob::putname(r_ob[b + OB_B4])
     } else if r_ob[b + OB_KIND] == K_INST {
-      # rule R11 VAR BODY W (D-P14; D-P36: W is the linear form, printed as the rest of the line)
       ob::puts("KW_R11.off", "KW_R11.len")
       ob::putc(32)
       ob::putin(r_name[2 * r_ob[b + OB_VAR]], r_name[2 * r_ob[b + OB_VAR] + 1])
@@ -3876,7 +3879,6 @@ fn ob::print_all() -> i64 {
       ob::putc(32)
       ob::putlin(r_ob[b + OB_B2])
     } else if r_ob[b + OB_KIND] == K_R9_BASE || r_ob[b + OB_KIND] == K_R9_CONG || r_ob[b + OB_KIND] == K_R9_REC {
-      # rule R9 A CERT (base), rule R9 A B I J CERT (congruence), rule R9 A B C CERT (recurrence)
       let kd = r_ob[b + OB_KIND]
       ob::puts("KW_R9.off", "KW_R9.len")
       ob::putc(32)
@@ -3903,7 +3905,6 @@ fn ob::print_all() -> i64 {
         k = k + 1
       }
     } else {
-      # rule R5 LIN B1 B2
       ob::puts("KW_R5.off", "KW_R5.len")
       ob::putc(32)
       ob::putlin(r_ob[b + OB_HI])
@@ -3919,7 +3920,6 @@ fn ob::print_all() -> i64 {
   return 0
 }
 
-# isprint(): the argument in r_arg is `--print` (7 bytes, checked by the caller for the length)
 fn ob::isprint() -> i64 {
   var i = 0
   loop {
