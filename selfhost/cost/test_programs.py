@@ -123,6 +123,18 @@ def pending(work, name, want):
     return [] if str(got) == want else ["exit code %d, not %s" % (got, want)]
 
 
+def drift():
+    with open(os.path.join(ROOT, "examples", "employee", "staff", "field.rux")) as f:
+        original = f.read()
+    copy = source("real/ok_field")
+    faults = []
+    for name in ("size", "at", "hex", "add", "put"):
+        texts = [re.search(r"^fn %s\(.*?^}\n" % name, text, re.M | re.S) for text in (original, copy)]
+        if None in texts or texts[0].group(0) != texts[1].group(0):
+            faults.append("%s is not the function of examples/employee/staff/field.rux" % name)
+    return faults
+
+
 def main():
     with tempfile.TemporaryDirectory() as work, ThreadPoolExecutor(os.cpu_count()) as pool:
         jobs = [(name, pool.submit(export, work, name)) for name in ("ghost/export_ghost", "clause/export_cost", "loop/export_iterations")]
@@ -133,7 +145,7 @@ def main():
         for name, job in waiting:
             if not job.result():
                 print("still built: %s" % name)
-        jobs += waiting
+        jobs += waiting + [("real/ok_field", pool.submit(drift))]
         bad = 0
         for name, job in jobs:
             faults = job.result()
