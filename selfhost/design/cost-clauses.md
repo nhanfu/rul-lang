@@ -25,6 +25,7 @@ the values of the parameters at entry. Claim: a run that starts with the `requir
 | `while C @bound(N) iterations K <= E ... { A }` | the same with E in place of N |
 | `loop @bound(N) { A }`, with or without `iterations` | 1 + N * (A + 1), or 1 + E * (A + 1). The iteration that ends by `break` counts as one |
 | a call `g(X, ...)` | the clause of g at the values of the arguments, plus the calls in the arguments |
+| a call in the index of a compound assignment, `t[g(X)] += 1` | counted once; it runs once |
 | `len(R)`, `i64(X)` and the other number conversions | 0, plus the calls inside |
 | the calls in `requires`, `ensures`, `invariant`, and the clauses | 0 |
 
@@ -33,12 +34,24 @@ Every statement of a block counts, also one after a `return`. `&&` and `||` eval
 ## 4. The clause `iterations K <= E`
 
 After `@bound(N)`, before `invariant`. K is a new name: the number of completed iterations, 0 at the first test. It may stand in the invariant of this loop and in the clauses of the
-loops inside it. A clause with K is ghost. E is an expression as in section 2, over the parameters and over variables that the loop does not change and that equal such an expression.
+loops inside it. A clause with K is ghost. E is an expression as in section 2, over the parameters and over variables that the loop does not change.
 To prove: E >= 0 from the `requires`; and K + 1 <= E at the start of the body.
+
+When E is not over the parameters, for example `while j < i ... iterations q <= i` inside a loop over i, a bound M over the parameters takes the place of E, for the steps too.
+The generator takes M from the facts it knows there (`i < n` gives `n - 1`), and the kernel proves q + 1 <= M and M >= 0. So a triangle of loops costs the full rectangle of its
+largest inner loop, and `requires 0 <= n` is not enough for `n - 1`: write `requires 1 <= n`, or `iterations q <= n`.
 
 ## 5. Refused in a function with `cost`
 
 `new`, `grow`, `free`, `drop`, `sys_*`, threads, channels, coroutines, foreign functions, a call through a function table, a loop without `@bound`, a `switch`, records and struct values,
-a called function without `cost`, a circle of calls between two functions, more than one call to itself on a path or one in a loop, a call to itself without `@depth(N)`.
+a called function without `cost`, a circle of calls between two functions, more than one call to itself on a path or one in a loop, a call to itself without `@depth(N)`, an `if` that gives a value.
 
-With `@depth(N)`: the clause is at least N times the steps of the body without the call to itself, and these steps are a constant.
+With `@depth(N)`: the clause is at least N times the steps of the body without the call to itself, and these steps are a constant. N is the number of frames that `@depth` allows:
+a run with more frames ends with exit code 78, and the claim is about the steps until then.
+
+## 6. Not supported
+
+- Binary search and other loops with a logarithmic bound. The clauses are read and checked, but the generator does not find the products with `pow2(k)`. After an `if` that assigns the
+  same variable in both branches it knows nothing about the variable, so the invariant `0 <= lo && lo <= hi && hi <= n` is refused; with `continue` in place of `else` it is proved.
+- A right clause may be refused: the generator tries a fixed order of cases for `math::max`. In 400 random programs with three nested loops about 6 of 100 right clauses are refused.
+  A clause that is too small is never accepted.

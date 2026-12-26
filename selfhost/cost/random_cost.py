@@ -1,5 +1,6 @@
 import os
 import random
+import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -152,7 +153,8 @@ def one(seed):
         return "fault", text, "the checkers differ"
     if kernel != 0:
         return ("refused" if slack < 0 else "incomplete"), text, note
-    if slack < 0:
+    triangle = re.search(r"iterations k\d+ <= v", text)
+    if slack < 0 and not triangle:
         return "fault", text, "accepted with 1 less"
     source = interpret.Program(text)
     for turn in range(TRIES):
@@ -160,7 +162,7 @@ def one(seed):
         got = interpret.run(source, "f", given)
         if not got.requires or got.clause is None or got.steps > got.clause:
             return "fault", text, "%s at %s" % (got, given)
-    return "accepted", text, ""
+    return ("tighter" if slack < 0 else "accepted"), text, ""
 
 
 def main():
@@ -173,7 +175,7 @@ def main():
             if verdict == "fault" or (verdict in sys.argv[3:] and shown < 3):
                 shown += 1
                 print("%s\n%s%s" % ("FAIL" if verdict == "fault" else verdict, text, note))
-    names = ("accepted", "refused", "incomplete", "unwritten", "fault")
+    names = ("accepted", "refused", "tighter", "incomplete", "unwritten", "fault")
     print("random cost: programs=%d %s" % (count, " ".join("%s=%d" % (n, totals.get(n, 0)) for n in names)))
     return 1 if totals.get("fault") or totals.get("accepted", 0) * 3 < count else 0
 
