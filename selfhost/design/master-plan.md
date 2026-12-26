@@ -1,0 +1,77 @@
+# Master plan: what is open, in one place
+
+This document is the index for the open work. Each line points to the document that holds the detail. Status words: DONE (merged on the branch
+and checked by its gate), RUNNING (an agent is working on it, in its own worktree), PLANNED (a document exists, no code), NOT STARTED (no document yet).
+Nothing here is pushed to a remote unless the user says so.
+
+## 1. Index of open work
+
+| Area | Document | Status | Next step |
+|---|---|---|---|
+| Cost coverage (cases that are missing or weak) | cost-coverage.md, sections 1 to 10 | DONE on the branch (plan run 50fa3d5b, execution 05a5a994) | none |
+| Cost minimum, lower bounds, sorting table | cost-coverage.md, section "Lower bounds and sorting" | RUNNING: first phase (fixed loops) in worktree costmin, branch cost-min | merge after the gates |
+| Sorting examples | examples/sort/, selfhost/check_sort.sh | DONE (1b7caef9, 0b3b4efb) | none |
+| Join example | examples/join/nested.rux, selfhost/check_join.sh | DONE (9007be98) | none |
+| Error handling (SysResult) | error-handling.md | PLANNED; first phase RUNNING in worktree errors, branch error-result | merge after the gates |
+| Editor support (highlight and language server) | tooling-plan.md | PLANNED; phases 1 and 2 RUNNING in worktree tooling, branch tooling-impl | merge after the gates |
+| Cross-checker in Python and Lean | crosskernel-and-cost.md, crosskernel-lean.md | DONE for phases P0 to P5 | none |
+| Math library (min, max, ilog2, pow2) | math-library.md | DONE (098ce04b, 58201ca6), with three open compiler gaps | see math-library.md |
+| Long files: split into modules | section 2 of this document | NOT STARTED (decided to plan only) | plan, then user decides the order |
+| Kernel proof gaps (`!=` on integers in contracts) | rux-proof.md | NOT STARTED; found in cost-coverage | a small red test first |
+| Licence and publishing of the editor extension | tooling-plan.md, section 8 | DECISION FOR THE USER | none until decided |
+
+## 2. Long files (not started)
+
+Measured on branch rux-primitives at commit 256165fa, lines of the tracked source files, without `lean/` and without Markdown:
+
+| Lines | File | Note |
+|---|---|---|
+| 34,912 | selfhost/rux.rux | compiler |
+| 15,051 | selfhost/cli.rux | command-line interface |
+| 11,509 | selfhost/vfy.rux | verifier |
+| 8,475 | selfhost/asm.rux | assembler |
+| 7,996 | selfhost/x64.rux | x86-64 backend |
+| 4,896 | selfhost/tools/decompile/decompile.rux | tool |
+| 4,410 | selfhost/tools/link/link.rux | tool |
+| 4,176 | selfhost/tier0/tier0.rux | tier 0 backend |
+| 3,994 | selfhost/opt/opt.rux | optimiser |
+| 3,950 | selfhost/proof/oblig.rux | proof kernel, cap 4000 |
+| 3,496 | selfhost/tier2/tier2.rux | tier 2 backend |
+| 3,095 | selfhost/wasm/wasm.rux | WebAssembly backend |
+| 2,969 | selfhost/aarch64.rux | ARM backend |
+| 2,128 | selfhost/rt/sys.S | runtime, assembly |
+| 1,590 | packages/http/http.rux | package |
+
+Two limits apply and the user must say which one: 1500 lines per file (the general rule), and 5000 lines for `.rul` files of `rul-lang`.
+The proof kernel has its own cap of 4000 lines and must not grow beyond it.
+
+### 2.1 What the split must keep
+
+- Every expected output stays byte for byte: the bootstrap check (stage 2 equal to stage 3), the golden outputs, and every gate count in section 3.
+- The obligations and the trust table of the proof kernel must not change when a file is split (a split changes the layout of the sources, not the rules).
+- The module system (rux-modules.md) already gives one qualifier per file, so a split by `use` is possible. Whether the compiler can compile itself across several `use` files is NOT verified; it is the first question of the plan.
+
+### 2.2 Phases (to be run later, one file group at a time)
+
+1. Check: can the compiler bootstrap from several files joined by `use`? Red test: a two-file split of one small compiler module, bootstrap equal. Stop if it cannot.
+2. Split the smallest over-length file first (`selfhost/rt/sys.S`, then `packages/http/http.rux`), with the gates unchanged.
+3. Split the backends (`x64`, `aarch64`, `wasm`, `tier0`, `tier2`, `opt`) one at a time.
+4. Split the tools (`decompile`, `link`) and `asm`.
+5. Split `vfy.rux` and `cli.rux`.
+6. Split `rux.rux` last; it is the largest and the bootstrap depends on it most.
+
+Each phase: a red test (a check that fails while a file is over the limit), the split, the full gate list, one commit per phase.
+
+### 2.3 Decisions for the user
+
+1. Which limit applies to `.rux` files: 1500 (general) or 5000 (as for `.rul`)?
+2. Is the order in 2.2 right? Recommendation: as written, because it starts with the smallest risk.
+3. Should the limit be enforced by a gate once the split is done? Recommendation: yes, with the list of exceptions written down.
+
+## 3. Gate list (for every phase in this document)
+
+bootstrap stage 2 equal to stage 3; attack 643; attack_div 146 with only the four known lines; check_proof 433; check_oblig_format 21; check_rux 624; check_employee 20; check_employee_rules 59; check_cost 10; check_jumps 93; check_summary 17 refused; check_crosskernel 5; check_join 4; check_sort 13; selfhost/math/check_math.sh 3 and drift 17; selfhost/crosskernel/check_lean.sh 3.
+
+## 4. What this document does not cover
+
+Items in the other documents are not repeated here; this file only points to them. Where a status here and a status in another document differ, the other document is right and this one must be corrected.
