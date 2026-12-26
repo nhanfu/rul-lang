@@ -9,10 +9,10 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import interpret
 
-RUX = os.path.join(ROOT, "selfhost", "build", "rux")
+RUX = os.environ.get("RUX", os.path.join(ROOT, "selfhost", "build", "rux"))
 KERNEL = os.path.join(ROOT, "selfhost", "build", "oblig")
 CHECK = os.path.join(ROOT, "selfhost", "crosskernel", "check.py")
-NEST = 1
+NEST = 3
 TOP = 12
 TRIES = 60
 
@@ -40,6 +40,7 @@ def larger(left, right):
 class Maker:
     def __init__(self, rng, callees):
         self.rng, self.callees, self.fresh = rng, callees, 0
+        self.outer = []
 
     def name(self):
         self.fresh += 1
@@ -88,10 +89,16 @@ class Maker:
 
     def loop(self, scope, nest):
         index, count = self.name(), "k%d" % self.fresh
-        inside, cost = self.body(scope + [index], nest - 1, 2)
-        inside = ["  " + line for line in inside]
         bound = self.rng.choice(["n", "m", "4", "7"])
-        way = self.rng.randrange(3)
+        fixed = self.rng.randint(1, 9)
+        way = self.rng.randrange(4 if self.outer and self.outer[-1] else 3)
+        last, most = self.outer[-1] if way == 3 else (None, None)
+        under = "(%s - 1)" % bound if bound in "nm" else int(bound) - 1
+        top = [under, fixed - 1, under, None][way]
+        self.outer.append((index, top) if top is not None else None)
+        inside, cost = self.body(scope + [index], nest - 1, 2)
+        self.outer.pop()
+        inside = ["  " + line for line in inside]
         start = ["var %s = 0" % index]
         step = ["  %s += 1" % index]
         shown = " iterations %s <= %s invariant %s == %s" % (count, bound, count, index)
@@ -99,9 +106,11 @@ class Maker:
             text = ["while %s < %s @bound(%d)%s {" % (index, bound, TOP, shown)] + inside + step + ["}"]
             return start + text, plus(1, 1, times(bound, plus(cost, 2)))
         if way == 1:
-            fixed = self.rng.randint(1, 9)
             text = ["while %s < %d @bound(%d) {" % (index, fixed, fixed)] + inside + step + ["}"]
             return start + text, plus(1, 1, times(fixed, plus(cost, 2)))
+        if way == 3:
+            text = ["while %s < %s @bound(%d) iterations %s <= %s invariant %s == %s {" % (index, last, TOP, count, last, count, index)] + inside + step + ["}"]
+            return start + text, plus(1, 1, times(most, plus(cost, 2)))
         shown = " iterations %s <= %s + 1 invariant %s == %s && %s <= %s" % (count, bound, count, index, index, bound)
         text = ["loop @bound(%d)%s {" % (TOP + 1, shown), "  break if %s == %s" % (index, bound)] + inside + step + ["}"]
         return start + text, plus(1, 1, times("(%s + 1)" % bound, plus(cost, 3)))
@@ -117,7 +126,7 @@ def program(rng, slack):
     lines, cost = Maker(rng, callees).body([], NEST, 3)
     cost = plus(cost, 2)
     clause = "%s - 1" % cost if slack < 0 else str(cost)
-    texts.append("fn f(n: i64, m: i64) -> i64\n  requires 0 <= n && n <= %d\n  requires 0 <= m && m <= %d\n  cost %s\n{\n  var r = 0\n%s  return r\n}\n"
+    texts.append("fn f(n: i64, m: i64) -> i64\n  requires 1 <= n && n <= %d\n  requires 1 <= m && m <= %d\n  cost %s\n{\n  var r = 0\n%s  return r\n}\n"
                  % (TOP, TOP, clause, "".join("  %s\n" % line for line in lines)))
     return "cap auto\n\n" + "\n".join(texts) + "\nentry fn main() -> i64 {\n  return 0\n}\n"
 
@@ -147,7 +156,7 @@ def one(seed):
         return "fault", text, "accepted with 1 less"
     source = interpret.Program(text)
     for turn in range(TRIES):
-        given = (rng.randint(0, TOP), rng.randint(0, TOP)) if turn else (TOP, TOP)
+        given = (rng.randint(1, TOP), rng.randint(1, TOP)) if turn else (TOP, TOP)
         got = interpret.run(source, "f", given)
         if not got.requires or got.clause is None or got.steps > got.clause:
             return "fault", text, "%s at %s" % (got, given)
