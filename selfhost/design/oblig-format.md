@@ -1,39 +1,52 @@
 # The `.oblig` format: specification for a second checker
 
-Status: phase P0 of `crosskernel-and-cost.md`, section A.4. Written 2026-12-26 at commit 27662aba of branch `rux-primitives`.
-Not yet accepted: the acceptance test of P0 (section 12) has not been run, and section 11 has open questions.
+Status: phase P0 of `crosskernel-and-cost.md`, section A.4. First written 2026-12-26 at commit 27662aba of branch `rux-primitives`. The 27 open
+questions were decided on 2026-12-26 at commit 739d1f92. Not yet accepted: the acceptance test of P0 (section 12) has not been run.
+
+**This specification is not independent of the kernel.** The first version was written without reading the kernel. The questions were then answered by an author
+who read `selfhost/proof/oblig.rux` and ran the kernel. So a mistake of the kernel can have been copied into a rule here, and agreement between
+this text and the kernel proves nothing. The independent check is the disagreement tests of the second checker (phase P2, and the mutants of P3), not this document.
 
 ## 0. How to read this document
 
 ### 0.1 Sources
-
-The author has not read `selfhost/proof/oblig.rux`, nor any other source file of the kernel, the generator or the verifier. No `.oblig` file was opened and
-the kernel was not run.
 
 | Short name | Source | Used for |
 |---|---|---|
 | README | `selfhost/proof/README.md` | everything |
 | D-..., K-..., "section N of the log" | `selfhost/design/rux-proof.md` | everything |
 | D-D16 | `selfhost/design/rux-data-types-plan.md`, section 11 | rule R16 only. The README sends the reader there |
-| plan | `selfhost/design/crosskernel-and-cost.md` | the purpose, the four verdicts, one example of a `spec` line |
+| plan | `selfhost/design/crosskernel-and-cost.md` | the purpose, the four verdicts |
+| kernel | `selfhost/proof/oblig.rux` at commit 739d1f92, read and run | the decisions of section 11, the limits of section 9, the findings of section 13 |
+
+The kernel that was run was built with `rulc` from that source. It is the same file, byte for byte, as `selfhost/build/oblig`.
 
 ### 0.2 Marks
 
-- A statement without a mark is documented in the sources.
-- `[Qn]` after a statement: the sources do not say it, or they disagree. The statement is the reading that this document proposes until question n of section 11
-  is answered. A checker written now may follow it, but the answer decides.
-- "Not documented" without a proposal: there is no safe guess. See the question named there.
+- `[Qn]` after a statement: the statement was an open question. It is now a rule. Section 11 gives the decision and the example under the same number.
+- `[Fn]`: the kernel does something wrong or surprising here. Section 13 describes it. Where a rule of this document and the kernel differ, `[Fn]` says so, and the
+  second checker follows this document.
 
-### 0.3 When two sources disagree
+### 0.3 Where the README is stale
 
-The README was not updated after some later decisions. This document takes the later decision `[Q1]`. The places:
+The README was not updated after some later decisions. The kernel follows the later decision in all four places that the first version of this document listed `[Q1]`:
 
-| Subject | README | Later decision, used here |
+| Subject | README | Later decision: the rule here, and what the kernel does |
 |---|---|---|
 | R2 and R12 | the equality is A = B, two names | D-P76: A = L, L any linear form |
-| R11 | W is a name; BODY has rule R3 | D-P36: W is a linear form; D-P39: BODY may also have rule R4 |
+| R11 | W is a name; BODY has rule R3; "W already in the goal" is refused | D-P36: W is a linear form; D-P39: BODY may also have rule R4; W may occur in the goal |
 | R9 base | the argument is 0 or 1; all terms are app atoms | D-P37: any constant argument; D-P39: other names may occur if they cancel |
 | `assume` lines | tags `req` and `inv` | D-P83, and the trust table of the README itself: also `ens` |
+
+Reading the kernel gave more places where the README must be changed. It was not edited:
+
+| Subject | README | Kernel, and the rule here |
+|---|---|---|
+| goal of R4 | a goal that depends on VAR through a product, a cell or a sum is refused in R3, R4 and R11 | R4 accepts it; only R11 refuses to use it `[Q20]` |
+| dependence of a cell | on "a store of its region" | on the stores in the history of its version only `[Q13]` |
+| R9 | only the base form | three forms `[Q21]` |
+| `rapp`, R15 | no syntax | sections 3.6 and 5.12 |
+| "Bounds of the kernel" | no number of declarations, and no limit for the entries of one sum | section 9 |
 
 ### 0.4 Words
 
@@ -60,22 +73,26 @@ A checker gives exactly one verdict for a file.
 | accepted | the file is well formed, inside the limits, and every obligation is accepted | the `assume` lines, then `proved N` on stdout | 0 |
 | refused | well formed and inside the limits, but at least one obligation is not accepted | nothing on stdout; one block for each refused obligation on stderr | 1 |
 | malformed | a line does not follow section 2 or a declaration does not follow section 3 | nothing on stdout; `oblig: line L: REASON` on stderr | 1 |
-| over a limit | a limit of section 9 is passed | not documented for most limits `[Q2]` | not documented `[Q2]` |
+| over a limit | a limit of section 9 is passed | nothing on stdout; mostly `oblig: line L: REASON` on stderr, sometimes nothing `[Q2]` | 1, 71 or 74 `[Q2]` |
 
-The Rux kernel does not separate the last three by its exit code. The second checker must separate them in its own output.
+The Rux kernel does not separate the last three by its exit code. The second checker must separate them in its own output. Exit codes of the kernel that are not about
+the file: 2 for a wrong command line, 3 when it cannot write its output.
 
 ### 1.1 Order of the checks
 
-1. Read the whole file. The first malformed line, or the first limit passed, gives the verdict and stops the check `[Q3]`.
-2. Check the declarations as a set (section 3.7).
+1. Read the whole file. The first malformed line, or the first limit of the text that is passed, gives the verdict and stops the check. No obligation is checked before the
+   last line has been read, so a malformed line after a refused obligation gives malformed `[Q3]`.
+2. Check the declarations as a set: a name that is declared by two kinds of line, and circles (section 3.7).
 3. Check the obligations in file order. A refused obligation does not stop the check: every refused obligation is reported. An obligation that needs a refused one
    is refused too.
+
+`--print` does steps 1 and 2 and then prints. It does not do step 3.
 
 ### 1.2 Accepted: the output
 
 - One line `assume TAG LIN` for each distinct hyp with the tag `req`, `inv` or `ens` `[Q1]`. Distinct means: another tag or another linear form.
 - Then `proved N`, N the number of obligations.
-- The order of the `assume` lines is not documented. Proposal: the order of the first occurrence in the file `[Q4]`.
+- The order of the `assume` lines is the order of the first occurrence in the file `[Q4]`.
 
 The list contains every such hyp, also one that another obligation proves (D-M17). It is a list of what the proof mentions, not of what is unproved.
 
@@ -92,38 +109,35 @@ error: WHAT
 
 ### 1.4 Which fault gives which verdict
 
-Documented:
+The rule `[Q3]`: a fault that can be seen while reading the text gives malformed. A fault of a rule whose line has the right shape gives refused.
 
-| Fault | Verdict |
+| Malformed | Refused |
 |---|---|
-| a linear form that is not canonical | malformed, `linear form is not canonical` |
-| a hyp line without a tag or with an unknown tag | malformed, `hypothesis has no known source tag` |
-| a certificate number of R1 that is negative | malformed, `certificate coefficient is not a natural number` |
-| an integer above 2^24 in absolute value | the kernel stops with `number out of range` |
-| more than 4096 obligations | the kernel stops; the log quotes "more than 4096 obligations" |
-| a rule condition that does not hold | refused |
+| any line that section 2 does not allow; a hyp without a known tag; a LIN that is not canonical | a certificate with the wrong number of numbers, also with none |
+| every fault of a declaration: an unequal `src`, a second declaration of a name, W other than V + 1, a function that is not declared, a wrong `mono` name, a circle | an obligation number that is 0, this number or a later one |
+| a CASE other than 0, 1, 2; a DIR other than 0, 1 | a hyp number that is 0 or above H |
+| a name in R14 that is not a declared cell; a name in R15 that is not a declared `rapp` | a name in R9 that is not a declared `app` atom |
+| a negative number of a certificate; a negative obligation number in any rule; a negative I or J in R2 or R12 | a negative K in R13; a negative I or J in R9 or R16 |
+| `pair` without R3, or with the wrong count of numbers | a cell that R15 needs and that is not declared |
+| | a `mono` or `app` line that a rule needs and that does not exist |
+| | a product above the bound of section 4.5 |
 
-Not documented: all other faults. Proposal `[Q3]`:
+A number or a count above its limit is "over a limit" (section 9).
 
-- A fault that can be seen in one line alone (a missing word, a wrong number of words, an unknown rule, a CASE other than 0, 1, 2, a DIR other than 0, 1) is
-  malformed.
-- A fault of a declaration (section 3) is malformed. Reason: a refusal block needs the `what`, `at`, `note` and `help` text of an obligation, and a declaration
-  has none.
-- A fault that needs another line than the one of the rule (a reference to an obligation that is not earlier, a name that is not declared, a wrong number of
-  certificate numbers for the number of hyps) is refused.
-- A number or a count above its limit is "over a limit".
-
-For the comparison of P2: refused, malformed and over a limit are all "not accepted". A difference between "accepted" and any other verdict is always a
-fault. A difference among the other three is a fault of this table until `[Q3]` is answered.
+For the comparison of P2: refused, malformed and over a limit are all "not accepted". A difference between "accepted" and any other verdict is always a fault of one
+side. A difference among the other three is a fault of this table.
 
 ## 2. The text
 
 ### 2.1 Lines
 
 - Each line ends with one newline. There are no empty lines, no comments and no spaces at the start of a line.
-- Words are separated by exactly one space.
-- The text after `at`, `what`, `note` and `help` goes to the end of the line and has no meaning for the check.
-- Not documented: a last line without a newline, a carriage return, bytes that are not ASCII, an empty text after `at`, `what`, `note` or `help` `[Q5]`.
+- Words are separated by exactly one space, and there is no space at the end of a line `[F7]`.
+- The text after `at`, `what`, `note` and `help` goes to the end of the line and has no meaning for the check. It may contain any
+  spaces.
+- The text may be empty, but the space after the word must be there: `what ` is right, `what` alone is malformed `[Q5]`.
+- The text may contain any byte except the newline, also a carriage return, a zero byte and bytes above 127. It is copied unchanged `[Q5]`.
+- A last line without a newline is malformed. A carriage return before the newline is malformed on every other kind of line `[Q5]`.
 
 ### 2.2 Numbers and names
 
@@ -150,11 +164,11 @@ CONST = INT
 
 A linear form must be canonical. One that is not is malformed; it is never rewritten:
 
-1. The names are in strictly increasing order of their bytes. So no name occurs twice.
+1. The names are in strictly increasing order of their bytes. So no name occurs twice. The kernel does not refuse a name that occurs twice `[F1]`.
 2. No factor is 0. A factor 1 is written: `1*x`, not `x`.
 3. The constant is last. It is left out when it is 0.
 4. The form without terms and with constant 0 is the single word `0`.
-5. At most 15 terms. Proposal: the constant is counted as a term, because the README calls "a plain integer (the constant)" a term `[Q6]`.
+5. At most 15 terms with a name. The constant is not counted, so 15 names and a constant are allowed `[Q6]`. A 16th name is over a limit.
 
 Order of bytes: `#` (35), `$` (36), digits, capital letters, `_` (95), small letters. A name that is the beginning of another comes first.
 
@@ -163,15 +177,24 @@ As a hyp or a goal, LIN means the claim LIN >= 0. An equality is two hyps, X and
 ### 2.4 The order of the lines
 
 ```
-FILE        = DECLS OBLIGATION*
-DECLS       = (SPEC | SRC)* APP* MONO* CELL* STORE*
+FILE  = DECL* OBLIGATION*
+DECL  = SPEC | SRC | APP | MONO | RAPP | CELL | STORE
 ```
 
-- `spec` and `src` first, then `app`, then `mono`, then `cell`, then `store`. All `cell` lines come before all `store` lines.
-- Not documented: whether each `src` follows its own `spec` or all `src` lines follow all `spec` lines `[Q7]`.
-- Not documented: where the `rapp` lines stand `[Q8]`. They are left out of the grammar above for that reason.
-- After the first obligation there are no more declarations.
-- A file with no obligation: `proved 0` is mentioned in D-P81, so it is accepted. An empty file is not documented `[Q9]`.
+The order of the declarations, the only conditions `[Q7]` `[Q8]`:
+
+1. All `spec` lines come before the first `src` line and before the first `app` line.
+2. The `src` lines have the same functions in the same order as the `spec` lines: src number k belongs to spec number k.
+3. When a line of another kind comes (`app`, `mono`, `rapp`, `cell`, `store` or an obligation), every `spec` line so far has its `src` line. A file that ends before
+   that is malformed too; the kernel accepts it `[F6]`.
+4. No `cell` line comes after a `store` line.
+5. No declaration comes after an obligation.
+
+So `mono`, `rapp`, `cell` and `store` lines may stand before the `spec` lines, `app` may stand after `mono` or `store`, and `rapp` may stand anywhere among them.
+
+The canonical order, in which `--print` writes the file, is: `spec`, `src`, `app`, `mono`, `rapp`, `cell`, `store`. Within one kind the order of the file is kept.
+
+An empty file, and a file with declarations only, are accepted with `proved 0` `[Q9]`.
 
 ### 2.5 An obligation
 
@@ -210,29 +233,34 @@ What the tag means for the check:
 
 ```
 RULE =
-  "R1"  (" " NAT)+
+  "R1"  (" " NAT)*
 | "R2"  " " NAT " " NAT " " INT " " NAT
 | "R3"  " " NAME " " NAT " " NAT
 | "R3"  " " NAME " " NAT " " NAT " " NAT " " NAT
 | "R4"  " " NAME " " LIN " " NAT
 | "R5"  " " LIN " " NAT " " NAT
-| "R9"  see section 5.8
+| "R9"  " " NAME (" " NAT)*
+| "R9"  " " NAME " " NAME " " INT " " INT (" " NAT)*
+| "R9"  " " NAME " " NAME " " NAME (" " NAT)*
 | "R11" " " NAME " " NAT " " LIN
 | "R12" " " NAT " " NAT " " INT " " NAT
 | "R13" " " INT " " LIN
 | "R14" " " NAT " " NAT " " NAME " " NAME
 | "R15" " " NAT " " NAME
-| "R16" " " NAT " " NAT (" " NAT)+
+| "R16" " " INT " " INT (" " NAT)*
 ```
 
+- A certificate without numbers has the right shape. Its count is wrong, so the obligation is refused.
+- R9: the number of names after `R9` tells the form: one is the base form, two is equal arguments, three is the recurrence `[Q21]`. A name never begins with a digit or
+  `-`, so the first word that does ends the names. A fourth name is malformed.
 - Every other rule word is malformed. R6, R7, R8 and R10 are not rules of the format. "R10" in the log is the general substitution inside R2 and R12 (D-P76).
 - In R4 and R5 a LIN is followed by numbers, and a LIN can end with a number. Read these lines from the end: the last word (R4) or the last two words (R5) are
   obligation numbers, the rest is the LIN. Example: in `rule R5 1*v 3 4` the LIN is `1*v`; in `rule R5 1*v -18 3 4` it is `1*v -18`.
 
 ### 2.7 The printed form
 
-`oblig --print` prints the file in the form above. For a file that is already canonical the output is the input, byte for byte. The second checker needs the same
-function for the comparison of P1.
+`oblig --print` prints the file in the form above. For a file that is already canonical the output is the input, byte for byte. Canonical
+means here also: the declarations are in the canonical order of section 2.4. The second checker needs the same function for the comparison of P1.
 
 ## 3. Declarations
 
@@ -251,12 +279,13 @@ declared. The declared names then have the values that follow from the meaning c
 
 ### 3.1 `spec` and `src`
 
-Syntax: `spec NAME INT INT INT INT INT`. The syntax of `src` is only given as `src ...`; proposal: the same words after `src` `[Q7]`.
+Syntax: `spec NAME INT INT INT INT INT` and `src NAME INT INT INT INT INT` `[Q7]`.
 
 Conditions:
 
-1. For each spec function there is one `spec` line and one `src` line with the same name and the same five numbers.
-2. A function name is declared once `[Q10]`.
+1. For each spec function there is one `spec` line and one `src` line with the same name and the same five numbers, in the order of section 2.4.
+2. A function name is declared once.
+3. Function names, region names and the names of integers are three separate groups. One word may be used in all three `[Q10]`.
 
 For a negative argument the function has some value about which no rule says anything. Two equal arguments still give the same value.
 
@@ -266,7 +295,7 @@ Syntax: `app NAME NAME LIN`. Example: `app fk2 fib 1*k 2` says fk2 = fib(k + 2).
 
 Conditions:
 
-1. The second word is a function declared by a `spec` line `[Q10]`.
+1. The second word is a function declared by an earlier `spec` line `[Q10]`.
 2. Section 3.7 holds.
 
 The argument may contain declared names. Some rules refuse that (sections 4.4 and 5.5).
@@ -284,8 +313,7 @@ Example: `mono mono$1$i$size i size`.
 
 LEN is needed because names may contain `$`. A and B may themselves be declared names, for example another product.
 
-The order of A and B is not documented as fixed. A rule that needs the product of x and y accepts a line for (x, y) or for (y, x). What happens when both are
-declared is not documented `[Q11]`.
+The order of A and B is free. A rule that needs the product of x and y takes the first `mono` line in the file with the pair (x, y) or (y, x) `[Q11]`.
 
 A name that looks like `mono$1$a$b` but has no `mono` line is an ordinary name without a meaning.
 
@@ -303,18 +331,18 @@ Conditions:
 
 1. W = V + 1.
 2. For each pair (REG, V) there is at most one `store` line.
-3. INDEX is one name, or a constant. The log writes the constant form as `store REG V W 0 LIN`. Proposal: the 0 is an example, and any NAT may stand there `[Q12]`.
+3. INDEX is one NAME or one NAT. A NAT is the constant index itself: `store bal 0 1 3 1*z` writes z to element 3. A negative constant is malformed `[Q12]`.
    An index such as `1*i 1` cannot be written.
 
 A version that no `store` line makes is a state about which nothing is known.
 
 ### 3.6 `rapp`
 
-Syntax: `rapp NAME NAME NAT NAT`: atom, region, version, number of elements.
+Syntax: `rapp NAME NAME NAT NAT`: atom, region, version, number of elements. Its place in the file: section 2.4 `[Q8]`.
 
 Conditions:
 
-1. The number of elements is a constant from 0 to 16. With 0 the sum is 0.
+1. The number of elements is a constant from 0 to 16. With 0 the sum is 0. Any other form is malformed.
 2. Section 3.7 holds.
 
 The line does not name the spec function that the sum comes from. The rules for spec functions (R9) never see a `rapp` atom.
@@ -335,14 +363,17 @@ For condition 2, draw an arrow from each declared name to the names it uses, and
 | state (REG, W) made by `store REG V W S LIN` | S if it is a name, the names in LIN, and the state (REG, V) |
 | state (REG, VER) that no store makes | nothing |
 
-The sources name the kinds of chain ("arguments, pairs, indices, store indices and stored values") but not this table. The table follows the history of the
-state and not "all stores of the region": `bal[i] = bal[i] - 1` stores a value that uses a cell of the state before it, and with all stores of the region that
-ordinary program would be a circle `[Q13]`.
+The table follows the history of the state and not "all stores of the region" `[Q13]`: `bal[i] = bal[i] - 1` stores a value that uses a cell of the state before it, and
+with all stores of the region that ordinary program would be a circle. The history of (REG, W) is the store that makes W, the store that makes W - 1, and so on, until a
+version that no store makes.
+
+A second checker must have this test for a reason that section 6 explains: without it, two hyps with the tag `cell` could support each other.
 
 Example of a circle: `cell n bal 1 1*i` and `store bal 0 1 i 1*n 1`. The store makes the state in which n is read, and stores n + 1.
 
-Two different names with the same meaning (two `cell` lines with the same region, version and index) are not mentioned, except that a mutant with the title
-"duplicate cell" is refused. Proposal: this mutant repeats the name; two names for one meaning are allowed, because they are harmless `[Q11]`.
+Two different names with the same meaning are allowed: two `cell` lines with the same region, version and index, two `app` lines with the same function and argument, two
+`rapp` lines, or `mono` lines for (a, b) and (b, a). They are different names, and no rule knows that they are equal. Where a rule looks for a declared name by its
+meaning (a product in section 4.5, a new `app` atom in R3 and R11, a cell in R15), it takes the first line in the file that fits `[Q11]`.
 
 ## 4. Parts that several rules use
 
@@ -358,7 +389,8 @@ Reason for 3: an accepted obligation normally holds for all values of its names.
 
 ### 4.2 "Is a hyp of"
 
-"Every hyp of X is a hyp of Y" compares linear forms. Order and repetition do not matter. Proposal: the tag does not matter either `[Q14]`.
+"Every hyp of X is a hyp of Y" compares linear forms. Order and repetition do not matter. The tag does not matter either `[Q14]`. The two rules that
+look at a tag are R5 (section 5.7) and the check of section 6.
 
 ### 4.3 Tightening
 
@@ -375,21 +407,29 @@ A linear form depends on VAR when VAR occurs in it, or when one of its names dep
 
 - `app`: its argument depends on VAR.
 - `mono`: A or B is VAR or depends on VAR.
-- `cell`: its index depends on VAR, or the index or the value of a store of its region does.
-- `rapp`: the index or the value of a store of its region does.
+- `cell`: its index depends on VAR, or the index or the stored value of a store in the history of its version does.
+- `rapp`: the index or the stored value of a store in the history of its version does.
 
-This goes to any depth. "A store of its region" is the wording of the README. It includes stores that are not in the history of the version, so it refuses at least
-as much as needed `[Q13]`.
+This goes to any depth. A store that comes after the version does not count `[Q13]`: with `cell c reg 0 1*i` and `store reg 0 1 v 1*w`, c does not depend on v.
 
 VAR itself must not be a declared name, in R3, R4 and R11.
 
 ### 4.5 The product of two linear forms
 
 P * Q is computed term by term. A product of two names x and y becomes the name of the `mono` line for the pair, in either order. When there is no such line the
-rule refuses the obligation. A name times a constant and a constant times a constant are ordinary.
+rule refuses the obligation, also when the factor of the product would be 0 because a certificate number is 0. A name times a constant and a constant times a constant are ordinary.
 
-A partial product above 2^28 in absolute value is refused (D-P78c). Which product is meant is not documented: the text speaks of a product of three integers of the
-file `[Q15]`. The second checker needs no such bound for its own arithmetic, but it needs it for an equal verdict.
+The bound `[Q15]`. A product is always added with a scale c. For each factor p of the first form P, the constant of P included, |c * p| <= 2^28 = 268435456 must hold.
+2^28 itself is allowed. If it does not hold, the obligation is refused. The factors of Q and the results are not bounded.
+
+| Rule | c | P, the first form |
+|---|---|---|
+| R16 | the last certificate number | hyp I |
+| R2, R12 | the factor of the product name in the form | the image of the first name of the `mono` line |
+| R13 | -1 | L. The bound cannot be passed |
+
+So the order counts: with hyp I = -17 and the number 2^24 an R16 is refused, and with I and J exchanged it can be accepted. The second checker needs no such bound for its own
+arithmetic, but it needs it for an equal verdict.
 
 ### 4.6 The image of a linear form under A := L
 
@@ -409,20 +449,20 @@ The image of a linear form F:
 
 - the name A becomes L;
 - a declared product whose pair contains A becomes the product of the images of its two names (section 4.5);
-- every other name stays, also an `app` or a `cell` whose argument or index contains A;
+- every other name stays, also an `app` or a `cell` whose argument or index contains A, and a product of products in which A is only inside the inner product `[Q16]`;
 - the constant stays.
 
 The replacement is done once. L is not searched again for A.
 
-Not documented: a product of products, where A is only inside the inner product `[Q16]`; and what happens when X has no factor 1 but no image is needed `[Q17]`.
-The mutant `r10_no_unit` is refused.
+When X has no name with the factor 1 there is no image `[Q17]`. R12 is then refused. R2 is still accepted when every hyp of BODY is itself a hyp of this obligation. X may
+be the form `0`, and then I and J may be equal.
 
 ### 4.7 The value of a spec function at a constant
 
 F(c) for a constant c >= 0 is computed from the `spec` line: V0, V1, then the recurrence. It is refused when c is negative, when c passes 1024, or when a value on the
 way is above 2^24 in absolute value. Example: fib(36) = 14930352 is allowed; fib(37) = 24157817 is refused.
 
-Whether c = 1024 is allowed is not documented, nor whether the partial sums also count `[Q18]`.
+c = 1024 is allowed. The limit 2^24 is for the values f(n). The products C1 * f(n-1) and the partial sums are not limited `[Q18]`.
 
 ## 5. The rules
 
@@ -472,7 +512,7 @@ with R12, and not with R2.
 
 `rule R3 VAR BASE STEP`, without a `pair` line.
 
-Let a be the factor of VAR in g, 0 when VAR does not occur `[Q19]`.
+Let a be the factor of VAR in g. VAR need not occur in g; then a = 0 `[Q19]`.
 
 1. VAR is not a declared name.
 2. No hyp of this obligation depends on VAR (section 4.4).
@@ -494,9 +534,11 @@ by the declared `app` atom of the same function at the new argument.
 
 1. VAR is not a declared name.
 2. No hyp of this obligation depends on VAR.
-3. g and PH do not depend on VAR through a `mono`, a `cell` or a `rapp`. An `app` with VAR in its argument is allowed.
-4. An `app` atom to be replaced whose argument itself contains an `app` atom is refused.
-5. Every new `app` atom that is needed has an `app` line. Otherwise refused.
+3. g and PH do not depend on VAR through a `mono`, a `cell` or a `rapp`. An `app` with VAR in its argument is allowed, but the argument must not depend on VAR through a
+   declared name.
+4. An `app` atom to be replaced whose argument itself contains an `app` atom is refused. A `mono`, `cell` or `rapp` atom that does not depend on VAR is allowed in the
+   argument.
+5. Every new `app` atom that is needed has an `app` line. Otherwise refused. When there are several, the first is taken `[Q11]`.
 6. B, S, PB and PS are good references.
 7. goal(B) = g[VAR := 0] and goal(PB) = PH[VAR := 0].
 8. goal(S) = g[VAR := VAR + 1] and goal(PS) = PH[VAR := VAR + 1].
@@ -514,8 +556,8 @@ A `pair` line with the short rule line (`rule R3 VAR B S`), or the long rule lin
 
 1. VAR is not a declared name.
 2. No hyp of this obligation depends on VAR, and HI does not depend on VAR. This includes an `app` atom with VAR in its argument (K-4, D-P74).
-3. g does not depend on VAR through a `mono`, a `cell` or a `rapp`. An `app` with VAR in its argument is allowed in g: the table `fib_bound` (D-P40) is of
-   this kind `[Q20]`.
+3. There is no condition on g. An `app`, `mono`, `cell` or `rapp` atom in g may depend on VAR `[Q20]`. The claim below is right in every case, because BODY holds for
+   all values of VAR. The place where it matters is R11, which replaces VAR and refuses such a goal (section 5.9).
 4. BODY is a good reference.
 5. goal(BODY) = g.
 6. The hyps of BODY are exactly: every hyp of this obligation, `1*VAR`, and HI - 1 - VAR in canonical form.
@@ -537,66 +579,71 @@ hyps of the child.
 
 ### 5.8 R9: spec functions
 
-R9 is R1 with more facts. The checker computes the facts from the `spec` line; the file gives only the numbers. There are three forms. The README gives the syntax of the
-first one. The syntax of the other two, and how a reader tells the forms apart, are not documented `[Q21]`.
+R9 is R1 with more facts. The checker computes the facts from the `spec` line; the file gives only the numbers. The number of names in the rule line tells
+which of the three forms it is `[Q21]`:
 
-The certificate condition of all three forms: with t1 ... tH the tightened hyps, e1 ... em the derived facts, and u the tightened form of -g - 1, the numbers
-C1 ... CK are NATs, K = H + m + 1, and the sum
+| Form | Rule line | K |
+|---|---|---|
+| base | `rule R9 A C1 ... CK` | H + 2k + 1 |
+| equal arguments | `rule R9 A B I J C1 ... CK` | H + 3, or H + 5 when the argument of B is a constant |
+| recurrence | `rule R9 A B C C1 ... CK` | H + 3 |
+
+The certificate condition of all three forms: with t1 ... tH the tightened hyps, e1 ... em the derived facts in the order given below, and u the tightened form of -g - 1,
+the numbers are NATs, K = H + m + 1, and the sum
 
 C1*t1 + ... + CH*tH + C(H+1)*e1 + ... + C(H+m)*em + CK*u
 
-has no name and a negative constant. Whether the derived facts are tightened is not documented, and it makes no difference: each has a name with the factor 1 or -1.
+has no name and a negative constant. The derived facts need no tightening: each has a name with the factor 1 or -1, or is `0`.
 
 #### 5.8.1 Base form
 
 `rule R9 A C1 ... CK`
 
 1. A is an `app` atom that occurs in g.
-2. Take the terms of g in their order. For each term that is an `app` atom N = F(c) with a constant argument c, let V be the value F(c) (section 4.7). It gives two
-   derived facts, in this order: N - V and V - N.
-3. Other names may occur in g. They give no facts, and they must cancel in the sum like every name.
-4. K = H + 2k + 1, k the number of terms with derived facts.
-
-Not documented: an `app` atom in g whose argument is not constant. By 3 it would be an ordinary name `[Q21]`.
+2. Every `app` atom in g has a constant argument. One with another argument refuses the obligation, also when a hyp speaks about it.
+3. Take the terms of g in their order. For each term that is an `app` atom N = F(c), let V be the value F(c) (section 4.7). It gives two derived facts, in this order:
+   N - V and V - N. When a value cannot be computed, the obligation is refused.
+4. Other names may occur in g, also `mono`, `cell` and `rapp` atoms. They give no facts, and they must cancel in the sum like every name.
+5. K = H + 2k + 1, k the number of `app` atoms in g.
 
 #### 5.8.2 Same function at equal arguments
 
-What is documented (D-M28, D-P38):
+`rule R9 A B I J C1 ... CK`
 
-1. Two `app` atoms N1 = F(P) and N2 = F(Q) of the same function.
-2. With X = P - Q, the forms X and -X are both hyps of this obligation.
-3. Derived facts: N1 - N2 and N2 - N1. So K = H + 3.
-4. When Q is a constant c, there may be two more facts from V = F(c): N2 - V and V - N2. Then K = H + 5. The log writes "(B - V >= 0, and V - B >= 0)", so this is
-   the order of the two.
-
-Not documented: how the line names N1 and N2; the order of the two derived facts of point 3; whether X is P - Q or Q - P (it does not matter if both hyps are asked for);
-and whether two equal arguments P = Q need the hyp `0` `[Q21]`.
+1. A and B are `app` atoms of the same function. P is the argument of A and Q the argument of B. A and B may be the same atom.
+2. I and J are hyp numbers from 1 to H. hI is identically P - Q, and hI + hJ is identically zero. The direction counts: with I and J exchanged the obligation is refused.
+   When P = Q, a hyp `0` must be there, and I = J may name it.
+3. Derived facts: A - B, then B - A. K = H + 3.
+4. When Q is a constant c, let V = F(c). There are two more facts after them: B - V, then V - B. K is then H + 5, and H + 3 numbers are refused. When V cannot be
+   computed (a negative c, for example), the obligation is refused, also when it would not need V.
+5. When only P is a constant there are no additional facts.
 
 #### 5.8.3 The recurrence
 
-What is documented (D-M28):
+`rule R9 A B C C1 ... CK`
 
-1. Three `app` atoms of one function F, with the arguments L + 2, L + 1 and L: N2, N1 and N0.
-2. L is a hyp of this obligation. So L >= 0.
-3. Derived facts: with E = N2 - C1 * N1 - C2 * N0 - C0, the two forms E and -E. So K = H + 3.
-
-Not documented: how the line names the atoms or L; the order of E and -E; whether N0 must be declared when C2 = 0, and N1 when C1 = 0 `[Q21]`.
+1. A, B and C are `app` atoms of one function F. All three must be declared, also when the factor C1 or C2 of the `spec` line is 0.
+2. With L the argument of C: the argument of B is identically L + 1, and that of A is identically L + 2.
+3. The form L is a hyp of this obligation. So L >= 0. This holds for a constant L too.
+4. Derived facts, with c1, c2, c0 the first three numbers of the `spec` line: E = A - c1 * B - c2 * C - c0, then -E. K = H + 3.
 
 ### 5.9 R11: use of a claim for all values
 
 `rule R11 VAR BODY W`, W a LIN.
 
 1. BODY is earlier, accepted, and has rule R3 (either form) or R4. VAR is the VAR of that rule.
-2. VAR does not occur in W.
-3. The form W is a hyp of this obligation. So W >= 0.
+2. VAR does not occur in W as a term, and W contains no `app` atom and no `mono` atom. A `cell` or `rapp` atom is allowed in W, also one that depends on VAR: W then
+   stands for one integer, and BODY holds for every integer in its range `[Q22]`.
+3. The form W is a hyp of this obligation. So W >= 0. A constant W needs its line too: `hyp guard 1` for W = 1.
 4. When BODY has rule R4 with the bound HI: the form HI - 1 - W is a hyp of this obligation. So W < HI.
 5. Every hyp of BODY is a hyp of this obligation.
 6. g = goal(BODY)[VAR := W]: VAR is replaced by W in the terms, and in the arguments of the `app` atoms, as in section 5.5. A new `app` atom that is not declared
    refuses the obligation.
-7. goal(BODY) does not depend on VAR through a `mono`, a `cell` or a `rapp`. This already follows from the conditions of R3 and R4.
+7. goal(BODY) does not depend on VAR through a `mono`, a `cell` or a `rapp`, nor through a declared name inside the argument of an `app` atom. For a BODY with rule R4 this
+   does not follow from the conditions of R4, so it must be tested here `[Q20]`.
+8. An `app` atom of goal(BODY) that has VAR in its argument has no `app` atom and no `mono` atom in that argument. (The pair form of R3 allows a `mono` atom there.)
 
-The README also refuses "W already in the goal", from the time when W was one name and terms were not added up. Whether this is still refused after D-P36 is not
-documented. Proposal: terms are added up and nothing more is refused `[Q22]`.
+A name of W may already occur in goal(BODY). The terms are added up: with goal(BODY) = n + v and W = n the goal is `2*n` `[Q22]`.
 
 ### 5.10 R13: a square
 
@@ -631,8 +678,9 @@ Case facts:
 | 2 | K = S | K - S and S - K |
 
 - The case facts are compared in canonical form. When K is the name S, the two hyps of CASE 2 are both the form `0`, and a line `hyp TAG 0` must be there.
-- When both S and K are constants, no hyp is needed. The numbers decide: the obligation is refused when the CASE is wrong for them.
-- When S is a constant and K is not, or the other way round, the hyps of the table are needed. For a constant S the sources are not clear; see `[Q23]`.
+- When S and K are both constants, no hyp is needed. The numbers decide: the obligation is refused when the CASE is wrong for them `[Q23]`.
+- When S is a constant and K is not, the obligation is refused, whatever its hyps are `[Q23]`.
+- When S is a name and K is a constant, the hyps of the table are needed.
 - CASE 0 or 1 with K = S needs a hyp that is a negative constant. Then the hyps contradict each other and accepting is harmless.
 
 ### 5.12 R15: a sum over a region
@@ -641,20 +689,22 @@ Case facts:
 
 1. APP is a `rapp` atom, with region REG, version VER and number of elements n.
 2. For each j from 0 to n - 1 there is a `cell` atom Rj with region REG, version VER and the constant index j. The rule line does not name them. A missing one
-   refuses the obligation.
+   refuses the obligation. When two cells fit, the first line in the file is Rj `[Q11]`.
 3. The goal is identically APP - (R0 + ... + R(n-1)) for DIR 0, and the negative of that for DIR 1.
 
-No hyp is used. A cell with an index that is not constant is never used here. When two cells have the same region, version and index, see `[Q11]`.
+No hyp is used. A cell with an index that is not constant is never used here.
 
 ### 5.13 R16: the product of two hyps
 
 `rule R16 I J C1 ... CK`
 
-1. I and J are hyp numbers from 1 to H. I = J is not mentioned; proposal: allowed `[Q24]`.
+1. I and J are hyp numbers from 1 to H. I = J is allowed: the square of one hyp `[Q24]`.
 2. K = H + 2.
 3. P = hI * hJ can be written with the declared products (section 4.5). The hyps are multiplied as written, without tightening.
 4. With the tightened hyps t1 ... tH and u the tightened form of -g - 1, the sum C1*t1 + ... + CH*tH + C(H+1)*u + CK*P has no name and a negative constant.
    P is not tightened.
+5. The sum has at most 1024 entries. The number of entries is the number of terms of all hyps and of the goal, plus (a + 1) * (b + 1) - 1, with a and b the numbers of terms
+   of hI and hJ. Constants are not counted in a and b. More is over a limit `[Q26]`. The conditions 1 to 3 are tested first. The kernel stops with a trap here `[F2]`.
 
 I and J may not point at the goal. A checker that forgets the upper limit H for them accepts a proof that uses its own goal.
 
@@ -667,12 +717,17 @@ This check runs for every obligation, whatever its rule. Each hyp h of obligatio
 1. M was accepted, and its rule is R14 or R15.
 2. The goal of M equals h.
 3. When M has rule R14: the case fact of M (one hyp for CASE 0 and 1, both for CASE 2) is a hyp of obligation N.
-4. When M has rule R14 and both the store index and the read index are constants: nothing more is needed `[Q23]`.
+4. When the store index of M is a constant: nothing more is needed. By section 5.11 the read index is then a constant too, so the numbers decided the case `[Q23]`.
 5. When M has rule R15: nothing more is needed.
 
-When several earlier obligations have the goal h, one that satisfies all points is enough `[Q25]`.
+When several earlier obligations have the goal h, all are tried, and one that satisfies all points is enough `[Q25]`.
 
 Only the case fact is asked for, not the other hyps of M, because the truth of the goal of an R14 depends only on the declarations and on the case.
+
+The case fact may be any hyp of N, also one with the tag `cell`, which then needs its own M. This matters in R5, where a child may have cell hyps that the parent does not
+list. It is right only because declarations have no circle: the goal of an R14 contains its atom NEW; if that goal is the case fact of another R14 with the atom NEW2,
+then NEW occurs in the index of the read or of the store of that one, so NEW2 depends on NEW. A ring of cell hyps that support each other would be a circle of declarations.
+So a checker without the test of section 3.7 is wrong here too.
 
 Why point 3 matters: with i = j a write changes `bal[i]`. An obligation that uses "bal[i] is unchanged", proved elsewhere under i < j, would prove a false claim (D-P51).
 
@@ -700,58 +755,64 @@ It does not mean that the file describes the program. The following is taken on 
 
 ## 9. Limits
 
-| Limit | Value | Source |
+The file is over a limit when one of these is passed. "Message" is the text of the kernel after `oblig: line L: `; the exit code is 1 if nothing else is said `[Q2]`.
+
+| Limit | Value | Message of the kernel |
 |---|---|---|
-| size of the file | 4 MiB (4194304 bytes) | README |
-| absolute value of every integer | 2^24 = 16777216 | README |
-| terms of a linear form | 15 `[Q6]` | README, D-P82 |
-| hyps of an obligation | 64 | README |
-| obligations | 4096 | README |
-| certificate numbers of one R1 | 65 | from the above |
-| certificate numbers of one R16 | 66 | from the above |
-| certificate numbers of one R9 | not clear, see below `[Q26]` | D-P82 |
-| certificate numbers of the whole file | 270336 = 4096 * 66 | README, `MAXCOEF` |
-| linear forms of all obligations | 270336 = 4096 * 66 | README, `MAXLIN` |
-| terms of the whole file | 1048576 = 2^20 | README, `MAXTERM` |
-| different names | 2^20, plus one for each obligation | README, `MAXNAME` |
-| elements of a `rapp` | 16 | D-P49 |
-| argument of a spec function that is computed | 1024 `[Q18]` | D-P37 |
-| value of a spec function that is computed | 2^24 | D-P37 |
-| partial product in section 4.5 | 2^28 `[Q15]` | D-P78c |
-| different names in one sum | 2048 `[Q26]` | D-P82 |
-| number of `spec`, `src`, `app`, `mono`, `cell`, `store`, `rapp` lines | not documented `[Q27]` | |
-| length of a name | not documented `[Q27]` | |
+| size of the file | 4194304 bytes | `oblig: input is larger than 4 MiB`, without a line number. Above 8388608 bytes: no message, exit 74 `[F5]` |
+| absolute value of every integer of the file | 2^24 = 16777216 | `number out of range` |
+| terms with a name in one LIN | 15 `[Q6]` | `more than 15 terms in one linear form` |
+| hyps of an obligation | 64 | `more than 64 hyp lines in one obligation` |
+| obligations | 4096 | `more than 4096 obligations` |
+| `spec` lines (and as many `src` lines) | 8 `[Q27]` | `more than 8 spec functions` |
+| `app` lines | 256 `[Q27]` | `more than 256 apps` |
+| `mono` lines | 64 `[Q27]` | `more than 64 monomials` |
+| `cell` lines | 64 `[Q27]` | `a cell or store line is malformed, repeated, or out of order` |
+| `store` lines | 32 `[Q27]` | the same text as for `cell` |
+| `rapp` lines | 32 `[Q27]` | `rapp needs a name, a region, a state and a constant LIN, all declared once` |
+| certificate numbers of the whole file | 270336 = 4096 * 66 | `more than 270336 certificate coefficients` |
+| linear forms of the whole file: every LIN of a hyp, goal, pair, rule or declaration line | 270336 = 4096 * 66 | no message, exit 71 `[F3]` |
+| entries of the sum of one R16 | 1024 `[Q26]` | no message, exit 71 `[F2]` |
+
+These bounds give refused (or malformed for the first one), not "over a limit":
+
+| Bound | Value | When it is passed |
+|---|---|---|
+| elements of a `rapp` | 16 | malformed |
+| argument of a spec function that is computed | 1024, allowed `[Q18]` | refused |
+| value of a spec function that is computed | 2^24, allowed | refused |
+| scale times a factor of the first form in a product, section 4.5 | 2^28, allowed `[Q15]` | refused |
 
 Remarks:
 
-- The limits of terms and names follow from the file size, says the README, so a file of at most 4 MiB cannot pass them.
-- R9: the log says "up to 69 forms". This is 64 hyps, 4 derived facts and the goal, the second form with a constant. But the base form has two derived facts for each
-  app term, and with 15 terms that would be 64 + 30 + 1 = 95.
-- 2048 names: R1 can meet at most 65 * 15 = 975 names, and R16 at most 975 + 225 = 1200. An image in R2 or R12 has a few hundred, if products inside products stay as they
-  are `[Q16]`. So no valid file is known that passes this limit. The log says that the kernel would stop with trap 71.
+- A name has no limit of its own. A name of 1000000 bytes was accepted `[Q27]`.
+- The number of certificate numbers has no limit for one rule line. The right count is at most 65 for R1, 66 for R16, 69 for the second form of R9, 67 for the third, and 95 for
+  the base form (64 hyps, 15 `app` atoms with two facts each, the goal) `[Q26]`. A wrong count is refused.
+- The sums of the other rules have at most 975 entries in R1, 1005 in R9 and 660 in R2 and R12, so they cannot pass 1024. This is computed from the other limits. The kernel
+  has room for 1024 entries, and not for the 2048 names that the log mentions.
+- Terms and names in the file cannot pass the room of the kernel, because of the size of the file. But the kernel puts the forms that it computes in the same room. This is
+  finding `[F3]`, and not a limit of the format: the second checker must not copy it.
 - The limits on file text apply to numbers in the file. Whether a computed form that is only compared (HI - 1 - VAR, -LIN - 1) can pass a limit is not a question: a form
   that passes one cannot be equal to a form in the file.
 - The generator has its own smaller limits (13 or 24 selected facts, 64 cells, 48 region sums). They are not limits of the format.
 
 ## 10. Examples
 
-Each example is complete, except that the `at`, `what`, `note` and `help` texts are short. The expected verdict is accepted.
+The form of the examples here and in sections 11 and 13:
+
+- ` ; ` stands for a newline, so one obligation is one line here. In a file these are separate lines.
+- The four lines `at`, `what`, `note` and `help` after each `obligation` line are left out. To run an example, put `at a`, `what w`, `note n`, `help h` there.
+- The word after the three backticks is the result of the kernel: `accepted` (exit 0), `refused` (exit 1 and a block for an obligation), `malformed` (exit 1 and a line that begins
+  with `oblig: line`), `trap` (exit 71 and no text). Where this document asks for another verdict, the text says so.
+
+Every example was run with the kernel.
 
 ### 10.1 R1
 
 From i >= 0, i <= n - 1 and n <= 8 follows i <= 7.
 
-```
-obligation 1
-at a
-what w
-note n
-help h
-hyp guard 1*i
-hyp guard -1*i 1*n -1
-hyp req -1*n 8
-goal -1*i 7
-rule R1 0 1 1 1
+```accepted
+obligation 1 ; hyp guard 1*i ; hyp guard -1*i 1*n -1 ; hyp req -1*n 8 ; goal -1*i 7 ; rule R1 0 1 1 1
 ```
 
 The negated goal is i - 8. The sum is (-i + n - 1) + (-n + 8) + (i - 8) = -1. Output: `assume req -1*n 8`, then `proved 1`.
@@ -760,281 +821,621 @@ The negated goal is i - 8. The sum is (-i + n - 1) + (-n + 8) + (i - 8) = -1. Ou
 
 From 2x - 1 >= 0 follows x - 1 >= 0. The hyp becomes x - 1, the negated goal is -x.
 
-```
-obligation 1
-at a
-what w
-note n
-help h
-hyp guard 2*x -1
-goal 1*x -1
-rule R1 1 1
+```accepted
+obligation 1 ; hyp guard 2*x -1 ; goal 1*x -1 ; rule R1 1 1
 ```
 
 ### 10.3 R3
 
 For every k >= 0: k + 1 >= 0.
 
-```
-obligation 1
-at a
-what w
-note n
-help h
-goal 1
-rule R1 1
-obligation 2
-at a
-what w
-note n
-help h
-hyp guard 1*k 1
-hyp guard 1*k
-goal 1*k 2
-rule R1 1 0 1
-obligation 3
-at a
-what w
-note n
-help h
-goal 1*k 1
-rule R3 k 1 2
+```accepted
+obligation 1 ; goal 1 ; rule R1 1
+obligation 2 ; hyp guard 1*k 1 ; hyp guard 1*k ; goal 1*k 2 ; rule R1 1 0 1
+obligation 3 ; goal 1*k 1 ; rule R3 k 1 2
 ```
 
 ### 10.4 R4 and R11
 
 For every v with 0 <= v < 3: 5 - v >= 0. Then the same for n with 0 <= n <= 2.
 
-```
-obligation 1
-at a
-what w
-note n
-help h
-hyp guard 1*v
-hyp guard -1*v 2
-goal -1*v 5
-rule R1 0 1 1
-obligation 2
-at a
-what w
-note n
-help h
-goal -1*v 5
-rule R4 v 3 1
-obligation 3
-at a
-what w
-note n
-help h
-hyp guard 1*n
-hyp guard -1*n 2
-goal -1*n 5
-rule R11 v 2 1*n
+```accepted
+obligation 1 ; hyp guard 1*v ; hyp guard -1*v 2 ; goal -1*v 5 ; rule R1 0 1 1
+obligation 2 ; goal -1*v 5 ; rule R4 v 3 1
+obligation 3 ; hyp guard 1*n ; hyp guard -1*n 2 ; goal -1*n 5 ; rule R11 v 2 1*n
 ```
 
 ### 10.5 R5
 
 From y >= x and y >= -x follows y >= 0, by the cases x >= 0 and x <= -1.
 
-```
-obligation 1
-at a
-what w
-note n
-help h
-hyp guard -1*x 1*y
-hyp guard 1*x 1*y
-hyp guard 1*x
-goal 1*y
-rule R1 1 0 1 1
-obligation 2
-at a
-what w
-note n
-help h
-hyp guard -1*x 1*y
-hyp guard 1*x 1*y
-hyp guard -1*x -1
-goal 1*y
-rule R1 0 1 1 1
-obligation 3
-at a
-what w
-note n
-help h
-hyp guard -1*x 1*y
-hyp guard 1*x 1*y
-goal 1*y
-rule R5 1*x 1 2
+```accepted
+obligation 1 ; hyp guard -1*x 1*y ; hyp guard 1*x 1*y ; hyp guard 1*x ; goal 1*y ; rule R1 1 0 1 1
+obligation 2 ; hyp guard -1*x 1*y ; hyp guard 1*x 1*y ; hyp guard -1*x -1 ; goal 1*y ; rule R1 0 1 1 1
+obligation 3 ; hyp guard -1*x 1*y ; hyp guard 1*x 1*y ; goal 1*y ; rule R5 1*x 1 2
 ```
 
 ### 10.6 R12
 
 From i = 3 follows i * i - 9 >= 0. A is i and L is 3. The image of the goal is 9 - 9 = 0.
 
-```
+```accepted
 mono mono$1$i$i i i
-obligation 1
-at a
-what w
-note n
-help h
-goal 0
-rule R1 1
-obligation 2
-at a
-what w
-note n
-help h
-hyp guard 1*i -3
-hyp guard -1*i 3
-goal 1*mono$1$i$i -9
-rule R12 1 2 0 1
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; hyp guard 1*i -3 ; hyp guard -1*i 3 ; goal 1*mono$1$i$i -9 ; rule R12 1 2 0 1
 ```
 
 ### 10.7 R13
 
 (a - b) * (a - b) >= 0.
 
-```
-mono mono$1$a$a a a
-mono mono$1$a$b a b
-mono mono$1$b$b b b
-obligation 1
-at a
-what w
-note n
-help h
-goal 1*mono$1$a$a -2*mono$1$a$b 1*mono$1$b$b
-rule R13 0 1*a -1*b
+```accepted
+mono mono$1$a$a a a ; mono mono$1$a$b a b ; mono mono$1$b$b b b
+obligation 1 ; goal 1*mono$1$a$a -2*mono$1$a$b 1*mono$1$b$b ; rule R13 0 1*a -1*b
 ```
 
 ### 10.8 R16
 
 From i >= 0 and j >= 0 follows i * j >= 0.
 
-```
+```accepted
 mono mono$1$i$j i j
-obligation 1
-at a
-what w
-note n
-help h
-hyp guard 1*i
-hyp guard 1*j
-goal 1*mono$1$i$j
-rule R16 1 2 0 0 1 1
+obligation 1 ; hyp guard 1*i ; hyp guard 1*j ; goal 1*mono$1$i$j ; rule R16 1 2 0 0 1 1
 ```
 
 ### 10.9 R14 and a hyp with the tag `cell`
 
 A store at index s leaves the element at index i unchanged when i < s. The second obligation uses this and lists the case fact.
 
-```
-cell a0 bal 0 1*i
-cell a1 bal 1 1*i
-store bal 0 1 s 5
-obligation 1
-at a
-what w
-note n
-help h
-hyp guard -1*i 1*s -1
-goal -1*a0 1*a1
-rule R14 0 0 a0 a1
-obligation 2
-at a
-what w
-note n
-help h
-hyp guard -1*i 1*s -1
-hyp req 1*a0
-hyp cell -1*a0 1*a1
-goal 1*a1
-rule R1 0 1 1 1
+```accepted
+cell a0 bal 0 1*i ; cell a1 bal 1 1*i ; store bal 0 1 s 5
+obligation 1 ; hyp guard -1*i 1*s -1 ; goal -1*a0 1*a1 ; rule R14 0 0 a0 a1
+obligation 2 ; hyp guard -1*i 1*s -1 ; hyp req 1*a0 ; hyp cell -1*a0 1*a1 ; goal 1*a1 ; rule R1 0 1 1 1
 ```
 
 Without the first hyp line of obligation 2, and with `rule R1 1 1 1`, it must be refused.
 
-### 10.10 Rules without an example
+### 10.10 R9, base form
 
-R2, the pair form of R3, R9 and R15. R9 and `rapp` wait for `[Q21]` and `[Q8]`. An example of the other two can be added when the acceptance test of section 12 needs one.
+F(2) = 2 * 7 + 1 = 15 for the function with F(0) = 3 and F(1) = 7. From w >= 0 follows F(2) + w >= 15.
 
-## 11. Open questions
+```accepted
+spec f 2 0 1 3 7 ; src f 2 0 1 3 7 ; app c f 2
+obligation 1 ; hyp guard 1*w ; goal 1*c 1*w -15 ; rule R9 c 1 1 0 1
+```
 
-The answers go into this document as decisions, not as copies of the kernel text.
+### 10.11 R9, equal arguments
 
-### 11.1 Questions that stop a second checker
+From i = 1 follows F(i) = 7. B has a constant argument, so there are H + 5 = 7 numbers.
 
-- Q21. Rule R9. What is the exact line of each of the three forms? How does a reader tell them apart? In the second and the third form: which atoms does the line name, in
-  which order do the two derived facts stand, and must an atom be declared when its factor C1 or C2 is 0? In the base form: may the goal contain an `app` atom whose
-  argument is not constant?
-- Q8. Where do the `rapp` lines stand among the declarations?
-- Q7. What is the exact syntax of `src`, and does each `src` line follow its `spec` line, or do all `src` lines follow all `spec` lines?
-- Q12. In `store REG V W 0 LIN`: is the 0 the index 0, so that any constant index may stand there, or is it a mark? If it is a mark, where is the index? May a
-  constant index be negative?
+```accepted
+spec f 2 0 1 3 7 ; src f 2 0 1 3 7 ; app p f 1*i ; app q f 1
+obligation 1 ; hyp guard 1*i -1 ; hyp guard -1*i 1 ; goal 1*p -7 ; rule R9 p q 1 2 0 0 1 0 1 0 1
+```
 
-### 11.2 A question about soundness
+### 10.12 R9, recurrence
 
-- Q23. The README says that a cell hyp needs no case fact "for a constant store index". Rule R14 decides the case by the numbers only when the read index is constant too.
-  What happens when the store index is constant and the read index is a name? Take a store at index 0 and a cell at index i. An R14 with CASE 1 needs the hyp
-  i - 1 >= 0. If the use of its goal then needs no case fact, an obligation without i >= 1 could claim that element i is unchanged, and this is false for i = 0.
-  This document asks for the case fact unless both are constants. If the kernel does what the README says, the comparison of P2 will not show it on correct files; a
-  mutant is needed.
+F(k + 2) = 2 * F(k + 1) + 1 for k >= 0. The atom z is needed although its factor is 0.
+
+```accepted
+spec f 2 0 1 3 7 ; src f 2 0 1 3 7 ; app x f 1*k 2 ; app y f 1*k 1 ; app z f 1*k
+obligation 1 ; hyp inv 1*k ; goal 1*x -2*y -1 ; rule R9 x y z 0 1 0 1
+```
+
+### 10.13 R15
+
+```accepted
+rapp s reg 0 2 ; cell a reg 0 0 ; cell b reg 0 1
+obligation 1 ; goal -1*a -1*b 1*s ; rule R15 0 s
+```
+
+R2 has examples in section 11 (Q14, Q17). The pair form of R3 has none here; `selfhost/tests/proof/accept/inst_fib_mono.oblig` has one.
+
+## 11. The decided questions
+
+All 27 questions are decided. Each decision says where the rule stands. The user delegated the decisions; none of them was confirmed by the user one by one.
+
+How the answers were found: the kernel source was read, and every example below was run with the kernel. Section 10 explains the form of the examples.
+
+### 11.1 Questions that stopped a second checker
+
+#### Q21. The three forms of R9
+
+Decision: section 5.8. The number of names tells the form. Examples of all three that are accepted: sections 10.10 to 10.12.
+
+The base form with an `app` atom in the goal whose argument is not constant:
+```refused
+spec f 2 0 1 3 7 ; src f 2 0 1 3 7 ; app c f 1 ; app p f 1*i
+obligation 1 ; hyp guard 1*p ; goal 1*c 1*p -7 ; rule R9 c 1 1 0 1
+```
+
+The hyps in the other direction (I and J exchanged):
+```refused
+spec f 2 0 1 3 7 ; src f 2 0 1 3 7 ; app p f 1*i ; app q f 1*j
+obligation 1 ; hyp guard 1*i -1*j ; hyp guard -1*i 1*j ; goal 1*p -1*q ; rule R9 p q 2 1 0 0 1 0 1
+```
+
+The recurrence with the third atom not declared, although its factor is 0:
+```refused
+spec f 2 0 1 3 7 ; src f 2 0 1 3 7 ; app x f 1*k 2 ; app y f 1*k 1
+obligation 1 ; hyp inv 1*k ; goal 1*x -2*y -1 ; rule R9 x y z 0 1 0 1
+```
+
+#### Q8. The place of the `rapp` lines
+
+Decision: anywhere before the first obligation, but not between a `spec` line and its `src` line. The canonical place is after `mono` and before `cell`. Section 2.4.
+
+A `rapp` line after the `store` line:
+```accepted
+cell c reg 0 1*i ; store reg 0 1 i 5 ; rapp r reg 0 0
+obligation 1 ; goal 0 ; rule R1 1
+```
+
+#### Q7. The syntax and the place of `src`
+
+Decision: the same words as `spec`. First all `spec` lines, then all `src` lines, in the same order. Section 2.4.
+
+Two functions:
+```accepted
+spec f 1 1 0 0 1 ; spec g 2 0 0 1 1 ; src f 1 1 0 0 1 ; src g 2 0 0 1 1
+obligation 1 ; goal 0 ; rule R1 1
+```
+
+Each `src` after its own `spec`:
+```malformed
+spec f 1 1 0 0 1 ; src f 1 1 0 0 1 ; spec g 2 0 0 1 1 ; src g 2 0 0 1 1
+obligation 1 ; goal 0 ; rule R1 1
+```
+
+#### Q12. The constant index of a `store`
+
+Decision: the number is the index itself. Any NAT may stand there; a negative one is malformed. Section 3.5.
+
+A write of z to element 3:
+```accepted
+cell o reg 0 3 ; cell n reg 1 3 ; store reg 0 1 3 1*z
+obligation 1 ; goal 1*n -1*z ; rule R14 2 0 o n
+```
+
+The same with the index -1:
+```malformed
+cell o reg 0 3 ; cell n reg 1 3 ; store reg 0 1 -1 1*z
+obligation 1 ; goal 0 ; rule R1 1
+```
+
+### 11.2 The question about soundness
+
+#### Q23. A constant store index and a read index that is a name
+
+Decision: an R14 is refused when the store index is a constant and the read index is not. Sections 5.11 and 6.
+
+The kernel has no fault here. The feared case was: an R14 is accepted because of the hyp i - 1 >= 0, and its goal is then used without that hyp. The first half never
+happens. The README sentence is right: a use needs no case fact for a constant store index, because the read index is then a constant too. A store at a constant index
+tells nothing about a read at a named index in this format. This refuses some true claims, and accepts no false one.
+
+The R14, although its hyp says i >= 1:
+```refused
+cell o reg 0 1*i ; cell n reg 1 1*i ; store reg 0 1 0 7
+obligation 1 ; hyp guard 1*i -1 ; goal 1*n -1*o ; rule R14 1 0 o n
+```
+
+The other way round, the store index is a name and the read index is 3. The R14 (obligation 1) is accepted, but the use without the case fact (obligation 2) is refused:
+```refused
+cell o reg 0 3 ; cell n reg 1 3 ; store reg 0 1 s 7
+obligation 1 ; hyp guard 1*s -4 ; goal 1*n -1*o ; rule R14 0 0 o n
+obligation 2 ; hyp cell 1*n -1*o ; goal 1*n -1*o ; rule R1 1 1
+```
+
+The same use with the case fact:
+```accepted
+cell o reg 0 3 ; cell n reg 1 3 ; store reg 0 1 s 7
+obligation 1 ; hyp guard 1*s -4 ; goal 1*n -1*o ; rule R14 0 0 o n
+obligation 2 ; hyp guard 1*s -4 ; hyp cell 1*n -1*o ; goal 1*n -1*o ; rule R1 0 1 1
+```
 
 ### 11.3 Questions that can change a verdict
 
-- Q1. Is it right that the later decision wins in the four places of section 0.3? Then the README needs an update.
-- Q2. What does the kernel print, and with which exit code does it end, for each limit of section 9? Two texts are known, `number out of range` and "more than 4096
-  obligations", and one case ends with trap 71.
-- Q3. Is the split of section 1.4 between malformed and refused right? In particular: a wrong number of certificate numbers, an unequal `spec` and `src`, W other than V + 1,
-  a second declaration of a name, a circle, a CASE or DIR out of range, a negative K in R13, a reference to a later obligation. And is the whole file read before the
-  first obligation is checked?
-- Q6. Does the constant count as one of the 15 terms?
-- Q9. Is an empty file accepted with `proved 0`? Is a file with declarations only?
-- Q10. Must a spec function be declared before an `app` line uses it? Are function names, region names and other names separate, so that a function and a region may have the
-  same name?
-- Q11. May two names have the same meaning: two `cell` lines with the same region, version and index; two `app` lines with the same function and argument; `mono` lines for
-  (a, b) and (b, a)? If yes, which one do the product, R3, R11 and R15 take? The goal is compared by name, so the choice can change the verdict.
-- Q13. For the circle test: does a cell depend only on the stores in the history of its version, as in section 3.7? For the dependence on VAR: on all stores of its region, as in
-  section 4.4, or only on that history?
-- Q14. Are tags ignored when hyps are compared? Example: a child has `hyp guard 1*x` and the parent has `hyp req 1*x`.
-- Q15. Which product must stay within 2^28: the product of two factors before the third is multiplied, or each result? Does the bound apply to R13 and R16 in the same way? Is
-  2^28 itself allowed?
-- Q16. A product whose first name is again a product that contains A: is the inner product replaced too, or does it stay?
-- Q17. Is an R2 refused when no name of X has the factor 1, although every hyp of BODY is already a hyp of this obligation? And when X is `0`?
-- Q18. Is F(1024) computed? Does the limit 2^24 apply to every value on the way, or also to C1 * f(n-1) and the partial sums?
-- Q19. May R3 be used when VAR does not occur in the goal?
-- Q20. Is an `app` atom with VAR in its argument allowed in the goal of R4? The README says it only for the pair form of R3, but the library table `fib_bound` needs it.
-- Q22. In R11: may a name of W already occur in the goal of BODY? Is an `app` atom whose argument contains another `app` atom refused, as in the pair form of R3? Is W refused
-  when it depends on VAR only through a declared name?
-- Q24. May I and J be equal in R16?
-- Q25. When several earlier R14 or R15 obligations have the goal of a cell hyp, are all of them tried, or only the first?
-- Q26. How many certificate numbers may one R9 have, 69 or more? Can a valid file make a sum with more than 2048 names, and what is the
-  verdict then?
-- Q27. How many lines of each kind of declaration are allowed, and how long may a name be?
+#### Q1. Which source wins
+
+Decision: the later decision, in all four places. Section 0.3 lists them, and more places where the README is stale. The README was not edited.
+
+R11 with W a linear form and BODY of rule R4, both against the README:
+```accepted
+obligation 1 ; hyp guard 1*v ; hyp guard -1*v 9 ; goal 1*v ; rule R1 1 0 1
+obligation 2 ; goal 1*v ; rule R4 v 10 1
+obligation 3 ; hyp guard 1*n 2 ; hyp guard -1*n 7 ; goal 1*n 2 ; rule R11 v 2 1*n 2
+```
+
+#### Q2. What the kernel does at each limit
+
+Decision: the table of section 9. All limits of the text give exit 1. Three cases give no text: 71 for a sum that is too long or a full room for forms, 74 for a file above 8 MiB.
+
+Each limit with a number in the first table was run at the limit and one above it. For example, 4096 obligations: `proved 4096`; 4097 obligations: exit 1 with
+`oblig: line 28673: more than 4096 obligations`.
+
+#### Q3. Malformed or refused
+
+Decision: the two columns of section 1.4. The proposal of the first version was right except in two places: a name in R14 or R15 that is not declared is malformed, and a
+negative I or J in R9 or R16 is refused. The whole file is read first.
+
+A refused obligation, and then a malformed line:
+```malformed
+obligation 1 ; goal -1 ; rule R1 1
+obligation 2 ; goal 0 ; rule R1 x
+```
+
+A negative K in R13:
+```refused
+obligation 1 ; goal -1 ; rule R13 -1 0
+```
+
+#### Q6. The constant and the 15 terms
+
+Decision: the constant is not counted. Section 2.3.
+
+15 names and a constant:
+```accepted
+obligation 1 ; hyp req 1*a 1*b 1*c 1*d 1*e 1*f 1*g 1*h 1*i 1*j 1*k 1*l 1*m 1*n 1*o 1 ; goal 1*a 1*b 1*c 1*d 1*e 1*f 1*g 1*h 1*i 1*j 1*k 1*l 1*m 1*n 1*o 1 ; rule R1 1 1
+```
+
+#### Q9. An empty file
+
+Decision: accepted, `proved 0`. The same for a file with declarations only. Section 2.4. A file with one newline and nothing else is malformed.
+
+Declarations only:
+```accepted
+mono mono$1$a$b a b
+```
+
+#### Q10. Order and groups of names
+
+Decision: the function must be declared before the `app` line. Functions, regions and integers are separate groups. Section 3.1.
+
+One word for a function, a region, and an atom:
+```accepted
+spec a 1 1 0 0 1 ; src a 1 1 0 0 1 ; app a a 0 ; cell c a 0 1*i
+obligation 1 ; goal 1*a ; rule R9 a 1 0 1
+```
+
+#### Q11. Two names with one meaning
+
+Decision: allowed. A rule that looks for a name by its meaning takes the first line of the file. Section 3.7. So the order of the declarations can change the verdict.
+
+The product of a and b is the name of the first line:
+```accepted
+mono mono$1$a$b a b ; mono mono$1$b$a b a
+obligation 1 ; hyp guard 1*a ; hyp guard 1*b ; goal 1*mono$1$a$b ; rule R16 1 2 0 0 1 1
+```
+
+The same with the two lines exchanged:
+```refused
+mono mono$1$b$a b a ; mono mono$1$a$b a b
+obligation 1 ; hyp guard 1*a ; hyp guard 1*b ; goal 1*mono$1$a$b ; rule R16 1 2 0 0 1 1
+```
+
+#### Q13. Which stores a cell depends on
+
+Decision: those in the history of its version, for the circle test and also for the dependence on VAR. Sections 3.7 and 4.4. This is sound: a later store does not change an earlier state.
+
+The stored value uses a cell of the state before the store:
+```accepted
+cell n bal 0 1*i ; store bal 0 1 i 1*n 1
+obligation 1 ; goal 0 ; rule R1 1
+```
+
+The same cell in the state after the store:
+```malformed
+cell n bal 1 1*i ; store bal 0 1 i 1*n 1
+obligation 1 ; goal 0 ; rule R1 1
+```
+
+R3 with VAR = v, and a hyp about a cell of state 0. The store to state 1 uses v. With the cell in state 1 the last obligation is refused:
+```accepted
+cell c reg 0 1*i ; store reg 0 1 v 1*w
+obligation 1 ; hyp req 1*c ; goal 1 ; rule R1 0 1
+obligation 2 ; hyp req 1*c ; hyp guard 1*v 1 ; hyp guard 1*v ; goal 1*v 2 ; rule R1 0 1 0 1
+obligation 3 ; hyp req 1*c ; goal 1*v 1 ; rule R3 v 1 2
+```
+
+#### Q14. Tags in comparisons
+
+Decision: ignored. Section 4.2.
+
+BODY has the tag `guard`, this obligation has `req`:
+```accepted
+obligation 1 ; hyp guard 1*x ; goal 1*x ; rule R1 1 1
+obligation 2 ; hyp req 1*x ; hyp ssa 0 ; goal 1*x ; rule R2 2 2 0 1
+```
+
+#### Q15. The bound 2^28
+
+Decision: it is for the scale times each factor of the first form, inclusive. Section 4.5. It can refuse a true claim; it cannot accept a false one.
+
+16 * 2^24 = 2^28:
+```accepted
+obligation 1 ; hyp guard -16 ; hyp guard 1 ; goal 5 ; rule R16 1 2 0 0 0 16777216
+```
+
+17 * 2^24 is above it:
+```refused
+obligation 1 ; hyp guard -17 ; hyp guard 1 ; goal 5 ; rule R16 1 2 0 0 0 16777216
+```
+
+The same with I and J exchanged:
+```accepted
+obligation 1 ; hyp guard -17 ; hyp guard 1 ; goal 5 ; rule R16 2 1 0 0 0 16777216
+```
+
+#### Q16. A product of products
+
+Decision: the inner product stays as it is. Section 4.6.
+
+The equality is i = j. The name of (i * j) * k is unchanged in the image:
+```accepted
+mono mono$1$i$j i j ; mono mono$10$mono$1$i$j$k mono$1$i$j k
+obligation 1 ; hyp guard 1*mono$10$mono$1$i$j$k ; goal 1*mono$10$mono$1$i$j$k ; rule R1 1 1
+obligation 2 ; hyp guard 1*i -1*j ; hyp guard -1*i 1*j ; hyp guard 1*mono$10$mono$1$i$j$k ; goal 1*mono$10$mono$1$i$j$k ; rule R12 1 2 0 1
+```
+
+#### Q17. An equality without the factor 1
+
+Decision: R2 is accepted when no image is needed. R12 is refused. X = `0` is treated in the same way. Section 4.6.
+
+R2 with X = 2a - 2b and K = 1:
+```accepted
+obligation 1 ; hyp guard 1*c ; goal 1*c ; rule R1 1 1
+obligation 2 ; hyp guard 2*a -2*b ; hyp guard -2*a 2*b ; hyp guard 1*c ; goal 2*a -2*b 1*c ; rule R2 1 2 1 1
+```
+
+R12 with the same numbers:
+```refused
+obligation 1 ; hyp guard 1*c ; goal 1*c ; rule R1 1 1
+obligation 2 ; hyp guard 2*a -2*b ; hyp guard -2*a 2*b ; hyp guard 1*c ; goal 2*a -2*b 1*c ; rule R12 1 2 1 1
+```
+
+#### Q18. The limits of a computed value
+
+Decision: 1024 is computed, 1025 is not. Only the values f(n) are limited. Section 4.7.
+
+F(1024):
+```accepted
+spec f 0 0 5 1 1 ; src f 0 0 5 1 1 ; app a f 1024
+obligation 1 ; goal 1*a -5 ; rule R9 a 1 0 1
+```
+
+F(2) = 2^24 * 16 - 2^24 * 16 = 0. The products are far above 2^24:
+```accepted
+spec f 16777216 -16777216 0 16 16 ; src f 16777216 -16777216 0 16 16 ; app a f 2
+obligation 1 ; goal 1*a ; rule R9 a 1 0 1
+```
+
+#### Q19. R3 without VAR in the goal
+
+Decision: allowed. BASE and STEP then have the goal itself. Section 5.4.
+
+VAR is v and the goal is c:
+```accepted
+obligation 1 ; hyp req 1*c ; goal 1*c ; rule R1 1 1
+obligation 2 ; hyp req 1*c ; hyp guard 1*v ; goal 1*c ; rule R1 1 0 1
+obligation 3 ; hyp req 1*c ; goal 1*c ; rule R3 v 1 2
+```
+
+#### Q20. The goal of R4
+
+Decision: there is no condition on it. An `app` atom is allowed, and also a product, a cell or a sum that depends on VAR. The README says that these are refused; the kernel does not refuse
+them, and that is sound. R11 refuses to use such a goal. Sections 5.6 and 5.9.
+
+v * v >= 0 for 0 <= v < 3:
+```accepted
+mono mono$1$n$n n n ; mono mono$1$v$v v v
+obligation 1 ; hyp guard 1*v ; hyp guard -1*v 2 ; goal 1*mono$1$v$v ; rule R16 1 1 0 0 1 1
+obligation 2 ; goal 1*mono$1$v$v ; rule R4 v 3 1
+```
+
+The use of it at n:
+```refused
+mono mono$1$n$n n n ; mono mono$1$v$v v v
+obligation 1 ; hyp guard 1*v ; hyp guard -1*v 2 ; goal 1*mono$1$v$v ; rule R16 1 1 0 0 1 1
+obligation 2 ; goal 1*mono$1$v$v ; rule R4 v 3 1
+obligation 3 ; hyp guard 1*n ; hyp guard -1*n 2 ; goal 1*mono$1$n$n ; rule R11 v 2 1*n
+```
+
+#### Q22. The form W of R11
+
+Decision: a name of W may occur in the goal of BODY, and the terms are added up. W may not contain an `app` or a `mono` atom; it may contain a `cell` or a `rapp` atom, also one that
+depends on VAR. An `app` atom inside the argument of an `app` atom is refused, as in the pair form of R3. Section 5.9.
+
+goal(BODY) = n + v and W = n:
+```accepted
+obligation 1 ; hyp req 1*n ; hyp guard 1*v ; hyp guard -1*v 2 ; goal 1*n 1*v ; rule R1 1 1 0 1
+obligation 2 ; hyp req 1*n ; goal 1*n 1*v ; rule R4 v 3 1
+obligation 3 ; hyp req 1*n ; hyp guard -1*n 2 ; goal 2*n ; rule R11 v 2 1*n
+```
+
+W is a cell whose index is VAR:
+```accepted
+cell a reg 0 1*v
+obligation 1 ; hyp guard 1*v ; hyp guard -1*v 2 ; goal 1*v ; rule R1 1 0 1
+obligation 2 ; goal 1*v ; rule R4 v 3 1
+obligation 3 ; hyp guard 1*a ; hyp guard -1*a 2 ; goal 1*a ; rule R11 v 2 1*a
+```
+
+W is an `app` atom:
+```refused
+spec f 1 0 1 0 1 ; src f 1 0 1 0 1 ; app a f 1*k
+obligation 1 ; hyp guard 1*v ; hyp guard -1*v 2 ; goal 1*v ; rule R1 1 0 1
+obligation 2 ; goal 1*v ; rule R4 v 3 1
+obligation 3 ; hyp guard 1*a ; hyp guard -1*a 2 ; goal 1*a ; rule R11 v 2 1*a
+```
+
+#### Q24. I = J in R16
+
+Decision: allowed. Section 5.13.
+
+The square of a hyp:
+```accepted
+mono mono$1$a$a a a
+obligation 1 ; hyp guard 1*a ; goal 1*mono$1$a$a ; rule R16 1 1 0 1 1
+```
+
+#### Q25. Several R14 with one goal
+
+Decision: all are tried. Section 6.
+
+The case fact of obligation 2 is there, that of obligation 1 is not:
+```accepted
+cell o reg 0 1*k ; cell n reg 1 1*k ; store reg 0 1 s 7
+obligation 1 ; hyp guard -1*k 1*s -1 ; goal 1*n -1*o ; rule R14 0 0 o n
+obligation 2 ; hyp guard 1*k -1*s -1 ; goal 1*n -1*o ; rule R14 1 0 o n
+obligation 3 ; hyp guard 1*k -1*s -1 ; hyp cell 1*n -1*o ; goal 1*n -1*o ; rule R1 0 1 1
+```
+
+#### Q26. The size of one sum
+
+Decision: one R9 may have 95 certificate numbers. The kernel has room for 1024 entries in one sum, counted with repetition. Only R16 can pass it, and the verdict is then "over a limit".
+Section 5.13.
+
+Run: an R16 with 64 hyps of 13 to 15 terms and a product, 1024 entries: accepted. The same with one more term: exit 71. Finding F2 tells how to build it.
+
+#### Q27. The number of declarations
+
+Decision: 8 `spec`, 256 `app`, 64 `mono`, 64 `cell`, 32 `store`, 32 `rapp`. A name has no limit. Section 9. Each number was run at the limit and one above it.
 
 ### 11.4 Questions about output and bytes
 
-- Q4. In which order are the `assume` lines printed?
-- Q5. Which bytes may the free text contain, may it be empty, and is a missing last newline malformed?
+#### Q4. The order of the `assume` lines
+
+Decision: the first occurrence in the file. Section 1.2.
+
+The output is `assume req 1*z`, `assume ens 1*a`, `assume inv 1*z`, `proved 1`:
+```accepted
+obligation 1 ; hyp req 1*z ; hyp ens 1*a ; hyp guard 1*q ; hyp inv 1*z ; hyp req 1*z ; goal 0 ; rule R1 0 0 0 0 0 1
+```
+
+#### Q5. Bytes and empty texts
+
+Decision: section 2.1. Run: `what ` with an empty text, and a text with the bytes 255, 0 and 13: accepted. `what` without the space, a last line without a newline, a carriage return at the end
+of every line, an empty line between two obligations: malformed.
+
+### 11.5 What is not settled
+
+No question is left open. These points are decided from the source alone and were not run:
+
+- that the sums of the rules other than R16 stay below 1024 entries (computed in section 9);
+- the verdicts for a full room of the kernel (F3) were run for forms and for terms, but not for each rule that computes forms.
+
+And one point cannot be settled by any reading: whether the rules here repeat a mistake of the kernel. The mutants of P3, whose truth is known without a checker, settle it.
 
 ## 12. State of the acceptance test of P0
 
-The test has two parts.
+1. Every line kind and every rule that occurs in a `.oblig` file of the repository has a section. Checked now against the 167 tracked files: the line kinds `spec`, `src`, `app`,
+   `mono`, `cell`, `store`, `rapp`, `pair` and the rules R1, R2, R3, R4, R5, R9, R11, R12, R13, R14, R15, R16. No other occurs.
+2. A second reader decides the 27 files of `selfhost/tests/proof/accept` and at least one mutant for each rule by hand, with this document only. Not done. Nothing in section 11
+   stops it any more. The reader must not be the author of the decisions.
 
-1. Every line kind and every rule that occurs in a `.oblig` file of the repository has a section. Checked only against the sources: all line kinds and rules that they name have
-   a section here. Not checked against the `.oblig` files, because the author did not open them.
-2. A second reader decides the 27 files of `selfhost/tests/proof/accept` and at least one mutant for each rule by hand, with this document only. Not done. With the document as it
-   is, files with the second or third form of R9, with `rapp`, or with a constant store index cannot be decided with certainty (section 11.1).
+The five gaps that the plan lists are closed: `rapp` in section 3.6, R15 in 5.12, the three forms of R9 in 5.8, the numbers of declarations in section 9, the four verdicts in section 1.
 
-State of the five gaps that the plan lists:
+## 13. Findings about the kernel
 
-| Gap | State |
-|---|---|
-| 1. syntax of `rapp` | written, section 3.6. Its place in the file is open: Q8 |
-| 2. R15 | written, section 5.12 |
-| 3. three forms of R9 | base form written; for the other two only the meaning: Q21 |
-| 4. largest number of declarations | open: Q27 |
-| 5. four verdicts | written, section 1. The border between them is a proposal: Q2, Q3 |
+The kernel was not changed. F1 is a soundness fault. No other finding lets the kernel accept a false claim.
+
+### F1. A name that occurs twice in a linear form is accepted (soundness)
+
+The kernel accepts `1*a 1*a`. The README and section 2.3 say that no name repeats, and a remark in the source says that the parser refuses it. The cause: the parser asks
+whether the name before is smaller than the new one, and `ob::less` answers yes for two equal names.
+
+Most rules stay right with a repeated name, because they add the terms up. R4 does not: it compares the bound HI - 1 - VAR term by term, and each term of the hyp only has to occur
+somewhere in HI. With HI = a + b the hyp `1*a 1*a -1*v -1` passes as the bound. Then R4 claims for v < a + b what BODY shows only for v < 2a. Obligation 3 has no repeated
+name, and it is false for a = 0 and b = 1:
+```accepted
+obligation 1 ; hyp guard 1*a 1*a -1*v -1 ; hyp guard 1*v ; goal 2*a -1*v -1 ; rule R1 1 0 1
+obligation 2 ; goal 2*a -1*v -1 ; rule R4 v 1*a 1*b 1
+obligation 3 ; hyp guard 0 ; hyp guard 1*a 1*b -1 ; goal 2*a -1 ; rule R11 v 2 0
+```
+
+The right verdict is malformed, at the first hyp line.
+
+The fault can be driven to the end: this file proves -1 >= 0 without any hyp, and prints no `assume` line. a is F(0) = 0
+and b is F(1) = 1.
+
+```accepted
+spec f 0 0 0 0 1 ; src f 0 0 0 0 1 ; app a f 0 ; app b f 1
+obligation 1 ; hyp guard 1*a 1*a -1*v -1 ; hyp guard 1*v ; goal 2*a -1*v -1 ; rule R1 1 0 1
+obligation 2 ; goal 2*a -1*v -1 ; rule R4 v 1*a 1*b 1
+obligation 3 ; hyp guard 0 ; hyp guard 1*a 1*b -1 ; goal 2*a -1 ; rule R11 v 2 0
+obligation 4 ; hyp guard 0 ; hyp guard -1*a -1*b ; hyp guard 1*a ; goal 2*a -1 ; rule R9 b b 1 1 0 1 1 0 0 1 0 0
+obligation 5 ; hyp guard 0 ; hyp guard -1*a -1*b ; hyp guard -1*a -1 ; goal 2*a -1 ; rule R9 a 0 0 1 1 0 0
+obligation 6 ; hyp guard 0 ; hyp guard -1*a -1*b ; goal 2*a -1 ; rule R5 1*a 4 5
+obligation 7 ; hyp guard 0 ; goal 2*a -1 ; rule R5 1*a 1*b -1 3 6
+obligation 8 ; hyp guard 1*a ; hyp guard -1*a ; hyp guard 0 ; goal -1 ; rule R2 1 2 -2 7
+obligation 9 ; hyp guard 0 ; hyp guard 1*a ; hyp guard 1*a -1 ; goal -1 ; rule R9 a a 1 1 0 0 1 0 0 0 1 0
+obligation 10 ; hyp guard 1*a ; hyp guard 0 ; goal -1 ; rule R5 -1*a 8 9
+obligation 11 ; hyp guard 0 ; hyp guard -1*a -1 ; goal -1 ; rule R9 a a 1 1 0 1 0 0 1 0 0
+obligation 12 ; hyp guard 0 ; goal -1 ; rule R5 1*a 10 11
+obligation 13 ; hyp guard -1 ; goal -1 ; rule R1 1 0
+obligation 14 ; goal -1 ; rule R5 0 12 13
+```
+
+How far it reaches today: no linear form with a repeated name was found in the 167 tracked `.oblig` files, nor in 3411 files that the generator wrote for the 1944 tracked `.rux`
+programs (`--oblig`, `--oblig-jumps`, `--oblig-data`; runs without output are not counted). So no proof in the repository was seen to rest on it. A wrong generator or a certificate
+written by hand could use it.
+
+Proposal: refuse the line in `ob::lin` when the new name is the name before, and add the two files above as mutants. For the second checker: follow section 2.3. Until the kernel is
+corrected, these two files are a true difference in P2.
+
+### F2. A right R16 can stop the kernel with a trap
+
+An R16 inside all documented limits ends with exit 71 and without a text when its sum has more than 1024 entries (section 5.13). To build one: 64 hyps of 15 terms, hyp 2 replaced by
+a form of 3 other names, the 45 `mono` lines for the products, and I = 1, J = 2: 1026 entries. Nothing false is accepted. The largest number of terms seen in the hyps and the goal of one generated
+obligation is 120. Proposal: more room, or a message.
+
+### F3. The room for forms and terms can be full during the check
+
+The kernel has room for 270336 linear forms and 1048576 terms. The forms that R2, R9, R11, R12 and the pair form of R3 compute use the same room,
+and the kernel does not test it in time. Three files below 4 MiB end with exit 71:
+
+- 4096 obligations with 64 hyps each and rule R5, and two `cell` lines: 270337 forms in the file. The README counts 66 forms for each obligation and forgets the declarations.
+- 4096 obligations with 64 hyps each and rule R2, and two `cell` lines. The forms of the file have room, and `--print` works; the forms that R2 makes do not.
+- 4096 obligations with rule R11 and forms of 14 terms (3843433 bytes): the terms do not have room.
+
+Nothing false is accepted. The second checker reports "over a limit" for the first file, by the limit of 270336 forms in section 9. The other two are inside the limits of this
+document, so the second checker accepts them and the kernel does not. The plan allows no list of permitted differences, so the kernel must be corrected before such a file enters P2.
+
+### F4. Two malformed last lines stop the kernel with a trap
+
+```trap
+obligation 1 ; goal 0 ; rule R11 v 1
+```
+
+```trap
+mono a bbbbbbbbb c
+```
+
+The kernel reads past the end of the input: exit 71 and no text. When another obligation follows, both are malformed with a text. The right verdict is malformed.
+
+### F5. A file above 8 MiB gives exit 74 without a text
+
+Between 4 MiB and 8 MiB the message is there. Above it, the input has no room and the program ends before it can write one. The right verdict is "over a limit".
+
+### F6. A `spec` line without its `src` line is accepted at the end of the file
+
+```accepted
+spec f 1 1 0 0 1
+```
+
+The comparison of `spec` and `src` is only asked for when another line follows. The file has no obligation, so nothing false is accepted. This document says malformed (section 2.4).
+
+### F7. A space at the end of a rule line without numbers
+
+`rule R1 ` with a space at the end, and in the same way `rule R16 1 1 `, is refused and not malformed. With numbers before the space it is malformed. This document says malformed in both cases
+(section 2.1). No file is accepted because of it.
+
+### F8. Messages that do not name the fault
+
+The 65th `cell` line and the 33rd `store` line give the text for a malformed line, and the 33rd `rapp` line gives the text for a wrong `rapp`. The text for an unknown rule says "expected 'rule R1' to
+'rule R5'", although there are twelve rules.
+
+### Refusals of true claims that are not faults
+
+They matter only for an equal verdict: the bound of section 4.5 depends on the order of I and J; the first of two names with one meaning is taken; an R14 with a constant store index and a named read
+index is refused; W of R11 may not contain an `app` or a `mono` atom.
