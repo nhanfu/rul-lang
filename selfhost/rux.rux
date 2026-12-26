@@ -140,7 +140,9 @@ const OB_LFR_MAX = 64
 const G_OBET = 9287568
 const G_OBLFN = 9287569
 const G_OBJUMP = 9287570
-const OB_TOT = 9287576
+const OB_LUP = 9287576
+const OB_TOT = 9287640
+const CNT_RIGHT = 1073741824
 const LFR_LABEL = 0
 const LFR_BASE = 1
 const LFR_NV = 2
@@ -23945,13 +23947,95 @@ fn rx::ob_cnt_cmp(c0: i64) -> i64 {
 
 fn rx::ob_cnt_node(cc: i64) -> i64 {
   if cc < 0 {
-    return 0 - cc
+    return (0 - cc) & (CNT_RIGHT - 1)
   }
-  return cc
+  return cc & (CNT_RIGHT - 1)
+}
+
+fn rx::ob_cnt_iseq(cc: i64) -> i64 {
+  let op = r_toks[(r_ast[(rx::ob_cnt_node(cc) << 3) + A_TOK] << 2) + TK_KIND]
+  return i64(op == T_EQ || op == T_NE)
+}
+
+fn rx::ob_cnt_by(s: i64) -> i64 {
+  if s == 0 {
+    return 0
+  }
+  let rhs = r_ast[(s << 3) + A_B]
+  if r_toks[(r_ast[(s << 3) + A_TOK] << 2) + TK_KIND] == T_ASSIGN {
+    return rx::ob_lit(r_ast[(rhs << 3) + A_B])
+  }
+  return rx::ob_lit(rhs)
+}
+
+fn rx::ob_cnt_eq(c0: i64, body: i64) -> i64 {
+  var c = c0
+  var neg = 0
+  if c0 < 0 {
+    c = 0 - c0
+    neg = 1
+  }
+  let op = r_toks[(r_ast[(c << 3) + A_TOK] << 2) + TK_KIND]
+  let a = r_ast[(c << 3) + A_A]
+  let b = r_ast[(c << 3) + A_B]
+  if neg == 1 && r_ast[(c << 3) + A_KIND] == E_UN && op == T_BANG {
+    return rx::ob_cnt_eq(a, body)
+  }
+  if neg == 0 && r_ast[(c << 3) + A_KIND] == E_UN && op == T_BANG {
+    return rx::ob_cnt_eq(0 - a, body)
+  }
+  if r_ast[(c << 3) + A_KIND] != E_BIN {
+    return 0
+  }
+  if (op == T_ANDAND && neg == 0) || (op == T_OROR && neg == 1) {
+    let l = rx::ob_cnt_eq(a * (1 - 2 * neg), body)
+    if l != 0 {
+      return l
+    }
+    return rx::ob_cnt_eq(b * (1 - 2 * neg), body)
+  }
+  if !((op == T_EQ && neg == 1) || (op == T_NE && neg == 0)) || r_ast[(c << 3) + A_E] != Y_I64 {
+    return 0
+  }
+  var i = 0
+  loop {
+    break if !(i < 2)
+    let cc = c0 + i * CNT_RIGHT * (1 - 2 * neg)
+    let id = rx::ob_cnt_id(cc)
+    if r_ast[(id << 3) + A_KIND] == E_IDENT {
+      if rx::ob_cnt_by(rx::ob_cnt_step(body, r_ast[(id << 3) + A_TOK])) == 1 {
+        let hi = rx::ob_cnt_max(rx::ob_cnt_bd(cc))
+        if 0 <= hi && hi < 8388608 {
+          return cc
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn rx::ob_cnt_top(cc: i64, sym: i64, c0: i64) -> i64 {
+  return rx::ob_lin_sum(rx::ob_cnt_up(cc, sym), rx::ob_lin_sum(rx::ob_lin_var(sym), rx::ob_lin_const(c0), -1), 1)
+}
+
+fn rx::ob_cnt_fit(cc: i64) -> i64 {
+  let bd = rx::ob_cnt_bd(cc)
+  if r_ast[(bd << 3) + A_KIND] != E_IDENT {
+    return -1
+  }
+  let vi = rx::ob_var_find(r_ast[(bd << 3) + A_TOK])
+  if vi < 0 {
+    return -1
+  }
+  return rx::ob_lin_sum(rx::ob_lin_const(16777216), rx::ob_lin_var(r_ob[OB_VAR + 2 * vi + 1]), -1)
 }
 
 fn rx::ob_cnt_left(cc: i64) -> i64 {
   let op = r_toks[(r_ast[(rx::ob_cnt_node(cc) << 3) + A_TOK] << 2) + TK_KIND]
+  if op == T_EQ || op == T_NE {
+    return i64(-CNT_RIGHT < cc && cc < CNT_RIGHT)
+  }
   if cc < 0 {
     return i64(op == T_GT || op == T_GE)
   }
@@ -24166,7 +24250,10 @@ fn rx::ob_cnt_of(s: i64) -> i64 {
   if test == 0 {
     return 0
   }
-  let cc = rx::ob_cnt_cmp(test)
+  var cc = rx::ob_cnt_cmp(test)
+  if cc == 0 && r_ast[(s << 3) + A_KIND] == S_LOOP {
+    cc = rx::ob_cnt_eq(test, r_ast[(s << 3) + A_B])
+  }
   if cc == 0 {
     return 0
   }
@@ -24213,6 +24300,14 @@ fn rx::ob_cnt_of(s: i64) -> i64 {
       return 0
     }
   }
+  if rx::ob_cnt_iseq(cc) == 1 {
+    let nf = r_globals[G_OBNF]
+    let ok = rx::ob_nn3(rx::ob_cnt_top(cc, r_ob[OB_VAR + 2 * vi + 1], c0))
+    r_globals[G_OBNF] = nf
+    if ok == 0 {
+      return 0
+    }
+  }
   return cc
 }
 
@@ -24248,6 +24343,7 @@ fn rx::ob_lfr_push(s: i64, base: i64) -> i64 {
   r_ob[fr + LFR_NV] = r_globals[G_OBNV]
   r_ob[fr + LFR_EDGES] = 0
   r_ob[fr + LFR_INV] = r_ast[(s << 3) + A_E]
+  r_ob[OB_LUP + n] = -1
   r_ob[G_OBLFN] = n + 1
   return fr
 }
@@ -24444,6 +24540,15 @@ fn rx::ob_back(fr: i64, t: i64) -> i64 {
     r_globals[G_OBTAG] = 2
     rx::ob_fact(hrow)
     rx::ob_cnt_emit(4, cc, rx::ob_cnt_goal(cc, c0), t)
+    if rx::ob_cnt_iseq(cc) == 1 {
+      rx::ob_fact(rx::ob_cnt_up(cc, r_ob[OB_LIN + hrow * 32 + 2]))
+      let urow = r_ob[OB_LUP + (fr - OB_LFR) / 8]
+      if 0 <= urow {
+        rx::ob_ssa(urow)
+      }
+      let sym = r_ob[OB_VAR + 2 * rx::ob_var_find(r_ast[(rx::ob_cnt_id(cc) << 3) + A_TOK]) + 1]
+      rx::ob_cnt_emit(4, cc, rx::ob_cnt_up(cc, sym), t)
+    }
     r_globals[G_OBNF] = nfb
   }
   if !(inv == 0) {
@@ -24762,14 +24867,22 @@ fn rx::ob_stmt(s: i64) -> i64 {
     rx::ob_cell_clear()
     # D-P62: the counter invariant i >= c0, checked on entry
     let cc = rx::ob_cnt_of(s)
+    let eq = i64(cc != 0) * rx::ob_cnt_iseq(cc)
     var c0 = 0
     var step = 0
+    var fit = -1
     if cc != 0 {
       let ctok = r_ast[(rx::ob_cnt_id(cc) << 3) + "A_TOK"]
       let cvi = rx::ob_var_find(ctok)
       c0 = r_ob[OB_LIN + r_ob[OB_DEF + r_ob[OB_VAR + 2 * cvi + 1]] * 32 + 1]
       step = rx::ob_cnt_step(body, ctok)
       rx::ob_cnt_emit(3, cc, rx::ob_cnt_goal(cc, c0), t)
+      if eq == 1 {
+        rx::ob_cnt_emit(3, cc, rx::ob_cnt_top(cc, r_ob[OB_VAR + 2 * cvi + 1], c0), t)
+        if rx::ob_prem(rx::ob_cnt_fit(cc), rx::ob_site(t, 1), 19) == 1 {
+          fit = rx::ob_cnt_fit(cc)
+        }
+      }
       r_globals[G_OBNF] = nf0
     }
     if !(inv == 0) {
@@ -24825,6 +24938,9 @@ fn rx::ob_stmt(s: i64) -> i64 {
       urow = rx::ob_cnt_up(cc, hs)
       r_globals[G_OBTAG] = 2
       rx::ob_fact(hrow)
+      if eq == 1 {
+        rx::ob_fact(urow)
+      }
     }
     let nf3 = r_globals[G_OBNF]
     if k == "S_WHILE" {
@@ -24843,9 +24959,22 @@ fn rx::ob_stmt(s: i64) -> i64 {
         r_globals[G_OBTAG] = 2
         rx::ob_fact(hrow)
         r_globals[G_OBTAG] = 3
-        rx::ob_fact(urow)
+        if eq == 1 {
+          rx::ob_ssa(fit)
+          rx::ob_ssa(r_ob[OB_LUP + (fr - OB_LFR) / 8])
+        } else {
+          rx::ob_fact(urow)
+        }
       }
       rx::ob_stmt(bs)
+      if eq == 1 && bs == body {
+        r_globals[G_OBTAG] = 2
+        if rx::ob_prem(urow, rx::ob_site(t, 1), 19) == 1 {
+          let past = rx::ob_lin_sum(urow, rx::ob_lin_const(1), -1)
+          r_ob[OB_LUP + (fr - OB_LFR) / 8] = past
+          rx::ob_ssa(past)
+        }
+      }
       bs = r_ast[(bs << 3) + "A_NEXT"]
     }
     if rx::ob_ends_ret(body) < 2 {
