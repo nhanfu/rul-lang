@@ -41,6 +41,19 @@ A linear form LIN is one or more terms separated by a single space, or the singl
 - A non-canonical LIN is refused, not rewritten.
 - Limits: |integer| <= 2^24, at most 15 terms per LIN, at most 64 hyp lines per obligation, at most 4096 obligations.
 
+Bounds of the kernel. Every integer read from the file is |x| <= 2^24 (LIMIT). A linear form has
+at most 15 terms, so a tightened atom has at most 15 coefficients, each at most 2^24 after the division by
+its gcd d >= 1. A check sums at most 65 atoms (64 hyps and the negated goal), each weighted by a
+certificate of at most 2^24. Therefore every coefficient of the sum is below 65 * 2^24 * 2^24 < 2^55 and
+every constant is below 65 * 2^24 * (2^24 + 1) < 2^55: no intermediate value leaves i64.
+
+Region sizes follow from the same limits and from the 4 MiB input cap (INPUT_MAX; the input region
+allows 8 MiB so that main can print the clear message for a larger file). A term takes at
+least 4 bytes of input (`C*x` plus one separator or newline), so at most 2^20 terms fit (MAXTERM).
+Names are interned, so there are at most MAXTERM names plus one VAR per obligation (MAXNAME).
+An obligation has at most 64 hyps, one goal and one HI form, so MAXLIN = 4096 * 66.
+An R1 rule has at most 65 certificate coefficients, so MAXCOEF = 4096 * 66.
+
 Meaning:
 - R1 (linear, over the integers, with tightening). Let H be the hyps and g the goal. Use -g-1 (the negated goal). Tighten
   each atom a (a LIN >= 0): let d be the gcd of its variable coefficients (d = 1 when there are none); the atom becomes

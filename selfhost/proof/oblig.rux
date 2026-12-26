@@ -13,18 +13,7 @@
 #   oblig --print < F    print the parsed obligations in canonical form (round trip), exit 0.
 # A malformed file prints `oblig: line L: REASON` on stderr, nothing on stdout, and exits 1.
 #
-# Bounds (README, "Limits"). Every integer read from the file is |x| <= 2^24 (LIMIT). A linear form has
-# at most 15 terms, so a tightened atom has at most 15 coefficients, each at most 2^24 after the division by
-# its gcd d >= 1. A check sums at most 65 atoms (64 hyps and the negated goal), each weighted by a
-# certificate of at most 2^24. Therefore every coefficient of the sum is below 65 * 2^24 * 2^24 < 2^55 and
-# every constant is below 65 * 2^24 * (2^24 + 1) < 2^55: no intermediate value leaves i64.
-#
-# Region sizes follow from the same limits and from the 4 MiB input cap (INPUT_MAX; the input region
-# allows 8 MiB so that main can print the clear message for a larger file). A term takes at
-# least 4 bytes of input (`C*x` plus one separator or newline), so at most 2^20 terms fit (MAXTERM).
-# Names are interned, so there are at most MAXTERM names plus one VAR per obligation (MAXNAME).
-# An obligation has at most 64 hyps, one goal and one HI form, so MAXLIN = 4096 * 66.
-# An R1 rule has at most 65 certificate coefficients, so MAXCOEF = 4096 * 66.
+# Bounds of the numbers and of the regions: README, "Bounds of the kernel".
 module oblig
 
 cap STDIO|DIVERGE
@@ -76,6 +65,8 @@ const ST_NRAPP = 23
 # D-P76: the substitution A := L of rule R10 (the name A and the form id of L)
 const ST_SA = 24
 const ST_SL = 25
+const ST_MV = 26
+const ST_DV = 27
 
 # r_ob fields of one obligation (obligation N is at slot (N-1) * OBF)
 const OB_AO = 0
@@ -161,6 +152,7 @@ region r_fhash: i64 slot 13 min 524288 max 524288
 # D-M28: spec record F at SP_REC + 8F: [name, C1, C2, C0, V0, V1]; source record k at SRC_BASE + 8k (same layout);
 # app J at APP_BASE + 4J: [symbol, spec index, form of the argument]
 region r_spec: i64 slot 14 min 4096 max 4096
+region r_mark: i64 slot 15 min 1052672 max 1052672
 
 data d0 {
   KW_OBL = "obligation "
@@ -234,6 +226,10 @@ data d0 {
   KW_MONO = "mono "
   E_MANYMONO = "more than 64 monomials"
   E_DUPMONO = "monomial declared twice"
+  KW_MN = "mono$"
+  E_MONONAME = "a monomial must be named mono$LENGTH$A$B after its pair, LENGTH the length of A"
+  E_TWICE = "one name has two declarations"
+  E_CYCLE = "a declaration depends on its own value"
   KW_PAIR = "pair "
   E_PAIR = "a pair line needs rule R3 and the rule needs five numbers: VAR, base, step, pair base, pair step"
   KW_CELL = "cell "
@@ -1285,10 +1281,7 @@ fn ob::spec_line() -> i64 {
     ob::fail("E_MANYSP.off", "E_MANYSP.len")
   }
   let p = r_st[ST_LS] + 5
-  if p >= e {
-    ob::fail("E_TERM.off", "E_TERM.len")
-  }
-  let q = ob::tok(p, e)
+  let q = ob::tokn(p, e)
   let nm = ob::decl_name(p, q)
   if ob::spec_index(nm) >= 0 {
     ob::fail("E_DUPSPEC.off", "E_DUPSPEC.len")
@@ -1309,10 +1302,7 @@ fn ob::src_line() -> i64 {
     ob::fail("E_DECL.off", "E_DECL.len")
   }
   let p = r_st[ST_LS] + 4
-  if p >= e {
-    ob::fail("E_TERM.off", "E_TERM.len")
-  }
-  let q = ob::tok(p, e)
+  let q = ob::tokn(p, e)
   let nm = ob::decl_name(p, q)
   let base = SRC_BASE + 8 * k
   r_spec[base] = nm
@@ -1339,25 +1329,18 @@ fn ob::app_line() -> i64 {
     ob::fail("E_MANYAPP.off", "E_MANYAPP.len")
   }
   let p = r_st[ST_LS] + 4
-  if p >= e {
-    ob::fail("E_TERM.off", "E_TERM.len")
-  }
-  let q = ob::tok(p, e)
+  let q = ob::tokn(p, e)
   let sym = ob::decl_name(p, q)
   if ob::app_index(sym) >= 0 {
     ob::fail("E_DUPAPP.off", "E_DUPAPP.len")
   }
-  let p2 = q + 1
-  if p2 >= e {
-    ob::fail("E_RULEARG.off", "E_RULEARG.len")
-  }
-  let q2 = ob::tok(p2, e)
-  let f = ob::spec_index(ob::decl_name(p2, q2))
-  if f < 0 {
-    ob::fail("E_NOSPEC.off", "E_NOSPEC.len")
-  }
+  let q2 = ob::tokn(q + 1, e)
   if q2 >= e {
     ob::fail("E_RULEARG.off", "E_RULEARG.len")
+  }
+  let f = ob::spec_index(ob::decl_name(q + 1, q2))
+  if f < 0 {
+    ob::fail("E_NOSPEC.off", "E_NOSPEC.len")
   }
   r_st[ST_CP] = q2 + 1
   let form = ob::lin(e)
@@ -1368,7 +1351,6 @@ fn ob::app_line() -> i64 {
   return 0
 }
 
-# mono_index(sym): the index of the monomial declaration whose name is sym, or -1 (D-M32)
 fn ob::mono_index(sym: i64) -> i64 {
   var j = 0
   loop {
@@ -1381,7 +1363,6 @@ fn ob::mono_index(sym: i64) -> i64 {
   return -1
 }
 
-# mono_find(a, b): the monomial whose pair is {a, b} (either order), or -1 when none is declared (D-M32)
 fn ob::mono_find(a: i64, b: i64) -> i64 {
   var j = 0
   loop {
@@ -1396,9 +1377,23 @@ fn ob::mono_find(a: i64, b: i64) -> i64 {
   return -1
 }
 
-# mono_line(): `mono NAME A B` (D-M32): the monomial NAME is the product A * B. The declaration comes after the app
-# lines and before the obligations. Only the substitution of rule R2 reads the pair (sig); the product itself is
-# the generator's, as the expansion of products is (D-M21).
+fn ob::mono_named(p: i64, q: i64, e: i64) -> i64 {
+  let a = q + 1
+  let la = ob::tokn(a, e) - a
+  var k = p + 5
+  var n = 0
+  loop {
+    break if ascii::is_digit(i64(ob::at(k))) == 0 || n > LIMIT
+    n = 10 * n + i64(ob::at(k)) - 48
+    k = k + 1
+  }
+  let form = ob::is_at(p, p + 5, "KW_MN.off", "KW_MN.len") == 1 && ob::at(p + 5) != 48 && ob::at(k) == 36
+  if !form || n != la || q - k != e - a + 1 || ob::at(k + 1 + la) != 36 {
+    return 0
+  }
+  return ob::same(k + 1, la, a, la) * ob::same(k + 2 + la, e - a - la - 1, a + la + 1, e - a - la - 1)
+}
+
 fn ob::mono_line() -> i64 {
   let e = r_st[ST_LE]
   let j = r_st[ST_NMONO]
@@ -1406,32 +1401,18 @@ fn ob::mono_line() -> i64 {
     ob::fail("E_MANYMONO.off", "E_MANYMONO.len")
   }
   let p = r_st[ST_LS] + 5
-  if p >= e {
-    ob::fail("E_TERM.off", "E_TERM.len")
-  }
-  let q = ob::tok(p, e)
+  let q = ob::tokn(p, e)
+  let q2 = ob::tokn(q + 1, e)
   let sym = ob::decl_name(p, q)
   if ob::mono_index(sym) >= 0 {
     ob::fail("E_DUPMONO.off", "E_DUPMONO.len")
   }
-  let p2 = q + 1
-  if p2 >= e {
-    ob::fail("E_TERM.off", "E_TERM.len")
-  }
-  let q2 = ob::tok(p2, e)
-  let na = ob::decl_name(p2, q2)
-  let p3 = q2 + 1
-  if p3 >= e {
-    ob::fail("E_TERM.off", "E_TERM.len")
-  }
-  let q3 = ob::tok(p3, e)
-  if q3 != e {
-    ob::fail("E_TERM.off", "E_TERM.len")
-  }
-  let nb = ob::decl_name(p3, q3)
   r_spec[MONO_BASE + 3 * j] = sym
-  r_spec[MONO_BASE + 3 * j + 1] = na
-  r_spec[MONO_BASE + 3 * j + 2] = nb
+  r_spec[MONO_BASE + 3 * j + 1] = ob::decl_name(q + 1, q2)
+  r_spec[MONO_BASE + 3 * j + 2] = ob::decl_name(q2 + 1, e)
+  if ob::mono_named(p, q, e) == 0 {
+    ob::fail("E_MONONAME.off", "E_MONONAME.len")
+  }
   r_st[ST_NMONO] = j + 1
   return 0
 }
@@ -1600,7 +1581,6 @@ fn ob::rapp_line() -> i64 {
   return 0
 }
 
-# parse_r15(b): `rule R15 DIR APP` (D-P49). OB_KV = DIR, OB_B3 = APP (a declared rapp)
 fn ob::parse_r15(b: i64) -> i64 {
   let e = r_st[ST_LE]
   let s = r_st[ST_LS]
@@ -1623,8 +1603,6 @@ fn ob::parse_r15(b: i64) -> i64 {
   return 0
 }
 
-# r15(o): rule R15 DIR APP (D-P49): APP is the sum of REG[0] .. REG[LIN - 1] of its state. DIR 0: the goal is identically
-# APP - sum, DIR 1: sum - APP. A missing cell makes the check fail; the accumulators are cleared by xzero in any case.
 fn ob::r15(o: i64) -> i64 {
   let b = o * OBF
   let rb = RAPP_BASE + 4 * ob::rapp_index(r_ob[b + OB_B3])
@@ -2192,54 +2170,144 @@ fn ob::hypsin_sig(bb: i64, b: i64) -> i64 {
   return 1
 }
 
-# appvar(f, v): a term of f is an app atom whose argument has the name v (D-P14). The name test hasvar does not see
-# it, so the induction rules refuse such a term: its value depends on v without the substitution of the rule.
-fn ob::appvar(f: i64, v: i64) -> i64 {
+fn ob::marked(f: i64) -> i64 {
   let nt = r_lin[3 * f + LF_NT]
   let t0 = r_lin[3 * f + LF_T0]
   var i = 0
+  var n = 0
   loop {
     break if !(i < nt)
-    let j = ob::app_index(r_term[2 * (t0 + i) + 1])
-    if j >= 0 {
-      if ob::hasvar(r_spec[APP_BASE + 4 * j + 2], v) == 1 {
-        return 1
-      }
-    }
+    n = n + r_mark[r_term[2 * (t0 + i) + 1]]
     i = i + 1
+  }
+  return n
+}
+
+fn ob::state_marked(reg: i64, ver: i64) -> i64 {
+  var v = ver
+  var n = 0
+  loop {
+    let s = ob::store_index(reg, v - 1)
+    break if s < 0
+    let b = STORE_BASE + 6 * s
+    n = n + ob::marked(r_spec[b + 4])
+    if r_spec[b + 3] >= 0 {
+      n = n + r_mark[r_spec[b + 3]]
+    }
+    v = v - 1
+  }
+  return n
+}
+
+fn ob::settle(sym: i64, uses: i64, on: i64) -> i64 {
+  if r_mark[sym] != on && i64(uses > 0) == on {
+    r_mark[sym] = on
+    r_st[ST_MV] = 1
   }
   return 0
 }
 
-# monovar(f, v): a term of f is a monomial whose pair has the name v (D-P14, D-M21). The substitution of the rules
-# does not rewrite monomials, so such a term depends on v that the name test does not see.
-fn ob::monovar(f: i64, v: i64) -> i64 {
-  let nt = r_lin[3 * f + LF_NT]
-  let t0 = r_lin[3 * f + LF_T0]
-  var i = 0
+fn ob::flow(on: i64) -> i64 {
   loop {
-    break if !(i < nt)
-    let m = ob::mono_index(r_term[2 * (t0 + i) + 1])
-    if m >= 0 {
-      if r_spec[MONO_BASE + 3 * m + 1] == v || r_spec[MONO_BASE + 3 * m + 2] == v {
-        return 1
+    r_st[ST_MV] = 0
+    var j = 0
+    loop {
+      break if !(j < APP_MAX)
+      let a = APP_BASE + 4 * j
+      let m = MONO_BASE + 3 * j
+      let c = CELL_BASE + 4 * j
+      let r = RAPP_BASE + 4 * j
+      if j < r_st[ST_NAPP] {
+        ob::settle(r_spec[a], ob::marked(r_spec[a + 2]), on)
       }
+      if j < r_st[ST_NMONO] {
+        ob::settle(r_spec[m], r_mark[r_spec[m + 1]] + r_mark[r_spec[m + 2]], on)
+      }
+      if j < r_st[ST_NCELL] {
+        ob::settle(r_spec[c], ob::marked(r_spec[c + 3]) + ob::state_marked(r_spec[c + 1], r_spec[c + 2]), on)
+      }
+      if j < r_st[ST_NRAPP] {
+        ob::settle(r_spec[r], ob::state_marked(r_spec[r + 1], r_spec[r + 2] - 1), on)
+      }
+      j = j + 1
     }
-    i = i + 1
+    break if r_st[ST_MV] == 0
   }
   return 0
 }
 
-# dep(f, v): a term of f depends on the name v without the name test seeing it (appvar or monovar, D-P14)
-fn ob::dep(f: i64, v: i64) -> i64 {
-  if ob::appvar(f, v) == 1 {
+fn ob::put_marks(base: i64, size: i64, n: i64, to: i64) -> i64 {
+  var j = 0
+  var was = 0
+  loop {
+    break if !(j < n)
+    was = was + r_mark[r_spec[base + size * j]]
+    r_mark[r_spec[base + size * j]] = to
+    j = j + 1
+  }
+  return was
+}
+
+fn ob::mark_all(to: i64) -> i64 {
+  let n = ob::put_marks(APP_BASE, 4, r_st[ST_NAPP], to) + ob::put_marks(MONO_BASE, 3, r_st[ST_NMONO], to)
+  return n + ob::put_marks(CELL_BASE, 4, r_st[ST_NCELL], to) + ob::put_marks(RAPP_BASE, 4, r_st[ST_NRAPP], to)
+}
+
+fn ob::decls_ok() -> i64 {
+  if ob::mark_all(1) > 0 {
+    ob::fail("E_TWICE.off", "E_TWICE.len")
+  }
+  ob::flow(0)
+  if ob::mark_all(0) > 0 {
+    ob::fail("E_CYCLE.off", "E_CYCLE.len")
+  }
+  return 0
+}
+
+fn ob::spread(v: i64) -> i64 {
+  if r_st[ST_DV] != v + 1 {
+    ob::mark_all(0)
+    if r_st[ST_DV] > 0 {
+      r_mark[r_st[ST_DV] - 1] = 0
+    }
+    r_mark[v] = 1
+    r_st[ST_DV] = v + 1
+    ob::flow(1)
+  }
+  if ob::app_index(v) >= 0 || ob::mono_index(v) >= 0 || ob::cell_index(v) >= 0 || ob::rapp_index(v) >= 0 {
     return 1
   }
-  return ob::monovar(f, v)
+  return 0
 }
 
-# sortform(f): the terms of the form f (made by newform and addterm, at most 8) are put in the canonical order, names
-# strictly increasing (selection sort, in place). -1 when two terms have the same name: the caller refuses it.
+fn ob::dep(f: i64, v: i64) -> i64 {
+  return i64(ob::spread(v) == 1 || ob::marked(f) > ob::hasvar(f, v))
+}
+
+fn ob::hidden(f: i64, v: i64) -> i64 {
+  if ob::spread(v) == 1 {
+    return 1
+  }
+  let nt = r_lin[3 * f + LF_NT]
+  let t0 = r_lin[3 * f + LF_T0]
+  var i = 0
+  loop {
+    break if !(i < nt)
+    let nid = r_term[2 * (t0 + i) + 1]
+    if nid != v && r_mark[nid] == 1 {
+      let j = ob::app_index(nid)
+      if j < 0 {
+        return 1
+      }
+      if ob::dep(r_spec[APP_BASE + 4 * j + 2], v) == 1 {
+        return 1
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
 fn ob::sortform(f: i64) -> i64 {
   let nt = r_lin[3 * f + LF_NT]
   let t0 = r_lin[3 * f + LF_T0]
@@ -2276,8 +2344,6 @@ fn ob::sortform(f: i64) -> i64 {
   return 0
 }
 
-# parse_r12(b): `rule R12 I J K BODY` (D-P18), the arguments of rule R2 after a 9-byte keyword. The integers go to OB_VAR,
-# OB_B2, OB_KV and OB_BODY as in parse_r2.
 fn ob::parse_r12(b: i64) -> i64 {
   let e = r_st[ST_LE]
   let s = r_st[ST_LS]
@@ -2300,8 +2366,6 @@ fn ob::parse_r12(b: i64) -> i64 {
   return 0
 }
 
-# parse_r13(b): `rule R13 K L` (D-P25). K is the integer slack (goal = L * L + K), L the linear form to square; the
-# arguments are the rest of the line. K goes to OB_KV, the form id of L to OB_VAR. Nothing is checked here (r13 does).
 fn ob::parse_r13(b: i64) -> i64 {
   let e = r_st[ST_LE]
   let s = r_st[ST_LS]
@@ -2338,8 +2402,6 @@ fn ob::parse_r16(b: i64) -> i64 {
   return 0
 }
 
-# parse_r14(b): `rule R14 CASE DIR OLD NEW` (D-P46). CASE 0 (K < S), 1 (K > S) or 2 (K = S, the write); DIR 0 or 1 (the sign
-# of the goal); OLD and NEW are cell names. OB_KV = 2 * CASE + DIR, OB_B3 = OLD, OB_B4 = NEW.
 fn ob::parse_r14(b: i64) -> i64 {
   let e = r_st[ST_LE]
   let s = r_st[ST_LS]
@@ -2369,9 +2431,6 @@ fn ob::parse_r14(b: i64) -> i64 {
   return 0
 }
 
-# parse_r11(b): `rule R11 VAR BODY W` (D-P14, the instance of a universal fact; D-P36 makes W a linear form). VAR is the name
-# of the universal variable (it must be the variable of obligation BODY), W the linear form the variable is instantiated
-# at (a canonical LIN, to the end of the line). VAR goes to OB_VAR, BODY to OB_BODY, the form W to OB_B2.
 fn ob::parse_r11(b: i64) -> i64 {
   let e = r_st[ST_LE]
   # the keyword `rule R11` is 8 bytes, so the arguments start after the space at byte 8 (rule_args_start is for one digit)
@@ -2400,11 +2459,6 @@ fn ob::parse_r11(b: i64) -> i64 {
   return 0
 }
 
-# r11(o): rule R11 VAR BODY W (D-P14, instance of a universal fact; D-P36, W a linear form). BODY is an earlier accepted
-# obligation of rule R3 (single or pair form) whose universal variable is VAR, so it claims: for every VAR >= 0, its hyps
-# imply its goal G(VAR). Accepted when (1) the form W is a hyp of o (W >= 0, the domain of the instance), (2) every hyp of
-# BODY is a hyp of o (BODY's hyps have no dependence on VAR, see r3 and r3p), and (3) goal(o) is goal(BODY) with VAR
-# replaced by W (substlin). Then goal(o) holds under the hyps of o: the claim at W.
 fn ob::r11(o: i64) -> i64 {
   let b = o * OBF
   let body = r_ob[b + OB_BODY]
@@ -2450,7 +2504,6 @@ fn ob::r11(o: i64) -> i64 {
   return 1
 }
 
-# upperdom(hi, w): the canonical form hi - 1 - w (the domain of an instance at w below the bound hi), or -1 (D-P39)
 fn ob::upperdom(hi: i64, w: i64) -> i64 {
   let nt = r_lin[3 * hi + LF_NT]
   let t0 = r_lin[3 * hi + LF_T0]
@@ -2473,7 +2526,6 @@ fn ob::upperdom(hi: i64, w: i64) -> i64 {
   return ob::canon(raw)
 }
 
-# plainform(f): no term of f is an app atom or a monomial (a value W of a substitution has only names, D-P36)
 fn ob::plainform(f: i64) -> i64 {
   let nt = r_lin[3 * f + LF_NT]
   let t0 = r_lin[3 * f + LF_T0]
@@ -2489,8 +2541,6 @@ fn ob::plainform(f: i64) -> i64 {
   return 1
 }
 
-# canon(raw): the canonical form of raw (D-P36). Terms of raw may repeat a name; equal names are added and zero
-# coefficients dropped, then the names are put in order. -1 when more than 8 terms remain (the limit of a form).
 fn ob::canon(raw: i64) -> i64 {
   let nt = r_lin[3 * raw + LF_NT]
   let t0 = r_lin[3 * raw + LF_T0]
@@ -2573,15 +2623,11 @@ fn ob::substlin_arg(arg: i64, v: i64, w: i64) -> i64 {
   return ob::canon(raw)
 }
 
-# substlin(f, v, w): the form f with the name v replaced by the linear form w (D-P36, the substitution of R11). w must
-# not hold v and must be plain. An app of f whose argument has v becomes the declared app of the same spec fn at the
-# substituted argument (app_at, else refused). A monomial of f with v is refused (monovar). The result is canonical, or
-# -1 when any of these fails. Pass 1 fixes the target of each term in r_touch (2 slots per term), pass 2 builds the form.
 fn ob::substlin(f: i64, v: i64, w: i64) -> i64 {
   if ob::hasvar(w, v) == 1 || ob::plainform(w) == 0 {
     return -1
   }
-  if ob::monovar(f, v) == 1 {
+  if ob::hidden(f, v) == 1 {
     return -1
   }
   let nt = r_lin[3 * f + LF_NT]
@@ -2655,8 +2701,6 @@ fn ob::r2(o: i64) -> i64 {
   return ob::r2gen(o, 0)
 }
 
-# r2gen(o, img): the body of rules R2 (img = 0) and R12 (img = 1, D-P18). With img = 1 the goal of o is replaced by its
-# image under the substitution of X (xadd_sig), and a failed image is refused with the accumulator cleared.
 fn ob::r2gen(o: i64, img: i64) -> i64 {
   let b = o * OBF
   let body = r_ob[b + OB_BODY]
@@ -2700,15 +2744,10 @@ fn ob::r2gen(o: i64, img: i64) -> i64 {
   return 1
 }
 
-# r12(o): rule R12 I J K BODY (D-P18, monomial equality). Same hyps and same X as r2, but the goal of o is renamed under
-# A := L (X = A - L, see subst_of and xadd_sig, D-P76) before it is compared with goal(BODY) + K * X. Under the hyps X = 0, so the image has
-# the value of goal(o) (the same substitution as hypsin_sig). Example: from i == n, the goal i*i >= n*n becomes n*n >= n*n.
 fn ob::r12(o: i64) -> i64 {
   return ob::r2gen(o, 1)
 }
 
-# r13(o): rule R13 K L (D-P25, the square of a linear form). The kernel expands L * L itself (xprod, over the declared monomials).
-# Accepted when goal(o) - L * L - K is identically zero and K >= 0: then goal(o) = L * L + K >= 0 whatever the hyps (not read here).
 fn ob::r13(o: i64) -> i64 {
   let b = o * OBF
   let k = r_ob[b + OB_KV]
@@ -2725,9 +2764,6 @@ fn ob::r13(o: i64) -> i64 {
   return ob::xzero()
 }
 
-# hyp_is(b, s, k, ca): a hyp of the obligation at b is the case fact of the store name s against the index form k (D-P46):
-# ca 0: s - k - 1 >= 0; ca 1: k - s - 1 >= 0; ca 2: k - s >= 0; ca 3: s - k >= 0. The test is an exact sum: hyp - (a*s + c*k + k0)
-# is identically zero, with c = -a.
 fn ob::hyp_is(b: i64, s: i64, k: i64, ca: i64) -> i64 {
   var a = 1
   if ca == 1 || ca == 2 {
@@ -2754,10 +2790,6 @@ fn ob::hyp_is(b: i64, s: i64, k: i64, ca: i64) -> i64 {
   return 0
 }
 
-# r14(o): rule R14 CASE DIR OLD NEW (D-P46). OLD and NEW are cells of one region with one index form K: OLD at the version V
-# of a store (S, VAL), NEW at its version W. CASE 0 and 1 (the frame) need the case fact of K against S as a hyp; CASE 2 (the
-# write, K = S) needs the hyps K - S >= 0 and S - K >= 0. The goal must be identically NEW - OLD (DIR 0) or OLD - NEW (DIR 1)
-# for the frame, NEW - VAL or VAL - NEW for the write (xzero). The store is trusted, not checked (selfhost/proof/README.md, R14).
 fn ob::r14(o: i64) -> i64 {
   let b = o * OBF
   let cs = r_ob[b + OB_KV] / 2
@@ -2798,11 +2830,6 @@ fn ob::r14(o: i64) -> i64 {
   return ob::xzero()
 }
 
-# r3(o): rule R3 VAR BASE STEP (D-M19, induction over the naturals). Claim: for every VAR >= 0, if the hyps
-# of o hold then goal G(VAR) holds. Accepted when (1) VAR is in no hyp of o, (2) BASE and STEP are earlier
-# accepted obligations, (3) goal(BASE) = G(0) = G - a*VAR and goal(STEP) = G(VAR+1) = G + a, where a is the
-# coefficient of VAR in G, (4) the hyps of BASE are hyps of o, (5) the hyps of STEP are exactly the hyps of o,
-# the induction hypothesis G, and the fact 1*VAR (VAR >= 0).
 fn ob::r3(o: i64) -> i64 {
   let b = o * OBF
   let v = r_ob[b + OB_VAR]
@@ -2866,8 +2893,6 @@ fn ob::app_at(f: i64, arg: i64) -> i64 {
   return -1
 }
 
-# subst_arg(arg, v, c): the argument form arg with VAR v replaced by 0 (c = 0) or v + 1 (c = 1), as a new form (D-M35).
-# An argument that holds an app atom is refused (-1): its value could depend on VAR in a way this check does not follow.
 fn ob::subst_arg(arg: i64, v: i64, c: i64) -> i64 {
   let nt = r_lin[3 * arg + LF_NT]
   let t0 = r_lin[3 * arg + LF_T0]
@@ -2900,7 +2925,6 @@ fn ob::subst_arg(arg: i64, v: i64, c: i64) -> i64 {
   return id
 }
 
-# subst_reset(): clear the exact-sum accumulators touched by subst (D-M35)
 fn ob::subst_reset() -> i64 {
   var t = 0
   loop {
@@ -2913,9 +2937,6 @@ fn ob::subst_reset() -> i64 {
   return 0
 }
 
-# subst(f, v, c): the form f with VAR v replaced by 0 (c = 0) or by v + 1 (c = 1), as a new form (D-M35). An app atom
-# whose argument has v becomes the app of the same spec fn at the substituted argument, which must be declared; when
-# it is not, the result is -1. Terms are put back in the canonical order (names strictly increasing).
 fn ob::subst(f: i64, v: i64, c: i64) -> i64 {
   let nt = r_lin[3 * f + LF_NT]
   let t0 = r_lin[3 * f + LF_T0]
@@ -3000,11 +3021,6 @@ fn ob::subst(f: i64, v: i64, c: i64) -> i64 {
   return id
 }
 
-# r3p(o): rule R3 in its pair form (kind K_R3P, D-M35). The goal G(VAR) and the partner H(VAR) (OB_HI) are proved by
-# one induction on VAR >= 0: BASE and PBASE are the goals G(0) and H(0); STEP and PSTEP are the goals G(VAR + 1) and
-# H(VAR + 1) (the substitution of subst, checked by the kernel). Each STEP and PSTEP has exactly the hyps of o, both G(VAR) and
-# H(VAR) as hyps (the induction hypotheses), and the fact 1*VAR. VAR is in no hyp of o. The two claims are proved
-# together, so a step may use either one (simultaneous induction).
 fn ob::r3p(o: i64) -> i64 {
   let b = o * OBF
   let v = r_ob[b + OB_VAR]
@@ -3034,8 +3050,7 @@ fn ob::r3p(o: i64) -> i64 {
     }
     i = i + 1
   }
-  # D-P14: subst rewrites apps but not monomials, so a monomial with VAR in the goal is refused (see r3)
-  if ob::monovar(g, v) == 1 {
+  if ob::hidden(g, v) == 1 || ob::hidden(h, v) == 1 {
     return 0
   }
   let g0 = ob::subst(g, v, 0)
@@ -3081,10 +3096,6 @@ fn ob::stepin(sb: i64, b: i64, h: i64) -> i64 {
   return has1
 }
 
-# r5(o): rule R5 LIN B1 B2 (D-M19, case split on the integer atom c = LIN). Either c >= 0 or -c - 1 >= 0.
-# Accepted when BASE B1 (under c >= 0) and B2 (under -c - 1 >= 0) are earlier accepted obligations with the
-# goal of o, B1's hyps are hyps of o or c, and B2's hyps are hyps of o or -c - 1. A cell hyp (tag 5, D-P53) may be
-# a hyp of a child only: cells_backed checks it in the child, with its R14 and that R14's case fact.
 fn ob::r5(o: i64) -> i64 {
   let b = o * OBF
   let c = r_ob[b + OB_HI]
@@ -3251,9 +3262,6 @@ fn ob::evalspec(f: i64, c: i64) -> i64 {
   return q
 }
 
-# r9base(o): kind 9. A = F(c), c a constant argument (D-M35; D-P37 widens c from 0 and 1 to any constant that evalspec
-# computes): the fact A - V = 0 with V = F(c) of the spec. The certificate has the hyps, then the two derived facts of each
-# atom in the order of the goal's terms, then the negated goal: hyps + 2 * atoms + 1 coefficients.
 fn ob::r9base(o: i64) -> i64 {
   let b = o * OBF
   let a = r_ob[b + OB_VAR]
@@ -3347,8 +3355,6 @@ fn ob::r9base(o: i64) -> i64 {
   return ok
 }
 
-# r9cong(o): kind 10. A = F(LA) and B = F(LB) of one spec fn, and the hyps I and J are X >= 0 and -X >= 0 with
-# LA - LB = X: then A - B = 0, and it is a derived fact of the check.
 fn ob::r9cong(o: i64) -> i64 {
   let b = o * OBF
   let ja = ob::app_index(r_ob[b + OB_VAR])
@@ -3407,8 +3413,6 @@ fn ob::r9cong(o: i64) -> i64 {
   return ob::r9_check_x(o, fe, fne, ge)
 }
 
-# r9rec(o): kind 11. A = F(LA), B = F(LB), C = F(LC) of one spec fn with LA = LB + 1 = LC + 2, and LC >= 0 a hyp
-# of o. The derived fact is A - C1*B - C2*C - C0 = 0 (the recurrence at k = LC).
 fn ob::r9rec(o: i64) -> i64 {
   let b = o * OBF
   let ja = ob::app_index(r_ob[b + OB_VAR])
@@ -3465,8 +3469,6 @@ fn ob::r9rec(o: i64) -> i64 {
   return ob::r9_check(o, fe, fne)
 }
 
-# case_in(b, jb) (D-P51): the case fact of the R14 obligation at jb is a hyp of the obligation at b (a constant store index
-# needs none: the numbers decide). Without it a cell fact holds only where the case does, so it cannot be used at b.
 fn ob::case_in(b: i64, jb: i64) -> i64 {
   if r_ob[jb + OB_KIND] == K_R15 {
     return 1
@@ -3487,9 +3489,6 @@ fn ob::case_in(b: i64, jb: i64) -> i64 {
   return ob::hyp_is(b, r_spec[sb + 3], r_spec[cb + 3], cs)
 }
 
-# cells_backed(o) (D-P47): each hyp of o tagged cell is the goal of an accepted rule R14 obligation before o (the frame or the
-# write of a store), and that R14 case fact is a hyp of o too (D-P51). The kernel takes a cell hyp without a check of its
-# own, so the link to R14 and its case are checked here.
 fn ob::cells_backed(o: i64) -> i64 {
   let b = o * OBF
   var i = 0
@@ -3977,6 +3976,7 @@ entry fn main() -> i64 {
     break if r_st[ST_POS] == n
     ob::item()
   }
+  ob::decls_ok()
   if pmode == 1 {
     ob::print_all()
     sys_exit(0)
