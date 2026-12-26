@@ -766,9 +766,9 @@ The file is over a limit when one of these is passed. "Message" is the text of t
 | `spec` lines (and as many `src` lines) | 8 `[Q27]` | `more than 8 spec functions` |
 | `app` lines | 256 `[Q27]` | `more than 256 apps` |
 | `mono` lines | 64 `[Q27]` | `more than 64 monomials` |
-| `cell` lines | 64 `[Q27]` | `a cell or store line is malformed, repeated, or out of order` |
-| `store` lines | 32 `[Q27]` | the same text as for `cell` |
-| `rapp` lines | 32 `[Q27]` | `rapp needs a name, a region, a state and a constant LIN, all declared once` |
+| `cell` lines | 64 `[Q27]` | `more than 64 cells` `[F8]` |
+| `store` lines | 32 `[Q27]` | `more than 32 stores` `[F8]` |
+| `rapp` lines | 32 `[Q27]` | `more than 32 rapps` `[F8]` |
 | certificate numbers of the whole file | 270336 = 4096 * 66 | `more than 270336 certificate coefficients` |
 | entries of the sum of one R16 | 1024 `[Q26]` | `the sum of rule R16 has more than 1024 terms`, with the line of the rule `[F2]` |
 
@@ -1445,10 +1445,13 @@ malformed in both cases (section 2.1). No file was accepted because of it.
 Corrected: malformed, with `certificate coefficient is not a natural number`, the text for a space after the numbers. `rule R1` without a space is still refused, for the wrong count.
 Tests: `space_r1`, `space_r9`, `space_r16`.
 
-### F8. Messages that do not name the fault
+### F8. Messages that did not name the fault
 
-The 65th `cell` line and the 33rd `store` line give the text for a malformed line, and the 33rd `rapp` line gives the text for a wrong `rapp`. The text for an unknown rule says "expected 'rule R1' to
+The 65th `cell` line and the 33rd `store` line gave the text for a malformed line, and the 33rd `rapp` line gave the text for a wrong `rapp`. The text for an unknown rule said "expected 'rule R1' to
 'rule R5'", although there are twelve rules.
+
+Corrected: `more than 64 cells`, `more than 32 stores`, `more than 32 rapps`, and `expected a rule: R1 to R5, R9, or R11 to R16`. The limit is tested before the rest of the line, as for `app`
+and `mono`. Tests: `cells_65`, `stores_33`, `rapps_33`, `rule_unknown`.
 
 ### Refusals of true claims that are not faults
 
