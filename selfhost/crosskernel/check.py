@@ -10,6 +10,9 @@ OBLIGATION_LIMIT = 4096
 CERTIFICATE_LIMIT = 270336
 DECLARATION_LIMIT = {"spec": 8, "app": 256, "mono": 64, "cell": 64, "store": 32, "rapp": 32}
 ELEMENT_LIMIT = 16
+SCALE_LIMIT = 2 ** 28
+ARGUMENT_LIMIT = 1024
+ENTRY_LIMIT = 1024
 
 TAGS = ("req", "inv", "guard", "ssa", "cell", "ens")
 LISTED_TAGS = ("req", "inv", "ens")
@@ -25,6 +28,7 @@ class Stop(Exception):
         Exception.__init__(self, condition)
         self.verdict = verdict
         self.condition = condition
+        self.line = None
 
 
 class Refused(Exception):
@@ -74,6 +78,14 @@ def negated(value):
 
 def factor_of(value, name):
     return dict(value[0]).get(name, 0)
+
+
+def without(value, name):
+    return tuple((other, factor) for other, factor in value[0] if other != name), value[1]
+
+
+def replaced(value, name, new):
+    return add(without(value, name), new, factor_of(value, name))
 
 
 def names_of(value):
@@ -444,6 +456,18 @@ def contradiction(certificate, atoms):
 class Judge:
     def __init__(self, file):
         self.file = file
+        self.products = {}
+        for name, pair in file.monos.items():
+            self.products.setdefault(frozenset(pair), name)
+        self.applications = {}
+        for name, value in file.apps.items():
+            self.applications.setdefault(value, name)
+        self.reads = {}
+        for name, value in file.cells.items():
+            self.reads.setdefault(value, name)
+        self.specs = {spec[0]: spec[1:] for spec in file.specs}
+        self.dependence = {}
+        self.cell_goals = {}
 
     def run(self):
         for item in self.file.obligations:
@@ -451,22 +475,357 @@ class Judge:
                 getattr(self, "judge_" + item.rule)(item, *item.arguments)
                 self.cells_supported(item)
                 item.accepted = True
+                if item.rule in ("R14", "R15"):
+                    self.cell_goals.setdefault(item.goal, []).append(item)
             except Refused as fault:
                 item.reason = str(fault)
+            except Stop as stop:
+                stop.line = item.line
+                raise
         return all(item.accepted for item in self.file.obligations)
 
     def cells_supported(self, item):
+        facts = item.facts()
         for tag, value in item.hyps:
             if tag == "cell":
-                need(any(self.supports(other, value) for other in self.file.obligations[:item.index - 1]), "cell.supported")
+                need(any(self.supports(other, facts) for other in self.cell_goals.get(value, ())), "cell.supported")
 
-    def supports(self, other, value):
-        return other.accepted and other.rule in ("R14", "R15") and other.goal == value
+    def supports(self, other, facts):
+        try:
+            if other.rule == "R14":
+                need(all(fact in facts for fact in self.case_facts(other)), "cell.case-fact")
+            return True
+        except Refused:
+            return False
+
+    def case_facts(self, item):
+        case, direction, old, new = item.arguments
+        region, before, place = self.file.cells[old]
+        index = self.file.stores[region, before][0]
+        if not index[0]:
+            return []
+        if case == 0:
+            return [add(add(index, place, -1), number(-1))]
+        if case == 1:
+            return [add(add(place, index, -1), number(-1))]
+        return [add(place, index, -1), add(index, place, -1)]
+
+    def earlier(self, item, index, kinds=None):
+        need(index >= 1, "body.positive")
+        need(index < item.index, "body.earlier")
+        body = self.file.obligations[index - 1]
+        need(body.accepted, "body.accepted")
+        if kinds is None:
+            need(body.rule != "R3", "body.not-r3")
+            need(body.rule != "R4", "body.not-r4")
+        else:
+            need(body.rule in kinds, "body.for-all")
+        return body
+
+    def depends(self, node, name):
+        if node == name:
+            return True
+        key = node, name
+        if key not in self.dependence:
+            self.dependence[key] = any(self.depends(other, name) for other in depends_directly(self.file, node))
+        return self.dependence[key]
+
+    def lin_depends(self, value, name):
+        return any(self.depends(other, name) for other in names_of(value))
+
+    def declared(self, name):
+        file = self.file
+        return name in file.apps or name in file.monos or name in file.cells or name in file.rapps
+
+    def product(self, left, right, scale):
+        total = {}
+
+        def put(name, factor):
+            total[name] = total.get(name, 0) + factor
+
+        for factor in [factor for name, factor in left[0]] + [left[1]]:
+            need(abs(scale * factor) <= SCALE_LIMIT, "product.scale")
+        for name, factor in left[0]:
+            for other, other_factor in right[0]:
+                together = self.products.get(frozenset((name, other)))
+                need(together is not None, "product.declared")
+                if together is not None:
+                    put(together, factor * other_factor)
+            put(name, factor * right[1])
+        for other, other_factor in right[0]:
+            put(other, left[1] * other_factor)
+        return lin(total, left[1] * right[1])
+
+    def equality(self, item, first, second):
+        self.hyp_number(item, first, "equality.first")
+        self.hyp_number(item, second, "equality.second")
+        value = item.hyps[first - 1][1]
+        need(add(value, item.hyps[second - 1][1]) == ZERO, "equality.opposite")
+        name = next((name for name, factor in value[0] if factor == 1), None)
+        if name is None:
+            return value, None, None
+        return value, name, add(variable(name), value, -1)
+
+    def hyp_number(self, item, index, condition):
+        need(1 <= index, condition + "-low")
+        need(index <= len(item.hyps), condition + "-high")
+
+    def image(self, value, name, new):
+        total = number(value[1])
+        for other, factor in value[0]:
+            if other == name:
+                total = add(total, new, factor)
+            elif name in self.file.monos.get(other, ()):
+                left, right = (new if side == name else variable(side) for side in self.file.monos[other])
+                total = add(total, self.product(left, right, factor), factor)
+            else:
+                total = add(total, variable(other), factor)
+        return total
+
+    def image_or_none(self, value, name, new):
+        try:
+            return self.image(value, name, new)
+        except Refused:
+            return None
+
+    def body_hyps_or_images(self, item, body, name, new):
+        facts = item.facts()
+        missing = body.facts() - facts
+        if missing:
+            images = set()
+            if name is not None:
+                images = {self.image_or_none(value, name, new) for value in facts}
+            need(missing <= images, "equality.hyps")
+
+    def inherited(self, item, body):
+        need(body.facts() <= item.facts(), "body.hyps")
+
+    def substituted(self, value, name, new, condition):
+        total = number(value[1])
+        for other, factor in value[0]:
+            if other == name:
+                total = add(total, new, factor)
+                continue
+            if other in self.file.apps:
+                function, argument = self.file.apps[other]
+                if factor_of(argument, name):
+                    inner = [kind for kind in names_of(argument) if kind in self.file.apps]
+                    need(not inner, condition + ".app-in-app")
+                    found = self.applications.get((function, replaced(argument, name, new)))
+                    need(found is not None, condition + ".app-declared")
+                    if found is None:
+                        continue
+                    other = found
+            total = add(total, variable(other), factor)
+        return total
+
+    def only_through_apps(self, value, name, condition):
+        for other in names_of(value):
+            if other in self.file.apps:
+                inner = names_of(self.file.apps[other][1])
+                need(not any(kind != name and self.depends(kind, name) for kind in inner), condition + ".nested")
+            elif other != name:
+                need(not self.depends(other, name), condition + ".through")
+
+    def spec_value(self, function, argument):
+        need(argument >= 0, "value.negative")
+        need(argument <= ARGUMENT_LIMIT, "value.argument")
+        first, second, constant, before, value = self.specs[function]
+        if argument <= 0:
+            return before
+        for step in range(argument - 1):
+            before, value = value, first * value + second * before + constant
+            need(abs(value) <= NUMBER_LIMIT, "value.bound")
+        return value
+
+    def certified(self, item, extra, last=()):
+        atoms = [tightened(value) for tag, value in item.hyps]
+        atoms += extra + [tightened(negated(item.goal))] + list(last)
+        need(len(item.certificate) == len(atoms), item.rule + ".count")
+        contradiction(item.certificate, atoms)
 
     def judge_R1(self, item):
-        need(len(item.certificate) == len(item.hyps) + 1, "R1.count")
-        atoms = [tightened(value) for tag, value in item.hyps]
-        contradiction(item.certificate, atoms + [tightened(negated(item.goal))])
+        self.certified(item, [])
+
+    def judge_R2(self, item, first, second, scale, index):
+        value, name, new = self.equality(item, first, second)
+        body = self.earlier(item, index)
+        need(add(add(item.goal, body.goal, -1), value, -scale) == ZERO, "R2.goal")
+        self.body_hyps_or_images(item, body, name, new)
+
+    def judge_R12(self, item, first, second, scale, index):
+        value, name, new = self.equality(item, first, second)
+        body = self.earlier(item, index)
+        need(name is not None, "R12.name")
+        goal = item.goal if name is None else self.image(item.goal, name, new)
+        need(add(add(goal, body.goal, -1), value, -scale) == ZERO, "R12.goal")
+        self.body_hyps_or_images(item, body, name, new)
+
+    def judge_R3(self, item, name, *indices):
+        need(not self.declared(name), "R3.declared")
+        need(not any(self.lin_depends(value, name) for tag, value in item.hyps), "R3.hyps-free")
+        bodies = [self.earlier(item, index) for index in indices]
+        if item.pair is None:
+            others = [other for other in names_of(item.goal) if other != name]
+            need(not any(self.depends(other, name) for other in others), "R3.goal-plain")
+            claims = [item.goal]
+            starts = [without(item.goal, name)]
+            steps = [add(item.goal, number(factor_of(item.goal, name)))]
+            base, step = bodies[:1], bodies[1:]
+        else:
+            claims = [item.goal, item.pair]
+            for claim in claims:
+                self.only_through_apps(claim, name, "R3")
+            starts = [self.substituted(claim, name, ZERO, "R3") for claim in claims]
+            following = add(variable(name), number(1))
+            steps = [self.substituted(claim, name, following, "R3") for claim in claims]
+            base, step = [bodies[0], bodies[2]], [bodies[1], bodies[3]]
+        need(base[0].goal == starts[0], "R3.base-goal")
+        need(step[0].goal == steps[0], "R3.step-goal")
+        if item.pair is not None:
+            need(base[1].goal == starts[1], "R3.pair-base-goal")
+            need(step[1].goal == steps[1], "R3.pair-step-goal")
+        for body in base:
+            self.inherited(item, body)
+        allowed = item.facts() | set(claims) | {variable(name)}
+        for body in step:
+            self.exact_hyps(body, allowed, "R3")
+
+    def exact_hyps(self, body, allowed, condition):
+        facts = body.facts()
+        need(facts <= allowed, condition + ".extra-hyp")
+        need(allowed <= facts, condition + ".missing-hyp")
+
+    def judge_R4(self, item, name, bound, index):
+        need(not self.declared(name), "R4.declared")
+        need(not any(self.lin_depends(value, name) for tag, value in item.hyps), "R4.hyps-free")
+        need(not self.lin_depends(bound, name), "R4.bound-free")
+        body = self.earlier(item, index)
+        need(body.goal == item.goal, "R4.goal")
+        below = add(add(bound, number(-1)), variable(name), -1)
+        self.exact_hyps(body, item.facts() | {variable(name), below}, "R4")
+
+    def judge_R5(self, item, split, first, second):
+        facts = item.facts()
+        for index, case in ((first, split), (second, negated(split))):
+            body = self.earlier(item, index)
+            need(body.goal == item.goal, "R5.goal")
+            for tag, value in body.hyps:
+                need(value in facts or value == case or tag == "cell", "R5.hyp")
+
+    def judge_R9(self, item, *arguments):
+        names = [word for word in arguments if isinstance(word, str)]
+        for name in names:
+            need(name in self.file.apps, "R9.app")
+        if len(names) == 1:
+            self.certified(item, self.base_facts(item, names[0]))
+        elif len(names) == 2:
+            self.certified(item, self.equal_facts(item, *arguments))
+        else:
+            self.certified(item, self.recurrence_facts(item, *names))
+
+    def base_facts(self, item, name):
+        need(name in names_of(item.goal), "R9.in-goal")
+        facts = []
+        for other in names_of(item.goal):
+            if other in self.file.apps:
+                facts += self.value_facts(other)
+        return facts
+
+    def value_facts(self, name):
+        function, argument = self.file.apps[name]
+        need(not argument[0], "R9.constant-argument")
+        value = number(self.spec_value(function, argument[1]))
+        return [add(variable(name), value, -1), add(value, variable(name), -1)]
+
+    def equal_facts(self, item, left, right, first, second):
+        function, argument = self.file.apps[left]
+        other_function, other_argument = self.file.apps[right]
+        need(function == other_function, "R9.same-function")
+        self.hyp_number(item, first, "R9.first")
+        self.hyp_number(item, second, "R9.second")
+        value = item.hyps[first - 1][1]
+        need(value == add(argument, other_argument, -1), "R9.equal-arguments")
+        need(add(value, item.hyps[second - 1][1]) == ZERO, "R9.opposite")
+        facts = [add(variable(left), variable(right), -1), add(variable(right), variable(left), -1)]
+        if not other_argument[0]:
+            facts += self.value_facts(right)
+        return facts
+
+    def recurrence_facts(self, item, top, middle, low):
+        function, argument = self.file.apps[low]
+        for name, step in ((middle, 1), (top, 2)):
+            other_function, other_argument = self.file.apps[name]
+            need(other_function == function, "R9.one-function")
+            need(other_argument == add(argument, number(step)), "R9.step")
+        need(argument in item.facts(), "R9.not-negative")
+        first, second, constant = self.specs[function][:3]
+        value = add(add(variable(top), variable(middle), -first), variable(low), -second)
+        value = add(value, number(-constant))
+        return [value, add(ZERO, value, -1)]
+
+    def judge_R11(self, item, name, index, new):
+        body = self.earlier(item, index, ("R3", "R4"))
+        need(body.arguments[0] == name, "R11.variable")
+        need(not factor_of(new, name), "R11.value-plain")
+        need(not any(other in self.file.apps for other in names_of(new)), "R11.value-app")
+        need(not any(other in self.file.monos for other in names_of(new)), "R11.value-mono")
+        facts = item.facts()
+        need(new in facts, "R11.not-negative")
+        if body.rule == "R4":
+            need(add(add(body.arguments[1], number(-1)), new, -1) in facts, "R11.below")
+        self.inherited(item, body)
+        self.only_through_apps(body.goal, name, "R11")
+        for other in names_of(body.goal):
+            argument = self.file.apps.get(other, (None, ZERO))[1]
+            if factor_of(argument, name):
+                need(not any(kind in self.file.monos for kind in names_of(argument)), "R11.mono-in-app")
+        need(item.goal == self.substituted(body.goal, name, new, "R11"), "R11.goal")
+
+    def judge_R13(self, item, rest, root):
+        need(rest >= 0, "R13.rest")
+        square = self.product(root, root, -1)
+        need(add(item.goal, square, -1) == number(rest), "R13.goal")
+
+    def judge_R14(self, item, case, direction, old, new):
+        region, before, place = self.file.cells[old]
+        other_region, after, other_place = self.file.cells[new]
+        need(region == other_region, "R14.region")
+        need(place == other_place, "R14.index")
+        need((region, before) in self.file.stores, "R14.store")
+        need(after == before + 1, "R14.version")
+        index, value = self.file.stores[region, before]
+        if index[0]:
+            facts = item.facts()
+            for fact in self.case_facts(item):
+                need(fact in facts, "R14.case-fact")
+        else:
+            need(not place[0], "R14.constant-index")
+            order = (place[1] > index[1]) + 2 * (place[1] == index[1])
+            need(case == order, "R14.constant-case")
+        claim = add(variable(new), value if case == 2 else variable(old), -1)
+        need(item.goal == (add(ZERO, claim, -1) if direction else claim), "R14.goal")
+
+    def judge_R15(self, item, direction, name):
+        region, version, count = self.file.rapps[name]
+        claim = variable(name)
+        for position in range(count):
+            read = self.reads.get((region, version, number(position)))
+            need(read is not None, "R15.cell")
+            if read is not None:
+                claim = add(claim, variable(read), -1)
+        need(item.goal == (add(ZERO, claim, -1) if direction else claim), "R15.goal")
+
+    def judge_R16(self, item, first, second):
+        self.hyp_number(item, first, "R16.first")
+        self.hyp_number(item, second, "R16.second")
+        need(len(item.certificate) == len(item.hyps) + 2, "R16.count")
+        left, right = item.hyps[first - 1][1], item.hyps[second - 1][1]
+        result = self.product(left, right, item.certificate[-1])
+        entries = sum(len(value[0]) for tag, value in item.hyps) + len(item.goal[0])
+        entries += (len(left[0]) + 1) * (len(right[0]) + 1) - 1
+        limit(entries <= ENTRY_LIMIT, "R16.entries")
+        self.certified(item, [], [result])
 
 
 def printed(file):
@@ -524,11 +883,12 @@ def check(data, only_print=False):
             return "accepted", assumed(file) + "proved %d\n" % len(file.obligations), "", file
         return "refused", "", explained(file), file
     except Stop as stop:
-        line = reader.position + 1 if reader else 0
+        line = stop.line or (reader.position + 1 if reader else 0)
         return stop.verdict, "", "check: line %d: %s: %s\n" % (line, stop.verdict, stop.condition), None
 
 
 def main():
+    sys.setrecursionlimit(5000)
     if sys.argv[1:] not in ([], ["--print"]):
         sys.stderr.write("usage: check.py [--print] < FILE\n")
         return 15
