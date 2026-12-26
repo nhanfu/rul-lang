@@ -1,6 +1,7 @@
 # Plan: the cost cases that are missing or weak
 
-Status: plan. Written 2026-12-26 at head `318fbc49`. No compiler, checker, test or example file was changed for it. Background: `crosskernel-and-cost.md` (Part B and the decisions),
+Status: done, steps S1 to S5, with the decisions U1 to U10 as recommended. The text below is the plan as it was written; the result is in `cost-clauses.md` and in D-P99 to D-P102 of `rux-proof.md`.
+Written 2026-12-26 at head `318fbc49`. No compiler, checker, test or example file was changed for it. Background: `crosskernel-and-cost.md` (Part B and the decisions),
 `cost-format.md` (the certificate), `cost-clauses.md` (the language), `crosskernel-lean.md` (the Lean checker).
 
 The proof kernel `selfhost/proof/oblig.rux` stays frozen. Nothing below asks to change it.

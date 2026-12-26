@@ -2707,3 +2707,9 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   `invariant math::min(i, n) <= n && 0 <= x && x <= 2` with x = 7 was `proved 52`, and the program read outside its region. A program without ghost functions is touched through the square
   lemma: `invariant y * y <= 81 && x <= 2`. The parts are now kept in a table of their own (`ob_hold`). Tests: `selfhost/cost/lost/`, and `random_paths.py` with square parts finds it too.
   One accepted program had a certificate with a missing part: `cost/ghost/ok_invariant.rux`, 28 obligations before and 30 after. No other program of the repository changes.
+- D-P102 (plan `cost-coverage.md`, M2 to M4). When no rule shows a goal with `pow2`, the generator tries products of two hyps (rule R16). For a goal R - t * pow2(k + 1) and a fact
+  R - s * pow2(k) it shows s - 2 * t >= 0 and multiplies it with pow2(k) >= 0, and t with 2 * pow2(k) - pow2(k + 1) >= 0. For `pow2(0)` in a product it multiplies with 1 - pow2(0) >= 0;
+  the generator does not replace it by 1, so nothing is added to the trust. For a goal k <= ilog2(n) it writes the induction of `packages/math/laws/le_ilog2.oblig` into the certificate of the
+  program (rules R3, R9, R11, R5) and uses it. No rule and no law is added to a checker. The general steps are written once per file and once per logarithm.
+  This runs only where the program was refused before. Tests: `selfhost/cost/log/`. Only refused programs change their message: `log/open_search` (`requires 0 <= n`) is refused because the
+  bound of the iterations may be below 0, no longer because of the iterations: inside the loop n is at least 1, so that part is now shown.

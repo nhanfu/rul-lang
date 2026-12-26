@@ -43,6 +43,19 @@ When E is not over the parameters, for example `while j < i ... iterations q <= 
 The generator takes M from the facts it knows there (`i < n` gives `n - 1`), and the kernel proves q + 1 <= M and M >= 0. So a triangle of loops costs the full rectangle of its
 largest inner loop, and `requires 0 <= n` is not enough for `n - 1`: write `requires 1 <= n`, or `iterations q <= n`.
 
+A loop that halves a value can have a logarithmic bound. The invariant states the product with `pow2(k)`, and the generator finds the steps:
+
+```
+fn search(key: i64, n: i64) -> i64
+  requires 1 <= n && n <= 64
+  cost 4 * math::ilog2(n) + 8
+...
+  while lo < hi @bound(20) iterations k <= math::ilog2(n) + 1 invariant 0 <= lo && lo <= hi && hi <= n && (hi - lo) * math::pow2(k) <= n {
+```
+
+The arms of an `if` at the end of the body may assign the same variable. `ilog2(0)` has no value, so the function needs `requires 1 <= n`, or the clauses use `math::ilog2(math::max(n, 1))`.
+With `continue` in place of `else` the clause is `6 * math::ilog2(n) + 10`: the statement after the `if` is counted for both arms. Examples: `selfhost/cost/log/ok_*.rux`.
+
 ## 5. Refused in a function with `cost`
 
 `new`, `grow`, `free`, `drop`, `sys_*`, threads, channels, coroutines, foreign functions, a call through a function table, a loop without `@bound`, records and struct values,
@@ -53,7 +66,5 @@ a run with more frames ends with exit code 78, and the claim is about the steps 
 
 ## 6. Not supported
 
-- Binary search and other loops with a logarithmic bound. The clauses are read and checked, but the generator does not find the products with `pow2(k)`. After an `if` that assigns the
-  same variable in both branches it knows nothing about the variable, so the invariant `0 <= lo && lo <= hi && hi <= n` is refused; with `continue` in place of `else` it is proved.
 - A right clause may be refused: the generator tries a fixed order of cases for `math::max`. In 400 random programs with three nested loops about 6 of 100 right clauses are refused.
   A clause that is too small is never accepted.
