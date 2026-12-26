@@ -1,0 +1,42 @@
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from report import Report
+
+ROOT = Path(__file__).resolve().parents[2]
+report = Report("extension")
+electron = Path(os.environ.get("CODE_BINARY") or Path(shutil.which("code") or "/").resolve().parents[1] / "code")
+if not report.check("VS Code and xvfb-run are installed", electron.is_file() and shutil.which("xvfb-run"), str(electron)):
+    report.finish()
+with tempfile.TemporaryDirectory(prefix="rux-code-") as work:
+    folder = Path(work) / "project"
+    (folder / ".vscode").mkdir(parents=True)
+    (folder / ".vscode/settings.json").write_text('{ "rux.python": "/bin/false", "rux.home": "/nowhere" }\n')
+    shutil.copy(ROOT / "selfhost/tests/proof/bad_and_index.rux", folder)
+    (folder / "a.rul").write_text("cap 0x0\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ELECTRON_", "VSCODE_"))}
+    env |= {"HOME": work, "RUX_EDITOR_WORK": str(folder), "RUX_EXTENSION": str(ROOT / "editors/vscode")}
+    env.pop("RUX_HOME", None)
+    command = [
+        "xvfb-run", "-a", str(electron), str(folder), "--no-sandbox", "--disable-gpu", "--disable-updates",
+        "--skip-welcome", "--skip-release-notes", "--disable-workspace-trust", "--disable-telemetry",
+        f"--user-data-dir={work}/data", f"--extensions-dir={work}/extensions",
+        f"--extensionDevelopmentPath={ROOT}/editors/vscode",
+        f"--extensionTestsPath={ROOT}/editors/tests/extension_host.cjs",
+    ]
+    try:
+        run = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
+        output = run.stdout + run.stderr
+    except subprocess.TimeoutExpired as error:
+        output = f"no end within 120 s {error.stdout} {error.stderr}"
+    result = folder / "result"
+    if report.check("the test ran inside VS Code", result.exists(), output[-1500:]):
+        for line in result.read_text().splitlines():
+            print(line)
+            report.passed += line.startswith("PASS")
+            report.failed += line.startswith("FAIL")
+report.finish()
