@@ -24640,13 +24640,63 @@ fn rx::ob_jump(s: i64) -> i64 {
   return 0
 }
 
-fn rx::ob_sw_enum(arm: i64, n: i64) -> i64 {
+fn rx::ob_case(uen: i64, lab: i64) -> i64 {
+  r_globals[G_SWUNI] = uen
+  let v = rx::case_value(lab)
+  r_globals[G_SWUNI] = -1
+  return v
+}
+
+fn rx::ob_uni_index(e: i64, ri: i64) -> i64 {
+  let rtok = r_ast[(r_ast[(e << 3) + A_A] << 3) + A_TOK]
+  let it = r_ast[(e << 3) + A_B]
+  let idx = rx::ob_expr(it, 0, 1)
+  let n = rx::ob_cval(r_regs[(ri << 3) + R_HI])
+  var nm = 0
+  if r_ast[(it << 3) + A_KIND] == E_IDENT {
+    nm = r_ast[(it << 3) + A_TOK]
+  }
+  rx::ob_setp(rtok, n)
+  rx::ob_emit(1, r_ast[(it << 3) + A_TOK], idx, nm)
+  rx::ob_setp(rtok, n)
+  rx::ob_emit(1, r_ast[(it << 3) + A_TOK], rx::ob_lin_sum(rx::ob_lin_const(n - 1), idx, -1), nm)
+  return 0
+}
+
+fn rx::ob_uni_names(lab: i64) -> i64 {
+  if r_ast[(lab << 3) + A_KIND] != E_CALL {
+    return 0
+  }
+  var pa = r_ast[(lab << 3) + A_A]
+  loop {
+    break if pa == 0
+    let tok = r_ast[(pa << 3) + A_TOK]
+    rx::ob_var_add(tok, rx::ob_sym(1, tok, rx::ob_nextver()))
+    pa = r_ast[(pa << 3) + A_NEXT]
+  }
+  return 0
+}
+
+fn rx::ob_uni_store(lhs: i64, rhs: i64, ri: i64) -> i64 {
+  rx::ob_uni_index(lhs, ri)
+  if r_ast[(rhs << 3) + A_KIND] == E_CALL {
+    var pa = r_ast[(rhs << 3) + A_A]
+    loop {
+      break if pa == 0
+      rx::ob_expr(pa, 0, 1)
+      pa = r_ast[(pa << 3) + A_NEXT]
+    }
+  }
+  return 0
+}
+
+fn rx::ob_sw_enum(arm: i64, n: i64, uni: i64) -> i64 {
   var a = arm
   var en = -1
   loop {
     break if a == 0
     let lab = r_ast[(a << 3) + A_A]
-    if r_ast[(lab << 3) + A_KIND] != E_IDENT {
+    if r_ast[(lab << 3) + A_KIND] != E_IDENT && uni == 0 {
       return 0
     }
     let e = rx::enum_find(r_ast[(lab << 3) + A_TOK])
@@ -24668,19 +24718,25 @@ fn rx::ob_switch(s: i64) -> i64 {
   let els = r_ast[(s << 3) + A_C]
   let n = r_ast[(s << 3) + A_D]
   var fall = r_ast[(s << 3) + A_E]
-  if 0 <= rx::union_of(scr) {
-    rx::failt(t, "K_OB_E1.off", "K_OB_E1.len")
+  let ur = rx::union_of(scr)
+  var uen = -1
+  var sel = 0
+  if 0 <= ur {
+    uen = r_regs[(ur << 3) + R_OWNER] - 1
+    rx::check_union_arms(s, uen)
+    rx::ob_uni_index(scr, ur)
+    sel = rx::ob_opaque()
+  } else {
+    sel = rx::ob_expr(scr, 0, 1)
   }
-  r_globals[G_SWUNI] = -1
-  let sel = rx::ob_expr(scr, 0, 1)
   let nf0 = r_globals[G_OBNF]
   let nv0 = r_globals[G_OBNV]
   var a = r_ast[(s << 3) + A_B]
-  var lo = rx::case_value(r_ast[(a << 3) + A_A])
+  var lo = rx::ob_case(uen, r_ast[(a << 3) + A_A])
   var hi = lo
   loop {
     break if a == 0
-    let v = rx::case_value(r_ast[(a << 3) + A_A])
+    let v = rx::ob_case(uen, r_ast[(a << 3) + A_A])
     if v < lo {
       lo = v
     }
@@ -24691,9 +24747,9 @@ fn rx::ob_switch(s: i64) -> i64 {
   }
   a = r_ast[(s << 3) + A_B]
   if fall == 0 {
-    fall = rx::ob_sw_enum(a, n)
+    fall = rx::ob_sw_enum(a, n, i64(0 <= uen))
     if fall == 0 {
-      if hi - lo + 1 != n {
+      if hi - lo + 1 != n || 0 <= uen {
         rx::failt(t, "K_OB_SW5.off", "K_OB_SW5.len")
       }
       rx::ob_setp(lo, hi)
@@ -24713,7 +24769,10 @@ fn rx::ob_switch(s: i64) -> i64 {
     r_globals[G_OBTAG] = 3
     if i < n {
       body = r_ast[(a << 3) + A_B]
-      rx::ob_fact_eq(sel, rx::ob_lin_const(rx::case_value(r_ast[(a << 3) + A_A])))
+      rx::ob_fact_eq(sel, rx::ob_lin_const(rx::ob_case(uen, r_ast[(a << 3) + A_A])))
+      if 0 <= uen {
+        rx::ob_uni_names(r_ast[(a << 3) + A_A])
+      }
       a = r_ast[(a << 3) + A_NEXT]
     }
     let sn = rx::ob_snap_save()
@@ -24788,6 +24847,10 @@ fn rx::ob_stmt(s: i64) -> i64 {
     if r_ast[(lhs << 3) + "A_KIND"] == "E_INDEX" {
       # a store (D-M12): the bounds, then the value (a call in it forgets the cells), then the cell. A compound
       # store (+=, -=) stores an opaque value: only plain `=` gives the value of the right side.
+      let un = rx::union_of(lhs)
+      if 0 <= un && r_ob[G_OBJUMP] == 1 {
+        return rx::ob_uni_store(lhs, rhs, un)
+      }
       let sidx = rx::ob_bounds(lhs, 0, 1)
       var old = -1
       if !(op == "T_ASSIGN") && 0 <= rx::nar_find(NAR_STMT, s) {
