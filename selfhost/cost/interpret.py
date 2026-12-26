@@ -245,6 +245,7 @@ class Program:
         self.routines = {}
         self.constants = {}
         self.regions = {}
+        self.bytes = set()
         self.at = 0
         while self.at < len(self.stream):
             self.item()
@@ -292,12 +293,14 @@ class Program:
             self.routines[routine.name] = routine
         self.constants.update({names.get(name, name): renamed(value, names) for name, value in module.constants.items()})
         self.regions.update({names.get(name, name): sizes for name, sizes in module.regions.items()})
+        self.bytes |= {names.get(name, name) for name in module.bytes}
 
     def region(self, part):
         words = [lexeme.text for lexeme in part]
         sizes = {word: int(words[place + 1]) for place, word in enumerate(words[:-1]) if word in ("len", "min", "max") and words[place + 1].isdigit()}
-        if words[1:4] == [":", "[", "i64"] and words[4] == ";" and words[5].isdigit():
+        if words[1:3] == [":", "["] and words[3] in ("i64", "u8") and words[4] == ";" and words[5].isdigit():
             sizes = {"len": int(words[5])}
+            self.bytes.update(words[:1] * (words[3] == "u8"))
         elif words[1:3] != [":", "i64"]:
             return
         self.regions[words[0]] = (sizes.get("len", sizes.get("min", 0)), sizes.get("len", sizes.get("max", 0)))
@@ -450,6 +453,10 @@ class Machine:
             return len(self.contents[given[0][1]])
         values = [self.compute(argument, scopes) for argument in given]
         if name == "i64" and len(values) == 1:
+            return int(values[0])
+        if name == "u8" and len(values) == 1:
+            if not 0 <= values[0] <= 255:
+                raise Ended("a value outside u8")
             return int(values[0])
         routine = self.program.routines.get(name)
         if routine is None:
@@ -611,6 +618,8 @@ def filled(program, chance):
         size = chance.choice([least, most, chance.randint(least, max(least, most))])
         way = chance.randrange(5)
         values = [chance.randint(-5, 60) for index in range(size)] if way < 3 else [(-(2 ** 40), 2 ** 40)[way - 3]] * size
+        if name in program.bytes:
+            values = [value % 256 for value in values]
         result[name] = sorted(values) if way == 1 else values
     return result
 

@@ -627,12 +627,28 @@ class Bridge:
         if len(left[1]) != len(right[1]):
             return "a call to %s has another number of arguments" % left[0]
         for place, (value, form) in enumerate(zip(left[1], right[1]), 1):
+            if place not in self.counted(left[0]) and not self.readable(form):
+                continue
             verdict = self.compared(value, form, False)
             if verdict == "differs":
                 return "argument %d of a call to %s has another value in the certificate" % (place, left[0])
             if verdict == "unknown" and plain(value, self.function.parameters.__contains__):
                 self.unclear = "argument %d of a call to %s cannot be evaluated" % (place, left[0])
         return None
+
+    def counted(self, name):
+        called = next(function for function in self.source.functions.values() if function.block_name() == name)
+        clause = repr(called.clauses["cost"])
+        return {place for place, parameter in enumerate(called.parameters, 1) if "('name', '%s')" % parameter in clause}
+
+    def readable(self, form):
+        try:
+            self.points[0].written(form, False)
+        except Unknown:
+            return False
+        except Unusable:
+            pass
+        return True
 
     def closed_hyps(self):
         numbers = {self.block.total[1]}

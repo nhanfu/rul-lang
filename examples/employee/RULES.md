@@ -41,3 +41,10 @@ Reasons:
   to the next.
 - b. The proof has no model of files, of system calls, or of JSON text.
 - c. A contract cannot bound a product such as `10 * v` when v can pass 2^24, and a literal above 2^24 has no known value in a proof. The limit is therefore a parameter.
+
+## Cost
+
+Five functions of `staff/field.rux` have a `cost` clause: `size` 5, `at` 4, `hex` 3, `add` 12, `put` 112. A clause is an upper bound on the number of source statements that a call runs, by the
+counting rules of `selfhost/design/cost-clauses.md`. The proof kernel checks it when `rulc` builds the program. It is not the exact number: a statement after an `if` with `return` is counted on both
+paths, and a caller pays the clause of the function it calls. The longest runs take 4, 3, 2, 9 and 65 steps. The clauses do not change the bytes of the program.
+No other function has a clause: the loops of the program end in system calls or call the JSON library.
