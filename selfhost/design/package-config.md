@@ -47,6 +47,33 @@ Answer to the question "should a binary be built as FFI only?": yes. It is the o
 
 Trade-off: a binary package with `FFI` is also the way to use an existing C library, so it needs the same care as `tls` today.
 
+## 2.3 Isolation mode: set in the manifest, per package
+
+Each `[permissions.X]` has `isolation`, one of:
+- `inprocess`: the package's code runs in the same process as the root. Cheapest and fastest; calls are plain function calls.
+- `process`: the package runs in its own OS process, with its own syscall filter, its own memory limit, and its own `fs` and `net` scope. Data crosses by a pipe, with the types of the `extern` signatures.
+
+What is guaranteed, per case (this answers the main question):
+
+| Package kind | `inprocess` | `process` |
+|---|---|---|
+| Rux source, no FFI | Guaranteed at build time by the compiler's check of `caps`. The run-time filter is the same process filter as the root's, so it adds nothing for this package. | Guaranteed the same way, and the run-time filter is now its own. |
+| Rux source with FFI (for example `tls` today) | Not guaranteed: the foreign library runs in the root's address space and can read the root's memory and make any syscall the root's filter allows. | Guaranteed for syscalls and files, by its own filter and its own scope. Memory of the root is not reachable (separate address space). |
+| Precompiled binary | Not guaranteed at all: it can read and write the whole process, and its syscalls are not separated from the root's. Not allowed by default. | Guaranteed for syscalls and files by its own filter. Memory is not shared. Not guaranteed that it computes the right answer. |
+
+Why in-process cannot give per-package permissions: a syscall filter applies to a whole process. If the root and a binary share one process, the filter must allow the union of their needs, so the binary can do anything the root can do. Only a separate process gives a separate filter.
+
+Rules proposed:
+1. A binary dependency must use `process`. `inprocess` is an error unless the manifest says `trust = "unsafe-inprocess"`, which the build prints as a warning every time.
+2. A Rux package with FFI defaults to `process`. `inprocess` needs the same `trust` flag.
+3. A pure Rux package (no FFI) may use `inprocess`; the compiler's check is then the guarantee.
+4. `[runtime] default_isolation` gives the default for packages that do not say.
+
+Limits of `process` mode, to state honestly in the proof report:
+- The filter restricts system calls and their numbers. It does not restrict the arguments of `connect` (a pointer). So `net.allow` by host name needs a network namespace or a proxy the root controls. Until one of these exists, `net.allow` for a `process` package is enforced only by the launcher's proxy.
+- Pipes and shared data are the only way in and out. A bug in the data format of the pipe is outside the proof.
+- Time and memory limits are the operating system's (cgroup), not the proof's.
+
 ## 3. Checks at build time (errors, not warnings)
 
 1. Every `[dependencies.X]` has a `[permissions.X]`. A missing permissions table means no permissions, and the build stops with a note that it was missing (so the author decides, rather than the default being silent). Recommendation: error.
@@ -77,6 +104,6 @@ The honest limit: the compiler checks `caps`, `ffi.allow` and the dependency gra
 2. Registry packages: exact versions only (recommended for this draft) or ranges like `^1.2.0`?
 3. Lock file `rux.lock` with hashes: required for registry packages (recommended) or optional?
 4. Registry URL: the example uses `https://registry.example.com/rux`, a placeholder. There is no registry yet. Do we build one, or only support `path` until one exists? Recommendation: `path` only until the registry is decided.
-5. Binary packages: is `FFI` plus the syscall filter enough, or must a binary also run in its own process with a pipe for its data (stronger, slower)? Recommendation: own process for the first version.
+5. Isolation default: `process` for every package with FFI or a binary, `inprocess` for pure Rux (recommended). The `trust = "unsafe-inprocess"` flag: keep it, or forbid it?
 6. Who may change the manifest, and whether a review step exists in the build: not defined.
 7. Runtime section in the same file (as in the example, recommended) or a separate file.
