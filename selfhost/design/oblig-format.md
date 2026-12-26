@@ -185,7 +185,7 @@ The order of the declarations, the only conditions `[Q7]` `[Q8]`:
 1. All `spec` lines come before the first `src` line and before the first `app` line.
 2. The `src` lines have the same functions in the same order as the `spec` lines: src number k belongs to spec number k.
 3. When a line of another kind comes (`app`, `mono`, `rapp`, `cell`, `store` or an obligation), every `spec` line so far has its `src` line. A file that ends before
-   that is malformed too; the kernel accepts it `[F6]`.
+   that is malformed too `[F6]`.
 4. No `cell` line comes after a `store` line.
 5. No declaration comes after an obligation.
 
@@ -1426,13 +1426,16 @@ Between 4 MiB and 8 MiB the message was there. Above it, the input had no room a
 Corrected: the kernel reads its input itself and stops with the message when it has read more than 4 MiB. The limit is the same. An input that cannot be read (a closed stdin, a
 directory) gave `proved 0`; now it gives `oblig: the input cannot be read` and exit 3. Tests: `size_8mib`, `size_4mib_1`, `size_4mib` (accepted).
 
-### F6. A `spec` line without its `src` line is accepted at the end of the file
+### F6. A `spec` line without its `src` line was accepted at the end of the file
 
-```accepted
+```malformed
 spec f 1 1 0 0 1
 ```
 
-The comparison of `spec` and `src` is only asked for when another line follows. The file has no obligation, so nothing false is accepted. This document says malformed (section 2.4).
+The comparison of `spec` and `src` was only asked for when another line followed. The file has no obligation, so nothing false was accepted.
+
+Decision and correction: malformed, as section 2.4 says, with `the file ends before the source line of a spec function` and the number of the last line. The rule for the text is then
+the same with and without a next line. Test: `src_missing_end`.
 
 ### F7. A space at the end of a rule line without numbers
 

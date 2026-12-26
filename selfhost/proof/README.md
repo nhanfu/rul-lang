@@ -13,6 +13,7 @@ The kernel reads only the `.oblig` text. It does not read Rux source and does no
 
 A file starts with its declarations, in this order (D-M28, D-M32): `spec NAME C1 C2 C0 V0 V1` and `src ...`
 for each spec fn, `app NAME F LIN` for each app atom, and `mono NAME A B` for each monomial (NAME = A * B, D-M32).
+Each `spec` line needs its `src` line, also when the file ends after the `spec` lines: such a file is malformed.
 Then, after the monos (D-P46): `cell NAME REG VER LIN` for each cell atom (NAME is REG[LIN] in state VER, a natural number),
 then `store REG V W S LIN` for each store (region REG written at the index name S with the value LIN, from state V to W = V + 1;
 one store per (REG, V)). All cell lines come before all store lines.
