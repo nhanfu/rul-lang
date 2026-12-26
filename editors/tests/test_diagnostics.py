@@ -1,4 +1,3 @@
-import json
 import os
 import re
 import shutil
@@ -146,11 +145,11 @@ def _():
 
 @case("columns count UTF-16 units after wide characters")
 def _():
-    text = 'cap STDIO\n\ndata d { A = "é😀" B = zz }\n\nentry fn main() -> i64 {\n  return 0\n}\n'
+    text = 'cap auto\n\ndata d { A = "é😀" } const N: zz = 1\n\nentry fn main() -> i64 {\n  return 0\n}\n'
     found = client.check(write("wide/a.rux", text))
-    start = text.splitlines()[2].encode("utf-16-le").index("zz".encode("utf-16-le")) // 2
+    start = text.splitlines()[2].encode("utf-16-le").index(": zz".encode("utf-16-le")) // 2
     d = found[0]["range"]
-    return (d["start"], d["end"]) == ({"line": 2, "character": start}, {"line": 2, "character": start + 2}), found
+    return (d["start"], d["end"]) == ({"line": 2, "character": start}, {"line": 2, "character": start + 1}), found
 
 
 @case("a corrected program has an empty list")
@@ -184,11 +183,10 @@ def _():
 
 @case("a verifier error of a Rul file is on the line of its node")
 def _():
-    text = "cap 0x0\n\n# text\nnode $f = Func i64x1 a=0 b=0\nnode $a = ConstI64 i64x1 const_i64=1\nnode $c = SysArgc i64x1\nnode $e = End i64x1 a=$a b=1\noutput $e\n"
-    found = client.check(write("rul/b.rul", text))
-    raw = subprocess.run([ROOT / "selfhost/build/rul", "check", "--json", WORK / "rul/b.rul"], capture_output=True, text=True)
-    node = json.loads((raw.stdout + raw.stderr).splitlines()[0])["diagnostic"]["node_idx"]
-    return node is not None and len(found) == 1 and place(found[0]) == (4 + node, 1), (node, found)
+    path = write("rul/b.rul", "# one line more\n" + (ROOT / "selfhost/golden/cli/fixtures/badffi.rul").read_text())
+    line = next(i for i, row in enumerate(path.read_text().splitlines(), 1) if "FfiCall" in row)
+    found = client.check(path)
+    return len(found) == 1 and place(found[0]) == (line, 1) and "InvalidFfiUse" in found[0]["message"], (line, found)
 
 
 @case("a Rul module is checked as a module")
@@ -241,6 +239,19 @@ def _():
     end = processes("^sleep 7311$")
     good = [d["message"] for d in found] == ["entry fn second"] and not more and not left and running and not end and code == 0
     return good, (found, more, left, running, end, code)
+
+
+@case("a server that is terminated stops the running check")
+def _():
+    path = WORK / "quick/a.rux"
+    cut = Client({**ENV, "RUX_HOME": str(WORK / "count")})
+    cut.open(path)
+    cut.save(path)
+    time.sleep(0.4)
+    running = processes("^sleep 7311$")
+    cut.process.terminate()
+    cut.process.wait(10)
+    return running and not processes("^sleep 7311$"), running
 
 
 @case("a line of an unknown form is shown on line 1")
