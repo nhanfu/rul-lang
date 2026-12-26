@@ -114,7 +114,7 @@ def export(work, name):
 
 def main():
     with tempfile.TemporaryDirectory() as work, ThreadPoolExecutor(os.cpu_count()) as pool:
-        jobs = [(name, pool.submit(export, work, name)) for name in ("ghost/export_ghost", "clause/export_cost")]
+        jobs = [(name, pool.submit(export, work, name)) for name in ("ghost/export_ghost", "clause/export_cost", "loop/export_iterations")]
         for name, want in cases():
             which = accepted if want.isdigit() else refused
             jobs.append((name, pool.submit(which, work, name, want)))
