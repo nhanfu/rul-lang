@@ -1,0 +1,141 @@
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+BUILD = os.path.join(ROOT, "selfhost", "build")
+RULC = os.path.join(BUILD, "rulc")
+CHECK = os.path.join(ROOT, "selfhost", "crosskernel", "check.py")
+GHOST = re.compile(r"math::(min|max|ilog2|pow2)\(")
+UNPROVED = "a contract with a ghost function needs a proved program"
+
+
+def run(args, data=None):
+    return subprocess.run(args, input=data, capture_output=True, text=True)
+
+
+def cases():
+    with open(os.path.join(HERE, "cases.txt")) as f:
+        for line in f:
+            name, want = line.rstrip("\n").split(" ", 1)
+            yield name, want
+
+
+def source(name):
+    with open(os.path.join(HERE, name + ".rux")) as f:
+        return f.read()
+
+
+def erased(text):
+    lines = []
+    for line in text.split("\n"):
+        words = line.split()
+        if words and words[0] in ("requires", "ensures", "cost") and (words[0] == "cost" or GHOST.search(line)):
+            line = ""
+        elif words and words[0] == "while" and "invariant" in line:
+            line = re.sub(r"( iterations [^{]*?(?= invariant|\{)| invariant [^{]*(?=\{))", " ", line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def build(work, name, *flags):
+    out = os.path.join(work, name.replace("/", "_") + "".join(flags))
+    path = os.path.join(HERE, name + ".rux")
+    done = run([RULC, *flags, path, out])
+    return done, out
+
+
+def accepted(work, name, want):
+    done, out = build(work, name)
+    if done.returncode != 0:
+        return ["does not build: " + done.stderr.strip().split("\n")[0]]
+    faults = []
+    got = int.from_bytes(subprocess.run([out], capture_output=True).stdout, "little")
+    if str(got) != want:
+        faults.append("result %d, not %s" % (got, want))
+    faults += agree(name, 0)
+    text = source(name)
+    plain = [run([os.path.join(BUILD, "rux"), name, "--proved"], t).stdout for t in (text, erased(text))]
+    images = [subprocess.run([os.path.join(BUILD, "asm")], input=p.encode(), capture_output=True).stdout for p in plain]
+    if not images[0] or images[0] != images[1]:
+        faults.append("the program without its ghost clauses has other bytes")
+    for flag in ("--no-kernel", "--dev", "--shared", "--allow-unverified"):
+        if flag == "--allow-unverified":
+            broken = text.replace("  if a <= b {", "  if b < a {")
+            if broken == text:
+                continue
+            path = os.path.join(work, name.replace("/", "_") + ".rux")
+            with open(path, "w") as f:
+                f.write(broken)
+            done = run([RULC, flag, path, path + ".out"])
+            made = os.path.exists(path + ".out")
+        else:
+            done, out = build(work, name, flag)
+            made = os.path.exists(out)
+        if done.returncode == 0 or made or UNPROVED not in done.stderr:
+            faults.append("%s: exit code %d: %s" % (flag, done.returncode, done.stderr.strip().split("\n")[-1]))
+    return faults
+
+
+def certificate(name):
+    text = source(name)
+    for flag in ("--oblig", "--oblig-data"):
+        done = run([os.path.join(BUILD, "rux"), name, flag], text)
+        if done.returncode == 0:
+            return done.stdout
+    return None
+
+
+def agree(name, want):
+    text = certificate(name)
+    if text is None:
+        return []
+    kernel = run([os.path.join(BUILD, "oblig")], text).returncode
+    other = run([sys.executable, CHECK], text).returncode
+    if (kernel == 0) != (want == 0) or (other == 0) != (want == 0):
+        return ["the checkers give %d and %d" % (kernel, other)]
+    return []
+
+
+def refused(work, name, want):
+    done, out = build(work, name)
+    if done.returncode == 0 or os.path.exists(out):
+        return ["builds"]
+    if want not in done.stderr:
+        return ["another message: " + done.stderr.strip().split("\n")[0]]
+    if want.startswith("error: "):
+        return agree(name, 1)
+    return []
+
+
+def export(work):
+    faults = []
+    for flags in (["--shared"], ["--shared", "--allow-unverified"], ["--shared", "--no-kernel"]):
+        done, out = build(work, "ghost/export_ghost", *flags)
+        if done.returncode == 0 or os.path.exists(out) or UNPROVED not in done.stderr:
+            faults.append("%s: exit code %d" % (" ".join(flags), done.returncode))
+    return faults
+
+
+def main():
+    with tempfile.TemporaryDirectory() as work, ThreadPoolExecutor(os.cpu_count()) as pool:
+        jobs = [("ghost/export_ghost", pool.submit(export, work))]
+        for name, want in cases():
+            which = accepted if want.isdigit() else refused
+            jobs.append((name, pool.submit(which, work, name, want)))
+        bad = 0
+        for name, job in jobs:
+            faults = job.result()
+            for fault in faults:
+                print("FAIL %s: %s" % (name, fault))
+            bad += bool(faults)
+    print("ghost: programs=%d fail=%d" % (len(jobs), bad))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

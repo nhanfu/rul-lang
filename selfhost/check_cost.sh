@@ -13,6 +13,7 @@ start laws python3 "$D/test_laws.py"
 start extension python3 "$D/test_extension.py"
 start instances python3 "$D/law_instances.py"
 start derived python3 "$D/law_files.py"
+start ghost python3 "$R/selfhost/cost/test_ghost.py"
 wait
 pass=0; fail=0
 for name in $names; do
