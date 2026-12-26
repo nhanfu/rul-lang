@@ -8,6 +8,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 import compare
 import corpus
+import cost_mutants
 import mutate
 import random_programs
 
@@ -88,6 +89,7 @@ def collect(pool):
     for name, data in pool.map(certificate, jobs, chunksize=16):
         if data is not None:
             yield "random programs", name, data
+    yield from cost_mutants.collect(pool)
 
 
 def main():

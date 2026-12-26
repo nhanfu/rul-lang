@@ -10,6 +10,12 @@ LEAN = os.environ.get("LEAN_PROOF", os.path.expanduser("~/projects/lean-proof"))
 TRIALS = (
     ("rule R14 without its case fact", "CrossCheckerRules.lean",
      "      (caseFacts case r.place r.store.index).all o.facts.contains &&\n      o.goal", "      o.goal", "agreement theorems", "agreement theorems"),
+    ("a loop without the steps of its tests", "CrossCheckerCost.lean",
+     "  let each ← polyPlus m.steps [([], 1)] 1\n", "  let each ← polyPlus m.steps [] 1\n", "agreement theorems", "agreement theorems"),
+    ("a bound of a loop that rests on a guard", "CrossCheckerCost.lean",
+     "if tag = .req ∨ tag = .law then closedHyps F B s rest else none", "closedHyps F B s rest", "agreement theorems", "agreement theorems"),
+    ("a law hyp that rests on a later one", "CrossCheckerRules.lean",
+     "other.facts.all usable.contains", "true", "agreement theorems", "agreement theorems"),
     ("a theorem with an open proof", "CrossCheckerSound.lean",
      "  exact plain (by simp [h, Rule.scope]) (certified_sound w.val o cert [] [] ok hyps (by simp) (by simp))", "  sorry", "theorems", "theorems"),
 )
@@ -38,7 +44,7 @@ def run(trial):
 
 def main():
     failed = 0
-    with ThreadPoolExecutor(len(TRIALS)) as pool:
+    with ThreadPoolExecutor(2) as pool:
         for (title, name, old, new, ran, want), done in zip(TRIALS, pool.map(run, TRIALS)):
             lines = [line for line in done.stdout.split("\n") if line]
             got = " ".join(line[10:] for line in lines if line.startswith("FAIL part "))
