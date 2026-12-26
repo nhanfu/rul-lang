@@ -10,8 +10,9 @@ export LC_ALL=C
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 fail=0
-# Comment lines of the raw-form functions that rux no longer has (asm { } blocks, op_/nd_/st_/un_ calls and their
-# helpers were removed from the language and from rux.rux): they are not lost, the code they describe is gone.
+# Comment lines of the old Rul text that are not expected any more: the code they describe was removed (raw asm
+# blocks, op_/nd_/st_/un_ calls, helpers replaced by the std library, the old --shared runtime, cooperative tasks) or
+# changed, and its comment was rewritten with it. They are not lost. Add a line here only in one of these two cases.
 cat > "$T/removed" <<'REMOVED'
 # and the closing brace token; returns the position after the `}`. The block ends at a line holding only `}`
 # emit_raw(tok, mode): the lines of a raw `asm` text; mode 0 writes only the header directives to the header,
@@ -25,6 +26,28 @@ cat > "$T/removed" <<'REMOVED'
 # result_ty(name start, end, first operand type): the type of a raw `op_Name(...)` result
 # skip_blanks(p): the position of the first byte at or after p that is not a space or tab
 # verb_lane(n): Y_U8 / Y_F64 when the argument node n is the string "u8x1" / "f64x1", else 0
+# ffi_flag(n): 1 when node `n` is an FfiBuf slice descriptor (word 64 + 5 n of region 17)
+# bl64(x): number of significant bits of x (x >= 0)
+# isdigit(c)
+#   .dynamic, .shstrtab and the section header table.
+#   0..64 ELF header, 64..232 three program headers (PT_LOAD, PT_DYNAMIC, PT_GNU_STACK),
+#   232..240 zero, 240 LAND (saved rbp of the innermost export wrapper, for traps),
+#   248 RT (runtime block pointer), 256 STK (top of the Rul stack), 264 shared epilogue,
+#   then init, the Rul functions, one wrapper per export, rodata, DT_HASH, .dynsym, .dynstr,
+# (coroutines on one thread: each task has its own stack and runtime block; a blocked channel op or join
+# (init), switches to the Rul stack, calls the Rul function and returns. A trap in shared mode
+# finish_so(ro): shared-object tail: hash, symbols, names, dynamic section, header, patches.
+# in rax, bits in rdx). It saves the C callee-saved registers, initialises the runtime once
+# jumps to the shared epilogue with rax = trap code and rdx = 0.
+# pass 5: the accumulators of each reduction start at +0.0
+# sh_init(): once per process: runtime block, Rul stack, constant base
+# shared object: data slots at file offsets, code starts at SH_HDRSZ
+# shared object: mov rbp,[rip+LAND]; lea rsp,[rbp-40]; mov eax,code; xor edx,edx; jmp epilogue
+# switches to another task). g_spawn passes the worker's entry address and its arguments in the block.
+# ad_lc(c): ASCII lower case
+# fz_ugt(a, b): 1 when a > b as u64
+# low(b): ASCII lower case of byte `b`
+# fn_dense(i): the function id of table entry i (extern functions have no id)
 REMOVED
 printf '%-18s %8s %8s %8s %8s %6s %6s %6s %6s\n' file old_lines new_lines old_cmt new_cmt op_ st_ un_ nd_
 while read -r ref old new; do
