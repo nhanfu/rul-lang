@@ -770,7 +770,6 @@ The file is over a limit when one of these is passed. "Message" is the text of t
 | `store` lines | 32 `[Q27]` | the same text as for `cell` |
 | `rapp` lines | 32 `[Q27]` | `rapp needs a name, a region, a state and a constant LIN, all declared once` |
 | certificate numbers of the whole file | 270336 = 4096 * 66 | `more than 270336 certificate coefficients` |
-| linear forms of the whole file: every LIN of a hyp, goal, pair, rule or declaration line | 270336 = 4096 * 66 | no message, exit 71 `[F3]` |
 | entries of the sum of one R16 | 1024 `[Q26]` | `the sum of rule R16 has more than 1024 terms`, with the line of the rule `[F2]` |
 
 These bounds give refused (or malformed for the first one), not "over a limit":
@@ -789,8 +788,9 @@ Remarks:
   the base form (64 hyps, 15 `app` atoms with two facts each, the goal) `[Q26]`. A wrong count is refused.
 - The sums of the other rules have at most 975 entries in R1, 1005 in R9 and 660 in R2 and R12, so they cannot pass 1024. This is computed from the other limits. The kernel
   has room for 1024 entries, and not for the 2048 names that the log mentions.
-- Terms and names in the file cannot pass the room of the kernel, because of the size of the file. But the kernel puts the forms that it computes in the same room. This is
-  finding `[F3]`, and not a limit of the format: the second checker must not copy it.
+- Linear forms have no limit of their own. The other limits allow at most 270720: 66 for each of 4096 obligations, and 384 in the declarations. The kernel has room for 271360 `[F3]`.
+- Terms and names in the file cannot pass the room of the kernel, because of the size of the file. The forms that the kernel computes use the same room, and it is free again after
+  each obligation `[F3]`.
 - The limits on file text apply to numbers in the file. Whether a computed form that is only compared (HI - 1 - VAR, -LIN - 1) can pass a limit is not a question: a form
   that passes one cannot be equal to a form in the file.
 - The generator has its own smaller limits (13 or 24 selected facts, 64 cells, 48 region sums). They are not limits of the format.
@@ -1047,7 +1047,7 @@ obligation 3 ; hyp guard 1*n 2 ; hyp guard -1*n 7 ; goal 1*n 2 ; rule R11 v 2 1*
 
 #### Q2. What the kernel does at each limit
 
-Decision: the table of section 9. All limits of the text give exit 1. Three cases give no text: 71 for a sum that is too long or a full room for forms, 74 for a file above 8 MiB.
+Decision: the table of section 9. All limits of the text give exit 1. With the old kernel three cases gave no text: 71 for a sum that is too long or a full room for forms, 74 for a file above 8 MiB (F2, F3, F5).
 
 Each limit with a number in the first table was run at the limit and one above it. For example, 4096 obligations: `proved 4096`; 4097 obligations: exit 1 with
 `oblig: line 28673: more than 4096 obligations`.
@@ -1321,7 +1321,7 @@ of every line, an empty line between two obligations: malformed.
 No question is left open. These points are decided from the source alone and were not run:
 
 - that the sums of the rules other than R16 stay below 1024 entries (computed in section 9);
-- the verdicts for a full room of the kernel (F3) were run for forms and for terms, but not for each rule that computes forms.
+- that the forms and terms that one rule computes fit in the room left by the largest file (F3); it was run for R2, R5 and R11.
 
 And one point cannot be settled by any reading: whether the rules here repeat a mistake of the kernel. The mutants of P3, whose truth is known without a checker, settle it.
 
@@ -1393,15 +1393,17 @@ Corrected: the limit stays, and the kernel gives a message. Tests: `r16_sum_1024
 
 ### F3. The room for forms and terms can be full during the check
 
-The kernel has room for 270336 linear forms and 1048576 terms. The forms that R2, R9, R11, R12 and the pair form of R3 compute use the same room,
-and the kernel does not test it in time. Three files below 4 MiB end with exit 71:
+The old kernel had room for 270336 linear forms and 1048576 terms. The forms that R2, R9, R11, R12 and the pair form of R3 compute use the same room,
+and the kernel did not test it in time. Three files below 4 MiB ended with exit 71:
 
 - 4096 obligations with 64 hyps each and rule R5, and two `cell` lines: 270337 forms in the file. The README counts 66 forms for each obligation and forgets the declarations.
 - 4096 obligations with 64 hyps each and rule R2, and two `cell` lines. The forms of the file have room, and `--print` works; the forms that R2 makes do not.
 - 4096 obligations with rule R11 and forms of 14 terms (3843433 bytes): the terms do not have room.
 
-Nothing false is accepted. The second checker reports "over a limit" for the first file, by the limit of 270336 forms in section 9. The other two are inside the limits of this
-document, so the second checker accepts them and the kernel does not. The plan allows no list of permitted differences, so the kernel must be corrected before such a file enters P2.
+Nothing false was accepted.
+
+Corrected: the room for forms is 271360, more than a file inside the limits can need, and the forms that a rule computes are thrown away after each obligation. The three files are
+accepted, so the row of 270336 linear forms is taken out of the table of section 9: it was a limit of the room and not of the format. Tests: `room_forms_r5`, `room_forms_r2`, `room_terms_r11`.
 
 ### F4. Two malformed last lines stop the kernel with a trap
 

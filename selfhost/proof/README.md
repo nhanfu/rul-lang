@@ -56,7 +56,8 @@ Region sizes follow from the same limits and from the 4 MiB input cap (INPUT_MAX
 allows 8 MiB so that main can print the clear message for a larger file). A term takes at
 least 4 bytes of input (`C*x` plus one separator or newline), so at most 2^20 terms fit (MAXTERM).
 Names are interned, so there are at most MAXTERM names plus one VAR per obligation (MAXNAME).
-An obligation has at most 64 hyps, one goal and one HI form, so MAXLIN = 4096 * 66.
+An obligation has at most 64 hyps, one goal and one HI form, and the declarations have at most 384 forms, so a file has at most
+4096 * 66 + 384 = 270720 forms. MAXLIN = 271360 leaves 640 for the forms that one rule computes; they are thrown away after each obligation.
 An R1 rule has at most 65 certificate coefficients, so MAXCOEF = 4096 * 66.
 
 Meaning:
