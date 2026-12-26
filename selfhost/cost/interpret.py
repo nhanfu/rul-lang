@@ -131,20 +131,40 @@ class Parser:
             raise Unsupported("line %d: %r in an expression" % (lexeme.line, lexeme.text))
         if lexeme.text in ("true", "false"):
             return ("number", lexeme.text == "true")
-        if self.peek() == "(" and not self.fresh_line():
+        if self.peek() == "." and not self.fresh_line():
             self.next()
-            given = []
-            while not self.skip(")"):
-                given.append(self.value())
-                if self.peek() != ")":
-                    self.need(",")
-            return ("call", lexeme.text, given)
+            name = lexeme.text + "." + self.word()
+            return ("case", name, self.arguments() if self.peek() == "(" and not self.fresh_line() else [])
+        if self.peek() == "(" and not self.fresh_line():
+            return ("call", lexeme.text, self.arguments())
         if self.peek() == "[" and not self.fresh_line():
             self.next()
             inner = self.value()
             self.need("]")
             return ("read", lexeme.text, inner)
         return ("name", lexeme.text)
+
+    def arguments(self):
+        self.need("(")
+        given = []
+        while not self.skip(")"):
+            given.append(self.value())
+            if self.peek() != ")":
+                self.need(",")
+        return given
+
+    def switched(self):
+        selector = self.value()
+        self.need("{")
+        arms, other = [], []
+        while not self.skip("}"):
+            label = None if self.skip("else") else self.value()
+            self.need("=>")
+            if label is None:
+                other = self.body()
+            else:
+                arms.append((label, self.body()))
+        return ("switch", selector, arms, other)
 
     def body(self):
         self.need("{")
@@ -187,6 +207,9 @@ class Parser:
             if self.skip("else"):
                 second = [self.statement()] if self.peek() == "if" else self.body()
             return ("if", condition, first, second)
+        if word == "switch":
+            self.next()
+            return self.switched()
         if word in ("break", "continue"):
             self.next()
             target = self.next().text if not self.fresh_line() and self.peek().startswith("'") else None
@@ -246,6 +269,8 @@ class Program:
         self.constants = {}
         self.regions = {}
         self.bytes = set()
+        self.enums = {}
+        self.unions = {}
         self.at = 0
         while self.at < len(self.stream):
             self.item()
@@ -264,7 +289,18 @@ class Program:
             getattr(self, word)(self.stream[self.at + 1:stop])
             self.at = stop
         else:
+            start = self.at
             self.skip_line(line)
+            if word == "enum":
+                self.enum(self.stream[start + 1:self.at])
+
+    def enum(self, part):
+        text = " ".join(lexeme.text for lexeme in part)
+        name, cases = text.split(" ", 1)
+        cases = [case.strip() for case in re.findall(r"\w+(?: \([^)]*\))?", cases)]
+        if "=" not in text:
+            for number, case in enumerate(cases):
+                self.enums[name + "." + case.split(" ")[0]] = (number, case.count("i64"))
 
     def skip_line(self, line):
         depth = 0
@@ -301,6 +337,8 @@ class Program:
         if words[1:3] == [":", "["] and words[3] in ("i64", "u8") and words[4] == ";" and words[5].isdigit():
             sizes = {"len": int(words[5])}
             self.bytes.update(words[:1] * (words[3] == "u8"))
+        elif any(case.startswith(words[2] + ".") for case in self.enums):
+            self.unions[words[0]] = sorted(value for case, value in self.enums.items() if case.startswith(words[2] + "."))
         elif words[1:3] != [":", "i64"]:
             return
         self.regions[words[0]] = (sizes.get("len", sizes.get("min", 0)), sizes.get("len", sizes.get("max", 0)))
@@ -383,7 +421,7 @@ def ghost(name, given):
 class Machine:
     def __init__(self, program, contents, fuel=FUEL):
         self.program = program
-        self.contents = {name: [0] * sizes[0] for name, sizes in program.regions.items()}
+        self.contents = {name: [(0,) if name in program.unions else 0] * sizes[0] for name, sizes in program.regions.items()}
         self.contents.update({name: list(values) for name, values in contents.items()})
         self.steps = 0
         self.fuel = fuel
@@ -417,6 +455,10 @@ class Machine:
             return self.kept(-self.compute(value[1], scopes))
         if kind == "!one":
             return not self.compute(value[1], scopes)
+        if kind == "case":
+            if value[1] not in self.program.enums:
+                raise Unsupported("the name " + value[1])
+            return (self.program.enums[value[1]][0], *(self.compute(argument, scopes) for argument in value[2]))
         if kind == "read":
             return self.contents[value[1]][self.place(value, scopes)]
         return self.called(value[1], value[2], scopes)
@@ -535,6 +577,20 @@ class Machine:
         self.step()
         self.perform(first if self.compute(condition, scopes) else second, scopes)
 
+    def do_switch(self, scopes, selector, arms, other):
+        self.step()
+        value = self.compute(selector, scopes)
+        for label, body in arms:
+            if not isinstance(value, tuple):
+                if value == self.compute(label, scopes):
+                    return self.perform(body, scopes)
+            elif label[0] != "case" or label[1] not in self.program.enums:
+                raise Unsupported("a label of a union")
+            elif value[0] == self.program.enums[label[1]][0]:
+                names = [name[1] for name in label[2]]
+                return self.perform(body, scopes + [dict(zip(names, value[1:] + (0,) * len(names)))])
+        self.perform(other, scopes)
+
     def do_leave(self, scopes, kind, label, condition):
         self.step()
         if condition is None or self.compute(condition, scopes):
@@ -618,6 +674,9 @@ def filled(program, chance):
         size = chance.choice([least, most, chance.randint(least, max(least, most))])
         way = chance.randrange(5)
         values = [chance.randint(-5, 60) for index in range(size)] if way < 3 else [(-(2 ** 40), 2 ** 40)[way - 3]] * size
+        if name in program.unions:
+            cases = [chance.choice(program.unions[name]) for index in range(size)]
+            values = [(number, *(chance.randint(-60, 60) for payload in range(count))) for number, count in cases]
         if name in program.bytes:
             values = [value % 256 for value in values]
         result[name] = sorted(values) if way == 1 else values

@@ -21,6 +21,7 @@ the values of the parameters at entry. Claim: a run that starts with the `requir
 | `let`, `var`, assignment, compound assignment, a call as a statement, `return` | 1, plus the calls inside |
 | `break`, `continue`, `break if C`, `continue if C` | 1, plus the calls in C |
 | `if C { A } else { B }` | 1, plus the calls in C, plus the larger of A and B (0 without `else`). `else if` is an `if` in the `else` branch |
+| `switch X { L1 => { A } ... else => { B } }` | 1, plus the calls in X, plus the largest arm (0 when no arm runs). The names in `Case(a, b)` are not statements: 0 |
 | `while C @bound(N) { A }` | the calls in C, plus 1, plus N * (the calls in C, plus A, plus 1) |
 | `while C @bound(N) iterations K <= E ... { A }` | the same with E in place of N |
 | `loop @bound(N) { A }`, with or without `iterations` | 1 + N * (A + 1), or 1 + E * (A + 1). The iteration that ends by `break` counts as one |
@@ -29,7 +30,8 @@ the values of the parameters at entry. Claim: a run that starts with the `requir
 | `len(R)`, `i64(X)` and the other number conversions | 0, plus the calls inside |
 | the calls in `requires`, `ensures`, `invariant`, and the clauses | 0 |
 
-Every statement of a block counts, also one after a `return`. `&&` and `||` evaluate both sides.
+Every statement of a block counts, also one after a `return`. So the statements after an `if` that returns are counted for both branches: the clause is safe, and it can be larger than
+every run (`selfhost/cost/branch/ok_early_return.rux`: 8, and no run takes more than 6). `&&` and `||` evaluate both sides.
 
 ## 4. The clause `iterations K <= E`
 
@@ -43,7 +45,7 @@ largest inner loop, and `requires 0 <= n` is not enough for `n - 1`: write `requ
 
 ## 5. Refused in a function with `cost`
 
-`new`, `grow`, `free`, `drop`, `sys_*`, threads, channels, coroutines, foreign functions, a call through a function table, a loop without `@bound`, a `switch`, records and struct values,
+`new`, `grow`, `free`, `drop`, `sys_*`, threads, channels, coroutines, foreign functions, a call through a function table, a loop without `@bound`, records and struct values,
 a called function without `cost`, a circle of calls between two functions, more than one call to itself on a path or one in a loop, a call to itself without `@depth(N)`, an `if` that gives a value.
 
 With `@depth(N)`: the clause is at least N times the steps of the body without the call to itself, and these steps are a constant. N is the number of frames that `@depth` allows:

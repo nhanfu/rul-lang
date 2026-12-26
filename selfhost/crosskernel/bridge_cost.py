@@ -15,9 +15,9 @@ FREE = re.compile(r"(len|truncate_\w+|%s)\Z" % "|".join(sorted(CONVERSIONS)))
 GHOST = {"math::min": 2, "math::max": 2, "math::ilog2": 1, "math::pow2": 1}
 HEAD_WORDS = ("requires", "ensures", "cost")
 LOOP_WORDS = ("iterations", "invariant")
-STATEMENTS = ("let", "var", "if", "while", "loop", "break", "continue", "return")
+STATEMENTS = ("let", "var", "if", "switch", "while", "loop", "break", "continue", "return")
 WORDS = set(HEAD_WORDS + LOOP_WORDS + STATEMENTS) | {
-    "else", "switch", "for", "match", "lease", "spawn", "join", "defer", "asm", "call", "fn", "struct", "record", "enum", "region", "const", "use",
+    "else", "for", "match", "lease", "spawn", "join", "defer", "asm", "call", "fn", "struct", "record", "enum", "region", "const", "use",
     "module", "unsafe", "nowrap", "move", "send", "recv", "yield", "await", "in", "as", "select", "task", "proof", "trap", "assert"}
 UNREAD = re.compile(r"'index'|'call', '(?!math::)")
 POWER_LIMIT, SAMPLES, FEWEST = 4000, 60, 8
@@ -177,6 +177,47 @@ class Reader:
             second = self.statement() if self.text() == "if" else self.block()
         node.kids["alt"].append((first, second))
         return node
+
+    def label(self):
+        if self.part[self.position + 1].text != ".":
+            self.expression()
+            return
+        self.name()
+        self.take()
+        self.name()
+        if self.text() == "(":
+            self.take()
+            while self.text() != ")":
+                self.function.definitions.setdefault(self.name(), []).extend((None, None))
+                if self.text() != ")":
+                    self.take(",")
+            self.take()
+
+    def statement_switch(self):
+        node = Node(1).add(self.calls(self.expression()))
+        arms, other = [], None
+        self.take("{")
+        while self.text() != "}":
+            if other is not None:
+                self.stop("an arm after else")
+            last = self.text() == "else"
+            if last:
+                self.take()
+            else:
+                self.label()
+            self.take("=>")
+            body = self.block()
+            if last:
+                other = body
+            else:
+                arms.append(body)
+        self.take("}")
+        rest = other or Node()
+        for arm in reversed(arms):
+            choice = Node()
+            choice.kids["alt"].append((arm, rest))
+            rest = choice
+        return node.add(rest)
 
     def statement_while(self):
         return self.statement_loop(self.expression())

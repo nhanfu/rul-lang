@@ -33,7 +33,7 @@ def image(name, text, backend):
 
 
 def wasm_result(path):
-    done = subprocess.run([NODE, os.path.join(WASM, "run.js"), path, "--result"], capture_output=True, text=True)
+    done = subprocess.run([NODE, os.path.join(WASM, "run.js"), path, "--result"], capture_output=True, text=True, errors="replace")
     found = re.search(r"Output_i64=(-?\d+)", done.stdout)
     return found.group(1) if found else "exit code %d: %s" % (done.returncode, done.stderr.strip().split("\n")[-1])
 
