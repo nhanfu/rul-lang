@@ -4,6 +4,8 @@ import re
 import sys
 from pathlib import Path
 
+from grammar import rul_grammar, rux_grammar
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 
@@ -60,7 +62,7 @@ def packed_words(text):
     lists, at = {}, 0
     while at < len(text) and ord(text[at]):
         size = ord(text[at + 3])
-        lists.setdefault(ord(text[at]), []).append(text[at + 4:at + 4 + size])
+        lists.setdefault(ord(text[at]), []).append((ord(text[at + 1]) + 256 * ord(text[at + 2]), text[at + 4:at + 4 + size]))
         at += 4 + size
     return lists
 
@@ -120,9 +122,13 @@ def collect(root, config):
         listed.add(number)
         if number not in lists:
             problems.append(f"the list {number} of the group {group} is not in K_WORDS")
-        rul[group] = unique(lists.get(number, []))
+        rul[group] = unique(word for _, word in lists.get(number, []))
     for number in sorted(set(lists) - listed):
         problems.append(f"the list {number} of K_WORDS has no group: {lists[number][:6]}")
+    for group, (number, value) in config["rul"]["picks"].items():
+        rul[group] = unique(word for v, word in lists.get(number, []) if v == value)
+        if not rul[group]:
+            problems.append(f"the list {number} of K_WORDS has no value {value} for {group}")
     if problems:
         raise GenError("\n".join(problems))
     groups.pop("ignored", None)
@@ -131,7 +137,12 @@ def collect(root, config):
 
 
 def outputs(words):
-    return {"generated.json": words}
+    rux = dict(words["rux"], effect_state=words["rul"]["state"])
+    return {
+        "generated.json": words,
+        "vscode/syntaxes/rux.tmLanguage.json": rux_grammar(rux, words["punctuation"]),
+        "vscode/syntaxes/rul.tmLanguage.json": rul_grammar(words["rul"]),
+    }
 
 
 def render(value):
