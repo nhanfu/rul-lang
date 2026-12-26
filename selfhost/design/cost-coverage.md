@@ -46,6 +46,7 @@ The probes were small programs in a temporary folder outside the repository, bui
 | 6 branches and `switch` | 16 | 16 | none | none |
 | 7 boundaries | 20 | 20 | none | none |
 | total | 68 | 62 now, 68 after the `f64` fix | | |
+| lower bounds and sorting (section "Lower bounds and sorting" at the end; a later plan, not in the total above) | 41 | 41, none written yet | new `costmin` block | new rules and a theorem |
 
 `cases.txt` would grow from 111 to 173 rows, and to 179 after the `f64` fix.
 
@@ -448,3 +449,205 @@ No decision asks for a change of `selfhost/proof/oblig.rux`.
 - The wasm backend was not run. No aarch64 program was run.
 - The proof of `switch` on a union, without cost, was not tried.
 - Cases marked "to be run" or "not run" are expectations.
+
+## Lower bounds and sorting
+
+Status: plan only. Nothing in this section is built. Written 2026-12-26 at head `256165fa`.
+
+Files read for this section: this file, `crosskernel-and-cost.md` (Part B, C.1 to C.3, the decisions), `cost-format.md`, `cost-clauses.md`, `rux-proof.md` (D-P100 to D-P102, by search),
+`../cost/cases.txt`, `../cost/interpret.py` (parts), `../cost/test_programs.py` (part), `../cost/log/ok_halve_log.rux`, `../cost/nested/ok_triangle.rux`, `../check_cost.sh`. The
+sorting probes were small programs in a temporary folder outside the repository, built with `selfhost/build/rulc` and run with `interpret.py`. They are not committed.
+
+### L.1 The new clause
+
+The clause `cost F` of `cost-clauses.md` is an upper bound only. The new clause is `cost_min F`, written beside it, with F in the same grammar (`+ - *` over parameters, constants,
+integers and ghost functions, values at entry).
+
+Obligation: every run of the function that starts with its `requires` true **and returns** takes at least F steps.
+
+"And returns" is needed. A run that ends with a trap (exit 70, 71, 75, 78), a failed contract (63) or `sys_exit` stops early and can take any smaller number of steps. So a
+function that never returns meets every `cost_min`. To keep the common case from being empty, a loop under `cost_min` must also have an upper number of iterations that fits
+its `@bound` (L.4).
+
+Steps are the steps that are executed, as `interpret.py` counts them. The upper rules of section 3 of `cost-clauses.md` cannot be turned round, because they count more than a
+run does.
+
+| Text | Lower count |
+|---|---|
+| a statement | 1, plus the lower counts of the calls in it |
+| `if` | 1, plus the condition, plus the **smaller** branch (0 without `else`) |
+| `switch` | 1, plus the selector, plus the **smallest** arm (0 when no arm can run) |
+| statements after an `if` with `return` | counted only on the paths that reach them |
+| loop with at least E iterations | 1, plus E * (lower body + 1), plus the calls in the condition E + 1 times |
+| call of g | the `cost_min` of g at the arguments; 0 when g has none |
+
+A called function without `cost_min` counts as 0. That is sound for a lower bound, so no refusal is needed, unlike `cost`.
+
+Every claimed lower value of a part must be shown to be at least 0 from the `requires` alone. Without this an outer loop can multiply a negative body by a negative count and
+claim too much. This is the mirror of section 5.3 of `cost-format.md`.
+
+### L.2 Four kinds of bound
+
+| Kind | Statement | What it needs |
+|---|---|---|
+| (a) upper bound, one program | every run takes at most F steps | built: `cost F` |
+| (b) lower bound, one program, every input | every returning run takes at least F steps | `cost_min F`: a new certificate block, three checkers, a Lean theorem |
+| (c) tight worst-case bound | no run takes more than F, and one named input takes F | (a) by proof, plus a named input and a test |
+| (d) lower bound for a class of algorithms | every comparison sort needs on the order of n log n comparisons for some input | a separate Lean development; not in the compiler |
+
+**(b), first version: exact loops.** `while i < n @bound(N)` where i starts at a constant c, the body has `i += 1` exactly once at its top level, the loop does not change n, and
+there is no `break`, `continue` or `return` inside. With `requires c <= n` the loop runs exactly n - c times. No new loop syntax: the generator keeps a hidden counter K with the
+invariant `K == i - c`, proves at the exit (invariant and `i >= n`) that K >= n - c, and proves n - c <= N from the `requires`.
+
+**(b), later: data-dependent exits.** A loop with `break`, `return` or a second condition has several exits. Each exit needs its own obligation "K >= E here". The invariant must
+tie the reason for leaving to the count. Example, the inner loop of insertion sort, `while 0 < j && go == 1` with i >= 1: the true lower number of iterations is 1. To prove it
+the invariant needs `1 <= go + K`, together with `K >= i - j`. At the exit, `j <= 0` gives K >= i >= 1, and `go == 0` gives K >= 1. A linear search that can stop at index 0
+has only the lower bound "1 iteration", for any clever invariant: the bound is over every input.
+
+**(c)** is an existence statement. The upper bound is proved for all inputs. The second half is one input, stored in the case folder, and the count that `interpret.py` gives
+for it. `interpret.run(source, function, arguments, contents)` already takes the contents of regions.
+
+| Claim | How it is supported |
+|---|---|
+| no input of size n takes more than F(n) | proved, by three checkers |
+| the named input of size n takes exactly G(n) steps | tested, for the sizes that the test runs |
+| F(n) - G(n) is small | tested, for those sizes |
+| the named input is the worst for every n | **not** claimed |
+
+It is tight only when F(n) = G(n) for the tested n. With integer coefficients and no division, a triangular count such as 2n(n-1) can be written, but a bound from a nested loop
+is at present a rectangle (the inner loop costs its largest run every time), so F is often far above G. Closing that gap needs sums, which the clause language does not have.
+
+**(d)** is a theorem about all algorithms of a model, not about a program. It needs: decision trees over comparisons; a tree of depth d has at most 2^d leaves; a correct sort of
+n distinct values needs n! leaves; so d >= log2(n!). The Lean project of the repository already imports Mathlib (`lean/Proof.lean`). Estimate by hand, not measured: 100 to 300
+lines of Lean. A link from a Rux program to such a tree (which steps are comparisons, and that the program reads its input only through them) is a much larger work and was not
+estimated. **Out of scope of this plan.** `cost_min` never states anything of kind (d).
+
+### L.3 Certificate and checkers
+
+`cost_min` needs its own block, for example `costmin F ... | LIN`, with parts `zero`, `one`, `seq`, `alt`, `iter`, `call` and `total`. The goals are the other way round: for
+`alt` with value L, U(A) - L >= 0 and U(B) - L >= 0; for `total`, U(A) - LIN >= 0. A block of its own means that an old checker refuses the file as malformed and cannot read a
+lower block as an upper one.
+
+Changes: the generator in `selfhost/rux.rux`, `selfhost/proof/cost.rux` (1026 lines today; decision Q5 allows 1500), `crosskernel/check.py`, the Lean checker with a soundness
+theorem that mirrors `CrossCheckerCostSound.lean`, `bridge_cost.py`, and the tests. `selfhost/proof/oblig.rux` stays frozen. That `cost.rux` has room enough is an estimate.
+
+### L.4 Cases for `cost_min`
+
+All files are in `selfhost/cost/min/`. "All" means the Rux kernel, `check.py` (Python) and the Lean checker. A row with `error:` is a certificate that all three must refuse. A
+row "generator" is refused before there is a certificate, so only the compiler decides and no Lean rule is involved.
+
+| Case | Purpose | Verdict | Who must agree | New Lean rule |
+|---|---|---|---|---|
+| `ok_straight` / `wrong_straight` | exact count; 1 more | accepted / error | all | `one`, `seq`, `total` |
+| `ok_branch` / `wrong_branch_larger` | smaller branch; claims the larger one | accepted / error | all | `alt` |
+| `ok_no_else` / `wrong_no_else` | a missing `else` counts 0 | accepted / error | all | `alt`, `zero` |
+| `ok_sum` / `wrong_sum` | exact loop 0 to n, `3 * n + 4` / `3 * n + 5` | accepted / error | all | `iter` |
+| `ok_from_two` / `wrong_from_two` | start at 2, `requires 2 <= n` | accepted / error | all | `iter` |
+| `ok_constant_loop` / `wrong_constant_loop` | n is a constant | accepted / error | all | `iter` |
+| `ok_nested` / `wrong_nested` | rectangle of two loops | accepted / error | all | `iter` |
+| `ok_call` / `wrong_call` | the `cost_min` of a callee at its arguments | accepted / error | all | `call` |
+| `ok_call_unclaimed` / `wrong_call_unclaimed` | a callee without `cost_min` counts 0 | accepted / error | all | `call` |
+| `ok_both_exact` | `cost` and `cost_min` are the same formula | accepted | all | both blocks |
+| `ok_ghost_max` | `math::max(n - 1, 0)` in the clause | accepted | all | existing law of `min` |
+| `wrong_part_negative` | a part claims a value that is not shown to be at least 0 | error | all | the condition of L.1 |
+| `wrong_block_as_upper` | a lower block presented where an upper one is needed | error | all | separate blocks |
+| `refused_start_above` | `requires` allows n < c | generator | compiler | none |
+| `refused_step_two` | `i += 2` | generator | compiler | none |
+| `refused_two_writes` | the counter is written twice | generator | compiler | none |
+| `refused_moving_bound` | the body changes n | generator | compiler | none |
+| `refused_break` | `break` in the loop | generator | compiler | none |
+| `refused_return` | `return` before the last statement | generator | compiler | none |
+| `refused_continue` | `continue` in the loop | generator | compiler | none |
+| `refused_self_call` | recursion | generator | compiler | none |
+| `refused_over_bound` | `requires` allows n - c > `@bound` | generator | compiler | none |
+| `refused_two_clauses` | two `cost_min` | generator | compiler | none |
+| `refused_result` | `result` in the clause | generator | compiler | none |
+
+Count: 9 pairs (18 files), 4 single rows with a certificate, 11 generator rows: 33 cases. The eight sorting cases of L.6 bring the total of this section to 41. None is
+written or run.
+
+Each `cost_min` case also needs: the bridge (remove a statement from the certificate or the source and see `FAIL`), a random test that no returning run of `interpret.py` takes
+fewer steps than the clause, and membership in the Lean group of section 0.5.
+
+### L.5 Sorting
+
+M = measured with a probe on 2026-12-26. H = argued by hand only. "Expressible" means that the compiler of today accepts some clause of the stated order; for lower bounds nothing
+is expressible today, so the column says what the plan of L.1 to L.4 would give.
+
+| Sort | True count | Upper today | Lower with `cost_min` | What blocks | Cases to add |
+|---|---|---|---|---|---|
+| insertion, with early stop | n to n^2 (M, three inputs) | yes, `9n^2 + 9n + 9` accepted (M) | n only, and that is the truth for sorted input (H) | the exact `8n - 5` of sorted input needs the data-dependent exit of L.2 (b); first version refuses it | `sort/ok_insertion`, `sort/small_insertion` |
+| insertion, inner loop runs to 0 | n^2 for every input (M) | yes, `8n^2 + 9n + 9` accepted, `4n^2 + 9n + 9` refused (M) | n only: the inner count is i, its smallest value is 0 (H) | a triangle needs a sum | none beyond the row above |
+| selection, inner loop from i + 1 | n^2, the same for three inputs (M), for every input (H) | yes, `7n^2 + 9n + 9` accepted when the update of the index of the minimum is the last statement of the inner body (M); refused when `j += 1` follows it (M) | n only (H); n^2 if the inner loop runs over all j (H) | after an `if` an assigned variable has no fact; only when the `if` is the last statement of the loop body is the invariant shown once for each path (D-P100); a triangle needs a sum | `sort/ok_selection`, `sort/small_selection` |
+| bubble, fixed passes | n^2 (M) | yes, `7n^2 + 9n + 9` accepted (M) | n^2 when both loops are full loops (H) | none for the orders; not tight | `sort/ok_bubble`, `sort/ok_bubble_min` |
+| counting, fixed key range 16 | n (M) | yes, `12n + 200` accepted, `10n + 90` and `8n + 200` refused (M) | n, and close to the upper bound (H) | the form that empties one bucket at a time is n + k in total but n * k in the clause; use running totals | `sort/ok_counting`, `sort/ok_counting_min` |
+| heap | n log n worst, n when all keys are equal (H) | only parts: one walk down the tree, `4 * ilog2(n) + 20`, accepted (M); building the heap refused in the form tried (M) | n only (H), and that is the truth for equal keys | the invariant `pow2(q) <= i + 1` with a doubling index was not tried; a fuel variable that is halved was tried and its invariant was refused, probably because of the updates of the child index inside nested `if`s (H) | `sort/ok_heap` only after a probe succeeds |
+| merge, recursive | n log n | **no**: two calls on one path are refused (M; C7, case `depth/two_calls`) | no | recursion with two calls needs a recurrence, which the certificate cannot state | none; keep the refusal |
+| merge, bottom-up, one flat loop per pass | n log n for every input (H) | likely: a halving counter of passes around a full loop accepts `3n * ilog2(n) + 3n + 4 * ilog2(n) + 7` (M). The merge body itself was not written | n * (number of passes), of order n log n (H): needs `ilog2(n) <= K` at the exit, from a second invariant `(s + 1) * pow2(K) >= n`; this law in a program certificate was not tried | a counter that doubles, `w == pow2(p)`, is refused (M), so the passes are counted by halving | `sort/ok_merge_bottom_up`, after a probe of the full body |
+| quick | n^2 worst, n log n average (H) | recursive: no, two calls. With an explicit stack: only the worst case n^2 (H), not tried | n only (H) | a clause bounds every input, so the best upper bound is the worst case; the total work of all partitions is amortised over a stack, so even n^2 is a product of two loop bounds; average cost is not expressible | none in the first version |
+
+Measured steps of the probes at n = 64, regions filled with sorted, reversed and equal values:
+
+| Probe | sorted | reversed | equal | accepted clause at n = 64 |
+|---|---|---|---|---|
+| selection | 8579 | 8579 | 8579 | 29257 |
+| insertion with early stop | 507 | 12414 | 507 | 37449 |
+| insertion to 0 | 6303 | 12351 | 6303 | 33353 |
+| bubble | 12355 | 18403 | 12355 | 29257 |
+| counting | 806 | 806 | 806 | 968 |
+
+Reversed input is the worst input for insertion and bubble because every pair is out of order (H). Three inputs do not show it.
+
+Other limits seen in the probes: a function takes at most 4 parameters, and no probe checked that its output is sorted. A cost claim says nothing about correctness.
+
+### L.6 Sorting cases
+
+| Case | Content | Verdict | Who must agree | New Lean rule |
+|---|---|---|---|---|
+| `sort/ok_insertion` | upper bound, plus the reversed input as the named worst case of kind (c) | accepted | all, bridge, interpreter | none |
+| `sort/small_insertion` | the clause below the count of the reversed input | error | all | none |
+| `sort/ok_selection` | upper and, after `cost_min`, the linear lower bound | accepted | all | those of L.4 |
+| `sort/small_selection` | a clause below the measured count | error | all | none |
+| `sort/ok_bubble` | upper bound | accepted | all | none |
+| `sort/ok_bubble_min` | quadratic lower bound of two full loops | accepted | all | those of L.4 |
+| `sort/ok_counting` | upper bound | accepted | all | none |
+| `sort/ok_counting_min` | linear lower bound | accepted | all | those of L.4 |
+
+Heap sort and bottom-up merge sort get cases only after a probe shows that the generator can find the proof. Each "small" clause must be below a count that was measured,
+otherwise the case only shows that the proof is weak.
+
+### L.7 Order
+
+| Step | Content | Entry condition |
+|---|---|---|
+| T1 | upper sorting cases (no compiler change); red test: the `small_` rows | user's approval |
+| T2 | the named worst-case input and its test, kind (c) | T1 |
+| T3 | the `costmin` block in `cost-format.md`, then `check.py` and the Lean checker with its theorem, on hand-written certificates; red test: all are malformed today | U-L1, U-L2 |
+| T4 | `cost_min` in the language for straight code, branches and calls; then exact loops; red test: `ok_sum` does not parse | T3 |
+| T5 | sorting lower bounds | T4 |
+| T6 | data-dependent exits, a separate plan | T5 |
+
+Gates after every step: `check_cost.sh`, `crosskernel/check_lean.sh`, `check_crosskernel.sh` and the list of C.3 in `crosskernel-and-cost.md`. Their counts are to be run before
+T1 to fix the baseline. None of them was run for this section.
+
+### L.8 Decisions for the user
+
+| # | Question | Recommendation | If not |
+|---|---|---|---|
+| U-L1 | Build `cost_min` at all? The sorting upper bounds (T1, T2) do not need it | Do T1 and T2 first, then decide on T3 | a kernel and Lean change before any use is shown |
+| U-L2 | Claim for returning runs only? | Yes, and require that the loop count fits `@bound`, so the claim is not empty | a claim about all runs is false for every run that traps |
+| U-L3 | Name and place: `cost_min F` beside `cost F`? | Yes | one clause with two bounds changes the parser of `cost` |
+| U-L4 | No new loop syntax for exact loops | Yes: the generator derives the count | an `iterations` clause with a lower side, needed later in any case for T6 |
+| U-L5 | A callee without `cost_min` counts 0 | Yes | every callee needs both clauses |
+| U-L6 | Kind (c) as a tested statement beside the proof | Yes, and write "tested" wherever it is reported | no statement about tightness |
+| U-L7 | Kind (d), comparison sorts in Lean | Not in this plan | a separate task, estimate in L.2 |
+| U-L8 | Recursive merge and quick sort | Leave refused; use the iterative forms | a rule for two calls on one path: a recurrence in the certificate, not designed |
+
+### L.9 Not checked
+
+- No `cost_min` exists, so every statement about lower bounds is by hand.
+- The soundness argument of L.1 and L.3 is by hand. No Lean text was written.
+- The bottom-up merge body, heap sort as a whole, quick sort with a stack and the law `ilog2(n) <= K` inside a program certificate were not tried.
+- The probes were not run through the Lean checker or the bridge.
+- The reason given for a refused probe is the likely one where it is marked H.
+- The gates were not run.
