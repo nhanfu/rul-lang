@@ -51,21 +51,30 @@ The proof kernel has its own cap of 4000 lines and must not grow beyond it.
 - The obligations and the trust table of the proof kernel must not change when a file is split (a split changes the layout of the sources, not the rules).
 - The module system (rux-modules.md) already gives one qualifier per file, so a split by `use` is possible. Whether the compiler can compile itself across several `use` files is NOT verified; it is the first question of the plan.
 
-### 2.2 Phases (to be run later, one file group at a time)
+### 2.2 Phases (to be run later, one file per phase)
 
-1. Check: can the compiler bootstrap from several files joined by `use`? Red test: a two-file split of one small compiler module, bootstrap equal. Stop if it cannot.
-2. Split the smallest over-length file first (`selfhost/rt/sys.S`, then `packages/http/http.rux`), with the gates unchanged.
-3. Split the backends (`x64`, `aarch64`, `wasm`, `tier0`, `tier2`, `opt`) one at a time.
-4. Split the tools (`decompile`, `link`) and `asm`.
-5. Split `vfy.rux` and `cli.rux`.
-6. Split `rux.rux` last; it is the largest and the bootstrap depends on it most.
+0. Check first: can the compiler bootstrap from several files joined by `use`? Red test: a two-file split of one small compiler module, bootstrap equal. Stop if it cannot.
+1. Split the files over 2000 lines in order of size, smallest first (decided by the user):
+   1. `selfhost/aarch64.rux` (2969)
+   2. `selfhost/wasm/wasm.rux` (3095)
+   3. `selfhost/tier2/tier2.rux` (3496)
+   4. `selfhost/opt/opt.rux` (3994)
+   5. `selfhost/tier0/tier0.rux` (4176)
+   6. `selfhost/tools/link/link.rux` (4410)
+   7. `selfhost/tools/decompile/decompile.rux` (4896)
+   8. `selfhost/x64.rux` (7996)
+   9. `selfhost/asm.rux` (8475)
+   10. `selfhost/vfy.rux` (11509)
+   11. `selfhost/cli.rux` (15051)
+   12. `selfhost/rux.rux` (34912), last: the bootstrap depends on it most.
 
-Each phase: a red test (a check that fails while a file is over the limit), the split, the full gate list, one commit per phase.
+Each phase: a red test (a check that fails while the file is over 2000 lines), the split, the full gate list, one commit per phase. A phase that changes a golden output stops and reports it.
+`selfhost/rt/sys.S` is assembly, not a `.rux` file, and is not part of this order. `packages/http/http.rux` (1590) is already within the limit.
 
 ### 2.3 Decisions for the user
 
 1. Limit for `.rux`: DECIDED, 2000 lines.
-2. Is the order in 2.2 right? Recommendation: as written, because it starts with the smallest risk. Still open.
+2. Order: DECIDED by the user, from smallest to largest, as listed in 2.2.
 3. Should the limit be enforced by a gate once the split is done? Recommendation: yes, with the list of exceptions written down. Still open.
 
 ## 3. Gate list (for every phase in this document)
