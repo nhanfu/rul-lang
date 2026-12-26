@@ -10,12 +10,15 @@ extern "libc.so.6" fn chmod(nul, i64) -> i64
 
 const LIST = 0
 const FIND = 1
-const ADD = 2
-const UPDATE = 3
-const REMOVE = 4
+const UPDATE = 2
+const REMOVE = 3
+const ADD = 4
+const KEEP = 1
+const CHANGE = 2
 const PATH_MAX = 4000
 const ARG_MAX = 1024
 const NUMBER_MAX = 18
+const NUMBER_TOP = 999999999999999999
 const NEW_FLAGS = 193
 const NOT_FOUND = -2
 const EXISTS = -17
@@ -28,10 +31,9 @@ region state: i64 slot 4 len 8
 
 const PATH_LEN = 0
 const ARG_LEN = 1
-const FOUND = 2
-const WRITTEN = 3
-const TEMP_FD = 4
-const FILE_FD = 5
+const WRITTEN = 2
+const TEMP_FD = 3
+const FILE_FD = 4
 
 data words {
   W_LIST = "list"
@@ -106,7 +108,7 @@ fn drop_temp() -> i64 {
   return 0
 }
 
-fn stop(code: i64, off: i64, n: i64) -> i64 {
+fn stop(code: i64, off: i64, n: i64) -> noreturn {
   drop_temp()
   out::begin(2)
   text(T_APP.off, T_APP.len)
@@ -114,18 +116,16 @@ fn stop(code: i64, off: i64, n: i64) -> i64 {
   out::put(10)
   out::flush()
   sys_exit(code)
-  return 0
 }
 
-fn usage() -> i64 {
+fn usage() -> noreturn {
   out::begin(2)
   text(T_USAGE.off, T_USAGE.len)
   out::flush()
   sys_exit(2)
-  return 0
 }
 
-fn stop_page(e: i64) -> i64 {
+fn stop_page(e: i64) -> noreturn {
   drop_temp()
   out::begin(2)
   text(T_APP.off, T_APP.len)
@@ -152,7 +152,6 @@ fn stop_page(e: i64) -> i64 {
   out::put(10)
   out::flush()
   sys_exit(3)
-  return 0
 }
 
 fn read_arg(i: i64) -> i64 {
@@ -174,11 +173,21 @@ fn arg_is(off: i64, n: i64) -> i64 {
   return 1
 }
 
-fn arg_number(i: i64) -> i64 {
+fn add_digit(v: i64, d: i64, most: i64) -> i64 {
+  let room = most - d
+  let q = room / 10
+  if q < v {
+    return -1
+  }
+  let w = v * 10
+  return w + d
+}
+
+fn arg_number(i: i64, most: i64) -> i64 {
   let n = read_arg(i)
   var v = 0
   var k = 0
-  if n < 1 || NUMBER_MAX < n {
+  if n < 1 || NUMBER_MAX < n || most < 9 {
     return -1
   }
   while k < n @bound(18) {
@@ -186,14 +195,17 @@ fn arg_number(i: i64) -> i64 {
     if c < 48 || 57 < c {
       return -1
     }
-    v = v * 10 + c - 48
+    v = add_digit(v, c - 48, most)
+    if v < 0 {
+      return -1
+    }
     k += 1
   }
   return v
 }
 
 fn arg_id() -> i64 {
-  let id = arg_number(2)
+  let id = arg_number(2, NUMBER_TOP)
   if id < 0 {
     stop(2, T_ID.off, T_ID.len)
   }
@@ -201,7 +213,7 @@ fn arg_id() -> i64 {
 }
 
 fn arg_salary(i: i64) -> i64 {
-  let v = arg_number(i)
+  let v = arg_number(i, NUMBER_TOP)
   if v < 0 {
     stop(2, T_SALARY.off, T_SALARY.len)
   }
@@ -217,19 +229,19 @@ fn arg_text(i: i64, k: i64, most: i64) -> i64 {
   var j = 0
   while j < n @bound(1000) {
     if field::put(k, i64(arg[j])) != 0 {
-      return 2
+      return -1
     }
     j += 1
   }
   if field::check(k) != n {
     return 0
   }
-  return 1
+  return n
 }
 
 fn arg_name(i: i64) -> i64 {
   let got = arg_text(i, field::NAME, page::NAME_MAX)
-  if got == 2 {
+  if got < 0 {
     stop(2, T_NAME_LONG.off, T_NAME_LONG.len)
   }
   if got == 0 {
@@ -240,7 +252,7 @@ fn arg_name(i: i64) -> i64 {
 
 fn arg_role(i: i64) -> i64 {
   let got = arg_text(i, field::ROLE, page::ROLE_MAX)
-  if got == 2 {
+  if got < 0 {
     stop(2, T_ROLE_LONG.off, T_ROLE_LONG.len)
   }
   if got == 0 {
@@ -252,7 +264,7 @@ fn arg_role(i: i64) -> i64 {
 fn read_path() -> i64 {
   let n = sys_argv(0, path, 0, PATH_MAX)
   if n < 1 || PATH_MAX < n {
-    return stop(2, T_PATH.off, T_PATH.len)
+    stop(2, T_PATH.off, T_PATH.len)
   }
   state[PATH_LEN] = n
   var i = 0
@@ -351,7 +363,7 @@ fn change(k: i64, key: i64, salary: i64) -> i64 {
   return out::source(right, end)
 }
 
-fn write_new(id: i64, salary: i64) -> i64 {
+fn write_new(id: i64, salary: i64, taken: i64) -> i64 {
   separate()
   text(J_ID.off, J_ID.len)
   out::number(id)
@@ -364,65 +376,125 @@ fn write_new(id: i64, salary: i64) -> i64 {
   return out::put(125)
 }
 
-fn visit(k: i64, command: i64, id: i64) -> i64 {
-  if command == LIST {
-    return page::show(k)
+fn order(a: i64, b: i64) -> i64 {
+  if a < b {
+    return -1
   }
-  let hit = page::id(k) == id
-  if hit {
-    state[FOUND] = 1
-  }
-  if command == FIND {
-    if hit {
-      page::show(k)
-    }
-    return 0
-  }
-  if command == ADD && hit {
-    stop(1, T_TAKEN.off, T_TAKEN.len)
-  }
-  if hit {
+  if b < a {
     return 1
   }
-  return copy(k)
+  return 0
+}
+
+fn matches(side: i64) -> i64 {
+  if side < 0 {
+    return 0
+  }
+  if 0 < side {
+    return 0
+  }
+  return 1
+}
+
+fn shown(command: i64, hit: i64) -> i64 {
+  if command == LIST {
+    return 1
+  }
+  return hit
+}
+
+fn fate(command: i64, hit: i64) -> i64 {
+  if command == UPDATE {
+    return KEEP + hit
+  }
+  return KEEP - hit
+}
+
+fn carry(k: i64, what: i64, key: i64, salary: i64) -> i64 {
+  if what == KEEP {
+    copy(k)
+  }
+  if what == CHANGE {
+    change(k, key, salary)
+  }
+  return 0
+}
+
+fn noted(command: i64, found: i64, hit: i64) -> i64 {
+  if hit == 0 {
+    return found
+  }
+  if command == ADD {
+    stop(1, T_TAKEN.off, T_TAKEN.len)
+  }
+  return 1
+}
+
+fn page_done(pages: i64, k: i64, n: i64) -> i64 {
+  return pages + 1
 }
 
 fn scan(command: i64, id: i64, key: i64, salary: i64) -> i64 {
   var n = page::SIZE
   var pages = 0
+  var found = 0
   while n == page::SIZE && pages < 1000000 @bound(1000000) {
     n = page::fill()
     if n < 0 {
-      if command == FIND || command == LIST {
+      if command < UPDATE {
         out::flush()
       }
-      stop_page(n)
+      stop_page(-n)
     }
     var k = 0
     while k < n @bound(8) {
-      if visit(k, command, id) == 1 && command == UPDATE {
-        change(k, key, salary)
+      let hit = matches(order(page::id(k), id))
+      found = noted(command, found, hit)
+      if command < UPDATE {
+        if shown(command, hit) == 1 {
+          page::show(k)
+        }
+      } else {
+        carry(k, fate(command, hit), key, salary)
       }
       k += 1
     }
-    pages += 1
+    pages = page_done(pages, k, n)
   }
   if n == page::SIZE {
     if page::fill() != 0 {
       stop(3, T_MANY.off, T_MANY.len)
     }
   }
-  if command != ADD && command != LIST && state[FOUND] == 0 {
-    stop(1, T_NONE.off, T_NONE.len)
-  }
-  return 0
+  return found
 }
 
 fn read_only(command: i64, id: i64) -> i64 {
   open_file(command)
   out::begin(1)
-  scan(command, id, 0, 0)
+  let found = scan(command, id, 0, 0)
+  if command == FIND && found == 0 {
+    stop(1, T_NONE.off, T_NONE.len)
+  }
   if out::flush() != 0 {
+    stop(3, T_WRITE.off, T_WRITE.len)
+  }
+  return 0
+}
+
+fn settle(command: i64, found: i64) -> i64 {
+  if command == ADD {
+    return 0
+  }
+  if found < 1 {
+    stop(1, T_NONE.off, T_NONE.len)
+  }
+  return 0
+}
+
+fn replace(command: i64, found: i64, unwritten: i64, unclosed: i64) -> i64 {
+  let n = path_len() + 1
+  if rename(nul(temp, 0, n + 4), nul(path, 0, n)) != 0 {
     stop(3, T_WRITE.off, T_WRITE.len)
   }
   return 0
@@ -432,26 +504,25 @@ fn rewrite(command: i64, id: i64, key: i64, salary: i64) -> i64 {
   open_temp()
   open_file(command)
   out::begin(state[TEMP_FD])
-  scan(command, id, key, salary)
+  let found = scan(command, id, key, salary)
+  settle(command, found)
   if command == ADD {
-    write_new(id, salary)
+    write_new(id, salary, found)
   }
   if state[WRITTEN] == 0 {
     text(J_EMPTY.off, J_EMPTY.len)
   } else {
     text(J_CLOSE.off, J_CLOSE.len)
   }
-  if out::flush() != 0 {
+  let unwritten = out::flush()
+  if unwritten != 0 {
     stop(3, T_WRITE.off, T_WRITE.len)
   }
-  if sys_close(state[TEMP_FD]) != 0 {
+  let unclosed = sys_close(state[TEMP_FD])
+  if unclosed != 0 {
     stop(3, T_WRITE.off, T_WRITE.len)
   }
-  let n = path_len() + 1
-  if rename(nul(temp, 0, n + 4), nul(path, 0, n)) != 0 {
-    stop(3, T_WRITE.off, T_WRITE.len)
-  }
-  return 0
+  return replace(command, found, unwritten, unclosed)
 }
 
 fn update(id: i64) -> i64 {
@@ -465,7 +536,7 @@ fn update(id: i64) -> i64 {
   if arg_is(W_SALARY.off, W_SALARY.len) == 1 {
     return rewrite(UPDATE, id, page::KEY_SALARY, arg_salary(4))
   }
-  return stop(2, T_FIELD.off, T_FIELD.len)
+  stop(2, T_FIELD.off, T_FIELD.len)
 }
 
 fn add(id: i64) -> i64 {
