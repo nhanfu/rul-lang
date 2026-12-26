@@ -236,6 +236,7 @@ Everything above is the original design. This section is what `selfhost/rux.rux`
 - `struct` is `record` (layout is the assembler's) and `enum` makes constants `Enum_member`; `>>` is `ShrU`, `>>s` is `ShrS`, `<u` is `CmpLtU`; `&&`/`||` do not short-circuit.
 - Safety stays in `vfy`: `rux --check` only rejects what vfy would (0 false positives on the 631 vfy-accepted corpus programs).
 - Floats: `f64` values and the builtins `sqrt floor ceil abs ln exp min max fma`; the x64 backend runs them only in columnar programs, so plain functions need `--target=any`.
+- Comparisons with NaN: `x <= y` and `x >= y` give true when x or y is NaN, in a body and in a contract check. `<`, `>` and `==` give false, `!=` gives true. This differs from IEEE 754.
 
 ## Grammar (summary)
 

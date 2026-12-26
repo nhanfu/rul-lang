@@ -2688,3 +2688,12 @@ broken on purpose: the cases find eight; the ninth only gives up counter bounds.
 Evidence. `check_jumps.sh` 44 -> 93 cases, `check_proof.sh` 418 -> 433 (15 mutants, all accepted by the kernel before). 0 programs lost their proof. Random programs with exits on `==`, leases
 and unions: no wrong bound proved. Expected outputs changed: files with a monomial (its new name, and the order of terms that follows from it), and
 `err_lease_break`, `err_lease_return`, which recorded the rule that D-P94 removes.
+
+## Comparisons of `f64` in `ensures` and `invariant` (2026-12-26)
+
+- D-P99 (generator fault, fixed). D-P81 refuses a comparison of `f64` in a `requires`. In an `ensures` or an `invariant` such a comparison was left out without a word when it stood
+  next to a part that gives a fact, or alone in an invariant: `ensures result == 0 && x > 100.0` was `proved 2` and `f(0.5)` stopped with exit code 63. Now the generator refuses every `f64`
+  comparison there, so `rulc` stops, and `--allow-unverified` builds the program with its run-time checks. Tests: `selfhost/cost/f64/wrong_*.rux`. No other `.rux` file of the repository
+  changes its output, in any of the modes. Other choice: assume them with a tag, as in D-P81.
+- Open, found with it. The same hole exists for `!=` on `i64`: `ensures result == 0 && x != 5` and `invariant 0 <= i && x != 5` get no obligation for the second part and are built as
+  proved; the run-time check stops the program with exit code 63 for x = 5. Not changed here: the decision was about `f64` only.
