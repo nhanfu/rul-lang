@@ -17,6 +17,7 @@ start programs python3 "$R/selfhost/cost/test_programs.py"
 start random python3 "$R/selfhost/cost/random_ghost.py" 1500
 start bounds python3 "$R/selfhost/cost/test_bounds.py"
 start steps python3 "$R/selfhost/cost/random_cost.py" 600
+start targets python3 "$R/selfhost/cost/test_targets.py"
 wait
 pass=0; fail=0
 for name in $names; do
