@@ -31,6 +31,9 @@ exports.run = async function () {
     const rul = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(folder, "a.rul")));
     assert.deepStrictEqual([document.languageId, rul.languageId], ["rux", "rul"]);
   });
+  await step("the extension starts its server", async () => {
+    await vscode.extensions.getExtension("local.rux").activate();
+  });
   await step("an edit and a save show the error of rulc under the right word", async () => {
     const edit = new vscode.WorkspaceEdit();
     edit.insert(file, document.lineAt(document.lineCount - 1).range.end, "\n");

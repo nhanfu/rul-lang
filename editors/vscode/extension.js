@@ -6,9 +6,14 @@ const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
 
 let client;
 
+function serverFolder(extension) {
+  const packed = path.join(extension, "server.json");
+  return fs.existsSync(packed) ? JSON.parse(fs.readFileSync(packed, "utf8")).folder : path.join(extension, "..", "lsp");
+}
+
 async function start(context) {
   const settings = vscode.workspace.getConfiguration("rux");
-  const folder = path.join(fs.realpathSync(context.extensionPath), "..", "lsp");
+  const folder = serverFolder(context.extensionPath);
   const env = { ...process.env };
   if (settings.get("home")) env.RUX_HOME = settings.get("home");
   if (settings.get("timeout")) env.RUX_LSP_TIMEOUT = String(settings.get("timeout"));
