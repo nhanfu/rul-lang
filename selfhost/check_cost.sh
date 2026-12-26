@@ -10,6 +10,7 @@ start() {
   ( "$@" > "$W/$name.out" 2>&1; echo $? > "$W/$name.code" ) &
 }
 start laws python3 "$D/test_laws.py"
+start extension python3 "$D/test_extension.py"
 wait
 pass=0; fail=0
 for name in $names; do
