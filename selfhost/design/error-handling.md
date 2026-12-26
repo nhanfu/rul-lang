@@ -66,6 +66,17 @@ in the sense of this plan, and the name is taken (decision E1).
 
 ## 2. Proposal
 
+### 2.0 Decisions taken (recorded by the lead; the user delegated them)
+
+- E1: the type is named `SysResult`. `Result` stays the generic struct of `stdlib/zig/result.rux`.
+- E2: a `SysResult` is stored as one integer, the word that the system call returns, not as a region.
+- E3: the `Err` arm must exit or return the error to its caller.
+- E4: the `-errno` functions stay.
+- E5: a missing arm is a compile error.
+- There is no propagation shorthand (no `?`).
+- The first I/O function to convert is file open: `res_open_at` beside `sys_open_at`.
+- The first run covers P1, P2, P3 and the part of P4 that is about `res_open_at`.
+
 ### 2.1 The type
 
 A built-in type with the two members of an enum with data:
