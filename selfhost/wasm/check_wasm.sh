@@ -4,6 +4,8 @@
 # Expected results are the frozen goldens in selfhost/golden/wasm (see golden/FROZEN.md):
 # w1_*, w3_*: the i64 result of `main` (<name>.result, the Output_i64 that `rul run` prints);
 # every program: stdout and exit code of the native binary from `rul build` (<name>.stdout, <name>.exit).
+# A program with a <name>.refused golden must be refused by vfy with that line; the backend then gets
+# the unverified image, so that its own run-time check is still compared.
 # A program the backend does not cover (`ERR unsupported opcode`, exit 2) is "not ported", not "different".
 # Needs selfhost/build (selfhost/bootstrap.sh) and node. Usage: selfhost/wasm/check_wasm.sh
 set -u
@@ -25,7 +27,16 @@ for t in "$S"/tests/*.rul; do
   args=""; [ -f "$A" ] && args=$(cat "$A")
   stdin=/dev/null; [ -f "$I" ] && stdin=$I
   d=$T/$name; mkdir "$d"
-  if ! "$B/asm" < "$t" > "$d/p.rl" 2> "$d/err" || ! "$B/vfy" < "$d/p.rl" > "$d/p.vrl" 2>> "$d/err"; then
+  if ! "$B/asm" < "$t" > "$d/p.rl" 2> "$d/err"; then
+    diff=$((diff+1)); echo "DIFF $name: front end: $(head -n 1 "$d/err")"; continue
+  fi
+  "$B/vfy" < "$d/p.rl" > "$d/p.vrl" 2> "$d/err"; v=$?
+  if [ -f "$G/$name.refused" ]; then
+    if [ "$v" != 1 ] || [ "$(head -n 1 "$d/err")" != "$(cat "$G/$name.refused")" ]; then
+      diff=$((diff+1)); echo "DIFF $name: vfy exit $v: $(head -n 1 "$d/err")"; continue
+    fi
+    cp "$d/p.rl" "$d/p.vrl"
+  elif [ "$v" != 0 ]; then
     diff=$((diff+1)); echo "DIFF $name: front end: $(head -n 1 "$d/err")"; continue
   fi
   "$T/wasmbe" < "$d/p.vrl" > "$d/p.wasm" 2> "$d/werr"; bc=$?
