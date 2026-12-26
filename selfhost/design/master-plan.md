@@ -18,7 +18,20 @@ Nothing here is pushed to a remote unless the user says so.
 | Math library (min, max, ilog2, pow2) | math-library.md | DONE (098ce04b, 58201ca6), with three open compiler gaps | see math-library.md |
 | Long files: split into modules | section 2 of this document | NOT STARTED (decided to plan only) | plan, then user decides the order |
 | Kernel proof gaps (`!=` on integers in contracts) | rux-proof.md | NOT STARTED; found in cost-coverage | a small red test first |
+| Cost of data-dependent exits (T6): lower bounds for loops with break, return or a second condition, cost by a data quantity such as inversions, and the tight case by a named input | cost-coverage.md, section "Lower bounds and sorting", item T6 | NOT STARTED; separate plan, after the fixed-loop phase of cost_min is merged | write the plan for T6 as its own document, then decide the order with the user |
 | Licence and publishing of the editor extension | tooling-plan.md, section 8 | DECISION FOR THE USER | none until decided |
+
+## 1.1 Data-dependent cost (T6, not started)
+
+Not covered by the fixed-loop phase of `cost_min`. Covers:
+- loops with `break`, `return` or a second condition: each exit needs its own obligation (the counter is at least E at that exit);
+- lower bounds that depend on the data (for example insertion sort on sorted input, binary search at its best);
+- cost by a data quantity (for example the number of inversions k), with a ghost variable in the loop body;
+- the tight worst case, with a named input and its counted steps.
+
+Not covered by T6: recursion with two calls (refused today), and the lower bound of a class of algorithms (a separate Lean development).
+Cases that wait for T6: insertion with early stop, binary search, heap sort (sift-down), and the data-dependent part of the sorting table.
+Next step: a plan document of its own, written by an agent, after the fixed-loop phase is merged.
 
 ## 2. Long files (not started)
 
