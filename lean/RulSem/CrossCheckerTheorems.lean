@@ -1,5 +1,5 @@
 import RulSem.CrossCheckerSound
-import RulSem.CrossCheckerCostExample
+import RulSem.CrossCheckerLowerExample
 
 namespace RulSem.CrossChecker.Theorems
 
@@ -121,5 +121,18 @@ theorem cost_reached (n : Nat) : ∃ w, Entry Example.sumFile Example.sumBlock w
     ∃ t, Takes Example.sumFile Example.sumBlock Example.sumBlock.depth (.part Example.sumBlock.body) w t ∧
       (t : Int) = eval w.val Example.sumBlock.clause :=
   Example.cost_reached n
+
+theorem cost_min_sound (F G : File) (h : judged F = .accepted G) : ∀ B ∈ F.lowers, ∀ w, Entry F B w →
+    ∀ t, Completes F B (.part B.body) w t → eval w.val B.clause ≤ (t : Int) :=
+  Proof.cost_min_sound F G h
+
+theorem text_cost_min_sound (data : ByteArray) (F : File) (h : check data = .accepted F) : ∀ B ∈ F.lowers, ∀ w,
+    Entry F B w → ∀ t, Completes F B (.part B.body) w t → eval w.val B.clause ≤ (t : Int) :=
+  Proof.text_cost_min_sound data F h
+
+theorem cost_min_reached (n : Nat) : ∃ w, Entry Example.lowerFile Example.lowerBlock w ∧ w.val "n#0" = n ∧
+    ∃ t, Completes Example.lowerFile Example.lowerBlock (.part Example.lowerBlock.body) w t ∧
+      t = 3 * n + 4 ∧ (t : Int) = eval w.val Example.lowerBlock.clause :=
+  Example.cost_min_reached n
 
 end RulSem.CrossChecker.Theorems

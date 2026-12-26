@@ -118,12 +118,28 @@ structure Block where
   body : Nat
   shown : Nat
 
+inductive CostBlock where
+  | upper (block : Block)
+  | lower (block : Block)
+
+def CostBlock.upper? : CostBlock → Option Block
+  | .upper B => some B
+  | .lower _ => none
+
+def CostBlock.lower? : CostBlock → Option Block
+  | .upper _ => none
+  | .lower B => some B
+
 structure File where
   specs : List Spec
   decls : List Decl
   stores : List Store
   obligations : List Obligation
-  blocks : List Block
+  costs : List CostBlock
+
+def File.blocks (F : File) : List Block := F.costs.filterMap CostBlock.upper?
+
+def File.lowers (F : File) : List Block := F.costs.filterMap CostBlock.lower?
 
 def Obligation.facts (o : Obligation) : List Lin := o.hyps.map (·.2)
 

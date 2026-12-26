@@ -275,17 +275,59 @@ def measured (F : File) (all : Array Obligation) (earlier : Clauses) (B : Block)
       some (s, ⟨top, 0⟩)
     else none
 
+def lowerMeasured (F : File) (all : Array Obligation) (earlier : Clauses) (B : Block) (s : Table)
+    (done : Array Measure) : Shape → Option (Table × Measure)
+  | .zero => some (s, ⟨[], 0⟩)
+  | .one => some (s, ⟨[([], 1)], 0⟩)
+  | .seq a b => do
+    let p ← done[a - 1]?
+    let q ← done[b - 1]?
+    let total ← polyPlus p.steps q.steps 1
+    some (s, ⟨total, 0⟩)
+  | .alt a b i j bound => do
+    let (s, top) ← closedForm F s B bound
+    let p ← done[a - 1]?
+    let q ← done[b - 1]?
+    let first ← polyPlus p.steps top (-1)
+    let second ← polyPlus q.steps top (-1)
+    let s ← shownClosed F all s B i first
+    let s ← shownClosed F all s B j second
+    some (s, ⟨top, 0⟩)
+  | .iter a counter i j bound => do
+    let (s, top) ← closedForm F s B bound
+    let s ← shownClosed F all s B i top
+    let (s, k) ← normal F s (single counter)
+    let left ← polyPlus k top (-1)
+    let s ← shown F all s j left
+    let m ← done[a - 1]?
+    let m ← repeated m top
+    some (s, m)
+  | .call g i j arguments bound => do
+    let (G, clause) ← earlier.find? fun e => e.1.name = g
+    if arguments.length = G.parameters.length then
+      let (s, top) ← closedForm F s B bound
+      let (s, forms) ← argumentForms F s arguments
+      let (s, inside) ← placed s (G.parameters.zip forms) clause
+      let left ← polyPlus inside top (-1)
+      let s ← shown F all s i left
+      let s ← shownClosed F all s B j top
+      some (s, ⟨top, 0⟩)
+    else none
+  | .loop _ _ => none
+  | .self => none
+
 def Shape.children : Shape → List Nat
   | .seq a b | .alt a b _ _ _ => [a, b]
   | .loop a _ | .iter a _ _ _ _ => [a]
   | _ => []
 
-def measureFrom (F : File) (all : Array Obligation) (earlier : Clauses) (B : Block) :
-    List Shape → Table → Array Measure → Except Nat (Table × Array Measure)
+abbrev Weigh := Table → Array Measure → Shape → Option (Table × Measure)
+
+def measureFrom (measure : Weigh) : List Shape → Table → Array Measure → Except Nat (Table × Array Measure)
   | [], s, done => .ok (s, done)
   | shape :: rest, s, done =>
-    match measured F all earlier B s done shape with
-    | some (s, m) => measureFrom F all earlier B rest s (done.push m)
+    match measure s done shape with
+    | some (s, m) => measureFrom measure rest s (done.push m)
     | none => .error (done.size + 1)
 
 def firstReuse : List Shape → Nat → Std.HashSet Nat → Except Nat (Std.HashSet Nat)
@@ -304,28 +346,48 @@ def totalShown (F : File) (all : Array Obligation) (B : Block) (s : Table) (clau
   let s ← shownClosed F all s B B.shown left
   if m.selfs ≤ 1 && (B.depth = 0 || m.steps.all fun t => t.1.isEmpty) then some s else none
 
-def countBlock (F : File) (all : Array Obligation) (earlier : Clauses) (s : Table) (B : Block) :
+def lowerTotalShown (F : File) (all : Array Obligation) (B : Block) (s : Table) (clause : Poly)
+    (done : Array Measure) : Option Table := do
+  let m ← done[B.body - 1]?
+  let left ← polyPlus m.steps clause (-1)
+  shownClosed F all s B B.shown left
+
+def countBlock (F : File) (measure : Weigh) (total : Table → Poly → Array Measure → Option Table)
+    (earlier : Clauses) (s : Table) (B : Block) :
     Except String (Table × Poly) :=
   match if earlier.any fun e => e.1.name = B.name then none else closedForm F s B B.clause with
   | none => .error "head"
   | some (s, clause) =>
-    match firstReuse B.parts 1 ∅, measureFrom F all earlier B B.parts s #[] with
+    match firstReuse B.parts 1 ∅, measureFrom measure B.parts s #[] with
     | .error n, .error m => .error s!"part {Nat.min n m}"
     | .error n, _ => .error s!"part {n}"
     | _, .error n => .error s!"part {n}"
     | .ok used, .ok (s, done) =>
-      match totalShown F all B s clause done with
+      match total s clause done with
       | some s =>
         if used.contains B.body || used.size + 1 ≠ B.parts.length then .error "total" else .ok (s, clause)
       | none => .error "total"
 
-def countFrom (F : File) (all : Array Obligation) : List Block → Clauses → Table → Option (Name × String)
-  | [], _, _ => none
-  | B :: rest, earlier, s =>
-    match countBlock F all earlier s B with
-    | .error place => some (B.name, place)
-    | .ok (s, clause) => countFrom F all rest ((B, clause) :: earlier) s
+def countUpper (F : File) (all : Array Obligation) (earlier : Clauses) (s : Table) (B : Block) :
+    Except String (Table × Poly) :=
+  countBlock F (measured F all earlier B) (totalShown F all B) earlier s B
 
-def countFault (F : File) : Option (Name × String) := countFrom F F.obligations.toArray F.blocks [] {}
+def countLower (F : File) (all : Array Obligation) (earlier : Clauses) (s : Table) (B : Block) :
+    Except String (Table × Poly) :=
+  countBlock F (lowerMeasured F all earlier B) (lowerTotalShown F all B) earlier s B
+
+def countFrom (F : File) (all : Array Obligation) :
+    List CostBlock → Clauses → Clauses → Table → Option (Name × String)
+  | [], _, _, _ => none
+  | .upper B :: rest, uppers, lowers, s =>
+    match countUpper F all uppers s B with
+    | .error place => some (B.name, place)
+    | .ok (s, clause) => countFrom F all rest ((B, clause) :: uppers) lowers s
+  | .lower B :: rest, uppers, lowers, s =>
+    match countLower F all lowers s B with
+    | .error place => some (B.name, place)
+    | .ok (s, clause) => countFrom F all rest uppers ((B, clause) :: lowers) s
+
+def countFault (F : File) : Option (Name × String) := countFrom F F.obligations.toArray F.costs [] [] {}
 
 end RulSem.CrossChecker

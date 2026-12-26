@@ -1,5 +1,5 @@
 import RulSem.CrossCheckerInduct
-import RulSem.CrossCheckerCostSound
+import RulSem.CrossCheckerLowerSound
 
 namespace RulSem.CrossChecker.Proof
 
@@ -345,7 +345,8 @@ theorem file_sound (F G : File) (h : judged F = .accepted G) :
     · simp at h
   · simp at h
 
-theorem cost_sound (F G : File) (h : judged F = .accepted G) : ∀ B ∈ F.blocks, Costs F B := by
+theorem counted (F G : File) (h : judged F = .accepted G) :
+    (∀ B ∈ F.blocks, Costs F B) ∧ ∀ B ∈ F.lowers, CostsAtLeast F B := by
   have valid := (file_sound F G h).2.2
   unfold judged at h
   split at h
@@ -359,13 +360,23 @@ theorem cost_sound (F G : File) (h : judged F = .accepted G) : ∀ B ∈ F.block
     · simp at h
   · simp at h
 
-theorem text_cost_sound (data : ByteArray) (F : File) (h : check data = .accepted F) : ∀ B ∈ F.blocks, Costs F B := by
+theorem cost_sound (F G : File) (h : judged F = .accepted G) : ∀ B ∈ F.blocks, Costs F B := (counted F G h).1
+
+theorem cost_min_sound (F G : File) (h : judged F = .accepted G) : ∀ B ∈ F.lowers, CostsAtLeast F B :=
+  (counted F G h).2
+
+theorem text_judged {data : ByteArray} {F : File} (h : check data = .accepted F) : judged F = .accepted F := by
   unfold check at h
   split at h
   · simp at h
-  · rename_i r _
-    obtain rfl := (file_sound _ _ h).1
-    exact cost_sound _ _ h
+  · obtain rfl := (file_sound _ _ h).1
+    exact h
+
+theorem text_cost_sound (data : ByteArray) (F : File) (h : check data = .accepted F) : ∀ B ∈ F.blocks, Costs F B :=
+  cost_sound F F (text_judged h)
+
+theorem text_cost_min_sound (data : ByteArray) (F : File) (h : check data = .accepted F) :
+    ∀ B ∈ F.lowers, CostsAtLeast F B := cost_min_sound F F (text_judged h)
 
 theorem text_sound (data : ByteArray) (F : File) (h : check data = .accepted F) :
     (∃ r, readFile data = .ok r ∧ r.file = F) ∧ Meaningful F ∧ ∀ o ∈ F.obligations, Valid F o := by
