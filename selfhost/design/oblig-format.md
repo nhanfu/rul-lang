@@ -24,8 +24,7 @@ The kernel that was run was built with `rulc` from that source. It is the same f
 ### 0.2 Marks
 
 - `[Qn]` after a statement: the statement was an open question. It is now a rule. Section 11 gives the decision and the example under the same number.
-- `[Fn]`: the kernel does something wrong or surprising here. Section 13 describes it. Where a rule of this document and the kernel differ, `[Fn]` says so, and the
-  second checker follows this document.
+- `[Fn]`: the kernel did something wrong or surprising here. Section 13 describes it, and says how it was corrected.
 
 ### 0.3 Where the README is stale
 
@@ -164,7 +163,7 @@ CONST = INT
 
 A linear form must be canonical. One that is not is malformed; it is never rewritten:
 
-1. The names are in strictly increasing order of their bytes. So no name occurs twice. The kernel does not refuse a name that occurs twice `[F1]`.
+1. The names are in strictly increasing order of their bytes. So no name occurs twice `[F1]`.
 2. No factor is 0. A factor 1 is written: `1*x`, not `x`.
 3. The constant is last. It is left out when it is 0.
 4. The form without terms and with constant 0 is the single word `0`.
@@ -1337,17 +1336,19 @@ The five gaps that the plan lists are closed: `rapp` in section 3.6, R15 in 5.12
 
 ## 13. Findings about the kernel
 
-The kernel was not changed. F1 is a soundness fault. No other finding lets the kernel accept a false claim.
+Found with the kernel of commit 739d1f92, and corrected on 2026-12-26. The first paragraphs of each finding describe the old kernel; the line that begins with "Corrected"
+says what the kernel does now. F1 was a soundness fault. No other finding let the kernel accept a false claim. The tests are the files of `selfhost/tests/proof/format`,
+run by `selfhost/check_oblig_format.sh`.
 
 ### F1. A name that occurs twice in a linear form is accepted (soundness)
 
-The kernel accepts `1*a 1*a`. The README and section 2.3 say that no name repeats, and a remark in the source says that the parser refuses it. The cause: the parser asks
+The old kernel accepted `1*a 1*a`. The README and section 2.3 say that no name repeats, and a remark in the source says that the parser refuses it. The cause: the parser asks
 whether the name before is smaller than the new one, and `ob::less` answers yes for two equal names.
 
 Most rules stay right with a repeated name, because they add the terms up. R4 does not: it compares the bound HI - 1 - VAR term by term, and each term of the hyp only has to occur
 somewhere in HI. With HI = a + b the hyp `1*a 1*a -1*v -1` passes as the bound. Then R4 claims for v < a + b what BODY shows only for v < 2a. Obligation 3 has no repeated
 name, and it is false for a = 0 and b = 1:
-```accepted
+```malformed
 obligation 1 ; hyp guard 1*a 1*a -1*v -1 ; hyp guard 1*v ; goal 2*a -1*v -1 ; rule R1 1 0 1
 obligation 2 ; goal 2*a -1*v -1 ; rule R4 v 1*a 1*b 1
 obligation 3 ; hyp guard 0 ; hyp guard 1*a 1*b -1 ; goal 2*a -1 ; rule R11 v 2 0
@@ -1355,10 +1356,10 @@ obligation 3 ; hyp guard 0 ; hyp guard 1*a 1*b -1 ; goal 2*a -1 ; rule R11 v 2 0
 
 The right verdict is malformed, at the first hyp line.
 
-The fault can be driven to the end: this file proves -1 >= 0 without any hyp, and prints no `assume` line. a is F(0) = 0
+The fault can be driven to the end: with the old kernel this file proved -1 >= 0 without any hyp, and printed no `assume` line. a is F(0) = 0
 and b is F(1) = 1.
 
-```accepted
+```malformed
 spec f 0 0 0 0 1 ; src f 0 0 0 0 1 ; app a f 0 ; app b f 1
 obligation 1 ; hyp guard 1*a 1*a -1*v -1 ; hyp guard 1*v ; goal 2*a -1*v -1 ; rule R1 1 0 1
 obligation 2 ; goal 2*a -1*v -1 ; rule R4 v 1*a 1*b 1
@@ -1380,8 +1381,7 @@ How far it reaches today: no linear form with a repeated name was found in the 1
 programs (`--oblig`, `--oblig-jumps`, `--oblig-data`; runs without output are not counted). So no proof in the repository was seen to rest on it. A wrong generator or a certificate
 written by hand could use it.
 
-Proposal: refuse the line in `ob::lin` when the new name is the name before, and add the two files above as mutants. For the second checker: follow section 2.3. Until the kernel is
-corrected, these two files are a true difference in P2.
+Corrected: `ob::lin` refuses the line when the new name is the name before, with `linear form is not canonical`. Tests: `repeat_r4_bound`, `repeat_false_goal`, `repeat_goal`.
 
 ### F2. A right R16 can stop the kernel with a trap
 
