@@ -42,7 +42,7 @@ Measured on branch rux-primitives at commit 256165fa, lines of the tracked sourc
 | 2,128 | selfhost/rt/sys.S | runtime, assembly |
 | 1,590 | packages/http/http.rux | package |
 
-Two limits apply and the user must say which one: 1500 lines per file (the general rule), and 5000 lines for `.rul` files of `rul-lang`.
+Limit decided by the user: 2000 lines per `.rux` file. `.rul` files of `rul-lang` keep their own limit of 5000. Files over 2000 lines: rux.rux, cli.rux, vfy.rux, asm.rux, x64.rux, decompile.rux, link.rux, tier0.rux, opt.rux, tier2.rux, wasm.rux, aarch64.rux. `oblig.rux` (3950) follows its own cap of 4000. `packages/http/http.rux` (1590) and `selfhost/rt/sys.S` (assembly, 2128) are within or outside the rule as shown: `sys.S` is not a `.rux` file.
 The proof kernel has its own cap of 4000 lines and must not grow beyond it.
 
 ### 2.1 What the split must keep
@@ -64,9 +64,9 @@ Each phase: a red test (a check that fails while a file is over the limit), the 
 
 ### 2.3 Decisions for the user
 
-1. Which limit applies to `.rux` files: 1500 (general) or 5000 (as for `.rul`)?
-2. Is the order in 2.2 right? Recommendation: as written, because it starts with the smallest risk.
-3. Should the limit be enforced by a gate once the split is done? Recommendation: yes, with the list of exceptions written down.
+1. Limit for `.rux`: DECIDED, 2000 lines.
+2. Is the order in 2.2 right? Recommendation: as written, because it starts with the smallest risk. Still open.
+3. Should the limit be enforced by a gate once the split is done? Recommendation: yes, with the list of exceptions written down. Still open.
 
 ## 3. Gate list (for every phase in this document)
 
