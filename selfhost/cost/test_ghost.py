@@ -59,24 +59,14 @@ def accepted(work, name, want):
         faults.append("result %d, not %s" % (got, want))
     faults += agree(name, 0)
     text = source(name)
-    plain = [run([os.path.join(BUILD, "rux"), name, "--proved"], t).stdout for t in (text, erased(text))]
+    libs = "--lib=" + os.path.dirname(os.path.join(HERE, name))
+    plain = [run([os.path.join(BUILD, "rux"), name, "--proved", libs], t).stdout for t in (text, erased(text))]
     images = [subprocess.run([os.path.join(BUILD, "asm")], input=p.encode(), capture_output=True).stdout for p in plain]
     if not images[0] or images[0] != images[1]:
         faults.append("the program without its ghost clauses has other bytes")
-    for flag in ("--no-kernel", "--dev", "--shared", "--allow-unverified"):
-        if flag == "--allow-unverified":
-            broken = text.replace("  if a <= b {", "  if b < a {")
-            if broken == text:
-                continue
-            path = os.path.join(work, name.replace("/", "_") + ".rux")
-            with open(path, "w") as f:
-                f.write(broken)
-            done = run([RULC, flag, path, path + ".out"])
-            made = os.path.exists(path + ".out")
-        else:
-            done, out = build(work, name, flag)
-            made = os.path.exists(out)
-        if done.returncode == 0 or made or UNPROVED not in done.stderr:
+    for flag in ("--no-kernel", "--dev", "--shared"):
+        done, out = build(work, name, flag)
+        if done.returncode == 0 or os.path.exists(out) or UNPROVED not in done.stderr:
             faults.append("%s: exit code %d: %s" % (flag, done.returncode, done.stderr.strip().split("\n")[-1]))
     return faults
 
@@ -84,7 +74,7 @@ def accepted(work, name, want):
 def certificate(name):
     text = source(name)
     for flag in ("--oblig", "--oblig-data"):
-        done = run([os.path.join(BUILD, "rux"), name, flag], text)
+        done = run([os.path.join(BUILD, "rux"), name, flag, "--lib=" + os.path.dirname(os.path.join(HERE, name))], text)
         if done.returncode == 0:
             return done.stdout
     return None
@@ -102,9 +92,10 @@ def agree(name, want):
 
 
 def refused(work, name, want):
-    done, out = build(work, name)
-    if done.returncode == 0 or os.path.exists(out):
-        return ["builds"]
+    for flags in ([], ["--allow-unverified"]):
+        done, out = build(work, name, *flags)
+        if done.returncode == 0 or os.path.exists(out):
+            return ["builds " + " ".join(flags)]
     if want not in done.stderr:
         return ["another message: " + done.stderr.strip().split("\n")[0]]
     if want.startswith("error: "):

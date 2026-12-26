@@ -167,7 +167,12 @@ case $1 in
         fi
       fi
     fi
-    rux "$1" $PR --mark-narrowing < "$1" > "$X"
+    if ! rux "$1" $PR --mark-narrowing < "$1" > "$X" 2> "$E"; then
+      cat "$E" >&2
+      if [ -n "$NV" ] && grep -q ' needs a proved program$' "$E"; then echo "rulc: NOT VERIFIED: $1: $NV" >&2; fi
+      exit 1
+    fi
+    cat "$E" >&2
     if [ -z "$NK" ] && [ -z "$PR" ] && grep -q '^# sized integers:' "$X"; then
       echo "rulc: $1 uses a sized integer type and must be proved" >&2
       [ -z "$SH" ] && cat "$O.g" >&2
