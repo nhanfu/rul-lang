@@ -93,6 +93,9 @@ def edges():
 
     for count in (1024, 1025):
         yield "blocks-%d" % count, file(*[block("f%d" % index, (), "1", ["one"], 1) for index in range(count)])
+    for count in (512, 513):
+        lower = [[line.replace("cost f%d 0 " % index, "cost min f%d " % index) for line in block("f%d" % index, (), "1", ["one"], 1)] for index in range(count)]
+        yield "both-kinds-%d" % count, file(*lower, *[block("f%d" % index, (), "1", ["one"], 1) for index in range(512)])
     for count in (8191, 8193):
         parts = ["one"] + [part for index in range(1, count - 1, 2) for part in ("one", "seq %d %d" % (index, index + 1))]
         yield "parts-%d" % count, file(block("f", (), str((count + 1) // 2), parts, count))
