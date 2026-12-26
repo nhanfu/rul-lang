@@ -80,3 +80,64 @@ Contract says where the law is, besides Lean:
   `P => R` is written `R || not P` with the comparison turned round, for example `result == a || b < a`.
 - `spec`: a line of the `spec fn power` of the library.
 - `no`: only in Lean. The law speaks about a second call or a second number, which a contract cannot do.
+
+## What is proved and what is tested
+
+The proof kernel accepts the whole module: every `ensures` holds for every argument of the domain, when the call returns. No part of a contract is only tested.
+
+| Function | Proved by the kernel in the Rux body | Proved in Lean | Only tested |
+|---|---|---|---|
+| `min`, `max` | the 4 contract laws, for all pairs of `i64` | the 6 and 7 laws of the table | nothing |
+| `ilog2` | the 4 contract laws, for 1 <= n <= 9223372036854775807 | the 10 laws of the table | that every call returns |
+| `pow2` | `k < result` and `result == power(k)`, for 0 <= k <= 62 | the 7 laws of the table | that every call returns |
+
+- "Every call returns": the bodies of `ilog2` and `pow2` hold guards that end the program with exit code 63, and loop bounds that end it with trap 70. The kernel does not
+  prove that they are never reached. `powers.rux` calls `pow2` with all 63 arguments of its domain. It calls `ilog2` with 1, with the largest `i64`, and with each power of two,
+  the number before it and the number after it; `range.rux` calls it with 1 to 1000000. The steps of `ilog2` depend only on the result, and all 63 results occur.
+- The result of `min`, `max` and `ilog2` is the mathematical function: the contract gives the conditions of `min_only`, `max_only` and `ilog2_only`, and these Lean laws say
+  that only one number meets them. For `pow2` the contract says it directly.
+- The Lean theorems are about the mathematical functions. Nothing in Lean reads the Rux text. The link is the comparison of the contracts and the statements with the table, and
+  the kernel, which proves the contracts of the text. The kernel, the generator of the obligations and the compiler are trusted for that part.
+- The gate checks the Lean statements twice: as text, and by Lean itself, which must accept each theorem as a proof of the statement written from the table.
+
+## Decisions
+
+- D-ML1. The library is a module `math/math.rux` below `selfhost`, used with `--lib=selfhost`. Reason: the names `math::min` and so on need a file `math.rux`, and the work was limited
+  to `selfhost/math`. Other choice: a directory below `stdlib`, which `rulc` finds without an option. Consequence example: without the option,
+  `use math.math` gives "no file for this module".
+- D-ML2. `P => R` with a call in R is written `R || not P` in a contract. Reason: Rux has no implication, and the generator proves a disjunction when the equality is on the left.
+  Other choice: `result == a || result == b`, which the generator cannot prove at `return b`. Consequence example: `min_eq_left` is `result == a || b < a`.
+- D-ML3. `power` is a `spec fn`, a form that Rux already has. The run-time function has another name, because one module cannot have two functions `pow2`.
+  Consequence example: a caller writes `ensures math::power(result) <= n` and `math::pow2(k)` in its body.
+- D-ML4. An argument outside the domain is refused, never answered. Reason: `ilog2(0)` has no value, and a returned 0 looks like the answer for 1. Other choice: 0 for n < 1,
+  as in B.1 of `crosskernel-and-cost.md` for the hidden function of proofs. Consequence example: `math::ilog2(0)` does not compile.
+- D-ML5. `pow2` and `ilog2` double in a loop, at most 61 times. Reason: the kernel then proves the exact laws. Other choice: `1 << k` in one step; the generator knows a shift
+  only up to 24, so the contract could not say what the result is. Consequence example: `pow2(62)` costs 61 rounds.
+- D-ML6. The bodies hold guards for cases that do not occur (`stop`). Reason: the kernel cannot bound 2 to the power k by a number above 2^24, so it needs the fact as a guard.
+  Exit code 63 is the code of a broken contract. Consequence example: a wrong change of `pow2` that passes the limit stops the program and gives no wrong number.
+- D-ML7. The inner loop `while k < 1 invariant p == power(k + 1)` never runs. It states a fact in the middle of the body: an invariant is proved at the entry and known after it.
+  `q` is a second copy of `p`. Reason: the search for a certificate of the doubling rule takes a factor 2 only with at most 9 facts in scope, and a factor 1 with at most 13.
+  Other choice: a change of the generator, which was not allowed here.
+- D-ML8. Tables use `and`, `or` and `=>`, because `|` ends a cell. Consequence example: `min_only` in the table and `min_only` in Lean look different, and `table.py` translates.
+
+## Needs of the proof tools, found here
+
+Nothing was changed for them.
+
+1. The generator should take small factors for rule R9 with more than 9 facts. Then the second copy and the inner loop of D-ML7 can go.
+2. `power(k)` in an `ensures`, with k a parameter, is an unknown value at the call. So a caller of `pow2(k)` knows `k < result` and not `result == power(k)`. `power(result)`
+   passes, so callers of `ilog2` know all four laws.
+3. A disjunction gives a caller no fact. So a caller of `min(a, b)` knows `result <= a` and `result <= b`, and cannot prove `0 <= result` from `0 <= a` and `0 <= b`.
+4. The laws with `no` in the column Contract are not usable in a proof of a Rux program. That is the separate step of the hidden functions.
+
+## The gate
+
+`sh selfhost/math/check_math.sh` runs three parts at the same time. `LEAN_PROOF` gives another place of the Lean repository; without that repository the gate fails.
+
+| Part | Checks |
+|---|---|
+| table | names, parameters, `requires`, `ensures`, `spec fn power` and all Lean statements are those of the tables, with nothing more and nothing less |
+| lean | the build, each theorem against the statement written from the table, no open proof, only the axioms `propext`, `Classical.choice` and `Quot.sound` |
+| tests | 4 programs with results compared to Python; 4 programs refused, and exit code 63 without the kernel; 34 wrong bodies or contracts refused by the kernel (`mutants.txt`); 16 changes of the table, the library or the Lean file noticed by the part table (`drift.txt`) |
+
+Seen red: before the library existed (all parts), and with `min(a, b) < a` in the row `min_le_left` (all parts).
