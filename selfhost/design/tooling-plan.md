@@ -1,5 +1,18 @@
 # Plan: editor support for Rux and Rul
 
+## Decisions taken (the user delegated them to the lead)
+
+| # | Decision |
+|---|---|
+| T1 | VS Code first |
+| T2 | The highlight grammar is generated from one keyword list, taken from the compiler sources. A check fails when they differ |
+| T3 | The files are in `editors/` at the root of the repository |
+| T4 | The language server is Python and calls `rulc` and `rux`, as section 4 says |
+| T5 | Packages from npm are allowed only with exact versions, for the VS Code extension and its tests |
+| T6 | A program that is not proved is an error, as in `rulc` |
+| T7 | No formatter yet |
+| T8 | The extension is not published. Its license is the one decision still open for the user, and the work does not depend on it |
+
 Status: a plan. Nothing in it is built. Written 2026-12-26 on branch `rux-primitives`; the facts about the repository were read at heads `5a07c9b1` and `1b7caef9`
 (the second only adds sorting examples and their gate). Line numbers are those of these heads and will move; the name of the function or constant is given with each.
 
@@ -755,6 +768,8 @@ Rules:
 10. Commit the red test first. Add files with explicit paths, because other agents work in the same tree.
 
 ## 8. Decisions for the user
+
+T1 to T7 are decided; see the top of this file. The table keeps the reasons.
 
 | # | Question | Recommendation | What follows |
 |---|---|---|---|
