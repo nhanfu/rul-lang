@@ -11,7 +11,7 @@ Produced by `selfhost/golden/regen.sh`; a second run gives identical files.
 | `vfy/mutants/`, `vfy/mutants.txt` | 240 `.rl`, 240 lines | 3 deterministic mutants per built image (`mutate.sh`, seed `10*N+k` for corpus index N, k=1..3) and the `rul check` verdict of each: 94 accept, 146 reject. |
 | `x64/out/` | 151 runs (302 files) | stdout and stderr of the Rust-built binary for each program in `selfhost/tests/x64` (5 argument lists each, as in `check_x64.sh`) and each `perf`/`bench`/`examples` program that builds (no arguments). |
 | `x64/cases.txt` | 151 lines | `<relpath> <argset> <exit code> <args>`; stdin is always `x64/stdin.txt` (same as `check_x64.sh`). Exit codes: 95 runs exit 0, 56 non-zero (63, 64, 70, 71, 72, 74, 78). |
-| `x64/skipped.txt` | 13 lines | Programs the Rust stage-0 build rejects; the check script also skips them. |
+| `x64/skipped.txt` | empty since 836acf26 | Was 13 programs the Rust stage-0 build rejected; they were application programs removed in 836acf26. |
 | `opt/json/` | 222 `.json` | `rul optimize --json` line for each input of `selfhost/opt/check_opt.sh` (217 asm images, 5 pass tests); `elapsed_ns` removed. Made by `opt/json/regen.sh`. |
 | `cli/` | 46 cases | `cases.txt` (`<name> <args>`, run with `fixtures/main.rul` as `./main.rul`), `out/` and `err/` (stdout, stderr after timing normalization), `exit.txt`, `ported.txt` (cases the Rul dispatcher must match). Made by `cli/regen.sh`; `../../check_cli.sh` checks the dispatcher against it. |
 
