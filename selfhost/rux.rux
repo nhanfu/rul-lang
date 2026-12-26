@@ -141,7 +141,9 @@ const G_OBET = 9287568
 const G_OBLFN = 9287569
 const G_OBJUMP = 9287570
 const OB_LUP = 9287576
-const OB_TOT = 9287640
+const G_LSN = 9287640
+const OB_LSE = 9287641
+const OB_TOT = 9287769
 const CNT_RIGHT = 1073741824
 const LFR_LABEL = 0
 const LFR_BASE = 1
@@ -11912,6 +11914,7 @@ fn rx::lower_coro_fn(p0: i64) -> i64 {
   r_globals[G_HDRFN] = 0
   r_globals[G_LEASED] = 0
   r_globals[G_LEASELSP] = 0
+  r_ob[G_LSN] = 0
   r_globals[G_CURKERN] = 0
   r_globals[G_CURWORK] = 0
   r_globals[G_KLT] = 0
@@ -14272,6 +14275,32 @@ fn rx::chk_wr(tok: i64, r: i64) -> i64 {
   return 0
 }
 
+fn rx::lease_end(r: i64) -> i64 {
+  r_globals[G_DEST] = D_DISCARD
+  rx::begin_def()
+  rx::puts("K_S344.off", "K_S344.len")
+  rx::put_lane(r_regs[(r << 3) + R_TYPE])
+  rx::puts("K_S392.off", "K_S392.len")
+  rx::putt(r_regs[(r << 3) + R_SLOT])
+  rx::puts("K_S222.off", "K_S222.len")
+  rx::putnl()
+  r_globals[G_DEST] = 0
+  return 0
+}
+
+fn rx::leases_end(f: i64) -> i64 {
+  var i = r_ob[G_LSN] - 1
+  loop {
+    break if i < 0
+    if r_ob[OB_LSE + 2 * i + 1] <= f {
+      return 0
+    }
+    rx::lease_end(r_ob[OB_LSE + 2 * i])
+    i = i - 1
+  }
+  return 0
+}
+
 # lower_lease(n): `lease r { ... }`: RegionLease, the body, RegionEndLease
 fn rx::lower_lease(n: i64) -> i64 {
   var r = 0
@@ -14310,21 +14339,19 @@ fn rx::lower_lease(n: i64) -> i64 {
   } else {
     r_globals[G_LEASELSP] = lsp1
   }
+  let ln = r_ob[G_LSN]
+  r_ob[OB_LSE + 2 * ln] = r
+  r_ob[OB_LSE + 2 * ln + 1] = lsp1
+  r_ob[G_LSN] = ln + 1
   rx::lower_block(body)
+  r_ob[G_LSN] = ln
   r_globals[G_LEASELSP] = oldl
   let m2 = r_globals[G_LEASED]
   r_globals[G_LEASED] = m2 & (b ^ (-1))
   if 0 < r_globals[G_UNREACH] {
     return 0
   }
-  r_globals["G_DEST"] = "D_DISCARD"
-  rx::begin_def()
-  rx::puts("K_S344.off", "K_S344.len")
-  rx::put_lane(et)
-  rx::puts("K_S392.off", "K_S392.len")
-  rx::putt(sl)
-  rx::puts("K_S222.off", "K_S222.len")
-  rx::putnl()
+  rx::lease_end(r)
   return 0
 }
 
@@ -16372,10 +16399,10 @@ fn rx::lower_jump(tok: i64, to_loop: i64) -> i64 {
     }
   }
   r_globals[G_JLAB] = 0
-  let lls = r_globals[G_LEASELSP]
-  let inl = 0 < lls
-  if inl && ((f + 1) < lls) {
-    rx::lease_fail(tok, "K_S442.off", "K_S442.len")
+  let nls = r_ob[G_LSN]
+  var out = 0
+  if 0 < nls {
+    out = i64(f + 1 < r_ob[OB_LSE + 2 * nls - 1])
   }
   let bd = r_frames[(f << 2) + "L_DEPTH"]
   rx::fut_check_jump(bd)
@@ -16386,6 +16413,18 @@ fn rx::lower_jump(tok: i64, to_loop: i64) -> i64 {
     let ck = r_globals[G_RK]
     let cv = r_globals[G_RV]
     rx::rec_heal()
+    if out == 1 {
+      rx::puts("K_S427.off", "K_S427.len")
+      rx::put_op(ck, cv)
+      rx::putnl()
+      rx::leases_end(f + 1)
+      rx::puts("K_S443.off", "K_S443.len")
+      rx::putn(n + 1)
+      rx::putnl()
+      rx::puts("K_S430.off", "K_S430.len")
+      rx::putnl()
+      return 0
+    }
     rx::puts("K_S438.off", "K_S438.len")
     rx::put_op(ck, cv)
     rx::putsp()
@@ -16394,6 +16433,7 @@ fn rx::lower_jump(tok: i64, to_loop: i64) -> i64 {
     return 0
   }
   rx::rec_heal()
+  rx::leases_end(f + 1)
   rx::puts("K_S443.off", "K_S443.len")
   rx::putn(n)
   rx::putnl()
@@ -16451,6 +16491,7 @@ fn rx::lower_ret(p0: i64) -> i64 {
       return 0
     }
     rx::rec_heal()
+    rx::leases_end(0)
     if end == 1 {
       rx::puts("K_S430.off", "K_S430.len")
     } else {
@@ -16463,6 +16504,7 @@ fn rx::lower_ret(p0: i64) -> i64 {
   } else {
     rx::fut_check_from(0, "K_S595.off", "K_S595.len")
     rx::rec_heal()
+    rx::leases_end(0)
     if end == 1 {
       rx::puts("K_S430.off", "K_S430.len")
     } else {
@@ -16585,7 +16627,7 @@ fn rx::lower_stmt(p0: i64) -> i64 {
     return 0
   }
   if k == "S_RET" {
-    if 0 < r_globals[G_LEASELSP] {
+    if 0 < r_globals[G_LEASELSP] && (r_globals[G_KERNEL] == 1 || r_funs[(r_globals[G_CURFN] << 4) + FN_WORK] == 3) {
       rx::lease_fail(r_ast[(p0 << 3) + "A_TOK"], "K_S442.off", "K_S442.len")
     }
     rx::lower_ret(p0)
@@ -18623,6 +18665,7 @@ fn rx::lower_fn(p0: i64) -> i64 {
   r_globals[G_HDRFN] = hdl
   r_globals[G_LEASED] = 0
   r_globals[G_LEASELSP] = 0
+  r_ob[G_LSN] = 0
   let cwk = r_funs[(r_globals[G_CURFN] << 4) + "FN_WORK"]
   r_globals[G_CURKERN] = i64(cwk == 2)
   r_globals[G_CURWORK] = i64(cwk == 1)
@@ -23546,7 +23589,7 @@ fn rx::ob_havoc(first: i64) -> i64 {
       rx::ob_havoc(r_ast[(s << 3) + "A_B"])
       rx::ob_havoc(r_ast[(s << 3) + "A_C"])
     }
-    if k == "S_WHILE" || k == S_LOOP || k == S_ARM {
+    if k == "S_WHILE" || k == S_LOOP || k == S_ARM || k == S_LEASE {
       rx::ob_havoc(r_ast[(s << 3) + "A_B"])
     }
     if k == S_SWITCH {
@@ -23862,6 +23905,9 @@ fn rx::ob_ends_ret(first: i64) -> i64 {
       return 0
     }
     return e1 | e2
+  }
+  if r_ast[(last << 3) + A_KIND] == S_LEASE {
+    return rx::ob_ends_ret(r_ast[(last << 3) + A_B])
   }
   if r_ast[(last << 3) + A_KIND] == S_BREAK || r_ast[(last << 3) + A_KIND] == S_CONT {
     return 2 * i64(r_ast[(last << 3) + A_B] == 0)
@@ -24189,7 +24235,7 @@ fn rx::ob_cnt_touch1(s: i64, tok: i64) -> i64 {
     }
     return rx::ob_cnt_touches(r_ast[(s << 3) + "A_C"], tok)
   }
-  if k == "S_WHILE" || k == S_LOOP || k == S_ARM {
+  if k == "S_WHILE" || k == S_LOOP || k == S_ARM || k == S_LEASE {
     return rx::ob_cnt_touches(r_ast[(s << 3) + "A_B"], tok)
   }
   if k == S_SWITCH {
@@ -24849,11 +24895,17 @@ fn rx::ob_stmt(s: i64) -> i64 {
     rx::ob_havoc(el)
     return 0
   }
-  if (k == S_LOOP || k == S_SWITCH || k == S_BREAK || k == S_CONT) && r_ob[G_OBJUMP] == 0 {
+  if (k == S_LOOP || k == S_SWITCH || k == S_BREAK || k == S_CONT || k == S_LEASE) && r_ob[G_OBJUMP] == 0 {
     rx::failt(t, "K_OB_E1.off", "K_OB_E1.len")
   }
   if k == S_SWITCH {
     return rx::ob_switch(s)
+  }
+  if k == S_LEASE {
+    let nvl = r_globals[G_OBNV]
+    rx::ob_stmts(r_ast[(s << 3) + A_B])
+    r_globals[G_OBNV] = nvl
+    return 0
   }
   if k == S_BREAK || k == S_CONT {
     return rx::ob_jump(s)
