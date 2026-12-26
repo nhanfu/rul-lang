@@ -153,7 +153,9 @@ Decided while building, all on the strict side:
   implement a trait.
 - Such a function takes no `ensures`. It may have `requires`.
 - A function that ends with the `switch` still needs a `return` after it, as after an `if` whose two branches return.
-- A program cannot declare an enum or a function with the name `SysResult`, nor a function with the name `res_open_at`. No file in the tree did.
+- No file, program or module, can declare an item (`fn`, `enum`, `struct`, `trait`, `const`, `region` and the others) with the name `SysResult` or `res_open_at`.
+  This is an exception to D-N6 of `rux-modules.md`. A name with a prefix, such as `io::res_open_at`, is another name and is allowed. No file in the tree declared one.
+- The rules R1 to R7 hold across files: a module can have a function with the result `SysResult`, and the program that calls it has to match the result.
 
 `crosskernel/bridge_cost.py` reports "not bridged" and `cost/interpret.py` reports "not run" for these functions.
 
