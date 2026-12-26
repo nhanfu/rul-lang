@@ -2639,8 +2639,8 @@ obligations are the same bytes. The search of the cheap mode (`ob_cert9`) is not
   the smallest and largest constant of the paths, when all are constants. A fact stays only if every path has it. Consequence example: `if x < 4 { break }`
   proves `r[x]` after a loop when it is the only way out, and not when a second `break` has no such test (`refuse_two_breaks`).
 - D-P87. `continue` is a path to the head, so the `invariant` and the counter facts are proved at each `continue` too. At the head of a loop everything that the
-  loop can change is unknown. `loop` has no `invariant` clause; a counter bound is found only when its first statement is a `break if`, or an `if` that leaves
-  the loop, with `<`, `<=`, `>` or `>=`. `break if i == n` gives no upper bound.
+  loop can change is unknown. A counter bound is found only when the first statement of the `loop` is a `break if`, or an `if` that leaves
+  the loop. The `invariant` clause of `loop` is D-P92 and the bound of `break if i == n` is D-P93.
 - D-P88. The selector of a `switch` without `else` must be proved to lie in the range of the cases (obligation kind 11), and a gap in the cases is refused.
   Cases that name every member of one enum are accepted without it. An enum is not a type, so the path on which no arm runs still counts after the
   `switch` (`refuse_switch_enum_no_arm`). With `else` there is no such obligation: the jump table sends every other value to `else`.
@@ -2650,8 +2650,41 @@ obligations are the same bytes. The search of the cheap mode (`ob_cert9`) is not
 - D-P90. The `invariant` is proved at the end of the body for the variables that it names, not for a `let` in the body with the same name. Before, the kernel
   accepted a loop that sets `i = 100` against `i < 8` and then writes `let i = 0` (`refuse_shadow_invariant`; the run-time check still stopped it),
   and refused the harmless opposite. This changes every loop, not only the new statements.
-- D-P91. Out of the slice: a `switch` on a union region, and jumps out of a `lease` block.
+- D-P91. A `switch` on a union region and jumps out of a `lease` block were out of the slice. They are in it since D-P94 and D-P95.
 
 Evidence. `check_jumps.sh`: 44 cases, 38 of them written before the change (2 passed then). Random test (not in the repository): programs with nested loops, switches and jumps
 run and give the values that reach a point; the generator must not prove a bound that leaves out one of them. 0 wrong in 8000 on the last version. Nine generators
 broken on purpose: the cases find eight; the ninth only gives up counter bounds. The generator facts are still not checked by the kernel (D-M17).
+
+## 52. D-P92 to D-P98: invariants of `loop`, exact exits, leases, unions, and the trust of the kernel
+
+- D-P92. `loop @bound(n) invariant e` has the obligations of the `while` clause: on entry (kind 3), at the end of the body and at each `continue` (kind 4),
+  and the run-time check at the head when the program is not proved. At a `break` the invariant is not proved again and stays only as far as the path has it.
+- D-P93. `break if i == n` as the first statement of a `loop`, with one step `i += 1` and a constant start c, gives `c <= i` and `i <= n` as invariants that
+  the kernel checks (kinds 3 and 4), and then `i <= n - 1` after the test. n is a literal, a constant, a length or a variable the loop does not change. When
+  n >= c cannot be proved on entry nothing is added, since then the counter can start past n. A step of 2 gives nothing: it can jump over n.
+  `while i != n` is not changed, because `--oblig` must write the same bytes.
+- D-P94. `break`, `continue` and `return` may leave a `lease` block. Each lease that the jump leaves is ended before the jump, the inner one first; a return
+  value and the ensures are evaluated before that. The verifier compares the lease state where paths meet, at the head of a loop and at the exit of a function,
+  so an edge without its end is refused by a second tool (`verr_lease_break_open`). Other choice: refuse the jump. Not needed, since the lease state has this
+  check. Still refused: `return` out of a lease in a `coro fn` and in a kernel.
+- D-P95. `switch R[i]` over a union. An element is w = 1 + the largest payload words: the tag (the position of the member), then the payload. The obligations are
+  0 <= i <= N - 1. In the arm of member k the tag is k and the payload names are readable values of which nothing else is known. A name of another member has no
+  syntax. `R[0] = E.b(5)` does not give p == 5 in the arm. Without `else` every member needs an arm, and the path on which no arm runs still counts.
+- D-P96 (replaces D-P26). A monomial is named `mono$LEN$A$B` after its pair and the kernel compares the two. Before, `mono m a c` could stand for the name that the
+  goal uses for a * b, and the kernel accepted `a * b >= 0` from a >= 0 and c >= 0 (`mutants/mono_wrong_pair`). Other choice: a certificate line for each product.
+  More lines and a larger kernel for the same check. A pair whose names together pass 256 bytes has no monomial, so the product is opaque.
+- D-P97 (kernel fault, fixed). Declarations are definitions: one per name, no cycle. The kernel accepted `store` with the stored value `n + 1` where n is the cell that the store makes,
+  and from hyps that hold it proved -1 >= 0 (`mutants/store_cycle`). R3, R4 and R11 accepted a declared product as the universal
+  variable: with a = 2 and b = 3, `a * b <= 7` is true, and the induction over the name of a * b gave `x <= 7` for every x (`mutants/induct_over_mono`, `forall_over_mono`).
+  The generator writes none of these; they matter because the kernel must not rest on that.
+- D-P98. Inventory of the trust: `selfhost/proof/README.md`, "What the kernel takes on trust". `cell` and `store` lines are still the claim of the generator.
+  Risk, shown with a generator broken on purpose: one that leaves out a store, or writes the value 3 for it, makes the kernel accept
+  `bad_split_frame`, whose ensures is false. What is missing for a check: (1) the statements of the program in the `.oblig` file, from a source that is not the
+  obligation writer; (2) a state for each region at each point: branches, loop heads, calls, leases and moves each make a new state; (3) the statement that the
+  versions of the file refine these states, in Lean: `RulSem/Kernel/R14.lean` assumes one memory that fits all lines (`CellDecl`) and does not relate it to a
+  program. Not started: a check of only a part would look like a guarantee.
+
+Evidence. `check_jumps.sh` 50 -> 93 cases, `check_proof.sh` 418 -> 433 (15 mutants, all accepted by the kernel before). 0 programs lost their proof. Random programs with exits on `==`, leases
+and unions: no wrong bound proved. Expected outputs changed: files with a monomial (its new name, and the order of terms that follows from it), and
+`err_lease_break`, `err_lease_return`, which recorded the rule that D-P94 removes.

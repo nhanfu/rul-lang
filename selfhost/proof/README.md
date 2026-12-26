@@ -16,6 +16,11 @@ for each spec fn, `app NAME F LIN` for each app atom, and `mono NAME A B` for ea
 Then, after the monos (D-P46): `cell NAME REG VER LIN` for each cell atom (NAME is REG[LIN] in state VER, a natural number),
 then `store REG V W S LIN` for each store (region REG written at the index name S with the value LIN, from state V to W = V + 1;
 one store per (REG, V)). All cell lines come before all store lines.
+A monomial is named after its pair: `mono$LEN$A$B`, LEN the number of bytes of A, no leading zero (D-P96). The kernel compares the
+name with the pair of the line, so a product cannot carry the name of another pair.
+The declarations are definitions (D-P97): a name is declared once over app, mono, cell and rapp lines, and no declaration depends on its
+own value, through any chain of arguments, pairs, indices, store indices and stored values. Then values for the undeclared names
+always give values for the declared ones, so a declaration alone cannot make a false goal true.
 Then the obligations. Each obligation is exactly these lines, in this order:
 
     obligation N           N = 1, 2, 3, ... in file order (consecutive, from 1)
@@ -67,7 +72,7 @@ Meaning:
   and accepted; goal - goal(BODY) - K * X is identically zero. Each hyp of BODY is a hyp of this obligation, or the image
   of one under the substitution A := B, where X = 1*A - 1*B (no constant): A is renamed to B in the linear terms, and a
   monomial whose pair (declared by `mono`) contains A is renamed to the declared monomial of the new pair (refused when
-  that monomial is not declared). The renaming is the generator's claim about the pairs, as the expansion is (D-M21).
+  that monomial is not declared). The kernel reads the pair from the name of the monomial (D-P96).
 - R3 (induction over the naturals, D-M19). `rule R3 VAR BASE STEP`: VAR is in no hyp; BASE and STEP < this number and
   accepted; goal(BASE) = goal - a*VAR and goal(STEP) = goal + a, a the coefficient of VAR in goal; the hyps of BASE are
   hyps of this obligation; the hyps of STEP are exactly the hyps of this obligation, the goal, and `1*VAR`.
@@ -91,8 +96,7 @@ Meaning:
 - R13 (square of a linear form, D-P25). `rule R13 K L`: K is an integer >= 0 and L a canonical linear form. The kernel
   expands L * L over the declared monomials (a pair of names must have a `mono` line, either order) and accepts when
   goal - L * L - K is identically zero. Claim: goal = L * L + K >= 0. The hyps are not read. Used for `use NAME(e)` of the
-  lemma `lemma NAME(x: i64) ensures x * x >= 0 {}` (the generator's item F). Trust: the `mono` lines mean the products
-  of their pairs (the same trust as R12, D-M21).
+  lemma `lemma NAME(x: i64) ensures x * x >= 0 {}` (the generator's item F). The pair of a `mono` line is read from its name (D-P96).
 - R16 (product of two hyps, D-D16 of rux-data-types-plan.md). `rule R16 I J C1 ... CK`: K = (number of hyp lines) + 2. I and J are hyp numbers
   (1-based, between 1 and the number of hyps). The kernel expands hyp I * hyp J over the declared monomials (refused when a pair has no
   `mono` line) and checks the certificate as in R1, with the product as a last atom that is not tightened; its coefficient is CK.
@@ -110,7 +114,8 @@ Meaning:
   obligation that uses the cell hyp. Otherwise the obligation is refused (ob::cells_backed, ob::case_in, run in check_all after
   the rule). Before D-P51 the case was not required: a cell fact of i <> j was used where i = j (mutants/cell_scope). The generator writes the two R14 obligations
   of a link (the frame, or the write) before the two facts of the link. Tests: accept/cell_link (linked), mutants/cell_unbacked.
-- R3 (D-P14 note): a hyp or the goal that has VAR through an app argument or a monomial is refused (the name test does not see it).
+- R3, R4 and R11 (D-P14 note, D-P97): VAR must not be a declared name, and a hyp or a goal that depends on VAR through a monomial, a cell
+  (its index or a store of its region) or a sum is refused, at any depth. The pair form of R3 still takes an app with VAR in its argument.
 - Region reads in contracts (D-P54, run 26; the kernel is unchanged). A requires may read a region at a symbolic index: the
   read is the cell of the state at entry (a base cell, an atom with no fact), and an ensures reads its regions as the body
   does (the frame links R14 are written at the return). A call's requires are checked before the cells are forgotten, and
@@ -132,6 +137,25 @@ Meaning:
   (single or pair form) or R4 holds only on its domain and is refused there (only R11 takes one).
 - An obligation is accepted when its rule holds. Obligations are checked in file order and a rule may refer only to
   earlier obligations, so there are no cycles.
+
+## What the kernel takes on trust (D-P98)
+
+The kernel does not read the program. An accepted file says: the goals follow from the hyps. It does not say that the hyps and the
+goals describe the program. Per kind of line:
+
+| Line | Checked by the kernel | Taken on trust |
+|---|---|---|
+| `mono` | the name gives the pair; one meaning per name; no cycle | nothing |
+| `app`, `spec`, `src` | `spec` equals `src`; one meaning per name; no cycle | that `src` is the recurrence written in the program (the generator writes both lines) |
+| `cell`, `store`, `rapp` | versions, one store per state, one meaning per name; no cycle; the case fact of each use | that the lines are the writes of the program: none missing, in order, with the index and value of the statement |
+| hyp `cell` | it is the goal of an accepted R14 or R15, with its case fact | nothing more than the `cell` and `store` lines |
+| hyp `req`, `ens`, `inv` | nothing; they are listed (`assume`) | that each one is proved where the generator says: at the calls, at the returns, on entry and at each back edge |
+| hyp `guard` | nothing; not listed | that the path has this condition |
+| hyp `ssa` | nothing; not listed | assignments, products as forms, sizes and lengths, facts of operators, joins of paths, `i <= n - 1` from `i <= n` and `i != n` |
+| goal, `at`, `what` | nothing | that every index, call, return and loop has its obligation, with the right form |
+
+`rulc` leaves out only the run-time checks of `requires` in a proved program (`--proved`); the bounds check of a region access and the
+verifier (`vfy`) do not use the obligations.
 
 ## Kernel behaviour
 
