@@ -39,9 +39,10 @@ def larger(left, right):
 
 
 class Maker:
-    def __init__(self, rng, callees):
+    def __init__(self, rng, callees, constant=False):
         self.rng, self.callees, self.fresh = rng, callees, 0
         self.outer = []
+        self.names = [] if constant else ["n", "m"]
 
     def name(self):
         self.fresh += 1
@@ -55,7 +56,7 @@ class Maker:
 
     def called(self):
         name, cost = self.rng.choice(self.callees)
-        given = self.rng.choice(["n", "m", "3", "0"])
+        given = self.rng.choice(self.names + ["3", "0"])
         return "%s(%s)" % (name, given), cost.replace("a", given) if isinstance(cost, str) else cost
 
     def body(self, scope, nest, size):
@@ -90,7 +91,7 @@ class Maker:
 
     def loop(self, scope, nest):
         index, count = self.name(), "k%d" % self.fresh
-        bound = self.rng.choice(["n", "m", "4", "7"])
+        bound = self.rng.choice(self.names + ["4", "7"])
         fixed = self.rng.randint(1, 9)
         way = self.rng.randrange(4 if self.outer and self.outer[-1] else 3)
         last, most = self.outer[-1] if way == 3 else (None, None)
@@ -124,11 +125,15 @@ def program(rng, slack):
         name = "g%d" % index
         texts.append("fn %s(a: i64) -> i64\n  requires 0 <= a && a <= %d\n  cost %s\n{\n  return a\n}\n" % (name, TOP, cost))
         callees.append((name, "(%s)" % cost if "a" in cost else int(cost)))
-    lines, cost = Maker(rng, callees).body([], NEST, 3)
+    again = rng.random() < 0.3
+    lines, cost = Maker(rng, callees, again).body([], 1 if again else NEST, 3)
     cost = plus(cost, 2)
+    if again:
+        lines += ["if 1 < n {", "  r = f(n - 1, m)", "}"]
+        cost = "%d * (%s)" % (TOP, plus(cost, 2))
     clause = "%s - 1" % cost if slack < 0 else str(cost)
-    texts.append("fn f(n: i64, m: i64) -> i64\n  requires 1 <= n && n <= %d\n  requires 1 <= m && m <= %d\n  cost %s\n{\n  var r = 0\n%s  return r\n}\n"
-                 % (TOP, TOP, clause, "".join("  %s\n" % line for line in lines)))
+    texts.append("fn f(n: i64, m: i64) -> i64%s\n  requires 1 <= n && n <= %d\n  requires 1 <= m && m <= %d\n  cost %s\n{\n  var r = 0\n%s  return r\n}\n"
+                 % (" @depth(%d)" % TOP if again else "", TOP, TOP, clause, "".join("  %s\n" % line for line in lines)))
     return "cap auto\n\n" + "\n".join(texts) + "\nentry fn main() -> i64 {\n  return 0\n}\n"
 
 
