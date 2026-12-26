@@ -13,6 +13,9 @@ ELEMENT_LIMIT = 16
 SCALE_LIMIT = 2 ** 28
 ARGUMENT_LIMIT = 1024
 ENTRY_LIMIT = 1024
+DEPTH_LIMIT = 4096
+BLOCK_LIMIT, PART_LIMIT, PLACE_LIMIT = 1024, 8192, 32768
+ATOM_LIMIT, PRODUCT_LIMIT = 8, 64
 
 TAGS = ("req", "inv", "guard", "ssa", "cell", "ens", "law")
 LISTED_TAGS = ("req", "inv", "ens")
@@ -106,16 +109,10 @@ def show(value):
 class Obligation:
     def __init__(self, index):
         self.index = index
-        self.text = []
-        self.hyps = []
-        self.goal = None
-        self.pair = None
-        self.rule = None
-        self.arguments = ()
-        self.certificate = []
+        self.goal = self.pair = self.rule = self.reason = None
+        self.text, self.hyps, self.arguments, self.certificate = [], [], (), []
         self.line = 0
         self.accepted = False
-        self.reason = None
 
     def facts(self):
         return {value for tag, value in self.hyps}
@@ -124,18 +121,19 @@ class Obligation:
         return {value for tag, value in self.hyps if tag != "law"}
 
 
+class Block:
+    def __init__(self, *head):
+        (self.name, self.depth, self.parameters, self.clause), self.parts, self.counters = head, [], set()
+
+    def head(self):
+        return " ".join([self.name, str(self.depth), *self.parameters, "|", show(self.clause)])
+
+
 class File:
     def __init__(self):
-        self.specs = []
-        self.sources = []
-        self.apps = {}
-        self.ghosts = {}
-        self.monos = {}
-        self.cells = {}
-        self.rapps = {}
-        self.stores = {}
-        self.obligations = []
-        self.certificate_count = 0
+        self.specs, self.sources, self.obligations, self.blocks = [], [], [], []
+        self.apps, self.ghosts, self.monos, self.cells, self.rapps, self.stores = {}, {}, {}, {}, {}, {}
+        self.certificate_count = self.place_count = 0
 
 
 class Reader:
@@ -203,6 +201,10 @@ class Reader:
             line = self.lines[self.position]
             words = line.split(" ")
             kind = words[0]
+            if kind == "cost":
+                self.block(words[1:])
+                continue
+            form(not self.file.blocks, "order.block-last")
             if kind == "obligation":
                 self.sources_complete()
                 self.obligation(words)
@@ -211,9 +213,7 @@ class Reader:
             form(reader is not None, "line.kind")
             form(not self.file.obligations, "order.declaration-first")
             if kind in DECLARATION_LIMIT:
-                present = {"spec": self.file.specs, "app": self.file.apps, "mono": self.file.monos, "cell": self.file.cells,
-                           "store": self.file.stores, "rapp": self.file.rapps,
-                           "ilog2": self.file.ghosts, "min": self.file.ghosts}[kind]
+                present = getattr(self.file, "ghosts" if kind in ("ilog2", "min") else kind + "s")
                 limit(len(present) < DECLARATION_LIMIT[kind], "count." + kind)
             if kind not in ("spec", "src"):
                 self.sources_complete()
@@ -253,19 +253,15 @@ class Reader:
         form(name not in self.file.apps, "app.once")
         self.file.apps[name] = (function, argument)
 
-    def read_ilog2(self, words):
+    def read_ilog2(self, words, kind="ilog2"):
         name = self.name("".join(words[:1]))
-        value = self.lin(words[1:])
-        form(name not in self.file.ghosts, "ilog2.once")
-        self.file.ghosts[name] = ("ilog2", (value,))
+        groups = " ".join(words[1:]).split(" | ")
+        form(len(groups) == (2 if kind == "min" else 1), "ghost.forms")
+        form(name not in self.file.ghosts, "ghost.once")
+        self.file.ghosts[name] = (kind, tuple(self.lin(group.split(" ")) for group in groups))
 
     def read_min(self, words):
-        form("|" in words, "min.bar")
-        bar = words.index("|")
-        name = self.name(words[0])
-        left, right = self.lin(words[1:bar]), self.lin(words[bar + 1:])
-        form(name not in self.file.ghosts, "min.once")
-        self.file.ghosts[name] = ("min", (left, right))
+        self.read_ilog2(words, "min")
 
     def read_mono(self, words):
         form(len(words) == 3, "mono.words")
@@ -365,6 +361,52 @@ class Reader:
         file.obligations.append(item)
         self.position += 1
 
+    def block(self, words):
+        file = self.file
+        limit(len(file.blocks) < BLOCK_LIMIT, "count.blocks")
+        groups = [group.split(" ") for group in " ".join(words).split(" | ")]
+        form(len(groups) == 2 and len(groups[0]) >= 2, "cost.words")
+        name, depth, *parameters = groups[0]
+        block = Block(self.name(name), self.nat(depth), [self.name(word) for word in parameters], self.lin(groups[1]))
+        form(block.depth <= DEPTH_LIMIT, "cost.depth")
+        form(len(set(parameters)) == len(parameters), "cost.parameter-once")
+        form(not any(declared(file, word) for word in parameters), "cost.parameter-declared")
+        file.blocks.append(block)
+        file.place_count += len(parameters)
+        limit(file.place_count <= PLACE_LIMIT, "count.parameters")
+        while self.following("part "):
+            groups = [group.split(" ") for group in self.next_text("part").split(" | ")]
+            limit(len(block.parts) < PART_LIMIT, "count.parts")
+            number, kind, *words = groups[0] + [""] * (len(groups[0]) < 2)
+            form(kind in SHAPES, "part.kind")
+            form(self.nat(number) == len(block.parts) + 1, "part.number")
+            form(len(words) == len(SHAPES[kind]), "part.words")
+            form(len(groups) - 1 == (kind in ("alt", "iter")) or kind == "call" and len(groups) >= 2, "part.forms")
+            file.place_count += len(groups) - 1 if kind == "call" else 1
+            limit(file.place_count <= PLACE_LIMIT, "count.places")
+            words = [getattr(self, place)(word) for place, word in zip(SHAPES[kind], words)]
+            form(kind not in ("seq", "alt") or words[0] != words[1], "part.different")
+            block.parts.append((kind, *words, *(self.lin(group) for group in groups[1:])))
+        words = self.next_text("total").split(" ")
+        form(len(words) == 2, "total.words")
+        block.total = self.word_part(words[0]), self.word_shown(words[1])
+        self.position += 1
+
+    def word_part(self, word):
+        form(1 <= self.nat(word) <= len(self.file.blocks[-1].parts), "part.reference")
+        return self.nat(word)
+
+    def word_shown(self, word):
+        form(1 <= self.nat(word) <= len(self.file.obligations), "part.obligation")
+        return self.nat(word)
+
+    def word_variable(self, word):
+        form(word not in self.file.blocks[-1].parameters, "iter.parameter")
+        form(not declared(self.file, word), "iter.declared")
+        form(word not in self.file.blocks[-1].counters, "iter.once")
+        self.file.blocks[-1].counters.add(word)
+        return self.name(word)
+
     def following(self, word):
         return self.position + 1 < len(self.lines) and self.lines[self.position + 1].startswith(word)
 
@@ -438,20 +480,25 @@ class Reader:
         law = words[0]
         kind, directed = LAWS[law]
         form(len(words) == 2 + directed + (law in POWER_LAWS), "R17.words")
-        arguments = [law]
-        if directed:
-            direction = self.nat(words[1])
-            form(direction <= 1, "R17.direction")
-            arguments.append(direction)
+        directions = [self.nat(word) for word in words[1:1 + directed]]
+        form(max(directions, default=0) <= 1, "R17.direction")
         names = [self.name(word) for word in words[1 + directed:]]
         form(self.file.ghosts.get(names[0], ("",))[0] == kind, "R17." + kind)
         if law in POWER_LAWS:
             form(names[1] in self.file.apps, "R17.app")
-        return (*arguments, *names)
+        return (law, *directions, *names)
 
 
 DECLARATIONS = ("spec", "src", "app", "ilog2", "min", "mono", "rapp", "cell", "store")
 RULES = ("R1", "R2", "R3", "R4", "R5", "R9", "R11", "R12", "R13", "R14", "R15", "R16", "R17")
+
+SHAPES = {"zero": (), "one": (), "self": (), "seq": ("word_part", "word_part"), "alt": ("word_part", "word_part", "word_shown", "word_shown"),
+          "loop": ("word_part", "nat"), "iter": ("word_part", "word_variable", "word_shown", "word_shown"),
+          "call": ("name", "word_shown", "word_shown")}
+
+
+def declared(file, name):
+    return name in file.apps or name in file.ghosts or name in file.monos or name in file.cells or name in file.rapps
 
 
 def depends_directly(file, node):
@@ -542,8 +589,7 @@ class Judge:
 
     def laws_supported(self, item):
         facts = item.facts()
-        cells = {value for tag, value in item.hyps if tag == "cell"}
-        laws = {value for tag, value in item.hyps if tag == "law"}
+        cells, laws = ({value for tag, value in item.hyps if tag == kind} for kind in ("cell", "law"))
         usable = {value for tag, value in item.hyps if tag not in ("cell", "law")}
         for tag, value in item.hyps:
             if tag == "law":
@@ -595,10 +641,6 @@ class Judge:
 
     def lin_depends(self, value, name):
         return any(self.depends(other, name) for other in names_of(value))
-
-    def declared(self, name):
-        file = self.file
-        return name in file.apps or name in file.ghosts or name in file.monos or name in file.cells or name in file.rapps
 
     def product(self, left, right, scale):
         total = {}
@@ -725,7 +767,7 @@ class Judge:
         self.body_hyps_or_images(item, body, name, new)
 
     def judge_R3(self, item, name, *indices):
-        need(not self.declared(name), "R3.declared")
+        need(not declared(self.file, name), "R3.declared")
         need(not any(self.lin_depends(value, name) for tag, value in item.hyps), "R3.hyps-free")
         bodies = [self.earlier(item, index) for index in indices]
         if item.pair is None:
@@ -759,7 +801,7 @@ class Judge:
         need(allowed <= body.facts(), condition + ".missing-hyp")
 
     def judge_R4(self, item, name, bound, index):
-        need(not self.declared(name), "R4.declared")
+        need(not declared(self.file, name), "R4.declared")
         need(not any(self.lin_depends(value, name) for tag, value in item.hyps), "R4.hyps-free")
         need(not self.lin_depends(bound, name), "R4.bound-free")
         body = self.earlier(item, index)
@@ -897,21 +939,180 @@ class Judge:
             condition = add(other, same, -1)
             goal = add(same, variable(name), -1) if direction else add(variable(name), same, -1)
         else:
-            name = arguments[0]
+            name, *power = arguments
             value = self.file.ghosts[name][1][0]
             condition = add(value, number(-1))
             goal = variable(name)
             if law in POWER_LAWS:
-                power = arguments[1]
-                function, argument = self.file.apps[power]
+                function, argument = self.file.apps[power[0]]
                 need(self.specs[function] == POWER_OF_TWO, "R17.power-of-two")
                 above = law == "lt_pow2_ilog2"
                 need(argument == add(variable(name), number(int(above))), "R17.argument")
-                goal = add(value, variable(power), -1)
-                if above:
-                    goal = negated(goal)
+                goal = add(value, variable(power[0]), -1)
+                goal = negated(goal) if above else goal
         need(condition in item.facts(), "R17.condition")
         need(item.goal == goal, "R17.goal")
+
+
+def summed(pairs):
+    total = {}
+    for value, scale in pairs:
+        for product, factor in value.items():
+            total[product] = total.get(product, 0) + scale * factor
+    total = {product: factor for product, factor in total.items() if factor}
+    need(all(abs(factor) <= NUMBER_LIMIT for factor in total.values()), "form.coefficient")
+    need(all(len(product) <= ATOM_LIMIT for product in total), "form.atoms")
+    need(len(total) <= PRODUCT_LIMIT, "form.products")
+    return total
+
+
+def plus(left, right, scale=1):
+    return summed([(left, 1), (right, scale)])
+
+
+def times(left, right):
+    return summed([({tuple(sorted(product + other)): factor}, scale) for product, factor in left.items() for other, scale in right.items()])
+
+
+ONE = {(): 1}
+
+
+class Counter:
+    def __init__(self, file):
+        self.file = file
+        self.numbers, self.known, self.clauses, self.atoms = {}, {}, {}, []
+
+    def atom(self, kind, values):
+        key = kind, frozenset(frozenset(value.items()) for value in values)
+        if key not in self.numbers:
+            self.numbers[key] = len(self.atoms)
+            self.atoms.append((kind, values, {kind[1]} if kind[0] == "name" else self.names(*values)))
+        return {(self.numbers[key],): 1}
+
+    def names(self, *values):
+        return {name for value in values for product in value for atom in product for name in self.atoms[atom][2]}
+
+    def least(self, left, right):
+        gap = {product: right.get(product, 0) - left.get(product, 0) for product in {*left, *right, ()}}
+        if any(factor for product, factor in gap.items() if product):
+            return self.atom("min", (left, right))
+        return left if gap[()] >= 0 else right
+
+    def normal(self, value):
+        return summed([(ONE, value[1])] + [(self.meaning(name), factor) for name, factor in value[0]])
+
+    def meaning(self, name):
+        file = self.file
+        if name not in self.known:
+            if name in file.monos:
+                self.known[name] = times(*(self.meaning(side) for side in file.monos[name]))
+            else:
+                kind, forms = (("app", file.apps[name][0]), file.apps[name][1:]) if name in file.apps else file.ghosts.get(name, (("name", name), ()))
+                self.known[name] = self.made(kind, [self.normal(value) for value in forms])
+        return self.known[name]
+
+    def made(self, kind, values):
+        return self.least(*values) if kind == "min" else self.atom(kind, values)
+
+    def placed(self, value, images, done):
+        pairs = []
+        for product, factor in value.items():
+            image = ONE
+            for atom in product:
+                if atom not in done:
+                    kind, values, names = self.atoms[atom]
+                    done[atom] = images[kind[1]] if kind[0] == "name" else self.made(kind, [self.placed(inner, images, done) for inner in values])
+                image = times(image, done[atom])
+            pairs.append((image, factor))
+        return summed(pairs)
+
+    def run(self):
+        for block in self.file.blocks:
+            self.place = "head"
+            try:
+                self.judge(block)
+            except Refused:
+                return "error: the cost of `%s` is not shown: %s\n" % (block.name, self.place)
+        return ""
+
+    def judge(self, block):
+        need(block.name not in self.clauses, "head.once")
+        self.block, self.bounds, self.selfs, self.used = block, [None], [0], set()
+        clause = self.closed_form(block.clause)
+        for number, (kind, *words) in enumerate(block.parts, 1):
+            self.place = "part %d" % number
+            for values, value in zip((self.bounds, self.selfs), getattr(self, "shape_" + kind)(*words)):
+                values.append(value)
+        self.place = "total"
+        body = self.use(block.total[0])
+        need(len(self.used) == len(block.parts), "total.unused")
+        need(self.selfs[block.total[0]] <= 1, "total.selfs")
+        if block.depth:
+            need(not any(body), "total.constant")
+            body = summed([(body, block.depth)])
+        self.shown(block.total[1], plus(clause, body, -1), True)
+        self.clauses[block.name] = clause, block.parameters
+
+    def use(self, number):
+        need(number not in self.used, "part.used")
+        self.used.add(number)
+        return self.bounds[number]
+
+    def closed_form(self, value):
+        value = self.normal(value)
+        need(self.names(value) <= set(self.block.parameters), "form.closed")
+        return value
+
+    def shown(self, index, want, closed):
+        item = self.file.obligations[index - 1]
+        need(item.rule != "R3", "shown.not-r3")
+        need(item.rule != "R4", "shown.not-r4")
+        need(self.normal(item.goal) == want, "shown.goal")
+        if closed:
+            for tag, value in item.hyps:
+                need(tag in ("req", "law"), "shown.tag")
+                self.closed_form(value)
+
+    def shape_zero(self):
+        return {}, 0
+
+    def shape_one(self):
+        return ONE, 0
+
+    def shape_self(self):
+        need(self.block.depth >= 1, "self.depth")
+        return {}, 1
+
+    def shape_seq(self, left, right):
+        return plus(self.use(left), self.use(right)), self.selfs[left] + self.selfs[right]
+
+    def shape_alt(self, left, right, first, second, value):
+        value = self.closed_form(value)
+        self.shown(first, plus(value, self.use(left), -1), True)
+        self.shown(second, plus(value, self.use(right), -1), True)
+        return value, max(self.selfs[left], self.selfs[right])
+
+    def repeated(self, body, count):
+        need(self.selfs[body] == 0, "loop.selfs")
+        return plus(ONE, times(count, plus(self.use(body), ONE))), 0
+
+    def shape_loop(self, body, count):
+        return self.repeated(body, summed([(ONE, count)]))
+
+    def shape_iter(self, body, name, first, second, value):
+        value = self.closed_form(value)
+        self.shown(first, value, True)
+        self.shown(second, plus(plus(value, self.normal(variable(name)), -1), ONE, -1), False)
+        return self.repeated(body, value)
+
+    def shape_call(self, name, first, second, *forms):
+        need(name in self.clauses, "call.earlier-block")
+        (clause, parameters), (*arguments, value) = self.clauses[name], forms
+        need(len(arguments) == len(parameters), "call.arguments")
+        value, images = self.closed_form(value), dict(zip(parameters, map(self.normal, arguments)))
+        self.shown(first, plus(value, self.placed(clause, images, {}), -1), False)
+        self.shown(second, value, True)
+        return value, 0
 
 
 def printed(file):
@@ -935,6 +1136,11 @@ def printed(file):
             lines.append("pair " + show(item.pair))
         words = [show(word) if isinstance(word, tuple) else str(word) for word in item.arguments]
         lines.append(" ".join(["rule", item.rule] + words + [str(value) for value in item.certificate]))
+    for block in file.blocks:
+        lines.append("cost " + block.head())
+        for number, words in enumerate(block.parts, 1):
+            lines.append(" ".join(["part", str(number)] + ["| " + show(word) if isinstance(word, tuple) else str(word) for word in words]))
+        lines.append("total %d %d" % block.total)
     return "".join(line + "\n" for line in lines)
 
 
@@ -967,7 +1173,11 @@ def check(data, only_print=False):
         if any(not hasattr(Judge, "judge_" + item.rule) for item in file.obligations):
             return "unsupported", "", "check: a rule is not supported\n", file
         if Judge(file).run():
-            return "accepted", assumed(file) + "proved %d\n" % len(file.obligations), "", file
+            fault = Counter(file).run()
+            if fault:
+                return "refused", "", fault, file
+            bounds = "".join("bound %s\n" % block.head() for block in file.blocks)
+            return "accepted", assumed(file) + bounds + "proved %d\n" % len(file.obligations), "", file
         return "refused", "", explained(file), file
     except Stop as stop:
         line = stop.line or (reader.position + 1 if reader else 0)

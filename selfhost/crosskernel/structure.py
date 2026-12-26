@@ -11,6 +11,8 @@ MACROS = {
     "@NEXT": "obligation 3 ; hyp guard 1*x0 ; hyp guard 1*x1 ; hyp guard 1*v ; goal 1*x1 ; rule R1 0 1 0 1",
     "@LAST": "obligation 4 ; hyp guard 1*x0 ; hyp guard 1*x1 ; hyp guard 1*v ; goal 1*x2 ; rule R9 x2 x1 x0 1 1 0 1 0 1",
     "@BOUND": "obligation 1 ; hyp guard 1*v ; hyp guard -1*v 2 ; goal -1*v 2 ; rule R1 0 1 1 ; obligation 2 ; goal -1*v 2 ; rule R4 v 3 1",
+    "@SAME": "mono mono$1$a$b a b ; mono mono$1$b$a b a ; obligation 1 ; hyp req 16777216*mono$1$a$b 1*mono$1$b$a ; "
+             "goal 16777216*mono$1$a$b 1*mono$1$b$a ; rule R1 1 1",
 }
 
 
@@ -42,6 +44,34 @@ def nested():
         "obligation 3 ; hyp guard 1*v ; hyp guard -1*v 2 ; %s ; rule R5 1*%s 1 2" % (goal, square),
         "obligation 4 ; %s ; rule R4 v 3 3" % goal,
         "obligation 5 ; hyp guard 1*m ; hyp guard -1*m 2 ; %s ; rule R11 v 4 1*m" % goal])
+
+
+def power(count):
+    name, text = "a", []
+    for step in range(count - 1):
+        pair = name, "a"
+        name = "mono$%d$%s$%s" % (len(name), *pair)
+        text.append("mono %s %s %s" % (name, *pair))
+    return " ; ".join(text + ["obligation 1 ; hyp req 1*%s ; goal 1*%s ; rule R1 1 1" % (name, name),
+                              "cost f 0 a | 1*%s 1 ; part 1 one ; total 1 1" % name])
+
+
+def products(left, right):
+    names = ["a%d" % n for n in range(left)], ["b%d" % n for n in range(right)]
+    forms = [" ".join("1*" + name for name in group) for group in names]
+    goal = "1*mono$1$p$q -1*mono$1$r$s"
+    return " ; ".join([
+        "mono mono$1$p$q p q ; mono mono$1$r$s r s ; obligation 1 ; hyp req %s ; goal %s ; rule R1 1 1" % (goal, goal),
+        "obligation 2 ; goal 0 ; rule R1 1 ; obligation 3 ; goal 1 ; rule R1 1",
+        "cost g 0 p q r s | %s 1 ; part 1 one ; total 1 1" % goal,
+        "cost f 0 %s | 1 ; part 1 call g 2 3 | %s | %s | %s | %s | 1 ; total 1 2" % (" ".join(names[0] + names[1]), *forms, *forms)])
+
+
+def chain(name, count):
+    parts = ["part 1 zero"]
+    for number in range(2, count + 1):
+        parts.append("part %d zero" % number if number % 2 == 0 else "part %d seq %d %d" % (number, number - 2, number - 1))
+    return " ; ".join(["cost %s 0 | 0" % name] + parts + ["total %d 1" % count])
 
 
 CASES = """
@@ -195,6 +225,14 @@ cell | refused | the goal comes later | cell o r 0 0 ; cell n r 1 0 ; store r 0 
 cell | refused | the case fact is missing | cell o r 0 1*i ; cell n r 1 1*i ; store r 0 1 s 5 ; obligation 1 ; hyp guard -1*i 1*s -1 ; goal 1*n -1*o ; rule R14 0 0 o n ; obligation 2 ; hyp cell 1*n -1*o ; goal 1*n -1*o ; rule R1 1 1
 cell | refused | half of the case fact is missing | cell o r 0 1*i ; cell n r 1 1*i ; store r 0 1 s 5 ; obligation 1 ; hyp guard 1*i -1*s ; hyp guard -1*i 1*s ; goal 1*n -5 ; rule R14 2 0 o n ; obligation 2 ; hyp guard 1*i -1*s ; hyp cell 1*n -5 ; goal 1*n -5 ; rule R1 0 1 1
 cell | refused | the case fact is missing in a child of R5 | cell o r 0 1*i ; cell n r 1 1*i ; store r 0 1 s 5 ; obligation 1 ; hyp guard -1*i 1*s -1 ; goal 1*n -1*o ; rule R14 0 0 o n ; obligation 2 ; hyp cell 1*n -1*o ; hyp guard 1*i ; goal 1*n -1*o ; rule R1 1 0 1 ; obligation 3 ; hyp cell 1*n -1*o ; hyp guard -1*i -1 ; goal 1*n -1*o ; rule R1 1 0 1 ; obligation 4 ; goal 1*n -1*o ; rule R5 1*i 2 3
+cost | malformed | an obligation after a block | @TRUE ; cost f 0 | 1 ; part 1 one ; total 1 1 ; obligation 2 ; goal 0 ; rule R1 1
+cost | malformed | two forms in a head | @TRUE ; cost f 0 | 1 | 1 ; part 1 one ; total 1 1
+cost | malformed | a number too many in the total | @TRUE ; cost f 0 | 1 ; part 1 one ; total 1 1 1
+cost | malformed | the first part has the number 2 | @TRUE ; cost f 0 | 1 ; part 2 one ; total 1 1
+cost | malformed | a form after one | @TRUE ; cost f 0 | 1 ; part 1 one | 1 ; total 1 1
+cost | malformed | the counter of a loop is declared | ilog2 k 1*n ; obligation 1 ; hyp req 1*n ; goal 1*n ; rule R1 1 1 ; obligation 2 ; hyp guard -1*k 1*n -1 ; goal -1*k 1*n -1 ; rule R1 1 1 ; obligation 3 ; goal 0 ; rule R1 1 ; cost f 0 n | 1*n 1 ; part 1 zero ; part 2 iter 1 k 1 2 | 1*n ; total 2 3
+cost | refused | the total rests on an induction | obligation 1 ; goal 1 ; rule R1 1 ; obligation 2 ; hyp guard 1*k 1 ; hyp guard 1*k ; goal 1*k 2 ; rule R1 1 0 1 ; obligation 3 ; goal 1*k 1 ; rule R3 k 1 2 ; cost f 0 k | 1*k 2 ; part 1 one ; total 1 3
+cost | refused | a coefficient of 2^24 + 1 | @SAME ; cost f 0 a b | 16777216*mono$1$a$b 1*mono$1$b$a 1 ; part 1 one ; total 1 1
 """
 
 
@@ -227,6 +265,13 @@ def built():
     yield "declaration", "limit", "65 cell lines", lines(65, lambda n: "cell c%d r 0 %d" % (n, n))
     yield "declaration", "limit", "33 store lines", lines(33, lambda n: "store r %d %d 0 0" % (n, n + 1))
     yield "declaration", "limit", "33 rapp lines", lines(33, lambda n: "rapp s%d r 0 1" % n)
+    many = " ".join("p%d" % n for n in range(32769))
+    yield "cost", "limit", "32769 parameters and no part", true + ("cost f 0 %s | 1\n" % many).encode()
+    yield "cost", "limit", "8193 parts in a block", true + corpus.expand([chain("f", 8193)])
+    yield "cost", "limit", "1025 blocks", true + corpus.expand([chain("f%d" % n, 1) for n in range(1025)])
+    yield "cost", "limit", "more than 32768 parts", true + corpus.expand([chain("f%d" % n, 8191) for n in range(4)] + [chain("g", 5)])
+    yield "cost", "refused", "a product of 9 atoms", corpus.expand([power(9)])
+    yield "cost", "refused", "72 products that cancel", corpus.expand([products(9, 8)])
     yield "R16", "limit", "a sum of 1025 entries", corpus.awk_file("selfhost/tests/proof/format/r16_sum_1025.awk")
     yield "R11", "refused", "an app in the argument of an app", corpus.expand([
         recurrence("q", "spec f 1 1 0 0 1 ; src f 1 1 0 0 1 ; app q f 0", True)])
@@ -276,3 +321,8 @@ def accepted():
     for line in table(ACCEPTED):
         name, text = line.split(" | ", 1)
         yield name, expanded(text)
+    true = corpus.expand([MACROS["@TRUE"]])
+    yield "8191 parts in each of 4 blocks and 4 more", true + corpus.expand([chain("f%d" % n, 8191) for n in range(4)] + [chain("g", 3), chain("h", 1)])
+    yield "1024 blocks", true + corpus.expand([chain("f%d" % n, 1) for n in range(1024)])
+    yield "a product of 8 atoms", corpus.expand([power(8)])
+    yield "64 products that cancel", corpus.expand([products(8, 8)])
