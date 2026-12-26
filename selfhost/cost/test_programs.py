@@ -11,7 +11,7 @@ BUILD = os.path.join(ROOT, "selfhost", "build")
 RULC = os.path.join(BUILD, "rulc")
 CHECK = os.path.join(ROOT, "selfhost", "crosskernel", "check.py")
 GHOST = re.compile(r"math::(min|max|ilog2|pow2)\(")
-UNPROVED = "a contract with a ghost function needs a proved program"
+UNPROVED = " needs a proved program"
 
 
 def run(args, data=None):
@@ -103,10 +103,10 @@ def refused(work, name, want):
     return []
 
 
-def export(work):
+def export(work, name):
     faults = []
     for flags in (["--shared"], ["--shared", "--allow-unverified"], ["--shared", "--no-kernel"]):
-        done, out = build(work, "ghost/export_ghost", *flags)
+        done, out = build(work, name, *flags)
         if done.returncode == 0 or os.path.exists(out) or UNPROVED not in done.stderr:
             faults.append("%s: exit code %d" % (" ".join(flags), done.returncode))
     return faults
@@ -114,7 +114,7 @@ def export(work):
 
 def main():
     with tempfile.TemporaryDirectory() as work, ThreadPoolExecutor(os.cpu_count()) as pool:
-        jobs = [("ghost/export_ghost", pool.submit(export, work))]
+        jobs = [(name, pool.submit(export, work, name)) for name in ("ghost/export_ghost", "clause/export_cost")]
         for name, want in cases():
             which = accepted if want.isdigit() else refused
             jobs.append((name, pool.submit(which, work, name, want)))
@@ -124,7 +124,7 @@ def main():
             for fault in faults:
                 print("FAIL %s: %s" % (name, fault))
             bad += bool(faults)
-    print("ghost: programs=%d fail=%d" % (len(jobs), bad))
+    print("ghost and cost: programs=%d fail=%d" % (len(jobs), bad))
     return 1 if bad else 0
 
 

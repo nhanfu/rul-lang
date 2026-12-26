@@ -345,3 +345,455 @@ obligation 1 ; hyp req 1*n -1 ; goal 1*l ; rule R17 ilog2_nonneg l l
 obligation 1 ; goal 1 ; rule R1 1
 ilog2 l 1*n
 ```
+
+## 5. Cost lines
+
+After the last obligation a file may have the third part: one block for each function with a cost clause.
+
+```
+FILE  = DECL* OBLIGATION* BLOCK*
+BLOCK = HEAD PART PART* TOTAL
+HEAD  = "cost " NAME " " NAT (" " NAME)* " | " LIN
+TOTAL = "total " NAT " " NAT
+PART  = "part " NAT " zero"
+      | "part " NAT " one"
+      | "part " NAT " seq " NAT " " NAT
+      | "part " NAT " alt " NAT " " NAT " " NAT " " NAT " | " LIN
+      | "part " NAT " loop " NAT " " NAT
+      | "part " NAT " iter " NAT " " NAME " " NAT " " NAT " | " LIN
+      | "part " NAT " call " NAME " " NAT " " NAT (" | " LIN)* " | " LIN
+      | "part " NAT " self"
+```
+
+A block says: a run of the function F that starts with its `requires` true takes at most LIN steps (the last LIN of HEAD). The claim is about the counting rules of section
+B.3.2 of `crosskernel-and-cost.md`. That the parts describe the program is not checked by the kernel and by `check.py`: it is a claim of the generator, as a `store` line is. The
+bridge compares it with the source.
+
+| Line | Meaning |
+|---|---|
+| `cost F DEPTH P1 P2 ... | LIN` | F is the function, DEPTH the number of `@depth`, or 0 without it. P1, P2, ... are the parameters: the names of their values at entry. LIN is the clause |
+| `part N zero` | nothing |
+| `part N one` | one step |
+| `part N seq A B` | part A, then part B |
+| `part N alt A B O1 O2 | LIN` | part A or part B, at most LIN |
+| `part N loop A K` | a loop with at most K iterations of part A (K is the constant of `@bound`) |
+| `part N iter A V O1 O2 | LIN` | a loop with at most LIN iterations of part A. V is the number of completed iterations at the start of an iteration |
+| `part N call G O1 O2 | A1 | A2 ... | LIN` | a call of G with the arguments A1, A2, ..., at most LIN |
+| `part N self` | the function calls itself |
+| `total A O` | part A is the body of F |
+
+### 5.1 The value U of a part
+
+U is a polynomial over whole numbers, compared in the normal form of 5.2.
+
+| Part | U | Condition, besides 5.3 and 5.4 |
+|---|---|---|
+| `zero` | 0 | |
+| `one` | 1 | |
+| `seq A B` | U(A) + U(B) | |
+| `alt A B O1 O2 | L` | L | goal(O1) = L - U(A); goal(O2) = L - U(B). O1 and O2 are closed |
+| `loop A K` | 1 + K * (U(A) + 1) | S(A) = 0 |
+| `iter A V O1 O2 | L` | 1 + L * (U(A) + 1) | S(A) = 0. V is not a parameter and not a declared name. goal(O1) = L, and O1 is closed. goal(O2) = L - V - 1 |
+| `call G O1 O2 | A1 ... | L` | L | G is not F, and an earlier block of the file is about G. The number of arguments is the number of parameters of G. goal(O1) = L - C, with C the clause of G where the arguments stand for the parameters. goal(O2) = L, and O2 is closed |
+| `self` | 0 | DEPTH >= 1 |
+
+S counts the calls of F to itself on one path: S(self) = 1; S(seq A B) = S(A) + S(B); S(alt A B) is the larger; 0 for the others.
+
+At `total A O`: S(A) <= 1. With DEPTH = 0: goal(O) = LIN - U(A). With DEPTH >= 1: U(A) is a constant, and goal(O) = LIN - DEPTH * U(A). O is closed.
+
+### 5.2 Normal form
+
+A linear form becomes a polynomial: a sum of integer coefficients times products of atoms. Two polynomials are equal when every product has the same coefficient. Names are replaced:
+
+- a `mono NAME A B` by the product of A and B;
+- an `ilog2 NAME N` by the atom ilog2(the normal form of N). Two such atoms are the same when the arguments are equal;
+- an `app NAME F N` by the atom F(the normal form of N), the same way; F counts by its name;
+- a `min NAME A | B`: when B - A is a constant c, by A if c >= 0, by B if c < 0. Otherwise by the atom min(A, B); min(A, B) and min(B, A) are the same;
+- a parameter of G at a call, inside the clause of G, by the normal form of its argument;
+- any other name (also of a `cell`, a `rapp`, or a name of the form of a mono without a line) by itself.
+
+Bounds: a coefficient of a normal form or of U is within -2^24 to 2^24; a product has at most 8 atoms (counted with repetition); a polynomial has at most 64 products (a constant that
+is not 0 counts as one). When a form of a part, a U, or the form that a goal is compared with passes one of them, the part is refused. This holds for the end of each sum and each
+product of two polynomials, not for the steps inside one.
+
+### 5.3 Closed obligations and forms
+
+- A form is closed for F when its normal form, and the arguments inside its atoms, have no other names than the parameters of F.
+- Every L, and the clause of HEAD, is closed for F. The arguments A1, A2, ... need not be.
+- An obligation is closed for F when each of its hyps has the tag `req` or `law`, and each hyp and the goal are closed for F.
+
+Why closed: a part that is not reached must not lower the sum. `if n < 1 { return 0 }` before a loop with `iterations k <= n` is a run with n = -5 and a loop that would count -5
+iterations. So L >= 0 must follow from the `requires` alone, not from the state at the loop. All U are then >= 0.
+
+### 5.4 Numbers of parts and references
+
+- The parts of a block have the numbers 1, 2, 3, ... in this order. A and B are smaller than N, and different.
+- Every part except the last is used exactly once by a later part. The last part is used by `total`.
+- O, O1, O2 are obligations of the file that were accepted, whose rule is not R3 (in either form) and not R4. O1 and O2 may be the same.
+- F is not the name of an earlier block. The parameters are different names, and none is declared by a line of the second part of the file.
+- DEPTH is at most 4096. A block has at most 8192 parts (message of the kernel when there are more: `more than 8192 parts in one cost block`), a file at most 1024 blocks (`more
+  than 1024 cost blocks`) and at most 32768 parts and arguments together (`more than 32768 parts and arguments`). Above these the file is over a limit.
+
+### 5.5 Verdicts and output
+
+- Malformed: a line of another form, a block without HEAD or TOTAL, a line after TOTAL that is not a HEAD, a declaration or an obligation after the first HEAD, a number that is out of order,
+  a reference to a part or an obligation that does not exist or is not smaller, A = B, a parameter that is twice in the list or declared, a V that is a parameter or declared, a DEPTH
+  above 4096.
+- Refused: everything else of 5.1, 5.3 and 5.4 that does not hold.
+- The blocks are judged only when every obligation is accepted. The first thing that does not hold ends the check, with one line on stderr: ``error: the cost of `F` is not shown: PLACE``.
+  PLACE is `head` (the name F has an earlier block, or the clause is not closed), `part N` (a condition of part N, or part N uses a part that is used already), or `total` (an earlier
+  part is not used, A is not the last part, S, U or the goal). Blocks go in the order of the file, inside a block the head, the parts and the total in this order.
+- A file is accepted when all its obligations and all its blocks are. Then the output has one more line for each block, after the `assume` lines and before `proved N`: `bound ` and the
+  rest of the HEAD line.
+- `--print` prints the blocks after the obligations, as they were read.
+
+## 6. Examples of section 5
+
+### 6.1 Accepted
+
+One step.
+```accepted
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 1 ; part 1 one ; total 1 1
+```
+A clause that is larger than needed; an empty body.
+```accepted
+obligation 1 ; goal 3 ; rule R1 1
+cost f 0 | 3 ; part 1 zero ; total 1 1
+```
+`if` with one step in the first branch and two in the other.
+```accepted
+obligation 1 ; goal 1 ; rule R1 1
+obligation 2 ; goal 0 ; rule R1 1
+cost f 0 a#0 | 3 ; part 1 one ; part 2 one ; part 3 one ; part 4 one ; part 5 seq 3 4 ; part 6 alt 2 5 1 2 | 2 ; part 7 seq 1 6 ; total 7 2
+```
+A loop with `@bound(1000)` only: 1 + 1000 * (2 + 1) = 3001.
+```accepted
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 n#0 | 3001 ; part 1 one ; part 2 one ; part 3 seq 1 2 ; part 4 loop 3 1000 ; total 4 1
+```
+The sum of B.5.1.
+```accepted
+obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp inv 1*i#4 -1*k#5 ; hyp guard -1*i#4 1*n#0 -1 ; goal -1*k#5 1*n#0 -1 ; rule R1 1 1 1
+obligation 3 ; hyp req 1*n#0 ; goal 0 ; rule R1 0 1
+cost sum 0 n#0 | 3*n#0 4 ; part 1 one ; part 2 one ; part 3 seq 1 2 ; part 4 one ; part 5 one ; part 6 seq 4 5 ; part 7 iter 6 k#5 1 2 | 1*n#0 ; part 8 seq 3 7 ; part 9 one ; part 10 seq 8 9 ; total 10 3
+```
+Two nested loops: 1 + n * (1 + n * (1 + 1) + 1) = 2 * n * n + 2 * n + 1.
+```accepted
+mono mono$3$n#0$n#0 n#0 n#0
+obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp guard -1*k#1 1*n#0 -1 ; goal -1*k#1 1*n#0 -1 ; rule R1 1 1
+obligation 3 ; hyp guard 1*n#0 -1*q#2 -1 ; goal 1*n#0 -1*q#2 -1 ; rule R1 1 1
+obligation 4 ; goal 0 ; rule R1 1
+cost f 0 n#0 | 2*mono$3$n#0$n#0 2*n#0 1 ; part 1 one ; part 2 iter 1 q#2 1 3 | 1*n#0 ; part 3 iter 2 k#1 1 2 | 1*n#0 ; total 3 4
+```
+A call: the clause of g is 3 * m + 1, so at 2 * n + 1 it is 6 * n + 4.
+```accepted
+obligation 1 ; hyp req 1*m#0 ; goal 3*m#0 ; rule R1 3 1
+obligation 2 ; goal 0 ; rule R1 1
+obligation 3 ; hyp req 1*n#0 ; goal 6*n#0 4 ; rule R1 6 1
+cost g 0 m#0 | 3*m#0 1 ; part 1 one ; total 1 1
+cost f 0 n#0 | 6*n#0 5 ; part 1 one ; part 2 call g 2 3 | 2*n#0 1 | 6*n#0 4 ; part 3 seq 1 2 ; total 3 2
+```
+A call in a loop: the argument i is not closed, the bound n of its cost is.
+```accepted
+mono mono$3$n#0$n#0 n#0 n#0
+obligation 1 ; hyp req 1*m#0 ; goal 1*m#0 ; rule R1 1 1
+obligation 2 ; hyp guard -1*i#1 1*n#0 -1 ; goal -1*i#1 1*n#0 ; rule R1 1 1
+obligation 3 ; hyp req 1*n#0 ; goal 1*n#0 1 ; rule R1 1 1
+obligation 4 ; hyp inv 1*i#1 -1*k#2 ; hyp guard -1*i#1 1*n#0 -1 ; goal -1*k#2 1*n#0 -1 ; rule R1 1 1 1
+obligation 5 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 6 ; goal 0 ; rule R1 1
+cost g 0 m#0 | 1*m#0 1 ; part 1 one ; total 1 1
+cost f 0 n#0 | 1*mono$3$n#0$n#0 2*n#0 1 ; part 1 call g 2 3 | 1*i#1 | 1*n#0 1 ; part 2 iter 1 k#2 5 4 | 1*n#0 ; total 2 6
+```
+Recursion: at most one call to itself on a path, 10 frames, two steps in each.
+```accepted
+obligation 1 ; goal 0 ; rule R1 1
+cost f 10 n#0 | 20 ; part 1 one ; part 2 self ; part 3 zero ; part 4 alt 2 3 1 1 | 0 ; part 5 one ; part 6 seq 1 4 ; part 7 seq 6 5 ; total 7 1
+```
+The clause of g has a product, a `min` and an `ilog2`; the names at the call are other names with the same normal form. min(b, a) is min(a, b).
+```accepted
+min m 1*a | 1*b ; min w 1*y | 1*x ; ilog2 l 1*b ; ilog2 v 1*y ; mono mono$1$a$b a b ; mono mono$1$x$y x y
+obligation 1 ; hyp req 1*m 1*l 1*mono$1$a$b -1 ; goal 1*m 1*l 1*mono$1$a$b -1 ; rule R1 1 1
+obligation 2 ; goal 0 ; rule R1 1
+obligation 3 ; hyp req 1*mono$1$x$y 1*v 1*w ; goal 1*mono$1$x$y 1*v 1*w ; rule R1 1 1
+cost g 0 a b | 1*l 1*m 1*mono$1$a$b ; part 1 one ; total 1 1
+cost f 0 x y | 1*mono$1$x$y 1*v 1*w ; part 1 call g 2 3 | 1*x | 1*y | 1*mono$1$x$y 1*v 1*w ; total 1 2
+```
+min(a, b) at a = x and b = x + 2 is x; pow2 at an argument.
+```accepted
+spec p 2 0 0 1 2 ; src p 2 0 0 1 2 ; app s p 1*a ; app t p 1*x ; min m 1*a | 1*b
+obligation 1 ; hyp req 1*m 1*s -1 ; goal 1*m 1*s -1 ; rule R1 1 1
+obligation 2 ; goal 0 ; rule R1 1
+obligation 3 ; hyp req 1*t 1*x ; goal 1*t 1*x ; rule R1 1 1
+cost g 0 a b | 1*m 1*s ; part 1 one ; total 1 1
+cost f 0 x | 1*t 1*x ; part 1 call g 2 3 | 1*x | 1*x 2 | 1*t 1*x ; total 1 2
+```
+Closed obligations may use a `law` hyp.
+```accepted
+min m 1*a | 1*b
+obligation 1 ; hyp req -1*a 1*b ; goal 1*a -1*m ; rule R17 min_eq_left 1 m
+obligation 2 ; hyp req -1*a 1*b ; hyp req 1*m ; hyp law 1*a -1*m ; goal 1*a ; rule R1 0 1 1 1
+cost f 0 a b | 1*a 1 ; part 1 one ; total 1 2
+```
+
+### 6.2 Refused
+
+The clause is 1 too small: the goal of the last obligation is then false, or it is not the form of the table.
+```refused
+obligation 1 ; goal -1 ; rule R1 1
+cost f 0 | 1 ; part 1 one ; part 2 one ; part 3 seq 1 2 ; total 3 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 1 ; part 1 one ; part 2 one ; part 3 seq 1 2 ; total 3 1
+```
+The goal does not have the last test of the loop, or the test of each iteration.
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 n#0 | 3000 ; part 1 one ; part 2 one ; part 3 seq 1 2 ; part 4 loop 3 1000 ; total 4 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 n#0 | 2001 ; part 1 one ; part 2 one ; part 3 seq 1 2 ; part 4 loop 3 1000 ; total 4 1
+```
+The goal has the smaller branch.
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; goal -1 ; rule R1 1
+cost f 0 | 1 ; part 1 one ; part 2 one ; part 3 one ; part 4 seq 2 3 ; part 5 alt 1 4 1 2 | 1 ; total 5 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 1 ; part 1 one ; part 2 one ; part 3 one ; part 4 seq 2 3 ; part 5 alt 1 4 1 1 | 1 ; total 5 1
+```
+O2 of `iter`: the goal is LIN - V; another name than V; V is taken from another loop.
+```refused
+obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp guard -1*k#5 1*n#0 ; goal -1*k#5 1*n#0 ; rule R1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+cost f 0 n#0 | 1*n#0 1 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*n#0 ; total 2 3
+```
+```refused
+obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp guard -1*i#5 1*n#0 -1 ; goal -1*i#5 1*n#0 -1 ; rule R1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+cost f 0 n#0 | 1*n#0 1 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*n#0 ; total 2 3
+```
+O1 of `iter` rests on the state at the loop. With n = -5 a part that is not reached would lower the sum.
+```refused
+obligation 1 ; hyp guard 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp guard -1*k#5 1*n#0 -1 ; goal -1*k#5 1*n#0 -1 ; rule R1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+cost f 0 n#0 | 1*n#0 1 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*n#0 ; total 2 3
+```
+```refused
+obligation 1 ; hyp ens 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp guard -1*k#5 1*n#0 -1 ; goal -1*k#5 1*n#0 -1 ; rule R1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+cost f 0 n#0 | 1*n#0 1 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*n#0 ; total 2 3
+```
+A closed obligation has a hyp about a name that is not a parameter.
+```refused
+obligation 1 ; hyp req 1*n#0 ; hyp req 1*x#3 ; goal 1*n#0 ; rule R1 1 0 1
+obligation 2 ; hyp guard -1*k#5 1*n#0 -1 ; goal -1*k#5 1*n#0 -1 ; rule R1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+cost f 0 n#0 | 1*n#0 1 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*n#0 ; total 2 3
+```
+A form that is not closed: the bound of a loop, the clause, the bound of a call, an argument inside an atom.
+```refused
+obligation 1 ; hyp req 1*m#4 ; goal 1*m#4 ; rule R1 1 1
+obligation 2 ; hyp guard -1*k#5 1*m#4 -1 ; goal -1*k#5 1*m#4 -1 ; rule R1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+cost f 0 n#0 | 1*m#4 1 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*m#4 ; total 2 3
+```
+```refused
+obligation 1 ; hyp req 1*x -1 ; goal 1*x -1 ; rule R1 1 1
+cost f 0 n#0 | 1*x ; part 1 one ; total 1 1
+```
+```refused
+ilog2 l 1*x
+obligation 1 ; hyp req 1*l -1 ; goal 1*l -1 ; rule R1 1 1
+cost f 0 n#0 | 1*l ; part 1 one ; total 1 1
+```
+```refused
+obligation 1 ; hyp req 1*m#0 ; goal 1*m#0 ; rule R1 1 1
+obligation 2 ; goal 0 ; rule R1 1
+obligation 3 ; hyp req 1*i ; goal 1*i 1 ; rule R1 1 1
+cost g 0 m#0 | 1*m#0 1 ; part 1 one ; total 1 1
+cost f 0 n#0 | 1*i 1 ; part 1 call g 2 3 | 1*i | 1*i 1 ; total 1 2
+```
+A call: the clause of g with the argument is n + 1, not n; O2 is missing its hyp; the number of arguments; G has no block, or a later one; G is F.
+```refused
+obligation 1 ; hyp req 1*m#0 ; goal 1*m#0 ; rule R1 1 1
+obligation 2 ; goal 0 ; rule R1 1
+obligation 3 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+cost g 0 m#0 | 1*m#0 1 ; part 1 one ; total 1 1
+cost f 0 n#0 | 1*n#0 ; part 1 call g 2 3 | 1*n#0 | 1*n#0 ; total 1 2
+```
+```refused
+obligation 1 ; hyp req 1*m#0 ; goal 1*m#0 ; rule R1 1 1
+obligation 2 ; goal 0 ; rule R1 1
+obligation 3 ; hyp guard 1*n#0 ; goal 1*n#0 1 ; rule R1 1 1
+cost g 0 m#0 | 1*m#0 1 ; part 1 one ; total 1 1
+cost f 0 n#0 | 1*n#0 1 ; part 1 call g 2 3 | 1*n#0 | 1*n#0 1 ; total 1 2
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; goal 1 ; rule R1 1
+cost g 0 m#0 | 1 ; part 1 one ; total 1 1
+cost f 0 n#0 | 1 ; part 1 call g 1 2 | 1 ; total 1 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; goal 1 ; rule R1 1
+cost f 0 | 1 ; part 1 call g 1 2 | 1 ; total 1 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; goal 1 ; rule R1 1
+cost f 0 | 1 ; part 1 call g 1 2 | 1 ; total 1 1
+cost g 0 | 1 ; part 1 one ; total 1 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; goal 1 ; rule R1 1
+cost f 0 | 1 ; part 1 call f 1 2 | 1 ; total 1 1
+```
+Two calls to itself on one path; one in a loop; a call to itself without `@depth`; DEPTH times the body is more; the body is not a constant.
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost f 10 n#0 | 10 ; part 1 self ; part 2 self ; part 3 seq 1 2 ; part 4 one ; part 5 seq 3 4 ; total 5 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost f 10 n#0 | 30 ; part 1 self ; part 2 loop 1 2 ; total 2 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 n#0 | 1 ; part 1 self ; part 2 one ; part 3 seq 1 2 ; total 3 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost f 10 n#0 | 9 ; part 1 self ; part 2 one ; part 3 seq 1 2 ; total 3 1
+```
+```refused
+mono mono$3$n#0$n#0 n#0 n#0
+obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp guard -1*k#5 1*n#0 -1 ; goal -1*k#5 1*n#0 -1 ; rule R1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+cost f 2 n#0 | 2*n#0 2 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*n#0 ; total 2 3
+```
+A part that is not used, a part that is used twice, the last part is not the total.
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 1 ; part 1 one ; part 2 one ; total 2 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 3 ; part 1 one ; part 2 one ; part 3 seq 1 2 ; part 4 seq 1 3 ; total 4 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 1 ; part 1 one ; part 2 one ; part 3 seq 1 2 ; total 1 1
+```
+Two blocks about one function; an obligation that is refused; an obligation of rule R4.
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 1 ; part 1 one ; total 1 1
+cost f 0 | 1 ; part 1 one ; total 1 1
+```
+```refused
+obligation 1 ; hyp req 1*n#0 ; goal 2*n#0 -1 ; rule R1 1 1
+cost f 0 n#0 | 2*n#0 ; part 1 one ; total 1 1
+```
+```refused
+obligation 1 ; hyp req 1*n#0 -1 ; hyp guard 1*v ; hyp guard -1*v 2 ; goal 1*n#0 -1 ; rule R1 1 0 0 1
+obligation 2 ; hyp req 1*n#0 -1 ; goal 1*n#0 -1 ; rule R4 v 3 1
+cost f 0 n#0 | 1*n#0 ; part 1 one ; total 1 2
+```
+
+### 6.3 Malformed
+
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 1 ; part 1 one
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 1 ; total 1 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+part 1 one ; total 1 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 1 ; part 1 one ; total 1 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost f | 1 ; part 1 one ; total 1 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 1 ; part 2 one ; total 2 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 1 ; part 1 two ; total 1 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 1 ; part 1 one ; total 1 2
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 1 ; part 1 one ; total 2 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 2 ; part 1 one ; part 2 seq 1 1 ; total 2 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 2 ; part 1 one ; part 2 seq 1 2 ; total 2 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 n n | 1 ; part 1 one ; total 1 1
+```
+```malformed
+ilog2 l 1*n
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 l | 1 ; part 1 one ; total 1 1
+```
+```malformed
+obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp guard -1 ; goal -1 ; rule R1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+cost f 0 n#0 | 1*n#0 1 ; part 1 zero ; part 2 iter 1 n#0 1 2 | 1*n#0 ; total 2 3
+```
+```malformed
+cost f 0 | 1 ; part 1 one ; total 1 1
+obligation 1 ; goal 0 ; rule R1 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 1 ; part 1 one ; total 1 1
+ilog2 l 1*n
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 1 ; part 1 one ; total 1 1 ; part 2 one
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 1 ; part 1 one 1 ; total 1 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost f 5000 | 1 ; part 1 one ; total 1 1
+```

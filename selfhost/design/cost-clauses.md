@@ -1,0 +1,44 @@
+# Ghost functions and cost clauses in the language
+
+The source level of Part B of `crosskernel-and-cost.md`. The certificate level is `cost-format.md`.
+
+## 1. Ghost functions
+
+`math::min(a, b)`, `math::max(a, b)`, `math::ilog2(n)` and `math::pow2(k)` may stand in `requires`, `ensures`, `invariant`, `cost` and `iterations`. A body does not call them. A clause
+with one of them compares i64 values only, is not in the compiled program, and needs a proved program: `--shared`, `--no-kernel`, `--dev` and `--allow-unverified` do not build it.
+A function of the program with one of these names (for example from `use math.math`) keeps its meaning: the name is then that function, and the proof refuses it in a contract.
+No law speaks about `ilog2(n)` for n <= 0 and about `pow2(k)` for k < 0.
+
+## 2. The clause `cost E`
+
+At most one, among `requires` and `ensures`, on an ordinary `fn` with a body. E is an i64 expression with + - *, over the parameters, constants with a literal value, integers and ghost functions. It uses
+the values of the parameters at entry. Claim: a run that starts with the `requires` true takes at most E steps.
+
+## 3. Steps
+
+| Text | Steps |
+|---|---|
+| `let`, `var`, assignment, compound assignment, a call as a statement, `return` | 1, plus the calls inside |
+| `break`, `continue`, `break if C`, `continue if C` | 1, plus the calls in C |
+| `if C { A } else { B }` | 1, plus the calls in C, plus the larger of A and B (0 without `else`). `else if` is an `if` in the `else` branch |
+| `while C @bound(N) { A }` | the calls in C, plus 1, plus N * (the calls in C, plus A, plus 1) |
+| `while C @bound(N) iterations K <= E ... { A }` | the same with E in place of N |
+| `loop @bound(N) { A }`, with or without `iterations` | 1 + N * (A + 1), or 1 + E * (A + 1). The iteration that ends by `break` counts as one |
+| a call `g(X, ...)` | the clause of g at the values of the arguments, plus the calls in the arguments |
+| `len(R)`, `i64(X)` and the other number conversions | 0, plus the calls inside |
+| the calls in `requires`, `ensures`, `invariant`, and the clauses | 0 |
+
+Every statement of a block counts, also one after a `return`. `&&` and `||` evaluate both sides.
+
+## 4. The clause `iterations K <= E`
+
+After `@bound(N)`, before `invariant`. K is a new name: the number of completed iterations, 0 at the first test. It may stand in the invariant of this loop and in the clauses of the
+loops inside it. A clause with K is ghost. E is an expression as in section 2, over the parameters and over variables that the loop does not change and that equal such an expression.
+To prove: E >= 0 from the `requires`; and K + 1 <= E at the start of the body.
+
+## 5. Refused in a function with `cost`
+
+`new`, `grow`, `free`, `drop`, `sys_*`, threads, channels, coroutines, foreign functions, a call through a function table, a loop without `@bound`, a `switch`, records and struct values,
+a called function without `cost`, a circle of calls between two functions, more than one call to itself on a path or one in a loop, a call to itself without `@depth(N)`.
+
+With `@depth(N)`: the clause is at least N times the steps of the body without the call to itself, and these steps are a constant.
