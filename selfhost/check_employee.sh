@@ -225,6 +225,106 @@ run 0 staff.json find 1
 finish
 ) > "$W/log.app_long_text" 2>&1 &
 
+names="$names app_rule_add"
+(
+begin app_rule_add
+staff 9 > staff.json
+run 0 staff.json list; cp out before
+run 0 staff.json add 77 'Ann "A" Lee' dev 1200
+run 0 staff.json find 77
+is out '77\tAnn "A" Lee\tdev\t1200\n'
+run 0 staff.json list
+{ cat before; printf '77\tAnn "A" Lee\tdev\t1200\n'; } | cmp -s - out || bad "add does more than put one employee at the end"
+cp staff.json before
+run 1 staff.json add 77 Bob ops 5
+cmp -s staff.json before || bad "the refused add changed the file"
+finish
+) > "$W/log.app_rule_add" 2>&1 &
+
+names="$names app_rule_same_id"
+(
+begin app_rule_same_id
+printf '[{"id":4,"name":"a","role":"x","salary":1},{"id":5,"name":"b","role":"y","salary":2},{"id":4,"name":"c","role":"z","salary":3}]' > staff.json
+run 0 staff.json find 4
+is out '4\ta\tx\t1\n4\tc\tz\t3\n'
+run 0 staff.json update 4 salary 9
+run 0 staff.json list
+is out '4\ta\tx\t9\n5\tb\ty\t2\n4\tc\tz\t9\n'
+run 0 staff.json remove 4
+run 0 staff.json list
+is out '5\tb\ty\t2\n'
+finish
+) > "$W/log.app_rule_same_id" 2>&1 &
+
+names="$names app_rule_update_one_field"
+(
+begin app_rule_update_one_field
+staff 10 > staff.json
+run 0 staff.json update 9 name Zoe
+run 0 staff.json find 9
+is out '9\tZoe\trole0\t90\n'
+run 0 staff.json update 9 role chief
+run 0 staff.json find 9
+is out '9\tZoe\tchief\t90\n'
+run 0 staff.json update 9 salary 0
+run 0 staff.json find 9
+is out '9\tZoe\tchief\t0\n'
+staff 10 | grep -v '"id": 9,' > left; grep -v '"id": 9,' staff.json | cmp -s - left || bad "another employee changed"
+finish
+) > "$W/log.app_rule_update_one_field" 2>&1 &
+
+names="$names app_rule_remove"
+(
+begin app_rule_remove
+staff 9 > staff.json
+run 0 staff.json list; grep -v '^8	' out > left
+run 0 staff.json remove 8
+run 1 staff.json find 8
+is out ''
+run 0 staff.json list
+cmp -s out left || bad "remove changed another employee"
+finish
+) > "$W/log.app_rule_remove" 2>&1 &
+
+names="$names app_rule_salary_sum"
+(
+begin app_rule_salary_sum
+sum() { run 0 staff.json list; [ "$(awk -F '\t' '{ s += $4 } END { printf "%d", s }' out)" = "$1" ] || bad "the salaries of list have another sum than $1"; }
+staff 17 > staff.json; sum 1530
+run 0 staff.json add 99 Ann dev 1000; sum 2530
+run 0 staff.json update 99 salary 1; sum 1531
+run 0 staff.json update 99 name Eve; sum 1531
+run 0 staff.json remove 17; sum 1361
+finish
+) > "$W/log.app_rule_salary_sum" 2>&1 &
+
+names="$names app_rule_limits"
+(
+begin app_rule_limits
+run 0 staff.json add 999999999999999999 Ann dev 999999999999999999
+run 0 staff.json find 999999999999999999
+is out '999999999999999999\tAnn\tdev\t999999999999999999\n'
+run 1 staff.json find 000999999999999999
+cp staff.json before
+for n in 1000000000000000000 9999999999999999999 -1 +1 1.5 1e3 '' ' 1' 0x1 1a : /; do
+  run 2 staff.json add "$n" Ann dev 1
+  run 2 staff.json add 1 Ann dev "$n"
+  run 2 staff.json update 999999999999999999 salary "$n"
+  run 2 staff.json remove "$n"
+done
+cmp -s staff.json before || bad "the file changed"
+finish
+) > "$W/log.app_rule_limits" 2>&1 &
+
+names="$names app_rule_random"
+(
+begin app_rule_random
+for seed in 1 2 3 4; do
+  python3 "$R/selfhost/tests/employee/model.py" "$W/employee" $seed > said 2>&1 || bad "$(tail -n 1 said)"
+done
+finish
+) > "$W/log.app_rule_random" 2>&1 &
+
 wait
 pass=0; fail=0
 for n in $names; do
