@@ -1405,17 +1405,19 @@ Nothing false was accepted.
 Corrected: the room for forms is 271360, more than a file inside the limits can need, and the forms that a rule computes are thrown away after each obligation. The three files are
 accepted, so the row of 270336 linear forms is taken out of the table of section 9: it was a limit of the room and not of the format. Tests: `room_forms_r5`, `room_forms_r2`, `room_terms_r11`.
 
-### F4. Two malformed last lines stop the kernel with a trap
+### F4. Two malformed last lines stopped the kernel with a trap
 
-```trap
+```malformed
 obligation 1 ; goal 0 ; rule R11 v 1
 ```
 
-```trap
+```malformed
 mono a bbbbbbbbb c
 ```
 
-The kernel reads past the end of the input: exit 71 and no text. When another obligation follows, both are malformed with a text. The right verdict is malformed.
+The old kernel read past the end of the input: exit 71 and no text. When another obligation followed, both were malformed with a text.
+
+Corrected: `bad arguments of the rule` for the first, and the text for a wrong `mono` name for the second, also when another line follows. Tests: `last_r11`, `last_mono`.
 
 ### F5. A file above 8 MiB gives exit 74 without a text
 
