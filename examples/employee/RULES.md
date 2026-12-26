@@ -15,3 +15,29 @@ the rules say what happens then.
 | R8 | all | An ID or a salary given as an argument is a whole number from 0 to 999999999999999999, digits only. Any other text is refused with exit code 2. |
 | R9 | `add`, `update` | A name has 1 to 1000 bytes and a role 1 to 500. As JSON text each has at most 1024. The text that is read back is the text that was given. |
 | R10 | total | The sum of the salaries that `list` prints is the sum of the salaries in FILE. The program has no `total` command. |
+
+## Status
+
+Proved: the proof kernel accepts the contract for every input when `rulc` builds the program, and the build stops if it does not. `selfhost/check_employee_rules.sh`
+breaks each contract or its function on purpose and expects the refusal. Tested: a named test of `selfhost/check_employee.sh`; `app_rule_random` compares the program with
+a model on random commands. No rule is proved from the command line to the bytes of FILE; the last column says which part is not proved.
+
+| Rule | Proved | Tested | Not proved |
+|---|---|---|---|
+| R1 | The new employee is written only when the scan found no employee with this ID (`write_new`, `scan`). | `app_rule_add`, `app_rule_random` | What `find` prints after `add`: a, b |
+| R2 | A scan for `add` ends only without a match (`noted`, `scan`). | `app_rule_add`, `app_refused_change` | The exit code: b |
+| R3 | Two IDs match exactly when they are equal (`order`, `matches`); `find` shows an employee exactly when it matches (`shown`). | `app_rule_same_id`, `app_paged_find`, `app_rule_random` | That the scan gives these functions the ID of the employee it shows: a. The printed text: b |
+| R4 | `list` shows each employee it visits (`shown`); a page is left only after all its employees were visited (`page_done`). | `app_pages`, `app_large_file`, `app_rule_random` | That the pages hold every employee of FILE, in order: b |
+| R5 | An employee is changed exactly when it matches, and else copied (`fate`). Without a match FILE is not replaced (`settle`, `replace`). | `app_rule_update_one_field`, `app_update`, `app_other_fields`, `app_rule_random` | That only the named field changes: a, b |
+| R6 | An employee is left out exactly when it matches, and else copied (`fate`). Without a match FILE is not replaced. | `app_rule_remove`, `app_rule_same_id`, `app_rule_random` | That `find` fails in the next run: b |
+| R7 | FILE is replaced only after an accepted change, when the last write and the close of the new file succeeded (`replace`). | `app_rule_random`, `app_refused_change`, `app_bad_file`, `app_busy` | That no other statement writes FILE, and what the system does with a rename: b |
+| R8 | The number is never below 0 or above the limit that is passed in (`add_digit`, `arg_number`); an accepted one is at least 0 (`arg_id`, `arg_salary`). | `app_rule_limits` | That it is the number the digits say: c |
+| R9 | An accepted name has at most 1000 bytes and a role at most 500 (`arg_text`); the JSON text has at most 1024 (`add`, `size`); the digits of an escape are right (`hex`). | `app_long_text`, `app_rule_random` | That the text read back is the same: a, b |
+| R10 | Nothing. | `app_rule_salary_sum`, `app_rule_random` | The sum: b, and there is no function that adds salaries |
+
+Reasons:
+
+- a. An `ensures` about a region gives no fact to the caller, and a contract cannot name the value before the call. So a fact about stored data does not pass from one function
+  to the next.
+- b. The proof has no model of files, of system calls, or of JSON text.
+- c. A contract cannot bound a product such as `10 * v` when v can pass 2^24, and a literal above 2^24 has no known value in a proof. The limit is therefore a parameter.

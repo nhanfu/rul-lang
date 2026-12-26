@@ -154,6 +154,7 @@ The `.pre` lists are gone. In the `std_err_*` tests the uses are on line 2, whic
 ## 6. An example: the employee program
 
 `examples/employee/employee.rux` keeps employees in a JSON file. Build: `selfhost/build/rulc examples/employee/employee.rux employee`.
+What each command must do, and which part of it is proved, is in `examples/employee/RULES.md`.
 
 ```
 usage: employee FILE COMMAND
