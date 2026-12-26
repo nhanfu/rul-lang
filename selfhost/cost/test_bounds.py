@@ -49,6 +49,16 @@ def shorter(text):
             yield number, "\n".join(lines[:number] + lines[number + 1:])
 
 
+def arms(text):
+    lines = text.split("\n")
+    for number, line in enumerate(lines):
+        if line.endswith("=> {") and lines[number + 1].strip() != "}":
+            stop = lines.index(line[:len(line) - len(line.lstrip())] + "}", number)
+            yield number, "\n".join(lines[:number] + lines[stop + 1:])
+            if not line.lstrip().startswith("else"):
+                yield number, "\n".join(lines[:number + 1] + lines[stop:])
+
+
 def other_calls(text):
     lines = text.split("\n")
     blocks = [line.split()[1] for line in lines if line.startswith("cost ")]
@@ -91,7 +101,7 @@ def one(name):
         for module in set(re.findall(r"^use (\w+)\.", source, re.M)):
             shutil.copytree(os.path.join(folder, module), os.path.join(work, module))
         changed = os.path.join(work, "changed.rux")
-        for number, less in shorter(source):
+        for number, less in [*shorter(source), *arms(source)]:
             with open(changed, "w") as f:
                 f.write(less)
             made = certificate(changed, folder)
