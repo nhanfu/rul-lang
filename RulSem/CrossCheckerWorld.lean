@@ -55,7 +55,7 @@ theorem names_same {w w' : World} (f : Lin) (h : ∀ n ∈ f.names.map Node.name
     eval w'.val f = eval w.val f :=
   eval_congr f fun y hy => (h (.name y) (List.mem_map_of_mem hy)).names y rfl
 
-theorem meaning_same {w w' : World} (hf : w'.fn = w.fn) (m : Meaning) (h : ∀ n ∈ m.uses, Same w w' n) :
+theorem meaning_same {w w' : World} (hf : w'.fn = w.fn) (hl : w'.log = w.log) (m : Meaning) (h : ∀ n ∈ m.uses, Same w w' n) :
     m.value w' = m.value w := by
   cases m with
   | app f argument => simp only [Meaning.value, hf, names_same argument h]
@@ -68,6 +68,10 @@ theorem meaning_same {w w' : World} (hf : w'.fn = w.fn) (m : Meaning) (h : ∀ n
   | rapp region version count =>
     simp only [Meaning.uses, List.mem_cons, List.not_mem_nil, or_false, forall_eq] at h
     simp only [Meaning.value, h.states region version rfl]
+  | ilog2 argument => simp only [Meaning.value, hl, names_same argument h]
+  | min a b =>
+    simp only [Meaning.uses, List.map_append, List.mem_append] at h
+    simp only [Meaning.value, names_same a fun n hn => h n (.inl hn), names_same b fun n hn => h n (.inr hn)]
 
 def stored (w : World) (s : Store) (i : Int) : Int :=
   if i = eval w.val s.index then eval w.val s.value else w.mem s.region s.before i
@@ -86,12 +90,16 @@ def pass (F : File) (base w : World) : World where
   mem region version := match F.maker? region version with
     | some s => stored w s
     | none => base.mem region version
+  log := base.log
 
 def passes (F : File) (base : World) : Nat → World
   | 0 => base
   | n + 1 => pass F base (passes F base n)
 
 theorem passes_fn (F : File) (base : World) (n : Nat) : (passes F base n).fn = base.fn := by
+  cases n <;> rfl
+
+theorem passes_log (F : File) (base : World) (n : Nat) : (passes F base n).log = base.log := by
   cases n <;> rfl
 
 theorem ordered_name {F : File} {rank : Node → Nat} (h : ordered F rank = true) {d : Decl} (hd : d ∈ F.decls)
@@ -118,7 +126,7 @@ theorem passes_stable {F : File} {rank : Node → Nat} (h : ordered F rank = tru
       | none => rfl
       | some m =>
         obtain ⟨d, hd, rfl, rfl⟩ := meaning_some hm
-        apply meaning_same (by rw [passes_fn, passes_fn])
+        apply meaning_same (by rw [passes_fn, passes_fn]) (by rw [passes_log, passes_log])
         intro u hu
         have := ordered_name h hd hu
         exact ih u (by omega)
@@ -152,12 +160,12 @@ theorem declared_parts {F : File} (h : declaredTogether F = true) :
   exact ⟨h.1.1.1, h.1.1.2, h.1.2, _, h.2⟩
 
 theorem settle (F : File) (h : declaredTogether F = true) (base : World)
-    (specs : ∀ s ∈ F.specs, s.Holds (base.fn s.name)) :
-    ∃ w, Fits F w ∧ w.fn = base.fn ∧ (∀ x, Undeclared F x → w.val x = base.val x) ∧
+    (specs : ∀ s ∈ F.specs, s.Holds (base.fn s.name)) (logs : ∀ n, 1 ≤ n → base.log n = RulSem.Math.ilog2 n) :
+    ∃ w, Fits F w ∧ (w.fn = base.fn ∧ w.log = base.log) ∧ (∀ x, Undeclared F x → w.val x = base.val x) ∧
       ∀ region version, Unmade F region version → w.mem region version = base.mem region version := by
   obtain ⟨h1, _, h3, rank, h4⟩ := declared_parts h
   obtain ⟨top, ht⟩ := bounded rank F.nodes
-  refine ⟨passes F base (top + 1), ⟨?_, ?_, ?_⟩, passes_fn _ _ _, ?_, ?_⟩
+  refine ⟨passes F base (top + 1), ⟨?_, ?_, ?_, ?_⟩, ⟨passes_fn _ _ _, passes_log _ _ _⟩, ?_, ?_⟩
   · intro d hd
     have hm : F.meaning? d.name = some d.meaning := by
       have : F.decls.find? (fun e => e.name = d.name) = some d :=
@@ -180,6 +188,8 @@ theorem settle (F : File) (h : declaredTogether F = true) (base : World)
   · intro s hs
     rw [passes_fn]
     exact specs s hs
+  · rw [passes_log]
+    exact logs
   · intro x hx
     show (pass F base (passes F base top)).val x = _
     simp only [pass, meaning_none.2 hx]
@@ -202,28 +212,28 @@ theorem follow_holds (s : Spec) : s.Holds fun n => (follow s n.toNat).1 where
     simp only [h1, h2, h3, follow]
 
 theorem world_exists (F : File) (h : declaredTogether F = true) : Meaningful F := by
-  intro val mem
+  intro val mem log
   let fn : Name → Int → Int := fun f n =>
     match F.spec? f with
     | some s => (follow s n.toNat).1
     | none => 0
-  obtain ⟨w, h1, _, h3, h4⟩ := settle F h ⟨val, fn, mem⟩ (by
+  obtain ⟨w, h1, h2, h3, h4⟩ := settle F h ⟨val, fn, mem, fun n => if 1 ≤ n then RulSem.Math.ilog2 n else log n⟩ (by
     intro s hs
     have : F.spec? s.name = some s := find_nodup (·.name) F.specs (declared_parts h).2.1 s hs _ (by simp)
     simp only [fn, this]
-    exact follow_holds s)
-  exact ⟨w, h1, h3, h4⟩
+    exact follow_holds s) (fun n hn => by simp only [ite_eq_left hn])
+  exact ⟨w, h1, h3, h4, fun n hn => by rw [h2.2]; simp only [ite_eq_right (by omega : ¬ 1 ≤ n)]⟩
 
 theorem alter (F : File) (h : declaredTogether F = true) (w : World) (fits : Fits F w) (x : Name)
     (hx : Undeclared F x) (t : Int) : ∃ w', Alters F w w' x t := by
-  obtain ⟨w', h1, h2, h3, h4⟩ := settle F h ⟨fun y => if y = x then t else w.val y, w.fn, w.mem⟩ fits.specs
-  refine ⟨w', h1, ?_, ?_, h4, h2⟩
+  obtain ⟨w', h1, h2, h3, h4⟩ := settle F h ⟨fun y => if y = x then t else w.val y, w.fn, w.mem, w.log⟩ fits.specs fits.logs
+  refine ⟨w', h1, ?_, ?_, h4, h2.1, h2.2⟩
   · rw [h3 x hx]; simp
   · intro y hy hyx
     rw [h3 y hy]; simp [hyx]
 
 theorem alters_self (F : File) (w : World) (fits : Fits F w) (x : Name) : Alters F w w x (w.val x) :=
-  ⟨fits, rfl, fun _ _ _ => rfl, fun _ _ _ => rfl, rfl⟩
+  ⟨fits, rfl, fun _ _ _ => rfl, fun _ _ _ => rfl, rfl, rfl⟩
 
 theorem closed_parts {F : File} {x : Name} {depends : Node → Bool} (h : closed F x depends = true) :
     Undeclared F x ∧ depends (.name x) = true ∧
@@ -264,7 +274,7 @@ theorem alter_same {F : File} (h : declaredTogether F = true) {w w' : World} (fi
       | some m =>
         obtain ⟨d, hdm, rfl, rfl⟩ := meaning_some hm
         rw [ha.fits.decls d hdm, fits.decls d hdm]
-        apply meaning_same ha.fn
+        apply meaning_same ha.fn ha.log
         intro u hu
         have := ordered_name ho hdm hu
         exact ih u (by omega) (hd d hdm hn u hu)

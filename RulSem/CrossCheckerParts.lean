@@ -137,8 +137,17 @@ theorem image_value {F : File} {w : World} (fits : Fits F w) {x : Name} {new f r
     · simp only [Option.some.injEq] at hg
       subst hg; simp
 
+theorem mem_given {o : Obligation} {f : Lin} : f ∈ o.given ↔ ∃ h ∈ o.hyps, (h.1 ≠ .cell ∧ h.1 ≠ .law) ∧ h.2 = f := by
+  simp only [Obligation.given, List.mem_map, List.mem_filter, decide_eq_true_eq]
+  exact ⟨fun ⟨h, ⟨h1, h2⟩, h3⟩ => ⟨h, h1, h2, h3⟩, fun ⟨h, h1, h2, h3⟩ => ⟨h, ⟨h1, h2⟩, h3⟩⟩
+
+theorem given_needed {o : Obligation} {f : Lin} (h : f ∈ o.given) : f ∈ o.needed := by
+  obtain ⟨p, h1, h2, h3⟩ := mem_given.1 h
+  simp only [Obligation.needed, List.mem_map, List.mem_filter, decide_eq_true_eq]
+  exact ⟨p, ⟨h1, h2.2⟩, h3⟩
+
 theorem accepted_body {F : File} {done : Done} (before : DoneSound F done) {i : Nat} {body : Obligation}
-    (h : done.body? i = some body) {w : World} (fits : Fits F w) (hyps : ∀ f ∈ body.facts, 0 ≤ eval w.val f) :
+    (h : done.body? i = some body) {w : World} (fits : Fits F w) (hyps : ∀ f ∈ body.needed, 0 ≤ eval w.val f) :
     0 ≤ eval w.val body.goal := by
   simp only [Done.body?, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
   obtain ⟨b, hb, h⟩ := h
@@ -146,26 +155,26 @@ theorem accepted_body {F : File} {done : Done} (before : DoneSound F done) {i : 
   · rename_i hs
     simp only [Option.some.injEq] at h
     subst h
-    have := before.claims i b hb w fits fun h hh _ => hyps h.2 (List.mem_map_of_mem hh)
+    have := before.claims i b hb w fits fun f hf => hyps f (given_needed hf)
     simp only [Option.isNone_iff_eq_none] at hs
     simpa only [GoalHolds, hs] using this
   · simp at h
 
-theorem inherited_facts {o body : Obligation} (h : inherited o body = true) : ∀ f ∈ body.facts, f ∈ o.facts := by
+theorem inherited_facts {o body : Obligation} (h : inherited o body = true) : ∀ f ∈ body.needed, f ∈ o.facts := by
   simpa [inherited] using h
 
 theorem exactly_facts {body : Obligation} {allowed : List Lin} (h : exactly body allowed = true) :
-    ∀ f ∈ body.facts, f ∈ allowed := by
+    ∀ f ∈ body.needed, f ∈ allowed := by
   simp only [exactly, Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem] at h
   exact h.1
 
 theorem inherited_or_image {F : File} {w : World} (fits : Fits F w) {o body : Obligation} {x : Lin}
     (h : inheritedOrImage F o body x = true) (hx : eval w.val x = 0)
-    (hyps : ∀ f ∈ o.facts, 0 ≤ eval w.val f) : ∀ f ∈ body.facts, 0 ≤ eval w.val f := by
+    (hyps : ∀ f ∈ o.facts, 0 ≤ eval w.val f) : ∀ f ∈ body.needed, 0 ≤ eval w.val f := by
   intro f hf
   by_cases hm : f ∈ o.facts
   · exact hyps f hm
-  have hmissing : f ∈ body.facts.filter fun h => !o.facts.contains h := by
+  have hmissing : f ∈ body.needed.filter fun h => !o.facts.contains h := by
     simp [List.mem_filter, hf, hm]
   simp only [inheritedOrImage, Bool.or_eq_true, List.isEmpty_iff] at h
   rcases h with h | h

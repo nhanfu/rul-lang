@@ -1,6 +1,5 @@
 import RulSem.CrossCheckerInduct
-import RulSem.CrossCheckerRead
-import RulSem.Math
+import RulSem.CrossCheckerCostSound
 
 namespace RulSem.CrossChecker.Proof
 
@@ -59,9 +58,11 @@ theorem split_child {F : File} {done : Done} (before : DoneSound F done) {i : Na
     simp only [Option.some.injEq] at hb
     subst hb
     have := before.claims i c hc w fits (by
-      intro h hh htag
-      rcases ok.2 h hh with (h1 | h1) | h1
-      · exact absurd h1 htag
+      intro f hf
+      obtain ⟨h, hh, htag, rfl⟩ := mem_given.1 hf
+      rcases ok.2 h hh with ((h1 | h1) | h1) | h1
+      · exact absurd h1 htag.1
+      · exact absurd h1 htag.2
       · rw [h1]; exact hfact
       · exact hyps _ h1)
     simp only [Option.isNone_iff_eq_none] at hs
@@ -233,6 +234,9 @@ theorem judge_sound {F : File} (declared : declaredTogether F = true) {done : Do
   · rename_i h; exact r14_sound F o _ _ _ _ h ok
   · rename_i h; exact r15_sound F o _ _ h ok
   · rename_i h; exact r16_sound F o _ _ _ h ok
+  · rename_i h; exact r17_min_sound F o _ _ _ h ok
+  · rename_i h; exact r17_nonneg_sound F o _ h ok
+  · rename_i h; exact r17_power_sound F o _ _ _ h ok
 
 theorem read_judged {F : File} {done : Done} {o : Obligation} (ok : judge F done o = true)
     (h : o.rule.isRead = true) : ReadJudged F o := by
@@ -241,8 +245,10 @@ theorem read_judged {F : File} {done : Done} {o : Obligation} (ok : judge F done
   cases hr : o.rule <;> simp_all [Rule.isRead]
 
 theorem claim_of {F : File} (declared : declaredTogether F = true) {done : Done} (before : DoneSound F done)
-    {o : Obligation} (h1 : judge F done o = true) (h2 : cellsSupported F done o = true) : Claim F o :=
-  fun w fits others => judge_sound declared before h1 w fits (cells_sound F done o w declared before h2 fits others)
+    {o : Obligation} (h1 : judge F done o = true) (h2 : cellsSupported F done o = true)
+    (h3 : lawsSupported done o = true) : Claim F o :=
+  fun w fits others => judge_sound declared before h1 w fits
+    (cells_sound F done o w declared before h2 fits (laws_sound F done o w before h3 fits others))
 
 theorem next_sound {F : File} {done : Done} (before : DoneSound F done) {o : Obligation} {good : Bool}
     (h : good = true → Claim F o ∧ (o.rule.isRead = true → ReadJudged F o)) : DoneSound F (done.next o good) := by
@@ -296,13 +302,13 @@ theorem run_sound {F : File} (declared : declaredTogether F = true) (rest : List
     simp only [runFrom] at h
     split at h
     · simp at h
-    have good := all (o, judge F done o && cellsSupported F done o) (run_keeps rest _ last h _ (by simp [Done.next]))
+    have good := all (o, judge F done o && cellsSupported F done o && lawsSupported done o) (run_keeps rest _ last h _ (by simp [Done.next]))
     simp only [Bool.and_eq_true] at good
-    have claim := claim_of declared before good.1 good.2
+    have claim := claim_of declared before good.1.1 good.1.2 good.2
     intro p hp
     rcases List.mem_cons.1 hp with rfl | hp
     · exact claim
-    · exact ih _ (next_sound before fun _ => ⟨claim, read_judged good.1⟩) h p hp
+    · exact ih _ (next_sound before fun _ => ⟨claim, read_judged good.1.1⟩) h p hp
 
 theorem claim_valid {F : File} {o : Obligation} (h : Claim F o) : Valid F o := by
   intro w fits hyps hscope
@@ -324,6 +330,9 @@ theorem file_sound (F G : File) (h : judged F = .accepted G) :
     rename_i done hrun
     split at h
     · rename_i all
+      split at h
+      swap
+      · simp at h
       simp only [Outcome.accepted.injEq] at h
       refine ⟨h.symm, world_exists F declared, fun o ho => claim_valid ?_⟩
       refine run_sound declared F.obligations _ done ⟨?_, by simp⟩ hrun ?_ o ho
@@ -336,6 +345,28 @@ theorem file_sound (F G : File) (h : judged F = .accepted G) :
     · simp at h
   · simp at h
 
+theorem cost_sound (F G : File) (h : judged F = .accepted G) : ∀ B ∈ F.blocks, Costs F B := by
+  have valid := (file_sound F G h).2.2
+  unfold judged at h
+  split at h
+  · split at h
+    · simp at h
+    split at h
+    · split at h
+      · rename_i hcount
+        exact blocks_sound valid hcount
+      · simp at h
+    · simp at h
+  · simp at h
+
+theorem text_cost_sound (data : ByteArray) (F : File) (h : check data = .accepted F) : ∀ B ∈ F.blocks, Costs F B := by
+  unfold check at h
+  split at h
+  · simp at h
+  · rename_i r _
+    obtain rfl := (file_sound _ _ h).1
+    exact cost_sound _ _ h
+
 theorem text_sound (data : ByteArray) (F : File) (h : check data = .accepted F) :
     (∃ r, readFile data = .ok r ∧ r.file = F) ∧ Meaningful F ∧ ∀ o ∈ F.obligations, Valid F o := by
   unfold check at h
@@ -344,23 +375,5 @@ theorem text_sound (data : ByteArray) (F : File) (h : check data = .accepted F) 
   · rename_i r hr
     obtain ⟨rfl, h1, h2⟩ := file_sound _ _ h
     exact ⟨⟨r, hr, rfl⟩, h1, h2⟩
-
-theorem power_is_pow2 (F : File) (w : World) (fits : Fits F w) (name : Name)
-    (h : ⟨name, 2, 0, 0, 1, 2⟩ ∈ F.specs) : ∀ k, 0 ≤ k → w.fn name k = RulSem.Math.pow2 k := by
-  have hs := fits.specs _ h
-  have both : ∀ n : Nat, w.fn name n = RulSem.Math.pow2 n ∧ w.fn name (n + 1) = RulSem.Math.pow2 (n + 1) := by
-    intro n
-    induction n with
-    | zero => exact ⟨hs.zero, hs.one⟩
-    | succ n ih =>
-      refine ⟨by push_cast; exact ih.2, ?_⟩
-      have := hs.step ((n : Int) + 1 + 1) (by omega)
-      simp only [add_sub_cancel_right] at this
-      push_cast
-      rw [this, ih.2, RulSem.Math.pow2_succ _ (by omega : (0 : Int) ≤ n + 1)]
-      ring
-  intro k hk
-  obtain ⟨n, rfl⟩ := Int.eq_ofNat_of_zero_le hk
-  exact (both n).1
 
 end RulSem.CrossChecker.Proof

@@ -14,8 +14,9 @@ def answer (print : Bool) (data : ByteArray) : UInt8 × String × String :=
     | .error (fault, line) => stoppedWith fault line
   else
     match check data with
-    | .accepted F => (0, assumed F ++ s!"proved {F.obligations.length}\n", "")
+    | .accepted F => (0, assumed F ++ bounds F ++ s!"proved {F.obligations.length}\n", "")
     | .refused _ done => (11, "", explained done)
+    | .unshown _ name place => (11, "", unshownText name place)
     | .stopped fault line => stoppedWith fault line
 
 partial def readAll (input : IO.FS.Stream) (data : ByteArray) : IO ByteArray := do

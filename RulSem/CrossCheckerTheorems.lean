@@ -1,5 +1,5 @@
 import RulSem.CrossCheckerSound
-import RulSem.Math
+import RulSem.CrossCheckerCostExample
 
 namespace RulSem.CrossChecker.Theorems
 
@@ -87,5 +87,39 @@ theorem text_sound (data : ByteArray) (F : File) (h : check data = .accepted F) 
 theorem power_is_pow2 (F : File) (w : World) (fits : Fits F w) (name : Name)
     (h : ⟨name, 2, 0, 0, 1, 2⟩ ∈ F.specs) : ∀ k, 0 ≤ k → w.fn name k = RulSem.Math.pow2 k :=
   Proof.power_is_pow2 F w fits name h
+
+theorem r17_min_sound (F : File) (o : Obligation) (left : Bool) (direction : Nat) (m : Name)
+    (h : o.rule = .r17min left direction m) (ok : judgeR17min F o left direction m = true) : Follows F o :=
+  Proof.r17_min_sound F o left direction m h ok
+
+theorem r17_nonneg_sound (F : File) (o : Obligation) (l : Name)
+    (h : o.rule = .r17nonneg l) (ok : judgeR17nonneg F o l = true) : Follows F o :=
+  Proof.r17_nonneg_sound F o l h ok
+
+theorem r17_power_sound (F : File) (o : Obligation) (above : Bool) (l p : Name)
+    (h : o.rule = .r17power above l p) (ok : judgeR17power F o above l p = true) : Follows F o :=
+  Proof.r17_power_sound F o above l p h ok
+
+theorem laws_sound (F : File) (done : Done) (o : Obligation) (w : World) (before : DoneSound F done)
+    (ok : lawsSupported done o = true) (fits : Fits F w) (others : ∀ f ∈ o.given, 0 ≤ eval w.val f) :
+    ∀ h ∈ o.hyps, h.1 ≠ .cell → 0 ≤ eval w.val h.2 :=
+  Proof.laws_sound F done o w before ok fits others
+
+theorem normal_sound (F : File) (f g : Lin) (s t : Table) (p : Poly) (hf : normal F {} f = some (s, p))
+    (hg : normal F s g = some (t, p)) : ∀ w, Fits F w → eval w.val f = eval w.val g :=
+  Proof.normal_sound F f g s t p hf hg
+
+theorem cost_sound (F G : File) (h : judged F = .accepted G) : ∀ B ∈ F.blocks, ∀ w, Entry F B w →
+    ∀ t, Takes F B B.depth (.part B.body) w t → (t : Int) ≤ eval w.val B.clause :=
+  Proof.cost_sound F G h
+
+theorem text_cost_sound (data : ByteArray) (F : File) (h : check data = .accepted F) : ∀ B ∈ F.blocks, ∀ w,
+    Entry F B w → ∀ t, Takes F B B.depth (.part B.body) w t → (t : Int) ≤ eval w.val B.clause :=
+  Proof.text_cost_sound data F h
+
+theorem cost_reached (n : Nat) : ∃ w, Entry Example.sumFile Example.sumBlock w ∧ w.val "n#0" = n ∧
+    ∃ t, Takes Example.sumFile Example.sumBlock Example.sumBlock.depth (.part Example.sumBlock.body) w t ∧
+      (t : Int) = eval w.val Example.sumBlock.clause :=
+  Example.cost_reached n
 
 end RulSem.CrossChecker.Theorems

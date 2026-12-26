@@ -7,7 +7,7 @@ abbrev Name := String
 structure Lin where
   terms : List (Name × Int)
   const : Int
-  deriving DecidableEq, Inhabited
+  deriving DecidableEq, Inhabited, Hashable
 
 def number (c : Int) : Lin := ⟨[], c⟩
 
@@ -45,6 +45,8 @@ inductive Meaning where
   | mono (left right : Name)
   | cell (region : Name) (version : Nat) (index : Lin)
   | rapp (region : Name) (version count : Nat)
+  | ilog2 (argument : Lin)
+  | min (left right : Lin)
   deriving DecidableEq
 
 structure Decl where
@@ -67,7 +69,7 @@ structure Store where
   value : Lin
 
 inductive Tag where
-  | req | inv | guard | ssa | cell | ens
+  | req | inv | guard | ssa | cell | ens | law
   deriving DecidableEq
 
 inductive Rule where
@@ -86,6 +88,9 @@ inductive Rule where
   | r14 (case direction : Nat) (old new : Name)
   | r15 (direction : Nat) (sum : Name)
   | r16 (i j : Int) (cert : List Nat)
+  | r17min (left : Bool) (direction : Nat) (m : Name)
+  | r17nonneg (l : Name)
+  | r17power (above : Bool) (l p : Name)
 
 structure Obligation where
   line : Nat
@@ -94,13 +99,37 @@ structure Obligation where
   goal : Lin
   rule : Rule
 
+inductive Shape where
+  | zero
+  | one
+  | self
+  | seq (first second : Nat)
+  | alt (first second shownFirst shownSecond : Nat) (bound : Lin)
+  | loop (body count : Nat)
+  | iter (body : Nat) (counter : Name) (shownStart shownStep : Nat) (bound : Lin)
+  | call (function : Name) (shownClause shownBound : Nat) (arguments : List Lin) (bound : Lin)
+
+structure Block where
+  name : Name
+  depth : Nat
+  parameters : List Name
+  clause : Lin
+  parts : List Shape
+  body : Nat
+  shown : Nat
+
 structure File where
   specs : List Spec
   decls : List Decl
   stores : List Store
   obligations : List Obligation
+  blocks : List Block
 
 def Obligation.facts (o : Obligation) : List Lin := o.hyps.map (·.2)
+
+def Obligation.needed (o : Obligation) : List Lin := (o.hyps.filter fun h => h.1 ≠ .law).map (·.2)
+
+def Obligation.given (o : Obligation) : List Lin := (o.hyps.filter fun h => h.1 ≠ .cell ∧ h.1 ≠ .law).map (·.2)
 
 def Rule.scope : Rule → Option (Name × Option Lin)
   | .r3 x _ _ => some (x, none)
@@ -150,6 +179,8 @@ def Meaning.uses : Meaning → List Node
   | .mono a b => [.name a, .name b]
   | .cell region version index => .state region version :: index.names.map .name
   | .rapp region version _ => [.state region version]
+  | .ilog2 argument => argument.names.map .name
+  | .min left right => (left.names ++ right.names).map .name
 
 def Store.uses (s : Store) : List Node :=
   .state s.region s.before :: (s.index.names ++ s.value.names).map .name
@@ -282,6 +313,7 @@ def image (F : File) (x : Name) (new : Lin) (f : Lin) : Option Lin :=
 structure Done where
   all : Array (Obligation × Bool)
   reads : List Obligation
+  goals : Std.HashMap Lin (List Nat)
 
 def Done.accepted? (done : Done) (i : Nat) : Option Obligation :=
   if i = 0 then none
@@ -294,10 +326,10 @@ def Done.body? (done : Done) (i : Nat) : Option Obligation := do
   let o ← done.accepted? i
   if o.rule.scope.isNone then some o else none
 
-def inherited (o body : Obligation) : Bool := body.facts.all o.facts.contains
+def inherited (o body : Obligation) : Bool := body.needed.all o.facts.contains
 
 def inheritedOrImage (F : File) (o body : Obligation) (x : Lin) : Bool :=
-  let missing := body.facts.filter fun h => !o.facts.contains h
+  let missing := body.needed.filter fun h => !o.facts.contains h
   missing.isEmpty ||
     match pivot x with
     | none => false
@@ -306,7 +338,7 @@ def inheritedOrImage (F : File) (o body : Obligation) (x : Lin) : Bool :=
       missing.all fun h => images.contains (some h)
 
 def exactly (body : Obligation) (allowed : List Lin) : Bool :=
-  body.facts.all allowed.contains && allowed.all body.facts.contains
+  body.needed.all allowed.contains && allowed.all body.facts.contains
 
 def judgeR1 (o : Obligation) (cert : List Nat) : Bool := certified o cert [] []
 
@@ -383,7 +415,7 @@ def judgeR4 (F : File) (done : Done) (o : Obligation) (x : Name) (bound : Lin) (
     | none => false
 
 def splitChild (o body : Obligation) (fact : Lin) : Bool :=
-  body.goal = o.goal && body.hyps.all fun h => h.1 = .cell || h.2 = fact || o.facts.contains h.2
+  body.goal = o.goal && body.hyps.all fun h => h.1 = .cell || h.1 = .law || h.2 = fact || o.facts.contains h.2
 
 def judgeR5 (done : Done) (o : Obligation) (split : Lin) (a b : Nat) : Bool :=
   match done.body? a, done.body? b with
@@ -546,6 +578,28 @@ def judgeR16 (F : File) (o : Obligation) (i j : Int) (cert : List Nat) : Bool :=
   | some p => certified o cert [] [p]
   | none => false
 
+def judgeR17min (F : File) (o : Obligation) (left : Bool) (direction : Nat) (m : Name) : Bool :=
+  match F.meaning? m with
+  | some (.min a b) =>
+    let same := if left then a else b
+    let other := if left then b else a
+    o.facts.contains (sub other same) &&
+      o.goal = if direction = 0 then sub (single m) same else sub same (single m)
+  | _ => false
+
+def judgeR17nonneg (F : File) (o : Obligation) (l : Name) : Bool :=
+  match F.meaning? l with
+  | some (.ilog2 n) => o.facts.contains (sub n (number 1)) && o.goal = single l
+  | _ => false
+
+def judgeR17power (F : File) (o : Obligation) (above : Bool) (l p : Name) : Bool :=
+  match F.meaning? l, F.app? p with
+  | some (.ilog2 n), some (f, argument) =>
+    F.spec? f = some ⟨f, 2, 0, 0, 1, 2⟩ && argument = add (single l) (number (if above then 1 else 0)) &&
+      o.facts.contains (sub n (number 1)) &&
+      o.goal = if above then negated (sub n (single p)) else sub n (single p)
+  | _, _ => false
+
 def overEntries (F : File) (o : Obligation) : Bool :=
   match o.rule with
   | .r16 i j cert =>
@@ -573,6 +627,9 @@ def judge (F : File) (done : Done) (o : Obligation) : Bool :=
   | .r14 case direction old new => judgeR14 F o case direction old new
   | .r15 direction sum => judgeR15 F o direction sum
   | .r16 i j cert => judgeR16 F o i j cert
+  | .r17min left direction m => judgeR17min F o left direction m
+  | .r17nonneg l => judgeR17nonneg F o l
+  | .r17power above l p => judgeR17power F o above l p
 
 def supports (F : File) (o read : Obligation) : Bool :=
   match read.rule with
@@ -586,20 +643,34 @@ def supports (F : File) (o read : Obligation) : Bool :=
 def cellsSupported (F : File) (done : Done) (o : Obligation) : Bool :=
   o.hyps.all fun h => h.1 ≠ .cell || done.reads.any fun read => read.goal = h.2 && supports F o read
 
+def shows (done : Done) (usable : List Lin) (f : Lin) (i : Nat) : Bool :=
+  match done.body? i with
+  | some other => other.goal = f && other.facts.all usable.contains
+  | none => false
+
+def lawsFrom (done : Done) : List (Tag × Lin) → List Lin → Bool
+  | [], _ => true
+  | (tag, f) :: rest, usable =>
+    if tag = .law then (done.goals.getD f []).any (shows done usable f) && lawsFrom done rest (f :: usable)
+    else lawsFrom done rest usable
+
+def lawsSupported (done : Done) (o : Obligation) : Bool := lawsFrom done o.hyps o.given
+
 def Rule.isRead : Rule → Bool
   | .r14 .. => true
   | .r15 .. => true
   | _ => false
 
 def Done.next (done : Done) (o : Obligation) (good : Bool) : Done :=
-  ⟨done.all.push (o, good), if good && o.rule.isRead then o :: done.reads else done.reads⟩
+  ⟨done.all.push (o, good), if good && o.rule.isRead then o :: done.reads else done.reads,
+    if good then done.goals.insert o.goal ((done.all.size + 1) :: done.goals.getD o.goal []) else done.goals⟩
 
 def runFrom (F : File) : List Obligation → Done → Except Nat Done
   | [], done => .ok done
   | o :: rest, done =>
     if overEntries F o then .error o.line
-    else runFrom F rest (done.next o (judge F done o && cellsSupported F done o))
+    else runFrom F rest (done.next o (judge F done o && cellsSupported F done o && lawsSupported done o))
 
-def run (F : File) : Except Nat Done := runFrom F F.obligations ⟨#[], []⟩
+def run (F : File) : Except Nat Done := runFrom F F.obligations ⟨#[], [], ∅⟩
 
 end RulSem.CrossChecker

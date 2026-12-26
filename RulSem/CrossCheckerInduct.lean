@@ -40,6 +40,7 @@ theorem alters_between {F : File} {w a b : World} {x : Name} {s t : Int} (ha : A
   names y hy hyx := by rw [hb.names y hy hyx, ha.names y hy hyx]
   states r v h := by rw [hb.states r v h, ha.states r v h]
   fn := by rw [hb.fn, ha.fn]
+  log := by rw [hb.log, ha.log]
 
 theorem r3_sound (F : File) (done : Done) (o : Obligation) (x : Name) (b s : Nat)
     (declared : declaredTogether F = true) (before : DoneSound F done)
@@ -159,8 +160,8 @@ theorem r11_sound (F : File) (done : Done) (o : Obligation) (x : Name) (b : Nat)
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨rfl, hc⟩, _⟩, _⟩, hvalue⟩, hbound⟩, hin⟩, happs⟩, _⟩, hgoal⟩ := ok
   obtain ⟨w', ha⟩ := alter F declared w fits y (closed_parts hc).1 (eval w.val value)
   rw [substituted_value declared fits ha hc happs hgoal.symm]
-  have hbody' := before.claims b body hbody w fits fun f hf _ =>
-    hyps f.2 (inherited_facts hin f.2 (List.mem_map_of_mem hf))
+  have hbody' := before.claims b body hbody w fits fun f hf =>
+    hyps f (inherited_facts hin f (given_needed hf))
   simp only [GoalHolds, hscope] at hbody'
   refine hbody' _ w' (hyps value (by simpa using hvalue)) ?_ ha
   rintro hi rfl
