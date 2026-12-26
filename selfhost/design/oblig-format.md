@@ -1318,12 +1318,30 @@ of every line, an empty line between two obligations: malformed.
 
 ### 11.5 What is not settled
 
-No question is left open. These points are decided from the source alone and were not run:
+The 27 questions are decided. Section 11.6 has the questions that came up when the second checker was written. These points are decided from the source alone and were not run:
 
 - that the sums of the rules other than R16 stay below 1024 entries (computed in section 9);
 - that the forms and terms that one rule computes fit in the room left by the largest file (F3); it was run for R2, R5 and R11.
 
 And one point cannot be settled by any reading: whether the rules here repeat a mistake of the kernel. The mutants of P3, whose truth is known without a checker, settle it.
+
+### 11.6 Open questions found while the second checker was written (P1 to P4)
+
+The author of `selfhost/crosskernel/check.py` read this document and not the kernel. In none of these cases does a checker accept anything, or accept something false.
+They wait for a decision. The reading that `check.py` uses now is given.
+
+- Q28. One line has two faults, one that is malformed and one that is over a limit. Which verdict? Examples: `goal 99999999x`, and 16 names of which the 16th is out of order.
+  Section 2.3 and section 9 do not give an order. `check.py` says malformed for both, the kernel says over a limit. No file of the comparison has such a line.
+- Q29. An obligation is refused and a later R16 has a sum of more than 1024 entries. Section 1.1 says that a refused obligation does not stop the check; section 5.13 says that
+  the long sum is over a limit. `check.py` gives over a limit for the file and prints no refused obligation.
+- Q30. The line number of a fault that no single line has: a circle, a name declared by two kinds of line, a file that is too large, a `spec` line without `src` at the end of the
+  file. Only the last one is described (F6). `check.py` uses the last line it has read. The comparison does not test line numbers; it prints a note when they differ.
+- Q31. R2 with a hyp of this obligation that has no image because a product is not declared. Section 4.5 says that the rule refuses the obligation; section 5.2 asks only that each hyp of
+  BODY is a hyp or an image. `check.py` follows 5.2: such a hyp gives no image, and the obligation is refused only when BODY needs that image. This is sound, because an image that is
+  not there is not used.
+
+Conditions of this document that follow from others, so that `check.py` has no separate test for them: no `spec` line after an `app` line (an `app` line needs its function and all
+`src` lines before it); VAR of R11 is not a declared name (BODY was accepted with the same VAR).
 
 ## 12. State of the acceptance test of P0
 

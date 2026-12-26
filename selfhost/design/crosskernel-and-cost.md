@@ -1,6 +1,6 @@
 # Cross-checker for proof certificates, and proofs of cost
 
-Status: PLAN. Nothing in this document is implemented. Written 2026-12-26 at commit f7253841 of branch `rux-primitives`.
+Status: phases P1 to P4 of Part A are done (`selfhost/crosskernel/REPORT.md`, gate `selfhost/check_crosskernel.sh`). Part B is a PLAN and not implemented. Written 2026-12-26 at commit f7253841 of branch `rux-primitives`.
 
 Part A plans a second checker for the proof certificates. Part B plans proofs that a function takes at most a stated number of steps. Part C gives the
 order and the gates. Part D lists the decisions for the user. Section 0.3 says where each number comes from.
