@@ -18,7 +18,7 @@ GHOST = "ilog2 " NAME " " LIN
 
 | Line | Meaning |
 |---|---|
-| `ilog2 NAME LIN` | NAME is the largest k with 2^k <= LIN, when LIN >= 1. For LIN <= 0 NAME is some integer about which no rule says anything |
+| `ilog2 NAME LIN` | NAME is the largest k with 2^k <= LIN, when LIN >= 1. For LIN <= 0 NAME is some integer about which no rule says anything; it is the same integer wherever LIN has the same value |
 | `min NAME A | B` | NAME is the smaller of A and B |
 
 - `max(a, b)` has no line. It is written `a + b - min(a, b)` (law `max_from_min` of `math-library.md`).
@@ -393,7 +393,7 @@ U is a polynomial over whole numbers, compared in the normal form of 5.2.
 | `seq A B` | U(A) + U(B) | |
 | `alt A B O1 O2 | L` | L | goal(O1) = L - U(A); goal(O2) = L - U(B). O1 and O2 are closed |
 | `loop A K` | 1 + K * (U(A) + 1) | S(A) = 0 |
-| `iter A V O1 O2 | L` | 1 + L * (U(A) + 1) | S(A) = 0. V is not a parameter and not a declared name. goal(O1) = L, and O1 is closed. goal(O2) = L - V - 1 |
+| `iter A V O1 O2 | L` | 1 + L * (U(A) + 1) | S(A) = 0. V is not a parameter, not a declared name, and not the V of an earlier `iter` of the block. goal(O1) = L, and O1 is closed. goal(O2) = L - V - 1 |
 | `call G O1 O2 | A1 ... | L` | L | G is not F, and an earlier block of the file is about G. The number of arguments is the number of parameters of G. goal(O1) = L - C, with C the clause of G where the arguments stand for the parameters. goal(O2) = L, and O2 is closed |
 | `self` | 0 | DEPTH >= 1 |
 
@@ -437,7 +437,7 @@ iterations. So L >= 0 must follow from the `requires` alone, not from the state 
 ### 5.5 Verdicts and output
 
 - Malformed: a line of another form, a block without HEAD or TOTAL, a line after TOTAL that is not a HEAD, a declaration or an obligation after the first HEAD, a number that is out of order,
-  a reference to a part or an obligation that does not exist or is not smaller, A = B, a parameter that is twice in the list or declared, a V that is a parameter or declared, a DEPTH
+  a reference to a part or an obligation that does not exist or is not smaller, A = B, a parameter that is twice in the list or declared, a V that is a parameter, declared, or the V of an earlier `iter` of the block, a DEPTH
   above 4096.
 - Refused: everything else of 5.1, 5.3 and 5.4 that does not hold.
 - The blocks are judged only when every obligation is accepted. The first thing that does not hold ends the check, with one line on stderr: ``error: the cost of `F` is not shown: PLACE``.
@@ -775,6 +775,14 @@ obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
 obligation 2 ; hyp guard -1 ; goal -1 ; rule R1 1 1
 obligation 3 ; goal 0 ; rule R1 1
 cost f 0 n#0 | 1*n#0 1 ; part 1 zero ; part 2 iter 1 n#0 1 2 | 1*n#0 ; total 2 3
+```
+Two loops with one counter: the inner loop would rest on the count of the outer one.
+```malformed
+mono mono$3$n#0$n#0 n#0 n#0
+obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp guard -1*k#1 1*n#0 -1 ; goal -1*k#1 1*n#0 -1 ; rule R1 1 1
+obligation 3 ; hyp req 1*n#0 ; goal 0 ; rule R1 0 1
+cost f 0 n#0 | 2*mono$3$n#0$n#0 2*n#0 1 ; part 1 one ; part 2 iter 1 k#1 1 2 | 1*n#0 ; part 3 iter 2 k#1 1 2 | 1*n#0 ; total 3 3
 ```
 ```malformed
 cost f 0 | 1 ; part 1 one ; total 1 1

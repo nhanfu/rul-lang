@@ -1,0 +1,102 @@
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+RUX = os.path.join(ROOT, "selfhost", "build", "rux")
+KERNEL = os.path.join(ROOT, "selfhost", "build", "oblig")
+CHECK = os.path.join(ROOT, "selfhost", "crosskernel", "check.py")
+BRIDGE = os.path.join(ROOT, "selfhost", "crosskernel", "bridge_cost.py")
+COUNTER = os.path.join(HERE, "interpret.py")
+STEP = re.compile(r"\s+(let |var |return|break|continue|[a-z]\w*(\[[^]]*\])? [-+*]?= |[a-z]\w*\().*[^{]\Z")
+
+
+def certificate(path):
+    with open(path) as f:
+        text = f.read()
+    for flag in ("--oblig", "--oblig-jumps"):
+        made = subprocess.run([RUX, path, flag], input=text, capture_output=True, text=True)
+        if made.returncode == 0:
+            return made.stdout
+    return None
+
+
+def python(*args, data=None):
+    return subprocess.run([sys.executable, *args], input=data, capture_output=True, text=True)
+
+
+def bridged(work, source, text):
+    path = os.path.join(work, "certificate")
+    with open(path, "w") as f:
+        f.write(text)
+    return python(BRIDGE, source, path).stdout.split("\n")[:-1]
+
+
+def shorter(text):
+    lines = text.split("\n")
+    costed = body = False
+    for number, line in enumerate(lines):
+        if line.startswith(("fn ", "entry ")):
+            costed = body = False
+        costed = costed or line.startswith("  cost ")
+        body = body or line == "{"
+        if costed and body and STEP.match(line):
+            yield number, "\n".join(lines[:number] + lines[number + 1:])
+
+
+def one(name):
+    path = os.path.join(HERE, name + ".rux")
+    faults, count = [], dict(blocks=0, runs=0, fewer=0, more=0)
+    with tempfile.TemporaryDirectory() as work:
+        text = certificate(path)
+        if text is None:
+            return ["no certificate"], count
+        blocks = len(re.findall(r"^cost ", text, re.M))
+        found = bridged(work, path, text)
+        count["blocks"] = len(found)
+        if len(found) != blocks or any(not line.endswith(": ok") for line in found):
+            faults.append("bridge: " + "; ".join(found))
+        if blocks:
+            steps = python(COUNTER, path)
+            count["runs"] = len(re.findall(r"runs=", steps.stdout))
+            if steps.returncode != 0 or count["runs"] != blocks:
+                faults.append("steps: " + steps.stdout)
+        with open(path) as f:
+            source = f.read()
+        changed = os.path.join(work, "changed.rux")
+        for number, less in shorter(source):
+            with open(changed, "w") as f:
+                f.write(less)
+            made = certificate(changed)
+            for way, answer in (("more", bridged(work, changed, text)), ("fewer", bridged(work, path, made) if made else None)):
+                if answer is None:
+                    continue
+                count[way] += 1
+                if not any("FAIL" in line for line in answer):
+                    faults.append("line %d left out, the bridge says: %s" % (number + 1, "; ".join(answer)))
+    return faults, count
+
+
+def main():
+    with open(os.path.join(HERE, "cases.txt")) as f:
+        names = [line.split(" ")[0] for line in f if line.split(" ")[1].strip().isdigit()]
+    names = [name for name in names if not name.startswith("ghost/")]
+    totals, bad = dict(blocks=0, runs=0, fewer=0, more=0), 0
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        for name, (faults, count) in zip(names, pool.map(one, names)):
+            for fault in faults:
+                print("FAIL %s: %s" % (name, fault))
+            bad += bool(faults)
+            for key in totals:
+                totals[key] += count[key]
+    print("cost bounds: programs=%d bridged=%d counted=%d caught: certificate with a step less=%d source with a step less=%d fail=%d"
+          % (len(names), totals["blocks"], totals["runs"], totals["fewer"], totals["more"], bad))
+    return 1 if bad or not totals["fewer"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
