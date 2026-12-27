@@ -4,7 +4,8 @@
 #    must give the same exit code, the same stderr and the same executable byte for byte;
 # 2. a sequence of edits of a program with modules: after each edit the build with the cache of the earlier versions must
 #    give what a build with an empty cache gives;
-# 3. the cache is read: poisoned acceptances are not trusted for other obligations, and a poisoned obligation file is
+# 3. a program with packages (tests/package) gives the same answer twice, with no message of the cache itself;
+# 4. the cache is read: poisoned acceptances are not trusted for other obligations, and a poisoned obligation file is
 #    refused by the kernel.
 R=$(cd "$(dirname "$0")/.." && pwd)
 B=$R/rux/build
@@ -57,6 +58,14 @@ step "a comment only" a/c.rux '# a note\nfn one() -> i64\n  ensures result == 3\
 step "the program writes past its region" main.rux 'use a.b\nregion r: i64 slot 0 len 4\nentry fn main() -> i64 {\n  r[4] = b::f(2)\n  return 0\n}\n'
 step "back to the first program" main.rux 'use a.b\nregion r: i64 slot 0 len 4\nentry fn main() -> i64 {\n  r[0] = b::f(2)\n  return 0\n}\n'
 grep -q '^rc=0$' "$W/cold" && ok || bad "the last step does not build"
+
+# a program with packages: not cached (package.toml is not part of the key), and the same answer cold and warm
+for d in "$R"/rux/tests/package/package/*/ "$R"/rux/tests/package/ffi/*/; do
+  rm -rf "$W/pk"; rm -f "$W/o1" "$W/o2"
+  build "$d" main.rux "$W/pk" "$W/o1" "$W/cold"
+  build "$d" main.rux "$W/pk" "$W/o2" "$W/warm"
+  if cmp -s "$W/cold" "$W/warm" && ! grep -q sha256sum "$W/cold"; then ok; else bad "package $d"; head -n 3 "$W/cold"; fi
+done
 
 # the cache of the whole program is read: a poisoned obligation file is refused by the kernel
 n=0

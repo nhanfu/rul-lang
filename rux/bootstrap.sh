@@ -79,6 +79,7 @@ rux() { (IFS=$NL; set -f; exec "$D/rux" "$@" $L "--lib=$D/../../stdlib" "--lib=$
 sum() { sha256sum | cut -c1-64; }
 key() {
   rux "$1" $MK --units "--lib=$2" < "$3" > "$P.d" 2> /dev/null || return 1
+  ! grep -q '^package ' "$P.d" || return 1
   { printf '%s\n' "$RH" "$D" "$L" "$1" "$2"; cat "$P.d"
     { printf '%s\n' "$3"; sed 's/^[^ ]* //' "$P.d"; } | tr '\n' '\0' | xargs -0 sha256sum || echo failed; } > "$P.k"
   ! grep -qx failed "$P.k" || return 1
