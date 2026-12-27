@@ -25,13 +25,36 @@ One row can have two status words when its parts differ; the row then names the 
 | Join example | `examples/join/nested.rux`, `rux/check_join.sh` | DONE (9007be98) | none |
 | Error handling (SysResult) | `doc/design/error-handling.md` | P1 to P3 and `res_open_at` of P4: DONE on develop (merged, gates passed on 3b55f759: check_rux 691, check_proof 439). The rest of P4 (`res_read`, `res_write`), P5, P6, P7: PLANNED | the next phase of `error-handling.md` |
 | Editor support (highlight and language server) | `doc/design/tooling-plan.md` | E0 to E2 (words, colours in VS Code, errors on save): DONE on develop (merged; gate check_editor 9). E3 to E7 (signature on hover, go to definition, completion, tree-sitter, formatter): PLANNED. The licence: DECISION FOR THE USER (U5) | decide U5; then E3 |
-| Package manifest (`rux.toml`, `package.toml`), phase 1: package folder compiled with the program, caps checked | `doc/design/package-config.md` | DONE on develop (merged, 80494de1; gate check_package 11). Review findings C1 and C2 are open (section 7) | fix C1 and C2 |
-| Package manifest, phase 2 (artifact with hashes, lock file, registry) and phase 3 (process isolation, launcher) | `doc/design/package-config.md`, sections 0 and 2.3 | PLANNED | after the decisions of the package design are answered |
+| Package manifest (`rux.toml`, `package.toml`), phase 1: package folder compiled with the program, caps checked | `doc/design/package-config.md` | DONE on develop (merged, 80494de1; gate check_package 11). Review findings C1 and C2 are open (section 7) | fix C1 and C2 (section 1.4, step 1) |
+| Package manifest, phase 2 (artifact with hashes, `rux.lock`, checks of signed certificates; no registry) and phase 3 (process isolation, launcher, syscall filter) | `doc/design/package-config.md`, sections 0 and 2.3; `doc/design/package-plan-2-3.md` (to be written, section 1.4 step 2) | PLANNED: phase 2 and 3 are not started; the decisions of section 1.4 step 3 are needed first | write the plan document, then phase 2, then phase 3; registry last |
 | Cross-checker in Python and Lean | `doc/design/crosskernel-and-cost.md`, `doc/design/crosskernel-lean.md` | DONE for phases P0 to P5 | none |
 | Math library (min, max, ilog2, pow2) | `doc/design/math-library.md` | DONE (098ce04b, 58201ca6), with four open needs of the proof tools | see math-library.md, section "Needs of the proof tools, found here" |
 | Kernel proof gaps (`!=` on integers in contracts) | `doc/design/rux-proof.md` | NOT STARTED; found in cost-coverage | a small red test first |
 | Cost of data-dependent exits (T6) | `doc/design/cost-coverage.md`, "Lower bounds and sorting", item T6; section 1.1 of this document | NOT STARTED; its own item (decided by the user) | write its plan document |
 | Memory allocator, the other plan | `doc/design/rux-allocator.md`, in the version on branch rux-allocator-zig017 (1 commit, aea395d3) | DECIDED by the user (U4, option b): kept unmerged as a reference. The `rux-allocator.md` of develop is a different plan: its phases 1 and 2 are DONE (3d84559e, fc2733ec), its phase 3 is not | take what is useful when phase 3 is planned, then drop the branch |
+
+## 1.4 Order of the open work
+
+Decided by the assistant, to be confirmed by the user at each step. Each step ends with its gates.
+
+1. **Fix the review findings of the package phase 1, C1 and C2.** Red test first (C1: a file inside a package folder used as a module by another name; C2: the language server reports a wrong error on a valid package file). Then C3 to C5 (small).
+2. **Write the plan document for phase 2 and phase 3** (`doc/design/package-plan-2-3.md`). Documents only, no code. It holds the answers of section 1.4 step 3 as recommendations until the user accepts or changes them.
+3. **Decisions of the package design (recommended; the user answers each):**
+   - a dependency without a `[permissions]` table is an error, not a warning;
+   - versions are exact, no ranges;
+   - `rux.lock` is required when a dependency has a version, and optional for a `path` dependency;
+   - no registry yet: only `path` and local artifacts;
+   - the manifest is part of the source and changes to permissions are reviewed like any other change; a build never raises a permission;
+   - the flag `unsafe-inprocess` is forbidden in the first version.
+4. **Phase 2:** artifact with hashes, `rux.lock`, checks of signed certificates; local packages only.
+5. **Phase 3:** process isolation, launcher, syscall filter, network limit by proxy.
+6. **Registry:** last, with its own design of download, verification and signing.
+
+Also in this order, before the package work resumes:
+- restore the workflow `selfhost.yml` (needs the `workflow` scope of the token; then six path lines);
+- decide the split of the twelve long files (section 2.4): (b) an exception for the twelve files now, and a design document for (a), a way for a module to share state;
+- decide U5 (licence of the editor extension) and U6 (a gate for the 2000-line limit) — recommended: not published until decided; the gate with an exception list;
+- revert the change of commit `41253e52` in `rux/proof/oblig.rux`, if the gates pass after the revert (recommended).
 
 ## 1.1 Data-dependent cost (T6, not started)
 
