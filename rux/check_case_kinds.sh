@@ -13,10 +13,17 @@ mkdir -p "$W/r/rux/tests"
 cp -r "$R/rux/tests/rux" "$W/r/rux/tests/rux"
 ln -s "$R/stdlib" "$W/r/stdlib"
 cd "$W/r/rux/tests/rux" || exit 2
-# one test of each combination: the first name in the order of ls
-names=$(for f in *.rux; do n=${f%.rux}; k=; for e in ast rul rl hand err nocheck verr out in code proved absent conv gold link module args runargs; do
-  [ -f "$n.$e" ] && k="$k.$e"; done; echo "$k $n"; done | sort -k1,1 -s | awk '$1 != last { print $2; last = $1 }')
-python3 "$R/rux/tests/convert_cases.py" . $names > /dev/null || exit 1
+# one test of each combination of keys and sections (before step S4: of files beside the test), the first name in the
+# order of ls; tests that are not cases yet are converted first
+names=$(for f in *.rux; do n=${f%.rux}
+  if grep -q '^# case$' "$f"; then
+    k=$(awk 'c && /^# --- / { sec = 1; print "s:" substr($0, 7); next } c && !sec { t = substr($0, 3); sub(/:.*/, "", t); print t } /^# case$/ { c = 1 }' "$f" | sort -u | tr '\n' '.')
+  else
+    k=; for e in ast rul rl hand err nocheck verr out in code proved absent conv gold link module args runargs; do [ -f "$n.$e" ] && k="$k.$e"; done
+  fi
+  echo "$k $n"; done | sort -k1,1 -s | awk '$1 != last { print $2; last = $1 }')
+todo=$(for n in $names; do grep -q '^# case$' "$n.rux" || echo "$n"; done)
+[ -z "$todo" ] || python3 "$R/rux/tests/convert_cases.py" . $todo > /dev/null || exit 1
 fail=0
 for n in $names; do
   if ! "$R/rux/build/rul" test "$n.rux" > "$W/out" 2>&1; then echo "FAIL $n: the case does not pass"; sed 's/^/    /' "$W/out" | head -n 8; fail=$((fail+1)); continue; fi

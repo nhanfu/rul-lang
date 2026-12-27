@@ -35,10 +35,14 @@ const T_KEEP = 7
 const T_FO = 8
 const T_FN = 9
 const T_DS = 10
+# 0 the current file is no case, 1 its case passed, 2 it failed
+const T_CASE = 16
+# 1 when the current file has a line that starts with `test "`
+const T_HAS = 17
 
 region t_files: [u8; 4194304]
 region t_list: [u8; 1048576]
-region t_g: [i64; 16]
+region t_g: [i64; 24]
 
 data d0 {
 K_T_FILTER = "--filter"
@@ -360,6 +364,24 @@ fn has(r_args: region u8, r_argtab: region i64, arg: i64, from: i64, to: i64) ->
   return 0
 }
 
+# has_tests(): 1 when the file named by the path buffer has a line that starts with `test "` (r_file is overwritten)
+fn has_tests(r_globals: region i64, r_file: region u8, r_path: region u8) -> i64 {
+  let n = out::read_path(r_globals, r_file, r_path)
+  var a = 0
+  loop {
+    break if !(a + 6 <= n)
+    if i64(r_file[a]) == 116 && i64(r_file[a + 1]) == 101 && i64(r_file[a + 2]) == 115 && i64(r_file[a + 3]) == 116 && i64(r_file[a + 4]) == 32 && i64(r_file[a + 5]) == 34 {
+      return 1
+    }
+    loop {
+      break if !(a < n)
+      a = a + 1
+      break if i64(r_file[a - 1]) == 10
+    }
+  }
+  return 0
+}
+
 # has_path(arg): 1 when the path of the current file contains argument `arg`
 fn has_path(r_args: region u8, r_argtab: region i64, arg: i64) -> i64 {
   let o = out::aoff(r_argtab, arg)
@@ -571,6 +593,15 @@ fn do_file(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab:
   put_files(r_out, r_globals, t_g[T_FO], t_g[T_FN])
   out::putc(r_out, r_globals, 10)
   # the case of the file, when it ends with a `# case` block (cl/rcase.rux); --filter matches the path of the file
+  t_g[T_CASE] = 0
+  out::p_reset(r_globals)
+  var j = 0
+  loop {
+    break if !(j < t_g[T_FN])
+    out::p_byte(r_globals, r_path, i64(t_files[t_g[T_FO] + j]))
+    j = j + 1
+  }
+  t_g[T_HAS] = has_tests(r_globals, r_file, r_path)
   var runc = 1
   if 0 <= t_g[T_FILT] {
     if has_path(r_args, r_argtab, t_g[T_FILT]) == 0 {
@@ -578,27 +609,28 @@ fn do_file(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab:
     }
   }
   if runc == 1 {
-    out::p_reset(r_globals)
-    var j = 0
-    loop {
-      break if !(j < t_g[T_FN])
-      out::p_byte(r_globals, r_path, i64(t_files[t_g[T_FO] + j]))
-      j = j + 1
-    }
-    let cr = rcase::run(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, t_g[T_DS], t_g[14])
-    if cr == 1 {
+    t_g[T_CASE] = rcase::run(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, t_g[T_DS], t_g[14])
+    if t_g[T_CASE] == 1 {
       t_g[T_PASS] = t_g[T_PASS] + 1
     }
-    if cr == 2 {
+    if t_g[T_CASE] == 2 {
       t_g[T_FAIL] = t_g[T_FAIL] + 1
     }
+  }
+  if t_g[T_HAS] == 0 {
+    return 0
   }
   # the list
   out::c_reset(r_globals)
   c_rux(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_LSTF.off", "K_T_LSTF.len", "K_T_LSTF.off", 0)
   c_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_LIST.off", "K_T_LIST.len")
   c_err(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1)
-  if out::c_run(r_out, r_globals, r_cmd) != 0 {
+  let lst = out::c_run(r_out, r_globals, r_cmd)
+  # a case whose program does not compile (a refused one) has no test blocks to run: the case has said what it must
+  if lst != 0 && 0 < t_g[T_CASE] {
+    return 0
+  }
+  if lst != 0 {
     out::puts(r_out, r_globals, "K_T_BUILD.off", "K_T_BUILD.len")
     let ne = read_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_ERR.off", "K_T_ERR.len")
     put_file(r_out, r_globals, r_file, ne, 1)

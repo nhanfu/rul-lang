@@ -17,7 +17,8 @@ one() { # one DIR FILE [FLAG]
   n=$((n+1))
 }
 for f in $(cd "$R/rux/tests/rux" && ls *.rux); do
-  xa=; [ -f "$R/rux/tests/rux/${f%.rux}.args" ] && xa=$(cat "$R/rux/tests/rux/${f%.rux}.args")
+  # the `args` key of the `# case` block of the test (doc/design/rux-test.md, section 6.2)
+  xa=$(sed -n 's/^# args: //p' "$R/rux/tests/rux/$f")
   one "$R/rux/tests/rux" "$f" "$xa"
 done
 for d in "$R/stdlib/zig" "$R/rux/rux/lib"; do

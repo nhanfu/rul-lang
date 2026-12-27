@@ -1,6 +1,6 @@
 # Thiết kế: test trong source cho Rux (kiểu Zig), và bỏ test golden file
 
-Trạng thái: chủ dự án đồng ý cả 16 đề xuất của mục 13 ngày 2026-12-27. S1 đến S3 đã làm (mục 14); S4 đến S7 và X1 đến X4 chưa làm. Phần dưới là thiết kế như đã duyệt. Viết ngày 2026-12-27 tại `develop` `91e6a0df`. Chủ dự án yêu cầu: có khối `test` trong source như Zig, rồi refactor và xoá hẳn cách test cũ (`rux/check_rux.sh` và các file đi kèm trong `rux/tests/rux`). Các quyết định còn mở ở mục 13, mỗi cái có đề xuất.
+Trạng thái: chủ dự án đồng ý cả 16 đề xuất của mục 13 ngày 2026-12-27. S1 đến S4 đã làm (mục 14 và 15); S5 đến S7 và X1 đến X4 chưa làm. Phần dưới là thiết kế như đã duyệt. Viết ngày 2026-12-27 tại `develop` `91e6a0df`. Chủ dự án yêu cầu: có khối `test` trong source như Zig, rồi refactor và xoá hẳn cách test cũ (`rux/check_rux.sh` và các file đi kèm trong `rux/tests/rux`). Các quyết định còn mở ở mục 13, mỗi cái có đề xuất.
 
 Bổ sung cùng ngày, theo yêu cầu của chủ dự án: ba ý lấy từ ngôn ngữ Blood, viết lại theo những gì Rux đã có: test theo tính chất có tự thu nhỏ (mục 8), effect khai báo theo hàm và thay được khi test (mục 9), chạy song song tất định khi test (mục 10).
 
@@ -524,4 +524,28 @@ Khác với thiết kế, hoặc chưa làm:
 - Lặp lại hành vi cũ: `exit` mà không có phần `stdout` thì không được kiểm, như `check_rux.sh` chỉ đọc `NAME.code` khi có `NAME.out`; phần `absent` không thể kiểm bằng cách sửa một byte.
 - Điều học được khi viết Rux: `&&` và `||` tính cả hai vế, nên chỉ số phải được che bằng `if` lồng nhau; một hàm nhận nhiều nhất 4 tham số không phải region; `sys_argv(0)` là đối số đầu tiên của người dùng; giá trị trả về của `entry fn main` được ghi ra stdout thành 8 byte, nên chương trình chạy test kết thúc bằng `sys_exit(0)`.
 
-Còn lại theo mục 11: S4 (chuyển cả 731 test bằng `convert_cases.py`), S5 (các test chỉ so mã thoát thành khối `test`), S6, S7, và X1 đến X4.
+## 15. Đã làm: S4 (2026-12-28)
+
+Cả 731 test của `rux/tests/rux` đã thành case: mỗi file có khối `# case` ở cuối, 1460 file đi kèm đã bị xoá, 12 nguồn Rul viết tay được giữ thành `NAME.hand.rul`. `rul test rux/tests/rux` qua 731 trên 731, trong khoảng 45 giây, chạy lần lượt.
+
+Cổng, chạy trước khi xoá:
+
+- (a) khứ hồi: `convert_cases.py --check` tách khối ra lại cho đúng byte mọi file đi kèm, cả 731 test.
+- (b) trên một bản sao đã chuyển, `rul test` qua cả 731, cùng compiler với `check_rux.sh` cũ (731 qua).
+- (c) đột biến: chín bản compiler bị sửa một chỗ, mỗi bản được chạy với cả hai hệ. Hệ mới hỏng đúng những test mà hệ cũ hỏng, không thiếu test nào:
+
+| Chỗ sửa | `check_rux.sh` hỏng | `rul test` hỏng |
+|---|---|---|
+| `Add` lowering thành `Sub` (`low2`, `size`) | 279 | 279 |
+| `Add ` lowering thành `Sub ` (`low`, `gen2`) | 25 | 25 |
+| thông báo chuyển `f32` | 1 | 1 |
+| thông báo hai kiểu cho một tham số kiểu | 9 | 9 |
+| thông báo của proof "the value may not fit" | 15 | 15 |
+| thông báo của `rulc` về chứng minh chỉ số | 8 | 8 |
+| thông báo "unknown function", số hex đọc theo cơ số 15, thông báo `@depth` của verifier | 0 | 0 |
+
+Ba đột biến cuối không bị test nào bắt, ở cả hai hệ: đó là chỗ thiếu của bộ test cũ, không phải của việc chuyển.
+
+Đổi theo: `check_rux.sh` giờ chạy `rul test` trên các case và chỉ in chỗ hỏng, để các script và tài liệu đang gọi nó vẫn dùng được tới S7. `rux/tests/case_part.sh FILE SECTION` in một phần của khối, cho `check_arena.sh` (thông báo mong đợi) và `check_rux_coverage.sh` (đoạn Rul của test). `check_test_drop.sh` đọc khoá `args` trong khối. `check_case_kinds.sh` chọn mỗi tổ hợp khoá và phần một test (32 tổ hợp), tất cả qua. Hướng dẫn `rux-guide.md` nói cách test mới.
+
+Còn lại theo mục 11: S5 (các test chỉ so mã thoát thành khối `test`), S6 (các tài liệu còn nhắc file đi kèm), S7 (xoá `check_rux.sh`, `convert_cases.py`, `check_case_kinds.sh`), và X1 đến X4.
