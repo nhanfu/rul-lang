@@ -68,7 +68,7 @@ runs every program in `rux/tests/x64` (with several argument lists), every progr
 `rux/tests/col` (with each data file there, a missing file and no argument) and the
 `perf`/`bench`/`examples` corpus both ways and compares stdout, stderr and exit code.
 Current result: 233 runs identical, 0 different; 23 runs of 14 programs use opcodes or directives
-not covered yet (13 `bench/rul50` programs: the `chan` and `ffi` directives, TaskSpawn, ConstF64 in
+not covered yet (13 `tools/bench/rul50` programs: the `chan` and `ffi` directives, TaskSpawn, ConstF64 in
 scalar code and opcode 79; and `rux/tests/col/slices.rul`: RingEnqueue).
 Binaries from this backend run about 2x slower than Rust AOT binaries on the reader and the
 backend itself.

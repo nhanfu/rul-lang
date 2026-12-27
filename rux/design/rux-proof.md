@@ -766,7 +766,7 @@ bench, tier0, tier0_f64, bootstrap, all green with the baseline numbers (proof g
   files, 241 get no obligations at all (63 regions without a fixed length, 17 statements not in the slice, 13 undeclared
   index regions, and others), and 25 are refused by the kernel: 13 proof tests that must be refused, and 12 others. Of the 12, 7 have
   index obligations (`rux/tests/rux/arith.rux`, `effects.rux`, `index_mask.rux`, `arr_index_rw.rux`,
-  `task_stress_chan.rux`, `bench/rul50/ref/RUL50-32.rux`, `rux/port_check/import_effects/link_lib.rux`) and 5 have
+  `task_stress_chan.rux`, `tools/bench/rul50/ref/RUL50-32.rux`, `rux/port_check/import_effects/link_lib.rux`) and 5 have
   only contract obligations (`rux/tests/rux/contract_*.rux`; `contract_ens_ok.rux` is a passing run-time test that the
   proof refuses, because its ensures has no certificate: a run-time check is not a proof). Turning it on needs a decision on the
   scope: the slice only, or every program (then the generator must model the whole language).
@@ -2258,9 +2258,9 @@ syscall or take an FFI buffer; 12 of them get range obligations (57 in all). Fiv
 
 | File | Cause | Trap 71 when run |
 |---|---|---|
-| `bench/rul50/ref/RUL50-38.rux` | `sys_argv` result used as a length, can be negative | no argument |
-| `bench/rul50/ref/RUL50-39.rux` | same pattern | not run |
-| `bench/rul50/ref/RUL50-45.rux` | `nul(inp, 0, len(inp))`, length can be 0 | empty input |
+| `tools/bench/rul50/ref/RUL50-38.rux` | `sys_argv` result used as a length, can be negative | no argument |
+| `tools/bench/rul50/ref/RUL50-39.rux` | same pattern | not run |
+| `tools/bench/rul50/ref/RUL50-45.rux` | `nul(inp, 0, len(inp))`, length can be 0 | empty input |
 | `rux/tests/rux/ffi_six.rux` | regions with `min 0` and no `new`: length 0 | by reading (does not load) |
 | `rux/tests/rux/x64_io.rux` | `sys_read` result used as a length, can be an error | stdin closed |
 
@@ -2311,7 +2311,7 @@ bad_col_long}` (generator and kernel only: rulc does not build them); mutant gen
 `col-equal`.
 
 The 198 region files of section 36: 68 accept, 44 refuse, 86 outside before; 63, 49, 86 after. Five files changed from
-accept to refuse: `bench/rul50/ref/RUL50-40.rux`, `rux/tests/rux/{kernel_mask,kernel_mask8,kernel_region,
+accept to refuse: `tools/bench/rul50/ref/RUL50-40.rux`, `rux/tests/rux/{kernel_mask,kernel_mask8,kernel_region,
 verr_kernel_mask1}.rux`. Each takes the column length from a parameter. These are false refusals: the four that are
 meant to run are called with a length that fits (`verr_kernel_mask1` is a compile-error fixture).
 

@@ -321,7 +321,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
 ## Open risks
 
 - Resolved for M2: the arena golden runs pass a data file as argv[1]. `rux/golden/x64/cases.txt`
-  rows for arena programs carry it (e.g. `bench/rul50/ref/RUL50-01.rul 1 0 arena/a8.bin`), and no row
+  rows for arena programs carry it (e.g. `tools/bench/rul50/ref/RUL50-01.rul 1 0 arena/a8.bin`), and no row
   exits 64 (exit codes present: 0, 63, 70-72, 74-76). Evidence: RUL50-01 built by Rul, run with no
   argument, exits 64 with no output; run with `arena/a8.bin`, exits 0 and stdout equals the golden.
   `check_x64.sh` reports 0 different.

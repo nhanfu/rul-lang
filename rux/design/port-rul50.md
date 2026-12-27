@@ -1,12 +1,12 @@
 # Port of the RUL50 reference programs to Rux
 
-Goal: every program of `bench/rul50/ref/` (RUL50-01 to RUL50-50) written in Rux, differentially checked
+Goal: every program of `tools/bench/rul50/ref/` (RUL50-01 to RUL50-50) written in Rux, differentially checked
 against the `.rul` original, with the programs the Rux front end cannot express left as `.rul` and the cause
-recorded here. Check: `bench/rul50/check_rul50.sh`.
+recorded here. Check: `tools/bench/rul50/check_rul50.sh`.
 
 ## Result
 
-- 50 of 50 programs ported. `bench/rul50/ref/RUL50-NN.rux` is the source; the `.rul` originals are removed
+- 50 of 50 programs ported. `tools/bench/rul50/ref/RUL50-NN.rux` is the source; the `.rul` originals are removed
   (each batch of ten is one commit).
 - Left as `.rul`: none. The Rux front end expresses every program: arenas and the columnar pipeline (01-10),
   regions and loops (11-30), recursion with `DIVERGE` (17), a columnar kernel over an f64 region (40),
@@ -18,7 +18,7 @@ recorded here. Check: `bench/rul50/check_rul50.sh`.
 
 ## Check
 
-`bench/rul50/check_rul50.sh` prints `cases: N same, M different, K unsupported`. For each program:
+`tools/bench/rul50/check_rul50.sh` prints `cases: N same, M different, K unsupported`. For each program:
 
 1. **Golden case**: the argument list and exit code of `rux/golden/x64/cases.txt` (stdin
    `rux/golden/x64/stdin.txt`, arena inputs made by `rux/golden/mkarena.sh`). The oracle is the
@@ -26,12 +26,12 @@ recorded here. Check: `bench/rul50/check_rul50.sh`.
    50 cases.
 2. **Extra cases** (the golden set alone is too weak, see below):
    - arena programs (01-10, argument `arena/a8.bin` or `arena/a16.bin`): four other f64 inputs,
-     `bench/rul50/inputs/arena{8,16}_a0..a3.bin` (negative, fractional, zero and large values). 40 cases.
+     `tools/bench/rul50/inputs/arena{8,16}_a0..a3.bin` (negative, fractional, zero and large values). 40 cases.
    - the other programs without arguments (11-15, 16-37, 40-50): sixteen stdin payloads
-     `bench/rul50/inputs/e0..e15.bin`, each at most 16 bytes (many programs declare a 16-byte input region,
+     `tools/bench/rul50/inputs/e0..e15.bin`, each at most 16 bytes (many programs declare a 16-byte input region,
      among them 16, 17, 18, 22 and 49).
      e8..e11 start with the bytes 0..3 so that every arm of the switch in 22 runs. 640 cases.
-   The oracle of an extra case is `bench/rul50/extra_oracle.txt`: one line per case, `NN key exit hex`, recorded
+   The oracle of an extra case is `tools/bench/rul50/extra_oracle.txt`: one line per case, `NN key exit hex`, recorded
    (`check_rul50.sh --record`) from the `.rul` built with `rux/build/rulc` before the `.rul` was removed.
    These expected outputs are not from the Rust toolchain; they are the selfhost `rulc` output of the original.
    The Rust oracle is not run on these inputs.
@@ -72,9 +72,9 @@ Each of these has the same output and exit code in every case above. The reasons
 
 ## Gates
 
-The brief said no gate reads `bench/rul50/ref`. Three do, through golden indexes:
+The brief said no gate reads `tools/bench/rul50/ref`. Three do, through golden indexes:
 
-- `rux/check_x64.sh` reads `rux/golden/x64/cases.txt` rows that name `bench/rul50/ref/RUL50-NN.rul`.
+- `rux/check_x64.sh` reads `rux/golden/x64/cases.txt` rows that name `tools/bench/rul50/ref/RUL50-NN.rul`.
 - `rux/check_m8.sh` reads `rux/golden/m8/cases.txt` rows for RUL50-38, -39, -41 to -44.
 - `rux/check_summary.sh` reads `rux/golden/check/summary.txt` (100 rows).
 
@@ -112,5 +112,5 @@ unknown tool in its default arguments, and this change does not touch `x64.rux` 
 ## Not changed
 
 - The golden files (`rux/golden/**`), `.github/workflows`, the compiler and the Rux sources of the tools.
-- `rux/golden/README.md` still names `bench/rul50/ref/RUL50-NN.rul` in its table; it describes the frozen
+- `rux/golden/README.md` still names `tools/bench/rul50/ref/RUL50-NN.rul` in its table; it describes the frozen
   Rust output, which is unchanged.

@@ -27,7 +27,7 @@ while read -r rel k want rest; do
   stem=${rel%.rul}; stem=${stem%.rux}
   rm -f "$T/p/p" "$T/p/p.rul"
   src=$rel
-  # a row naming a .rul that was ported to Rux (bench/rul50/ref) is run from its .rux: same golden output
+  # a row naming a .rul that was ported to Rux (tools/bench/rul50/ref) is run from its .rux: same golden output
   case $rel in *.rul) [ -f "$R/$rel" ] || [ ! -f "$R/${rel%.rul}.rux" ] || src=${rel%.rul}.rux ;; esac
   case $src in
     *.rux)  # a Rux source is lowered to Rul text first (a source that does not lower is unsupported)

@@ -14,7 +14,7 @@ sh "$G/mkdata.sh" "$T" || exit 1
 same=0; diff=0; unsup=0
 while read -r rel k want rest; do
   stem=${rel%.rul}
-  # a row naming a .rul that was ported to Rux (bench/rul50/ref) is run from its .rux: same golden output
+  # a row naming a .rul that was ported to Rux (tools/bench/rul50/ref) is run from its .rux: same golden output
   src=$rel
   case $rel in *.rul) [ -f "$R/$rel" ] || [ ! -f "$R/${rel%.rul}.rux" ] || src=${rel%.rul}.rux ;; esac
   case $src in

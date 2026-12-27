@@ -35,7 +35,7 @@ Reasons for "outside the fragment" (first error line of the generator):
 - 8: index uses a region that is not declared
 - the rest: moves, leases, capabilities, io_async (these are ownership rules, not bounds)
 
-Bench programs (bench/rul50): 40 files, 5 accepted, 1 refused, 34 outside the fragment.
+Bench programs (tools/bench/rul50): 40 files, 5 accepted, 1 refused, 34 outside the fragment.
 
 Known false alarms among the 5 non-fixture refusals:
 - index_mask.rux: `ring[i & 15]` on 16 cells is safe, refused, because `&` is not modelled.

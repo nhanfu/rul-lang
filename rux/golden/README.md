@@ -77,16 +77,16 @@ argument; no other entry changed. Stderr is unchanged for all of them.
 
 | File | Argument | Exit (old -> new) | Stdout (old -> new) |
 |------|----------|-------------------|---------------------|
-| `bench/rul50/ref/RUL50-01.rul` | `arena/a8.bin` | 64 -> 0 | 0 bytes -> 8 bytes, f64 610 |
-| `bench/rul50/ref/RUL50-02.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 600 |
-| `bench/rul50/ref/RUL50-03.rul` (two arenas) | `arena/a16.bin` | 64 -> 0 | 0 -> 8 bytes, f64 90025 |
-| `bench/rul50/ref/RUL50-04.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 610 |
-| `bench/rul50/ref/RUL50-05.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 100 |
-| `bench/rul50/ref/RUL50-06.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 1533 |
-| `bench/rul50/ref/RUL50-07.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 10 |
-| `bench/rul50/ref/RUL50-08.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 300.04166377354994 |
-| `bench/rul50/ref/RUL50-09.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 608 |
-| `bench/rul50/ref/RUL50-10.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 305 |
+| `tools/bench/rul50/ref/RUL50-01.rul` | `arena/a8.bin` | 64 -> 0 | 0 bytes -> 8 bytes, f64 610 |
+| `tools/bench/rul50/ref/RUL50-02.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 600 |
+| `tools/bench/rul50/ref/RUL50-03.rul` (two arenas) | `arena/a16.bin` | 64 -> 0 | 0 -> 8 bytes, f64 90025 |
+| `tools/bench/rul50/ref/RUL50-04.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 610 |
+| `tools/bench/rul50/ref/RUL50-05.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 100 |
+| `tools/bench/rul50/ref/RUL50-06.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 1533 |
+| `tools/bench/rul50/ref/RUL50-07.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 10 |
+| `tools/bench/rul50/ref/RUL50-08.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 300.04166377354994 |
+| `tools/bench/rul50/ref/RUL50-09.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 608 |
+| `tools/bench/rul50/ref/RUL50-10.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 305 |
 | `perf/c-vs-rul/main.rul` | `arena/a8M.bin` | 64 -> 0 | 0 -> 8 bytes, f64 94371840000 |
 
 The `.rl` images, `vfy` verdicts and `asm` goldens are unchanged. `x64/cases.txt` has the new
@@ -132,7 +132,7 @@ arguments: exit 76). Outputs are from the Rust AOT binary as above. `x64/SHA256S
 
 `x64/cases.txt` gained five rows for `rux/tests/m3-x64/region_move.rul` (an i64 region moved into another
 slot, then read back and its length taken; 4230 on stdout). Output from the Rust AOT binary as above. This row
-set also turns `bench/rul50/ref/RUL50-25` from unsupported to same. `x64/SHA256SUMS` regenerated.
+set also turns `tools/bench/rul50/ref/RUL50-25` from unsupported to same. `x64/SHA256SUMS` regenerated.
 
 ### M2 verifier: arena tables (item a)
 
@@ -347,7 +347,7 @@ of them. Rust does not accept a Gather inside a Func in any form tried, because 
 needs a token and token ops are forbidden in a program with a Func.
 
 The unsupported entries are all `ERR unsupported ffi_meta section` (`vfy/3_load.rul`, exit 2):
-6 in `corpus.txt` (`bench/rul50/ref/RUL50-45`..`50`, accepted by Rust) and 18 of their mutants
+6 in `corpus.txt` (`tools/bench/rul50/ref/RUL50-45`..`50`, accepted by Rust) and 18 of their mutants
 (`mutants.txt`, `RUL50-45.1`..`50.3`). The programs import C functions (`ffi`, `FfiCall`,
 `FfiBuf`) and sqlite3 / libc / libcrypto / libm. FFI is M8 scope in `rux/PLAN.md`, so these
 stay unsupported until M8. `check_x64` has the same 6 programs as `ffi` (`ERR line N: unsupported

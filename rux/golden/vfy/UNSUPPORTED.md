@@ -18,27 +18,27 @@ Result: corpus `same=88 diff=0 unsupported=0`, mutants `same=288 diff=0 unsuppor
 
 | Source | Entry | Verifier (current) | Rust golden verdict | Exact text match | Scope |
 |---|---|---|---|---|---|
-| corpus | bench/rul50/ref/RUL50-45.rul | accept | accept | yes | ffi_meta verified (M2) |
-| corpus | bench/rul50/ref/RUL50-46.rul | accept | accept | yes | ffi_meta verified (M2) |
-| corpus | bench/rul50/ref/RUL50-47.rul | accept | accept | yes | ffi_meta verified (M2) |
-| corpus | bench/rul50/ref/RUL50-48.rul | accept | accept | yes | ffi_meta verified (M2) |
-| corpus | bench/rul50/ref/RUL50-49.rul | accept | accept | yes | ffi_meta verified (M2) |
-| corpus | bench/rul50/ref/RUL50-50.rul | accept | accept | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-45.1.rl | reject: verify error at node #0: InvalidRegionDecl { slot: 0, reason: "unsupported region element type or role" } | reject: verify error at node #0: InvalidRegionDecl { slot: 0, reason: "unsupported region element type or role" } | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-45.2.rl | reject: verify error at node #0: MissingCapability { required: 1024, actual: 8 } | reject: verify error at node #0: MissingCapability { required: 1024, actual: 8 } | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-45.3.rl | accept | accept | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-46.1.rl | reject: verify error at node #6: ElementTypeMismatch { expected: I64, actual: U8 } | reject: verify error at node #6: ElementTypeMismatch { expected: I64, actual: U8 } | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-46.2.rl | accept | accept | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-46.3.rl | accept | accept | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-47.1.rl | accept | accept | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-47.2.rl | reject: verify error at node #4: InvalidControlFlow("Cast requires in_b == 0 and proof_idx == 0") | reject: verify error at node #4: InvalidControlFlow("Cast requires in_b == 0 and proof_idx == 0") | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-47.3.rl | accept | accept | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-48.1.rl | reject: verify error at node #0: NonTopologicalEdge { input_node: 0 } | reject: verify error at node #0: NonTopologicalEdge { input_node: 0 } | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-48.2.rl | reject: verify error at node #7: RegionTypestateMismatch { expected_owned: 2, expected_leased: 1, actual_owned: 3, actual_leased: 0 } | reject: verify error at node #7: RegionTypestateMismatch { expected_owned: 2, expected_leased: 1, actual_owned: 3, actual_leased: 0 } | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-48.3.rl | reject: verify error at node #8: InvalidOutputNode(8) | reject: verify error at node #8: InvalidOutputNode(8) | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-49.1.rl | reject: verify error at node #17: InvalidControlFlow("void control-flow instruction cannot be used as an SSA value operand") | reject: verify error at node #17: InvalidControlFlow("void control-flow instruction cannot be used as an SSA value operand") | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-49.2.rl | reject: verify error at node #14: ElementTypeMismatch { expected: BoolMask, actual: I64 } | reject: verify error at node #14: ElementTypeMismatch { expected: BoolMask, actual: I64 } | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-49.3.rl | reject: verify error at node #12: InvalidRefinementProof { proof_idx: 2, bound_hi: 16, arena_len: 1000000 } | reject: verify error at node #12: InvalidRefinementProof { proof_idx: 2, bound_hi: 16, arena_len: 1000000 } | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-50.1.rl | accept | accept | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-50.2.rl | reject: verify error at node #71: InvalidOutputNode(71) | reject: verify error at node #71: InvalidOutputNode(71) | yes | ffi_meta verified (M2) |
-| mutants | bench/rul50/ref/RUL50-50.3.rl | accept | accept | yes | ffi_meta verified (M2) |
+| corpus | tools/bench/rul50/ref/RUL50-45.rul | accept | accept | yes | ffi_meta verified (M2) |
+| corpus | tools/bench/rul50/ref/RUL50-46.rul | accept | accept | yes | ffi_meta verified (M2) |
+| corpus | tools/bench/rul50/ref/RUL50-47.rul | accept | accept | yes | ffi_meta verified (M2) |
+| corpus | tools/bench/rul50/ref/RUL50-48.rul | accept | accept | yes | ffi_meta verified (M2) |
+| corpus | tools/bench/rul50/ref/RUL50-49.rul | accept | accept | yes | ffi_meta verified (M2) |
+| corpus | tools/bench/rul50/ref/RUL50-50.rul | accept | accept | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-45.1.rl | reject: verify error at node #0: InvalidRegionDecl { slot: 0, reason: "unsupported region element type or role" } | reject: verify error at node #0: InvalidRegionDecl { slot: 0, reason: "unsupported region element type or role" } | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-45.2.rl | reject: verify error at node #0: MissingCapability { required: 1024, actual: 8 } | reject: verify error at node #0: MissingCapability { required: 1024, actual: 8 } | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-45.3.rl | accept | accept | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-46.1.rl | reject: verify error at node #6: ElementTypeMismatch { expected: I64, actual: U8 } | reject: verify error at node #6: ElementTypeMismatch { expected: I64, actual: U8 } | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-46.2.rl | accept | accept | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-46.3.rl | accept | accept | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-47.1.rl | accept | accept | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-47.2.rl | reject: verify error at node #4: InvalidControlFlow("Cast requires in_b == 0 and proof_idx == 0") | reject: verify error at node #4: InvalidControlFlow("Cast requires in_b == 0 and proof_idx == 0") | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-47.3.rl | accept | accept | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-48.1.rl | reject: verify error at node #0: NonTopologicalEdge { input_node: 0 } | reject: verify error at node #0: NonTopologicalEdge { input_node: 0 } | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-48.2.rl | reject: verify error at node #7: RegionTypestateMismatch { expected_owned: 2, expected_leased: 1, actual_owned: 3, actual_leased: 0 } | reject: verify error at node #7: RegionTypestateMismatch { expected_owned: 2, expected_leased: 1, actual_owned: 3, actual_leased: 0 } | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-48.3.rl | reject: verify error at node #8: InvalidOutputNode(8) | reject: verify error at node #8: InvalidOutputNode(8) | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-49.1.rl | reject: verify error at node #17: InvalidControlFlow("void control-flow instruction cannot be used as an SSA value operand") | reject: verify error at node #17: InvalidControlFlow("void control-flow instruction cannot be used as an SSA value operand") | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-49.2.rl | reject: verify error at node #14: ElementTypeMismatch { expected: BoolMask, actual: I64 } | reject: verify error at node #14: ElementTypeMismatch { expected: BoolMask, actual: I64 } | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-49.3.rl | reject: verify error at node #12: InvalidRefinementProof { proof_idx: 2, bound_hi: 16, arena_len: 1000000 } | reject: verify error at node #12: InvalidRefinementProof { proof_idx: 2, bound_hi: 16, arena_len: 1000000 } | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-50.1.rl | accept | accept | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-50.2.rl | reject: verify error at node #71: InvalidOutputNode(71) | reject: verify error at node #71: InvalidOutputNode(71) | yes | ffi_meta verified (M2) |
+| mutants | tools/bench/rul50/ref/RUL50-50.3.rl | accept | accept | yes | ffi_meta verified (M2) |
