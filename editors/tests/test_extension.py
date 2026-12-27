@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix="rux-code-") as work:
     folder = Path(work) / "project"
     (folder / ".vscode").mkdir(parents=True)
     (folder / ".vscode/settings.json").write_text('{ "rux.python": "/bin/false", "rux.home": "/nowhere" }\n')
-    shutil.copy(ROOT / "selfhost/tests/proof/bad_and_index.rux", folder)
+    shutil.copy(ROOT / "rux/tests/proof/bad_and_index.rux", folder)
     (folder / "a.rul").write_text("cap 0x0\n")
     package, host = Path(work) / "rux.vsix", Path(work) / "host"
     host.mkdir()

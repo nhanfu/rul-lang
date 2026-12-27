@@ -12,8 +12,8 @@ from urllib.parse import unquote, urlsplit
 sys.dont_write_bytecode = True
 from checks import Check, Stopped
 
-COMMAND = "sh selfhost/bootstrap.sh"
-SOURCES = {"rux": "selfhost/rux.rux", "oblig": "selfhost/proof/oblig.rux"}
+COMMAND = "sh rux/bootstrap.sh"
+SOURCES = {"rux": "rux/rux.rux", "oblig": "rux/proof/oblig.rux"}
 NOT_FOUND, BAD_REQUEST, NOT_READY, INTERNAL = -32601, -32600, -32002, -32603
 
 
@@ -63,7 +63,7 @@ class Server:
         return path if parts.scheme == "file" and path.suffix in (".rux", ".rul") else None
 
     def built(self):
-        build = self.home / "selfhost/build"
+        build = self.home / "rux/build"
         if not all((build / tool).exists() for tool in ("rulc", "rux", "oblig", "asm", "rul")):
             self.tell("build", f"No Rux compiler in {build}. Build it with: {COMMAND}", 1)
             return False

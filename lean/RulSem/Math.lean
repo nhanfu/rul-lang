@@ -5,8 +5,8 @@ import Mathlib.Tactic.Ring
 /-!
 # The laws of the math library of Rux
 
-The table is `selfhost/design/math-library.md` of the Rux repository. Each public theorem has the name and the statement
-of one row of its section Laws; `selfhost/math/check_math.sh` there compares them. The functions are on integers of any
+The table is `rux/design/math-library.md` of the Rux repository. Each public theorem has the name and the statement
+of one row of its section Laws; `rux/math/check_math.sh` there compares them. The functions are on integers of any
 size. Outside the domain of the table (`ilog2 n` for `n < 1`, `pow2 k` for `k < 0`) the values here have no meaning in Rux.
 -/
 namespace RulSem.Math

@@ -50,7 +50,7 @@ def kind_of(source):
 class Check:
     def __init__(self, home, path, libraries, limit, folder):
         self.home, self.path, self.libraries, self.limit, self.folder = home, Path(path), libraries, limit, folder
-        self.build = home / "selfhost/build"
+        self.build = home / "rux/build"
         self.lock, self.process, self.stopped, self.deadline = threading.Lock(), None, False, 0
         self.work = None
 
@@ -113,14 +113,14 @@ class Check:
         return self.publishable(found, files, source)
 
     def libs(self, *first):
-        folders = [*first, *self.libraries, self.home / "stdlib", self.home / "selfhost/rux", self.home]
+        folders = [*first, *self.libraries, self.home / "stdlib", self.home / "rux/rux", self.home]
         return [f"--lib={folder}" for folder in folders]
 
     def program(self):
         flags = [f"--lib={folder}" for folder in self.libraries]
-        tools = [self.home / "selfhost" / name for name in TOOLS]
+        tools = [self.home / "rux" / name for name in TOOLS]
         if self.path.parent in tools:
-            flags = ["--no-kernel", f"--lib={self.home / 'selfhost'}", *flags]
+            flags = ["--no-kernel", f"--lib={self.home / 'rux'}", *flags]
         code, text = self.run([self.build / "rulc", *flags, self.path, Path(self.work) / "program"])
         return str(self.path), code, text
 
@@ -177,7 +177,7 @@ class Check:
                 unit, _, file = row.partition(" ")
                 known.setdefault(unit, self.path.parent / file)
             for unit in names - set(known):
-                for folder in (first, *self.libraries, self.home / "stdlib", self.home / "selfhost/rux", self.home):
+                for folder in (first, *self.libraries, self.home / "stdlib", self.home / "rux/rux", self.home):
                     if (Path(folder) / unit).is_file():
                         known[unit] = Path(folder) / unit
                         break

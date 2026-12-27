@@ -1,10 +1,10 @@
 # Editor support for Rux and Rul
 
-Colors for `.rux` and `.rul` in VS Code, and the errors of `rulc` when a file is saved. The design and its reasons are in `selfhost/design/tooling-plan.md`.
+Colors for `.rux` and `.rul` in VS Code, and the errors of `rulc` when a file is saved. The design and its reasons are in `rux/design/tooling-plan.md`.
 
 ## What is needed
 
-- The compiler: `sh selfhost/bootstrap.sh` builds it in `selfhost/build`.
+- The compiler: `sh rux/bootstrap.sh` builds it in `rux/build`.
 - Python 3 for the language server. It uses the standard library only.
 - Node with npm, for the VS Code client and for the tests of the grammars.
 
@@ -22,7 +22,7 @@ commands of the last line again. A link to the folder in `~/.vscode/extensions` 
 
 | Setting | Meaning |
 |---|---|
-| `rux.home` | root of the repository whose `selfhost/build` is used; empty means the tree that holds the server |
+| `rux.home` | root of the repository whose `rux/build` is used; empty means the tree that holds the server |
 | `rux.libraries` | more library directories, absolute paths |
 | `rux.python` | the Python program, `python3` without it |
 | `rux.timeout` | seconds after which one check is stopped, 30 without it |
@@ -54,11 +54,11 @@ Environment variables of the server: `RUX_HOME`, `RUX_LSP_TIMEOUT` (seconds), an
 
 ## Changing the language
 
-The words come from `selfhost/rux.rux` and `selfhost/asm.rux`. When a new keyword enters the compiler, `sh selfhost/check_editor.sh words` fails and names its constant:
+The words come from `rux/rux.rux` and `rux/asm.rux`. When a new keyword enters the compiler, `sh rux/check_editor.sh words` fails and names its constant:
 
 1. Put the constant in a group of `words.json`. A word that no editor colors goes into `ignored`.
 2. Run `python3 editors/gen.py`. It writes `generated.json` and the two grammars.
-3. Add the word to a sample in `tests/scopes`, run `sh selfhost/check_editor.sh --bless NAME.rux`, and read the difference.
+3. Add the word to a sample in `tests/scopes`, run `sh rux/check_editor.sh --bless NAME.rux`, and read the difference.
 
 A new function of the compiler that compares source text with words is also named. Add it to `comparers` when it takes a constant, and to `readers`.
 
@@ -66,7 +66,7 @@ The colors of some words are guesses from the same line, because Rux has no rese
 
 ## Tests
 
-`sh selfhost/check_editor.sh` runs all parts; `sh selfhost/check_editor.sh PART` runs one.
+`sh rux/check_editor.sh` runs all parts; `sh rux/check_editor.sh PART` runs one.
 
 | Part | What it checks |
 |---|---|

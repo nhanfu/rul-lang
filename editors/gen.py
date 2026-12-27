@@ -83,8 +83,8 @@ def unique(words):
 
 
 def collect(root, config):
-    rux_source = (root / "selfhost/rux.rux").read_text()
-    asm_source = (root / "selfhost/asm.rux").read_text()
+    rux_source = (root / "rux/rux.rux").read_text()
+    asm_source = (root / "rux/asm.rux").read_text()
     rux, table = constants(rux_source), config["rux"]
     problems, owner, groups = [], {}, {}
     for group, names in table["groups"].items():
@@ -93,7 +93,7 @@ def collect(root, config):
                 problems.append(f"{name} is in two groups: {owner[name]} and {group}")
             owner[name] = group
             if name not in rux:
-                problems.append(f"{name} of the group {group} is not in selfhost/rux.rux")
+                problems.append(f"{name} of the group {group} is not in rux/rux.rux")
         groups[group] = unique(rux[n] for n in names if n in rux)
     found, readers, forwards = compared(rux_source, table)
     for name, function in sorted(found.items()):

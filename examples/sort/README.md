@@ -11,7 +11,7 @@ is smaller than the one before it, and 2 when `counting` meets a value outside 0
 | `counting.rux` | 2357799 (the first digit is 0) | `46 * n + 78` |
 
 Proved when `rulc` builds the program, for every array: each index is inside its region, and no run takes more steps than the cost clause.
-Tested, not proved: the result is in order and has the same values as the input. The gate is `selfhost/check_sort.sh`.
+Tested, not proved: the result is in order and has the same values as the input. The gate is `rux/check_sort.sh`.
 
 Two rules of Rux shape these programs:
 

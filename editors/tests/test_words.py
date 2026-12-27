@@ -19,10 +19,10 @@ def check(root):
 def changed(name, edit):
     with tempfile.TemporaryDirectory() as work:
         for file in ("rux.rux", "asm.rux"):
-            target = Path(work) / "selfhost" / file
+            target = Path(work) / "rux" / file
             target.parent.mkdir(exist_ok=True)
-            shutil.copy(ROOT / "selfhost" / file, target)
-        path = Path(work) / "selfhost" / name
+            shutil.copy(ROOT / "rux" / file, target)
+        path = Path(work) / "rux" / name
         old = path.read_text()
         new = edit(old)
         assert new != old

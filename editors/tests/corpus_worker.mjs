@@ -7,7 +7,7 @@ import { ROOT, grammars, kindOf, paint } from "./textmate.mjs";
 const KINDS = { 1: "word", 2: "integer", 3: "float", 4: "string" };
 
 function tool(name, args, input) {
-  const run = spawnSync(path.join(ROOT, "selfhost/build", name), args, { input, maxBuffer: 1 << 28 });
+  const run = spawnSync(path.join(ROOT, "rux/build", name), args, { input, maxBuffer: 1 << 28 });
   return { ok: run.status === 0, out: run.stdout.toString("latin1") };
 }
 

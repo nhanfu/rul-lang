@@ -2,7 +2,7 @@
 # packages/math/gen_fib_bound.py [HI [M]]: writes the certificate fib_bound.oblig (D-P40, run 17) on stdout.
 #
 # The lemma: for every v with 0 <= v < HI, fib(v) <= M. The producer is outside the trusted base: the kernel
-# (selfhost/proof/oblig.rux) checks every line it writes. The shape is a binary case split on v (rule R5) over the
+# (rux/proof/oblig.rux) checks every line it writes. The shape is a binary case split on v (rule R5) over the
 # interval [lo, hi), with the hyps v - lo >= 0 and hi - 1 - v >= 0 at every node; each leaf [c, c+1) is one R9
 # congruence with the constant index c (the value fact of F(c), D-P37), and the root is a bounded forall (rule R4).
 # The defaults are the table of the proof of ok_fib_iter: HI = 37 (v <= 36) and M = 2^24 (the limit LIMIT).

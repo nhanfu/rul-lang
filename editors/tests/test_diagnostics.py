@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "editors/lsp"))
 from client import Client
 
-TESTS = ROOT / "selfhost/tests"
+TESTS = ROOT / "rux/tests"
 report = Report("diagnostics")
 if not (ROOT / "editors/lsp/rux_lsp.py").exists():
     report.check("the error of bad_and_index.rux is published", False, "there is no server: editors/lsp/rux_lsp.py")
@@ -73,7 +73,7 @@ def case(name):
 
 @case("the error of bad_and_index.rux has the place, the text and the help of rulc")
 def _():
-    found = client.check(copy("one/bad_and_index.rux", "selfhost/tests/proof/bad_and_index.rux"))
+    found = client.check(copy("one/bad_and_index.rux", "rux/tests/proof/bad_and_index.rux"))
     good = len(found) == 1 and place(found[0]) == (9, 18) and found[0]["severity"] == 1
     return good and "help: add a guard" in found[0]["message"], found
 
@@ -109,8 +109,8 @@ def _():
 
 @case("an error in a module is published for the file of the module")
 def _():
-    main = copy("mod/mod_proof_alone.rux", "selfhost/tests/rux/mod_proof_alone.rux")
-    module = copy("mod/mods/bad_proof.rux", "selfhost/tests/rux/mods/bad_proof.rux")
+    main = copy("mod/mod_proof_alone.rux", "rux/tests/rux/mod_proof_alone.rux")
+    module = copy("mod/mods/bad_proof.rux", "rux/tests/rux/mods/bad_proof.rux")
     found = client.check(main)
     inside = client.diagnostics(module)
     return not found and len(inside) == 1 and place(inside[0]) == (4, 15), (found, inside)
@@ -133,7 +133,7 @@ def _():
 
 @case("a wrong module has the error of the kernel")
 def _():
-    found = client.check(copy("lib/mods/bad_proof.rux", "selfhost/tests/rux/mods/bad_proof.rux"))
+    found = client.check(copy("lib/mods/bad_proof.rux", "rux/tests/rux/mods/bad_proof.rux"))
     return len(found) == 1 and place(found[0]) == (4, 15) and "help: " in found[0]["message"], found
 
 
@@ -183,7 +183,7 @@ def _():
 
 @case("a verifier error of a Rul file is on the line of its node")
 def _():
-    path = write("rul/b.rul", "# one line more\n" + (ROOT / "selfhost/golden/cli/fixtures/badffi.rul").read_text())
+    path = write("rul/b.rul", "# one line more\n" + (ROOT / "rux/golden/cli/fixtures/badffi.rul").read_text())
     line = next(i for i, row in enumerate(path.read_text().splitlines(), 1) if "FfiCall" in row)
     found = client.check(path)
     return len(found) == 1 and place(found[0]) == (line, 1) and "InvalidFfiUse" in found[0]["message"], (line, found)
@@ -191,19 +191,19 @@ def _():
 
 @case("a Rul module is checked as a module")
 def _():
-    found = client.check(copy("rul/app.rul", "selfhost/golden/cli/fixtures/app.rul"))
+    found = client.check(copy("rul/app.rul", "rux/golden/cli/fixtures/app.rul"))
     return found == [], found
 
 
 def fake(name, script):
     root = WORK / name
-    for part in ("editors", "selfhost"):
+    for part in ("editors", "rux"):
         (root / part).mkdir(parents=True)
-    build = root / "selfhost/build"
+    build = root / "rux/build"
     build.mkdir()
     for tool in ("rux", "asm", "oblig", "rul"):
-        os.symlink(ROOT / "selfhost/build" / tool, build / tool)
-    write(f"{name}/selfhost/build/rulc", script).chmod(0o755)
+        os.symlink(ROOT / "rux/build" / tool, build / tool)
+    write(f"{name}/rux/build/rulc", script).chmod(0o755)
     return {**ENV, "RUX_HOME": str(root)}
 
 
@@ -272,7 +272,7 @@ def _():
 
 @case("without a build one message names the command that builds it")
 def _():
-    (WORK / "empty/selfhost").mkdir(parents=True)
+    (WORK / "empty/rux").mkdir(parents=True)
     none = Client({**ENV, "RUX_HOME": str(WORK / "empty")})
     none.open(WORK / "fix/a.rux")
     none.save(WORK / "fix/a.rux")
@@ -281,19 +281,19 @@ def _():
     time.sleep(0.3)
     again = [m for m in list(none.inbox.queue) + none.seen if m and m.get("method") == "window/showMessage"]
     none.close()
-    return "sh selfhost/bootstrap.sh" in shown and not again, (shown, again)
+    return "sh rux/bootstrap.sh" in shown and not again, (shown, again)
 
 
 @case("a build older than the compiler sources gives one message")
 def _():
     env = fake("old", "#!/bin/sh\nexit 0\n")
-    write("old/selfhost/rux.rux", "")
-    os.utime(WORK / "old/selfhost/rux.rux", (time.time() + 1000,) * 2)
+    write("old/rux/rux.rux", "")
+    os.utime(WORK / "old/rux/rux.rux", (time.time() + 1000,) * 2)
     old = Client(env)
     found = old.check(WORK / "fix/a.rux", 10)
     shown = old.wait(lambda m: m.get("method") == "window/showMessage", 10)["params"]["message"]
     old.close()
-    return "older" in shown and "sh selfhost/bootstrap.sh" in shown and found == [], shown
+    return "older" in shown and "sh rux/bootstrap.sh" in shown and found == [], shown
 
 
 @case("the employee program is clean within 10 s")
@@ -309,7 +309,7 @@ def _():
 
 @case("a compiler source is checked as rulc builds it, without the kernel")
 def _():
-    found = client.check(ROOT / "selfhost/rl_reader.rux")
+    found = client.check(ROOT / "rux/rl_reader.rux")
     return found == [], found
 
 

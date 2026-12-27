@@ -18,8 +18,8 @@ the rules say what happens then.
 
 ## Status
 
-Proved: the proof kernel accepts the contract for every input when `rulc` builds the program, and the build stops if it does not. `selfhost/check_employee_rules.sh`
-breaks each contract or its function on purpose and expects the refusal. Tested: a named test of `selfhost/check_employee.sh`; `app_rule_random` compares the program with
+Proved: the proof kernel accepts the contract for every input when `rulc` builds the program, and the build stops if it does not. `rux/check_employee_rules.sh`
+breaks each contract or its function on purpose and expects the refusal. Tested: a named test of `rux/check_employee.sh`; `app_rule_random` compares the program with
 a model on random commands. No rule is proved from the command line to the bytes of FILE; the last column says which part is not proved.
 
 | Rule | Proved | Tested | Not proved |
@@ -45,6 +45,6 @@ Reasons:
 ## Cost
 
 Five functions of `staff/field.rux` have a `cost` clause: `size` 5, `at` 4, `hex` 3, `add` 12, `put` 112. A clause is an upper bound on the number of source statements that a call runs, by the
-counting rules of `selfhost/design/cost-clauses.md`. The proof kernel checks it when `rulc` builds the program. It is not the exact number: a statement after an `if` with `return` is counted on both
+counting rules of `rux/design/cost-clauses.md`. The proof kernel checks it when `rulc` builds the program. It is not the exact number: a statement after an `if` with `return` is counted on both
 paths, and a caller pays the clause of the function it calls. The longest runs take 4, 3, 2, 9 and 65 steps. The clauses do not change the bytes of the program.
 No other function has a clause: the loops of the program end in system calls or call the JSON library.

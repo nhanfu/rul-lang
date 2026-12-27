@@ -6,7 +6,7 @@ import Mathlib.Algebra.Order.Ring.Int
 /-!
 # L1: soundness of the kernel rules
 
-One section per rule of `rux-lang/selfhost/proof/oblig.rux`. So far: R13.
+One section per rule of `rux-lang/rux/proof/oblig.rux`. So far: R13.
 
 ## R13 (the square of a linear form, D-P25)
 

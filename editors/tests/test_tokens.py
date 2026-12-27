@@ -8,7 +8,7 @@ from report import Report
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "editors"))
-RUX = ROOT / "selfhost/build/rux"
+RUX = ROOT / "rux/build/rux"
 report = Report("tokens")
 try:
     import tokens
