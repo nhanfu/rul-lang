@@ -11,6 +11,22 @@
 # rux/build. `rux/build/rulc prog.rul out` then compiles a program:
 # asm | vfy | x64 (the fourth tool, rux, is the Rux compiler: rux < x.rux > x.rul). rux/build/rul is the `rul` command itself (rux/cli.rux).
 # Usage: rux/bootstrap.sh [seed_dir]
+#
+# On Windows (Git Bash, MSYS, Cygwin) the seeds cannot run: they are x86_64 Linux programs. The script
+# then runs itself in the default WSL distribution (wsl.exe) and leaves the results in rux/build of this
+# checkout, which Windows and WSL share. The build itself needs no change: it is the Linux build.
+case $(uname -s) in
+  MINGW*|MSYS*|CYGWIN*)
+    if [ -z "${RUX_BOOTSTRAP_IN_WSL-}" ]; then
+      command -v wsl.exe > /dev/null 2>&1 || { echo "bootstrap: the seeds are Linux programs: install WSL (wsl.exe) to build on Windows" >&2; exit 1; }
+      R=$(cd "$(dirname "$0")/.." && pwd)
+      WR=$(wsl.exe -e wslpath -a "$(cygpath -w "$R")" | tr -d '\r')
+      WA=
+      if [ $# -gt 0 ]; then WA=$(wsl.exe -e wslpath -a "$(cygpath -w "$1")" | tr -d '\r'); fi
+      exec wsl.exe -e env RUX_BOOTSTRAP_IN_WSL=1 bash -c "cd '$WR' && exec bash rux/bootstrap.sh '$WA'"
+    fi
+    ;;
+esac
 set -eu
 S=$(cd "$(dirname "$0")" && pwd)
 SEED=${1:-$S/seed}
