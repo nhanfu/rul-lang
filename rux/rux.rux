@@ -227,7 +227,10 @@ const RS_W = 16
 const RS_MAX = 512
 const RP_MAX = 8
 const OB_RT = 10720460
-const OB_TOT = 10720468
+# data blocks of modules (module-state.md section 11): the unit (+1) and the D_DATA node of each data segment
+const OB_DU = 10720468
+const OB_DN = 10720484
+const OB_TOT = 10720500
 const IT_MAX = 4096
 const CS_PARAMS = 64
 const CS_NODES = 4096
@@ -1142,6 +1145,8 @@ K_RP_FORM = "this region cannot be a region parameter, it is a region of records
 K_RP_OWN = "a region parameter belongs to the caller: the function it is given to does not drop, new, move, free, send or receive it:"
 K_RP_FREEW = "free"
 K_RP_REF = "a function with region parameters is only called by its name, not passed, spawned or started:"
+K_MD_PRIV = "a module names only the keys of its own `data` blocks:"
+K_MD_PROG = "this key belongs to the `data` block of a module, which only that module reads:"
 K_RP_MANY = "too many region parameters in a function (8), or copies of functions with them in a program (512):"
 K_RC38 = "an f64 array field of a region is used only by ordinary functions without an `effects` clause:"
 K_RC39 = "a region of records with an f64 array field takes no new, grow, free, move, drop, lease, send or receive:"
@@ -2307,7 +2312,7 @@ K_MOD_ALIAS = "the name after `as` is one word without `.` and `::`:"
 K_MOD_MISS = "no file for this module in the directory of the program or in a `--lib` directory:"
 K_MOD_PATH = "a module is named DIRECTORY.FILE, and the directory is not `program`:"
 K_MOD_CYC = "modules use each other in a cycle, through:"
-K_MOD_BAD = "a module holds only use DIRECTORY.FILE, const, region, record, enum, struct, trait, impl and fn, not:"
+K_MOD_BAD = "a module holds only use DIRECTORY.FILE, const, region, data, record, enum, struct, trait, impl and fn, not:"
 K_MOD_NOIT = "the module has no item with this name:"
 K_MOD_PRIV = "a region belongs to its module, use a function of the module to reach:"
 K_MOD_TWICE = "this name has two meanings in this file, name one with `as` or remove it from the braces:"
@@ -6021,7 +6026,110 @@ fn rx::parse_data() -> i64 {
   r_ast[(n << 3) + "A_A"] = lb
   r_ast[(n << 3) + "A_B"] = rb
   r_ast[(n << 3) + "A_C"] = seg
+  r_ob[OB_DU + seg] = rx::tok_unit(nt) + 1
+  r_ob[OB_DN + seg] = n
   return n
+}
+
+# tok_unit(t): the unit (0 the program, else a module) whose source holds token t
+fn rx::tok_unit(t: i64) -> i64 {
+  var u = 1
+  loop {
+    break if !(u < r_mod[M_NU])
+    if r_mod[MOD_U + 16 * u + MU_T0] <= t && t < r_mod[MOD_U + 16 * u + MU_T1] {
+      return u
+    }
+    u = u + 1
+  }
+  return 0
+}
+
+# md_key(u, s, e): 1 when a data block of unit u has the key whose name is the source bytes [s, e) (D-N35)
+fn rx::md_key(u: i64, s: i64, e: i64) -> i64 {
+  var g = 0
+  loop {
+    break if !(g < r_globals[G_NDATA])
+    if r_ob[OB_DU + g] == u + 1 {
+      let dn = r_ob[OB_DN + g]
+      var t = r_ast[(dn << 3) + A_A] + 1
+      loop {
+        break if !(t < r_ast[(dn << 3) + A_B])
+        if r_toks[(t << 2) + TK_KIND] == T_IDENT && r_toks[((t + 1) << 2) + TK_KIND] == T_ASSIGN {
+          let ts = r_toks[(t << 2) + TK_START]
+          if r_toks[(t << 2) + TK_END] - ts == e - s && rx::md_same(ts, s, e - s) == 1 {
+            return 1
+          }
+        }
+        t = t + 1
+      }
+    }
+    g = g + 1
+  }
+  return 0
+}
+
+# md_any(): 1 when a module has a data block
+fn rx::md_any() -> i64 {
+  var g = 0
+  loop {
+    break if !(g < r_globals[G_NDATA])
+    if 1 < r_ob[OB_DU + g] {
+      return 1
+    }
+    g = g + 1
+  }
+  return 0
+}
+
+# md_same(a, b, n): 1 when the source bytes [a, a+n) and [b, b+n) are equal
+fn rx::md_same(a: i64, b: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < n)
+    if i64(r_src[a + i]) != i64(r_src[b + i]) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# md_verb(t): the unit (+1) whose data key the verb token t names ("KEY.off", "KEY.len") with the prefix it needs in the
+# output, 0 for none. A key of a module is written m<U>_KEY; a module names only its own keys, the program none of a
+# module's (D-N35, D-N36).
+fn rx::md_verb(t: i64) -> i64 {
+  let s = r_toks[(t << 2) + TK_START] + 1
+  let e = r_toks[(t << 2) + TK_END] - 1
+  if e - s < 5 || i64(r_src[e - 4]) != 46 {
+    return 0
+  }
+  let isoff = i64(r_src[e - 3]) == 111 && i64(r_src[e - 2]) == 102 && i64(r_src[e - 1]) == 102
+  let islen = i64(r_src[e - 3]) == 108 && i64(r_src[e - 2]) == 101 && i64(r_src[e - 1]) == 110
+  if !(isoff || islen) {
+    return 0
+  }
+  let u = rx::tok_unit(t)
+  if u == 0 && rx::md_any() == 0 {
+    return 0
+  }
+  if 0 < u {
+    if rx::md_key(u, s, e - 4) == 0 {
+      rx::cfailt(t, "K_MD_PRIV.off", "K_MD_PRIV.len")
+      return 0
+    }
+    return u + 1
+  }
+  if rx::md_key(0, s, e - 4) == 0 {
+    var v = 1
+    loop {
+      break if !(v < r_mod[M_NU])
+      if rx::md_key(v, s, e - 4) == 1 {
+        rx::cfailt(t, "K_MD_PROG.off", "K_MD_PROG.len")
+      }
+      v = v + 1
+    }
+  }
+  return 0
 }
 
 # data_find(tok): the segment of the data group named by the token, -1 when none
@@ -6031,7 +6139,7 @@ fn rx::data_find(tok: i64) -> i64 {
   let n = r_globals[G_NDATA]
   loop {
     break if !(k < n)
-    if rx::tkeqt(r_globals[(k * 2) + "DATA_TAB"], tok) == 1 {
+    if rx::tkeqt(r_globals[(k * 2) + "DATA_TAB"], tok) == 1 && r_ob[OB_DU + k] == rx::tok_unit(tok) + 1 {
       return k
     }
     k = k + 1
@@ -6153,7 +6261,27 @@ fn rx::emit_data(p0: i64) -> i64 {
   rx::putn(seg)
   rx::puts("K_S70.off", "K_S70.len")
   let s = r_toks[(a << 2) + "TK_END"]
-  rx::putr(s, r_toks[(b << 2) + "TK_START"])
+  let du = r_ob[OB_DU + seg] - 1
+  if 0 < du {
+    # D-N35: the keys of a module's block are written m<U>_KEY
+    var at = s
+    var t = a + 1
+    loop {
+      break if !(t < b)
+      if r_toks[(t << 2) + TK_KIND] == T_IDENT && r_toks[((t + 1) << 2) + TK_KIND] == T_ASSIGN {
+        let ks = r_toks[(t << 2) + TK_START]
+        rx::putr(at, ks)
+        rx::putc(109)
+        rx::putn(du)
+        rx::putc(95)
+        at = ks
+      }
+      t = t + 1
+    }
+    rx::putr(at, r_toks[(b << 2) + "TK_START"])
+  } else {
+    rx::putr(s, r_toks[(b << 2) + "TK_START"])
+  }
   rx::puts("K_S71.off", "K_S71.len")
   rx::putnl()
   return 0
@@ -8151,7 +8279,7 @@ fn rx::mod_scan(u: i64) -> i64 {
       t = t + 1
       continue
     }
-    if inm == 1 && MW_KEEP <= w && rx::pk_is(u) == 0 {
+    if inm == 1 && MW_KEEP <= w && rx::pk_is(u) == 0 && rx::tkeq(t, "K_S125.off", "K_S125.len") == 0 {
       rx::failt(t, "K_MOD_BAD.off", "K_MOD_BAD.len")
     }
     if MW_KEEP <= w && rx::pk_is(u) == 1 && rx::pk_allows(t, w) == 0 {
@@ -10599,6 +10727,12 @@ fn rx::put_op(kind: i64, value: i64) -> i64 {
   if kind == "K_VERB" {
     let vs = r_toks[(value << 2) + "TK_START"]
     let ve = r_toks[(value << 2) + "TK_END"]
+    let mu = rx::md_verb(value)
+    if 1 < mu {
+      rx::putc(109)
+      rx::putn(mu - 1)
+      rx::putc(95)
+    }
     let vs1 = vs + 1
     rx::putr(vs1, ve - 1)
     return 0
