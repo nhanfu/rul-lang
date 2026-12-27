@@ -1,0 +1,746 @@
+# rux/cl/rtest.rux: `rul test` (doc/design/rux-test.md, section 5): the `test` blocks of .rux files.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+#
+# rul test [PATH ...] [--filter TEXT] [--keep]
+# A PATH that is a file is taken as it is. Under a PATH that is a directory (default: the current one) the files are the
+# .rux files with a line that starts with `test "`, outside the directories `zigref` and `fixtures`. For each file: `rux --test-list` lists its tests, `rux --test` builds one
+# program for all of them (asm, vfy, x64), and that program runs once for each test, with the number of the test as
+# its argument, in a new empty directory, with a limit of 20 seconds (section 5.3). The last line of its stderr that
+# starts with the byte 0x1F says `pass` or `fail LINE GOT WANT` (rux/rux/lib/ruxtest.rux); a process that ends
+# without such a line ended by itself (sys_exit, a trap, a failed contract). The tests marked @proved are built a
+# second time with `--test-proved`: the proof kernel must accept them, and they run again without index checks.
+# Exit code: 0 when every test passed, 1 when one failed, 2 for a wrong argument.
+
+use cl.defs
+use cl.out
+
+const FILES_CAP = 4194304
+const LIST_CAP = 1048576
+# t_g: 0 passed, 1 failed, 2 skipped, 3 --filter argument (-1 none), 4 length of t_files, 5 length of t_list,
+# 6 a proved build exists, 7 --keep, 8 offset of the current file in t_files, 9 its length, 10 end of its directory part
+const T_PASS = 0
+const T_FAIL = 1
+const T_SKIP = 2
+const T_FILT = 3
+const T_FL = 4
+const T_LL = 5
+const T_PB = 6
+const T_KEEP = 7
+const T_FO = 8
+const T_FN = 9
+const T_DS = 10
+
+region t_files: [u8; 4194304]
+region t_list: [u8; 1048576]
+region t_g: [i64; 16]
+
+data d0 {
+K_T_FILTER = "--filter"
+K_T_KEEP = "--keep"
+K_T_OPEN = "{"
+K_T_SEG1 = " if [ -f"
+K_T_SEG2 = " ]; then printf '%s\x5cn'"
+K_T_SEG3 = "; else find"
+K_T_SEG4 = " -name '*.rux' ! -path '*/zigref/*' ! -path '*/fixtures/*' -type f | LC_ALL=C sort | xargs -r grep -l '^test \x22'; fi;"
+K_T_CLOSE = " } >"
+K_T_DOT = "."
+K_T_FILES = "files"
+K_T_LIST = "list"
+K_T_ERR = "err"
+K_T_OUT = "o"
+K_T_EOUT = "e"
+K_T_RUL = "t.rul"
+K_T_RL = "t.rl"
+K_T_VRL = "t.vrl"
+K_T_EXE = "t"
+K_T_OBL = "p.obl"
+K_T_PEXE = "tp"
+K_T_RUN = "run"
+K_T_RUX = "rux"
+K_T_ASM = "asm"
+K_T_VFY = "vfy"
+K_T_X64 = "x64"
+K_T_OBLIG = "oblig"
+K_T_CD = "cd "
+K_T_SUBCD = "(cd "
+K_T_SUBEND = ")"
+K_T_AND = " && "
+K_T_LT = " < "
+K_T_GT = " > "
+K_T_E2 = " 2>"
+K_T_E2A = " 2>>"
+K_T_PIPE = " | "
+K_T_LSTF = " --test-list"
+K_T_TSTF = " --test"
+K_T_PRVF = " --test-proved"
+K_T_OBLF = " --oblig"
+K_T_PRDF = " --proved"
+K_T_LIB1 = "../../stdlib"
+K_T_LIB2 = "../rux"
+K_T_LIB3 = "../.."
+K_T_LIBF = "--lib="
+K_T_CHMOD = "chmod +x"
+K_T_NULL = " > /dev/null"
+K_T_NULLDEV = "/dev/null"
+K_T_RMRUN = "rm -rf"
+K_T_MKDIR = " && mkdir"
+K_T_TIMEOUT = "timeout 20"
+K_T_OK = "  ok    "
+K_T_FAILW = "  FAIL  "
+K_T_SKIPW = "  skip  "
+K_T_SEP = ": "
+K_T_COLON = ":"
+K_T_EXPF = ": expect failed"
+K_T_EQF = ": expect_eq got "
+K_T_WANT = ", want "
+K_T_TIMEDOUT = "timed out after 20 seconds"
+K_T_CONTRACT = "a contract failed (exit 63)"
+K_T_TRAP = "trap "
+K_T_EXITED = "ended with exit code "
+K_T_NOREP = "ended without a report"
+K_T_WANTEXIT = "ended normally, @exit wants "
+K_T_PROVEDB = " (build without index checks)"
+K_T_BUILD = "  FAIL  the tests do not build:\x0a"
+K_T_PROOF = "the proof kernel does not accept the @proved tests:\x0a"
+K_T_IND = "        "
+K_T_STDOUT = "        stdout of the test:\x0a"
+K_T_PASSED = " passed, "
+K_T_FAILED = " failed, "
+K_T_SKIPPED = " skipped\x0a"
+K_T_KEPT = "the test programs are kept in "
+K_T_NOFILE = "rul test: no file with a `test` block under the given paths\x0a"
+K_T_BADARG = "rul test: unknown option, the options are --filter TEXT and --keep: "
+}
+
+# q(..): the regions that out::c_qr, c_tool and c_tmp take, in this order
+fn c_lib(r_args: region u8, r_globals: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8, off: i64, len: i64) -> i64 {
+  out::c_byte(r_globals, r_cmd, 32)
+  out::c_byte(r_globals, r_cmd, 39)
+  out::c_qc(r_globals, r_cmd, "K_T_LIBF.off", "K_T_LIBF.len")
+  # r_globals[6] is the end of the directory of the driver in r_drvdir (G_TDL of cl/out.rux)
+  out::c_qr(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 7, 0, r_globals[6])
+  out::c_byte(r_globals, r_cmd, 47)
+  out::c_qc(r_globals, r_cmd, off, len)
+  out::c_byte(r_globals, r_cmd, 39)
+  return 0
+}
+
+fn c_libs(r_args: region u8, r_globals: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8) -> i64 {
+  c_lib(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_LIB1.off", "K_T_LIB1.len")
+  c_lib(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_LIB2.off", "K_T_LIB2.len")
+  c_lib(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_LIB3.off", "K_T_LIB3.len")
+  return 0
+}
+
+# c_file(from, len): append bytes of t_files inside single quotes, as one shell word
+fn c_file(r_globals: region i64, r_cmd: region u8, from: i64, len: i64) -> i64 {
+  out::c_byte(r_globals, r_cmd, 32)
+  out::c_byte(r_globals, r_cmd, 39)
+  var i = 0
+  loop {
+    break if !(i < len)
+    out::c_qbyte(r_globals, r_cmd, i64(t_files[from + i]))
+    i = i + 1
+  }
+  out::c_byte(r_globals, r_cmd, 39)
+  return 0
+}
+
+# c_cd(): `(cd 'DIR' && ` for the current file; c_rux closes the parenthesis, so the directory does not change for
+# the rest of the command
+fn c_cd(r_globals: region i64, r_cmd: region u8) -> i64 {
+  out::c_const(r_globals, r_cmd, "K_T_SUBCD.off", "K_T_SUBCD.len")
+  let fo = t_g[T_FO]
+  let ds = t_g[T_DS]
+  if ds < 0 {
+    out::c_const(r_globals, r_cmd, "K_T_DOT.off", "K_T_DOT.len")
+  } else {
+    c_file(r_globals, r_cmd, fo, ds)
+  }
+  out::c_const(r_globals, r_cmd, "K_T_AND.off", "K_T_AND.len")
+  return 0
+}
+
+# c_base(): the name of the current file without its directory, quoted
+fn c_base(r_globals: region i64, r_cmd: region u8) -> i64 {
+  let fo = t_g[T_FO]
+  let ds = t_g[T_DS]
+  c_file(r_globals, r_cmd, fo + ds + 1, t_g[T_FN] - ds - 1)
+  return 0
+}
+
+# c_rux(flag, flag2): `(cd DIR && rux BASE FLAG FLAG2 LIBS < BASE)`; flag2 may be empty
+fn c_rux(r_args: region u8, r_globals: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8, off: i64, len: i64, off2: i64, len2: i64) -> i64 {
+  c_cd(r_globals, r_cmd)
+  out::c_tool(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_RUX.off", "K_T_RUX.len")
+  c_base(r_globals, r_cmd)
+  out::c_const(r_globals, r_cmd, off, len)
+  out::c_const(r_globals, r_cmd, off2, len2)
+  c_libs(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  out::c_const(r_globals, r_cmd, "K_T_LT.off", "K_T_LT.len")
+  c_base(r_globals, r_cmd)
+  out::c_const(r_globals, r_cmd, "K_T_SUBEND.off", "K_T_SUBEND.len")
+  return 0
+}
+
+fn c_to(r_args: region u8, r_globals: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8, off: i64, len: i64) -> i64 {
+  out::c_const(r_globals, r_cmd, "K_T_GT.off", "K_T_GT.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, off, len)
+  return 0
+}
+
+fn c_err(r_args: region u8, r_globals: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8, first: i64) -> i64 {
+  if first == 1 {
+    out::c_const(r_globals, r_cmd, "K_T_E2.off", "K_T_E2.len")
+  } else {
+    out::c_const(r_globals, r_cmd, "K_T_E2A.off", "K_T_E2A.len")
+  }
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_ERR.off", "K_T_ERR.len")
+  return 0
+}
+
+# c_stage(tool, st): ` && 'D/tool' < tmp/IN > tmp/OUT 2>> tmp/err` with st 0: t.rul to t.rl, 1: t.rl to t.vrl, 2: t.vrl to t,
+# 3: t.vrl to tp
+fn c_stage(r_args: region u8, r_globals: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8, t: i64, tl: i64, st: i64) -> i64 {
+  out::c_const(r_globals, r_cmd, "K_T_AND.off", "K_T_AND.len")
+  out::c_tool(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, t, tl)
+  out::c_const(r_globals, r_cmd, "K_T_LT.off", "K_T_LT.len")
+  if st == 0 {
+    out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_RUL.off", "K_T_RUL.len")
+    c_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_RL.off", "K_T_RL.len")
+  } else if st == 1 {
+    out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_RL.off", "K_T_RL.len")
+    c_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_VRL.off", "K_T_VRL.len")
+  } else {
+    out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_VRL.off", "K_T_VRL.len")
+    if st == 2 {
+      c_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_EXE.off", "K_T_EXE.len")
+    } else {
+      c_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_PEXE.off", "K_T_PEXE.len")
+    }
+  }
+  c_err(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0)
+  return 0
+}
+
+# read_tmp(name): read <scratch>/name into r_file; its length (0 when missing)
+fn read_tmp(r_args: region u8, r_globals: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8, off: i64, len: i64) -> i64 {
+  out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, off, len)
+  let n = out::read_path(r_globals, r_file, r_path)
+  if n < 0 {
+    return 0
+  }
+  return n
+}
+
+# put_file(n, indent): print r_file[0..n), each line after `indent`, leaving out the report lines (byte 0x1F first)
+fn put_file(r_out: region u8, r_globals: region i64, r_file: region u8, n: i64, indent: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < n)
+    var e = i
+    loop {
+      break if !(e < n)
+      break if i64(r_file[e]) == 10
+      e = e + 1
+    }
+    if i64(r_file[i]) != 31 {
+      if indent == 1 {
+        out::puts(r_out, r_globals, "K_T_IND.off", "K_T_IND.len")
+      }
+      var j = i
+      loop {
+        break if !(j < e)
+        out::putc(r_out, r_globals, i64(r_file[j]))
+        j = j + 1
+      }
+      out::putc(r_out, r_globals, 10)
+    }
+    i = e + 1
+  }
+  return 0
+}
+
+# put_files(from, len): print bytes of t_files
+fn put_files(r_out: region u8, r_globals: region i64, from: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    out::putc(r_out, r_globals, i64(t_files[from + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+fn put_list(r_out: region u8, r_globals: region i64, from: i64, to: i64) -> i64 {
+  var i = from
+  loop {
+    break if !(i < to)
+    out::putc(r_out, r_globals, i64(t_list[i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# num(p, to): the number (maybe negative) of t_list at p; its value, the position after it in t_g[15]
+fn num(p: i64, to: i64) -> i64 {
+  var i = p
+  var neg = 0
+  if i < to {
+    if i64(t_list[i]) == 45 {
+      neg = 1
+      i = i + 1
+    }
+  }
+  var v = 0
+  loop {
+    break if !(i < to)
+    let c = i64(t_list[i])
+    break if c < 48 || 57 < c
+    v = v * 10 + c - 48
+    i = i + 1
+  }
+  t_g[15] = i + 1
+  if neg == 1 {
+    return 0 - v
+  }
+  return v
+}
+
+# rnum(p, n): a number of r_file at p (maybe negative); the position after it in t_g[15]
+fn rnum(r_file: region u8, p: i64, n: i64) -> i64 {
+  var i = p
+  var neg = 0
+  if i < n {
+    if i64(r_file[i]) == 45 {
+      neg = 1
+      i = i + 1
+    }
+  }
+  var v = 0
+  loop {
+    break if !(i < n)
+    let c = i64(r_file[i])
+    break if c < 48 || 57 < c
+    v = v * 10 + c - 48
+    i = i + 1
+  }
+  t_g[15] = i + 1
+  if neg == 1 {
+    return 0 - v
+  }
+  return v
+}
+
+# has(arg, from, to): 1 when the name t_list[from..to) contains argument `arg`
+fn has(r_args: region u8, r_argtab: region i64, arg: i64, from: i64, to: i64) -> i64 {
+  let o = out::aoff(r_argtab, arg)
+  let l = out::alen(r_argtab, arg)
+  var s = from
+  loop {
+    break if to < s + l
+    var j = 0
+    loop {
+      break if !(j < l)
+      break if i64(t_list[s + j]) != i64(r_args[o + j])
+      j = j + 1
+    }
+    if j == l {
+      return 1
+    }
+    s = s + 1
+  }
+  return 0
+}
+
+# head_fail(nf, nt): `  FAIL  NAME` of the test whose name is t_list[nf..nt)
+fn head_fail(r_out: region u8, r_globals: region i64, nf: i64, nt: i64) -> i64 {
+  out::puts(r_out, r_globals, "K_T_FAILW.off", "K_T_FAILW.len")
+  put_list(r_out, r_globals, nf, nt)
+  t_g[T_FAIL] = t_g[T_FAIL] + 1
+  return 0
+}
+
+# run_one(prv, k): run test k with the program tmp/t (prv 0) or tmp/tp (prv 1); 1 when it passed. The name of the test is
+# t_list[t_g[11] .. t_g[12]), its @exit code t_g[13] (-1 without one)
+fn run_one(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8, prv: i64, k: i64) -> i64 {
+  let nf = t_g[11]
+  let nt = t_g[12]
+  let ex = t_g[13]
+  out::c_reset(r_globals)
+  out::c_const(r_globals, r_cmd, "K_T_RMRUN.off", "K_T_RMRUN.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_RUN.off", "K_T_RUN.len")
+  out::c_const(r_globals, r_cmd, "K_T_MKDIR.off", "K_T_MKDIR.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_RUN.off", "K_T_RUN.len")
+  out::c_const(r_globals, r_cmd, "K_T_AND.off", "K_T_AND.len")
+  out::c_const(r_globals, r_cmd, "K_T_CD.off", "K_T_CD.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_RUN.off", "K_T_RUN.len")
+  out::c_const(r_globals, r_cmd, "K_T_AND.off", "K_T_AND.len")
+  out::c_const(r_globals, r_cmd, "K_T_TIMEOUT.off", "K_T_TIMEOUT.len")
+  if prv == 1 {
+    out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_PEXE.off", "K_T_PEXE.len")
+  } else {
+    out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_EXE.off", "K_T_EXE.len")
+  }
+  out::c_byte(r_globals, r_cmd, 32)
+  num_cmd(r_globals, r_cmd, k)
+  out::c_const(r_globals, r_cmd, "K_T_LT.off", "K_T_LT.len")
+  out::c_const(r_globals, r_cmd, "K_T_NULLDEV.off", "K_T_NULLDEV.len")
+  c_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_OUT.off", "K_T_OUT.len")
+  out::c_const(r_globals, r_cmd, "K_T_E2.off", "K_T_E2.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_EOUT.off", "K_T_EOUT.len")
+  let code = out::c_run(r_out, r_globals, r_cmd)
+  let n = read_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_EOUT.off", "K_T_EOUT.len")
+  # the last report line
+  var rp = 0 - 1
+  var i = 0
+  loop {
+    break if !(i < n)
+    if i64(r_file[i]) == 31 {
+      if i == 0 {
+        rp = i
+      } else if i64(r_file[i - 1]) == 10 {
+        rp = i
+      }
+    }
+    i = i + 1
+  }
+  # 0x1F `rux-test ` is 10 bytes, then `pass` or `fail`
+  var kind = 0
+  if 0 <= rp && rp + 14 <= n {
+    if i64(r_file[rp + 10]) == 112 {
+      kind = 1
+    }
+    if i64(r_file[rp + 10]) == 102 {
+      kind = 2
+    }
+  }
+  if kind == 1 && code == 0 && ex < 0 {
+    return 1
+  }
+  if kind == 0 && 0 <= ex && code == ex {
+    return 1
+  }
+  head_fail(r_out, r_globals, nf, nt)
+  if prv == 1 {
+    out::puts(r_out, r_globals, "K_T_PROVEDB.off", "K_T_PROVEDB.len")
+  }
+  out::puts(r_out, r_globals, "K_T_SEP.off", "K_T_SEP.len")
+  if kind == 2 {
+    let ln = rnum(r_file, rp + 15, n)
+    let got = rnum(r_file, t_g[15], n)
+    let want = rnum(r_file, t_g[15], n)
+    put_files(r_out, r_globals, t_g[T_FO], t_g[T_FN])
+    out::puts(r_out, r_globals, "K_T_COLON.off", "K_T_COLON.len")
+    out::dec(r_out, r_globals, ln)
+    if got == 0 && want == 0 {
+      out::puts(r_out, r_globals, "K_T_EXPF.off", "K_T_EXPF.len")
+    } else {
+      out::puts(r_out, r_globals, "K_T_EQF.off", "K_T_EQF.len")
+      sdec(r_out, r_globals, got)
+      out::puts(r_out, r_globals, "K_T_WANT.off", "K_T_WANT.len")
+      sdec(r_out, r_globals, want)
+    }
+  } else if kind == 1 {
+    out::puts(r_out, r_globals, "K_T_WANTEXIT.off", "K_T_WANTEXIT.len")
+    out::dec(r_out, r_globals, ex)
+  } else if code == 124 {
+    out::puts(r_out, r_globals, "K_T_TIMEDOUT.off", "K_T_TIMEDOUT.len")
+  } else if code == 63 {
+    out::puts(r_out, r_globals, "K_T_CONTRACT.off", "K_T_CONTRACT.len")
+  } else if 70 <= code && code <= 78 {
+    out::puts(r_out, r_globals, "K_T_TRAP.off", "K_T_TRAP.len")
+    out::dec(r_out, r_globals, code)
+  } else if code != 0 {
+    out::puts(r_out, r_globals, "K_T_EXITED.off", "K_T_EXITED.len")
+    out::dec(r_out, r_globals, code)
+  } else {
+    out::puts(r_out, r_globals, "K_T_NOREP.off", "K_T_NOREP.len")
+  }
+  out::putc(r_out, r_globals, 10)
+  put_file(r_out, r_globals, r_file, n, 1)
+  let no = read_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_OUT.off", "K_T_OUT.len")
+  if 0 < no {
+    out::puts(r_out, r_globals, "K_T_STDOUT.off", "K_T_STDOUT.len")
+    put_file(r_out, r_globals, r_file, no, 1)
+  }
+  return 0
+}
+
+fn sdec(r_out: region u8, r_globals: region i64, v: i64) -> i64 {
+  if v < 0 {
+    out::putc(r_out, r_globals, 45)
+    if v == 0 - 9223372036854775807 - 1 {
+      out::udec(r_out, r_globals, v)
+      return 0
+    }
+    out::dec(r_out, r_globals, 0 - v)
+    return 0
+  }
+  out::dec(r_out, r_globals, v)
+  return 0
+}
+
+fn num_cmd(r_globals: region i64, r_cmd: region u8, v: i64) -> i64 {
+  let q = v / 10
+  if 0 < q {
+    num_cmd(r_globals, r_cmd, q)
+  }
+  out::c_byte(r_globals, r_cmd, 48 + v - q * 10)
+  return 0
+}
+
+# build(): the test program of the current file, and with @proved tests the proved one; 1 when the first one built
+fn build(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8) -> i64 {
+  out::c_reset(r_globals)
+  c_rux(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_TSTF.off", "K_T_TSTF.len", "K_T_TSTF.off", 0)
+  c_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_RUL.off", "K_T_RUL.len")
+  c_err(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1)
+  c_stage(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_ASM.off", "K_T_ASM.len", 0)
+  c_stage(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_VFY.off", "K_T_VFY.len", 1)
+  c_stage(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_X64.off", "K_T_X64.len", 2)
+  out::c_const(r_globals, r_cmd, "K_T_AND.off", "K_T_AND.len")
+  out::c_const(r_globals, r_cmd, "K_T_CHMOD.off", "K_T_CHMOD.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_EXE.off", "K_T_EXE.len")
+  if out::c_run(r_out, r_globals, r_cmd) != 0 {
+    return 0
+  }
+  return 1
+}
+
+# build_proved(): `rux --test-proved --oblig | oblig`, then the build without index checks; 1 when both work
+fn build_proved(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8) -> i64 {
+  out::c_reset(r_globals)
+  c_rux(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_PRVF.off", "K_T_PRVF.len", "K_T_OBLF.off", "K_T_OBLF.len")
+  c_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_OBL.off", "K_T_OBL.len")
+  c_err(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1)
+  out::c_const(r_globals, r_cmd, "K_T_AND.off", "K_T_AND.len")
+  out::c_tool(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_OBLIG.off", "K_T_OBLIG.len")
+  out::c_const(r_globals, r_cmd, "K_T_LT.off", "K_T_LT.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_OBL.off", "K_T_OBL.len")
+  out::c_const(r_globals, r_cmd, "K_T_NULL.off", "K_T_NULL.len")
+  c_err(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0)
+  out::c_const(r_globals, r_cmd, "K_T_AND.off", "K_T_AND.len")
+  c_rux(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_PRVF.off", "K_T_PRVF.len", "K_T_PRDF.off", "K_T_PRDF.len")
+  c_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_RUL.off", "K_T_RUL.len")
+  c_err(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0)
+  c_stage(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_ASM.off", "K_T_ASM.len", 0)
+  c_stage(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_VFY.off", "K_T_VFY.len", 1)
+  c_stage(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_X64.off", "K_T_X64.len", 3)
+  out::c_const(r_globals, r_cmd, "K_T_AND.off", "K_T_AND.len")
+  out::c_const(r_globals, r_cmd, "K_T_CHMOD.off", "K_T_CHMOD.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_PEXE.off", "K_T_PEXE.len")
+  if out::c_run(r_out, r_globals, r_cmd) != 0 {
+    return 0
+  }
+  return 1
+}
+
+# do_file(): the tests of the file t_files[T_FO .. T_FO + T_FN)
+fn do_file(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8) -> i64 {
+  put_files(r_out, r_globals, t_g[T_FO], t_g[T_FN])
+  out::putc(r_out, r_globals, 10)
+  # the list
+  out::c_reset(r_globals)
+  c_rux(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_LSTF.off", "K_T_LSTF.len", "K_T_LSTF.off", 0)
+  c_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_LIST.off", "K_T_LIST.len")
+  c_err(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1)
+  if out::c_run(r_out, r_globals, r_cmd) != 0 {
+    out::puts(r_out, r_globals, "K_T_BUILD.off", "K_T_BUILD.len")
+    let ne = read_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_ERR.off", "K_T_ERR.len")
+    put_file(r_out, r_globals, r_file, ne, 1)
+    t_g[T_FAIL] = t_g[T_FAIL] + 1
+    return 0
+  }
+  let nl = read_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_LIST.off", "K_T_LIST.len")
+  var i = 0
+  loop {
+    break if !(i < nl)
+    break if !(i < LIST_CAP)
+    t_list[i] = r_file[i]
+    i = i + 1
+  }
+  t_g[T_LL] = i
+  if build(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr) == 0 {
+    out::puts(r_out, r_globals, "K_T_BUILD.off", "K_T_BUILD.len")
+    let ne = read_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_ERR.off", "K_T_ERR.len")
+    put_file(r_out, r_globals, r_file, ne, 1)
+    t_g[T_FAIL] = t_g[T_FAIL] + count_lines()
+    return 0
+  }
+  # any @proved test: the last number of a line is 1
+  t_g[T_PB] = 0
+  var p = 0
+  loop {
+    break if !(p < t_g[T_LL])
+    let k = num(p, t_g[T_LL])
+    let ln = num(t_g[15], t_g[T_LL])
+    let ex = num(t_g[15], t_g[T_LL])
+    let sk = num(t_g[15], t_g[T_LL])
+    let pv = num(t_g[15], t_g[T_LL])
+    let nf = t_g[15]
+    var nt = nf
+    loop {
+      break if !(nt < t_g[T_LL])
+      break if i64(t_list[nt]) == 10
+      nt = nt + 1
+    }
+    p = nt + 1
+    var run = 1
+    # `&&` evaluates both sides, so has() is called only under its own `if`
+    if 0 <= t_g[T_FILT] {
+      if has(r_args, r_argtab, t_g[T_FILT], nf, nt) == 0 {
+        run = 0
+      }
+    }
+    if run == 1 && sk == 1 {
+      out::puts(r_out, r_globals, "K_T_SKIPW.off", "K_T_SKIPW.len")
+      put_list(r_out, r_globals, nf, nt)
+      out::putc(r_out, r_globals, 10)
+      t_g[T_SKIP] = t_g[T_SKIP] + 1
+      run = 0
+    }
+    if run == 1 {
+      t_g[11] = nf
+      t_g[12] = nt
+      t_g[13] = ex
+      var ok = run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0, k)
+      if ok == 1 && pv == 1 {
+        if t_g[T_PB] == 0 {
+          t_g[T_PB] = 1 + build_proved(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+        }
+        if t_g[T_PB] == 1 {
+          head_fail(r_out, r_globals, nf, nt)
+          out::puts(r_out, r_globals, "K_T_SEP.off", "K_T_SEP.len")
+          out::puts(r_out, r_globals, "K_T_PROOF.off", "K_T_PROOF.len")
+          let ne = read_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_ERR.off", "K_T_ERR.len")
+          put_file(r_out, r_globals, r_file, ne, 1)
+          ok = 0
+        } else {
+          ok = run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1, k)
+        }
+      }
+      if ok == 1 {
+        out::puts(r_out, r_globals, "K_T_OK.off", "K_T_OK.len")
+        put_list(r_out, r_globals, nf, nt)
+        out::putc(r_out, r_globals, 10)
+        t_g[T_PASS] = t_g[T_PASS] + 1
+      }
+    }
+  }
+  return 0
+}
+
+fn count_lines() -> i64 {
+  var c = 0
+  var i = 0
+  loop {
+    break if !(i < t_g[T_LL])
+    if i64(t_list[i]) == 10 {
+      c = c + 1
+    }
+    i = i + 1
+  }
+  return c
+}
+
+# cmd_test(): `rul test`
+fn cmd_test(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_work: region i64, r_digits: region u8, r_benchstr: region u8) -> i64 {
+  t_g[T_FILT] = 0 - 1
+  let n = out::argc(r_globals)
+  out::tmp(r_globals, r_cmd, r_scratch)
+  out::c_reset(r_globals)
+  out::c_const(r_globals, r_cmd, "K_T_OPEN.off", "K_T_OPEN.len")
+  var paths = 0
+  var i = 1
+  loop {
+    break if !(i < n)
+    if out::aeq(r_args, r_argtab, i, "K_T_FILTER.off", "K_T_FILTER.len") + i64(i + 1 < n) == 2 {
+      t_g[T_FILT] = i + 1
+      i = i + 2
+    } else if out::aeq(r_args, r_argtab, i, "K_T_KEEP.off", "K_T_KEEP.len") == 1 {
+      t_g[T_KEEP] = 1
+      i = i + 1
+    } else if out::dash(r_args, r_argtab, i) == 1 {
+      out::to(r_out, r_globals, 2)
+      out::puts(r_out, r_globals, "K_T_BADARG.off", "K_T_BADARG.len")
+      out::puta(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, i)
+      out::putc(r_out, r_globals, 10)
+      out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 2)
+      i = i + 1
+    } else {
+      # a file is taken as it is, a directory is searched (its `fixtures` and `zigref` directories left out)
+      out::c_const(r_globals, r_cmd, "K_T_SEG1.off", "K_T_SEG1.len")
+      out::c_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, i)
+      out::c_const(r_globals, r_cmd, "K_T_SEG2.off", "K_T_SEG2.len")
+      out::c_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, i)
+      out::c_const(r_globals, r_cmd, "K_T_SEG3.off", "K_T_SEG3.len")
+      out::c_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, i)
+      out::c_const(r_globals, r_cmd, "K_T_SEG4.off", "K_T_SEG4.len")
+      paths = paths + 1
+      i = i + 1
+    }
+  }
+  if paths == 0 {
+    out::c_const(r_globals, r_cmd, "K_T_SEG3.off", "K_T_SEG3.len")
+    out::c_byte(r_globals, r_cmd, 32)
+    out::c_const(r_globals, r_cmd, "K_T_DOT.off", "K_T_DOT.len")
+    out::c_const(r_globals, r_cmd, "K_T_SEG4.off", "K_T_SEG4.len")
+  }
+  out::c_const(r_globals, r_cmd, "K_T_CLOSE.off", "K_T_CLOSE.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_FILES.off", "K_T_FILES.len")
+  out::c_run(r_out, r_globals, r_cmd)
+  let nf = read_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_FILES.off", "K_T_FILES.len")
+  i = 0
+  loop {
+    break if !(i < nf)
+    break if !(i < FILES_CAP)
+    t_files[i] = r_file[i]
+    i = i + 1
+  }
+  t_g[T_FL] = i
+  if i == 0 {
+    out::to(r_out, r_globals, 2)
+    out::puts(r_out, r_globals, "K_T_NOFILE.off", "K_T_NOFILE.len")
+    out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1)
+  }
+  var p = 0
+  loop {
+    break if !(p < t_g[T_FL])
+    var e = p
+    var ds = 0 - 1
+    loop {
+      break if !(e < t_g[T_FL])
+      break if i64(t_files[e]) == 10
+      if i64(t_files[e]) == 47 {
+        ds = e - p
+      }
+      e = e + 1
+    }
+    t_g[T_FO] = p
+    t_g[T_FN] = e - p
+    t_g[T_DS] = ds
+    do_file(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+    p = e + 1
+  }
+  out::dec(r_out, r_globals, t_g[T_PASS])
+  out::puts(r_out, r_globals, "K_T_PASSED.off", "K_T_PASSED.len")
+  out::dec(r_out, r_globals, t_g[T_FAIL])
+  out::puts(r_out, r_globals, "K_T_FAILED.off", "K_T_FAILED.len")
+  out::dec(r_out, r_globals, t_g[T_SKIP])
+  out::puts(r_out, r_globals, "K_T_SKIPPED.off", "K_T_SKIPPED.len")
+  var code = 0
+  if 0 < t_g[T_FAIL] {
+    code = 1
+  }
+  if t_g[T_KEEP] == 1 {
+    out::puts(r_out, r_globals, "K_T_KEPT.off", "K_T_KEPT.len")
+    out::putr(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 8, 0, r_globals[defs::G_TML])
+    out::putc(r_out, r_globals, 10)
+    # G_TMPOK of cl/out.rux: out::done then leaves the scratch directory
+    r_globals[11] = 0
+  }
+  out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, code)
+  return 0
+}

@@ -1,0 +1,138 @@
+# rux/rux/lib/ruxtest.rux: the run-time part of a test program (doc/design/rux-test.md, sections 4 and 5).
+#
+# `rux --test` turns each `test` block into a function `__rux_test_K` and adds an `entry fn main` that asks `which()`
+# for the number K of the test to run (the first argument of the process), calls that function, and ends with `done`.
+# An `expect` that is false calls `fail`, which writes one report line to stderr and gives 1, so the test function
+# returns 1: a failed assertion is a value, never a trap (section 4.2). The lines start with the byte 0x1F, so that
+# `rul test` can tell them from what the code under test writes:
+#   \x1Frux-test pass
+#   \x1Frux-test fail LINE GOT WANT
+# No `data` block: a program with `data` is outside the proof (rux-modules.md, D-E14), and @proved tests use this module.
+
+region rt_buf: [u8; 128]
+
+fn putb(at: i64, c: i64) -> i64 {
+  if 0 <= at && at < 128 {
+    rt_buf[at] = truncate_u8(c)
+  }
+  return at + 1
+}
+
+# put_num(at, v): v in decimal at rt_buf[at..]; the position after it
+fn put_num(at: i64, v: i64) -> i64 {
+  var p = at
+  var x = v
+  if v < 0 {
+    p = putb(p, 45)
+  }
+  # at most 19 digits; the digits are written from the right into rt_buf[100..120)
+  var n = 0
+  var more = 1
+  while more == 1 && n < 20 @bound(20) {
+    var d = x % 10
+    if d < 0 {
+      d = 0 - d
+    }
+    putb(119 - n, 48 + d)
+    x = x / 10
+    n += 1
+    if x == 0 {
+      more = 0
+    }
+  }
+  var i = 0
+  while i < n && i < 20 @bound(20) {
+    let src = 120 - n + i
+    if 0 <= src && src < 128 {
+      p = putb(p, i64(rt_buf[src]))
+    }
+    i += 1
+  }
+  return p
+}
+
+# head(): "\x1Frux-test " at rt_buf[0..10)
+fn head() -> i64 {
+  putb(0, 31)
+  putb(1, 114)
+  putb(2, 117)
+  putb(3, 120)
+  putb(4, 45)
+  putb(5, 116)
+  putb(6, 101)
+  putb(7, 115)
+  putb(8, 116)
+  putb(9, 32)
+  return 10
+}
+
+fn out(n: i64) -> i64 {
+  if 0 <= n && n <= 100 {
+    sys_write(2, rt_buf, 0, n)
+  }
+  return 0
+}
+
+# which(): the first argument of the process (sys_argv(0); the program name is not counted) as a number, -1 when it is missing or not a number
+fn which() -> i64 {
+  if sys_argc() < 1 {
+    return -1
+  }
+  let n = sys_argv(0, rt_buf, 0, 20)
+  if n < 1 || 20 < n {
+    return -1
+  }
+  var v = 0
+  var i = 0
+  while i < n && i < 20 @bound(20) {
+    let c = i64(rt_buf[i])
+    if c < 48 || 57 < c {
+      return -1
+    }
+    if v < 100000000000000 {
+      v = v * 10 + (c - 48)
+    }
+    i += 1
+  }
+  return v
+}
+
+# fail(line, got, want): report a false `expect` at line; gives 1
+fn fail(line: i64, got: i64, want: i64) -> i64 {
+  var p = head()
+  p = putb(p, 102)
+  p = putb(p, 97)
+  p = putb(p, 105)
+  p = putb(p, 108)
+  p = putb(p, 32)
+  p = put_num(p, line)
+  p = putb(p, 32)
+  p = put_num(p, got)
+  p = putb(p, 32)
+  p = put_num(p, want)
+  p = putb(p, 10)
+  out(p)
+  return 1
+}
+
+# ne(line, got, want): 1 (and a report) when got differs from want, 0 otherwise; `expect_eq` lowers to it
+fn ne(line: i64, got: i64, want: i64) -> i64 {
+  if got != want {
+    return fail(line, got, want)
+  }
+  return 0
+}
+
+# done(r): the end of the test program; writes the pass line when the test function gave 0
+fn done(r: i64) -> i64 {
+  if r == 0 {
+    var p = head()
+    p = putb(p, 112)
+    p = putb(p, 97)
+    p = putb(p, 115)
+    p = putb(p, 115)
+    p = putb(p, 10)
+    out(p)
+  }
+  return 0
+}
