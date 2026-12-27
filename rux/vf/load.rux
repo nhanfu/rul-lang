@@ -1,0 +1,1188 @@
+# rux/vf/load.rux: loading the image, the export table (Section 5d), ffi_meta (Section 5c) and FFI worker safety of the
+# verifier.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use zig.ascii
+use rul.opcode
+use vf.defs
+use vf.errs
+use vf.out
+
+const MAGIC = 5002578
+const FNV_BASIS = -3750763034362895579
+const FN_MAINONLY = 15
+const G_LEN = 1
+const G_EXL = 10
+const AV_MAX = 64
+
+data d0 {
+K_CLOSE = " }"
+K_S0 = "more than 64 arenas"
+K_S1 = "proof rule "
+K_S2 = "InvalidExportMetadata { reason: "
+K_S3 = "truncated export_meta record header"
+K_S4 = "export_meta c_arity exceeds 6"
+K_S5 = "export_meta return kind is not void, i64 or f64"
+K_S6 = "export_meta symbol name length must be in 1..=128"
+K_S7 = "truncated export_meta symbol name"
+K_S8 = "invalid export_meta parameter kind"
+K_S9 = "non-zero bound_slot for scalar parameter in export_meta"
+K_S10 = "export_meta buffer slot out of bounds (must be < 64)"
+K_S11 = "duplicate buffer region slot in export_meta entry"
+K_S12 = "non-zero unused parameter or bound_slot in export_meta entry"
+K_S13 = "c_export func_id out of range"
+K_S14 = "c_export cannot target an imported function"
+K_S15 = "c_export return type does not match target FuncSig return type"
+K_S16 = "c_export scalar parameter count exceeds FuncSig limit (4)"
+K_S17 = "c_export CallerBuf references undeclared region slot"
+K_S18 = "c_export CallerBuf must target a Plain region (Input/Output forbidden)"
+K_S19 = "c_export CallerBuf region element type must be u8, i64, or f64"
+K_S20 = "c_export scalar parameter count does not match target FuncSig arity"
+K_S21 = "c_export scalar parameter types do not match target FuncSig"
+K_S22 = "c_export target function cannot access Input/Output regions"
+K_S23 = "c_export CallerBufRo region must have pre=leased and post=leased in FuncRegionEffect"
+K_S24 = "c_export CallerBufMut region must have pre=owned and post=owned in FuncRegionEffect"
+K_S25 = "c_export target function cannot have leased regions outside CallerBufRo parameters"
+K_S26 = "shared library must declare at least one c_export in Section 5d export_meta"
+K_S27 = "truncated export_meta header"
+K_S28 = "invalid export_meta magic (expected RLFX)"
+K_S29 = "unsupported export_meta version (expected 1)"
+K_S30 = "non-zero flags in export_meta header"
+K_S31 = "non-zero reserved bytes in export_meta header"
+K_S32 = "non-empty export_meta must declare at least one export"
+K_S33 = "export_meta export count exceeds 4096"
+K_S34 = "export_meta length does not match its records"
+K_S35 = "duplicate C export symbol name in export_meta"
+K_S36 = "ffi_meta exceeds MAX_FFI_META_BYTES (2 MiB)"
+K_S37 = "truncated ffi_meta header"
+K_S38 = "invalid ffi_meta magic (expected RLFF)"
+K_S39 = "unsupported ffi_meta version (expected 1 or 2)"
+K_S40 = "non-zero reserved bytes in ffi_meta header"
+K_S41 = "non-empty ffi_meta must declare at least one library and one import"
+K_S42 = "ffi_meta library count exceeds 4096"
+K_S43 = "ffi_meta import count exceeds 4096"
+K_S44 = "truncated ffi_meta library length"
+K_S45 = "ffi_meta library name length must be in 1..=128"
+K_S46 = "truncated ffi_meta library name"
+K_S47 = "invalid FFI library SONAME"
+K_S48 = "duplicate library SONAME in ffi_meta"
+K_S49 = "truncated ffi_meta v2 import entry header"
+K_S50 = "truncated ffi_meta import entry header"
+K_S51 = "unknown reserved import_flags bits in RLFF v2 import"
+K_S52 = "ffi_meta import lib_idx out of bounds"
+K_S53 = "ffi_meta import arity exceeds 6"
+K_S54 = "invalid FFI return kind discriminant"
+K_S55 = "invalid FFI parameter kind discriminant"
+K_S56 = "non-zero unused parameter slot in ffi_meta import"
+K_S57 = "ffi_meta symbol name length must be in 1..=128"
+K_S58 = "truncated ffi_meta symbol name"
+K_S59 = "invalid FFI C symbol identifier"
+K_S60 = "duplicate (lib, sym) entry in ffi_meta"
+K_S61 = "trailing bytes after ffi_meta entries"
+K_S62 = "non-canonical RLFF v2 payload with all-zero import_flags (must use RLFF v1)"
+K_S766 = "c_export "
+K_S767 = ": parameter "
+K_S768 = " buf_mut("
+K_S769 = "): refused in a --shared library: a writable caller buffer must not cross the call; use buf_ro, and let a getter or a read-back export return the result"
+K_OPV = "\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x01\x01\x01\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+}
+
+# load(): check the header, the section sizes, every frame and the graph hash, the way
+# `RulProgram::from_rl_bytes` does, and record the section offsets in the globals
+fn load(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_chans: region i64, r_ffi0: region i64) -> i64 {
+  var i_v = 0
+  var ur_v = 1
+  var h14_v = 2
+  var h_v = 3
+  var ai_v = 4
+  i_v = 0
+  ur_v = 0
+  h14_v = 0
+  h_v = 0
+  ai_v = 0
+  let len_v = len(r_image)
+  r_globals[G_LEN] = len_v
+  let short = (len_v < 64)
+  let sh = i64(short)
+  errs::bad(r_msg, r_globals, sh)
+  let mg = out::u32(r_image, 0)
+  let bm = (mg == MAGIC)
+  let v4 = out::b8(r_image, 4)
+  let b4 = (v4 == 1)
+  let minor = out::b8(r_image, 5)
+  let b5 = (minor < 2)
+  let v6 = out::u16(r_image, 6)
+  let b6 = (v6 == 0)
+  let m1 = (bm && b4)
+  let m2 = (b5 && b6)
+  let okh = (m1 && m2)
+  let badh = !okh
+  let bh = i64(badh)
+  errs::bad(r_msg, r_globals, bh)
+  let cap_v = errs::u64(r_image, 16)
+  r_globals[defs::G_CAP] = cap_v
+  let na = out::u32(r_image, 24)
+  r_globals[defs::G_NA] = na
+  let np = out::u32(r_image, 28)
+  r_globals[defs::G_NP] = np
+  let nn = out::u32(r_image, 32)
+  r_globals[defs::G_NN] = nn
+  let out = out::u32(r_image, 36)
+  r_globals[defs::G_OUT] = out
+  let cdl = out::u32(r_image, 40)
+  r_globals[defs::G_CDL] = cdl
+  let lkl = out::u32(r_image, 44)
+  r_globals[defs::G_LKL] = lkl
+  let ffl = out::u32(r_image, 48)
+  r_globals[defs::G_FFL] = ffl
+  let exl = out::u32(r_image, 52)
+  r_globals[G_EXL] = exl
+  let r56 = errs::u64(r_image, 56)
+  let v0 = (minor == 0)
+  let z52 = (exl == 0)
+  let n52 = !z52
+  let b52 = (v0 && n52)
+  let z56 = (r56 == 0)
+  let n56 = !z56
+  let brs = (b52 || n56)
+  let br = i64(brs)
+  errs::bad(r_msg, r_globals, br)
+  # section limits (SectionTooLarge)
+  let l1 = (1000000 < na)
+  let l2 = (1000000 < np)
+  let l3 = (1000000 < nn)
+  let l4 = (8388608 < cdl)
+  let l5 = (2097152 < lkl)
+  let l12 = (l1 || l2)
+  let l34 = (l3 || l4)
+  let l15 = (l12 || l5)
+  let lall = (l15 || l34)
+  let bl = i64(lall)
+  errs::bad(r_msg, r_globals, bl)
+  # total length
+  let nf = (na + np)
+  let nf2 = (nf + nn)
+  let fb = (nf2 * 16)
+  let e1 = (fb + 64)
+  let e2 = (e1 + cdl)
+  let e3 = (e2 + lkl)
+  let e4 = (e3 + ffl)
+  let e5 = (e4 + exl)
+  let lm = (e5 == len_v)
+  let nlm = !lm
+  let bln = i64(nlm)
+  errs::bad(r_msg, r_globals, bln)
+  let bigna = (AV_MAX < na)
+  if bigna {
+    out::unsup(r_msg, r_globals, "K_S0.off", "K_S0.len", -1)
+  }
+  let ao = (na * 16)
+  let poff = (ao + 64)
+  r_globals[defs::G_POFF] = poff
+  let po = (np * 16)
+  let noff = (poff + po)
+  r_globals[defs::G_NOFF] = noff
+  let no = (nn * 16)
+  let cdoff = (noff + no)
+  r_globals[defs::G_CDOFF] = cdoff
+  let lkoff = (cdoff + cdl)
+  r_globals[defs::G_LKOFF] = lkoff
+  let ffoff = (lkoff + lkl)
+  let exoff = (ffoff + ffl)
+  r_globals[defs::G_FFOFF] = ffoff
+  # arena table: each TypeLane byte has a valid element type and width and each initial version
+  # fits in u16 (the reader's from_bytes checks)
+    loop {
+      let ago = (ai_v < na)
+      let agst = !ago
+      if agst { break }
+      let aoff = (ai_v * 16)
+      let aa = (aoff + 64)
+      let al8 = (aa + 8)
+      let alane = out::b8(r_image, al8)
+      let ael = (alane >> 4)
+      let aelok = out::valid_elem(ael)
+      let aelbad = (aelok == 0)
+      let aw = (alane & 15)
+      let aw1 = (aw == 1)
+      let aw4 = (aw == 4)
+      let aw8 = (aw == 8)
+      let awa = (aw1 || aw4)
+      let awok = (awa || aw8)
+      let awbad = !awok
+      let av = (aa + 12)
+      let aver = out::u32(r_image, av)
+      let averok = (aver < 65536)
+      let averbad = !averok
+      let ab1 = (aelbad || awbad)
+      let ab2 = (ab1 || averbad)
+      let abi = i64(ab2)
+      errs::bad(r_msg, r_globals, abi)
+      # the live state starts at the initial version; the mutable flag (byte 9, nonzero) goes above it
+      let amb = (aa + 9)
+      let amv = out::b8(r_image, amb)
+      let amz = (amv == 0)
+      let amm = !amz
+      let amc = i64(amm)
+      let amc2 = (amc * 65536)
+      let amw = (aver + amc2)
+      let agi = (ai_v + defs::G_AVER)
+      r_globals[agi] = amw
+      ai_v = (ai_v + 1)
+      continue
+    }
+  # proof frames: known rule kinds only (1..14; all are checked where they are used)
+    loop {
+      let pgo = (i_v < np)
+      let pst = !pgo
+      if pst { break }
+      let rule = out::p_rule(r_image, r_globals, i_v)
+      let rlo = (rule < 1)
+      let rhi = (15 < rule)
+      let rb = (rlo || rhi)
+      let rbi = i64(rb)
+      errs::bad(r_msg, r_globals, rbi)
+      let is14 = (rule == defs::R_PROOFBASE) || (rule == defs::R_DEPTH)
+      if is14 {
+        h14_v = (1 + 0)
+      }
+      let u1 = (rule < 1)
+      let u2 = (13 < rule)
+      let u3 = (rule < 14)
+      let u23 = (u2 && u3)
+      let un = (u1 || u23)
+      let first = (ur_v == 0)
+      let rec = (un && first)
+      if rec {
+        ur_v = (rule + 0)
+      }
+      i_v = (i_v + 1)
+      continue
+    }
+  # ChanDecl proofs (rule 13): validated and recorded in region 15
+  i_v = (0 + 0)
+    loop {
+      let cgo = (i_v < np)
+      let cst = !cgo
+      if cst { break }
+      let crule = out::p_rule(r_image, r_globals, i_v)
+      let cis = (crule == 13)
+      if cis {
+        errs::chandecl(r_image, r_msg, r_globals, r_linkmeta, r_chans, r_ffi0, i_v)
+      }
+      i_v = (i_v + 1)
+      continue
+    }
+  # node frames: opcode, type lane, schedule hint and token mode must decode
+  i_v = (0 + 0)
+    loop {
+      let ngo = (i_v < nn)
+      let nst = !ngo
+      if nst { break }
+      let nb = (i_v * 16)
+      let na0 = (noff + nb)
+      let op = out::b8(r_image, na0)
+      let tix = (out::offv("K_OPV.off") + op)
+      let tv = d0[tix]
+      let tvi = i64(tv)
+      let opbad = (tvi == 0)
+      let na1 = (na0 + 1)
+      let lane = out::b8(r_image, na1)
+      let el = (lane >> 4)
+      let elok = out::valid_elem(el)
+      let elbad = (elok == 0)
+      let wd = (lane & 15)
+      let w1 = (wd == 1)
+      let w4 = (wd == 4)
+      let w8 = (wd == 8)
+      let w14 = (w1 || w4)
+      let wok = (w14 || w8)
+      let wbad = !wok
+      let na2 = (na0 + 2)
+      let sch = out::b8(r_image, na2)
+      let pol = (sch & 15)
+      let sbad = (3 < pol)
+      let na4 = (na0 + 4)
+      let tok = out::u32(r_image, na4)
+      let tm = (tok >> 30)
+      let tbad = (tm == 3)
+      let f1 = (opbad || elbad)
+      let f2 = (wbad || sbad)
+      let f3 = (f1 || f2)
+      let f4 = (f3 || tbad)
+      let fb4 = i64(f4)
+      errs::bad(r_msg, r_globals, fb4)
+      i_v = (i_v + 1)
+      continue
+    }
+  # `.rl` v1.1 (minor 1) exactly when the image needs it
+  let m14 = (h14_v == 1)
+  let mv1 = (minor == 1)
+  let m14i = i64(m14)
+  let mv1i = i64(mv1)
+  let mxi = (m14i ^ mv1i)
+  let fxl = (ffl | exl)
+  let nofx = (fxl == 0)
+  if nofx {
+    errs::bad(r_msg, r_globals, mxi)
+  }
+  # graph hash
+  let hl = (cdoff - 64)
+  h_v = errs::fnv(r_image, FNV_BASIS, 64, hl)
+  h_v = errs::fnv_sec(r_image, h_v, 213, cdoff, cdl)
+  h_v = errs::fnv_sec(r_image, h_v, 214, lkoff, lkl)
+  h_v = errs::fnv_sec(r_image, h_v, 215, ffoff, ffl)
+  h_v = errs::fnv_sec(r_image, h_v, 216, exoff, exl)
+  let hx = errs::u64(r_image, 8)
+  let hm = (h_v == hx)
+  let hn = !hm
+  let hb = i64(hn)
+  errs::bad(r_msg, r_globals, hb)
+  # outside the ported core (the ffi_meta section is decoded by scan_ffi, after the link scan;
+  # the export_meta section is decoded by scan_rlfx, after the function table)
+  let ur = (0 < ur_v)
+  if ur {
+    out::unsup(r_msg, r_globals, "K_S1.off", "K_S1.len", ur_v)
+  }
+  return 0
+}
+
+# e_exp(fid, off, len): InvalidExportMetadata { reason: "<text>" } with the reason at [off, off+len).
+# The Rust variant has no func_id field, so `fid` is not printed (it is kept for the call sites).
+fn e_exp(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64, fid: i64, off: i64, len: i64) -> i64 {
+  out::eb(r_msg, r_globals, 0)
+  out::puts(r_msg, r_globals, "K_S2.off", "K_S2.len")
+  out::putc(r_msg, r_globals, 34)
+  out::puts(r_msg, r_globals, off, len)
+  out::putc(r_msg, r_globals, 34)
+  out::puts(r_msg, r_globals, "K_CLOSE.off", "K_CLOSE.len")
+  errs::ee(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  return 0
+}
+
+# rlfx_rec(pos, end): structure of the export record at input offset `pos` (Section 5d, 18 bytes
+# and a symbol): arity, return kind, symbol length and identifier, parameter kinds and buffer
+# slots (the slot bits must be distinct; the region rules are in rlfx_sem). Returns the record
+# size in bytes.
+fn rlfx_rec(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64, pos: i64, end: i64) -> i64 {
+  var ca = 0
+  var rk = 0
+  var sl = 0
+  var k = 0
+  var pk = 0
+  var slot = 0
+  var bmask = 0
+  var pa = 0
+  ca = 0
+  rk = 0
+  sl = 0
+  k = 0
+  pk = 0
+  slot = 0
+  bmask = 0
+  pa = 0
+  if end < (pos + 18) {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S3.off", "K_S3.len")
+  }
+  let a2 = pos + 2
+  ca = out::b8(r_image, a2)
+  let a3 = pos + 3
+  rk = out::b8(r_image, a3)
+  if 6 < ca {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S4.off", "K_S4.len")
+  }
+  if 2 < rk {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S5.off", "K_S5.len")
+  }
+  let a16 = pos + 16
+  sl = out::u16(r_image, a16)
+  let sl0 = sl < 1
+  if sl0 || (128 < sl) {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S6.off", "K_S6.len")
+  }
+  if end < ((pos + 18) + sl) {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S7.off", "K_S7.len")
+  }
+  loop {
+    break if 5 < k
+    let pa1 = (pos + 4) + k
+    pk = out::b8(r_image, pa1)
+    let ba1 = (pos + 10) + k
+    slot = out::b8(r_image, ba1)
+    if k < ca {
+      if 3 < pk {
+        e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S8.off", "K_S8.len")
+      }
+      if !(1 < pk) {
+        if 0 < slot {
+          e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S9.off", "K_S9.len")
+        }
+      } else {
+        if 63 < slot {
+          e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S10.off", "K_S10.len")
+        }
+        if (pk == 3) && (r_globals[defs::G_MODE] == 2) {
+          e_bufmut(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, pos, k, slot)
+        }
+        let bit = 1 << slot
+        if (bmask & bit) != 0 {
+          e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S11.off", "K_S11.len")
+        }
+        bmask = bmask | bit
+      }
+    } else {
+      let u1 = 0 < pk
+      if u1 || (0 < slot) {
+        e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S12.off", "K_S12.len")
+      }
+    }
+    k = k + 1
+  }
+  return 18 + sl
+}
+
+# e_bufmut(pos, k, slot): parameter k (0-based) of the export record at `pos` is buf_mut(slot) in a
+# --shared library, which takes no writable caller buffer: the error names the symbol and the parameter
+fn e_bufmut(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64, pos: i64, k: i64, slot: i64) -> i64 {
+  let sl = out::u16(r_image, pos + 16)
+  out::eb(r_msg, r_globals, 0)
+  out::puts(r_msg, r_globals, "K_S2.off", "K_S2.len")
+  out::putc(r_msg, r_globals, 34)
+  out::puts(r_msg, r_globals, "K_S766.off", "K_S766.len")
+  out::putin(r_image, r_msg, r_globals, pos + 18, sl)
+  out::puts(r_msg, r_globals, "K_S767.off", "K_S767.len")
+  out::dec(r_msg, r_globals, k + 1)
+  out::puts(r_msg, r_globals, "K_S768.off", "K_S768.len")
+  out::dec(r_msg, r_globals, slot)
+  out::puts(r_msg, r_globals, "K_S769.off", "K_S769.len")
+  out::putc(r_msg, r_globals, 34)
+  out::puts(r_msg, r_globals, "K_CLOSE.off", "K_CLOSE.len")
+  errs::ee(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  return 0
+}
+
+# rlfx_dup(pos, first): 1 when an export record before `pos` (walking from `first`) has the same
+# symbol name as the record at `pos`
+fn rlfx_dup(r_image: region u8, pos: i64, first: i64) -> i64 {
+  var q = 0
+  var ql = 0
+  var sl = 0
+  var r = 0
+  q = 0
+  ql = 0
+  sl = 0
+  r = 0
+  let p16 = pos + 16
+  sl = out::u16(r_image, p16)
+  q = first
+  loop {
+    break if !(q < pos)
+    let q16 = q + 16
+    ql = out::u16(r_image, q16)
+    if ql == sl {
+      let qs = q + 18
+      r = bytes_eq(r_image, qs, ql, pos + 18, sl)
+      if r == 1 {
+        return 1
+      }
+    }
+    q = (q + 18) + ql
+  }
+  return 0
+}
+
+# rlfx_sem(pos): the C-ABI rules of an export against its target FuncSig and region footprint
+# (validate_export_meta, in the same order): func id declared and not imported, return kind equal to
+# the FuncSig return type, the CallerBuf parameters (declared Plain region of u8, i64 or f64), scalar
+# parameters equal in count and then element type, no Input/Output region access, the CallerBufRo
+# slots leased and the CallerBufMut slots owned before and after, and no leased slot outside the
+# CallerBufRo slots.
+fn rlfx_sem(r_image: region u8, r_msg: region u8, r_globals: region i64, r_funcs: region i64, r_regdecl: region i64, r_linkmeta: region i64, r_ffi0: region i64, pos: i64) -> i64 {
+  var fid = 0
+  var ca = 0
+  var rk = 0
+  var nsc = 0
+  var k = 0
+  var pk = 0
+  var ret = 0
+  var ps = 0
+  var pe = 0
+  var se = 0
+  var bro = 0
+  var bmu = 0
+  var slot = 0
+  bro = 0
+  bmu = 0
+  slot = 0
+  fid = 0
+  ca = 0
+  rk = 0
+  nsc = 0
+  k = 0
+  pk = 0
+  ret = 0
+  ps = 0
+  pe = 0
+  se = 0
+  fid = out::u16(r_image, pos)
+  if !(fid < r_globals[defs::G_NF]) {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S13.off", "K_S13.len")
+  }
+  if !(errs::fn_get(r_funcs, fid, defs::FN_SIG) == 1) {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S13.off", "K_S13.len")
+  }
+  if 0 < errs::fn_get(r_funcs, fid, defs::FN_IMPORT) {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S14.off", "K_S14.len")
+  }
+  let a2 = pos + 2
+  ca = out::b8(r_image, a2)
+  let a3 = pos + 3
+  rk = out::b8(r_image, a3)
+  ret = errs::fn_get(r_funcs, fid, defs::FN_RET)
+  if rk == 0 {
+    if !(ret == 0) {
+      e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S15.off", "K_S15.len")
+    }
+  }
+  if rk == 1 {
+    if !(ret == 2) {
+      e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S15.off", "K_S15.len")
+    }
+  }
+  if rk == 2 {
+    if !(ret == 1) {
+      e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S15.off", "K_S15.len")
+    }
+  }
+  loop {
+    break if 5 < k
+    if k < ca {
+      let pa1 = (pos + 4) + k
+      pk = out::b8(r_image, pa1)
+      if pk < 2 {
+        nsc = nsc + 1
+        if 4 < nsc {
+          e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S16.off", "K_S16.len")
+        }
+      } else {
+        let ba1 = (pos + 10) + k
+        slot = out::b8(r_image, ba1)
+        if !(errs::rd_get(r_regdecl, slot, 0) == 1) {
+          e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S17.off", "K_S17.len")
+        }
+        if !(errs::rd_get(r_regdecl, slot, 2) == 0) {
+          e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S18.off", "K_S18.len")
+        }
+        let el = errs::rd_get(r_regdecl, slot, 1)
+        let eu = el == defs::E_U8
+        let ei = el == defs::E_I64
+        let ef = el == defs::E_F64
+        if !((eu || ei) || ef) {
+          e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S19.off", "K_S19.len")
+        }
+        let bit = 1 << slot
+        if pk == 2 {
+          bro = bro | bit
+        } else {
+          bmu = bmu | bit
+        }
+      }
+    }
+    k = k + 1
+  }
+  if !(nsc == errs::fn_get(r_funcs, fid, defs::FN_ARITY)) {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S20.off", "K_S20.len")
+  }
+  ps = errs::fn_get(r_funcs, fid, defs::FN_PARAMS)
+  k = 0
+  nsc = 0
+  loop {
+    break if 5 < k
+    if k < ca {
+      let pq1 = (pos + 4) + k
+      pk = out::b8(r_image, pq1)
+      if pk < 2 {
+        nsc = nsc + 1
+        pe = (ps >> ((nsc - 1) * 4)) & 15
+        if pk == 0 {
+          if !(pe == 2) {
+            e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S21.off", "K_S21.len")
+          }
+        } else {
+          if !(pe == 1) {
+            e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S21.off", "K_S21.len")
+          }
+        }
+      }
+    }
+    k = k + 1
+  }
+  let dom = errs::fn_get(r_funcs, fid, defs::FN_DOM)
+  if (dom & io_mask(r_regdecl)) != 0 {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S22.off", "K_S22.len")
+  }
+  # O(1) mask checks against the FuncRegionEffect of the target: every CallerBufRo slot is leased
+  # before and after, every CallerBufMut slot owned before and after, and no leased slot is outside
+  # the CallerBufRo slots
+  let pl = errs::fn_get(r_funcs, fid, defs::FN_PREL)
+  let ql = errs::fn_get(r_funcs, fid, defs::FN_POSTL)
+  let po = errs::fn_get(r_funcs, fid, defs::FN_PREO)
+  let qo = errs::fn_get(r_funcs, fid, defs::FN_POSTO)
+  let rl1ok = (pl & bro) == bro
+  if !(rl1ok && ((ql & bro) == bro)) {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S23.off", "K_S23.len")
+  }
+  let mo1ok = (po & bmu) == bmu
+  if !(mo1ok && ((qo & bmu) == bmu)) {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S24.off", "K_S24.len")
+  }
+  let nbro = (-1) - bro
+  let lo1 = pl & nbro
+  if (lo1 | (ql & nbro)) != 0 {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, fid, "K_S25.off", "K_S25.len")
+  }
+  return 0
+}
+
+# scan_rlfx(): decode Section 5d (`export_meta`, RLFX v1) the way verify_program_core does: the
+# 12-byte header, every record (structure, symbol names), then the C-ABI rules against the FuncSig
+# table. Empty when the image has no export table.
+fn scan_rlfx(r_image: region u8, r_msg: region u8, r_globals: region i64, r_funcs: region i64, r_regdecl: region i64, r_linkmeta: region i64, r_ffi0: region i64) -> i64 {
+  var x = 0
+  var end = 0
+  var cnt = 0
+  var pos = 0
+  var j = 0
+  var sz = 0
+  var m = 0
+  var ex = 0
+  x = 0
+  end = 0
+  cnt = 0
+  pos = 0
+  j = 0
+  sz = 0
+  m = 0
+  ex = 0
+  let exl = r_globals[G_EXL]
+  let none = exl == 0
+  if none && (r_globals[defs::G_MODE] == 2) {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S26.off", "K_S26.len")
+  }
+  if none {
+    return 0
+  }
+  let exo = r_globals[defs::G_FFOFF]
+  x = exo + r_globals[defs::G_FFL]
+  end = x + exl
+  if exl < 12 {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S27.off", "K_S27.len")
+  }
+  let m0 = out::b8(r_image, x) == 82
+  let m1 = out::b8(r_image, x + 1) == 76
+  let m2 = out::b8(r_image, x + 2) == 70
+  let m3 = out::b8(r_image, x + 3) == 88
+  let mm = m0 && m1
+  if !(mm && (m2 && m3)) {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S28.off", "K_S28.len")
+  }
+  let ver = out::b8(r_image, x + 4)
+  let verbad = 1 < ver
+  if verbad || (ver < 1) {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S29.off", "K_S29.len")
+  }
+  if 0 < out::b8(r_image, x + 5) {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S30.off", "K_S30.len")
+  }
+  if 0 < out::u32(r_image, x + 8) {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S31.off", "K_S31.len")
+  }
+  let x6 = x + 6
+  cnt = out::u16(r_image, x6)
+  if cnt == 0 {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S32.off", "K_S32.len")
+  }
+  if 4096 < cnt {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S33.off", "K_S33.len")
+  }
+  pos = x + 12
+  j = 0
+  loop {
+    break if j == cnt
+    sz = rlfx_rec(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, pos, end)
+    pos = pos + sz
+    j = j + 1
+  }
+  if !(pos == end) {
+    e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S34.off", "K_S34.len")
+  }
+  pos = x + 12
+  j = 0
+  loop {
+    break if j == cnt
+    m = rlfx_dup(r_image, pos, x)
+    if m == 1 {
+      e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S35.off", "K_S35.len")
+    }
+    ex = rlfx_sem(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0, pos)
+    let p16 = pos + 16
+    sz = out::u16(r_image, p16)
+    pos = pos + 18
+    pos = pos + sz
+    j = j + 1
+  }
+  return 0
+}
+
+# fbad(c, off, len): InvalidFfiMetadata { reason: "<msg>" } at node 0 when the i64 `c` is nonzero
+fn fbad(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64, c: i64, off: i64, len: i64) -> i64 {
+  if !(c == 0) {
+    errs::e_ffim(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, off, len)
+  }
+  return 0
+}
+
+# ok_char(c): 1 for [0-9A-Za-z._+-] (the library-name alphabet, without the rules on `.`)
+fn ok_char(c: i64) -> i64 {
+  return i64(ascii::is_alphanumeric(c) == 1 || c == 46 || c == 95 || c == 45 || c == 43)
+}
+
+# ident_start(c): 1 for [A-Za-z_] (the first byte of a C symbol)
+fn ident_start(c: i64) -> i64 {
+  return i64(ascii::is_alphabetic(c) == 1 || c == 95)
+}
+
+# ident_char(c): 1 for [0-9A-Za-z_] (the other bytes of a C symbol)
+fn ident_char(c: i64) -> i64 {
+  return i64(ascii::is_alphanumeric(c) == 1 || c == 95)
+}
+
+# lib_ok(off, n): 1 when the n bytes at image offset `off` are a valid FFI library SONAME
+# (is_valid_ffi_lib_bytes): no leading '.', only [0-9A-Za-z._+-], and no two '.' in a row
+fn lib_ok(r_image: region u8, off: i64, n: i64) -> i64 {
+  var k = 0
+  var pd = 0
+  var bad = 0
+  bad = i64(out::b8(r_image, off) == 46) + 0
+  loop {
+    break if !(k < n)
+    let c = out::b8(r_image, off + k)
+    bad = bad | i64(ok_char(c) == 0)
+    let isd = c == 46
+    bad = bad | i64(isd && (pd == 1))
+    pd = i64(isd) + 0
+    k = k + 1
+  }
+  return i64(bad == 0)
+}
+
+# bytes_eq(a, la, b, lb): 1 when the byte strings at image offsets a / b, lengths la / lb, are equal
+fn bytes_eq(r_image: region u8, a: i64, la: i64, b: i64, lb: i64) -> i64 {
+  var k = 0
+  if !(la == lb) {
+    return 0
+  }
+  loop {
+    break if !(k < la)
+    let x = a + k
+    let y = b + k
+    let bx = out::b8(r_image, x)
+    if !(bx == out::b8(r_image, y)) {
+      return 0
+    }
+    k = k + 1
+  }
+  return 1
+}
+
+# bkind_ok(ra, arity, q, pr): 1 when parameter q of the import record at ra has a valid kind: 0..4, or 8 + k for
+# bytes(k), k below the arity, not q, and a ptr_ro (2) or ptr_mut (4) parameter
+fn bkind_ok(r_image: region u8, ra: i64, arity: i64, q: i64, pr: i64) -> i64 {
+  if pr < 5 {
+    return 1
+  }
+  if (pr < 8) || (13 < pr) {
+    return 0
+  }
+  let t = pr - 8
+  if !((t < arity) && !(t == q)) {
+    return 0
+  }
+  let tk = out::b8(r_image, (ra + 4) + t)
+  return i64((tk == 2) || (tk == 4))
+}
+
+# kbase(kind): the kind of an FfiImport parameter as a pointer or scalar kind (bytes(k) is an i64 scalar)
+fn kbase(kind: i64) -> i64 {
+  if 7 < kind {
+    return 0
+  }
+  return kind
+}
+
+# flags_ok(v): 1 when v has no import_flags bit other than FFI_IMPORT_WORKER_SAFE (0x0001)
+fn flags_ok(p0: i64) -> i64 {
+  return i64((p0 & 65534) == 0)
+}
+
+# sym_ok(off, n): 1 when the n bytes at `off` are a valid C symbol (is_valid_ffi_sym_bytes):
+# [A-Za-z_] first, then [0-9A-Za-z_]
+fn sym_ok(r_image: region u8, off: i64, n: i64) -> i64 {
+  var k = 0
+  if ident_start(out::b8(r_image, off)) == 0 {
+    return 0
+  }
+  loop {
+    break if !(k < n)
+    if ident_char(out::b8(r_image, off + k)) == 0 {
+      return 0
+    }
+    k = k + 1
+  }
+  return 1
+}
+
+# ec_check(): the CAP_FFI gate of a nonempty ffi_meta section (after the decode)
+fn ffi_capchk(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64) -> i64 {
+  if (r_globals[defs::G_CAP] & defs::CAP_FFI) == 0 {
+    errs::e_cap(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, defs::CAP_FFI)
+  }
+  return 0
+}
+
+# scan_ffi(): decode Section 5c as `verify_program_core` does (after the link scan, before the
+# effect scan): FfiMetadata::from_bytes, then the CAP_FFI gate
+fn scan_ffi(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64, r_ffi1: region i64, r_ffi2: region i64) -> i64 {
+  var p = 0
+  var k = 0
+  var i = 0
+  var j = 0
+  var q = 0
+  var ver = 0
+  var nl = 0
+  var ni = 0
+  var anyf = 0
+  var fx = 0
+  var fg = 0
+  var sl = 0
+  let nn = r_globals[defs::G_NN]
+  grow(r_ffi1, (nn * 6) + 64)
+  loop {
+    break if !(k < 64)
+    r_ffi1[k] = 0
+    k = k + 1
+  }
+  k = 0 + 0
+  loop {
+    break if !(k < nn)
+    r_ffi1[(k * 6) + 64] = 0
+    k = k + 1
+  }
+  k = 0 + 0
+  r_globals[defs::G_NFI] = 0
+  r_globals[defs::G_NLIB] = 0
+  let fl = r_globals[defs::G_FFL]
+  if fl == 0 {
+    return 0
+  }
+  let fo = r_globals[defs::G_FFOFF]
+  # header (decode_rlff_header)
+  fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(2097152 < fl), "K_S36.off", "K_S36.len")
+  fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(fl < 12), "K_S37.off", "K_S37.len")
+  let h0 = out::b8(r_image, fo)
+  let h1 = out::b8(r_image, fo + 1)
+  let h2 = out::b8(r_image, fo + 2)
+  let h3 = out::b8(r_image, fo + 3)
+  let m0 = h0 == 82
+  let m1 = h1 == 76
+  let m2 = h2 == 70
+  let m3 = h3 == 70
+  let ma = m0 && m1
+  fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(!(ma && (m2 && m3))), "K_S38.off", "K_S38.len")
+  let ver0 = out::b8(r_image, fo + 4)
+  ver = ver0 + 0
+  let vq1 = ver0 == 1
+  fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(!(vq1 || (ver0 == 2))), "K_S39.off", "K_S39.len")
+  let r5 = out::b8(r_image, fo + 5)
+  let r10 = out::b8(r_image, fo + 10)
+  let r11 = out::b8(r_image, fo + 11)
+  fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(0 < ((r5 | r10) | r11)), "K_S40.off", "K_S40.len")
+  let nlv = out::u16(r_image, fo + 6)
+  let niv = out::u16(r_image, fo + 8)
+  let z1 = nlv == 0
+  fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(z1 || (niv == 0)), "K_S41.off", "K_S41.len")
+  fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(4096 < nlv), "K_S42.off", "K_S42.len")
+  fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(4096 < niv), "K_S43.off", "K_S43.len")
+  nl = nlv + 0
+  ni = niv + 0
+  grow(r_ffi2, nl * 2)
+  grow(r_ffi0, ni * 12)
+  # libraries (decode_rlff_lib_entry, then the duplicate check of from_bytes)
+  p = 12 + 0
+  k = 0 + 0
+  loop {
+    break if !(k < nl)
+    let lp2 = p + 2
+    fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(fl < lp2), "K_S44.off", "K_S44.len")
+    let lnlen = out::u16(r_image, fo + p)
+    let lz = lnlen == 0
+    fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(lz || (128 < lnlen)), "K_S45.off", "K_S45.len")
+    let lend = lp2 + lnlen
+    fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(fl < lend), "K_S46.off", "K_S46.len")
+    let loff = fo + lp2
+    fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(lib_ok(r_image, loff, lnlen) == 0), "K_S47.off", "K_S47.len")
+    j = 0 + 0
+    loop {
+      break if !(j < k)
+      let jw = j * 2
+      let jlo = r_ffi2[jw]
+      fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(bytes_eq(r_image, loff, lnlen, jlo, r_ffi2[jw + 1]) == 1), "K_S48.off", "K_S48.len")
+      j = j + 1
+    }
+    let kw = k * 2
+    r_ffi2[kw] = loff
+    r_ffi2[kw + 1] = lnlen
+    p = lend + 0
+    k = k + 1
+  }
+  # imports (decode_rlff_import_record, then the (lib, sym) duplicate check of from_bytes)
+  i = 0 + 0
+  loop {
+    break if !(i < ni)
+    let isv2 = ver == 2
+    fx = 12 + 0
+    if isv2 {
+      fx = 14 + 0
+    }
+    let fend = p + fx
+    let tfei = i64(fl < fend)
+    if isv2 {
+      fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tfei, "K_S49.off", "K_S49.len")
+    } else {
+      fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tfei, "K_S50.off", "K_S50.len")
+    }
+    let ra = fo + p
+    fg = 0 + 0
+    if isv2 {
+      fg = out::u16(r_image, ra + 10) + 0
+      fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(flags_ok(fg) == 0), "K_S51.off", "K_S51.len")
+    }
+    let libi = out::u16(r_image, ra)
+    let arity = out::b8(r_image, ra + 2)
+    let ret = out::b8(r_image, ra + 3)
+    fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(!(libi < nl)), "K_S52.off", "K_S52.len")
+    fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(6 < arity), "K_S53.off", "K_S53.len")
+    fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(2 < ret), "K_S54.off", "K_S54.len")
+    let iw = i * 12
+    q = 0 + 0
+    loop {
+      break if !(q < 6)
+      let pr = out::b8(r_image, (ra + 4) + q)
+      if q < arity {
+        fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(bkind_ok(r_image, ra, arity, q, pr) == 0), "K_S55.off", "K_S55.len")
+      } else {
+        fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(0 < pr), "K_S56.off", "K_S56.len")
+      }
+      r_ffi0[(iw + 4) + q] = pr
+      q = q + 1
+    }
+    if isv2 {
+      sl = out::u16(r_image, ra + 12) + 0
+    } else {
+      sl = out::u16(r_image, ra + 10) + 0
+    }
+    let slz = sl == 0
+    fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(slz || (128 < sl)), "K_S57.off", "K_S57.len")
+    let send = fend + sl
+    fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(fl < send), "K_S58.off", "K_S58.len")
+    let sabs = fo + fend
+    fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(sym_ok(r_image, sabs, sl) == 0), "K_S59.off", "K_S59.len")
+    j = 0 + 0
+    loop {
+      break if !(j < i)
+      let dw = j * 12
+      let dl = r_ffi0[dw + 3]
+      let dso = r_ffi0[dw + 10]
+      let dsl = r_ffi0[dw + 11]
+      let dlm = dl == libi
+      fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(dlm && (bytes_eq(r_image, sabs, sl, dso, dsl) == 1)), "K_S60.off", "K_S60.len")
+      j = j + 1
+    }
+    r_ffi0[iw + 0] = arity
+    r_ffi0[iw + 1] = ret
+    r_ffi0[iw + 2] = fg
+    r_ffi0[iw + 3] = libi
+    r_ffi0[iw + 10] = sabs
+    r_ffi0[iw + 11] = sl
+    anyf = anyf | i64(0 < fg)
+    p = send + 0
+    i = i + 1
+  }
+  # the section ends with the last import, and a v2 payload needs some nonzero import_flags
+  fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(!(fl == p)), "K_S61.off", "K_S61.len")
+  let v2 = ver == 2
+  fbad(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i64(v2 && (anyf == 0)), "K_S62.off", "K_S62.len")
+  r_globals[defs::G_NFI] = ni + 0
+  r_globals[defs::G_NLIB] = nl + 0
+  ffi_capchk(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  return 0
+}
+
+# fid_ok(fid): fid + 1 when `fid` names a function (fid < G_NF), else 0
+fn fid_ok(r_globals: region i64, fid: i64) -> i64 {
+  let v = i64(fid < r_globals[defs::G_NF])
+  return (fid + 1) * v
+}
+
+# mo_of(fid): FN_MAINONLY of function `fid` (0 for a name out of range)
+fn mo_of(r_globals: region i64, r_funcs: region i64, fid: i64) -> i64 {
+  if fid < r_globals[defs::G_NF] {
+    return errs::fn_get(r_funcs, fid, "FN_MAINONLY")
+  }
+  return 0
+}
+
+# ffi_mo(fidx): 1 when FfiCall import `fidx` is main-thread only (out of range, or no worker-safe bit)
+fn ffi_mo(r_globals: region i64, r_ffi0: region i64, fidx: i64) -> i64 {
+  if fidx < r_globals[defs::G_NFI] {
+    return i64((r_ffi0[(fidx * 12) + 2] & 1) == 0)
+  }
+  return 1
+}
+
+# tbl_mo(tid): 1 when some entry of CallTable `tid` is a main-thread-only function (a CallIndirect
+# through the table then reaches FFI). Entries are u32 function ids at G_CDOFF + offset.
+fn tbl_mo(r_image: region u8, r_globals: region i64, r_funcs: region i64, r_cttab: region i64, tid: i64) -> i64 {
+  var k = 0
+  if !(tid < r_globals[defs::G_NCT]) {
+    return 0
+  }
+  let off = ct_get(r_cttab, tid, 2)
+  let cnt = ct_get(r_cttab, tid, 3)
+  let cdo = r_globals[defs::G_CDOFF]
+  k = 0 + 0
+  loop {
+    break if !(k < cnt)
+    if 0 < mo_of(r_globals, r_funcs, out::u32(r_image, ((k * 4) + off) + cdo)) {
+      return 1
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# scan_mainonly(): the fixpoint of propagate_func_has_ffi over the node frames
+fn scan_mainonly(r_image: region u8, r_globals: region i64, r_funcs: region i64, r_cttab: region i64, r_ffi0: region i64) -> i64 {
+  var f = 0
+  var i = 0
+  var hf = 0
+  var chg = 0
+  var cur = 0
+  var dep = 0
+  let nf = r_globals[defs::G_NF]
+  let nn = r_globals[defs::G_NN]
+  loop {
+    break if !(f < nf)
+    r_funcs[(f * defs::FN_SIZE) + "FN_MAINONLY"] = 0
+    f = f + 1
+  }
+  i = 0 + 0
+  loop {
+    break if !(i < nn)
+    if out::n_op(r_image, r_globals, i) == "0x92" {
+      hf = 1 + 0
+    }
+    i = i + 1
+  }
+  if hf == 0 {
+    return 0
+  }
+  loop {
+    chg = 0 + 0
+    cur = 0 + 0
+    dep = 0 + 0
+    i = 0 + 0
+    loop {
+      break if !(i < nn)
+      let op = out::n_op(r_image, r_globals, i)
+      let ia = n_ina(r_image, r_globals, i)
+      let isfn = op == opcode::FUNC
+      if isfn && (dep == 0) {
+        cur = fid_ok(r_globals, ia) + 0
+        dep = 1 + 0
+      } else {
+        let isb1 = op == opcode::BLOCK
+        let isb2 = op == opcode::LOOP
+        let isb3 = op == opcode::IF
+        if (isb1 || isb2) || isb3 {
+          dep = dep + 1
+        } else {
+          if op == opcode::END {
+            if 0 < dep {
+              dep = dep - 1
+            }
+            if dep == 0 {
+              cur = 0 + 0
+            }
+          } else {
+            if 0 < cur {
+              let c = cur - 1
+              let mcz = mo_of(r_globals, r_funcs, c) == 0
+              if op == "0x92" {
+                if (0 < ffi_mo(r_globals, r_ffi0, ia & 65535)) && mcz {
+                  errs::fn_set(r_funcs, c, "FN_MAINONLY", 1)
+                  chg = 1 + 0
+                }
+              }
+              if op == opcode::CALL {
+                if (0 < mo_of(r_globals, r_funcs, ia)) && mcz {
+                  errs::fn_set(r_funcs, c, "FN_MAINONLY", 1)
+                  chg = 1 + 0
+                }
+              }
+              if op == "0x5C" {
+                if (0 < tbl_mo(r_image, r_globals, r_funcs, r_cttab, ia & 65535)) && mcz {
+                  errs::fn_set(r_funcs, c, "FN_MAINONLY", 1)
+                  chg = 1 + 0
+                }
+              }
+            }
+          }
+        }
+      }
+      i = i + 1
+    }
+    break if !(0 < chg)
+  }
+  return 0
+}
+
+# n_ina(i): in_a of node `i`
+fn n_ina(r_image: region u8, r_globals: region i64, i: i64) -> i64 {
+  let base = r_globals[defs::G_NOFF]
+  return out::u32(r_image, (base + (i * 16)) + 8)
+}
+
+# io_mask(): bit i set for every declared region that is Input or Output (role != Plain)
+fn io_mask(r_regdecl: region i64) -> i64 {
+  var i = 0
+  var m = 0
+  i = 0 + 0
+  m = 0 + 0
+  loop {
+    break if !(i < 64)
+    if errs::rd_get(r_regdecl, i, 0) == 1 {
+      if 0 < errs::rd_get(r_regdecl, i, 2) {
+        m = m | errs::bit(i)
+      }
+    }
+    i = i + 1
+  }
+  return m
+}
+
+# ct_get(id, field): field of the dense CallTable `id` (CT_SIZE words per id in region 13)
+fn ct_get(r_cttab: region i64, id: i64, field: i64) -> i64 {
+  return r_cttab[(id * defs::CT_SIZE) + field]
+}

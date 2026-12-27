@@ -1,0 +1,1198 @@
+# rux/vf/vals.rux: the value instructions, sockets and epoll and columnar kernels of the verifier.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use vf.defs
+use vf.errs
+use vf.out
+use vf.regs
+use vf.tabs
+
+const R_CDIDX = 10
+const R_SLICE = 1
+const R_GATHER = 2
+const RC_LIM = 17592186044414
+const CALL_ARG = 65535
+
+data d0 {
+K_N_UCDS = "UnknownConstDataSeg"
+K_N_UARENA = "UnknownArena"
+K_N_MTOK = "MissingArenaToken"
+K_N_UKFFI = "UnknownFfiImport"
+K_S178 = "FfiCall requires proof_idx == 0"
+K_S179 = "FfiCall arg1 provided without arg0"
+K_S180 = "FfiCall arg2 provided without arg1"
+K_S181 = "incompatible CallArg preceding FfiCall"
+K_S182 = "CallArg provided when FfiCall has fewer than 3 arguments"
+K_S183 = "FfiCall argument count does not match FfiImport arity"
+K_S184 = "region column shape field too large"
+K_S185 = "Columnar Kernel Func cannot mix RegionColumn/RegionColumnStore with structured control-flow, call, syscall, or region-resize/scalar-access opcodes"
+K_S186 = "RegionColumn requires proof_idx == 0"
+K_S187 = "RegionColumn is only permitted inside a Func scope"
+K_S188 = "RegionColumn len_node index exceeds u16::MAX"
+K_S189 = "RegionColumn cannot read a region slot already written by RegionColumnStore in the same kernel"
+K_S190 = "RegionColumnStore requires proof_idx == 0"
+K_S191 = "RegionColumnStore is only permitted inside a Func scope"
+K_S192 = "RegionColumnStore cannot write the same region slot more than once in the same kernel"
+K_S193 = "SysSocket/SysSetsockopt requires proof_idx == 0"
+K_S194 = "SysBind/SysConnect/SysGetsockname requires proof_idx == 0"
+K_S195 = "SysListen requires proof_idx == 0"
+K_S196 = "SysAccept requires proof_idx == 0"
+K_S197 = "SysAccept with addr_slot requires an addr_off operand"
+K_S198 = "SysSendTo/SysRecvFrom requires proof_idx == 0"
+K_S199 = "SysSendTo/SysRecvFrom requires an immediately preceding CallArg"
+K_S200 = "SysEpollCreate requires in_b == 0 and proof_idx == 0"
+K_S201 = "SysEpollCtl requires proof_idx == 0"
+K_S202 = "SysEpollCtl requires an immediately preceding CallArg"
+K_S203 = "SysEpollWait requires proof_idx == 0"
+K_S204 = "SysEpollWait requires an immediately preceding CallArg"
+K_S205 = "SysEventfd requires proof_idx == 0"
+K_S206 = "ConstI64 requires proof_idx == 0"
+K_S207 = "LocalGet requires in_b == 0 and proof_idx == 0"
+K_S208 = "LocalSet requires proof_idx == 0"
+K_S209 = "CmpLtU requires proof_idx == 0"
+K_S210 = "integer bitwise/shift/rem opcode requires proof_idx == 0"
+K_S211R = "RoundF32 requires proof_idx == 0"
+K_S211 = "ShrS requires proof_idx == 0"
+K_S212 = "MaskNot requires in_b == 0 and proof_idx == 0"
+K_S213 = "Cast requires in_b == 0 and proof_idx == 0"
+K_S214 = "ConstDataLen requires in_b == 0 and proof_idx == 0"
+K_S231 = "SysArgc requires in_a == 0, in_b == 0, and proof_idx == 0"
+}
+
+# s_ffical(): FfiCall: in_a = ffi_id | arg0 << 16, in_b = arg1 | arg2 << 16 (0xFFFF: absent). The
+# result is the element type of the import's return (I64 for void and I64, F64 for F64).
+fn s_ffical(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  var er = 0
+  var a0 = 0
+  var a1 = 0
+  var a2 = 0
+  var a3 = 0
+  var a4 = 0
+  var a5 = 0
+  var h0 = 0
+  var h1 = 0
+  var h2 = 0
+  var h3 = 0
+  var h4 = 0
+  var h5 = 0
+  regs::ffi_cap(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S178.off", "K_S178.len")
+  let pend = r_globals[defs::G_PEND]
+  r_globals[defs::G_PEND] = 0
+  r_globals[defs::G_FMUT] = 0
+  r_globals[defs::G_FALL] = 0
+  let ia = regs::ina(r_globals)
+  let ib = regs::inb(r_globals)
+  let fid = ia & 65535
+  let r0 = ia >> 16
+  let r1 = ib & 65535
+  let r2 = ib >> 16
+  if !(fid < r_globals[defs::G_NFI]) {
+    errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_N_UKFFI.off", "K_N_UKFFI.len", fid)
+  }
+  let rb = fid * 12
+  let ar = r_ffi0[rb]
+  let isf = r_ffi0[rb + 1] == 2
+  er = defs::E_I64 + 0
+  if isf {
+    er = defs::E_F64 + 0
+  }
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, er)
+  let p0 = !(r0 == 65535)
+  if p0 {
+    a0 = regs::ffi_arg(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, r0) + 0
+    h0 = 1 + 0
+  }
+  let p1 = !(r1 == 65535)
+  if p1 {
+    if !p0 {
+      errs::e_cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_S179.off", "K_S179.len")
+    }
+    a1 = regs::ffi_arg(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, r1) + 0
+    h1 = 1 + 0
+  }
+  let p2 = !(r2 == 65535)
+  if p2 {
+    if !p1 {
+      errs::e_cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_S180.off", "K_S180.len")
+    }
+    a2 = regs::ffi_arg(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, r2) + 0
+    h2 = 1 + 0
+  }
+  if !(pend == 0) {
+    if !(pend == defs::FFI_PEND) {
+      errs::e_cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_S181.off", "K_S181.len")
+    }
+    if !((p0 && p1) && p2) {
+      errs::e_cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_S182.off", "K_S182.len")
+    }
+    a3 = r_globals[defs::G_PA3] + 0
+    h3 = 1 + 0
+    let x4 = r_globals[defs::G_PA4]
+    if !(x4 == 0) {
+      a4 = (x4 - 1) + 0
+      h4 = 1 + 0
+    }
+    let x5 = r_globals[defs::G_PA5]
+    if !(x5 == 0) {
+      a5 = (x5 - 1) + 0
+      h5 = 1 + 0
+    }
+  }
+  if !((((((h0 + h1) + h2) + h3) + h4) + h5) == ar) {
+    errs::e_ffu(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_S183.off", "K_S183.len")
+  }
+  let kb = rb + 4
+  if 0 < ar {
+    regs::ffi_chk(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, r_ffi0[kb], a0)
+  }
+  let kb1 = rb + 5
+  if 1 < ar {
+    regs::ffi_chk(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, r_ffi0[kb1], a1)
+  }
+  let kb2 = rb + 6
+  if 2 < ar {
+    regs::ffi_chk(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, r_ffi0[kb2], a2)
+  }
+  let kb3 = rb + 7
+  if 3 < ar {
+    regs::ffi_chk(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, r_ffi0[kb3], a3)
+  }
+  let kb4 = rb + 8
+  if 4 < ar {
+    regs::ffi_chk(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, r_ffi0[kb4], a4)
+  }
+  let kb5 = rb + 9
+  if 5 < ar {
+    regs::ffi_chk(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, r_ffi0[kb5], a5)
+  }
+  # bytes(k): a constant count is checked against the constant length of buffer k here; a count that is not a
+  # constant is checked by the run-time check the compiler inserts before the call
+  let l0 = regs::bytes_lenof(r_ffi1, a0)
+  let l1 = regs::bytes_lenof(r_ffi1, a1)
+  let l2 = regs::bytes_lenof(r_ffi1, a2)
+  let l3 = regs::bytes_lenof(r_ffi1, a3)
+  let l4 = regs::bytes_lenof(r_ffi1, a4)
+  let l5 = regs::bytes_lenof(r_ffi1, a5)
+  if 0 < ar {
+    if 7 < r_ffi0[kb] {
+      regs::ffi_bytes(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, a0, pickb(i64(r_ffi0[kb] < 11), pick3(r_ffi0[kb] - 8, l0, l1, l2), pick3(r_ffi0[kb] - 11, l3, l4, l5)))
+    }
+  }
+  if 1 < ar {
+    if 7 < r_ffi0[kb1] {
+      regs::ffi_bytes(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, a1, pickb(i64(r_ffi0[kb1] < 11), pick3(r_ffi0[kb1] - 8, l0, l1, l2), pick3(r_ffi0[kb1] - 11, l3, l4, l5)))
+    }
+  }
+  if 2 < ar {
+    if 7 < r_ffi0[kb2] {
+      regs::ffi_bytes(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, a2, pickb(i64(r_ffi0[kb2] < 11), pick3(r_ffi0[kb2] - 8, l0, l1, l2), pick3(r_ffi0[kb2] - 11, l3, l4, l5)))
+    }
+  }
+  if 3 < ar {
+    if 7 < r_ffi0[kb3] {
+      regs::ffi_bytes(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, a3, pickb(i64(r_ffi0[kb3] < 11), pick3(r_ffi0[kb3] - 8, l0, l1, l2), pick3(r_ffi0[kb3] - 11, l3, l4, l5)))
+    }
+  }
+  if 4 < ar {
+    if 7 < r_ffi0[kb4] {
+      regs::ffi_bytes(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, a4, pickb(i64(r_ffi0[kb4] < 11), pick3(r_ffi0[kb4] - 8, l0, l1, l2), pick3(r_ffi0[kb4] - 11, l3, l4, l5)))
+    }
+  }
+  if 5 < ar {
+    if 7 < r_ffi0[kb5] {
+      regs::ffi_bytes(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, a5, pickb(i64(r_ffi0[kb5] < 11), pick3(r_ffi0[kb5] - 8, l0, l1, l2), pick3(r_ffi0[kb5] - 11, l3, l4, l5)))
+    }
+  }
+  return er
+}
+
+# pick3(k, x, y, z): x for k 0, y for k 1, otherwise z
+fn pick3(k: i64, x: i64, y: i64, z: i64) -> i64 {
+  if k == 0 {
+    return x
+  }
+  if k == 1 {
+    return y
+  }
+  return z
+}
+
+# pickb(c, x, y): x when c is 1, otherwise y
+fn pickb(c: i64, x: i64, y: i64) -> i64 {
+  if c == 1 {
+    return x
+  }
+  return y
+}
+
+# mk_rcol(lk, n): the shape code of RegionCol { len_key: lk, max_len: n } (max_len + 1 in bits 0..43)
+fn mk_rcol(r_msg: region u8, r_globals: region i64, lk: i64, n: i64) -> i64 {
+  if "RC_LIM" < n {
+    out::unsup(r_msg, r_globals, "K_S184.off", "K_S184.len", -1)
+  }
+  let m1 = n + 1
+  return (m1 | ((lk + 1) << 44)) | defs::SH_RCOL
+}
+
+# kmix(): a kernel Func may not hold a non-columnar op before the RegionColumn / RegionColumnStore
+fn kmix(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64) -> i64 {
+  if r_globals[defs::G_KNCOL] == 1 {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S185.off", "K_S185.len")
+  }
+  return 0
+}
+
+# klkchk(lk, n): the kernel's len_key (when set) must be `lk`, else ShapeMismatch of the two views
+fn klkchk(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64, lk: i64, p1: i64) -> i64 {
+  let klk = r_globals[defs::G_KLK]
+  if 0 < klk {
+    let ek = klk - 1
+    if !(ek == lk) {
+      let mx = r_globals[defs::G_KLKMAX]
+      let n = tabs::node(r_globals)
+      let left = mk_rcol(r_msg, r_globals, ek, mx)
+      errs::e_shape(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, left, mk_rcol(r_msg, r_globals, lk, p1))
+    }
+  }
+  return 0
+}
+
+# kset(lk, n): the kernel now holds a column view of len_key `lk`, max_len `n` (the first one sets
+# the len_key)
+fn kset(r_globals: region i64, lk: i64, n: i64) -> i64 {
+  r_globals[defs::G_KCOL] = 1
+  if r_globals[defs::G_KLK] == 0 {
+    r_globals[defs::G_KLK] = lk + 1
+    r_globals[defs::G_KLKMAX] = n
+  }
+  return 0
+}
+
+# s_rcol(): RegionColumn: a column view (F64 or BoolMask lanes, 4 or 8 wide) of a declared region
+# inside a Func, with a len node in in_b (0xFFFF: the whole region); only in a columnar kernel
+fn s_rcol(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_funcs: region i64, r_regdecl: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  var lk = 0
+  let n = tabs::node(r_globals)
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  if 0 < regs::proof(r_globals) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S186.off", "K_S186.len")
+  }
+  if !(0 < r_globals[defs::G_CURF]) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S187.off", "K_S187.len")
+  }
+  kmix(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  let s = regs::rdecl(r_image, r_msg, r_globals, r_regdecl, r_linkmeta, r_ffi0, regs::ina(r_globals))
+  regs::foot(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, s)
+  let el = regs::relem(r_regdecl, s)
+  let isf = el == defs::E_F64
+  if !(isf || (el == defs::E_MASK)) {
+    errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, defs::E_F64, el)
+  }
+  let ne = r_globals[defs::G_ELEM]
+  if !(ne == el) {
+    errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, el, ne)
+  }
+  let mxr = errs::rd_max(r_regdecl, s)
+  let w = r_globals[defs::G_WIDTH]
+  let w4 = w == 4
+  if !(w4 || (w == 8)) {
+    errs::e_shape(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, mk_rcol(r_msg, r_globals, "CALL_ARG", mxr), 0)
+  }
+  regs::rread(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
+  let rb = regs::inb(r_globals)
+  if rb == "CALL_ARG" {
+    lk = "CALL_ARG" + 0
+  } else {
+    let lm = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, rb)
+    tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::m_elem(r_meta, lm), defs::E_I64)
+    let ls = regs::m_shape(r_shape, lm)
+    if !(ls == 0) {
+      errs::e_shape(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, 0, ls)
+    }
+    if "CALL_ARG" < rb {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S188.off", "K_S188.len")
+    }
+    lk = rb + 0
+  }
+  let bit = errs::bit(s)
+  if !((r_globals[defs::G_KWM] & bit) == 0) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S189.off", "K_S189.len")
+  }
+  klkchk(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, lk, mxr)
+  kset(r_globals, lk, mxr)
+  r_globals[defs::G_MSHP] = mk_rcol(r_msg, r_globals, lk, mxr)
+  r_globals[defs::G_MORG] = 0
+  return el
+}
+
+# s_rcst(): RegionColumnStore: writes a RegionCol value (same len_key) to a region slot once per
+# kernel; the slot is written in place (mut_bits), the value has the region's element type
+fn s_rcst(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_funcs: region i64, r_regdecl: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  var lk = 0
+  let n = tabs::node(r_globals)
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  if 0 < regs::proof(r_globals) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S190.off", "K_S190.len")
+  }
+  if !(0 < r_globals[defs::G_CURF]) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S191.off", "K_S191.len")
+  }
+  kmix(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  let ina = regs::ina(r_globals)
+  let slot = ina & 65535
+  let lenr = ina >> 16
+  let s = regs::rdecl(r_image, r_msg, r_globals, r_regdecl, r_linkmeta, r_ffi0, slot)
+  regs::foot(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, s)
+  let el = regs::relem(r_regdecl, s)
+  let isf = el == defs::E_F64
+  if !(isf || (el == defs::E_MASK)) {
+    errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, defs::E_F64, el)
+  }
+  regs::rmut(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
+  if lenr == "CALL_ARG" {
+    lk = "CALL_ARG" + 0
+  } else {
+    let lm = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, lenr)
+    tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::m_elem(r_meta, lm), defs::E_I64)
+    let ls = regs::m_shape(r_shape, lm)
+    if !(ls == 0) {
+      errs::e_shape(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, 0, ls)
+    }
+    lk = lenr + 0
+  }
+  let vm = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::inb(r_globals))
+  let ve = tabs::m_elem(r_meta, vm)
+  if !(ve == el) {
+    errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, el, ve)
+  }
+  let ne = r_globals[defs::G_ELEM]
+  if !(ne == el) {
+    errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, el, ne)
+  }
+  let mxr = errs::rd_max(r_regdecl, s)
+  let w = r_globals[defs::G_WIDTH]
+  let w4 = w == 4
+  if !(w4 || (w == 8)) {
+    errs::e_shape(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, mk_rcol(r_msg, r_globals, lk, mxr), 0)
+  }
+  let vs = regs::m_shape(r_shape, vm)
+  let vk2 = (vs >> 61) == 2
+  let vlk2 = (vs >> 44) & 131071
+  if !(vk2 && (vlk2 == (lk + 1))) {
+    errs::e_shape(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, mk_rcol(r_msg, r_globals, lk, mxr), vs)
+  }
+  klkchk(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, lk, mxr)
+  let bit = errs::bit(s)
+  if !((r_globals[defs::G_KWM] & bit) == 0) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S192.off", "K_S192.len")
+  }
+  kset(r_globals, lk, mxr)
+  r_globals[defs::G_KWM] = r_globals[defs::G_KWM] | bit
+  r_globals[defs::G_MSHP] = 0
+  r_globals[defs::G_MORG] = 0
+  return 0
+}
+
+# s_sock(): SysSocket / SysSetsockopt: three I64 operands (domain, type, flags for SysSocket;
+# the same layout for SysSetsockopt)
+fn s_sock(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S193.off", "K_S193.len")
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  let ia = regs::ina(r_globals)
+  let ib = regs::inb(r_globals)
+  let ra = ia & 65535
+  let rb = ia >> 16
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ra, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, rb, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ib, defs::E_I64)
+  return defs::E_I64
+}
+
+# s_bind(w): SysBind (w = 0) / SysConnect (w = 1) read the address region, SysGetsockname
+# (w = 2) writes it; in_a = fd | slot << 16, in_b = off | len << 16
+fn s_bind(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_funcs: region i64, r_regdecl: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64, w: i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S194.off", "K_S194.len")
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  let ia = regs::ina(r_globals)
+  let ib = regs::inb(r_globals)
+  let fd = ia & 65535
+  let sl = ia >> 16
+  let ao = ib & 65535
+  let al = ib >> 16
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, fd, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ao, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, al, defs::E_I64)
+  let s = regs::rdecl(r_image, r_msg, r_globals, r_regdecl, r_linkmeta, r_ffi0, sl)
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, regs::relem(r_regdecl, s), defs::E_U8)
+  regs::foot(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, s)
+  if w == 2 {
+    regs::rmut(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
+  } else {
+    regs::rread(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
+  }
+  return defs::E_I64
+}
+
+# s_listen(): SysListen: two I64 operands (fd, backlog)
+fn s_listen(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S195.off", "K_S195.len")
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  let ia = regs::ina(r_globals)
+  let ib = regs::inb(r_globals)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ia, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ib, defs::E_I64)
+  return defs::E_I64
+}
+
+# s_accept(): SysAccept: in_a = fd | addr_slot << 16, in_b = addr_off | flags << 16; the
+# address region (when named) is written
+fn s_accept(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_funcs: region i64, r_regdecl: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S196.off", "K_S196.len")
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  let ia = regs::ina(r_globals)
+  let ib = regs::inb(r_globals)
+  let fd = ia & 65535
+  let sl = ia >> 16
+  let ao = ib & 65535
+  let fl = ib >> 16
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, fd, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, fl, defs::E_I64)
+  if sl == defs::SENT {
+    if !(ao == defs::SENT) {
+      regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ao, defs::E_I64)
+    }
+  } else {
+    if ao == defs::SENT {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S197.off", "K_S197.len")
+    }
+    regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ao, defs::E_I64)
+    let s = regs::rdecl(r_image, r_msg, r_globals, r_regdecl, r_linkmeta, r_ffi0, sl)
+    tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, regs::relem(r_regdecl, s), defs::E_U8)
+    regs::foot(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, s)
+    regs::rmut(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
+  }
+  return defs::E_I64
+}
+
+# s_sendrecv(w): SysSendTo (w = 0) / SysRecvFrom (w = 1). The CallArg before it (pending 4 or 5)
+# names the optional address region in G_PADDR (-1 for none). in_a = fd | buf_slot << 16,
+# in_b = buf_off | buf_len << 16; the buffer is read (send) or written (recv).
+fn s_sendrecv(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_funcs: region i64, r_regdecl: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64, w: i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S198.off", "K_S198.len")
+  let p = r_globals[defs::G_PEND]
+  let ad = r_globals[defs::G_PADDR]
+  r_globals[defs::G_PEND] = 0
+  if !(p == (w + 4)) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S199.off", "K_S199.len")
+  }
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  let ia = regs::ina(r_globals)
+  let ib = regs::inb(r_globals)
+  let fd = ia & 65535
+  let bs = ia >> 16
+  let bo = ib & 65535
+  let bl = ib >> 16
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, fd, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, bo, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, bl, defs::E_I64)
+  let snd = w == 0
+  let s = regs::rdecl(r_image, r_msg, r_globals, r_regdecl, r_linkmeta, r_ffi0, bs)
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, regs::relem(r_regdecl, s), defs::E_U8)
+  regs::foot(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, s)
+  if snd {
+    regs::rread(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
+  } else {
+    regs::rmut(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
+  }
+  if (-1) < ad {
+    let s2 = regs::rdecl(r_image, r_msg, r_globals, r_regdecl, r_linkmeta, r_ffi0, ad)
+    tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, regs::relem(r_regdecl, s2), defs::E_U8)
+    regs::foot(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, s2)
+    if snd {
+      regs::rread(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s2)
+    } else {
+      regs::rmut(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s2)
+    }
+  }
+  return defs::E_I64
+}
+
+# s_epc(): SysEpollCreate: in_a = flags, in_b = 0, proof_idx = 0
+fn s_epc(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::nobp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S200.off", "K_S200.len")
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, regs::ina(r_globals), defs::E_I64)
+  return defs::E_I64
+}
+
+# s_epctl(): SysEpollCtl (pending 6): in_a = epfd | op << 16, in_b = event operand
+fn s_epctl(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S201.off", "K_S201.len")
+  let p = r_globals[defs::G_PEND]
+  r_globals[defs::G_PEND] = 0
+  if !(p == 6) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S202.off", "K_S202.len")
+  }
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  let ia = regs::ina(r_globals)
+  let ib = regs::inb(r_globals)
+  let ep = ia & 65535
+  let eo = ia >> 16
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ep, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, eo, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ib, defs::E_I64)
+  return defs::E_I64
+}
+
+# s_epw(): SysEpollWait (pending 7): in_a = epfd | out_slot << 16, in_b = timeout operand;
+# the events region (i64) is written
+fn s_epw(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_funcs: region i64, r_regdecl: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S203.off", "K_S203.len")
+  let p = r_globals[defs::G_PEND]
+  r_globals[defs::G_PEND] = 0
+  if !(p == 7) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S204.off", "K_S204.len")
+  }
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  let ia = regs::ina(r_globals)
+  let ib = regs::inb(r_globals)
+  let ep = ia & 65535
+  let os = ia >> 16
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ep, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ib, defs::E_I64)
+  let s = regs::rdecl(r_image, r_msg, r_globals, r_regdecl, r_linkmeta, r_ffi0, os)
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, regs::relem(r_regdecl, s), defs::E_I64)
+  regs::foot(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, s)
+  regs::rmut(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
+  return defs::E_I64
+}
+
+# s_evfd(): SysEventfd (CAP_NET): in_a = initval, in_b = flags, both I64 scalars; the value is the
+# eventfd's VFD (I64)
+fn s_evfd(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  regs::cap_need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 64)
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S205.off", "K_S205.len")
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  let ia = regs::ina(r_globals)
+  let ib = regs::inb(r_globals)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ia, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ib, defs::E_I64)
+  return defs::E_I64
+}
+
+# set_const(c): the node's value is the constant `c` (and `c` bounds it when c >= 0)
+fn set_const(r_globals: region i64, c: i64) -> i64 {
+  r_globals[defs::G_MCONST] = c
+  if c < 0 {
+    r_globals[defs::G_MFLAGS] = defs::M_CONST
+    return 0
+  }
+  r_globals[defs::G_MUB] = c
+  r_globals[defs::G_MFLAGS] = defs::M_CONST | defs::M_UB
+  return 0
+}
+
+fn s_consti64(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S206.off", "K_S206.len")
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  let a = regs::ina(r_globals)
+  set_const(r_globals, a | (regs::inb(r_globals) << 32))
+  return defs::E_I64
+}
+
+fn s_localget(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::nobp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S207.off", "K_S207.len")
+  let slot = regs::ina(r_globals)
+  let n = tabs::node(r_globals)
+  if !(slot < 64) {
+    errs::e_slot(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, 1, slot)
+  }
+  let init = r_globals[defs::G_LINIT]
+  if (init & errs::bit(slot)) == 0 {
+    errs::e_slot(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, 2, slot)
+  }
+  let ty = r_globals[slot + defs::G_LT]
+  if ty == 0 {
+    errs::e_slot(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, 2, slot)
+  }
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ty)
+  return ty
+}
+
+fn s_localset(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S208.off", "K_S208.len")
+  let v = regs::ge(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, regs::inb(r_globals))
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, v)
+  let slot = regs::ina(r_globals)
+  let n = tabs::node(r_globals)
+  if !(slot < 64) {
+    errs::e_slot(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, 1, slot)
+  }
+  let ta = slot + defs::G_LT
+  let ty = r_globals[ta]
+  if ty == 0 {
+    r_globals[ta] = v
+  } else {
+    if !(ty == v) {
+      errs::e_lt(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, slot, ty, v)
+    }
+  }
+  let init = r_globals[defs::G_LINIT]
+  r_globals[defs::G_LINIT] = init | errs::bit(slot)
+  return v
+}
+
+# f64_pair(a, b): the operand types of the F64 path of Add / CmpGt (the error
+# names the integer type when the first operand is an integer)
+fn f64_pair(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64, a: i64, b: i64) -> i64 {
+  let fa = a == defs::E_F64
+  if fa && (b == defs::E_F64) {
+    return 0
+  }
+  let n = tabs::node(r_globals)
+  if regs::is_int(a) == 1 {
+    errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, a, b)
+  }
+  if fa {
+    errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, defs::E_F64, b)
+  }
+  errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, defs::E_F64, a)
+  return 0
+}
+
+# s_arith(): Add / Sub / Mul / Div
+fn s_arith(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  let a = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::ina(r_globals))
+  let b = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::inb(r_globals))
+  let ea = tabs::m_elem(r_meta, a)
+  let eb = tabs::m_elem(r_meta, b)
+  let ia = regs::is_int(ea)
+  let same = ea == eb
+  if (ia == 1) && same {
+    regs::scalar_only(r_msg, r_globals, r_shape, a)
+    regs::scalar_only(r_msg, r_globals, r_shape, b)
+    tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ea)
+    return ea
+  }
+  f64_pair(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ea, eb)
+  let sa = regs::m_shape(r_shape, a)
+  r_globals[defs::G_MSHP] = regs::unify(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, sa, regs::m_shape(r_shape, b))
+  return defs::E_F64
+}
+
+# s_cmp(): CmpGt / CmpLt / CmpEq
+fn s_cmp(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  let a = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::ina(r_globals))
+  let b = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::inb(r_globals))
+  let ea = tabs::m_elem(r_meta, a)
+  let eb = tabs::m_elem(r_meta, b)
+  let ia = regs::is_int(ea)
+  let same = ea == eb
+  if (ia == 1) && same {
+    regs::scalar_only(r_msg, r_globals, r_shape, a)
+    regs::scalar_only(r_msg, r_globals, r_shape, b)
+    tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_MASK)
+    return defs::E_MASK
+  }
+  f64_pair(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ea, eb)
+  let sa = regs::m_shape(r_shape, a)
+  r_globals[defs::G_MSHP] = regs::unify(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, sa, regs::m_shape(r_shape, b))
+  return defs::E_MASK
+}
+
+# both(a, b, e): ElementTypeMismatch { e, first operand that is not `e` }
+fn both(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64, a: i64, b: i64, e: i64) -> i64 {
+  let n = tabs::node(r_globals)
+  if !(a == e) {
+    errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, e, a)
+  }
+  if !(b == e) {
+    errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, e, b)
+  }
+  return 0
+}
+
+# s_bin(e): both operands must be `e`
+fn s_bin(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64, e: i64) -> i64 {
+  let a = regs::ge(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, regs::ina(r_globals))
+  both(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, a, regs::ge(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, regs::inb(r_globals)), e)
+  return 0
+}
+
+# s_binv(e): Min / Max / MaskAnd / MaskOr: both operands must be `e`; the shapes unify
+fn s_binv(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64, e: i64) -> i64 {
+  let a = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::ina(r_globals))
+  let b = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::inb(r_globals))
+  let ea = tabs::m_elem(r_meta, a)
+  both(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ea, tabs::m_elem(r_meta, b), e)
+  let sa = regs::m_shape(r_shape, a)
+  r_globals[defs::G_MSHP] = regs::unify(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, sa, regs::m_shape(r_shape, b))
+  return 0
+}
+
+# s_arin(): ArenaInput: the arena must exist, the token must be a read lease of it, and the
+# arena must not be u8; the value is a column of the arena's length
+fn s_arin(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64) -> i64 {
+  var exp = 0
+  let ina = regs::ina(r_globals)
+  if !(ina < r_globals[defs::G_NA]) {
+    errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_N_UARENA.off", "K_N_UARENA.len", ina)
+  }
+  exp = ina + 0
+  if 65535 < ina {
+    exp = 65535 + 0
+  }
+  let tok = r_globals[defs::G_TOK]
+  let pure = (tok >> 30) == 0
+  if pure || (!(((tok >> 16) & 16383) == exp)) {
+    errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_N_MTOK.off", "K_N_MTOK.len", exp)
+  }
+  let el = arena_lane(r_image, ina) >> 4
+  if el == defs::E_U8 {
+    errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), defs::E_F64, defs::E_U8)
+  }
+  r_globals[defs::G_MSHP] = arena_cnt(r_image, ina) + 1
+  r_globals[defs::G_MORG] = exp + 1
+  return el
+}
+
+# s_arsl(): ArenaSlice: the SliceBounds proof must bound the source arena
+fn s_arsl(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  var eff = 0
+  var wl = 0
+  let a = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::ina(r_globals))
+  let se = tabs::m_elem(r_meta, a)
+  let ss = regs::m_shape(r_shape, a)
+  let so1 = regs::m_orgr(r_shape, a)
+  let pi = regs::proof(r_globals)
+  if pi == 0 {
+    errs::e_noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals))
+  }
+  let np = r_globals[defs::G_NP]
+  let wl0 = 255 < np
+  wl = np + 0
+  if wl0 {
+    wl = 255 + 0
+  }
+  if wl < pi {
+    errs::e_noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals))
+  }
+  let pk = pi - 1
+  let nr = !(out::p_rule(r_image, r_globals, pk) == "R_SLICE")
+  let lo = out::p_lo(r_image, r_globals, pk)
+  let hi = out::p_hi(r_image, r_globals, pk)
+  let tgt = out::p_target(r_image, r_globals, pk)
+  if nr || (hi < lo) {
+    errs::e_noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals))
+  }
+  let so = so1 - 1
+  if !(so == tgt) {
+    errs::e_ptam(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), tgt, so)
+  }
+  let tc = arena_cnt(r_image, tgt)
+  eff = tc + 0
+  if 0 < ss {
+    let sn = ss - 1
+    if sn < tc {
+      eff = sn + 0
+    }
+  }
+  if eff < hi {
+    errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), pi, hi, eff)
+  }
+  r_globals[defs::G_MSHP] = (hi - lo) + 1
+  r_globals[defs::G_MORG] = tgt + 1
+  return se
+}
+
+# s_arm(): ArenaMutate: the arena must exist, the token must be a consume of that arena (its
+# mutability and version are checked in step()), the value must have the arena's element type
+# and its shape must unify with the arena's column; the node's value is the new arena contents
+# (origin: the arena). A program with a Func never reaches here with a token (step() rejects it).
+fn s_arm(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  let n = tabs::node(r_globals)
+  let ina = regs::ina(r_globals)
+  if !(ina < r_globals[defs::G_NA]) {
+    errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, "K_N_UARENA.off", "K_N_UARENA.len", ina)
+  }
+  let tok = r_globals[defs::G_TOK]
+  let tm = tok >> 30
+  let tid2 = (tok >> 16) & 16383
+  let t1 = tm == 2
+  if !(t1 && (tid2 == ina)) {
+    errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, "K_N_MTOK.off", "K_N_MTOK.len", ina)
+  }
+  let ael = arena_lane(r_image, ina) >> 4
+  let b = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::inb(r_globals))
+  let eb = tabs::m_elem(r_meta, b)
+  if !(ael == eb) {
+    errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, ael, eb)
+  }
+  let sa = arena_cnt(r_image, ina) + 1
+  r_globals[defs::G_MSHP] = regs::unify(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, sa, regs::m_shape(r_shape, b))
+  r_globals[defs::G_MORG] = ina + 1
+  return eb
+}
+
+# s_fc(): FilterCompact: the mask (in_a) must be a BoolMask; its shape and the value's (in_b) unify;
+# the value is compacted over the mask node (no origin)
+fn s_fc(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  let n = tabs::node(r_globals)
+  let ra = regs::ina(r_globals)
+  let a = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, ra)
+  let b = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::inb(r_globals))
+  let ea = tabs::m_elem(r_meta, a)
+  if !(ea == defs::E_MASK) {
+    errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, defs::E_MASK, ea)
+  }
+  let sa = regs::m_shape(r_shape, a)
+  r_globals[defs::G_MSHP] = regs::fc_shape(r_msg, r_globals, regs::unify(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, sa, regs::m_shape(r_shape, b)), ra)
+  r_globals[defs::G_MORG] = 0
+  return tabs::m_elem(r_meta, b)
+}
+
+# s_gather(): Gather (target[index]): the node's GatherIndexInBounds proof (node-relative, in the
+# active window) must exist and be of that rule with bound_hi > 0; its target must be the origin
+# arena of the source, its witness the index node, and bound_hi must not exceed the source's
+# length (its column length, at most the arena's). The value has the index's shape and the
+# source's element type, and no origin.
+fn s_gather(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_funcs: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  let n = tabs::node(r_globals)
+  let a = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::ina(r_globals))
+  let rb = regs::inb(r_globals)
+  let b = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, rb)
+  let k = regs::proof(r_globals)
+  if k == 0 {
+    errs::e_noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n)
+  }
+  let pi = errs::rproof(r_globals, r_funcs, k)
+  if pi < 0 {
+    errs::e_noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n)
+  }
+  let rgn = !(out::p_rule(r_image, r_globals, pi) == "R_GATHER")
+  let hi = out::p_hi(r_image, r_globals, pi)
+  if rgn || (hi == 0) {
+    errs::e_noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n)
+  }
+  let tg = out::p_target(r_image, r_globals, pi)
+  let og = regs::m_orgr(r_shape, a)
+  if !(og == (tg + 1)) {
+    errs::e_ptam(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, tg, og - 1)
+  }
+  let w = out::p_wit(r_image, r_globals, pi)
+  if !(w == rb) {
+    errs::e_pwit(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, w, rb)
+  }
+  var eff = 0
+  let tc = arena_cnt(r_image, tg)
+  eff = tc + 0
+  let sa = regs::m_shape(r_shape, a)
+  if 0 < sa {
+    let sn = sa - 1
+    if sn < tc {
+      eff = sn + 0
+    }
+  }
+  if eff < hi {
+    errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, hi, eff)
+  }
+  r_globals[defs::G_MSHP] = regs::m_shape(r_shape, b)
+  r_globals[defs::G_MORG] = 0
+  return tabs::m_elem(r_meta, a)
+}
+
+# s_reduce(): ReduceSum / ReduceMax / ReduceMin: an F64 column reduces to an F64 scalar
+fn s_reduce(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::m_elem(r_meta, regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::ina(r_globals))), defs::E_F64)
+  return defs::E_F64
+}
+
+# s_minmax(): Min / Max
+fn s_minmax(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  s_binv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, defs::E_F64)
+  return defs::E_F64
+}
+
+# s_maskbin(): MaskAnd / MaskOr
+fn s_maskbin(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  s_binv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, defs::E_MASK)
+  return defs::E_MASK
+}
+
+# s_fma(): Fma, with b and c packed in in_b
+fn s_fma(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  let a = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::ina(r_globals))
+  let ib = regs::inb(r_globals)
+  let b = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, ib & 65535)
+  let c = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, ib >> 16)
+  let ea = tabs::m_elem(r_meta, a)
+  let eb = tabs::m_elem(r_meta, b)
+  let ec = tabs::m_elem(r_meta, c)
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ea, defs::E_F64)
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, eb, defs::E_F64)
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ec, defs::E_F64)
+  let sa = regs::m_shape(r_shape, a)
+  let sb = regs::m_shape(r_shape, b)
+  let sc = regs::m_shape(r_shape, c)
+  r_globals[defs::G_MSHP] = regs::unify(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, regs::unify(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, sa, sb), sc)
+  return defs::E_F64
+}
+
+# s_unary(): Abs / Sqrt / Floor / Ceil / Ln / Exp
+fn s_unary(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  let a = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::ina(r_globals))
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::m_elem(r_meta, a), defs::E_F64)
+  r_globals[defs::G_MSHP] = regs::m_shape(r_shape, a)
+  return defs::E_F64
+}
+
+fn s_roundf32(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S211R.off", "K_S211R.len")
+  let a = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::ina(r_globals))
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::m_elem(r_meta, a), defs::E_F64)
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_F64)
+  return defs::E_F64
+}
+
+fn s_cmpltu(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S209.off", "K_S209.len")
+  s_bin(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, defs::E_I64)
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_MASK)
+  return defs::E_MASK
+}
+
+# s_bits(): Rem / BitAnd / BitOr / BitXor / Shl / ShrU
+fn s_bits(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S210.off", "K_S210.len")
+  let pa = regs::opnd(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::ina(r_globals))
+  let a = tabs::m_elem(r_meta, pa)
+  let pb = regs::opnd(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::inb(r_globals))
+  let b = tabs::m_elem(r_meta, pb)
+  let i1 = regs::is_int(a) == 1
+  if !(i1 && (a == b)) {
+    let n = tabs::node(r_globals)
+    if i1 {
+      errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, a, b)
+    }
+    errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, defs::E_I64, a)
+  }
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, a)
+  let isand = r_globals[defs::G_OP] == opcode::BITAND
+  if isand && (a == defs::E_I64) {
+    and_bound(r_globals, r_meta, pa, pb)
+  }
+  return a
+}
+
+# and_bound(a, b): BitAnd with a non-negative constant operand is bounded by it
+fn and_bound(r_globals: region i64, r_meta: region i64, a: i64, b: i64) -> i64 {
+  var ub = 0
+  var has = 0
+  ub = 0 + 0
+  has = 0 + 0
+  if (errs::m_flags(r_meta, a) & defs::M_CONST) == defs::M_CONST {
+    let va = errs::m_const(r_meta, a)
+    if (-1) < va {
+      ub = va + 0
+      has = 1 + 0
+    }
+  }
+  if (errs::m_flags(r_meta, b) & defs::M_CONST) == defs::M_CONST {
+    let vb = errs::m_const(r_meta, b)
+    if (-1) < vb {
+      let first = has == 0
+      if first || (vb < ub) {
+        ub = vb + 0
+      }
+      has = 1 + 0
+    }
+  }
+  if has == 1 {
+    r_globals[defs::G_MUB] = ub
+    r_globals[defs::G_MFLAGS] = defs::M_UB
+  }
+  return 0
+}
+
+fn s_shrs(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S211.off", "K_S211.len")
+  s_bin(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, defs::E_I64)
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  return defs::E_I64
+}
+
+fn s_masknot(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::nobp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S212.off", "K_S212.len")
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, regs::ina(r_globals), defs::E_MASK)
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_MASK)
+  return defs::E_MASK
+}
+
+fn s_cast(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::nobp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S213.off", "K_S213.len")
+  let s = regs::ge(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, regs::ina(r_globals))
+  tabs::wid(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  let d = r_globals[defs::G_ELEM]
+  let si = s == defs::E_I64
+  let su = s == defs::E_U8
+  let sf = s == defs::E_F64
+  let sm = s == defs::E_MASK
+  let di = d == defs::E_I64
+  let du = d == defs::E_U8
+  let df = d == defs::E_F64
+  let p1 = si && du
+  let p2 = su && di
+  let p3 = sf && di
+  let p4 = sf && du
+  let p5 = si && df
+  let p6 = su && df
+  let p7 = sm && di
+  let q1 = p1 || p2
+  let q2 = p3 || p4
+  let q3 = p5 || p6
+  let q4 = q1 || q2
+  if !(q4 || (q3 || p7)) {
+    errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), d, s)
+  }
+  return d
+}
+
+fn s_selzero(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  let m = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::ina(r_globals))
+  let v = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::inb(r_globals))
+  let em = tabs::m_elem(r_meta, m)
+  let ev = tabs::m_elem(r_meta, v)
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, em, defs::E_MASK)
+  let sm = regs::m_shape(r_shape, m)
+  r_globals[defs::G_MSHP] = regs::unify(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, sm, regs::m_shape(r_shape, v))
+  return ev
+}
+
+# s_ringenq(): RingEnqueue (0x30): the value of in_a, published to the hardware ring (CAP_NET_RING
+# is bit 0). The result keeps the source's shape, element and origin (verifier.rs, RingEnqueue).
+fn s_ringenq(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  if (r_globals[defs::G_CAP] & 1) == 0 {
+    errs::e_capv(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), 1)
+  }
+  let v = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::ina(r_globals))
+  let ev = tabs::m_elem(r_meta, v)
+  r_globals[defs::G_MSHP] = regs::m_shape(r_shape, v)
+  r_globals[defs::G_MORG] = regs::m_orgr(r_shape, v)
+  return ev
+}
+
+fn s_assert(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  let v = regs::gv(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, regs::ina(r_globals))
+  let ev = tabs::m_elem(r_meta, v)
+  r_globals[defs::G_MSHP] = regs::m_shape(r_shape, v)
+  r_globals[defs::G_MORG] = regs::m_orgr(r_shape, v)
+  return ev
+}
+
+# cdseg(): the segment named by in_a; returns its length
+fn cdseg(r_image: region u8, r_msg: region u8, r_globals: region i64, r_cdata: region i64, r_linkmeta: region i64, r_ffi0: region i64) -> i64 {
+  let s = regs::ina(r_globals)
+  if !(s < r_globals[defs::G_NSEG]) {
+    errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_N_UCDS.off", "K_N_UCDS.len", s)
+  }
+  return tabs::sg_get(r_cdata, s, 2)
+}
+
+fn s_cdlen(r_image: region u8, r_msg: region u8, r_globals: region i64, r_cdata: region i64, r_linkmeta: region i64, r_ffi0: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::nobp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S214.off", "K_S214.len")
+  let l = cdseg(r_image, r_msg, r_globals, r_cdata, r_linkmeta, r_ffi0)
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  set_const(r_globals, l)
+  return defs::E_I64
+}
+
+fn s_cdload(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_funcs: region i64, r_cdata: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  let len = cdseg(r_image, r_msg, r_globals, r_cdata, r_linkmeta, r_ffi0)
+  let ix = regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, regs::inb(r_globals), defs::E_I64)
+  let e = r_globals[defs::G_ELEM]
+  let isu = e == defs::E_U8
+  let bad = !(isu || (e == defs::E_I64))
+  let n = tabs::node(r_globals)
+  if bad {
+    errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, defs::E_U8, e)
+  }
+  tabs::wid(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  let k = regs::proof(r_globals)
+  if k == 0 {
+    return e
+  }
+  let pi = errs::rproof(r_globals, r_funcs, k)
+  if pi < 0 {
+    errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, 0, len)
+  }
+  let hi = out::p_hi(r_image, r_globals, pi)
+  let rule = out::p_rule(r_image, r_globals, pi)
+  let tg = out::p_target(r_image, r_globals, pi)
+  let lo = out::p_lo(r_image, r_globals, pi)
+  let w = out::p_wit(r_image, r_globals, pi)
+  let seg = regs::ina(r_globals)
+  let c1 = rule == "R_CDIDX"
+  let c2 = tg == seg
+  let c3 = (lo | w) == 0
+  let c4 = 0 < hi
+  let c5 = !(len < hi)
+  let a1 = c1 && c2
+  if !((a1 && (c3 && c4)) && c5) {
+    errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, hi, len)
+  }
+  if (errs::m_flags(r_meta, ix) & defs::M_UB) == 0 {
+    errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, hi, len)
+  }
+  let ub = errs::m_ub(r_meta, ix)
+  let end = ub + errs::elem_bytes(e)
+  let f1 = !(ub < hi)
+  if f1 || (hi < end) {
+    errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, hi, len)
+  }
+  return e
+}
+
+fn s_argc(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  let a = regs::ina(r_globals)
+  let b = regs::inb(r_globals)
+  let p = regs::proof(r_globals)
+  if 0 < ((a | b) | p) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S231.off", "K_S231.len")
+  }
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  return defs::E_I64
+}
+
+# arena_cnt(a) / arena_lane(a): element count (u32) and TypeLane byte of arena `a`
+fn arena_cnt(r_image: region u8, p0: i64) -> i64 {
+  return out::u32(r_image, (p0 * 16) + 68)
+}
+
+fn arena_lane(r_image: region u8, p0: i64) -> i64 {
+  return out::b8(r_image, (p0 * 16) + 72)
+}

@@ -1,0 +1,1189 @@
+# rux/vf/ctl.rux: the structured control flow, functions, tasks and system calls of the verifier.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use vf.defs
+use vf.errs
+use vf.load
+use vf.out
+use vf.regs
+use vf.tabs
+
+# proof rules
+const R_BLOCKSIG = 3
+const R_LOOPBOUND = 4
+const G_CDEP = 207
+const G_CUNI = 208
+const K_BLOCK = 2
+const K_IF = 4
+const K_IFELSE = 5
+const F_TSTEPS = 17
+
+data d0 {
+K_N_UFN = "UnknownFunction"
+K_N_UARENA = "UnknownArena"
+K_N_IMMUT = "ImmutableArenaMutation"
+K_N_FTW = "FfiInTaskWorker { func_id: "
+K_DB_CHAIN = "a call chain from a function with @depth is deeper than its bound"
+K_S232 = "SysArgv requires proof_idx == 0"
+K_S233 = "SysRead requires proof_idx == 0"
+K_S234 = "SysWrite requires proof_idx == 0"
+K_S235 = "SysExit requires in_b == 0 and proof_idx == 0"
+K_FEX = "FailExit requires in_a == 0, in_b == 0, and proof_idx == 0"
+K_S236 = "path-mode SysStat CallArg requires path_off, path_len, and flags operands"
+K_S237 = "SysSendTo/SysRecvFrom CallArg with addr_slot requires addr_off and addr_len operands"
+K_S238 = "SysOpenAt requires proof_idx == 0"
+K_S239 = "SysOpenAt requires an immediately preceding CallArg"
+K_S240 = "SysClose requires in_b == 0 and proof_idx == 0"
+K_S241 = "SysClockGettime requires in_b == 0 and proof_idx == 0"
+K_S242 = "SysStat requires proof_idx == 0"
+K_S243 = "path-mode SysStat requires an immediately preceding CallArg"
+K_S244 = "TaskSpawn requires proof_idx == 0"
+K_S245 = "TaskSpawn arg1 provided without arg0"
+K_S246 = "incompatible CallArg preceding TaskSpawn"
+K_S247 = "CallArg provided when TaskSpawn has fewer than 2 arguments"
+K_S248 = "TaskSpawn argument count does not match worker FuncSig arity"
+K_S249 = "TaskSpawn worker function must not access Input/Output regions, have pre_leased!=0, or require pre_owned on min_len>0 regions"
+K_S250 = "TaskJoin requires in_b == 0 and proof_idx == 0"
+K_S251 = "TaskSelf/SysCpuCount requires in_a == 0, in_b == 0, and proof_idx == 0"
+K_S252 = "Block header requires in_a == 0 and in_b == 0"
+K_S253 = "Loop header requires in_a == 0 and in_b == 0"
+K_S254 = "If header requires in_b == 0"
+K_S255 = "Else requires proof_idx == 0"
+K_S256 = "Else without matching If"
+K_S257 = "duplicate Else in If block"
+K_S258 = "Else is only valid inside an If block"
+K_S259 = "Else for value-returning If requires in_b == 1 and in_a == then_result"
+K_S260 = "void Else requires in_a == 0 and in_b == 0"
+K_S261 = "End for void Func requires in_a == 0 and in_b == 0"
+K_S262 = "End for non-void Func requires in_b == 1 and in_a == result, or unreachable void End"
+K_S263 = "non-void Func may fall through without returning a value"
+K_S264 = "value-returning If requires an Else branch"
+K_S265 = "End for value-returning block requires in_b == 1 and in_a == result"
+K_S266 = "void End requires in_a == 0 and in_b == 0"
+K_S267 = "End requires proof_idx == 0"
+K_S268 = "End without matching open block"
+K_S269 = "Br relative depth exceeds open control stack"
+K_S270 = "BrIf relative depth exceeds open control stack"
+K_S271 = "Br cannot target a Func scope; use Return"
+K_S272 = "BrIf cannot target a Func scope; use Return"
+K_S273 = "Br cannot target value-returning block; use typed locals for early exits"
+K_S274 = "BrIf cannot target value-returning block; use typed locals for early exits"
+K_S275 = "Br requires in_b == 0 and proof_idx == 0"
+K_S276 = "BrIf requires proof_idx == 0"
+K_S277 = "Func node must have proof_idx == 0"
+K_S278 = "Func requires in_b == 0"
+K_S279 = "Func cannot be nested inside an open control scope"
+K_S280 = "imported function cannot define a Func body"
+K_S281 = "Func ids must be dense and declared in ascending order 0..N"
+K_S282 = "Return requires in_b == 0 and proof_idx == 0"
+K_S283 = "Return is only valid inside a Func"
+K_S284 = "void Return requires in_a == 0"
+K_S285 = "CallArg requires proof_idx == 0"
+K_S286 = "CallArg is only valid inside a Func"
+K_S287 = "CallArg requires a valid relative operand in in_a (arg2)"
+K_S288 = "CallArg in_b (arg3) must be a valid relative operand or 0xFFFF sentinel"
+K_S289 = "CallArg must immediately precede Call, CallIndirect, TaskSpawn, FfiCall, SysOpenAt, SysStat, SysSendTo, SysRecvFrom, SysEpollCtl, or SysEpollWait"
+}
+
+# s_io(w): SysArgv (w = 0, mutates), SysRead (w = 1, mutates), SysWrite (w = 2, reads);
+# in_a = first operand | slot << 16, in_b = offset | length << 16
+fn s_io(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_funcs: region i64, r_regdecl: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64, w: i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  if w == 0 {
+    regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S232.off", "K_S232.len")
+  }
+  if w == 1 {
+    regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S233.off", "K_S233.len")
+  }
+  let a2 = w == 2
+  if a2 {
+    regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S234.off", "K_S234.len")
+  }
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  let ia = regs::ina(r_globals)
+  let ib = regs::inb(r_globals)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ia & 65535, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ib & 65535, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ib >> 16, defs::E_I64)
+  let s = regs::rdecl(r_image, r_msg, r_globals, r_regdecl, r_linkmeta, r_ffi0, ia >> 16)
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, regs::relem(r_regdecl, s), defs::E_U8)
+  regs::foot(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, s)
+  if a2 {
+    regs::rread(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
+    return defs::E_I64
+  }
+  regs::rmut(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
+  return defs::E_I64
+}
+
+fn s_exit(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::nobp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S235.off", "K_S235.len")
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, regs::ina(r_globals), defs::E_I64)
+  r_globals[defs::G_REACH] = 0
+  return 0
+}
+
+# s_failexit(): FailExit, the exit 63 of a failed contract: no operand, no capability, bottom typestate
+fn s_failexit(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  let a = regs::ina(r_globals)
+  let b = regs::inb(r_globals)
+  let p = regs::proof(r_globals)
+  if 0 < ((a | b) | p) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_FEX.off", "K_FEX.len")
+  }
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  r_globals[defs::G_REACH] = 0
+  return 0
+}
+
+# i64op(raw): operand `raw` must be an I64 value
+fn i64op(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64, raw: i64) -> i64 {
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, raw, defs::E_I64)
+  return 0
+}
+
+# i64opt(raw): like i64op, but the 0xFFFF sentinel means "absent"
+fn i64opt(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64, raw: i64) -> i64 {
+  if raw == defs::SENT {
+    return 0
+  }
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, raw, defs::E_I64)
+  return 0
+}
+
+# ca_sys(next): CallArg before SysOpenAt / SysStat; returns 1 when handled
+fn ca_sys(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64, next: i64) -> i64 {
+  let ia = regs::ina(r_globals)
+  let ib = regs::inb(r_globals)
+  let alo = ia & 65535
+  let ahi = ia >> 16
+  if next == "0x72" {
+    let blo = ib & 65535
+    let bhi = ib >> 16
+    i64op(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, alo)
+    i64op(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ahi)
+    i64op(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, blo)
+    i64op(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, bhi)
+    r_globals[defs::G_PEND] = 2
+    r_globals[defs::G_PNODE] = tabs::node(r_globals)
+    return 1
+  }
+  if next == "0x76" {
+    let n0 = tabs::node(r_globals)
+    if (load::n_ina(r_image, r_globals, n0 + 1) >> 16) == defs::SENT {
+      i64opt(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, alo)
+      i64opt(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ahi)
+      i64opt(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ib)
+    } else {
+      let s1 = alo == defs::SENT
+      let s2 = ahi == defs::SENT
+      let s3 = ib == defs::SENT
+      if (s1 || s2) || s3 {
+        tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S236.off", "K_S236.len")
+      }
+      i64op(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, alo)
+      i64op(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ahi)
+      i64op(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ib)
+    }
+    r_globals[defs::G_PEND] = 3
+    r_globals[defs::G_PNODE] = n0
+    return 1
+  }
+  let issend = next == "0x80"
+  if issend || (next == "0x81") {
+    let dslot = ia & 65535
+    let doff = ia >> 16
+    if dslot == defs::SENT {
+      if !(doff == defs::SENT) {
+        regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, doff, defs::E_I64)
+      }
+      if !(ib == defs::SENT) {
+        regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ib, defs::E_I64)
+      }
+      r_globals[defs::G_PADDR] = -1
+    } else {
+      if doff == defs::SENT {
+        tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S237.off", "K_S237.len")
+      }
+      regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, doff, defs::E_I64)
+      if ib == defs::SENT {
+        tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S237.off", "K_S237.len")
+      }
+      regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ib, defs::E_I64)
+      r_globals[defs::G_PADDR] = dslot
+    }
+    r_globals[defs::G_PEND] = next - 124
+    r_globals[defs::G_PNODE] = tabs::node(r_globals)
+    return 1
+  }
+  let ise1 = next == "0x83"
+  if ise1 || (next == "0x84") {
+    regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ia, defs::E_I64)
+    regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, ib, defs::E_I64)
+    r_globals[defs::G_PEND] = next - 125
+    r_globals[defs::G_PNODE] = tabs::node(r_globals)
+    return 1
+  }
+  return 0
+}
+
+# path_region(slot): a u8 region read as a path
+fn path_region(r_image: region u8, r_msg: region u8, r_globals: region i64, r_funcs: region i64, r_regdecl: region i64, r_linkmeta: region i64, r_ffi0: region i64, slot: i64) -> i64 {
+  let s = regs::rdecl(r_image, r_msg, r_globals, r_regdecl, r_linkmeta, r_ffi0, slot)
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, regs::relem(r_regdecl, s), defs::E_U8)
+  regs::foot(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, s)
+  regs::rread(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
+  return 0
+}
+
+fn s_openat(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_funcs: region i64, r_regdecl: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S238.off", "K_S238.len")
+  let p = r_globals[defs::G_PEND]
+  r_globals[defs::G_PEND] = 0
+  if !(p == 2) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S239.off", "K_S239.len")
+  }
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  i64op(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, regs::ina(r_globals))
+  path_region(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0, regs::inb(r_globals))
+  return defs::E_I64
+}
+
+# s_fd1(w): SysClose (w = 0) / SysClockGettime (w = 1): one I64 operand
+fn s_fd1(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64, w: i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  if w == 0 {
+    regs::nobp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S240.off", "K_S240.len")
+  } else {
+    regs::nobp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S241.off", "K_S241.len")
+  }
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  i64op(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, regs::ina(r_globals))
+  return defs::E_I64
+}
+
+fn s_stat(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_funcs: region i64, r_regdecl: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S242.off", "K_S242.len")
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  let ia = regs::ina(r_globals)
+  let ib = regs::inb(r_globals)
+  let fdn = ia & 65535
+  let ps = ia >> 16
+  let os = ib & 65535
+  let oo = ib >> 16
+  let fd = ps == defs::SENT
+  let p = r_globals[defs::G_PEND]
+  r_globals[defs::G_PEND] = 0
+  let pm = !fd
+  if pm && (!(p == 3)) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S243.off", "K_S243.len")
+  }
+  i64op(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, fdn)
+  i64op(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, oo)
+  if pm {
+    path_region(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0, ps)
+  }
+  let s = regs::rdecl(r_image, r_msg, r_globals, r_regdecl, r_linkmeta, r_ffi0, os)
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, regs::relem(r_regdecl, s), defs::E_I64)
+  regs::foot(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, s)
+  regs::rmut(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
+  return defs::E_I64
+}
+
+# minz_mask(): bit i set for every declared region with min_len > 0
+fn minz_mask(r_regdecl: region i64) -> i64 {
+  var i = 0
+  var m = 0
+  i = 0 + 0
+  m = 0 + 0
+  loop {
+    break if !(i < 64)
+    if errs::rd_get(r_regdecl, i, 0) == 1 {
+      if 0 < errs::rd_get(r_regdecl, i, 3) {
+        m = m | errs::bit(i)
+      }
+    }
+    i = i + 1
+  }
+  return m
+}
+
+# s_tspawn(): TaskSpawn: in_a = worker function, in_b = arg0 | arg1 << 16 (or 0xFFFF), optional CallArg
+# before it (pending 1) supplies arg2 and arg3. The worker takes I64 params and returns I64, and its
+# region footprint must not touch Input/Output regions, pre-leased regions or owned min_len > 0 regions.
+fn s_tspawn(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_funcs: region i64, r_regdecl: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  var argc = 0
+  var e0 = 0
+  var e1 = 0
+  var e2 = 0
+  var e3 = 0
+  regs::cap_need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 520)
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S244.off", "K_S244.len")
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  let tg = regs::ina(r_globals)
+  let unk = !(tg < r_globals[defs::G_NF])
+  let n = tabs::node(r_globals)
+  if unk {
+    errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, "K_N_UFN.off", "K_N_UFN.len", tg)
+  }
+  let ret = errs::fn_get(r_funcs, tg, defs::FN_RET)
+  if 0 < ret {
+    if !(ret == defs::E_I64) {
+      errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, defs::E_I64, ret)
+    }
+  }
+  let ar = errs::fn_get(r_funcs, tg, defs::FN_ARITY)
+  let ps = errs::fn_get(r_funcs, tg, defs::FN_PARAMS)
+  let p0 = ps & 15
+  let p1 = (ps >> 4) & 15
+  let p2 = (ps >> 8) & 15
+  let p3 = (ps >> 12) & 15
+  let a0i = 0 < ar
+  if a0i {
+    tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, p0, defs::E_I64)
+  }
+  let a1i = 1 < ar
+  if a1i {
+    tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, p1, defs::E_I64)
+  }
+  let a2i = 2 < ar
+  if a2i {
+    tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, p2, defs::E_I64)
+  }
+  let a3i = 3 < ar
+  if a3i {
+    tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, p3, defs::E_I64)
+  }
+  let pend = r_globals[defs::G_PEND]
+  r_globals[defs::G_PEND] = 0
+  let b = regs::inb(r_globals)
+  let r0 = b & 65535
+  let r1 = b >> 16
+  argc = 0 + 0
+  e0 = 0 + 0
+  e1 = 0 + 0
+  e2 = 0 + 0
+  e3 = 0 + 0
+  if !(r0 == defs::SENT) {
+    e0 = regs::ge(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, r0)
+    argc = 1 + 0
+  }
+  if !(r1 == defs::SENT) {
+    if argc == 0 {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S245.off", "K_S245.len")
+    }
+    e1 = regs::ge(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, r1)
+    argc = 2 + 0
+  }
+  if !(pend == 0) {
+    if !(pend == 1) {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S246.off", "K_S246.len")
+    }
+    if !(argc == 2) {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S247.off", "K_S247.len")
+    }
+    argc = 3 + 0
+    e2 = r_globals[defs::G_PA2]
+    let a3 = r_globals[defs::G_PA3]
+    e3 = a3 + 0
+    if 0 < a3 {
+      argc = 4 + 0
+    }
+  }
+  if !(argc == ar) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S248.off", "K_S248.len")
+  }
+  if a0i {
+    tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, e0, p0)
+  }
+  if a1i {
+    tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, e1, p1)
+  }
+  if a2i {
+    tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, e2, p2)
+  }
+  if a3i {
+    tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, e3, p3)
+  }
+  if 0 < load::mo_of(r_globals, r_funcs, tg) {
+    errs::e_f1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, "K_N_FTW.off", "K_N_FTW.len", tg)
+  }
+  let dom = errs::fn_get(r_funcs, tg, defs::FN_DOM)
+  let pre_o = errs::fn_get(r_funcs, tg, defs::FN_PREO)
+  let pre_l = errs::fn_get(r_funcs, tg, defs::FN_PREL)
+  let io = load::io_mask(r_regdecl)
+  let mz = minz_mask(r_regdecl)
+  let c1 = (dom & io) != 0
+  let c2 = pre_l != 0
+  let c3 = (pre_o & mz) != 0
+  if (c1 || c2) || c3 {
+    errs::e_reff(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, tg, "K_S249.off", "K_S249.len")
+  }
+  return defs::E_I64
+}
+
+# s_tjoin(): TaskJoin: in_a = handle (I64), in_b = 0
+fn s_tjoin(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  regs::cap_need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 520)
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::nobp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S250.off", "K_S250.len")
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, regs::ina(r_globals), defs::E_I64)
+  return defs::E_I64
+}
+
+# s_tself(): TaskSelf (0x8F) and SysCpuCount (0x90), CAP_TASK: in_a = in_b = proof_idx = 0; the
+# value is I64
+fn s_tself(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64) -> i64 {
+  regs::cap_need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 512)
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  let a = regs::ina(r_globals)
+  let b = regs::inb(r_globals)
+  let p = regs::proof(r_globals)
+  if 0 < ((a | b) | p) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S251.off", "K_S251.len")
+  }
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
+  return defs::E_I64
+}
+
+# block_sig(t): BlockSig proof of a Block / If header into frame `t` (F_RES / F_RLANE)
+fn block_sig(r_image: region u8, r_msg: region u8, r_globals: region i64, r_ctl: region i64, r_funcs: region i64, r_linkmeta: region i64, r_ffi0: region i64, t: i64) -> i64 {
+  let k = regs::proof(r_globals)
+  if k == 0 {
+    return 0
+  }
+  let n = tabs::node(r_globals)
+  let pi = errs::rproof(r_globals, r_funcs, k)
+  if pi < 0 {
+    errs::e_noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n)
+  }
+  let hi = out::p_hi(r_image, r_globals, pi)
+  if !(out::p_rule(r_image, r_globals, pi) == "R_BLOCKSIG") {
+    errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, hi, 0)
+  }
+  let w = out::p_wit(r_image, r_globals, pi)
+  if 0 < w {
+    if 255 < w {
+      errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, w, 0)
+    }
+    let we = w >> 4
+    let ww = w & 15
+    let ve = out::valid_elem(we)
+    let w1 = ww == 1
+    let w4 = ww == 4
+    let w8 = ww == 8
+    let vw = (w1 || w4) || w8
+    let bade = ve == 0
+    if bade || (!vw) {
+      errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, w, 0)
+    }
+    if !w1 {
+      errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, w, 1)
+    }
+    let le = r_globals[defs::G_ELEM]
+    let lw = r_globals[defs::G_WIDTH]
+    if !(((le << 4) | lw) == w) {
+      errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, we, le)
+    }
+    errs::cf_set(r_ctl, t, defs::F_RES, we)
+    errs::cf_set(r_ctl, t, defs::F_RLANE, w)
+  }
+  let tg = out::p_target(r_image, r_globals, pi)
+  let lo = out::p_lo(r_image, r_globals, pi)
+  if 0 < ((tg | lo) | hi) {
+    if !(tg < r_globals[defs::G_NA]) {
+      errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, "K_N_UARENA.off", "K_N_UARENA.len", tg)
+    }
+    if hi < lo {
+      errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, hi, lo)
+    }
+    if 65535 < lo {
+      errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, lo, 65535)
+    }
+    if 65535 < hi {
+      errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, hi, 65535)
+    }
+    let d_av = r_globals[tg + defs::G_AVER]
+    let d_immut = (d_av >> 16) == 0
+    if (lo < hi) && d_immut {
+      errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, "K_N_IMMUT.off", "K_N_IMMUT.len", tg)
+    }
+    if regs::reach(r_globals) == 1 {
+      let d_live = d_av & 65535
+      if !(d_live == lo) {
+        errs::e_stale(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, tg, lo, d_live)
+      }
+    }
+    errs::cf_set(r_ctl, t, defs::F_DA, tg + 1)
+    errs::cf_set(r_ctl, t, defs::F_DX, hi)
+    errs::cf_set(r_ctl, t, defs::F_BRJOIN, 1)
+  }
+  return 0
+}
+
+# hdr_ab(off, len): InvalidControlFlow(msg) unless in_a == 0 and in_b == 0
+fn hdr_ab(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64, off: i64, len: i64) -> i64 {
+  let a = regs::ina(r_globals)
+  if 0 < (a | regs::inb(r_globals)) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, off, len)
+  }
+  return 0
+}
+
+fn s_block(r_image: region u8, r_msg: region u8, r_globals: region i64, r_ctl: region i64, r_funcs: region i64, r_linkmeta: region i64, r_ffi0: region i64, r_arenaver: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  hdr_ab(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S252.off", "K_S252.len")
+  block_sig(r_image, r_msg, r_globals, r_ctl, r_funcs, r_linkmeta, r_ffi0, regs::push_frame(r_globals, r_ctl, r_arenaver, "K_BLOCK"))
+  return 0
+}
+
+fn s_loop(r_image: region u8, r_msg: region u8, r_globals: region i64, r_ctl: region i64, r_funcs: region i64, r_linkmeta: region i64, r_ffi0: region i64, r_arenaver: region i64) -> i64 {
+  var lb = 0
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  hdr_ab(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S253.off", "K_S253.len")
+  let k = regs::proof(r_globals)
+  let n = tabs::node(r_globals)
+  if k == 0 {
+    if (r_globals[defs::G_CAP] & defs::CAP_DIVERGE) == 0 {
+      errs::e_cap(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, defs::CAP_DIVERGE)
+    }
+  } else {
+    let pi = errs::rproof(r_globals, r_funcs, k)
+    if pi < 0 {
+      errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, 0, 1000000)
+    }
+    let hi = out::p_hi(r_image, r_globals, pi)
+    let rule = out::p_rule(r_image, r_globals, pi)
+    let tg = out::p_target(r_image, r_globals, pi)
+    let lo = out::p_lo(r_image, r_globals, pi)
+    let w = out::p_wit(r_image, r_globals, pi)
+    let c1 = rule == "R_LOOPBOUND"
+    let c2 = ((tg | lo) | w) == 0
+    let c3 = 0 < hi
+    let c4 = !(1000000 < hi)
+    let a1 = c1 && c2
+    if !(a1 && (c3 && c4)) {
+      errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, hi, 1000000)
+    }
+    lb = hi + 0
+  }
+  regs::push_frame(r_globals, r_ctl, r_arenaver, defs::K_LOOP)
+  errs::cf_set(r_ctl, errs::top(r_globals), defs::F_LOOPB, lb)
+  r_globals[defs::G_INLOOP] = tabs::node(r_globals) + 1
+  return 0
+}
+
+fn s_if(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_ctl: region i64, r_funcs: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64, r_arenaver: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  if 0 < regs::inb(r_globals) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S254.off", "K_S254.len")
+  }
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, regs::ina(r_globals), defs::E_MASK)
+  let t = regs::push_frame(r_globals, r_ctl, r_arenaver, "K_IF")
+  errs::cf_set(r_ctl, t, defs::F_BRJOIN, 1)
+  block_sig(r_image, r_msg, r_globals, r_ctl, r_funcs, r_linkmeta, r_ffi0, t)
+  return 0
+}
+
+fn s_else(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_scope: region i64, r_ctl: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64, r_arenaver: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S255.off", "K_S255.len")
+  let t = errs::top(r_globals)
+  if t < 0 {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S256.off", "K_S256.len")
+  }
+  let kind = errs::cf_get(r_ctl, t, defs::F_KIND)
+  if kind == "K_IFELSE" {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S257.off", "K_S257.len")
+  }
+  if !(kind == "K_IF") {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S258.off", "K_S258.len")
+  }
+  cost_else(r_globals, r_ctl, t)
+  let res = errs::cf_get(r_ctl, t, defs::F_RES)
+  let a = regs::ina(r_globals)
+  let b = regs::inb(r_globals)
+  if 0 < res {
+    if !(b == 1) {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S259.off", "K_S259.len")
+    }
+    regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, a, res)
+  } else {
+    if 0 < (a | b) {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S260.off", "K_S260.len")
+    }
+  }
+  regs::seal(r_globals, r_meta, r_scope, r_ctl, t)
+  if regs::reach(r_globals) == 1 {
+    regs::join_cur(r_image, r_msg, r_globals, r_ctl, r_linkmeta, r_ffi0, r_arenaver, t)
+  }
+  errs::cf_set(r_ctl, t, defs::F_KIND, "K_IFELSE")
+  regs::restore(r_globals, r_ctl, r_arenaver, t)
+  r_globals[defs::G_REACH] = errs::cf_get(r_ctl, t, defs::F_EREACH)
+  return 0
+}
+
+# end_value(t): result checks of an End that closes frame `t`; returns the End's type
+fn end_value(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_ctl: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64, t: i64) -> i64 {
+  let kind = errs::cf_get(r_ctl, t, defs::F_KIND)
+  let res = errs::cf_get(r_ctl, t, defs::F_RES)
+  let a = regs::ina(r_globals)
+  let b = regs::inb(r_globals)
+  let abnz = 0 < (a | b)
+  if kind == defs::K_FUNC {
+    if res == 0 {
+      if abnz {
+        tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S261.off", "K_S261.len")
+      }
+      return 0
+    }
+    if b == 1 {
+      tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, res)
+      regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, a, res)
+      return 0
+    }
+    if abnz {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S262.off", "K_S262.len")
+    }
+    if regs::reach(r_globals) == 1 {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S263.off", "K_S263.len")
+    }
+    return 0
+  }
+  if 0 < res {
+    if kind == "K_IF" {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S264.off", "K_S264.len")
+    }
+    if !(b == 1) {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S265.off", "K_S265.len")
+    }
+    let tl = errs::cf_get(r_ctl, t, defs::F_RLANE)
+    let le = r_globals[defs::G_ELEM]
+    let lw = r_globals[defs::G_WIDTH]
+    if !(((le << 4) | lw) == tl) {
+      errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), res, le)
+    }
+    regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, a, res)
+    return res
+  }
+  if abnz {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S266.off", "K_S266.len")
+  }
+  return 0
+}
+
+# exit_state(t): leave a Block / If frame through its recorded exits
+fn exit_state(r_globals: region i64, r_ctl: region i64, r_arenaver: region i64, t: i64) -> i64 {
+  if errs::cf_get(r_ctl, t, defs::F_HASEXIT) == 1 {
+    let er = errs::cf_get(r_ctl, t, defs::F_EREACH)
+    r_globals[defs::G_REACH] = er
+    if er == 1 {
+      regs::ar_load(r_globals, r_arenaver, t, 64)
+    } else {
+      regs::ar_load(r_globals, r_arenaver, t, 0)
+    }
+    r_globals[defs::G_LINIT] = errs::cf_get(r_ctl, t, defs::F_XINIT)
+    r_globals[defs::G_ROWN] = errs::cf_get(r_ctl, t, defs::F_XOWN)
+    r_globals[defs::G_RLEASE] = errs::cf_get(r_ctl, t, defs::F_XLEASE)
+    return 0
+  }
+  r_globals[defs::G_REACH] = 0
+  regs::restore(r_globals, r_ctl, r_arenaver, t)
+  return 0
+}
+
+fn s_end(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_scope: region i64, r_ctl: region i64, r_funcs: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64, r_arenaver: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S267.off", "K_S267.len")
+  let t = errs::top(r_globals)
+  if t < 0 {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S268.off", "K_S268.len")
+  }
+  let out = end_value(r_image, r_msg, r_globals, r_meta, r_ctl, r_linkmeta, r_shape, r_ffi0, r_ffi1, t)
+  r_globals[defs::G_CSP] = t
+  regs::seal(r_globals, r_meta, r_scope, r_ctl, t)
+  let kind = errs::cf_get(r_ctl, t, defs::F_KIND)
+  cost_end(r_image, r_msg, r_globals, r_ctl, r_funcs, r_linkmeta, r_ffi0, t, kind)
+  let r = regs::reach(r_globals)
+  let re = r == 1
+  let un = r == 0
+  if kind == "K_BLOCK" {
+    if errs::cf_get(r_ctl, t, defs::F_BRJOIN) == 0 {
+      if un {
+        regs::restore(r_globals, r_ctl, r_arenaver, t)
+      }
+      return out
+    }
+    if re {
+      regs::join_cur(r_image, r_msg, r_globals, r_ctl, r_linkmeta, r_ffi0, r_arenaver, t)
+    }
+    exit_state(r_globals, r_ctl, r_arenaver, t)
+    return out
+  }
+  if kind == defs::K_LOOP {
+    r_globals[defs::G_INLOOP] = errs::cf_get(r_ctl, t, defs::F_PREVLOOP)
+    if re {
+      regs::loop_inv(r_image, r_msg, r_globals, r_ctl, r_linkmeta, r_ffi0, r_arenaver, t)
+    } else {
+      regs::restore(r_globals, r_ctl, r_arenaver, t)
+    }
+    return out
+  }
+  if kind == defs::K_FUNC {
+    let fid = r_globals[defs::G_CURF] - 1
+    regs::post_check(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, fid)
+    func_done(r_globals, fid)
+    return out
+  }
+  if re {
+    regs::join_cur(r_image, r_msg, r_globals, r_ctl, r_linkmeta, r_ffi0, r_arenaver, t)
+  }
+  let isif = kind == "K_IF"
+  let both = isif && (errs::cf_get(r_ctl, t, defs::F_EREACH) == 1)
+  regs::ar_load(r_globals, r_arenaver, t, 0)
+  if both {
+    let ei = errs::cf_get(r_ctl, t, defs::F_EINIT)
+    let eo = errs::cf_get(r_ctl, t, defs::F_EOWN)
+    regs::join(r_image, r_msg, r_globals, r_ctl, r_linkmeta, r_ffi0, r_arenaver, t, ei, eo, errs::cf_get(r_ctl, t, defs::F_ELEASE))
+  }
+  exit_state(r_globals, r_ctl, r_arenaver, t)
+  return out
+}
+
+# func_done(fid): close the current function
+fn func_done(r_globals: region i64, fid: i64) -> i64 {
+  var i = 0
+  r_globals[defs::G_CURF] = 0
+  loop {
+    break if !(i < 64)
+    r_globals[i + defs::G_LT] = 0
+    i = i + 1
+  }
+  r_globals[defs::G_LINIT] = 0
+  r_globals[defs::G_ROWN] = 0
+  r_globals[defs::G_RLEASE] = 0
+  r_globals[defs::G_INLOOP] = 0
+  r_globals[defs::G_REACH] = 1
+  r_globals[defs::G_DONE] = r_globals[defs::G_DONE] + 1
+  r_globals[defs::G_LASTF] = fid + 1
+  r_globals[defs::G_LASTS] = r_globals[defs::G_FSTART]
+  return 0
+}
+
+# br_target(depth, which): frame index of a Br / BrIf target (which 0 = Br, 1 = BrIf)
+fn br_target(r_image: region u8, r_msg: region u8, r_globals: region i64, r_ctl: region i64, r_linkmeta: region i64, r_ffi0: region i64, r_arenaver: region i64, depth: i64, which: i64) -> i64 {
+  let csp = r_globals[defs::G_CSP]
+  let out = !(depth < csp)
+  let isbr = which == 0
+  if out {
+    if isbr {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S269.off", "K_S269.len")
+    }
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S270.off", "K_S270.len")
+  }
+  let t = (csp - 1) - depth
+  let kind = errs::cf_get(r_ctl, t, defs::F_KIND)
+  if kind == defs::K_FUNC {
+    if isbr {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S271.off", "K_S271.len")
+    }
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S272.off", "K_S272.len")
+  }
+  if 0 < errs::cf_get(r_ctl, t, defs::F_RES) {
+    if isbr {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S273.off", "K_S273.len")
+    }
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S274.off", "K_S274.len")
+  }
+  if regs::reach(r_globals) == 0 {
+    return t
+  }
+  if kind == defs::K_LOOP {
+    regs::loop_inv(r_image, r_msg, r_globals, r_ctl, r_linkmeta, r_ffi0, r_arenaver, t)
+    return t
+  }
+  errs::cf_set(r_ctl, t, defs::F_BRJOIN, 1)
+  regs::join_cur(r_image, r_msg, r_globals, r_ctl, r_linkmeta, r_ffi0, r_arenaver, t)
+  return t
+}
+
+fn s_br(r_image: region u8, r_msg: region u8, r_globals: region i64, r_ctl: region i64, r_linkmeta: region i64, r_ffi0: region i64, r_arenaver: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::nobp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S275.off", "K_S275.len")
+  br_target(r_image, r_msg, r_globals, r_ctl, r_linkmeta, r_ffi0, r_arenaver, regs::ina(r_globals), 0)
+  r_globals[defs::G_REACH] = 0
+  return 0
+}
+
+fn s_brif(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_ctl: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64, r_arenaver: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S276.off", "K_S276.len")
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, regs::ina(r_globals), defs::E_MASK)
+  br_target(r_image, r_msg, r_globals, r_ctl, r_linkmeta, r_ffi0, r_arenaver, regs::inb(r_globals), 1)
+  return 0
+}
+
+fn s_func(r_image: region u8, r_msg: region u8, r_globals: region i64, r_ctl: region i64, r_funcs: region i64, r_linkmeta: region i64, r_ffi0: region i64, r_arenaver: region i64) -> i64 {
+  var i = 0
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  let fid = regs::ina(r_globals)
+  let n = tabs::node(r_globals)
+  if 0 < regs::proof(r_globals) {
+    errs::e_fsig(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, fid, "K_S277.off", "K_S277.len")
+  }
+  if 0 < regs::inb(r_globals) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S278.off", "K_S278.len")
+  }
+  let csp = r_globals[defs::G_CSP]
+  if 0 < (csp | r_globals[defs::G_CURF]) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S279.off", "K_S279.len")
+  }
+  let known = fid < r_globals[defs::G_NF]
+  if known {
+    if errs::fn_get(r_funcs, fid, defs::FN_IMPORT) == 1 {
+      errs::e_fsig(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, fid, "K_S280.off", "K_S280.len")
+    }
+  }
+  if !(fid == r_globals[defs::G_NEXTF]) {
+    errs::e_fsig(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, fid, "K_S281.off", "K_S281.len")
+  }
+  if !known {
+    errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, "K_N_UFN.off", "K_N_UFN.len", fid)
+  }
+  let ret = errs::fn_get(r_funcs, fid, defs::FN_RET)
+  if 0 < ret {
+    tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ret)
+  }
+  let ar = errs::fn_get(r_funcs, fid, defs::FN_ARITY)
+  let ps = errs::fn_get(r_funcs, fid, defs::FN_PARAMS)
+  r_globals[defs::G_LINIT] = 0
+  loop {
+    break if !(i < 64)
+    r_globals[i + defs::G_LT] = 0
+    i = i + 1
+  }
+  i = 0 + 0
+  loop {
+    break if !(i < ar)
+    let pe = (ps >> (i * 4)) & 15
+    r_globals[i + defs::G_LT] = pe
+    let init = r_globals[defs::G_LINIT]
+    r_globals[defs::G_LINIT] = init | errs::bit(i)
+    i = i + 1
+  }
+  r_globals[defs::G_ROWN] = errs::fn_get(r_funcs, fid, defs::FN_PREO)
+  r_globals[defs::G_RLEASE] = errs::fn_get(r_funcs, fid, defs::FN_PREL)
+  r_globals[defs::G_INLOOP] = 0
+  r_globals[defs::G_REACH] = 1
+  let f1 = fid + 1
+  r_globals[defs::G_KCOL] = 0
+  r_globals[defs::G_KNCOL] = 0
+  r_globals[defs::G_KLK] = 0
+  r_globals[defs::G_KLKMAX] = 0
+  r_globals[defs::G_KWM] = 0
+  cost_reset(r_globals)
+  r_globals[defs::G_CURF] = f1
+  r_globals[defs::G_FSTART] = n
+  advance_next(r_globals, r_funcs, f1)
+  errs::cf_set(r_ctl, regs::push_frame(r_globals, r_ctl, r_arenaver, defs::K_FUNC), defs::F_RES, ret)
+  return 0
+}
+
+# advance_next(id): G_NEXTF = first id >= `id` that is not imported
+fn advance_next(r_globals: region i64, r_funcs: region i64, p0: i64) -> i64 {
+  var id = 0
+  id = p0 + 0
+  let nf = r_globals[defs::G_NF]
+  loop {
+    break if !(id < nf)
+    break if errs::fn_get(r_funcs, id, defs::FN_IMPORT) == 0
+    id = id + 1
+  }
+  r_globals[defs::G_NEXTF] = id
+  return 0
+}
+
+fn s_return(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_funcs: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::nobp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S282.off", "K_S282.len")
+  let cf = r_globals[defs::G_CURF]
+  if cf == 0 {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S283.off", "K_S283.len")
+  }
+  let fid = cf - 1
+  let ret = errs::fn_get(r_funcs, fid, defs::FN_RET)
+  let a = regs::ina(r_globals)
+  if 0 < ret {
+    regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, a, ret)
+  } else {
+    if 0 < a {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S284.off", "K_S284.len")
+    }
+  }
+  regs::post_check(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, fid)
+  r_globals[defs::G_REACH] = 0
+  return 0
+}
+
+fn s_callarg(r_image: region u8, r_msg: region u8, r_globals: region i64, r_meta: region i64, r_linkmeta: region i64, r_shape: region i64, r_ffi0: region i64, r_ffi1: region i64) -> i64 {
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  let n = tabs::node(r_globals)
+  let nn = r_globals[defs::G_NN]
+  let n1 = n + 1
+  let has = n1 < nn
+  r_globals[defs::G_E1] = 0
+  if has {
+    r_globals[defs::G_E1] = out::n_op(r_image, r_globals, n1)
+  }
+  let nx = r_globals[defs::G_E1]
+  if nx == "0x92" {
+    regs::ca_ffi(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return 0
+  }
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S285.off", "K_S285.len")
+  let c1 = nx == opcode::CALL
+  let c2 = nx == "0x5C"
+  let c3 = nx == "0x8D"
+  if (c1 || c2) || c3 {
+    if r_globals[defs::G_CURF] == 0 {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S286.off", "K_S286.len")
+    }
+    let a = regs::ina(r_globals)
+    let az = a == 0
+    if az || (65534 < a) {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S287.off", "K_S287.len")
+    }
+    r_globals[defs::G_PA2] = regs::ge(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, a)
+    r_globals[defs::G_PA3] = 0
+    let b = regs::inb(r_globals)
+    if !(b == defs::SENT) {
+      let bz = b == 0
+      if bz || (defs::SENT < b) {
+        tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S288.off", "K_S288.len")
+      }
+      r_globals[defs::G_PA3] = regs::ge(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, b)
+    }
+    r_globals[defs::G_PEND] = 1
+    r_globals[defs::G_PNODE] = n
+    return 0
+  }
+  if ca_sys(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, nx) == 1 {
+    return 0
+  }
+  tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S289.off", "K_S289.len")
+  return 0
+}
+
+# call_param(params, i, actual, arity): argument `i` must match the callee's param type
+fn call_param(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64, params: i64, i: i64, actual: i64, arity: i64) -> i64 {
+  if i < arity {
+    let pe = (params >> (i * 4)) & 15
+    if !(pe == actual) {
+      errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), pe, actual)
+    }
+  }
+  return 0
+}
+
+# call_state(callee): pre / post region contract of a reachable call
+fn call_state(r_image: region u8, r_msg: region u8, r_globals: region i64, r_funcs: region i64, r_linkmeta: region i64, r_ffi0: region i64, r_ffi1: region i64, callee: i64) -> i64 {
+  let dom = errs::fn_get(r_funcs, callee, defs::FN_DOM)
+  let po = errs::fn_get(r_funcs, callee, defs::FN_PREO)
+  let pl = errs::fn_get(r_funcs, callee, defs::FN_PREL)
+  let qo = errs::fn_get(r_funcs, callee, defs::FN_POSTO)
+  let ql = errs::fn_get(r_funcs, callee, defs::FN_POSTL)
+  r_globals[defs::G_PQO] = qo
+  r_globals[defs::G_PQL] = ql
+  call_v(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, r_ffi1, dom, po, pl)
+  return 0
+}
+
+# call_v(dom, po, pl): pre / post region contract of a reachable call with footprint `dom`,
+# pre masks po (owned) and pl (leased); the post masks are in G_PQO / G_PQL
+fn call_v(r_image: region u8, r_msg: region u8, r_globals: region i64, r_linkmeta: region i64, r_ffi0: region i64, r_ffi1: region i64, dom: i64, po: i64, pl: i64) -> i64 {
+  let o = r_globals[defs::G_ROWN]
+  let l = r_globals[defs::G_RLEASE]
+  let oo = o & dom
+  let ol = l & dom
+  let so = oo == po
+  if !(so && (ol == pl)) {
+    r_globals[defs::G_E1] = po
+    r_globals[defs::G_E2] = pl
+    r_globals[defs::G_E3] = oo
+    r_globals[defs::G_E4] = ol
+    errs::e_ts(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), 0)
+  }
+  let nd = dom ^ (-1)
+  let ko = o & nd
+  let qo = r_globals[defs::G_PQO]
+  let ql = r_globals[defs::G_PQL]
+  r_globals[defs::G_ROWN] = ko | qo
+  r_globals[defs::G_RLEASE] = (l & nd) | ql
+  regs::bump_mask(r_globals, r_ffi1, dom)
+  return 0
+}
+
+# smul(a, b): a * b, unsigned, saturating at 2^64 - 1
+fn smul(a: i64, b: i64) -> i64 {
+  var q = 0
+  let za = a == 0
+  if za || (b == 0) {
+    return 0
+  }
+  if a < 0 {
+    q = 1 + 0
+  } else {
+    let mx = (-1) >> 1
+    let q1 = mx / a
+    let inc = 1 - i64((((mx - (q1 * a)) * 2) + 1) <u a)
+    q = (q1 * 2) + inc
+  }
+  if q <u b {
+    return -1
+  }
+  return a * b
+}
+
+# umax(a, b): unsigned maximum
+fn umax(a: i64, b: i64) -> i64 {
+  if a <u b {
+    return b
+  }
+  return a
+}
+
+# u32s(v): saturate an unsigned value at 2^32 - 1
+fn u32s(v: i64) -> i64 {
+  if 0 < (v >> 32) {
+    return 4294967295
+  }
+  return v
+}
+
+# cost_else(t): the then-branch count of If frame `t`
+fn cost_else(r_globals: region i64, r_ctl: region i64, t: i64) -> i64 {
+  errs::cf_set(r_ctl, t, "F_TSTEPS", r_globals[defs::G_STEPS])
+  r_globals[defs::G_STEPS] = 0
+  return 0
+}
+
+# cost_end(t, kind): fold the body count of frame `t` into its parent
+fn cost_end(r_image: region u8, r_msg: region u8, r_globals: region i64, r_ctl: region i64, r_funcs: region i64, r_linkmeta: region i64, r_ffi0: region i64, p0: i64, kind: i64) -> i64 {
+  var b = 0
+  if kind == defs::K_FUNC {
+    cost_func(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0)
+    return 0
+  }
+  b = r_globals[defs::G_STEPS]
+  if kind == "K_IFELSE" {
+    b = umax(errs::cf_get(r_ctl, p0, "F_TSTEPS"), b)
+  }
+  if kind == defs::K_LOOP {
+    b = smul(b, errs::cf_get(r_ctl, p0, defs::F_LOOPB) + 1)
+  }
+  r_globals[defs::G_STEPS] = regs::sadd(errs::cf_get(r_ctl, p0, defs::F_PSTEPS), b)
+  return 0
+}
+
+# cost_func(): record steps / depth / stack units of the Func closed by the current End
+fn cost_func(r_image: region u8, r_msg: region u8, r_globals: region i64, r_funcs: region i64, r_linkmeta: region i64, r_ffi0: region i64) -> i64 {
+  var u = 0
+  let fid = r_globals[defs::G_CURF] - 1
+  let st = r_globals[defs::G_FSTART]
+  let cnt = (tabs::node(r_globals) - st) + 1
+  u = cnt + 72
+  if r_globals[defs::G_KCOL] == 1 {
+    let red = r_globals[defs::G_KRED]
+    let vm = r_globals[defs::G_KVM]
+    let nb = cnt * 32
+    let rb = red * 64
+    let mb = vm * 1216
+    let cu = ((((((((128 + nb) + rb) + mb) + 31) >> 5) << 5) + 88) + 7) >> 3
+    if u < cu {
+      u = cu + 0
+    }
+  }
+  var units = u32s(u + r_globals[G_CUNI])
+  var depth = u32s(r_globals[G_CDEP] + 1)
+  let bound = errs::fn_get(r_funcs, fid, defs::FN_BOUND)
+  if 0 < bound {
+    if bound < u32s(r_globals[defs::G_CCLOSED] + 1) {
+      errs::e_fsig(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), fid, "K_DB_CHAIN.off", "K_DB_CHAIN.len")
+    }
+    if r_globals[defs::G_OPEN] == 1 {
+      depth = bound + 0
+      units = 1048576 + 0
+    }
+  }
+  errs::fn_set(r_funcs, fid, defs::FN_OPEN, r_globals[defs::G_OPEN])
+  r_globals[defs::G_OPEN] = 0
+  r_globals[defs::G_CCLOSED] = 0
+  errs::fn_set(r_funcs, fid, defs::FN_STEPS, umax(r_globals[defs::G_STEPS], 1))
+  errs::fn_set(r_funcs, fid, defs::FN_DEPTH, depth)
+  errs::fn_set(r_funcs, fid, defs::FN_UNITS, units)
+  errs::fn_set(r_funcs, fid, defs::FN_DONE, 1)
+  r_globals[defs::G_STEPS] = 0
+  r_globals[G_CDEP] = 0
+  r_globals[G_CUNI] = 0
+  return 0
+}
+
+# cost_reset(): a Func header starts a fresh count
+fn cost_reset(r_globals: region i64) -> i64 {
+  r_globals[defs::G_STEPS] = 0
+  r_globals[G_CDEP] = 0
+  r_globals[G_CUNI] = 0
+  r_globals[defs::G_OPEN] = 0
+  r_globals[defs::G_CCLOSED] = 0
+  r_globals[defs::G_KRED] = 0
+  r_globals[defs::G_KVM] = 0
+  return 0
+}
+
+# cost_callee(steps, depth, units): a reachable call of a completed callee
+fn cost_callee(r_globals: region i64, steps: i64, depth: i64, units: i64) -> i64 {
+  r_globals[defs::G_STEPS] = regs::sadd(regs::sadd(r_globals[defs::G_STEPS], 1), steps)
+  r_globals[G_CDEP] = umax(r_globals[G_CDEP], depth)
+  r_globals[G_CUNI] = umax(r_globals[G_CUNI], units)
+  return 0
+}
+
+# sandboxed(): 1 when the program does not declare CAP_DIVERGE
+fn sandboxed(r_globals: region i64) -> i64 {
+  return i64((r_globals[defs::G_CAP] & defs::CAP_DIVERGE) == 0)
+}
+
+# cost_call(callee): a reachable direct Call
+fn cost_call(r_globals: region i64, r_funcs: region i64, callee: i64) -> i64 {
+  if sandboxed(r_globals) == 0 {
+    return 0
+  }
+  if errs::fn_get(r_funcs, callee, defs::FN_DONE) == 1 {
+    let s = errs::fn_get(r_funcs, callee, defs::FN_STEPS)
+    let d = errs::fn_get(r_funcs, callee, defs::FN_DEPTH)
+    cost_callee(r_globals, s, d, errs::fn_get(r_funcs, callee, defs::FN_UNITS))
+    if errs::fn_get(r_funcs, callee, defs::FN_OPEN) == 1 {
+      r_globals[defs::G_OPEN] = 1
+    } else {
+      r_globals[defs::G_CCLOSED] = umax(r_globals[defs::G_CCLOSED], d)
+    }
+    return 0
+  }
+  let bound = errs::fn_get(r_funcs, callee, defs::FN_BOUND)
+  if 0 < bound {
+    r_globals[defs::G_OPEN] = 1
+    cost_callee(r_globals, -1, bound, 1048576)
+    return 0
+  }
+  r_globals[defs::G_STEPS] = regs::sadd(r_globals[defs::G_STEPS], 1)
+  return 0
+}
