@@ -1,6 +1,6 @@
 #!/bin/sh
 # rux/check_rul_test.sh: `rul test` itself (doc/design/rux-test.md, step S2). The fixtures in rux/tests/ruxtest/fixtures
-# pass, fail and stop in each way that `rul test` reports (section 5.4); most of them fail on purpose, so the report of
+# pass, fail and stop in each way that `rul test` reports (section 5.4), and three are cases (section 6); most of them fail on purpose, so the report of
 # `rul test` on them must be exactly the text below, with exit code 1. `rul test` leaves a directory named `fixtures`
 # out when it searches, so these files run only when they are named.
 R=$(cd "$(dirname "$0")/.." && pwd)
@@ -8,7 +8,8 @@ W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 cd "$R" || exit 2
 rux/build/rul test rux/tests/ruxtest/fixtures/basic.rux rux/tests/ruxtest/fixtures/broken.rux rux/tests/ruxtest/fixtures/proved.rux \
-  rux/tests/ruxtest/fixtures/unproved.rux > "$W/got" 2>&1
+  rux/tests/ruxtest/fixtures/unproved.rux rux/tests/ruxtest/fixtures/case_refuse.rux rux/tests/ruxtest/fixtures/case_wrong.rux \
+  rux/tests/ruxtest/fixtures/case_badkey.rux > "$W/got" 2>&1
 code=$?
 cat > "$W/want" <<'END'
 rux/tests/ruxtest/fixtures/basic.rux
@@ -48,7 +49,13 @@ rux/tests/ruxtest/fixtures/unproved.rux
            | cannot show 0 <= k < 8
            = help: add a guard `if k < 8 { ... }` or `requires 0 <= k && k < 8`
   ok    a test without @proved in the same file
-7 passed, 8 failed, 1 skipped
+rux/tests/ruxtest/fixtures/case_refuse.rux
+  ok    case
+rux/tests/ruxtest/fixtures/case_wrong.rux
+  FAIL  case: exit code 7
+rux/tests/ruxtest/fixtures/case_badkey.rux
+  FAIL  case: the `# case` block has an unknown key or section: line 8
+8 passed, 10 failed, 1 skipped
 END
 fail=0
 [ $code = 1 ] || { echo "FAIL rul test ended with $code, not 1"; fail=1; }

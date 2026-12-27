@@ -1,6 +1,6 @@
 # Thiết kế: test trong source cho Rux (kiểu Zig), và bỏ test golden file
 
-Trạng thái: đề xuất, chưa có code. Viết ngày 2026-12-27 tại `develop` `91e6a0df`. Chủ dự án yêu cầu: có khối `test` trong source như Zig, rồi refactor và xoá hẳn cách test cũ (`rux/check_rux.sh` và các file đi kèm trong `rux/tests/rux`). Các quyết định còn mở ở mục 13, mỗi cái có đề xuất.
+Trạng thái: chủ dự án đồng ý cả 16 đề xuất của mục 13 ngày 2026-12-27. S1 đến S3 đã làm (mục 14); S4 đến S7 và X1 đến X4 chưa làm. Phần dưới là thiết kế như đã duyệt. Viết ngày 2026-12-27 tại `develop` `91e6a0df`. Chủ dự án yêu cầu: có khối `test` trong source như Zig, rồi refactor và xoá hẳn cách test cũ (`rux/check_rux.sh` và các file đi kèm trong `rux/tests/rux`). Các quyết định còn mở ở mục 13, mỗi cái có đề xuất.
 
 Bổ sung cùng ngày, theo yêu cầu của chủ dự án: ba ý lấy từ ngôn ngữ Blood, viết lại theo những gì Rux đã có: test theo tính chất có tự thu nhỏ (mục 8), effect khai báo theo hàm và thay được khi test (mục 9), chạy song song tất định khi test (mục 10).
 
@@ -481,7 +481,9 @@ Seed: chừng nào code của chính compiler (`rux/rx/*.rux`, `rux/rux.rux`) ch
 - Bộ lập lịch tất định (mục 10) chạm vào phần task và channel của `rux/rt/sys.S`, viết bằng assembly và dùng futex. Thiết kế ở đây dựa trên việc đọc phần đầu của đoạn đó, chưa đọc hết. Nếu việc giữ một quyền chạy duy nhất không làm được sạch trong runtime hiện có, phương án dự phòng là chạy các test `@sched` dưới `Io.evented` với task là `Io.coroutine` (đã chạy trên một thread), với cái giá là chỉ test được code viết theo dạng coroutine.
 - `Io.sim` chỉ đáng tin khi nó giống hệ thật ở những điểm mà test dựa vào. Cổng của X3 so hai bên trên mọi test I/O; một chỗ khác nhau là lỗi của sim, phải sửa trước khi dùng tiếp.
 
-## 13. Quyết định mở
+## 13. Quyết định (đã duyệt)
+
+Chủ dự án chọn theo đề xuất ở cả 16 mục, ngày 2026-12-27.
 
 | # | Câu hỏi | Đề xuất | Lý do |
 |---|---|---|---|
@@ -501,3 +503,25 @@ Seed: chừng nào code của chính compiler (`rux/rx/*.rux`, `rux/rux.rux`) ch
 | T14 | `cap(...)` có bắt buộc cho hàm công khai của module thư viện không | không, ở bước đầu | thêm dần cho `stdlib`; có thể bắt buộc sau khi thư viện đã ghi đủ |
 | T15 | Code gọi thẳng `sys_*`/`res_*` có nên bị khuyên chuyển sang `io_*` không | có, cho code mới cần test I/O | chỉ `io_*` thay được bằng `Io.sim`; `sys_*` vẫn giữ (E4 của `error-handling.md`) |
 | T16 | `@sched` mặc định bao nhiêu lịch | 50, `--sched N` đổi được | đủ để bắt lỗi thứ tự đơn giản mà không làm chậm CI; thu nhỏ cho lịch ngắn nhất |
+
+## 14. Đã làm: S1 đến S3 (2026-12-27)
+
+Trên nhánh `claude/rux-test-impl`, từ `develop` `91e6a0df`. Test cũ không đổi: `check_rux.sh` vẫn qua 731 trên 731.
+
+**S1, compiler.** `rux/rx/tst.rux` là một lượt trên token của mỗi file, ngay sau `base::lex`, gọi ở bốn chỗ đọc file (chương trình, module, part, package). Build thường bỏ khối `test` ở cấp cao nhất. Với `--test`, file gốc được viết lại như mục 5.1: mỗi test thành `fn __rux_test_K`, `expect(C)` thành `if !(C) { return __rux_rt::fail(DÒNG, 0, 0) }`, `expect_eq(A, B)` thành `if __rux_rt::ne(DÒNG, A, B) == 1 { return 1 }`, `entry fn` cũ đổi tên, dòng `cap` có thêm `STDIO`, và thêm `use lib.ruxtest as __rux_rt` cùng một `entry fn main` chạy test số `sys_argv(0)`. Token mới lấy dòng của token mà nó thay, nên mọi thông báo vẫn đúng dòng. `--test-list` in danh sách test; `--test-proved` chỉ giữ test `@proved`. Phần chạy lúc thi hành là `rux/rux/lib/ruxtest.rux`, không có `data` nên được proof kernel chấp nhận. Lỗi mới: `return` trong test, hai test cùng tên, thuộc tính lạ, `expect` không có ngoặc, khối test không đóng.
+
+Cổng S1: `rux/check_test_drop.sh` dịch 460 chương trình và module của cây hai lần, có và không có thêm một khối `test`, và hai đầu ra giống từng byte. Đỏ trước: seed từ chối `test` (`expected a declaration`). Bootstrap stage 2 bằng stage 3.
+
+**S2, `rul test`.** `rux/cl/rtest.rux`. Một chương trình cho mỗi file, một process cho mỗi test trong một thư mục mới, giới hạn 20 giây; báo `ok`, `FAIL` với dòng và hai giá trị, trap, mã thoát, `@exit`, `@skip`; test `@proved` được kernel kiểm rồi chạy lại trong bản build không có kiểm tra chỉ số. `rux/check_rul_test.sh` so toàn bộ báo cáo trên các file mẫu cố tình sai trong `rux/tests/ruxtest/fixtures`.
+
+**S3, case.** `rux/cl/rcase.rux`. Khối `# case` được ghi ra các file trong thư mục tạm, rồi các kiểm tra của `check_rux.sh` chạy đúng thứ tự cũ, mỗi kiểm tra là một lệnh shell dựng từ một mẫu trong `data` (`K_C_T_*`). `--bless` ghi lại `rul`, `ast`, `stderr`, `stdout` và `rl-sha256`. `rux/tests/convert_cases.py` chuyển file đi kèm thành khối `# case`; `--check` kiểm khứ hồi cho cả 731 test (tách khối ra lại cho đúng byte các file cũ). Cổng S3, `rux/check_case_kinds.sh`, trên một bản sao: một test của mỗi tổ hợp trong 29 tổ hợp file đi kèm được chuyển và qua; mỗi dòng kỳ vọng của khối, sửa một byte, làm case hỏng; `--bless` không đổi một case đang đúng và trả lại một dòng bị sửa.
+
+Khác với thiết kế, hoặc chưa làm:
+
+- Cách tìm file: một file trong thư mục được lấy khi có một dòng bắt đầu bằng `test "` hoặc một dòng `# case`; compiler chấp nhận `test` ở mọi cột, nhưng `rul test` chỉ thấy test viết ở đầu dòng. Thư mục `fixtures` và `zigref` bị bỏ qua khi tìm; file được nêu tên thì luôn chạy.
+- `-j` chưa có: test chạy lần lượt. Bộ case của 29 tổ hợp chạy trong khoảng 1,5 phút cùng các lần sửa byte.
+- `--keep` in thư mục tạm và giữ nó.
+- Lặp lại hành vi cũ: `exit` mà không có phần `stdout` thì không được kiểm, như `check_rux.sh` chỉ đọc `NAME.code` khi có `NAME.out`; phần `absent` không thể kiểm bằng cách sửa một byte.
+- Điều học được khi viết Rux: `&&` và `||` tính cả hai vế, nên chỉ số phải được che bằng `if` lồng nhau; một hàm nhận nhiều nhất 4 tham số không phải region; `sys_argv(0)` là đối số đầu tiên của người dùng; giá trị trả về của `entry fn main` được ghi ra stdout thành 8 byte, nên chương trình chạy test kết thúc bằng `sys_exit(0)`.
+
+Còn lại theo mục 11: S4 (chuyển cả 731 test bằng `convert_cases.py`), S5 (các test chỉ so mã thoát thành khối `test`), S6, S7, và X1 đến X4.
