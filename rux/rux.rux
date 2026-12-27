@@ -2845,8 +2845,13 @@ fn rx::step(p: i64) -> i64 {
 
 # lex(): split the source into tokens
 fn rx::lex(from: i64, n: i64) -> i64 {
+  return rx::lex_seg(from, n, 1)
+}
+
+# lex_seg(from, n, line): the tokens of r_src[from..n), which starts at the start of line `line` (parts: rx::part_all)
+fn rx::lex_seg(from: i64, n: i64, line: i64) -> i64 {
   var p = from
-  r_globals[G_LINE] = 1
+  r_globals[G_LINE] = line
   r_globals[G_LS] = from
   r_globals[G_SRCLEN] = n
   loop {
@@ -8988,9 +8993,9 @@ fn rx::fn_dead(f: i64) -> i64 {
 }
 
 # Parts (doc/design/module-state.md, decided by the user on 2026-12-27). `part DIRECTORY.FILE` names a file that is more
-# text of the program: it is found as a module file is, read after the program in the order of the `part` lines, and its
-# tokens join the tokens of unit 0 (the EOF of the text before it is dropped), so the program is the same as the one file
-# made of the program and its parts. Only the place of a token names the part (unit MOD_UMAX - 1 - k, kind 0), so that
+# text of the program: it is found as a module file is and read at the place of its line, and its tokens join the tokens
+# of unit 0 there (the EOFs between the pieces are dropped), so the program is the same as the one file made of the
+# program with the text of each part after its `part` line. Only the place of a token names the part (unit MOD_UMAX - 1 - k, kind 0), so that
 # errors and the `# FILE:LINE` comments name the part file. A part holds only fn, const, record, struct, enum, trait and
 # impl; a module and a package have no parts.
 fn rx::part_is(t: i64) -> i64 {
@@ -9016,7 +9021,8 @@ fn rx::part_all() -> i64 {
       let s = rx::mod_s(nt)
       let e = rx::mod_e(nt)
       let d = rx::dot_at(s, e)
-      if d < 0 || 0 <= rx::dot_at(d + 1, e) || 0 <= rx::colcol_at(s, e) {
+      let line = (r_toks[(nt << 2) + TK_POS] >> 20) & 16777215
+      if d < 0 || 0 <= rx::dot_at(d + 1, e) || 0 <= rx::colcol_at(s, e) || ((r_toks[((nt + 1) << 2) + TK_POS] >> 20) & 16777215) == line {
         rx::failt(nt, "K_PART_NAME.off", "K_PART_NAME.len")
       }
       var i = 0
@@ -9031,7 +9037,19 @@ fn rx::part_all() -> i64 {
       if !(n < MOD_UMAX - 8) {
         rx::failt(nt, "K_PART_MANY.off", "K_PART_MANY.len")
       }
-      r_mod[MOD_U + 16 * (MOD_UMAX - 1 - n) + MU_TOK] = nt
+      let pu = MOD_U + 16 * (MOD_UMAX - 1 - n)
+      var c = e + 0
+      loop {
+        break if !(c < r_mod[M_END]) || i64(r_src[c]) == 10
+        c = c + 1
+      }
+      if c < r_mod[M_END] {
+        c = c + 1
+      }
+      r_mod[pu + MU_TOK] = nt
+      r_mod[pu + MU_B0] = s
+      r_mod[pu + MU_B1] = c
+      r_mod[pu + MU_I0] = line
       n = n + 1
       t = t + 2
       continue
@@ -9039,12 +9057,35 @@ fn rx::part_all() -> i64 {
     t = t + 1
   }
   r_mod[M_PARTN] = n
+  if n == 0 {
+    return 0
+  }
+  # lex again: each part is read at the place of its line, so the program is the one file made of the program with each
+  # `part` line followed by the text of its part
+  let me = r_mod[M_END]
+  r_globals[G_NT] = 0
+  var from = 0
+  var ln = 1
   var j = 0
   loop {
     break if !(j < n)
+    let pu = MOD_U + 16 * (MOD_UMAX - 1 - j)
+    rx::lex_seg(from, r_mod[pu + MU_B1], ln)
+    r_globals[G_NT] = r_globals[G_NT] - 1
+    var q = r_globals[G_NT] - 1
+    loop {
+      break if q < 0 || r_toks[(q << 2) + TK_START] == r_mod[pu + MU_B0]
+      q = q - 1
+    }
+    r_mod[pu + MU_TOK] = q
     rx::part_read(MOD_UMAX - 1 - j)
+    r_globals[G_NT] = r_globals[G_NT] - 1
+    from = r_mod[pu + MU_B1]
+    ln = r_mod[pu + MU_I0] + 1
     j = j + 1
   }
+  rx::lex_seg(from, me, ln)
+  r_globals[G_SRCLEN] = r_mod[M_END]
   return 0
 }
 
@@ -9059,7 +9100,6 @@ fn rx::part_read(u: i64) -> i64 {
     rx::failt(t, "K_PART_MISS.off", "K_PART_MISS.len")
   }
   sys_close(fd)
-  r_globals[G_NT] = r_globals[G_NT] - 1
   let t0 = r_globals[G_NT]
   r_mod[M_CUR] = u
   rx::lex(s0, r_mod[M_END])
