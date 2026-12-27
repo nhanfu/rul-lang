@@ -1,6 +1,6 @@
 # Splitting a file that shares state: design
 
-Status: PLANNED. A proposal, written after the user's decision of 2026-12-27 (master plan, section 2.4: an exception for the twelve long files now, and a design for a way to share state). No code. The recommendation of section 4 waits for the user's answer to the questions of section 5.
+Status: option (c), part files, was accepted, built and then DROPPED by the user on 2026-12-27 (section 7). The way taken now: take the independent pieces of the long files out as real modules (D-N7, D-N8, D-N10 unchanged), one at a time; a piece that shares state stays in its file until a module can share state (option (a) or (b), not designed yet). Sections 1 to 6 are kept as the record of the choice.
 
 ## 1. The problem
 
@@ -51,3 +51,12 @@ Why not (a) or (b): (a) weakens D-N7 for all modules and still does not let the 
 
 - P0, red test first: the SHA-256 part of `rux/aarch64.rux` as `part`, with the bootstrap equal and `check_aarch64` the same. Stop and report if the lowered `.rul` differs.
 - P1 to P12: the phases of master plan section 2.2, smallest file first, each with its red test (the file over 2000 lines in `check_lines`) and the full gate list.
+
+## 7. What happened (2026-12-27)
+
+- Part files were built and the twelve files were split with them on branch `claude/master-plan-issues`; every tool stayed the same bytes. The user found the keyword `part` unfamiliar and asked for the Go style (every file of the folder `P/` belongs to `P.rux`, no line to name it). The compiler cannot list a folder: the Rul runtime has no system call for it, and adding one is a new opcode in the frozen v1 set. The user then chose to drop part files and to take independent pieces out as modules. The part files and the split were reverted in one commit (`Revert part files and the split ...`); the twelve files are whole again and listed in `rux/lines_exceptions.txt`.
+- An independent piece is a set of functions that reads no region and no `data`, has no `asm` block, and calls only functions of the same set (`tools`: a script reads the call graph of each file). Constants it needs are copied into the module.
+- Done: `rux/softf64.rux`, IEEE binary64 arithmetic in integers (fadd, fsub, fmul, fdiv, fcmp, fmin, fmax, fround, fcast, fpack, fshr, fbitlen, fsqrt, fln, fexp, f2i and their 128-bit helpers). tier0 and tier2 held the same twelve functions, and cli held seven of them; cli keeps its own `fdiv`, another algorithm. The module is not proved (its loops have no invariants), so it is not in `stdlib/` (whose modules `rux/check_modules.sh` proves): it is at `rux/softf64.rux`, found through the repository root, which rulc passes as a `--lib` folder. Test: `rux/tests/rux/mod_softf64.rux`.
+- Left, because they are small or tied to the constants of their file: what the script still finds is 32 to 396 lines per file (opcode tests that read the `OP_` constants of their file, small helpers). The rest of each file reads or writes the regions and the `data` of the program, so it waits for a way to share state.
+- A next candidate that needs no new feature: the `OP_` constants of the Rul opcodes, which `aarch64.rux`, `tier2.rux`, `opt.rux`, `tier0.rux`, `x64.rux`, `asm.rux` and `vfy.rux` each define. A module may export `const` (D-N7), so one module could hold them; every use changes to `MODULE::OP_...`.
+
