@@ -591,6 +591,8 @@ const M_EN = 25
 const M_PMN = 26
 const M_PM = 32
 const PK_PMAX = 24
+# M_STAT: 8 slots after the capability masks (M_PM + PK_PMAX), the result of sys_stat in rx::pk_islink
+const M_STAT = 56
 const PT_TOP = 0
 const PT_DEP = 1
 const PT_PERM = 2
@@ -2322,6 +2324,8 @@ K_PK_NEED = "the code of the package needs a capability that its package.toml do
 K_PK_LINE = "the `cap` line of a package has the capabilities of its package.toml, no more and no fewer:"
 K_PK_CALLS = "the program has too many calls to compute the capabilities of its packages:"
 K_PK_BELOW = "a package is used by its name alone, not by a file below it:"
+K_PK_DANGLE = "the rux.toml in the directory of the program is a symbolic link to no file"
+K_PK_LINK = "a part of the path of a package, or a file in its folder that is read, is a symbolic link:"
 K_PK_INDIR = "the file of this module lies in the folder of a package, and a package is used only by its name:"
 K_PK_UNUSED = "the package declares a capability that its code never uses:"
 K_PK_PRIV = "the package does not export this function:"
@@ -9187,9 +9191,47 @@ fn rx::pk_unit(kind: i64, d: i64, tok: i64) -> i64 {
   return u
 }
 
+# pk_lstat(s, e): the mode of the file named by r_path[s..e], without following a symbolic link at its end
+# (AT_SYMLINK_NOFOLLOW), or a negative error. C4 of the review of 9e8c2df8: a rux.toml that open does not find
+# but that exists is a link to no file, and is refused, not taken as no manifest.
+fn rx::pk_lstat(s: i64, e: i64) -> i64 {
+  let at = 0 - 100
+  let f = 256 + 0
+  let r = sys_stat(at, r_path, s, e - s, f, r_mod, M_STAT)
+  if r < 0 {
+    return r
+  }
+  return r_mod[M_STAT + 1]
+}
+
+# pk_islink(from): 1 when a part of the path in r_path after position from, or the whole path, is a symbolic
+# link. C3 of the review of 9e8c2df8: the path of a package is checked as text, and a link could lead out of the
+# folder of rux.toml, so no part of it and no file read in it may be a link (the target of a link is not read).
+fn rx::pk_islink(from: i64) -> i64 {
+  var i = from + 0
+  let e = r_mod[M_PL]
+  loop {
+    break if !(i <= e)
+    if i == e || i64(r_path[i]) == 47 {
+      if from < i {
+        let m = rx::pk_lstat(PTH_B, i)
+        if 0 <= m && (m & 61440) == 40960 {
+          return 1
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
 fn rx::pk_open(u: i64) -> i64 {
   rx::path_dir(0)
+  let from = r_mod[M_PL]
   rx::pk_file(u, 1)
+  if r_mod[MOD_U + 16 * u + MU_KIND] != UK_PROGRAM && rx::pk_islink(from) == 1 {
+    return -40
+  }
   let z = PTH_B + 0
   let l = r_mod[M_PL] - PTH_B
   let f = 0 + 0
@@ -9528,6 +9570,9 @@ fn rx::pk_package(d: i64) -> i64 {
   }
   let u = rx::pk_unit(UK_MANIFEST, d, p)
   let fd = rx::pk_open(u)
+  if fd == -40 {
+    rx::failt(p, "K_PK_LINK.off", "K_PK_LINK.len")
+  }
   if fd < 0 {
     rx::failt(p, "K_PK_NOPK.off", "K_PK_NOPK.len")
   }
@@ -9587,6 +9632,9 @@ fn rx::pk_new(t: i64) -> i64 {
   let u = rx::pk_unit(UK_PACKAGE, d, t)
   r_mod[MOD_U + 16 * u + MU_TOK] = t
   let fd = rx::pk_open(u)
+  if fd == -40 {
+    rx::failt(t, "K_PK_LINK.off", "K_PK_LINK.len")
+  }
   if fd < 0 {
     rx::failt(t, "K_PK_NOSRC.off", "K_PK_NOSRC.len")
   }
@@ -9936,6 +9984,9 @@ fn rx::pk_program() -> i64 {
   let u = rx::pk_unit(UK_PROGRAM, 0, 0)
   let fd = rx::pk_open(u)
   if fd == -2 {
+    if 0 <= rx::pk_lstat(PTH_B, r_mod[M_PL]) {
+      rx::fail(0, "K_PK_DANGLE.off", "K_PK_DANGLE.len")
+    }
     r_mod[MOD_U + 16 * u + MU_KIND] = 0
     r_mod[M_NU] = u
     return 0
