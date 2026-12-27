@@ -3,6 +3,33 @@
 Status: DRAFT. Example: `selfhost/design/examples/rux-package.example.toml`. Nothing reads it yet.
 Format: TOML (decided by the user). Model: `package.json` of Node.js for names, versions, locations and the registry; the permission part is the Dockerfile-like role.
 
+## 0. What a package is (step 1, proposed decision)
+
+Today there are two mechanisms, and neither fits a package:
+- A module (`use`, `rux-modules.md`): may not hold `cap`, `extern`, `export`, `data` (D-N10). It takes the capabilities of the program.
+- A linked unit (`packages/*`, `rul link`, `import fn`): has its own `cap` and fixed `region` slots. It is linked by hand, outside the manifest, and nothing checks its capabilities against a grant.
+
+Decision proposed: **a package is a folder with its own manifest `package.toml`, built as one unit, with a declared interface.** Its interface is:
+- `export` functions and `const`/`struct`/`enum` types (the same kinds a module exports, D-N7);
+- its `cap` set, computed from its code and checked against the grant in the program's manifest;
+- its `extern` declarations, with the library names and symbols;
+- its regions, always private, as in D-N7.
+
+How a program uses it: `use NAME` where `NAME` is a dependency in the program's manifest. The name is not searched for in folders (no D-N2 lookup for packages). Modules keep D-N1 to D-N16 unchanged; a package is a different kind and has its own rule set.
+
+Why this and not the others:
+- Keep linked units (option B): two mechanisms stay, and the manifest would only list files to link. Caps still not checked per package.
+- A single artifact format now (option C in full): the right end state for binaries and for the certificate metadata, but it is the largest piece of work. It is left for a later phase.
+
+Phases:
+1. A package is a folder with `package.toml`, compiled together with the program. The compiler computes each package's caps and checks them against the grant. Interface and caps are checked; no separate file yet.
+2. A package is built to an artifact (object plus metadata: caps, externs, symbols, hashes). The artifact is what the manifest names and what the launcher loads.
+3. A package with `isolation = "process"` runs as its own process, with the shim generated from its `extern` list. Rux packages without FFI start in process mode only when a need is shown.
+
+Consequences for the examples: `packages/http`, `tls`, `sqlite`, `ws_frame` become package folders with a `package.toml` each (phase 1). Their current `cap` lines move into the package manifest, and `staff.field` etc. stay as modules of the program.
+
+Open point for the user: are the existing linked units (`packages/*`) to be converted to packages in phase 1, or left as they are and only new packages use the new kind?
+
 ## 1. Sections
 
 | Section | Meaning | Like in package.json |
