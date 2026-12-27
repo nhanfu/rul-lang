@@ -9,16 +9,16 @@ Nothing here is pushed to a remote unless the user says so.
 | Area | Document | Status | Next step |
 |---|---|---|---|
 | Cost coverage (cases that are missing or weak) | cost-coverage.md, sections 1 to 10 | DONE on the branch (plan run 50fa3d5b, execution 05a5a994) | none |
-| Cost minimum, lower bounds, sorting table | cost-coverage.md, section "Lower bounds and sorting" | RUNNING: first phase (fixed loops) in worktree costmin, branch cost-min | merge after the gates |
+| Cost minimum, lower bounds, sorting table | cost-coverage.md, section "Lower bounds and sorting"; cost-clauses.md | DONE on branch cost-min (14 commits, gate check_cost 11); NOT MERGED | merge into rux-primitives after the gates pass; watch the conflicts in rux.rux and check.py |
 | Sorting examples | examples/sort/, selfhost/check_sort.sh | DONE (1b7caef9, 0b3b4efb) | none |
 | Join example | examples/join/nested.rux, selfhost/check_join.sh | DONE (9007be98) | none |
-| Error handling (SysResult) | error-handling.md | PLANNED; first phase RUNNING in worktree errors, branch error-result | merge after the gates |
-| Editor support (highlight and language server) | tooling-plan.md | PLANNED; phases 1 and 2 RUNNING in worktree tooling, branch tooling-impl | merge after the gates |
+| Error handling (SysResult) | error-handling.md | DONE on branch error-result (commits a500ae2e, 37b54b24, f806ae50, 3b55f759, and the four before); NOT MERGED; the gate run had no final report yet | confirm the gates on 3b55f759, then merge |
+| Editor support (highlight and language server) | tooling-plan.md | DONE on branch tooling-impl (phases 1 and 2, 12 commits, gate check_editor); NOT MERGED. Known gap: a `cost_min` word in the merged language needs the words list updated | merge after the gates; then decide the licence (below) |
 | Cross-checker in Python and Lean | crosskernel-and-cost.md, crosskernel-lean.md | DONE for phases P0 to P5 | none |
 | Math library (min, max, ilog2, pow2) | math-library.md | DONE (098ce04b, 58201ca6), with three open compiler gaps | see math-library.md |
 | Long files: split into modules | section 2 of this document | NOT STARTED (decided to plan only) | plan, then user decides the order |
 | Kernel proof gaps (`!=` on integers in contracts) | rux-proof.md | NOT STARTED; found in cost-coverage | a small red test first |
-| Sandbox from capabilities and the package file (rux-package.json) | package-config.md; the example is in selfhost/design/examples/ (TOML, with package locations and registry) | DRAFT, waiting for the user to approve the example; level 1 (syscall filter from caps) first | approve the example and decide the questions in package-config.md section 5 |
+| Package manifest and sandbox (package.toml; program manifest name open until the phase 1 report) | package-config.md; example in selfhost/design/examples/rux-package.example.toml | DRAFT approved as a direction; phase 1 (package folder compiled with the program, caps checked) RUNNING on branch package-phase1, worktree package1 (20 commits so far) | when the report is in: check the gate, merge; phase 2 (artifact) and phase 3 (process isolation) NOT STARTED; user to decide: convert packages/* (now: no); level 2 (paths) not planned yet |
 | Cost of data-dependent exits (T6): lower bounds for loops with break, return or a second condition, cost by a data quantity such as inversions, and the tight case by a named input | cost-coverage.md, section "Lower bounds and sorting", item T6 | NOT STARTED; separate plan, after the fixed-loop phase of cost_min is merged | write the plan for T6 as its own document, then decide the order with the user |
 | Licence and publishing of the editor extension | tooling-plan.md, section 8 | DECISION FOR THE USER | none until decided |
 
