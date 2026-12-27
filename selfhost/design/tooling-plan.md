@@ -1,6 +1,19 @@
 # Plan: editor support for Rux and Rul
 
-Status: a plan. Nothing in it is built. Written 2026-12-26 on branch `rux-primitives`; the facts about the repository were read at heads `5a07c9b1` and `1b7caef9`
+## Decisions taken (the user delegated them to the lead)
+
+| # | Decision |
+|---|---|
+| T1 | VS Code first |
+| T2 | The highlight grammar is generated from one keyword list, taken from the compiler sources. A check fails when they differ |
+| T3 | The files are in `editors/` at the root of the repository |
+| T4 | The language server is Python and calls `rulc` and `rux`, as section 4 says |
+| T5 | Packages from npm are allowed only with exact versions, for the VS Code extension and its tests |
+| T6 | A program that is not proved is an error, as in `rulc` |
+| T7 | No formatter yet |
+| T8 | The extension is not published. Its license is the one decision still open for the user, and the work does not depend on it |
+
+Status: E0, E1 and E2 are built; E3 to E7 are not. Section 10 says where the result differs from the plan. Written 2026-12-26 on branch `rux-primitives`; the facts about the repository were read at heads `5a07c9b1` and `1b7caef9`
 (the second only adds sorting examples and their gate). Line numbers are those of these heads and will move; the name of the function or constant is given with each.
 
 ## 0. Summary and reading guide
@@ -708,10 +721,13 @@ Where things are:
 | `editors/words.json` | groups of word constants | yes |
 | `editors/gen.py` | the generator | yes |
 | `editors/tokens.py` | the tokenizer that the server uses | yes |
-| `editors/textmate/*.tmLanguage.json` | the grammars | no, generated |
-| `editors/textmate/tests/NAME.rux`, `NAME.rul`, `NAME.scopes` | samples and expected scopes | samples yes; `.scopes` with `--bless`, then read |
+| `editors/grammar.py` | the patterns around the words | yes |
+| `editors/generated.json` | the words and the punctuation, for the tokenizer and the server | no, generated |
+| `editors/vscode/syntaxes/*.tmLanguage.json` | the grammars | no, generated |
+| `editors/tests/scopes/NAME.rux`, `NAME.rul`, with `.scopes` added | samples and expected scopes | samples yes; `.scopes` with `--bless`, then read |
+| `editors/tests/` | the tests that `check_editor.sh` starts | yes |
 | `editors/vscode/` | the extension | yes |
-| `editors/lsp/rux_lsp.py`, `index.py`, `client.py` | server, index, test client | yes |
+| `editors/lsp/rux_lsp.py`, `checks.py`, `messages.py`, `source.py`, `client.py` | protocol, runs of the compiler, its messages, positions, test client; `index.py` comes with E3 | yes |
 | `editors/tree-sitter-rux/`, `editors/tree-sitter-rul/` | grammars of E6 | the grammar yes; `src/` is generated |
 | `selfhost/check_editor.sh` | all tests of this plan | yes |
 
@@ -755,6 +771,8 @@ Rules:
 10. Commit the red test first. Add files with explicit paths, because other agents work in the same tree.
 
 ## 8. Decisions for the user
+
+T1 to T7 are decided; see the top of this file. The table keeps the reasons.
 
 | # | Question | Recommendation | What follows |
 |---|---|---|---|
@@ -801,3 +819,26 @@ T8: what needs a decision before anything is published. Until then the extension
 - macOS and Windows. `rulc` is a shell script that makes x86-64 Linux programs; an editor on another system would need the server on a Linux machine.
 - The `.rux` files in `packages`, `bench` and `perf` were part of the token probe, but were not looked at as targets for the server.
 - Large files in an editor: whether VS Code colors the 34,912 lines of `selfhost/rux.rux` without a delay is to be measured.
+
+## 10. What was built, and where it differs
+
+Built on branch `tooling-impl` on 2026-12-26, phases E0, E1 and E2. `editors/README.md` says how to install and use it.
+
+| Point | In the plan | As built | Reason |
+|---|---|---|---|
+| Place of the grammars | `editors/textmate` | `editors/vscode/syntaxes` | VS Code reads only files inside the folder of the extension; a second copy could differ |
+| Words compared outside `rx::kw`, `rx::kw1`, `rx::tkeq` | E0 checks that there are none | there are: `rx::srceqs`, `rx::bufmut_at`, `rx::ob_pfx`. All words they compare are in `words.json` | the check also names a new function that reads the source and the constants together |
+| Expected scopes | `LINE:COLUMN LENGTH SCOPE` | the text of the token follows | a person has to read the file |
+| Level B for Rul | none | the first word of each line, on every Rul file that `asm` accepts | `asm` decides which files are valid |
+| `check_editor.sh extension` | not planned | a real VS Code without a window, under `xvfb-run`: edit, save, error, correction | the other parts do not run `extension.js` |
+| Installing without publishing | "installed from the folder" | `editors/vscode/pack.py` writes a `.vsix` for this machine | VS Code ignores a linked folder; tried with 1.140.0 |
+| Which files changed | the script compares with git | not in the script | after a merge the comparison would also see the work of others |
+| `rul check` on a module | not mentioned | `--module` when a line starts with `import`, `export` or `link_meta` | without it a correct module gets an error |
+| A module is saved | its own errors are new | errors that a program had found in this file are removed too | they belong to the text before the save |
+
+Facts found while building:
+
+- After a string over two lines the compiler counts one line too few, for tokens and for errors. The server finds the token by the count of the compiler, so its range is right.
+- `rux` gives no place when `asm` refuses the lowered text (`ERR line 2: ...`). This line number is not one of the `.rux` file, so the message is shown on line 1.
+- `selfhost/issue/parts/*.rux` are pieces of one program. Saved alone, each is checked as a module and can show errors that the joined program does not have.
+- VS Code starts the extension when the first `.rux` or `.rul` file is opened. A save before the server runs, about a second, is not checked; the next save is.
