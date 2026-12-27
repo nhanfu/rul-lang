@@ -2246,6 +2246,9 @@ K_PK_NOSRC = "no file for this package, it is PATH/NAME.rux:"
 K_PK_FFID = "another file declares this library function with other parameters or another result:"
 K_PK_NOPERM = "this dependency has no table `[permissions.NAME]`:"
 K_PK_NOTDEP = "this table names no package of `[dependencies]`, and it is not `[permissions.root]`:"
+K_PK_OVER = "the package declares a capability that its `[permissions.NAME]` does not grant:"
+K_PK_OVERR = "the grant of a package has a capability that `[permissions.root]` does not have:"
+K_PK_PROG = "`[permissions.root]` does not grant this capability to the program:"
 K_PK_READ = "cannot read the rux.toml in the directory of the program"
 K_PK_BIG = "the manifests have too many tables or keys, or a program has too many packages:"
 K_PK_FORM = "a line of a manifest is `[TABLE]`, `[TABLE.NAME]` or `KEY = VALUE`; this does not fit:"
@@ -9121,6 +9124,60 @@ fn rx::pk_new(t: i64) -> i64 {
   return u
 }
 
+fn rx::pk_mask(v: i64) -> i64 {
+  var i = 0
+  var m = 0
+  loop {
+    let c = rx::pk_item(v, i)
+    break if c < 0
+    m = m | (1 << rx::pk_wtok(c, "K_PK_CAPS.off", "K_PK_CAPS.len"))
+    i = i + 1
+  }
+  return m
+}
+
+fn rx::pk_within(v: i64, mask: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    let c = rx::pk_item(v, i)
+    break if c < 0
+    if (mask & (1 << rx::pk_wtok(c, "K_PK_CAPS.off", "K_PK_CAPS.len"))) == 0 {
+      rx::failt(c, off, len)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn rx::pk_low(m: i64) -> i64 {
+  var b = 0
+  loop {
+    break if ((m >> b) & 1) == 1 || 62 < b
+    b = b + 1
+  }
+  return b
+}
+
+fn rx::pk_failcap(tok: i64, bit: i64, off: i64, len: i64) -> i64 {
+  rx::pk_open_msg(tok, 0, off, len)
+  rx::pk_putw("K_PK_CAPS.off", bit)
+  rx::pk_close_msg()
+  sys_exit(1)
+  return 0
+}
+
+fn rx::pk_progcap(mask: i64) -> i64 {
+  if r_mod[M_MAN] == 0 {
+    return 0
+  }
+  let grant = rx::pk_mask(rx::pk_find(rx::pk_rootperm(), PI_CAPS))
+  let more = mask & (2047 ^ grant)
+  if more != 0 {
+    rx::pk_failcap(r_globals[G_CAPTOK], rx::pk_low(more), "K_PK_PROG.off", "K_PK_PROG.len")
+  }
+  return 0
+}
+
 fn rx::pk_isentry(v: i64) -> i64 {
   var i = r_globals[G_FNAMEL]
   var e = rx::pk_e(v)
@@ -9180,6 +9237,13 @@ fn rx::pk_program() -> i64 {
         rx::failt(r_mod[PK_T + 4 * d + 2], "K_PK_NOPERM.off", "K_PK_NOPERM.len")
       }
       rx::pk_package(d)
+      let grant = rx::pk_find(rx::pk_perm(d), PI_CAPS)
+      if grant < 0 {
+        rx::pk_need(rx::pk_perm(d), PI_CAPS)
+      }
+      let own = rx::pk_mask(rx::pk_need(rx::pk_rootperm(), PI_CAPS))
+      rx::pk_within(rx::pk_find(r_mod[PK_T + 4 * d + 3], PI_CAPS), rx::pk_mask(grant), "K_PK_OVER.off", "K_PK_OVER.len")
+      rx::pk_within(grant, own, "K_PK_OVERR.off", "K_PK_OVERR.len")
     }
     d = d + 1
   }
@@ -21773,6 +21837,7 @@ fn rx::cap_final() -> i64 {
     i = i + 1
   }
   if isauto {
+    rx::pk_progcap(used)
     pos = r_globals[G_CAPPOS]
     i = 0 + 0
     loop {
@@ -21790,6 +21855,7 @@ fn rx::cap_final() -> i64 {
     return 0
   }
   if r_globals[G_CAPSEEN] == 1 {
+    rx::pk_progcap(decl)
     if 0 < (decl & (used ^ (-1))) {
       rx::warn(r_globals[G_CAPTOK], "K_S508.off", "K_S508.len")
     }
