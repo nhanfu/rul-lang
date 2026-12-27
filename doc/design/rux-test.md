@@ -1,6 +1,8 @@
 # Thiết kế: test trong source cho Rux (kiểu Zig), và bỏ test golden file
 
-Trạng thái: đề xuất, chưa có code. Viết ngày 2026-12-27 tại `develop` `91e6a0df`. Chủ dự án yêu cầu: có khối `test` trong source như Zig, rồi refactor và xoá hẳn cách test cũ (`rux/check_rux.sh` và các file đi kèm trong `rux/tests/rux`). Các quyết định còn mở ở mục 10, mỗi cái có đề xuất.
+Trạng thái: đề xuất, chưa có code. Viết ngày 2026-12-27 tại `develop` `91e6a0df`. Chủ dự án yêu cầu: có khối `test` trong source như Zig, rồi refactor và xoá hẳn cách test cũ (`rux/check_rux.sh` và các file đi kèm trong `rux/tests/rux`). Các quyết định còn mở ở mục 13, mỗi cái có đề xuất.
+
+Bổ sung cùng ngày, theo yêu cầu của chủ dự án: ba ý lấy từ ngôn ngữ Blood, viết lại theo những gì Rux đã có: test theo tính chất có tự thu nhỏ (mục 8), effect khai báo theo hàm và thay được khi test (mục 9), chạy song song tất định khi test (mục 10).
 
 File đã đọc: `rux/check_rux.sh`, `doc/design/rux-guide.md`, `rux-modules.md`, `error-handling.md` và `crash-proof-plan.md` (bản trên nhánh `claude/error-recovery-plan`, `69ca2f09`), `rux/cli.rux` và `rux/cl/*` (phần lệnh), `rux/rux/lib/trace.rux`, `rux/tests/rux/zigref/gen.sh`, các script `check_*.sh` có đọc `rux/tests/rux`, và mẫu test của từng loại file đi kèm.
 
@@ -14,6 +16,9 @@ File đã đọc: `rux/check_rux.sh`, `doc/design/rux-guide.md`, `rux-modules.md
 | chạy | `rux/check_rux.sh` (shell) | lệnh `rul test` của driver `rul` (viết bằng Rux, `rux/cl/test.rux`) |
 | build thường | | bỏ qua khối `test`: không sinh code, không nghĩa vụ chứng minh, byte đầu ra không đổi |
 | file đi kèm (`.out .code .err .rul .rl ...`) | 1460 file cho 731 chương trình | không còn file nào; `check_rux.sh` bị xoá ở bước cuối |
+| input ngẫu nhiên | không có | `test "..." (g: Gen)` chạy nhiều lần, tự thu nhỏ input khi sai, in token `--replay` (mục 8) |
+| test I/O và lỗi từ bên ngoài | chạy trên đĩa thật, không tạo được `ENOSPC` hay `EINTR` | `cap(...)` theo hàm, và `Io.sim` với hệ file trong bộ nhớ và lỗi tiêm vào (mục 9) |
+| test có worker | thứ tự thread thật, mỗi lần một khác | `@sched(N)`: chạy N lịch tất định, chạy lại đúng lịch làm sai (mục 10) |
 
 ## 1. Hiện trạng (đo ngày 2026-12-27)
 
@@ -43,7 +48,7 @@ Hai điều thấy khi đọc test:
 1. Người viết thư viện test một hàm bằng vài dòng, ngay cạnh hàm đó, không cần `main` và không cần file kết quả.
 2. Assert sai không làm sập gì: test đó báo lỗi với dòng và giá trị, các test còn lại vẫn chạy. Đúng với tinh thần của `error-handling.md` (R7'): lỗi là giá trị, không có try/catch.
 3. Build thường không đổi một byte nào khi thêm khối `test`.
-4. Không mất độ phủ: mọi kiểm tra mà `check_rux.sh` làm hôm nay đều có chỗ ở dạng mới, và có cổng (mục 8) chứng minh điều đó trước khi xoá.
+4. Không mất độ phủ: mọi kiểm tra mà `check_rux.sh` làm hôm nay đều có chỗ ở dạng mới, và có cổng (mục 11) chứng minh điều đó trước khi xoá.
 5. Không còn file đi kèm. Kỳ vọng nằm trong chính file test.
 
 Không làm: không thêm try/catch, `?` hay ngoại lệ; không đổi certificate, kernel, `check.py` hay Lean; không đổi cách chương trình thật bắt lỗi.
@@ -81,6 +86,9 @@ Thuộc tính:
 | `@proved` | test này phải được proof kernel chấp nhận, và phải đúng cả khi build không có kiểm tra chỉ số lúc chạy (thay `.proved`) |
 | `@exit(N)` | test phải kết thúc process bằng mã `N`: `sys_exit(N)` trong code được test, hoặc trap `N` (70 đến 78). Dùng cho test của đường dừng chương trình và của các trap lớp A còn lại |
 | `@skip` | không chạy, báo là bỏ qua. Dùng tạm khi một test chờ một việc khác |
+| `@cases(N)`, `@replay("...")` | với test có `(g: Gen)`: số lần chạy, và một băng luôn chạy trước (mục 8) |
+| `@sched(N)` | chạy N lần dưới bộ lập lịch tất định (mục 10) |
+| `cap(...)` | giới hạn quyền của test và mọi thứ nó gọi, ví dụ `cap(NONE)` (mục 9.1) |
 
 ### 3.2 Chỗ được viết
 
@@ -134,7 +142,7 @@ Một `@proved` test phải được kernel chấp nhận như một chương tr
 
 ### 4.4 Với `SysResult`, contract, `cap`
 
-- `SysResult` (R1 đến R7'): test phải `switch` như mọi code. Một `expect` đứng trước `switch` của một `SysResult` chưa dùng là lỗi R3 (rời khối trước khi dùng). Đó là đúng: assert không được làm rơi một lỗi. `expect_ok(r)` và `expect_err(r, E)` có thể thêm sau, khi Q2 của `error-handling.md` có `res_read`, `res_write`.
+- `SysResult` (R1 đến R7'): test phải `switch` như mọi code. Một `expect` đứng trước `switch` của một `SysResult` chưa dùng là lỗi R3 (rời khối trước khi dùng). Đó là đúng: assert không được làm rơi một lỗi. `expect_ok(r)` và `expect_err(r, E)` tiêu thụ `r` như một `switch` (mục 9.3).
 - `requires` không chứng minh được tại chỗ gọi trong test là lỗi compile, như ở chương trình thật. Test "lời gọi này phải bị từ chối" là một case lỗi compile (mục 6), không phải khối `test`.
 - `ensures` sai lúc chạy (chỉ có khi build `--dev` hoặc không chứng minh được) kết thúc process bằng 63; `rul test` báo `contract failed (exit 63)` cho test đó, các test khác vẫn chạy (mục 5.3).
 - `cap`: một module không được có `cap` (D-N10). Chương trình chạy test do `rux --test` tạo ra lấy `cap auto` (quyền tối thiểu mà các test tới được) cộng `STDIO` cho phần báo cáo. Trong một chương trình hay file test riêng, dòng `cap` của file được dùng, cộng `STDIO`.
@@ -167,7 +175,7 @@ Với mỗi file: dịch một lần (`rux --test`, `asm`, `vfy`, `x64`), rồi 
 
 Lý do một process cho mỗi test, không phải một process cho cả file:
 
-1. Region bắt đầu bằng 0 cho mỗi test, giống hệt mỗi chương trình test hôm nay. Khi chuyển, gộp nhiều chương trình cũ thành nhiều test trong một file không đổi nghĩa của chúng. Đây là điều kiện để cổng độ phủ (mục 8) so được một với một.
+1. Region bắt đầu bằng 0 cho mỗi test, giống hệt mỗi chương trình test hôm nay. Khi chuyển, gộp nhiều chương trình cũ thành nhiều test trong một file không đổi nghĩa của chúng. Đây là điều kiện để cổng độ phủ (mục 11) so được một với một.
 2. Một trap lớp A còn sót (ví dụ 72 khi chia cho 0, chưa bị chặn lúc compile, `crash-proof-plan.md` mục 1), một `sys_exit` hay một `ensures` sai chỉ dừng test đó. Bộ test không bao giờ sập vì một test.
 3. Mỗi test có stdout và stderr riêng để in ra khi nó sai.
 
@@ -292,7 +300,142 @@ Một file có thể vừa là case vừa có khối `test` (ví dụ một chư
 
 Test của thư viện (`std_*`, `arena_*`, `mod_*` chạy) có thể chuyển vào chính module được test (`stdlib/zig/deque.rux`) ở bước S5, hoặc ở lại thành file test riêng. Quyết định T3.
 
-## 8. Kế hoạch chuyển
+## 8. Test theo tính chất: input sinh ra, tự thu nhỏ, chạy lại đúng lỗi
+
+Ý lấy từ ngôn ngữ Blood (`test "..." (seed: u64, mut random: std.Tape)`) và từ cách Hypothesis làm. Một test có thể nhận một bộ sinh input, chạy nhiều lần với input khác nhau, và khi sai thì tự thu nhỏ input rồi cho một token để chạy lại đúng lần sai đó.
+
+### 8.1 Cú pháp
+
+```
+# xs: region ArrayList<i64> của file test
+test "sort gives an ascending list with the same elements" @cases(500) (g: Gen) {
+  let n = gen_int(g, 0, 64)
+  var i = 0
+  while i < n @bound(64) {
+    list::append(xs, gen_int(g, -1000, 1000))
+    i += 1
+  }
+  sort::asc(xs)
+  expect(sort::is_asc(xs) == 1)
+  expect_eq(xs.len, n)
+}
+```
+
+- `(g: Gen)` sau tên (và thuộc tính) làm test thành test theo tính chất. `Gen` là kiểu có sẵn, chỉ có trong thân `test`; nó không được lưu vào region, không đi qua channel, không là kết quả hàm, như `Io` (S9 của `rux-io.md`). Một hàm phụ trợ có thể nhận `g: Gen` làm tham số để sinh một cấu trúc lớn hơn.
+- `gen_int(g, lo, hi)` trả một số trong `[lo, hi]`. Nó có `requires lo <= hi` và `ensures lo <= result && result <= hi`, nên kết quả dùng được ngay làm chỉ số hay đối số của một `requires`, và test theo tính chất vẫn có thể là `@proved`. Các dạng khác (`gen_bool`, `gen_pick(g, n)`, `gen_f64`) xây trên `gen_int`, viết bằng Rux trong thư viện test.
+- `@cases(N)`: số lần chạy, mặc định 100. `rul test --cases N` đổi cho mọi test.
+
+### 8.2 Băng lựa chọn (choice tape)
+
+`Gen` không phải bộ sinh số ngẫu nhiên. Nó đọc một **băng**: một dãy số nguyên mà mỗi lời gọi `gen_int` lấy một phần tử, rồi đưa về `[lo, hi]` (phần tử `t` cho `lo + t mod (hi - lo + 1)`, băng hết thì cho `lo`). Mọi tính ngẫu nhiên nằm ở driver: `rul test` sinh băng từ một seed và đưa băng cho chương trình chạy test qua stdin. Chương trình chạy test không có trạng thái ngẫu nhiên nào, nên cùng một băng luôn cho cùng một lần chạy.
+
+Lý do chọn băng thay vì seed như Blood: thu nhỏ trên băng không cần biết kiểu của input. Băng ngắn hơn và số nhỏ hơn thì input nhỏ hơn, với mọi bộ sinh, kể cả bộ sinh tự viết.
+
+### 8.3 Thu nhỏ khi sai
+
+Khi một lần chạy sai, driver giữ băng đó và thử các băng nhỏ hơn, mỗi lần thử là một process mới (mục 5.3): bỏ một đoạn của băng, giảm một phần tử về 0, chia đôi một phần tử, sắp xếp lại một đoạn. Một băng nhỏ hơn được giữ khi test vẫn sai **cùng một cách** (cùng dòng `expect`, hoặc cùng mã thoát). Dừng khi không bước nào giúp, hoặc sau 1000 lần thử. Thứ tự "nhỏ hơn": ngắn hơn trước, rồi so từng phần tử.
+
+### 8.4 Báo cáo và chạy lại
+
+```
+  FAIL  sort gives an ascending list with the same elements: stdlib/zig/sort.rux:40: expect_eq got 3, want 4
+        after 37 cases, shrunk in 112 runs to: gen_int 0..64 = 2, gen_int -1000..1000 = 0, -1
+        replay: rul test stdlib/zig/sort.rux --filter "sort gives" --replay t1.02.00.03e8
+```
+
+Token `--replay` là băng đã thu nhỏ, viết bằng hex. Driver in các giá trị mà `gen_int` đã trả cho lần chạy đó (chương trình chạy test ghi chúng ra stderr cùng dòng báo cáo), để người đọc thấy input mà không cần chạy lại. `--seed S` cho cả lần chạy dùng seed S; seed mặc định được in ở đầu báo cáo, nên một lần chạy CI cũng lặp lại được.
+
+Muốn giữ một lỗi đã tìm được làm test hồi quy: chép giá trị vào một khối `test` thường, hoặc ghi `@replay("t1.02.00.03e8")` trên test đó để lần nào cũng chạy băng này trước các lần ngẫu nhiên.
+
+### 8.5 Thay đổi so với mục 4 và 5
+
+- Giao thức (5.4) có thêm dòng `\x1Frux-test gen LO HI VALUE` cho mỗi lần `gen_int`, trước dòng `pass` hay `fail`.
+- Chương trình chạy test đọc băng từ stdin. Test không có `Gen` vẫn chạy với stdin rỗng như hôm nay.
+- Thu nhỏ hoàn toàn ở driver. Compiler chỉ thêm kiểu `Gen` và `gen_int`.
+
+## 9. Effect khai báo theo hàm, và thay thế khi test
+
+Ý lấy từ Blood: một hàm khai báo nó cần gì (`needs { std.sys.Fs }`), và test thay phần cài đặt (`provide { std.sys.MemFs } { ... }`) để test I/O không đụng ổ đĩa thật. Rux đã có hai mảnh của việc này, nên thiết kế dùng lại chúng thay vì thêm một hệ thứ hai:
+
+- `cap` ở mức chương trình (`cap STDIO|FS_READ`, `cap auto`), được verifier kiểm. Từ D-R3 (`rux-refactor.md`), một hàm không tới được thì không cần quyền, nên compiler đã biết quyền mà từng hàm dùng; nó chỉ chưa cho viết ra.
+- `Io` là một giá trị truyền tường minh (D1 của `rux-io.md`: "Nothing is ambient"), với nhiều cài đặt chọn bằng tag (`Io.blocking`, `Io.threaded`, `Io.evented`), và `Io.blocking` đã được gọi là "the test implementation".
+
+Không lấy cơ chế handler của Blood (`provide` bắt effect theo phạm vi động). Nó cần hoặc trạng thái ẩn, đi ngược D1, hoặc continuation, thứ Rux không có. Thay vào đó là hai phần dưới.
+
+### 9.1 `cap(...)` trên hàm: khai báo quyền theo hàm
+
+```
+fn load(io: Io, n: i64) -> SysResult cap(FS_READ) { ... }
+fn checksum(x: i64) -> i64 cap(NONE) { ... }
+test "checksum of zero" cap(NONE) { expect_eq(checksum(0), 7) }
+```
+
+- Mệnh đề `cap(...)` (sau kết quả, cạnh `effects(...)` vốn nói về region) là **giới hạn trên** của quyền mà hàm và mọi hàm nó gọi được dùng. Compiler kiểm: các builtin trong thân, và quyền (khai báo hoặc suy ra) của mọi hàm được gọi, phải nằm trong giới hạn đó. Sai là lỗi compile của `rux`, chỉ ra lời gọi vượt quyền.
+- Không bắt buộc. Hàm không ghi `cap(...)` được suy ra như hôm nay. Dòng `cap` của chương trình vẫn là giới hạn ngoài cùng mà verifier kiểm. Verifier, ISA và certificate không đổi: đây là một kiểm tra của `rux`, như R7.
+- Lợi cho test: `test ... cap(NONE)` bảo đảm test không đọc đĩa, không mở mạng, không xem đồng hồ, kể cả qua hàm thư viện ba tầng sâu. Một module ghi `cap(...)` cho mọi hàm công khai thì người dùng đọc chữ ký là biết nó làm gì, như `needs` của Blood.
+- Tên: dùng lại từ `cap` và đúng các tên quyền đã có (`STDIO`, `FS_READ`, `FS_WRITE`, `NET`, `CLOCK`, `FFI`, `DIVERGE`, ...), để một khái niệm có một tên (T13).
+
+### 9.2 `Io.sim`: cài đặt giả của I/O, chọn bằng giá trị
+
+Thay vì `provide`, test truyền một `Io` khác:
+
+```
+fn save(io: Io, n: i64) -> SysResult cap(FS_WRITE) {
+  let r = io_open(io, path, 0, n, O_WRONLY | O_CREAT, 384)
+  ...
+}
+
+test "save creates the file when it is missing" {
+  let io = io_sim()
+  expect_ok(save(io, 8))
+  expect_eq(sim_file_len(io, path, 0, 8), 12)
+}
+
+test "save retries after EINTR" {
+  let io = io_sim()
+  sim_fail(io, OP_WRITE, 1, EINTR)
+  expect_ok(save(io, 8))
+}
+```
+
+- Thao tác file và mạng được đưa vào tầng `Io`: `io_open`, `io_read`, `io_write`, `io_close`, `io_stat`, rồi socket, cùng tên và đối số với `res_*` của `error-handling.md` (Q2 đến Q4), cộng `io` ở đầu, và trả `SysResult`. Với `Io.blocking`, `Io.threaded`, `Io.evented` chúng gọi đúng lời gọi hệ thống như `res_*`.
+- `io_sim()` cho một `Io` với tag mới. Với tag này, các thao tác trên đọc và ghi một hệ file trong bộ nhớ (region của chương trình chạy test), mạng là các hàng đợi được test viết trước, đồng hồ là ảo (`io_sleep` chỉ tăng đồng hồ). Không có lời gọi hệ thống nào.
+- **Lỗi tiêm vào**: `sim_fail(io, OP, LẦN, E)` làm lần gọi thứ `LẦN` của thao tác `OP` trả `Err(E)`; `sim_short(io, OP_WRITE, LẦN, K)` làm một lần ghi chỉ ghi `K` byte. Đây là cách test các nhánh phục hồi của R7' (tạo file khi thiếu, thử lại khi `EINTR`, chờ khi `EAGAIN`), đúng tiêu chí của P3b trong `crash-proof-plan.md`, mà không cần làm hỏng máy thật. Kết hợp với `Gen` (mục 8): `sim_fail(io, OP_WRITE, gen_int(g, 1, 5), EINTR)` thử mọi vị trí lỗi, và thu nhỏ cho ra vị trí nhỏ nhất làm hỏng.
+- `io_sim`, `sim_fail`, `sim_short` và các hàm đọc trạng thái sim chỉ có trong build `--test`. Build thường không có nhánh sim trong các thao tác `io_*`, nên không lớn thêm và không đổi byte.
+- Code gọi thẳng `sys_*` hoặc `res_*` không thay được bằng sim. Nó vẫn test được trên đĩa thật: `rul test` chạy mỗi test trong một thư mục tạm mới làm thư mục hiện tại, xoá sau đó. Viết hàm nhận `io: Io` là cách được khuyên cho code muốn test I/O mà không đụng đĩa.
+
+### 9.3 Cái thay đổi trong ngôn ngữ
+
+| Thay đổi | Ở đâu | Ghi chú |
+|---|---|---|
+| mệnh đề `cap(...)` trên `fn` và `test` | parser, kiểm tra quyền của `rux` | quyền suy ra đã có từ D-R3, chỉ thêm phép so với giới hạn |
+| `io_open`, `io_read`, `io_write`, ... trên `Io` | thư viện và builtin, theo nhịp Q2 đến Q4 của `error-handling.md` | trả `SysResult`, cùng nghĩa vụ chỉ số và quyền như `sys_*` |
+| tag `Io.sim`, `io_sim()`, `sim_*` | chỉ trong `--test` | trạng thái sim nằm trong region của chương trình chạy test |
+| `expect_ok(r)`, `expect_err(r, E)` | thân `test` | tiêu thụ `r` như một `switch` (R2), nên giữ được R1 đến R7' |
+
+## 10. Chạy song song tất định khi test
+
+Ý lấy từ `Tasks.Deterministic` của Blood. Hôm nay `Io.blocking` tất định nhưng không chạy được `io_concurrent` (trả `ConcurrencyUnavailable`), còn `Io.threaded` chạy thật trên thread của OS nên thứ tự mỗi lần mỗi khác. Q3 của `rux-io.md` đã được trả lời bằng test (mục 18 của nó): thứ tự của từng bên gửi được giữ, còn thứ tự **giữa** các bên gửi thì không hứa. Một chương trình dựa vào thứ tự giữa các bên gửi là sai, nhưng hôm nay không test nào bắt được, vì thread thật hầu như luôn chạy theo cùng một kiểu (200 trên 200 lần trong test của Q3).
+
+### 10.1 Bộ lập lịch tất định
+
+`@sched(N)` trên một test: chạy test đó N lần (mặc định 50) dưới bộ lập lịch tất định của runtime.
+
+- Test viết bằng `io_threaded()` như code thật, không cần đổi.
+- Trong chế độ này, các task vẫn là thread của OS nhưng **chỉ một task chạy tại một thời điểm**: runtime giữ một quyền chạy duy nhất, và chỉ trao nó ở các điểm đồng bộ đã có (`send`, `recv`, `io_async`, `io_await`, join, `io_sleep`, kết thúc task). Ở mỗi điểm như vậy, task chạy tiếp được chọn trong số các task sẵn sàng bằng một số lấy từ **cùng băng** của mục 8.
+- Vì task trong Rux không chia sẻ bộ nhớ ghi được với nhau (region đi qua channel bằng cách chuyển quyền sở hữu, `rux-io.md` S1, S2), mọi khác biệt giữa hai lần chạy chỉ đến từ thứ tự trao quyền chạy. Cùng băng thì cùng thứ tự, nên cùng kết quả.
+- Nhờ dùng chung băng, thu nhỏ (8.3) cũng thu nhỏ thứ tự chạy: giá trị 0 nghĩa là "chạy tiếp task có số nhỏ nhất", nên lỗi được thu về lịch có ít lần chuyển task nhất. Token `--replay` chạy lại đúng lịch đó.
+- Một test dựa vào thứ tự giữa các bên gửi sẽ sai ở một số băng, và báo cáo cho đúng lịch làm sai. Đó là cách test cho Q3: điều không được hứa thì bộ lập lịch cố tình đổi.
+- Ngoại lệ: một `worker fn` gọi hàm C `worker_safe` (S5) hay đọc thế giới bên ngoài bằng `sys_*` thì phần đó không tất định. Test `@sched` nên dùng `Io.sim` (9.2) hoặc `cap(NONE)` để chắc chắn.
+- Đồng hồ: dưới `@sched`, `sys_clock` và `io_sleep` dùng đồng hồ ảo, tăng khi mọi task đều chờ, để timeout trong test không phụ thuộc tốc độ máy.
+
+### 10.2 Cái thay đổi
+
+- Runtime (`rux/rt/sys.S`, phần channel và task): khoá `rt_lock` hôm nay đã bao mọi thao tác channel khi chương trình có task. Chế độ tất định thêm một từ "task đang giữ quyền chạy" và một hàm chọn task kế tiếp đọc băng. Chế độ được bật bởi `main` của chương trình chạy test trước khi gọi test, nên chương trình thật không bao giờ vào chế độ này. Cần đọc kỹ phần task của `sys.S` trước khi cam kết cách làm; đây là chỗ rủi ro nhất của cả thiết kế (mục 12).
+- Không đổi ngôn ngữ. Chỉ thêm thuộc tính `@sched(N)` của test.
+- `Io.evented` và `Io.coroutine` (`rux-io-v2.md`) đã chạy trên một thread và tất định theo thứ tự sự kiện (D12-9). Với `Io.sim` (9.2), sự kiện là của sim, nên chúng cũng chạy lại được. Ghép hai thứ này là việc sau.
+
+## 11. Kế hoạch chuyển
 
 Mỗi bước một hoặc vài commit, trên một nhánh, revert được riêng. Mỗi bước: test đỏ trước và ghi lại lỗi của nó, rồi thay đổi, rồi cổng. Trong suốt S1 đến S6, `check_rux.sh` vẫn chạy và vẫn phải qua: hệ cũ là thước đo cho hệ mới cho tới khi bị xoá.
 
@@ -307,24 +450,38 @@ Mỗi bước một hoặc vài commit, trên một nhánh, revert được riê
 | S6 | Đổi mọi chỗ khác dùng `tests/rux`: `check_rux_coverage.sh` và `rux-coverage.md` (trỏ tới case có phần `rul`), `check_rulc_src.sh`, `check_arena.sh`, `check_depth.sh`, `check_proof.sh`, `test_diagnostics.py`, `rux/README.md`, `rux-guide.md`, D-N16 của `rux-modules.md`. 14 tài liệu design nhắc `check_rux.sh` (`git grep`); tài liệu hướng dẫn được sửa, ghi chép lịch sử như `rux-progress.md` giữ nguyên | | toàn bộ danh sách "Full check" của `rux-guide.md` qua, với `rul test` thay `check_rux.sh` |
 | S7 | Xoá: `check_rux.sh`, mọi file đi kèm, script chuyển của S0 và S4, `MIGRATION.tsv` | | `find rux/tests/rux -type f` không còn đuôi nào của mục 6.2 trừ `.hand.rul`; không script hay tài liệu hướng dẫn nào còn gọi `check_rux.sh`; Full check qua; số test và case `rul test` chạy không ít hơn 731 |
 
-### 8.1 Cổng đột biến
+### 11.1 Cổng đột biến
 
 Cổng (b) chỉ chứng minh hệ mới không báo sai trên compiler đúng. Để chứng minh hệ mới bắt được lỗi như hệ cũ, dùng một bộ đột biến của compiler: khoảng 20 sửa nhỏ, chọn tay, mỗi cái chạm một phần mà test cũ có phủ: đổi một chuỗi thông báo lỗi, bỏ một kiểm tra từ chối (ví dụ R5 thiếu nhánh), đổi một node khi lowering, sai lệch một đơn vị trong kiểm tra chỉ số, bỏ một nghĩa vụ chứng minh, đổi cách link. Với mỗi đột biến: bootstrap, chạy cả `check_rux.sh` và `rul test`, so tập tên test sai. Cổng: tập sai của hệ mới chứa tập sai của hệ cũ, với mọi đột biến. Bộ đột biến được giữ dưới dạng các patch trong thư mục tạm của bước, và kết quả ghi vào tài liệu này; nó bị xoá cùng S7.
 
-### 8.2 Thứ tự với các việc đang chạy
+### 11.2 Các phần mở rộng (mục 8 đến 10)
+
+Chúng độc lập với việc chuyển test cũ: bắt đầu được sau S2, và không bước nào của S3 đến S7 chờ chúng.
+
+| Bước | Việc | Test đỏ trước | Cổng |
+|---|---|---|---|
+| X1 | `Gen`, `gen_int`, băng qua stdin, `@cases`, thu nhỏ và `--replay` ở driver | test tự kiểm: một tính chất sai khi `n >= 3` phải được thu về đúng `n = 3`; token `--replay` phải cho lại đúng lỗi; một test `@proved` dùng `gen_int` làm chỉ số phải được kernel chấp nhận | các test tự kiểm qua; cùng seed cho cùng báo cáo hai lần liền |
+| X2 | `cap(...)` trên `fn` và `test` | một hàm `cap(NONE)` gọi một hàm thư viện có `sys_write` hai tầng dưới phải bị từ chối, chỉ ra lời gọi đó | mọi chương trình của cây cho cùng byte (mệnh đề chỉ kiểm, không sinh gì) |
+| X3 | `io_open`, `io_read`, `io_write`, ... và `Io.sim`, `sim_fail`, `sim_short`, `expect_ok`, `expect_err` | `save retries after EINTR` và `save creates the file when it is missing` của mục 9.2; một lần ghi ngắn phải được `io::write_all_*` ghi tiếp | cùng kết quả dưới `Io.blocking` trên đĩa thật và dưới `Io.sim` cho mọi test I/O không tiêm lỗi. Đi sau Q2 của `error-handling.md` |
+| X4 | bộ lập lịch tất định, `@sched` | một test dựa vào thứ tự giữa hai bên gửi phải sai ở ít nhất một lịch trong 50, và token phải cho lại đúng lịch đó; `chan_order_threaded` (chỉ dựa vào thứ tự của từng bên gửi) phải qua mọi lịch | cùng băng cho cùng thứ tự 100 lần liền; chương trình không chạy test cho cùng byte |
+
+### 11.3 Thứ tự với các việc đang chạy
 
 Nhánh master-plan đang sửa `develop` (chứng minh không crash, R7'), và R7' đổi kết quả của 6 test `err_res_*` (`error-handling.md`, bảng ở 2.3.1). Đề xuất: làm S1 đến S3 ngay (chúng chỉ thêm, không đụng test cũ), và chạy S4 khi Q1 của `error-handling.md` đã vào `develop`. Script chuyển của S4 chạy lại được bất cứ lúc nào, nên nếu có thêm test cũ trong lúc chờ thì chỉ cần chạy lại nó.
 
 Seed: chừng nào code của chính compiler (`rux/rx/*.rux`, `rux/rux.rux`) chưa có khối `test`, seed `rux/seed-rux/rux` không cần đổi (bước 4 của "Editing a tool" trong `rux-guide.md`). Thêm test vào nguồn compiler là việc sau S7, cần seed mới.
 
-## 9. Rủi ro
+## 12. Rủi ro
 
 - `rul test` viết bằng Rux, chạy qua `system()` và `fork`/`execv` của thư viện C (`cap FFI`), như mọi lệnh khác của `rul`. Trên Windows driver chưa chạy; nhánh `windows-bootstrap` đang làm phần đó. Cho tới khi xong, `rul test` chỉ chạy trên Linux, như `check_rux.sh` hôm nay.
 - Gộp nhiều chương trình cũ thành một file nhiều test (S5) có thể đụng giới hạn 64 region, 16384 item, hoặc trùng tên ở cấp cao nhất. Script chuyển giữ mỗi file cũ thành một file mới trước, gộp là bước làm tay sau đó, có thể không làm.
 - Một case lớn: phần `rul` dài nhất là 403 dòng, trung vị 62. Đọc được, nhưng file test dài ra. Nếu khó chịu, T6 cho phương án chỉ giữ hash.
 - `@proved` cần kernel chấp nhận chương trình chạy test đã sinh ra, kể cả `main` của nó. Nếu `main` không chứng minh được thì mọi test `@proved` hỏng. Test đỏ của S2 bắt trường hợp này sớm.
 
-## 10. Quyết định mở
+- Bộ lập lịch tất định (mục 10) chạm vào phần task và channel của `rux/rt/sys.S`, viết bằng assembly và dùng futex. Thiết kế ở đây dựa trên việc đọc phần đầu của đoạn đó, chưa đọc hết. Nếu việc giữ một quyền chạy duy nhất không làm được sạch trong runtime hiện có, phương án dự phòng là chạy các test `@sched` dưới `Io.evented` với task là `Io.coroutine` (đã chạy trên một thread), với cái giá là chỉ test được code viết theo dạng coroutine.
+- `Io.sim` chỉ đáng tin khi nó giống hệ thật ở những điểm mà test dựa vào. Cổng của X3 so hai bên trên mọi test I/O; một chỗ khác nhau là lỗi của sim, phải sửa trước khi dùng tiếp.
+
+## 13. Quyết định mở
 
 | # | Câu hỏi | Đề xuất | Lý do |
 |---|---|---|---|
@@ -338,3 +495,9 @@ Seed: chừng nào code của chính compiler (`rux/rx/*.rux`, `rux/rux.rux`) ch
 | T8 | Mở rộng dạng case sang `tests/proof`, `tests/attack`, `tests/asm`, `tests/x64` và `rux/golden` | sau S7, từng thư mục một, mỗi cái một quyết định | chúng có script và đuôi file riêng (`.rerr`, `.oblig`, `.expect`, `cases.txt`), và `rux/golden` có `FROZEN.md`. Phạm vi lần này là `tests/rux` |
 | T9 | Khai báo chỉ dành cho test (region, hàm), kiểu `if (builtin.is_test)` của Zig | chưa làm | hàm chỉ test dùng đã bị D-R1 bỏ; cần kiểm tra region không dùng có bị bỏ không trước khi quyết |
 | T10 | Khối `test` trong build thường: chỉ parse, hay kiểm tra kiểu luôn | chỉ parse | byte của build thường không đổi, và test hỏng không chặn build; CI chạy `rul test` (mục 3.3) |
+| T11 | Bộ sinh input: băng lựa chọn (thu nhỏ chung cho mọi kiểu), hay seed và bộ sinh theo kiểu như Blood | băng | thu nhỏ không cần biết kiểu; cùng băng điều khiển được cả thứ tự task (mục 10) |
+| T12 | Thay effect khi test: handler theo phạm vi (`provide` của Blood), hay truyền giá trị `Io` khác | truyền `Io` | D1 của `rux-io.md`: không có gì ngầm; handler cần trạng thái ẩn hoặc continuation |
+| T13 | Tên mệnh đề quyền theo hàm: `cap(...)` hay `needs(...)` | `cap(...)` | cùng từ và cùng tên quyền với dòng `cap` của chương trình; `effects(...)` đã dùng cho region nên không dùng lại được |
+| T14 | `cap(...)` có bắt buộc cho hàm công khai của module thư viện không | không, ở bước đầu | thêm dần cho `stdlib`; có thể bắt buộc sau khi thư viện đã ghi đủ |
+| T15 | Code gọi thẳng `sys_*`/`res_*` có nên bị khuyên chuyển sang `io_*` không | có, cho code mới cần test I/O | chỉ `io_*` thay được bằng `Io.sim`; `sys_*` vẫn giữ (E4 của `error-handling.md`) |
+| T16 | `@sched` mặc định bao nhiêu lịch | 50, `--sched N` đổi được | đủ để bắt lỗi thứ tự đơn giản mà không làm chậm CI; thu nhỏ cho lịch ngắn nhất |
