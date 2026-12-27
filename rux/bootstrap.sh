@@ -22,13 +22,20 @@ src_of() { # the source of tool $1: rux/<name>.rux when it exists (built through
     *) if [ -f "$S/$1.rux" ]; then echo "$S/$1.rux"; else echo "$S/$1.rul"; fi ;;
   esac
 }
+# The sources of the compiler and its tools write their regions without `mut`: seed-rux, which lowers rux.rux in stage 1,
+# does not know the mark yet. Their one warning for it is left out here; every other line of stderr is kept.
+quiet_mut() {
+  rm -f "$O/failed"
+  { { "$@" 2>&1 >&3 3>&- || : > "$O/failed"; } | { grep -v 'warning: .* is written by the called function: write `mut' >&2 || true; }; } 3>&1
+  [ ! -e "$O/failed" ]
+}
 step() { # asm vfy x64 name stage -> $O/name.<stage>; vfy may be "-" (no verifier)
   src=$(src_of "$4")
   case $src in
     *.rux) if [ "$4" = rux ]; then
              case $5 in s1) RUXC=$S/seed-rux/rux ;; s2) RUXC=$O/rux.s1 ;; *) RUXC=$O/rux.s2 ;; esac
            else RUXC=$O/rux.$5; fi
-           "$RUXC" "$4.rux" "--lib=$S/../stdlib" "--lib=$S" < "$src" > "$O/$4.lowered.rul" || { echo "bootstrap: rux fails on $src"; exit 1; }
+           quiet_mut "$RUXC" "$4.rux" "--lib=$S/../stdlib" "--lib=$S" < "$src" > "$O/$4.lowered.rul" || { echo "bootstrap: rux fails on $src"; exit 1; }
            "$1" < "$O/$4.lowered.rul" > "$O/$4.rl"; rm -f "$O/$4.lowered.rul" ;;
     *) "$1" < "$src" > "$O/$4.rl" ;;
   esac
@@ -245,13 +252,13 @@ for t in "x64w $O/x64w.rux" "a64 $S/aarch64.rux" "a64m $O/aarch64_macos.rux" "op
     "report_issue $O/report_issue.rux" \
     "link $S/tools/link/link.rux" "rl_reader $S/rl_reader.rux" "oblig $S/proof/oblig.rux"; do
   set -- $t
-  "$O/rulc" --no-kernel "--lib=$S" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
+  quiet_mut "$O/rulc" --no-kernel "--lib=$S" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
 done
 rm -f "$O/x64w.rux" "$O/aarch64_macos.rux"
 # the `rul` command driver
-"$O/rulc" --no-kernel "$S/cli.rux" "$O/rul"
+quiet_mut "$O/rulc" --no-kernel "$S/cli.rux" "$O/rul"
 # rul-bench: the same driver with BENCH = 1 (the bench functions of rux/cli.rux)
 sed 's/^const BENCH = 0$/const BENCH = 1/' "$S/cli.rux" > "$O/bench.rux"
-"$O/rulc" --no-kernel "--lib=$S" "$O/bench.rux" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }
+quiet_mut "$O/rulc" --no-kernel "--lib=$S" "$O/bench.rux" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }
 rm -f "$O/bench.rux"
 echo "bootstrap: ok, asm $(wc -c < "$O/asm") bytes, vfy $(wc -c < "$O/vfy") bytes, x64 $(wc -c < "$O/x64") bytes, stage 2 == stage 3"
