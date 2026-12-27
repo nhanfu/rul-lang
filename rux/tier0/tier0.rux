@@ -43,6 +43,7 @@
 cap STDIO|FS_READ|FS_WRITE|CLOCK|DIVERGE|NET
 
 use zig.bits
+use rux.softf64
 
 region r_image: u8 slot 0 min 0 max 268435456
 region r_out: u8 slot 1 min 0 max 268435456
@@ -2309,587 +2310,6 @@ fn tr::divi(x: i64, y: i64, p2: i64, rem: i64) -> i64 {
 # NaN results: a NaN operand is returned quieted (first operand first); an invalid operation gives
 # the default NaN 0xFFF8000000000000. NaN payloads are not golden (see rux/tier0/README).
 
-# fbitlen(x): index of the highest set bit of x (x > 0, unsigned; bit 63 gives 63, never shifts by 64)
-fn tr::fbitlen(x: i64) -> i64 {
-  return bits::length(x | 1) - 1
-}
-
-# fshr(x, s): x >> s (logical) with the lost bits OR-ed into bit 0 as a sticky bit; s in 0..
-fn tr::fshr(x: i64, s: i64) -> i64 {
-  var res = 0
-  let big = 62 < s
-  if !big {
-    let r = x >> s
-    res = r | i64(!((x - (r << s)) == 0))
-  }
-  if big {
-    res = i64(!(x == 0))
-  }
-  return res
-}
-
-# pack(sign, R, E): round R * 2^(E-1078) to binary64 (R > 0), sign in {0, 1}
-fn tr::fpack(p0: i64, p1: i64, p2: i64) -> i64 {
-  var r
-  var e
-  var q
-  var k
-  var res
-  r = p1 + 0
-  e = p2 + 0
-  q = 0
-  k = 0
-  res = 0
-  let p = tr::fbitlen(r)
-  if 55 < p {
-    let s = p - 55
-    r = tr::fshr(r, s)
-    e = e + s
-  }
-  if p < 55 {
-    k = 55 - p
-    let t0 = e - 1
-    if t0 < k {
-      k = t0 + 0
-    }
-    if k < 0 {
-      k = 0
-    }
-    r = r << k
-    e = e - k
-  }
-  if e < 1 {
-    r = tr::fshr(r, 1 - e)
-    e = 1
-  }
-  let q0 = r >> 3
-  let rem = r & 7
-  let gt4 = 4 < rem
-  let eq4 = rem == 4
-  let up = gt4 || (eq4 && ((q0 & 1) == 1))
-  q = q0 + 0
-  if up {
-    q = q0 + 1
-  }
-  if q == 9007199254740992 {
-    q = q >> 1
-    e = e + 1
-  }
-  let sg = p0 << 63
-  let infe = 2046 < e
-  if infe {
-    res = 9218868437227405312 | sg
-  }
-  if !infe {
-    let hid = 4503599627370495 < q
-    if hid {
-      let ef = e << 52
-      res = (ef + (q - 4503599627370496)) + sg
-    }
-    if !hid {
-      res = q + sg
-    }
-  }
-  return res
-}
-
-# fadd(a, b): IEEE binary64 a + b (round to nearest even)
-fn tr::fadd(a: i64, b: i64) -> i64 {
-  var res
-  var done
-  var x
-  var y
-  var ex
-  var ey
-  var mx
-  var my
-  var sx
-  var sy
-  var rr
-  var dd
-  res = 0
-  done = 0
-  x = 0
-  y = 0
-  ex = 0
-  ey = 0
-  mx = 0
-  my = 0
-  sx = 0
-  sy = 0
-  rr = 0
-  dd = 0
-  let am = a & 9223372036854775807
-  let bm = b & 9223372036854775807
-  if 9218868437227405312 < am {
-    res = a | 2251799813685248
-    done = 1
-  }
-  let nd1 = done == 0
-  if (9218868437227405312 < bm) && nd1 {
-    res = b | 2251799813685248
-    done = 1
-  }
-  let nd2 = done == 0
-  let ax = (am == 9218868437227405312) && nd2
-  let binf = bm == 9218868437227405312
-  if ax {
-    res = a + 0
-    done = 1
-    if binf {
-      if (a ^ b) < 0 {
-        res = -2251799813685248
-      }
-    }
-  }
-  if binf && (done == 0) {
-    res = b + 0
-    done = 1
-  }
-  let nd4 = done == 0
-  let azero = am == 0
-  let bzero = bm == 0
-  if (azero && bzero) && nd4 {
-    let sdiff = (a ^ b) < 0
-    res = 0 + 0
-    if !sdiff {
-      res = a + 0
-    }
-    done = 1
-  }
-  if azero && (done == 0) {
-    res = b + 0
-    done = 1
-  }
-  if bzero && (done == 0) {
-    res = a + 0
-    done = 1
-  }
-  if done == 0 {
-    x = a + 0
-    y = b + 0
-    if am < bm {
-      x = b + 0
-      y = a + 0
-    }
-    sx = x >> 63
-    sy = y >> 63
-    ex = (x >> 52) & 2047
-    ey = (y >> 52) & 2047
-    let mxr = x & 4503599627370495
-    let myr = y & 4503599627370495
-    mx = mxr + 0
-    my = myr + 0
-    let exz = ex == 0
-    if !exz {
-      mx = mx | 4503599627370496
-    }
-    if exz {
-      ex = 1
-    }
-    let eyz = ey == 0
-    if !eyz {
-      my = my | 4503599627370496
-    }
-    if eyz {
-      ey = 1
-    }
-    let ka = mx << 3
-    let kb0 = my << 3
-    dd = ex - ey
-    let kb = tr::fshr(kb0, dd)
-    let same = sx == sy
-    if same {
-      rr = ka + kb
-    }
-    if !same {
-      rr = ka - kb
-    }
-    let rz = rr == 0
-    if rz {
-      res = 0 + 0
-    }
-    if !rz {
-      res = tr::fpack(sx, rr, ex)
-    }
-  }
-  return res
-}
-
-# fsub(a, b): a - b. A NaN b is returned quieted with its own sign, as fadd does.
-fn tr::fsub(a: i64, b: i64) -> i64 {
-  var res = 0
-  let bnan = 9218868437227405312 < (b & 9223372036854775807)
-  if !bnan {
-    res = tr::fadd(a, b ^ (-9223372036854775808))
-  }
-  if bnan {
-    res = tr::fadd(a, b)
-  }
-  return res
-}
-
-# fmul(a, b): IEEE binary64 a * b
-fn tr::fmul(a: i64, b: i64) -> i64 {
-  var res
-  var done
-  var ex
-  var ey
-  var mx
-  var my
-  var sg
-  var ah
-  var al
-  var bh
-  var bl
-  var t2
-  var t1
-  var t0
-  var xx
-  var l1
-  var lm
-  res = 0
-  done = 0
-  ex = 0
-  ey = 0
-  mx = 0
-  my = 0
-  sg = 0
-  ah = 0
-  al = 0
-  bh = 0
-  bl = 0
-  t2 = 0
-  t1 = 0
-  t0 = 0
-  xx = 0
-  l1 = 0
-  lm = 0
-  let am = a & 9223372036854775807
-  let bm = b & 9223372036854775807
-  if 9218868437227405312 < am {
-    res = a | 2251799813685248
-    done = 1
-  }
-  let nd1 = done == 0
-  if (9218868437227405312 < bm) && nd1 {
-    res = b | 2251799813685248
-    done = 1
-  }
-  let sxr = a >> 63
-  let sgn = sxr ^ (b >> 63)
-  sg = sgn << 63
-  let nd2 = done == 0
-  let ainf = am == 9218868437227405312
-  let binf = bm == 9218868437227405312
-  let azero = am == 0
-  let bzero = bm == 0
-  let anyinf = ainf || binf
-  if (anyinf && (azero || bzero)) && nd2 {
-    res = -2251799813685248
-    done = 1
-  }
-  if anyinf && (done == 0) {
-    res = 9218868437227405312 | sg
-    done = 1
-  }
-  let nd4 = done == 0
-  if (azero || bzero) && nd4 {
-    res = sg + 0
-    done = 1
-  }
-  if done == 0 {
-    let ea0 = (a >> 52) & 2047
-    let eaz = ea0 == 0
-    ex = ea0 + 0
-    if eaz {
-      ex = 1
-    }
-    let eb0 = (b >> 52) & 2047
-    let ebz = eb0 == 0
-    ey = eb0 + 0
-    if ebz {
-      ey = 1
-    }
-    let ma0 = a & 4503599627370495
-    let mb0 = b & 4503599627370495
-    mx = ma0 | 4503599627370496
-    my = mb0 | 4503599627370496
-    if eaz {
-      mx = ma0 + 0
-    }
-    if ebz {
-      my = mb0 + 0
-    }
-    if eaz {
-      let sha = 52 - tr::fbitlen(mx)
-      mx = mx << sha
-      ex = 1 - sha
-    }
-    if ebz {
-      let shb = 52 - tr::fbitlen(my)
-      my = my << shb
-      ey = 1 - shb
-    }
-    ah = mx >> 26
-    al = mx & 67108863
-    bh = my >> 26
-    bl = my & 67108863
-    t2 = ah * bh
-    let p1_x = ah * bl
-    t1 = p1_x + (al * bh)
-    t0 = al * bl
-    let t1h = t1 >> 23
-    l1 = (t1 & 8388607) << 26
-    let t0h = t0 >> 49
-    let l1b = l1 + (t0 & 562949953421311)
-    let cy = l1b >> 49
-    lm = l1b & 562949953421311
-    xx = (((t2 << 3) + t1h) + t0h) + cy
-    let rr = xx | i64(!(lm == 0))
-    res = tr::fpack(sgn, rr, (ex + ey) - 1023)
-  }
-  return res
-}
-
-# fdiv(a, b): IEEE binary64 a / b
-fn tr::fdiv(a: i64, b: i64) -> i64 {
-  var res
-  var done
-  var ex
-  var ey
-  var mx
-  var my
-  var sg
-  var r
-  var q
-  var i
-  res = 0
-  done = 0
-  ex = 0
-  ey = 0
-  mx = 0
-  my = 0
-  sg = 0
-  r = 0
-  q = 0
-  i = 0
-  let am = a & 9223372036854775807
-  let bm = b & 9223372036854775807
-  if 9218868437227405312 < am {
-    res = a | 2251799813685248
-    done = 1
-  }
-  let nd1 = done == 0
-  if (9218868437227405312 < bm) && nd1 {
-    res = b | 2251799813685248
-    done = 1
-  }
-  let sxr = a >> 63
-  let sgn = sxr ^ (b >> 63)
-  sg = sgn << 63
-  let ainf = am == 9218868437227405312
-  let binf = bm == 9218868437227405312
-  let azero = am == 0
-  let bzero = bm == 0
-  if ainf && (done == 0) {
-    if ainf && binf {
-      res = -2251799813685248
-    }
-    if !binf {
-      res = 9218868437227405312 | sg
-    }
-    done = 1
-  }
-  if binf && (done == 0) {
-    res = sg + 0
-    done = 1
-  }
-  if bzero && (done == 0) {
-    if azero && bzero {
-      res = -2251799813685248
-    }
-    if !azero {
-      res = 9218868437227405312 | sg
-    }
-    done = 1
-  }
-  if azero && (done == 0) {
-    res = sg + 0
-    done = 1
-  }
-  if done == 0 {
-    let ea0 = (a >> 52) & 2047
-    let eaz = ea0 == 0
-    ex = ea0 + 0
-    if eaz {
-      ex = 1
-    }
-    let eb0 = (b >> 52) & 2047
-    let ebz = eb0 == 0
-    ey = eb0 + 0
-    if ebz {
-      ey = 1
-    }
-    let ma0 = a & 4503599627370495
-    let mb0 = b & 4503599627370495
-    mx = ma0 | 4503599627370496
-    my = mb0 | 4503599627370496
-    if eaz {
-      mx = ma0 + 0
-    }
-    if ebz {
-      my = mb0 + 0
-    }
-    if eaz {
-      let sha = 52 - tr::fbitlen(mx)
-      mx = mx << sha
-      ex = 1 - sha
-    }
-    if ebz {
-      let shb = 52 - tr::fbitlen(my)
-      my = my << shb
-      ey = 1 - shb
-    }
-    r = mx + 0
-    q = 0
-    let ge0 = my < r
-    if ge0 || (my == r) {
-      q = 1
-      r = r - my
-    }
-    i = 0
-    loop {
-      break if 55 < i
-      r = r << 1
-      q = q << 1
-      let h0 = my < r
-      if h0 || (my == r) {
-        q = q + 1
-        r = r - my
-      }
-      i = i + 1
-    }
-    let rr = q | i64(!(r == 0))
-    res = tr::fpack(sgn, rr, (ex - ey) + 1022)
-  }
-  return res
-}
-
-# fcmp(a, b, op): op 0: a > b, 1: a < b, 2: a == b (IEEE: false when either is NaN). Result 0 or 1.
-fn tr::fcmp(a: i64, b: i64, op: i64) -> i64 {
-  var res
-  var ka
-  var kb
-  res = 0
-  ka = 0
-  kb = 0
-  let am = a & 9223372036854775807
-  let bm = b & 9223372036854775807
-  let anan = 9218868437227405312 < am
-  if !(anan || (9218868437227405312 < bm)) {
-    ka = am + 0
-    if (a >> 63) == 1 {
-      ka = 0 - am
-    }
-    kb = bm + 0
-    if (b >> 63) == 1 {
-      kb = 0 - bm
-    }
-    let g = kb < ka
-    let l = ka < kb
-    let e = ka == kb
-    if op == 0 {
-      res = i64(g)
-    }
-    if op == 1 {
-      res = i64(l)
-    }
-    if op == 2 {
-      res = i64(e)
-    }
-  }
-  return res
-}
-
-# fmin(a, b) / fmax(a, b) with the Tier 0 rule of src/engine.rs (eval_arith_tier0): min is
-# `if a < b { a } else { b }`, max is `if a > b { a } else { b }`. A NaN operand therefore gives b.
-fn tr::fmin(a: i64, b: i64) -> i64 {
-  var res = b + 0
-  if tr::fcmp(a, b, 1) == 1 {
-    res = a + 0
-  }
-  return res
-}
-
-fn tr::fmax(p0: i64, p1: i64) -> i64 {
-  var res = p1 + 0
-  if tr::fcmp(p0, p1, 0) == 1 {
-    res = p0 + 0
-  }
-  return res
-}
-
-# fround(a, mode): mode 0 floor, 1 ceil (IEEE roundToIntegralTowardNegative / Positive)
-fn tr::fround(a: i64, mode: i64) -> i64 {
-  var res = a + 0
-  let mag = a & 9223372036854775807
-  let ex = (a >> 52) & 2047
-  let sgn = a >> 63
-  let sneg = sgn == 1
-  let isz = mag == 0
-  let isinf = 2046 < ex
-  let big = 1074 < ex
-  if !((isz || isinf) || big) {
-    let small = ex < 1023
-    if small {
-      if mode == 0 {
-        if sneg {
-          res = -4616189618054758400
-        }
-        if !sneg {
-          res = 0
-        }
-      }
-      if mode == 1 {
-        if !sneg {
-          res = 4607182418800017408
-        }
-        if sneg {
-          res = -9223372036854775808
-        }
-      }
-    }
-    if !small {
-      let k = 1075 - ex
-      let sig = (a & 4503599627370495) | 4503599627370496
-      let ik = sig >> k
-      if !((sig & ((1 << k) - 1)) == 0) {
-        let inc1 = (mode == 0) && sneg
-        let inc2 = mode == 1
-        res = tr::fpack(sgn, ik + i64((inc2 && (!sneg)) || inc1), 1078)
-      }
-    }
-  }
-  return res
-}
-
-# fcast(i): i64 -> f64 (round to nearest even, as `as f64`)
-fn tr::fcast(i: i64) -> i64 {
-  var res = 0
-  if !(i == 0) {
-    let neg = i < 0
-    let mag = (0 - i) + 0
-    if neg {
-      res = tr::fpack(1, mag, 1078)
-    }
-    if !neg {
-      res = tr::fpack(0, i, 1078)
-    }
-  }
-  return res
-}
-
 # isf(fs, pc): 1 when node `pc` (frame base fs) is evaluated by fval: an f64 arithmetic node, or
 # a SelectZero/Min/Max/Abs/Floor/Ceil node (any lane; fval stops with `unsupported` where it has no
 # implementation), a compare with an f64 operand, or a cast from or to f64. Other nodes keep the
@@ -3031,31 +2451,31 @@ fn tr::fval(fb: i64, fs: i64, pc: i64) -> i64 {
     y = tr::nv(fb, fs, b)
   }
   if k_add {
-    r = tr::fadd(x, y)
+    r = softf64::fadd(x, y)
   }
   if k_sub {
-    r = tr::fsub(x, y)
+    r = softf64::fsub(x, y)
   }
   if k_mul {
-    r = tr::fmul(x, y)
+    r = softf64::fmul(x, y)
   }
   if k_div {
-    r = tr::fdiv(x, y)
+    r = softf64::fdiv(x, y)
   }
   if k_min {
-    r = tr::fmin(x, y)
+    r = softf64::fmin(x, y)
   }
   if k_max {
-    r = tr::fmax(x, y)
+    r = softf64::fmax(x, y)
   }
   if k_abs {
     r = x & 9223372036854775807
   }
   if k_flo {
-    r = tr::fround(x, 0)
+    r = softf64::fround(x, 0)
   }
   if k_cei {
-    r = tr::fround(x, 1)
+    r = softf64::fround(x, 1)
   }
   if k_sel {
     let m0 = x == 0
@@ -3068,13 +2488,13 @@ fn tr::fval(fb: i64, fs: i64, pc: i64) -> i64 {
   }
   if cmpall {
     if k_gt {
-      r = tr::fcmp(x, y, 0)
+      r = softf64::fcmp(x, y, 0)
     }
     if k_lt {
-      r = tr::fcmp(x, y, 1)
+      r = softf64::fcmp(x, y, 1)
     }
     if k_eq {
-      r = tr::fcmp(x, y, 2)
+      r = softf64::fcmp(x, y, 2)
     }
   }
   if k_cast {
@@ -3082,7 +2502,7 @@ fn tr::fval(fb: i64, fs: i64, pc: i64) -> i64 {
       tr::fail("ERR_STATE")
     }
     if isf {
-      r = tr::fcast(x)
+      r = softf64::fcast(x)
     }
     if !isf {
       r = tr::f2int(x, el)

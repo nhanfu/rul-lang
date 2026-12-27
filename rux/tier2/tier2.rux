@@ -52,6 +52,8 @@
 
 cap STDIO|FS_READ|DIVERGE
 
+use rux.softf64
+
 region r_image: u8 slot 0 min 0 max 268435456
 region r_data: u8 slot 1 min 0 max 268435456
 region r_lanes: i64 slot 2 min 8 max 8
@@ -167,592 +169,6 @@ fn t2::dat64(o: i64) -> i64 {
   return t2::dat8(o) | (t2::dat8(o + 1) << 8) | (t2::dat8(o + 2) << 16) | (t2::dat8(o + 3) << 24) | (t2::dat8(o + 4) << 32) | (t2::dat8(o + 5) << 40) | (t2::dat8(o + 6) << 48) | (t2::dat8(o + 7) << 56)
 }
 
-# fbitlen(x): index of the highest set bit of x (x > 0, unsigned; bit 63 gives 63, never shifts by 64)
-fn tr::fbitlen(x: i64) -> i64 {
-  var p = 0
-  loop {
-    break if 62 < p
-    break if (x >> (p + 1)) == 0
-    p = p + 1
-  }
-  return p
-}
-
-# fshr(x, s): x >> s (logical) with the lost bits OR-ed into bit 0 as a sticky bit; s in 0..
-fn tr::fshr(x: i64, s: i64) -> i64 {
-  var res = 0
-  let big = 62 < s
-  if !big {
-    let r = x >> s
-    res = r | i64(!((x - (r << s)) == 0))
-  }
-  if big {
-    res = i64(!(x == 0))
-  }
-  return res
-}
-
-# pack(sign, R, E): round R * 2^(E-1078) to binary64 (R > 0), sign in {0, 1}
-fn tr::fpack(p0: i64, p1: i64, p2: i64) -> i64 {
-  var r
-  var e
-  var q
-  var k
-  var res
-  r = p1 + 0
-  e = p2 + 0
-  q = 0
-  k = 0
-  res = 0
-  let p = tr::fbitlen(r)
-  if 55 < p {
-    let s = p - 55
-    r = tr::fshr(r, s)
-    e = e + s
-  }
-  if p < 55 {
-    k = 55 - p
-    let t0 = e - 1
-    if t0 < k {
-      k = t0 + 0
-    }
-    if k < 0 {
-      k = 0
-    }
-    r = r << k
-    e = e - k
-  }
-  if e < 1 {
-    r = tr::fshr(r, 1 - e)
-    e = 1
-  }
-  let q0 = r >> 3
-  let rem = r & 7
-  let gt4 = 4 < rem
-  let eq4 = rem == 4
-  let up = gt4 || (eq4 && ((q0 & 1) == 1))
-  q = q0 + 0
-  if up {
-    q = q0 + 1
-  }
-  if q == 9007199254740992 {
-    q = q >> 1
-    e = e + 1
-  }
-  let sg = p0 << 63
-  let infe = 2046 < e
-  if infe {
-    res = 9218868437227405312 | sg
-  }
-  if !infe {
-    let hid = 4503599627370495 < q
-    if hid {
-      let ef = e << 52
-      res = (ef + (q - 4503599627370496)) + sg
-    }
-    if !hid {
-      res = q + sg
-    }
-  }
-  return res
-}
-
-# fadd(a, b): IEEE binary64 a + b (round to nearest even)
-fn tr::fadd(a: i64, b: i64) -> i64 {
-  var res
-  var done
-  var x
-  var y
-  var ex
-  var ey
-  var mx
-  var my
-  var sx
-  var sy
-  var rr
-  var dd
-  res = 0
-  done = 0
-  x = 0
-  y = 0
-  ex = 0
-  ey = 0
-  mx = 0
-  my = 0
-  sx = 0
-  sy = 0
-  rr = 0
-  dd = 0
-  let am = a & 9223372036854775807
-  let bm = b & 9223372036854775807
-  if 9218868437227405312 < am {
-    res = a | 2251799813685248
-    done = 1
-  }
-  let nd1 = done == 0
-  if (9218868437227405312 < bm) && nd1 {
-    res = b | 2251799813685248
-    done = 1
-  }
-  let nd2 = done == 0
-  let ax = (am == 9218868437227405312) && nd2
-  let binf = bm == 9218868437227405312
-  if ax {
-    res = a + 0
-    done = 1
-    if binf {
-      if (a ^ b) < 0 {
-        res = -2251799813685248
-      }
-    }
-  }
-  if binf && (done == 0) {
-    res = b + 0
-    done = 1
-  }
-  let nd4 = done == 0
-  let azero = am == 0
-  let bzero = bm == 0
-  if (azero && bzero) && nd4 {
-    let sdiff = (a ^ b) < 0
-    res = 0 + 0
-    if !sdiff {
-      res = a + 0
-    }
-    done = 1
-  }
-  if azero && (done == 0) {
-    res = b + 0
-    done = 1
-  }
-  if bzero && (done == 0) {
-    res = a + 0
-    done = 1
-  }
-  if done == 0 {
-    x = a + 0
-    y = b + 0
-    if am < bm {
-      x = b + 0
-      y = a + 0
-    }
-    sx = x >> 63
-    sy = y >> 63
-    ex = (x >> 52) & 2047
-    ey = (y >> 52) & 2047
-    let mxr = x & 4503599627370495
-    let myr = y & 4503599627370495
-    mx = mxr + 0
-    my = myr + 0
-    let exz = ex == 0
-    if !exz {
-      mx = mx | 4503599627370496
-    }
-    if exz {
-      ex = 1
-    }
-    let eyz = ey == 0
-    if !eyz {
-      my = my | 4503599627370496
-    }
-    if eyz {
-      ey = 1
-    }
-    let ka = mx << 3
-    let kb0 = my << 3
-    dd = ex - ey
-    let kb = tr::fshr(kb0, dd)
-    let same = sx == sy
-    if same {
-      rr = ka + kb
-    }
-    if !same {
-      rr = ka - kb
-    }
-    let rz = rr == 0
-    if rz {
-      res = 0 + 0
-    }
-    if !rz {
-      res = tr::fpack(sx, rr, ex)
-    }
-  }
-  return res
-}
-
-# fsub(a, b): a - b. A NaN b is returned quieted with its own sign, as fadd does.
-fn tr::fsub(a: i64, b: i64) -> i64 {
-  var res = 0
-  let bnan = 9218868437227405312 < (b & 9223372036854775807)
-  if !bnan {
-    res = tr::fadd(a, b ^ (-9223372036854775808))
-  }
-  if bnan {
-    res = tr::fadd(a, b)
-  }
-  return res
-}
-
-# fmul(a, b): IEEE binary64 a * b
-fn tr::fmul(a: i64, b: i64) -> i64 {
-  var res
-  var done
-  var ex
-  var ey
-  var mx
-  var my
-  var sg
-  var ah
-  var al
-  var bh
-  var bl
-  var t2
-  var t1
-  var t0
-  var xx
-  var l1
-  var lm
-  res = 0
-  done = 0
-  ex = 0
-  ey = 0
-  mx = 0
-  my = 0
-  sg = 0
-  ah = 0
-  al = 0
-  bh = 0
-  bl = 0
-  t2 = 0
-  t1 = 0
-  t0 = 0
-  xx = 0
-  l1 = 0
-  lm = 0
-  let am = a & 9223372036854775807
-  let bm = b & 9223372036854775807
-  if 9218868437227405312 < am {
-    res = a | 2251799813685248
-    done = 1
-  }
-  let nd1 = done == 0
-  if (9218868437227405312 < bm) && nd1 {
-    res = b | 2251799813685248
-    done = 1
-  }
-  let sxr = a >> 63
-  let sgn = sxr ^ (b >> 63)
-  sg = sgn << 63
-  let nd2 = done == 0
-  let ainf = am == 9218868437227405312
-  let binf = bm == 9218868437227405312
-  let azero = am == 0
-  let bzero = bm == 0
-  let anyinf = ainf || binf
-  if (anyinf && (azero || bzero)) && nd2 {
-    res = -2251799813685248
-    done = 1
-  }
-  if anyinf && (done == 0) {
-    res = 9218868437227405312 | sg
-    done = 1
-  }
-  let nd4 = done == 0
-  if (azero || bzero) && nd4 {
-    res = sg + 0
-    done = 1
-  }
-  if done == 0 {
-    let ea0 = (a >> 52) & 2047
-    let eaz = ea0 == 0
-    ex = ea0 + 0
-    if eaz {
-      ex = 1
-    }
-    let eb0 = (b >> 52) & 2047
-    let ebz = eb0 == 0
-    ey = eb0 + 0
-    if ebz {
-      ey = 1
-    }
-    let ma0 = a & 4503599627370495
-    let mb0 = b & 4503599627370495
-    mx = ma0 | 4503599627370496
-    my = mb0 | 4503599627370496
-    if eaz {
-      mx = ma0 + 0
-    }
-    if ebz {
-      my = mb0 + 0
-    }
-    if eaz {
-      let sha = 52 - tr::fbitlen(mx)
-      mx = mx << sha
-      ex = 1 - sha
-    }
-    if ebz {
-      let shb = 52 - tr::fbitlen(my)
-      my = my << shb
-      ey = 1 - shb
-    }
-    ah = mx >> 26
-    al = mx & 67108863
-    bh = my >> 26
-    bl = my & 67108863
-    t2 = ah * bh
-    let p1_x = ah * bl
-    t1 = p1_x + (al * bh)
-    t0 = al * bl
-    let t1h = t1 >> 23
-    l1 = (t1 & 8388607) << 26
-    let t0h = t0 >> 49
-    let l1b = l1 + (t0 & 562949953421311)
-    let cy = l1b >> 49
-    lm = l1b & 562949953421311
-    xx = (((t2 << 3) + t1h) + t0h) + cy
-    let rr = xx | i64(!(lm == 0))
-    res = tr::fpack(sgn, rr, (ex + ey) - 1023)
-  }
-  return res
-}
-
-# fdiv(a, b): IEEE binary64 a / b
-fn tr::fdiv(a: i64, b: i64) -> i64 {
-  var res
-  var done
-  var ex
-  var ey
-  var mx
-  var my
-  var sg
-  var r
-  var q
-  var i
-  res = 0
-  done = 0
-  ex = 0
-  ey = 0
-  mx = 0
-  my = 0
-  sg = 0
-  r = 0
-  q = 0
-  i = 0
-  let am = a & 9223372036854775807
-  let bm = b & 9223372036854775807
-  if 9218868437227405312 < am {
-    res = a | 2251799813685248
-    done = 1
-  }
-  let nd1 = done == 0
-  if (9218868437227405312 < bm) && nd1 {
-    res = b | 2251799813685248
-    done = 1
-  }
-  let sxr = a >> 63
-  let sgn = sxr ^ (b >> 63)
-  sg = sgn << 63
-  let ainf = am == 9218868437227405312
-  let binf = bm == 9218868437227405312
-  let azero = am == 0
-  let bzero = bm == 0
-  if ainf && (done == 0) {
-    if ainf && binf {
-      res = -2251799813685248
-    }
-    if !binf {
-      res = 9218868437227405312 | sg
-    }
-    done = 1
-  }
-  if binf && (done == 0) {
-    res = sg + 0
-    done = 1
-  }
-  if bzero && (done == 0) {
-    if azero && bzero {
-      res = -2251799813685248
-    }
-    if !azero {
-      res = 9218868437227405312 | sg
-    }
-    done = 1
-  }
-  if azero && (done == 0) {
-    res = sg + 0
-    done = 1
-  }
-  if done == 0 {
-    let ea0 = (a >> 52) & 2047
-    let eaz = ea0 == 0
-    ex = ea0 + 0
-    if eaz {
-      ex = 1
-    }
-    let eb0 = (b >> 52) & 2047
-    let ebz = eb0 == 0
-    ey = eb0 + 0
-    if ebz {
-      ey = 1
-    }
-    let ma0 = a & 4503599627370495
-    let mb0 = b & 4503599627370495
-    mx = ma0 | 4503599627370496
-    my = mb0 | 4503599627370496
-    if eaz {
-      mx = ma0 + 0
-    }
-    if ebz {
-      my = mb0 + 0
-    }
-    if eaz {
-      let sha = 52 - tr::fbitlen(mx)
-      mx = mx << sha
-      ex = 1 - sha
-    }
-    if ebz {
-      let shb = 52 - tr::fbitlen(my)
-      my = my << shb
-      ey = 1 - shb
-    }
-    r = mx + 0
-    q = 0
-    let ge0 = my < r
-    if ge0 || (my == r) {
-      q = 1
-      r = r - my
-    }
-    i = 0
-    loop {
-      break if 55 < i
-      r = r << 1
-      q = q << 1
-      let h0 = my < r
-      if h0 || (my == r) {
-        q = q + 1
-        r = r - my
-      }
-      i = i + 1
-    }
-    let rr = q | i64(!(r == 0))
-    res = tr::fpack(sgn, rr, (ex - ey) + 1022)
-  }
-  return res
-}
-
-# fcmp(a, b, op): op 0: a > b, 1: a < b, 2: a == b (IEEE: false when either is NaN). Result 0 or 1.
-fn tr::fcmp(a: i64, b: i64, op: i64) -> i64 {
-  var res
-  var ka
-  var kb
-  res = 0
-  ka = 0
-  kb = 0
-  let am = a & 9223372036854775807
-  let bm = b & 9223372036854775807
-  let anan = 9218868437227405312 < am
-  if !(anan || (9218868437227405312 < bm)) {
-    ka = am + 0
-    if (a >> 63) == 1 {
-      ka = 0 - am
-    }
-    kb = bm + 0
-    if (b >> 63) == 1 {
-      kb = 0 - bm
-    }
-    let g = kb < ka
-    let l = ka < kb
-    let e = ka == kb
-    if op == 0 {
-      res = i64(g)
-    }
-    if op == 1 {
-      res = i64(l)
-    }
-    if op == 2 {
-      res = i64(e)
-    }
-  }
-  return res
-}
-
-# fmin(a, b) / fmax(a, b) with the Tier 0 rule of src/engine.rs (eval_arith_tier0): min is
-# `if a < b { a } else { b }`, max is `if a > b { a } else { b }`. A NaN operand therefore gives b.
-fn tr::fmin(a: i64, b: i64) -> i64 {
-  var res = b + 0
-  if tr::fcmp(a, b, 1) == 1 {
-    res = a + 0
-  }
-  return res
-}
-
-fn tr::fmax(p0: i64, p1: i64) -> i64 {
-  var res = p1 + 0
-  if tr::fcmp(p0, p1, 0) == 1 {
-    res = p0 + 0
-  }
-  return res
-}
-
-# fround(a, mode): mode 0 floor, 1 ceil (IEEE roundToIntegralTowardNegative / Positive)
-fn tr::fround(a: i64, mode: i64) -> i64 {
-  var res = a + 0
-  let mag = a & 9223372036854775807
-  let ex = (a >> 52) & 2047
-  let sgn = a >> 63
-  let sneg = sgn == 1
-  let isz = mag == 0
-  let isinf = 2046 < ex
-  let big = 1074 < ex
-  if !((isz || isinf) || big) {
-    let small = ex < 1023
-    if small {
-      if mode == 0 {
-        if sneg {
-          res = -4616189618054758400
-        }
-        if !sneg {
-          res = 0
-        }
-      }
-      if mode == 1 {
-        if !sneg {
-          res = 4607182418800017408
-        }
-        if sneg {
-          res = -9223372036854775808
-        }
-      }
-    }
-    if !small {
-      let k = 1075 - ex
-      let sig = (a & 4503599627370495) | 4503599627370496
-      let ik = sig >> k
-      if !((sig & ((1 << k) - 1)) == 0) {
-        let inc1 = (mode == 0) && sneg
-        let inc2 = mode == 1
-        res = tr::fpack(sgn, ik + i64((inc2 && (!sneg)) || inc1), 1078)
-      }
-    }
-  }
-  return res
-}
-
-# fcast(i): i64 -> f64 (round to nearest even, as `as f64`)
-fn tr::fcast(i: i64) -> i64 {
-  var res = 0
-  if !(i == 0) {
-    let neg = i < 0
-    let mag = (0 - i) + 0
-    if neg {
-      res = tr::fpack(1, mag, 1078)
-    }
-    if !neg {
-      res = tr::fpack(0, i, 1078)
-    }
-  }
-  return res
-}
 # ---------------------------------------------------------------- Fma, Ln, Exp (stage 5): 128-bit helpers
 
 # unsigned a < b (the sign bit flipped, then a signed compare)
@@ -764,10 +180,10 @@ fn t2::ltu(a: i64, b: i64) -> i64 {
 fn tr::wbl(hi: i64, lo: i64) -> i64 {
   var r = 0
   if hi != 0 {
-    r = tr::fbitlen(hi) + 65
+    r = softf64::fbitlen(hi) + 65
   }
   if (hi == 0) && (lo != 0) {
-    r = tr::fbitlen(lo) + 1
+    r = softf64::fbitlen(lo) + 1
   }
   return r
 }
@@ -930,7 +346,7 @@ fn tr::fnorm(sg: i64, hi: i64, lo: i64, bb: i64) -> i64 {
   let L = tr::wbl(hi, lo)
   if (L != 0) && (L < 64) {
     let ee = bb + 1078
-    res = tr::fpack(sg, lo, ee)
+    res = softf64::fpack(sg, lo, ee)
   }
   if 63 < L {
     let k = L - 63
@@ -940,7 +356,7 @@ fn tr::fnorm(sg: i64, hi: i64, lo: i64, bb: i64) -> i64 {
     let rr = r0 | st0
     let eb = bb + k
     let ee = eb + 1078
-    res = tr::fpack(sg, rr, ee)
+    res = softf64::fpack(sg, rr, ee)
   }
   return res
 }
@@ -962,7 +378,7 @@ fn tr::fmagen(a: i64, b: i64, c: i64) -> i64 {
   let ep = ea + eb
   let lp = tr::wbl(ph, pl)
   let tp = ep + lp - 1
-  let tc = ec + tr::fbitlen(mc)
+  let tc = ec + softf64::fbitlen(mc)
   var W = tp
   let tlt0 = tp < tc
   if tlt0 {
@@ -1115,7 +531,7 @@ fn tr::fma(a: i64, b: i64, c: i64) -> i64 {
   }
   # a zero addend with a nonzero finite product: the correctly rounded product
   if czero && (done == 0) {
-    res = tr::fmul(a, b)
+    res = softf64::fmul(a, b)
     done = 1
   }
   if done == 0 {
@@ -1151,7 +567,7 @@ fn tr::fln(a: i64) -> i64 {
   if done == 0 {
     let m = tr::sig(a)
     let e2 = tr::xe(a)
-    let p = tr::fbitlen(m)
+    let p = softf64::fbitlen(m)
     let sh = 52 - p
     let m2 = m << sh
     var k = e2 - sh + 52
@@ -1161,36 +577,36 @@ fn tr::fln(a: i64) -> i64 {
       u = u - 4503599627370496
       k = k + 1
     }
-    let f = tr::fadd(u, F64_NEG_ONE)
-    let d = tr::fadd(F64_TWO, f)
-    let s = tr::fdiv(f, d)
-    let s2 = tr::fmul(s, s)
+    let f = softf64::fadd(u, F64_NEG_ONE)
+    let d = softf64::fadd(F64_TWO, f)
+    let s = softf64::fdiv(f, d)
+    let s2 = softf64::fmul(s, s)
     var P = 4587023449039406616
-    let nt0 = tr::fmul(s2, P)
-    P = tr::fadd(4587745830934523688, nt0)
-    let nt1 = tr::fmul(s2, P)
-    P = tr::fadd(4588638185040256542, nt1)
-    let nt2 = tr::fmul(s2, P)
-    P = tr::fadd(4589468260265693457, nt2)
-    let nt3 = tr::fmul(s2, P)
-    P = tr::fadd(4590207312512236308, nt3)
-    let nt4 = tr::fmul(s2, P)
-    P = tr::fadd(4591215111030249286, nt4)
-    let nt5 = tr::fmul(s2, P)
-    P = tr::fadd(4592670820000712476, nt5)
-    let nt6 = tr::fmul(s2, P)
-    P = tr::fadd(4594314991293244562, nt6)
-    let nt7 = tr::fmul(s2, P)
-    P = tr::fadd(4596373779694328218, nt7)
-    let nt8 = tr::fmul(s2, P)
-    P = tr::fadd(4599676419421066581, nt8)
-    let nt9 = tr::fmul(s2, P)
-    P = tr::fadd(4607182418800017408, nt9)
-    let kf = tr::fcast(k)
-    let nt10 = tr::fmul(F64_TWO, s)
-    let lnu = tr::fmul(nt10, P)
-    let klog = tr::fmul(kf, F64_LN2)
-    res = tr::fadd(klog, lnu)
+    let nt0 = softf64::fmul(s2, P)
+    P = softf64::fadd(4587745830934523688, nt0)
+    let nt1 = softf64::fmul(s2, P)
+    P = softf64::fadd(4588638185040256542, nt1)
+    let nt2 = softf64::fmul(s2, P)
+    P = softf64::fadd(4589468260265693457, nt2)
+    let nt3 = softf64::fmul(s2, P)
+    P = softf64::fadd(4590207312512236308, nt3)
+    let nt4 = softf64::fmul(s2, P)
+    P = softf64::fadd(4591215111030249286, nt4)
+    let nt5 = softf64::fmul(s2, P)
+    P = softf64::fadd(4592670820000712476, nt5)
+    let nt6 = softf64::fmul(s2, P)
+    P = softf64::fadd(4594314991293244562, nt6)
+    let nt7 = softf64::fmul(s2, P)
+    P = softf64::fadd(4596373779694328218, nt7)
+    let nt8 = softf64::fmul(s2, P)
+    P = softf64::fadd(4599676419421066581, nt8)
+    let nt9 = softf64::fmul(s2, P)
+    P = softf64::fadd(4607182418800017408, nt9)
+    let kf = softf64::fcast(k)
+    let nt10 = softf64::fmul(F64_TWO, s)
+    let lnu = softf64::fmul(nt10, P)
+    let klog = softf64::fmul(kf, F64_LN2)
+    res = softf64::fadd(klog, lnu)
   }
   return res
 }
@@ -1212,54 +628,54 @@ fn tr::fexp(x: i64) -> i64 {
     }
     done = 1
   }
-  if (tr::fcmp(x, F64_710, 0) == 1) && (done == 0) {
+  if (softf64::fcmp(x, F64_710, 0) == 1) && (done == 0) {
     res = F64_POS_INF
     done = 1
   }
-  if (tr::fcmp(x, F64_NEG746, 1) == 1) && (done == 0) {
+  if (softf64::fcmp(x, F64_NEG746, 1) == 1) && (done == 0) {
     res = 0
     done = 1
   }
   if done == 0 {
-    let t0 = tr::fmul(x, F64_LOG2E)
-    let t1 = tr::fadd(t0, F64_HALF)
-    let kf = tr::fround(t1, 0)
+    let t0 = softf64::fmul(x, F64_LOG2E)
+    let t1 = softf64::fadd(t0, F64_HALF)
+    let kf = softf64::fround(t1, 0)
     let k = tr::f2i(kf)
-    let kh = tr::fmul(kf, F64_LN2_HI)
-    let hi = tr::fsub(x, kh)
-    let kl = tr::fmul(kf, F64_LN2_LO)
-    let r = tr::fsub(hi, kl)
+    let kh = softf64::fmul(kf, F64_LN2_HI)
+    let hi = softf64::fsub(x, kh)
+    let kl = softf64::fmul(kf, F64_LN2_LO)
+    let r = softf64::fsub(hi, kl)
     var P = 4460272573143870729
-    let nt11 = tr::fmul(P, r)
-    P = tr::fadd(4477122120089393304, nt11)
-    let nt12 = tr::fmul(P, r)
-    P = tr::fadd(4493156764026750180, nt12)
-    let nt13 = tr::fmul(P, r)
-    P = tr::fadd(4508805057796939612, nt13)
-    let nt14 = tr::fmul(P, r)
-    P = tr::fadd(4523617214285662004, nt14)
-    let nt15 = tr::fmul(P, r)
-    P = tr::fadd(4537941361671905306, nt15)
-    let nt16 = tr::fmul(P, r)
-    P = tr::fadd(4551452160554016794, nt16)
-    let nt17 = tr::fmul(P, r)
-    P = tr::fadd(4564047942368979991, nt17)
-    let nt18 = tr::fmul(P, r)
-    P = tr::fadd(4575957461383581969, nt18)
-    let nt19 = tr::fmul(P, r)
-    P = tr::fadd(4586165620538955093, nt19)
-    let nt20 = tr::fmul(P, r)
-    P = tr::fadd(4595172819793696085, nt20)
-    let nt21 = tr::fmul(P, r)
-    P = tr::fadd(4602678819172646912, nt21)
-    let nt22 = tr::fmul(P, r)
-    P = tr::fadd(4607182418800017408, nt22)
-    let nt23 = tr::fmul(P, r)
-    P = tr::fadd(4607182418800017408, nt23)
+    let nt11 = softf64::fmul(P, r)
+    P = softf64::fadd(4477122120089393304, nt11)
+    let nt12 = softf64::fmul(P, r)
+    P = softf64::fadd(4493156764026750180, nt12)
+    let nt13 = softf64::fmul(P, r)
+    P = softf64::fadd(4508805057796939612, nt13)
+    let nt14 = softf64::fmul(P, r)
+    P = softf64::fadd(4523617214285662004, nt14)
+    let nt15 = softf64::fmul(P, r)
+    P = softf64::fadd(4537941361671905306, nt15)
+    let nt16 = softf64::fmul(P, r)
+    P = softf64::fadd(4551452160554016794, nt16)
+    let nt17 = softf64::fmul(P, r)
+    P = softf64::fadd(4564047942368979991, nt17)
+    let nt18 = softf64::fmul(P, r)
+    P = softf64::fadd(4575957461383581969, nt18)
+    let nt19 = softf64::fmul(P, r)
+    P = softf64::fadd(4586165620538955093, nt19)
+    let nt20 = softf64::fmul(P, r)
+    P = softf64::fadd(4595172819793696085, nt20)
+    let nt21 = softf64::fmul(P, r)
+    P = softf64::fadd(4602678819172646912, nt21)
+    let nt22 = softf64::fmul(P, r)
+    P = softf64::fadd(4607182418800017408, nt22)
+    let nt23 = softf64::fmul(P, r)
+    P = softf64::fadd(4607182418800017408, nt23)
     let ym = tr::sig(P)
     let ey = tr::xe(P)
     let ee = ey + k + 1078
-    res = tr::fpack(0, ym, ee)
+    res = softf64::fpack(0, ym, ee)
   }
   return res
 }
@@ -1384,7 +800,7 @@ fn t2::ismask(op: i64) -> i64 {
 
 # isnan(x): 1 if the f64 bits x are a NaN (x is not equal to itself)
 fn t2::isnan(x: i64) -> i64 {
-  let c = tr::fcmp(x, x, 2)
+  let c = softf64::fcmp(x, x, 2)
   return i64(c == 0)
 }
 
@@ -1841,19 +1257,19 @@ fn t2::bnd(p: i64, ti: i64, which: i64) -> i64 {
 # pgt(lmax, rmin): 1 if `l > r` is false for every l in [lmin, lmax] and r in [rmin, rmax] (CmpGt:
 # lmax <= rmin); NaN compares false, so a NaN bound proves it too
 fn t2::pgt(a: i64, b: i64) -> i64 {
-  return i64(tr::fcmp(a, b, 0) == 0)
+  return i64(softf64::fcmp(a, b, 0) == 0)
 }
 
 # plt(lmin, rmax): 1 if `l < r` is false for every pair (CmpLt: lmin >= rmax)
 fn t2::plt(a: i64, b: i64) -> i64 {
-  return i64(tr::fcmp(a, b, 1) == 0)
+  return i64(softf64::fcmp(a, b, 1) == 0)
 }
 
 # peq(lmin, lmax, rmin, rmax): 1 if `l == r` is false for every pair (CmpEq: lmax < rmin or
 # lmin > rmax), and also when a bound is NaN
 fn t2::peq(lmin: i64, lmax: i64, rmin: i64, rmax: i64) -> i64 {
-  let e1 = tr::fcmp(lmax, rmin, 1) == 1
-  let e2 = tr::fcmp(lmin, rmax, 0) == 1
+  let e1 = softf64::fcmp(lmax, rmin, 1) == 1
+  let e2 = softf64::fcmp(lmin, rmax, 0) == 1
   let n1 = t2::isnan(lmin) == 1
   let n2 = t2::isnan(lmax) == 1
   let n3 = t2::isnan(rmin) == 1
@@ -1947,12 +1363,12 @@ fn t2::zb(start: i64, tl: i64, zi: i64) -> i64 {
     let ze = start + k
     let zby = ze << 3
     let zx = t2::dat64(zby)
-    let znum = tr::fcmp(zx, zx, 2) == 1
+    let znum = softf64::fcmp(zx, zx, 2) == 1
     if znum {
-      if tr::fcmp(zx, mn, 1) == 1 {
+      if softf64::fcmp(zx, mn, 1) == 1 {
         mn = zx
       }
-      if tr::fcmp(zx, mx, 0) == 1 {
+      if softf64::fcmp(zx, mx, 0) == 1 {
         mx = zx
       }
     }
@@ -2040,19 +1456,19 @@ fn t2::elem(idx: i64, op: i64, a: i64, b: i64) -> i64 {
     let exb = r_tregs[(b << sh2) + j]
     var r = 0
     if op == OP_ADD {
-      r = tr::fadd(exa, exb)
+      r = softf64::fadd(exa, exb)
     }
     if op == OP_SUB {
-      r = tr::fsub(exa, exb)
+      r = softf64::fsub(exa, exb)
     }
     if op == OP_MUL {
-      r = tr::fmul(exa, exb)
+      r = softf64::fmul(exa, exb)
     }
     if op == OP_DIV {
-      r = tr::fdiv(exa, exb)
+      r = softf64::fdiv(exa, exb)
     }
     if op == OP_CMPGT {
-      r = tr::fcmp(exa, exb, 0)
+      r = softf64::fcmp(exa, exb, 0)
     }
     if op == OP_SELECTZERO {
       if exa == 1 {
@@ -2060,16 +1476,16 @@ fn t2::elem(idx: i64, op: i64, a: i64, b: i64) -> i64 {
       }
     }
     if op == OP_MIN {
-      r = tr::fmin(exa, exb)
+      r = softf64::fmin(exa, exb)
     }
     if op == OP_MAX {
-      r = tr::fmax(exa, exb)
+      r = softf64::fmax(exa, exb)
     }
     if op == OP_CMPLT {
-      r = tr::fcmp(exa, exb, 1)
+      r = softf64::fcmp(exa, exb, 1)
     }
     if op == OP_CMPEQ {
-      r = tr::fcmp(exa, exb, 2)
+      r = softf64::fcmp(exa, exb, 2)
     }
     if op == OP_MASKAND {
       r = exa & exb
@@ -2081,10 +1497,10 @@ fn t2::elem(idx: i64, op: i64, a: i64, b: i64) -> i64 {
       r = exa & 9223372036854775807
     }
     if op == OP_FLOOR {
-      r = tr::fround(exa, 0)
+      r = softf64::fround(exa, 0)
     }
     if op == OP_CEIL {
-      r = tr::fround(exa, 1)
+      r = softf64::fround(exa, 1)
     }
     if op == OP_SQRT {
       r = tr::fsqrt(exa)
@@ -2152,7 +1568,7 @@ fn t2::lanes_add(src: i64, tl: i64) -> i64 {
     let sh4 = t2::gget(16)
     let jsr = src << sh4
     let jx = r_tregs[jsr + j]
-    r_lanes[jl] = tr::fadd(jcur, jx)
+    r_lanes[jl] = softf64::fadd(jcur, jx)
     j = j + 1
   }
   return 0
@@ -2168,13 +1584,13 @@ fn t2::lanes_sum(d: i64) -> i64 {
   let l5 = r_lanes[5]
   let l6 = r_lanes[6]
   let l7 = r_lanes[7]
-  let p01 = tr::fadd(l0, l1)
-  let p23 = tr::fadd(l2, l3)
-  let s03 = tr::fadd(p01, p23)
-  let p45 = tr::fadd(l4, l5)
-  let s05 = tr::fadd(s03, p45)
-  let p67 = tr::fadd(l6, l7)
-  return tr::fadd(s05, p67)
+  let p01 = softf64::fadd(l0, l1)
+  let p23 = softf64::fadd(l2, l3)
+  let s03 = softf64::fadd(p01, p23)
+  let p45 = softf64::fadd(l4, l5)
+  let s05 = softf64::fadd(s03, p45)
+  let p67 = softf64::fadd(l6, l7)
+  return softf64::fadd(s05, p67)
 }
 
 # lanes_addn(src, tl, r) / lanes_sumn(r): `lanes_add` / `lanes_sum` with the 8 lanes in words 1..8
@@ -2192,7 +1608,7 @@ fn t2::lanes_addn(src: i64, tl: i64, r: i64) -> i64 {
     let la = rb + jl
     let jcur = r_tregs[la]
     let jx = r_tregs[sb + j]
-    r_tregs[la] = tr::fadd(jcur, jx)
+    r_tregs[la] = softf64::fadd(jcur, jx)
     j = j + 1
   }
   return 0
@@ -2209,13 +1625,13 @@ fn t2::lanes_sumn(r: i64) -> i64 {
   let l5 = r_tregs[rb0 + 6]
   let l6 = r_tregs[rb0 + 7]
   let l7 = r_tregs[rb0 + 8]
-  let p01 = tr::fadd(l0, l1)
-  let p23 = tr::fadd(l2, l3)
-  let s03 = tr::fadd(p01, p23)
-  let p45 = tr::fadd(l4, l5)
-  let s05 = tr::fadd(s03, p45)
-  let p67 = tr::fadd(l6, l7)
-  return tr::fadd(s05, p67)
+  let p01 = softf64::fadd(l0, l1)
+  let p23 = softf64::fadd(l2, l3)
+  let s03 = softf64::fadd(p01, p23)
+  let p45 = softf64::fadd(l4, l5)
+  let s05 = softf64::fadd(s03, p45)
+  let p67 = softf64::fadd(l6, l7)
+  return softf64::fadd(s05, p67)
 }
 
 # tilesum(src, tl): the Tier 2 sum of lanes 0..tl of the tile register src (8 lanes, see the header)
@@ -2293,10 +1709,10 @@ fn t2::redfold(node: i64, src: i64, tl: i64, is_max: i64) -> i64 {
     let fsb = src << sh8
     let fx = r_tregs[fsb + j]
     if is_max == 1 {
-      acc = tr::fmax(acc, fx)
+      acc = softf64::fmax(acc, fx)
     }
     if is_max == 0 {
-      acc = tr::fmin(acc, fx)
+      acc = softf64::fmin(acc, fx)
     }
     j = j + 1
   }
@@ -2333,13 +1749,13 @@ fn t2::tiles() -> i64 {
           let skmx = skop == OP_REDUCEMAX
           let skmn = skop == OP_REDUCEMIN
           if !(skmx || skmn) {
-            r_tregs[skad] = tr::fadd(skacc, 0)
+            r_tregs[skad] = softf64::fadd(skacc, 0)
           }
           if skmx {
-            r_tregs[skad] = tr::fmax(skacc, 0)
+            r_tregs[skad] = softf64::fmax(skacc, 0)
           }
           if skmn {
-            r_tregs[skad] = tr::fmin(skacc, 0)
+            r_tregs[skad] = softf64::fmin(skacc, 0)
           }
         }
         i1 = i1 + 1
@@ -2400,7 +1816,7 @@ fn t2::tiles() -> i64 {
             let sh10 = t2::gget(16)
             let rdad = i3 << sh10
             let rdacc = r_tregs[rdad]
-            r_tregs[rdad] = tr::fadd(rdacc, rdts)
+            r_tregs[rdad] = softf64::fadd(rdacc, rdts)
           }
         }
         i3 = i3 + 1
@@ -2806,9 +2222,9 @@ fn t2::wnode(i: i64) -> i64 {
         let wgx = r_tregs[wgidx + j]
         let wgex = (wgx >> 52) & 2047
         let wgnf = wgex == 2047
-        let wgng = tr::fcmp(wgx, 0, 1) == 1
+        let wgng = softf64::fcmp(wgx, 0, 1) == 1
         let wgbg = 1074 < wgex
-        let wgfl = tr::fround(wgx, 0)
+        let wgfl = softf64::fround(wgx, 0)
         let wgni = !(wgfl == wgx)
         let wgbad = wgnf || wgng || wgbg || wgni
         gok = 0
@@ -3029,7 +2445,7 @@ fn t2::tdump(i: i64) -> i64 {
       if 0 < trues {
         mx = 4607182418800017408
       }
-      sm = tr::fcast(trues)
+      sm = softf64::fcast(trues)
     } else {
       kind = 0
       mn = 9218868437227405312
@@ -3041,14 +2457,14 @@ fn t2::tdump(i: i64) -> i64 {
         if fem == 2047 {
           nf = nf + 1
         } else {
-          if tr::fcmp(fv, mn, 1) == 1 {
+          if softf64::fcmp(fv, mn, 1) == 1 {
             mn = fv
           }
-          if tr::fcmp(fv, mx, 0) == 1 {
+          if softf64::fcmp(fv, mx, 0) == 1 {
             mx = fv
           }
         }
-        sm = tr::fadd(sm, fv)
+        sm = softf64::fadd(sm, fv)
         j = j + 1
       }
       if mn == 9218868437227405312 {
@@ -3251,7 +2667,7 @@ fn tr::fsqrt(x: i64) -> i64 {
   let g = ep - 58
   let gh = g >>s 1
   let e2 = gh + 1077
-  var res = tr::fpack(0, r2, e2)
+  var res = softf64::fpack(0, r2, e2)
   if isz {
     res = x
   }
