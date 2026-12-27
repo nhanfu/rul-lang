@@ -2,7 +2,7 @@
 R=$(cd "$(dirname "$0")/.." && pwd)
 S=$R/rux
 T=$S/tests/arena
-L=${LEAN_PROOF:-$R/lean}
+L=${LEAN_PROOF:-$R/tools/lean}
 PATH=$HOME/.elan/bin:$PATH
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT

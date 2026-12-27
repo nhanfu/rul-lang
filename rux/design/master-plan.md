@@ -93,7 +93,7 @@ The counts were measured on each branch alone. That they add up after the merges
 
 ## 2. Long files (planned)
 
-Measured on branch rux-primitives at commit 256165fa, lines of the tracked source files, without `lean/` and without Markdown:
+Measured on branch rux-primitives at commit 256165fa, lines of the tracked source files, without `tools/lean/` and without Markdown:
 
 | Lines | File | Note |
 |---|---|---|

@@ -12,7 +12,7 @@ import cost_mutants
 import mutate
 import random_programs
 
-LEAN = os.environ.get("LEAN_PROOF", os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lean")))
+LEAN = os.environ.get("LEAN_PROOF", os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools", "lean")))
 CHECKER = os.environ.get("LEAN_CHECKER", os.path.join(LEAN, ".lake", "build", "bin", "crosschecker"))
 LIST = os.path.join(corpus.HERE, "lean_agreement.txt")
 BATCH = 64

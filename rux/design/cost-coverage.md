@@ -550,7 +550,7 @@ It is tight only when F(n) = G(n) for the tested n. With integer coefficients an
 is at present a rectangle (the inner loop costs its largest run every time), so F is often far above G. Closing that gap needs sums, which the clause language does not have.
 
 **(d)** is a theorem about all algorithms of a model, not about a program. It needs: decision trees over comparisons; a tree of depth d has at most 2^d leaves; a correct sort of
-n distinct values needs n! leaves; so d >= log2(n!). The Lean project of the repository already imports Mathlib (`lean/Proof.lean`). Estimate by hand, not measured: 100 to 300
+n distinct values needs n! leaves; so d >= log2(n!). The Lean project of the repository already imports Mathlib (`tools/lean/Proof.lean`). Estimate by hand, not measured: 100 to 300
 lines of Lean. A link from a Rux program to such a tree (which steps are comparisons, and that the program reads its input only through them) is a much larger work and was not
 estimated. **Out of scope of this plan.** `cost_min` never states anything of kind (d).
 

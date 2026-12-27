@@ -5,7 +5,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LEAN = os.environ.get("LEAN_PROOF", os.path.normpath(os.path.join(HERE, "..", "..", "lean")))
+LEAN = os.environ.get("LEAN_PROOF", os.path.normpath(os.path.join(HERE, "..", "..", "tools", "lean")))
 LIST = os.path.join(HERE, "lean_theorems.txt")
 SOURCES = os.path.join(LEAN, "RulSem")
 MODULE = "RulSem.CrossCheckerTheorems"
