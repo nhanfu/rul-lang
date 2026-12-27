@@ -17,10 +17,8 @@ if [ -d "$L" ]; then
   tail -n 1 "$W/lean"
 fi
 
-# rux/rux.rux with its parts in place (rux/whole.sh, doc/design/module-state.md): the rules are switched off in this text
-sh "$S/whole.sh" "$S/rux.rux" > "$W/rux_whole.rux" || fail "rux/whole.sh fails on rux/rux.rux"
 off() {
-  sed "s/^fn rx::ow_fail(.*/&\n  if rule == $1 {\n    return 0\n  }/" "$W/rux_whole.rux" > "$W/$1.rux"
+  sed "s/^fn rx::ow_fail(.*/&\n  if rule == $1 {\n    return 0\n  }/" "$S/rux.rux" > "$W/$1.rux"
   (cd "$S" && "$S/build/rux" rux.rux "--lib=$R/stdlib" "--lib=$S/rux" "--lib=$R" < "$W/$1.rux") 2> "$W/$1.err" | "$S/build/asm" 2>> "$W/$1.err" | "$S/build/x64" > "$W/$1.bin" 2>> "$W/$1.err"
   chmod +x "$W/$1.bin"
   cd "$S/tests/rux"
@@ -36,7 +34,7 @@ off() {
   done < "$T/rules.txt"
 }
 export -f off
-rules=$(sed -n 's/^const \(OW_[A-Z]*\) = .*/\1/p' "$W/rux_whole.rux")
+rules=$(sed -n 's/^const \(OW_[A-Z]*\) = .*/\1/p' "$S/rux.rux")
 for r in $rules; do grep -q "^$r " "$T/rules.txt" || fail "the rule $r has no test"; done
 echo $rules | tr ' ' '\n' | xargs -P 6 -I{} bash -c 'off {}' > "$W/off"
 [ -n "$SHOW" ] && sort "$W/off"

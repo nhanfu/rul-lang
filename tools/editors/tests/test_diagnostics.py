@@ -161,14 +161,6 @@ def _():
     return len(found) == 1 and place(found[0]) == (10, 10) and found[0]["severity"] == 1, found
 
 
-@case("a part file is checked through its program, and its error is published for the part")
-def _():
-    copy("part/part_error_place.rux", "rux/tests/rux/part_error_place.rux")
-    part = copy("part/parts/wrong.rux", "rux/tests/rux/parts/wrong.rux")
-    found = client.check(part)
-    return len(found) == 1 and place(found[0]) == (3, 10) and "xx" in found[0]["message"], found
-
-
 @case("columns count UTF-16 units after wide characters")
 def _():
     text = 'cap auto\n\ndata d { A = "é😀" } const N: zz = 1\n\nentry fn main() -> i64 {\n  return 0\n}\n'

@@ -26,7 +26,7 @@ sed '/^    if t2::gget(4) == 1 {$/{N;s/^    if t2::gget(4) == 1 {\n      let tti
 if [ "$(diff "$S/tier2/tier2.rux" "$W/tier2_noskip.rux" | grep -c '^>')" != 1 ]; then
   echo "check_tier2: the tile-skip switch-off edit did not apply exactly once"; exit 1
 fi
-"$B/rulc" --allow-unverified "--lib=$S/tier2" "$W/tier2_noskip.rux" "$W/tier2_plain"
+"$B/rulc" --allow-unverified "$W/tier2_noskip.rux" "$W/tier2_plain"
 same=0
 tolc=0
 nd=0

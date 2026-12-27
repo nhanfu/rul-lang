@@ -28,9 +28,7 @@ step() { # asm vfy x64 name stage -> $O/name.<stage>; vfy may be "-" (no verifie
     *.rux) if [ "$4" = rux ]; then
              case $5 in s1) RUXC=$S/seed-rux/rux ;; s2) RUXC=$O/rux.s1 ;; *) RUXC=$O/rux.s2 ;; esac
            else RUXC=$O/rux.$5; fi
-           # the seed compiler (seed-rux) is older than parts (doc/design/module-state.md): it reads the whole text
-           if [ "$RUXC" = "$S/seed-rux/rux" ]; then sh "$S/whole.sh" "$src"; else cat "$src"; fi \
-             | "$RUXC" "$4.rux" "--lib=$S/../stdlib" "--lib=$(dirname "$src")" > "$O/$4.lowered.rul" || { echo "bootstrap: rux fails on $src"; exit 1; }
+           "$RUXC" "$4.rux" "--lib=$S/../stdlib" < "$src" > "$O/$4.lowered.rul" || { echo "bootstrap: rux fails on $src"; exit 1; }
            "$1" < "$O/$4.lowered.rul" > "$O/$4.rl"; rm -f "$O/$4.lowered.rul" ;;
     *) "$1" < "$src" > "$O/$4.rl" ;;
   esac
@@ -254,6 +252,6 @@ rm -f "$O/x64w.rux" "$O/aarch64_macos.rux"
 "$O/rulc" --no-kernel "$S/cli.rux" "$O/rul"
 # rul-bench: the same driver with BENCH = 1 (the bench functions of rux/cli.rux)
 sed 's/^const BENCH = 0$/const BENCH = 1/' "$S/cli.rux" > "$O/bench.rux"
-"$O/rulc" --no-kernel "--lib=$S" "$O/bench.rux" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }
+"$O/rulc" --no-kernel "$O/bench.rux" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }
 rm -f "$O/bench.rux"
 echo "bootstrap: ok, asm $(wc -c < "$O/asm") bytes, vfy $(wc -c < "$O/vfy") bytes, x64 $(wc -c < "$O/x64") bytes, stage 2 == stage 3"

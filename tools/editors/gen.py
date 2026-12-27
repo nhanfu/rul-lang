@@ -100,18 +100,9 @@ def manifest_lists(rux, table, capabilities):
     return problems
 
 
-def whole(path):
-    """The text of a .rux file with each `part DIR.NAME` line replaced by DIR/NAME.rux beside it (rux/whole.sh)."""
-    out = []
-    for line in path.read_text().split("\n"):
-        m = re.fullmatch(r"part ([A-Za-z_]\w*)\.([A-Za-z_]\w*)[ \t]*", line)
-        out.append((path.parent / m[1] / f"{m[2]}.rux").read_text().rstrip("\n") if m else line)
-    return "\n".join(out)
-
-
 def collect(root, config):
-    rux_source = whole(root / "rux/rux.rux")
-    asm_source = whole(root / "rux/asm.rux")
+    rux_source = (root / "rux/rux.rux").read_text()
+    asm_source = (root / "rux/asm.rux").read_text()
     rux, table = constants(rux_source), config["rux"]
     problems, owner, groups = [], {}, {}
     for group, names in table["groups"].items():
