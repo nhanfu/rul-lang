@@ -121,7 +121,7 @@ Hệ quả:
 - Tìm cách tạo áp lực bộ nhớ thật để kiểm chứng đường 74 do OS: cgroup hoặc máy ảo có RAM nhỏ. Nếu không làm được, ghi rõ là chưa kiểm chứng.
 
 **P3b. Lỗi lớp B thành giá trị**
-- Theo `error-handling.md`: R7' (nhánh `Err` được phục hồi, nhưng phải đọc `e`), rồi chuyển các lời gọi hệ thống sang `SysResult` theo giai đoạn Q1 (R7' và hằng errno), Q2 (file), Q3 và Q4 (mạng), Q5 (channel và `mmap` khi nhận region).
+- Theo `error-handling.md`: R7' (nhánh `Err` được phục hồi, nhưng phải đọc `e`), rồi chuyển các lời gọi hệ thống sang `SysResult` theo giai đoạn Q1 (R7', đã chọn ngày 2026-12-27, và hằng errno), Q2 (file), Q3 và Q4 (mạng), Q5 (channel và `mmap` khi nhận region).
 - Tiêu chí: chương trình thử mở file không tồn tại rồi tạo nó, kết nối bị từ chối rồi thử lại, `EAGAIN` rồi chờ `epoll_wait`, đều chạy tiếp và không có trap.
 
 **P4. Chứng minh**

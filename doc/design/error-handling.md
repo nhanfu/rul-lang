@@ -77,7 +77,7 @@ in the sense of this plan, and the name is taken (decision E1).
 - E1: the type is named `SysResult`. `Result` stays the generic struct of `stdlib/zig/result.rux`.
 - E2: a `SysResult` is stored as one integer, the word that the system call returns, not as a region.
 - E3: the `Err` arm must exit or return the error to its caller. **Replaced on 2026-12-27** by E3': the `Err` arm may go on (recover, retry, turn the error into
-  a result). The recommended rule R7' (section 2.3.1) adds that it may not ignore the error without looking at it; that part is a recommendation, not yet decided. The owner's words: avoid crashing the app because of errors that do not belong to the
+  a result). Rule R7' (section 2.3.1) adds that it may not ignore the error without looking at it; the owner chose R7' on 2026-12-27. The owner's words: avoid crashing the app because of errors that do not belong to the
   program.
 - E4: the `-errno` functions stay.
 - E5: a missing arm is a compile error.
@@ -134,7 +134,7 @@ Linear, after the precedent of `Future` (`rux-io.md` S3, S8, L8).
 | R5 | The `switch` has the arm `Ok(name)` and the arm `Err(name)`, and no `else`. A missing arm is a compile error of `rux` | stricter than a union `switch` today |
 | R6 | The payload of `Ok` has a name only in the `Ok` arm, and that of `Err` only in the `Err` arm | same as a union |
 | R7 | (built on `develop`, to be replaced by R7') Every path of the `Err` arm ends with `sys_exit`, a call of a `noreturn` function, or `return SysResult.Err(x)` | new |
-| R7' | (plan) The `Err` arm is not empty, and every path of it that does not end in `sys_exit`, a `noreturn` call or `return SysResult.Err(x)` reads `e` first (section 2.3.1) | new |
+| R7' | (decided, not built) The `Err` arm is not empty, and every path of it that does not end in `sys_exit`, a `noreturn` call or `return SysResult.Err(x)` reads `e` first (section 2.3.1) | new |
 | R8 | `return SysResult.Ok(x)` must prove `0 <= x`; `return SysResult.Err(x)` must prove `x < 0` | ordinary obligations |
 
 No short form that passes an error on (no `?`), as in D-D8.
@@ -146,7 +146,7 @@ pass, which is the forgotten check again with more words.
 The cost is real in the tree: `io::write_all_buf` of `stdlib/io.rux` repeats `sys_write` after a short write and stops on `EINTR` (`-4`); it cannot use `res_write` under R7.
 A server that gets `EAGAIN` from a socket must wait and try again, not exit. That is why R7 is replaced.
 
-#### 2.3.1 R7': recovery allowed, silence refused (plan)
+#### 2.3.1 R7': recovery allowed, silence refused (decided 2026-12-27, not built)
 
 The goal: an error from outside the program never ends the program unless the program says so, and it is never dropped without a look.
 
@@ -435,7 +435,7 @@ The counts in C.3 are older than the tree. The baseline at the start of P1 is to
 |---|---|---|---|
 | E1 | Name of the type. `Result` is the generic struct of `stdlib/zig/result.rux` | `SysResult`, members `Ok` and `Err` | `Result` needs the library type renamed, with its tests |
 | E2 | One word, not a union value | Yes | union values as locals and results first, a much larger work (not estimated) |
-| E3 | R7: the `Err` arm must leave | **Decided 2026-12-27 by the owner: no**, an error from outside the program must not end it. R7' (2.3.1) is the recommended rule for that: recovery is allowed, silence is not | a free arm, where an empty arm passes |
+| E3 | R7: the `Err` arm must leave | **Decided 2026-12-27 by the owner: no**, an error from outside the program must not end it. **R7' (2.3.1) chosen by the owner the same day**: recovery is allowed, silence is not | |
 | E3'a | What counts as reading `e` | `e` in a condition, a call argument or a `return` value (section 2.3.1, point 4) | a weaker rule (any mention) lets `let x = e` stand for a check |
 | E3'b | Is `let x = e` a read | No in Q1: refuse it as a read (`err_res_arm_copy`); following the copy can come later if real code needs it | following copies makes the walk of `rux` track names, more code in the check |
 | E3'c | How to ignore every error on purpose | A library function `io::ignore(e)` with `requires e < 0` and an empty body; no new keyword | a keyword such as `ignore e` is clearer to a reader but is a language change |
@@ -461,3 +461,4 @@ The counts in C.3 are older than the tree. The baseline at the start of P1 is to
 
 - 2026-12-27: E3 replaced by E3' (owner's decision): R7' in 2.3.1, every call in phases Q1 to Q8 (3.2, 7), questions E3'a to E3'c, E8, E9 (9). Built behavior on
   `develop` is unchanged.
+- 2026-12-27: the owner chose R7'. E3'a to E3'c, E8 and E9 stay open; Q1 builds R7' with the recommended answers to E3'a to E3'c unless the owner changes them.
