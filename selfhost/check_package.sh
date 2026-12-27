@@ -22,15 +22,15 @@ one() {
   cmp -s "$W/out" "$1/main.out" || { echo "FAIL $2: the output of the program differs"; return 1; }
   [ "$code" = "$(cat "$1/main.code")" ] || { echo "FAIL $2: exit code $code"; return 1; }
 }
-pass=0; fail=0
+if [ "$1" = --case ]; then one "$T/$2" "$2" && echo "ok $2"; exit 0; fi
 if [ $# -gt 0 ]; then parts=$*; else parts=$(ls "$T"); fi
+for p in $parts; do (cd "$T" && ls -d "$p"/*/); done | sed 's,/$,,' \
+  | xargs -n 1 -P "${JOBS:-$(($(nproc) / 2 + 1))}" "$0" --case > "$W/all"
+grep -v '^ok ' "$W/all" | sort
+pass=0; fail=0
 for p in $parts; do
-  ok=1; n=0
-  for d in "$T/$p"/*/; do
-    n=$((n+1))
-    one "${d%/}" "$p/$(basename "$d")" || ok=0
-  done
-  if [ $ok = 1 ]; then pass=$((pass+1)); echo "ok $p ($n)"; else fail=$((fail+1)); fi
+  n=$(ls -d "$T/$p"/*/ | wc -l)
+  if [ "$n" -gt 0 ] && [ "$(grep -c "^ok $p/" "$W/all")" -eq "$n" ]; then pass=$((pass+1)); echo "ok $p ($n)"; else fail=$((fail+1)); fi
 done
 echo "package rules: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
