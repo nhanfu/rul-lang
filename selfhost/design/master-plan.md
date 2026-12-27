@@ -197,3 +197,13 @@ Items in the other documents are not repeated here; this file only points to the
 
 - The existing packages (`packages/http`, `tls`, `sqlite`, `ws_frame`) stay as linked units. Conversion waits for the phase 2 and 3 design (package-config.md, section 0). Recommended by the assistant and accepted.
 - The growth of `selfhost/rux.rux` from the package phase 1 (about 1,225 lines, now 36,137) is accepted for now. A refactor plan for the compiler is to be made later, and run last, after the other work in this document.
+
+## 7. Open issues from the code review of 9e8c2df8
+
+None of them is fixed.
+
+- C1 (important): a file inside a package's folder can be used as a module by a name that is not the package's name. Reproduced: a package `greet` with path `pk/greet` uses `lib.extra` (a file under a different package's path) and calls a hidden function. Fix: when a module file is found, refuse it if it lies inside the path of any dependency. Open decision: may a package use a module in its own folder (recommendation: no).
+- C2 (important): the editor language server reports a wrong error on a valid package file (a file with `cap`, `export fn` or `extern` is classed as a linked file in `editors/lsp/checks.py`, functions `kind_of` and `link`). check_editor does not catch it. Fix: with `package.toml` beside the file, check it with `--package` and find modules from the folder with `rux.toml`.
+- C3 (nit): a path that is a symbolic link may point outside the project (`package-config.md` states this as a known limit).
+- C4 (nit): a dangling `rux.toml` symbolic link is treated as no manifest; the spec says a manifest is never ignored silently.
+- C5 (nit): the editor words file does not check the table of capability words (`K_PK_CAPS` and the other `K_PK` tables) against the capability group.
