@@ -165,3 +165,7 @@ Parts of a module:
 - D-N46. Use: parts are for a cycle of functions that does not fit in one file. Everything else is a module of its own.
 
 Tests: `pt_cycle` (two functions that call each other from two files), `pt_program`, `pt_bad`, `pt_missing`, `pt_twice`, `pt_used`, with files in `rux/tests/rux/mods/`.
+
+Splits with library functions in modules (2026-12-27):
+
+- cli (14691 -> 499 lines): `rux/cl/out.rux`, `read.rux`, `build.rux`, `f64.rux`, `print.rux`, `bench.rux`, `diff.rux`, `tune.rux`, `report.rux`, `run.rux`, `mcp.rux`, `cmds.rux` and `defs.rux`. Each module declares the libc functions its own code calls (D-N38); `cli.rux` keeps the one it still calls. `BENCH` stays in `cli.rux`; bootstrap and check_bench build rul-bench with `--lib=rux`. check_cli 115 same, check_cli_rux 115, check_bench 83 same, check_rlerr gives the same text as the old `rul`.

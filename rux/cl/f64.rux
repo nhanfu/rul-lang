@@ -1,0 +1,1194 @@
+# rux/cl/f64.rux: f64 arithmetic on bit patterns and the `{:.6}` printer of the rul command.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rux.softf64
+use cl.defs
+use cl.build
+use cl.out
+use cl.read
+
+const G_RLOUT = 33
+const G_AVX = 35
+const G_RLB = 37
+# the big number of rl::fmt6: limbs in region 10 from BN_BASE, count in globals
+const BN_BASE = 0
+const G_BNL = 61
+# and its verify and codegen times
+const G_BVNS = 163
+const G_BCNS = 164
+
+data d0 {
+K_S38 = "exec"
+K_S41 = " >"
+K_S43 = " 2>"
+K_S56 = "o.rl"
+K_S124 = "opt"
+K_S167 = " --shared"
+K_S210 = " | Nodes="
+K_S314 = "ERR unsupported program shape "
+K_S315 = "b.err"
+K_S316 = "ERR unsupported program shape 1e"
+K_S317 = "unsupported AOT graph: AOT binary requires F64 scalar or RingStream output"
+K_S318 = "ERR unsupported program shape 20"
+K_S319 = "unsupported AOT graph: AOT ArenaSlice requires direct ArenaInput or ArenaSlice source"
+K_S320 = "ERR unsupported program shape 21"
+K_S321 = "unsupported AOT graph: missing slice ProofEntry"
+K_S322 = "ERR unsupported program shape 24"
+K_S323 = "unsupported AOT graph: AOT binary does not support multiple FilterCompact nodes"
+K_S324 = "ERR unsupported program shape 26"
+K_S325 = "unsupported AOT graph: AOT Gather requires direct ArenaInput or ArenaSlice target"
+K_S326 = "ERR unsupported program shape 27"
+K_S327 = "unsupported AOT graph: reduction input must be a Column node"
+K_S328 = "ERR unsupported program shape 28"
+K_S329 = "unsupported AOT graph: invalid input phase for unary math op"
+K_S330 = "ERR unsupported program shape 29"
+K_S331 = "unsupported AOT graph: column operation depends on reduction output (requires multi-pass execution)"
+K_S332 = "ERR unsupported program shape 2a"
+K_S333 = "unsupported AOT graph: invalid scalar binary input phase"
+K_S334 = "ERR unsupported program shape 2b"
+K_S335 = "unsupported AOT graph: column Fma op depends on reduction output"
+K_S336 = "ERR unsupported program shape 2c"
+K_S337 = "unsupported AOT graph: invalid scalar Fma input phase"
+K_S338 = "ERR unsupported program shape 2d"
+K_S339 = "unsupported AOT graph: AOT binary supports comparison/mask/select ops only on Column shape"
+K_S340 = "ERR unsupported program shape 2e"
+K_S341 = "unsupported AOT graph: column comparison/mask/select op depends on reduction output"
+K_S342 = "ERR unsupported program shape 2f"
+K_S343 = "unsupported AOT graph: AssertContract/RingEnqueue requires scalar/reduction input"
+K_S344 = "ERR unsupported program shape 31"
+K_S345 = "unsupported AOT graph: AOT binary requires at least one ReduceSum, ReduceMax, or ReduceMin node"
+K_S346 = "ERR unsupported program shape 32"
+K_S347 = "unsupported AOT graph: AOT binary does not support FilterCompact or Gather with multiple reductions"
+K_S348 = "ERR unsupported program shape 33"
+K_S349 = "unsupported AOT graph: AOT binary requires output_node to be a reduction or post-reduction scalar expression"
+K_S350 = "HEADER_BYTES: "
+K_S351 = "EXPORTS: "
+K_S352 = "ELF_BYTES: "
+K_S353 = "\x0aMACHINE_CODE_BYTES: "
+K_S354 = "\x0aSIMD_VECTORIZED: "
+K_S355 = "\x0aVERIFY_NS: "
+K_S356 = "\x0aCODEGEN_NS: "
+K_S357 = "\x0aTOTAL_COMPILE_NS: "
+K_S358 = "o.err"
+K_S359 = "build"
+K_S360 = ".rl"
+K_S361 = "build/"
+K_S362 = "exec cp --"
+K_S363 = "lib"
+K_S364 = ".dll"
+K_S365 = ".dylib"
+K_S366 = ".so"
+K_S367 = ".exe"
+K_S368 = "`rul build --shared --target x86_64-windows` (.dll output) is not ported to Rul yet"
+K_S369 = " --report"
+K_S370 = "b.out"
+K_S371 = "cp --"
+K_S372 = " && exec chmod 755 --"
+K_S373 = "c.err"
+K_S374 = "avx2=1"
+K_S375 = "hdr"
+K_S376 = "h.err"
+K_S377 = "[RUL BUILD SHARED OK] "
+K_S378 = " -> "
+K_S379 = " ("
+K_S380 = " B PE32+ DLL "
+K_S381 = " B Mach-O 64 MH_DYLIB "
+K_S382 = " B ELF64 ET_DYN "
+K_S383 = ", Exports="
+K_S384 = ", SIMD="
+K_S385 = "[RUL BUILD OK] "
+K_S386 = " B) + "
+K_S387 = " B PE32+ "
+K_S388 = " B Mach-O 64 "
+K_S389 = " B ELF64 "
+K_S390 = ", AVX2="
+K_S391 = " + "
+K_S392 = " B C header)"
+K_S393 = " | Verify="
+K_S394 = " ns | Codegen="
+K_S395 = " ns | Total="
+K_S396 = " us\x0a"
+K_S397 = "NaN"
+K_S398 = "inf"
+K_S399 = "0."
+}
+
+# shape_err(n): a shape error of the x86-64 code generator's columnar pass (c_phase, codes 30..51,
+# printed in hex; region 5 [0, n) holds its stderr) that has the same cause as an AotError of the
+# Rust columnar pipeline (compile_to_elf64, src/aot.rs) fails with that error's text. The same codes
+# are reused by the structured pass, so structured programs (rl::run_facts) are left to unsup, as is
+# any other shape.
+fn shape_err(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_work: region i64, r_digits: region u8, r_benchstr: region u8, p0: i64) -> i64 {
+  var n = 0
+  if build::has_c(r_file, p0, "K_S314.off", "K_S314.len") == 0 {
+    return 0
+  }
+  run_facts(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr)
+  if r_globals[defs::G_STRUCT] == 1 {
+    out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S315.off", "K_S315.len")
+    n = out::read_path(r_globals, r_file, r_path)
+    return 0
+  }
+  out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S315.off", "K_S315.len")
+  n = out::read_path(r_globals, r_file, r_path)
+  if build::has_c(r_file, n, "K_S316.off", "K_S316.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S317.off", "K_S317.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if build::has_c(r_file, n, "K_S318.off", "K_S318.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S319.off", "K_S319.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if build::has_c(r_file, n, "K_S320.off", "K_S320.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S321.off", "K_S321.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if build::has_c(r_file, n, "K_S322.off", "K_S322.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S323.off", "K_S323.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if build::has_c(r_file, n, "K_S324.off", "K_S324.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S325.off", "K_S325.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if build::has_c(r_file, n, "K_S326.off", "K_S326.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S327.off", "K_S327.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if build::has_c(r_file, n, "K_S328.off", "K_S328.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S329.off", "K_S329.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if build::has_c(r_file, n, "K_S330.off", "K_S330.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S331.off", "K_S331.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if build::has_c(r_file, n, "K_S332.off", "K_S332.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S333.off", "K_S333.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if build::has_c(r_file, n, "K_S334.off", "K_S334.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S335.off", "K_S335.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if build::has_c(r_file, n, "K_S336.off", "K_S336.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S337.off", "K_S337.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if build::has_c(r_file, n, "K_S338.off", "K_S338.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S339.off", "K_S339.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if build::has_c(r_file, n, "K_S340.off", "K_S340.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S341.off", "K_S341.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if build::has_c(r_file, n, "K_S342.off", "K_S342.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S343.off", "K_S343.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if build::has_c(r_file, n, "K_S344.off", "K_S344.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S345.off", "K_S345.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if build::has_c(r_file, n, "K_S346.off", "K_S346.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S347.off", "K_S347.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if build::has_c(r_file, n, "K_S348.off", "K_S348.len") == 1 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S349.off", "K_S349.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  return 0
+}
+
+# mcbytes(n): MACHINE_CODE_BYTES of the output file just read into region 5 (n bytes), as the
+# Rust report counts it: ELF, the size of `.text`, or without section headers the executable
+# PT_LOAD segments' file sizes less the ELF and program headers when a segment starts at offset 0; PE32+, the VirtualSize of `.text`; Mach-O 64, the size
+# of the `__text` section. 0 for a file it cannot read.
+fn mcbytes(r_file: region u8, n: i64) -> i64 {
+  var t = 0
+  var i = 0
+  var o = 0
+  var j = 0
+  t = 0
+  i = 0
+  o = 0
+  j = 0
+  if n < 64 {
+    return 0
+  }
+  let m = build::u32at(r_file, 0)
+  if m == 1179403647 {
+    let etx = elftext(r_file, n)
+    if (-1) < etx {
+      return etx
+    }
+    let phoff = build::u32at(r_file, 32)
+    let ehs = build::u16at(r_file, 52)
+    let phes = build::u16at(r_file, 54)
+    let phn = build::u16at(r_file, 56)
+    let hl = ehs + (phn * phes)
+    loop {
+      break if !(i < phn)
+      o = phoff + (i * phes)
+      if n < (o + 40) {
+        return 0
+      }
+      let ty = build::u32at(r_file, o)
+      let fl = build::u32at(r_file, o + 4)
+      let off = build::u32at(r_file, o + 8)
+      let fs = build::u32at(r_file, o + 32)
+      let ld = ty == 1
+      if ld && ((fl & 1) == 1) {
+        t = t + fs
+        if off == 0 {
+          t = t - hl
+        }
+      }
+      i = i + 1
+    }
+    return t
+  }
+  if build::u16at(r_file, 0) == 23117 {
+    let po = build::u32at(r_file, 60)
+    let ns = build::u16at(r_file, po + 6)
+    let osz = build::u16at(r_file, po + 20)
+    let s = (po + 24) + osz
+    loop {
+      break if !(i < ns)
+      o = s + (i * 40)
+      if n < (o + 40) {
+        return 0
+      }
+      let n0 = build::u32at(r_file, o)
+      let n1 = build::u16at(r_file, o + 4)
+      let tx0 = n0 == 2019914798
+      if tx0 && (n1 == 116) {
+        return build::u32at(r_file, o + 8)
+      }
+      i = i + 1
+    }
+    return 0
+  }
+  if m == 4277009103 {
+    let nc = build::u32at(r_file, 16)
+    o = 32
+    loop {
+      break if !(i < nc)
+      if n < (o + 72) {
+        return 0
+      }
+      let cmd = build::u32at(r_file, o)
+      let csz = build::u32at(r_file, o + 4)
+      if cmd == 25 {
+        let nsec = build::u32at(r_file, o + 64)
+        j = 0
+        loop {
+          break if !(j < nsec)
+          let r4 = j * 80
+          let sb = (o + 72) + r4
+          if n < (sb + 48) {
+            return 0
+          }
+          let w0 = build::u32at(r_file, sb)
+          let w1 = build::u16at(r_file, sb + 4)
+          let w2 = read::u8at(r_file, sb + 6)
+          let q0 = w0 == 1702125407
+          let q1 = w1 == 29816
+          let q2 = w2 == 0
+          if (q0 && q1) && q2 {
+            return build::u32at(r_file, sb + 40)
+          }
+          j = j + 1
+        }
+      }
+      if csz == 0 {
+        return 0
+      }
+      o = o + csz
+      i = i + 1
+    }
+    return 0
+  }
+  return 0
+}
+
+# elftext(n): the size of the ELF section `.text` of the file in region 5 (n bytes), -1 when it has
+# no section headers or no such section
+fn elftext(r_file: region u8, n: i64) -> i64 {
+  var i = 0
+  i = 0
+  let sho = build::u32at(r_file, 40)
+  let she = build::u16at(r_file, 58)
+  let shn = build::u16at(r_file, 60)
+  let shx = build::u16at(r_file, 62)
+  let none = shn == 0
+  if none || (!(shx < shn)) {
+    return -1
+  }
+  if n < (sho + (shn * she)) {
+    return -1
+  }
+  let stro = build::u32at(r_file, (sho + (shx * she)) + 24)
+  loop {
+    break if !(i < shn)
+    let o = sho + (i * she)
+    let na = stro + build::u32at(r_file, o)
+    if !(n < (na + 6)) {
+      let w0 = build::u32at(r_file, na)
+      let w1 = build::u16at(r_file, na + 4)
+      let q0 = w0 == 2019914798
+      if q0 && (w1 == 116) {
+        return build::u32at(r_file, o + 32)
+      }
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+# mcp_lines(hsz, mcb, simd): `rul build --mcp-output`: the lines of the MCP rul_compile_standalone
+# answer after the path lines: HEADER_BYTES (when a header was written), EXPORTS (shared),
+# ELF_BYTES (G_ELFB), MACHINE_CODE_BYTES, SIMD_VECTORIZED and the times (G_BVNS, G_BCNS)
+fn mcp_lines(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8, hsz: i64, mcb: i64, simd: i64) -> i64 {
+  var v = 0
+  var c = 0
+  v = r_globals[G_BVNS]
+  c = r_globals[G_BCNS]
+  let esz = r_globals[defs::G_ELFB]
+  out::to(r_out, r_globals, 1)
+  if (-1) < hsz {
+    out::puts(r_out, r_globals, "K_S350.off", "K_S350.len")
+    out::dec(r_out, r_globals, hsz)
+    out::putc(r_out, r_globals, 10)
+  }
+  if r_globals[defs::G_MODE] == 1 {
+    out::puts(r_out, r_globals, "K_S351.off", "K_S351.len")
+    out::dec(r_out, r_globals, build::exports(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr))
+    out::putc(r_out, r_globals, 10)
+  }
+  out::puts(r_out, r_globals, "K_S352.off", "K_S352.len")
+  out::dec(r_out, r_globals, esz)
+  out::puts(r_out, r_globals, "K_S353.off", "K_S353.len")
+  out::dec(r_out, r_globals, mcb)
+  out::puts(r_out, r_globals, "K_S354.off", "K_S354.len")
+  build::putb(r_out, r_globals, simd)
+  out::puts(r_out, r_globals, "K_S355.off", "K_S355.len")
+  out::dec(r_out, r_globals, v)
+  out::puts(r_out, r_globals, "K_S356.off", "K_S356.len")
+  out::dec(r_out, r_globals, c)
+  out::puts(r_out, r_globals, "K_S357.off", "K_S357.len")
+  out::dec(r_out, r_globals, v + c)
+  out::putc(r_out, r_globals, 10)
+  out::flush(r_out, r_globals)
+  return 0
+}
+
+# do_build(fd): build_program_for_target_with_out / build_shared_library_for_target, with the
+# status line on `fd` (1 stdout, 2 stderr as `rul run` does)
+fn do_build(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_work: region i64, r_digits: region u8, r_benchstr: region u8, fd: i64) -> i64 {
+  var e = 0
+  var tmp = 0
+  var t0 = 0
+  var mode = 0
+  var exe = 0
+  var rlo = 0
+  var stem = 0
+  var rc = 0
+  var t1 = 0
+  var t2 = 0
+  var hsz = 0
+  e = out::entry(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, r_globals[defs::G_FILE], 0)
+  r_globals[defs::G_FILE] = e
+  r_globals[defs::G_JSON] = 0
+  t0 = out::now()
+  tmp = build::load(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, e)
+  r_globals[defs::G_IMG] = tmp
+  let sh = r_globals[defs::G_MODE]
+  let shy = sh == 1
+  mode = sh << 1
+  if r_globals[defs::G_OPT] == 1 {
+    # the shared-library optimizer reports an input verify error without the prefix
+    if sh == 0 {
+      r_globals[defs::G_VPRE] = 1
+    }
+    build::verify(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e, tmp, mode)
+    out::c_reset(r_globals)
+    out::c_const(r_globals, r_cmd, "K_S38.off", "K_S38.len")
+    out::c_tool(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S124.off", "K_S124.len")
+    build::c_image(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e, tmp)
+    out::c_const(r_globals, r_cmd, "K_S41.off", "K_S41.len")
+    out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S56.off", "K_S56.len")
+    out::c_const(r_globals, r_cmd, "K_S43.off", "K_S43.len")
+    out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S358.off", "K_S358.len")
+    if !(out::c_run(r_out, r_globals, r_cmd) == 0) {
+      out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S358.off", "K_S358.len")
+      let on = out::read_path(r_globals, r_file, r_path)
+      out::unsup(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+    }
+    tmp = 2 + 0
+    r_globals[defs::G_IMG] = 2
+    r_globals[defs::G_VPRE] = 2
+  }
+  build::verify(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e, tmp, mode)
+  r_globals[defs::G_VPRE] = 0
+  build::summary(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  t1 = out::now()
+  let vns = t1 - t0
+  stem = build::stem(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e)
+  let tg = r_globals[defs::G_TARGET]
+  let win = tg == 3
+  let mac = tg == 2
+  let out = r_globals[defs::G_OUT]
+  if (-1) < out {
+    build::mkparent(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, out)
+    rlo = e + 0
+    exe = out + 0
+  } else {
+    build::mkdir_or_fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, out::add_c(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S359.off", "K_S359.len"), 1)
+    let p2 = build::cat(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, stem, "K_S360.off", "K_S360.len")
+    out::p_reset(r_globals)
+    out::p_c(r_globals, r_path, "K_S361.off", "K_S361.len")
+    out::p_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, p2)
+    rlo = out::add_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 6, 0, r_globals[defs::G_PATHL])
+    out::c_reset(r_globals)
+    out::c_const(r_globals, r_cmd, "K_S362.off", "K_S362.len")
+    out::c_byte(r_globals, r_cmd, 32)
+    build::c_img(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e, tmp)
+    out::c_byte(r_globals, r_cmd, 32)
+    out::c_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, rlo)
+    let cprc = out::c_run(r_out, r_globals, r_cmd)
+    out::p_reset(r_globals)
+    out::p_c(r_globals, r_path, "K_S361.off", "K_S361.len")
+    if shy {
+      if !win {
+        out::p_c(r_globals, r_path, "K_S363.off", "K_S363.len")
+      }
+    }
+    out::p_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, stem)
+    if shy {
+      if win {
+        out::p_c(r_globals, r_path, "K_S364.off", "K_S364.len")
+      } else {
+        if mac {
+          out::p_c(r_globals, r_path, "K_S365.off", "K_S365.len")
+        } else {
+          out::p_c(r_globals, r_path, "K_S366.off", "K_S366.len")
+        }
+      }
+    } else {
+      if win {
+        out::p_c(r_globals, r_path, "K_S367.off", "K_S367.len")
+      }
+    }
+    exe = out::add_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 6, 0, r_globals[defs::G_PATHL])
+  }
+  r_globals[defs::G_EXE] = exe
+  r_globals[G_RLOUT] = rlo
+  # the size of the program image (prog.to_rl_bytes)
+  let rlb = build::readimg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  r_globals[G_RLB] = rlb
+  # the x86_64-windows backend writes no .dll yet (M7): refuse rather than write an ELF
+  if shy && win {
+    read::unsup_c(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S368.off", "K_S368.len")
+  }
+  # code generation
+  let rep = (tg == 1) || mac
+  let norep = !rep
+  t1 = out::now()
+  out::c_reset(r_globals)
+  build::c_tool_t(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  if shy {
+    out::c_const(r_globals, r_cmd, "K_S167.off", "K_S167.len")
+  }
+  if norep {
+    out::c_const(r_globals, r_cmd, "K_S369.off", "K_S369.len")
+  }
+  build::c_image(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e, tmp)
+  out::c_const(r_globals, r_cmd, "K_S41.off", "K_S41.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S370.off", "K_S370.len")
+  out::c_const(r_globals, r_cmd, "K_S43.off", "K_S43.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S315.off", "K_S315.len")
+  rc = out::c_run(r_out, r_globals, r_cmd)
+  t2 = out::now()
+  let cns = t2 - t1
+  if rc == 0 {
+    # the output file is written only when code generation succeeds, as in the Rust `rul`
+    out::c_reset(r_globals)
+    out::c_const(r_globals, r_cmd, "K_S371.off", "K_S371.len")
+    out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S370.off", "K_S370.len")
+    out::c_byte(r_globals, r_cmd, 32)
+    out::c_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, exe)
+    out::c_const(r_globals, r_cmd, "K_S372.off", "K_S372.len")
+    out::c_byte(r_globals, r_cmd, 32)
+    out::c_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, exe)
+    out::c_const(r_globals, r_cmd, "K_S43.off", "K_S43.len")
+    out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S373.off", "K_S373.len")
+    rc = out::c_run(r_out, r_globals, r_cmd)
+    if !(rc == 0) {
+      out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S373.off", "K_S373.len")
+      let cn = out::read_path(r_globals, r_file, r_path)
+      out::unsup(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+    }
+  }
+  if !(rc == 0) {
+    out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S315.off", "K_S315.len")
+    shape_err(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, out::read_path(r_globals, r_file, r_path))
+    out::unsup(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S315.off", "K_S315.len")
+  let av = build::has_c(r_file, out::read_path(r_globals, r_file, r_path), "K_S374.off", "K_S374.len")
+  r_globals[G_AVX] = av
+  # SIMD: the AVX2 flag on x86-64; NEON on aarch64 (AVX2 is then false)
+  var simd = 0
+  simd = av + 0
+  if rep {
+    simd = build::a64simd(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+    r_globals[G_AVX] = 0
+  }
+  let av2 = r_globals[G_AVX]
+  let esz = build::fsize(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, exe)
+  r_globals[defs::G_ELFB] = esz
+  let mcb = mcbytes(r_file, esz)
+  # the C header (--shared --header)
+  hsz = (-1) + 0
+  let hd = r_globals[defs::G_HDR]
+  if (-1) < hd {
+    build::mkparent(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, hd)
+    out::c_reset(r_globals)
+    out::c_const(r_globals, r_cmd, "K_S38.off", "K_S38.len")
+    out::c_tool(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S375.off", "K_S375.len")
+    build::c_image(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e, tmp)
+    out::c_const(r_globals, r_cmd, "K_S41.off", "K_S41.len")
+    out::c_byte(r_globals, r_cmd, 32)
+    out::c_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, hd)
+    out::c_const(r_globals, r_cmd, "K_S43.off", "K_S43.len")
+    out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S376.off", "K_S376.len")
+    if !(out::c_run(r_out, r_globals, r_cmd) == 0) {
+      out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S376.off", "K_S376.len")
+      let hn = out::read_path(r_globals, r_file, r_path)
+      out::unsup(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+    }
+    hsz = build::fsize(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, hd)
+  }
+  let tot = out::now() - t0
+  if r_globals[defs::G_BMCP] == 1 {
+    r_globals[G_BVNS] = vns
+    r_globals[G_BCNS] = cns
+    mcp_lines(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, hsz, mcb, simd)
+    return 0
+  }
+  # the status line
+  out::to(r_out, r_globals, fd)
+  if shy {
+    out::puts(r_out, r_globals, "K_S377.off", "K_S377.len")
+    out::puta(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e)
+    out::puts(r_out, r_globals, "K_S378.off", "K_S378.len")
+    out::puta(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, exe)
+    out::puts(r_out, r_globals, "K_S379.off", "K_S379.len")
+    out::dec(r_out, r_globals, esz)
+    if win {
+      out::puts(r_out, r_globals, "K_S380.off", "K_S380.len")
+    } else {
+      if mac {
+        out::puts(r_out, r_globals, "K_S381.off", "K_S381.len")
+      } else {
+        out::puts(r_out, r_globals, "K_S382.off", "K_S382.len")
+      }
+    }
+    build::put_target(r_out, r_globals)
+    out::puts(r_out, r_globals, "K_S383.off", "K_S383.len")
+    out::dec(r_out, r_globals, build::exports(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr))
+    out::puts(r_out, r_globals, "K_S384.off", "K_S384.len")
+  } else {
+    out::puts(r_out, r_globals, "K_S385.off", "K_S385.len")
+    out::puta(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e)
+    out::puts(r_out, r_globals, "K_S378.off", "K_S378.len")
+    out::puta(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, rlo)
+    out::puts(r_out, r_globals, "K_S379.off", "K_S379.len")
+    out::dec(r_out, r_globals, rlb)
+    out::puts(r_out, r_globals, "K_S386.off", "K_S386.len")
+    out::puta(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, exe)
+    out::puts(r_out, r_globals, "K_S379.off", "K_S379.len")
+    out::dec(r_out, r_globals, esz)
+    if win {
+      out::puts(r_out, r_globals, "K_S387.off", "K_S387.len")
+    } else {
+      if mac {
+        out::puts(r_out, r_globals, "K_S388.off", "K_S388.len")
+      } else {
+        out::puts(r_out, r_globals, "K_S389.off", "K_S389.len")
+      }
+    }
+    build::put_target(r_out, r_globals)
+    out::puts(r_out, r_globals, "K_S384.off", "K_S384.len")
+  }
+  build::putb(r_out, r_globals, simd)
+  out::puts(r_out, r_globals, "K_S390.off", "K_S390.len")
+  build::putb(r_out, r_globals, av2)
+  out::putc(r_out, r_globals, 41)
+  if (-1) < hsz {
+    out::puts(r_out, r_globals, "K_S391.off", "K_S391.len")
+    out::puta(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, hd)
+    out::puts(r_out, r_globals, "K_S379.off", "K_S379.len")
+    out::dec(r_out, r_globals, hsz)
+    out::puts(r_out, r_globals, "K_S392.off", "K_S392.len")
+  }
+  out::puts(r_out, r_globals, "K_S210.off", "K_S210.len")
+  out::dec(r_out, r_globals, r_globals[defs::S_NODES])
+  out::puts(r_out, r_globals, "K_S393.off", "K_S393.len")
+  out::dec(r_out, r_globals, vns)
+  out::puts(r_out, r_globals, "K_S394.off", "K_S394.len")
+  out::dec(r_out, r_globals, cns)
+  out::puts(r_out, r_globals, "K_S395.off", "K_S395.len")
+  build::us1(r_out, r_globals, tot)
+  out::puts(r_out, r_globals, "K_S396.off", "K_S396.len")
+  out::flush(r_out, r_globals)
+  out::to(r_out, r_globals, 1)
+  return 0
+}
+
+fn cmd_build(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_work: region i64, r_digits: region u8, r_benchstr: region u8) -> i64 {
+  build::build_args(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  do_build(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, 1)
+  out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0)
+  return 0
+}
+
+# feq(a, b): scalars_equivalent_f64 (src/engine.rs) of two f64 bit patterns: both NaN; infinities
+# of the same sign; else |a - b| <= 1e-9 * max(|a|, |b|, 1). Non-negative finite (or infinite) bit
+# patterns order like their values, so the compares are integer compares.
+fn feq(a: i64, b: i64) -> i64 {
+  let am = a & defs::F64_ABS
+  let bm = b & defs::F64_ABS
+  let an = defs::F64_INF < am
+  let bn = defs::F64_INF < bm
+  if an && bn {
+    return 1
+  }
+  if an || bn {
+    return 0
+  }
+  let ai = am == defs::F64_INF
+  let bi = bm == defs::F64_INF
+  if ai || bi {
+    let ii = ai && bi
+    let sa = a >> 63
+    return i64(ii && (sa == (b >> 63)))
+  }
+  let d = softf64::fsub(a, b) & defs::F64_ABS
+  var sc = 0
+  sc = defs::F64_ONE + 0
+  if sc < am {
+    sc = am + 0
+  }
+  if sc < bm {
+    sc = bm + 0
+  }
+  return i64(!(softf64::fmul(defs::F64_1EM9, sc) < d))
+}
+
+# bn_set(v): the big number = v (0 <= v < 2^63)
+fn bn_set(r_globals: region i64, r_work: region i64, v: i64) -> i64 {
+  let q1 = v / 1000000000
+  let r0 = v - (q1 * 1000000000)
+  let q2 = q1 / 1000000000
+  let r1 = q1 - (q2 * 1000000000)
+  let a1 = "BN_BASE" + 1
+  let a2 = "BN_BASE" + 2
+  r_work[BN_BASE] = r0
+  r_work[a1] = r1
+  r_work[a2] = q2
+  r_globals[G_BNL] = 3
+  return 0
+}
+
+# bn_mul(f): the big number times f (0 < f <= 10^9)
+fn bn_mul(r_globals: region i64, r_work: region i64, f: i64) -> i64 {
+  var i = 0
+  var c = 0
+  let n = r_globals[G_BNL]
+  loop {
+    break if !(i < n)
+    let a = "BN_BASE" + i
+    let x = (r_work[a] * f) + c
+    c = x / 1000000000
+    r_work[a] = x - (c * 1000000000)
+    i = i + 1
+  }
+  loop {
+    break if c == 0
+    let n2 = r_globals[G_BNL]
+    let a2 = "BN_BASE" + n2
+    let c1 = c / 1000000000
+    r_work[a2] = c - (c1 * 1000000000)
+    c = c1 + 0
+    r_globals[G_BNL] = n2 + 1
+  }
+  return 0
+}
+
+# bn_digits(): the decimal digits of the big number to region 11 [1, 1+L); returns L
+fn bn_digits(r_globals: region i64, r_work: region i64, r_digits: region u8) -> i64 {
+  var top = 0
+  var l = 0
+  var j = 0
+  var p = 0
+  var lead = 0
+  top = r_globals[G_BNL] - 1
+  # drop zero limbs at the top (keep one)
+  loop {
+    break if !(0 < top)
+    break if 0 < r_work["BN_BASE" + top]
+    top = top - 1
+  }
+  l = 1 + 0
+  lead = 1 + 0
+  loop {
+    break if top < 0
+    let v = r_work["BN_BASE" + top]
+    p = 100000000 + 0
+    loop {
+      break if p == 0
+      let dr = (v / p) % 10
+      let isz = dr == 0
+      let skip0 = isz && (lead == 1)
+      if !(skip0 && (!(p == 1))) {
+        r_digits[l] = truncate_u8(dr + 48)
+        l = l + 1
+        lead = 0 + 0
+      }
+      p = p / 10
+    }
+    top = top - 1
+  }
+  return l - 1
+}
+
+# dg(i) / dset(i, c): digit byte `i` of region 11
+fn dg(r_digits: region u8, i: i64) -> i64 {
+  return i64(r_digits[i])
+}
+
+fn dset(r_digits: region u8, p0: i64, p1: i64) -> i64 {
+  r_digits[p0] = truncate_u8(p1)
+  return 0
+}
+
+# fmtd(bits, d): append the f64 `bits` as Rust's `{:.d}`, 1 <= d <= 8: the exact decimal value
+# rounded half to even at d decimals (NaN, inf, -inf; the sign of -0.0 and of a negative value that
+# rounds to zero is kept)
+fn fmtd(r_args: region u8, r_out: region u8, r_globals: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_work: region i64, r_digits: region u8, r_benchstr: region u8, bits: i64, p1: i64) -> i64 {
+  var m = 0
+  var e = 0
+  var k = 0
+  var l = 0
+  var kept = 0
+  var up = 0
+  var j = 0
+  var st = 0
+  var rest = 0
+  var p10 = 0
+  let sg = bits >> 63
+  let ex = (bits >> 52) & 2047
+  let fr = bits & 4503599627370495
+  if ex == 2047 {
+    if 0 < fr {
+      out::puts(r_out, r_globals, "K_S397.off", "K_S397.len")
+      return 0
+    }
+    if sg == 1 {
+      out::putc(r_out, r_globals, 45)
+    }
+    out::puts(r_out, r_globals, "K_S398.off", "K_S398.len")
+    return 0
+  }
+  if sg == 1 {
+    out::putc(r_out, r_globals, 45)
+  }
+  if ex == 0 {
+    m = fr + 0
+    e = (-1074) + 0
+  } else {
+    m = fr | 4503599627370496
+    e = ex - 1075
+  }
+  if m == 0 {
+    out::puts(r_out, r_globals, "K_S399.off", "K_S399.len")
+    j = 0 + 0
+    loop {
+      break if !(j < p1)
+      out::putc(r_out, r_globals, 48)
+      j = j + 1
+    }
+    return 0
+  }
+  p10 = 1 + 0
+  j = 0 + 0
+  loop {
+    break if !(j < p1)
+    p10 = p10 * 10
+    j = j + 1
+  }
+  bn_set(r_globals, r_work, m)
+  bn_mul(r_globals, r_work, p10)
+  if (-1) < e {
+    loop {
+      break if !(28 < e)
+      bn_mul(r_globals, r_work, 536870912)
+      e = e - 29
+    }
+    bn_mul(r_globals, r_work, 1 << e)
+  } else {
+    k = 0 - e
+    j = k + 0
+    loop {
+      break if !(11 < j)
+      bn_mul(r_globals, r_work, 244140625)
+      j = j - 12
+    }
+    loop {
+      break if j == 0
+      bn_mul(r_globals, r_work, 5)
+      j = j - 1
+    }
+  }
+  dset(r_digits, 0, 48)
+  l = bn_digits(r_globals, r_work, r_digits)
+  kept = l - k
+  if kept < 0 {
+    kept = 0 + 0
+  } else {
+    if kept < l {
+      # the first dropped digit, then whether any later one is not zero
+      let d = dg(r_digits, kept + 1)
+      j = kept + 2
+      loop {
+        break if l < j
+        if !(dg(r_digits, j) == 48) {
+          rest = 1 + 0
+        }
+        j = j + 1
+      }
+      if 53 < d {
+        up = 1 + 0
+      }
+      if d == 53 {
+        if rest == 1 {
+          up = 1 + 0
+        } else {
+          if (dg(r_digits, kept) & 1) == 1 {
+            up = 1 + 0
+          }
+        }
+      }
+    }
+  }
+  if up == 1 {
+    j = kept + 0
+    loop {
+      let cj = dg(r_digits, j)
+      let not9 = !(cj == 57)
+      if not9 {
+        dset(r_digits, j, cj + 1)
+      }
+      break if not9
+      dset(r_digits, j, 48)
+      j = j - 1
+    }
+  }
+  # the digits are [0, kept]; drop leading zeros (keep one)
+  st = 0 + 0
+  loop {
+    break if !(st < kept)
+    break if !(dg(r_digits, st) == 48)
+    st = st + 1
+  }
+  let ln = (kept + 1) - st
+  if ln < (p1 + 1) {
+    out::puts(r_out, r_globals, "K_S399.off", "K_S399.len")
+    let pad = p1 - ln
+    j = 0 + 0
+    loop {
+      break if !(j < pad)
+      out::putc(r_out, r_globals, 48)
+      j = j + 1
+    }
+    out::putr(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 11, st, ln)
+  } else {
+    let il = ln - p1
+    out::putr(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 11, st, il)
+    out::putc(r_out, r_globals, 46)
+    out::putr(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 11, st + il, p1)
+  }
+  return 0
+}
+
+# fmt6(bits): append the f64 `bits` as Rust's `{:.6}`
+fn fmt6(r_args: region u8, r_out: region u8, r_globals: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_work: region i64, r_digits: region u8, r_benchstr: region u8, bits: i64) -> i64 {
+  fmtd(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, bits, 6)
+  return 0
+}
+
+# fdisp(bits): append the f64 `bits` as Rust's `{}` (Display) when it is NaN, an infinity, a whole
+# number below 2^53 or one whose exact digits are short (no point, -0 for -0.0) or a fraction whose exact decimal has at most
+# 15 significant digits (rl::fdfrac); returns 0 for any other value, with nothing appended (its
+# shortest round-trip digits are not made here)
+fn fdisp(r_args: region u8, r_out: region u8, r_globals: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_work: region i64, r_digits: region u8, r_benchstr: region u8, bits: i64) -> i64 {
+  var m = 0
+  var e = 0
+  var l = 0
+  let ex = (bits >> 52) & 2047
+  let fr = bits & 4503599627370495
+  if ex == 2047 {
+    fmt6(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, bits)
+    return 1
+  }
+  if ex == 0 {
+    m = fr + 0
+    e = (-1074) + 0
+  } else {
+    m = fr | 4503599627370496
+    e = ex - 1075
+  }
+  if m == 0 {
+    if (bits >> 63) == 1 {
+      out::putc(r_out, r_globals, 45)
+    }
+    out::putc(r_out, r_globals, 48)
+    return 1
+  }
+  if e < 0 {
+    # whole only when the low -e bits of m are zero (-e <= 52 then, as m < 2^53)
+    let k = 0 - e
+    if 52 < k {
+      return fdfrac(r_out, r_globals, bits, m, k)
+    }
+    if 0 < (m & ((1 << k) - 1)) {
+      return fdfrac(r_out, r_globals, bits, m, k)
+    }
+    m = m >> k
+    e = 0 + 0
+  }
+  # at or above 2^53 (e > 0) the exact digits are Rust's only when their significant part (before
+  # the trailing zeros) has at most 15 digits (Display pads the shortest digits with zeros)
+  let e0 = e + 0
+  bn_set(r_globals, r_work, m)
+  loop {
+    break if !(28 < e)
+    bn_mul(r_globals, r_work, 536870912)
+    e = e - 29
+  }
+  bn_mul(r_globals, r_work, 1 << e)
+  l = bn_digits(r_globals, r_work, r_digits)
+  if 0 < e0 {
+    if 15 < sigdig(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, l) {
+      return 0
+    }
+  }
+  if (bits >> 63) == 1 {
+    out::putc(r_out, r_globals, 45)
+  }
+  out::putr(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 11, 1, l)
+  return 1
+}
+
+# sigdig(l): the digits of region 11 [1, 1+l) without the trailing zeros
+fn sigdig(r_args: region u8, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8, l: i64) -> i64 {
+  var n = 0
+  n = l + 0
+  loop {
+    break if n < 2
+    break if !(out::rb(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 11, n) == 48)
+    n = n - 1
+  }
+  return n
+}
+
+# ndig(v): the number of decimal digits of v > 0
+fn ndig(p0: i64) -> i64 {
+  var n = 0
+  var v = 0
+  n = 0
+  v = p0 + 0
+  loop {
+    n = n + 1
+    v = v / 10
+    break if v < 1
+  }
+  return n
+}
+
+# fdfrac(bits, m, k): fdisp of the value m * 2^-k that is not whole (m < 2^53, k >= 1): its exact
+# decimal is (m * 5^k) / 10^k. When that has at most 15 significant digits it is also the shortest
+# decimal that reads back as the value (two such decimals differ by more than half an ulp), so it is
+# what Rust's Display prints, without an exponent (`0.5`, `-12.375`, `0.0001220703125`); appends it and
+# returns 1. A longer one returns 0 and appends nothing.
+fn fdfrac(r_out: region u8, r_globals: region i64, bits: i64, p1: i64, p2: i64) -> i64 {
+  var m = 0
+  var k = 0
+  var v = 0
+  var i = 0
+  m = p1 + 0
+  k = p2 + 0
+  loop {
+    break if (m & 1) == 1
+    m = m >> 1
+    k = k - 1
+  }
+  v = m + 0
+  let lim = 1000000000000000
+  let big0 = lim < v
+  if big0 || (lim == v) {
+    return 0
+  }
+  i = 0
+  loop {
+    break if !(i < k)
+    let v5 = v * 5
+    if !(v5 < lim) {
+      return 0
+    }
+    v = v5 + 0
+    i = i + 1
+  }
+  if (bits >> 63) == 1 {
+    out::putc(r_out, r_globals, 45)
+  }
+  let nd = ndig(v)
+  if !(k < nd) {
+    # 0.<k - nd zeros><v>
+    out::puts(r_out, r_globals, "K_S399.off", "K_S399.len")
+    zeros(r_out, r_globals, k - nd)
+    out::dec(r_out, r_globals, v)
+    return 1
+  }
+  let p = pow10(k)
+  let ip = v / p
+  let fp = v % p
+  out::dec(r_out, r_globals, ip)
+  out::putc(r_out, r_globals, 46)
+  let fn_x = ndig(fp)
+  zeros(r_out, r_globals, k - fn_x)
+  out::dec(r_out, r_globals, fp)
+  return 1
+}
+
+# zeros(n): append n zero digits
+fn zeros(r_out: region u8, r_globals: region i64, n: i64) -> i64 {
+  var i = 0
+  i = 0
+  loop {
+    break if !(i < n)
+    out::putc(r_out, r_globals, 48)
+    i = i + 1
+  }
+  return 0
+}
+
+# pow10(k): 10^k for k <= 18
+fn pow10(k: i64) -> i64 {
+  var p = 0
+  var i = 0
+  p = 1
+  i = 0
+  loop {
+    break if !(i < k)
+    p = p * 10
+    i = i + 1
+  }
+  return p
+}
+
+# run_facts(): arenas, structured, input and output regions of the program image (also used by
+# rl::shape_err of `rul build`)
+fn run_facts(r_args: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_work: region i64, r_digits: region u8, r_benchstr: region u8) -> i64 {
+  var i = 0
+  var tot = 0
+  let len = build::readimg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  let na = build::u32at(r_file, 24)
+  let np = build::u32at(r_file, 28)
+  let nn = build::u32at(r_file, 32)
+  let cl = build::u32at(r_file, 40)
+  let ffl = build::u32at(r_file, 48)
+  let exl = build::u32at(r_file, 52)
+  r_globals[defs::G_NA] = na
+  r_globals[defs::G_HASOUT] = 0
+  r_globals[defs::G_INMAX] = -1
+  let c1 = 0 < cl
+  let c2 = 0 < ffl
+  let c3 = 0 < exl
+  r_globals[defs::G_STRUCT] = i64((c1 || c2) || c3)
+  # arenas
+  i = 0 + 0
+  tot = 0 + 0
+  loop {
+    break if !(i < na)
+    let al = build::u32at(r_file, (i << 4) + 68)
+    if i < defs::RA_MAX {
+      r_work[defs::RA_LEN + i] = al
+    }
+    tot = tot + al
+    i = i + 1
+  }
+  r_globals[defs::G_AREL] = tot
+  # proofs: region declarations and the structured proof kinds (5 ..= 14)
+  let pb = 64 + (na << 4)
+  i = 0 + 0
+  loop {
+    break if !(i < np)
+    let po = pb + (i << 4)
+    let kind = build::u16at(r_file, po)
+    let k5 = 4 < kind
+    if k5 && (kind < 15) {
+      r_globals[defs::G_STRUCT] = 1
+    }
+    if kind == 6 {
+      let role = (build::u32at(r_file, po + 12) >> 8) & 255
+      if role == 1 {
+        if r_globals[defs::G_INMAX] == (-1) {
+          r_globals[defs::G_INMAX] = build::u32at(r_file, po + 8)
+        }
+      }
+      if role == 2 {
+        r_globals[defs::G_HASOUT] = 1
+      }
+    }
+    i = i + 1
+  }
+  # nodes: structured opcodes and u8 values
+  let nb = pb + (np << 4)
+  i = 0 + 0
+  loop {
+    break if !(i < nn)
+    let no = nb + (i << 4)
+    let so = build::structop(read::u8at(r_file, no))
+    let u8 = (read::u8at(r_file, no + 1) >> 4) == 5
+    let any = u8 || (so == 1)
+    if any {
+      r_globals[defs::G_STRUCT] = 1
+      break if any
+    }
+    i = i + 1
+  }
+  return 0
+}

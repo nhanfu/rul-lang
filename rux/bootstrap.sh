@@ -252,6 +252,6 @@ rm -f "$O/x64w.rux" "$O/aarch64_macos.rux"
 "$O/rulc" --no-kernel "$S/cli.rux" "$O/rul"
 # rul-bench: the same driver with BENCH = 1 (the bench functions of rux/cli.rux)
 sed 's/^const BENCH = 0$/const BENCH = 1/' "$S/cli.rux" > "$O/bench.rux"
-"$O/rulc" --no-kernel "$O/bench.rux" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }
+"$O/rulc" --no-kernel "--lib=$S" "$O/bench.rux" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }
 rm -f "$O/bench.rux"
 echo "bootstrap: ok, asm $(wc -c < "$O/asm") bytes, vfy $(wc -c < "$O/vfy") bytes, x64 $(wc -c < "$O/x64") bytes, stage 2 == stage 3"

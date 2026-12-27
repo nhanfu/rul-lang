@@ -1,0 +1,614 @@
+# rux/cl/cmds.rux: optimize, inspect, graph, decompile and report-issue of the rul command.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use zig.ascii
+use cl.defs
+use cl.build
+use cl.mcp
+use cl.out
+use cl.print
+use cl.read
+use cl.report
+
+data d0 {
+K_GRAPH_HELP = "USAGE:\x0a    rul graph [--format dot|mermaid|json] [--output <path>] [file]\x0a\x0aARGS:\x0a    [file]              Input .rl binary or .rul symbolic source\x0a                        (defaults to src/main.rul, like `rul inspect`)\x0a\x0aOPTIONS:\x0a    --format <fmt>      Output format: json (default, for agent/tool consumers),\x0a                        dot (Graphviz DOT), or mermaid (GitHub-renderable flowchart)\x0a    --output <path>     Write the export to <path> instead of stdout\x0a    -h, --help          Show this help message\x0a"
+K_S28 = ": "
+K_S38 = "exec"
+K_S41 = " >"
+K_S43 = " 2>"
+K_S56 = "o.rl"
+K_S121 = "link"
+K_S122 = "graph"
+K_S123 = "optimize"
+K_S124 = "opt"
+K_S162 = "null"
+K_S191 = "--json"
+K_S194 = "unknown flag `"
+K_S196 = "unexpected extra argument `"
+K_S208 = "}\x0a"
+K_S217 = " | Time="
+K_S300 = "-o"
+K_S301 = "--output"
+K_S303 = "-o="
+K_S304 = "--output="
+K_S358 = "o.err"
+K_S359 = "build"
+K_S362 = "exec cp --"
+K_S378 = " -> "
+K_S379 = " ("
+K_S396 = " us\x0a"
+K_S404 = "t.out"
+K_S405 = "t.err"
+K_S454 = "inspect"
+K_S565 = "trace"
+K_S566 = "decompile"
+K_S567 = " "
+K_S569 = "compile"
+K_S760 = "missing output path after `-o`"
+K_S784 = ",\x22output_bytes\x22:"
+K_S792 = "failed to write "
+K_S809 = "--"
+K_S928 = "autotune"
+K_S997 = "run"
+K_S1043 = "dot"
+K_S1044 = "mermaid"
+K_S1048 = "--format"
+K_S1050 = "-h"
+K_S1051 = "--help"
+K_S1052 = "--format="
+K_S1053 = "` for `rul graph` (run `rul graph --help`)"
+K_S1054 = "unknown argument `"
+K_S1055 = " --format json"
+K_S1056 = " --format dot"
+K_S1057 = " --format mermaid"
+K_S1058 = "[RUL GRAPH] notice: "
+K_S1059 = " nodes exceeds the human-readable range (200 nodes); the full "
+K_S1060 = " export is still emitted\x0a"
+K_S1061 = "usage: rul decompile [--compact] <file.rl>"
+K_S1062 = "--compact"
+K_S1063 = "-c"
+K_S1064 = "` (usage: rul decompile [--compact] <file.rl>)"
+K_S1065 = " --compact"
+K_S1066 = ",\x22"
+K_S1067 = "\x22:"
+K_S1068 = "{\x22status\x22:\x22ok\x22,\x22input\x22:\x22"
+K_S1069 = "\x22,\x22output\x22:"
+K_S1070 = "original_nodes"
+K_S1071 = "optimized_nodes"
+K_S1072 = "original_const_i64"
+K_S1073 = "optimized_const_i64"
+K_S1074 = "original_const_f64"
+K_S1075 = "optimized_const_f64"
+K_S1076 = "pooled_constants"
+K_S1077 = "eliminated_dead_nodes"
+K_S1078 = "sunk_branch_cmps"
+K_S1079 = "elapsed_ns"
+K_S1080 = "[RUL OPTIMIZE OK] "
+K_S1081 = " B) | Nodes: "
+K_S1082 = " | ConstI64: "
+K_S1083 = " | Pooled="
+K_S1084 = " | Dead="
+K_S1085 = " | Sunk="
+K_S1086 = "duplicate `-o` output path for `rul optimize`"
+K_S1087 = "missing output path after `-o=`"
+K_S1088 = "` for `rul optimize` (usage: rul optimize <in.rul|in.rl> [-o <out.rl|out.rul>] [--compact] [--json])"
+K_S1089 = "` for `rul optimize`"
+K_S1090 = " --json X"
+K_S1091 = "report_issue"
+K_S1092 = "new"
+K_S1093 = "init"
+K_S1094 = "report-issue"
+}
+
+# cmd_graph(): `rul graph [--format dot|mermaid|json] [--output <path>] [file]`
+fn cmd_graph(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_work: region i64, r_digits: region u8, r_benchstr: region u8) -> i64 {
+  var i = 0
+  var fmt = 0
+  var out = 0
+  var file = 0
+  var q = 0
+  var v = 0
+  var t = 0
+  var rc = 0
+  i = 1 + 0
+  out = (-1) + 0
+  file = (-1) + 0
+  let n = out::argc(r_globals)
+  loop {
+    break if !(i < n)
+    let h1 = out::aeq(r_args, r_argtab, i, "K_S1050.off", "K_S1050.len")
+    if (h1 | out::aeq(r_args, r_argtab, i, "K_S1051.off", "K_S1051.len")) == 1 {
+      out::puts(r_out, r_globals, "K_GRAPH_HELP.off", "K_GRAPH_HELP.len")
+      out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0)
+    }
+    # split_once('='): an inline value only for a `--` flag
+    q = (-1) + 0
+    if build::pre(r_args, r_argtab, i, "K_S809.off", "K_S809.len") == 1 {
+      q = mcp::eqpos(r_args, r_argtab, i)
+    }
+    let inl = (-1) < q
+    let f1 = out::aeq(r_args, r_argtab, i, "K_S1048.off", "K_S1048.len")
+    let fi = build::pre(r_args, r_argtab, i, "K_S1052.off", "K_S1052.len") == 1
+    let f0 = f1 == 1
+    let o1 = out::aeq(r_args, r_argtab, i, "K_S301.off", "K_S301.len")
+    let oi = build::pre(r_args, r_argtab, i, "K_S304.off", "K_S304.len") == 1
+    let o0 = o1 == 1
+    let isf = f0 || fi
+    let iso = o0 || oi
+    if isf || iso {
+      if inl {
+        v = build::tail(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, i, q + 1)
+      } else {
+        i = i + 1
+        if !(i < n) {
+          mcp::g_missing(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, i64(iso))
+        }
+        v = i + 0
+      }
+      if isf {
+        fmt = mcp::gfmt(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, v)
+      } else {
+        out = v + 0
+      }
+    } else {
+      if out::dash(r_args, r_argtab, i) == 0 {
+        if (-1) < file {
+          out::m_reset(r_globals)
+          out::w_c(r_globals, r_wbytes, "K_S196.off", "K_S196.len")
+          out::m_arg(r_args, r_globals, r_argtab, r_wbytes, i)
+          out::w_c(r_globals, r_wbytes, "K_S1053.off", "K_S1053.len")
+          out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+        }
+        file = i + 0
+      } else {
+        out::m_reset(r_globals)
+        out::w_c(r_globals, r_wbytes, "K_S1054.off", "K_S1054.len")
+        if inl {
+          out::m_r(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0, out::aoff(r_argtab, i), q)
+        } else {
+          out::m_arg(r_args, r_globals, r_argtab, r_wbytes, i)
+        }
+        out::w_c(r_globals, r_wbytes, "K_S1053.off", "K_S1053.len")
+        out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+      }
+    }
+    i = i + 1
+  }
+  let e = out::entry(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, file, 0)
+  t = build::load(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, e)
+  r_globals[defs::G_E] = e
+  r_globals[defs::G_TMPI] = t
+  let f0b = fmt == 0
+  let f1b = fmt == 1
+  if f0b {
+    rc = report::tool(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S122.off", "K_S122.len", "K_S1055.off", "K_S1055.len")
+  } else {
+    if f1b {
+      rc = report::tool(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S122.off", "K_S122.len", "K_S1056.off", "K_S1056.len")
+    } else {
+      rc = report::tool(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S122.off", "K_S122.len", "K_S1057.off", "K_S1057.len")
+    }
+  }
+  print::tool_ok(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, rc)
+  # the notice of a human-readable format above HUMAN_READABLE_NODE_LIMIT (200) nodes
+  if !f0b {
+    r_globals[defs::G_IMG] = t
+    r_globals[defs::G_FILE] = e
+    build::readimg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+    let nc = build::u32at(r_file, 32)
+    if 200 < nc {
+      out::to(r_out, r_globals, 2)
+      out::puts(r_out, r_globals, "K_S1058.off", "K_S1058.len")
+      out::dec(r_out, r_globals, nc)
+      out::puts(r_out, r_globals, "K_S1059.off", "K_S1059.len")
+      if f1b {
+        out::puts(r_out, r_globals, "K_S1043.off", "K_S1043.len")
+      } else {
+        out::puts(r_out, r_globals, "K_S1044.off", "K_S1044.len")
+      }
+      out::puts(r_out, r_globals, "K_S1060.off", "K_S1060.len")
+      out::flush(r_out, r_globals)
+      out::to(r_out, r_globals, 1)
+    }
+  }
+  if (-1) < out {
+    out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S404.off", "K_S404.len")
+    let len = out::read_path(r_globals, r_file, r_path)
+    out::p_reset(r_globals)
+    out::p_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, out)
+    let fd = out::open_path(r_globals, r_path, 577, 420)
+    if fd < 0 {
+      let er = 0 - fd
+      out::m_reset(r_globals)
+      out::w_c(r_globals, r_wbytes, "K_S792.off", "K_S792.len")
+      out::m_arg(r_args, r_globals, r_argtab, r_wbytes, out)
+      out::w_c(r_globals, r_wbytes, "K_S28.off", "K_S28.len")
+      out::m_errno(r_out, r_globals, r_wbytes, er)
+      out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+    }
+    sys_write(fd, r_file, 0, len)
+    sys_close(fd)
+    out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0)
+  }
+  report::tool_out(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0)
+  return 0
+}
+
+# dc_usage(): `usage: rul decompile [--compact] <file.rl>`
+fn dc_usage(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8) -> i64 {
+  out::m_reset(r_globals)
+  out::w_c(r_globals, r_wbytes, "K_S1061.off", "K_S1061.len")
+  out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  return 0
+}
+
+# cmd_decompile(): `rul decompile [--compact|-c] <file.rl>`; the file is always loaded as a .rl image
+fn cmd_decompile(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_work: region i64, r_digits: region u8, r_benchstr: region u8) -> i64 {
+  var i = 0
+  var f = 0
+  var c = 0
+  i = 1 + 0
+  f = (-1) + 0
+  let n = out::argc(r_globals)
+  loop {
+    break if !(i < n)
+    let l1 = out::aeq(r_args, r_argtab, i, "K_S1062.off", "K_S1062.len")
+    if 0 < (l1 + out::aeq(r_args, r_argtab, i, "K_S1063.off", "K_S1063.len")) {
+      c = 1 + 0
+    } else {
+      let ne = 0 < out::alen(r_argtab, i)
+      if ne && (out::ab(r_args, r_argtab, i, 0) == 45) {
+        out::m_reset(r_globals)
+        out::w_c(r_globals, r_wbytes, "K_S194.off", "K_S194.len")
+        out::m_arg(r_args, r_globals, r_argtab, r_wbytes, i)
+        out::w_c(r_globals, r_wbytes, "K_S1064.off", "K_S1064.len")
+        out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+      }
+      if (-1) < f {
+        dc_usage(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+      }
+      f = i + 0
+    }
+    i = i + 1
+  }
+  if f < 0 {
+    dc_usage(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  read::open_check(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, f, 1)
+  build::rl_check(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, f)
+  r_globals[defs::G_E] = f
+  r_globals[defs::G_TMPI] = 0
+  if c == 1 {
+    report::tool_out(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, report::tool(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S566.off", "K_S566.len", "K_S1065.off", "K_S1065.len"))
+  }
+  report::tool_out(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, report::tool(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S566.off", "K_S566.len", "K_S567.off", "K_S567.len"))
+  return 0
+}
+
+# o_counts(): read the `opt --json X` line in <tmp>/t.out into globals 100..108
+fn o_counts(r_args: region u8, r_globals: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8) -> i64 {
+  var i = 0
+  var k = 0
+  var v = 0
+  var n = 0
+  out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S404.off", "K_S404.len")
+  n = out::read_path(r_globals, r_file, r_path)
+  k = (-4) + 0
+  loop {
+    break if !(i < n)
+    if i64(r_file[i]) == 58 {
+      k = k + 1
+      v = 0 + 0
+      loop {
+        i = i + 1
+        let c2 = i64(r_file[i])
+        break if ascii::is_digit(c2) == 0
+        let m = v * 10
+        v = m + (c2 - 48)
+      }
+      let ok0 = (-1) < k
+      if ok0 && (k < 9) {
+        r_globals[k + 100] = v
+      }
+    } else {
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+# o_num(key off, len, slot): `,"<key>":<global slot>`
+fn o_num(r_out: region u8, r_globals: region i64, p0: i64, p1: i64, p2: i64) -> i64 {
+  out::puts(r_out, r_globals, "K_S1066.off", "K_S1066.len")
+  out::puts(r_out, r_globals, p0, p1)
+  out::puts(r_out, r_globals, "K_S1067.off", "K_S1067.len")
+  out::dec(r_out, r_globals, r_globals[p2])
+  return 0
+}
+
+# o_json(input, output, bytes): format_optimize_json_ok; output -1 is null (bytes then null too)
+fn o_json(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8, p0: i64, p1: i64, bytes: i64) -> i64 {
+  out::puts(r_out, r_globals, "K_S1068.off", "K_S1068.len")
+  out::putaj(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, p0)
+  out::puts(r_out, r_globals, "K_S1069.off", "K_S1069.len")
+  let has = (-1) < p1
+  if has {
+    out::putc(r_out, r_globals, 34)
+    out::putaj(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, p1)
+    out::putc(r_out, r_globals, 34)
+  } else {
+    out::puts(r_out, r_globals, "K_S162.off", "K_S162.len")
+  }
+  o_num(r_out, r_globals, "K_S1070.off", "K_S1070.len", 100)
+  o_num(r_out, r_globals, "K_S1071.off", "K_S1071.len", 101)
+  o_num(r_out, r_globals, "K_S1072.off", "K_S1072.len", 102)
+  o_num(r_out, r_globals, "K_S1073.off", "K_S1073.len", 103)
+  o_num(r_out, r_globals, "K_S1074.off", "K_S1074.len", 104)
+  o_num(r_out, r_globals, "K_S1075.off", "K_S1075.len", 105)
+  o_num(r_out, r_globals, "K_S1076.off", "K_S1076.len", 106)
+  o_num(r_out, r_globals, "K_S1077.off", "K_S1077.len", 107)
+  o_num(r_out, r_globals, "K_S1078.off", "K_S1078.len", 108)
+  o_num(r_out, r_globals, "K_S1079.off", "K_S1079.len", 109)
+  out::puts(r_out, r_globals, "K_S784.off", "K_S784.len")
+  if has {
+    out::dec(r_out, r_globals, bytes)
+  } else {
+    out::puts(r_out, r_globals, "K_S162.off", "K_S162.len")
+  }
+  out::puts(r_out, r_globals, "K_S208.off", "K_S208.len")
+  out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0)
+  return 0
+}
+
+# o_text(input, output, bytes): the `[RUL OPTIMIZE OK] ...` line of `rul optimize -o`
+fn o_text(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8, p0: i64, p1: i64, bytes: i64) -> i64 {
+  out::puts(r_out, r_globals, "K_S1080.off", "K_S1080.len")
+  out::puta(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, p0)
+  out::puts(r_out, r_globals, "K_S378.off", "K_S378.len")
+  out::puta(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, p1)
+  out::puts(r_out, r_globals, "K_S379.off", "K_S379.len")
+  out::dec(r_out, r_globals, bytes)
+  out::puts(r_out, r_globals, "K_S1081.off", "K_S1081.len")
+  out::dec(r_out, r_globals, r_globals[100])
+  out::puts(r_out, r_globals, "K_S378.off", "K_S378.len")
+  out::dec(r_out, r_globals, r_globals[101])
+  out::puts(r_out, r_globals, "K_S1082.off", "K_S1082.len")
+  out::dec(r_out, r_globals, r_globals[102])
+  out::puts(r_out, r_globals, "K_S378.off", "K_S378.len")
+  out::dec(r_out, r_globals, r_globals[103])
+  out::puts(r_out, r_globals, "K_S1083.off", "K_S1083.len")
+  out::dec(r_out, r_globals, r_globals[106])
+  out::puts(r_out, r_globals, "K_S1084.off", "K_S1084.len")
+  out::dec(r_out, r_globals, r_globals[107])
+  out::puts(r_out, r_globals, "K_S1085.off", "K_S1085.len")
+  out::dec(r_out, r_globals, r_globals[108])
+  out::puts(r_out, r_globals, "K_S217.off", "K_S217.len")
+  let tenth = (r_globals[109] + 50) / 100
+  let us = tenth / 10
+  let frac = tenth - (us * 10)
+  out::dec(r_out, r_globals, us)
+  out::putc(r_out, r_globals, 46)
+  out::dec(r_out, r_globals, frac)
+  out::puts(r_out, r_globals, "K_S396.off", "K_S396.len")
+  out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0)
+  return 0
+}
+
+# o_dc(compact): `exec <decompile>[ --compact]`
+fn o_dc(r_args: region u8, r_globals: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8, compact: i64) -> i64 {
+  out::c_const(r_globals, r_cmd, "K_S38.off", "K_S38.len")
+  out::c_tool(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S566.off", "K_S566.len")
+  if compact == 1 {
+    out::c_const(r_globals, r_cmd, "K_S1065.off", "K_S1065.len")
+  }
+  return 0
+}
+
+# o_fail(): a usage error of cmd_optimize (the JSON error line when any argument is --json)
+fn o_fail(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8) -> i64 {
+  build::check_fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, -1)
+  return 0
+}
+
+# cmd_optimize(): `rul optimize [in.rul|in.rl] [-o out.rl|out.rul] [--compact] [--json]`
+fn cmd_optimize(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_work: region i64, r_digits: region u8, r_benchstr: region u8) -> i64 {
+  var i = 0
+  var in = 0
+  var out = 0
+  var c = 0
+  var j = 0
+  var hint = 0
+  var t = 0
+  var e = 0
+  var ob = 0
+  i = 1 + 0
+  in = (-1) + 0
+  out = (-1) + 0
+  let n = out::argc(r_globals)
+  loop {
+    break if !(i < n)
+    if out::aeq(r_args, r_argtab, i, "K_S191.off", "K_S191.len") == 1 {
+      hint = 1 + 0
+    }
+    i = i + 1
+  }
+  r_globals[defs::G_JSON] = hint
+  i = 1 + 0
+  loop {
+    break if !(i < n)
+    let a1 = out::aeq(r_args, r_argtab, i, "K_S1062.off", "K_S1062.len")
+    let acy = (a1 | out::aeq(r_args, r_argtab, i, "K_S1063.off", "K_S1063.len")) == 1
+    let jjy = out::aeq(r_args, r_argtab, i, "K_S191.off", "K_S191.len") == 1
+    let o1 = out::aeq(r_args, r_argtab, i, "K_S300.off", "K_S300.len")
+    let ooy = (o1 | out::aeq(r_args, r_argtab, i, "K_S301.off", "K_S301.len")) == 1
+    let p1 = build::pre(r_args, r_argtab, i, "K_S303.off", "K_S303.len")
+    let p2 = build::pre(r_args, r_argtab, i, "K_S304.off", "K_S304.len")
+    let ppy = (p1 | p2) == 1
+    let ddy = out::dash(r_args, r_argtab, i) == 1
+    if acy {
+      c = 1 + 0
+    } else {
+      if jjy {
+        j = 1 + 0
+      } else {
+        let dup = (-1) < out
+        if dup && (ooy || ppy) {
+          out::m_reset(r_globals)
+          out::w_c(r_globals, r_wbytes, "K_S1086.off", "K_S1086.len")
+          o_fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+        }
+        if ooy {
+          i = i + 1
+          if !(i < n) {
+            out::m_reset(r_globals)
+            out::w_c(r_globals, r_wbytes, "K_S760.off", "K_S760.len")
+            o_fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+          }
+          out = i + 0
+        } else {
+          if ppy {
+            if p2 == 1 {
+              out = build::tail(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, i, 9)
+            } else {
+              out = build::tail(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, i, 3)
+            }
+            if out::alen(r_argtab, out) == 0 {
+              out::m_reset(r_globals)
+              out::w_c(r_globals, r_wbytes, "K_S1087.off", "K_S1087.len")
+              o_fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+            }
+          } else {
+            if ddy {
+              out::m_reset(r_globals)
+              out::w_c(r_globals, r_wbytes, "K_S194.off", "K_S194.len")
+              out::m_arg(r_args, r_globals, r_argtab, r_wbytes, i)
+              out::w_c(r_globals, r_wbytes, "K_S1088.off", "K_S1088.len")
+              o_fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+            }
+            if (-1) < in {
+              out::m_reset(r_globals)
+              out::w_c(r_globals, r_wbytes, "K_S196.off", "K_S196.len")
+              out::m_arg(r_args, r_globals, r_argtab, r_wbytes, i)
+              out::w_c(r_globals, r_wbytes, "K_S1089.off", "K_S1089.len")
+              o_fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+            }
+            in = i + 0
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  r_globals[defs::G_JSON] = j
+  e = out::entry(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, in, j)
+  r_globals[defs::G_FILE] = e
+  t = build::load(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, e)
+  r_globals[defs::G_VPRE] = 1
+  build::verify(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e, t, 0)
+  r_globals[defs::G_VPRE] = 0
+  let t0 = out::now()
+  out::c_reset(r_globals)
+  out::c_const(r_globals, r_cmd, "K_S38.off", "K_S38.len")
+  out::c_tool(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S124.off", "K_S124.len")
+  build::c_image(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e, t)
+  out::c_const(r_globals, r_cmd, "K_S41.off", "K_S41.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S56.off", "K_S56.len")
+  out::c_const(r_globals, r_cmd, "K_S43.off", "K_S43.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S358.off", "K_S358.len")
+  let orc = out::c_run(r_out, r_globals, r_cmd)
+  r_globals[109] = out::now() - t0
+  if !(orc == 0) {
+    out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S358.off", "K_S358.len")
+    let on = out::read_path(r_globals, r_file, r_path)
+    out::unsup(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  r_globals[defs::G_VPRE] = 2
+  build::verify(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e, 2, 0)
+  r_globals[defs::G_VPRE] = 0
+  r_globals[defs::G_E] = e
+  r_globals[defs::G_TMPI] = t
+  print::tool_ok(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, report::tool(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S124.off", "K_S124.len", "K_S1090.off", "K_S1090.len"))
+  o_counts(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  if (-1) < out {
+    build::mkparent(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, out)
+    if out::ends_rul(r_args, r_argtab, out) == 1 {
+      out::c_reset(r_globals)
+      o_dc(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, c)
+      build::c_image(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e, 2)
+      out::c_const(r_globals, r_cmd, "K_S41.off", "K_S41.len")
+      out::c_byte(r_globals, r_cmd, 32)
+      out::c_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, out)
+      out::c_const(r_globals, r_cmd, "K_S43.off", "K_S43.len")
+      out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S405.off", "K_S405.len")
+      print::tool_ok(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, out::c_run(r_out, r_globals, r_cmd))
+      ob = build::fsize(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, out)
+    } else {
+      out::c_reset(r_globals)
+      out::c_const(r_globals, r_cmd, "K_S362.off", "K_S362.len")
+      out::c_byte(r_globals, r_cmd, 32)
+      build::c_img(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e, 2)
+      out::c_byte(r_globals, r_cmd, 32)
+      out::c_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, out)
+      out::c_const(r_globals, r_cmd, "K_S43.off", "K_S43.len")
+      out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S405.off", "K_S405.len")
+      print::tool_ok(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, out::c_run(r_out, r_globals, r_cmd))
+      ob = build::tsize(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S56.off", "K_S56.len")
+    }
+    if j == 1 {
+      o_json(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e, out, ob)
+    }
+    o_text(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e, out, ob)
+  }
+  if j == 1 {
+    o_json(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, e, -1, 0)
+  }
+  r_globals[defs::G_TMPI] = 2
+  if c == 1 {
+    report::tool_out(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, report::tool(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S566.off", "K_S566.len", "K_S1065.off", "K_S1065.len"))
+  }
+  report::tool_out(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, report::tool(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S566.off", "K_S566.len", "K_S567.off", "K_S567.len"))
+  return 0
+}
+
+# ---------------------------------------------------------------- report-issue
+#
+# rux/issue (build/report_issue) parses the arguments and prints the output itself; the
+# driver runs it with the same arguments and exits with its code. Cases that need `git` or `gh`
+# print `rul-selfhost: unsupported: ...` and exit 2 there.
+fn cmd_report_issue(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, r_digits: region u8, r_benchstr: region u8) -> i64 {
+  var i = 0
+  i = 1 + 0
+  let n = out::argc(r_globals)
+  out::c_reset(r_globals)
+  out::c_const(r_globals, r_cmd, "K_S38.off", "K_S38.len")
+  out::c_tool(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S1091.off", "K_S1091.len")
+  loop {
+    break if !(i < n)
+    out::c_byte(r_globals, r_cmd, 32)
+    out::c_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, i)
+    i = i + 1
+  }
+  out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, out::c_run(r_out, r_globals, r_cmd))
+  return 0
+}
+
+# known(i): 1 when argument `i` names a subcommand of the Rust `rul` that is not ported yet
+fn known(r_args: region u8, r_argtab: region i64, p0: i64) -> i64 {
+  var k = 0
+  let a = out::aeq(r_args, r_argtab, p0, "K_S1092.off", "K_S1092.len")
+  let b = out::aeq(r_args, r_argtab, p0, "K_S1093.off", "K_S1093.len")
+  let c = out::aeq(r_args, r_argtab, p0, "K_S121.off", "K_S121.len")
+  let d = out::aeq(r_args, r_argtab, p0, "K_S123.off", "K_S123.len")
+  let e = out::aeq(r_args, r_argtab, p0, "K_S124.off", "K_S124.len")
+  let f = out::aeq(r_args, r_argtab, p0, "K_S359.off", "K_S359.len")
+  let g = out::aeq(r_args, r_argtab, p0, "K_S569.off", "K_S569.len")
+  let h = out::aeq(r_args, r_argtab, p0, "K_S997.off", "K_S997.len")
+  let i = out::aeq(r_args, r_argtab, p0, "K_S928.off", "K_S928.len")
+  let j = out::aeq(r_args, r_argtab, p0, "K_S565.off", "K_S565.len")
+  let l = out::aeq(r_args, r_argtab, p0, "K_S454.off", "K_S454.len")
+  let m = out::aeq(r_args, r_argtab, p0, "K_S566.off", "K_S566.len")
+  let n = out::aeq(r_args, r_argtab, p0, "K_S122.off", "K_S122.len")
+  let o = out::aeq(r_args, r_argtab, p0, "K_S1094.off", "K_S1094.len")
+  return ((((((((((((a | b) | c) | d) | e) | f) | g) | h) | i) | j) | l) | m) | n) | o
+}
