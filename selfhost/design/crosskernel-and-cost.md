@@ -1,6 +1,6 @@
 # Cross-checker for proof certificates, and proofs of cost
 
-Status: phases P1 to P4 of Part A are done (`selfhost/crosskernel/REPORT.md`, gate `selfhost/check_crosskernel.sh`). Part B is a PLAN and not implemented. Written 2026-12-26 at commit f7253841 of branch `rux-primitives`.
+Status: phases P1 to P4 of Part A are done (`selfhost/crosskernel/REPORT.md`, gate `selfhost/check_crosskernel.sh`). Part B is done: C1 to C7 as planned. C8 first stopped at a report (`d4ed35d1`); the logarithmic bounds for halving loops and binary search came later, in step S5 of `cost-coverage.md` (`678e6560`). Its gate is `selfhost/check_cost.sh`; the language is described in `cost-clauses.md`. The text of Part B below is the plan as it was written. Written 2026-12-26 at commit f7253841 of branch `rux-primitives`.
 
 Part A plans a second checker for the proof certificates. Part B plans proofs that a function takes at most a stated number of steps. Part C gives the
 order and the gates. Part D lists the decisions for the user. Section 0.3 says where each number comes from.
@@ -790,6 +790,7 @@ Two more questions came up while writing:
 - Q3: a call through a function table has no cost in the first version: it is refused.
 - Q4: Part B starts after P4 of Part A. Done (`63fddcef`).
 - Q5: the kernel limit of 4000 lines is NOT raised. New code goes into separate files under selfhost/proof/ of at most 1500 lines each.
+  Later the user set 2000 lines for `.rux` files. Whether the 1500 lines here stay is a DECISION FOR THE USER: U3 in `master-plan.md`, section 1.2.
 - Q6: the clause `iterations K <= E` is accepted.
 - The laws of the ghost functions come from selfhost/design/math-library.md (one source), with the names math::min, math::max, math::ilog2, math::pow2.
 

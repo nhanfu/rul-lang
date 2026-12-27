@@ -77,8 +77,7 @@ Each decision has its reason, the other choice, and one consequence example.
   the old extension `.rxi`, which told a script which files are programs. Consequence example: a script that takes every `.rux` file under `stdlib/zig` as a program
   now stops with "no entry"; the check scripts take programs from the top of a directory only, and the modules of the tests are in `tests/rux/mods`.
   A file with an `entry fn` that is named in a `use` is refused by D-N10 (`a module holds only`, and so on, with the word `entry` at the end).
-  Seven expected outputs of older tests hold the name of a module file with its extension (`mod_bad_item`, `mod_cycle`, `mod_leak_entry`, `mod_leak_region`,
-  `mod_proof_alone`, `mod_slot_number`, `mod_type_in_module`). They were not edited, so these tests fail until the change is approved.
+  Seven expected outputs of older tests held the name of a module file with its old extension. They were updated in 47d8a829; only the file name in the messages changed.
 - D-N17. A module that exists only as a `.rxi` file is refused with its own message, and is not read. Reason: "no file for this module" beside a file with that name
   sends the reader to the wrong place; reading it would keep two formats alive. The `.rux` file is looked for in all directories first. Consequence example:
   with only `mods/old_ext.rxi`, `use mods.old_ext` gives ``a module is a `.rux` file, rename the `.rxi` file of this module to `.rux`: `mods.old_ext` ``; with a
@@ -101,6 +100,10 @@ Each decision has its reason, the other choice, and one consequence example.
   takes the proof from every program that uses the module. Consequence example: `rulc` checks the module alone with the proof kernel (60 facts), so a wrong index in it stops
   the compilation. A program that reads a `data` text by index, as `json_import_basic` does, is itself outside the proof and is built with run-time checks. The new code was compared with
   the old one on 6000 random texts, two thirds of them damaged: the same nodes, strings, numbers and error numbers.
+- D-N22. Not on `rux-primitives` yet: built on branch package-phase1 (seen at 1f6326dc), not merged. It adds to D-N1 and D-N18. In a program with a manifest (`package-config.md`), a one-part `use NAME`
+  names a package of `[dependencies]`, and nothing else. A proof certificate is then refused. Without a manifest D-N1 and D-N18 hold as written, and `use DIRECTORY.FILE` is a module in both cases.
+  Reason: with a manifest, a name that is not listed must be an error, and a line with two meanings would hide it. Other choice: try the certificates when no dependency has the name. Consequence example:
+  with a `rux.toml` that lists only `greet`, `use fib_bound` gives `` `[dependencies]` of the manifest has no package with this name: `fib_bound` `` (test `use_unknown/certificate`).
 
 ## 2. How it works
 
