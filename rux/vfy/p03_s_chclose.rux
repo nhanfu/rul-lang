@@ -1,0 +1,1893 @@
+
+# s_chclose(): ChanClose: in_a = channel, in_b = 0, TASK only
+fn vf::s_chclose() -> i64 {
+  vf::cap_need(512)
+  vf::pure()
+  vf::nobp("K_S164.off", "K_S164.len")
+  vf::lane("E_I64")
+  vf::chan()
+  return "E_I64"
+}
+
+# s_chbind(): ChanBindEventfd (CAP_TASK | CAP_NET): in_a = a declared channel, in_b = the eventfd
+# operand (I64 scalar); the value is I64
+fn vf::s_chbind() -> i64 {
+  vf::cap_need(576)
+  vf::pure()
+  vf::noproof("K_S165.off", "K_S165.len")
+  vf::lane("E_I64")
+  vf::chan()
+  vf::gx(vf::inb(), "E_I64")
+  return "E_I64"
+}
+# ---------------------------------------------------------------- FFI: FfiBuf, FfiCall
+#
+# Port of the `Opcode::FfiBuf` / `Opcode::FfiCall` arms of `verify_node_semantics` and of the
+# FfiCall part of `Opcode::CallArg` (src/verifier.rs). An FfiBuf node is a non-escaping slice of a
+# region; its descriptor (slot, mode, region epoch, innermost loop) is kept in region 17 (see
+# 4_ffi.rul). An FfiCall takes its scalar and pointer arguments from its own in_a / in_b and, for
+# more than two arguments, from the CallArg node in front of it (FFI_PEND in G_PEND, arguments 3..5
+# in G_PA3 / G_PA4 / G_PA5 as node index, and node index + 1 with 0 for absent).
+
+# ffi_cap(): CAP_FFI must be granted (MissingCapability { required: 1024, actual })
+fn vf::ffi_cap() -> i64 {
+  if (r_globals[G_CAP] & "CAP_FFI") == 0 {
+    vf::e_cap(vf::node(), "CAP_FFI")
+  }
+  return 0
+}
+
+# bumpr(slot): bump the region epoch of `slot` when the point is reachable (every bump of
+# src/verifier.rs sits under `if state.reachable`)
+fn vf::bumpr(slot: i64) -> i64 {
+  if vf::reach() == 0 {
+    return 0
+  }
+  vf::bump(slot)
+  return 0
+}
+
+# bump_mask(m): bumpr for every slot of the mask `m` (a callee footprint: Call / CallIndirect)
+fn vf::bump_mask(m: i64) -> i64 {
+  var s = 0
+  loop {
+    break if !(s < 64)
+    if (m & vf::bit(s)) != 0 {
+      vf::bumpr(s)
+    }
+    s = s + 1
+  }
+  return 0
+}
+
+# ffi_flag(n): 1 when node `n` is an FfiBuf slice descriptor (word 64 + 6 n of region 17; word 5 of it is the length node)
+fn vf::ffi_flag(n: i64) -> i64 {
+  return r_ffi1[(n * 6) + 64]
+}
+
+# bump(slot): the region epoch of `slot` moves on (u32, wrapping), region 17 words 0..63
+fn vf::bump(slot: i64) -> i64 {
+  r_ffi1[slot] = (r_ffi1[slot] + 1) & 4294967295
+  return 0
+}
+
+# ffi_arg(raw): absolute index of an FfiCall operand: an FfiBuf descriptor, or a scalar (any element
+# type; its shape must be scalar). get_prior_ffi_arg_info in src/verifier.rs
+fn vf::ffi_arg(raw: i64) -> i64 {
+  let a = vf::opnd_raw(raw)
+  if 0 < vf::ffi_flag(a) {
+    return a
+  }
+  let sh = vf::m_shape(a)
+  if 0 < sh {
+    vf::e_shape(vf::node(), 0, sh)
+  }
+  return a
+}
+
+# sc_i64(a): operand `a` (absolute) must be an I64 scalar: element type first, then shape
+fn vf::sc_i64(a: i64) -> i64 {
+  vf::need(vf::m_elem(a), "E_I64")
+  let sh = vf::m_shape(a)
+  if 0 < sh {
+    vf::e_shape(vf::node(), 0, sh)
+  }
+  return 0
+}
+
+# ffi_ts(slot, mode): check_ffi_buf_typestate. A reachable read-only slice needs the region owned or
+# leased; a mutable one needs check_region_mutate (rmut). Unreachable points pass.
+fn vf::ffi_ts(slot: i64, mode: i64) -> i64 {
+  if vf::reach() == 0 {
+    return 0
+  }
+  if mode == 2 {
+    vf::rmut(slot)
+    return 0
+  }
+  let o = r_globals[G_ROWN]
+  let l = r_globals[G_RLEASE]
+  let b = vf::bit(slot)
+  if ((o | l) & b) == 0 {
+    vf::e_slot(vf::node(), 4, slot)
+  }
+  if (l & b) == 0 {
+    let eo = o & (b ^ (-1))
+    let el = l | b
+    r_globals[G_E1] = eo
+    r_globals[G_E2] = el
+    r_globals[G_E3] = o
+    r_globals[G_E4] = l
+    vf::e_ts(vf::node(), 0)
+  }
+  return 0
+}
+
+# s_ffibuf(): FfiBuf: in_a = slot | mode << 16, in_b = offset | length << 16 (both I64 scalars)
+fn vf::s_ffibuf() -> i64 {
+  vf::ffi_cap()
+  vf::pure()
+  vf::noproof("K_S166.off", "K_S166.len")
+  vf::lane("E_I64")
+  let ia = vf::ina()
+  let ib = vf::inb()
+  let rs = ia & 65535
+  let mode = ia >> 16
+  let offn = ib & 65535
+  let lenn = ib >> 16
+  let m0 = mode == 0
+  let m1 = mode == 1
+  let m2 = mode == 2
+  if !((m0 || m1) || m2) {
+    vf::e_ffu(vf::node(), "K_S167.off", "K_S167.len")
+  }
+  let s = vf::rdecl(rs)
+  vf::foot(s)
+  vf::sc_i64(vf::opnd(offn))
+  vf::sc_i64(vf::opnd(lenn))
+  let role = vf::rd_get(s, 2)
+  let e = vf::relem(s)
+  if mode == 2 {
+    if role == 1 {
+      vf::e_ffu(vf::node(), "K_S168.off", "K_S168.len")
+    }
+    let eu = e == "E_U8"
+    if !(eu || (e == "E_I64")) {
+      vf::e_elem(vf::node(), "E_U8", e)
+    }
+  } else {
+    vf::need(e, "E_U8")
+  }
+  vf::ffi_ts(s, mode)
+  let ep = r_ffi1[s]
+  let lp = r_globals[G_INLOOP]
+  let na = (vf::node() * 6) + 64
+  r_ffi1[na] = 1
+  r_ffi1[na + 1] = s
+  r_ffi1[na + 2] = mode
+  r_ffi1[na + 3] = ep
+  r_ffi1[na + 4] = lp
+  r_ffi1[na + 5] = vf::opnd(lenn)
+  return "E_I64"
+}
+
+# ffi_chk(kind, a): one FfiCall argument against its FfiImport parameter kind (0 I64, 1 F64,
+# 2 PtrRo, 3 PtrNul, 4 PtrMut); a is the absolute index of the argument node. The mutable and the
+# whole slot masks of the call are kept in G_FMUT / G_FALL (FfiAliasingViolation).
+fn vf::ffi_chk(kind0: i64, a: i64) -> i64 {
+  let kind = vf::kbase(kind0)
+  let isbs = 0 < vf::ffi_flag(a)
+  if kind < 2 {
+    if isbs {
+      vf::e_ffu(vf::node(), "K_S169.off", "K_S169.len")
+    }
+    let e = vf::m_elem(a)
+    if kind == 0 {
+      vf::need(e, "E_I64")
+    } else {
+      vf::need(e, "E_F64")
+    }
+    return 0
+  }
+  if !isbs {
+    vf::e_ffu(vf::node(), "K_S170.off", "K_S170.len")
+  }
+  let bb = (a * 6) + 64
+  let slot = r_ffi1[bb + 1]
+  let mode = r_ffi1[bb + 2]
+  let epoch = r_ffi1[bb + 3]
+  let loop_x = r_ffi1[bb + 4]
+  if !((mode + 2) == kind) {
+    vf::e_ffu(vf::node(), "K_S171.off", "K_S171.len")
+  }
+  if !(loop_x == r_globals[G_INLOOP]) {
+    vf::e_ffu(vf::node(), "K_S172.off", "K_S172.len")
+  }
+  vf::ffi_ts(slot, mode)
+  if vf::reach() == 1 {
+    if !(r_ffi1[slot] == epoch) {
+      vf::e_ffu(vf::node(), "K_S173.off", "K_S173.len")
+    }
+  }
+  let bit = vf::bit(slot)
+  let isw = mode == 2
+  let fmut = r_globals[G_FMUT]
+  let fall = r_globals[G_FALL]
+  let xa = fall & bit
+  let xm = fmut & bit
+  let xa1 = xa != 0
+  let xm1 = xm != 0
+  let nisw = !isw
+  let al1 = isw && xa1
+  if 0 < i64(al1 || (nisw && xm1)) {
+    vf::e_f1(vf::node(), "K_N_FALIAS.off", "K_N_FALIAS.len", slot)
+  }
+  if isw {
+    r_globals[G_FMUT] = fmut | bit
+  }
+  r_globals[G_FALL] = fall | bit
+  return 0
+}
+
+# ca_ffi(n1): CallArg in front of FfiCall (node n1 = the CallArg + 1): proof_idx 1, in_a = arg3 |
+# arg4 << 16, in_b = arg5 | 0xFFFF << 16; arg3 is required; arg5 needs arg4
+fn vf::ca_ffi() -> i64 {
+  if !(vf::proof() == 1) {
+    vf::e_cf(vf::node(), "K_S174.off", "K_S174.len")
+  }
+  let ia = vf::ina()
+  let ib = vf::inb()
+  let a3r = ia & 65535
+  let a4r = ia >> 16
+  let a5r = ib & 65535
+  if !((ib >> 16) == 65535) {
+    vf::e_cf(vf::node(), "K_S175.off", "K_S175.len")
+  }
+  if a3r == 65535 {
+    vf::e_cf(vf::node(), "K_S176.off", "K_S176.len")
+  }
+  r_globals[G_PA3] = vf::ffi_arg(a3r)
+  let h4 = !(a4r == 65535)
+  if h4 {
+    r_globals[G_PA4] = vf::ffi_arg(a4r) + 1
+  } else {
+    r_globals[G_PA4] = 0
+  }
+  if !(a5r == 65535) {
+    if !h4 {
+      vf::e_cf(vf::node(), "K_S177.off", "K_S177.len")
+    }
+    r_globals[G_PA5] = vf::ffi_arg(a5r) + 1
+  } else {
+    r_globals[G_PA5] = 0
+  }
+  r_globals["G_PEND"] = "FFI_PEND"
+  r_globals[G_PNODE] = vf::node()
+  return 0
+}
+
+# s_ffical(): FfiCall: in_a = ffi_id | arg0 << 16, in_b = arg1 | arg2 << 16 (0xFFFF: absent). The
+# result is the element type of the import's return (I64 for void and I64, F64 for F64).
+fn vf::s_ffical() -> i64 {
+  var er = 0
+  var a0 = 0
+  var a1 = 0
+  var a2 = 0
+  var a3 = 0
+  var a4 = 0
+  var a5 = 0
+  var h0 = 0
+  var h1 = 0
+  var h2 = 0
+  var h3 = 0
+  var h4 = 0
+  var h5 = 0
+  vf::ffi_cap()
+  vf::pure()
+  vf::noproof("K_S178.off", "K_S178.len")
+  let pend = r_globals[G_PEND]
+  r_globals[G_PEND] = 0
+  r_globals[G_FMUT] = 0
+  r_globals[G_FALL] = 0
+  let ia = vf::ina()
+  let ib = vf::inb()
+  let fid = ia & 65535
+  let r0 = ia >> 16
+  let r1 = ib & 65535
+  let r2 = ib >> 16
+  if !(fid < r_globals[G_NFI]) {
+    vf::e_n1(vf::node(), "K_N_UKFFI.off", "K_N_UKFFI.len", fid)
+  }
+  let rb = fid * 12
+  let ar = r_ffi0[rb]
+  let isf = r_ffi0[rb + 1] == 2
+  er = "E_I64" + 0
+  if isf {
+    er = "E_F64" + 0
+  }
+  vf::lane(er)
+  let p0 = !(r0 == 65535)
+  if p0 {
+    a0 = vf::ffi_arg(r0) + 0
+    h0 = 1 + 0
+  }
+  let p1 = !(r1 == 65535)
+  if p1 {
+    if !p0 {
+      vf::e_cf(vf::node(), "K_S179.off", "K_S179.len")
+    }
+    a1 = vf::ffi_arg(r1) + 0
+    h1 = 1 + 0
+  }
+  let p2 = !(r2 == 65535)
+  if p2 {
+    if !p1 {
+      vf::e_cf(vf::node(), "K_S180.off", "K_S180.len")
+    }
+    a2 = vf::ffi_arg(r2) + 0
+    h2 = 1 + 0
+  }
+  if !(pend == 0) {
+    if !(pend == "FFI_PEND") {
+      vf::e_cf(vf::node(), "K_S181.off", "K_S181.len")
+    }
+    if !((p0 && p1) && p2) {
+      vf::e_cf(vf::node(), "K_S182.off", "K_S182.len")
+    }
+    a3 = r_globals[G_PA3] + 0
+    h3 = 1 + 0
+    let x4 = r_globals[G_PA4]
+    if !(x4 == 0) {
+      a4 = (x4 - 1) + 0
+      h4 = 1 + 0
+    }
+    let x5 = r_globals[G_PA5]
+    if !(x5 == 0) {
+      a5 = (x5 - 1) + 0
+      h5 = 1 + 0
+    }
+  }
+  if !((((((h0 + h1) + h2) + h3) + h4) + h5) == ar) {
+    vf::e_ffu(vf::node(), "K_S183.off", "K_S183.len")
+  }
+  let kb = rb + 4
+  if 0 < ar {
+    vf::ffi_chk(r_ffi0[kb], a0)
+  }
+  let kb1 = rb + 5
+  if 1 < ar {
+    vf::ffi_chk(r_ffi0[kb1], a1)
+  }
+  let kb2 = rb + 6
+  if 2 < ar {
+    vf::ffi_chk(r_ffi0[kb2], a2)
+  }
+  let kb3 = rb + 7
+  if 3 < ar {
+    vf::ffi_chk(r_ffi0[kb3], a3)
+  }
+  let kb4 = rb + 8
+  if 4 < ar {
+    vf::ffi_chk(r_ffi0[kb4], a4)
+  }
+  let kb5 = rb + 9
+  if 5 < ar {
+    vf::ffi_chk(r_ffi0[kb5], a5)
+  }
+  # bytes(k): a constant count is checked against the constant length of buffer k here; a count that is not a
+  # constant is checked by the run-time check the compiler inserts before the call
+  let l0 = vf::bytes_lenof(a0)
+  let l1 = vf::bytes_lenof(a1)
+  let l2 = vf::bytes_lenof(a2)
+  let l3 = vf::bytes_lenof(a3)
+  let l4 = vf::bytes_lenof(a4)
+  let l5 = vf::bytes_lenof(a5)
+  if 0 < ar {
+    if 7 < r_ffi0[kb] {
+      vf::ffi_bytes(a0, vf::pickb(i64(r_ffi0[kb] < 11), vf::pick3(r_ffi0[kb] - 8, l0, l1, l2), vf::pick3(r_ffi0[kb] - 11, l3, l4, l5)))
+    }
+  }
+  if 1 < ar {
+    if 7 < r_ffi0[kb1] {
+      vf::ffi_bytes(a1, vf::pickb(i64(r_ffi0[kb1] < 11), vf::pick3(r_ffi0[kb1] - 8, l0, l1, l2), vf::pick3(r_ffi0[kb1] - 11, l3, l4, l5)))
+    }
+  }
+  if 2 < ar {
+    if 7 < r_ffi0[kb2] {
+      vf::ffi_bytes(a2, vf::pickb(i64(r_ffi0[kb2] < 11), vf::pick3(r_ffi0[kb2] - 8, l0, l1, l2), vf::pick3(r_ffi0[kb2] - 11, l3, l4, l5)))
+    }
+  }
+  if 3 < ar {
+    if 7 < r_ffi0[kb3] {
+      vf::ffi_bytes(a3, vf::pickb(i64(r_ffi0[kb3] < 11), vf::pick3(r_ffi0[kb3] - 8, l0, l1, l2), vf::pick3(r_ffi0[kb3] - 11, l3, l4, l5)))
+    }
+  }
+  if 4 < ar {
+    if 7 < r_ffi0[kb4] {
+      vf::ffi_bytes(a4, vf::pickb(i64(r_ffi0[kb4] < 11), vf::pick3(r_ffi0[kb4] - 8, l0, l1, l2), vf::pick3(r_ffi0[kb4] - 11, l3, l4, l5)))
+    }
+  }
+  if 5 < ar {
+    if 7 < r_ffi0[kb5] {
+      vf::ffi_bytes(a5, vf::pickb(i64(r_ffi0[kb5] < 11), vf::pick3(r_ffi0[kb5] - 8, l0, l1, l2), vf::pick3(r_ffi0[kb5] - 11, l3, l4, l5)))
+    }
+  }
+  return er
+}
+
+# bytes_lenof(a): the length node of the FfiBuf slice descriptor `a` (its word 5), or -1 when `a` is not one
+fn vf::bytes_lenof(a: i64) -> i64 {
+  if 0 < vf::ffi_flag(a) {
+    return r_ffi1[(a * 6) + 69]
+  }
+  return -1
+}
+
+# pick3(k, x, y, z): x for k 0, y for k 1, otherwise z
+fn vf::pick3(k: i64, x: i64, y: i64, z: i64) -> i64 {
+  if k == 0 {
+    return x
+  }
+  if k == 1 {
+    return y
+  }
+  return z
+}
+
+# pickb(c, x, y): x when c is 1, otherwise y
+fn vf::pickb(c: i64, x: i64, y: i64) -> i64 {
+  if c == 1 {
+    return x
+  }
+  return y
+}
+
+# ffi_bytes(cnt, ln): an FfiCall count (node cnt) bound to the length node ln of its buffer (bytes(k)): when both are
+# constants, the count must be 0 <= cnt <= ln (a negative count is larger than any length as a C size)
+fn vf::ffi_bytes(cnt: i64, ln: i64) -> i64 {
+  if ln < 0 {
+    return 0
+  }
+  if !((vf::m_flags(cnt) & "M_CONST") == "M_CONST") {
+    return 0
+  }
+  if !((vf::m_flags(ln) & "M_CONST") == "M_CONST") {
+    return 0
+  }
+  let c = vf::m_const(cnt)
+  let l = vf::m_const(ln)
+  if (c < 0) || (l < c) {
+    vf::e_ffu(vf::node(), "K_S765.off", "K_S765.len")
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- columnar kernels
+
+# mk_rcol(lk, n): the shape code of RegionCol { len_key: lk, max_len: n } (max_len + 1 in bits 0..43)
+fn vf::mk_rcol(lk: i64, n: i64) -> i64 {
+  if "RC_LIM" < n {
+    vf::unsup("K_S184.off", "K_S184.len", -1)
+  }
+  let m1 = n + 1
+  return (m1 | ((lk + 1) << 44)) | "SH_RCOL"
+}
+
+# kmix(): a kernel Func may not hold a non-columnar op before the RegionColumn / RegionColumnStore
+fn vf::kmix() -> i64 {
+  if r_globals[G_KNCOL] == 1 {
+    vf::cf("K_S185.off", "K_S185.len")
+  }
+  return 0
+}
+
+# klkchk(lk, n): the kernel's len_key (when set) must be `lk`, else ShapeMismatch of the two views
+fn vf::klkchk(lk: i64, p1: i64) -> i64 {
+  let klk = r_globals[G_KLK]
+  if 0 < klk {
+    let ek = klk - 1
+    if !(ek == lk) {
+      let mx = r_globals[G_KLKMAX]
+      let n = vf::node()
+      let left = vf::mk_rcol(ek, mx)
+      vf::e_shape(n, left, vf::mk_rcol(lk, p1))
+    }
+  }
+  return 0
+}
+
+# kset(lk, n): the kernel now holds a column view of len_key `lk`, max_len `n` (the first one sets
+# the len_key)
+fn vf::kset(lk: i64, n: i64) -> i64 {
+  r_globals[G_KCOL] = 1
+  if r_globals[G_KLK] == 0 {
+    r_globals[G_KLK] = lk + 1
+    r_globals[G_KLKMAX] = n
+  }
+  return 0
+}
+
+# s_rcol(): RegionColumn: a column view (F64 or BoolMask lanes, 4 or 8 wide) of a declared region
+# inside a Func, with a len node in in_b (0xFFFF: the whole region); only in a columnar kernel
+fn vf::s_rcol() -> i64 {
+  var lk = 0
+  let n = vf::node()
+  vf::pure()
+  if 0 < vf::proof() {
+    vf::cf("K_S186.off", "K_S186.len")
+  }
+  if !(0 < r_globals[G_CURF]) {
+    vf::cf("K_S187.off", "K_S187.len")
+  }
+  vf::kmix()
+  let s = vf::rdecl(vf::ina())
+  vf::foot(s)
+  let el = vf::relem(s)
+  let isf = el == "E_F64"
+  if !(isf || (el == "E_MASK")) {
+    vf::e_elem(n, "E_F64", el)
+  }
+  let ne = r_globals[G_ELEM]
+  if !(ne == el) {
+    vf::e_elem(n, el, ne)
+  }
+  let mxr = vf::rd_max(s)
+  let w = r_globals[G_WIDTH]
+  let w4 = w == 4
+  if !(w4 || (w == 8)) {
+    vf::e_shape(n, vf::mk_rcol("CALL_ARG", mxr), 0)
+  }
+  vf::rread(s)
+  let rb = vf::inb()
+  if rb == "CALL_ARG" {
+    lk = "CALL_ARG" + 0
+  } else {
+    let lm = vf::gv(rb)
+    vf::need(vf::m_elem(lm), "E_I64")
+    let ls = vf::m_shape(lm)
+    if !(ls == 0) {
+      vf::e_shape(n, 0, ls)
+    }
+    if "CALL_ARG" < rb {
+      vf::cf("K_S188.off", "K_S188.len")
+    }
+    lk = rb + 0
+  }
+  let bit = vf::bit(s)
+  if !((r_globals[G_KWM] & bit) == 0) {
+    vf::cf("K_S189.off", "K_S189.len")
+  }
+  vf::klkchk(lk, mxr)
+  vf::kset(lk, mxr)
+  r_globals[G_MSHP] = vf::mk_rcol(lk, mxr)
+  r_globals[G_MORG] = 0
+  return el
+}
+
+# s_rcst(): RegionColumnStore: writes a RegionCol value (same len_key) to a region slot once per
+# kernel; the slot is written in place (mut_bits), the value has the region's element type
+fn vf::s_rcst() -> i64 {
+  var lk = 0
+  let n = vf::node()
+  vf::pure()
+  if 0 < vf::proof() {
+    vf::cf("K_S190.off", "K_S190.len")
+  }
+  if !(0 < r_globals[G_CURF]) {
+    vf::cf("K_S191.off", "K_S191.len")
+  }
+  vf::kmix()
+  let ina = vf::ina()
+  let slot = ina & 65535
+  let lenr = ina >> 16
+  let s = vf::rdecl(slot)
+  vf::foot(s)
+  let el = vf::relem(s)
+  let isf = el == "E_F64"
+  if !(isf || (el == "E_MASK")) {
+    vf::e_elem(n, "E_F64", el)
+  }
+  vf::rmut(s)
+  if lenr == "CALL_ARG" {
+    lk = "CALL_ARG" + 0
+  } else {
+    let lm = vf::gv(lenr)
+    vf::need(vf::m_elem(lm), "E_I64")
+    let ls = vf::m_shape(lm)
+    if !(ls == 0) {
+      vf::e_shape(n, 0, ls)
+    }
+    lk = lenr + 0
+  }
+  let vm = vf::gv(vf::inb())
+  let ve = vf::m_elem(vm)
+  if !(ve == el) {
+    vf::e_elem(n, el, ve)
+  }
+  let ne = r_globals[G_ELEM]
+  if !(ne == el) {
+    vf::e_elem(n, el, ne)
+  }
+  let mxr = vf::rd_max(s)
+  let w = r_globals[G_WIDTH]
+  let w4 = w == 4
+  if !(w4 || (w == 8)) {
+    vf::e_shape(n, vf::mk_rcol(lk, mxr), 0)
+  }
+  let vs = vf::m_shape(vm)
+  let vk2 = (vs >> 61) == 2
+  let vlk2 = (vs >> 44) & 131071
+  if !(vk2 && (vlk2 == (lk + 1))) {
+    vf::e_shape(n, vf::mk_rcol(lk, mxr), vs)
+  }
+  vf::klkchk(lk, mxr)
+  let bit = vf::bit(s)
+  if !((r_globals[G_KWM] & bit) == 0) {
+    vf::cf("K_S192.off", "K_S192.len")
+  }
+  vf::kset(lk, mxr)
+  r_globals[G_KWM] = r_globals[G_KWM] | bit
+  r_globals[G_MSHP] = 0
+  r_globals[G_MORG] = 0
+  return 0
+}
+# ---------------------------------------------------------------- sockets and epoll
+
+# s_sock(): SysSocket / SysSetsockopt: three I64 operands (domain, type, flags for SysSocket;
+# the same layout for SysSetsockopt)
+fn vf::s_sock() -> i64 {
+  vf::pure()
+  vf::noproof("K_S193.off", "K_S193.len")
+  vf::lane("E_I64")
+  let ia = vf::ina()
+  let ib = vf::inb()
+  let ra = ia & 65535
+  let rb = ia >> 16
+  vf::gx(ra, "E_I64")
+  vf::gx(rb, "E_I64")
+  vf::gx(ib, "E_I64")
+  return "E_I64"
+}
+
+# s_bind(w): SysBind (w = 0) / SysConnect (w = 1) read the address region, SysGetsockname
+# (w = 2) writes it; in_a = fd | slot << 16, in_b = off | len << 16
+fn vf::s_bind(w: i64) -> i64 {
+  vf::pure()
+  vf::noproof("K_S194.off", "K_S194.len")
+  vf::lane("E_I64")
+  let ia = vf::ina()
+  let ib = vf::inb()
+  let fd = ia & 65535
+  let sl = ia >> 16
+  let ao = ib & 65535
+  let al = ib >> 16
+  vf::gx(fd, "E_I64")
+  vf::gx(ao, "E_I64")
+  vf::gx(al, "E_I64")
+  let s = vf::rdecl(sl)
+  vf::need(vf::relem(s), "E_U8")
+  vf::foot(s)
+  if w == 2 {
+    vf::rmut(s)
+  } else {
+    vf::rread(s)
+  }
+  return "E_I64"
+}
+
+# s_listen(): SysListen: two I64 operands (fd, backlog)
+fn vf::s_listen() -> i64 {
+  vf::pure()
+  vf::noproof("K_S195.off", "K_S195.len")
+  vf::lane("E_I64")
+  let ia = vf::ina()
+  let ib = vf::inb()
+  vf::gx(ia, "E_I64")
+  vf::gx(ib, "E_I64")
+  return "E_I64"
+}
+
+# s_accept(): SysAccept: in_a = fd | addr_slot << 16, in_b = addr_off | flags << 16; the
+# address region (when named) is written
+fn vf::s_accept() -> i64 {
+  vf::pure()
+  vf::noproof("K_S196.off", "K_S196.len")
+  vf::lane("E_I64")
+  let ia = vf::ina()
+  let ib = vf::inb()
+  let fd = ia & 65535
+  let sl = ia >> 16
+  let ao = ib & 65535
+  let fl = ib >> 16
+  vf::gx(fd, "E_I64")
+  vf::gx(fl, "E_I64")
+  if sl == "SENT" {
+    if !(ao == "SENT") {
+      vf::gx(ao, "E_I64")
+    }
+  } else {
+    if ao == "SENT" {
+      vf::cf("K_S197.off", "K_S197.len")
+    }
+    vf::gx(ao, "E_I64")
+    let s = vf::rdecl(sl)
+    vf::need(vf::relem(s), "E_U8")
+    vf::foot(s)
+    vf::rmut(s)
+  }
+  return "E_I64"
+}
+
+# s_sendrecv(w): SysSendTo (w = 0) / SysRecvFrom (w = 1). The CallArg before it (pending 4 or 5)
+# names the optional address region in G_PADDR (-1 for none). in_a = fd | buf_slot << 16,
+# in_b = buf_off | buf_len << 16; the buffer is read (send) or written (recv).
+fn vf::s_sendrecv(w: i64) -> i64 {
+  vf::pure()
+  vf::noproof("K_S198.off", "K_S198.len")
+  let p = r_globals[G_PEND]
+  let ad = r_globals[G_PADDR]
+  r_globals[G_PEND] = 0
+  if !(p == (w + 4)) {
+    vf::cf("K_S199.off", "K_S199.len")
+  }
+  vf::lane("E_I64")
+  let ia = vf::ina()
+  let ib = vf::inb()
+  let fd = ia & 65535
+  let bs = ia >> 16
+  let bo = ib & 65535
+  let bl = ib >> 16
+  vf::gx(fd, "E_I64")
+  vf::gx(bo, "E_I64")
+  vf::gx(bl, "E_I64")
+  let snd = w == 0
+  let s = vf::rdecl(bs)
+  vf::need(vf::relem(s), "E_U8")
+  vf::foot(s)
+  if snd {
+    vf::rread(s)
+  } else {
+    vf::rmut(s)
+  }
+  if (-1) < ad {
+    let s2 = vf::rdecl(ad)
+    vf::need(vf::relem(s2), "E_U8")
+    vf::foot(s2)
+    if snd {
+      vf::rread(s2)
+    } else {
+      vf::rmut(s2)
+    }
+  }
+  return "E_I64"
+}
+
+# s_epc(): SysEpollCreate: in_a = flags, in_b = 0, proof_idx = 0
+fn vf::s_epc() -> i64 {
+  vf::pure()
+  vf::nobp("K_S200.off", "K_S200.len")
+  vf::lane("E_I64")
+  vf::gx(vf::ina(), "E_I64")
+  return "E_I64"
+}
+
+# s_epctl(): SysEpollCtl (pending 6): in_a = epfd | op << 16, in_b = event operand
+fn vf::s_epctl() -> i64 {
+  vf::pure()
+  vf::noproof("K_S201.off", "K_S201.len")
+  let p = r_globals[G_PEND]
+  r_globals[G_PEND] = 0
+  if !(p == 6) {
+    vf::cf("K_S202.off", "K_S202.len")
+  }
+  vf::lane("E_I64")
+  let ia = vf::ina()
+  let ib = vf::inb()
+  let ep = ia & 65535
+  let eo = ia >> 16
+  vf::gx(ep, "E_I64")
+  vf::gx(eo, "E_I64")
+  vf::gx(ib, "E_I64")
+  return "E_I64"
+}
+
+# s_epw(): SysEpollWait (pending 7): in_a = epfd | out_slot << 16, in_b = timeout operand;
+# the events region (i64) is written
+fn vf::s_epw() -> i64 {
+  vf::pure()
+  vf::noproof("K_S203.off", "K_S203.len")
+  let p = r_globals[G_PEND]
+  r_globals[G_PEND] = 0
+  if !(p == 7) {
+    vf::cf("K_S204.off", "K_S204.len")
+  }
+  vf::lane("E_I64")
+  let ia = vf::ina()
+  let ib = vf::inb()
+  let ep = ia & 65535
+  let os = ia >> 16
+  vf::gx(ep, "E_I64")
+  vf::gx(ib, "E_I64")
+  let s = vf::rdecl(os)
+  vf::need(vf::relem(s), "E_I64")
+  vf::foot(s)
+  vf::rmut(s)
+  return "E_I64"
+}
+
+# s_evfd(): SysEventfd (CAP_NET): in_a = initval, in_b = flags, both I64 scalars; the value is the
+# eventfd's VFD (I64)
+fn vf::s_evfd() -> i64 {
+  vf::cap_need(64)
+  vf::pure()
+  vf::noproof("K_S205.off", "K_S205.len")
+  vf::lane("E_I64")
+  let ia = vf::ina()
+  let ib = vf::inb()
+  vf::gx(ia, "E_I64")
+  vf::gx(ib, "E_I64")
+  return "E_I64"
+}
+# ---------------------------------------------------------------- value instructions
+#
+# Each `s_*` function checks the current node (G_NODE .. G_INB) the way the matching arm of
+# `verify_node_semantics` does and returns the element type of its value (0 for void).
+# A constant value or a non-negative upper bound goes in G_MCONST / G_MUB with the
+# M_CONST / M_UB bits in G_MFLAGS.
+
+# ina() / inb() / proof(): fields of the current node
+fn vf::ina() -> i64 {
+  return r_globals[G_INA]
+}
+
+fn vf::inb() -> i64 {
+  return r_globals[G_INB]
+}
+
+fn vf::proof() -> i64 {
+  return r_globals[G_PROOF]
+}
+
+# noproof(off, len): InvalidControlFlow(msg) unless proof_idx == 0
+fn vf::noproof(off: i64, len: i64) -> i64 {
+  if 0 < vf::proof() {
+    vf::cf(off, len)
+  }
+  return 0
+}
+
+# nobp(off, len): InvalidControlFlow(msg) unless in_b == 0 and proof_idx == 0
+fn vf::nobp(off: i64, len: i64) -> i64 {
+  let p = vf::proof()
+  if 0 < (p | vf::inb()) {
+    vf::cf(off, len)
+  }
+  return 0
+}
+
+# set_const(c): the node's value is the constant `c` (and `c` bounds it when c >= 0)
+fn vf::set_const(c: i64) -> i64 {
+  r_globals[G_MCONST] = c
+  if c < 0 {
+    r_globals["G_MFLAGS"] = "M_CONST"
+    return 0
+  }
+  r_globals[G_MUB] = c
+  r_globals[G_MFLAGS] = "M_CONST" | "M_UB"
+  return 0
+}
+
+fn vf::s_consti64() -> i64 {
+  vf::pure()
+  vf::noproof("K_S206.off", "K_S206.len")
+  vf::lane("E_I64")
+  let a = vf::ina()
+  vf::set_const(a | (vf::inb() << 32))
+  return "E_I64"
+}
+
+fn vf::s_localget() -> i64 {
+  vf::pure()
+  vf::nobp("K_S207.off", "K_S207.len")
+  let slot = vf::ina()
+  let n = vf::node()
+  if !(slot < 64) {
+    vf::e_slot(n, 1, slot)
+  }
+  let init = r_globals[G_LINIT]
+  if (init & vf::bit(slot)) == 0 {
+    vf::e_slot(n, 2, slot)
+  }
+  let ty = r_globals[slot + "G_LT"]
+  if ty == 0 {
+    vf::e_slot(n, 2, slot)
+  }
+  vf::lane(ty)
+  return ty
+}
+
+fn vf::s_localset() -> i64 {
+  vf::pure()
+  vf::noproof("K_S208.off", "K_S208.len")
+  let v = vf::ge(vf::inb())
+  vf::lane(v)
+  let slot = vf::ina()
+  let n = vf::node()
+  if !(slot < 64) {
+    vf::e_slot(n, 1, slot)
+  }
+  let ta = slot + "G_LT"
+  let ty = r_globals[ta]
+  if ty == 0 {
+    r_globals[ta] = v
+  } else {
+    if !(ty == v) {
+      vf::e_lt(n, slot, ty, v)
+    }
+  }
+  let init = r_globals[G_LINIT]
+  r_globals[G_LINIT] = init | vf::bit(slot)
+  return v
+}
+
+# f64_pair(a, b): the operand types of the F64 path of Add / CmpGt (the error
+# names the integer type when the first operand is an integer)
+fn vf::f64_pair(a: i64, b: i64) -> i64 {
+  let fa = a == "E_F64"
+  if fa && (b == "E_F64") {
+    return 0
+  }
+  let n = vf::node()
+  if vf::is_int(a) == 1 {
+    vf::e_elem(n, a, b)
+  }
+  if fa {
+    vf::e_elem(n, "E_F64", b)
+  }
+  vf::e_elem(n, "E_F64", a)
+  return 0
+}
+
+# s_arith(): Add / Sub / Mul / Div
+fn vf::s_arith() -> i64 {
+  let a = vf::gv(vf::ina())
+  let b = vf::gv(vf::inb())
+  let ea = vf::m_elem(a)
+  let eb = vf::m_elem(b)
+  let ia = vf::is_int(ea)
+  let same = ea == eb
+  if (ia == 1) && same {
+    vf::scalar_only(a)
+    vf::scalar_only(b)
+    vf::lane(ea)
+    return ea
+  }
+  vf::f64_pair(ea, eb)
+  let sa = vf::m_shape(a)
+  r_globals[G_MSHP] = vf::unify(sa, vf::m_shape(b))
+  return "E_F64"
+}
+
+# s_cmp(): CmpGt / CmpLt / CmpEq
+fn vf::s_cmp() -> i64 {
+  let a = vf::gv(vf::ina())
+  let b = vf::gv(vf::inb())
+  let ea = vf::m_elem(a)
+  let eb = vf::m_elem(b)
+  let ia = vf::is_int(ea)
+  let same = ea == eb
+  if (ia == 1) && same {
+    vf::scalar_only(a)
+    vf::scalar_only(b)
+    vf::lane("E_MASK")
+    return "E_MASK"
+  }
+  vf::f64_pair(ea, eb)
+  let sa = vf::m_shape(a)
+  r_globals[G_MSHP] = vf::unify(sa, vf::m_shape(b))
+  return "E_MASK"
+}
+
+# both(a, b, e): ElementTypeMismatch { e, first operand that is not `e` }
+fn vf::both(a: i64, b: i64, e: i64) -> i64 {
+  let n = vf::node()
+  if !(a == e) {
+    vf::e_elem(n, e, a)
+  }
+  if !(b == e) {
+    vf::e_elem(n, e, b)
+  }
+  return 0
+}
+
+# s_bin(e): both operands must be `e`
+fn vf::s_bin(e: i64) -> i64 {
+  let a = vf::ge(vf::ina())
+  vf::both(a, vf::ge(vf::inb()), e)
+  return 0
+}
+
+# s_binv(e): Min / Max / MaskAnd / MaskOr: both operands must be `e`; the shapes unify
+fn vf::s_binv(e: i64) -> i64 {
+  let a = vf::gv(vf::ina())
+  let b = vf::gv(vf::inb())
+  let ea = vf::m_elem(a)
+  vf::both(ea, vf::m_elem(b), e)
+  let sa = vf::m_shape(a)
+  r_globals[G_MSHP] = vf::unify(sa, vf::m_shape(b))
+  return 0
+}
+
+# s_arin(): ArenaInput: the arena must exist, the token must be a read lease of it, and the
+# arena must not be u8; the value is a column of the arena's length
+fn vf::s_arin() -> i64 {
+  var exp = 0
+  let ina = vf::ina()
+  if !(ina < r_globals[G_NA]) {
+    vf::e_n1(vf::node(), "K_N_UARENA.off", "K_N_UARENA.len", ina)
+  }
+  exp = ina + 0
+  if 65535 < ina {
+    exp = 65535 + 0
+  }
+  let tok = r_globals[G_TOK]
+  let pure = (tok >> 30) == 0
+  if pure || (!(((tok >> 16) & 16383) == exp)) {
+    vf::e_n1(vf::node(), "K_N_MTOK.off", "K_N_MTOK.len", exp)
+  }
+  let el = vf::arena_lane(ina) >> 4
+  if el == "E_U8" {
+    vf::e_elem(vf::node(), "E_F64", "E_U8")
+  }
+  r_globals[G_MSHP] = vf::arena_cnt(ina) + 1
+  r_globals[G_MORG] = exp + 1
+  return el
+}
+
+# s_arsl(): ArenaSlice: the SliceBounds proof must bound the source arena
+fn vf::s_arsl() -> i64 {
+  var eff = 0
+  var wl = 0
+  let a = vf::gv(vf::ina())
+  let se = vf::m_elem(a)
+  let ss = vf::m_shape(a)
+  let so1 = vf::m_orgr(a)
+  let pi = vf::proof()
+  if pi == 0 {
+    vf::e_noproof(vf::node())
+  }
+  let np = r_globals[G_NP]
+  let wl0 = 255 < np
+  wl = np + 0
+  if wl0 {
+    wl = 255 + 0
+  }
+  if wl < pi {
+    vf::e_noproof(vf::node())
+  }
+  let pk = pi - 1
+  let nr = !(vf::p_rule(pk) == "R_SLICE")
+  let lo = vf::p_lo(pk)
+  let hi = vf::p_hi(pk)
+  let tgt = vf::p_target(pk)
+  if nr || (hi < lo) {
+    vf::e_noproof(vf::node())
+  }
+  let so = so1 - 1
+  if !(so == tgt) {
+    vf::e_ptam(vf::node(), tgt, so)
+  }
+  let tc = vf::arena_cnt(tgt)
+  eff = tc + 0
+  if 0 < ss {
+    let sn = ss - 1
+    if sn < tc {
+      eff = sn + 0
+    }
+  }
+  if eff < hi {
+    vf::e_rp(vf::node(), pi, hi, eff)
+  }
+  r_globals[G_MSHP] = (hi - lo) + 1
+  r_globals[G_MORG] = tgt + 1
+  return se
+}
+
+# s_arm(): ArenaMutate: the arena must exist, the token must be a consume of that arena (its
+# mutability and version are checked in step()), the value must have the arena's element type
+# and its shape must unify with the arena's column; the node's value is the new arena contents
+# (origin: the arena). A program with a Func never reaches here with a token (step() rejects it).
+fn vf::s_arm() -> i64 {
+  let n = vf::node()
+  let ina = vf::ina()
+  if !(ina < r_globals[G_NA]) {
+    vf::e_n1(n, "K_N_UARENA.off", "K_N_UARENA.len", ina)
+  }
+  let tok = r_globals[G_TOK]
+  let tm = tok >> 30
+  let tid2 = (tok >> 16) & 16383
+  let t1 = tm == 2
+  if !(t1 && (tid2 == ina)) {
+    vf::e_n1(n, "K_N_MTOK.off", "K_N_MTOK.len", ina)
+  }
+  let ael = vf::arena_lane(ina) >> 4
+  let b = vf::gv(vf::inb())
+  let eb = vf::m_elem(b)
+  if !(ael == eb) {
+    vf::e_elem(n, ael, eb)
+  }
+  let sa = vf::arena_cnt(ina) + 1
+  r_globals[G_MSHP] = vf::unify(sa, vf::m_shape(b))
+  r_globals[G_MORG] = ina + 1
+  return eb
+}
+
+# s_fc(): FilterCompact: the mask (in_a) must be a BoolMask; its shape and the value's (in_b) unify;
+# the value is compacted over the mask node (no origin)
+fn vf::s_fc() -> i64 {
+  let n = vf::node()
+  let ra = vf::ina()
+  let a = vf::gv(ra)
+  let b = vf::gv(vf::inb())
+  let ea = vf::m_elem(a)
+  if !(ea == "E_MASK") {
+    vf::e_elem(n, "E_MASK", ea)
+  }
+  let sa = vf::m_shape(a)
+  r_globals[G_MSHP] = vf::fc_shape(vf::unify(sa, vf::m_shape(b)), ra)
+  r_globals[G_MORG] = 0
+  return vf::m_elem(b)
+}
+
+# s_gather(): Gather (target[index]): the node's GatherIndexInBounds proof (node-relative, in the
+# active window) must exist and be of that rule with bound_hi > 0; its target must be the origin
+# arena of the source, its witness the index node, and bound_hi must not exceed the source's
+# length (its column length, at most the arena's). The value has the index's shape and the
+# source's element type, and no origin.
+fn vf::s_gather() -> i64 {
+  let n = vf::node()
+  let a = vf::gv(vf::ina())
+  let rb = vf::inb()
+  let b = vf::gv(rb)
+  let k = vf::proof()
+  if k == 0 {
+    vf::e_noproof(n)
+  }
+  let pi = vf::rproof(k)
+  if pi < 0 {
+    vf::e_noproof(n)
+  }
+  let rgn = !(vf::p_rule(pi) == "R_GATHER")
+  let hi = vf::p_hi(pi)
+  if rgn || (hi == 0) {
+    vf::e_noproof(n)
+  }
+  let tg = vf::p_target(pi)
+  let og = vf::m_orgr(a)
+  if !(og == (tg + 1)) {
+    vf::e_ptam(n, tg, og - 1)
+  }
+  let w = vf::p_wit(pi)
+  if !(w == rb) {
+    vf::e_pwit(n, w, rb)
+  }
+  var eff = 0
+  let tc = vf::arena_cnt(tg)
+  eff = tc + 0
+  let sa = vf::m_shape(a)
+  if 0 < sa {
+    let sn = sa - 1
+    if sn < tc {
+      eff = sn + 0
+    }
+  }
+  if eff < hi {
+    vf::e_rp(n, k, hi, eff)
+  }
+  r_globals[G_MSHP] = vf::m_shape(b)
+  r_globals[G_MORG] = 0
+  return vf::m_elem(a)
+}
+
+# s_reduce(): ReduceSum / ReduceMax / ReduceMin: an F64 column reduces to an F64 scalar
+fn vf::s_reduce() -> i64 {
+  vf::need(vf::m_elem(vf::gv(vf::ina())), "E_F64")
+  return "E_F64"
+}
+
+# s_minmax(): Min / Max
+fn vf::s_minmax() -> i64 {
+  vf::s_binv("E_F64")
+  return "E_F64"
+}
+
+# s_maskbin(): MaskAnd / MaskOr
+fn vf::s_maskbin() -> i64 {
+  vf::s_binv("E_MASK")
+  return "E_MASK"
+}
+
+# s_fma(): Fma, with b and c packed in in_b
+fn vf::s_fma() -> i64 {
+  let a = vf::gv(vf::ina())
+  let ib = vf::inb()
+  let b = vf::gv(ib & 65535)
+  let c = vf::gv(ib >> 16)
+  let ea = vf::m_elem(a)
+  let eb = vf::m_elem(b)
+  let ec = vf::m_elem(c)
+  vf::need(ea, "E_F64")
+  vf::need(eb, "E_F64")
+  vf::need(ec, "E_F64")
+  let sa = vf::m_shape(a)
+  let sb = vf::m_shape(b)
+  let sc = vf::m_shape(c)
+  r_globals[G_MSHP] = vf::unify(vf::unify(sa, sb), sc)
+  return "E_F64"
+}
+
+# s_unary(): Abs / Sqrt / Floor / Ceil / Ln / Exp
+fn vf::s_unary() -> i64 {
+  let a = vf::gv(vf::ina())
+  vf::need(vf::m_elem(a), "E_F64")
+  r_globals[G_MSHP] = vf::m_shape(a)
+  return "E_F64"
+}
+
+fn vf::s_roundf32() -> i64 {
+  vf::pure()
+  vf::noproof("K_S211R.off", "K_S211R.len")
+  let a = vf::gv(vf::ina())
+  vf::need(vf::m_elem(a), "E_F64")
+  vf::lane("E_F64")
+  return "E_F64"
+}
+
+fn vf::s_cmpltu() -> i64 {
+  vf::pure()
+  vf::noproof("K_S209.off", "K_S209.len")
+  vf::s_bin("E_I64")
+  vf::lane("E_MASK")
+  return "E_MASK"
+}
+
+# s_bits(): Rem / BitAnd / BitOr / BitXor / Shl / ShrU
+fn vf::s_bits() -> i64 {
+  vf::pure()
+  vf::noproof("K_S210.off", "K_S210.len")
+  let pa = vf::opnd(vf::ina())
+  let a = vf::m_elem(pa)
+  let pb = vf::opnd(vf::inb())
+  let b = vf::m_elem(pb)
+  let i1 = vf::is_int(a) == 1
+  if !(i1 && (a == b)) {
+    let n = vf::node()
+    if i1 {
+      vf::e_elem(n, a, b)
+    }
+    vf::e_elem(n, "E_I64", a)
+  }
+  vf::lane(a)
+  let isand = r_globals[G_OP] == "OP_BITAND"
+  if isand && (a == "E_I64") {
+    vf::and_bound(pa, pb)
+  }
+  return a
+}
+
+# and_bound(a, b): BitAnd with a non-negative constant operand is bounded by it
+fn vf::and_bound(a: i64, b: i64) -> i64 {
+  var ub = 0
+  var has = 0
+  ub = 0 + 0
+  has = 0 + 0
+  if (vf::m_flags(a) & "M_CONST") == "M_CONST" {
+    let va = vf::m_const(a)
+    if (-1) < va {
+      ub = va + 0
+      has = 1 + 0
+    }
+  }
+  if (vf::m_flags(b) & "M_CONST") == "M_CONST" {
+    let vb = vf::m_const(b)
+    if (-1) < vb {
+      let first = has == 0
+      if first || (vb < ub) {
+        ub = vb + 0
+      }
+      has = 1 + 0
+    }
+  }
+  if has == 1 {
+    r_globals[G_MUB] = ub
+    r_globals["G_MFLAGS"] = "M_UB"
+  }
+  return 0
+}
+
+fn vf::s_shrs() -> i64 {
+  vf::pure()
+  vf::noproof("K_S211.off", "K_S211.len")
+  vf::s_bin("E_I64")
+  vf::lane("E_I64")
+  return "E_I64"
+}
+
+fn vf::s_masknot() -> i64 {
+  vf::pure()
+  vf::nobp("K_S212.off", "K_S212.len")
+  vf::gx(vf::ina(), "E_MASK")
+  vf::lane("E_MASK")
+  return "E_MASK"
+}
+
+fn vf::s_cast() -> i64 {
+  vf::pure()
+  vf::nobp("K_S213.off", "K_S213.len")
+  let s = vf::ge(vf::ina())
+  vf::wid()
+  let d = r_globals[G_ELEM]
+  let si = s == "E_I64"
+  let su = s == "E_U8"
+  let sf = s == "E_F64"
+  let sm = s == "E_MASK"
+  let di = d == "E_I64"
+  let du = d == "E_U8"
+  let df = d == "E_F64"
+  let p1 = si && du
+  let p2 = su && di
+  let p3 = sf && di
+  let p4 = sf && du
+  let p5 = si && df
+  let p6 = su && df
+  let p7 = sm && di
+  let q1 = p1 || p2
+  let q2 = p3 || p4
+  let q3 = p5 || p6
+  let q4 = q1 || q2
+  if !(q4 || (q3 || p7)) {
+    vf::e_elem(vf::node(), d, s)
+  }
+  return d
+}
+
+fn vf::s_selzero() -> i64 {
+  let m = vf::gv(vf::ina())
+  let v = vf::gv(vf::inb())
+  let em = vf::m_elem(m)
+  let ev = vf::m_elem(v)
+  vf::need(em, "E_MASK")
+  let sm = vf::m_shape(m)
+  r_globals[G_MSHP] = vf::unify(sm, vf::m_shape(v))
+  return ev
+}
+
+# s_ringenq(): RingEnqueue (0x30): the value of in_a, published to the hardware ring (CAP_NET_RING
+# is bit 0). The result keeps the source's shape, element and origin (verifier.rs, RingEnqueue).
+fn vf::s_ringenq() -> i64 {
+  if (r_globals[G_CAP] & 1) == 0 {
+    vf::e_capv(vf::node(), 1)
+  }
+  let v = vf::gv(vf::ina())
+  let ev = vf::m_elem(v)
+  r_globals[G_MSHP] = vf::m_shape(v)
+  r_globals[G_MORG] = vf::m_orgr(v)
+  return ev
+}
+
+fn vf::s_assert() -> i64 {
+  let v = vf::gv(vf::ina())
+  let ev = vf::m_elem(v)
+  r_globals[G_MSHP] = vf::m_shape(v)
+  r_globals[G_MORG] = vf::m_orgr(v)
+  return ev
+}
+
+# ---------------------------------------------------------------- constant data
+
+# cdseg(): the segment named by in_a; returns its length
+fn vf::cdseg() -> i64 {
+  let s = vf::ina()
+  if !(s < r_globals[G_NSEG]) {
+    vf::e_n1(vf::node(), "K_N_UCDS.off", "K_N_UCDS.len", s)
+  }
+  return vf::sg_get(s, 2)
+}
+
+fn vf::s_cdlen() -> i64 {
+  vf::pure()
+  vf::nobp("K_S214.off", "K_S214.len")
+  let l = vf::cdseg()
+  vf::lane("E_I64")
+  vf::set_const(l)
+  return "E_I64"
+}
+
+fn vf::s_cdload() -> i64 {
+  vf::pure()
+  let len = vf::cdseg()
+  let ix = vf::gx(vf::inb(), "E_I64")
+  let e = r_globals[G_ELEM]
+  let isu = e == "E_U8"
+  let bad = !(isu || (e == "E_I64"))
+  let n = vf::node()
+  if bad {
+    vf::e_elem(n, "E_U8", e)
+  }
+  vf::wid()
+  let k = vf::proof()
+  if k == 0 {
+    return e
+  }
+  let pi = vf::rproof(k)
+  if pi < 0 {
+    vf::e_rp(n, k, 0, len)
+  }
+  let hi = vf::p_hi(pi)
+  let rule = vf::p_rule(pi)
+  let tg = vf::p_target(pi)
+  let lo = vf::p_lo(pi)
+  let w = vf::p_wit(pi)
+  let seg = vf::ina()
+  let c1 = rule == "R_CDIDX"
+  let c2 = tg == seg
+  let c3 = (lo | w) == 0
+  let c4 = 0 < hi
+  let c5 = !(len < hi)
+  let a1 = c1 && c2
+  if !((a1 && (c3 && c4)) && c5) {
+    vf::e_rp(n, k, hi, len)
+  }
+  if (vf::m_flags(ix) & "M_UB") == 0 {
+    vf::e_rp(n, k, hi, len)
+  }
+  let ub = vf::m_ub(ix)
+  let end = ub + vf::elem_bytes(e)
+  let f1 = !(ub < hi)
+  if f1 || (hi < end) {
+    vf::e_rp(n, k, hi, len)
+  }
+  return e
+}
+
+# ---------------------------------------------------------------- regions
+
+# rbase(raw): region slot `raw` must be declared and in the function's footprint
+fn vf::rbase(raw: i64) -> i64 {
+  let s = vf::rdecl(raw)
+  vf::foot(s)
+  return s
+}
+
+# relem(slot): element type of region `slot`
+fn vf::relem(slot: i64) -> i64 {
+  return vf::rd_get(slot, 1)
+}
+
+# ridx_proof(slot, idx_node): RegionIndexInBounds proof check for Load / Store
+fn vf::ridx_proof(slot: i64, idx_node: i64) -> i64 {
+  let k = vf::proof()
+  if k == 0 {
+    if (vf::m_flags(idx_node) & "M_CONST") == "M_CONST" {
+      let c = vf::m_const(idx_node)
+      if !(c < vf::rd_max(slot)) {
+        vf::e_rioob(vf::node(), slot, c, vf::rd_max(slot))
+      }
+    }
+    return 0
+  }
+  let min = vf::rd_get(slot, 3)
+  let n = vf::node()
+  let pi = vf::rproof(k)
+  if pi < 0 {
+    vf::e_rp(n, k, 0, min)
+  }
+  let hi = vf::p_hi(pi)
+  let rule = vf::p_rule(pi)
+  let tg = vf::p_target(pi)
+  let lo = vf::p_lo(pi)
+  let w = vf::p_wit(pi)
+  let c1 = rule == "R_RIDX"
+  let c2 = tg == slot
+  let c3 = (lo | w) == 0
+  let c4 = 0 < hi
+  let c5 = !(min < hi)
+  let a1 = c1 && c2
+  if !((a1 && (c3 && c4)) && c5) {
+    vf::e_rp(n, k, hi, min)
+  }
+  if (vf::m_flags(idx_node) & "M_UB") == 0 {
+    vf::e_rp(n, k, hi, min)
+  }
+  if !(vf::m_ub(idx_node) < hi) {
+    vf::e_rp(n, k, hi, min)
+  }
+  return 0
+}
+
+fn vf::s_rnew() -> i64 {
+  vf::pure()
+  vf::noproof("K_S215.off", "K_S215.len")
+  let s = vf::rbase(vf::ina())
+  vf::gx(vf::inb(), "E_I64")
+  vf::lane(vf::relem(s))
+  if vf::reach() == 0 {
+    return 0
+  }
+  let b = vf::bit(s)
+  let leased = !((r_globals[G_RLEASE] & b) == 0)
+  let n = vf::node()
+  if leased {
+    vf::e_slot(n, 3, s)
+  }
+  let o = r_globals[G_ROWN]
+  if (o & b) == 0 {
+    if !(vf::rd_get(s, 2) == 0) {
+      vf::e_slot(n, 4, s)
+    }
+    r_globals[G_ROWN] = o | b
+  }
+  vf::bumpr(s)
+  return 0
+}
+
+fn vf::s_rgrow() -> i64 {
+  vf::pure()
+  vf::noproof("K_S216.off", "K_S216.len")
+  let s = vf::rbase(vf::ina())
+  vf::gx(vf::inb(), "E_I64")
+  vf::lane("E_I64")
+  vf::rmut(s)
+  vf::bumpr(s)
+  return "E_I64"
+}
+
+fn vf::s_rlen() -> i64 {
+  vf::pure()
+  vf::nobp("K_S217.off", "K_S217.len")
+  let s = vf::rbase(vf::ina())
+  vf::lane("E_I64")
+  vf::rread(s)
+  return "E_I64"
+}
+
+fn vf::s_rload() -> i64 {
+  vf::pure()
+  let s = vf::rbase(vf::ina())
+  let ix = vf::gx(vf::inb(), "E_I64")
+  let e = vf::relem(s)
+  vf::lane(e)
+  vf::rread(s)
+  vf::ridx_proof(s, ix)
+  return e
+}
+
+fn vf::s_rstore() -> i64 {
+  vf::pure()
+  let s = vf::rbase(vf::ina())
+  let b = vf::inb()
+  let ix = vf::gx(b & 65535, "E_I64")
+  let e = vf::relem(s)
+  vf::gx(b >> 16, e)
+  vf::lane(e)
+  vf::rmut(s)
+  vf::ridx_proof(s, ix)
+  return 0
+}
+
+fn vf::s_rfree() -> i64 {
+  vf::pure()
+  vf::nobp("K_S218.off", "K_S218.len")
+  let s = vf::rbase(vf::ina())
+  if 0 < vf::rd_get(s, 3) {
+    vf::e_rdecl(vf::node(), s, "K_S219.off", "K_S219.len")
+  }
+  vf::lane(vf::relem(s))
+  vf::rmut(s)
+  vf::bumpr(s)
+  return 0
+}
+
+fn vf::s_rlease() -> i64 {
+  vf::pure()
+  vf::nobp("K_S220.off", "K_S220.len")
+  let s = vf::rbase(vf::ina())
+  vf::lane(vf::relem(s))
+  if vf::reach() == 0 {
+    return 0
+  }
+  vf::mut_bits(s)
+  let b = vf::bit(s)
+  let nb = b ^ (-1)
+  r_globals[G_ROWN] = r_globals[G_ROWN] & nb
+  r_globals[G_RLEASE] = r_globals[G_RLEASE] | b
+  vf::bumpr(s)
+  return 0
+}
+
+fn vf::s_rendlease() -> i64 {
+  vf::pure()
+  vf::nobp("K_S221.off", "K_S221.len")
+  let s = vf::rbase(vf::ina())
+  vf::lane(vf::relem(s))
+  if vf::reach() == 0 {
+    return 0
+  }
+  let b = vf::bit(s)
+  let nb = b ^ (-1)
+  let o = r_globals[G_ROWN]
+  let l = r_globals[G_RLEASE]
+  let gone = ((o | l) & b) == 0
+  let n = vf::node()
+  if gone {
+    vf::e_slot(n, 4, s)
+  }
+  if (l & b) == 0 {
+    let eo = o & nb
+    vf::ts4(n, 0, eo, l | b)
+  }
+  r_globals[G_RLEASE] = l & nb
+  r_globals[G_ROWN] = o | b
+  vf::bumpr(s)
+  return 0
+}
+
+fn vf::s_rmove() -> i64 {
+  vf::pure()
+  vf::noproof("K_S222.off", "K_S222.len")
+  let s = vf::rdecl(vf::ina())
+  let d = vf::rdecl(vf::inb())
+  vf::foot(s)
+  vf::foot(d)
+  let n = vf::node()
+  if s == d {
+    vf::cf("K_S223.off", "K_S223.len")
+  }
+  if !(vf::rd_get(s, 2) == 0) {
+    vf::e_rdecl(n, s, "K_S224.off", "K_S224.len")
+  }
+  if !(vf::rd_get(d, 2) == 0) {
+    vf::e_rdecl(n, d, "K_S225.off", "K_S225.len")
+  }
+  let es = vf::relem(s)
+  let ed = vf::relem(d)
+  if !(es == ed) {
+    vf::e_elem(n, es, ed)
+  }
+  let ms = vf::rd_max(s)
+  if vf::rd_max(d) < ms {
+    vf::e_rdecl(n, d, "K_S226.off", "K_S226.len")
+  }
+  if 0 < vf::rd_get(d, 3) {
+    vf::e_rdecl(n, d, "K_S227.off", "K_S227.len")
+  }
+  vf::lane(es)
+  if vf::reach() == 0 {
+    return 0
+  }
+  vf::mut_bits(s)
+  let bd = vf::bit(d)
+  let l = r_globals[G_RLEASE]
+  if !((l & bd) == 0) {
+    vf::e_slot(n, 3, d)
+  }
+  let o = r_globals[G_ROWN]
+  if !((o & bd) == 0) {
+    vf::ts4(n, 0, o & (bd ^ (-1)), l)
+  }
+  r_globals[G_ROWN] = (o & (vf::bit(s) ^ (-1))) | bd
+  vf::bumpr(s)
+  vf::bumpr(d)
+  return 0
+}
+
+fn vf::s_rdrop() -> i64 {
+  vf::pure()
+  vf::nobp("K_S228.off", "K_S228.len")
+  let s = vf::rbase(vf::ina())
+  let n = vf::node()
+  if !(vf::rd_get(s, 2) == 0) {
+    vf::e_rdecl(n, s, "K_S229.off", "K_S229.len")
+  }
+  if 0 < vf::rd_get(s, 3) {
+    vf::e_rdecl(n, s, "K_S230.off", "K_S230.len")
+  }
+  vf::lane(vf::relem(s))
+  if vf::reach() == 0 {
+    return 0
+  }
+  vf::mut_bits(s)
+  let nb = vf::bit(s) ^ (-1)
+  r_globals[G_ROWN] = r_globals[G_ROWN] & nb
+  vf::bumpr(s)
+  return 0
+}
+
+# ---------------------------------------------------------------- system calls
+
+fn vf::s_argc() -> i64 {
+  vf::pure()
+  let a = vf::ina()
+  let b = vf::inb()
+  let p = vf::proof()
+  if 0 < ((a | b) | p) {
+    vf::cf("K_S231.off", "K_S231.len")
+  }
+  vf::lane("E_I64")
+  return "E_I64"
+}
+
+# s_io(w): SysArgv (w = 0, mutates), SysRead (w = 1, mutates), SysWrite (w = 2, reads);
+# in_a = first operand | slot << 16, in_b = offset | length << 16
+fn vf::s_io(w: i64) -> i64 {
+  vf::pure()
+  if w == 0 {
+    vf::noproof("K_S232.off", "K_S232.len")
+  }
+  if w == 1 {
+    vf::noproof("K_S233.off", "K_S233.len")
+  }
+  let a2 = w == 2
+  if a2 {
+    vf::noproof("K_S234.off", "K_S234.len")
+  }
+  vf::lane("E_I64")
+  let ia = vf::ina()
+  let ib = vf::inb()
+  vf::gx(ia & 65535, "E_I64")
+  vf::gx(ib & 65535, "E_I64")
+  vf::gx(ib >> 16, "E_I64")
+  let s = vf::rdecl(ia >> 16)
+  vf::need(vf::relem(s), "E_U8")
+  vf::foot(s)
+  if a2 {
+    vf::rread(s)
+    return "E_I64"
+  }
+  vf::rmut(s)
+  return "E_I64"
+}
+
+fn vf::s_exit() -> i64 {
+  vf::pure()
+  vf::nobp("K_S235.off", "K_S235.len")
+  vf::lane("E_I64")
+  vf::gx(vf::ina(), "E_I64")
+  r_globals[G_REACH] = 0
+  return 0
+}
+
+# s_failexit(): FailExit, the exit 63 of a failed contract: no operand, no capability, bottom typestate
+fn vf::s_failexit() -> i64 {
+  vf::pure()
+  let a = vf::ina()
+  let b = vf::inb()
+  let p = vf::proof()
+  if 0 < ((a | b) | p) {
+    vf::cf("K_FEX.off", "K_FEX.len")
+  }
+  vf::lane("E_I64")
+  r_globals[G_REACH] = 0
+  return 0
+}
+# ---------------------------------------------------------------- file and clock system calls
+
+# i64op(raw): operand `raw` must be an I64 value
+fn vf::i64op(raw: i64) -> i64 {
+  vf::gx(raw, "E_I64")
+  return 0
+}
+
+# i64opt(raw): like i64op, but the 0xFFFF sentinel means "absent"
+fn vf::i64opt(raw: i64) -> i64 {
+  if raw == "SENT" {
+    return 0
+  }
+  vf::gx(raw, "E_I64")
+  return 0
+}
+
+# n_ina(i): in_a of node `i`
+fn vf::n_ina(i: i64) -> i64 {
+  let base = r_globals[G_NOFF]
+  return vf::u32((base + (i * 16)) + 8)
+}
+
+# ca_sys(next): CallArg before SysOpenAt / SysStat; returns 1 when handled
+fn vf::ca_sys(next: i64) -> i64 {
+  let ia = vf::ina()
+  let ib = vf::inb()
+  let alo = ia & 65535
+  let ahi = ia >> 16
+  if next == "0x72" {
+    let blo = ib & 65535
+    let bhi = ib >> 16
+    vf::i64op(alo)
+    vf::i64op(ahi)
+    vf::i64op(blo)
+    vf::i64op(bhi)
+    r_globals[G_PEND] = 2
+    r_globals[G_PNODE] = vf::node()
+    return 1
+  }
+  if next == "0x76" {
+    let n0 = vf::node()
+    if (vf::n_ina(n0 + 1) >> 16) == "SENT" {
+      vf::i64opt(alo)
+      vf::i64opt(ahi)
+      vf::i64opt(ib)
+    } else {
+      let s1 = alo == "SENT"
+      let s2 = ahi == "SENT"
+      let s3 = ib == "SENT"
+      if (s1 || s2) || s3 {
+        vf::cf("K_S236.off", "K_S236.len")
+      }
+      vf::i64op(alo)
+      vf::i64op(ahi)
+      vf::i64op(ib)
+    }
+    r_globals[G_PEND] = 3
+    r_globals[G_PNODE] = n0
+    return 1
+  }
+  let issend = next == "0x80"
+  if issend || (next == "0x81") {
+    let dslot = ia & 65535
+    let doff = ia >> 16
+    if dslot == "SENT" {
+      if !(doff == "SENT") {
+        vf::gx(doff, "E_I64")
+      }
+      if !(ib == "SENT") {
+        vf::gx(ib, "E_I64")
+      }
+      r_globals["G_PADDR"] = -1
+    } else {
+      if doff == "SENT" {
+        vf::cf("K_S237.off", "K_S237.len")
+      }
+      vf::gx(doff, "E_I64")
+      if ib == "SENT" {
+        vf::cf("K_S237.off", "K_S237.len")
+      }
+      vf::gx(ib, "E_I64")
+      r_globals[G_PADDR] = dslot
+    }
+    r_globals[G_PEND] = next - 124
+    r_globals[G_PNODE] = vf::node()
+    return 1
+  }
+  let ise1 = next == "0x83"
+  if ise1 || (next == "0x84") {
+    vf::gx(ia, "E_I64")
+    vf::gx(ib, "E_I64")
+    r_globals[G_PEND] = next - 125
+    r_globals[G_PNODE] = vf::node()
+    return 1
+  }
+  return 0
+}
+
+# path_region(slot): a u8 region read as a path
+fn vf::path_region(slot: i64) -> i64 {
+  let s = vf::rdecl(slot)
+  vf::need(vf::relem(s), "E_U8")
+  vf::foot(s)
+  vf::rread(s)
+  return 0
+}
+
+fn vf::s_openat() -> i64 {
+  vf::pure()
+  vf::noproof("K_S238.off", "K_S238.len")
+  let p = r_globals[G_PEND]
+  r_globals[G_PEND] = 0
+  if !(p == 2) {
+    vf::cf("K_S239.off", "K_S239.len")
+  }
+  vf::lane("E_I64")
+  vf::i64op(vf::ina())
+  vf::path_region(vf::inb())
+  return "E_I64"
+}
