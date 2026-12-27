@@ -82,6 +82,24 @@ def unique(words):
     return list(dict.fromkeys(words))
 
 
+def manifest_lists(rux, table, capabilities):
+    """Review C5 of 9e8c2df8: the word lists of the manifest (K_PK_* constants of the form `a|b|`) are listed in
+    words.json, and the capability words of the manifest are the capability group without NONE, in its order:
+    rx::pk_mask takes bit i of a capability from its place i in K_PK_CAPS, as rx::capval does from the group."""
+    problems = []
+    found = {name for name, text in rux.items() if name.startswith("K_PK_") and re.fullmatch(r"(?:[\w.\-]+\|)+", text)}
+    known = set(table["manifest_lists"])
+    for name in sorted(found - known):
+        problems.append(f"{name} ({rux[name]!r}) is a word list of the manifest and is not listed in words.json")
+    for name in sorted(known - found):
+        problems.append(f"{name} is listed in words.json as a word list of the manifest, but rux/rux.rux has no such list")
+    caps = table["manifest_capabilities"]
+    words = rux.get(caps, "").split("|")[:-1]
+    if words != [w for w in capabilities if w != "NONE"]:
+        problems.append(f"{caps} {words} is not the capability group without NONE, in its order: {capabilities}")
+    return problems
+
+
 def collect(root, config):
     rux_source = (root / "rux/rux.rux").read_text()
     asm_source = (root / "rux/asm.rux").read_text()
@@ -114,6 +132,7 @@ def collect(root, config):
         if not words:
             problems.append(f"the table {name} is empty or missing")
         groups[group] = unique(groups.get(group, []) + words)
+    problems += manifest_lists(rux, table, groups.get("capability", []))
     lists = packed_words(constants(asm_source).get("K_WORDS", ""))
     rul, listed = {}, set()
     for group, number in config["rul"]["groups"].items():
