@@ -279,6 +279,7 @@ chmod +x "$2"
 SH
 cp "$S/verr_rux.sed" "$S/verr_rux_fn.awk" "$O/"
 chmod +x "$O/rulc"
+cp "$S/rewrite.sh" "$O/rul-rewrite" && chmod +x "$O/rul-rewrite"
 # the other backends and tools, which the `rul` command driver runs from its own directory
 sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" > "$O/x64w.rux"
 sed 's/^const TARGET_DARWIN = 0$/const TARGET_DARWIN = 1/' "$S/aarch64.rux" > "$O/aarch64_macos.rux"

@@ -18,6 +18,7 @@ const LV_MAX = 60
 const LP_MAX = 32
 # twice FN_CAP, so the table is never full
 const FHT_SIZE = 32768
+const REW_MAX = 65536
 
 data d0 {
 K_CONSUME = "consume"
@@ -201,6 +202,52 @@ fn gen3_rp_at(r_ast: region i64, r_ob: region i64, g: i64, pos: i64) -> i64 {
   return 0
 }
 
+# rew_add(at): keeps the offset of a missing `mut` in ascending order, once; only the file itself is rewritten
+fn rew_add(r_ob: region i64, at: i64, end: i64) -> i64 {
+  let n = r_ob[defs::OB_REWN]
+  if !(at < end) || !(n < REW_MAX) {
+    return 0
+  }
+  var i = n
+  loop {
+    break if i == 0
+    break if r_ob[defs::OB_REWP + i - 1] < at
+    if r_ob[defs::OB_REWP + i - 1] == at {
+      return 0
+    }
+    i = i - 1
+  }
+  var j = n
+  loop {
+    break if !(i < j)
+    r_ob[defs::OB_REWP + j] = r_ob[defs::OB_REWP + j - 1]
+    j = j - 1
+  }
+  r_ob[defs::OB_REWP + i] = at
+  r_ob[defs::OB_REWN] = n + 1
+  return 0
+}
+
+# rewrite(): the source of the file with `mut ` before every offset kept by rew_add
+fn rewrite(r_src: region u8, r_globals: region i64, r_text: region u8, r_ob: region i64) -> i64 {
+  r_text[1024] = u8(109)
+  r_text[1025] = u8(117)
+  r_text[1026] = u8(116)
+  r_text[1027] = u8(32)
+  var prev = 0
+  var i = 0
+  loop {
+    break if !(i < r_ob[defs::OB_REWN])
+    let at = r_ob[defs::OB_REWP + i]
+    sys_write(1, r_src, prev, at - prev)
+    sys_write(1, r_text, 1024, 4)
+    prev = at
+    i = i + 1
+  }
+  sys_write(1, r_src, prev, r_ob[defs::OB_REWL] - prev)
+  return 0
+}
+
 # marks(): every call of a function with region parameters against what it writes; then every `mut` that is left over
 fn marks(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
   var f = 0
@@ -233,6 +280,9 @@ fn marks(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: regio
                     r_ob[defs::OB_WTOK] = r_ast[(a << 3) + defs::A_TOK]
                   }
                   r_ob[defs::OB_WARN] = r_ob[defs::OB_WARN] + 1
+                  if r_ob[defs::OB_REW] == 1 {
+                    rew_add(r_ob, base::mod_s(r_src, r_toks, r_mod, r_ast[(a << 3) + defs::A_TOK]), r_ob[defs::OB_REWL])
+                  }
                 }
               }
               a = r_ast[(a << 3) + defs::A_NEXT]
