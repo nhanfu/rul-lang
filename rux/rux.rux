@@ -585,6 +585,8 @@ const UK_PACKAGE = 1
 const UK_PROGRAM = 2
 const UK_MANIFEST = 3
 const M_MAN = 21
+# M_PARTN: the number of parts of the program (module-state.md); part k is unit MOD_UMAX - 1 - k
+const M_PARTN = 22
 const M_TN = 23
 const M_KN = 24
 const M_EN = 25
@@ -2053,6 +2055,13 @@ K_OB_R13R = "rule R13 "
 K_OB_R16R = "rule R16 "
 K_LEMMA = "lemma"
 K_USE = "use"
+K_PART = "part"
+K_PART_BAD = "a part holds only fn, const, record, struct, enum, trait and impl, not:"
+K_PART_MISS = "no file for this part in the directory of the program or in a `--lib` directory:"
+K_PART_TWICE = "the program names this part twice:"
+K_PART_SELF = "only a program has parts, a module or a package has none:"
+K_PART_NAME = "a part is named DIRECTORY.FILE:"
+K_PART_MANY = "the program has too many parts and modules:"
 K_LEM_ZERO = "0"
 K_LEM_E1 = "a lemma has the shape lemma NAME(x: i64) ensures x * x >= 0 with an empty body (the square fact)"
 K_LEM_E2 = "too many lemmas (at most 16)"
@@ -8086,6 +8095,9 @@ fn rx::mod_scan(u: i64) -> i64 {
     var w = 0
     if k == T_IDENT {
       w = rx::mod_word(t)
+      if inm == 1 && rx::part_is(t) == 1 {
+        rx::failt(t, "K_PART_SELF.off", "K_PART_SELF.len")
+      }
     }
     if w == 0 {
       t = t + 1
@@ -8282,7 +8294,7 @@ fn rx::mod_new(t: i64) -> i64 {
     rx::failt(t, "K_MOD_PATH.off", "K_MOD_PATH.len")
   }
   let u = r_mod[M_NU]
-  if !(u < MOD_UMAX) {
+  if !(u < MOD_UMAX - r_mod[M_PARTN]) {
     rx::failt(t, "K_MOD_MANY.off", "K_MOD_MANY.len")
   }
   r_mod[M_NU] = u + 1
@@ -8975,11 +8987,126 @@ fn rx::fn_dead(f: i64) -> i64 {
   return r_mod[MOD_D + f]
 }
 
+# Parts (doc/design/module-state.md, decided by the user on 2026-12-27). `part DIRECTORY.FILE` names a file that is more
+# text of the program: it is found as a module file is, read after the program in the order of the `part` lines, and its
+# tokens join the tokens of unit 0 (the EOF of the text before it is dropped), so the program is the same as the one file
+# made of the program and its parts. Only the place of a token names the part (unit MOD_UMAX - 1 - k, kind 0), so that
+# errors and the `# FILE:LINE` comments name the part file. A part holds only fn, const, record, struct, enum, trait and
+# impl; a module and a package have no parts.
+fn rx::part_is(t: i64) -> i64 {
+  if rx::mod_kind(t) != T_IDENT || rx::mod_kind(t + 1) != T_IDENT {
+    return 0
+  }
+  return rx::tkeq(t, "K_PART.off", "K_PART.len")
+}
+
+fn rx::part_all() -> i64 {
+  let end = r_globals[G_NT] - 1
+  var t = 0
+  var n = 0
+  loop {
+    break if !(t < end)
+    let k = rx::mod_kind(t)
+    if k == T_LBRACE || k == T_LPAREN || k == T_LBRACK {
+      t = rx::mod_close(t, end)
+      continue
+    }
+    if rx::part_is(t) == 1 {
+      let nt = t + 1
+      let s = rx::mod_s(nt)
+      let e = rx::mod_e(nt)
+      let d = rx::dot_at(s, e)
+      if d < 0 || 0 <= rx::dot_at(d + 1, e) || 0 <= rx::colcol_at(s, e) {
+        rx::failt(nt, "K_PART_NAME.off", "K_PART_NAME.len")
+      }
+      var i = 0
+      loop {
+        break if !(i < n)
+        let o = r_mod[MOD_U + 16 * (MOD_UMAX - 1 - i) + MU_TOK]
+        if rx::mod_eq(rx::mod_s(o), rx::mod_e(o), s, e) == 1 {
+          rx::failt(nt, "K_PART_TWICE.off", "K_PART_TWICE.len")
+        }
+        i = i + 1
+      }
+      if !(n < MOD_UMAX - 8) {
+        rx::failt(nt, "K_PART_MANY.off", "K_PART_MANY.len")
+      }
+      r_mod[MOD_U + 16 * (MOD_UMAX - 1 - n) + MU_TOK] = nt
+      n = n + 1
+      t = t + 2
+      continue
+    }
+    t = t + 1
+  }
+  r_mod[M_PARTN] = n
+  var j = 0
+  loop {
+    break if !(j < n)
+    rx::part_read(MOD_UMAX - 1 - j)
+    j = j + 1
+  }
+  return 0
+}
+
+fn rx::part_read(u: i64) -> i64 {
+  let t = r_mod[MOD_U + 16 * u + MU_TOK]
+  let fd = rx::mod_seek(t, u, "K_MOD_EXT.off", "K_MOD_EXT.len")
+  if fd < 0 {
+    rx::failt(t, "K_PART_MISS.off", "K_PART_MISS.len")
+  }
+  let s0 = r_mod[M_END]
+  if rx::read_src(fd) < 0 {
+    rx::failt(t, "K_PART_MISS.off", "K_PART_MISS.len")
+  }
+  sys_close(fd)
+  r_globals[G_NT] = r_globals[G_NT] - 1
+  let t0 = r_globals[G_NT]
+  r_mod[M_CUR] = u
+  rx::lex(s0, r_mod[M_END])
+  r_mod[M_CUR] = 0
+  rx::part_check(t0, r_globals[G_NT] - 1)
+  return 0
+}
+
+fn rx::part_check(t0: i64, end: i64) -> i64 {
+  var t = t0 + 0
+  loop {
+    break if !(t < end)
+    let k = rx::mod_kind(t)
+    if k == T_LBRACE || k == T_LPAREN || k == T_LBRACK {
+      t = rx::mod_close(t, end)
+      continue
+    }
+    if k == T_IDENT {
+      let w = rx::mod_word(t)
+      var bad = i64(w == MW_REGION || w == MW_USE || w == MW_CERT || w == MW_LINK || w == MW_HEAD || w == MW_OTHER)
+      if rx::tkeq(t, "K_S126.off", "K_S126.len") == 1 || rx::tkeq(t, "K_S127.off", "K_S127.len") == 1 || rx::part_is(t) == 1 {
+        bad = 1
+      }
+      if bad == 1 {
+        rx::failt(t, "K_PART_BAD.off", "K_PART_BAD.len")
+      }
+    }
+    t = t + 1
+  }
+  return 0
+}
+
 fn rx::mod_all() -> i64 {
   r_mod[M_NU] = 1
   r_mod[MOD_U + MU_T1] = r_globals[G_NT] - 1
   if r_mod[M_SELF] == 0 {
     rx::pk_program()
+  }
+  var k = 0
+  loop {
+    break if !(k < r_mod[M_PARTN])
+    let pu = MOD_U + 16 * (MOD_UMAX - 1 - k)
+    let pt = r_mod[pu + MU_TOK]
+    if r_mod[pu + MU_DIR] == 0 && 0 <= rx::pk_pathdep(rx::mod_s(pt), rx::dot_at(rx::mod_s(pt), rx::mod_e(pt))) {
+      rx::failt(pt, "K_PK_INDIR.off", "K_PK_INDIR.len")
+    }
+    k = k + 1
   }
   rx::mod_load(0)
   if r_mod[M_NN] == 0 && r_mod[M_SELF] == 0 {
@@ -9181,7 +9308,7 @@ fn rx::pk_need(d: i64, id: i64) -> i64 {
 
 fn rx::pk_unit(kind: i64, d: i64, tok: i64) -> i64 {
   let u = r_mod[M_NU]
-  if !(u < MOD_UMAX) {
+  if !(u < MOD_UMAX - r_mod[M_PARTN]) {
     rx::failt(tok, "K_PK_BIG.off", "K_PK_BIG.len")
   }
   let ub = MOD_U + 16 * u
@@ -10160,6 +10287,8 @@ fn rx::parse_all() -> i64 {
       break if rx::pk() == "T_EOF"
       if rx::mod_isuse(r_globals[G_P]) == 1 {
         r_globals[G_P] = rx::mod_useend(r_globals[G_P])
+      } else if u == 0 && rx::part_is(r_globals[G_P]) == 1 {
+        r_globals[G_P] = r_globals[G_P] + 2
       } else if rx::pk_is(u) == 1 && rx::kw("K_S127.off", "K_S127.len") == 1 {
         rx::adv()
       } else if rx::pk_is(u) == 1 && rx::kw("K_S110.off", "K_S110.len") == 1 {
@@ -36912,6 +37041,9 @@ entry fn rx::main() -> i64 {
     r_globals[G_OBPI] = 1
   }
   rx::lex(0, r_mod[M_END])
+  if r_mod[M_SELF] == 0 && r_globals[G_MODE] != 2 {
+    rx::part_all()
+  }
   if r_mod[M_SELF] == 1 && r_globals[G_MODE] == 0 {
     r_globals[G_MODE] = 3
   }

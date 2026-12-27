@@ -47,6 +47,21 @@ def package_root(path):
     return folder.parent
 
 
+def part_owner(path):
+    """The program that names this file as a part (`part DIR.FILE`, doc/design/module-state.md), else None.
+
+    A part is DIR/FILE.rux beside its program, so the program is a .rux file in the folder above DIR."""
+    path = Path(path).resolve()
+    line = re.compile(rb"(?m)^part +%s\.%s *$" % (re.escape(path.parent.name.encode()), re.escape(path.stem.encode())))
+    for program in sorted(path.parent.parent.glob("*.rux")):
+        try:
+            if line.search(program.read_bytes()):
+                return program
+        except OSError:
+            pass
+    return None
+
+
 def kind_of(source):
     if source.path.suffix == ".rul":
         return "rul"
@@ -112,6 +127,18 @@ class Check:
             return code, log.read().decode("utf-8", "replace")
 
     def results(self):
+        owner = part_owner(self.path)
+        if owner is None:
+            return self._results()
+        part, self.path = self.path, owner
+        try:
+            result = self._results()
+        finally:
+            self.path = part
+        result.setdefault(part, [])
+        return result
+
+    def _results(self):
         source = Source(self.path)
         self.deadline = time.monotonic() + self.limit
         with tempfile.TemporaryDirectory(dir=self.folder) as self.work:
