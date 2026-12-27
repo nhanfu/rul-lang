@@ -140,3 +140,26 @@ What stops the last two (counted on this branch):
 
 - cli: 14 functions call the libc `extern` functions of `cli.rux` (`system`, `fork`, `execv`, `waitpid`, `pipe2`, `dup2`, `open`, `read`, `close`, `mkdir`, `getenv`, `readlink`, `getpid`, `_exit` and five more). A module may not declare an `extern` (D-N10) nor name a function of its program, so these 14 and every function that calls them stay in the program: 197 functions, 6935 lines. Two ways: (a) a module may declare `extern` itself, and the program still decides with its `cap` line (FFI) whether it may be used, as a package of Go does with cgo; (b) a module may name an `extern` that its program declares. Recommended: (a), as the module then says itself what it needs and stays usable by another program.
 - rux: `lower_expr` and the 53 `lower_*` functions it reaches call each other in a cycle (3714 lines), and so do 56 `ob_*` functions (2030 lines). Modules may not use each other in a cycle, so each cycle is one file, over 2000 lines. Three ways: (a) a module may be made of several files that share its names (the part files of section 7, but only for such a cycle); (b) the cycle is cut by a call table; (c) the two cycles stay as two files in `rux/lines_exceptions.txt`. Splitting `rux.rux` needs a new `rux/seed-rux/rux` first in every case (stage 1 of the bootstrap compiles `rux.rux` with the seed, which does not know region parameters or module `data`).
+
+## 13. Library functions of a module, and parts of a module (accepted 2026-12-27)
+
+The user chose (a) for both questions of section 12: a module may declare `extern` itself, and a module may have parts, for a cycle of functions longer than one file.
+
+Library functions of a module:
+
+- D-N38. A module may write `extern "LIB" fn NAME(KINDS) -> RESULT` as a program does (D-N10 changes again: `cap`, `entry`, `export` and `chan` are still refused in a module). Reason: the module says itself which C functions it needs, and stays usable by another program; the program does not have to declare them for it.
+- D-N39. The library functions of a module are private to it, as its regions and `data` are: only the module's own code calls them. `m::NAME` from another file is refused. Message: "the library functions of a module are private to it: `m::NAME`".
+- D-N40. One C function has one shape. When two files (the program, modules, packages) declare the same library function, they must give the same parameters and result; it is then one function of the output. Message, as for packages: "another file declares this library function with other parameters or another result: `NAME`".
+- D-N41. The program's `cap` line still decides. A module adds no capability: a call of a library function needs `FFI` in the program's `cap` line, whoever declares the function, and the verifier refuses the program without it ("the program needs the capability FFI ..."), as for an `extern` of the program. A worker still calls only `worker_safe` library functions.
+
+Tests: `md_extern` (a program and a module declare the same `abs`), `md_extern_private`, `md_extern_differs`, `md_extern_cap`, with `rux/tests/rux/mods/md_ffi.rux`.
+
+Parts of a module:
+
+- D-N42. A module may write `part DIR.FILE` lines at its top level. The file is found as a module file is (D-N2). Its text is more text of the module: its functions have the module's qualifier, and they see the module's regions, `data`, constants and library functions, and call the module's functions, and the module's functions call theirs, in any order. A part is read after the module's own text, in the order of the `part` lines. Reason: modules use each other without cycles (D-N11), so a cycle of functions longer than 2000 lines cannot be split into modules; the parts of one module can.
+- D-N43. A part holds only `fn`, `const`, `record`, `struct`, `enum`, `trait` and `impl`; no `use`, `region`, `data`, `extern`, `part`, `cap`, `entry`, `export` or `chan`. The module keeps its state and its links in its own file. Message: "a part holds only fn, const, record, struct, enum, trait and impl, not:".
+- D-N44. A file is the part of one module, named once. A second `part` line for it, or a `use` of a part file, is refused: no copy of code and no second view of the module's state. Messages: "the module names this part twice:", "this file is a part of a module; it is not used as a module:".
+- D-N45. A program and a package have no parts: a program puts such a cycle in a module. Message: "only a module has parts, a program or a package has none:". Places: errors and the `# FILE:LINE` comments name the part file; `rux --units` lists the part files with the modules, so that `rulc` builds again when a part changes.
+- D-N46. Use: parts are for a cycle of functions that does not fit in one file. Everything else is a module of its own.
+
+Tests: `pt_cycle` (two functions that call each other from two files), `pt_program`, `pt_bad`, `pt_missing`, `pt_twice`, `pt_used`, with files in `rux/tests/rux/mods/`.
