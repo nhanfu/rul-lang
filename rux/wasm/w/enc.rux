@@ -1,0 +1,383 @@
+# rux/wasm/w/enc.rux: the WebAssembly encoding of wasm.rux: reading the .rl image, writing bytes and LEB128 numbers to the module
+# buffer, the stack of blocks, the checks it writes into the code (fuel, division, loop bounds), the start and end of a
+# function, and the messages of an error.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use w.defs
+
+const G_SIZEPOS = 4
+const G_CNTPOS = 5
+
+fn b8(image: region u8, p0: i64) -> i64 {
+  let b = image[p0]
+  let v = i64(b)
+  return v
+}
+
+fn b16(image: region u8, p0: i64) -> i64 {
+  let lo = b8(image, p0)
+  let o1 = (p0 + 1)
+  let hi = b8(image, o1)
+  let sh = (hi << 8)
+  let v = (lo | sh)
+  return v
+}
+
+fn b32(image: region u8, p0: i64) -> i64 {
+  let lo = b16(image, p0)
+  let o2 = (p0 + 2)
+  let hi = b16(image, o2)
+  let sh = (hi << 16)
+  let v = (lo | sh)
+  return v
+}
+
+fn nbase(glob: region i64, p0: i64) -> i64 {
+  let nb = glob[defs::G_NBASE]
+  let r = (p0 * 16)
+  let b = (nb + r)
+  return b
+}
+
+fn emit(modbuf: region u8, glob: region i64, p0: i64) -> i64 {
+  let n = glob[defs::G_MODLEN]
+  let c = truncate_u8(p0)
+  modbuf[n] = c
+  let n1 = (n + 1)
+  glob[defs::G_MODLEN] = n1
+  return 0
+}
+
+fn st(modbuf: region u8, p0: i64, p1: i64) -> i64 {
+  let c = truncate_u8(p1)
+  modbuf[p0] = c
+  return 0
+}
+
+fn uleb(modbuf: region u8, glob: region i64, p0: i64) -> i64 {
+  var l_v = 0
+  l_v = p0
+  loop {
+    let low = (l_v & 127)
+    l_v = (l_v >> 7)
+    let more = (l_v > 0)
+    let stop_ = !more
+    if stop_ {
+      emit(modbuf, glob, low)
+      break
+    }
+    let hb = (low | 128)
+    emit(modbuf, glob, hb)
+  }
+  return 0
+}
+
+fn sleb(modbuf: region u8, glob: region i64, p0: i64) -> i64 {
+  var l_v = 0
+  l_v = p0
+  loop {
+    let low = (l_v & 127)
+    l_v = (l_v >>s 7)
+    let sgn = (low & 64)
+    let z = (l_v == 0)
+    let m1 = (l_v == -1)
+    let pos = (sgn == 0)
+    let neg = !pos
+    let t1 = (z && pos)
+    let t2 = (m1 && neg)
+    let stop_ = (t1 || t2)
+    if stop_ {
+      emit(modbuf, glob, low)
+      break
+    }
+    let hb = (low | 128)
+    emit(modbuf, glob, hb)
+  }
+  return 0
+}
+
+fn patch(modbuf: region u8, p0: i64, p1: i64) -> i64 {
+  let b0 = (p1 & 127)
+  let c0 = (b0 | 128)
+  st(modbuf, p0, c0)
+  let v1 = (p1 >> 7)
+  let b1 = (v1 & 127)
+  let c1 = (b1 | 128)
+  let p1 = (p0 + 1)
+  st(modbuf, p1, c1)
+  let v2 = (p1 >> 14)
+  let b2 = (v2 & 127)
+  let c2 = (b2 | 128)
+  let p2 = (p0 + 2)
+  st(modbuf, p2, c2)
+  let v3 = (p1 >> 21)
+  let b3 = (v3 & 127)
+  let c3 = (b3 | 128)
+  let p3 = (p0 + 3)
+  st(modbuf, p3, c3)
+  let v4 = (p1 >> 28)
+  let b4 = (v4 & 127)
+  let p4 = (p0 + 4)
+  st(modbuf, p4, b4)
+  return 0
+}
+
+fn lebslot(modbuf: region u8, glob: region i64) -> i64 {
+  let p = glob[defs::G_MODLEN]
+  emit(modbuf, glob, 0)
+  emit(modbuf, glob, 0)
+  emit(modbuf, glob, 0)
+  emit(modbuf, glob, 0)
+  emit(modbuf, glob, 0)
+  return p
+}
+
+fn lget(modbuf: region u8, glob: region i64, p0: i64) -> i64 {
+  emit(modbuf, glob, 32)
+  let ix = (p0 + 64)
+  uleb(modbuf, glob, ix)
+  return 0
+}
+
+fn lset(modbuf: region u8, glob: region i64, p0: i64) -> i64 {
+  emit(modbuf, glob, 33)
+  let ix = (p0 + 64)
+  uleb(modbuf, glob, ix)
+  return 0
+}
+
+fn bin(modbuf: region u8, glob: region i64, p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  lget(modbuf, glob, p1)
+  lget(modbuf, glob, p2)
+  emit(modbuf, glob, p0)
+  lset(modbuf, glob, p3)
+  return 0
+}
+
+fn cmp(modbuf: region u8, glob: region i64, p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  lget(modbuf, glob, p1)
+  lget(modbuf, glob, p2)
+  emit(modbuf, glob, p0)
+  emit(modbuf, glob, 173)
+  lset(modbuf, glob, p3)
+  return 0
+}
+
+fn ldbool(modbuf: region u8, glob: region i64, p0: i64) -> i64 {
+  lget(modbuf, glob, p0)
+  emit(modbuf, glob, 66)
+  emit(modbuf, glob, 0)
+  emit(modbuf, glob, 82)
+  return 0
+}
+
+fn ctl_push(glob: region i64, ctl: region i64, p0: i64, p1: i64) -> i64 {
+  var l_d = 2
+  l_d = glob[defs::G_CTL]
+  let need = (l_d + 1)
+  let len_ = len(ctl)
+  let short = (len_ < need)
+  if short {
+    let g = (need - len_)
+    grow(ctl, g)
+  }
+  let e4 = (p0 * 4)
+  let ent = (e4 + p1)
+  ctl[l_d] = ent
+  glob[defs::G_CTL] = need
+  return 0
+}
+
+fn ctl_pop(glob: region i64, ctl: region i64) -> i64 {
+  let d = glob[defs::G_CTL]
+  let d1 = (d - 1)
+  glob[defs::G_CTL] = d1
+  let h = ctl[d1]
+  let hr = (h >> 2)
+  return hr
+}
+
+fn ctl_top(glob: region i64, ctl: region i64) -> i64 {
+  let d = glob[defs::G_CTL]
+  let d1 = (d - 1)
+  let h = ctl[d1]
+  let hr = (h >> 2)
+  return hr
+}
+
+fn ctl_at(glob: region i64, ctl: region i64, p0: i64) -> i64 {
+  let d = glob[defs::G_CTL]
+  let d1 = (d - 1)
+  let ix = (d1 - p0)
+  let v = ctl[ix]
+  return v
+}
+
+fn loop_bound(image: region u8, glob: region i64, p0: i64) -> i64 {
+  let k0 = (p0 - 1)
+  let pr = (k0 * 16)
+  let pbase = glob[defs::G_PBASE]
+  let pb = (pbase + pr)
+  let pb8 = (pb + 8)
+  let hi = b32(image, pb8)
+  return hi
+}
+
+fn exit_if(modbuf: region u8, glob: region i64, p0: i64) -> i64 {
+  emit(modbuf, glob, 4)
+  emit(modbuf, glob, 64)
+  emit(modbuf, glob, 65)
+  sleb(modbuf, glob, p0)
+  emit(modbuf, glob, 16)
+  uleb(modbuf, glob, 1)
+  emit(modbuf, glob, 11)
+  return 0
+}
+
+fn fuel_check(modbuf: region u8, glob: region i64, p0: i64) -> i64 {
+  lget(modbuf, glob, p0)
+  emit(modbuf, glob, 80)
+  exit_if(modbuf, glob, 70)
+  lget(modbuf, glob, p0)
+  emit(modbuf, glob, 66)
+  sleb(modbuf, glob, 1)
+  emit(modbuf, glob, 125)
+  lset(modbuf, glob, p0)
+  return 0
+}
+
+fn divcheck(modbuf: region u8, glob: region i64, p0: i64, p1: i64) -> i64 {
+  let min_ = -9223372036854775808
+  lget(modbuf, glob, p1)
+  emit(modbuf, glob, 80)
+  exit_if(modbuf, glob, 72)
+  lget(modbuf, glob, p0)
+  emit(modbuf, glob, 66)
+  sleb(modbuf, glob, min_)
+  emit(modbuf, glob, 81)
+  lget(modbuf, glob, p1)
+  emit(modbuf, glob, 66)
+  sleb(modbuf, glob, -1)
+  emit(modbuf, glob, 81)
+  emit(modbuf, glob, 113)
+  exit_if(modbuf, glob, 72)
+  return 0
+}
+
+fn mask8(modbuf: region u8, glob: region i64, p0: i64) -> i64 {
+  lget(modbuf, glob, p0)
+  emit(modbuf, glob, 66)
+  sleb(modbuf, glob, 255)
+  emit(modbuf, glob, 131)
+  lset(modbuf, glob, p0)
+  return 0
+}
+
+fn shift8(modbuf: region u8, glob: region i64, p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  lget(modbuf, glob, p1)
+  lget(modbuf, glob, p2)
+  emit(modbuf, glob, 66)
+  sleb(modbuf, glob, 7)
+  emit(modbuf, glob, 131)
+  emit(modbuf, glob, p0)
+  lset(modbuf, glob, p3)
+  return 0
+}
+
+fn ctl_fuel(modbuf: region u8, glob: region i64, p0: i64, p1: i64) -> i64 {
+  emit(modbuf, glob, 66)
+  sleb(modbuf, glob, p1)
+  lset(modbuf, glob, p0)
+  return 0
+}
+
+fn begin_func(modbuf: region u8, glob: region i64) -> i64 {
+  let sp = lebslot(modbuf, glob)
+  glob[G_SIZEPOS] = sp
+  emit(modbuf, glob, 1)
+  let cp = lebslot(modbuf, glob)
+  glob[G_CNTPOS] = cp
+  emit(modbuf, glob, 126)
+  return 0
+}
+
+fn end_func(modbuf: region u8, glob: region i64, p0: i64) -> i64 {
+  emit(modbuf, glob, 11)
+  let end_ = glob[defs::G_MODLEN]
+  let ar = glob[defs::G_ARITY]
+  let cr = (64 - ar)
+  let cnt = (cr + p0)
+  let cnt1 = (cnt + 1)
+  let cp = glob[G_CNTPOS]
+  patch(modbuf, cp, cnt1)
+  let sp = glob[G_SIZEPOS]
+  let sp5 = (sp + 5)
+  let sz = (end_ - sp5)
+  patch(modbuf, sp, sz)
+  return 0
+}
+
+fn mputc(glob: region i64, msg: region u8, p0: i64) -> i64 {
+  var l_p = 1
+  l_p = glob[defs::G_ERRLEN]
+  let room = (l_p < 250)
+  if room {
+    grow(msg, 1)
+    let b = truncate_u8(p0)
+    msg[l_p] = b
+    let p1 = (l_p + 1)
+    glob[defs::G_ERRLEN] = p1
+  }
+  return 0
+}
+
+fn die(glob: region i64, msg: region u8) -> i64 {
+  mputc(glob, msg, 10)
+  let n = glob[defs::G_ERRLEN]
+  sys_write(2, msg, 0, n)
+  sys_exit(2)
+  return 0
+}
+
+fn i32c(modbuf: region u8, glob: region i64, p0: i64) -> i64 {
+  emit(modbuf, glob, 65)
+  sleb(modbuf, glob, p0)
+  return 0
+}
+
+fn i64c(modbuf: region u8, glob: region i64, p0: i64) -> i64 {
+  emit(modbuf, glob, 66)
+  sleb(modbuf, glob, p0)
+  return 0
+}
+
+fn ldi32(modbuf: region u8, glob: region i64, p0: i64) -> i64 {
+  i32c(modbuf, glob, p0)
+  emit(modbuf, glob, 40)
+  emit(modbuf, glob, 2)
+  emit(modbuf, glob, 0)
+  return 0
+}
+
+fn ldi64(modbuf: region u8, glob: region i64, p0: i64) -> i64 {
+  i32c(modbuf, glob, p0)
+  emit(modbuf, glob, 41)
+  emit(modbuf, glob, 3)
+  emit(modbuf, glob, 0)
+  return 0
+}
+
+fn st32(modbuf: region u8, glob: region i64) -> i64 {
+  emit(modbuf, glob, 54)
+  emit(modbuf, glob, 2)
+  emit(modbuf, glob, 0)
+  return 0
+}
+
+fn st64(modbuf: region u8, glob: region i64) -> i64 {
+  emit(modbuf, glob, 55)
+  emit(modbuf, glob, 3)
+  emit(modbuf, glob, 0)
+  return 0
+}
