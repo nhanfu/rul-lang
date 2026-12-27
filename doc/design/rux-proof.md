@@ -2743,3 +2743,11 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   - Tests: `rux/tests/rux` `sz_small`, `sz_u64`, `rp_grow` (a real overflow of max on a second call), `std_edge_pq_ties`, `std_edge_pdq_ties`,
     `std_edge_sort_pdq_ties`, `std_big_int` (a `requires` on the divisor), `rux/tests/proof/ok_len` (its `grow(out, 1)` passed max 1024 for an input of
     1024 bytes). The `.out` of seven `tests/proof/ok_*` programs count the new obligations, and `bad_div_zero.err`, `bad_div_quot.err` start with the divisor.
+- D-P106 (trap 73). The proof has no facts on f64 values, so `i64(x)` of an f64 cannot be shown in range: the lowering marks the call (A_E = CV_F2I) and the
+  generator writes an obligation that cannot hold (kind 28), whose help names `i64_sat(x)`. `i64_sat(x)` is a new builtin that does not trap: NaN gives 0, x <
+  -2^63 the least i64, x >= 2^63 the greatest, any other x its value truncated toward zero. It lowers to compares and `If`s around the same `Cast`, with the result
+  in a hidden local; the Cast runs only for -2^63 <= x < 2^63, so the ISA and the backends are unchanged. The f64 compares are false on NaN, which every backend
+  keeps. `--dev` keeps `i64(x)` with its run-time check (trap 73). `u8(x)` and the sized integers already refused an f64 operand. Not covered: `op_Cast` in raw
+  `op_` code. Over the repository, 9 programs that the kernel accepted are refused now: the new crash case and 8 that convert an f64; those now call `i64_sat`
+  (`tests/rux/f32_arith`, `rec_arr_local`, `rec_arr_types`, `std_complex`, `std_edge_complex_limits`, `std_random`, `port_check/f64_extern/let_local`, `param`,
+  and `stdlib/zig/complex.rux`, whose square root converts its scaled value), with the same output.
