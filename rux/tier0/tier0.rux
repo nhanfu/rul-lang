@@ -39,12 +39,22 @@
 # slot: base, len, max, elem, role), 8 = interpreted region words, 9 = scan stack, 10 = our
 # error message buffer, 11 = stderr of the interpreted program (written at exit), 12 = the
 # program's stdin bytes, 13 = scratch for one of our arguments.
+#
+# Most of the interpreter is in modules that take the regions of this program as region parameters
+# (doc/design/module-state.md sections 9 to 12): t0/base.rux (state, values, errors, files), t0/io.rux (sockets, epoll,
+# channels), t0/tabs.rux (FFI buffers, constant data, soft-float) and t0/report.rux (structure, printing, the report);
+# t0/defs.rux holds the global slots they share with this file. The dispatch loop `run` stays here.
 
 cap STDIO|FS_READ|FS_WRITE|CLOCK|DIVERGE|NET
 
 use zig.bits
 use rux.softf64
 use rul.opcode
+use t0.defs
+use t0.base
+use t0.io
+use t0.report
+use t0.tabs
 
 region r_image: u8 slot 0 min 0 max 268435456
 region r_out: u8 slot 1 min 0 max 268435456
@@ -62,66 +72,16 @@ region r_stdin: u8 slot 12 min 0 max 268435456
 region r_arg: u8 slot 13 min 0 max 1048576
 region r_bound: i64 slot 14 min 0 max 65536
 
-# globals (region 2)
-const G_NN = 0
-const G_NP = 1
-const G_NODES = 2
-const G_PROOFS = 3
-const G_CAP = 4
 const G_OUT = 5
-const G_NFUNC = 6
-const G_ENTRY = 7
 const G_DEPTH = 8
-const G_PENDA = 9
-const G_PENDB = 10
-const G_HEAP = 11
-const G_OUTSLOT = 12
-const G_OLEN = 13
-const G_ELEN = 14
 const G_ILEN = 15
 const G_RESULT = 16
-const G_SERR = 17
-# runtime error details (tr::fail): the node being run, then up to three numbers
-const G_ENODE = 18
-const G_E1 = 19
-const G_E2 = 20
-const G_E3 = 21
-# the program's arguments are our arguments G_ABASE.. (G_NARG of them); stdin is region 12
-# (G_SLEN bytes, G_SPOS read so far)
-const G_ABASE = 22
-const G_NARG = 23
-const G_SLEN = 24
-const G_SPOS = 25
-# open descriptors (tr::sysopen): their count, the monotonic clock origin (set when G_MONOS is 1),
-# the native stat scratch at 64..71 and the descriptor table FDT+fd (fd 3..1023)
-const G_NOPEN = 26
-const G_MONO0 = 27
-const G_MONOS = 28
-# channels (tr::chent): table base + 1, the value of the last scalar receive, free list + 1
-const G_CHT = 29
-const G_CHV = 30
-const G_CHFR = 31
-const G_CHGOT = 32
-const G_CUT = 33
 const OLD_CUTS = 20485
-const FDT = 80
-# sockets: the largest payload of one native call, and the region 13 offset of a sockaddr
-const NETA = 1044480
 
 # opcodes (src/bytecode.rs)
 
 # Rust Tier 0 limits (src/bytecode.rs)
 const MAX_CALL_DEPTH = 4096
-const ERR_DIV = 1
-const ERR_LOOP = 2
-const ERR_DEPTH = 3
-const ERR_CALLS = 10
-const ERR_STATE = 4
-const ERR_REGION = 5
-const ERR_BOUNDS = 6
-const ERR_CAST = 7
-const ERR_CONST = 8
-const ERR_ICALL = 9
 
 data d0 {
 K_HEX = "0123456789abcdef"
@@ -166,603 +126,19 @@ K_MAG = "9223372036854775808"
 
 # ---------------------------------------------------------------- image bytes (region 0)
 
-fn tr::in8(p0: i64) -> i64 {
-  return i64(r_image[p0])
-}
-
-fn tr::in16(p0: i64) -> i64 {
-  let lo = tr::in8(p0)
-  return lo | (tr::in8(p0 + 1) << 8)
-}
-
-fn tr::in32(p0: i64) -> i64 {
-  let lo = tr::in16(p0)
-  return lo | (tr::in16(p0 + 2) << 16)
-}
-
 # ---------------------------------------------------------------- node and proof fields
-
-# absolute byte offset of node `i`
-fn tr::nbase(p0: i64) -> i64 {
-  let n = r_globals[G_NODES]
-  return n + (p0 << 4)
-}
-
-fn tr::nop(p0: i64) -> i64 {
-  return tr::in8(tr::nbase(p0))
-}
-
-# lane byte: high nibble element (1 f64, 2 i64, 3 mask, 5 u8), low nibble width
-fn tr::nlane(p0: i64) -> i64 {
-  return tr::in8(tr::nbase(p0) + 1)
-}
-
-fn tr::npidx(p0: i64) -> i64 {
-  return tr::in8(tr::nbase(p0) + 3)
-}
-
-# in_a: u32 at +8
-fn tr::na(p0: i64) -> i64 {
-  return tr::in32(tr::nbase(p0) + 8)
-}
-
-# in_b: u32 at +12
-fn tr::nbb(p0: i64) -> i64 {
-  return tr::in32(tr::nbase(p0) + 12)
-}
-
-# ConstI64 value of node `i`: in_a low half, in_b high half
-fn tr::nconst(p0: i64) -> i64 {
-  let lo = tr::na(p0)
-  return lo | (tr::nbb(p0) << 32)
-}
-
-# proof entry `k` (0-based) field f: 0 rule, 1 target, 2 lo, 3 hi, 4 witness
-fn tr::pf(p0: i64, p1: i64) -> i64 {
-  var r = 0
-  r = 0
-  let pb = r_globals[G_PROOFS]
-  let base = pb + (p0 << 4)
-  if p1 == 0 {
-    r = tr::in16(base)
-  }
-  if p1 == 1 {
-    let o2 = base + 2
-    r = tr::in16(o2)
-  }
-  if 1 < p1 {
-    let o4 = (base + (p1 << 2)) - 4
-    r = tr::in32(o4)
-  }
-  return r
-}
 
 # ---------------------------------------------------------------- frames and errors
 
-# nv(fb, fs, r): value of the operand `r` of a node of the frame at base `fb`. Operands inside a
-# function body are relative to its first node (`fs` is unused; a top-level program has fs = 0)
-fn tr::nv(fb: i64, fs: i64, r: i64) -> i64 {
-  return r_vals[fb + (r + 64)]
-}
-
-# setv(fb, fs, j, v): store `v` as the value of node `j`
-fn tr::setv(fb: i64, fs: i64, j: i64, v: i64) -> i64 {
-  r_vals[fb + ((j - fs) + 64)] = v
-  return 0
-}
-
-# grow the value stack so that words below `need` exist
-fn tr::vneed(p0: i64) -> i64 {
-  var len = 0
-  len = len(r_vals)
-  if len < p0 {
-    grow(r_vals, (p0 - len) + 4096)
-  }
-  return 0
-}
-
-# eputc(b): append one byte to the stderr buffer (region 10)
-fn tr::eputc(p0: i64) -> i64 {
-  var p = 0
-  p = r_globals[G_ELEN]
-  if !(p < len(r_err)) {
-    grow(r_err, 4096)
-  }
-  r_err[p] = truncate_u8(p0)
-  r_globals[G_ELEN] = p + 1
-  return 0
-}
-
-# emsg(off, len): append constant data bytes to the stderr buffer
-fn tr::emsg(off: i64, len: i64) -> i64 {
-  var i = 0
-  i = 0
-  loop {
-    break if i == len
-    tr::eputc(i64(d0[off + i]))
-    i = i + 1
-  }
-  return 0
-}
-
-# edec(v): signed decimal to the stderr buffer
-fn tr::edec(v: i64) -> i64 {
-  if v < 0 {
-    tr::eputc(45)
-    if v == (-9223372036854775808) {
-      tr::emsg("K_MAG.off", "K_MAG.len")
-      return 0
-    }
-    tr::edec(0 - v)
-    return 0
-  }
-  if 9 < v {
-    tr::edec(v / 10)
-  }
-  tr::eputc((v % 10) + 48)
-  return 0
-}
-
-# fail(code): report a runtime error the way `rul run --tier0` does (src/engine.rs ExecError) and
-# exit 1. The node is G_ENODE (set by tr::run for every node); the other numbers are G_E1..G_E3:
-# loop (header node, bound), region (slot), bounds (slot, index, length), const data (segment,
-# index, length), indirect call (table, index, entry count).
-fn tr::fail(code: i64) -> i64 {
-  r_globals[G_ELEN] = 0
-  tr::emsg("K_E_PRE.off", "K_E_PRE.len")
-  if code == "ERR_DIV" {
-    tr::emsg("K_E_DIV.off", "K_E_DIV.len")
-    tr::edec(r_globals[G_ENODE])
-  }
-  if code == "ERR_LOOP" {
-    tr::emsg("K_E_LOOP.off", "K_E_LOOP.len")
-    tr::edec(r_globals[G_E1])
-    tr::emsg("K_E_LIMIT.off", "K_E_LIMIT.len")
-    tr::edec(r_globals[G_E2])
-    tr::emsg("K_E_EXH.off", "K_E_EXH.len")
-  }
-  if code == "ERR_DEPTH" {
-    tr::emsg("K_E_DEPTH.off", "K_E_DEPTH.len")
-  }
-  if code == ERR_CALLS {
-    tr::emsg("K_E_CALLS.off", "K_E_CALLS.len")
-    tr::edec(r_globals[G_ENODE])
-    tr::emsg("K_E_CALLS2.off", "K_E_CALLS2.len")
-  }
-  if code == "ERR_REGION" {
-    tr::emsg("K_E_REGION.off", "K_E_REGION.len")
-    tr::edec(r_globals[G_E1])
-  }
-  if code == "ERR_BOUNDS" {
-    tr::emsg("K_E_BOUNDS.off", "K_E_BOUNDS.len")
-    tr::edec(r_globals[G_ENODE])
-    tr::emsg("K_E_SLOT.off", "K_E_SLOT.len")
-    tr::edec(r_globals[G_E1])
-    tr::emsg("K_E_IDX.off", "K_E_IDX.len")
-    tr::edec(r_globals[G_E2])
-    tr::emsg("K_E_LEN.off", "K_E_LEN.len")
-    tr::edec(r_globals[G_E3])
-  }
-  if code == "ERR_CAST" {
-    tr::emsg("K_E_CAST.off", "K_E_CAST.len")
-    tr::edec(r_globals[G_ENODE])
-  }
-  # const data (seg G_E1, index G_E2, length G_E3) and indirect call (table, index, entry count)
-  let cd = code == "ERR_CONST"
-  let ic = code == "ERR_ICALL"
-  if cd || ic {
-    if cd {
-      tr::emsg("K_E_CONST.off", "K_E_CONST.len")
-    }
-    if ic {
-      tr::emsg("K_E_ICALL.off", "K_E_ICALL.len")
-    }
-    tr::edec(r_globals[G_ENODE])
-    if cd {
-      tr::emsg("K_E_SEG.off", "K_E_SEG.len")
-    }
-    if ic {
-      tr::emsg("K_E_TABLE.off", "K_E_TABLE.len")
-    }
-    tr::edec(r_globals[G_E1])
-    tr::emsg("K_E_IDX.off", "K_E_IDX.len")
-    tr::edec(r_globals[G_E2])
-    if cd {
-      tr::emsg("K_E_SEGLEN.off", "K_E_SEGLEN.len")
-    }
-    if ic {
-      tr::emsg("K_E_ENTRY.off", "K_E_ENTRY.len")
-    }
-    tr::edec(r_globals[G_E3])
-  }
-  if code == "ERR_STATE" {
-    tr::emsg("K_E_STATE.off", "K_E_STATE.len")
-    tr::edec(r_globals[G_ENODE])
-  }
-  tr::eputc(10)
-  sys_write(2, r_err, 0, r_globals[G_ELEN])
-  sys_exit(1)
-  return 0
-}
-
 # ---------------------------------------------------------------- value opcodes
 
-# ehex(v, n): hex digits of v to the stderr buffer
-fn tr::ehex(v: i64, n: i64) -> i64 {
-  var i = 0
-  i = n
-  loop {
-    break if i < 1
-    let d2 = (v >> ((i - 1) << 2)) & 15
-    let big = 9 < d2
-    let c = d2 + 48
-    if big {
-      tr::eputc(d2 + 87)
-    }
-    if !big {
-      tr::eputc(c)
-    }
-    i = i - 1
-  }
-  return 0
-}
-
-# unsupported(op, pc): an opcode without an implementation (exit 2, as the x86_64 backend)
-fn tr::noval() -> i64 {
-  tr::emsg("K_ERR_NOVAL.off", "K_ERR_NOVAL.len")
-  sys_write(2, r_err, 0, r_globals[G_ELEN])
-  sys_exit(2)
-  return 0
-}
-
-fn tr::unsupported(op: i64, pc: i64) -> i64 {
-  tr::emsg("K_ERR_OP.off", "K_ERR_OP.len")
-  tr::ehex(op, 2)
-  tr::emsg("K_AT.off", "K_AT.len")
-  tr::ehex(pc, 8)
-  tr::eputc(10)
-  sys_write(2, r_err, 0, r_globals[G_ELEN])
-  sys_exit(2)
-  return 0
-}
-
 # ---------------------------------------------------------------- stdout and stderr of the program
-
-# obyte(b): append one byte to the stdout buffer (region 1); the buffer is written at the end
-fn tr::obyte(p0: i64) -> i64 {
-  var p = 0
-  p = r_globals[G_OLEN]
-  if !(p < len(r_out)) {
-    grow(r_out, 4096)
-  }
-  r_out[p] = truncate_u8(p0)
-  r_globals[G_OLEN] = p + 1
-  return 0
-}
-
-# ostr(off, len): append constant data bytes to the stdout buffer
-fn tr::ostr(off: i64, len: i64) -> i64 {
-  var i = 0
-  i = 0
-  loop {
-    break if i == len
-    tr::obyte(i64(d0[off + i]))
-    i = i + 1
-  }
-  return 0
-}
-
-# serrb(b): append one byte to the stderr buffer of the interpreted program (region 11)
-fn tr::serrb(p0: i64) -> i64 {
-  var p = 0
-  p = r_globals[G_SERR]
-  if !(p < len(r_stderr)) {
-    grow(r_stderr, 4096)
-  }
-  r_stderr[p] = truncate_u8(p0)
-  r_globals[G_SERR] = p + 1
-  return 0
-}
 
 # ---------------------------------------------------------------- region descriptors (region 7)
 # 8 words per slot: 0 base, 1 len, 2 cap (words reserved at base), 3 min_len, 4 max_len,
 # 5 elem, 6 role, 7 declared (1 when the program declares the slot)
 
-fn tr::dget(p0: i64, p1: i64) -> i64 {
-  return r_regdesc[(p0 * 8) + p1]
-}
-
-fn tr::dset(p0: i64, p1: i64, p2: i64) -> i64 {
-  r_regdesc[(p0 * 8) + p1] = p2
-  return 0
-}
-
-# rchk(slot): the slot must be declared by the program (else the region access fails)
-fn tr::rchk(slot: i64) -> i64 {
-  if tr::dget(slot, 7) == 0 {
-    r_globals[G_E1] = slot
-    tr::fail("ERR_REGION")
-  }
-  return 0
-}
-
-# halloc(n): base of `n` fresh words in the region heap (region 8); the heap is never reused
-fn tr::halloc(n: i64) -> i64 {
-  let base = r_globals[G_HEAP]
-  let nh = base + n
-  r_globals[G_HEAP] = nh
-  let len = len(r_regwords)
-  if len < nh {
-    grow(r_regwords, (nh - len) + 4096)
-  }
-  return base
-}
-
-# hzero(base, n): zero `n` heap words from `base`
-fn tr::hzero(base: i64, n: i64) -> i64 {
-  var i = 0
-  loop {
-    break if !(i < n)
-    r_regwords[base + i] = 0
-    i = i + 1
-  }
-  return 0
-}
-
 # Region operations with their Rust Tier 0 errors (src/engine.rs): any failure exits 1.
-
-# rnew(slot, n): RegionNew
-fn tr::rnew(slot: i64, n: i64) -> i64 {
-  tr::rchk(slot)
-  let mn = tr::dget(slot, 3)
-  let mx = tr::dget(slot, 4)
-  if n < mn {
-    r_globals[G_E1] = slot
-    tr::fail("ERR_REGION")
-  }
-  if mx < n {
-    r_globals[G_E1] = slot
-    tr::fail("ERR_REGION")
-  }
-  if tr::dget(slot, 2) < n {
-    tr::dset(slot, 0, tr::halloc(n))
-    tr::dset(slot, 2, n)
-  }
-  tr::hzero(tr::dget(slot, 0), n)
-  tr::dset(slot, 1, n)
-  return 0
-}
-
-# rgrow(slot, add): RegionGrow, returns the new length
-fn tr::rgrow(slot: i64, add: i64) -> i64 {
-  var nl
-  var nc
-  var len
-  var i
-  nl = 0
-  nc = 0
-  len = 0
-  i = 0
-  tr::rchk(slot)
-  len = tr::dget(slot, 1)
-  if add < 0 {
-    r_globals[G_E1] = slot
-    tr::fail("ERR_REGION")
-  }
-  nl = len + add
-  let mn = tr::dget(slot, 3)
-  let mx = tr::dget(slot, 4)
-  if nl < mn {
-    r_globals[G_E1] = slot
-    tr::fail("ERR_REGION")
-  }
-  if mx < nl {
-    r_globals[G_E1] = slot
-    tr::fail("ERR_REGION")
-  }
-  let cap = tr::dget(slot, 2)
-  if cap < nl {
-    nc = cap * 2
-    if nc < nl {
-      nc = nl + 0
-    }
-    let nb = tr::halloc(nc)
-    let old = tr::dget(slot, 0)
-    i = 0
-    loop {
-      break if !(i < len)
-      let src = old + i
-      let dst = nb + i
-      r_regwords[dst] = r_regwords[src]
-      i = i + 1
-    }
-    tr::dset(slot, 0, nb)
-    tr::dset(slot, 2, nc)
-  }
-  tr::hzero(tr::dget(slot, 0) + len, add)
-  tr::dset(slot, 1, nl)
-  return nl
-}
-
-# rload(slot, idx) and rstore(slot, idx, v)
-fn tr::rload(slot: i64, idx: i64) -> i64 {
-  var v = 0
-  tr::rchk(slot)
-  let len = tr::dget(slot, 1)
-  let neg = idx < 0
-  r_globals[G_E1] = slot
-  r_globals[G_E2] = idx
-  r_globals[G_E3] = len
-  if neg {
-    tr::fail("ERR_BOUNDS")
-  }
-  if !(idx < len) {
-    tr::fail("ERR_BOUNDS")
-  }
-  v = r_regwords[tr::dget(slot, 0) + idx]
-  return v
-}
-
-fn tr::rstore(p0: i64, p1: i64, p2: i64) -> i64 {
-  tr::rchk(p0)
-  let len = tr::dget(p0, 1)
-  let neg = p1 < 0
-  r_globals[G_E1] = p0
-  r_globals[G_E2] = p1
-  r_globals[G_E3] = len
-  if neg {
-    tr::fail("ERR_BOUNDS")
-  }
-  if !(p1 < len) {
-    tr::fail("ERR_BOUNDS")
-  }
-  r_regwords[tr::dget(p0, 0) + p1] = p2
-  return 0
-}
-
-# rfree(slot): RegionFree and RegionDrop release the words
-fn tr::rfree(slot: i64) -> i64 {
-  tr::rchk(slot)
-  tr::dset(slot, 0, 0)
-  tr::dset(slot, 1, 0)
-  tr::dset(slot, 2, 0)
-  return 0
-}
-
-# rmove(src, dst): RegionMove hands the storage of `src` to `dst`
-fn tr::rmove(src: i64, dst: i64) -> i64 {
-  if src == dst {
-    r_globals[G_E1] = src
-    tr::fail("ERR_REGION")
-  }
-  tr::rchk(src)
-  tr::rchk(dst)
-  let b = tr::dget(src, 0)
-  let l = tr::dget(src, 1)
-  let c = tr::dget(src, 2)
-  tr::dset(dst, 0, b)
-  tr::dset(dst, 1, l)
-  tr::dset(dst, 2, c)
-  tr::dset(src, 0, 0)
-  tr::dset(src, 1, 0)
-  tr::dset(src, 2, 0)
-  return 0
-}
-
-# sfill(base, pos, n): copy n stdin bytes from position pos to the heap words at base
-fn tr::sfill(base: i64, pos: i64, n: i64) -> i64 {
-  var k = 0
-  loop {
-    break if !(k < n)
-    let w = i64(r_stdin[pos + k])
-    r_regwords[base + k] = w
-    k = k + 1
-  }
-  return 0
-}
-
-# span(slot, off, len): the u8 region slice checks of SysArgv and SysRead (src/engine.rs
-# `check_region_slice_bounds`); returns the heap base of the region
-fn tr::span(slot: i64, off: i64, len: i64) -> i64 {
-  tr::rchk(slot)
-  if !(tr::dget(slot, 5) == 5) {
-    tr::fail("ERR_STATE")
-  }
-  let rlen = tr::dget(slot, 1)
-  let oneg = off < 0
-  let lneg = len < 0
-  let ol = off + len
-  let oob = rlen < ol
-  if (oneg || lneg) || oob {
-    r_globals[G_E1] = slot
-    r_globals[G_E2] = ol
-    r_globals[G_E3] = rlen
-    if lneg {
-      r_globals[G_E2] = len
-    }
-    if oneg {
-      r_globals[G_E2] = off
-    }
-    tr::fail("ERR_BOUNDS")
-  }
-  return tr::dget(slot, 0)
-}
-
-fn tr::bound_set(fid: i64, n: i64) -> i64 {
-  let len = len(r_bound)
-  if !(fid < len) {
-    grow(r_bound, fid + 1 - len)
-  }
-  r_bound[fid] = n
-  return 0
-}
-
-fn tr::bound_cut(fid: i64, frame: i64) -> i64 {
-  let cut = r_globals[G_CUT]
-  if fid < len(r_bound) {
-    let last = frame + r_bound[fid] - 1
-    if 0 < r_bound[fid] && last < cut {
-      return last
-    }
-  }
-  return cut
-}
-
-# rinit(): declare the regions of the program (RegionDecl proofs); the minimum length is zeroed
-fn tr::rinit() -> i64 {
-  var k
-  var np
-  var sl
-  var mn
-  var mx
-  var w
-  var el
-  var ro
-  var nb
-  np = r_globals[G_NP]
-  k = 0
-  loop {
-    break if k == np
-    if tr::pf(k, 0) == 15 {
-      tr::bound_set(tr::pf(k, 1), tr::pf(k, 3))
-    }
-    if tr::pf(k, 0) == 6 {
-      sl = tr::pf(k, 1)
-      mn = tr::pf(k, 2)
-      mx = tr::pf(k, 3)
-      w = tr::pf(k, 4)
-      el = w & 255
-      ro = (w >> 8) & 255
-      tr::dset(sl, 7, 1)
-      tr::dset(sl, 3, mn)
-      tr::dset(sl, 4, mx)
-      tr::dset(sl, 5, el)
-      tr::dset(sl, 6, ro)
-      let isin = ro == 1
-      if isin {
-        # the Input region holds the whole stdin, which SysRead(0) then sees as read
-        mn = r_globals[G_SLEN]
-        if mx < mn {
-          r_globals[G_E1] = sl
-          tr::fail("ERR_REGION")
-        }
-        r_globals[G_SPOS] = mn
-      }
-      nb = tr::halloc(mn)
-      tr::dset(sl, 0, nb)
-      tr::dset(sl, 1, mn)
-      tr::dset(sl, 2, mn)
-      if isin {
-        tr::sfill(nb, 0, mn)
-      }
-      if ro == 2 {
-        r_globals[G_OUTSLOT] = sl
-      }
-    }
-    k = k + 1
-  }
-  return 0
-}
 
 # ---------------------------------------------------------------- files and the clock
 # The program's descriptors are the native ones of this process (the runtime keeps the same table as
@@ -771,886 +147,12 @@ fn tr::rinit() -> i64 {
 # G_NOPEN counts the open descriptors. The program's capabilities are checked here, in the order of
 # eval_sys_op_tier0, before the native call (this process holds every capability).
 
-# g13(): region 13 (scratch bytes) holds 1 MiB
-fn tr::g13() -> i64 {
-  let need = 1048576 - len(r_arg)
-  if 0 < need {
-    grow(r_arg, need)
-  }
-  return 0
-}
-
-# to13(base, n): heap words base.. (bytes) to region 13 [0, n)
-fn tr::to13(base: i64, n: i64) -> i64 {
-  var k = 0
-  loop {
-    break if !(k < n)
-    r_arg[k] = truncate_u8(r_regwords[base + k])
-    k = k + 1
-  }
-  return 0
-}
-
-# from13(base, n): region 13 [0, n) to heap words base..
-fn tr::from13(base: i64, n: i64) -> i64 {
-  var k = 0
-  loop {
-    break if !(k < n)
-    let w = i64(r_arg[k])
-    r_regwords[base + k] = w
-    k = k + 1
-  }
-  return 0
-}
-
-# fdi(fd): what Tier 0 knows of descriptor `fd` (0 when it is not an open one of 3..1023)
-fn tr::fdi(fd: i64) -> i64 {
-  var r = 0
-  let lo = 2 < fd
-  if lo && (fd < 1024) {
-    r = r_globals[fd + "FDT"]
-  }
-  return r
-}
-
-# pathok(base, len): validate_path_bytes: 0, or -ENOENT (empty), -ENAMETOOLONG, -EINVAL (a NUL)
-fn tr::pathok(base: i64, len: i64) -> i64 {
-  var r
-  var k
-  r = 0
-  k = 0
-  if len == 0 {
-    return -2
-  }
-  if 4095 < len {
-    return -36
-  }
-  loop {
-    break if !(k < len)
-    if r_regwords[base + k] == 0 {
-      r = -22
-    }
-    k = k + 1
-  }
-  return r
-}
-
-# dres(dirfd, base): resolve_path: 0 when the path (heap words at `base`) is absolute or relative to
-# the working directory or an open directory; -EBADF or -ENOTDIR otherwise
-fn tr::dres(dirfd: i64, base: i64) -> i64 {
-  if r_regwords[base] == 47 {
-    return 0
-  }
-  if dirfd == (-100) {
-    return 0
-  }
-  if dirfd < 0 {
-    return -9
-  }
-  if dirfd < 3 {
-    return -20
-  }
-  let inf = tr::fdi(dirfd)
-  if inf == 0 {
-    return -9
-  }
-  if (inf & 1) == 0 {
-    return -20
-  }
-  if (inf & 2) == 0 {
-    return -20
-  }
-  return 0
-}
-
-# sysopen(fb, fs, pc): SysOpenAt(dirfd, slot) with the CallArg (path offset, length, flags, mode)
-fn tr::sysopen(fb: i64, fs: i64, pc: i64) -> i64 {
-  var r = 0
-  let pa = r_globals[G_PENDA]
-  let pb = r_globals[G_PENDB]
-  r_globals["G_PENDA"] = -1
-  r_globals["G_PENDB"] = -1
-  if pa < 0 {
-    tr::fail("ERR_STATE")
-  }
-  let a = tr::na(pc)
-  let sl = tr::nbb(pc)
-  let dirfd = tr::nv(fb, fs, a)
-  let offr = pa & 65535
-  let lenr = pa >> 16
-  let flr = pb & 65535
-  let mdr = pb >> 16
-  let off = tr::nv(fb, fs, offr)
-  let len = tr::nv(fb, fs, lenr)
-  let fl = tr::nv(fb, fs, flr)
-  let md = tr::nv(fb, fs, mdr)
-  let pbase = tr::span(sl, off, len) + off
-  let acc = fl & 3
-  let badf = !((fl & 593603) == fl)
-  if badf || (acc == 3) {
-    return -22
-  }
-  let cap = r_globals[G_CAP]
-  let rd0 = acc == 0
-  let rw = acc == 2
-  let wo = acc == 1
-  let nr = rd0 || rw
-  let cwb = 0 < (fl & 1600)
-  let nw = (wo || rw) || cwb
-  if nr && ((cap & 16) == 0) {
-    return -1
-  }
-  if nw && ((cap & 32) == 0) {
-    return -1
-  }
-  let pv = tr::pathok(pbase, len)
-  if pv < 0 {
-    return pv
-  }
-  let no = r_globals[G_NOPEN]
-  if 1020 < no {
-    return -24
-  }
-  let dv = tr::dres(dirfd, pbase)
-  if dv < 0 {
-    return dv
-  }
-  tr::g13()
-  tr::to13(pbase, len)
-  let z = 0
-  let fd = sys_open_at(dirfd, r_arg, z, len, fl, md)
-  r = fd + 0
-  if (-1) < fd {
-    let o64 = 64
-    let st = sys_fstat(fd, r_globals, o64)
-    let d2 = i64((r_globals[65] & 61440) == 16384) << 1
-    let r2 = i64(nr) << 2
-    let w2 = i64(wo || rw) << 3
-    let inf = ((d2 | 1) | r2) | w2
-    r_globals[fd + "FDT"] = inf
-    r_globals[G_NOPEN] = no + 1
-  }
-  return r
-}
-
-# sysclose(fb, fs, pc): SysClose(fd): 0, -EBADF, or -EPERM for the standard streams
-fn tr::sysclose(fb: i64, fs: i64, pc: i64) -> i64 {
-  let fd = tr::nv(fb, fs, tr::na(pc))
-  if fd < 0 {
-    return -9
-  }
-  if fd < 3 {
-    return -1
-  }
-  if tr::fdi(fd) == 0 {
-    return -9
-  }
-  sys_close(fd)
-  r_globals[fd + "FDT"] = 0
-  r_globals[G_NOPEN] = r_globals[G_NOPEN] - 1
-  return 0
-}
-
-# fread(fd, base, len): read a file into heap words base.. (1 MiB at a time); bytes read or -errno
-fn tr::fread(fd: i64, base: i64, len: i64) -> i64 {
-  var t
-  var c
-  var r
-  t = 0
-  c = 0
-  r = 0
-  tr::g13()
-  loop {
-    break if !(t < len)
-    c = len - t
-    if 1048576 < c {
-      c = 1048576
-    }
-    let n = sys_read(fd, r_arg, 0, c)
-    if n < 0 {
-      if t == 0 {
-        r = n + 0
-      }
-      break
-    }
-    tr::from13(base + t, n)
-    t = t + n
-    break if n < c
-  }
-  if r < 0 {
-    return r
-  }
-  return t
-}
-
-# fwrite(fd, base, len): write heap words base.. to a file (1 MiB at a time); bytes or -errno
-fn tr::fwrite(fd: i64, base: i64, len: i64) -> i64 {
-  var t
-  var c
-  var r
-  t = 0
-  c = 0
-  r = 0
-  tr::g13()
-  loop {
-    break if !(t < len)
-    c = len - t
-    if 1048576 < c {
-      c = 1048576
-    }
-    tr::to13(base + t, c)
-    let n = sys_write(fd, r_arg, 0, c)
-    if n < 0 {
-      if t == 0 {
-        r = n + 0
-      }
-      break
-    }
-    t = t + n
-    break if n < c
-  }
-  if r < 0 {
-    return r
-  }
-  return t
-}
-
 # ---------------------------------------------------------------- sockets, epoll and eventfd
 # The program's sockets, epoll and eventfd descriptors are native ones of this process too: Tier 0
 # checks the interpreted region slices as eval_sys_op_tier0 does (a runtime error), then makes the
 # same native call on a copy of the bytes in region 13 (a payload of at most NETA bytes at 0, a
 # sockaddr of at most 4096 bytes at NETA), or on the heap words for SysEpollWait's i64 output.
 # FDT+fd holds 16 for a socket, 32 for an epoll and 64 for an eventfd descriptor.
-
-# to13o(base, n, at): heap words base.. (bytes) to region 13 [at, at + n)
-fn tr::to13o(base: i64, n: i64, at: i64) -> i64 {
-  var k = 0
-  loop {
-    break if !(k < n)
-    let b = truncate_u8(r_regwords[base + k])
-    r_arg[at + k] = b
-    k = k + 1
-  }
-  return 0
-}
-
-# from13o(base, n, at): region 13 [at, at + n) to heap words base..
-fn tr::from13o(base: i64, n: i64, at: i64) -> i64 {
-  var k = 0
-  loop {
-    break if !(k < n)
-    let w = i64(r_arg[at + k])
-    r_regwords[base + k] = w
-    k = k + 1
-  }
-  return 0
-}
-
-# fdreg(fd, kind): records a descriptor that a native call opened (fd >= 0); returns fd
-fn tr::fdreg(fd: i64, kind: i64) -> i64 {
-  if (-1) < fd {
-    r_globals[fd + "FDT"] = kind
-    r_globals[G_NOPEN] = r_globals[G_NOPEN] + 1
-  }
-  return fd
-}
-
-# clampn(n, m): n, at most m
-fn tr::clampn(n: i64, m: i64) -> i64 {
-  var r = n + 0
-  if m < n {
-    r = m + 0
-  }
-  return r
-}
-
-# pend(): the first operand of the CallArg before this node; fails when there is none
-fn tr::pend() -> i64 {
-  let pa = r_globals[G_PENDA]
-  if pa < 0 {
-    tr::fail("ERR_STATE")
-  }
-  return pa
-}
-
-# saddr(fb, fs, pc, out): SysBind, SysConnect (out 0) or SysGetsockname (out 1):
-# a = fd | slot << 16, b = off | len << 16
-fn tr::saddr(fb: i64, fs: i64, pc: i64, out: i64) -> i64 {
-  var r = 0
-  let op = tr::nop(pc)
-  let a = tr::na(pc)
-  let b = tr::nbb(pc)
-  let fdr = a & 65535
-  let sl = a >> 16
-  let offr = b & 65535
-  let lenr = b >> 16
-  let fd = tr::nv(fb, fs, fdr)
-  let off = tr::nv(fb, fs, offr)
-  let len = tr::nv(fb, fs, lenr)
-  let hb = tr::span(sl, off, len) + off
-  tr::g13()
-  let cl = tr::clampn(len, 4096)
-  tr::to13o(hb, cl, 0)
-  let z = 0
-  if op == "0x7B" {
-    r = sys_bind(fd, r_arg, z, cl) + 0
-  }
-  if op == "0x7E" {
-    r = sys_connect(fd, r_arg, z, cl) + 0
-  }
-  if op == "0x7F" {
-    r = sys_getsockname(fd, r_arg, z, cl) + 0
-  }
-  if out == 1 {
-    tr::from13o(hb, cl, 0)
-  }
-  return r
-}
-
-# sxfer(fb, fs, pc): SysSendTo or SysRecvFrom (a = fd | slot << 16, b = off | len << 16) with the
-# CallArg before it (address slot | offset node << 16 (slot 0xFFFF: none), address length node)
-fn tr::sxfer(fb: i64, fs: i64, pc: i64) -> i64 {
-  var r
-  var ab
-  var al
-  r = 0
-  ab = 0
-  al = 0
-  let pa = tr::pend()
-  let pb = r_globals[G_PENDB]
-  r_globals["G_PENDA"] = -1
-  r_globals["G_PENDB"] = -1
-  let op = tr::nop(pc)
-  let a = tr::na(pc)
-  let b = tr::nbb(pc)
-  let fdr = a & 65535
-  let sl = a >> 16
-  let offr = b & 65535
-  let lenr = b >> 16
-  let fd = tr::nv(fb, fs, fdr)
-  let off = tr::nv(fb, fs, offr)
-  let len = tr::nv(fb, fs, lenr)
-  let hb = tr::span(sl, off, len) + off
-  let asl = pa & 65535
-  let aoffr = pa >> 16
-  let hasa = asl < 65535
-  if hasa {
-    let aoff = tr::nv(fb, fs, aoffr)
-    let alen = tr::nv(fb, fs, pb)
-    ab = tr::span(asl, aoff, alen) + aoff
-    al = tr::clampn(alen, 4096)
-  }
-  tr::g13()
-  let pl = tr::clampn(len, "NETA")
-  tr::to13o(hb, pl, 0)
-  let ao = "NETA"
-  let acl = al + 0
-  tr::to13o(ab, acl, "NETA")
-  let z = 0
-  let iss = op == "0x80"
-  let isr = !iss
-  let noa = !hasa
-  if iss && hasa {
-    r = sys_sendto(fd, r_arg, z, pl, r_arg, ao, acl) + 0
-  }
-  if iss && noa {
-    r = sys_sendto(fd, r_arg, z, pl) + 0
-  }
-  if isr && hasa {
-    r = sys_recvfrom(fd, r_arg, z, pl, r_arg, ao, acl) + 0
-  }
-  if isr && noa {
-    r = sys_recvfrom(fd, r_arg, z, pl) + 0
-  }
-  if isr && (0 < r) {
-    tr::from13o(hb, tr::clampn(r, pl), 0)
-    tr::from13o(ab, acl, "NETA")
-  }
-  return r
-}
-
-# epwait(fb, fs, pc): SysEpollWait(epfd | slot << 16, out off) with the CallArg (max events,
-# timeout); the (token, events) pairs go straight to the heap words of the i64 output region
-fn tr::epwait(fb: i64, fs: i64, pc: i64) -> i64 {
-  let pa = tr::pend()
-  let pb = r_globals[G_PENDB]
-  r_globals["G_PENDA"] = -1
-  r_globals["G_PENDB"] = -1
-  let a = tr::na(pc)
-  let b = tr::nbb(pc)
-  let epr = a & 65535
-  let sl = a >> 16
-  let ep = tr::nv(fb, fs, epr)
-  let off = tr::nv(fb, fs, b)
-  let mx = tr::nv(fb, fs, pa)
-  let tmo = tr::nv(fb, fs, pb)
-  let lo = mx < 1
-  if lo || (1024 < mx) {
-    return -22
-  }
-  tr::rchk(sl)
-  if !(tr::dget(sl, 5) == 2) {
-    tr::fail("ERR_STATE")
-  }
-  let wl = mx * 2
-  let rlen = tr::dget(sl, 1)
-  let oneg = off < 0
-  let ol = off + wl
-  if oneg || (rlen < ol) {
-    r_globals[G_E1] = sl
-    r_globals[G_E2] = ol
-    r_globals[G_E3] = rlen
-    if oneg {
-      r_globals[G_E2] = off
-    }
-    tr::fail("ERR_BOUNDS")
-  }
-  let ho = tr::dget(sl, 0) + off
-  return sys_epoll_wait(ep, r_regwords, ho, mx, tmo)
-}
-
-# netop(fb, fs, pc): the socket and epoll opcodes (0x79..0x84)
-fn tr::netop(fb: i64, fs: i64, pc: i64) -> i64 {
-  var r = 0
-  let op = tr::nop(pc)
-  let a = tr::na(pc)
-  let b = tr::nbb(pc)
-  let alo = a & 65535
-  let ahi = a >> 16
-  let blo = b & 65535
-  let bhi = b >> 16
-  let z = 0
-  if op == "0x79" {
-    let dom = tr::nv(fb, fs, alo)
-    let typ = tr::nv(fb, fs, ahi)
-    let sfl = tr::nv(fb, fs, b)
-    r = tr::fdreg(sys_socket(dom, typ, sfl), 16)
-  }
-  if op == "0x7A" {
-    let ofd = tr::nv(fb, fs, alo)
-    let ok = tr::nv(fb, fs, ahi)
-    let ov = tr::nv(fb, fs, b)
-    r = sys_setsockopt(ofd, ok, ov) + 0
-  }
-  let isb = op == "0x7B"
-  if isb || (op == "0x7E") {
-    r = tr::saddr(fb, fs, pc, 0)
-  }
-  if op == "0x7F" {
-    r = tr::saddr(fb, fs, pc, 1)
-  }
-  if op == "0x7C" {
-    let lfd = tr::nv(fb, fs, a)
-    let lbl = tr::nv(fb, fs, b)
-    r = sys_listen(lfd, lbl) + 0
-  }
-  if op == "0x7D" {
-    let afd = tr::nv(fb, fs, alo)
-    let afl = tr::nv(fb, fs, bhi)
-    let none = ahi == 65535
-    if none {
-      r = sys_accept(afd, afl) + 0
-    }
-    if !none {
-      let aoff = tr::nv(fb, fs, blo)
-      let ahb = tr::span(ahi, aoff, 28) + aoff
-      tr::g13()
-      tr::to13o(ahb, 28, 0)
-      r = sys_accept(afd, r_arg, z, afl) + 0
-      tr::from13o(ahb, 28, 0)
-    }
-    tr::fdreg(r, 16)
-  }
-  let ist = op == "0x80"
-  if ist || (op == "0x81") {
-    r = tr::sxfer(fb, fs, pc)
-  }
-  if op == "0x82" {
-    let efl = tr::nv(fb, fs, a)
-    r = tr::fdreg(sys_epoll_create(efl), 32)
-  }
-  if op == "0x83" {
-    let cpa = tr::pend()
-    let cpb = r_globals[G_PENDB]
-    r_globals["G_PENDA"] = -1
-    r_globals["G_PENDB"] = -1
-    let cev = tr::nv(fb, fs, cpa)
-    let ctk = tr::nv(fb, fs, cpb)
-    let cep = tr::nv(fb, fs, alo)
-    let cop = tr::nv(fb, fs, ahi)
-    let cfd = tr::nv(fb, fs, b)
-    r = sys_epoll_ctl(cep, cop, cfd, cev, ctk) + 0
-  }
-  if op == "0x84" {
-    r = tr::epwait(fb, fs, pc)
-  }
-  return r
-}
-
-# nfio(fd, base, len, wr): SysRead (wr 0) or SysWrite (wr 1) of a socket, epoll or eventfd
-# descriptor (needs NET; at most NETA bytes in one call)
-fn tr::nfio(fd: i64, base: i64, len: i64, wr: i64) -> i64 {
-  var r = 0
-  if (r_globals[G_CAP] & 64) == 0 {
-    return -1
-  }
-  tr::g13()
-  let cl = tr::clampn(len, "NETA")
-  let isw = wr == 1
-  if isw {
-    tr::to13o(base, cl, 0)
-    r = sys_write(fd, r_arg, 0, cl) + 0
-  }
-  if !isw {
-    let nr = sys_read(fd, r_arg, 0, cl)
-    r = nr + 0
-    if 0 < nr {
-      tr::from13o(base, nr, 0)
-    }
-  }
-  return r
-}
-
-# fio(fd, base, len, wr): SysRead (wr 0) or SysWrite (wr 1) of an fd above 2 after the checks of
-# eval_sys_op_tier0 (the region slice is checked by the caller)
-fn tr::fio(fd: i64, base: i64, len: i64, wr: i64) -> i64 {
-  let cap = r_globals[G_CAP]
-  let cbit = 1 << (wr + 4)
-  if (cap & (cbit | 64)) == 0 {
-    return -1
-  }
-  let inf = tr::fdi(fd)
-  if inf == 0 {
-    return -9
-  }
-  if 0 < (inf & 112) {
-    return tr::nfio(fd, base, len, wr)
-  }
-  if (cap & cbit) == 0 {
-    return -1
-  }
-  if (inf & (1 << (wr + 2))) == 0 {
-    return -9
-  }
-  if wr == 1 {
-    return tr::fwrite(fd, base, len)
-  }
-  if 0 < (inf & 2) {
-    return -21
-  }
-  return tr::fread(fd, base, len)
-}
-
-# span8(slot, off): the i64 region slice check of SysStat's output (8 words at `off`); heap base
-fn tr::span8(slot: i64, off: i64) -> i64 {
-  tr::rchk(slot)
-  if !(tr::dget(slot, 5) == 2) {
-    tr::fail("ERR_STATE")
-  }
-  let rlen = tr::dget(slot, 1)
-  let oneg = off < 0
-  let ol = off + 8
-  if oneg || (rlen < ol) {
-    r_globals[G_E1] = slot
-    r_globals[G_E2] = ol
-    r_globals[G_E3] = rlen
-    if oneg {
-      r_globals[G_E2] = off
-    }
-    tr::fail("ERR_BOUNDS")
-  }
-  return tr::dget(slot, 0)
-}
-
-# sysstat(fb, fs, pc): SysStat(fd or dirfd, path slot or none, out slot, out offset) with the
-# CallArg (path offset, length, flags); writes 8 i64 fields (size, mode, mtime, mtime_nsec, ino,
-# dev, nlink, uid << 32 | gid) and returns 0, or -errno
-fn tr::sysstat(fb: i64, fs: i64, pc: i64) -> i64 {
-  var fl
-  var r
-  var pbase
-  var plen
-  var k
-  fl = 0
-  r = 0
-  pbase = 0
-  plen = 0
-  k = 0
-  let a = tr::na(pc)
-  let b = tr::nbb(pc)
-  let fdr = a & 65535
-  let psl = a >> 16
-  let osl = b & 65535
-  let oor = b >> 16
-  let fd = tr::nv(fb, fs, fdr)
-  let oo = tr::nv(fb, fs, oor)
-  let fdm = psl == 65535
-  let pa = r_globals[G_PENDA]
-  let pb = r_globals[G_PENDB]
-  r_globals["G_PENDA"] = -1
-  r_globals["G_PENDB"] = -1
-  let has = (-1) < pa
-  if fdm {
-    if has && (pb < 65535) {
-      fl = tr::nv(fb, fs, pb)
-    }
-  } else {
-    if !has {
-      tr::fail("ERR_STATE")
-    }
-    let por = pa & 65535
-    let plr = pa >> 16
-    let poff = tr::nv(fb, fs, por)
-    plen = tr::nv(fb, fs, plr)
-    fl = tr::nv(fb, fs, pb)
-    pbase = tr::span(psl, poff, plen) + poff
-  }
-  let ob = tr::span8(osl, oo)
-  let o64 = 64
-  if fdm {
-    if !(fl == 0) {
-      return -22
-    }
-    if fd < 3 {
-      return -9
-    }
-    if (tr::fdi(fd) & 1) == 0 {
-      return -9
-    }
-    r = sys_fstat(fd, r_globals, o64) + 0
-  } else {
-    if !((fl & 256) == fl) {
-      return -22
-    }
-    let pv = tr::pathok(pbase, plen)
-    if pv < 0 {
-      return pv
-    }
-    let dv = tr::dres(fd, pbase)
-    if dv < 0 {
-      return dv
-    }
-    tr::g13()
-    tr::to13(pbase, plen)
-    let z = 0
-    let pl = plen + 0
-    let pf = fl + 0
-    r = sys_stat(fd, r_arg, z, pl, pf, r_globals, o64) + 0
-  }
-  if r == 0 {
-    let db = ob + oo
-    loop {
-      break if !(k < 8)
-      let w = r_globals[k + 64]
-      r_regwords[db + k] = w
-      k = k + 1
-    }
-  }
-  return r
-}
-
-# sysclock(fb, fs, pc): SysClockGettime(id): realtime nanoseconds (0), monotonic nanoseconds since
-# the first monotonic reading of the run (1), else -EINVAL
-fn tr::sysclock(fb: i64, fs: i64, pc: i64) -> i64 {
-  let id = tr::nv(fb, fs, tr::na(pc))
-  if id == 0 {
-    return sys_clock(0)
-  }
-  if id == 1 {
-    # the origin is the first reading (OnceLock::get_or_init(Instant::now)); the result is a later one
-    if r_globals[G_MONOS] == 0 {
-      r_globals[G_MONO0] = sys_clock(1)
-      r_globals[G_MONOS] = 1
-    }
-    let m = sys_clock(1)
-    return m - r_globals[G_MONO0]
-  }
-  return -22
-}
-
-# syswrite(fb, fs, pc): SysWrite(fd, slot, off, len) of an interpreted region (u8); the result
-# is the number of bytes written, or -errno as in src/engine.rs
-fn tr::syswrite(fb: i64, fs: i64, pc: i64) -> i64 {
-  var r
-  var k
-  r = 0
-  k = 0
-  let a = tr::na(pc)
-  let b = tr::nbb(pc)
-  let fdr = a & 65535
-  let sl = a >> 16
-  let offr = b & 65535
-  let lenr = b >> 16
-  let fd = tr::nv(fb, fs, fdr)
-  let off = tr::nv(fb, fs, offr)
-  let len = tr::nv(fb, fs, lenr)
-  tr::rchk(sl)
-  if !(tr::dget(sl, 5) == 5) {
-    tr::fail("ERR_STATE")
-  }
-  let rlen = tr::dget(sl, 1)
-  let oneg = off < 0
-  let lneg = len < 0
-  let ol = off + len
-  let oob = rlen < ol
-  if (oneg || lneg) || oob {
-    # the index of check_region_slice_bounds: the offset, else the length, else the end
-    r_globals[G_E1] = sl
-    r_globals[G_E2] = ol
-    r_globals[G_E3] = rlen
-    if lneg {
-      r_globals[G_E2] = len
-    }
-    if oneg {
-      r_globals[G_E2] = off
-    }
-    tr::fail("ERR_BOUNDS")
-  }
-  if fd < 1 {
-    r = -9
-  }
-  let fdok = 0 < fd
-  if fdok && (fd < 3) {
-    let nostdio = (r_globals[G_CAP] & 256) == 0
-    if nostdio {
-      r = -1
-    }
-    if !nostdio {
-      let base = tr::dget(sl, 0)
-      k = 0
-      loop {
-        break if !(k < len)
-        let w = r_regwords[base + (off + k)]
-        if fd == 1 {
-          tr::obyte(w)
-        }
-        if fd == 2 {
-          tr::serrb(w)
-        }
-        k = k + 1
-      }
-      r = len + 0
-    }
-  }
-  if 2 < fd {
-    r = tr::fio(fd, tr::dget(sl, 0) + off, len, 1)
-  }
-  return r
-}
-
-# sysargv(fb, fs, pc): SysArgv(arg, slot, off, max): copy program argument `arg` into the region;
-# its length, -EINVAL (-22) for no such argument, -ERANGE (-34) when it does not fit
-fn tr::sysargv(fb: i64, fs: i64, pc: i64) -> i64 {
-  var r
-  var k
-  var l
-  r = 0
-  k = 0
-  l = 0
-  let a = tr::na(pc)
-  let b = tr::nbb(pc)
-  let ir = a & 65535
-  let sl = a >> 16
-  let offr = b & 65535
-  let mxr = b >> 16
-  let ix = tr::nv(fb, fs, ir)
-  let off = tr::nv(fb, fs, offr)
-  let mx = tr::nv(fb, fs, mxr)
-  let base = tr::span(sl, off, mx)
-  r = -22
-  let na = r_globals[G_NARG]
-  let ineg = ix < 0
-  let ihi = ix < na
-  if (!ineg) && ihi {
-    let ai = r_globals[G_ABASE] + ix
-    let z = 0
-    let cap = 1048576
-    let need = cap - len(r_arg)
-    if 0 < need {
-      grow(r_arg, need)
-    }
-    l = sys_argv(ai, r_arg, z, cap) + 0
-    r = -34
-    let neg = l < 0
-    let fit = !(mx < l)
-    if fit && (!neg) {
-      let db = base + off
-      loop {
-        break if !(k < l)
-        let w = i64(r_arg[k])
-        r_regwords[db + k] = w
-        k = k + 1
-      }
-      r = l + 0
-    }
-  }
-  return r
-}
-
-# sysread(fb, fs, pc): SysRead(fd, slot, off, len): fd 0 copies the next stdin bytes (needs
-# CAP_STDIO, else -EPERM); fd 1, 2 and negative fds give -EBADF; fds above 2 read their file
-fn tr::sysread(fb: i64, fs: i64, pc: i64) -> i64 {
-  var r
-  var n
-  r = 0
-  n = 0
-  let a = tr::na(pc)
-  let b = tr::nbb(pc)
-  let fdr = a & 65535
-  let sl = a >> 16
-  let offr = b & 65535
-  let lenr = b >> 16
-  let fd = tr::nv(fb, fs, fdr)
-  let off = tr::nv(fb, fs, offr)
-  let len = tr::nv(fb, fs, lenr)
-  let base = tr::span(sl, off, len)
-  let cap = r_globals[G_CAP]
-  r = -9
-  if fd == 0 {
-    let nostd = (cap & 256) == 0
-    if nostd {
-      r = -1
-    }
-    if !nostd {
-      let sp = r_globals[G_SPOS]
-      n = r_globals[G_SLEN] - sp
-      if len < n {
-        n = len + 0
-      }
-      tr::sfill(base + off, sp, n)
-      r_globals[G_SPOS] = sp + n
-      r = n + 0
-    }
-  }
-  if 2 < fd {
-    r = tr::fio(fd, base + off, len, 0)
-  }
-  return r
-}
-
-# routput(): the bytes of a u8 output region are appended to the stdout buffer (src/engine.rs
-# `take_output_region_bytes`; other element types write nothing)
-fn tr::routput() -> i64 {
-  var i = 0
-  let os = r_globals[G_OUTSLOT]
-  let none = os == (-1)
-  if none {
-    i = 0
-  }
-  if !none {
-    if tr::dget(os, 5) == 5 {
-      let len = tr::dget(os, 1)
-      let base = tr::dget(os, 0)
-      i = 0
-      loop {
-        break if !(i < len)
-        tr::obyte(r_regwords[base + i])
-        i = i + 1
-      }
-    }
-  }
-  return 0
-}
 
 # ---------------------------------------------------------------- channels
 # The channels of the ChanDecl proofs (rule 13), as Tier0SharedRuntime::from_program builds them:
@@ -1660,598 +162,7 @@ fn tr::routput() -> i64 {
 # 3 elem, 4 closed, 5 head + 1, 6 tail + 1, 7 count. A queued message is 4 heap words: the value
 # (or the region's base, len and cap) and the next message + 1; G_CHFR + 1 is the free list.
 
-# chent(slot): heap base of the table entry of a declared channel (else an operand state error)
-fn tr::chent(slot: i64) -> i64 {
-  var i
-  var t
-  i = 0
-  t = r_globals[G_CHT]
-  if t == 0 {
-    let tb = tr::halloc(512)
-    tr::hzero(tb, 512)
-    t = tb + 1
-    r_globals[G_CHT] = t
-    let np = r_globals[G_NP]
-    loop {
-      break if i == np
-      if tr::pf(i, 0) == 13 {
-        let w = tr::pf(i, 4)
-        let whi = (w >> 16) == 0
-        let kind = w & 255
-        let kok = kind < 2
-        let el = (w >> 8) & 255
-        let e1 = el == 1
-        let e2 = el == 2
-        let e3 = el == 3
-        let e5 = el == 5
-        let e12 = e1 || e2
-        let eok = e12 || (e3 || e5)
-        let sl = tr::pf(i, 1)
-        let sok = sl < 64
-        let o1 = whi && kok
-        if o1 && (eok && sok) {
-          let eb = tb + (sl * 8)
-          let cap = tr::pf(i, 2)
-          r_regwords[eb] = 1
-          r_regwords[eb + 1] = cap
-          r_regwords[eb + 2] = kind
-          r_regwords[eb + 3] = el
-          r_regwords[eb + 4] = 0
-          r_regwords[eb + 5] = 0
-          r_regwords[eb + 6] = 0
-          r_regwords[eb + 7] = 0
-        }
-      }
-      i = i + 1
-    }
-  }
-  if 63 < slot {
-    tr::fail("ERR_STATE")
-  }
-  let t0 = t - 1
-  let e = t0 + (slot * 8)
-  if r_regwords[e] == 0 {
-    tr::fail("ERR_STATE")
-  }
-  return e
-}
-
-# chpush(e, v0, v1, v2): append a message to the queue of entry `e`
-fn tr::chpush(e: i64, v0: i64, v1: i64, v2: i64) -> i64 {
-  var m = 0
-  let fr = r_globals[G_CHFR]
-  if 0 < fr {
-    m = fr - 1
-    r_globals[G_CHFR] = r_regwords[m + 3]
-  }
-  if fr == 0 {
-    m = tr::halloc(4)
-  }
-  r_regwords[m] = v0
-  r_regwords[m + 1] = v1
-  r_regwords[m + 2] = v2
-  r_regwords[m + 3] = 0
-  let mp = m + 1
-  let tx = e + 6
-  let tl = r_regwords[tx]
-  if tl == 0 {
-    r_regwords[e + 5] = mp
-  }
-  if 0 < tl {
-    r_regwords[tl + 2] = mp
-  }
-  r_regwords[tx] = mp
-  let cx = e + 7
-  r_regwords[cx] = r_regwords[cx] + 1
-  return 0
-}
-
-# chpop(e): heap base of the first message of entry `e` (the queue is not empty); the message
-# goes to the free list (its words stay readable until the next push)
-fn tr::chpop(e: i64) -> i64 {
-  let hx = e + 5
-  let h = r_regwords[hx]
-  let m = h - 1
-  let nx = m + 3
-  let n = r_regwords[nx]
-  r_regwords[hx] = n
-  if n == 0 {
-    r_regwords[e + 6] = 0
-  }
-  let cx = e + 7
-  r_regwords[cx] = r_regwords[cx] - 1
-  r_regwords[nx] = r_globals[G_CHFR]
-  r_globals[G_CHFR] = h
-  return m
-}
-
-# chanop(fb, fs, pc): ChanSend, ChanTrySend, ChanRecv, ChanTryRecv, ChanRecvVal, ChanClose
-# (src/engine.rs eval_chan_op_tier0)
-fn tr::chanop(fb: i64, fs: i64, pc: i64) -> i64 {
-  var r = 0
-  let op = tr::nop(pc)
-  if op == "0x89" {
-    if r_globals[G_CHGOT] == 0 {
-      tr::noval()
-    }
-    return r_globals[G_CHV]
-  }
-  let a = tr::na(pc)
-  let b = tr::nbb(pc)
-  let e = tr::chent(a)
-  let isreg = r_regwords[e + 2] == 1
-  let clx = e + 4
-  let isc = r_regwords[clx] == 1
-  let cap = r_regwords[e + 1]
-  let cnt = r_regwords[e + 7]
-  if op == "0x8A" {
-    r_regwords[clx] = 1
-    return 0
-  }
-  let snd = op == "0x85"
-  if snd || (op == "0x86") {
-    if isreg {
-      tr::rchk(b)
-    }
-    let isfull = !(cnt < cap)
-    if (snd && (!isc)) && isfull {
-      tr::unsupported(op, pc)
-    }
-    if isc {
-      if snd && isreg {
-        tr::dset(b, 0, 0)
-        tr::dset(b, 1, 0)
-        tr::dset(b, 2, 0)
-      }
-      return -32
-    }
-    if isfull {
-      return -11
-    }
-    if !isreg {
-      tr::chpush(e, tr::nv(fb, fs, b), 0, 0)
-    }
-    if isreg {
-      let rb = tr::dget(b, 0)
-      let rl = tr::dget(b, 1)
-      tr::chpush(e, rb, rl, tr::dget(b, 2))
-      tr::dset(b, 0, 0)
-      tr::dset(b, 1, 0)
-      tr::dset(b, 2, 0)
-    }
-    return 0
-  }
-  let rcv = op == "0x87"
-  if isreg {
-    tr::rchk(b)
-  }
-  let empty = cnt == 0
-  if (rcv && (!isc)) && empty {
-    tr::unsupported(op, pc)
-  }
-  if !empty {
-    let m = tr::chpop(e)
-    let v0 = r_regwords[m]
-    if !isreg {
-      r_globals[G_CHV] = v0
-      r_globals[G_CHGOT] = 1
-    }
-    if isreg {
-      let v1 = r_regwords[m + 1]
-      let v2 = r_regwords[m + 2]
-      tr::dset(b, 0, v0)
-      tr::dset(b, 1, v1)
-      tr::dset(b, 2, v2)
-    }
-    return 1
-  }
-  r = -11
-  if isc {
-    r = 0
-  }
-  if !isreg {
-    r_globals[G_CHV] = 0
-    r_globals[G_CHGOT] = 0
-  }
-  if isreg {
-    tr::dset(b, 0, 0)
-    tr::dset(b, 1, 0)
-    tr::dset(b, 2, 0)
-  }
-  return r
-}
-
-# ---------------------------------------------------------------- FFI buffers
-# ffibuf(fb, fs, pc): FfiBuf(slot | mode << 16, off | len << 16) with the checks of
-# src/engine.rs eval_ffi_buf_tier0 (validate_ffi_buf_slice_bounds, and for ptr_nul one NUL byte, the
-# last); the value is the slice length (0 for the empty buffer, offset -1 and length 0). FfiCall,
-# which calls the C function in a bridge process, has no implementation.
-fn tr::ffibuf(fb: i64, fs: i64, pc: i64) -> i64 {
-  var k
-  var bi
-  k = 0
-  bi = -1
-  let a = tr::na(pc)
-  let b = tr::nbb(pc)
-  let sl = a & 65535
-  let mode = a >> 16
-  let offr = b & 65535
-  let lenr = b >> 16
-  if 2 < mode {
-    tr::fail("ERR_STATE")
-  }
-  tr::rchk(sl)
-  let off = tr::nv(fb, fs, offr)
-  let len = tr::nv(fb, fs, lenr)
-  let rlen = tr::dget(sl, 1)
-  let isnul = mode == 1
-  let notnul = !isnul
-  let om1 = off == (-1)
-  let l0 = len == 0
-  if notnul && (om1 && l0) {
-    return 0
-  }
-  r_globals[G_E1] = sl
-  r_globals[G_E3] = rlen
-  if off < 0 {
-    r_globals[G_E2] = off
-    tr::fail("ERR_BOUNDS")
-  }
-  if len < 0 {
-    r_globals[G_E2] = len
-    tr::fail("ERR_BOUNDS")
-  }
-  let end = off + len
-  if rlen < end {
-    r_globals[G_E2] = off
-    tr::fail("ERR_BOUNDS")
-  }
-  if isnul && l0 {
-    r_globals[G_E2] = 0
-    tr::fail("ERR_BOUNDS")
-  }
-  if isnul {
-    if !(tr::dget(sl, 5) == 5) {
-      tr::fail("ERR_STATE")
-    }
-    let base = tr::dget(sl, 0)
-    if !(r_regwords[(base + end) - 1] == 0) {
-      r_globals[G_E2] = end - 1
-      tr::fail("ERR_BOUNDS")
-    }
-    let pl = len - 1
-    k = 0
-    loop {
-      break if !(k < pl)
-      let ko = off + k
-      if r_regwords[base + ko] == 0 {
-        r_globals[G_E2] = ko
-        tr::fail("ERR_BOUNDS")
-      }
-      k = k + 1
-    }
-  }
-  return len
-}
-
-# isnet(op): 1 for the socket and epoll opcodes (0x79..0x84) the channel opcodes (0x85..0x8A) and FfiBuf (0x91)
-fn tr::isnet(op: i64) -> i64 effects(none) {
-  var r = 0
-  let lo = "0x78" < op
-  let in0 = lo && (op < "0x85")
-  let cl = "0x84" < op
-  let cin = cl && (op < "0x8B")
-  let fb = op == "0x91"
-  if (in0 || cin) || fb {
-    r = 1
-  }
-  return r
-}
-
-# isrgn(op): 1 for the region opcodes and the Sys opcodes of files, stdio, arguments and the clock
-# (handled by rnode)
-fn tr::isrgn(op: i64) -> i64 effects(none) {
-  var r = 0
-  let a1 = op == "0x60"
-  let a2 = op == "0x61"
-  let a3 = op == "0x62"
-  let a4 = op == "0x63"
-  let a5 = op == "0x64"
-  let a6 = op == "0x65"
-  let a7 = op == "0x66"
-  let a8 = op == "0x67"
-  let a9 = op == "0x68"
-  let b1 = op == "0x69"
-  let b2a = op == "0x74"
-  let f1 = op == "0x72"
-  let f2 = op == "0x75"
-  let f3 = op == "0x76"
-  let f4 = op == "0x77"
-  let f12 = f1 || f2
-  let b2 = b2a || (f12 || (f3 || f4))
-  let b3 = op == "opcode::SYSARGC"
-  let b4 = op == "opcode::SYSARGV"
-  let b5 = op == "opcode::SYSREAD"
-  let b7a = b5 || (b3 || b4)
-  let b8 = op == "opcode::CONSTDATALEN"
-  let b7 = b7a || (b8 || (op == "opcode::CONSTDATALOAD"))
-  let c1 = a1 || a2
-  let c2 = a3 || a4
-  let c3 = a5 || a6
-  let c4 = a7 || a8
-  let c5 = a9 || b1
-  let c6 = c1 || c2
-  let c7 = c3 || c4
-  let c8 = c5 || b2
-  let d2b = ((c6 || c7) || c8) || b7
-  if d2b || (tr::isnet(op) == 1) {
-    r = 1
-  }
-  return r
-}
-
 # ---------------------------------------------------------------- const data and tables
-
-# findp(rule, key, field): the last proof with rule `rule` whose field `field` (1 target, 4 witness)
-# is `key`, or -1; also -1 when key is not below the number of proofs of that rule (the Rust tables
-# of src/engine.rs scan_tier0_const_tables are dense vectors of that length)
-fn tr::findp(rule: i64, key: i64, field: i64) -> i64 {
-  var i
-  var r
-  var n
-  i = 0
-  r = -1
-  n = 0
-  let np = r_globals[G_NP]
-  loop {
-    break if i == np
-    if tr::pf(i, 0) == rule {
-      n = n + 1
-      if tr::pf(i, field) == key {
-        r = i + 0
-      }
-    }
-    i = i + 1
-  }
-  if !(key < n) {
-    r = -1
-  }
-  return r
-}
-
-# cdat(off): the byte offset in the image of const data byte `off` (after the node table)
-fn tr::cdat(off: i64) -> i64 {
-  let nb = r_globals[G_NODES]
-  return (nb + (r_globals[G_NN] << 4)) + off
-}
-
-# cdlen(seg): ConstDataLen, the length of segment `seg` (proof rule 9: target seg, lo offset,
-# hi len)
-fn tr::cdlen(seg: i64) -> i64 {
-  let p = tr::findp(9, seg, 1)
-  if p < 0 {
-    tr::fail("ERR_STATE")
-  }
-  return tr::pf(p, 3)
-}
-
-# cdload(seg, idx, wide): ConstDataLoad of 8 bytes little-endian (wide == 1, an i64 lane) or 1
-# byte at `idx` of segment `seg`; out of the segment is ConstDataOutOfBounds
-fn tr::cdload(seg: i64, idx: i64, wide: i64) -> i64 {
-  var nb
-  var v
-  var j
-  nb = 1
-  v = 0
-  j = 0
-  let p = tr::findp(9, seg, 1)
-  if p < 0 {
-    tr::fail("ERR_STATE")
-  }
-  let off = tr::pf(p, 2)
-  let len = tr::pf(p, 3)
-  if wide == 1 {
-    nb = 8
-  }
-  let neg = idx < 0
-  if neg || (len < (idx + nb)) {
-    r_globals[G_E1] = seg
-    r_globals[G_E2] = idx
-    r_globals[G_E3] = len
-    tr::fail("ERR_CONST")
-  }
-  let at = tr::cdat(off + idx)
-  j = nb - 1
-  loop {
-    break if j < 0
-    let bj = tr::in8(at + j)
-    v = (v << 8) | bj
-    j = j - 1
-  }
-  return v
-}
-
-# ctab(table, idx): the function id of entry `idx` of CallIndirect table `table` (proof rule 12:
-# target table, lo offset, hi entry count, u32 ids); out of the table is IndirectCallOutOfBounds
-fn tr::ctab(table: i64, idx: i64) -> i64 {
-  let p = tr::findp(12, table, 1)
-  if p < 0 {
-    tr::fail("ERR_STATE")
-  }
-  let off = tr::pf(p, 2)
-  let cnt = tr::pf(p, 3)
-  let neg = idx < 0
-  if neg || (!(idx < cnt)) {
-    r_globals[G_E1] = table
-    r_globals[G_E2] = idx
-    r_globals[G_E3] = cnt
-    tr::fail("ERR_ICALL")
-  }
-  return tr::in32(tr::cdat(off + (idx << 2)))
-}
-
-# rnode(fb, fs, pc): value of a region opcode or Sys node of isrgn (0 when it has no value)
-fn tr::rnode(fb: i64, fs: i64, pc: i64) -> i64 {
-  var r = 0
-  let op = tr::nop(pc)
-  let a = tr::na(pc)
-  let b = tr::nbb(pc)
-  if op == "opcode::CONSTDATALEN" {
-    r = tr::cdlen(a)
-  }
-  if op == "opcode::CONSTDATALOAD" {
-    let cdi = tr::nv(fb, fs, b)
-    r = tr::cdload(a, cdi, i64((tr::nlane(pc) >> 4) == 2))
-  }
-  if op == "0x60" {
-    tr::rnew(a, tr::nv(fb, fs, b))
-  }
-  if op == "0x61" {
-    r = tr::rgrow(a, tr::nv(fb, fs, b))
-  }
-  if op == "0x62" {
-    r = tr::dget(a, 1)
-    tr::rchk(a)
-  }
-  if op == "0x63" {
-    r = tr::rload(a, tr::nv(fb, fs, b))
-  }
-  if op == "0x64" {
-    let ir = b & 65535
-    let vr = b >> 16
-    let ix = tr::nv(fb, fs, ir)
-    tr::rstore(a, ix, tr::nv(fb, fs, vr))
-  }
-  let isfree = op == "0x65"
-  if isfree || (op == "0x69") {
-    tr::rfree(a)
-  }
-  if op == "0x68" {
-    tr::rmove(a, b)
-  }
-  if op == "0x74" {
-    r = tr::syswrite(fb, fs, pc)
-  }
-  if op == "opcode::SYSARGC" {
-    r = r_globals[G_NARG]
-  }
-  if op == "opcode::SYSARGV" {
-    r = tr::sysargv(fb, fs, pc)
-  }
-  if op == "opcode::SYSREAD" {
-    r = tr::sysread(fb, fs, pc)
-  }
-  if op == "0x72" {
-    r = tr::sysopen(fb, fs, pc)
-  }
-  if op == "0x75" {
-    r = tr::sysclose(fb, fs, pc)
-  }
-  if op == "0x76" {
-    r = tr::sysstat(fb, fs, pc)
-  }
-  if op == "0x77" {
-    r = tr::sysclock(fb, fs, pc)
-  }
-  let isn1 = tr::isnet(op) == 1
-  if isn1 && (op < "0x85") {
-    r = tr::netop(fb, fs, pc)
-  }
-  let chl = "0x84" < op
-  if chl && (op < "0x8B") {
-    r = tr::chanop(fb, fs, pc)
-  }
-  if op == "0x91" {
-    r = tr::ffibuf(fb, fs, pc)
-  }
-  return r
-}
-
-# handled(op): 1 when `val` implements the opcode
-fn tr::handled(op: i64) -> i64 {
-  var r = 0
-  r = 0
-  let a1 = op == "opcode::CONSTI64"
-  let a2 = op == "opcode::LOCALGET"
-  let a3 = op == "opcode::LOCALSET"
-  let a4 = op == "opcode::ADD"
-  let a5 = op == "opcode::SUB"
-  let a6 = op == "opcode::MUL"
-  let a7 = op == "opcode::DIV"
-  let a8 = op == "opcode::REM"
-  let a9 = op == "opcode::CMPGT"
-  let b1 = op == "opcode::CMPLT"
-  let b2 = op == "opcode::CMPEQ"
-  let b3 = op == "opcode::CMPLTU"
-  let b4 = op == "opcode::MASKAND"
-  let b5 = op == "opcode::MASKOR"
-  let b6 = op == "opcode::MASKNOT"
-  let b7 = op == "opcode::CAST"
-  let b8 = op == "opcode::BITAND"
-  let b9 = op == "opcode::BITOR"
-  let c1 = op == "opcode::BITXOR"
-  let c2 = op == "opcode::SHL"
-  let c3 = op == "opcode::SHRU"
-  let c4 = op == "opcode::SHRS"
-  let m1 = a1 || a2
-  let m2 = a3 || a4
-  let m3 = a5 || a6
-  let m4 = a7 || a8
-  let m5 = a9 || b1
-  let m6 = b2 || b3
-  let m7 = b4 || b5
-  let m8 = b6 || b7
-  let m9 = b8 || b9
-  let n1 = c1 || c2
-  let n2 = c3 || c4
-  let o1 = m1 || m2
-  let o2 = m3 || m4
-  let o3 = m5 || m6
-  let o4 = m7 || m8
-  let o5 = m9 || n1
-  let p1 = n2 || o1
-  let p2 = o2 || o3
-  let p3 = o4 || o5
-  let q2 = p3 || (p1 || p2)
-  let hrm = tr::isrgn(op) == 1
-  let e1 = op == "opcode::CONSTF64"
-  let e2 = op == "opcode::SELECTZERO"
-  let e3 = op == "opcode::MIN"
-  let e4 = op == "opcode::MAX"
-  let e5 = op == "opcode::ABS"
-  let e6 = op == "opcode::FLOOR"
-  let e7 = op == "opcode::CEIL"
-  let ea = e1 || e2
-  let eb = e3 || e4
-  let ec = e5 || e6
-  let ed = ea || eb
-  if (q2 || (ed || (ec || e7))) || hrm {
-    r = 1
-  }
-  return r
-}
-
-# divi(x, y, u8, rem): x / y or x % y as Rust checked division; traps on zero and on MIN / -1 (i64)
-fn tr::divi(x: i64, y: i64, p2: i64, rem: i64) -> i64 {
-  var r = 0
-  r = 0
-  if y == 0 {
-    tr::fail("ERR_DIV")
-  }
-  let xmin = x == -9223372036854775808
-  let ov = xmin && (y == (-1))
-  if ov && (!(p2 == 1)) {
-    tr::fail("ERR_DIV")
-  }
-  let isrem = rem == 1
-  if isrem {
-    r = x % y
-  }
-  if !isrem {
-    r = x / y
-  }
-  return r
-}
 
 # ---------------------------------------------------------------- f64 soft-float (integer arithmetic)
 #
@@ -2262,690 +173,7 @@ fn tr::divi(x: i64, y: i64, p2: i64, rem: i64) -> i64 {
 # NaN results: a NaN operand is returned quieted (first operand first); an invalid operation gives
 # the default NaN 0xFFF8000000000000. NaN payloads are not golden (see rux/tier0/README).
 
-# isf(fs, pc): 1 when node `pc` (frame base fs) is evaluated by fval: an f64 arithmetic node, or
-# a SelectZero/Min/Max/Abs/Floor/Ceil node (any lane; fval stops with `unsupported` where it has no
-# implementation), a compare with an f64 operand, or a cast from or to f64. Other nodes keep the
-# i64 path of val.
-fn tr::isf(fs: i64, pc: i64) -> i64 {
-  var op
-  var fa
-  var r
-  op = 0
-  fa = 0
-  r = 0
-  op = tr::nop(pc)
-  let isfn = (tr::nlane(pc) >> 4) == 1
-  let o1 = op == "opcode::ADD"
-  let o2 = op == "opcode::SUB"
-  let o3 = op == "opcode::MUL"
-  let o4 = op == "opcode::DIV"
-  let o5 = op == "opcode::MIN"
-  let o6 = op == "opcode::MAX"
-  let o7 = op == "opcode::ABS"
-  let o8 = op == "opcode::FLOOR"
-  let o9 = op == "opcode::CEIL"
-  let oa = op == "opcode::SELECTZERO"
-  let ob = op == "opcode::CMPGT"
-  let oc = op == "opcode::CMPLT"
-  let od = op == "opcode::CMPEQ"
-  let oe = op == "opcode::CAST"
-  let p1_x = o1 || o2
-  let arith = isfn && (p1_x || (o3 || o4))
-  let p4 = o5 || o6
-  let anysel = ((p4 || (o7 || o8)) || o9) || oa
-  let cmpop = (ob || oc) || od
-  if cmpop || oe {
-    fa = i64((tr::nlane(fs + tr::na(pc)) >> 4) == 1)
-  }
-  let faf = fa == 1
-  let cmpf = cmpop && faf
-  let castf = oe && (isfn || faf)
-  let sel0 = arith || anysel
-  r = i64(sel0 || (cmpf || castf))
-  return r
-}
-
-# f2int(x, el): Cast of the f64 bits x to an integer lane (el 2 i64, 5 u8), as eval_cast_tier0:
-# truncation toward zero; i64 needs -2^63 <= x < 2^63, u8 needs trunc(x) in [0, 255] (-0.9 gives 0);
-# NaN and the rest are CastOutOfRange. Another lane is an invalid operand state.
-fn tr::f2int(x: i64, el: i64) -> i64 {
-  var m
-  var r
-  m = 0
-  r = 0
-  let ex = (x >> 52) & 2047
-  let fr = x & 4503599627370495
-  let neg = (x >> 63) == 1
-  let isi = el == 2
-  let isu = el == 5
-  if !(isi || isu) {
-    tr::fail("ERR_STATE")
-  }
-  # |x| < 1 truncates to 0 (a signed zero is 0 in both lanes)
-  if ex < 1023 {
-    return 0
-  }
-  if isi {
-    # |x| < 2^63: exponent <= 1085; -2^63 itself is exponent 1086 with no fraction
-    if 1085 < ex {
-      let e86 = ex == 1086
-      if (e86 && (fr == 0)) && neg {
-        return -9223372036854775808
-      }
-      tr::fail("ERR_CAST")
-    }
-  }
-  if isu {
-    # a negative value of magnitude >= 1, or one of 256 or more (exponent >= 1031)
-    if neg || (1030 < ex) {
-      tr::fail("ERR_CAST")
-    }
-  }
-  m = fr | 4503599627370496
-  let sh = ex - 1075
-  let up = 0 < sh
-  if up {
-    r = m << sh
-  }
-  if !up {
-    r = m >> (0 - sh)
-  }
-  if neg {
-    r = 0 - r
-  }
-  return r
-}
-
-# fval(fb, fs, pc): the value of an f64 node (or of a compare with f64 operands, or of a cast to or
-# from f64) with the soft-float operations. Cases without an implementation stop with `unsupported`
-# (exit 2); a cast from f64 to an integer truncates (tr::f2int).
-fn tr::fval(fb: i64, fs: i64, pc: i64) -> i64 {
-  var r
-  var op
-  var x
-  var y
-  var a
-  var b
-  var el
-  r = 0
-  op = 0
-  x = 0
-  y = 0
-  a = 0
-  b = 0
-  el = 0
-  op = tr::nop(pc)
-  a = tr::na(pc)
-  b = tr::nbb(pc)
-  el = (tr::nlane(pc) >> 4) + 0
-  let isf = el == 1
-  x = tr::nv(fb, fs, a)
-  let k_add = op == "opcode::ADD"
-  let k_sub = op == "opcode::SUB"
-  let k_mul = op == "opcode::MUL"
-  let k_div = op == "opcode::DIV"
-  let k_min = op == "opcode::MIN"
-  let k_max = op == "opcode::MAX"
-  let k_abs = op == "opcode::ABS"
-  let k_flo = op == "opcode::FLOOR"
-  let k_cei = op == "opcode::CEIL"
-  let k_sel = op == "opcode::SELECTZERO"
-  let k_gt = op == "opcode::CMPGT"
-  let k_lt = op == "opcode::CMPLT"
-  let k_eq = op == "opcode::CMPEQ"
-  let k_cast = op == "opcode::CAST"
-  let b0 = k_add || k_sub
-  let b1 = k_mul || k_div
-  let b2 = k_min || k_max
-  let binall = (b0 || b1) || b2
-  let cmpall = (k_gt || k_lt) || k_eq
-  if (binall || k_sel) || cmpall {
-    y = tr::nv(fb, fs, b)
-  }
-  if k_add {
-    r = softf64::fadd(x, y)
-  }
-  if k_sub {
-    r = softf64::fsub(x, y)
-  }
-  if k_mul {
-    r = softf64::fmul(x, y)
-  }
-  if k_div {
-    r = softf64::fdiv(x, y)
-  }
-  if k_min {
-    r = softf64::fmin(x, y)
-  }
-  if k_max {
-    r = softf64::fmax(x, y)
-  }
-  if k_abs {
-    r = x & 9223372036854775807
-  }
-  if k_flo {
-    r = softf64::fround(x, 0)
-  }
-  if k_cei {
-    r = softf64::fround(x, 1)
-  }
-  if k_sel {
-    let m0 = x == 0
-    if !m0 {
-      r = y + 0
-    }
-    if m0 {
-      r = 0
-    }
-  }
-  if cmpall {
-    if k_gt {
-      r = softf64::fcmp(x, y, 0)
-    }
-    if k_lt {
-      r = softf64::fcmp(x, y, 1)
-    }
-    if k_eq {
-      r = softf64::fcmp(x, y, 2)
-    }
-  }
-  if k_cast {
-    if isf && ((tr::nlane(fs + a) >> 4) == 1) {
-      tr::fail("ERR_STATE")
-    }
-    if isf {
-      r = softf64::fcast(x)
-    }
-    if !isf {
-      r = tr::f2int(x, el)
-    }
-  }
-  let uns_u0 = k_min || k_max
-  let uns_u1 = k_abs || k_flo
-  let uns_u3 = (k_cei || uns_u0) || uns_u1
-  let uns_a = uns_u3 && (!isf)
-  if uns_a || uns_a {
-    tr::unsupported(op, pc)
-  }
-  return r
-}
-
-# val(fb, fs, pc): the value of node `pc` for an opcode that `handled` accepts
-fn tr::val(fb: i64, fs: i64, pc: i64) -> i64 {
-  var op
-  var a
-  var b
-  var r
-  var x
-  var y
-  var sh
-  var lix
-  op = 0
-  a = 0
-  b = 0
-  r = 0
-  x = 0
-  y = 0
-  sh = 0
-  lix = 0
-  op = tr::nop(pc)
-  r = 0
-  let u8 = (tr::nlane(pc) >> 4) == 5
-  let u8c = i64(u8)
-  a = tr::na(pc)
-  b = tr::nbb(pc)
-  let sfm = tr::isf(fs, pc) == 1
-  if !sfm {
-    let isc0 = op == "opcode::CONSTI64"
-    if isc0 || (op == "opcode::CONSTF64") {
-      r = tr::nconst(pc)
-    }
-    if op == "opcode::LOCALGET" {
-      lix = fb + a
-      r = r_vals[lix]
-    }
-    if op == "opcode::LOCALSET" {
-      x = tr::nv(fb, fs, b)
-      lix = fb + a
-      r_vals[lix] = x
-      r = x + 0
-    }
-    if op == "opcode::MASKNOT" {
-      x = tr::nv(fb, fs, a)
-      r = i64(x == 0)
-    }
-    if op == "opcode::CAST" {
-      x = tr::nv(fb, fs, a)
-      r = x + 0
-      if u8 {
-        r = x & 255
-      }
-    }
-    let t0 = op == "opcode::ADD"
-    let t1 = op == "opcode::SUB"
-    let t2 = op == "opcode::MUL"
-    let t3 = op == "opcode::DIV"
-    let t4 = op == "opcode::REM"
-    let t5 = op == "opcode::CMPGT"
-    let t6 = op == "opcode::CMPLT"
-    let t7 = op == "opcode::CMPEQ"
-    let t8 = op == "opcode::CMPLTU"
-    let t9 = op == "opcode::MASKAND"
-    let ua = op == "opcode::MASKOR"
-    let ub = op == "opcode::BITAND"
-    let uc = op == "opcode::BITOR"
-    let ud = op == "opcode::BITXOR"
-    let ue = op == "opcode::SHL"
-    let uf = op == "opcode::SHRU"
-    let ug = op == "opcode::SHRS"
-    let v1 = t0 || t1
-    let v2 = t2 || t3
-    let v3 = t4 || t5
-    let v4 = t6 || t7
-    let v5 = t8 || t9
-    let v6 = ua || ub
-    let v7 = uc || ud
-    let v8 = ue || uf
-    let v9 = ug || v1
-    let w1 = v2 || v3
-    let w2 = v4 || v5
-    let w3 = v6 || v7
-    let w4 = v8 || v9
-    let w5 = w1 || w2
-    if w5 || (w3 || w4) {
-      x = tr::nv(fb, fs, a)
-      y = tr::nv(fb, fs, b)
-      sh = y & 63
-      if u8 {
-        sh = y & 7
-      }
-      if t0 {
-        r = x + y
-      }
-      if t1 {
-        r = x - y
-      }
-      if t2 {
-        r = x * y
-      }
-      if t3 {
-        r = tr::divi(x, y, u8c, 0)
-      }
-      if t4 {
-        r = tr::divi(x, y, u8c, 1)
-      }
-      if t5 {
-        r = i64((x > y))
-      }
-      if t6 {
-        r = i64(x < y)
-      }
-      if t7 {
-        r = i64(x == y)
-      }
-      if t8 {
-        r = i64(x <u y)
-      }
-      if t9 {
-        r = x & y
-      }
-      if ua {
-        r = x | y
-      }
-      if ub {
-        r = x & y
-      }
-      if uc {
-        r = x | y
-      }
-      if ud {
-        r = x ^ y
-      }
-      if ue {
-        r = x << sh
-      }
-      if uf {
-        r = x >> sh
-      }
-      if ug {
-        r = x >>s sh
-      }
-      let wa = t0 || t1
-      if u8 && (wa || (t2 || ue)) {
-        r = r & 255
-      }
-    }
-  }
-  if sfm {
-    r = tr::fval(fb, fs, pc)
-  }
-  if tr::isrgn(op) == 1 {
-    r = tr::rnode(fb, fs, pc)
-  }
-  return r
-}
-
 # ---------------------------------------------------------------- precomputed structure
-
-# ensure region `slot` (used by the caller) can hold `need` words: grows it by the missing amount
-fn tr::prep() -> i64 {
-  var nn
-  var np
-  var len
-  nn = 0
-  np = 0
-  len = 0
-  nn = r_globals[G_NN]
-  np = r_globals[G_NP]
-  len = len(r_funcs)
-  let need3b = (nn * 5) + 5
-  if len < need3b {
-    grow(r_funcs, need3b - len)
-  }
-  len = len(r_nodes)
-  let need6 = nn * 3
-  if len < need6 {
-    grow(r_nodes, need6 - len)
-  }
-  len = len(r_scan)
-  let need9 = nn + 1
-  if len < need9 {
-    grow(r_scan, need9 - len)
-  }
-  len = len(r_calls)
-  if len < 24582 {
-    grow(r_calls, 24582 - len)
-  }
-  return 0
-}
-
-# depthhdr(sp, d): the open construct `d` levels out of the scan stack (region 9 [0, sp)); a depth
-# past the outermost one is an invalid operand state
-fn tr::depthhdr(sp: i64, d: i64) -> i64 {
-  let t = (sp - d) - 1
-  if t < 0 {
-    tr::fail("ERR_STATE")
-  }
-  return r_scan[t]
-}
-# scan(): fill the function table (region 3), the end / else / branch-target table (region 6)
-# and record the function count and entry. Mirrors `compile_tier0_funcs` in src/engine.rs.
-fn tr::scan() -> i64 {
-  var i = 0
-  var sp = 0
-  var nn = 0
-  var np = 0
-  var w = 0
-  var op = 0
-  var sb = 0
-  var h = 0
-  var t = 0
-  var cur = 0
-  var j = 0
-  nn = r_globals[G_NN]
-  np = r_globals[G_NP]
-  tr::prep()
-  w = np
-  if 255 < np {
-    w = 255
-  }
-  sp = 0
-  cur = nn + 1
-  j = 0
-  r_globals[G_NFUNC] = 0
-  i = 0
-  loop {
-    break if i == nn
-    op = tr::nop(i)
-    sb = i * 3
-    if op == opcode::FUNC {
-      let fid = tr::na(i)
-      let fb = fid * 5
-      r_funcs[fb] = i
-      r_funcs[fb + 1] = -1
-      r_funcs[fb + 2] = 0
-      r_funcs[fb + 3] = w
-      r_funcs[fb + 4] = 0
-      let nf = fid + 1
-      let cur2 = r_globals[G_NFUNC]
-      if cur2 < nf {
-        r_globals[G_NFUNC] = nf
-      }
-      r_scan[sp] = i
-      sp = sp + 1
-    }
-    let isblk = op == opcode::BLOCK
-    let islp = op == opcode::LOOP
-    let isif = op == opcode::IF
-    if isblk || islp || isif {
-      r_scan[sp] = i
-      sp = sp + 1
-    }
-    if isif {
-      r_nodes[sb + 1] = -1
-    }
-    if op == opcode::ELSE {
-      let tm = sp - 1
-      h = r_scan[tm]
-      let eh = h * 3
-      r_nodes[eh + 1] = i
-    }
-    if op == opcode::END {
-      sp = sp - 1
-      h = r_scan[sp]
-      let hb = h * 3
-      r_nodes[hb] = i
-      let hop = tr::nop(h)
-      if hop == opcode::IF {
-        let hbe = hb + 1
-        let ee = r_nodes[hbe]
-        if -1 < ee {
-          r_nodes[ee * 3] = i
-        }
-      }
-      if hop == opcode::FUNC {
-        let hfid = tr::na(h)
-        let hfb = hfid * 5
-        r_funcs[hfb + 1] = i
-      }
-    }
-    if op == opcode::BR {
-      t = tr::na(i)
-      t = sp - t
-      t = t - 1
-      if t < 0 {
-        tr::fail(ERR_STATE)
-      }
-      h = r_scan[t]
-      r_nodes[i * 3 + 2] = h
-    }
-    if op == opcode::BRIF {
-      t = tr::nbb(i)
-      t = sp - t
-      t = t - 1
-      if t < 0 {
-        tr::fail(ERR_STATE)
-      }
-      h = r_scan[t]
-      r_nodes[i * 3 + 2] = h
-    }
-    # BrTable: its targets go to region 9 after the scan stack, at %cur: the default header, the case
-    # count, the case headers (each the open construct `depth` levels out, as for Br); the node's
-    # target word (region 6) is that position
-    if op == opcode::BRTABLE {
-      let btid = tr::nbb(i)
-      let btp = tr::findp(11, btid, 4)
-      if btp < 0 {
-        tr::fail(ERR_STATE)
-      }
-      let btdef = tr::pf(btp, 1)
-      let btlo = tr::pf(btp, 2)
-      let btn = tr::pf(btp, 3)
-      let btneed0 = cur + 2
-      let btneed = btneed0 + btn
-      let btl9 = len(r_scan)
-      if btl9 < btneed {
-        let btg = btneed - btl9
-        grow(r_scan, btg)
-      }
-      let btdh = tr::depthhdr(sp, btdef)
-      r_scan[cur] = btdh
-      r_scan[cur + 1] = btn
-      j = 0
-      loop {
-        break if j == btn
-        let btj4 = j << 2
-        let btoff = btlo + btj4
-        let btat = tr::cdat(btoff)
-        let btd = tr::in32(btat)
-        let bth = tr::depthhdr(sp, btd)
-        let btc2 = cur + 2
-        let btci = btc2 + j
-        r_scan[btci] = bth
-        j = j + 1
-      }
-      r_nodes[i * 3 + 2] = cur
-      cur = btneed
-    }
-    i = i + 1
-  }
-  # proof windows and arities
-  i = 0
-  loop {
-    break if i == np
-    op = tr::pf(i, 0)
-    if op == 5 {
-      h = tr::pf(i, 1)
-      t = tr::pf(i, 2)
-      let fb5 = h * 5
-      let fa = fb5 + 4
-      r_funcs[fa] = t
-    }
-    if op == 14 {
-      h = tr::pf(i, 1)
-      t = tr::pf(i, 2)
-      let wd = tr::pf(i, 3)
-      let fb6 = h * 5
-      let fw = fb6 + 2
-      r_funcs[fw] = t
-      let fw2 = fb6 + 3
-      r_funcs[fw2] = wd
-    }
-    i = i + 1
-  }
-  let nfn = r_globals[G_NFUNC]
-  if 0 < nfn {
-    let entry = nfn - 1
-    r_globals[G_ENTRY] = entry
-  }
-  return 0
-}
-
-# oflush(): write the stdout buffer (region 1) to fd 1
-fn tr::oflush() -> i64 {
-  var off
-  var n
-  var len = r_globals[G_OLEN]
-  off = 0
-  loop {
-    break if len < 1
-    n = sys_write(1, r_out, off, len)
-    break if n < 1
-    off = off + n
-    len = len - n
-  }
-  return 0
-}
-
-# eflush(): write the stderr buffer of the interpreted program (region 11) to fd 2
-fn tr::eflush() -> i64 {
-  var off
-  var n
-  var len = r_globals[G_SERR]
-  off = 0
-  loop {
-    break if len < 1
-    n = sys_write(2, r_stderr, off, len)
-    break if n < 1
-    off = off + n
-    len = len - n
-  }
-  return 0
-}
-
-# exitp(code): end the interpreted program with SysExit semantics: its stdout and stderr are
-# written, and the exit code is clamped to 0..63 (src/engine.rs `clamp_sys_exit_code`)
-fn tr::exitp(code: i64) -> i64 {
-  var c = code
-  if code < 1 {
-    c = 0
-  }
-  if 63 < code {
-    c = 63
-  }
-  tr::oflush()
-  tr::eflush()
-  sys_exit(c + 0)
-  return 0
-}
-
-# vaddr(fb, fs, j): address in the value stack of node `j` of the frame (fb, fs)
-fn tr::vaddr(fb: i64, fs: i64, j: i64) -> i64 {
-  return fb + ((j - fs) + 64)
-}
-
-# wbase(fid) and wlen(fid): proof window of a function (fid < 0: the top level)
-fn tr::wbase(fid: i64) -> i64 {
-  var r = 0
-  r = 0
-  if !(fid < 0) {
-    r = r_funcs[(fid * 5) + 2]
-  }
-  return r
-}
-
-fn tr::wlen(p0: i64) -> i64 {
-  var r = 0
-  r = r_globals[G_NP]
-  if 255 < r {
-    r = 255
-  }
-  if !(p0 < 0) {
-    r = r_funcs[(p0 * 5) + 3]
-  }
-  return r
-}
-
-# bound(fid, pidx): the declared bound (bound_hi) of the proof `pidx` of function `fid`
-fn tr::bound(fid: i64, pidx: i64) -> i64 {
-  return tr::pf((tr::wbase(fid) + pidx) - 1, 3)
-}
-
-# brto(fb, fs, fid, tgt): next pc after a branch to header `tgt`; a Loop checks and spends one
-# unit of its fuel (src/engine.rs `step_branch_target`)
-fn tr::brto(fb: i64, fs: i64, fid: i64, tgt: i64) -> i64 {
-  var r = 0
-  r = 0
-  let isloop = tr::nop(tgt) == "opcode::LOOP"
-  if isloop {
-    let hp = tr::npidx(tgt)
-    if 0 < hp {
-      let sl = tr::vaddr(fb, fs, tgt)
-      let fuel = r_vals[sl]
-      if fuel == 0 {
-        r_globals[G_E1] = tgt
-        r_globals[G_E2] = tr::bound(fid, hp)
-        tr::fail("ERR_LOOP")
-      }
-      r_vals[sl] = fuel - 1
-    }
-    r = tgt + 1
-  }
-  if !isloop {
-    r = r_nodes[tgt * 3] + 1
-  }
-  return r
-}
 
 # run(): execute the entry function (or the top level of a program without functions). The
 # result of a function program is left in G_RESULT. Frames: see the header comment.
@@ -2994,32 +222,32 @@ fn tr::run() -> i64 {
   fb = 0
   rv = 0
   r_globals[G_DEPTH] = 0
-  r_globals[G_CUT] = MAX_CALL_DEPTH
-  r_globals["G_PENDA"] = -1
-  r_globals["G_PENDB"] = -1
-  let hasf = 0 < r_globals[G_NFUNC]
+  r_globals[defs::G_CUT] = MAX_CALL_DEPTH
+  r_globals["defs::G_PENDA"] = -1
+  r_globals["defs::G_PENDB"] = -1
+  let hasf = 0 < r_globals[defs::G_NFUNC]
   if hasf {
-    let e = r_globals[G_ENTRY]
+    let e = r_globals[defs::G_ENTRY]
     fid = e + 0
     let eb = e * 5
     fs = r_funcs[eb]
     fe = r_funcs[eb + 1]
-    r_globals[G_CUT] = tr::bound_cut(e, 0)
+    r_globals[defs::G_CUT] = base::bound_cut(r_globals, r_bound, e, 0)
     pc = fs + 1
   }
   if !hasf {
     fid = 0 - 1
     fs = 0
-    fe = r_globals[G_NN] - 1
+    fe = r_globals[defs::G_NN] - 1
     pc = 0
   }
-  tr::vneed((fe - fs) + 65)
+  base::vneed(r_vals, (fe - fs) + 65)
   loop {
     let past1 = fe < pc
     break if past1 || (done == 1)
     dr = 0
-    op = tr::nop(pc)
-    r_globals[G_ENODE] = pc
+    op = base::nop(r_image, r_globals, pc)
+    r_globals[defs::G_ENODE] = pc
     let c_blk = op == "opcode::BLOCK"
     let c_loop = op == "opcode::LOOP"
     let c_if = op == "opcode::IF"
@@ -3047,22 +275,22 @@ fn tr::run() -> i64 {
     let k8b = k8a || c_fexit
     let k8 = k8b || (c_bt || c_ci)
     let ctl = (k6 || k7) || k8
-    let hdm = tr::handled(op) == 1
+    let hdm = tabs::handled(op) == 1
     let unk = !(ctl || hdm)
     if c_blk {
       pc = pc + 1
     }
     if c_loop {
-      let lp1 = tr::npidx(pc)
+      let lp1 = base::npidx(r_image, r_globals, pc)
       if 0 < lp1 {
-        lp = tr::bound(fid, lp1)
-        ix = tr::vaddr(fb, fs, pc)
+        lp = report::bound(r_image, r_globals, r_funcs, fid, lp1)
+        ix = report::vaddr(fb, fs, pc)
         r_vals[ix] = lp
       }
       pc = pc + 1
     }
     if c_if {
-      let cz = tr::nv(fb, fs, tr::na(pc)) == 0
+      let cz = base::nv(r_vals, fb, fs, base::na(r_image, r_globals, pc)) == 0
       if !cz {
         pc = pc + 1
       }
@@ -3080,22 +308,22 @@ fn tr::run() -> i64 {
     }
     if c_else {
       let endn = r_nodes[pc * 3]
-      if !(tr::nbb(pc) == 0) {
-        tr::setv(fb, fs, endn, tr::nv(fb, fs, tr::na(pc)))
+      if !(base::nbb(r_image, r_globals, pc) == 0) {
+        base::setv(r_vals, fb, fs, endn, base::nv(r_vals, fb, fs, base::na(r_image, r_globals, pc)))
       }
       pc = endn + 1
     }
     if c_end {
-      let ehasv = !(tr::nbb(pc) == 0)
-      let ea = tr::na(pc)
+      let ehasv = !(base::nbb(r_image, r_globals, pc) == 0)
+      let ea = base::na(r_image, r_globals, pc)
       if ehasv {
-        tr::setv(fb, fs, pc, tr::nv(fb, fs, ea))
+        base::setv(r_vals, fb, fs, pc, base::nv(r_vals, fb, fs, ea))
       }
       let isfe = pc == fe
       if isfe {
         rv = 0
         if ehasv {
-          rv = tr::nv(fb, fs, ea)
+          rv = base::nv(r_vals, fb, fs, ea)
         }
         dr = 1
       }
@@ -3104,12 +332,12 @@ fn tr::run() -> i64 {
       }
     }
     if c_br {
-      pc = tr::brto(fb, fs, fid, r_nodes[(pc * 3) + 2])
+      pc = report::brto(r_image, r_globals, r_funcs, r_vals, r_nodes, r_err, fb, fs, fid, r_nodes[(pc * 3) + 2])
     }
     if c_brif {
-      let cwz = tr::nv(fb, fs, tr::na(pc)) == 0
+      let cwz = base::nv(r_vals, fb, fs, base::na(r_image, r_globals, pc)) == 0
       if !cwz {
-        pc = tr::brto(fb, fs, fid, r_nodes[(pc * 3) + 2])
+        pc = report::brto(r_image, r_globals, r_funcs, r_vals, r_nodes, r_err, fb, fs, fid, r_nodes[(pc * 3) + 2])
       }
       if cwz {
         pc = pc + 1
@@ -3117,7 +345,7 @@ fn tr::run() -> i64 {
     }
     if c_bt {
       # the selector picks a case header (region 9 list of tr::scan); out of range: the default
-      let bsv = tr::nv(fb, fs, tr::na(pc))
+      let bsv = base::nv(r_vals, fb, fs, base::na(r_image, r_globals, pc))
       let btp = r_nodes[(pc * 3) + 2]
       let btn = r_scan[btp + 1]
       tg = r_scan[btp]
@@ -3125,63 +353,63 @@ fn tr::run() -> i64 {
       if bsok0 && (bsv < btn) {
         tg = r_scan[(btp + 2) + bsv]
       }
-      pc = tr::brto(fb, fs, fid, tg)
+      pc = report::brto(r_image, r_globals, r_funcs, r_vals, r_nodes, r_err, fb, fs, fid, tg)
     }
     if c_ret {
-      let ra = tr::na(pc)
+      let ra = base::na(r_image, r_globals, pc)
       rv = 0
       if 0 < ra {
-        rv = tr::nv(fb, fs, ra)
+        rv = base::nv(r_vals, fb, fs, ra)
       }
       dr = 1
     }
     if c_cany {
       if c_call {
-        cs = tr::na(pc)
+        cs = base::na(r_image, r_globals, pc)
       }
       if c_ci {
         # in_a: table id (low 16 bits) and the index node (high 16 bits)
-        let cia = tr::na(pc)
+        let cia = base::na(r_image, r_globals, pc)
         let cit = cia & 65535
-        cs = tr::ctab(cit, tr::nv(fb, fs, cia >> 16))
-        if !(cs < r_globals[G_NFUNC]) {
-          tr::fail("ERR_STATE")
+        cs = tabs::ctab(r_image, r_globals, r_err, cit, base::nv(r_vals, fb, fs, cia >> 16))
+        if !(cs < r_globals[defs::G_NFUNC]) {
+          base::fail(r_globals, r_err, "defs::ERR_STATE")
         }
       }
-      let bn = tr::nbb(pc)
+      let bn = base::nbb(r_image, r_globals, pc)
       ap = bn & 65535
       bp = bn >> 16
-      let pa = r_globals[G_PENDA]
-      let pbv = r_globals[G_PENDB]
+      let pa = r_globals[defs::G_PENDA]
+      let pbv = r_globals[defs::G_PENDB]
       let cbase = cs * 5
       cst = r_funcs[cbase]
       cen = r_funcs[cbase + 1]
       ar = r_funcs[cbase + 4]
       nfb = fb + ((fe - fs) + 65)
-      tr::vneed(nfb + ((cen - cst) + 65))
+      base::vneed(r_vals, nfb + ((cen - cst) + 65))
       let dep = r_globals[G_DEPTH]
       if 4095 < dep {
-        tr::fail("ERR_DEPTH")
+        base::fail(r_globals, r_err, "defs::ERR_DEPTH")
       }
-      let cut = r_globals[G_CUT]
-      r_globals[G_CUT] = tr::bound_cut(cs, dep + 1)
-      if r_globals[G_CUT] < dep + 1 {
-        tr::fail(ERR_CALLS)
+      let cut = r_globals[defs::G_CUT]
+      r_globals[defs::G_CUT] = base::bound_cut(r_globals, r_bound, cs, dep + 1)
+      if r_globals[defs::G_CUT] < dep + 1 {
+        base::fail(r_globals, r_err, defs::ERR_CALLS)
       }
       if 0 < ar {
-        let v0 = tr::nv(fb, fs, ap)
+        let v0 = base::nv(r_vals, fb, fs, ap)
         r_vals[nfb + 0] = v0
       }
       if 1 < ar {
-        let v1 = tr::nv(fb, fs, bp)
+        let v1 = base::nv(r_vals, fb, fs, bp)
         r_vals[nfb + 1] = v1
       }
       if 2 < ar {
-        let v2 = tr::nv(fb, fs, pa)
+        let v2 = base::nv(r_vals, fb, fs, pa)
         r_vals[nfb + 2] = v2
       }
       if 3 < ar {
-        let v3 = tr::nv(fb, fs, pbv)
+        let v3 = base::nv(r_vals, fb, fs, pbv)
         r_vals[nfb + 3] = v3
       }
       let sb = dep * 5
@@ -3197,32 +425,32 @@ fn tr::run() -> i64 {
       fb = nfb + 0
       fid = cs + 0
       pc = cst + 1
-      r_globals["G_PENDA"] = -1
-      r_globals["G_PENDB"] = -1
+      r_globals["defs::G_PENDA"] = -1
+      r_globals["defs::G_PENDB"] = -1
     }
     if c_carg {
-      let xa = tr::na(pc)
-      let xb = tr::nbb(pc)
-      r_globals[G_PENDA] = xa
-      r_globals[G_PENDB] = xb
+      let xa = base::na(r_image, r_globals, pc)
+      let xb = base::nbb(r_image, r_globals, pc)
+      r_globals[defs::G_PENDA] = xa
+      r_globals[defs::G_PENDB] = xb
       pc = pc + 1
     }
     if c_func {
-      tr::fail("ERR_STATE")
+      base::fail(r_globals, r_err, "defs::ERR_STATE")
     }
     if c_exit {
-      tr::exitp(tr::nv(fb, fs, tr::na(pc)))
+      report::exitp(r_out, r_globals, r_stderr, base::nv(r_vals, fb, fs, base::na(r_image, r_globals, pc)))
     }
     if c_fexit {
-      tr::exitp(63)
+      report::exitp(r_out, r_globals, r_stderr, 63)
     }
     if hdm {
-      v = tr::val(fb, fs, pc)
-      tr::setv(fb, fs, pc, v)
+      v = tabs::val(r_image, r_out, r_globals, r_vals, r_regdesc, r_regwords, r_err, r_stderr, r_stdin, r_arg, fb, fs, pc)
+      base::setv(r_vals, fb, fs, pc, v)
       pc = pc + 1
     }
     if unk {
-      tr::unsupported(op, pc)
+      base::unsupported(r_globals, r_err, op, pc)
     }
     if dr == 1 {
       let dq = r_globals[G_DEPTH]
@@ -3240,8 +468,8 @@ fn tr::run() -> i64 {
         let rfe = r_calls[rb + 2]
         let rfb = r_calls[rb + 3]
         let rfid = r_calls[rb + 4]
-        r_globals[G_CUT] = r_calls[OLD_CUTS + dq1]
-        tr::setv(rfb, rfs, rpc, rv)
+        r_globals[defs::G_CUT] = r_calls[OLD_CUTS + dq1]
+        base::setv(r_vals, rfb, rfs, rpc, rv)
         pc = rpc + 1
         fs = rfs + 0
         fe = rfe + 0
@@ -3255,180 +483,10 @@ fn tr::run() -> i64 {
 
 # ---------------------------------------------------------------- stdout buffer and printing
 
-# odecp(v): decimal digits of a non-negative value
-fn tr::odecp(v: i64) -> i64 {
-  if 9 < v {
-    tr::odecp(v / 10)
-  }
-  tr::obyte((v % 10) + 48)
-  return 0
-}
-
-# odec(v): signed decimal; the minimum value is printed from its digits
-fn tr::odec(v: i64) -> i64 {
-  let neg = v < 0
-  if neg {
-    tr::obyte(45)
-    let ismin = v == (-9223372036854775808)
-    if ismin {
-      tr::ostr("K_MAG.off", "K_MAG.len")
-    }
-    if !ismin {
-      tr::odecp(0 - v)
-    }
-  }
-  if !neg {
-    tr::odecp(v)
-  }
-  return 0
-}
-
-# ohex(v, n): low n hex digits of v, most significant first, to the stdout buffer
-fn tr::ohex(v: i64, n: i64) -> i64 {
-  var i = 0
-  i = n
-  loop {
-    break if i < 1
-    let d2 = (v >> ((i - 1) << 2)) & 15
-    let big = 9 < d2
-    let c = d2 + 48
-    if big {
-      tr::obyte(d2 + 87)
-    }
-    if !big {
-      tr::obyte(c)
-    }
-    i = i - 1
-  }
-  return 0
-}
-
 # ---------------------------------------------------------------- entry
 
 # ---------------------------------------------------------------- the driver's report
 
-# report(v): when the first argument is `--report`, write v as 16 hex digits and a newline to the
-# file named by the second argument (region 10 holds the path from 0, the text from 4096)
-fn tr::report(v: i64) -> i64 {
-  var i = 0
-  let have = len(r_err)
-  let want = 4096 + 32
-  if have < want {
-    grow(r_err, want - have)
-  }
-  let z = 0
-  let mx = 4096
-  if !(sys_argv(z, r_err, z, mx) == 8) {
-    return 0
-  }
-  loop {
-    break if !(i < 8)
-    let c = i64(r_err[i])
-    if !(c == i64(d0["K_REPORT.off" + i])) {
-      return 0
-    }
-    i = i + 1
-  }
-  let one = 1
-  let l1 = sys_argv(one, r_err, z, mx)
-  if l1 < 1 {
-    return 0
-  }
-  let flags = 577 + 0
-  let mode = 420 + 0
-  let dir = (-100) + 0
-  let fd = sys_open_at(dir, r_err, z, l1, flags, mode)
-  if fd < 0 {
-    return 0
-  }
-  r_globals[G_ELEN] = 4096
-  tr::ehex(v, 16)
-  tr::eputc(10)
-  sys_write(fd, r_err, 4096, 17)
-  sys_close(fd)
-  r_globals[G_ELEN] = 0
-  return 0
-}
-
-# args(): our arguments after the optional `--report <file>`: the program's stdin file (read into
-# region 12; `-` is empty) and the program's arguments
-fn tr::args() -> i64 {
-  var b
-  var i
-  var fd
-  var off
-  var n
-  var same
-  b = 0
-  i = 0
-  fd = 0
-  off = 0
-  n = 0
-  same = 1
-  r_globals[G_SLEN] = 0
-  r_globals[G_SPOS] = 0
-  let argc = sys_argc()
-  let z = 0
-  let cap = 1048576
-  let need = cap - len(r_arg)
-  if 0 < need {
-    grow(r_arg, need)
-  }
-  if sys_argv(z, r_arg, z, cap) == 8 {
-    loop {
-      break if !(i < 8)
-      let ci = i64(r_arg[i])
-      if !(ci == i64(d0["K_REPORT.off" + i])) {
-        same = 0
-      }
-      i = i + 1
-    }
-    if same == 1 {
-      b = 2
-    }
-  }
-  let none = argc < b
-  if none || (argc == b) {
-    r_globals[G_ABASE] = argc
-    r_globals[G_NARG] = 0
-    return 0
-  }
-  let ab = b + 1
-  let nar = argc - ab
-  r_globals[G_ABASE] = ab
-  r_globals[G_NARG] = nar
-  let l1 = sys_argv(b, r_arg, z, cap)
-  if l1 == 1 {
-    if i64(r_arg[0]) == 45 {
-      return 0
-    }
-  }
-  let flags = 0
-  let mode = 0
-  let dir = -100
-  fd = sys_open_at(dir, r_arg, z, l1, flags, mode) + 0
-  let neg = fd < 0
-  if neg || (l1 < 1) {
-    r_globals[G_ELEN] = 0
-    tr::emsg("K_ERR_STDIN.off", "K_ERR_STDIN.len")
-    tr::eputc(10)
-    sys_write(2, r_err, 0, r_globals[G_ELEN])
-    sys_exit(2)
-  }
-  loop {
-    let l2 = len(r_stdin)
-    let need2 = off + 65536
-    if l2 < need2 {
-      grow(r_stdin, need2 - l2)
-    }
-    n = sys_read(fd, r_stdin, off, 65536)
-    break if n < 1
-    off = off + n
-  }
-  sys_close(fd)
-  r_globals[G_SLEN] = off
-  return 0
-}
 # main(): the tier0 driver. Reads the program from stdin, checks its magic, fills the header words,
 # scans and runs it, then writes the result as the rul driver expects it.
 entry fn tr::main() -> i64 {
@@ -3450,99 +508,99 @@ entry fn tr::main() -> i64 {
     off = off + n
   }
   r_globals[G_ILEN] = off
-  tr::args()
-  let magic = tr::in32(0)
+  report::args(r_globals, r_err, r_stdin, r_arg)
+  let magic = base::in32(r_image, 0)
   if !(magic == 5002578) {
-    r_globals[G_ELEN] = 0
-    tr::emsg(K_ERR_RL.off, K_ERR_RL.len)
-    tr::eputc(10)
-    let en = r_globals[G_ELEN]
+    r_globals[defs::G_ELEN] = 0
+    base::emsg(r_globals, r_err, K_ERR_RL.off, K_ERR_RL.len)
+    base::eputc(r_globals, r_err, 10)
+    let en = r_globals[defs::G_ELEN]
     sys_write(2, r_err, 0, en)
     sys_exit(1)
   }
-  let na = tr::in32(24)
-  let np = tr::in32(28)
-  let nn = tr::in32(32)
-  let out = tr::in32(36)
-  let cl = tr::in32(16)
-  let ch = tr::in32(20)
+  let na = base::in32(r_image, 24)
+  let np = base::in32(r_image, 28)
+  let nn = base::in32(r_image, 32)
+  let out = base::in32(r_image, 36)
+  let cl = base::in32(r_image, 16)
+  let ch = base::in32(r_image, 20)
   let csh = ch << 32
   let cap = cl | csh
   let pa16 = na << 4
   let proofs = 64 + pa16
   let p16 = np << 4
   let nodes = proofs + p16
-  r_globals[G_PROOFS] = proofs
-  r_globals[G_NODES] = nodes
-  r_globals[G_NP] = np
-  r_globals[G_NN] = nn
+  r_globals[defs::G_PROOFS] = proofs
+  r_globals[defs::G_NODES] = nodes
+  r_globals[defs::G_NP] = np
+  r_globals[defs::G_NN] = nn
   r_globals[G_OUT] = out
-  r_globals[G_CAP] = cap
-  r_globals[G_OLEN] = 0
-  tr::scan()
-  r_globals[G_OUTSLOT] = -1
-  tr::rinit()
+  r_globals[defs::G_CAP] = cap
+  r_globals[defs::G_OLEN] = 0
+  report::scan(r_image, r_globals, r_funcs, r_calls, r_nodes, r_scan, r_err)
+  r_globals[defs::G_OUTSLOT] = -1
+  base::rinit(r_image, r_globals, r_regdesc, r_regwords, r_err, r_stdin, r_bound)
   tr::run()
-  let nf = r_globals[G_NFUNC]
+  let nf = r_globals[defs::G_NFUNC]
   let hasf = 0 < nf
   if hasf {
     v = r_globals[G_RESULT]
   }
   if !hasf {
-    v = tr::nv(0, 0, out)
+    v = base::nv(r_vals, 0, 0, out)
   }
   # the report for the `rul` driver (`tier0 --report <file> ...`): the result bits as 16 hex digits
   # and a newline, written to <file> only on a normal return (never after SysExit)
-  tr::report(v)
+  report::report(r_globals, r_err, v)
   let osio = cap & 1520
   let noos0 = osio == 0
-  let outs = r_globals[G_OUTSLOT]
+  let outs = r_globals[defs::G_OUTSLOT]
   let noout = outs == -1
   let noos = noos0 && noout
   if noos {
-    let ln = tr::nlane(out)
+    let ln = base::nlane(r_image, r_globals, out)
     let el = ln >> 4
     let ki = el == 2
     if ki {
-      tr::ostr(K_OUT_I64.off, K_OUT_I64.len)
-      tr::odec(v)
+      base::ostr(r_out, r_globals, K_OUT_I64.off, K_OUT_I64.len)
+      report::odec(r_out, r_globals, v)
     }
     let ku = el == 5
     if ku {
-      tr::ostr(K_OUT_U8.off, K_OUT_U8.len)
-      tr::odec(v)
+      base::ostr(r_out, r_globals, K_OUT_U8.off, K_OUT_U8.len)
+      report::odec(r_out, r_globals, v)
     }
     let kb = el == 3
     if kb {
-      tr::ostr(K_OUT_BOOL.off, K_OUT_BOOL.len)
+      base::ostr(r_out, r_globals, K_OUT_BOOL.off, K_OUT_BOOL.len)
       let vb = v == 0
       let vbn = !vb
       if vbn {
-        tr::ostr(K_TRUE.off, K_TRUE.len)
+        base::ostr(r_out, r_globals, K_TRUE.off, K_TRUE.len)
       }
       if vb {
-        tr::ostr(K_FALSE.off, K_FALSE.len)
+        base::ostr(r_out, r_globals, K_FALSE.off, K_FALSE.len)
       }
     }
     let kf = el == 1
     if kf {
-      tr::ostr(K_OUT_F64.off, K_OUT_F64.len)
+      base::ostr(r_out, r_globals, K_OUT_F64.off, K_OUT_F64.len)
     }
     let kany = ki || ku
     let kall0 = kany || kb
     let kall = kall0 || kf
     if kall {
-      tr::ostr(K_BITS.off, K_BITS.len)
-      tr::ohex(v, 16)
-      tr::ostr(K_CLOSE.off, K_CLOSE.len)
+      base::ostr(r_out, r_globals, K_BITS.off, K_BITS.len)
+      report::ohex(r_out, r_globals, v, 16)
+      base::ostr(r_out, r_globals, K_CLOSE.off, K_CLOSE.len)
     }
   }
   let hasout = !noout
   if hasout {
-    tr::routput()
+    io::routput(r_out, r_globals, r_regdesc, r_regwords)
   }
-  tr::oflush()
-  tr::eflush()
+  report::oflush(r_out, r_globals)
+  report::eflush(r_globals, r_stderr)
   sys_exit(0)
   return 0
 }

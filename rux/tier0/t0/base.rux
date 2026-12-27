@@ -1,0 +1,865 @@
+# rux/tier0/t0/base.rux: the state of tier0.rux: image bytes, node and proof fields, frames and errors, value opcodes, the stdout
+# and stderr of the program, region descriptors, files and the clock.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use t0.defs
+
+const G_HEAP = 11
+const ERR_REGION = 5
+
+data d0 {
+K_ERR_OP = "ERR unsupported opcode "
+K_AT = " at node "
+K_ERR_NOVAL = "rux: recv_val: no value was received (the channel was empty or closed)\x0a"
+K_E_PRE = "Error: "
+K_E_DIV = "integer division or remainder error at node #"
+K_E_LOOP = "loop bound exceeded at Loop node #"
+K_E_LIMIT = ": back-edge limit "
+K_E_EXH = " exhausted"
+K_E_DEPTH = "call stack guard exceeded"
+K_E_CALLS = "call depth bound exceeded at Call node #"
+K_E_CALLS2 = ": more calls on the stack than an @depth(N) allows"
+K_E_STATE = "invalid operand state at node #"
+K_E_REGION = "region allocation or length constraint failed for slot #"
+K_E_BOUNDS = "region bounds out of range at node #"
+K_E_SLOT = " (slot #"
+K_E_IDX = "): index="
+K_E_LEN = ", len="
+K_E_CAST = "float-to-integer cast out of range at node #"
+K_E_CONST = "const data load out of bounds at node #"
+K_E_SEG = " (seg #"
+K_E_SEGLEN = ", seg_len="
+K_E_ICALL = "indirect call index out of bounds at node #"
+K_E_TABLE = " (table #"
+K_E_ENTRY = ", entry_count="
+K_MAG = "9223372036854775808"
+}
+
+fn in8(r_image: region u8, p0: i64) -> i64 {
+  return i64(r_image[p0])
+}
+
+fn in16(r_image: region u8, p0: i64) -> i64 {
+  let lo = in8(r_image, p0)
+  return lo | (in8(r_image, p0 + 1) << 8)
+}
+
+fn in32(r_image: region u8, p0: i64) -> i64 {
+  let lo = in16(r_image, p0)
+  return lo | (in16(r_image, p0 + 2) << 16)
+}
+
+# absolute byte offset of node `i`
+fn nbase(r_globals: region i64, p0: i64) -> i64 {
+  let n = r_globals[defs::G_NODES]
+  return n + (p0 << 4)
+}
+
+fn nop(r_image: region u8, r_globals: region i64, p0: i64) -> i64 {
+  return in8(r_image, nbase(r_globals, p0))
+}
+
+# lane byte: high nibble element (1 f64, 2 i64, 3 mask, 5 u8), low nibble width
+fn nlane(r_image: region u8, r_globals: region i64, p0: i64) -> i64 {
+  return in8(r_image, nbase(r_globals, p0) + 1)
+}
+
+fn npidx(r_image: region u8, r_globals: region i64, p0: i64) -> i64 {
+  return in8(r_image, nbase(r_globals, p0) + 3)
+}
+
+# in_a: u32 at +8
+fn na(r_image: region u8, r_globals: region i64, p0: i64) -> i64 {
+  return in32(r_image, nbase(r_globals, p0) + 8)
+}
+
+# in_b: u32 at +12
+fn nbb(r_image: region u8, r_globals: region i64, p0: i64) -> i64 {
+  return in32(r_image, nbase(r_globals, p0) + 12)
+}
+
+# ConstI64 value of node `i`: in_a low half, in_b high half
+fn nconst(r_image: region u8, r_globals: region i64, p0: i64) -> i64 {
+  let lo = na(r_image, r_globals, p0)
+  return lo | (nbb(r_image, r_globals, p0) << 32)
+}
+
+# proof entry `k` (0-based) field f: 0 rule, 1 target, 2 lo, 3 hi, 4 witness
+fn pf(r_image: region u8, r_globals: region i64, p0: i64, p1: i64) -> i64 {
+  var r = 0
+  r = 0
+  let pb = r_globals[defs::G_PROOFS]
+  let base = pb + (p0 << 4)
+  if p1 == 0 {
+    r = in16(r_image, base)
+  }
+  if p1 == 1 {
+    let o2 = base + 2
+    r = in16(r_image, o2)
+  }
+  if 1 < p1 {
+    let o4 = (base + (p1 << 2)) - 4
+    r = in32(r_image, o4)
+  }
+  return r
+}
+
+# nv(fb, fs, r): value of the operand `r` of a node of the frame at base `fb`. Operands inside a
+# function body are relative to its first node (`fs` is unused; a top-level program has fs = 0)
+fn nv(r_vals: region i64, fb: i64, fs: i64, r: i64) -> i64 {
+  return r_vals[fb + (r + 64)]
+}
+
+# setv(fb, fs, j, v): store `v` as the value of node `j`
+fn setv(r_vals: region i64, fb: i64, fs: i64, j: i64, v: i64) -> i64 {
+  r_vals[fb + ((j - fs) + 64)] = v
+  return 0
+}
+
+# grow the value stack so that words below `need` exist
+fn vneed(r_vals: region i64, p0: i64) -> i64 {
+  var len = 0
+  len = len(r_vals)
+  if len < p0 {
+    grow(r_vals, (p0 - len) + 4096)
+  }
+  return 0
+}
+
+# eputc(b): append one byte to the stderr buffer (region 10)
+fn eputc(r_globals: region i64, r_err: region u8, p0: i64) -> i64 {
+  var p = 0
+  p = r_globals[defs::G_ELEN]
+  if !(p < len(r_err)) {
+    grow(r_err, 4096)
+  }
+  r_err[p] = truncate_u8(p0)
+  r_globals[defs::G_ELEN] = p + 1
+  return 0
+}
+
+# emsg(off, len): append constant data bytes to the stderr buffer
+fn emsg(r_globals: region i64, r_err: region u8, off: i64, len: i64) -> i64 {
+  var i = 0
+  i = 0
+  loop {
+    break if i == len
+    eputc(r_globals, r_err, i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# edec(v): signed decimal to the stderr buffer
+fn edec(r_globals: region i64, r_err: region u8, v: i64) -> i64 {
+  if v < 0 {
+    eputc(r_globals, r_err, 45)
+    if v == (-9223372036854775808) {
+      emsg(r_globals, r_err, "K_MAG.off", "K_MAG.len")
+      return 0
+    }
+    edec(r_globals, r_err, 0 - v)
+    return 0
+  }
+  if 9 < v {
+    edec(r_globals, r_err, v / 10)
+  }
+  eputc(r_globals, r_err, (v % 10) + 48)
+  return 0
+}
+
+# fail(code): report a runtime error the way `rul run --tier0` does (src/engine.rs ExecError) and
+# exit 1. The node is G_ENODE (set by tr::run for every node); the other numbers are G_E1..G_E3:
+# loop (header node, bound), region (slot), bounds (slot, index, length), const data (segment,
+# index, length), indirect call (table, index, entry count).
+fn fail(r_globals: region i64, r_err: region u8, code: i64) -> i64 {
+  r_globals[defs::G_ELEN] = 0
+  emsg(r_globals, r_err, "K_E_PRE.off", "K_E_PRE.len")
+  if code == defs::ERR_DIV {
+    emsg(r_globals, r_err, "K_E_DIV.off", "K_E_DIV.len")
+    edec(r_globals, r_err, r_globals[defs::G_ENODE])
+  }
+  if code == defs::ERR_LOOP {
+    emsg(r_globals, r_err, "K_E_LOOP.off", "K_E_LOOP.len")
+    edec(r_globals, r_err, r_globals[defs::G_E1])
+    emsg(r_globals, r_err, "K_E_LIMIT.off", "K_E_LIMIT.len")
+    edec(r_globals, r_err, r_globals[defs::G_E2])
+    emsg(r_globals, r_err, "K_E_EXH.off", "K_E_EXH.len")
+  }
+  if code == defs::ERR_DEPTH {
+    emsg(r_globals, r_err, "K_E_DEPTH.off", "K_E_DEPTH.len")
+  }
+  if code == defs::ERR_CALLS {
+    emsg(r_globals, r_err, "K_E_CALLS.off", "K_E_CALLS.len")
+    edec(r_globals, r_err, r_globals[defs::G_ENODE])
+    emsg(r_globals, r_err, "K_E_CALLS2.off", "K_E_CALLS2.len")
+  }
+  if code == "ERR_REGION" {
+    emsg(r_globals, r_err, "K_E_REGION.off", "K_E_REGION.len")
+    edec(r_globals, r_err, r_globals[defs::G_E1])
+  }
+  if code == defs::ERR_BOUNDS {
+    emsg(r_globals, r_err, "K_E_BOUNDS.off", "K_E_BOUNDS.len")
+    edec(r_globals, r_err, r_globals[defs::G_ENODE])
+    emsg(r_globals, r_err, "K_E_SLOT.off", "K_E_SLOT.len")
+    edec(r_globals, r_err, r_globals[defs::G_E1])
+    emsg(r_globals, r_err, "K_E_IDX.off", "K_E_IDX.len")
+    edec(r_globals, r_err, r_globals[defs::G_E2])
+    emsg(r_globals, r_err, "K_E_LEN.off", "K_E_LEN.len")
+    edec(r_globals, r_err, r_globals[defs::G_E3])
+  }
+  if code == defs::ERR_CAST {
+    emsg(r_globals, r_err, "K_E_CAST.off", "K_E_CAST.len")
+    edec(r_globals, r_err, r_globals[defs::G_ENODE])
+  }
+  # const data (seg G_E1, index G_E2, length G_E3) and indirect call (table, index, entry count)
+  let cd = code == defs::ERR_CONST
+  let ic = code == defs::ERR_ICALL
+  if cd || ic {
+    if cd {
+      emsg(r_globals, r_err, "K_E_CONST.off", "K_E_CONST.len")
+    }
+    if ic {
+      emsg(r_globals, r_err, "K_E_ICALL.off", "K_E_ICALL.len")
+    }
+    edec(r_globals, r_err, r_globals[defs::G_ENODE])
+    if cd {
+      emsg(r_globals, r_err, "K_E_SEG.off", "K_E_SEG.len")
+    }
+    if ic {
+      emsg(r_globals, r_err, "K_E_TABLE.off", "K_E_TABLE.len")
+    }
+    edec(r_globals, r_err, r_globals[defs::G_E1])
+    emsg(r_globals, r_err, "K_E_IDX.off", "K_E_IDX.len")
+    edec(r_globals, r_err, r_globals[defs::G_E2])
+    if cd {
+      emsg(r_globals, r_err, "K_E_SEGLEN.off", "K_E_SEGLEN.len")
+    }
+    if ic {
+      emsg(r_globals, r_err, "K_E_ENTRY.off", "K_E_ENTRY.len")
+    }
+    edec(r_globals, r_err, r_globals[defs::G_E3])
+  }
+  if code == defs::ERR_STATE {
+    emsg(r_globals, r_err, "K_E_STATE.off", "K_E_STATE.len")
+    edec(r_globals, r_err, r_globals[defs::G_ENODE])
+  }
+  eputc(r_globals, r_err, 10)
+  sys_write(2, r_err, 0, r_globals[defs::G_ELEN])
+  sys_exit(1)
+  return 0
+}
+
+# ehex(v, n): hex digits of v to the stderr buffer
+fn ehex(r_globals: region i64, r_err: region u8, v: i64, n: i64) -> i64 {
+  var i = 0
+  i = n
+  loop {
+    break if i < 1
+    let d2 = (v >> ((i - 1) << 2)) & 15
+    let big = 9 < d2
+    let c = d2 + 48
+    if big {
+      eputc(r_globals, r_err, d2 + 87)
+    }
+    if !big {
+      eputc(r_globals, r_err, c)
+    }
+    i = i - 1
+  }
+  return 0
+}
+
+# unsupported(op, pc): an opcode without an implementation (exit 2, as the x86_64 backend)
+fn noval(r_globals: region i64, r_err: region u8) -> i64 {
+  emsg(r_globals, r_err, "K_ERR_NOVAL.off", "K_ERR_NOVAL.len")
+  sys_write(2, r_err, 0, r_globals[defs::G_ELEN])
+  sys_exit(2)
+  return 0
+}
+
+fn unsupported(r_globals: region i64, r_err: region u8, op: i64, pc: i64) -> i64 {
+  emsg(r_globals, r_err, "K_ERR_OP.off", "K_ERR_OP.len")
+  ehex(r_globals, r_err, op, 2)
+  emsg(r_globals, r_err, "K_AT.off", "K_AT.len")
+  ehex(r_globals, r_err, pc, 8)
+  eputc(r_globals, r_err, 10)
+  sys_write(2, r_err, 0, r_globals[defs::G_ELEN])
+  sys_exit(2)
+  return 0
+}
+
+# obyte(b): append one byte to the stdout buffer (region 1); the buffer is written at the end
+fn obyte(r_out: region u8, r_globals: region i64, p0: i64) -> i64 {
+  var p = 0
+  p = r_globals[defs::G_OLEN]
+  if !(p < len(r_out)) {
+    grow(r_out, 4096)
+  }
+  r_out[p] = truncate_u8(p0)
+  r_globals[defs::G_OLEN] = p + 1
+  return 0
+}
+
+# ostr(off, len): append constant data bytes to the stdout buffer
+fn ostr(r_out: region u8, r_globals: region i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  i = 0
+  loop {
+    break if i == len
+    obyte(r_out, r_globals, i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# serrb(b): append one byte to the stderr buffer of the interpreted program (region 11)
+fn serrb(r_globals: region i64, r_stderr: region u8, p0: i64) -> i64 {
+  var p = 0
+  p = r_globals[defs::G_SERR]
+  if !(p < len(r_stderr)) {
+    grow(r_stderr, 4096)
+  }
+  r_stderr[p] = truncate_u8(p0)
+  r_globals[defs::G_SERR] = p + 1
+  return 0
+}
+
+fn dget(r_regdesc: region i64, p0: i64, p1: i64) -> i64 {
+  return r_regdesc[(p0 * 8) + p1]
+}
+
+fn dset(r_regdesc: region i64, p0: i64, p1: i64, p2: i64) -> i64 {
+  r_regdesc[(p0 * 8) + p1] = p2
+  return 0
+}
+
+# rchk(slot): the slot must be declared by the program (else the region access fails)
+fn rchk(r_globals: region i64, r_regdesc: region i64, r_err: region u8, slot: i64) -> i64 {
+  if dget(r_regdesc, slot, 7) == 0 {
+    r_globals[defs::G_E1] = slot
+    fail(r_globals, r_err, "ERR_REGION")
+  }
+  return 0
+}
+
+# halloc(n): base of `n` fresh words in the region heap (region 8); the heap is never reused
+fn halloc(r_globals: region i64, r_regwords: region i64, n: i64) -> i64 {
+  let base = r_globals[G_HEAP]
+  let nh = base + n
+  r_globals[G_HEAP] = nh
+  let len = len(r_regwords)
+  if len < nh {
+    grow(r_regwords, (nh - len) + 4096)
+  }
+  return base
+}
+
+# hzero(base, n): zero `n` heap words from `base`
+fn hzero(r_regwords: region i64, base: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < n)
+    r_regwords[base + i] = 0
+    i = i + 1
+  }
+  return 0
+}
+
+# rnew(slot, n): RegionNew
+fn rnew(r_globals: region i64, r_regdesc: region i64, r_regwords: region i64, r_err: region u8, slot: i64, n: i64) -> i64 {
+  rchk(r_globals, r_regdesc, r_err, slot)
+  let mn = dget(r_regdesc, slot, 3)
+  let mx = dget(r_regdesc, slot, 4)
+  if n < mn {
+    r_globals[defs::G_E1] = slot
+    fail(r_globals, r_err, "ERR_REGION")
+  }
+  if mx < n {
+    r_globals[defs::G_E1] = slot
+    fail(r_globals, r_err, "ERR_REGION")
+  }
+  if dget(r_regdesc, slot, 2) < n {
+    dset(r_regdesc, slot, 0, halloc(r_globals, r_regwords, n))
+    dset(r_regdesc, slot, 2, n)
+  }
+  hzero(r_regwords, dget(r_regdesc, slot, 0), n)
+  dset(r_regdesc, slot, 1, n)
+  return 0
+}
+
+# rgrow(slot, add): RegionGrow, returns the new length
+fn rgrow(r_globals: region i64, r_regdesc: region i64, r_regwords: region i64, r_err: region u8, slot: i64, add: i64) -> i64 {
+  var nl
+  var nc
+  var len
+  var i
+  nl = 0
+  nc = 0
+  len = 0
+  i = 0
+  rchk(r_globals, r_regdesc, r_err, slot)
+  len = dget(r_regdesc, slot, 1)
+  if add < 0 {
+    r_globals[defs::G_E1] = slot
+    fail(r_globals, r_err, "ERR_REGION")
+  }
+  nl = len + add
+  let mn = dget(r_regdesc, slot, 3)
+  let mx = dget(r_regdesc, slot, 4)
+  if nl < mn {
+    r_globals[defs::G_E1] = slot
+    fail(r_globals, r_err, "ERR_REGION")
+  }
+  if mx < nl {
+    r_globals[defs::G_E1] = slot
+    fail(r_globals, r_err, "ERR_REGION")
+  }
+  let cap = dget(r_regdesc, slot, 2)
+  if cap < nl {
+    nc = cap * 2
+    if nc < nl {
+      nc = nl + 0
+    }
+    let nb = halloc(r_globals, r_regwords, nc)
+    let old = dget(r_regdesc, slot, 0)
+    i = 0
+    loop {
+      break if !(i < len)
+      let src = old + i
+      let dst = nb + i
+      r_regwords[dst] = r_regwords[src]
+      i = i + 1
+    }
+    dset(r_regdesc, slot, 0, nb)
+    dset(r_regdesc, slot, 2, nc)
+  }
+  hzero(r_regwords, dget(r_regdesc, slot, 0) + len, add)
+  dset(r_regdesc, slot, 1, nl)
+  return nl
+}
+
+# rload(slot, idx) and rstore(slot, idx, v)
+fn rload(r_globals: region i64, r_regdesc: region i64, r_regwords: region i64, r_err: region u8, slot: i64, idx: i64) -> i64 {
+  var v = 0
+  rchk(r_globals, r_regdesc, r_err, slot)
+  let len = dget(r_regdesc, slot, 1)
+  let neg = idx < 0
+  r_globals[defs::G_E1] = slot
+  r_globals[defs::G_E2] = idx
+  r_globals[defs::G_E3] = len
+  if neg {
+    fail(r_globals, r_err, defs::ERR_BOUNDS)
+  }
+  if !(idx < len) {
+    fail(r_globals, r_err, defs::ERR_BOUNDS)
+  }
+  v = r_regwords[dget(r_regdesc, slot, 0) + idx]
+  return v
+}
+
+fn rstore(r_globals: region i64, r_regdesc: region i64, r_regwords: region i64, r_err: region u8, p0: i64, p1: i64, p2: i64) -> i64 {
+  rchk(r_globals, r_regdesc, r_err, p0)
+  let len = dget(r_regdesc, p0, 1)
+  let neg = p1 < 0
+  r_globals[defs::G_E1] = p0
+  r_globals[defs::G_E2] = p1
+  r_globals[defs::G_E3] = len
+  if neg {
+    fail(r_globals, r_err, defs::ERR_BOUNDS)
+  }
+  if !(p1 < len) {
+    fail(r_globals, r_err, defs::ERR_BOUNDS)
+  }
+  r_regwords[dget(r_regdesc, p0, 0) + p1] = p2
+  return 0
+}
+
+# rfree(slot): RegionFree and RegionDrop release the words
+fn rfree(r_globals: region i64, r_regdesc: region i64, r_err: region u8, slot: i64) -> i64 {
+  rchk(r_globals, r_regdesc, r_err, slot)
+  dset(r_regdesc, slot, 0, 0)
+  dset(r_regdesc, slot, 1, 0)
+  dset(r_regdesc, slot, 2, 0)
+  return 0
+}
+
+# rmove(src, dst): RegionMove hands the storage of `src` to `dst`
+fn rmove(r_globals: region i64, r_regdesc: region i64, r_err: region u8, src: i64, dst: i64) -> i64 {
+  if src == dst {
+    r_globals[defs::G_E1] = src
+    fail(r_globals, r_err, "ERR_REGION")
+  }
+  rchk(r_globals, r_regdesc, r_err, src)
+  rchk(r_globals, r_regdesc, r_err, dst)
+  let b = dget(r_regdesc, src, 0)
+  let l = dget(r_regdesc, src, 1)
+  let c = dget(r_regdesc, src, 2)
+  dset(r_regdesc, dst, 0, b)
+  dset(r_regdesc, dst, 1, l)
+  dset(r_regdesc, dst, 2, c)
+  dset(r_regdesc, src, 0, 0)
+  dset(r_regdesc, src, 1, 0)
+  dset(r_regdesc, src, 2, 0)
+  return 0
+}
+
+# sfill(base, pos, n): copy n stdin bytes from position pos to the heap words at base
+fn sfill(r_regwords: region i64, r_stdin: region u8, base: i64, pos: i64, n: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < n)
+    let w = i64(r_stdin[pos + k])
+    r_regwords[base + k] = w
+    k = k + 1
+  }
+  return 0
+}
+
+# span(slot, off, len): the u8 region slice checks of SysArgv and SysRead (src/engine.rs
+# `check_region_slice_bounds`); returns the heap base of the region
+fn span(r_globals: region i64, r_regdesc: region i64, r_err: region u8, slot: i64, off: i64, len: i64) -> i64 {
+  rchk(r_globals, r_regdesc, r_err, slot)
+  if !(dget(r_regdesc, slot, 5) == 5) {
+    fail(r_globals, r_err, defs::ERR_STATE)
+  }
+  let rlen = dget(r_regdesc, slot, 1)
+  let oneg = off < 0
+  let lneg = len < 0
+  let ol = off + len
+  let oob = rlen < ol
+  if (oneg || lneg) || oob {
+    r_globals[defs::G_E1] = slot
+    r_globals[defs::G_E2] = ol
+    r_globals[defs::G_E3] = rlen
+    if lneg {
+      r_globals[defs::G_E2] = len
+    }
+    if oneg {
+      r_globals[defs::G_E2] = off
+    }
+    fail(r_globals, r_err, defs::ERR_BOUNDS)
+  }
+  return dget(r_regdesc, slot, 0)
+}
+
+fn bound_set(r_bound: region i64, fid: i64, n: i64) -> i64 {
+  let len = len(r_bound)
+  if !(fid < len) {
+    grow(r_bound, fid + 1 - len)
+  }
+  r_bound[fid] = n
+  return 0
+}
+
+fn bound_cut(r_globals: region i64, r_bound: region i64, fid: i64, frame: i64) -> i64 {
+  let cut = r_globals[defs::G_CUT]
+  if fid < len(r_bound) {
+    let last = frame + r_bound[fid] - 1
+    if 0 < r_bound[fid] && last < cut {
+      return last
+    }
+  }
+  return cut
+}
+
+# rinit(): declare the regions of the program (RegionDecl proofs); the minimum length is zeroed
+fn rinit(r_image: region u8, r_globals: region i64, r_regdesc: region i64, r_regwords: region i64, r_err: region u8, r_stdin: region u8, r_bound: region i64) -> i64 {
+  var k
+  var np
+  var sl
+  var mn
+  var mx
+  var w
+  var el
+  var ro
+  var nb
+  np = r_globals[defs::G_NP]
+  k = 0
+  loop {
+    break if k == np
+    if pf(r_image, r_globals, k, 0) == 15 {
+      bound_set(r_bound, pf(r_image, r_globals, k, 1), pf(r_image, r_globals, k, 3))
+    }
+    if pf(r_image, r_globals, k, 0) == 6 {
+      sl = pf(r_image, r_globals, k, 1)
+      mn = pf(r_image, r_globals, k, 2)
+      mx = pf(r_image, r_globals, k, 3)
+      w = pf(r_image, r_globals, k, 4)
+      el = w & 255
+      ro = (w >> 8) & 255
+      dset(r_regdesc, sl, 7, 1)
+      dset(r_regdesc, sl, 3, mn)
+      dset(r_regdesc, sl, 4, mx)
+      dset(r_regdesc, sl, 5, el)
+      dset(r_regdesc, sl, 6, ro)
+      let isin = ro == 1
+      if isin {
+        # the Input region holds the whole stdin, which SysRead(0) then sees as read
+        mn = r_globals[defs::G_SLEN]
+        if mx < mn {
+          r_globals[defs::G_E1] = sl
+          fail(r_globals, r_err, "ERR_REGION")
+        }
+        r_globals[defs::G_SPOS] = mn
+      }
+      nb = halloc(r_globals, r_regwords, mn)
+      dset(r_regdesc, sl, 0, nb)
+      dset(r_regdesc, sl, 1, mn)
+      dset(r_regdesc, sl, 2, mn)
+      if isin {
+        sfill(r_regwords, r_stdin, nb, 0, mn)
+      }
+      if ro == 2 {
+        r_globals[defs::G_OUTSLOT] = sl
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# g13(): region 13 (scratch bytes) holds 1 MiB
+fn g13(r_arg: region u8) -> i64 {
+  let need = 1048576 - len(r_arg)
+  if 0 < need {
+    grow(r_arg, need)
+  }
+  return 0
+}
+
+# to13(base, n): heap words base.. (bytes) to region 13 [0, n)
+fn to13(r_regwords: region i64, r_arg: region u8, base: i64, n: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < n)
+    r_arg[k] = truncate_u8(r_regwords[base + k])
+    k = k + 1
+  }
+  return 0
+}
+
+# from13(base, n): region 13 [0, n) to heap words base..
+fn from13(r_regwords: region i64, r_arg: region u8, base: i64, n: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < n)
+    let w = i64(r_arg[k])
+    r_regwords[base + k] = w
+    k = k + 1
+  }
+  return 0
+}
+
+# fdi(fd): what Tier 0 knows of descriptor `fd` (0 when it is not an open one of 3..1023)
+fn fdi(r_globals: region i64, fd: i64) -> i64 {
+  var r = 0
+  let lo = 2 < fd
+  if lo && (fd < 1024) {
+    r = r_globals[fd + defs::FDT]
+  }
+  return r
+}
+
+# pathok(base, len): validate_path_bytes: 0, or -ENOENT (empty), -ENAMETOOLONG, -EINVAL (a NUL)
+fn pathok(r_regwords: region i64, base: i64, len: i64) -> i64 {
+  var r
+  var k
+  r = 0
+  k = 0
+  if len == 0 {
+    return -2
+  }
+  if 4095 < len {
+    return -36
+  }
+  loop {
+    break if !(k < len)
+    if r_regwords[base + k] == 0 {
+      r = -22
+    }
+    k = k + 1
+  }
+  return r
+}
+
+# dres(dirfd, base): resolve_path: 0 when the path (heap words at `base`) is absolute or relative to
+# the working directory or an open directory; -EBADF or -ENOTDIR otherwise
+fn dres(r_globals: region i64, r_regwords: region i64, dirfd: i64, base: i64) -> i64 {
+  if r_regwords[base] == 47 {
+    return 0
+  }
+  if dirfd == (-100) {
+    return 0
+  }
+  if dirfd < 0 {
+    return -9
+  }
+  if dirfd < 3 {
+    return -20
+  }
+  let inf = fdi(r_globals, dirfd)
+  if inf == 0 {
+    return -9
+  }
+  if (inf & 1) == 0 {
+    return -20
+  }
+  if (inf & 2) == 0 {
+    return -20
+  }
+  return 0
+}
+
+# sysopen(fb, fs, pc): SysOpenAt(dirfd, slot) with the CallArg (path offset, length, flags, mode)
+fn sysopen(r_image: region u8, r_globals: region i64, r_vals: region i64, r_regdesc: region i64, r_regwords: region i64, r_err: region u8, r_arg: region u8, fb: i64, fs: i64, pc: i64) -> i64 {
+  var r = 0
+  let pa = r_globals[defs::G_PENDA]
+  let pb = r_globals[defs::G_PENDB]
+  r_globals[defs::G_PENDA] = -1
+  r_globals[defs::G_PENDB] = -1
+  if pa < 0 {
+    fail(r_globals, r_err, defs::ERR_STATE)
+  }
+  let a = na(r_image, r_globals, pc)
+  let sl = nbb(r_image, r_globals, pc)
+  let dirfd = nv(r_vals, fb, fs, a)
+  let offr = pa & 65535
+  let lenr = pa >> 16
+  let flr = pb & 65535
+  let mdr = pb >> 16
+  let off = nv(r_vals, fb, fs, offr)
+  let len = nv(r_vals, fb, fs, lenr)
+  let fl = nv(r_vals, fb, fs, flr)
+  let md = nv(r_vals, fb, fs, mdr)
+  let pbase = span(r_globals, r_regdesc, r_err, sl, off, len) + off
+  let acc = fl & 3
+  let badf = !((fl & 593603) == fl)
+  if badf || (acc == 3) {
+    return -22
+  }
+  let cap = r_globals[defs::G_CAP]
+  let rd0 = acc == 0
+  let rw = acc == 2
+  let wo = acc == 1
+  let nr = rd0 || rw
+  let cwb = 0 < (fl & 1600)
+  let nw = (wo || rw) || cwb
+  if nr && ((cap & 16) == 0) {
+    return -1
+  }
+  if nw && ((cap & 32) == 0) {
+    return -1
+  }
+  let pv = pathok(r_regwords, pbase, len)
+  if pv < 0 {
+    return pv
+  }
+  let no = r_globals[defs::G_NOPEN]
+  if 1020 < no {
+    return -24
+  }
+  let dv = dres(r_globals, r_regwords, dirfd, pbase)
+  if dv < 0 {
+    return dv
+  }
+  g13(r_arg)
+  to13(r_regwords, r_arg, pbase, len)
+  let z = 0
+  let fd = sys_open_at(dirfd, r_arg, z, len, fl, md)
+  r = fd + 0
+  if (-1) < fd {
+    let o64 = 64
+    let st = sys_fstat(fd, r_globals, o64)
+    let d2 = i64((r_globals[65] & 61440) == 16384) << 1
+    let r2 = i64(nr) << 2
+    let w2 = i64(wo || rw) << 3
+    let inf = ((d2 | 1) | r2) | w2
+    r_globals[fd + defs::FDT] = inf
+    r_globals[defs::G_NOPEN] = no + 1
+  }
+  return r
+}
+
+# sysclose(fb, fs, pc): SysClose(fd): 0, -EBADF, or -EPERM for the standard streams
+fn sysclose(r_image: region u8, r_globals: region i64, r_vals: region i64, fb: i64, fs: i64, pc: i64) -> i64 {
+  let fd = nv(r_vals, fb, fs, na(r_image, r_globals, pc))
+  if fd < 0 {
+    return -9
+  }
+  if fd < 3 {
+    return -1
+  }
+  if fdi(r_globals, fd) == 0 {
+    return -9
+  }
+  sys_close(fd)
+  r_globals[fd + defs::FDT] = 0
+  r_globals[defs::G_NOPEN] = r_globals[defs::G_NOPEN] - 1
+  return 0
+}
+
+# fread(fd, base, len): read a file into heap words base.. (1 MiB at a time); bytes read or -errno
+fn fread(r_regwords: region i64, r_arg: region u8, fd: i64, base: i64, len: i64) -> i64 {
+  var t
+  var c
+  var r
+  t = 0
+  c = 0
+  r = 0
+  g13(r_arg)
+  loop {
+    break if !(t < len)
+    c = len - t
+    if 1048576 < c {
+      c = 1048576
+    }
+    let n = sys_read(fd, r_arg, 0, c)
+    if n < 0 {
+      if t == 0 {
+        r = n + 0
+      }
+      break
+    }
+    from13(r_regwords, r_arg, base + t, n)
+    t = t + n
+    break if n < c
+  }
+  if r < 0 {
+    return r
+  }
+  return t
+}
+
+# fwrite(fd, base, len): write heap words base.. to a file (1 MiB at a time); bytes or -errno
+fn fwrite(r_regwords: region i64, r_arg: region u8, fd: i64, base: i64, len: i64) -> i64 {
+  var t
+  var c
+  var r
+  t = 0
+  c = 0
+  r = 0
+  g13(r_arg)
+  loop {
+    break if !(t < len)
+    c = len - t
+    if 1048576 < c {
+      c = 1048576
+    }
+    to13(r_regwords, r_arg, base + t, c)
+    let n = sys_write(fd, r_arg, 0, c)
+    if n < 0 {
+      if t == 0 {
+        r = n + 0
+      }
+      break
+    }
+    t = t + n
+    break if n < c
+  }
+  if r < 0 {
+    return r
+  }
+  return t
+}

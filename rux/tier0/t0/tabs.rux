@@ -1,0 +1,762 @@
+# rux/tier0/t0/tabs.rux: the FFI buffers, the constant data and tables, and the f64 soft-float of tier0.rux.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rux.softf64
+use rul.opcode
+use t0.defs
+use t0.base
+use t0.io
+
+# ---------------------------------------------------------------- FFI buffers
+# ffibuf(fb, fs, pc): FfiBuf(slot | mode << 16, off | len << 16) with the checks of
+# src/engine.rs eval_ffi_buf_tier0 (validate_ffi_buf_slice_bounds, and for ptr_nul one NUL byte, the
+# last); the value is the slice length (0 for the empty buffer, offset -1 and length 0). FfiCall,
+# which calls the C function in a bridge process, has no implementation.
+fn ffibuf(r_image: region u8, r_globals: region i64, r_vals: region i64, r_regdesc: region i64, r_regwords: region i64, r_err: region u8, fb: i64, fs: i64, pc: i64) -> i64 {
+  var k
+  var bi
+  k = 0
+  bi = -1
+  let a = base::na(r_image, r_globals, pc)
+  let b = base::nbb(r_image, r_globals, pc)
+  let sl = a & 65535
+  let mode = a >> 16
+  let offr = b & 65535
+  let lenr = b >> 16
+  if 2 < mode {
+    base::fail(r_globals, r_err, defs::ERR_STATE)
+  }
+  base::rchk(r_globals, r_regdesc, r_err, sl)
+  let off = base::nv(r_vals, fb, fs, offr)
+  let len = base::nv(r_vals, fb, fs, lenr)
+  let rlen = base::dget(r_regdesc, sl, 1)
+  let isnul = mode == 1
+  let notnul = !isnul
+  let om1 = off == (-1)
+  let l0 = len == 0
+  if notnul && (om1 && l0) {
+    return 0
+  }
+  r_globals[defs::G_E1] = sl
+  r_globals[defs::G_E3] = rlen
+  if off < 0 {
+    r_globals[defs::G_E2] = off
+    base::fail(r_globals, r_err, defs::ERR_BOUNDS)
+  }
+  if len < 0 {
+    r_globals[defs::G_E2] = len
+    base::fail(r_globals, r_err, defs::ERR_BOUNDS)
+  }
+  let end = off + len
+  if rlen < end {
+    r_globals[defs::G_E2] = off
+    base::fail(r_globals, r_err, defs::ERR_BOUNDS)
+  }
+  if isnul && l0 {
+    r_globals[defs::G_E2] = 0
+    base::fail(r_globals, r_err, defs::ERR_BOUNDS)
+  }
+  if isnul {
+    if !(base::dget(r_regdesc, sl, 5) == 5) {
+      base::fail(r_globals, r_err, defs::ERR_STATE)
+    }
+    let base = base::dget(r_regdesc, sl, 0)
+    if !(r_regwords[(base + end) - 1] == 0) {
+      r_globals[defs::G_E2] = end - 1
+      base::fail(r_globals, r_err, defs::ERR_BOUNDS)
+    }
+    let pl = len - 1
+    k = 0
+    loop {
+      break if !(k < pl)
+      let ko = off + k
+      if r_regwords[base + ko] == 0 {
+        r_globals[defs::G_E2] = ko
+        base::fail(r_globals, r_err, defs::ERR_BOUNDS)
+      }
+      k = k + 1
+    }
+  }
+  return len
+}
+
+# isnet(op): 1 for the socket and epoll opcodes (0x79..0x84) the channel opcodes (0x85..0x8A) and FfiBuf (0x91)
+fn isnet(op: i64) -> i64 effects(none) {
+  var r = 0
+  let lo = "0x78" < op
+  let in0 = lo && (op < "0x85")
+  let cl = "0x84" < op
+  let cin = cl && (op < "0x8B")
+  let fb = op == "0x91"
+  if (in0 || cin) || fb {
+    r = 1
+  }
+  return r
+}
+
+# isrgn(op): 1 for the region opcodes and the Sys opcodes of files, stdio, arguments and the clock
+# (handled by rnode)
+fn isrgn(op: i64) -> i64 effects(none) {
+  var r = 0
+  let a1 = op == "0x60"
+  let a2 = op == "0x61"
+  let a3 = op == "0x62"
+  let a4 = op == "0x63"
+  let a5 = op == "0x64"
+  let a6 = op == "0x65"
+  let a7 = op == "0x66"
+  let a8 = op == "0x67"
+  let a9 = op == "0x68"
+  let b1 = op == "0x69"
+  let b2a = op == "0x74"
+  let f1 = op == "0x72"
+  let f2 = op == "0x75"
+  let f3 = op == "0x76"
+  let f4 = op == "0x77"
+  let f12 = f1 || f2
+  let b2 = b2a || (f12 || (f3 || f4))
+  let b3 = op == opcode::SYSARGC
+  let b4 = op == opcode::SYSARGV
+  let b5 = op == opcode::SYSREAD
+  let b7a = b5 || (b3 || b4)
+  let b8 = op == opcode::CONSTDATALEN
+  let b7 = b7a || (b8 || (op == opcode::CONSTDATALOAD))
+  let c1 = a1 || a2
+  let c2 = a3 || a4
+  let c3 = a5 || a6
+  let c4 = a7 || a8
+  let c5 = a9 || b1
+  let c6 = c1 || c2
+  let c7 = c3 || c4
+  let c8 = c5 || b2
+  let d2b = ((c6 || c7) || c8) || b7
+  if d2b || (isnet(op) == 1) {
+    r = 1
+  }
+  return r
+}
+
+# findp(rule, key, field): the last proof with rule `rule` whose field `field` (1 target, 4 witness)
+# is `key`, or -1; also -1 when key is not below the number of proofs of that rule (the Rust tables
+# of src/engine.rs scan_tier0_const_tables are dense vectors of that length)
+fn findp(r_image: region u8, r_globals: region i64, rule: i64, key: i64, field: i64) -> i64 {
+  var i
+  var r
+  var n
+  i = 0
+  r = -1
+  n = 0
+  let np = r_globals[defs::G_NP]
+  loop {
+    break if i == np
+    if base::pf(r_image, r_globals, i, 0) == rule {
+      n = n + 1
+      if base::pf(r_image, r_globals, i, field) == key {
+        r = i + 0
+      }
+    }
+    i = i + 1
+  }
+  if !(key < n) {
+    r = -1
+  }
+  return r
+}
+
+# cdat(off): the byte offset in the image of const data byte `off` (after the node table)
+fn cdat(r_globals: region i64, off: i64) -> i64 {
+  let nb = r_globals[defs::G_NODES]
+  return (nb + (r_globals[defs::G_NN] << 4)) + off
+}
+
+# cdlen(seg): ConstDataLen, the length of segment `seg` (proof rule 9: target seg, lo offset,
+# hi len)
+fn cdlen(r_image: region u8, r_globals: region i64, r_err: region u8, seg: i64) -> i64 {
+  let p = findp(r_image, r_globals, 9, seg, 1)
+  if p < 0 {
+    base::fail(r_globals, r_err, defs::ERR_STATE)
+  }
+  return base::pf(r_image, r_globals, p, 3)
+}
+
+# cdload(seg, idx, wide): ConstDataLoad of 8 bytes little-endian (wide == 1, an i64 lane) or 1
+# byte at `idx` of segment `seg`; out of the segment is ConstDataOutOfBounds
+fn cdload(r_image: region u8, r_globals: region i64, r_err: region u8, seg: i64, idx: i64, wide: i64) -> i64 {
+  var nb
+  var v
+  var j
+  nb = 1
+  v = 0
+  j = 0
+  let p = findp(r_image, r_globals, 9, seg, 1)
+  if p < 0 {
+    base::fail(r_globals, r_err, defs::ERR_STATE)
+  }
+  let off = base::pf(r_image, r_globals, p, 2)
+  let len = base::pf(r_image, r_globals, p, 3)
+  if wide == 1 {
+    nb = 8
+  }
+  let neg = idx < 0
+  if neg || (len < (idx + nb)) {
+    r_globals[defs::G_E1] = seg
+    r_globals[defs::G_E2] = idx
+    r_globals[defs::G_E3] = len
+    base::fail(r_globals, r_err, defs::ERR_CONST)
+  }
+  let at = cdat(r_globals, off + idx)
+  j = nb - 1
+  loop {
+    break if j < 0
+    let bj = base::in8(r_image, at + j)
+    v = (v << 8) | bj
+    j = j - 1
+  }
+  return v
+}
+
+# ctab(table, idx): the function id of entry `idx` of CallIndirect table `table` (proof rule 12:
+# target table, lo offset, hi entry count, u32 ids); out of the table is IndirectCallOutOfBounds
+fn ctab(r_image: region u8, r_globals: region i64, r_err: region u8, table: i64, idx: i64) -> i64 {
+  let p = findp(r_image, r_globals, 12, table, 1)
+  if p < 0 {
+    base::fail(r_globals, r_err, defs::ERR_STATE)
+  }
+  let off = base::pf(r_image, r_globals, p, 2)
+  let cnt = base::pf(r_image, r_globals, p, 3)
+  let neg = idx < 0
+  if neg || (!(idx < cnt)) {
+    r_globals[defs::G_E1] = table
+    r_globals[defs::G_E2] = idx
+    r_globals[defs::G_E3] = cnt
+    base::fail(r_globals, r_err, defs::ERR_ICALL)
+  }
+  return base::in32(r_image, cdat(r_globals, off + (idx << 2)))
+}
+
+# rnode(fb, fs, pc): value of a region opcode or Sys node of isrgn (0 when it has no value)
+fn rnode(r_image: region u8, r_out: region u8, r_globals: region i64, r_vals: region i64, r_regdesc: region i64, r_regwords: region i64, r_err: region u8, r_stderr: region u8, r_stdin: region u8, r_arg: region u8, fb: i64, fs: i64, pc: i64) -> i64 {
+  var r = 0
+  let op = base::nop(r_image, r_globals, pc)
+  let a = base::na(r_image, r_globals, pc)
+  let b = base::nbb(r_image, r_globals, pc)
+  if op == opcode::CONSTDATALEN {
+    r = cdlen(r_image, r_globals, r_err, a)
+  }
+  if op == opcode::CONSTDATALOAD {
+    let cdi = base::nv(r_vals, fb, fs, b)
+    r = cdload(r_image, r_globals, r_err, a, cdi, i64((base::nlane(r_image, r_globals, pc) >> 4) == 2))
+  }
+  if op == "0x60" {
+    base::rnew(r_globals, r_regdesc, r_regwords, r_err, a, base::nv(r_vals, fb, fs, b))
+  }
+  if op == "0x61" {
+    r = base::rgrow(r_globals, r_regdesc, r_regwords, r_err, a, base::nv(r_vals, fb, fs, b))
+  }
+  if op == "0x62" {
+    r = base::dget(r_regdesc, a, 1)
+    base::rchk(r_globals, r_regdesc, r_err, a)
+  }
+  if op == "0x63" {
+    r = base::rload(r_globals, r_regdesc, r_regwords, r_err, a, base::nv(r_vals, fb, fs, b))
+  }
+  if op == "0x64" {
+    let ir = b & 65535
+    let vr = b >> 16
+    let ix = base::nv(r_vals, fb, fs, ir)
+    base::rstore(r_globals, r_regdesc, r_regwords, r_err, a, ix, base::nv(r_vals, fb, fs, vr))
+  }
+  let isfree = op == "0x65"
+  if isfree || (op == "0x69") {
+    base::rfree(r_globals, r_regdesc, r_err, a)
+  }
+  if op == "0x68" {
+    base::rmove(r_globals, r_regdesc, r_err, a, b)
+  }
+  if op == "0x74" {
+    r = io::syswrite(r_image, r_out, r_globals, r_vals, r_regdesc, r_regwords, r_err, r_stderr, r_arg, fb, fs, pc)
+  }
+  if op == opcode::SYSARGC {
+    r = r_globals[defs::G_NARG]
+  }
+  if op == opcode::SYSARGV {
+    r = io::sysargv(r_image, r_globals, r_vals, r_regdesc, r_regwords, r_err, r_arg, fb, fs, pc)
+  }
+  if op == opcode::SYSREAD {
+    r = io::sysread(r_image, r_globals, r_vals, r_regdesc, r_regwords, r_err, r_stdin, r_arg, fb, fs, pc)
+  }
+  if op == "0x72" {
+    r = base::sysopen(r_image, r_globals, r_vals, r_regdesc, r_regwords, r_err, r_arg, fb, fs, pc)
+  }
+  if op == "0x75" {
+    r = base::sysclose(r_image, r_globals, r_vals, fb, fs, pc)
+  }
+  if op == "0x76" {
+    r = io::sysstat(r_image, r_globals, r_vals, r_regdesc, r_regwords, r_err, r_arg, fb, fs, pc)
+  }
+  if op == "0x77" {
+    r = io::sysclock(r_image, r_globals, r_vals, fb, fs, pc)
+  }
+  let isn1 = isnet(op) == 1
+  if isn1 && (op < "0x85") {
+    r = io::netop(r_image, r_globals, r_vals, r_regdesc, r_regwords, r_err, r_arg, fb, fs, pc)
+  }
+  let chl = "0x84" < op
+  if chl && (op < "0x8B") {
+    r = io::chanop(r_image, r_globals, r_vals, r_regdesc, r_regwords, r_err, fb, fs, pc)
+  }
+  if op == "0x91" {
+    r = ffibuf(r_image, r_globals, r_vals, r_regdesc, r_regwords, r_err, fb, fs, pc)
+  }
+  return r
+}
+
+# handled(op): 1 when `val` implements the opcode
+fn handled(op: i64) -> i64 {
+  var r = 0
+  r = 0
+  let a1 = op == opcode::CONSTI64
+  let a2 = op == opcode::LOCALGET
+  let a3 = op == opcode::LOCALSET
+  let a4 = op == opcode::ADD
+  let a5 = op == opcode::SUB
+  let a6 = op == opcode::MUL
+  let a7 = op == opcode::DIV
+  let a8 = op == opcode::REM
+  let a9 = op == opcode::CMPGT
+  let b1 = op == opcode::CMPLT
+  let b2 = op == opcode::CMPEQ
+  let b3 = op == opcode::CMPLTU
+  let b4 = op == opcode::MASKAND
+  let b5 = op == opcode::MASKOR
+  let b6 = op == opcode::MASKNOT
+  let b7 = op == opcode::CAST
+  let b8 = op == opcode::BITAND
+  let b9 = op == opcode::BITOR
+  let c1 = op == opcode::BITXOR
+  let c2 = op == opcode::SHL
+  let c3 = op == opcode::SHRU
+  let c4 = op == opcode::SHRS
+  let m1 = a1 || a2
+  let m2 = a3 || a4
+  let m3 = a5 || a6
+  let m4 = a7 || a8
+  let m5 = a9 || b1
+  let m6 = b2 || b3
+  let m7 = b4 || b5
+  let m8 = b6 || b7
+  let m9 = b8 || b9
+  let n1 = c1 || c2
+  let n2 = c3 || c4
+  let o1 = m1 || m2
+  let o2 = m3 || m4
+  let o3 = m5 || m6
+  let o4 = m7 || m8
+  let o5 = m9 || n1
+  let p1 = n2 || o1
+  let p2 = o2 || o3
+  let p3 = o4 || o5
+  let q2 = p3 || (p1 || p2)
+  let hrm = isrgn(op) == 1
+  let e1 = op == opcode::CONSTF64
+  let e2 = op == opcode::SELECTZERO
+  let e3 = op == opcode::MIN
+  let e4 = op == opcode::MAX
+  let e5 = op == opcode::ABS
+  let e6 = op == opcode::FLOOR
+  let e7 = op == opcode::CEIL
+  let ea = e1 || e2
+  let eb = e3 || e4
+  let ec = e5 || e6
+  let ed = ea || eb
+  if (q2 || (ed || (ec || e7))) || hrm {
+    r = 1
+  }
+  return r
+}
+
+# divi(x, y, u8, rem): x / y or x % y as Rust checked division; traps on zero and on MIN / -1 (i64)
+fn divi(r_globals: region i64, r_err: region u8, x: i64, y: i64, p2: i64, rem: i64) -> i64 {
+  var r = 0
+  r = 0
+  if y == 0 {
+    base::fail(r_globals, r_err, defs::ERR_DIV)
+  }
+  let xmin = x == -9223372036854775808
+  let ov = xmin && (y == (-1))
+  if ov && (!(p2 == 1)) {
+    base::fail(r_globals, r_err, defs::ERR_DIV)
+  }
+  let isrem = rem == 1
+  if isrem {
+    r = x % y
+  }
+  if !isrem {
+    r = x / y
+  }
+  return r
+}
+
+# isf(fs, pc): 1 when node `pc` (frame base fs) is evaluated by fval: an f64 arithmetic node, or
+# a SelectZero/Min/Max/Abs/Floor/Ceil node (any lane; fval stops with `unsupported` where it has no
+# implementation), a compare with an f64 operand, or a cast from or to f64. Other nodes keep the
+# i64 path of val.
+fn isf(r_image: region u8, r_globals: region i64, fs: i64, pc: i64) -> i64 {
+  var op
+  var fa
+  var r
+  op = 0
+  fa = 0
+  r = 0
+  op = base::nop(r_image, r_globals, pc)
+  let isfn = (base::nlane(r_image, r_globals, pc) >> 4) == 1
+  let o1 = op == opcode::ADD
+  let o2 = op == opcode::SUB
+  let o3 = op == opcode::MUL
+  let o4 = op == opcode::DIV
+  let o5 = op == opcode::MIN
+  let o6 = op == opcode::MAX
+  let o7 = op == opcode::ABS
+  let o8 = op == opcode::FLOOR
+  let o9 = op == opcode::CEIL
+  let oa = op == opcode::SELECTZERO
+  let ob = op == opcode::CMPGT
+  let oc = op == opcode::CMPLT
+  let od = op == opcode::CMPEQ
+  let oe = op == opcode::CAST
+  let p1_x = o1 || o2
+  let arith = isfn && (p1_x || (o3 || o4))
+  let p4 = o5 || o6
+  let anysel = ((p4 || (o7 || o8)) || o9) || oa
+  let cmpop = (ob || oc) || od
+  if cmpop || oe {
+    fa = i64((base::nlane(r_image, r_globals, fs + base::na(r_image, r_globals, pc)) >> 4) == 1)
+  }
+  let faf = fa == 1
+  let cmpf = cmpop && faf
+  let castf = oe && (isfn || faf)
+  let sel0 = arith || anysel
+  r = i64(sel0 || (cmpf || castf))
+  return r
+}
+
+# f2int(x, el): Cast of the f64 bits x to an integer lane (el 2 i64, 5 u8), as eval_cast_tier0:
+# truncation toward zero; i64 needs -2^63 <= x < 2^63, u8 needs trunc(x) in [0, 255] (-0.9 gives 0);
+# NaN and the rest are CastOutOfRange. Another lane is an invalid operand state.
+fn f2int(r_globals: region i64, r_err: region u8, x: i64, el: i64) -> i64 {
+  var m
+  var r
+  m = 0
+  r = 0
+  let ex = (x >> 52) & 2047
+  let fr = x & 4503599627370495
+  let neg = (x >> 63) == 1
+  let isi = el == 2
+  let isu = el == 5
+  if !(isi || isu) {
+    base::fail(r_globals, r_err, defs::ERR_STATE)
+  }
+  # |x| < 1 truncates to 0 (a signed zero is 0 in both lanes)
+  if ex < 1023 {
+    return 0
+  }
+  if isi {
+    # |x| < 2^63: exponent <= 1085; -2^63 itself is exponent 1086 with no fraction
+    if 1085 < ex {
+      let e86 = ex == 1086
+      if (e86 && (fr == 0)) && neg {
+        return -9223372036854775808
+      }
+      base::fail(r_globals, r_err, defs::ERR_CAST)
+    }
+  }
+  if isu {
+    # a negative value of magnitude >= 1, or one of 256 or more (exponent >= 1031)
+    if neg || (1030 < ex) {
+      base::fail(r_globals, r_err, defs::ERR_CAST)
+    }
+  }
+  m = fr | 4503599627370496
+  let sh = ex - 1075
+  let up = 0 < sh
+  if up {
+    r = m << sh
+  }
+  if !up {
+    r = m >> (0 - sh)
+  }
+  if neg {
+    r = 0 - r
+  }
+  return r
+}
+
+# fval(fb, fs, pc): the value of an f64 node (or of a compare with f64 operands, or of a cast to or
+# from f64) with the soft-float operations. Cases without an implementation stop with `unsupported`
+# (exit 2); a cast from f64 to an integer truncates (tr::f2int).
+fn fval(r_image: region u8, r_globals: region i64, r_vals: region i64, r_err: region u8, fb: i64, fs: i64, pc: i64) -> i64 {
+  var r
+  var op
+  var x
+  var y
+  var a
+  var b
+  var el
+  r = 0
+  op = 0
+  x = 0
+  y = 0
+  a = 0
+  b = 0
+  el = 0
+  op = base::nop(r_image, r_globals, pc)
+  a = base::na(r_image, r_globals, pc)
+  b = base::nbb(r_image, r_globals, pc)
+  el = (base::nlane(r_image, r_globals, pc) >> 4) + 0
+  let isf = el == 1
+  x = base::nv(r_vals, fb, fs, a)
+  let k_add = op == opcode::ADD
+  let k_sub = op == opcode::SUB
+  let k_mul = op == opcode::MUL
+  let k_div = op == opcode::DIV
+  let k_min = op == opcode::MIN
+  let k_max = op == opcode::MAX
+  let k_abs = op == opcode::ABS
+  let k_flo = op == opcode::FLOOR
+  let k_cei = op == opcode::CEIL
+  let k_sel = op == opcode::SELECTZERO
+  let k_gt = op == opcode::CMPGT
+  let k_lt = op == opcode::CMPLT
+  let k_eq = op == opcode::CMPEQ
+  let k_cast = op == opcode::CAST
+  let b0 = k_add || k_sub
+  let b1 = k_mul || k_div
+  let b2 = k_min || k_max
+  let binall = (b0 || b1) || b2
+  let cmpall = (k_gt || k_lt) || k_eq
+  if (binall || k_sel) || cmpall {
+    y = base::nv(r_vals, fb, fs, b)
+  }
+  if k_add {
+    r = softf64::fadd(x, y)
+  }
+  if k_sub {
+    r = softf64::fsub(x, y)
+  }
+  if k_mul {
+    r = softf64::fmul(x, y)
+  }
+  if k_div {
+    r = softf64::fdiv(x, y)
+  }
+  if k_min {
+    r = softf64::fmin(x, y)
+  }
+  if k_max {
+    r = softf64::fmax(x, y)
+  }
+  if k_abs {
+    r = x & 9223372036854775807
+  }
+  if k_flo {
+    r = softf64::fround(x, 0)
+  }
+  if k_cei {
+    r = softf64::fround(x, 1)
+  }
+  if k_sel {
+    let m0 = x == 0
+    if !m0 {
+      r = y + 0
+    }
+    if m0 {
+      r = 0
+    }
+  }
+  if cmpall {
+    if k_gt {
+      r = softf64::fcmp(x, y, 0)
+    }
+    if k_lt {
+      r = softf64::fcmp(x, y, 1)
+    }
+    if k_eq {
+      r = softf64::fcmp(x, y, 2)
+    }
+  }
+  if k_cast {
+    if isf && ((base::nlane(r_image, r_globals, fs + a) >> 4) == 1) {
+      base::fail(r_globals, r_err, defs::ERR_STATE)
+    }
+    if isf {
+      r = softf64::fcast(x)
+    }
+    if !isf {
+      r = f2int(r_globals, r_err, x, el)
+    }
+  }
+  let uns_u0 = k_min || k_max
+  let uns_u1 = k_abs || k_flo
+  let uns_u3 = (k_cei || uns_u0) || uns_u1
+  let uns_a = uns_u3 && (!isf)
+  if uns_a || uns_a {
+    base::unsupported(r_globals, r_err, op, pc)
+  }
+  return r
+}
+
+# val(fb, fs, pc): the value of node `pc` for an opcode that `handled` accepts
+fn val(r_image: region u8, r_out: region u8, r_globals: region i64, r_vals: region i64, r_regdesc: region i64, r_regwords: region i64, r_err: region u8, r_stderr: region u8, r_stdin: region u8, r_arg: region u8, fb: i64, fs: i64, pc: i64) -> i64 {
+  var op
+  var a
+  var b
+  var r
+  var x
+  var y
+  var sh
+  var lix
+  op = 0
+  a = 0
+  b = 0
+  r = 0
+  x = 0
+  y = 0
+  sh = 0
+  lix = 0
+  op = base::nop(r_image, r_globals, pc)
+  r = 0
+  let u8 = (base::nlane(r_image, r_globals, pc) >> 4) == 5
+  let u8c = i64(u8)
+  a = base::na(r_image, r_globals, pc)
+  b = base::nbb(r_image, r_globals, pc)
+  let sfm = isf(r_image, r_globals, fs, pc) == 1
+  if !sfm {
+    let isc0 = op == opcode::CONSTI64
+    if isc0 || (op == opcode::CONSTF64) {
+      r = base::nconst(r_image, r_globals, pc)
+    }
+    if op == opcode::LOCALGET {
+      lix = fb + a
+      r = r_vals[lix]
+    }
+    if op == opcode::LOCALSET {
+      x = base::nv(r_vals, fb, fs, b)
+      lix = fb + a
+      r_vals[lix] = x
+      r = x + 0
+    }
+    if op == opcode::MASKNOT {
+      x = base::nv(r_vals, fb, fs, a)
+      r = i64(x == 0)
+    }
+    if op == opcode::CAST {
+      x = base::nv(r_vals, fb, fs, a)
+      r = x + 0
+      if u8 {
+        r = x & 255
+      }
+    }
+    let t0 = op == opcode::ADD
+    let t1 = op == opcode::SUB
+    let t2 = op == opcode::MUL
+    let t3 = op == opcode::DIV
+    let t4 = op == opcode::REM
+    let t5 = op == opcode::CMPGT
+    let t6 = op == opcode::CMPLT
+    let t7 = op == opcode::CMPEQ
+    let t8 = op == opcode::CMPLTU
+    let t9 = op == opcode::MASKAND
+    let ua = op == opcode::MASKOR
+    let ub = op == opcode::BITAND
+    let uc = op == opcode::BITOR
+    let ud = op == opcode::BITXOR
+    let ue = op == opcode::SHL
+    let uf = op == opcode::SHRU
+    let ug = op == opcode::SHRS
+    let v1 = t0 || t1
+    let v2 = t2 || t3
+    let v3 = t4 || t5
+    let v4 = t6 || t7
+    let v5 = t8 || t9
+    let v6 = ua || ub
+    let v7 = uc || ud
+    let v8 = ue || uf
+    let v9 = ug || v1
+    let w1 = v2 || v3
+    let w2 = v4 || v5
+    let w3 = v6 || v7
+    let w4 = v8 || v9
+    let w5 = w1 || w2
+    if w5 || (w3 || w4) {
+      x = base::nv(r_vals, fb, fs, a)
+      y = base::nv(r_vals, fb, fs, b)
+      sh = y & 63
+      if u8 {
+        sh = y & 7
+      }
+      if t0 {
+        r = x + y
+      }
+      if t1 {
+        r = x - y
+      }
+      if t2 {
+        r = x * y
+      }
+      if t3 {
+        r = divi(r_globals, r_err, x, y, u8c, 0)
+      }
+      if t4 {
+        r = divi(r_globals, r_err, x, y, u8c, 1)
+      }
+      if t5 {
+        r = i64((x > y))
+      }
+      if t6 {
+        r = i64(x < y)
+      }
+      if t7 {
+        r = i64(x == y)
+      }
+      if t8 {
+        r = i64(x <u y)
+      }
+      if t9 {
+        r = x & y
+      }
+      if ua {
+        r = x | y
+      }
+      if ub {
+        r = x & y
+      }
+      if uc {
+        r = x | y
+      }
+      if ud {
+        r = x ^ y
+      }
+      if ue {
+        r = x << sh
+      }
+      if uf {
+        r = x >> sh
+      }
+      if ug {
+        r = x >>s sh
+      }
+      let wa = t0 || t1
+      if u8 && (wa || (t2 || ue)) {
+        r = r & 255
+      }
+    }
+  }
+  if sfm {
+    r = fval(r_image, r_globals, r_vals, r_err, fb, fs, pc)
+  }
+  if isrgn(op) == 1 {
+    r = rnode(r_image, r_out, r_globals, r_vals, r_regdesc, r_regwords, r_err, r_stderr, r_stdin, r_arg, fb, fs, pc)
+  }
+  return r
+}
