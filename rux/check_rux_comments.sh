@@ -49,12 +49,14 @@ cat > "$T/removed" <<'REMOVED'
 # low(b): ASCII lower case of byte `b`
 # fn_dense(i): the function id of table entry i (extern functions have no id)
 REMOVED
-# whole FILE: FILE and the modules of this repository that it uses (`use DIR.NAME` with the file DIR/NAME.rux at the root
-# of the repository, such as rux/softf64.rux): code taken out of a tool into a module keeps its comments there
+# whole FILE: FILE and the modules of this repository that it uses (`use DIR.NAME` with the file DIR/NAME.rux in the
+# directory of FILE, such as rux/a64/enc.rux, else at the root of the repository, such as rux/softf64.rux): code taken out
+# of a tool into a module keeps its comments there
 whole() {
   cat "$1"
+  d=$(dirname "$1")
   sed -n 's/^use \([A-Za-z_][A-Za-z0-9_]*\)\.\([A-Za-z_][A-Za-z0-9_]*\)$/\1\/\2.rux/p' "$1" | while read -r m; do
-    [ -f "$S/../$m" ] && cat "$S/../$m"
+    if [ -f "$d/$m" ]; then cat "$d/$m"; elif [ -f "$S/../$m" ]; then cat "$S/../$m"; fi
   done
 }
 printf '%-18s %8s %8s %8s %8s %6s %6s %6s %6s\n' file old_lines new_lines old_cmt new_cmt op_ st_ un_ nd_

@@ -1139,6 +1139,9 @@ K_RP_CTR = "a contract cannot name a region parameter:"
 K_RP_ARG = "this parameter takes a region, give the name of a region here:"
 K_RP_TYPE = "the region has another element type than this region parameter:"
 K_RP_FORM = "this region cannot be a region parameter, it is a region of records, of a struct or a union:"
+K_RP_OWN = "a region parameter belongs to the caller: the function it is given to does not drop, new, move, free, send or receive it:"
+K_RP_FREEW = "free"
+K_RP_REF = "a function with region parameters is only called by its name, not passed, spawned or started:"
 K_RP_MANY = "too many region parameters in a function (8), or copies of functions with them in a program (512):"
 K_RC38 = "an f64 array field of a region is used only by ordinary functions without an `effects` clause:"
 K_RC39 = "a region of records with an f64 array field takes no new, grow, free, move, drop, lease, send or receive:"
@@ -6208,7 +6211,9 @@ fn rx::ft_find(tok: i64) -> i64 {
 
 # ft_member(k, i): the function index of member i of fntable k, -1 when it is not a function
 fn rx::ft_member(k: i64, i: i64) -> i64 {
-  return rx::find_fn(r_globals[((k * 16) + i) + 800])
+  let f = rx::find_fn(r_globals[((k * 16) + i) + 800])
+  rx::rp_noref(r_globals[((k * 16) + i) + 800], f)
+  return f
 }
 
 fn rx::ft_edges(k: i64) -> i64 {
@@ -11165,6 +11170,7 @@ fn rx::lower_chan(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
   let useRg = (wantarg && isreg) && nw7
   if useRg {
     if r_ast[(rest << 3) + A_KIND] == E_IDENT {
+      rx::rp_own(r_ast[(rest << 3) + A_TOK])
       let ra = rx::find_region(r_ast[(rest << 3) + A_TOK])
       if (-1) < ra {
         rx::ra_no_op(r_ast[(rest << 3) + A_TOK], ra)
@@ -11297,6 +11303,7 @@ fn rx::lower_task(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
     }
     let ft = r_ast[(a << 3) + "A_TOK"]
     f = rx::find_fn(ft)
+    rx::rp_noref(ft, f)
     if f < 0 {
       rx::cfailt(ft, "K_S216.off", "K_S216.len")
       return 0
@@ -11740,6 +11747,7 @@ fn rx::lower_group(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
     }
     let ft = r_ast[(c << 3) + "A_TOK"]
     let f = rx::find_fn(ft)
+    rx::rp_noref(ft, f)
     if f < 0 {
       rx::cfailt(ft, "K_S216.off", "K_S216.len")
       rx::io_bad()
@@ -12310,6 +12318,7 @@ fn rx::lower_io(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
     }
     let ft = r_ast[(b << 3) + "A_TOK"]
     let f = rx::find_fn(ft)
+    rx::rp_noref(ft, f)
     if f < 0 {
       rx::cfailt(ft, "K_S216.off", "K_S216.len")
       rx::io_bad()
@@ -14079,6 +14088,7 @@ fn rx::lower_coro(n: i64, dest: i64, tok: i64, which: i64) -> i64 {
     var fi = 0 - 1
     if r_ast[(b << 3) + "A_KIND"] == "E_IDENT" {
       fi = rx::find_fn(r_ast[(b << 3) + "A_TOK"])
+      rx::rp_noref(r_ast[(b << 3) + "A_TOK"], fi)
     }
     var fok = 0
     if (-1) < fi {
@@ -15490,6 +15500,22 @@ fn rx::rp_sub(tok: i64) -> i64 {
   return -1
 }
 
+# rp_own(tok): refuses an operation that changes who owns a region, on a region parameter (D-N33)
+fn rx::rp_own(tok: i64) -> i64 {
+  if 0 <= rx::rp_sub(tok) {
+    rx::cfailt(tok, "K_RP_OWN.off", "K_RP_OWN.len")
+  }
+  return 0
+}
+
+# rp_noref(tok, f): refuses a function with region parameters named as a value: started, spawned or in a table (D-N33)
+fn rx::rp_noref(tok: i64, f: i64) -> i64 {
+  if 0 < rx::rp_n(f) {
+    rx::failt(tok, "K_RP_REF.off", "K_RP_REF.len")
+  }
+  return 0
+}
+
 # rp_k(sp): the number K of the copy sp (+1) in its name NAME/K, 0 for sp 0 (no copy)
 fn rx::rp_k(sp: i64) -> i64 {
   if sp == 0 {
@@ -15524,6 +15550,9 @@ fn rx::rp_regs(g: i64, a0: i64, loud: i64) -> i64 {
       if r_ast[(a << 3) + A_KIND] == E_IDENT {
         if loud == 1 {
           r = rx::find_region(at)
+          if 0 <= r {
+            rx::chk_live(at, r)
+          }
         } else {
           r = rx::region_named(at)
         }
@@ -15996,6 +16025,12 @@ fn rx::lower_call(p0: i64, p1: i64) -> i64 {
     }
   }
   let b = rx::bi_find(tok)
+  if (-1) < b && rx::tkeq(tok, "K_RP_FREEW.off", "K_RP_FREEW.len") == 1 {
+    let fa = r_ast[(p0 << 3) + A_A]
+    if 0 < fa && r_ast[(fa << 3) + A_KIND] == E_IDENT {
+      rx::rp_own(r_ast[(fa << 3) + A_TOK])
+    }
+  }
   if (-1) < b {
     if rx::tkeq(tok, "K_NR_EXIT.off", "K_NR_EXIT.len") == 1 {
       r_ob[G_DIVAT] = p0
@@ -16139,6 +16174,9 @@ fn rx::lower_regop(n: i64, which: i64, tok: i64) -> i64 {
   var m = 0
   a = r_ast[(n << 3) + "A_A"]
   r1 = rx::regarg(a)
+  if 0 <= r1 {
+    rx::rp_own(r_ast[(a << 3) + A_TOK])
+  }
   if r1 < 0 {
     rx::cfailt(tok, "K_S287.off", "K_S287.len")
     r_globals["G_RT"] = "Y_VOID"
@@ -16203,6 +16241,7 @@ fn rx::lower_regop(n: i64, which: i64, tok: i64) -> i64 {
     r2 = rx::regarg(na2)
     if 0 <= r2 {
       rx::ra_no_op(tok, r2)
+      rx::rp_own(r_ast[(na2 << 3) + A_TOK])
     }
     if r2 < 0 {
       rx::cfailt(tok, "K_S287.off", "K_S287.len")
