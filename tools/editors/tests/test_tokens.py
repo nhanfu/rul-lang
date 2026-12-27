@@ -6,14 +6,14 @@ from pathlib import Path
 
 from report import Report
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "editors"))
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools/editors"))
 RUX = ROOT / "rux/build/rux"
 report = Report("tokens")
 try:
     import tokens
 except ImportError as error:
-    report.check("editors/tokens.py", False, str(error))
+    report.check("tools/editors/tokens.py", False, str(error))
     report.finish()
 
 

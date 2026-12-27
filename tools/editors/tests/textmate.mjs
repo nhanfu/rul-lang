@@ -7,10 +7,10 @@ const load = createRequire(import.meta.url);
 const textmate = load("vscode-textmate");
 const oniguruma = load("vscode-oniguruma");
 
-export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
 export async function grammars() {
-  const folder = path.join(ROOT, "editors/vscode");
+  const folder = path.join(ROOT, "tools/editors/vscode");
   const { contributes } = JSON.parse(readFileSync(path.join(folder, "package.json"), "utf8"));
   const files = new Map(contributes.grammars.map((g) => [g.scopeName, path.join(folder, g.path)]));
   const wasm = readFileSync(load.resolve("vscode-oniguruma/release/onig.wasm"));

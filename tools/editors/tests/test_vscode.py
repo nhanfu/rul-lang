@@ -7,7 +7,7 @@ from report import Report
 FOLDER = Path(__file__).resolve().parents[1] / "vscode"
 report = Report("vscode")
 file = FOLDER / "package.json"
-if not report.check("editors/vscode/package.json exists", file.exists()):
+if not report.check("tools/editors/vscode/package.json exists", file.exists()):
     report.finish()
 package = json.loads(file.read_text())
 gives = package["contributes"]

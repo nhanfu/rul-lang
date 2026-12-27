@@ -20,7 +20,7 @@ NOT_FOUND, BAD_REQUEST, NOT_READY, INTERNAL = -32601, -32600, -32002, -32603
 class Server:
     def __init__(self, reader, writer):
         self.reader, self.writer = reader, writer
-        self.home = Path(os.environ.get("RUX_HOME") or Path(__file__).resolve().parents[2]).absolute()
+        self.home = Path(os.environ.get("RUX_HOME") or Path(__file__).resolve().parents[3]).absolute()
         self.limit = float(os.environ.get("RUX_LSP_TIMEOUT") or 30)
         self.log_file = os.environ.get("RUX_LSP_LOG")
         self.libraries, self.told = [], set()

@@ -6,7 +6,7 @@
 |---|---|
 | T1 | VS Code first |
 | T2 | The highlight grammar is generated from one keyword list, taken from the compiler sources. A check fails when they differ |
-| T3 | The files are in `editors/` at the root of the repository |
+| T3 | The files are in `tools/editors/` at the root of the repository |
 | T4 | The language server is Python and calls `rulc` and `rux`, as section 4 says |
 | T5 | Packages from npm are allowed only with exact versions, for the VS Code extension and its tests |
 | T6 | A program that is not proved is an error, as in `rulc` |
@@ -295,7 +295,7 @@ five editors need it. Both take their words from the same generated lists.
 
 ### 3.2 One source for the words
 
-`editors/words.json` assigns each word constant of the compiler to a group. It holds names of constants, not spellings:
+`tools/editors/words.json` assigns each word constant of the compiler to a group. It holds names of constants, not spellings:
 
 ```json
 {
@@ -309,7 +309,7 @@ five editors need it. Both take their words from the same generated lists.
 }
 ```
 
-`editors/gen.py` then does this:
+`tools/editors/gen.py` then does this:
 
 1. It reads the constants of `rux/rux.rux` and the table `K_WORDS` of `rux/asm.rux`, and takes the spellings from there.
 2. It collects every constant that the compiler compares with a token: the arguments of `rx::kw`, `rx::kw1` and `rx::tkeq`. There are 226 of them today (72 in the first two).
@@ -365,7 +365,7 @@ A wrong guess gives a wrong color and nothing else. Every known wrong guess goes
 |---|---|---|
 | A. Words | generated files equal the files in git; every word constant has a group | Python |
 | B. Tokens | the grammar on every tracked `.rux` file against `rux --tokens`: same start, same text, same class (string, number, operator, word). A `#` part must fall outside every token | Node, `vscode-textmate`, `vscode-oniguruma` |
-| C. Scopes | hand-reviewed samples in `editors/textmate/tests`, each with a file of expected scopes | the same |
+| C. Scopes | hand-reviewed samples in `tools/editors/textmate/tests`, each with a file of expected scopes | the same |
 
 Level B needs no expected files and covers the whole repository, so it finds most mistakes. It cannot see whether a word has the right color; level C is for that. A line of an expected file is
 `LINE:COLUMN LENGTH SCOPE`:
@@ -385,7 +385,7 @@ A new sample is written with `--bless NAME`, as in `rux/check_rux.sh`, and its e
 
 ### 4.1 Form
 
-One process that speaks the Language Server Protocol on its standard input and output: `python3 editors/lsp/rux_lsp.py`. It uses only the Python standard library.
+One process that speaks the Language Server Protocol on its standard input and output: `python3 tools/editors/lsp/rux_lsp.py`. It uses only the Python standard library.
 
 ```
 editor  <-- JSON-RPC -->  rux_lsp.py  -- starts -->  rulc, rux, oblig, rul
@@ -575,7 +575,7 @@ First target: VS Code. It is installed on the machine, it takes the primary gram
 - The red test is committed first and fails for the reason that is given. The deliverable follows in a second commit.
 - All acceptance tests are parts of one new script, `rux/check_editor.sh PART`; without PART it runs all. Each part prints `PASS` or `FAIL` lines and a last line
   `editor PART: pass=N fail=M`, and its exit code is 0 only when M is 0.
-- No phase changes a file of the compiler, the kernel, the tests or the examples. The script checks this with `git diff --name-only` against the commit before the phase; allowed are `editors/`,
+- No phase changes a file of the compiler, the kernel, the tests or the examples. The script checks this with `git diff --name-only` against the commit before the phase; allowed are `tools/editors/`,
   `rux/check_editor.sh`, `rux/design/tooling-plan.md`, `.gitignore` and `README.md`.
 
 The gate G for every phase is the list of `rux/design/cost-coverage.md` section 8: `check_cost.sh`, `check_lean.sh` (it is `rux/crosskernel/check_lean.sh`) and the gates of C.3 in
@@ -607,9 +607,9 @@ E1 and E2 do not depend on each other. E1 comes first because it is smaller and 
 | Part | Content |
 |---|---|
 | Entry condition | decisions T1, T2 and T3 of section 8; `rux/build` is current; the counts of gate G are written down |
-| Deliverable | `editors/words.json`, `editors/gen.py` (reads and checks; writes nothing yet), `editors/tokens.py` (the tokenizer of 2.9), `rux/check_editor.sh` with the parts `words` and `tokens` |
+| Deliverable | `tools/editors/words.json`, `tools/editors/gen.py` (reads and checks; writes nothing yet), `tools/editors/tokens.py` (the tokenizer of 2.9), `rux/check_editor.sh` with the parts `words` and `tokens` |
 | Red test first | `check_editor.sh words` fails, as no constant has a group and all of them are listed |
-| Acceptance | `words`: each constant of 3.2 is in exactly one group. A copy of `rux.rux` in a temporary directory with one more `rx::kw` constant makes it fail and name the constant. `tokens`: `editors/tokens.py` equals `rux --tokens` on every tracked `.rux` file that `rux` can split; the files it cannot split are exactly those with a `K_LEAK_ASM` message |
+| Acceptance | `words`: each constant of 3.2 is in exactly one group. A copy of `rux.rux` in a temporary directory with one more `rx::kw` constant makes it fail and name the constant. `tokens`: `tools/editors/tokens.py` equals `rux --tokens` on every tracked `.rux` file that `rux` can split; the files it cannot split are exactly those with a `K_LEAK_ASM` message |
 | Gate | G |
 
 ### 6.3 E1: colors in VS Code
@@ -617,7 +617,7 @@ E1 and E2 do not depend on each other. E1 comes first because it is smaller and 
 | Part | Content |
 |---|---|
 | Entry condition | E0; decision T5 on the packages from npm |
-| Deliverable | `editors/textmate/rux.tmLanguage.json` and `rul.tmLanguage.json`, both generated; `editors/textmate/tests`; `editors/vscode` with `package.json`, the language settings (comment sign, brackets) and no program code; `node_modules/` in `.gitignore` |
+| Deliverable | `tools/editors/textmate/rux.tmLanguage.json` and `rul.tmLanguage.json`, both generated; `tools/editors/textmate/tests`; `tools/editors/vscode` with `package.json`, the language settings (comment sign, brackets) and no program code; `node_modules/` in `.gitignore` |
 | Red test first | `check_editor.sh scopes` with the samples of 3.4 and their expected scopes fails: the grammar file does not exist |
 | Acceptance | `gen`: `gen.py --check` finds no difference. `scopes`: levels B and C of 3.4 pass. `vscode`: a script checks that each path in `package.json` exists and that the extensions are exactly `.rux` and `.rul` |
 | Gate | G, and the parts of E0 |
@@ -627,7 +627,7 @@ E1 and E2 do not depend on each other. E1 comes first because it is smaller and 
 | Part | Content |
 |---|---|
 | Entry condition | E0; decision T4 |
-| Deliverable | `editors/lsp/rux_lsp.py` with start, stop, open, change, save and diagnostics; `editors/lsp/client.py`, a small test client; the part of the VS Code extension that starts the server; the settings for Neovim in `editors/README.md` |
+| Deliverable | `tools/editors/lsp/rux_lsp.py` with start, stop, open, change, save and diagnostics; `tools/editors/lsp/client.py`, a small test client; the part of the VS Code extension that starts the server; the settings for Neovim in `tools/editors/README.md` |
 | Red test first | `check_editor.sh diagnostics`: the client opens and saves a copy of `rux/tests/proof/bad_and_index.rux` and waits for an error at 9:18 with the `help` line. It fails, as there is no server |
 | Acceptance | the cases below, all through the client, in temporary copies |
 | Gate | G, and the parts of E0 and E1 |
@@ -654,7 +654,7 @@ Cases of `diagnostics`:
 | Part | Content |
 |---|---|
 | Entry condition | E2 |
-| Deliverable | `editors/lsp/index.py` and the hover answer |
+| Deliverable | `tools/editors/lsp/index.py` and the hover answer |
 | Red test first | `check_editor.sh hover`: hover on a call of a function with `requires`, `ensures` and `cost` returns nothing |
 | Acceptance | a table of file, position and expected text, with one row for each kind of item in 4.5. For every `fn` in `stdlib` and `examples`: hover on its name gives exactly the source text from the modifier to the `{`. A row in a file with a syntax error further down still works. The median answer on `rux/rux.rux` is under 100 ms |
 | Gate | G, and the earlier parts |
@@ -684,7 +684,7 @@ Cases of `diagnostics`:
 | Part | Content |
 |---|---|
 | Entry condition | E1; the `tree-sitter` command and a C compiler are available; the notes on the editors in section 5 are checked against their documentation |
-| Deliverable | `editors/tree-sitter-rux` and `editors/tree-sitter-rul`: the grammar with its generated word lists, the generated C parser, `queries/highlights.scm`; settings for the three editors in `editors/README.md` |
+| Deliverable | `tools/editors/tree-sitter-rux` and `tools/editors/tree-sitter-rul`: the grammar with its generated word lists, the generated C parser, `queries/highlights.scm`; settings for the three editors in `tools/editors/README.md` |
 | Red test first | `check_editor.sh treesitter`: the first sample of 3.4 has no tree |
 | Acceptance | every tracked `.rux` file that `rux` lowers without an error gives a tree without an error node; the leaves equal `rux --tokens`; the colors of the samples fall in the same groups as those of TextMate. `check_editor.sh neovim`: Neovim without a window opens a sample, gets a color group for `requires`, and receives an error from the server |
 | Gate | G, and the earlier parts |
@@ -718,17 +718,17 @@ Where things are:
 
 | Path | Content | Edit by hand |
 |---|---|---|
-| `editors/words.json` | groups of word constants | yes |
-| `editors/gen.py` | the generator | yes |
-| `editors/tokens.py` | the tokenizer that the server uses | yes |
-| `editors/grammar.py` | the patterns around the words | yes |
-| `editors/generated.json` | the words and the punctuation, for the tokenizer and the server | no, generated |
-| `editors/vscode/syntaxes/*.tmLanguage.json` | the grammars | no, generated |
-| `editors/tests/scopes/NAME.rux`, `NAME.rul`, with `.scopes` added | samples and expected scopes | samples yes; `.scopes` with `--bless`, then read |
-| `editors/tests/` | the tests that `check_editor.sh` starts | yes |
-| `editors/vscode/` | the extension | yes |
-| `editors/lsp/rux_lsp.py`, `checks.py`, `messages.py`, `source.py`, `client.py` | protocol, runs of the compiler, its messages, positions, test client; `index.py` comes with E3 | yes |
-| `editors/tree-sitter-rux/`, `editors/tree-sitter-rul/` | grammars of E6 | the grammar yes; `src/` is generated |
+| `tools/editors/words.json` | groups of word constants | yes |
+| `tools/editors/gen.py` | the generator | yes |
+| `tools/editors/tokens.py` | the tokenizer that the server uses | yes |
+| `tools/editors/grammar.py` | the patterns around the words | yes |
+| `tools/editors/generated.json` | the words and the punctuation, for the tokenizer and the server | no, generated |
+| `tools/editors/vscode/syntaxes/*.tmLanguage.json` | the grammars | no, generated |
+| `tools/editors/tests/scopes/NAME.rux`, `NAME.rul`, with `.scopes` added | samples and expected scopes | samples yes; `.scopes` with `--bless`, then read |
+| `tools/editors/tests/` | the tests that `check_editor.sh` starts | yes |
+| `tools/editors/vscode/` | the extension | yes |
+| `tools/editors/lsp/rux_lsp.py`, `checks.py`, `messages.py`, `source.py`, `client.py` | protocol, runs of the compiler, its messages, positions, test client; `index.py` comes with E3 | yes |
+| `tools/editors/tree-sitter-rux/`, `tools/editors/tree-sitter-rul/` | grammars of E6 | the grammar yes; `src/` is generated |
 | `rux/check_editor.sh` | all tests of this plan | yes |
 
 Commands. They exist only after the phase that makes them:
@@ -739,12 +739,12 @@ Commands. They exist only after the phase that makes them:
 | Tokens of a file | `rux/build/rux NAME.rux --tokens < FILE` | exists |
 | Check a program | `rux/build/rulc FILE.rux OUT` | exists |
 | Check a module | `sh rux/check_modules.sh LIBDIR LIBDIR/DIR/FILE.rux` | exists |
-| Write the grammars | `python3 editors/gen.py` | E1 |
-| Compare the grammars | `python3 editors/gen.py --check` | E1 |
+| Write the grammars | `python3 tools/editors/gen.py` | E1 |
+| Compare the grammars | `python3 tools/editors/gen.py --check` | E1 |
 | All editor tests | `sh rux/check_editor.sh` | E0 |
 | One part | `sh rux/check_editor.sh tokens` | E0 |
 | Accept a sample | `sh rux/check_editor.sh --bless NAME` | E1 |
-| Start the server | `python3 editors/lsp/rux_lsp.py` | E2 |
+| Start the server | `python3 tools/editors/lsp/rux_lsp.py` | E2 |
 
 Environment variables:
 
@@ -759,14 +759,14 @@ Environment variables:
 
 Rules:
 
-1. No comments in code. An explanation goes into this file or into `editors/README.md`. All text is in English (`CONTRIBUTING.md`, section 2).
+1. No comments in code. An explanation goes into this file or into `tools/editors/README.md`. All text is in English (`CONTRIBUTING.md`, section 2).
 2. The names are Rux with `.rux`, and Rul with `.rul`. `.rxi` is an old extension that the compiler refuses; do not register it.
 3. A word of the language is never typed into a grammar, the server or a test helper. It comes from the compiler through `words.json`. Samples are the exception.
 4. A generated file is changed by changing its source and running `gen.py`. Both go into the same commit.
 5. The server uses the Python standard library only. Packages from npm are for tests and for the VS Code extension, with exact versions.
 6. The server does not change files in the opened folder, does not run compiled programs, does not use the network, and does not build the compiler.
 7. The server does not repair or shorten a compiler message. If a message is unclear, report it; do not translate it.
-8. If `rux --tokens` and `editors/tokens.py` differ, the compiler is right.
+8. If `rux --tokens` and `tools/editors/tokens.py` differ, the compiler is right.
 9. A gate that is red before the change is reported with its output; it is not repaired on the way. A count that changes stops the work.
 10. Commit the red test first. Add files with explicit paths, because other agents work in the same tree.
 
@@ -778,7 +778,7 @@ T1 to T7 are decided; see the top of this file. The table keeps the reasons.
 |---|---|---|---|
 | T1 | Which editor first? | VS Code | the TextMate grammar is primary. With Neovim first, E6 would come before E1 and the machine would need the `tree-sitter` command |
 | T2 | Are the grammars generated from one source, or written by hand? | generated, with the compiler as the source of the words | a new keyword turns a test red until it has a group. By hand is quicker on the first day, and 226 constants then have to be compared by eye. The patterns around the words stay written by hand in `gen.py` in both cases |
-| T3 | Where do the files live? | `editors/` in this repository | the grammar and the compiler change in one commit. A separate repository is easier to publish but can lag behind |
+| T3 | Where do the files live? | `tools/editors/` in this repository | the grammar and the compiler change in one commit. A separate repository is easier to publish but can lag behind |
 | T4 | In which language is the server written? | Python, standard library only | see below |
 | T5 | May tests use packages from npm? | yes: `vscode-textmate`, `vscode-oniguruma` and, for the extension, `vscode-languageclient`; exact versions, never needed by the compiler | without them the grammar can be tested only with an imitation of the VS Code engine |
 | T6 | Is a program without a proof an error or a warning in the editor? | an error, as in `rulc` | a warning would hide that `rulc` writes no program |
@@ -822,16 +822,16 @@ T8: what needs a decision before anything is published. Until then the extension
 
 ## 10. What was built, and where it differs
 
-Built on branch `tooling-impl` on 2026-12-26, phases E0, E1 and E2. `editors/README.md` says how to install and use it.
+Built on branch `tooling-impl` on 2026-12-26, phases E0, E1 and E2. `tools/editors/README.md` says how to install and use it.
 
 | Point | In the plan | As built | Reason |
 |---|---|---|---|
-| Place of the grammars | `editors/textmate` | `editors/vscode/syntaxes` | VS Code reads only files inside the folder of the extension; a second copy could differ |
+| Place of the grammars | `tools/editors/textmate` | `tools/editors/vscode/syntaxes` | VS Code reads only files inside the folder of the extension; a second copy could differ |
 | Words compared outside `rx::kw`, `rx::kw1`, `rx::tkeq` | E0 checks that there are none | there are: `rx::srceqs`, `rx::bufmut_at`, `rx::ob_pfx`. All words they compare are in `words.json` | the check also names a new function that reads the source and the constants together |
 | Expected scopes | `LINE:COLUMN LENGTH SCOPE` | the text of the token follows | a person has to read the file |
 | Level B for Rul | none | the first word of each line, on every Rul file that `asm` accepts | `asm` decides which files are valid |
 | `check_editor.sh extension` | not planned | a real VS Code without a window, under `xvfb-run`: edit, save, error, correction | the other parts do not run `extension.js` |
-| Installing without publishing | "installed from the folder" | `editors/vscode/pack.py` writes a `.vsix` for this machine | VS Code ignores a linked folder; tried with 1.140.0 |
+| Installing without publishing | "installed from the folder" | `tools/editors/vscode/pack.py` writes a `.vsix` for this machine | VS Code ignores a linked folder; tried with 1.140.0 |
 | Which files changed | the script compares with git | not in the script | after a merge the comparison would also see the work of others |
 | `rul check` on a module | not mentioned | `--module` when a line starts with `import`, `export` or `link_meta` | without it a correct module gets an error |
 | A module is saved | its own errors are new | errors that a program had found in this file are removed too | they belong to the text before the save |

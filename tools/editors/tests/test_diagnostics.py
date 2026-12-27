@@ -10,14 +10,14 @@ from pathlib import Path
 
 from report import Report
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "editors/lsp"))
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools/editors/lsp"))
 from client import Client
 
 TESTS = ROOT / "rux/tests"
 report = Report("diagnostics")
-if not (ROOT / "editors/lsp/rux_lsp.py").exists():
-    report.check("the error of bad_and_index.rux is published", False, "there is no server: editors/lsp/rux_lsp.py")
+if not (ROOT / "tools/editors/lsp/rux_lsp.py").exists():
+    report.check("the error of bad_and_index.rux is published", False, "there is no server: tools/editors/lsp/rux_lsp.py")
     report.finish()
 
 WORK = Path(tempfile.mkdtemp(prefix="rux-editor-test-"))
@@ -197,7 +197,7 @@ def _():
 
 def fake(name, script):
     root = WORK / name
-    for part in ("editors", "rux"):
+    for part in ("tools/editors", "rux"):
         (root / part).mkdir(parents=True)
     build = root / "rux/build"
     build.mkdir()

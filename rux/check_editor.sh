@@ -1,6 +1,6 @@
 #!/bin/sh
 R=$(cd "$(dirname "$0")/.." && pwd)
-T=$R/editors/tests
+T=$R/tools/editors/tests
 PARTS="words tokens scopes vscode diagnostics extension"
 export PYTHONDONTWRITEBYTECODE=1
 packages() {
@@ -12,7 +12,7 @@ part() {
   case $1 in
     words|tokens|vscode|diagnostics) python3 "$T/test_$1.py" ;;
     scopes) packages "$T" && node "$T/scopes.mjs" ;;
-    extension) packages "$R/editors/vscode" && python3 "$T/test_extension.py" ;;
+    extension) packages "$R/tools/editors/vscode" && python3 "$T/test_extension.py" ;;
     --bless) packages "$T" && node "$T/scopes.mjs" "$@" ;;
     *) echo "check_editor: unknown part $1" >&2; return 2 ;;
   esac

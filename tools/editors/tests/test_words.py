@@ -7,8 +7,8 @@ from pathlib import Path
 
 from report import Report
 
-ROOT = Path(__file__).resolve().parents[2]
-GEN = ROOT / "editors/gen.py"
+ROOT = Path(__file__).resolve().parents[3]
+GEN = ROOT / "tools/editors/gen.py"
 
 
 def check(root):

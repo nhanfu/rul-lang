@@ -13,11 +13,11 @@ Colors for `.rux` and `.rul` in VS Code, and the errors of `rulc` when a file is
 The extension is not published. This installs it from this folder:
 
 ```
-cd editors/vscode && npm ci --ignore-scripts
+cd tools/editors/vscode && npm ci --ignore-scripts
 python3 pack.py /tmp/rux.vsix && code --install-extension /tmp/rux.vsix
 ```
 
-The package holds the path of this repository and starts the language server from here, so it works only on this machine. After a change in `editors/vscode`, run the two
+The package holds the path of this repository and starts the language server from here, so it works only on this machine. After a change in `tools/editors/vscode`, run the two
 commands of the last line again. A link to the folder in `~/.vscode/extensions` does not work, because VS Code ignores folders that it did not install itself.
 
 | Setting | Meaning |
@@ -36,7 +36,7 @@ Errors only, no colors yet. Put the path of this repository in place of `REPOSIT
 ```lua
 vim.filetype.add({ extension = { rux = "rux", rul = "rul" } })
 vim.lsp.config("rux", {
-  cmd = { "python3", "REPOSITORY/editors/lsp/rux_lsp.py" },
+  cmd = { "python3", "REPOSITORY/tools/editors/lsp/rux_lsp.py" },
   filetypes = { "rux", "rul" },
 })
 vim.lsp.enable("rux")
@@ -57,7 +57,7 @@ Environment variables of the server: `RUX_HOME`, `RUX_LSP_TIMEOUT` (seconds), an
 The words come from `rux/rux.rux` and `rux/asm.rux`. When a new keyword enters the compiler, `sh rux/check_editor.sh words` fails and names its constant:
 
 1. Put the constant in a group of `words.json`. A word that no editor colors goes into `ignored`.
-2. Run `python3 editors/gen.py`. It writes `generated.json` and the two grammars.
+2. Run `python3 tools/editors/gen.py`. It writes `generated.json` and the two grammars.
 3. Add the word to a sample in `tests/scopes`, run `sh rux/check_editor.sh --bless NAME.rux`, and read the difference.
 
 A new function of the compiler that compares source text with words is also named. Add it to `comparers` when it takes a constant, and to `readers`.

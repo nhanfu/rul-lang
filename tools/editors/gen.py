@@ -7,7 +7,7 @@ from pathlib import Path
 from grammar import rul_grammar, rux_grammar
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+ROOT = HERE.parent.parent
 
 
 class GenError(Exception):
@@ -165,7 +165,7 @@ def main():
         path, text = HERE / name, render(value)
         if args.check:
             if not path.exists() or path.read_text() != text:
-                print(f"editors/{name} differs from the compiler sources; run python3 editors/gen.py", file=sys.stderr)
+                print(f"tools/editors/{name} differs from the compiler sources; run python3 tools/editors/gen.py", file=sys.stderr)
                 stale = 1
         else:
             path.parent.mkdir(parents=True, exist_ok=True)

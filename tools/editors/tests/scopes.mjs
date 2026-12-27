@@ -5,7 +5,7 @@ import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { ROOT, grammars, paint } from "./textmate.mjs";
 
-const SAMPLES = path.join(ROOT, "editors/tests/scopes");
+const SAMPLES = path.join(ROOT, "tools/editors/tests/scopes");
 let passed = 0, failed = 0;
 
 function check(name, good, detail) {

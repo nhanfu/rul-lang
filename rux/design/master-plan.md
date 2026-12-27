@@ -66,9 +66,9 @@ Trial merges with `git merge-tree`, at the heads bbc0a2e3 (rux-primitives), 562e
 - `rux/crosskernel/check.py` does not conflict. It has 1200 lines on `rux-primitives` and on cost-min, the limit set in `crosskernel-and-cost.md`, so nothing can be added to it.
 - package-config.md was changed on `rux-primitives` after 1f6326dc, and the brief of phase 1 asks that branch to edit it too. Expect a conflict there.
 
-Words part of check_editor: `editors/gen.py --check` of tooling-impl was run on the `rux.rux` and `asm.rux` of each branch. It passes for `rux-primitives` and fails for the three others:
+Words part of check_editor: `tools/editors/gen.py --check` of tooling-impl was run on the `rux.rux` and `asm.rux` of each branch. It passes for `rux-primitives` and fails for the three others:
 
-| Branch | Missing in `editors/words.json` |
+| Branch | Missing in `tools/editors/words.json` |
 |---|---|
 | cost-min | `cost_min` |
 | error-result | `SysResult`, `SysResult.Ok`, `SysResult.Err`, `res_open_at` |
@@ -77,8 +77,8 @@ Words part of check_editor: `editors/gen.py --check` of tooling-impl was run on 
 Recommended order, one merge at a time, with the whole gate list of section 3 after each:
 1. error-result.
 2. cost-min, with the conflict above.
-3. tooling-impl, with the words of the two branches before it: update `editors/words.json` and run `python3 editors/gen.py` in the merge.
-4. package-phase1, after its report, with `rx::pk_text` added to `editors/words.json` in the merge.
+3. tooling-impl, with the words of the two branches before it: update `tools/editors/words.json` and run `python3 tools/editors/gen.py` in the merge.
+4. package-phase1, after its report, with `rx::pk_text` added to `tools/editors/words.json` in the merge.
 
 Counts of section 3 that change. The merge commit changes section 3 too:
 
@@ -203,7 +203,7 @@ Items in the other documents are not repeated here; this file only points to the
 None of them is fixed.
 
 - C1 (important): a file inside a package's folder can be used as a module by a name that is not the package's name. Reproduced: a package `greet` with path `pk/greet` uses `lib.extra` (a file under a different package's path) and calls a hidden function. Fix: when a module file is found, refuse it if it lies inside the path of any dependency. Open decision: may a package use a module in its own folder (recommendation: no).
-- C2 (important): the editor language server reports a wrong error on a valid package file (a file with `cap`, `export fn` or `extern` is classed as a linked file in `editors/lsp/checks.py`, functions `kind_of` and `link`). check_editor does not catch it. Fix: with `package.toml` beside the file, check it with `--package` and find modules from the folder with `rux.toml`.
+- C2 (important): the editor language server reports a wrong error on a valid package file (a file with `cap`, `export fn` or `extern` is classed as a linked file in `tools/editors/lsp/checks.py`, functions `kind_of` and `link`). check_editor does not catch it. Fix: with `package.toml` beside the file, check it with `--package` and find modules from the folder with `rux.toml`.
 - C3 (nit): a path that is a symbolic link may point outside the project (`package-config.md` states this as a known limit).
 - C4 (nit): a dangling `rux.toml` symbolic link is treated as no manifest; the spec says a manifest is never ignored silently.
 - C5 (nit): the editor words file does not check the table of capability words (`K_PK_CAPS` and the other `K_PK` tables) against the capability group.
