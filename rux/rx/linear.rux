@@ -10,13 +10,14 @@
 
 use rx.defs
 use rx.base
-use rx.gen1
 use rx.gen2
 use rx.refine
 use rx.size
 
 const LV_MAX = 60
 const LP_MAX = 32
+# twice FN_CAP, so the table is never full
+const FHT_SIZE = 32768
 
 data d0 {
 K_CONSUME = "consume"
@@ -48,6 +49,57 @@ fn rec_is_linear(r_ob: region i64, rk: i64) -> i64 {
     return 0
   }
   return (r_ob[defs::OB_LREC] >> rk) & 1
+}
+
+# ---------------------------------------------------------------- function names
+
+# name_hash(t): a hash of the text of the token t, a slot of OB_FHT
+fn name_hash(r_src: region u8, r_toks: region i64, t: i64) -> i64 {
+  var i = r_toks[(t << 2) + defs::TK_START]
+  let e = r_toks[(t << 2) + defs::TK_END]
+  var h = 0
+  loop {
+    break if !(i < e)
+    h = (h * 31 + i64(r_src[i])) & (FHT_SIZE - 1)
+    i = i + 1
+  }
+  return h
+}
+
+# fn_index(): every function by its name, once, for fn_at (open addressing; OB_FHT holds the index plus one)
+fn fn_index(r_src: region u8, r_globals: region i64, r_toks: region i64, r_funs: region i64, r_ob: region i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < FHT_SIZE)
+    r_ob[defs::OB_FHT + i] = 0
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < r_globals[defs::G_NFN])
+    var h = name_hash(r_src, r_toks, r_funs[(i << 4) + defs::FN_TOK])
+    loop {
+      break if r_ob[defs::OB_FHT + h] == 0
+      h = (h + 1) & (FHT_SIZE - 1)
+    }
+    r_ob[defs::OB_FHT + h] = i + 1
+    i = i + 1
+  }
+  return 0
+}
+
+# fn_at(t): the function that the name token t names, or -1
+fn fn_at(r_src: region u8, r_toks: region i64, r_funs: region i64, r_ob: region i64, t: i64) -> i64 {
+  var h = name_hash(r_src, r_toks, t)
+  loop {
+    let f = r_ob[defs::OB_FHT + h] - 1
+    break if f < 0
+    if base::tkeqt(r_src, r_toks, r_funs[(f << 4) + defs::FN_TOK], t) == 1 {
+      return f
+    }
+    h = (h + 1) & (FHT_SIZE - 1)
+  }
+  return -1
 }
 
 # ---------------------------------------------------------------- region parameters that are written
@@ -106,7 +158,7 @@ fn writes_of(r_src: region u8, r_globals: region i64, r_toks: region i64, r_ast:
     }
     if k == defs::E_CALL {
       let ct = r_ast[(n << 3) + defs::A_TOK]
-      let g = gen1::find_fn(r_src, r_globals, r_toks, r_funs, ct)
+      let g = fn_at(r_src, r_toks, r_funs, r_ob, ct)
       let ro = g < 0 && (base::tkeq(r_src, r_toks, ct, "K_LEN.off", "K_LEN.len") == 1 || base::tkeq(r_src, r_toks, ct, "K_WRITE.off", "K_WRITE.len") == 1)
       var a = r_ast[(n << 3) + defs::A_A]
       var pos = 0
@@ -160,7 +212,7 @@ fn marks(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: regio
       loop {
         break if !(n < r_ast[(frec << 3) + defs::A_B])
         if r_ast[(n << 3) + defs::A_KIND] == defs::E_CALL {
-          let g = gen1::find_fn(r_src, r_globals, r_toks, r_funs, r_ast[(n << 3) + defs::A_TOK])
+          let g = fn_at(r_src, r_toks, r_funs, r_ob, r_ast[(n << 3) + defs::A_TOK])
           if 0 < gen2::rp_n(r_ob, g) {
             var a = r_ast[(n << 3) + defs::A_A]
             var pos = 0
@@ -313,7 +365,7 @@ fn ln_type(r_src: region u8, r_globals: region i64, r_toks: region i64, r_ast: r
     rk = r_ast[(e << 3) + defs::A_B]
   }
   if k == defs::E_CALL {
-    let g = gen1::find_fn(r_src, r_globals, r_toks, r_funs, r_ast[(e << 3) + defs::A_TOK])
+    let g = fn_at(r_src, r_toks, r_funs, r_ob, r_ast[(e << 3) + defs::A_TOK])
     if 0 <= g {
       rk = r_ob[defs::OB_FREC + g] - 1
     }
@@ -550,7 +602,7 @@ fn stm(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region 
   if k == defs::S_EXPR {
     if r_ast[(a << 3) + defs::A_KIND] == defs::E_CALL {
       let ct = r_ast[(a << 3) + defs::A_TOK]
-      if base::tkeq(r_src, r_toks, ct, "K_CONSUME.off", "K_CONSUME.len") == 1 && gen1::find_fn(r_src, r_globals, r_toks, r_funs, ct) < 0 {
+      if base::tkeq(r_src, r_toks, ct, "K_CONSUME.off", "K_CONSUME.len") == 1 && fn_at(r_src, r_toks, r_funs, r_ob, ct) < 0 {
         return consume_stmt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s, a, st)
       }
     }
@@ -693,6 +745,7 @@ fn linear_all(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: 
 # check_all(): B of learn-from-blood, after parsing
 fn check_all(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
   let cur = r_mod[defs::M_CUR]
+  fn_index(r_src, r_globals, r_toks, r_funs, r_ob)
   var f = 0
   loop {
     break if !(f < r_globals[defs::G_NFN])
