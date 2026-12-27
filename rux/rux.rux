@@ -215,7 +215,19 @@ const Y_SYSR = 24
 const G_CML = 10597577
 const OB_CMC = 10597578
 const OB_CMG = 10613962
-const OB_TOT = 10679498
+# region parameters (doc/design/module-state.md section 9): the number of copies, the copy being lowered or scanned (+1, 0 for
+# none), per function the list and the number of its region parameters, the copies (RS_W cells each: function, number, then
+# the region of each region parameter) and the regions of the call being looked at
+const G_RSN = 10679498
+const G_RSP = 10679499
+const OB_RPL = 10679500
+const OB_RPN = 10695884
+const OB_RS = 10712268
+const RS_W = 16
+const RS_MAX = 512
+const RP_MAX = 8
+const OB_RT = 10720460
+const OB_TOT = 10720468
 const IT_MAX = 4096
 const CS_PARAMS = 64
 const CS_NODES = 4096
@@ -1122,6 +1134,12 @@ K_RC34 = "an element of an array field takes no @bound, its index is checked aga
 K_RC35 = "a record with an array field is not a type argument:"
 K_RC36 = "an element of this array field is not read in a contract:"
 K_RC37 = "a record with an f64 array field needs a region of fixed length (`len N`):"
+K_RP_KIND = "a function with region parameters is a plain fn, not entry, export, extern, a worker, a coroutine, pure, spec, generic, with a record parameter, effects, @depth or never:"
+K_RP_CTR = "a contract cannot name a region parameter:"
+K_RP_ARG = "this parameter takes a region, give the name of a region here:"
+K_RP_TYPE = "the region has another element type than this region parameter:"
+K_RP_FORM = "this region cannot be a region parameter, it is a region of records, of a struct or a union:"
+K_RP_MANY = "too many region parameters in a function (8), or copies of functions with them in a program (512):"
 K_RC38 = "an f64 array field of a region is used only by ordinary functions without an `effects` clause:"
 K_RC39 = "a region of records with an f64 array field takes no new, grow, free, move, drop, lease, send or receive:"
 K_RC40 = "an element of an array field has no fields or elements:"
@@ -6299,6 +6317,10 @@ fn rx::find_region(p0: i64) -> i64 {
 
 # region_named(tok): the index of the declared region whose name is the token (the whole name, dots included), -1 when none
 fn rx::region_named(p0: i64) -> i64 {
+  let rs = rx::rp_sub(p0)
+  if (-1) < rs {
+    return rs
+  }
   var i = 0
   i = 0 + 0
   let n = r_globals[G_NREG]
@@ -6989,6 +7011,10 @@ fn rx::parse_fn(flags: i64) -> i64 {
     }
   }
   let tpar = rx::gn_tparam()
+  var rfirst = 0
+  var rlast = 0
+  var nrp = 0
+  var hasrec = 0
   rx::expect("T_LPAREN", "K_S32.off", "K_S32.len")
   loop {
     break if rx::pk() == "T_RPAREN"
@@ -7007,7 +7033,26 @@ fn rx::parse_fn(flags: i64) -> i64 {
         rx::ow_fail(OW_TYPE, pn, "K_OW_TYPE.off", "K_OW_TYPE.len")
       }
     }
+    # D-N23: `NAME: region T` is a region parameter, kept apart from the value parameters (A_A element type, A_B place
+    # among all the arguments, A_D its number among the region parameters)
+    if rx::kw("K_S121.off", "K_S121.len") == 1 {
+      rx::adv()
+      let rty = rx::parse_type()
+      let rpm = rx::nnew("D_PARAM", pn)
+      r_ast[(rpm << 3) + A_A] = rty
+      r_ast[(rpm << 3) + A_B] = np + nrp
+      r_ast[(rpm << 3) + A_D] = nrp
+      rfirst = rx::list_add(rfirst, rlast, rpm)
+      rlast = r_globals[G_RV]
+      nrp = nrp + 1
+      if RP_MAX < nrp {
+        rx::failt(pn, "K_RP_MANY.off", "K_RP_MANY.len")
+      }
+      break if rx::accept("T_COMMA") == 0
+      continue
+    }
     if 0 < prec {
+      hasrec = 1
       rx::adv()
       let rprm = rx::nnew("D_PARAM", pn)
       r_ast[(rprm << 3) + "A_C"] = prec
@@ -7050,6 +7095,7 @@ fn rx::parse_fn(flags: i64) -> i64 {
     break if rx::accept("T_COMMA") == 0
   }
   rx::expect("T_RPAREN", "K_S33.off", "K_S33.len")
+  let rpc0 = r_globals[G_NN]
   var nr = 0
   if rx::accept("T_ARROW") == 1 {
     let rtp = r_globals[G_P]
@@ -7293,6 +7339,15 @@ fn rx::parse_fn(flags: i64) -> i64 {
     if 0 < ens_first {
       rx::failt(nt, "K_SR_ENS.off", "K_SR_ENS.len")
     }
+  }
+  r_ob[OB_RPL + ix] = rfirst
+  r_ob[OB_RPN + ix] = nrp
+  if 0 < nrp {
+    let rpk = flags != 0 || 0 < tpar || hasrec == 1 || 0 < eff || 0 < depthn || nr != 0
+    if rpk || r_ob[OB_PURE + ix] == 1 || r_ob[OB_SPEC + ix] == 1 || r_globals[G_KERNEL] == 1 {
+      rx::failt(nt, "K_RP_KIND.off", "K_RP_KIND.len")
+    }
+    rx::rp_ctr(rfirst, rpc0, r_globals[G_NN])
   }
   if 0 < tpar {
     rx::gn_params(ix, tpar)
@@ -15300,7 +15355,18 @@ fn rx::lower_ucall(p0: i64, p1: i64, p2: i64) -> i64 {
   let iso = r_globals[G_ISOL]
   r_globals[G_ISOL] = 0
   base = r_globals[G_ASP]
-  if rx::rec_param(p2) == 1 {
+  # D-N25, D-N26: the regions of the region parameters choose the copy; only the values are arguments of the Call
+  var spc = 0
+  let nrp = rx::rp_n(p2)
+  if 0 < nrp {
+    if rx::rp_regs(p2, a, 1) == 1 {
+      spc = rx::rp_copy(p2, tok, 0)
+    }
+    if rx::rp_nargs(a) != r_funs[(p2 << 4) + "FN_NPARAM"] + nrp {
+      rx::cfailt(tok, "K_S202.off", "K_S202.len")
+    }
+    cnt = rx::rp_args(p2, a)
+  } else if rx::rec_param(p2) == 1 {
     cnt = rx::rec_args(p0, p2)
   } else {
     cnt = rx::lower_args(a, 0, 0)
@@ -15340,7 +15406,7 @@ fn rx::lower_ucall(p0: i64, p1: i64, p2: i64) -> i64 {
     rx::puts("K_ISOL.off", "K_ISOL.len")
   }
   rx::putsp()
-  rx::put_fname(tok)
+  rx::put_sname(tok, rx::rp_k(spc))
   rx::putc("C_LPAREN")
   var i = 0
   i = 0 + 0
@@ -15360,6 +15426,321 @@ fn rx::lower_ucall(p0: i64, p1: i64, p2: i64) -> i64 {
   r_globals[G_ASP] = base
   rx::gn_result(rt0, p1)
   return 0
+}
+
+# ---- region parameters (doc/design/module-state.md section 9, D-N23 to D-N31)
+
+# rp_n(f): the number of region parameters of function f (0 for none and for f < 0)
+fn rx::rp_n(f: i64) -> i64 {
+  if f < 0 {
+    return 0
+  }
+  return r_ob[OB_RPN + f]
+}
+
+# rp_at(f, pos): the region parameter node of f at argument place pos, 0 when that place takes a value
+fn rx::rp_at(f: i64, pos: i64) -> i64 {
+  var p = r_ob[OB_RPL + f]
+  loop {
+    break if p == 0
+    if r_ast[(p << 3) + A_B] == pos {
+      return p
+    }
+    p = r_ast[(p << 3) + A_NEXT]
+  }
+  return 0
+}
+
+# rp_ctr(first, n0, n1): fail when a node in [n0, n1) (the contracts of the function) names one of its region parameters (D-N29)
+fn rx::rp_ctr(first: i64, n0: i64, n1: i64) -> i64 {
+  var n = n0
+  loop {
+    break if !(n < n1)
+    if r_ast[(n << 3) + A_KIND] == E_IDENT {
+      var p = first
+      loop {
+        break if p == 0
+        if rx::tkeqt(r_ast[(p << 3) + A_TOK], r_ast[(n << 3) + A_TOK]) == 1 {
+          rx::failt(r_ast[(n << 3) + A_TOK], "K_RP_CTR.off", "K_RP_CTR.len")
+        }
+        p = r_ast[(p << 3) + A_NEXT]
+      }
+    }
+    n = n + 1
+  }
+  return 0
+}
+
+# rp_sub(tok): the region that the region parameter named by tok stands for in the copy being lowered or scanned, -1 when
+# no copy is active or tok names no region parameter of it (D-N26)
+fn rx::rp_sub(tok: i64) -> i64 {
+  let sp = r_ob[G_RSP]
+  if sp == 0 {
+    return -1
+  }
+  let b = OB_RS + RS_W * (sp - 1)
+  var p = r_ob[OB_RPL + r_ob[b]]
+  loop {
+    break if p == 0
+    if rx::tkeqt(r_ast[(p << 3) + A_TOK], tok) == 1 {
+      return r_ob[b + 3 + r_ast[(p << 3) + A_D]]
+    }
+    p = r_ast[(p << 3) + A_NEXT]
+  }
+  return -1
+}
+
+# rp_k(sp): the number K of the copy sp (+1) in its name NAME/K, 0 for sp 0 (no copy)
+fn rx::rp_k(sp: i64) -> i64 {
+  if sp == 0 {
+    return 0
+  }
+  return r_ob[OB_RS + RS_W * (sp - 1) + 1]
+}
+
+# put_sname(tok, k): the name of a function, with `/K` for its copy K (D-N26)
+fn rx::put_sname(tok: i64, k: i64) -> i64 {
+  rx::put_fname(tok)
+  if 0 < k {
+    rx::putc(47)
+    rx::putn(k)
+  }
+  return 0
+}
+
+# rp_regs(g, a, loud): puts in OB_RT the region given at each region parameter of g by the argument list a; 1 when every
+# region parameter has a region of its element type. loud 1 reports what is wrong (D-N25), loud 0 is silent.
+fn rx::rp_regs(g: i64, a0: i64, loud: i64) -> i64 {
+  var a = a0
+  var pos = 0
+  var ok = 1
+  var got = 0
+  loop {
+    break if a == 0
+    let p = rx::rp_at(g, pos)
+    if 0 < p {
+      let at = r_ast[(a << 3) + A_TOK]
+      var r = -1
+      if r_ast[(a << 3) + A_KIND] == E_IDENT {
+        if loud == 1 {
+          r = rx::find_region(at)
+        } else {
+          r = rx::region_named(at)
+        }
+      }
+      if r < 0 {
+        ok = 0
+        if loud == 1 {
+          rx::cfailt(at, "K_RP_ARG.off", "K_RP_ARG.len")
+        }
+      } else if (r_regs[(r << 3) + R_FLAGS] & (RG_GEN | RG_UNION)) != 0 || 0 < r_globals[r + REGREC] {
+        ok = 0
+        if loud == 1 {
+          rx::cfailt(at, "K_RP_FORM.off", "K_RP_FORM.len")
+        }
+      } else if r_regs[(r << 3) + R_TYPE] != r_ast[(p << 3) + A_A] {
+        ok = 0
+        if loud == 1 {
+          rx::cfailt(at, "K_RP_TYPE.off", "K_RP_TYPE.len")
+        }
+      } else {
+        r_ob[OB_RT + r_ast[(p << 3) + A_D]] = r
+        got = got + 1
+      }
+    }
+    pos = pos + 1
+    a = r_ast[(a << 3) + A_NEXT]
+  }
+  if got != rx::rp_n(g) {
+    ok = 0
+  }
+  return ok
+}
+
+# rp_copy(g, tok, make): the copy (+1) of g for the regions in OB_RT; with make 1 a new copy is added when none matches,
+# with make 0 the result is 0 then
+fn rx::rp_copy(g: i64, tok: i64, make: i64) -> i64 {
+  let n = rx::rp_n(g)
+  let cnt = r_ob[G_RSN]
+  var k = 0
+  var s = 0
+  var j = 0
+  var same = 0
+  loop {
+    break if !(s < cnt)
+    let b = OB_RS + RS_W * s
+    if r_ob[b] == g {
+      k = k + 1
+      same = 1
+      j = 0
+      loop {
+        break if !(j < n)
+        if r_ob[b + 3 + j] != r_ob[OB_RT + j] {
+          same = 0
+        }
+        j = j + 1
+      }
+      if same == 1 {
+        return s + 1
+      }
+    }
+    s = s + 1
+  }
+  if make == 0 {
+    return 0
+  }
+  if !(cnt < RS_MAX) {
+    rx::failt(tok, "K_RP_MANY.off", "K_RP_MANY.len")
+  }
+  let nb = OB_RS + RS_W * cnt
+  r_ob[nb] = g
+  r_ob[nb + 1] = k + 1
+  j = 0
+  loop {
+    break if !(j < n)
+    r_ob[nb + 3 + j] = r_ob[OB_RT + j]
+    j = j + 1
+  }
+  r_ob[G_RSN] = cnt + 1
+  return cnt + 1
+}
+
+# rp_scan(f, sp): the copies called by the body of f, read as its copy sp (+1, 0 for a function without region parameters)
+fn rx::rp_scan(f: i64, sp: i64) -> i64 {
+  let frec = r_funs[(f << 4) + FN_NODE]
+  if frec == 0 {
+    return 0
+  }
+  if r_ast[(frec << 3) + A_D] == 0 {
+    return 0
+  }
+  r_ob[G_RSP] = sp
+  var n = r_ast[(frec << 3) + A_A]
+  loop {
+    break if !(n < r_ast[(frec << 3) + A_B])
+    if r_ast[(n << 3) + A_KIND] == E_CALL {
+      let g = rx::find_fn(r_ast[(n << 3) + A_TOK])
+      if 0 < rx::rp_n(g) {
+        if rx::rp_regs(g, r_ast[(n << 3) + A_A], 0) == 1 {
+          rx::rp_copy(g, r_ast[(n << 3) + A_TOK], 1)
+        }
+      }
+    }
+    n = n + 1
+  }
+  r_ob[G_RSP] = 0
+  return 0
+}
+
+# rp_scan_all(): every copy the program needs (D-N26): the calls of the functions without region parameters, then the
+# calls of each copy found, until no new copy appears
+fn rx::rp_scan_all() -> i64 {
+  var f = 0
+  loop {
+    break if !(f < r_globals[G_NFN])
+    if 0 < rx::rp_n(f) {
+      if r_funs[(f << 4) + FN_WORK] != 0 {
+        rx::failt(r_funs[(f << 4) + FN_TOK], "K_RP_KIND.off", "K_RP_KIND.len")
+      }
+    } else {
+      rx::rp_scan(f, 0)
+    }
+    f = f + 1
+  }
+  var s = 0
+  loop {
+    break if !(s < r_ob[G_RSN])
+    rx::rp_scan(r_ob[OB_RS + RS_W * s], s + 1)
+    s = s + 1
+  }
+  return 0
+}
+
+# rp_count(f): the number of copies of f
+fn rx::rp_count(f: i64) -> i64 {
+  var s = 0
+  var c = 0
+  loop {
+    break if !(s < r_ob[G_RSN])
+    if r_ob[OB_RS + RS_W * s] == f {
+      c = c + 1
+    }
+    s = s + 1
+  }
+  return c
+}
+
+# rp_weight(f): the number of functions f stands for in the output: 1, or the number of its copies when it has region parameters
+fn rx::rp_weight(f: i64) -> i64 {
+  if 0 < rx::rp_n(f) {
+    return rx::rp_count(f)
+  }
+  return 1
+}
+
+# rp_lower(f, n): lowers each copy of f (decl node n) at the place of f
+fn rx::rp_lower(f: i64, n: i64) -> i64 {
+  var s = 0
+  loop {
+    break if !(s < r_ob[G_RSN])
+    if r_ob[OB_RS + RS_W * s] == f {
+      r_ob[G_RSP] = s + 1
+      if rx::fn_dead(f) == 1 {
+        rx::lower_dead(n)
+      } else {
+        rx::lower_fn(n)
+      }
+      r_ob[G_RSP] = 0
+    }
+    s = s + 1
+  }
+  return 0
+}
+
+# rp_args(g, a): lowers the arguments of a call of g that are values (the places without a region parameter) and pushes
+# them as lower_args does; their number
+fn rx::rp_args(g: i64, a0: i64) -> i64 {
+  var a = a0
+  var pos = 0
+  var c = 0
+  loop {
+    break if a == 0
+    if rx::rp_at(g, pos) == 0 {
+      let sp = r_globals[G_ASP]
+      let at2 = r_ast[(a << 3) + "A_TOK"]
+      if !(sp < "ARG_CAP") {
+        rx::fail(at2, "K_S266.off", "K_S266.len")
+      }
+      rx::lower_expr(a)
+      let t = r_globals[G_RT]
+      r_args[sp << 2] = r_globals[G_RK]
+      r_args[(sp << 2) + 1] = r_globals[G_RV]
+      r_args[(sp << 2) + 2] = t
+      if t == "Y_VOID" {
+        rx::cfailt(at2, "K_S225.off", "K_S225.len")
+      }
+      if t == "Y_REGION" {
+        rx::cfail(at2, "K_S268.off", "K_S268.len")
+      }
+      r_globals[G_ASP] = sp + 1
+      c = c + 1
+    }
+    pos = pos + 1
+    a = r_ast[(a << 3) + A_NEXT]
+  }
+  return c
+}
+
+# rp_nargs(a): the number of arguments in the list a
+fn rx::rp_nargs(a0: i64) -> i64 {
+  var a = a0
+  var c = 0
+  loop {
+    break if a == 0
+    c = c + 1
+    a = r_ast[(a << 3) + A_NEXT]
+  }
+  return c
 }
 
 # check_ptypes(base, count, packed types, tok): the pushed arguments against the parameter types
@@ -16708,7 +17089,7 @@ fn rx::fn_dense(i: i64) -> i64 {
     let jrec = r_funs[(j << 4) + "FN_NODE"]
     if !(jrec == 0) {
       if r_ast[(jrec << 3) + "A_C"] < ri {
-        c = c + 1
+        c = c + rx::rp_weight(j)
       }
     }
     j = j + 1
@@ -23525,94 +23906,116 @@ fn rx::put_fn_table() -> i64 {
     let isdc = (fl == 3) || (fl == 6)
     let isd0 = (isdc || isim) || isx4
     let isd = isd0 || rx::fn_dead(i) == 1
-    if !isd {
-        rx::puts("K_S528.off", "K_S528.len")
-        rx::put_fname(nt)
-        rx::putsp()
-        let fid = r_funs[(i << 4) + "FN_ID"]
-        if 0 < fid {
-          rx::putt(fid - 1)
-        } else {
-          rx::putn(rx::fn_dense(i))
+    if !isd && rx::rp_n(i) == 0 {
+      rx::put_fn_row(i, 0, rx::fn_dense(i))
+    }
+    if !isd && 0 < rx::rp_n(i) {
+      # D-N30: one entry for each copy, numbered after the functions before it
+      var s = 0
+      var c = 0
+      loop {
+        break if !(s < r_ob[G_RSN])
+        if r_ob[OB_RS + RS_W * s] == i {
+          rx::put_fn_row(i, r_ob[OB_RS + RS_W * s + 1], rx::fn_dense(i) + c)
+          c = c + 1
         }
-        rx::putnl()
-        rx::puts("K_S529.off", "K_S529.len")
-        rx::put_fname(nt)
-        rx::puts("K_S385.off", "K_S385.len")
-        rx::putn(r_funs[(i << 4) + "FN_NPARAM"])
-        rx::puts("K_S386.off", "K_S386.len")
-        rx::put_ptypes(i)
-        rx::puts("K_S394.off", "K_S394.len")
-        rx::put_wtype(r_funs[(i << 4) + "FN_RET"])
-        rx::putnl()
-        if 0 < rx::fn_depth(i) {
-          rx::puts("K_DEPTH_R.off", "K_DEPTH_R.len")
-          rx::put_fname(nt)
-          rx::puts("K_DEPTH_H.off", "K_DEPTH_H.len")
-          rx::putn(rx::fn_depth(i))
-          rx::puts("K_DEPTH_T.off", "K_DEPTH_T.len")
-          rx::putnl()
-        }
-        rx::puts("K_S530.off", "K_S530.len")
-        rx::put_fname(nt)
-        rx::putsp()
-        let nr = r_globals[G_NREG]
-        let noreg0 = nr == 0
-        let ys = r_mod[MOD_S + i] == 1
-        # a coro poll takes the regions a worker takes (its records and scratch regions are such; a worker calls the poll)
-        let ycw = r_funs[(i << 4) + "FN_WORK"] == 3
-        let noreg = noreg0 || (ys && rx::spawn_regs() == 0) || (ycw && rx::worker_regs() == 0)
-        let eff0 = r_funs[(i << 4) + "FN_EFF"]
-        let yh = rx::handle_worker(i)
-        if 0 < eff0 {
-          let both = (yh == 1) && (0 < rx::gen_regs())
-          if both && (rx::tkeq(eff0, "K_S219.off", "K_S219.len") == 1) {
-            rx::put_gen_effect()
-          } else {
-            rx::put_effect(eff0, r_funs[(i << 4) + "FN_EFFN"], nt)
-            if both {
-              rx::putnl()
-              rx::puts("K_S530.off", "K_S530.len")
-              rx::put_fname(nt)
-              rx::putsp()
-              rx::put_gen_effect()
-            }
-          }
-        } else {
-          if yh == 1 {
-            if rx::gen_regs() == 0 {
-              rx::puts("K_S531.off", "K_S531.len")
-              rx::puts("K_S533.off", "K_S533.len")
-            } else {
-              rx::put_gen_effect()
-            }
-          } else { if noreg {
-            rx::puts("K_S531.off", "K_S531.len")
-          } else {
-            rx::puts("K_S532.off", "K_S532.len")
-            j = 0 + 0
-            cn = 0 + 0
-            loop {
-              break if !(j < nr)
-              if (ys && rx::reg_spawn_ok(j) == 0) || (ycw && rx::reg_worker_ok(j) == 0) {
-                j = j + 1
-                continue
-              }
-              if 0 < cn {
-                rx::putc("C_COMMA")
-              }
-              cn = cn + 1
-              rx::putt(r_regs[(j << 3) + "R_SLOT"])
-              j = j + 1
-            }
-          }
-          rx::puts("K_S533.off", "K_S533.len")
-          }
-        }
-        rx::putnl()
+        s = s + 1
+      }
     }
     i = i + 1
   }
+  return 0
+}
+
+# put_fn_row(i, k, id): the table lines of function i (its copy k when k > 0) with the id id
+fn rx::put_fn_row(i: i64, k: i64, id: i64) -> i64 {
+  var j = 0
+  var cn = 0
+  let nt = r_funs[(i << 4) + "FN_TOK"]
+    rx::puts("K_S528.off", "K_S528.len")
+    rx::put_sname(nt, k)
+    rx::putsp()
+    let fid = r_funs[(i << 4) + "FN_ID"]
+    if 0 < fid {
+      rx::putt(fid - 1)
+    } else {
+      rx::putn(id)
+    }
+    rx::putnl()
+    rx::puts("K_S529.off", "K_S529.len")
+    rx::put_sname(nt, k)
+    rx::puts("K_S385.off", "K_S385.len")
+    rx::putn(r_funs[(i << 4) + "FN_NPARAM"])
+    rx::puts("K_S386.off", "K_S386.len")
+    rx::put_ptypes(i)
+    rx::puts("K_S394.off", "K_S394.len")
+    rx::put_wtype(r_funs[(i << 4) + "FN_RET"])
+    rx::putnl()
+    if 0 < rx::fn_depth(i) {
+      rx::puts("K_DEPTH_R.off", "K_DEPTH_R.len")
+      rx::put_sname(nt, k)
+      rx::puts("K_DEPTH_H.off", "K_DEPTH_H.len")
+      rx::putn(rx::fn_depth(i))
+      rx::puts("K_DEPTH_T.off", "K_DEPTH_T.len")
+      rx::putnl()
+    }
+    rx::puts("K_S530.off", "K_S530.len")
+    rx::put_sname(nt, k)
+    rx::putsp()
+    let nr = r_globals[G_NREG]
+    let noreg0 = nr == 0
+    let ys = r_mod[MOD_S + i] == 1
+    # a coro poll takes the regions a worker takes (its records and scratch regions are such; a worker calls the poll)
+    let ycw = r_funs[(i << 4) + "FN_WORK"] == 3
+    let noreg = noreg0 || (ys && rx::spawn_regs() == 0) || (ycw && rx::worker_regs() == 0)
+    let eff0 = r_funs[(i << 4) + "FN_EFF"]
+    let yh = rx::handle_worker(i)
+    if 0 < eff0 {
+      let both = (yh == 1) && (0 < rx::gen_regs())
+      if both && (rx::tkeq(eff0, "K_S219.off", "K_S219.len") == 1) {
+        rx::put_gen_effect()
+      } else {
+        rx::put_effect(eff0, r_funs[(i << 4) + "FN_EFFN"], nt)
+        if both {
+          rx::putnl()
+          rx::puts("K_S530.off", "K_S530.len")
+          rx::put_sname(nt, k)
+          rx::putsp()
+          rx::put_gen_effect()
+        }
+      }
+    } else {
+      if yh == 1 {
+        if rx::gen_regs() == 0 {
+          rx::puts("K_S531.off", "K_S531.len")
+          rx::puts("K_S533.off", "K_S533.len")
+        } else {
+          rx::put_gen_effect()
+        }
+      } else { if noreg {
+        rx::puts("K_S531.off", "K_S531.len")
+      } else {
+        rx::puts("K_S532.off", "K_S532.len")
+        j = 0 + 0
+        cn = 0 + 0
+        loop {
+          break if !(j < nr)
+          if (ys && rx::reg_spawn_ok(j) == 0) || (ycw && rx::reg_worker_ok(j) == 0) {
+            j = j + 1
+            continue
+          }
+          if 0 < cn {
+            rx::putc("C_COMMA")
+          }
+          cn = cn + 1
+          rx::putt(r_regs[(j << 3) + "R_SLOT"])
+          j = j + 1
+        }
+      }
+      rx::puts("K_S533.off", "K_S533.len")
+      }
+    }
+    rx::putnl()
   return 0
 }
 
@@ -23699,7 +24102,7 @@ fn rx::lower_fn(p0: i64) -> i64 {
   rx::puts("K_S538.off", "K_S538.len")
   rx::put_rlane(ret)
   rx::putsp()
-  rx::put_fname(tok)
+  rx::put_sname(tok, rx::rp_k(r_ob[G_RSP]))
   rx::putnl()
   # D-M28: a spec fn has no code. Its function keeps its number (the ids are dense) with an empty body; it is never
   # called (lower_call refuses a call outside a contract) and its contracts are ghost (ck_clause).
@@ -23758,6 +24161,7 @@ fn rx::lower_all() -> i64 {
   rx::rec_setup()
   rx::coro_setup()
   rx::order_fns()
+  rx::rp_scan_all()
   rx::cancel_setup()
   rx::lower_header()
   r_globals[G_DST] = 1
@@ -23771,7 +24175,9 @@ fn rx::lower_all() -> i64 {
       if !(frec == 0) {
         if r_ast[(frec << 3) + "A_C"] == k {
           n = r_ast[(frec << 3) + "A_D"]
-          if !(n == 0) {
+          if !(n == 0) && 0 < rx::rp_n(f) {
+            rx::rp_lower(f, n)
+          } else if !(n == 0) {
             if rx::fn_dead(f) == 1 {
               rx::lower_dead(n)
             } else {
@@ -26934,8 +27340,9 @@ fn rx::rf_cell(ri: i64, kk: i64, ver: i64) -> i64 {
     return -1
   }
   # D-P54 (run 26): the cell lines are printed for the whole program, so the name of a cell of function f is
-  # offset by f * 2^20 (the version counter restarts in every function; f = 0 keeps the old names)
-  let sym = rx::ob_sym(2, 0, rx::ob_nextver() + 1048576 * r_globals[G_OBCF])
+  # offset by f * 2^20 (the version counter restarts in every function; f = 0 keeps the old names). D-N30: a copy of a
+  # function with region parameters is one more function, so its copy number is in the offset too.
+  let sym = rx::ob_sym(2, 0, rx::ob_nextver() + 1048576 * (r_globals[G_OBCF] + FN_CAP * r_ob[G_RSP]))
   let b = OB_CLT + 4 * nc
   r_ob[b] = sym
   r_ob[b + 1] = ri
@@ -27318,8 +27725,17 @@ fn rx::ob_call(e: i64, mode: i64, emit: i64) -> i64 {
   var x = r_ast[(e << 3) + "A_A"]
   # H3 (D-P66): the arguments are kept in OB_ARGS; an inner call writes above this one's entries and takes them away
   let ab = r_globals[G_OBASP]
+  # D-N26: an argument of a region parameter is not a value of the call (the copy reads that region itself)
+  let rpf = rx::find_fn(ct)
+  var rpos = 0
   loop {
     break if x == 0
+    if 0 < rx::rp_n(rpf) && 0 < rx::rp_at(rpf, rpos) {
+      rpos = rpos + 1
+      x = r_ast[(x << 3) + "A_NEXT"]
+      continue
+    }
+    rpos = rpos + 1
     r_globals[G_OBASP] = ab + 3 * na
     let v = rx::ob_expr(x, mode, emit)
     if !(ab + 3 * na + 3 <= OB_ARGS_MAX) {
@@ -36890,7 +37306,21 @@ fn rx::oblig_all() -> i64 {
     let frec = r_funs[(f << 4) + "FN_NODE"]
     if !(frec == 0) {
       if !(r_ast[(frec << 3) + "A_D"] == 0) && rx::fn_dead(f) == 0 {
-        rx::oblig_fn(f)
+        if 0 < rx::rp_n(f) {
+          # D-N30: the obligations of each copy, against the regions it was made for
+          var s = 0
+          loop {
+            break if !(s < r_ob[G_RSN])
+            if r_ob[OB_RS + RS_W * s] == f {
+              r_ob[G_RSP] = s + 1
+              rx::oblig_fn(f)
+              r_ob[G_RSP] = 0
+            }
+            s = s + 1
+          }
+        } else {
+          rx::oblig_fn(f)
+        }
       }
     }
     f = f + 1

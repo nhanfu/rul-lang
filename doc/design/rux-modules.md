@@ -105,6 +105,7 @@ Each decision has its reason, the other choice, and one consequence example.
   names a package of `[dependencies]`, and nothing else. A proof certificate is then refused. Without a manifest D-N1 and D-N18 hold as written, and `use DIRECTORY.FILE` is a module in both cases.
   Reason: with a manifest, a name that is not listed must be an error, and a line with two meanings would hide it. Other choice: try the certificates when no dependency has the name. Consequence example:
   with a `rux.toml` that lists only `greet`, `use fib_bound` gives `` `[dependencies]` of the manifest has no package with this name: `fib_bound` `` (test `use_unknown/certificate`).
+- D-N23 to D-N31 (2026-12-27, accepted by the user): region parameters. A function takes a region of its caller as `NAME: region T`, and the front end makes one copy of the function for each set of regions it is called with. D-N7 holds: a module reaches only the regions it is given. The decisions are in `module-state.md`, section 9.
 
 ## 2. How it works
 
