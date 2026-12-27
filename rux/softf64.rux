@@ -585,3 +585,300 @@ fn fcast(i: i64) -> i64 {
   }
   return res
 }
+
+# constants of fln, fexp and fsqrt: the bits of f64 values (the same as in rux/tier2/tier2.rux)
+const F64_NEG746 = -4573598935641227264
+const F64_TWO = 4611686018427387904
+const F64_SQRT2 = 4609047870845172685
+const F64_QUIET = 2251799813685248
+const F64_NEG_INF = -4503599627370496
+const F64_POS_INF = 9218868437227405312
+const F64_DEFAULT_NAN = -2251799813685248
+const F64_ABS = 9223372036854775807
+const F64_ONE = 4607182418800017408
+const F64_NEG_ONE = -4616189618054758400
+const F64_HALF = 4602678819172646912
+const F64_LN2_HI = 4604418534311723008
+const F64_LN2_LO = 4461442080421002358
+const F64_LN2 = 4604418534313441775
+const F64_LOG2E = 4609176140021203710
+const F64_710 = 4649456441864749056
+
+# bitlen of the 128-bit value (hi, lo): 0 for zero, else the index of the top bit plus one
+fn wbl(hi: i64, lo: i64) -> i64 {
+  var r = 0
+  if hi != 0 {
+    r = fbitlen(hi) + 65
+  }
+  if (hi == 0) && (lo != 0) {
+    r = fbitlen(lo) + 1
+  }
+  return r
+}
+
+# 1 if (ah, al) < (bh, bl) as unsigned 128-bit values, else 0
+fn wlt(ah: i64, al: i64, bh: i64, bl: i64) -> i64 {
+  let hl = ltu(ah, bh)
+  let he = ah == bh
+  let ll = ltu(al, bl)
+  let r = (hl == 1) || (he && (ll == 1))
+  return i64(r)
+}
+
+# the significand of a finite nonzero f64 (bits x): x = m * 2^xe(x); m < 2^53
+fn sig(x: i64) -> i64 {
+  let ex = (x >> 52) & 2047
+  let fr = x & 4503599627370495
+  var m = fr | 4503599627370496
+  if ex == 0 {
+    m = fr
+  }
+  return m
+}
+
+# the binary exponent e of a finite nonzero f64 (bits x): x = sig(x) * 2^e
+fn xe(x: i64) -> i64 {
+  let ex = (x >> 52) & 2047
+  var e = ex - 1075
+  if ex == 0 {
+    e = 0 - 1074
+  }
+  return e
+}
+
+# the integer value of an integer-valued f64 (bits x) with |x| < 2^52
+fn f2i(x: i64) -> i64 {
+  let ex = (x >> 52) & 2047
+  let fr = x & 4503599627370495
+  let mm = fr | 4503599627370496
+  var v = 0
+  if 1022 < ex {
+    let sh = 1075 - ex
+    v = mm >> sh
+  }
+  let sg = x >> 63
+  if sg == 1 {
+    v = 0 - v
+  }
+  return v
+}
+
+# fln(x): natural logarithm (ln 0 = -inf, ln of a negative number is the default NaN, ln +inf = +inf).
+# x = 2^k * u with u in [sqrt(1/2), sqrt(2)); ln u = 2 atanh(s), s = (u-1)/(u+1), with the series
+# sum s^(2n)/(2n+1), n = 0..10 (|s| <= 0.172, the truncation is below 2^-55 relative).
+fn fln(a: i64) -> i64 {
+  var res = 0
+  var done = 0
+  let ax = a & F64_ABS
+  if F64_POS_INF < ax {
+    res = a | F64_QUIET
+    done = 1
+  }
+  if (ax == 0) && (done == 0) {
+    res = F64_NEG_INF
+    done = 1
+  }
+  if ((a >> 63) == 1) && (done == 0) {
+    res = F64_DEFAULT_NAN
+    done = 1
+  }
+  if (ax == F64_POS_INF) && (done == 0) {
+    res = F64_POS_INF
+    done = 1
+  }
+  if done == 0 {
+    let m = sig(a)
+    let e2 = xe(a)
+    let p = fbitlen(m)
+    let sh = 52 - p
+    let m2 = m << sh
+    var k = e2 - sh + 52
+    let fr2 = m2 & 4503599627370495
+    var u = fr2 | F64_ONE
+    if F64_SQRT2 < u {
+      u = u - 4503599627370496
+      k = k + 1
+    }
+    let f = fadd(u, F64_NEG_ONE)
+    let d = fadd(F64_TWO, f)
+    let s = fdiv(f, d)
+    let s2 = fmul(s, s)
+    var P = 4587023449039406616
+    let nt0 = fmul(s2, P)
+    P = fadd(4587745830934523688, nt0)
+    let nt1 = fmul(s2, P)
+    P = fadd(4588638185040256542, nt1)
+    let nt2 = fmul(s2, P)
+    P = fadd(4589468260265693457, nt2)
+    let nt3 = fmul(s2, P)
+    P = fadd(4590207312512236308, nt3)
+    let nt4 = fmul(s2, P)
+    P = fadd(4591215111030249286, nt4)
+    let nt5 = fmul(s2, P)
+    P = fadd(4592670820000712476, nt5)
+    let nt6 = fmul(s2, P)
+    P = fadd(4594314991293244562, nt6)
+    let nt7 = fmul(s2, P)
+    P = fadd(4596373779694328218, nt7)
+    let nt8 = fmul(s2, P)
+    P = fadd(4599676419421066581, nt8)
+    let nt9 = fmul(s2, P)
+    P = fadd(4607182418800017408, nt9)
+    let kf = fcast(k)
+    let nt10 = fmul(F64_TWO, s)
+    let lnu = fmul(nt10, P)
+    let klog = fmul(kf, F64_LN2)
+    res = fadd(klog, lnu)
+  }
+  return res
+}
+
+# fexp(x): exponential. exp(+inf) = +inf, exp(-inf) = +0, exp(x) = +inf above 710 and +0 below -746.
+# k = floor(x / ln 2 + 1/2), r = x - k ln 2 (two-part ln 2), |r| <= 0.35: exp r by its Taylor series
+# (n = 0..13), then the exact power of two through fpack (one rounding, subnormals included).
+fn fexp(x: i64) -> i64 {
+  var res = 0
+  var done = 0
+  let ax = x & F64_ABS
+  if F64_POS_INF < ax {
+    res = x | F64_QUIET
+    done = 1
+  }
+  if (ax == F64_POS_INF) && (done == 0) {
+    if (x >> 63) == 0 {
+      res = F64_POS_INF
+    }
+    done = 1
+  }
+  if (fcmp(x, F64_710, 0) == 1) && (done == 0) {
+    res = F64_POS_INF
+    done = 1
+  }
+  if (fcmp(x, F64_NEG746, 1) == 1) && (done == 0) {
+    res = 0
+    done = 1
+  }
+  if done == 0 {
+    let t0 = fmul(x, F64_LOG2E)
+    let t1 = fadd(t0, F64_HALF)
+    let kf = fround(t1, 0)
+    let k = f2i(kf)
+    let kh = fmul(kf, F64_LN2_HI)
+    let hi = fsub(x, kh)
+    let kl = fmul(kf, F64_LN2_LO)
+    let r = fsub(hi, kl)
+    var P = 4460272573143870729
+    let nt11 = fmul(P, r)
+    P = fadd(4477122120089393304, nt11)
+    let nt12 = fmul(P, r)
+    P = fadd(4493156764026750180, nt12)
+    let nt13 = fmul(P, r)
+    P = fadd(4508805057796939612, nt13)
+    let nt14 = fmul(P, r)
+    P = fadd(4523617214285662004, nt14)
+    let nt15 = fmul(P, r)
+    P = fadd(4537941361671905306, nt15)
+    let nt16 = fmul(P, r)
+    P = fadd(4551452160554016794, nt16)
+    let nt17 = fmul(P, r)
+    P = fadd(4564047942368979991, nt17)
+    let nt18 = fmul(P, r)
+    P = fadd(4575957461383581969, nt18)
+    let nt19 = fmul(P, r)
+    P = fadd(4586165620538955093, nt19)
+    let nt20 = fmul(P, r)
+    P = fadd(4595172819793696085, nt20)
+    let nt21 = fmul(P, r)
+    P = fadd(4602678819172646912, nt21)
+    let nt22 = fmul(P, r)
+    P = fadd(4607182418800017408, nt22)
+    let nt23 = fmul(P, r)
+    P = fadd(4607182418800017408, nt23)
+    let ym = sig(P)
+    let ey = xe(P)
+    let ee = ey + k + 1078
+    res = fpack(0, ym, ee)
+  }
+  return res
+}
+
+# fsqrt(x): the square root of the f64 bits x, correctly rounded (IEEE sqrt, as the Rust oracle).
+# NaN: returned quieted; sqrt(+-0) = +-0; sqrt(+inf) = +inf; a negative non-zero operand gives the
+# default NaN. Otherwise the significand m (53 or 54 bits, after normalizing a subnormal and making
+# the exponent ep even) gives R = floor(sqrt(m * 2^58)) by the digit-by-digit method: 56 pairs of
+# bits of m * 2^58 from the top, rem the remainder. R is in [2^55, 2^56), so the result is normal,
+# and the sticky bit s = (rem != 0) goes below the rounding position of R * 2: pack(0, 2R + s,
+# (ep - 58) / 2 + 1077) rounds it with ties to even, exactly.
+fn fsqrt(x: i64) -> i64 {
+  let mag = x & 9223372036854775807
+  let neg = (x >> 63) == 1
+  let isz = mag == 0
+  let isnan = F64_POS_INF < mag
+  let isinf = mag == F64_POS_INF
+  let ee = (x >> 52) & 2047
+  let fr = x & 4503599627370495
+  let frh = fr | 4503599627370496
+  let issub = ee == 0
+  var m = fr
+  var ep = ee - 1075
+  if !issub {
+    m = frh
+  }
+  if issub {
+    ep = ee - 1074
+  }
+  loop {
+    break if !((m < 4503599627370496) && (!isz))
+    m = m << 1
+    ep = ep - 1
+  }
+  if (ep & 1) == 1 {
+    m = m << 1
+    ep = ep - 1
+  }
+  var rt = 0
+  var rm = 0
+  var j = 55
+  loop {
+    break if j < 0
+    var p = 0
+    if 28 < j {
+      let jsh = (j << 1) - 58
+      p = (m >> jsh) & 3
+    }
+    let rmp = (rm << 2) + p
+    let trl = (rt << 2) + 1
+    let rge = !(rmp < trl)
+    rm = rmp
+    rt = rt << 1
+    if rge {
+      rm = rmp - trl
+      rt = rt + 1
+    }
+    j = j - 1
+  }
+  let stki = i64(rm != 0)
+  let r2 = (rt << 1) | stki
+  let g = ep - 58
+  let gh = g >>s 1
+  let e2 = gh + 1077
+  var res = fpack(0, r2, e2)
+  if isz {
+    res = x
+  }
+  if isinf {
+    res = x
+  }
+  if isnan {
+    res = x | 2251799813685248
+  }
+  if neg && (!isz) && (!isnan) {
+    res = F64_DEFAULT_NAN
+  }
+  return res
+}
+
+# ltu(a, b): unsigned a < b (the sign bit flipped, then a signed compare)
+fn ltu(a: i64, b: i64) -> i64 {
+  return i64((a ^ (-9223372036854775808)) < (b ^ (-9223372036854775808)))
+}
