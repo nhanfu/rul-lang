@@ -68,9 +68,13 @@ class Server:
             self.tell("build", f"No Rux compiler in {build}. Build it with: {COMMAND}", 1)
             return False
         for tool, source in SOURCES.items():
-            path = self.home / source
-            if path.exists() and path.stat().st_mtime > (build / tool).stat().st_mtime:
-                self.tell("old", f"The Rux compiler in {build} is older than {source}. Build it again with: {COMMAND}", 2)
+            # rux.rux with its modules and parts in rux/rx (doc/design/module-state.md section 12)
+            paths = [self.home / source] + sorted((self.home / source).parent.glob("rx/*.rux") if tool == "rux" else [])
+            for path in paths:
+                if path.exists() and path.stat().st_mtime > (build / tool).stat().st_mtime:
+                    name = path.relative_to(self.home)
+                    self.tell("old", f"The Rux compiler in {build} is older than {name}. Build it again with: {COMMAND}", 2)
+                    break
         return True
 
     def save(self, path):

@@ -56,7 +56,12 @@ whole() {
   cat "$1"
   d=$(dirname "$1")
   sed -n 's/^use \([A-Za-z_][A-Za-z0-9_]*\)\.\([A-Za-z_][A-Za-z0-9_]*\)$/\1\/\2.rux/p' "$1" | while read -r m; do
-    if [ -f "$d/$m" ]; then cat "$d/$m"; elif [ -f "$S/../$m" ]; then cat "$S/../$m"; fi
+    if [ -f "$d/$m" ]; then f="$d/$m"; elif [ -f "$S/../$m" ]; then f="$S/../$m"; else continue; fi
+    cat "$f"
+    # the parts of a module (module-state.md D-N42), found as its file is
+    sed -n 's/^part \([A-Za-z_][A-Za-z0-9_]*\)\.\([A-Za-z_][A-Za-z0-9_]*\)$/\1\/\2.rux/p' "$f" | while read -r q; do
+      if [ -f "$d/$q" ]; then cat "$d/$q"; elif [ -f "$S/../$q" ]; then cat "$S/../$q"; fi
+    done
   done
 }
 printf '%-18s %8s %8s %8s %8s %6s %6s %6s %6s\n' file old_lines new_lines old_cmt new_cmt op_ st_ un_ nd_

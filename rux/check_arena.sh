@@ -18,8 +18,11 @@ if [ -d "$L" ]; then
 fi
 
 off() {
-  sed "s/^fn rx::ow_fail(.*/&\n  if rule == $1 {\n    return 0\n  }/" "$S/rux.rux" > "$W/$1.rux"
-  (cd "$S" && "$S/build/rux" rux.rux "--lib=$R/stdlib" "--lib=$S/rux" "--lib=$R" < "$W/$1.rux") 2> "$W/$1.err" | "$S/build/asm" 2>> "$W/$1.err" | "$S/build/x64" > "$W/$1.bin" 2>> "$W/$1.err"
+  # a copy of the compiler (rux.rux and its modules in rx/, module-state.md section 12) whose ow_fail ignores rule $1
+  mkdir -p "$W/$1/rx"; cp "$S/rux.rux" "$W/$1/"; cp "$S"/rx/*.rux "$W/$1/rx/"
+  q=$1; grep -q "^const $1 = " "$S/rx/defs.rux" && q="defs::$1"
+  for f in "$W/$1/rux.rux" "$W/$1"/rx/*.rux; do sed -i "s/^fn \(rx::\)\{0,1\}ow_fail(.*/&\n  if rule == $q {\n    return 0\n  }/" "$f"; done
+  (cd "$W/$1" && "$S/build/rux" rux.rux "--lib=$R/stdlib" "--lib=$S/rux" "--lib=$R" < rux.rux) 2> "$W/$1.err" | "$S/build/asm" 2>> "$W/$1.err" | "$S/build/x64" > "$W/$1.bin" 2>> "$W/$1.err"
   chmod +x "$W/$1.bin"
   cd "$S/tests/rux"
   "$W/$1.bin" own_flow.rux "--lib=$R/stdlib" < own_flow.rux > /dev/null 2>&1 || { echo "missed $1: the compiler without the rule does not work"; return; }
@@ -34,7 +37,7 @@ off() {
   done < "$T/rules.txt"
 }
 export -f off
-rules=$(sed -n 's/^const \(OW_[A-Z]*\) = .*/\1/p' "$S/rux.rux")
+rules=$(sed -n 's/^const \(OW_[A-Z]*\) = .*/\1/p' "$S/rux.rux" "$S"/rx/*.rux)
 for r in $rules; do grep -q "^$r " "$T/rules.txt" || fail "the rule $r has no test"; done
 echo $rules | tr ' ' '\n' | xargs -P 6 -I{} bash -c 'off {}' > "$W/off"
 [ -n "$SHOW" ] && sort "$W/off"

@@ -1,0 +1,373 @@
+# rux/rx/ob6.rux: proof obligations and region applications of the Rux compiler, sixth part.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rx.defs
+use rx.base
+use rx.gen3
+use rx.ob1
+use rx.ob2
+use rx.ob4
+use rx.ob5
+
+const RF_DEPTH = 4
+const OB_PT = 10527809
+const OB_PT_MAX = 65536
+const SZ_CODE = 1024
+const RAPP_MAX = 48
+
+data d0 {
+K_OB_E7 = "the proof slice ran out of space"
+K_OB_OBL = "obligation "
+K_OB_AT = "at "
+K_OB_WHAT = "what "
+K_OB_NOTE = "note "
+K_OB_HELP = "help "
+K_OB_GOAL = "goal "
+K_RAPP_R15 = "rule R15 "
+K_RAPP_WHAT = "the spec sum of a region at a constant index (rule R15)"
+K_RAPP_NOTE = "the spec value is REG[0] + ... + REG[LIN - 1] of its state"
+K_RAPP_HELP = "check the sum of the cells of the state"
+K_RAPP_ARG = "a region spec is called with a constant argument from 0 to 16"
+}
+
+# ob_site(tok, emit): the packed site of ob_arith (token and emit flag)
+fn ob_site(tok: i64, emit: i64) -> i64 {
+  return 2 * tok + emit
+}
+
+# ob_var_find(tok): the index of the variable in scope named like tok, or -1
+fn sz_of(r_ast: region i64, n: i64) -> i64 {
+  let c = r_ast[(n << 3) + defs::A_E]
+  if c < SZ_CODE && base::int_ty(c & (defs::SZ_MARK - 1)) == 1 {
+    return c & (defs::SZ_MARK - 1)
+  }
+  return 0
+}
+
+fn sz_cmp_op(op: i64) -> i64 {
+  return i64(op == defs::T_EQ || op == defs::T_NE || op == defs::T_LT || op == defs::T_GT || op == defs::T_LE || op == defs::T_GE)
+}
+
+fn sz_result(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, t: i64, row: i64) -> i64 {
+  if base::int_ty(t) == 1 {
+    ob4::sz_range(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, t, row)
+  }
+  return 0
+}
+
+# ob_cell_get(ri, idx): the value (a row) of region ri at index idx, or -1 when unknown. Only the latest cell of
+# region ri is looked at: when its index is not the same row as idx, the value is unknown (no fact, always sound).
+fn ob_cell_get(r_globals: region i64, r_ob: region i64, ri: i64, idx: i64) -> i64 {
+  var i = r_globals[defs::G_OBNC] - 1
+  loop {
+    break if i < 0
+    if r_ob[defs::OB_CELL + 3 * i] == ri {
+      if ob1::ob_lin_same(r_ob, r_ob[defs::OB_CELL + 3 * i + 1], idx) == 1 {
+        return r_ob[defs::OB_CELL + 3 * i + 2]
+      }
+      return -1
+    }
+    i = i - 1
+  }
+  return -1
+}
+
+# rf_read(ri, kk, at): the row of R[kk] at the current version of region ri, by the frame links of D-P47, or -1 when no link
+# is known (the caller then takes an opaque value). At most RF_DEPTH stores back.
+fn rf_read(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, ri: i64, kk: i64, at: i64) -> i64 {
+  if ob5::rf_name_ok(r_src, r_toks, r_regs, r_mod, ri) == 0 {
+    return -1
+  }
+  let w = r_ob[defs::OB_RV + ri]
+  if ob5::rf_store_at(r_globals, r_ob, ri, w) < 0 {
+    # D-P52: no store leads to the version: a read is the base cell of the region (an atom, no fact). D-P54 (run 26):
+    # the index may be symbolic (the cell is REG[kk] in the state of the version; no record links it)
+    let c0 = ob5::rf_cell(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, ri, kk, w)
+    if c0 < 0 {
+      return -1
+    }
+    return ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, c0)
+  }
+  let cw = ob5::rf_cell(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, ri, kk, w)
+  if cw < 0 {
+    return -1
+  }
+  var ver = w
+  var cur = cw
+  var k = 0
+  loop {
+    break if !(k < RF_DEPTH)
+    let s = ob5::rf_store_at(r_globals, r_ob, ri, ver)
+    if s < 0 {
+      # D-P55 (run 26): the walk reached a version with no store: cur is the base cell of that version, and the frame
+      # facts of the walk (tag cell) link cw to it; the value is cw itself, the same atom in every case of a split (R5)
+      return ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, cw)
+    }
+    let sb = defs::OB_STR + 6 * s
+    let vs = r_ob[sb + 1]
+    let srow = ob5::rf_srow(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, sb)
+    let val = r_ob[sb + 4]
+    let old = ob5::rf_cell(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, ri, kk, vs)
+    if old < 0 {
+      return -1
+    }
+    if ob1::ob_lin_same(r_ob, kk, srow) == 1 {
+      # the write: the index of the read is the index of the store, so the cell is the stored value. The two hyps
+      # K - S >= 0 and S - K >= 0 of R14 CASE 2 are both the zero form here: a zero fact is pushed for them
+      let tg4 = r_globals[defs::G_OBTAG]
+      r_globals[defs::G_OBTAG] = 4
+      ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0))
+      r_globals[defs::G_OBTAG] = tg4
+      ob5::rf_pair(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_nm, r_path, r_mod, 2, old * 262144 + cur, val, at)
+      return ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, cw)
+    }
+    let cs = ob5::rf_case(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, srow, kk)
+    if cs == 2 {
+      # D-P55 (run 26): the two case facts K - S >= 0 and S - K >= 0 are in the window: the write case (R14 CASE 2)
+      ob5::rf_pair(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_nm, r_path, r_mod, 2, old * 262144 + cur, val, at)
+      return ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, cw)
+    }
+    if cs < 0 {
+      # D-P55: no case fact: when the split is allowed (an ensures, G_OBSPL = 1), the row K - S is the case to split on
+      # the split is on K - S when no fact says K - S >= 0; with that fact, on K - S - 1 (its children are CASE 1 and, with
+      # the fact, the equality of CASE 2): each child then has its case fact (no split repeats)
+      if r_globals[defs::G_OBSPL] == 1 && r_globals[defs::G_OBUNR] < 0 {
+        let y = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, kk, srow, -1)
+        var lin = y
+        if ob5::rf_has_fact(r_globals, r_ob, y) == 1 {
+          lin = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, y, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, -1), 1)
+        }
+        r_globals[defs::G_OBUNR] = lin
+      }
+      return -1
+    }
+    ob5::rf_pair(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_nm, r_path, r_mod, cs, old * 262144 + cur, 0, at)
+    ver = vs
+    cur = old
+    k = k + 1
+  }
+  return -1
+}
+
+fn pt_put(r_ob: region i64, v: i64) -> i64 {
+  let n = r_ob[defs::G_PTN]
+  if !(n < OB_PT_MAX) {
+    r_ob[defs::G_PTX] = 1
+    return 0
+  }
+  r_ob[OB_PT + n] = v
+  r_ob[defs::G_PTN] = n + 1
+  return 0
+}
+
+fn pt_save(r_globals: region i64, r_ob: region i64, all: i64) -> i64 {
+  let fr = defs::OB_LFR + 8 * (r_ob[defs::G_OBLFN] - 1)
+  let at = r_ob[defs::G_PTN]
+  let base = r_ob[fr + defs::LFR_BASE]
+  pt_put(r_ob, 0)
+  pt_put(r_ob, 0)
+  var i = 0
+  loop {
+    break if i == r_ob[fr + defs::LFR_NV]
+    pt_put(r_ob, r_ob[defs::OB_VAR + 2 * i + 1])
+    i = i + 1
+  }
+  var n = 0
+  i = base + 0
+  loop {
+    break if !(i < r_globals[defs::G_OBNF])
+    if all == 1 || r_ob[defs::OB_FTAG + i] != 5 {
+      pt_put(r_ob, r_ob[defs::OB_FACT + i])
+      pt_put(r_ob, r_ob[defs::OB_FTAG + i])
+      n = n + 1
+    }
+    i = i + 1
+  }
+  if r_ob[defs::G_PTX] == 0 {
+    r_ob[OB_PT + at] = r_ob[defs::G_PTN]
+    r_ob[OB_PT + at + 1] = n
+  }
+  return at
+}
+
+fn pt_load(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, at: i64) -> i64 {
+  let fr = defs::OB_LFR + 8 * (r_ob[defs::G_OBLFN] - 1)
+  let nv = r_ob[fr + defs::LFR_NV]
+  r_globals[defs::G_OBNV] = nv
+  r_globals[defs::G_OBNF] = r_ob[fr + defs::LFR_BASE]
+  var i = 0
+  loop {
+    break if i == nv
+    r_ob[defs::OB_VAR + 2 * i + 1] = r_ob[OB_PT + at + 2 + i]
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if i == r_ob[OB_PT + at + 1]
+    r_globals[defs::G_OBTAG] = r_ob[OB_PT + at + 3 + nv + 2 * i]
+    ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[OB_PT + at + 2 + nv + 2 * i])
+    i = i + 1
+  }
+  return r_ob[OB_PT + at]
+}
+
+# rapp_atom(sf, arg, tok) (D-P52): the atom of the region spec sf at the constant argument arg (0 to 16) and the current
+# version of its region: a new atom makes its two rule R15 obligations (rapp_r15). The atom is a symbol of the table OB_RAPP.
+fn rapp_atom(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, sf: i64, arg: i64, tok: i64) -> i64 {
+  let ri = r_ob[defs::OB_SPREC + 8 * ob5::spec_idx(r_ob, sf) + 7] - 1
+  let b = defs::OB_LIN + arg * 32
+  let lin = r_ob[b + 1]
+  if !(r_ob[b] == 0) || lin < 0 || 16 < lin {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, "K_RAPP_ARG.off", "K_RAPP_ARG.len")
+  }
+  let ver = r_ob[defs::OB_RV + ri]
+  let n = r_globals[defs::G_OBRAN]
+  var j = 0
+  loop {
+    break if !(j < n)
+    let jb = defs::OB_RAPP + 5 * j
+    if r_ob[jb + 1] == sf && r_ob[jb + 2] == ri && r_ob[jb + 3] == ver && r_ob[jb + 4] == lin {
+      rapp_facts(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_nm, r_path, r_mod, j, tok)
+      return r_ob[jb]
+    }
+    j = j + 1
+  }
+  if !(n < RAPP_MAX) {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, tok, "K_OB_E7.off", "K_OB_E7.len")
+  }
+  let sym = ob2::ob_sym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, 5, tok, 1000000 + n)
+  let jb = defs::OB_RAPP + 5 * n
+  r_ob[jb] = sym
+  r_ob[jb + 1] = sf
+  r_ob[jb + 2] = ri
+  r_ob[jb + 3] = ver
+  r_ob[jb + 4] = lin
+  r_globals[defs::G_OBRAN] = n + 1
+  rapp_r15(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_nm, r_path, r_mod, n, tok)
+  return sym
+}
+
+# rapp_facts(j, at) (D-P52): the two claims of the region app j are facts (tag cell: the kernel takes them when the R15 pair
+# proves them, D-P47) from here on, in the window of the current clause; a later use of the atom pushes them again
+fn rapp_facts(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, j: i64, at: i64) -> i64 {
+  # D-P57 (run 27): each cell of the sum is linked to the earlier versions of its region by the frame walk (rf_read at the
+  # current version, the version of the app): the R15 sum is then over the cells the stores of the function leave
+  let jr = defs::OB_RAPP + 5 * j
+  let rr = r_ob[jr + 2]
+  var k = 0
+  loop {
+    break if !(k < r_ob[jr + 4])
+    rf_read(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_nm, r_path, r_mod, rr, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, k), at)
+    k = k + 1
+  }
+  let otag = r_globals[defs::G_OBTAG]
+  r_globals[defs::G_OBTAG] = 5
+  ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob5::rapp_goal(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, j, 0, at))
+  ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob5::rapp_goal(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, j, 1, at))
+  r_globals[defs::G_OBTAG] = otag
+  return 0
+}
+
+# rapp_r15(j, at) (D-P52): the two obligations of rule R15 of the region app j (rapp_print), then its facts (rapp_facts)
+fn rapp_r15(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, j: i64, at: i64) -> i64 {
+  rapp_print(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, at, ob5::rapp_goal(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, j, 0, at), 2 * r_ob[defs::OB_RAPP + 5 * j])
+  rapp_print(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, at, ob5::rapp_goal(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, j, 1, at), 2 * r_ob[defs::OB_RAPP + 5 * j] + 1)
+  rapp_facts(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_nm, r_path, r_mod, j, at)
+  return 0
+}
+
+# rapp_print(at, goal, pr) (D-P52): one obligation of rule R15 with no hyps; pr = 2 * sym + DIR (the rule line `rule R15 DIR sym`)
+fn rapp_print(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, at: i64, goal: i64, pr: i64) -> i64 {
+  let sym = pr / 2
+  let dir = pr - 2 * sym
+  let on = r_globals[defs::G_OBN] + 1
+  r_globals[defs::G_OBN] = on
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_OBL.off", "K_OB_OBL.len")
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, on)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_AT.off", "K_OB_AT.len")
+  base::putpos(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, at)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_WHAT.off", "K_OB_WHAT.len")
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_RAPP_WHAT.off", "K_RAPP_WHAT.len")
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_NOTE.off", "K_OB_NOTE.len")
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_RAPP_NOTE.off", "K_RAPP_NOTE.len")
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_HELP.off", "K_OB_HELP.len")
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_RAPP_HELP.off", "K_RAPP_HELP.len")
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_GOAL.off", "K_OB_GOAL.len")
+  ob1::ob_print_lin(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, goal)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_RAPP_R15.off", "K_RAPP_R15.len")
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, dir)
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  ob1::ob_sym_out(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, sym)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return 0
+}
+
+fn ob_type(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, n: i64, mode: i64) -> i64 {
+  let targ = r_ast[(n << 3) + defs::A_A]
+  if targ == defs::TA_T {
+    var f = r_globals[defs::G_OBCF]
+    if mode == 1 {
+      f = r_globals[defs::G_OBRQ]
+    }
+    return ob5::ob_name(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ob[defs::OB_GENT + f] - 1, mode)
+  }
+  return ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gen3::gn_size(r_ob, targ))
+}
+
+fn ob_pl_last(r_ast: region i64, r_ob: region i64, sn: i64) -> i64 {
+  let targ = r_ast[(sn << 3) + defs::A_A]
+  if targ == defs::TA_T {
+    return 1
+  }
+  return gen3::gn_size(r_ob, targ)
+}
+
+fn ob_gen_again(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, f: i64) -> i64 {
+  let tg = r_globals[defs::G_OBTAG]
+  let nf = r_globals[defs::G_OBNF]
+  ob_gen_facts(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_text, r_ob, r_path, r_mod, f)
+  let end = r_globals[defs::G_OBNF]
+  r_globals[defs::G_OBNF] = nf
+  var i = nf + 0
+  loop {
+    break if !(i < end)
+    let row = r_ob[defs::OB_FACT + i]
+    ob5::ob_fact_once(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row)
+    i = i + 1
+  }
+  r_globals[defs::G_OBTAG] = tg
+  return 0
+}
+
+fn ob_gen_facts(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, f: i64) -> i64 {
+  var last = -1
+  if 0 < r_ob[defs::OB_GENT + f] {
+    let v = ob5::ob_var_find(r_src, r_globals, r_toks, r_ob, r_ob[defs::OB_GENT + f] - 1)
+    last = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_VAR + 2 * v + 1])
+    r_globals[defs::G_OBTAG] = 1
+    ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, last, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 1), -1))
+    ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::DS_MAX), last, -1))
+  }
+  var p = r_funs[(f << 4) + defs::FN_PARAMS]
+  loop {
+    break if p == 0
+    let ty = r_ast[(p << 3) + defs::A_A]
+    if !(ty < defs::Y_POOL) {
+      let v = ob5::ob_var_find(r_src, r_globals, r_toks, r_ob, r_ast[(p << 3) + defs::A_TOK])
+      let x = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_VAR + 2 * v + 1])
+      r_globals[defs::G_OBTAG] = 1
+      ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, x)
+      ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_ARNW]), x, -1))
+      ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob5::ob_pool_room(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ty, x, ob5::ob_gen_size(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ty, last)))
+    }
+    p = r_ast[(p << 3) + defs::A_NEXT]
+  }
+  return 0
+}

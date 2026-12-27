@@ -138,7 +138,8 @@ build --allow-unverified sized.rux
 [ "$code" != 0 ] && grep -q 'must be proved' "$W/err" && ok || bad "a sized integer program is built without a proof"
 build --no-kernel loop.rux
 [ "$code" = 0 ] && ok || bad "--no-kernel: $(head -n 1 "$W/err")"
-D=$(sed -n 's/^const \(G_[A-Z0-9_]*\) = \([0-9][0-9]*\)$/\2/p' "$R/rux/rux.rux" | sort | uniq -d)
+# the slots of rux.rux and of its modules (rux/rx, module-state.md section 12)
+D=$(sed -n 's/^const \(G_[A-Z0-9_]*\) = \([0-9][0-9]*\)$/\2/p' "$R/rux/rux.rux" "$R"/rux/rx/*.rux | sort | uniq -d)
 [ -z "$D" ] && ok || bad "rux.rux gives two G_ slots the value $D"
 echo "unverified: pass=$pass fail=$fail"
 [ $fail -eq 0 ]

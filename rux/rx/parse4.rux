@@ -1,0 +1,970 @@
+# rux/rx/parse4.rux: the top of the parser of the Rux compiler.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rx.defs
+use rx.base
+use rx.gen1
+use rx.gen2
+use rx.parse1
+use rx.parse2
+use rx.parse3
+use rx.size
+
+const OB_LEM_MAX = 16
+const RP_MAX = 24
+const OW_TYPE = 11
+const TR_MAX = 8
+const G_NFFI = 79
+const T_ARROW = 16
+const D_FN = 34
+const X_FNREC = 42
+
+data d0 {
+K_LEAK_HDR = "the `@hdr`, `@label` and `@raw` function headers are not Rux"
+K_LEAK_ID = "`@id(N)` is not Rux: functions are numbered in order"
+K_RP_KIND = "a function with region parameters is a plain fn, not entry, export, extern, a worker, a coroutine, pure, spec, generic, with a record parameter, effects, @depth or never:"
+K_RP_MANY = "too many region parameters in a function (24), or copies of functions with them in a program (4096):"
+K_OW_TYPE = "`own` stands before a parameter whose type is a struct with a type argument:"
+K_S17 = "fg"
+K_S18 = "pol"
+K_S32 = "expected `(`"
+K_S33 = "expected `)`"
+K_S38 = "expected `{`"
+K_S43 = "slot"
+K_S46 = "expected `=`"
+K_S88 = "expected `:`"
+K_S89 = "len"
+K_S92 = "max"
+K_S93 = "expected `max`"
+K_S98 = "duplicate function"
+K_S99 = "effects"
+K_S100 = "hdr"
+K_S101 = "label"
+K_S102 = "c_export"
+K_S105 = "expected a function id"
+K_S106 = "too many functions"
+K_S110 = "cap"
+K_S113 = "fn"
+K_S121 = "region"
+K_S135 = "void"
+K_NR_WORD = "noreturn"
+K_NR_KIND = "only an ordinary function can be noreturn:"
+K_SR_WORD = "SysResult"
+K_SR_KIND = "only an ordinary function can have the result SysResult:"
+K_SR_ENS = "a function with the result SysResult takes no ensures:"
+K_SZ_FIFTH = "a sized integer or f32 parameter must be one of the first four:"
+K_SZ_SIG = "sized integers and f32 are not supported in a fntable, a c_export or a coroutine:"
+K_S175 = "duplicate channel"
+K_S176 = "expected `cap`"
+K_S177 = "kind"
+K_S178 = "expected `kind`"
+K_S179 = "a channel carries i64 or `region T max N`"
+K_S180 = "too many channels (16 at most)"
+K_S323 = "mut"
+K_S325 = "expected the library name in quotes after `extern`"
+K_S326 = "expected `fn` after the library name"
+K_S327 = "expected ro, mut, nul, i64 or f64"
+K_S328 = "an extern function takes at most 6 arguments"
+K_S329 = "an extern function returns i64, f64 or void"
+K_S330 = "worker_safe"
+K_S358 = "expected `len`"
+K_S359 = "align"
+K_S360 = "ver"
+K_REQ = "requires"
+K_CS_KW = "cost"
+K_CS_TWO = "a function takes one cost clause"
+K_CS_KIND = "only a fn with a body and without a type parameter takes a cost clause"
+K_CM_KW = "cost_min"
+K_CM_TWO = "a function takes one cost_min clause"
+K_FIN = "Fin"
+K_ENS = "ensures"
+K_DEPTH_W = "depth"
+K_DEPTH_E = "@depth(N) needs a whole number N from 1 to 4096"
+K_CTR_E6 = "ensures needs a function that returns a value:"
+K_USE = "use"
+K_LEM_ZERO = "0"
+K_LEM_E1 = "a lemma has the shape lemma NAME(x: i64) ensures x * x >= 0 with an empty body (the square fact)"
+K_LEM_E2 = "too many lemmas (at most 16)"
+K_LEM_E3 = "a lemma of this name is already declared"
+K_USE_E1 = "use of a lemma that is not declared above this function (only the square lemma exists)"
+K_S574 = "raw"
+K_S576 = "loose"
+K_S600 = "a future cannot be a parameter:"
+K_S601 = "an Io or a future cannot be returned from a function:"
+K_S619 = "a channel capacity is 1 to 65536:"
+K_S672 = "bytes"
+K_S673 = "expected a parameter number k in bytes(k)"
+K_S674 = "bytes(k): k must name another parameter of this extern function"
+K_S675 = "bytes(k): parameter k must be a buffer (ro or mut)"
+K_GN_FOR = "for"
+K_GN_NOTR = "unknown trait:"
+K_GN_MANY = "too many generic declarations or uses:"
+K_GN_TRFN = "a trait holds `fn NAME(..) -> i64` declarations"
+K_GN_OPS = "a trait has 1 to 8 operations:"
+K_GN_OPRET = "an operation of a trait returns i64:"
+K_GN_IMP1 = "expected `for` in `impl TRAIT for TYPE`"
+K_GN_IMP2 = "an impl is for `i64` or `u8`, not:"
+K_GN_IMP3 = "a second impl of the same trait or operation:"
+K_GN_IMP4 = "not an operation of this trait:"
+K_GN_IMP5 = "the impl gives no function for the operation:"
+K_PK_FFID = "another file declares this library function with other parameters or another result:"
+}
+
+fn parse_fn(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, flags: i64) -> i64 {
+  var first = 0
+  var last = 0
+  var np = 0
+  var pt = 0
+  var ret = 0
+  var n = 0
+  first = 0 + 0
+  last = 0 + 0
+  np = 0 + 0
+  pt = 0 + 0
+  ret = defs::Y_VOID + 0
+  var reqs_first = 0
+  var reqs_last = 0
+  var ens_first = 0
+  var ens_last = 0
+  var use_first = 0
+  var use_last = 0
+  reqs_first = 0 + 0
+  reqs_last = 0 + 0
+  ens_first = 0 + 0
+  ens_last = 0 + 0
+  var rret = 0
+  var depthn = 0
+  depthn = 0 + 0
+  var costn = 0
+  costn = 0 + 0
+  var leastn = 0
+  leastn = 0 + 0
+  let node0 = r_globals[defs::G_NN]
+  let nt = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  let f = gen1::find_fn(r_src, r_globals, r_toks, r_funs, nt)
+  let dup = (-1) < f
+  var redef = 0
+  redef = 0 + 0
+  if dup {
+    if r_funs[(f << 4) + defs::FN_FLAGS] == 3 {
+      redef = f + 1
+    } else {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_S98.off", "K_S98.len")
+    }
+  }
+  let tpar = parse2::gn_tparam(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  var rfirst = 0
+  var rlast = 0
+  var nrp = 0
+  var hasrec = 0
+  base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LPAREN, "K_S32.off", "K_S32.len")
+  loop {
+    break if base::pk(r_globals, r_toks) == defs::T_RPAREN
+    let own = parse3::ow_own(r_src, r_toks, r_globals[defs::G_P])
+    if own == 1 {
+      base::adv(r_globals, r_toks)
+    }
+    let pn = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+    base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_COLON, "K_S88.off", "K_S88.len")
+    # D-P11: `Fin N` is an i64 with a bound: A_B of the parameter is N (0 for an ordinary parameter)
+    var fb = 0
+    var ty = 0
+    let prec = parse1::rec_type_at(r_src, r_globals, r_toks)
+    if own == 1 {
+      if 0 < prec || parse1::gn_struct_named(r_src, r_globals, r_toks, r_ob, r_globals[defs::G_P]) < 0 {
+        gen1::ow_fail(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, OW_TYPE, pn, "K_OW_TYPE.off", "K_OW_TYPE.len")
+      }
+    }
+    # D-N23: `NAME: region T` is a region parameter, kept apart from the value parameters (A_A element type, A_B place
+    # among all the arguments, A_D its number among the region parameters)
+    if base::kw(r_src, r_globals, r_toks, "K_S121.off", "K_S121.len") == 1 {
+      base::adv(r_globals, r_toks)
+      let rty = base::parse_type(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+      let rpm = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::D_PARAM, pn)
+      r_ast[(rpm << 3) + defs::A_A] = rty
+      r_ast[(rpm << 3) + defs::A_B] = np + nrp
+      r_ast[(rpm << 3) + defs::A_D] = nrp
+      rfirst = parse1::list_add(r_globals, r_ast, rfirst, rlast, rpm)
+      rlast = r_globals[defs::G_RV]
+      nrp = nrp + 1
+      if RP_MAX < nrp {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, pn, "K_RP_MANY.off", "K_RP_MANY.len")
+      }
+      break if base::accept(r_globals, r_toks, defs::T_COMMA) == 0
+      continue
+    }
+    if 0 < prec {
+      hasrec = 1
+      base::adv(r_globals, r_toks)
+      let rprm = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::D_PARAM, pn)
+      r_ast[(rprm << 3) + defs::A_C] = prec
+      first = parse1::list_add(r_globals, r_ast, first, last, rprm)
+      last = r_globals[defs::G_RV]
+      break if base::accept(r_globals, r_toks, defs::T_COMMA) == 0
+      continue
+    }
+    if base::kw(r_src, r_globals, r_toks, "K_FIN.off", "K_FIN.len") == 1 {
+      fb = parse1::parse_fin(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+      ty = defs::Y_I64 + 0
+    } else {
+      ty = parse1::gn_pool_type(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+      if ty == 0 {
+        ty = parse3::gn_type(r_src, r_globals, r_toks)
+      }
+      if ty == 0 {
+        ty = base::parse_type(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+      }
+    }
+    if parse3::fut_is(ty) == 1 {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, pn, "K_S600.off", "K_S600.len")
+    }
+    let prm = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::D_PARAM, pn)
+    r_ast[(prm << 3) + defs::A_A] = ty
+    r_ast[(prm << 3) + defs::A_B] = fb
+    r_ast[(prm << 3) + defs::A_E] = own
+    first = parse1::list_add(r_globals, r_ast, first, last, prm)
+    last = r_globals[defs::G_RV]
+    if np < 4 {
+      var pty = ty
+      if defs::Y_CORO < ty && base::ext_ty(ty) == 0 {
+        pty = defs::Y_I64
+      }
+      pt = pt | (pty << (np * 8))
+    } else if base::ext_ty(ty) == 1 {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, pn, "K_SZ_FIFTH.off", "K_SZ_FIFTH.len")
+    }
+    np = np + 1
+    break if base::accept(r_globals, r_toks, defs::T_COMMA) == 0
+  }
+  base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RPAREN, "K_S33.off", "K_S33.len")
+  let rpc0 = r_globals[defs::G_NN]
+  var nr = 0
+  if base::accept(r_globals, r_toks, "T_ARROW") == 1 {
+    let rtp = r_globals[defs::G_P]
+    if base::kw(r_src, r_globals, r_toks, "K_NR_WORD.off", "K_NR_WORD.len") == 1 {
+      base::adv(r_globals, r_toks)
+      nr = 1
+      ret = defs::Y_I64
+    } else if base::kw(r_src, r_globals, r_toks, "K_SR_WORD.off", "K_SR_WORD.len") == 1 {
+      base::adv(r_globals, r_toks)
+      nr = 2
+      ret = defs::Y_I64
+    } else {
+      rret = parse1::rec_type_at(r_src, r_globals, r_toks)
+    }
+    if nr != 0 {
+      rret = 0
+    } else if 0 < rret {
+      base::adv(r_globals, r_toks)
+    } else {
+      ret = parse3::gn_type(r_src, r_globals, r_toks)
+      if ret == 0 {
+        ret = base::parse_type(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+      }
+    }
+    if (ret == defs::Y_IO) || (parse3::fut_is(ret) == 1) {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, rtp, "K_S601.off", "K_S601.len")
+    }
+  }
+  var id = 0
+  var eff = 0
+  var effn = 0
+  var hdr = 0
+  var mv = 0
+  var cx0 = 0
+  var cx1 = 0
+  var cx2 = 0
+  cx0 = 0 + 0
+  cx1 = 0 + 0
+  cx2 = 0 + 0
+  hdr = 0 + 0
+  id = 0 + 0
+  eff = 0 + 0
+  effn = 0 + 0
+  loop {
+    let isat = base::pk(r_globals, r_toks) == defs::T_AT
+    let isreq = base::kw(r_src, r_globals, r_toks, "K_REQ.off", "K_REQ.len") == 1
+    let isens = base::kw(r_src, r_globals, r_toks, "K_ENS.off", "K_ENS.len") == 1
+    let isuse = base::kw(r_src, r_globals, r_toks, "K_USE.off", "K_USE.len") == 1
+    if parse3::ow_moves(r_src, r_toks, r_globals[defs::G_P]) == 1 {
+      base::adv(r_globals, r_toks)
+      mv = mv | parse3::ow_parse(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+      continue
+    }
+    let isleast = base::kw(r_src, r_globals, r_toks, "K_CM_KW.off", "K_CM_KW.len") == 1
+    if isleast || base::kw(r_src, r_globals, r_toks, "K_CS_KW.off", "K_CS_KW.len") == 1 {
+      if isleast && 0 < leastn {
+        base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_CM_TWO.off", "K_CM_TWO.len")
+      }
+      if !isleast && 0 < costn {
+        base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_CS_TWO.off", "K_CS_TWO.len")
+      }
+      if (flags < 7 && 2 < flags) || 0 < tpar || r_globals[defs::G_PUREP] == 1 || r_globals[defs::G_SPECP] == 1 {
+        base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_CS_KIND.off", "K_CS_KIND.len")
+      }
+      base::adv(r_globals, r_toks)
+      if isleast {
+        leastn = parse1::parse_contract(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+      } else {
+        costn = parse1::parse_contract(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+      }
+      continue
+    }
+    break if !(isat || isreq || isens || isuse || (base::kw(r_src, r_globals, r_toks, "K_S99.off", "K_S99.len") == 1))
+    # D-P25 (item F): `use NAME(e)` in the header: the instance e of the lemma NAME is a fact for the ensures of this
+    # function (rule R13 at each atom it proves, see ob_r13_try). The lemma must be declared above.
+    if isuse {
+      base::adv(r_globals, r_toks)
+      let ut = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+      if parse3::lem_find(r_src, r_globals, r_toks, r_ob, ut) < 0 {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, ut, "K_USE_E1.off", "K_USE_E1.len")
+      }
+      base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LPAREN, "K_S32.off", "K_S32.len")
+      let ue = parse1::parse_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 0)
+      base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RPAREN, "K_S33.off", "K_S33.len")
+      let un = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::X_CTR, ut)
+      r_ast[(un << 3) + defs::A_A] = ue
+      r_ast[(un << 3) + defs::A_B] = ut
+      use_first = parse1::list_add(r_globals, r_ast, use_first, use_last, un)
+      use_last = r_globals[defs::G_RV]
+      continue
+    }
+    if isreq {
+      base::adv(r_globals, r_toks)
+      let rq = parse1::parse_contract(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+      reqs_first = parse1::list_add(r_globals, r_ast, reqs_first, reqs_last, rq)
+      reqs_last = r_globals[defs::G_RV]
+      continue
+    }
+    if isens {
+      base::adv(r_globals, r_toks)
+      let eq = parse1::parse_contract(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+      ens_first = parse1::list_add(r_globals, r_ast, ens_first, ens_last, eq)
+      ens_last = r_globals[defs::G_RV]
+      continue
+    }
+    if isat {
+      base::adv(r_globals, r_toks)
+      if base::kw(r_src, r_globals, r_toks, "K_DEPTH_W.off", "K_DEPTH_W.len") == 1 {
+        base::adv(r_globals, r_toks)
+        base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LPAREN, "K_S32.off", "K_S32.len")
+        let dt = r_globals[defs::G_P]
+        if !(base::pk(r_globals, r_toks) == defs::T_INT) {
+          base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, dt, "K_DEPTH_E.off", "K_DEPTH_E.len")
+        }
+        depthn = base::tkint(r_src, r_toks, dt)
+        if !(0 < depthn && depthn <= 4096) {
+          base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, dt, "K_DEPTH_E.off", "K_DEPTH_E.len")
+        }
+        base::adv(r_globals, r_toks)
+        base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RPAREN, "K_S33.off", "K_S33.len")
+        continue
+      }
+      if base::kw(r_src, r_globals, r_toks, "K_S100.off", "K_S100.len") == 1 {
+        base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_LEAK_HDR.off", "K_LEAK_HDR.len")
+      }
+      if base::kw(r_src, r_globals, r_toks, "K_S101.off", "K_S101.len") == 1 {
+        base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_LEAK_HDR.off", "K_LEAK_HDR.len")
+      }
+      if base::kw(r_src, r_globals, r_toks, "K_S574.off", "K_S574.len") == 1 {
+        base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_LEAK_HDR.off", "K_LEAK_HDR.len")
+      }
+      if base::kw(r_src, r_globals, r_toks, "K_S576.off", "K_S576.len") == 1 {
+        base::adv(r_globals, r_toks)
+        hdr = 4 + 0
+        continue
+      }
+      let yfga = base::kw(r_src, r_globals, r_toks, "K_S17.off", "K_S17.len") == 1
+      if yfga || (base::kw(r_src, r_globals, r_toks, "K_S18.off", "K_S18.len") == 1) {
+        base::adv(r_globals, r_toks)
+        base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LPAREN, "K_S32.off", "K_S32.len")
+        let vt3 = r_globals[defs::G_P] + 1
+        if yfga {
+          r_globals[defs::G_DFG] = vt3
+        } else {
+          r_globals[defs::G_DPOL] = vt3
+        }
+        base::adv(r_globals, r_toks)
+        base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RPAREN, "K_S33.off", "K_S33.len")
+        continue
+      }
+      if base::kw(r_src, r_globals, r_toks, "K_S102.off", "K_S102.len") == 1 {
+        base::adv(r_globals, r_toks)
+        base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LPAREN, "K_S32.off", "K_S32.len")
+        cx0 = parse3::expect_str(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+        if base::accept(r_globals, r_toks, defs::T_COMMA) == 1 {
+          cx1 = parse3::expect_str(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+          parse3::refuse_bufmut(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, cx0, cx1)
+          if base::accept(r_globals, r_toks, defs::T_COMMA) == 1 {
+            cx2 = parse3::expect_str(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+          }
+        }
+        base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RPAREN, "K_S33.off", "K_S33.len")
+        continue
+      }
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_LEAK_ID.off", "K_LEAK_ID.len")
+      base::adv(r_globals, r_toks)
+      base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LPAREN, "K_S32.off", "K_S32.len")
+      if !(base::pk(r_globals, r_toks) == defs::T_INT) {
+        base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_S105.off", "K_S105.len")
+      }
+      id = base::adv(r_globals, r_toks) + 1
+      base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RPAREN, "K_S33.off", "K_S33.len")
+    } else {
+      base::adv(r_globals, r_toks)
+      base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LPAREN, "K_S32.off", "K_S32.len")
+      eff = r_globals[defs::G_P]
+      loop {
+        let pk3 = base::pk(r_globals, r_toks)
+        break if pk3 == defs::T_RPAREN
+        if pk3 == defs::T_EOF {
+          base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_S33.off", "K_S33.len")
+        }
+        base::adv(r_globals, r_toks)
+      }
+      effn = r_globals[defs::G_P]
+      base::adv(r_globals, r_toks)
+    }
+  }
+  var ix = 0
+  ix = r_globals[defs::G_NFN]
+  if 0 < redef {
+    ix = redef - 1
+  } else {
+    let ci = r_globals[defs::G_NFN]
+    if !(ci < defs::FN_CAP) {
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nt, "K_S106.off", "K_S106.len")
+    }
+    r_globals[defs::G_NFN] = ci + 1
+  }
+  r_funs[(ix << 4) + defs::FN_TOK] = nt
+  r_funs[(ix << 4) + defs::FN_NPARAM] = np
+  r_funs[(ix << 4) + defs::FN_PARAMS] = first
+  r_funs[(ix << 4) + defs::FN_RET] = ret
+  r_funs[(ix << 4) + defs::FN_FLAGS] = flags
+  r_funs[(ix << 4) + defs::FN_PTYPES] = pt
+  r_funs[(ix << 4) + defs::FN_ID] = id
+  r_funs[(ix << 4) + defs::FN_EFF] = eff
+  r_funs[(ix << 4) + defs::FN_EFFN] = effn
+  r_funs[(ix << 4) + defs::FN_HDR] = hdr
+  r_funs[(ix << 4) + defs::FN_CX0] = cx0
+  r_funs[(ix << 4) + defs::FN_CX1] = cx1
+  r_funs[(ix << 4) + defs::FN_CX2] = cx2
+  if 0 < cx0 && size::sz_sig(r_ast, r_funs, ix) == 1 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_funs[(ix << 4) + defs::FN_TOK], "K_SZ_SIG.off", "K_SZ_SIG.len")
+  }
+  r_ob[defs::OB_OWM + ix] = mv
+  r_globals[defs::G_OWV] = r_globals[defs::G_OWV] | mv
+  r_ob[defs::OB_REQ + ix] = reqs_first
+  r_ob[defs::OB_CSC + ix] = costn
+  r_ob[defs::OB_CMC + ix] = leastn
+  r_ob[defs::OB_FREC + ix] = rret
+  # L1: the ensures list and the pure flag of the function (G_PUREP is set by `pure` before the fn keyword)
+  r_ob[defs::OB_ENS + ix] = ens_first
+  r_ob[defs::OB_USE + ix] = use_first
+  r_ob[defs::OB_PURE + ix] = r_globals[defs::G_PUREP]
+  r_globals[defs::G_PUREP] = 0
+  r_ob[defs::OB_SPEC + ix] = r_globals[defs::G_SPECP]
+  r_globals[defs::G_SPECP] = 0
+  if (0 < ens_first) && (ret == defs::Y_VOID) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_CTR_E6.off", "K_CTR_E6.len")
+  }
+  r_ob[defs::OB_GENS + ix] = node0
+  r_ob[defs::OB_NORET + ix] = nr
+  if nr == 1 && (0 < tpar || (2 < flags && flags < 7) || r_ob[defs::OB_PURE + ix] == 1 || r_ob[defs::OB_SPEC + ix] == 1) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_NR_KIND.off", "K_NR_KIND.len")
+  }
+  if nr == 2 {
+    if 0 < tpar || flags != 0 || r_ob[defs::OB_PURE + ix] == 1 || r_ob[defs::OB_SPEC + ix] == 1 {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_SR_KIND.off", "K_SR_KIND.len")
+    }
+    if 0 < ens_first {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_SR_ENS.off", "K_SR_ENS.len")
+    }
+  }
+  r_ob[defs::OB_RPL + ix] = rfirst
+  r_ob[defs::OB_RPN + ix] = nrp
+  if 0 < nrp {
+    let rpk = flags != 0 || 0 < tpar || hasrec == 1 || 0 < eff || 0 < depthn || nr != 0
+    if rpk || r_ob[defs::OB_PURE + ix] == 1 || r_ob[defs::OB_SPEC + ix] == 1 || r_globals[defs::G_KERNEL] == 1 {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_RP_KIND.off", "K_RP_KIND.len")
+    }
+    parse3::rp_ctr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, rfirst, rpc0, r_globals[defs::G_NN])
+  }
+  if 0 < tpar {
+    parse3::gn_params(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, ix, tpar)
+    r_globals[defs::G_TPAR] = 0
+  }
+  if flags == 6 && ret != defs::Y_I64 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_GN_OPRET.off", "K_GN_OPRET.len")
+  }
+  let frec = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, "X_FNREC", nt)
+  r_ast[(frec << 3) + defs::A_E] = ix
+  r_ast[(frec << 3) + defs::A_C] = 0 - 1
+  r_ast[(frec << 3) + defs::A_D] = 0
+  r_mod[defs::MOD_DEPTH + ix] = depthn
+  r_funs[(ix << 4) + defs::FN_NODE] = frec
+  r_globals[defs::G_CURRET] = ret
+  if 0 < rret {
+    r_globals[defs::G_CURRET] = 15
+  }
+  let isdecl0 = flags == 3
+  if flags == 6 {
+    r_funs[(ix << 4) + defs::FN_NODE] = 0
+  }
+  if isdecl0 || (flags == 5) || (flags == 6) {
+    n = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::D_DECL, nt)
+    return n
+  }
+  r_ast[(frec << 3) + defs::A_A] = r_globals[defs::G_NN]
+  r_ob[defs::G_NRP] = nr
+  let body = parse2::parse_block(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  r_ob[defs::G_NRP] = 0
+  r_ast[(frec << 3) + defs::A_B] = r_globals[defs::G_NN]
+  n = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, "D_FN", nt)
+  r_ast[(frec << 3) + defs::A_D] = n
+  r_ast[(n << 3) + defs::A_A] = first
+  r_ast[(n << 3) + defs::A_B] = ret
+  r_ast[(n << 3) + defs::A_C] = body
+  r_ast[(n << 3) + defs::A_D] = flags
+  r_ast[(n << 3) + defs::A_E] = ix
+  r_funs[(ix << 4) + defs::FN_BODY] = body
+  return n
+}
+
+# parse_lemma(): `lemma NAME(x: i64) ensures x * x >= 0 {}` (D-P25, item F). The only lemma the proof slice knows is the
+# square fact: the square of an integer is not negative. Its shape is checked token by token, so no other lemma can be
+# used (a `use` of it is then the fact L * L >= 0, see ob_r13_try). The name goes to the table OB_LEM; the item is D_DECL.
+fn parse_lemma(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  let kt = r_globals[defs::G_P]
+  base::adv(r_globals, r_toks)
+  let nt = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  if r_globals[defs::G_NLEM] == OB_LEM_MAX {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, kt, "K_LEM_E2.off", "K_LEM_E2.len")
+  }
+  if 0 <= parse3::lem_find(r_src, r_globals, r_toks, r_ob, nt) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_LEM_E3.off", "K_LEM_E3.len")
+  }
+  base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LPAREN, "K_S32.off", "K_S32.len")
+  let xt = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  if !(r_toks[(r_globals[defs::G_P] << 2) + defs::TK_KIND] == defs::T_COLON) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, kt, "K_LEM_E1.off", "K_LEM_E1.len")
+  }
+  base::adv(r_globals, r_toks)
+  parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RPAREN, "K_S33.off", "K_S33.len")
+  if !(base::kw(r_src, r_globals, r_toks, "K_ENS.off", "K_ENS.len") == 1) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, kt, "K_LEM_E1.off", "K_LEM_E1.len")
+  }
+  base::adv(r_globals, r_toks)
+  r_globals[defs::G_NOIB] = 1
+  let st = r_globals[defs::G_P]
+  parse1::parse_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 0)
+  r_globals[defs::G_NOIB] = 0
+  let en = r_globals[defs::G_P]
+  # the expression is exactly x * x >= 0 (five tokens: x, *, x, >=, 0)
+  var ok = en == st + 5
+  if ok {
+    ok = r_toks[(st << 2) + defs::TK_KIND] == defs::T_IDENT && base::tkeqt(r_src, r_toks, st, xt) == 1
+    ok = ok && r_toks[((st + 1) << 2) + defs::TK_KIND] == defs::T_STAR
+    ok = ok && r_toks[((st + 2) << 2) + defs::TK_KIND] == defs::T_IDENT && base::tkeqt(r_src, r_toks, st + 2, xt) == 1
+    ok = ok && r_toks[((st + 3) << 2) + defs::TK_KIND] == defs::T_GE
+    ok = ok && r_toks[((st + 4) << 2) + defs::TK_KIND] == defs::T_INT && base::tkeq(r_src, r_toks, st + 4, "K_LEM_ZERO.off", "K_LEM_ZERO.len") == 1
+  }
+  if !ok {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, kt, "K_LEM_E1.off", "K_LEM_E1.len")
+  }
+  if !(r_toks[(r_globals[defs::G_P] << 2) + defs::TK_KIND] == defs::T_LBRACE) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, kt, "K_LEM_E1.off", "K_LEM_E1.len")
+  }
+  base::adv(r_globals, r_toks)
+  if !(r_toks[(r_globals[defs::G_P] << 2) + defs::TK_KIND] == defs::T_RBRACE) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, kt, "K_LEM_E1.off", "K_LEM_E1.len")
+  }
+  base::adv(r_globals, r_toks)
+  r_ob[defs::OB_LEM + r_globals[defs::G_NLEM]] = nt
+  r_globals[defs::G_NLEM] = r_globals[defs::G_NLEM] + 1
+  return base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::D_DECL, nt)
+}
+
+# parse_region_link(bit): a region declaration that is exported (4) or imported (8)
+fn parse_region_link(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, bit: i64) -> i64 {
+  let n = parse3::parse_region(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod)
+  let i1 = r_globals[defs::G_NREG] - 1
+  let f1 = r_regs[(i1 << 3) + defs::R_FLAGS] | bit
+  r_regs[(i1 << 3) + defs::R_FLAGS] = f1
+  r_ast[(n << 3) + defs::A_E] = f1
+  return n
+}
+
+# pk_ffi_same(f): the earlier extern fn g with the same name and library as extern fn f, or -1; another shape is an error
+# (packages, and modules since D-N40: one C function, one shape, one ffi line)
+fn pk_ffi_same(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, f: i64) -> i64 {
+  var g = 0
+  if r_mod[defs::M_MAN] == 0 && r_mod[defs::M_NU] < 2 {
+    return -1
+  }
+  let nt = r_funs[(f << 4) + defs::FN_TOK]
+  let lib = r_funs[(f << 4) + defs::FN_PTYPES]
+  loop {
+    break if !(g < f)
+    if r_funs[(g << 4) + defs::FN_FLAGS] == 4 {
+      let gt = r_funs[(g << 4) + defs::FN_TOK]
+      if pk_same(r_src, r_toks, r_mod, gt, nt) == 1 && pk_same(r_src, r_toks, r_mod, r_funs[(g << 4) + defs::FN_PTYPES], lib) == 1 {
+        if pk_ffi_sig(r_src, r_toks, r_funs, r_mod, f, g) == 0 {
+          base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_PK_FFID.off", "K_PK_FFID.len")
+        }
+        return g
+      }
+    }
+    g = g + 1
+  }
+  return -1
+}
+
+fn pk_ffi_sig(r_src: region u8, r_toks: region i64, r_funs: region i64, r_mod: region i64, f: i64, g: i64) -> i64 {
+  let a = r_funs[(f << 4) + defs::FN_EFF]
+  let b = r_funs[(g << 4) + defs::FN_EFF]
+  let n = r_funs[(f << 4) + defs::FN_EFFN] - a
+  var i = 0
+  if r_funs[(g << 4) + defs::FN_EFFN] - b != n || r_funs[(f << 4) + defs::FN_RET] != r_funs[(g << 4) + defs::FN_RET] {
+    return 0
+  }
+  if r_funs[(f << 4) + defs::FN_CX1] != r_funs[(g << 4) + defs::FN_CX1] {
+    return 0
+  }
+  loop {
+    break if !(i < n)
+    if pk_same(r_src, r_toks, r_mod, a + i, b + i) == 0 {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+fn pk_same(r_src: region u8, r_toks: region i64, r_mod: region i64, a: i64, b: i64) -> i64 {
+  return parse1::mod_eq(r_src, base::pk_s(r_src, r_toks, r_mod, a), base::pk_e(r_src, r_toks, r_mod, a), base::pk_s(r_src, r_toks, r_mod, b), base::pk_e(r_src, r_toks, r_mod, b))
+}
+
+# parse_chan(flags): after `chan`: name: [slot N] cap C kind i64 | kind region T max M
+fn parse_chan(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, flags: i64) -> i64 {
+  var cap = 0
+  var kind = 0
+  var max = 0
+  var i = 0
+  let nt = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  if (-1) < gen2::find_chan(r_src, r_globals, r_toks, nt) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_S175.off", "K_S175.len")
+  }
+  base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_COLON, "K_S88.off", "K_S88.len")
+  if base::kw(r_src, r_globals, r_toks, "K_S43.off", "K_S43.len") == 1 {
+    base::adv(r_globals, r_toks)
+    parse3::value_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  }
+  if base::kw(r_src, r_globals, r_toks, "K_S110.off", "K_S110.len") == 0 {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_S176.off", "K_S176.len")
+  }
+  base::adv(r_globals, r_toks)
+  let capt = r_globals[defs::G_P]
+  cap = parse3::value_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  let capv = base::tkint(r_src, r_toks, capt)
+  if !((0 < capv) && (capv < 65537)) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, capt, "K_S619.off", "K_S619.len")
+  }
+  if base::kw(r_src, r_globals, r_toks, "K_S177.off", "K_S177.len") == 0 {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_S178.off", "K_S178.len")
+  }
+  base::adv(r_globals, r_toks)
+  kind = 0 + 0
+  max = 0 + 0
+  if base::kw(r_src, r_globals, r_toks, "K_S121.off", "K_S121.len") == 1 {
+    base::adv(r_globals, r_toks)
+    kind = base::parse_type(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+    size::sz_no_elem(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, kind, nt)
+    if base::kw(r_src, r_globals, r_toks, "K_S92.off", "K_S92.len") == 0 {
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_S93.off", "K_S93.len")
+    }
+    base::adv(r_globals, r_toks)
+    max = parse3::value_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod) + 1
+  } else {
+    if !(base::parse_type(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod) == defs::Y_I64) {
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_S179.off", "K_S179.len")
+    }
+  }
+  i = r_globals[defs::G_NCHAN]
+  if !(i < 16) {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nt, "K_S180.off", "K_S180.len")
+  }
+  let base = defs::G_CHB + (i * 5)
+  r_globals[base] = nt
+  r_globals[base + 1] = cap
+  r_globals[base + 2] = kind
+  r_globals[base + 3] = max
+  r_globals[base + 4] = flags
+  r_globals[defs::G_NCHAN] = i + 1
+  return base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::D_DECL, nt)
+}
+
+# parse_extern(): after `extern`: "lib" fn name(kinds) -> ret
+fn parse_extern(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  var lib = 0
+  var np = 0
+  var start = 0
+  var end = 0
+  var ret = 0
+  np = 0 + 0
+  ret = defs::Y_VOID + 0
+  if !(base::pk(r_globals, r_toks) == defs::T_STR) {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_S325.off", "K_S325.len")
+  }
+  lib = base::adv(r_globals, r_toks)
+  if base::kw(r_src, r_globals, r_toks, "K_S113.off", "K_S113.len") == 0 {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_S326.off", "K_S326.len")
+  }
+  base::adv(r_globals, r_toks)
+  let nt = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  if (-1) < gen1::find_fn(r_src, r_globals, r_toks, r_funs, nt) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_S98.off", "K_S98.len")
+  }
+  base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LPAREN, "K_S32.off", "K_S32.len")
+  start = r_globals[defs::G_P]
+  loop {
+    let k = base::pk(r_globals, r_toks)
+    break if k == defs::T_RPAREN
+    let kt = r_globals[defs::G_P]
+    if !(k == defs::T_IDENT) {
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, kt, "K_S327.off", "K_S327.len")
+    }
+    if gen2::ffi_kind(r_src, r_toks, kt) == 0 {
+      if base::tkeq(r_src, r_toks, kt, "K_S672.off", "K_S672.len") == 0 {
+        base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, kt, "K_S327.off", "K_S327.len")
+      }
+      # bytes(k): this i64 argument is a byte count that must not exceed the length of the buffer argument k
+      base::adv(r_globals, r_toks)
+      base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LPAREN, "K_S32.off", "K_S32.len")
+      if !(base::pk(r_globals, r_toks) == defs::T_INT) {
+        base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_S673.off", "K_S673.len")
+      }
+      base::adv(r_globals, r_toks)
+      base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RPAREN, "K_S33.off", "K_S33.len")
+    } else {
+      base::adv(r_globals, r_toks)
+    }
+    np = np + 1
+    break if base::accept(r_globals, r_toks, defs::T_COMMA) == 0
+  }
+  end = r_globals[defs::G_P]
+  base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RPAREN, "K_S33.off", "K_S33.len")
+  if 6 < np {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_S328.off", "K_S328.len")
+  }
+  ffi_bytes_chk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, start, np)
+  if base::accept(r_globals, r_toks, "T_ARROW") == 1 {
+    if base::kw(r_src, r_globals, r_toks, "K_S135.off", "K_S135.len") == 1 {
+      base::adv(r_globals, r_toks)
+      ret = defs::Y_VOID + 0
+    } else {
+      ret = base::parse_type(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+      let okr = ret == defs::Y_I64
+      if !(okr || (ret == defs::Y_F64)) {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_S329.off", "K_S329.len")
+      }
+    }
+  }
+  var ws = 0
+  ws = 0 + 0
+  if base::kw(r_src, r_globals, r_toks, "K_S330.off", "K_S330.len") == 1 {
+    base::adv(r_globals, r_toks)
+    ws = 1 + 0
+  }
+  let i = r_globals[defs::G_NFN]
+  if !(i < defs::FN_CAP) {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nt, "K_S106.off", "K_S106.len")
+  }
+  r_globals[defs::G_NFN] = i + 1
+  let ff = r_globals[G_NFFI]
+  r_globals[G_NFFI] = ff + 1
+  r_funs[(i << 4) + defs::FN_TOK] = nt
+  r_funs[(i << 4) + defs::FN_NPARAM] = np
+  r_funs[(i << 4) + defs::FN_PARAMS] = 0
+  r_funs[(i << 4) + defs::FN_RET] = ret
+  r_funs[(i << 4) + defs::FN_FLAGS] = 4
+  r_funs[(i << 4) + defs::FN_BODY] = 0
+  r_funs[(i << 4) + defs::FN_PTYPES] = lib
+  r_funs[(i << 4) + defs::FN_ID] = ff
+  r_funs[(i << 4) + defs::FN_EFF] = start
+  r_funs[(i << 4) + defs::FN_EFFN] = end
+  r_funs[(i << 4) + defs::FN_HDR] = 1
+  r_funs[(i << 4) + defs::FN_CX1] = ws
+  let same = pk_ffi_same(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, i)
+  if 0 <= same {
+    r_funs[(i << 4) + defs::FN_ID] = r_funs[(same << 4) + defs::FN_ID]
+    r_globals[G_NFFI] = ff
+  }
+  let n = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::D_DECL, nt)
+  r_ast[(n << 3) + defs::A_E] = i
+  return n
+}
+
+# ffi_bytes_chk(start, np): each bytes(k) parameter names an earlier or later parameter k that is a buffer (ro or mut)
+fn ffi_bytes_chk(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, start: i64, np: i64) -> i64 {
+  var q = 0
+  loop {
+    break if !(q < np)
+    let t = gen2::ffi_ptok(r_src, r_toks, start, q)
+    if base::tkeq(r_src, r_toks, t, "K_S672.off", "K_S672.len") == 1 {
+      let bk = base::tkint(r_src, r_toks, t + 2)
+      if !((bk < np) && !(bk == q)) {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_S674.off", "K_S674.len")
+      }
+      let tk = gen2::ffi_kind(r_src, r_toks, gen2::ffi_ptok(r_src, r_toks, start, bk))
+      if !((tk == 1) || (tk == 2)) {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_S675.off", "K_S675.len")
+      }
+    }
+    q = q + 1
+  }
+  return 0
+}
+
+# parse_arena(): after `arena`: name: len N [mut] [align A] [ver V]
+fn parse_arena(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  var len = 0
+  var fl = 0
+  var al = 0
+  var ver = 0
+  var i = 0
+  let nt = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_COLON, "K_S88.off", "K_S88.len")
+  if base::kw(r_src, r_globals, r_toks, "K_S89.off", "K_S89.len") == 0 {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_S358.off", "K_S358.len")
+  }
+  base::adv(r_globals, r_toks)
+  len = parse3::value_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  fl = 0 + 0
+  al = 0 + 0
+  ver = 0 + 0
+  loop {
+    if base::kw(r_src, r_globals, r_toks, "K_S323.off", "K_S323.len") == 1 {
+      base::adv(r_globals, r_toks)
+      fl = 1 + 0
+      continue
+    }
+    if base::kw(r_src, r_globals, r_toks, "K_S359.off", "K_S359.len") == 1 {
+      base::adv(r_globals, r_toks)
+      al = parse3::value_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod) + 1
+      continue
+    }
+    if base::kw(r_src, r_globals, r_toks, "K_S360.off", "K_S360.len") == 1 {
+      base::adv(r_globals, r_toks)
+      let vt = parse3::value_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+      ver = vt + 1
+      let visi = r_toks[(vt << 2) + defs::TK_KIND] == defs::T_INT
+      let avp = defs::G_AVER + r_globals[defs::G_NARENA]
+      if visi {
+        r_globals[avp] = base::tkint(r_src, r_toks, vt)
+      }
+      continue
+    }
+    break
+  }
+  i = r_globals[defs::G_NARENA]
+  let avq = defs::G_AVER + i
+  if r_globals[avq] == 0 {
+    r_globals[avq] = 1
+  }
+  let base = defs::G_AB + (i * 5)
+  r_globals[base] = nt
+  r_globals[base + 1] = len
+  r_globals[base + 2] = fl
+  r_globals[base + 3] = al
+  r_globals[base + 4] = ver
+  r_globals[defs::G_NARENA] = i + 1
+  return base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::D_DECL, nt)
+}
+
+fn parse_trait(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  base::adv(r_globals, r_toks)
+  let nt = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  parse2::gn_type_free(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, nt)
+  let k = r_globals[defs::G_NTR]
+  if !(k < TR_MAX) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_GN_MANY.off", "K_GN_MANY.len")
+  }
+  let b = defs::OB_TR + 4 * k
+  r_ob[b] = nt
+  r_ob[b + 1] = r_globals[defs::G_NFN]
+  base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LBRACE, "K_S38.off", "K_S38.len")
+  r_globals[defs::G_SELFP] = 1
+  loop {
+    break if base::pk(r_globals, r_toks) == defs::T_RBRACE
+    if base::kw(r_src, r_globals, r_toks, "K_S113.off", "K_S113.len") == 0 {
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_GN_TRFN.off", "K_GN_TRFN.len")
+    }
+    base::adv(r_globals, r_toks)
+    let f = r_globals[defs::G_NFN]
+    parse_fn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, 6)
+    r_ob[defs::OB_GENB + f] = k + 1
+    r_ob[b + 2] = r_ob[b + 2] + 1
+  }
+  base::adv(r_globals, r_toks)
+  r_globals[defs::G_SELFP] = 0
+  if r_ob[b + 2] == 0 || 8 < r_ob[b + 2] {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_GN_OPS.off", "K_GN_OPS.len")
+  }
+  r_globals[defs::G_NTR] = k + 1
+  return base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::D_DECL, nt)
+}
+
+fn parse_impl(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  base::adv(r_globals, r_toks)
+  let tt = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  let k = parse2::gn_trait(r_src, r_globals, r_toks, r_ob, tt)
+  if k < 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tt, "K_GN_NOTR.off", "K_GN_NOTR.len")
+  }
+  if base::kw(r_src, r_globals, r_toks, "K_GN_FOR.off", "K_GN_FOR.len") == 0 {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_GN_IMP1.off", "K_GN_IMP1.len")
+  }
+  base::adv(r_globals, r_toks)
+  let yt = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  let a = parse1::gn_targ(r_src, r_globals, r_toks, yt)
+  if a < 0 || 1 < a {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, yt, "K_GN_IMP2.off", "K_GN_IMP2.len")
+  }
+  let b = defs::OB_IM + 16 * (2 * k + a)
+  if 0 < r_ob[b] {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, yt, "K_GN_IMP3.off", "K_GN_IMP3.len")
+  }
+  r_ob[b] = yt + 1
+  base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LBRACE, "K_S38.off", "K_S38.len")
+  let f0 = r_ob[defs::OB_TR + 4 * k + 1]
+  let no = r_ob[defs::OB_TR + 4 * k + 2]
+  loop {
+    break if base::pk(r_globals, r_toks) == defs::T_RBRACE
+    let ot = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+    base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_ASSIGN, "K_S46.off", "K_S46.len")
+    let ft = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+    let i = gen1::find_fn(r_src, r_globals, r_toks, r_funs, ot) - f0
+    if i < 0 || !(i < no) {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, ot, "K_GN_IMP4.off", "K_GN_IMP4.len")
+    }
+    if 0 < r_ob[b + 1 + i] {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, ot, "K_GN_IMP3.off", "K_GN_IMP3.len")
+    }
+    r_ob[b + 1 + i] = ft + 1
+    base::accept(r_globals, r_toks, defs::T_COMMA)
+  }
+  base::adv(r_globals, r_toks)
+  var j = 0
+  loop {
+    break if !(j < no)
+    if r_ob[b + 1 + j] == 0 {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_funs[((f0 + j) << 4) + defs::FN_TOK], "K_GN_IMP5.off", "K_GN_IMP5.len")
+    }
+    j = j + 1
+  }
+  return base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::D_DECL, tt)
+}

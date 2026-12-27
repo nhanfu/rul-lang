@@ -68,7 +68,8 @@ def packed_words(text):
 
 
 def punctuation(text, source):
-    special = re.findall(r'rx::tok\("(T_SHRS|T_LTU|T_GTU)"', source)
+    # a module names the kind without quotes (defs::T_SHRS, module-state.md section 12)
+    special = re.findall(r'rx::tok\("?(T_SHRS|T_LTU|T_GTU)\b', source)
     kinds = dict(re.findall(r"(?m)^const (T_\w+) = (\d+)$", source))
     spell = {"T_SHRS": ">>s", "T_LTU": "<u", "T_GTU": ">u"}
     marks = [{"text": spell[name], "kind": int(kinds[name])} for name in special]
@@ -100,9 +101,44 @@ def manifest_lists(rux, table, capabilities):
     return problems
 
 
+def whole(root, main, prefix=None):
+    """The text of a program with its modules and their parts found beside it (doc/design/module-state.md, sections 12
+    and 13: rux.rux uses rux/rx/*.rux, asm.rux uses rux/am/*.rux). With a prefix such as "rx::", the modules read as the
+    one file they were cut from: `fn NAME` is `fn rx::NAME`, a call `m::NAME(regions, ..)` is `rx::NAME(..)`, a region
+    parameter is dropped and `defs::X` is `X`."""
+    path = root / main
+    text = path.read_text()
+    use = re.compile(r"(?m)^(?:use|part) (\w+)\.(\w+)$")
+    todo, seen, texts = use.findall(text), set(), []
+    while todo:
+        d, f = todo.pop(0)
+        file = path.parent / d / (f + ".rux")
+        if file in seen or not file.exists():
+            continue
+        seen.add(file)
+        t = file.read_text()
+        texts.append((d, t))
+        todo += use.findall(t)
+    if prefix is None:
+        return "\n".join([text] + [t for _, t in texts])
+    names = set()
+    for _, t in texts:
+        names |= set(re.findall(r"(?m)^(?:\w+ )*fn (\w+)\(", t))
+    units = {file.stem for file in seen}
+    out = [text]
+    for _, t in texts:
+        t = re.sub(r"\br_\w+: region \w+(?:, |(?=\)))", "", t)
+        t = re.sub(r"(?<![\w:])(?:%s)::(\w+)\(" % "|".join(sorted(units)), r"\1(", t)
+        t = t.replace("defs::", "")
+        t = re.sub(r"(?<![\w:])(%s)\(" % "|".join(sorted(names, key=len, reverse=True)), prefix + r"\1(", t)
+        t = re.sub(re.escape(prefix) + r"(\w+)\((?:r_\w+, )*(?:r_\w+(?=\)))?", prefix + r"\1(", t)
+        out.append(t)
+    return "\n".join(out)
+
+
 def collect(root, config):
-    rux_source = (root / "rux/rux.rux").read_text()
-    asm_source = (root / "rux/asm.rux").read_text()
+    rux_source = whole(root, "rux/rux.rux", "rx::")
+    asm_source = whole(root, "rux/asm.rux")
     rux, table = constants(rux_source), config["rux"]
     problems, owner, groups = [], {}, {}
     for group, names in table["groups"].items():

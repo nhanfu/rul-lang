@@ -98,6 +98,21 @@ for f in "$T"/mutants/*.oblig; do
   ok
 done
 }
+# gen_copy DIR SEDSCRIPT: a copy of the generator (rux/rux.rux and its modules in rux/rx, module-state.md section 12)
+# with the sed script applied to each of its files, built by the bootstrap steps into DIR/rux_mut. Status 2 when the
+# script changes no file, else that of the build. (Each `/^fn NAME(/` of these scripts names one function of one file.)
+gen_copy() {
+  local n= o= f=
+  rm -rf "$1"; mkdir -p "$1/rx"
+  n=0
+  for f in "$R/rux/rux.rux" "$R"/rux/rx/*.rux; do
+    case $f in */rx/*) o="$1/rx/$(basename "$f")" ;; *) o="$1/rux.rux" ;; esac
+    sed "$2" "$f" > "$o"
+    cmp -s "$o" "$f" || n=$((n+1))
+  done
+  [ "$n" = 0 ] && return 2
+  cached_gen "$B" "$R/stdlib" "$1"
+}
 j_selfcheck() {
 # D-M26: the generator checks that every call of a function with requires has its obligation (ob_call_reqs). A copy of
 # the generator whose loop of ob_call_reqs skips the first goal of each requires must refuse ok_encode (a call with a requires),
@@ -105,10 +120,10 @@ j_selfcheck() {
 # D-P56 (run 27): the goal loop of ob_call_reqs starts at 0 (`var i = 0`); the mutation is on that line.
 M=$W/gen_mut
 mkdir -p "$M"
-sed '/^fn rx::ob_call_reqs(/,/^}/ s/^    var i = 0$/    var i = 1/' "$R/rux/rux.rux" > "$M/rux.rux"
-if cmp -s "$M/rux.rux" "$R/rux/rux.rux"; then
-  bad "selfcheck" "the mutation did not apply to rux/rux.rux"
-elif ! cached_gen "$B" "$R/stdlib" "$M"; then
+gen_copy "$M" '/^fn ob_call_reqs(/,/^}/ s/^    var i = 0$/    var i = 1/'; gc=$?
+if [ "$gc" = 2 ]; then
+  bad "selfcheck" "the mutation did not apply to one function of rux/rux.rux and rux/rx"
+elif [ "$gc" != 0 ]; then
   bad "selfcheck" "the mutant generator does not build"
 else
   if (cd "$T" && "$M/rux_mut" ok_encode.rux --oblig < "$T/ok_encode.rux") > /dev/null 2> "$M/err"; then
@@ -131,10 +146,10 @@ j_switch() {
 # must refuse it with NAME.gerr (checked above).
 M2=$W/gen_pi
 mkdir -p "$M2"
-sed '/^fn rx::ob_emit(/,/^}/ s/r_globals\[G_OBPI\] == 1 {/r_globals[G_OBPI] == 9 {/' "$R/rux/rux.rux" > "$M2/rux.rux"
-if cmp -s "$M2/rux.rux" "$R/rux/rux.rux"; then
-  bad "switch" "the mutation did not apply to rux/rux.rux"
-elif ! cached_gen "$B" "$R/stdlib" "$M2"; then
+gen_copy "$M2" '/^fn ob_emit(/,/^}/ s/r_globals\[defs::G_OBPI\] == 1 {/r_globals[defs::G_OBPI] == 9 {/'; gc=$?
+if [ "$gc" = 2 ]; then
+  bad "switch" "the mutation did not apply to one function of rux/rux.rux and rux/rx"
+elif [ "$gc" != 0 ]; then
   bad "switch" "the mutant generator does not build"
 else
   if ! (cd "$T" && "$M2/rux_mut" bad_proof_index.rux --oblig < "$T/bad_proof_index.rux") > "$M2/obl" 2> "$M2/err"; then
@@ -151,10 +166,10 @@ j_r13() {
 # which has no certificate: the kernel must refuse it. The real generator writes R13 for it (checked by the test above).
 M4=$W/gen_r13
 mkdir -p "$M4"
-sed '/^fn rx::ob_r13_try(/,/^}/ s/r_globals\[G_OBR13\] = 1$/r_globals[G_OBR13] = 0/' "$R/rux/rux.rux" > "$M4/rux.rux"
-if cmp -s "$M4/rux.rux" "$R/rux/rux.rux"; then
-  bad "r13" "the mutation did not apply to rux/rux.rux"
-elif ! cached_gen "$B" "$R/stdlib" "$M4"; then
+gen_copy "$M4" '/^fn ob_r13_try(/,/^}/ s/r_globals\[defs::G_OBR13\] = 1$/r_globals[defs::G_OBR13] = 0/'; gc=$?
+if [ "$gc" = 2 ]; then
+  bad "r13" "the mutation did not apply to one function of rux/rux.rux and rux/rx"
+elif [ "$gc" != 0 ]; then
   bad "r13" "the mutant generator does not build"
 else
   if ! (cd "$T" && "$M4/rux_mut" ok_amgm_bound.rux --oblig < "$T/ok_amgm_bound.rux") > "$M4/obl" 2> /dev/null; then
@@ -191,10 +206,10 @@ j_relation() {
 # before thirteen lets. The copy is built by the bootstrap steps (rux, asm, vfy, x64).
 M4=$W/gen_r9
 mkdir -p "$M4"
-sed '/^fn rx::ob_select_np(/,/^}/ s/if rx::ob_row_marked(r_ob\[OB_FACT + f\], ep) == 1 {/if 1 == 1 {/' "$R/rux/rux.rux" > "$M4/rux.rux"
-if cmp -s "$M4/rux.rux" "$R/rux/rux.rux"; then
-  bad "relation" "the mutation did not apply to rux/rux.rux"
-elif ! cached_gen "$B" "$R/stdlib" "$M4"; then
+gen_copy "$M4" '/^fn ob_select_np(/,/^}/ s/if ob_row_marked(r_ob, r_ob\[defs::OB_FACT + f\], ep) == 1 {/if 1 == 1 {/'; gc=$?
+if [ "$gc" = 2 ]; then
+  bad "relation" "the mutation did not apply to one function of rux/rux.rux and rux/rx"
+elif [ "$gc" != 0 ]; then
   bad "relation" "the mutant generator does not build"
 else
   if (cd "$T" && "$M4/rux_mut" ok_r9_window_bound.rux --oblig < "$T/ok_r9_window_bound.rux") > "$M4/obl" 2> /dev/null \
@@ -209,16 +224,13 @@ fi
 # argument (ob_call_fin) must accept bad_fin_call.rux, which passes an unproven value; the real generator refuses it (checked above).
 # A copy whose body does not get the facts of a Fin parameter (ob_fin_facts) must not prove ok_fin.rux, whose reads need them.
 mkgen() { # mkgen DIR SEDSCRIPT: a copy of the generator built by the bootstrap steps; prints nothing, sets $? 0 when built
-  mkdir -p "$1"
-  sed "$2" "$R/rux/rux.rux" > "$1/rux.rux"
-  cmp -s "$1/rux.rux" "$R/rux/rux.rux" && return 2
-  cached_gen "$B" "$R/stdlib" "$1"
+  gen_copy "$1" "$2"
 }
 j_fin_call() {
 M5=$W/gen_fin_call
-mkgen "$M5" '/^fn rx::ob_call(/,/^}/ s/rx::ob_call_fin(f, ct)/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+mkgen "$M5" '/^fn ob_call(/,/^}/ s/ob_call_fin(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, f, ct)/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 case $? in
-  2) bad "fin-call" "the mutation did not apply to rux/rux.rux" ;;
+  2) bad "fin-call" "the mutation did not apply to one function of rux/rux.rux and rux/rx" ;;
   0) if (cd "$T" && "$M5/rux_mut" bad_fin_call.rux --oblig < "$T/bad_fin_call.rux") > "$M5/obl" 2> /dev/null \
         && "$W/oblig" < "$M5/obl" > /dev/null 2> /dev/null; then ok
      else bad "fin-call" "the generator without the Fin check does not accept bad_fin_call"; fi ;;
@@ -227,9 +239,9 @@ esac
 }
 j_fin_facts() {
 M6=$W/gen_fin_facts
-mkgen "$M6" '/^fn rx::oblig_fn(/,/^}/ s/rx::ob_fin_facts(f)/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+mkgen "$M6" '/^fn oblig_fn(/,/^}/ s/ob_fin_facts(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_text, r_ob, r_path, r_mod, f)/r_globals[2109] = r_globals[2109]/'
 case $? in
-  2) bad "fin-facts" "the mutation did not apply to rux/rux.rux" ;;
+  2) bad "fin-facts" "the mutation did not apply to one function of rux/rux.rux and rux/rx" ;;
   0) if (cd "$T" && "$M6/rux_mut" ok_fin.rux --oblig < "$T/ok_fin.rux") > "$M6/obl" 2> /dev/null \
         && "$W/oblig" < "$M6/obl" > /dev/null 2> /dev/null; then
        bad "fin-facts" "the generator without the Fin facts still proves ok_fin"
@@ -241,9 +253,9 @@ j_r12() {
 # D-P22 (run 12, item 2): the renaming of rule R12. A copy of the generator whose producer does not rename the goal (G' = G)
 # must not prove ok_sum_to_bound.rux, whose exit obligations need the substitution i := n; the real generator proves it (below).
 M7=$W/gen_r12
-mkgen "$M7" '/^fn rx::ob_r12_find(/,/^}/ s/var g2 = rx::ob_rename(goal, a, b)/var g2 = goal/;/^fn rx::ob_r12_find(/,/^}/ s/return rx::ob_r12_gen(goal, h0, nh)$/return 0/'
+mkgen "$M7" '/^fn ob_r12_find(/,/^}/ s/var g2 = ob_rename(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, goal, a, b)/var g2 = goal/;/^fn ob_r12_find(/,/^}/ s/return ob_r12_gen(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, goal, h0, nh)$/return 0/'
 case $? in
-  2) bad "r12-rename" "the mutation did not apply to rux/rux.rux" ;;
+  2) bad "r12-rename" "the mutation did not apply to one function of rux/rux.rux and rux/rx" ;;
   0) if (cd "$T" && "$M7/rux_mut" ok_sum_to_bound.rux --oblig < "$T/ok_sum_to_bound.rux") > "$M7/obl" 2> /dev/null \
         && "$W/oblig" < "$M7/obl" > /dev/null 2> /dev/null; then
        bad "r12-rename" "the generator without the renaming still proves ok_sum_to_bound"
@@ -256,7 +268,7 @@ esac
 ctr_mutant() { # ctr_mutant NAME FIXTURE SEDSCRIPT
   mkgen "$W/gen_ctr_$1" "$3"
   case $? in
-    2) bad "ctr-$1" "the mutation did not apply to rux/rux.rux" ;;
+    2) bad "ctr-$1" "the mutation did not apply to one function of rux/rux.rux and rux/rx" ;;
     0) if (cd "$T" && "$W/gen_ctr_$1/rux_mut" "$2.rux" --oblig < "$T/$2.rux") > "$W/gen_ctr_$1/obl" 2> /dev/null \
           && "$W/oblig" < "$W/gen_ctr_$1/obl" > /dev/null 2> /dev/null; then ok
        else bad "ctr-$1" "the generator without the obligations does not accept $2"; fi ;;
@@ -264,55 +276,55 @@ ctr_mutant() { # ctr_mutant NAME FIXTURE SEDSCRIPT
   esac
 }
 j_ctr_mutant_all() {
-ctr_mutant all bad_ctr_req '/^fn rx::ob_ctr_idx(/,/^}/ s/rx::ob_bounds(e, 0, 1)$/rx::ob_bounds(e, 0, 0)/'
+ctr_mutant all bad_ctr_req '/^fn ob_ctr_idx(/,/^}/ s/obc::ob_bounds(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, 0, 1)$/obc::ob_bounds(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, 0, 0)/'
 }
 j_ctr_mutant_requires() {
-ctr_mutant requires bad_ctr_req '/^fn rx::oblig_fn(/,/^}/ s/rx::ob_ctr_list(r_ob\[OB_REQ + f\], 1)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant requires bad_ctr_req '/^fn oblig_fn(/,/^}/ s/ob7::ob_ctr_list(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ob\[defs::OB_REQ + f\], 1)$/r_globals[2109] = r_globals[2109]/'
 }
 j_ctr_mutant_ensures() {
-ctr_mutant ensures bad_ctr_ens '/^fn rx::ob_ens_ret(/,/^}/ s/rx::ob_ctr_list(c, 3)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant ensures bad_ctr_ens '/^fn ob_ens_ret(/,/^}/ s/ob7::ob_ctr_list(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, c, 3)$/r_globals[2109] = r_globals[2109]/'
 }
 j_ctr_mutant_invariant() {
-ctr_mutant invariant bad_ctr_inv '/^fn rx::ob_stmt(/,/^}/ s/rx::ob_ctr_walk(r_ast\[(inv << 3) + "A_A"\])$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant invariant bad_ctr_inv '/^fn ob_stmt(/,/^}/ s/ob7::ob_ctr_walk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast\[(inv << 3) + defs::A_A\])$/r_globals[2109] = r_globals[2109]/'
 }
 j_ctr_mutant_over_all() {
 
 # D-P71: a copy of the generator that drops the overflow obligations of contracts (all operations; the body of a forall;
 # only the right operand) must accept the fixture that needs them.
-ctr_mutant over-all bad_ctr_over_ens '/^fn rx::ob_ctr_fit(/,/^}/ s/^  let sm = r_globals\[G_OBMATH\]$/  if 0 <= x {\n    return 0\n  }\n&/'
+ctr_mutant over-all bad_ctr_over_ens '/^fn ob_ctr_fit(/,/^}/ s/^  let sm = r_globals\[defs::G_OBMATH\]$/  if 0 <= x {\n    return 0\n  }\n&/'
 }
 j_ctr_mutant_over_forall() {
-ctr_mutant over-forall bad_ctr_over_forall '/^fn rx::ob_ctr_idx(/,/^}/ s/rx::ob_ctr_forall(e)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant over-forall bad_ctr_over_forall '/^fn ob_ctr_idx(/,/^}/ s/ob_ctr_forall(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e)$/r_globals[2109] = r_globals[2109]/'
 }
 j_ctr_mutant_range_all() {
 
 # H3 (D-P66): a copy of the generator without the range obligations of the syscalls or of the FFI buffers (all of them, one
 # kind of call, one of the three goals) must accept the fixture that needs them (the real generator refuses it: the .err
 # checks above). The last one widens the constant ranges that are decided without obligations.
-ctr_mutant range-all bad_sys_len '/^fn rx::ob_call(/,/^}/ s/rx::ob_call_ranges(ct, ab, na)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant range-all bad_sys_len '/^fn ob_call(/,/^}/ s/ob_call_ranges(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, ab, na)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 }
 j_ctr_mutant_range_sys() {
-ctr_mutant range-sys bad_sys_off '/^fn rx::ob_sys_range(/,/^}/ s/rx::ob_range(ct, .*)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant range-sys bad_sys_off '/^fn ob_sys_range(/,/^}/ s/ob_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, .*)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 }
 j_ctr_mutant_range_ffi() {
-ctr_mutant range-ffi bad_ffi_range '/^fn rx::ob_call_ranges(/,/^}/ s/rx::ob_ffi_range(x, .*)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant range-ffi bad_ffi_range '/^fn ob_call_ranges(/,/^}/ s/ob_ffi_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, x, .*)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 }
 j_ctr_mutant_range_off() {
-ctr_mutant range-off bad_sys_neg '/^fn rx::ob_range(/,/^}/ s/rx::ob_emit(16, at, off, at)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant range-off bad_sys_neg '/^fn ob_range(/,/^}/ s/ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 16, at, off, at)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 }
 j_ctr_mutant_range_len() {
-ctr_mutant range-len bad_sys_negn '/^fn rx::ob_range(/,/^}/ s/rx::ob_emit(16, at, rx::ob_lin_sum(n, .*)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant range-len bad_sys_negn '/^fn ob_range(/,/^}/ s/ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 16, at, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n, .*)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 }
 j_ctr_mutant_range_end() {
-ctr_mutant range-end bad_sys_end '/^fn rx::ob_range(/,/^}/ s/rx::ob_emit(16, at, end, at)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant range-end bad_sys_end '/^fn ob_range(/,/^}/ s/ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 16, at, end, at)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 }
 j_ctr_mutant_range_const() {
-ctr_mutant range-const bad_sys_len '/^fn rx::ob_range(/,/^}/ s/ \&\& b <= lo - a {$/ {/'
+ctr_mutant range-const bad_sys_len '/^fn ob_range(/,/^}/ s/ \&\& b <= lo - a {$/ {/'
 }
 opm() {
   mkgen "$W/gen_opm_$1" "$4"
   case $? in
-    2) echo "the mutation did not apply to rux/rux.rux"; return ;;
+    2) echo "the mutation did not apply to one function of rux/rux.rux and rux/rx"; return ;;
     0) ;;
     *) echo "the mutant generator does not build"; return ;;
   esac
@@ -332,27 +344,27 @@ opm premises accept "bad_div_neg bad_bit_and bad_bit_xor bad_shift_neg bad_wrap_
 if [ -s "$W/opm.premises" ]; then bad "op-premises" "$(head -n 1 "$W/opm.premises")"; else ok; fi
 }
 j_opm_float() {
-opm float accept bad_float_guard '/^fn rx::ob_cond(/,/^}/ s/r_ast\[(c << 3) + "A_E"\] == "Y_F64" || //' > "$W/opm.float"
+opm float accept bad_float_guard '/^fn ob_cond(/,/^}/ s/r_ast\[(c << 3) + defs::A_E\] == defs::Y_F64 || //' > "$W/opm.float"
 if [ -s "$W/opm.float" ]; then bad "op-float" "$(head -n 1 "$W/opm.float")"; else ok; fi
 }
 j_opm_reqrest() {
-opm reqrest accept "bad_req_ne bad_req_or" '/^fn rx::ob_call_reqs(/,/^}/ s/rx::ob_req_rest(fe, 0, ct, c)$/unm = 0/' > "$W/opm.reqrest"
+opm reqrest accept "bad_req_ne bad_req_or" '/^fn ob_call_reqs(/,/^}/ s/ob_req_rest(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, fe, 0, ct, c)$/unm = 0/' > "$W/opm.reqrest"
 if [ -s "$W/opm.reqrest" ]; then bad "op-reqrest" "$(head -n 1 "$W/opm.reqrest")"; else ok; fi
 }
 j_opm_ensparam() {
-opm ensparam accept bad_ens_param '/^fn rx::ob_ens_names(/,/^}/ s/return 1 - rx::ob_cnt_touches(.*)$/return 1/' > "$W/opm.ensparam"
+opm ensparam accept bad_ens_param '/^fn ob_ens_names(/,/^}/ s/return 1 - ob_cnt_touches(r_src, r_toks, r_ast, .*)$/return 1/' > "$W/opm.ensparam"
 if [ -s "$W/opm.ensparam" ]; then bad "op-ensparam" "$(head -n 1 "$W/opm.ensparam")"; else ok; fi
 }
 j_opm_enscall() {
-opm enscall refuse "ok_ens_call ok_ens_rec" '/^fn rx::ob_call(/,/^}/ s/rx::ob_call_ens(g, res)$/r_globals[G_OBMD] = r_globals[G_OBMD]/' > "$W/opm.enscall"
+opm enscall refuse "ok_ens_call ok_ens_rec" '/^fn ob_call(/,/^}/ s/ob_call_ens(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, g, res)$/r_globals[G_OBMD] = r_globals[G_OBMD]/' > "$W/opm.enscall"
 if [ -s "$W/opm.enscall" ]; then bad "op-enscall" "$(head -n 1 "$W/opm.enscall")"; else ok; fi
 }
 j_opm_r12gen() {
-opm r12gen refuse "ok_pin_exit ok_pin_big ok_pin_shift" '/^fn rx::ob_r12_find(/,/^}/ s/return rx::ob_r12_gen(goal, h0, nh)$/return 0/' > "$W/opm.r12gen"
+opm r12gen refuse "ok_pin_exit ok_pin_big ok_pin_shift" '/^fn ob_r12_find(/,/^}/ s/return ob_r12_gen(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, goal, h0, nh)$/return 0/' > "$W/opm.r12gen"
 if [ -s "$W/opm.r12gen" ]; then bad "op-r12gen" "$(head -n 1 "$W/opm.r12gen")"; else ok; fi
 }
 j_opm_lpscale() {
-opm lpscale refuse ok_sum_thousand '/^fn rx::ob_lp(/,/^}/ s/sc == 12/sc == 0/' > "$W/opm.lpscale"
+opm lpscale refuse ok_sum_thousand '/^fn ob_lp(/,/^}/ s/sc == 12/sc == 0/' > "$W/opm.lpscale"
 if [ -s "$W/opm.lpscale" ]; then bad "op-lpscale" "$(head -n 1 "$W/opm.lpscale")"; else ok; fi
 }
 j_wrap() {
@@ -399,15 +411,15 @@ done
 j_ctr_mutant_col_all() {
 # H3 (D-P68): a copy of the generator without the column obligations (all of them; the later columns; the equality of
 # whole-region columns) must accept the fixture that needs them.
-ctr_mutant col-all bad_col_len '/^fn rx::ob_call_ranges(/,/^}/ s/rx::ob_col_range(ct, ab, na)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+ctr_mutant col-all bad_col_len '/^fn ob_call_ranges(/,/^}/ s/ob_col_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, ab, na)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 }
 j_ctr_mutant_col_later() {
-ctr_mutant col-later bad_col_second '/^fn rx::ob_col_range(/,/^}/ s/^  let mode = r_globals\[G_OBCOLM\]$/&\n  if mode != 0 {\n    return 0\n  }/'
+ctr_mutant col-later bad_col_second '/^fn ob_col_range(/,/^}/ s/^  let mode = r_globals\[defs::G_OBCOLM\]$/&\n  if mode != 0 {\n    return 0\n  }/'
 }
 kern_mutant() { # kern_mutant NAME FIXTURE SEDSCRIPT: as ctr_mutant, for a fixture of kern/
   mkgen "$W/gen_kern_$1" "$3"
   case $? in
-    2) bad "kern-$1" "the mutation did not apply to rux/rux.rux" ;;
+    2) bad "kern-$1" "the mutation did not apply to one function of rux/rux.rux and rux/rx" ;;
     0) if (cd "$T/kern" && "$W/gen_kern_$1/rux_mut" "$2.rux" --oblig < "$2.rux") > "$W/gen_kern_$1/obl" 2> /dev/null \
           && "$W/oblig" < "$W/gen_kern_$1/obl" > /dev/null 2> /dev/null; then ok
        else bad "kern-$1" "the generator without the obligations does not accept $2"; fi ;;
@@ -415,7 +427,7 @@ kern_mutant() { # kern_mutant NAME FIXTURE SEDSCRIPT: as ctr_mutant, for a fixtu
   esac
 }
 j_kern_mutant_col_equal() {
-kern_mutant col-equal bad_col_long '/^fn rx::ob_col_range(/,/^}/ s/rx::ob_emit(17, ct, diff, ct)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
+kern_mutant col-equal bad_col_long '/^fn ob_col_range(/,/^}/ s/ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 17, ct, diff, ct)$/r_globals[G_OBMD] = r_globals[G_OBMD]/'
 }
 j_math() {
 # D-M36: packages/math. README.md lists the lemmas (line `lemmas: NAME...`). Each listed NAME has NAME.oblig, which the
@@ -492,9 +504,9 @@ j_rf_case() {
 # a copy whose frame takes the cell of the store's own version (the atom before and after the store is one atom) must not
 # prove ok_frame, whose read crosses a store. The real generator proves both (the .out checks above).
 M8=$W/gen_rf_case
-mkgen "$M8" '/^fn rx::rf_case(/,/^}/ s/^      return 1$/      return 0/'
+mkgen "$M8" '/^fn rf_case(/,/^}/ s/^      return 1$/      return 0/'
 case $? in
-  2) bad "rf-case" "the mutation did not apply to rux/rux.rux" ;;
+  2) bad "rf-case" "the mutation did not apply to one function of rux/rux.rux and rux/rx" ;;
   0) if (cd "$T" && "$M8/rux_mut" ok_frame2.rux --oblig < "$T/ok_frame2.rux") > "$M8/obl" 2> /dev/null \
         && "$W/oblig" < "$M8/obl" > /dev/null 2> /dev/null; then
        bad "rf-case" "the generator with the swapped case still proves ok_frame2"
@@ -504,9 +516,9 @@ esac
 }
 j_rf_same() {
 M9=$W/gen_rf_same
-mkgen "$M9" '/^fn rx::rf_read(/,/^}/ s/^    let old = rx::rf_cell(ri, kk, vs)$/    let old = cur/'
+mkgen "$M9" '/^fn rf_read(/,/^}/ s/^    let old = ob5::rf_cell(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, ri, kk, vs)$/    let old = cur/'
 case $? in
-  2) bad "rf-same" "the mutation did not apply to rux/rux.rux" ;;
+  2) bad "rf-same" "the mutation did not apply to one function of rux/rux.rux and rux/rx" ;;
   0) if (cd "$T" && "$M9/rux_mut" ok_frame.rux --oblig < "$T/ok_frame.rux") > "$M9/obl" 2> /dev/null \
         && "$W/oblig" < "$M9/obl" > /dev/null 2> /dev/null; then
        bad "rf-same" "the generator with the same atom before and after a store still proves ok_frame"
@@ -518,9 +530,9 @@ j_r15() {
 # D-P52 (run 23): the rule R15 pair of a region spec app. A copy of the generator that makes no R15 pair (rapp_r15 never runs)
 # must not prove ok_region_sum.rux, whose ensures needs the sum of the cells; the real generator proves it (the .out check above).
 M10=$W/gen_r15
-mkgen "$M10" '/^fn rx::rapp_atom(/,/^}/ s/^  rx::rapp_r15(n, tok)$/  r_globals[G_OBTAG] = r_globals[G_OBTAG]/'
+mkgen "$M10" '/^fn rapp_atom(/,/^}/ s/^  rapp_r15(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_nm, r_path, r_mod, n, tok)$/  r_globals[defs::G_OBTAG] = r_globals[defs::G_OBTAG]/'
 case $? in
-  2) bad "r15" "the mutation did not apply to rux/rux.rux" ;;
+  2) bad "r15" "the mutation did not apply to one function of rux/rux.rux and rux/rx" ;;
   0) if (cd "$T" && "$M10/rux_mut" ok_region_sum.rux --oblig < "$T/ok_region_sum.rux") > "$M10/obl" 2> /dev/null \
         && "$W/oblig" < "$M10/obl" > /dev/null 2> /dev/null; then
        bad "r15" "the generator without the R15 pair still proves ok_region_sum"
@@ -532,7 +544,7 @@ desc_mutant() {
   D=$W/gen_desc_$1; r=ok; n=$(basename "$2")
   mkgen "$D" "$3"
   case $? in
-    2) r="the mutation did not apply to rux/rux.rux" ;;
+    2) r="the mutation did not apply to one function of rux/rux.rux and rux/rx" ;;
     0) if ! "$D/rux_mut" "$n" --oblig < "$2" > "$D/obl" 2> "$D/err"; then r="the mutant generator refuses the program"
        elif "$W/oblig" < "$D/obl" > /dev/null 2> "$D/err"; then r="the kernel accepts the wrong descriptor"
        elif ! head -n 1 "$D/err" | grep -q 'descriptor of a type'; then r="refused for another reason: $(head -n 1 "$D/err")"
@@ -545,42 +557,42 @@ desc_mutant() {
   echo "$r" > "$D.res"
 }
 j_desc_size() {
-desc_mutant size "$RX" '/^fn rx::gn_put(/,/^}/ s/DS_SIZE\] = size$/DS_SIZE] = size + 7/'
+desc_mutant size "$RX" '/^fn gn_put(/,/^}/ s/defs::DS_SIZE\] = size$/defs::DS_SIZE] = size + 7/'
 r=$(cat "$W/gen_desc_size.res")
 if [ "$r" = ok ]; then ok; else bad "desc-size" "$r"; fi
 }
 j_desc_align() {
-desc_mutant align "$FX" '/^fn rx::gn_put(/,/^}/ s/DS_ALIGN\] = al$/DS_ALIGN] = al + al/'
+desc_mutant align "$FX" '/^fn gn_put(/,/^}/ s/defs::DS_ALIGN\] = al$/defs::DS_ALIGN] = al + al/'
 r=$(cat "$W/gen_desc_align.res")
 if [ "$r" = ok ]; then ok; else bad "desc-align" "$r"; fi
 }
 j_desc_payload() {
-desc_mutant payload "$FX" '/^fn rx::gn_put(/,/^}/ s/DS_PAY\] = pay$/DS_PAY] = pay + 8/'
+desc_mutant payload "$FX" '/^fn gn_put(/,/^}/ s/defs::DS_PAY\] = pay$/defs::DS_PAY] = pay + 8/'
 r=$(cat "$W/gen_desc_payload.res")
 if [ "$r" = ok ]; then ok; else bad "desc-payload" "$r"; fi
 }
 j_desc_kind() {
-desc_mutant kind "$FX" '/^fn rx::gn_head(/,/^}/ s/gn_push(kind)$/gn_push(kind + 1)/'
+desc_mutant kind "$FX" '/^fn gn_head(/,/^}/ s/gn_push(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, kind)$/gn_push(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, kind + 1)/'
 r=$(cat "$W/gen_desc_kind.res")
 if [ "$r" = ok ]; then ok; else bad "desc-kind" "$r"; fi
 }
 j_desc_count() {
-desc_mutant count "$FX" '/^fn rx::gn_head(/,/^}/ s/gn_push(count)$/gn_push(count + 1)/'
+desc_mutant count "$FX" '/^fn gn_head(/,/^}/ s/gn_push(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, count)$/gn_push(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, count + 1)/'
 r=$(cat "$W/gen_desc_count.res")
 if [ "$r" = ok ]; then ok; else bad "desc-count" "$r"; fi
 }
 j_desc_number() {
-desc_mutant number "$FX" '/^fn rx::gn_head(/,/^}/ s/gn_push(rx::gn_ord(targ))$/gn_push(rx::gn_ord(targ) + 1)/'
+desc_mutant number "$FX" '/^fn gn_head(/,/^}/ s/gn_push(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gn_ord(r_globals, targ))$/gn_push(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gn_ord(r_globals, targ) + 1)/'
 r=$(cat "$W/gen_desc_number.res")
 if [ "$r" = ok ]; then ok; else bad "desc-number" "$r"; fi
 }
 j_desc_offset() {
-desc_mutant offset "$FX" '/^fn rx::gn_record(/,/^}/ s/gn_push(at)$/gn_push(at + 1)/'
+desc_mutant offset "$FX" '/^fn gn_record(/,/^}/ s/gn_push(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, at)$/gn_push(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, at + 1)/'
 r=$(cat "$W/gen_desc_offset.res")
 if [ "$r" = ok ]; then ok; else bad "desc-offset" "$r"; fi
 }
-NN='/^fn rx::ob_nn3(/,/^}/ s/^  let nl = r_globals\[G_OBNL\]$/  if 0 <= row {\n    return 1\n  }\n&/'
-PE='/^fn rx::ob_prem_emit(/,/^}/ s/^  let sv = r_globals\[G_OBSELP\]$/  if 0 <= row {\n    return 0\n  }\n&/'
+NN='/^fn ob_nn3(/,/^}/ s/^  let nl = r_globals\[defs::G_OBNL\]$/  if 0 <= row {\n    return 1\n  }\n&/'
+PE='/^fn ob_prem_emit(/,/^}/ s/^  let sv = r_globals\[defs::G_OBSELP\]$/  if 0 <= row {\n    return 0\n  }\n&/'
 OPS="bad_div_neg bad_div_var bad_div_quot bad_bit_and bad_bit_or bad_bit_or_pow bad_bit_xor bad_shift_var bad_shift_neg bad_shift_down bad_shift_hash bad_wrap_add bad_wrap_sub bad_wrap_abs bad_wrap_mul bad_wrap_guard"
 RX=$R/rux/tests/rux/gen_desc_mutant.rux; FX=$T/gen_desc_fields.rux
 if [ "$1" = --job ]; then

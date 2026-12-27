@@ -16,25 +16,36 @@ def check(root):
     return run.returncode, run.stderr
 
 
-def changed(name, edit):
+# rux.rux and asm.rux with their modules (rux/rx, rux/am: doc/design/module-state.md section 12); a data key is copied
+# into each module that names it, so an edit of a key is made in every file of the tool that has it
+TREES = {"rux.rux": "rx", "asm.rux": "am"}
+
+
+def changed(name, edit, main_only=False):
     with tempfile.TemporaryDirectory() as work:
-        for file in ("rux.rux", "asm.rux"):
+        for file, folder in TREES.items():
             target = Path(work) / "rux" / file
             target.parent.mkdir(exist_ok=True)
             shutil.copy(ROOT / "rux" / file, target)
-        path = Path(work) / "rux" / name
-        old = path.read_text()
-        new = edit(old)
-        assert new != old
-        path.write_text(new)
+            shutil.copytree(ROOT / "rux" / folder, Path(work) / "rux" / folder)
+        paths = [Path(work) / "rux" / name]
+        if not main_only:
+            paths += sorted((Path(work) / "rux" / TREES[name]).glob("*.rux"))
+        edited = 0
+        for path in paths:
+            old = path.read_text()
+            new = edit(old)
+            if new != old:
+                path.write_text(new)
+                edited += 1
+        assert edited
         return check(work)
 
 
 def new_keyword(text):
     text = re.sub(r'(?m)^K_S48 = ', 'K_ZZNEW = "zznew"\nK_S48 = ', text, count=1)
-    return text.replace(
-        "fn rx::parse_inv() -> i64 {\n",
-        'fn rx::parse_inv() -> i64 {\n  if rx::kw("K_ZZNEW.off", "K_ZZNEW.len") == 1 { return 0 }\n', 1)
+    return re.sub(r"(?m)^(fn (?:rx::)?parse_inv\([^)]*\) -> i64 \{\n)",
+                  r'\1  if rx::kw("K_ZZNEW.off", "K_ZZNEW.len") == 1 { return 0 }\n', text, count=1)
 
 
 def new_comparer(text):
@@ -50,7 +61,7 @@ code, text = changed("rux.rux", lambda t: re.sub(r'(?m)^K_REQ = "requires"', 'K_
 report.check("a changed spelling makes the files stale", code != 0 and "generated.json differs" in text, text[:300])
 code, text = changed("rux.rux", lambda t: re.sub(r"\bK_INV\b", "K_INVX", t))
 report.check("a constant that is gone is named", code != 0 and "K_INV of the group" in text, text[:300])
-code, text = changed("rux.rux", new_comparer)
+code, text = changed("rux.rux", new_comparer, main_only=True)
 report.check("a new function that compares words is named", code != 0 and "rx::zzcmp" in text, text[:300])
 code, text = changed("asm.rux", lambda t: t.replace(r"\x07\x01\x00\x0aArenaInput", r"\x07\x01\x00\x0aArenaInpux", 1))
 report.check("a changed opcode makes the files stale", code != 0 and "generated.json differs" in text, text[:300])

@@ -1,0 +1,491 @@
+# rux/rx/rec.rux: records, addresses and formats of the Rux compiler.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rx.defs
+use rx.base
+use rx.gen1
+use rx.gen2
+use rx.gen3
+use rx.size
+
+data d0 {
+K_UN12 = "index "
+K_UN13 = " is past the end of the array `"
+K_UN14 = " is past the end of the union region `"
+K_UN15 = "` (length "
+K_UN16 = ")"
+K_RC6 = "the element is not a record: the region does not hold records"
+K_RC34 = "an element of an array field takes no @bound, its index is checked against the length of the field:"
+K_RC38 = "an f64 array field of a region is used only by ordinary functions without an `effects` clause:"
+K_RC40 = "an element of an array field has no fields or elements:"
+K_ST_IX = "a region of structs is used by the fields of its elements, as in `R[i].f`:"
+K_ST_OFF = "a struct that holds a struct with a type parameter has no byte offsets:"
+K_S62 = "COUNT"
+K_S251 = "MaskNot "
+K_S383 = "proof "
+K_S387 = " witness=0"
+K_S427 = "If "
+K_S430 = "End"
+K_S431 = "more than 255 proofs (regions and loop bounds) in one program"
+K_S432 = "the loop bound is above 1000000, the most vfy accepts:"
+K_S515 = "AT_FDCWD -100\x0aAT_SYMLINK_NOFOLLOW 256\x0aO_RDONLY 0\x0aO_WRONLY 1\x0aO_RDWR 2\x0aO_CREAT 64\x0aO_EXCL 128\x0aO_TRUNC 512\x0aO_APPEND 1024\x0aO_DIRECTORY 65536\x0aCLOCK_REALTIME 0\x0aCLOCK_MONOTONIC 1\x0aCLOCK_PROCESS_CPUTIME_ID 2\x0aCLOCK_THREAD_CPUTIME_ID 3\x0aSTDIN 0\x0aSTDOUT 1\x0aSTDERR 2\x0a"
+K_CK_SYS = "_ = FailExit"
+K_S557 = " rule=region_index_in_bounds target="
+K_S558 = " rule=const_data_in_bounds target="
+K_S559 = " lo=0 hi="
+K_S560 = " proof="
+}
+
+fn sr_marked(r_ast: region i64, n: i64) -> i64 {
+  return i64(r_ast[(n << 3) + defs::A_KIND] == defs::E_IDENT && r_ast[(n << 3) + defs::A_E] == defs::SR_MARK)
+}
+
+# enum_member(enum, tok): 1 when the part of the identifier after the first `.` names a member or COUNT
+fn enum_member(r_src: region u8, r_globals: region i64, r_toks: region i64, p0: i64, tok: i64) -> i64 {
+  var i = 0
+  var s = 0
+  var l = 0
+  var base = 0
+  var cnt = 0
+  let ts = r_toks[(tok << 2) + defs::TK_START]
+  let te = r_toks[(tok << 2) + defs::TK_END]
+  s = base::dot_at(r_src, ts, te) + 1
+  l = te - s
+  if gen3::srceqs(r_src, s, l, "K_S62.off", "K_S62.len") == 1 {
+    return 1
+  }
+  let ix1 = (p0 * 4) + defs::ENUM_TAB
+  base = r_globals[ix1 + 1]
+  cnt = r_globals[ix1 + 2]
+  i = 0 + 0
+  loop {
+    break if !(i < cnt)
+    let mt = r_globals[(base + i) + defs::MEM_TAB]
+    let ms = r_toks[(mt << 2) + defs::TK_START]
+    if (r_toks[(mt << 2) + defs::TK_END] - ms) == l {
+      if base::bytes_eq(r_src, ms, s, l) == 1 {
+        return 1
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn ra_byte(ty: i64) -> i64 {
+  if ty == defs::Y_U8 || ty == defs::Y_BOOL {
+    return 1
+  }
+  return 0
+}
+
+fn rec_path_at(r_src: region u8, r_globals: region i64, r_toks: region i64, r_ob: region i64, rec: i64, from: i64, e: i64) -> i64 {
+  var r = rec + 0
+  var s = from + 0
+  var off = 0
+  var foff = 0
+  loop {
+    let d = base::dot_at(r_src, s, e)
+    var se = e + 0
+    if (-1) < d {
+      se = d + 0
+    }
+    let fi = size::rec_field_find(r_src, r_globals, r_toks, r, s, se)
+    if fi < 0 {
+      return -1
+    }
+    let fx = (fi << 2) + defs::FLD_TAB
+    off = off + r_globals[fx + 2]
+    foff = foff + r_ob[defs::OB_FF + fi]
+    let code = r_globals[fx + 1]
+    if defs::RA_CODE < code {
+      if !(d < 0) {
+        return -1
+      }
+      r_globals[defs::G_RAF] = code
+      r_globals[defs::G_RAO] = off
+      r_globals[defs::G_RAFO] = foff
+      return -4
+    }
+    if d < 0 {
+      if 2 < code {
+        return -2
+      }
+      if code == 2 {
+        return -3
+      }
+      r_ob[defs::G_FCODE] = code
+      return off
+    }
+    if code < 3 {
+      return -1
+    }
+    r = code - 3
+    s = d + 1
+  }
+  return -1
+}
+
+fn ra_pidx(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, j: i64, ft: i64) -> i64 {
+  let i = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::E_PIDX, r_ast[(j << 3) + defs::A_TOK])
+  r_ast[(i << 3) + defs::A_A] = j
+  r_ast[(i << 3) + defs::A_B] = size::ra_len(r_globals[defs::G_RAF])
+  r_ast[(i << 3) + defs::A_C] = ft
+  return i
+}
+
+fn ra_local(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_vars: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, n: i64) -> i64 {
+  let b = r_ast[(n << 3) + defs::A_A]
+  if !(r_ast[(b << 3) + defs::A_KIND] == defs::E_IDENT) {
+    return 0
+  }
+  let tok = r_ast[(b << 3) + defs::A_TOK]
+  let e = gen1::rec_var(r_src, r_globals, r_toks, r_vars, tok)
+  if e < 0 {
+    return 0
+  }
+  let s = r_toks[(tok << 2) + defs::TK_START]
+  let te = r_toks[(tok << 2) + defs::TK_END]
+  let off = rec_path_at(r_src, r_globals, r_toks, r_ob, r_globals[r_vars[(e << 3) + defs::V_SLOT] + defs::REGREC] - 1, base::dot_at(r_src, s, te) + 1, te)
+  if !(off == (0 - 4)) {
+    size::rec_off_fail(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, off, tok)
+    return 0
+  }
+  if 0 < r_ast[(n << 3) + defs::A_C] {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, "K_RC34.off", "K_RC34.len")
+  }
+  if 0 < r_ast[(n << 3) + defs::A_D] {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, "K_RC40.off", "K_RC40.len")
+  }
+  var at = r_globals[defs::G_RAO]
+  if (r_globals[defs::G_RAF] & 7) == defs::Y_F64 {
+    at = r_globals[defs::G_RAFO]
+  }
+  size::ra_make(r_globals, r_ast, n, size::gn_int(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, at, tok), ra_pidx(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, r_ast[(n << 3) + defs::A_B], tok), tok)
+  r_ast[(n << 3) + defs::A_D] = tok
+  return 1
+}
+
+fn ra_region(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_vars: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, n: i64, wr: i64) -> i64 {
+  let tok = r_ast[(n << 3) + defs::A_D]
+  let ty = r_ast[(n << 3) + defs::A_C] & 7
+  var r = 0
+  let e = gen1::rec_var(r_src, r_globals, r_toks, r_vars, tok)
+  if 0 <= e {
+    gen1::rec_live(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, e, tok)
+    r = r_vars[(e << 3) + defs::V_SLOT]
+  } else {
+    r = gen1::find_region(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, tok)
+    gen2::chk_live(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, r)
+    if wr == 1 {
+      gen1::chk_wr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, r)
+    }
+  }
+  if ty == defs::Y_F64 {
+    let f = r_globals[defs::G_CURFN]
+    if e < 0 && (0 < r_funs[(f << 4) + defs::FN_EFF] || 0 < r_funs[(f << 4) + defs::FN_WORK] || r_globals[defs::G_KERNEL] == 1) {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, "K_RC38.off", "K_RC38.len")
+    }
+    r = r_ob[defs::OB_RFC + r] - 1
+  }
+  r_ast[(n << 3) + defs::A_E] = r + 1
+  return r
+}
+
+fn ra_load(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_vars: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, r: i64, ty: i64, sk: i64, sv: i64) -> i64 {
+  if ra_byte(ty) == 0 {
+    gen1::reg_load_ty(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, r, r_globals[defs::G_RAK], r_globals[defs::G_RAV], ty)
+    r_globals[defs::G_RT] = ty
+    return 0
+  }
+  gen1::reg_load(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, r, r_globals[defs::G_RAK], r_globals[defs::G_RAV])
+  let w = r_globals[defs::G_RV]
+  r_globals[defs::G_X2K] = sk
+  r_globals[defs::G_X2V] = sv
+  let a = gen2::gn_op2(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::T_SHR, defs::K_TMP, w)
+  let b = gen2::gn_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::T_AMP, defs::K_TMP, a, gen2::gn_lit(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 255))
+  if ty == defs::Y_U8 {
+    gen2::gn_cast(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::Y_U8, defs::K_TMP, b, 0)
+    return 0
+  }
+  r_globals[defs::G_X2K] = defs::K_TMP
+  r_globals[defs::G_X2V] = b
+  gen2::gn_op2(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::T_LT, defs::K_LIT, gen2::gn_lit(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0))
+  r_globals[defs::G_RT] = defs::Y_BOOL
+  return 0
+}
+
+# md_bare(t): 1 when the identifier t is KEY.off or KEY.len for a key of some data block while modules hold data
+fn md_bare(r_src: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_ob: region i64, r_mod: region i64, t: i64) -> i64 {
+  let s = r_toks[(t << 2) + defs::TK_START]
+  let e = r_toks[(t << 2) + defs::TK_END]
+  if e - s < 5 || i64(r_src[e - 4]) != 46 || base::md_any(r_globals, r_ob) == 0 {
+    return 0
+  }
+  let isoff = i64(r_src[e - 3]) == 111 && i64(r_src[e - 2]) == 102 && i64(r_src[e - 1]) == 102
+  let islen = i64(r_src[e - 3]) == 108 && i64(r_src[e - 2]) == 101 && i64(r_src[e - 1]) == 110
+  if !(isoff || islen) {
+    return 0
+  }
+  var v = 0
+  loop {
+    break if !(v < r_mod[defs::M_NU])
+    if base::md_key(r_src, r_globals, r_toks, r_ast, r_ob, v, s, e - 4) == 1 {
+      return 1
+    }
+    v = v + 1
+  }
+  return 0
+}
+
+# ft_find(tok): the index of the fntable named by the token, -1 when none
+fn ft_find(r_src: region u8, r_globals: region i64, r_toks: region i64, tok: i64) -> i64 {
+  var k = 0
+  k = 0 + 0
+  let n = r_globals[defs::G_NFNTAB]
+  loop {
+    break if !(k < n)
+    if base::tkeqt(r_src, r_toks, r_globals[(k * 4) + defs::FT_TAB], tok) == 1 {
+      return k
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+fn ft_edges(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, k: i64) -> i64 {
+  var i = 0
+  let cnt = r_globals[((k * 4) + defs::FT_TAB) + 2]
+  let cf = r_globals[defs::G_CURFN]
+  loop {
+    break if !(i < cnt)
+    let f = gen3::ft_member(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, k, i)
+    if (-1) < f {
+      if cf == f {
+        gen2::need_cap(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, defs::CAP_DIVERGE)
+      } else {
+        gen2::add_edge(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, cf, f)
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn rec_cell(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_vars: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, e: i64, tok: i64) -> i64 {
+  let s = r_toks[(tok << 2) + defs::TK_START]
+  let te = r_toks[(tok << 2) + defs::TK_END]
+  let rec = r_globals[r_vars[(e << 3) + defs::V_SLOT] + defs::REGREC] - 1
+  let off = rec_path_at(r_src, r_globals, r_toks, r_ob, rec, base::dot_at(r_src, s, te) + 1, te)
+  size::rec_off_fail(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, off, tok)
+  return size::vnum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, off) << 1
+}
+
+fn rec_load(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_vars: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, e: i64, tok: i64) -> i64 {
+  gen1::rec_live(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, e, tok)
+  let iv = rec_cell(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, e, tok)
+  return gen1::reg_load(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, r_vars[(e << 3) + defs::V_SLOT], defs::K_LIT, iv)
+}
+
+fn st_offset(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, tok: i64) -> i64 {
+  let s = r_toks[(tok << 2) + defs::TK_START]
+  let n = base::dot_at(r_src, s, r_toks[(tok << 2) + defs::TK_END]) - s
+  var k = 0
+  loop {
+    break if !(k < r_globals[defs::G_NREC])
+    let t = r_globals[(k << 2) + defs::REC_TAB]
+    if r_ob[defs::OB_BND + k] == 1 && base::tklen(r_toks, t) == n {
+      if base::bytes_eq(r_src, r_toks[(t << 2) + defs::TK_START], s, n) == 1 {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, "K_ST_OFF.off", "K_ST_OFF.len")
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+fn st_noelem(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, n: i64) -> i64 {
+  if 1 < r_ast[(n << 3) + defs::A_D] {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(n << 3) + defs::A_D], "K_RC6.off", "K_RC6.len")
+  }
+  return 0
+}
+
+fn ck_trap(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_vars: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  let k = r_globals[defs::G_RK]
+  let v = r_globals[defs::G_RV]
+  r_globals[defs::G_DEST] = 0
+  size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S251.off", "K_S251.len")
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, k, v)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  let tn = r_globals[defs::G_RV]
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S427.off", "K_S427.len")
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::K_TMP, tn)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_CK_SYS.off", "K_CK_SYS.len")
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S430.off", "K_S430.len")
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return 0
+}
+
+# idx_fail(ix, rg, n, uni): a constant index ix past the length n of region rg (the array or the union region)
+fn idx_fail(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, ixt: i64, rgt: i64, n: i64, uni: i64) -> i64 {
+  var i = 0
+  if r_globals[defs::G_NOCHECK] == 1 {
+    return 0
+  }
+  r_globals[defs::G_DST] = 2
+  r_globals[defs::G_ML] = 1024
+  base::putpos(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ixt)
+  base::putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_COLON)
+  base::putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_SP)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_UN12.off", "K_UN12.len")
+  base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, ixt)
+  if uni == 1 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_UN14.off", "K_UN14.len")
+  } else {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_UN13.off", "K_UN13.len")
+  }
+  base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, rgt)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_UN15.off", "K_UN15.len")
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, n)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_UN16.off", "K_UN16.len")
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  sys_write(2, r_text, 1024, r_globals[defs::G_ML] - 1024)
+  sys_exit(1)
+  return 0
+}
+
+# chk_index(ix, rg): a constant index of a fixed array or a union region is below its length (`R[k]` with k an integer literal)
+fn chk_index(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, p0: i64, rg: i64) -> i64 {
+  let fl = r_regs[(rg << 3) + defs::R_FLAGS]
+  let fixed = (fl & defs::RG_FIXED) != 0
+  let uni = (fl & defs::RG_UNION) != 0
+  if !(fixed || uni) {
+    return 0
+  }
+  if !(r_ast[(p0 << 3) + defs::A_KIND] == defs::E_INT) {
+    return 0
+  }
+  let k = base::tkint(r_src, r_toks, r_ast[(p0 << 3) + defs::A_TOK])
+  let n = base::tkint(r_src, r_toks, r_regs[(rg << 3) + defs::R_HI])
+  if k < n {
+    return 0
+  }
+  var ut = 0
+  if uni {
+    ut = 1
+  }
+  idx_fail(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(p0 << 3) + defs::A_TOK], r_regs[(rg << 3) + defs::R_TOK], n, ut)
+  return 0
+}
+
+# pre_find(tok): the offset of the prelude constant named by the token, -1 when none
+fn pre_find(r_src: region u8, r_toks: region i64, tok: i64) -> i64 {
+  return gen1::bi_scan(r_src, r_toks, tok, "K_S515.off", "K_S515.len")
+}
+
+# idx_proof(n, rule, target): the proof line of the `@bound(N)` of index node n goes to the header; returns its number, 0 without a bound (rule 0: region_index_in_bounds of region target, 1: const_data_in_bounds of segment target)
+fn idx_proof(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_vars: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, n: i64, rule: i64, target: i64) -> i64 {
+  let b = r_ast[(n << 3) + defs::A_C]
+  if b == 0 {
+    return 0
+  }
+  let k = r_globals[defs::G_NPROOF]
+  let bt0 = b - 1
+  if 255 < k {
+    base::cfailt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, bt0, "K_S431.off", "K_S431.len")
+  }
+  r_globals[defs::G_NPROOF] = k + 1
+  if 1000000 < base::tkint(r_src, r_toks, bt0) {
+    base::cfailt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, bt0, "K_S432.off", "K_S432.len")
+  }
+  let dst = r_globals[defs::G_DST]
+  r_globals[defs::G_DST] = 0
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S383.off", "K_S383.len")
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, k)
+  if rule == 0 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S557.off", "K_S557.len")
+    size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::K_REG, target)
+  } else {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S558.off", "K_S558.len")
+    base::putn(r_hdr, r_body, r_globals, r_text, r_ob, target)
+  }
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S559.off", "K_S559.len")
+  base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, bt0)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S387.off", "K_S387.len")
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  r_globals[defs::G_DST] = dst
+  return k
+}
+
+# put_pk(k): ` proof=<k>` after the operands of a load or store, nothing for 0
+fn put_pk(r_hdr: region u8, r_body: region u8, r_globals: region i64, r_text: region u8, r_ob: region i64, k: i64) -> i64 {
+  if 0 < k {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S560.off", "K_S560.len")
+    base::putn(r_hdr, r_body, r_globals, r_text, r_ob, gen2::pref(r_globals, r_ob, k))
+  }
+  return 0
+}
+
+fn gn_pool_named(r_src: region u8, r_globals: region i64, r_toks: region i64, r_ob: region i64, t: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < r_globals[defs::G_NPL])
+    if base::tkeqt(r_src, r_toks, r_ob[defs::OB_PL + 4 * k], t) == 1 {
+      return k
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+fn gn_find(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, f: i64, t: i64) -> i64 {
+  let s = r_toks[(t << 2) + defs::TK_START]
+  let d = base::dot_at(r_src, s, r_toks[(t << 2) + defs::TK_END])
+  if d < 0 {
+    return -1
+  }
+  var ty = -1
+  var p = r_funs[(f << 4) + defs::FN_PARAMS]
+  loop {
+    break if p == 0
+    let q = r_ast[(p << 3) + defs::A_TOK]
+    if base::tklen(r_toks, q) == d - s && base::bytes_eq(r_src, r_toks[(q << 2) + defs::TK_START], s, d - s) == 1 {
+      if r_ast[(p << 3) + defs::A_A] < defs::Y_POOL {
+        return -1
+      }
+      ty = r_ast[(p << 3) + defs::A_A]
+      r_globals[defs::G_GNPP] = p
+      r_globals[defs::G_GPK] = 1
+    }
+    p = r_ast[(p << 3) + defs::A_NEXT]
+  }
+  var k = 0
+  loop {
+    break if !(ty < 0 && k < r_globals[defs::G_NPL])
+    let q = r_ob[defs::OB_PL + 4 * k]
+    if base::tklen(r_toks, q) == d - s && base::bytes_eq(r_src, r_toks[(q << 2) + defs::TK_START], s, d - s) == 1 {
+      ty = r_ob[defs::OB_PL + 4 * k + 1]
+      r_globals[defs::G_GPK] = 0
+      r_globals[defs::G_GPB] = r_ob[defs::OB_PL + 4 * k + 2]
+    }
+    k = k + 1
+  }
+  if ty < 0 {
+    return -1
+  }
+  if !(ty < defs::Y_SREG) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_ST_IX.off", "K_ST_IX.len")
+  }
+  return gen1::gp_walk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, ty - defs::Y_POOL + defs::GS_CODE, d + 1, t)
+}
+
+fn gn_arena(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64) -> i64 {
+  let r = gen1::find_region(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, t)
+  gen2::chk_live(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, r)
+  return r
+}

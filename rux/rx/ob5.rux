@@ -1,0 +1,1219 @@
+# rux/rx/ob5.rux: proof obligations, checks and region facts of the Rux compiler, fifth part.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rx.defs
+use rx.base
+use rx.gen1
+use rx.gen2
+use rx.gen3
+use rx.hv
+use rx.ob1
+use rx.ob2
+use rx.ob3
+use rx.ob4
+use rx.parse2
+use rx.rec
+use rx.size
+
+const RF_CELL_MAX = 64
+const OB_CSN = 9396056
+const OB_HD_MAX = 4096
+const CS_NODES = 4096
+const GH_CAP = 64
+
+data d0 {
+K_S89 = "len"
+K_S188 = "send"
+K_S189 = "try_send"
+K_S190 = "recv"
+K_S191 = "try_recv"
+K_S192 = "recv_val"
+K_S211 = "spawn"
+K_S212 = "join"
+K_S269 = "grow"
+K_S270 = "free"
+K_S277 = "drop"
+K_S278 = "new"
+K_S279 = "move"
+K_GH_MIN = "math::min"
+K_GH_MAX = "math::max"
+K_GH_LOG = "math::ilog2"
+K_GH_POW = "math::pow2"
+K_CS_BIG = "the cost of this function has too many terms or parts, or a number above 16777216"
+K_OB_E3 = "index and calls are not supported in a contract of the proof slice"
+K_OB_E7 = "the proof slice ran out of space"
+K_OB_E8 = "a region needs a fixed length (min equal to max) for the proof slice"
+K_OB_PIO = "io_"
+K_OB_PQU = "queue_"
+K_OB_PGR = "group_"
+K_OB_PCO = "coro_"
+K_OB_OBL = "obligation "
+K_OB_AT = "at "
+K_OB_WHAT = "what "
+K_OB_NOTE = "note "
+K_OB_HELP = "help "
+K_OB_HYP = "hyp "
+K_OB_GOAL = "goal "
+K_OB_R14R = "rule R14 "
+K_RESULT = "result"
+}
+
+fn gh_kind(r_src: region u8, r_globals: region i64, r_toks: region i64, r_funs: region i64, t: i64) -> i64 {
+  var k = 0
+  if base::tkeq(r_src, r_toks, t, "K_GH_MIN.off", "K_GH_MIN.len") == 1 {
+    k = defs::GH_MIN + 0
+  }
+  if base::tkeq(r_src, r_toks, t, "K_GH_MAX.off", "K_GH_MAX.len") == 1 {
+    k = defs::GH_TOP + 0
+  }
+  if base::tkeq(r_src, r_toks, t, "K_GH_LOG.off", "K_GH_LOG.len") == 1 {
+    k = defs::GH_LOG + 0
+  }
+  if base::tkeq(r_src, r_toks, t, "K_GH_POW.off", "K_GH_POW.len") == 1 {
+    k = defs::GH_POW + 0
+  }
+  if k == 0 || 0 <= gen1::find_fn(r_src, r_globals, r_toks, r_funs, t) {
+    return 0
+  }
+  return k
+}
+
+fn gh_arg(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, row: i64) -> i64 {
+  var r = row
+  if 0 <= r && ob2::ob_has_ph(r_ob, r) == 1 {
+    r = ob4::ob_subst_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, r)
+  }
+  if r < 0 || hv::ob_wide(r_ob, r) == 1 {
+    return -1
+  }
+  let x = ob2::ob_expand(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r, 6)
+  if 0 <= x && hv::ob_wide(r_ob, x) == 0 {
+    return x
+  }
+  return r
+}
+
+fn gh_atom(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, kind: i64, a: i64, b: i64, t: i64) -> i64 {
+  let n = r_ob[defs::G_GHN]
+  var j = 0
+  loop {
+    break if !(j < n)
+    let g = defs::OB_GH + 8 * j
+    if r_ob[g] == kind {
+      if ob1::ob_lin_same(r_ob, r_ob[g + 1], a) == 1 && ob1::ob_lin_same(r_ob, r_ob[g + 2], b) == 1 {
+        return j
+      }
+      if ob1::ob_lin_same(r_ob, r_ob[g + 1], b) == 1 && ob1::ob_lin_same(r_ob, r_ob[g + 2], a) == 1 {
+        return j
+      }
+    }
+    j = j + 1
+  }
+  if !(n < GH_CAP) {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_OB_E7.off", "K_OB_E7.len")
+  }
+  let g = defs::OB_GH + 8 * n
+  r_ob[g] = kind
+  r_ob[g + 1] = a
+  r_ob[g + 2] = b
+  r_ob[g + 3] = ob2::ob_sym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, 7, t, 2 * n + i64(kind == defs::GH_LOG))
+  r_ob[defs::G_GHN] = n + 1
+  return n
+}
+
+fn gh_pow(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64) -> i64 {
+  if 0 < r_ob[defs::G_GHP] {
+    return r_ob[defs::G_GHP] - 1
+  }
+  let idx = r_globals[defs::G_OBSPC]
+  if !(idx < 8) {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_OB_E7.off", "K_OB_E7.len")
+  }
+  let rb = defs::OB_SPREC + 8 * idx
+  r_ob[rb] = 2
+  r_ob[rb + 1] = 0
+  r_ob[rb + 2] = 0
+  r_ob[rb + 3] = 1
+  r_ob[rb + 4] = 2
+  r_ob[rb + 5] = t
+  r_ob[rb + 6] = -1
+  r_ob[rb + 7] = 0
+  r_globals[defs::G_OBSPC] = idx + 1
+  r_ob[defs::G_GHP] = idx + 1
+  return idx
+}
+
+fn gh_value(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, kind: i64, a0: i64, a1: i64, t: i64) -> i64 {
+  let a = gh_arg(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a0)
+  if a < 0 {
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  if kind == defs::GH_POW {
+    let j = ob2::spec_atom_idx(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, gh_pow(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t), a, t)
+    if j < 0 {
+      return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+    }
+    return ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_SPA + 4 * j + 2])
+  }
+  if kind == defs::GH_LOG {
+    return ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_GH + 8 * gh_atom(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, defs::GH_LOG, a, a, t) + 3])
+  }
+  let b = gh_arg(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a1)
+  if b < 0 {
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  let d = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, b, a, -1)
+  if d < 0 {
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  if r_ob[defs::OB_LIN + 32 * d] == 0 {
+    if i64(r_ob[defs::OB_LIN + 32 * d + 1] < 0) == i64(kind == defs::GH_MIN) {
+      return b
+    }
+    return a
+  }
+  let m = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_GH + 8 * gh_atom(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, defs::GH_MIN, a, b, t) + 3])
+  if kind == defs::GH_MIN {
+    return m
+  }
+  let s = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, b, 1)
+  if s < 0 {
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  let r = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, s, m, -1)
+  if r < 0 {
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  return r
+}
+
+fn cs_big(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_funs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  return base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_funs[(r_globals[defs::G_OBCF] << 4) + defs::FN_TOK], "K_CS_BIG.off", "K_CS_BIG.len")
+}
+
+fn cs_param(r_src: region u8, r_toks: region i64, r_ast: region i64, r_funs: region i64, f: i64, t: i64) -> i64 {
+  var p = r_funs[(f << 4) + defs::FN_PARAMS]
+  var j = 0
+  loop {
+    break if p == 0
+    if base::tkeqt(r_src, r_toks, r_ast[(p << 3) + defs::A_TOK], t) == 1 {
+      if r_ast[(p << 3) + defs::A_C] == 0 && r_ast[(p << 3) + defs::A_A] == defs::Y_I64 && j < defs::CS_PARAMS {
+        return j
+      }
+      return -1
+    }
+    j = j + 1
+    p = r_ast[(p << 3) + defs::A_NEXT]
+  }
+  return -2
+}
+
+fn cs_row(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, e: i64, f: i64, base: i64) -> i64 {
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  let t = r_ast[(e << 3) + defs::A_TOK]
+  let op = r_toks[(t << 2) + defs::TK_KIND]
+  if k == defs::E_INT || k == defs::E_IDENT {
+    if k == defs::E_IDENT && f < 0 {
+      return ob_name(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, t, 0)
+    }
+    if k == defs::E_IDENT {
+      let j = cs_param(r_src, r_toks, r_ast, r_funs, f, t)
+      if 0 <= j {
+        return r_ob[base + j]
+      }
+    }
+    let v = size::ob_cval(r_src, r_globals, r_toks, r_ast, r_consts, t)
+    if v < 0 || 16777216 < v {
+      return -1
+    }
+    return ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, v)
+  }
+  let a = cs_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(e << 3) + defs::A_A], f, base)
+  if k == defs::E_UN {
+    return hv::cs_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0), a, -1)
+  }
+  var y = r_ast[(e << 3) + defs::A_B]
+  if k == defs::E_CALL {
+    y = r_ast[(r_ast[(e << 3) + defs::A_A] << 3) + defs::A_NEXT]
+  }
+  var b = 0
+  if y != 0 {
+    b = cs_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, y, f, base)
+  }
+  if a < 0 || b < 0 {
+    return -1
+  }
+  if k == defs::E_CALL {
+    return gh_value(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, gh_kind(r_src, r_globals, r_toks, r_funs, t), a, b, t)
+  }
+  if op == defs::T_STAR {
+    return hv::cs_mul(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a, b)
+  }
+  return hv::cs_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, b, 1 - 2 * i64(op == defs::T_MINUS))
+}
+
+fn cs_shut_sym(r_globals: region i64, r_ob: region i64, s: i64) -> i64 {
+  let k = r_ob[defs::OB_SYM + (s << 2)]
+  let key = r_ob[defs::OB_SYM + (s << 2) + 3]
+  if k == 4 {
+    return cs_shut_sym(r_globals, r_ob, key >> 17) & cs_shut_sym(r_globals, r_ob, key & 131071)
+  }
+  var i = 0
+  if k == 7 {
+    let g = defs::OB_GH + 8 * (key >> 1)
+    return cs_shut(r_globals, r_ob, r_ob[g + 1]) & cs_shut(r_globals, r_ob, r_ob[g + 2])
+  }
+  loop {
+    break if i == r_ob[defs::G_CSNP]
+    if r_ob[defs::OB_LIN + 32 * r_ob[defs::OB_CSP + i] + 2] == s {
+      return 1
+    }
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if i == r_globals[defs::G_OBSPN]
+    if r_ob[defs::OB_SPA + 4 * i + 2] == s {
+      return cs_shut(r_globals, r_ob, r_ob[defs::OB_SPA + 4 * i + 1])
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn cs_shut(r_globals: region i64, r_ob: region i64, row: i64) -> i64 {
+  if row < 0 {
+    return 0
+  }
+  var i = 0
+  loop {
+    break if i == r_ob[defs::OB_LIN + 32 * row]
+    if cs_shut_sym(r_globals, r_ob, r_ob[defs::OB_LIN + 32 * row + 2 + 2 * i]) == 0 {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+fn cs_sign(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, s: i64, at: i64) -> i64 {
+  let row = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, s)
+  if r_ob[defs::OB_SYM + (s << 2)] != 4 {
+    return ob2::gh_show(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, row, at)
+  }
+  let have = ob1::gh_have(r_globals, r_ob, row, 0)
+  if 0 <= have {
+    return have
+  }
+  let key = r_ob[defs::OB_SYM + (s << 2) + 3]
+  let a = cs_sign(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, key >> 17, at)
+  let b = cs_sign(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, key & 131071, at)
+  if a < 0 || b < 0 {
+    return -1
+  }
+  return hv::cs_prod(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a, b, row, at)
+}
+
+fn cs_signs(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, goal: i64, at: i64) -> i64 {
+  var i = 0
+  loop {
+    break if i == r_ob[defs::OB_LIN + 32 * goal]
+    let s = r_ob[defs::OB_LIN + 32 * goal + 2 + 2 * i]
+    if 0 < r_ob[defs::OB_LIN + 32 * goal + 3 + 2 * i] && r_ob[defs::OB_SYM + (s << 2)] == 4 && r_ob[defs::G_CSL] == 1 {
+      cs_sign(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, s, at)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn cs_step_to(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, row: i64, i: i64) -> i64 {
+  let s = r_ob[defs::OB_LIN + 32 * row + 2 + 2 * i]
+  let c = r_ob[defs::OB_LIN + 32 * row + 3 + 2 * i]
+  var best = -1
+  var j = r_globals[defs::G_OBNF]
+  loop {
+    break if j == 0
+    j = j - 1
+    let f = ob2::ob_expand(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_FACT + j], 6)
+    if 0 <= f {
+      let d = ob3::ob_coef_of(r_ob, f, s)
+      if (d == 1 && c < 0) || (d == -1 && 0 < c) {
+        let to = hv::cs_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row, f, cs_abs(c))
+        let rest = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, f, ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, s), 0 - d)
+        if 0 <= to && cs_shut(r_globals, r_ob, rest) == 1 {
+          if best < 0 {
+            best = to
+          } else if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, best, to, -1)) == 1 {
+            best = to
+          }
+        }
+      }
+    }
+  }
+  return best
+}
+
+fn cs_abs(c: i64) -> i64 {
+  if c < 0 {
+    return 0 - c
+  }
+  return c
+}
+
+fn cs_bound(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, row: i64) -> i64 {
+  var r = row
+  loop {
+    break if r < 0
+    var i = 0
+    loop {
+      break if i == r_ob[defs::OB_LIN + 32 * r]
+      break if cs_shut_sym(r_globals, r_ob, r_ob[defs::OB_LIN + 32 * r + 2 + 2 * i]) == 0
+      i = i + 1
+    }
+    break if i == r_ob[defs::OB_LIN + 32 * r]
+    r = cs_step_to(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, r, i)
+  }
+  return r
+}
+
+fn cs_find(r_ob: region i64, e: i64) -> i64 {
+  var i = 0
+  loop {
+    break if i == r_ob[defs::G_CSN]
+    if r_ob[OB_CSN + 8 * i] == e {
+      return OB_CSN + 8 * i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn cs_note(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_funs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, e: i64) -> i64 {
+  let n = r_ob[defs::G_CSN]
+  if n == CS_NODES {
+    cs_big(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, r_path, r_mod)
+  }
+  r_ob[defs::G_CSN] = n + 1
+  r_ob[OB_CSN + 8 * n] = e
+  return OB_CSN + 8 * n
+}
+
+fn cs_closed(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, row: i64) -> i64 {
+  if r_ob[defs::G_CML] == 0 {
+    return cs_bound(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, row)
+  }
+  let none = ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0)
+  return hv::cs_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, none, cs_bound(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, hv::cs_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, none, row, -1)), -1)
+}
+
+fn cs_gap(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, most: i64, have: i64) -> i64 {
+  if r_ob[defs::G_CML] == 1 {
+    return hv::cs_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, have, most, -1)
+  }
+  return hv::cs_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, most, have, -1)
+}
+
+# ob_cond_math(c): the facts of c with the integer meaning (contracts: requires and invariants)
+fn ob_hold(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, from: i64, to: i64) -> i64 {
+  let base = r_ob[defs::G_HDN]
+  if OB_HD_MAX < base + to - from {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_OB_E7.off", "K_OB_E7.len")
+  }
+  var i = from
+  loop {
+    break if i == to
+    r_ob[defs::OB_HD + base + i - from] = r_ob[defs::OB_FACT + i]
+    i = i + 1
+  }
+  r_ob[defs::G_HDN] = base + to - from
+  return base
+}
+
+fn ob_var_find(r_src: region u8, r_globals: region i64, r_toks: region i64, r_ob: region i64, tok: i64) -> i64 {
+  var i = r_globals[defs::G_OBNV] - 1
+  loop {
+    break if !(0 <= i)
+    if base::tkeqt(r_src, r_toks, r_ob[defs::OB_VAR + 2 * i], tok) == 1 {
+      return i
+    }
+    i = i - 1
+  }
+  return -1
+}
+
+# ob_name(t, mode): the value of a name. mode 0: a variable in scope; mode 1: a parameter of the callee G_OBRQ
+# (a placeholder). Any other name (a constant) is an opaque value.
+fn ob_name(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, t: i64, mode: i64) -> i64 {
+  # V1: inside an ensures at a return, `result` is the returned row
+  if r_globals[defs::G_OBRES] == 1 {
+    if base::tkeq(r_src, r_toks, t, "K_RESULT.off", "K_RESULT.len") == 1 {
+      return r_globals[defs::G_OBRR]
+    }
+  }
+  let bt = r_globals[defs::G_OBBT]
+  if 0 < bt {
+    if base::tkeqt(r_src, r_toks, bt - 1, t) == 1 {
+      return r_globals[defs::G_OBBR]
+    }
+  }
+  if mode == 1 {
+    let f = r_globals[defs::G_OBRQ]
+    var p = r_funs[(f << 4) + defs::FN_PARAMS]
+    var j = 0
+    loop {
+      break if p == 0
+      if base::tkeqt(r_src, r_toks, r_ast[(p << 3) + defs::A_TOK], t) == 1 {
+        return ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob2::ob_sym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, 3, 0, j))
+      }
+      j = j + 1
+      p = r_ast[(p << 3) + defs::A_NEXT]
+    }
+    if 0 <= size::find_const(r_src, r_globals, r_toks, r_consts, t) {
+      let pv = size::ob_cval(r_src, r_globals, r_toks, r_ast, r_consts, t)
+      if 0 <= pv && pv < 16777216 {
+        return ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, pv)
+      }
+    }
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  let vi = ob_var_find(r_src, r_globals, r_toks, r_ob, t)
+  if vi < 0 {
+    let ka = gen3::it_active(r_src, r_toks, r_ob, t)
+    if 0 <= ka {
+      return r_ob[defs::OB_KS + 2 * ka + 1]
+    }
+    let pl = rec::gn_pool_named(r_src, r_globals, r_toks, r_ob, t)
+    if 0 <= pl {
+      return ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_PL + 4 * pl + 2])
+    }
+    # D-P63: a const with a literal value
+    if 0 <= size::find_const(r_src, r_globals, r_toks, r_consts, t) {
+      let cv = size::ob_cval(r_src, r_globals, r_toks, r_ast, r_consts, t)
+      if 0 <= cv && cv < 16777216 {
+        return ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, cv)
+      }
+    }
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  return ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_VAR + 2 * vi + 1])
+}
+
+fn ob_rlo(r_src: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_consts: region i64, r_ob: region i64, ri: i64) -> i64 {
+  if (r_regs[(ri << 3) + defs::R_FLAGS] & 3) == 1 || (r_ob[defs::OB_LVM + ri] & 2) != 0 {
+    return 0
+  }
+  return size::ob_cval(r_src, r_globals, r_toks, r_ast, r_consts, r_regs[(ri << 3) + defs::R_LO])
+}
+
+# ob_fixed(ri): the length N when it is always N; -1: variable
+fn ob_fixed(r_src: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_consts: region i64, r_ob: region i64, ri: i64) -> i64 {
+  let hi = size::ob_cval(r_src, r_globals, r_toks, r_ast, r_consts, r_regs[(ri << 3) + defs::R_HI])
+  if (r_ob[defs::OB_LVM + ri] & 4) != 0 || hi < 0 || ob_rlo(r_src, r_globals, r_toks, r_ast, r_regs, r_consts, r_ob, ri) != hi {
+    return -1
+  }
+  return hi
+}
+
+# ob_len_ok(ri, rtok): refuse a region whose bounds the slice cannot read (a union region, a computed const)
+fn ob_len_ok(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, ri: i64, rtok: i64) -> i64 {
+  if (r_regs[(ri << 3) + defs::R_FLAGS] & defs::RG_UNION) != 0 || size::ob_cval(r_src, r_globals, r_toks, r_ast, r_consts, r_regs[(ri << 3) + defs::R_LO]) < 0 || size::ob_cval(r_src, r_globals, r_toks, r_ast, r_consts, r_regs[(ri << 3) + defs::R_HI]) < 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, rtok, "K_OB_E8.off", "K_OB_E8.len")
+  }
+  return 0
+}
+
+fn ob_fact_once(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, row: i64) -> i64 {
+  if rf_has_fact(r_globals, r_ob, row) == 0 {
+    r_globals[defs::G_OBTAG] = 4
+    ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row)
+  }
+  return 0
+}
+
+# ob_len_facts(ri, sym): the bounds of the length symbol and, when it was set, its defining equality; pushed again when
+# they are no longer in the window (they are facts about this symbol wherever it is the current one)
+fn ob_len_facts(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, ri: i64, sym: i64) -> i64 {
+  let hi = size::ob_cval(r_src, r_globals, r_toks, r_ast, r_consts, r_regs[(ri << 3) + defs::R_HI])
+  if (r_ob[defs::OB_LVM + ri] & 4) == 0 && 0 <= hi && hi <= 16777216 {
+    ob_fact_once(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, hi), ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, sym), -1))
+  }
+  let lo = ob_rlo(r_src, r_globals, r_toks, r_ast, r_regs, r_consts, r_ob, ri)
+  if 0 <= lo && lo <= 16777216 {
+    ob_fact_once(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, sym), ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, lo), -1))
+  }
+  let d = r_ob[defs::OB_DEF + sym]
+  if 0 <= d {
+    ob_fact_once(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, sym), d, -1))
+    ob_fact_once(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, d, ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, sym), -1))
+  }
+  return 0
+}
+
+# ob_len_row(ri): the current length of the region
+fn ob_len_row(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, ri: i64) -> i64 {
+  let n = ob_fixed(r_src, r_globals, r_toks, r_ast, r_regs, r_consts, r_ob, ri)
+  if 0 <= n {
+    return ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n)
+  }
+  var sym = r_ob[defs::OB_LV + ri]
+  if sym < 0 {
+    sym = ob2::ob_sym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, 2, 0, hv::ob_nextver(r_globals))
+    r_ob[defs::OB_LV + ri] = sym
+  }
+  ob_len_facts(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_path, r_mod, ri, sym)
+  return ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, sym)
+}
+
+# ob_len_set(ri, def): the region has the new length def (new, grow, free, drop)
+fn ob_len_set(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, ri: i64, def: i64) -> i64 {
+  if 0 <= ob_fixed(r_src, r_globals, r_toks, r_ast, r_regs, r_consts, r_ob, ri) {
+    return 0
+  }
+  let sym = ob2::ob_sym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, 2, 0, hv::ob_nextver(r_globals))
+  r_ob[defs::OB_DEF + sym] = def
+  r_ob[defs::OB_LV + ri] = sym
+  ob_len_facts(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_path, r_mod, ri, sym)
+  return 0
+}
+
+# ob_lv_reset(): the changed regions is forgotten (the next use takes a fresh one with the bounds of the declaration)
+fn ob_lv_reset(r_globals: region i64, r_ob: region i64) -> i64 {
+  var ri = 0
+  loop {
+    break if !(ri < r_globals[defs::G_NREG])
+    if (r_ob[defs::OB_LVM + ri] & 1) != 0 {
+      r_ob[defs::OB_LV + ri] = -1
+    }
+    ri = ri + 1
+  }
+  return 0
+}
+
+fn ob_pfx(r_src: region u8, r_toks: region i64, t: i64, off: i64, len: i64) -> i64 {
+  if base::tklen(r_toks, t) < len {
+    return 0
+  }
+  var i = 0
+  loop {
+    break if !(i < len)
+    if base::tkbyte(r_src, r_toks, t, i) != i64(d0[off + i]) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# ob_resize_name(t): what a builtin with a region argument does to its length: 0 nothing; 1 new, grow, free, drop (the
+# length stays within min..max, free and drop give 0 only for min 0); 3 send, receive, queue, spawn (it may set any
+# length); 7 move (and above max)
+fn ob_resize_name(r_src: region u8, r_toks: region i64, t: i64) -> i64 {
+  if base::tkeq(r_src, r_toks, t, "K_S279.off", "K_S279.len") == 1 {
+    return 7
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S278.off", "K_S278.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S269.off", "K_S269.len") == 1 {
+    return 1
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S270.off", "K_S270.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S277.off", "K_S277.len") == 1 {
+    return 1
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S188.off", "K_S188.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S189.off", "K_S189.len") == 1 {
+    return 3
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S190.off", "K_S190.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S191.off", "K_S191.len") == 1 {
+    return 3
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S192.off", "K_S192.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S211.off", "K_S211.len") == 1 {
+    return 3
+  }
+  if ob_pfx(r_src, r_toks, t, "K_OB_PQU.off", "K_OB_PQU.len") == 1 {
+    return 3
+  }
+  return 0
+}
+
+# ob_call_resizes(t): the call named t may change a region length
+fn ob_call_resizes(r_src: region u8, r_globals: region i64, r_toks: region i64, r_funs: region i64, r_ob: region i64, t: i64) -> i64 {
+  let f = gen1::find_fn(r_src, r_globals, r_toks, r_funs, t)
+  if 0 <= f {
+    if r_ob[defs::OB_SPEC + f] == 1 {
+      return 0
+    }
+    return r_globals[defs::G_OBLF] & 1
+  }
+  if ob_resize_name(r_src, r_toks, t) != 0 {
+    return r_globals[defs::G_OBLF]
+  }
+  # a call that runs or waits for a task: the task may change a length of this program
+  if base::tkeq(r_src, r_toks, t, "K_S212.off", "K_S212.len") == 1 || ob_pfx(r_src, r_toks, t, "K_OB_PIO.off", "K_OB_PIO.len") == 1 {
+    return r_globals[defs::G_OBLF]
+  }
+  if ob_pfx(r_src, r_toks, t, "K_OB_PGR.off", "K_OB_PGR.len") == 1 || ob_pfx(r_src, r_toks, t, "K_OB_PCO.off", "K_OB_PCO.len") == 1 {
+    return r_globals[defs::G_OBLF]
+  }
+  return 0
+}
+
+# ob_reg_arg(x): the region named by the argument node x, or -1
+fn ob_reg_arg(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, x: i64) -> i64 {
+  if x == 0 || r_ast[(x << 3) + defs::A_KIND] != defs::E_IDENT {
+    return -1
+  }
+  return gen1::find_region(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(x << 3) + defs::A_TOK])
+}
+
+# ob_len_call(e, ri, a1): the builtins on the length of region ri; returns the value of len and grow, else an opaque value
+fn ob_len_call(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, e: i64, ri: i64, a1: i64) -> i64 {
+  let ct = r_ast[(e << 3) + defs::A_TOK]
+  if base::tkeq(r_src, r_toks, ct, "K_S89.off", "K_S89.len") == 1 {
+    return ob_len_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ri)
+  }
+  ob4::ob_cell_clear(r_globals, r_ob)
+  # inside another expression (a condition, walked twice by the generator) the effect is not counted: the length is
+  # forgotten
+  if e != r_globals[defs::G_OBTOP] {
+    r_ob[defs::OB_LV + ri] = -1
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  # a new length outside the numbers of the kernel is not written
+  if r_ob[defs::OB_LIN + a1 * 32] == 0 && base::tkeq(r_src, r_toks, ct, "K_S278.off", "K_S278.len") == 1 {
+    let c = r_ob[defs::OB_LIN + a1 * 32 + 1]
+    if c < 0 || 16777216 < c {
+      r_ob[defs::OB_LV + ri] = -1
+      return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+    }
+  }
+  if base::tkeq(r_src, r_toks, ct, "K_S278.off", "K_S278.len") == 1 {
+    ob_len_set(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ri, a1)
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  if base::tkeq(r_src, r_toks, ct, "K_S269.off", "K_S269.len") == 1 {
+    let old = ob_len_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ri)
+    r_globals[defs::G_OBTAG] = 4
+    ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a1)
+    ob_len_set(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ri, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, old, a1, 1))
+    return ob_len_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ri)
+  }
+  ob_len_set(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ri, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0))
+  return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+}
+
+# ob_len_builtin(t): len, new, grow, free, drop
+fn ob_len_builtin(r_src: region u8, r_toks: region i64, t: i64) -> i64 {
+  if base::tkeq(r_src, r_toks, t, "K_S89.off", "K_S89.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S278.off", "K_S278.len") == 1 {
+    return 1
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S269.off", "K_S269.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S270.off", "K_S270.len") == 1 {
+    return 1
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S277.off", "K_S277.len") == 1 {
+    return 1
+  }
+  return 0
+}
+
+# rf_const_of(row) (D-P57, run 27): the value c >= 0 of a row with no symbol (a natural constant), or -1
+fn rf_const_of(r_ob: region i64, row: i64) -> i64 {
+  if r_ob[defs::OB_LIN + row * 32] == 0 {
+    let c = r_ob[defs::OB_LIN + row * 32 + 1]
+    if 0 <= c {
+      return c
+    }
+  }
+  return -1
+}
+
+# rf_name_ok(ri): the region has a declared name of letters, digits and _ (the name of a cell or store line); else 0
+fn rf_name_ok(r_src: region u8, r_toks: region i64, r_regs: region i64, r_mod: region i64, ri: i64) -> i64 {
+  let t = r_regs[(ri << 3) + defs::R_TOK]
+  if t == 0 {
+    return 0
+  }
+  let s = base::mod_s(r_src, r_toks, r_mod, t)
+  let e = base::mod_e(r_src, r_toks, r_mod, t)
+  if e <= s {
+    return 0
+  }
+  var i = s
+  loop {
+    break if !(i < e)
+    let c = i64(r_src[i])
+    var ok = 0
+    if 48 <= c && c <= 57 {
+      ok = 1
+    }
+    if 65 <= c && c <= 90 {
+      ok = 1
+    }
+    if 97 <= c && c <= 122 {
+      ok = 1
+    }
+    if c == 95 {
+      ok = 1
+    }
+    if ok == 0 {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# rf_store_at(ri, ver): the store record of region ri whose version after the store is ver, or -1
+fn rf_store_at(r_globals: region i64, r_ob: region i64, ri: i64, ver: i64) -> i64 {
+  var j = 0
+  loop {
+    break if !(j < r_globals[defs::G_OBNST])
+    let b = defs::OB_STR + 6 * j
+    if r_ob[b] == ri && r_ob[b + 2] == ver {
+      return j
+    }
+    j = j + 1
+  }
+  return -1
+}
+
+# rf_cell(ri, kk, ver): the cell atom of R[kk] at version ver (D-P47), its symbol: made when it is new, -1 when the table
+# of cells is full. The index form is a copy of kk (rows are never changed after they are made, so the copy is kept).
+fn rf_cell(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, ri: i64, kk: i64, ver: i64) -> i64 {
+  let nc = r_globals[defs::G_OBNCL]
+  var j = 0
+  loop {
+    break if !(j < nc)
+    let b = defs::OB_CLT + 4 * j
+    if r_ob[b + 1] == ri && r_ob[b + 2] == ver && ob1::ob_lin_same(r_ob, r_ob[b + 3], kk) == 1 {
+      return r_ob[b]
+    }
+    j = j + 1
+  }
+  if !(nc < RF_CELL_MAX) {
+    return -1
+  }
+  # D-P54 (run 26): the cell lines are printed for the whole program, so the name of a cell of function f is
+  # offset by f * 2^20 (the version counter restarts in every function; f = 0 keeps the old names). D-N30: a copy of a
+  # function with region parameters is one more function, so its copy number is in the offset too.
+  let sym = ob2::ob_sym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, 2, 0, hv::ob_nextver(r_globals) + 1048576 * (r_globals[defs::G_OBCF] + defs::FN_CAP * r_ob[defs::G_RSP]))
+  let b = defs::OB_CLT + 4 * nc
+  r_ob[b] = sym
+  r_ob[b + 1] = ri
+  r_ob[b + 2] = ver
+  r_ob[b + 3] = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0), kk, 1)
+  r_globals[defs::G_OBNCL] = nc + 1
+  return sym
+}
+
+# rf_has_fact(row): 1 when row >= 0 is a fact of the window (the last 64)
+fn rf_has_fact(r_globals: region i64, r_ob: region i64, row: i64) -> i64 {
+  let nf = r_globals[defs::G_OBNF]
+  var f = 0
+  if 64 < nf {
+    f = nf - 64
+  }
+  loop {
+    break if !(f < nf)
+    if ob1::ob_lin_same(r_ob, r_ob[defs::OB_FACT + f], row) == 1 {
+      return 1
+    }
+    f = f + 1
+  }
+  return 0
+}
+
+# rf_eq_fact(sym, kk): 2 when both K - S >= 0 and S - K >= 0 are facts of the window (R14 CASE 2 by two case facts,
+# D-P55: the index equals the store index), -1 otherwise
+fn rf_eq_fact(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, srow: i64, kk: i64) -> i64 {
+  let nf = r_globals[defs::G_OBNF]
+  var h0 = 0
+  if 64 < nf {
+    h0 = nf - 64
+  }
+  let e2 = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, kk, srow, -1)
+  let e3 = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, srow, kk, -1)
+  var a = 0
+  var b = 0
+  var f = h0
+  loop {
+    break if !(f < nf)
+    if ob1::ob_lin_same(r_ob, r_ob[defs::OB_FACT + f], e2) == 1 {
+      a = 1
+    }
+    if ob1::ob_lin_same(r_ob, r_ob[defs::OB_FACT + f], e3) == 1 {
+      b = 1
+    }
+    f = f + 1
+  }
+  if a == 1 && b == 1 {
+    return 2
+  }
+  return -1
+}
+
+# rf_case(sym, kk): the case fact of kk against the store index sym, among the facts of the window (the last 64): 0 when
+# sym - kk - 1 >= 0 is a fact (kk < sym), 1 when kk - sym - 1 >= 0 is one (kk > sym), -1 when neither is
+fn rf_case(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, srow: i64, kk: i64) -> i64 {
+  # D-P57 (run 27): two numbers decide the case (kernel const_case: no hyp is needed for a constant store index and a constant read)
+  let cs = rf_const_of(r_ob, srow)
+  let ck = rf_const_of(r_ob, kk)
+  if 0 <= cs && 0 <= ck {
+    if ck < cs {
+      return 0
+    }
+    if cs < ck {
+      return 1
+    }
+    return 2
+  }
+  let nf = r_globals[defs::G_OBNF]
+  var h0 = 0
+  if 64 < nf {
+    h0 = nf - 64
+  }
+  let e0 = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, srow, kk, -1), ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, -1), 1)
+  let e1 = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, kk, srow, -1), ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, -1), 1)
+  var f = h0
+  loop {
+    break if !(f < nf)
+    if ob1::ob_lin_same(r_ob, r_ob[defs::OB_FACT + f], e0) == 1 {
+      return 0
+    }
+    if ob1::ob_lin_same(r_ob, r_ob[defs::OB_FACT + f], e1) == 1 {
+      return 1
+    }
+    f = f + 1
+  }
+  return rf_eq_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, srow, kk)
+}
+
+# rf_print(at, goal, cd, pr): one obligation of rule R14 (D-P47). Its hyps are the facts of the window (the last 64, the case
+# fact among them), its goal is goal, and its rule line is `rule R14 CASE DIR OLD NEW`, with cd = 2 * CASE + DIR and
+# pr = OLD * 262144 + NEW (symbols are below 131072: OB_SYM_MAX; two words keep the function within four parameters).
+fn rf_print(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, at: i64, goal: i64, cd: i64, pr: i64) -> i64 {
+  let cs = cd / 2
+  let dir = cd - 2 * cs
+  let old = pr / 262144
+  let nw = pr - 262144 * old
+  let nf = r_globals[defs::G_OBNF]
+  var h0 = 0
+  if 64 < nf {
+    h0 = nf - 64
+  }
+  let on = r_globals[defs::G_OBN] + 1
+  r_globals[defs::G_OBN] = on
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_OBL.off", "K_OB_OBL.len")
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, on)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_AT.off", "K_OB_AT.len")
+  base::putpos(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, at)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_WHAT.off", "K_OB_WHAT.len")
+  hv::ob_what(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, 15, 0, 0, 0)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_NOTE.off", "K_OB_NOTE.len")
+  hv::ob_note(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, 15, 0, 0, 0)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_HELP.off", "K_OB_HELP.len")
+  hv::ob_help(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, 15, 0, 0, 0)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  var pj = h0
+  loop {
+    break if !(pj < nf)
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_HYP.off", "K_OB_HYP.len")
+    ob1::ob_tag_out(r_hdr, r_body, r_globals, r_text, r_ob, r_ob[defs::OB_FTAG + pj])
+    ob1::ob_print_lin(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, r_ob[defs::OB_FACT + pj])
+    base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+    pj = pj + 1
+  }
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_GOAL.off", "K_OB_GOAL.len")
+  ob1::ob_print_lin(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, goal)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_R14R.off", "K_OB_R14R.len")
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, cs)
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, dir)
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  ob1::ob_sym_out(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, old)
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  ob1::ob_sym_out(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, nw)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return 0
+}
+
+# rf_pair(cs, pr, val, at): the link of the cell OLD to the cell NEW of pr = OLD * 262144 + NEW (D-P47): two R14 obligations
+# (cs 0 or 1, the frame: goals NEW - OLD and OLD - NEW; cs 2, the write: goals NEW - val and val - NEW), then the two facts
+# of the link (tag cell).
+fn rf_pair(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, cs: i64, pr: i64, val: i64, at: i64) -> i64 {
+  let old = pr / 262144
+  let nw = pr - 262144 * old
+  let rn = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nw)
+  let ro = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, old)
+  var g0 = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, rn, ro, -1)
+  var g1 = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ro, rn, -1)
+  if cs == 2 {
+    g0 = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, rn, val, -1)
+    g1 = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, val, rn, -1)
+  }
+  rf_print(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_nm, r_path, r_mod, at, g0, 2 * cs, pr)
+  rf_print(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_nm, r_path, r_mod, at, g1, 2 * cs + 1, pr)
+  # D-P55 (run 26): the tag of the facts is restored: a later fact of the caller keeps its own tag (a goal stays a goal)
+  let tg = r_globals[defs::G_OBTAG]
+  r_globals[defs::G_OBTAG] = 5
+  ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, g0)
+  ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, g1)
+  r_globals[defs::G_OBTAG] = tg
+  return 0
+}
+
+# rf_srow(sb): the index row of the store record at sb (D-P57): the symbol S (1*S), or the constant c of a constant store
+fn rf_srow(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, sb: i64) -> i64 {
+  if r_ob[sb + 3] < 0 {
+    return ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[sb + 5])
+  }
+  return ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[sb + 3])
+}
+
+# ob_ffi_ptr_call(x): 1 when the node is ro(R, off, n), mut(R, off, n) or nul(R, off, n) (not a function of the program)
+fn ob_ffi_ptr_call(r_src: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, x: i64) -> i64 {
+  if !(r_ast[(x << 3) + defs::A_KIND] == defs::E_CALL) {
+    return 0
+  }
+  let t = r_ast[(x << 3) + defs::A_TOK]
+  let k = gen2::ffi_kind(r_src, r_toks, t)
+  if 0 < k && k < 4 && gen1::find_fn(r_src, r_globals, r_toks, r_funs, t) < 0 {
+    return 1
+  }
+  return 0
+}
+
+# ob_is_const(row, c): 1 when the row is the constant c
+fn ob_is_const(r_ob: region i64, row: i64, c: i64) -> i64 {
+  if r_ob[defs::OB_LIN + row * 32] == 0 && r_ob[defs::OB_LIN + row * 32 + 1] == c {
+    return 1
+  }
+  return 0
+}
+
+fn ob_ens_names(r_src: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_ob: region i64, e: i64, f: i64) -> i64 {
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  let t = r_ast[(e << 3) + defs::A_TOK]
+  if k == defs::E_INT || k == defs::E_TYPE {
+    return 1
+  }
+  if k == defs::E_IDENT {
+    var p = r_funs[(f << 4) + defs::FN_PARAMS]
+    loop {
+      break if p == 0
+      if base::tkeqt(r_src, r_toks, r_ast[(p << 3) + defs::A_TOK], t) == 1 {
+        return 1 - ob_cnt_touches(r_src, r_toks, r_ast, r_funs[(f << 4) + defs::FN_BODY], t)
+      }
+      p = r_ast[(p << 3) + defs::A_NEXT]
+    }
+    return 1
+  }
+  if k == defs::E_UN {
+    return ob_ens_names(r_src, r_globals, r_toks, r_ast, r_funs, r_ob, r_ast[(e << 3) + defs::A_A], f)
+  }
+  if k == defs::E_BIN {
+    return ob_ens_names(r_src, r_globals, r_toks, r_ast, r_funs, r_ob, r_ast[(e << 3) + defs::A_A], f) & ob_ens_names(r_src, r_globals, r_toks, r_ast, r_funs, r_ob, r_ast[(e << 3) + defs::A_B], f)
+  }
+  if k == defs::E_CALL {
+    let g = gen1::find_fn(r_src, r_globals, r_toks, r_funs, t)
+    if 0 < gh_kind(r_src, r_globals, r_toks, r_funs, t) {
+      var ok = 1
+      var x = r_ast[(e << 3) + defs::A_A]
+      loop {
+        break if x == 0
+        ok = ok & ob_ens_names(r_src, r_globals, r_toks, r_ast, r_funs, r_ob, x, f)
+        x = r_ast[(x << 3) + defs::A_NEXT]
+      }
+      return ok
+    }
+    if g < 0 {
+      return 0
+    }
+    if r_ob[defs::OB_SPEC + g] != 1 {
+      return 0
+    }
+    if r_ob[defs::OB_SPREC + 8 * spec_idx(r_ob, g) + 7] != 0 {
+      return 0
+    }
+    return ob_ens_names(r_src, r_globals, r_toks, r_ast, r_funs, r_ob, r_ast[(e << 3) + defs::A_A], f)
+  }
+  return 0
+}
+
+fn ob_has_op(r_toks: region i64, r_ast: region i64, e: i64) -> i64 {
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  if k == defs::E_UN {
+    return ob_has_op(r_toks, r_ast, r_ast[(e << 3) + defs::A_A])
+  }
+  if k != defs::E_BIN {
+    return 0
+  }
+  let op = r_toks[(r_ast[(e << 3) + defs::A_TOK] << 2) + defs::TK_KIND]
+  if op == defs::T_SLASH || op == defs::T_PERCENT || op == defs::T_AMP || op == defs::T_PIPE || op == defs::T_CARET || op == defs::T_SHL || op == defs::T_SHR || op == defs::T_SHRS {
+    return 1
+  }
+  return ob_has_op(r_toks, r_ast, r_ast[(e << 3) + defs::A_A]) | ob_has_op(r_toks, r_ast, r_ast[(e << 3) + defs::A_B])
+}
+
+# ob_no_index(e): a contract may not read a region or call: the proof slice does not check them there
+fn ob_no_index(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, e: i64) -> i64 {
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  # D-P54 (run 26): a region read is a cell of the state at entry (ob_index), not refused
+  if k == defs::E_INDEX {
+    return 0
+  }
+  if k == defs::E_CALL && defs::SZ_CONV <= r_ast[(e << 3) + defs::A_E] && r_ast[(e << 3) + defs::A_E] < defs::SZ_WRAP {
+    return ob_no_index(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_A])
+  }
+  if k == defs::E_CALL {
+    # D-M28: a call of a spec fn is allowed in a contract (it is an atom); any other call is refused (but len, D-P63)
+    let sf = gen1::find_fn(r_src, r_globals, r_toks, r_funs, r_ast[(e << 3) + defs::A_TOK])
+    if 0 < gh_kind(r_src, r_globals, r_toks, r_funs, r_ast[(e << 3) + defs::A_TOK]) {
+      return 0
+    }
+    if sf < 0 && base::tkeq(r_src, r_toks, r_ast[(e << 3) + defs::A_TOK], "K_S89.off", "K_S89.len") == 1 {
+      return 0
+    }
+    if 0 <= sf {
+      if r_ob[defs::OB_SPEC + sf] == 1 {
+        return 0
+      }
+    }
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_TOK], "K_OB_E3.off", "K_OB_E3.len")
+  }
+  if k == defs::E_BIN {
+    ob_no_index(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_A])
+    ob_no_index(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_B])
+  }
+  if k == defs::E_UN {
+    ob_no_index(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_A])
+  }
+  return 0
+}
+
+fn ob_simple(r_ast: region i64, e: i64) -> i64 {
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  if k == defs::E_INT || k == defs::E_IDENT {
+    return 1
+  }
+  if k == defs::E_UN {
+    return ob_simple(r_ast, r_ast[(e << 3) + defs::A_A])
+  }
+  if k == defs::E_BIN {
+    return ob_simple(r_ast, r_ast[(e << 3) + defs::A_A]) & ob_simple(r_ast, r_ast[(e << 3) + defs::A_B])
+  }
+  return 0
+}
+
+# ob_cnt_touches(first, tok): 1 when a statement of the list (or of its blocks) assigns or declares tok, or is a statement
+# this scan does not know
+fn ob_cnt_touches(r_src: region u8, r_toks: region i64, r_ast: region i64, first: i64, tok: i64) -> i64 {
+  var s = first
+  loop {
+    break if s == 0
+    if ob_cnt_touch1(r_src, r_toks, r_ast, s, tok) == 1 {
+      return 1
+    }
+    s = r_ast[(s << 3) + defs::A_NEXT]
+  }
+  return 0
+}
+
+fn ob_cnt_touch1(r_src: region u8, r_toks: region i64, r_ast: region i64, s: i64, tok: i64) -> i64 {
+  let k = r_ast[(s << 3) + defs::A_KIND]
+  if k == defs::S_LET || k == defs::S_VAR {
+    return base::tkeqt(r_src, r_toks, r_ast[(s << 3) + defs::A_TOK], tok)
+  }
+  if k == defs::S_ASSIGN {
+    let lhs = r_ast[(s << 3) + defs::A_A]
+    if r_ast[(lhs << 3) + defs::A_KIND] == defs::E_IDENT {
+      return base::tkeqt(r_src, r_toks, r_ast[(lhs << 3) + defs::A_TOK], tok)
+    }
+    return 0
+  }
+  if k == defs::S_IF {
+    if ob_cnt_touches(r_src, r_toks, r_ast, r_ast[(s << 3) + defs::A_B], tok) == 1 {
+      return 1
+    }
+    return ob_cnt_touches(r_src, r_toks, r_ast, r_ast[(s << 3) + defs::A_C], tok)
+  }
+  if k == defs::S_WHILE || k == defs::S_LOOP || k == defs::S_ARM || k == defs::S_LEASE {
+    return ob_cnt_touches(r_src, r_toks, r_ast, r_ast[(s << 3) + defs::A_B], tok)
+  }
+  if k == defs::S_SWITCH {
+    if ob_cnt_touches(r_src, r_toks, r_ast, r_ast[(s << 3) + defs::A_B], tok) == 1 {
+      return 1
+    }
+    return ob_cnt_touches(r_src, r_toks, r_ast, r_ast[(s << 3) + defs::A_C], tok)
+  }
+  if k == defs::S_RET || k == defs::S_EXPR || k == defs::S_BREAK || k == defs::S_CONT {
+    return 0
+  }
+  return 1
+}
+
+# ---------------------------------------------------------------- spec functions (D-M28, generator)
+# spec_idx(f): the index of the spec fn f among the spec fns (the order of the records), or -1
+fn spec_idx(r_ob: region i64, f: i64) -> i64 {
+  if f < 0 {
+    return -1
+  }
+  if !(r_ob[defs::OB_SPEC + f] == 1) {
+    return -1
+  }
+  var g = 0
+  var k = 0
+  loop {
+    break if !(g < f)
+    if r_ob[defs::OB_SPEC + g] == 1 {
+      k = k + 1
+    }
+    g = g + 1
+  }
+  return k
+}
+
+# rapp_goal(j, dir, at) (D-P52): the claim of rule R15 DIR of the region app j: APP - sum (DIR 0) or sum - APP (DIR 1), the sum of
+# the cells REG[0] to REG[LIN - 1] of its version (the cells are made here: a full table refuses)
+fn rapp_goal(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, j: i64, dir: i64, at: i64) -> i64 {
+  let jb = defs::OB_RAPP + 5 * j
+  let ri = r_ob[jb + 2]
+  let ver = r_ob[jb + 3]
+  let lin = r_ob[jb + 4]
+  var sum = ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0)
+  var k = 0
+  loop {
+    break if !(k < lin)
+    let c = rf_cell(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, ri, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, k), ver)
+    if c < 0 {
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, at, "K_OB_E7.off", "K_OB_E7.len")
+    }
+    sum = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, sum, ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, c), 1)
+    k = k + 1
+  }
+  let app = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[jb])
+  if dir == 0 {
+    return ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, app, sum, -1)
+  }
+  return ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, sum, app, -1)
+}
+
+fn ob_pool_room(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, ty: i64, x: i64, size: i64) -> i64 {
+  let g = defs::OB_GS + 8 * ((ty >> 6) - 1)
+  if 0 < r_ob[g + 6] || 0 < r_ob[g + 7] {
+    let top = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_ARNW] - r_ob[g + 4] - r_ob[g + 6]), x, -1)
+    return ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, top, size, 0 - parse2::st_mul(r_ob, g))
+  }
+  let row = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 8 * (r_globals[defs::G_ARNW] - r_ob[g + 4])), x, -8)
+  return ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row, size, 0 - r_ob[g + 5])
+}
+
+fn ob_gen_size(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, ty: i64, last: i64) -> i64 {
+  if (ty & 63) == defs::TA_T {
+    return last
+  }
+  return ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gen3::gn_size(r_ob, ty & 63))
+}

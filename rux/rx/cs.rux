@@ -1,0 +1,1152 @@
+# rux/rx/cs.rux: contracts and order checks of the Rux compiler.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rx.defs
+use rx.base
+use rx.dump
+use rx.gen1
+use rx.gen2
+use rx.gen3
+use rx.hv
+use rx.low
+use rx.low2
+use rx.low3
+use rx.ob1
+use rx.ob2
+use rx.ob5
+use rx.obc
+use rx.parse2
+use rx.parse4
+use rx.pkg
+use rx.size
+
+const OB_CSU = 9445208
+const CS_PARTS = 8192
+const G_ORDN = 1000
+const G_ORDCYC = 1001
+
+data d0 {
+K_RP_KIND = "a function with region parameters is a plain fn, not entry, export, extern, a worker, a coroutine, pure, spec, generic, with a record parameter, effects, @depth or never:"
+K_S24 = "i64"
+K_S26 = "f64"
+K_S89 = "len"
+K_S135 = "void"
+K_NR_END = "a noreturn function must end in sys_exit or a call of a noreturn function:"
+K_S219 = "none"
+K_S250 = "CmpEq"
+K_S331 = "ffi "
+K_S332 = " lib="
+K_S333 = " sym=\x22"
+K_S334 = "\x22 params="
+K_S335 = " ret="
+K_S336 = " worker_safe=true"
+K_S361 = "arena "
+K_S362 = " len="
+K_S363 = " lane=f64x8"
+K_S364 = " align="
+K_S365 = " mut=true"
+K_S366 = " ver="
+K_S427 = "If "
+K_S430 = "End"
+K_S447 = "Return"
+K_S449 = "a region is dropped or moved when the function ends"
+K_S532 = "slots="
+K_S533 = " pre=owned post=owned"
+K_S534 = "a function takes at most 4 parameters"
+K_S535 = "$entry__ = "
+K_S536 = "more than one `entry fn`"
+K_S537 = "the `entry fn` takes no parameters"
+K_S538 = "Func"
+K_S539 = "a function with a result must end with `return`"
+K_S540 = "End 0"
+K_S543 = "slot=none pre=owned post=owned"
+K_SPEC_END = "End 0"
+K_CS_NEED = "a cost clause needs a proved program"
+K_CS_USE = "a function with a cost clause may not use"
+K_CS_NONE = "a called function has no cost clause:"
+K_CS_TABLE = "a call through a function table has no cost"
+K_IT_OPEN = "the bound of the iterations is not over the parameters or changes in the loop:"
+K_CS_SELF = "a call to itself needs @depth(N) for a cost:"
+K_CS_PATH = "a cost allows one call to itself on a path, and none in a loop:"
+K_CS_PART = "part "
+K_CS_BAR = " |"
+K_CS_ZERO = " zero"
+K_CS_ONE = " one"
+K_CS_SEQ = " seq"
+K_CS_ALT = " alt"
+K_CS_CALL = " call "
+K_CS_ME = " self"
+K_CM_OUT = "a function with cost_min may not leave a loop, or return before its last statement:"
+K_CM_SELF = "a function with cost_min may not call itself:"
+K_GH_DLOG = "ilog2 "
+K_GH_DMIN = "min "
+K_GH_BAR = " | "
+K_GH_SPOW = "pow2$"
+K_CTR_E5 = "a contract is not supported on a coroutine yet:"
+K_CTR_E10 = "a contract is not supported in a kernel fn:"
+K_S637 = "io_protect is not ended before the end of the worker fn:"
+K_S658 = "a coro fn takes i64 parameters only:"
+K_S676 = "bytes("
+K_S677 = ")"
+}
+
+# lower_coro_fn(p0): a coro fn is one Rul function, the poll (rux-io-v2 section 4.2). It returns 1 when it is pending, 0 when it
+# has reached Ready (the result is in the record) and 5 when it has been Ready already (D12-4). Segment k is guarded by
+# `state <= k`; a suspend point ends one segment and starts the next.
+fn lower_coro_fn(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_vars: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_args: region i64, r_frames: region i64, r_text: region u8, r_names: region i64, r_grp: region i64, r_ob: region i64, r_path: region u8, r_mod: region i64, p0: i64) -> i64 {
+  var p = 0
+  var np = 0
+  var e0 = 0
+  var seg = 0
+  var s = 0
+  var nx = 0
+  var k = 0
+  let tok = r_ast[(p0 << 3) + defs::A_TOK]
+  let f = r_globals[defs::G_CURFN]
+  let rg = gen1::coro_region(r_globals, r_regs, f)
+  r_globals[defs::G_CORO_REC] = rg + 1
+  r_globals[defs::G_HDRFN] = 0
+  r_globals[defs::G_LEASED] = 0
+  r_globals[defs::G_LEASELSP] = 0
+  r_ob[defs::G_LSN] = 0
+  r_globals[defs::G_CURKERN] = 0
+  r_globals[defs::G_CURWORK] = 0
+  r_globals[defs::G_KLT] = 0
+  r_globals[defs::G_NSLOT] = 0
+  r_globals[defs::G_MOVED] = 0
+  r_globals[defs::G_UNREACH] = 0
+  r_globals[defs::G_CORO_SEG] = 0
+  dump::cmt(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, tok)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S538.off", "K_S538.len")
+  gen2::put_rlane(r_hdr, r_body, r_globals, r_text, r_ob, r_funs[(f << 4) + defs::FN_RET])
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  gen2::put_fname(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, tok)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  e0 = r_globals[defs::G_VSP]
+  p = r_ast[(p0 << 3) + defs::A_A]
+  loop {
+    break if p == 0
+    let pt = r_ast[(p << 3) + defs::A_TOK]
+    if !(r_ast[(p << 3) + defs::A_A] == defs::Y_I64) {
+      base::cfailt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, pt, "K_S658.off", "K_S658.len")
+    }
+    gen3::var_push(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, pt, defs::VK_LET, defs::Y_I64, 0)
+    np = np + 1
+    p = r_ast[(p << 3) + defs::A_NEXT]
+  }
+  gen1::io_const(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, 0)
+  r_globals[defs::G_CORO_ZI] = r_globals[defs::G_RV]
+  gen1::reg_load(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, defs::K_TMP, r_globals[defs::G_CORO_ZI])
+  let dk = r_globals[defs::G_RK]
+  let dv = r_globals[defs::G_RV]
+  gen1::io_const(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::CO_DONE)
+  let dk2 = r_globals[defs::G_RK]
+  let dv2 = r_globals[defs::G_RV]
+  r_globals[defs::G_DEST] = defs::D_NONE
+  size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S250.off", "K_S250.len")
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, dk, dv)
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, dk2, dv2)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  let ck = r_globals[defs::G_RK]
+  let cv = r_globals[defs::G_RV]
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S427.off", "K_S427.len")
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, ck, cv)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  gen1::io_const(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, 5)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S447.off", "K_S447.len")
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, r_globals[defs::G_RK], r_globals[defs::G_RV])
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  gen1::guard_close(r_hdr, r_body, r_globals, r_text, r_ob)
+  low2::guard_open(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, e0, np, 0)
+  s = r_ast[(p0 << 3) + defs::A_C]
+  loop {
+    break if s == 0
+    nx = r_ast[(s << 3) + defs::A_NEXT]
+    k = r_ast[(s << 3) + defs::A_KIND]
+    if dump::suspok(r_src, r_toks, r_ast, s, k) == 1 {
+      gen1::guard_close(r_hdr, r_body, r_globals, r_text, r_ob)
+      seg = seg + 1
+      low2::guard_open(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, e0, np, seg)
+      low2::coro_suspend(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_args, r_frames, r_text, r_names, r_grp, r_ob, r_path, r_mod, s, rg, seg)
+    } else {
+      low3::lower_stmt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_args, r_frames, r_text, r_names, r_grp, r_ob, r_path, r_mod, s)
+    }
+    if k == defs::S_LET {
+      low2::coro_save(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, e0)
+    }
+    s = nx + 0
+  }
+  gen1::guard_close(r_hdr, r_body, r_globals, r_text, r_ob)
+  gen1::io_const(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, 0)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S430.off", "K_S430.len")
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, r_globals[defs::G_RK], r_globals[defs::G_RV])
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  if r_globals[defs::G_RETSEEN] == 0 {
+    base::cfail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, tok, "K_S539.off", "K_S539.len")
+  }
+  dump::fut_check_from(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, 0, 0)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return 0
+}
+
+# rp_scan(f, sp): the copies called by the body of f, read as its copy sp (+1, 0 for a function without region parameters)
+fn rp_scan(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, f: i64, sp: i64) -> i64 {
+  let frec = r_funs[(f << 4) + defs::FN_NODE]
+  if frec == 0 {
+    return 0
+  }
+  if r_ast[(frec << 3) + defs::A_D] == 0 {
+    return 0
+  }
+  r_ob[defs::G_RSP] = sp
+  var n = r_ast[(frec << 3) + defs::A_A]
+  loop {
+    break if !(n < r_ast[(frec << 3) + defs::A_B])
+    # D-N32: the regions the body of a copy names (its own region parameters and the regions of its module) are in its effect
+    if 0 < sp && r_ast[(n << 3) + defs::A_KIND] == defs::E_IDENT {
+      let rr = base::region_named(r_src, r_globals, r_toks, r_ast, r_regs, r_ob, r_ast[(n << 3) + defs::A_TOK])
+      if 0 <= rr {
+        let mb = defs::OB_RS + defs::RS_W * (sp - 1) + 2
+        r_ob[mb] = r_ob[mb] | (1 << rr)
+      }
+    }
+    if r_ast[(n << 3) + defs::A_KIND] == defs::E_CALL {
+      let g = gen1::find_fn(r_src, r_globals, r_toks, r_funs, r_ast[(n << 3) + defs::A_TOK])
+      if 0 < gen2::rp_n(r_ob, g) {
+        if gen3::rp_regs(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, g, r_ast[(n << 3) + defs::A_A], 0) == 1 {
+          gen3::rp_copy(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, g, r_ast[(n << 3) + defs::A_TOK], 1)
+        }
+      }
+    }
+    n = n + 1
+  }
+  r_ob[defs::G_RSP] = 0
+  return 0
+}
+
+# rp_scan_all(): every copy the program needs (D-N26): the calls of the functions without region parameters, then the
+# calls of each copy found, until no new copy appears
+fn rp_scan_all(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  var f = 0
+  loop {
+    break if !(f < r_globals[defs::G_NFN])
+    if 0 < gen2::rp_n(r_ob, f) {
+      if r_funs[(f << 4) + defs::FN_WORK] != 0 {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_funs[(f << 4) + defs::FN_TOK], "K_RP_KIND.off", "K_RP_KIND.len")
+      }
+    } else {
+      rp_scan(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, f, 0)
+    }
+    f = f + 1
+  }
+  var s = 0
+  loop {
+    break if !(s < r_ob[defs::G_RSN])
+    rp_scan(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_RS + defs::RS_W * s], s + 1)
+    s = s + 1
+  }
+  # D-N32: the effect of a copy also has the effects of the functions it calls, until nothing changes
+  var more = 1
+  loop {
+    break if more == 0
+    more = 0
+    s = 0
+    loop {
+      break if !(s < r_ob[defs::G_RSN])
+      let mb = defs::OB_RS + defs::RS_W * s + 2
+      let m0 = r_ob[mb]
+      r_ob[mb] = m0 | rp_callmask(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_RS + defs::RS_W * s], s + 1)
+      if r_ob[mb] != m0 {
+        more = 1
+      }
+      s = s + 1
+    }
+  }
+  return 0
+}
+
+# rp_callmask(f, sp): the regions (a bit for each) of the effects of the functions that the body of f, read as copy sp, calls
+fn rp_callmask(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, f: i64, sp: i64) -> i64 {
+  let frec = r_funs[(f << 4) + defs::FN_NODE]
+  var m = 0
+  r_ob[defs::G_RSP] = sp
+  var n = r_ast[(frec << 3) + defs::A_A]
+  loop {
+    break if !(n < r_ast[(frec << 3) + defs::A_B])
+    if r_ast[(n << 3) + defs::A_KIND] == defs::E_CALL {
+      let g = gen1::find_fn(r_src, r_globals, r_toks, r_funs, r_ast[(n << 3) + defs::A_TOK])
+      if 0 < gen2::rp_n(r_ob, g) {
+        if gen3::rp_regs(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, g, r_ast[(n << 3) + defs::A_A], 0) == 1 {
+          let c = gen3::rp_copy(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, g, r_ast[(n << 3) + defs::A_TOK], 0)
+          if 0 < c {
+            m = m | r_ob[defs::OB_RS + defs::RS_W * (c - 1) + 2]
+          }
+        }
+      } else if 0 <= g {
+        m = m | rp_effmask(r_src, r_globals, r_toks, r_funs, r_regs, g)
+      }
+    }
+    n = n + 1
+  }
+  r_ob[defs::G_RSP] = 0
+  return m
+}
+
+# rp_effmask(f): the regions (a bit for each) in the effect of a function without region parameters: those of the slots its
+# `effects` clause names, none for `effects(none)`, every region without a clause
+fn rp_effmask(r_src: region u8, r_globals: region i64, r_toks: region i64, r_funs: region i64, r_regs: region i64, f: i64) -> i64 {
+  let e0 = r_funs[(f << 4) + defs::FN_EFF]
+  var m = 0
+  var j = 0
+  if e0 == 0 {
+    loop {
+      break if !(j < r_globals[defs::G_NREG])
+      m = m | (1 << j)
+      j = j + 1
+    }
+    return m
+  }
+  var t = e0
+  loop {
+    break if !(t < r_funs[(f << 4) + defs::FN_EFFN])
+    if r_toks[(t << 2) + defs::TK_KIND] == defs::T_INT {
+      let v = base::tkint(r_src, r_toks, t)
+      j = 0
+      loop {
+        break if !(j < r_globals[defs::G_NREG])
+        if base::tkint(r_src, r_toks, r_regs[(j << 3) + defs::R_SLOT]) == v {
+          m = m | (1 << j)
+        }
+        j = j + 1
+      }
+    }
+    t = t + 1
+  }
+  return m
+}
+
+# rp_puteff(m): the effect of a copy as func_region_effect fields: the slots of the regions of m, owned before and after
+fn rp_puteff(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_mod: region i64, m: i64) -> i64 {
+  if m == 0 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S543.off", "K_S543.len")
+    return 0
+  }
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S532.off", "K_S532.len")
+  var j = 0
+  var cn = 0
+  loop {
+    break if !(j < r_globals[defs::G_NREG])
+    if (m & (1 << j)) != 0 {
+      if 0 < cn {
+        base::putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_COMMA)
+      }
+      cn = cn + 1
+      base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, r_regs[(j << 3) + defs::R_SLOT])
+    }
+    j = j + 1
+  }
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S533.off", "K_S533.len")
+  return 0
+}
+
+# rp_lower(f, n): lowers each copy of f (decl node n) at the place of f
+fn rp_lower(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_vars: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_args: region i64, r_frames: region i64, r_text: region u8, r_names: region i64, r_grp: region i64, r_ob: region i64, r_path: region u8, r_mod: region i64, f: i64, n: i64) -> i64 {
+  var s = 0
+  loop {
+    break if !(s < r_ob[defs::G_RSN])
+    if r_ob[defs::OB_RS + defs::RS_W * s] == f {
+      r_ob[defs::G_RSP] = s + 1
+      if pkg::fn_dead(r_mod, f) == 1 {
+        lower_dead(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_args, r_frames, r_text, r_names, r_grp, r_ob, r_path, r_mod, n)
+      } else {
+        lower_fn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_args, r_frames, r_text, r_names, r_grp, r_ob, r_path, r_mod, n)
+      }
+      r_ob[defs::G_RSP] = 0
+    }
+    s = s + 1
+  }
+  return 0
+}
+
+# put_ffi(i): the `ffi` header line of the extern function i
+fn put_ffi(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, i: i64) -> i64 {
+  var j = 0
+  if 0 <= parse4::pk_ffi_same(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, i) {
+    return 0
+  }
+  let id = r_funs[(i << 4) + defs::FN_ID]
+  let nt = r_funs[(i << 4) + defs::FN_TOK]
+  let lib = r_funs[(i << 4) + defs::FN_PTYPES]
+  let np = r_funs[(i << 4) + defs::FN_NPARAM]
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S331.off", "K_S331.len")
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, id)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S332.off", "K_S332.len")
+  base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, lib)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S333.off", "K_S333.len")
+  size::put_var(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, nt)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S334.off", "K_S334.len")
+  if np == 0 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S219.off", "K_S219.len")
+  }
+  j = 0 + 0
+  loop {
+    break if !(j < np)
+    if 0 < j {
+      base::putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_COMMA)
+    }
+    let bk = gen2::ffi_bk(r_src, r_toks, r_funs, i, j)
+    if 0 <= bk {
+      base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S676.off", "K_S676.len")
+      base::putn(r_hdr, r_body, r_globals, r_text, r_ob, bk)
+      base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S677.off", "K_S677.len")
+    } else {
+      gen2::put_ffikind(r_hdr, r_body, r_globals, r_text, r_ob, gen2::ffi_pk(r_src, r_toks, r_funs, i, j))
+    }
+    j = j + 1
+  }
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S335.off", "K_S335.len")
+  let rt = r_funs[(i << 4) + defs::FN_RET]
+  if rt == defs::Y_VOID {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S135.off", "K_S135.len")
+  } else {
+    if rt == defs::Y_F64 {
+      base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S26.off", "K_S26.len")
+    } else {
+      base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S24.off", "K_S24.len")
+    }
+  }
+  if r_funs[(i << 4) + defs::FN_CX1] == 1 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S336.off", "K_S336.len")
+  }
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return 0
+}
+
+# order_fns(): ranks the functions so that a function comes after every function it calls (the verifier takes
+# a call to a function that is not earlier in the module as a possible cycle and needs CAP_DIVERGE for it).
+# The rank is A_C of the function's X_FNREC. The declaration order is kept when the declared cap has
+# DIVERGE already (the verifier then accepts any call) and when the calls form a cycle (rux then needs DIVERGE).
+fn order_fns(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  var f = 0
+  var frec = 0
+  r_globals[G_ORDN] = 0 + 0
+  r_globals[G_ORDCYC] = 0 + 0
+  order_part(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, 0)
+  let cyc = r_globals[G_ORDCYC]
+  order_part(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, 1)
+  r_globals[G_ORDCYC] = cyc
+  let keep = (r_globals[defs::G_CAPAUTO] != 1) && ((r_globals[defs::G_CAPMASK] & defs::CAP_DIVERGE) != 0)
+  if keep || (r_globals[G_ORDCYC] == 1) {
+    var n = 0
+    var dead = 0
+    loop {
+      break if 1 < dead
+      f = 0
+      loop {
+        break if !(f < r_globals[defs::G_NFN])
+        frec = r_funs[(f << 4) + defs::FN_NODE]
+        if !(frec == 0) && pkg::fn_dead(r_mod, f) == dead {
+          r_ast[(frec << 3) + defs::A_C] = n
+          n = n + 1
+        }
+        f = f + 1
+      }
+      dead = dead + 1
+    }
+  }
+  return 0
+}
+
+fn order_part(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, dead: i64) -> i64 {
+  order_pass(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, dead, 1)
+  order_pass(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, dead, 0)
+  return 0
+}
+
+fn order_pass(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, dead: i64, bounded: i64) -> i64 {
+  var f = 0
+  loop {
+    break if !(f < r_globals[defs::G_NFN])
+    let frec = r_funs[(f << 4) + defs::FN_NODE]
+    if !(frec == 0) && pkg::fn_dead(r_mod, f) == dead && i64(0 < gen2::fn_depth(r_mod, f)) == bounded {
+      if r_ast[(frec << 3) + defs::A_C] == -1 {
+        order_visit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, f)
+      }
+    }
+    f = f + 1
+  }
+  return 0
+}
+
+# order_visit(f): places f after the functions its body calls; the rank of a function in progress is -2
+fn order_visit(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, f: i64) -> i64 {
+  var n = 0
+  var c = 0
+  var crec = 0
+  let frec = r_funs[(f << 4) + defs::FN_NODE]
+  r_ast[(frec << 3) + defs::A_C] = 0 - 2
+  n = r_ast[(frec << 3) + defs::A_A]
+  loop {
+    break if !(n < r_ast[(frec << 3) + defs::A_B])
+    if r_ast[(n << 3) + defs::A_KIND] == defs::E_CALL {
+      c = gen1::find_fn(r_src, r_globals, r_toks, r_funs, r_ast[(n << 3) + defs::A_TOK])
+      if (-1) < c && gen2::fn_depth(r_mod, c) == 0 {
+        if r_funs[(c << 4) + defs::FN_FLAGS] == 6 {
+          order_trait(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, c)
+        }
+        crec = r_funs[(c << 4) + defs::FN_NODE]
+        if !(crec == 0) {
+          if r_ast[(crec << 3) + defs::A_C] == (0 - 1) {
+            order_visit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, c)
+          }
+          if r_ast[(crec << 3) + defs::A_C] == (0 - 2) {
+            r_globals[G_ORDCYC] = 1 + 0
+          }
+        }
+      }
+    }
+    n = n + 1
+  }
+  r_ast[(frec << 3) + defs::A_C] = r_globals[G_ORDN]
+  r_globals[G_ORDN] = r_globals[G_ORDN] + 1
+  return 0
+}
+
+# put_arena_lines(): `arena N len=L lane=f64x8 [align=A] [mut=true ver=V]`
+fn put_arena_lines(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_mod: region i64) -> i64 {
+  var i = 0
+  i = 0 + 0
+  let n = r_globals[defs::G_NARENA]
+  loop {
+    break if !(i < n)
+    let base = defs::G_AB + (i * 5)
+    let len = r_globals[base + 1]
+    let fl = r_globals[base + 2]
+    let al = r_globals[base + 3]
+    let ver = r_globals[base + 4]
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S361.off", "K_S361.len")
+    base::putn(r_hdr, r_body, r_globals, r_text, r_ob, i)
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S362.off", "K_S362.len")
+    base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, len)
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S363.off", "K_S363.len")
+    if 0 < al {
+      base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S364.off", "K_S364.len")
+      base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, al - 1)
+    }
+    if fl == 1 {
+      base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S365.off", "K_S365.len")
+    }
+    if 0 < ver {
+      base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S366.off", "K_S366.len")
+      base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, ver - 1)
+    }
+    base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+    i = i + 1
+  }
+  return 0
+}
+
+fn gh_spec_out(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_mod: region i64, rb: i64) -> i64 {
+  if r_ob[rb + 6] < 0 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_GH_SPOW.off", "K_GH_SPOW.len")
+    return 0
+  }
+  return base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, r_ob[rb + 5])
+}
+
+fn gh_decls(r_hdr: region u8, r_body: region u8, r_globals: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8) -> i64 {
+  var j = 0
+  loop {
+    break if !(j < r_ob[defs::G_GHN])
+    let g = defs::OB_GH + 8 * j
+    if r_ob[g] == defs::GH_LOG {
+      base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_GH_DLOG.off", "K_GH_DLOG.len")
+    } else {
+      base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_GH_DMIN.off", "K_GH_DMIN.len")
+    }
+    ob1::ob_sym_out(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, r_ob[g + 3])
+    base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+    ob1::ob_print_lin(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, r_ob[g + 1])
+    if r_ob[g] == defs::GH_MIN {
+      base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_GH_BAR.off", "K_GH_BAR.len")
+      ob1::ob_print_lin(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, r_ob[g + 2])
+    }
+    base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+    j = j + 1
+  }
+  return 0
+}
+
+fn cs_check(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_vars: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, f: i64) -> i64 {
+  cs_need(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_text, r_ob, r_path, r_mod, f, r_ob[defs::OB_CSC + f])
+  return cs_need(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_text, r_ob, r_path, r_mod, f, r_ob[defs::OB_CMC + f])
+}
+
+fn cs_need(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_vars: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, f: i64, c: i64) -> i64 {
+  if c == 0 {
+    return 0
+  }
+  low2::cs_lang(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_text, r_ob, r_path, r_mod, r_ast[(c << 3) + defs::A_A], f)
+  if r_globals[defs::G_MODE] == 0 && r_globals[defs::G_PROVED] == 0 && r_mod[defs::M_DEAD] == 0 {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ast[(c << 3) + defs::A_TOK], "K_CS_NEED.off", "K_CS_NEED.len")
+  }
+  return 0
+}
+
+fn it_bound(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, it: i64) -> i64 {
+  let r = ob5::cs_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(r_ob[it + 2] << 3) + defs::A_A], -1, 0)
+  if r < 0 {
+    return -1
+  }
+  let x = ob2::ob_expand(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r, 6)
+  if hv::ob_wide(r_ob, x) == 1 {
+    return -1
+  }
+  return x
+}
+
+fn it_open(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, s: i64) -> i64 {
+  let it = parse2::it_of(r_ob, s)
+  if it == 0 {
+    return 0
+  }
+  r_ob[it + 3] = it_bound(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, it)
+  parse2::it_push(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[it + 1], ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0))
+  return it
+}
+
+fn it_head(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, it: i64) -> i64 {
+  if it == 0 {
+    return 0
+  }
+  let k = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob2::ob_sym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, 1, r_ob[it + 1], hv::ob_nextver(r_globals)))
+  r_ob[defs::OB_KS + 2 * r_ob[defs::G_KSN] - 1] = k
+  r_globals[defs::G_OBTAG] = 2
+  return ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, k)
+}
+
+fn it_body(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, s: i64, it: i64) -> i64 {
+  if it == 0 {
+    return 0
+  }
+  let t = r_ast[(s << 3) + defs::A_TOK]
+  let n = r_ob[defs::G_KSN]
+  let k = r_ob[defs::OB_KS + 2 * n - 1]
+  r_ob[defs::G_KSN] = n - 1
+  var most = it_bound(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, it)
+  r_ob[defs::G_KSN] = n
+  if most < 0 || ob1::ob_lin_same(r_ob, most, r_ob[it + 3]) == 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ob[it + 1], "K_IT_OPEN.off", "K_IT_OPEN.len")
+  }
+  let costs = 0 < r_ob[defs::OB_CSC + r_globals[defs::G_OBCF]]
+  if costs {
+    most = ob5::cs_bound(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, most)
+    if most < 0 {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ob[it + 1], "K_IT_OPEN.off", "K_IT_OPEN.len")
+    }
+  }
+  let o = obc::cs_ob(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 44, hv::cs_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, hv::cs_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, most, k, -1), ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 1), -1), t, t)
+  if costs {
+    let r = ob5::cs_note(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, r_path, r_mod, s)
+    r_ob[r + 1] = o
+    r_ob[r + 2] = most
+    r_ob[r + 3] = r_ob[defs::OB_LIN + 32 * k + 2]
+  }
+  return 0
+}
+
+fn cs_more(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, a: i64, b: i64, at: i64) -> i64 {
+  let d = hv::cs_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, b, -1)
+  let nf = r_globals[defs::G_OBNF]
+  if 0 <= d {
+    ob5::cs_signs(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, d, at)
+  }
+  let r = ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, d)
+  r_globals[defs::G_OBNF] = nf
+  return r
+}
+
+fn cs_name(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_funs: region i64, r_text: region u8, r_ob: region i64, f: i64) -> i64 {
+  let t = r_funs[(f << 4) + defs::FN_TOK]
+  let e = r_toks[(t << 2) + defs::TK_END]
+  var i = r_toks[(t << 2) + defs::TK_START]
+  loop {
+    break if !(i < e)
+    let c = i64(r_src[i])
+    if c == 58 || c == 46 {
+      base::putc(r_hdr, r_body, r_globals, r_text, r_ob, 36)
+      i = i + i64(c == 58)
+    } else {
+      base::putc(r_hdr, r_body, r_globals, r_text, r_ob, c)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn cs_bar(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, row: i64) -> i64 {
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_CS_BAR.off", "K_CS_BAR.len")
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  return ob1::ob_print_lin(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, hv::cs_decl(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row))
+}
+
+fn cs_part(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_funs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, row: i64, off: i64, len: i64) -> i64 {
+  let n = r_ob[defs::G_CSPART] + 1
+  if row < 0 || CS_PARTS < n {
+    ob5::cs_big(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, r_path, r_mod)
+  }
+  r_ob[defs::G_CSPART] = n
+  r_ob[OB_CSU + n] = row
+  r_ob[defs::OB_CSS + n] = 0
+  r_globals[defs::G_DST] = 3
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_CS_PART.off", "K_CS_PART.len")
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, n)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, off, len)
+  return n
+}
+
+fn cs_end(r_hdr: region u8, r_body: region u8, r_globals: region i64, r_text: region u8, r_ob: region i64) -> i64 {
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  r_globals[defs::G_DST] = 1
+  return r_ob[defs::G_CSPART]
+}
+
+fn cs_u(r_ob: region i64, p: i64) -> i64 {
+  return r_ob[OB_CSU + p]
+}
+
+fn cs_one(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_funs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  cs_part(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 1), "K_CS_ONE.off", "K_CS_ONE.len")
+  return cs_end(r_hdr, r_body, r_globals, r_text, r_ob)
+}
+
+fn cs_some(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_funs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, p: i64) -> i64 {
+  if 0 < p {
+    return p
+  }
+  cs_part(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0), "K_CS_ZERO.off", "K_CS_ZERO.len")
+  return cs_end(r_hdr, r_body, r_globals, r_text, r_ob)
+}
+
+fn cs_path(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  return base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_funs[(r_globals[defs::G_OBCF] << 4) + defs::FN_TOK], "K_CS_PATH.off", "K_CS_PATH.len")
+}
+
+fn cs_seq(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, p: i64, q: i64) -> i64 {
+  if p == 0 {
+    return q
+  }
+  if q == 0 {
+    return p
+  }
+  let n = cs_part(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, r_path, r_mod, hv::cs_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, cs_u(r_ob, p), cs_u(r_ob, q), 1), "K_CS_SEQ.off", "K_CS_SEQ.len")
+  r_ob[defs::OB_CSS + n] = r_ob[defs::OB_CSS + p] + r_ob[defs::OB_CSS + q]
+  if 1 < r_ob[defs::OB_CSS + n] {
+    cs_path(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod)
+  }
+  hv::cs_num(r_hdr, r_body, r_globals, r_text, r_ob, p)
+  hv::cs_num(r_hdr, r_body, r_globals, r_text, r_ob, q)
+  return cs_end(r_hdr, r_body, r_globals, r_text, r_ob)
+}
+
+fn cs_edge(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_funs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, f: i64, g: i64) -> i64 {
+  let n = r_ob[defs::G_CSE]
+  var i = 0
+  loop {
+    break if i == n
+    if r_ob[defs::OB_CSE + 2 * i] == f && r_ob[defs::OB_CSE + 2 * i + 1] == g {
+      return 0
+    }
+    i = i + 1
+  }
+  if n == CS_PARTS {
+    ob5::cs_big(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, r_path, r_mod)
+  }
+  r_ob[defs::OB_CSE + 2 * n] = f
+  r_ob[defs::OB_CSE + 2 * n + 1] = g
+  r_ob[defs::G_CSE] = n + 1
+  return 0
+}
+
+fn cs_invoke(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, e: i64, g: i64) -> i64 {
+  let t = r_ast[(e << 3) + defs::A_TOK]
+  let f = r_globals[defs::G_OBCF]
+  let least = r_ob[defs::G_CML]
+  if least == 1 && f == g {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_CM_SELF.off", "K_CM_SELF.len")
+  }
+  if least == 1 && r_ob[defs::OB_CMC + g] == 0 {
+    return 0
+  }
+  if least == 0 && r_ob[defs::OB_CSC + g] == 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_CS_NONE.off", "K_CS_NONE.len")
+  }
+  if f == g {
+    if r_mod[defs::MOD_DEPTH + f] == 0 {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_CS_SELF.off", "K_CS_SELF.len")
+    }
+    let n = cs_part(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0), "K_CS_ME.off", "K_CS_ME.len")
+    r_ob[defs::OB_CSS + n] = 1
+    return cs_end(r_hdr, r_body, r_globals, r_text, r_ob)
+  }
+  let r = ob5::cs_find(r_ob, e * (1 - 2 * least))
+  if r < 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_CS_USE.off", "K_CS_USE.len")
+  }
+  cs_edge(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, r_path, r_mod, f + defs::CS_FNS * least, g + defs::CS_FNS * least)
+  let most = r_ob[r + 2]
+  let low = obc::cs_ob(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 42, most, t, t)
+  cs_part(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, r_path, r_mod, most, "K_CS_CALL.off", "K_CS_CALL.len")
+  cs_name(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, g)
+  hv::cs_num(r_hdr, r_body, r_globals, r_text, r_ob, r_ob[r + 1])
+  hv::cs_num(r_hdr, r_body, r_globals, r_text, r_ob, low)
+  var i = 0
+  loop {
+    break if i == r_ob[r + 4]
+    cs_bar(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, r_ob[defs::OB_CSR + r_ob[r + 3] + i])
+    i = i + 1
+  }
+  cs_bar(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, most)
+  return cs_end(r_hdr, r_body, r_globals, r_text, r_ob)
+}
+
+fn cs_expr(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, e: i64) -> i64 {
+  if e == 0 {
+    return 0
+  }
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  let t = r_ast[(e << 3) + defs::A_TOK]
+  if k == defs::E_INT || k == defs::E_IDENT || k == defs::E_FLOAT {
+    return 0
+  }
+  if k == defs::E_UN {
+    return cs_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(e << 3) + defs::A_A])
+  }
+  if k == defs::E_INDEX {
+    return cs_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(e << 3) + defs::A_B])
+  }
+  if k == defs::E_BIN {
+    let a = cs_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(e << 3) + defs::A_A])
+    return cs_seq(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, a, cs_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(e << 3) + defs::A_B]))
+  }
+  if k == defs::E_CCALL {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_CS_TABLE.off", "K_CS_TABLE.len")
+  }
+  let len = base::tkeq(r_src, r_toks, t, "K_S89.off", "K_S89.len")
+  if k == defs::E_CALL {
+    let conv = defs::SZ_CONV <= r_ast[(e << 3) + defs::A_E]
+    let g = gen1::find_fn(r_src, r_globals, r_toks, r_funs, t)
+    if g < 0 && len == 1 {
+      return 0
+    }
+    if conv || 0 <= g {
+      var p = 0
+      var x = r_ast[(e << 3) + defs::A_A]
+      loop {
+        break if x == 0
+        p = cs_seq(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, p, cs_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, x))
+        x = r_ast[(x << 3) + defs::A_NEXT]
+      }
+      if conv {
+        return p
+      }
+      return cs_seq(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, p, cs_invoke(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, g))
+    }
+  }
+  return base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_CS_USE.off", "K_CS_USE.len")
+}
+
+fn cs_step(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, p: i64) -> i64 {
+  return cs_seq(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, p, cs_one(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, r_path, r_mod))
+}
+
+fn cs_alt(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, p: i64, q: i64, t: i64) -> i64 {
+  let a = cs_u(r_ob, p)
+  let b = cs_u(r_ob, q)
+  let least = r_ob[defs::G_CML]
+  var top = -1
+  if cs_more(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a, b, t) == 1 {
+    top = a * (1 - least) + b * least
+  } else if cs_more(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, b, a, t) == 1 {
+    top = b * (1 - least) + a * least
+  } else if least == 1 {
+    top = ob5::gh_value(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, defs::GH_MIN, a, b, t)
+  } else {
+    top = ob5::gh_value(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, defs::GH_TOP, a, b, t)
+  }
+  if ob5::cs_shut(r_globals, r_ob, top) == 0 {
+    ob5::cs_big(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, r_path, r_mod)
+  }
+  let ft = r_funs[(r_globals[defs::G_OBCF] << 4) + defs::FN_TOK]
+  let o1 = obc::cs_ob(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 43, ob5::cs_gap(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, top, a), t, ft)
+  let o2 = obc::cs_ob(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 43, ob5::cs_gap(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, top, b), t, ft)
+  let n = cs_part(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, r_path, r_mod, top, "K_CS_ALT.off", "K_CS_ALT.len")
+  r_ob[defs::OB_CSS + n] = r_ob[defs::OB_CSS + p] | r_ob[defs::OB_CSS + q]
+  hv::cs_num(r_hdr, r_body, r_globals, r_text, r_ob, p)
+  hv::cs_num(r_hdr, r_body, r_globals, r_text, r_ob, q)
+  hv::cs_num(r_hdr, r_body, r_globals, r_text, r_ob, o1)
+  hv::cs_num(r_hdr, r_body, r_globals, r_text, r_ob, o2)
+  cs_bar(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, top)
+  return cs_end(r_hdr, r_body, r_globals, r_text, r_ob)
+}
+
+fn cm_stays(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, first: i64, stop: i64) -> i64 {
+  var s = first
+  loop {
+    break if s == stop || s == 0
+    let k = r_ast[(s << 3) + defs::A_KIND]
+    if k == defs::S_RET || k == defs::S_BREAK || k == defs::S_CONT {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_TOK], "K_CM_OUT.off", "K_CM_OUT.len")
+    }
+    if k == defs::S_IF || k == defs::S_SWITCH || k == defs::S_ARM || k == defs::S_WHILE || k == defs::S_LOOP || k == defs::S_LEASE {
+      cm_stays(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_B], 0)
+    }
+    if k == defs::S_IF || k == defs::S_SWITCH {
+      cm_stays(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_C], 0)
+    }
+    s = r_ast[(s << 3) + defs::A_NEXT]
+  }
+  return 0
+}
+
+fn diverges(r_ast: region i64, first: i64) -> i64 {
+  var s = first
+  var last = 0
+  loop {
+    break if s == 0
+    last = s
+    s = r_ast[(s << 3) + defs::A_NEXT]
+  }
+  if last == 0 {
+    return 0
+  }
+  let k = r_ast[(last << 3) + defs::A_KIND]
+  if k == defs::S_EXPR {
+    return i64(r_ast[(last << 3) + defs::A_B] == 1)
+  }
+  if k == defs::S_IF && r_ast[(last << 3) + defs::A_C] != 0 {
+    if diverges(r_ast, r_ast[(last << 3) + defs::A_B]) == 1 {
+      return diverges(r_ast, r_ast[(last << 3) + defs::A_C])
+    }
+  }
+  return 0
+}
+
+fn nr_end(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, tok: i64, ret: i64, body: i64) -> i64 {
+  let nr = r_ob[defs::OB_NORET + r_globals[defs::G_CURFN]]
+  if diverges(r_ast, body) == 0 {
+    if nr == 1 {
+      base::cfailt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, "K_NR_END.off", "K_NR_END.len")
+    }
+    return 0
+  }
+  if ret == defs::Y_VOID || r_ob[defs::OB_FRG + r_globals[defs::G_CURFN]] != 0 {
+    return 0
+  }
+  if ret != defs::Y_I64 && base::int_ty(ret) == 0 {
+    return 0
+  }
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S430.off", "K_S430.len")
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  gen2::put_rlane(r_hdr, r_body, r_globals, r_text, r_ob, ret)
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, 0)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return 1
+}
+
+# lower_fnbody(first): the statements of a function body; the last `return` becomes the final End
+fn lower_fnbody(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_vars: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_args: region i64, r_frames: region i64, r_text: region u8, r_names: region i64, r_grp: region i64, r_ob: region i64, r_path: region u8, r_mod: region i64, first: i64) -> i64 {
+  var s = 0
+  r_globals[defs::G_MOVED] = 0
+  r_globals[defs::G_RMV] = 0
+  r_globals[defs::G_UNREACH] = 0
+  s = first + 0
+  loop {
+    break if s == 0
+    let nx = r_ast[(s << 3) + defs::A_NEXT]
+    let k = r_ast[(s << 3) + defs::A_KIND]
+    let last = nx == 0
+    if last && (k == defs::S_RET) {
+      r_globals[defs::G_RETEND] = 1
+    }
+    r_globals[defs::G_SUSPOK] = dump::suspok(r_src, r_toks, r_ast, s, k)
+    low3::lower_stmt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_args, r_frames, r_text, r_names, r_grp, r_ob, r_path, r_mod, s)
+    r_globals[defs::G_SUSPOK] = 0
+    s = nx + 0
+  }
+  dump::fut_check_from(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, 0, 0)
+  if !(r_globals[defs::G_PROT] == 0) {
+    base::cfailt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_globals[defs::G_PROTTOK], "K_S637.off", "K_S637.len")
+  }
+  if r_globals[defs::G_UNREACH] == 0 {
+    low::rec_heal(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_args, r_frames, r_text, r_names, r_grp, r_ob, r_path, r_mod)
+  }
+  let fm = r_globals[defs::G_MOVED]
+  let fu = r_globals[defs::G_UNREACH]
+  let fmv = 0 < fm
+  if fmv && (fu == 0) {
+    base::cfail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ast[(first << 3) + defs::A_TOK], "K_S449.off", "K_S449.len")
+  }
+  return 0
+}
+
+fn lower_fn(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_vars: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_args: region i64, r_frames: region i64, r_text: region u8, r_names: region i64, r_grp: region i64, r_ob: region i64, r_path: region u8, r_mod: region i64, p0: i64) -> i64 {
+  var p = 0
+  var i = 0
+  var fl = 0
+  let tok = r_ast[(p0 << 3) + defs::A_TOK]
+  r_globals[defs::G_CURFN] = gen1::find_fn(r_src, r_globals, r_toks, r_funs, tok)
+  r_globals[defs::G_TMP] = 0
+  r_globals[defs::G_DEPTH] = 0
+  r_globals[defs::G_VSP] = 0
+  r_globals[defs::G_NSLOT] = 0
+  r_globals[defs::G_DECLN] = 0
+  r_globals[defs::G_LSP] = 0
+  r_globals[defs::G_ASP] = 0
+  r_globals[defs::G_LASTLINE] = 0
+  r_globals[defs::G_RETSEEN] = 0
+  r_globals[defs::G_RETEND] = 0
+  r_globals[defs::G_DEST] = 0
+  r_globals[defs::G_PROT] = 0
+  fl = r_ast[(p0 << 3) + defs::A_D]
+  let ret = r_ast[(p0 << 3) + defs::A_B]
+  r_globals[defs::G_CURRET] = ret
+  r_globals[defs::G_CORO_SEG] = 0
+  r_globals[defs::G_CORO_REC] = 0
+  r_globals[defs::G_CTR] = 0
+  if r_funs[(r_globals[defs::G_CURFN] << 4) + defs::FN_WORK] == 3 {
+    if (0 < r_ob[defs::OB_REQ + r_globals[defs::G_CURFN]]) || (0 < r_ob[defs::OB_ENS + r_globals[defs::G_CURFN]]) {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, "K_CTR_E5.off", "K_CTR_E5.len")
+    }
+    return lower_coro_fn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_args, r_frames, r_text, r_names, r_grp, r_ob, r_path, r_mod, p0)
+  }
+  p = r_ast[(p0 << 3) + defs::A_A]
+  i = 0 + 0
+  loop {
+    break if p == 0
+    let pt = r_ast[(p << 3) + defs::A_TOK]
+    if 0 < r_ast[(p << 3) + defs::A_C] {
+      low2::rec_bind(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_consts, r_text, r_ob, r_path, r_mod, pt, r_ast[(p << 3) + defs::A_D] - 1, 0)
+      p = r_ast[(p << 3) + defs::A_NEXT]
+      continue
+    }
+    gen3::var_push(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, pt, defs::VK_PARAM, r_ast[(p << 3) + defs::A_A], i)
+    i = i + 1
+    p = r_ast[(p << 3) + defs::A_NEXT]
+  }
+  r_globals[defs::G_NSLOT] = i
+  if 4 < i {
+    base::cfail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, tok, "K_S534.off", "K_S534.len")
+  }
+  dump::cmt(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, tok)
+  if r_globals[defs::G_KERNEL] == 1 {
+    if (0 < r_ob[defs::OB_REQ + r_globals[defs::G_CURFN]]) || (0 < r_ob[defs::OB_ENS + r_globals[defs::G_CURFN]]) {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, "K_CTR_E10.off", "K_CTR_E10.len")
+    }
+    lower_fnbody(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_args, r_frames, r_text, r_names, r_grp, r_ob, r_path, r_mod, r_ast[(p0 << 3) + defs::A_C])
+    return 0
+  }
+  let hdl = r_funs[(r_ast[(p0 << 3) + defs::A_E] << 4) + defs::FN_HDR]
+  r_globals[defs::G_HDRFN] = hdl
+  r_globals[defs::G_LEASED] = 0
+  r_globals[defs::G_LEASELSP] = 0
+  r_ob[defs::G_LSN] = 0
+  let cwk = r_funs[(r_globals[defs::G_CURFN] << 4) + defs::FN_WORK]
+  r_globals[defs::G_CURKERN] = i64(cwk == 2)
+  r_globals[defs::G_CURWORK] = i64(cwk == 1)
+  r_globals[defs::G_HWORK] = gen2::handle_worker(r_src, r_globals, r_toks, r_funs, r_globals[defs::G_CURFN])
+  r_globals[defs::G_KLT] = 0
+  if hdl == 2 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S535.off", "K_S535.len")
+  }
+  if fl == 1 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S535.off", "K_S535.len")
+    let ne = r_globals[defs::G_NENTRY]
+    r_globals[defs::G_NENTRY] = ne + 1
+    if 0 < ne {
+      base::cfail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, tok, "K_S536.off", "K_S536.len")
+    }
+    if 0 < i {
+      base::cfail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, tok, "K_S537.off", "K_S537.len")
+    }
+  }
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S538.off", "K_S538.len")
+  gen2::put_rlane(r_hdr, r_body, r_globals, r_text, r_ob, ret)
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  gen2::put_sname(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, tok, gen3::rp_k(r_ob, r_ob[defs::G_RSP]))
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  # D-M28: a spec fn has no code. Its function keeps its number (the ids are dense) with an empty body; it is never
+  # called (lower_call refuses a call outside a contract) and its contracts are ghost (ck_clause).
+  if r_ob[defs::OB_SPEC + r_globals[defs::G_CURFN]] == 1 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_SPEC_END.off", "K_SPEC_END.len")
+    base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+    base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+    return 0
+  }
+  # L1: each requires is checked on entry, inside the function, before the body (D-M16)
+  if r_globals[defs::G_PROVED] == 0 {
+    low3::ck_list(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_args, r_frames, r_text, r_names, r_grp, r_ob, r_path, r_mod, r_ob[defs::OB_REQ + r_globals[defs::G_CURFN]], 1)
+    cs_check(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_text, r_ob, r_path, r_mod, r_globals[defs::G_CURFN])
+  }
+  lower_fnbody(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_args, r_frames, r_text, r_names, r_grp, r_ob, r_path, r_mod, r_ast[(p0 << 3) + defs::A_C])
+  if r_globals[defs::G_RETSEEN] == 0 {
+    r_globals[defs::G_RETSEEN] = nr_end(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, ret, r_ast[(p0 << 3) + defs::A_C])
+  }
+  if r_globals[defs::G_RETSEEN] == 0 {
+    if (ret == defs::Y_VOID) && (r_ob[defs::OB_FRG + r_globals[defs::G_CURFN]] == 0) {
+      base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S430.off", "K_S430.len")
+      base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+    } else {
+      base::cfail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, tok, "K_S539.off", "K_S539.len")
+      base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S540.off", "K_S540.len")
+      base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+    }
+  }
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return 0
+}
+
+fn lower_dead(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_vars: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_args: region i64, r_frames: region i64, r_text: region u8, r_names: region i64, r_grp: region i64, r_ob: region i64, r_path: region u8, r_mod: region i64, n: i64) -> i64 {
+  let hl = r_globals[defs::G_HL]
+  let bl = r_globals[defs::G_BL]
+  let np = r_globals[defs::G_NPROOF]
+  let caps = r_globals[defs::G_CAPMASK]
+  r_mod[defs::M_DEAD] = 1
+  r_globals[defs::G_CAPMASK] = 65535
+  lower_fn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_args, r_frames, r_text, r_names, r_grp, r_ob, r_path, r_mod, n)
+  r_mod[defs::M_DEAD] = 0
+  r_globals[defs::G_CAPMASK] = caps
+  r_globals[defs::G_HL] = hl
+  r_globals[defs::G_BL] = bl
+  r_globals[defs::G_NPROOF] = np
+  return 0
+}
+
+fn order_trait(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, o: i64) -> i64 {
+  let k = r_ob[defs::OB_GENB + o] - 1
+  var a = 0
+  loop {
+    break if !(a < 2)
+    let c = gen3::gn_impl_fn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, k, a, o - r_ob[defs::OB_TR + 4 * k + 1])
+    if 0 <= c {
+      let crec = r_funs[(c << 4) + defs::FN_NODE]
+      if crec != 0 {
+        if r_ast[(crec << 3) + defs::A_C] == 0 - 1 {
+          order_visit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, c)
+        }
+        if r_ast[(crec << 3) + defs::A_C] == 0 - 2 {
+          r_globals[G_ORDCYC] = 1
+        }
+      }
+    }
+    a = a + 1
+  }
+  return 0
+}
