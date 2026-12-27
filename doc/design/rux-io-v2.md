@@ -6,7 +6,7 @@ section 8, item v2) is changed where V2-1 says so. Nothing here is built; the wo
 section 6.
 
 Terms. In this repository "coroutine" already names the stack-switching tasks of the runtime (`rux/rt/sys.S`,
-the tasks section; `rux/TESTS.md`, Tasks). This document means something else by `Io.coroutine`: a stackless
+the tasks section; `doc/TESTS.md`, Tasks). This document means something else by `Io.coroutine`: a stackless
 state machine whose state is a region. The two are kept apart throughout. The task runtime is not changed by v2.
 
 ## 1. Decisions

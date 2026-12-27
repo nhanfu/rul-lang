@@ -1,6 +1,6 @@
 # Cross-checker for proof certificates, and proofs of cost
 
-Status: phases P1 to P4 of Part A are done (`tools/crosskernel/REPORT.md`, gate `rux/check_crosskernel.sh`). Part B is done: C1 to C7 as planned. C8 first stopped at a report (`d4ed35d1`); the logarithmic bounds for halving loops and binary search came later, in step S5 of `cost-coverage.md` (`678e6560`). Its gate is `rux/check_cost.sh`; the language is described in `cost-clauses.md`. The text of Part B below is the plan as it was written. Written 2026-12-26 at commit f7253841 of branch `rux-primitives`.
+Status: phases P1 to P4 of Part A are done (`doc/design/crosskernel-report.md`, gate `rux/check_crosskernel.sh`). Part B is done: C1 to C7 as planned. C8 first stopped at a report (`d4ed35d1`); the logarithmic bounds for halving loops and binary search came later, in step S5 of `cost-coverage.md` (`678e6560`). Its gate is `rux/check_cost.sh`; the language is described in `cost-clauses.md`. The text of Part B below is the plan as it was written. Written 2026-12-26 at commit f7253841 of branch `rux-primitives`.
 
 Part A plans a second checker for the proof certificates. Part B plans proofs that a function takes at most a stated number of steps. Part C gives the
 order and the gates. Part D lists the decisions for the user. Section 0.3 says where each number comes from.

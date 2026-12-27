@@ -4,7 +4,7 @@ Status: design only. Nothing here is implemented in `rux/`.
 Source of truth: `src/aot_windows.rs` (2,697 lines), `src/aot_windows_rt.rs` (5,979 lines),
 and the shared x86-64 emitter in `src/aot.rs` (Windows paths behind `WinEmitGuard`, `:20845`).
 Every `file:line` below was checked by grep or read in the worktree at `f08dc08`.
-Milestone text: `rux/PLAN.md` M6 ("PE32+ writer, import directory, `.reloc`, Win64 ABI
+Milestone text: `doc/PLAN.md` M6 ("PE32+ writer, import directory, `.reloc`, Win64 ABI
 (shadow space, XMM6-XMM15), `VirtualAlloc`, and `.dll` export. Test on CI `windows-latest`").
 
 ## 1. Entry points and the shared x86 emitter

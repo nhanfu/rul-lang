@@ -349,7 +349,7 @@ needs a token and token ops are forbidden in a program with a Func.
 The unsupported entries are all `ERR unsupported ffi_meta section` (`vfy/3_load.rul`, exit 2):
 6 in `corpus.txt` (`tools/bench/rul50/ref/RUL50-45`..`50`, accepted by Rust) and 18 of their mutants
 (`mutants.txt`, `RUL50-45.1`..`50.3`). The programs import C functions (`ffi`, `FfiCall`,
-`FfiBuf`) and sqlite3 / libc / libcrypto / libm. FFI is M8 scope in `rux/PLAN.md`, so these
+`FfiBuf`) and sqlite3 / libc / libcrypto / libm. FFI is M8 scope in `doc/PLAN.md`, so these
 stay unsupported until M8. `check_x64` has the same 6 programs as `ffi` (`ERR line N: unsupported
 directive: 'ffi'`), plus `RUL50-38`, `-39` (opcode 0x79, SysSocket, M8), `-41`, `-42`, `-44` (`chan`,
 M8), `-43` (opcode 0x8D, TaskSpawn, M8). `RUL50-40` stops at opcode 0x02 (ConstF64) in the x86_64

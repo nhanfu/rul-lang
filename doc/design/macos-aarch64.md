@@ -4,7 +4,7 @@ Status: design only. Nothing here is implemented in `rux/`.
 Source of truth: `src/aot_macos.rs` (2,169 lines), plus the Darwin branches in
 `src/aot_aarch64.rs` (`is_macos`, 116 occurrences; `darwin_*` helpers at `:1878`-`:2170`).
 Every `file:line` below was checked by grep or read in the worktree at `f08dc08`.
-Milestone text: `rux/PLAN.md` M5 ("Mach-O writer, libSystem binding, ad-hoc code
+Milestone text: `doc/PLAN.md` M5 ("Mach-O writer, libSystem binding, ad-hoc code
 signature, and `.dylib`. Test on CI `macos-latest`").
 
 ## 1. Scope and entry points

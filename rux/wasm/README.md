@@ -1,6 +1,6 @@
 # WebAssembly backend (`wasm.rux`)
 
-Status: new track, not part of the first self-hosting plan (`rux/PLAN.md` put wasm out of scope).
+Status: new track, not part of the first self-hosting plan (`doc/PLAN.md` put wasm out of scope).
 Added on request. W1 (scalar core) and W2 (fixed-size regions, SysWrite, SysExit) are done.
 
 ## What it does

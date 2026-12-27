@@ -3,7 +3,7 @@
 Status: design only. Nothing here is implemented in `rux/`.
 Source of truth: `src/aot_aarch64.rs` (18,668 lines), `src/aot.rs`.
 Every `file:line` below was checked by grep or read in the worktree at `f08dc08`.
-Milestone text: `rux/PLAN.md`, M4 ("A64 encoder, NEON lowering, ELF `e_machine = 183`.
+Milestone text: `doc/PLAN.md`, M4 ("A64 encoder, NEON lowering, ELF `e_machine = 183`.
 Test on CI `ubuntu-24.04-arm`. Golden: behaviour only (stdout, stderr, exit code), not bytes").
 
 ## 1. Scope
