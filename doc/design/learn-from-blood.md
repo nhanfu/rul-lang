@@ -1,6 +1,6 @@
 # Học gì từ Blood: kế hoạch cho Rux
 
-Trạng thái: đợt 1 và 2 đã làm trên nhánh `learn-from-blood-impl` (chưa merge); xem mục 6.1. Phần còn lại là đề xuất. Viết ngày 2026-12-27 trên `develop` tại `91e6a0df`.
+Trạng thái: đợt 1 đến 3 đã làm trên nhánh `learn-from-blood-impl` (chưa merge); xem mục 6.1. Phần còn lại là đề xuất. Viết ngày 2026-12-27 trên `develop` tại `91e6a0df`.
 
 Nguồn: mã nguồn Blood ở `github.com/anomalyco/blood`, commit `c706b306` (2026-12-27, khớp bản v0.0.25), clone nông, chỉ đọc. Không chạy build, script hay installer nào của Blood, nên các con số về tốc độ (0.2 giây, kích thước wasm) là lời của README, chưa đo lại. Đường dẫn dạng `pkg/ui/...`, `compiler/...`, `std/...` là trong repo Blood; `doc/...`, `rux/...` là trong repo này.
 
@@ -324,6 +324,7 @@ Những thứ đọc được ở Blood mà thuộc phạm vi của thread test.
 | A | `type NAME = T where E` cho tham số, kết quả, `let`; chứng minh lúc biên dịch | `var`, phần tử region, trường struct; dùng kiểu ở module khác; `NAME::check`; bị từ chối trên `worker fn` |
 | B | `mut`/`move` ở chỗ gọi (thiếu `mut` chỉ cảnh báo, ghi sai là lỗi); `linear struct` dùng đúng một lần | `linear struct` trong region hoặc trường; `rul rewrite` (mục M); nguồn của compiler vẫn thiếu `mut` vì seed chưa đọc được cú pháp này |
 | F1 | `doc/design/rux-diagnostics.md`, `rux-stdlib.md` được sinh; `rux/check_docs.sh` kiểm lệch và giới hạn byte | |
+| E | `packages/verify` (V0) và hai mô hình V1 trong `packages/verify/models`; `rux/check_verify.sh`. Một phát hiện ở runtime: futex tỉnh giả có thể làm thoát 75 sai (xem README) | liveness (V2) |
 | C | `rulc` cache theo nội dung: kernel chấp nhận (theo mã băm của kernel và nghĩa vụ), nghĩa vụ cả chương trình (theo mã băm mọi file nguồn); `rux/check_proof_cache.sh` | cache theo chữ ký từng hàm |
 
 **C khác đề xuất.** Cache theo chữ ký từng hàm chưa an toàn: bộ sinh nghĩa vụ đọc thân hàm được gọi (`ob_ens_names`, `ob_len_flags`) và đánh số toàn cục, nên chỉ so chữ ký sẽ nhận lại chứng minh đã cũ. Muốn làm thì trước hết nơi gọi chỉ được dựa vào chữ ký. Trên chính `rux.rux`, `rulc` báo `NOT VERIFIED` (hết chỗ của lát chứng minh, có từ trước) nên cache không áp dụng.

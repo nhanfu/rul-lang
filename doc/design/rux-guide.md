@@ -70,7 +70,7 @@ rux/build/rulc x.rux out            # rux, asm, vfy, x64
 Full check:
 
 ```sh
-sh rux/bootstrap.sh && sh rux/check_rux.sh && sh rux/check_docs.sh && sh rux/check_rux_coverage.sh \
+sh rux/bootstrap.sh && sh rux/check_rux.sh && sh rux/check_docs.sh && sh rux/check_verify.sh && sh rux/check_rux_coverage.sh \
  && sh rux/check_asm.sh rux/tests/asm/*.rul && sh rux/check_cli.sh && sh rux/check_cli_rux.sh \
  && sh rux/check_vfy.sh && sh rux/check_x64.sh && sh rux/check_aarch64.sh && sh rux/tier0/check_tier0.sh \
  && sh rux/tier0/check_tier0_f64.sh && sh rux/tools/check_tools.sh && sh rux/check_bench.sh && sh rux/check_rux_comments.sh

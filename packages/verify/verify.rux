@@ -1,0 +1,375 @@
+# verify: an explicit-state model checker (breadth first), learn-from-blood E, V0.
+#
+# A model is an ordinary Rux program that drives the search. A state is a vector of `width` i64 fields
+# (width <= 32).
+#
+#   verify::start(width, max_states)
+#   verify::set(j, v) for the fields of the first state, then verify::init()
+#   while verify::take() == 1 {                     # takes the next state to expand
+#     for every action a: read the state with verify::get(j); when a is enabled, call verify::begin()
+#       (the successor starts as a copy), change it with verify::set(j, v), call verify::emit(a)
+#       (1: the successor is new), and check the invariants of a new state with verify::peek(j):
+#       verify::violate(code)
+#     verify::close(ok)                             # ok = 1: a state with no successor is fine here
+#   }
+#   let r = verify::report()
+#
+# The strength of the answer:
+#   0 PROVED    every reachable state of the MODEL was visited (this says nothing about the code it models)
+#   1 BOUNDED   the limit of states was reached first; never a proof
+#   2 VIOLATED  an invariant failed or a state is stuck; the shortest trace is printed
+#   3 UNKNOWN   the model said it left the range it can represent (verify::unknown)
+
+cap STDIO
+
+const PROVED = 0
+const BOUNDED = 1
+const VIOLATED = 2
+const UNKNOWN = 3
+
+# at most MAXS states of at most 32 fields
+const MAXS = 262144
+const SMASK = 262143
+const CMASK = 8388607
+const HSIZE = 524288
+const HMASK = 524287
+
+region cells: [i64; 8388608]
+region table: [i64; 524288]
+region parent: [i64; 262144]
+region via: [i64; 262144]
+region cur: [i64; 32]
+region nxt: [i64; 32]
+# ctl: 0 width, 1 limit, 2 states, 3 head, 4 state being expanded, 5 successors of it, 6 result, 7 code,
+# 8 the state that failed, 9 limit was hit, 10 transitions
+region ctl: [i64; 16]
+region line: [u8; 64]
+region path: [i64; 262144]
+
+# ---------------------------------------------------------------- the search
+
+export fn start(width: i64, limit: i64) -> i64 {
+  var i = 0
+  while i < HSIZE @bound(524288) {
+    table[i] = 0
+    i += 1
+  }
+  i = 0
+  while i < 32 @bound(32) {
+    cur[i] = 0
+    nxt[i] = 0
+    i += 1
+  }
+  i = 0
+  while i < 16 @bound(16) {
+    ctl[i] = 0
+    i += 1
+  }
+  var w = width
+  if w < 1 {
+    w = 1
+  }
+  if w > 32 {
+    w = 32
+  }
+  var n = limit
+  if n < 1 {
+    n = 1
+  }
+  if n > MAXS {
+    n = MAXS
+  }
+  ctl[0] = w
+  ctl[1] = n
+  return 0
+}
+
+export fn set(j: i64, v: i64) -> i64 {
+  nxt[j & 31] = v
+  return 0
+}
+
+export fn get(j: i64) -> i64 {
+  return cur[j & 31]
+}
+
+# field j of the successor being built, to check an invariant before or after emit
+export fn peek(j: i64) -> i64 {
+  return nxt[j & 31]
+}
+
+export fn begin() -> i64 {
+  var j = 0
+  while j < 32 @bound(32) {
+    nxt[j] = cur[j]
+    j += 1
+  }
+  return 0
+}
+
+fn hash() -> i64 {
+  var h = 1469598103934665603
+  var j = 0
+  while j < 32 @bound(32) {
+    if j < ctl[0] {
+      h = (h ^ nxt[j]) * 1099511628211
+      h = h ^ (h >> 29)
+    }
+    j += 1
+  }
+  return h & HMASK
+}
+
+# 1 when state s equals the scratch state
+fn same(s: i64) -> i64 {
+  var j = 0
+  var eq = 1
+  while j < 32 @bound(32) {
+    if j < ctl[0] {
+      if cells[(((s & SMASK) << 5) + j) & CMASK] != nxt[j] {
+        eq = 0
+      }
+    }
+    j += 1
+  }
+  return eq
+}
+
+# looks the scratch state up and adds it when it is new: its number plus one is in table.
+# Result: the number of a new state, or -1 (seen, or no room).
+fn intern(from: i64, action: i64) -> i64 {
+  var h = hash()
+  var probe = 0
+  while probe < HSIZE @bound(524288) {
+    let e = table[h & HMASK]
+    if e == 0 {
+      let n = ctl[2]
+      if n >= ctl[1] || n >= MAXS || n < 0 {
+        ctl[9] = 1
+        return -1
+      }
+      var j = 0
+      while j < 32 @bound(32) {
+        cells[(((n & SMASK) << 5) + j) & CMASK] = nxt[j]
+        j += 1
+      }
+      table[h & HMASK] = n + 1
+      parent[n & SMASK] = from
+      via[n & SMASK] = action
+      ctl[2] = n + 1
+      return n
+    }
+    if same(e - 1) == 1 {
+      return -1
+    }
+    h = (h + 1) & HMASK
+    probe += 1
+  }
+  ctl[9] = 1
+  return -1
+}
+
+export fn init() -> i64 {
+  let n = intern(-1, -1)
+  if n >= 0 {
+    ctl[4] = n
+  }
+  return 0
+}
+
+# the next state to expand: 1 and its fields are current, or 0 when the search is over
+export fn take() -> i64 {
+  if ctl[6] == VIOLATED {
+    return 0
+  }
+  if ctl[6] == UNKNOWN {
+    return 0
+  }
+  let h = ctl[3]
+  if h >= ctl[2] || h < 0 {
+    return 0
+  }
+  var j = 0
+  while j < 32 @bound(32) {
+    cur[j] = cells[(((h & SMASK) << 5) + j) & CMASK]
+    j += 1
+  }
+  ctl[3] = h + 1
+  ctl[4] = h
+  ctl[5] = 0
+  return 1
+}
+
+export fn emit(action: i64) -> i64 {
+  ctl[5] = ctl[5] + 1
+  ctl[10] = ctl[10] + 1
+  let n = intern(ctl[4], action)
+  if n >= 0 {
+    ctl[8] = n
+    return 1
+  }
+  return 0
+}
+
+# the new state of the last emit breaks invariant `code`
+export fn violate(code: i64) -> i64 {
+  if ctl[6] == 0 {
+    ctl[6] = VIOLATED
+    ctl[7] = code
+  }
+  return 0
+}
+
+export fn unknown() -> i64 {
+  if ctl[6] == 0 {
+    ctl[6] = UNKNOWN
+  }
+  return 0
+}
+
+# the current state has had all its actions tried; stuck (no successor) is allowed when ok == 1
+export fn close(ok: i64) -> i64 {
+  if ctl[5] == 0 && ok == 0 && ctl[6] == 0 {
+    ctl[6] = VIOLATED
+    ctl[7] = -1
+    ctl[8] = ctl[4]
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- the report
+# A word is at most 8 bytes packed into an i64, the first byte lowest.
+
+fn put(n: i64, c: i64) -> i64 {
+  line[n & 63] = u8(c & 255)
+  return n + 1
+}
+
+fn word(n: i64, w: i64) -> i64 {
+  var k = n
+  var x = w
+  var i = 0
+  while i < 8 @bound(8) {
+    if (x & 255) != 0 {
+      k = put(k, x & 255)
+    }
+    x = x >> 8
+    i += 1
+  }
+  return k
+}
+
+fn num(n: i64, v: i64) -> i64 {
+  var k = n
+  var x = v
+  if x < 0 {
+    k = put(k, 45)
+    x = 0 - x
+  }
+  var p = 1
+  var i = 0
+  while i < 18 @bound(18) {
+    if p <= x / 10 {
+      p = p * 10
+    }
+    i += 1
+  }
+  i = 0
+  while i < 19 @bound(19) {
+    if p > 0 {
+      k = put(k, 48 + (x / p) % 10)
+      p = p / 10
+    }
+    i += 1
+  }
+  return k
+}
+
+fn flush(n: i64) -> i64 {
+  let k = put(n, 10)
+  if k > 0 && k <= 64 {
+    let w = sys_write(1, line, 0, k)
+  }
+  return 0
+}
+
+# the fields of state s on one line
+fn show(s: i64) -> i64 {
+  var j = 0
+  var k = word(0, 538976288)
+  while j < 32 @bound(32) {
+    if j < ctl[0] {
+      if k > 40 {
+        let f = flush(k)
+        k = word(0, 538976288)
+      }
+      k = put(k, 32)
+      k = num(k, cells[(((s & SMASK) << 5) + j) & CMASK])
+    }
+    j += 1
+  }
+  return flush(k)
+}
+
+fn trace(last: i64) -> i64 {
+  var s = last
+  var n = 0
+  while n < MAXS @bound(262144) {
+    if s >= 0 {
+      path[n & SMASK] = s
+      s = parent[s & SMASK]
+      n += 1
+    } else {
+      break
+    }
+  }
+  var i = 0
+  while i < n @bound(262144) {
+    let q = path[(n - 1 - i) & SMASK]
+    if i > 0 {
+      var k = word(0, 121424789660513)
+      k = put(k, 32)
+      k = num(k, via[q & SMASK])
+      let f = flush(k)
+    }
+    let g = show(q)
+    i += 1
+  }
+  return 0
+}
+
+export fn report() -> i64 {
+  var r = ctl[6]
+  if r == 0 && ctl[9] == 1 {
+    r = BOUNDED
+  }
+  var k = 0
+  if r == PROVED {
+    k = word(0, 75064591471184)
+  }
+  if r == BOUNDED {
+    k = word(0, 19216458090630978)
+  }
+  if r == VIOLATED {
+    k = word(0, 4919430807402006870)
+    if ctl[7] == -1 {
+      k = put(k, 32)
+      k = word(k, 461230142579)
+    } else {
+      k = put(k, 32)
+      k = num(k, ctl[7])
+    }
+  }
+  if r == UNKNOWN {
+    k = word(0, 22051046311022165)
+  }
+  k = put(k, 32)
+  k = num(k, ctl[2])
+  k = put(k, 32)
+  k = num(k, ctl[10])
+  let f = flush(k)
+  if r == VIOLATED {
+    let t = trace(ctl[8])
+  }
+  return r
+}
