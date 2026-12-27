@@ -143,6 +143,24 @@ def _():
     return [d["severity"] for d in found] == [3] and "no proof was tried" in found[0]["message"], found
 
 
+@case("a package file is checked as a package, with the modules of the folder of rux.toml")
+def _():
+    shutil.copytree(ROOT / "rux/tests/package/package/uses_module", WORK / "pk")
+    found = client.check(WORK / "pk/pkgs/greet/greet.rux")
+    return found == [], found
+
+
+@case("an error in a package file is published at its place")
+def _():
+    path = WORK / "pk/pkgs/greet/greet.rux"
+    text = path.read_text()
+    client.change(path, text.replace("return sys_write(1, line, 0, 2)", "return xx"))
+    client.save(path)
+    found = client.diagnostics(path)
+    path.write_text(text)
+    return len(found) == 1 and place(found[0]) == (10, 10) and found[0]["severity"] == 1, found
+
+
 @case("columns count UTF-16 units after wide characters")
 def _():
     text = 'cap auto\n\ndata d { A = "é😀" } const N: zz = 1\n\nentry fn main() -> i64 {\n  return 0\n}\n'
