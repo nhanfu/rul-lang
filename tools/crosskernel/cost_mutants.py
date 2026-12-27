@@ -10,7 +10,7 @@ import test_extension
 SEED = 20261227
 MUTANTS = 6000
 PROGRAMS = 400
-FOLDER = os.path.join(corpus.ROOT, "rux", "cost")
+FOLDER = os.path.join(corpus.ROOT, "tools", "cost")
 TAGS = ("req", "inv", "guard", "ssa", "cell", "ens", "law")
 KINDS = ("zero", "one", "self", "seq", "alt", "loop", "iter", "call")
 LAWS = ("min_eq_left", "min_eq_right", "ilog2_nonneg", "pow2_ilog2_le", "lt_pow2_ilog2", "ilog2_pow2")

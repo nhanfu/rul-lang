@@ -31,7 +31,7 @@ the values of the parameters at entry. Claim: a run that starts with the `requir
 | the calls in `requires`, `ensures`, `invariant`, and the clauses | 0 |
 
 Every statement of a block counts, also one after a `return`. So the statements after an `if` that returns are counted for both branches: the clause is safe, and it can be larger than
-every run (`rux/cost/branch/ok_early_return.rux`: 8, and no run takes more than 6). `&&` and `||` evaluate both sides.
+every run (`tools/cost/branch/ok_early_return.rux`: 8, and no run takes more than 6). `&&` and `||` evaluate both sides.
 
 ## 4. The clause `iterations K <= E`
 
@@ -54,7 +54,7 @@ fn search(key: i64, n: i64) -> i64
 ```
 
 The arms of an `if` at the end of the body may assign the same variable. `ilog2(0)` has no value, so the function needs `requires 1 <= n`, or the clauses use `math::ilog2(math::max(n, 1))`.
-With `continue` in place of `else` the clause is `6 * math::ilog2(n) + 10`: the statement after the `if` is counted for both arms. Examples: `rux/cost/log/ok_*.rux`.
+With `continue` in place of `else` the clause is `6 * math::ilog2(n) + 10`: the statement after the `if` is counted for both arms. Examples: `tools/cost/log/ok_*.rux`.
 
 ## 5. Refused in a function with `cost`
 
@@ -100,7 +100,7 @@ fn sum(n: i64) -> i64
 }
 ```
 
-Examples: `rux/cost/min/`, `rux/cost/sort/ok_bubble_min.rux`, `rux/cost/sort/ok_counting_min.rux`.
+Examples: `tools/cost/min/`, `tools/cost/sort/ok_bubble_min.rux`, `tools/cost/sort/ok_counting_min.rux`.
 
 ## 7. Not supported
 

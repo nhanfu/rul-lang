@@ -789,7 +789,7 @@ T4 in detail. "Reuse the compiler" can mean two things: call its programs, or us
 
 | Language | Reuse | For | Against |
 |---|---|---|---|
-| Python | calls `rulc`, `rux`, `oblig` | the compiler stays unchanged; the repository already uses Python for checks, for example `rux/check_conv.py` and `rux/cost/interpret.py`; quick to change | the token rules exist twice, held together by a test; the user needs Python |
+| Python | calls `rulc`, `rux`, `oblig` | the compiler stays unchanged; the repository already uses Python for checks, for example `rux/check_conv.py` and `tools/cost/interpret.py`; quick to change | the token rules exist twice, held together by a test; the user needs Python |
 | Rux | could use the code itself, later | one language, no second tokenizer | `rx::fail` ends the process at the first error, the compiler is one program with fixed regions and not a module, and a server needs JSON, processes and time limits. The compiler would have to be rebuilt first |
 | TypeScript | calls the same programs | comes with VS Code | other editors would need Node; the repository has no TypeScript |
 | Rust | calls the same programs | one fast binary | Cargo is not installed here and the Rust sources are no longer in this tree |

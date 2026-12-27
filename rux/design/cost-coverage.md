@@ -12,7 +12,7 @@ The proof kernel `rux/proof/oblig.rux` stays frozen. Nothing below asks to chang
 
 | Item | Value |
 |---|---|
-| `rux/cost/cases.txt` | 111 rows. `test_programs.py` reports 114 programs (111 rows and 3 export programs) |
+| `tools/cost/cases.txt` | 111 rows. `test_programs.py` reports 114 programs (111 rows and 3 export programs) |
 | `rux/check_cost.sh` | run for this plan: 8 parts pass, 0 fail |
 | bridge and counting | `cost bounds: programs=31 bridged=40 counted=40` |
 | `check_lean.sh` | not run for this plan |
@@ -173,7 +173,7 @@ The counts of `check_proof`, `check_rux`, `attack` and `attack_div` are the guar
 
 ### Current state
 
-No program of the repository outside `rux/cost/` has a `cost` clause. `scan` in `examples/employee/employee.rux` cannot have one: it makes system calls and its `@bound` is 1000000 (B.5.5).
+No program of the repository outside `tools/cost/` has a `cost` clause. `scan` in `examples/employee/employee.rux` cannot have one: it makes system calls and its `@bound` is 1000000 (B.5.5).
 
 ### The choice
 
@@ -191,7 +191,7 @@ No function of them makes a system call.
 The clauses are upper bounds under the counting rules. They are not tight for the real run, because a statement after an `if` with `return` is counted on both paths, and each caller pays the clause of
 the callee. The document of the example must say this.
 
-No function with a loop is chosen. The loops of the application (`text`, `write`, `scan`, `flush`) end in system calls or call the JSON library. Loops stay covered by `rux/cost/` only.
+No function with a loop is chosen. The loops of the application (`text`, `write`, `scan`, `flush`) end in system calls or call the JSON library. Loops stay covered by `tools/cost/` only.
 
 ### How the clauses are checked against the counting interpreter
 
@@ -227,7 +227,7 @@ Risk: low. A later change of `field.rux` can make a clause false; the build of t
 ### Current state
 
 `rux-proof.md` D-P80 and D-P81 removed the facts of `f64` comparisons and refuse them in `requires`. A hole is left in `ensures` and `invariant`: an `f64` comparison that stands next to a part that
-gives a fact gets no obligation and no refusal. The contract is reported as proved. No case of `rux/cost/` has an `f64` value.
+gives a fact gets no obligation and no refusal. The contract is reported as proved. No case of `tools/cost/` has an `f64` value.
 
 What the hole does and does not do:
 
@@ -433,7 +433,7 @@ Every step ends with `check_cost.sh`, `check_lean.sh` and the gates of C.3 of `c
 | U5 | Where do the wrong `f64` cases wait? | In `f64/pending.txt` with a script that reports them | left out until the fix, and the hole has no test |
 | U6 | Fix the `f64` hole, and how? | Yes, as its own task, soon. The generator refuses every `f64` comparison in `ensures` and `invariant` of a proved program, as D-P81 does for `requires` | the hole stays and is written in `cost-clauses.md` and `rux-proof.md` |
 | U6b | `<=` and `>=` on `f64` are true for NaN (F2). Change it? | Not in this plan. Write it in the language document and decide separately | it changes compiled programs on all targets |
-| U7 | Put the five clauses into `examples/employee/staff/field.rux`? | Yes. The bytes of the program do not change | only the copy under `rux/cost/real/` has them, and no real program has a cost |
+| U7 | Put the five clauses into `examples/employee/staff/field.rux`? | Yes. The bytes of the program do not change | only the copy under `tools/cost/real/` has them, and no real program has a cost |
 | U8 | Support `switch` in cost, and keep the loose count for early return? | Yes to both. A tighter count for `return` needs a new certificate line, so a kernel and a Lean change | `switch` stays refused |
 | U9 | A ninth part `targets` in `check_cost.sh`? | Yes | the test is a script outside the gate |
 | U10 | Give the certificates of the cases to the Lean comparison? The stored counts change | Yes | "the Lean gate accepts the new cases" is not tested |
@@ -565,7 +565,7 @@ theorem that mirrors `CrossCheckerCostSound.lean`, `bridge_cost.py`, and the tes
 
 ### L.4 Cases for `cost_min`
 
-All files are in `rux/cost/min/`. "All" means the Rux kernel, `check.py` (Python) and the Lean checker. A row with `error:` is a certificate that all three must refuse. A
+All files are in `tools/cost/min/`. "All" means the Rux kernel, `check.py` (Python) and the Lean checker. A row with `error:` is a certificate that all three must refuse. A
 row "generator" is refused before there is a certificate, so only the compiler decides and no Lean rule is involved.
 
 | Case | Purpose | Verdict | Who must agree | New Lean rule |

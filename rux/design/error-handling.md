@@ -157,7 +157,7 @@ Decided while building, all on the strict side:
   This is an exception to D-N6 of `rux-modules.md`. A name with a prefix, such as `io::res_open_at`, is another name and is allowed. No file in the tree declared one.
 - The rules R1 to R7 hold across files: a module can have a function with the result `SysResult`, and the program that calls it has to match the result.
 
-`tools/crosskernel/bridge_cost.py` reports "not bridged" and `cost/interpret.py` reports "not run" for these functions.
+`tools/crosskernel/bridge_cost.py` reports "not bridged" and `tools/cost/interpret.py` reports "not run" for these functions.
 
 ## 3. Which calls
 
@@ -242,7 +242,7 @@ condition of that `if`, and R8 is an ordinary obligation. So the Rux kernel, `ch
 What is trusted more: the rules R1 to R7 are checks of the compiler and are not in any certificate. No checker sees a compiler that forgets one. They are not memory safety
 rules: the word under a `SysResult` is an ordinary `i64`, and a mistake there gives a missed check, as today.
 
-Tools that read the source (`tools/crosskernel/bridge.py`, `bridge_cost.py`, `cost/interpret.py`) must read the new form or report "not bridged".
+Tools that read the source (`tools/crosskernel/bridge.py`, `bridge_cost.py`, `tools/cost/interpret.py`) must read the new form or report "not bridged".
 
 No fact about the result of a call is added, such as `n <= len` for `read`. It would be a new fact that the kernel does not check (D-M17). It is decision E6.
 

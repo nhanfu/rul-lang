@@ -2693,7 +2693,7 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
 
 - D-P99 (generator fault, fixed). D-P81 refuses a comparison of `f64` in a `requires`. In an `ensures` or an `invariant` such a comparison was left out without a word when it stood
   next to a part that gives a fact, or alone in an invariant: `ensures result == 0 && x > 100.0` was `proved 2` and `f(0.5)` stopped with exit code 63. Now the generator refuses every `f64`
-  comparison there, so `rulc` stops, and `--allow-unverified` builds the program with its run-time checks. Tests: `rux/cost/f64/wrong_*.rux`. No other `.rux` file of the repository
+  comparison there, so `rulc` stops, and `--allow-unverified` builds the program with its run-time checks. Tests: `tools/cost/f64/wrong_*.rux`. No other `.rux` file of the repository
   changes its output, in any of the modes. Other choice: assume them with a tag, as in D-P81.
 - Open, found with it. The same hole exists for `!=` on `i64`: `ensures result == 0 && x != 5` and `invariant 0 <= i && x != 5` get no obligation for the second part and are built as
   proved; the run-time check stops the program with exit code 63 for x = 5. Not changed here: the decision was about `f64` only.
@@ -2701,15 +2701,15 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   body and a part of the invariant cannot be shown from the merged facts, the generator now writes that part once per path, each with the facts of its own path. This runs only where the
   program was refused before, so every other certificate keeps its bytes. A path must give the same number of parts as the merged state, else the merged obligation is written and refused.
   The first version, never committed, lost a path: the goals of the later parts lie above the facts and were overwritten (see D-P101). The kernel accepted that certificate, because it checks the obligations
-  that it gets, not that all are there. `rux/cost/random_paths.py` found it, and `log/wrong_merge_goal.rux` is the smallest case.
+  that it gets, not that all are there. `tools/cost/random_paths.py` found it, and `log/wrong_merge_goal.rux` is the smallest case.
 - D-P101 (generator fault, fixed; older than the cost work). The parts of an invariant, and those of a `requires` at a call, were computed first and kept in the slots above the facts. A fact
   that the proof of one part pushes (a law of `math::min`, `math::max`, `ilog2`, `pow2`, or a square lemma of D-P76) was written over the next part, so that part got no obligation.
   `invariant math::min(i, n) <= n && 0 <= x && x <= 2` with x = 7 was `proved 52`, and the program read outside its region. A program without ghost functions is touched through the square
-  lemma: `invariant y * y <= 81 && x <= 2`. The parts are now kept in a table of their own (`ob_hold`). Tests: `rux/cost/lost/`, and `random_paths.py` with square parts finds it too.
+  lemma: `invariant y * y <= 81 && x <= 2`. The parts are now kept in a table of their own (`ob_hold`). Tests: `tools/cost/lost/`, and `random_paths.py` with square parts finds it too.
   One accepted program had a certificate with a missing part: `cost/ghost/ok_invariant.rux`, 28 obligations before and 30 after. No other program of the repository changes.
 - D-P102 (plan `cost-coverage.md`, M2 to M4). When no rule shows a goal with `pow2`, the generator tries products of two hyps (rule R16). For a goal R - t * pow2(k + 1) and a fact
   R - s * pow2(k) it shows s - 2 * t >= 0 and multiplies it with pow2(k) >= 0, and t with 2 * pow2(k) - pow2(k + 1) >= 0. For `pow2(0)` in a product it multiplies with 1 - pow2(0) >= 0;
   the generator does not replace it by 1, so nothing is added to the trust. For a goal k <= ilog2(n) it writes the induction of `packages/math/laws/le_ilog2.oblig` into the certificate of the
   program (rules R3, R9, R11, R5) and uses it. No rule and no law is added to a checker. The general steps are written once per file and once per logarithm.
-  This runs only where the program was refused before. Tests: `rux/cost/log/`. Only refused programs change their message: `log/open_search` (`requires 0 <= n`) is refused because the
+  This runs only where the program was refused before. Tests: `tools/cost/log/`. Only refused programs change their message: `log/open_search` (`requires 0 <= n`) is refused because the
   bound of the iterations may be below 0, no longer because of the iterations: inside the loop n is at least 1, so that part is now shown.

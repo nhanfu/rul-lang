@@ -27,7 +27,7 @@ while read -r name want; do
   build "$file" "does not build"
   if [ $ok = 1 ]; then run 0 "$want"; certificate "$file"; fi
   if grep -q '^  cost ' "$file"; then
-    python3 "$R/rux/cost/interpret.py" "$file" > "$W/log" 2>&1 || bad "the counting interpreter: $(head -n 1 "$W/log")"
+    python3 "$R/tools/cost/interpret.py" "$file" > "$W/log" 2>&1 || bad "the counting interpreter: $(head -n 1 "$W/log")"
     grep -q ": $name: runs=" "$W/log" || bad "the counting interpreter: $(head -n 1 "$W/log")"
   fi
   finish

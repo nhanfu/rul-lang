@@ -13,13 +13,13 @@ start laws python3 "$D/test_laws.py"
 start extension python3 "$D/test_extension.py"
 start instances python3 "$D/law_instances.py"
 start derived python3 "$D/law_files.py"
-start programs python3 "$R/rux/cost/test_programs.py"
-start random python3 "$R/rux/cost/random_ghost.py" 1500
-start bounds python3 "$R/rux/cost/test_bounds.py"
-start steps python3 "$R/rux/cost/random_cost.py" 600
-start least python3 "$R/rux/cost/random_min.py" 600
-start targets python3 "$R/rux/cost/test_targets.py"
-start paths python3 "$R/rux/cost/random_paths.py" 3000
+start programs python3 "$R/tools/cost/test_programs.py"
+start random python3 "$R/tools/cost/random_ghost.py" 1500
+start bounds python3 "$R/tools/cost/test_bounds.py"
+start steps python3 "$R/tools/cost/random_cost.py" 600
+start least python3 "$R/tools/cost/random_min.py" 600
+start targets python3 "$R/tools/cost/test_targets.py"
+start paths python3 "$R/tools/cost/random_paths.py" 3000
 wait
 pass=0; fail=0
 for name in $names; do
