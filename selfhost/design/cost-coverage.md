@@ -114,7 +114,7 @@ Risk: low for the refusal. For support: medium. Point 1 is a soundness matter ou
 ### Current state
 
 - `log/small_search` (`4 * ilog2(n) + 7`) and `log/open_search` (`4 * ilog2(n) + 8`) are refused. Both have `requires 0 <= n`.
-- `cost-clauses.md` section 6 names two causes. The probes found five.
+- `cost-clauses.md` section 7 (then 6) names two causes. The probes found five.
 
 ### What is missing
 
@@ -452,7 +452,39 @@ No decision asks for a change of `selfhost/proof/oblig.rux`.
 
 ## Lower bounds and sorting
 
-Status: plan only. Nothing in this section is built. Written 2026-12-26 at head `256165fa`.
+### Decisions taken
+
+Taken on 2026-12-26, before the first change. They answer L.8 and hold where the plan below says something else.
+
+| # | Decision |
+|---|---|
+| D-L1 | The order of L.7 is followed: the upper-bound cases (T1, T2) come first, then `cost_min` |
+| D-L2 | `cost_min` starts with straight code, branches, calls, and loops whose count is fixed: from a constant to n, step 1. The generator derives the count. There is no new loop syntax |
+| D-L3 | The claim is about runs that return, and the count of a loop must fit its `@bound` |
+| D-L4 | A function that is called and has no `cost_min` counts 0 |
+| D-L5 | A lower bound over an exit that depends on data (T6) is not done in this run |
+| D-L6 | The lower bound of comparison sorting (kind (d)) is not in the compiler |
+| D-L7 | Cost clauses stay optional |
+| D-L8 | `selfhost/proof/oblig.rux` stays frozen. It knows only the line words `cost`, `part` and `total`, so the block of L.3 begins with `cost min F`, not with `costmin F`. An old checker still refuses the file as malformed, because it needs a number after the first name |
+
+### Result of the first phase
+
+T1 to T4 are done, and T5 for the loops of D-L2. The language is section 6 of `cost-clauses.md`, the certificate section 7 of `cost-format.md`, the Lean theorems are `cost_min_sound`,
+`text_cost_min_sound` and `cost_min_reached` (`crosskernel-lean.md`).
+
+| Plan | Result |
+|---|---|
+| L.4 | the 33 cases are in `../cost/min/`, with the verdicts of the table |
+| L.6 | `../cost/sort/`: `ok_insertion`, `small_insertion`, `ok_selection`, `small_selection`, `ok_bubble`, `ok_counting`, `ok_bubble_min`, `ok_counting_min`. The clauses are those of `examples/sort`, not those measured in L.5 |
+| kind (c) | `../cost/sort/worst.txt`: 16 named inputs with their counted steps, tested by `test_bounds.py`. Only for n = 1 is the clause reached. Nothing is claimed about the worst input |
+| L.1, "every claimed value is at least 0" | asked for the number of iterations and for the value of a call. Not asked for an `alt`: the Lean proof goes through without it |
+| `wrong_block_as_upper` | the program is refused by the generator. The certificate that mixes the two kinds is an example of `cost-format.md` 7.5, and all three checkers refuse it |
+
+Open: the linear lower bound of `sort/ok_selection`, because its inner loop starts at i + 1 and D-L2 allows a constant start only; T6; kind (d); heap sort and bottom-up merge sort.
+
+### The plan
+
+Status: the plan as it was written. Written 2026-12-26 at head `256165fa`.
 
 Files read for this section: this file, `crosskernel-and-cost.md` (Part B, C.1 to C.3, the decisions), `cost-format.md`, `cost-clauses.md`, `rux-proof.md` (D-P100 to D-P102, by search),
 `../cost/cases.txt`, `../cost/interpret.py` (parts), `../cost/test_programs.py` (part), `../cost/log/ok_halve_log.rux`, `../cost/nested/ok_triangle.rux`, `../check_cost.sh`. The

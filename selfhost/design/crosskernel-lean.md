@@ -37,6 +37,9 @@ section 3 of the format. All numbers are integers of any size.
 | `cost_sound` | in an accepted file, for every cost block: a run that starts in a world where the `req` hyps of the closed obligations hold takes at most the clause. See the next section |
 | `text_cost_sound` | the same, starting from the bytes of the file |
 | `cost_reached` | for the block of the sum of B.5.1 and every n >= 0 there is a run with exactly 3 * n + 4 steps. So `cost_sound` is not about nothing, and this clause cannot be 1 smaller |
+| `cost_min_sound` | in an accepted file, for every lower block: a complete run that starts in a world where the `req` hyps of the closed obligations hold takes at least the clause. Complete runs are `Completes` in `CrossCheckerRun.lean`: every part is run to its end, a loop is left in a state where the hyps of O2 hold and V is the number of its iterations, and a part may take more steps than it counts |
+| `text_cost_min_sound` | the same, starting from the bytes of the file |
+| `cost_min_reached` | for the block of the sum with the clause 3 * n + 4 and every n >= 0 there is a complete run with exactly that many steps |
 | `world_exists` | for every choice of the undeclared names and of the states that no store makes, a world that fits exists. So the other theorems are not about nothing. This uses the test for circles |
 | `file_sound` | in an accepted file every obligation holds, from the hyps that are tagged neither `cell` nor `law` alone |
 | `text_sound` | the same, starting from the bytes of the file |
@@ -88,7 +91,7 @@ A state of a loop or a call is a world of its own. It has the values of w for th
 ## Agreement
 
 `lean_agreement.py` gives both checkers the files of P2, the examples of both format documents, all mutants and seeds of P3, the certificates of the random programs, and the inputs of
-`cost_mutants.py`: 22934 inputs with 18603 different contents. It compares the verdict, the `assume` and `bound` lines, the list of refused obligations with their texts, the part at which
+`cost_mutants.py`: 23485 inputs with 18952 different contents. It compares the verdict, the `assume` and `bound` lines, the list of refused obligations with their texts, the part at which
 a cost is not shown, and the printed form. The line number and the reason of a malformed file are not compared.
 
 Before the laws and the cost lines were known to the Lean checker there were 489 differences and two counts below the stored ones. The gate prints
@@ -121,5 +124,6 @@ Before the checker existed, the agreement failed, and the file of statements did
 | R14 without its case fact | agreement (Lean accepts, Python refuses) and theorems (the proof does not build) |
 | a loop without the step of each test | agreement (Lean refuses, Python accepts) and theorems |
 | O1 of a loop may use a `guard` hyp | agreement and theorems |
+| a lower block without the obligation that the iterations are at least 0 | agreement and theorems |
 | a `law` hyp may rest on one that is not shown yet | agreement and theorems |
 | the proof of `r1_sound` left open | theorems |

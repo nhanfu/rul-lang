@@ -80,7 +80,7 @@ structure Reader where
   decls : Array Decl := #[]
   stores : Array Store := #[]
   obligations : Array Obligation := #[]
-  blocks : Array Block := #[]
+  costs : Array CostBlock := #[]
   apps : Nat := 0
   monos : Nat := 0
   cells : Nat := 0
@@ -90,7 +90,7 @@ structure Reader where
   places : Nat := 0
 
 def Reader.file (r : Reader) : File :=
-  ⟨r.specs.toList, r.decls.toList, r.stores.toList, r.obligations.toList, r.blocks.toList⟩
+  ⟨r.specs.toList, r.decls.toList, r.stores.toList, r.obligations.toList, r.costs.toList⟩
 
 def Reader.sourcesComplete (r : Reader) : Read Unit := form (r.sources.size == r.specs.size)
 
@@ -443,7 +443,9 @@ def shapeFits (words : List String) (groups : Nat) : Bool :=
   | "call" :: rest => rest.length == 3 && 1 ≤ groups
   | _ => false
 
-def readParts (r : Reader) (parameters : List Name) :
+def standsInLower (words : List String) : Bool := words.head? != some "loop" && words.head? != some "self"
+
+def readParts (r : Reader) (lower : Bool) (parameters : List Name) :
     Nat → List String → Drawn → Except (Fault × Nat) (Drawn × Cursor)
   | n, [], d => .ok (d, n, [])
   | n, line :: rest, d =>
@@ -454,18 +456,28 @@ def readParts (r : Reader) (parameters : List Name) :
       let index ← atLine n (readNat (words.headD ""))
       atLine n (form (index == d.shapes.size + 1))
       let count := groups.length - 1
-      atLine n (form (shapeFits words.tail count))
+      atLine n (form (shapeFits words.tail count && (!lower || standsInLower words.tail)))
       let places := d.places + if words.tail.head? = some "call" then count else 1
       atLine n (below (places ≤ 32768))
       let (shape, counters) ← atLine n (readShape r parameters d words.tail groups.tail)
-      readParts r parameters (n + 1) rest ⟨d.shapes.push shape, counters ++ d.counters, places⟩
+      readParts r lower parameters (n + 1) rest ⟨d.shapes.push shape, counters ++ d.counters, places⟩
     else .ok (d, n, line :: rest)
 
-def readHead (r : Reader) (words : List String) : Read Block := do
-  below (r.blocks.size < 1024)
+def isLowerHead : List String → Bool
+  | "min" :: word :: _ => isName word
+  | _ => false
+
+def headWords (lower : Bool) (head : String) : List String :=
+  match lower, splitWords head with
+  | true, _ :: name :: parameters => name :: "0" :: parameters
+  | true, _ => []
+  | false, words => words
+
+def readHead (r : Reader) (lower : Bool) (words : List String) : Read Block := do
+  below (r.costs.size < 1024)
   match (" ".intercalate words).splitOn " | " with
   | [head, clause] =>
-    match splitWords head with
+    match headWords lower head with
     | name :: depth :: parameters => do
       let name ← readName name
       let depth ← readNat depth
@@ -480,15 +492,17 @@ def readHead (r : Reader) (words : List String) : Read Block := do
   | _ => .error .malformed
 
 def readBlock (r : Reader) (n : Nat) (words rest : List String) : Except (Fault × Nat) (Reader × Cursor) := do
-  let head ← atLine n (readHead r words)
-  let (d, cursor) ← readParts r head.parameters (n + 1) rest { places := r.places + head.parameters.length }
+  let lower := isLowerHead words
+  let head ← atLine n (readHead r lower words)
+  let (d, cursor) ← readParts r lower head.parameters (n + 1) rest { places := r.places + head.parameters.length }
   let (total, next) ← after "total" cursor
   match splitWords total with
   | [body, shown] => do
     let body ← atLine cursor.1 (readPart d body)
     let shown ← atLine cursor.1 (readShown r shown)
+    let block := { head with parts := d.shapes.toList, body := body, shown := shown }
     pure ({ r with
-      blocks := r.blocks.push { head with parts := d.shapes.toList, body := body, shown := shown }
+      costs := r.costs.push (if lower then .lower block else .upper block)
       places := d.places }, next)
   | _ => .error (.malformed, cursor.1)
 
@@ -504,7 +518,7 @@ def readLines : Nat → Reader → Cursor → Except (Fault × Nat) Reader
     if kind = "cost" then
       let (r, cursor) ← readBlock r n words.tail rest
       readLines fuel r cursor
-    else if ¬ r.blocks.isEmpty then .error (.malformed, n)
+    else if ¬ r.costs.isEmpty then .error (.malformed, n)
     else if kind = "obligation" then
       let (r, cursor) ← readObligation r n words.tail rest
       readLines fuel r cursor
@@ -589,8 +603,14 @@ def Meaning.show (name : Name) : Meaning → String
   | .ilog2 argument => s!"ilog2 {name} {argument.show}"
   | .min left right => s!"min {name} {left.show} | {right.show}"
 
-def Block.head (B : Block) : String :=
-  " ".intercalate (B.name :: toString B.depth :: B.parameters ++ ["|", B.clause.show])
+def CostBlock.block : CostBlock → Block
+  | .upper B | .lower B => B
+
+def CostBlock.head (c : CostBlock) : String :=
+  let start := match c with
+    | .upper B => [B.name, toString B.depth]
+    | .lower B => ["min", B.name]
+  " ".intercalate (start ++ c.block.parameters ++ ["|", c.block.clause.show])
 
 def Shape.show : Shape → List String
   | .zero => ["zero"]
@@ -603,9 +623,9 @@ def Shape.show : Shape → List String
   | .call g i j arguments bound =>
     ["call", g, toString i, toString j] ++ (arguments ++ [bound]).map fun f => "| " ++ f.show
 
-def Block.show (B : Block) : List String :=
-  ("cost " ++ B.head) :: (B.parts.zipIdx 1).map (fun p => " ".intercalate ("part" :: toString p.2 :: p.1.show)) ++
-    [s!"total {B.body} {B.shown}"]
+def CostBlock.show (c : CostBlock) : List String :=
+  ("cost " ++ c.head) :: (c.block.parts.zipIdx 1).map (fun p => " ".intercalate ("part" :: toString p.2 :: p.1.show)) ++
+    [s!"total {c.block.body} {c.block.shown}"]
 
 def Spec.show (s : Spec) : String := s!"{s.name} {s.c1} {s.c2} {s.c0} {s.v0} {s.v1}"
 
@@ -629,7 +649,7 @@ def printed (F : File) : String :=
   let kind := fun k => (F.decls.filter fun d => d.meaning.kind == k).map fun d => d.meaning.show d.name
   let lines := F.specs.map (fun s => "spec " ++ s.show) ++ F.specs.map (fun s => "src " ++ s.show) ++
     kind 0 ++ kind 4 ++ kind 1 ++ kind 2 ++ kind 3 ++ F.stores.map Store.show ++
-    ((F.obligations.zipIdx 1).flatMap fun p => p.1.show p.2) ++ F.blocks.flatMap Block.show
+    ((F.obligations.zipIdx 1).flatMap fun p => p.1.show p.2) ++ F.costs.flatMap CostBlock.show
   String.join (lines.map (· ++ "\n"))
 
 def assumed (F : File) : String :=
@@ -640,7 +660,7 @@ def assumed (F : File) : String :=
     if state.1.contains text then state else (state.1.insert text (), state.2.push text)
   String.join (texts.foldl step (∅, #[])).2.toList
 
-def bounds (F : File) : String := String.join (F.blocks.map fun B => "bound " ++ B.head ++ "\n")
+def bounds (F : File) : String := String.join (F.costs.map fun c => "bound " ++ c.head ++ "\n")
 
 def unshownText (name : Name) (place : String) : String := s!"error: the cost of `{name}` is not shown: {place}\n"
 

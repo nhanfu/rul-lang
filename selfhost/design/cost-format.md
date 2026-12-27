@@ -365,6 +365,8 @@ PART  = "part " NAT " zero"
       | "part " NAT " self"
 ```
 
+Section 7 has a second kind of block, for a lower bound. What this section says is about the upper kind.
+
 A block says: a run of the function F that starts with its `requires` true takes at most LIN steps (the last LIN of HEAD). The claim is about the counting rules of section
 B.3.2 of `crosskernel-and-cost.md`. That the parts describe the program is not checked by the kernel and by `check.py`: it is a claim of the generator, as a `store` line is. The
 bridge compares it with the source.
@@ -804,4 +806,373 @@ cost f 0 | 1 ; part 1 one 1 ; total 1 1
 ```malformed
 obligation 1 ; goal 0 ; rule R1 1
 cost f 5000 | 1 ; part 1 one ; total 1 1
+```
+
+## 7. Lower blocks
+
+A lower block says that a run of a function takes **at least** a number of steps. It has the lines of section 5 and its own HEAD. What is not said here is as in section 5.
+
+```
+BLOCK = ... | LHEAD LPART LPART* TOTAL
+LHEAD = "cost min " NAME (" " NAME)* " | " LIN
+LPART = "part " NAT " zero"
+      | "part " NAT " one"
+      | "part " NAT " seq " NAT " " NAT
+      | "part " NAT " alt " NAT " " NAT " " NAT " " NAT " | " LIN
+      | "part " NAT " iter " NAT " " NAME " " NAT " " NAT " | " LIN
+      | "part " NAT " call " NAME " " NAT " " NAT (" | " LIN)* " | " LIN
+```
+
+A line that begins with `cost min ` and has a NAME, not a NAT, as its next word is an LHEAD. So `cost min 0 a | 1` is a HEAD of section 5 for a function with the name `min`, and
+`cost min min a | 1` is an LHEAD for it. The first NAME after `min` is F, the others are the parameters. There is no DEPTH. The parts `loop` and `self` do not stand in a lower block.
+
+A block with a HEAD of section 5 is called an upper block here.
+
+The block says: a run of F that starts with its `requires` true **and returns** takes at least LIN steps, the last LIN of LHEAD. A run that ends with a trap, a failed contract or an
+exit of the program is not meant. That the parts describe the program is a claim of the generator, as in section 5.
+
+### 7.1 The value U of a part
+
+| Part | U | Condition, besides 5.3 and 5.4 |
+|---|---|---|
+| `zero` | 0 | |
+| `one` | 1 | |
+| `seq A B` | U(A) + U(B) | |
+| `alt A B O1 O2 | L` | L | goal(O1) = U(A) - L; goal(O2) = U(B) - L. O1 and O2 are closed |
+| `iter A V O1 O2 | L` | 1 + L * (U(A) + 1) | V as in 5.1. goal(O1) = L, and O1 is closed. goal(O2) = V - L |
+| `call G O1 O2 | A1 ... | L` | L | G is not F, and an earlier **lower** block of the file is about G. The number of arguments is the number of parameters of G. goal(O1) = C - L, with C the clause of G where the arguments stand for the parameters. goal(O2) = L, and O2 is closed |
+
+At `total A O`: goal(O) = U(A) - LIN. O is closed.
+
+- `iter`: V is the number of completed iterations when the loop is left. O2 is about the state in which the loop is left, so its hyps are the facts there. It says that no run leaves the loop
+  with fewer than L iterations.
+- A function that is called and has no lower block counts 0: the generator writes no part for it, or `zero`.
+
+Why L >= 0 is asked of `iter`: with a body that takes at least u steps and k >= L iterations, a run takes at least 1 + k * (u + 1). When u + 1 >= 0 this is at least 1 + L * (u + 1). When
+u + 1 < 0, L >= 0 makes L * (u + 1) <= 0, and a run takes at least 1 step. So the L of an `alt` needs no condition of this kind. For `call` the condition is asked although the claim is true
+without it: a claimed value below 0 is a mistake of the generator or of the clause.
+
+Why closed: an `iter` or an `alt` inside a loop is used for every iteration, and its value goes into the sum of the function. The value must be right for the parameters at entry, not only
+for the state at that place.
+
+### 7.2 Upper and lower blocks together
+
+- A function may have one upper and one lower block, in any order. "F is not the name of an earlier block" of 5.4 is asked among the blocks of the same kind.
+- A `call` in an upper block needs an upper block of G, a `call` in a lower block a lower one. A block of the other kind is as no block: refused.
+- The V of an `iter` is new in its own block. The other block of F may use the same names.
+- The limits of 5.4 count both kinds together.
+
+### 7.3 Verdicts and output
+
+As in 5.5. The line of an accepted lower block is `bound ` and the rest of the LHEAD line, so it begins with `bound min F`. In the message for a block that is not shown, F is the function,
+not the word `min`.
+
+Malformed: a number among the names of LHEAD, an LHEAD without F, a part `loop` or `self` in a lower block.
+
+### 7.4 Accepted
+
+```accepted
+obligation 1 ; goal 0 ; rule R1 1
+cost min f | 1 ; part 1 one ; total 1 1
+```
+A clause that is smaller than needed, also below 0.
+```accepted
+obligation 1 ; goal 2 ; rule R1 1
+cost min f | -1 ; part 1 one ; total 1 1
+```
+`if` with one step in the first branch and two in the other: the smaller one counts.
+```accepted
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; goal 1 ; rule R1 1
+cost min f a#0 | 2 ; part 1 one ; part 2 one ; part 3 one ; part 4 one ; part 5 seq 3 4 ; part 6 alt 2 5 1 2 | 1 ; part 7 seq 1 6 ; total 7 1
+```
+`if` without `else`.
+```accepted
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; goal 1 ; rule R1 1
+cost min f | 1 ; part 1 one ; part 2 one ; part 3 zero ; part 4 alt 2 3 2 1 | 0 ; part 5 seq 1 4 ; total 5 1
+```
+The sum of B.5.1: i counts from 0 to n, so the loop is left with k = i and i >= n.
+```accepted
+obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp inv -1*i#4 1*k#5 ; hyp guard 1*i#4 -1*n#0 ; goal 1*k#5 -1*n#0 ; rule R1 1 1 1
+obligation 3 ; hyp req 1*n#0 ; goal 0 ; rule R1 0 1
+cost min sum n#0 | 3*n#0 4 ; part 1 one ; part 2 one ; part 3 seq 1 2 ; part 4 one ; part 5 one ; part 6 seq 4 5 ; part 7 iter 6 k#5 1 2 | 1*n#0 ; part 8 seq 3 7 ; part 9 one ; part 10 seq 8 9 ; total 10 3
+```
+From 2 to n: n - 2 iterations.
+```accepted
+obligation 1 ; hyp req 1*n#0 -2 ; goal 1*n#0 -2 ; rule R1 1 1
+obligation 2 ; hyp inv -1*i#4 1*k#5 2 ; hyp guard 1*i#4 -1*n#0 ; goal 1*k#5 -1*n#0 2 ; rule R1 1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+cost min f n#0 | 2*n#0 -3 ; part 1 one ; part 2 iter 1 k#5 1 2 | 1*n#0 -2 ; total 2 3
+```
+Two nested loops.
+```accepted
+mono mono$3$n#0$n#0 n#0 n#0
+obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp guard 1*k#1 -1*n#0 ; goal 1*k#1 -1*n#0 ; rule R1 1 1
+obligation 3 ; hyp guard -1*n#0 1*q#2 ; goal -1*n#0 1*q#2 ; rule R1 1 1
+obligation 4 ; goal 0 ; rule R1 1
+cost min f n#0 | 2*mono$3$n#0$n#0 2*n#0 1 ; part 1 one ; part 2 iter 1 q#2 1 3 | 1*n#0 ; part 3 iter 2 k#1 1 2 | 1*n#0 ; total 3 4
+```
+A call: the clause of g is 3 * m + 1, so at 2 * n + 1 it is 6 * n + 4.
+```accepted
+obligation 1 ; hyp req 1*m#0 ; goal 1*m#0 ; rule R1 1 1
+obligation 2 ; hyp inv 1*k#5 -1*m#0 ; goal 1*k#5 -1*m#0 ; rule R1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+obligation 4 ; hyp req 1*n#0 ; goal 6*n#0 4 ; rule R1 1 1
+cost min g m#0 | 3*m#0 1 ; part 1 one ; part 2 one ; part 3 seq 1 2 ; part 4 iter 3 k#5 1 2 | 1*m#0 ; total 4 3
+cost min f n#0 | 6*n#0 5 ; part 1 one ; part 2 call g 3 4 | 2*n#0 1 | 6*n#0 4 ; part 3 seq 1 2 ; total 3 3
+```
+A call in a loop: the argument i is not closed; i >= 0 gives a value that is right for every iteration.
+```accepted
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; hyp req 1*m#0 ; goal 1*m#0 ; rule R1 1 1
+obligation 3 ; hyp inv 1*k#5 -1*m#0 ; goal 1*k#5 -1*m#0 ; rule R1 1 1
+obligation 4 ; hyp inv 1*i#1 ; goal 1*i#1 ; rule R1 1 1
+obligation 5 ; goal 1 ; rule R1 1
+obligation 6 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 7 ; hyp guard 1*k#2 -1*n#0 ; goal 1*k#2 -1*n#0 ; rule R1 1 1
+cost min g m#0 | 1*m#0 1 ; part 1 zero ; part 2 iter 1 k#5 2 3 | 1*m#0 ; total 2 1
+cost min f n#0 | 2*n#0 1 ; part 1 call g 4 5 | 1*i#1 | 1 ; part 2 iter 1 k#2 6 7 | 1*n#0 ; total 2 1
+```
+An upper and a lower block of one function, in both orders and with one name for V.
+```accepted
+obligation 1 ; goal 0 ; rule R1 1
+cost f 0 | 1 ; part 1 one ; total 1 1
+cost min f | 1 ; part 1 one ; total 1 1
+```
+```accepted
+obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp guard -1*k#5 1*n#0 -1 ; goal -1*k#5 1*n#0 -1 ; rule R1 1 1
+obligation 3 ; hyp guard 1*k#5 -1*n#0 ; goal 1*k#5 -1*n#0 ; rule R1 1 1
+obligation 4 ; goal 0 ; rule R1 1
+cost min f n#0 | 1*n#0 1 ; part 1 zero ; part 2 iter 1 k#5 1 3 | 1*n#0 ; total 2 4
+cost f 0 n#0 | 1*n#0 1 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*n#0 ; total 2 4
+```
+A function with the name `min`: an upper block and a lower one.
+```accepted
+obligation 1 ; goal 0 ; rule R1 1
+cost min 0 | 1 ; part 1 one ; total 1 1
+cost min min | 1 ; part 1 one ; total 1 1
+```
+The clause max(n - 1, 0) + 1 with 1 <= n: it is n - min(n - 1, 0).
+```accepted
+min m 1*n#0 -1 | 0
+obligation 1 ; hyp req 1*n#0 -1 ; goal 1*n#0 -1 ; rule R1 1 1
+obligation 2 ; hyp guard 1*k#5 -1*n#0 1 ; goal 1*k#5 -1*n#0 1 ; rule R1 1 1
+obligation 3 ; hyp req 1*n#0 -1 ; goal 1*m ; rule R17 min_eq_right 0 m
+cost min f n#0 | -1*m 1*n#0 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*n#0 -1 ; total 2 3
+```
+
+### 7.5 Refused
+
+The clause is 1 too large: the goal is false, is not the form of the table, or has the direction of an upper block.
+```refused
+obligation 1 ; goal -1 ; rule R1 1
+cost min f | 2 ; part 1 one ; total 1 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost min f | 2 ; part 1 one ; total 1 1
+```
+```refused
+obligation 1 ; goal 1 ; rule R1 1
+cost min f | 2 ; part 1 one ; total 1 1
+```
+An `alt` that takes the larger branch.
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; goal 1 ; rule R1 1
+cost min f | 2 ; part 1 one ; part 2 one ; part 3 one ; part 4 seq 2 3 ; part 5 alt 1 4 2 1 | 2 ; total 5 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; goal 1 ; rule R1 1
+cost min f | 2 ; part 1 one ; part 2 one ; part 3 one ; part 4 seq 2 3 ; part 5 alt 1 4 1 1 | 2 ; total 5 1
+```
+A branch that is not reached does not count: the goal of the `alt` rests on the state at the `if`.
+```refused
+obligation 1 ; hyp guard 1*n#0 -1 ; goal 1*n#0 -1 ; rule R1 1 1
+obligation 2 ; goal 0 ; rule R1 1
+cost min f n#0 | 1 ; part 1 zero ; part 2 zero ; part 3 alt 1 2 1 1 | -1*n#0 1 ; total 3 2
+```
+O2 of `iter`: the direction of an upper block; one iteration less than L; another name than V.
+```refused
+obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp guard -1*k#5 1*n#0 -1 ; goal -1*k#5 1*n#0 -1 ; rule R1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+cost min f n#0 | 1*n#0 1 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*n#0 ; total 2 3
+```
+```refused
+obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp guard 1*k#5 -1*n#0 1 ; goal 1*k#5 -1*n#0 1 ; rule R1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+cost min f n#0 | 1*n#0 1 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*n#0 ; total 2 3
+```
+```refused
+obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp guard 1*i#5 -1*n#0 ; goal 1*i#5 -1*n#0 ; rule R1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+cost min f n#0 | 1*n#0 1 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*n#0 ; total 2 3
+```
+O1 of `iter` rests on the state at the loop, or on an `ens` hyp.
+```refused
+obligation 1 ; hyp guard 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp guard 1*k#5 -1*n#0 ; goal 1*k#5 -1*n#0 ; rule R1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+cost min f n#0 | 1*n#0 1 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*n#0 ; total 2 3
+```
+```refused
+obligation 1 ; hyp ens 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp guard 1*k#5 -1*n#0 ; goal 1*k#5 -1*n#0 ; rule R1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+cost min f n#0 | 1*n#0 1 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*n#0 ; total 2 3
+```
+The `requires` allow n = 0 and the loop starts at 2: the number of iterations can be below 0.
+```refused
+obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 -2 ; rule R1 1 1
+obligation 2 ; hyp guard 1*k#5 -1*n#0 2 ; goal 1*k#5 -1*n#0 2 ; rule R1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+cost min f n#0 | 1*n#0 -1 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*n#0 -2 ; total 2 3
+```
+A form that is not closed: the bound of a loop, the clause.
+```refused
+obligation 1 ; hyp req 1*m#4 ; goal 1*m#4 ; rule R1 1 1
+obligation 2 ; hyp guard 1*k#5 -1*m#4 ; goal 1*k#5 -1*m#4 ; rule R1 1 1
+obligation 3 ; hyp req 1*m#4 ; goal 1*m#4 ; rule R1 1 1
+cost min f n#0 | 1 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*m#4 ; total 2 3
+```
+```refused
+obligation 1 ; hyp req 1*x ; goal 1*x ; rule R1 1 1
+cost min f n#0 | -1*x 1 ; part 1 one ; total 1 1
+```
+The total rests on a guard.
+```refused
+obligation 1 ; hyp guard 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+cost min f n#0 | -1*n#0 1 ; part 1 one ; total 1 1
+```
+A call in a lower block needs a lower block, one in an upper block an upper one.
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; goal 1 ; rule R1 1
+cost g 0 | 1 ; part 1 one ; total 1 1
+cost min f | 1 ; part 1 call g 1 2 | 1 ; total 1 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; goal 1 ; rule R1 1
+cost min g | 1 ; part 1 one ; total 1 1
+cost f 0 | 1 ; part 1 call g 1 2 | 1 ; total 1 1
+```
+A call: the value is more than the clause of g; the value is below 0; the number of arguments; G has a later block, or is F.
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; goal 2 ; rule R1 1
+cost min g | 1 ; part 1 one ; total 1 1
+cost min f | 2 ; part 1 call g 1 2 | 2 ; total 1 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; goal 2 ; rule R1 1
+cost min g | -1 ; part 1 one ; total 1 2
+cost min f | -1 ; part 1 call g 1 1 | -1 ; total 1 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; goal 1 ; rule R1 1
+cost min g m#0 | 1 ; part 1 one ; total 1 1
+cost min f | 1 ; part 1 call g 1 2 | 1 ; total 1 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; goal 1 ; rule R1 1
+cost min f | 1 ; part 1 call g 1 2 | 1 ; total 1 1
+cost min g | 1 ; part 1 one ; total 1 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+obligation 2 ; goal 1 ; rule R1 1
+cost min f | 1 ; part 1 call f 1 2 | 1 ; total 1 1
+```
+A part that is not used, a part that is used twice, the last part is not the total.
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost min f | 1 ; part 1 one ; part 2 one ; total 2 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost min f | 3 ; part 1 one ; part 2 one ; part 3 seq 1 2 ; part 4 seq 1 3 ; total 4 1
+```
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost min f | 1 ; part 1 one ; part 2 one ; part 3 seq 1 2 ; total 1 1
+```
+Two lower blocks about one function; an obligation of rule R4.
+```refused
+obligation 1 ; goal 0 ; rule R1 1
+cost min f | 1 ; part 1 one ; total 1 1
+cost min f | 1 ; part 1 one ; total 1 1
+```
+```refused
+obligation 1 ; hyp req 1*n#0 ; hyp guard 1*v ; hyp guard -1*v 2 ; goal 1*n#0 ; rule R1 1 0 0 1
+obligation 2 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R4 v 3 1
+cost min f n#0 | -1*n#0 1 ; part 1 one ; total 1 2
+```
+
+### 7.6 Malformed
+
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost min | 1 ; part 1 one ; total 1 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost min f 0 | 1 ; part 1 one ; total 1 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost min f n#0 0 | 1 ; part 1 one ; total 1 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost min f 1 ; part 1 one ; total 1 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+costmin f | 1 ; part 1 one ; total 1 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost min f n n | 1 ; part 1 one ; total 1 1
+```
+```malformed
+ilog2 l 1*n
+obligation 1 ; goal 0 ; rule R1 1
+cost min f l | 1 ; part 1 one ; total 1 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost min f | 1 ; part 1 one
+```
+The parts `loop` and `self`.
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost min f | 1 ; part 1 zero ; part 2 loop 1 0 ; total 2 1
+```
+```malformed
+obligation 1 ; goal 0 ; rule R1 1
+cost min f | 0 ; part 1 self ; total 1 1
+```
+V is a parameter; two loops with one counter.
+```malformed
+obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; goal 0 ; rule R1 1
+cost min f n#0 | 1*n#0 1 ; part 1 zero ; part 2 iter 1 n#0 1 2 | 1*n#0 ; total 2 2
+```
+```malformed
+obligation 1 ; hyp req 1*n#0 ; goal 1*n#0 ; rule R1 1 1
+obligation 2 ; hyp guard 1*k#5 -1*n#0 ; goal 1*k#5 -1*n#0 ; rule R1 1 1
+obligation 3 ; goal 0 ; rule R1 1
+cost min f n#0 | 2*n#0 2 ; part 1 zero ; part 2 iter 1 k#5 1 2 | 1*n#0 ; part 3 zero ; part 4 iter 3 k#5 1 2 | 1*n#0 ; part 5 seq 2 4 ; total 5 3
 ```

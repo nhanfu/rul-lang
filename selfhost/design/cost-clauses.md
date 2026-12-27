@@ -64,7 +64,48 @@ a called function without `cost`, a circle of calls between two functions, more 
 With `@depth(N)`: the clause is at least N times the steps of the body without the call to itself, and these steps are a constant. N is the number of frames that `@depth` allows:
 a run with more frames ends with exit code 78, and the claim is about the steps until then.
 
-## 6. Not supported
+## 6. The clause `cost_min E`
+
+At most one, beside or without `cost`, with E as in section 2. Claim: a run that starts with the `requires` true **and returns** takes at least E steps. A run that ends with a trap, a failed
+contract or `sys_exit` is not meant. The certificate is section 7 of `cost-format.md`.
+
+| Text | Lower count |
+|---|---|
+| a statement | 1, plus the lower counts of the calls in it |
+| `if`, `switch` | 1, plus the calls in the condition, plus the **smallest** branch (0 without `else`) |
+| `while i < n @bound(N) { A }` that starts with i = c | the calls in the condition, plus 1, plus (n - c) * (the calls in the condition, plus A, plus 1) |
+| a call `g(X, ...)` | the `cost_min` of g at the values of the arguments, or 0 when g has none, plus the calls in the arguments |
+
+The loop has no `iterations` clause for this: the generator counts by itself. It asks that
+
+- the test is `i < n`, i is a variable with a constant value c before the loop, and n is a parameter, a constant, a number or a variable;
+- the body adds 1 to i once, as a statement of its own at the top of the body, and changes neither i nor n elsewhere;
+- the `requires` give c <= n, and n - c fits `@bound(N)`. Without the second, every run could trap, and the claim would say nothing.
+
+Refused in a function with `cost_min`: every other loop, `break`, `continue`, a `return` that is not the last statement on its path, a call to itself, and what section 5 refuses (a missing
+`cost_min` of a called function is allowed). When n is not over the parameters, the generator takes a lower bound over the parameters from the facts it knows there.
+
+```
+fn sum(n: i64) -> i64
+  requires 0 <= n && n <= 1000
+  cost_min 3 * n + 4
+{
+  var s = 0
+  var i = 0
+  while i < n @bound(1000) {
+    s += a[i]
+    i += 1
+  }
+  return s
+}
+```
+
+Examples: `selfhost/cost/min/`, `selfhost/cost/sort/ok_bubble_min.rux`, `selfhost/cost/sort/ok_counting_min.rux`.
+
+## 7. Not supported
+
+- A clause with a product inside `math::min` or `math::max` may be refused with the place `head`, also when it is right: the generator does not write the line of that product. This holds
+  for `cost` and `cost_min`, and is older than `cost_min`. In 600 random programs 68 right `cost_min` clauses were refused, for this reason or because no proof was found.
 
 - A right clause may be refused: the generator tries a fixed order of cases for `math::max`. In 400 random programs with three nested loops about 6 of 100 right clauses are refused.
   A clause that is too small is never accepted.

@@ -12,6 +12,9 @@ RUX = os.path.join(ROOT, "selfhost", "build", "rux")
 KERNEL = os.path.join(ROOT, "selfhost", "build", "oblig")
 CHECK = os.path.join(ROOT, "selfhost", "crosskernel", "check.py")
 BRIDGE = os.path.join(ROOT, "selfhost", "crosskernel", "bridge_cost.py")
+sys.path.insert(0, HERE)
+import interpret
+
 COUNTER = os.path.join(HERE, "interpret.py")
 STEP = re.compile(r"\s+(let |var |return|break|continue|[a-z]\w*(\[[^]]*\])? [-+*]?= |[a-z]\w*\().*[^{]\Z")
 
@@ -43,7 +46,7 @@ def shorter(text):
     for number, line in enumerate(lines):
         if line.startswith(("fn ", "entry ")):
             costed = body = False
-        costed = costed or line.startswith("  cost ")
+        costed = costed or line.startswith(("  cost ", "  cost_min "))
         body = body or line == "{"
         if costed and body and STEP.match(line):
             yield number, "\n".join(lines[:number] + lines[number + 1:])
@@ -61,9 +64,13 @@ def arms(text):
 
 def other_calls(text):
     lines = text.split("\n")
-    blocks = [line.split()[1] for line in lines if line.startswith("cost ")]
+    heads = [("cost min " if line.startswith("cost min ") else "cost ", line) for line in lines if line.startswith("cost ")]
+    names = {kind: [line[len(kind):].split(" ")[0] for other, line in heads if other == kind] for kind, line in heads}
+    blocks = []
     for number, line in enumerate(lines):
         words = line.split(" ")
+        if words[0] == "cost":
+            blocks = names["cost min " if line.startswith("cost min ") else "cost "]
         if words[0] != "part" or words[2] != "call":
             continue
         changes = [" ".join(words[:3] + [name] + words[4:]) for name in blocks if name != words[3]]
@@ -114,7 +121,26 @@ def one(name):
     return faults, count
 
 
+def worst():
+    with open(os.path.join(HERE, "sort", "worst.txt")) as f:
+        rows = [line.split() for line in f]
+    faults, tight = [], 0
+    for name, size, order, steps in rows:
+        with open(os.path.join(HERE, "sort", name + ".rux")) as f:
+            program = interpret.Program(f.read())
+        values = [int(value) for value in order.split(",")]
+        got = interpret.run(program, name.partition("_")[2], (int(size),), {"a": values})
+        if got.steps != int(steps) or got.clause is None or got.steps > got.clause:
+            faults.append("%s at size %s: %d steps, not %s, and the clause is %s" % (name, size, got.steps, steps, got.clause))
+        tight += got.steps == got.clause
+    print("named inputs: runs=%d reach the clause=%d fail=%d" % (len(rows), tight, len(faults)))
+    return faults
+
+
 def main():
+    named = worst()
+    for fault in named:
+        print("FAIL " + fault)
     with open(os.path.join(HERE, "cases.txt")) as f:
         names = [line.split(" ")[0] for line in f if line.split(" ")[1].strip().isdigit()]
     names = [name for name in names if not name.startswith("ghost/")]
@@ -128,7 +154,7 @@ def main():
                 totals[key] += count[key]
     print("cost bounds: programs=%d bridged=%d counted=%d caught: certificate with a step less=%d source with a step less=%d another call=%d fail=%d"
           % (len(names), totals["blocks"], totals["runs"], totals["fewer"], totals["more"], totals["calls"], bad))
-    return 1 if bad or not totals["fewer"] else 0
+    return 1 if bad or named or not totals["fewer"] else 0
 
 
 if __name__ == "__main__":

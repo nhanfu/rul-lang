@@ -123,10 +123,11 @@ class Obligation:
 
 class Block:
     def __init__(self, *head):
-        (self.name, self.depth, self.parameters, self.clause), self.parts, self.counters = head, [], set()
+        (self.least, self.name, self.depth, self.parameters, self.clause), self.parts, self.counters = head, [], set()
 
     def head(self):
-        return " ".join([self.name, str(self.depth), *self.parameters, "|", show(self.clause)])
+        start = ["min", self.name] if self.least else [self.name, str(self.depth)]
+        return " ".join([*start, *self.parameters, "|", show(self.clause)])
 
 
 class File:
@@ -198,8 +199,7 @@ class Reader:
         form(self.lines[-1] == "", "file.last-newline")
         self.lines.pop()
         while self.position < len(self.lines):
-            line = self.lines[self.position]
-            words = line.split(" ")
+            words = self.lines[self.position].split(" ")
             kind = words[0]
             if kind == "cost":
                 self.block(words[1:])
@@ -364,10 +364,13 @@ class Reader:
     def block(self, words):
         file = self.file
         limit(len(file.blocks) < BLOCK_LIMIT, "count.blocks")
+        least = words[:1] == ["min"] and any(map(NAME.match, words[1:2]))
+        if least:
+            words[:2] = words[1], "0"
         groups = [group.split(" ") for group in " ".join(words).split(" | ")]
         form(len(groups) == 2 and len(groups[0]) >= 2, "cost.words")
         name, depth, *parameters = groups[0]
-        block = Block(self.name(name), self.nat(depth), [self.name(word) for word in parameters], self.lin(groups[1]))
+        block = Block(least, self.name(name), self.nat(depth), [self.name(word) for word in parameters], self.lin(groups[1]))
         form(block.depth <= DEPTH_LIMIT, "cost.depth")
         form(len(set(parameters)) == len(parameters), "cost.parameter-once")
         form(not any(declared(file, word) for word in parameters), "cost.parameter-declared")
@@ -379,6 +382,7 @@ class Reader:
             limit(len(block.parts) < PART_LIMIT, "count.parts")
             number, kind, *words = groups[0] + [""] * (len(groups[0]) < 2)
             form(kind in SHAPES, "part.kind")
+            form(not least or kind not in ("loop", "self"), "part.upper-only")
             form(self.nat(number) == len(block.parts) + 1, "part.number")
             form(len(words) == len(SHAPES[kind]), "part.words")
             form(len(groups) - 1 == (kind in ("alt", "iter")) or kind == "call" and len(groups) >= 2, "part.forms")
@@ -1036,7 +1040,7 @@ class Counter:
         return ""
 
     def judge(self, block):
-        need(block.name not in self.clauses, "head.once")
+        need((block.least, block.name) not in self.clauses, "head.once")
         self.block, self.bounds, self.selfs, self.used = block, [None], [0], set()
         clause = self.closed_form(block.clause)
         for number, (kind, *words) in enumerate(block.parts, 1):
@@ -1050,13 +1054,16 @@ class Counter:
         if block.depth:
             need(not any(body), "total.constant")
             body = summed([(body, block.depth)])
-        self.shown(block.total[1], plus(clause, body, -1), True)
-        self.clauses[block.name] = clause, block.parameters
+        self.shown(block.total[1], self.margin(clause, body), True)
+        self.clauses[block.least, block.name] = clause, block.parameters
 
     def use(self, number):
         need(number not in self.used, "part.used")
         self.used.add(number)
         return self.bounds[number]
+
+    def margin(self, value, steps):
+        return plus(steps, value, -1) if self.block.least else plus(value, steps, -1)
 
     def closed_form(self, value):
         value = self.normal(value)
@@ -1088,8 +1095,8 @@ class Counter:
 
     def shape_alt(self, left, right, first, second, value):
         value = self.closed_form(value)
-        self.shown(first, plus(value, self.use(left), -1), True)
-        self.shown(second, plus(value, self.use(right), -1), True)
+        self.shown(first, self.margin(value, self.use(left)), True)
+        self.shown(second, self.margin(value, self.use(right)), True)
         return value, max(self.selfs[left], self.selfs[right])
 
     def repeated(self, body, count):
@@ -1102,15 +1109,16 @@ class Counter:
     def shape_iter(self, body, name, first, second, value):
         value = self.closed_form(value)
         self.shown(first, value, True)
-        self.shown(second, plus(plus(value, self.normal(variable(name)), -1), ONE, -1), False)
+        rest = self.margin(value, self.normal(variable(name)))
+        self.shown(second, rest if self.block.least else plus(rest, ONE, -1), False)
         return self.repeated(body, value)
 
     def shape_call(self, name, first, second, *forms):
-        need(name in self.clauses, "call.earlier-block")
-        (clause, parameters), (*arguments, value) = self.clauses[name], forms
+        need((self.block.least, name) in self.clauses, "call.earlier-block")
+        (clause, parameters), (*arguments, value) = self.clauses[self.block.least, name], forms
         need(len(arguments) == len(parameters), "call.arguments")
         value, images = self.closed_form(value), dict(zip(parameters, map(self.normal, arguments)))
-        self.shown(first, plus(value, self.placed(clause, images, {}), -1), False)
+        self.shown(first, self.margin(value, self.placed(clause, images, {})), False)
         self.shown(second, value, True)
         return value, 0
 
@@ -1145,21 +1153,13 @@ def printed(file):
 
 
 def assumed(file):
-    seen = {}
-    for item in file.obligations:
-        for tag, value in item.hyps:
-            if tag in LISTED_TAGS:
-                seen.setdefault((tag, value))
+    seen = dict.fromkeys(hyp for item in file.obligations for hyp in item.hyps if hyp[0] in LISTED_TAGS)
     return "".join("assume %s %s\n" % (tag, show(value)) for tag, value in seen)
 
 
 def explained(file):
-    blocks = []
-    for item in file.obligations:
-        if not item.accepted:
-            place, what, note, help_text = item.text
-            blocks.append("error: %s\n  --> %s\n   | %s\n   = help: %s\n" % (what, place, note, help_text))
-    return "".join(blocks)
+    texts = [item.text for item in file.obligations if not item.accepted]
+    return "".join("error: %s\n  --> %s\n   | %s\n   = help: %s\n" % (what, place, note, help_text) for place, what, note, help_text in texts)
 
 
 def check(data, only_print=False):

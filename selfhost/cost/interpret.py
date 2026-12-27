@@ -12,8 +12,8 @@ BINDING = {"||": 1, "&&": 2, "<": 3, "<=": 3, ">": 3, ">=": 3, "==": 3, "!=": 3,
            "*": 9, "/": 9, "%": 9}
 ASSIGNING = {"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="}
 RESERVED = {"let", "var", "if", "else", "while", "loop", "break", "continue", "return", "switch", "for", "lease", "call", "fn", "defer", "asm",
-            "requires", "ensures", "cost", "invariant", "iterations", "region", "const", "struct", "record", "spawn"}
-CLAUSES = ("requires", "ensures", "cost")
+            "requires", "ensures", "cost", "cost_min", "invariant", "iterations", "region", "const", "struct", "record", "spawn"}
+CLAUSES = ("requires", "ensures", "cost", "cost_min")
 LOW, HIGH = -2 ** 63, 2 ** 63 - 1
 FRAMES = 4096
 FUEL = 300000
@@ -21,7 +21,7 @@ RUNS = 1500
 SECONDS = 4
 
 Lexeme = collections.namedtuple("Lexeme", "kind text line")
-Outcome = collections.namedtuple("Outcome", "steps clause requires end")
+Outcome = collections.namedtuple("Outcome", "steps clause requires end least", defaults=(None,))
 
 
 class Unsupported(Exception):
@@ -71,6 +71,7 @@ class Routine:
         self.parameters = []
         self.requires = []
         self.cost = None
+        self.least = None
         self.depth = None
         self.body = None
         self.fault = None
@@ -324,7 +325,7 @@ class Program:
         names = {name: words[-1] + "::" + name for name in (*module.routines, *module.constants, *module.regions) if "::" not in name}
         for routine in module.routines.values():
             routine.name = names.get(routine.name, routine.name)
-            for field in ("requires", "cost", "depth", "body"):
+            for field in ("requires", "cost", "least", "depth", "body"):
                 setattr(routine, field, renamed(getattr(routine, field), names))
             self.routines[routine.name] = routine
         self.constants.update({names.get(name, name): renamed(value, names) for name, value in module.constants.items()})
@@ -359,7 +360,7 @@ class Program:
         if routine.name in self.routines:
             raise Unsupported("two functions named " + routine.name)
         self.routines[routine.name] = routine
-        routine.costed = any(lexeme.text == "cost" for lexeme in self.stream[start:self.at])
+        routine.costed = any(lexeme.text in ("cost", "cost_min") for lexeme in self.stream[start:self.at])
         try:
             self.head(parser, routine)
             routine.body = parser.body()
@@ -389,6 +390,10 @@ class Program:
                 raise Unsupported("two cost clauses")
             elif word == "cost":
                 routine.cost = parser.value()
+            elif word == "cost_min" and routine.least is not None:
+                raise Unsupported("two cost_min clauses")
+            elif word == "cost_min":
+                routine.least = parser.value()
             elif word == "requires":
                 routine.requires.append(parser.value())
             elif word == "ensures":
@@ -620,11 +625,13 @@ def run(source, function, arguments, contents=None, fuel=FUEL):
         raise Unsupported(routine.fault)
     machine = Machine(program, contents or {}, fuel)
     scope = dict(zip(routine.parameters, arguments))
-    clause = None
+    clause = least = None
     try:
         requires = machine.met(routine, arguments)
         if routine.cost is not None:
             clause = machine.exactly(routine.cost, scope)
+        if routine.least is not None:
+            least = machine.exactly(routine.least, scope)
     except Meaningless:
         requires = machine_requires(machine, routine, arguments)
     except Ended:
@@ -637,7 +644,7 @@ def run(source, function, arguments, contents=None, fuel=FUEL):
         end = str(reason)
     except Leave:
         raise Unsupported("a jump out of a function")
-    return Outcome(machine.steps, clause, True, end)
+    return Outcome(machine.steps, clause, True, end, least)
 
 
 def machine_requires(machine, routine, arguments):
@@ -656,7 +663,7 @@ def literals(value):
 
 
 def candidates(program, routine, chance):
-    found = literals([routine.requires, routine.cost, routine.body]) | {0, 1, 2}
+    found = literals([routine.requires, routine.cost, routine.least, routine.body]) | {0, 1, 2}
     close = sorted({sign * value + step for value in found if value <= 10 ** 7 for sign in (1, -1) for step in (-1, 0, 1)} | set(range(-3, 13)))
     if not routine.parameters:
         yield from itertools.repeat((), 20)
@@ -683,22 +690,45 @@ def filled(program, chance):
     return result
 
 
-def tried(program, routine, chance):
+def tried(program, routine, chance, lower):
     slacks, unclear, start = [], None, time.time()
     worst = None
     for count, arguments in enumerate(candidates(program, routine, chance)):
         if len(slacks) >= RUNS or count >= 40 * RUNS or time.time() - start > SECONDS:
             break
         got = run(program, routine.name, arguments, filled(program, chance))
-        if not got.requires:
+        if not got.requires or lower and isinstance(got.end, str):
             continue
-        if got.clause is None:
+        clause = got.least if lower else got.clause
+        if clause is None:
             unclear = arguments
             continue
-        slacks.append(got.clause - got.steps)
+        slacks.append(got.steps - clause if lower else clause - got.steps)
         if slacks[-1] == min(slacks):
-            worst = arguments, got
+            worst = arguments, got.steps, clause, got.end
     return slacks, worst, unclear
+
+
+def judged(program, routine, place, tight, lower):
+    try:
+        if routine.fault:
+            raise Unsupported(routine.fault)
+        slacks, worst, unclear = tried(program, routine, random.Random(routine.name), lower)
+    except (Unsupported, RecursionError) as fault:
+        print(place + "not run: %s" % fault)
+        return False
+    notes = ["the clause has no meaning at %s" % (unclear,)] if unclear is not None else []
+    if not slacks:
+        print(place + ", ".join(["not run: no arguments meet the requires"] + notes))
+        return False
+    if tight:
+        notes.append("the clause is reached" if 0 in slacks else "the clause is not reached")
+    what = "steps minus cost_min" if lower else "clause minus steps"
+    line = "%sruns=%d %s: largest=%d smallest=%d" % (place, len(slacks), what, max(slacks), min(slacks))
+    if min(slacks) < 0:
+        notes.append("FAIL %d steps and the clause is %d at %s, end: %s" % (*worst[1:3], worst[0], worst[3]))
+    print(", ".join([line] + notes))
+    return min(slacks) < 0
 
 
 def report(path, tight):
@@ -714,24 +744,9 @@ def report(path, tight):
         if not routine.costed:
             continue
         place = "%s: %s: " % (path, routine.name)
-        try:
-            if routine.fault:
-                raise Unsupported(routine.fault)
-            slacks, worst, unclear = tried(program, routine, random.Random(routine.name))
-        except (Unsupported, RecursionError) as fault:
-            print(place + "not run: %s" % fault)
-            continue
-        notes = ["the clause has no meaning at %s" % (unclear,)] if unclear is not None else []
-        if not slacks:
-            print(place + ", ".join(["not run: no arguments meet the requires"] + notes))
-            continue
-        if tight:
-            notes.append("the clause is reached" if 0 in slacks else "the clause is not reached")
-        line = "%sruns=%d clause minus steps: largest=%d smallest=%d" % (place, len(slacks), max(slacks), min(slacks))
-        if min(slacks) < 0:
-            failed = True
-            notes.append("FAIL %d steps and the clause is %d at %s, end: %s" % (worst[1].steps, worst[1].clause, worst[0], worst[1].end))
-        print(", ".join([line] + notes))
+        for lower in (False, True):
+            if (routine.least if lower else routine.cost) is not None or routine.fault and not lower:
+                failed |= judged(program, routine, place, tight, lower)
     return failed
 
 

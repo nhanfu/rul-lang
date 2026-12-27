@@ -23,7 +23,7 @@ def sumFile : File where
     ⟨0, [], [(.req, bound)], bound, .r1 [1, 1]⟩,
     ⟨0, [], [(.inv, ⟨[("i#4", 1), ("k#5", -1)], 0⟩), (.guard, ⟨[("i#4", -1), ("n#0", 1)], -1⟩)], left, .r1 [1, 1, 1]⟩,
     ⟨0, [], [(.req, bound)], ⟨[], 0⟩, .r1 [0, 1]⟩]
-  blocks := [sumBlock]
+  costs := [.upper sumBlock]
 
 def state (n m : Nat) : World where
   val x := if x = "n#0" then n else m

@@ -13,7 +13,8 @@ LEVEL = {sign: level for level, signs in enumerate(LEVELS) for sign in signs}
 ARITHMETIC = LEVEL["|"]
 FREE = re.compile(r"(len|truncate_\w+|%s)\Z" % "|".join(sorted(CONVERSIONS)))
 GHOST = {"math::min": 2, "math::max": 2, "math::ilog2": 1, "math::pow2": 1}
-HEAD_WORDS = ("requires", "ensures", "cost")
+HEAD_WORDS = ("requires", "ensures", "cost", "cost_min")
+BOUNDS = ("cost", "cost_min")
 LOOP_WORDS = ("iterations", "invariant")
 STATEMENTS = ("let", "var", "if", "switch", "while", "loop", "break", "continue", "return")
 WORDS = set(HEAD_WORDS + LOOP_WORDS + STATEMENTS) | {
@@ -50,8 +51,10 @@ class Node:
 
 
 class Reader:
-    def __init__(self, part, function):
-        self.part, self.function, self.position = part, function, 0
+    def __init__(self, part, function, least=False):
+        self.part, self.function, self.position, self.least = part, function, 0, least
+        self.values, self.written, self.places = {}, [], {}
+        self.nest, self.loops, self.returned = 0, 0, False
 
     def stop(self, what):
         raise NotBridged("line %d: %s" % (self.part[min(self.position, len(self.part)) - 1].line, what))
@@ -124,15 +127,19 @@ class Reader:
 
     def block(self):
         self.take("{")
+        self.nest += 1
         node = Node()
         while self.text() != "}":
             if self.text() == ";":
                 self.take()
             else:
+                if self.least and self.returned:
+                    raise Fault("a function with cost_min returns before its last statement")
                 node.add(self.statement())
                 if self.same_line() and self.text() not in (";", "}"):
                     self.stop("the text %s after a statement" % self.text())
         self.take("}")
+        self.nest -= 1
         return node
 
     def statement(self):
@@ -150,13 +157,37 @@ class Reader:
         target = self.primary()
         node = Node(1)
         changed = self.text() in CHANGES and self.same_line()
+        sign = self.text()
         if changed == (target[0] == "call"):
             self.stop("a statement that is not an assignment or a call")
         if changed:
             self.take()
             self.function.definitions.setdefault(target[1], []).append(None)
-            node.add(self.calls(self.expression()))
+            value = self.expression()
+            self.assign(target[1], value if sign == "=" else ("sign", sign[:-1], ("name", target[1]), value))
+            node.add(self.calls(value))
         return node.add(self.calls(target))
+
+    def assign(self, name, value):
+        self.values[name] = value
+        self.written.append((name, value))
+        self.places[name] = self.nest
+
+    def forget(self, start):
+        for name, value in self.written[start:]:
+            self.values[name] = None
+
+    def exact(self, name, condition, start, inner):
+        steps = [value for changed, value in inner if changed == name]
+        if (condition[:2] != ("sign", "<") or name is None or not self.fixed(start) or self.places.get(name) != self.nest + 1
+                or steps != [("sign", "+", ("name", name), ("number", 1))]):
+            raise Fault("a function with cost_min has a loop that does not count from a constant to a bound in steps of 1")
+        return name, ("sign", "-", condition[3], start)
+
+    def fixed(self, value):
+        if value and value[:2] == ("unary", "-"):
+            return self.fixed(value[2])
+        return bool(value) and (value[0] == "number" or value[0] == "name" and value[1] not in {*self.function.definitions, *self.function.parameters})
 
     def statement_let(self):
         name = self.name()
@@ -165,16 +196,21 @@ class Reader:
             self.name()
         self.take("=")
         self.function.definitions.setdefault(name, []).append(self.expression())
+        self.assign(name, self.function.definitions[name][-1])
         return Node(1).add(self.calls(self.function.definitions[name][-1]))
 
     statement_var = statement_let
 
     def statement_if(self):
         node = Node(1).add(self.calls(self.expression()))
+        start, before = len(self.written), self.returned
         first, second = self.block(), Node()
+        after, self.returned = self.returned, before
         if self.text() == "else":
             self.take()
             second = self.statement() if self.text() == "if" else self.block()
+        self.returned |= after
+        self.forget(start)
         node.kids["alt"].append((first, second))
         return node
 
@@ -196,8 +232,10 @@ class Reader:
     def statement_switch(self):
         node = Node(1).add(self.calls(self.expression()))
         arms, other = [], None
+        start, before, after = len(self.written), self.returned, False
         self.take("{")
         while self.text() != "}":
+            self.returned = before
             if other is not None:
                 self.stop("an arm after else")
             last = self.text() == "else"
@@ -207,11 +245,14 @@ class Reader:
                 self.label()
             self.take("=>")
             body = self.block()
+            after |= self.returned
             if last:
                 other = body
             else:
                 arms.append(body)
         self.take("}")
+        self.returned = before or after
+        self.forget(start)
         rest = other or Node()
         for arm in reversed(arms):
             choice = Node()
@@ -243,13 +284,24 @@ class Reader:
             self.stop("a loop without @bound")
         outer = self.calls(condition)
         before = {name: len(values) for name, values in self.function.definitions.items()}
+        name = condition[2][1] if condition[0] == "sign" and condition[2][0] == "name" else None
+        first, start = len(self.written), self.values.get(name)
+        self.loops += 1
         inner = self.calls(condition).add(self.block())
-        if count and any("('name', '%s')" % name in repr(count) for name, values in self.function.definitions.items() if len(values) > before.get(name, 0)):
+        self.loops -= 1
+        if self.least:
+            count = self.exact(name, condition, start, self.written[first:])
+        self.forget(first)
+        if count and any("('name', '%s')" % name in repr(count[1]) for name, values in self.function.definitions.items() if len(values) > before.get(name, 0)):
+            if self.least:
+                raise Fault("a loop changes its bound")
             self.stop("the loop changes a variable in the bound of its iterations")
         outer.kids["iter" if count else "loop"].append((*count, inner) if count else (bound, inner))
         return outer
 
     def statement_break(self):
+        if self.least:
+            raise Fault("a function with cost_min leaves a loop early")
         if self.same_line() and self.part[self.position].kind == "label":
             self.take()
         if self.same_line() and self.text() == "if":
@@ -260,6 +312,9 @@ class Reader:
     statement_continue = statement_break
 
     def statement_return(self):
+        if self.least and self.loops:
+            raise Fault("a function with cost_min returns in a loop")
+        self.returned = True
         if self.same_line() and self.text() not in ("}", ";"):
             return Node(1).add(self.calls(self.expression()))
         return Node(1)
@@ -350,8 +405,9 @@ class Source:
         except NotBridged as reason:
             function.fault = function.fault or str(reason)
         while reader.text() not in ("{", None):
-            if reader.take().text == "cost":
-                function.clauses["cost"].append(None)
+            word = reader.take().text
+            if word in BOUNDS:
+                function.clauses[word].append(None)
         first, depth = reader.position, 0
         while reader.text() is not None:
             word = reader.take().text
@@ -511,14 +567,16 @@ class Bridge:
     def __init__(self, source, function, file, block):
         self.source, self.function, self.file, self.block = source, function, file, block
         self.unclear, self.trusted = None, set()
+        self.word = BOUNDS[block.least]
 
     def run(self):
         function = self.function
-        if set(function.types) - {"i64", "u8"} or len(function.clauses["cost"]) != 1:
+        if set(function.types) - {"i64", "u8"} or len(function.clauses[self.word]) != 1:
             raise NotBridged("more than one cost clause, or a parameter that is not i64 or u8")
         if any(short in GHOST for module, short in self.source.functions) or "math" in self.source.modules:
             raise NotBridged("a function of the program may have the name of a ghost function")
-        reader = Reader(function.body, function)
+        function.definitions = {}
+        reader = Reader(function.body, function, self.block.least)
         tree = reader.block()
         if set(function.definitions) & set(function.parameters):
             raise NotBridged("a parameter that is changed or hidden")
@@ -527,12 +585,12 @@ class Bridge:
         if [base for base, mark, version in got] != function.parameters or not all(version.isdigit() for base, mark, version in got):
             raise Fault("the parameters are `%s` in the source and `%s` in the certificate" % (
                 " ".join(function.parameters), " ".join(self.block.parameters)))
-        depth = number(self.source, function, function.depth)
+        depth = 0 if self.block.least else number(self.source, function, function.depth)
         if depth != self.block.depth:
             raise Fault("@depth is %d in the source and %d in the certificate" % (depth, self.block.depth))
         written = self.certificate_tree()
         self.points = list(self.samples())
-        verdict = self.compared(function.clauses["cost"][0], self.block.clause, True)
+        verdict = self.compared(function.clauses[self.word][0], self.block.clause, True)
         if verdict != "same":
             raise (Fault if verdict == "differs" else NotBridged)("the clause: its value in the certificate " + verdict)
         reason = self.difference(tree, written)
@@ -549,6 +607,10 @@ class Bridge:
             called = self.source.functions.get((module if mark else self.function.module, short))
             if called is None or called.fault == "a foreign function":
                 raise NotBridged("a call to " + name)
+            if self.block.least and called is self.function:
+                raise Fault("a function with cost_min calls itself")
+            if self.block.least and not called.clauses["cost_min"]:
+                continue
             if called is self.function:
                 node.kids["self"].append(())
             else:
@@ -679,7 +741,7 @@ class Bridge:
 
     def counted(self, name):
         called = next(function for function in self.source.functions.values() if function.block_name() == name)
-        clause = repr(called.clauses["cost"])
+        clause = repr(called.clauses[self.word])
         return {place for place, parameter in enumerate(called.parameters, 1) if "('name', '%s')" % parameter in clause}
 
     def readable(self, form):
@@ -721,12 +783,12 @@ def results(path, certificate):
         file, fault = check.File(), "the certificate cannot be read: %s" % stop.condition
     blocks = collections.defaultdict(list)
     for block in file.blocks:
-        blocks[block.name].append(block)
-    for function in source.functions.values():
-        if not function.clauses["cost"]:
+        blocks[block.least, block.name].append(block)
+    for function, least in [(function, least) for function in source.functions.values() for least in (False, True)]:
+        if not function.clauses[BOUNDS[least]]:
             continue
-        name = function.block_name()
-        found = blocks.pop(name, [])
+        name = "min " * least + function.block_name()
+        found = blocks.pop((least, function.block_name()), [])
         if function.module and not found:
             continue
         try:
@@ -742,7 +804,7 @@ def results(path, certificate):
             yield name, "not bridged: %s" % (reason or "the text is nested too deep")
         except Fault as reason:
             yield name, "FAIL %s" % reason
-    for name in blocks:
+    for least, name in blocks:
         module = name.rpartition("$")[0]
         yield name, "not bridged: the module %s was not found" % module if module in source.missing else "FAIL no function with this cost clause in the source"
 

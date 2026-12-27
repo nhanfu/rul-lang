@@ -75,13 +75,14 @@ theorem shown_closed_sound {F : File} (valid : AllValid F) {B : Block} {s t : Ta
   obtain ⟨h, hh, hn, rfl⟩ := mem_given.1 hf
   exact required o ho h hh ((tags h hh).resolve_right hn.2)
 
-structure Priced (F : File) (s : Table) (G : Block) (clause : Poly) : Prop where
-  found : F.block? G.name = some G
-  costs : Costs F G
+structure Priced (F : File) (find : Name → Option Block) (Claim : Block → Prop) (s : Table) (G : Block)
+    (clause : Poly) : Prop where
+  found : find G.name = some G
+  costs : Claim G
   worth : ∀ w ν, Fits F w → Models s w ν → Proof.worth ν clause = eval w.val G.clause
 
-theorem Priced.after {F : File} {s t : Table} {G : Block} {clause : Poly} (h : Priced F s G clause) (e : Extends s t) :
-    Priced F t G clause := ⟨h.found, h.costs, fun w ν hw hν => h.worth w ν hw (hν.before e)⟩
+theorem Priced.after {F : File} {find : Name → Option Block} {Claim : Block → Prop} {s t : Table} {G : Block}
+    {clause : Poly} (h : Priced F find Claim s G clause) (e : Extends s t) : Priced F find Claim t G clause := ⟨h.found, h.costs, fun w ν hw hν => h.worth w ν hw (hν.before e)⟩
 
 def Explained (F : File) (B : Block) (s : Table) (all : Array Measure) (k : Nat) (m : Measure) : Shape → Prop
   | .zero => m.selfs = 0 ∧ ∀ ν, worth ν m.steps = 0
@@ -174,7 +175,7 @@ theorem got_lt {α : Type} {l : Array α} {i : Nat} {x : α} (h : l[i]? = some x
 
 theorem measured_sound {F : File} (valid : AllValid F) {earlier : Clauses} {B : Block} {s t : Table}
     {done : Array Measure} {shape : Shape} {m : Measure} (hs : Good F s)
-    (known : ∀ e ∈ earlier, Priced F s e.1 e.2)
+    (known : ∀ e ∈ earlier, Priced F F.block? (Costs F) s e.1 e.2)
     (h : measured F F.obligations.toArray earlier B s done shape = some (t, m)) :
     Extends s t ∧ Good F t ∧ Explained F B t done done.size m shape := by
   cases shape with
@@ -264,12 +265,21 @@ theorem measured_sound {F : File} (valid : AllValid F) {earlier : Clauses} {B : 
       priced.worth e κ enters.entry.fits (hκ.before (m1.extends_.trans late))] at key
     dsimp only at key ⊢; omega
 
-theorem measure_sound {F : File} (valid : AllValid F) {earlier : Clauses} {B : Block} (rest : List Shape)
-    (s t : Table) (done all : Array Measure) (hs : Good F s) (known : ∀ e ∈ earlier, Priced F s e.1 e.2)
-    (h : measureFrom F F.obligations.toArray earlier B rest s done = .ok (t, all)) :
+structure Explains (F : File) (measure : Weigh) (Known : Table → Prop)
+    (Means : Table → Array Measure → Nat → Measure → Shape → Prop) : Prop where
+  after : ∀ {s t : Table} {all more : Array Measure} {k : Nat} {m : Measure} {shape : Shape}, Means s all k m shape →
+    Extends s t → (∀ (i : Nat) (x : Measure), all[i]? = some x → more[i]? = some x) → Means t more k m shape
+  known : ∀ {s t : Table}, Known s → Extends s t → Known t
+  sound : ∀ {s t : Table} {done : Array Measure} {shape : Shape} {m : Measure}, Good F s → Known s →
+    measure s done shape = some (t, m) → Extends s t ∧ Good F t ∧ Means t done done.size m shape
+
+theorem measure_sound {F : File} {measure : Weigh} {Known : Table → Prop}
+    {Means : Table → Array Measure → Nat → Measure → Shape → Prop} (x : Explains F measure Known Means)
+    (rest : List Shape) (s t : Table) (done all : Array Measure) (hs : Good F s) (known : Known s)
+    (h : measureFrom measure rest s done = .ok (t, all)) :
     Extends s t ∧ Good F t ∧ (∀ (i : Nat) (m : Measure), done[i]? = some m → all[i]? = some m) ∧
       ∀ (i : Nat) (shape : Shape), rest[i]? = some shape →
-        ∃ m, all[done.size + i]? = some m ∧ Explained F B t all (done.size + i) m shape := by
+        ∃ m, all[done.size + i]? = some m ∧ Means t all (done.size + i) m shape := by
   induction rest generalizing s done with
   | nil =>
     simp only [measureFrom, Except.ok.injEq, Prod.mk.injEq] at h
@@ -281,8 +291,8 @@ theorem measure_sound {F : File} (valid : AllValid F) {earlier : Clauses} {B : B
     swap
     · simp at h
     rename_i s1 m h1
-    obtain ⟨e1, g1, x1⟩ := measured_sound valid hs known h1
-    obtain ⟨e2, g2, keep, parts⟩ := ih s1 (done.push m) g1 (fun e he => (known e he).after e1) h
+    obtain ⟨e1, g1, x1⟩ := x.sound hs known h1
+    obtain ⟨e2, g2, keep, parts⟩ := ih s1 (done.push m) g1 (x.known known e1) h
     have grow : ∀ (i : Nat) (x : Measure), done[i]? = some x → all[i]? = some x := by
       intro i x hx
       apply keep
@@ -294,7 +304,7 @@ theorem measure_sound {F : File} (valid : AllValid F) {earlier : Clauses} {B : B
     | zero =>
       simp only [List.getElem?_cons_zero, Option.some.injEq] at hi
       subst hi
-      exact ⟨m, keep _ _ (by simp), x1.after e2 grow⟩
+      exact ⟨m, keep _ _ (by simp), x.after x1 e2 grow⟩
     | succ i =>
       simp only [List.getElem?_cons_succ] at hi
       have := parts i shape' hi
@@ -517,9 +527,8 @@ theorem total_sound (valid : AllValid F) {t : Table} (hs : Good F s)
   · rw [← capped_some hb, worth_scale] at key
     rw [ite_eq_right hd]; omega
 
-theorem measure_size {earlier : Clauses} (rest : List Shape) (s t : Table) (done all : Array Measure)
-    (h : measureFrom F F.obligations.toArray earlier B rest s done = .ok (t, all)) :
-    all.size = done.size + rest.length := by
+theorem measure_size {measure : Weigh} (rest : List Shape) (s t : Table) (done all : Array Measure)
+    (h : measureFrom measure rest s done = .ok (t, all)) : all.size = done.size + rest.length := by
   induction rest generalizing s done with
   | nil =>
     simp only [measureFrom, Except.ok.injEq, Prod.mk.injEq] at h
@@ -531,11 +540,21 @@ theorem measure_size {earlier : Clauses} (rest : List Shape) (s t : Table) (done
     · rw [ih _ _ h, Array.size_push, List.length_cons]; omega
     · simp at h
 
-theorem block_sound (valid : AllValid F) {earlier : Clauses} {t : Table} (hs : Good F s)
-    (known : ∀ e ∈ earlier, Priced F s e.1 e.2)
-    (h : countBlock F F.obligations.toArray earlier s B = .ok (t, clause)) :
-    Extends s t ∧ Good F t ∧ (∀ e ∈ earlier, e.1.name ≠ B.name) ∧ Costs F B ∧
-      ∀ w ν, Fits F w → Models t w ν → worth ν clause = eval w.val B.clause := by
+structure Read (F : File) (B : Block) (total : Table → Poly → Array Measure → Option Table)
+    (Means : Table → Array Measure → Nat → Measure → Shape → Prop) (s t u : Table) (clause : Poly)
+    (all : Array Measure) : Prop where
+  before : Extends s t
+  good : Good F t
+  worth : ∀ w ν, Fits F w → Models t w ν → Proof.worth ν clause = eval w.val B.clause
+  parts : ∀ (i : Nat) (shape : Shape), B.parts[i]? = some shape → ∃ m, all[i]? = some m ∧ Means t all i m shape
+  size : ∀ (i : Nat) (m : Measure), all[i]? = some m → ∃ shape, B.parts[i]? = some shape
+  total : total t clause all = some u
+
+theorem block_read {measure : Weigh} {total : Table → Poly → Array Measure → Option Table} {Known : Table → Prop}
+    {Means : Table → Array Measure → Nat → Measure → Shape → Prop} (x : Explains F measure Known Means)
+    {earlier : Clauses} {t : Table} (hs : Good F s) (known : Known s)
+    (h : countBlock F measure total earlier s B = .ok (t, clause)) :
+    (∀ e ∈ earlier, e.1.name ≠ B.name) ∧ ∃ s2 all, Read F B total Means s s2 t clause all := by
   unfold countBlock at h
   split at h
   · simp at h
@@ -558,58 +577,38 @@ theorem block_sound (valid : AllValid F) {earlier : Clauses} {t : Table} (hs : G
   · simp at h
   simp only [Except.ok.injEq, Prod.mk.injEq] at h
   obtain ⟨rfl, rfl⟩ := h
-  obtain ⟨e2, g2, _, parts⟩ := measure_sound valid _ _ _ _ _ m1.good (fun e he => (known e he).after m1.extends_) h2
+  obtain ⟨e2, g2, _, parts⟩ := measure_sound x _ _ _ _ _ m1.good (x.known known m1.extends_) h2
   have size := measure_size _ _ _ _ _ h2
-  obtain ⟨e3, g3, m, h4, h5, h6, h7⟩ := total_sound valid g2 h3
-  have value : ∀ w ν, Fits F w → Models s3 w ν → worth ν c = eval w.val B.clause :=
-    fun w ν hw hν => m1.worth w ν hw (hν.before (e2.trans e3))
-  refine ⟨(m1.extends_.trans e2).trans e3, g3, fresh, ?_, value⟩
-  refine weighed_costs (s := s3) (all := all) (m := m) ⟨g3.sorted, ?_, ?_, h4, h5, h6, h7⟩ value
+  refine ⟨fresh, s2, all, m1.extends_.trans e2, g2, fun w ν hw hν => m1.worth w ν hw (hν.before e2), ?_, ?_, h3⟩
   · intro i shape hi
-    obtain ⟨x, hx, he⟩ := parts i shape hi
-    simp only [List.size_toArray, List.length_nil, Nat.zero_add] at hx he
-    exact ⟨x, hx, he.after e3 fun _ _ h => h⟩
-  · intro i x hx
-    have := got_lt hx
+    obtain ⟨m, hm, he⟩ := parts i shape hi
+    simp only [List.size_toArray, List.length_nil, Nat.zero_add] at hm he
+    exact ⟨m, hm, he⟩
+  · intro i m hm
+    have := got_lt hm
     simp only [List.size_toArray, List.length_nil, Nat.zero_add] at size
     exact ⟨B.parts[i], List.getElem?_eq_getElem (by omega)⟩
 
-theorem count_sound (valid : AllValid F) (rest before : List Block) (earlier : Clauses) (s : Table)
-    (split : F.blocks = before ++ rest) (hs : Good F s) (known : ∀ e ∈ earlier, Priced F s e.1 e.2)
-    (names : ∀ G ∈ before, ∃ e ∈ earlier, e.1.name = G.name)
-    (h : countFrom F F.obligations.toArray rest earlier s = none) : ∀ B ∈ rest, Costs F B := by
-  induction rest generalizing before earlier s with
-  | nil => simp
-  | cons B rest ih =>
-    simp only [countFrom] at h
-    split at h
-    · simp at h
-    rename_i s1 clause h1
-    obtain ⟨e1, g1, fresh, costs, value⟩ := block_sound valid hs known h1
-    have found : F.block? B.name = some B := by
-      rw [File.block?, split, List.find?_append, List.find?_eq_none.2, Option.none_or]
-      · simp
-      · intro G hG
-        obtain ⟨e, he, hname⟩ := names G hG
-        have := fresh e he
-        simp only [decide_eq_true_eq]
-        rw [← hname]; exact this
-    intro G hG
-    rcases List.mem_cons.1 hG with rfl | hG
-    · exact costs
-    · refine ih (before ++ [B]) ((B, clause) :: earlier) s1 (by simp [split]) g1 ?_ ?_ h G hG
-      · intro e he
-        rcases List.mem_cons.1 he with rfl | he
-        · exact ⟨found, costs, value⟩
-        · exact (known e he).after e1
-      · intro G' hG'
-        rcases List.mem_append.1 hG' with hG' | hG'
-        · obtain ⟨e, he, hn⟩ := names G' hG'
-          exact ⟨e, List.mem_cons_of_mem _ he, hn⟩
-        · simp only [List.mem_singleton] at hG'
-          exact ⟨(B, clause), by simp, by rw [hG']⟩
+theorem upper_explains (valid : AllValid F) (earlier : Clauses) (B : Block) :
+    Explains F (measured F F.obligations.toArray earlier B)
+      (fun s => ∀ e ∈ earlier, Priced F F.block? (Costs F) s e.1 e.2) (Explained F B) where
+  after h e keep := h.after e keep
+  known h e := fun c hc => (h c hc).after e
+  sound hs known h := measured_sound valid hs known h
 
-theorem blocks_sound (valid : AllValid F) (h : countFault F = none) : ∀ B ∈ F.blocks, Costs F B :=
-  count_sound valid F.blocks [] [] {} rfl (good_empty F) (by simp) (by simp) h
+theorem upper_sound (valid : AllValid F) {earlier : Clauses} {t : Table} (hs : Good F s)
+    (known : ∀ e ∈ earlier, Priced F F.block? (Costs F) s e.1 e.2)
+    (h : countUpper F F.obligations.toArray earlier s B = .ok (t, clause)) :
+    Extends s t ∧ Good F t ∧ (∀ e ∈ earlier, e.1.name ≠ B.name) ∧ Costs F B ∧
+      ∀ w ν, Fits F w → Models t w ν → worth ν clause = eval w.val B.clause := by
+  obtain ⟨fresh, s2, all, r⟩ := block_read (upper_explains valid earlier B) hs known h
+  obtain ⟨e3, g3, m, h4, h5, h6, h7⟩ := total_sound valid r.good r.total
+  have value : ∀ w ν, Fits F w → Models t w ν → worth ν clause = eval w.val B.clause :=
+    fun w ν hw hν => r.worth w ν hw (hν.before e3)
+  refine ⟨r.before.trans e3, g3, fresh, ?_, value⟩
+  refine weighed_costs (s := t) (all := all) (m := m) ⟨g3.sorted, ?_, r.size, h4, h5, h6, h7⟩ value
+  intro i shape hi
+  obtain ⟨x, hx, he⟩ := r.parts i shape hi
+  exact ⟨x, hx, he.after e3 fun _ _ h => h⟩
 
 end RulSem.CrossChecker.Proof

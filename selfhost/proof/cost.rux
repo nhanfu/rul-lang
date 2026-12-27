@@ -34,6 +34,7 @@ const W_LOOP = 1819242352
 const W_ITER = 1769235826
 const W_CALL = 1667329132
 const W_SELF = 1936026726
+const W_MIN = 7170414
 
 const HEAD = 1
 const PART = 2
@@ -59,6 +60,7 @@ const S_CALL = 16
 const S_NAMES = 17
 const S_BAD = 18
 const S_BLOCK = 19
+const S_LEAST = 20
 
 region cost_state: i64 len 32
 region cost_word: i64 len 32784
@@ -81,6 +83,7 @@ region cost_names: i64 len 32784
 region cost_self: i64 len 8200
 region cost_used: i64 len 8200
 region cost_oblig: i64 len 8
+region cost_least: i64 len 1024
 
 fn start(obligations: i64) -> i64 {
   let stamp = cost_state[S_STAMP] + 1
@@ -172,12 +175,14 @@ fn shape(words: i64, forms: i64) -> i64 {
 
 fn check_head() -> i64 {
   let n = cost_state[S_WORDS]
-  if cost_state[S_BLOCK] == 1 || n < 2 || cost_state[S_FORMS] != 1 || cost_kind[0] == 0 || cost_kind[1] != 0 {
+  if cost_state[S_BLOCK] == 1 || n < 2 || cost_state[S_FORMS] != 1 || cost_kind[0] == 0 {
     return 1
   }
-  if cost_word[1] > 4096 {
+  let least = i64(cost_kind[0] == W_MIN && cost_kind[1] != 0)
+  if least == 0 && (cost_kind[1] != 0 || cost_word[1] > 4096) {
     return 1
   }
+  cost_state[S_LEAST] = least
   let stamp = cost_state[S_STAMP] + 1
   cost_state[S_STAMP] = stamp
   var i = 2
@@ -209,6 +214,9 @@ fn check_part() -> i64 {
   }
   let w = cost_kind[1]
   var good = 0
+  if cost_state[S_LEAST] == 1 && (w == W_LOOP || w == W_SELF) {
+    return 1
+  }
   if w == W_ZERO || w == W_ONE || w == W_SELF {
     good = shape(2, 0)
   } else if w == W_SEQ && shape(4, 0) == 1 {
@@ -792,9 +800,10 @@ fn goal(k: i64, usable: i64) -> i64 {
 }
 
 fn goal_is(k: i64, minus: i64, rest: i64) -> i64 {
+  let sign = 1 - 2 * cost_state[S_LEAST]
   clear()
-  add(LIMIT, 1)
-  add(minus, -1)
+  add(LIMIT, sign)
+  add(minus, 0 - sign)
   add_const(rest)
   if store(NEED) == 0 || cost_oblig[2 * k] == 0 {
     return 0
@@ -806,7 +815,7 @@ fn block_of(name: i64, n: i64) -> i64 {
   var i = 0
   loop {
     break if i == n
-    if cost_head[4 * i] == name {
+    if cost_head[4 * i] == name && cost_least[i] == cost_state[S_LEAST] {
       return i
     }
     i = i + 1
@@ -819,8 +828,11 @@ fn judge_head() -> i64 {
   let n = cost_state[S_WORDS] - 2
   let at = cost_state[S_NAMES]
   cost_state[S_NAMES] = at + n
-  cost_head[4 * b] = cost_word[0]
-  cost_head[4 * b + 1] = cost_word[1]
+  let least = cost_state[S_LEAST]
+  let name = cost_word[least]
+  cost_least[b] = least
+  cost_head[4 * b] = name
+  cost_head[4 * b + 1] = cost_word[1] * (1 - least)
   cost_head[4 * b + 2] = at
   cost_head[4 * b + 3] = n
   var i = 0
@@ -842,7 +854,7 @@ fn judge_head() -> i64 {
     i = i + 1
   }
   norm(HEADS + b, SHOWN, 0)
-  return i64(block_of(cost_word[0], b) < 0 && closed(SHOWN) == 1)
+  return i64(block_of(name, b) < 0 && closed(SHOWN) == 1)
 }
 
 fn use_part(a: i64) -> i64 {
@@ -942,7 +954,7 @@ fn judge_part() -> i64 {
     clear()
     add_atom(b + 1, 1)
     store(DIFF)
-    if goal_is(1, DIFF, -1) == 0 {
+    if goal_is(1, DIFF, cost_state[S_LEAST] - 1) == 0 {
       return 0
     }
     return repeat_part(a, LIMIT, p)
