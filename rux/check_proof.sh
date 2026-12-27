@@ -105,8 +105,8 @@ j_selfcheck() {
 # D-P56 (run 27): the goal loop of ob_call_reqs starts at 0 (`var i = 0`); the mutation is on that line.
 M=$W/gen_mut
 mkdir -p "$M"
-sed '/^fn rx::ob_call_reqs(/,/^}/ s/^    var i = 0$/    var i = 1/' "$R/rux/rux.rux" > "$M/rux.rux"
-if cmp -s "$M/rux.rux" "$R/rux/rux.rux"; then
+sed '/^fn rx::ob_call_reqs(/,/^}/ s/^    var i = 0$/    var i = 1/' "$RW" > "$M/rux.rux"
+if cmp -s "$M/rux.rux" "$RW"; then
   bad "selfcheck" "the mutation did not apply to rux/rux.rux"
 elif ! cached_gen "$B" "$R/stdlib" "$M"; then
   bad "selfcheck" "the mutant generator does not build"
@@ -131,8 +131,8 @@ j_switch() {
 # must refuse it with NAME.gerr (checked above).
 M2=$W/gen_pi
 mkdir -p "$M2"
-sed '/^fn rx::ob_emit(/,/^}/ s/r_globals\[G_OBPI\] == 1 {/r_globals[G_OBPI] == 9 {/' "$R/rux/rux.rux" > "$M2/rux.rux"
-if cmp -s "$M2/rux.rux" "$R/rux/rux.rux"; then
+sed '/^fn rx::ob_emit(/,/^}/ s/r_globals\[G_OBPI\] == 1 {/r_globals[G_OBPI] == 9 {/' "$RW" > "$M2/rux.rux"
+if cmp -s "$M2/rux.rux" "$RW"; then
   bad "switch" "the mutation did not apply to rux/rux.rux"
 elif ! cached_gen "$B" "$R/stdlib" "$M2"; then
   bad "switch" "the mutant generator does not build"
@@ -151,8 +151,8 @@ j_r13() {
 # which has no certificate: the kernel must refuse it. The real generator writes R13 for it (checked by the test above).
 M4=$W/gen_r13
 mkdir -p "$M4"
-sed '/^fn rx::ob_r13_try(/,/^}/ s/r_globals\[G_OBR13\] = 1$/r_globals[G_OBR13] = 0/' "$R/rux/rux.rux" > "$M4/rux.rux"
-if cmp -s "$M4/rux.rux" "$R/rux/rux.rux"; then
+sed '/^fn rx::ob_r13_try(/,/^}/ s/r_globals\[G_OBR13\] = 1$/r_globals[G_OBR13] = 0/' "$RW" > "$M4/rux.rux"
+if cmp -s "$M4/rux.rux" "$RW"; then
   bad "r13" "the mutation did not apply to rux/rux.rux"
 elif ! cached_gen "$B" "$R/stdlib" "$M4"; then
   bad "r13" "the mutant generator does not build"
@@ -191,8 +191,8 @@ j_relation() {
 # before thirteen lets. The copy is built by the bootstrap steps (rux, asm, vfy, x64).
 M4=$W/gen_r9
 mkdir -p "$M4"
-sed '/^fn rx::ob_select_np(/,/^}/ s/if rx::ob_row_marked(r_ob\[OB_FACT + f\], ep) == 1 {/if 1 == 1 {/' "$R/rux/rux.rux" > "$M4/rux.rux"
-if cmp -s "$M4/rux.rux" "$R/rux/rux.rux"; then
+sed '/^fn rx::ob_select_np(/,/^}/ s/if rx::ob_row_marked(r_ob\[OB_FACT + f\], ep) == 1 {/if 1 == 1 {/' "$RW" > "$M4/rux.rux"
+if cmp -s "$M4/rux.rux" "$RW"; then
   bad "relation" "the mutation did not apply to rux/rux.rux"
 elif ! cached_gen "$B" "$R/stdlib" "$M4"; then
   bad "relation" "the mutant generator does not build"
@@ -210,8 +210,8 @@ fi
 # A copy whose body does not get the facts of a Fin parameter (ob_fin_facts) must not prove ok_fin.rux, whose reads need them.
 mkgen() { # mkgen DIR SEDSCRIPT: a copy of the generator built by the bootstrap steps; prints nothing, sets $? 0 when built
   mkdir -p "$1"
-  sed "$2" "$R/rux/rux.rux" > "$1/rux.rux"
-  cmp -s "$1/rux.rux" "$R/rux/rux.rux" && return 2
+  sed "$2" "$RW" > "$1/rux.rux"
+  cmp -s "$1/rux.rux" "$RW" && return 2
   cached_gen "$B" "$R/stdlib" "$1"
 }
 j_fin_call() {
@@ -583,6 +583,8 @@ NN='/^fn rx::ob_nn3(/,/^}/ s/^  let nl = r_globals\[G_OBNL\]$/  if 0 <= row {\n 
 PE='/^fn rx::ob_prem_emit(/,/^}/ s/^  let sv = r_globals\[G_OBSELP\]$/  if 0 <= row {\n    return 0\n  }\n&/'
 OPS="bad_div_neg bad_div_var bad_div_quot bad_bit_and bad_bit_or bad_bit_or_pow bad_bit_xor bad_shift_var bad_shift_neg bad_shift_down bad_shift_hash bad_wrap_add bad_wrap_sub bad_wrap_abs bad_wrap_mul bad_wrap_guard"
 RX=$R/rux/tests/rux/gen_desc_mutant.rux; FX=$T/gen_desc_fields.rux
+# RW: rux/rux.rux with its parts in place (rux/whole.sh, doc/design/module-state.md); the mutations edit this text
+RW=${PROOF_W:-}/rux_whole.rux
 if [ "$1" = --job ]; then
   W=$(mktemp -d "$PROOF_W/j.XXXXXX")
   ln -s "$PROOF_W/oblig" "$W/oblig"
@@ -598,6 +600,7 @@ fi
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 pass=0; fail=0
+sh "$R/rux/whole.sh" "$R/rux/rux.rux" > "$W/rux_whole.rux" || { echo "FAIL whole: rux/whole.sh fails on rux/rux.rux"; exit 1; }
 
 if ! "$B/rulc" --allow-unverified "--lib=$R/rux" "$R/rux/proof/oblig.rux" "$W/oblig" > /dev/null 2> "$W/kerr"; then
   echo "FAIL kernel: $(head -n 1 "$W/kerr")"

@@ -69,8 +69,12 @@ class Server:
             return False
         for tool, source in SOURCES.items():
             path = self.home / source
-            if path.exists() and path.stat().st_mtime > (build / tool).stat().st_mtime:
-                self.tell("old", f"The Rux compiler in {build} is older than {source}. Build it again with: {COMMAND}", 2)
+            # the parts of a source are in the folder beside it (doc/design/module-state.md; rux.rux uses rux/rx/)
+            parts = sorted((path.parent / ("rx" if path.stem == "rux" else path.stem)).glob("*.rux"))
+            newer = [p for p in [path, *parts] if p.exists() and p.stat().st_mtime > (build / tool).stat().st_mtime]
+            if newer:
+                name = newer[0].relative_to(self.home)
+                self.tell("old", f"The Rux compiler in {build} is older than {name}. Build it again with: {COMMAND}", 2)
         return True
 
     def save(self, path):

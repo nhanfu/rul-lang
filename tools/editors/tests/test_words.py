@@ -21,7 +21,8 @@ def changed(name, edit):
         for file in ("rux.rux", "asm.rux"):
             target = Path(work) / "rux" / file
             target.parent.mkdir(exist_ok=True)
-            shutil.copy(ROOT / "rux" / file, target)
+            whole = subprocess.run(["sh", ROOT / "rux/whole.sh", ROOT / "rux" / file], capture_output=True, check=True)
+            target.write_bytes(whole.stdout)
         path = Path(work) / "rux" / name
         old = path.read_text()
         new = edit(old)
