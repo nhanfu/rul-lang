@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import signal
 import subprocess
 import tempfile
@@ -28,6 +29,24 @@ def _group(name):
     return {w.encode() for w in WORDS["rux"][name]}
 
 
+def package_root(path):
+    """The folder of rux.toml for the file of a package (NAME.rux beside a package.toml of that name), else None.
+
+    A package finds its modules from the folder of the program's rux.toml, as rulc does (review C2 of 9e8c2df8).
+    Without rux.toml above it, the folder above the package's folder stands in for it."""
+    path = Path(path).resolve()
+    folder, manifest = path.parent, path.parent / "package.toml"
+    if not manifest.is_file():
+        return None
+    name = re.search(r'(?m)^name *= *"([^"\\]*)" *$', manifest.read_text("utf-8", "replace"))
+    if not name or name.group(1) != path.stem:
+        return None
+    for above in folder.parents:
+        if (above / "rux.toml").is_file():
+            return above
+    return folder.parent
+
+
 def kind_of(source):
     if source.path.suffix == ".rul":
         return "rul"
@@ -44,6 +63,8 @@ def kind_of(source):
                 linked = True
         depth += OPEN.get(text, 0)
         before = text
+    if package_root(source.path) is not None:
+        return "package"
     return "link" if linked else "module"
 
 
@@ -136,6 +157,18 @@ class Check:
             text += more
         return name, code, text
 
+    def package(self):
+        root = package_root(self.path)
+        command = [self.build / "rux", self.path, "--package", *self.libs(root)]
+        code, text = self.run(command, self.path)
+        facts = Path(self.work) / "facts"
+        if not code:
+            code, text = self.run([*command, "--oblig"], self.path, facts)
+        if not code:
+            code, more = self.run([self.build / "oblig"], facts)
+            text += more
+        return str(self.path), code, text
+
     def link(self):
         code, text = self.run([self.build / "rux", self.path, *self.libs(self.path.parent)], self.path)
         return str(self.path), code, text
@@ -172,6 +205,9 @@ class Check:
             name = main if main != str(self.path) else self.path
             first = self.path.parent if main == str(self.path) else self.path.parent.parent
             flags = [] if main == str(self.path) else ["--module"]
+            root = package_root(self.path)
+            if root is not None and main == str(self.path):
+                first, flags = root, ["--package"]
             self.run([self.build / "rux", name, *flags, "--units", *self.libs(first)], self.path, table)
             for row in table.read_text("utf-8", "replace").splitlines():
                 unit, _, file = row.partition(" ")
