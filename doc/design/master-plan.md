@@ -191,6 +191,8 @@ Second table: check_rux_comments ok; check_vfy 27 same; check_x64 291 same; chec
 
 New gate since then: check_lines (U6), with its rule tests `rux/tests/lines/run.sh` (7).
 
+Run again after `rux/softf64.rux` (module-state.md, section 7): the same counts, except check_rux 692 (the module's test `mod_softf64`) and the two summary lines of tier2 in `rux/golden/check/summary.txt` (7578 nodes, from 7515). check_tier0 30, check_tier0_f64 20, check_tier2 45, check_cli 115 and check_bench 83 give the same results with the module.
+
 Gates for the files of section 2.2. They are needed for every phase of the split, and for any other change to these files:
 
 | Gate | Covers | Last known result |
