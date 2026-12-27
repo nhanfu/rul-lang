@@ -25,7 +25,7 @@ One row can have two status words when its parts differ; the row then names the 
 | Editor support (highlight and language server) | tooling-plan.md, in the version on branch tooling-impl | E0 to E2 (word list, colors in VS Code, errors on save) BUILT on branch tooling-impl (12 commits, head 117d6b56, gate check_editor 65). E3 to E7 (signature on hover, go to definition, completion, tree-sitter, formatter): PLANNED. Known gap: see section 1.3, the words part of check_editor | merge in the order of section 1.3; then the licence (section 1.2) |
 | Cross-checker in Python and Lean | crosskernel-and-cost.md, crosskernel-lean.md | DONE for phases P0 to P5 | none |
 | Math library (min, max, ilog2, pow2) | math-library.md | DONE (098ce04b, 58201ca6), with four open needs of the proof tools | see math-library.md, section "Needs of the proof tools, found here" |
-| Long files: split into modules | section 2 of this document | PLANNED (limit and order decided by the user) | phase 0 of section 2.2 |
+| Long files: split into modules | section 2 of this document | NOT STARTED: phase 0 was run and failed (section 2.4). Limit and order decided by the user | decide how a module may share state with the program, section 2.4 |
 | Kernel proof gaps (`!=` on integers in contracts) | rux-proof.md | NOT STARTED; found in cost-coverage | a small red test first |
 | Package manifest and sandbox (package.toml) | package-config.md; example in doc/design/examples/rux-package.example.toml | Phase 1 (package folder compiled with the program, caps checked) RUNNING on branch package-phase1, worktree package1. Phase 2 (artifact) and phase 3 (process isolation): PLANNED, sections 0 and 2.3 of package-config.md. Approval of the direction and the name of the program manifest: DECISION FOR THE USER (section 1.2) | when the report of phase 1 is in: check the gate check_package, then merge (section 1.3). Decided by the user: `packages/http`, `tls`, `sqlite` and `ws_frame` are not converted for now. Level 2 of the sandbox (paths and hosts, defined in package-config.md, section 4) has no plan yet. Open points of the earlier review: package-config.md, section 6 |
 | Cost of data-dependent exits (T6): lower bounds for loops with break, return or a second condition, cost by a data quantity such as inversions, and the tight case by a named input | cost-coverage.md, section "Lower bounds and sorting", item T6; section 1.1 of this document | NOT STARTED; its own item (decided by the user), after the fixed-loop phase of cost_min is merged | write the plan for T6 as its own document, then decide the order with the user |
@@ -157,6 +157,26 @@ Each phase has two commits: first the red test (a check that fails while the fil
 1. Limit for `.rux`: DECIDED by the user, 2000 lines.
 2. Order: DECIDED by the user, from smallest to largest, as listed in 2.2.
 3. A gate for the limit: question U6 of section 1.2.
+
+### 2.4 Result of phase 0: a part that shares state cannot become a module
+
+Run on 2026-12-27 on copies of `rux/aarch64.rux`, with the compiler of this branch. The part taken out was the SHA-256 code (`cg::sha_init`, `sha_k`, `sha_rotr`, `sha_be32`):
+it shares the regions `r_got` and `r_out` with the rest of the file and reads constants of the `data` block.
+
+| Arrangement | Result |
+|---|---|
+| the module uses the program's regions | `undefined name `r_got`` |
+| the module has its own `data` block | `a module holds only use DIRECTORY.FILE, const, region, ..., not: `data`` |
+| the module declares the regions it needs and reads the program's `data` block `d0` | `only a region can be indexed` |
+| the same, with the reads of `d0` replaced by zero, the program keeps its own declarations | the string constant of a `data` item is unknown in the module (`unknown node symbol or immediate 'm1_K_SHA_K_off'`) |
+| the same, the program's declarations of the two regions removed | `undefined name `r_out`` in the program: the regions of a module are private |
+| a region as a parameter of a function (`u8[]`, `region u8`, `[]u8`, `*u8` were tried) | `expected `slot``: there is no such parameter |
+
+This follows from D-N5, D-N7, D-N8 and D-N10 of rux-modules.md. All twelve files of section 2.2 have regions and a `data` block shared by their functions, so phases 1 to 12 were not started.
+A split of functions without shared state works, but the plan does not count it as a test. One other way exists and was not taken, because it is not a split: move the state into one module
+and replace every access by a function call. It changes the code of the compiler, and a module cannot choose the slot numbers that `input` and output regions need (D-N8).
+
+Open question for the user: should the module system get a way to share state (for example a region that a module exports, or a region parameter), or should the limit not apply to these files?
 
 ## 3. Gate list (for every phase in this document)
 
