@@ -54,6 +54,8 @@ Each decision has its reason, the other choice, and one consequence example.
   `extern`, `chan`, `data`, certificates and the rest are refused. Reason: capabilities and links are decisions of the program. Consequence example: a
   module that prints makes the program fail until the program declares `cap STDIO`.
   Since D-R3 (rux-refactor.md, section 9) this holds only when the program reaches the function that prints.
+  Changed on 2026-12-27 (module-state.md): a module may hold `data` (D-N34), `extern` library functions, private to it (D-N38), and
+  `part DIRECTORY.FILE` lines (D-N42). The program's `cap` line still decides.
 - D-N11. Dependencies are loaded depth first and compiled before the files that use them. A missing file and a cycle are errors at the `use`. Reason: each module can
   then be checked before its users. Consequence example: `a` uses `b` and `b` uses `a`: `mods/cycle_b.rux:1:5: modules use each other in a cycle`;
   the shared part must move to a third module.

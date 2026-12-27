@@ -601,6 +601,8 @@ const UK_PACKAGE = 1
 const UK_PROGRAM = 2
 const UK_MANIFEST = 3
 const M_MAN = 21
+# M_PARTN: the number of parts read (D-N42); part k is unit MOD_UMAX - 1 - k, a place for its tokens only
+const M_PARTN = 22
 const M_TN = 23
 const M_KN = 24
 const M_EN = 25
@@ -2314,7 +2316,15 @@ K_MOD_ALIAS = "the name after `as` is one word without `.` and `::`:"
 K_MOD_MISS = "no file for this module in the directory of the program or in a `--lib` directory:"
 K_MOD_PATH = "a module is named DIRECTORY.FILE, and the directory is not `program`:"
 K_MOD_CYC = "modules use each other in a cycle, through:"
-K_MOD_BAD = "a module holds only use DIRECTORY.FILE, const, region, data, record, enum, struct, trait, impl and fn, not:"
+K_MOD_BAD = "a module holds only use DIRECTORY.FILE, part DIRECTORY.FILE, const, region, data, extern, record, enum, struct, trait, impl and fn, not:"
+K_PART = "part"
+K_PART_BAD = "a part holds only fn, const, record, struct, enum, trait and impl, not:"
+K_PART_MISS = "no file for this part in the directory of the program or in a `--lib` directory:"
+K_PART_TWICE = "the module names this part twice:"
+K_PART_SELF = "only a module has parts, a program or a package has none:"
+K_PART_NAME = "a part is named DIRECTORY.FILE:"
+K_PART_MANY = "the program has too many parts and modules:"
+K_PART_USED = "this file is a part of a module; it is not used as a module:"
 K_MOD_NOIT = "the module has no item with this name:"
 K_MOD_PRIV = "a region belongs to its module, use a function of the module to reach:"
 K_MOD_TWICE = "this name has two meanings in this file, name one with `as` or remove it from the braces:"
@@ -8564,7 +8574,7 @@ fn rx::mod_new(t: i64) -> i64 {
     rx::failt(t, "K_MOD_PATH.off", "K_MOD_PATH.len")
   }
   let u = r_mod[M_NU]
-  if !(u < MOD_UMAX) {
+  if !(u < MOD_UMAX - r_mod[M_PARTN]) {
     rx::failt(t, "K_MOD_MANY.off", "K_MOD_MANY.len")
   }
   r_mod[M_NU] = u + 1
@@ -8582,6 +8592,7 @@ fn rx::mod_new(t: i64) -> i64 {
   r_mod[ub + MU_T0] = r_globals[G_NT]
   r_mod[M_CUR] = u
   rx::lex(s0, r_mod[M_END])
+  rx::part_mod(u, r_mod[ub + MU_T0])
   r_mod[ub + MU_T1] = r_globals[G_NT] - 1
   return u
 }
@@ -8614,6 +8625,130 @@ fn rx::mod_unit(t: i64) -> i64 {
   return -1
 }
 
+# Parts of a module (doc/design/module-state.md section 13, D-N42 to D-N46). `part DIRECTORY.FILE` at the top level of a
+# module names a file found as a module file is; its text is read after the module's own, in the order of the `part`
+# lines, and its tokens join the module's (the EOF between them is dropped), so its items are items of the module. Only
+# the place of a token names the part (unit MOD_UMAX - 1 - k, kind 0), so that errors and the `# FILE:LINE` comments name
+# the part file. A part holds only fn, const, record, struct, enum, trait and impl. A program and a package have no parts.
+fn rx::part_is(t: i64) -> i64 {
+  if rx::mod_kind(t) != T_IDENT || rx::mod_kind(t + 1) != T_IDENT {
+    return 0
+  }
+  return rx::tkeq(t, "K_PART.off", "K_PART.len")
+}
+
+# part_find(t): k when part k has the name of token t, else -1
+fn rx::part_find(t: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < r_mod[M_PARTN])
+    let o = r_mod[MOD_U + 16 * (MOD_UMAX - 1 - k) + MU_TOK]
+    if rx::mod_eq(rx::mod_s(o), rx::mod_e(o), rx::mod_s(t), rx::mod_e(t)) == 1 {
+      return k
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+# part_mod(u, t0): the parts that the text of unit u (tokens t0 to the EOF) names, read after it
+fn rx::part_mod(u: i64, t0: i64) -> i64 {
+  let end = r_globals[G_NT] - 1
+  let n0 = r_mod[M_PARTN]
+  var t = t0 + 0
+  loop {
+    break if !(t < end)
+    let k = rx::mod_kind(t)
+    if k == T_LBRACE || k == T_LPAREN || k == T_LBRACK {
+      t = rx::mod_close(t, end)
+      continue
+    }
+    if rx::part_is(t) == 1 {
+      let nt = t + 1
+      let s = rx::mod_s(nt)
+      let e = rx::mod_e(nt)
+      let d = rx::dot_at(s, e)
+      let line = (r_toks[(nt << 2) + TK_POS] >> 20) & 16777215
+      if d < 0 || 0 <= rx::dot_at(d + 1, e) || 0 <= rx::colcol_at(s, e) || ((r_toks[((nt + 1) << 2) + TK_POS] >> 20) & 16777215) == line {
+        rx::failt(nt, "K_PART_NAME.off", "K_PART_NAME.len")
+      }
+      let o = rx::part_find(nt)
+      if n0 <= o {
+        rx::failt(nt, "K_PART_TWICE.off", "K_PART_TWICE.len")
+      }
+      if 0 <= o || 0 <= rx::mod_unit(nt) {
+        rx::failt(nt, "K_PART_USED.off", "K_PART_USED.len")
+      }
+      if !(r_mod[M_NU] < MOD_UMAX - 1 - r_mod[M_PARTN]) {
+        rx::failt(nt, "K_PART_MANY.off", "K_PART_MANY.len")
+      }
+      let pu = MOD_U + 16 * (MOD_UMAX - 1 - r_mod[M_PARTN])
+      r_mod[pu + MU_TOK] = nt
+      r_mod[pu + MU_KIND] = 0
+      r_mod[M_PARTN] = r_mod[M_PARTN] + 1
+      t = t + 2
+      continue
+    }
+    t = t + 1
+  }
+  var j = n0 + 0
+  loop {
+    break if !(j < r_mod[M_PARTN])
+    rx::part_read(MOD_UMAX - 1 - j, u)
+    j = j + 1
+  }
+  return 0
+}
+
+# part_read(p, u): the tokens of part p of unit u, after the tokens read so far (the EOF before them is dropped)
+fn rx::part_read(p: i64, u: i64) -> i64 {
+  let t = r_mod[MOD_U + 16 * p + MU_TOK]
+  let fd = rx::mod_seek(t, p, "K_MOD_EXT.off", "K_MOD_EXT.len")
+  if fd < 0 {
+    rx::failt(t, "K_PART_MISS.off", "K_PART_MISS.len")
+  }
+  if r_mod[MOD_U + 16 * p + MU_DIR] == 0 && 0 <= rx::pk_pathdep(rx::mod_s(t), rx::dot_at(rx::mod_s(t), rx::mod_e(t))) {
+    rx::failt(t, "K_PK_INDIR.off", "K_PK_INDIR.len")
+  }
+  let s0 = r_mod[M_END]
+  if rx::read_src(fd) < 0 {
+    rx::failt(t, "K_PART_MISS.off", "K_PART_MISS.len")
+  }
+  sys_close(fd)
+  r_globals[G_NT] = r_globals[G_NT] - 1
+  let t0 = r_globals[G_NT]
+  r_mod[M_CUR] = p
+  rx::lex(s0, r_mod[M_END])
+  r_mod[M_CUR] = u
+  rx::part_check(t0, r_globals[G_NT] - 1)
+  return 0
+}
+
+# part_check(t0, end): a part holds only fn, const, record, struct, enum, trait and impl (D-N43)
+fn rx::part_check(t0: i64, end: i64) -> i64 {
+  var t = t0 + 0
+  loop {
+    break if !(t < end)
+    let k = rx::mod_kind(t)
+    if k == T_LBRACE || k == T_LPAREN || k == T_LBRACK {
+      t = rx::mod_close(t, end)
+      continue
+    }
+    if k == T_IDENT {
+      let w = rx::mod_word(t)
+      var bad = i64(w == MW_REGION || w == MW_USE || w == MW_CERT || w == MW_LINK || w == MW_HEAD || w == MW_OTHER)
+      if rx::tkeq(t, "K_S125.off", "K_S125.len") == 1 || rx::tkeq(t, "K_S126.off", "K_S126.len") == 1 || rx::tkeq(t, "K_S127.off", "K_S127.len") == 1 || rx::part_is(t) == 1 {
+        bad = 1
+      }
+      if bad == 1 {
+        rx::failt(t, "K_PART_BAD.off", "K_PART_BAD.len")
+      }
+    }
+    t = t + 1
+  }
+  return 0
+}
+
 fn rx::mod_load(u: i64) -> i64 {
   let ub = MOD_U + 16 * u
   r_mod[ub + MU_ST] = 1
@@ -8626,6 +8761,9 @@ fn rx::mod_load(u: i64) -> i64 {
     break if !(k < r_mod[ub + MU_N1])
     let t = r_mod[MOD_N + 4 * k + 1]
     var v = rx::mod_unit(t)
+    if v < 0 && 0 <= rx::part_find(t) {
+      rx::failt(t, "K_PART_USED.off", "K_PART_USED.len")
+    }
     if v < 0 {
       v = rx::mod_new(t)
       rx::mod_load(v)
@@ -9469,7 +9607,7 @@ fn rx::pk_need(d: i64, id: i64) -> i64 {
 
 fn rx::pk_unit(kind: i64, d: i64, tok: i64) -> i64 {
   let u = r_mod[M_NU]
-  if !(u < MOD_UMAX) {
+  if !(u < MOD_UMAX - r_mod[M_PARTN]) {
     rx::failt(tok, "K_PK_BIG.off", "K_PK_BIG.len")
   }
   let ub = MOD_U + 16 * u
@@ -10401,6 +10539,24 @@ fn rx::mod_units() -> i64 {
     }
     i = i + 1
   }
+  # the part files too (D-N45), so that a build that keys on these files sees a change of a part
+  var k = 0
+  loop {
+    break if !(k < r_mod[M_PARTN])
+    let p = MOD_UMAX - 1 - k
+    rx::path_dir(r_mod[MOD_U + 16 * p + MU_DIR])
+    rx::put_unit(p)
+    rx::putsp()
+    var j = PTH_B + 0
+    loop {
+      break if !(j < r_mod[M_PL])
+      rx::putc(i64(r_path[j]))
+      j = j + 1
+    }
+    rx::put_unit(p)
+    rx::putnl()
+    k = k + 1
+  }
   return 0
 }
 
@@ -10448,6 +10604,12 @@ fn rx::parse_all() -> i64 {
       break if rx::pk() == "T_EOF"
       if rx::mod_isuse(r_globals[G_P]) == 1 {
         r_globals[G_P] = rx::mod_useend(r_globals[G_P])
+      } else if rx::part_is(r_globals[G_P]) == 1 {
+        # D-N42, D-N45: a module's part line was read by part_mod; a program or a package has no parts
+        if rx::mod_in(u) == 0 || rx::pk_is(u) == 1 {
+          rx::failt(r_globals[G_P], "K_PART_SELF.off", "K_PART_SELF.len")
+        }
+        r_globals[G_P] = r_globals[G_P] + 2
       } else if rx::pk_is(u) == 1 && rx::kw("K_S127.off", "K_S127.len") == 1 {
         rx::adv()
       } else if rx::pk_is(u) == 1 && rx::kw("K_S110.off", "K_S110.len") == 1 {
@@ -37730,6 +37892,10 @@ entry fn rx::main() -> i64 {
     r_globals[G_OBPI] = 1
   }
   rx::lex(0, r_mod[M_END])
+  # a module compiled on its own reads its parts too (D-N42); --tokens shows the file alone
+  if r_mod[M_SELF] == 1 && r_globals[G_MODE] != 2 {
+    rx::part_mod(0, 0)
+  }
   if r_mod[M_SELF] == 1 && r_globals[G_MODE] == 0 {
     r_globals[G_MODE] = 3
   }
