@@ -802,7 +802,7 @@ Found while reading. The other documents were not changed.
 |---|---|---|
 | `rux-semantics-l0.md`, status and section 7 | "No Lean code is written"; the Lean files are "not created" | `tools/lean/RulSem` has 20 Lean files with 5276 lines, and `CORPUS.md` there reports a comparison with 83 programs |
 | `rux-semantics-l0.md`, section 8, H2 | the verifier accepts a constant index past the region size, "waits for approval" | closed by D-P75 (`rux-proof.md` section 46) |
-| `rux-semantics-l0.md`, sections 2 and 3 | past the limit of the call stack the run traps with 75 | exit code 78; 75 means a blocked program (`highlevel.md`, `docs/rul_spec_v1.md`) |
+| `rux-semantics-l0.md`, sections 2 and 3 | past the limit of the call stack the run traps with 75 | exit code 78; 75 means a blocked program (`highlevel.md`, `doc/rul_spec_v1.md`) |
 | `rux-semantics-l0.md`, section 4 | `loop`, `switch`, `continue` and leases are outside the subset | still true of that document's model, but the generator has handled them since D-P86 to D-P95 |
 | `rux-proof.md`, status line | "plan. No code in this document" | the document is also the record of the work; most of the plan is built |
 | `rux-proof.md`, section 3.3 | the kernel is the only trusted part; target under 600 lines | 3997 lines; the README lists what else is trusted (D-P98) |

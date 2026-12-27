@@ -1,6 +1,6 @@
 # Rux: T0 answers and recorded decisions
 
-Sources: `src/verifier.rs` (Rust reference verifier), `rux/asm.rul`, `docs/rul_isa_card_v1.md`.
+Sources: `src/verifier.rs` (Rust reference verifier), `rux/asm.rul`, `doc/rul_isa_card_v1.md`.
 Every answer below was also checked with the real tools (`rux/build/asm`, `vfy`, `inspect`).
 
 ## T0.1 What does `vfy` check for `RegionIndexInBounds`, `ConstDataInBounds`, `GatherIndexInBounds`?
@@ -25,7 +25,7 @@ check (decision 5 of `highlevel-coverage.md` stands). A later `r[i & 4095] @boun
 
 ## T0.2 `RegionGrow 1 1` arguments and failure
 
-`RegionGrow i64x1 a=<slot> b=$delta` (`docs/rul_isa_card_v1.md` section 3.4). `src/verifier.rs:6522-6560`: `proof_idx` must be
+`RegionGrow i64x1 a=<slot> b=$delta` (`doc/rul_isa_card_v1.md` section 3.4). `src/verifier.rs:6522-6560`: `proof_idx` must be
 0, the slot must be declared and in the function footprint, `b` must be an `i64` scalar, the lane must be `i64x1`.
 `RegionGrow 1 1` is slot 1, delta 1. It appends `delta` zeroed elements and returns the new length. Growing past the
 declared `hi` or failing to allocate traps with exit code 74 (`rux/README.md`, x64 backend section).

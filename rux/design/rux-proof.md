@@ -312,8 +312,8 @@ closed: adding a rule is a decision here.
   `.oblig` and `.out` are unchanged). Gate: a red test per contract kind expects the fail code (`contract_req_fail`,
   `contract_ens_fail`, `contract_inv_fail`); a loop-bound test still expects 70.
   AMENDED (run 2, found while implementing): code 71 is NOT possible. `SysExit` clamps the user code to 0..=63
-  (`docs/rul_spec_v1.md` 0x78: `sys_exit(71)` exits with 63, measured), and 70..=76 are frozen ISA trap codes
-  (`docs/rul_spec_v1.md` 259), so 71 needs an ISA change, which D-M16 forbids. Provisional choice: 63, the largest
+  (`doc/rul_spec_v1.md` 0x78: `sys_exit(71)` exits with 63, measured), and 70..=76 are frozen ISA trap codes
+  (`doc/rul_spec_v1.md` 259), so 71 needs an ISA change, which D-M16 forbids. Provisional choice: 63, the largest
   user code, distinct from 70 and from every trap code. It is one constant (`K_CK_SYS` in `rux/rux.rux`).
   Open for the user: keep 63 (it can clash with a program's own `sys_exit(63)`), or change the frozen spec to give
   contract failures a code of their own. Until then the tests expect 63.

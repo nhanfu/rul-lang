@@ -106,7 +106,7 @@ Thread model (D-P1, section 23): `TaskSpawn` creates an OS thread on x86_64 Linu
 end. The channel operations take the task table lock and sleep on a futex when they must wait. The opcodes and
 their operands are unchanged, so the ISA and the verifier do not change.
 
-`CAP_TASK = 0x200` is confirmed: docs/rul_spec_v1.md line 62 lists `CAP_TASK = 0x200`,
+`CAP_TASK = 0x200` is confirmed: doc/rul_spec_v1.md line 62 lists `CAP_TASK = 0x200`,
 `CAP_DIVERGE = 0x08`, so `CAP_TASK | CAP_DIVERGE = 0x208`; rux/vfy.rux defines `CAP_TASK = 512`.
 
 ## 8. Phases and gates
@@ -394,7 +394,7 @@ Consequence: the worker cannot find its own token channel. The two workable form
 - (i) one static cancel channel per `io_async` site, the worker cloned per site so that each clone reads its own slot:
   at most 16 channels in total, and two live futures from one site (a loop body) would share one slot.
 - (ii) a new opcode pair (`TaskCancel` by the handle, `TaskCancelled` read by the worker) backed by a flag in the task
-  metadata of rt/sys.S. This adds opcodes to the spec, asm, vfy, x64 and the runtime blob. docs/rul_spec_v1.md line 342
+  metadata of rt/sys.S. This adds opcodes to the spec, asm, vfy, x64 and the runtime blob. doc/rul_spec_v1.md line 342
   says an incompatible ISA change needs a new RL_MAGIC; adding opcodes must be checked against that rule.
 - (iii) keep cancellation as a join (L13, L17). Section 6 is then not implemented, and P2 is not met.
 
@@ -489,7 +489,7 @@ cancellation builtin did not change (no existing test has a golden change).
   io_param/io_threaded_param, io_scope/io_threaded_scope, cancel_none_blocking/cancel_none_threaded and the pair
   chan_order_blocking/chan_order_threaded. Read as "every program that uses Io": a program with no Io has no tag to vary.
   (b) negative tests for S2, S4, S5, S8, S9 are in section 13 and for section 6 in section 19. (c) CAP_TASK = 0x200 was
-  confirmed in section 7 (docs/rul_spec_v1.md line 62, rux/vfy.rux).
+  confirmed in section 7 (doc/rul_spec_v1.md line 62, rux/vfy.rux).
 - P3 (Queue and Select): met on the reading in section 18 (Select over scalar channels; the only source kind in v1).
 - P4 (Io.evented, Linux only): met as written (section 16). The io-level event loop is NOT built, and it cannot be in v1
   by the decisions: an Io.evented task runs to completion inline (L20), so an io operation has no suspended task to

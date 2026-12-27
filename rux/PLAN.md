@@ -9,7 +9,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
 - Targets: `X86_64Linux`, `AArch64Linux`, `AArch64Macos`, `X86_64Windows`. These match the Rust
   AOT targets in `src/aot.rs`.
 - Shared libraries are in scope: `.so` (ELF ET_DYN), `.dylib` (Mach-O MH_DYLIB), `.dll` (PE
-  export table), plus the generated C header. Format: RLFX v1 (`docs/rul_v1_1_v1_2_rfc.md`, section 5d).
+  export table), plus the generated C header. Format: RLFX v1 (`doc/rul_v1_1_v1_2_rfc.md`, section 5d).
 - Runtime: written in Rul. Each backend lowers the system opcodes (`SysRead`, `SysWrite`,
   `SysOpenAt`, `SysClockGettime`, ...) to its own OS calls:
   - Linux: direct syscall instruction.

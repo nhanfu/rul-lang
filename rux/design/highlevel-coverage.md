@@ -4,8 +4,8 @@
 
 
 Status: historical plan (see the note above); builds on `highlevel.md`.
-Source of truth for features: `docs/rul_isa_card_v1.md` (105 opcodes `0x01..=0x92`, 14 proof rules,
-directives), `docs/rul_v1_1_v1_2_rfc.md` (RLFX, FuncProofBase, record), `stdlib/*.rul`.
+Source of truth for features: `doc/rul_isa_card_v1.md` (105 opcodes `0x01..=0x92`, 14 proof rules,
+directives), `doc/rul_v1_1_v1_2_rfc.md` (RLFX, FuncProofBase, record), `stdlib/*.rul`.
 
 ## 1. What "full coverage" means
 

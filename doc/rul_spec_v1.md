@@ -1,7 +1,7 @@
 # Rul Language & `.rl` Binary Execution Specification (`v1.0.0` — Frozen 105-Opcode Binary Format, Dual `x86_64` + `AArch64` Native ABI, Formal Proofs & Compatibility Contract)
 
 - **Status**: FROZEN (`v1.0.0` Official Specification — Milestone 6 Completed). This document is the canonical normative specification for the frozen `.rl` `v1.0` binary format (`RL_MAGIC = b"RUL\x00\x01\x00\x00\x00"`, major = `1`, minor = `0`), the 105-opcode 128-bit ISA (`0x01..=0x92`), the 13 `ProofRuleKind` refinement and metadata records (`1..=13`), Sections 1–5c (`const_data`, `RLMK` v1 `link_meta`, `RLFF` v1 `ffi_meta`), the single-pass $O(N)$ linear verifier and verified module linker, canonical deterministic IEEE-754 `ReduceSum` semantics, dual zero-LLVM Linux `x86_64` and `AArch64` (`ARM64`) static & dynamic `ELF64` execution ABIs, Kani bounded model-checking proofs & differential fuzzing guarantees, and the `v1.x` binary compatibility contract.
-- **Historical Specification**: Pre-freeze `v0.1`–`v0.9` development history is retained verbatim in [`docs/rul_spec_v0.md`](./rul_spec_v0.md).
+- **Historical Specification**: Pre-freeze `v0.1`–`v0.9` development history is retained verbatim in [`doc/rul_spec_v0.md`](./rul_spec_v0.md).
 - **File Extensions**: `.rl` (frozen 128-bit flat binary graph), `.rul` (lossless flat symbolic assembly IR)
 - **Core Equation**:
   $$\text{Artifact (}\mathtt{.rl}\text{)} = \text{Algorithm} + \text{Schedule} + \text{Proof}$$

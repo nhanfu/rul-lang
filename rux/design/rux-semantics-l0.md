@@ -3,7 +3,7 @@
 Status: DESIGN ONLY. No Lean code is written. Parent plan: `memsafe-complete.md` (target (b): a compiler-level theorem
 in Lean; Lean checks the semantics and the rules, it is not a trusted kernel for Rux, D-P25).
 
-The rules below are read from `docs/rul_spec_v1.md`, `rux/x64.rux` and `rux/rux.rux` at the run-28 state.
+The rules below are read from `doc/rul_spec_v1.md`, `rux/x64.rux` and `rux/rux.rux` at the run-28 state.
 Where a rule comes from the backend and not from the spec, it says so. A point marked OPEN is not yet checked against
 the code; no Lean definition may be written for it before it is.
 

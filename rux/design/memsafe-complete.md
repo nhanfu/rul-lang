@@ -54,7 +54,7 @@ Five layers. Each has a gate, and a layer is not started until the one below it 
 
 - A small-step semantics for the Rux source subset that the proof covers: integers as i64 with wrap-around, regions as
   fixed-size arrays, loops, calls, contracts.
-- A small-step semantics for Rul (SSA text), derived from docs/rul_spec_v1.md and checked against the golden corpus.
+- A small-step semantics for Rul (SSA text), derived from doc/rul_spec_v1.md and checked against the golden corpus.
   Golden files are regression only (user rule: never change a golden to pass a gate).
 - Gate: the semantics runs the 1069-case corpus and matches the existing outputs. Mismatch is a spec bug to fix in the
   spec, not in the golden.

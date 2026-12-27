@@ -44,7 +44,7 @@ arrays, strings and byte buffers, maps, handle slabs, codecs, hashing, JSON pars
   `packages/sqlite/sqlite.rux`.
 - `README.md` (stdlib item, now 10 modules in `stdlib/` plus the new packages sub-item; the
   library count line now reads 16 library modules, 10 in `stdlib/` and 6 in `packages/`).
-- `docs/rul_isa_card_v1.md`: the built-in module list, split into `stdlib/` and `packages/`.
+- `doc/rul_isa_card_v1.md`: the built-in module list, split into `stdlib/` and `packages/`.
 
 ## Goldens: not changed, and why (stop and record)
 
@@ -70,8 +70,8 @@ change can move the golden images and rewrite the keys in one step.
 
 - `.github/workflows/*`: `release.yml` names `stdlib/tls` and `stdlib/sqlite_stmt` in its smoke
   test. That workflow is known to fail and is not edited by this change.
-- `CHANGELOG.md`, `ROADMAP.md` and the spec history (`docs/rul_spec_v0.md`,
-  `docs/rul_v1_1_v1_2_rfc.md`): left as they are.
+- `CHANGELOG.md`, `ROADMAP.md` and the spec history (`doc/rul_spec_v0.md`,
+  `doc/rul_v1_1_v1_2_rfc.md`): left as they are.
 - Golden files of programs that do not use the moved libraries.
 
 ## Gate counts (before and after the move)
