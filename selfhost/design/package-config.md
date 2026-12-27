@@ -1,21 +1,17 @@
 # Package manifest: location, registry and permissions
 
-Status of section 0: phase 1 is being built on branch package-phase1, not merged. Whether section 0 is approved as the direction is a DECISION FOR THE USER (question 8 of section 5): the approval is
-only in the conversation, and commit 615ce43a still says "proposed for the user to approve". Status of sections 1 to 4: DRAFT.
-Statements marked "phase 1" were read in the code and the tests of package-phase1 at 1f6326dc and can still change; on `rux-primitives` nothing reads a manifest.
-Example: `selfhost/design/examples/rux-package.example.toml`, explained in section 1.1.
+Status: section 0 is confirmed by the user as the direction (answer (a) to question 8). Phase 1 is BUILT and merged locally into rux-primitives (branch package-phase1, not pushed). Sections 1 to 4 are a draft. Example: `selfhost/design/examples/rux-package.example.toml`; phase 1 refuses its registry and binary entries.
 Format: TOML (decided by the user). Model: `package.json` of Node.js for names, versions, locations and the registry; the permission part is the Dockerfile-like role.
 
-## 0. What a package is (step 1)
+## 0. What a package is (step 1, decided)
+
 
 Today there are two mechanisms, and neither fits a package:
 - A module (`use`, `rux-modules.md`): may not hold `cap`, `extern`, `export`, `data` (D-N10). It takes the capabilities of the program.
 - A linked unit (`packages/http`, `tls`, `sqlite`, `ws_frame`; `rul link`, `import fn`): has its own `cap` and fixed `region` slots. It is linked by hand, outside the manifest, and nothing checks its capabilities against a grant.
 
-Decision, approval to be confirmed (question 8 of section 5): **a package is a folder with its own manifest `package.toml`, built as one unit, with a declared interface.** Its interface is:
-- `export fn` functions, listed in `exports` of `package.toml`. The two lists must be the same (phase 1). A plain `fn` is private;
-- the other kinds a module exports (D-N7): `const`, `enum`, `struct` and `trait` with its operations. An `impl` has no name and holds for the whole program when the package is loaded, as for a module. So a
-  package can change what an operation of a trait does in the whole program (open, B12 in section 6);
+Decision: **a package is a folder with its own manifest `package.toml`, built as one unit, with a declared interface.** Its interface is:
+- `export` functions and `const`/`struct`/`enum` types (the same kinds a module exports, D-N7);
 - its `cap` set, computed from its code and checked against the grant in the program's manifest;
 - its `extern` declarations, with the library names and symbols. The functions declared there are private to the package (phase 1);
 - its regions, always private, as in D-N7. `export region` and `data` are refused (phase 1).
@@ -41,11 +37,70 @@ Phases:
 2. A package is built to an artifact (object plus metadata: caps, externs, symbols, hashes). The artifact is what the manifest names and what the launcher loads.
 3. A package with `isolation = "process"` runs as its own process, with the shim generated from its `extern` list. Rux packages without FFI start in process mode only when a need is shown.
 
-Decided by the user: the existing `packages/http`, `packages/tls`, `packages/sqlite` and `packages/ws_frame` are not converted for now. They stay linked units; only new packages use the new kind.
-`packages/math` holds proof certificates and is not a package in this sense. `staff.field` and the like stay modules of the program.
+`packages/http`, `tls`, `sqlite` and `ws_frame` are NOT converted in phase 1 (decided by the user). They stay linked units. The reason: they use `data`, `export region` and `import`, which packages refuse; a later conversion needs the phase 2 and 3 design first (counts with grep at bbc0a2e3: 21 `export region` in http, 4 in tls, 10 in sqlite, 4 in ws_frame).
 
-A later conversion is more than a new `package.toml`. The four have `export region` lines (21 in `http`, 4 in `tls`, 10 in `sqlite`, 4 in `ws_frame`, counted with grep at bbc0a2e3), and `http` and `sqlite` have
-`data` blocks. Both are refused in a package, so their callers must get functions in place of the regions.
+### 0.1 What phase 1 built
+
+The compiler (`selfhost/rux.rux`) reads the files; `rulc` (`selfhost/bootstrap.sh`) proves each package alone, as it does each module.
+
+**The program manifest is `rux.toml`, in the folder of the program.** `rul new` writes a `rul.toml` with a `[project]` table for `.rul` programs, and nothing reads that file. Using its name would make `[project]` an unknown key, or change what `rul new` prints. `rux.toml` belongs to `.rux` programs and fits the planned `rux.lock`.
+- `entry` is the name of the program file. Compiling another program of the same folder is an error, so a manifest is never skipped in silence.
+- Only the folder of the program is looked at, not the folders above. A program without a `rux.toml` there is compiled exactly as before.
+- Tables: top level (`name`, `version`, `entry` required, `language` optional), `[dependencies.NAME]` with `path`, `[permissions.NAME]`, `[permissions.root]` (required), `[runtime]`. An unknown or repeated key or table is an error, and so is a key of the draft that has no meaning yet (`version`, `registry`, `kind`, `file`, `sha256`, `symbols` of a dependency, `[registries.NAME]`).
+- `fs.*`, `net.allow`, `isolation = "process"` and the keys of `[runtime]` are read, and each gives a warning that nothing enforces it yet.
+- The format is a part of TOML: one table or key on a line, texts in double quotes without `\`, numbers, lists of texts, comments. No inline tables.
+
+**A package** is a folder with `package.toml` and `NAME.rux`:
+
+```
+name = "greet"
+version = "0.1.0"
+caps = ["STDIO", "FFI"]
+externs = ["libc.so.6"]
+ffi.allow = ["libc.so.6"]
+exports = ["hello"]
+```
+
+- `caps` and `exports` are required, `externs` and `ffi.allow` are empty when missing. `name` equals the name of the dependency. `path` is relative to the folder of `rux.toml`, without `..` and not absolute.
+- `NAME.rux` holds what a module holds, and `cap`, `export fn` and `extern`. The other kinds (`entry`, `data`, `import`, `export region`, ...) are refused. Regions are private and get their slot from the compiler (D-N8).
+- `use NAME [as A] [{ ITEM }]` in the program. Only `export fn` functions, constants, types and traits can be reached. A package cannot use another package, and a module cannot use one. A package can use modules, found as in D-N2.
+- With a manifest every one-part `use` names a package, so `use fib_bound` (a proof certificate) is an error there.
+- Two files may declare the same function of the same library, with the same parameters; it is then one import.
+
+| Rule | Error or warning | Part of `check_package.sh` |
+|---|---|---|
+| a dependency has a permissions table | error | `permission_missing` |
+| a permissions table names a dependency or `root` | error | `permission_unknown` |
+| caps of package.toml within its grant, grant within `permissions.root`, `cap` of the program within `permissions.root` | error | `grant` |
+| library of an `extern` in `externs`, then `ffi.allow` of the package, then `ffi.allow` of the grant; for the program `ffi.allow` of `permissions.root` | error | `ffi` |
+| the code needs no capability that package.toml does not declare | error | `cap_undeclared` |
+| a one-part `use` names a dependency; no `use NAME.FILE` into a package | error | `use_unknown` |
+| a declared capability is used by the code | warning | `cap_unused` |
+| `exports` and the `export fn` lines are the same list; the rest is private | error | `interface` |
+| form and keys of the two files | error | `manifest` |
+| a package can be used, and is proved alone | | `package` |
+| a program without a manifest | as before | `no_manifest` |
+
+The capabilities of a package are computed from all functions in its file, also those the program does not reach, and from every function they call: modules and `impl` functions included. An `extern` line counts as `FFI` even without a call, because the library is loaded. An endless loop or a cycle of calls without `@depth` counts as `DIVERGE`. A `cap` line in the package is optional and must equal `caps`. When one of several capabilities is enough for a built-in (`sys_write`), any declared one of them satisfies it.
+
+What these checks do NOT guarantee:
+- `ffi.allow` limits the names of libraries, not of functions. A package that may use `libz.so.1` can declare `system` from it, and the loader finds that function in libc. With `FFI` in any part, foreign code runs in the process and can do everything the process can.
+- All code runs in one process. A package with `STDIO` can write to any open file descriptor by number, and a region of a shared module is shared by all who call its functions.
+- An `impl` of a package holds for the whole program (D-N7).
+- `path` is checked as text. A symbolic link inside the project can lead out of it.
+- A manifest does not cover units linked with `import fn` and `rul link`.
+- `rulc --no-kernel`, `--dev` and `--allow-unverified` work with packages too. The rules of the table still hold, the proof does not.
+
+### 0.2 Open
+
+- The user's question: are `packages/http`, `tls`, `sqlite` and `ws_frame` to become packages? They hold `data`, `export region` and `import`, which a package refuses today, so this needs a decision about those kinds too.
+- Phase 2: the artifact with metadata and hashes, a lock file, the registry, precompiled binaries.
+- Phase 3: `isolation = "process"`, the launcher, the system call filter; only then `fs.*`, `net.allow` and `[runtime]` are enforced.
+- Packages that use packages: whose grant holds then (a package must not borrow a capability by calling another package).
+- Permissions for each library function, not only for each library.
+- A manifest above the folder of the program, as in the example (`entry = "examples/employee/employee.rux"`).
+- Proof certificates (`use fib_bound`) in a program with a manifest.
+- A package of more than one file of its own.
 
 ## 1. Sections
 
@@ -167,9 +222,9 @@ The honest limit: the compiler checks `caps`, `ffi.allow` and the dependency gra
 5. Isolation default: `process` for every package with FFI or a binary, `inprocess` for pure Rux (recommended). The `trust = "unsafe-inprocess"` flag: keep it, or forbid it?
 6. Who may change the manifest, and whether a review step exists in the build: not defined.
 7. Runtime section in the same file (as in the example, recommended) or a separate file.
-8. DECISION FOR THE USER: is section 0 approved as the direction? The evidence is in U1 of `master-plan.md`, section 1.2. Options: (a) confirm section 0 and keep sections 1 to 4 as a draft; (b) approve the whole document;
+8. DECIDED by the user, answer (a): section 0 is confirmed as the direction. The evidence is in U1 of `master-plan.md`, section 1.2. Options: (a) confirm section 0 and keep sections 1 to 4 as a draft; (b) approve the whole document;
    (c) not approved, and package-phase1 is not merged. Recommendation: (a).
-9. DECISION FOR THE USER: the name of the program manifest. Options: (a) `rux.toml`, which phase 1 reads; (b) `rul.toml`, which `rul new` already writes for Rul projects with a `[project]` table and other keys.
+9. DECIDED by the user, answer (a): the name of the program manifest is `rux.toml`. Options: (a) `rux.toml`, which phase 1 reads; (b) `rul.toml`, which `rul new` already writes for Rul projects with a `[project]` table and other keys.
    Recommendation: (a), so that one name does not stand for two formats. Confirm it with the report of phase 1.
 
 Decided by the user since the first draft: the existing packages are not converted for now (section 0). Recommended by the assistant and accepted by the user with it: keep them as linked units. They use `data`, `export region` and `import`, which packages refuse; converting them needs the phase 2 and 3 design first.
