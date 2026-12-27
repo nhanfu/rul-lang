@@ -21,6 +21,8 @@
 
 cap STDIO|DIVERGE
 
+use rul.opcode
+
 region r_image: u8 slot 0 min 0 max 268435456 input
 region r_out: u8 slot 1 min 0 max 67108864
 region r_globals: i64 slot 2 min 64 max 64
@@ -134,63 +136,6 @@ K_ERR_SHAPE = "ERR unsupported program shape "
 }
 
 # opcodes used by the code generator
-const OP_CONSTI64 = 0x05
-const OP_LOCALGET = 0x06
-const OP_LOCALSET = 0x07
-const OP_CDLEN = 0x08
-const OP_CDLOAD = 0x09
-const OP_ADD = 0x10
-const OP_SUB = 0x11
-const OP_MUL = 0x12
-const OP_DIV = 0x13
-const OP_CMPGT = 0x14
-const OP_CMPLT = 0x18
-const OP_CMPEQ = 0x19
-const OP_MASKAND = 0x25
-const OP_MASKOR = 0x26
-const OP_MASKNOT = 0x28
-const OP_CAST = 0x29
-const OP_BITAND = 0x2A
-const OP_BITOR = 0x2B
-const OP_BITXOR = 0x2C
-const OP_SHL = 0x2D
-const OP_SHRU = 0x2E
-const OP_REM = 0x2F
-const OP_SHRS = 0x38
-const OP_CMPLTU = 0x39
-const OP_BLOCK = 0x50
-const OP_LOOP = 0x51
-const OP_IF = 0x52
-const OP_ELSE = 0x53
-const OP_END = 0x54
-const OP_BR = 0x55
-const OP_BRIF = 0x56
-const OP_FUNC = 0x57
-const OP_RETURN = 0x58
-const OP_CALL = 0x59
-const OP_CALLARG = 0x5A
-const OP_BRTABLE = 0x5B
-const OP_CALLIND = 0x5C
-const OP_RNEW = 0x60
-const OP_RGROW = 0x61
-const OP_RLEN = 0x62
-const OP_RLOAD = 0x63
-const OP_RSTORE = 0x64
-const OP_RFREE = 0x65
-const OP_RLEASE = 0x66
-const OP_RENDLEASE = 0x67
-const OP_RMOVE = 0x68
-const OP_RDROP = 0x69
-const OP_ARGC = 0x70
-const OP_ARGV = 0x71
-const OP_OPENAT = 0x72
-const OP_READ = 0x73
-const OP_WRITE = 0x74
-const OP_CLOSE = 0x75
-const OP_STAT = 0x76
-const OP_CLOCK = 0x77
-const OP_EXIT = 0x78
-const OP_FAILEXIT = 0x93
 # ---------------------------------------------------------------- SHA-256 (FIPS 180-4)
 #
 # Used by the Mach-O writer for the ad-hoc code signature (one digest per 4 KiB page).
@@ -220,10 +165,6 @@ const X19 = 19
 const X20 = 20
 const X21 = 21
 const X22 = 22
-const OP_ARENAINPUT = 0x01
-const OP_CONSTF64 = 0x02
-const OP_LN = 0x1E
-const OP_EXP = 0x1F
 const M_ZERO = 0
 const M_ONE = 4607182418800017408
 const M_EXP_MASK = 9218868437227405312
@@ -260,9 +201,6 @@ const M_EXP_C9 = 4523617214285662004
 const M_EXP_C10 = 4508805057796939612
 const M_EXP_C11 = 4493156764026750180
 const M_EXP_C12 = 4477122120089393304
-const OP_FMA = 0x27
-const OP_REDMAX = 0x22
-const OP_REDSUM = 0x21
 const LANE_F64X8 = 0x18
 const LANE_F64X1 = 0x11
 const COL_STAT = 0
@@ -650,7 +588,7 @@ fn cg::scan_funcs() -> i64 effects(slots 0,2,3,8 owned->owned) {
   if nn == 0 {
     cg::bad_shape(1)
   }
-  if cg::nop(0) == "OP_FUNC" {
+  if cg::nop(0) == "opcode::FUNC" {
     r_globals[G_FUNCMODE] = 1
     i = 0
     depth = 0
@@ -658,7 +596,7 @@ fn cg::scan_funcs() -> i64 effects(slots 0,2,3,8 owned->owned) {
     loop {
       break if i == nn
       op = cg::nop(i)
-      if op == "OP_FUNC" {
+      if op == "opcode::FUNC" {
         if depth == 0 {
           fid = cg::na(i)
           cg::ft_set(fid, 0, i)
@@ -671,13 +609,13 @@ fn cg::scan_funcs() -> i64 effects(slots 0,2,3,8 owned->owned) {
         }
         depth = depth + 1
       }
-      let isb = op == "OP_BLOCK"
-      let isl = op == "OP_LOOP"
-      let isi = op == "OP_IF"
+      let isb = op == "opcode::BLOCK"
+      let isl = op == "opcode::LOOP"
+      let isi = op == "opcode::IF"
       if (isb || isl) || isi {
         depth = depth + 1
       }
-      if op == "OP_END" {
+      if op == "opcode::END" {
         depth = depth - 1
         if depth == 0 {
           cg::ft_set(fid, 1, i)
@@ -1096,16 +1034,16 @@ fn cg::is_bin(p0: i64) -> i64 effects(none) {
   var r = 0
   let ge10 = "0x0F" < p0
   let arith0 = ge10 && (p0 < "0x15")
-  let arith = arith0 && (!(p0 == "OP_DIV"))
-  let c18 = p0 == "OP_CMPLT"
-  let c19 = p0 == "OP_CMPEQ"
-  let c25 = p0 == "OP_MASKAND"
-  let c26 = p0 == "OP_MASKOR"
-  let c28 = p0 == "OP_MASKNOT"
+  let arith = arith0 && (!(p0 == "opcode::DIV"))
+  let c18 = p0 == "opcode::CMPLT"
+  let c19 = p0 == "opcode::CMPEQ"
+  let c25 = p0 == "opcode::MASKAND"
+  let c26 = p0 == "opcode::MASKOR"
+  let c28 = p0 == "opcode::MASKNOT"
   let ge2a = "0x29" < p0
   let bits = ge2a && (p0 < "0x2F")
-  let c38 = p0 == "OP_SHRS"
-  let c39 = p0 == "OP_CMPLTU"
+  let c38 = p0 == "opcode::SHRS"
+  let c39 = p0 == "opcode::CMPLTU"
   if (((((((arith || c18) || c19) || c25) || c26) || c28) || bits) || c38) || c39 {
     r = 1
   }
@@ -1135,42 +1073,42 @@ fn cg::g_bin(i: i64, r: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
   let a = cg::na(i)
   let b = cg::nb(i)
   cg::ldn("X10", a)
-  if op == "OP_MASKNOT" {
+  if op == "opcode::MASKNOT" {
     cg::movi("X12", 1)
     cg::alu3("0xCA000000", "X10", "X10", "X12")
     done = 1
   } else {
     cg::ldn("X11", b)
   }
-  if op == "OP_ADD" {
+  if op == "opcode::ADD" {
     cg::alu3("0x8B000000", "X10", "X10", "X11")
     done = 1
   }
-  if op == "OP_SUB" {
+  if op == "opcode::SUB" {
     cg::alu3("0xCB000000", "X10", "X10", "X11")
     done = 1
   }
-  if op == "OP_MUL" {
+  if op == "opcode::MUL" {
     cg::alu3("0x9B007C00", "X10", "X10", "X11")
     done = 1
   }
-  let is_and = op == "OP_BITAND"
-  if is_and || (op == "OP_MASKAND") {
+  let is_and = op == "opcode::BITAND"
+  if is_and || (op == "opcode::MASKAND") {
     cg::alu3("0x8A000000", "X10", "X10", "X11")
     done = 1
   }
-  let is_or = op == "OP_BITOR"
-  if is_or || (op == "OP_MASKOR") {
+  let is_or = op == "opcode::BITOR"
+  if is_or || (op == "opcode::MASKOR") {
     cg::alu3("0xAA000000", "X10", "X10", "X11")
     done = 1
   }
-  if op == "OP_BITXOR" {
+  if op == "opcode::BITXOR" {
     cg::alu3("0xCA000000", "X10", "X10", "X11")
     done = 1
   }
-  let is_shl = op == "OP_SHL"
-  let is_shru = op == "OP_SHRU"
-  let is_shrs = op == "OP_SHRS"
+  let is_shl = op == "opcode::SHL"
+  let is_shru = op == "opcode::SHRU"
+  let is_shrs = op == "opcode::SHRS"
   if (is_shl || is_shru) || is_shrs {
     if is_u8 {
       cg::movi("X12", 7)
@@ -1194,22 +1132,22 @@ fn cg::g_bin(i: i64, r: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
     }
     done = 1
   }
-  if op == "OP_CMPEQ" {
+  if op == "opcode::CMPEQ" {
     cg::cmp10()
     cg::cset10("CC_EQ")
     done = 1
   }
-  if op == "OP_CMPLT" {
+  if op == "opcode::CMPLT" {
     cg::cmp10()
     cg::cset10("CC_LT")
     done = 1
   }
-  if op == "OP_CMPLTU" {
+  if op == "opcode::CMPLTU" {
     cg::cmp10()
     cg::cset10("CC_LO")
     done = 1
   }
-  if op == "OP_CMPGT" {
+  if op == "opcode::CMPGT" {
     cg::cmp10()
     cg::cset10("CC_GT")
     done = 1
@@ -1244,7 +1182,7 @@ fn cg::g_divrem(i: i64, r: i64, op: i64) -> i64 effects(slots 0,1,2,9 owned->own
   cg::patch_here(ne1)
   cg::patch_here(ne2)
   cg::alu3("0x9AC00C00", "X12", "X10", "X11")
-  if op == "OP_REM" {
+  if op == "opcode::REM" {
     cg::msub("X10", "X12", "X11", "X10")
   } else {
     cg::alu3("0xAA000000", "X10", "SP", "X12")
@@ -1286,7 +1224,7 @@ fn cg::g_cast(i: i64, r: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
     ok = 1
   }
   if ok == 0 {
-    cg::unsupported("OP_CAST", i)
+    cg::unsupported("opcode::CAST", i)
   }
   cg::stn("X10", r)
   return 0
@@ -1367,7 +1305,7 @@ fn cg::g_end(i: i64, r: i64) -> i64 effects(slots 0,1,2,5,6,8 owned->owned) {
     cg::epilogue()
   } else {
     if (kind == 2) && has {
-      cg::unsupported("OP_END", i)
+      cg::unsupported("opcode::END", i)
     }
     if has {
       cg::ldn("X10", a)
@@ -1408,7 +1346,7 @@ fn cg::g_br(depth: i64) -> i64 effects(slots 0,1,2,5,6,9 owned->owned) {
 # g_else(i): Else of the innermost If (a value on Else is not supported yet)
 fn cg::g_else(i: i64) -> i64 effects(slots 0,1,2,5,6,8 owned->owned) {
   if 0 < cg::nb(i) {
-    cg::unsupported("OP_ELSE", i)
+    cg::unsupported("opcode::ELSE", i)
   }
   cg::pend_add(0, cg::jmp())
   cg::patch_here(cg::ctl(0, 3))
@@ -1453,7 +1391,7 @@ fn cg::node(i: i64) -> i64 effects(slots 0,1,2,3,4,5,6,8,9 owned->owned) {
   var v
   op = cg::nop(i)
   done = 0
-  if op == "OP_FUNC" {
+  if op == "opcode::FUNC" {
     cg::g_func(i)
     done = 1
   }
@@ -1464,7 +1402,7 @@ fn cg::node(i: i64) -> i64 effects(slots 0,1,2,3,4,5,6,8,9 owned->owned) {
     cg::g_bin(i, r)
     done = 1
   }
-  if op == "OP_CONSTI64" {
+  if op == "opcode::CONSTI64" {
     v = a | (b << 32)
     if cg::nelem(i) == 5 {
       v = v & 255
@@ -1473,7 +1411,7 @@ fn cg::node(i: i64) -> i64 effects(slots 0,1,2,3,4,5,6,8,9 owned->owned) {
     cg::stn("X10", r)
     done = 1
   }
-  if op == "OP_LOCALGET" {
+  if op == "opcode::LOCALGET" {
     if 63 < a {
       cg::bad_shape(7)
     }
@@ -1481,7 +1419,7 @@ fn cg::node(i: i64) -> i64 effects(slots 0,1,2,3,4,5,6,8,9 owned->owned) {
     cg::stn("X10", r)
     done = 1
   }
-  if op == "OP_LOCALSET" {
+  if op == "opcode::LOCALSET" {
     if 63 < a {
       cg::bad_shape(7)
     }
@@ -1490,41 +1428,41 @@ fn cg::node(i: i64) -> i64 effects(slots 0,1,2,3,4,5,6,8,9 owned->owned) {
     cg::stn("X10", r)
     done = 1
   }
-  if op == "OP_BLOCK" {
+  if op == "opcode::BLOCK" {
     cg::ctl_push(0, i)
     done = 1
   }
-  if op == "OP_LOOP" {
+  if op == "opcode::LOOP" {
     cg::g_loop(i, r)
     done = 1
   }
-  if op == "OP_IF" {
+  if op == "opcode::IF" {
     cg::ldn("X10", a)
     let pz = cg::cbz10()
     cg::ctl_push(2, i)
     cg::ctl_set(0, 3, pz)
     done = 1
   }
-  if op == "OP_ELSE" {
+  if op == "opcode::ELSE" {
     cg::g_else(i)
     done = 1
   }
-  if op == "OP_END" {
+  if op == "opcode::END" {
     cg::g_end(i, r)
     done = 1
   }
-  if op == "OP_BR" {
+  if op == "opcode::BR" {
     cg::g_br(a)
     done = 1
   }
-  if op == "OP_BRIF" {
+  if op == "opcode::BRIF" {
     cg::ldn("X10", a)
     let ps = cg::cbz10()
     cg::g_br(b)
     cg::patch_here(ps)
     done = 1
   }
-  if op == "OP_RETURN" {
+  if op == "opcode::RETURN" {
     if 0 < a {
       cg::ldn("X0", a)
     } else {
@@ -1533,35 +1471,35 @@ fn cg::node(i: i64) -> i64 effects(slots 0,1,2,3,4,5,6,8,9 owned->owned) {
     cg::epilogue()
     done = 1
   }
-  if op == "OP_CALL" {
+  if op == "opcode::CALL" {
     cg::g_call(i, r)
     done = 1
   }
-  if op == "OP_CALLARG" {
+  if op == "opcode::CALLARG" {
     r_globals[G_PCA] = i
     done = 1
   }
-  let is_div = op == "OP_DIV"
-  if is_div || (op == "OP_REM") {
+  let is_div = op == "opcode::DIV"
+  if is_div || (op == "opcode::REM") {
     cg::g_divrem(i, r, op)
     done = 1
   }
-  if op == "OP_CAST" {
+  if op == "opcode::CAST" {
     cg::g_cast(i, r)
     done = 1
   }
-  if op == "OP_ARGC" {
+  if op == "opcode::ARGC" {
     cg::e4("0xF940038A")
     cg::movi("X12", 1)
     cg::alu3("0xCB000000", "X10", "X10", "X12")
     cg::stn("X10", r)
     done = 1
   }
-  if op == "OP_EXIT" {
+  if op == "opcode::EXIT" {
     cg::g_exit(i)
     done = 1
   }
-  if op == "OP_FAILEXIT" {
+  if op == "opcode::FAILEXIT" {
     cg::g_failexit()
     done = 1
   }
@@ -1818,7 +1756,7 @@ fn cg::is_col(nn: i64) -> i64 effects(slots 0,2 owned->owned) {
   i = 0
   loop {
     break if i == nn
-    if cg::nop(i) == "OP_ARENAINPUT" {
+    if cg::nop(i) == "opcode::ARENAINPUT" {
       r = 1
     }
     i = i + 1
@@ -1924,7 +1862,7 @@ fn cg::col_init(nn: i64) -> i64 effects(slots 0,1,2 owned->owned) {
   loop {
     break if i == nn
     op = cg::nop(i)
-    if op == "OP_REDMAX" {
+    if op == "opcode::REDMAX" {
       cg::movi("X10", "COL_NEG_INF")
       s = cg::col_slot(i)
       j = 0
@@ -1934,7 +1872,7 @@ fn cg::col_init(nn: i64) -> i64 effects(slots 0,1,2 owned->owned) {
         j = j + 1
       }
     }
-    if op == "OP_REDSUM" {
+    if op == "opcode::REDSUM" {
       cg::movi("X10", 0)
       s = cg::col_slot(i)
       j = 0
@@ -2140,7 +2078,7 @@ fn cg::col_node(i: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
   a = cg::na(i)
   b = cg::nb(i)
   lane = cg::nlane(i)
-  if op == "OP_ARENAINPUT" {
+  if op == "opcode::ARENAINPUT" {
     if !(lane == "LANE_F64X8") {
       cg::bad_shape(op)
     }
@@ -2159,12 +2097,12 @@ fn cg::col_node(i: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
     }
     done = 1
   }
-  if op == "OP_CONSTF64" {
+  if op == "opcode::CONSTF64" {
     cg::movi("X10", a | (b << 32))
     cg::stsp("X10", s)
     done = 1
   }
-  if op == "OP_MUL" {
+  if op == "opcode::MUL" {
     if !(lane == "LANE_F64X8") {
       cg::bad_shape(op)
     }
@@ -2181,7 +2119,7 @@ fn cg::col_node(i: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
     }
     done = 1
   }
-  if op == "OP_FMA" {
+  if op == "opcode::FMA" {
     if !(lane == "LANE_F64X8") {
       cg::bad_shape(op)
     }
@@ -2201,7 +2139,7 @@ fn cg::col_node(i: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
     }
     done = 1
   }
-  if op == "OP_REDMAX" {
+  if op == "opcode::REDMAX" {
     let sa1 = cg::col_slot(a)
     if !(cg::nlane(a) == "LANE_F64X8") {
       cg::bad_shape(op)
@@ -2220,7 +2158,7 @@ fn cg::col_node(i: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
     }
     done = 1
   }
-  if op == "OP_LN" {
+  if op == "opcode::LN" {
     if !(lane == "LANE_F64X8") {
       cg::bad_shape(op)
     }
@@ -2238,7 +2176,7 @@ fn cg::col_node(i: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
     }
     done = 1
   }
-  if op == "OP_EXP" {
+  if op == "opcode::EXP" {
     if !(lane == "LANE_F64X8") {
       cg::bad_shape(op)
     }
@@ -2256,7 +2194,7 @@ fn cg::col_node(i: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
     }
     done = 1
   }
-  if op == "OP_REDSUM" {
+  if op == "opcode::REDSUM" {
     let sa_rs = cg::col_slot(a)
     if !(cg::nlane(a) == "LANE_F64X8") {
       cg::bad_shape(op)
@@ -2307,7 +2245,7 @@ fn cg::col_fold(nn: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
   loop {
     break if i == nn
     op = cg::nop(i)
-    if op == "OP_REDMAX" {
+    if op == "opcode::REDMAX" {
       s = cg::col_slot(i)
       cg::qld(0, s)
       cg::qld(1, s + 16)
@@ -2319,7 +2257,7 @@ fn cg::col_fold(nn: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
       cg::e4("0x7E70C800")
       cg::dst(0, s)
     }
-    if op == "OP_REDSUM" {
+    if op == "opcode::REDSUM" {
       s = cg::col_slot(i)
       cg::qld(0, s)
       cg::qld(1, s + 16)
@@ -2338,8 +2276,8 @@ fn cg::col_fold(nn: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
   }
   let out = cg::in32(36)
   let oop = cg::nop(out)
-  let oisr = oop == "OP_REDMAX"
-  if !(oisr || (oop == "OP_REDSUM")) {
+  let oisr = oop == "opcode::REDMAX"
+  if !(oisr || (oop == "opcode::REDSUM")) {
     cg::bad_shape(oop)
   }
   cg::ldsp("X0", cg::col_slot(out))
@@ -2500,7 +2438,7 @@ fn cg::macho_finish(code_end: i64, ro: i64) -> i64 effects(slots 0,1,2,3,4,8,9 o
   let pcep = r_globals[G_ENTRY]
   if fm == 1 {
     let pcout = r_globals[G_OUT]
-    if cg::nop(pcout) == "OP_FUNC" {
+    if cg::nop(pcout) == "opcode::FUNC" {
       cg::patch(pcep, cg::ft(cg::na(pcout), 2))
     } else {
       cg::bad_shape(2)
@@ -2806,7 +2744,7 @@ fn cg::finish(code_end: i64, rodata: i64) -> i64 effects(slots 0,1,2,3,4,8 owned
   fm = r_globals[G_FUNCMODE]
   if fm == 1 {
     let out = r_globals[G_OUT]
-    if cg::nop(out) == "OP_FUNC" {
+    if cg::nop(out) == "opcode::FUNC" {
       cg::patch(ep, cg::ft(cg::na(out), 2))
     } else {
       cg::bad_shape(2)
