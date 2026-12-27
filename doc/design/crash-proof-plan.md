@@ -1,6 +1,6 @@
 # Kế hoạch: chứng minh không crash với các lỗi kiểm soát được
 
-Trạng thái: đề xuất. Chưa có thay đổi compiler nào. Sửa ngày 2026-12-27 tại `db7227f5`: ghi quyết định về `requires` (mục 4.1), chia lỗi thành ba lớp (mục 1.1), đóng nghi vấn `mmap` lúc khởi động (mục 3), lỗi I/O chuyển sang `doc/design/error-handling.md`. Chỉ mục các việc đang mở: `doc/design/master-plan.md`. Đường dẫn theo bố cục hiện tại của `develop` (`rux/`, `doc/`). Tài liệu này tổng hợp các loại crash, cái Rux đã chặn lúc biên dịch, khoảng trống đã kiểm chứng, và các bước để thu hẹp khoảng trống đó.
+Trạng thái: đang làm. Đã xong P0 (bộ thử `rux/tests/crash`) và phần P1 cho mã 72, guard `!=` và mã 74 (mục 5; chi tiết D-P103 đến D-P105 trong `rux-proof.md`). Còn lại: P1 cho 78 và 73, P2, P3, P3b, P4. Sửa ngày 2026-12-27 tại `db7227f5`: ghi quyết định về `requires` (mục 4.1), chia lỗi thành ba lớp (mục 1.1), đóng nghi vấn `mmap` lúc khởi động (mục 3), lỗi I/O chuyển sang `doc/design/error-handling.md`. Chỉ mục các việc đang mở: `doc/design/master-plan.md`. Đường dẫn theo bố cục hiện tại của `develop` (`rux/`, `doc/`). Tài liệu này tổng hợp các loại crash, cái Rux đã chặn lúc biên dịch, khoảng trống đã kiểm chứng, và các bước để thu hẹp khoảng trống đó.
 
 ## 1. Các loại crash
 
@@ -10,9 +10,9 @@ Trap do runtime (mã đóng băng trong `doc/rul_spec_v1.md`, mục "ISA trap ex
 |---|---|---|
 | 70 | Vòng lặp vượt `@bound`; `AssertContract` (`requires`/assert) sai lúc chạy; vượt `DepthBound` | Có: vòng lặp không có `@bound` bị từ chối. `requires` không chứng minh được lúc gọi bị từ chối (mục 4.1); chỉ `--dev` mới để nó thành kiểm tra lúc chạy |
 | 71 | Chỉ số ngoài `region`, `ConstData`, `Gather`, `FfiBuf` | Có một phần: chỉ số không chứng minh được là trong khoảng bị từ chối |
-| 72 | Chia hoặc lấy dư cho 0 | **Không.** `ratio(10, 0)` biên dịch và trả 72 lúc chạy |
+| 72 | Chia hoặc lấy dư cho 0; số nhỏ nhất của i64 chia cho -1 | **Có** (D-P103): số chia phải được chứng minh >= 1 hoặc <= -1; phía âm còn cần số chia <= -2 hoặc số bị chia >= -16777216. Trước đó `ratio(10, 0)` biên dịch và trả 72 lúc chạy |
 | 73 | Ép float sang int khi NaN hoặc ngoài khoảng | Chưa kiểm chứng |
-| 74 | Cấp phát hoặc tăng region vượt giới hạn; `mmap` của OS bị từ chối | Một phần: `max` > 256 MiB bị từ chối. `new(r, n)` với `n > max` **không** bị chặn. `mmap` của region chỉ xảy ra lúc khởi động (mục 3) |
+| 74 | Cấp phát hoặc tăng region vượt giới hạn; `mmap` của OS bị từ chối | **Có** cho phần của chương trình (D-P105): `new(r, n)` cần min <= n <= max, `grow(r, n)` cần 0 <= n và len + n <= max; `max` > 256 MiB bị từ chối. `mmap` của region chỉ xảy ra lúc khởi động (mục 3, lớp C) |
 | 75 | Chương trình bị chặn, không luồng nào tiến được | Chưa kiểm chứng |
 | 76 | Chỉ số `CallIndirect` ngoài bảng | Chưa kiểm chứng |
 | 78 | Vượt độ sâu gọi hoặc ngân sách stack | Không. Chỉ kiểm tra lúc chạy |
@@ -98,15 +98,15 @@ Hệ quả:
 
 ## 5. Các bước
 
-**P0. Đường cơ sở và bộ thử**
-- Gom các chương trình thử trong `scratchpad/probe` và `examples/crash/ledger_crash.rux` vào `rux/tests/attack/`, mỗi loại một file, kèm `.expect`.
-- Thêm một script chạy toàn bộ và ghi mã thoát, số byte đầu ra, và stderr.
-- Ghi nhận trạng thái hiện tại (bảng mục 2) làm đường cơ sở.
+**P0. Đường cơ sở và bộ thử** (xong 2026-12-27)
+- `rux/tests/crash/`: mỗi ca một file `.rux` và một `.expect`. `run.sh` build từng ca bằng `rulc` mặc định (nghĩa vụ chứng minh và proof kernel), như người dùng build, rồi so với `.expect`: `refused TEXT` (rulc từ chối và stderr có TEXT) hoặc `value V` (build được và `main` trả V). Dòng thứ hai `dev exit N` build lại bằng `--dev` (kiểm tra lúc chạy, không chứng minh) để giữ trong tầm mắt crash mà lời từ chối ngăn được. Khác `rux/tests/attack/`: bộ đó chạy pipeline không có chứng minh.
+- Đường cơ sở trước P1 (commit `crash corpus`): 7 chương trình crash vẫn build được (chia cho số chưa chứng minh, MIN / -1, `new` vượt `max`), và 2 lời gọi có guard `if d != 0` / `if d == 0 { return }` bị từ chối. Sau P1: 18 ca, 18 đạt.
 
 **P1. Chặn lúc biên dịch các lỗi đã biết**
-- 72: yêu cầu divisor của `/` và `%` được chứng minh khác 0, theo cùng cơ chế với chỉ số mảng. Có thể dùng `requires` hoặc guard `if b != 0`.
-- Guard `!=`: một guard `if d != 0` (và nhánh còn lại của `if d == 0 { return .. }`) phải cho sự kiện `d != 0` dùng được cho `requires b != 0` và cho divisor, kể cả khi không biết dấu của `d`. Bài thử đỏ trước: hai chương trình `guard2` và `guard4` của mục 2 phải build được; một chương trình gọi với `d` có thể bằng 0 vẫn bị từ chối. Cần đọc D-P81 và mục mở về `!=` trong `ensures`/`invariant` của `rux-proof.md` trước khi sửa, vì đó là cùng một chỗ.
-- 74: `new(r, n)` với `n` là hằng số lớn hơn `max` bị từ chối. Với `n` không phải hằng, yêu cầu chứng minh `n <= max`.
+- 72 (xong, D-P103): số chia của `/` và `%` nguyên phải được chứng minh khác 0, theo cùng cơ chế với `requires b != 0` (D-P81). MIN / -1 cũng trap 72 nên phía số chia âm cần thêm số chia <= -2 hoặc số bị chia >= -16777216. Phép chia float và vector của pipeline không kiểm tra vì không trap.
+- Guard `!=` (xong, D-P104): guard hoặc `requires` `d != 0` không biết dấu giờ cho sự kiện d * d >= 1; số chia và `requires x != 0` ở nơi gọi dùng nó bằng cách chứng minh từng phía (x >= 1, rồi x <= -1). Việc tách hai phía do bộ sinh nghĩa vụ làm, kernel kiểm từng phía. `!=` trong invariant chưa cho sự kiện này vì phần đó của invariant chưa được chứng minh (sau D-P99).
+- 74 (xong, D-P105): `new(r, n)` cần min <= n <= max, `grow(r, n)` cần 0 <= n và len + n <= max, đúng như mã máy của RegionNew và RegionGrow kiểm tra. Đầu hàm entry mọi region có đúng min phần tử nên `grow` ở đầu `main` chứng minh được.
+- Đã đo ảnh hưởng (mục 6): trên 2623 file `.rux`, 42 chương trình kernel từng nhận giờ bị từ chối; tất cả là ca thử trap/refuse hoặc ca mới của `rux/tests/crash`, trừ `tests/rux/task_block_read` (worker `grow` region của nó; không phải ca bắt buộc chứng minh). Vài chỗ trong `stdlib/zig` và test được thêm guard mà code vốn ngụ ý (danh sách trong D-P105).
 - 78: yêu cầu độ sâu đệ quy có `@bound`, tương tự vòng lặp. Đây là thay đổi lớn nhất, cần kiểm tra lại với `DepthBound` và `StaticCostSummary` đã có.
 - 73: chỉ ép kiểu float sang int khi có điều kiện đã chứng minh, hoặc yêu cầu guard.
 
@@ -130,7 +130,7 @@ Hệ quả:
 
 ## 6. Rủi ro và câu hỏi mở
 
-- Thay đổi P1 có thể làm nhiều chương trình hiện có bị từ chối. Cần chạy lại `rux/check_rux*.sh` và các bộ thử trong `rux/tests/` để đo mức ảnh hưởng trước khi bật.
+- ~~Thay đổi P1 có thể làm nhiều chương trình hiện có bị từ chối.~~ Đã đo cho 72, `!=` và 74 (mục 5, P1). Còn một hạn chế: `std::panic()` của `stdlib/zig` được bộ sinh nghĩa vụ coi là lời gọi có trở về, nên `if x == 0 { panic() }` không cho sự kiện `x != 0` sau nó; chỗ đó phải viết thêm `return`. Một worker bắt đầu với region mới nhưng cũng có thể được gọi như hàm thường, nên chưa có sự kiện độ dài lúc bắt đầu.
 - ~~Chữ ký `requires` cho phép chuyển trách nhiệm sang nơi gọi. Cần quyết định: có cho phép `requires` không chứng minh được lúc gọi hay không.~~ Đã quyết định ngày 2026-12-27: không cho phép, đó là lỗi compile (mục 4.1).
 - Còn mở: `--dev` có nên từ chối `requires` không chứng minh được không. Đề xuất: không, giữ kiểm tra lúc chạy và cảnh báo như hiện nay.
 - Còn mở: bắt `SIGTERM` để dừng sạch (lớp C, mục 1.2), và ghi bền bằng `fsync`. Chưa thiết kế.
