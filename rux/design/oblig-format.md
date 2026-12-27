@@ -1327,7 +1327,7 @@ And one point cannot be settled by any reading: whether the rules here repeat a 
 
 ### 11.6 Open questions found while the second checker was written (P1 to P4)
 
-The author of `rux/crosskernel/check.py` read this document and not the kernel. In none of these cases does a checker accept anything, or accept something false.
+The author of `tools/crosskernel/check.py` read this document and not the kernel. In none of these cases does a checker accept anything, or accept something false.
 They wait for a decision. The reading that `check.py` uses now is given.
 
 - Q28. One line has two faults, one that is malformed and one that is over a limit. Which verdict? Examples: `goal 99999999x`, and 16 names of which the 16th is out of order.

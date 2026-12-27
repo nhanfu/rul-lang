@@ -14,7 +14,7 @@ added the same day, after C4 to C7 of Part B.
 | Lean project | `RulSem/CrossCheckerSem.lean` | what a certificate means |
 | Lean project | `RulSem/CrossCheckerRun.lean` | what a run of a function is and how many steps it takes (`Takes`), and what a cost block claims (`Costs`) |
 | Lean project | `RulSem/CrossCheckerTheorems.lean` | the 28 statements. The proofs are in `CrossCheckerLin`, `World`, `Parts`, `Induct`, `Read`, `Law`, `Poly`, `Placed`, `CostSound`, `CostExample`, `Sound` |
-| here | `rux/crosskernel/check_lean.sh` | the gate. `--trials` runs it on two copies of the Lean project that are wrong on purpose |
+| here | `tools/crosskernel/check_lean.sh` | the gate. `--trials` runs it on two copies of the Lean project that are wrong on purpose |
 | here | `lean_agreement.py`, `lean_agreement.txt` | the comparison with `check.py`, and the smallest counts that are allowed |
 | here | `cost_mutants.py` | more inputs for the comparison: the examples of `cost-format.md`, blocks at the limits, certificates of random programs with a `cost` clause, and 6000 changed certificates |
 | here | `lean_theorems.py`, `lean_theorems.txt` | the build of the theorems, the search for open proofs, and the axioms of each theorem |

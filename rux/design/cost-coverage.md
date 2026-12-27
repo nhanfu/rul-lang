@@ -560,7 +560,7 @@ estimated. **Out of scope of this plan.** `cost_min` never states anything of ki
 `alt` with value L, U(A) - L >= 0 and U(B) - L >= 0; for `total`, U(A) - LIN >= 0. A block of its own means that an old checker refuses the file as malformed and cannot read a
 lower block as an upper one.
 
-Changes: the generator in `rux/rux.rux`, `rux/proof/cost.rux` (1026 lines today; decision Q5 allows 1500), `crosskernel/check.py`, the Lean checker with a soundness
+Changes: the generator in `rux/rux.rux`, `rux/proof/cost.rux` (1026 lines today; decision Q5 allows 1500), `tools/crosskernel/check.py`, the Lean checker with a soundness
 theorem that mirrors `CrossCheckerCostSound.lean`, `bridge_cost.py`, and the tests. `rux/proof/oblig.rux` stays frozen. That `cost.rux` has room enough is an estimate.
 
 ### L.4 Cases for `cost_min`
@@ -659,7 +659,7 @@ otherwise the case only shows that the proof is weak.
 | T5 | sorting lower bounds | T4 |
 | T6 | data-dependent exits, a separate plan | T5 |
 
-Gates after every step: `check_cost.sh`, `crosskernel/check_lean.sh`, `check_crosskernel.sh` and the list of C.3 in `crosskernel-and-cost.md`. Their counts are to be run before
+Gates after every step: `check_cost.sh`, `tools/crosskernel/check_lean.sh`, `check_crosskernel.sh` and the list of C.3 in `crosskernel-and-cost.md`. Their counts are to be run before
 T1 to fix the baseline. None of them was run for this section.
 
 ### L.8 Decisions for the user

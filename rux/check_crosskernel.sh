@@ -1,6 +1,6 @@
 #!/bin/sh
 R=$(cd "$(dirname "$0")/.." && pwd)
-D=$R/rux/crosskernel
+D=$R/tools/crosskernel
 export PYTHONDONTWRITEBYTECODE=1
 if [ "$1" = --trials ]; then exec python3 "$D/trials.py"; fi
 pass=0; fail=0

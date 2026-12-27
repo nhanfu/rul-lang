@@ -157,7 +157,7 @@ Decided while building, all on the strict side:
   This is an exception to D-N6 of `rux-modules.md`. A name with a prefix, such as `io::res_open_at`, is another name and is allowed. No file in the tree declared one.
 - The rules R1 to R7 hold across files: a module can have a function with the result `SysResult`, and the program that calls it has to match the result.
 
-`crosskernel/bridge_cost.py` reports "not bridged" and `cost/interpret.py` reports "not run" for these functions.
+`tools/crosskernel/bridge_cost.py` reports "not bridged" and `cost/interpret.py` reports "not run" for these functions.
 
 ## 3. Which calls
 
@@ -242,7 +242,7 @@ condition of that `if`, and R8 is an ordinary obligation. So the Rux kernel, `ch
 What is trusted more: the rules R1 to R7 are checks of the compiler and are not in any certificate. No checker sees a compiler that forgets one. They are not memory safety
 rules: the word under a `SysResult` is an ordinary `i64`, and a mistake there gives a missed check, as today.
 
-Tools that read the source (`crosskernel/bridge.py`, `bridge_cost.py`, `cost/interpret.py`) must read the new form or report "not bridged".
+Tools that read the source (`tools/crosskernel/bridge.py`, `bridge_cost.py`, `cost/interpret.py`) must read the new form or report "not bridged".
 
 No fact about the result of a call is added, such as `n <= len` for `read`. It would be a new fact that the kernel does not check (D-M17). It is decision E6.
 
@@ -269,7 +269,7 @@ The list of C.3 in `crosskernel-and-cost.md`, plus the three gates of the certif
 
 bootstrap (stage 2 equals stage 3), `tests/attack/run.sh`, `tests/attack_div/run.sh`, `check_proof`, `check_vfy`, `check_x64`, `check_cli`, `check_m7`, `check_rux`,
 `check_modules`, `check_employee`, `check_employee_rules`, `check_arena`, `check_arena_grow`, `check_oblig_cache`, `check_rulc_src`, `check_jumps`, `check_summary`,
-`check_rux_comments`, `check_tier0`, `check_wasm`, `tests/shared/run.sh`, `check_cost`, `check_crosskernel`, `crosskernel/check_lean`.
+`check_rux_comments`, `check_tier0`, `check_wasm`, `tests/shared/run.sh`, `check_cost`, `check_crosskernel`, `tools/crosskernel/check_lean`.
 
 The counts in C.3 are older than the tree. The baseline at the start of P1 is to be run. No gate was run for this document. New tests raise the counts of `check_rux` and
 `check_cost` by the number of new files (to be run). No old expected output may change without a written reason. New messages are added to `rux-diagnostics.md`.

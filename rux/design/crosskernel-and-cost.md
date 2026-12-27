@@ -1,6 +1,6 @@
 # Cross-checker for proof certificates, and proofs of cost
 
-Status: phases P1 to P4 of Part A are done (`rux/crosskernel/REPORT.md`, gate `rux/check_crosskernel.sh`). Part B is done: C1 to C7 as planned. C8 first stopped at a report (`d4ed35d1`); the logarithmic bounds for halving loops and binary search came later, in step S5 of `cost-coverage.md` (`678e6560`). Its gate is `rux/check_cost.sh`; the language is described in `cost-clauses.md`. The text of Part B below is the plan as it was written. Written 2026-12-26 at commit f7253841 of branch `rux-primitives`.
+Status: phases P1 to P4 of Part A are done (`tools/crosskernel/REPORT.md`, gate `rux/check_crosskernel.sh`). Part B is done: C1 to C7 as planned. C8 first stopped at a report (`d4ed35d1`); the logarithmic bounds for halving loops and binary search came later, in step S5 of `cost-coverage.md` (`678e6560`). Its gate is `rux/check_cost.sh`; the language is described in `cost-clauses.md`. The text of Part B below is the plan as it was written. Written 2026-12-26 at commit f7253841 of branch `rux-primitives`.
 
 Part A plans a second checker for the proof certificates. Part B plans proofs that a function takes at most a stated number of steps. Part C gives the
 order and the gates. Part D lists the decisions for the user. Section 0.3 says where each number comes from.
@@ -115,7 +115,7 @@ Gaps in the documents that are known now. P0 must close them:
 ### P1. Linear arithmetic
 
 - Entry condition: P0 accepted.
-- Deliverable: `rux/crosskernel/check.py`: the reader of the format, all checks of declarations, and rule R1. A file with any other rule gets the
+- Deliverable: `tools/crosskernel/check.py`: the reader of the format, all checks of declarations, and rule R1. A file with any other rule gets the
   verdict "unsupported", which is never counted as accepted.
 - Reason to begin here: R1 is most of the work the kernel does. Measured on all generated files: 251,243 of 252,686 obligations use R1.
 - Red test first: a test list with expected verdicts exists before the checker and fails.
@@ -159,7 +159,7 @@ their mutants in P3 matter more.
 ### P3. Wrong certificates
 
 - Entry condition: P2 has no open difference.
-- Deliverable: `rux/crosskernel/mutate.py`, with a fixed random seed, and the random program tests that exist today only in
+- Deliverable: `tools/crosskernel/mutate.py`, with a fixed random seed, and the random program tests that exist today only in
   `/home/nhanjs/.claude/jobs/1082fd7b/tmp/techplan` (`fuzz.py`, `fuzz2.py`, `fuzz3.py`, `fuzzeq.py`, `mut.py`, `mutmono.py`). They are not in the
   repository. The only `mutate.py` in the repository is `rux/vfy/mutate.py`, which changes compiled programs, not certificates.
 - A change does not always make a certificate wrong. A larger factor on a fact can still give a contradiction, and the text after `at` has no meaning.
@@ -204,7 +204,7 @@ A certificate rests on facts that the kernel takes as given. Three kinds of chec
 - Derived: the cross-checker computes the fact from the certificate.
 - Compared: the two checkers print what they understood, and the gate compares the text. This finds different readings of a line. It does not find a
   wrong line.
-- Listed: a separate Python file, `rux/crosskernel/bridge.py`, reads the Rux source with its own reader and lists what must be there. The gate
+- Listed: a separate Python file, `tools/crosskernel/bridge.py`, reads the Rux source with its own reader and lists what must be there. The gate
   compares the list with the certificate.
 
 `check.py` does not import `bridge.py`. The checker must stay small, and the reader of the source is the larger and less certain part.
@@ -345,7 +345,7 @@ ilog2(n). If L3 or L4 cannot be derived with the rules of today, making it a law
 
 ### B.2.4 Checking the laws
 
-1. Enumeration. `rux/crosskernel/laws.py` holds each law as a condition and a statement, and computes the functions directly from their
+1. Enumeration. `tools/crosskernel/laws.py` holds each law as a condition and a statement, and computes the functions directly from their
    definitions. Ranges: n from -64 to 65536, k from 0 to 17, a, b and c from -20 to 20. A trial of this for the plan found every law above true on
    these ranges.
 2. Mutation. For each law, wrong versions must be caught: a condition removed, a constant moved by 1, <= turned into <, a side doubled. In the trial

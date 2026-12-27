@@ -63,7 +63,7 @@ Trial merges with `git merge-tree`, at the heads bbc0a2e3 (rux-primitives), 562e
 - Each branch alone merges into `rux-primitives` without a conflict.
 - Of the pairs of branches, only cost-min with error-result conflicts: one place, in `rux/rux.rux`, the constants of the memory slots before `OB_TOT`. Both branches take the same free
   slots from 10597511, so the merge must place one group after the other and compute `OB_TOT` again. Taking one side is wrong.
-- `rux/crosskernel/check.py` does not conflict. It has 1200 lines on `rux-primitives` and on cost-min, the limit set in `crosskernel-and-cost.md`, so nothing can be added to it.
+- `tools/crosskernel/check.py` does not conflict. It has 1200 lines on `rux-primitives` and on cost-min, the limit set in `crosskernel-and-cost.md`, so nothing can be added to it.
 - package-config.md was changed on `rux-primitives` after 1f6326dc, and the brief of phase 1 asks that branch to edit it too. Expect a conflict there.
 
 Words part of check_editor: `tools/editors/gen.py --check` of tooling-impl was run on the `rux.rux` and `asm.rux` of each branch. It passes for `rux-primitives` and fails for the three others:
@@ -160,7 +160,7 @@ Each phase has two commits: first the red test (a check that fails while the fil
 
 ## 3. Gate list (for every phase in this document)
 
-bootstrap stage 2 equal to stage 3; attack 643; attack_div 146 with only the four known lines; check_proof 433; check_oblig_format 21; check_rux 624; check_employee 20; check_employee_rules 59; check_cost 10; check_jumps 93; check_summary 17 refused; check_crosskernel 5; check_join 4; check_sort 13; rux/math/check_math.sh 3 and drift 17; rux/crosskernel/check_lean.sh 3.
+bootstrap stage 2 equal to stage 3; attack 643; attack_div 146 with only the four known lines; check_proof 433; check_oblig_format 21; check_rux 624; check_employee 20; check_employee_rules 59; check_cost 10; check_jumps 93; check_summary 17 refused; check_crosskernel 5; check_join 4; check_sort 13; rux/math/check_math.sh 3 and drift 17; tools/crosskernel/check_lean.sh 3.
 
 These are the counts of `rux-primitives` today; section 1.3 lists what each merge changes.
 

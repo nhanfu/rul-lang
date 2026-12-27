@@ -1,12 +1,12 @@
 # Laws and cost in the `.oblig` format
 
 Part B of `crosskernel-and-cost.md`. This file extends `oblig-format.md`; what is not said here is as it is there. The first author has read the Rux kernel,
-so this text is not independent of it. The author of the second checker (`rux/crosskernel/check.py`) works from this file and `oblig-format.md` only.
+so this text is not independent of it. The author of the second checker (`tools/crosskernel/check.py`) works from this file and `oblig-format.md` only.
 
 A file without the lines and words of this document has the same meaning, the same verdict and the same output as before.
 
 The examples have the form of section 10 of `oblig-format.md`: ` ; ` is a newline, the lines `at`, `what`, `note` and `help` are left out, and the word after the
-three backticks is the verdict. `rux/crosskernel/test_extension.py` runs all of them with both checkers.
+three backticks is the verdict. `tools/crosskernel/test_extension.py` runs all of them with both checkers.
 
 ## 1. The functions `min` and `ilog2`
 

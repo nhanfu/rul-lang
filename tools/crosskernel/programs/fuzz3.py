@@ -1,7 +1,7 @@
 import sys,os,re,struct,subprocess,tempfile,collections
 from concurrent.futures import ThreadPoolExecutor
 sys.dont_write_bytecode=True; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import fuzz2
-BUILD=os.environ.get('BUILD',os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..','build'))
+BUILD=os.environ.get('BUILD',os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..','..','rux','build'))
 B=CLEAN=os.path.abspath(BUILD)
 def need(s,body): 
     return re.sub(r'fn need\(x: i64\) -> i64\nrequires [^\n]*\n\{\n  return x\n\}',body,s)

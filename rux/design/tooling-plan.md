@@ -578,7 +578,7 @@ First target: VS Code. It is installed on the machine, it takes the primary gram
 - No phase changes a file of the compiler, the kernel, the tests or the examples. The script checks this with `git diff --name-only` against the commit before the phase; allowed are `tools/editors/`,
   `rux/check_editor.sh`, `rux/design/tooling-plan.md`, `.gitignore` and `README.md`.
 
-The gate G for every phase is the list of `rux/design/cost-coverage.md` section 8: `check_cost.sh`, `check_lean.sh` (it is `rux/crosskernel/check_lean.sh`) and the gates of C.3 in
+The gate G for every phase is the list of `rux/design/cost-coverage.md` section 8: `check_cost.sh`, `check_lean.sh` (it is `tools/crosskernel/check_lean.sh`) and the gates of C.3 in
 `rux/design/crosskernel-and-cost.md`:
 
 | Group | Gates |
@@ -587,7 +587,7 @@ The gate G for every phase is the list of `rux/design/cost-coverage.md` section 
 | Language and proof | `check_rux`, `check_proof`, `check_modules`, `check_jumps`, `check_arena`, `check_arena_grow`, `check_oblig_cache`, `check_rulc_src`, `check_rux_comments` |
 | Verifier and backends | `check_vfy`, `check_x64`, `check_cli`, `check_m7`, `check_summary`, `check_tier0`, `check_wasm` |
 | Programs | `check_employee`, `check_employee_rules`, `rux/tests/attack/run.sh`, `rux/tests/attack_div/run.sh`, `rux/tests/shared/run.sh` |
-| Cost | `check_cost.sh`, `rux/crosskernel/check_lean.sh` |
+| Cost | `check_cost.sh`, `tools/crosskernel/check_lean.sh` |
 
 The counts in C.3 are from an earlier head. E0 runs the list once and writes down the counts of its own head; later phases compare with those. The groups can run at the same time after the build, except
 `rux/tests/attack_div/run.sh`: one of its programs must start 5,000 threads within 5 seconds, so it runs alone (`rux/design/rux-refactor.md`, 612).

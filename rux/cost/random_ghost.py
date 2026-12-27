@@ -8,7 +8,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 RUX = os.path.join(ROOT, "rux", "build", "rux")
 KERNEL = os.path.join(ROOT, "rux", "build", "oblig")
-CHECK = os.path.join(ROOT, "rux", "crosskernel", "check.py")
+CHECK = os.path.join(ROOT, "tools", "crosskernel", "check.py")
 RANGE = range(-3, 18)
 
 

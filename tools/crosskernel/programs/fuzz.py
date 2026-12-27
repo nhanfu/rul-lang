@@ -1,6 +1,6 @@
 import random,subprocess,sys,os,tempfile,collections
 from concurrent.futures import ThreadPoolExecutor
-BUILD=os.environ.get('BUILD',os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..','build'))
+BUILD=os.environ.get('BUILD',os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..','..','rux','build'))
 B=os.path.abspath(BUILD)
 def gen(seed):
     r=random.Random(seed); out=[]; cnt=[0]; nac=[0]; un=[0]

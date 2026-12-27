@@ -9,7 +9,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SELFHOST = os.path.dirname(HERE)
 BUILD = os.path.join(SELFHOST, "build")
 RUX = os.environ.get("RUX", os.path.join(BUILD, "rux"))
-CHECK = os.path.join(SELFHOST, "crosskernel", "check.py")
+CHECK = os.path.join(SELFHOST, "..", "tools", "crosskernel", "check.py")
 NAMES = ["x", "y", "z"]
 PARTS = ["x <= y", "y <= z", "x <= z", "x + y <= 2 * n", "z <= y + 3", "x * x <= 225", "y * y <= 225"]
 CALLS = (0, 1, 2, 3, 7, 15)

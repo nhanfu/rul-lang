@@ -18,7 +18,7 @@ certificate() {
   "$R/rux/build/rux" "$name.rux" --oblig < "$1" > "$W/oblig" 2> "$W/err" \
     || "$R/rux/build/rux" "$name.rux" --oblig-data < "$1" > "$W/oblig" 2> "$W/err" || { bad "no certificate: $(head -n 1 "$W/err")"; return; }
   "$R/rux/build/oblig" < "$W/oblig" > "$W/log" 2>&1 || bad "the proof kernel refuses the certificate: $(head -n 1 "$W/log")"
-  python3 "$R/rux/crosskernel/check.py" < "$W/oblig" > "$W/log" 2>&1 || bad "the second checker refuses the certificate: $(head -n 1 "$W/log")"
+  python3 "$R/tools/crosskernel/check.py" < "$W/oblig" > "$W/log" 2>&1 || bad "the second checker refuses the certificate: $(head -n 1 "$W/log")"
 }
 while read -r name want; do
   file=$R/examples/sort/$name.rux

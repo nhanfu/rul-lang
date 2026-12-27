@@ -12,7 +12,7 @@ import interpret
 
 RUX = os.environ.get("RUX", os.path.join(ROOT, "rux", "build", "rux"))
 KERNEL = os.path.join(ROOT, "rux", "build", "oblig")
-CHECK = os.path.join(ROOT, "rux", "crosskernel", "check.py")
+CHECK = os.path.join(ROOT, "tools", "crosskernel", "check.py")
 NEST = 3
 TOP = 12
 TRIES = 60

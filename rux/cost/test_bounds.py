@@ -10,8 +10,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 RUX = os.path.join(ROOT, "rux", "build", "rux")
 KERNEL = os.path.join(ROOT, "rux", "build", "oblig")
-CHECK = os.path.join(ROOT, "rux", "crosskernel", "check.py")
-BRIDGE = os.path.join(ROOT, "rux", "crosskernel", "bridge_cost.py")
+CHECK = os.path.join(ROOT, "tools", "crosskernel", "check.py")
+BRIDGE = os.path.join(ROOT, "tools", "crosskernel", "bridge_cost.py")
 sys.path.insert(0, HERE)
 import interpret
 

@@ -1,6 +1,6 @@
 #!/bin/sh
 R=$(cd "$(dirname "$0")/.." && pwd)
-D=$R/rux/crosskernel
+D=$R/tools/crosskernel
 export PYTHONDONTWRITEBYTECODE=1
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
