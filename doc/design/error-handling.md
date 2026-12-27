@@ -1,10 +1,10 @@
 # Plan: errors of system calls as values that must be handled
 
-Status: P1, P2, P3 and `res_open_at` of P4 are built (section 2.4). The rest is a plan. Written 2026-12-26 at head `256165fa`; section 1 describes the state at that commit.
+Status: P1, P2, P3 and `res_open_at` of P4 are built (section 2.4), and since 2026-12-27 also R7' and phases Q1 and Q2 (section 11). The rest is a plan. Written 2026-12-26 at head `256165fa`; section 1 describes the state at that commit.
 
 Revised 2026-12-27 at head `db7227f5` (section 11): the owner decided that an error that comes from outside the program must come back as a value that the program can handle
 and recover from, and must not end the program. So rule R7 is replaced by R7' (section 2.3), the list of calls grows into phases Q1 to Q8 (sections 3.2 and 7), and section 9 has new
-questions. Rule R7 as built is still what `rux` checks on `develop`; R7' is a plan.
+questions. R7' is built on the branch `claude/master-plan-issues` (section 11); `develop` still checks R7 until that branch is merged.
 
 Files read: `doc/rul_isa_card_v1.md` (sections 4 to 6 and the shared library note), `doc/rul_spec_v1.md` (by search), `doc/design/rux-io.md`, `rux-types.md`,
 `rux-data-types-plan.md`, `highlevel.md` (parts), `rux-proof.md` (D-M16, D-P65 notes, D-P86 to D-P102, parts), `cost-coverage.md`, `cost-clauses.md`, `cost-format.md`,
@@ -462,6 +462,16 @@ The counts in C.3 are older than the tree. The baseline at the start of P1 is to
 - 2026-12-27: E3 replaced by E3' (owner's decision): R7' in 2.3.1, every call in phases Q1 to Q8 (3.2, 7), questions E3'a to E3'c, E8, E9 (9). Built behavior on
   `develop` is unchanged.
 - 2026-12-27: the owner chose R7'.
+- 2026-12-27 (built, branch `claude/master-plan-issues`): R7' replaces R7 in `rux` (`rx/parse2.rux`, `sr_walk`): a path of the `Err` arm that goes on must
+  read `e` first (in a condition, as an argument of a call, in a return); a loop inside the arm counts the paths that leave it by `break`. Q1: the constants
+  `ENOENT` -2, `EINTR` -4, `EBADF` -9, `EAGAIN` -11, `ENOMEM` -12, `EACCES` -13, `EEXIST` -17, `ENOSPC` -28, `EPIPE` -32, `EADDRINUSE` -98, `ECONNRESET` -104,
+  `ETIMEDOUT` -110, `ECONNREFUSED` -111 (Linux x86-64 numbers) are in the prelude beside `AT_FDCWD`. The six tests of the table in 2.3.1 are run tests now
+  (`res_arm_break`, `res_arm_continue`, `res_arm_early`, `res_arm_else_path`, `res_arm_break_if` (was `err_res_arm_loop`; `res_arm_loop` was taken),
+  `res_arm_one_path`); they open a file that is missing so that the `Err` arm runs, and `res_arm_continue` counts its rounds so that it ends. The five that stay
+  refused have the new messages; new: `res_arm_recover`, `res_arm_retry`, `err_res_arm_copy`. Q2: `res_read`, `res_write`, `res_close`, `res_stat`, `res_fstat`
+  lower to the same nodes as the `sys_*` calls, with the same capability and range obligations (`res_file_calls`: a write, then `EBADF` and `ENOENT`, each read and
+  the program goes on; `tests/crash/c71_res_read_range`, `c71_res_write_range`: the ranges are refused). `io::write_all_buf` and `io::write_all_out` use
+  `res_write` (same results: stop on `EINTR`, the error otherwise, -5 when the kernel takes no byte). Not run: a read that hits the end of the file (`Ok(0)`).
 - 2026-12-27: the owner took the recommendations of E3'a to E3'c, E8 and E9: a read of `e` as in 2.3.1 point 4; `let x = e` is not a read; a deliberate ignore
   is `io::ignore(e)`; no payload other than `i64` now (the payload goes into a region of the caller; `Res<T>` waits for union values as locals); `?` is decided
   after Q2 by counting the `Err` arms that only pass the error on.

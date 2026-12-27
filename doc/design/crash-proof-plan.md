@@ -1,6 +1,6 @@
 # Kế hoạch: chứng minh không crash với các lỗi kiểm soát được
 
-Trạng thái: đang làm. Đã xong P0 (bộ thử `rux/tests/crash`) và phần P1 cho mã 72, guard `!=` và mã 74 (mục 5; chi tiết D-P103 đến D-P105 trong `rux-proof.md`). Còn lại: P1 cho 78 và 73, P2, P3, P3b, P4. Sửa ngày 2026-12-27 tại `db7227f5`: ghi quyết định về `requires` (mục 4.1), chia lỗi thành ba lớp (mục 1.1), đóng nghi vấn `mmap` lúc khởi động (mục 3), lỗi I/O chuyển sang `doc/design/error-handling.md`. Chỉ mục các việc đang mở: `doc/design/master-plan.md`. Đường dẫn theo bố cục hiện tại của `develop` (`rux/`, `doc/`). Tài liệu này tổng hợp các loại crash, cái Rux đã chặn lúc biên dịch, khoảng trống đã kiểm chứng, và các bước để thu hẹp khoảng trống đó.
+Trạng thái: đang làm. Đã xong P0 (bộ thử `rux/tests/crash`), phần P1 cho mã 72, guard `!=` và mã 74 (mục 5; chi tiết D-P103 đến D-P105 trong `rux-proof.md`), P3 cho file chạy Linux x86_64, và P3b giai đoạn Q1, Q2 (`error-handling.md` mục 11). Còn lại: P1 cho 73 (cần chọn thiết kế, mục 6), 78 và `@bound` (mục 6), P2, P3 cho các backend khác, P3b từ Q3, P4. Sửa ngày 2026-12-27 tại `db7227f5`: ghi quyết định về `requires` (mục 4.1), chia lỗi thành ba lớp (mục 1.1), đóng nghi vấn `mmap` lúc khởi động (mục 3), lỗi I/O chuyển sang `doc/design/error-handling.md`. Chỉ mục các việc đang mở: `doc/design/master-plan.md`. Đường dẫn theo bố cục hiện tại của `develop` (`rux/`, `doc/`). Tài liệu này tổng hợp các loại crash, cái Rux đã chặn lúc biên dịch, khoảng trống đã kiểm chứng, và các bước để thu hẹp khoảng trống đó.
 
 ## 1. Các loại crash
 
@@ -108,14 +108,15 @@ Hệ quả:
 - 74 (xong, D-P105): `new(r, n)` cần min <= n <= max, `grow(r, n)` cần 0 <= n và len + n <= max, đúng như mã máy của RegionNew và RegionGrow kiểm tra. Đầu hàm entry mọi region có đúng min phần tử nên `grow` ở đầu `main` chứng minh được.
 - Đã đo ảnh hưởng (mục 6): trên 2623 file `.rux`, 42 chương trình kernel từng nhận giờ bị từ chối; tất cả là ca thử trap/refuse hoặc ca mới của `rux/tests/crash`, trừ `tests/rux/task_block_read` (worker `grow` region của nó; không phải ca bắt buộc chứng minh). Vài chỗ trong `stdlib/zig` và test được thêm guard mà code vốn ngụ ý (danh sách trong D-P105).
 - 78: yêu cầu độ sâu đệ quy có `@bound`, tương tự vòng lặp. Đây là thay đổi lớn nhất, cần kiểm tra lại với `DepthBound` và `StaticCostSummary` đã có.
-- 73: chỉ ép kiểu float sang int khi có điều kiện đã chứng minh, hoặc yêu cầu guard.
+- 73: chỉ ép kiểu float sang int khi có điều kiện đã chứng minh, hoặc yêu cầu guard. Đã đo ngày 2026-12-27: bộ sinh nghĩa vụ không có sự kiện nào về số float (so sánh `f64` bị từ chối trong `requires`, D-P81, D-P99), nên một nghĩa vụ cho phép ép sẽ từ chối mọi phép ép không phải hằng số. Trên toàn repo có 8 chương trình đã chứng minh bị ảnh hưởng (`tests/rux/f32_arith`, `rec_arr_local`, `std_complex`, `std_edge_complex_limits`, `std_random`, `port_check/f64_extern/let_local`, `param`, và một lời gọi builtin `assert_finite` mà cách nhận diện thử đã nhầm). Cần chọn thiết kế (mục 6).
 
 **P2. Ngân sách bộ nhớ**
 - Thêm khai báo ngân sách cho chương trình, ví dụ `mem <N>`, và kiểm tra lúc biên dịch: tổng `max` của mọi region không vượt ngân sách.
 - Giữ `MAX_REGION_BYTES` như giới hạn cứng.
 - Ngân sách không bảo đảm máy có đủ RAM. Nó chỉ giúp chương trình tự khai báo và kiểm tra được mức bộ nhớ tối đa của nó.
 
-**P3. Kiểm chứng đường lỗi lúc chạy**
+**P3. Kiểm chứng đường lỗi lúc chạy** (xong cho file chạy Linux x86_64, 2026-12-27)
+- Mọi trap của một file chạy Linux x86_64 nhảy tới một đoạn mã chung (`trap_stub` trong `rux/x6/base.rux`), in một dòng `trap NN: ...` ra stderr rồi thoát với đúng mã đó. Mã 78 giữ nguyên câu cũ. Thư viện `--shared`, Windows và các backend khác (aarch64, wasm, tier0) chưa đổi. 55 golden stderr của `rux/golden/x64` được cập nhật (`X64_UPDATE_STDERR=1 sh rux/check_x64.sh` chỉ nhận stderr mới khi mã thoát và stdout giống golden). Bộ thử `rux/tests/crash` kiểm câu này ở dòng 3 của `.expect`.
 - ~~Xác minh `mmap` khởi động có kiểm tra kết quả.~~ Đã có (mục 3). Còn lại: in một dòng ra stderr cho trap 74 lúc khởi động để người dùng biết đó là lỗi bộ nhớ của máy, không phải lỗi chương trình.
 - Trap 72 hiện không in thông báo ra stderr, còn trap 78 có. Đề xuất in thông báo cho mọi trap, nhất quán với các mã khác.
 - Tìm cách tạo áp lực bộ nhớ thật để kiểm chứng đường 74 do OS: cgroup hoặc máy ảo có RAM nhỏ. Nếu không làm được, ghi rõ là chưa kiểm chứng.
@@ -135,6 +136,8 @@ Hệ quả:
 - Còn mở: `--dev` có nên từ chối `requires` không chứng minh được không. Đề xuất: không, giữ kiểm tra lúc chạy và cảnh báo như hiện nay.
 - Còn mở: bắt `SIGTERM` để dừng sạch (lớp C, mục 1.2), và ghi bền bằng `fsync`. Chưa thiết kế.
 - Cú pháp `mem <N>` (P2) là thay đổi ngôn ngữ, cần người phụ trách thiết kế đồng ý.
+- Còn mở (73, đo ngày 2026-12-27): ba cách. (a) Thêm sự kiện khoảng cho `f64` trong bộ sinh nghĩa vụ, để guard như `if 0.0 <= x && x < 1.0e18` chứng minh được phép ép; việc lớn nhất, và kernel hiện chỉ biết số nguyên. (b) Thêm builtin ép bão hoà, ví dụ `i64_sat(x)` (NaN cho 0, ngoài khoảng thì kẹp), không trap; `i64(x)` từ float thành lỗi compile, 8 chương trình đổi sang builtin mới. Không đổi ISA. (c) Cho chính `i64(x)` từ float bão hoà như Rust `as`; bỏ trap 73, nhưng đổi ISA đã đóng băng (`Cast` trong `rul_spec_v1.md`) và mọi backend.
+- Còn mở (70, thấy ngày 2026-12-27): vòng lặp có `@bound(N)` sai vẫn build được và trap 70 lúc chạy (`while i < n @bound(3)` với `n` không biết). Chứng minh `@bound` cùng loại việc với 78 (giới hạn đệ quy), nên nên quyết cùng nhau.
 - Chưa biết cách kiểm chứng đường OS-refusal (P3) trên máy phát triển. Có thể phải dùng máy ảo hoặc CI.
 
 ## 7. Thứ tự đề xuất

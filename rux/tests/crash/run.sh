@@ -12,12 +12,12 @@ D=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 # res EXE: `exit N` when the program exits with N != 0, else `value V` (the 8 bytes main returns)
 res() {
-  timeout 5 "$1" > "$1.o" 2> /dev/null; c=$?
+  timeout 5 "$1" > "$1.o" 2> "$1.e"; c=$?
   if [ "$c" != 0 ]; then echo "exit $c"; else echo "value $(od -An -td8 -N8 "$1.o" | tr -d ' ')"; fi
 }
 one() {
   f=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); n=$(basename "$f" .rux); e="${f%.rux}.expect"; o="$W/$n"
-  want=$(sed -n 1p "$e"); un=$(sed -n 2p "$e"); v=PASS; got=
+  want=$(sed -n 1p "$e"); un=$(sed -n 2p "$e"); ue=$(sed -n 3p "$e"); v=PASS; got=
   if (cd "$(dirname "$f")" && "$B/rulc" "$f" "$o.exe") > "$o.out" 2> "$o.err"; then
     got=$(res "$o.exe")
     [ "$want" = "$got" ] || v="FAIL (want $want)"
@@ -33,6 +33,7 @@ one() {
       ug="dev $(res "$o.u")"
     else ug="dev: not built"; fi
     [ "$un" = "$ug" ] || v="FAIL (want $un, got $ug)"
+    if [ -n "$ue" ]; then grep -qF -- "${ue#dev stderr }" "$o.u.e" 2> /dev/null || v="FAIL (dev stderr lacks: ${ue#dev stderr })"; fi
   fi
   echo "$n | $got | $v"
 }
