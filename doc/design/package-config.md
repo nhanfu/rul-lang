@@ -1,6 +1,6 @@
 # Package manifest: location, registry and permissions
 
-Status: section 0 is confirmed by the user as the direction (answer (a) to question 8). Phase 1 is DONE on develop (merged through rux-primitives, 80494de1; gate `rux/check_package.sh`, 11 parts). Sections 1 to 4 are a draft. Review findings C1 and C2 of 9e8c2df8 are open (master plan, section 7). Example: `doc/design/examples/rux-package.example.toml`; phase 1 refuses its registry and binary entries.
+Status: section 0 is confirmed by the user as the direction (answer (a) to question 8). Phase 1 is DONE on develop (merged through rux-primitives, 80494de1; gate `rux/check_package.sh`, 11 parts). Sections 1 to 4 are a draft. Review findings C1 to C5 of 9e8c2df8 are fixed on branch `claude/master-plan-issues` (master plan, section 7), not merged yet. Example: `doc/design/examples/rux-package.example.toml`; phase 1 refuses its registry and binary entries.
 Format: TOML (decided by the user). Model: `package.json` of Node.js for names, versions, locations and the registry; the permission part is the Dockerfile-like role.
 
 ## 0. What a package is (step 1, decided)
@@ -87,7 +87,9 @@ What these checks do NOT guarantee:
 - `ffi.allow` limits the names of libraries, not of functions. A package that may use `libz.so.1` can declare `system` from it, and the loader finds that function in libc. With `FFI` in any part, foreign code runs in the process and can do everything the process can.
 - All code runs in one process. A package with `STDIO` can write to any open file descriptor by number, and a region of a shared module is shared by all who call its functions.
 - An `impl` of a package holds for the whole program (D-N7).
-- `path` is checked as text. A symbolic link inside the project can lead out of it.
+- `path` is checked as text, and since C3 of the review of 9e8c2df8 no part of it and no file read in it (package.toml, NAME.rux) may be a symbolic link (`manifest/path_link`, `manifest/file_link`). The target of a link is not read, so a link that stays inside the project is refused too. A module that the program finds through `use DIRECTORY.FILE` is not checked for links.
+- A module file `DIRECTORY/FILE.rux` whose DIRECTORY is the path of a dependency is part of that package: no unit may use it as a module, the package itself included (C1; `use_unknown/in_dep_folder`, `from_program`, `own_folder`).
+- A `rux.toml` that is a symbolic link to no file is refused; it is not taken as no manifest (C4; `manifest/dangling_link`).
 - A manifest does not cover units linked with `import fn` and `rul link`.
 - `rulc --no-kernel`, `--dev` and `--allow-unverified` work with packages too. The rules of the table still hold, the proof does not.
 
@@ -240,7 +242,7 @@ Answered in this document or by phase 1:
 | A1, A2 | section 0: a package is its own kind and may hold `cap`, `export fn` and `extern` |
 | A3, A4, A5, B15 | the example and section 2.3, rule 4; `use DIRECTORY.FILE` stays allowed |
 | A6 | packages are not searched for in folders (phase 1) |
-| A7, B13 in part | phase 1 refuses a path that is absolute or has `..`. The text of section 2.1 is weaker: its exception holds for every path. No check of symbolic links was found |
+| A7, B13 in part | phase 1 refuses a path that is absolute or has `..`, and a symbolic link in the path or in the files read from it (C3). The text of section 2.1 is weaker: its exception holds for every path |
 | A10, A11 | the two levels in section 4, and the table of section 2.3 |
 | A13 | the format is TOML everywhere |
 | A14 | capabilities per package are computed from the code (phase 1) |
