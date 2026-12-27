@@ -1,6 +1,6 @@
 # Plan: errors of system calls as values that must be handled
 
-Status: plan only. Nothing in this document is built. Written 2026-12-26 at head `256165fa`.
+Status: P1, P2, P3 and `res_open_at` of P4 are built (section 2.4). The rest is a plan. Written 2026-12-26 at head `256165fa`; section 1 describes the state at that commit.
 
 Files read: `docs/rul_isa_card_v1.md` (sections 4 to 6 and the shared library note), `docs/rul_spec_v1.md` (by search), `selfhost/design/rux-io.md`, `rux-types.md`,
 `rux-data-types-plan.md`, `highlevel.md` (parts), `rux-proof.md` (D-M16, D-P65 notes, D-P86 to D-P102, parts), `cost-coverage.md`, `cost-clauses.md`, `cost-format.md`,
@@ -66,6 +66,17 @@ in the sense of this plan, and the name is taken (decision E1).
 
 ## 2. Proposal
 
+### 2.0 Decisions taken (recorded by the lead; the user delegated them)
+
+- E1: the type is named `SysResult`. `Result` stays the generic struct of `stdlib/zig/result.rux`.
+- E2: a `SysResult` is stored as one integer, the word that the system call returns, not as a region.
+- E3: the `Err` arm must exit or return the error to its caller.
+- E4: the `-errno` functions stay.
+- E5: a missing arm is a compile error.
+- There is no propagation shorthand (no `?`).
+- The first I/O function to convert is file open: `res_open_at` beside `sys_open_at`.
+- The first run covers P1, P2, P3 and the part of P4 that is about `res_open_at`.
+
 ### 2.1 The type
 
 A built-in type with the two members of an enum with data:
@@ -100,7 +111,7 @@ entry fn main() -> i64 {
 }
 ```
 
-The syntax is a sketch; nothing of it compiles today.
+This form compiles (section 2.4).
 
 ### 2.3 Rules
 
@@ -122,6 +133,31 @@ No short form that passes an error on (no `?`), as in D-D8.
 **The cost of R7.** A program cannot go on after an error. `open_file` of the employee example goes on when the file is missing and the command is `add`, and a loop that
 repeats a call after `EINTR` or `EAGAIN` is the same case. Such code keeps the `-errno` call (decision E3). The other choice, any code in the `Err` arm, lets an empty arm
 pass, which is the forgotten check again with more words.
+
+### 2.4 What is built
+
+- The parser turns the `switch` into an `if` on the sign: `if r < 0 { let e = r .. } else { let fd = r .. }`. The certificate, the kernel, `check.py` and the
+  Lean checker did not change.
+- A function with the result `SysResult` has the machine type `i64` and a flag. The variable has the bookkeeping of a future (`V_LIN`), with its own type and
+  its own messages. The checks stop the compiler also with `--no-check`, `--dev`, `--no-kernel` and `--allow-unverified`.
+- `res_open_at` writes the same node as `sys_open_at` and has the same capability and the same range obligations.
+- R8 is an obligation (kind 33) and also a run-time check that ends with 63, as an `ensures` is.
+- A cost clause counts the `switch` as section 5 says; the names of the two payloads count 0.
+
+Decided while building, all on the strict side:
+
+- R7 also refuses `return SysResult.Ok(..)` and `return r` of another `SysResult` in the `Err` arm, and a `break` or `continue` that leaves the arm.
+- A loop at the end of the `Err` arm is refused, also when it never ends by itself.
+- `sys_exit` or a `noreturn` call before the `switch` is allowed (the open point of section 10).
+- An entry, exported, imported, `pure`, `spec`, worker, `coro`, kernel or generic function cannot have the result `SysResult`, and it cannot be in a function table or
+  implement a trait.
+- Such a function takes no `ensures`. It may have `requires`.
+- A function that ends with the `switch` still needs a `return` after it, as after an `if` whose two branches return.
+- No file, program or module, can declare an item (`fn`, `enum`, `struct`, `trait`, `const`, `region` and the others) with the name `SysResult` or `res_open_at`.
+  This is an exception to D-N6 of `rux-modules.md`. A name with a prefix, such as `io::res_open_at`, is another name and is allowed. No file in the tree declared one.
+- The rules R1 to R7 hold across files: a module can have a function with the result `SysResult`, and the program that calls it has to match the result.
+
+`crosskernel/bridge_cost.py` reports "not bridged" and `cost/interpret.py` reports "not run" for these functions.
 
 ## 3. Which calls
 
@@ -212,6 +248,8 @@ No fact about the result of a call is added, such as `n <= len` for `read`. It w
 
 ## 7. Phases
 
+Done: P1, P2, P3, and `res_open_at` of P4. Open: `res_read` and `res_write` of P4, P5, P6, P7.
+
 Every phase: the red test is committed first and its failure recorded, then the change, then the gates.
 
 | Phase | Red test first | Accepted when |
@@ -250,9 +288,7 @@ The counts in C.3 are older than the tree. The baseline at the start of P1 is to
 
 ## 10. Not checked
 
-- Nothing was implemented, so no rule of section 2.3 was tried.
 - The probes used the tools in `selfhost/build` of 2026-12-26: the missing arm, the `SysResult`-like return of a union, the two `noreturn` contracts. No other behavior was run.
-- Whether `sys_exit` or a `noreturn` call before the `switch` is refused for a future today was not checked. The recommendation is to allow it for `SysResult`.
 - The claim that the six calls never return a negative success value rests on the meaning of these calls, not on a test.
 - Windows, macOS, aarch64 and wasm: how each backend gives `-errno` for these calls was not checked.
 - The interpreter `tier0` and the new calls were not looked at.

@@ -169,3 +169,24 @@ Messages of the compiler (`rux`), extracted from the constant data of `rux.rux`;
 - an arm of a value `if` does not have the @sig type
 - expected `@sig(type)` after the condition of a value `if`
 - a value `if` needs `else`
+- SysResult is only the result type of a function:
+- only an ordinary function can have the result SysResult:
+- a function with the result SysResult takes no ensures:
+- this name belongs to the language:
+- a function with the result SysResult can only be called:
+- a SysResult must be bound by let or returned at once:
+- a SysResult can only be matched by a switch or returned:
+- a SysResult was already matched or returned:
+- a SysResult must be matched or returned in the block that bound it:
+- a SysResult is neither matched nor returned before its scope ends:
+- a SysResult is neither matched nor returned before this return:
+- a SysResult is neither matched nor returned before this jump:
+- a switch with the arms of a SysResult needs a SysResult:
+- a switch over a SysResult has no arm `SysResult.Ok(name)`:
+- a switch over a SysResult has no arm `SysResult.Err(name)`:
+- a switch over a SysResult takes no else:
+- an arm of a switch over a SysResult is `SysResult.Ok(name)` or `SysResult.Err(name)`:
+- the Err arm must end in sys_exit, in a call of a noreturn function or in `return SysResult.Err(..)`:
+- this leaves the Err arm without an exit and without `return SysResult.Err(..)`:
+- a function with the result SysResult returns `SysResult.Ok(..)`, `SysResult.Err(..)` or a SysResult:
+- `SysResult.Ok(..)` and `SysResult.Err(..)` are only returned, by a function with the result SysResult:
