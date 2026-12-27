@@ -1,0 +1,1869 @@
+
+# ---- analysis
+
+# c_is(): 1 when the program is a columnar program
+fn cg::c_is() -> i64 effects(slots 0,2 owned->owned) {
+  var r
+  var i
+  r = 1
+  if 0 < r_globals[G_CDLEN] {
+    r = 0
+  }
+  let nn = r_globals[G_NN]
+  i = 0
+  loop {
+    break if i == nn
+    let op = cg::nop(i)
+    let lo = op <u "0x05"
+    let a = lo && (!(op == 0))
+    let g1 = "0x0F" < op
+    let b = g1 && (op < "0x28")
+    let c = op == "0x30"
+    let d = op == "0x40"
+    let ab = a || b
+    let ok = ab || (c || d)
+    let u8 = cg::nelem(i) == 5
+    if (!ok) || u8 {
+      r = 0
+    }
+    i = i + 1
+  }
+  let np = r_globals[G_NP]
+  i = 0
+  loop {
+    break if i == np
+    let rule = cg::pf(i, 0)
+    let p1 = 4 < rule
+    if p1 && (rule < 15) {
+      r = 0
+    }
+    i = i + 1
+  }
+  return r
+}
+
+# c_live(): mark the nodes the output depends on
+fn cg::c_live() -> i64 effects(slots 0,2,9 owned->owned) {
+  var i
+  cg::c_mark(r_globals[G_OUT], 0)
+  i = r_globals[G_NN] - 1
+  loop {
+    break if i < 0
+    if cg::c_get(i, 0) == 1 {
+      let op = cg::nop(i)
+      let a = cg::na(i)
+      let b = cg::nb(i)
+      # unary: ArenaSlice, Abs .. Exp, Reduce*, RingEnqueue, AssertContract
+      let u1 = op == "0x03"
+      let u2a = "0x19" < op
+      let u2 = u2a && (op < "0x20")
+      let u3 = op == "0x21"
+      let u4 = op == "0x22"
+      let u5 = op == "0x24"
+      let u6 = op == "0x30"
+      let u7 = op == "0x40"
+      let ua = u1 || u2
+      let ub = u3 || u4
+      let uc = u5 || u6
+      let ud = ua || ub
+      let un = ud || (uc || u7)
+      # binary: Add .. Max, Cmp*, Mask*, SelectZero, FilterCompact, Gather
+      let b1a = "0x0F" < op
+      let bi1 = b1a && (op < "0x1A")
+      let bi2 = op == "0x20"
+      let bi3 = op == "0x23"
+      let bi4 = op == "0x25"
+      let bi5 = op == "0x26"
+      let bx = bi1 || bi2
+      let bin = (bx || (bi3 || bi4)) || bi5
+      let ism = op == "0x04"
+      let isf = op == "0x27"
+      let usea = un || bin
+      let useb = bin || ism
+      if usea {
+        cg::c_mark(a, 0)
+      }
+      if useb {
+        cg::c_mark(b, 0)
+      }
+      if isf {
+        cg::c_mark(a, 0)
+        let fb = b & "0xFFFF"
+        let fc = b >> 16
+        cg::c_mark(fb, 0)
+        cg::c_mark(fc, 0)
+      }
+    }
+    i = i - 1
+  }
+  return 0
+}
+
+# c_sc(p): phase `p` is a scalar phase (const, reduce or post-reduce)
+fn cg::c_sc(p: i64) -> i64 effects(none) {
+  var r = 0
+  let a = p == 1
+  let b = p == 3
+  let c = p == 4
+  if (a || b) || c {
+    r = 1
+  }
+  return r
+}
+
+# c_cc(p): phase `p` is column or const
+fn cg::c_cc(p: i64) -> i64 effects(none) {
+  var r = 0
+  let a = p == 1
+  if a || (p == 2) {
+    r = 1
+  }
+  return r
+}
+
+# c_len2(a, b): column length of an elementwise node over `a` and `b`
+fn cg::c_len2(a: i64, b: i64) -> i64 effects(slots 2,9 owned->owned) {
+  var r = cg::c_get(a, 4)
+  if r == 0 {
+    r = cg::c_get(b, 4)
+  }
+  return r
+}
+
+# c_phase(): phases, column lengths, reductions, filter and gather (shape errors 30..49)
+fn cg::c_phase() -> i64 effects(slots 0,2,8,9 owned->owned) {
+  var i_v = 0
+  var ph_v = 1
+  var nred_v = 2
+  var t_v = 3
+  var sl_v = 4
+  var fl_v = 5
+  let nn = r_globals[G_NN]
+  nred_v = 0
+  r_globals[G_FILT] = -1
+  r_globals[G_GATH] = 0
+  let out = r_globals[G_OUT]
+  let oel = cg::nelem(out)
+  let of = (oel == 1)
+  let nof = !of
+  if nof {
+    cg::bad_shape(30)
+  }
+  i_v = 0
+    loop {
+      let done = (i_v == nn)
+      if done { break }
+      let lv = cg::c_get(i_v, 0)
+      let is = (lv == 1)
+      if is {
+        let op = cg::nop(i_v)
+        let a = cg::na(i_v)
+        let b = cg::nb(i_v)
+        let pa = cg::c_ph(a)
+        let pb = cg::c_ph(b)
+        let pa_col = (pa == 2)
+        let pb_col = (pb == 2)
+        let pa_cc = cg::c_cc(pa)
+        let pb_cc = cg::c_cc(pb)
+        let pa_sc = cg::c_sc(pa)
+        let pb_sc = cg::c_sc(pb)
+        ph_v = 0
+        let is_cf = (op == 0x02)
+        if is_cf {
+          ph_v = 1
+        }
+        let is_ai = (op == 0x01)
+        if is_ai {
+          let an = cg::c_alen(a)
+          let a1 = (a + 1)
+          ph_v = cg::c_col(i_v, a1, 0, an)
+        }
+        let is_sl = (op == 0x03)
+        if is_sl {
+          let npc = !pa_col
+          if npc {
+            cg::bad_shape(31)
+          }
+          let sorg = cg::c_get(a, 2)
+          let noorg = (sorg == 0)
+          if noorg {
+            cg::bad_shape(32)
+          }
+          let pi = cg::nproof(i_v)
+          t_v = (pi - 1)
+          let tneg = (t_v < 0)
+          if tneg {
+            t_v = 0
+          }
+          let np = r_globals[G_NP]
+          let pin = (t_v < np)
+          let pmiss = !pin
+          if pmiss {
+            cg::bad_shape(33)
+          }
+          let plo = cg::pf(t_v, 2)
+          let phi = cg::pf(t_v, 3)
+          sl_v = (phi - plo)
+          let slneg = (sl_v < 0)
+          if slneg {
+            sl_v = 0
+          }
+          let soff = cg::c_get(a, 3)
+          let noff = (soff + plo)
+          ph_v = cg::c_col(i_v, sorg, noff, sl_v)
+        }
+        let is_mu = (op == 0x04)
+        if is_mu {
+          let nbc = (pb_cc == 0)
+          if nbc {
+            cg::bad_shape(34)
+          }
+          let mn = cg::c_alen(a)
+          ph_v = cg::c_col(i_v, 0, 0, mn)
+        }
+        let is_fc = (op == 0x20)
+        if is_fc {
+          let both = (pa_col && pb_col)
+          let nboth = !both
+          if nboth {
+            cg::bad_shape(35)
+          }
+          let fl = r_globals[G_FILT]
+          let has = (-1 < fl)
+          if has {
+            cg::bad_shape(36)
+          }
+          r_globals[G_FILT] = a
+          let fln = cg::c_get(b, 4)
+          ph_v = cg::c_col(i_v, 0, 0, fln)
+        }
+        let is_ga = (op == 0x23)
+        if is_ga {
+          let gboth = (pa_col && pb_col)
+          let ngboth = !gboth
+          if ngboth {
+            cg::bad_shape(37)
+          }
+          let gorg = cg::c_get(a, 2)
+          let gno = (gorg == 0)
+          if gno {
+            cg::bad_shape(38)
+          }
+          let gln = cg::c_get(b, 4)
+          r_globals[G_GATH] = 1
+          ph_v = cg::c_col(i_v, 0, 0, gln)
+        }
+        let r1 = (op == 0x21)
+        let r2 = (op == 0x22)
+        let r3 = (op == 0x24)
+        let r12 = (r1 || r2)
+        let is_red = (r12 || r3)
+        if is_red {
+          let rnc = !pa_col
+          if rnc {
+            cg::bad_shape(39)
+          }
+          cg::c_set(i_v, 6, nred_v)
+          nred_v = (nred_v + 1)
+          ph_v = 3
+        }
+        let u1 = (0x19 < op)
+        let u2 = (op < 0x20)
+        let is_un = (u1 && u2)
+        if is_un {
+          if pa_col {
+            let ul = cg::c_get(a, 4)
+            ph_v = cg::c_col(i_v, 0, 0, ul)
+          } else {
+            let usc = (pa_sc == 1)
+            if usc {
+              ph_v = 4
+            } else {
+              cg::bad_shape(40)
+            }
+          }
+        }
+        let b1 = (0x0F < op)
+        let b2 = (op < 0x14)
+        let b12 = (b1 && b2)
+        let b3 = (op == 0x16)
+        let b4 = (op == 0x17)
+        let b34 = (b3 || b4)
+        let is_bin = (b12 || b34)
+        if is_bin {
+          let anyc = (pa_col || pb_col)
+          if anyc {
+            let acc = (pa_cc == 1)
+            let bcc = (pb_cc == 1)
+            let okc = (acc && bcc)
+            let nokc = !okc
+            if nokc {
+              cg::bad_shape(41)
+            }
+            let bl = cg::c_len2(a, b)
+            ph_v = cg::c_col(i_v, 0, 0, bl)
+          } else {
+            let asc = (pa_sc == 1)
+            let bsc = (pb_sc == 1)
+            let oks = (asc && bsc)
+            let noks = !oks
+            if noks {
+              cg::bad_shape(42)
+            }
+            ph_v = 4
+          }
+        }
+        let is_fma = (op == 0x27)
+        if is_fma {
+          let fb = (b & 0xFFFF)
+          let fc = (b >> 16)
+          let fpb = cg::c_ph(fb)
+          let fpc = cg::c_ph(fc)
+          let fbc = (fpb == 2)
+          let fcc = (fpc == 2)
+          let f1 = (pa_col || fbc)
+          let fany = (f1 || fcc)
+          if fany {
+            let fa_ok = (pa_cc == 1)
+            let fbcc = cg::c_cc(fpb)
+            let fccc = cg::c_cc(fpc)
+            let fb_ok = (fbcc == 1)
+            let fc_ok = (fccc == 1)
+            let fab = (fa_ok && fb_ok)
+            let fok = (fab && fc_ok)
+            let nfok = !fok
+            if nfok {
+              cg::bad_shape(43)
+            }
+            fl_v = cg::c_get(a, 4)
+            let fz = (fl_v == 0)
+            if fz {
+              fl_v = cg::c_len2(fb, fc)
+            }
+            ph_v = cg::c_col(i_v, 0, 0, fl_v)
+          } else {
+            let fsa = cg::c_sc(fpb)
+            let fsb = cg::c_sc(fpc)
+            let s1 = (pa_sc == 1)
+            let s2 = (fsa == 1)
+            let s3 = (fsb == 1)
+            let s12 = (s1 && s2)
+            let s123 = (s12 && s3)
+            let ns = !s123
+            if ns {
+              cg::bad_shape(44)
+            }
+            ph_v = 4
+          }
+        }
+        let c1 = (op == 0x14)
+        let c2 = (op == 0x18)
+        let c3 = (op == 0x19)
+        let c4 = (op == 0x25)
+        let c5 = (op == 0x26)
+        let c6 = (op == 0x15)
+        let c12 = (c1 || c2)
+        let c34 = (c3 || c4)
+        let c56 = (c5 || c6)
+        let c14 = (c12 || c34)
+        let is_cmp = (c14 || c56)
+        if is_cmp {
+          let canyc = (pa_col || pb_col)
+          let ncany = !canyc
+          if ncany {
+            cg::bad_shape(45)
+          }
+          let cacc = (pa_cc == 1)
+          let cbcc = (pb_cc == 1)
+          let cok = (cacc && cbcc)
+          let ncok = !cok
+          if ncok {
+            cg::bad_shape(46)
+          }
+          let cl = cg::c_len2(a, b)
+          ph_v = cg::c_col(i_v, 0, 0, cl)
+        }
+        let e1 = (op == 0x30)
+        let e2 = (op == 0x40)
+        let is_ac = (e1 || e2)
+        if is_ac {
+          let esc = (pa_sc == 1)
+          let nesc = !esc
+          if nesc {
+            cg::bad_shape(47)
+          }
+          ph_v = 4
+        }
+        let unk = (ph_v == 0)
+        if unk {
+          cg::bad_shape(48)
+        }
+        cg::c_set(i_v, 1, ph_v)
+      }
+      i_v = (i_v + 1)
+      continue
+    }
+  r_globals[G_NRED] = nred_v
+  let nored = (nred_v == 0)
+  if nored {
+    cg::bad_shape(49)
+  }
+  let flt = r_globals[G_FILT]
+  let fset = (-1 < flt)
+  let gth = r_globals[G_GATH]
+  let gset = (gth == 1)
+  let fg = (fset || gset)
+  let multi = (1 < nred_v)
+  let fgm = (fg && multi)
+  if fgm {
+    cg::bad_shape(50)
+  }
+  let oph = cg::c_ph(out)
+  let ook = (2 < oph)
+  let nook = !ook
+  if nook {
+    cg::bad_shape(51)
+  }
+  return 0
+}
+
+# c_eval(): mark the column nodes evaluated in the element loop; loop length (shape error 52)
+fn cg::c_eval() -> i64 effects(slots 0,2,8,9 owned->owned) {
+  var i
+  var len
+  let nn = r_globals[G_NN]
+  i = 0
+  loop {
+    break if i == nn
+    if cg::c_ph(i) == 3 {
+      cg::c_mark(cg::na(i), 5)
+    }
+    i = i + 1
+  }
+  let flt = r_globals[G_FILT]
+  if (-1) < flt {
+    cg::c_mark(flt, 5)
+  }
+  i = nn - 1
+  loop {
+    break if i < 0
+    if cg::c_get(i, 5) == 1 {
+      let op = cg::nop(i)
+      let a = cg::na(i)
+      let b = cg::nb(i)
+      let gm1 = op == "0x23"
+      let gm = gm1 || (op == "0x04")
+      let u1 = "0x19" < op
+      let un = u1 && (op < "0x20")
+      let b1 = "0x0F" < op
+      let b12 = b1 && (op < "0x1A")
+      let b3 = op == "0x20"
+      let b4 = op == "0x25"
+      let b5 = op == "0x26"
+      let bin = b12 || ((b3 || b4) || b5)
+      let ma = un || bin
+      let mb = bin || gm
+      if ma {
+        cg::c_mark(a, 5)
+      }
+      if mb {
+        cg::c_mark(b, 5)
+      }
+      if op == "0x27" {
+        cg::c_mark(a, 5)
+        let fb = b & "0xFFFF"
+        let fc = b >> 16
+        cg::c_mark(fb, 5)
+        cg::c_mark(fc, 5)
+      }
+    }
+    i = i - 1
+  }
+  len = -1
+  i = 0
+  loop {
+    break if i == nn
+    let lev = cg::c_get(i, 5)
+    let lph = cg::c_ph(i)
+    let le = lev == 1
+    if le && (lph == 2) {
+      let cl = cg::c_get(i, 4)
+      if len < 0 {
+        len = cl
+      } else {
+        if !(len == cl) {
+          cg::bad_shape(52)
+        }
+      }
+    }
+    i = i + 1
+  }
+  if len < 0 {
+    len = 1
+  }
+  r_globals[G_DEND] = len
+  return 0
+}
+
+# ---- code
+
+# c_base(i, r8): rax = start of the column of arena node `i` in the mapped data file
+# (scratch register rdx, or r8 when `r8` is 1)
+fn cg::c_base(i: i64, r8: i64) -> i64 effects(slots 0,1,2,9 owned->owned) {
+  r8 = cg::c_get(i, 2)
+  if r8 == 0 {
+    r8 = cg::na(i) + 1
+  }
+  let ao = cg::c_aoff(r8 - 1)
+  let off = ao + (cg::c_get(i, 3) << 3)
+  cg::eh("0x4C89E0", 3)
+  if 0 < off {
+    if r8 == 1 {
+      cg::eh("0x49B8", 2)
+      cg::e8(off)
+      cg::eh("0x4C01C0", 3)
+    } else {
+      cg::eh("0x48BA", 2)
+      cg::e8(off)
+      cg::eh("0x4801D0", 3)
+    }
+  }
+  return 0
+}
+
+# c_vnode(i): AVX2 code of loop column node `i` (4 elements at rcx)
+fn cg::c_vnode(i: i64) -> i64 effects(slots 0,1,2,9 owned->owned) {
+  let op = cg::nop(i)
+  let a = cg::na(i)
+  let b = cg::nb(i)
+  let d = cg::c_nd(i)
+  let da = cg::c_nd(a)
+  let db = cg::c_nd(b)
+  let i1 = op == "0x01"
+  if i1 || (op == "0x03") {
+    cg::c_base(i, 0)
+    cg::eh("0xC4E17D1004C8", 6)
+    cg::yst(0, d)
+  }
+  let m1 = op == "0x04"
+  if m1 || (op == "0x20") {
+    cg::yld(0, db)
+    cg::yst(0, d)
+  }
+  var vop = 0
+  if op == "0x10" {
+    vop = "0x58"
+  }
+  if op == "0x11" {
+    vop = "0x5C"
+  }
+  if op == "0x12" {
+    vop = "0x59"
+  }
+  if op == "0x13" {
+    vop = "0x5E"
+  }
+  if op == "0x16" {
+    vop = "0x5D"
+  }
+  if op == "0x17" {
+    vop = "0x5F"
+  }
+  let a6 = op == "0x15"
+  if a6 || (op == "0x25") {
+    vop = "0x54"
+  }
+  if op == "0x26" {
+    vop = "0x56"
+  }
+  if 0 < vop {
+    cg::yld(0, da)
+    cg::vrm(vop, 0, 0, db)
+    cg::yst(0, d)
+  }
+  if op == "0x27" {
+    let fb = b & "0xFFFF"
+    let fc = b >> 16
+    let dfb = cg::c_nd(fb)
+    let dfc = cg::c_nd(fc)
+    cg::yld(0, da)
+    cg::yld(1, dfb)
+    cg::vfrm("0xA8", 0, 1, dfc)
+    cg::yst(0, d)
+  }
+  if op == "0x14" {
+    cg::yld(0, db)
+    cg::vrm("0xC2", 0, 0, da)
+    cg::e1(1)
+    cg::yst(0, d)
+  }
+  if op == "0x18" {
+    cg::yld(0, da)
+    cg::vrm("0xC2", 0, 0, db)
+    cg::e1(1)
+    cg::yst(0, d)
+  }
+  if op == "0x19" {
+    cg::yld(0, da)
+    cg::vrm("0xC2", 0, 0, db)
+    cg::e1(0)
+    cg::yst(0, d)
+  }
+  if op == "0x1B" {
+    cg::vrm("0x51", 0, 0, da)
+    cg::yst(0, d)
+  }
+  if op == "0x1C" {
+    cg::vroundm(0, da, 9)
+    cg::yst(0, d)
+  }
+  if op == "0x1D" {
+    cg::vroundm(0, da, 10)
+    cg::yst(0, d)
+  }
+  if op == "0x1A" {
+    cg::yld(0, da)
+    cg::vrm("0x54", 0, 0, -64)
+    cg::yst(0, d)
+  }
+  if op == "0x1E" {
+    cg::yld(0, da)
+    cg::vln(d)
+    cg::yst(0, d)
+  }
+  if op == "0x1F" {
+    cg::yld(0, da)
+    cg::vexp(d)
+    cg::yst(0, d)
+  }
+  return 0
+}
+
+# c_bin2(op, da, db, d): movsd xmm0, [da]; op xmm0, [db]; movsd [d], xmm0
+fn cg::c_bin2(op: i64, da: i64, db: i64, d: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::sd("0x10", 0, da)
+  cg::sd(op, 0, db)
+  cg::sd("0x11", 0, d)
+  return 0
+}
+
+# c_x01(da, db, tail, d): movsd xmm0, [da]; movsd xmm1, [db]; `tail` (4 bytes); movsd [d], xmm0
+fn cg::c_x01(da: i64, db: i64, tail: i64, d: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::sd("0x10", 0, da)
+  cg::sd("0x10", 1, db)
+  cg::eh(tail, 4)
+  cg::sd("0x11", 0, d)
+  return 0
+}
+
+# c_snode(i, post): scalar code of node `i` (loop tail element at rcx, or post-reduce scalar)
+fn cg::c_snode(p0: i64, p1: i64) -> i64 effects(slots 0,1,2,8,9,11,12 owned->owned) {
+  var done_v = 2
+  var sop_v = 3
+  var t_v = 4
+  var hi_v = 5
+  let op = cg::nop(p0)
+  let a = cg::na(p0)
+  let b = cg::nb(p0)
+  let d = cg::c_nd(p0)
+  let da = cg::c_nd(a)
+  let db = cg::c_nd(b)
+  done_v = 0
+  let cf = (op == 0x02)
+  if cf {
+    done_v = 1
+  }
+  let i1 = (op == 0x01)
+  let i3 = (op == 0x03)
+  let isin = (i1 || i3)
+  if isin {
+    cg::c_base(p0, 0)
+    cg::eh(0xF20F1004C8, 5)
+    cg::sd(0x11, 0, d)
+    done_v = 1
+  }
+  let m1 = (op == 0x04)
+  let m2 = (op == 0x20)
+  let mv = (m1 || m2)
+  if mv {
+    cg::sd(0x10, 0, db)
+    cg::sd(0x11, 0, d)
+    done_v = 1
+  }
+  sop_v = 0
+  let a0 = (op == 0x10)
+  if a0 {
+    sop_v = 0x58
+  }
+  let a1 = (op == 0x11)
+  if a1 {
+    sop_v = 0x5C
+  }
+  let a2 = (op == 0x12)
+  if a2 {
+    sop_v = 0x59
+  }
+  let a3 = (op == 0x13)
+  if a3 {
+    sop_v = 0x5E
+  }
+  let a4 = (op == 0x16)
+  if a4 {
+    sop_v = 0x5D
+  }
+  let a5 = (op == 0x17)
+  if a5 {
+    sop_v = 0x5F
+  }
+  let isb = (0 < sop_v)
+  if isb {
+    cg::c_bin2(sop_v, da, db, d)
+    done_v = 1
+  }
+  let isf = (op == 0x27)
+  if isf {
+    let fb = (b & 0xFFFF)
+    let fc = (b >> 16)
+    let dfb = cg::c_nd(fb)
+    let dfc = cg::c_nd(fc)
+    cg::sd(0x10, 0, da)
+    cg::sd(0x10, 1, dfb)
+    cg::fma213x(dfc)
+    cg::sd(0x11, 0, d)
+    done_v = 1
+  }
+  let cg = (op == 0x14)
+  if cg {
+    cg::sd(0x10, 0, db)
+    cg::sd(0x10, 1, da)
+    cg::eh(0xF20FC2C1, 4)
+    cg::e1(1)
+    cg::sd(0x11, 0, d)
+    done_v = 1
+  }
+  let cl = (op == 0x18)
+  if cl {
+    cg::sd(0x10, 0, da)
+    cg::sd(0x10, 1, db)
+    cg::eh(0xF20FC2C1, 4)
+    cg::e1(1)
+    cg::sd(0x11, 0, d)
+    done_v = 1
+  }
+  let ce = (op == 0x19)
+  if ce {
+    cg::sd(0x10, 0, da)
+    cg::sd(0x10, 1, db)
+    cg::eh(0xF20FC2C1, 4)
+    cg::e1(0)
+    cg::sd(0x11, 0, d)
+    done_v = 1
+  }
+  let s6 = (op == 0x15)
+  let s7 = (op == 0x25)
+  let s67 = (s6 || s7)
+  if s67 {
+    cg::c_x01(da, db, 0x660F54C1, d)
+    done_v = 1
+  }
+  let s8 = (op == 0x26)
+  if s8 {
+    cg::c_x01(da, db, 0x660F56C1, d)
+    done_v = 1
+  }
+  let ab = (op == 0x1A)
+  if ab {
+    cg::ld(RAX, da)
+    cg::eh(0x480FBAF03F, 5)
+    cg::st(RAX, d)
+    done_v = 1
+  }
+  let sq = (op == 0x1B)
+  if sq {
+    cg::sd(0x51, 0, da)
+    cg::sd(0x11, 0, d)
+    done_v = 1
+  }
+  let fl = (op == 0x1C)
+  if fl {
+    cg::sd(0x10, 0, da)
+    cg::eh(0x660F3A0BC009, 6)
+    cg::sd(0x11, 0, d)
+    done_v = 1
+  }
+  let ce2 = (op == 0x1D)
+  if ce2 {
+    cg::sd(0x10, 0, da)
+    cg::eh(0x660F3A0BC00A, 6)
+    cg::sd(0x11, 0, d)
+    done_v = 1
+  }
+  let ln = (op == 0x1E)
+  if ln {
+    cg::x87ln(da, d)
+    done_v = 1
+  }
+  let ex = (op == 0x1F)
+  if ex {
+    cg::x87exp(da, d)
+    done_v = 1
+  }
+  let ga = (op == 0x23)
+  if ga {
+    # target arena column and its bound
+    let pi = cg::nproof(p0)
+    t_v = (pi - 1)
+    let tneg = (t_v < 0)
+    if tneg {
+      t_v = 0
+    }
+    hi_v = cg::pf(t_v, 3)
+    let tl = cg::c_get(a, 4)
+    let big = (tl < hi_v)
+    if big {
+      hi_v = tl
+    }
+    cg::sd(0x10, 0, db)
+    cg::eh(0xF2480F2CD0, 5)
+    cg::eh(0x660F57C9, 4)
+    cg::eh(0xF2480F2ACA, 5)
+    cg::eh(0x660F2EC1, 4)
+    cg::trap_if(0x8A, 71)
+    cg::trap_if(0x85, 71)
+    cg::movi(RAX, hi_v)
+    cg::eh(0x4839C2, 3)
+    cg::trap_if(0x83, 71)
+    cg::c_base(a, 1)
+    cg::eh(0xF20F1004D0, 5)
+    cg::sd(0x11, 0, d)
+    done_v = 1
+  }
+  let isp = (p1 == 1)
+  if isp {
+    let re = (op == 0x30)
+    if re {
+      cg::sd(0x10, 0, da)
+      cg::sd(0x11, 0, d)
+      done_v = 1
+    }
+    let ac = (op == 0x40)
+    if ac {
+      cg::sd(0x10, 0, da)
+      cg::sd(0x11, 0, d)
+      cg::ld(RAX, da)
+      cg::movi(RDX, 0x7FF0000000000000)
+      cg::eh(0x4821D0, 3)
+      cg::eh(0x4839D0, 3)
+      cg::trap_if(0x84, 70)
+      done_v = 1
+    }
+  }
+  let nd = (done_v == 0)
+  if nd {
+    cg::unsupported(op, p0)
+  }
+  return 0
+}
+
+# c_main(): code and ELF image of a columnar program
+fn cg::c_main() -> i64 effects(slots 0,1,2,8,9,11,12 owned->owned) {
+  var i_v = 0
+  var nn_v = 1
+  var nred_v = 2
+  var avx_v = 3
+  var vm_v = 4
+  var top_v = 5
+  var jx_v = 6
+  var k_v = 7
+  var flt_v = 8
+  var js_v = 9
+  var frame_v = 10
+  var abs_v = 11
+  var ib_v = 12
+  var mop_v = 13
+  var sop_v = 14
+  var fop_v = 15
+  nn_v = r_globals[G_NN]
+  let cells = (nn_v << 3)
+  grow(r_9, cells)
+  cg::c_live()
+  cg::c_phase()
+  cg::c_eval()
+  nred_v = r_globals[G_NRED]
+  flt_v = r_globals[G_FILT]
+  let dend = r_globals[G_DEND]
+  let gth = r_globals[G_GATH]
+  avx_v = 0
+  let nog = (gth == 0)
+  let nof = (flt_v < 0)
+  let long = (3 < dend)
+  let v1 = (nog && nof)
+  let v2 = (v1 && long)
+  if v2 {
+    avx_v = 1
+  }
+  r_globals[G_AVXREP] = avx_v
+  # vector ln / exp in the loop need the math constant slots
+  vm_v = 0
+  i_v = 0
+    loop {
+      let d0 = (i_v == nn_v)
+      if d0 { break }
+      let ev = cg::c_get(i_v, 5)
+      let ph = cg::c_ph(i_v)
+      let op = cg::nop(i_v)
+      let e1 = (ev == 1)
+      let c2 = (ph == 2)
+      let l1 = (op == 0x1E)
+      let l2 = (op == 0x1F)
+      let l12 = (l1 || l2)
+      let ec = (e1 && c2)
+      let m = (ec && l12)
+      if m {
+        vm_v = avx_v
+      }
+      i_v = (i_v + 1)
+      continue
+    }
+  # zero header, then code at CODE_START
+  i_v = 0
+    loop {
+      let hdone = (i_v == CODE_START)
+      if hdone { break }
+      cg::e1(0)
+      i_v = (i_v + 1)
+      continue
+    }
+  # prologue: r14 = argc, r13 = argv[1], rbp = 32-aligned frame
+  cg::eh(0x4C8B3424, 4)
+  cg::eh(0x4C8B6C2410, 5)
+  cg::eh(0x4883E4E0, 4)
+  cg::eh(0x4889E5, 3)
+  let fn_v = (nn_v << 5)
+  let fr = (nred_v << 6)
+  frame_v = (128 + fn_v)
+  frame_v = (frame_v + fr)
+  let vmo = (vm_v == 1)
+  if vmo {
+    frame_v = (frame_v + 1216)
+  }
+  let f31 = (frame_v + 31)
+  frame_v = (f31 & -32)
+  cg::eh(0x4881EC, 3)
+  cg::e4(frame_v)
+  # map the arena data file argv[1]
+  let total = cg::c_aoff(1000000000)
+  let hasa = (0 < total)
+  if hasa {
+    cg::eh(0x4983FE02, 4)
+    cg::trap_if(0x82, 64)
+    cg::eh(0x4C89EF31F631D2, 7)
+    cg::eh(0xB802000000, 5)
+    cg::eh(0x0F054885C0, 5)
+    cg::trap_if(0x88, 66)
+    cg::eh(0x4989C7, 3)
+    cg::eh(0x4C89FF31F6, 5)
+    cg::eh(0xBA02000000, 5)
+    cg::eh(0xB808000000, 5)
+    cg::eh(0x0F054885C0, 5)
+    cg::trap_if(0x88, 66)
+    cg::movi(RCX, total)
+    cg::eh(0x4839C8, 3)
+    cg::trap_if(0x82, 66)
+    cg::eh(0x31FF, 2)
+    cg::movi(RSI, total)
+    cg::eh(0xBA01000000, 5)
+    cg::eh(0x41BA02000000, 6)
+    cg::eh(0x4D89F84531C9, 6)
+    cg::eh(0xB809000000, 5)
+    cg::eh(0x0F05, 2)
+    cg::eh(0x483D00F0FFFF, 6)
+    cg::trap_if(0x83, 66)
+    cg::eh(0x4989C4, 3)
+    cg::eh(0x4C89FF, 3)
+    cg::eh(0xB803000000, 5)
+    cg::eh(0x0F05, 2)
+  }
+  # constants: Abs sign mask, ConstF64 broadcasts, math constants
+  abs_v = 0
+  i_v = 0
+    loop {
+      let d1 = (i_v == nn_v)
+      if d1 { break }
+      let lv = cg::c_get(i_v, 0)
+      let op1 = cg::nop(i_v)
+      let isl = (lv == 1)
+      let isa = (op1 == 0x1A)
+      let la = (isl && isa)
+      if la {
+        abs_v = 1
+      }
+      i_v = (i_v + 1)
+      continue
+    }
+  let habs = (abs_v == 1)
+  if habs {
+    cg::bcast(0x7FFFFFFFFFFFFFFF, -64)
+  }
+  i_v = 0
+    loop {
+      let d2 = (i_v == nn_v)
+      if d2 { break }
+      let lv2 = cg::c_get(i_v, 0)
+      let op2 = cg::nop(i_v)
+      let isl2 = (lv2 == 1)
+      let isc = (op2 == 0x02)
+      let lc = (isl2 && isc)
+      if lc {
+        let lo = cg::na(i_v)
+        let hi = cg::nb(i_v)
+        let hs = (hi << 32)
+        let bits = (lo | hs)
+        let cd = cg::c_nd(i_v)
+        cg::bcast(bits, cd)
+      }
+      i_v = (i_v + 1)
+      continue
+    }
+  if vmo {
+    k_v = 0
+      loop {
+        let kd = (k_v == 36)
+        if kd { break }
+        let k8 = (k_v << 3)
+        let ko = ("K_MATH.off" + k8)
+        let mb = cg::cd8(ko)
+        let ks = (k_v + 2)
+        let md = cg::c_md(ks)
+        cg::bcast(mb, md)
+        k_v = (k_v + 1)
+        continue
+      }
+  }
+  # accumulators: r11 = 0; 8 lanes per reduction (0 for sums, -inf for max, +inf for min)
+  cg::eh(0x4531DB, 3)
+  i_v = 0
+    loop {
+      let d3 = (i_v == nn_v)
+      if d3 { break }
+      let ph3 = cg::c_ph(i_v)
+      let isr = (ph3 == 3)
+      if isr {
+        let rk = cg::c_get(i_v, 6)
+        let rop = cg::nop(i_v)
+        ib_v = 0
+        let rmax = (rop == 0x22)
+        if rmax {
+          ib_v = -4503599627370496
+        }
+        let rmin = (rop == 0x24)
+        if rmin {
+          ib_v = 0x7FF0000000000000
+        }
+        let r0 = cg::c_rd(rk, 0)
+        let r4 = cg::c_rd(rk, 4)
+        cg::bcast(ib_v, r0)
+        cg::bcast(ib_v, r4)
+      }
+      i_v = (i_v + 1)
+      continue
+    }
+  # rcx = 0, rbx = loop length
+  cg::movi(RCX, 0)
+  cg::movi(RBX, dend)
+  let isavx = (avx_v == 1)
+  if isavx {
+    top_v = cg::pos()
+    cg::eh(0x488D4104, 4)
+    cg::eh(0x4839D8, 3)
+    jx_v = cg::jcc(0x87)
+    i_v = 0
+      loop {
+        let d4 = (i_v == nn_v)
+        if d4 { break }
+        let ev4 = cg::c_get(i_v, 5)
+        let ph4 = cg::c_ph(i_v)
+        let e4 = (ev4 == 1)
+        let c4 = (ph4 == 2)
+        let in4 = (e4 && c4)
+        if in4 {
+          cg::c_vnode(i_v)
+        }
+        i_v = (i_v + 1)
+        continue
+      }
+    # rdx = (r11 & 1) * 32 picks accumulator lanes 0..3 or 4..7 for sums; r11 += 1
+    cg::eh(0x4C89DA, 3)
+    cg::eh(0x83E201, 3)
+    cg::eh(0x48C1E205, 4)
+    cg::eh(0x49FFC3, 3)
+    i_v = 0
+      loop {
+        let d5 = (i_v == nn_v)
+        if d5 { break }
+        let ph5 = cg::c_ph(i_v)
+        let isr5 = (ph5 == 3)
+        if isr5 {
+          let rk5 = cg::c_get(i_v, 6)
+          let rop5 = cg::nop(i_v)
+          let rin = cg::na(i_v)
+          let din = cg::c_nd(rin)
+          let acc0 = cg::c_rd(rk5, 0)
+          let sum5 = (rop5 == 0x21)
+          if sum5 {
+            cg::eh(0xC5FD108415, 5)
+            cg::e4(acc0)
+            cg::eh(0xC5FD5885, 4)
+            cg::e4(din)
+            cg::eh(0xC5FD118415, 5)
+            cg::e4(acc0)
+          } else {
+            mop_v = 0x5F
+            let min5 = (rop5 == 0x24)
+            if min5 {
+              mop_v = 0x5D
+            }
+            cg::yld(0, din)
+            cg::vrm(mop_v, 0, 0, acc0)
+            cg::yst(0, acc0)
+          }
+        }
+        i_v = (i_v + 1)
+        continue
+      }
+    cg::eh(0x4883C104, 4)
+    let jb = cg::jmp()
+    cg::patch(jb, top_v)
+    cg::patch_here(jx_v)
+    # vzeroupper; r11 counts elements from here on (shl r11, 2)
+    cg::eh(0xC5F877, 3)
+    cg::eh(0x49C1E302, 4)
+  }
+  # scalar loop over the remaining elements
+  top_v = cg::pos()
+  cg::eh(0x4839D9, 3)
+  jx_v = cg::jcc(0x83)
+  i_v = 0
+    loop {
+      let d6 = (i_v == nn_v)
+      if d6 { break }
+      let ev6 = cg::c_get(i_v, 5)
+      let ph6 = cg::c_ph(i_v)
+      let e6 = (ev6 == 1)
+      let c6 = (ph6 == 2)
+      let in6 = (e6 && c6)
+      if in6 {
+        cg::c_snode(i_v, 0)
+      }
+      i_v = (i_v + 1)
+      continue
+    }
+  js_v = -1
+  let hf = (-1 < flt_v)
+  if hf {
+    let dm = cg::c_nd(flt_v)
+    cg::ld(RAX, dm)
+    cg::eh(0x4885C0, 3)
+    js_v = cg::jcc(0x84)
+  }
+  # rdx = r11 & 7 (accumulator lane); r11 += 1
+  cg::eh(0x4C89DA, 3)
+  cg::eh(0x83E207, 3)
+  cg::eh(0x49FFC3, 3)
+  i_v = 0
+    loop {
+      let d7 = (i_v == nn_v)
+      if d7 { break }
+      let ph7 = cg::c_ph(i_v)
+      let isr7 = (ph7 == 3)
+      if isr7 {
+        let rk7 = cg::c_get(i_v, 6)
+        let rop7 = cg::nop(i_v)
+        let rin7 = cg::na(i_v)
+        let din7 = cg::c_nd(rin7)
+        let sum7 = (rop7 == 0x21)
+        if sum7 {
+          let a07 = cg::c_rd(rk7, 0)
+          cg::eh(0xF20F1084D5, 5)
+          cg::e4(a07)
+          cg::sd(0x58, 0, din7)
+          cg::eh(0xF20F1184D5, 5)
+          cg::e4(a07)
+        } else {
+          sop_v = 0x5F
+          let min7 = (rop7 == 0x24)
+          if min7 {
+            sop_v = 0x5D
+          }
+          let a47 = cg::c_rd(rk7, 4)
+          cg::c_bin2(sop_v, din7, a47, a47)
+        }
+      }
+      i_v = (i_v + 1)
+      continue
+    }
+  let hjs = (-1 < js_v)
+  if hjs {
+    cg::patch_here(js_v)
+  }
+  cg::eh(0x48FFC1, 3)
+  let jb2 = cg::jmp()
+  cg::patch(jb2, top_v)
+  cg::patch_here(jx_v)
+  # fold the accumulator lanes into the reduction nodes
+  i_v = 0
+    loop {
+      let d8 = (i_v == nn_v)
+      if d8 { break }
+      let ph8 = cg::c_ph(i_v)
+      let isr8 = (ph8 == 3)
+      if isr8 {
+        let rk8 = cg::c_get(i_v, 6)
+        let rop8 = cg::nop(i_v)
+        let sum8 = (rop8 == 0x21)
+        if sum8 {
+          let s0 = cg::c_rd(rk8, 0)
+          let s1 = cg::c_rd(rk8, 1)
+          let s2 = cg::c_rd(rk8, 2)
+          let s3 = cg::c_rd(rk8, 3)
+          let s4 = cg::c_rd(rk8, 4)
+          let s5 = cg::c_rd(rk8, 5)
+          let s6 = cg::c_rd(rk8, 6)
+          let s7 = cg::c_rd(rk8, 7)
+          cg::sd(0x10, 0, s0)
+          cg::sd(0x58, 0, s1)
+          cg::sd(0x10, 1, s2)
+          cg::sd(0x58, 1, s3)
+          cg::eh(0xF20F58C1, 4)
+          cg::sd(0x10, 1, s4)
+          cg::sd(0x58, 1, s5)
+          cg::eh(0xF20F58C1, 4)
+          cg::sd(0x10, 1, s6)
+          cg::sd(0x58, 1, s7)
+          cg::eh(0xF20F58C1, 4)
+        } else {
+          fop_v = 0x5F
+          let min8 = (rop8 == 0x24)
+          if min8 {
+            fop_v = 0x5D
+          }
+          let m4 = cg::c_rd(rk8, 4)
+          cg::sd(0x10, 0, m4)
+          k_v = 0
+            loop {
+              let kd8 = (k_v == 4)
+              if kd8 { break }
+              let ml = cg::c_rd(rk8, k_v)
+              cg::sd(fop_v, 0, ml)
+              k_v = (k_v + 1)
+              continue
+            }
+        }
+        let nd8 = cg::c_nd(i_v)
+        cg::sd(0x11, 0, nd8)
+      }
+      i_v = (i_v + 1)
+      continue
+    }
+  # post-reduce scalar nodes, in order
+  i_v = 0
+    loop {
+      let d9 = (i_v == nn_v)
+      if d9 { break }
+      let ph9 = cg::c_ph(i_v)
+      let isp9 = (ph9 == 4)
+      if isp9 {
+        cg::c_snode(i_v, 1)
+      }
+      i_v = (i_v + 1)
+      continue
+    }
+  # write the 8-byte result, exit 0
+  let out = r_globals[G_OUT]
+  let od = cg::c_nd(out)
+  cg::sd(0x10, 0, od)
+  cg::eh(0xF20F1145B8, 5)
+  cg::eh(0xB801000000, 5)
+  cg::eh(0xBF01000000, 5)
+  cg::eh(0x488D75B8, 4)
+  cg::eh(0xBA08000000, 5)
+  cg::eh(0x0F05, 2)
+  cg::trap(0)
+  # ELF header and one read+execute segment over the whole file
+  let end = cg::pos()
+  cg::w8at(0, 0x00010102464C457F)
+  cg::w8at(8, 0)
+  cg::w8at(16, 0x00000001003E0002)
+  let entry_v = (ELF_BASE + CODE_START)
+  cg::w8at(24, entry_v)
+  cg::w8at(32, 64)
+  cg::w8at(40, 0)
+  cg::w8at(48, 0x0038004000000000)
+  cg::w8at(56, 0x400001)
+  cg::w8at(64, 0x500000001)
+  cg::w8at(72, 0)
+  cg::w8at(80, ELF_BASE)
+  cg::w8at(88, ELF_BASE)
+  cg::w8at(96, end)
+  cg::w8at(104, end)
+  cg::w8at(112, 0x1000)
+  return 0
+}
+
+# ---------------------------------------------------------------- program entry and ELF
+
+# mmap(size, flags): emit an anonymous read/write mmap of `size` bytes; result in rax, trap 74
+fn cg::mmap(size: i64, flags: i64) -> i64 effects(slots 1,2,11,12 owned->owned) {
+  cg::eh("0x31FF", 2)
+  cg::movi("RSI", size)
+  cg::eh("0xBA03000000", 5)
+  cg::eh("0x49C7C2", 3)
+  cg::e4(flags)
+  cg::eh("0x49C7C0FFFFFFFF", 7)
+  cg::eh("0x4531C9", 3)
+  cg::eh("0xB809000000", 5)
+  cg::eh("0x0F05", 2)
+  cg::eh("0x483D00F0FFFF", 6)
+  cg::trap_if("0x87", 74)
+  return 0
+}
+
+# rt_init(): the words of the runtime block that the runtime routines and the channel operations read, for an
+# executable (start) and for a library (sh_init): capabilities, virtual fd table, channel block. r15 = runtime block.
+fn cg::rt_init() -> i64 effects(slots 0,1,2,11,12 owned->owned) {
+  let capv = r_globals[G_CAP]
+  cg::movi(RAX, capv)
+  cg::stg(RAX, RT_CAP)
+  let vfd = r_globals[G_VFD]
+  let has_vfd = (vfd == 1)
+  if has_vfd {
+    cg::eh(0x498D87, 3)
+    cg::e4(RT_VFDTAB)
+    cg::stg(RAX, RT_VFD)
+  }
+  let chtot = cg::chan_off(-1)
+  let has_ch = (0 < chtot)
+  if has_ch {
+    let chpg = (chtot + 4095)
+    let chpages = (chpg & -4096)
+    cg::mmap(chpages, 0x22)
+    cg::stg(RAX, RT_CHAN)
+  }
+  return 0
+}
+
+# rt_routines(): the code of the runtime routines (rux/rt/sys.S), the targets of rtcall
+fn cg::rt_routines() -> i64 effects(slots 1,2 owned->owned) {
+  let rp = cg::pos()
+  r_globals[G_RTSYS] = rp
+  cg::eblob("K_RTSYS.off", "K_RTSYS.len")
+  return 0
+}
+
+# start(): the `_start` runtime: runtime block, stack, constant base, regions, stdin
+# input, call of the entry function, result output, exit 0
+fn cg::start() -> i64 effects(slots 0,1,2,7,8,11,12 owned->owned) {
+  var s_v = 0
+  var in_v = 1
+  var out_v = 2
+  var top_v = 3
+  var sz_v = 4
+  var len0_v = 5
+  cg::eh(0x4889E3, 3)
+  cg::mmap(RT_SIZE, 0x22)
+  cg::eh(0x4989C7, 3)
+  cg::rt_init()
+  cg::eh(0x488B03, 3)
+  cg::eh(0x31D2, 2)
+  cg::eh(0x4883E801, 4)
+  cg::eh(0x480F48C2, 4)
+  cg::stg(RAX, RT_ARGC)
+  cg::eh(0x488D4310, 4)
+  cg::stg(RAX, RT_ARGV)
+  cg::mmap(0x4000000, 0x4022)
+  cg::eh(0x4889C4, 3)
+  cg::eh(0x4881C4, 3)
+  cg::e4(0x4000000)
+  cg::eh(0x488D05, 3)
+  let lp = cg::pos()
+  r_globals[G_LEAPOS] = lp
+  cg::e4(0)
+  cg::stg(RAX, RT_CDBASE)
+  in_v = r_globals[G_INREG]
+  out_v = r_globals[G_OUTREG]
+  s_v = 0
+    loop {
+      let done = (s_v == 64)
+      if done { break }
+      let present = cg::rd(s_v, 0)
+      let has = (present == 1)
+      if has {
+        let es = cg::res(s_v)
+        let mx = cg::rd(s_v, 4)
+        let mn = cg::rd(s_v, 3)
+        let bytes = (mx * es)
+        let b1 = (bytes + 4095)
+        let pages = (b1 & -4096)
+        sz_v = pages
+        let zero = (sz_v == 0)
+        if zero {
+          sz_v = 4096
+        }
+        cg::mmap(sz_v, 0x4022)
+        let db = cg::rdisp(s_v, 0)
+        cg::stg(RAX, db)
+        len0_v = mn
+        let is_in = (s_v == in_v)
+        if is_in {
+          len0_v = 0
+        }
+        cg::movi(RAX, len0_v)
+        let dl = cg::rdisp(s_v, 1)
+        cg::stg(RAX, dl)
+        cg::movi(RAX, mx)
+        let dm = cg::rdisp(s_v, 2)
+        cg::stg(RAX, dm)
+        cg::movi(RAX, es)
+        let de = cg::rdisp(s_v, 3)
+        cg::stg(RAX, de)
+      }
+      s_v = (s_v + 1)
+      continue
+    }
+  let has_in = (-1 < in_v)
+  if has_in {
+    let ies = cg::res(in_v)
+    let not_bytes = (1 < ies)
+    if not_bytes {
+      cg::bad_shape(1)
+    }
+    let idb = cg::rdisp(in_v, 0)
+    let idl = cg::rdisp(in_v, 1)
+    let idm = cg::rdisp(in_v, 2)
+    top_v = cg::pos()
+    cg::ldg(RDX, idm)
+    cg::r15op(0x2B, RDX, idl)
+    let pext = cg::jcc(0x84)
+    cg::ldg(RSI, idb)
+    cg::r15op(0x03, RSI, idl)
+    cg::eh(0x31FF31C00F05, 6)
+    cg::eh(0x4885C0, 3)
+    let pdone = cg::jcc(0x8E)
+    cg::r15op(0x01, RAX, idl)
+    let pj = cg::jmp()
+    cg::patch(pj, top_v)
+    cg::patch_here(pext)
+    cg::eh(0x498D7720, 4)
+    cg::eh(0xBA01000000, 5)
+    cg::eh(0x31FF31C00F05, 6)
+    cg::eh(0x4885C0, 3)
+    cg::trap_if(0x8F, 74)
+    cg::patch_here(pdone)
+  }
+  cg::e1(0xE8)
+  let ep = cg::pos()
+  r_globals[G_ENTRY] = ep
+  cg::e4(0)
+  let has_out = (-1 < out_v)
+  if has_out {
+    let oes = cg::res(out_v)
+    let odl = cg::rdisp(out_v, 1)
+    let odb = cg::rdisp(out_v, 0)
+    cg::ldg(RDX, odl)
+    let owide = (oes == 8)
+    if owide {
+      cg::eh(0x48C1E203, 4)
+    }
+    cg::ldg(RSI, odb)
+  } else {
+    cg::stg(RAX, RT_SCRATCH)
+    cg::eh(0x498D7720, 4)
+    cg::eh(0xBA08000000, 5)
+  }
+  cg::eh(0xBF01000000, 5)
+  cg::eh(0xB801000000, 5)
+  cg::eh(0x0F05, 2)
+  cg::eh(0x31FF, 2)
+  cg::eh(0xB8E7000000, 5)
+  cg::eh(0x0F05, 2)
+  cg::rt_routines()
+  return 0
+}
+
+# pad(align): append zero bytes up to a multiple of `align`
+fn cg::pad(align: i64) -> i64 effects(slots 1,2 owned->owned) {
+  var p
+  loop {
+    p = cg::pos()
+    break if (p % align) == 0
+    cg::e1(0)
+  }
+  return 0
+}
+
+# finish(code_end, rodata): ELF header, program headers, call and entry patches
+# ---------------------------------------------------------------- Windows PE target (M6)
+#
+# Import ids (win_call / win_iat): the IAT slot order of the PE image. Only ids whose bit is set in
+# G_IMPMASK (by win_iat) get an import entry. Kernel32 ids come first, shell32 last.
+
+# mmap_win(size): VirtualAlloc(NULL, size, MEM_RESERVE|MEM_COMMIT, PAGE_READWRITE); rax = base; trap 74 on failure
+fn cg::mmap_win(size: i64) -> i64 effects(slots 1,2,11,12 owned->owned) {
+  cg::movi("RDX", size)
+  cg::eh("0x31C9", 2)
+  cg::eh("0x41B8", 2)
+  cg::e4("0x3000")
+  cg::eh("0x41B9", 2)
+  cg::e4(4)
+  cg::win_call("WI_VALLOC")
+  cg::eh("0x4885C0", 3)
+  let jok = cg::jcc("0x85")
+  cg::trap(74)
+  cg::patch_here(jok)
+  return 0
+}
+
+# win_in_big / win_out_big: as win_in / win_out with a 96-byte frame, so that calls with up to
+# eight arguments get the fifth to eighth at [rsp+32] .. [rsp+56]; the caller's rsp is at [rsp+88]
+fn cg::win_in_big() -> i64 effects(slots 1,2 owned->owned) {
+  cg::eh("0x4989E3", 3)
+  cg::eh("0x4883E4F0", 4)
+  cg::eh("0x4883EC60", 4)
+  cg::eh("0x4C895C2458", 5)
+  return 0
+}
+
+fn cg::win_out_big() -> i64 effects(slots 1,2 owned->owned) {
+  cg::eh("0x488B642458", 5)
+  return 0
+}
+
+# pe_w2(at, v): overwrite 2 bytes at file offset `at` with the low 16 bits of `v`
+fn cg::pe_w2(at: i64, v: i64) -> i64 effects(slots 1 owned->owned) {
+  r_out[at] = truncate_u8(v)
+  let hi = truncate_u8(v >> 8)
+  let p1_x = at + 1
+  r_out[p1_x] = hi
+  return 0
+}
+
+# hn_len(i): bytes of the hint/name entry of import i (hint 2 bytes, name, NUL, padded to even)
+fn cg::hn_len(i: i64) -> i64 effects(none) {
+  var r = 0
+  if i == 0 {
+    r = 14
+  }
+  if i == 1 {
+    r = 18
+  }
+  if i == 2 {
+    r = 22
+  }
+  if i == 3 {
+    r = 16
+  }
+  if i == 4 {
+    r = 14
+  }
+  if i == 5 {
+    r = 12
+  }
+  if i == 6 {
+    r = 18
+  }
+  if i == 7 {
+    r = 16
+  }
+  if i == 8 {
+    r = 12
+  }
+  if i == 9 {
+    r = 22
+  }
+  return r
+}
+
+# hn_emit(i): append the hint/name entry of import i
+fn cg::hn_emit(i: i64) -> i64 effects(slots 1,2 owned->owned) {
+  if i == 0 {
+    cg::eblob("K_HN_EXIT.off", "K_HN_EXIT.len")
+  }
+  if i == 1 {
+    cg::eblob("K_HN_GETCMDW.off", "K_HN_GETCMDW.len")
+  }
+  if i == 2 {
+    cg::eblob("K_HN_W2MB.off", "K_HN_W2MB.len")
+  }
+  if i == 3 {
+    cg::eblob("K_HN_VALLOC.off", "K_HN_VALLOC.len")
+  }
+  if i == 4 {
+    cg::eblob("K_HN_VFREE.off", "K_HN_VFREE.len")
+  }
+  if i == 5 {
+    cg::eblob("K_HN_LFREE.off", "K_HN_LFREE.len")
+  }
+  if i == 6 {
+    cg::eblob("K_HN_VPROT.off", "K_HN_VPROT.len")
+  }
+  if i == 7 {
+    cg::eblob("K_HN_GETSTD.off", "K_HN_GETSTD.len")
+  }
+  if i == 8 {
+    cg::eblob("K_HN_WRITE.off", "K_HN_WRITE.len")
+  }
+  if i == 9 {
+    cg::eblob("K_HN_CMDARGV.off", "K_HN_CMDARGV.len")
+  }
+  return 0
+}
+
+# pe_bits(mask, i, mode): mode 0: sum of hint/name lengths of used imports below i;
+# mode 1: IAT bytes before import i (8 per used kernel32 import below i, plus the kernel32 terminator
+# when i is the shell32 import 8)
+fn cg::pe_off(p0: i64, p1: i64, p2: i64) -> i64 effects(none) {
+  var j
+  var acc = 0
+  j = 0
+  loop {
+    break if j == p1
+    if ((p0 >> j) & 1) == 1 {
+      let hl = cg::hn_len(j)
+      if p2 == 0 {
+        acc = acc + hl
+      }
+      if p2 == 1 {
+        acc = acc + 8
+      }
+    }
+    j = j + 1
+  }
+  if p1 == 9 {
+    if p2 == 1 {
+      acc = acc + 8
+    }
+  }
+  return acc
+}
+
+# argv_win(): argv from GetCommandLineW and CommandLineToArgvW, converted to UTF-8 with
+# WideCharToMultiByte. One VirtualAlloc block: (argc + 2) pointers (the last one NULL), then the
+# strings. Sets RT_ARGV (= &argv[1]) and RT_ARGC (= argc - 1, argv[0] excluded). Needs r15 = RT. Registers: r12 argc,
+# r13 UTF-16 argv, r14 total bytes, rbx index, rsi block, rdi string cursor (all survive calls).
+fn cg::argv_win() -> i64 effects(slots 1,2,11,12 owned->owned) {
+  var t1
+  var t2
+  cg::win_call("WI_GETCMDW")
+  cg::eh("0x4889C1", 3)
+  cg::eh("0x498D5720", 4)
+  cg::win_call("WI_CMDARGV")
+  cg::eh("0x4989C5", 3)
+  cg::eh("0x458B6720", 4)
+  cg::eh("0x31DB", 2)
+  cg::eh("0x4531F6", 3)
+  t1 = cg::pos()
+  cg::eh("0x4C39E3", 3)
+  let e1 = cg::jcc("0x8D")
+  cg::win_in_big()
+  cg::eh("0xB9E9FD0000", 5)
+  cg::eh("0x31D2", 2)
+  cg::eh("0x4D8B44DD00", 5)
+  cg::eh("0x41B9", 2)
+  cg::e4(-1)
+  cg::eh("0x48C7442420", 5)
+  cg::e4(0)
+  cg::eh("0x48C7442428", 5)
+  cg::e4(0)
+  cg::eh("0x48C7442430", 5)
+  cg::e4(0)
+  cg::eh("0x48C7442438", 5)
+  cg::e4(0)
+  cg::win_iat("WI_W2MB")
+  cg::win_out_big()
+  cg::eh("0x4901C6", 3)
+  cg::eh("0x48FFC3", 3)
+  cg::patch(cg::jmp(), t1)
+  cg::patch_here(e1)
+  cg::eh("0x4C89E2", 3)
+  cg::eh("0x48C1E203", 4)
+  cg::eh("0x4883C210", 4)
+  cg::eh("0x4C01F2", 3)
+  cg::eh("0x31C9", 2)
+  cg::eh("0x41B8", 2)
+  cg::e4("0x3000")
+  cg::eh("0x41B9", 2)
+  cg::e4(4)
+  cg::win_call("WI_VALLOC")
+  cg::eh("0x4889C6", 3)
+  # RT_ARGV = block + 8 (argv[1]: argv[0] is the program name, SysArgc excludes it)
+  cg::eh("0x488D4608", 4)
+  cg::eh("0x49894710", 4)
+  # RT_ARGC = max(0, argc - 1), as the Linux start does (lea rax,[r12-1]; xor edx,edx; test rax,rax; cmovs rax,rdx)
+  cg::eh("0x498D4424FF", 5)
+  cg::eh("0x31D2", 2)
+  cg::eh("0x4885C0", 3)
+  cg::eh("0x480F48C2", 4)
+  cg::eh("0x49894718", 4)
+  cg::eh("0x4C89E7", 3)
+  cg::eh("0x48C1E703", 4)
+  cg::eh("0x4801F7", 3)
+  cg::eh("0x4883C710", 4)
+  cg::eh("0x31DB", 2)
+  t2 = cg::pos()
+  cg::eh("0x4C39E3", 3)
+  let e2 = cg::jcc("0x8D")
+  cg::eh("0x48893CDE", 4)
+  cg::win_in_big()
+  cg::eh("0xB9E9FD0000", 5)
+  cg::eh("0x31D2", 2)
+  cg::eh("0x4D8B44DD00", 5)
+  cg::eh("0x41B9", 2)
+  cg::e4(-1)
+  cg::eh("0x48897C2420", 5)
+  cg::eh("0x48C7442428", 5)
+  cg::e4("0x7FFFFFFF")
+  cg::eh("0x48C7442430", 5)
+  cg::e4(0)
+  cg::eh("0x48C7442438", 5)
+  cg::e4(0)
+  cg::win_iat("WI_W2MB")
+  cg::win_out_big()
+  cg::eh("0x4801C7", 3)
+  cg::eh("0x48FFC3", 3)
+  cg::patch(cg::jmp(), t2)
+  cg::patch_here(e2)
+  cg::eh("0x4AC704E6", 4)
+  cg::e4(0)
+  cg::eh("0x4C89E9", 3)
+  cg::win_call("WI_LFREE")
+  return 0
+}
+
+# start_win(): the PE entry point (the first code of the image, at PE_CODE_START, so its RVA is
+# PE_TEXT_RVA). Regions and the runtime block are VirtualAlloc'd when the program needs them
+# (function mode, argv, or any region); then argv, the entry function, the result written to
+# stdout with WriteFile, and ExitProcess(0). Input regions, channels and file descriptors are
+# refused here.
+fn cg::start_win() -> i64 effects(slots 0,1,2,7,8,11,12 owned->owned) {
+  var s
+  var out
+  var any
+  var sz
+  var len0
+  out = r_globals[G_OUTREG]
+  if (-1) < r_globals[G_INREG] {
+    cg::bad_shape(43)
+  }
+  if 0 < cg::chan_off(-1) {
+    cg::bad_shape(44)
+  }
+  if r_globals[G_VFD] == 1 {
+    cg::bad_shape(45)
+  }
+  any = 0
+  s = 0
+  loop {
+    break if s == 64
+    if cg::rd(s, 0) == 1 {
+      any = 1
+    }
+    s = s + 1
+  }
+  let fm1 = r_globals[G_FUNCMODE] == 1
+  let wa1 = r_globals[G_WARGV] == 1
+  let an1 = any == 1
+  if (fm1 || wa1) || an1 {
+    cg::mmap_win(24576)
+    cg::eh("0x4989C7", 3)
+    cg::eh("0x498D8F", 3)
+    cg::e4("RT_SIZE")
+    cg::eh("0xBA", 1)
+    cg::e4(4096)
+    cg::eh("0x41B8", 2)
+    cg::e4(1)
+    cg::eh("0x4D8D8F", 3)
+    cg::e4("RT_SCRATCH")
+    cg::win_call("WI_VPROT")
+    cg::mmap_win("0x4000000")
+    cg::eh("0x4889C4", 3)
+    cg::eh("0x4881C4", 3)
+    cg::e4("0x4000000")
+    cg::movi("RAX", r_globals[G_CAP])
+    cg::stg("RAX", "RT_CAP")
+    if wa1 {
+      cg::argv_win()
+    }
+    cg::eh("0x488D05", 3)
+    r_globals[G_LEAPOS] = cg::pos()
+    cg::e4(0)
+    cg::stg("RAX", "RT_CDBASE")
+    s = 0
+    loop {
+      break if s == 64
+      if cg::rd(s, 0) == 1 {
+        let es = cg::res(s)
+        let mx = cg::rd(s, 4)
+        let mn = cg::rd(s, 3)
+        sz = ((mx * es) + 4095) & (-4096)
+        if sz == 0 {
+          sz = 4096
+        }
+        cg::mmap_win(sz)
+        cg::stg("RAX", cg::rdisp(s, 0))
+        len0 = mn
+        cg::movi("RAX", len0)
+        cg::stg("RAX", cg::rdisp(s, 1))
+        cg::movi("RAX", mx)
+        cg::stg("RAX", cg::rdisp(s, 2))
+        cg::movi("RAX", es)
+        cg::stg("RAX", cg::rdisp(s, 3))
+      }
+      s = s + 1
+    }
+  } else {
+    # no runtime block: the body's prologue still counts depth and budget in [r15+0] and [r15+0x28],
+    # so r15 points at a 64-byte scratch area reserved on the stack (the body's frame lies below it)
+    if r_globals[G_HASDEPTH] == 1 {
+      cg::eh("0x4881EC", 3)
+      cg::e4(3904)
+      cg::eh("0x4989E7", 3)
+      cg::eh("0x31C0", 2)
+      cg::stg("RAX", "RT_CUT")
+    } else {
+      cg::eh("0x4883EC40", 4)
+      cg::eh("0x4989E7", 3)
+    }
+  }
+  cg::e1("0xE8")
+  r_globals[G_ENTRY] = cg::pos()
+  cg::e4(0)
+  cg::eh("0x4883EC20", 4)
+  if (-1) < out {
+    let oes = cg::res(out)
+    let odl = cg::rdisp(out, 1)
+    let odb = cg::rdisp(out, 0)
+    cg::ldg("RDX", odl)
+    if oes == 8 {
+      cg::eh("0x48C1E203", 4)
+    }
+    cg::ldg("RSI", odb)
+    cg::eh("0x4989F4", 3)
+    cg::eh("0x4989D5", 3)
+  } else {
+    cg::eh("0x48890424", 4)
+    cg::eh("0x4989E4", 3)
+    cg::eh("0x41BD", 2)
+    cg::e4(8)
+  }
+  cg::eh("0xB9F5FFFFFF", 5)
+  cg::win_call("WI_GETSTD")
+  cg::eh("0x4889C3", 3)
+  cg::eh("0x4889D9", 3)
+  cg::eh("0x4C89E2", 3)
+  cg::eh("0x4D89E8", 3)
+  cg::eh("0x4C8D4C2408", 5)
+  cg::win_call5("WI_WRITE")
+  cg::eh("0x31C9", 2)
+  cg::win_call("WI_EXIT")
+  return 0
+}

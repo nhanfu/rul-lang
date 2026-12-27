@@ -1,0 +1,1767 @@
+
+# ---------------------------------------------------------------- input image (slot 0)
+
+fn cg::in8(p0: i64) -> i64 effects(slots 0 owned->owned) {
+  return i64(r_image[p0])
+}
+
+fn cg::in16(p0: i64) -> i64 effects(slots 0 owned->owned) {
+  let b0 = r_image[p0]
+  let b1 = r_image[p0 + 1]
+  let v0 = i64(b0)
+  return v0 | (i64(b1) << 8)
+}
+
+fn cg::in32(p0: i64) -> i64 effects(slots 0 owned->owned) {
+  let lo = cg::in16(p0)
+  return lo | (cg::in16(p0 + 2) << 16)
+}
+
+# node fields: op, lane, proof index, in_a, in_b of absolute node `i`
+fn cg::nbase(p0: i64) -> i64 effects(slots 2 owned->owned) {
+  let n = r_globals[G_NODES]
+  return n + (p0 << 4)
+}
+
+fn cg::nop(p0: i64) -> i64 effects(slots 0 owned->owned, slots 2 owned->owned) {
+  return cg::in8(cg::nbase(p0))
+}
+
+fn cg::nlane(p0: i64) -> i64 effects(slots 0 owned->owned, slots 2 owned->owned) {
+  return cg::in8(cg::nbase(p0) + 1)
+}
+
+fn cg::nproof(p0: i64) -> i64 effects(slots 0 owned->owned, slots 2 owned->owned) {
+  return cg::in8(cg::nbase(p0) + 3)
+}
+
+fn cg::na(p0: i64) -> i64 effects(slots 0 owned->owned, slots 2 owned->owned) {
+  return cg::in32(cg::nbase(p0) + 8)
+}
+
+fn cg::nb(p0: i64) -> i64 effects(slots 0 owned->owned, slots 2 owned->owned) {
+  return cg::in32(cg::nbase(p0) + 12)
+}
+
+# proof fields of 0-based proof entry `k`: field 0 rule, 1 target, 2 lo, 3 hi, 4 witness
+fn cg::pf(p0: i64, p1: i64) -> i64 effects(slots 0 owned->owned, slots 2 owned->owned) {
+  var r
+  let pb = r_globals[G_PROOFS]
+  let base = pb + (p0 << 4)
+  if p1 == 0 {
+    r = cg::in16(base)
+  } else {
+    if p1 == 1 {
+      let o2 = base + 2
+      r = cg::in16(o2)
+    } else {
+      let o3 = base + ((p1 - 1) << 2)
+      r = cg::in32(o3)
+    }
+  }
+  return r
+}
+
+# ---------------------------------------------------------------- output buffer (slot 1)
+
+# e1(b): append one byte
+fn cg::e1(p0: i64) -> i64 effects(slots 1,2 owned->owned) {
+  var p = r_globals[G_POS]
+  if !(p < len(r_out)) {
+    grow(r_out, 65536)
+  }
+  r_out[p] = truncate_u8(p0)
+  r_globals[G_POS] = p + 1
+  return 0
+}
+
+# eh(v, n): append the low `n` bytes of `v`, most significant first (hex reads in order)
+fn cg::eh(p0: i64, p1: i64) -> i64 effects(slots 1,2 owned->owned) {
+  var i = p1 - 1
+  loop {
+    break if i < 0
+    cg::e1((p0 >> (i << 3)) & 255)
+    i = i - 1
+  }
+  return 0
+}
+
+# e4(v): append the low 32 bits of `v`, little-endian
+fn cg::e4(p0: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::e1(p0 & 255)
+  cg::e1((p0 >> 8) & 255)
+  cg::e1((p0 >> 16) & 255)
+  cg::e1((p0 >> 24) & 255)
+  return 0
+}
+
+# e8(v): append `v`, little-endian
+fn cg::e8(v: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::e4(v)
+  cg::e4(v >> 32)
+  return 0
+}
+
+# w4at(pos, v): overwrite 4 bytes at `pos` with the low 32 bits of `v`
+fn cg::w4at(pos: i64, p1: i64) -> i64 effects(slots 1 owned->owned) {
+  var i = 0
+  loop {
+    break if i == 4
+    let bb = truncate_u8(p1 >> (i << 3))
+    r_out[pos + i] = bb
+    i = i + 1
+  }
+  return 0
+}
+
+# w8at(pos, v): overwrite 8 bytes at `pos` with `v`
+fn cg::w8at(pos: i64, v: i64) -> i64 effects(slots 1 owned->owned) {
+  cg::w4at(pos, v)
+  let p4 = pos + 4
+  cg::w4at(p4, v >> 32)
+  return 0
+}
+
+fn cg::pos() -> i64 effects(slots 2 owned->owned) {
+  return r_globals[G_POS]
+}
+
+# patch(at, target): set the rel32 at `at` so that it jumps to code position `target`
+fn cg::patch(at: i64, target: i64) -> i64 effects(slots 1 owned->owned) {
+  cg::w4at(at, target - (at + 4))
+  return 0
+}
+
+# patch_here(at): point the rel32 at `at` to the current code position
+fn cg::patch_here(at: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::patch(at, cg::pos())
+  return 0
+}
+
+# ---------------------------------------------------------------- x86_64 instructions
+
+# modrm(op, reg, disp): <rex.w> op modrm(10 reg 101) disp32 for [rbp+disp]
+fn cg::rbpop(p0: i64, p1: i64, p2: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::e1("0x48")
+  cg::e1(p0)
+  cg::e1((p1 << 3) | "0x85")
+  cg::e4(p2)
+  return 0
+}
+
+# ld(reg, disp): mov reg, [rbp+disp]
+fn cg::ld(reg: i64, disp: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::rbpop("0x8B", reg, disp)
+  return 0
+}
+
+# st(reg, disp): mov [rbp+disp], reg
+fn cg::st(reg: i64, disp: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::rbpop("0x89", reg, disp)
+  return 0
+}
+
+# r15op(op, reg, disp): rex.wb op modrm(10 reg 111) disp32 for [r15+disp]
+fn cg::r15op(op: i64, reg: i64, disp: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::e1("0x49")
+  cg::e1(op)
+  cg::e1((reg << 3) | "0x87")
+  cg::e4(disp)
+  return 0
+}
+
+# ldg(reg, disp): mov reg, [r15+disp]
+fn cg::ldg(reg: i64, disp: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::r15op("0x8B", reg, disp)
+  return 0
+}
+
+# stg(reg, disp): mov [r15+disp], reg
+fn cg::stg(reg: i64, disp: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::r15op("0x89", reg, disp)
+  return 0
+}
+
+# nd(rel): frame displacement of the value of function-relative node `rel`
+fn cg::nd(rel: i64) -> i64 effects(none) {
+  return (rel + 65) * (-8)
+}
+
+# ldn(reg, rel) / stn(reg, rel): load / store the value slot of node `rel`
+# element type of node `i` (high nibble of its lane: 1 f64, 2 i64, 3 mask, 5 u8), as its value has it
+# in the oracle. nelem0 is the element type of the node itself: a ConstF64 node is f64 whatever its lane
+# says. nelem also applies g_bin's rule to the four arithmetic opcodes: the result is f64 when the first
+# operand is f64 (the operand is looked up with nelem0, so there is no recursion).
+fn cg::nelem0(p0: i64) -> i64 effects(slots 0 owned->owned, slots 2 owned->owned) {
+  var v = cg::nlane(p0) >> 4
+  if cg::nop(p0) == "OP_CONSTF64" {
+    v = 1
+  }
+  return v
+}
+
+fn cg::nelem(p0: i64) -> i64 effects(slots 0 owned->owned, slots 2 owned->owned) {
+  var v = cg::nelem0(p0)
+  let cop = cg::nop(p0)
+  let c1 = cop == "OP_ADD"
+  let c2 = cop == "OP_SUB"
+  let c3 = cop == "OP_MUL"
+  let c4 = cop == "OP_DIV"
+  let c12 = c1 || c2
+  if c12 || (c3 || c4) {
+    let fsn = r_globals[G_FSTART]
+    if cg::nelem0(fsn + cg::na(p0)) == 1 {
+      v = 1
+    }
+  }
+  return v
+}
+
+fn cg::ldn(reg: i64, rel: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::ld(reg, cg::nd(rel))
+  return 0
+}
+
+fn cg::stn(p0: i64, p1: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::st(p0, cg::nd(p1))
+  return 0
+}
+
+# ldl(reg, k) / stl(reg, k): load / store local slot `k`
+fn cg::ldl(reg: i64, p1: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::ld(reg, (p1 + 1) * (-8))
+  return 0
+}
+
+fn cg::stl(p0: i64, p1: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::st(p0, (p1 + 1) * (-8))
+  return 0
+}
+
+# movi(reg, imm): mov reg, imm64
+fn cg::movi(reg: i64, imm: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::e1("0x48")
+  cg::e1(reg + "0xB8")
+  cg::e8(imm)
+  return 0
+}
+
+# pe_ok(op): 1 if the Windows target implements opcode op, else 0. Implemented: the scalar and
+# control opcodes, region opcodes RNEW..RDROP (regions are VirtualAlloc'd at start), SysArgc, SysArgv,
+# SysExit. Refused: arena, columnar RCOL/RCOLST, SysOpenAt/Read/Write/Stat/Clock/Close (no Win32 file or
+# clock lowering yet), sockets, channels, tasks, FFI and table-call opcodes.
+fn cg::pe_ok(op: i64) -> i64 effects(slots 0 owned->owned) {
+  var ok = 0
+  let a1 = op < 5
+  let b1 = op < 30
+  if b1 && (!a1) {
+    ok = 1
+  }
+  let a2 = op < 33
+  let b2 = op < 48
+  if b2 && (!a2) {
+    ok = 1
+  }
+  let a3 = op < 56
+  let b3 = op < 65
+  if b3 && (!a3) {
+    ok = 1
+  }
+  let a4 = op < 80
+  let b4 = op < 91
+  if b4 && (!a4) {
+    ok = 1
+  }
+  let a5 = op < 96
+  let b5 = op < 106
+  if b5 && (!a5) {
+    ok = 1
+  }
+  let s1 = op == 112
+  let s2 = op == 113
+  let s3 = op == 120
+  if (s1 || s2) || s3 {
+    ok = 1
+  }
+  if op == 2 {
+    ok = 1
+  }
+  return ok
+}
+
+# ---------------------------------------------------------------- Win64 calls (PE target)
+#
+# The caller sets the register arguments (rcx, rdx, r8, r9) before win_call; win_in and win_out
+# do not change them. win_in aligns rsp to 16 and reserves 48 bytes: 32 bytes of shadow space,
+# the fifth argument at [rsp+32] and the caller's rsp at [rsp+40]. win_iat emits
+# `call qword ptr [rip + disp32]` for import `id`; pe_finish patches the disp32 to the import
+# address table slot. The record (position of disp32, id) goes to region 11.
+
+fn cg::win_in() -> i64 effects(slots 1,2,12 owned->owned) {
+  cg::eh("0x4989E3", 3)
+  cg::eh("0x4883E4F0", 4)
+  cg::eh("0x4883EC30", 4)
+  cg::eh("0x4C895C2428", 5)
+  return 0
+}
+
+fn cg::win_out() -> i64 effects(slots 1,2,12 owned->owned) {
+  cg::eh("0x488B642428", 5)
+  return 0
+}
+
+fn cg::win_iat(p0: i64) -> i64 effects(slots 1,2,12 owned->owned) {
+  var k
+  let mk = r_globals[G_IMPMASK]
+  r_globals[G_IMPMASK] = mk | (1 << p0)
+  k = r_globals[G_NIAT]
+  let b = k * 2
+  let need = b + 2
+  let len = len(r_12)
+  if len < need {
+    grow(r_12, need - len)
+  }
+  cg::e1("0xFF")
+  cg::e1("0x15")
+  r_12[b] = cg::pos()
+  r_12[b + 1] = p0
+  r_globals[G_NIAT] = k + 1
+  cg::e4(0)
+  return 0
+}
+
+# win_call(id): win_in, call the import, win_out
+fn cg::win_call(id: i64) -> i64 effects(slots 1,2,12 owned->owned) {
+  cg::win_in()
+  cg::win_iat(id)
+  cg::win_out()
+  return 0
+}
+
+# win_call5(id): as win_call, with the fifth argument (lpOverlapped) set to 0
+fn cg::win_call5(id: i64) -> i64 effects(slots 1,2,12 owned->owned) {
+  cg::win_in()
+  cg::eh("0x48C7442420", 5)
+  cg::e4(0)
+  cg::win_iat(id)
+  cg::win_out()
+  return 0
+}
+
+# trap(code): exit(code) via the exit syscall
+fn cg::trap(code: i64) -> i64 effects(slots 1,2,11,12 owned->owned) {
+  if r_globals[G_PE] == 1 {
+    cg::e1("0xB9")
+    cg::e4(code)
+    cg::win_call(0)
+  } else {
+    if r_globals[G_SHARED] == 1 {
+      # shared object: mov eax,code; jmp trap stub (sh_trap)
+      cg::e1("0xB8")
+      cg::e4(code)
+      cg::e1("0xE9")
+      let tn2 = cg::pos() + 4
+      cg::e4(r_globals["G_SHTRAP"] - tn2)
+    } else {
+      cg::e1("0xBF")
+      cg::e4(code)
+      cg::eh("0xB8E7000000", 5)
+      cg::eh("0x0F05", 2)
+    }
+  }
+  return 0
+}
+
+# jcc(cc): emit `0F cc rel32` with a zero rel32; returns the rel32 position
+fn cg::jcc(cc: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::e1("0x0F")
+  cg::e1(cc)
+  let p = cg::pos()
+  cg::e4(0)
+  return p
+}
+
+# jmp(): emit `E9 rel32` with a zero rel32; returns the rel32 position
+fn cg::jmp() -> i64 effects(slots 1,2 owned->owned) {
+  cg::e1("0xE9")
+  let p = cg::pos()
+  cg::e4(0)
+  return p
+}
+
+# trap_if(cc, code): if condition `cc` holds, exit with `code`
+fn cg::trap_if(p0: i64, p1: i64) -> i64 effects(slots 1,2,11,12 owned->owned) {
+  var j
+  # jump over the trap when the condition does not hold (p0 ^ 1 inverts an x86 condition)
+  let inv = p0 ^ 1
+  j = cg::jcc(inv)
+  cg::trap(p1)
+  cg::patch_here(j)
+  return 0
+}
+
+# ---------------------------------------------------------------- errors (slot 8, stderr)
+
+# mputc(c): append one byte to the stderr message
+fn cg::mputc(c: i64) -> i64 effects(slots 2,8 owned->owned) {
+  var p = r_globals[G_ERRLEN]
+  if p < 250 {
+    grow(r_err, 1)
+    r_err[p] = truncate_u8(c)
+    r_globals[G_ERRLEN] = p + 1
+  }
+  return 0
+}
+
+# mstr(off, len): append constant data bytes
+fn cg::mstr(off: i64, len: i64) -> i64 effects(slots 2,8 owned->owned) {
+  var i = 0
+  loop {
+    break if i == len
+    cg::mputc(i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# mhex(v, n): append the low `n` hex digits of `v`
+fn cg::mhex(v: i64, n: i64) -> i64 effects(slots 2,8 owned->owned) {
+  var i = n - 1
+  loop {
+    break if i < 0
+    cg::mputc(i64(d0[((v >> (i << 2)) & 15) + K_HEX.off]))
+    i = i - 1
+  }
+  return 0
+}
+
+# die(): write the message and a newline to stderr, exit 2
+fn cg::die() -> i64 effects(slots 2,8 owned->owned) {
+  cg::mputc(10)
+  sys_write(2, r_err, 0, r_globals[G_ERRLEN])
+  sys_exit(2)
+  return 0
+}
+
+# unsupported(op, node): report an opcode this generator does not handle
+fn cg::unsupported(op: i64, node: i64) -> i64 effects(slots 2,8 owned->owned) {
+  cg::mstr("K_ERR_OP.off", "K_ERR_OP.len")
+  cg::mhex(op, 2)
+  cg::mstr("K_AT.off", "K_AT.len")
+  cg::mhex(node, 8)
+  if op == 0x8F {
+    cg::mstr("K_ERR_SELF.off", "K_ERR_SELF.len")
+  }
+  if op == 0x90 {
+    cg::mstr("K_ERR_CPUS.off", "K_ERR_CPUS.len")
+  }
+  cg::die()
+  return 0
+}
+
+# bad_shape(code): report a program shape this generator does not handle
+fn cg::bad_shape(code: i64) -> i64 effects(slots 2,8 owned->owned) {
+  cg::mstr("K_ERR_SHAPE.off", "K_ERR_SHAPE.len")
+  cg::mhex(code, 2)
+  cg::die()
+  return 0
+}
+
+# ---------------------------------------------------------------- program tables
+
+# rd(slot, field): read field 0 present, 1 elem, 2 role, 3 min_len, 4 max_len of region `slot`
+fn cg::rd(slot: i64, field: i64) -> i64 effects(slots 7 owned->owned) {
+  return r_regdecl[(slot * 5) + field]
+}
+
+# res(slot): element size in bytes of region `slot` (u8 and mask 1, i64 and f64 8)
+fn cg::res(slot: i64) -> i64 effects(slots 7 owned->owned) {
+  var r = 8
+  let e = cg::rd(slot, 1)
+  let is_u8 = e == 5
+  if is_u8 || (e == 3) {
+    r = 1
+  }
+  return r
+}
+
+# rdisp(slot, field): runtime block offset of descriptor field 0 base, 1 len, 2 max, 3 elem size
+fn cg::rdisp(slot: i64, field: i64) -> i64 effects(none) {
+  let s = slot << 5
+  return (s + (field << 3)) + "RT_REGIONS"
+}
+
+# scan_regions(): fill the region declaration table from region_decl proofs
+fn cg::scan_regions() -> i64 effects(slots 0 owned->owned, slots 2 owned->owned, slots 7 owned->owned, slots 8 owned->owned) {
+  var k
+  var np
+  var slot
+  var w
+  var base
+  var role
+  r_globals["G_INREG"] = -1
+  r_globals["G_OUTREG"] = -1
+  np = r_globals[G_NP]
+  k = 0
+  loop {
+    break if k == np
+    let rule = cg::pf(k, 0)
+    if rule == 14 {
+      cg::bad_shape(14)
+    }
+    if rule == 6 {
+      slot = cg::pf(k, 1)
+      if 63 < slot {
+        cg::bad_shape(6)
+      }
+      w = cg::pf(k, 4)
+      base = slot * 5
+      r_regdecl[base] = 1
+      let e = w & 255
+      r_regdecl[base + 1] = e
+      role = (w >> 8) & 255
+      r_regdecl[base + 2] = role
+      let lo = cg::pf(k, 2)
+      r_regdecl[base + 3] = lo
+      let hi = cg::pf(k, 3)
+      r_regdecl[base + 4] = hi
+      if role == 1 {
+        r_globals[G_INREG] = slot
+      }
+      if role == 2 {
+        r_globals[G_OUTREG] = slot
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# seg(seg_id, field): constant data segment `seg_id` field 2 offset or 3 length (-1 if absent)
+fn cg::seg(seg_id: i64, field: i64) -> i64 effects(slots 0 owned->owned, slots 2 owned->owned) {
+  var k
+  var np
+  var r = -1
+  np = r_globals[G_NP]
+  k = 0
+  loop {
+    break if k == np
+    if cg::pf(k, 0) == 9 {
+      if cg::pf(k, 1) == seg_id {
+        r = cg::pf(k, field)
+        break
+      }
+    }
+    k = k + 1
+  }
+  return r
+}
+
+# ft(fid, field): function table field 0 start node, 1 end node, 2 code offset,
+# 3 proof window base, 4 proof window length
+fn cg::ft(fid: i64, field: i64) -> i64 effects(slots 3 owned->owned) {
+  return r_funcs[(fid * 5) + field]
+}
+
+fn cg::ft_set(p0: i64, p1: i64, p2: i64) -> i64 effects(slots 3 owned->owned) {
+  var need
+  var len
+  let b = p0 * 5
+  need = b + 5
+  len = len(r_funcs)
+  if len < need {
+    grow(r_funcs, need - len)
+  }
+  r_funcs[b + p1] = p2
+  return 0
+}
+
+# scan_funcs(): find each Func..End span; sets G_FUNCMODE and G_NFUNC
+fn cg::scan_funcs() -> i64 effects(slots 0 owned->owned, slots 2,3 owned->owned, slots 8 owned->owned) {
+  var i
+  var nn
+  var depth
+  var fid
+  var op
+  var nf
+  var win = r_globals[G_NP]
+  if 255 < win {
+    win = 255
+  }
+  nn = r_globals[G_NN]
+  fid = 0
+  r_globals[G_FUNCMODE] = 0
+  r_globals[G_NFUNC] = 0
+  if nn == 0 {
+    cg::bad_shape(1)
+  }
+  if cg::nop(0) == "OP_FUNC" {
+    r_globals[G_FUNCMODE] = 1
+    i = 0
+    depth = 0
+    nf = 0
+    loop {
+      break if i == nn
+      op = cg::nop(i)
+      if op == "OP_FUNC" {
+        if depth == 0 {
+          fid = cg::na(i)
+          cg::ft_set(fid, 0, i)
+          cg::ft_set(fid, 3, 0)
+          cg::ft_set(fid, 4, win)
+          let f1 = fid + 1
+          if nf < f1 {
+            nf = f1
+          }
+        }
+        depth = depth + 1
+      }
+      let isb = op == "OP_BLOCK"
+      let isl = op == "OP_LOOP"
+      let isi = op == "OP_IF"
+      if (isb || isl) || isi {
+        depth = depth + 1
+      }
+      if op == "OP_END" {
+        depth = depth - 1
+        if depth == 0 {
+          cg::ft_set(fid, 1, i)
+        }
+      }
+      i = i + 1
+    }
+    r_globals[G_NFUNC] = nf
+  }
+  return 0
+}
+
+# scan_windows(): apply func_proof_base entries (rule 14) to the function table
+fn cg::scan_windows() -> i64 effects(slots 0,2,3 owned->owned) {
+  var k
+  var np = r_globals[G_NP]
+  k = 0
+  loop {
+    break if k == np
+    if cg::pf(k, 0) == 14 {
+      let fid = cg::pf(k, 1)
+      let lo = cg::pf(k, 2)
+      let hi = cg::pf(k, 3)
+      cg::ft_set(fid, 3, lo)
+      cg::ft_set(fid, 4, hi)
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- control stack (slot 5)
+# entry fields: 0 kind (0 Block, 1 Loop, 2 If, 3 Func), 1 header code position,
+# 2 pending forward jump list head, 3 If false-jump position, 4 Else value store position,
+# 5 header node index (absolute)
+
+fn cg::ctl_idx(p0: i64, p1: i64) -> i64 effects(slots 2 owned->owned) {
+  return (((r_globals[G_CTL] - 1) - p0) * 6) + p1
+}
+
+fn cg::ctl(p0: i64, p1: i64) -> i64 effects(slots 2,5 owned->owned) {
+  return r_ctl[cg::ctl_idx(p0, p1)]
+}
+
+fn cg::ctl_set(p0: i64, p1: i64, p2: i64) -> i64 effects(slots 2,5 owned->owned) {
+  r_ctl[cg::ctl_idx(p0, p1)] = p2
+  return 0
+}
+
+# ctl_push(kind, node): open a control level at the current code position
+fn cg::ctl_push(kind: i64, node: i64) -> i64 effects(slots 1,2,5 owned->owned) {
+  var d
+  var need
+  var len
+  var b
+  d = r_globals[G_CTL]
+  b = d * 6
+  need = b + 6
+  len = len(r_ctl)
+  if len < need {
+    grow(r_ctl, need - len)
+  }
+  r_ctl[b] = kind
+  let p = cg::pos()
+  r_ctl[b + 1] = p
+  r_ctl[b + 2] = -1
+  r_ctl[b + 3] = -1
+  r_ctl[b + 4] = -1
+  r_ctl[b + 5] = node
+  r_globals[G_CTL] = d + 1
+  return 0
+}
+
+fn cg::ctl_pop() -> i64 effects(slots 2 owned->owned) {
+  r_globals[G_CTL] = r_globals[G_CTL] - 1
+  return 0
+}
+
+# pend_add(depth, at): remember a forward jump rel32 at `at` that targets level `depth`
+fn cg::pend_add(depth: i64, at: i64) -> i64 effects(slots 2,5,6 owned->owned) {
+  var k
+  var need
+  var len
+  k = r_globals[G_NPEND]
+  let b = k * 2
+  need = b + 2
+  len = len(r_fwd)
+  if len < need {
+    grow(r_fwd, need - len)
+  }
+  r_fwd[b] = at
+  let head = cg::ctl(depth, 2)
+  r_fwd[b + 1] = head
+  cg::ctl_set(depth, 2, k)
+  r_globals[G_NPEND] = k + 1
+  return 0
+}
+
+# pend_patch(depth): point every pending jump of level `depth` at the current position
+fn cg::pend_patch(depth: i64) -> i64 effects(slots 1,2,5,6 owned->owned) {
+  var k = cg::ctl(depth, 2)
+  loop {
+    break if k < 0
+    let b = k * 2
+    cg::patch_here(r_fwd[b])
+    k = r_fwd[b + 1]
+  }
+  return 0
+}
+
+# call_add(at, fid): remember a call rel32 at `at` to function `fid`
+fn cg::call_add(at: i64, fid: i64) -> i64 effects(slots 2,4 owned->owned) {
+  var k
+  var need
+  var len
+  k = r_globals[G_NCALL]
+  let b = k * 2
+  need = b + 2
+  len = len(r_patches)
+  if len < need {
+    grow(r_patches, need - len)
+  }
+  r_patches[b] = at
+  r_patches[b + 1] = fid
+  r_globals[G_NCALL] = k + 1
+  return 0
+}
+
+# ---------------------------------------------------------------- frames
+
+fn cg::stack_guard() -> i64 effects(slots 1,2,11,12 owned->owned) {
+  var over
+  var skip
+  if r_globals[G_STKSTUB] == 0 {
+    skip = cg::jmp()
+    r_globals[G_STKSTUB] = cg::pos()
+    cg::stack_stub()
+    cg::patch_here(skip)
+  }
+  over = cg::jcc("0x87")
+  cg::patch(over, r_globals[G_STKSTUB])
+  return 0
+}
+
+fn cg::depth_guard() -> i64 effects(slots 1,2,11,12 owned->owned) {
+  var keep
+  if r_globals[G_HASDEPTH] == 0 {
+    return 0
+  }
+  if 0 < r_globals[G_BOUND] {
+    cg::ldg("RAX", "RT_CUT")
+    cg::st("RAX", r_globals[G_SAVED])
+    cg::movi("RAX", 4097 - r_globals[G_BOUND])
+    cg::r15op("0x2B", "RAX", "RT_DEPTH")
+    cg::r15op("0x3B", "RAX", "RT_CUT")
+    keep = cg::jcc("0x8E")
+    cg::stg("RAX", "RT_CUT")
+    cg::patch_here(keep)
+  }
+  cg::ldg("RAX", "RT_DEPTH")
+  cg::r15op("0x03", "RAX", "RT_CUT")
+  cg::eh("0x483D", 2)
+  cg::e4(4096)
+  cg::trap_if("0x8F", 70)
+  return 0
+}
+
+fn cg::depth_of(fid: i64) -> i64 effects(slots 0 owned->owned, slots 2 owned->owned) {
+  var k = 0
+  var r = 0
+  let np = r_globals[G_NP]
+  loop {
+    break if k == np
+    if cg::pf(k, 0) == 15 {
+      r_globals[G_HASDEPTH] = 1
+      if cg::pf(k, 1) == fid {
+        r = cg::pf(k, 3)
+      }
+    }
+    k = k + 1
+  }
+  return r
+}
+
+fn cg::stack_stub() -> i64 effects(slots 1,2,11,12 owned->owned) {
+  var text = 0
+  var i = 0
+  let says = (r_globals[G_PE] != 1) && (r_globals[G_SHARED] != 1)
+  if says {
+    cg::eh("0xB801000000", 5)
+    cg::eh("0xBF02000000", 5)
+    cg::eh("0x488D35", 3)
+    text = cg::pos()
+    cg::e4(0)
+    cg::e1("0xBA")
+    cg::e4("K_STKMSG.len")
+    cg::eh("0x0F05", 2)
+  }
+  cg::trap(78)
+  if says {
+    cg::patch(text, cg::pos())
+    loop {
+      break if i == "K_STKMSG.len"
+      cg::e1(i64(d0["K_STKMSG.off" + i]))
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+# prologue(n): frame for a function body of `n` nodes; parameters go to locals 0..3
+fn cg::prologue(n: i64) -> i64 effects(slots 1,2,11,12 owned->owned) {
+  var units = n + 72
+  r_globals[G_UNITS] = units
+  var fr = ((n + 66) * 8) & (-16)
+  if 0 < r_globals[G_BOUND] {
+    fr = fr + 16
+    r_globals[G_SAVED] = 0 - fr
+  }
+  cg::eh("0x554889E5", 4)
+  cg::eh("0x4881EC", 3)
+  cg::e4(fr)
+  cg::r15op("0xFF", 0, "RT_DEPTH")
+  cg::r15op("0x81", 7, "RT_DEPTH")
+  cg::e4(4096)
+  cg::stack_guard()
+  cg::depth_guard()
+  cg::r15op("0x81", 0, "RT_UNITS")
+  cg::e4(units)
+  cg::r15op("0x81", 7, "RT_UNITS")
+  cg::e4(1048576)
+  cg::stack_guard()
+  cg::stl("RDI", 0)
+  cg::stl("RSI", 1)
+  cg::stl("RDX", 2)
+  cg::stl("RCX", 3)
+  return 0
+}
+
+fn cg::epilogue() -> i64 effects(slots 1,2 owned->owned) {
+  let units = r_globals[G_UNITS]
+  cg::r15op("0xFF", 1, "RT_DEPTH")
+  cg::r15op("0x81", 5, "RT_UNITS")
+  cg::e4(units)
+  if 0 < r_globals[G_BOUND] {
+    cg::ld("RCX", r_globals[G_SAVED])
+    cg::stg("RCX", "RT_CUT")
+  }
+  cg::eh("0xC9C3", 2)
+  return 0
+}
+
+# slice_chk(slot): with rax = offset and rdx = length, trap 71 unless the slice fits region `slot`
+fn cg::slice_chk(slot: i64) -> i64 effects(slots 1,2,11,12 owned->owned) {
+  cg::eh("0x4885C0", 3)
+  cg::trap_if("0x88", 71)
+  cg::eh("0x4885D2", 3)
+  cg::trap_if("0x88", 71)
+  cg::eh("0x4889C1", 3)
+  cg::eh("0x4801D1", 3)
+  cg::r15op("0x3B", "RCX", cg::rdisp(slot, 1))
+  cg::trap_if("0x87", 71)
+  return 0
+}
+
+# ---------------------------------------------------------------- node code generators
+# Each takes the absolute node index `i` and its function-relative index `r`.
+
+# g_bin(i, r): two-operand integer and mask operations
+fn cg::g_bin(i: i64, r: i64) -> i64 effects(slots 0,1,2,8,11,12 owned->owned) {
+  var op
+  var done = 0
+  op = cg::nop(i)
+  let e = cg::nelem(i)
+  let is_u8 = e == 5
+  let a = cg::na(i)
+  let b = cg::nb(i)
+  cg::ldn("RAX", a)
+  if op == "OP_MASKNOT" {
+    cg::eh("0x83F001", 3)
+    done = 1
+  } else {
+    cg::ldn("RCX", b)
+  }
+  # f64 operands (the result or the first operand is f64): addsd, subsd, mulsd, divsd on the bits in
+  # RAX and RCX; the integer chain below then sees op 127 and does nothing. Other f64 operations stop.
+  let f_a = cg::nelem(r_globals[G_FSTART] + a) == 1
+  if f_a || (e == 1) {
+    let fo_add = op == "OP_ADD"
+    let fo_sub = op == "OP_SUB"
+    let fo_mul = op == "OP_MUL"
+    let fo_div = op == "OP_DIV"
+    let fo_1 = fo_add || fo_sub
+    let fo_any = fo_1 || (fo_mul || fo_div)
+    if fo_any {
+      cg::eh("0x66480F6EC0", 5)
+      cg::eh("0x66480F6EC9", 5)
+      if fo_add {
+        cg::eh("0xF20F58C1", 4)
+      }
+      if fo_sub {
+        cg::eh("0xF20F5CC1", 4)
+      }
+      if fo_mul {
+        cg::eh("0xF20F59C1", 4)
+      }
+      if fo_div {
+        cg::eh("0xF20F5EC1", 4)
+      }
+      cg::eh("0x66480F7EC0", 5)
+      op = 127
+      done = 1
+    }
+    # f64 compares give a 0/1 mask like the integer ones (movq xmm0, rax; movq xmm1, rcx; ucomisd).
+    # NaN compares false: a > b is "above" for ucomisd a,b; a < b is "above" for ucomisd b,a; a == b
+    # needs ZF=1 and PF=0 (unordered sets ZF=1 and PF=1).
+    let fo_gt = op == "OP_CMPGT"
+    let fo_lt = op == "OP_CMPLT"
+    let fo_eq = op == "OP_CMPEQ"
+    let fo_cmp = (fo_gt || fo_lt) || fo_eq
+    if fo_cmp {
+      cg::eh("0x66480F6EC0", 5)
+      cg::eh("0x66480F6EC9", 5)
+      if fo_gt {
+        cg::eh("0x660F2EC1", 4)
+        cg::eh("0x0F97C0", 3)
+      }
+      if fo_lt {
+        cg::eh("0x660F2EC8", 4)
+        cg::eh("0x0F97C0", 3)
+      }
+      if fo_eq {
+        cg::eh("0x660F2EC1", 4)
+        cg::eh("0x0F94C0", 3)
+        cg::eh("0x0F9BC1", 3)
+        cg::eh("0x20C8", 2)
+      }
+      cg::eh("0x0FB6C0", 3)
+      op = 127
+      done = 1
+    }
+    if !(fo_any || fo_cmp) {
+      cg::unsupported(op, i)
+    }
+  }
+  if op == "OP_ADD" {
+    cg::eh("0x4801C8", 3)
+    done = 1
+  }
+  if op == "OP_SUB" {
+    cg::eh("0x4829C8", 3)
+    done = 1
+  }
+  if op == "OP_MUL" {
+    cg::eh("0x480FAFC1", 4)
+    done = 1
+  }
+  let is_and = op == "OP_BITAND"
+  if is_and || (op == "OP_MASKAND") {
+    cg::eh("0x4821C8", 3)
+    done = 1
+  }
+  let is_or = op == "OP_BITOR"
+  if is_or || (op == "OP_MASKOR") {
+    cg::eh("0x4809C8", 3)
+    done = 1
+  }
+  if op == "OP_BITXOR" {
+    cg::eh("0x4831C8", 3)
+    done = 1
+  }
+  let is_shl = op == "OP_SHL"
+  let is_shru = op == "OP_SHRU"
+  let is_shrs = op == "OP_SHRS"
+  if (is_shl || is_shru) || is_shrs {
+    if is_u8 {
+      cg::eh("0x83E107", 3)
+    } else {
+      cg::eh("0x83E13F", 3)
+    }
+    if is_shl {
+      cg::eh("0x48D3E0", 3)
+    }
+    if is_shru {
+      cg::eh("0x48D3E8", 3)
+    }
+    if is_shrs {
+      if is_u8 {
+        cg::eh("0x480FBEC0", 4)
+      }
+      cg::eh("0x48D3F8", 3)
+    }
+    done = 1
+  }
+  let is_div = op == "OP_DIV"
+  let is_rem = op == "OP_REM"
+  if is_div || is_rem {
+    cg::eh("0x4885C9", 3)
+    cg::trap_if("0x84", 72)
+    cg::eh("0x4883F9FF", 4)
+    let skip = cg::jcc("0x85")
+    cg::movi("RDX", -9223372036854775808)
+    cg::eh("0x4839D0", 3)
+    cg::trap_if("0x84", 72)
+    cg::patch_here(skip)
+    cg::eh("0x4899", 2)
+    cg::eh("0x48F7F9", 3)
+    if is_rem {
+      cg::eh("0x4889D0", 3)
+    }
+    done = 1
+  }
+  var cc = 0
+  if op == "OP_CMPGT" {
+    cc = "0x9F"
+  }
+  if op == "OP_CMPLT" {
+    cc = "0x9C"
+  }
+  if op == "OP_CMPEQ" {
+    cc = "0x94"
+  }
+  if op == "OP_CMPLTU" {
+    cc = "0x92"
+  }
+  if 0 < cc {
+    cg::eh("0x4839C8", 3)
+    cg::e1("0x0F")
+    cg::e1(cc)
+    cg::e1("0xC0")
+    cg::eh("0x0FB6C0", 3)
+    done = 1
+  }
+  if done == 0 {
+    cg::unsupported(op, i)
+  }
+  if is_u8 && (done == 1) {
+    cg::eh("0x0FB6C0", 3)
+  }
+  cg::stn("RAX", r)
+  return 0
+}
+
+# g_cast(i, r): conversions between i64, u8 and mask values
+fn cg::g_roundf32(i: i64, r: i64) -> i64 effects(slots 0,1,2,8,11,12 owned->owned) {
+  cg::ldn("RAX", cg::na(i))
+  cg::eh("0x66480F6EC0", 5)
+  cg::eh("0xF20F5AC0", 4)
+  cg::eh("0xF30F5AC0", 4)
+  cg::eh("0x66480F7EC0", 5)
+  cg::stn("RAX", r)
+  return 0
+}
+
+fn cg::g_cast(i: i64, r: i64) -> i64 effects(slots 0,1,2,8,11,12 owned->owned) {
+  var se
+  var de
+  var ok = 0
+  let a = cg::na(i)
+  let src = r_globals[G_FSTART] + a
+  se = cg::nelem(src)
+  de = cg::nelem(i)
+  cg::ldn("RAX", a)
+  if se == de {
+    ok = 1
+  }
+  let de_u8 = de == 5
+  let de_i64 = de == 2
+  let de_mask = de == 3
+  let se_u8 = se == 5
+  let se_i64 = se == 2
+  let se_mask = se == 3
+  if se_i64 && de_u8 {
+    cg::eh("0x0FB6C0", 3)
+    ok = 1
+  }
+  let from_small = se_u8 || se_mask
+  if from_small && (de_i64 || de_u8) {
+    ok = 1
+  }
+  if (se_i64 || se_u8) && de_mask {
+    cg::eh("0x4885C0", 3)
+    cg::eh("0x0F95C0", 3)
+    cg::eh("0x0FB6C0", 3)
+    ok = 1
+  }
+  # i64 -> f64: cvtsi2sd xmm0, rax; movq rax, xmm0 (the result stays in its bits)
+  if se_i64 && (de == 1) {
+    cg::eh("0xF2480F2AC0", 5)
+    cg::eh("0x66480F7EC0", 5)
+    ok = 1
+  }
+  # f64 -> i64: the oracle traps with exit 73 on NaN and on values outside [-2^63, 2^63); otherwise the
+  # result is the value truncated toward zero (cvttsd2si rax, xmm0). Bounds are the bits of -2^63 and 2^63.
+  let se_f64 = se == 1
+  if se_f64 && de_i64 {
+    cg::eh("0x66480F6EC0", 5)
+    cg::movi("RCX", -4332462841530417152)
+    cg::eh("0x66480F6EC9", 5)
+    cg::eh("0x660F2EC1", 4)
+    cg::trap_if("0x82", 73)
+    cg::movi("RCX", 4890909195324358656)
+    cg::eh("0x66480F6EC9", 5)
+    cg::eh("0x660F2EC8", 4)
+    cg::trap_if("0x86", 73)
+    cg::eh("0xF2480F2CC0", 5)
+    ok = 1
+  }
+  # f64 -> u8: cvttsd2si gives the truncated value. NaN and values beyond the int64 range give 0x8000...,
+  # and negative truncations give a negative value; all of these are above 255 as unsigned, so exit 73 is
+  # taken when rax > 255 (cmp rax, 255; ja). Values 0..255 are kept.
+  if se_f64 && de_u8 {
+    cg::eh("0x66480F6EC0", 5)
+    cg::eh("0xF2480F2CC0", 5)
+    cg::eh("0x483DFF000000", 6)
+    cg::trap_if("0x87", 73)
+    ok = 1
+  }
+  if ok == 0 {
+    cg::unsupported("OP_CAST", i)
+  }
+  cg::stn("RAX", r)
+  return 0
+}
+
+# g_rnew(i): RegionNew slot, length: check min..max, zero the new contents
+fn cg::g_rnew(i: i64) -> i64 effects(slots 0,1,2,7,11,12 owned->owned) {
+  var slot = cg::na(i)
+  let b = cg::nb(i)
+  let mn = cg::rd(slot, 3)
+  let mx = cg::rd(slot, 4)
+  let es = cg::res(slot)
+  cg::ldn("RAX", b)
+  cg::movi("RCX", mn)
+  cg::eh("0x4839C8", 3)
+  cg::trap_if("0x8C", 74)
+  cg::movi("RCX", mx)
+  cg::eh("0x4839C8", 3)
+  cg::trap_if("0x8F", 74)
+  cg::r15op("0x3B", "RAX", cg::rdisp(slot, 2))
+  cg::trap_if("0x8F", 74)
+  cg::stg("RAX", cg::rdisp(slot, 1))
+  cg::ldg("RDI", cg::rdisp(slot, 0))
+  cg::eh("0x4889C1", 3)
+  if es == 8 {
+    cg::eh("0x48C1E103", 4)
+  }
+  cg::eh("0x31C0", 2)
+  cg::eh("0xF3AA", 2)
+  return 0
+}
+
+# g_rgrow(i, r): RegionGrow slot, added length: returns the new length
+fn cg::g_rgrow(i: i64, r: i64) -> i64 effects(slots 0,1,2,7,11,12 owned->owned) {
+  var slot = cg::na(i)
+  let b = cg::nb(i)
+  let mx = cg::rd(slot, 4)
+  let es = cg::res(slot)
+  let dl = cg::rdisp(slot, 1)
+  let db = cg::rdisp(slot, 0)
+  cg::ldn("RAX", b)
+  cg::eh("0x4885C0", 3)
+  cg::trap_if("0x88", 74)
+  cg::ldg("RCX", dl)
+  cg::eh("0x4889CA", 3)
+  cg::eh("0x4801C2", 3)
+  cg::movi("RSI", mx)
+  cg::eh("0x4839F2", 3)
+  cg::trap_if("0x87", 74)
+  cg::r15op("0x3B", "RDX", cg::rdisp(slot, 2))
+  cg::trap_if("0x87", 74)
+  cg::stg("RDX", dl)
+  cg::stn("RDX", r)
+  cg::ldg("RDI", db)
+  if es == 8 {
+    cg::eh("0x48C1E103", 4)
+    cg::eh("0x48C1E003", 4)
+  }
+  cg::eh("0x4801CF", 3)
+  cg::eh("0x4889C1", 3)
+  cg::eh("0x31C0", 2)
+  cg::eh("0xF3AA", 2)
+  return 0
+}
+
+# g_rload(i, r): RegionLoad slot, index
+fn cg::g_rload(i: i64, r: i64) -> i64 effects(slots 0,1,2,7,11,12 owned->owned) {
+  var slot = cg::na(i)
+  cg::ldn("RAX", cg::nb(i))
+  cg::r15op("0x3B", "RAX", cg::rdisp(slot, 1))
+  cg::trap_if("0x83", 71)
+  cg::ldg("RCX", cg::rdisp(slot, 0))
+  if cg::res(slot) == 8 {
+    cg::eh("0x488B04C1", 4)
+  } else {
+    cg::eh("0x0FB60401", 4)
+  }
+  cg::stn("RAX", r)
+  return 0
+}
+
+# g_rstore(i): RegionStore slot, index | value << 16
+fn cg::g_rstore(i: i64) -> i64 effects(slots 0,1,2,7,11,12 owned->owned) {
+  var slot = cg::na(i)
+  let b = cg::nb(i)
+  let ix = b & "0xFFFF"
+  let vl = b >> 16
+  cg::ldn("RAX", ix)
+  cg::ldn("RDX", vl)
+  cg::r15op("0x3B", "RAX", cg::rdisp(slot, 1))
+  cg::trap_if("0x83", 71)
+  cg::ldg("RCX", cg::rdisp(slot, 0))
+  if cg::res(slot) == 8 {
+    cg::eh("0x488914C1", 4)
+  } else {
+    cg::eh("0x881401", 3)
+  }
+  return 0
+}
+
+# g_rw(i, r, w): SysRead (w = 0) or SysWrite (w = 1) fd, slot, offset, length
+fn cg::g_rw(i: i64, r: i64, p2: i64) -> i64 effects(slots 0,1,2,7,11,12 owned->owned) {
+  var slot
+  var p1_x
+  var p2_x
+  var p3
+  let a = cg::na(i)
+  let b = cg::nb(i)
+  let fdn = a & "0xFFFF"
+  slot = a >> 16
+  let offn = b & "0xFFFF"
+  let lenn = b >> 16
+  cg::ldn("RAX", offn)
+  cg::ldn("RDX", lenn)
+  cg::slice_chk(slot)
+  cg::ldn("RDI", fdn)
+  cg::eh("0x4885FF", 3)
+  p2_x = -1
+  p3 = -1
+  let w = p2 == 1
+  if w {
+    p1_x = cg::jcc("0x8E")
+  } else {
+    p1_x = cg::jcc("0x88")
+    cg::eh("0x4883FF01", 4)
+    p2_x = cg::jcc("0x84")
+    cg::eh("0x4883FF02", 4)
+    p3 = cg::jcc("0x84")
+  }
+  cg::ldg("RSI", cg::rdisp(slot, 0))
+  cg::eh("0x4801C6", 3)
+  if w {
+    cg::eh("0xB801000000", 5)
+  } else {
+    cg::eh("0x31C0", 2)
+  }
+  cg::eh("0x0F05", 2)
+  let pd = cg::jmp()
+  cg::patch_here(p1_x)
+  if (-1) < p2_x {
+    cg::patch_here(p2_x)
+    cg::patch_here(p3)
+  }
+  cg::movi("RAX", -9)
+  cg::patch_here(pd)
+  cg::stn("RAX", r)
+  return 0
+}
+
+# g_argv(i, r): SysArgv index, slot, offset, max length (argv[0] is skipped)
+fn cg::g_argv(i: i64, r: i64) -> i64 effects(slots 0,1,2,7,11,12 owned->owned) {
+  var slot
+  var top
+  let a = cg::na(i)
+  let b = cg::nb(i)
+  let idxn = a & "0xFFFF"
+  slot = a >> 16
+  let offn = b & "0xFFFF"
+  let lenn = b >> 16
+  cg::ldn("RAX", offn)
+  cg::ldn("RDX", lenn)
+  cg::slice_chk(slot)
+  cg::ldn("RSI", idxn)
+  cg::ldg("RDI", cg::rdisp(slot, 0))
+  cg::eh("0x4801C7", 3)
+  cg::r15op("0x3B", "RSI", "RT_ARGC")
+  let pbad = cg::jcc("0x83")
+  cg::ldg("RCX", "RT_ARGV")
+  cg::eh("0x488B34F1", 4)
+  cg::eh("0x31C0", 2)
+  top = cg::pos()
+  cg::eh("0x803C0600", 4)
+  let pe = cg::jcc("0x84")
+  cg::eh("0x48FFC0", 3)
+  cg::patch(cg::jmp(), top)
+  cg::patch_here(pe)
+  cg::eh("0x4839D0", 3)
+  let plong = cg::jcc("0x87")
+  cg::eh("0x4889C1", 3)
+  cg::eh("0xF3A4", 2)
+  let pd1 = cg::jmp()
+  cg::patch_here(pbad)
+  cg::movi("RAX", -22)
+  let pd2 = cg::jmp()
+  cg::patch_here(plong)
+  cg::movi("RAX", -34)
+  cg::patch_here(pd1)
+  cg::patch_here(pd2)
+  cg::stn("RAX", r)
+  return 0
+}
+
+# g_exit(i): SysExit code, clamped to 0..63
+fn cg::g_exit(i: i64) -> i64 effects(slots 0,1,2,11,12 owned->owned) {
+  cg::ldn("RDI", cg::na(i))
+  cg::eh("0x31C0", 2)
+  cg::eh("0x4885FF", 3)
+  cg::eh("0x480F4EF8", 4)
+  cg::eh("0xB83F000000", 5)
+  cg::eh("0x4839C7", 3)
+  cg::eh("0x480F4FF8", 4)
+  if r_globals[G_PE] == 1 {
+    cg::eh("0x4889F9", 3)
+    cg::win_call(0)
+  } else {
+    cg::eh("0xB8E7000000", 5)
+    cg::eh("0x0F05", 2)
+  }
+  return 0
+}
+
+# g_failexit(): FailExit, exit code 63
+fn cg::g_failexit() -> i64 effects(slots 0,1,2,11,12 owned->owned) {
+  cg::eh("0xBF3F000000", 5)
+  if r_globals[G_PE] == 1 {
+    cg::eh("0x4889F9", 3)
+    cg::win_call(0)
+  } else {
+    cg::eh("0xB8E7000000", 5)
+    cg::eh("0x0F05", 2)
+  }
+  return 0
+}
+
+# g_cdata(i, r, load): ConstDataLen (load = 0) or ConstDataLoad (load = 1) of a segment
+fn cg::g_cdata(i: i64, r: i64, load: i64) -> i64 effects(slots 0,1,2,8,11,12 owned->owned) {
+  var seg
+  var off
+  var len
+  var es
+  seg = cg::na(i)
+  off = cg::seg(seg, 2)
+  len = cg::seg(seg, 3)
+  if off < 0 {
+    cg::bad_shape(9)
+  }
+  if load == 0 {
+    cg::movi("RAX", len)
+  } else {
+    es = 1
+    let wide = cg::nelem(i) == 2
+    if wide {
+      es = 8
+    }
+    cg::ldn("RAX", cg::nb(i))
+    if len < es {
+      cg::trap(71)
+    } else {
+      let lim = len - es
+      cg::eh("0x483D", 2)
+      cg::e4(lim)
+      cg::trap_if("0x87", 71)
+    }
+    cg::ldg("RCX", "RT_CDBASE")
+    cg::eh("0x4881C1", 3)
+    cg::e4(off)
+    if wide {
+      cg::eh("0x488B0401", 4)
+    } else {
+      cg::eh("0x0FB60401", 4)
+    }
+  }
+  cg::stn("RAX", r)
+  return 0
+}
+
+# g_br(depth): jump to the level `depth` out (Loop: back to its header, else past its End)
+fn cg::g_br(depth: i64) -> i64 effects(slots 0,1,2,5,6,11,12 owned->owned) {
+  if cg::ctl(depth, 0) == 1 {
+    let node = cg::ctl(depth, 5)
+    if 0 < cg::nproof(node) {
+      let d = cg::nd(node - r_globals[G_FSTART])
+      cg::rbpop("0x83", 7, d)
+      cg::e1(0)
+      cg::trap_if("0x84", 70)
+      cg::rbpop("0xFF", 1, d)
+    }
+    let hdr = cg::ctl(depth, 1)
+    cg::patch(cg::jmp(), hdr)
+  } else {
+    cg::pend_add(depth, cg::jmp())
+  }
+  return 0
+}
+
+# g_loop(i, r): Loop header; a loop with a proof gets its fuel (bound_hi) before the header
+fn cg::g_loop(i: i64, r: i64) -> i64 effects(slots 0,1,2,5,8 owned->owned) {
+  let pk = cg::nproof(i)
+  if 0 < pk {
+    if r_globals[G_PLEN] < pk {
+      cg::bad_shape(14)
+    }
+    cg::movi("RAX", cg::pf((r_globals[G_PBASE] + pk) - 1, 3))
+    cg::stn("RAX", r)
+  }
+  cg::ctl_push(1, i)
+  return 0
+}
+
+# g_func(i): function entry
+fn cg::g_func(i: i64) -> i64 effects(slots 0,1,2,3,5,11,12 owned->owned) {
+  var fid = cg::na(i)
+  r_globals[G_FSTART] = i
+  r_globals["G_PCA"] = -1
+  let n = (cg::ft(fid, 1) - i) + 1
+  cg::ft_set(fid, 2, cg::pos())
+  r_globals[G_PBASE] = cg::ft(fid, 3)
+  r_globals[G_PLEN] = cg::ft(fid, 4)
+  r_globals[G_BOUND] = cg::depth_of(fid)
+  cg::prologue(n)
+  cg::ctl_push(3, i)
+  return 0
+}
+
+# g_end(i, r): End of a Block/Loop/If (optional result value) or of a function (return)
+fn cg::g_end(i: i64, r: i64) -> i64 effects(slots 0,1,2,5,6 owned->owned) {
+  let kind = cg::ctl(0, 0)
+  let a = cg::na(i)
+  let has = 0 < cg::nb(i)
+  if kind == 3 {
+    if has {
+      cg::ldn("RAX", a)
+    } else {
+      cg::eh("0x31C0", 2)
+    }
+    cg::pend_patch(0)
+    cg::epilogue()
+  } else {
+    if has {
+      cg::ldn("RAX", a)
+      cg::stn("RAX", r)
+    }
+    cg::pend_patch(0)
+    let j = cg::ctl(0, 3)
+    if (-1) < j {
+      cg::patch_here(j)
+    }
+    let w = cg::ctl(0, 4)
+    if (-1) < w {
+      cg::w4at(w, cg::nd(r))
+    }
+  }
+  cg::ctl_pop()
+  return 0
+}
+
+# g_else(i): Else of the innermost If (optional then-value goes to the matching End slot)
+fn cg::g_else(i: i64) -> i64 effects(slots 0,1,2,5,6 owned->owned) {
+  let a = cg::na(i)
+  if 0 < cg::nb(i) {
+    cg::ldn("RAX", a)
+    cg::rbpop("0x89", 0, 0)
+    cg::ctl_set(0, 4, cg::pos() - 4)
+  }
+  cg::pend_add(0, cg::jmp())
+  cg::patch_here(cg::ctl(0, 3))
+  cg::ctl_set(0, 3, -1)
+  return 0
+}
+
+fn cg::iso_bytes(slot: i64) -> i64 effects(slots 1,2,7 owned->owned) {
+  cg::ldg("RSI", cg::rdisp(slot, 2))
+  if cg::res(slot) == 8 {
+    cg::eh("0x48C1E603", 4)
+  }
+  cg::eh("0x4885F6", 3)
+  return 0
+}
+
+# iso_enter, iso_leave: with channels RT_OWN is saved too (pushed twice: the stack stays 16-byte aligned); it starts at 0
+# and gets the bit of every buffer mapped here
+fn cg::iso_enter() -> i64 effects(slots 0,1,2,7,11,12 owned->owned) {
+  var s = 0
+  if 0 < cg::chan_off(-1) {
+    cg::eh("0x41FFB7", 3)
+    cg::e4("RT_OWN")
+    cg::eh("0x41FFB7", 3)
+    cg::e4("RT_OWN")
+    cg::eh("0x31C0", 2)
+    cg::stg("RAX", "RT_OWN")
+  }
+  loop {
+    break if s == 64
+    if cg::rd(s, 0) == 1 {
+      var f = 0
+      loop {
+        break if f == 4
+        cg::eh("0x41FFB7", 3)
+        cg::e4(cg::rdisp(s, f))
+        f = f + 1
+      }
+      cg::eh("0x31C0", 2)
+      cg::stg("RAX", cg::rdisp(s, 1))
+      cg::iso_bytes(s)
+      let skip = cg::jcc("0x84")
+      cg::eh("0x31FF", 2)
+      cg::eh("0xBA03000000", 5)
+      cg::eh("0x41BA22000000", 6)
+      cg::eh("0x49C7C0FFFFFFFF", 7)
+      cg::eh("0x4531C9", 3)
+      cg::eh("0xB809000000", 5)
+      cg::eh("0x0F05", 2)
+      cg::eh("0x483D01F0FFFF", 6)
+      cg::trap_if("0x83", 74)
+      cg::stg("RAX", cg::rdisp(s, 0))
+      if 0 < cg::chan_off(-1) {
+        cg::own_bit("0xAF", s)
+      }
+      cg::patch_here(skip)
+    }
+    s = s + 1
+  }
+  return 0
+}
+
+fn cg::iso_leave() -> i64 effects(slots 0,1,2,7 owned->owned) {
+  var s = 63
+  loop {
+    break if s < 0
+    if cg::rd(s, 0) == 1 {
+      cg::iso_bytes(s)
+      let skip = cg::jcc("0x84")
+      cg::ldg("RDI", cg::rdisp(s, 0))
+      cg::eh("0xB80B000000", 5)
+      cg::eh("0x0F05", 2)
+      cg::patch_here(skip)
+      var f = 3
+      loop {
+        break if f < 0
+        cg::eh("0x418F87", 3)
+        cg::e4(cg::rdisp(s, f))
+        f = f - 1
+      }
+    }
+    s = s - 1
+  }
+  if 0 < cg::chan_off(-1) {
+    cg::eh("0x418F87", 3)
+    cg::e4("RT_OWN")
+    cg::eh("0x418F87", 3)
+    cg::e4("RT_OWN")
+  }
+  return 0
+}
+
+# g_call(i, r): direct call; args 0..1 in this node, 2..3 in the CallArg before it
+fn cg::g_call(i: i64, r: i64) -> i64 effects(slots 0,1,2,4,7,11,12 owned->owned) {
+  var pca
+  let fid = cg::na(i)
+  let b = cg::nb(i)
+  let a0 = b & "0xFFFF"
+  let a1 = b >> 16
+  let iso = (cg::in8(cg::nbase(i) + 2) >> 4 == 15) && (TARGET_WIN == 0)
+  if iso {
+    cg::iso_enter()
+  }
+  if a0 < "0xFFFF" {
+    cg::ldn("RDI", a0)
+  }
+  if a1 < "0xFFFF" {
+    cg::ldn("RSI", a1)
+  }
+  pca = r_globals[G_PCA]
+  if (-1) < pca {
+    cg::ldn("RDX", cg::na(pca))
+    let cb = cg::nb(pca)
+    if cb < "0xFFFF" {
+      cg::ldn("RCX", cb)
+    }
+    r_globals["G_PCA"] = -1
+  }
+  cg::e1("0xE8")
+  let at = cg::pos()
+  cg::e4(0)
+  cg::call_add(at, fid)
+  cg::stn("RAX", r)
+  if iso {
+    cg::iso_leave()
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- syscall runtime routines
+
+# eblob(off, len): append constant data bytes to the code
+fn cg::eblob(off: i64, len: i64) -> i64 effects(slots 1,2 owned->owned) {
+  var i = 0
+  loop {
+    break if i == len
+    cg::e1(i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# sarg(k, rel): store the value of function-relative node `rel` in runtime argument `k`
+fn cg::sarg(k: i64, rel: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::ldn("RAX", rel)
+  cg::stg("RAX", "RT_ARG0" + (k << 3))
+  return 0
+}
+
+# sargi(k, v): store the constant `v` in runtime argument `k`
+fn cg::sargi(k: i64, v: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::movi("RAX", v)
+  cg::stg("RAX", "RT_ARG0" + (k << 3))
+  return 0
+}
+
+# g_sys(i, r, op): file, stdio and clock syscalls through the runtime routines (rux/rt/sys.S)
+fn cg::g_sys(p0: i64, p1: i64, p2: i64) -> i64 effects(slots 0,1,2,7,8 owned->owned) {
+  var a_v = 3
+  var b_v = 4
+  var e_v = 5
+  var pca_v = 6
+  a_v = cg::na(p0)
+  b_v = cg::nb(p0)
+  e_v = RTE_CLOCK
+  let a_lo = (a_v & 0xFFFF)
+  let a_hi = (a_v >> 16)
+  let b_lo = (b_v & 0xFFFF)
+  let b_hi = (b_v >> 16)
+  let is_r = (p2 == OP_READ)
+  let is_w = (p2 == OP_WRITE)
+  let is_rw = (is_r || is_w)
+  if is_rw {
+    cg::sarg(0, a_lo)
+    cg::sargi(3, a_hi)
+    cg::sarg(1, b_lo)
+    cg::sarg(2, b_hi)
+    e_v = RTE_READ
+    if is_w {
+      e_v = RTE_WRITE
+    }
+  }
+  let is_c = (p2 == OP_CLOSE)
+  let is_k = (p2 == OP_CLOCK)
+  let is_ck = (is_c || is_k)
+  if is_ck {
+    cg::sarg(0, a_v)
+    if is_c {
+      e_v = RTE_CLOSE
+    }
+  }
+  pca_v = r_globals[G_PCA]
+  r_globals[G_PCA] = -1
+  let prev = (p0 - 1)
+  let same = (pca_v == prev)
+  let real = (-1 < pca_v)
+  let has_ca = (same && real)
+  let is_o = (p2 == OP_OPENAT)
+  if is_o {
+    let no_ca = !has_ca
+    if no_ca {
+      cg::bad_shape(16)
+    }
+    let ca = cg::na(pca_v)
+    let cb = cg::nb(pca_v)
+    cg::sarg(0, a_v)
+    let p_off = (ca & 0xFFFF)
+    cg::sarg(1, p_off)
+    let p_len = (ca >> 16)
+    cg::sarg(2, p_len)
+    let fl = (cb & 0xFFFF)
+    cg::sarg(3, fl)
+    let md = (cb >> 16)
+    cg::sarg(4, md)
+    cg::sargi(5, b_v)
+    e_v = RTE_OPENAT
+  }
+  let is_s = (p2 == OP_STAT)
+  if is_s {
+    cg::sarg(0, a_lo)
+    cg::sarg(1, b_hi)
+    cg::sargi(6, b_lo)
+    cg::sargi(4, 0)
+    let fdmode = (a_hi == 0xFFFF)
+    if fdmode {
+      cg::sargi(5, -1)
+    } else {
+      cg::sargi(5, a_hi)
+    }
+    if has_ca {
+      let sa = cg::na(pca_v)
+      let sb = cg::nb(pca_v)
+      let s_off = (sa & 0xFFFF)
+      let h_off = (s_off < 0xFFFF)
+      if h_off {
+        cg::sarg(2, s_off)
+      }
+      let s_len = (sa >> 16)
+      let h_len = (s_len < 0xFFFF)
+      if h_len {
+        cg::sarg(3, s_len)
+      }
+      let h_fl = (sb == 0xFFFF)
+      let h_fl2 = !h_fl
+      if h_fl2 {
+        cg::sarg(4, sb)
+      }
+    }
+    e_v = RTE_STAT
+  }
+  let base = r_globals[G_RTSYS]
+  let tgt = (base + e_v)
+  cg::e1(0xE8)
+  let at = cg::pos()
+  cg::e4(0)
+  cg::patch(at, tgt)
+  cg::stn(RAX, p1)
+  return 0
+}
+
+# rtcall(e): call the runtime routine at offset `e` of the blob (rux/rt/sys.S); result in rax
+fn cg::rtcall(e: i64) -> i64 effects(slots 1,2 owned->owned) {
+  let tgt = r_globals[G_RTSYS] + e
+  cg::e1("0xE8")
+  let at = cg::pos()
+  cg::e4(0)
+  cg::patch(at, tgt)
+  return 0
+}
