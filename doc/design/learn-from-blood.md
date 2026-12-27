@@ -1,6 +1,6 @@
 # Học gì từ Blood: kế hoạch cho Rux
 
-Trạng thái: đề xuất. Chưa có thay đổi compiler nào. Viết ngày 2026-12-27 trên `develop` tại `91e6a0df`.
+Trạng thái: đợt 1 và 2 đã làm trên nhánh `learn-from-blood-impl` (chưa merge); xem mục 6.1. Phần còn lại là đề xuất. Viết ngày 2026-12-27 trên `develop` tại `91e6a0df`.
 
 Nguồn: mã nguồn Blood ở `github.com/anomalyco/blood`, commit `c706b306` (2026-12-27, khớp bản v0.0.25), clone nông, chỉ đọc. Không chạy build, script hay installer nào của Blood, nên các con số về tốc độ (0.2 giây, kích thước wasm) là lời của README, chưa đo lại. Đường dẫn dạng `pkg/ui/...`, `compiler/...`, `std/...` là trong repo Blood; `doc/...`, `rux/...` là trong repo này.
 
@@ -317,13 +317,28 @@ Những thứ đọc được ở Blood mà thuộc phạm vi của thread test.
 
 Đợt 1 đến 3 không phụ thuộc M4 đến M8 của `PLAN.md`. Đợt 5 trở đi cần quyết định ABI host của wasm và M7 (shared library).
 
-## 7. Quyết định cho bạn
+### 6.1. Đã làm
 
-1. Thứ tự: làm đợt 1 đến 3 (ngôn ngữ và công cụ) trước UI/GPU, hay muốn UI sớm hơn?
-2. Mục B đổi cú pháp chỗ gọi. Bắt buộc ngay (kèm `rul rewrite` chuyển code cũ), hay một bản chỉ cảnh báo?
-3. UI: host đầu tiên là web (wasm + JS) hay native? Nếu native, Linux (wgpu) hay macOS (Metal)?
-4. GPU: thêm lane `f32` cho kernel (WGSL không có `f64`)? Đây là thay đổi ở front end và backend, không ở ISA, nhưng cần bạn đồng ý.
-5. Mục A: tên từ khoá (`type ... where`) và có cho `where` gọi hàm ghost như `requires` không.
+| Mục | Đã có | Chưa có |
+|---|---|---|
+| A | `type NAME = T where E` cho tham số, kết quả, `let`; chứng minh lúc biên dịch | `var`, phần tử region, trường struct; dùng kiểu ở module khác; `NAME::check`; bị từ chối trên `worker fn` |
+| B | `mut`/`move` ở chỗ gọi (thiếu `mut` chỉ cảnh báo, ghi sai là lỗi); `linear struct` dùng đúng một lần | `linear struct` trong region hoặc trường; `rul rewrite` (mục M); nguồn của compiler vẫn thiếu `mut` vì seed chưa đọc được cú pháp này |
+| F1 | `doc/design/rux-diagnostics.md`, `rux-stdlib.md` được sinh; `rux/check_docs.sh` kiểm lệch và giới hạn byte | |
+| C | `rulc` cache theo nội dung: kernel chấp nhận (theo mã băm của kernel và nghĩa vụ), nghĩa vụ cả chương trình (theo mã băm mọi file nguồn); `rux/check_proof_cache.sh` | cache theo chữ ký từng hàm |
+
+**C khác đề xuất.** Cache theo chữ ký từng hàm chưa an toàn: bộ sinh nghĩa vụ đọc thân hàm được gọi (`ob_ens_names`, `ob_len_flags`) và đánh số toàn cục, nên chỉ so chữ ký sẽ nhận lại chứng minh đã cũ. Muốn làm thì trước hết nơi gọi chỉ được dựa vào chữ ký. Trên chính `rux.rux`, `rulc` báo `NOT VERIFIED` (hết chỗ của lát chứng minh, có từ trước) nên cache không áp dụng.
+
+Lỗ có sẵn, chưa vá: sinh `worker fn` không chứng minh `requires` của nó (chỉ kiểm lúc chạy).
+
+## 7. Quyết định
+
+Chưa có câu trả lời, nên dùng mặc định (đổi được):
+
+1. Thứ tự: làm đợt 1 đến 3 trước UI/GPU.
+2. Mục B: bản đầu chỉ cảnh báo khi thiếu `mut`, chưa bắt buộc; kèm `rul rewrite` để chuyển code cũ.
+3. UI: bỏ qua trong lượt này.
+4. GPU/`f32`: bỏ qua trong lượt này.
+5. Mục A: từ khoá `where`; bản đầu không cho gọi hàm (kể cả ghost).
 
 ## 8. Chưa đọc hoặc chưa kiểm chứng
 
