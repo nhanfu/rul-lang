@@ -197,12 +197,12 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     four candidates one `tier2 --interm` run checked against it, the telemetry is build_telemetry in f64
     and the winner the first best reward. Divergences: exec_ns is the time of the tier2 process (the Rust
     engine times its tile loop in process), so the measured numbers are larger; MultiCore runs on one core.
-    With the cost model the output is the Rust output byte for byte (`tests/golden/autotune_cost_model/
+    With the cost model the output is the Rust output byte for byte (`rux/golden/autotune_cost_model/
     fixed.out`; `check_tools.sh autotune` also runs every timed image under the model). `rul autotune
     --mcp-output <file>` (internal) prints the WINNING_SCHEDULE .. OPTIMIZED_RUL part of the MCP tool.
     Test-only cost model (Rust oracle, `src/engine.rs` `autotune_schedule`): `RUL_TEST_COST_MODEL=Policy=ns,...`
     fixes the exec time of each policy, so the policy choice is deterministic. Unset: unchanged.
-    Tests: `tests/cli_autotune_cost_model.rs`; golden `tests/golden/autotune_cost_model/fixed.out`
+    Tests: `tests/cli_autotune_cost_model.rs`; golden `rux/golden/autotune_cost_model/fixed.out`
     (from `target/release/rul`). Before/after: the 218 autotune goldens (`golden/tools/autotune`, policy
     order for the timed ones) are 218 same with the variable unset on both the pre-change and the new oracle.
     NOT-GOLDENED (not compared by check_tools.sh), with the reason for each:
