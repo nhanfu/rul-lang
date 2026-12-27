@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/logo/rul-banner-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/logo/rul-banner-light.svg">
-    <img alt="Rul (.rl) — AI-Native 128-Bit Binary Programming Language" src="./assets/logo/rul-banner-dark.svg" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="./doc/assets/logo/rul-banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./doc/assets/logo/rul-banner-light.svg">
+    <img alt="Rul (.rl) — AI-Native 128-Bit Binary Programming Language" src="./doc/assets/logo/rul-banner-dark.svg" width="100%">
   </picture>
 </p>
 
