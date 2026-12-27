@@ -1,6 +1,6 @@
 # Package manifest: location, registry and permissions
 
-Status: section 0 is confirmed by the user as the direction (answer (a) to question 8). Phase 1 is BUILT and merged locally into rux-primitives (branch package-phase1, not pushed). Sections 1 to 4 are a draft. Example: `doc/design/examples/rux-package.example.toml`; phase 1 refuses its registry and binary entries.
+Status: section 0 is confirmed by the user as the direction (answer (a) to question 8). Phase 1 is DONE on develop (merged through rux-primitives, 80494de1; gate `rux/check_package.sh`, 11 parts). Sections 1 to 4 are a draft. Review findings C1 and C2 of 9e8c2df8 are open (master plan, section 7). Example: `doc/design/examples/rux-package.example.toml`; phase 1 refuses its registry and binary entries.
 Format: TOML (decided by the user). Model: `package.json` of Node.js for names, versions, locations and the registry; the permission part is the Dockerfile-like role.
 
 ## 0. What a package is (step 1, decided)

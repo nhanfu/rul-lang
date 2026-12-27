@@ -3,34 +3,35 @@
 This document is the index for the open work. Each line points to the document that holds the detail. Nothing here is pushed to a remote unless the user says so.
 
 Status words:
-- DONE: merged into `rux-primitives` and checked by its gate.
-- BUILT: finished on its own branch, its gates passed there, not merged.
+- DONE: on `develop` (head 195f9487), checked by its gate.
+- BUILT: finished on a branch that is not merged yet. No row has this status now.
 - RUNNING: an agent is working on it, in its own worktree.
 - PLANNED: a document exists, no code.
 - NOT STARTED: no document yet.
-- The open questions U1 to U4 of section 1.2 are answered by the user: the recommended option of each is taken (see the table).
+- DECISION FOR THE USER: the work waits for an answer; the options are in section 1.2.
 
-One row can have two status words when its parts differ; the row then names the parts. The gate results of the BUILT rows come from the final reports of the agents
-(`costmin.out`, `errors2.out` and `tooling.out`, outside the repository); the gates were not run again for this document.
+One row can have two status words when its parts differ; the row then names the parts. The gate counts in section 3 are from a run on `develop` at 195f9487, with the paths of the new layout (`rux/`, `tools/`, `doc/`).
 
 ## 1. Index of open work
 
 | Area | Document | Status | Next step |
 |---|---|---|---|
-| Cost coverage (cases that are missing or weak) | cost-coverage.md, sections 1 to 10 | DONE on the branch (plan run 50fa3d5b, execution 05a5a994) | none |
-| Cost minimum, lower bounds, sorting table | cost-coverage.md, section "Lower bounds and sorting"; cost-clauses.md; both in the version on branch cost-min | First phase BUILT on branch cost-min (14 commits, head 562eec34, gate check_cost 11) | merge in the order of section 1.3. Remaining after it: the linear lower bound of `sort/ok_selection` (its inner loop starts at i + 1), heap sort, bottom-up merge sort, and T6 (own row) |
-| Sorting examples | examples/sort/, rux/check_sort.sh | DONE (1b7caef9, 0b3b4efb) | none |
-| Join example | examples/join/nested.rux, rux/check_join.sh | DONE (9007be98) | none |
-| Error handling (SysResult) | error-handling.md, in the version on branch error-result | P1 to P3 and `res_open_at` of P4 BUILT on branch error-result (7 commits: cc4ca6ce, feb17082, e1821435, a500ae2e, 37b54b24, f806ae50, 3b55f759; gates passed on 3b55f759, check_rux 691, check_proof 439). `res_read` and `res_write` of P4, and P5 to P7: PLANNED | merge in the order of section 1.3, then run the gates again |
-| Editor support (highlight and language server) | tooling-plan.md, in the version on branch tooling-impl | E0 to E2 (word list, colors in VS Code, errors on save) BUILT on branch tooling-impl (12 commits, head 117d6b56, gate check_editor 65). E3 to E7 (signature on hover, go to definition, completion, tree-sitter, formatter): PLANNED. Known gap: see section 1.3, the words part of check_editor | merge in the order of section 1.3; then the licence (section 1.2) |
-| Cross-checker in Python and Lean | crosskernel-and-cost.md, crosskernel-lean.md | DONE for phases P0 to P5 | none |
-| Math library (min, max, ilog2, pow2) | math-library.md | DONE (098ce04b, 58201ca6), with four open needs of the proof tools | see math-library.md, section "Needs of the proof tools, found here" |
-| Long files: split into modules | section 2 of this document | NOT STARTED: phase 0 was run and failed (section 2.4). Limit and order decided by the user | decide how a module may share state with the program, section 2.4 |
-| Kernel proof gaps (`!=` on integers in contracts) | rux-proof.md | NOT STARTED; found in cost-coverage | a small red test first |
-| Package manifest and sandbox (package.toml) | package-config.md; example in doc/design/examples/rux-package.example.toml | Phase 1 (package folder compiled with the program, caps checked) RUNNING on branch package-phase1, worktree package1. Phase 2 (artifact) and phase 3 (process isolation): PLANNED, sections 0 and 2.3 of package-config.md. Approval of the direction and the name of the program manifest: DECISION FOR THE USER (section 1.2) | when the report of phase 1 is in: check the gate check_package, then merge (section 1.3). Decided by the user: `packages/http`, `tls`, `sqlite` and `ws_frame` are not converted for now. Level 2 of the sandbox (paths and hosts, defined in package-config.md, section 4) has no plan yet. Open points of the earlier review: package-config.md, section 6 |
-| Cost of data-dependent exits (T6): lower bounds for loops with break, return or a second condition, cost by a data quantity such as inversions, and the tight case by a named input | cost-coverage.md, section "Lower bounds and sorting", item T6; section 1.1 of this document | NOT STARTED; its own item (decided by the user), after the fixed-loop phase of cost_min is merged | write the plan for T6 as its own document, then decide the order with the user |
-| Licence and publishing of the editor extension | tooling-plan.md, section 8 | DECISION FOR THE USER | none until decided |
-| Memory allocator, the other plan | rux-allocator.md, in the version on branch rux-allocator-zig017 (1 commit, aea395d3) | DECIDED by the user (U4, option b): kept unmerged as a reference. The rux-allocator.md of `rux-primitives` is a different plan: its phases 1 and 2 are DONE (3d84559e, fc2733ec), its phase 3 is not | take what is useful when phase 3 is planned, then drop the branch |
+| Repository layout: `selfhost/` renamed `rux/`; tools in `tools/`; documents in `doc/` | `doc/layout.md` | DONE on develop (fast-forward push of refactor-layout-2, 195f9487). The workflow `.github/workflows/selfhost.yml` still names the old path: NOT DONE, it needs the `workflow` scope of the token | grant the scope, then fix the six path lines of the workflow |
+| Split of the long files | section 2 of this document | NOT STARTED: phase 0 was run and failed (section 2.4). Limit and order decided by the user | decision for the user (section 2.4): a way for a module to share state, or an exception for the twelve files |
+| Review findings C1 to C5 of 9e8c2df8 | section 7 of this document | NOT STARTED; all five open. C1 and C2 are important | fix C1 and C2 with a red test first, then C3 to C5 |
+| Cost coverage (cases missing or weak) | `doc/design/cost-coverage.md`, sections 1 to 10 | DONE on develop | none |
+| Cost minimum (`cost_min`), first phase: straight code, branches, calls, fixed loops | `doc/design/cost-coverage.md`, "Lower bounds and sorting"; `doc/design/cost-clauses.md` | DONE on develop (merged, 3f92defb; gate check_cost 11) | the rest of the lower bounds: the linear bound of `sort/ok_selection`, heap sort, bottom-up merge sort |
+| Sorting examples | `examples/sort/`, `rux/check_sort.sh` | DONE (1b7caef9, 0b3b4efb) | none |
+| Join example | `examples/join/nested.rux`, `rux/check_join.sh` | DONE (9007be98) | none |
+| Error handling (SysResult) | `doc/design/error-handling.md` | P1 to P3 and `res_open_at` of P4: DONE on develop (merged, gates passed on 3b55f759: check_rux 691, check_proof 439). The rest of P4 (`res_read`, `res_write`), P5, P6, P7: PLANNED | the next phase of `error-handling.md` |
+| Editor support (highlight and language server) | `doc/design/tooling-plan.md` | E0 to E2 (words, colours in VS Code, errors on save): DONE on develop (merged; gate check_editor 9). E3 to E7 (signature on hover, go to definition, completion, tree-sitter, formatter): PLANNED. The licence: DECISION FOR THE USER (U5) | decide U5; then E3 |
+| Package manifest (`rux.toml`, `package.toml`), phase 1: package folder compiled with the program, caps checked | `doc/design/package-config.md` | DONE on develop (merged, 80494de1; gate check_package 11). Review findings C1 and C2 are open (section 7) | fix C1 and C2 |
+| Package manifest, phase 2 (artifact with hashes, lock file, registry) and phase 3 (process isolation, launcher) | `doc/design/package-config.md`, sections 0 and 2.3 | PLANNED | after the decisions of the package design are answered |
+| Cross-checker in Python and Lean | `doc/design/crosskernel-and-cost.md`, `doc/design/crosskernel-lean.md` | DONE for phases P0 to P5 | none |
+| Math library (min, max, ilog2, pow2) | `doc/design/math-library.md` | DONE (098ce04b, 58201ca6), with four open needs of the proof tools | see math-library.md, section "Needs of the proof tools, found here" |
+| Kernel proof gaps (`!=` on integers in contracts) | `doc/design/rux-proof.md` | NOT STARTED; found in cost-coverage | a small red test first |
+| Cost of data-dependent exits (T6) | `doc/design/cost-coverage.md`, "Lower bounds and sorting", item T6; section 1.1 of this document | NOT STARTED; its own item (decided by the user) | write its plan document |
+| Memory allocator, the other plan | `doc/design/rux-allocator.md`, in the version on branch rux-allocator-zig017 (1 commit, aea395d3) | DECIDED by the user (U4, option b): kept unmerged as a reference. The `rux-allocator.md` of develop is a different plan: its phases 1 and 2 are DONE (3d84559e, fc2733ec), its phase 3 is not | take what is useful when phase 3 is planned, then drop the branch |
 
 ## 1.1 Data-dependent cost (T6, not started)
 
@@ -57,47 +58,20 @@ Next step: a plan document of its own, written by an agent, after the fixed-loop
 
 The questions about the manifest itself are in package-config.md, section 5.
 
-## 1.3 Merging the branches
+## 1.3 Merges and state
 
-Trial merges with `git merge-tree`, at the heads bbc0a2e3 (rux-primitives), 562eec34 (cost-min), 3b55f759 (error-result), 117d6b56 (tooling-impl) and 1f6326dc (package-phase1, still RUNNING):
-- Each branch alone merges into `rux-primitives` without a conflict.
-- Of the pairs of branches, only cost-min with error-result conflicts: one place, in `rux/rux.rux`, the constants of the memory slots before `OB_TOT`. Both branches take the same free
-  slots from 10597511, so the merge must place one group after the other and compute `OB_TOT` again. Taking one side is wrong.
-- `tools/crosskernel/check.py` does not conflict. It has 1200 lines on `rux-primitives` and on cost-min, the limit set in `crosskernel-and-cost.md`, so nothing can be added to it.
-- package-config.md was changed on `rux-primitives` after 1f6326dc, and the brief of phase 1 asks that branch to edit it too. Expect a conflict there.
-
-Words part of check_editor: `tools/editors/gen.py --check` of tooling-impl was run on the `rux.rux` and `asm.rux` of each branch. It passes for `rux-primitives` and fails for the three others:
-
-| Branch | Missing in `tools/editors/words.json` |
-|---|---|
-| cost-min | `cost_min` |
-| error-result | `SysResult`, `SysResult.Ok`, `SysResult.Err`, `res_open_at` |
-| package-phase1 | the function `rx::pk_text`, which reads the source and is not listed |
-
-Recommended order, one merge at a time, with the whole gate list of section 3 after each:
-1. error-result.
-2. cost-min, with the conflict above.
-3. tooling-impl, with the words of the two branches before it: update `tools/editors/words.json` and run `python3 tools/editors/gen.py` in the merge.
-4. package-phase1, after its report, with `rx::pk_text` added to `tools/editors/words.json` in the merge.
-
-Counts of section 3 that change. The merge commit changes section 3 too:
-
-| Merge | Change | Source |
-|---|---|---|
-| error-result | check_rux 624 to 691; check_proof 433 to 439 | `errors2.out` |
-| cost-min | check_cost 10 to 11 | `costmin.out` |
-| tooling-impl | new gate check_editor, 65 before the words are added | `tooling.out` |
-| package-phase1 | new gate check_package, one part per directory of `rux/tests/package`: 11 at 1f6326dc; final number in the report of phase 1 | `git ls-tree` |
-
-The counts were measured on each branch alone. That they add up after the merges is expected, not checked.
+- error-result, cost-min, tooling-impl and package-phase1 were merged into `rux-primitives` (merge commits b616ab80, 3f92defb, 7c116530, 80494de1). The only conflict was in `rux/rux.rux`: two groups of memory slots; the cost group now follows the SysResult group and `OB_TOT` = 10679498. The editor words were added in ac12a833 and 9e8c2df8.
+- That head was pushed to `develop` (9e8c2df8). Then the branch refactor-layout-2 (the rename and the moves of section 1) was pushed to `develop` as a fast-forward (195f9487). It was first pushed as its own branch for review.
+- Every gate of section 3 was run on 195f9487 with the new paths: all pass with the counts in section 3.
+- Not done: the workflow `.github/workflows/selfhost.yml` still names the old path (section 1, first row). The local branch `refactor-layout` (an earlier rename attempt, never pushed) can be deleted; it is not needed. The branch `rux-allocator-zig017` is kept as a reference.
 
 ## 2. Long files (planned)
 
-Measured on branch rux-primitives at commit 256165fa, lines of the tracked source files, without `tools/lean/` and without Markdown:
+Measured on develop at 195f9487, lines of the tracked source files, without `tools/lean/` and without Markdown:
 
 | Lines | File | Note |
 |---|---|---|
-| 34,912 | rux/rux.rux | compiler |
+| 36,886 | rux/rux.rux | compiler |
 | 15,051 | rux/cli.rux | command-line interface |
 | 11,509 | rux/vfy.rux | verifier |
 | 8,475 | rux/asm.rux | assembler |
@@ -180,9 +154,9 @@ Open question for the user: should the module system get a way to share state (f
 
 ## 3. Gate list (for every phase in this document)
 
-bootstrap stage 2 equal to stage 3; attack 643; attack_div 146 with only the four known lines; check_proof 433; check_oblig_format 21; check_rux 624; check_employee 20; check_employee_rules 59; check_cost 10; check_jumps 93; check_summary 17 refused; check_crosskernel 5; check_join 4; check_sort 13; rux/math/check_math.sh 3 and drift 17; tools/crosskernel/check_lean.sh 3.
+bootstrap stage 2 equal to stage 3 (asm 391171, vfy 520294, x64 335729 bytes); check_rux 691; check_proof 439; check_cost 11; check_modules 54; check_employee 20; check_employee_rules 59 (run with bash); check_summary 1052 same, 17 refused, 0 different, 140 unsupported; check_jumps 93; check_join 4; check_sort 13; math check_math 3, drift 17; check_crosskernel 5; check_oblig_format 21; check_package 11; check_editor 9; check_lean 3 with 31 theorems and only the axioms Classical.choice, Quot.sound, propext.
 
-These are the counts of `rux-primitives` today; section 1.3 lists what each merge changes.
+These are the counts on develop at 195f9487 (the new paths); they were all run on that commit.
 
 Gates for the files of section 2.2. They are needed for every phase of the split, and for any other change to these files:
 
@@ -211,9 +185,11 @@ C.3 is the table "Counts that must not change" in `crosskernel-and-cost.md`. Its
 
 ## 4. What this document does not cover
 
-Items in the other documents are not repeated here; this file only points to them. Where a status here and a status in another document differ, the other document is right and this one must be corrected. For work on a branch that is not merged, the document on that branch is the right one, not its copy on `rux-primitives`.
+Items in the other documents are not repeated here; this file only points to them. Where a status here and a status in another document differ, the other document is right and this one must be corrected. Work on a branch that is not on `develop` is described by the document on that branch, not by its copy on `develop`.
 
-## 6. Decisions taken by the user (after the fix report)
+## 6. Decisions taken by the user
+
+After the fix report of the master plan review:
 
 - The existing packages (`packages/http`, `tls`, `sqlite`, `ws_frame`) stay as linked units. Conversion waits for the phase 2 and 3 design (package-config.md, section 0). Recommended by the assistant and accepted.
 - The growth of `rux/rux.rux` from the package phase 1 (about 1,225 lines, now 36,137) is accepted for now. A refactor plan for the compiler is to be made later, and run last, after the other work in this document.

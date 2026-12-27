@@ -101,7 +101,7 @@ Each decision has its reason, the other choice, and one consequence example.
   takes the proof from every program that uses the module. Consequence example: `rulc` checks the module alone with the proof kernel (60 facts), so a wrong index in it stops
   the compilation. A program that reads a `data` text by index, as `json_import_basic` does, is itself outside the proof and is built with run-time checks. The new code was compared with
   the old one on 6000 random texts, two thirds of them damaged: the same nodes, strings, numbers and error numbers.
-- D-N22. Not on `rux-primitives` yet: built on branch package-phase1 (seen at 1f6326dc), not merged. It adds to D-N1 and D-N18. In a program with a manifest (`package-config.md`), a one-part `use NAME`
+- D-N22. On `develop` since 195f9487 (built on branch package-phase1, merged through `rux-primitives`, 80494de1). It adds to D-N1 and D-N18. In a program with a manifest (`package-config.md`), a one-part `use NAME`
   names a package of `[dependencies]`, and nothing else. A proof certificate is then refused. Without a manifest D-N1 and D-N18 hold as written, and `use DIRECTORY.FILE` is a module in both cases.
   Reason: with a manifest, a name that is not listed must be an error, and a line with two meanings would hide it. Other choice: try the certificates when no dependency has the name. Consequence example:
   with a `rux.toml` that lists only `greet`, `use fib_bound` gives `` `[dependencies]` of the manifest has no package with this name: `fib_bound` `` (test `use_unknown/certificate`).
