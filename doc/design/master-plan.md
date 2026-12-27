@@ -17,14 +17,14 @@ One row can have two status words when its parts differ; the row then names the 
 | Area | Document | Status | Next step |
 |---|---|---|---|
 | Repository layout: `selfhost/` renamed `rux/`; tools in `tools/`; documents in `doc/` | `doc/layout.md` | DONE on develop (fast-forward push of refactor-layout-2, 195f9487). The six path lines of the workflow `.github/workflows/selfhost.yml`: BUILT on `claude/master-plan-issues` (the push was accepted). The workflow still runs only for the branches `selfhost` and `selfhost-*` (doc/layout.md keeps those names) | merge the branch |
-| Split of the long files | section 2 of this document | NOT STARTED: phase 0 was run and failed (section 2.4). Limit and order decided by the user | decision for the user (section 2.4): a way for a module to share state, or an exception for the twelve files |
+| Split of the long files | section 2 of this document; `doc/design/module-state.md` | Phase 0 failed (section 2.4). DECIDED by the user on 2026-12-27: the twelve files are exceptions now (`rux/lines_exceptions.txt`, BUILT on `claude/master-plan-issues`), and a design for a way to share state: PLANNED, `module-state.md` recommends part files | the user answers the three questions of `module-state.md`, section 5; then its P0 |
 | Review findings C1 to C5 of 9e8c2df8 | section 7 of this document | BUILT on branch `claude/master-plan-issues` (from develop db7227f5): all five fixed, each with a red test first; gates of section 3 run on the branch head (section 3.1) | the user reviews and merges the branch |
 | Cost coverage (cases missing or weak) | `doc/design/cost-coverage.md`, sections 1 to 10 | DONE on develop | none |
 | Cost minimum (`cost_min`), first phase: straight code, branches, calls, fixed loops | `doc/design/cost-coverage.md`, "Lower bounds and sorting"; `doc/design/cost-clauses.md` | DONE on develop (merged, 3f92defb; gate check_cost 11) | the rest of the lower bounds: the linear bound of `sort/ok_selection`, heap sort, bottom-up merge sort |
 | Sorting examples | `examples/sort/`, `rux/check_sort.sh` | DONE (1b7caef9, 0b3b4efb) | none |
 | Join example | `examples/join/nested.rux`, `rux/check_join.sh` | DONE (9007be98) | none |
 | Error handling (SysResult) | `doc/design/error-handling.md` | P1 to P3 and `res_open_at` of P4: DONE on develop (merged, gates passed on 3b55f759: check_rux 691, check_proof 439). The rest of P4 (`res_read`, `res_write`), P5, P6, P7: PLANNED | the next phase of `error-handling.md` |
-| Editor support (highlight and language server) | `doc/design/tooling-plan.md` | E0 to E2 (words, colours in VS Code, errors on save): DONE on develop (merged; gate check_editor 9). E3 to E7 (signature on hover, go to definition, completion, tree-sitter, formatter): PLANNED. The licence: DECISION FOR THE USER (U5) | decide U5; then E3 |
+| Editor support (highlight and language server) | `doc/design/tooling-plan.md` | E0 to E2 (words, colours in VS Code, errors on save): DONE on develop (merged; gate check_editor 9). E3 to E7 (signature on hover, go to definition, completion, tree-sitter, formatter): PLANNED. Publishing: DECIDED by the user (U5), not before the licence is decided; the licence itself is open | E3 |
 | Package manifest (`rux.toml`, `package.toml`), phase 1: package folder compiled with the program, caps checked | `doc/design/package-config.md` | DONE on develop (merged, 80494de1; gate check_package 11). Review findings C1 to C5: BUILT on `claude/master-plan-issues` (section 7) | merge the branch; then section 1.4, step 2 |
 | Package manifest, phase 2 (artifact with hashes, `rux.lock`, checks of signed certificates; no registry) and phase 3 (process isolation, launcher, syscall filter) | `doc/design/package-config.md`, sections 0 and 2.3; `doc/design/package-plan-2-3.md` (to be written, section 1.4 step 2) | PLANNED: phase 2 and 3 are not started; the decisions of section 1.4 step 3 are needed first | write the plan document, then phase 2, then phase 3; registry last |
 | Cross-checker in Python and Lean | `doc/design/crosskernel-and-cost.md`, `doc/design/crosskernel-lean.md` | DONE for phases P0 to P5 | none |
@@ -40,7 +40,7 @@ Decided by the assistant, to be confirmed by the user at each step. Each step en
 
 1. **Fix the review findings of the package phase 1, C1 and C2.** Red test first (C1: a file inside a package folder used as a module by another name; C2: the language server reports a wrong error on a valid package file). Then C3 to C5 (small). BUILT on `claude/master-plan-issues`, waiting for the user's review (section 7).
 2. **Write the plan document for phase 2 and phase 3** (`doc/design/package-plan-2-3.md`). Documents only, no code. It holds the answers of section 1.4 step 3 as recommendations until the user accepts or changes them.
-3. **Decisions of the package design (recommended; the user answers each):**
+3. **Decisions of the package design: DECIDED by the user on 2026-12-27, all six as recommended** (recorded in `package-config.md`, section 5):
    - a dependency without a `[permissions]` table is an error, not a warning;
    - versions are exact, no ranges;
    - `rux.lock` is required when a dependency has a version, and optional for a `path` dependency;
@@ -53,9 +53,9 @@ Decided by the assistant, to be confirmed by the user at each step. Each step en
 
 Also in this order, before the package work resumes:
 - restore the workflow `selfhost.yml` (six path lines): BUILT on `claude/master-plan-issues`;
-- decide the split of the twelve long files (section 2.4): (b) an exception for the twelve files now, and a design document for (a), a way for a module to share state;
-- decide U5 (licence of the editor extension) and U6 (a gate for the 2000-line limit) — recommended: not published until decided; the gate with an exception list;
-- revert the change of commit `41253e52` in `rux/proof/oblig.rux`, if the gates pass after the revert. NOT DONE, now question U7 of section 1.2: the change is one comment line (the header names `rux/proof/` instead of `selfhost/proof/`), so the gates cannot tell, and the revert would bring back a path that no longer exists.
+- the split of the twelve long files (section 2.4): DECIDED, (b) an exception for the twelve files now (BUILT: `rux/check_lines.sh`, `rux/lines_exceptions.txt`), and a design for (a), a way to share state (PLANNED: `doc/design/module-state.md`);
+- U5 and U6: DECIDED by the user, the extension is not published until its licence is decided; the gate with an exception list is BUILT (`rux/check_lines.sh`);
+- the revert of `41253e52` in `rux/proof/oblig.rux`: DROPPED by the user's decision U7 (section 1.2).
 
 ## 1.1 Data-dependent cost (T6, not started)
 
@@ -77,9 +77,9 @@ Next step: a plan document of its own, written by an agent, after the fixed-loop
 | U2 | Name of the program manifest | (a) `rux.toml`; (b) `rul.toml` | DECIDED by the user: (a). Branch package-phase1 reads `rux.toml`. `rul new` already writes a `rul.toml` for Rul projects, with a `[project]` table and other keys (`rux/cli.rux`), so one name would stand for two formats. Look at the reason in the report of phase 1 before confirming |
 | U3 | Line limit for new files in `rux/proof/`: does Q5 (`crosskernel-and-cost.md`, 1500 lines) stay, now that `.rux` files have 2000? | (a) Q5 stays for `rux/proof/`; (b) 2000 replaces it | DECIDED by the user: (a). The proof kernel is trusted code, and no file is in the way: `cost.rux` has 1026 lines, `laws.rux` 68. `oblig.rux` keeps its cap of 4000 in both cases |
 | U4 | Branch rux-allocator-zig017: keep or drop? It starts at 1e49849e, before the phases 1 and 2 of the allocator, and rewrites the whole plan with Zig 0.17.1 as the reference. A merge conflicts in rux-allocator.md | (a) drop the branch; (b) keep it unmerged as a reference; (c) bring parts of it into rux-allocator.md as a new proposal | DECIDED by the user: (b) until phase 3 of the allocator is planned, then take what is useful and drop it. Do not merge it as it is: it says that no code exists |
-| U5 | Licence and publishing of the editor extension | tooling-plan.md, section 8 | tooling-plan.md, section 8 |
-| U6 | Should a gate enforce the limit of 2000 lines once the split is done? | (a) yes, with the exceptions written down; (b) no | (a) |
-| U7 | Revert commit `41253e52` (the header comment of `rux/proof/oblig.rux` names `rux/` instead of `selfhost/`)? The reason for the revert is not written in the repository | (a) keep the comment as it is and drop the item; (b) revert, so that the trusted kernel has no change from the rename | (a): the kernel compiles to the same bytes either way, and (b) names a folder that is gone |
+| U5 | Licence and publishing of the editor extension | tooling-plan.md, section 8 | DECIDED by the user on 2026-12-27: not published until the licence is decided. The licence itself is still open (tooling-plan.md, T8) |
+| U6 | Should a gate enforce the limit of 2000 lines once the split is done? | (a) yes, with the exceptions written down; (b) no | DECIDED by the user on 2026-12-27: (a). BUILT: `rux/check_lines.sh` (2000 per `.rux` file, 1500 for a new file of `rux/proof/` by U3, 4000 for `oblig.rux`), the twelve files in `rux/lines_exceptions.txt`, rule tests `rux/tests/lines/run.sh` |
+| U7 | Revert commit `41253e52` (the header comment of `rux/proof/oblig.rux` names `rux/` instead of `selfhost/`)? The reason for the revert is not written in the repository | (a) keep the comment as it is and drop the item; (b) revert, so that the trusted kernel has no change from the rename | DECIDED by the user on 2026-12-27: (a). The comment stays, the item is dropped |
 
 The questions about the manifest itself are in package-config.md, section 5.
 
@@ -155,7 +155,7 @@ Each phase has two commits: first the red test (a check that fails while the fil
 
 1. Limit for `.rux`: DECIDED by the user, 2000 lines.
 2. Order: DECIDED by the user, from smallest to largest, as listed in 2.2.
-3. A gate for the limit: question U6 of section 1.2.
+3. A gate for the limit: DECIDED (U6), `rux/check_lines.sh`, with the exceptions in `rux/lines_exceptions.txt`.
 
 ### 2.4 Result of phase 0: a part that shares state cannot become a module
 
@@ -175,11 +175,11 @@ This follows from D-N5, D-N7, D-N8 and D-N10 of rux-modules.md. All twelve files
 A split of functions without shared state works, but the plan does not count it as a test. One other way exists and was not taken, because it is not a split: move the state into one module
 and replace every access by a function call. It changes the code of the compiler, and a module cannot choose the slot numbers that `input` and output regions need (D-N8).
 
-Open question for the user: should the module system get a way to share state (for example a region that a module exports, or a region parameter), or should the limit not apply to these files?
+Decided by the user on 2026-12-27: both, in order. The twelve files are exceptions of the gate `rux/check_lines.sh` now (`rux/lines_exceptions.txt`), and `doc/design/module-state.md` designs a way to split a file that shares state (recommended: part files, which are more text of the same unit, not modules). Phases 1 to 12 wait for the answers of its section 5.
 
 ## 3. Gate list (for every phase in this document)
 
-bootstrap stage 2 equal to stage 3 (asm 391171, vfy 520294, x64 335729 bytes); check_rux 691; check_proof 439; check_cost 11; check_modules 54; check_employee 20; check_employee_rules 59 (run with bash); check_summary 1052 same, 17 refused, 0 different, 140 unsupported; check_jumps 93; check_join 4; check_sort 13; math check_math 3, drift 17; check_crosskernel 5; check_oblig_format 21; check_package 11; check_editor 9; check_lean 3 with 31 theorems and only the axioms Classical.choice, Quot.sound, propext.
+bootstrap stage 2 equal to stage 3 (asm 391171, vfy 520294, x64 335729 bytes); check_rux 691; check_proof 439; check_cost 11; check_modules 54; check_employee 20; check_employee_rules 59 (run with bash); check_summary 1052 same, 17 refused, 0 different, 140 unsupported; check_jumps 93; check_join 4; check_sort 13; math check_math 3, drift 17; check_crosskernel 5; check_oblig_format 21; check_package 11; check_editor 9; check_lines (no file over its limit, twelve exceptions); check_lean 3 with 31 theorems and only the axioms Classical.choice, Quot.sound, propext.
 
 These are the counts on develop at 195f9487 (the new paths); they were all run on that commit.
 
@@ -188,6 +188,8 @@ These are the counts on develop at 195f9487 (the new paths); they were all run o
 Same counts as above for: bootstrap (same sizes, stage 2 equal to stage 3), check_rux 691, check_proof 439, check_cost 11, check_modules 54, check_employee 20, check_employee_rules 59, check_summary (1052, 17, 0, 140), check_jumps 93, check_join 4, check_sort 13, math drift 17, check_crosskernel 5, check_oblig_format 21. check_package 11 parts (use_unknown has 8 cases, manifest 18). check_editor: words 9, tokens 4, scopes 9, vscode 10, diagnostics 29.
 Not run there, for want of a tool in that environment, and not touched by the branch (no change in `tools/lean/`, `rux/proof/` or the kernel): check_lean, the Lean part of check_math, check_arena and check_arena_grow (both need `lake`), the `extension` part of check_editor (needs the VS Code binary).
 Second table: check_rux_comments ok; check_vfy 27 same; check_x64 291 same; check_cli 115 same, 15 unsupported; check_m7 pass; tests/shared/run.sh pass; check_asm 0/0 (the same on develop); check_aarch64 PENDING-CI on x86_64; check_wasm 50 same; check_tier0 pass; check_tier2 45 same; check_opt 225 same with 2 rejected by the verifier, `r05_bounds` and `w2_oob` (the same on develop db7227f5); check_tools decompile 220 same; check_rulc_src 20; check_depth 27; check_oblig_cache 12.
+
+New gate since then: check_lines (U6), with its rule tests `rux/tests/lines/run.sh` (7).
 
 Gates for the files of section 2.2. They are needed for every phase of the split, and for any other change to these files:
 
@@ -231,7 +233,7 @@ All five are fixed on branch `claude/master-plan-issues` (not merged). Each fix 
 
 - C1: FIXED. `rux/rux.rux`, `rx::pk_pathdep`: a module file `DIR/FILE.rux` found in the folder of the program is refused when DIR is the path of a dependency (a path has no `.`, `..` or empty part, and DIR is one name, so that is the only way the file lies in the folder of a package). The open decision was taken as recommended: a package may not use a module of its own folder either. Tests: `rux/tests/package/use_unknown/in_dep_folder`, `from_program`, `own_folder`.
 - C2: FIXED. `tools/editors/lsp/checks.py`: a file NAME.rux beside a package.toml with the name NAME is checked with `rux --package`, its modules found from the folder of the `rux.toml` above it (or the folder above the package's folder when there is none). Tests: two cases in `tools/editors/tests/test_diagnostics.py`.
-- C3: FIXED, stricter than the finding. `rx::pk_islink`: each part of the path of a package and each file read in it (package.toml, NAME.rux) is checked with `lstat`; a symbolic link is refused, also one that stays inside the project, since the target is not read. Tests: `rux/tests/package/manifest/path_link`, `file_link`.
+- C3: FIXED, stricter than the finding, and kept strict by the user's decision of 2026-12-27. `rx::pk_islink`: each part of the path of a package and each file read in it (package.toml, NAME.rux) is checked with `lstat`; a symbolic link is refused, also one that stays inside the project, since the target is not read. Tests: `rux/tests/package/manifest/path_link`, `file_link`.
 - C4: FIXED. A `rux.toml` that `open` does not find but `lstat` does (a link to no file) is refused. Test: `rux/tests/package/manifest/dangling_link`.
 - C5: FIXED. `tools/editors/gen.py --check` names a `K_PK_` word list that `words.json` does not list (`manifest_lists`), and refuses a `K_PK_CAPS` that is not the capability group without NONE, in its order (the bit of a capability in a manifest is its place in `K_PK_CAPS`, as in `rx::capval`). Tests: three cases in `tools/editors/tests/test_words.py`.
 

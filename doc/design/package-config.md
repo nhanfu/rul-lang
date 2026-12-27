@@ -87,7 +87,7 @@ What these checks do NOT guarantee:
 - `ffi.allow` limits the names of libraries, not of functions. A package that may use `libz.so.1` can declare `system` from it, and the loader finds that function in libc. With `FFI` in any part, foreign code runs in the process and can do everything the process can.
 - All code runs in one process. A package with `STDIO` can write to any open file descriptor by number, and a region of a shared module is shared by all who call its functions.
 - An `impl` of a package holds for the whole program (D-N7).
-- `path` is checked as text, and since C3 of the review of 9e8c2df8 no part of it and no file read in it (package.toml, NAME.rux) may be a symbolic link (`manifest/path_link`, `manifest/file_link`). The target of a link is not read, so a link that stays inside the project is refused too. A module that the program finds through `use DIRECTORY.FILE` is not checked for links.
+- `path` is checked as text, and since C3 of the review of 9e8c2df8 no part of it and no file read in it (package.toml, NAME.rux) may be a symbolic link (`manifest/path_link`, `manifest/file_link`). The target of a link is not read, so a link that stays inside the project is refused too. Kept strict by the user's decision of 2026-12-27. A module that the program finds through `use DIRECTORY.FILE` is not checked for links.
 - A module file `DIRECTORY/FILE.rux` whose DIRECTORY is the path of a dependency is part of that package: no unit may use it as a module, the package itself included (C1; `use_unknown/in_dep_folder`, `from_program`, `own_folder`).
 - A `rux.toml` that is a symbolic link to no file is refused; it is not taken as no manifest (C4; `manifest/dangling_link`).
 - A manifest does not cover units linked with `import fn` and `rul link`.
@@ -217,12 +217,14 @@ The honest limit: the compiler checks `caps`, `ffi.allow` and the dependency gra
 
 ## 5. Decisions the user must make
 
-1. Missing `[permissions.X]` for a dependency: error (recommended) or treat as no permissions with a warning?
-2. Registry packages: exact versions only (recommended for this draft) or ranges like `^1.2.0`?
-3. Lock file `rux.lock` with hashes: required for registry packages (recommended) or optional?
-4. Registry URL: the example uses `https://registry.example.com/rux`, a placeholder. There is no registry yet. Do we build one, or only support `path` until one exists? Recommendation: `path` only until the registry is decided.
-5. Isolation default: `process` for every package with FFI or a binary, `inprocess` for pure Rux (recommended). The `trust = "unsafe-inprocess"` flag: keep it, or forbid it?
-6. Who may change the manifest, and whether a review step exists in the build: not defined.
+Questions 1 to 6 were decided by the user on 2026-12-27, each as recommended (master plan, section 1.4 step 3). They hold for phases 2 and 3; phase 1 already refuses a dependency without `[permissions]` and every registry entry.
+
+1. DECIDED by the user on 2026-12-27, as recommended: a missing `[permissions.X]` for a dependency is an error. Missing `[permissions.X]` for a dependency: error (recommended) or treat as no permissions with a warning?
+2. DECIDED by the user on 2026-12-27, as recommended: versions are exact, no ranges. Registry packages: exact versions only (recommended for this draft) or ranges like `^1.2.0`?
+3. DECIDED by the user on 2026-12-27, as recommended (wording of master plan 1.4): `rux.lock` is required when a dependency has a version, and optional for a `path` dependency. Lock file `rux.lock` with hashes: required for registry packages (recommended) or optional?
+4. DECIDED by the user on 2026-12-27, as recommended: no registry yet, only `path` and local artifacts. Registry URL: the example uses `https://registry.example.com/rux`, a placeholder. There is no registry yet. Do we build one, or only support `path` until one exists? Recommendation: `path` only until the registry is decided.
+5. DECIDED by the user on 2026-12-27, as recommended for the flag: `unsafe-inprocess` is forbidden in the first version (the isolation default itself is still part of the phase 3 design). Isolation default: `process` for every package with FFI or a binary, `inprocess` for pure Rux (recommended). The `trust = "unsafe-inprocess"` flag: keep it, or forbid it?
+6. DECIDED by the user on 2026-12-27, as recommended: the manifest is part of the source; a change to its permissions is reviewed like any other change, and a build never raises a permission. Who may change the manifest, and whether a review step exists in the build: not defined before.
 7. Runtime section in the same file (as in the example, recommended) or a separate file.
 8. DECIDED by the user, answer (a): section 0 is confirmed as the direction. The evidence is in U1 of `master-plan.md`, section 1.2. Options: (a) confirm section 0 and keep sections 1 to 4 as a draft; (b) approve the whole document;
    (c) not approved, and package-phase1 is not merged. Recommendation: (a).

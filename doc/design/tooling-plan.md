@@ -783,7 +783,7 @@ T1 to T7 are decided; see the top of this file. The table keeps the reasons.
 | T5 | May tests use packages from npm? | yes: `vscode-textmate`, `vscode-oniguruma` and, for the extension, `vscode-languageclient`; exact versions, never needed by the compiler | without them the grammar can be tested only with an imitation of the VS Code engine |
 | T6 | Is a program without a proof an error or a warning in the editor? | an error, as in `rulc` | a warning would hide that `rulc` writes no program |
 | T7 | A formatter? | not now | E7 stays empty; the style has to be decided first |
-| T8 | License and distribution of the extension | not decided | the list below |
+| T8 | License and distribution of the extension | not decided; DECIDED by the user on 2026-12-27 (master plan U5): the extension is not published until the licence is decided | the list below |
 
 T4 in detail. "Reuse the compiler" can mean two things: call its programs, or use its code inside the server.
 
