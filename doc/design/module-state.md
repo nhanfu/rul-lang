@@ -124,6 +124,8 @@ The user accepted the change that section 10 asks for: a module may hold `data` 
 
 Tests, red first: `md_data` (the program and two modules, each with a block `md` and a key `K_MSG`), `md_private`, `md_program`; then `md_offset` (a key of the program read by a function of a module).
 
+- D-N35 also covers the bare form: `KEY.off` and `KEY.len` written without quotes name a key as `"KEY.off"` does, with the same rules (test `md_bare`). Before this fix the bare form in a module passed through as text and read the program's key; the splits of link (`K_HEX`, `K_OPC`), decompile (9 keys), x64 (`K_HEX`, `K_SYSV`) and asm (`K_LINESARG`) did that, and now hold their own copies. Their outputs are the same as before.
+
 ## 12. Splits with data in modules (2026-12-27)
 
 The tool moves a function that reads data too. A key that a moved function names is copied into the `data` block of its module (same group name); the program keeps every key line, so offsets that a file writes as numbers (`const K_J1_OFF = ..`) still point to the same bytes, which stay first in segment 0. A module that reads its group by an offset only gets an empty block of that name. A constant in the string form that moves to `defs` is named `defs::NAME` in a module (the string form of another module's constant is not resolved there).
