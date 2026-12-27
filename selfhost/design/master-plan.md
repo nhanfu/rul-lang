@@ -192,3 +192,8 @@ C.3 is the table "Counts that must not change" in `crosskernel-and-cost.md`. Its
 ## 4. What this document does not cover
 
 Items in the other documents are not repeated here; this file only points to them. Where a status here and a status in another document differ, the other document is right and this one must be corrected. For work on a branch that is not merged, the document on that branch is the right one, not its copy on `rux-primitives`.
+
+## 6. Decisions taken by the user (after the fix report)
+
+- The existing packages (`packages/http`, `tls`, `sqlite`, `ws_frame`) stay as linked units. Conversion waits for the phase 2 and 3 design (package-config.md, section 0). Recommended by the assistant and accepted.
+- The growth of `selfhost/rux.rux` from the package phase 1 (about 1,225 lines, now 36,137) is accepted for now. A refactor plan for the compiler is to be made later, and run last, after the other work in this document.

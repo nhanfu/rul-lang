@@ -172,7 +172,7 @@ The honest limit: the compiler checks `caps`, `ffi.allow` and the dependency gra
 9. DECISION FOR THE USER: the name of the program manifest. Options: (a) `rux.toml`, which phase 1 reads; (b) `rul.toml`, which `rul new` already writes for Rul projects with a `[project]` table and other keys.
    Recommendation: (a), so that one name does not stand for two formats. Confirm it with the report of phase 1.
 
-Decided by the user since the first draft: the existing packages are not converted for now (section 0).
+Decided by the user since the first draft: the existing packages are not converted for now (section 0). Recommended by the assistant and accepted by the user with it: keep them as linked units. They use `data`, `export region` and `import`, which packages refuse; converting them needs the phase 2 and 3 design first.
 
 ## 6. Open points of the earlier review
 
