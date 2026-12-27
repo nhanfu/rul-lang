@@ -1,5 +1,5 @@
 #!/bin/sh
-# rux/check_proof.sh [NAME...]: the memory-safety proof pipeline (rux/design/rux-proof.md, D-P10, D-M1).
+# rux/check_proof.sh [NAME...]: the memory-safety proof pipeline (doc/design/rux-proof.md, D-P10, D-M1).
 #
 # The kernel rux/proof/oblig.rux is built with rulc. Then, for every rux/tests/proof/NAME.rux (or the NAMEs given):
 #   NAME.rerr   plain `rux` must fail with exactly this stderr and an empty stdout

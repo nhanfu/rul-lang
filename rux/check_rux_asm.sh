@@ -5,7 +5,7 @@
 # allowance below. A count above its allowance fails (raw text grew, or a raw block was added to a
 # file that had none); a count below it passes and says so, so the allowance can be lowered.
 # Lowering an allowance is the record of a conversion: edit the table in the same commit.
-# Reasons for the remaining raw lines: rux/design/rux-open-questions.md (decision 41).
+# Reasons for the remaining raw lines: doc/design/rux-open-questions.md (decision 41).
 R=$(cd "$(dirname "$0")/.." && pwd)
 cd "$R/rux" || exit 1
 # file allowed_raw_lines

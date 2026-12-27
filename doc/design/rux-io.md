@@ -5,7 +5,7 @@ protection narrower than section 6 (section 19, D-P2 in section 22). P3 met on t
 written gate only; the io-level event loop is not built (section 16, D-P4 in section 22). P5 DEFERRED (D-P5, section 22):
 it needs a `std.io` import form that Rux does not have (section 20).
 On x86_64 Linux, Io.threaded tasks are OS threads and run in parallel (D-P1, section 23).
-Supersedes rux/design/rux-concurrency.md (branch rux-concurrency-spec, not merged). Implementation decisions are in
+Supersedes doc/design/rux-concurrency.md (branch rux-concurrency-spec, not merged). Implementation decisions are in
 section 11; open questions are answered in section 10.
 
 ## 1. Decisions
@@ -124,7 +124,7 @@ their operands are unchanged, so the ISA and the verifier do not change.
   `rux/tests/rux/chan_*`, `showcase_conc` and `err_spawn_plain` move to `std.io`. Gate: the
   same goldens, with the new source, produce the same output.
 - **v2. `Io.coroutine`.** A separate spec, after P5. It needs the Rux IR (`rux-native`) to exist
-  first, because the state-machine transform is an IR pass. Pointer: the v2 spec is `rux/design/rux-io-v2.md`
+  first, because the state-machine transform is an IR pass. Pointer: the v2 spec is `doc/design/rux-io-v2.md`
   (decisions V2-1 to V2-5; V2-1 withdraws the `rux-native` prerequisite stated here).
 
 ## 9. Not in v1
@@ -153,7 +153,7 @@ their operands are unchanged, so the ISA and the verifier do not change.
 
 ## 10. Answers to the open questions (P1 state)
 
-- Q1 (generic Future). Answered by reading: Rux has no generics (rux/design/highlevel.md). Future is
+- Q1 (generic Future). Answered by reading: Rux has no generics (doc/design/highlevel.md). Future is
   monomorphic on i64 (D-L2). Results of other types go through a channel. Enforced: `io_async` rejects a
   function that does not return i64 (K_S589, not yet covered by a test).
 - Q2 (function reference). Answered by reading and test: a function is named in the source, not passed as a

@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import corpus
 
-SPEC = os.path.join(corpus.ROOT, "rux", "design", "cost-format.md")
+SPEC = os.path.join(corpus.ROOT, "doc", "design", "cost-format.md")
 WORDS = ("accepted", "refused", "malformed", "limit")
 
 

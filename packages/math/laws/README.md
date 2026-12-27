@@ -1,10 +1,10 @@
 # Derived laws of min, ilog2 and pow2
 
-Certificates of the laws that follow from the five accepted ones (`rux/design/cost-format.md`, section 2) and from the recurrence of `pow2`.
+Certificates of the laws that follow from the five accepted ones (`doc/design/cost-format.md`, section 2) and from the recurrence of `pow2`.
 They are the output of `make.py` (`python3 make.py --write`); without `--write` it compares. The gate is `rux/check_cost.sh`: both checkers accept every file.
 They stand in this directory and not one above, so that the count of `check_proof.sh` stays.
 
-| File | Law of `rux/design/math-library.md` | Last claim |
+| File | Law of `doc/design/math-library.md` | Last claim |
 |---|---|---|
 | `pow2_pos` | `pow2_gt` | pow2(k) >= 1 for k >= 0 |
 | `pow2_gt` | `pow2_gt` | k + 1 <= pow2(k) for k >= 0 |

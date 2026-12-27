@@ -1,7 +1,7 @@
 #!/bin/sh
 # rux/tools/rux/inventory.sh: count the opcodes, directives and proof rules used by the .rul corpus
-# (rux/**, examples/**, stdlib/*.rul, packages/**/*.rul, bench/**). Output is the markdown of design/rux-inventory.md.
-# Usage: rux/tools/rux/inventory.sh > rux/design/rux-inventory.md
+# (rux/**, examples/**, stdlib/*.rul, packages/**/*.rul, bench/**). Output is the markdown of doc/design/rux-inventory.md.
+# Usage: rux/tools/rux/inventory.sh > doc/design/rux-inventory.md
 R=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$R" || exit 1
 OPS=rux/asm/opcodes.txt

@@ -66,8 +66,8 @@ None was found. What was searched, over the files that git tracks:
 |---|---|---|
 | `rux NAME --tokens < FILE` | every token as `KIND LINE:COLUMN TEXT`; comments are not printed | `rux/rux.rux`, option `K_S551` (1695), kinds `T_*` (769 to 822) |
 | `rux NAME --ast < FILE` | the program as a tree in text; no positions and no contracts, so it cannot serve hover | `rux/rux.rux`, `K_S550` (1694) |
-| `rux NAME --units --lib=DIR` | each module and the path of its file, dependencies first | `rux/design/rux-modules.md` section 2 |
-| `rux NAME --module [--oblig]` | checks one library module without a program | `rux/design/rux-modules.md` D-N12, used in `rux/check_modules.sh` |
+| `rux NAME --units --lib=DIR` | each module and the path of its file, dependencies first | `doc/design/rux-modules.md` section 2 |
+| `rux NAME --module [--oblig]` | checks one library module without a program | `doc/design/rux-modules.md` D-N12, used in `rux/check_modules.sh` |
 | `rulc FILE OUT` | the full check and the build | `rux/bootstrap.sh`, the text after `cat > "$O/rulc"` (49) |
 | `oblig` | the proof kernel: errors with place, reason and help | `rux/proof/oblig.rux` |
 | `rul check --json FILE.rul` | one JSON diagnostic for a Rul file | `rux/cli.rux` |
@@ -133,7 +133,7 @@ From `K_PUNCT` (2194) and the special cases in `rx::lex_punct`; the levels are t
 | assignment | `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` |
 | other | `->` `=>` `..` `::` `:` `,` `;` `.` `@` and the three pairs of brackets |
 
-`&&` and `||` evaluate both sides (`rux/design/cost-clauses.md`, section 3, "Steps"). A hover text on them could say so; this plan does not include it.
+`&&` and `||` evaluate both sides (`doc/design/cost-clauses.md`, section 3, "Steps"). A hover text on them could say so; this plan does not include it.
 
 ### 2.3 Rux words
 
@@ -193,7 +193,7 @@ Built-in functions, by the constants that hold their names:
 | Contract only | `math::min` `math::max` `math::ilog2` `math::pow2` | `K_GH_MIN` to `K_GH_POW` (1708 to 1711) |
 | Named numbers | `O_RDONLY`, `CLOCK_MONOTONIC`, `STDERR` and others | first words of the table `K_S515` (1659) |
 
-An item of a file hides a built-in with the same name in that file (`rux/design/rux-modules.md`, D-N6). A grammar cannot see this; the language server can.
+An item of a file hides a built-in with the same name in that file (`doc/design/rux-modules.md`, D-N6). A grammar cannot see this; the language server can.
 
 ### 2.4 Rux forms with a meaning for the tools
 
@@ -227,7 +227,7 @@ An item of a file hides a built-in with the same name in that file (`rux/design/
 
 ### 2.6 Rux module rules for definition and completion
 
-From `rux/design/rux-modules.md`:
+From `doc/design/rux-modules.md`:
 
 - A path `D.F` is the file `D/F.rux`, looked for in the directory of the program and then in each `--lib` directory in order. `rulc` adds `stdlib`, `rux/rux` and the root of its own tree
   (D-N2, D-N18). A path inside a module is searched in the same way, not from the directory of the module.
@@ -523,7 +523,7 @@ The lookup for the token under the cursor, in this order:
 
 Each module file is found with the search order of 2.6. For a file that is itself a module, the program is unknown, so the directory above the module's directory takes the place of the program's directory.
 
-- Reuses: the rules of `rux/design/rux-modules.md`. `rux --units` is the reference in the test: for every program of the corpus, the server must find the same files.
+- Reuses: the rules of `doc/design/rux-modules.md`. `rux --units` is the reference in the test: for every program of the corpus, the server must find the same files.
 - Cost: to be measured. The index of a file is kept until its text changes.
 - What can go wrong: two programs in different directories may give one module path two files; the server then uses the directory of the file that has the `use`. A region of a module is private, so
   `store::store_mem` gives no result, as in the compiler.
@@ -536,7 +536,7 @@ Input: file, position and the text before it. Trigger characters: `.` and `:`. O
 |---|---|
 | `q::` | the exported items of the module with qualifier `q`; the items of the file that start with `q::` |
 | `math::` in `requires`, `ensures`, `invariant`, `cost`, `iterations` | `min`, `max`, `ilog2`, `pow2` with their parameters |
-| `math::` in a body | only the items of a module with this qualifier, because a body cannot call the four ghost functions (`rux/design/cost-clauses.md`, section 1) |
+| `math::` in a body | only the items of a module with this qualifier, because a body cannot call the four ghost functions (`doc/design/cost-clauses.md`, section 1) |
 | `r[i].`, or `x.` with a known struct | the fields of the struct |
 | `NAME.` with an enum | its members |
 | `use D.` | the files `D/*.rux` of the search directories |
@@ -576,10 +576,10 @@ First target: VS Code. It is installed on the machine, it takes the primary gram
 - All acceptance tests are parts of one new script, `rux/check_editor.sh PART`; without PART it runs all. Each part prints `PASS` or `FAIL` lines and a last line
   `editor PART: pass=N fail=M`, and its exit code is 0 only when M is 0.
 - No phase changes a file of the compiler, the kernel, the tests or the examples. The script checks this with `git diff --name-only` against the commit before the phase; allowed are `tools/editors/`,
-  `rux/check_editor.sh`, `rux/design/tooling-plan.md`, `.gitignore` and `README.md`.
+  `rux/check_editor.sh`, `doc/design/tooling-plan.md`, `.gitignore` and `README.md`.
 
-The gate G for every phase is the list of `rux/design/cost-coverage.md` section 8: `check_cost.sh`, `check_lean.sh` (it is `tools/crosskernel/check_lean.sh`) and the gates of C.3 in
-`rux/design/crosskernel-and-cost.md`:
+The gate G for every phase is the list of `doc/design/cost-coverage.md` section 8: `check_cost.sh`, `check_lean.sh` (it is `tools/crosskernel/check_lean.sh`) and the gates of C.3 in
+`doc/design/crosskernel-and-cost.md`:
 
 | Group | Gates |
 |---|---|
@@ -590,7 +590,7 @@ The gate G for every phase is the list of `rux/design/cost-coverage.md` section 
 | Cost | `check_cost.sh`, `tools/crosskernel/check_lean.sh` |
 
 The counts in C.3 are from an earlier head. E0 runs the list once and writes down the counts of its own head; later phases compare with those. The groups can run at the same time after the build, except
-`rux/tests/attack_div/run.sh`: one of its programs must start 5,000 threads within 5 seconds, so it runs alone (`rux/design/rux-refactor.md`, 612).
+`rux/tests/attack_div/run.sh`: one of its programs must start 5,000 threads within 5 seconds, so it runs alone (`doc/design/rux-refactor.md`, 612).
 
 Order:
 

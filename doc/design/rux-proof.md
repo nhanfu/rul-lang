@@ -1,7 +1,7 @@
 # Rux proofs: one plan for mathematical proofs and business proofs
 
 Status: plan. No code in this document. Each phase is gated; decisions are listed in section 7 for approval.
-This plan replaces `biz/spec/k0-prop-and-certificate.md` and the proof parts of `rux/design/rux-types.md`.
+This plan replaces `biz/spec/k0-prop-and-certificate.md` and the proof parts of `doc/design/rux-types.md`.
 Those documents keep their own content and point here for the proof layers.
 
 ## 1. The three layers and what is shared
@@ -462,7 +462,7 @@ closed: adding a rule is a decision here.
   unbounded case stays open. A-005 and A-006 are hypotheses in the spec text, not `requires` (the kernel lists what a
   proof rests on). Spec: `spec/b2-state-transitions.md` in biz.
 - D-M25. G9, the D-P9 switch for every `.rux` program (run 4): NOT SWITCHED, blocked. The pre-switch list
-  (`rux/design/d-p9-list.txt`) counts 387 files: 146 get obligations (25 of them refused by the kernel, 13 of which
+  (`doc/design/d-p9-list.txt`) counts 387 files: 146 get obligations (25 of them refused by the kernel, 13 of which
   are intended refusals in `rux/tests/proof`), and 241 get none (63 regions without a fixed length, 17 statements or
   expressions outside the slice, 13 undeclared index regions, and others). A global switch would refuse every one of the
   241 and the 12 non-test refusals, so `check_rux` could not stay green without rewriting about 250 sources (not
@@ -762,7 +762,7 @@ bench, tier0, tier0_f64, bootstrap, all green with the baseline numbers (proof g
 - B2 in biz (rux-proof-b2, REQ-003 by finite enumeration and induction): NOT STARTED. Blockers: the induction over the number
   of legs needs the R3 producer (not written), the enumeration bound is a business decision (assumptions A-005, A-006 not
   read in this run), and no biz branch rux-proof-b2 is created.
-- G9 (D-P9 on for .rux programs): NOT SWITCHED. The pre-switch list is in `rux/design/d-p9-list.txt`: of 387 .rux
+- G9 (D-P9 on for .rux programs): NOT SWITCHED. The pre-switch list is in `doc/design/d-p9-list.txt`: of 387 .rux
   files, 241 get no obligations at all (63 regions without a fixed length, 17 statements not in the slice, 13 undeclared
   index regions, and others), and 25 are refused by the kernel: 13 proof tests that must be refused, and 12 others. Of the 12, 7 have
   index obligations (`rux/tests/rux/arith.rux`, `effects.rux`, `index_mask.rux`, `arr_index_rw.rux`,
@@ -891,7 +891,7 @@ monomial equality rule for D-M40 (b); the exit code for D-M44.
 
 Gates: the real numbers of the final run are in the report of this run (not repeated here).
 
-## 17. Status after run 9 (unified plan, rux/design/rux-kernel-general.md; D-P14 to D-P18)
+## 17. Status after run 9 (unified plan, doc/design/rux-kernel-general.md; D-P14 to D-P18)
 
 G6 audit (run 9, before any new rule; brief order step 1). Kernel `rux/proof/oblig.rux` at 6993a42: 2850 lines, against
 the 600-line target of section 3.3. Not met, and not reachable without a split of the kernel (a separate decision). Rule
@@ -959,7 +959,7 @@ G8 (well-founded recursion on a natural measure): NO new kernel rule. Induction 
 (its claim is for every VAR >= 0, D-M19); the decrease of the measure is an ordinary R1 obligation of the step. A measure that is
 not a natural number is outside the plan (its well-foundedness is not in the kernel). Test: NOT written in run 9. Open.
 
-Status of the unified plan after run 9 (rux/design/rux-kernel-general.md, brief-unified). Commits: 6993a42 (plan, start),
+Status of the unified plan after run 9 (doc/design/rux-kernel-general.md, brief-unified). Commits: 6993a42 (plan, start),
 d1d3597 (D-P14, R11, R3 fix), 99ff39e (D-P18, R12, D-P15 test). Business repo `biz`, branch rux-proof-b3 (local): 2d00133 (B3),
 16bccd1 (B5). Not pushed: the kernel phase gate is not met (below), so the brief does not allow a push.
 
@@ -2124,7 +2124,7 @@ HEAD built in a clean copy):
 - A debug build (failt messages as flags, removed after use) showed: the failing check is the upper bound of b + amt,
   the selected set holds the dst cell bound, and its size is above 13 (the LP path).
 
-Experiment D-P59 (chain selection as fallback, generator only, kernel unchanged; kept as rux/design/rux-proof-run27-d59-selection.diff,
+Experiment D-P59 (chain selection as fallback, generator only, kernel unchanged; kept as doc/design/rux-proof-run27-d59-selection.diff,
 not applied):
 - ob_select_np tries, when the default selection has no certificate (checked by ob_cert), a chain selection (3 passes; an
   equality marks its symbols, an inequality does not), then the default with 3 passes, and keeps the default when all fail

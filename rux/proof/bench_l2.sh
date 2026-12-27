@@ -1,5 +1,5 @@
 #!/bin/sh
-# rux/proof/bench_l2.sh [RUNS]: the L2 gate of rux/design/rux-proof.md (D-P8a): what the run-time contracts cost.
+# rux/proof/bench_l2.sh [RUNS]: the L2 gate of doc/design/rux-proof.md (D-P8a): what the run-time contracts cost.
 #
 # The same `debit` program is built twice for each array size N: with its contracts (requires on entry, ensures
 # before the return, invariants at the head of both loops) and without them. Each run makes N-slot debits: 16,000,000

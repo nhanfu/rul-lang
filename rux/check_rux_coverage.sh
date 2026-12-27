@@ -1,9 +1,9 @@
 #!/bin/sh
-# rux/check_rux_coverage.sh: design/rux-coverage.md must name every opcode of asm/opcodes.txt, and every row must name a test
+# rux/check_rux_coverage.sh: doc/design/rux-coverage.md must name every opcode of asm/opcodes.txt, and every row must name a test
 # that really contains the construct. A test is NAME (rux/tests/rux/NAME.rul) or corpus:PATH (a Rul program of the corpus, documented without a Rux form).
 R=$(cd "$(dirname "$0")/.." && pwd)
 S=$R/rux
-DOC=$S/design/rux-coverage.md
+DOC=$S/../doc/design/rux-coverage.md
 cd "$R" || exit 1
 bad=0
 fail() { echo "FAIL $1"; bad=$((bad+1)); }

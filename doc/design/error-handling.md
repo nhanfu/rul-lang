@@ -2,7 +2,7 @@
 
 Status: P1, P2, P3 and `res_open_at` of P4 are built (section 2.4). The rest is a plan. Written 2026-12-26 at head `256165fa`; section 1 describes the state at that commit.
 
-Files read: `doc/rul_isa_card_v1.md` (sections 4 to 6 and the shared library note), `doc/rul_spec_v1.md` (by search), `rux/design/rux-io.md`, `rux-types.md`,
+Files read: `doc/rul_isa_card_v1.md` (sections 4 to 6 and the shared library note), `doc/rul_spec_v1.md` (by search), `doc/design/rux-io.md`, `rux-types.md`,
 `rux-data-types-plan.md`, `highlevel.md` (parts), `rux-proof.md` (D-M16, D-P65 notes, D-P86 to D-P102, parts), `cost-coverage.md`, `cost-clauses.md`, `cost-format.md`,
 `crosskernel-and-cost.md`, `rux-diagnostics.md` (part), `stdlib/zig/result.rux`, `stdlib/zig/option.rux`, `examples/employee/employee.rux`, `rux/rux.rux` (the union switch check,
 the future checks, the message table, by search), `rux/build/rulc` (the script), `rux/tests/rux/enum_payload_match.rux`, `enum_bad_arm.rux`.
@@ -36,7 +36,7 @@ the future checks, the message table, by search), `rux/build/rulc` (the script),
 
 ### 1.3 Exceptions and `Result`
 
-There are no exceptions. Searched with `git grep` for `exception`, `catch`, `throw`, `catchable`, `unwind` in `rux/design`, `doc/rul_spec_v1.md`, `doc/rul_isa_card_v1.md` and
+There are no exceptions. Searched with `git grep` for `exception`, `catch`, `throw`, `catchable`, `unwind` in `doc/design`, `doc/rul_spec_v1.md`, `doc/rul_isa_card_v1.md` and
 `stdlib`: the hits are the English word "exception" only.
 
 **A `Result` type does exist.** Searched for `Result`, `Option`, `Ok(`, `Err(` in the tree. The request for this plan assumed that there is none; that is not so.

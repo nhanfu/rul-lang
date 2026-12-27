@@ -1,7 +1,7 @@
 /-!
 # L0: a small semantics of a Rux subset
 
-Design: `rux-lang/rux/design/rux-semantics-l0.md`. Lean checks the semantics; it is not a
+Design: `rux-lang/doc/design/rux-semantics-l0.md`. Lean checks the semantics; it is not a
 trusted kernel for Rux (D-P25).
 
 Subset: i64 with wrap-around, regions of fixed size, locals, `if`, `while ... @bound(n)`, `return`,

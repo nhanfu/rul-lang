@@ -218,7 +218,7 @@ proved; the run-time index checks stay. Never use it for a release or a test tha
 
 ## Rux sources and the second seed
 
-`rux` (the Rux compiler, `rux < x.rux > x.rul`) is written in Rux itself: the source is `rux/rux.rux`. Most other tools are Rux sources too (`cli`, `vfy`, `asm`, `x64`, `aarch64`, `tier0`, `tools/graph`, `tools/link`); the Rul-only ones are listed in `design/rux-progress.md`. `bootstrap.sh` builds in three stages. `rux` goes first in every stage, because each `<tool>.rux` is lowered with the `rux` of the same stage before the stage assembler sees it:
+`rux` (the Rux compiler, `rux < x.rux > x.rul`) is written in Rux itself: the source is `rux/rux.rux`. Most other tools are Rux sources too (`cli`, `vfy`, `asm`, `x64`, `aarch64`, `tier0`, `tools/graph`, `tools/link`); the Rul-only ones are listed in `doc/design/rux-progress.md`. `bootstrap.sh` builds in three stages. `rux` goes first in every stage, because each `<tool>.rux` is lowered with the `rux` of the same stage before the stage assembler sees it:
 
 - stage 1: `rux.rux` is lowered with the seed `rux/seed-rux/rux`; the other tools with `rux.s1`; asm and x64 come from `rux/seed`;
 - stage 2: the same with the stage 1 tools (every image goes through `vfy.s1`);

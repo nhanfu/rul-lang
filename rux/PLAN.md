@@ -264,7 +264,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     T9 `rul_compile_standalone` (driver `rul build --mcp-output`; `.dll` output refused), T10 `rul_trace`,
     T11, T12 `rul_report_issue` (the sibling `report_issue --mcp-stdin`, stub `gh` in the tests).
     D-1 (process spawn) works through `fork()` + `execvp()` (FFI), as `report-issue` already does.
-    Decisions and divergences: `rux/design/mcp.md` sections 8, 9, 12.
+    Decisions and divergences: `doc/design/mcp.md` sections 8, 9, 12.
 
 - **Unfinished-run audit (branch final-pr3, base 04f4f04; P0 of the final run):**
   | Run | Branch @ commit | Commits not in final-pr3 | Worktree | State |

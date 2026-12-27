@@ -9,7 +9,7 @@ import sys
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-SPEC = os.path.join(ROOT, "rux", "design", "oblig-format.md")
+SPEC = os.path.join(ROOT, "doc", "design", "oblig-format.md")
 BUILD = os.environ.get("BUILD", os.path.join(ROOT, "rux", "build"))
 KERNEL = os.environ.get("KERNEL", os.path.join(BUILD, "oblig"))
 CHECKER = os.environ.get("CHECKER", os.path.join(HERE, "check.py"))

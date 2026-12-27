@@ -87,7 +87,7 @@ So the cost part is the second step. The first step is the ordinary proof of a t
 | 4 | The table gives an edge to every member, for the test of circles and for the order of the blocks | generator |
 | 5 | The certificate writes one `part call` per member and joins them with `part alt`. The bound is `math::max` of the clauses. No new line, so no kernel rule and no Lean rule | generator |
 | 6 | The calls inside the index and the arguments are counted once, before the choice | generator |
-| 7 | The bridge reads `fntable` and `call T[e](..)` and expects the same choice. The interpreter runs it | tools |
+| 7 | The bridge reads `fntable` and `call T[e](../../rux)` and expects the same choice. The interpreter runs it | tools |
 
 Point 5 is taken from section 5.1 of `cost-format.md` and was not tried. A large table gives a long chain: at most 8192 parts in a block.
 

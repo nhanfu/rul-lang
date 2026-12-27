@@ -47,7 +47,7 @@ reads what the request names.
 ## How processes run
 
 Rul has no process opcode, so `git` and `gh` run with the C library's `fork()` and `execvp()`
-(FFI), never through a shell (owner decision D-1 in `design/mcp.md`): the arguments are an array of
+(FFI), never through a shell (owner decision D-1 in `doc/design/mcp.md`): the arguments are an array of
 NUL-terminated strings, so nothing in a title or a path is ever parsed by a shell. In the child,
 stdin is the body file (or `/dev/null`) and stdout and stderr go to files in a private temp
 directory; the parent waits with `waitpid()` and reads them back (see `parts/70_proc.rul`). An

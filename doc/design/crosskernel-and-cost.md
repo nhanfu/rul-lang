@@ -28,7 +28,7 @@ order and the gates. Part D lists the decisions for the user. Section 0.3 says w
 | spec fn | the ghost function that Rux has today: a recurrence in one argument, usable in contracts |
 | law | a statement about a ghost function that the kernel accepts without proof |
 | step | the unit of cost in Part B. It is defined by counting rules, not by a clock |
-| D-P98, D-M17, ... | entries of the decision list in `rux/design/rux-proof.md` |
+| D-P98, D-M17, ... | entries of the decision list in `doc/design/rux-proof.md` |
 
 ### 0.2 The two parts are linked
 
@@ -95,8 +95,8 @@ with 6 processes. That is parsing only; the time of the checks is not known.
 ### P0. A written specification
 
 - Entry condition: this plan is approved. The author has not read `oblig.rux`.
-- Sources: `rux/proof/README.md` and `rux/design/rux-proof.md`, nothing else.
-- Deliverable: `rux/design/oblig-format.md`. It gives the grammar of every line, the meaning of each declaration, each rule as a list of
+- Sources: `rux/proof/README.md` and `doc/design/rux-proof.md`, nothing else.
+- Deliverable: `doc/design/oblig-format.md`. It gives the grammar of every line, the meaning of each declaration, each rule as a list of
   conditions, all limits, and the four verdicts below.
 - Where the sources do not say something, the specification says "not documented" and asks. The answer goes into the specification as a decision, not
   as a copy of the code.
@@ -792,7 +792,7 @@ Two more questions came up while writing:
 - Q5: the kernel limit of 4000 lines is NOT raised. New code goes into separate files under rux/proof/ of at most 1500 lines each.
   Later the user set 2000 lines for `.rux` files. Whether the 1500 lines here stay is a DECISION FOR THE USER: U3 in `master-plan.md`, section 1.2.
 - Q6: the clause `iterations K <= E` is accepted.
-- The laws of the ghost functions come from rux/design/math-library.md (one source), with the names math::min, math::max, math::ilog2, math::pow2.
+- The laws of the ghost functions come from doc/design/math-library.md (one source), with the names math::min, math::max, math::ilog2, math::pow2.
 
 # Appendix. Statements in other documents that are out of date
 

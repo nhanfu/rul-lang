@@ -1,6 +1,6 @@
 # rux/proof: the kernel of the Rux proof pipeline
 
-Design: `rux/design/rux-proof.md` (D-P10 layers, D-M1..D-M8 for this slice).
+Design: `doc/design/rux-proof.md` (D-P10 layers, D-M1..D-M8 for this slice).
 Pipeline and tests: `rux/check_proof.sh`, tests in `rux/tests/proof`.
 
     rux NAME.rux --oblig < NAME.rux > NAME.oblig     front end (layer 1): writes the obligations

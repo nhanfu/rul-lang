@@ -2,7 +2,7 @@
 D=$(cd "$(dirname "$0")" && pwd)
 R=$(cd "$D/../.." && pwd)
 L=${LEAN_PROOF:-$R/tools/lean}
-T=${TABLE:-$R/rux/design/math-library.md}
+T=${TABLE:-$R/doc/design/math-library.md}
 PATH=$HOME/.elan/bin:$PATH
 export PYTHONDONTWRITEBYTECODE=1
 W=$(mktemp -d)

@@ -1,6 +1,6 @@
 # The second checker of the `.oblig` certificates: report of P1 to P4
 
-Plan: `rux/design/crosskernel-and-cost.md`, section A.4. Rules: `rux/design/oblig-format.md`. Run on 2026-12-26 on branch `rux-primitives`, start commit 1231455e.
+Plan: `doc/design/crosskernel-and-cost.md`, section A.4. Rules: `doc/design/oblig-format.md`. Run on 2026-12-26 on branch `rux-primitives`, start commit 1231455e.
 
 The author of `check.py` did not open `rux/proof/oblig.rux`, `rux/rux.rux` or `rux/vfy.rux`. The kernel and the generator were only run. Two things limit this statement:
 

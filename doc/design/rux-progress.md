@@ -315,7 +315,7 @@ Status by goal:
 - D (stdlib as `.rux`, `.rul` generated): blocked, decision 47 (text identity).
 - E (this file, full run): done for the state of this commit (below).
 
-Converter blocker (decision 45): the uncommitted `rul2rux` changes are saved as `rux/design/rul2rux-converter-wip.patch` (applies to HEAD with `git apply`). The next step is the export flag (slot 15 of the header row) plus a fix for the label header that does not put raw text inside the body; each step must keep `check_rul2rux.sh` at 955/0.
+Converter blocker (decision 45): the uncommitted `rul2rux` changes are saved as `doc/design/rul2rux-converter-wip.patch` (applies to HEAD with `git apply`). The next step is the export flag (slot 15 of the header row) plus a fix for the label header that does not put raw text inside the body; each step must keep `check_rul2rux.sh` at 955/0.
 
 Full check run at the commit before this section (bootstrap stage 2 == stage 3, sha of cut-over binaries as in decision 41): bootstrap ok (asm 386913, vfy 502901, x64 305263 bytes); check_rux 115/0; check_rux_coverage rows=137 documented_no_form=1 fail=0; check_rux_comments ok; check_rux_check accepted_by_vfy=627 rejected_by_rux=0; check_rul2rux 955/0 (skipped 166, converted_lines 71990, asm_lines 45995); check_asm same=15; check_cli and check_cli_rux 130/0; check_vfy 220/0 (mutants 693/0); check_x64 fixpoint ok and 291/0; check_bench 94/0; check_rux_asm 6090 of 6090.
 

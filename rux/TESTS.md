@@ -69,7 +69,7 @@ ET_DYN. The mode is never inferred from the export table.
 
 ## Tasks (rux/rt/sys.S, the tasks section; x64.rux `g_spawn`, `g_join`)
 
-- A task is an OS thread (clone; decision D-P1 in rux/design/rux-io.md, section 22): its own native stack
+- A task is an OS thread (clone; decision D-P1 in doc/design/rux-io.md, section 22): its own native stack
   (8 MiB, the lowest page a guard) and its own runtime block (a copy of the spawner's block, with fresh buffers for
   every declared region and depth and stack budget at zero). Regions are per task, as the Rust worker block is.
   The channel block, the virtual fd table and the task table are shared.

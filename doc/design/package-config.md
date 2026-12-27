@@ -1,6 +1,6 @@
 # Package manifest: location, registry and permissions
 
-Status: section 0 is confirmed by the user as the direction (answer (a) to question 8). Phase 1 is BUILT and merged locally into rux-primitives (branch package-phase1, not pushed). Sections 1 to 4 are a draft. Example: `rux/design/examples/rux-package.example.toml`; phase 1 refuses its registry and binary entries.
+Status: section 0 is confirmed by the user as the direction (answer (a) to question 8). Phase 1 is BUILT and merged locally into rux-primitives (branch package-phase1, not pushed). Sections 1 to 4 are a draft. Example: `doc/design/examples/rux-package.example.toml`; phase 1 refuses its registry and binary entries.
 Format: TOML (decided by the user). Model: `package.json` of Node.js for names, versions, locations and the registry; the permission part is the Dockerfile-like role.
 
 ## 0. What a package is (step 1, decided)
@@ -116,7 +116,7 @@ The root package is named `root` in `[permissions]`. It has no `[dependencies]` 
 
 ## 1.1 The example
 
-The file `rux/design/examples/rux-package.example.toml` shows the format; no build uses it. What it stands on:
+The file `doc/design/examples/rux-package.example.toml` shows the format; no build uses it. What it stands on:
 - `root` is `examples/employee/employee.rux`. Its `caps` and `ffi.allow` are those of the code: `cap STDIO | FS_READ | FS_WRITE | FFI`, and three functions of `libc.so.6`.
   `fs.read` and `fs.write` are a wish of the example, not a fact of the code: the program takes the path of its file from the command line. The relative path `entry` assumes the manifest in the root of the repository;
   phase 1 wants it in the folder of the program.

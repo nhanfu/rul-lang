@@ -1,6 +1,6 @@
 # Editor support for Rux and Rul
 
-Colors for `.rux` and `.rul` in VS Code, and the errors of `rulc` when a file is saved. The design and its reasons are in `rux/design/tooling-plan.md`.
+Colors for `.rux` and `.rul` in VS Code, and the errors of `rulc` when a file is saved. The design and its reasons are in `doc/design/tooling-plan.md`.
 
 ## What is needed
 

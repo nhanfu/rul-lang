@@ -15,7 +15,7 @@
 #   built with rux/build/rulc before the .rul was removed; the Rust oracle is not run on these).
 # A ported program (ref/RUL50-NN.rux present) is built with rux/build/rulc (rux, asm, vfy, x64)
 # and must match its oracle on every case. A program that is still a .rul only (ref/RUL50-NN.rul, no
-# .rux) is not expressed in Rux (its cause is in rux/design/port-rul50.md): counted unsupported.
+# .rux) is not expressed in Rux (its cause is in doc/design/port-rul50.md): counted unsupported.
 # A program with neither file is different.
 #   check_rul50.sh --record         rewrites tools/bench/rul50/extra_oracle.txt from the .rul files.
 #   check_rul50.sh [RUL50-NN ...]   only the named stems.

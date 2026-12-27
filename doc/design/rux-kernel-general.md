@@ -1,7 +1,7 @@
-# Plan: generalising the Rux kernel (draft, for rux/design/rux-kernel-general.md)
+# Plan: generalising the Rux kernel (draft, for doc/design/rux-kernel-general.md)
 
 Status: DRAFT. Not yet recorded in the repo. Run 8 (agent 113cf436) is working in the same worktree; this file
-moves to rux/design/ after run 8 finishes, to avoid a conflict.
+moves to doc/design/ after run 8 finishes, to avoid a conflict.
 
 ## 1. Where the kernel is now
 
@@ -61,7 +61,7 @@ What we do NOT take: Lean as the kernel for business proofs (rejected by the use
 
 ## 5. Phases and gates
 
-- G0: this plan recorded in rux/design, reviewed. Gate: spec file exists; decisions listed.
+- G0: this plan recorded in doc/design, reviewed. Gate: spec file exists; decisions listed.
 - G1: ruleset file. A lemma is a checked certificate with a name; the generator applies only named lemmas. Gate: a
   rewrite using an unnamed lemma is refused; a mutant of a named lemma is refused.
 - G2: Fin N (D-P11) implemented. Gate: as in run 8.

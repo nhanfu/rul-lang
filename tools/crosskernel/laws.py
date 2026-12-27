@@ -4,7 +4,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-TABLE = os.environ.get("TABLE", os.path.join(ROOT, "rux", "design", "math-library.md"))
+TABLE = os.environ.get("TABLE", os.path.join(ROOT, "doc", "design", "math-library.md"))
 
 ACCEPTED = ("min_eq_left", "min_eq_right", "ilog2_nonneg", "pow2_ilog2_le", "lt_pow2_ilog2")
 DERIVED = ("min_le_left", "min_le_right", "min_greatest", "max_ge_left", "max_ge_right", "max_least", "max_from_min",

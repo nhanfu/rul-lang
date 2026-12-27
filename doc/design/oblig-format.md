@@ -14,9 +14,9 @@ this text and the kernel proves nothing. The independent check is the disagreeme
 | Short name | Source | Used for |
 |---|---|---|
 | README | `rux/proof/README.md` | everything |
-| D-..., K-..., "section N of the log" | `rux/design/rux-proof.md` | everything |
-| D-D16 | `rux/design/rux-data-types-plan.md`, section 11 | rule R16 only. The README sends the reader there |
-| plan | `rux/design/crosskernel-and-cost.md` | the purpose, the four verdicts |
+| D-..., K-..., "section N of the log" | `doc/design/rux-proof.md` | everything |
+| D-D16 | `doc/design/rux-data-types-plan.md`, section 11 | rule R16 only. The README sends the reader there |
+| plan | `doc/design/crosskernel-and-cost.md` | the purpose, the four verdicts |
 | kernel | `rux/proof/oblig.rux` at commit 739d1f92, read and run | the decisions of section 11, the limits of section 9, the findings of section 13 |
 
 The kernel that was run was built with `rulc` from that source. It is the same file, byte for byte, as `rux/build/oblig`.
