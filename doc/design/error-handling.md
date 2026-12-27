@@ -157,8 +157,8 @@ The goal: an error from outside the program never ends the program unless the pr
 3. Every other path must **read `e`** before it leaves the arm. Leaving means: falling through to the statement after the `switch`, `break`, `continue`, `return` of a value
    that is not `SysResult.Err(..)` (also `return SysResult.Ok(..)` in a function with the result `SysResult`), or `return` from an `i64` function.
 4. A read of `e` is: `e` in the condition of an `if`, `while`, `break if`, `continue if` or `switch`; `e` as an argument of a call; `e` in the value of a `return`. A condition
-   counts for every branch below it, so `if e == ENOENT { .. } else { .. }` reads `e` on both branches. `let x = e` alone is not a read (a copy is not a decision); it
-   does not count as a read, and the copy is not followed (decision E3'b of section 9, 2026-12-27).
+   counts for every branch below it, so `if e == ENOENT { .. } else { .. }` reads `e` on both branches. `let x = e` alone is not a read (a copy is not a decision), and
+   the copy is not followed (decision E3'b of section 9, 2026-12-27).
 
 The checker is a path walk over the arm, the same walk as `rx::sr_paths` and `rx::sr_ends` in `rux/rux.rux` (around lines 4700 to 4790) with one more bit: "has `e` been
 read on this path". The messages `K_SR_FALL` and `K_SR_PATH` (lines 1321, 1322) change to say "reads `e` or ends in an exit"; they stay checks of `rux` and hold with
