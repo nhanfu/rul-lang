@@ -2,6 +2,10 @@
 
 Status: P1, P2, P3 and `res_open_at` of P4 are built (section 2.4). The rest is a plan. Written 2026-12-26 at head `256165fa`; section 1 describes the state at that commit.
 
+Revised 2026-12-27 at head `db7227f5` (section 11): the owner decided that an error that comes from outside the program must come back as a value that the program can handle
+and recover from, and must not end the program. So rule R7 is replaced by R7' (section 2.3), the list of calls grows into phases Q1 to Q8 (sections 3.2 and 7), and section 9 has new
+questions. Rule R7 as built is still what `rux` checks on `develop`; R7' is a plan.
+
 Files read: `doc/rul_isa_card_v1.md` (sections 4 to 6 and the shared library note), `doc/rul_spec_v1.md` (by search), `doc/design/rux-io.md`, `rux-types.md`,
 `rux-data-types-plan.md`, `highlevel.md` (parts), `rux-proof.md` (D-M16, D-P65 notes, D-P86 to D-P102, parts), `cost-coverage.md`, `cost-clauses.md`, `cost-format.md`,
 `crosskernel-and-cost.md`, `rux-diagnostics.md` (part), `stdlib/zig/result.rux`, `stdlib/zig/option.rux`, `examples/employee/employee.rux`, `rux/rux.rux` (the union switch check,
@@ -15,6 +19,8 @@ the future checks, the message table, by search), `rux/build/rulc` (the script),
 | forgotten check | builds | compile error |
 | missing arm | refused by the proof only | compile error in `rux` |
 | wrong handling of `Err` | builds | still builds; a `requires` on an exit helper can fix the exit code |
+| recovery after an error (create the file, retry on `EINTR`) | refused by R7, so such code keeps the `-errno` call | allowed by R7' when the arm looks at the error (section 2.3) |
+| an error from outside the program | the `-errno` calls, or exit or `return Err` | a value on every system call that can fail (section 3) |
 | certificate, kernel, `check.py`, Lean | | no change |
 
 ## 1. Current state
@@ -70,10 +76,12 @@ in the sense of this plan, and the name is taken (decision E1).
 
 - E1: the type is named `SysResult`. `Result` stays the generic struct of `stdlib/zig/result.rux`.
 - E2: a `SysResult` is stored as one integer, the word that the system call returns, not as a region.
-- E3: the `Err` arm must exit or return the error to its caller.
+- E3: the `Err` arm must exit or return the error to its caller. **Replaced on 2026-12-27** by E3': the `Err` arm may go on (recover, retry, turn the error into
+  a result). The recommended rule R7' (section 2.3.1) adds that it may not ignore the error without looking at it; that part is a recommendation, not yet decided. The owner's words: avoid crashing the app because of errors that do not belong to the
+  program.
 - E4: the `-errno` functions stay.
 - E5: a missing arm is a compile error.
-- There is no propagation shorthand (no `?`).
+- There is no propagation shorthand (no `?`). Still true; section 9 E9 weighs one for a later phase.
 - The first I/O function to convert is file open: `res_open_at` beside `sys_open_at`.
 - The first run covers P1, P2, P3 and the part of P4 that is about `res_open_at`.
 
@@ -125,7 +133,8 @@ Linear, after the precedent of `Future` (`rux-io.md` S3, S8, L8).
 | R4 | No `var`, no assignment, no arithmetic, no comparison, not in a region, not through a channel, not a parameter, not in a contract | parameters may come later |
 | R5 | The `switch` has the arm `Ok(name)` and the arm `Err(name)`, and no `else`. A missing arm is a compile error of `rux` | stricter than a union `switch` today |
 | R6 | The payload of `Ok` has a name only in the `Ok` arm, and that of `Err` only in the `Err` arm | same as a union |
-| R7 | Every path of the `Err` arm ends with `sys_exit`, a call of a `noreturn` function, or `return SysResult.Err(x)` | new |
+| R7 | (built on `develop`, to be replaced by R7') Every path of the `Err` arm ends with `sys_exit`, a call of a `noreturn` function, or `return SysResult.Err(x)` | new |
+| R7' | (plan) The `Err` arm is not empty, and every path of it that does not end in `sys_exit`, a `noreturn` call or `return SysResult.Err(x)` reads `e` first (section 2.3.1) | new |
 | R8 | `return SysResult.Ok(x)` must prove `0 <= x`; `return SysResult.Err(x)` must prove `x < 0` | ordinary obligations |
 
 No short form that passes an error on (no `?`), as in D-D8.
@@ -133,6 +142,104 @@ No short form that passes an error on (no `?`), as in D-D8.
 **The cost of R7.** A program cannot go on after an error. `open_file` of the employee example goes on when the file is missing and the command is `add`, and a loop that
 repeats a call after `EINTR` or `EAGAIN` is the same case. Such code keeps the `-errno` call (decision E3). The other choice, any code in the `Err` arm, lets an empty arm
 pass, which is the forgotten check again with more words.
+
+The cost is real in the tree: `io::write_all_buf` of `stdlib/io.rux` repeats `sys_write` after a short write and stops on `EINTR` (`-4`); it cannot use `res_write` under R7.
+A server that gets `EAGAIN` from a socket must wait and try again, not exit. That is why R7 is replaced.
+
+#### 2.3.1 R7': recovery allowed, silence refused (plan)
+
+The goal: an error from outside the program never ends the program unless the program says so, and it is never dropped without a look.
+
+**Rule.** In the arm `SysResult.Err(e) => { .. }`:
+
+1. The arm is not empty.
+2. A path of the arm that ends in `sys_exit`, in a call of a `noreturn` function or in `return SysResult.Err(x)` is accepted as today (R7). It need not read `e`.
+3. Every other path must **read `e`** before it leaves the arm. Leaving means: falling through to the statement after the `switch`, `break`, `continue`, `return` of a value
+   that is not `SysResult.Err(..)` (also `return SysResult.Ok(..)` in a function with the result `SysResult`), or `return` from an `i64` function.
+4. A read of `e` is: `e` in the condition of an `if`, `while`, `break if`, `continue if` or `switch`; `e` as an argument of a call; `e` in the value of a `return`. A condition
+   counts for every branch below it, so `if e == ENOENT { .. } else { .. }` reads `e` on both branches. `let x = e` alone is not a read (a copy is not a decision); it
+   could later count when `x` is read, if the checker follows the copy, which is a choice for the build (question E3'b of section 9).
+
+The checker is a path walk over the arm, the same walk as `rx::sr_paths` and `rx::sr_ends` in `rux/rux.rux` (around lines 4700 to 4790) with one more bit: "has `e` been
+read on this path". The messages `K_SR_FALL` and `K_SR_PATH` (lines 1321, 1322) change to say "reads `e` or ends in an exit"; they stay checks of `rux` and hold with
+`--no-check`, `--dev`, `--no-kernel` and `--allow-unverified`, as R1 to R7 do today.
+
+**What it lets through, on purpose.** A program that reads `e` and then does the wrong thing builds, as a wrong `sys_exit(0)` builds today. The rule finds the forgotten
+check, not the wrong one. A deliberate "ignore every error" must be written so that a reader sees it: a call such as `io::ignore(e)` (a library function with
+`requires e < 0` and an empty body) is the recommended form, because it is easy to search for. `if e < 0 { }` also reads `e`; it is legal and ugly, and a review finds it.
+
+**Examples that R7' accepts and R7 refuses.**
+
+```
+# create the file when it is missing (employee example, command `add`)
+let r = res_open_at(AT_FDCWD, path, 0, n, O_RDONLY, 0)
+switch r {
+  SysResult.Ok(fd) => { use_file(fd) }
+  SysResult.Err(e) => {
+    if e == ENOENT {
+      create_empty(path, n)
+    } else {
+      die_open(3)
+    }
+  }
+}
+
+# write all bytes, try again on EINTR, at most 8 rounds; the loop needs @bound as every loop does
+var off = 0
+var left = n
+loop @bound(8) {
+  let w = res_write(fd, buf, off, left)
+  switch w {
+    SysResult.Ok(k) => {
+      off = off + k
+      left = left - k
+    }
+    SysResult.Err(e) => {
+      continue if e == EINTR
+      return SysResult.Err(e)
+    }
+  }
+  break if left <= 0
+}
+```
+
+`res_write`, `ENOENT` and `EINTR` do not exist yet: they are part of phases Q1 and Q2 of section 3. `create_empty`, `use_file` and `die_open` stand for functions of the program.
+
+**Tests on `develop` whose result changes** (`rux/tests/rux/`, read on 2026-12-27):
+
+| Test | Under R7 | Under R7' | Why |
+|---|---|---|---|
+| `err_res_arm_empty` | refused | refused | empty arm (point 1) |
+| `err_res_arm_falls` | refused | refused | falls through, `e` not read |
+| `err_res_mod_falls` | refused | refused | calls `res_file::put(0, 1)`, `e` not read |
+| `err_res_arm_return` | refused | refused | `return 0` without reading `e` |
+| `err_res_arm_ok` | refused | refused | `return SysResult.Ok(0)` without reading `e` |
+| `err_res_arm_one_path` | refused | accepted | `if e == 0 - 2 { sys_exit(4) }`, then falls through after reading `e` |
+| `err_res_arm_else_path` | refused | accepted | both branches are below the condition on `e` |
+| `err_res_arm_early` | refused | accepted | `return 0` below `if e == 0 - 2` |
+| `err_res_arm_break` | refused | accepted | `break` below `if e == 0 - 2` |
+| `err_res_arm_continue` | refused | accepted | `continue 'outer if e == 0 - 2` |
+| `err_res_arm_loop` | refused | accepted | `break if e < 0` reads `e` |
+
+So six refusal tests become run tests (with a `.code` file), and the five that stay refused get the new message. Each flip is a written reason in the commit, as section
+8 asks.
+
+**Are proofs still sound?** Yes, by the same argument as section 6. The `switch` is lowered to `if r < 0 { let e = r .. } else { let n = r .. }`, and the generator and the
+kernel see an ordinary `if` whose two branches may now both fall through. That is the case of every `if` today: after the merge the generator keeps no fact about a variable
+that an arm assigns (D-P100 of `rux-proof.md`), and the payload names exist only inside their arm (R6). So no fact that was true only on the `Ok` path can reach the code after
+the `switch`. What R7 gave and R7' takes away: "after the `switch`, the call succeeded" is no longer a property of the program. No proof used it; it was a property of the
+compiler's check, not a fact in a certificate.
+
+What is trusted does not grow: R7' is a check of `rux`, like R7, and is in no certificate (section 6).
+
+**Is cost analysis still sound?** Yes. The cost of the `switch` is 1, plus the selector, plus the larger arm (section 5), and the statements after the `switch` are counted
+once whichever arm ran. A function with `cost` cannot call `sys_*` or `res_*` itself (section 5); it can switch on a `SysResult` that a callee built. A retry needs a
+loop, and every loop needs `@bound` or `cap DIVERGE`, so a retry inside a function with `cost` has a bound in the clause, and "retry until it works" is not expressible
+there, which is the right answer. A `continue` or `break` out of the `Err` arm is a jump of the enclosing loop and is counted as
+today. What changes for a reader of a cost clause: the bound now covers the error path that goes on, not only the path that exits, so a clause can grow by the size of the
+recovery code. That is the true cost.
+
+**Linearity does not change.** R1 to R6 stay: the result is bound, consumed once, in its block, and not stored.
 
 ### 2.4 What is built
 
@@ -147,6 +254,7 @@ pass, which is the forgotten check again with more words.
 Decided while building, all on the strict side:
 
 - R7 also refuses `return SysResult.Ok(..)` and `return r` of another `SysResult` in the `Err` arm, and a `break` or `continue` that leaves the arm.
+  Under R7' (plan) these are allowed when the path read `e` first.
 - A loop at the end of the `Err` arm is refused, also when it never ends by itself.
 - `sys_exit` or a `noreturn` call before the `switch` is allowed (the open point of section 10).
 - An entry, exported, imported, `pure`, `spec`, worker, `coro`, kernel or generic function cannot have the result `SysResult`, and it cannot be in a function table or
@@ -161,9 +269,11 @@ Decided while building, all on the strict side:
 
 ## 3. Which calls
 
+### 3.1 First list (2026-12-26)
+
 | New call | Existing | `Ok` | Note |
 |---|---|---|---|
-| `res_open_at` | `sys_open_at` | descriptor | first |
+| `res_open_at` | `sys_open_at` | descriptor | first (built) |
 | `res_read` | `sys_read` | count, can be 0 or less than asked | first |
 | `res_write` | `sys_write` | count, can be less than asked | first |
 | `res_socket` | `sys_socket` | descriptor | second |
@@ -173,10 +283,39 @@ Decided while building, all on the strict side:
 `sys_open_at` is the call that opens a file; there is no `sys_open`. The prefix `try_` is not used, because `try_send` and `try_recv` mean "does not wait". A program that
 already declares one of these names gets an error that says so; a search of the tree for that is part of the first phase.
 
-Later, not designed here: `listen`, `accept`, `fstat`, `stat`, `argv`, `sendto`, `recvfrom`, the epoll calls, channel calls.
+### 3.2 Every call that can fail, in phases (plan, 2026-12-27)
 
-**The `-errno` calls stay.** Recommendation: keep both during a transition, with the same compiled bytes for every program that uses only the old ones. Removing the old calls
-changes many tests and golden files and is a separate decision.
+The goal of E3': every error that the operating system reports to the program comes back as a `SysResult`. The list below is every `sys_*` builtin in `rux/rux.rux`
+(the table `K_S265` around line 1499 and the network names `K_S451` to `K_S463` around line 1682), read on 2026-12-27.
+
+| Phase | Calls (`res_*` beside `sys_*`) | `Ok` | Why in this phase |
+|---|---|---|---|
+| Q1 | none; R7' of section 2.3.1, and constants `ENOENT`, `EINTR`, `EAGAIN`, `EEXIST`, `EACCES`, `EBADF`, `ENOSPC`, `EPIPE`, `EADDRINUSE`, `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `ENOMEM` as negative numbers, beside `AT_FDCWD` in `K_S515` | | without R7' no recovery can be written; without names a program compares with `0 - 2` as the tests do today |
+| Q2 | `res_read`, `res_write`, `res_close`, `res_stat`, `res_fstat` | count, count, 0, 0, 0 | files: the most used calls; `io::write_all_buf` and `io::write_all_out` move to `res_write` as the first user |
+| Q3 | `res_socket`, `res_setsockopt`, `res_bind`, `res_listen`, `res_accept`, `res_connect`, `res_getsockname` | descriptor or 0 | setting up a connection; `ECONNREFUSED` and `EADDRINUSE` are ordinary outcomes |
+| Q4 | `res_sendto`, `res_recvfrom`, `res_epoll_create`, `res_epoll_ctl`, `res_epoll_wait`, `res_eventfd` | count, count, descriptor, 0, number of events, descriptor | moving data; `EAGAIN` on a non-blocking socket is the normal "not yet", so these need R7' most |
+| Q5 | channel calls that return a code today (`-32`, `-11`, `rux-io.md`) and the receive of a region, whose `mmap` traps 74 today (`rux/x64.rux`, around line 2790) | as today | the codes become `Err`; an `mmap` that the OS refuses during a receive becomes `Err(ENOMEM)` instead of trap 74. Needs a look at `rux-io.md` S3 first; not designed here |
+| Q6 | `sys_argv` | length | a missing argument is bad input, not an OS error; it may stay `-errno`, decide after Q2 |
+
+Not moved, with the reason:
+
+- `sys_exit`: does not return.
+- `sys_clock`: with the constant clocks of `K_S515` it cannot fail on Linux; a value would add a check to every timing loop. Keep `-errno`.
+- `sys_argc`: cannot fail.
+- `len`, `grow`, `free`, `new` of a region: they do not call the operating system. Every region is mapped once, for its whole `max`, before `main` runs (`rux/x64.rux`,
+  the loop around lines 5400 to 5417, flags `0x4022`, that is private, anonymous, no reserve). So a trap 74 from `new` or `grow` means the program asked for more than its
+  own `max`: a program fault, to be refused at compile time (`crash-proof-plan.md`, P1), not an outside error.
+- The start-up mappings (the runtime block, the 64 MiB stack, every region): they happen before any statement of the program, so there is no code that could receive a
+  value. They stay trap 74, with a message on stderr (`crash-proof-plan.md`, P3).
+- `extern` functions of C libraries (for example `unlink` in `examples/employee/employee.rux`): they return `-1` and set `errno`, which Rux cannot read. A wrapper is a
+  separate design.
+
+**Memory, honestly.** On Linux with overcommit (the default) and with the "no reserve" flag above, a mapping almost never fails. When the machine runs out of memory, the
+kernel kills a process with `SIGKILL` when it touches a page. No program can turn that into a value. So "a failed `mmap` as a value" covers only the run-time mapping of
+Q5, and is a small part of what can go wrong with memory. The budget of `crash-proof-plan.md` P2 (the sum of all `max` known at compile time) is the stronger tool.
+
+**The `-errno` calls stay** (E4). Every phase keeps the same bytes for a program that uses only the old calls. Whether to refuse the old calls in new code is a later
+decision, after Q4.
 
 Each new call keeps the capability and the range obligations of the old one. A version that loses the range check of `sys_read` would be a memory safety fault, so each one has
 a red test for it.
@@ -188,14 +327,14 @@ a red test for it.
 | the result is not looked at | R1, R3 |
 | the descriptor or count is used before the check | R4, R6: the value has no number outside the `Ok` arm |
 | an arm is missing | R5 |
-| the `Err` arm falls through | R7 |
+| the `Err` arm falls through | R7; under R7': the `Err` arm goes on without reading `e`, or is empty |
 | the result is looked at twice | R2 |
 
 These are checks of `rux`, so they hold also with `--no-kernel` and `--dev`.
 
 Not caught:
 
-- wrong handling: `sys_exit(0)` in the `Err` arm, or the wrong message;
+- wrong handling: `sys_exit(0)` in the `Err` arm, or the wrong message; under R7' also a wrong recovery, and a read of `e` that decides nothing (`if e < 0 { }`);
 - a short `write` or `read`: it is `Ok(n)`;
 - what the machine does: a full disk, a lost connection, a signal. The type says that a failure has a place in the program, not that it is unlikely or harmless;
 - a failure that no call reports, for example data lost after a `write` that succeeded;
@@ -231,7 +370,7 @@ A clause on a function, such as "every `Err` arm here ends with code 3", would b
 - It may call a function that returns a `SysResult` built with `Ok` and `Err`, and switch on it. The `switch` counts by the rule that exists: 1, plus the calls in the selector,
   plus the larger of the two arms. `SysResult.Ok(x)` is not a call and counts 0. `return` counts 1.
 - R7 makes many `Err` arms end in `return` or in a `noreturn` call. The statements after the `switch` are still counted for both arms, so a clause can be larger than every run,
-  as for `if` today.
+  as for `if` today. Under R7' an `Err` arm may fall through; the count is the same rule and now matches more runs (section 2.3.1).
 - The certificate has `part alt`, as for an `if`. No new line.
 
 ## 6. Cross-checker
@@ -239,7 +378,7 @@ A clause on a function, such as "every `Err` arm here ends with code 3", would b
 **Decision: the certificate needs no new line.** The `switch` on a `SysResult` lowers to an `if` on the sign of the word. The facts of the arms (`0 <= n`, `e < 0`) are the
 condition of that `if`, and R8 is an ordinary obligation. So the Rux kernel, `check.py` and the Lean checker do not change.
 
-What is trusted more: the rules R1 to R7 are checks of the compiler and are not in any certificate. No checker sees a compiler that forgets one. They are not memory safety
+What is trusted more: the rules R1 to R7 (and R7' when built) are checks of the compiler and are not in any certificate. No checker sees a compiler that forgets one. They are not memory safety
 rules: the word under a `SysResult` is an ordinary `i64`, and a mistake there gives a missed check, as today.
 
 Tools that read the source (`tools/crosskernel/bridge.py`, `bridge_cost.py`, `tools/cost/interpret.py`) must read the new form or report "not bridged".
@@ -248,7 +387,8 @@ No fact about the result of a call is added, such as `n <= len` for `read`. It w
 
 ## 7. Phases
 
-Done: P1, P2, P3, and `res_open_at` of P4. Open: `res_read` and `res_write` of P4, P5, P6, P7.
+Done: P1, P2, P3, and `res_open_at` of P4. Open: `res_read` and `res_write` of P4, P5, P6, P7. From 2026-12-27 the open part of P4 and P5 are folded into
+phases Q1 to Q8 below, which come after the answers to section 9.
 
 Every phase: the red test is committed first and its failure recorded, then the change, then the gates.
 
@@ -262,6 +402,21 @@ Every phase: the red test is committed first and its failure recorded, then the 
 | P5 `res_socket`, `res_bind`, `res_connect` | run tests with a loopback address and a refused connection; a range test for the address | the same |
 | P6 cost cases, the exit helper, the guide | `res/ok_cost`, `res/small_cost`, `res/wrong_exit_code` | accepted, refused, refused |
 | P7 optional: use the type in `examples/employee` where an error always ends the program | `check_employee` with a test of the exit code of each error path | counts unchanged |
+
+Phases of the revision (plan, 2026-12-27). Same rule: red test first, its failure recorded, then the change, then the gates of section 8.
+
+| Phase | Red test first | Accepted when |
+|---|---|---|
+| Q1 R7' and the errno constants | the six tests of the table in 2.3.1 that flip become run tests and fail to build; new `res_arm_recover` (missing file, then create it), `res_arm_retry` (a function that returns `Err(EINTR)` twice, then `Ok`), `err_res_arm_copy` (`let x = e` and nothing else) | the six build and give their exit code; the five that stay refused give the new message; `err_res_arm_copy` refused; a program without `SysResult` gives the same bytes |
+| Q2 `res_read`, `res_write`, `res_close`, `res_stat`, `res_fstat`; `io::write_all_*` on `res_write` | run tests for success, end of file, a closed descriptor (`EBADF`); `err_res_read_range`, `err_res_write_range` | same results as the `-errno` calls; the ranges are refused; `stdlib/io.rux` users give the same output |
+| Q3 socket set-up calls | loopback: bind, listen, connect, accept; a refused connection gives `Err(ECONNREFUSED)` and the program goes on; a range test for each address | the same |
+| Q4 data and event calls | a non-blocking `recvfrom` that gets `EAGAIN` and tries again after `epoll_wait`; range tests | the program does not exit on `EAGAIN` |
+| Q5 channel codes and the receive of a region | to be designed with `rux-io.md` | to be designed |
+| Q6 `sys_argv` | decide after Q2 | |
+| Q7 optional: a result with a payload other than `i64` | see section 9, E8 | |
+| Q8 optional: a short form that passes the error on | see section 9, E9 | |
+
+P7 grows: `open_file` of `examples/employee` with the command `add` recovers from a missing file with `res_open_at` under R7', which is the case that section 2.3 named.
 
 ## 8. Gates
 
@@ -280,11 +435,16 @@ The counts in C.3 are older than the tree. The baseline at the start of P1 is to
 |---|---|---|---|
 | E1 | Name of the type. `Result` is the generic struct of `stdlib/zig/result.rux` | `SysResult`, members `Ok` and `Err` | `Result` needs the library type renamed, with its tests |
 | E2 | One word, not a union value | Yes | union values as locals and results first, a much larger work (not estimated) |
-| E3 | R7: the `Err` arm must leave | Yes in the first version; code that goes on keeps the `-errno` call | a free arm; then an empty arm passes |
+| E3 | R7: the `Err` arm must leave | **Decided 2026-12-27 by the owner: no**, an error from outside the program must not end it. R7' (2.3.1) is the recommended rule for that: recovery is allowed, silence is not | a free arm, where an empty arm passes |
+| E3'a | What counts as reading `e` | `e` in a condition, a call argument or a `return` value (section 2.3.1, point 4) | a weaker rule (any mention) lets `let x = e` stand for a check |
+| E3'b | Is `let x = e` a read | No in Q1: refuse it as a read (`err_res_arm_copy`); following the copy can come later if real code needs it | following copies makes the walk of `rux` track names, more code in the check |
+| E3'c | How to ignore every error on purpose | A library function `io::ignore(e)` with `requires e < 0` and an empty body; no new keyword | a keyword such as `ignore e` is clearer to a reader but is a language change |
 | E4 | Keep the `-errno` calls | Yes, during a transition | every program that calls them changes |
 | E5 | Exhaustive `switch` is a compile error for `SysResult` | Yes. Whether union `switch` should also get it (D-D5) is a separate task | the proof alone refuses, and `--allow-unverified` builds |
 | E6 | Facts such as `n <= len` after `res_read` | No in this plan; decide after P4, with a list of the facts and a test for each | the program writes the guard |
 | E7 | The exit code of an error path | Use the `requires` helper of 4.1; no new clause | a new claim over paths needs a design |
+| E8 | A result with a payload other than `i64` (a struct, a slice, a parsed value) | Not now. (a) Today: the function writes the payload into a region of the caller and returns `SysResult.Ok(len)`; this needs no change. (b) Later, only after union values can be locals and results (`rux-data-types-plan.md`, D-D5, D-D8, D-D20): a generic `Res<T>` enum value. (c) Error details: keep the error a negative number; errno uses `-1` to `-4095`, so a program's own codes go below `-4096` by convention, and longer details (a message, a position) go into a region | (b) now means union locals and a proof of the tag first, much larger than all of Q1 to Q4; (c) a typed error needs a second type parameter |
+| E9 | A short form that passes the error on, such as `let fd = res_open_at(..)?` | Not now; decide after Q2. It is only `switch` with `Err(e) => { return SysResult.Err(e) }`, so linearity, proof and cost do not change (it lowers to the same `if`). Allow it only in a function whose result is `SysResult`, with no conversion of the error. Count first, in `stdlib` and `examples` after Q2, how many `Err` arms only pass the error on; add `?` if that is most of them | with R7 it was the only legal way to go on besides exit, so the case for it was stronger; with R7' a written arm is the place where recovery is decided, and `?` hides that a path exists |
 
 ## 10. Not checked
 
@@ -293,3 +453,11 @@ The counts in C.3 are older than the tree. The baseline at the start of P1 is to
 - Windows, macOS, aarch64 and wasm: how each backend gives `-errno` for these calls was not checked.
 - The interpreter `tier0` and the new calls were not looked at.
 - The effort of each phase was not estimated.
+- Revision of 2026-12-27: R7' is not built. The table of tests that change under R7' (section 2.3.1) comes from reading the tests and the walk in `rux/rux.rux`, not from
+  a run. The claims about region mappings (section 3.2) come from reading `rux/x64.rux` (Linux x86-64 path); the other backends were not read. `rux/bootstrap.sh` was
+  run from the seeds at `db7227f5` (stage 2 equals stage 3) for the probes of `crash-proof-plan.md`.
+
+## 11. Changes
+
+- 2026-12-27: E3 replaced by E3' (owner's decision): R7' in 2.3.1, every call in phases Q1 to Q8 (3.2, 7), questions E3'a to E3'c, E8, E9 (9). Built behavior on
+  `develop` is unchanged.
