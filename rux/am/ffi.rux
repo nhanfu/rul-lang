@@ -1,0 +1,1236 @@
+# rux/am/ffi.rux: the ffi and c_export sections (Section 5d, RLFX v1) of the assembler.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use am.defs
+use am.base
+use am.dirs
+use am.expr
+
+const G_NFFL = 180
+const G_FFV2 = 181
+const U48MASK = 0xFFFFFFFFFFFF
+
+data d0 {
+K_E_FFI = "bad ffi directive"
+K_E_CEXP = "bad c_export directive"
+K_CX_FUNC = "func"
+K_CX_SYM = "sym"
+K_CX_PARAMS = "params"
+K_CX_RET = "ret"
+K_CX_I64 = "i64"
+K_CX_F64 = "f64"
+K_CX_BRO = "buf_ro("
+K_CX_BMU = "buf_mut("
+K_CX_VOID = "void"
+K_CX_NONE = "none"
+K_CX_ZERO = "0"
+K_FF_LIB = "lib"
+K_FF_SYM = "sym"
+K_FF_PARAMS = "params"
+K_FF_RET = "ret"
+K_FF_WS = "worker_safe"
+K_FF_RO = "ptr_ro"
+K_FF_ROU = "PtrRo"
+K_FF_ROL = "ptrro"
+K_FF_NUL = "ptr_nul"
+K_FF_BYTES = "bytes"
+K_FF_NULU = "PtrNul"
+K_FF_NULL = "ptrnul"
+K_FF_MUT = "ptr_mut"
+K_FF_MUTU = "PtrMut"
+K_FF_MUTL = "ptrmut"
+K_VOIDU = "Void"
+K_TRUE = "true"
+K_FALSE = "false"
+K_NONE = "none"
+K_VOID = "void"
+K_ZERO = "0"
+K_T_I64 = "i64"
+K_T_I64U = "I64"
+K_T_F64 = "f64"
+K_T_F64U = "F64"
+K_L97 = "invalid "
+K_L129 = "ffi lib SONAME must be valid ASCII/UTF-8"
+K_L130 = "ffi C symbol name must be valid ASCII/UTF-8"
+K_L131 = "c_export C symbol name must be valid ASCII/UTF-8"
+K_L132 = "invalid ffi library SONAME '"
+K_L133 = "invalid ffi C symbol identifier '"
+K_L134 = "invalid c_export C symbol identifier '"
+K_L135 = "invalid ffi return kind '"
+K_L136 = "' (expected void, i64, or f64)"
+K_L137 = "ffi directive supports at most 6 parameters"
+K_L138 = "invalid ffi parameter kind '"
+K_L139 = "' (expected i64, f64, ptr_ro, ptr_nul, or ptr_mut)"
+K_L140 = "ffi directive requires dense <id>"
+K_L141 = "invalid ffi import id '"
+K_L142 = "ffi import id "
+K_L143 = " must be dense and sequential (expected "
+K_L144 = "expected key=value in ffi directive, got '"
+K_L145 = "duplicate worker_safe attribute in ffi directive"
+K_L146 = "invalid ffi worker_safe value '"
+K_L147 = "' (expected true or false)"
+K_L148 = "unknown ffi attribute '"
+K_L149 = "ffi directive requires lib=\x22<soname>\x22"
+K_L150 = "ffi directive requires sym=\x22<c_symbol>\x22"
+K_L151 = "ffi directive requires params=<none|p0,p1,...>"
+K_L152 = "ffi directive requires ret=<void|i64|f64>"
+K_L153 = "duplicate ffi import ("
+K_L154 = "invalid c_export param '"
+K_L155 = "' (expected i64, f64, buf_ro(<slot>), or buf_mut(<slot>))"
+K_L156 = " slot '"
+K_L157 = "' in c_export params"
+K_L158 = "c_export "
+K_L159 = " slot "
+K_L160 = " out of bounds (must be 0..64)"
+K_L161 = "buf_ro"
+K_L162 = "buf_mut"
+K_L163 = "invalid c_export ret '"
+K_L164 = "c_export directive supports at most 6 parameters"
+K_L165 = "duplicate buffer slot "
+K_L166 = " in c_export params"
+K_L167 = "c_export directive requires dense <id>"
+K_L168 = "invalid c_export id '"
+K_L169 = "c_export id "
+K_L170 = "expected key=value in c_export directive, got '"
+K_L171 = "invalid c_export func id '"
+K_L172 = "unknown c_export attribute '"
+K_L173 = "c_export directive requires func=<func_id>"
+K_L174 = "c_export directive requires sym=\x22<c_symbol>\x22"
+K_L175 = "c_export directive requires params=<void|p0,p1,...>"
+K_L176 = "c_export directive requires ret=<void|i64|f64>"
+K_L177 = "duplicate c_export symbol '"
+K_L213 = "expected double-quoted string literal, got '"
+K_L215 = "unescaped '\x22' inside string literal"
+K_L216 = "unterminated escape sequence in string literal"
+K_L217 = "truncated \x5cxHH escape in string literal"
+K_L218 = "invalid hex digit in \x5cxHH escape"
+K_L219 = "unknown string escape '\x5c"
+K_L298 = "bytes(k): k must name another parameter of this extern declaration"
+K_L299 = "bytes(k): parameter k must be ptr_ro or ptr_mut"
+}
+
+# ffi_str(s, e, k): decode the quoted string `[s, e)` (the value of `lib=` when k = 1, of `sym=`
+# when k = 0, of a c_export `sym=` when k = 2) into the string pool and check it; returns its pool
+# start (it ends at G_FSP)
+fn ffi_str(r_src: region u8, r_globals: region i64, r_cdata: region u8, r_linkmeta: region u8, r_errmsg: region u8, r_export: region u8, r_pool: region u8, r_rawffi: region u8, s: i64, e: i64, k: i64) -> i64 {
+  var st = 0
+  var en = 0
+  st = pstr(r_src, r_globals, r_cdata, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, s, e)
+  en = r_globals[defs::G_FSP]
+  if utf8_ok(r_pool, st, en) == 0 {
+    if k == 1 {
+      base::fail(r_globals, r_errmsg, "K_L129.off", "K_L129.len")
+    }
+    if k == 0 {
+      base::fail(r_globals, r_errmsg, "K_L130.off", "K_L130.len")
+    }
+    base::fail(r_globals, r_errmsg, "K_L131.off", "K_L131.len")
+  }
+  if k == 1 {
+    if dirs::ffi_lib_ok(r_pool, st, en) == 0 {
+      base::mbeg(r_globals, r_errmsg)
+      base::mstr(r_globals, r_errmsg, "K_L132.off", "K_L132.len")
+      dirs::mpool(r_globals, r_errmsg, r_pool, st, en)
+      base::mputc(r_globals, r_errmsg, 39)
+      base::mend(r_globals, r_errmsg)
+    }
+    return st
+  }
+  if dirs::ffi_sym_ok(r_pool, st, en) == 0 {
+    base::mbeg(r_globals, r_errmsg)
+    if k == 0 {
+      base::mstr(r_globals, r_errmsg, "K_L133.off", "K_L133.len")
+    } else {
+      base::mstr(r_globals, r_errmsg, "K_L134.off", "K_L134.len")
+    }
+    dirs::mpool(r_globals, r_errmsg, r_pool, st, en)
+    base::mputc(r_globals, r_errmsg, 39)
+    base::mend(r_globals, r_errmsg)
+  }
+  return st
+}
+
+# utf8_ok(s, e): 1 when string pool bytes `[s, e)` are valid UTF-8
+fn utf8_ok(r_pool: region u8, s: i64, e: i64) -> i64 {
+  var i = 0
+  var n = 0
+  var lo = 0
+  var hi = 0
+  var k = 0
+  i = s
+  loop {
+    break if !(i < e)
+    let c = dirs::fsrc(r_pool, i)
+    i = i + 1
+    n = 0
+    lo = 128
+    hi = 191
+    if !(c < 128) {
+      n = -1
+      let a0 = 193 < c
+      if a0 && (c < 224) {
+        n = 1
+      }
+      let b0 = 223 < c
+      if b0 && (c < 240) {
+        n = 2
+        if c == 224 {
+          lo = 160
+        }
+        if c == 237 {
+          hi = 159
+        }
+      }
+      let d0 = 239 < c
+      if d0 && (c < 245) {
+        n = 3
+        if c == 240 {
+          lo = 144
+        }
+        if c == 244 {
+          hi = 143
+        }
+      }
+      if n < 0 {
+        return 0
+      }
+    }
+    k = 0
+    loop {
+      break if k == n
+      if !(i < e) {
+        return 0
+      }
+      let x = dirs::fsrc(r_pool, i)
+      let xl = x < lo
+      if xl || (hi < x) {
+        return 0
+      }
+      lo = 128
+      hi = 191
+      i = i + 1
+      k = k + 1
+    }
+  }
+  return 1
+}
+
+# ffi_none(s, e): the params value is empty or `none`, `void` or `0` (no parameters)
+fn ffi_none(r_src: region u8, s: i64, e: i64) -> i64 {
+  if (e - s) == 0 {
+    return 1
+  }
+  let a = base::seq(r_src, s, e, "K_NONE.off", "K_NONE.len")
+  let b = base::seq(r_src, s, e, "K_VOID.off", "K_VOID.len")
+  let c = base::seq(r_src, s, e, "K_ZERO.off", "K_ZERO.len")
+  return (a | b) | c
+}
+
+# ffi_bytes_kind(s, e): kind of the parameter `[s, e)` as ffi_kind gives it, or 8 + k for `bytes(k)` (k below 6: an
+# i64 count bounded by the length of parameter k); -1 when invalid
+fn ffi_bytes_kind(r_src: region u8, s: i64, e: i64) -> i64 {
+  var q = 0
+  var v = 0
+  var i = 0
+  q = base::find_ch(r_src, s, e, 40)
+  if q < 0 {
+    return ffi_kind(r_src, s, e)
+  }
+  if !(base::seq(r_src, s, q, "K_FF_BYTES.off", "K_FF_BYTES.len") == 1) {
+    return -1
+  }
+  if !((q + 1) < (e - 1)) {
+    return -1
+  }
+  if !(base::src(r_src, e - 1) == 41) {
+    return -1
+  }
+  i = q + 1
+  loop {
+    break if !(i < (e - 1))
+    let c = base::src(r_src, i)
+    if !((48 <= c) && (c <= 57)) {
+      return -1
+    }
+    v = (v * 10) + (c - 48)
+    if 5 < v {
+      return -1
+    }
+    i = i + 1
+  }
+  return 8 + v
+}
+
+# ffi_kind(s, e): parameter kind of `[s, e)` (0 i64, 1 f64, 2 ptr_ro, 3 ptr_nul, 4 ptr_mut), or -1
+fn ffi_kind(r_src: region u8, s: i64, p1: i64) -> i64 {
+  let a1 = base::seq(r_src, s, p1, "K_T_I64.off", "K_T_I64.len")
+  if 0 < (a1 | base::seq(r_src, s, p1, "K_T_I64U.off", "K_T_I64U.len")) {
+    return 0
+  }
+  let b1 = base::seq(r_src, s, p1, "K_T_F64.off", "K_T_F64.len")
+  if 0 < (b1 | base::seq(r_src, s, p1, "K_T_F64U.off", "K_T_F64U.len")) {
+    return 1
+  }
+  let c1 = base::seq(r_src, s, p1, "K_FF_RO.off", "K_FF_RO.len")
+  let c2 = base::seq(r_src, s, p1, "K_FF_ROU.off", "K_FF_ROU.len")
+  let c3 = base::seq(r_src, s, p1, "K_FF_ROL.off", "K_FF_ROL.len")
+  if 0 < ((c1 | c2) | c3) {
+    return 2
+  }
+  let d1 = base::seq(r_src, s, p1, "K_FF_NUL.off", "K_FF_NUL.len")
+  let d2 = base::seq(r_src, s, p1, "K_FF_NULU.off", "K_FF_NULU.len")
+  let d3 = base::seq(r_src, s, p1, "K_FF_NULL.off", "K_FF_NULL.len")
+  if 0 < ((d1 | d2) | d3) {
+    return 3
+  }
+  let e1 = base::seq(r_src, s, p1, "K_FF_MUT.off", "K_FF_MUT.len")
+  let e2 = base::seq(r_src, s, p1, "K_FF_MUTU.off", "K_FF_MUTU.len")
+  let e3 = base::seq(r_src, s, p1, "K_FF_MUTL.off", "K_FF_MUTL.len")
+  if 0 < ((e1 | e2) | e3) {
+    return 4
+  }
+  return -1
+}
+
+# ffi_ret(s, e): return kind (0 void, 1 i64, 2 f64) of the trimmed value `[s, e)`
+fn ffi_ret(r_src: region u8, r_globals: region i64, r_errmsg: region u8, p0: i64, p1: i64) -> i64 {
+  var s = 0
+  var e = 0
+  s = expr::trim_s(r_src, p0, p1)
+  e = expr::trim_e(r_src, s, p1)
+  let a1 = base::seq(r_src, s, e, "K_VOID.off", "K_VOID.len")
+  if 0 < (a1 | base::seq(r_src, s, e, "K_VOIDU.off", "K_VOIDU.len")) {
+    return 0
+  }
+  let b1 = base::seq(r_src, s, e, "K_T_I64.off", "K_T_I64.len")
+  if 0 < (b1 | base::seq(r_src, s, e, "K_T_I64U.off", "K_T_I64U.len")) {
+    return 1
+  }
+  let c1 = base::seq(r_src, s, e, "K_T_F64.off", "K_T_F64.len")
+  if 0 < (c1 | base::seq(r_src, s, e, "K_T_F64U.off", "K_T_F64U.len")) {
+    return 2
+  }
+  base::mbeg(r_globals, r_errmsg)
+  base::mstr(r_globals, r_errmsg, "K_L135.off", "K_L135.len")
+  base::msrc(r_src, r_globals, r_errmsg, s, e)
+  base::mstr(r_globals, r_errmsg, "K_L136.off", "K_L136.len")
+  base::mend(r_globals, r_errmsg)
+  return -1
+}
+
+# ffi_params(s, e): the params value `p0,p1,...` (at most 6 kinds) packed as kind i at bits 8i,
+# with the arity at bit 48
+fn ffi_params(r_src: region u8, r_globals: region i64, r_errmsg: region u8, s: i64, e: i64) -> i64 {
+  var p = 0
+  var c = 0
+  var pk = 0
+  var q = 0
+  var t = 0
+  var k = 0
+  if ffi_none(r_src, s, e) == 1 {
+    return 0
+  }
+  p = s
+  c = 0
+  pk = 0
+  loop {
+    q = base::find_ch(r_src, p, e, 44)
+    t = e
+    let nocm = q < 0
+    if !nocm {
+      t = q + 0
+    }
+    if 5 < c {
+      base::fail(r_globals, r_errmsg, "K_L137.off", "K_L137.len")
+    }
+    let ks = expr::trim_s(r_src, p, t)
+    let ke = expr::trim_e(r_src, ks, t)
+    k = ffi_bytes_kind(r_src, ks, ke)
+    if k < 0 {
+      base::mbeg(r_globals, r_errmsg)
+      base::mstr(r_globals, r_errmsg, "K_L138.off", "K_L138.len")
+      base::msrc(r_src, r_globals, r_errmsg, ks, ke)
+      base::mstr(r_globals, r_errmsg, "K_L139.off", "K_L139.len")
+      base::mend(r_globals, r_errmsg)
+    }
+    pk = pk | (k << (c << 3))
+    c = c + 1
+    break if nocm
+    p = q + 1
+  }
+  # a bytes(k) parameter j (kind 8 + k) names another parameter k < c that is ptr_ro (2) or ptr_mut (4)
+  var j = 0
+  loop {
+    break if !(j < c)
+    let kj = (pk >> (j << 3)) & 255
+    if 7 < kj {
+      let tk = kj - 8
+      if !((tk < c) && !(tk == j)) {
+        base::fail(r_globals, r_errmsg, "K_L298.off", "K_L298.len")
+      }
+      let kt = (pk >> (tk << 3)) & 255
+      if !((kt == 2) || (kt == 4)) {
+        base::fail(r_globals, r_errmsg, "K_L299.off", "K_L299.len")
+      }
+    }
+    j = j + 1
+  }
+  return pk | (c << 48)
+}
+
+# ffi_lib_find(s, e): index of the library named `[s, e)` in the ffi library table, or -1
+fn ffi_lib_find(r_globals: region i64, r_ffilib: region i64, r_pool: region u8, s: i64, e: i64) -> i64 {
+  var k = 0
+  var ln = 0
+  ln = e - s
+  k = 0
+  loop {
+    break if !(k < r_globals[G_NFFL])
+    let w = r_ffilib[k]
+    let ls = w & defs::U32MAX
+    if ffi_same(r_pool, s, ln, ls, w >> 32) == 1 {
+      return k
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+# ffi_lib_add(s, e): append the library `[s, e)` to the ffi library table; returns its index
+fn ffi_lib_add(r_globals: region i64, r_errmsg: region u8, r_ffilib: region i64, s: i64, e: i64) -> i64 {
+  var n = 0
+  n = r_globals[G_NFFL]
+  if 4095 < n {
+    base::fail(r_globals, r_errmsg, "K_E_FFI.off", "K_E_FFI.len")
+  }
+  let need = n + 1
+  if len(r_ffilib) < need {
+    grow(r_ffilib, 65536)
+  }
+  r_ffilib[n] = s | ((e - s) << 32)
+  r_globals[G_NFFL] = need
+  return n
+}
+
+# ffi_same(a, al, b, bl): 1 when source `[a, a+al)` and `[b, b+bl)` hold the same bytes
+fn ffi_same(r_pool: region u8, a: i64, al: i64, b: i64, bl: i64) -> i64 {
+  var k = 0
+  if !(al == bl) {
+    return 0
+  }
+  k = 0
+  loop {
+    break if k == al
+    let x = a + k
+    let y = b + k
+    let cx = dirs::fsrc(r_pool, x)
+    if !(cx == dirs::fsrc(r_pool, y)) {
+      return 0
+    }
+    k = k + 1
+  }
+  return 1
+}
+
+# ffi_dup(lib, s, n, nimp): 1 when an import of library `lib` has the symbol `[s, s+n)`
+fn ffi_dup(r_ffiimp: region i64, r_pool: region u8, lib: i64, s: i64, n: i64, nimp: i64) -> i64 {
+  var j = 0
+  j = 0
+  loop {
+    break if j == nimp
+    let k4 = j << 2
+    let libeq = (r_ffiimp[k4] & 65535) == lib
+    let ps = r_ffiimp[k4 + 2]
+    if libeq && (ffi_same(r_pool, s, n, ps, r_ffiimp[k4 + 3]) == 1) {
+      return 1
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# dir_ffi(): `ffi <id> lib="<soname>" sym="<c_symbol>" params=<none|p0,...> ret=<void|i64|f64>
+# [worker_safe=true|false]`. The id is the next dense import index. The import goes to region 14
+# and its library (first seen order) to region 15; no proof entry is added. A worker_safe import
+# makes the image RLFF v2 (minor = 1).
+fn dir_ffi(r_src: region u8, r_globals: region i64, r_cdata: region u8, r_toks: region i64, r_linkmeta: region u8, r_errmsg: region u8, r_ffiimp: region i64, r_ffilib: region i64, r_export: region u8, r_pool: region u8, r_rawffi: region u8) -> i64 {
+  var nt = 0
+  var i = 0
+  var s = 0
+  var e = 0
+  var q = 0
+  var v = 0
+  var id = 0
+  var nimp = 0
+  var hl = 0
+  var hs = 0
+  var hp = 0
+  var hr = 0
+  var hw = 0
+  var ls = 0
+  var le = 0
+  var ss = 0
+  var se = 0
+  var par = 0
+  var ret = 0
+  var ws = 0
+  var lidx = 0
+  nt = base::tokq(r_src, r_globals, r_toks, r_errmsg)
+  if nt < 2 {
+    base::fail(r_globals, r_errmsg, "K_L140.off", "K_L140.len")
+  }
+  s = base::ts(r_toks, 1)
+  e = base::te(r_toks, 1)
+  id = base::pu16(r_src, r_globals, s, e)
+  if r_globals[defs::G_OK] == 0 {
+    base::fq(r_src, r_globals, r_errmsg, "K_L141.off", "K_L141.len", s, e)
+  }
+  nimp = r_globals[defs::G_NFFI]
+  if !(id == nimp) {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L142.off", "K_L142.len")
+    base::mdec(r_globals, r_errmsg, id)
+    base::mstr(r_globals, r_errmsg, "K_L143.off", "K_L143.len")
+    base::mdec(r_globals, r_errmsg, nimp)
+    base::mputc(r_globals, r_errmsg, 41)
+    base::mend(r_globals, r_errmsg)
+  }
+  if 4095 < nimp {
+    base::fail_tok(r_src, r_globals, r_errmsg, "K_E_FFI.off", "K_E_FFI.len", s, e)
+  }
+  hl = 0
+  hs = 0
+  hp = 0
+  hr = 0
+  hw = 0
+  ws = 0
+  ls = 0
+  le = 0
+  ss = 0
+  se = 0
+  par = 0
+  ret = 0
+  i = 2
+  loop {
+    break if i == nt
+    s = base::ts(r_toks, i)
+    e = base::te(r_toks, i)
+    q = base::find_ch(r_src, s, e, 61)
+    if q < 0 {
+      base::fq(r_src, r_globals, r_errmsg, "K_L144.off", "K_L144.len", s, e)
+    }
+    v = q + 1
+    if base::seq(r_src, s, q, "K_FF_LIB.off", "K_FF_LIB.len") == 1 {
+      ls = ffi_str(r_src, r_globals, r_cdata, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, v, e, 1)
+      le = r_globals[defs::G_FSP]
+      hl = 1
+    } else {
+      if base::seq(r_src, s, q, "K_FF_SYM.off", "K_FF_SYM.len") == 1 {
+        ss = ffi_str(r_src, r_globals, r_cdata, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, v, e, 0)
+        se = r_globals[defs::G_FSP]
+        hs = 1
+      } else {
+        if base::seq(r_src, s, q, "K_FF_PARAMS.off", "K_FF_PARAMS.len") == 1 {
+          par = ffi_params(r_src, r_globals, r_errmsg, v, e)
+          hp = 1
+        } else {
+          if base::seq(r_src, s, q, "K_FF_RET.off", "K_FF_RET.len") == 1 {
+            ret = ffi_ret(r_src, r_globals, r_errmsg, v, e)
+            hr = 1
+          } else {
+            if base::seq(r_src, s, q, "K_FF_WS.off", "K_FF_WS.len") == 1 {
+              if hw == 1 {
+                base::fail(r_globals, r_errmsg, "K_L145.off", "K_L145.len")
+              }
+              let wt = base::seq(r_src, v, e, "K_TRUE.off", "K_TRUE.len")
+              if (wt | base::seq(r_src, v, e, "K_FALSE.off", "K_FALSE.len")) == 0 {
+                base::mbeg(r_globals, r_errmsg)
+                base::mstr(r_globals, r_errmsg, "K_L146.off", "K_L146.len")
+                base::msrc(r_src, r_globals, r_errmsg, v, e)
+                base::mstr(r_globals, r_errmsg, "K_L147.off", "K_L147.len")
+                base::mend(r_globals, r_errmsg)
+              }
+              ws = wt + 0
+              hw = 1
+            } else {
+              base::fq(r_src, r_globals, r_errmsg, "K_L148.off", "K_L148.len", s, q)
+            }
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  if hl == 0 {
+    base::fail(r_globals, r_errmsg, "K_L149.off", "K_L149.len")
+  }
+  if hs == 0 {
+    base::fail(r_globals, r_errmsg, "K_L150.off", "K_L150.len")
+  }
+  if hp == 0 {
+    base::fail(r_globals, r_errmsg, "K_L151.off", "K_L151.len")
+  }
+  if hr == 0 {
+    base::fail(r_globals, r_errmsg, "K_L152.off", "K_L152.len")
+  }
+  lidx = ffi_lib_find(r_globals, r_ffilib, r_pool, ls, le)
+  if lidx < 0 {
+    lidx = ffi_lib_add(r_globals, r_errmsg, r_ffilib, ls, le)
+  }
+  let sl = se - ss
+  if ffi_dup(r_ffiimp, r_pool, lidx, ss, sl, nimp) == 1 {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L153.off", "K_L153.len")
+    dirs::mpool(r_globals, r_errmsg, r_pool, ls, le)
+    base::mputc(r_globals, r_errmsg, 44)
+    base::mputc(r_globals, r_errmsg, 32)
+    dirs::mpool(r_globals, r_errmsg, r_pool, ss, se)
+    base::mputc(r_globals, r_errmsg, 41)
+    base::mend(r_globals, r_errmsg)
+  }
+  let base = nimp << 2
+  let need = base + 4
+  if len(r_ffiimp) < need {
+    grow(r_ffiimp, 65536)
+  }
+  let arity = par >> 48
+  let pk = par & "U48MASK"
+  let ah = arity << 16
+  let rh = ret << 24
+  let wh = ws << 32
+  r_ffiimp[base] = ((lidx | ah) | rh) | wh
+  r_ffiimp[base + 1] = pk
+  r_ffiimp[base + 2] = ss
+  r_ffiimp[base + 3] = sl
+  r_globals[defs::G_NFFI] = nimp + 1
+  if 0 < ws {
+    r_globals[G_FFV2] = 1
+    r_globals[defs::G_VER] = 1
+  }
+  return 0
+}
+
+# ffi_bytes(): length of the RLFF section (Section 5c), 0 when there are no ffi imports
+fn ffi_bytes(r_globals: region i64, r_ffiimp: region i64, r_ffilib: region i64) -> i64 {
+  var t = 0
+  var k = 0
+  var fx = 0
+  var nl = 0
+  var ni = 0
+  if r_globals[defs::G_RAWF] == 1 {
+    return r_globals[defs::G_RAWFL]
+  }
+  let nimp = r_globals[defs::G_NFFI]
+  if nimp == 0 {
+    return 0
+  }
+  ni = nimp + 0
+  nl = r_globals[G_NFFL]
+  fx = (r_globals[G_FFV2] << 1) + 12
+  t = 12
+  k = 0
+  loop {
+    break if k == nl
+    t = t + ((r_ffilib[k] >> 32) + 2)
+    k = k + 1
+  }
+  k = 0
+  loop {
+    break if k == ni
+    t = t + (fx + r_ffiimp[(k << 2) + 3])
+    k = k + 1
+  }
+  return t
+}
+
+# ob16(i, v): little-endian u16 at output offset `i`
+fn ob16(r_out: region u8, i: i64, v: i64) -> i64 {
+  ob(r_out, i, v & 255)
+  let hi = (v >> 8) & 255
+  ob(r_out, i + 1, hi)
+  return 0
+}
+
+# ffi_put(p, s, n): copy `n` source bytes from `s` to output offset `p`; returns the offset after
+fn ffi_put(r_out: region u8, r_pool: region u8, p: i64, s: i64, n: i64) -> i64 {
+  var j = 0
+  j = 0
+  loop {
+    break if j == n
+    let c = dirs::fsrc(r_pool, s + j)
+    ob(r_out, p + j, c)
+    j = j + 1
+  }
+  return p + n
+}
+
+# ffi_pput(p, pk): the six parameter bytes of a packed import, at output offset `p`
+fn ffi_pput(r_out: region u8, p: i64, pk: i64) -> i64 {
+  var j = 0
+  j = 0
+  loop {
+    break if j == 6
+    let b = (pk >> (j << 3)) & 255
+    ob(r_out, p + j, b)
+    j = j + 1
+  }
+  return p + 6
+}
+
+# ffi_imp(p, k): import record `k` of the RLFF section at output offset `p`; returns the offset after
+fn ffi_imp(r_out: region u8, r_globals: region i64, r_ffiimp: region i64, r_pool: region u8, p: i64, k: i64) -> i64 {
+  let k4 = k << 2
+  let w = r_ffiimp[k4]
+  let pk = r_ffiimp[k4 + 1]
+  let ss = r_ffiimp[k4 + 2]
+  let sl = r_ffiimp[k4 + 3]
+  let lidx = w & 65535
+  let arity = (w >> 16) & 255
+  let ret = (w >> 24) & 255
+  let flag = (w >> 32) & 1
+  let v2 = r_globals[G_FFV2]
+  ob16(r_out, p, lidx)
+  ob(r_out, p + 2, arity)
+  ob(r_out, p + 3, ret)
+  let pp = ffi_pput(r_out, p + 4, pk)
+  if 0 < v2 {
+    ob16(r_out, pp, flag)
+  }
+  let sa = pp + (v2 << 1)
+  ob16(r_out, sa, sl)
+  return ffi_put(r_out, r_pool, sa + 2, ss, sl)
+}
+
+# ins_ffi(i): the RLFF section (Section 5c) at output offset `i`
+fn ins_ffi(r_out: region u8, r_globals: region i64, r_ffiimp: region i64, r_ffilib: region i64, r_pool: region u8, r_rawffi: region u8, i: i64) -> i64 {
+  var k = 0
+  var p = 0
+  var nl = 0
+  var ni = 0
+  if r_globals[defs::G_RAWF] == 1 {
+    let rl = r_globals[defs::G_RAWFL]
+    k = 0
+    loop {
+      break if k == rl
+      let rv = i64(r_rawffi[k])
+      ob(r_out, i + k, rv)
+      k = k + 1
+    }
+    return 0
+  }
+  nl = r_globals[G_NFFL]
+  ni = r_globals[defs::G_NFFI]
+  let ver = r_globals[G_FFV2] + 1
+  ob(r_out, i, 82)
+  ob(r_out, i + 1, 76)
+  ob(r_out, i + 2, 70)
+  ob(r_out, i + 3, 70)
+  ob(r_out, i + 4, ver)
+  ob(r_out, i + 5, 0)
+  ob16(r_out, i + 6, nl)
+  ob16(r_out, i + 8, ni)
+  ob16(r_out, i + 10, 0)
+  p = i + 12
+  k = 0
+  loop {
+    break if k == nl
+    let lw = r_ffilib[k]
+    let ls = lw & defs::U32MAX
+    let ll = lw >> 32
+    ob16(r_out, p, ll)
+    p = ffi_put(r_out, r_pool, p + 2, ls, ll)
+    k = k + 1
+  }
+  k = 0
+  loop {
+    break if k == ni
+    p = ffi_imp(r_out, r_globals, r_ffiimp, r_pool, p, k)
+    k = k + 1
+  }
+  return 0
+}
+
+# cx_u16(p, v): store the low 16 bits of `v` little-endian at offset `p` of region 16
+fn cx_u16(r_export: region u8, p: i64, v: i64) -> i64 {
+  r_export[p] = u8(v & 255)
+  let hb = u8((v >> 8) & 255)
+  let p1_x = p + 1
+  r_export[p1_x] = hb
+  return 0
+}
+
+# cx_same(p, s, n): 1 when export table bytes [p, p+n) equal source bytes [s, s+n)
+fn cx_same(r_export: region u8, r_pool: region u8, p: i64, s: i64, n: i64) -> i64 {
+  var k = 0
+  k = 0
+  loop {
+    break if k == n
+    let pa = p + k
+    let sa = s + k
+    let a = r_export[pa]
+    if !(a == r_pool[sa]) {
+      return 0
+    }
+    k = k + 1
+  }
+  return 1
+}
+
+# cx_param(s, e): one c_export parameter `[s, e)`: i64 (0), f64 (1), buf_ro(<n>) (2) or
+# buf_mut(<n>) (3), region slot n in 0..=63. Returns kind | slot<<8; fails on anything else.
+fn cx_param(r_src: region u8, r_globals: region i64, r_errmsg: region u8, s: i64, e: i64) -> i64 {
+  var st = 0
+  var sl = 0
+  var k = 0
+  st = 0
+  sl = 0
+  k = 0
+  if base::seq(r_src, s, e, "K_CX_I64.off", "K_CX_I64.len") == 1 {
+    return 0
+  }
+  if base::seq(r_src, s, e, "K_CX_F64.off", "K_CX_F64.len") == 1 {
+    return 1
+  }
+  let cl = e - 1
+  let cok = expr::srcx(r_src, cl, e) == 41
+  let ln = e - s
+  let rob = expr::pre(r_src, s, e, "K_CX_BRO.off", "K_CX_BRO.len") == 1
+  if (rob && (7 < ln)) && cok {
+    st = s + 7
+    sl = 2
+  }
+  let mub = expr::pre(r_src, s, e, "K_CX_BMU.off", "K_CX_BMU.len") == 1
+  if (mub && (8 < ln)) && cok {
+    st = s + 8
+    sl = 3
+  }
+  if sl == 0 {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L154.off", "K_L154.len")
+    base::msrc(r_src, r_globals, r_errmsg, s, e)
+    base::mstr(r_globals, r_errmsg, "K_L155.off", "K_L155.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  let slot = base::pu8(r_src, r_globals, st, cl)
+  if r_globals[defs::G_OK] == 0 {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L97.off", "K_L97.len")
+    cx_bname(r_globals, r_errmsg, sl)
+    base::mstr(r_globals, r_errmsg, "K_L156.off", "K_L156.len")
+    base::msrc(r_src, r_globals, r_errmsg, st, cl)
+    base::mstr(r_globals, r_errmsg, "K_L157.off", "K_L157.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  if 63 < slot {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L158.off", "K_L158.len")
+    cx_bname(r_globals, r_errmsg, sl)
+    base::mstr(r_globals, r_errmsg, "K_L159.off", "K_L159.len")
+    base::mdec(r_globals, r_errmsg, slot)
+    base::mstr(r_globals, r_errmsg, "K_L160.off", "K_L160.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  return sl | (slot << 8)
+}
+
+# cx_bname(kind): `buf_ro` (2) or `buf_mut` (3) into the message
+fn cx_bname(r_globals: region i64, r_errmsg: region u8, kind: i64) -> i64 {
+  if kind == 2 {
+    base::mstr(r_globals, r_errmsg, "K_L161.off", "K_L161.len")
+    return 0
+  }
+  base::mstr(r_globals, r_errmsg, "K_L162.off", "K_L162.len")
+  return 0
+}
+
+# cx_ret(s, e): return kind of a c_export: void (0), i64 (1), f64 (2), or -1
+fn cx_ret(r_src: region u8, r_globals: region i64, r_errmsg: region u8, s: i64, e: i64) -> i64 {
+  if base::seq(r_src, s, e, "K_CX_VOID.off", "K_CX_VOID.len") == 1 {
+    return 0
+  }
+  if base::seq(r_src, s, e, "K_CX_I64.off", "K_CX_I64.len") == 1 {
+    return 1
+  }
+  if base::seq(r_src, s, e, "K_CX_F64.off", "K_CX_F64.len") == 1 {
+    return 2
+  }
+  base::mbeg(r_globals, r_errmsg)
+  base::mstr(r_globals, r_errmsg, "K_L163.off", "K_L163.len")
+  base::msrc(r_src, r_globals, r_errmsg, s, e)
+  base::mstr(r_globals, r_errmsg, "K_L136.off", "K_L136.len")
+  base::mend(r_globals, r_errmsg)
+  return -1
+}
+
+# cx_params(v, e, base): the params value `[v, e)` of a c_export: `void`, `none`, `0` or an empty
+# value (no parameters), or comma-separated kinds. Writes the parameter kinds and buffer slots of
+# the record at `base` (params at base+4+i, bound slots at base+10+i). Returns the count, or -1.
+fn cx_params(r_src: region u8, r_globals: region i64, r_errmsg: region u8, r_export: region u8, p0: i64, p1: i64, p2: i64) -> i64 {
+  var c_v = 3
+  var a_v = 4
+  var b_v = 5
+  var q_v = 6
+  var k_v = 7
+  var mask_v = 8
+  var sl_v = 9
+  var pa_v = 10
+  c_v = 0
+  a_v = 0
+  b_v = 0
+  q_v = 0
+  k_v = 0
+  mask_v = 0
+  sl_v = 0
+  pa_v = 0
+  c_v = 0
+  a_v = 0
+  b_v = 0
+  q_v = 0
+  k_v = 0
+  mask_v = 0
+  sl_v = 0
+  pa_v = 0
+  let nv = base::seq(r_src, p0, p1, "K_CX_VOID.off", "K_CX_VOID.len")
+  let nvb = (nv == 1)
+  if nvb {
+    return 0
+  }
+  let nn = base::seq(r_src, p0, p1, "K_CX_NONE.off", "K_CX_NONE.len")
+  let nnb = (nn == 1)
+  if nnb {
+    return 0
+  }
+  let nz = base::seq(r_src, p0, p1, "K_CX_ZERO.off", "K_CX_ZERO.len")
+  let nzb = (nz == 1)
+  if nzb {
+    return 0
+  }
+  let empty = (p0 == p1)
+  if empty {
+    return 0
+  }
+  a_v = p0
+    loop {
+      q_v = base::find_ch(r_src, a_v, p1, 44)
+      let last = (q_v < 0)
+      if last {
+        b_v = p1
+      } else {
+        b_v = q_v
+      }
+      let full = (5 < c_v)
+      if full {
+        base::fail(r_globals, r_errmsg, "K_L164.off", "K_L164.len")
+      }
+      k_v = cx_param(r_src, r_globals, r_errmsg, a_v, b_v)
+      let kind = (k_v & 255)
+      let slot = (k_v >> 8)
+      let kb = truncate_u8(kind)
+      let pa = (p2 + 4)
+      let pc = (pa + c_v)
+      r_export[pc] = kb
+      let isbuf = (1 < kind)
+      if isbuf {
+        let bit = (1 << slot)
+        let dup0 = (mask_v & bit)
+        let dup = (0 < dup0)
+        if dup {
+          base::mbeg(r_globals, r_errmsg)
+          base::mstr(r_globals, r_errmsg, "K_L165.off", "K_L165.len")
+          base::mdec(r_globals, r_errmsg, slot)
+          base::mstr(r_globals, r_errmsg, "K_L166.off", "K_L166.len")
+          base::mend(r_globals, r_errmsg)
+        }
+        mask_v = (mask_v | bit)
+        let sb = truncate_u8(slot)
+        let pb = (p2 + 10)
+        let pbc = (pb + c_v)
+        r_export[pbc] = sb
+      }
+      c_v = (c_v + 1)
+      let more = (b_v < p1)
+      let stop = !more
+      if stop { break }
+      a_v = (b_v + 1)
+      continue
+    }
+  return c_v
+}
+
+# dir_cexp(): `c_export <id> func=<n> sym="<c_symbol>" params=<void|p0,...> ret=<void|i64|f64>`.
+# The id is the next dense export index. The record (18 bytes + symbol, Section 5d) goes to
+# region 16 after the 12-byte RLFX header, which cx_finish writes. The image becomes RLFX v1
+# (minor = 1). The func is an id or a name from an earlier `export func` or `import func`.
+fn dir_cexp(r_src: region u8, r_globals: region i64, r_cdata: region u8, r_strpool: region u8, r_symtab: region i64, r_toks: region i64, r_linkmeta: region u8, r_errmsg: region u8, r_export: region u8, r_pool: region u8, r_rawffi: region u8) -> i64 {
+  var nt = 0
+  var i = 0
+  var s = 0
+  var e = 0
+  var q = 0
+  var v = 0
+  var id = 0
+  var nx = 0
+  var hf = 0
+  var hs = 0
+  var hp = 0
+  var hr = 0
+  var fid = 0
+  var ss = 0
+  var se = 0
+  var base = 0
+  var cl = 0
+  var ret = 0
+  var j = 0
+  var pos = 0
+  var sl = 0
+  var lj = 0
+  var kk = 0
+  nt = base::tokq(r_src, r_globals, r_toks, r_errmsg)
+  if nt < 2 {
+    base::fail(r_globals, r_errmsg, "K_L167.off", "K_L167.len")
+  }
+  s = base::ts(r_toks, 1)
+  e = base::te(r_toks, 1)
+  id = base::pu16(r_src, r_globals, s, e)
+  if r_globals[defs::G_OK] == 0 {
+    base::fq(r_src, r_globals, r_errmsg, "K_L168.off", "K_L168.len", s, e)
+  }
+  nx = r_globals[defs::G_NCX]
+  if !(id == nx) {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L169.off", "K_L169.len")
+    base::mdec(r_globals, r_errmsg, id)
+    base::mstr(r_globals, r_errmsg, "K_L143.off", "K_L143.len")
+    base::mdec(r_globals, r_errmsg, nx)
+    base::mputc(r_globals, r_errmsg, 41)
+    base::mend(r_globals, r_errmsg)
+  }
+  if 4095 < nx {
+    base::fail_tok(r_src, r_globals, r_errmsg, "K_E_CEXP.off", "K_E_CEXP.len", s, e)
+  }
+  base = r_globals[defs::G_CXL]
+  if base == 0 {
+    base = 12
+  }
+  dirs::cx_room(r_export, base + 146)
+  hf = 0
+  hs = 0
+  hp = 0
+  hr = 0
+  fid = 0
+  ss = 0
+  se = 0
+  cl = 0
+  ret = 0
+  i = 2
+  loop {
+    break if i == nt
+    s = base::ts(r_toks, i)
+    e = base::te(r_toks, i)
+    q = base::find_ch(r_src, s, e, 61)
+    if q < 0 {
+      base::fq(r_src, r_globals, r_errmsg, "K_L170.off", "K_L170.len", s, e)
+    }
+    v = q + 1
+    if base::seq(r_src, s, q, "K_CX_FUNC.off", "K_CX_FUNC.len") == 1 {
+      fid = base::pu16(r_src, r_globals, v, e)
+      if r_globals[defs::G_OK] == 0 {
+        fid = base::get(r_src, r_globals, r_strpool, r_symtab, defs::NS_FNAME, v, e)
+        if r_globals[defs::G_OK] == 0 {
+          base::fq(r_src, r_globals, r_errmsg, "K_L171.off", "K_L171.len", v, e)
+        }
+      }
+      hf = 1
+    } else {
+      if base::seq(r_src, s, q, "K_CX_SYM.off", "K_CX_SYM.len") == 1 {
+        ss = ffi_str(r_src, r_globals, r_cdata, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, v, e, 2)
+        se = r_globals[defs::G_FSP]
+        hs = 1
+      } else {
+        if base::seq(r_src, s, q, "K_CX_PARAMS.off", "K_CX_PARAMS.len") == 1 {
+          cl = cx_params(r_src, r_globals, r_errmsg, r_export, v, e, base)
+          hp = 1
+        } else {
+          if base::seq(r_src, s, q, "K_CX_RET.off", "K_CX_RET.len") == 1 {
+            ret = cx_ret(r_src, r_globals, r_errmsg, v, e)
+            hr = 1
+          } else {
+            base::fq(r_src, r_globals, r_errmsg, "K_L172.off", "K_L172.len", s, q)
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  if hf == 0 {
+    base::fail(r_globals, r_errmsg, "K_L173.off", "K_L173.len")
+  }
+  if hs == 0 {
+    base::fail(r_globals, r_errmsg, "K_L174.off", "K_L174.len")
+  }
+  if hp == 0 {
+    base::fail(r_globals, r_errmsg, "K_L175.off", "K_L175.len")
+  }
+  if hr == 0 {
+    base::fail(r_globals, r_errmsg, "K_L176.off", "K_L176.len")
+  }
+  sl = se - ss
+  let sl0 = sl < 1
+  if sl0 || (128 < sl) {
+    base::fail(r_globals, r_errmsg, "K_E_CEXP.off", "K_E_CEXP.len")
+  }
+  # no two exports may share a symbol name: walk the records written so far
+  j = 0
+  pos = 12
+  loop {
+    break if j == nx
+    let p16 = pos + 16
+    let p17 = pos + 17
+    let b0 = r_export[p16]
+    let b1 = r_export[p17]
+    let c0 = i64(b0)
+    lj = c0 | (i64(b1) << 8)
+    if lj == sl {
+      if cx_same(r_export, r_pool, pos + 18, ss, sl) == 1 {
+        base::mbeg(r_globals, r_errmsg)
+        base::mstr(r_globals, r_errmsg, "K_L177.off", "K_L177.len")
+        dirs::mpool(r_globals, r_errmsg, r_pool, ss, se)
+        base::mputc(r_globals, r_errmsg, 39)
+        base::mend(r_globals, r_errmsg)
+      }
+    }
+    pos = (pos + 18) + lj
+    j = j + 1
+  }
+  # record: symbol bytes, then the fixed fields
+  kk = 0
+  loop {
+    break if kk == sl
+    let src = ss + kk
+    let dst = (base + 18) + kk
+    r_export[dst] = r_pool[src]
+    kk = kk + 1
+  }
+  cx_u16(r_export, base, fid)
+  dirs::cx_u8(r_export, base + 2, cl)
+  dirs::cx_u8(r_export, base + 3, ret)
+  cx_u16(r_export, base + 16, sl)
+  r_globals[defs::G_CXL] = (base + 18) + sl
+  r_globals[defs::G_NCX] = nx + 1
+  r_globals[defs::G_VER] = 1
+  return 0
+}
+
+# cx_finish(): the 12-byte RLFX v1 header at the start of region 16 (magic, version 1, flags 0,
+# export count, reserved zeros)
+fn cx_finish(r_globals: region i64, r_export: region u8) -> i64 {
+  dirs::cx_u8(r_export, 0, 82)
+  dirs::cx_u8(r_export, 1, 76)
+  dirs::cx_u8(r_export, 2, 70)
+  dirs::cx_u8(r_export, 3, 88)
+  dirs::cx_u8(r_export, 4, 1)
+  dirs::cx_u8(r_export, 5, 0)
+  cx_u16(r_export, 6, r_globals[defs::G_NCX])
+  dirs::cx_u8(r_export, 8, 0)
+  dirs::cx_u8(r_export, 9, 0)
+  dirs::cx_u8(r_export, 10, 0)
+  dirs::cx_u8(r_export, 11, 0)
+  return 0
+}
+
+# ins_cexp(p, n): copy the first `n` bytes of the export table (region 16) to output offset `p`
+fn ins_cexp(r_out: region u8, r_export: region u8, p: i64, n: i64) -> i64 {
+  var k = 0
+  k = 0
+  loop {
+    break if k == n
+    let src = r_export[k]
+    r_out[p + k] = src
+    k = k + 1
+  }
+  return 0
+}
+
+# pstr(s, e): decode the quoted string in [s, e) into the string pool; returns its start (it
+# ends at G_FSP)
+fn pstr(r_src: region u8, r_globals: region i64, r_cdata: region u8, r_linkmeta: region u8, r_errmsg: region u8, r_export: region u8, r_pool: region u8, r_rawffi: region u8, s: i64, e: i64) -> i64 {
+  let st = r_globals[defs::G_FSP]
+  r_globals[defs::G_SDST] = 1
+  put_string(r_src, r_globals, r_cdata, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, s, e)
+  r_globals[defs::G_SDST] = 0
+  return st
+}
+
+# put_string(s, e): decode the quoted string in [s, e) (trimmed here) into constant data;
+# returns its length
+fn put_string(r_src: region u8, r_globals: region i64, r_cdata: region u8, r_linkmeta: region u8, r_errmsg: region u8, r_export: region u8, r_pool: region u8, r_rawffi: region u8, p0: i64, p1: i64) -> i64 {
+  var i = 0
+  var n = 0
+  var e = 0
+  var s = 0
+  s = expr::trim_s(r_src, p0, p1)
+  e = expr::trim_e(r_src, s, p1)
+  let q0 = expr::srcx(r_src, s, e) == 34
+  let l = e - 1
+  let q1 = expr::srcx(r_src, l, e) == 34
+  let long = 1 < (e - s)
+  if !((q0 && q1) && long) {
+    base::fq(r_src, r_globals, r_errmsg, "K_L213.off", "K_L213.len", s, e)
+  }
+  i = s + 1
+  e = l
+  n = 0
+  loop {
+    break if !(i < e)
+    let c = base::src(r_src, i)
+    if c == 34 {
+      base::fail(r_globals, r_errmsg, "K_L215.off", "K_L215.len")
+    }
+    if c == 92 {
+      let i1 = i + 1
+      if !(i1 < e) {
+        base::fail(r_globals, r_errmsg, "K_L216.off", "K_L216.len")
+      }
+      let x = base::src(r_src, i1)
+      let v = dirs::esc_val(x)
+      if v == (-2) {
+        let i3 = i + 3
+        if !(i3 < e) {
+          base::fail(r_globals, r_errmsg, "K_L217.off", "K_L217.len")
+        }
+        let h1 = base::src(r_src, i + 2)
+        let h2 = base::src(r_src, i3)
+        let n1 = base::hexval(h1)
+        let n2 = base::hexval(h2)
+        let b1 = n1 < 0
+        if b1 || (n2 < 0) {
+          base::fail(r_globals, r_errmsg, "K_L218.off", "K_L218.len")
+        }
+        dirs::sput(r_globals, r_cdata, r_linkmeta, r_export, r_pool, r_rawffi, (n1 << 4) | n2)
+        i = i + 4
+      } else {
+        if v == (-1) {
+          base::mbeg(r_globals, r_errmsg)
+          base::mstr(r_globals, r_errmsg, "K_L219.off", "K_L219.len")
+          base::mlat1(r_globals, r_errmsg, x)
+          base::mputc(r_globals, r_errmsg, 39)
+          base::mend(r_globals, r_errmsg)
+        }
+        dirs::sput(r_globals, r_cdata, r_linkmeta, r_export, r_pool, r_rawffi, v)
+        i = i + 2
+      }
+    } else {
+      dirs::sput(r_globals, r_cdata, r_linkmeta, r_export, r_pool, r_rawffi, c)
+      i = i + 1
+    }
+    n = n + 1
+  }
+  return n
+}
+
+# ob(i, b): byte `b` at output offset `i`
+fn ob(r_out: region u8, i: i64, p1: i64) -> i64 {
+  r_out[i] = truncate_u8(p1)
+  return 0
+}

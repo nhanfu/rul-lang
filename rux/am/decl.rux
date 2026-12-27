@@ -1,0 +1,1258 @@
+# rux/am/decl.rux: the record declarations, const data and proofs, br_table and call_table and proof lines of the assembler.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use am.defs
+use am.base
+use am.dirs
+use am.expr
+use am.ffi
+
+const G_NEXTSEG = 17
+const G_SEGID = 19
+const G_SEGSTART = 20
+const G_RECNS = 172
+const G_RECNE = 173
+const G_RECCUR = 174
+const G_RECAL = 175
+const G_RECN = 176
+const G_SEGNO = 190
+const NS_STATE = 12
+const NS_ROLE = 17
+const NS_SEGENT = 23
+
+data d0 {
+K_NONE = "none"
+K_NONEU = "None"
+K_VOID = "void"
+K_DOTOFF = ".off"
+K_DOTLEN = ".len"
+K_KDEFAULT = "default"
+K_KTARGETS = "targets"
+K_KFUNCS = "funcs"
+K_DOTSIZE = ".SIZE"
+K_DOTALIGN = ".ALIGN"
+K_SIZE = "SIZE"
+K_ALIGN = "ALIGN"
+K_T_U8 = "u8"
+K_T_U8U = "U8"
+K_T_MASK = "mask"
+K_T_MASKU = "Mask"
+K_T_BOOL = "bool"
+K_T_BOOLU = "Bool"
+K_T_BOOLMASK = "BoolMask"
+K_T_I64 = "i64"
+K_T_I64U = "I64"
+K_T_F64 = "f64"
+K_T_F64U = "F64"
+K_SEG = "seg"
+K_HEX = "hex"
+K_L20 = "duplicate symbolic label: "
+K_L46 = "unknown type lane '"
+K_L76 = "' is a reserved keyword or literal"
+K_L178 = "const_data"
+K_L179 = "link_meta"
+K_L180 = "ffi_meta"
+K_L181 = "export_meta"
+K_L182 = "expected 'hex' after '"
+K_L183 = "expected '"
+K_L184 = " hex \x22...\x22', got '"
+K_L185 = "expected quoted hex string in "
+K_L186 = "cannot mix raw link_meta directive with export/import directives"
+K_L187 = "cannot mix raw ffi_meta directive with ffi directives"
+K_L188 = "cannot mix raw export_meta directive with c_export directives"
+K_L189 = "cannot mix export/import directives with raw link_meta directive"
+K_L190 = "cannot mix ffi directives with raw ffi_meta directive"
+K_L191 = "cannot mix c_export directives with raw export_meta directive"
+K_L192 = "invalid field declaration '"
+K_L193 = "' in record '"
+K_L194 = "' ("
+K_L195 = "unexpected brace inside record '"
+K_L196 = "' body"
+K_L197 = "expected '<field>: <type>')"
+K_L198 = "unexpected extra ':')"
+K_L199 = "invalid field identifier '"
+K_L200 = "field name '"
+K_L201 = "' is reserved in record '"
+K_L202 = "duplicate field '"
+K_L203 = "unknown record field type '"
+K_L204 = "' (expected u8, mask, bool, i64, or f64)"
+K_L205 = "unexpected tokens after '}' closing record '"
+K_L206 = "': '"
+K_L207 = "record '"
+K_L208 = "' must declare at least one field"
+K_L209 = "record directive requires '{' (expected 'record <Name> { ... }')"
+K_L210 = "invalid record identifier '"
+K_L211 = "record name '"
+K_L212 = "duplicate record symbol '"
+K_L213 = "expected double-quoted string literal, got '"
+K_L214 = "unterminated double-quoted string literal in data seg block"
+K_L220 = "invalid hex byte in '"
+K_L221 = "hex literal must have an even number of hex digits"
+K_L222 = "expected whitespace and quoted hex string after 'hex'"
+K_L223 = "expected 'seg' after 'data'"
+K_L224 = "expected 'data seg <id> ...', got 'data "
+K_L225 = "missing segment id after 'data seg'"
+K_TYPES = "types"
+K_L226 = "expected quoted hex string, got '"
+K_L227 = "invalid data seg entry identifier '"
+K_L228 = "' in data seg "
+K_L229 = "data seg entry name '"
+K_L230 = "duplicate data seg entry '"
+K_L231 = "duplicate data seg symbol '"
+K_L232 = "unexpected tokens after '}' closing data seg "
+K_L233 = ": '"
+K_L234 = "unexpected '{' inside data seg "
+K_L235 = " block"
+K_L236 = "expected '=' after data seg entry '"
+K_L237 = "invalid br_table target depth '"
+K_L238 = "invalid call_table func_id '"
+K_L239 = "missing br_table id"
+K_L240 = "invalid br_table id '"
+K_L241 = "expected key=value in br_table directive, got '"
+K_L242 = "invalid br_table default depth '"
+K_L243 = "unknown br_table attribute '"
+K_L244 = "br_table requires default=<u16>"
+K_L245 = "br_table requires targets=<d0,d1,...>"
+K_L246 = "missing call_table id"
+K_L247 = "invalid call_table id '"
+K_L248 = "expected key=value in call_table directive, got '"
+K_L249 = "unknown call_table attribute '"
+K_L250 = "call_table requires funcs=<f0,f1,...>"
+K_L261 = "invalid region state '"
+K_L262 = "unknown region state '"
+K_L269 = "invalid target arena '"
+K_L270 = "invalid bound_hi '"
+K_L271 = "FuncSig supports at most 4 parameters, got '"
+K_L272 = "invalid witness_node '"
+K_L273 = "unknown region role '"
+K_L274 = "func_region_effect requires pre=<owned|leased|moved>"
+K_L275 = "func_region_effect requires post=<owned|leased|moved>"
+}
+
+# hs_name(k): print the directive name of raw section kind `k` (0 const_data, 1 link_meta,
+# 2 ffi_meta, 3 export_meta)
+fn hs_name(r_globals: region i64, r_errmsg: region u8, k: i64) -> i64 {
+  if k == 0 {
+    base::mstr(r_globals, r_errmsg, "K_L178.off", "K_L178.len")
+    return 0
+  }
+  if k == 1 {
+    base::mstr(r_globals, r_errmsg, "K_L179.off", "K_L179.len")
+    return 0
+  }
+  if k == 2 {
+    base::mstr(r_globals, r_errmsg, "K_L180.off", "K_L180.len")
+    return 0
+  }
+  base::mstr(r_globals, r_errmsg, "K_L181.off", "K_L181.len")
+  return 0
+}
+
+# dir_hexsec(k): `<directive> hex "<hex>"`, the bytes appended to raw section kind `k` (hs_name)
+fn dir_hexsec(r_src: region u8, r_globals: region i64, r_cdata: region u8, r_toks: region i64, r_linkmeta: region u8, r_errmsg: region u8, r_export: region u8, r_pool: region u8, r_rawffi: region u8, k: i64) -> i64 {
+  var nt = 0
+  var ks = 0
+  var ke = 0
+  var rs = 0
+  var re = 0
+  var le = 0
+  nt = r_globals[defs::G_NT]
+  le = r_globals[defs::G_LE]
+  if nt < 2 {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L182.off", "K_L182.len")
+    hs_name(r_globals, r_errmsg, k)
+    base::mputc(r_globals, r_errmsg, 39)
+    base::mend(r_globals, r_errmsg)
+  }
+  ks = base::ts(r_toks, 1)
+  ke = base::te(r_toks, 1)
+  if base::seq(r_src, ks, ke, "K_HEX.off", "K_HEX.len") == 0 {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L183.off", "K_L183.len")
+    hs_name(r_globals, r_errmsg, k)
+    base::mstr(r_globals, r_errmsg, "K_L184.off", "K_L184.len")
+    base::msrc(r_src, r_globals, r_errmsg, ks, ke)
+    base::mputc(r_globals, r_errmsg, 39)
+    base::mend(r_globals, r_errmsg)
+  }
+  rs = expr::trim_s(r_src, ke, le)
+  re = expr::trim_e(r_src, rs, le)
+  let n = re - rs
+  let q0 = expr::srcx(r_src, rs, re) == 34
+  let l = re - 1
+  let q1 = expr::srcx(r_src, l, re) == 34
+  let long = 1 < n
+  if !((q0 && q1) && long) {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L185.off", "K_L185.len")
+    hs_name(r_globals, r_errmsg, k)
+    base::mend(r_globals, r_errmsg)
+  }
+  let is = rs + 1
+  let d = k + 1
+  if k == 0 {
+    r_globals[defs::G_SDST] = 0
+  } else {
+    r_globals[defs::G_SDST] = d
+  }
+  put_hex(r_src, r_globals, r_cdata, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, is, l)
+  r_globals[defs::G_SDST] = 0
+  return 0
+}
+
+# dir_raw(k): the mixing rules of the raw section directives, then dir_hexsec(k)
+fn dir_raw(r_src: region u8, r_globals: region i64, r_cdata: region u8, r_toks: region i64, r_linkmeta: region u8, r_errmsg: region u8, r_export: region u8, r_pool: region u8, r_rawffi: region u8, k: i64) -> i64 {
+  if k == 1 {
+    if 0 < r_globals[defs::G_LNKN] {
+      base::fail(r_globals, r_errmsg, "K_L186.off", "K_L186.len")
+    }
+    if r_globals[defs::G_RAWL] == 0 {
+      r_globals[defs::G_RAWL] = 1
+      r_globals[defs::G_LNK] = 0
+    }
+  }
+  if k == 2 {
+    if 0 < r_globals[defs::G_NFFI] {
+      base::fail(r_globals, r_errmsg, "K_L187.off", "K_L187.len")
+    }
+    r_globals[defs::G_RAWF] = 1
+  }
+  if k == 3 {
+    if 0 < r_globals[defs::G_NCX] {
+      base::fail(r_globals, r_errmsg, "K_L188.off", "K_L188.len")
+    }
+    r_globals[defs::G_RAWX] = 1
+  }
+  dir_hexsec(r_src, r_globals, r_cdata, r_toks, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, k)
+  return 0
+}
+
+# raw_mix(k): fail when a structured directive (k: 1 export/import, 2 ffi, 3 c_export) follows its
+# raw section directive
+fn raw_mix(r_globals: region i64, r_errmsg: region u8, k: i64) -> i64 {
+  if k == 1 {
+    if r_globals[defs::G_RAWL] == 1 {
+      base::fail(r_globals, r_errmsg, "K_L189.off", "K_L189.len")
+    }
+  }
+  if k == 2 {
+    if r_globals[defs::G_RAWF] == 1 {
+      base::fail(r_globals, r_errmsg, "K_L190.off", "K_L190.len")
+    }
+  }
+  if k == 3 {
+    if r_globals[defs::G_RAWX] == 1 {
+      base::fail(r_globals, r_errmsg, "K_L191.off", "K_L191.len")
+    }
+  }
+  return 0
+}
+
+# rec_key(ns, ne, fs, fe): pool key of `Name.field` (both in the source); returns the pool offset
+fn rec_key(r_src: region u8, r_globals: region i64, r_strpool: region u8, ns: i64, ne: i64, fs: i64, fe: i64) -> i64 {
+  var k = 0
+  var n = 0
+  var i = 0
+  k = base::stage(r_src, r_globals, r_strpool, ns, ne)
+  n = ne - ns
+  let d0 = k + n
+  base::str_set(r_strpool, d0, 46)
+  i = 0
+  loop {
+    break if i == (fe - fs)
+    let c = base::src(r_src, fs + i)
+    base::str_set(r_strpool, (d0 + i) + 1, c)
+    i = i + 1
+  }
+  return k
+}
+
+# rec_ty(s, e): size (= alignment) of a record field type, or 0 when unknown
+fn rec_ty(r_src: region u8, s: i64, e: i64) -> i64 {
+  let a1 = base::seq(r_src, s, e, "K_T_U8.off", "K_T_U8.len")
+  let a2 = base::seq(r_src, s, e, "K_T_U8U.off", "K_T_U8U.len")
+  let a3 = base::seq(r_src, s, e, "K_T_MASK.off", "K_T_MASK.len")
+  let a4 = base::seq(r_src, s, e, "K_T_MASKU.off", "K_T_MASKU.len")
+  let a5 = base::seq(r_src, s, e, "K_T_BOOL.off", "K_T_BOOL.len")
+  let a6 = base::seq(r_src, s, e, "K_T_BOOLU.off", "K_T_BOOLU.len")
+  let a7 = base::seq(r_src, s, e, "K_T_BOOLMASK.off", "K_T_BOOLMASK.len")
+  let b1 = a1 | a2
+  let b2 = a3 | a4
+  let b3 = a5 | a6
+  let b4 = b1 | b2
+  if (b4 | (b3 | a7)) == 1 {
+    return 1
+  }
+  let c1 = base::seq(r_src, s, e, "K_T_I64.off", "K_T_I64.len")
+  let c2 = base::seq(r_src, s, e, "K_T_I64U.off", "K_T_I64U.len")
+  let c3 = base::seq(r_src, s, e, "K_T_F64.off", "K_T_F64.len")
+  let c4 = base::seq(r_src, s, e, "K_T_F64U.off", "K_T_F64U.len")
+  let d1 = c1 | c2
+  if (d1 | (c3 | c4)) == 1 {
+    return 8
+  }
+  return 0
+}
+
+fn rec_count(r_src: region u8, s: i64, e: i64) -> i64 {
+  var n = 0
+  var i = s
+  loop {
+    break if !(i < e)
+    let c = base::src(r_src, i) - 48
+    if c < 0 || 9 < c {
+      return 0
+    }
+    n = n * 10 + c
+    if 65536 < n {
+      return 0
+    }
+    i = i + 1
+  }
+  return n
+}
+
+# rec_put(fs, fe, v): define the field `Name.field` of the open record (G_RECNS..G_RECNE) as `v`
+fn rec_put(r_src: region u8, r_globals: region i64, r_strpool: region u8, r_symtab: region i64, r_errmsg: region u8, fs: i64, fe: i64, v: i64) -> i64 {
+  let ns = r_globals[G_RECNS]
+  let ne = r_globals[G_RECNE]
+  let k = rec_key(r_src, r_globals, r_strpool, ns, ne, fs, fe)
+  let n0 = ne - ns
+  base::ht_put(r_globals, r_strpool, r_symtab, r_errmsg, defs::NS_CONST, k, (n0 + (fe - fs)) + 1, v)
+  return 0
+}
+
+# rec_has(fs, fe): 1 when `Name.field` of the open record is already defined
+fn rec_has(r_src: region u8, r_globals: region i64, r_strpool: region u8, r_symtab: region i64, fs: i64, fe: i64) -> i64 {
+  let ns = r_globals[G_RECNS]
+  let ne = r_globals[G_RECNE]
+  let k = rec_key(r_src, r_globals, r_strpool, ns, ne, fs, fe)
+  let n0 = ne - ns
+  base::ht_get(r_globals, r_strpool, r_symtab, defs::NS_CONST, k, (n0 + (fe - fs)) + 1)
+  return r_globals[defs::G_OK]
+}
+
+# rname(): print the name of the open record (G_RECNS..G_RECNE)
+fn rname(r_src: region u8, r_globals: region i64, r_errmsg: region u8) -> i64 {
+  let ns = r_globals[G_RECNS]
+  base::msrc(r_src, r_globals, r_errmsg, ns, r_globals[G_RECNE])
+  return 0
+}
+
+# rec_decl(s, e): start a message `invalid field declaration '<s..e>' in record '<name>' (`
+fn rec_decl(r_src: region u8, r_globals: region i64, r_errmsg: region u8, s: i64, e: i64) -> i64 {
+  base::mbeg(r_globals, r_errmsg)
+  base::mstr(r_globals, r_errmsg, "K_L192.off", "K_L192.len")
+  base::msrc(r_src, r_globals, r_errmsg, s, e)
+  base::mstr(r_globals, r_errmsg, "K_L193.off", "K_L193.len")
+  rname(r_src, r_globals, r_errmsg)
+  base::mstr(r_globals, r_errmsg, "K_L194.off", "K_L194.len")
+  return 0
+}
+
+# rec_fields(s, e): the `<field>: <type>` items in [s, e), separated by `,` or `;`; lays out each field
+fn rec_fields(r_src: region u8, r_globals: region i64, r_strpool: region u8, r_symtab: region i64, r_errmsg: region u8, s: i64, e: i64) -> i64 {
+  var p = 0
+  var ie = 0
+  var fs = 0
+  var fe = 0
+  var cs = 0
+  var ce = 0
+  var sz = 0
+  var off = 0
+  var cur = 0
+  var ts = 0
+  var te = 0
+  let ob = base::find_ch(r_src, s, e, 123)
+  let cb = base::find_ch(r_src, s, e, 125)
+  let hob = (-1) < ob
+  if hob || ((-1) < cb) {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L195.off", "K_L195.len")
+    rname(r_src, r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L196.off", "K_L196.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  p = s
+  loop {
+    break if !(p < e)
+    ie = p
+    loop {
+      break if !(ie < e)
+      let ich = base::src(r_src, ie)
+      let isc = ich == 59
+      break if isc || (ich == 44)
+      ie = ie + 1
+    }
+    fs = expr::trim_s(r_src, p, ie)
+    fe = expr::trim_e(r_src, fs, ie)
+    if fs < fe {
+      cs = base::find_ch(r_src, fs, fe, 58)
+      if cs < 0 {
+        rec_decl(r_src, r_globals, r_errmsg, fs, fe)
+        base::mstr(r_globals, r_errmsg, "K_L197.off", "K_L197.len")
+        base::mend(r_globals, r_errmsg)
+      }
+      ts = cs + 1
+      if (-1) < base::find_ch(r_src, ts, fe, 58) {
+        rec_decl(r_src, r_globals, r_errmsg, fs, fe)
+        base::mstr(r_globals, r_errmsg, "K_L198.off", "K_L198.len")
+        base::mend(r_globals, r_errmsg)
+      }
+      ce = expr::trim_e(r_src, fs, cs)
+      te = expr::trim_e(r_src, ts, fe)
+      ts = expr::trim_s(r_src, ts, te)
+      if dirs::is_ident(r_src, fs, ce) == 0 {
+        base::mbeg(r_globals, r_errmsg)
+        base::mstr(r_globals, r_errmsg, "K_L199.off", "K_L199.len")
+        base::msrc(r_src, r_globals, r_errmsg, fs, ce)
+        base::mstr(r_globals, r_errmsg, "K_L193.off", "K_L193.len")
+        rname(r_src, r_globals, r_errmsg)
+        base::mputc(r_globals, r_errmsg, 39)
+        base::mend(r_globals, r_errmsg)
+      }
+      let rs1 = base::seq(r_src, fs, ce, "K_SIZE.off", "K_SIZE.len")
+      if (rs1 | base::seq(r_src, fs, ce, "K_ALIGN.off", "K_ALIGN.len")) == 1 {
+        base::mbeg(r_globals, r_errmsg)
+        base::mstr(r_globals, r_errmsg, "K_L200.off", "K_L200.len")
+        base::msrc(r_src, r_globals, r_errmsg, fs, ce)
+        base::mstr(r_globals, r_errmsg, "K_L201.off", "K_L201.len")
+        rname(r_src, r_globals, r_errmsg)
+        base::mputc(r_globals, r_errmsg, 39)
+        base::mend(r_globals, r_errmsg)
+      }
+      if rec_has(r_src, r_globals, r_strpool, r_symtab, fs, ce) == 1 {
+        base::mbeg(r_globals, r_errmsg)
+        base::mstr(r_globals, r_errmsg, "K_L202.off", "K_L202.len")
+        base::msrc(r_src, r_globals, r_errmsg, fs, ce)
+        base::mstr(r_globals, r_errmsg, "K_L193.off", "K_L193.len")
+        rname(r_src, r_globals, r_errmsg)
+        base::mputc(r_globals, r_errmsg, 39)
+        base::mend(r_globals, r_errmsg)
+      }
+      var cnt = 1
+      var ty_end = te
+      let star = base::find_ch(r_src, ts, te, 42)
+      if (-1) < star {
+        cnt = rec_count(r_src, star + 1, te)
+        ty_end = star + 0
+      }
+      sz = rec_ty(r_src, ts, ty_end)
+      if sz == 0 || cnt == 0 {
+        base::mbeg(r_globals, r_errmsg)
+        base::mstr(r_globals, r_errmsg, "K_L203.off", "K_L203.len")
+        base::msrc(r_src, r_globals, r_errmsg, ts, te)
+        base::mstr(r_globals, r_errmsg, "K_L204.off", "K_L204.len")
+        base::mend(r_globals, r_errmsg)
+      }
+      cur = r_globals[G_RECCUR]
+      off = (((cur + sz) - 1) / sz) * sz
+      rec_put(r_src, r_globals, r_strpool, r_symtab, r_errmsg, fs, ce, off)
+      r_globals[G_RECCUR] = off + sz * cnt
+      if r_globals[G_RECAL] < sz {
+        r_globals[G_RECAL] = sz
+      }
+      r_globals[G_RECN] = r_globals[G_RECN] + 1
+    }
+    p = ie + 1
+  }
+  return 0
+}
+
+# rec_body(s, e): a chunk of an open record; the block closes at the first `}` (G_RECOPEN is 1
+# while open)
+fn rec_body(r_src: region u8, r_globals: region i64, r_strpool: region u8, r_symtab: region i64, r_errmsg: region u8, s: i64, e: i64) -> i64 {
+  var c = 0
+  c = base::find_ch(r_src, s, e, 125)
+  if (-1) < c {
+    let as = expr::trim_s(r_src, c + 1, e)
+    let ae = expr::trim_e(r_src, as, e)
+    if as < ae {
+      base::mbeg(r_globals, r_errmsg)
+      base::mstr(r_globals, r_errmsg, "K_L205.off", "K_L205.len")
+      rname(r_src, r_globals, r_errmsg)
+      base::mstr(r_globals, r_errmsg, "K_L206.off", "K_L206.len")
+      base::msrc(r_src, r_globals, r_errmsg, as, ae)
+      base::mputc(r_globals, r_errmsg, 39)
+      base::mend(r_globals, r_errmsg)
+    }
+    rec_fields(r_src, r_globals, r_strpool, r_symtab, r_errmsg, s, c)
+    r_globals[defs::G_RECOPEN] = 0
+    if r_globals[G_RECN] == 0 {
+      base::mbeg(r_globals, r_errmsg)
+      base::mstr(r_globals, r_errmsg, "K_L207.off", "K_L207.len")
+      rname(r_src, r_globals, r_errmsg)
+      base::mstr(r_globals, r_errmsg, "K_L208.off", "K_L208.len")
+      base::mend(r_globals, r_errmsg)
+    }
+    let cur = r_globals[G_RECCUR]
+    let al = r_globals[G_RECAL]
+    let total = (((cur + al) - 1) / al) * al
+    let ns = r_globals[G_RECNS]
+    let ne = r_globals[G_RECNE]
+    r_globals[defs::G_V2] = al
+    dirs::put_sfx(r_src, r_globals, r_strpool, r_symtab, r_errmsg, ns, ne, "K_DOTALIGN.off", "K_DOTALIGN.len")
+    r_globals[defs::G_V2] = total
+    dirs::put_sfx(r_src, r_globals, r_strpool, r_symtab, r_errmsg, ns, ne, "K_DOTSIZE.off", "K_DOTSIZE.len")
+  } else {
+    rec_fields(r_src, r_globals, r_strpool, r_symtab, r_errmsg, s, e)
+    r_globals[defs::G_RECOPEN] = 1
+  }
+  return 0
+}
+
+# dir_record(): `record Name { fields }`, the body may continue on the following lines
+fn dir_record(r_src: region u8, r_globals: region i64, r_strpool: region u8, r_symtab: region i64, r_errmsg: region u8) -> i64 {
+  var ls = 0
+  var le = 0
+  var rs = 0
+  var br = 0
+  var ns = 0
+  var ne = 0
+  ls = r_globals[defs::G_LS]
+  le = r_globals[defs::G_LE]
+  rs = ls + 6
+  br = base::find_ch(r_src, rs, le, 123)
+  if br < 0 {
+    base::fail(r_globals, r_errmsg, "K_L209.off", "K_L209.len")
+  }
+  ns = expr::trim_s(r_src, rs, br)
+  ne = expr::trim_e(r_src, ns, br)
+  if dirs::is_ident(r_src, ns, ne) == 0 {
+    base::fq(r_src, r_globals, r_errmsg, "K_L210.off", "K_L210.len", ns, ne)
+  }
+  if base::has(r_src, r_globals, r_strpool, r_symtab, defs::NS_RES, ns, ne) == 1 {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L211.off", "K_L211.len")
+    base::msrc(r_src, r_globals, r_errmsg, ns, ne)
+    base::mstr(r_globals, r_errmsg, "K_L76.off", "K_L76.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  let d1 = dirs::has_sfx(r_src, r_globals, r_strpool, r_symtab, ns, ne, "K_DOTSIZE.off", "K_DOTSIZE.len")
+  let d2 = base::has(r_src, r_globals, r_strpool, r_symtab, defs::NS_CONST, ns, ne)
+  let d3 = dirs::has_sfx(r_src, r_globals, r_strpool, r_symtab, ns, ne, "K_DOTOFF.off", "K_DOTOFF.len")
+  let d4 = dirs::has_sfx(r_src, r_globals, r_strpool, r_symtab, ns, ne, "K_DOTLEN.off", "K_DOTLEN.len")
+  let e1 = d1 | d2
+  if (e1 | (d3 | d4)) == 1 {
+    base::fq(r_src, r_globals, r_errmsg, "K_L212.off", "K_L212.len", ns, ne)
+  }
+  r_globals[G_RECNS] = ns
+  r_globals[G_RECNE] = ne
+  r_globals[G_RECCUR] = 0
+  r_globals[G_RECAL] = 1
+  r_globals[G_RECN] = 0
+  r_globals[defs::G_RECLINE] = r_globals[defs::G_LINE]
+  rec_body(r_src, r_globals, r_strpool, r_symtab, r_errmsg, br + 1, le)
+  return 0
+}
+
+# skip_sep(p, e, extra): skip whitespace, and `;` / `,` too when extra = 1
+fn skip_sep(r_src: region u8, p0: i64, e: i64, extra: i64) -> i64 {
+  var p = 0
+  p = p0
+  loop {
+    break if !(p < e)
+    let c = base::src(r_src, p)
+    let ws = base::isaws(c) == 1
+    let sc = c == 59
+    let sx = sc || (c == 44)
+    break if !(ws || (sx && (extra == 1)))
+    p = p + 1
+  }
+  return p
+}
+
+# scan_quote(p, e): index after the closing quote of the string starting at `p` (in a data seg block)
+fn scan_quote(r_src: region u8, r_globals: region i64, r_errmsg: region u8, p: i64, e: i64) -> i64 {
+  var i = 0
+  var esc = 0
+  if !(expr::srcx(r_src, p, e) == 34) {
+    base::fq(r_src, r_globals, r_errmsg, "K_L213.off", "K_L213.len", p, e)
+  }
+  i = p + 1
+  esc = 0
+  loop {
+    break if !(i < e)
+    let c = base::src(r_src, i)
+    if esc == 1 {
+      esc = 0
+    } else {
+      if c == 92 {
+        esc = 1
+      } else {
+        if c == 34 {
+          return i + 1
+        }
+      }
+    }
+    i = i + 1
+  }
+  base::fail(r_globals, r_errmsg, "K_L214.off", "K_L214.len")
+  return 0
+}
+
+# put_hex(s, e): decode hex digits in [s, e) (whitespace and `_` skipped) into constant data;
+# returns the byte count
+fn put_hex(r_src: region u8, r_globals: region i64, r_cdata: region u8, r_linkmeta: region u8, r_errmsg: region u8, r_export: region u8, r_pool: region u8, r_rawffi: region u8, s: i64, e: i64) -> i64 {
+  var i = 0
+  var n = 0
+  var hi = 0
+  var half = 0
+  i = s
+  n = 0
+  half = 0
+  loop {
+    break if !(i < e)
+    let c = base::src(r_src, i)
+    let ws = base::isaws(c) == 1
+    if !(ws || (c == 95)) {
+      let v = base::hexval(c)
+      if v < 0 {
+        base::fq(r_src, r_globals, r_errmsg, "K_L220.off", "K_L220.len", s, e)
+      }
+      if half == 0 {
+        hi = v
+        half = 1
+      } else {
+        dirs::sput(r_globals, r_cdata, r_linkmeta, r_export, r_pool, r_rawffi, (hi << 4) | v)
+        n = n + 1
+        half = 0
+      }
+    }
+    i = i + 1
+  }
+  if half == 1 {
+    base::fail(r_globals, r_errmsg, "K_L221.off", "K_L221.len")
+  }
+  return n
+}
+
+# hex_after(p, e): `p` is at `hex`; fail unless whitespace follows it
+fn hex_after(r_src: region u8, r_globals: region i64, r_errmsg: region u8, p: i64, e: i64) -> i64 {
+  let ah = p + 3
+  if base::isaws(expr::srcx(r_src, ah, e)) == 0 {
+    base::fail(r_globals, r_errmsg, "K_L222.off", "K_L222.len")
+  }
+  return ah
+}
+
+# dir_data(): `data seg <id|name> "str"`, `data seg <id> hex "..."` or `data seg <id> { ... }`
+fn dir_data(r_src: region u8, r_globals: region i64, r_proofs: region i64, r_cdata: region u8, r_strpool: region u8, r_symtab: region i64, r_toks: region i64, r_linkmeta: region u8, r_errmsg: region u8, r_export: region u8, r_pool: region u8, r_rawffi: region u8) -> i64 {
+  var nt = 0
+  var id = 0
+  var s = 0
+  var e = 0
+  var rs = 0
+  var le = 0
+  var off = 0
+  var n = 0
+  nt = r_globals[defs::G_NT]
+  le = r_globals[defs::G_LE]
+  if nt < 2 {
+    base::fail(r_globals, r_errmsg, "K_L223.off", "K_L223.len")
+  }
+  if dirs::tok_is(r_src, r_toks, 1, "K_SEG.off", "K_SEG.len") == 0 {
+    let ks = base::ts(r_toks, 1)
+    let ke = base::te(r_toks, 1)
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L224.off", "K_L224.len")
+    base::msrc(r_src, r_globals, r_errmsg, ks, ke)
+    base::mputc(r_globals, r_errmsg, 39)
+    base::mend(r_globals, r_errmsg)
+  }
+  if nt < 3 {
+    base::fail(r_globals, r_errmsg, "K_L225.off", "K_L225.len")
+  }
+  s = base::ts(r_toks, 2)
+  e = base::te(r_toks, 2)
+  id = base::pu16(r_src, r_globals, s, e)
+  let num = r_globals[defs::G_OK] == 1
+  let next = r_globals[G_NEXTSEG]
+  if num {
+    n = id + 1
+    if 65535 < n {
+      n = 65535
+    }
+    if next < n {
+      r_globals[G_NEXTSEG] = n
+    }
+  } else {
+    base::get(r_src, r_globals, r_strpool, r_symtab, defs::NS_SEG, s, e)
+    if r_globals[defs::G_OK] == 1 {
+      base::fsym(r_src, r_globals, r_errmsg, "K_L20.off", "K_L20.len", s, e)
+    }
+    id = next
+    n = next + 1
+    if 65535 < n {
+      n = 65535
+    }
+    r_globals[G_NEXTSEG] = n
+    base::put(r_src, r_globals, r_strpool, r_symtab, r_errmsg, defs::NS_SEG, s, e, id)
+  }
+  rs = le
+  if 3 < nt {
+    rs = base::ts(r_toks, 3)
+  }
+  off = r_globals[defs::G_CDL]
+  if expr::srcx(r_src, rs, le) == 123 {
+    r_globals[defs::G_SEGOPEN] = 1
+    r_globals[G_SEGID] = id
+    r_globals[G_SEGSTART] = off
+    r_globals[defs::G_SEGLINE] = r_globals[defs::G_LINE]
+    r_globals[G_SEGNO] = r_globals[G_SEGNO] + 1
+    seg_chunk(r_src, r_globals, r_proofs, r_cdata, r_strpool, r_symtab, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, rs + 1, le)
+    return 0
+  }
+  var wit = 0
+  if 4 < nt {
+    if dirs::tok_is(r_src, r_toks, 3, "K_TYPES.off", "K_TYPES.len") == 1 {
+      wit = 1
+      rs = base::ts(r_toks, 4)
+    }
+  }
+  if expr::pre(r_src, rs, le, "K_HEX.off", "K_HEX.len") == 1 {
+    let ts = expr::trim_s(r_src, hex_after(r_src, r_globals, r_errmsg, rs, le), le)
+    let te = expr::trim_e(r_src, ts, le)
+    let q0 = expr::srcx(r_src, ts, te)
+    let tl = te - 1
+    let q1 = expr::srcx(r_src, tl, te)
+    let iq0 = q0 == 34
+    let iq1 = q1 == 34
+    let long = 1 < (te - ts)
+    if !((iq0 && iq1) && long) {
+      base::fq(r_src, r_globals, r_errmsg, "K_L226.off", "K_L226.len", ts, te)
+    }
+    n = put_hex(r_src, r_globals, r_cdata, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, ts + 1, tl)
+  } else {
+    n = ffi::put_string(r_src, r_globals, r_cdata, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, rs, le)
+  }
+  dirs::proof_push(r_globals, r_proofs, r_errmsg, 9, id, off, dirs::hw(n, wit))
+  return 0
+}
+
+# seg_msg(text): start a message `<text><current seg id>`
+fn seg_msg(r_globals: region i64, r_errmsg: region u8, p0: i64, p1: i64) -> i64 {
+  base::mbeg(r_globals, r_errmsg)
+  base::mstr(r_globals, r_errmsg, p0, p1)
+  base::mdec(r_globals, r_errmsg, r_globals[G_SEGID])
+  return 0
+}
+
+# seg_entry_name(s, e, le): fail unless [s, e) can name a new entry of the open data seg block
+# (`le` ends the chunk, for the message on a bad identifier)
+fn seg_entry_name(r_src: region u8, r_globals: region i64, r_strpool: region u8, r_symtab: region i64, r_errmsg: region u8, s: i64, e: i64, le: i64) -> i64 {
+  if dirs::is_ident(r_src, s, e) == 0 {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L227.off", "K_L227.len")
+    base::msrc(r_src, r_globals, r_errmsg, s, le)
+    base::mstr(r_globals, r_errmsg, "K_L228.off", "K_L228.len")
+    base::mdec(r_globals, r_errmsg, r_globals[G_SEGID])
+    base::mend(r_globals, r_errmsg)
+  }
+  if base::has(r_src, r_globals, r_strpool, r_symtab, defs::NS_RES, s, e) == 1 {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L229.off", "K_L229.len")
+    base::msrc(r_src, r_globals, r_errmsg, s, e)
+    base::mstr(r_globals, r_errmsg, "K_L76.off", "K_L76.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  let no = r_globals[G_SEGNO]
+  let rec = dirs::has_sfx(r_src, r_globals, r_strpool, r_symtab, s, e, "K_DOTSIZE.off", "K_DOTSIZE.len")
+  if (rec | base::has(r_src, r_globals, r_strpool, r_symtab, defs::NS_CONST, s, e)) == 1 {
+    base::fq(r_src, r_globals, r_errmsg, "K_L230.off", "K_L230.len", s, e)
+  }
+  let seen = base::get(r_src, r_globals, r_strpool, r_symtab, "NS_SEGENT", s, e)
+  if r_globals[defs::G_OK] == 1 {
+    if seen == no {
+      base::fq(r_src, r_globals, r_errmsg, "K_L230.off", "K_L230.len", s, e)
+    }
+  }
+  let ho = dirs::has_sfx(r_src, r_globals, r_strpool, r_symtab, s, e, "K_DOTOFF.off", "K_DOTOFF.len")
+  if (ho | dirs::has_sfx(r_src, r_globals, r_strpool, r_symtab, s, e, "K_DOTLEN.off", "K_DOTLEN.len")) == 1 {
+    base::fq(r_src, r_globals, r_errmsg, "K_L231.off", "K_L231.len", s, e)
+  }
+  base::put(r_src, r_globals, r_strpool, r_symtab, r_errmsg, "NS_SEGENT", s, e, no)
+  return 0
+}
+
+# seg_chunk(s, e): entries of an open data seg block; closes the block at `}`
+fn seg_chunk(r_src: region u8, r_globals: region i64, r_proofs: region i64, r_cdata: region u8, r_strpool: region u8, r_symtab: region i64, r_linkmeta: region u8, r_errmsg: region u8, r_export: region u8, r_pool: region u8, r_rawffi: region u8, s: i64, e: i64) -> i64 {
+  var p = 0
+  var ns = 0
+  var ne = 0
+  var off = 0
+  var n = 0
+  var q = 0
+  p = s
+  loop {
+    p = skip_sep(r_src, p, e, 1)
+    break if !(p < e)
+    let c = base::src(r_src, p)
+    if c == 125 {
+      let p1_x = p + 1
+      let t = expr::trim_s(r_src, p1_x, e)
+      if t < e {
+        let te = expr::trim_e(r_src, t, e)
+        seg_msg(r_globals, r_errmsg, "K_L232.off", "K_L232.len")
+        base::mstr(r_globals, r_errmsg, "K_L233.off", "K_L233.len")
+        base::msrc(r_src, r_globals, r_errmsg, t, te)
+        base::mputc(r_globals, r_errmsg, 39)
+        base::mend(r_globals, r_errmsg)
+      }
+      let start = r_globals[G_SEGSTART]
+      let len = r_globals[defs::G_CDL] - start
+      let id = r_globals[G_SEGID]
+      dirs::proof_push(r_globals, r_proofs, r_errmsg, 9, id, start, dirs::hw(len, 0))
+      r_globals[defs::G_SEGOPEN] = 0
+      return 0
+    }
+    if c == 123 {
+      seg_msg(r_globals, r_errmsg, "K_L234.off", "K_L234.len")
+      base::mstr(r_globals, r_errmsg, "K_L235.off", "K_L235.len")
+      base::mend(r_globals, r_errmsg)
+    }
+    ns = p
+    loop {
+      break if !(p < e)
+      break if base::isalnum(base::src(r_src, p)) == 0
+      p = p + 1
+    }
+    ne = p
+    seg_entry_name(r_src, r_globals, r_strpool, r_symtab, r_errmsg, ns, ne, e)
+    p = skip_sep(r_src, p, e, 0)
+    if !(expr::srcx(r_src, p, e) == 61) {
+      base::fq(r_src, r_globals, r_errmsg, "K_L236.off", "K_L236.len", ns, ne)
+    }
+    p = p + 1
+    p = skip_sep(r_src, p, e, 0)
+    let start2 = r_globals[G_SEGSTART]
+    off = r_globals[defs::G_CDL] - start2
+    if expr::pre(r_src, p, e, "K_HEX.off", "K_HEX.len") == 1 {
+      p = skip_sep(r_src, hex_after(r_src, r_globals, r_errmsg, p, e), e, 0)
+      q = scan_quote(r_src, r_globals, r_errmsg, p, e)
+      let is = p + 1
+      n = put_hex(r_src, r_globals, r_cdata, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, is, q - 1)
+    } else {
+      q = scan_quote(r_src, r_globals, r_errmsg, p, e)
+      n = ffi::put_string(r_src, r_globals, r_cdata, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, p, q)
+    }
+    p = q
+    r_globals[defs::G_V2] = off
+    dirs::put_sfx(r_src, r_globals, r_strpool, r_symtab, r_errmsg, ns, ne, "K_DOTOFF.off", "K_DOTOFF.len")
+    r_globals[defs::G_V2] = n
+    dirs::put_sfx(r_src, r_globals, r_strpool, r_symtab, r_errmsg, ns, ne, "K_DOTLEN.off", "K_DOTLEN.len")
+  }
+  return 0
+}
+
+# cd_u32(v): append the 4 bytes of `v` (little endian) to the constant data
+fn cd_u32(r_globals: region i64, r_cdata: region u8, v: i64) -> i64 {
+  dirs::cd_put(r_globals, r_cdata, v & 255)
+  dirs::cd_put(r_globals, r_cdata, (v >> 8) & 255)
+  dirs::cd_put(r_globals, r_cdata, (v >> 16) & 255)
+  dirs::cd_put(r_globals, r_cdata, (v >> 24) & 255)
+  return 0
+}
+
+# table_list(s, e, kind): the comma separated u32 depths (kind 0) or function ids (kind 1) of
+# [s, e) go to the constant data (a function may also be named by an earlier `export func` or
+# `import func`); returns the count
+fn table_list(r_src: region u8, r_globals: region i64, r_cdata: region u8, r_strpool: region u8, r_symtab: region i64, r_errmsg: region u8, s: i64, e: i64, kind: i64) -> i64 {
+  var p = 0
+  var q = 0
+  var d = 0
+  var cnt = 0
+  p = s
+  cnt = 0
+  loop {
+    q = base::find_ch(r_src, p, e, 44)
+    if q < 0 {
+      q = e
+    }
+    d = base::pu32(r_src, r_globals, p, q)
+    if r_globals[defs::G_OK] == 0 {
+      if kind == 0 {
+        base::fq(r_src, r_globals, r_errmsg, "K_L237.off", "K_L237.len", p, q)
+      }
+      d = base::get(r_src, r_globals, r_strpool, r_symtab, defs::NS_FNAME, p, q)
+      if r_globals[defs::G_OK] == 0 {
+        base::fq(r_src, r_globals, r_errmsg, "K_L238.off", "K_L238.len", p, q)
+      }
+    }
+    cd_u32(r_globals, r_cdata, d)
+    cnt = cnt + 1
+    break if !(q < e)
+    p = q + 1
+  }
+  return cnt
+}
+
+# dir_br_table(): `br_table <id> default=<u16> targets=<d0,d1,...>` (any order of the keys). The depths
+# are constant data; the BrTableSpec proof (rule 11) has the default depth as target, the data offset
+# as lo, and the count | id << 32 as hi/witness.
+fn dir_br_table(r_src: region u8, r_globals: region i64, r_proofs: region i64, r_cdata: region u8, r_strpool: region u8, r_symtab: region i64, r_toks: region i64, r_errmsg: region u8) -> i64 {
+  var nt = 0
+  var id = 0
+  var i = 0
+  var ks = 0
+  var ke = 0
+  var eq = 0
+  var vs = 0
+  var def = 0
+  var hasdef = 0
+  var tgs = 0
+  var tge = 0
+  var hastg = 0
+  var off = 0
+  var cnt = 0
+  var idv = 0
+  nt = r_globals[defs::G_NT]
+  if nt < 2 {
+    base::fail(r_globals, r_errmsg, "K_L239.off", "K_L239.len")
+  }
+  ks = base::ts(r_toks, 1)
+  ke = base::te(r_toks, 1)
+  idv = base::pu32(r_src, r_globals, ks, ke)
+  if r_globals[defs::G_OK] == 0 {
+    base::fq(r_src, r_globals, r_errmsg, "K_L240.off", "K_L240.len", ks, ke)
+  }
+  hasdef = 0
+  hastg = 0
+  i = 2
+  loop {
+    break if !(i < nt)
+    ks = base::ts(r_toks, i)
+    ke = base::te(r_toks, i)
+    eq = base::find_ch(r_src, ks, ke, 61)
+    if eq < 0 {
+      base::fq(r_src, r_globals, r_errmsg, "K_L241.off", "K_L241.len", ks, ke)
+    }
+    vs = eq + 1
+    if base::seq(r_src, ks, eq, "K_KDEFAULT.off", "K_KDEFAULT.len") == 1 {
+      def = base::pu16(r_src, r_globals, vs, ke)
+      if r_globals[defs::G_OK] == 0 {
+        base::fq(r_src, r_globals, r_errmsg, "K_L242.off", "K_L242.len", vs, ke)
+      }
+      hasdef = 1
+    } else {
+      if base::seq(r_src, ks, eq, "K_KTARGETS.off", "K_KTARGETS.len") == 1 {
+        tgs = vs
+        tge = ke
+        hastg = 1
+      } else {
+        base::fq(r_src, r_globals, r_errmsg, "K_L243.off", "K_L243.len", ks, eq)
+      }
+    }
+    i = i + 1
+  }
+  if hasdef == 0 {
+    base::fail(r_globals, r_errmsg, "K_L244.off", "K_L244.len")
+  }
+  if hastg == 0 {
+    base::fail(r_globals, r_errmsg, "K_L245.off", "K_L245.len")
+  }
+  off = r_globals[defs::G_CDL]
+  cnt = table_list(r_src, r_globals, r_cdata, r_strpool, r_symtab, r_errmsg, tgs, tge, 0)
+  dirs::proof_push(r_globals, r_proofs, r_errmsg, 11, def, off, dirs::hw(cnt, idv))
+  return 0
+}
+
+# dir_call_table(): `call_table <id> funcs=<f0,f1,...>` (function ids or names); CallTableSpec is
+# rule 12
+fn dir_call_table(r_src: region u8, r_globals: region i64, r_proofs: region i64, r_cdata: region u8, r_strpool: region u8, r_symtab: region i64, r_toks: region i64, r_errmsg: region u8) -> i64 {
+  var nt = 0
+  var id = 0
+  var i = 0
+  var ks = 0
+  var ke = 0
+  var eq = 0
+  var vs = 0
+  var hasf = 0
+  var fs = 0
+  var fe = 0
+  var off = 0
+  var cnt = 0
+  nt = r_globals[defs::G_NT]
+  if nt < 2 {
+    base::fail(r_globals, r_errmsg, "K_L246.off", "K_L246.len")
+  }
+  ks = base::ts(r_toks, 1)
+  ke = base::te(r_toks, 1)
+  id = base::pu16(r_src, r_globals, ks, ke)
+  if r_globals[defs::G_OK] == 0 {
+    base::fq(r_src, r_globals, r_errmsg, "K_L247.off", "K_L247.len", ks, ke)
+  }
+  hasf = 0
+  i = 2
+  loop {
+    break if !(i < nt)
+    ks = base::ts(r_toks, i)
+    ke = base::te(r_toks, i)
+    eq = base::find_ch(r_src, ks, ke, 61)
+    if eq < 0 {
+      base::fq(r_src, r_globals, r_errmsg, "K_L248.off", "K_L248.len", ks, ke)
+    }
+    vs = eq + 1
+    if base::seq(r_src, ks, eq, "K_KFUNCS.off", "K_KFUNCS.len") == 1 {
+      fs = vs
+      fe = ke
+      hasf = 1
+    } else {
+      base::fq(r_src, r_globals, r_errmsg, "K_L249.off", "K_L249.len", ks, eq)
+    }
+    i = i + 1
+  }
+  if hasf == 0 {
+    base::fail(r_globals, r_errmsg, "K_L250.off", "K_L250.len")
+  }
+  off = r_globals[defs::G_CDL]
+  cnt = table_list(r_src, r_globals, r_cdata, r_strpool, r_symtab, r_errmsg, fs, fe, 1)
+  dirs::proof_push(r_globals, r_proofs, r_errmsg, 12, id, off, dirs::hw(cnt, 0))
+  return 0
+}
+
+# is_none_txt(s, e): 1 for `none` or `None`
+fn is_none_txt(r_src: region u8, s: i64, e: i64) -> i64 {
+  let a = base::seq(r_src, s, e, "K_NONE.off", "K_NONE.len")
+  return a | base::seq(r_src, s, e, "K_NONEU.off", "K_NONEU.len")
+}
+
+# rstate(s, e): region state (number or owned / leased / moved)
+fn rstate(r_src: region u8, r_globals: region i64, r_strpool: region u8, r_symtab: region i64, r_errmsg: region u8, s: i64, e: i64) -> i64 {
+  let v = base::pu64auto(r_src, r_globals, s, e)
+  if r_globals[defs::G_OK] == 1 {
+    if defs::U32MAX <u v {
+      base::fq(r_src, r_globals, r_errmsg, "K_L261.off", "K_L261.len", s, e)
+    }
+    return v
+  }
+  let st = base::get(r_src, r_globals, r_strpool, r_symtab, "NS_STATE", s, e)
+  if r_globals[defs::G_OK] == 0 {
+    base::fq(r_src, r_globals, r_errmsg, "K_L262.off", "K_L262.len", s, e)
+  }
+  return st
+}
+
+# valid_elem(v): 1 for an element type code (1, 2, 3, 5)
+fn valid_elem(v: i64) -> i64 {
+  let a = v == 1
+  let b = v == 2
+  let c = v == 3
+  let d = v == 5
+  let x = a || b
+  if x || (c || d) {
+    return 1
+  }
+  return 0
+}
+
+# record_sig(target, lo, hi, wit): remember a well-formed FuncSig for parameter lanes
+fn record_sig(r_funsigs: region i64, target: i64, lo: i64, hi: i64, wit: i64) -> i64 {
+  var i = 0
+  if 4 <u lo {
+    return 0
+  }
+  if !((hi >> (lo << 2)) == 0) {
+    return 0
+  }
+  i = 0
+  loop {
+    break if i == lo
+    if valid_elem((hi >> (i << 2)) & 15) == 0 {
+      return 0
+    }
+    i = i + 1
+  }
+  if !(wit == 0) {
+    if 255 <u wit {
+      return 0
+    }
+    if valid_elem(wit) == 0 {
+      return 0
+    }
+  }
+  let a1 = lo + 1
+  r_funsigs[target] = a1 | (hi << 8)
+  return 0
+}
+
+# kv_val(t): start of the value of key=value token `t`
+fn kv_val(r_src: region u8, r_toks: region i64, t: i64) -> i64 {
+  let s = base::ts(r_toks, t)
+  return base::find_ch(r_src, s, base::te(r_toks, t), 61) + 1
+}
+
+# proof_target(rule, t): target of a proof (u16, segment name or function name)
+fn proof_target(r_src: region u8, r_globals: region i64, r_strpool: region u8, r_symtab: region i64, r_toks: region i64, r_errmsg: region u8, rule: i64, t: i64) -> i64 {
+  var s = 0
+  var e = 0
+  s = kv_val(r_src, r_toks, t)
+  e = base::te(r_toks, t)
+  let n = base::pu16(r_src, r_globals, s, e)
+  if r_globals[defs::G_OK] == 1 {
+    return n
+  }
+  let r9 = rule == 9
+  if r9 || (rule == 10) {
+    let sv = base::get(r_src, r_globals, r_strpool, r_symtab, defs::NS_SEG, s, e)
+    if r_globals[defs::G_OK] == 0 {
+      base::fq(r_src, r_globals, r_errmsg, "K_L269.off", "K_L269.len", s, e)
+    }
+    return sv
+  }
+  let r5 = rule == 5
+  let r8 = rule == 8
+  let r14 = rule == 14
+  let fn_x = ((r5 || r8) || r14) || (rule == 15)
+  if fn_x {
+    let fv = base::get(r_src, r_globals, r_strpool, r_symtab, defs::NS_FNAME, s, e)
+    if r_globals[defs::G_OK] == 0 {
+      base::fq(r_src, r_globals, r_errmsg, "K_L269.off", "K_L269.len", s, e)
+    }
+    return fv
+  }
+  base::fq(r_src, r_globals, r_errmsg, "K_L269.off", "K_L269.len", s, e)
+  return 0
+}
+
+# proof_hi(rule, t): bound_hi of a proof
+fn proof_hi(r_src: region u8, r_globals: region i64, r_strpool: region u8, r_symtab: region i64, r_toks: region i64, r_errmsg: region u8, rule: i64, t: i64) -> i64 {
+  var s = 0
+  var e = 0
+  var i = 0
+  var st = 0
+  var pk = 0
+  var n = 0
+  s = kv_val(r_src, r_toks, t)
+  e = base::te(r_toks, t)
+  let v = base::pu64auto(r_src, r_globals, s, e)
+  if r_globals[defs::G_OK] == 1 {
+    if defs::U32MAX <u v {
+      base::fq(r_src, r_globals, r_errmsg, "K_L270.off", "K_L270.len", s, e)
+    }
+    return v
+  }
+  if !(rule == 5) {
+    return dirs::u32auto(r_src, r_globals, r_strpool, r_symtab, r_errmsg, s, e, 2)
+  }
+  if base::seq(r_src, s, e, "K_NONE.off", "K_NONE.len") == 1 {
+    return 0
+  }
+  pk = 0
+  n = 0
+  st = s
+  i = s
+  loop {
+    let at = i == e
+    if at || (expr::srcx(r_src, i, e) == 44) {
+      if 3 < n {
+        base::fq(r_src, r_globals, r_errmsg, "K_L271.off", "K_L271.len", s, e)
+      }
+      let ps = expr::trim_s(r_src, st, i)
+      let el = dirs::elem(r_src, r_globals, r_strpool, r_symtab, r_errmsg, ps, expr::trim_e(r_src, ps, i), 0)
+      pk = pk | (el << (n << 2))
+      n = n + 1
+      st = i + 1
+    }
+    break if at
+    i = i + 1
+  }
+  return pk
+}
+
+# proof_wit(rule, t): witness of a proof
+fn proof_wit(r_src: region u8, r_globals: region i64, r_strpool: region u8, r_symtab: region i64, r_toks: region i64, r_errmsg: region u8, rule: i64, t: i64) -> i64 {
+  var s = 0
+  var e = 0
+  var c = 0
+  s = kv_val(r_src, r_toks, t)
+  e = base::te(r_toks, t)
+  let v = base::pu64auto(r_src, r_globals, s, e)
+  if r_globals[defs::G_OK] == 1 {
+    if defs::U32MAX <u v {
+      base::fq(r_src, r_globals, r_errmsg, "K_L272.off", "K_L272.len", s, e)
+    }
+    return v
+  }
+  if base::seq(r_src, s, e, "K_VOID.off", "K_VOID.len") == 1 {
+    return 0
+  }
+  if rule == 5 {
+    return dirs::elem(r_src, r_globals, r_strpool, r_symtab, r_errmsg, s, e, 0)
+  }
+  c = base::find_ch(r_src, s, e, 58)
+  if (-1) < c {
+    let el2 = dirs::elem(r_src, r_globals, r_strpool, r_symtab, r_errmsg, s, c, 1)
+    let c1 = c + 1
+    let role = base::get(r_src, r_globals, r_strpool, r_symtab, "NS_ROLE", c1, e)
+    if r_globals[defs::G_OK] == 0 {
+      base::fq(r_src, r_globals, r_errmsg, "K_L273.off", "K_L273.len", c1, e)
+    }
+    return el2 | (role << 8)
+  }
+  let l = base::get(r_src, r_globals, r_strpool, r_symtab, defs::NS_LANE, s, e)
+  if r_globals[defs::G_OK] == 0 {
+    base::fq(r_src, r_globals, r_errmsg, "K_L46.off", "K_L46.len", s, e)
+  }
+  return l
+}
+
+# fre_push(slot, hi_t, wit_t): one FuncRegionEffect proof (target in G_V2)
+fn fre_push(r_src: region u8, r_globals: region i64, r_proofs: region i64, r_strpool: region u8, r_symtab: region i64, r_toks: region i64, r_errmsg: region u8, slot: i64, hi_t: i64, wit_t: i64) -> i64 {
+  var h = 0
+  var w = 0
+  var s = 0
+  var e = 0
+  if hi_t == (-2) {
+    return 0
+  }
+  let none = slot == defs::SENT
+  h = 0
+  if (-1) < hi_t {
+    s = kv_val(r_src, r_toks, hi_t)
+    e = base::te(r_toks, hi_t)
+    h = rstate(r_src, r_globals, r_strpool, r_symtab, r_errmsg, s, e)
+  } else {
+    if !none {
+      base::fail(r_globals, r_errmsg, "K_L274.off", "K_L274.len")
+    }
+  }
+  w = 0
+  if (-1) < wit_t {
+    s = kv_val(r_src, r_toks, wit_t)
+    e = base::te(r_toks, wit_t)
+    w = rstate(r_src, r_globals, r_strpool, r_symtab, r_errmsg, s, e)
+  } else {
+    if !none {
+      base::fail(r_globals, r_errmsg, "K_L275.off", "K_L275.len")
+    }
+  }
+  let tg = r_globals[defs::G_V2]
+  dirs::proof_push(r_globals, r_proofs, r_errmsg, 8, tg, slot, dirs::hw(h, w))
+  return 0
+}
+
+# slot_ep(s, e): slot endpoint (number or constant expression, fits in u32)
+fn slot_ep(r_src: region u8, r_globals: region i64, r_strpool: region u8, r_symtab: region i64, r_errmsg: region u8, s: i64, e: i64) -> i64 {
+  return dirs::u32auto(r_src, r_globals, r_strpool, r_symtab, r_errmsg, s, e, 1)
+}
+
+# find_dots(s, e): index of the first `..` in [s, e), or -1
+fn find_dots(r_src: region u8, s: i64, e: i64) -> i64 {
+  var i = 0
+  i = s
+  loop {
+    let i1 = i + 1
+    break if !(i1 < e)
+    let c = base::src(r_src, i)
+    let c1 = base::src(r_src, i1)
+    let a = c == 46
+    if a && (c1 == 46) {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
