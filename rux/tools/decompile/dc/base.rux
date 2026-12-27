@@ -1,0 +1,630 @@
+# rux/tools/decompile/dc/base.rux: the input bytes, output buffers, errors, big numbers and f64 printer of decompile.rux.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+const OUT_CAP = 65536
+const BL = 40
+# globals (region 2)
+const G_OUTL = 0
+const G_K = 18
+const G_ND = 19
+const G_INCL = 20
+# big numbers (region 3): limb offsets
+const B_M = 0
+const B_MI = 40
+const B_PL = 80
+const B_SC = 120
+const B_S2 = 160
+const B_S4 = 200
+const B_S8 = 240
+const B_T = 280
+
+data d0 {
+  M_I64MIN = "9223372036854775808"
+  M_ERR = "ERR "
+  M_NOTPORT = "NOT PORTED: "
+  M_NAN = "NaN"
+  M_INF = "inf"
+  M_ZERO = "0.0"
+  M_ZEROPT = "0."
+  M_PTZERO = ".0"
+}
+
+# b8(off): the byte at `off`
+fn b8(r_in: region u8, o: i64) -> i64 {
+  return i64(r_in[o])
+}
+
+# b16(off): little-endian u16 at `off`
+fn b16(r_in: region u8, o: i64) -> i64 {
+  let lo = b8(r_in, o)
+  let hi = b8(r_in, o + 1)
+  return lo | (hi << 8)
+}
+
+# b32(off): little-endian u32 at `off`
+fn b32(r_in: region u8, o: i64) -> i64 {
+  let lo = b16(r_in, o)
+  let hi = b16(r_in, o + 2)
+  return lo | (hi << 16)
+}
+
+# flushfd(fd): write the output buffer to `fd`, retrying partial writes, and empty it
+fn flushfd(r_out: region u8, r_g: region i64, fd: i64) -> i64 {
+  let p = r_g[G_OUTL]
+  var o = 0
+  loop {
+    break if !(o < p)
+    let n = p - o
+    let w = sys_write(fd, r_out, o, n)
+    if w < 1 {
+      sys_exit(3)
+    }
+    o = o + w
+  }
+  r_g[G_OUTL] = 0
+  return 0
+}
+
+# putc(c): append one byte to the output buffer, writing it to stdout when full
+fn putc(r_out: region u8, r_g: region i64, c: i64) -> i64 {
+  var p = r_g[G_OUTL]
+  if p == OUT_CAP {
+    flushfd(r_out, r_g, 1)
+    p = 0
+  }
+  r_out[p] = truncate_u8(c)
+  r_g[G_OUTL] = p + 1
+  return 0
+}
+
+# puts(off, len): append `len` bytes of constant data from `off`
+fn puts(r_out: region u8, r_g: region i64, off: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < n)
+    putc(r_out, r_g, i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# putin(off, len): append `len` bytes of the input image from `off`
+fn putin(r_in: region u8, r_out: region u8, r_g: region i64, off: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < n)
+    let c = b8(r_in, off + i)
+    putc(r_out, r_g, c)
+    i = i + 1
+  }
+  return 0
+}
+
+# dec(v): v >= 0 in decimal
+fn dec(r_out: region u8, r_g: region i64, v: i64) -> i64 {
+  var p = 1
+  var q = v / 10
+  loop {
+    break if q < p
+    p = p * 10
+  }
+  loop {
+    break if p < 1
+    let x = v / p
+    let d = x % 10
+    let ch = d + 48
+    putc(r_out, r_g, ch)
+    p = p / 10
+  }
+  return 0
+}
+
+# decs(v): v as a signed decimal
+fn decs(r_out: region u8, r_g: region i64, v: i64) -> i64 {
+  if v < 0 {
+    putc(r_out, r_g, 45)
+    let m = v * -1
+    if m < 0 {
+      puts(r_out, r_g, "M_I64MIN.off", "M_I64MIN.len")
+    } else {
+      dec(r_out, r_g, m)
+    }
+  } else {
+    dec(r_out, r_g, v)
+  }
+  return 0
+}
+
+# hexin(off, len): input bytes [off, off+len) as lowercase hex
+fn hexin(r_in: region u8, r_out: region u8, r_g: region i64, off: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < n)
+    let c = b8(r_in, off + i)
+    let hi = c >> 4
+    let lo = c & 15
+    putc(r_out, r_g, i64(d0[K_HEX.off + hi]))
+    putc(r_out, r_g, i64(d0[K_HEX.off + lo]))
+    i = i + 1
+  }
+  return 0
+}
+
+# name(table, idx, w): the name of record `idx` of a name table with `w`-byte records
+fn name(r_out: region u8, r_g: region i64, tab: i64, idx: i64, w: i64) -> i64 {
+  let rb = idx * w
+  let ra = tab + rb
+  let nl = i64(d0[ra])
+  let pa = ra + 1
+  puts(r_out, r_g, pa, nl)
+  return 0
+}
+
+# err(off, len): print `ERR <text>` on stdout and exit 1
+fn err(r_out: region u8, r_g: region i64, o: i64, n: i64) -> i64 {
+  r_g[G_OUTL] = 0
+  puts(r_out, r_g, "M_ERR.off", "M_ERR.len")
+  puts(r_out, r_g, o, n)
+  putc(r_out, r_g, 10)
+  flushfd(r_out, r_g, 1)
+  sys_exit(1)
+  return 0
+}
+
+# notport(off, len): print `NOT PORTED: <text>` on stderr, nothing on stdout, and exit 2
+fn notport(r_out: region u8, r_g: region i64, o: i64, n: i64) -> i64 {
+  r_g[G_OUTL] = 0
+  puts(r_out, r_g, "M_NOTPORT.off", "M_NOTPORT.len")
+  puts(r_out, r_g, o, n)
+  putc(r_out, r_g, 10)
+  flushfd(r_out, r_g, 2)
+  sys_exit(2)
+  return 0
+}
+
+# bzero(a): a = 0
+fn bzero(r_big: region i64, a: i64) -> i64 {
+  var i = 0
+  loop {
+    break if i == BL
+    r_big[a + i] = 0
+    i = i + 1
+  }
+  return 0
+}
+
+# bset(a, v): a = v (v >= 0)
+fn bset(r_big: region i64, a: i64, v: i64) -> i64 {
+  bzero(r_big, a)
+  let lo = v & 4294967295
+  r_big[a] = lo
+  let hi = v >> 32
+  r_big[a + 1] = hi
+  return 0
+}
+
+# bcopy(d, s): d = s
+fn bcopy(r_big: region i64, d: i64, s: i64) -> i64 {
+  var i = 0
+  loop {
+    break if i == BL
+    let v = r_big[s + i]
+    r_big[d + i] = v
+    i = i + 1
+  }
+  return 0
+}
+
+# bmuls(a, m): a = a * m (0 < m < 2^30)
+fn bmuls(r_big: region i64, a: i64, m: i64) -> i64 {
+  var i = 0
+  var c = 0
+  loop {
+    break if i == BL
+    let ix = a + i
+    let v = r_big[ix]
+    let p = v * m
+    let t = p + c
+    let lo = t & 4294967295
+    r_big[ix] = lo
+    c = t >> 32
+    i = i + 1
+  }
+  return 0
+}
+
+# bshl(a, n): a = a * 2^n (n >= 0)
+fn bshl(r_big: region i64, a: i64, n: i64) -> i64 {
+  let q = n >> 5
+  let r = n & 31
+  let rs = 32 - r
+  var i = BL - 1
+  var hi = 0
+  var lo = 0
+  loop {
+    break if i < 0
+    let src = i - q
+    hi = 0
+    lo = 0
+    if -1 < src {
+      hi = r_big[a + src]
+    }
+    let ls = src - 1
+    if -1 < ls {
+      lo = r_big[a + ls]
+    }
+    let h2 = hi << r
+    let l2 = lo >> rs
+    let orv = h2 | l2
+    let nv = orv & 4294967295
+    r_big[a + i] = nv
+    i = i - 1
+  }
+  return 0
+}
+
+# bp10(a, n): a = a * 10^n (n >= 0)
+fn bp10(r_big: region i64, a: i64, nn: i64) -> i64 {
+  var n = nn + 0
+  var m = 0
+  loop {
+    break if n < 9
+    bmuls(r_big, a, 1000000000)
+    n = n - 9
+  }
+  m = 1
+  loop {
+    break if n < 1
+    m = m * 10
+    n = n - 1
+  }
+  bmuls(r_big, a, m)
+  return 0
+}
+
+# badd(d, a, b): d = a + b
+fn badd(r_big: region i64, d: i64, a: i64, b: i64) -> i64 {
+  var i = 0
+  var c = 0
+  loop {
+    break if i == BL
+    let av = r_big[a + i]
+    let bv = r_big[b + i]
+    let s0 = av + bv
+    let s = s0 + c
+    let lo = s & 4294967295
+    r_big[d + i] = lo
+    c = s >> 32
+    i = i + 1
+  }
+  return 0
+}
+
+# bsub(a, b): a = a - b (a >= b)
+fn bsub(r_big: region i64, a: i64, b: i64) -> i64 {
+  var i = 0
+  var c = 0
+  var dd = 0
+  loop {
+    break if i == BL
+    let av = r_big[a + i]
+    let bv = r_big[b + i]
+    let dv = av - bv
+    dd = dv - c
+    c = 0
+    if dd < 0 {
+      dd = dd + 4294967296
+      c = 1
+    }
+    r_big[a + i] = dd
+    i = i + 1
+  }
+  return 0
+}
+
+# bcmp(a, b): -1, 0 or 1 as a <, =, > b
+fn bcmp(r_big: region i64, a: i64, b: i64) -> i64 {
+  var i = BL - 1
+  loop {
+    break if i < 0
+    let av = r_big[a + i]
+    let bv = r_big[b + i]
+    if bv < av {
+      return 1
+    }
+    if av < bv {
+      return -1
+    }
+    i = i - 1
+  }
+  return 0
+}
+
+# blt(a, b): Dragon's `a.cmp(&b) < rounding`: a <= b when the interval is inclusive, else a < b
+fn blt(r_g: region i64, r_big: region i64, a: i64, b: i64) -> i64 {
+  var r = 0
+  let c = bcmp(r_big, a, b)
+  let incl = r_g[G_INCL]
+  let neg = c < 0
+  let eq = c == 0
+  let i1 = incl == 1
+  let eqi = eq && i1
+  let yes = neg || eqi
+  if yes {
+    r = 1
+  }
+  return r
+}
+
+# bitlen(x): the number of bits of x > 0
+fn bitlen(x: i64) -> i64 {
+  var n = 0
+  var v = x + 0
+  loop {
+    break if v == 0
+    n = n + 1
+    v = v >> 1
+  }
+  return n
+}
+
+# dragon(bits): the shortest digits of the finite f64 `bits` > 0 (format_shortest of Rust's
+# flt2dec Dragon4): region 4 [0, G_ND) holds the digits d1 d2 ... and G_K the exponent k, the value
+# being 0.d1d2... * 10^k
+fn dragon(r_g: region i64, r_big: region i64, r_dig: region u8, bits: i64) -> i64 {
+  var mant = 0
+  var expo = 0
+  var minus = 0
+  var plus = 0
+  var k = 0
+  var n = 0
+  var d = 0
+  var down = 0
+  var up = 0
+  var i = 0
+  let c48 = u8(48)
+  let c49 = u8(49)
+  let ex0 = bits >> 52
+  let ex = ex0 & 2047
+  let fr = bits & 4503599627370495
+  let sub = ex == 0
+  minus = 1
+  plus = 1
+  if sub {
+    mant = fr << 1
+    expo = -1075
+    r_g[G_INCL] = 1
+  } else {
+    let im = fr | 4503599627370496
+    let odd = im & 1
+    let even = odd == 0
+    let ev = i64(even)
+    r_g[G_INCL] = ev
+    let iexp = ex - 1075
+    let pow2 = fr == 0
+    if pow2 {
+      mant = im << 2
+      plus = 2
+      expo = iexp - 2
+    } else {
+      mant = im << 1
+      expo = iexp - 1
+    }
+  }
+  # k = estimate_scaling_factor(mant + plus, exp)
+  let hi = mant + plus
+  let hm = hi - 1
+  let nb = bitlen(hm)
+  let ne = nb + expo
+  let kp = ne * 1292913986
+  k = kp >>s 32
+  bset(r_big, B_M, mant)
+  bset(r_big, B_MI, minus)
+  bset(r_big, B_PL, plus)
+  bset(r_big, B_SC, 1)
+  if expo < 0 {
+    let ne2 = 0 - expo
+    bshl(r_big, B_SC, ne2)
+  } else {
+    bshl(r_big, B_M, expo)
+    bshl(r_big, B_MI, expo)
+    bshl(r_big, B_PL, expo)
+  }
+  if k < 0 {
+    let nk = 0 - k
+    bp10(r_big, B_M, nk)
+    bp10(r_big, B_MI, nk)
+    bp10(r_big, B_PL, nk)
+  } else {
+    bp10(r_big, B_SC, k)
+  }
+  badd(r_big, B_T, B_M, B_PL)
+  let fix = blt(r_g, r_big, B_SC, B_T)
+  if fix == 1 {
+    k = k + 1
+  } else {
+    bmuls(r_big, B_M, 10)
+    bmuls(r_big, B_MI, 10)
+    bmuls(r_big, B_PL, 10)
+  }
+  bcopy(r_big, B_S2, B_SC)
+  bshl(r_big, B_S2, 1)
+  bcopy(r_big, B_S4, B_SC)
+  bshl(r_big, B_S4, 2)
+  bcopy(r_big, B_S8, B_SC)
+  bshl(r_big, B_S8, 3)
+  loop {
+    d = 0
+    let c8 = bcmp(r_big, B_M, B_S8)
+    let g8 = -1 < c8
+    if g8 {
+      bsub(r_big, B_M, B_S8)
+      d = d + 8
+    }
+    let c4 = bcmp(r_big, B_M, B_S4)
+    let g4 = -1 < c4
+    if g4 {
+      bsub(r_big, B_M, B_S4)
+      d = d + 4
+    }
+    let c2 = bcmp(r_big, B_M, B_S2)
+    let g2 = -1 < c2
+    if g2 {
+      bsub(r_big, B_M, B_S2)
+      d = d + 2
+    }
+    let c1 = bcmp(r_big, B_M, B_SC)
+    let g1 = -1 < c1
+    if g1 {
+      bsub(r_big, B_M, B_SC)
+      d = d + 1
+    }
+    let dch = d + 48
+    let dcb = truncate_u8(dch)
+    r_dig[n] = dcb
+    n = n + 1
+    down = blt(r_g, r_big, B_M, B_MI)
+    badd(r_big, B_T, B_M, B_PL)
+    up = blt(r_g, r_big, B_SC, B_T)
+    let any = down | up
+    break if any == 1
+    bmuls(r_big, B_M, 10)
+    bmuls(r_big, B_MI, 10)
+    bmuls(r_big, B_PL, 10)
+  }
+  # round up when stopped in the middle: up && (!down || 2 * mant >= scale)
+  if up == 1 {
+    bshl(r_big, B_M, 1)
+    let c2m = bcmp(r_big, B_M, B_SC)
+    let half = -1 < c2m
+    let nodown = down == 0
+    let go = nodown || half
+    if go {
+      # rposition of a digit other than '9'
+      i = n - 1
+      loop {
+        break if i < 0
+        let dv = i64(r_dig[i])
+        break if dv < 57
+        i = i - 1
+      }
+      if i < 0 {
+        r_dig[0] = c49
+        i = 1
+        loop {
+          break if !(i < n)
+          r_dig[i] = c48
+          i = i + 1
+        }
+        r_dig[n] = c48
+        n = n + 1
+        k = k + 1
+      } else {
+        let ov = i64(r_dig[i])
+        let nv = ov + 1
+        r_dig[i] = truncate_u8(nv)
+        i = i + 1
+        loop {
+          break if !(i < n)
+          r_dig[i] = c48
+          i = i + 1
+        }
+      }
+    }
+  }
+  r_g[G_ND] = n
+  r_g[G_K] = k
+  return 0
+}
+
+# digits(from, to): digits [from, to) of region 4
+fn digits(r_out: region u8, r_g: region i64, r_dig: region u8, from: i64, to: i64) -> i64 {
+  var i = from + 0
+  loop {
+    break if !(i < to)
+    let v = i64(r_dig[i])
+    putc(r_out, r_g, v)
+    i = i + 1
+  }
+  return 0
+}
+
+# zeros(n): n zeros
+fn zeros(r_out: region u8, r_g: region i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < n)
+    putc(r_out, r_g, 48)
+    i = i + 1
+  }
+  return 0
+}
+
+# fdebug(bits): the f64 `bits` as Rust's `{:?}`
+fn fdebug(r_out: region u8, r_g: region i64, r_big: region i64, r_dig: region u8, bits: i64) -> i64 {
+  let ex0 = bits >> 52
+  let ex = ex0 & 2047
+  let fr = bits & 4503599627370495
+  let neg = bits < 0
+  let special = ex == 2047
+  if special {
+    let nan = 0 < fr
+    if nan {
+      puts(r_out, r_g, "M_NAN.off", "M_NAN.len")
+      return 0
+    }
+    if neg {
+      putc(r_out, r_g, 45)
+    }
+    puts(r_out, r_g, "M_INF.off", "M_INF.len")
+    return 0
+  }
+  if neg {
+    putc(r_out, r_g, 45)
+  }
+  let ab = bits & 9223372036854775807
+  let zero = ab == 0
+  if zero {
+    puts(r_out, r_g, "M_ZERO.off", "M_ZERO.len")
+    return 0
+  }
+  dragon(r_g, r_big, r_dig, ab)
+  let n = r_g[G_ND]
+  let k = r_g[G_K]
+  let tiny = ab < 4547007122018943789
+  let huge = 4846369599423283199 < ab
+  let expo = tiny || huge
+  if expo {
+    digits(r_out, r_g, r_dig, 0, 1)
+    let more = 1 < n
+    if more {
+      putc(r_out, r_g, 46)
+      digits(r_out, r_g, r_dig, 1, n)
+    }
+    putc(r_out, r_g, 101)
+    let e = k - 1
+    decs(r_out, r_g, e)
+    return 0
+  }
+  let kle = k < 1
+  if kle {
+    puts(r_out, r_g, "M_ZEROPT.off", "M_ZEROPT.len")
+    let nz = 0 - k
+    zeros(r_out, r_g, nz)
+    digits(r_out, r_g, r_dig, 0, n)
+    return 0
+  }
+  let split = k < n
+  if split {
+    digits(r_out, r_g, r_dig, 0, k)
+    putc(r_out, r_g, 46)
+    digits(r_out, r_g, r_dig, k, n)
+    return 0
+  }
+  digits(r_out, r_g, r_dig, 0, n)
+  let tz = k - n
+  zeros(r_out, r_g, tz)
+  puts(r_out, r_g, "M_PTZERO.off", "M_PTZERO.len")
+  return 0
+}
