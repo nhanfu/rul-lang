@@ -72,7 +72,7 @@ python3 gen_data.py 8388608 # regenerate data/arena_0.bin
 cc -O3 -march=native -o bench_intrinsics main.c
 ./bench_intrinsics data/arena_0.bin 7
 
-RUL=../../target/release/rul # or any `rul` binary on PATH
+RUL=../../../target/release/rul # or any `rul` binary on PATH
 $RUL check main.rul
 $RUL autotune main.rul # per-policy in-memory ExecNs
 $RUL build main.rul # native ELF64 (Linux) or Mach-O 64 (macOS)

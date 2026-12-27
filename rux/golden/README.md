@@ -59,7 +59,7 @@ its golden was rebuilt from the Rust oracle. `reader/cases.txt` row `asm/rux/asm
 the sha256 of the Rust reader dump of the new image; the old sha was reproduced first with the same
 dumper (`rust_dump` of `tests/selfhost_rl_reader.rs`, scratch crate), so only that row moved.
 `asm/SHA256SUMS` and `reader/SHA256SUMS` were regenerated and diffed: only these lines changed.
-The corpus entries for the 11 arena programs (`RUL50-01`..`10`, `perf/c-vs-rul/main.rul`) are
+The corpus entries for the 11 arena programs (`RUL50-01`..`10`, `tools/perf/c-vs-rul/main.rul`) are
 unchanged; they now assemble to the golden images. No `x64/` entry changed: `x64` and `vfy` still
 stop at arenas (`unsupported`), as before. Adding the new test files shifts the corpus index that
 `regen.sh` uses for mutation seeds, so a later full `regen.sh` run will change mutant images
@@ -87,7 +87,7 @@ argument; no other entry changed. Stderr is unchanged for all of them.
 | `tools/bench/rul50/ref/RUL50-08.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 300.04166377354994 |
 | `tools/bench/rul50/ref/RUL50-09.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 608 |
 | `tools/bench/rul50/ref/RUL50-10.rul` | `arena/a8.bin` | 64 -> 0 | 0 -> 8 bytes, f64 305 |
-| `perf/c-vs-rul/main.rul` | `arena/a8M.bin` | 64 -> 0 | 0 -> 8 bytes, f64 94371840000 |
+| `tools/perf/c-vs-rul/main.rul` | `arena/a8M.bin` | 64 -> 0 | 0 -> 8 bytes, f64 94371840000 |
 
 The `.rl` images, `vfy` verdicts and `asm` goldens are unchanged. `x64/cases.txt` has the new
 argument column for these 11 lines. The `arena/` inputs are created at check time (`mkarena.sh`,

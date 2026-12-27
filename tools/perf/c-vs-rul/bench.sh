@@ -12,7 +12,7 @@
 # Portable across stock macOS /bin/bash 3.2 and Linux Bash 4/5 (no `declare -A`).
 set -euo pipefail
 cd "$(dirname "$0")"
-REPO_ROOT="$(cd ../.. && pwd)"
+REPO_ROOT="$(cd ../../.. && pwd)"
 
 N="${1:-8388608}"
 C_ITERS="${2:-7}"

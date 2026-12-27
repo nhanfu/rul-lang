@@ -1,8 +1,8 @@
 # Port group B: the last four Rul sources outside rux/tests
 
 Branch rux-port-rest. The four sources are not under rux/: desktop_core.rul is in
-examples/desktop_host/rul_core, csv_kernel.rul in perf/v0_7_exit, http_kv_server.rul in
-perf/v0_8_exit, sqlite_service.rul in perf/v0_9_exit. Each is ported with the same pattern as the
+examples/desktop_host/rul_core, csv_kernel.rul in tools/perf/v0_7_exit, http_kv_server.rul in
+tools/perf/v0_8_exit, sqlite_service.rul in tools/perf/v0_9_exit. Each is ported with the same pattern as the
 earlier ports (8c3ec3b, 8c9231a, 169de84): a .rux replaces the .rul (git rm of the .rul), and the
 native binary of the .rux is compared with the output of the program before the port.
 
@@ -37,7 +37,7 @@ What the x64 code does now (rux/x64.rux):
   as the destination: `minsd(a, b) = a < b ? a : b`, which is tr::fmin(a, b) of tier2.rux and
   tier0.rux exactly, and the same for max.
 
-Port: perf/v0_7_exit/csv_kernel.rux. Rux needs an entry fn or an export fn in a file of kernel fns
+Port: tools/perf/v0_7_exit/csv_kernel.rux. Rux needs an entry fn or an export fn in a file of kernel fns
 (rux.rux K_S541), and `export kernel fn` is not a form. So the three kernels are `kernel fn`s named
 csv::active_rev_col, csv::min_price_col, csv::max_price_col, and the three exported names
 (csv::active_rev, csv::min_price, csv::max_price) are `export fn`s that call them, with the region
@@ -120,9 +120,9 @@ check_x64 291/0 (fixpoint ok); check_vfy corpus 217/0, mutants 684/0; check_cli 
 
 ## http_kv_server (D-B3): ported, check green for workers=1
 
-Status: `perf/v0_8_exit/http_kv_server.rux` is written and compiles; `rux/check_http_kv_server.sh`
+Status: `tools/perf/v0_8_exit/http_kv_server.rux` is written and compiles; `rux/check_http_kv_server.sh`
 prints `http_kv_server: 27 same, 0 different` (17 workers=1 scenarios, 8 CLI cases, and a start-up check
-for workers=2 and 4). `perf/v0_8_exit/http_kv_server.rul` is removed with `git rm`.
+for workers=2 and 4). `tools/perf/v0_8_exit/http_kv_server.rul` is removed with `git rm`.
 
 Decisions:
 
@@ -155,7 +155,7 @@ yields in `epoll_wait`; that is outside this port.
 
 ## sqlite_service (D-B4): done
 
-Status: `perf/v0_9_exit/sqlite_service.rux` is written, `perf/v0_9_exit/sqlite_service.rul` is removed
+Status: `tools/perf/v0_9_exit/sqlite_service.rux` is written, `tools/perf/v0_9_exit/sqlite_service.rul` is removed
 (git rm), and `rux/check_sqlite_service.sh` is green: `sqlite_service: 16 same, 0 different`
 against the original binary built from `360f169` (the check itself is unchanged).
 

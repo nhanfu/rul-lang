@@ -185,7 +185,7 @@ Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is co
     autotune 235 same, 0 different, 6 not ported (Dec 18, after the driver's Tier 2 search). Not ported
     in autotune: RegionColumn (RUL50-40, colfunc_seq), FfiCall (RUL50-46, -48, -50) in the Tier 0
     baseline, and w5x_grow_oob. Not ported in trace: RegionColumn (RUL50-40, colfunc_seq), FfiCall (RUL50-46, -48, -50),
-    perf/c-vs-rul/main (Tier 2 trace) and w5x_grow_oob. trace goes through the driver
+    tools/perf/c-vs-rul/main (Tier 2 trace) and w5x_grow_oob. trace goes through the driver
     (`rux/build/rul trace`): a structured program runs in the trace tool, whose f64 and large
     i64 values the driver formats (exit 5 and a dump); a columnar one runs in `tier2 --trace`. The goldens come from the Rust oracle only
     (`rux/golden/tools/regen.sh`, `regen_trace_autotune.sh`, which run `target/release/rul`).
