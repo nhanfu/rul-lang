@@ -69,7 +69,7 @@ AI outputs 16-byte instruction frames (.rl / .rul: Operation + Schedule + Witnes
 
 Rul is designed to replace Rust and Go for AI-generated systems software by delivering memory safety, native C-level execution speed, and microsecond compilation at the same time.
 
-We staged the engineering in two phases (see **[`ROADMAP.md`](../ROADMAP.md)**):
+We staged the engineering in two phases (see **[`ROADMAP.md`](ROADMAP.md)**):
 
 1. **Phase 1 (`v0.1` to `v0.4` — Completed Foundation)**:
    - Proved the 16-byte `NodeFrame` binary format, single-pass `O(N)` verifier (`5.78 ns/node`), white-box execution tracer (`rul trace`), and zero-LLVM `x86_64` `ELF64` native compiler (`6.38 us`) on high-throughput data and vector workloads, while also providing zero-panic embedding (`src/ffi.rs`) and MCP tools (`src/mcp.rs`) for existing hosts.

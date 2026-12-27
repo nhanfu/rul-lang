@@ -1,7 +1,7 @@
 # Rul Post-`v1.0` Architecture RFC (`v1.1` & `v1.2`): Bidirectional C-ABI Shared Libraries, Thread-Safe Worker FFI, `>100k`-Node Scale & Cross-OS Desktop Targets
 
 - **Status**: `DRAFT` (Post-`v1.0.0` Engineering RFC — Scheduled strictly after official `v1.0.0` binary freeze release)
-- **Canonical Baseline Authority**: [`doc/rul_spec_v1.md`](./rul_spec_v1.md) (`v1.0.0` Frozen 105-Opcode Binary Specification & §6 `v1.x` Compatibility Contract) and [`ROADMAP.md`](../ROADMAP.md) (§4 Core Engineering Invariants)
+- **Canonical Baseline Authority**: [`doc/rul_spec_v1.md`](./rul_spec_v1.md) (`v1.0.0` Frozen 105-Opcode Binary Specification & §6 `v1.x` Compatibility Contract) and [`ROADMAP.md`](ROADMAP.md) (§4 Core Engineering Invariants)
 - **Target Releases**:
   - **Milestone 7 (`v1.1.0`, `RL_MAGIC[5] = 0x01`)**: Section 5d (`RLFX` v1) C-ABI Shared Library Export (`ET_DYN` `.so`), `pthread`-Backed Worker FFI (`RLFF` v2), Per-Function Proof Windows (`ProofRuleKind = 14`), Generational Slab Stdlib (`stdlib/slab.rul`), and Deterministic `.rul` Record/Schema Lowering.
   - **Milestone 8 (`v1.2.0`)**: Cross-OS Native Containers (`AArch64Macos` `Mach-O` + `kqueue`, `X86_64Windows` / `AArch64Windows` `PE32+` + `WSAPoll`/Win64 ABI) and Zero-Copy Client Protocol Stdlib (`json_tape`, `http_client`, `ws_frame`, C-ABI TLS wrapper).
@@ -24,7 +24,7 @@ However, embedding Rul as the business-logic, storage, sync, and hot-synthesized
 
 ### 1.2. Protected Core Engineering Invariants (Hard Rules)
 
-Every design in `v1.1` and `v1.2` MUST preserve all four Core Engineering Invariants from [`ROADMAP.md` §4](../ROADMAP.md) and the `v1.x` compatibility contract from [`doc/rul_spec_v1.md` §6](./rul_spec_v1.md):
+Every design in `v1.1` and `v1.2` MUST preserve all four Core Engineering Invariants from [`ROADMAP.md` §4](ROADMAP.md) and the `v1.x` compatibility contract from [`doc/rul_spec_v1.md` §6](./rul_spec_v1.md):
 
 1. **Single-Pass $O(N)$ Verification (Zero Backtracking Solvers)**: Every new metadata table, export boundary, and proof window MUST verify in one forward linear scan with $O(1)$ per-node lookup.
 2. **Zero Garbage Collector & Zero Hidden `M:N` Scheduler**: Dynamic object lifetimes use explicit 64-bit generational handles inside bounded regions; concurrency remains strictly `1:1` OS threads with share-nothing regions and explicit MPMC channels.
