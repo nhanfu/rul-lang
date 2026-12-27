@@ -1,0 +1,789 @@
+# rux/tools/link/lk/iface.rux: the export registry, the entry and capabilities, the regions and channels, and the definitions of
+# link.rux.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use lk.defs
+use lk.base
+
+const G_HASIN = 29
+const G_HASOUT = 30
+const D_F = 1
+
+data d0 {
+  K_S2 = "module #"
+  K_S47 = " 0"
+  K_S49 = " '"
+  K_S52 = "'"
+  K_S54 = "' in modules #"
+  K_S55 = " and #"
+  K_S81 = "duplicate "
+  K_S82 = " export '"
+  K_S83 = "\x0a  [RUL-E073] hint: Modules #"
+  K_S84 = " both export `"
+  K_S85 = "`. Rename or remove one `export "
+  K_S86 = " <id>` directive.\x0a  fix: export "
+  K_S87 = "_alt 0"
+  K_S88 = "unique export "
+  K_S89 = "' across linked modules"
+  K_S90 = "duplicate export "
+  K_S91 = "entry export function '"
+  K_S92 = "' not found in any module\x0a  [RUL-E075] hint: Export the entry function with `export func "
+  K_S93 = " <id>` or pass an existing export name to `--entry`.\x0a  fix: export func "
+  K_S94 = "exported 0-arity function named '"
+  K_S95 = "no module exports func '"
+  K_S96 = "entry module defines no local function"
+  K_S97 = "capability escalation rejected: module #"
+  K_S98 = " requests "
+  K_S99 = ", exceeding allowed cap "
+  K_S100 = "\x0a  [RUL-E072] hint: Module #"
+  K_S101 = " requires `"
+  K_S102 = "`, which exceeds the link capability ceiling. Explicitly grant it via `rul link --cap "
+  K_S103 = "` or update the entry module's `cap "
+  K_S104 = "` directive.\x0a  fix: cap "
+  K_S105 = " cap subset of "
+  K_S106 = " ("
+  K_S107 = ")"
+  K_S108 = " requests extra capability "
+  K_S109 = "entry function signature missing"
+  K_S110 = "entry function must have arity 0"
+  K_S111 = "entry function must have a non-void return type"
+  K_S112 = "entry function precondition must be Owned for every region in its footprint"
+  K_S113 = "at most 64 unique region slots across linked modules"
+  K_S114 = "at most 64 unique channel slots across linked modules"
+  K_S115 = " unique regions required"
+  K_S116 = " unique channels required"
+  K_S117 = "at most one distinct 'input' I/O region across linked modules"
+  K_S118 = "at most one distinct 'output' I/O region across linked modules"
+  K_S119 = "multiple distinct 'input' I/O regions"
+  K_S120 = "multiple distinct 'output' I/O regions"
+  K_S121 = "too many regions after linking: needed "
+  K_S122 = ", max 64\x0a  [RUL-E081] hint: Linked modules require "
+  K_S123 = " unique regions (limit 64). Share scratch regions via `export region`/`import region` instead of declaring separate private slots.\x0a  fix: export region shared.scratch 0"
+  K_S124 = "too many channels after linking: needed "
+  K_S125 = ", max 64\x0a  [RUL-E082] hint: Linked modules require "
+  K_S126 = " unique channels (limit 64). Share channels via `export chan`/`import chan`.\x0a  fix: export chan shared.ch 0"
+  K_S127 = "conflicting multiple "
+  K_S128 = "Input regions across linked modules\x0a  [RUL-E083] hint: Only one `input` I/O region may exist in a linked program. Export it from one module (`export region std.io.input 0`) and import it in the others.\x0a  fix: import region std.io.input 0"
+  K_S129 = "Output regions across linked modules\x0a  [RUL-E083] hint: Only one `output` I/O region may exist in a linked program. Export it from one module (`export region std.io.output 0`) and import it in the others.\x0a  fix: import region std.io.output 0"
+  K_S130 = "imported region slot missing RegionDecl"
+  K_S131 = "imported channel slot missing ChanDecl"
+  K_S132 = "exported region missing global slot allocation"
+  K_S133 = "exported channel missing global slot allocation"
+  K_S134 = "too many functions after linking: needed "
+  K_S135 = ", max 65536\x0a  [RUL-E084] hint: Total linked function count ("
+  K_S136 = ") exceeds 65536. Remove unused functions or split binaries.\x0a  fix: rul link core.rul entry.rul -o app.rl"
+  K_S137 = "at most 65536 total functions across linked modules"
+  K_S138 = " functions required"
+  K_S139 = "locally-defined function missing Func body"
+  K_S140 = "exported function missing definition index"
+}
+
+# xget(x, k): field k of the registered export x (4 words: kind, module, id, link entry)
+fn xget(r_tab: region i64, x: i64, k: i64) -> i64 {
+  return r_tab[defs::EXP + x * 4 + k]
+}
+
+# findexp(kind, e): the registered export of `kind` named like the link entry e (e < 0: the
+# `--entry` argument), or -1
+fn findexp(r_in: region u8, r_g: region i64, r_arg: region u8, r_tab: region i64, kind: i64, e: i64) -> i64 {
+  var x = 0
+  let n = base::gget(r_g, defs::G_NEXP)
+  loop {
+    break if !(x < n)
+    let k = xget(r_tab, x, 0)
+    let sk = k == kind
+    if sk {
+      let xe = xget(r_tab, x, 3)
+      let isarg = e < 0
+      if isarg {
+        let q = base::argeq(r_in, r_g, r_arg, xe)
+        let qy = q == 1
+        if qy {
+          return x
+        }
+      } else {
+        let q2 = base::nameeq(r_in, xe, e)
+        let qy2 = q2 == 1
+        if qy2 {
+          return x
+        }
+      }
+    }
+    x = x + 1
+  }
+  return -1
+}
+
+# registry(): stage 2, duplicate exports: modules in order, then func, region, chan exports, each
+# in link_meta order; an export collides with an earlier registered one of the same kind and name
+fn registry(r_in: region u8, r_g: region i64, r_txt: region u8, r_tab: region i64) -> i64 {
+  var m = 0
+  var kind = 0
+  var x = 0
+  var y = 0
+  let n = base::gget(r_g, defs::G_NEXP)
+  let nm = base::gget(r_g, defs::G_NM)
+  loop {
+    break if !(m < nm)
+    kind = 0
+    loop {
+      break if !(kind < 3)
+      x = 0
+      loop {
+        break if !(x < n)
+        let xk = xget(r_tab, x, 0)
+        let xmod = xget(r_tab, x, 1)
+        let a1 = xk == kind
+        let a2 = xmod == m
+        let thisx = a1 && a2
+        if thisx {
+          let xe = xget(r_tab, x, 3)
+          y = 0
+          loop {
+            break if !(y < n)
+            let yk = xget(r_tab, y, 0)
+            let ymod = xget(r_tab, y, 1)
+            let b1 = yk == kind
+            let before = ymod < m
+            let same = ymod == m
+            let earlier = y < x
+            let sm = same && earlier
+            let reg = before || sm
+            let cand = b1 && reg
+            if cand {
+              let ye = xget(r_tab, y, 3)
+              let eq = base::nameeq(r_in, ye, xe)
+              let dup = eq == 1
+              if dup {
+                base::eb(r_g, r_txt, m)
+                base::puts(r_g, r_txt, "K_S81.off", "K_S81.len")
+                base::kdbg(r_g, r_txt, kind)
+                base::puts(r_g, r_txt, "K_S82.off", "K_S82.len")
+                base::putname(r_in, r_g, r_txt, xe)
+                base::puts(r_g, r_txt, "K_S54.off", "K_S54.len")
+                base::dec(r_g, r_txt, ymod)
+                base::puts(r_g, r_txt, "K_S55.off", "K_S55.len")
+                base::dec(r_g, r_txt, m)
+                base::puts(r_g, r_txt, "K_S83.off", "K_S83.len")
+                base::dec(r_g, r_txt, ymod)
+                base::puts(r_g, r_txt, "K_S55.off", "K_S55.len")
+                base::dec(r_g, r_txt, m)
+                base::puts(r_g, r_txt, "K_S84.off", "K_S84.len")
+                base::krul(r_g, r_txt, kind)
+                base::putc(r_g, r_txt, 32)
+                base::putname(r_in, r_g, r_txt, xe)
+                base::puts(r_g, r_txt, "K_S85.off", "K_S85.len")
+                base::krul(r_g, r_txt, kind)
+                base::putc(r_g, r_txt, 32)
+                base::putname(r_in, r_g, r_txt, xe)
+                base::puts(r_g, r_txt, "K_S86.off", "K_S86.len")
+                base::krul(r_g, r_txt, kind)
+                base::putc(r_g, r_txt, 32)
+                base::putname(r_in, r_g, r_txt, xe)
+                base::puts(r_g, r_txt, "K_S87.off", "K_S87.len")
+                base::ea(r_g, r_txt)
+                base::puts(r_g, r_txt, "K_S88.off", "K_S88.len")
+                base::krul(r_g, r_txt, kind)
+                base::puts(r_g, r_txt, "K_S49.off", "K_S49.len")
+                base::putname(r_in, r_g, r_txt, xe)
+                base::puts(r_g, r_txt, "K_S89.off", "K_S89.len")
+                base::ea(r_g, r_txt)
+                base::puts(r_g, r_txt, "K_S90.off", "K_S90.len")
+                base::krul(r_g, r_txt, kind)
+                base::puts(r_g, r_txt, "K_S49.off", "K_S49.len")
+                base::putname(r_in, r_g, r_txt, xe)
+                base::puts(r_g, r_txt, "K_S54.off", "K_S54.len")
+                base::dec(r_g, r_txt, ymod)
+                base::puts(r_g, r_txt, "K_S55.off", "K_S55.len")
+                base::dec(r_g, r_txt, m)
+                base::ee(r_g, r_txt)
+              }
+            }
+            y = y + 1
+          }
+        }
+        x = x + 1
+      }
+      kind = kind + 1
+    }
+    m = m + 1
+  }
+  return 0
+}
+
+# putarg(n): the `--entry` argument, kept in region 12
+fn putarg(r_g: region i64, r_txt: region u8, r_arg: region u8, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < n)
+    let c = i64(r_arg[i])
+    base::putc(r_g, r_txt, c)
+    i = i + 1
+  }
+  return 0
+}
+
+fn entry(r_in: region u8, r_g: region i64, r_m: region i64, r_f: region i64, r_txt: region u8, r_arg: region u8, r_tab: region i64) -> i64 {
+  var m = 0
+  var f = 0
+  var k = 0
+  var cap = 0
+  let nm = base::gget(r_g, defs::G_NM)
+  let last = nm - 1
+  let sh = base::gget(r_g, defs::G_SHARED)
+  let shy = sh == 1
+  let el = base::gget(r_g, defs::G_ENTRYL)
+  let given = -1 < el
+  if shy {
+    base::gset(r_g, defs::G_EM, -1)
+    m = last
+  } else {
+    if given {
+      let x = findexp(r_in, r_g, r_arg, r_tab, 0, -1)
+      let none = x == -1
+      if none {
+        base::eb(r_g, r_txt, -1)
+        base::puts(r_g, r_txt, "K_S91.off", "K_S91.len")
+        let ell = base::gget(r_g, defs::G_ENTRYL)
+        putarg(r_g, r_txt, r_arg, ell)
+        base::puts(r_g, r_txt, "K_S92.off", "K_S92.len")
+        putarg(r_g, r_txt, r_arg, ell)
+        base::puts(r_g, r_txt, "K_S93.off", "K_S93.len")
+        putarg(r_g, r_txt, r_arg, ell)
+        base::puts(r_g, r_txt, "K_S47.off", "K_S47.len")
+        base::ea(r_g, r_txt)
+        base::puts(r_g, r_txt, "K_S94.off", "K_S94.len")
+        putarg(r_g, r_txt, r_arg, ell)
+        base::puts(r_g, r_txt, "K_S52.off", "K_S52.len")
+        base::ea(r_g, r_txt)
+        base::puts(r_g, r_txt, "K_S95.off", "K_S95.len")
+        putarg(r_g, r_txt, r_arg, ell)
+        base::puts(r_g, r_txt, "K_S52.off", "K_S52.len")
+        base::ee(r_g, r_txt)
+      }
+      m = xget(r_tab, x, 1)
+      f = xget(r_tab, x, 2)
+    } else {
+      m = last
+      f = -1
+      let fb = base::mget(r_m, m, defs::MB_FB)
+      let nf = base::mget(r_m, m, defs::MB_NF)
+      loop {
+        break if !(k < nf)
+        let g = fb + k
+        let imp = base::fget(r_f, g, defs::F_IMP)
+        let loc = imp == 0
+        if loc {
+          f = k
+        }
+        k = k + 1
+      }
+      let nol = f == -1
+      if nol {
+        base::badentry(r_g, r_txt, "K_S96.off", "K_S96.len")
+      }
+    }
+    base::gset(r_g, defs::G_EM, m)
+    base::gset(r_g, defs::G_EF, f)
+  }
+  # final capability mask: --cap, else the entry module's (the last module's in shared mode)
+  let cg = base::gget(r_g, defs::G_CAPGIVEN)
+  let cgy = cg == 1
+  if cgy {
+    cap = base::gget(r_g, defs::G_CAP)
+  } else {
+    cap = base::mget(r_m, m, defs::MB_CAP)
+    base::gset(r_g, defs::G_CAP, cap)
+  }
+  k = 0
+  loop {
+    break if !(k < nm)
+    let mc = base::mget(r_m, k, defs::MB_CAP)
+    let inv = cap ^ -1
+    let extra = mc & inv
+    let ez = extra == 0
+    let esc = !ez
+    if esc {
+      let comb = cap | mc
+      base::eb(r_g, r_txt, k)
+      base::puts(r_g, r_txt, "K_S97.off", "K_S97.len")
+      base::dec(r_g, r_txt, k)
+      base::puts(r_g, r_txt, "K_S98.off", "K_S98.len")
+      base::hexv(r_g, r_txt, mc)
+      base::puts(r_g, r_txt, "K_S99.off", "K_S99.len")
+      base::hexv(r_g, r_txt, cap)
+      base::puts(r_g, r_txt, "K_S100.off", "K_S100.len")
+      base::dec(r_g, r_txt, k)
+      base::puts(r_g, r_txt, "K_S101.off", "K_S101.len")
+      base::capsym(r_g, r_txt, extra)
+      base::puts(r_g, r_txt, "K_S102.off", "K_S102.len")
+      base::capsym(r_g, r_txt, comb)
+      base::puts(r_g, r_txt, "K_S103.off", "K_S103.len")
+      base::capsym(r_g, r_txt, comb)
+      base::puts(r_g, r_txt, "K_S104.off", "K_S104.len")
+      base::capsym(r_g, r_txt, comb)
+      base::ea(r_g, r_txt)
+      base::puts(r_g, r_txt, "K_S2.off", "K_S2.len")
+      base::dec(r_g, r_txt, k)
+      base::puts(r_g, r_txt, "K_S105.off", "K_S105.len")
+      base::capsym(r_g, r_txt, cap)
+      base::puts(r_g, r_txt, "K_S106.off", "K_S106.len")
+      base::hexv(r_g, r_txt, cap)
+      base::puts(r_g, r_txt, "K_S107.off", "K_S107.len")
+      base::ea(r_g, r_txt)
+      base::puts(r_g, r_txt, "K_S2.off", "K_S2.len")
+      base::dec(r_g, r_txt, k)
+      base::puts(r_g, r_txt, "K_S108.off", "K_S108.len")
+      base::capsym(r_g, r_txt, extra)
+      base::puts(r_g, r_txt, "K_S106.off", "K_S106.len")
+      base::hexv(r_g, r_txt, mc)
+      base::puts(r_g, r_txt, "K_S107.off", "K_S107.len")
+      base::ee(r_g, r_txt)
+    }
+    k = k + 1
+  }
+  # the entry function: arity 0, non-void, Owned precondition on its whole footprint
+  if shy {
+    return 0
+  }
+  let em = base::gget(r_g, defs::G_EM)
+  let ef = base::gget(r_g, defs::G_EF)
+  let efb = base::mget(r_m, em, defs::MB_FB)
+  let enf = base::mget(r_m, em, defs::MB_NF)
+  let efin = ef < enf
+  let efout = !efin
+  if efout {
+    base::badentry(r_g, r_txt, "K_S109.off", "K_S109.len")
+  }
+  let eg = efb + ef
+  let sigw = base::fget(r_f, eg, defs::F_SIG)
+  let ar = base::plo(r_in, sigw)
+  let ar0 = ar == 0
+  let arn = !ar0
+  if arn {
+    base::badentry(r_g, r_txt, "K_S110.off", "K_S110.len")
+  }
+  let ret = base::pw(r_in, sigw)
+  let isvoid = ret == 0
+  if isvoid {
+    base::badentry(r_g, r_txt, "K_S111.off", "K_S111.len")
+  }
+  let dom = base::fget(r_f, eg, defs::F_DOM)
+  let po = base::fget(r_f, eg, defs::F_PO)
+  let pl = base::fget(r_f, eg, defs::F_PL)
+  let pod = po & dom
+  let okd = pod == dom
+  let okl = pl == 0
+  let ok = okd && okl
+  let bad = !ok
+  if bad {
+    base::badentry(r_g, r_txt, "K_S112.off", "K_S112.len")
+  }
+  return 0
+}
+
+# tmea(kind, needed) / ioea(role): the expected / actual texts of toomany / iorole
+fn tmea(r_g: region i64, r_txt: region u8, kind: i64, needed: i64) -> i64 {
+  base::ea(r_g, r_txt)
+  let isr = kind == 1
+  if isr {
+    base::puts(r_g, r_txt, "K_S113.off", "K_S113.len")
+  } else {
+    base::puts(r_g, r_txt, "K_S114.off", "K_S114.len")
+  }
+  base::ea(r_g, r_txt)
+  base::dec(r_g, r_txt, needed)
+  if isr {
+    base::puts(r_g, r_txt, "K_S115.off", "K_S115.len")
+  } else {
+    base::puts(r_g, r_txt, "K_S116.off", "K_S116.len")
+  }
+  return 0
+}
+
+fn ioea(r_g: region i64, r_txt: region u8, role: i64) -> i64 {
+  let isin = role == 1
+  base::ea(r_g, r_txt)
+  if isin {
+    base::puts(r_g, r_txt, "K_S117.off", "K_S117.len")
+  } else {
+    base::puts(r_g, r_txt, "K_S118.off", "K_S118.len")
+  }
+  base::ea(r_g, r_txt)
+  if isin {
+    base::puts(r_g, r_txt, "K_S119.off", "K_S119.len")
+  } else {
+    base::puts(r_g, r_txt, "K_S120.off", "K_S120.len")
+  }
+  return 0
+}
+
+# toomany(kind, needed): TooManyRegions (kind 1) / TooManyChannels (kind 2), limit 64
+fn toomany(r_g: region i64, r_txt: region u8, kind: i64, needed: i64) -> i64 {
+  base::eb(r_g, r_txt, -1)
+  let isr = kind == 1
+  if isr {
+    base::puts(r_g, r_txt, "K_S121.off", "K_S121.len")
+    base::dec(r_g, r_txt, needed)
+    base::puts(r_g, r_txt, "K_S122.off", "K_S122.len")
+    base::dec(r_g, r_txt, needed)
+    base::puts(r_g, r_txt, "K_S123.off", "K_S123.len")
+  } else {
+    base::puts(r_g, r_txt, "K_S124.off", "K_S124.len")
+    base::dec(r_g, r_txt, needed)
+    base::puts(r_g, r_txt, "K_S125.off", "K_S125.len")
+    base::dec(r_g, r_txt, needed)
+    base::puts(r_g, r_txt, "K_S126.off", "K_S126.len")
+  }
+  tmea(r_g, r_txt, kind, needed)
+  base::ee(r_g, r_txt)
+  return 0
+}
+
+# iorole(role): ConflictingIoRegion (role 1 input, 2 output)
+fn iorole(r_g: region i64, r_txt: region u8, role: i64) -> i64 {
+  base::eb(r_g, r_txt, -1)
+  base::puts(r_g, r_txt, "K_S127.off", "K_S127.len")
+  let isin = role == 1
+  if isin {
+    base::puts(r_g, r_txt, "K_S128.off", "K_S128.len")
+  } else {
+    base::puts(r_g, r_txt, "K_S129.off", "K_S129.len")
+  }
+  ioea(r_g, r_txt, role)
+  base::ee(r_g, r_txt)
+  return 0
+}
+
+# sameproof(a, b): 1 when the proofs at input offsets a and b have equal lo, hi and witness
+fn sameproof(r_in: region u8, a: i64, b: i64) -> i64 {
+  let la = base::plo(r_in, a)
+  let lb = base::plo(r_in, b)
+  let ha = base::phi(r_in, a)
+  let hb = base::phi(r_in, b)
+  let wa = base::pw(r_in, a)
+  let wb = base::pw(r_in, b)
+  let e1 = la == lb
+  let e2 = ha == hb
+  let e3 = wa == wb
+  let e12 = e1 && e2
+  let e = e12 && e3
+  if e {
+    return 1
+  }
+  return 0
+}
+
+# slots(kind): kind 1 regions (RDECL / RIMP / RMAP / GR), kind 2 channels (CDECL / CIMP / CMAP / GC)
+fn slots(r_in: region u8, r_g: region i64, r_m: region i64, r_txt: region u8, r_arg: region u8, r_tab: region i64, kind: i64) -> i64 {
+  var m = 0
+  var s = 0
+  var n = 0
+  var fdecl = 0
+  var fimp = 0
+  var fmap = 0
+  var gt = 0
+  var gn = 0
+  var g = 0
+  let nm = base::gget(r_g, defs::G_NM)
+  let isr = kind == 1
+  if isr {
+    fdecl = defs::MB_RDECL
+    fimp = defs::MB_RIMP
+    fmap = defs::MB_RMAP
+    gt = defs::GR
+    gn = defs::G_NREG
+  } else {
+    fdecl = defs::MB_CDECL
+    fimp = defs::MB_CIMP
+    fmap = defs::MB_CMAP
+    gt = defs::GC
+    gn = defs::G_NCHAN
+  }
+  # local declarations get global slots in module / slot order
+  m = 0
+  loop {
+    break if !(m < nm)
+    s = 0
+    loop {
+      break if !(s < 64)
+      let d = base::mget(r_m, m, fdecl + s)
+      let imp = base::mget(r_m, m, fimp + s)
+      let hasd = 0 < d
+      let noimp = imp == 0
+      let loc = hasd && noimp
+      if loc {
+        n = base::gget(r_g, gn)
+        let full = 63 < n
+        if full {
+          let need = n + 1
+          toomany(r_g, r_txt, kind, need)
+        }
+        if isr {
+          let w = base::pw(r_in, d)
+          let w8 = w >> 8
+          let role = w8 & 255
+          let isin = role == 1
+          if isin {
+            let had = base::gget(r_g, G_HASIN)
+            let h1 = had == 1
+            if h1 {
+              iorole(r_g, r_txt, 1)
+            }
+            base::gset(r_g, G_HASIN, 1)
+          }
+          let isout = role == 2
+          if isout {
+            let hado = base::gget(r_g, G_HASOUT)
+            let ho1 = hado == 1
+            if ho1 {
+              iorole(r_g, r_txt, 2)
+            }
+            base::gset(r_g, G_HASOUT, 1)
+          }
+        }
+        let gi = gt + n
+        r_tab[gi] = d
+        base::mset(r_m, m, fmap + s, n)
+        base::gset(r_g, gn, n + 1)
+      }
+      s = s + 1
+    }
+    m = m + 1
+  }
+  # imports resolve to the exporter's global slot, with an identical declaration
+  m = 0
+  loop {
+    break if !(m < nm)
+    s = 0
+    loop {
+      break if !(s < 64)
+      let e = base::mget(r_m, m, fimp + s)
+      let hase = 0 < e
+      if hase {
+        let d2 = base::mget(r_m, m, fdecl + s)
+        let nod = d2 == 0
+        if nod {
+          if isr {
+            base::reslimit(r_g, r_txt, "K_S130.off", "K_S130.len")
+          } else {
+            base::reslimit(r_g, r_txt, "K_S131.off", "K_S131.len")
+          }
+        }
+        let x = findexp(r_in, r_g, r_arg, r_tab, kind, e)
+        let nox = x == -1
+        if nox {
+          base::unresolved(r_in, r_g, r_txt, m, kind, e)
+        }
+        let em = xget(r_tab, x, 1)
+        let es = xget(r_tab, x, 2)
+        let esin = es < 64
+        g = -1
+        if esin {
+          g = base::mget(r_m, em, fmap + es)
+        }
+        let nog = g == -1
+        if nog {
+          if isr {
+            base::reslimit(r_g, r_txt, "K_S132.off", "K_S132.len")
+          } else {
+            base::reslimit(r_g, r_txt, "K_S133.off", "K_S133.len")
+          }
+        }
+        let gi2 = gt + g
+        let ed = r_tab[gi2]
+        let same = sameproof(r_in, d2, ed)
+        let diff = same == 0
+        if diff {
+          let what = kind + 1
+          base::mismatch(r_in, r_g, r_txt, what, e, m, em)
+        }
+        base::mset(r_m, m, fmap + s, g)
+      }
+      s = s + 1
+    }
+    m = m + 1
+  }
+  return 0
+}
+
+# remap(m, mask): region mask of module m in global slots
+fn remap(r_m: region i64, m: i64, mask: i64) -> i64 {
+  var k = 0
+  var out = 0
+  loop {
+    break if !(k < 64)
+    let sh = mask >> k
+    let bit = sh & 1
+    let set = bit == 1
+    if set {
+      let g = base::mget(r_m, m, defs::MB_RMAP + k)
+      let has = -1 < g
+      if has {
+        let gb = 1 << g
+        out = out | gb
+      }
+    }
+    k = k + 1
+  }
+  return out
+}
+
+# contract(m, g, d): store the remapped contract of function g (module m) into definition record d
+# at D_DOM.. (d >= 0), or into the scratch globals 40..44 (d = -1)
+fn contract(r_g: region i64, r_m: region i64, r_f: region i64, r_d: region i64, m: i64, g: i64, d: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < 5)
+    let fi = defs::F_DOM + i
+    let v = base::fget(r_f, g, fi)
+    let r = remap(r_m, m, v)
+    let isd = -1 < d
+    if isd {
+      let di = defs::D_DOM + i
+      base::dset(r_d, d, di, r)
+    } else {
+      let gi = 40 + i
+      base::gset(r_g, gi, r)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn defs(r_in: region u8, r_g: region i64, r_m: region i64, r_f: region i64, r_d: region i64, r_txt: region u8, r_arg: region u8, r_tab: region i64) -> i64 {
+  var m = 0
+  var f = 0
+  var nd = 0
+  var i = 0
+  let nm = base::gget(r_g, defs::G_NM)
+  # count first: TooManyFunctions reports the total
+  loop {
+    break if !(m < nm)
+    let nf = base::mget(r_m, m, defs::MB_NF)
+    let fb = base::mget(r_m, m, defs::MB_FB)
+    f = 0
+    loop {
+      break if !(f < nf)
+      let g = fb + f
+      let imp = base::fget(r_f, g, defs::F_IMP)
+      let loc = imp == 0
+      if loc {
+        nd = nd + 1
+      }
+      f = f + 1
+    }
+    m = m + 1
+  }
+  let over = defs::MAXF < nd
+  if over {
+    base::eb(r_g, r_txt, -1)
+    base::puts(r_g, r_txt, "K_S134.off", "K_S134.len")
+    base::dec(r_g, r_txt, nd)
+    base::puts(r_g, r_txt, "K_S135.off", "K_S135.len")
+    base::dec(r_g, r_txt, nd)
+    base::puts(r_g, r_txt, "K_S136.off", "K_S136.len")
+    base::ea(r_g, r_txt)
+    base::puts(r_g, r_txt, "K_S137.off", "K_S137.len")
+    base::ea(r_g, r_txt)
+    base::dec(r_g, r_txt, nd)
+    base::puts(r_g, r_txt, "K_S138.off", "K_S138.len")
+    base::ee(r_g, r_txt)
+  }
+  # local definitions in (module, function) order
+  nd = 0
+  m = 0
+  loop {
+    break if !(m < nm)
+    let nf2 = base::mget(r_m, m, defs::MB_NF)
+    let fb2 = base::mget(r_m, m, defs::MB_FB)
+    f = 0
+    loop {
+      break if !(f < nf2)
+      let g2 = fb2 + f
+      let imp2 = base::fget(r_f, g2, defs::F_IMP)
+      let loc2 = imp2 == 0
+      if loc2 {
+        let bs = base::fget(r_f, g2, defs::F_BS)
+        let nob = bs == -1
+        if nob {
+          base::reslimit(r_g, r_txt, "K_S139.off", "K_S139.len")
+        }
+        base::dset(r_d, nd, defs::D_M, m)
+        base::dset(r_d, nd, D_F, f)
+        base::dset(r_d, nd, defs::D_G, g2)
+        base::dset(r_d, nd, defs::D_DEG, 0)
+        base::dset(r_d, nd, defs::D_HEAD, 0)
+        base::dset(r_d, nd, defs::D_SEEN, 0)
+        contract(r_g, r_m, r_f, r_d, m, g2, nd)
+        base::fset(r_f, g2, defs::F_DEF, nd)
+        nd = nd + 1
+      } else {
+        base::fset(r_f, g2, defs::F_DEF, 0)
+      }
+      f = f + 1
+    }
+    m = m + 1
+  }
+  base::gset(r_g, defs::G_ND, nd)
+  # imports resolve to the exporter's definition (same signature, same remapped contract)
+  m = 0
+  loop {
+    break if !(m < nm)
+    let nf3 = base::mget(r_m, m, defs::MB_NF)
+    let fb3 = base::mget(r_m, m, defs::MB_FB)
+    f = 0
+    loop {
+      break if !(f < nf3)
+      let g3 = fb3 + f
+      let e = base::fget(r_f, g3, defs::F_IMP)
+      let ise = 0 < e
+      if ise {
+        let x = findexp(r_in, r_g, r_arg, r_tab, 0, e)
+        let nox = x == -1
+        if nox {
+          base::unresolved(r_in, r_g, r_txt, m, 0, e)
+        }
+        let em = xget(r_tab, x, 1)
+        let ef = xget(r_tab, x, 2)
+        let enf = base::mget(r_m, em, defs::MB_NF)
+        let efin = ef < enf
+        let efout = !efin
+        if efout {
+          base::reslimit(r_g, r_txt, "K_S140.off", "K_S140.len")
+        }
+        let efb = base::mget(r_m, em, defs::MB_FB)
+        let eg = efb + ef
+        let defn = base::fget(r_f, eg, defs::F_DEF)
+        let dg = base::dget(r_d, defn, defs::D_G)
+        let isig = base::fget(r_f, g3, defs::F_SIG)
+        let dsig = base::fget(r_f, dg, defs::F_SIG)
+        let sok = sameproof(r_in, isig, dsig)
+        let sbad = sok == 0
+        if sbad {
+          base::mismatch(r_in, r_g, r_txt, 0, e, m, em)
+        }
+        contract(r_g, r_m, r_f, r_d, m, g3, -1)
+        i = 0
+        loop {
+          break if !(i < 5)
+          let gi = 40 + i
+          let a = base::gget(r_g, gi)
+          let di = defs::D_DOM + i
+          let b = base::dget(r_d, defn, di)
+          let ne = a == b
+          let nn = !ne
+          if nn {
+            base::mismatch(r_in, r_g, r_txt, 1, e, m, em)
+          }
+          i = i + 1
+        }
+        base::fset(r_f, g3, defs::F_DEF, defn)
+      }
+      f = f + 1
+    }
+    m = m + 1
+  }
+  return 0
+}
