@@ -7,9 +7,10 @@
 # exit code are compared. Needs only rux/build (run rux/bootstrap.sh first).
 #
 # Two more checks, both in Rul:
-# - zone path vs plain path: a copy of tier2.rux with the tile skip switched off (one line, the
-#   `$tprm = CmpEq $tpr 1` test becomes `2`, so no tile is skipped) must give the same stdout and exit
-#   code as tier2.rux (the zone-map path) for every program. The copy must differ by exactly that line.
+# - zone path vs plain path: a copy of tier2.rux and its modules (rux/tier2/t2) with the tile skip switched
+#   off (one line of t2/tiles.rux, the test `base::gget(r_g, 4) == 1` before `let tti` becomes `2`, so no
+#   tile is skipped) must give the same stdout and exit code as tier2.rux (the zone-map path) for every
+#   program. The copy must differ by exactly that line.
 # - the Rust FFI zone-map path (rul_embed_exec_tier2_1col) is not run here; it gives the plain path's
 #   bits on the whole-column lane shape, guarded by the Rust test v13_tier2_zonemap_plain_parity_tests.
 # - tolerance rows (golden/tier2/tolerance.txt, `<stem> <rel>`): the result of a listed program must be
@@ -22,11 +23,14 @@ G=$S/golden/tier2
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 "$B/rulc" --allow-unverified "$S/tier2/tier2.rux" "$W/tier2"
-sed '/^    if t2::gget(4) == 1 {$/{N;s/^    if t2::gget(4) == 1 {\n      let tti/    if t2::gget(4) == 2 {\n      let tti/}' "$S/tier2/tier2.rux" > "$W/tier2_noskip.rux"
-if [ "$(diff "$S/tier2/tier2.rux" "$W/tier2_noskip.rux" | grep -c '^>')" != 1 ]; then
+mkdir -p "$W/noskip/t2"
+cp "$S/tier2/tier2.rux" "$W/noskip/tier2.rux"
+cp "$S"/tier2/t2/*.rux "$W/noskip/t2/"
+sed '/^    if base::gget(r_g, 4) == 1 {$/{N;s/^    if base::gget(r_g, 4) == 1 {\n      let tti/    if base::gget(r_g, 4) == 2 {\n      let tti/}' "$S/tier2/t2/tiles.rux" > "$W/noskip/t2/tiles.rux"
+if [ "$(diff -r "$S/tier2/t2" "$W/noskip/t2" | grep -c '^>')" != 1 ]; then
   echo "check_tier2: the tile-skip switch-off edit did not apply exactly once"; exit 1
 fi
-"$B/rulc" --allow-unverified "$W/tier2_noskip.rux" "$W/tier2_plain"
+"$B/rulc" --allow-unverified "$W/noskip/tier2.rux" "$W/tier2_plain"
 same=0
 tolc=0
 nd=0

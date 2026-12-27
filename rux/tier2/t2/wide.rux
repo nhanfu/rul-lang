@@ -1,0 +1,312 @@
+# rux/tier2/t2/wide.rux: 128-bit integer helpers and the fused multiply-add (Fma) of stage 5 in integers; the
+# results go through the globals r_g.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rux.softf64
+
+# shift left (hi, lo) by s in 0..=127; returns hi, lo in slot 21
+fn wshl(r_g: region i64, hi: i64, lo: i64, s: i64) -> i64 {
+  var rh = 0
+  var rl = 0
+  if s == 0 {
+    rh = hi
+    rl = lo
+  }
+  if (0 < s) && (s < 64) {
+    rh = (hi << s) | (lo >> (64 - s))
+    rl = lo << s
+  }
+  if 63 < s {
+    let s64 = s - 64
+    rh = lo << s64
+    rl = 0
+  }
+  r_g[21] = rl
+  return rh
+}
+
+# shift right (hi, lo) by s in 1..=127; returns hi, lo in slot 21 and the sticky bit (some bit shifted
+# out was set) in slot 22
+fn wshr(r_g: region i64, hi: i64, lo: i64, s: i64) -> i64 {
+  var rh = 0
+  var rl = 0
+  var st = 0
+  if (0 < s) && (s < 64) {
+    let ns = 64 - s
+    let lo1 = lo >> s
+    let t = hi << ns
+    rl = lo1 | t
+    rh = hi >> s
+    let mk = (1 << s) - 1
+    let lostl = lo & mk
+    st = i64(!(lostl == 0))
+  }
+  if (63 < s) && (s < 128) {
+    let s64 = s - 64
+    rl = hi >> s64
+    rh = 0
+    let mk2 = (1 << s64) - 1
+    let losth = hi & mk2
+    let lz2 = lo == 0
+    let lh0 = losth == 0
+    let lall = lz2 && lh0
+    st = i64(!lall)
+  }
+  if 127 < s {
+    rh = 0
+    rl = 0
+    let allz = (hi == 0) && (lo == 0)
+    st = i64(!allz)
+  }
+  r_g[21] = rl
+  r_g[22] = st
+  return rh
+}
+
+# (hi, lo) + (bh, bl) mod 2^128; hi returned, lo in slot 21
+fn wadd(r_g: region i64, ah: i64, al: i64, bh: i64, bl: i64) -> i64 {
+  let lo = al + bl
+  let c = softf64::ltu(lo, al)
+  let hi = ah + bh + c
+  r_g[21] = lo
+  return hi
+}
+
+# (hi, lo) - (bh, bl) mod 2^128; hi returned, lo in slot 21
+fn wsub(r_g: region i64, ah: i64, al: i64, bh: i64, bl: i64) -> i64 {
+  let lo = al - bl
+  let bw = softf64::ltu(al, bl)
+  let hi = ah - bh - bw
+  r_g[21] = lo
+  return hi
+}
+
+# the 106-bit product of two integers x, y < 2^53: hi returned, lo in slot 21
+fn mulw(r_g: region i64, x: i64, y: i64) -> i64 {
+  let x0 = x & 67108863
+  let x1 = x >> 26
+  let y0 = y & 67108863
+  let y1 = y >> 26
+  let t2v = x1 * y1
+  let p1 = x1 * y0
+  let p2 = x0 * y1
+  let t1 = p1 + p2
+  let t0 = x0 * y0
+  let t1h = t1 >> 38
+  let t1ls = t1 & 274877906943
+  let t1l = t1ls << 26
+  let t2h = t2v >> 12
+  let t2ls = t2v & 4095
+  let t2l = t2ls << 52
+  let lo1 = t0 + t1l
+  let c1 = softf64::ltu(lo1, t1l)
+  let lo = lo1 + t2l
+  let c2 = softf64::ltu(lo, t2l)
+  let h1 = t1h + t2h
+  let h2 = h1 + c1
+  let hi = h2 + c2
+  r_g[21] = lo
+  return hi
+}
+
+# fnorm(sign, hi, lo, B): round the 128-bit value (hi, lo) * 2^B with sign (0/1) to binary64
+fn fnorm(r_g: region i64, sg: i64, hi: i64, lo: i64, bb: i64) -> i64 {
+  var res = 0
+  let L = softf64::wbl(hi, lo)
+  if (L != 0) && (L < 64) {
+    let ee = bb + 1078
+    res = softf64::fpack(sg, lo, ee)
+  }
+  if 63 < L {
+    let k = L - 63
+    let hh = wshr(r_g, hi, lo, k)
+    let r0 = r_g[21]
+    let st0 = r_g[22]
+    let rr = r0 | st0
+    let eb = bb + k
+    let ee = eb + 1078
+    res = softf64::fpack(sg, rr, ee)
+  }
+  return res
+}
+
+# the general case of fma: a, b, c finite and nonzero, a*b nonzero (see fma)
+fn fmagen(r_g: region i64, a: i64, b: i64, c: i64) -> i64 {
+  let ma = softf64::sig(a)
+  let ea = softf64::xe(a)
+  let mb = softf64::sig(b)
+  let eb = softf64::xe(b)
+  let mc = softf64::sig(c)
+  let ec = softf64::xe(c)
+  let sa0 = a >> 63
+  let sb0 = b >> 63
+  let sp = sa0 ^ sb0
+  let sc = c >> 63
+  let ph = mulw(r_g, ma, mb)
+  let pl = r_g[21]
+  let ep = ea + eb
+  let lp = softf64::wbl(ph, pl)
+  let tp = ep + lp - 1
+  let tc = ec + softf64::fbitlen(mc)
+  var W = tp
+  let tlt0 = tp < tc
+  if tlt0 {
+    W = tc
+  }
+  let B = W - 126
+  let sP = ep - B
+  let sC = ec - B
+  # place the product (ph, pl) at weight 2^ep: right shift with sticky when ep < B, else left shift
+  var xh = 0
+  var xl = 0
+  var stp = 0
+  if sP < 0 {
+    xh = wshr(r_g, ph, pl, 0 - sP)
+    xl = r_g[21]
+    stp = r_g[22]
+  }
+  if !(sP < 0) {
+    xh = wshl(r_g, ph, pl, sP)
+    xl = r_g[21]
+    stp = 0
+  }
+  # place the addend mc at weight 2^ec the same way (its hi limb is 0)
+  var ch = 0
+  var cl = 0
+  var stc = 0
+  if sC < 0 {
+    ch = wshr(r_g, 0, mc, 0 - sC)
+    cl = r_g[21]
+    stc = r_g[22]
+  }
+  if !(sC < 0) {
+    ch = wshl(r_g, 0, mc, sC)
+    cl = r_g[21]
+    stc = 0
+  }
+  # X is the term with the top bit at W (the product unless the addend is strictly higher)
+  var Xh = xh
+  var Xl = xl
+  var sX = sp
+  var Yh = ch
+  var Yl = cl
+  var sY = sc
+  var stY = stc
+  if tlt0 {
+    Xh = ch
+    Xl = cl
+    sX = sc
+    Yh = xh
+    Yl = xl
+    sY = sp
+    stY = stp
+  }
+  var sr = sX
+  var Dh = 0
+  var Dl = 0
+  if sX == sY {
+    Dh = wadd(r_g, Xh, Xl, Yh, Yl)
+    Dl = r_g[21]
+    if stY == 1 {
+      Dl = Dl | 1
+    }
+  }
+  if sX != sY {
+    let ylt = softf64::wlt(Xh, Xl, Yh, Yl)
+    if ylt == 1 {
+      Dh = wsub(r_g, Yh, Yl, Xh, Xl)
+      Dl = r_g[21]
+      sr = sY
+    }
+    if ylt != 1 {
+      let sty2 = stY == 1
+      if !sty2 {
+        Dh = wsub(r_g, Xh, Xl, Yh, Yl)
+        Dl = r_g[21]
+      }
+      if sty2 {
+        let y1h = wadd(r_g, Yh, Yl, 0, 1)
+        let y1l = r_g[21]
+        Dh = wsub(r_g, Xh, Xl, y1h, y1l)
+        Dl = r_g[21] | 1
+      }
+    }
+  }
+  return fnorm(r_g, sr, Dh, Dl, B)
+}
+
+# fma(a, b, c): a * b + c with one rounding (IEEE 754 fusedMultiplyAdd, round to nearest even)
+fn fma(r_g: region i64, a: i64, b: i64, c: i64) -> i64 {
+  let am = a & softf64::F64_ABS
+  let bm = b & softf64::F64_ABS
+  let cm = c & softf64::F64_ABS
+  let sp = (a >> 63) ^ (b >> 63)
+  let sc = c >> 63
+  let spb = sp << 63
+  var res = 0
+  var done = 0
+  if (softf64::F64_POS_INF < am) && (done == 0) {
+    res = a | softf64::F64_QUIET
+    done = 1
+  }
+  if (softf64::F64_POS_INF < bm) && (done == 0) {
+    res = b | softf64::F64_QUIET
+    done = 1
+  }
+  if (softf64::F64_POS_INF < cm) && (done == 0) {
+    res = c | softf64::F64_QUIET
+    done = 1
+  }
+  let ainf = am == softf64::F64_POS_INF
+  let binf = bm == softf64::F64_POS_INF
+  let cinf = cm == softf64::F64_POS_INF
+  let azero = am == 0
+  let bzero = bm == 0
+  let czero = cm == 0
+  let pinf = ainf || binf
+  let pz = azero || bzero
+  # an infinite product: inf * 0 is invalid; otherwise +-inf, invalid when the addend is an infinity of the other sign
+  let kp = pinf && (done == 0)
+  if kp && pz {
+    res = softf64::F64_DEFAULT_NAN
+    done = 1
+  }
+  let kpi = pinf && (done == 0)
+  let cbadn = !(sc == sp)
+  if cinf && cbadn && kpi {
+    res = softf64::F64_DEFAULT_NAN
+    done = 1
+  }
+  if pinf && (done == 0) {
+    res = softf64::F64_POS_INF | spb
+    done = 1
+  }
+  # an infinite addend with a finite product
+  if cinf && (done == 0) {
+    res = c
+    done = 1
+  }
+  # a zero product (a or b zero, the other finite): the sum is the addend, or a signed zero
+  let kz = pz && (done == 0)
+  if kz && czero {
+    if sp == sc {
+      res = spb
+    }
+    done = 1
+  }
+  if pz && (done == 0) {
+    res = c
+    done = 1
+  }
+  # a zero addend with a nonzero finite product: the correctly rounded product
+  if czero && (done == 0) {
+    res = softf64::fmul(a, b)
+    done = 1
+  }
+  if done == 0 {
+    res = fmagen(r_g, a, b, c)
+    done = 1
+  }
+  return res
+}

@@ -1,0 +1,616 @@
+# rux/tier2/t2/tiles.rux: stage 4 of tier2.rux: the zone maps, the tile skip, the tile loop with the column nodes
+# fused per tile, the 8 lanes, the reductions and the post-reduce nodes.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rux.softf64
+use rul.opcode
+use t2.base
+use t2.plan
+use t2.wide
+
+# skiptile(ti): 1 if every reduction's guard mask is provably all-false on tile ti. Computes the
+# all-false flag (node field 6) of every column mask in node order, then checks the guards.
+fn skiptile(r_nodes: region i64, r_arenas: region i64, r_zmaps: region i64, r_g: region i64, ti: i64) -> i64 {
+  var i = 0
+  loop {
+    let snn = base::gget(r_g, 0)
+    break if !(i < snn)
+    let sph = base::nt(r_nodes, i, 4)
+    if sph == 2 {
+      let sop = base::nt(r_nodes, i, 0)
+      if base::iscmp(sop) == 1 {
+        let sca = base::nt(r_nodes, i, 1)
+        let scb = base::nt(r_nodes, i, 2)
+        let scoa = base::nt(r_nodes, sca, 0)
+        let scob = base::nt(r_nodes, scb, 0)
+        let scta = (scoa == opcode::ARENAINPUT) || (scoa == opcode::CONSTF64)
+        let sctb = (scob == opcode::ARENAINPUT) || (scob == opcode::CONSTF64)
+        let scbo = scta && sctb
+        let sl = plan::bnd(r_nodes, r_arenas, r_zmaps, sca, ti, 0)
+        let sh = plan::bnd(r_nodes, r_arenas, r_zmaps, sca, ti, 1)
+        let sl2 = plan::bnd(r_nodes, r_arenas, r_zmaps, scb, ti, 0)
+        let sh2 = plan::bnd(r_nodes, r_arenas, r_zmaps, scb, ti, 1)
+        let spg = base::pgt(sh, sl2)
+        let spl = base::plt(sl, sh2)
+        let spe = base::peq(sl, sh, sl2, sh2)
+        var spr = 0
+        if sop == opcode::CMPGT {
+          spr = spg
+        }
+        if sop == opcode::CMPLT {
+          spr = spl
+        }
+        if sop == opcode::CMPEQ {
+          spr = spe
+        }
+        let sprm = spr == 1
+        let saf = i64(scbo && sprm)
+        base::nset(r_nodes, i, 6, saf)
+      }
+      if sop == opcode::MASKAND {
+        let maa = base::nt(r_nodes, i, 1)
+        let mab = base::nt(r_nodes, i, 2)
+        let maf1 = base::nt(r_nodes, maa, 6)
+        let maf2 = base::nt(r_nodes, mab, 6)
+        base::nset(r_nodes, i, 6, maf1 | maf2)
+      }
+      if sop == opcode::MASKOR {
+        let moa = base::nt(r_nodes, i, 1)
+        let mob = base::nt(r_nodes, i, 2)
+        let mof1 = base::nt(r_nodes, moa, 6)
+        let mof2 = base::nt(r_nodes, mob, 6)
+        base::nset(r_nodes, i, 6, mof1 & mof2)
+      }
+    }
+    i = i + 1
+  }
+  var all = 1
+  i = 0
+  loop {
+    let rnn = base::gget(r_g, 0)
+    break if !(i < rnn)
+    let rph = base::nt(r_nodes, i, 4)
+    if rph == 4 {
+      let rs = base::nt(r_nodes, i, 1)
+      let rm = base::nt(r_nodes, rs, 1)
+      let raf = base::nt(r_nodes, rm, 6)
+      if raf != 1 {
+        all = 0
+      }
+    }
+    i = i + 1
+  }
+  return all
+}
+
+# zb(start, tl, zi): zone bounds (min, max over the non-NaN values) of the tl elements from element
+# start, stored at zone index zi (region 8, two entries per index)
+fn zb(r_data: region u8, r_zmaps: region i64, start: i64, tl: i64, zi: i64) -> i64 {
+  var mn = 9218868437227405312
+  var mx = -4503599627370496
+  var k = 0
+  loop {
+    break if !(k < tl)
+    let ze = start + k
+    let zby = ze << 3
+    let zx = base::dat64(r_data, zby)
+    let znum = softf64::fcmp(zx, zx, 2) == 1
+    if znum {
+      if softf64::fcmp(zx, mn, 1) == 1 {
+        mn = zx
+      }
+      if softf64::fcmp(zx, mx, 0) == 1 {
+        mx = zx
+      }
+    }
+    k = k + 1
+  }
+  let zi2 = zi << 1
+  r_zmaps[zi2] = mn
+  r_zmaps[zi2 + 1] = mx
+  return 0
+}
+
+# zbuild: sizes the zone maps and fills them for every column arena (arena table entry 4j+2 is the
+# first zone index of arena j)
+fn zbuild(r_data: region u8, r_arenas: region i64, r_zmaps: region i64, r_g: region i64) -> i64 {
+  let L = base::gget(r_g, 1)
+  let T = (L + 1023) >> 10
+  base::gset(r_g, 5, T)
+  var zb = 0
+  var j = 0
+  loop {
+    break if !(j < base::gget(r_g, 2))
+    let zj4 = j << 2
+    r_arenas[zj4 + 2] = zb
+    zb = zb + T
+    j = j + 1
+  }
+  let zsz = zb << 1
+  grow(r_zmaps, zsz)
+  j = 0
+  loop {
+    break if !(j < base::gget(r_g, 2))
+    let zk4 = j << 2
+    let cnt = r_arenas[zk4 + 1]
+    if cnt == L {
+      let base = r_arenas[zk4]
+      let zbase = r_arenas[zk4 + 2]
+      var t = 0
+      loop {
+        break if !(t < T)
+        let tt = t << 10
+        let rem = L - tt
+        var tl = rem
+        if 1024 < rem {
+          tl = 1024
+        }
+        let zst = base + tt
+        let zzi = zbase + t
+        zb(r_data, r_zmaps, zst, tl, zzi)
+        t = t + 1
+      }
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# ldcol(idx, base, t0, tl): the tile of a column arena (base element offset base + t0) into the tile
+# registers of node idx
+fn ldcol(r_data: region u8, r_tregs: region i64, r_g: region i64, idx: i64, base: i64, t0: i64, tl: i64) -> i64 {
+  var j = 0
+  loop {
+    break if !(j < tl)
+    let le = base + t0 + j
+    let lby = le << 3
+    let lx = base::dat64(r_data, lby)
+    let sh0 = base::gget(r_g, 16)
+    let lrs = idx << sh0
+    let lad = lrs + j
+    r_tregs[lad] = lx
+    j = j + 1
+  }
+  return 0
+}
+
+# elem(idx, op, a, b): the elementwise node idx for lanes 0..tl, tl = global 9 (operands are tile
+# registers)
+fn elem(r_tregs: region i64, r_g: region i64, idx: i64, op: i64, a: i64, b: i64) -> i64 {
+  let tl = base::gget(r_g, 9)
+  var j = 0
+  loop {
+    break if !(j < tl)
+    let sh1 = base::gget(r_g, 16)
+    let exa = r_tregs[(a << sh1) + j]
+    let sh2 = base::gget(r_g, 16)
+    let exb = r_tregs[(b << sh2) + j]
+    var r = 0
+    if op == opcode::ADD {
+      r = softf64::fadd(exa, exb)
+    }
+    if op == opcode::SUB {
+      r = softf64::fsub(exa, exb)
+    }
+    if op == opcode::MUL {
+      r = softf64::fmul(exa, exb)
+    }
+    if op == opcode::DIV {
+      r = softf64::fdiv(exa, exb)
+    }
+    if op == opcode::CMPGT {
+      r = softf64::fcmp(exa, exb, 0)
+    }
+    if op == opcode::SELECTZERO {
+      if exa == 1 {
+        r = exb
+      }
+    }
+    if op == opcode::MIN {
+      r = softf64::fmin(exa, exb)
+    }
+    if op == opcode::MAX {
+      r = softf64::fmax(exa, exb)
+    }
+    if op == opcode::CMPLT {
+      r = softf64::fcmp(exa, exb, 1)
+    }
+    if op == opcode::CMPEQ {
+      r = softf64::fcmp(exa, exb, 2)
+    }
+    if op == opcode::MASKAND {
+      r = exa & exb
+    }
+    if op == opcode::MASKOR {
+      r = exa | exb
+    }
+    if op == opcode::ABS {
+      r = exa & 9223372036854775807
+    }
+    if op == opcode::FLOOR {
+      r = softf64::fround(exa, 0)
+    }
+    if op == opcode::CEIL {
+      r = softf64::fround(exa, 1)
+    }
+    if op == opcode::SQRT {
+      r = softf64::fsqrt(exa)
+    }
+    if op == opcode::ARENAMUTATE {
+      r = exb
+    }
+    if op == opcode::ASSERTCONTRACT {
+      r = exa
+    }
+    if op == opcode::ARENASLICE {
+      r = exa
+    }
+    if op == opcode::LN {
+      r = softf64::fln(exa)
+    }
+    if op == opcode::EXP {
+      r = softf64::fexp(exa)
+    }
+    let sh3 = base::gget(r_g, 16)
+    r_tregs[(idx << sh3) + j] = r
+    j = j + 1
+  }
+  return 0
+}
+
+# elemf(idx, a, b, c): the Fma node idx on lanes 0..tl, a * b + c with one rounding (operands: tile
+# registers of the node indices a, b, c)
+fn elemf(r_tregs: region i64, r_g: region i64, idx: i64, a: i64, b: i64, c: i64) -> i64 {
+  let tl = base::gget(r_g, 9)
+  var j = 0
+  loop {
+    break if !(j < tl)
+    let fsh = base::gget(r_g, 16)
+    let fxa = r_tregs[(a << fsh) + j]
+    let fxb = r_tregs[(b << fsh) + j]
+    let fxc = r_tregs[(c << fsh) + j]
+    let fv = wide::fma(r_g, fxa, fxb, fxc)
+    r_tregs[(idx << fsh) + j] = fv
+    j = j + 1
+  }
+  return 0
+}
+
+# elemany(idx, op, a, b): the elementwise node idx of any opcode of the tile loop and the post-reduce
+# nodes; an Fma takes its addend c from the node table (field 5, see main)
+fn elemany(r_tregs: region i64, r_nodes: region i64, r_g: region i64, idx: i64, op: i64, a: i64, b: i64) -> i64 {
+  if op == opcode::FMA {
+    let ec = base::nt(r_nodes, idx, 5)
+    elemf(r_tregs, r_g, idx, a, b, ec)
+  }
+  if op != opcode::FMA {
+    elem(r_tregs, r_g, idx, op, a, b)
+  }
+  return 0
+}
+
+# lanes_add(src, tl): lane j & 7 of the 8 persistent lanes (region 2) += lane j of the tile register src
+fn lanes_add(r_lanes: region i64, r_tregs: region i64, r_g: region i64, src: i64, tl: i64) -> i64 {
+  var j = 0
+  loop {
+    break if !(j < tl)
+    let jl = j & 7
+    let jcur = r_lanes[jl]
+    let sh4 = base::gget(r_g, 16)
+    let jsr = src << sh4
+    let jx = r_tregs[jsr + j]
+    r_lanes[jl] = softf64::fadd(jcur, jx)
+    j = j + 1
+  }
+  return 0
+}
+
+# lanes_sum(dummy): the 8-lane tree of the lanes of region 2
+fn lanes_sum(r_lanes: region i64, d: i64) -> i64 {
+  let l0 = r_lanes[0]
+  let l1 = r_lanes[1]
+  let l2 = r_lanes[2]
+  let l3 = r_lanes[3]
+  let l4 = r_lanes[4]
+  let l5 = r_lanes[5]
+  let l6 = r_lanes[6]
+  let l7 = r_lanes[7]
+  let p01 = softf64::fadd(l0, l1)
+  let p23 = softf64::fadd(l2, l3)
+  let s03 = softf64::fadd(p01, p23)
+  let p45 = softf64::fadd(l4, l5)
+  let s05 = softf64::fadd(s03, p45)
+  let p67 = softf64::fadd(l6, l7)
+  return softf64::fadd(s05, p67)
+}
+
+# lanes_addn(src, tl, r) / lanes_sumn(r): `lanes_add` / `lanes_sum` with the 8 lanes in words 1..8
+# of the tile register of the reduction r (unused by a reduction: its value is word 0). For
+# `--tier0`: element i of the whole column goes to lane i mod 8 (tiles are 1024 elements), as in
+# stencil_reduce_sum_f64x8, one set of lanes per ReduceSum.
+fn lanes_addn(r_tregs: region i64, r_g: region i64, src: i64, tl: i64, r: i64) -> i64 {
+  var j = 0
+  let sh = base::gget(r_g, 16)
+  let rb = (r << sh) + 1
+  let sb = src << sh
+  loop {
+    break if !(j < tl)
+    let jl = j & 7
+    let la = rb + jl
+    let jcur = r_tregs[la]
+    let jx = r_tregs[sb + j]
+    r_tregs[la] = softf64::fadd(jcur, jx)
+    j = j + 1
+  }
+  return 0
+}
+
+fn lanes_sumn(r_tregs: region i64, r_g: region i64, r: i64) -> i64 {
+  let sh = base::gget(r_g, 16)
+  let rb0 = r << sh
+  let l0 = r_tregs[rb0 + 1]
+  let l1 = r_tregs[rb0 + 2]
+  let l2 = r_tregs[rb0 + 3]
+  let l3 = r_tregs[rb0 + 4]
+  let l4 = r_tregs[rb0 + 5]
+  let l5 = r_tregs[rb0 + 6]
+  let l6 = r_tregs[rb0 + 7]
+  let l7 = r_tregs[rb0 + 8]
+  let p01 = softf64::fadd(l0, l1)
+  let p23 = softf64::fadd(l2, l3)
+  let s03 = softf64::fadd(p01, p23)
+  let p45 = softf64::fadd(l4, l5)
+  let s05 = softf64::fadd(s03, p45)
+  let p67 = softf64::fadd(l6, l7)
+  return softf64::fadd(s05, p67)
+}
+
+# tilesum(src, tl): the Tier 2 sum of lanes 0..tl of the tile register src (8 lanes, see the header)
+fn tilesum(r_lanes: region i64, r_tregs: region i64, r_g: region i64, src: i64, tl: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < 8)
+    r_lanes[k] = 0
+    k = k + 1
+  }
+  lanes_add(r_lanes, r_tregs, r_g, src, tl)
+  return lanes_sum(r_lanes, 0)
+}
+
+# cfills: the tile registers of every constant node hold its value in all lanes
+fn cfills(r_tregs: region i64, r_nodes: region i64, r_g: region i64) -> i64 {
+  var i = 1
+  loop {
+    let cnn = base::gget(r_g, 0)
+    break if !(i < cnn)
+    let cph = base::nt(r_nodes, i, 4)
+    if cph == 1 {
+      let cbits = base::nt(r_nodes, i, 7)
+      let cshv = base::gget(r_g, 16)
+      let cwid = 1 << cshv
+      var j = 0
+      loop {
+        break if !(j < cwid)
+        let sh5 = base::gget(r_g, 16)
+        let cs = i << sh5
+        r_tregs[cs + j] = cbits
+        j = j + 1
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# redinit(dummy): the start of each ReduceMax accumulator is -inf and of each ReduceMin accumulator
+# is +inf (region 5, lane 0 of the reduction's node); ReduceSum accumulators start at +0.0 (zeroed)
+fn redinit(r_tregs: region i64, r_nodes: region i64, r_g: region i64, d: i64) -> i64 {
+  var i = 1
+  loop {
+    let rn = base::gget(r_g, 0)
+    break if !(i < rn)
+    let rph = base::nt(r_nodes, i, 4)
+    if rph == 4 {
+      let rop = base::nt(r_nodes, i, 0)
+      let sh6 = base::gget(r_g, 16)
+      let rad = i << sh6
+      if rop == opcode::REDUCEMAX {
+        r_tregs[rad] = softf64::F64_NEG_INF
+      }
+      if rop == opcode::REDUCEMIN {
+        r_tregs[rad] = softf64::F64_POS_INF
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# redfold(node, src, tl, is_max): the accumulator of the reduction node (region 5, lane 0) folded
+# with the tile register src, lanes 0..tl in order: acc = max(acc, x) or min(acc, x) (Rust
+# acc.max(x), acc.min(x)); is_max 1 for ReduceMax, 0 for ReduceMin
+fn redfold(r_tregs: region i64, r_g: region i64, node: i64, src: i64, tl: i64, is_max: i64) -> i64 {
+  let sh7 = base::gget(r_g, 16)
+  let fa = node << sh7
+  var acc = r_tregs[fa]
+  var j = 0
+  loop {
+    break if !(j < tl)
+    let sh8 = base::gget(r_g, 16)
+    let fsb = src << sh8
+    let fx = r_tregs[fsb + j]
+    if is_max == 1 {
+      acc = softf64::fmax(acc, fx)
+    }
+    if is_max == 0 {
+      acc = softf64::fmin(acc, fx)
+    }
+    j = j + 1
+  }
+  r_tregs[fa] = acc
+  return 0
+}
+
+# tiles: the tile loop of the column nodes and the reductions (or the skip of a tile)
+fn tiles(r_data: region u8, r_lanes: region i64, r_tregs: region i64, r_nodes: region i64, r_arenas: region i64, r_zmaps: region i64, r_g: region i64) -> i64 {
+  redinit(r_tregs, r_nodes, r_g, 0)
+  var t = base::gget(r_g, 12)
+  loop {
+    let tL = base::gget(r_g, 13)
+    break if !(t < tL)
+    let trem = tL - t
+    var tl = trem
+    if 1024 < trem {
+      tl = 1024
+    }
+    var sk = 0
+    if base::gget(r_g, 4) == 1 {
+      let tti = t >> 10
+      sk = skiptile(r_nodes, r_arenas, r_zmaps, r_g, tti)
+    }
+    if sk == 1 {
+      var i1 = 0
+      loop {
+        break if !(i1 < base::gget(r_g, 0))
+        if base::nt(r_nodes, i1, 4) == 4 {
+          let sh9 = base::gget(r_g, 16)
+          let skad = i1 << sh9
+          let skacc = r_tregs[skad]
+          let skop = base::nt(r_nodes, i1, 0)
+          let skmx = skop == opcode::REDUCEMAX
+          let skmn = skop == opcode::REDUCEMIN
+          if !(skmx || skmn) {
+            r_tregs[skad] = softf64::fadd(skacc, 0)
+          }
+          if skmx {
+            r_tregs[skad] = softf64::fmax(skacc, 0)
+          }
+          if skmn {
+            r_tregs[skad] = softf64::fmin(skacc, 0)
+          }
+        }
+        i1 = i1 + 1
+      }
+    }
+    if sk != 1 {
+      base::gset(r_g, 9, tl)
+      var i2 = 0
+      var ea = 0
+      loop {
+        break if !(i2 < base::gget(r_g, 0))
+        if base::nt(r_nodes, i2, 4) == 2 {
+          let cvop = base::nt(r_nodes, i2, 0)
+          if cvop == opcode::ARENAINPUT {
+            let cvbase = base::nt(r_nodes, i2, 5)
+            ldcol(r_data, r_tregs, r_g, i2, cvbase, t, tl)
+          }
+          if cvop != opcode::ARENAINPUT {
+            let cva = base::nt(r_nodes, i2, 1)
+            let cvb = base::nt(r_nodes, i2, 2)
+            ea = cva
+            if cvop == opcode::ARENAMUTATE {
+              ea = cvb
+            }
+            elemany(r_tregs, r_nodes, r_g, i2, cvop, ea, cvb)
+          }
+        }
+        i2 = i2 + 1
+      }
+      var i3 = 0
+      loop {
+        break if !(i3 < base::gget(r_g, 0))
+        if base::nt(r_nodes, i3, 4) == 4 {
+          let rdin = base::nt(r_nodes, i3, 1)
+          let rdfb = base::gget(r_g, 10) == 1
+          let rdop = base::nt(r_nodes, i3, 0)
+          let rdsm = rdop == opcode::REDUCESUM
+          let rdnf = (!rdfb) && rdsm && (base::gget(r_g, 17) == 0)
+          let rdmx = rdop == opcode::REDUCEMAX
+          let rdmn = rdop == opcode::REDUCEMIN
+          let rdt0 = base::gget(r_g, 17) == 1
+          let rdfs = rdfb && rdsm && (!rdt0)
+          if rdfs {
+            lanes_add(r_lanes, r_tregs, r_g, rdin, tl)
+          }
+          let rdts0 = rdt0 && rdsm
+          if rdts0 {
+            lanes_addn(r_tregs, r_g, rdin, tl, i3)
+          }
+          if rdmx {
+            redfold(r_tregs, r_g, i3, rdin, tl, 1)
+          }
+          if rdmn {
+            redfold(r_tregs, r_g, i3, rdin, tl, 0)
+          }
+          if rdnf {
+            let rdts = tilesum(r_lanes, r_tregs, r_g, rdin, tl)
+            let sh10 = base::gget(r_g, 16)
+            let rdad = i3 << sh10
+            let rdacc = r_tregs[rdad]
+            r_tregs[rdad] = softf64::fadd(rdacc, rdts)
+          }
+        }
+        i3 = i3 + 1
+      }
+    }
+    t = t + 1024
+  }
+  let tzf = base::gget(r_g, 17)
+  if tzf == 1 {
+    var i4 = 0
+    loop {
+      break if !(i4 < base::gget(r_g, 0))
+      if (base::nt(r_nodes, i4, 4) == 4) && (base::nt(r_nodes, i4, 0) == opcode::REDUCESUM) {
+        let tzts = lanes_sumn(r_tregs, r_g, i4)
+        let sh12 = base::gget(r_g, 16)
+        let tzad = i4 << sh12
+        r_tregs[tzad] = tzts
+      }
+      i4 = i4 + 1
+    }
+  }
+  if (base::gget(r_g, 10) == 1) && (tzf == 0) {
+    var i5 = 0
+    loop {
+      break if !(i5 < base::gget(r_g, 0))
+      if base::nt(r_nodes, i5, 4) == 4 {
+        let fgts = lanes_sum(r_lanes, 0)
+        let sh11 = base::gget(r_g, 16)
+        let fgad = i5 << sh11
+        r_tregs[fgad] = fgts
+      }
+      i5 = i5 + 1
+    }
+  }
+  return 0
+}
+
+# posts: the post-reduce scalar nodes, once, on lane 0 (their operands are reductions or constants)
+fn posts(r_tregs: region i64, r_nodes: region i64, r_g: region i64) -> i64 {
+  base::gset(r_g, 9, 1)
+  var i = 0
+  loop {
+    break if !(i < base::gget(r_g, 0))
+    if base::nt(r_nodes, i, 4) == 8 {
+      let poop = base::nt(r_nodes, i, 0)
+      let poa = base::nt(r_nodes, i, 1)
+      let pob = base::nt(r_nodes, i, 2)
+      elemany(r_tregs, r_nodes, r_g, i, poop, poa, pob)
+      if poop == opcode::ASSERTCONTRACT {
+        let sh12 = base::gget(r_g, 16)
+        let poad = i << sh12
+        let pov = r_tregs[poad]
+        let poe = (pov >> 52) & 2047
+        if poe == 2047 {
+          if base::gget(r_g, 11) == 0 {
+            base::gset(r_g, 11, i + 1)
+            base::gset(r_g, 18, pov)
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}

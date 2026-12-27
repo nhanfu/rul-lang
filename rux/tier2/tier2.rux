@@ -54,6 +54,11 @@ cap STDIO|FS_READ|DIVERGE
 
 use rux.softf64
 use rul.opcode
+use t2.base
+use t2.plan
+use t2.tiles
+use t2.whole
+use t2.wide
 
 region r_image: u8 slot 0 min 0 max 268435456
 region r_data: u8 slot 1 min 0 max 268435456
@@ -66,15 +71,6 @@ region r_arenas: i64 slot 7 min 0 max 16777216
 region r_zmaps: i64 slot 8 min 0 max 16777216
 region r_g: i64 slot 9 min 0 max 16777216
 
-# f64 bits of -inf and +inf (the start of the ReduceMax and ReduceMin accumulators)
-const F64_NEG_INF = -4503599627370496
-const F64_POS_INF = 9218868437227405312
-# the default NaN of an invalid operation (sign set, quiet bit set)
-const F64_DEFAULT_NAN = -2251799813685248
-# stage 5 constants: opcodes Ln, Exp, Fma; f64 bits (|x| mask, quiet bit, 1, 2, -1, 0.5, ln 2 (hi, lo,
-# whole), log2(e), sqrt(2), 710, -746)
-const F64_ABS = 9223372036854775807
-const F64_QUIET = 2251799813685248
 # phase flags of a live node (node table field 4)
 const P_CONST = 1
 const P_COL = 2
@@ -106,336 +102,9 @@ data d0 {
 
 # ---------------------------------------------------------------- image bytes (region 0)
 
-fn t2::in8(o: i64) -> i64 {
-  return i64(r_image[o])
-}
-
-fn t2::in16(o: i64) -> i64 {
-  return t2::in8(o) | (t2::in8(o + 1) << 8)
-}
-
-fn t2::in32(o: i64) -> i64 {
-  return t2::in16(o) | (t2::in16(o + 2) << 16)
-}
-
 # ---------------------------------------------------------------- data bytes (region 1)
 
-# 8 bytes of the data file at byte offset `off`, little-endian, as an i64 bit pattern
-fn t2::dat8(o: i64) -> i64 {
-  return i64(r_data[o])
-}
-
-fn t2::dat64(o: i64) -> i64 {
-  return t2::dat8(o) | (t2::dat8(o + 1) << 8) | (t2::dat8(o + 2) << 16) | (t2::dat8(o + 3) << 24) | (t2::dat8(o + 4) << 32) | (t2::dat8(o + 5) << 40) | (t2::dat8(o + 6) << 48) | (t2::dat8(o + 7) << 56)
-}
-
 # ---------------------------------------------------------------- Fma, Ln, Exp (stage 5): 128-bit helpers
-
-# shift left (hi, lo) by s in 0..=127; returns hi, lo in slot 21
-fn tr::wshl(hi: i64, lo: i64, s: i64) -> i64 {
-  var rh = 0
-  var rl = 0
-  if s == 0 {
-    rh = hi
-    rl = lo
-  }
-  if (0 < s) && (s < 64) {
-    rh = (hi << s) | (lo >> (64 - s))
-    rl = lo << s
-  }
-  if 63 < s {
-    let s64 = s - 64
-    rh = lo << s64
-    rl = 0
-  }
-  r_g[21] = rl
-  return rh
-}
-
-# shift right (hi, lo) by s in 1..=127; returns hi, lo in slot 21 and the sticky bit (some bit shifted
-# out was set) in slot 22
-fn tr::wshr(hi: i64, lo: i64, s: i64) -> i64 {
-  var rh = 0
-  var rl = 0
-  var st = 0
-  if (0 < s) && (s < 64) {
-    let ns = 64 - s
-    let lo1 = lo >> s
-    let t = hi << ns
-    rl = lo1 | t
-    rh = hi >> s
-    let mk = (1 << s) - 1
-    let lostl = lo & mk
-    st = i64(!(lostl == 0))
-  }
-  if (63 < s) && (s < 128) {
-    let s64 = s - 64
-    rl = hi >> s64
-    rh = 0
-    let mk2 = (1 << s64) - 1
-    let losth = hi & mk2
-    let lz2 = lo == 0
-    let lh0 = losth == 0
-    let lall = lz2 && lh0
-    st = i64(!lall)
-  }
-  if 127 < s {
-    rh = 0
-    rl = 0
-    let allz = (hi == 0) && (lo == 0)
-    st = i64(!allz)
-  }
-  r_g[21] = rl
-  r_g[22] = st
-  return rh
-}
-
-# (hi, lo) + (bh, bl) mod 2^128; hi returned, lo in slot 21
-fn tr::wadd(ah: i64, al: i64, bh: i64, bl: i64) -> i64 {
-  let lo = al + bl
-  let c = softf64::ltu(lo, al)
-  let hi = ah + bh + c
-  r_g[21] = lo
-  return hi
-}
-
-# (hi, lo) - (bh, bl) mod 2^128; hi returned, lo in slot 21
-fn tr::wsub(ah: i64, al: i64, bh: i64, bl: i64) -> i64 {
-  let lo = al - bl
-  let bw = softf64::ltu(al, bl)
-  let hi = ah - bh - bw
-  r_g[21] = lo
-  return hi
-}
-
-# the 106-bit product of two integers x, y < 2^53: hi returned, lo in slot 21
-fn tr::mulw(x: i64, y: i64) -> i64 {
-  let x0 = x & 67108863
-  let x1 = x >> 26
-  let y0 = y & 67108863
-  let y1 = y >> 26
-  let t2v = x1 * y1
-  let p1 = x1 * y0
-  let p2 = x0 * y1
-  let t1 = p1 + p2
-  let t0 = x0 * y0
-  let t1h = t1 >> 38
-  let t1ls = t1 & 274877906943
-  let t1l = t1ls << 26
-  let t2h = t2v >> 12
-  let t2ls = t2v & 4095
-  let t2l = t2ls << 52
-  let lo1 = t0 + t1l
-  let c1 = softf64::ltu(lo1, t1l)
-  let lo = lo1 + t2l
-  let c2 = softf64::ltu(lo, t2l)
-  let h1 = t1h + t2h
-  let h2 = h1 + c1
-  let hi = h2 + c2
-  r_g[21] = lo
-  return hi
-}
-
-# fnorm(sign, hi, lo, B): round the 128-bit value (hi, lo) * 2^B with sign (0/1) to binary64
-fn tr::fnorm(sg: i64, hi: i64, lo: i64, bb: i64) -> i64 {
-  var res = 0
-  let L = softf64::wbl(hi, lo)
-  if (L != 0) && (L < 64) {
-    let ee = bb + 1078
-    res = softf64::fpack(sg, lo, ee)
-  }
-  if 63 < L {
-    let k = L - 63
-    let hh = tr::wshr(hi, lo, k)
-    let r0 = r_g[21]
-    let st0 = r_g[22]
-    let rr = r0 | st0
-    let eb = bb + k
-    let ee = eb + 1078
-    res = softf64::fpack(sg, rr, ee)
-  }
-  return res
-}
-
-# the general case of fma: a, b, c finite and nonzero, a*b nonzero (see fma)
-fn tr::fmagen(a: i64, b: i64, c: i64) -> i64 {
-  let ma = softf64::sig(a)
-  let ea = softf64::xe(a)
-  let mb = softf64::sig(b)
-  let eb = softf64::xe(b)
-  let mc = softf64::sig(c)
-  let ec = softf64::xe(c)
-  let sa0 = a >> 63
-  let sb0 = b >> 63
-  let sp = sa0 ^ sb0
-  let sc = c >> 63
-  let ph = tr::mulw(ma, mb)
-  let pl = r_g[21]
-  let ep = ea + eb
-  let lp = softf64::wbl(ph, pl)
-  let tp = ep + lp - 1
-  let tc = ec + softf64::fbitlen(mc)
-  var W = tp
-  let tlt0 = tp < tc
-  if tlt0 {
-    W = tc
-  }
-  let B = W - 126
-  let sP = ep - B
-  let sC = ec - B
-  # place the product (ph, pl) at weight 2^ep: right shift with sticky when ep < B, else left shift
-  var xh = 0
-  var xl = 0
-  var stp = 0
-  if sP < 0 {
-    xh = tr::wshr(ph, pl, 0 - sP)
-    xl = r_g[21]
-    stp = r_g[22]
-  }
-  if !(sP < 0) {
-    xh = tr::wshl(ph, pl, sP)
-    xl = r_g[21]
-    stp = 0
-  }
-  # place the addend mc at weight 2^ec the same way (its hi limb is 0)
-  var ch = 0
-  var cl = 0
-  var stc = 0
-  if sC < 0 {
-    ch = tr::wshr(0, mc, 0 - sC)
-    cl = r_g[21]
-    stc = r_g[22]
-  }
-  if !(sC < 0) {
-    ch = tr::wshl(0, mc, sC)
-    cl = r_g[21]
-    stc = 0
-  }
-  # X is the term with the top bit at W (the product unless the addend is strictly higher)
-  var Xh = xh
-  var Xl = xl
-  var sX = sp
-  var Yh = ch
-  var Yl = cl
-  var sY = sc
-  var stY = stc
-  if tlt0 {
-    Xh = ch
-    Xl = cl
-    sX = sc
-    Yh = xh
-    Yl = xl
-    sY = sp
-    stY = stp
-  }
-  var sr = sX
-  var Dh = 0
-  var Dl = 0
-  if sX == sY {
-    Dh = tr::wadd(Xh, Xl, Yh, Yl)
-    Dl = r_g[21]
-    if stY == 1 {
-      Dl = Dl | 1
-    }
-  }
-  if sX != sY {
-    let ylt = softf64::wlt(Xh, Xl, Yh, Yl)
-    if ylt == 1 {
-      Dh = tr::wsub(Yh, Yl, Xh, Xl)
-      Dl = r_g[21]
-      sr = sY
-    }
-    if ylt != 1 {
-      let sty2 = stY == 1
-      if !sty2 {
-        Dh = tr::wsub(Xh, Xl, Yh, Yl)
-        Dl = r_g[21]
-      }
-      if sty2 {
-        let y1h = tr::wadd(Yh, Yl, 0, 1)
-        let y1l = r_g[21]
-        Dh = tr::wsub(Xh, Xl, y1h, y1l)
-        Dl = r_g[21] | 1
-      }
-    }
-  }
-  return tr::fnorm(sr, Dh, Dl, B)
-}
-
-# fma(a, b, c): a * b + c with one rounding (IEEE 754 fusedMultiplyAdd, round to nearest even)
-fn tr::fma(a: i64, b: i64, c: i64) -> i64 {
-  let am = a & F64_ABS
-  let bm = b & F64_ABS
-  let cm = c & F64_ABS
-  let sp = (a >> 63) ^ (b >> 63)
-  let sc = c >> 63
-  let spb = sp << 63
-  var res = 0
-  var done = 0
-  if (F64_POS_INF < am) && (done == 0) {
-    res = a | F64_QUIET
-    done = 1
-  }
-  if (F64_POS_INF < bm) && (done == 0) {
-    res = b | F64_QUIET
-    done = 1
-  }
-  if (F64_POS_INF < cm) && (done == 0) {
-    res = c | F64_QUIET
-    done = 1
-  }
-  let ainf = am == F64_POS_INF
-  let binf = bm == F64_POS_INF
-  let cinf = cm == F64_POS_INF
-  let azero = am == 0
-  let bzero = bm == 0
-  let czero = cm == 0
-  let pinf = ainf || binf
-  let pz = azero || bzero
-  # an infinite product: inf * 0 is invalid; otherwise +-inf, invalid when the addend is an infinity of the other sign
-  let kp = pinf && (done == 0)
-  if kp && pz {
-    res = F64_DEFAULT_NAN
-    done = 1
-  }
-  let kpi = pinf && (done == 0)
-  let cbadn = !(sc == sp)
-  if cinf && cbadn && kpi {
-    res = F64_DEFAULT_NAN
-    done = 1
-  }
-  if pinf && (done == 0) {
-    res = F64_POS_INF | spb
-    done = 1
-  }
-  # an infinite addend with a finite product
-  if cinf && (done == 0) {
-    res = c
-    done = 1
-  }
-  # a zero product (a or b zero, the other finite): the sum is the addend, or a signed zero
-  let kz = pz && (done == 0)
-  if kz && czero {
-    if sp == sc {
-      res = spb
-    }
-    done = 1
-  }
-  if pz && (done == 0) {
-    res = c
-    done = 1
-  }
-  # a zero addend with a nonzero finite product: the correctly rounded product
-  if czero && (done == 0) {
-    res = softf64::fmul(a, b)
-    done = 1
-  }
-  if done == 0 {
-    res = tr::fmagen(a, b, c)
-    done = 1
-  }
-  return res
-}
 
 # ---------------------------------------------------------------- output and messages (region 4)
 
@@ -471,14 +140,6 @@ fn t2::nl(fd: i64) -> i64 {
   return t2::msg("K_NL.off", "K_NL.len", fd)
 }
 
-# unsup(op, idx): records the unsupported node (globals 18, 19). Nothing is printed: the planner may
-# fail on a node that the Tier 1 route (t2::whole) then runs. t2::unsup_print prints the record.
-fn t2::unsup(op: i64, idx: i64) -> i64 {
-  r_g[18] = op
-  r_g[19] = idx
-  return 0
-}
-
 # unsup_print: `ERR unsupported opcode <op> at node <idx>` on stderr (hex) for the recorded node, exit
 # code 2 by the caller
 fn t2::unsup_print() -> i64 {
@@ -494,1152 +155,6 @@ fn t2::unsup_print() -> i64 {
 
 # ---------------------------------------------------------------- columnar executor (stages 2 to 4)
 
-# node table (region 6, 8 i64 per node): field 0 opcode, 1 in_a, 2 in_b, 3 live, 4 phase flags,
-# 5 base element offset of an ArenaInput, 6 all-false flag of the current tile (masks), 7 ConstF64 bits
-fn t2::nt(i: i64, f: i64) -> i64 {
-  return r_nodes[(i << 3) + f]
-}
-
-fn t2::nset(i: i64, f: i64, v: i64) -> i64 {
-  r_nodes[(i << 3) + f] = v
-  return 0
-}
-
-# globals (region 9): 0 nodes, 1 domain length, 2 arena count, 3 output node, 4 prune flag,
-# 5 tiles per arena, 6 byte offset of the node table in the image, 7 reduction count, 8 length set,
-# 9 lanes of the current evaluation (the tile length, or 1 for the post-reduce scalars), 10 the
-# whole-column lane shape (see the header)
-fn t2::gget(k: i64) -> i64 {
-  return r_g[k]
-}
-
-fn t2::gset(k: i64, v: i64) -> i64 {
-  r_g[k] = v
-  return 0
-}
-
-# isbin(op): 1 for the binary opcodes 16..25 (Add .. CmpEq), 37 and 38 (MaskAnd, MaskOr)
-fn t2::isbin(op: i64) -> i64 {
-  let x = (15 < op) && (op < 26)
-  let y = (op == 37) || (op == 38)
-  return i64(x || y)
-}
-
-# iscmp(op): 1 for CmpGt, CmpLt, CmpEq
-fn t2::iscmp(op: i64) -> i64 {
-  return i64((op == opcode::CMPGT) || (op == opcode::CMPLT) || (op == opcode::CMPEQ))
-}
-
-# isvarith(op): 1 for Add, Sub, Mul, Div, Min, Max
-fn t2::isvarith(op: i64) -> i64 {
-  let x = (15 < op) && (op < 20)
-  let y = (op == opcode::MIN) || (op == opcode::MAX)
-  return i64(x || y)
-}
-
-# isun(op): 1 for the elementwise unary math opcodes Abs, Sqrt, Floor, Ceil, Ln, Exp
-fn t2::isun(op: i64) -> i64 {
-  let u = (op == opcode::ABS) || (op == opcode::FLOOR) || (op == opcode::CEIL) || (op == opcode::SQRT) || (op == opcode::LN) || (op == opcode::EXP)
-  return i64(u)
-}
-
-# isred(op): 1 for the reductions ReduceSum, ReduceMax, ReduceMin
-fn t2::isred(op: i64) -> i64 {
-  return i64((op == opcode::REDUCESUM) || (op == opcode::REDUCEMAX) || (op == opcode::REDUCEMIN))
-}
-
-# ismask(op): 1 for the opcodes whose result is a mask (compares, MaskAnd, MaskOr)
-fn t2::ismask(op: i64) -> i64 {
-  let cm = t2::iscmp(op) == 1
-  let b = (op == opcode::MASKAND) || (op == opcode::MASKOR)
-  return i64(cm || b)
-}
-
-# isnan(x): 1 if the f64 bits x are a NaN (x is not equal to itself)
-fn t2::isnan(x: i64) -> i64 {
-  let c = softf64::fcmp(x, x, 2)
-  return i64(c == 0)
-}
-
-# phase(idx): the phase flags of a live node from its opcode and its operands' phases (operands have
-# lower indices, so their phases are set). Returns 0 for an unsupported node or a type error.
-fn t2::phase(i: i64) -> i64 {
-  var ph = 0
-  let op = t2::nt(i, 0)
-  if op == opcode::ARENAINPUT {
-    ph = 2
-  }
-  if op == opcode::CONSTF64 {
-    ph = 1
-  }
-  let isv = t2::isvarith(op)
-  let isc = t2::iscmp(op)
-  let vc0 = isv + isc
-  if vc0 == 1 {
-    let pa1 = t2::nt(i, 1)
-    let pb1 = t2::nt(i, 2)
-    let ppa = t2::nt(pa1, 4)
-    let ppb = t2::nt(pb1, 4)
-    let poa = t2::nt(pa1, 0)
-    let pob = t2::nt(pb1, 0)
-    let pma = t2::ismask(poa)
-    let pmb = t2::ismask(pob)
-    let psm = pma + pmb
-    let pnm = psm == 0
-    let pca = ppa == 2
-    let pcb = ppb == 2
-    let phc = pca || pcb
-    let pok1 = ppa < 4
-    let pok2 = ppb < 4
-    let pcc = phc && pok1 && pok2 && pnm
-    if pcc {
-      ph = 2
-    }
-    let pnhc = !phc
-    let pcp0 = pnhc && pnm
-    let pvo = isv == 1
-    if pcp0 && pvo {
-      ph = 8
-    }
-  }
-  let isu = t2::isun(op)
-  if isu == 1 {
-    let ua1 = t2::nt(i, 1)
-    let upa = t2::nt(ua1, 4)
-    let uoa = t2::nt(ua1, 0)
-    let uma = t2::ismask(uoa)
-    let unm = uma == 0
-    let ucol = upa == 2
-    if ucol && unm {
-      ph = 2
-    }
-    let uz = upa == 0
-    let unz = !uz
-    let ucc = !ucol
-    let uow = unz && ucc
-    if uow && unm {
-      ph = 8
-    }
-  }
-  if op == opcode::ARENASLICE {
-    let xa1 = t2::nt(i, 1)
-    let xpa = t2::nt(xa1, 4)
-    let xoa = t2::nt(xa1, 0)
-    let xmk = t2::ismask(xoa)
-    let xmn = xmk == 0
-    let xcol = xpa == 2
-    let xok = xcol && xmn
-    let xpp = t2::nt(i, 5)
-    let xpos = 0 < xpp
-    if xok && xpos {
-      ph = 2
-    }
-  }
-  if op == opcode::ASSERTCONTRACT {
-    let aca1 = t2::nt(i, 1)
-    let acpa = t2::nt(aca1, 4)
-    let acoa = t2::nt(aca1, 0)
-    let acm = t2::ismask(acoa)
-    let acnm = acm == 0
-    let acz = acpa == 0
-    let acnz = !acz
-    let accol = acpa == 2
-    let acncol = !accol
-    let acok0 = acnz && acncol
-    if acok0 && acnm {
-      ph = 8
-    }
-  }
-  if op == opcode::ARENAMUTATE {
-    let mb1 = t2::nt(i, 2)
-    let mpb = t2::nt(mb1, 4)
-    let mbo = t2::nt(mb1, 0)
-    let mbm = t2::ismask(mbo)
-    let mbnm = mbm == 0
-    let mbcol = mpb == 2
-    if mbcol && mbnm {
-      ph = 2
-    }
-  }
-  if (op == opcode::MASKAND) || (op == opcode::MASKOR) {
-    let qa1 = t2::nt(i, 1)
-    let qb1 = t2::nt(i, 2)
-    let qoa = t2::nt(qa1, 0)
-    let qob = t2::nt(qb1, 0)
-    let qma = t2::ismask(qoa)
-    let qmb = t2::ismask(qob)
-    if (qma == 1) && (qmb == 1) {
-      ph = 2
-    }
-  }
-  if op == opcode::SELECTZERO {
-    let ra1 = t2::nt(i, 1)
-    let rb1 = t2::nt(i, 2)
-    let roa = t2::nt(ra1, 0)
-    let rob = t2::nt(rb1, 0)
-    let rma = t2::ismask(roa)
-    let rmb = t2::ismask(rob)
-    let rpb = t2::nt(rb1, 4)
-    let rmA = rma == 1
-    let rnB = rmb == 0
-    let rokb = rpb < 4
-    if rmA && rnB && rokb {
-      ph = 2
-    }
-  }
-  if op == opcode::FMA {
-    let fa1 = t2::nt(i, 1)
-    let fb1 = t2::nt(i, 2)
-    let fc1 = t2::nt(i, 5)
-    let fpa = t2::nt(fa1, 4)
-    let fpb = t2::nt(fb1, 4)
-    let fpc = t2::nt(fc1, 4)
-    let foa = t2::nt(fa1, 0)
-    let fob = t2::nt(fb1, 0)
-    let foc = t2::nt(fc1, 0)
-    let fmm1 = t2::ismask(foa)
-    let fmm2 = t2::ismask(fob)
-    let fmm3 = t2::ismask(foc)
-    let fms = fmm1 + fmm2 + fmm3
-    let fnm = fms == 0
-    let fca = fpa == 2
-    let fcb = fpb == 2
-    let fcc = fpc == 2
-    let fany = fca || fcb || fcc
-    let fkall = (fpa < 4) && (fpb < 4) && (fpc < 4)
-    if fany && fkall && fnm {
-      ph = 2
-    }
-    let fnoany = !fany
-    if fnoany && fnm {
-      ph = 8
-    }
-  }
-  if t2::isred(op) == 1 {
-    let sa1 = t2::nt(i, 1)
-    let spa = t2::nt(sa1, 4)
-    let soa = t2::nt(sa1, 0)
-    let sma = t2::ismask(soa)
-    let scol = spa == 2
-    let snm = sma == 0
-    if scol && snm {
-      ph = 4
-    }
-  }
-  return ph
-}
-
-# fastok(r): 1 if the reduction r (its input is SelectZero(CmpGt(column, constant), v) with v one of
-# column, column*column, column*c, c*column, column/c, column+c) has the whole-column lane shape
-fn t2::fastok(r: i64) -> i64 {
-  var ok = 0
-  let fs = t2::nt(r, 1)
-  let fsop = t2::nt(fs, 0)
-  if fsop == opcode::SELECTZERO {
-    let fm = t2::nt(fs, 1)
-    let fv = t2::nt(fs, 2)
-    let fmop = t2::nt(fm, 0)
-    if fmop == opcode::CMPGT {
-      let fcol = t2::nt(fm, 1)
-      let fthr = t2::nt(fm, 2)
-      let fcop = t2::nt(fcol, 0)
-      let ftop = t2::nt(fthr, 0)
-      if (fcop == opcode::ARENAINPUT) && (ftop == opcode::CONSTF64) {
-        let fvop = t2::nt(fv, 0)
-        if fv == fcol {
-          ok = 1
-        }
-        if fvop == opcode::MUL {
-          let fva = t2::nt(fv, 1)
-          let fvb = t2::nt(fv, 2)
-          let fvaC = fva == fcol
-          let fvbC = fvb == fcol
-          if fvaC && fvbC {
-            ok = 1
-          }
-          let fvbop = t2::nt(fvb, 0)
-          let fvaop = t2::nt(fva, 0)
-          let fbk = fvbop == opcode::CONSTF64
-          let fak = fvaop == opcode::CONSTF64
-          if fvaC && fbk {
-            ok = 1
-          }
-          if fvbC && fak {
-            ok = 1
-          }
-        }
-        let fvda = (fvop == opcode::DIV) || (fvop == opcode::ADD)
-        if fvda {
-          let fva2 = t2::nt(fv, 1)
-          let fvb2 = t2::nt(fv, 2)
-          let fvaC2 = fva2 == fcol
-          let fvb2op = t2::nt(fvb2, 0)
-          let fbk2 = fvb2op == opcode::CONSTF64
-          if fvaC2 && fbk2 {
-            ok = 1
-          }
-        }
-      }
-    }
-  }
-  return ok
-}
-
-# plan: liveness, phases, checks, the prune flag. Returns 0, 1 (invalid image) or 2 (unsupported;
-# the message is written here). Needs the node table decoded from the image.
-fn t2::plan() -> i64 {
-  var st = 0
-  var pz = 1
-  var nred = 0
-  var npost = 0
-  var fast = 0
-  var fr = 0
-  let out = t2::gget(3)
-  t2::nset(out, 3, 1)
-  var i = out
-  loop {
-    break if i < 0
-    let lv = t2::nt(i, 3)
-    if lv == 1 {
-      let lop = t2::nt(i, 0)
-      let la = t2::nt(i, 1)
-      let lb = t2::nt(i, 2)
-      if t2::isbin(lop) == 1 {
-        let lboth = (la < i) && (lb < i)
-        if !lboth {
-          st = 1
-        }
-        if lboth {
-          t2::nset(la, 3, 1)
-          t2::nset(lb, 3, 1)
-        }
-      }
-      if t2::isred(lop) == 1 {
-        let lkr = la < i
-        if !lkr {
-          st = 1
-        }
-        if lkr {
-          t2::nset(la, 3, 1)
-        }
-      }
-      if t2::isun(lop) == 1 {
-        let lkua = la < i
-        if !lkua {
-          st = 1
-        }
-        if lkua {
-          t2::nset(la, 3, 1)
-        }
-      }
-      if lop == opcode::ARENASLICE {
-        let lkas = la < i
-        if !lkas {
-          st = 1
-        }
-        if lkas {
-          t2::nset(la, 3, 1)
-        }
-      }
-      if lop == opcode::ASSERTCONTRACT {
-        let lkac = la < i
-        if !lkac {
-          st = 1
-        }
-        if lkac {
-          t2::nset(la, 3, 1)
-        }
-      }
-      if lop == opcode::FMA {
-        let lcb = t2::nt(i, 2)
-        let lcc = t2::nt(i, 5)
-        let lkf = (la < i) && (lcb < i) && (lcc < i)
-        if !lkf {
-          st = 1
-        }
-        if lkf {
-          t2::nset(la, 3, 1)
-          t2::nset(lcb, 3, 1)
-          t2::nset(lcc, 3, 1)
-        }
-      }
-      if lop == opcode::ARENAMUTATE {
-        let lkmb = lb < i
-        if !lkmb {
-          st = 1
-        }
-        if lkmb {
-          t2::nset(lb, 3, 1)
-        }
-      }
-    }
-    i = i - 1
-  }
-  i = 0
-  loop {
-    let pnn = t2::gget(0)
-    break if !((i < pnn) && (st == 0))
-    let plv = t2::nt(i, 3)
-    if plv == 1 {
-      let pph = t2::phase(i)
-      if pph == 0 {
-        let pop0 = t2::nt(i, 0)
-        t2::unsup(pop0, i)
-        st = 2
-      }
-      if pph != 0 {
-        t2::nset(i, 4, pph)
-        let pop1 = t2::nt(i, 0)
-        if pop1 == opcode::ARENAINPUT {
-          let paid = t2::nt(i, 1)
-          let pa4 = paid << 2
-          let pa4c = pa4 + 1
-          let pcnt = r_arenas[pa4c]
-          let plsb = t2::gget(8) == 1
-          let plen = t2::gget(1)
-          let pbad = plsb && (pcnt != plen)
-          if pbad {
-            t2::unsup(pop1, i)
-            st = 2
-          }
-          if !plsb {
-            t2::gset(1, pcnt)
-            t2::gset(8, 1)
-          }
-        }
-        if pop1 == opcode::ARENASLICE {
-          let aspi = t2::nt(i, 5)
-          let aspi1 = aspi - 1
-          let asp16 = aspi1 << 4
-          let aspb = t2::gget(15)
-          let asrec = aspb + asp16
-          let aslo = t2::in32(asrec + 4)
-          let ashi = t2::in32(asrec + 8)
-          let asset = t2::gget(14) == 1
-          let aseq = (t2::gget(12) == aslo) && (t2::gget(13) == ashi)
-          let asbad = asset && !aseq
-          if asbad {
-            t2::unsup(pop1, i)
-            st = 2
-          }
-          if !asset {
-            t2::gset(12, aslo)
-            t2::gset(13, ashi)
-            t2::gset(14, 1)
-          }
-        }
-        let pis8n = (pph == 8) && !(pop1 == opcode::ASSERTCONTRACT)
-        if pis8n {
-          npost = npost + 1
-        }
-        if pph == 4 {
-          nred = nred + 1
-          let psa = t2::nt(i, 1)
-          let psop = t2::nt(psa, 0)
-          if psop != opcode::SELECTZERO {
-            pz = 0
-          }
-        }
-      }
-    }
-    i = i + 1
-  }
-  if st == 0 {
-    let oph = t2::nt(out, 4)
-    let ookm = (oph == 4) || (oph == 8)
-    if !ookm {
-      let oop = t2::nt(out, 0)
-      t2::unsup(oop, out)
-      st = 2
-    }
-    if nred == 0 {
-      let oop2 = t2::nt(out, 0)
-      t2::unsup(oop2, out)
-      st = 2
-    }
-  }
-  let fcond = (npost == 0) && (nred == 1) && (st == 0)
-  if fcond {
-    i = 0
-    loop {
-      break if !(i < t2::gget(0))
-      let fph = t2::nt(i, 4)
-      if fph == 4 {
-        fr = i
-      }
-      i = i + 1
-    }
-    let fok = t2::fastok(fr)
-    let frop = t2::nt(fr, 0)
-    if (frop == opcode::REDUCESUM) && (fok == 1) {
-      fast = 1
-    }
-  }
-  # the domain: the window of the ArenaSlice nodes (global 12 start, 13 end, 14 set), else the whole
-  # arena; the zone skip is off on a window (its tiles are not aligned to the window)
-  let pfl = t2::gget(14)
-  if pfl == 0 {
-    t2::gset(12, 0)
-    t2::gset(13, t2::gget(1))
-  }
-  if pfl == 1 {
-    pz = 0
-  }
-  t2::gset(7, nred)
-  t2::gset(4, pz)
-  t2::gset(10, fast)
-  return st
-}
-
-# bnd(p, ti, which): the zone bound (0 min, 1 max) of operand p on tile ti; a ConstF64 gives its value
-fn t2::bnd(p: i64, ti: i64, which: i64) -> i64 {
-  var v = 0
-  let bop = t2::nt(p, 0)
-  if bop == opcode::ARENAINPUT {
-    let baid = t2::nt(p, 1)
-    let ba4 = baid << 2
-    let ba4z = ba4 + 2
-    let bzb = r_arenas[ba4z]
-    let bzi = bzb + ti
-    let bz2 = bzi << 1
-    let bzw = bz2 + which
-    v = r_zmaps[bzw]
-  }
-  if bop == opcode::CONSTF64 {
-    v = t2::nt(p, 7)
-  }
-  return v
-}
-
-# pgt(lmax, rmin): 1 if `l > r` is false for every l in [lmin, lmax] and r in [rmin, rmax] (CmpGt:
-# lmax <= rmin); NaN compares false, so a NaN bound proves it too
-fn t2::pgt(a: i64, b: i64) -> i64 {
-  return i64(softf64::fcmp(a, b, 0) == 0)
-}
-
-# plt(lmin, rmax): 1 if `l < r` is false for every pair (CmpLt: lmin >= rmax)
-fn t2::plt(a: i64, b: i64) -> i64 {
-  return i64(softf64::fcmp(a, b, 1) == 0)
-}
-
-# peq(lmin, lmax, rmin, rmax): 1 if `l == r` is false for every pair (CmpEq: lmax < rmin or
-# lmin > rmax), and also when a bound is NaN
-fn t2::peq(lmin: i64, lmax: i64, rmin: i64, rmax: i64) -> i64 {
-  let e1 = softf64::fcmp(lmax, rmin, 1) == 1
-  let e2 = softf64::fcmp(lmin, rmax, 0) == 1
-  let n1 = t2::isnan(lmin) == 1
-  let n2 = t2::isnan(lmax) == 1
-  let n3 = t2::isnan(rmin) == 1
-  let n4 = t2::isnan(rmax) == 1
-  return i64(e1 || e2 || n1 || n2 || n3 || n4)
-}
-
-# skiptile(ti): 1 if every reduction's guard mask is provably all-false on tile ti. Computes the
-# all-false flag (node field 6) of every column mask in node order, then checks the guards.
-fn t2::skiptile(ti: i64) -> i64 {
-  var i = 0
-  loop {
-    let snn = t2::gget(0)
-    break if !(i < snn)
-    let sph = t2::nt(i, 4)
-    if sph == 2 {
-      let sop = t2::nt(i, 0)
-      if t2::iscmp(sop) == 1 {
-        let sca = t2::nt(i, 1)
-        let scb = t2::nt(i, 2)
-        let scoa = t2::nt(sca, 0)
-        let scob = t2::nt(scb, 0)
-        let scta = (scoa == opcode::ARENAINPUT) || (scoa == opcode::CONSTF64)
-        let sctb = (scob == opcode::ARENAINPUT) || (scob == opcode::CONSTF64)
-        let scbo = scta && sctb
-        let sl = t2::bnd(sca, ti, 0)
-        let sh = t2::bnd(sca, ti, 1)
-        let sl2 = t2::bnd(scb, ti, 0)
-        let sh2 = t2::bnd(scb, ti, 1)
-        let spg = t2::pgt(sh, sl2)
-        let spl = t2::plt(sl, sh2)
-        let spe = t2::peq(sl, sh, sl2, sh2)
-        var spr = 0
-        if sop == opcode::CMPGT {
-          spr = spg
-        }
-        if sop == opcode::CMPLT {
-          spr = spl
-        }
-        if sop == opcode::CMPEQ {
-          spr = spe
-        }
-        let sprm = spr == 1
-        let saf = i64(scbo && sprm)
-        t2::nset(i, 6, saf)
-      }
-      if sop == opcode::MASKAND {
-        let maa = t2::nt(i, 1)
-        let mab = t2::nt(i, 2)
-        let maf1 = t2::nt(maa, 6)
-        let maf2 = t2::nt(mab, 6)
-        t2::nset(i, 6, maf1 | maf2)
-      }
-      if sop == opcode::MASKOR {
-        let moa = t2::nt(i, 1)
-        let mob = t2::nt(i, 2)
-        let mof1 = t2::nt(moa, 6)
-        let mof2 = t2::nt(mob, 6)
-        t2::nset(i, 6, mof1 & mof2)
-      }
-    }
-    i = i + 1
-  }
-  var all = 1
-  i = 0
-  loop {
-    let rnn = t2::gget(0)
-    break if !(i < rnn)
-    let rph = t2::nt(i, 4)
-    if rph == 4 {
-      let rs = t2::nt(i, 1)
-      let rm = t2::nt(rs, 1)
-      let raf = t2::nt(rm, 6)
-      if raf != 1 {
-        all = 0
-      }
-    }
-    i = i + 1
-  }
-  return all
-}
-
-# zb(start, tl, zi): zone bounds (min, max over the non-NaN values) of the tl elements from element
-# start, stored at zone index zi (region 8, two entries per index)
-fn t2::zb(start: i64, tl: i64, zi: i64) -> i64 {
-  var mn = 9218868437227405312
-  var mx = -4503599627370496
-  var k = 0
-  loop {
-    break if !(k < tl)
-    let ze = start + k
-    let zby = ze << 3
-    let zx = t2::dat64(zby)
-    let znum = softf64::fcmp(zx, zx, 2) == 1
-    if znum {
-      if softf64::fcmp(zx, mn, 1) == 1 {
-        mn = zx
-      }
-      if softf64::fcmp(zx, mx, 0) == 1 {
-        mx = zx
-      }
-    }
-    k = k + 1
-  }
-  let zi2 = zi << 1
-  r_zmaps[zi2] = mn
-  r_zmaps[zi2 + 1] = mx
-  return 0
-}
-
-# zbuild: sizes the zone maps and fills them for every column arena (arena table entry 4j+2 is the
-# first zone index of arena j)
-fn t2::zbuild() -> i64 {
-  let L = t2::gget(1)
-  let T = (L + 1023) >> 10
-  t2::gset(5, T)
-  var zb = 0
-  var j = 0
-  loop {
-    break if !(j < t2::gget(2))
-    let zj4 = j << 2
-    r_arenas[zj4 + 2] = zb
-    zb = zb + T
-    j = j + 1
-  }
-  let zsz = zb << 1
-  grow(r_zmaps, zsz)
-  j = 0
-  loop {
-    break if !(j < t2::gget(2))
-    let zk4 = j << 2
-    let cnt = r_arenas[zk4 + 1]
-    if cnt == L {
-      let base = r_arenas[zk4]
-      let zbase = r_arenas[zk4 + 2]
-      var t = 0
-      loop {
-        break if !(t < T)
-        let tt = t << 10
-        let rem = L - tt
-        var tl = rem
-        if 1024 < rem {
-          tl = 1024
-        }
-        let zst = base + tt
-        let zzi = zbase + t
-        t2::zb(zst, tl, zzi)
-        t = t + 1
-      }
-    }
-    j = j + 1
-  }
-  return 0
-}
-
-# ldcol(idx, base, t0, tl): the tile of a column arena (base element offset base + t0) into the tile
-# registers of node idx
-fn t2::ldcol(idx: i64, base: i64, t0: i64, tl: i64) -> i64 {
-  var j = 0
-  loop {
-    break if !(j < tl)
-    let le = base + t0 + j
-    let lby = le << 3
-    let lx = t2::dat64(lby)
-    let sh0 = t2::gget(16)
-    let lrs = idx << sh0
-    let lad = lrs + j
-    r_tregs[lad] = lx
-    j = j + 1
-  }
-  return 0
-}
-
-# elem(idx, op, a, b): the elementwise node idx for lanes 0..tl, tl = global 9 (operands are tile
-# registers)
-fn t2::elem(idx: i64, op: i64, a: i64, b: i64) -> i64 {
-  let tl = t2::gget(9)
-  var j = 0
-  loop {
-    break if !(j < tl)
-    let sh1 = t2::gget(16)
-    let exa = r_tregs[(a << sh1) + j]
-    let sh2 = t2::gget(16)
-    let exb = r_tregs[(b << sh2) + j]
-    var r = 0
-    if op == opcode::ADD {
-      r = softf64::fadd(exa, exb)
-    }
-    if op == opcode::SUB {
-      r = softf64::fsub(exa, exb)
-    }
-    if op == opcode::MUL {
-      r = softf64::fmul(exa, exb)
-    }
-    if op == opcode::DIV {
-      r = softf64::fdiv(exa, exb)
-    }
-    if op == opcode::CMPGT {
-      r = softf64::fcmp(exa, exb, 0)
-    }
-    if op == opcode::SELECTZERO {
-      if exa == 1 {
-        r = exb
-      }
-    }
-    if op == opcode::MIN {
-      r = softf64::fmin(exa, exb)
-    }
-    if op == opcode::MAX {
-      r = softf64::fmax(exa, exb)
-    }
-    if op == opcode::CMPLT {
-      r = softf64::fcmp(exa, exb, 1)
-    }
-    if op == opcode::CMPEQ {
-      r = softf64::fcmp(exa, exb, 2)
-    }
-    if op == opcode::MASKAND {
-      r = exa & exb
-    }
-    if op == opcode::MASKOR {
-      r = exa | exb
-    }
-    if op == opcode::ABS {
-      r = exa & 9223372036854775807
-    }
-    if op == opcode::FLOOR {
-      r = softf64::fround(exa, 0)
-    }
-    if op == opcode::CEIL {
-      r = softf64::fround(exa, 1)
-    }
-    if op == opcode::SQRT {
-      r = softf64::fsqrt(exa)
-    }
-    if op == opcode::ARENAMUTATE {
-      r = exb
-    }
-    if op == opcode::ASSERTCONTRACT {
-      r = exa
-    }
-    if op == opcode::ARENASLICE {
-      r = exa
-    }
-    if op == opcode::LN {
-      r = softf64::fln(exa)
-    }
-    if op == opcode::EXP {
-      r = softf64::fexp(exa)
-    }
-    let sh3 = t2::gget(16)
-    r_tregs[(idx << sh3) + j] = r
-    j = j + 1
-  }
-  return 0
-}
-
-# elemf(idx, a, b, c): the Fma node idx on lanes 0..tl, a * b + c with one rounding (operands: tile
-# registers of the node indices a, b, c)
-fn t2::elemf(idx: i64, a: i64, b: i64, c: i64) -> i64 {
-  let tl = t2::gget(9)
-  var j = 0
-  loop {
-    break if !(j < tl)
-    let fsh = t2::gget(16)
-    let fxa = r_tregs[(a << fsh) + j]
-    let fxb = r_tregs[(b << fsh) + j]
-    let fxc = r_tregs[(c << fsh) + j]
-    let fv = tr::fma(fxa, fxb, fxc)
-    r_tregs[(idx << fsh) + j] = fv
-    j = j + 1
-  }
-  return 0
-}
-
-# elemany(idx, op, a, b): the elementwise node idx of any opcode of the tile loop and the post-reduce
-# nodes; an Fma takes its addend c from the node table (field 5, see main)
-fn t2::elemany(idx: i64, op: i64, a: i64, b: i64) -> i64 {
-  if op == opcode::FMA {
-    let ec = t2::nt(idx, 5)
-    t2::elemf(idx, a, b, ec)
-  }
-  if op != opcode::FMA {
-    t2::elem(idx, op, a, b)
-  }
-  return 0
-}
-
-# lanes_add(src, tl): lane j & 7 of the 8 persistent lanes (region 2) += lane j of the tile register src
-fn t2::lanes_add(src: i64, tl: i64) -> i64 {
-  var j = 0
-  loop {
-    break if !(j < tl)
-    let jl = j & 7
-    let jcur = r_lanes[jl]
-    let sh4 = t2::gget(16)
-    let jsr = src << sh4
-    let jx = r_tregs[jsr + j]
-    r_lanes[jl] = softf64::fadd(jcur, jx)
-    j = j + 1
-  }
-  return 0
-}
-
-# lanes_sum(dummy): the 8-lane tree of the lanes of region 2
-fn t2::lanes_sum(d: i64) -> i64 {
-  let l0 = r_lanes[0]
-  let l1 = r_lanes[1]
-  let l2 = r_lanes[2]
-  let l3 = r_lanes[3]
-  let l4 = r_lanes[4]
-  let l5 = r_lanes[5]
-  let l6 = r_lanes[6]
-  let l7 = r_lanes[7]
-  let p01 = softf64::fadd(l0, l1)
-  let p23 = softf64::fadd(l2, l3)
-  let s03 = softf64::fadd(p01, p23)
-  let p45 = softf64::fadd(l4, l5)
-  let s05 = softf64::fadd(s03, p45)
-  let p67 = softf64::fadd(l6, l7)
-  return softf64::fadd(s05, p67)
-}
-
-# lanes_addn(src, tl, r) / lanes_sumn(r): `lanes_add` / `lanes_sum` with the 8 lanes in words 1..8
-# of the tile register of the reduction r (unused by a reduction: its value is word 0). For
-# `--tier0`: element i of the whole column goes to lane i mod 8 (tiles are 1024 elements), as in
-# stencil_reduce_sum_f64x8, one set of lanes per ReduceSum.
-fn t2::lanes_addn(src: i64, tl: i64, r: i64) -> i64 {
-  var j = 0
-  let sh = t2::gget(16)
-  let rb = (r << sh) + 1
-  let sb = src << sh
-  loop {
-    break if !(j < tl)
-    let jl = j & 7
-    let la = rb + jl
-    let jcur = r_tregs[la]
-    let jx = r_tregs[sb + j]
-    r_tregs[la] = softf64::fadd(jcur, jx)
-    j = j + 1
-  }
-  return 0
-}
-
-fn t2::lanes_sumn(r: i64) -> i64 {
-  let sh = t2::gget(16)
-  let rb0 = r << sh
-  let l0 = r_tregs[rb0 + 1]
-  let l1 = r_tregs[rb0 + 2]
-  let l2 = r_tregs[rb0 + 3]
-  let l3 = r_tregs[rb0 + 4]
-  let l4 = r_tregs[rb0 + 5]
-  let l5 = r_tregs[rb0 + 6]
-  let l6 = r_tregs[rb0 + 7]
-  let l7 = r_tregs[rb0 + 8]
-  let p01 = softf64::fadd(l0, l1)
-  let p23 = softf64::fadd(l2, l3)
-  let s03 = softf64::fadd(p01, p23)
-  let p45 = softf64::fadd(l4, l5)
-  let s05 = softf64::fadd(s03, p45)
-  let p67 = softf64::fadd(l6, l7)
-  return softf64::fadd(s05, p67)
-}
-
-# tilesum(src, tl): the Tier 2 sum of lanes 0..tl of the tile register src (8 lanes, see the header)
-fn t2::tilesum(src: i64, tl: i64) -> i64 {
-  var k = 0
-  loop {
-    break if !(k < 8)
-    r_lanes[k] = 0
-    k = k + 1
-  }
-  t2::lanes_add(src, tl)
-  return t2::lanes_sum(0)
-}
-
-# cfills: the tile registers of every constant node hold its value in all lanes
-fn t2::cfills() -> i64 {
-  var i = 1
-  loop {
-    let cnn = t2::gget(0)
-    break if !(i < cnn)
-    let cph = t2::nt(i, 4)
-    if cph == 1 {
-      let cbits = t2::nt(i, 7)
-      let cshv = t2::gget(16)
-      let cwid = 1 << cshv
-      var j = 0
-      loop {
-        break if !(j < cwid)
-        let sh5 = t2::gget(16)
-        let cs = i << sh5
-        r_tregs[cs + j] = cbits
-        j = j + 1
-      }
-    }
-    i = i + 1
-  }
-  return 0
-}
-
-# redinit(dummy): the start of each ReduceMax accumulator is -inf and of each ReduceMin accumulator
-# is +inf (region 5, lane 0 of the reduction's node); ReduceSum accumulators start at +0.0 (zeroed)
-fn t2::redinit(d: i64) -> i64 {
-  var i = 1
-  loop {
-    let rn = t2::gget(0)
-    break if !(i < rn)
-    let rph = t2::nt(i, 4)
-    if rph == 4 {
-      let rop = t2::nt(i, 0)
-      let sh6 = t2::gget(16)
-      let rad = i << sh6
-      if rop == opcode::REDUCEMAX {
-        r_tregs[rad] = F64_NEG_INF
-      }
-      if rop == opcode::REDUCEMIN {
-        r_tregs[rad] = F64_POS_INF
-      }
-    }
-    i = i + 1
-  }
-  return 0
-}
-
-# redfold(node, src, tl, is_max): the accumulator of the reduction node (region 5, lane 0) folded
-# with the tile register src, lanes 0..tl in order: acc = max(acc, x) or min(acc, x) (Rust
-# acc.max(x), acc.min(x)); is_max 1 for ReduceMax, 0 for ReduceMin
-fn t2::redfold(node: i64, src: i64, tl: i64, is_max: i64) -> i64 {
-  let sh7 = t2::gget(16)
-  let fa = node << sh7
-  var acc = r_tregs[fa]
-  var j = 0
-  loop {
-    break if !(j < tl)
-    let sh8 = t2::gget(16)
-    let fsb = src << sh8
-    let fx = r_tregs[fsb + j]
-    if is_max == 1 {
-      acc = softf64::fmax(acc, fx)
-    }
-    if is_max == 0 {
-      acc = softf64::fmin(acc, fx)
-    }
-    j = j + 1
-  }
-  r_tregs[fa] = acc
-  return 0
-}
-
-# tiles: the tile loop of the column nodes and the reductions (or the skip of a tile)
-fn t2::tiles() -> i64 {
-  t2::redinit(0)
-  var t = t2::gget(12)
-  loop {
-    let tL = t2::gget(13)
-    break if !(t < tL)
-    let trem = tL - t
-    var tl = trem
-    if 1024 < trem {
-      tl = 1024
-    }
-    var sk = 0
-    if t2::gget(4) == 1 {
-      let tti = t >> 10
-      sk = t2::skiptile(tti)
-    }
-    if sk == 1 {
-      var i1 = 0
-      loop {
-        break if !(i1 < t2::gget(0))
-        if t2::nt(i1, 4) == 4 {
-          let sh9 = t2::gget(16)
-          let skad = i1 << sh9
-          let skacc = r_tregs[skad]
-          let skop = t2::nt(i1, 0)
-          let skmx = skop == opcode::REDUCEMAX
-          let skmn = skop == opcode::REDUCEMIN
-          if !(skmx || skmn) {
-            r_tregs[skad] = softf64::fadd(skacc, 0)
-          }
-          if skmx {
-            r_tregs[skad] = softf64::fmax(skacc, 0)
-          }
-          if skmn {
-            r_tregs[skad] = softf64::fmin(skacc, 0)
-          }
-        }
-        i1 = i1 + 1
-      }
-    }
-    if sk != 1 {
-      t2::gset(9, tl)
-      var i2 = 0
-      var ea = 0
-      loop {
-        break if !(i2 < t2::gget(0))
-        if t2::nt(i2, 4) == 2 {
-          let cvop = t2::nt(i2, 0)
-          if cvop == opcode::ARENAINPUT {
-            let cvbase = t2::nt(i2, 5)
-            t2::ldcol(i2, cvbase, t, tl)
-          }
-          if cvop != opcode::ARENAINPUT {
-            let cva = t2::nt(i2, 1)
-            let cvb = t2::nt(i2, 2)
-            ea = cva
-            if cvop == opcode::ARENAMUTATE {
-              ea = cvb
-            }
-            t2::elemany(i2, cvop, ea, cvb)
-          }
-        }
-        i2 = i2 + 1
-      }
-      var i3 = 0
-      loop {
-        break if !(i3 < t2::gget(0))
-        if t2::nt(i3, 4) == 4 {
-          let rdin = t2::nt(i3, 1)
-          let rdfb = t2::gget(10) == 1
-          let rdop = t2::nt(i3, 0)
-          let rdsm = rdop == opcode::REDUCESUM
-          let rdnf = (!rdfb) && rdsm && (t2::gget(17) == 0)
-          let rdmx = rdop == opcode::REDUCEMAX
-          let rdmn = rdop == opcode::REDUCEMIN
-          let rdt0 = t2::gget(17) == 1
-          let rdfs = rdfb && rdsm && (!rdt0)
-          if rdfs {
-            t2::lanes_add(rdin, tl)
-          }
-          let rdts0 = rdt0 && rdsm
-          if rdts0 {
-            t2::lanes_addn(rdin, tl, i3)
-          }
-          if rdmx {
-            t2::redfold(i3, rdin, tl, 1)
-          }
-          if rdmn {
-            t2::redfold(i3, rdin, tl, 0)
-          }
-          if rdnf {
-            let rdts = t2::tilesum(rdin, tl)
-            let sh10 = t2::gget(16)
-            let rdad = i3 << sh10
-            let rdacc = r_tregs[rdad]
-            r_tregs[rdad] = softf64::fadd(rdacc, rdts)
-          }
-        }
-        i3 = i3 + 1
-      }
-    }
-    t = t + 1024
-  }
-  let tzf = t2::gget(17)
-  if tzf == 1 {
-    var i4 = 0
-    loop {
-      break if !(i4 < t2::gget(0))
-      if (t2::nt(i4, 4) == 4) && (t2::nt(i4, 0) == opcode::REDUCESUM) {
-        let tzts = t2::lanes_sumn(i4)
-        let sh12 = t2::gget(16)
-        let tzad = i4 << sh12
-        r_tregs[tzad] = tzts
-      }
-      i4 = i4 + 1
-    }
-  }
-  if (t2::gget(10) == 1) && (tzf == 0) {
-    var i5 = 0
-    loop {
-      break if !(i5 < t2::gget(0))
-      if t2::nt(i5, 4) == 4 {
-        let fgts = t2::lanes_sum(0)
-        let sh11 = t2::gget(16)
-        let fgad = i5 << sh11
-        r_tregs[fgad] = fgts
-      }
-      i5 = i5 + 1
-    }
-  }
-  return 0
-}
-
-# posts: the post-reduce scalar nodes, once, on lane 0 (their operands are reductions or constants)
-fn t2::posts() -> i64 {
-  t2::gset(9, 1)
-  var i = 0
-  loop {
-    break if !(i < t2::gget(0))
-    if t2::nt(i, 4) == 8 {
-      let poop = t2::nt(i, 0)
-      let poa = t2::nt(i, 1)
-      let pob = t2::nt(i, 2)
-      t2::elemany(i, poop, poa, pob)
-      if poop == opcode::ASSERTCONTRACT {
-        let sh12 = t2::gget(16)
-        let poad = i << sh12
-        let pov = r_tregs[poad]
-        let poe = (pov >> 52) & 2047
-        if poe == 2047 {
-          if t2::gget(11) == 0 {
-            t2::gset(11, i + 1)
-            t2::gset(18, pov)
-          }
-        }
-      }
-    }
-    i = i + 1
-  }
-  return 0
-}
-
 # ---------------------------------------------------------------- whole-column route (Tier 1)
 #
 # When t2::plan returns 2 (the Rust build_l1_tile_plan returns None: a FilterCompact or Gather is
@@ -1651,432 +166,6 @@ fn t2::posts() -> i64 {
 # ConstF64 (a scalar that broadcasts). The register stride is 2^sh with sh >= 10 and 2^sh at least
 # the longest arena, so t2::elemany runs on the whole length (global 9 = lanes). A ReduceSum of a
 # column is t2::tilesum over that length (the zero lanes start at +0.0, so the tree is never -0.0).
-
-# wmerge(la, lb): the length of an elementwise node with operand lengths la and lb (see above). A
-# column with a column of the same length gives that length; a column with a constant gives the
-# column; two scalars or constants give -1. Anything else (columns of different length, a column with
-# a reduction result) gives -3: unsupported.
-fn t2::wmerge(la: i64, lb: i64) -> i64 {
-  var r = -3
-  let mac = -1 < la
-  let mbc = -1 < lb
-  let mak = la == -2
-  let mbk = lb == -2
-  if mac && mbc {
-    if la == lb {
-      r = la
-    }
-  }
-  if mac && mbk {
-    r = la
-  }
-  if mbc && mak {
-    r = lb
-  }
-  let mna = !mac
-  let mnb = !mbc
-  if mna && mnb {
-    let mas = (la == -1) || mak
-    let mbs = (lb == -1) || mbk
-    if mas && mbs {
-      r = -1
-    }
-  }
-  return r
-}
-
-# wmark(idx, i): node idx is used by node i (the liveness of the whole-column route)
-fn t2::wmark(idx: i64, i: i64) -> i64 {
-  if idx < i {
-    t2::nset(idx, 3, 1)
-  }
-  return 0
-}
-
-# wlive: the live flags (node table field 3) of the whole-column route: backward from the output.
-# Operands: ArenaInput and ConstF64 have none; ArenaMutate has its value (in_b) only; an Fma has a, b
-# and c (field 5); the binary, mask, select, FilterCompact and Gather nodes have a and b; the rest
-# (unary, reductions, ArenaSlice, AssertContract) have a.
-fn t2::wlive() -> i64 {
-  let wln = t2::gget(0)
-  var i = 0
-  loop {
-    break if !(i < wln)
-    t2::nset(i, 3, 0)
-    i = i + 1
-  }
-  let wlo = t2::gget(3)
-  t2::nset(wlo, 3, 1)
-  i = wln - 1
-  loop {
-    break if i < 0
-    if t2::nt(i, 3) == 1 {
-      let wlop = t2::nt(i, 0)
-      let wla = t2::nt(i, 1)
-      let wlb = t2::nt(i, 2)
-      let wlnone = (wlop == opcode::CONSTF64) || (wlop == opcode::ARENAINPUT)
-      let wlismu = wlop == opcode::ARENAMUTATE
-      if (!wlnone) && (!wlismu) {
-        t2::wmark(wla, i)
-      }
-      let wlisbin = t2::isbin(wlop) == 1
-      let wlisfc = wlop == opcode::FILTERCOMPACT
-      let wlisgt = wlop == opcode::GATHER
-      let wlisfm = wlop == opcode::FMA
-      if wlismu || wlisbin || wlisfc || wlisgt || wlisfm {
-        t2::wmark(wlb, i)
-      }
-      if wlisfm {
-        let wlc = t2::nt(i, 5)
-        t2::wmark(wlc, i)
-      }
-    }
-    i = i - 1
-  }
-  return 0
-}
-
-# wnode(i): evaluates the live node i over its whole column (or as a scalar) into region 5 at
-# i << sh, and sets its length (field 6). Returns 0; 1 for a Gather index out of bounds (the Rust
-# GatherIndexOutOfBounds error); 2 for an opcode or shape this route does not cover.
-fn t2::wnode(i: i64) -> i64 {
-  var res = 2
-  var gerr = 0
-  var gok = 0
-  var gk = 0
-  let wop = t2::nt(i, 0)
-  let wa = t2::nt(i, 1)
-  let wb = t2::nt(i, 2)
-  let wsh = t2::gget(16)
-  let wslot = i << wsh
-  # ConstF64: the value in every lane (a scalar that broadcasts, length -2)
-  if wop == opcode::CONSTF64 {
-    let wcbits = t2::nt(i, 7)
-    let wcw = 1 << wsh
-    var j = 0
-    loop {
-      break if !(j < wcw)
-      r_tregs[wslot + j] = wcbits
-      j = j + 1
-    }
-    t2::nset(i, 6, -2)
-    res = 0
-  }
-  # ArenaInput: the whole arena (its base in field 5, its length in the arena table)
-  if wop == opcode::ARENAINPUT {
-    let wilen = r_arenas[(wa << 2) + 1]
-    let wibase = t2::nt(i, 5)
-    t2::ldcol(i, wibase, 0, wilen)
-    t2::nset(i, 6, wilen)
-    res = 0
-  }
-  # ArenaSlice: elements [lo, hi) of the source column (the proof window); out of range is unsupported
-  if wop == opcode::ARENASLICE {
-    let wsa = t2::nt(wa, 6)
-    let wsp = t2::nt(i, 5)
-    let wsp16 = (wsp - 1) << 4
-    let wspb = t2::gget(15)
-    let wsrec = wspb + wsp16
-    let wslo = t2::in32(wsrec + 4)
-    let wshi = t2::in32(wsrec + 8)
-    let wsbad = (wsa < 0) || (wsa < wshi) || (wshi < wslo)
-    if !wsbad {
-      let wsn = wshi - wslo
-      let wssrc = wa << wsh
-      var j = 0
-      loop {
-        break if !(j < wsn)
-        let wsidx = wslo + j
-        let wsaddr = wssrc + wsidx
-        let wsv = r_tregs[wsaddr]
-        r_tregs[wslot + j] = wsv
-        j = j + 1
-      }
-      t2::nset(i, 6, wsn)
-      res = 0
-    }
-  }
-  # ArenaMutate: the column value (in_b)
-  if wop == opcode::ARENAMUTATE {
-    let wmlb = t2::nt(wb, 6)
-    if -1 < wmlb {
-      t2::gset(9, wmlb)
-      t2::elemany(i, wop, wb, wb)
-      t2::nset(i, 6, wmlb)
-      res = 0
-    }
-  }
-  # AssertContract: the identity; a scalar that is not finite is a runtime error (the first one in node
-  # order, as in t2::posts)
-  if wop == opcode::ASSERTCONTRACT {
-    let waal = t2::nt(wa, 6)
-    let wacol = -1 < waal
-    if wacol {
-      t2::gset(9, waal)
-      t2::elemany(i, wop, wa, wa)
-      t2::nset(i, 6, waal)
-      res = 0
-    }
-    if !wacol {
-      t2::gset(9, 1)
-      t2::elemany(i, wop, wa, wa)
-      t2::nset(i, 6, -1)
-      let wav = r_tregs[wslot]
-      let wae = (wav >> 52) & 2047
-      if wae == 2047 {
-        if t2::gget(11) == 0 {
-          t2::gset(11, i + 1)
-          t2::gset(18, wav)
-        }
-      }
-      res = 0
-    }
-  }
-  # RingEnqueue: the value of a (Tier 0 clones it): its lanes and its length
-  if wop == opcode::RINGENQUEUE {
-    let wqal = t2::nt(wa, 6)
-    let wqs = wqal < 0
-    let wqw = 1 << wsh
-    let wqsrc = wa << wsh
-    var j = 0
-    loop {
-      let wqm1 = j < wqal
-      let wqm2 = j < wqw
-      let wqm = wqm1 || (wqs && wqm2)
-      break if !wqm
-      let wqv = r_tregs[wqsrc + j]
-      r_tregs[wslot + j] = wqv
-      j = j + 1
-    }
-    t2::nset(i, 6, wqal)
-    res = 0
-  }
-  # ReduceSum (the stencil over the whole column), ReduceMax and ReduceMin (fold in order)
-  let wrs = wop == opcode::REDUCESUM
-  let wrx = wop == opcode::REDUCEMAX
-  let wrn = wop == opcode::REDUCEMIN
-  if wrs || wrx || wrn {
-    let wral = t2::nt(wa, 6)
-    if -1 < wral {
-      if wrs {
-        let wrts = t2::tilesum(wa, wral)
-        r_tregs[wslot] = wrts
-      }
-      if wrx {
-        r_tregs[wslot] = F64_NEG_INF
-        t2::redfold(i, wa, wral, 1)
-      }
-      if wrn {
-        r_tregs[wslot] = F64_POS_INF
-        t2::redfold(i, wa, wral, 0)
-      }
-      t2::nset(i, 6, -1)
-      res = 0
-    }
-  }
-  # binary elementwise, select and mask nodes
-  if t2::isbin(wop) == 1 {
-    let wbla = t2::nt(wa, 6)
-    let wblb = t2::nt(wb, 6)
-    let wbL = t2::wmerge(wbla, wblb)
-    if -3 < wbL {
-      var ftl = wbL
-      if wbL < 0 {
-        ftl = 1
-      }
-      t2::gset(9, ftl)
-      t2::elemany(i, wop, wa, wb)
-      t2::nset(i, 6, wbL)
-      res = 0
-    }
-  }
-  # unary elementwise (Abs, Sqrt, Floor, Ceil, Ln, Exp)
-  if t2::isun(wop) == 1 {
-    let wual = t2::nt(wa, 6)
-    let wuL = t2::wmerge(wual, wual)
-    if -3 < wuL {
-      var ftl = wuL
-      if wuL < 0 {
-        ftl = 1
-      }
-      t2::gset(9, ftl)
-      t2::elemany(i, wop, wa, wa)
-      t2::nset(i, 6, wuL)
-      res = 0
-    }
-  }
-  # Fma: a * b + c with the addend c in field 5
-  if wop == opcode::FMA {
-    let wfc = t2::nt(i, 5)
-    let wfla = t2::nt(wa, 6)
-    let wflb = t2::nt(wb, 6)
-    let wflc = t2::nt(wfc, 6)
-    let wfl1 = t2::wmerge(wfla, wflb)
-    let wfL = t2::wmerge(wfl1, wflc)
-    if -3 < wfL {
-      var ftl = wfL
-      if wfL < 0 {
-        ftl = 1
-      }
-      t2::gset(9, ftl)
-      t2::elemany(i, wop, wa, wb)
-      t2::nset(i, 6, wfL)
-      res = 0
-    }
-  }
-  # FilterCompact(mask a, value b): the values of b where a is nonzero, in order (a constant b repeats
-  # its value); length = the number of true lanes
-  if wop == opcode::FILTERCOMPACT {
-    let wfml = t2::nt(wa, 6)
-    let wfvl = t2::nt(wb, 6)
-    let wfmok = -1 < wfml
-    let wfvcol = -1 < wfvl
-    let wfvk = wfvl == -2
-    let wfvok0 = wfvcol || wfvk
-    let wfleq = wfml == wfvl
-    let wfvsame = wfvk || wfleq
-    let wfgood = wfmok && wfvok0 && wfvsame
-    if wfgood {
-      let wfmb = wa << wsh
-      let wfvb = wb << wsh
-      var k = 0
-      var j = 0
-      loop {
-        break if !(j < wfml)
-        let wfmv = r_tregs[wfmb + j]
-        if wfmv != 0 {
-          var ftl = j
-          if wfvk {
-            ftl = 0
-          }
-          let wfvv = r_tregs[wfvb + ftl]
-          r_tregs[wslot + k] = wfvv
-          k = k + 1
-        }
-        j = j + 1
-      }
-      t2::nset(i, 6, k)
-      res = 0
-    }
-  }
-  # Gather(target a, index b): b[j] must be an integer in [0, bound) of the proof (field 5) and below
-  # the length of a, else the GatherIndexOutOfBounds error (res 1)
-  if wop == opcode::GATHER {
-    let wgla = t2::nt(wa, 6)
-    let wglb = t2::nt(wb, 6)
-    let wgboth = (-1 < wgla) && (-1 < wglb)
-    if wgboth {
-      let wgp = t2::nt(i, 5)
-      let wgp16 = (wgp - 1) << 4
-      let wgpb = t2::gget(15)
-      let wgrec = wgpb + wgp16
-      let wghi = t2::in32(wgrec + 8)
-      let wgsrc = wa << wsh
-      let wgidx = wb << wsh
-      var j = 0
-      loop {
-        break if (!(j < wglb)) || (gerr == 1)
-        let wgx = r_tregs[wgidx + j]
-        let wgex = (wgx >> 52) & 2047
-        let wgnf = wgex == 2047
-        let wgng = softf64::fcmp(wgx, 0, 1) == 1
-        let wgbg = 1074 < wgex
-        let wgfl = softf64::fround(wgx, 0)
-        let wgni = !(wgfl == wgx)
-        let wgbad = wgnf || wgng || wgbg || wgni
-        gok = 0
-        if !wgbad {
-          gk = softf64::f2i(wgx)
-          if (gk < wghi) && (gk < wgla) {
-            gok = 1
-          }
-        }
-        if gok != 1 {
-          # the first bad index: node, index bits and bound for the message (globals 24, 25, 26)
-          if gerr == 0 {
-            t2::gset(24, i)
-            t2::gset(25, wgx)
-            t2::gset(26, wghi)
-          }
-          gerr = 1
-        }
-        if gok == 1 {
-          let wgsa = wgsrc + gk
-          let wgv = r_tregs[wgsa]
-          r_tregs[wslot + j] = wgv
-        }
-        j = j + 1
-      }
-      if gerr == 1 {
-        res = 1
-      }
-      if gerr != 1 {
-        t2::nset(i, 6, wglb)
-        res = 0
-      }
-    }
-  }
-  return res
-}
-
-# wborrow(x): 1 when the column of node x is the input arena itself (Rust's Cow::Borrowed): an
-# ArenaInput, or an ArenaSlice or AssertContract of one (operand a), or an ArenaMutate of one (b)
-fn t2::wborrow(x: i64) -> i64 {
-  var xv = x
-  var r = 0
-  var go = 1
-  loop {
-    break if go == 0
-    go = 0
-    let bop = t2::nt(xv, 0)
-    if bop == opcode::ARENAINPUT {
-      r = 1
-    }
-    if (bop == opcode::ARENASLICE) || (bop == opcode::ASSERTCONTRACT) {
-      xv = t2::nt(xv, 1)
-      go = 1
-    }
-    if bop == opcode::ARENAMUTATE {
-      xv = t2::nt(xv, 2)
-      go = 1
-    }
-  }
-  return r
-}
-
-# wbytes(i): adds to global 27 the intermediate bytes the Rust Tier 1 whole-column route counts for
-# the node i (its eval_node_tier0): 8 per lane of a new f64 column (the arithmetic, Fma, unary,
-# SelectZero, FilterCompact and Gather nodes, an ArenaSlice of a column that is not the input arena),
-# 1 per lane of a new mask (CmpGt, CmpLt, CmpEq, MaskAnd, MaskOr); scalars and the rest add nothing
-fn t2::wbytes(i: i64) -> i64 {
-  var w = 0
-  let yl = t2::nt(i, 6)
-  let yop = t2::nt(i, 0)
-  if -1 < yl {
-    if t2::isbin(yop) == 1 {
-      w = 8
-    }
-    let ym = (yop == opcode::CMPGT) || (yop == opcode::CMPLT) || (yop == opcode::CMPEQ) || (yop == opcode::MASKAND) || (yop == opcode::MASKOR)
-    if ym {
-      w = 1
-    }
-    let y8 = (t2::isun(yop) == 1) || (yop == opcode::FMA) || (yop == opcode::FILTERCOMPACT) || (yop == opcode::GATHER)
-    if y8 {
-      w = 8
-    }
-    if yop == opcode::ARENASLICE {
-      let ya = t2::nt(i, 1)
-      let ybr = t2::wborrow(ya)
-      if ybr == 0 {
-        w = 8
-      }
-    }
-  }
-  let yadd = yl * w
-  let yold = t2::gget(27)
-  t2::gset(27, yold + yadd)
-  return 0
-}
 
 # argeq(off, n): 1 when the argument in region 4 equals the n bytes of the constant data at off
 fn t2::argeq(off: i64, n: i64) -> i64 {
@@ -2143,22 +232,22 @@ fn t2::tdump(i: i64) -> i64 {
   var ns = 1
   var trues = 0
   var x = 0
-  let op = t2::nt(i, 0)
-  let a = t2::nt(i, 1)
-  let b = t2::nt(i, 2)
-  if t2::ismask(op) == 1 {
+  let op = base::nt(r_nodes, i, 0)
+  let a = base::nt(r_nodes, i, 1)
+  let b = base::nt(r_nodes, i, 2)
+  if base::ismask(op) == 1 {
     mk = 1
   }
   if op == opcode::ARENAMUTATE {
-    mk = t2::nt(b, 4)
+    mk = base::nt(r_nodes, b, 4)
   }
   if (op == opcode::ASSERTCONTRACT) || (op == opcode::RINGENQUEUE) {
-    mk = t2::nt(a, 4)
+    mk = base::nt(r_nodes, a, 4)
   }
-  t2::nset(i, 4, mk)
-  let sh = t2::gget(16)
+  base::nset(r_nodes, i, 4, mk)
+  let sh = base::gget(r_g, 16)
   let base = i << sh
-  let l = t2::nt(i, 6)
+  let l = base::nt(r_nodes, i, 6)
   let mask = mk == 1
   if l < 0 {
     x = r_tregs[base]
@@ -2230,7 +319,7 @@ fn t2::tdump(i: i64) -> i64 {
       }
     }
   }
-  let lvb = t2::nt(i, 3) & 1
+  let lvb = base::nt(r_nodes, i, 3) & 1
   let kd = kind + (lvb << 3)
   t2::hexw(kd, 1, 1)
   t2::msg("K_SP.off", "K_SP.len", 1)
@@ -2285,10 +374,10 @@ fn t2::whole(trace: i64) -> i64 {
   var st = 0
   var maxl = 1
   var sh = 10
-  t2::gset(11, 0)
-  t2::gset(27, 0)
+  base::gset(r_g, 11, 0)
+  base::gset(r_g, 27, 0)
   # the longest arena sets the stride: 2^sh >= maxl, sh >= 10
-  let wna = t2::gget(2)
+  let wna = base::gget(r_g, 2)
   var i = 0
   loop {
     break if !(i < wna)
@@ -2304,53 +393,53 @@ fn t2::whole(trace: i64) -> i64 {
     sh = sh + 1
   }
   # the register file: region 5 held nn << 10 lanes (main); grow it to nn << sh
-  t2::gset(16, sh)
-  let wnn = t2::gget(0)
+  base::gset(r_g, 16, sh)
+  let wnn = base::gget(r_g, 0)
   let wnsh = wnn << sh
   let wn10 = wnn << 10
   let wext = wnsh - wn10
   if 0 < wext {
     grow(r_tregs, wext)
   }
-  t2::wlive()
+  whole::wlive(r_nodes, r_g)
   i = 0
   loop {
-    let wnn2 = t2::gget(0)
+    let wnn2 = base::gget(r_g, 0)
     break if (!(i < wnn2)) || (0 < st)
-    let wlv1 = t2::nt(i, 3) == 1
+    let wlv1 = base::nt(r_nodes, i, 3) == 1
     let wall = 0 < trace
     if wlv1 || wall {
-      let wr = t2::wnode(i)
+      let wr = whole::wnode(r_image, r_data, r_lanes, r_tregs, r_nodes, r_arenas, r_g, i)
       st = wr
       if st == 0 {
-        t2::wbytes(i)
+        whole::wbytes(r_nodes, r_g, i)
         if trace == 1 {
-          if t2::gget(11) == 0 {
+          if base::gget(r_g, 11) == 0 {
             t2::tdump(i)
           } else {
             st = 3
           }
         }
         if trace == 2 {
-          if t2::gget(11) != 0 {
+          if base::gget(r_g, 11) != 0 {
             st = 3
           }
         }
       }
       if st == 2 {
-        let wop = t2::nt(i, 0)
-        t2::unsup(wop, i)
+        let wop = base::nt(r_nodes, i, 0)
+        base::unsup(r_g, wop, i)
       }
     }
     i = i + 1
   }
   # the output is a scalar (a reduction or a post-reduce value); a trace prints every node instead
   if (st == 0) && (trace != 1) {
-    let wout = t2::gget(3)
-    let wolen = t2::nt(wout, 6)
+    let wout = base::gget(r_g, 3)
+    let wolen = base::nt(r_nodes, wout, 6)
     if -1 < wolen {
-      let wout0 = t2::nt(wout, 0)
-      t2::unsup(wout0, wout)
+      let wout0 = base::nt(r_nodes, wout, 0)
+      base::unsup(r_g, wout0, wout)
       st = 2
     }
   }
@@ -2437,15 +526,15 @@ entry fn main() -> i64 {
   }
   sys_close(fd)
   # the header (see rl_reader.rux): magic, counts, output node
-  let magic = t2::in32(0)
+  let magic = base::in32(r_image, 0)
   if magic != 0x004C5552 {
     t2::msg("K_ERR_RL.off", "K_ERR_RL.len", 2)
     sys_exit(1)
   }
-  let na = t2::in32(24)
-  let np = t2::in32(28)
-  let nn = t2::in32(32)
-  let out = t2::in32(36)
+  let na = base::in32(r_image, 24)
+  let np = base::in32(r_image, 28)
+  let nn = base::in32(r_image, 32)
+  let out = base::in32(r_image, 36)
   let pa = na << 4
   let pp = np << 4
   let nodes = (64 + pa) + pp
@@ -2464,7 +553,7 @@ entry fn main() -> i64 {
   loop {
     break if !(j < na)
     let jb = 64 + (j << 4)
-    let cj = t2::in32(jb + 4)
+    let cj = base::in32(r_image, jb + 4)
     let j4 = j << 2
     r_arenas[j4] = s
     r_arenas[j4 + 1] = cj
@@ -2478,25 +567,25 @@ entry fn main() -> i64 {
   }
   # globals, tile registers and the node table
   grow(r_g, 32)
-  t2::gset(17, t0)
-  t2::gset(16, 10)
-  let sh13 = t2::gget(16)
+  base::gset(r_g, 17, t0)
+  base::gset(r_g, 16, 10)
+  let sh13 = base::gget(r_g, 16)
   let g5 = nn << sh13
   grow(r_tregs, g5)
   let g6 = nn << 3
   grow(r_nodes, g6)
-  t2::gset(0, nn)
-  t2::gset(2, na)
-  t2::gset(3, out)
-  t2::gset(6, nodes)
-  t2::gset(15, 64 + pa)
+  base::gset(r_g, 0, nn)
+  base::gset(r_g, 2, na)
+  base::gset(r_g, 3, out)
+  base::gset(r_g, 6, nodes)
+  base::gset(r_g, 15, 64 + pa)
   var i = 0
   loop {
     break if !(i < nn)
     let irec = nodes + (i << 4)
-    let iop = t2::in8(irec)
-    let ia = t2::in32(irec + 8)
-    let ib = t2::in32(irec + 12)
+    let iop = base::in8(r_image, irec)
+    let ia = base::in32(r_image, irec + 8)
+    let ib = base::in32(r_image, irec + 12)
     let ni = i << 3
     r_nodes[ni] = iop
     r_nodes[ni + 1] = ia
@@ -2513,10 +602,10 @@ entry fn main() -> i64 {
       r_nodes[ni + 5] = r_arenas[a4]
     }
     if iop == opcode::ARENASLICE {
-      r_nodes[ni + 5] = t2::in8(irec + 3)
+      r_nodes[ni + 5] = base::in8(r_image, irec + 3)
     }
     if iop == opcode::GATHER {
-      r_nodes[ni + 5] = t2::in8(irec + 3)
+      r_nodes[ni + 5] = base::in8(r_image, irec + 3)
     }
     if iop == opcode::FMA {
       r_nodes[ni + 2] = ib & 65535
@@ -2525,7 +614,7 @@ entry fn main() -> i64 {
     i = i + 1
   }
   # the plan (liveness, phases, checks) and the zone maps
-  let st = t2::plan()
+  let st = plan::plan(r_image, r_nodes, r_arenas, r_g)
   if st == 1 {
     t2::msg("K_ERR_RL.off", "K_ERR_RL.len", 2)
     sys_exit(1)
@@ -2548,32 +637,32 @@ entry fn main() -> i64 {
     }
     if wr == 1 {
       t2::msg("K_ERR_GA.off", "K_ERR_GA.len", 2)
-      t2::hexw(t2::gget(24), 8, 2)
+      t2::hexw(base::gget(r_g, 24), 8, 2)
       t2::msg("K_GIDX.off", "K_GIDX.len", 2)
-      t2::hexw(t2::gget(25), 16, 2)
+      t2::hexw(base::gget(r_g, 25), 16, 2)
       t2::msg("K_GBND.off", "K_GBND.len", 2)
-      t2::hexw(t2::gget(26), 8, 2)
+      t2::hexw(base::gget(r_g, 26), 8, 2)
       t2::msg("K_NL.off", "K_NL.len", 2)
       sys_exit(1)
     }
   }
   if (st == 0) && (!frc) {
-    if t2::gget(4) == 1 {
-      t2::zbuild()
+    if base::gget(r_g, 4) == 1 {
+      tiles::zbuild(r_data, r_arenas, r_zmaps, r_g)
     }
-    t2::cfills()
-    t2::tiles()
-    t2::posts()
+    tiles::cfills(r_tregs, r_nodes, r_g)
+    tiles::tiles(r_data, r_lanes, r_tregs, r_nodes, r_arenas, r_zmaps, r_g)
+    tiles::posts(r_tregs, r_nodes, r_g)
   }
   # a failed contract (a non-finite AssertContract operand, the first in node order) is a runtime
   # error: no result, exit 1 (the oracle's `rul run` error status), and the message
   # `ERR contract assertion failed at node <index, 8 hex digits> observed <f64 bits, 16 hex digits>`
-  let cfail = t2::gget(11)
+  let cfail = base::gget(r_g, 11)
   if cfail != 0 {
     t2::msg("K_ERR_CA.off", "K_ERR_CA.len", 2)
     t2::hexw(cfail - 1, 8, 2)
     t2::msg("K_OBS.off", "K_OBS.len", 2)
-    t2::hexw(t2::gget(18), 16, 2)
+    t2::hexw(base::gget(r_g, 18), 16, 2)
     t2::msg("K_NL.off", "K_NL.len", 2)
     sys_exit(1)
   }
@@ -2581,11 +670,11 @@ entry fn main() -> i64 {
   if trm {
     sys_exit(0)
   }
-  let oa = out << t2::gget(16)
+  let oa = out << base::gget(r_g, 16)
   t2::hexw(r_tregs[oa], 16, 1)
   t2::nl(1)
   if im == 1 {
-    t2::hexw(t2::gget(27), 16, 1)
+    t2::hexw(base::gget(r_g, 27), 16, 1)
     t2::nl(1)
   }
   sys_exit(0)
