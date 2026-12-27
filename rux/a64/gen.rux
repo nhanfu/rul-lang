@@ -1,0 +1,488 @@
+# rux/a64/gen.rux: the code that aarch64.rux writes for some nodes: division, exit, function start, branches, calls, the
+# SHA-256 output, the columns and the NEON Ln and Exp, and the start of the program.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use a64.defs
+use a64.enc
+use a64.img
+
+const CC_LE = 13
+# trap exit codes (as x64.rul)
+const TRAP_LOOP = 70
+const M_ZERO = 0
+const M_ONE = 4607182418800017408
+const M_EXP_MASK = 9218868437227405312
+const M_MANT_MASK = 4503599627370495
+const M_HALF_EXP = 4602678819172646912
+const M_SQRT_HALF = 4604544271217802189
+const M_TWO52_BITS = 4841369599423283200
+const M_TWO52_PLUS_1022 = 4841369599423284222
+const M_TWO52_PLUS_1023 = 4841369599423284223
+const M_LN2_HI = 4604418534311723008
+const M_LN2_LO = 4461442080421002358
+const M_LOG2_E = 4609176140021203710
+const M_NEG_INF = -4503599627370496
+const M_QNAN = 9221120237041090560
+const M_LG1 = 4604180019048437139
+const M_LG2 = 4600877379321592324
+const M_LG3 = 4598818590951641945
+const M_LG4 = 4597174411056806063
+const M_LG5 = 4595719342595441630
+const M_LG6 = 4594685411790997151
+const M_LG7 = 4594499633228436036
+const M_EXP_CLAMP_LO = -4573606559926636462
+const M_EXP_CLAMP_HI = 4649454530587146735
+const M_DBL_MIN = 4503599627370496
+const M_TWO54 = 4850376798678024192
+const M_FIFTY_FOUR = 4632796641680687104
+const M_EXP_C3 = 4595172819793696085
+const M_EXP_C4 = 4586165620538955093
+const M_EXP_C5 = 4575957461383581969
+const M_EXP_C6 = 4564047942368979991
+const M_EXP_C7 = 4551452160554016794
+const M_EXP_C8 = 4537941361671905306
+const M_EXP_C9 = 4523617214285662004
+const M_EXP_C10 = 4508805057796939612
+const M_EXP_C11 = 4493156764026750180
+const M_EXP_C12 = 4477122120089393304
+const COL_NEG_INF = -4503599627370496
+
+# g_divrem(i, r, op): signed Div (OP_DIV) and Rem (OP_REM). A zero divisor and MIN / -1 exit with
+# code 72, as the Rust AOT and x64.rul do. Rem is a - (a / b) * b.
+fn g_divrem(r_image: region u8, r_out: region u8, r_globals: region i64, r_got: region i64, i: i64, r: i64, op: i64) -> i64 {
+  var a
+  var b
+  a = img::na(r_image, r_globals, i)
+  b = img::nb(r_image, r_globals, i)
+  enc::ldn(r_out, r_globals, "defs::X10", a)
+  enc::ldn(r_out, r_globals, "defs::X11", b)
+  let nz = enc::cbnz11(r_out, r_globals)
+  enc::trap(r_out, r_globals, r_got, 72)
+  enc::patch_here(r_out, r_globals, nz)
+  enc::movi(r_out, r_globals, "defs::X12", -1)
+  enc::alu3(r_out, r_globals, "0xEB000000", "defs::SP", "defs::X11", "defs::X12")
+  let ne1 = enc::bcond(r_out, r_globals, "defs::CC_NE")
+  enc::movi(r_out, r_globals, "defs::X12", -9223372036854775808)
+  enc::alu3(r_out, r_globals, "0xEB000000", "defs::SP", "defs::X10", "defs::X12")
+  let ne2 = enc::bcond(r_out, r_globals, "defs::CC_NE")
+  enc::trap(r_out, r_globals, r_got, 72)
+  enc::patch_here(r_out, r_globals, ne1)
+  enc::patch_here(r_out, r_globals, ne2)
+  enc::alu3(r_out, r_globals, "0x9AC00C00", "defs::X12", "defs::X10", "defs::X11")
+  if op == opcode::REM {
+    enc::msub(r_out, r_globals, "defs::X10", "defs::X12", "defs::X11", "defs::X10")
+  } else {
+    enc::alu3(r_out, r_globals, "0xAA000000", "defs::X10", "defs::SP", "defs::X12")
+  }
+  enc::stn(r_out, r_globals, "defs::X10", r)
+  return 0
+}
+
+# g_exit(i): SysExit: the code clamped to 0..63 (as x64.rul), then exit_group
+fn g_exit(r_image: region u8, r_out: region u8, r_globals: region i64, r_got: region i64, i: i64) -> i64 {
+  enc::ldn(r_out, r_globals, "defs::X10", img::na(r_image, r_globals, i))
+  enc::movi(r_out, r_globals, "defs::X12", 0)
+  enc::alu3(r_out, r_globals, "0xEB000000", "defs::SP", "defs::X10", "defs::X12")
+  enc::csel(r_out, r_globals, "defs::X10", "defs::X12", "defs::X10", "CC_LE")
+  enc::movi(r_out, r_globals, "defs::X12", 63)
+  enc::alu3(r_out, r_globals, "0xEB000000", "defs::SP", "defs::X10", "defs::X12")
+  enc::csel(r_out, r_globals, "defs::X10", "defs::X12", "defs::X10", "defs::CC_GT")
+  enc::alu3(r_out, r_globals, "0xAA000000", "defs::X0", "defs::SP", "defs::X10")
+  if r_globals[defs::G_DARWIN] == 1 {
+    enc::gotcall(r_out, r_globals, r_got, 3)
+  } else {
+    enc::movi(r_out, r_globals, "defs::X8", 94)
+    enc::svc0(r_out, r_globals)
+  }
+  return 0
+}
+
+# g_failexit(): FailExit: exit_group(63)
+fn g_failexit(r_out: region u8, r_globals: region i64, r_got: region i64) -> i64 {
+  enc::movi(r_out, r_globals, "defs::X10", 63)
+  enc::alu3(r_out, r_globals, "0xAA000000", "defs::X0", "defs::SP", "defs::X10")
+  if r_globals[defs::G_DARWIN] == 1 {
+    enc::gotcall(r_out, r_globals, r_got, 3)
+  } else {
+    enc::movi(r_out, r_globals, "defs::X8", 94)
+    enc::svc0(r_out, r_globals)
+  }
+  return 0
+}
+
+# g_func(i): function entry (frame, parameters, control level 3)
+fn g_func(r_image: region u8, r_out: region u8, r_globals: region i64, r_funcs: region i64, r_ctl: region i64, i: i64) -> i64 {
+  var fid = img::na(r_image, r_globals, i)
+  r_globals[defs::G_FSTART] = i
+  r_globals["defs::G_PCA"] = -1
+  let n = (img::ft(r_funcs, fid, 1) - i) + 1
+  img::ft_set(r_funcs, fid, 2, enc::pos(r_globals))
+  r_globals[defs::G_PBASE] = img::ft(r_funcs, fid, 3)
+  r_globals[defs::G_PLEN] = img::ft(r_funcs, fid, 4)
+  enc::prologue(r_out, r_globals, n)
+  enc::ctl_push(r_globals, r_ctl, 3, i)
+  return 0
+}
+
+# g_br(depth): unconditional branch to the level `depth` (a loop goes back, others forward).
+# A loop with a proof spends one unit of its fuel per back edge; zero fuel traps 70.
+fn g_br(r_image: region u8, r_out: region u8, r_globals: region i64, r_ctl: region i64, r_fwd: region i64, r_got: region i64, depth: i64) -> i64 {
+  var node
+  if enc::ctl(r_globals, r_ctl, depth, 0) == 1 {
+    node = enc::ctl(r_globals, r_ctl, depth, 5)
+    if 0 < img::nproof(r_image, r_globals, node) {
+      let rel = node - r_globals[defs::G_FSTART]
+      enc::ldn(r_out, r_globals, "defs::X10", rel)
+      enc::trap_if_zero(r_out, r_globals, r_got, "TRAP_LOOP")
+      enc::movi(r_out, r_globals, "defs::X11", 1)
+      enc::alu3(r_out, r_globals, "0xCB000000", "defs::X10", "defs::X10", "defs::X11")
+      enc::stn(r_out, r_globals, "defs::X10", rel)
+    }
+    let hdr = enc::ctl(r_globals, r_ctl, depth, 1)
+    enc::patch(r_out, enc::jmp(r_out, r_globals), hdr)
+  } else {
+    enc::pend_add(r_globals, r_ctl, r_fwd, depth, enc::jmp(r_out, r_globals))
+  }
+  return 0
+}
+
+# g_call(i, r): direct call; args 0..1 in this node, 2..3 in the CallArg before it
+fn g_call(r_image: region u8, r_out: region u8, r_globals: region i64, r_patches: region i64, i: i64, r: i64) -> i64 {
+  var pca
+  let fid = img::na(r_image, r_globals, i)
+  let b = img::nb(r_image, r_globals, i)
+  let a0 = b & "0xFFFF"
+  let a1 = b >> 16
+  if a0 < "0xFFFF" {
+    enc::ldn(r_out, r_globals, "defs::X0", a0)
+  }
+  if a1 < "0xFFFF" {
+    enc::ldn(r_out, r_globals, "defs::X1", a1)
+  }
+  pca = r_globals[defs::G_PCA]
+  if (-1) < pca {
+    enc::ldn(r_out, r_globals, "defs::X2", img::na(r_image, r_globals, pca))
+    let cb = img::nb(r_image, r_globals, pca)
+    if cb < "0xFFFF" {
+      enc::ldn(r_out, r_globals, "defs::X3", cb)
+    }
+    r_globals["defs::G_PCA"] = -1
+  }
+  enc::call_add(r_globals, r_patches, enc::bl(r_out, r_globals), fid)
+  enc::stn(r_out, r_globals, "defs::X0", r)
+  return 0
+}
+
+# sha_rotr(x, n): 32-bit rotate right; x is a 32-bit value
+fn sha_rotr(x: i64, n: i64) -> i64 effects(none) {
+  let a = x >> n
+  return (a | (x << (32 - n))) & "defs::M32"
+}
+
+# sha_be32(off): the big-endian 32-bit word at region 1 offset `off`
+fn sha_be32(r_out: region u8, off: i64) -> i64 {
+  let p1 = off + 1
+  let p2 = off + 2
+  let p3 = off + 3
+  let b0 = r_out[off]
+  let b1 = r_out[p1]
+  let b2 = r_out[p2]
+  let b3 = r_out[p3]
+  let v0 = i64(b0)
+  let v1 = i64(b1)
+  let v2 = i64(b2)
+  let v3 = i64(b3)
+  let s0 = v0 << 24
+  let s1 = v1 << 16
+  let s2 = v2 << 8
+  let w01 = s0 | s1
+  return w01 | (s2 | v3)
+}
+
+# sha_out(dst): the 32-byte digest in H, big-endian, to region 1 at `dst`
+fn sha_out(r_out: region u8, r_got: region i64, dst: i64) -> i64 {
+  var k = 0
+  loop {
+    break if k == 32
+    let word = r_got["defs::SHA_H" + (k >> 2)]
+    let byte = (word >> ((3 - (k & 3)) * 8)) & 255
+    let dk = dst + k
+    r_out[dk] = truncate_u8(byte)
+    k = k + 1
+  }
+  return 0
+}
+
+# qld(vt, off) / qst(vt, off): LDR / STR of v<vt> (128 bits) at [sp + off]
+fn qld(r_out: region u8, r_globals: region i64, vt: i64, off: i64) -> i64 {
+  enc::movi(r_out, r_globals, "defs::X9", off)
+  enc::ldst(r_out, r_globals, "0x3CE06800", vt, "defs::X9")
+  return 0
+}
+
+fn qst(r_out: region u8, r_globals: region i64, p0: i64, p1: i64) -> i64 {
+  enc::movi(r_out, r_globals, "defs::X9", p1)
+  enc::ldst(r_out, r_globals, "0x3CA06800", p0, "defs::X9")
+  return 0
+}
+
+# dld(vt, off) / dst(vt, off): LDR / STR of d<vt> (low 64 bits) at [sp + off]
+fn dld(r_out: region u8, r_globals: region i64, vt: i64, off: i64) -> i64 {
+  enc::movi(r_out, r_globals, "defs::X9", off)
+  enc::ldst(r_out, r_globals, "0xFC606800", vt, "defs::X9")
+  return 0
+}
+
+fn dst(r_out: region u8, r_globals: region i64, p0: i64, p1: i64) -> i64 {
+  enc::movi(r_out, r_globals, "defs::X9", p1)
+  enc::ldst(r_out, r_globals, "0xFC206800", p0, "defs::X9")
+  return 0
+}
+
+# col_init(nn): every ReduceMax slot starts at -inf in its 8 lanes
+fn col_init(r_image: region u8, r_out: region u8, r_globals: region i64, nn: i64) -> i64 {
+  var i
+  var j
+  var op
+  var s
+  i = 0
+  loop {
+    break if i == nn
+    op = img::nop(r_image, r_globals, i)
+    if op == opcode::REDMAX {
+      enc::movi(r_out, r_globals, "defs::X10", "COL_NEG_INF")
+      s = img::col_slot(i)
+      j = 0
+      loop {
+        break if j == 8
+        enc::stsp(r_out, r_globals, "defs::X10", s + (j << 3))
+        j = j + 1
+      }
+    }
+    if op == opcode::REDSUM {
+      enc::movi(r_out, r_globals, "defs::X10", 0)
+      s = img::col_slot(i)
+      j = 0
+      loop {
+        break if j == 8
+        enc::stsp(r_out, r_globals, "defs::X10", s + (j << 3))
+        j = j + 1
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# col_dup(vt): broadcast the low f64 of v<vt> to both lanes (dup .2d, d<vt>)
+fn col_dup(r_out: region u8, r_globals: region i64, vt: i64) -> i64 {
+  enc::e4(r_out, r_globals, ("0x4E080400" | (vt << 5)) | vt)
+  return 0
+}
+
+# col_opnd(vt, n, o): v<vt> = chunk o (bytes, 0 or 16 or 32 or 48) of node n: a vector operand is
+# loaded (2 lanes), a scalar one is loaded and broadcast
+fn col_opnd(r_image: region u8, r_out: region u8, r_globals: region i64, vt: i64, n: i64, o: i64) -> i64 {
+  let s = img::col_slot(n)
+  if img::nlane(r_image, r_globals, n) == "defs::LANE_F64X8" {
+    qld(r_out, r_globals, vt, s + o)
+  } else {
+    dld(r_out, r_globals, vt, s)
+    col_dup(r_out, r_globals, vt)
+  }
+  return 0
+}
+
+# vop2(base, d, n): NEON two-register form base | n<<5 | d (dup .2d from x<n>, frintn/frintm, shifts)
+fn vop2(r_out: region u8, r_globals: region i64, base: i64, d: i64, p2: i64) -> i64 {
+  enc::e4(r_out, r_globals, (base | (p2 << 5)) | d)
+  return 0
+}
+
+# dupc(vt, bits): v<vt>.2d = the f64 with the given bits (movi x10, bits; dup .2d, x10)
+fn dupc(r_out: region u8, r_globals: region i64, vt: i64, bits: i64) -> i64 {
+  enc::movi(r_out, r_globals, "defs::X10", bits)
+  vop2(r_out, r_globals, "0x4E080C00", vt, 10)
+  return 0
+}
+
+# neon_ln(in, out): one 2-lane chunk, out = ln(in) (in and out are frame offsets). A transcription of
+# emit_neon_ln_subroutine (src/aot_aarch64.rs:2441): fdlibm s = (m-1)/(m+1) series, Cody-Waite ln2,
+# IEEE special cases. Uses v0..v4; the constants come from dupc (no rodata).
+# alu3 with a NEON base is the three-register form base | m<<16 | n<<5 | d.
+fn neon_ln(r_out: region u8, r_globals: region i64, p0: i64, out: i64) -> i64 {
+  qld(r_out, r_globals, 0, p0)
+  dupc(r_out, r_globals, 4, "M_DBL_MIN")
+  enc::alu3(r_out, r_globals, "0x6EE0E400", 3, 4, 0)
+  dupc(r_out, r_globals, 4, "M_TWO54")
+  enc::alu3(r_out, r_globals, "0x6E60DC00", 2, 0, 4)
+  enc::alu3(r_out, r_globals, "0x6EA01C00", 0, 2, 3)
+  dupc(r_out, r_globals, 4, "M_EXP_MASK")
+  enc::alu3(r_out, r_globals, "0x4E201C00", 1, 0, 4)
+  vop2(r_out, r_globals, "0x6F4C0400", 1, 1)
+  dupc(r_out, r_globals, 4, "M_TWO52_BITS")
+  enc::alu3(r_out, r_globals, "0x4EA01C00", 1, 1, 4)
+  dupc(r_out, r_globals, 4, "M_TWO52_PLUS_1022")
+  enc::alu3(r_out, r_globals, "0x4EE0D400", 1, 1, 4)
+  dupc(r_out, r_globals, 4, "M_FIFTY_FOUR")
+  enc::alu3(r_out, r_globals, "0x4E201C00", 3, 3, 4)
+  enc::alu3(r_out, r_globals, "0x4EE0D400", 1, 1, 3)
+  dupc(r_out, r_globals, 4, "M_MANT_MASK")
+  enc::alu3(r_out, r_globals, "0x4E201C00", 2, 0, 4)
+  dupc(r_out, r_globals, 4, "M_HALF_EXP")
+  enc::alu3(r_out, r_globals, "0x4EA01C00", 2, 2, 4)
+  dupc(r_out, r_globals, 4, "M_SQRT_HALF")
+  enc::alu3(r_out, r_globals, "0x6EE0E400", 3, 4, 2)
+  enc::alu3(r_out, r_globals, "0x4E201C00", 0, 2, 3)
+  enc::alu3(r_out, r_globals, "0x4E60D400", 2, 2, 0)
+  dupc(r_out, r_globals, 4, "M_ONE")
+  enc::alu3(r_out, r_globals, "0x4E201C00", 3, 3, 4)
+  enc::alu3(r_out, r_globals, "0x4EE0D400", 1, 1, 3)
+  enc::alu3(r_out, r_globals, "0x4EE0D400", 0, 2, 4)
+  enc::alu3(r_out, r_globals, "0x4E60D400", 2, 2, 4)
+  enc::alu3(r_out, r_globals, "0x6E60FC00", 2, 0, 2)
+  enc::alu3(r_out, r_globals, "0x6E60DC00", 3, 2, 2)
+  dupc(r_out, r_globals, 0, "M_LG7")
+  dupc(r_out, r_globals, 4, "M_LG6")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 4, 0, 3)
+  dupc(r_out, r_globals, 0, "M_LG5")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 0, 4, 3)
+  dupc(r_out, r_globals, 4, "M_LG4")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 4, 0, 3)
+  dupc(r_out, r_globals, 0, "M_LG3")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 0, 4, 3)
+  dupc(r_out, r_globals, 4, "M_LG2")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 4, 0, 3)
+  dupc(r_out, r_globals, 0, "M_LG1")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 0, 4, 3)
+  enc::alu3(r_out, r_globals, "0x6E60DC00", 0, 0, 3)
+  enc::alu3(r_out, r_globals, "0x4E60D400", 3, 2, 2)
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 3, 0, 2)
+  dupc(r_out, r_globals, 4, "M_LN2_LO")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 3, 1, 4)
+  dupc(r_out, r_globals, 4, "M_LN2_HI")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 3, 1, 4)
+  enc::alu3(r_out, r_globals, "0x4EA01C00", 0, 3, 3)
+  qld(r_out, r_globals, 1, p0)
+  dupc(r_out, r_globals, 4, "M_ZERO")
+  enc::alu3(r_out, r_globals, "0x4E60E400", 2, 1, 4)
+  dupc(r_out, r_globals, 3, "M_NEG_INF")
+  enc::alu3(r_out, r_globals, "0x6EA01C00", 0, 3, 2)
+  dupc(r_out, r_globals, 3, "M_EXP_MASK")
+  enc::alu3(r_out, r_globals, "0x4E60E400", 2, 1, 3)
+  enc::alu3(r_out, r_globals, "0x6EA01C00", 0, 3, 2)
+  enc::alu3(r_out, r_globals, "0x6E60E400", 2, 1, 4)
+  dupc(r_out, r_globals, 3, "M_QNAN")
+  enc::alu3(r_out, r_globals, "0x6EE01C00", 0, 3, 2)
+  qst(r_out, r_globals, 0, out)
+  return 0
+}
+
+# neon_exp(in, out): one 2-lane chunk, out = exp(in): a transcription of emit_neon_exp_subroutine
+# (src/aot_aarch64.rs:2537): clamp, Cody-Waite range reduction with frintn, 2^k from two shifted halves,
+# 12-term Horner series with fmla, IEEE special cases.
+fn neon_exp(r_out: region u8, r_globals: region i64, p0: i64, out: i64) -> i64 {
+  qld(r_out, r_globals, 0, p0)
+  dupc(r_out, r_globals, 4, "M_EXP_CLAMP_LO")
+  enc::alu3(r_out, r_globals, "0x4E60C400", 0, 0, 4)
+  dupc(r_out, r_globals, 4, "M_EXP_CLAMP_HI")
+  enc::alu3(r_out, r_globals, "0x4EE0C400", 0, 0, 4)
+  dupc(r_out, r_globals, 4, "M_LOG2_E")
+  enc::alu3(r_out, r_globals, "0x6E60DC00", 1, 0, 4)
+  vop2(r_out, r_globals, "0x4E618800", 1, 1)
+  dupc(r_out, r_globals, 4, "M_LN2_HI")
+  enc::alu3(r_out, r_globals, "0x6E60DC00", 2, 1, 4)
+  enc::alu3(r_out, r_globals, "0x4EE0D400", 0, 0, 2)
+  dupc(r_out, r_globals, 4, "M_LN2_LO")
+  enc::alu3(r_out, r_globals, "0x6E60DC00", 2, 1, 4)
+  enc::alu3(r_out, r_globals, "0x4EE0D400", 0, 0, 2)
+  dupc(r_out, r_globals, 4, "M_HALF_EXP")
+  enc::alu3(r_out, r_globals, "0x6E60DC00", 3, 1, 4)
+  vop2(r_out, r_globals, "0x4E619800", 3, 3)
+  enc::alu3(r_out, r_globals, "0x4EE0D400", 1, 1, 3)
+  dupc(r_out, r_globals, 4, "M_TWO52_PLUS_1023")
+  enc::alu3(r_out, r_globals, "0x4E60D400", 3, 3, 4)
+  vop2(r_out, r_globals, "0x4F745400", 3, 3)
+  enc::alu3(r_out, r_globals, "0x4E60D400", 1, 1, 4)
+  vop2(r_out, r_globals, "0x4F745400", 1, 1)
+  dupc(r_out, r_globals, 2, "M_EXP_C12")
+  dupc(r_out, r_globals, 4, "M_EXP_C11")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 4, 2, 0)
+  dupc(r_out, r_globals, 2, "M_EXP_C10")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 2, 4, 0)
+  dupc(r_out, r_globals, 4, "M_EXP_C9")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 4, 2, 0)
+  dupc(r_out, r_globals, 2, "M_EXP_C8")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 2, 4, 0)
+  dupc(r_out, r_globals, 4, "M_EXP_C7")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 4, 2, 0)
+  dupc(r_out, r_globals, 2, "M_EXP_C6")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 2, 4, 0)
+  dupc(r_out, r_globals, 4, "M_EXP_C5")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 4, 2, 0)
+  dupc(r_out, r_globals, 2, "M_EXP_C4")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 2, 4, 0)
+  dupc(r_out, r_globals, 4, "M_EXP_C3")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 4, 2, 0)
+  dupc(r_out, r_globals, 2, "M_HALF_EXP")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 2, 4, 0)
+  dupc(r_out, r_globals, 4, "M_ONE")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 4, 2, 0)
+  dupc(r_out, r_globals, 2, "M_ONE")
+  enc::alu3(r_out, r_globals, "0x4E60CC00", 2, 4, 0)
+  enc::alu3(r_out, r_globals, "0x6E60DC00", 0, 2, 3)
+  enc::alu3(r_out, r_globals, "0x6E60DC00", 0, 0, 1)
+  qld(r_out, r_globals, 1, p0)
+  dupc(r_out, r_globals, 4, "M_EXP_CLAMP_LO")
+  enc::alu3(r_out, r_globals, "0x6EE0E400", 2, 4, 1)
+  enc::alu3(r_out, r_globals, "0x4E601C00", 0, 0, 2)
+  dupc(r_out, r_globals, 4, "M_EXP_CLAMP_HI")
+  enc::alu3(r_out, r_globals, "0x6EE0E400", 2, 1, 4)
+  dupc(r_out, r_globals, 3, "M_EXP_MASK")
+  enc::alu3(r_out, r_globals, "0x6EA01C00", 0, 3, 2)
+  enc::alu3(r_out, r_globals, "0x4E60E400", 2, 1, 1)
+  dupc(r_out, r_globals, 3, "M_QNAN")
+  enc::alu3(r_out, r_globals, "0x6EE01C00", 0, 3, 2)
+  qst(r_out, r_globals, 0, out)
+  return 0
+}
+
+# cstart(): offset of the first code byte (after the reserved header area)
+fn cstart(r_globals: region i64) -> i64 {
+  var r_v = 0
+  r_v = defs::CODE_START
+  let dw = r_globals[defs::G_DARWIN]
+  let dwm = (dw == 1)
+  if dwm {
+    r_v = defs::MACHO_CODE_START
+  }
+  return r_v
+}
+
+# start(len): the process entry. Calls the program body (patched by finish), then writes the
+# 8-byte result from x0 to stdout and exits 0. `len` is the byte count written.
+fn start(r_out: region u8, r_globals: region i64, r_got: region i64, len: i64) -> i64 {
+  # x28 keeps the entry sp (argc at [x28], argv[k] at [x28 + 8 + 8k]); the program never writes it.
+  # macOS (LC_MAIN) passes argc in x0: it is stored at [sp] first, so [x28] reads it as on Linux.
+  let dwm = r_globals[defs::G_DARWIN] == 1
+  if dwm {
+    enc::e4(r_out, r_globals, "0xF81F0FE0")
+  }
+  enc::e4(r_out, r_globals, "0x910003FC")
+  enc::prologue(r_out, r_globals, 0)
+  r_globals[defs::G_ENTRY] = enc::bl(r_out, r_globals)
+  enc::stsp(r_out, r_globals, "defs::X0", 0)
+  enc::movi(r_out, r_globals, "defs::X0", 1)
+  enc::e4(r_out, r_globals, "0x910003E1")
+  enc::movi(r_out, r_globals, "defs::X2", len)
+  if dwm {
+    enc::gotcall(r_out, r_globals, r_got, 2)
+  } else {
+    enc::movi(r_out, r_globals, "defs::X8", 64)
+    enc::svc0(r_out, r_globals)
+  }
+  enc::trap(r_out, r_globals, r_got, 0)
+  return 0
+}

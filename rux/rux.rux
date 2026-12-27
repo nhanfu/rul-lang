@@ -15618,6 +15618,14 @@ fn rx::rp_scan(f: i64, sp: i64) -> i64 {
   var n = r_ast[(frec << 3) + A_A]
   loop {
     break if !(n < r_ast[(frec << 3) + A_B])
+    # D-N32: the regions the body of a copy names (its own region parameters and the regions of its module) are in its effect
+    if 0 < sp && r_ast[(n << 3) + A_KIND] == E_IDENT {
+      let rr = rx::region_named(r_ast[(n << 3) + A_TOK])
+      if 0 <= rr {
+        let mb = OB_RS + RS_W * (sp - 1) + 2
+        r_ob[mb] = r_ob[mb] | (1 << rr)
+      }
+    }
     if r_ast[(n << 3) + A_KIND] == E_CALL {
       let g = rx::find_fn(r_ast[(n << 3) + A_TOK])
       if 0 < rx::rp_n(g) {
@@ -15653,6 +15661,107 @@ fn rx::rp_scan_all() -> i64 {
     rx::rp_scan(r_ob[OB_RS + RS_W * s], s + 1)
     s = s + 1
   }
+  # D-N32: the effect of a copy also has the effects of the functions it calls, until nothing changes
+  var more = 1
+  loop {
+    break if more == 0
+    more = 0
+    s = 0
+    loop {
+      break if !(s < r_ob[G_RSN])
+      let mb = OB_RS + RS_W * s + 2
+      let m0 = r_ob[mb]
+      r_ob[mb] = m0 | rx::rp_callmask(r_ob[OB_RS + RS_W * s], s + 1)
+      if r_ob[mb] != m0 {
+        more = 1
+      }
+      s = s + 1
+    }
+  }
+  return 0
+}
+
+# rp_callmask(f, sp): the regions (a bit for each) of the effects of the functions that the body of f, read as copy sp, calls
+fn rx::rp_callmask(f: i64, sp: i64) -> i64 {
+  let frec = r_funs[(f << 4) + FN_NODE]
+  var m = 0
+  r_ob[G_RSP] = sp
+  var n = r_ast[(frec << 3) + A_A]
+  loop {
+    break if !(n < r_ast[(frec << 3) + A_B])
+    if r_ast[(n << 3) + A_KIND] == E_CALL {
+      let g = rx::find_fn(r_ast[(n << 3) + A_TOK])
+      if 0 < rx::rp_n(g) {
+        if rx::rp_regs(g, r_ast[(n << 3) + A_A], 0) == 1 {
+          let c = rx::rp_copy(g, r_ast[(n << 3) + A_TOK], 0)
+          if 0 < c {
+            m = m | r_ob[OB_RS + RS_W * (c - 1) + 2]
+          }
+        }
+      } else if 0 <= g {
+        m = m | rx::rp_effmask(g)
+      }
+    }
+    n = n + 1
+  }
+  r_ob[G_RSP] = 0
+  return m
+}
+
+# rp_effmask(f): the regions (a bit for each) in the effect of a function without region parameters: those of the slots its
+# `effects` clause names, none for `effects(none)`, every region without a clause
+fn rx::rp_effmask(f: i64) -> i64 {
+  let e0 = r_funs[(f << 4) + FN_EFF]
+  var m = 0
+  var j = 0
+  if e0 == 0 {
+    loop {
+      break if !(j < r_globals[G_NREG])
+      m = m | (1 << j)
+      j = j + 1
+    }
+    return m
+  }
+  var t = e0
+  loop {
+    break if !(t < r_funs[(f << 4) + FN_EFFN])
+    if r_toks[(t << 2) + TK_KIND] == T_INT {
+      let v = rx::tkint(t)
+      j = 0
+      loop {
+        break if !(j < r_globals[G_NREG])
+        if rx::tkint(r_regs[(j << 3) + R_SLOT]) == v {
+          m = m | (1 << j)
+        }
+        j = j + 1
+      }
+    }
+    t = t + 1
+  }
+  return m
+}
+
+# rp_puteff(m): the effect of a copy as func_region_effect fields: the slots of the regions of m, owned before and after
+fn rx::rp_puteff(m: i64) -> i64 {
+  if m == 0 {
+    rx::puts("K_S543.off", "K_S543.len")
+    return 0
+  }
+  rx::puts("K_S532.off", "K_S532.len")
+  var j = 0
+  var cn = 0
+  loop {
+    break if !(j < r_globals[G_NREG])
+    if (m & (1 << j)) != 0 {
+      if 0 < cn {
+        rx::putc("C_COMMA")
+      }
+      cn = cn + 1
+      rx::putt(r_regs[(j << 3) + "R_SLOT"])
+    }
+    j = j + 1
+  }
+  rx::puts("K_S533.off", "K_S533.len")
   return 0
 }
 
@@ -23907,7 +24016,7 @@ fn rx::put_fn_table() -> i64 {
     let isd0 = (isdc || isim) || isx4
     let isd = isd0 || rx::fn_dead(i) == 1
     if !isd && rx::rp_n(i) == 0 {
-      rx::put_fn_row(i, 0, rx::fn_dense(i))
+      rx::put_fn_row(i, 0, rx::fn_dense(i), 0)
     }
     if !isd && 0 < rx::rp_n(i) {
       # D-N30: one entry for each copy, numbered after the functions before it
@@ -23916,7 +24025,7 @@ fn rx::put_fn_table() -> i64 {
       loop {
         break if !(s < r_ob[G_RSN])
         if r_ob[OB_RS + RS_W * s] == i {
-          rx::put_fn_row(i, r_ob[OB_RS + RS_W * s + 1], rx::fn_dense(i) + c)
+          rx::put_fn_row(i, r_ob[OB_RS + RS_W * s + 1], rx::fn_dense(i) + c, r_ob[OB_RS + RS_W * s + 2])
           c = c + 1
         }
         s = s + 1
@@ -23928,7 +24037,8 @@ fn rx::put_fn_table() -> i64 {
 }
 
 # put_fn_row(i, k, id): the table lines of function i (its copy k when k > 0) with the id id
-fn rx::put_fn_row(i: i64, k: i64, id: i64) -> i64 {
+# msk: the regions of the effect of copy k (D-N32), unused for k = 0
+fn rx::put_fn_row(i: i64, k: i64, id: i64, msk: i64) -> i64 {
   var j = 0
   var cn = 0
   let nt = r_funs[(i << 4) + "FN_TOK"]
@@ -23962,6 +24072,11 @@ fn rx::put_fn_row(i: i64, k: i64, id: i64) -> i64 {
     rx::puts("K_S530.off", "K_S530.len")
     rx::put_sname(nt, k)
     rx::putsp()
+    if 0 < k {
+      rx::rp_puteff(msk)
+      rx::putnl()
+      return 0
+    }
     let nr = r_globals[G_NREG]
     let noreg0 = nr == 0
     let ys = r_mod[MOD_S + i] == 1
