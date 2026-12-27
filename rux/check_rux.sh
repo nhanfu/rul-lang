@@ -7,6 +7,7 @@
 #   NAME.rl    the `.rl` bytes of `rux | asm` (with NAME.hand: the bytes of `asm < NAME.rul`)
 #   NAME.link  line 1: another test whose .rux is compiled and linked with this one (`rul link`, entry main); line 2: text that `rul run` must print
 #   NAME.module  the program is a link module: only `rul link` verifies it (standalone vfy rejects imports and a missing entry)
+#   NAME.warn  the warning lines of a successful `rux` run (an empty file: none)
 #   NAME.args  extra rux arguments (for example --target=any)
 # A test that has a `use DIRECTORY.FILE` finds the module in tests/rux, in stdlib, in rux/rux or in the root of the repository (doc/design/rux-modules.md).
 #   NAME.proved  the obligations of the program must be written and accepted by the proof kernel, and the program
@@ -85,6 +86,10 @@ for n in $names; do
   fi
   xargs=; [ -f "$T/$n.args" ] && xargs=$(cat "$T/$n.args")
   if ! rux "$n.rux" $xargs < "$src" > "$W/out.rul" 2> "$W/err"; then bad "$n" "rux failed: $(head -n 1 "$W/err")"; continue; fi
+  if [ -f "$T/$n.warn" ]; then
+    sed -n '/warning:/p' "$W/err" > "$W/warn"
+    cmp -s "$W/warn" "$T/$n.warn" || { bad "$n" "warnings differ: $(head -n 1 "$W/warn")"; ok=0; }
+  fi
   if [ -f "$T/$n.absent" ] && grep -nFf "$T/$n.absent" "$W/out.rul" > "$W/err"; then bad "$n" "the output has code that must be left out: $(head -n 1 "$W/err")"; ok=0; fi
   rm -f "$W/want.rl"   # W is shared by all tests: a golden of an earlier test must not carry over
   if [ -f "$T/$n.hand" ]; then
