@@ -71,7 +71,7 @@ NL='
 rux() { (IFS=$NL; set -f; exec "$D/rux" "$@" $L "--lib=$D/../../stdlib" "--lib=$D/../rux" "--lib=$D/../.."); }
 sum() { sha256sum | cut -c1-64; }
 key() {
-  rux "$1" --module --units "--lib=$2" < "$3" > "$P.d" 2> /dev/null || return 1
+  rux "$1" $MK --units "--lib=$2" < "$3" > "$P.d" 2> /dev/null || return 1
   { printf '%s\n' "$RH" "$D" "$L" "$1" "$2"; sum < "$3"
     while read -r n p; do printf '%s %s\n' "$n" "$p"; sum < "$p" || return 1; done < "$P.d"; } | sum
 }
@@ -81,7 +81,7 @@ obligations() {
     K=$(key "$1" "$2" "$3") || K=
     if [ -n "$K" ] && [ -s "$C/$K" ] && cp "$C/$K" "$P.n" 2> /dev/null; then return 0; fi
   fi
-  rux "$1" --module --oblig "--lib=$2" < "$3" > "$P.n" 2> /dev/null || return 1
+  rux "$1" $MK --oblig "--lib=$2" < "$3" > "$P.n" 2> /dev/null || return 1
   if [ -n "$K" ] && [ "$K" = "$(key "$1" "$2" "$3")" ] && mkdir -p "$C" 2> /dev/null; then
     cp "$P.n" "$C/tmp.$$.$I" 2> /dev/null && mv "$C/tmp.$$.$I" "$C/$K" 2> /dev/null || rm -f "$C/tmp.$$.$I"
   fi
@@ -93,7 +93,12 @@ module() {
     echo alone
   fi > "$P.s"
 }
+unit() {
+  I=$((I + 1)); MK=--module; W=module
+  case $m in package) MK=--package; W=package; m=${f%% *}; f=${f#* } ;; esac
+}
 merged() {
+  [ -z "$MF" ] || return 0
   U=$(sed -n 's/^use \([A-Za-z_][A-Za-z0-9_]*\)$/\1/p' "$1")
   if [ -n "$U" ]; then
     sh "$D/../proof/merge_use.sh" "$D/../../packages/math" $U < "$O" > "$O.m" 2> "$E" && mv "$O.m" "$O"
@@ -112,6 +117,8 @@ done
 [ -z "$DEV" ] || echo "rulc: warning: --dev: $1 is NOT PROVED: no obligations and no proof kernel; do not release this program" >&2
 PR=
 NV=
+MF=
+[ ! -f "$(dirname "$1")/rux.toml" ] || MF=1
 case $1 in
   *.rux)
     if [ -z "$NK" ] && [ -n "$SH" ]; then NV="a --shared library gets no proof obligations"; fi
@@ -122,12 +129,12 @@ case $1 in
       C=${RUX_OBLIG_CACHE-${HOME:+$HOME/.cache/rux-oblig}}
       J=$(nproc 2> /dev/null) || J=1
       ( if rux "$1" --oblig < "$1" > "$O" 2> "$O.g"; then echo proved; else echo none; fi > "$O.s" ) &
-      if grep -q 'use  *[A-Za-z_][A-Za-z0-9_]*\.' "$1"; then
+      if [ -n "$MF" ] || grep -q 'use  *[A-Za-z_][A-Za-z0-9_]*\.' "$1"; then
         rux "$1" --units < "$1" > "$O.u"
         if [ -n "$C" ]; then RH=$(sum < "$D/rux"); fi
         I=0
         while read -r m f; do
-          I=$((I + 1))
+          unit
           P=$O.$I
           module "$m" "$(dirname "$1")" "$f" &
           if [ $((I % J)) = 0 ]; then wait; fi
@@ -135,12 +142,12 @@ case $1 in
         wait
         I=0
         while read -r m f; do
-          I=$((I + 1))
+          unit
           case $(cat "$O.$I.s") in
             proved) ;;
-            refused) echo "rulc: the module $m is refused by the proof kernel" >&2; cat "$O.$I.e" >&2; exit 1 ;;
-            alone) rux "$m" --module "--lib=$(dirname "$1")" < "$f" ;;
-            *) echo "rulc: the check of the module $m did not finish" >&2; exit 1 ;;
+            refused) echo "rulc: the $W $m is refused by the proof kernel" >&2; cat "$O.$I.e" >&2; exit 1 ;;
+            alone) rux "$m" $MK "--lib=$(dirname "$1")" < "$f" ;;
+            *) echo "rulc: the check of the $W $m did not finish" >&2; exit 1 ;;
           esac
         done < "$O.u"
       fi

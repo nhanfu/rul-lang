@@ -561,6 +561,7 @@ const MU_B1 = 9
 const MU_DIR = 10
 const MU_KIND = 11
 const MU_DEP = 12
+const MU_CAPS = 13
 const MU_F0 = 14
 const MU_F1 = 15
 const UK_PACKAGE = 1
@@ -2237,6 +2238,12 @@ K_PK_ISO = "inprocess|process|"
 K_PK_BOX = "none|syscall-filter|"
 K_PK_LANG = "rux|"
 K_PK_ROOT = "root"
+K_PK_SELF = "--package"
+K_PK_UNIT = "package "
+K_PK_BAD = "a package holds only what a module holds, and cap, `export fn` and extern, not:"
+K_PK_NODEP = "`[dependencies]` of the manifest has no package with this name:"
+K_PK_NOSRC = "no file for this package, it is PATH/NAME.rux:"
+K_PK_FFID = "another file declares this library function with other parameters or another result:"
 K_PK_READ = "cannot read the rux.toml in the directory of the program"
 K_PK_BIG = "the manifests have too many tables or keys, or a program has too many packages:"
 K_PK_FORM = "a line of a manifest is `[TABLE]`, `[TABLE.NAME]` or `KEY = VALUE`; this does not fit:"
@@ -7416,6 +7423,9 @@ fn rx::mod_isuse(t: i64) -> i64 {
   if rx::tkeq(t, "K_USE.off", "K_USE.len") == 0 {
     return 0
   }
+  if r_mod[M_MAN] == 1 && r_toks[(t << 2) + TK_POS] >> 44 == 0 {
+    return 1
+  }
   return i64(0 <= rx::dot_at(rx::mod_s(t + 1), rx::mod_e(t + 1)))
 }
 
@@ -7592,6 +7602,23 @@ fn rx::mod_isspec(t: i64) -> i64 {
   return rx::tkeq(t, "K_SPEC.off", "K_SPEC.len")
 }
 
+fn rx::pk_is(u: i64) -> i64 {
+  return i64(r_mod[MOD_U + 16 * u + MU_KIND] == UK_PACKAGE)
+}
+
+fn rx::pk_allows(t: i64, w: i64) -> i64 {
+  if w == MW_HEAD {
+    return rx::tkeq(t, "K_S110.off", "K_S110.len")
+  }
+  if w == MW_LINK {
+    return rx::tkeq(t, "K_S131.off", "K_S131.len")
+  }
+  if w == MW_KEEP && rx::tkeq(t, "K_S127.off", "K_S127.len") == 1 {
+    return i64(0 <= rx::mod_fnword(t + 1))
+  }
+  return 0
+}
+
 fn rx::mod_scan(u: i64) -> i64 {
   let ub = MOD_U + 16 * u
   let end = r_mod[ub + MU_T1]
@@ -7616,8 +7643,11 @@ fn rx::mod_scan(u: i64) -> i64 {
       t = t + 1
       continue
     }
-    if inm == 1 && MW_KEEP <= w {
+    if inm == 1 && MW_KEEP <= w && rx::pk_is(u) == 0 {
       rx::failt(t, "K_MOD_BAD.off", "K_MOD_BAD.len")
+    }
+    if MW_KEEP <= w && rx::pk_is(u) == 1 && rx::pk_allows(t, w) == 0 {
+      rx::failt(t, "K_PK_BAD.off", "K_PK_BAD.len")
     }
     if w == MW_USE {
       rx::mod_adduse(t)
@@ -7790,6 +7820,9 @@ fn rx::mod_new(t: i64) -> i64 {
   let s = rx::mod_s(t)
   let e = rx::mod_e(t)
   let d = rx::dot_at(s, e)
+  if d < 0 {
+    return rx::pk_new(t)
+  }
   if 0 <= rx::dot_at(d + 1, e) || 0 <= rx::colcol_at(s, e) || rx::mod_isroot(s, d) == 1 {
     rx::failt(t, "K_MOD_PATH.off", "K_MOD_PATH.len")
   }
@@ -7936,7 +7969,11 @@ fn rx::mod_qual(k: i64, end: i64) -> i64 {
   if end == 1 {
     return rx::mod_e(p)
   }
-  return rx::dot_at(rx::mod_s(p), rx::mod_e(p)) + 1
+  let d = rx::dot_at(rx::mod_s(p), rx::mod_e(p))
+  if d < 0 {
+    return rx::mod_s(p)
+  }
+  return d + 1
 }
 
 fn rx::mod_find(u: i64, s: i64, e: i64) -> i64 {
@@ -8069,6 +8106,55 @@ fn rx::mod_home(u: i64, t: i64) -> i64 {
   return -1
 }
 
+fn rx::mod_plen(v: i64) -> i64 {
+  let p = r_mod[MOD_U + 16 * v + MU_TOK]
+  return rx::mod_e(p) - rx::mod_s(p) + 3 - rx::pk_is(v)
+}
+
+fn rx::pk_ffi_same(f: i64) -> i64 {
+  var g = 0
+  if r_mod[M_MAN] == 0 {
+    return -1
+  }
+  let nt = r_funs[(f << 4) + FN_TOK]
+  let lib = r_funs[(f << 4) + FN_PTYPES]
+  loop {
+    break if !(g < f)
+    if r_funs[(g << 4) + FN_FLAGS] == 4 {
+      let gt = r_funs[(g << 4) + FN_TOK]
+      if rx::pk_same(gt, nt) == 1 && rx::pk_same(r_funs[(g << 4) + FN_PTYPES], lib) == 1 {
+        if rx::pk_ffi_sig(f, g) == 0 {
+          rx::failt(nt, "K_PK_FFID.off", "K_PK_FFID.len")
+        }
+        return g
+      }
+    }
+    g = g + 1
+  }
+  return -1
+}
+
+fn rx::pk_ffi_sig(f: i64, g: i64) -> i64 {
+  let a = r_funs[(f << 4) + FN_EFF]
+  let b = r_funs[(g << 4) + FN_EFF]
+  let n = r_funs[(f << 4) + FN_EFFN] - a
+  var i = 0
+  if r_funs[(g << 4) + FN_EFFN] - b != n || r_funs[(f << 4) + FN_RET] != r_funs[(g << 4) + FN_RET] {
+    return 0
+  }
+  if r_funs[(f << 4) + FN_CX1] != r_funs[(g << 4) + FN_CX1] {
+    return 0
+  }
+  loop {
+    break if !(i < n)
+    if rx::pk_same(a + i, b + i) == 0 {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
 fn rx::mod_put(t: i64, v: i64) -> i64 {
   let s = r_toks[(t << 2) + TK_START]
   let e = r_toks[(t << 2) + TK_END]
@@ -8089,10 +8175,12 @@ fn rx::mod_put(t: i64, v: i64) -> i64 {
     let ps = rx::mod_s(p)
     let pe = rx::mod_e(p)
     let d = rx::dot_at(ps, pe)
-    rx::mod_copy(ps, d)
-    rx::mod_byte(58)
-    rx::mod_byte(58)
-    rx::mod_copy(d + 1, pe)
+    if 0 <= d {
+      rx::mod_copy(ps, d)
+      rx::mod_byte(58)
+      rx::mod_byte(58)
+    }
+    rx::mod_copy(d + 1 + i64(d < 0) * ps, pe)
   }
   rx::mod_byte(58)
   rx::mod_byte(58)
@@ -8143,8 +8231,7 @@ fn rx::mod_flat(t: i64) -> i64 {
   let v = rx::mod_rd(s - MOD_HDR)
   var i = s + "K_MOD_ROOT.len" + 2
   if 0 < v {
-    let p = r_mod[MOD_U + 16 * v + MU_TOK]
-    i = s + rx::mod_e(p) - rx::mod_s(p) + 3
+    i = s + rx::mod_plen(v)
   }
   rx::putc(109)
   rx::putn(v)
@@ -8329,8 +8416,7 @@ fn rx::mod_mark(t: i64) -> i64 {
   if v == 0 {
     return 0
   }
-  let p = r_mod[MOD_U + 16 * v + MU_TOK]
-  let i = rx::mod_item(v, s + rx::mod_e(p) - rx::mod_s(p) + 3, r_toks[(t << 2) + TK_END])
+  let i = rx::mod_item(v, s + rx::mod_plen(v), r_toks[(t << 2) + TK_END])
   if 0 <= i {
     if r_mod[MOD_R + i] == 1 {
       r_mod[MOD_R + i] = 2
@@ -8351,6 +8437,13 @@ fn rx::mod_walk(from: i64, to: i64) -> i64 {
   return 0
 }
 
+fn rx::pk_extern(t: i64) -> i64 {
+  if rx::mod_kind(t) != T_IDENT || rx::mod_kind(t + 1) != T_STR {
+    return 0
+  }
+  return rx::tkeq(t, "K_S131.off", "K_S131.len")
+}
+
 fn rx::mod_top(u: i64, pass: i64) -> i64 {
   let end = r_mod[MOD_U + 16 * u + MU_T1]
   var t = r_mod[MOD_U + 16 * u + MU_T0]
@@ -8367,6 +8460,9 @@ fn rx::mod_top(u: i64, pass: i64) -> i64 {
     var e = t + 1
     if rx::mod_kind(t) == T_LBRACE {
       e = rx::mod_close(t, end)
+    }
+    if rx::pk_extern(t) == 1 {
+      e = rx::mod_close(t + 4, end)
     }
     if pass == 1 {
       rx::mod_walk(t, e)
@@ -8435,7 +8531,7 @@ fn rx::mod_all() -> i64 {
   }
   u = 0
   loop {
-    break if !(u < r_mod[M_NU])
+    break if !(u < r_mod[M_NO])
     rx::mod_names(r_mod[MOD_O + u])
     u = u + 1
   }
@@ -8990,6 +9086,39 @@ fn rx::pk_package(d: i64) -> i64 {
   return 0
 }
 
+fn rx::pk_dep(s: i64, e: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_mod[M_TN])
+    if r_mod[PK_T + 4 * i + 1] == PT_DEP {
+      if rx::mod_eq(rx::pk_ns(i), rx::pk_ne(i), s, e) == 1 {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn rx::pk_new(t: i64) -> i64 {
+  let d = rx::pk_dep(rx::mod_s(t), rx::mod_e(t))
+  if d < 0 {
+    return 0
+  }
+  let u = rx::pk_unit(UK_PACKAGE, d, t)
+  r_mod[MOD_U + 16 * u + MU_TOK] = t
+  let fd = rx::pk_open(u)
+  if fd < 0 {
+    rx::failt(t, "K_PK_NOSRC.off", "K_PK_NOSRC.len")
+  }
+  if rx::pk_lex(u, fd) < 0 {
+    rx::failt(t, "K_PK_NOSRC.off", "K_PK_NOSRC.len")
+  }
+  r_mod[MOD_U + 16 * u + MU_T0] = r_mod[MOD_U + 16 * u + MU_F0]
+  r_mod[MOD_U + 16 * u + MU_T1] = r_mod[MOD_U + 16 * u + MU_F1]
+  return u
+}
+
 fn rx::pk_isentry(v: i64) -> i64 {
   var i = r_globals[G_FNAMEL]
   var e = rx::pk_e(v)
@@ -9106,6 +9235,9 @@ fn rx::mod_units() -> i64 {
     if 0 < u {
       let t = r_mod[MOD_U + 16 * u + MU_TOK]
       rx::path_dir(r_mod[MOD_U + 16 * u + MU_DIR])
+      if rx::pk_is(u) == 1 {
+        rx::puts("K_PK_UNIT.off", "K_PK_UNIT.len")
+      }
       rx::put_unit(u)
       rx::putsp()
       var j = PTH_B + 0
@@ -9136,6 +9268,20 @@ fn rx::slot_tok(nt: i64) -> i64 {
   return rx::value_tok()
 }
 
+fn rx::pk_cap(u: i64) -> i64 {
+  let seen = r_globals[G_CAPSEEN]
+  let mask = r_globals[G_CAPMASK]
+  let auto = r_globals[G_CAPAUTO]
+  r_globals[G_CAPSEEN] = i64(0 < r_mod[MOD_U + 16 * u + MU_CAPS])
+  r_globals[G_CAPAUTO] = 0
+  rx::parse_cap()
+  r_mod[MOD_U + 16 * u + MU_CAPS] = r_globals[G_CAPMASK] + 1
+  r_globals[G_CAPSEEN] = seen
+  r_globals[G_CAPMASK] = mask
+  r_globals[G_CAPAUTO] = auto
+  return 0
+}
+
 fn rx::parse_all() -> i64 {
   var o = 0
   r_globals[G_NN] = 1
@@ -9148,6 +9294,11 @@ fn rx::parse_all() -> i64 {
       break if rx::pk() == "T_EOF"
       if rx::mod_isuse(r_globals[G_P]) == 1 {
         r_globals[G_P] = rx::mod_useend(r_globals[G_P])
+      } else if rx::pk_is(u) == 1 && rx::kw("K_S127.off", "K_S127.len") == 1 {
+        rx::adv()
+      } else if rx::pk_is(u) == 1 && rx::kw("K_S110.off", "K_S110.len") == 1 {
+        rx::adv()
+        rx::pk_cap(u)
       } else if rx::mod_unused(u) == 1 {
         rx::item_add(rx::parse_item())
         r_mod[MOD_D + r_globals[G_NFN] - 1] = 1
@@ -15002,6 +15153,11 @@ fn rx::parse_extern() -> i64 {
   r_funs[(i << 4) + "FN_EFFN"] = end
   r_funs[(i << 4) + "FN_HDR"] = 1
   r_funs[(i << 4) + "FN_CX1"] = ws
+  let same = rx::pk_ffi_same(i)
+  if 0 <= same {
+    r_funs[(i << 4) + "FN_ID"] = r_funs[(same << 4) + "FN_ID"]
+    r_globals[G_NFFI] = ff
+  }
   let n = rx::nnew("D_DECL", nt)
   r_ast[(n << 3) + "A_E"] = i
   return n
@@ -15110,6 +15266,9 @@ fn rx::bytes_fbuf(mk: i64, slot: i64, ok: i64, ov: i64) -> i64 {
 # put_ffi(i): the `ffi` header line of the extern function i
 fn rx::put_ffi(i: i64) -> i64 {
   var j = 0
+  if 0 <= rx::pk_ffi_same(i) {
+    return 0
+  }
   let id = r_funs[(i << 4) + "FN_ID"]
   let nt = r_funs[(i << 4) + "FN_TOK"]
   let lib = r_funs[(i << 4) + "FN_PTYPES"]
@@ -15119,7 +15278,7 @@ fn rx::put_ffi(i: i64) -> i64 {
   rx::puts("K_S332.off", "K_S332.len")
   rx::putt(lib)
   rx::puts("K_S333.off", "K_S333.len")
-  rx::putt(nt)
+  rx::put_var(nt)
   rx::puts("K_S334.off", "K_S334.len")
   if np == 0 {
     rx::puts("K_S219.off", "K_S219.len")
@@ -22711,6 +22870,11 @@ fn rx::args() -> i64 {
     var a8 = rx::arg_is(l, "K_MOD_SELF.off", "K_MOD_SELF.len")
     if a8 == 1 {
       r_mod[M_SELF] = 1
+    }
+    if rx::arg_is(l, "K_PK_SELF.off", "K_PK_SELF.len") == 1 {
+      r_mod[M_SELF] = 1
+      r_mod[MOD_U + MU_KIND] = UK_PACKAGE
+      a8 = 1
     }
     if rx::arg_is(l, "K_MOD_UN.off", "K_MOD_UN.len") == 1 {
       r_mod[M_LIST] = 1
