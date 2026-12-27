@@ -1,6 +1,6 @@
 # Splitting a file that shares state: design
 
-Status: DECIDED by the user on 2026-12-27 (the three answers of section 5, each as recommended). `part` is BUILT on branch `claude/master-plan-issues` (tests `rux/tests/rux/part_*.rux`); the split of the twelve files follows section 6.
+Status: DECIDED by the user on 2026-12-27 (the three answers of section 5, each as recommended). `part` is BUILT on branch `claude/master-plan-issues` (tests `rux/tests/rux/part_*.rux`), and the twelve files are split (master plan, section 2.5).
 
 ## 1. The problem
 
@@ -49,7 +49,7 @@ Why not (a) or (b): (a) weakens D-N7 for all modules and still does not let the 
 
 Layout chosen for the split: the parts of `P.rux` are in the folder `P/` beside it (`rux/x64.rux` names `part x64.emit`, the file `rux/x64/emit.rux`); `rux/rux.rux` uses `rx/`, since `rux/rux/` holds library modules. A script that compiles one of the twelve files from another folder passes `--lib` with the folder of the file, so that its parts are found.
 
-## 6. Plan once accepted
+## 6. Plan once accepted (done on 2026-12-27)
 
-- P0, red test first: the SHA-256 part of `rux/aarch64.rux` as `part`, with the bootstrap equal and `check_aarch64` the same. Stop and report if the lowered `.rul` differs.
-- P1 to P12: the phases of master plan section 2.2, smallest file first, each with its red test (the file over 2000 lines in `check_lines`) and the full gate list.
+- P0, red tests first: `rux/tests/rux/part_*.rux`, among them `part_split` and `part_mid`, which must give the `.rl` bytes of the same program in one file.
+- P1 to P12: the phases of master plan section 2.2, smallest file first, each with its red commit (the file leaves `rux/lines_exceptions.txt`) and the binary compared with the one built from the whole file. Result: master plan, section 2.5.

@@ -17,7 +17,7 @@ One row can have two status words when its parts differ; the row then names the 
 | Area | Document | Status | Next step |
 |---|---|---|---|
 | Repository layout: `selfhost/` renamed `rux/`; tools in `tools/`; documents in `doc/` | `doc/layout.md` | DONE on develop (fast-forward push of refactor-layout-2, 195f9487). The six path lines of the workflow `.github/workflows/selfhost.yml`: BUILT on `claude/master-plan-issues` (the push was accepted). The workflow still runs only for the branches `selfhost` and `selfhost-*` (doc/layout.md keeps those names) | merge the branch |
-| Split of the long files | section 2 of this document; `doc/design/module-state.md` | Phase 0 failed (section 2.4). DECIDED by the user on 2026-12-27: the twelve files are exceptions now (`rux/lines_exceptions.txt`, BUILT on `claude/master-plan-issues`), and a design for a way to share state: PLANNED, `module-state.md` recommends part files | the user answers the three questions of `module-state.md`, section 5; then its P0 |
+| Split of the long files | section 2 of this document; `doc/design/module-state.md` | BUILT on `claude/master-plan-issues`: part files (`part DIR.FILE`, decided by the user on 2026-12-27) in the compiler, then the twelve files split in twelve phases (section 2.5); every tool is the same bytes as before; `rux/lines_exceptions.txt` is empty | the user reviews and merges the branch |
 | Review findings C1 to C5 of 9e8c2df8 | section 7 of this document | BUILT on branch `claude/master-plan-issues` (from develop db7227f5): all five fixed, each with a red test first; gates of section 3 run on the branch head (section 3.1) | the user reviews and merges the branch |
 | Cost coverage (cases missing or weak) | `doc/design/cost-coverage.md`, sections 1 to 10 | DONE on develop | none |
 | Cost minimum (`cost_min`), first phase: straight code, branches, calls, fixed loops | `doc/design/cost-coverage.md`, "Lower bounds and sorting"; `doc/design/cost-clauses.md` | DONE on develop (merged, 3f92defb; gate check_cost 11) | the rest of the lower bounds: the linear bound of `sort/ok_selection`, heap sort, bottom-up merge sort |
@@ -155,7 +155,7 @@ Each phase has two commits: first the red test (a check that fails while the fil
 
 1. Limit for `.rux`: DECIDED by the user, 2000 lines.
 2. Order: DECIDED by the user, from smallest to largest, as listed in 2.2.
-3. A gate for the limit: DECIDED (U6), `rux/check_lines.sh`, with the exceptions in `rux/lines_exceptions.txt`.
+3. A gate for the limit: DECIDED (U6), `rux/check_lines.sh`, with the exceptions in `rux/lines_exceptions.txt` (empty since the split, section 2.5).
 
 ### 2.4 Result of phase 0: a part that shares state cannot become a module
 
@@ -175,7 +175,33 @@ This follows from D-N5, D-N7, D-N8 and D-N10 of rux-modules.md. All twelve files
 A split of functions without shared state works, but the plan does not count it as a test. One other way exists and was not taken, because it is not a split: move the state into one module
 and replace every access by a function call. It changes the code of the compiler, and a module cannot choose the slot numbers that `input` and output regions need (D-N8).
 
-Decided by the user on 2026-12-27: both, in order. The twelve files are exceptions of the gate `rux/check_lines.sh` now (`rux/lines_exceptions.txt`), and `doc/design/module-state.md` designs a way to split a file that shares state (recommended: part files, which are more text of the same unit, not modules). Phases 1 to 12 wait for the answers of its section 5.
+Decided by the user on 2026-12-27: both, in order. The twelve files were exceptions of the gate `rux/check_lines.sh` first, and `doc/design/module-state.md` designed part files: more text of the same program, read at the place of a `part DIR.FILE` line, not modules. The user accepted the design the same day; section 2.5 has the result of the split.
+
+### 2.5 Result of the split (2026-12-27, branch `claude/master-plan-issues`)
+
+Each phase has a red commit (the file leaves `rux/lines_exceptions.txt`, `check_lines` fails) and then the split, made by `tools/split_parts.py`: runs of fn and const items move into the folder beside the file, a `part` line in their place. `rux/whole.sh FILE` puts the parts back in place: for every file it gives the text of develop byte for byte. Every tool built from the split sources is the same bytes as the one built from the whole files: asm, vfy, x64, hdr and rux by the bootstrap (stage 2 equal to stage 3), and rul, rul-bench, opt, tier0, tier2, link, decompile, oblig, a64, a64m, x64w, rl_reader, report_issue and the wasm backend.
+
+| File | Lines now | Parts | Longest part |
+|---|---|---|---|
+| `rux/aarch64.rux` | 1122 | 1 | 1848 |
+| `rux/wasm/wasm.rux` | 1428 | 1 | 1668 |
+| `rux/tier2/tier2.rux` | 1610 | 1 | 1887 |
+| `rux/opt/opt.rux` | 389 | 2 | 1898 |
+| `rux/tier0/tier0.rux` | 411 | 2 | 1896 |
+| `rux/tools/link/link.rux` | 773 | 2 | 1888 |
+| `rux/tools/decompile/decompile.rux` | 1114 | 2 | 1895 |
+| `rux/x64.rux` | 626 | 4 | 1899 |
+| `rux/asm.rux` | 1005 | 4 | 1899 |
+| `rux/vfy.rux` | 1286 | 6 | 1900 |
+| `rux/cli.rux` | 1650 | 8 | 1900 |
+| `rux/rux.rux` (parts in `rux/rx/`) | 1829 | 20 | 1900 |
+
+What changed around the split:
+- `rux/bootstrap.sh` passes the folder of each tool as `--lib`, so the parts are found whatever the current folder is. The seed compiler (`rux/seed-rux`) is older than parts, so stage 1 of `rux` reads the whole text (`rux/whole.sh`); stages 2 and 3 read the parts. A refresh of the seed would remove this step.
+- The scripts that compile one of the twelve files from another folder pass `--lib` with the folder of the file (check_x64, check_aarch64, check_macos, check_windows, check_windows_regions, check_win_argc, linux_cross_ci, aarch64_ci, check_wasm, check_opt, check_tier2, check_cli_rux, check_bench, check_summary).
+- The mutation tests of `rux/rux.rux` (check_proof, check_arena), check_unverified and the editor's `gen.py` read the whole text; check_rux_comments reads a file with its parts.
+- The names of the parts are made by the tool (`pNN_` and the first item); they can be renamed by hand, with the `part` line.
+- Found, not changed: `rux/check_issue.sh` fails with `port does not build` (the report-issue port is refused by the proof kernel); it fails the same way on develop db7227f5, and it is not in the gate list.
 
 ## 3. Gate list (for every phase in this document)
 
@@ -190,6 +216,8 @@ Not run there, for want of a tool in that environment, and not touched by the br
 Second table: check_rux_comments ok; check_vfy 27 same; check_x64 291 same; check_cli 115 same, 15 unsupported; check_m7 pass; tests/shared/run.sh pass; check_asm 0/0 (the same on develop); check_aarch64 PENDING-CI on x86_64; check_wasm 50 same; check_tier0 pass; check_tier2 45 same; check_opt 225 same with 2 rejected by the verifier, `r05_bounds` and `w2_oob` (the same on develop db7227f5); check_tools decompile 220 same; check_rulc_src 20; check_depth 27; check_oblig_cache 12.
 
 New gate since then: check_lines (U6), with its rule tests `rux/tests/lines/run.sh` (7).
+
+Run again after the split (section 2.5), on the head of `claude/master-plan-issues`: the same counts for every gate above, except check_rux 706 (15 new tests of parts: `rux/tests/rux/part_*.rux`) and check_editor diagnostics 30 (a part file is checked through its program); check_lines with no exception; check_unverified 16, check_bench 83 same, check_m8 26 same, check_tier0_f64 20 same, check_rux_asm 0 raw lines. The same tools are missing as before (Lean, VS Code).
 
 Gates for the files of section 2.2. They are needed for every phase of the split, and for any other change to these files:
 
