@@ -1,0 +1,1250 @@
+# rux/opt/o/lint.rux: the lint report of opt.rux (`--lint`): function names, one unit (lint_ssa_unit), the canonical bulk-u8
+# loop shape and the unit results.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use o.defs
+use o.base
+use o.out
+
+const SC_COMP = 1835008
+const G_LCAP = 31
+const G_FID = 47
+const G_HASCALL = 48
+const G_P1 = 49
+const G_P2 = 50
+const G_CD = 51
+const G_CSP = 52
+const G_LSP = 53
+const G_BS = 54
+const G_BN = 55
+const G_BLI = 56
+const G_BLS = 57
+const G_BSL = 58
+const G_B1 = 24
+const G_B2 = 25
+const G_BST = 26
+const G_BEQ = 27
+const G_BEQA = 28
+const G_BEQB = 29
+const G_BNI = 60
+const G_BNIN = 61
+const G_BIF = 62
+const G_BIFC = 63
+const L_LU = 0
+const L_LE = 64
+const L_LS = 128
+const L_LLR = 192
+const L_LTR = 256
+const L_SIG = 320
+const L_REL = 400
+const L_GS = 500
+const G_NMO = 130
+const G_NML = 131
+
+# r7(i) / r7s(i, v) / r7add(i, d): word i of region 7
+fn r7(r_l: region i64, i: i64) -> i64 {
+  return r_l[i]
+}
+
+fn r7s(r_l: region i64, i: i64, v: i64) -> i64 {
+  r_l[i] = v
+  return 0
+}
+
+fn r7add(r_l: region i64, i: i64, d: i64) -> i64 {
+  r_l[i] = r_l[i] + d
+  return 0
+}
+
+# gadd(i, d): global word i += d
+fn gadd(r_g: region i64, i: i64, d: i64) -> i64 {
+  base::gset(r_g, i, base::gget(r_g, i) + d)
+  return 0
+}
+
+# lpush(v): append v to the findings log, growing region 7 by 1 Mi words when it is full
+fn lpush(r_g: region i64, r_l: region i64, v: i64) -> i64 {
+  let p = base::gget(r_g, defs::G_LP)
+  let cap = base::gget(r_g, G_LCAP)
+  if !(p < cap) {
+    grow(r_l, 1048576)
+    base::gset(r_g, G_LCAP, cap + 1048576)
+  }
+  r_l[p] = v
+  base::gset(r_g, defs::G_LP, p + 1)
+  return 0
+}
+
+# lbeg(kind): start a log record for the current unit (G_FID); returns its position
+fn lbeg(r_g: region i64, r_l: region i64, kind: i64) -> i64 {
+  let r = base::gget(r_g, defs::G_LP)
+  lpush(r_g, r_l, kind)
+  lpush(r_g, r_l, 0)
+  lpush(r_g, r_l, base::gget(r_g, G_FID))
+  return r
+}
+
+# lfin(r): store the length of the record that starts at r
+fn lfin(r_g: region i64, r_l: region i64, r: i64) -> i64 {
+  let len = base::gget(r_g, defs::G_LP) - r
+  r7s(r_l, r + 1, len)
+  return 0
+}
+
+# lvalel(e): 1 for a valid ElemType byte (1 F64, 2 I64, 3 BoolMask, 5 U8)
+fn lvalel(e: i64) -> i64 {
+  var r = 0
+  if e == 1 || e == 2 || e == 3 || e == 5 {
+    r = 1
+  }
+  return r
+}
+
+# lbar(op): 1 for a Call / CallIndirect / FfiCall / Sys* / Task* barrier (is_call_or_syscall_barrier)
+fn lbar(op: i64) -> i64 {
+  var r = 0
+  if op == opcode::CALL || op == opcode::CALLIND || op == opcode::FFICALL || (0x6F < op && op < 0x85) || op == 0x8B || (0x8C < op && op < 0x91) {
+    r = 1
+  }
+  return r
+}
+
+# lpure(fi, op): 1 when frame fi is a PURE, proof-free ConstI64 / ConstF64 / LocalGet
+# (is_pure_sink_intervening_frame)
+fn lpure(r_f: region i64, fi: i64, op: i64) -> i64 {
+  var r = 0
+  let tk = base::fget(r_f, fi, 4)
+  let pr = base::fget(r_f, fi, 3)
+  if tk == 0 && pr == 0 && (op == opcode::CONSTI64 || op == opcode::CONSTF64 || op == opcode::LOCALGET) {
+    r = 1
+  }
+  return r
+}
+
+# lsig(fid): arity of the last valid FuncSig proof for fid (params in L_SIG), or -1
+fn lsig(r_in: region u8, r_g: region i64, r_l: region i64, fid: i64) -> i64 {
+  var r = -1
+  let np = base::gget(r_g, defs::G_NP)
+  let pb = base::gget(r_g, defs::G_PROOF)
+  var p = 0
+  while p < np {
+    let off = pb + p * 16
+    let rule = base::b16(r_in, off)
+    let tg = base::b16(r_in, off + 2)
+    if rule == 5 && tg == fid {
+      let lo = base::b32(r_in, off + 4)
+      let hi = base::b32(r_in, off + 8)
+      let w = base::b32(r_in, off + 12)
+      var ok = 1
+      if 4 < lo {
+        ok = 0
+      }
+      if lo <= 4 {
+        if (hi >> (lo * 4)) != 0 {
+          ok = 0
+        }
+        var i = 0
+        while i < lo {
+          if lvalel((hi >> (i * 4)) & 15) == 0 {
+            ok = 0
+          }
+          i = i + 1
+        }
+      }
+      if w != 0 {
+        if lvalel(w) == 0 {
+          ok = 0
+        }
+      }
+      if ok == 1 {
+        r = lo
+        var j = 0
+        while j < lo {
+          r7s(r_l, L_SIG + j, (hi >> (j * 4)) & 15)
+          j = j + 1
+        }
+      }
+    }
+    p = p + 1
+  }
+  return r
+}
+
+# lregions(): L_REL[slot] = element of the last valid RegionDecl proof for slot < 64, else -1
+fn lregions(r_in: region u8, r_g: region i64, r_l: region i64) -> i64 {
+  var p = 0
+  while p < 64 {
+    r7s(r_l, L_REL + p, -1)
+    p = p + 1
+  }
+  p = 0
+  let np = base::gget(r_g, defs::G_NP)
+  let pb = base::gget(r_g, defs::G_PROOF)
+  while p < np {
+    let off = pb + p * 16
+    if base::b16(r_in, off) == 6 {
+      let tg = base::b16(r_in, off + 2)
+      let w = base::b32(r_in, off + 12)
+      let whz = (w >> 16) == 0
+      let el = w & 255
+      let vok = lvalel(el) == 1
+      let role = (w >> 8) & 255
+      let rok = role < 3
+      let tok = tg < 64
+      if whz && vok && rok && tok {
+        r7s(r_l, L_REL + tg, el)
+      }
+    }
+    p = p + 1
+  }
+  return 0
+}
+
+# lrel(slot): the declared element of region slot, or -1
+fn lrel(r_l: region i64, slot: i64) -> i64 {
+  var r = -1
+  if slot < 64 {
+    r = r7(r_l, L_REL + slot)
+  }
+  return r
+}
+
+# lnlink(fid): 1 when the link metadata (RLMK v1) is well formed and exports func fid by name; the
+# last such entry wins. The name is at input offset G_NMO, G_NML bytes.
+fn lnlink(r_in: region u8, r_g: region i64, fid: i64) -> i64 {
+  var found = 0
+  var ok = 0
+  let lb = base::gget(r_g, defs::G_LB)
+  let ls = base::gget(r_g, defs::G_LINK)
+  let end = ls + lb
+  if 7 < lb {
+    ok = 1
+    let m0 = base::b8(r_in, ls)
+    let m1 = base::b8(r_in, ls + 1)
+    let m2 = base::b8(r_in, ls + 2)
+    let m3 = base::b8(r_in, ls + 3)
+    let ver = base::b16(r_in, ls + 4)
+    let cnt = base::b16(r_in, ls + 6)
+    let q = m0 == 82 && m1 == 76 && m2 == 77 && m3 == 75 && ver == 1 && cnt < 4097
+    if !q {
+      ok = 0
+    }
+    var off = ls + 8
+    var i = 0
+    loop {
+      let go = i < cnt && ok == 1
+      break if !go
+      let f6 = off + 6
+      if end < f6 {
+        ok = 0
+      }
+      if !(end < f6) {
+        let dir = base::b8(r_in, off)
+        let kind = base::b8(r_in, off + 1)
+        let id = base::b16(r_in, off + 2)
+        let nl = base::b16(r_in, off + 4)
+        let nbad = nl == 0 || 128 < nl
+        let ne = f6 + nl
+        let bad = nbad || end < ne
+        if bad {
+          ok = 0
+        }
+        if dir == 0 && kind == 0 && id == fid && !bad {
+          found = 1
+          base::gset(r_g, G_NMO, f6)
+          base::gset(r_g, G_NML, nl)
+        }
+        off = ne
+      }
+      i = i + 1
+    }
+    if off != end {
+      ok = 0
+    }
+  }
+  if ok == 0 {
+    found = 0
+  }
+  return found
+}
+
+# lnexp(fid): 1 when the export metadata (RLFX v1) is well formed and has a record for func fid;
+# the first such record wins. The symbol is at input offset G_NMO, G_NML bytes.
+fn lnexp(r_in: region u8, r_g: region i64, fid: i64) -> i64 {
+  var found = 0
+  var ok = 0
+  let eb = base::gget(r_g, defs::G_EB)
+  let es = base::gget(r_g, defs::G_EXP)
+  let end = es + eb
+  if 11 < eb {
+    ok = 1
+    let m0 = base::b8(r_in, es)
+    let m1 = base::b8(r_in, es + 1)
+    let m2 = base::b8(r_in, es + 2)
+    let m3 = base::b8(r_in, es + 3)
+    let ver = base::b8(r_in, es + 4)
+    let cnt = base::b16(r_in, es + 6)
+    let q = m0 == 82 && m1 == 76 && m2 == 70 && m3 == 88 && ver == 1 && 0 < cnt && cnt < 4097
+    if !q {
+      ok = 0
+    }
+    var off = es + 12
+    var i = 0
+    loop {
+      let go = i < cnt && ok == 1
+      break if !go
+      let f18 = off + 18
+      if end < f18 {
+        ok = 0
+      }
+      if !(end < f18) {
+        let id = base::b16(r_in, off)
+        let sl = base::b16(r_in, off + 16)
+        let sbad = sl == 0 || 128 < sl
+        let se = f18 + sl
+        let bad = sbad || end < se
+        if bad {
+          ok = 0
+        }
+        if id == fid && found == 0 && !bad {
+          found = 1
+          base::gset(r_g, G_NMO, f18)
+          base::gset(r_g, G_NML, sl)
+        }
+        off = se
+      }
+      i = i + 1
+    }
+    if off != end {
+      ok = 0
+    }
+  }
+  if ok == 0 {
+    found = 0
+  }
+  return found
+}
+
+# lname(fid): the func_name JSON value: the link export name, else the C export symbol, else null
+fn lname(r_in: region u8, r_out: region u8, r_g: region i64, fid: i64) -> i64 {
+  var f = 0
+  if 0 <= fid {
+    f = lnlink(r_in, r_g, fid)
+    if f == 0 {
+      f = lnexp(r_in, r_g, fid)
+    }
+  }
+  if f == 0 {
+    base::puts(r_out, r_g, defs::K_LNULL_OFF, defs::K_LNULL_LEN)
+  }
+  if f == 1 {
+    base::putc(r_out, r_g, 34)
+    let o = base::gget(r_g, G_NMO)
+    let l = base::gget(r_g, G_NML)
+    var i = 0
+    while i < l {
+      base::putc(r_out, r_g, base::b8(r_in, o + i))
+      i = i + 1
+    }
+    base::putc(r_out, r_g, 34)
+  }
+  return 0
+}
+
+# llocal(fi, k, ld): LocalGet / LocalSet traffic of node k (frame fi) at loop depth ld
+fn llocal(r_f: region i64, r_s: region i64, r_l: region i64, fi: i64, k: i64, ld: i64) -> i64 {
+  let slot = base::fget(r_f, fi, 5)
+  if slot < 64 {
+    var w = ld
+    if 20 < ld {
+      w = 20
+    }
+    let wt = 1 << w
+    let el = base::scget(r_s, defs::SC_ELEM, k)
+    r7s(r_l, L_LU + slot, 1)
+    r7s(r_l, L_LE + slot, el)
+    r7add(r_l, L_LS + slot, wt)
+    r7add(r_l, L_LTR + slot, 1)
+    if 0 < ld {
+      r7add(r_l, L_LLR + slot, 1)
+    }
+  }
+  return 0
+}
+
+# lsite1(s, k, op): start a branch-site record (branch node, If flag); the caller adds the rest
+fn lsite1(r_g: region i64, r_l: region i64, s: i64, k: i64, op: i64) -> i64 {
+  let r = lbeg(r_g, r_l, 2)
+  lpush(r_g, r_l, s + k)
+  var f = 0
+  if op == opcode::IF {
+    f = 1
+  }
+  lpush(r_g, r_l, f)
+  return r
+}
+
+# lsite2(r, auto, reason): the last fields of a branch site; counts it
+fn lsite2(r_g: region i64, r_l: region i64, r: i64, auto: i64, reason: i64) -> i64 {
+  lpush(r_g, r_l, auto)
+  lpush(r_g, r_l, reason)
+  lfin(r_g, r_l, r)
+  gadd(r_g, defs::G_NBR, 1)
+  gadd(r_g, defs::G_AUTO, auto)
+  return 0
+}
+
+# lbranch(s, k, op): advisor 2 for the If / BrIf at node k
+fn lbranch(r_g: region i64, r_f: region i64, r_s: region i64, r_l: region i64, s: i64, k: i64, op: i64) -> i64 {
+  let cond = base::fget(r_f, s + k, 5)
+  if cond < k {
+    let cfi = s + cond
+    let cop = base::fget(r_f, cfi, 0)
+    if out::iscmp(cop) == 1 {
+      let c1 = cond + 1
+      if c1 != k {
+        let uc = base::scget(r_s, defs::SC_USE, cond)
+        let ap = base::gget(r_g, G_P1) < c1
+        let tk = base::fget(r_f, cfi, 4)
+        let pr = base::fget(r_f, cfi, 3)
+        let u1 = uc == 1
+        var auto = 0
+        var reason = 2
+        if u1 && tk == 0 && pr == 0 && ap {
+          auto = 1
+          reason = 0
+        }
+        if !u1 {
+          reason = 1
+        }
+        let r = lsite1(r_g, r_l, s, k, op)
+        lpush(r_g, r_l, s + cond)
+        lpush(r_g, r_l, s + cond)
+        lpush(r_g, r_l, cop)
+        lpush(r_g, r_l, 0)
+        lpush(r_g, r_l, k - c1)
+        lsite2(r_g, r_l, r, auto, reason)
+      }
+    }
+    if cop == opcode::MASKNOT {
+      let cmp = base::fget(r_f, cfi, 5)
+      if cmp < cond {
+        let mfi = s + cmp
+        let mop = base::fget(r_f, mfi, 0)
+        let mcm = out::iscmp(mop) == 1
+        let m1 = cmp + 1
+        let cn1 = cond + 1
+        let both = m1 == cond && cn1 == k
+        if mcm && !both {
+          let ucd = base::scget(r_s, defs::SC_USE, cond)
+          let ucm = base::scget(r_s, defs::SC_USE, cmp)
+          let ap2 = base::gget(r_g, G_P1) == cond && base::gget(r_g, G_P2) < m1
+          let tkd = base::fget(r_f, cfi, 4)
+          let prd = base::fget(r_f, cfi, 3)
+          let tkm = base::fget(r_f, mfi, 4)
+          let prm = base::fget(r_f, mfi, 3)
+          let u11 = ucd == 1 && ucm == 1
+          let z = tkd == 0 && prd == 0 && tkm == 0 && prm == 0
+          var auto = 0
+          var reason = 2
+          if u11 && z && ap2 {
+            auto = 1
+            reason = 0
+          }
+          if !u11 {
+            reason = 1
+          }
+          let r = lsite1(r_g, r_l, s, k, op)
+          lpush(r_g, r_l, s + cond)
+          lpush(r_g, r_l, s + cmp)
+          lpush(r_g, r_l, mop)
+          lpush(r_g, r_l, 1)
+          lpush(r_g, r_l, (cond - m1) + (k - cn1))
+          lsite2(r_g, r_l, r, auto, reason)
+        }
+      }
+    }
+  }
+  return 0
+}
+
+# lu8(s, nid, n): 1 when node nid is a u8 value or a Cast of one (advisor 4 compares)
+fn lu8(r_f: region i64, r_s: region i64, s: i64, nid: i64, n: i64) -> i64 {
+  var r = 0
+  if nid < n {
+    let e = base::scget(r_s, defs::SC_ELEM, nid)
+    if e == 5 {
+      r = 1
+    }
+    if e != 5 {
+      let fi = s + nid
+      let op = base::fget(r_f, fi, 0)
+      if op == opcode::CAST {
+        let a = base::fget(r_f, fi, 5)
+        if a < n {
+          if base::scget(r_s, defs::SC_ELEM, a) == 5 {
+            r = 1
+          }
+        }
+      }
+    }
+  }
+  return r
+}
+
+# lbyte(s, k, n, op): advisor 4 counts of node k in the innermost open Loop
+# (stack slot G_LSP-1: SC_MAP2 region loads, SC_GMAP const loads, SC_COMP stores, SC_ENTOF compares)
+fn lbyte(r_g: region i64, r_f: region i64, r_s: region i64, r_l: region i64, s: i64, k: i64, n: i64, op: i64) -> i64 {
+  let top = base::gget(r_g, G_LSP) - 1
+  let fi = s + k
+  let lane = base::fget(r_f, fi, 1)
+  let lu = (lane >> 4) == 5
+  let ra = base::fget(r_f, fi, 5)
+  let ru = lrel(r_l, ra) == 5
+  let mu = lu || ru
+  if op == opcode::REGIONLOAD && mu {
+    base::scset(r_s, defs::SC_MAP2, top, base::scget(r_s, defs::SC_MAP2, top) + 1)
+  }
+  if op == opcode::CONSTDATALOAD && lu {
+    base::scset(r_s, defs::SC_GMAP, top, base::scget(r_s, defs::SC_GMAP, top) + 1)
+  }
+  if op == opcode::REGIONSTORE && mu {
+    base::scset(r_s, SC_COMP, top, base::scget(r_s, SC_COMP, top) + 1)
+  }
+  if out::iscmp(op) == 1 {
+    let ib = base::fget(r_f, fi, 6)
+    var u = lu8(r_f, r_s, s, ra, n)
+    if u == 0 {
+      u = lu8(r_f, r_s, s, ib, n)
+    }
+    if u == 1 {
+      base::scset(r_s, defs::SC_ENTOF, top, base::scget(r_s, defs::SC_ENTOF, top) + 1)
+    }
+  }
+  return 0
+}
+
+# lloopend(s, k, j): a Loop at stack slot j closed at node k; logs it when it has u8 memory ops
+fn lloopend(r_g: region i64, r_f: region i64, r_s: region i64, r_l: region i64, s: i64, k: i64, j: i64) -> i64 {
+  let li = base::scget(r_s, defs::SC_ORD, j)
+  let ld = base::scget(r_s, defs::SC_MAP2, j)
+  let cl = base::scget(r_s, defs::SC_GMAP, j)
+  let st = base::scget(r_s, SC_COMP, j)
+  let cm = base::scget(r_s, defs::SC_ENTOF, j)
+  let lc = ld + cl
+  let tot = lc + st
+  if 0 < tot {
+    var pat = 2
+    let hl = 0 < lc
+    let hc = 0 < cm
+    let cmpp = hl && hc && st == 0
+    if cmpp {
+      pat = 1
+    }
+    let cpy = hl && 0 < st
+    if cpy {
+      pat = 0
+    }
+    let el = lbulk(r_g, r_f, r_s, r_l, li, k)
+    let r = lbeg(r_g, r_l, 4)
+    lpush(r_g, r_l, s + li)
+    lpush(r_g, r_l, s + k)
+    lpush(r_g, r_l, pat)
+    lpush(r_g, r_l, ld)
+    lpush(r_g, r_l, cl)
+    lpush(r_g, r_l, st)
+    lpush(r_g, r_l, cm)
+    lpush(r_g, r_l, el)
+    lfin(r_g, r_l, r)
+    gadd(r_g, defs::G_NLP, 1)
+    if el == 0 {
+      gadd(r_g, defs::G_NONBULK, 1)
+    }
+  }
+  return 0
+}
+
+# lctrl(s, k, op): the control stack (SC_MAP1, G_CSP), ctrl_depth (G_CD) and the loop stack
+fn lctrl(r_g: region i64, r_f: region i64, r_s: region i64, r_l: region i64, s: i64, k: i64, op: i64) -> i64 {
+  if op == opcode::FUNC {
+    let csp = base::gget(r_g, G_CSP)
+    base::scset(r_s, defs::SC_MAP1, csp, opcode::FUNC)
+    base::gset(r_g, G_CSP, csp + 1)
+  }
+  if op == opcode::BLOCK || op == opcode::IF || op == opcode::LOOP {
+    gadd(r_g, G_CD, 1)
+    let csp = base::gget(r_g, G_CSP)
+    base::scset(r_s, defs::SC_MAP1, csp, op)
+    base::gset(r_g, G_CSP, csp + 1)
+  }
+  if op == opcode::LOOP {
+    let lsp = base::gget(r_g, G_LSP)
+    base::scset(r_s, defs::SC_ORD, lsp, k)
+    base::scset(r_s, defs::SC_MAP2, lsp, 0)
+    base::scset(r_s, defs::SC_GMAP, lsp, 0)
+    base::scset(r_s, SC_COMP, lsp, 0)
+    base::scset(r_s, defs::SC_ENTOF, lsp, 0)
+    base::gset(r_g, G_LSP, lsp + 1)
+  }
+  if op == opcode::END {
+    var csp = base::gget(r_g, G_CSP)
+    if 0 < csp {
+      csp = csp - 1
+      base::gset(r_g, G_CSP, csp)
+      let opened = base::scget(r_s, defs::SC_MAP1, csp)
+      if opened != opcode::FUNC {
+        gadd(r_g, G_CD, -1)
+      }
+      if opened == opcode::LOOP {
+        let lsp = base::gget(r_g, G_LSP) - 1
+        base::gset(r_g, G_LSP, lsp)
+        lloopend(r_g, r_f, r_s, r_l, s, k, lsp)
+      }
+    }
+  }
+  return 0
+}
+
+# lnode(s, k, n): the forward scan step for node k of the unit
+fn lnode(r_g: region i64, r_f: region i64, r_s: region i64, r_h: region i64, r_e: region i64, r_l: region i64, s: i64, k: i64, n: i64) -> i64 {
+  let fi = s + k
+  let op = base::fget(r_f, fi, 0)
+  if base::scget(r_s, defs::SC_LIVE, k) == 1 {
+    if base::ckey(r_f, s, k) == 1 {
+      let cd = base::gget(r_g, G_CD)
+      base::cins(r_g, r_f, r_h, r_e, s, k, cd)
+    }
+  }
+  let ld = base::gget(r_g, G_LSP)
+  if lbar(op) == 1 {
+    base::gset(r_g, G_HASCALL, 1)
+  }
+  if op == opcode::LOCALGET || op == opcode::LOCALSET {
+    llocal(r_f, r_s, r_l, fi, k, ld)
+  }
+  if op == opcode::IF || op == opcode::BRIF {
+    lbranch(r_g, r_f, r_s, r_l, s, k, op)
+  }
+  if 0 < ld {
+    lbyte(r_g, r_f, r_s, r_l, s, k, n, op)
+  }
+  lctrl(r_g, r_f, r_s, r_l, s, k, op)
+  if lpure(r_f, fi, op) == 0 {
+    base::gset(r_g, G_P2, base::gget(r_g, G_P1))
+    base::gset(r_g, G_P1, k)
+  }
+  return 0
+}
+
+# lf(i, w): word w of unit node i
+fn lf(r_g: region i64, r_f: region i64, i: i64, w: i64) -> i64 {
+  return base::fget(r_f, base::gget(r_g, G_BS) + i, w)
+}
+
+# bvar(x): 1 when x is a LocalGet of the loop variable inside the loop (before the LocalSet), I64
+fn bvar(r_g: region i64, r_f: region i64, r_s: region i64, x: i64) -> i64 {
+  var r = 0
+  if base::gget(r_g, G_BLI) < x && x < base::gget(r_g, G_BLS) {
+    let op = lf(r_g, r_f, x, 0)
+    let sl = lf(r_g, r_f, x, 5)
+    let el = base::scget(r_s, defs::SC_ELEM, x)
+    if op == opcode::LOCALGET && sl == base::gget(r_g, G_BSL) && el == 2 {
+      r = 1
+    }
+  }
+  return r
+}
+
+# bbulk(x): 1 when x is an I64 loop bound: a ConstI64, a node before the loop, or a LocalGet of
+# another slot before the LocalSet
+fn bbulk(r_g: region i64, r_f: region i64, r_s: region i64, x: i64) -> i64 {
+  var r = 0
+  if x < base::gget(r_g, G_BN) {
+    if base::scget(r_s, defs::SC_ELEM, x) == 2 {
+      let op = lf(r_g, r_f, x, 0)
+      if op == opcode::CONSTI64 {
+        r = 1
+      }
+      if x < base::gget(r_g, G_BLI) {
+        r = 1
+      }
+      let bl = x < base::gget(r_g, G_BLS)
+      let lg = op == opcode::LOCALGET
+      let sl = lf(r_g, r_f, x, 5)
+      let s64 = sl < 64
+      let other = sl != base::gget(r_g, G_BSL)
+      if bl && lg && s64 && other {
+        r = 1
+      }
+    }
+  }
+  return r
+}
+
+# bidx(x): 1 when x indexes by the loop variable: the variable itself or Add(variable, bound)
+fn bidx(r_g: region i64, r_f: region i64, r_s: region i64, x: i64) -> i64 {
+  var r = bvar(r_g, r_f, r_s, x)
+  if r == 0 {
+    if base::gget(r_g, G_BLI) < x && x < base::gget(r_g, G_BLS) {
+      let op = lf(r_g, r_f, x, 0)
+      let el = base::scget(r_s, defs::SC_ELEM, x)
+      if op == opcode::ADD && el == 2 {
+        let xa = lf(r_g, r_f, x, 5)
+        let xb = lf(r_g, r_f, x, 6)
+        if bvar(r_g, r_f, r_s, xa) == 1 {
+          return bbulk(r_g, r_f, r_s, xb)
+        }
+        if bvar(r_g, r_f, r_s, xb) == 1 {
+          r = bbulk(r_g, r_f, r_s, xa)
+        }
+      }
+    }
+  }
+  return r
+}
+
+# bone(x): 1 when x is ConstI64 1
+fn bone(r_g: region i64, r_f: region i64, x: i64) -> i64 {
+  var r = 0
+  if x < base::gget(r_g, G_BN) {
+    if lf(r_g, r_f, x, 0) == opcode::CONSTI64 && lf(r_g, r_f, x, 5) == 1 && lf(r_g, r_f, x, 6) == 0 {
+      r = 1
+    }
+  }
+  return r
+}
+
+# lskip(p, ls): first index from p (before ls) that is not a LocalGet / ConstI64
+fn lskip(r_g: region i64, r_f: region i64, p0: i64, ls: i64) -> i64 {
+  var p = p0
+  while p < ls {
+    let op = lf(r_g, r_f, p, 0)
+    if !(op == opcode::LOCALGET || op == opcode::CONSTI64) {
+      return p
+    }
+    p = p + 1
+  }
+  return p
+}
+
+# bload(cur): record a u8 load at cur as load1 or load2; 0 when both are taken
+fn bload(r_g: region i64, cur: i64) -> i64 {
+  var r = 0
+  let n1 = base::gget(r_g, G_B1) == -1
+  let n2 = base::gget(r_g, G_B2) == -1
+  if n1 {
+    base::gset(r_g, G_B1, cur)
+    r = 1
+  }
+  if !n1 && n2 {
+    base::gset(r_g, G_B2, cur)
+    r = 1
+  }
+  return r
+}
+
+# bif(cur): the If at cur inside the body; returns the index after its End, or -1 when the If does
+# not have the early-exit shape (no Else, no branch to its own End or the loop, ends in an exit)
+fn bif(r_g: region i64, r_f: region i64, cur: i64) -> i64 {
+  if base::gget(r_g, G_BIF) != -1 {
+    return -1
+  }
+  let ls = base::gget(r_g, G_BLS)
+  var d = 1
+  var k = cur + 1
+  var found = -1
+  var bad = 0
+  loop {
+    let go = k < ls && found == -1 && bad == 0
+    break if !go
+    let op = lf(r_g, r_f, k, 0)
+    if op == opcode::BLOCK || op == opcode::LOOP || op == opcode::IF {
+      d = d + 1
+    }
+    if op == opcode::END {
+      d = d - 1
+      if d == 0 {
+        found = k
+      }
+    }
+    if op == opcode::ELSE && d == 1 {
+      bad = 1
+    }
+    let obr = op == opcode::BR
+    let obi = op == opcode::BRIF
+    if op == opcode::BRTABLE {
+      bad = 1
+    }
+    var dd = -1
+    if obr {
+      dd = lf(r_g, r_f, k, 5)
+    }
+    if obi {
+      dd = lf(r_g, r_f, k, 6)
+    }
+    if obr || obi {
+      if dd == d - 1 || dd == d {
+        bad = 1
+      }
+    }
+    k = k + 1
+  }
+  if bad == 1 || found == -1 {
+    return -1
+  }
+  if lf(r_g, r_f, found, 6) != 0 {
+    return -1
+  }
+  if !(cur + 1 < found) {
+    return -1
+  }
+  let lb = found - 1
+  let lop = lf(r_g, r_f, lb, 0)
+  let lr = lop == opcode::RETURN
+  let lx = lop == opcode::SYSEXIT
+  let brx = lop == opcode::BR && 1 < lf(r_g, r_f, lb, 5)
+  if !(lr || lx || brx) {
+    return -1
+  }
+  base::gset(r_g, G_BIF, cur)
+  base::gset(r_g, G_BIFC, lf(r_g, r_f, cur, 5))
+  return found + 1
+}
+
+# bstep(cur): one body node of the bulk shape check; returns the next index, or -1 on a mismatch
+fn bstep(r_g: region i64, r_f: region i64, r_s: region i64, r_l: region i64, cur: i64) -> i64 {
+  var r = -1
+  let op = lf(r_g, r_f, cur, 0)
+  let ina = lf(r_g, r_f, cur, 5)
+  let inb = lf(r_g, r_f, cur, 6)
+  let nx = cur + 1
+  if op == opcode::LOCALGET || op == opcode::CONSTI64 || op == opcode::ADD {
+    r = nx
+  }
+  if op == opcode::CONSTDATALOAD {
+    let lane = lf(r_g, r_f, cur, 1)
+    if (lane >> 4) == 5 {
+      if bidx(r_g, r_f, r_s, inb) == 1 {
+        if bload(r_g, cur) == 1 {
+          r = nx
+        }
+      }
+    }
+  }
+  if op == opcode::REGIONLOAD {
+    if lrel(r_l, ina) == 5 {
+      if bidx(r_g, r_f, r_s, inb) == 1 {
+        if bload(r_g, cur) == 1 {
+          r = nx
+        }
+      }
+    }
+  }
+  if op == opcode::REGIONSTORE {
+    let sfree = base::gget(r_g, G_BST) == -1
+    let ru2 = lrel(r_l, ina) == 5
+    if sfree && ru2 {
+      let ix = inb & 65535
+      let val = inb >> 16
+      if bidx(r_g, r_f, r_s, ix) == 1 {
+        base::gset(r_g, G_BST, val)
+        r = nx
+      }
+    }
+  }
+  if op == opcode::CMPEQ {
+    if base::gget(r_g, G_BEQ) == -1 {
+      base::gset(r_g, G_BEQ, cur)
+      base::gset(r_g, G_BEQA, ina)
+      base::gset(r_g, G_BEQB, inb)
+      r = nx
+    }
+  }
+  if op == opcode::MASKNOT {
+    if base::gget(r_g, G_BNI) == -1 {
+      base::gset(r_g, G_BNI, cur)
+      base::gset(r_g, G_BNIN, ina)
+      r = nx
+    }
+  }
+  if op == opcode::IF {
+    r = bif(r_g, r_f, cur)
+  }
+  return r
+}
+
+# bpat(): 1 when the body is pattern A (one load stored) or pattern B (two loads, CmpEq, MaskNot,
+# If on the MaskNot)
+fn bpat(r_g: region i64) -> i64 {
+  var r = 0
+  let b1 = base::gget(r_g, G_B1)
+  let b2 = base::gget(r_g, G_B2)
+  let st = base::gget(r_g, G_BST)
+  let eq = base::gget(r_g, G_BEQ)
+  let ea = base::gget(r_g, G_BEQA)
+  let eb = base::gget(r_g, G_BEQB)
+  let ni = base::gget(r_g, G_BNI)
+  let nin = base::gget(r_g, G_BNIN)
+  let bi = base::gget(r_g, G_BIF)
+  let bic = base::gget(r_g, G_BIFC)
+  let g1 = b1 != -1
+  let g2 = b2 != -1
+  let hs = st == -1
+  let gs = st != -1
+  let he = eq == -1
+  let ge = eq != -1
+  let hn = ni == -1
+  let gn = ni != -1
+  let hi = bi == -1
+  let gi = bi != -1
+  let sv = st == b1
+  if g1 && !g2 && gs && he && hn && hi && sv {
+    r = 1
+  }
+  let mt = (ea == b1 && eb == b2) || (ea == b2 && eb == b1)
+  let c1 = nin == eq
+  let c2 = bic == ni
+  if g1 && g2 && hs && ge && gn && gi && mt && c1 && c2 {
+    r = 1
+  }
+  return r
+}
+
+# lbulk(li, ei): 1 when the Loop li .. End ei has the canonical bulk-u8 shape
+fn lbulk(r_g: region i64, r_f: region i64, r_s: region i64, r_l: region i64, li: i64, ei: i64) -> i64 {
+  if !(li + 5 < ei) {
+    return 0
+  }
+  if 40 < ei - li {
+    return 0
+  }
+  let bi = ei - 1
+  if !(lf(r_g, r_f, bi, 0) == opcode::BR && lf(r_g, r_f, bi, 5) == 0) {
+    return 0
+  }
+  let ls = ei - 2
+  if lf(r_g, r_f, ls, 0) != opcode::LOCALSET {
+    return 0
+  }
+  let islot = lf(r_g, r_f, ls, 5)
+  if 63 < islot {
+    return 0
+  }
+  let next = lf(r_g, r_f, ls, 6)
+  base::gset(r_g, G_BLI, li)
+  base::gset(r_g, G_BLS, ls)
+  base::gset(r_g, G_BSL, islot)
+  let cmp = lskip(r_g, r_f, li + 1, ls)
+  let cop = lf(r_g, r_f, cmp, 0)
+  let ca = lf(r_g, r_f, cmp, 5)
+  let cb = lf(r_g, r_f, cmp, 6)
+  if !(cop == opcode::CMPLT && bvar(r_g, r_f, r_s, ca) == 1 && bbulk(r_g, r_f, r_s, cb) == 1) {
+    return 0
+  }
+  let not = lskip(r_g, r_f, cmp + 1, ls)
+  let nop = lf(r_g, r_f, not, 0)
+  let na = lf(r_g, r_f, not, 5)
+  if !(nop == opcode::MASKNOT && na == cmp) {
+    return 0
+  }
+  let brif = lskip(r_g, r_f, not + 1, ls)
+  let fop = lf(r_g, r_f, brif, 0)
+  let fa = lf(r_g, r_f, brif, 5)
+  let fb = lf(r_g, r_f, brif, 6)
+  if !(fop == opcode::BRIF && fa == not && fb == 1) {
+    return 0
+  }
+  if !(brif < next && next < ls) {
+    return 0
+  }
+  let xop = lf(r_g, r_f, next, 0)
+  let xel = base::scget(r_s, defs::SC_ELEM, next)
+  let xa = lf(r_g, r_f, next, 5)
+  let xb = lf(r_g, r_f, next, 6)
+  if !(xop == opcode::ADD && xel == 2) {
+    return 0
+  }
+  let va = bvar(r_g, r_f, r_s, xa)
+  let ob = bone(r_g, r_f, xb)
+  let vb = bvar(r_g, r_f, r_s, xb)
+  let oa = bone(r_g, r_f, xa)
+  if !(va + ob == 2 || vb + oa == 2) {
+    return 0
+  }
+  base::gset(r_g, G_B1, -1)
+  base::gset(r_g, G_B2, -1)
+  base::gset(r_g, G_BST, -1)
+  base::gset(r_g, G_BEQ, -1)
+  base::gset(r_g, G_BEQA, -1)
+  base::gset(r_g, G_BEQB, -1)
+  base::gset(r_g, G_BNI, -1)
+  base::gset(r_g, G_BNIN, -1)
+  base::gset(r_g, G_BIF, -1)
+  base::gset(r_g, G_BIFC, -1)
+  var cur = brif + 1
+  while cur < ls {
+    cur = bstep(r_g, r_f, r_s, r_l, cur)
+    if cur < 0 {
+      return 0
+    }
+  }
+  return bpat(r_g)
+}
+
+# ldup(s, n, isf, dead): advisor 1 for the unit: duplicate constants (as the optimizer pools them)
+# and dead pure nodes; logs a finding when any node is removable
+fn ldup(r_g: region i64, r_f: region i64, r_e: region i64, r_l: region i64, s: i64, n: i64, isf0: i64, dead: i64) -> i64 {
+  let ne = base::gget(r_g, defs::G_NENT)
+  let isf = isf0 == 1
+  var hc = 0
+  var e = 0
+  while e < ne {
+    let cnt = base::enget(r_e, defs::EN_COUNT, e)
+    let dp = base::enget(r_e, defs::EN_DEPTH, e)
+    if 1 < cnt && (isf || 0 < dp) {
+      hc = hc + 1
+    }
+    e = e + 1
+  }
+  let allow = n + hc < 65001
+  var i64c = 0
+  var f64c = 0
+  e = 0
+  while e < ne {
+    let cnt2 = base::enget(r_e, defs::EN_COUNT, e)
+    let dp2 = base::enget(r_e, defs::EN_DEPTH, e)
+    let any = (allow && (isf || 0 < dp2)) || dp2 == 0
+    if 1 < cnt2 && any {
+      let extra = cnt2 - 1
+      let src = base::enget(r_e, defs::EN_SRC, e)
+      let op = base::fget(r_f, s + src, 0)
+      if op == opcode::CONSTI64 {
+        i64c = i64c + extra
+      }
+      if op == opcode::CONSTF64 {
+        f64c = f64c + extra
+      }
+    }
+    e = e + 1
+  }
+  if 0 < i64c + f64c + dead {
+    let r = lbeg(r_g, r_l, 1)
+    lpush(r_g, r_l, i64c)
+    lpush(r_g, r_l, f64c)
+    lpush(r_g, r_l, dead)
+    lfin(r_g, r_l, r)
+    gadd(r_g, defs::G_NDUP, 1)
+    gadd(r_g, defs::G_TI64, i64c)
+    gadd(r_g, defs::G_TF64, f64c)
+    gadd(r_g, defs::G_TDEAD, dead)
+  }
+  return 0
+}
+
+# lbefore(a, b): 1 when GPR slot a ranks before slot b (score desc, loop refs desc, slot asc)
+fn lbefore(r_l: region i64, a: i64, b: i64) -> i64 {
+  let sa = r7(r_l, L_LS + a)
+  let sb = r7(r_l, L_LS + b)
+  let la = r7(r_l, L_LLR + a)
+  let lb = r7(r_l, L_LLR + b)
+  let g1 = sb < sa
+  let e1 = sa == sb
+  let g2 = lb < la
+  let e2 = la == lb
+  let g3 = a < b
+  if g1 || (e1 && g2) || (e1 && e2 && g3) {
+    return 1
+  }
+  return 0
+}
+
+# lspill(): advisor 3 for the unit: GPR locals (used, not F64) over the AOT home budget
+fn lspill(r_g: region i64, r_l: region i64) -> i64 {
+  var cnt = 0
+  var i = 0
+  while i < 64 {
+    if r7(r_l, L_LU + i) == 1 && r7(r_l, L_LE + i) != 1 {
+      r7s(r_l, L_GS + cnt, i)
+      cnt = cnt + 1
+    }
+    i = i + 1
+  }
+  let hc = base::gget(r_g, G_HASCALL)
+  var budget = 10
+  if hc == 1 {
+    budget = 6
+  }
+  if budget < cnt {
+    i = 0
+    while i < cnt {
+      var best = i
+      var j = i + 1
+      while j < cnt {
+        if lbefore(r_l, r7(r_l, L_GS + j), r7(r_l, L_GS + best)) == 1 {
+          best = j
+        }
+        j = j + 1
+      }
+      let is = r7(r_l, L_GS + i)
+      let bs2 = r7(r_l, L_GS + best)
+      r7s(r_l, L_GS + i, bs2)
+      r7s(r_l, L_GS + best, is)
+      i = i + 1
+    }
+    let r = lbeg(r_g, r_l, 3)
+    lpush(r_g, r_l, cnt)
+    lpush(r_g, r_l, budget)
+    lpush(r_g, r_l, hc)
+    lpush(r_g, r_l, cnt - budget)
+    let hp = base::gget(r_g, defs::G_LP)
+    lpush(r_g, r_l, 0)
+    var nh = 0
+    i = 0
+    while i < cnt && nh < 16 {
+      let slot = r7(r_l, L_GS + i)
+      let sc = r7(r_l, L_LS + slot)
+      let lr = r7(r_l, L_LLR + slot)
+      let tr = r7(r_l, L_LTR + slot)
+      let likely = !(i < budget)
+      if likely || 0 < lr || i < 4 {
+        var lk = 0
+        if likely {
+          lk = 1
+        }
+        lpush(r_g, r_l, slot)
+        lpush(r_g, r_l, sc)
+        lpush(r_g, r_l, lr)
+        lpush(r_g, r_l, tr)
+        lpush(r_g, r_l, lk)
+        nh = nh + 1
+      }
+      i = i + 1
+    }
+    r7s(r_l, hp, nh)
+    var j = cnt - budget
+    if 6 < j {
+      j = 6
+    }
+    lpush(r_g, r_l, j)
+    i = 0
+    while i < j {
+      lpush(r_g, r_l, r7(r_l, L_GS + budget + i))
+      i = i + 1
+    }
+    lfin(r_g, r_l, r)
+    gadd(r_g, defs::G_NSP, 1)
+  }
+  return 0
+}
+
+# lunit(s, n, fid, root): lint the unit of n nodes at frame s (fid -1 without Func units;
+# root: the output node, or K_NOOP)
+fn lunit(r_in: region u8, r_g: region i64, r_f: region i64, r_s: region i64, r_h: region i64, r_e: region i64, r_l: region i64, s: i64, n: i64, fid: i64, root: i64) -> i64 {
+  base::gset(r_g, G_FID, fid)
+  base::gset(r_g, G_BS, s)
+  base::gset(r_g, G_BN, n)
+  base::elems(r_in, r_g, r_f, r_s, s, n)
+  base::live(r_g, r_f, r_s, s, n, root)
+  var dead = 0
+  var k = 0
+  while k < n {
+    if base::scget(r_s, defs::SC_LIVE, k) == 0 {
+      dead = dead + 1
+    }
+    base::scset(r_s, defs::SC_USE, k, 0)
+    k = k + 1
+  }
+  k = 0
+  while k < n {
+    base::visit(r_g, r_f, r_s, 2, s, k, n)
+    k = k + 1
+  }
+  if root < n && defs::K_NOOP < root {
+    base::scset(r_s, defs::SC_USE, root, base::scget(r_s, defs::SC_USE, root) + 1)
+  }
+  k = 0
+  while k < 64 {
+    r7s(r_l, L_LU + k, 0)
+    r7s(r_l, L_LE + k, 2)
+    r7s(r_l, L_LS + k, 0)
+    r7s(r_l, L_LLR + k, 0)
+    r7s(r_l, L_LTR + k, 0)
+    k = k + 1
+  }
+  base::gset(r_g, G_HASCALL, 0)
+  let hf = defs::K_NOOP < fid
+  if hf {
+    let a = lsig(r_in, r_g, r_l, fid)
+    k = 0
+    while k < a {
+      r7s(r_l, L_LU + k, 1)
+      r7s(r_l, L_LE + k, r7(r_l, L_SIG + k))
+      r7s(r_l, L_LS + k, 1)
+      k = k + 1
+    }
+  }
+  base::gset(r_g, defs::G_NENT, 0)
+  gadd(r_g, defs::G_SERIAL, 1)
+  base::gset(r_g, G_CD, 0)
+  base::gset(r_g, G_CSP, 0)
+  base::gset(r_g, G_LSP, 0)
+  base::gset(r_g, G_P1, -1)
+  base::gset(r_g, G_P2, -1)
+  k = 0
+  while k < n {
+    lnode(r_g, r_f, r_s, r_h, r_e, r_l, s, k, n)
+    k = k + 1
+  }
+  var isf = 0
+  if hf {
+    isf = 1
+  }
+  ldup(r_g, r_f, r_e, r_l, s, n, isf, dead)
+  lspill(r_g, r_l)
+  return 0
+}
+
+# llint(n, hf): lint every unit: each Func .. End unit (func_id = its in_a, at most 65535), or the
+# whole program as one unit (root: the output node) when it has no Func
+fn llint(r_in: region u8, r_g: region i64, r_f: region i64, r_s: region i64, r_h: region i64, r_e: region i64, r_l: region i64, n: i64, hf: i64) -> i64 {
+  grow(r_l, 1048576)
+  base::gset(r_g, G_LCAP, 1048576)
+  base::gset(r_g, defs::G_LP, defs::LOGB)
+  lregions(r_in, r_g, r_l)
+  if hf == 1 {
+    var i = 0
+    while i < n {
+      let hdr = base::fget(r_f, i, 0) == opcode::FUNC
+      if hdr {
+        let start = i
+        var fid = base::fget(r_f, i, 5)
+        if 65535 < fid {
+          fid = 65535
+        }
+        gadd(r_g, defs::G_FCNT, 1)
+        var depth = 1
+        i = i + 1
+        while i < n && 0 < depth {
+          let f = base::fget(r_f, i, 0)
+          if f == opcode::BLOCK || f == opcode::LOOP || f == opcode::IF || f == opcode::FUNC {
+            depth = depth + 1
+          }
+          if f == opcode::END {
+            depth = depth - 1
+          }
+          i = i + 1
+        }
+        lunit(r_in, r_g, r_f, r_s, r_h, r_e, r_l, start, i - start, fid, defs::K_NOOP)
+      }
+      if !hdr {
+        i = i + 1
+      }
+    }
+  }
+  if hf == 0 && 0 < n {
+    lunit(r_in, r_g, r_f, r_s, r_h, r_e, r_l, 0, n, -1, base::gget(r_g, defs::G_OUTNODE))
+  }
+  return 0
+}
