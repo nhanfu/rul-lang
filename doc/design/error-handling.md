@@ -158,7 +158,7 @@ The goal: an error from outside the program never ends the program unless the pr
    that is not `SysResult.Err(..)` (also `return SysResult.Ok(..)` in a function with the result `SysResult`), or `return` from an `i64` function.
 4. A read of `e` is: `e` in the condition of an `if`, `while`, `break if`, `continue if` or `switch`; `e` as an argument of a call; `e` in the value of a `return`. A condition
    counts for every branch below it, so `if e == ENOENT { .. } else { .. }` reads `e` on both branches. `let x = e` alone is not a read (a copy is not a decision); it
-   could later count when `x` is read, if the checker follows the copy, which is a choice for the build (question E3'b of section 9).
+   does not count as a read, and the copy is not followed (decision E3'b of section 9, 2026-12-27).
 
 The checker is a path walk over the arm, the same walk as `rx::sr_paths` and `rx::sr_ends` in `rux/rux.rux` (around lines 4700 to 4790) with one more bit: "has `e` been
 read on this path". The messages `K_SR_FALL` and `K_SR_PATH` (lines 1321, 1322) change to say "reads `e` or ends in an exit"; they stay checks of `rux` and hold with
@@ -436,15 +436,15 @@ The counts in C.3 are older than the tree. The baseline at the start of P1 is to
 | E1 | Name of the type. `Result` is the generic struct of `stdlib/zig/result.rux` | `SysResult`, members `Ok` and `Err` | `Result` needs the library type renamed, with its tests |
 | E2 | One word, not a union value | Yes | union values as locals and results first, a much larger work (not estimated) |
 | E3 | R7: the `Err` arm must leave | **Decided 2026-12-27 by the owner: no**, an error from outside the program must not end it. **R7' (2.3.1) chosen by the owner the same day**: recovery is allowed, silence is not | |
-| E3'a | What counts as reading `e` | `e` in a condition, a call argument or a `return` value (section 2.3.1, point 4) | a weaker rule (any mention) lets `let x = e` stand for a check |
-| E3'b | Is `let x = e` a read | No in Q1: refuse it as a read (`err_res_arm_copy`); following the copy can come later if real code needs it | following copies makes the walk of `rux` track names, more code in the check |
-| E3'c | How to ignore every error on purpose | A library function `io::ignore(e)` with `requires e < 0` and an empty body; no new keyword | a keyword such as `ignore e` is clearer to a reader but is a language change |
+| E3'a | What counts as reading `e` | **Decided 2026-12-27 by the owner:** `e` in a condition, a call argument or a `return` value (section 2.3.1, point 4) | a weaker rule (any mention) lets `let x = e` stand for a check |
+| E3'b | Is `let x = e` a read | **Decided 2026-12-27 by the owner:** no in Q1: refuse it as a read (`err_res_arm_copy`); following the copy can come later if real code needs it | following copies makes the walk of `rux` track names, more code in the check |
+| E3'c | How to ignore every error on purpose | **Decided 2026-12-27 by the owner:** a library function `io::ignore(e)` with `requires e < 0` and an empty body; no new keyword | a keyword such as `ignore e` is clearer to a reader but is a language change |
 | E4 | Keep the `-errno` calls | Yes, during a transition | every program that calls them changes |
 | E5 | Exhaustive `switch` is a compile error for `SysResult` | Yes. Whether union `switch` should also get it (D-D5) is a separate task | the proof alone refuses, and `--allow-unverified` builds |
 | E6 | Facts such as `n <= len` after `res_read` | No in this plan; decide after P4, with a list of the facts and a test for each | the program writes the guard |
 | E7 | The exit code of an error path | Use the `requires` helper of 4.1; no new clause | a new claim over paths needs a design |
-| E8 | A result with a payload other than `i64` (a struct, a slice, a parsed value) | Not now. (a) Today: the function writes the payload into a region of the caller and returns `SysResult.Ok(len)`; this needs no change. (b) Later, only after union values can be locals and results (`rux-data-types-plan.md`, D-D5, D-D8, D-D20): a generic `Res<T>` enum value. (c) Error details: keep the error a negative number; errno uses `-1` to `-4095`, so a program's own codes go below `-4096` by convention, and longer details (a message, a position) go into a region | (b) now means union locals and a proof of the tag first, much larger than all of Q1 to Q4; (c) a typed error needs a second type parameter |
-| E9 | A short form that passes the error on, such as `let fd = res_open_at(..)?` | Not now; decide after Q2. It is only `switch` with `Err(e) => { return SysResult.Err(e) }`, so linearity, proof and cost do not change (it lowers to the same `if`). Allow it only in a function whose result is `SysResult`, with no conversion of the error. Count first, in `stdlib` and `examples` after Q2, how many `Err` arms only pass the error on; add `?` if that is most of them | with R7 it was the only legal way to go on besides exit, so the case for it was stronger; with R7' a written arm is the place where recovery is decided, and `?` hides that a path exists |
+| E8 | A result with a payload other than `i64` (a struct, a slice, a parsed value) | **Decided 2026-12-27 by the owner:** not now. (a) Today: the function writes the payload into a region of the caller and returns `SysResult.Ok(len)`; this needs no change. (b) Later, only after union values can be locals and results (`rux-data-types-plan.md`, D-D5, D-D8, D-D20): a generic `Res<T>` enum value. (c) Error details: keep the error a negative number; errno uses `-1` to `-4095`, so a program's own codes go below `-4096` by convention, and longer details (a message, a position) go into a region | (b) now means union locals and a proof of the tag first, much larger than all of Q1 to Q4; (c) a typed error needs a second type parameter |
+| E9 | A short form that passes the error on, such as `let fd = res_open_at(..)?` | **Decided 2026-12-27 by the owner:** not now; decide after Q2. It is only `switch` with `Err(e) => { return SysResult.Err(e) }`, so linearity, proof and cost do not change (it lowers to the same `if`). Allow it only in a function whose result is `SysResult`, with no conversion of the error. Count first, in `stdlib` and `examples` after Q2, how many `Err` arms only pass the error on; add `?` if that is most of them | with R7 it was the only legal way to go on besides exit, so the case for it was stronger; with R7' a written arm is the place where recovery is decided, and `?` hides that a path exists |
 
 ## 10. Not checked
 
@@ -461,4 +461,7 @@ The counts in C.3 are older than the tree. The baseline at the start of P1 is to
 
 - 2026-12-27: E3 replaced by E3' (owner's decision): R7' in 2.3.1, every call in phases Q1 to Q8 (3.2, 7), questions E3'a to E3'c, E8, E9 (9). Built behavior on
   `develop` is unchanged.
-- 2026-12-27: the owner chose R7'. E3'a to E3'c, E8 and E9 stay open; Q1 builds R7' with the recommended answers to E3'a to E3'c unless the owner changes them.
+- 2026-12-27: the owner chose R7'.
+- 2026-12-27: the owner took the recommendations of E3'a to E3'c, E8 and E9: a read of `e` as in 2.3.1 point 4; `let x = e` is not a read; a deliberate ignore
+  is `io::ignore(e)`; no payload other than `i64` now (the payload goes into a region of the caller; `Res<T>` waits for union values as locals); `?` is decided
+  after Q2 by counting the `Err` arms that only pass the error on.
