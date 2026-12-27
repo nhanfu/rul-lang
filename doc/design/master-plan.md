@@ -16,7 +16,7 @@ One row can have two status words when its parts differ; the row then names the 
 
 | Area | Document | Status | Next step |
 |---|---|---|---|
-| Repository layout: `selfhost/` renamed `rux/`; tools in `tools/`; documents in `doc/` | `doc/layout.md` | DONE on develop (fast-forward push of refactor-layout-2, 195f9487). The workflow `.github/workflows/selfhost.yml` still names the old path: NOT DONE, it needs the `workflow` scope of the token | grant the scope, then fix the six path lines of the workflow |
+| Repository layout: `selfhost/` renamed `rux/`; tools in `tools/`; documents in `doc/` | `doc/layout.md` | DONE on develop (fast-forward push of refactor-layout-2, 195f9487). The six path lines of the workflow `.github/workflows/selfhost.yml`: BUILT on `claude/master-plan-issues` (the push was accepted). The workflow still runs only for the branches `selfhost` and `selfhost-*` (doc/layout.md keeps those names) | merge the branch |
 | Split of the long files | section 2 of this document | NOT STARTED: phase 0 was run and failed (section 2.4). Limit and order decided by the user | decision for the user (section 2.4): a way for a module to share state, or an exception for the twelve files |
 | Review findings C1 to C5 of 9e8c2df8 | section 7 of this document | BUILT on branch `claude/master-plan-issues` (from develop db7227f5): all five fixed, each with a red test first; gates of section 3 run on the branch head (section 3.1) | the user reviews and merges the branch |
 | Cost coverage (cases missing or weak) | `doc/design/cost-coverage.md`, sections 1 to 10 | DONE on develop | none |
@@ -52,7 +52,7 @@ Decided by the assistant, to be confirmed by the user at each step. Each step en
 6. **Registry:** last, with its own design of download, verification and signing.
 
 Also in this order, before the package work resumes:
-- restore the workflow `selfhost.yml` (needs the `workflow` scope of the token; then six path lines);
+- restore the workflow `selfhost.yml` (six path lines): BUILT on `claude/master-plan-issues`;
 - decide the split of the twelve long files (section 2.4): (b) an exception for the twelve files now, and a design document for (a), a way for a module to share state;
 - decide U5 (licence of the editor extension) and U6 (a gate for the 2000-line limit) — recommended: not published until decided; the gate with an exception list;
 - revert the change of commit `41253e52` in `rux/proof/oblig.rux`, if the gates pass after the revert. NOT DONE, now question U7 of section 1.2: the change is one comment line (the header names `rux/proof/` instead of `selfhost/proof/`), so the gates cannot tell, and the revert would bring back a path that no longer exists.
@@ -88,7 +88,7 @@ The questions about the manifest itself are in package-config.md, section 5.
 - error-result, cost-min, tooling-impl and package-phase1 were merged into `rux-primitives` (merge commits b616ab80, 3f92defb, 7c116530, 80494de1). The only conflict was in `rux/rux.rux`: two groups of memory slots; the cost group now follows the SysResult group and `OB_TOT` = 10679498. The editor words were added in ac12a833 and 9e8c2df8.
 - That head was pushed to `develop` (9e8c2df8). Then the branch refactor-layout-2 (the rename and the moves of section 1) was pushed to `develop` as a fast-forward (195f9487). It was first pushed as its own branch for review.
 - Every gate of section 3 was run on 195f9487 with the new paths: all pass with the counts in section 3.
-- Not done: the workflow `.github/workflows/selfhost.yml` still names the old path (section 1, first row). The local branch `refactor-layout` (an earlier rename attempt, never pushed) can be deleted; it is not needed. The branch `rux-allocator-zig017` is kept as a reference.
+- The workflow `.github/workflows/selfhost.yml` named the old path; fixed on `claude/master-plan-issues` (section 1, first row). The local branch `refactor-layout` (an earlier rename attempt, never pushed) can be deleted; it is not needed. The branch `rux-allocator-zig017` is kept as a reference.
 
 ## 2. Long files (planned)
 
