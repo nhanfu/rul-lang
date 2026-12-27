@@ -1,0 +1,999 @@
+# rux/x6/rt.rux: the FFI calls, syscall routines and channels and tasks of the x86_64 backend.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use x6.defs
+use x6.base
+use x6.gen
+
+const G_DYNOFF = 40
+const G_DYNSZ = 41
+const G_R2END = 42
+const G_RWEND = 43
+const G_INTERPOFF = 44
+const G_FIP = 47
+const G_FFP = 48
+const G_FA0 = 49
+const G_FA1 = 50
+const G_FA2 = 51
+const G_FA3 = 52
+const G_FA4 = 53
+const G_FA5 = 54
+const RT_ARG1 = 2312
+const RT_ARG2 = 2320
+const RT_ARG3 = 2328
+const RT_ARG4 = 2336
+const RT_ARG5 = 2344
+const RT_ARG6 = 2352
+const RT_ARG7 = 2360
+const RT_CLV = 2408
+const RT_CLL = 2416
+const RT_CLGOT = 2368
+# syscall runtime routine entries (rux/rt/sys.S, offsets in K_RTSYS)
+const RTE_CHAN_CLOSE = 4728
+const RTE_CHAN_NOVAL = 4632
+const RTE_CHAN_RECV = 4428
+const RTE_CHAN_RECV_R = 4564
+const RTE_CHAN_SEND = 4360
+const RTE_CHAN_SEND_R = 4496
+const RTE_TASK_SPAWN = 5266
+const RTE_TASK_JOIN = 5863
+const RTE_EVENTFD = 6182
+const RTE_CHAN_BIND = 6400
+
+data d0 {
+K_INTERP = "/lib64/ld-linux-x86-64.so.2\x00"
+}
+
+# g_brtable(i): BrTable selector a, br_table id b. Inline jump table (rel32 from the table base)
+# and one jump per entry, each compiled as a Br to its depth; out of range goes to the default
+fn g_brtable(r_image: region u8, r_out: region u8, r_globals: region i64, r_ctl: region i64, r_fwd: region i64, r_12: region i64, i: i64) -> i64 {
+  var k
+  var cnt
+  var j
+  var tb
+  var base
+  var def
+  var pdef
+  let a = base::na(r_image, r_globals, i)
+  let id = base::nb(r_image, r_globals, i)
+  k = gen::brt_proof(r_image, r_globals, id)
+  def = base::pf(r_image, r_globals, k, 1)
+  cnt = base::pf(r_image, r_globals, k, 3)
+  base = base::pf(r_image, r_globals, k, 2)
+  base = r_globals[defs::G_CDOFF] + base
+  base::ldn(r_out, r_globals, defs::RAX, a)
+  base::eh(r_out, r_globals, "0x483D", 2)
+  base::e4(r_out, r_globals, cnt)
+  pdef = base::jcc(r_out, r_globals, "0x83")
+  base::eh(r_out, r_globals, "0x4C8D1D0A000000", 7)
+  base::eh(r_out, r_globals, "0x49630483", 4)
+  base::eh(r_out, r_globals, "0x4901C3", 3)
+  base::eh(r_out, r_globals, "0x41FFE3", 3)
+  tb = base::pos(r_globals)
+  j = 0
+  loop {
+    break if j == cnt
+    base::e4(r_out, r_globals, 0)
+    j = j + 1
+  }
+  j = 0
+  loop {
+    break if j == cnt
+    let o = j * 4
+    let at = tb + o
+    base::w4at(r_out, at, base::pos(r_globals) - tb)
+    gen::g_br(r_image, r_out, r_globals, r_ctl, r_fwd, r_12, base::in32(r_image, base + o))
+    j = j + 1
+  }
+  base::patch_here(r_out, r_globals, pdef)
+  gen::g_br(r_image, r_out, r_globals, r_ctl, r_fwd, r_12, def)
+  return 0
+}
+
+# ct_proof(id): proof index of the CallTable proof (rule 12) of call_table `id`
+fn ct_proof(r_image: region u8, r_globals: region i64, id: i64) -> i64 {
+  var k
+  var np
+  var r = 0
+  k = 0
+  np = r_globals[defs::G_NP]
+  loop {
+    break if k == np
+    if base::pf(r_image, r_globals, k, 0) == 12 {
+      if base::pf(r_image, r_globals, k, 1) == id {
+        r = k
+      }
+    }
+    k = k + 1
+  }
+  return r
+}
+
+# tab_add(at, fid, base): remember that the rel32 at `at` must hold function `fid` minus table base `base`
+fn tab_add(r_globals: region i64, r_10: region i64, at: i64, fid: i64, base: i64) -> i64 {
+  var k
+  var need
+  var len
+  var b
+  k = r_globals[defs::G_NTAB]
+  b = k * 3
+  need = b + 3
+  len = len(r_10)
+  if len < need {
+    grow(r_10, need - len)
+  }
+  r_10[b] = at
+  r_10[b + 1] = fid
+  r_10[b + 2] = base
+  r_globals[defs::G_NTAB] = k + 1
+  return 0
+}
+
+# g_callind(i, r): CallIndirect; a = table | index << 16, b = arg0 | arg1 << 16 (args as g_call).
+# Index check traps 76. The table (one i32 per entry) follows the call, jumped over.
+fn g_callind(r_image: region u8, r_out: region u8, r_globals: region i64, r_10: region i64, r_12: region i64, i: i64, r: i64) -> i64 {
+  var pca
+  var k
+  var cnt
+  var base
+  var lea
+  var tb
+  var j
+  var jo
+  var dp
+  var dv
+  let ta = base::na(r_image, r_globals, i)
+  let tid = ta & "0xFFFF"
+  let ix = ta >> 16
+  let b = base::nb(r_image, r_globals, i)
+  let a0 = b & "0xFFFF"
+  let a1 = b >> 16
+  if a0 < "0xFFFF" {
+    base::ldn(r_out, r_globals, defs::RDI, a0)
+  }
+  if a1 < "0xFFFF" {
+    base::ldn(r_out, r_globals, defs::RSI, a1)
+  }
+  pca = r_globals[defs::G_PCA]
+  if (-1) < pca {
+    base::ldn(r_out, r_globals, defs::RDX, base::na(r_image, r_globals, pca))
+    let cb = base::nb(r_image, r_globals, pca)
+    if cb < "0xFFFF" {
+      base::ldn(r_out, r_globals, defs::RCX, cb)
+    }
+    r_globals[defs::G_PCA] = -1
+  }
+  k = ct_proof(r_image, r_globals, tid)
+  cnt = base::pf(r_image, r_globals, k, 3)
+  base = base::pf(r_image, r_globals, k, 2)
+  base = r_globals[defs::G_CDOFF] + base
+  base::ldn(r_out, r_globals, defs::RAX, ix)
+  base::eh(r_out, r_globals, "0x483D", 2)
+  base::e4(r_out, r_globals, cnt)
+  base::trap_if(r_out, r_globals, r_12, "0x83", 76)
+  lea = base::pos(r_globals)
+  base::eh(r_out, r_globals, "0x4C8D1D", 3)
+  base::e4(r_out, r_globals, 0)
+  base::eh(r_out, r_globals, "0x49630483", 4)
+  base::eh(r_out, r_globals, "0x4901C3", 3)
+  base::eh(r_out, r_globals, "0x41FFD3", 3)
+  jo = base::jmp(r_out, r_globals)
+  tb = base::pos(r_globals)
+  dp = lea + 3
+  dv = tb - lea
+  dv = dv - 7
+  base::w4at(r_out, dp, dv)
+  j = 0
+  loop {
+    break if j == cnt
+    let fid = base::in32(r_image, base + (j * 4))
+    let ep = base::pos(r_globals)
+    base::e4(r_out, r_globals, 0)
+    tab_add(r_globals, r_10, ep, fid, tb)
+    j = j + 1
+  }
+  base::patch_here(r_out, r_globals, jo)
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}
+
+# g_rmove(i): RegionMove slot a into slot b: b takes a's base, length and max, a becomes empty.
+# Base and max are swapped, not zeroed: a keeps the storage b had (its own static area), so a later
+# RegionNew on a writes to a valid buffer. Zeroing the base made that write go to address 0.
+fn g_rmove(r_image: region u8, r_out: region u8, r_globals: region i64, i: i64) -> i64 {
+  let src = base::na(r_image, r_globals, i)
+  let dst = base::nb(r_image, r_globals, i)
+  let sb = base::rdisp(src, 0)
+  let sl = base::rdisp(src, 1)
+  let sm = base::rdisp(src, 2)
+  let db = base::rdisp(dst, 0)
+  let dl = base::rdisp(dst, 1)
+  let dm = base::rdisp(dst, 2)
+  base::ldg(r_out, r_globals, defs::RAX, sb)
+  base::ldg(r_out, r_globals, defs::RCX, db)
+  base::stg(r_out, r_globals, defs::RCX, sb)
+  base::stg(r_out, r_globals, defs::RAX, db)
+  base::ldg(r_out, r_globals, defs::RAX, sl)
+  base::stg(r_out, r_globals, defs::RAX, dl)
+  base::ldg(r_out, r_globals, defs::RAX, sm)
+  base::ldg(r_out, r_globals, defs::RCX, dm)
+  base::stg(r_out, r_globals, defs::RCX, sm)
+  base::stg(r_out, r_globals, defs::RAX, dm)
+  base::eh(r_out, r_globals, "0x31C0", 2)
+  base::stg(r_out, r_globals, defs::RAX, sl)
+  if 0 < gen::chan_off(r_image, r_globals, -1) {
+    own_swap(r_out, r_globals, src, dst)
+  }
+  return 0
+}
+
+# own_swap(a, b): a move exchanged the buffers of slots a and b, so their bits of RT_OWN change places
+fn own_swap(r_out: region u8, r_globals: region i64, a: i64, b: i64) -> i64 {
+  base::ldg(r_out, r_globals, defs::RAX, defs::RT_OWN)
+  base::eh(r_out, r_globals, "0x4889C1", 3)
+  base::eh(r_out, r_globals, "0x48C1E9", 3)
+  base::e1(r_out, r_globals, a)
+  base::eh(r_out, r_globals, "0x4889C2", 3)
+  base::eh(r_out, r_globals, "0x48C1EA", 3)
+  base::e1(r_out, r_globals, b)
+  base::eh(r_out, r_globals, "0x4831D1", 3)
+  base::eh(r_out, r_globals, "0x83E101", 3)
+  base::eh(r_out, r_globals, "0x4889CA", 3)
+  base::eh(r_out, r_globals, "0x48C1E1", 3)
+  base::e1(r_out, r_globals, a)
+  base::eh(r_out, r_globals, "0x48C1E2", 3)
+  base::e1(r_out, r_globals, b)
+  base::eh(r_out, r_globals, "0x4831C8", 3)
+  base::eh(r_out, r_globals, "0x4831D0", 3)
+  base::stg(r_out, r_globals, defs::RAX, defs::RT_OWN)
+  return 0
+}
+
+# own_unmap(slot, es): munmap the slot's buffer when its RT_OWN bit is set. The descriptor is the only reference to
+# such a buffer: a send copies bytes, a move exchanges the descriptors, and each thread has its own descriptors.
+fn own_unmap(r_out: region u8, r_globals: region i64, slot: i64, es: i64) -> i64 {
+  gen::own_bit(r_out, r_globals, "0xA7", slot)
+  let keep = base::jcc(r_out, r_globals, "0x83")
+  base::ldg(r_out, r_globals, defs::RDI, base::rdisp(slot, 0))
+  base::ldg(r_out, r_globals, defs::RSI, base::rdisp(slot, 2))
+  if es == 8 {
+    base::eh(r_out, r_globals, "0x48C1E603", 4)
+  }
+  base::eh(r_out, r_globals, "0xB80B000000", 5)
+  base::eh(r_out, r_globals, "0x0F05", 2)
+  base::patch_here(r_out, r_globals, keep)
+  return 0
+}
+
+# g_spawn(i, r): TaskSpawn: the worker (function a) runs as a task. Args 0..1 come from node b and 2..3 from
+# the CallArg before it, as in g_call; missing args are 0. The entry address (lea, a call patch of function
+# a) goes to A0 and the args to A1..A4 of the runtime block; rt_task_spawn (rux/rt/sys.S) returns the handle.
+fn g_spawn(r_image: region u8, r_out: region u8, r_globals: region i64, r_patches: region i64, i: i64, r: i64) -> i64 {
+  var pca
+  let fid = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  let a0 = b & "0xFFFF"
+  let a1 = b >> 16
+  base::movi(r_out, r_globals, defs::RDI, 0)
+  base::movi(r_out, r_globals, defs::RSI, 0)
+  base::movi(r_out, r_globals, defs::RDX, 0)
+  base::movi(r_out, r_globals, defs::RCX, 0)
+  if a0 < "0xFFFF" {
+    base::ldn(r_out, r_globals, defs::RDI, a0)
+  }
+  if a1 < "0xFFFF" {
+    base::ldn(r_out, r_globals, defs::RSI, a1)
+  }
+  pca = r_globals[defs::G_PCA]
+  if (-1) < pca {
+    base::ldn(r_out, r_globals, defs::RDX, base::na(r_image, r_globals, pca))
+    let cb = base::nb(r_image, r_globals, pca)
+    if cb < "0xFFFF" {
+      base::ldn(r_out, r_globals, defs::RCX, cb)
+    }
+    r_globals[defs::G_PCA] = -1
+  }
+  base::stg(r_out, r_globals, defs::RDI, "RT_ARG1")
+  base::stg(r_out, r_globals, defs::RSI, "RT_ARG2")
+  base::stg(r_out, r_globals, defs::RDX, "RT_ARG3")
+  base::stg(r_out, r_globals, defs::RCX, "RT_ARG4")
+  base::eh(r_out, r_globals, "0x488D05", 3)
+  let at = base::pos(r_globals)
+  base::e4(r_out, r_globals, 0)
+  base::call_add(r_globals, r_patches, at, fid)
+  base::stg(r_out, r_globals, defs::RAX, defs::RT_ARG0)
+  gen::rtcall(r_out, r_globals, "RTE_TASK_SPAWN")
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}
+
+# g_join(i, r): TaskJoin: the handle (node a) goes to rt_task_join; the worker's result comes back in rax
+fn g_join(r_image: region u8, r_out: region u8, r_globals: region i64, i: i64, r: i64) -> i64 {
+  base::ldn(r_out, r_globals, defs::RAX, base::na(r_image, r_globals, i))
+  base::stg(r_out, r_globals, defs::RAX, defs::RT_ARG0)
+  gen::rtcall(r_out, r_globals, "RTE_TASK_JOIN")
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}
+
+# chan_decl(slot): proof index of the ChanDecl of `slot`, or -1
+fn chan_decl(r_image: region u8, r_globals: region i64, slot: i64) -> i64 {
+  var k
+  var np
+  var res
+  np = r_globals[defs::G_NP]
+  res = -1
+  k = 0
+  loop {
+    break if k == np
+    if base::pf(r_image, r_globals, k, 0) == 13 {
+      if base::pf(r_image, r_globals, k, 1) == slot {
+        res = k
+      }
+    }
+    k = k + 1
+  }
+  return res
+}
+
+# g_evf(i, r): SysEventfd a = init, b = flags; the runtime routine rt_eventfd returns the guest fd
+fn g_evf(r_image: region u8, r_out: region u8, r_globals: region i64, i: i64, r: i64) -> i64 {
+  let a = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  gen::sarg(r_out, r_globals, 0, a)
+  gen::sarg(r_out, r_globals, 1, b)
+  gen::rtcall(r_out, r_globals, "RTE_EVENTFD")
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}
+
+# g_bind(i, r): ChanBindEventfd a = channel (header address from RT_CHAN + offset), b = eventfd value or -1
+fn g_bind(r_image: region u8, r_out: region u8, r_globals: region i64, i: i64, r: i64) -> i64 {
+  let slot = base::na(r_image, r_globals, i)
+  let src = base::nb(r_image, r_globals, i)
+  let off = gen::chan_off(r_image, r_globals, slot)
+  base::ldg(r_out, r_globals, defs::RAX, defs::RT_CHAN)
+  base::eh(r_out, r_globals, "0x4805", 2)
+  base::e4(r_out, r_globals, off)
+  base::stg(r_out, r_globals, defs::RAX, defs::RT_ARG0)
+  base::ldn(r_out, r_globals, defs::RAX, src)
+  base::stg(r_out, r_globals, defs::RAX, "RT_ARG1")
+  gen::rtcall(r_out, r_globals, "RTE_CHAN_BIND")
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}
+
+# g_chan(i, r, op): ChanSend, ChanTrySend, ChanRecv, ChanTryRecv, ChanRecvVal, ChanClose. A scalar
+# channel takes a value node (b) and yields the status; a region channel takes the source or
+# destination region slot in b. The runtime routines (rux/rt/sys.S) get the header address in
+# A0, the cap in A3, the max bytes in A4, the mode (1: non-blocking) in A5 and the stride in A6.
+fn g_chan(r_image: region u8, r_out: region u8, r_globals: region i64, r_12: region i64, i: i64, r: i64, op: i64) -> i64 {
+  var slot
+  var kd
+  var kind
+  var off
+  var cap
+  var mx
+  var es
+  var st
+  var mode
+  var w
+  var bytes
+  var src
+  var ee
+  if op == opcode::CHANRECVVAL {
+    base::r15op(r_out, r_globals, "0x81", 7, "RT_CLGOT")
+    base::e4(r_out, r_globals, 0)
+    let got = base::jcc(r_out, r_globals, "0x85")
+    gen::rtcall(r_out, r_globals, "RTE_CHAN_NOVAL")
+    base::trap(r_out, r_globals, r_12, 77)
+    base::patch_here(r_out, r_globals, got)
+    base::ldg(r_out, r_globals, defs::RAX, "RT_CLV")
+    base::stn(r_out, r_globals, defs::RAX, r)
+  } else {
+    slot = base::na(r_image, r_globals, i)
+    src = base::nb(r_image, r_globals, i)
+    kd = chan_decl(r_image, r_globals, slot)
+    off = gen::chan_off(r_image, r_globals, slot)
+    cap = base::pf(r_image, r_globals, kd, 2)
+    w = base::pf(r_image, r_globals, kd, 4)
+    kind = w & 255
+    ee = w >> 8
+    ee = ee & 255
+    mx = base::pf(r_image, r_globals, kd, 3)
+    st = gen::chan_stride(r_image, r_globals, kd)
+    es = 1
+    let e1 = ee == 1
+    if e1 || (ee == 2) {
+      es = 8
+    }
+    bytes = mx * es
+    mode = 0
+    let t1 = op == "0x86"
+    if t1 || (op == "0x88") {
+      mode = 1
+    }
+    let sc = kind == 0
+    let rg = kind == 1
+    let is_close = op == opcode::CHANCLOSE
+    let is_send = op < "0x87"
+    let is_recv0 = "0x86" < op
+    let is_recv = is_recv0 && (op < "0x89")
+    base::ldg(r_out, r_globals, defs::RAX, defs::RT_CHAN)
+    base::eh(r_out, r_globals, "0x4805", 2)
+    base::e4(r_out, r_globals, off)
+    base::stg(r_out, r_globals, defs::RAX, defs::RT_ARG0)
+    base::movi(r_out, r_globals, defs::RAX, cap)
+    base::stg(r_out, r_globals, defs::RAX, "RT_ARG3")
+    base::movi(r_out, r_globals, defs::RAX, st)
+    base::stg(r_out, r_globals, defs::RAX, "RT_ARG6")
+    base::movi(r_out, r_globals, defs::RAX, mode)
+    base::stg(r_out, r_globals, defs::RAX, "RT_ARG5")
+    base::movi(r_out, r_globals, defs::RAX, bytes)
+    base::stg(r_out, r_globals, defs::RAX, "RT_ARG4")
+    if is_send && sc {
+      base::ldn(r_out, r_globals, defs::RAX, src)
+      base::stg(r_out, r_globals, defs::RAX, "RT_ARG1")
+      gen::rtcall(r_out, r_globals, "RTE_CHAN_SEND")
+      base::stn(r_out, r_globals, defs::RAX, r)
+    }
+    if is_send && rg {
+      base::ldg(r_out, r_globals, defs::RAX, base::rdisp(src, 0))
+      base::stg(r_out, r_globals, defs::RAX, "RT_ARG1")
+      let sl = base::rdisp(src, 1)
+      base::ldg(r_out, r_globals, defs::RAX, sl)
+      if es == 8 {
+        base::eh(r_out, r_globals, "0x48C1E003", 4)
+      }
+      base::stg(r_out, r_globals, defs::RAX, "RT_ARG2")
+      base::movi(r_out, r_globals, defs::RAX, sl)
+      base::stg(r_out, r_globals, defs::RAX, "RT_ARG7")
+      gen::rtcall(r_out, r_globals, "RTE_CHAN_SEND_R")
+      base::stn(r_out, r_globals, defs::RAX, r)
+    }
+    if is_recv && sc {
+      gen::rtcall(r_out, r_globals, "RTE_CHAN_RECV")
+      base::stn(r_out, r_globals, defs::RAX, r)
+    }
+    if is_recv && rg {
+      base::ldg(r_out, r_globals, defs::RAX, base::rdisp(src, 2))
+      base::movi(r_out, r_globals, defs::RCX, mx)
+      base::eh(r_out, r_globals, "0x4839C8", 3)
+      let jfit = base::jcc(r_out, r_globals, "0x83")
+      var rsz = ((bytes + 4095) & (-4096))
+      if rsz == 0 {
+        rsz = 4096
+      }
+      own_unmap(r_out, r_globals, src, es)
+      mmap(r_out, r_globals, r_12, rsz, "0x4022")
+      base::stg(r_out, r_globals, defs::RAX, base::rdisp(src, 0))
+      gen::own_bit(r_out, r_globals, "0xAF", src)
+      base::movi(r_out, r_globals, defs::RAX, mx)
+      base::stg(r_out, r_globals, defs::RAX, base::rdisp(src, 2))
+      base::patch_here(r_out, r_globals, jfit)
+      base::ldg(r_out, r_globals, defs::RAX, base::rdisp(src, 0))
+      base::stg(r_out, r_globals, defs::RAX, "RT_ARG1")
+      base::ldg(r_out, r_globals, defs::RAX, base::rdisp(src, 2))
+      if es == 8 {
+        base::eh(r_out, r_globals, "0x48C1E003", 4)
+      }
+      base::stg(r_out, r_globals, defs::RAX, "RT_ARG2")
+      gen::rtcall(r_out, r_globals, "RTE_CHAN_RECV_R")
+      base::stn(r_out, r_globals, defs::RAX, r)
+      let dl = base::rdisp(src, 1)
+      base::ldg(r_out, r_globals, defs::RAX, "RT_CLL")
+      if es == 8 {
+        base::eh(r_out, r_globals, "0x48C1E803", 4)
+      }
+      base::r15op(r_out, r_globals, "0x3B", defs::RAX, base::rdisp(src, 2))
+      base::trap_if(r_out, r_globals, r_12, "0x87", 74)
+      base::stg(r_out, r_globals, defs::RAX, dl)
+    }
+    if is_close {
+      gen::rtcall(r_out, r_globals, "RTE_CHAN_CLOSE")
+      base::stn(r_out, r_globals, defs::RAX, r)
+    }
+  }
+  return 0
+}
+
+# ffi_imp0(): input offset of the first import record
+fn ffi_imp0(r_image: region u8, r_globals: region i64) -> i64 {
+  var p
+  var j
+  let fo = r_globals[defs::G_FFIOFF]
+  let p0 = fo + 12
+  let nl = base::in16(r_image, fo + 6)
+  p = p0
+  j = 0
+  loop {
+    break if j == nl
+    p = p + (base::in16(r_image, p) + 2)
+    j = j + 1
+  }
+  return p
+}
+
+# ffi_fixed(): bytes before the symbol length in an import record (12 for RLFF v1, 14 for v2)
+fn ffi_fixed(r_globals: region i64) -> i64 {
+  var f = 12
+  if r_globals[defs::G_FFIV] == 2 {
+    f = 14
+  }
+  return f
+}
+
+# ffi_symlen(p): symbol length of the import record at `p`
+fn ffi_symlen(r_image: region u8, r_globals: region i64, p: i64) -> i64 {
+  return base::in16(r_image, (p + ffi_fixed(r_globals)) - 2)
+}
+
+# ffi_symat(p): input offset of the symbol name of the import record at `p`
+fn ffi_symat(r_globals: region i64, p: i64) -> i64 {
+  return p + ffi_fixed(r_globals)
+}
+
+# ffi_next(p): input offset of the import record after the one at `p`
+fn ffi_next(r_image: region u8, r_globals: region i64, p: i64) -> i64 {
+  let sl = ffi_symlen(r_image, r_globals, p)
+  return (p + ffi_fixed(r_globals)) + sl
+}
+
+# ffi_rec(k): input offset of import record `k`
+fn ffi_rec(r_image: region u8, r_globals: region i64, k: i64) -> i64 {
+  var p
+  var j
+  p = ffi_imp0(r_image, r_globals)
+  j = 0
+  loop {
+    break if j == k
+    p = ffi_next(r_image, r_globals, p)
+    j = j + 1
+  }
+  return p
+}
+
+# ffi_arity(rec), ffi_ret(rec), ffi_kind(rec, i): fields of an import record
+fn ffi_arity(r_image: region u8, rec: i64) -> i64 {
+  return base::in8(r_image, rec + 2)
+}
+
+fn ffi_ret(r_image: region u8, p0: i64) -> i64 {
+  return base::in8(r_image, p0 + 3)
+}
+
+fn ffi_kind(r_image: region u8, p0: i64, p1: i64) -> i64 {
+  return base::in8(r_image, (p0 + 4) + p1)
+}
+
+# ldb(reg, raw): mov reg, [rbp+disp] for any register (REX.R for r8..r15)
+fn ldb(r_out: region u8, r_globals: region i64, reg: i64, raw: i64) -> i64 {
+  let d = base::nd(raw)
+  let rex = ((reg >> 3) << 2) | "0x48"
+  let m = ((reg & 7) << 3) | "0x85"
+  base::e1(r_out, r_globals, rex)
+  base::e1(r_out, r_globals, "0x8B")
+  base::e1(r_out, r_globals, m)
+  base::e4(r_out, r_globals, d)
+  return 0
+}
+
+# ffi_arg(kind, raw): pass one FfiCall argument (f64 in the next xmm, other kinds in the next SysV GPR)
+fn ffi_arg(r_out: region u8, r_globals: region i64, kind: i64, raw: i64) -> i64 {
+  if kind == 1 {
+    let fp = r_globals[G_FFP]
+    base::ldn(r_out, r_globals, defs::RAX, raw)
+    base::eh(r_out, r_globals, "0x66480F6E", 4)
+    base::e1(r_out, r_globals, (fp << 3) | "0xC0")
+    r_globals[G_FFP] = fp + 1
+  } else {
+    let ip = r_globals[G_FIP]
+    ldb(r_out, r_globals, i64(d0[ip + K_SYSV.off]), raw)
+    r_globals[G_FIP] = ip + 1
+  }
+  return 0
+}
+
+# ffi_copy(src, n): append `n` input bytes from offset `src`
+fn ffi_copy(r_image: region u8, r_out: region u8, r_globals: region i64, src: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if i == n
+    base::e1(r_out, r_globals, base::in8(r_image, src + i))
+    i = i + 1
+  }
+  return 0
+}
+
+# ffi_bcommon(slot): check_bounds of check_ffi_buf: rdi = off, rsi = len; leaves rcx = base, rdx = region len,
+# r11 = off + len. Traps with 71 on a negative or overflowing range, or a range past the region end.
+fn ffi_bcommon(r_out: region u8, r_globals: region i64, r_12: region i64, slot: i64) -> i64 {
+  base::eh(r_out, r_globals, "0x4885FF", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x88", 71)
+  base::eh(r_out, r_globals, "0x4885F6", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x88", 71)
+  base::ldg(r_out, r_globals, defs::RCX, base::rdisp(slot, 0))
+  base::ldg(r_out, r_globals, defs::RDX, base::rdisp(slot, 1))
+  base::eh(r_out, r_globals, "0x4989FB", 3)
+  base::eh(r_out, r_globals, "0x4901F3", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x82", 71)
+  base::eh(r_out, r_globals, "0x4939D3", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x87", 71)
+  return 0
+}
+
+# ffi_bnul(slot): FfiBuf ptr_nul: len >= 1, region[off + len - 1] == 0, no interior NUL; result rax = base + off
+fn ffi_bnul(r_out: region u8, r_globals: region i64, r_12: region i64, slot: i64) -> i64 {
+  ffi_bcommon(r_out, r_globals, r_12, slot)
+  base::eh(r_out, r_globals, "0x4885F6", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x84", 71)
+  base::eh(r_out, r_globals, "0x4889CA", 3)
+  base::eh(r_out, r_globals, "0x4801FA", 3)
+  base::eh(r_out, r_globals, "0x4C8D5EFF", 4)
+  base::eh(r_out, r_globals, "0x42803C1A00", 5)
+  base::trap_if(r_out, r_globals, r_12, "0x85", 71)
+  base::eh(r_out, r_globals, "0x31C9", 2)
+  let top = base::pos(r_globals)
+  base::eh(r_out, r_globals, "0x4C39D9", 3)
+  let jae = base::jcc(r_out, r_globals, "0x83")
+  base::eh(r_out, r_globals, "0x803C0A00", 4)
+  base::trap_if(r_out, r_globals, r_12, "0x84", 71)
+  base::eh(r_out, r_globals, "0x48FFC1", 3)
+  base::patch(r_out, base::jmp(r_out, r_globals), top)
+  base::patch_here(r_out, r_globals, jae)
+  base::eh(r_out, r_globals, "0x4889D0", 3)
+  return 0
+}
+
+# ffi_bptr(slot, elem): FfiBuf ptr_ro / ptr_mut: C NULL sentinel (off -1, len 0), bounds, base + off * elem;
+# a zero base gives the runtime scratch address (never NULL)
+fn ffi_bptr(r_out: region u8, r_globals: region i64, r_12: region i64, slot: i64, elem: i64) -> i64 {
+  base::eh(r_out, r_globals, "0x4883FFFF", 4)
+  let jnn = base::jcc(r_out, r_globals, "0x85")
+  base::eh(r_out, r_globals, "0x4885F6", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x85", 71)
+  base::eh(r_out, r_globals, "0x31C0", 2)
+  let jd1 = base::jmp(r_out, r_globals)
+  base::patch_here(r_out, r_globals, jnn)
+  ffi_bcommon(r_out, r_globals, r_12, slot)
+  base::eh(r_out, r_globals, "0x4885C9", 3)
+  let jh = base::jcc(r_out, r_globals, "0x85")
+  base::r15op(r_out, r_globals, "0x8D", defs::RAX, defs::RT_SCRATCH)
+  let jd2 = base::jmp(r_out, r_globals)
+  base::patch_here(r_out, r_globals, jh)
+  if elem == 8 {
+    base::eh(r_out, r_globals, "0x48C1E703", 4)
+  }
+  base::eh(r_out, r_globals, "0x4889C8", 3)
+  base::eh(r_out, r_globals, "0x4801F8", 3)
+  base::patch_here(r_out, r_globals, jd1)
+  base::patch_here(r_out, r_globals, jd2)
+  return 0
+}
+
+# g_ffibuf(i, r): FfiBuf node `i` -> node value `r` = slice address
+fn g_ffibuf(r_image: region u8, r_out: region u8, r_globals: region i64, r_regdecl: region i64, r_12: region i64, i: i64, r: i64) -> i64 {
+  let ia = base::na(r_image, r_globals, i)
+  let ib = base::nb(r_image, r_globals, i)
+  let slot = ia & "0xFFFF"
+  let mode = ia >> 16
+  let offr = ib & "0xFFFF"
+  let lenr = ib >> 16
+  base::ldn(r_out, r_globals, defs::RDI, offr)
+  base::ldn(r_out, r_globals, defs::RSI, lenr)
+  let el = base::res(r_regdecl, slot)
+  if mode == 1 {
+    ffi_bnul(r_out, r_globals, r_12, slot)
+  } else {
+    ffi_bptr(r_out, r_globals, r_12, slot, el)
+  }
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}
+
+# ffi_pad(n): append zero bytes up to a multiple of `n` (cg::pad is declared later)
+fn ffi_pad(r_out: region u8, r_globals: region i64, n: i64) -> i64 {
+  var p
+  loop {
+    p = base::pos(r_globals)
+    break if (p % n) == 0
+    base::e1(r_out, r_globals, 0)
+  }
+  return 0
+}
+
+# ffi_emit(ro): RLFF metadata after the constant data at `ro`: the PT_INTERP string, .dynstr (SONAMEs then
+# symbols), .dynsym, DT_HASH (one bucket, every chain empty), .rela.dyn (one R_X86_64_GLOB_DAT per import,
+# GOT slot i at G_GOTOFF + 8 i), then the page-aligned RW segment: .dynamic and the GOT
+fn ffi_emit(r_image: region u8, r_out: region u8, r_globals: region i64, ro: i64) -> i64 {
+  var p
+  var j
+  var ds
+  var sym0
+  var so
+  var dsym
+  var rela
+  var lo
+  var hash
+  var nl
+  var ni
+  var dsl
+  var dfile
+  var dsz
+  var gotoff
+  var r2e
+  var rsz
+  let fo = r_globals[defs::G_FFIOFF]
+  let o6 = fo + 6
+  nl = base::in16(r_image, o6)
+  let o8 = fo + 8
+  ni = base::in16(r_image, o8)
+  r_globals[G_INTERPOFF] = base::pos(r_globals)
+  gen::eblob(r_out, r_globals, "K_INTERP.off", "K_INTERP.len")
+  ffi_pad(r_out, r_globals, 8)
+  ds = base::pos(r_globals)
+  base::e1(r_out, r_globals, 0)
+  p = fo + 12
+  j = 0
+  loop {
+    break if j == nl
+    let ln = base::in16(r_image, p)
+    ffi_copy(r_image, r_out, r_globals, p + 2, ln)
+    base::e1(r_out, r_globals, 0)
+    p = p + (ln + 2)
+    j = j + 1
+  }
+  sym0 = base::pos(r_globals) - ds
+  p = ffi_imp0(r_image, r_globals)
+  j = 0
+  loop {
+    break if j == ni
+    let sl = ffi_symlen(r_image, r_globals, p)
+    ffi_copy(r_image, r_out, r_globals, ffi_symat(r_globals, p), sl)
+    base::e1(r_out, r_globals, 0)
+    p = ffi_next(r_image, r_globals, p)
+    j = j + 1
+  }
+  dsl = base::pos(r_globals) - ds
+  ffi_pad(r_out, r_globals, 8)
+  dsym = base::pos(r_globals)
+  base::e8(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 0)
+  so = sym0
+  p = ffi_imp0(r_image, r_globals)
+  j = 0
+  loop {
+    break if j == ni
+    let ys = ffi_symlen(r_image, r_globals, p)
+    base::e4(r_out, r_globals, so)
+    base::e4(r_out, r_globals, "0x12")
+    base::e8(r_out, r_globals, 0)
+    base::e8(r_out, r_globals, 0)
+    so = (so + ys) + 1
+    p = ffi_next(r_image, r_globals, p)
+    j = j + 1
+  }
+  ffi_pad(r_out, r_globals, 8)
+  hash = base::pos(r_globals)
+  base::e4(r_out, r_globals, 1)
+  let nch = ni + 1
+  base::e4(r_out, r_globals, nch)
+  base::e4(r_out, r_globals, 0)
+  j = 0
+  loop {
+    break if j == nch
+    base::e4(r_out, r_globals, 0)
+    j = j + 1
+  }
+  ffi_pad(r_out, r_globals, 8)
+  rela = base::pos(r_globals)
+  rsz = ni * 24
+  r2e = rela + rsz
+  dfile = (r2e + 4095) & (-4096)
+  dsz = (nl + 9) * 16
+  gotoff = dfile + dsz
+  j = 0
+  loop {
+    break if j == ni
+    base::e8(r_out, r_globals, (gotoff + (j * 8)) + defs::ELF_BASE)
+    base::e8(r_out, r_globals, ((j + 1) << 32) | 6)
+    base::e8(r_out, r_globals, 0)
+    j = j + 1
+  }
+  ffi_pad(r_out, r_globals, 4096)
+  # .dynamic: DT_NEEDED per SONAME (name offsets in .dynstr), then the fixed entries
+  p = fo + 12
+  lo = 1
+  j = 0
+  loop {
+    break if j == nl
+    let nn = base::in16(r_image, p)
+    base::e8(r_out, r_globals, 1)
+    base::e8(r_out, r_globals, lo)
+    lo = lo + nn
+    lo = lo + 1
+    p = p + (nn + 2)
+    j = j + 1
+  }
+  let hva = defs::ELF_BASE + hash
+  base::e8(r_out, r_globals, 4)
+  base::e8(r_out, r_globals, hva)
+  let sva = defs::ELF_BASE + ds
+  base::e8(r_out, r_globals, 5)
+  base::e8(r_out, r_globals, sva)
+  let yva = defs::ELF_BASE + dsym
+  base::e8(r_out, r_globals, 6)
+  base::e8(r_out, r_globals, yva)
+  base::e8(r_out, r_globals, 10)
+  base::e8(r_out, r_globals, dsl)
+  base::e8(r_out, r_globals, 11)
+  base::e8(r_out, r_globals, 24)
+  let rva = defs::ELF_BASE + rela
+  base::e8(r_out, r_globals, 7)
+  base::e8(r_out, r_globals, rva)
+  base::e8(r_out, r_globals, 8)
+  base::e8(r_out, r_globals, rsz)
+  base::e8(r_out, r_globals, 9)
+  base::e8(r_out, r_globals, 24)
+  base::e8(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 0)
+  j = 0
+  loop {
+    break if j == ni
+    base::e8(r_out, r_globals, 0)
+    j = j + 1
+  }
+  let rwe = gotoff + (ni * 8)
+  r_globals[G_DYNOFF] = dfile
+  r_globals[G_DYNSZ] = dsz
+  r_globals[defs::G_GOTOFF] = gotoff
+  r_globals[G_R2END] = r2e
+  r_globals[G_RWEND] = rwe
+  return 0
+}
+
+# ffi_phdr(i, tfa, off, filesz): program header `i` (vaddr = ELF_BASE + off); tfa = type | flags << 32 | align << 40
+fn ffi_phdr(r_out: region u8, i: i64, tfa: i64, off: i64, filesz: i64) -> i64 {
+  let at = (i * 56) + 64
+  base::w8at(r_out, at, tfa & "0xFFFFFFFFFF")
+  base::w8at(r_out, at + 8, off)
+  let va = defs::ELF_BASE + off
+  base::w8at(r_out, at + 16, va)
+  base::w8at(r_out, at + 24, va)
+  base::w8at(r_out, at + 32, filesz)
+  base::w8at(r_out, at + 40, filesz)
+  let al = tfa >> 40
+  base::w8at(r_out, at + 48, al)
+  return 0
+}
+
+# hdr_dyn(code_end, ro): the ELF header and seven program headers of a dynamic image: PT_PHDR, PT_INTERP,
+# PT_LOAD (headers and code), PT_LOAD (constant data, RLFF metadata), PT_LOAD (RW: .dynamic and GOT),
+# PT_DYNAMIC, PT_GNU_STACK (non-executable stack)
+fn hdr_dyn(r_out: region u8, r_globals: region i64, code_end: i64, ro: i64) -> i64 {
+  let ip = r_globals[G_INTERPOFF]
+  let dofs = r_globals[G_DYNOFF]
+  let dsz = r_globals[G_DYNSZ]
+  let r2e = r_globals[G_R2END]
+  let rwe = r_globals[G_RWEND]
+  let entry = defs::ELF_BASE + r_globals[defs::G_CODESTART]
+  base::w8at(r_out, 0, "0x00010102464C457F")
+  base::w8at(r_out, 8, 0)
+  base::w8at(r_out, 16, "0x00000001003E0002")
+  base::w8at(r_out, 24, entry)
+  base::w8at(r_out, 32, 64)
+  base::w8at(r_out, 40, 0)
+  base::w8at(r_out, 48, "0x0038004000000000")
+  base::w8at(r_out, 56, "0x400007")
+  let rlen = r2e - ro
+  let rwlen = rwe - dofs
+  ffi_phdr(r_out, 0, "0x80400000006", 64, 392)
+  ffi_phdr(r_out, 1, "0x10400000003", ip, 28)
+  ffi_phdr(r_out, 2, "0x10000500000001", 0, code_end)
+  ffi_phdr(r_out, 3, "0x10000400000001", ro, rlen)
+  ffi_phdr(r_out, 4, "0x10000600000001", dofs, rwlen)
+  ffi_phdr(r_out, 5, "0x80600000002", dofs, dsz)
+  ffi_phdr(r_out, 6, "0x10066474e551", 0, 0)
+  return 0
+}
+
+# g_ffi_call(i, r): FfiCall node `i` -> node value `r` (i64 result, f64 bits from xmm0, or 0 for void).
+# Arguments 0..2 come from the node, 3..5 from the CallArg before it (G_PCA). The C stack is aligned
+# to 16 bytes around the call (the old rsp is saved on the stack), al = number of xmm arguments.
+fn g_ffi_call(r_image: region u8, r_out: region u8, r_globals: region i64, r_11: region i64, i: i64, r: i64) -> i64 {
+  var s
+  let na = base::na(r_image, r_globals, i)
+  let nb = base::nb(r_image, r_globals, i)
+  let fid = na & "0xFFFF"
+  let a0 = na >> 16
+  let a1 = nb & "0xFFFF"
+  let a2 = nb >> 16
+  r_globals[G_FA0] = a0
+  r_globals[G_FA1] = a1
+  r_globals[G_FA2] = a2
+  r_globals["G_FA3"] = -1
+  r_globals["G_FA4"] = -1
+  r_globals["G_FA5"] = -1
+  let pca = r_globals[defs::G_PCA]
+  if (-1) < pca {
+    let ca = base::na(r_image, r_globals, pca)
+    let cb = base::nb(r_image, r_globals, pca)
+    let c3 = ca & "0xFFFF"
+    let c4 = ca >> 16
+    let c5 = cb & "0xFFFF"
+    r_globals[G_FA3] = c3
+    r_globals[G_FA4] = c4
+    r_globals[G_FA5] = c5
+    r_globals[defs::G_PCA] = -1
+  }
+  let rec = ffi_rec(r_image, r_globals, fid)
+  let ar = ffi_arity(r_image, rec)
+  let rt = ffi_ret(r_image, rec)
+  r_globals[G_FIP] = 0
+  r_globals[G_FFP] = 0
+  s = 0
+  loop {
+    break if s == 6
+    if s < ar {
+      let kind = ffi_kind(r_image, rec, s)
+      ffi_arg(r_out, r_globals, kind, r_globals["G_FA0" + s])
+    }
+    s = s + 1
+  }
+  base::movi(r_out, r_globals, defs::RAX, r_globals[G_FFP])
+  base::eh(r_out, r_globals, "0x4989E3", 3)
+  base::eh(r_out, r_globals, "0x4883E4F0", 4)
+  base::eh(r_out, r_globals, "0x4883EC08", 4)
+  base::eh(r_out, r_globals, "0x4153", 2)
+  base::eh(r_out, r_globals, "0xFF15", 2)
+  let at = base::pos(r_globals)
+  base::e4(r_out, r_globals, 0)
+  let ng = r_globals[defs::G_NGOT]
+  let gi = ng * 2
+  let gneed = gi + 2
+  let glen = len(r_11)
+  if glen < gneed {
+    grow(r_11, gneed - glen)
+  }
+  r_11[gi] = at
+  r_11[gi + 1] = fid
+  r_globals[defs::G_NGOT] = ng + 1
+  base::eh(r_out, r_globals, "0x5C", 1)
+  if rt == 2 {
+    base::eh(r_out, r_globals, "0x66480F7EC0", 5)
+  }
+  if rt == 0 {
+    base::eh(r_out, r_globals, "0x31C0", 2)
+  }
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}
+
+# g_ffi(i, r, op): FfiBuf (0x91) or FfiCall (0x92)
+fn g_ffi(r_image: region u8, r_out: region u8, r_globals: region i64, r_regdecl: region i64, r_11: region i64, r_12: region i64, i: i64, r: i64, op: i64) -> i64 {
+  if op == "0x91" {
+    g_ffibuf(r_image, r_out, r_globals, r_regdecl, r_12, i, r)
+  } else {
+    g_ffi_call(r_image, r_out, r_globals, r_11, i, r)
+  }
+  return 0
+}
+
+# mmap(size, flags): emit an anonymous read/write mmap of `size` bytes; result in rax, trap 74
+fn mmap(r_out: region u8, r_globals: region i64, r_12: region i64, size: i64, flags: i64) -> i64 {
+  base::eh(r_out, r_globals, "0x31FF", 2)
+  base::movi(r_out, r_globals, defs::RSI, size)
+  base::eh(r_out, r_globals, "0xBA03000000", 5)
+  base::eh(r_out, r_globals, "0x49C7C2", 3)
+  base::e4(r_out, r_globals, flags)
+  base::eh(r_out, r_globals, "0x49C7C0FFFFFFFF", 7)
+  base::eh(r_out, r_globals, "0x4531C9", 3)
+  base::eh(r_out, r_globals, "0xB809000000", 5)
+  base::eh(r_out, r_globals, "0x0F05", 2)
+  base::eh(r_out, r_globals, "0x483D00F0FFFF", 6)
+  base::trap_if(r_out, r_globals, r_12, "0x87", 74)
+  return 0
+}

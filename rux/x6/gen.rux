@@ -1,0 +1,1154 @@
+# rux/x6/gen.rux: the node code generators and the syscall runtime routines of the x86_64 backend.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use x6.defs
+use x6.base
+
+const RTE_ACCEPT = 2838
+const RTE_BIND = 2279
+const RTE_CLOCK = 1596
+const RTE_CLOSE = 1058
+const RTE_CONNECT = 2394
+const RTE_EPOLL_CREATE = 3462
+const RTE_EPOLL_CTL = 3562
+const RTE_EPOLL_WAIT = 3797
+const RTE_GETSOCKNAME = 2694
+const RTE_LISTEN = 2630
+const RTE_OPENAT = 690
+const RTE_READ = 263
+const RTE_RECVFROM = 3149
+const RTE_SENDTO = 3136
+const RTE_SETSOCKOPT = 2115
+const RTE_SOCKET = 1933
+const RTE_STAT = 1219
+const RTE_WRITE = 463
+
+data d0 {
+}
+
+# g_bin(i, r): two-operand integer and mask operations
+fn g_bin(r_image: region u8, r_out: region u8, r_globals: region i64, r_err: region u8, r_12: region i64, i: i64, r: i64) -> i64 {
+  var op
+  var done = 0
+  op = base::nop(r_image, r_globals, i)
+  let e = base::nelem(r_image, r_globals, i)
+  let is_u8 = e == 5
+  let a = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  base::ldn(r_out, r_globals, defs::RAX, a)
+  if op == opcode::MASKNOT {
+    base::eh(r_out, r_globals, "0x83F001", 3)
+    done = 1
+  } else {
+    base::ldn(r_out, r_globals, defs::RCX, b)
+  }
+  # f64 operands (the result or the first operand is f64): addsd, subsd, mulsd, divsd on the bits in
+  # RAX and RCX; the integer chain below then sees op 127 and does nothing. Other f64 operations stop.
+  let f_a = base::nelem(r_image, r_globals, r_globals[defs::G_FSTART] + a) == 1
+  if f_a || (e == 1) {
+    let fo_add = op == opcode::ADD
+    let fo_sub = op == opcode::SUB
+    let fo_mul = op == opcode::MUL
+    let fo_div = op == opcode::DIV
+    let fo_1 = fo_add || fo_sub
+    let fo_any = fo_1 || (fo_mul || fo_div)
+    if fo_any {
+      base::eh(r_out, r_globals, "0x66480F6EC0", 5)
+      base::eh(r_out, r_globals, "0x66480F6EC9", 5)
+      if fo_add {
+        base::eh(r_out, r_globals, "0xF20F58C1", 4)
+      }
+      if fo_sub {
+        base::eh(r_out, r_globals, "0xF20F5CC1", 4)
+      }
+      if fo_mul {
+        base::eh(r_out, r_globals, "0xF20F59C1", 4)
+      }
+      if fo_div {
+        base::eh(r_out, r_globals, "0xF20F5EC1", 4)
+      }
+      base::eh(r_out, r_globals, "0x66480F7EC0", 5)
+      op = 127
+      done = 1
+    }
+    # f64 compares give a 0/1 mask like the integer ones (movq xmm0, rax; movq xmm1, rcx; ucomisd).
+    # NaN compares false: a > b is "above" for ucomisd a,b; a < b is "above" for ucomisd b,a; a == b
+    # needs ZF=1 and PF=0 (unordered sets ZF=1 and PF=1).
+    let fo_gt = op == opcode::CMPGT
+    let fo_lt = op == opcode::CMPLT
+    let fo_eq = op == opcode::CMPEQ
+    let fo_cmp = (fo_gt || fo_lt) || fo_eq
+    if fo_cmp {
+      base::eh(r_out, r_globals, "0x66480F6EC0", 5)
+      base::eh(r_out, r_globals, "0x66480F6EC9", 5)
+      if fo_gt {
+        base::eh(r_out, r_globals, "0x660F2EC1", 4)
+        base::eh(r_out, r_globals, "0x0F97C0", 3)
+      }
+      if fo_lt {
+        base::eh(r_out, r_globals, "0x660F2EC8", 4)
+        base::eh(r_out, r_globals, "0x0F97C0", 3)
+      }
+      if fo_eq {
+        base::eh(r_out, r_globals, "0x660F2EC1", 4)
+        base::eh(r_out, r_globals, "0x0F94C0", 3)
+        base::eh(r_out, r_globals, "0x0F9BC1", 3)
+        base::eh(r_out, r_globals, "0x20C8", 2)
+      }
+      base::eh(r_out, r_globals, "0x0FB6C0", 3)
+      op = 127
+      done = 1
+    }
+    if !(fo_any || fo_cmp) {
+      base::unsupported(r_globals, r_err, op, i)
+    }
+  }
+  if op == opcode::ADD {
+    base::eh(r_out, r_globals, "0x4801C8", 3)
+    done = 1
+  }
+  if op == opcode::SUB {
+    base::eh(r_out, r_globals, "0x4829C8", 3)
+    done = 1
+  }
+  if op == opcode::MUL {
+    base::eh(r_out, r_globals, "0x480FAFC1", 4)
+    done = 1
+  }
+  let is_and = op == opcode::BITAND
+  if is_and || (op == opcode::MASKAND) {
+    base::eh(r_out, r_globals, "0x4821C8", 3)
+    done = 1
+  }
+  let is_or = op == opcode::BITOR
+  if is_or || (op == opcode::MASKOR) {
+    base::eh(r_out, r_globals, "0x4809C8", 3)
+    done = 1
+  }
+  if op == opcode::BITXOR {
+    base::eh(r_out, r_globals, "0x4831C8", 3)
+    done = 1
+  }
+  let is_shl = op == opcode::SHL
+  let is_shru = op == opcode::SHRU
+  let is_shrs = op == opcode::SHRS
+  if (is_shl || is_shru) || is_shrs {
+    if is_u8 {
+      base::eh(r_out, r_globals, "0x83E107", 3)
+    } else {
+      base::eh(r_out, r_globals, "0x83E13F", 3)
+    }
+    if is_shl {
+      base::eh(r_out, r_globals, "0x48D3E0", 3)
+    }
+    if is_shru {
+      base::eh(r_out, r_globals, "0x48D3E8", 3)
+    }
+    if is_shrs {
+      if is_u8 {
+        base::eh(r_out, r_globals, "0x480FBEC0", 4)
+      }
+      base::eh(r_out, r_globals, "0x48D3F8", 3)
+    }
+    done = 1
+  }
+  let is_div = op == opcode::DIV
+  let is_rem = op == opcode::REM
+  if is_div || is_rem {
+    base::eh(r_out, r_globals, "0x4885C9", 3)
+    base::trap_if(r_out, r_globals, r_12, "0x84", 72)
+    base::eh(r_out, r_globals, "0x4883F9FF", 4)
+    let skip = base::jcc(r_out, r_globals, "0x85")
+    base::movi(r_out, r_globals, defs::RDX, -9223372036854775808)
+    base::eh(r_out, r_globals, "0x4839D0", 3)
+    base::trap_if(r_out, r_globals, r_12, "0x84", 72)
+    base::patch_here(r_out, r_globals, skip)
+    base::eh(r_out, r_globals, "0x4899", 2)
+    base::eh(r_out, r_globals, "0x48F7F9", 3)
+    if is_rem {
+      base::eh(r_out, r_globals, "0x4889D0", 3)
+    }
+    done = 1
+  }
+  var cc = 0
+  if op == opcode::CMPGT {
+    cc = "0x9F"
+  }
+  if op == opcode::CMPLT {
+    cc = "0x9C"
+  }
+  if op == opcode::CMPEQ {
+    cc = "0x94"
+  }
+  if op == opcode::CMPLTU {
+    cc = "0x92"
+  }
+  if 0 < cc {
+    base::eh(r_out, r_globals, "0x4839C8", 3)
+    base::e1(r_out, r_globals, "0x0F")
+    base::e1(r_out, r_globals, cc)
+    base::e1(r_out, r_globals, "0xC0")
+    base::eh(r_out, r_globals, "0x0FB6C0", 3)
+    done = 1
+  }
+  if done == 0 {
+    base::unsupported(r_globals, r_err, op, i)
+  }
+  if is_u8 && (done == 1) {
+    base::eh(r_out, r_globals, "0x0FB6C0", 3)
+  }
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}
+
+# g_cast(i, r): conversions between i64, u8 and mask values
+fn g_roundf32(r_image: region u8, r_out: region u8, r_globals: region i64, i: i64, r: i64) -> i64 {
+  base::ldn(r_out, r_globals, defs::RAX, base::na(r_image, r_globals, i))
+  base::eh(r_out, r_globals, "0x66480F6EC0", 5)
+  base::eh(r_out, r_globals, "0xF20F5AC0", 4)
+  base::eh(r_out, r_globals, "0xF30F5AC0", 4)
+  base::eh(r_out, r_globals, "0x66480F7EC0", 5)
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}
+
+fn g_cast(r_image: region u8, r_out: region u8, r_globals: region i64, r_err: region u8, r_12: region i64, i: i64, r: i64) -> i64 {
+  var se
+  var de
+  var ok = 0
+  let a = base::na(r_image, r_globals, i)
+  let src = r_globals[defs::G_FSTART] + a
+  se = base::nelem(r_image, r_globals, src)
+  de = base::nelem(r_image, r_globals, i)
+  base::ldn(r_out, r_globals, defs::RAX, a)
+  if se == de {
+    ok = 1
+  }
+  let de_u8 = de == 5
+  let de_i64 = de == 2
+  let de_mask = de == 3
+  let se_u8 = se == 5
+  let se_i64 = se == 2
+  let se_mask = se == 3
+  if se_i64 && de_u8 {
+    base::eh(r_out, r_globals, "0x0FB6C0", 3)
+    ok = 1
+  }
+  let from_small = se_u8 || se_mask
+  if from_small && (de_i64 || de_u8) {
+    ok = 1
+  }
+  if (se_i64 || se_u8) && de_mask {
+    base::eh(r_out, r_globals, "0x4885C0", 3)
+    base::eh(r_out, r_globals, "0x0F95C0", 3)
+    base::eh(r_out, r_globals, "0x0FB6C0", 3)
+    ok = 1
+  }
+  # i64 -> f64: cvtsi2sd xmm0, rax; movq rax, xmm0 (the result stays in its bits)
+  if se_i64 && (de == 1) {
+    base::eh(r_out, r_globals, "0xF2480F2AC0", 5)
+    base::eh(r_out, r_globals, "0x66480F7EC0", 5)
+    ok = 1
+  }
+  # f64 -> i64: the oracle traps with exit 73 on NaN and on values outside [-2^63, 2^63); otherwise the
+  # result is the value truncated toward zero (cvttsd2si rax, xmm0). Bounds are the bits of -2^63 and 2^63.
+  let se_f64 = se == 1
+  if se_f64 && de_i64 {
+    base::eh(r_out, r_globals, "0x66480F6EC0", 5)
+    base::movi(r_out, r_globals, defs::RCX, -4332462841530417152)
+    base::eh(r_out, r_globals, "0x66480F6EC9", 5)
+    base::eh(r_out, r_globals, "0x660F2EC1", 4)
+    base::trap_if(r_out, r_globals, r_12, "0x82", 73)
+    base::movi(r_out, r_globals, defs::RCX, 4890909195324358656)
+    base::eh(r_out, r_globals, "0x66480F6EC9", 5)
+    base::eh(r_out, r_globals, "0x660F2EC8", 4)
+    base::trap_if(r_out, r_globals, r_12, "0x86", 73)
+    base::eh(r_out, r_globals, "0xF2480F2CC0", 5)
+    ok = 1
+  }
+  # f64 -> u8: cvttsd2si gives the truncated value. NaN and values beyond the int64 range give 0x8000...,
+  # and negative truncations give a negative value; all of these are above 255 as unsigned, so exit 73 is
+  # taken when rax > 255 (cmp rax, 255; ja). Values 0..255 are kept.
+  if se_f64 && de_u8 {
+    base::eh(r_out, r_globals, "0x66480F6EC0", 5)
+    base::eh(r_out, r_globals, "0xF2480F2CC0", 5)
+    base::eh(r_out, r_globals, "0x483DFF000000", 6)
+    base::trap_if(r_out, r_globals, r_12, "0x87", 73)
+    ok = 1
+  }
+  if ok == 0 {
+    base::unsupported(r_globals, r_err, opcode::CAST, i)
+  }
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}
+
+# g_rnew(i): RegionNew slot, length: check min..max, zero the new contents
+fn g_rnew(r_image: region u8, r_out: region u8, r_globals: region i64, r_regdecl: region i64, r_12: region i64, i: i64) -> i64 {
+  var slot = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  let mn = base::rd(r_regdecl, slot, 3)
+  let mx = base::rd(r_regdecl, slot, 4)
+  let es = base::res(r_regdecl, slot)
+  base::ldn(r_out, r_globals, defs::RAX, b)
+  base::movi(r_out, r_globals, defs::RCX, mn)
+  base::eh(r_out, r_globals, "0x4839C8", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x8C", 74)
+  base::movi(r_out, r_globals, defs::RCX, mx)
+  base::eh(r_out, r_globals, "0x4839C8", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x8F", 74)
+  base::r15op(r_out, r_globals, "0x3B", defs::RAX, base::rdisp(slot, 2))
+  base::trap_if(r_out, r_globals, r_12, "0x8F", 74)
+  base::stg(r_out, r_globals, defs::RAX, base::rdisp(slot, 1))
+  base::ldg(r_out, r_globals, defs::RDI, base::rdisp(slot, 0))
+  base::eh(r_out, r_globals, "0x4889C1", 3)
+  if es == 8 {
+    base::eh(r_out, r_globals, "0x48C1E103", 4)
+  }
+  base::eh(r_out, r_globals, "0x31C0", 2)
+  base::eh(r_out, r_globals, "0xF3AA", 2)
+  return 0
+}
+
+# g_rgrow(i, r): RegionGrow slot, added length: returns the new length
+fn g_rgrow(r_image: region u8, r_out: region u8, r_globals: region i64, r_regdecl: region i64, r_12: region i64, i: i64, r: i64) -> i64 {
+  var slot = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  let mx = base::rd(r_regdecl, slot, 4)
+  let es = base::res(r_regdecl, slot)
+  let dl = base::rdisp(slot, 1)
+  let db = base::rdisp(slot, 0)
+  base::ldn(r_out, r_globals, defs::RAX, b)
+  base::eh(r_out, r_globals, "0x4885C0", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x88", 74)
+  base::ldg(r_out, r_globals, defs::RCX, dl)
+  base::eh(r_out, r_globals, "0x4889CA", 3)
+  base::eh(r_out, r_globals, "0x4801C2", 3)
+  base::movi(r_out, r_globals, defs::RSI, mx)
+  base::eh(r_out, r_globals, "0x4839F2", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x87", 74)
+  base::r15op(r_out, r_globals, "0x3B", defs::RDX, base::rdisp(slot, 2))
+  base::trap_if(r_out, r_globals, r_12, "0x87", 74)
+  base::stg(r_out, r_globals, defs::RDX, dl)
+  base::stn(r_out, r_globals, defs::RDX, r)
+  base::ldg(r_out, r_globals, defs::RDI, db)
+  if es == 8 {
+    base::eh(r_out, r_globals, "0x48C1E103", 4)
+    base::eh(r_out, r_globals, "0x48C1E003", 4)
+  }
+  base::eh(r_out, r_globals, "0x4801CF", 3)
+  base::eh(r_out, r_globals, "0x4889C1", 3)
+  base::eh(r_out, r_globals, "0x31C0", 2)
+  base::eh(r_out, r_globals, "0xF3AA", 2)
+  return 0
+}
+
+# g_rload(i, r): RegionLoad slot, index
+fn g_rload(r_image: region u8, r_out: region u8, r_globals: region i64, r_regdecl: region i64, r_12: region i64, i: i64, r: i64) -> i64 {
+  var slot = base::na(r_image, r_globals, i)
+  base::ldn(r_out, r_globals, defs::RAX, base::nb(r_image, r_globals, i))
+  base::r15op(r_out, r_globals, "0x3B", defs::RAX, base::rdisp(slot, 1))
+  base::trap_if(r_out, r_globals, r_12, "0x83", 71)
+  base::ldg(r_out, r_globals, defs::RCX, base::rdisp(slot, 0))
+  if base::res(r_regdecl, slot) == 8 {
+    base::eh(r_out, r_globals, "0x488B04C1", 4)
+  } else {
+    base::eh(r_out, r_globals, "0x0FB60401", 4)
+  }
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}
+
+# g_rstore(i): RegionStore slot, index | value << 16
+fn g_rstore(r_image: region u8, r_out: region u8, r_globals: region i64, r_regdecl: region i64, r_12: region i64, i: i64) -> i64 {
+  var slot = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  let ix = b & "0xFFFF"
+  let vl = b >> 16
+  base::ldn(r_out, r_globals, defs::RAX, ix)
+  base::ldn(r_out, r_globals, defs::RDX, vl)
+  base::r15op(r_out, r_globals, "0x3B", defs::RAX, base::rdisp(slot, 1))
+  base::trap_if(r_out, r_globals, r_12, "0x83", 71)
+  base::ldg(r_out, r_globals, defs::RCX, base::rdisp(slot, 0))
+  if base::res(r_regdecl, slot) == 8 {
+    base::eh(r_out, r_globals, "0x488914C1", 4)
+  } else {
+    base::eh(r_out, r_globals, "0x881401", 3)
+  }
+  return 0
+}
+
+# g_rw(i, r, w): SysRead (w = 0) or SysWrite (w = 1) fd, slot, offset, length
+fn g_rw(r_image: region u8, r_out: region u8, r_globals: region i64, r_12: region i64, i: i64, r: i64, p2: i64) -> i64 {
+  var slot
+  var p1_x
+  var p2_x
+  var p3
+  let a = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  let fdn = a & "0xFFFF"
+  slot = a >> 16
+  let offn = b & "0xFFFF"
+  let lenn = b >> 16
+  base::ldn(r_out, r_globals, defs::RAX, offn)
+  base::ldn(r_out, r_globals, defs::RDX, lenn)
+  base::slice_chk(r_out, r_globals, r_12, slot)
+  base::ldn(r_out, r_globals, defs::RDI, fdn)
+  base::eh(r_out, r_globals, "0x4885FF", 3)
+  p2_x = -1
+  p3 = -1
+  let w = p2 == 1
+  if w {
+    p1_x = base::jcc(r_out, r_globals, "0x8E")
+  } else {
+    p1_x = base::jcc(r_out, r_globals, "0x88")
+    base::eh(r_out, r_globals, "0x4883FF01", 4)
+    p2_x = base::jcc(r_out, r_globals, "0x84")
+    base::eh(r_out, r_globals, "0x4883FF02", 4)
+    p3 = base::jcc(r_out, r_globals, "0x84")
+  }
+  base::ldg(r_out, r_globals, defs::RSI, base::rdisp(slot, 0))
+  base::eh(r_out, r_globals, "0x4801C6", 3)
+  if w {
+    base::eh(r_out, r_globals, "0xB801000000", 5)
+  } else {
+    base::eh(r_out, r_globals, "0x31C0", 2)
+  }
+  base::eh(r_out, r_globals, "0x0F05", 2)
+  let pd = base::jmp(r_out, r_globals)
+  base::patch_here(r_out, r_globals, p1_x)
+  if (-1) < p2_x {
+    base::patch_here(r_out, r_globals, p2_x)
+    base::patch_here(r_out, r_globals, p3)
+  }
+  base::movi(r_out, r_globals, defs::RAX, -9)
+  base::patch_here(r_out, r_globals, pd)
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}
+
+# g_argv(i, r): SysArgv index, slot, offset, max length (argv[0] is skipped)
+fn g_argv(r_image: region u8, r_out: region u8, r_globals: region i64, r_12: region i64, i: i64, r: i64) -> i64 {
+  var slot
+  var top
+  let a = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  let idxn = a & "0xFFFF"
+  slot = a >> 16
+  let offn = b & "0xFFFF"
+  let lenn = b >> 16
+  base::ldn(r_out, r_globals, defs::RAX, offn)
+  base::ldn(r_out, r_globals, defs::RDX, lenn)
+  base::slice_chk(r_out, r_globals, r_12, slot)
+  base::ldn(r_out, r_globals, defs::RSI, idxn)
+  base::ldg(r_out, r_globals, defs::RDI, base::rdisp(slot, 0))
+  base::eh(r_out, r_globals, "0x4801C7", 3)
+  base::r15op(r_out, r_globals, "0x3B", defs::RSI, defs::RT_ARGC)
+  let pbad = base::jcc(r_out, r_globals, "0x83")
+  base::ldg(r_out, r_globals, defs::RCX, defs::RT_ARGV)
+  base::eh(r_out, r_globals, "0x488B34F1", 4)
+  base::eh(r_out, r_globals, "0x31C0", 2)
+  top = base::pos(r_globals)
+  base::eh(r_out, r_globals, "0x803C0600", 4)
+  let pe = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0x48FFC0", 3)
+  base::patch(r_out, base::jmp(r_out, r_globals), top)
+  base::patch_here(r_out, r_globals, pe)
+  base::eh(r_out, r_globals, "0x4839D0", 3)
+  let plong = base::jcc(r_out, r_globals, "0x87")
+  base::eh(r_out, r_globals, "0x4889C1", 3)
+  base::eh(r_out, r_globals, "0xF3A4", 2)
+  let pd1 = base::jmp(r_out, r_globals)
+  base::patch_here(r_out, r_globals, pbad)
+  base::movi(r_out, r_globals, defs::RAX, -22)
+  let pd2 = base::jmp(r_out, r_globals)
+  base::patch_here(r_out, r_globals, plong)
+  base::movi(r_out, r_globals, defs::RAX, -34)
+  base::patch_here(r_out, r_globals, pd1)
+  base::patch_here(r_out, r_globals, pd2)
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}
+
+# g_exit(i): SysExit code, clamped to 0..63
+fn g_exit(r_image: region u8, r_out: region u8, r_globals: region i64, r_12: region i64, i: i64) -> i64 {
+  base::ldn(r_out, r_globals, defs::RDI, base::na(r_image, r_globals, i))
+  base::eh(r_out, r_globals, "0x31C0", 2)
+  base::eh(r_out, r_globals, "0x4885FF", 3)
+  base::eh(r_out, r_globals, "0x480F4EF8", 4)
+  base::eh(r_out, r_globals, "0xB83F000000", 5)
+  base::eh(r_out, r_globals, "0x4839C7", 3)
+  base::eh(r_out, r_globals, "0x480F4FF8", 4)
+  if r_globals[defs::G_PE] == 1 {
+    base::eh(r_out, r_globals, "0x4889F9", 3)
+    base::win_call(r_out, r_globals, r_12, 0)
+  } else {
+    base::eh(r_out, r_globals, "0xB8E7000000", 5)
+    base::eh(r_out, r_globals, "0x0F05", 2)
+  }
+  return 0
+}
+
+# g_failexit(): FailExit, exit code 63
+fn g_failexit(r_out: region u8, r_globals: region i64, r_12: region i64) -> i64 {
+  base::eh(r_out, r_globals, "0xBF3F000000", 5)
+  if r_globals[defs::G_PE] == 1 {
+    base::eh(r_out, r_globals, "0x4889F9", 3)
+    base::win_call(r_out, r_globals, r_12, 0)
+  } else {
+    base::eh(r_out, r_globals, "0xB8E7000000", 5)
+    base::eh(r_out, r_globals, "0x0F05", 2)
+  }
+  return 0
+}
+
+# g_cdata(i, r, load): ConstDataLen (load = 0) or ConstDataLoad (load = 1) of a segment
+fn g_cdata(r_image: region u8, r_out: region u8, r_globals: region i64, r_err: region u8, r_12: region i64, i: i64, r: i64, load: i64) -> i64 {
+  var seg
+  var off
+  var len
+  var es
+  seg = base::na(r_image, r_globals, i)
+  off = base::seg(r_image, r_globals, seg, 2)
+  len = base::seg(r_image, r_globals, seg, 3)
+  if off < 0 {
+    base::bad_shape(r_globals, r_err, 9)
+  }
+  if load == 0 {
+    base::movi(r_out, r_globals, defs::RAX, len)
+  } else {
+    es = 1
+    let wide = base::nelem(r_image, r_globals, i) == 2
+    if wide {
+      es = 8
+    }
+    base::ldn(r_out, r_globals, defs::RAX, base::nb(r_image, r_globals, i))
+    if len < es {
+      base::trap(r_out, r_globals, r_12, 71)
+    } else {
+      let lim = len - es
+      base::eh(r_out, r_globals, "0x483D", 2)
+      base::e4(r_out, r_globals, lim)
+      base::trap_if(r_out, r_globals, r_12, "0x87", 71)
+    }
+    base::ldg(r_out, r_globals, defs::RCX, defs::RT_CDBASE)
+    base::eh(r_out, r_globals, "0x4881C1", 3)
+    base::e4(r_out, r_globals, off)
+    if wide {
+      base::eh(r_out, r_globals, "0x488B0401", 4)
+    } else {
+      base::eh(r_out, r_globals, "0x0FB60401", 4)
+    }
+  }
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}
+
+# g_br(depth): jump to the level `depth` out (Loop: back to its header, else past its End)
+fn g_br(r_image: region u8, r_out: region u8, r_globals: region i64, r_ctl: region i64, r_fwd: region i64, r_12: region i64, depth: i64) -> i64 {
+  if base::ctl(r_globals, r_ctl, depth, 0) == 1 {
+    let node = base::ctl(r_globals, r_ctl, depth, 5)
+    if 0 < base::nproof(r_image, r_globals, node) {
+      let d = base::nd(node - r_globals[defs::G_FSTART])
+      base::rbpop(r_out, r_globals, "0x83", 7, d)
+      base::e1(r_out, r_globals, 0)
+      base::trap_if(r_out, r_globals, r_12, "0x84", 70)
+      base::rbpop(r_out, r_globals, "0xFF", 1, d)
+    }
+    let hdr = base::ctl(r_globals, r_ctl, depth, 1)
+    base::patch(r_out, base::jmp(r_out, r_globals), hdr)
+  } else {
+    base::pend_add(r_globals, r_ctl, r_fwd, depth, base::jmp(r_out, r_globals))
+  }
+  return 0
+}
+
+# g_loop(i, r): Loop header; a loop with a proof gets its fuel (bound_hi) before the header
+fn g_loop(r_image: region u8, r_out: region u8, r_globals: region i64, r_ctl: region i64, r_err: region u8, i: i64, r: i64) -> i64 {
+  let pk = base::nproof(r_image, r_globals, i)
+  if 0 < pk {
+    if r_globals[defs::G_PLEN] < pk {
+      base::bad_shape(r_globals, r_err, 14)
+    }
+    base::movi(r_out, r_globals, defs::RAX, base::pf(r_image, r_globals, (r_globals[defs::G_PBASE] + pk) - 1, 3))
+    base::stn(r_out, r_globals, defs::RAX, r)
+  }
+  base::ctl_push(r_globals, r_ctl, 1, i)
+  return 0
+}
+
+# g_func(i): function entry
+fn g_func(r_image: region u8, r_out: region u8, r_globals: region i64, r_funcs: region i64, r_ctl: region i64, r_12: region i64, i: i64) -> i64 {
+  var fid = base::na(r_image, r_globals, i)
+  r_globals[defs::G_FSTART] = i
+  r_globals[defs::G_PCA] = -1
+  let n = (base::ft(r_funcs, fid, 1) - i) + 1
+  base::ft_set(r_funcs, fid, 2, base::pos(r_globals))
+  r_globals[defs::G_PBASE] = base::ft(r_funcs, fid, 3)
+  r_globals[defs::G_PLEN] = base::ft(r_funcs, fid, 4)
+  r_globals[defs::G_BOUND] = base::depth_of(r_image, r_globals, fid)
+  base::prologue(r_out, r_globals, r_12, n)
+  base::ctl_push(r_globals, r_ctl, 3, i)
+  return 0
+}
+
+# g_end(i, r): End of a Block/Loop/If (optional result value) or of a function (return)
+fn g_end(r_image: region u8, r_out: region u8, r_globals: region i64, r_ctl: region i64, r_fwd: region i64, i: i64, r: i64) -> i64 {
+  let kind = base::ctl(r_globals, r_ctl, 0, 0)
+  let a = base::na(r_image, r_globals, i)
+  let has = 0 < base::nb(r_image, r_globals, i)
+  if kind == 3 {
+    if has {
+      base::ldn(r_out, r_globals, defs::RAX, a)
+    } else {
+      base::eh(r_out, r_globals, "0x31C0", 2)
+    }
+    base::pend_patch(r_out, r_globals, r_ctl, r_fwd, 0)
+    base::epilogue(r_out, r_globals)
+  } else {
+    if has {
+      base::ldn(r_out, r_globals, defs::RAX, a)
+      base::stn(r_out, r_globals, defs::RAX, r)
+    }
+    base::pend_patch(r_out, r_globals, r_ctl, r_fwd, 0)
+    let j = base::ctl(r_globals, r_ctl, 0, 3)
+    if (-1) < j {
+      base::patch_here(r_out, r_globals, j)
+    }
+    let w = base::ctl(r_globals, r_ctl, 0, 4)
+    if (-1) < w {
+      base::w4at(r_out, w, base::nd(r))
+    }
+  }
+  base::ctl_pop(r_globals)
+  return 0
+}
+
+# g_else(i): Else of the innermost If (optional then-value goes to the matching End slot)
+fn g_else(r_image: region u8, r_out: region u8, r_globals: region i64, r_ctl: region i64, r_fwd: region i64, i: i64) -> i64 {
+  let a = base::na(r_image, r_globals, i)
+  if 0 < base::nb(r_image, r_globals, i) {
+    base::ldn(r_out, r_globals, defs::RAX, a)
+    base::rbpop(r_out, r_globals, "0x89", 0, 0)
+    base::ctl_set(r_globals, r_ctl, 0, 4, base::pos(r_globals) - 4)
+  }
+  base::pend_add(r_globals, r_ctl, r_fwd, 0, base::jmp(r_out, r_globals))
+  base::patch_here(r_out, r_globals, base::ctl(r_globals, r_ctl, 0, 3))
+  base::ctl_set(r_globals, r_ctl, 0, 3, -1)
+  return 0
+}
+
+fn iso_bytes(r_out: region u8, r_globals: region i64, r_regdecl: region i64, slot: i64) -> i64 {
+  base::ldg(r_out, r_globals, defs::RSI, base::rdisp(slot, 2))
+  if base::res(r_regdecl, slot) == 8 {
+    base::eh(r_out, r_globals, "0x48C1E603", 4)
+  }
+  base::eh(r_out, r_globals, "0x4885F6", 3)
+  return 0
+}
+
+# iso_enter, iso_leave: with channels RT_OWN is saved too (pushed twice: the stack stays 16-byte aligned); it starts at 0
+# and gets the bit of every buffer mapped here
+fn iso_enter(r_image: region u8, r_out: region u8, r_globals: region i64, r_regdecl: region i64, r_12: region i64) -> i64 {
+  var s = 0
+  if 0 < chan_off(r_image, r_globals, -1) {
+    base::eh(r_out, r_globals, "0x41FFB7", 3)
+    base::e4(r_out, r_globals, defs::RT_OWN)
+    base::eh(r_out, r_globals, "0x41FFB7", 3)
+    base::e4(r_out, r_globals, defs::RT_OWN)
+    base::eh(r_out, r_globals, "0x31C0", 2)
+    base::stg(r_out, r_globals, defs::RAX, defs::RT_OWN)
+  }
+  loop {
+    break if s == 64
+    if base::rd(r_regdecl, s, 0) == 1 {
+      var f = 0
+      loop {
+        break if f == 4
+        base::eh(r_out, r_globals, "0x41FFB7", 3)
+        base::e4(r_out, r_globals, base::rdisp(s, f))
+        f = f + 1
+      }
+      base::eh(r_out, r_globals, "0x31C0", 2)
+      base::stg(r_out, r_globals, defs::RAX, base::rdisp(s, 1))
+      iso_bytes(r_out, r_globals, r_regdecl, s)
+      let skip = base::jcc(r_out, r_globals, "0x84")
+      base::eh(r_out, r_globals, "0x31FF", 2)
+      base::eh(r_out, r_globals, "0xBA03000000", 5)
+      base::eh(r_out, r_globals, "0x41BA22000000", 6)
+      base::eh(r_out, r_globals, "0x49C7C0FFFFFFFF", 7)
+      base::eh(r_out, r_globals, "0x4531C9", 3)
+      base::eh(r_out, r_globals, "0xB809000000", 5)
+      base::eh(r_out, r_globals, "0x0F05", 2)
+      base::eh(r_out, r_globals, "0x483D01F0FFFF", 6)
+      base::trap_if(r_out, r_globals, r_12, "0x83", 74)
+      base::stg(r_out, r_globals, defs::RAX, base::rdisp(s, 0))
+      if 0 < chan_off(r_image, r_globals, -1) {
+        own_bit(r_out, r_globals, "0xAF", s)
+      }
+      base::patch_here(r_out, r_globals, skip)
+    }
+    s = s + 1
+  }
+  return 0
+}
+
+fn iso_leave(r_image: region u8, r_out: region u8, r_globals: region i64, r_regdecl: region i64) -> i64 {
+  var s = 63
+  loop {
+    break if s < 0
+    if base::rd(r_regdecl, s, 0) == 1 {
+      iso_bytes(r_out, r_globals, r_regdecl, s)
+      let skip = base::jcc(r_out, r_globals, "0x84")
+      base::ldg(r_out, r_globals, defs::RDI, base::rdisp(s, 0))
+      base::eh(r_out, r_globals, "0xB80B000000", 5)
+      base::eh(r_out, r_globals, "0x0F05", 2)
+      base::patch_here(r_out, r_globals, skip)
+      var f = 3
+      loop {
+        break if f < 0
+        base::eh(r_out, r_globals, "0x418F87", 3)
+        base::e4(r_out, r_globals, base::rdisp(s, f))
+        f = f - 1
+      }
+    }
+    s = s - 1
+  }
+  if 0 < chan_off(r_image, r_globals, -1) {
+    base::eh(r_out, r_globals, "0x418F87", 3)
+    base::e4(r_out, r_globals, defs::RT_OWN)
+    base::eh(r_out, r_globals, "0x418F87", 3)
+    base::e4(r_out, r_globals, defs::RT_OWN)
+  }
+  return 0
+}
+
+# g_call(i, r): direct call; args 0..1 in this node, 2..3 in the CallArg before it
+fn g_call(r_image: region u8, r_out: region u8, r_globals: region i64, r_patches: region i64, r_regdecl: region i64, r_12: region i64, i: i64, r: i64) -> i64 {
+  var pca
+  let fid = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  let a0 = b & "0xFFFF"
+  let a1 = b >> 16
+  let iso = (base::in8(r_image, base::nbase(r_globals, i) + 2) >> 4 == 15) && (r_globals[defs::G_PE] == 0)
+  if iso {
+    iso_enter(r_image, r_out, r_globals, r_regdecl, r_12)
+  }
+  if a0 < "0xFFFF" {
+    base::ldn(r_out, r_globals, defs::RDI, a0)
+  }
+  if a1 < "0xFFFF" {
+    base::ldn(r_out, r_globals, defs::RSI, a1)
+  }
+  pca = r_globals[defs::G_PCA]
+  if (-1) < pca {
+    base::ldn(r_out, r_globals, defs::RDX, base::na(r_image, r_globals, pca))
+    let cb = base::nb(r_image, r_globals, pca)
+    if cb < "0xFFFF" {
+      base::ldn(r_out, r_globals, defs::RCX, cb)
+    }
+    r_globals[defs::G_PCA] = -1
+  }
+  base::e1(r_out, r_globals, "0xE8")
+  let at = base::pos(r_globals)
+  base::e4(r_out, r_globals, 0)
+  base::call_add(r_globals, r_patches, at, fid)
+  base::stn(r_out, r_globals, defs::RAX, r)
+  if iso {
+    iso_leave(r_image, r_out, r_globals, r_regdecl)
+  }
+  return 0
+}
+
+# eblob(off, len): append constant data bytes to the code
+fn eblob(r_out: region u8, r_globals: region i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if i == len
+    base::e1(r_out, r_globals, i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# sarg(k, rel): store the value of function-relative node `rel` in runtime argument `k`
+fn sarg(r_out: region u8, r_globals: region i64, k: i64, rel: i64) -> i64 {
+  base::ldn(r_out, r_globals, defs::RAX, rel)
+  base::stg(r_out, r_globals, defs::RAX, defs::RT_ARG0 + (k << 3))
+  return 0
+}
+
+# sargi(k, v): store the constant `v` in runtime argument `k`
+fn sargi(r_out: region u8, r_globals: region i64, k: i64, v: i64) -> i64 {
+  base::movi(r_out, r_globals, defs::RAX, v)
+  base::stg(r_out, r_globals, defs::RAX, defs::RT_ARG0 + (k << 3))
+  return 0
+}
+
+# g_sys(i, r, op): file, stdio and clock syscalls through the runtime routines (rux/rt/sys.S)
+fn g_sys(r_image: region u8, r_out: region u8, r_globals: region i64, r_err: region u8, p0: i64, p1: i64, p2: i64) -> i64 {
+  var a_v = 3
+  var b_v = 4
+  var e_v = 5
+  var pca_v = 6
+  a_v = base::na(r_image, r_globals, p0)
+  b_v = base::nb(r_image, r_globals, p0)
+  e_v = RTE_CLOCK
+  let a_lo = (a_v & 0xFFFF)
+  let a_hi = (a_v >> 16)
+  let b_lo = (b_v & 0xFFFF)
+  let b_hi = (b_v >> 16)
+  let is_r = (p2 == opcode::READ)
+  let is_w = (p2 == opcode::WRITE)
+  let is_rw = (is_r || is_w)
+  if is_rw {
+    sarg(r_out, r_globals, 0, a_lo)
+    sargi(r_out, r_globals, 3, a_hi)
+    sarg(r_out, r_globals, 1, b_lo)
+    sarg(r_out, r_globals, 2, b_hi)
+    e_v = RTE_READ
+    if is_w {
+      e_v = RTE_WRITE
+    }
+  }
+  let is_c = (p2 == opcode::CLOSE)
+  let is_k = (p2 == opcode::CLOCK)
+  let is_ck = (is_c || is_k)
+  if is_ck {
+    sarg(r_out, r_globals, 0, a_v)
+    if is_c {
+      e_v = RTE_CLOSE
+    }
+  }
+  pca_v = r_globals[defs::G_PCA]
+  r_globals[defs::G_PCA] = -1
+  let prev = (p0 - 1)
+  let same = (pca_v == prev)
+  let real = (-1 < pca_v)
+  let has_ca = (same && real)
+  let is_o = (p2 == opcode::OPENAT)
+  if is_o {
+    let no_ca = !has_ca
+    if no_ca {
+      base::bad_shape(r_globals, r_err, 16)
+    }
+    let ca = base::na(r_image, r_globals, pca_v)
+    let cb = base::nb(r_image, r_globals, pca_v)
+    sarg(r_out, r_globals, 0, a_v)
+    let p_off = (ca & 0xFFFF)
+    sarg(r_out, r_globals, 1, p_off)
+    let p_len = (ca >> 16)
+    sarg(r_out, r_globals, 2, p_len)
+    let fl = (cb & 0xFFFF)
+    sarg(r_out, r_globals, 3, fl)
+    let md = (cb >> 16)
+    sarg(r_out, r_globals, 4, md)
+    sargi(r_out, r_globals, 5, b_v)
+    e_v = RTE_OPENAT
+  }
+  let is_s = (p2 == opcode::STAT)
+  if is_s {
+    sarg(r_out, r_globals, 0, a_lo)
+    sarg(r_out, r_globals, 1, b_hi)
+    sargi(r_out, r_globals, 6, b_lo)
+    sargi(r_out, r_globals, 4, 0)
+    let fdmode = (a_hi == 0xFFFF)
+    if fdmode {
+      sargi(r_out, r_globals, 5, -1)
+    } else {
+      sargi(r_out, r_globals, 5, a_hi)
+    }
+    if has_ca {
+      let sa = base::na(r_image, r_globals, pca_v)
+      let sb = base::nb(r_image, r_globals, pca_v)
+      let s_off = (sa & 0xFFFF)
+      let h_off = (s_off < 0xFFFF)
+      if h_off {
+        sarg(r_out, r_globals, 2, s_off)
+      }
+      let s_len = (sa >> 16)
+      let h_len = (s_len < 0xFFFF)
+      if h_len {
+        sarg(r_out, r_globals, 3, s_len)
+      }
+      let h_fl = (sb == 0xFFFF)
+      let h_fl2 = !h_fl
+      if h_fl2 {
+        sarg(r_out, r_globals, 4, sb)
+      }
+    }
+    e_v = RTE_STAT
+  }
+  let base = r_globals[defs::G_RTSYS]
+  let tgt = (base + e_v)
+  base::e1(r_out, r_globals, 0xE8)
+  let at = base::pos(r_globals)
+  base::e4(r_out, r_globals, 0)
+  base::patch(r_out, at, tgt)
+  base::stn(r_out, r_globals, defs::RAX, p1)
+  return 0
+}
+
+# rtcall(e): call the runtime routine at offset `e` of the blob (rux/rt/sys.S); result in rax
+fn rtcall(r_out: region u8, r_globals: region i64, e: i64) -> i64 {
+  let tgt = r_globals[defs::G_RTSYS] + e
+  base::e1(r_out, r_globals, "0xE8")
+  let at = base::pos(r_globals)
+  base::e4(r_out, r_globals, 0)
+  base::patch(r_out, at, tgt)
+  return 0
+}
+
+# g_net(i, r, op): sockets, epoll, sendto/recvfrom through the runtime routines (rux/rt/sys.S).
+# Operands as in src/aot.rs: SysSocket a = domain|type<<16, b = flags; SysSetsockopt a = fd|opt<<16, b = value;
+# SysBind/SysConnect/SysGetsockname a = fd|slot<<16, b = off|len<<16; SysListen a = fd, b = backlog;
+# SysAccept a = fd|slot<<16, b = off|flags<<16 (slot 0xFFFF: no address); SysSendTo/SysRecvFrom: the CallArg
+# before holds addr slot|addr off<<16 (slot 0xFFFF: none) and addr len; a = fd|slot<<16, b = off|len<<16;
+# SysEpollCreate a = flags; SysEpollCtl a = epfd|op<<16, b = fd, CallArg before = events, token;
+# SysEpollWait a = epfd|slot<<16, b = out off, CallArg before = max events, timeout.
+fn g_net(r_image: region u8, r_out: region u8, r_globals: region i64, r_err: region u8, i: i64, r: i64, op: i64) -> i64 {
+  var a
+  var b
+  var pca
+  var ca_a
+  var ca_b
+  a = base::na(r_image, r_globals, i)
+  b = base::nb(r_image, r_globals, i)
+  pca = -1
+  ca_a = 0
+  ca_b = 0
+  let a_lo = a & "0xFFFF"
+  let a_hi = a >> 16
+  let b_lo = b & "0xFFFF"
+  let b_hi = b >> 16
+  let prev = i - 1
+  pca = r_globals[defs::G_PCA]
+  let same = pca == prev
+  let no_ca = !(same && ((-1) < pca))
+  let ck_sr = op == "0x80"
+  let ck_rf = op == "0x81"
+  let ck_ctl = op == "0x83"
+  let ck_ew = op == "0x84"
+  let ck_s1 = ck_sr || ck_rf
+  if ck_s1 || (ck_ctl || ck_ew) {
+    if no_ca {
+      base::bad_shape(r_globals, r_err, 16)
+    }
+    ca_a = base::na(r_image, r_globals, pca)
+    ca_b = base::nb(r_image, r_globals, pca)
+  }
+  if op == "0x79" {
+    sarg(r_out, r_globals, 0, a_lo)
+    sarg(r_out, r_globals, 1, a_hi)
+    sarg(r_out, r_globals, 2, b)
+    rtcall(r_out, r_globals, "RTE_SOCKET")
+  }
+  if op == "0x7A" {
+    sarg(r_out, r_globals, 0, a_lo)
+    sarg(r_out, r_globals, 1, a_hi)
+    sarg(r_out, r_globals, 2, b)
+    rtcall(r_out, r_globals, "RTE_SETSOCKOPT")
+  }
+  if op == "0x7B" {
+    sarg(r_out, r_globals, 0, a_lo)
+    sarg(r_out, r_globals, 1, b_lo)
+    sarg(r_out, r_globals, 2, b_hi)
+    sargi(r_out, r_globals, 3, a_hi)
+    rtcall(r_out, r_globals, "RTE_BIND")
+  }
+  if op == "0x7C" {
+    sarg(r_out, r_globals, 0, a)
+    sarg(r_out, r_globals, 1, b)
+    rtcall(r_out, r_globals, "RTE_LISTEN")
+  }
+  if op == "0x7D" {
+    let absent = a_hi == "0xFFFF"
+    sarg(r_out, r_globals, 0, a_lo)
+    sargi(r_out, r_globals, 3, a_hi)
+    if absent {
+      sargi(r_out, r_globals, 1, 0)
+      sargi(r_out, r_globals, 2, 0)
+      sargi(r_out, r_globals, 4, 0)
+    } else {
+      sarg(r_out, r_globals, 1, b_lo)
+      sarg(r_out, r_globals, 2, b_hi)
+      sargi(r_out, r_globals, 4, 1)
+    }
+    rtcall(r_out, r_globals, "RTE_ACCEPT")
+  }
+  if op == "0x7E" {
+    sarg(r_out, r_globals, 0, a_lo)
+    sarg(r_out, r_globals, 1, b_lo)
+    sarg(r_out, r_globals, 2, b_hi)
+    sargi(r_out, r_globals, 3, a_hi)
+    rtcall(r_out, r_globals, "RTE_CONNECT")
+  }
+  if op == "0x7F" {
+    sarg(r_out, r_globals, 0, a_lo)
+    sarg(r_out, r_globals, 1, b_lo)
+    sarg(r_out, r_globals, 2, b_hi)
+    sargi(r_out, r_globals, 3, a_hi)
+    rtcall(r_out, r_globals, "RTE_GETSOCKNAME")
+  }
+  if ck_s1 {
+    let ca_slot = ca_a & "0xFFFF"
+    let ca_off = ca_a >> 16
+    let absent_a = ca_slot == "0xFFFF"
+    sarg(r_out, r_globals, 0, a_lo)
+    sarg(r_out, r_globals, 1, b_lo)
+    sarg(r_out, r_globals, 2, b_hi)
+    sargi(r_out, r_globals, 3, a_hi)
+    if absent_a {
+      sargi(r_out, r_globals, 4, 0)
+      sargi(r_out, r_globals, 5, 0)
+      sargi(r_out, r_globals, 6, 0)
+      sargi(r_out, r_globals, 7, 0)
+    } else {
+      sargi(r_out, r_globals, 4, 1)
+      sargi(r_out, r_globals, 5, ca_slot)
+      sarg(r_out, r_globals, 6, ca_off)
+      sarg(r_out, r_globals, 7, ca_b)
+    }
+    if ck_sr {
+      rtcall(r_out, r_globals, "RTE_SENDTO")
+    }
+    if ck_rf {
+      rtcall(r_out, r_globals, "RTE_RECVFROM")
+    }
+  }
+  if op == "0x82" {
+    sarg(r_out, r_globals, 0, a)
+    rtcall(r_out, r_globals, "RTE_EPOLL_CREATE")
+  }
+  if ck_ctl {
+    sarg(r_out, r_globals, 0, a_lo)
+    sarg(r_out, r_globals, 1, a_hi)
+    sarg(r_out, r_globals, 2, b)
+    sarg(r_out, r_globals, 3, ca_a)
+    sarg(r_out, r_globals, 4, ca_b)
+    rtcall(r_out, r_globals, "RTE_EPOLL_CTL")
+  }
+  if ck_ew {
+    sarg(r_out, r_globals, 0, a_lo)
+    sarg(r_out, r_globals, 1, b)
+    sarg(r_out, r_globals, 2, ca_a)
+    sarg(r_out, r_globals, 3, ca_b)
+    sargi(r_out, r_globals, 4, a_hi)
+    rtcall(r_out, r_globals, "RTE_EPOLL_WAIT")
+  }
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}
+
+# is_bin(op): opcodes handled by g_bin
+fn is_bin(op: i64) -> i64 effects(none) {
+  var r = 0
+  let ge10 = "0x0F" < op
+  let arith = ge10 && (op < "0x15")
+  let c18 = op == opcode::CMPLT
+  let c19 = op == opcode::CMPEQ
+  let c25 = op == opcode::MASKAND
+  let c26 = op == opcode::MASKOR
+  let c28 = op == opcode::MASKNOT
+  let ge2a = "0x29" < op
+  let bits = ge2a && (op < "0x30")
+  let c38 = op == opcode::SHRS
+  let c39 = op == opcode::CMPLTU
+  if (((((((arith || c18) || c19) || c25) || c26) || c28) || bits) || c38) || c39 {
+    r = 1
+  }
+  return r
+}
+
+# brt_proof(id): proof index of the BrTableSpec proof (rule 11) of br_table `id`
+fn brt_proof(r_image: region u8, r_globals: region i64, id: i64) -> i64 {
+  var k
+  var np
+  var r = 0
+  k = 0
+  np = r_globals[defs::G_NP]
+  loop {
+    break if k == np
+    if base::pf(r_image, r_globals, k, 0) == 11 {
+      if base::pf(r_image, r_globals, k, 4) == id {
+        r = k
+      }
+    }
+    k = k + 1
+  }
+  return r
+}
+
+# own_bit(op, slot): bt (op 0xA7), bts (0xAF) or btr (0xB7) of the slot's bit of RT_OWN; bt sets the carry flag
+fn own_bit(r_out: region u8, r_globals: region i64, op: i64, slot: i64) -> i64 {
+  base::eh(r_out, r_globals, "0x490FBA", 3)
+  base::e1(r_out, r_globals, op)
+  base::e4(r_out, r_globals, defs::RT_OWN)
+  base::e1(r_out, r_globals, slot)
+  return 0
+}
+
+# chan_stride(k): bytes of one slot of the ChanDecl at proof k: 8 for a scalar; 8 + max * element
+# size for a region (element size 8 for f64 and i64, 1 for u8 and mask)
+fn chan_stride(r_image: region u8, r_globals: region i64, k: i64) -> i64 {
+  var w
+  var kind
+  var elem
+  var es
+  var st
+  w = base::pf(r_image, r_globals, k, 4)
+  kind = w & 255
+  elem = (w >> 8) & 255
+  es = 1
+  let e1 = elem == 1
+  if e1 || (elem == 2) {
+    es = 8
+  }
+  st = 8
+  if kind == 1 {
+    st = (base::pf(r_image, r_globals, k, 3) * es) + 8
+  }
+  return st
+}
+
+# chan_bytes(k): bytes of the channel block of the ChanDecl at proof k (24 header bytes, then cap slots)
+fn chan_bytes(r_image: region u8, r_globals: region i64, k: i64) -> i64 {
+  let cap = base::pf(r_image, r_globals, k, 2)
+  return (cap * chan_stride(r_image, r_globals, k)) + 24
+}
+
+# chan_off(slot): byte offset of the channel block of `slot` in the channel block (the sum of the
+# blocks of the channels before it in proof order); with slot -1, the size of the whole block
+fn chan_off(r_image: region u8, r_globals: region i64, slot: i64) -> i64 {
+  var k
+  var np
+  var acc
+  var res
+  var found
+  np = r_globals[defs::G_NP]
+  k = 0
+  acc = 0
+  res = 0
+  found = 0
+  loop {
+    break if k == np
+    if base::pf(r_image, r_globals, k, 0) == 13 {
+      let same = base::pf(r_image, r_globals, k, 1) == slot
+      if same && (found == 0) {
+        res = acc
+        found = 1
+      }
+      let sz = chan_bytes(r_image, r_globals, k)
+      if found == 0 {
+        acc = acc + sz
+      }
+    }
+    k = k + 1
+  }
+  if found == 0 {
+    res = acc
+  }
+  return res
+}
