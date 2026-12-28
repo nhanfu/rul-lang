@@ -282,6 +282,16 @@ pub const Parser = struct {
         const p: Pos = .{ .line = t.line, .col = t.col };
         if (t.kind != .ident) return self.fail(t, "expected a declaration: module, cap, const, region or fn");
         const kw = self.text(t);
+        // `private fn` (chore plan M4): in a program the word has no effect
+        if (std.mem.eql(u8, kw, "private") and self.peekKind(1) == .ident) {
+            self.p += 1;
+            const task: usize = if (self.isKw("worker") or self.isKw("coro") or self.isKw("pure") or self.isKw("spec")) 1 else 0;
+            if (self.peekKind(task) != .ident or !std.mem.eql(u8, self.text(self.toks[self.p + task]), "fn"))
+                return self.fail(self.cur(), "expected fn, pure fn, spec fn, worker fn or coro fn after private");
+            var it = try self.parseItem();
+            if (it.data == .fn_) it.data.fn_.private = true;
+            return it;
+        }
         if (std.mem.eql(u8, kw, "declare")) return self.fail(t, "`declare` is not Rux: a function is declared by its definition");
         if (std.mem.eql(u8, kw, "asm")) return self.fail(t, "`asm { }` blocks are not Rux: write the function in Rux");
         if (std.mem.eql(u8, kw, "module")) {
@@ -432,9 +442,11 @@ pub const Parser = struct {
                 self.p += 1;
             }
             var names: std.ArrayList([]const u8) = .empty;
+            var name_pos: std.ArrayList(Pos) = .empty;
             if (self.eat(.lbrace)) {
                 while (self.cur().kind != .rbrace) {
                     if (self.cur().kind != .ident) return self.failHere("expected a name");
+                    try name_pos.append(self.alloc, self.pos());
                     try names.append(self.alloc, self.curText());
                     self.p += 1;
                     if (self.eat(.comma)) continue;
@@ -442,7 +454,7 @@ pub const Parser = struct {
                 }
                 self.p += 1;
             }
-            return .{ .pos = p, .data = .{ .use_ = .{ .path = path, .path_pos = pp, .alias = alias, .names = names.items } } };
+            return .{ .pos = p, .data = .{ .use_ = .{ .path = path, .path_pos = pp, .alias = alias, .names = names.items, .name_pos = name_pos.items } } };
         }
         if (self.isKw("region") or self.arenaIsRegion()) {
             self.p += 1;

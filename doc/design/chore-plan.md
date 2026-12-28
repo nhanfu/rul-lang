@@ -10,12 +10,12 @@ Chủ dự án yêu cầu ngày 2026-12-28: gom các lỗi đang ghi nhận, ph�
 
 | Mã | Lỗi | Thấy gì | Hướng sửa (test đỏ viết trước) | Hàng đợi |
 |---|---|---|---|---|
-| B1 | **`!=` trong `ensures` / `invariant` không sinh nghĩa vụ.** `ensures result == 0 && x != 5` và `invariant 0 <= i && x != 5` vẫn build như đã chứng minh (ghi ở `rux-proof.md`, "Open, found with it" cạnh D-P99). Ngược lại `invariant k != 0` không cho sự kiện nào cho phép chia | build được, chạy với `x = 5` thoát 63; `invariant k != 0` rồi `100 / k` bị từ chối | sinh nghĩa vụ cho phần `!=` theo cách tách hai phía của D-P104, hoặc từ chối nó như `f64` (D-P99) | front end |
+| B1 | **`!=` trong `ensures` / `invariant` không sinh nghĩa vụ.** `ensures result == 0 && x != 5` và `invariant 0 <= i && x != 5` vẫn build như đã chứng minh (ghi ở `rux-proof.md`, "Open, found with it" cạnh D-P99). Ngược lại `invariant k != 0` không cho sự kiện nào cho phép chia | build được, chạy với `x = 5` thoát 63; `invariant k != 0` rồi `100 / k` bị từ chối | sinh nghĩa vụ cho phần `!=` theo cách tách hai phía của D-P104, hoặc từ chối nó như `f64` (D-P99). **DONE** (b7ce4165): phần `!=`, `\|\|` của `ensures`/`invariant` nay có nghĩa vụ riêng (D-P107) | front end |
 | B2 | **`requires` của `worker fn` không được chứng minh lúc compile** (`learn-from-blood.md`, dòng "Lỗ có sẵn") | `io_async(io_threaded(), pos, 0 - 5)` với `requires x > 0` build được, chạy thoát 63 | chứng minh `requires` tại mọi nơi sinh worker (`spawn`, `io_async`, `io_concurrent`, group) như lời gọi thường | front end |
-| B3 | **`@bound`, `@depth` sai vẫn build được; đệ quy không có `@depth` chỉ kiểm lúc chạy (78)** (`crash-proof-plan.md` mục 6) | `@bound(3)` cho 10 vòng: trap 70; `@depth(5)` cho 50 tầng: trap 70; đệ quy 100 triệu tầng với `cap auto`: thoát 78 (với `cap STDIO` thì bị từ chối) | chứng minh số vòng và độ sâu, không chứng minh được thì là lỗi compile. Cần D-CH1 | front end, rồi nhân |
+| B3 | **`@bound`, `@depth` sai vẫn build được; đệ quy không có `@depth` chỉ kiểm lúc chạy (78)** (`crash-proof-plan.md` mục 6) | `@bound(3)` cho 10 vòng: trap 70; `@depth(5)` cho 50 tầng: trap 70; đệ quy 100 triệu tầng với `cap auto`: thoát 78 (với `cap STDIO` thì bị từ chối) | chứng minh số vòng và độ sâu, không chứng minh được thì là lỗi compile. Cần D-CH1. **DONE** (7272b05c, 5cabd8a0): `@bound` và `@depth` được chứng minh, không chứng minh được là lỗi compile; muốn bỏ thì khai `DIVERGE` (D-P109, D-P110) | front end, rồi nhân |
 | B4 | **`store::give` làm hai danh sách dùng chung một khối** (`rux-allocator.md` mục 2) | cấp `xs`, `store::give(xs.off, xs.size)`, cấp `ys`: đọc `xs[0]` ra giá trị của `ys` (thoát 22 thay vì 11) | `store.rux` thành struct kín, `give` chỉ nhận chủ sở hữu (mục 3 của giai đoạn 3 allocator, test `err_store_give`). 13 module trong `stdlib/zig` dùng nó. **DONE** (commit `chore B4`): `opaque struct Block` và `Rows` giữ vị trí, `give` chỉ nhận `Block` và làm rỗng nó, đọc ghi được so với khối của chủ, `store::deinit` dừng khi còn khối đang dùng | thư viện |
-| B5 | **`rux --no-check` in giá trị đã bị từ chối thành chữ đầu của chương trình** | `let x = y[0]` với `y` là số: Rul ra `_ = SysExit cap` | in giá trị 0. Zig oracle đang chép đúng lỗi này (`rux/oracle/PORT.md`), sửa cả hai trong một bước | front end + oracle |
-| B6 | **`std::panic()` của `stdlib/zig` bị coi là có trở về** (`crash-proof-plan.md` mục 6) | `if x == 0 { std::panic() }` rồi `100 / x` bị từ chối | đánh dấu `noreturn` (từ khoá đã có) và để bộ sinh nghĩa vụ dùng nó. Đây là thiếu sót của chứng minh, không gây crash | front end |
+| B5 | **`rux --no-check` in giá trị đã bị từ chối thành chữ đầu của chương trình** | `let x = y[0]` với `y` là số: Rul ra `_ = SysExit cap` | in giá trị 0. Zig oracle đang chép đúng lỗi này (`rux/oracle/PORT.md`), sửa cả hai trong một bước. **DONE** (66956ee9): in số 0, sửa cả Zig oracle | front end + oracle |
+| B6 | **`std::panic()` của `stdlib/zig` bị coi là có trở về** (`crash-proof-plan.md` mục 6) | `if x == 0 { std::panic() }` rồi `100 / x` bị từ chối | đánh dấu `noreturn` (từ khoá đã có) và để bộ sinh nghĩa vụ dùng nó. Đây là thiếu sót của chứng minh, không gây crash. **DONE** (526d0962): `std::panic()` là `noreturn` (D-P108) | front end |
 | B7 | **Runtime Windows: ô biến toàn cục khai trùng chỗ.** `G_PRT_PATH..G_PRT_STAT` (40 đến 44, `rux/x6/defs.rux`) trùng `G_DYNOFF..G_INTERPOFF` (40 đến 44, `rux/x6/rt.rux`) | đọc code; **chưa** có chương trình nào sai vì nó, và chưa biết hai nhóm có bao giờ cùng dùng trong một lần build | dời `G_PRT_*` sang ô trống, thêm một kiểm tra trùng ô trong gate | backend |
 
 ## 2. Nghi ngờ, chưa xác nhận
@@ -31,7 +31,7 @@ Chủ dự án yêu cầu ngày 2026-12-28: gom các lỗi đang ghi nhận, ph�
 
 | Mã | Mục | Tình trạng | Hàng đợi |
 |---|---|---|---|
-| (B3) | 78 và `@bound` | còn mở, xem B3 | front end, nhân |
+| (B3) | 78 và `@bound` | **DONE**, xem B3 | front end, nhân |
 | (B1, B2, B6) | guard `!=` ngoài `requires`; worker; `panic()` | còn mở, xem mục 1 | front end |
 | C1 | P2: ngân sách bộ nhớ `mem <N>` | chưa có: `mem 1024` báo "expected a declaration". Cần D-CH2 | front end |
 | C2 | P3: dòng `trap NN:` trên backend khác | `a64`, `wasm`, `tier0` không có chuỗi thông báo trap. `--shared` và Windows: theo tài liệu là chưa đổi, chưa kiểm | backend |
@@ -80,10 +80,10 @@ Thử ngày 2026-12-28 với module `use m.x` (`rux-modules.md` mục 5):
 
 | Mã | Trong module | Tình trạng |
 |---|---|---|
-| M1 | `worker fn` | bị từ chối: "a module holds only ..., not: `worker`" |
-| M2 | `coro fn` | bị từ chối, như trên |
-| M3 | `chan` | bị từ chối, như trên |
-| M4 | hàm private | chưa có cú pháp (`private fn` báo "expected a declaration"); mọi `fn` của module đều gọi được từ ngoài. Cần D-CH6 |
+| M1 | `worker fn` | bị từ chối: "a module holds only ..., not: `worker`". **DONE** (commit `M1..M4`, D-N47) |
+| M2 | `coro fn` | bị từ chối, như trên. **DONE** (cùng commit, D-N47) |
+| M3 | `chan` | bị từ chối, như trên. **DONE** (cùng commit): `chan` là riêng của module (D-N48) |
+| M4 | hàm private | chưa có cú pháp (`private fn` báo "expected a declaration"); mọi `fn` của module đều gọi được từ ngoài. Cần D-CH6. **DONE** (cùng commit): `private fn`, mặc định public (D-N49) |
 
 `data` (D-N34) và `extern` (D-N38) **đã dùng được** trong module. Một agent làm cả M1 đến M4 (`rux/rx/mods.rux` và Zig oracle).
 

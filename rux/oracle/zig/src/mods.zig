@@ -36,8 +36,8 @@ const Unit = struct {
     open: bool = false,
 };
 
-const NameKind = enum { fn_, const_, region, key, group, extern_, type_ };
-const Name = struct { q: []const u8, kind: NameKind };
+const NameKind = enum { fn_, const_, region, chan, key, group, extern_, type_ };
+const Name = struct { q: []const u8, kind: NameKind, private: bool = false };
 
 pub const Linker = struct {
     alloc: std.mem.Allocator,
@@ -192,7 +192,7 @@ pub const Linker = struct {
                     try u.aliases.put(self.alloc, try std.mem.replaceOwned(u8, self.alloc, us.path, ".", "::"), t);
                     for (us.names) |n| try u.imports.put(self.alloc, n, t);
                 },
-                .cap, .module => if (u.num != 0) return self.failAt(u.rel, it.pos, "a module holds only use DIRECTORY.FILE, part DIRECTORY.FILE, const, region, data, extern, record, enum, struct, trait, impl and fn, not:", if (it.data == .cap) "cap" else "module"),
+                .cap, .module => if (u.num != 0) return self.failAt(u.rel, it.pos, "a module holds only use DIRECTORY.FILE, part DIRECTORY.FILE, const, region, chan, data, extern, record, enum, struct, trait, impl, fn, worker fn and coro fn, not:", if (it.data == .cap) "cap" else "module"),
                 else => {},
             }
         }
@@ -212,12 +212,14 @@ pub const Linker = struct {
                     if (std.mem.lastIndexOf(u8, f.name, "::")) |d| if (u.aliases.contains(f.name[0..d]))
                         return self.failAt(u.rel, f.name_pos, "a file cannot declare a name inside a module that it uses:", f.name);
                     const q = if (u.num == 0 and keeps(f)) f.name else try self.fmt("{s}{s}", .{ prefix, f.name });
-                    try u.names.put(self.alloc, f.name, .{ .q = q, .kind = .fn_ });
+                    try u.names.put(self.alloc, f.name, .{ .q = q, .kind = .fn_, .private = f.private });
                 },
                 .const_ => |c| try u.names.put(self.alloc, c.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, c.name }), .kind = .const_ }),
                 .extern_ => |x| try u.names.put(self.alloc, x.name, .{ .q = x.name, .kind = .extern_ }),
                 .trait_ => |tr| for (tr.ops) |op| try u.names.put(self.alloc, op.name, .{ .q = op.name, .kind = .fn_ }),
                 .region => |r| try u.names.put(self.alloc, r.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, r.name }), .kind = .region }),
+                // a channel of a module is private to it, as a region (chore plan M1)
+                .chan => |c| if (u.num != 0) try u.names.put(self.alloc, c.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, c.name }), .kind = .chan }),
                 // a struct of a module has the name of its unit (rux writes `record m2_Point`); a generic one keeps its name
                 .struct_ => |st| if (u.num != 0 and st.tparam == null) try u.names.put(self.alloc, st.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, st.name }), .kind = .type_ }),
                 .enum_ => |en| {
@@ -273,6 +275,12 @@ pub const Linker = struct {
         return try self.fmt("\x01{d}:{d}:{d}\x02{s}\x03{s}\x04", .{ at.line, at.col, @as(u8, if (u.num == 0) 0 else 1), s, res });
     }
 
+    /// a private function or a channel of another module is refused where it is named
+    fn shown(self: *Linker, u: *Unit, x: Name, s: []const u8, at: Pos) Error!void {
+        if (x.kind == .chan) return self.failAt(u.rel, at, "a channel belongs to its module, use a function of the module to reach:", s);
+        if (x.private) return self.failAt(u.rel, at, "this function is private to its module:", s);
+    }
+
     fn resolve(self: *Linker, u: *Unit, sc: *const Scope, s: []const u8, at: Pos) Error![]const u8 {
         if (try self.dataKey(u, s, at, false)) |k| return k;
         if (u.num != 0) if (u.names.get(s)) |x| if (x.kind == .group) return x.q;
@@ -285,12 +293,16 @@ pub const Linker = struct {
                 const x = self.units.items[t].names.get(n) orelse self.units.items[t].names.get(n2) orelse return self.failAt(u.rel, at, "the module has no item with this name:", s);
                 if (x.kind == .region) return self.failAt(u.rel, at, "a region belongs to its module, use a function of the module to reach:", s);
                 if (x.kind == .extern_) return self.failAt(u.rel, at, "the library functions of a module are private to it:", s);
+                try self.shown(u, x, s, at);
                 return x.q;
             }
             // a function declared with a namespace (`fn ns::f`), in this file or in a namespace listed in `{ }`
             if (u.names.get(s)) |x| return x.q;
             const first = s[0..std.mem.indexOf(u8, s, "::").?];
-            if (u.imports.get(first)) |t| if (self.units.items[t].names.get(s)) |x| return x.q;
+            if (u.imports.get(first)) |t| if (self.units.items[t].names.get(s)) |x| {
+                try self.shown(u, x, s, at);
+                return x.q;
+            };
             return s;
         }
         if (sc.has(s)) {
@@ -436,6 +448,10 @@ pub const Linker = struct {
     }
 
     fn rewrite(self: *Linker, u: *Unit) Error!void {
+        for (u.file.items) |it| if (it.data == .use_) {
+            const us = it.data.use_;
+            for (us.names, 0..) |n, i| if (self.units.items[u.imports.get(n).?].names.get(n)) |x| try self.shown(u, x, n, us.name_pos[i]);
+        };
         var empty: Scope = .{};
         for (u.file.items) |*it| {
             switch (it.data) {
@@ -470,6 +486,9 @@ pub const Linker = struct {
                 .const_ => |*c| {
                     c.name = u.names.get(c.name).?.q;
                     try self.expr(u, &empty, c.value);
+                },
+                .chan => |*c| if (u.names.get(c.name)) |x| {
+                    if (x.kind == .chan) c.name = x.q;
                 },
                 .region => |*r| {
                     r.name = u.names.get(r.name).?.q;

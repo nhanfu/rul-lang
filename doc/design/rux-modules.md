@@ -151,10 +151,23 @@ and the refusals `mod_private_region`, `mod_no_item`, `mod_slot_number`, `mod_le
 The `.pre` lists are gone. In the `std_err_*` tests the uses are on line 2, which was empty, so the line numbers of the expected errors did not change.
 `net_epoll` has a golden `.rul` text with plain constant names, so its constants are now written in the test itself; `mod_const` uses `lib.net`.
 
+### 4.1 Workers, coroutines, channels and private functions (2026-12-28)
+
+- D-N47. A module may hold `worker fn`, `coro fn` and `chan` (D-N10 changes again: `cap`, `entry` and `export` are still refused). Reason: a module that hides a
+  queue or a pool of threads needs all three. Consequence example: `jobs::run(5)` spawns the module's own `triple`, and the program never sees the channel. A worker or a
+  coroutine of a module is qualified like a function (`spawn(jobs::triple, 5)`). In the Rul output its name is `mods::mw_jobs::triple`.
+- D-N48. A channel is private to its module, as a region is (D-N7). `send(jobs::results, 1)` in another file stops with "a channel belongs to its module, use a function
+  of the module to reach:". Reason: a second sender or receiver could break what the module keeps true about the channel. In the Rul output it is written `m2_results`.
+- D-N49. `private fn` (also `private pure fn`, `private spec fn`, `private worker fn`, `private coro fn`) is a function that only its module and the parts of the module name.
+  A function without the word stays public, so old modules mean the same. The error is "this function is private to its module:", at the call or at the name between the braces
+  of `use`. A name `ns::f` that a brace opens hides its private functions in the same way. In the file of the program the word is accepted and has no effect. Only functions
+  take it: `private const` stops with "expected fn, pure fn, spec fn, worker fn or coro fn after private".
+- Tests: `mod_worker`, `mod_coro`, `mod_private`, `err_mod_chan_private`, `err_mod_private_call`, `err_mod_private_brace`, `err_mod_private_group`, `err_mod_private_worker`,
+  `err_private_const`.
+
 ## 5. Open
 
 - A module is a source file: there is no compiled form, so each program compiles its modules again.
-- `worker`, `coro`, `extern`, `data` and `chan` in a module; a private function (every `fn` of a module can be called).
 - The other files directly in `stdlib` (`base64`, `vec`, ...) are linked modules of the older kind (`cap`, `export fn`, `slot`) and were not changed; only `json_tape` is a module.
 - The compiler itself is still one file, `rux/rux.rux`. The seed has modules now (D-R9 in rux-refactor.md), so it can use the library.
 

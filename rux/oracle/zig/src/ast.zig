@@ -176,6 +176,8 @@ pub const Fn = struct {
     requires: []*Expr = &.{},
     ensures: []*Expr = &.{},
     pure: bool = false,
+    /// `private fn`: a function that only its own module names
+    private: bool = false,
     /// the result is a SysResult (an i64 whose sign tells Ok from Err)
     sr: bool = false,
     /// `-> noreturn`: the function never returns (its calls end the paths that reach them)
@@ -228,7 +230,7 @@ pub const Item = struct {
         /// `struct NAME { field: TYPE, .. }`: a TYPE is i64, u8, bool, f64, `[ELEM; N]` or a struct
         struct_: struct { name: []const u8, name_pos: Pos, fields: []StructField, tparam: ?[]const u8 = null, tparam_pos: Pos = .{ .line = 0, .col = 0 }, own: u8 = 0, rec_name: []const u8 = "", unit: usize = 0 },
         /// `use DIR.FILE [as NAME] [{ A, B }]`: a module (doc/design/module-state.md)
-        use_: struct { path: []const u8, path_pos: Pos, alias: ?[]const u8, names: []const []const u8 },
+        use_: struct { path: []const u8, path_pos: Pos, alias: ?[]const u8, names: []const []const u8, name_pos: []const Pos },
         /// `part DIR.FILE`: more text of the module, in another file (D-N42)
         part_: struct { path: []const u8, path_pos: Pos },
         /// `type NAME = T where E`: a refined type, rewritten by the parser into contracts (learn-from-blood.md, A)
