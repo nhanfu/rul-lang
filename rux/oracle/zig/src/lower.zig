@@ -8287,6 +8287,7 @@ pub const Lower = struct {
             };
             try self.region_lines.append(self.alloc, try self.fmt("proof {d} rule=region_decl target={d} lo={s} hi={s} witness={s}:{s}", .{ lab, r.slot, r.lo_text, r.hi_text, wit, io }));
         }
+        if (self.opts.check) try self.memCheck();
         for (self.file.items) |*it| {
             if (it.data == .data) {
                 self.n_data += 1;
@@ -8345,10 +8346,6 @@ pub const Lower = struct {
             if ((self.cap_need & m) == 0) self.cap_need |= m & (~m +% 1);
         }
         if (!self.cap_auto and self.have_cap and (self.cap_mask & ~(self.cap_need | self.cap_union)) != 0) self.warning = self.cap_pos;
-        if (self.opts.check) {
-            self.f = null;
-            try self.memCheck();
-        }
         // header
         var out: Buf = .{ .alloc = self.alloc };
         if (self.cap_auto) {
