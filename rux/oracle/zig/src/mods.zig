@@ -223,6 +223,10 @@ pub const Linker = struct {
                 if (x.kind == .region) return self.failAt(u.rel, at, "a region belongs to its module, use a function of the module to reach:", s);
                 return x.q;
             }
+            // a function declared with a namespace (`fn ns::f`), in this file or in a namespace listed in `{ }`
+            if (u.names.get(s)) |x| return x.q;
+            const first = s[0..std.mem.indexOf(u8, s, "::").?];
+            if (u.imports.get(first)) |t| if (self.units.items[t].names.get(s)) |x| return x.q;
             return s;
         }
         if (sc.has(s)) return s;
@@ -364,6 +368,7 @@ pub const Linker = struct {
                     try self.block(u, &sc, f.body);
                 },
                 .enum_ => |*en| en.name = u.names.get(en.name).?.q,
+                .struct_ => |*st| st.rec_name = try self.fmt("m{d}_{s}", .{ u.num, st.name }),
                 .const_ => |*c| {
                     c.name = u.names.get(c.name).?.q;
                     try self.expr(u, &empty, c.value);

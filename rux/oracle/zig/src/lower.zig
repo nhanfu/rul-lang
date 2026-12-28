@@ -910,7 +910,7 @@ pub const Lower = struct {
             return self.lit("0", 0);
         };
         if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.lookup(s[0..d])) |b| if (b.rec_rg != null) return self.recLoad(b, s, e.pos, dest);
-        if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.poolRef(s[0..d])) |pr| return self.gsRead(pr, s, e.pos, null, dest);
+        if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.poolRef(s[0..d])) |pr| return self.gsRead(pr, s, e.pos, null, null, e.pos, dest);
         if (self.poolRef(s) != null) return self.failD(e.pos, "a region of a generic struct is only passed to a function, not bound to a name:", s);
         if (self.lookup(s)) |b| return b.op;
         if (self.f_rp != null and self.regionIndex(s) != null) return self.failD(e.pos, "this expression has no value", s);
@@ -1284,12 +1284,12 @@ pub const Lower = struct {
     }
 
     fn indexExpr(self: *Lower, e: *const ast.Expr, base: []const u8, idx: *const ast.Expr, bound: ?u64, bpos: Pos, dest: Dest) Error!Op {
-        if (e.data.index.field != null) return self.fieldLoad(try self.fieldAddr(e), dest);
-        if (std.mem.indexOfScalar(u8, base, '.')) |d| if (self.lookup(base[0..d])) |b| if (b.rec_rg != null) return self.fieldLoad(try self.recElemAddr(b, base, bpos, idx), dest);
         if (std.mem.indexOfScalar(u8, base, '.')) |d| if (self.poolRef(base[0..d])) |pr| {
             if (bound != null) return self.failD(bpos, "an element of a generic struct takes no @bound:", base);
-            return self.gsRead(pr, base, bpos, idx, dest);
+            return self.gsRead(pr, base, bpos, idx, e.data.index.field, e.data.index.field_pos, dest);
         };
+        if (e.data.index.field != null) return self.fieldLoad(try self.fieldAddr(e), dest);
+        if (std.mem.indexOfScalar(u8, base, '.')) |d| if (self.lookup(base[0..d])) |b| if (b.rec_rg != null) return self.fieldLoad(try self.recElemAddr(b, base, bpos, idx), dest);
         if (self.findRegion(base)) |r| {
             try self.checkOwned(e.pos, base);
             const i = try self.expr(idx, .none);
@@ -2528,7 +2528,7 @@ pub const Lower = struct {
         switch (lhs.data) {
             .name => |n| {
                 if (std.mem.indexOfScalar(u8, n, '.')) |d| if (self.lookup(n[0..d])) |rb| if (rb.rec_rg != null) return self.recAssign(rb, n, lhs.pos, compound, bop, lhs, rhs, s.data.assign.op_pos);
-                if (std.mem.indexOfScalar(u8, n, '.')) |d| if (self.poolRef(n[0..d])) |pr| return self.gsWrite(pr, n, lhs.pos, null, compound, bop, lhs, rhs, s.data.assign.op_pos);
+                if (std.mem.indexOfScalar(u8, n, '.')) |d| if (self.poolRef(n[0..d])) |pr| return self.gsWrite(pr, n, lhs.pos, null, null, lhs.pos, compound, bop, lhs, rhs, s.data.assign.op_pos);
                 if (self.lookup(n)) |rb| if (rb.rec_rg != null) {
                     try self.softD(lhs.pos, "a record value cannot be assigned, bind it with a new `let`:", n);
                     return;
@@ -2552,7 +2552,7 @@ pub const Lower = struct {
                 }
             },
             .index => |ix| {
-                if (std.mem.indexOfScalar(u8, ix.base, '.')) |d| if (self.poolRef(ix.base[0..d])) |pr| return self.gsWrite(pr, ix.base, ix.base_pos, ix.idx, compound, bop, lhs, rhs, s.data.assign.op_pos);
+                if (std.mem.indexOfScalar(u8, ix.base, '.')) |d| if (self.poolRef(ix.base[0..d])) |pr| return self.gsWrite(pr, ix.base, ix.base_pos, ix.idx, ix.field, ix.field_pos, compound, bop, lhs, rhs, s.data.assign.op_pos);
                 if (std.mem.indexOfScalar(u8, ix.base, '.')) |d| if (self.lookup(ix.base[0..d])) |rb| if (rb.rec_rg != null) {
                     const at = try self.recElemAddr(rb, ix.base, ix.base_pos, ix.idx);
                     var v: Op = undefined;
@@ -2975,7 +2975,7 @@ pub const Lower = struct {
         var fw: u64 = 0;
         var hasarr = false;
         var line: Buf = .{ .alloc = self.alloc };
-        try line.print("record {s} {{ ", .{name});
+        try line.print("record {s} {{ ", .{if (st.rec_name.len > 0) st.rec_name else name});
         var first = true;
         for (st.fields) |f| {
             var sf: SField = .{ .name = f.name, .ty = f.ty, .arr = f.arr, .sub = null, .cell = cells, .fcell = fw };
@@ -3620,8 +3620,18 @@ pub const Lower = struct {
     const GsAddr = struct { word: Op, sh: ?Op, mk: ?Op, ty: T };
 
     /// the address of an element of a `[T; N]` field (gn_addr, gn_split): its word, and the shift and mask of its bytes
-    fn gsElem(self: *Lower, pr: PoolRef, f: GField, idx: *const ast.Expr, what: []const u8) Error!GsAddr {
+    fn gsElem(self: *Lower, pr: PoolRef, f: GField, idx: *const ast.Expr, what: []const u8, fld: ?[]const u8, fpos: Pos) Error!GsAddr {
         const g = self.gstructs.items[pr.g];
+        var vt = pr.targ;
+        var roff: i64 = 0;
+        if (pr.targ < 2 or pr.targ == 63) {
+            if (fld != null) return self.fail(fpos, "the element is not a record: the region does not hold records");
+        } else {
+            const fl = fld orelse return self.failD(fpos, "the element is a record, name one of its fields:", what);
+            const r = try self.gnRfield(pr.targ - 2, fl, fpos);
+            roff = r[0];
+            vt = r[1];
+        }
         const b = try self.gsBase(pr, g.w4);
         var ad = try self.node(.none, .i64, "Mul {s} 8", .{b.text});
         if (f.off > 0) {
@@ -3633,19 +3643,48 @@ pub const Lower = struct {
         const sz = try self.gsSize(pr.targ);
         const m = try self.node(.none, .i64, "Mul {s} {s}", .{ i.text, sz.text });
         ad = try self.node(.none, .i64, "Add {s} {s}", .{ ad.text, m.text });
+        if (roff > 0) ad = try self.node(.none, .i64, "Add {s} {d}", .{ ad.text, roff });
         if (pr.targ == 63) self.gn_v[self.f.?.idx] = true;
-        const ty: T = if (pr.targ == 63) .t else if (pr.targ == 1) .u8 else .i64;
+        const ty: T = if (vt == 63) .t else if (vt == 1) .u8 else .i64;
         const word = try self.node(.none, .i64, "ShrU {s} 3", .{ad.text});
-        if (pr.targ == 0) return .{ .word = word, .sh = null, .mk = null, .ty = ty };
+        if (vt == 0) return .{ .word = word, .sh = null, .mk = null, .ty = ty };
         const lo = try self.node(.none, .i64, "BitAnd {s} 7", .{ad.text});
         const sh = try self.node(.none, .i64, "Shl {s} 3", .{lo.text});
-        const sz2 = try self.gsSize(pr.targ);
+        const sz2 = try self.gsSize(vt);
         const mk = try self.gnMask(sz2);
         return .{ .word = word, .sh = sh, .mk = mk, .ty = ty };
     }
 
+    /// the byte offset and the type (0 i64, 1 u8) of a field path of an element that is the struct k (gn_rfield)
+    fn gnRfield(self: *Lower, k0: i64, path: []const u8, at: Pos) Error![2]i64 {
+        var k = k0;
+        var off: i64 = 0;
+        var rest = path;
+        while (true) {
+            const d = std.mem.indexOfScalar(u8, rest, '.');
+            const nm = if (d) |x| rest[0..x] else rest;
+            const st = self.struct_items.get(self.rec_order.items[@intCast(k)]).?.data.struct_;
+            var fi: ?usize = null;
+            for (st.fields, 0..) |f, i| if (std.mem.eql(u8, f.name, nm)) {
+                fi = i;
+            };
+            const i = fi orelse return self.failD(at, "no such field in the record:", path);
+            const c = self.gnCode(st.fields[i]);
+            const dd = self.dso.get(2 + k) orelse 0;
+            if (dd + 6 + i < self.dsw.items.len) off += self.dsw.items[dd + 6 + i];
+            if (d == null) {
+                if (c >= 2 and c != 62) return self.failD(at, "the path ends at a record, name one of its fields:", path);
+                if (c == 62) return self.failD(at, "only an i64 or u8 field can be read or written:", path);
+                return .{ off, c };
+            }
+            if (c < 2 or c == 62) return self.failD(at, "no such field in the record:", path);
+            k = c - 2;
+            rest = rest[d.? + 1 ..];
+        }
+    }
+
     /// a read of a pool path: `p.f` or `p.f[i]` (gn_node, gp_use, gn_elem)
-    fn gsRead(self: *Lower, pr: PoolRef, path: []const u8, pos: Pos, idx: ?*const ast.Expr, dest: Dest) Error!Op {
+    fn gsRead(self: *Lower, pr: PoolRef, path: []const u8, pos: Pos, idx: ?*const ast.Expr, fld: ?[]const u8, fpos: Pos, dest: Dest) Error!Op {
         const d = std.mem.indexOfScalar(u8, path, '.').?;
         const fname = path[d + 1 ..];
         const f = self.gsField(pr.g, fname) orelse return self.failD(pos, "no such field in the generic struct:", path);
@@ -3662,7 +3701,7 @@ pub const Lower = struct {
             return self.node(dest, .i64, "RegionLoad i64x1 {d} {s}", .{ slot, a.text });
         }
         if (f.kind != 2) return self.failD(pos, "this field is not an array:", path);
-        const at = try self.gsElem(pr, f, idx.?, path);
+        const at = try self.gsElem(pr, f, idx.?, path, fld, fpos);
         if (at.sh == null) return self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ slot, at.word.text });
         const w = try self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ slot, at.word.text });
         const a = try self.node(.none, .i64, "ShrU {s} {s}", .{ w.text, at.sh.?.text });
@@ -3704,7 +3743,7 @@ pub const Lower = struct {
                 const c = try self.node(.none, .bool, "CmpLtU {s} {s}", .{ j.text, n.text });
                 try self.ckTrap(c);
             }
-        } else j = try self.gsIdx(args[1], self.gnSize(pr.targ), "byte_at");
+        } else j = try self.gsIdx(args[1], self.gnSize(pr.targ), ix.base);
         ad = try self.node(.none, .i64, "Add {s} {s}", .{ ad.text, j.text });
         const word = try self.node(.none, .i64, "ShrU {s} 3", .{ad.text});
         const lo = try self.node(.none, .i64, "BitAnd {s} 7", .{ad.text});
@@ -3727,7 +3766,7 @@ pub const Lower = struct {
     }
 
     /// a write of a pool path (lower_assign_index, lower_pstore)
-    fn gsWrite(self: *Lower, pr: PoolRef, path: []const u8, pos: Pos, idx: ?*const ast.Expr, compound: bool, bop: []const u8, lhs: *const ast.Expr, rhs: *const ast.Expr, op_pos: Pos) Error!void {
+    fn gsWrite(self: *Lower, pr: PoolRef, path: []const u8, pos: Pos, idx: ?*const ast.Expr, fld: ?[]const u8, fpos: Pos, compound: bool, bop: []const u8, lhs: *const ast.Expr, rhs: *const ast.Expr, op_pos: Pos) Error!void {
         const d = std.mem.indexOfScalar(u8, path, '.').?;
         const fname = path[d + 1 ..];
         const f = self.gsField(pr.g, fname) orelse return self.failD(pos, "no such field in the generic struct:", path);
@@ -3735,7 +3774,7 @@ pub const Lower = struct {
         if (f.kind == 2) {
             if (idx == null) return self.failD(pos, "this field is an array, index it:", path);
             if (compound) return self.failD(op_pos, "an element of a generic struct is written with `=`:", bop);
-            const at = try self.gsElem(pr, f, idx.?, path);
+            const at = try self.gsElem(pr, f, idx.?, path, fld, fpos);
             var v = try self.expr(rhs, .none);
             if (v.ty != at.ty) try self.soft(op_pos, "the types of the variable and the value differ");
             if (at.ty == .u8) v = try self.node(.none, .i64, "Cast {s}", .{v.text});
@@ -5432,6 +5471,15 @@ pub const Lower = struct {
         for (d.ensures) |c| try callNames(c, &names, self.alloc);
         try callNamesIn(d.body, &names, self.alloc);
         for (names.items) |n| {
+            if (self.fn_index.get(n) == null) if (self.traitOp(n)) |ko| {
+                // a call of an operation of a trait reaches the functions of its impls (order_trait)
+                for (0..2) |a| if (self.traits.items[ko[0]].impl[a][ko[1]]) |fname| if (self.fn_index.get(fname)) |c| {
+                    if (self.fns.items[c].imported or fnDepth(self.fns.items[c].decl)) continue;
+                    if (rank[c] == -1) try self.orderVisit(c, rank, next, cyc);
+                    if (rank[c] == -2) cyc.* = true;
+                };
+                continue;
+            };
             const c = self.fn_index.get(n) orelse continue;
             const cf = self.fns.items[c];
             if (cf.imported or fnDepth(cf.decl)) continue;
