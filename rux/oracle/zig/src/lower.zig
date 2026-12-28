@@ -113,6 +113,8 @@ pub const Region = struct {
     rec: ?*Layout = null,
     /// the index of the f64 region of a region of structs with f64 array fields
     fcomp: ?usize = null,
+    /// a region that holds one struct value (a let, a parameter or the result of a function)
+    value: bool = false,
     slot: i64,
     lo: i64,
     hi: i64,
@@ -182,6 +184,9 @@ const Binding = struct {
     op: Op,
     is_let: bool,
     sr: ?SrVar = null,
+    /// a struct value: its region, and the loop depth where it was bound
+    rec_rg: ?usize = null,
+    rec_depth: usize = 0,
 };
 
 const FrameKind = enum { block, loop, iff };
@@ -214,6 +219,13 @@ pub const Lower = struct {
     structs: std.StringHashMapUnmanaged(*Layout) = .empty,
     struct_items: std.StringHashMapUnmanaged(*const ast.Item) = .empty,
     struct_open: std.StringHashMapUnmanaged(void) = .empty,
+    /// the region of each struct value: keyed by the address of its let, its parameter or its function
+    rv_of: std.AutoHashMapUnmanaged(usize, usize) = .empty,
+    /// per function: the struct value regions moved away (bit = region index), the struct values moved, and
+    /// whether the statement just lowered ends the path
+    f_moved: u64 = 0,
+    f_rmv: u64 = 0,
+    f_unreach: bool = false,
     enums: std.StringHashMapUnmanaged(void) = .empty,
     calls: std.ArrayList([2]usize) = .empty,
 
@@ -525,7 +537,7 @@ pub const Lower = struct {
                         f.name;
                     if (self.fn_index.contains(f.name)) return self.fail(f.name_pos, "duplicate function");
                     try self.fn_index.put(self.alloc, f.name, self.fns.items.len);
-                    try self.fns.append(self.alloc, .{ .name = f.name, .full = full, .id = self.fns.items.len, .decl = f, .params = f.params, .ret = f.ret, .imported = f.imported });
+                    try self.fns.append(self.alloc, .{ .name = f.name, .full = full, .id = self.fns.items.len, .decl = f, .params = try self.plainParams(f.params), .ret = f.ret, .imported = f.imported });
                 },
             }
         }
@@ -568,6 +580,9 @@ pub const Lower = struct {
     // ---------------------------------------------------------------- function state
 
     fn resetFn(self: *Lower) void {
+        self.f_moved = 0;
+        self.f_rmv = 0;
+        self.f_unreach = false;
         self.depth = 0;
         self.sr_at = null;
         self.f_tmp = 0;
@@ -733,11 +748,12 @@ pub const Lower = struct {
                 try self.softD(e.pos, "a forall must be a whole clause or a conjunct of one:", "forall");
                 return self.lit("0", 0);
             },
+            .rec_lit => |r| return self.failD(e.pos, "expected a record value (a literal `NAME { f: e, .. }`, the name of a record value or a call that returns one):", r.name),
+            .arr_lit => return self.fail(e.pos, "expected an expression"),
         }
     }
 
     fn nameExpr(self: *Lower, e: *const ast.Expr, s: []const u8, dest: Dest) Error!Op {
-        _ = dest;
         if (self.ctr > 0 and std.mem.eql(u8, s, "result")) {
             if (self.ctr == 2) return self.res;
             try self.softD(e.pos, "only an ensures clause may use", "result");
@@ -747,6 +763,11 @@ pub const Lower = struct {
             return b.op;
         };
         if (parse.srMember(s) != null) return self.failD(e.pos, "`SysResult.Ok(..)` and `SysResult.Err(..)` are only returned, by a function with the result SysResult:", s);
+        if (self.lookup(s)) |b| if (b.rec_rg != null) {
+            try self.softD(e.pos, "a record value is not a number, name one of its fields:", s);
+            return self.lit("0", 0);
+        };
+        if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.lookup(s[0..d])) |b| if (b.rec_rg != null) return self.recLoad(b, s, e.pos, dest);
         if (self.lookup(s)) |b| return b.op;
         if (self.consts.get(s)) |v| return .{ .text = s, .ty = .i64, .lit = v };
         if (self.const_names.contains(s)) return .{ .text = s, .ty = .i64 };
@@ -1117,6 +1138,7 @@ pub const Lower = struct {
 
     fn indexExpr(self: *Lower, e: *const ast.Expr, base: []const u8, idx: *const ast.Expr, bound: ?u64, bpos: Pos, dest: Dest) Error!Op {
         if (e.data.index.field != null) return self.fieldLoad(try self.fieldAddr(e), dest);
+        if (std.mem.indexOfScalar(u8, base, '.')) |d| if (self.lookup(base[0..d])) |b| if (b.rec_rg != null) return self.fieldLoad(try self.recElemAddr(b, base, bpos, idx), dest);
         if (self.findRegion(base)) |r| {
             try self.checkOwned(e.pos, base);
             const i = try self.expr(idx, .none);
@@ -1797,6 +1819,7 @@ pub const Lower = struct {
         _ = e;
         const ty: T = if (std.mem.eql(u8, sig, "i64")) .i64 else if (std.mem.eql(u8, sig, "f64")) .f64 else return self.fail(sig_pos, "@sig needs i64 or f64");
         const c = try self.condition(cond);
+        try self.recHeal();
         const lab = self.newProofLabel();
         try self.hdr_body.append(self.alloc, try self.fmt("proof {d} rule=block_sig target=0 lo=0 hi=0 witness={d}", .{ lab, @as(u32, if (ty == .i64) 33 else 17) }));
         try self.emitLine("If proof={d} {s}", .{ self.proofPos(lab), c.text });
@@ -1833,6 +1856,7 @@ pub const Lower = struct {
             vals[i + 1] = x;
         }
         vals[0] = iv;
+        try self.recHeal();
         var ops: [5][]const u8 = undefined;
         for (0..args.len + 1) |i| ops[i] = (try self.callArgOp(vals[i])).text;
         const none: []const u8 = "none";
@@ -1848,17 +1872,29 @@ pub const Lower = struct {
 
     fn userCall(self: *Lower, e: *const ast.Expr, fi: *const FnInfo, args: []*ast.Expr, dest: Dest) Error!Op {
         if (fi.decl.nr and self.stmt_call != e) try self.softD(e.pos, "a noreturn function has no value:", written(e));
-        if (args.len != fi.params.len) try self.softD(e.pos, "wrong number of arguments for", fi.name);
+        const dps = fi.decl.params;
+        if (args.len != dps.len) try self.softD(e.pos, "wrong number of arguments for", fi.name);
         try self.calls.append(self.alloc, .{ self.f.?.id, fi.id });
         if (self.anyNotOwned()) try self.softD(e.pos, "call while a region is dropped or moved:", fi.name);
         var txt: std.ArrayList(u8) = .empty;
+        var takes: std.ArrayList([2]usize) = .empty;
+        var na: usize = 0;
         for (args, 0..) |a, i| {
+            if (i < dps.len and dps[i].rec != null) {
+                const src = try self.recTake(a, self.structs.get(dps[i].rec.?).?, false);
+                try takes.append(self.alloc, .{ src, self.rv_of.get(@intFromPtr(&dps[i])).? });
+                continue;
+            }
             if (a.data == .name and self.findRegion(a.data.name) != null and self.lookup(a.data.name) == null) return self.fail(a.pos, "a region cannot be passed to a function");
             const x = try self.expr(a, .none);
-            if (i < fi.params.len and x.ty != fromAst(fi.params[i].ty)) return self.failD(e.pos, "an argument has the wrong type in a call to", fi.name);
-            if (i > 0) try txt.appendSlice(self.alloc, ", ");
+            if (i < dps.len and x.ty != fromAst(dps[i].ty)) return self.failD(e.pos, "an argument has the wrong type in a call to", fi.name);
+            if (na > 0) try txt.appendSlice(self.alloc, ", ");
+            na += 1;
             try txt.appendSlice(self.alloc, x.text);
         }
+        for (takes.items) |t| try self.recShift(t[0], t[1]);
+        try self.recHeal();
+        if (fi.decl.ret_rec != null and dest != .discard) return self.failD(e.pos, "expected a record value (a literal `NAME { f: e, .. }`, the name of a record value or a call that returns one):", fi.name);
         const rt = fromAst(fi.ret);
         return self.node(dest, if (rt == .void) .void else rt, "Call {s}{s}({s})", .{ laneOpt(rt), fi.full, txt.items });
     }
@@ -2059,6 +2095,7 @@ pub const Lower = struct {
         const mark = self.f_next_slot;
         try self.pushScope();
         for (list) |*s| try self.stmt(s);
+        if (!self.f_unreach) try self.recHeal();
         try self.srCheck(self.f_scopes.items.len - 1, "a SysResult is neither matched nor returned before its scope ends:");
         self.popScope(mark);
     }
@@ -2066,7 +2103,10 @@ pub const Lower = struct {
     fn stmt(self: *Lower, s: *const ast.Stmt) Error!void {
         try self.comment(s.pos);
         switch (s.data) {
-            .let => |l| try self.letStmt(l.name, l.init, l.ty, l.name_pos),
+            .let => |l| {
+                if (self.rv_of.get(@intFromPtr(s))) |rg| return self.recLet(l.name, l.init, rg);
+                try self.letStmt(l.name, l.init, l.ty, l.name_pos);
+            },
             .var_ => |v| try self.varStmt(s, v.name, v.init, v.ty),
             .assign => |a| try self.assignStmt(s, a.op, a.lhs, a.rhs),
             .if_ => |i| try self.ifStmt(s.pos, i.cond, i.then, i.els, i.sr_arm),
@@ -2083,6 +2123,10 @@ pub const Lower = struct {
 
     fn switchStmt(self: *Lower, s: *const ast.Stmt, value: *const ast.Expr, arms: []const ast.Stmt.Arm, els: ?[]const ast.Stmt) Error!void {
         const v = try self.expr(value, .none);
+        try self.recHeal();
+        const rm0 = self.f_rmv;
+        var rm_acc: u64 = 0;
+        var all_un = true;
         self.depth += 1;
         defer self.depth -= 1;
         if (v.ty != .i64) return self.failD(value.pos, "a switch needs an i64 value:", "switch");
@@ -2135,7 +2179,13 @@ pub const Lower = struct {
         while (ai <= k) : (ai += 1) {
             @memcpy(self.f_rstate, entry);
             const body: []const ast.Stmt = if (ai < k) arms[ai].body else (els orelse &.{});
+            self.f_rmv = rm0;
+            self.f_unreach = false;
             try self.lowerBlock(body);
+            if (!self.f_unreach) {
+                rm_acc |= self.f_rmv;
+                all_un = false;
+            }
             if (!blockDiverges(body)) {
                 try states.append(self.alloc, try self.alloc.dupe(u8, self.f_rstate));
             }
@@ -2149,6 +2199,8 @@ pub const Lower = struct {
             for (states.items[1..]) |st| if (!std.mem.eql(u8, st, states.items[0])) try self.soft(s.pos, "the arms of this switch leave regions in different states (dropped or moved)");
             @memcpy(self.f_rstate, states.items[0]);
         }
+        self.f_rmv = if (all_un) rm0 else rm_acc;
+        self.f_unreach = all_un;
         _ = base_frames;
     }
 
@@ -2244,11 +2296,15 @@ pub const Lower = struct {
     }
 
     fn assignStmt(self: *Lower, s: *const ast.Stmt, opx: []const u8, lhs: *const ast.Expr, rhs: *const ast.Expr) Error!void {
-        _ = s;
         const compound = opx.len > 1;
         const bop = if (compound) opx[0 .. opx.len - 1] else "";
         switch (lhs.data) {
             .name => |n| {
+                if (std.mem.indexOfScalar(u8, n, '.')) |d| if (self.lookup(n[0..d])) |rb| if (rb.rec_rg != null) return self.recAssign(rb, n, lhs.pos, compound, bop, lhs, rhs, s.data.assign.op_pos);
+                if (self.lookup(n)) |rb| if (rb.rec_rg != null) {
+                    try self.softD(lhs.pos, "a record value cannot be assigned, bind it with a new `let`:", n);
+                    return;
+                };
                 const b = self.lookup(n) orelse return self.failD(lhs.pos, "undefined variable", n);
                 if (b.is_let or b.kind == .alias or b.kind == .label) {
                     try self.softD(lhs.pos, "cannot assign to a `let` binding", n);
@@ -2268,6 +2324,18 @@ pub const Lower = struct {
                 }
             },
             .index => |ix| {
+                if (std.mem.indexOfScalar(u8, ix.base, '.')) |d| if (self.lookup(ix.base[0..d])) |rb| if (rb.rec_rg != null) {
+                    const at = try self.recElemAddr(rb, ix.base, ix.base_pos, ix.idx);
+                    var v: Op = undefined;
+                    if (compound) {
+                        const cur = try self.fieldLoad(at, .none);
+                        const rv = try self.expr(rhs, .none);
+                        v = try self.binaryOp(lhs, bop, cur, rv, .none);
+                    } else v = try self.expr(rhs, .none);
+                    if (v.ty != fieldTy(at)) return self.fail(s.data.assign.op_pos, "the type of the element differs from the type of the array field");
+                    try self.fieldStore(at, v);
+                    return;
+                };
                 if (ix.field != null) {
                     const at = try self.fieldAddr(lhs);
                     var v: Op = undefined;
@@ -2330,12 +2398,22 @@ pub const Lower = struct {
     fn ifStmt(self: *Lower, pos: Pos, cond: *const ast.Expr, then: []const ast.Stmt, els: ?[]const ast.Stmt, sr_arm: ?Pos) Error!void {
         if (sr_arm != null) try self.srTake(cond.data.binary.a);
         const c = try self.condition(cond);
+        try self.recHeal();
+        const rm0 = self.f_rmv;
+        const mv0 = self.f_moved;
         try self.emitLine("If {s}", .{c.text});
         try self.f_frames.append(self.alloc, .{ .kind = .iff, .id = 0 });
         const entry = try self.alloc.dupe(u8, self.f_rstate);
         self.depth += 1;
         defer self.depth -= 1;
+        self.f_unreach = false;
         try self.lowerBlock(then);
+        const un1 = self.f_unreach;
+        const m1 = self.f_moved;
+        const rm1 = if (un1) rm0 else self.f_rmv;
+        self.f_rmv = rm0;
+        self.f_moved = mv0;
+        self.f_unreach = false;
         if (sr_arm) |at| try self.srErrArm(then, at);
         const s1 = try self.alloc.dupe(u8, self.f_rstate);
         var s2 = entry;
@@ -2347,6 +2425,10 @@ pub const Lower = struct {
         }
         _ = self.f_frames.pop();
         try self.emitLine("End", .{});
+        const un2 = self.f_unreach;
+        if (un2) self.f_rmv = rm1 else self.f_rmv |= rm1;
+        if (un2) self.f_moved = m1;
+        self.f_unreach = un1 and un2;
         const d1 = blockDiverges(then);
         const d2 = if (els) |e| blockDiverges(e) else false;
         if (d1 and !d2) {
@@ -2415,6 +2497,12 @@ pub const Lower = struct {
 
     fn whileStmt(self: *Lower, s: *const ast.Stmt, cond: *const ast.Expr, bound: ?u64, label: ?[]const u8, body: []const ast.Stmt) Error!void {
         try self.checkBound(s, bound);
+        try self.recHeal();
+        const rm0 = self.f_rmv;
+        defer {
+            self.f_rmv = rm0;
+            self.f_unreach = false;
+        }
         try self.loopHead(s, bound, s.pos, label);
         if (s.data.while_.inv) |inv| try self.ckClause(inv, 3);
         const c = try self.condition(cond);
@@ -2428,6 +2516,12 @@ pub const Lower = struct {
 
     fn loopStmt(self: *Lower, s: *const ast.Stmt, bound: ?u64, label: ?[]const u8, body: []const ast.Stmt) Error!void {
         try self.checkBound(s, bound);
+        try self.recHeal();
+        const rm0 = self.f_rmv;
+        defer {
+            self.f_rmv = rm0;
+            self.f_unreach = false;
+        }
         try self.loopHead(s, bound, s.pos, label);
         if (s.data.loop.inv) |inv| try self.ckClause(inv, 3);
         const entry = try self.alloc.dupe(u8, self.f_rstate);
@@ -2475,9 +2569,12 @@ pub const Lower = struct {
         const depth = top - (if (is_break) target.block_idx else target.loop_idx);
         if (cond) |c| {
             const cv = try self.condition(c);
+            try self.recHeal();
             try self.emitLine("BrIf {s} {d}", .{ cv.text, depth });
         } else {
+            try self.recHeal();
             try self.emitLine("Br {d}", .{depth});
+            self.f_unreach = true;
         }
     }
 
@@ -2487,6 +2584,14 @@ pub const Lower = struct {
         const rt = fromAst(f.ret);
         const kw: []const u8 = if (is_last) "End" else "Return";
         if (self.anyNotOwned() and f.decl.effects == null and !f.decl.effects_none) try self.soft(s.pos, "a region is dropped or moved when the function returns");
+        defer self.f_unreach = true;
+        if (f.decl.ret_rec != null) {
+            const e = r orelse return self.fail(s.pos, "expected a record value (a literal `NAME { f: e, .. }`, the name of a record value or a call that returns one):");
+            try self.recInto(self.rv_of.get(@intFromPtr(f.decl)).?, e, true);
+            try self.recHeal();
+            try self.emitLine("{s}", .{kw});
+            return;
+        }
         if (r) |e| {
             if (f.decl.sr) {
                 if (e.sr == 1 or e.sr == 2) {} else if (self.srCall(e)) {
@@ -2506,10 +2611,12 @@ pub const Lower = struct {
                 self.res = v;
                 for (f.decl.ensures) |c| try self.ckClause(c, 2);
             }
+            try self.recHeal();
             try self.emitLine("{s} {s}{s}", .{ kw, laneOpt(rt), v.text });
         } else {
             try self.srCheckAll("a SysResult is neither matched nor returned before this return:");
             if (rt != .void) try self.soft(s.pos, "the returned value does not have the return type of the function");
+            try self.recHeal();
             try self.emitLine("{s}", .{kw});
         }
     }
@@ -2549,10 +2656,16 @@ pub const Lower = struct {
             try self.emitLine("Func {s}{s}", .{ lane, fi.full });
         }
         try self.pushScope();
-        for (d.params, 0..) |p, i| {
-            try self.bind(.{ .name = p.name, .kind = .param, .op = .{ .text = try self.fmt("%{d}", .{i}), .ty = fromAst(p.ty), .local = true }, .is_let = false });
+        var pi: usize = 0;
+        for (d.params) |*p| {
+            if (p.rec != null) {
+                try self.bind(.{ .name = p.name, .kind = .param, .op = .{ .text = "", .ty = .i64 }, .is_let = true, .rec_rg = self.rv_of.get(@intFromPtr(p)).? });
+                continue;
+            }
+            try self.bind(.{ .name = p.name, .kind = .param, .op = .{ .text = try self.fmt("%{d}", .{pi}), .ty = fromAst(p.ty), .local = true }, .is_let = false });
+            pi += 1;
         }
-        self.f_next_slot = d.params.len;
+        self.f_next_slot = pi;
         if (d.kind == .kernel and (d.requires.len > 0 or d.ensures.len > 0)) return self.failD(d.name_pos, "a contract is not supported in a kernel fn:", d.name);
         // D-M16: each requires is checked on entry, before the body (a proved program proves them instead)
         if (!self.opts.proved) for (d.requires) |c| try self.ckClause(c, 1);
@@ -2574,8 +2687,9 @@ pub const Lower = struct {
                     return;
                 }
             } else if (d.nr) try self.softD(d.name_pos, "a noreturn function must end in sys_exit or a call of a noreturn function:", d.name);
-            if (d.ret != .void) return self.fail(d.end_pos, "a function with a result must end with `return`");
+            if (d.ret != .void or d.ret_rec != null) return self.fail(d.end_pos, "a function with a result must end with `return`");
             if (self.anyNotOwned() and d.effects == null and !d.effects_none) try self.soft(d.end_pos, "a region is dropped or moved when the function ends");
+            if (!self.f_unreach) try self.recHeal();
             try self.emitLine("End", .{});
         }
         try self.emitLine("", .{});
@@ -2746,6 +2860,430 @@ pub const Lower = struct {
                 const o = try self.node(.none, .i64, "BitOr {s} {s}", .{ k.text, sh.text });
                 try self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ at.slot, at.addr.text, o.text });
             },
+        }
+    }
+
+    // ---------------------------------------------------------------- struct values (a region each)
+
+    fn plainParams(self: *Lower, ps: []const ast.Param) Error![]const ast.Param {
+        var out: std.ArrayList(ast.Param) = .empty;
+        for (ps) |p| if (p.rec == null) try out.append(self.alloc, p);
+        return out.items;
+    }
+
+    /// the region of a struct value at the highest free slot, and the f64 region of its f64 array fields
+    fn recRegion(self: *Lower, lay: *Layout, at: Pos) Error!usize {
+        if (self.regions.items.len >= 64) return self.fail(at, "too many regions and record values (at most 64 together):");
+        const g = self.regions.items.len;
+        const ct = try self.fmt("{d}", .{lay.cells});
+        try self.regions.append(self.alloc, .{ .name = "", .ty = .i64, .rec = lay, .slot = self.freeSlot(), .lo = 0, .hi = @intCast(lay.cells), .lo_text = "0", .hi_text = ct, .io = .plain, .pos = at, .value = true });
+        if (lay.fwords > 0) {
+            const ft = try self.fmt("{d}", .{lay.fwords});
+            self.regions.items[g].fcomp = self.regions.items.len;
+            try self.regions.append(self.alloc, .{ .name = "", .ty = .f64, .slot = self.freeSlot(), .lo = 0, .hi = @intCast(lay.fwords), .lo_text = "0", .hi_text = ft, .io = .plain, .pos = at, .value = true });
+        }
+        return g;
+    }
+
+    fn freeSlot(self: *Lower) i64 {
+        var sl: i64 = 63;
+        while (sl >= 0) : (sl -= 1) {
+            var used = false;
+            for (self.regions.items) |o| if (o.slot == sl) {
+                used = true;
+            };
+            if (!used) return sl;
+        }
+        return 0;
+    }
+
+    const RecSeen = struct { name: []const u8, rec: []const u8 };
+
+    /// the struct of a let: its type, a struct literal, a call of a function that returns one, or an earlier one
+    fn letRec(self: *Lower, l: anytype, seen: []const RecSeen) ?[]const u8 {
+        if (l.rec) |r| return r;
+        switch (l.init.data) {
+            .rec_lit => |r| return r.name,
+            .call => |c| if (self.fn_index.get(c.name)) |fi| return self.fns.items[fi].decl.ret_rec,
+            .name => |n| {
+                var i = seen.len;
+                while (i > 0) {
+                    i -= 1;
+                    if (std.mem.eql(u8, seen[i].name, n)) return seen[i].rec;
+                }
+            },
+            else => {},
+        }
+        return null;
+    }
+
+    fn recSetupBlock(self: *Lower, list: []const ast.Stmt, seen: *std.ArrayList(RecSeen), any: *bool) Error!void {
+        for (list) |*st| switch (st.data) {
+            .let => |l| {
+                if (self.letRec(l, seen.items)) |rn| {
+                    const lay = self.structs.get(rn) orelse continue;
+                    try self.rv_of.put(self.alloc, @intFromPtr(st), try self.recRegion(lay, l.name_pos));
+                    try seen.append(self.alloc, .{ .name = l.name, .rec = rn });
+                    any.* = true;
+                }
+            },
+            .if_ => |x| {
+                try self.recSetupBlock(x.then, seen, any);
+                if (x.els) |e| try self.recSetupBlock(e, seen, any);
+            },
+            .while_ => |x| try self.recSetupBlock(x.body, seen, any),
+            .loop => |x| try self.recSetupBlock(x.body, seen, any),
+            .switch_ => |x| {
+                for (x.arms) |a| try self.recSetupBlock(a.body, seen, any);
+                if (x.els) |e| try self.recSetupBlock(e, seen, any);
+            },
+            .lease => |x| try self.recSetupBlock(x.body, seen, any),
+            else => {},
+        };
+    }
+
+    /// the regions of the struct values of each function, in the order of the functions: parameters, result, lets
+    fn recSetup(self: *Lower) Error!void {
+        for (self.fns.items) |*fi| {
+            const d = fi.decl;
+            if (fi.imported) continue;
+            var sig = d.ret_rec != null;
+            for (d.params) |p| if (p.rec != null) {
+                sig = true;
+            };
+            var in_table = false;
+            for (self.tables.items) |t| for (t.members) |m| if (std.mem.eql(u8, m, fi.name)) {
+                in_table = true;
+            };
+            if (sig and (d.exported or in_table)) return self.failD(d.name_pos, "a function that takes or returns a record is called by its name in this program only:", d.name);
+            var seen: std.ArrayList(RecSeen) = .empty;
+            var any = sig;
+            for (d.params) |*p| if (p.rec) |rn| {
+                const lay = self.structs.get(rn) orelse return self.failD(p.pos, "unknown type", rn);
+                try self.rv_of.put(self.alloc, @intFromPtr(p), try self.recRegion(lay, p.pos));
+                try seen.append(self.alloc, .{ .name = p.name, .rec = rn });
+            };
+            if (sig and d.params.len > 4) return self.failD(d.name_pos, "a function that takes or returns a record has at most 4 parameters:", d.name);
+            if (d.ret_rec) |rn| {
+                const lay = self.structs.get(rn) orelse return self.failD(d.name_pos, "unknown type", rn);
+                try self.rv_of.put(self.alloc, @intFromPtr(d), try self.recRegion(lay, d.name_pos));
+            }
+            try self.recSetupBlock(d.body, &seen, &any);
+            if (!any) continue;
+            if (d.pure or d.kind == .worker or d.kind == .kernel or d.effects != null or d.effects_none)
+                return self.failD(d.name_pos, "a record value is used only by the entry and by ordinary functions without an `effects` clause, not by", d.name);
+            if (self.reaches(fi.id, fi.id)) return self.failD(d.name_pos, "a function with a record value cannot call itself, directly or through another function:", d.name);
+        }
+    }
+
+    /// whether function g is reached from the calls of function f
+    fn reaches(self: *Lower, f: usize, g: usize) bool {
+        const seen = self.alloc.alloc(bool, self.fns.items.len) catch return false;
+        @memset(seen, false);
+        return self.reachVisit(f, g, seen);
+    }
+
+    fn reachVisit(self: *Lower, f: usize, g: usize, seen: []bool) bool {
+        var names: std.ArrayList([]const u8) = .empty;
+        callNamesIn(self.fns.items[f].decl.body, &names, self.alloc) catch return false;
+        for (names.items) |n| {
+            const c = self.fn_index.get(n) orelse continue;
+            if (c == g) return true;
+            if (seen[c]) continue;
+            seen[c] = true;
+            if (self.reachVisit(c, g, seen)) return true;
+        }
+        return false;
+    }
+
+    fn recNew(self: *Lower, rg: usize) Error!void {
+        const r = self.regions.items[rg];
+        if (r.fcomp) |fc| {
+            const f = self.regions.items[fc];
+            try self.emitLine("RegionNew f64x1 {d} {s}", .{ f.slot, f.hi_text });
+            self.f_moved &= ~(@as(u64, 1) << @intCast(fc));
+        }
+        try self.emitLine("RegionNew i64x1 {d} {s}", .{ r.slot, r.hi_text });
+        self.f_moved &= ~(@as(u64, 1) << @intCast(rg));
+    }
+
+    fn recShiftTy(self: *Lower, src: usize, dst: usize, lane: []const u8) Error!void {
+        const bs = @as(u64, 1) << @intCast(src);
+        const bd = @as(u64, 1) << @intCast(dst);
+        if (self.f_moved & bd == 0) try self.emitLine("RegionDrop {s} {d}", .{ lane, self.regions.items[dst].slot });
+        try self.emitLine("RegionMove {s} {d} {d}", .{ lane, self.regions.items[src].slot, self.regions.items[dst].slot });
+        self.f_moved = (self.f_moved | bs) & ~bd;
+    }
+
+    fn recShift(self: *Lower, src: usize, dst: usize) Error!void {
+        if (self.regions.items[src].fcomp) |fs| try self.recShiftTy(fs, self.regions.items[dst].fcomp.?, "f64x1");
+        try self.recShiftTy(src, dst, "i64x1");
+    }
+
+    /// the struct value regions moved away are made again (empty), so that every region exists where it is used
+    fn recHeal(self: *Lower) Error!void {
+        var i: usize = 0;
+        while (self.f_moved != 0 and i < self.regions.items.len) : (i += 1) {
+            if (self.f_moved & (@as(u64, 1) << @intCast(i)) != 0 and self.regions.items[i].value) try self.recNew(i);
+        }
+    }
+
+    fn recLive(self: *Lower, b: *const Binding, at: Pos, text: []const u8) Error!void {
+        if (self.f_rmv & (@as(u64, 1) << @intCast(b.rec_rg.?)) != 0) return self.failD(at, "use of a record value that was moved:", text);
+    }
+
+    /// the struct value named by x, moved out (its region is returned)
+    fn recTake(self: *Lower, x: *const ast.Expr, lay: *Layout, ret: bool) Error!usize {
+        const msg = "expected a record value (a literal `NAME { f: e, .. }`, the name of a record value or a call that returns one):";
+        if (x.data != .name) return self.failD(x.pos, msg, exprText(x));
+        const b = self.lookup(x.data.name) orelse return self.failD(x.pos, msg, x.data.name);
+        const rg = b.rec_rg orelse return self.failD(x.pos, msg, x.data.name);
+        if (self.regions.items[rg].rec.? != lay) return self.failD(x.pos, "the record value has another type than the one expected here:", x.data.name);
+        try self.recLive(b, x.pos, x.data.name);
+        if (!ret and b.rec_depth < self.f_loops.items.len) try self.softD(x.pos, "a record value declared outside a loop cannot be moved inside it:", x.data.name);
+        self.f_rmv |= @as(u64, 1) << @intCast(rg);
+        return rg;
+    }
+
+    /// the value x into the struct value region dst: a literal is written there, a call's result and a named value moved
+    fn recInto(self: *Lower, dst: usize, x: *const ast.Expr, ret: bool) Error!void {
+        const lay = self.regions.items[dst].rec.?;
+        switch (x.data) {
+            .rec_lit => |rl| {
+                if (!std.mem.eql(u8, rl.name, lay.name)) return self.failD(x.pos, "the record value has another type than the one expected here:", rl.name);
+                try self.recNew(dst);
+                try self.recFill(x, dst, 0, 0);
+                return;
+            },
+            .call => |c| if (self.fn_index.get(c.name)) |fx| {
+                const fi = &self.fns.items[fx];
+                if (fi.decl.ret_rec) |rr| {
+                    if (!std.mem.eql(u8, rr, lay.name)) return self.failD(c.name_pos, "the record value has another type than the one expected here:", c.name);
+                    _ = try self.userCall(x, fi, c.args, .discard);
+                    try self.recShift(self.rv_of.get(@intFromPtr(fi.decl)).?, dst);
+                    return;
+                }
+            },
+            else => {},
+        }
+        const src = try self.recTake(x, lay, ret);
+        try self.recShift(src, dst);
+    }
+
+    fn recLet(self: *Lower, name: []const u8, ie: *const ast.Expr, rg: usize) Error!void {
+        try self.recInto(rg, ie, false);
+        try self.bind(.{ .name = name, .kind = .label, .op = .{ .text = "", .ty = .i64 }, .is_let = true, .rec_rg = rg, .rec_depth = self.f_loops.items.len });
+        self.f_rmv &= ~(@as(u64, 1) << @intCast(rg));
+    }
+
+    fn fieldCode(f: SField) u8 {
+        if (std.mem.eql(u8, f.ty, "i64")) return 0;
+        if (std.mem.eql(u8, f.ty, "u8")) return 1;
+        return 2;
+    }
+
+    const PathAt = struct { f: SField, off: u64, foff: u64 };
+
+    /// the field named by the part of `text` after its first dot, in the struct lay
+    fn recPath(self: *Lower, lay: *Layout, text: []const u8, at: Pos, want_arr: bool) Error!PathAt {
+        const d0 = std.mem.indexOfScalar(u8, text, '.').?;
+        var rest = text[d0 + 1 ..];
+        var cur = lay;
+        var off: u64 = 0;
+        var foff: u64 = 0;
+        while (true) {
+            const d = std.mem.indexOfScalar(u8, rest, '.');
+            const part = if (d) |x| rest[0..x] else rest;
+            var found: ?SField = null;
+            for (cur.fields) |x| if (std.mem.eql(u8, x.name, part)) {
+                found = x;
+            };
+            const f = found orelse return self.failD(at, "no such field in the record:", text);
+            off += f.cell;
+            foff += f.fcell;
+            if (d) |x| {
+                cur = f.sub orelse return self.failD(at, "no such field in the record:", text);
+                rest = rest[x + 1 ..];
+                continue;
+            }
+            if (f.arr != null) {
+                if (!want_arr) return self.failD(at, "an array field is not a value, name one of its elements:", text);
+            } else if (f.sub != null) {
+                return self.failD(at, "a field that holds a record is not a value, name one of its fields:", text);
+            } else if (want_arr) {
+                return self.failD(at, "no such field in the record:", text);
+            } else if (fieldCode(f) == 2) return self.failD(at, "only an i64 or u8 field can be read or written:", text);
+            return .{ .f = f, .off = off, .foff = foff };
+        }
+    }
+
+    fn recLoad(self: *Lower, b: *const Binding, text: []const u8, at: Pos, dest: Dest) Error!Op {
+        try self.recLive(b, at, text);
+        const rg = b.rec_rg.?;
+        const pa = try self.recPath(self.regions.items[rg].rec.?, text, at, false);
+        return self.node(dest, .i64, "RegionLoad i64x1 {d} {d}", .{ self.regions.items[rg].slot, pa.off });
+    }
+
+    fn recAssign(self: *Lower, b: *const Binding, text: []const u8, at: Pos, compound: bool, bop: []const u8, lhs: *const ast.Expr, rhs: *const ast.Expr, op_pos: Pos) Error!void {
+        const rg = b.rec_rg.?;
+        const pa = try self.recPath(self.regions.items[rg].rec.?, text, at, false);
+        var v: Op = undefined;
+        if (compound) {
+            const cur = try self.recLoad(b, text, at, .none);
+            const rv = try self.expr(rhs, .none);
+            v = try self.binaryOp(lhs, bop, cur, rv, .none);
+        } else v = try self.expr(rhs, .none);
+        if (v.ty != .i64) try self.soft(op_pos, "a record field takes an i64 value:");
+        try self.recLive(b, at, text);
+        try self.emitLine("RegionStore i64x1 {d} {d} {s}", .{ self.regions.items[rg].slot, pa.off, v.text });
+    }
+
+    fn fieldTy(at: FieldAt) T {
+        if (at.kind == .f64s) return .f64;
+        if (std.mem.eql(u8, at.ty, "u8")) return .u8;
+        if (std.mem.eql(u8, at.ty, "bool")) return .bool;
+        return .i64;
+    }
+
+    /// the address of `v.f[j]` in the struct value v
+    fn recElemAddr(self: *Lower, b: *const Binding, text: []const u8, at: Pos, ej: *const ast.Expr) Error!FieldAt {
+        try self.recLive(b, at, text);
+        const rg = b.rec_rg.?;
+        const r = self.regions.items[rg];
+        const pa = try self.recPath(r.rec.?, text, at, true);
+        const isf = std.mem.eql(u8, pa.f.ty, "f64");
+        const slot = if (isf) self.regions.items[r.fcomp.?].slot else r.slot;
+        const base = if (isf) pa.foff else pa.off;
+        return self.elemAt(.{ .text = try self.fmt("{d}", .{base}), .ty = .i64, .lit = @intCast(base) }, pa.f, slot, ej);
+    }
+
+    /// the element j of the array field f whose first cell is at a
+    fn elemAt(self: *Lower, a: Op, f: SField, slot: i64, ej: *const ast.Expr) Error!FieldAt {
+        const n = f.arr.?;
+        const isf = std.mem.eql(u8, f.ty, "f64");
+        const j = try self.expr(ej, .none);
+        if (j.ty != .i64) return self.fail(ej.pos, "an index must be i64");
+        const bytes = std.mem.eql(u8, f.ty, "u8") or std.mem.eql(u8, f.ty, "bool");
+        if (j.lit) |jv| {
+            if (jv < 0 or jv >= @as(i64, @intCast(n))) return self.fail(ej.pos, try self.fmt("index {d} is past the end of the array `{s}` (length {d})", .{ jv, f.name, n }));
+            if (bytes) {
+                const ad = try self.node(.none, .i64, "Add {s} {d}", .{ a.text, jv >> 3 });
+                return .{ .slot = slot, .kind = .bytes, .ty = f.ty, .addr = ad, .shift = try self.fmt("{d}", .{(jv & 7) * 8}) };
+            }
+        } else {
+            const c = try self.node(.none, .bool, "CmpLtU {s} {d}", .{ j.text, n });
+            const nc = try self.node(.none, .bool, "MaskNot {s}", .{c.text});
+            try self.emitLine("If {s}", .{nc.text});
+            try self.emitLine("_ = FailExit", .{});
+            try self.emitLine("End", .{});
+            if (bytes) {
+                const lo = try self.node(.none, .i64, "BitAnd {s} 7", .{j.text});
+                const sh = try self.node(.none, .i64, "Shl {s} 3", .{lo.text});
+                const w = try self.node(.none, .i64, "ShrU {s} 3", .{j.text});
+                const ad = try self.node(.none, .i64, "Add {s} {s}", .{ a.text, w.text });
+                return .{ .slot = slot, .kind = .bytes, .ty = f.ty, .addr = ad, .shift = sh.text };
+            }
+        }
+        const ad = try self.node(.none, .i64, "Add {s} {s}", .{ a.text, j.text });
+        return .{ .slot = slot, .kind = if (isf) .f64s else .i64s, .ty = f.ty, .addr = ad };
+    }
+
+    /// the fields of the struct literal x into the region rg, at cell off (and f64 word foff)
+    fn recFill(self: *Lower, x: *const ast.Expr, rg: usize, off: u64, foff: u64) Error!void {
+        const rl = x.data.rec_lit;
+        const lay = self.structs.get(rl.name).?;
+        const r = self.regions.items[rg];
+        for (rl.fields, 0..) |fi, k| {
+            var found: ?SField = null;
+            for (lay.fields) |f| if (std.mem.eql(u8, f.name, fi.name)) {
+                found = f;
+            };
+            const f = found orelse return self.failD(fi.pos, "no such field in the record:", fi.name);
+            for (rl.fields[0..k]) |o| if (std.mem.eql(u8, o.name, fi.name)) return self.failD(fi.pos, "duplicate record field", fi.name);
+            const v = fi.value;
+            if (f.arr) |n| {
+                if (v.data != .arr_lit) return self.failD(fi.pos, "this field takes an array literal, `[e; N]` or `[a, b, ..]`:", fi.name);
+                if (std.mem.eql(u8, f.ty, "f64")) {
+                    try self.arrFill(v, f, n, self.regions.items[r.fcomp.?].slot, foff + f.fcell);
+                } else try self.arrFill(v, f, n, r.slot, off + f.cell);
+                continue;
+            }
+            if (v.data == .arr_lit) return self.failD(fi.pos, "an array literal is the value of an array field only:", fi.name);
+            if (f.sub) |sub| {
+                if (v.data != .rec_lit) return self.failD(fi.pos, "the value of this field is a record literal:", fi.name);
+                if (!std.mem.eql(u8, v.data.rec_lit.name, sub.name)) return self.failD(fi.pos, "the record value has another type than the one expected here:", fi.name);
+                try self.recFill(v, rg, off + f.cell, foff + f.fcell);
+                continue;
+            }
+            if (fieldCode(f) == 2) return self.failD(fi.pos, "only an i64 or u8 field can be read or written:", fi.name);
+            const xv = try self.expr(v, .none);
+            if (xv.ty != .i64) try self.softD(fi.pos, "a record field takes an i64 value:", fi.name);
+            try self.emitLine("RegionStore i64x1 {d} {d} {s}", .{ r.slot, off + f.cell, xv.text });
+        }
+        if (rl.fields.len != lay.fields.len) return self.failD(x.pos, "a record literal gives every field a value, a field is missing in", rl.name);
+    }
+
+    fn arrValue(self: *Lower, x: *const ast.Expr, ty: []const u8) Error!Op {
+        const v = try self.expr(x, .none);
+        const want: T = if (std.mem.eql(u8, ty, "u8")) .u8 else if (std.mem.eql(u8, ty, "bool")) .bool else if (std.mem.eql(u8, ty, "f64")) .f64 else .i64;
+        if (v.ty != want) return self.fail(x.pos, "the type of the element differs from the type of the array field");
+        if (want == .u8 or want == .bool) {
+            const c = try self.node(.none, .i64, "Cast {s}", .{v.text});
+            return self.node(.none, .i64, "BitAnd {s} 255", .{c.text});
+        }
+        return v;
+    }
+
+    fn isZero(x: *const ast.Expr) bool {
+        switch (x.data) {
+            .int => |t| return (parseIntText(t) orelse 1) == 0,
+            .call => |c| if (std.mem.eql(u8, c.name, "u8") and c.args.len == 1 and c.args[0].data == .int) return (parseIntText(c.args[0].data.int) orelse 1) == 0,
+            else => {},
+        }
+        return false;
+    }
+
+    /// an array literal into the cells of an array field: bytes packed 8 to a cell
+    fn arrFill(self: *Lower, x: *const ast.Expr, f: SField, n: u64, slot: i64, at: u64) Error!void {
+        const al = x.data.arr_lit;
+        const got: u64 = al.count orelse al.elems.len;
+        if (got != n) return self.fail(x.pos, "the array literal has another length than the field");
+        const bytes = std.mem.eql(u8, f.ty, "u8") or std.mem.eql(u8, f.ty, "bool");
+        const lane: []const u8 = if (std.mem.eql(u8, f.ty, "f64")) "f64x1" else "i64x1";
+        if (al.count != null) {
+            var v = try self.arrValue(al.elems[0], f.ty);
+            if (isZero(al.elems[0])) return;
+            var cells = n;
+            var tail: u64 = 0;
+            if (bytes) {
+                cells = (n + 7) >> 3;
+                tail = n & 7;
+                v = try self.node(.none, .i64, "Mul {s} 72340172838076673", .{v.text});
+            }
+            if (cells > 4096) return self.fail(x.pos, "an array literal `[e; N]` fills at most 4096 cells");
+            var i: u64 = 0;
+            while (i < cells) : (i += 1) {
+                if (tail > 0 and i + 1 == cells) v = try self.node(.none, .i64, "ShrU {s} {d}", .{ v.text, 64 - 8 * tail });
+                try self.emitLine("RegionStore {s} {d} {d} {s}", .{ lane, slot, at + i, v.text });
+            }
+            return;
+        }
+        var acc: Op = undefined;
+        for (al.elems, 0..) |ex, ii| {
+            const i: u64 = @intCast(ii);
+            var v = try self.arrValue(ex, f.ty);
+            var cell = i;
+            var full = true;
+            if (bytes) {
+                if (i & 7 > 0) {
+                    const sh = try self.node(.none, .i64, "Shl {s} {d}", .{ v.text, (i & 7) << 3 });
+                    v = try self.node(.none, .i64, "BitOr {s} {s}", .{ acc.text, sh.text });
+                }
+                acc = v;
+                cell = i >> 3;
+                full = (i & 7) == 7 or i + 1 == n;
+            }
+            if (full) try self.emitLine("RegionStore {s} {d} {d} {s}", .{ lane, slot, at + cell, v.text });
         }
     }
 
@@ -3037,7 +3575,10 @@ pub const Lower = struct {
                 try out.append(alloc, c.name);
                 for (c.args) |a| try callNames(a, out, alloc);
             },
-            .index => |ix| try callNames(ix.idx, out, alloc),
+            .index => |ix| {
+                try callNames(ix.idx, out, alloc);
+                if (ix.elem) |x| try callNames(x, out, alloc);
+            },
             .call_table => |c| {
                 try callNames(c.idx, out, alloc);
                 for (c.args) |a| try callNames(a, out, alloc);
@@ -3051,6 +3592,8 @@ pub const Lower = struct {
                 try callNames(fa.hi, out, alloc);
                 try callNames(fa.body, out, alloc);
             },
+            .rec_lit => |r| for (r.fields) |f| try callNames(f.value, out, alloc),
+            .arr_lit => |a| for (a.elems) |x| try callNames(x, out, alloc),
         }
     }
 
@@ -3241,6 +3784,7 @@ pub const Lower = struct {
             }
             if (fi.params.len > 4) try self.soft(fi.decl.name_pos, "a function takes at most 4 parameters");
         }
+        try self.recSetup();
         for (self.chans.items) |_| _ = self.newProofLabel();
         for (self.regions.items) |r| {
             const lab = self.newProofLabel();

@@ -210,6 +210,7 @@ pub const Linker = struct {
             .index => |*ix| {
                 ix.base = try self.resolve(u, sc, ix.base, ix.base_pos);
                 try self.expr(u, sc, ix.idx);
+                if (ix.elem) |x| try self.expr(u, sc, x);
             },
             .call_table => |*c| {
                 c.table = try self.resolve(u, sc, c.table, e.pos);
@@ -228,6 +229,8 @@ pub const Linker = struct {
                 try self.expr(u, sc, fa.body);
                 sc.names.shrinkRetainingCapacity(n);
             },
+            .rec_lit => |r| for (r.fields) |f| try self.expr(u, sc, f.value),
+            .arr_lit => |a| for (a.elems) |x| try self.expr(u, sc, x),
         }
     }
 
@@ -375,7 +378,10 @@ fn callsIn(e: *const ast.Expr, out: *std.ArrayList([]const u8), alloc: std.mem.A
             try out.append(alloc, c.name);
             for (c.args) |a| try callsIn(a, out, alloc);
         },
-        .index => |ix| try callsIn(ix.idx, out, alloc),
+        .index => |ix| {
+            try callsIn(ix.idx, out, alloc);
+            if (ix.elem) |x| try callsIn(x, out, alloc);
+        },
         .call_table => |c| {
             try callsIn(c.idx, out, alloc);
             for (c.args) |a| try callsIn(a, out, alloc);
@@ -389,6 +395,8 @@ fn callsIn(e: *const ast.Expr, out: *std.ArrayList([]const u8), alloc: std.mem.A
             try callsIn(fa.hi, out, alloc);
             try callsIn(fa.body, out, alloc);
         },
+        .rec_lit => |r| for (r.fields) |f| try callsIn(f.value, out, alloc),
+        .arr_lit => |a| for (a.elems) |x| try callsIn(x, out, alloc),
     }
 }
 

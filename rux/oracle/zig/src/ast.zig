@@ -97,10 +97,16 @@ pub const Expr = struct {
         value_if: struct { cond: *Expr, sig: []const u8, sig_pos: Pos, a: *Expr, b: *Expr, b_pos: Pos },
         /// `forall i in 0..N: body`, only in a contract
         forall: struct { var_: []const u8, hi: *Expr, body: *Expr },
+        /// `NAME { field: value, .. }`: a struct value (a let, a return, a field of another literal)
+        rec_lit: struct { name: []const u8, fields: []RecInit },
+        /// `[e; N]` or `[a, b, ..]`: the value of an array field in a struct literal
+        arr_lit: struct { elems: []*Expr, count: ?u64 },
     };
 };
 
-pub const Param = struct { name: []const u8, ty: Ty, pos: Pos };
+pub const RecInit = struct { name: []const u8, pos: Pos, value: *Expr };
+
+pub const Param = struct { name: []const u8, ty: Ty, pos: Pos, rec: ?[]const u8 = null };
 
 pub const Stmt = struct {
     pos: Pos,
@@ -109,9 +115,9 @@ pub const Stmt = struct {
     pub const Arm = struct { pos: Pos, value: *Expr, body: []Stmt };
 
     pub const Data = union(enum) {
-        let: struct { name: []const u8, init: *Expr, name_pos: Pos, ty: ?Ty = null },
+        let: struct { name: []const u8, init: *Expr, name_pos: Pos, ty: ?Ty = null, rec: ?[]const u8 = null, rec_pos: Pos = .{ .line = 0, .col = 0 } },
         var_: struct { name: []const u8, init: ?*Expr, name_pos: Pos, ty: ?Ty = null },
-        assign: struct { op: []const u8, lhs: *Expr, rhs: *Expr },
+        assign: struct { op: []const u8, lhs: *Expr, rhs: *Expr, op_pos: Pos = .{ .line = 0, .col = 0 } },
         if_: struct { cond: *Expr, then: []Stmt, els: ?[]Stmt, sr_arm: ?Pos = null },
         while_: struct { cond: *Expr, bound: ?u64, bound_pos: Pos, label: ?[]const u8, body: []Stmt, inv: ?*Expr = null },
         loop: struct { bound: ?u64, bound_pos: Pos, label: ?[]const u8, body: []Stmt, inv: ?*Expr = null },
@@ -160,6 +166,8 @@ pub const Fn = struct {
     unit: usize = 0,
     /// a function of a module that the program never reaches: checked, not written out
     dead: bool = false,
+    /// the struct that the function returns (its IR result is void: the value is in a region)
+    ret_rec: ?[]const u8 = null,
 };
 
 pub const DataEntry = struct { name: []const u8, text: []const u8, hex: bool };

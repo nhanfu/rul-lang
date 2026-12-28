@@ -44,6 +44,8 @@ fn expr(w: *W, e: *const ast.Expr) W.Error!void {
             try w.writeAll(")");
         },
         .forall => try w.writeAll("(forall)"),
+        .rec_lit => |r| try w.print("(rec {s})", .{r.name}),
+        .arr_lit => try w.writeAll("(arr)"),
         .value_if => |v| {
             try w.writeAll("(call if ");
             try expr(w, v.cond);

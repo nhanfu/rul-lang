@@ -59,6 +59,11 @@ pub const Parser = struct {
         return error.Syntax;
     }
 
+    fn failD(self: *Parser, p: Pos, msg: []const u8, d: []const u8) Error {
+        self.diag.* = .{ .line = p.line, .col = p.col, .msg = msg, .detail = d };
+        return error.Syntax;
+    }
+
     fn failHere(self: *Parser, msg: []const u8) Error {
         return self.fail(self.cur(), msg);
     }
@@ -583,6 +588,60 @@ pub const Parser = struct {
         for (words) |w| if (std.mem.eql(u8, s, w)) return self.failTok(t, "this name belongs to the language:");
     }
 
+    /// a struct type in a signature or a let: the name of a struct of the file (not a generic one)
+    fn tryRec(self: *Parser) ?[]const u8 {
+        if (self.cur().kind != .ident or self.peekKind(1) == .lt) return null;
+        const n = self.curText();
+        if (!self.isStructName(n)) return null;
+        self.p += 1;
+        return n;
+    }
+
+    /// the value of a let, a return or a field: a struct literal or an expression
+    fn parseInit(self: *Parser) Error!*ast.Expr {
+        if (self.cur().kind == .ident and self.peekKind(1) == .lbrace and self.isStructName(self.curText())) return self.parseRecLit();
+        return self.parseExpr();
+    }
+
+    fn parseRecLit(self: *Parser) Error!*ast.Expr {
+        const p = self.pos();
+        const name = self.curText();
+        self.p += 1;
+        _ = try self.expect(.lbrace, "expected `{`");
+        var list: std.ArrayList(ast.RecInit) = .empty;
+        while (self.cur().kind != .rbrace) {
+            const fp = self.pos();
+            const fname = try self.expectName();
+            _ = try self.expect(.colon, "expected `:`");
+            const v = if (self.cur().kind == .lbracket) try self.parseArrLit() else try self.parseInit();
+            try list.append(self.alloc, .{ .name = fname, .pos = fp, .value = v });
+            if (!self.eat(.comma)) break;
+        }
+        _ = try self.expect(.rbrace, "expected `}`");
+        return self.mk(p, .{ .rec_lit = .{ .name = name, .fields = list.items } });
+    }
+
+    fn parseArrLit(self: *Parser) Error!*ast.Expr {
+        const p = self.pos();
+        self.p += 1;
+        var elems: std.ArrayList(*ast.Expr) = .empty;
+        try elems.append(self.alloc, try self.parseExpr());
+        var count: ?u64 = null;
+        if (self.eat(.semi)) {
+            const t = self.cur();
+            if (t.kind != .int) return self.failHere("expected an integer");
+            count = std.fmt.parseInt(u64, self.text(t), 0) catch 0;
+            self.p += 1;
+        } else {
+            while (self.eat(.comma)) {
+                if (self.cur().kind == .rbracket) break;
+                try elems.append(self.alloc, try self.parseExpr());
+            }
+        }
+        _ = try self.expect(.rbracket, "expected `]`");
+        return self.mk(p, .{ .arr_lit = .{ .elems = elems.items, .count = count } });
+    }
+
     fn parseFn(self: *Parser, p: Pos, kind: ast.FnKind, exported: bool, imported: bool) Error!ast.Fn {
         const np = self.pos();
         const np_tok = self.p;
@@ -594,6 +653,11 @@ pub const Parser = struct {
             const pp = self.pos();
             const pn = try self.expectName();
             _ = try self.expect(.colon, "expected `:`");
+            if (self.tryRec()) |rn| {
+                try params.append(self.alloc, .{ .name = pn, .ty = .i64, .pos = pp, .rec = rn });
+                if (!self.eat(.comma)) break;
+                continue;
+            }
             const ty = try self.parseTy();
             try params.append(self.alloc, .{ .name = pn, .ty = ty, .pos = pp });
             if (!self.eat(.comma)) break;
@@ -603,8 +667,11 @@ pub const Parser = struct {
         const rpos = self.cur();
         var sr = false;
         var nr = false;
+        var ret_rec: ?[]const u8 = null;
         if (self.eat(.arrow)) {
-            if (self.isKw("noreturn")) {
+            if (self.tryRec()) |rn| {
+                ret_rec = rn;
+            } else if (self.isKw("noreturn")) {
                 self.p += 1;
                 nr = true;
                 ret = .i64;
@@ -666,7 +733,7 @@ pub const Parser = struct {
             body = r.stmts;
             end_pos = r.end;
         }
-        return .{ .pos = p, .name = name, .name_pos = np, .kind = kind, .exported = exported, .imported = imported, .params = params.items, .ret = ret, .effects = effects, .effects_none = effects_none, .attrs = attrs, .body = body, .end_pos = end_pos, .requires = reqs.items, .ensures = ens.items, .sr = sr, .nr = nr };
+        return .{ .pos = p, .name = name, .name_pos = np, .kind = kind, .exported = exported, .imported = imported, .params = params.items, .ret = ret, .effects = effects, .effects_none = effects_none, .attrs = attrs, .body = body, .end_pos = end_pos, .requires = reqs.items, .ensures = ens.items, .sr = sr, .nr = nr, .ret_rec = ret_rec };
     }
 
     const Block = struct { stmts: []ast.Stmt, end: Pos };
@@ -697,9 +764,15 @@ pub const Parser = struct {
                 const np = self.pos();
                 const name = try self.expectName();
                 var ty: ?ast.Ty = null;
-                if (self.eat(.colon)) ty = try self.parseTy();
+                var rec: ?[]const u8 = null;
+                var rpos = np;
+                if (self.eat(.colon)) {
+                    rpos = self.pos();
+                    rec = self.tryRec();
+                    if (rec == null) ty = try self.parseTy();
+                }
                 _ = try self.expect(.assign, "expected `=`");
-                return .{ .pos = p, .data = .{ .let = .{ .name = name, .init = try self.parseExpr(), .name_pos = np, .ty = ty } } };
+                return .{ .pos = p, .data = .{ .let = .{ .name = name, .init = try self.parseInit(), .name_pos = np, .ty = ty, .rec = rec, .rec_pos = rpos } } };
             }
             if (std.mem.eql(u8, kw, "var")) {
                 self.p += 1;
@@ -707,9 +780,13 @@ pub const Parser = struct {
                 const name = try self.expectName();
                 if (self.cur().kind == .at) _ = try self.parseAttrs();
                 var ty: ?ast.Ty = null;
-                if (self.eat(.colon)) ty = try self.parseTy();
+                var vrec = false;
+                if (self.eat(.colon)) {
+                    if (self.tryRec() != null) vrec = true else ty = try self.parseTy();
+                }
                 var init: ?*ast.Expr = null;
-                if (self.eat(.assign)) init = try self.parseExpr();
+                if (self.eat(.assign)) init = try self.parseInit();
+                if (vrec or (init != null and init.?.data == .rec_lit)) return self.failD(np, "a record value is declared with `let`, not `var`:", name);
                 return .{ .pos = p, .data = .{ .var_ = .{ .name = name, .init = init, .name_pos = np, .ty = ty } } };
             }
             if (std.mem.eql(u8, kw, "if")) return self.parseIf();
@@ -743,7 +820,7 @@ pub const Parser = struct {
                 self.p += 1;
                 const n = self.cur().kind;
                 if (n == .rbrace or n == .semi or n == .eof) return .{ .pos = p, .data = .{ .ret = null } };
-                const re = try self.parseExpr();
+                const re = try self.parseInit();
                 if (re.data == .call) if (srMember(re.data.call.name)) |m| {
                     // `return SysResult.Ok(x)`: the returned value is x, marked with its constructor
                     if (re.data.call.args.len != 1) {
@@ -770,9 +847,10 @@ pub const Parser = struct {
         switch (k) {
             .assign, .plus_eq, .minus_eq, .star_eq, .slash_eq, .percent_eq, .amp_eq, .pipe_eq, .caret_eq, .shl_eq, .shr_eq => {
                 const op = self.curText();
+                const opp = self.pos();
                 self.p += 1;
                 const rhs = try self.parseExpr();
-                return .{ .pos = p, .data = .{ .assign = .{ .op = op, .lhs = e, .rhs = rhs } } };
+                return .{ .pos = p, .data = .{ .assign = .{ .op = op, .lhs = e, .rhs = rhs, .op_pos = opp } } };
             },
             else => return .{ .pos = p, .data = .{ .expr = e } },
         }
