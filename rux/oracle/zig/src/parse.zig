@@ -164,7 +164,7 @@ pub const Parser = struct {
             }
             try items.append(self.alloc, try self.parseItem());
         }
-        return .{ .items = items.items, .first_name = first, .sized = self.sized, .first = if (items.items.len > 0) items.items[0].pos else .{ .line = 1, .col = 1 }, .first_text = if (self.toks.len > 0 and self.toks[0].kind != .eof) self.text(self.toks[0]) else "0" };
+        return .{ .items = items.items, .first_name = first, .sized = self.sized, .first = if (items.items.len > 0) items.items[0].pos else .{ .line = 1, .col = 1 } };
     }
 
     fn parseTy(self: *Parser) Error!ast.Ty {

@@ -967,10 +967,10 @@ pub const Lower = struct {
 
     // ---------------------------------------------------------------- expressions
 
-    /// the value rux gives a refused expression under --no-check: its literal operand 0 is written as the text
-    /// of token 0, the first token of the program
+    /// the value of a refused expression under --no-check: the number 0
     fn noValue(self: *Lower) Op {
-        return .{ .text = self.file.first_text, .ty = .i64 };
+        _ = self;
+        return .{ .text = "0", .ty = .i64 };
     }
 
     fn lit(self: *Lower, text: []const u8, v: ?i64) Op {

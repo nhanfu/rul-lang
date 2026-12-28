@@ -240,4 +240,4 @@ pub const Item = struct {
     };
 };
 
-pub const File = struct { items: []Item, first_name: []const u8, sized: bool = false, first: Pos = .{ .line = 1, .col = 1 }, first_text: []const u8 = "0" };
+pub const File = struct { items: []Item, first_name: []const u8, sized: bool = false, first: Pos = .{ .line = 1, .col = 1 } };

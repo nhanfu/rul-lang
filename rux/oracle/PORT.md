@@ -55,7 +55,7 @@ on the branch `claude/zig-oracle-port`, merged into develop only on the owner's 
 - `--no-check` on a refused program: rux skips the check (cfail) and goes on, sometimes with an operand that is
   not a number. The oracle copies that, also where it looks like a rux defect, so that the gate stays exact:
   - a refused value (a wrong `queue_put`, `io_select`, `io_cancelled` outside a worker, an index of a name that is
-    no region) is rux's literal operand 0, which rux writes as the text of token 0 of the program (`End cap`);
+    no region) is the number 0 (`End 0`; until chore plan B5 both wrote the text of token 0 of the program, `End cap`);
   - `io_await` on a group reads the group as a future and uses it up, so the `group_await` after it writes nothing.
 - Found on the way (a valid program, not covered by any test before): a `switch` on a union region covers only the
   tags of its arms (`lo..hi`, the scrutinee minus `lo`), as any switch in rux; the oracle had a table over all tags.
