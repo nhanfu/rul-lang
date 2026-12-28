@@ -1,0 +1,382 @@
+# zig.math: integer helpers of Zig's std.math (Zig 0.14, lib/std/math.zig and math/*.zig), on i64.
+#
+# Where Zig returns an error (division by zero, overflow, a negative denominator, a negative
+# argument where only positive ones are defined) this module calls std::panic() instead: Rux has
+# no error values. Zig's unsigned-only functions (gcd, lcm, sqrt) are taken over for the
+# non-negative values of i64 and say so below. Behaviour on the other inputs is the Zig behaviour
+# on the same mathematical values; tests/rux/std_math.rux compares them with Zig.
+
+use zig.panic as std
+
+# 1 when x < 0, else 0. Rux compares only i64, u8 and f64 values, so a comparison of two signs
+# goes through this function.
+fn neg(x: i64) -> i64 {
+  if x < 0 {
+    return 1
+  }
+  return 0
+}
+
+# The smallest i64 (-9223372036854775808) written without a literal that is out of range.
+fn min_i64() -> i64 {
+  return 0 - 9223372036854775807 - 1
+}
+
+# clamp(val, lower, upper): @max(lower, @min(val, upper)). Asserts lower <= upper.
+fn clamp(val: i64, lower: i64, upper: i64) -> i64 {
+  if upper < lower {
+    std::panic()
+    return 0
+  }
+  if val < lower {
+    return lower
+  }
+  if upper < val {
+    return upper
+  }
+  return val
+}
+
+# absInt: |x|. Zig returns error.Overflow for the smallest i64, which has no positive i64.
+fn abs(x: i64) -> i64 {
+  if x == min_i64() {
+    std::panic()
+    return 0
+  }
+  if x < 0 {
+    return 0 - x
+  }
+  return x
+}
+
+# The sign of x: -1, 0 or 1. (Not in Zig 0.14's std.math; the same values as std.math.sign on floats.)
+fn sign(x: i64) -> i64 {
+  if x < 0 {
+    return 0 - 1
+  }
+  if 0 < x {
+    return 1
+  }
+  return 0
+}
+
+# divTrunc: n / d rounded toward zero. Errors: d == 0, and n == smallest i64 with d == -1.
+fn div_trunc(n: i64, d: i64) -> i64 {
+  if d == 0 {
+    std::panic()
+    return 0
+  }
+  if 0 < d {
+    return n / d
+  }
+  if d == 0 - 1 {
+    if n == min_i64() {
+      std::panic()
+      return 0
+    }
+    return 0 - n
+  }
+  if d < 0 - 1 {
+    return n / d
+  }
+  std::panic()
+  return 0
+}
+
+# divFloor: n / d rounded toward minus infinity.
+fn div_floor(n: i64, d: i64) -> i64 {
+  let q = div_trunc(n, d)
+  let r = n - q * d
+  if r != 0 && (neg(n) != neg(d)) {
+    return q - 1
+  }
+  return q
+}
+
+# divCeil: n / d rounded toward plus infinity.
+fn div_ceil(n: i64, d: i64) -> i64 {
+  let q = div_trunc(n, d)
+  let r = n - q * d
+  if r != 0 && (neg(n) == neg(d)) {
+    return q + 1
+  }
+  return q
+}
+
+# rem: the remainder of the truncating division, with the sign of n. Zig requires d > 0.
+fn rem(n: i64, d: i64) -> i64 {
+  if d <= 0 {
+    std::panic()
+    return 0
+  }
+  return n % d
+}
+
+# mod: the remainder in [0, d). Zig requires d > 0.
+fn mod(n: i64, d: i64) -> i64 {
+  if d <= 0 {
+    std::panic()
+    return 0
+  }
+  var r = n % d
+  if r < 0 {
+    r = r + d
+  }
+  return r
+}
+
+# isPowerOfTwo: 1 when x > 0 has one bit set, else 0.
+fn is_power_of_two(x: i64) -> i64 {
+  if x <= 0 {
+    return 0
+  }
+  if (x & (x - 1)) == 0 {
+    return 1
+  }
+  return 0
+}
+
+# floorPowerOfTwo: the largest power of two <= x. Zig requires x > 0.
+fn floor_power_of_two(x: i64) -> i64 {
+  if x <= 0 {
+    std::panic()
+    return 0
+  }
+  var v = x
+  v = v | (v >> 1)
+  v = v | (v >> 2)
+  v = v | (v >> 4)
+  v = v | (v >> 8)
+  v = v | (v >> 16)
+  v = v | (v >> 32)
+  return (v >> 1) + 1
+}
+
+# ceilPowerOfTwo: the smallest power of two >= x. Zig requires x > 0; the answer must fit in an
+# i64, so x above 2^62 is an error (Zig: error.Overflow).
+fn ceil_power_of_two(x: i64) -> i64 {
+  if x <= 0 || 4611686018427387904 < x {
+    std::panic()
+    return 0
+  }
+  let p = floor_power_of_two(x)
+  if p == x {
+    return x
+  }
+  return p * 2
+}
+
+# log2Int: floor(log2(x)). Zig requires x > 0.
+fn log2_int(x: i64) -> i64 {
+  if x <= 0 {
+    std::panic()
+    return 0
+  }
+  var v = x
+  var n = 0
+  while 1 < v @bound(63) {
+    v = v >> 1
+    n = n + 1
+  }
+  return n
+}
+
+# log2IntCeil: ceil(log2(x)). Zig requires x > 0; log2IntCeil(1) == 0.
+fn log2_int_ceil(x: i64) -> i64 {
+  let l = log2_int(x)
+  if is_power_of_two(x) == 1 {
+    return l
+  }
+  return l + 1
+}
+
+# add, sub, mul with an overflow test. The *_ok functions return 1 when the exact result fits in
+# an i64, else 0. The plain functions call std::panic() on overflow (Zig: error.Overflow).
+
+fn add_ok(a: i64, b: i64) -> i64 {
+  let c = a + b
+  if 0 < b && c < a {
+    return 0
+  }
+  if b < 0 && a < c {
+    return 0
+  }
+  return 1
+}
+
+fn sub_ok(a: i64, b: i64) -> i64 {
+  let c = a - b
+  if 0 < b && a < c {
+    return 0
+  }
+  if b < 0 && c < a {
+    return 0
+  }
+  return 1
+}
+
+fn mul_ok(a: i64, b: i64) -> i64 {
+  if a == 0 || b == 0 {
+    return 1
+  }
+  if a == 0 - 1 {
+    if b == min_i64() {
+      return 0
+    }
+    return 1
+  }
+  if b == 0 - 1 {
+    if a == min_i64() {
+      return 0
+    }
+    return 1
+  }
+  let c = a * b
+  if 0 < a {
+    if c / a != b {
+      return 0
+    }
+    return 1
+  }
+  if a < 0 - 1 {
+    if c / a != b {
+      return 0
+    }
+    return 1
+  }
+  std::panic()
+  return 0
+}
+
+fn add(a: i64, b: i64) -> i64 {
+  if add_ok(a, b) == 0 {
+    std::panic()
+    return 0
+  }
+  return a + b
+}
+
+fn sub(a: i64, b: i64) -> i64 {
+  if sub_ok(a, b) == 0 {
+    std::panic()
+    return 0
+  }
+  return a - b
+}
+
+fn mul(a: i64, b: i64) -> i64 {
+  if mul_ok(a, b) == 0 {
+    std::panic()
+    return 0
+  }
+  return a * b
+}
+
+# Saturating versions: the result is clamped to the i64 range instead of overflowing.
+
+fn add_sat(a: i64, b: i64) -> i64 {
+  if add_ok(a, b) == 1 {
+    return a + b
+  }
+  if 0 < b {
+    return 9223372036854775807
+  }
+  return min_i64()
+}
+
+fn sub_sat(a: i64, b: i64) -> i64 {
+  if sub_ok(a, b) == 1 {
+    return a - b
+  }
+  if b < 0 {
+    return 9223372036854775807
+  }
+  return min_i64()
+}
+
+fn mul_sat(a: i64, b: i64) -> i64 {
+  if mul_ok(a, b) == 1 {
+    return a * b
+  }
+  if neg(a) == neg(b) {
+    return 9223372036854775807
+  }
+  return min_i64()
+}
+
+# powi(x, y) for y >= 0 by repeated squaring, with overflow checks (Zig: error.Overflow; y < 0 is
+# error.Underflow here). x == 1, x == -1 and x == 0 need no multiplication that can overflow.
+fn powi(x: i64, y: i64) -> i64 {
+  if y < 0 {
+    std::panic()
+    return 0
+  }
+  var acc = 1
+  var base = x
+  var e = y
+  while 0 < e @bound(64) {
+    if (e & 1) == 1 {
+      acc = mul(acc, base)
+    }
+    e = e >> 1
+    if 0 < e {
+      base = mul(base, base)
+    }
+  }
+  return acc
+}
+
+# gcd(a, b) for i64 values that are not both zero, as the greatest common divisor of |a| and |b|
+# (Zig's gcd is for unsigned integers and takes the same values when a, b >= 0).
+fn gcd(a: i64, b: i64) -> i64 {
+  if a == 0 && b == 0 {
+    std::panic()
+    return 0
+  }
+  var x = abs(a)
+  var y = abs(b)
+  while 0 < y @bound(128) {
+    let t = x % y
+    x = y
+    y = t
+  }
+  return x
+}
+
+# lcm(a, b): |a| / gcd * |b|, 0 when a or b is 0. The product must fit in an i64.
+fn lcm(a: i64, b: i64) -> i64 {
+  if a == 0 || b == 0 {
+    return 0
+  }
+  let g = gcd(a, b)
+  if g < 1 {
+    std::panic()
+    return 0
+  }
+  return mul(abs(a) / g, abs(b))
+}
+
+# isqrt(x): floor(sqrt(x)) for x >= 0 (Zig's std.math.sqrt for unsigned integers, bit by bit).
+# Zig 0.14 does not take signed integers; x < 0 is an error here.
+fn isqrt(x: i64) -> i64 {
+  if x < 0 {
+    std::panic()
+    return 0
+  }
+  var n = x
+  var res = 0
+  var bit = 4611686018427387904
+  while n < bit @bound(32) {
+    bit = bit >> 2
+  }
+  while bit != 0 @bound(32) {
+    if res + bit <= n {
+      n = n - (res + bit)
+      res = (res >> 1) + bit
+    } else {
+      res = res >> 1
+    }
+    bit = bit >> 2
+  }
+  return res
+}
