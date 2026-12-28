@@ -1,7 +1,8 @@
 #!/bin/sh
 # rux/check_verify.sh: the model checker packages/verify and its models of the runtime protocols (learn-from-blood E).
 # Each model is PROVED as written, and VIOLATED (exit 2) with each known mutant. Every program is built by rulc with the
-# proof, the package included. The last rows are the other strengths of an answer (BOUNDED, UNKNOWN) and a deadlock.
+# proof, the package included. Then, with gdb, the real runtime against a wake-up that nobody sent. The other rows are the
+# other strengths of an answer (BOUNDED, UNKNOWN) and a deadlock.
 R=$(cd "$(dirname "$0")/.." && pwd)
 B=$R/rux/build
 V=$R/packages/verify
@@ -66,5 +67,14 @@ count 100 'if x < 5 {
       let n = verify::emit(0)
     }'
 run "deadlock" 2 VIOLATED
+# the real rt_wait (rux/rt/sys.S): two threads sleep in it and wake without a wake while a third one still works
+if ! command -v gdb > /dev/null 2>&1 || [ "$(uname -m)" != x86_64 ]; then echo "  runtime, wake without a wake: SKIP (needs gdb on x86_64)"
+elif ! (cd "$R/rux/tests/spurious" && "$B/rulc" slow_send.rux "$W/slow") > /dev/null 2> "$W/err"; then
+  echo "FAIL runtime: not built: $(head -n 3 "$W/err")"; fail=$((fail+1))
+else
+  got=$(timeout 120 gdb -q -nx -batch -x "$R/rux/tests/spurious/wake.gdb" "$W/slow" 2> /dev/null | grep -E '^(woken|exit) ' | tr '\n' ' ')
+  if [ "$got" = "woken 2 exit 42 " ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL runtime"; fi
+  echo "  runtime, wake without a wake: $got"
+fi
 echo "verify: pass=$pass fail=$fail"
 [ $fail -eq 0 ]

@@ -600,7 +600,8 @@ What the code does:
 - D-P1e. A blocking operation that cannot proceed calls rt_wait: it records the progress word, counts itself in nwait,
   releases the lock and sleeps (FUTEX_WAIT on the word). Every operation that changes state calls rt_progress: it
   advances the word, clears nwait and wakes the sleepers. A non-blocking operation that fails (EAGAIN) calls
-  sched_yield, so polling loops let the other threads run.
+  sched_yield, so polling loops let the other threads run. FUTEX_WAIT may return while the word has not moved; rt_wait
+  then sleeps again, so that a thread is counted in nwait once (chore U2).
 - D-P1f. Deadlock: when rt_wait finds nwait + 1 == live (every live thread is waiting, this one included), the process
   exits with 75. Before, this was after 4 million unsuccessful waits; now it is at once. Without tasks the result is
   the same.

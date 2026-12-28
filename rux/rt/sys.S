@@ -1268,8 +1268,10 @@ rt_progress:
 # rt_wait (lock held): the running operation has to wait for another thread. Deadlock: when every live thread already
 # waits (nwait + 1 == live: the count includes this thread), no thread can make progress, so the process exits with
 # 75. Otherwise this thread counts itself in nwait, records the progress word, releases the lock and sleeps until the
-# progress word changes (FUTEX_WAIT returns at once when it has already changed). Returns with the lock released;
-# the caller retries.
+# progress word changes (FUTEX_WAIT returns at once when it has already changed). FUTEX_WAIT may also return with the
+# word unchanged; the thread then sleeps again. It must not go back to its caller: it is still in nwait, only
+# rt_progress clears the count, and a second count of one thread would look like a deadlock. Returns with the lock
+# released; the caller retries.
 rt_wait:
         mov rcx, [r15 + TASKS]
         test rcx, rcx
@@ -1282,13 +1284,17 @@ rt_wait:
         jae .Ldead
         mov [rcx + 16], rsi
         call rt_unlock
-        mov rdi, [r15 + TASKS]
+1:      mov rdi, [r15 + TASKS]
         add rdi, 8
         xor esi, esi
         mov rdx, [r15 + TSEQ]
         xor r10d, r10d
         mov eax, 202
         syscall
+        mov rcx, [r15 + TASKS]
+        mov eax, [rcx + 8]
+        cmp eax, [r15 + TSEQ]
+        je 1b
         ret
 .Ldead:
         mov edi, 75
