@@ -90,6 +90,9 @@ for x in [1, 2, 3, 5, 8, 9, 1000, 1 << 62, (1 << 61) + 1]:
 for x in [1, 2, 3, 4, 7, 8, 1000, MAX]:
     add("log2_int", f"{ZM}log2_int({rux_int(x)})", f"std.math.log2_int(u64, {x})")
     add("log2_int_ceil", f"{ZM}log2_int_ceil({rux_int(x)})", f"std.math.log2_int_ceil(u64, {x})")
+for b, x in [(10, 1), (10, 9), (10, 10), (10, 999), (10, 1000), (10, 123456789), (3, 26), (3, 27), (7, 48), (7, 49),
+               (16, 255), (16, 256), (5, 2), (2, 1024), (1000, 999999999)]:
+    add("log_int", f"{ZM}log_int({rux_int(b)}, {rux_int(x)})", f"std.math.log_int(u64, {b}, {x})")
 
 # add, sub, mul and their *_ok forms: Zig 0.14 std.math.add/sub/mul return an error on overflow
 PAIRS = [(1, 2), (MAX, 1), (MAX, 0), (MIN, -1), (MIN, 1), (-1, -1), (MAX, MIN), (3, -4), (-3, 4),

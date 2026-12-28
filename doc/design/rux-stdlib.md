@@ -753,6 +753,7 @@ fn is_power_of_two(x: i64) -> i64
 fn floor_power_of_two(x: i64) -> i64
 fn ceil_power_of_two(x: i64) -> i64
 fn log2_int(x: i64) -> i64
+fn log_int(base: i64, x: i64) -> i64
 fn log2_int_ceil(x: i64) -> i64
 fn add_ok(a: i64, b: i64) -> i64
 fn sub_ok(a: i64, b: i64) -> i64
