@@ -1,13 +1,13 @@
 use zig.key { Key, hash, eq }
 use zig.panic as std
-use zig.store
+use zig.store { Block }
 
 struct HashMap<T> {
   count: i64,
   used: i64,
   cap: i64,
-  off: i64,
-  size: i64,
+  mem: Block<i64>,
+  next: Block<i64>,
   found: i64,
   value: i64,
   item: [T; 1]
@@ -21,14 +21,14 @@ fn find<T: Key>(p: HashMap<T>, k: T) -> i64 {
   let mask = p.cap - 1
   var i = h & mask
   while 1 == 1 @bound(1000000) {
-    let at = p.off + i * 4
-    let state = store::get(at)
+    let at = i * 4
+    let state = store::get(p.mem, at)
     if state == 0 {
       return 0 - 1
     }
     if state == 1 {
-      if store::get(at + 3) == h {
-        if eq(truncate_t(store::get(at + 1)), k) == 1 {
+      if store::get(p.mem, at + 3) == h {
+        if eq(truncate_t(store::get(p.mem, at + 1)), k) == 1 {
           return i
         }
       }
@@ -41,35 +41,30 @@ fn find<T: Key>(p: HashMap<T>, k: T) -> i64 {
 fn open_slot<T>(p: HashMap<T>, h: i64) -> i64 {
   let mask = p.cap - 1
   var i = h & mask
-  while store::get(p.off + i * 4) == 1 @bound(1000000) {
+  while store::get(p.mem, i * 4) == 1 @bound(1000000) {
     i = (i + 1) & mask
   }
   return i
 }
 
 fn rehash<T>(p: HashMap<T>, cap: i64) -> i64 {
-  let to = store::take(cap * 4)
-  if to < 0 {
+  if store::take(p.next, cap * 4) < 0 {
     return 0 - 1
   }
-  let from = p.off
-  let old_size = p.size
   let n = p.cap
-  store::fill(to, cap * 4, 0)
-  p.off = to
-  p.size = store::room(cap * 4)
+  store::fill(p.next, 0, cap * 4, 0)
+  store::swap(p.mem, p.next)
   p.cap = cap
   p.used = p.count
   var i = 0
   while i < n @bound(600000) {
-    let at = from + i * 4
-    if store::get(at) == 1 {
-      let into = to + open_slot(p, store::get(at + 3)) * 4
-      store::copy(at, into, 4)
+    if store::get(p.next, i * 4) == 1 {
+      store::seek(p.mem, open_slot(p, store::get(p.next, i * 4 + 3)) * 4)
+      store::append(p.next, i * 4, p.mem, 4)
     }
     i += 1
   }
-  store::give(from, old_size)
+  store::give(p.next)
   return 1
 }
 
@@ -94,22 +89,22 @@ fn check<T>(p: HashMap<T>, i: i64) -> i64 {
   if i < 0 || p.cap <= i {
     std::panic()
   }
-  if store::get(p.off + i * 4) != 1 {
+  if store::get(p.mem, i * 4) != 1 {
     std::panic()
   }
-  return p.off + i * 4
+  return i * 4
 }
 
 fn key_at<T>(p: HashMap<T>, i: i64) -> T {
-  return truncate_t(store::get(check(p, i) + 1))
+  return truncate_t(store::get(p.mem, check(p, i) + 1))
 }
 
 fn value_at<T>(p: HashMap<T>, i: i64) -> i64 {
-  return store::get(check(p, i) + 2)
+  return store::get(p.mem, check(p, i) + 2)
 }
 
 fn set_value_at<T>(p: HashMap<T>, i: i64, v: i64) -> i64 {
-  store::set(check(p, i) + 2, v)
+  store::set(p.mem, check(p, i) + 2, v)
   return 0
 }
 
@@ -119,7 +114,7 @@ fn next<T>(p: HashMap<T>, from: i64) -> i64 {
   }
   var i = from
   while i < p.cap @bound(600000) {
-    if store::get(p.off + i * 4) == 1 {
+    if store::get(p.mem, i * 4) == 1 {
       return i
     }
     i += 1
@@ -139,14 +134,14 @@ fn get_or_put<T: Key>(p: HashMap<T>, k: T) -> i64 {
   }
   let h = hash(k)
   let i = open_slot(p, h)
-  let at = p.off + i * 4
-  if store::get(at) == 0 {
+  let at = i * 4
+  if store::get(p.mem, at) == 0 {
     p.used = p.used + 1
   }
-  store::set(at, 1)
-  store::set(at + 1, i64(k))
-  store::set(at + 2, 0)
-  store::set(at + 3, h)
+  store::set(p.mem, at, 1)
+  store::set(p.mem, at + 1, i64(k))
+  store::set(p.mem, at + 2, 0)
+  store::set(p.mem, at + 3, h)
   p.count = p.count + 1
   return i
 }
@@ -192,7 +187,7 @@ fn contains<T: Key>(p: HashMap<T>, k: T) -> i64 {
 }
 
 fn remove_at<T>(p: HashMap<T>, i: i64) -> i64 {
-  store::set(check(p, i), 2)
+  store::set(p.mem, check(p, i), 2)
   p.count = p.count - 1
   return 0
 }
@@ -212,19 +207,17 @@ fn remove<T: Key>(p: HashMap<T>, k: T) -> i64 {
 }
 
 fn clear<T>(p: HashMap<T>) -> i64 {
-  store::fill(p.off, p.cap * 4, 0)
+  store::fill(p.mem, 0, p.cap * 4, 0)
   p.count = 0
   p.used = 0
   return 0
 }
 
 fn deinit<T>(p: HashMap<T>) -> i64 {
-  store::give(p.off, p.size)
+  store::give(p.mem)
   p.count = 0
   p.used = 0
   p.cap = 0
-  p.off = 0
-  p.size = 0
   return 0
 }
 

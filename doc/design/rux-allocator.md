@@ -1,6 +1,6 @@
 # Bộ cấp phát bộ nhớ và chuỗi dùng chung cho Rux: kế hoạch
 
-Trạng thái: giai đoạn 1 ĐÃ LÀM (mục 13); giai đoạn 2 ĐÃ LÀM (mục 14); giai đoạn 3 chưa làm. Ngày 2026-12-28 chủ dự án quyết `ArrowIPC` sẽ thay `Arena<T>` (`arena-arrow-lanes.md` mục 4): ba mục của giai đoạn 3 hoãn, riêng việc sửa `store.rux` vẫn làm (`chore-plan.md`, B4). Bản đầu viết trên commit `3f736f07`; bản này sửa trên `1e49849e`, thêm việc dồn kho và lấy chứng minh an toàn bộ nhớ làm kết quả chính.
+Trạng thái: giai đoạn 1 ĐÃ LÀM (mục 13); giai đoạn 2 ĐÃ LÀM (mục 14); giai đoạn 3 chưa làm. Ngày 2026-12-28 chủ dự án quyết `ArrowIPC` sẽ thay `Arena<T>` (`arena-arrow-lanes.md` mục 4): ba mục của giai đoạn 3 hoãn, riêng việc sửa `store.rux` đã làm (`chore-plan.md`, B4). Bản đầu viết trên commit `3f736f07`; bản này sửa trên `1e49849e`, thêm việc dồn kho và lấy chứng minh an toàn bộ nhớ làm kết quả chính.
 Các câu hỏi người dùng phải quyết định nằm ở mục 11.
 Thứ tự ưu tiên của người dùng: (1) an toàn bộ nhớ, có chứng minh; (2) điều gì quyết định được khi biên dịch thì quyết định khi biên dịch.
 
@@ -35,7 +35,7 @@ Các chương trình thử được dịch bằng `rux/build/rulc` có sẵn tro
 |---|---|
 | Đặt lại kho, cấp khối mới, rồi đọc bằng thẻ cũ | Dịch được, nhân báo `proved 133`, đọc ra dữ liệu của thẻ mới (22 thay vì 11) |
 | Sửa trường của thẻ sau khi trả khối | Dịch được, `proved 210`, đọc ra dữ liệu của chuỗi khác |
-| `store::give(xs.off, xs.size)` trên một `ArrayList` đang dùng | Dịch được, `proved 150`, hai danh sách dùng chung một khối |
+| `store::give(xs.off, xs.size)` trên một `ArrayList` đang dùng | Dịch được, `proved 150`, hai danh sách dùng chung một khối. **Đã sửa (B4)**: lỗi biên dịch, vị trí chỉ nằm trong `opaque struct Block` |
 | Thẻ của kho kiểu A đưa vào kho kiểu B | **Bị từ chối**: "the arguments give two different types for the type parameter" |
 | Hai kho cùng kiểu A, dùng lẫn thẻ | Dịch được, `proved 86` |
 | Hàm `worker` gọi hàm đọc một struct có tham số kiểu trong vùng nhớ | Dịch được, `proved 45`, chạy thì dừng với mã 71 |
@@ -461,7 +461,7 @@ Thêm ba bản thư viện cố ý sai: không ghi lại khối nào thuộc hà
 | Khoảng giá trị cho trường, bỏ phép so khi đọc bảng | trình biên dịch; định lý mới trong Lean | `ok_field_range`, `bad_field_range` |
 | Nối mã thư viện với mô hình (câu hỏi 6) | thêm byte và struct vào L0 | định lý `arena_refines` |
 | Số đại diện cho bên C | thư viện, theo cách của `stdlib/slab.rux` | `ticket_stale`, `ticket_other_thread` |
-| Chuyển `store.rux` sang struct kín | thư viện | `err_store_give` |
+| Chuyển `store.rux` sang struct kín. **ĐÃ LÀM** (B4 của `chore-plan.md`): `Block` giữ một khối, `Rows` giữ bảng nhiều khối; mọi lần đọc ghi được so với khối | thư viện | `err_store_give` |
 
 Nhân, vfy và các phần sau nó không đổi ở cả hai giai đoạn. Bản mồi cũng không đổi, miễn là `rux.rux` và các module nó dùng không dùng cú pháp mới.
 

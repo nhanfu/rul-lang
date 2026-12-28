@@ -11,7 +11,7 @@ region xs: ArrayList<i64>
 
 entry fn main() -> i64 {
   list::append(xs, 5)
-  return store::get(0)
+  return list::get(xs, 0) + store::room(5)
 }
 ```
 
@@ -42,7 +42,7 @@ Each decision has its reason, the other choice, and one consequence example.
   Two names are an exception, `SysResult` and `res_open_at`: no file can declare them (`error-handling.md`, section 2.4).
 - D-N7. A module exports `const`, `enum`, `struct`, `trait` (with its operations) and `fn`. A region is private. An `impl` has no name; it holds for the
   whole program when its module is loaded. Reason: with private regions, only the functions of a module can break its data; an impl belongs to a type and
-  not to a file. Consequence example: `store::store_mem[0]` is refused, `store::get(0)` works; `use zig.ord_asc` and `use zig.ord_desc` together are
+  not to a file. Consequence example: `store::store_mem[0]` is refused, `store::room(5)` works; `use zig.ord_asc` and `use zig.ord_desc` together are
   refused, as both give `Ord` for `i64`.
 - D-N8. The compiler assigns the slots of module regions: the highest number below 64 that no other region has. A module that writes `slot` is refused. A program that uses
   modules writes its own slots as numbers, not as constants. Reason: a module cannot know the slots of the program or of other modules. Other choice: a reserved

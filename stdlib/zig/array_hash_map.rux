@@ -1,14 +1,14 @@
 use zig.key { Key, hash, eq }
 use zig.panic as std
-use zig.store
+use zig.store { Block }
 use zig.table
 
 struct ArrayHashMap<T> {
   count: i64,
   cap: i64,
-  off: i64,
-  size: i64,
-  tab: i64,
+  mem: Block<i64>,
+  tab: Block<i64>,
+  next: Block<i64>,
   slots: i64,
   found: i64,
   value: i64,
@@ -23,12 +23,12 @@ fn index_of<T: Key>(p: ArrayHashMap<T>, k: T) -> i64 {
   let mask = p.slots - 1
   var i = h & mask
   while 1 == 1 @bound(1000000) {
-    let e = store::get(p.tab + i * 2)
+    let e = store::get(p.tab, i * 2)
     if e == 0 {
       return 0 - 1
     }
-    if store::get(p.tab + i * 2 + 1) == h {
-      if eq(truncate_t(store::get(p.off + (e - 1) * 4)), k) == 1 {
+    if store::get(p.tab, i * 2 + 1) == h {
+      if eq(truncate_t(store::get(p.mem, (e - 1) * 4)), k) == 1 {
         return e - 1
       }
     }
@@ -38,10 +38,10 @@ fn index_of<T: Key>(p: ArrayHashMap<T>, k: T) -> i64 {
 }
 
 fn reindex<T>(p: ArrayHashMap<T>) -> i64 {
-  store::fill(p.tab, p.slots * 2, 0)
+  store::fill(p.tab, 0, p.slots * 2, 0)
   var i = 0
   while i < p.count @bound(1000000) {
-    table::add(p.tab, p.slots, store::get(p.off + i * 4 + 2), i)
+    table::add(p.tab, p.slots, store::get(p.mem, i * 4 + 2), i)
     i += 1
   }
   return 0
@@ -56,20 +56,16 @@ fn reserve<T>(p: ArrayHashMap<T>, n: i64) -> i64 {
   }
   let size = store::room(n * 4)
   let slots = size / 2
-  let tab = store::take(slots * 2)
-  if tab < 0 {
+  if store::take(p.next, slots * 2) < 0 {
     return 0 - 1
   }
-  let to = store::move(p.off, p.size, size, p.count * 4)
-  if to < 0 {
-    store::give(tab, slots * 2)
+  if store::resize(p.mem, size, p.count * 4) < 0 {
+    store::give(p.next)
     return 0 - 1
   }
-  store::give(p.tab, p.slots * 2)
-  p.off = to
-  p.size = size
+  store::swap(p.tab, p.next)
+  store::give(p.next)
   p.cap = size / 4
-  p.tab = tab
   p.slots = slots
   reindex(p)
   return 1
@@ -79,19 +75,19 @@ fn check<T>(p: ArrayHashMap<T>, i: i64) -> i64 {
   if i < 0 || p.count <= i {
     std::panic()
   }
-  return p.off + i * 4
+  return i * 4
 }
 
 fn key_at<T>(p: ArrayHashMap<T>, i: i64) -> T {
-  return truncate_t(store::get(check(p, i)))
+  return truncate_t(store::get(p.mem, check(p, i)))
 }
 
 fn value_at<T>(p: ArrayHashMap<T>, i: i64) -> i64 {
-  return store::get(check(p, i) + 1)
+  return store::get(p.mem, check(p, i) + 1)
 }
 
 fn set_value_at<T>(p: ArrayHashMap<T>, i: i64, v: i64) -> i64 {
-  store::set(check(p, i) + 1, v)
+  store::set(p.mem, check(p, i) + 1, v)
   return 0
 }
 
@@ -108,10 +104,10 @@ fn get_or_put<T: Key>(p: ArrayHashMap<T>, k: T) -> i64 {
   }
   let h = hash(k)
   p.count = n + 1
-  let at = p.off + n * 4
-  store::set(at, i64(k))
-  store::set(at + 1, 0)
-  store::set(at + 2, h)
+  let at = n * 4
+  store::set(p.mem, at, i64(k))
+  store::set(p.mem, at + 1, 0)
+  store::set(p.mem, at + 2, h)
   table::add(p.tab, p.slots, h, n)
   return n
 }
@@ -158,9 +154,9 @@ fn contains<T: Key>(p: ArrayHashMap<T>, k: T) -> i64 {
 
 fn take_out<T>(p: ArrayHashMap<T>, i: i64) -> i64 {
   let at = check(p, i)
-  p.item[0] = truncate_t(store::get(at))
-  p.value = store::get(at + 1)
-  let s = table::slot(p.tab, p.slots, store::get(at + 2), i)
+  p.item[0] = truncate_t(store::get(p.mem, at))
+  p.value = store::get(p.mem, at + 1)
+  let s = table::slot(p.tab, p.slots, store::get(p.mem, at + 2), i)
   table::drop(p.tab, p.slots, s)
   return 0
 }
@@ -169,10 +165,10 @@ fn swap_remove_at<T>(p: ArrayHashMap<T>, i: i64) -> i64 {
   take_out(p, i)
   let n = p.count - 1
   if i < n {
-    let from = p.off + n * 4
-    let s = table::slot(p.tab, p.slots, store::get(from + 2), n)
-    store::set(p.tab + s * 2, i + 1)
-    store::copy(from, p.off + i * 4, 4)
+    let from = n * 4
+    let s = table::slot(p.tab, p.slots, store::get(p.mem, from + 2), n)
+    store::set(p.tab, s * 2, i + 1)
+    store::copy(p.mem, from, i * 4, 4)
   }
   p.count = n
   return 0
@@ -181,8 +177,8 @@ fn swap_remove_at<T>(p: ArrayHashMap<T>, i: i64) -> i64 {
 fn ordered_remove_at<T>(p: ArrayHashMap<T>, i: i64) -> i64 {
   take_out(p, i)
   let n = p.count - 1
-  let at = p.off + i * 4
-  store::copy(at + 4, at, (n - i) * 4)
+  let at = i * 4
+  store::copy(p.mem, at + 4, at, (n - i) * 4)
   table::close_gap(p.tab, p.slots, i)
   p.count = n
   return 0
@@ -221,13 +217,10 @@ fn clear<T>(p: ArrayHashMap<T>) -> i64 {
 }
 
 fn deinit<T>(p: ArrayHashMap<T>) -> i64 {
-  store::give(p.off, p.size)
-  store::give(p.tab, p.slots * 2)
+  store::give(p.mem)
+  store::give(p.tab)
   p.count = 0
   p.cap = 0
-  p.off = 0
-  p.size = 0
-  p.tab = 0
   p.slots = 0
   return 0
 }

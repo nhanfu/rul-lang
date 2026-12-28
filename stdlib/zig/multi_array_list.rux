@@ -1,21 +1,20 @@
 use zig.ord { Ord, lt }
 use zig.panic as std
-use zig.store
+use zig.store { Block }
 
 struct MultiArrayList<T> {
   len: i64,
   cap: i64,
   cols: i64,
-  off: i64,
-  size: i64,
+  mem: Block<i64>,
+  next: Block<i64>,
+  order: Block<i64>,
   sort_col: i64,
-  sort_from: i64,
-  sort_to: i64,
   row: [T; 16]
 }
 
 fn init<T>(p: MultiArrayList<T>, cols: i64) -> i64 {
-  if cols < 1 || 16 < cols || 0 < p.size {
+  if cols < 1 || 16 < cols || 0 < store::size(p.mem) {
     std::panic()
   }
   p.cols = cols
@@ -34,18 +33,17 @@ fn reserve<T>(p: MultiArrayList<T>, n: i64) -> i64 {
     return 0 - 1
   }
   let cap = store::room(n)
-  let to = store::take(cap * p.cols)
-  if to < 0 {
+  if store::take(p.next, cap * p.cols) < 0 {
     return 0 - 1
   }
   var c = 0
   while c < p.cols @bound(16) {
-    store::copy(p.off + c * p.cap, to + c * cap, p.len)
+    store::seek(p.next, c * cap)
+    store::append(p.mem, c * p.cap, p.next, p.len)
     c += 1
   }
-  store::give(p.off, p.size)
-  p.off = to
-  p.size = cap * p.cols
+  store::swap(p.mem, p.next)
+  store::give(p.next)
   p.cap = cap
   return 1
 }
@@ -61,16 +59,16 @@ fn cell<T>(p: MultiArrayList<T>, c: i64, i: i64) -> i64 {
   if c < 0 || p.cols <= c {
     std::panic()
   }
-  return p.off + c * p.cap + check(p, i)
+  return c * p.cap + check(p, i)
 }
 
 fn at<T>(p: MultiArrayList<T>, c: i64, i: i64) -> T {
-  return truncate_t(store::get(cell(p, c, i)))
+  return truncate_t(store::get(p.mem, cell(p, c, i)))
 }
 
 fn set_at<T>(p: MultiArrayList<T>, c: i64, i: i64) -> i64 {
   if 0 <= c && c < 16 {
-    store::set(cell(p, c, i), i64(p.row[c]))
+    store::set(p.mem, cell(p, c, i), i64(p.row[c]))
     return 0
   }
   std::panic()
@@ -125,8 +123,8 @@ fn insert<T>(p: MultiArrayList<T>, i: i64) -> i64 {
   }
   var c = 0
   while c < p.cols @bound(16) {
-    let at = p.off + c * p.cap + i
-    store::copy_down(at, at + 1, n - i)
+    let at = c * p.cap + i
+    store::copy(p.mem, at, at + 1, n - i)
     c += 1
   }
   set(p, i)
@@ -146,7 +144,7 @@ fn swap_remove<T>(p: MultiArrayList<T>, i: i64) -> i64 {
   check(p, i)
   var c = 0
   while c < p.cols @bound(16) {
-    store::set(cell(p, c, i), store::get(cell(p, c, p.len - 1)))
+    store::set(p.mem, cell(p, c, i), store::get(p.mem, cell(p, c, p.len - 1)))
     c += 1
   }
   p.len = p.len - 1
@@ -158,8 +156,8 @@ fn ordered_remove<T>(p: MultiArrayList<T>, i: i64) -> i64 {
   let n = p.len - 1
   var c = 0
   while c < p.cols @bound(16) {
-    let at = p.off + c * p.cap + i
-    store::copy(at + 1, at, n - i)
+    let at = c * p.cap + i
+    store::copy(p.mem, at + 1, at, n - i)
     c += 1
   }
   p.len = n
@@ -180,11 +178,9 @@ fn clear<T>(p: MultiArrayList<T>) -> i64 {
 }
 
 fn deinit<T>(p: MultiArrayList<T>) -> i64 {
-  store::give(p.off, p.size)
+  store::give(p.mem)
   p.len = 0
   p.cap = 0
-  p.off = 0
-  p.size = 0
   return 0
 }
 
@@ -206,15 +202,15 @@ fn merge<T: Ord>(p: MultiArrayList<T>, lo: i64, width: i64) -> i64 {
       right = 1
     }
     if i < mid && j < hi {
-      let x = at(p, p.sort_col, store::get(p.sort_from + i))
-      let y = at(p, p.sort_col, store::get(p.sort_from + j))
+      let x = at(p, p.sort_col, store::get(p.order, i))
+      let y = at(p, p.sort_col, store::get(p.order, j))
       right = lt(y, x)
     }
     if right == 1 {
-      store::set(p.sort_to + k, store::get(p.sort_from + j))
+      store::set(p.next, k, store::get(p.order, j))
       j += 1
     } else {
-      store::set(p.sort_to + k, store::get(p.sort_from + i))
+      store::set(p.next, k, store::get(p.order, i))
       i += 1
     }
     k += 1
@@ -223,11 +219,12 @@ fn merge<T: Ord>(p: MultiArrayList<T>, lo: i64, width: i64) -> i64 {
 }
 
 fn apply<T>(p: MultiArrayList<T>, c: i64) -> i64 {
-  let base = p.off + c * p.cap
-  store::copy(base, p.sort_to, p.len)
+  let base = c * p.cap
+  store::seek(p.next, 0)
+  store::append(p.mem, base, p.next, p.len)
   var i = 0
   while i < p.len @bound(1000000) {
-    store::set(base + i, store::get(p.sort_to + store::get(p.sort_from + i)))
+    store::set(p.mem, base + i, store::get(p.next, store::get(p.order, i)))
     i += 1
   }
   return 0
@@ -241,21 +238,17 @@ fn sort<T: Ord>(p: MultiArrayList<T>, c: i64) -> i64 {
   if n < 2 {
     return 1
   }
-  let size = store::room(n)
-  let x = store::take(size)
-  let y = store::take(size)
-  if x < 0 || y < 0 {
-    if 0 <= x {
-      store::give(x, size)
-    }
+  if store::take(p.order, n) < 0 {
+    return 0 - 1
+  }
+  if store::take(p.next, n) < 0 {
+    store::give(p.order)
     return 0 - 1
   }
   p.sort_col = c
-  p.sort_from = x
-  p.sort_to = y
   var i = 0
   while i < n @bound(1000000) {
-    store::set(x + i, i)
+    store::set(p.order, i, i)
     i += 1
   }
   var width = 1
@@ -265,9 +258,7 @@ fn sort<T: Ord>(p: MultiArrayList<T>, c: i64) -> i64 {
       merge(p, lo, width)
       lo = lo + width * 2
     }
-    let swap = p.sort_from
-    p.sort_from = p.sort_to
-    p.sort_to = swap
+    store::swap(p.order, p.next)
     width = width * 2
   }
   var k = 0
@@ -275,8 +266,8 @@ fn sort<T: Ord>(p: MultiArrayList<T>, c: i64) -> i64 {
     apply(p, k)
     k += 1
   }
-  store::give(x, size)
-  store::give(y, size)
+  store::give(p.order)
+  store::give(p.next)
   return 1
 }
 

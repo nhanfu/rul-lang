@@ -1007,14 +1007,24 @@ fn pdq<T: Ord>(p: ArrayList<T>, from: i64, to: i64) -> i64
 ```
 fn class(n: i64) -> i64
 fn room(n: i64) -> i64
-fn get(at: i64) -> i64
-fn set(at: i64, v: i64) -> i64
-fn take(n: i64) -> i64
-fn give(off: i64, n: i64) -> i64
-fn copy(from: i64, to: i64, n: i64) -> i64
-fn copy_down(from: i64, to: i64, n: i64) -> i64
-fn fill(at: i64, n: i64, v: i64) -> i64
-fn move(from: i64, old: i64, new_size: i64, used: i64) -> i64
+fn size(b: Block<i64>) -> i64
+fn get(b: Block<i64>, i: i64) -> i64
+fn set(b: Block<i64>, i: i64, v: i64) -> i64
+fn take(b: Block<i64>, n: i64) -> i64
+fn give(b: Block<i64>) -> i64
+fn swap(a: Block<i64>, b: Block<i64>) -> i64
+fn check(b: Block<i64>, i: i64, n: i64) -> i64
+fn seek(b: Block<i64>, at: i64) -> i64
+fn append(a: Block<i64>, from: i64, b: Block<i64>, n: i64) -> i64
+fn copy(b: Block<i64>, from: i64, to: i64, n: i64) -> i64
+fn fill(b: Block<i64>, at: i64, n: i64, v: i64) -> i64
+fn resize(b: Block<i64>, n: i64, used: i64) -> i64
+fn hold(r: Rows<i64>, k: i64) -> i64
+fn row_get(r: Rows<i64>, k: i64, i: i64) -> i64
+fn row_set(r: Rows<i64>, k: i64, i: i64, v: i64) -> i64
+fn row_take(r: Rows<i64>, n: i64) -> i64
+fn row_give(r: Rows<i64>, k: i64) -> i64
+fn rows_deinit(r: Rows<i64>) -> i64
 fn deinit() -> i64
 ```
 
@@ -1022,10 +1032,9 @@ fn deinit() -> i64
 
 ```
 fn str::hash(q: Bytes<u8>) -> i64
-fn str::save(q: Bytes<u8>) -> i64
-fn str::size(n: i64) -> i64
-fn str::load(off: i64, n: i64, q: Bytes<u8>) -> i64
-fn str::same(off: i64, n: i64, q: Bytes<u8>) -> i64
+fn str::save(r: Rows<i64>, q: Bytes<u8>) -> i64
+fn str::load(r: Rows<i64>, k: i64, n: i64, q: Bytes<u8>) -> i64
+fn str::same(r: Rows<i64>, k: i64, n: i64, q: Bytes<u8>) -> i64
 fn index_of(p: StringMap<i64>, q: Bytes<u8>) -> i64
 fn reindex(p: StringMap<i64>) -> i64
 fn reserve(p: StringMap<i64>, n: i64) -> i64
@@ -1052,10 +1061,10 @@ fn deinit(p: StringMap<i64>) -> i64
 ## zig.table
 
 ```
-fn add(off: i64, cap: i64, h: i64, entry: i64) -> i64
-fn slot(off: i64, cap: i64, h: i64, entry: i64) -> i64
-fn drop(off: i64, cap: i64, slot: i64) -> i64
-fn close_gap(off: i64, cap: i64, entry: i64) -> i64
+fn add(b: Block<i64>, cap: i64, h: i64, entry: i64) -> i64
+fn slot(b: Block<i64>, cap: i64, h: i64, entry: i64) -> i64
+fn drop(b: Block<i64>, cap: i64, slot: i64) -> i64
+fn close_gap(b: Block<i64>, cap: i64, entry: i64) -> i64
 ```
 
 ## zig.u64
