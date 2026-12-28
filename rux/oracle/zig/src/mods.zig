@@ -666,7 +666,7 @@ pub const Linker = struct {
                 };
             };
         }
-        for (items.items) |*it| if (it.data == .region and it.data.region.slot == null and !(it.data.region.struct_ty != null and bound.contains(it.data.region.struct_ty.?))) {
+        for (items.items) |*it| if (it.data == .region and it.data.region.slot == null and it.data.region.gs == null and !(it.data.region.struct_ty != null and bound.contains(it.data.region.struct_ty.?))) {
             var s: usize = 64;
             while (s > 0) {
                 s -= 1;
