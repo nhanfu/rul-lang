@@ -25,6 +25,15 @@ on the branch `claude/zig-oracle-port`, merged into develop only on the owner's 
 |---|---|---|---|
 | 2026-12-28 | 126 | 627 | start (oracle of 75f5cd54, paths moved to the layout of develop) |
 | 2026-12-28 | 163 | 590 | test blocks dropped; sized integers, f32, typed let/var, truncate_T, wrapping_*, i64_sat |
+| 2026-12-28 | 176 | 577 | contracts: requires, ensures, invariant, forall, pure fn, `result` |
+| 2026-12-28 | 213 | 540 | modules: `use`, qualified names, unit numbering, dead functions, their errors; callee-first order |
+| 2026-12-28 | 218 | 535 | `@depth(N)` |
+| 2026-12-28 | 285 | 468 | SysResult: switch arms, one take, `res_*` builtins, return of Ok/Err |
+| 2026-12-28 | 293 | 460 | noreturn |
+| 2026-12-28 | 318 | 435 | `struct`: layout in cells, record lines, regions of structs, fields and array fields |
+| 2026-12-28 | 342 | 411 | struct values: literals, moves, parameters and results, heal of moved regions |
+| 2026-12-28 | 366 | 387 | region parameters: copies `NAME/k`, their effects, `mut` marks and the warning |
+| 2026-12-28 | 374 | 379 | data blocks of modules in segment 0, string form of keys and constants, enums of modules |
 
 ## Left, by the number of tests that need it
 
