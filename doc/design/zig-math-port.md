@@ -46,7 +46,7 @@ files. An earlier note said these were libm functions with no source; that was w
 | `log1p`, `expm1`, `tanh`, `atanh` | done | fdlibm, bit-exact |
 | `cbrt`, `atan`, `atan2`, `asin`, `acos` | done | bit-exact |
 | `exp`, `log`, `log2`, `log10` | done | compiler_rt, bit-exact |
-| `sin`, `cos`, `tan` | done | all finite |x|: `rem_pio2_large` is `zmath_big` (prec 1), its 690-entry table is `zmath_pio2_table` and `zmath_pio2_table_hi` |
+| `sin`, `cos`, `tan` | done | all finite |x| (binary64): `rem_pio2_large` is `zmath_big` (prec 1), its 690-entry table is `zmath_pio2_table` and `zmath_pio2_table_hi` |
 | `sinh`, `cosh`, `asinh`, `acosh` | done | bit-exact |
 | `pow` (f64) | done | bit-exact; `softf64::f2i` covers |x| < 2^53 only, so `zmath_pow` has its own `int63` |
 | `hypot` | done | bit-exact, on the exact fma |
@@ -55,7 +55,7 @@ files. An earlier note said these were libm functions with no source; that was w
 | `@exp2` | done | `zmath_exp2`, bit-exact on 758 inputs. The earlier mismatch came from a wrong reading of the table and of the low 32 bits of `x + redux` (the table is `exp2dt`, 512 values, with `z -= eps`) |
 | `gamma` | done | `zmath_gamma`, bit-exact on 676 inputs (`gamma.zig`, f64 case), calls `exp`, `pow`, `sin`, `cos` |
 | `float.zig` (`floatMin`, `floatEps`, ...) | used | constants written as bits where needed |
-| f32 versions | started | `rux/zmath32.rux`: `to32`/`to64` (binary64 <-> binary32 bits, ties to even, subnormals) and `exp2f`, bit-exact on 523 inputs. Each f32 operation is done in binary64 and rounded by `to32` (correct for + - * /). Not started: the other f32 functions |
+| f32 versions | started | `rux/zmath32.rux`: `to32`/`to64` (binary64 <-> binary32 bits, ties to even, subnormals), `negf`, `is_nan32`, `exp2f`, bit-exact on 523 inputs. `rux/zmath32_trig.rux`: `sin32`, `cos32`, `tan32` (compiler_rt sin.zig, cos.zig, tan.zig, trig.zig's f32 kernels, rem_pio2f), bit-exact on 2160 inputs. Each f32 operation is done in binary64 and rounded by `to32` (correct for + - * /). Not started: the other f32 functions |
 
 ## integers (`zig.math`)
 
@@ -66,4 +66,4 @@ Done: `clamp`, `abs`, `sign`, `divTrunc`, `divFloor`, `divCeil`, `rem`, `mod`, `
 
 ## Open items
 
-1. f32 versions of the rest: sin, cos, tan (with their rem_pio2 for f32), exp, log, log2, log10, pow, sinh, cosh, tanh, asinh, acosh, atanh, expm1, log1p, atan, atan2, asin, acos, cbrt, hypot, fma, round, gamma, and ldexp/frexp/modf/ilogb/nextafter/copysign for f32. The f32 variants of those compiler_rt files are separate sources.
+1. f32 versions of the rest: exp, log, log2, log10, pow, sinh, cosh, tanh, asinh, acosh, atanh, expm1, log1p, atan, atan2, asin, acos, cbrt, hypot, fma, round, gamma, and ldexp/frexp/modf/ilogb/nextafter/copysign for f32. The f32 variants of those compiler_rt files are separate sources.

@@ -129,6 +129,20 @@ fn to64(u: i64) -> i64 {{
 }}
 
 {''.join(table_fn())}
+# -x for binary32 bits: the sign bit flipped
+fn negf(b: i64) -> i64 {{
+  return (b ^ 0x80000000) & 0xFFFFFFFF
+}}
+
+# 1 if the binary32 bits (low 32 bits) are a NaN, else 0
+fn is_nan32(b: i64) -> i64 {{
+  let u = b & 0xFFFFFFFF
+  if (u & 0x7F800000) == 0x7F800000 && (u & 0x7FFFFF) != 0 {{
+    return 1
+  }}
+  return 0
+}}
+
 # exp2f(x) for binary32: x and the result are binary32 bits (exp2f of compiler_rt's exp2.zig)
 fn exp2f(xb: i64) -> i64 {{
   let u = xb & 0xFFFFFFFF
