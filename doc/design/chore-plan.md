@@ -93,7 +93,7 @@ Thử ngày 2026-12-28 với module `use m.x` (`rux-modules.md` mục 5):
 
 | Mã | Việc | Bằng chứng |
 |---|---|---|
-| G1 | `rux/tools/check_tools.sh` không tham số thì dừng "unknown tool inspect": danh sách mặc định còn các công cụ đã xoá. `check_tools.sh decompile` đạt 220/220 | chạy ngày 2026-12-28 |
+| G1 | `rux/tools/check_tools.sh` không tham số thì dừng "unknown tool inspect": danh sách mặc định còn các công cụ đã xoá. `check_tools.sh decompile` đạt 220/220. **XONG** (2026-12-28): mặc định nay là `decompile`, đạt 220/220 plain và compact | chạy ngày 2026-12-28 |
 | G2 | `check_opt`: 225 cùng byte, `vfy` từ chối 2 kết quả tối ưu (`rux/tests/wp-tier0/r05_bounds.rl`, `rux/wasm/tests/w2_oob.rl`). Cần xác định là lỗi của `opt` hay 2 ca này nên được tính là "từ chối đúng" | chạy ngày 2026-12-28; có từ `db7227f5` |
 | G3 | `check_rul50`: 492 cùng, 14 lệch vì 14 chương trình nay không build được (chỉ số hoặc khoảng chưa chứng minh): RUL50-16, 17, 19, 25, 26, 30, 32, 38, 39, 40, 43, 44, 45, 47. Sửa: thêm guard vào chương trình | chạy ngày 2026-12-28 |
 | G4 | `rux/tools/decompile/decompile.rux` build ra `NOT VERIFIED` (nhân từ chối một chỉ số). Đưa vào bảng nghĩa vụ chưa chứng minh của N3 B | chạy ngày 2026-12-28 |
