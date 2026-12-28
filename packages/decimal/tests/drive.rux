@@ -1,0 +1,150 @@
+# Driver of packages/decimal for check_decimal.py: one request per line on stdin, one answer per line.
+#   m a b c mode    muldiv          a a b           add        s a b           sub
+#   r v from to mode  rescale       p scale mode TEXT  parse   f v scale       fmt
+cap STDIO|DIVERGE
+
+use decimal
+
+region input: u8 slot 1 min 4194304 max 4194304
+region st: i64 slot 3 len 8
+region out: u8 slot 2 min 64 max 64
+
+fn peek() -> i64 {
+  let p = st[0]
+  if p < 0 || p >= st[1] || p >= 4194304 {
+    return 10
+  }
+  return i64(input[p])
+}
+
+fn skip() -> i64 {
+  if peek() == 32 {
+    st[0] = st[0] + 1
+  }
+  return 0
+}
+
+# a signed number (wrapping, so the smallest i64 reads as itself)
+fn number() -> i64 {
+  skip()
+  var negative = 0
+  if peek() == 45 {
+    negative = 1
+    st[0] = st[0] + 1
+  }
+  var v = 0
+  loop {
+    let c = peek()
+    break if c < 48 || c > 57
+    v = v * 10 + (c - 48)
+    st[0] = st[0] + 1
+  }
+  if negative == 1 {
+    return 0 - v
+  }
+  return v
+}
+
+fn emit(n: i64) -> i64 {
+  if n > 0 && n <= 64 {
+    sys_write(1, out, 0, n)
+  }
+  return 0
+}
+
+fn newline() -> i64 {
+  out[0] = u8(10)
+  return emit(1)
+}
+
+fn put_value(v: i64) -> i64 {
+  if v == decimal::NONE {
+    out[0] = u8(78)
+    emit(1)
+    return newline()
+  }
+  let n = decimal::fmt(v, 0)
+  var i = 0
+  while i < n && i < 64 @bound(64) {
+    out[i & 63] = u8(decimal::fmt_at(i) & 255)
+    i += 1
+  }
+  emit(n)
+  return newline()
+}
+
+fn request() -> i64 {
+  let op = peek()
+  st[0] = st[0] + 1
+  if op == 109 {
+    let a = number()
+    let b = number()
+    let c = number()
+    let m = number()
+    put_value(decimal::muldiv(a, b, c, m))
+  }
+  if op == 97 {
+    let a = number()
+    let b = number()
+    put_value(decimal::add(a, b))
+  }
+  if op == 115 {
+    let a = number()
+    let b = number()
+    put_value(decimal::sub(a, b))
+  }
+  if op == 114 {
+    let v = number()
+    let from = number()
+    let to = number()
+    let m = number()
+    put_value(decimal::rescale(v, from, to, m))
+  }
+  if op == 112 {
+    let scale = number()
+    let mode = number()
+    skip()
+    decimal::parse_start(scale, mode)
+    loop {
+      let c = peek()
+      break if c == 10
+      decimal::parse_byte(c)
+      st[0] = st[0] + 1
+    }
+    put_value(decimal::parse_end())
+  }
+  if op == 102 {
+    let v = number()
+    let scale = number()
+    let n = decimal::fmt(v, scale)
+    var i = 0
+    while i < n && i < 64 @bound(64) {
+      out[i & 63] = u8(decimal::fmt_at(i) & 255)
+      i += 1
+    }
+    emit(n)
+    newline()
+  }
+  loop {
+    let c = peek()
+    st[0] = st[0] + 1
+    break if c == 10
+  }
+  return 0
+}
+
+entry fn main() -> i64 {
+  var total = 0
+  loop {
+    break if total < 0 || total >= 4194304
+    let got = sys_read(0, input, total, 4194304 - total)
+    break if got <= 0
+    total += got
+  }
+  st[1] = total
+  loop {
+    break if st[0] >= st[1]
+    request()
+  }
+  return 0
+}
