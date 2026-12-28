@@ -429,7 +429,9 @@ pub const Parser = struct {
                 sty = self.curText();
                 self.p += 1;
             } else ty = try self.parseTy();
-            const slot = try self.regionSlot();
+            // a region of structs may leave out `slot`: the compiler places a region of bound structs (D-D66)
+            const spos = self.pos();
+            const slot = if (sty != null and !self.in_module and !self.isKw("slot")) null else try self.regionSlot();
             var lo: *ast.Expr = undefined;
             var hi: *ast.Expr = undefined;
             if (self.eatKw("len")) {
@@ -442,7 +444,7 @@ pub const Parser = struct {
             } else return self.failHere("expected `len` or `min`");
             var io: ast.RegionIo = .plain;
             if (self.eatKw("input")) io = .input else if (self.eatKw("output")) io = .output;
-            return .{ .pos = p, .data = .{ .region = .{ .name = name, .name_pos = rnp, .ty = ty, .struct_ty = sty, .slot = slot, .lo = lo, .hi = hi, .io = io, .exported = exported, .imported = imported } } };
+            return .{ .pos = p, .data = .{ .region = .{ .name = name, .name_pos = rnp, .ty = ty, .struct_ty = sty, .slot = slot, .lo = lo, .hi = hi, .io = io, .exported = exported, .imported = imported, .slot_pos = spos } } };
         }
         if (self.isKw("chan")) {
             self.p += 1;
@@ -784,13 +786,19 @@ pub const Parser = struct {
     /// the value of a let, a return or a field: a struct literal or an expression
     fn parseInit(self: *Parser) Error!*ast.Expr {
         if (self.cur().kind == .ident and self.peekKind(1) == .lbrace and self.isStructName(self.curText())) return self.parseRecLit();
+        if (self.cur().kind == .ident and self.peekKind(1) == .lt and self.peekKind(2) == .ident and self.peekKind(3) == .gt and self.peekKind(4) == .lbrace) return self.parseRecLit();
         return self.parseExpr();
     }
 
     fn parseRecLit(self: *Parser) Error!*ast.Expr {
         const p = self.pos();
-        const name = self.curText();
+        var name = self.curText();
         self.p += 1;
+        if (self.cur().kind == .lt) {
+            // a value of a struct with a type argument, inside a bound struct (D-D63)
+            name = try std.fmt.allocPrint(self.alloc, "{s}<{s}>", .{ name, self.text(self.toks[self.p + 1]) });
+            self.p += 3;
+        }
         _ = try self.expect(.lbrace, "expected `{`");
         var list: std.ArrayList(ast.RecInit) = .empty;
         while (self.cur().kind != .rbrace) {

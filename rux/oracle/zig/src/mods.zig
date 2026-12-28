@@ -596,7 +596,20 @@ pub const Linker = struct {
             const v = std.fmt.parseInt(i64, x.data.int, 0) catch -1;
             if (v >= 0 and v < 64) used[@intCast(v)] = true;
         };
-        for (items.items) |*it| if (it.data == .region and it.data.region.slot == null) {
+        // a struct that holds a struct with a type argument, at any depth, is bound: its regions take no slot (D-D66)
+        var bound: std.StringHashMapUnmanaged(void) = .empty;
+        var more = true;
+        while (more) {
+            more = false;
+            for (items.items) |it| if (it.data == .struct_ and it.data.struct_.tparam == null and !bound.contains(it.data.struct_.name)) {
+                for (it.data.struct_.fields) |f| if (std.mem.indexOfScalar(u8, f.ty, '<') != null or bound.contains(f.ty)) {
+                    try bound.put(self.alloc, it.data.struct_.name, {});
+                    more = true;
+                    break;
+                };
+            };
+        }
+        for (items.items) |*it| if (it.data == .region and it.data.region.slot == null and !(it.data.region.struct_ty != null and bound.contains(it.data.region.struct_ty.?))) {
             var s: usize = 64;
             while (s > 0) {
                 s -= 1;

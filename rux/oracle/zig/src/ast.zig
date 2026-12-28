@@ -212,7 +212,7 @@ pub const Item = struct {
         record: struct { name: []const u8, fields: []Param },
         enum_: struct { name: []const u8, members: []const []const u8, arity: []const u8 = &.{}, is_union: bool = false },
         data: struct { name: []const u8, entries: []DataEntry, raw: []const u8 },
-        region: struct { name: []const u8, name_pos: Pos = .{ .line = 0, .col = 0 }, ty: Ty, struct_ty: ?[]const u8 = null, slot: ?*Expr, lo: *Expr, hi: *Expr, io: RegionIo, exported: bool, imported: bool, gs: ?[]const u8 = null, gs_arg: []const u8 = "", gs_arg_pos: Pos = .{ .line = 0, .col = 0 }, fixed: bool = false },
+        region: struct { name: []const u8, name_pos: Pos = .{ .line = 0, .col = 0 }, ty: Ty, struct_ty: ?[]const u8 = null, slot: ?*Expr, lo: *Expr, hi: *Expr, io: RegionIo, exported: bool, imported: bool, gs: ?[]const u8 = null, gs_arg: []const u8 = "", gs_arg_pos: Pos = .{ .line = 0, .col = 0 }, fixed: bool = false, slot_pos: Pos = .{ .line = 0, .col = 0 } },
         arena: struct { name: []const u8, len: *Expr, mut: bool, align_: ?*Expr, ver: ?*Expr },
         chan: struct { name: []const u8, slot: ?*Expr, cap: *Expr, region_ty: ?Ty, region_max: ?*Expr, exported: bool, imported: bool, name_pos: Pos = .{ .line = 0, .col = 0 } },
         extern_: struct { name_pos: Pos, lib: []const u8, name: []const u8, params: []const []const u8, ret: Ty, worker_safe: bool },
