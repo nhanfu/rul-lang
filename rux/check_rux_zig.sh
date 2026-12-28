@@ -68,14 +68,20 @@ for n in $names; do
 done
 echo "Z2 lowering: same=$same nocheck_same=$nc diff=$diff"; [ $diff -eq 0 ] || fail=1
 
-# ---- Z2v: the programs of the verify-refuse cases, lowered by rux-zig, must still be rejected by asm | vfy
-vok=0; vbad=0
+# ---- Z2v: the programs of the verify-refuse cases, lowered by rux-zig, must still be rejected by asm | vfy.
+# Since the obligation generator (rux --oblig, rx/ob*.rux) and the kernel (oblig) came, `rul test` runs a
+# verify-refuse case through rulc, and many of them are refused there, before vfy: their IR passes vfy. The
+# oracle has no obligation generator, so such a case is counted apart (OBLIG) when rulc refuses it; it fails here
+# only when neither vfy refuses the oracle's output nor rulc refuses the source.
+vok=0; vbad=0; vob=0
 for n in $names; do
   case_flag "$n" verify-refuse || continue
   sf=$(source_of "$n"); xa=$(case_key "$n" args)
-  if (cd "$T" && "$Z" "$n.rux" $xa $LIBS < "$sf") 2> /dev/null | "$B/asm" 2> /dev/null > "$W/v.rl" && ! "$B/vfy" < "$W/v.rl" > /dev/null 2> /dev/null; then vok=$((vok+1)); else echo "FAIL Z2v $n: vfy accepted or the pipeline broke"; vbad=$((vbad+1)); fi
+  if (cd "$T" && "$Z" "$n.rux" $xa $LIBS < "$sf") 2> /dev/null | "$B/asm" 2> /dev/null > "$W/v.rl" && ! "$B/vfy" < "$W/v.rl" > /dev/null 2> /dev/null; then vok=$((vok+1))
+  elif ! (cd "$T" && PATH="$B:$PATH" "$B/rulc" "$n.rux" "$W/v.exe") > /dev/null 2>&1; then echo "OBLIG Z2v $n: refused by the obligations of rux, which the oracle does not make"; vob=$((vob+1))
+  else echo "FAIL Z2v $n: vfy accepted or the pipeline broke"; vbad=$((vbad+1)); fi
 done
-echo "Z2v verifier rejects: rejected=$vok accepted=$vbad"; [ $vbad -eq 0 ] || fail=1
+echo "Z2v verifier rejects: rejected=$vok refused_by_obligations=$vob accepted=$vbad"; [ $vbad -eq 0 ] || fail=1
 
 # ---- Z3
 PROOFRE='^(proof|func_region_effect|br_table|call_table|chan|arena|ffi|c_export|data seg|import|export)|proof='

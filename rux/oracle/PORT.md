@@ -34,14 +34,25 @@ on the branch `claude/zig-oracle-port`, merged into develop only on the owner's 
 | 2026-12-28 | 342 | 411 | struct values: literals, moves, parameters and results, heal of moved regions |
 | 2026-12-28 | 366 | 387 | region parameters: copies `NAME/k`, their effects, `mut` marks and the warning |
 | 2026-12-28 | 374 | 379 | data blocks of modules in segment 0, string form of keys and constants, enums of modules |
+| 2026-12-28 | 438 | 315 | the Io model: Io handles, io_async/io_concurrent/io_await, groups, select, evented |
+| 2026-12-28 | 458 | 295 | Io cancellation |
+| 2026-12-28 | 603 | 150 | generics and traits: the descriptor table, the hidden descriptor parameter, generic structs in the shared region |
+| 2026-12-28 | 618 | 135 | coroutines |
+| 2026-12-28 | 671 | 82 | leases, try_recv, externs of modules, fixed arrays, linear structs, tagged unions, parts |
+| 2026-12-28 | 702 | 51 | bound structs (D-D58 to D-D70), `own` and `moves` syntax, byte arrays of generic structs: the arena runs |
+| 2026-12-28 | 745 | 8 | `opaque`, `unique`, holders, and the ownership check of rx::ow_* (`own`, `moves`, worker reach) |
+| 2026-12-28 | 750 | 3 | bound struct values as parameters, results and moves; refined types |
 
-## Left, by the number of tests that need it
+## Left (2026-12-28, 750 of 753 lower byte-identical)
 
-- modules and packages (`use`, `part`, the standard library): 276 tests use a module
-- records as values, `struct`, tagged unions, arrays as fields, linear and opaque structs
-- the Io model of rux-io.md and rux-io-v2.md: Io handles, io_async/io_concurrent/io_await, groups, select,
-  evented, cancellation, coroutines, queues
-- SysResult and the errors of file calls as values (error-handling.md R7')
-- contracts: requires, ensures, invariant, forall, pure fn, `result`
-- generics and traits, refined types (`type NAME = T where E`), region parameters, `Fin N`
-- the compile errors of all of the above (163 `err_*` tests)
+- `mod_items`: two modules that declare a struct of the same name; struct names are not qualified by unit in the
+  oracle (rux writes `m2_Point` and `m3_Point`).
+- `struct_deep_generic`: a generic struct as a field of a generic struct (kind 4, words w6/w7), plain structs with
+  f64 arrays inside a generic struct.
+- `struct_value_arrays`: f64 arrays in a bound struct (the f64 twin of the shared region) and values of more than
+  32 cells (the copy and clear loops of av_run, whose counter is named after the first generic struct).
+- Z1 `--ast`: 335 tests differ. The rux dump prints its node tables as they are (a generic struct as `fn m1_Arena()`,
+  a struct literal as nested calls, the hidden `T: void` parameter, refined types as functions); the oracle's dump
+  prints its own AST. `--tokens` is the same on all tests.
+- Z2v: since rulc runs the obligation generator (rux --oblig) and the kernel, 28 verify-refuse cases are refused
+  there and their IR passes vfy. The oracle has no obligation generator; the gate counts these apart (OBLIG).
