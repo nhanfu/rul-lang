@@ -67,7 +67,27 @@ Chỉ là kế hoạch; không agent nào được khởi động khi chưa có 
 | O4 | sqlite: port song song các unit `ready` | mỗi unit qua gate mục 2 | O3; N3 C2 (cấp phát thanh ghi) để số tốc độ có ý nghĩa |
 | O5 | Báo cáo: tốc độ, số dòng, số nghĩa vụ chứng minh, lỗi tìm thấy; đưa lên trang (N1 S9, S11) khi chủ dự án đồng ý | | O4 |
 
-## 5. Quyết định cho chủ dự án
+## 5. Thư viện C/C++ nổi tiếng để chứng minh tốc độ (bổ sung 2026-12-28)
+
+Chủ dự án muốn, sau các backend, viết lại các thư viện C/C++ nổi tiếng để xem Rux có thật sự ấn tượng về tốc độ. Tiêu chí chọn: có bản C/C++ đã tối ưu rất kỹ (so được), có test hoặc vector kiểm tra chính thức, có benchmark chuẩn mà cộng đồng đã dùng, giấy phép cho phép, và đi qua được giới hạn của Rux (arena có `max`, không callback lưu lại). Cách làm vẫn là rux-anything: từng hàm nóng, qua C ABI, có gate.
+
+| Thư viện | Phần viết lại | Kiểm đúng | Benchmark | Rux cho thấy gì | Giấy phép (cần kiểm lại) |
+|---|---|---|---|---|---|
+| xxHash, BLAKE3 | toàn bộ hàm băm | vector kiểm tra chính thức; output giống từng byte | công cụ bench của từng dự án | lane `u32`, `u64` (N7); BLAKE3 có bản SIMD viết tay để so | BSD-2; CC0 hoặc Apache-2.0 |
+| zstd (cùng zlib, lz4 đã có) | giải nén trước, rồi nén | giải nén giống từng byte; nén cùng mức cho cùng byte với cùng phiên bản; bộ test và fuzz của zstd | `zstd -b`, lzbench, Silesia corpus | code nhánh nhiều, đọc dữ liệu hỏng mà chứng minh không đọc ngoài buffer | BSD hoặc GPLv2 |
+| simdjson | phân tích JSON | JSONTestSuite (bộ ca đúng và sai), output thu gọn giống từng byte | các file chuẩn của simdjson (ví dụ twitter.json), GB/s | lane `u8x64` và mask (N7); điểm mạnh nhất của SIMD | Apache-2.0 hoặc MIT |
+| libpng, libjpeg-turbo | giải mã (inflate và lọc của PNG; IDCT, đổi màu của JPEG) | PngSuite; bộ test của libjpeg-turbo (so checksum ảnh); giải mã giống từng byte với cùng phương pháp IDCT | `tjbench` của libjpeg-turbo, thời gian giải mã một bộ ảnh | dữ liệu từ ngoài (ảnh hỏng) không làm crash | libpng; IJG và BSD |
+| RE2 (đề xuất hơn PCRE2) | DFA và phần khớp | bộ test của RE2; so kết quả khớp | bộ benchmark regex `rebar` | RE2 chạy thời gian tuyến tính, không quay lui, hợp với vòng lặp có `@bound`; PCRE2 quay lui khó chứng minh kết thúc | BSD-3 |
+| GEMM kiểu BLIS / OpenBLAS | nhân ma trận `f32`, `f64` | so với BLAS tham chiếu trong sai số | GFLOPS theo cỡ ma trận | lane `f32`/`f64`, rồi cùng code trên GPU (phép khối ma trận, `gpu.md` mục 9) so với cuBLAS | BSD-3 |
+| FFT (pocketfft hoặc KissFFT; FFTW là GPL) | FFT 1 chiều và 2 chiều | so với DFT trực tiếp trong sai số | benchFFT | lane và cách sắp xếp dữ liệu | BSD; FFTW GPL nên chỉ so tốc độ, không chép code |
+| ggml (lõi của llama.cpp) | các kernel: nhân ma trận lượng tử (q4, q8), softmax, rmsnorm, rope | logits so với ggml trong sai số; perplexity trên cùng tập văn bản | `llama-bench` (token mỗi giây) | **sân chơi chính cho nhiều backend**: ggml có sẵn backend CPU SIMD, CUDA, Metal, Vulkan, nên so từng backend của Rux với backend tương ứng của ggml | MIT |
+| sqlite | như mục 2 | như mục 2 | `speedtest1` | code thật lớn | public domain |
+
+**Thứ tự đề xuất:** xxHash và BLAKE3 (nhỏ, so từng byte, đo ngay được lane mới), zstd, simdjson, libpng và libjpeg-turbo, GEMM, FFT, RE2, ggml (cần các backend GPU của `gpu.md`), sqlite. Mỗi thư viện có repo riêng (D-O5) và chạy theo cách nhiều agent ở mục 3, mỗi agent một hàm nóng.
+
+**Gate chung cho số công bố:** chạy trên cùng máy, dưới khoá đo, so với bản C/C++ build ở chế độ tối ưu mà dự án đó khuyên (bật SIMD của nó), ghi phiên bản, cờ build, CPU; số công bố là trung vị và p95 từ mẫu thô.
+
+## 6. Quyết định cho chủ dự án
 
 | Nr | Câu hỏi | Lựa chọn | Đề xuất |
 |---|---|---|---|
@@ -76,3 +96,4 @@ Chỉ là kế hoạch; không agent nào được khởi động khi chưa có 
 | D-O3 | Phạm vi với sqlite | (a) chỉ các unit nóng; (b) cả sqlite sang Rux | (a) trước; (b) chỉ khi (a) cho thấy Rux nhanh hơn hoặc ngang C trên các unit đó |
 | D-O4 | Thời điểm | sau N3 C2; ngay khi skill có | sau N3 C2: trước đó số đo chủ yếu cho thấy backend chưa cấp phát thanh ghi |
 | D-O5 | Repo của code port | trong `rul-lang` (thư mục `oss/`); repo riêng | repo riêng cho từng dự án đích, `rul-lang` chỉ giữ script và báo cáo, để repo compiler không chứa 250 nghìn dòng C |
+| D-O6 | Thư viện nào sau sqlite | danh sách mục 5 | thứ tự ở mục 5: bắt đầu bằng xxHash và BLAKE3 |

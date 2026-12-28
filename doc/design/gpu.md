@@ -6,6 +6,8 @@ Nguồn: `learn-from-blood.md` mục G (G0 đến G3), thẻ ISA (`doc/rul_isa_c
 
 Câu hỏi của chủ dự án (2026-12-28): có cần thêm từ khoá ở lệnh cấp phát bộ nhớ để biết cấp phát ở GPU hay CPU không?
 
+Bổ sung cùng ngày, theo chủ dự án: có đủ các loại backend cho từng loại phần cứng tăng tốc, mỗi cái được tối ưu cho đích của nó, kể cả TPU của Google; đây là mặt trận chính để Rux toả sáng (mục 9).
+
 ## 0. Trả lời ngắn
 
 **Có, nên ghi chỗ ở ngay khai báo `arena`**, và compiler biết lúc compile arena nào ở đâu:
@@ -78,7 +80,7 @@ Trên GPU hàng nghìn lần chạy cùng ghi một arena `storage`. Đây là c
 - **Đầu ra đầu tiên và duy nhất lúc đầu: WGSL**, sinh từ `gpu kernel fn` (lowering: mỗi kernel một entry point `@compute`; arena `on gpu` thành binding `storage`; tham số thành `uniform`). Thư mục mới `rux/gpu/` (`wgsl.rux`).
 - **Host trên máy: wgpu-native** qua FFI (API C của `webgpu.h`). wgpu tự dịch WGSL sang Vulkan (Linux, Windows, Android), Metal (macOS, iOS), D3D12 (Windows), nên một đầu ra chạy trên GPU của NVIDIA, AMD, Intel và Apple. Không cần backend riêng cho từng hãng.
 - **Host trên web: WebGPU** của trình duyệt, dùng chung với host JS của N1 (W4); một demo GPU trên trang N1.
-- **Sau này, chỉ khi cần tốc độ cao nhất:** PTX (CUDA) cho NVIDIA, hoặc SPIR-V trực tiếp cho Vulkan. Mỗi cái một backend riêng, cùng ngữ nghĩa với WGSL.
+- **Các backend khác** (SPIR-V, PTX, MSL, StableHLO cho TPU, AMDGCN): mục 9, mỗi cái một backend riêng trên một lớp giữa dùng chung, cùng ngữ nghĩa với WGSL.
 - **Kiểu:** `f32`, `i32`, `u32`, `bool` của WGSL; `f16` khi thiết bị hỗ trợ. Không có `f64` và `i64` trong WGSL lõi: kernel `on gpu` dùng `i64` cho chỉ số trong Rux được hạ xuống `u32`/`i32` khi kernel chứng minh được giá trị dưới 2^31; không chứng minh được thì từ chối.
 
 ## 6. Kết quả số và so sánh với CPU
@@ -107,7 +109,42 @@ Trên GPU hàng nghìn lần chạy cùng ghi một arena `storage`. Đây là c
 
 **Song song:** G0 và G1 song song (2 agent, file khác nhau: G0 trong `rux/gpu/abi`, G1 trong thư viện và runtime). G1b đi hàng đợi front end. G2 một agent (thư mục mới `rux/gpu/`, không đụng `x64`). G2w song song với G4.
 
-## 9. Quyết định cho chủ dự án
+## 9. Ma trận backend: mỗi loại phần cứng một backend, chung một lớp giữa
+
+Chủ dự án muốn đủ các backend, mỗi cái tối ưu cho đích của nó. Để không mỗi backend tự hạ code lại từ đầu, compiler có **hai lớp giữa dùng chung**:
+
+- **Lớp kernel (SIMT):** từ `gpu kernel fn` (ảnh `.rl` với `pol=gpu`) sang một dạng trung gian có: chỉ số lần chạy, các loại bộ nhớ (mục 3), rào, phép nhóm con (subgroup: xáo trộn, rút gọn trong nhóm 32 hoặc 64 lần chạy), và **phép khối ma trận** (nhân một khối nhỏ, ví dụ 16x16, trên đơn vị ma trận của phần cứng). Mọi kiểm tra và chứng minh (mục 4) làm ở lớp này, một lần. Các backend WGSL, SPIR-V, PTX, MSL chỉ còn việc in ra.
+- **Lớp mảng:** phép trên cả arena (map, reduce, broadcast, matmul, convolution, gather) với cỡ biết lúc compile. TPU chỉ chạy được kiểu này (StableHLO). Các phép mảng cũng hạ được xuống lớp kernel, nên một chương trình viết bằng phép mảng chạy được trên mọi backend.
+
+Thư mục đề xuất: `rux/gpu/ir/` (hai lớp giữa), `rux/gpu/wgsl/`, `rux/gpu/spirv/`, `rux/gpu/ptx/`, `rux/gpu/msl/`, `rux/gpu/hlo/`, `rux/gpu/amdgcn/`.
+
+| Backend | Phần cứng | Mở thêm so với WGSL | Rux cần thêm | Test khi không có phần cứng | Thứ tự |
+|---|---|---|---|---|---|
+| **WGSL qua wgpu** (G2) | NVIDIA, AMD, Intel, Apple, điện thoại (Pixel: GPU Mali qua Vulkan), web | (gốc) | lane `f32` (N7) | bộ giả lập; Vulkan phần mềm (lavapipe) | 1 |
+| **SPIR-V cho Vulkan, trực tiếp** | NVIDIA, AMD, Intel (Arc và iGPU), Android | `f64` và `i64` khi thiết bị có; subgroup đầy đủ; đơn vị ma trận qua `VK_KHR_cooperative_matrix`; `bf16` qua phần mở rộng mới (cần kiểm mức hỗ trợ) | phép khối ma trận ở lớp kernel; lane `bf16` | `spirv-val` kiểm module; lavapipe chạy được phần không cần ma trận | 2: một backend phủ ba hãng, và là đường cho Intel |
+| **PTX (CUDA)** | NVIDIA | tensor core (lệnh `mma`), bộ nhớ shared điều khiển tay, xáo trộn trong warp, `bf16`, `fp8`; `f64` đầy đủ | như SPIR-V, thêm `fp8` | `ptxas` của CUDA toolkit kiểm PTX không cần GPU; chạy thật cần GPU NVIDIA | 3: tốc độ cao nhất trên NVIDIA |
+| **MSL (Metal), trực tiếp** | Apple (M-series, iPhone) | đơn vị ma trận `simdgroup_matrix`, bộ nhớ hợp nhất (chép không tốn); `bf16` (Metal 3.1, cần kiểm); **không có `f64`** | phép khối ma trận | cần máy Mac (trình dịch Metal chỉ có trên macOS) | 4 |
+| **StableHLO qua XLA (TPU)** | TPU của Google Cloud; cũng chạy được trên GPU và CPU qua XLA | mảng nhân ma trận lớn (systolic), `bf16`; mô hình khác hẳn: cả đồ thị phép mảng, cỡ cố định lúc compile | lớp mảng; lane `bf16`; cỡ arena biết lúc compile (arena của Rux đã có `max` cố định, cần thêm cỡ chính xác) | runtime PJRT có plugin CPU: cùng chương trình StableHLO chạy trên CPU cho kết quả so được; kernel viết tay cho TPU (Pallas) để sau | 5: chỉ khi Rux làm việc ML |
+| **AMDGCN (ROCm), trực tiếp** | AMD dòng datacenter (Instinct, đơn vị MFMA), RDNA3 (WMMA) | đơn vị ma trận của AMD ở tốc độ đầy đủ | như PTX | không có cách chạy thật; chỉ kiểm bằng công cụ của ROCm | 6: AMD dùng SPIR-V trước; chỉ làm khi số đo cho thấy cần |
+| **Intel** | Intel Arc, iGPU, dòng datacenter | đơn vị ma trận XMX | | | đi qua SPIR-V (Vulkan, hoặc SPIR-V của OpenCL/Level Zero), không làm backend riêng |
+
+Chưa đưa vào: NPU của điện thoại và laptop (Apple Neural Engine, NPU của Qualcomm, Intel): không có giao diện lập trình mở ở mức kernel, chỉ qua Core ML hay thư viện của hãng.
+
+**Ngôn ngữ cần thêm, dùng chung cho mọi backend:**
+- Lane `f16`, `bf16`, `f32` (N7 V4 thêm `bf16`; `fp8` khi làm PTX), `f64` cho backend có nó (backend không có thì từ chối kernel dùng `f64`, lỗi compile).
+- Phép khối ma trận: ví dụ `mma(tile_a, tile_b, acc)` trên arena `on workgroup` có cỡ khối cố định; Tier 0 và bộ giả lập có cài đặt tham chiếu để so.
+- Phép nhóm con: `subgroup_sum`, `subgroup_shuffle`; cỡ nhóm là hằng của backend, kernel phải đúng với mọi cỡ được phép (32, 64), bộ giả lập chạy cả hai.
+- Kernel khai báo nó cần gì (`needs f64`, `needs matrix`), backend không có thì là lỗi compile có thông báo rõ, không phải lỗi lúc chạy.
+
+**Gate của mỗi backend:** cùng bộ test của G1 chạy trên backend đó cho cùng kết quả với bộ giả lập trong sai số; module sinh ra qua bộ kiểm của nền tảng (`naga`, `spirv-val`, `ptxas`, trình dịch Metal, trình kiểm StableHLO); benchmark trên phần cứng thật so với thư viện của hãng cho cùng phép (ví dụ GEMM so với cuBLAS, rocBLAS, MPS, oneMKL) dưới khoá đo.
+
+**Phần cứng và tiền:** chạy thật cần GPU NVIDIA, AMD, máy Mac, hoặc TPU (chỉ có trên Google Cloud). Thuê máy trên cloud tốn tiền, nên mỗi lần thuê cần chủ dự án đồng ý; trước đó mọi backend được kiểm bằng công cụ kiểm module và bộ giả lập.
+
+**Agent:** lớp giữa (`rux/gpu/ir/`) do một agent làm trước và giữ ổn định; sau đó mỗi backend một agent, song song, mỗi agent một thư mục; thay đổi ở lớp giữa đi qua agent giữ lớp đó (như hàng đợi front end). Gate chạy trên phần cứng thật thì lần lượt theo máy có.
+
+**Bước:** G6 lớp giữa (tách từ G2 khi có backend thứ hai), G7 SPIR-V, G8 PTX, G9 MSL, G10 lớp mảng và StableHLO, G11 AMDGCN (tuỳ chọn).
+
+## 10. Quyết định cho chủ dự án
 
 | Nr | Câu hỏi | Lựa chọn | Đề xuất |
 |---|---|---|---|
@@ -118,3 +155,5 @@ Trên GPU hàng nghìn lần chạy cùng ghi một arena `storage`. Đây là c
 | D-G5 | Máy có GPU nào để chạy gate thật | | cho biết GPU trên máy Linux (hãng, model); không có thì gate dùng bộ giả lập và Vulkan phần mềm |
 | D-G6 | CUDA (PTX) | làm ngay; chỉ khi số đo cần | chỉ khi số đo cho thấy WGSL qua wgpu chậm rõ trên NVIDIA |
 | D-G7 | Tên từ khoá | `on gpu`, `on workgroup`, `gpu kernel fn`; khác | như vậy; ngắn và đọc được |
+| D-G8 | Thứ tự các backend sau WGSL | SPIR-V, PTX, MSL, StableHLO, AMDGCN; khác | như vậy: SPIR-V phủ ba hãng trước, PTX cho tốc độ NVIDIA, MSL khi có máy Mac, StableHLO khi Rux làm ML |
+| D-G9 | Phần cứng để chạy thật | máy của chủ dự án; thuê cloud | máy có sẵn trước; thuê cloud (GPU NVIDIA, TPU) chỉ khi một backend đã qua kiểm module và bộ giả lập, mỗi lần thuê chủ dự án duyệt |

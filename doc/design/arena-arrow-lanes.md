@@ -64,7 +64,7 @@ Phép vector trên `arena` cột trong `kernel fn` cho các kiểu: `i8`, `i16`,
 | V1 | Tier 0 (bộ thông dịch tham chiếu), verifier, front end (`kernel fn` với lane mới), luật chứng minh tràn; kiểu đầu tiên: `i64x8`, `i32x16`, `f32x16` | mỗi phép một test, kết quả Tier 0 khớp bản C viết tay; chương trình cũ cho cùng byte | 1 (hàng đợi front end, rồi `vfy`) |
 | V2 | x64 cho các kiểu của V1 | Tier 0 và native cho cùng kết quả trên chương trình sinh ngẫu nhiên (fuzz giữa backend) | 1 (hàng đợi backend, sau N3 C2) |
 | V3 | aarch64 và wasm SIMD128 cho các kiểu của V1 | như V2 | 2 song song, mỗi backend một agent |
-| V4 | các kiểu còn lại: `u8x64`/`i8x64` (chuỗi, bitmap), rồi 16 bit, `u32`, `u64`, `f16` lưu trữ | như V1 đến V3 | V1 lặp lại cho từng nhóm; backend song song như V3 |
+| V4 | các kiểu còn lại: `u8x64`/`i8x64` (chuỗi, bitmap), rồi 16 bit, `u32`, `u64`, `f16` lưu trữ, và `bf16` (cần cho đơn vị ma trận của GPU và TPU, `gpu.md` mục 9) | như V1 đến V3 | V1 lặp lại cho từng nhóm; backend song song như V3 |
 | V5 | backend GPU (G2 của `learn-from-blood.md`) dùng `f32`, `i32`, `u32` | | sau |
 
 Thứ tự kiểu đề xuất: `i64` và `f32` trước (cột số nguyên của duckdb-pipeline và nhu cầu GPU), `i32` cùng đợt (cùng kích thước thanh ghi với `f32`), rồi `u8`/`i8` (chuỗi và bitmap của Arrow), rồi phần còn lại.
