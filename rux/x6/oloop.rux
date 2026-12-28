@@ -1,4 +1,4 @@
-# rux/x6/oloop.rux: the two rewrites of straight-line loops, after x6/oopt and before x6/ora.
+# rux/x6/oloop.rux: the rewrites of straight-line loops, after x6/oopt and before x6/ora.
 #
 # unroll: a loop whose exit test comes out the same on every run, from constants set just before it, is written
 # once per trip (at most MAX_TRIPS), with the known values put into the operands.
@@ -625,6 +625,135 @@ fn promote(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_regdecl: ar
   return done
 }
 
+# the value of v at the label at h when it is a constant there, else -1 (used for counters and fuels, not below 0)
+fn entry_of(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, h: i64, v: i64) -> i64 {
+  entry_values(r_globals, r_ir, r_vi, h)
+  if r_vi[v * 8 + ocom::V_FLAG] != 1 || r_vi[v * 8 + ocom::V_CONST] < 0 {
+    return -1
+  }
+  return r_vi[v * 8 + ocom::V_CONST]
+}
+
+# the only instruction of (h, j) that writes v, or -1 when there is none or more than one
+fn only_def(r_ir: arena i64, h: i64, j: i64, v: i64) -> i64 {
+  var at = -1
+  var i = h + 1
+  while i < j {
+    if r_ir[i * 8 + 1] == v {
+      if at != -1 {
+        return -1
+      }
+      at = i
+    }
+    i = i + 1
+  }
+  return at
+}
+
+# 1 when instruction d is v = i + c or v = i - c with a constant c
+fn offset_of(r_ir: arena i64, d: i64, counter: i64) -> i64 {
+  if r_ir[d * 8] != ocom::I_BIN || r_ir[d * 8 + 2] != counter || (r_ir[d * 8 + 5] & ocom::F_IMM) == 0 {
+    return 0
+  }
+  return i64((r_ir[d * 8 + 4] == ocom::B_ADD || r_ir[d * 8 + 4] == ocom::B_SUB) && (r_ir[d * 8 + 5] & ocom::F_U8) == 0)
+}
+
+# A counted loop: it is left by `i >= n` (n a constant), i starts at a constant not below 0 and is raised by a
+# constant step once. Between the test and the step i is in [start, n), so an arena of fixed length needs no
+# check at i or at i plus a constant when the range stays inside, and the loop bound cannot trap when the trips
+# do not pass it.
+fn counted_at(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_regdecl: arena i64, h: i64) -> i64 {
+  let j = loop_end(r_globals, r_ir, h)
+  if j < 0 || refs(r_ir, r_ir[h * 8 + 4], 0, r_globals[ocom::G_NIR]) != 1 {
+    return 0
+  }
+  # the first branch of the body
+  var test = h + 1
+  while test < j && r_ir[test * 8] != ocom::I_BRZ && r_ir[test * 8] != ocom::I_BRNZ && r_ir[test * 8] != ocom::I_JCC {
+    test = test + 1
+  }
+  if test == j {
+    return 0
+  }
+  if r_ir[test * 8] != ocom::I_JCC || (r_ir[test * 8 + 5] >> 8) != 0x8D || (r_ir[test * 8 + 5] & ocom::F_IMM) == 0 {
+    return 0
+  }
+  let counter = r_ir[test * 8 + 2]
+  let limit = r_ir[test * 8 + 3]
+  let step = only_def(r_ir, h, j, counter)
+  if step < 0 || step < test {
+    return 0
+  }
+  if offset_of(r_ir, step, counter) == 0 || r_ir[step * 8 + 4] != ocom::B_ADD || r_ir[step * 8 + 3] <= 0 {
+    return 0
+  }
+  let start = entry_of(r_globals, r_ir, r_vi, h, counter)
+  if start < 0 || 0x7FFFFFFF < start || limit < 0 {
+    return 0
+  }
+  var trips = 0
+  if start < limit {
+    trips = (limit - start + r_ir[step * 8 + 3] - 1) / r_ir[step * 8 + 3]
+  }
+  var i = h + 1
+  while i < j {
+    let op = r_ir[i * 8]
+    if op == ocom::I_FUEL {
+      let fuel = r_ir[i * 8 + 1]
+      if only_def(r_ir, h, j, fuel) == i {
+        if trips <= entry_of(r_globals, r_ir, r_vi, h, fuel) {
+          r_ir[i * 8] = ocom::I_NOP
+          r_ir[i * 8 + 1] = -1
+          r_ir[i * 8 + 2] = -1
+        }
+      }
+    }
+    if test < i && i < step && (op == ocom::I_RLOAD || op == ocom::I_RSTORE) && (r_ir[i * 8 + 5] & ocom::F_AIMM) == 0 && r_globals[ocom::G_FIXED] == 1 {
+      let slot = r_ir[i * 8 + 4]
+      if base::rd(r_regdecl, slot, 2) == 0 && base::rd(r_regdecl, slot, 3) == base::rd(r_regdecl, slot, 4) {
+        let n = base::rd(r_regdecl, slot, 3)
+        let x = r_ir[i * 8 + 2]
+        var low = -1
+        var high = 0
+        if x == counter {
+          low = start
+          high = limit
+        } else {
+          let d = only_def(r_ir, h, j, x)
+          if test < d && d < i {
+            if offset_of(r_ir, d, counter) == 1 {
+              var c = r_ir[d * 8 + 3]
+              if r_ir[d * 8 + 4] == ocom::B_SUB {
+                c = -c
+              }
+              if -0x1000000 < c && c < 0x1000000 && limit < 0x1000000000 {
+                low = start + c
+                high = limit + c
+              }
+            }
+          }
+        }
+        if 0 <= low && high <= n {
+          r_ir[i * 8 + 5] = r_ir[i * 8 + 5] | ocom::F_SAFE
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn counted(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_regdecl: arena i64) -> i64 {
+  var h = 0
+  while h < r_globals[ocom::G_NIR] {
+    if r_ir[h * 8] == ocom::I_LABEL {
+      counted_at(r_globals, r_ir, r_vi, r_regdecl, h)
+    }
+    h = h + 1
+  }
+  return 0
+}
+
 # the loop rewrites of one function, then the copies they leave
 fn loops(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64, r_regdecl: arena i64, r_out: arena i64, r_cell: arena i64) -> i64 {
   var done = unroll(r_globals, r_ir, r_use, r_vi, r_out)
@@ -634,5 +763,7 @@ fn loops(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i6
   if promote(r_globals, r_ir, r_vi, r_regdecl, r_out, r_cell) == 1 {
     oopt::cleanup(r_globals, r_ir, r_use, r_vi)
   }
+  counted(r_globals, r_ir, r_vi, r_regdecl)
+  oopt::cleanup(r_globals, r_ir, r_use, r_vi)
   return 0
 }

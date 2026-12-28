@@ -191,6 +191,8 @@ class Gen:
     def loop(self, st, pad, e):
         """A counted loop over elements of cel at constant indexes: what x6/oloop keeps in registers."""
         r = self.r
+        if r.random() < 0.3:
+            return self.counted(st, pad)
         if r.random() < 0.35 or st["loop_depth"] > 0:
             return self.shift(st, pad)
         i = f"i{st['counters']}"
@@ -218,6 +220,31 @@ class Gen:
             else:
                 out += [f"{inner}{self.cell()} = {self.const()}"]
         return out + [f"{inner}{i} += 1", f"{pad}}}"]
+
+    def counted(self, st, pad):
+        """A counted loop that reads and writes arr and bytes at the counter and next to it, sometimes past the
+        end or past its bound: what x6/oloop leaves unchecked only when it cannot trap."""
+        r = self.r
+        i = f"i{st['counters']}"
+        st["counters"] += 1
+        st["decls"].append(i)
+        name, size = r.choice([("arr", 16), ("bytes", 32)])
+        low = r.randrange(0, 4)
+        high = r.randrange(0, size + 1) if r.random() < 0.95 else r.randrange(size, size + 3)
+        step = r.randrange(1, 4)
+        bound = r.choice([64, 64, 64, 8, 3])
+        c = r.choice([0, 0, 1, -1, -low, 2, -3]) if r.random() < 0.9 else r.randrange(-6, 6)
+        at = i if c == 0 else f"{i} {'+' if c > 0 else '-'} {abs(c)}"
+        value = f"{name}[{at}]" if name == "arr" else f"i64({name}[{at}])"
+        out = [f"{pad}{i} = {low}", f"{pad}while {i} < {high} @bound({bound}) {{"]
+        if st["vars"]:
+            v = r.choice(st["vars"])
+            out += [f"{pad}  {v} = {v} * 31 + {value}"]
+        if name == "arr":
+            out += [f"{pad}  arr[{i}] = {value} + {i}"]
+        else:
+            out += [f"{pad}  bytes[{i}] = u8(({value} + {i}) & 255)"]
+        return out + [f"{pad}  {i} += {step}", f"{pad}}}"]
 
     def func(self, index):
         r = self.r
