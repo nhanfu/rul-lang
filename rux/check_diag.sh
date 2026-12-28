@@ -8,8 +8,8 @@ trap 'rm -rf "$W"' EXIT
 cd "$W" || exit 1
 printf 'cap STDIO\n\nentry fn main() -> i64 {\n  sys_exit(0)\n}\n' > ok.rux
 printf 'cap STDIO\n\nentry fn main() -> i64 {\n  var x = y\n  sys_exit(0)\n}\n' > name.rux
-printf 'cap STDIO\n\nregion a: i64 slot 1 len 8\n\nentry fn main() -> i64 {\n  var i = 9\n  a[i] = 0\n  sys_exit(0)\n}\n' > proof.rux
-printf 'cap STDIO\n\nregion a: i64 slot 1 len 8\n\nfn set(r: region i64) -> i64 {\n  r[0] = 1\n  return 0\n}\n\nentry fn main() -> i64 {\n  set(a)\n  sys_exit(0)\n}\n' > mark.rux
+printf 'cap STDIO\n\narena a: i64 slot 1 len 8\n\nentry fn main() -> i64 {\n  var i = 9\n  a[i] = 0\n  sys_exit(0)\n}\n' > proof.rux
+printf 'cap STDIO\n\narena a: i64 slot 1 len 8\n\nfn set(r: arena i64) -> i64 {\n  r[0] = 1\n  return 0\n}\n\nentry fn main() -> i64 {\n  set(a)\n  sys_exit(0)\n}\n' > mark.rux
 cp ok.rux 'od "name\.rux'
 pass=0; fail=0
 case_() { # name exit-status file python-condition-on-d
