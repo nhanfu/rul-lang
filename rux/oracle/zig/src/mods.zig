@@ -268,13 +268,8 @@ pub const Linker = struct {
         };
         if (!other) return null;
         // rux refuses it where it writes the operand (put_op, md_verb), after the checks of the call that takes it:
-        // a mark that the lowering turns into the error, or (--no-check) into the key of the module
-        var q: []const u8 = k;
-        for (self.units.items) |o| if (o != u) if (o.names.get(k)) |x| if (x.kind == .key) {
-            q = x.q;
-        };
-        const out = try self.fmt("{s}{s}", .{ q, t[t.len - 4 ..] });
-        const res = if (quoted) try self.fmt("\"{s}\"", .{out}) else out;
+        // a mark that the lowering turns into the error, or (--no-check) into the key as written
+        const res = s;
         return try self.fmt("\x01{d}:{d}:{d}\x02{s}\x03{s}\x04", .{ at.line, at.col, @as(u8, if (u.num == 0) 0 else 1), s, res });
     }
 
