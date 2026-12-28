@@ -350,6 +350,16 @@ pub const Lower = struct {
     enum_order: std.ArrayList(ast.Item) = .empty,
     gn_edges: std.ArrayList(GnEdge) = .empty,
     gn_v: []bool = &.{},
+    /// the ownership check (rx::ow_*): the pools each function moves, the function checked, the moves of the call
+    /// being checked and its call, and the states at the breaks and continues of the loops
+    ow_masks: []i64 = &.{},
+    ow_v: i64 = 0,
+    ow_fn: ?*const ast.Fn = null,
+    ow_m: i64 = 0,
+    ow_t: ?*const ast.Expr = null,
+    ow_a: i64 = 0,
+    ow_b: i64 = 0,
+    ow_c: i64 = 0,
     /// the descriptor parameter of the function being lowered, and the type argument of the last generic call
     f_desc: []const u8 = "",
     gn_ta: i64 = -1,
@@ -5181,6 +5191,7 @@ pub const Lower = struct {
         try self.gnBuild();
         try self.data_lines.append(self.alloc, try self.gnHexLine());
         try self.gsPools();
+        try self.owCheck();
         for (self.fns.items, 0..) |fi, f| {
             const d = fi.decl;
             var gsig = d.tparam != null;
@@ -5204,6 +5215,562 @@ pub const Lower = struct {
                 }
             }
         }
+    }
+
+    // ---------------------------------------------------------------- ownership of the holders of an arena (D-A4 to D-A20, rx::ow_*)
+
+    const MV_T: i64 = 4611686018427387904;
+    const MV_ANY: i64 = 9223372036854775807;
+    const MV_SH: u6 = 30;
+    const OwTy = union(enum) { none, gen: struct { g: usize, targ: i64 }, bound: []const u8 };
+    const K_OW_USED = "use of an `own` parameter after it was given away:";
+    const K_OW_LENT = "an `own` parameter takes a place in a region or an `own` parameter, not one that is only borrowed:";
+    const K_OW_TWICE = "a parameter is passed twice in one call that has an `own` parameter:";
+    const K_OW_SET = "a parameter that names an `opaque` struct or is `own` is not assigned:";
+    const K_OW_MOVED = "use of a borrowed parameter after a call that moves the data of its pool, take it from its region again:";
+    const K_OW_ARG = "this call moves the data of a pool, so it is not an argument of a call that borrows from the pool:";
+    const K_OW_MISS = "a function that calls a function with `moves` has the same `moves` in its own signature, it is missing for:";
+    const K_OW_WORK = "a `worker`, `coro` or `kernel` function cannot reach a region that holds an `opaque` struct:";
+
+    fn owTarg(self: *Lower, arg: []const u8, f: *const ast.Fn) ?i64 {
+        if (f.tparam) |tp| if (std.mem.eql(u8, tp, arg)) return 63;
+        return self.gnTarg(arg);
+    }
+
+    fn owBrand(targ: i64) i64 {
+        if (targ == 63) return MV_T;
+        return @as(i64, 1) << @intCast(targ);
+    }
+
+    fn owParamTy(self: *Lower, p: *const ast.Param, f: *const ast.Fn) OwTy {
+        if (p.gs) |gn| {
+            const g = self.gsIndex(gn) orelse return .none;
+            return .{ .gen = .{ .g = g, .targ = self.owTarg(p.gs_arg, f) orelse return .none } };
+        }
+        if (p.rec) |rn| if (self.isBound(rn)) return .{ .bound = rn };
+        return .none;
+    }
+
+    fn owHolds(self: *Lower, t: OwTy) bool {
+        return switch (t) {
+            .none => false,
+            .gen => |x| self.gstructs.items[x.g].own & 1 != 0,
+            .bound => |n| self.holdsOpaque(self.blayout(n, .{ .line = 0, .col = 0 }) catch return false),
+        };
+    }
+
+    fn owBorrows(self: *Lower, t: OwTy) i64 {
+        if (!self.owHolds(t)) return 0;
+        switch (t) {
+            .bound => return MV_ANY,
+            .gen => |x| {
+                const m = self.gstructs.items[x.g].own;
+                if (m & 2 != 0) return 0;
+                return owBrand(x.targ);
+            },
+            .none => return 0,
+        }
+    }
+
+    fn owClash(moved: i64, held: i64) bool {
+        if (moved == 0 or held == 0) return false;
+        return (moved & held) != 0 or ((moved | held) & MV_T) != 0;
+    }
+
+    fn owJoin(a: i64, b: i64) i64 {
+        if (a < 0) return b;
+        if (b < 0) return a;
+        return a | b;
+    }
+
+    /// the pool or the place of a bound struct that an argument names, and its type (ow_type)
+    fn owType(self: *Lower, e: *const ast.Expr) OwTy {
+        const f = self.ow_fn.?;
+        switch (e.data) {
+            .name => |n| {
+                for (f.params) |*p| if (std.mem.eql(u8, p.name, n)) return self.owParamTy(p, f);
+                for (self.pools.items) |pl| if (std.mem.eql(u8, pl.name, n)) {
+                    if (pl.bs) |bn| return .{ .bound = bn };
+                    return .{ .gen = .{ .g = pl.g, .targ = pl.targ } };
+                };
+                return .none;
+            },
+            .index => |ix| {
+                const fp = ix.field orelse return .none;
+                if (ix.elem != null) return .none;
+                const pl = self.boundPool(ix.base) orelse return .none;
+                var lay = self.blayout(pl.bs.?, pl.pos) catch return .none;
+                var rest = fp;
+                while (true) {
+                    const d = std.mem.indexOfScalar(u8, rest, '.');
+                    const part = if (d) |x| rest[0..x] else rest;
+                    var found: ?BField = null;
+                    for (lay.fields) |bf| if (std.mem.eql(u8, bf.name, part)) {
+                        found = bf;
+                    };
+                    const bf = found orelse return .none;
+                    switch (bf.kind) {
+                        .gen => return if (d == null) .{ .gen = .{ .g = bf.g, .targ = bf.targ } } else .none,
+                        .bound => {
+                            if (d == null) return .{ .bound = bf.ty };
+                            lay = bf.sub.?;
+                            rest = rest[d.? + 1 ..];
+                        },
+                        else => return .none,
+                    }
+                }
+            },
+            else => return .none,
+        }
+    }
+
+    /// the parameter of the checked function that a name means (its first part before a dot), with a type of a pool
+    fn owParam(self: *Lower, name: []const u8) ?usize {
+        const f = self.ow_fn.?;
+        const head = if (std.mem.indexOfScalar(u8, name, '.')) |d| name[0..d] else name;
+        for (f.params, 0..) |*p, k| {
+            if (self.owParamTy(p, f) == .none and p.gs == null and p.rec == null) continue;
+            if (p.gs == null and !(p.rec != null and self.isBound(p.rec.?))) continue;
+            if (std.mem.eql(u8, p.name, head)) return k;
+        }
+        return null;
+    }
+
+    fn owBit(k: usize) i64 {
+        return @as(i64, 1) << @intCast(k);
+    }
+
+    fn owUse(self: *Lower, name: []const u8, at: Pos, st: i64) Error!i64 {
+        const k = self.owParam(name) orelse return st;
+        if (st > 0) {
+            if (st & owBit(k) != 0) return self.failD(at, K_OW_USED, name);
+            if (st & (owBit(k) << MV_SH) != 0) return self.failD(at, K_OW_MOVED, name);
+        }
+        return st;
+    }
+
+    fn owMask(self: *Lower, name: []const u8) i64 {
+        if (self.fn_index.get(name)) |c| return self.ow_masks[c];
+        if (self.traitOp(name)) |ko| {
+            var m: i64 = 0;
+            const tr = self.traits.items[ko[0]];
+            for (0..2) |a| if (tr.impl[a][ko[1]]) |fnm| if (self.fn_index.get(fnm)) |c| {
+                m |= self.ow_masks[c];
+            };
+            return m;
+        }
+        return 0;
+    }
+
+    /// the pools whose data a call moves (ow_effect)
+    fn owEffect(self: *Lower, e: *const ast.Expr) i64 {
+        if (self.ow_v == 0) return 0;
+        switch (e.data) {
+            .call => |c| {
+                const m = self.owMask(c.name);
+                if (m & MV_T == 0) return m;
+                if (self.fn_index.get(c.name)) |ci| {
+                    const cd = self.fns.items[ci].decl;
+                    for (cd.params, 0..) |*p, i| {
+                        if (i >= c.args.len) break;
+                        if (p.gs != null and (self.owTarg(p.gs_arg, cd) orelse -1) == 63) {
+                            const t = self.owType(c.args[i]);
+                            if (t == .gen) return (m ^ MV_T) | owBrand(t.gen.targ);
+                        }
+                    }
+                }
+                return m ^ MV_T;
+            },
+            .call_table => |ct| {
+                var m: i64 = 0;
+                for (self.tables.items) |t| if (std.mem.eql(u8, t.name, ct.table)) for (t.members) |mn| {
+                    m |= self.owMask(mn);
+                };
+                return m;
+            },
+            else => return 0,
+        }
+    }
+
+    fn owCallPos(e: *const ast.Expr) struct { pos: Pos, text: []const u8 } {
+        return switch (e.data) {
+            .call => |c| .{ .pos = c.name_pos, .text = written(e) },
+            .call_table => |ct| .{ .pos = .{ .line = e.pos.line, .col = e.pos.col + 5 }, .text = ct.table },
+            else => .{ .pos = e.pos, .text = "" },
+        };
+    }
+
+    fn owStale(self: *Lower, st: i64, m: i64) i64 {
+        if (m == 0 or st < 0) return st;
+        const f = self.ow_fn.?;
+        var out = st;
+        for (f.params, 0..) |*p, k| if (owClash(m, self.owBorrows(self.owParamTy(p, f)))) {
+            out |= owBit(k) << MV_SH;
+        };
+        return out;
+    }
+
+    fn owRun(self: *Lower, e: *const ast.Expr, st: i64) i64 {
+        const m = self.owEffect(e);
+        if (m != 0) {
+            self.ow_m |= m;
+            self.ow_t = e;
+        }
+        return self.owStale(st, m);
+    }
+
+    fn owList(self: *Lower, list: []const *ast.Expr, st0: i64) Error!i64 {
+        var st = st0;
+        for (list) |a| st = try self.owExpr(a, st);
+        return st;
+    }
+
+    fn owName(self: *Lower, a: *const ast.Expr) ?usize {
+        if (a.data != .name) return null;
+        return self.owParam(a.data.name);
+    }
+
+    fn owCall(self: *Lower, e: *const ast.Expr, st0: i64) Error!i64 {
+        const c = e.data.call;
+        const before = self.ow_m;
+        self.ow_m = 0;
+        const st = try self.owList(c.args, st0);
+        if (self.ow_m != 0) for (c.args) |a| if (owClash(self.ow_m, self.owBorrows(self.owType(a)))) {
+            const t = owCallPos(self.ow_t.?);
+            return self.failD(t.pos, K_OW_ARG, t.text);
+        };
+        self.ow_m |= before;
+        const f = self.ow_fn.?;
+        const cps: []const ast.Param = if (self.fn_index.get(c.name)) |ci| self.fns.items[ci].decl.params else &.{};
+        var gone: i64 = 0;
+        for (c.args, 0..) |a, i| {
+            if (self.owName(a) != null) _ = try self.owUse(a.data.name, a.pos, st);
+            if (i < cps.len and cps[i].own and cps[i].gs != null) {
+                gone |= 1;
+                if (self.owName(a)) |q| {
+                    if (f.params[q].own) gone |= owBit(q) << 1 else return self.failD(a.pos, K_OW_LENT, a.data.name);
+                }
+            }
+        }
+        if (gone > 0) for (c.args, 0..) |a, i| {
+            const p = self.owName(a) orelse continue;
+            for (c.args[0..i]) |b| if (self.owName(b) == p) return self.failD(a.pos, K_OW_TWICE, a.data.name);
+        };
+        if (st < 0) return st;
+        return self.owRun(e, st | (gone >> 1));
+    }
+
+    fn owExpr(self: *Lower, e: *const ast.Expr, st: i64) Error!i64 {
+        switch (e.data) {
+            .name => |n| return self.owRun(e, try self.owUse(n, e.pos, st)),
+            .call => return self.owCall(e, st),
+            .binary => |b| return self.owExpr(b.b, try self.owExpr(b.a, st)),
+            .unary => |u| return self.owExpr(u.a, st),
+            .index => |ix| {
+                var s2 = try self.owUse(ix.base, ix.base_pos, st);
+                s2 = try self.owExpr(ix.idx, s2);
+                if (ix.elem) |el| s2 = try self.owExpr(el, s2);
+                return s2;
+            },
+            .call_table => |ct| return self.owRun(e, try self.owList(ct.args, try self.owExpr(ct.idx, st))),
+            .value_if => |v| {
+                const c = try self.owExpr(v.cond, st);
+                return owJoin(try self.owExpr(v.a, c), try self.owExpr(v.b, c));
+            },
+            .rec_lit => |r| {
+                var s2 = st;
+                for (r.fields) |fi| s2 = try self.owExpr(fi.value, s2);
+                return s2;
+            },
+            .arr_lit => |a| return self.owList(a.elems, st),
+            else => return st,
+        }
+    }
+
+    fn owBlock(self: *Lower, list: []const ast.Stmt, st0: i64) Error!i64 {
+        var st = st0;
+        for (list) |*s| st = try self.owStmt(s, st);
+        return st;
+    }
+
+    fn owJump(self: *Lower, is_break: bool, label: ?[]const u8, cond: ?*const ast.Expr, st: i64) Error!i64 {
+        const at = if (cond) |c| try self.owExpr(c, st) else st;
+        if (at > 0) {
+            const far = label != null;
+            if (far or is_break) self.ow_a |= at;
+            if (far or !is_break) self.ow_c |= at;
+            if (far) self.ow_b |= at;
+        }
+        if (cond == null) return -1;
+        return at;
+    }
+
+    fn owLoop(self: *Lower, cond: ?*const ast.Expr, body: []const ast.Stmt, st: i64) Error!i64 {
+        const brk = self.ow_a;
+        const far = self.ow_b;
+        const cont = self.ow_c;
+        var head = st;
+        var out = st;
+        var i: usize = 0;
+        while (i < 2 and st >= 0) : (i += 1) {
+            self.ow_a = 0;
+            self.ow_b = 0;
+            self.ow_c = 0;
+            if (cond) |c| head = try self.owExpr(c, head);
+            const end = try self.owBlock(body, head);
+            out = self.ow_a;
+            if (cond != null) out |= head;
+            head = owJoin(st, end) | self.ow_c;
+        }
+        self.ow_a = brk | self.ow_b;
+        self.ow_c = cont | self.ow_b;
+        self.ow_b = far | self.ow_b;
+        return out;
+    }
+
+    fn owStmt(self: *Lower, s: *const ast.Stmt, st: i64) Error!i64 {
+        switch (s.data) {
+            .let => |l| return self.owExpr(l.init, st),
+            .var_ => |v| return if (v.init) |x| self.owExpr(x, st) else st,
+            .expr => |e| return self.owExpr(e, st),
+            .assign => |a| {
+                if (self.owName(a.lhs)) |k| {
+                    const f = self.ow_fn.?;
+                    const p = &f.params[k];
+                    const own = p.own or self.owHolds(self.owParamTy(p, f));
+                    if (own and std.mem.eql(u8, p.name, a.lhs.data.name)) return self.failD(a.lhs.pos, K_OW_SET, a.lhs.data.name);
+                }
+                return self.owExpr(a.lhs, try self.owExpr(a.rhs, st));
+            },
+            .if_ => |x| {
+                const c = try self.owExpr(x.cond, st);
+                return owJoin(try self.owBlock(x.then, c), if (x.els) |e| try self.owBlock(e, c) else c);
+            },
+            .while_ => |x| return self.owLoop(x.cond, x.body, st),
+            .loop => |x| return self.owLoop(null, x.body, st),
+            .break_ => |b| return self.owJump(true, b.label, b.cond, st),
+            .continue_ => |b| return self.owJump(false, b.label, b.cond, st),
+            .ret => |r| {
+                if (r) |x| _ = try self.owExpr(x, st);
+                return -1;
+            },
+            .switch_ => |x| {
+                const c = try self.owExpr(x.value, st);
+                var out = if (x.els) |e| try self.owBlock(e, c) else c;
+                for (x.arms) |a| out = owJoin(out, try self.owBlock(a.body, c));
+                return out;
+            },
+            .lease => |x| return self.owBlock(x.body, st),
+        }
+    }
+
+    const OwCalls = struct {
+        lw: *Lower,
+        f: usize,
+        need: bool,
+        all: *i64,
+        fn visit(ctx: OwCalls, e: *const ast.Expr) Error!void {
+            try ctx.lw.owCallsIn(e, ctx);
+        }
+    };
+
+    fn owCallsIn(self: *Lower, e: *const ast.Expr, ctx: OwCalls) Error!void {
+        switch (e.data) {
+            .call => |c| for (c.args) |a| try self.owCallsIn(a, ctx),
+            .call_table => |ct| {
+                try self.owCallsIn(ct.idx, ctx);
+                for (ct.args) |a| try self.owCallsIn(a, ctx);
+            },
+            .binary => |b| {
+                try self.owCallsIn(b.a, ctx);
+                try self.owCallsIn(b.b, ctx);
+            },
+            .unary => |u| try self.owCallsIn(u.a, ctx),
+            .index => |ix| {
+                try self.owCallsIn(ix.idx, ctx);
+                if (ix.elem) |el| try self.owCallsIn(el, ctx);
+            },
+            .value_if => |v| {
+                try self.owCallsIn(v.cond, ctx);
+                try self.owCallsIn(v.a, ctx);
+                try self.owCallsIn(v.b, ctx);
+            },
+            .rec_lit => |r| for (r.fields) |fi| try self.owCallsIn(fi.value, ctx),
+            .arr_lit => |a| for (a.elems) |x| try self.owCallsIn(x, ctx),
+            else => {},
+        }
+        if (e.data != .call and e.data != .call_table) return;
+        self.ow_fn = self.fns.items[ctx.f].decl;
+        const m = self.owEffect(e);
+        ctx.all.* |= m;
+        if (ctx.need and (m & self.ow_masks[ctx.f]) != m) {
+            const t = owCallPos(e);
+            return self.failD(t.pos, K_OW_MISS, t.text);
+        }
+    }
+
+    /// whether a function touches a region that holds an `opaque` struct (ow_touch)
+    fn owTouches(self: *Lower, f: *const ast.Fn) Error!bool {
+        self.ow_fn = f;
+        for (f.params) |*p| if (self.owHolds(self.owParamTy(p, f))) return true;
+        var names: std.ArrayList([]const u8) = .empty;
+        try eachExpr(f.body, NamesCtx{ .out = &names, .alloc = self.alloc }, NamesCtx.add);
+        for (names.items) |n| {
+            const head = if (std.mem.indexOfScalar(u8, n, '.')) |d| n[0..d] else n;
+            for (self.pools.items) |pl| if (std.mem.eql(u8, pl.name, head) or std.mem.eql(u8, pl.name, n)) {
+                const t: OwTy = if (pl.bs) |bn| .{ .bound = bn } else .{ .gen = .{ .g = pl.g, .targ = pl.targ } };
+                if (self.owHolds(t)) return true;
+            };
+        }
+        return false;
+    }
+
+    const NamesCtx = struct {
+        out: *std.ArrayList([]const u8),
+        alloc: std.mem.Allocator,
+        fn add(ctx: NamesCtx, e: *const ast.Expr) Error!void {
+            try owNamesIn(e, ctx.out, ctx.alloc);
+        }
+    };
+
+    fn owNamesIn(e: *const ast.Expr, out: *std.ArrayList([]const u8), alloc: std.mem.Allocator) Error!void {
+        switch (e.data) {
+            .name => |n| try out.append(alloc, n),
+            .call => |c| for (c.args) |a| try owNamesIn(a, out, alloc),
+            .call_table => |ct| {
+                try owNamesIn(ct.idx, out, alloc);
+                for (ct.args) |a| try owNamesIn(a, out, alloc);
+            },
+            .binary => |b| {
+                try owNamesIn(b.a, out, alloc);
+                try owNamesIn(b.b, out, alloc);
+            },
+            .unary => |u| try owNamesIn(u.a, out, alloc),
+            .index => |ix| {
+                try out.append(alloc, ix.base);
+                try owNamesIn(ix.idx, out, alloc);
+                if (ix.elem) |el| try owNamesIn(el, out, alloc);
+            },
+            .value_if => |v| {
+                try owNamesIn(v.cond, out, alloc);
+                try owNamesIn(v.a, out, alloc);
+                try owNamesIn(v.b, out, alloc);
+            },
+            .rec_lit => |r| for (r.fields) |fi| try owNamesIn(fi.value, out, alloc),
+            .arr_lit => |a| for (a.elems) |x| try owNamesIn(x, out, alloc),
+            else => {},
+        }
+    }
+
+    fn owReach(self: *Lower, f: *const ast.Fn, owf: []bool) Error!bool {
+        var calls: std.ArrayList(*const ast.Expr) = .empty;
+        for (f.body) |*st| try stmtCalls(st, &calls, self.alloc);
+        for (calls.items) |c| {
+            const n = c.data.call.name;
+            if (self.fn_index.get(n)) |ci| {
+                if (owf[ci]) return true;
+            } else if (self.traitOp(n)) |ko| {
+                const tr = self.traits.items[ko[0]];
+                for (0..2) |a| if (tr.impl[a][ko[1]]) |fnm| if (self.fn_index.get(fnm)) |ci| if (owf[ci]) return true;
+            }
+        }
+        var tabs: std.ArrayList([]const u8) = .empty;
+        try eachExpr(f.body, TabCtx{ .out = &tabs, .alloc = self.alloc }, TabCtx.add);
+        for (tabs.items) |tn| for (self.tables.items) |t| if (std.mem.eql(u8, t.name, tn)) for (t.members) |mn| if (self.fn_index.get(mn)) |ci| if (owf[ci]) return true;
+        return false;
+    }
+
+    const TabCtx = struct {
+        out: *std.ArrayList([]const u8),
+        alloc: std.mem.Allocator,
+        fn add(ctx: TabCtx, e: *const ast.Expr) Error!void {
+            try owTabsIn(e, ctx.out, ctx.alloc);
+        }
+    };
+
+    fn owTabsIn(e: *const ast.Expr, out: *std.ArrayList([]const u8), alloc: std.mem.Allocator) Error!void {
+        switch (e.data) {
+            .call => |c| for (c.args) |a| try owTabsIn(a, out, alloc),
+            .call_table => |ct| {
+                try out.append(alloc, ct.table);
+                try owTabsIn(ct.idx, out, alloc);
+                for (ct.args) |a| try owTabsIn(a, out, alloc);
+            },
+            .binary => |b| {
+                try owTabsIn(b.a, out, alloc);
+                try owTabsIn(b.b, out, alloc);
+            },
+            .unary => |u| try owTabsIn(u.a, out, alloc),
+            .index => |ix| try owTabsIn(ix.idx, out, alloc),
+            .value_if => |v| {
+                try owTabsIn(v.cond, out, alloc);
+                try owTabsIn(v.a, out, alloc);
+                try owTabsIn(v.b, out, alloc);
+            },
+            else => {},
+        }
+    }
+
+    fn owWorkers(self: *Lower) Error!void {
+        var any = false;
+        for (self.fns.items) |fi| if (fi.decl.kind == .worker or fi.decl.kind == .coro or fi.decl.kind == .kernel) {
+            any = true;
+        };
+        if (!any) return;
+        const owf = try self.alloc.alloc(bool, self.fns.items.len);
+        for (self.fns.items, 0..) |fi, f| owf[f] = !fi.imported and try self.owTouches(fi.decl);
+        var more = true;
+        while (more) {
+            more = false;
+            for (self.fns.items, 0..) |fi, f| if (!owf[f] and !fi.imported and try self.owReach(fi.decl, owf)) {
+                owf[f] = true;
+                more = true;
+            };
+        }
+        for (self.fns.items, 0..) |fi, f| {
+            const d = fi.decl;
+            if ((d.kind == .worker or d.kind == .coro or d.kind == .kernel) and owf[f]) return self.failD(d.name_pos, K_OW_WORK, d.name);
+        }
+    }
+
+    /// the rules of the holders of an arena (ow_check)
+    fn owCheck(self: *Lower) Error!void {
+        self.ow_masks = try self.alloc.alloc(i64, self.fns.items.len);
+        @memset(self.ow_masks, 0);
+        for (self.fns.items, 0..) |fi, f| for (fi.decl.moves) |mv| {
+            const t = self.owTarg(mv.name, fi.decl) orelse return self.failD(mv.pos, "unknown type", mv.name);
+            if (t >= 18 and t != 63) return self.failD(mv.pos, "unknown type", mv.name);
+            self.ow_masks[f] |= owBrand(t);
+            self.ow_v |= owBrand(t);
+        };
+        try self.owWorkers();
+        for (0..2) |pass| {
+            for (self.fns.items, 0..) |fi, f| {
+                if (fi.imported) continue;
+                const entry: usize = if (fi.decl.kind == .entry) 1 else 0;
+                if (entry == pass) continue;
+                var all: i64 = 0;
+                const ctx: OwCalls = .{ .lw = self, .f = f, .need = pass == 1, .all = &all };
+                try eachExpr(fi.decl.body, ctx, OwCalls.visit);
+                self.ow_masks[f] |= all;
+            }
+        }
+        for (self.fns.items) |fi| {
+            if (fi.imported) continue;
+            const d = fi.decl;
+            var gsig = d.tparam != null;
+            for (d.params) |p| if (p.gs != null) {
+                gsig = true;
+            };
+            if (!gsig and self.ow_v == 0) continue;
+            self.ow_fn = d;
+            self.ow_m = 0;
+            self.ow_a = 0;
+            self.ow_b = 0;
+            self.ow_c = 0;
+            _ = try self.owBlock(d.body, 0);
+        }
+        self.ow_fn = null;
     }
 
     fn stmtCalls(st: *const ast.Stmt, out: *std.ArrayList(*const ast.Expr), alloc: std.mem.Allocator) Error!void {
