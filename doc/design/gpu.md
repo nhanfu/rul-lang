@@ -8,6 +8,75 @@ Câu hỏi của chủ dự án (2026-12-28): có cần thêm từ khoá ở l�
 
 Bổ sung cùng ngày, theo chủ dự án: có đủ các loại backend cho từng loại phần cứng tăng tốc, mỗi cái được tối ưu cho đích của nó, kể cả TPU của Google; đây là mặt trận chính để Rux toả sáng (mục 9).
 
+## Mục lục
+
+| Mục | Nội dung |
+|---|---|
+| 0 | trả lời ngắn: ghi chỗ bộ nhớ ở khai báo `arena` (`on gpu`) |
+| 1 đến 3 | hiện trạng, ba cách ghi chỗ, các loại bộ nhớ của GPU |
+| 4 | rào, chạy đồng thời và luật chứng minh |
+| 5 đến 7 | backend đầu tiên (WGSL qua wgpu), sai số so với CPU, bộ giả lập |
+| 8 | các bước G0 đến G5 |
+| 9 | ma trận backend: SPIR-V, PTX, MSL, StableHLO (TPU), AMDGCN, chung một lớp giữa |
+| 10 | kiểu số của GPU và TPU: `bf16`, `fp8`, `i4`, chế độ `tf32` |
+| 11 | phép ma trận trong ISA `.rl`: tầng khối và tầng mảng |
+| 12 | quyết định cho chủ dự án (D-G1 đến D-G12) |
+
+## Milestone
+
+Không ghi ngày: mỗi mốc đến sau mốc trước.
+
+```mermaid
+flowchart LR
+  classDef ms fill:#dbeafe,stroke:#1d4ed8,color:#111
+  P0(["G-M0 Điều kiện<br/>tên arena, lane f32 (N7), try (N5)"]):::ms
+  P1(["G-M1 Chạy trên bộ giả lập<br/>layout chung, capability Gpu, on gpu"]):::ms
+  P2(["G-M2 GPU thật đầu tiên<br/>WGSL qua wgpu, WebGPU"]):::ms
+  P3(["G-M3 Bộ nhớ workgroup và rào"]):::ms
+  P4(["G-M4 Lớp giữa dùng chung<br/>tầng kernel và tầng mảng"]):::ms
+  P5(["G-M5 Kiểu số và phép ma trận<br/>bf16, fp8, i4, tf32, mma"]):::ms
+  P6(["G-M6 Đủ các backend<br/>SPIR-V, PTX, MSL, StableHLO, AMDGCN"]):::ms
+  P7(["G-M7 Kernel trình diễn<br/>GEMM, FlashAttention, Marlin, ggml"]):::ms
+  P0 --> P1 --> P2 --> P3 --> P4 --> P5 --> P6 --> P7
+```
+
+## Activity
+
+Các làn dưới một nhánh chạy cùng lúc; điểm gộp chờ tất cả. Ô vàng đi qua hàng đợi front end (một agent mỗi lúc).
+
+```mermaid
+flowchart TD
+  classDef fork fill:#111,stroke:#111,color:#fff
+  classDef queue fill:#fde68a,stroke:#b45309,color:#111
+  PRE["Điều kiện: N7 đổi tên arena, lane f32 (N7 V1), try (N5 Q9a)"] --> F1
+  F1(["tách"]):::fork
+  F1 --> G0["G0 layout struct chung"]
+  F1 --> G1["G1 capability Gpu, bộ giả lập trên CPU"]
+  G0 --> J1
+  G1 --> J1
+  J1(["gộp"]):::fork --> G1b["G1b cú pháp on gpu, gpu kernel fn"]:::queue --> G2["G2 backend WGSL, host wgpu-native"] --> F2
+  F2(["tách"]):::fork
+  F2 --> G2w["G2w host WebGPU, demo trên trang N1"]
+  F2 --> G4["G4 bộ nhớ workgroup, rào, luật chứng minh"]
+  F2 --> G6["G6 lớp giữa dùng chung"]
+  G2w --> J2
+  G4 --> J2
+  G6 --> J2
+  J2(["gộp"]):::fork --> G12["G12 kiểu số bf16, fp8, i4, tf32"]:::queue --> G13["G13 phép ma trận trong ISA"]:::queue --> F3
+  F3(["tách: mỗi backend một agent"]):::fork
+  F3 --> G7["G7 SPIR-V"]
+  F3 --> G8["G8 PTX"]
+  F3 --> G9["G9 MSL"]
+  F3 --> G10["G10 StableHLO cho TPU"]
+  F3 --> G11["G11 AMDGCN, tuỳ chọn"]
+  G7 --> J3
+  G8 --> J3
+  G9 --> J3
+  G10 --> J3
+  G11 --> J3
+  J3(["gộp"]):::fork --> SH["Kernel trình diễn (rewrite-oss.md mục 5):<br/>GEMM kiểu CUTLASS, FlashAttention, Marlin, ggml"]
+```
+
 ## 0. Trả lời ngắn
 
 **Có, nên ghi chỗ ở ngay khai báo `arena`**, và compiler biết lúc compile arena nào ở đâu:
