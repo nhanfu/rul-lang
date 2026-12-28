@@ -71,15 +71,17 @@ done
 for t in asm vfy x64 hdr rux; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
 cat > "$O/rulc" <<'SH'
 #!/bin/sh
-# rulc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--wgsl=FILE] [--gpu=wgpu] [--gpu-order=..] [--gpu-fail=..] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
+# rulc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--wgsl=FILE] [--spirv=FILE] [--gpu=wgpu|vulkan] [--gpu-order=..] [--gpu-fail=..] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
 # (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
 # --dev is for quick edit loops: no obligations and no kernel check, and a warning that the program is not proved.
-# --wgsl=FILE also writes the WGSL of the gpu kernels of a .rux program, only when the program is proved.
+# --wgsl=FILE also writes the WGSL of the gpu kernels of a .rux program, only when the program is proved;
+# --spirv=FILE writes their SPIR-V module for Vulkan the same way.
 # --gpu-order=reverse|interleave runs the simulator's invocations in another order; --gpu-fail=noadapter|lost@N|oom@N
 # makes gpu_open fail, or the Nth GPU operation (and, for lost, every later one), to test the Err branches.
 # --gpu=wgpu builds gpu_open and the other calls against librux_gpu.so (rux/gpu/host) instead of the CPU simulator;
-# the program must be proved, and it needs that library at run time (LD_LIBRARY_PATH).
+# the program must be proved, and it needs that library at run time (LD_LIBRARY_PATH). --gpu=vulkan is the same with the
+# kernels as SPIR-V, run directly on Vulkan by the librux_gpu.so of rux/gpu/host/build_vk.sh.
 # For a .rux file a verifier error `node #N` is reported as `prog.rux:LINE: ...`, using the `# prog.rux:LINE`
 # comments that rux writes before each statement.
 set -e
@@ -94,6 +96,7 @@ NK=
 DEV=
 AU=
 WG=
+SPV=
 GPU=
 SIM=
 L=
@@ -178,7 +181,8 @@ while :; do
     --dev) NK=1; DEV=1; shift ;;
     --allow-unverified) AU=1; shift ;;
     --wgsl=*) WG=${1#--wgsl=}; shift ;;
-    --gpu=wgpu) GPU=$1; shift ;;
+    --spirv=*) SPV=${1#--spirv=}; shift ;;
+    --gpu=wgpu|--gpu=vulkan) GPU=$1; shift ;;
     --gpu-order=reverse|--gpu-order=interleave|--gpu-fail=noadapter|--gpu-fail=lost@[1-9]*|--gpu-fail=oom@[1-9]*) SIM="$SIM${SIM:+$NL}$1"; shift ;;
     --gpu-order=*|--gpu-fail=*) echo "rulc: unknown $1 (--gpu-order=reverse|interleave, --gpu-fail=noadapter|lost@N|oom@N)" >&2; exit 1 ;;
     --lib=*) L="$L$NL$1"; shift ;;
@@ -303,16 +307,17 @@ if [ -n "$NV" ]; then
   echo "rulc: warning: NOT VERIFIED: $1: $NV" >&2
 fi
 if [ -n "$GPU" ] && [ -n "$SIM" ]; then
-  echo "rulc: --gpu-order and --gpu-fail are for the CPU simulator, not --gpu=wgpu" >&2
+  echo "rulc: --gpu-order and --gpu-fail are for the CPU simulator, not $GPU" >&2
   exit 1
 fi
-if [ -n "$WG$GPU" ] && [ -z "$PR" ]; then
-  echo "rulc: --wgsl and --gpu need a proved .rux program: the GPU does not check an index" >&2
+if [ -n "$WG$SPV$GPU" ] && [ -z "$PR" ]; then
+  echo "rulc: --wgsl, --spirv and --gpu need a proved .rux program: the GPU does not check an index" >&2
   exit 1
 fi
 "$D/x64" $SH < "$V" > "$2"
 chmod +x "$2"
 if [ -n "$WG" ]; then rux "$1" --wgsl < "$1" > "$WG" 2> "$E" || { cat "$E" >&2; exit 1; }; fi
+if [ -n "$SPV" ]; then rux "$1" --spirv < "$1" > "$SPV" 2> "$E" || { cat "$E" >&2; exit 1; }; fi
 SH
 cp "$S/verr_rux.sed" "$S/verr_rux_fn.awk" "$O/"
 chmod +x "$O/rulc"

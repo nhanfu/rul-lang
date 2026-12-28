@@ -3,7 +3,8 @@
 
   python3 rux/gpu/real_gpu.py                  Linux x86-64 where Vulkan sees the GPU: build, then every
                                                check of rux/check_gpu.sh (simulator, WGSL, struct offsets,
-                                               and the programs built with --gpu=wgpu)
+                                               the programs built with --gpu=wgpu, and, with spirv-val and the
+                                               Vulkan headers, the SPIR-V and --gpu=vulkan)
   python3 rux/gpu/real_gpu.py --bundle DIR     Linux or WSL: build, then write the WGSL, the simulator
                                                outputs and the check scripts to DIR
   python real_gpu.py --check DIR               Windows, macOS or Linux: run DIR on this GPU (the WGSL and
@@ -11,6 +12,7 @@
   python3 rux/gpu/real_gpu.py --bench          Linux: time rux/gpu/bench.rux, the same work on the CPU and on
                                                the GPU with the copies, into gpu-bench-report.txt
 
+--bench also times --gpu=vulkan when its library can be built (Debian and Ubuntu: libvulkan-dev).
 The interpreter that runs it needs the Python package wgpu, in a virtual environment:
     python3 -m venv ~/rux-gpu && ~/rux-gpu/bin/pip install wgpu           (Linux, macOS)
     py -m venv %USERPROFILE%\\rux-gpu && %USERPROFILE%\\rux-gpu\\Scripts\\pip install wgpu   (Windows)
@@ -136,7 +138,28 @@ def full(report):
         for line in run.stdout.splitlines():
             if line.startswith("rux_gpu:"):
                 report.say("C bridge: " + line[len("rux_gpu: "):])
+        lib, done = vulkan_library(work)
+        if done.returncode != 0:
+            report.say("Vulkan bridge: not built (are the Vulkan headers installed?): SPIR-V runs not covered")
+            return ok
+        steps = ([os.path.join(REPO, "rux", "build", "rulc"), "--gpu=vulkan",
+                  os.path.join(REPO, "rux", "tests", "gpu", "map_scale.rux"), program],
+                 [program])
+        for step in steps:
+            run = command(step, env=dict(os.environ, RUX_GPU_INFO="1", LD_LIBRARY_PATH=lib))
+            if run.returncode != 0:
+                report.say("Vulkan bridge: FAIL\n" + run.stdout[-2000:])
+                return False
+        for line in run.stdout.splitlines():
+            if line.startswith("rux_gpu:"):
+                report.say("Vulkan bridge: " + line[len("rux_gpu: "):])
     return ok
+
+
+def vulkan_library(work):
+    """librux_gpu.so of --gpu=vulkan, in work/libvk."""
+    lib = os.path.join(work, "libvk")
+    return lib, command(["sh", os.path.join(HERE, "host", "build_vk.sh"), lib])
 
 
 def host_library(work):
@@ -155,11 +178,23 @@ NAMES = {"sx": "y = 2x + y", "pol": "64 steps per element", "sum": "sum"}
 def bench(report):
     """The same work on the CPU and on the GPU, from rux/gpu/bench.rux."""
     build(report)
+    ok = timed(report, "wgpu")
     with tempfile.TemporaryDirectory() as work:
-        lib, done = host_library(work)
+        built = vulkan_library(work)[1].returncode == 0
+    if not built:
+        report.say("\n--gpu=vulkan: not timed, its library does not build (are the Vulkan headers installed?)")
+        return ok
+    return timed(report, "vulkan") and ok
+
+
+def timed(report, gpu):
+    """The table of one of the two hosts, --gpu=wgpu or --gpu=vulkan."""
+    report.say("\n--gpu=%s" % gpu)
+    with tempfile.TemporaryDirectory() as work:
+        lib, done = host_library(work) if gpu == "wgpu" else vulkan_library(work)
         program = os.path.join(work, "bench")
         if done.returncode == 0:
-            done = command([os.path.join(REPO, "rux", "build", "rulc"), "--gpu=wgpu",
+            done = command([os.path.join(REPO, "rux", "build", "rulc"), "--gpu=" + gpu,
                             os.path.join(HERE, "bench.rux"), program])
         if done.returncode == 0:
             print("timing (about a minute)...", flush=True)

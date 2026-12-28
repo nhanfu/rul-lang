@@ -12,17 +12,23 @@
 #   G4  every program of G2, built with `--gpu=wgpu`, has the same exit status and output on the adapter as on the
 #       simulator (an f32 within 4 ulp; on a `sum` or `dot` line within 64 ulp, since a driver may reorder a sum). The host library is built from rux/gpu/host against wgpu-native, taken from
 #       $WGPU_NATIVE_DIR or else from the Python package wgpu. Without them G4 is SKIPPED, unless --need-host is given.
+#   G5  every program of G2 with a gpu kernel: its SPIR-V passes spirv-val (SPIRV-Tools), and built with --gpu=vulkan it
+#       has the same exit status and output on the Vulkan device as on the simulator (compared as in G4; the programs
+#       without a kernel run too, for gpu_sum, gpu_min and gpu_max). The host library is rux/gpu/host/rux_gpu_vk.c
+#       (needs the Vulkan headers and libvulkan). A part whose tool is missing is SKIPPED, unless --need-vulkan is given.
 S=$(cd "$(dirname "$0")" && pwd)
 B=$S/build
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 need=0
 needhost=0
+needvk=0
 for a in "$@"; do
   case $a in
     --need-wgsl) need=1 ;;
     --need-host) needhost=1 ;;
-    *) echo "usage: check_gpu.sh [--need-wgsl] [--need-host]" >&2; exit 2 ;;
+    --need-vulkan) needvk=1 ;;
+    *) echo "usage: check_gpu.sh [--need-wgsl] [--need-host] [--need-vulkan]" >&2; exit 2 ;;
   esac
 done
 PY=${PYTHON:-python3}
@@ -38,6 +44,17 @@ if [ -n "$WD" ]; then
     echo "  host library not built: $(head -n 3 "$W/host.log")"
   fi
 fi
+vk=0
+if sh "$S/gpu/host/build_vk.sh" "$W/libvk" > "$W/hostvk.log" 2>&1; then
+  vk=1
+else
+  echo "  Vulkan host library not built: $(head -n 3 "$W/hostvk.log")"
+fi
+val=0
+command -v spirv-val > /dev/null 2>&1 && val=1
+spirv=0
+onvk=0
+vkskipped=0
 pass=0
 fail=0
 wgsl=0
@@ -80,10 +97,11 @@ for f in "$S"/tests/gpu/*.rux; do
       fi ;;
     *)
       wg=
-      grep -q '^gpu kernel' "$f" && wg=--wgsl=$W/$n.wgsl
+      spv=
+      grep -q '^gpu kernel' "$f" && wg=--wgsl=$W/$n.wgsl && spv=--spirv=$W/$n.spv
       flags=$(sed -n 's/^# rulc-flags: //p' "$f")
       # shellcheck disable=SC2086
-      if ! "$B/rulc" $flags ${wg:+"$wg"} "$f" "$W/$n" > "$W/$n.log" 2>&1; then
+      if ! "$B/rulc" $flags ${wg:+"$wg"} ${spv:+"$spv"} "$f" "$W/$n" > "$W/$n.log" 2>&1; then
         bad "$n" "does not compile: $(head -n 3 "$W/$n.log")"
         continue
       fi
@@ -117,6 +135,32 @@ for f in "$S"/tests/gpu/*.rux; do
             fi
           fi
         done
+      fi
+      if [ -z "$flags" ]; then
+        if [ -n "$spv" ]; then
+          if [ $val = 0 ]; then
+            vkskipped=$((vkskipped + 1))
+          elif spirv-val --target-env vulkan1.1 "$W/$n.spv" > "$W/$n.log" 2>&1; then
+            spirv=$((spirv + 1))
+          else
+            bad "$n" "spirv-val refuses the module: $(head -n 3 "$W/$n.log")"
+          fi
+        fi
+        if [ $vk = 0 ]; then
+          vkskipped=$((vkskipped + 1))
+        elif ! "$B/rulc" --gpu=vulkan "$f" "$W/$n.vk" > "$W/$n.log" 2>&1; then
+          bad "$n" "does not compile with --gpu=vulkan: $(head -n 3 "$W/$n.log")"
+        else
+          LD_LIBRARY_PATH=$W/libvk "$W/$n.vk" > "$W/$n.vout" 2> "$W/$n.log"
+          vgot=$?
+          if [ "$vgot" != "$got" ]; then
+            bad "$n" "exit status $vgot on Vulkan, $got on the simulator: $(head -n 3 "$W/$n.log")"
+          elif ! cmp -s "$W/$n.out" "$W/$n.vout" && ! same "$W/$n.out" "$W/$n.vout"; then
+            bad "$n" "output on Vulkan differs from the simulator"
+          else
+            onvk=$((onvk + 1))
+          fi
+        fi
       fi
       if [ -n "$flags" ]; then
         continue  # the simulator options do not apply to the adapter
@@ -156,7 +200,8 @@ for f in "$S"/tests/gpu/*.rux; do
       fi ;;
   esac
 done
-echo "gpu: pass=$pass ordered=$ordered wgsl=$wgsl layout=$layout wgsl_skipped=$skipped host=$onhost host_skipped=$hostskipped fail=$fail"
+echo "gpu: pass=$pass ordered=$ordered wgsl=$wgsl layout=$layout wgsl_skipped=$skipped host=$onhost host_skipped=$hostskipped spirv=$spirv vulkan=$onvk vulkan_skipped=$vkskipped fail=$fail"
 [ $need = 1 ] && [ $skipped != 0 ] && { echo "gpu: no adapter for the WGSL part"; exit 1; }
 [ $needhost = 1 ] && [ $hostskipped != 0 ] && { echo "gpu: no host library for the adapter part"; exit 1; }
+[ $needvk = 1 ] && [ $vkskipped != 0 ] && { echo "gpu: no spirv-val or no Vulkan host library for the SPIR-V part"; exit 1; }
 [ $fail = 0 ]

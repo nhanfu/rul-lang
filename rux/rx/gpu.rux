@@ -20,6 +20,7 @@ use rx.base
 use rx.tst
 use rx.gpud
 use rx.wgsl
+use rx.spirv
 use rx.gstruct
 use rx.gputext
 use rx.gpustruct
@@ -163,6 +164,7 @@ K_G_COPY = "gpu_upload(g, D, S) copies the CPU region S to the gpu region D, gpu
 K_G_PAIR_MAX = "too many gpu_upload and gpu_download pairs"
 K_G_BIG = "the text added for the GPU does not fit"
 K_G_NONE = "--wgsl: the program has no gpu kernel"
+K_V_NONE = "--spirv: the program has no gpu kernel"
 K_G_CAP = "a program that uses the GPU declares the capability GPU_DISPATCH (`cap GPU_DISPATCH | ..`) or `cap auto`"
 # the host of `--gpu=wgpu` (rux/gpu/host/rux_gpu.c)
 K_H_DECL = "extern \x22librux_gpu.so\x22 fn rux_gpu_open() -> i64 extern \x22librux_gpu.so\x22 fn rux_gpu_use(i64) -> i64 extern \x22librux_gpu.so\x22 fn rux_gpu_close(i64) -> i64 extern \x22librux_gpu.so\x22 fn rux_gpu_src(i64) -> i64 extern \x22librux_gpu.so\x22 fn rux_gpu_build() -> i64 "
@@ -174,6 +176,9 @@ K_H_ESCNL = "\x5cx0a"
 K_H_ESCQ = "\x5cx22"
 K_H_ESCB = "\x5cx5c"
 K_H_OPEN = "fn __gpu_open() -> SysResult { let __gpu_h = rux_gpu_open() if __gpu_h < 0 { return SysResult.Err(__gpu_h) } if __gpu_h == 0 { return SysResult.Err(-19) } var __gpu_i = 0 while __gpu_i < \x22__GPU_WGSL.len\x22 @bound(1000000) invariant 0 <= __gpu_i { rux_gpu_src(i64(__gpu_src[\x22__GPU_WGSL.off\x22 + __gpu_i])) __gpu_i += 1 } let __gpu_b = rux_gpu_build() if __gpu_b < 0 { return SysResult.Err(__gpu_b) } return SysResult.Ok(__gpu_h) } "
+K_V_DATA = "data __gpu_spv { __GPU_SPV = \x22"
+K_V_DECL = "extern \x22librux_gpu.so\x22 fn rux_gpu_spv(i64) -> i64 "
+K_V_OPEN = "fn __gpu_open() -> SysResult { let __gpu_h = rux_gpu_open() if __gpu_h < 0 { return SysResult.Err(__gpu_h) } if __gpu_h == 0 { return SysResult.Err(-19) } var __gpu_i = 0 while __gpu_i < \x22__GPU_WGSL.len\x22 @bound(1000000) invariant 0 <= __gpu_i { rux_gpu_src(i64(__gpu_src[\x22__GPU_WGSL.off\x22 + __gpu_i])) __gpu_i += 1 } var __gpu_j = 0 while __gpu_j < \x22__GPU_SPV.len\x22 @bound(1000000) invariant 0 <= __gpu_j { rux_gpu_spv(i64(__gpu_spv[\x22__GPU_SPV.off\x22 + __gpu_j])) __gpu_j += 1 } let __gpu_b = rux_gpu_build() if __gpu_b < 0 { return SysResult.Err(__gpu_b) } return SysResult.Ok(__gpu_h) } "
 K_H_CLOSE = "fn __gpu_close(__gpu_h: i64) -> i64 { rux_gpu_close(__gpu_h) return 0 } fn __gpu_count(__gpu_h: i64, __gpu_n: i64) -> i64 { if rux_gpu_use(__gpu_h) != 0 { return -9 } if __gpu_n < 0 { return -22 } return __gpu_n } "
 K_H_ARG = "rux_gpu_arg("
 K_H_ARGF = "rux_gpu_argf("
@@ -691,6 +696,45 @@ fn wgsl_data(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: r
   return 0
 }
 
+# hex(v): `\xNN` for the byte v
+fn hex(r_src: region u8, r_ob: region i64, v: i64) -> i64 {
+  gputext::add(r_src, r_ob, 92)
+  gputext::add(r_src, r_ob, 120)
+  var i = 0
+  var d = v / 16
+  loop {
+    break if !(i < 2)
+    if d < 10 {
+      gputext::add(r_src, r_ob, 48 + d)
+    } else {
+      gputext::add(r_src, r_ob, 87 + d)
+    }
+    d = v % 16
+    i = i + 1
+  }
+  return 0
+}
+
+# spirv_data(): the SPIR-V of the program as a data constant of the program
+fn spirv_data(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, ln: i64) -> i64 {
+  gputext::open(r_src, r_ob, r_mod)
+  gputext::s(r_src, r_ob, "K_V_DATA.off", "K_V_DATA.len")
+  let n = spirv::words(r_ob)
+  var i = 0
+  loop {
+    break if !(i < n)
+    let w = spirv::word(r_ob, i)
+    hex(r_src, r_ob, w & 255)
+    hex(r_src, r_ob, (w >> 8) & 255)
+    hex(r_src, r_ob, (w >> 16) & 255)
+    hex(r_src, r_ob, (w >> 24) & 255)
+    i = i + 1
+  }
+  gputext::s(r_src, r_ob, "K_H_DATAEND.off", "K_H_DATAEND.len")
+  gputext::shut(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln)
+  return 0
+}
+
 # head(k): `fn __gpu_run_K(__gpu_a0: T, .., __gpu_n: i64) -> SysResult { the checks of the count and of the i64
 # parameters`, in the open piece of text
 fn run_head(r_src: region u8, r_toks: region i64, r_ob: region i64, k: i64) -> i64 {
@@ -936,7 +980,13 @@ fn host_wrappers(r_src: region u8, r_hdr: region u8, r_body: region u8, r_global
   gputext::syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_H_DECL4.off", "K_H_DECL4.len", ln)
   gputext::syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_H_DECL5.off", "K_H_DECL5.len", ln)
   wgsl_data(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln)
-  gputext::syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_H_OPEN.off", "K_H_OPEN.len", ln)
+  if r_ob[gpud::VK] == 1 {
+    spirv_data(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln)
+    gputext::syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_V_DECL.off", "K_V_DECL.len", ln)
+    gputext::syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_V_OPEN.off", "K_V_OPEN.len", ln)
+  } else {
+    gputext::syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_H_OPEN.off", "K_H_OPEN.len", ln)
+  }
   gputext::syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_H_CLOSE.off", "K_H_CLOSE.len", ln)
   var k = 0
   loop {
@@ -1569,6 +1619,11 @@ fn pass(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region
     }
   }
   check(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t0, te)
+  r_ob[gpud::SPVON] = 0
+  if r_ob[gpud::WANT_SPV] == 1 || r_ob[gpud::VK] == 1 {
+    r_ob[gpud::SPVON] = 1
+    spirv::init(r_ob)
+  }
   wgsl::ws(r_ob, "K_F_HEAD.off", "K_F_HEAD.len")
   var i = 0
   loop {
@@ -1577,8 +1632,30 @@ fn pass(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region
     i = i + 1
   }
   wgsl::bindings(r_src, r_toks, r_ob)
+  spirv::finish(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
   wg_slots(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
   rewrite(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t0, te)
+  return 0
+}
+
+# write_spirv(): for --spirv, write the SPIR-V module of the program to standard output and stop
+fn write_spirv(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  if r_ob[gpud::HAS_GPU] != 1 || r_ob[gpud::NKERN] == 0 {
+    gputext::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_V_NONE.off", "K_V_NONE.len")
+  }
+  let n = spirv::words(r_ob)
+  var i = 0
+  loop {
+    break if !(i < n)
+    let w = spirv::word(r_ob, i)
+    r_body[4 * i] = truncate_u8(w)
+    r_body[4 * i + 1] = truncate_u8(w >> 8)
+    r_body[4 * i + 2] = truncate_u8(w >> 16)
+    r_body[4 * i + 3] = truncate_u8(w >> 24)
+    i = i + 1
+  }
+  sys_write(1, r_body, 0, 4 * n)
+  sys_exit(0)
   return 0
 }
 

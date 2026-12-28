@@ -15,6 +15,7 @@ use rx.gen2
 use rx.parse1
 use rx.gpud
 use rx.gstruct
+use rx.spirv
 
 data d0 {
 K_W_FNEG = "(0.0f - "
@@ -708,21 +709,21 @@ fn emit(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region
     w(r_ob, 93)
     return 0
   }
-  if k == gpud::N_CONV || k == gpud::N_F64 {
-    # f32(2.0) writes 2.0f; f32(f64(i)) writes f32(i)
-    let a = na(r_ob, n)
-    if k == gpud::N_CONV && nk(r_ob, a) == gpud::N_F64 {
-      ws(r_ob, "K_W_CONVF.off", "K_W_CONVF.len")
-      emit(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, na(r_ob, a))
-      w(r_ob, 41)
-      return 0
-    }
-    emit(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a)
+  if k == gpud::N_CONV {
+    # f32(2.0) writes 2.0f
+    emit(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, na(r_ob, n))
+    return 0
+  }
+  if k == gpud::N_F64 {
+    # f64(i) stands only inside f32(..), also with a `-` between: f32(i)
+    ws(r_ob, "K_W_CONVF.off", "K_W_CONVF.len")
+    emit(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, na(r_ob, n))
+    w(r_ob, 41)
     return 0
   }
   if k == gpud::N_NEG {
     # an f32 is negated as 0 - x, as the CPU side does it: WGSL's -x would give -0.0 for +0.0, and the simulator +0.0
-    if nty(r_ob, n) == gpud::T_F {
+    if nty(r_ob, n) != gpud::T_I {
       ws(r_ob, "K_W_FNEG.off", "K_W_FNEG.len")
     } else {
       w(r_ob, 40)
@@ -1096,6 +1097,7 @@ fn gstmt(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: regio
     r_ob[gpud::CUR] = t + 3
     ind(r_ob, depth)
     ws(r_ob, "K_W_WB.off", "K_W_WB.len")
+    spirv::barrier(r_ob)
     r_ob[gpud::CSEG] = seg_new(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t)
     return 0
   }
@@ -1463,6 +1465,7 @@ fn stmt_let(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: re
   emit(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, e)
   ws(r_ob, "K_W_SEMI.off", "K_W_SEMI.len")
   let s = add_sym(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, ty * 16 + fl, nlo(r_ob, e), nhi(r_ob, e))
+  spirv::let_stmt(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, s, isvar, e)
   if isvar == 1 && ty == gpud::T_I {
     counter(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, s)
   }
@@ -1478,22 +1481,30 @@ fn stmt_if(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: reg
   ws(r_ob, "K_W_SIF.off", "K_W_SIF.len")
   emit(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, c)
   ws(r_ob, "K_W_SOPEN.off", "K_W_SOPEN.len")
+  let after = close(r_toks, r_ob[gpud::CUR], defs::T_LBRACE, defs::T_RBRACE) + 1
+  let has_else = is_word(r_src, r_toks, after, "K_W_ELSE.off", "K_W_ELSE.len")
+  let merge = spirv::if_begin(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, c, has_else)
   block(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth + 1, lc, ld)
   ind(r_ob, depth)
   if is_word(r_src, r_toks, r_ob[gpud::CUR], "K_W_ELSE.off", "K_W_ELSE.len") == 0 {
     ws(r_ob, "K_W_CLOSE.off", "K_W_CLOSE.len")
+    spirv::if_end(r_ob, merge)
     return 0
   }
   adv(r_ob)
+  spirv::if_else(r_ob, merge)
   ws(r_ob, "K_W_SELSE.off", "K_W_SELSE.len")
   if is_word(r_src, r_toks, r_ob[gpud::CUR], "K_W_IF.off", "K_W_IF.len") == 1 {
     r_ob[gpud::NNODE] = 0
-    return stmt_if(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth, lc, ld)
+    stmt_if(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth, lc, ld)
+    spirv::if_end(r_ob, merge)
+    return 0
   }
   ws(r_ob, "K_W_BOPEN.off", "K_W_BOPEN.len")
   block(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth + 1, lc, ld)
   ind(r_ob, depth)
   ws(r_ob, "K_W_CLOSE.off", "K_W_CLOSE.len")
+  spirv::if_end(r_ob, merge)
   return 0
 }
 
@@ -1544,6 +1555,8 @@ fn stmt_while(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: 
   ws(r_ob, "K_W_SWHILE.off", "K_W_SWHILE.len")
   emit(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, c)
   ws(r_ob, "K_W_SOPEN.off", "K_W_SOPEN.len")
+  let head = spirv::loop_begin(r_ob)
+  let outer = spirv::loop_cond(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, head, c)
   if r_ob[gpud::SKEL] == 1 {
     r_ob[gpud::SKEL] = 0
     gblock(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth + 1, s)
@@ -1552,6 +1565,7 @@ fn stmt_while(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: 
   }
   ind(r_ob, depth)
   ws(r_ob, "K_W_CLOSE.off", "K_W_CLOSE.len")
+  spirv::loop_end(r_ob, head, outer)
   return 0
 }
 
@@ -1610,6 +1624,17 @@ fn stmt_store(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: 
     }
   }
   ind(r_ob, depth)
+  var aop = 0
+  if op != defs::T_ASSIGN {
+    aop = gen2::assign_op(op)
+  }
+  if 0 <= sn {
+    spirv::store_path(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, sn, e, aop)
+  } else if 0 <= ix {
+    spirv::store_elem(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r, ix, e, aop)
+  } else {
+    spirv::store_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, s, e, aop)
+  }
   if 0 <= sn {
     semit(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, sn)
   } else if 0 <= ix {
@@ -1670,6 +1695,7 @@ fn stmt(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region
     }
     ind(r_ob, depth)
     ws(r_ob, "K_W_SRET.off", "K_W_SRET.len")
+    spirv::ret(r_ob)
     return 0
   }
   if base::tkeq(r_src, r_toks, t, "K_W_BREAK.off", "K_W_BREAK.len") == 1 {
@@ -1682,6 +1708,7 @@ fn stmt(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region
     }
     ind(r_ob, depth)
     ws(r_ob, "K_W_SBREAK.off", "K_W_SBREAK.len")
+    spirv::brk(r_ob)
     return 0
   }
   return stmt_store(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth, lc, ld)
@@ -1755,6 +1782,7 @@ fn kernel(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: regi
     wt(r_src, r_toks, r_ob, name)
     ws(r_ob, "K_W_KRET.off", "K_W_KRET.len")
   }
+  spirv::kbegin(r_ob, k, np)
   var i = 0
   loop {
     break if !(i < np)
@@ -1782,6 +1810,7 @@ fn kernel(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: regi
     block(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 1, -1, -1)
   }
   ws(r_ob, "K_W_CLOSE.off", "K_W_CLOSE.len")
+  spirv::kend(r_src, r_toks, r_ob, k, grp)
   # the workgroup arrays of this kernel, which leave the region table again
   i = 0
   loop {

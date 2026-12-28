@@ -2,7 +2,7 @@
 
 Trạng thái: BUILT trên nhánh `claude/gpu-wgsl` (2026-12-28), chưa merge. Kế hoạch đầy đủ: `gpu.md`.
 
-Làm được: cú pháp `gpu kernel`, luật kernel (bản 1, chỉ "map"), phép tổng `gpu_sum`, bộ nhớ workgroup và `gpu_barrier()` (G4), struct chung cho CPU và GPU (`gpu struct`, G0), bộ giả lập trên CPU, sinh WGSL, và host wgpu-native qua một thư viện C cầu nối (`--gpu=wgpu`). Đã chạy trên Linux x64 với Vulkan phần mềm (lavapipe), chưa chạy trên GPU thật.
+Làm được: cú pháp `gpu kernel`, luật kernel (bản 1, chỉ "map"), phép tổng `gpu_sum`, bộ nhớ workgroup và `gpu_barrier()` (G4), struct chung cho CPU và GPU (`gpu struct`, G0), bộ giả lập trên CPU, sinh WGSL, host wgpu-native qua một thư viện C cầu nối (`--gpu=wgpu`), và sinh SPIR-V chạy thẳng trên Vulkan (`--gpu=vulkan`). Đã chạy trên Linux x64 với Vulkan phần mềm (lavapipe), chưa chạy trên GPU thật.
 
 ## Cách viết
 
@@ -73,6 +73,27 @@ Khác với bộ giả lập:
 - Lỗi từ thiết bị trả `-5`, thông báo của wgpu in ra stderr.
 
 Chép từng phần tử qua FFI đơn giản nhưng chậm với mảng lớn; chưa đo trên GPU thật.
+
+## SPIR-V (`--gpu=vulkan`)
+
+```
+sh rux/gpu/host/build_vk.sh                                  # ra rux/build/gpu-vk/librux_gpu.so (cần libvulkan-dev)
+rux/build/rulc --gpu=vulkan prog.rux prog
+LD_LIBRARY_PATH=rux/build/gpu-vk RUX_GPU_INFO=1 ./prog
+rux/build/rulc --spirv=prog.spv prog.rux prog                # chỉ ghi module, để xem hay chạy spirv-val
+```
+
+`rux/rx/spirv.rux` viết module SPIR-V 1.3 (Vulkan 1.1, chỉ capability `Shader`). Nó không kiểm lại gì: `rux/rx/wgsl.rux` kiểm kernel rồi gọi nó ở từng câu lệnh, nên một lần đi qua thân kernel viết cả WGSL và SPIR-V. Entry point (`k_TÊN`), binding (set 0: array theo slot; set 1: tham số theo số kernel) và layout của block giống WGSL, kể cả `gpu struct` (offset lấy từ `rux/rx/gstruct.rux`). Hằng `f32` là bit, `rux/rx/spvf.rux` đổi từ chữ thập phân, làm tròn một lần như WGSL đọc `0.1f`.
+
+Cầu nối là `rux/gpu/host/rux_gpu_vk.c`, cùng các hàm với `rux_gpu.c` và thêm `rux_gpu_spv`. Module đi thẳng tới driver, không qua wgpu: bản wgpu-native đang dùng (29) không mở đường nạp SPIR-V nguyên bản qua API C (`PASSTHROUGH_SHADERS`), nên đường Vulkan trực tiếp cần host riêng. Phép tổng, min, max của host này là `reduce.spvasm` (`reduce_spv.sh` sinh `reduce_spv.h`), cùng thứ tự cộng với bản WGSL.
+
+Khác với WGSL:
+
+- Phép `+ - *` của `f32` mang `NoContraction`: `a * b + c` không bị gộp thành FMA, làm tròn như CPU.
+- Không có lớp kiểm biên của naga. Chỉ số đã được chứng minh trước; host vẫn bật `robustBufferAccess`. Vì vậy `--gpu=vulkan` và `--spirv`, như `--gpu=wgpu`, chỉ nhận chương trình đã chứng minh xong.
+- Cần thiết bị Vulkan 1.1 cho phép 256 lần chạy trong một workgroup (GPU để bàn đều có; chuẩn chỉ bảo đảm 128). Không có thì `gpu_open` trả `-19`.
+
+Chưa làm: `f64`, `i64`, phép nhóm con, khối ma trận và `bf16` (cột "Mở thêm so với WGSL" của `gpu-backends.md`). Chúng cần thêm cú pháp trong Rux trước. Lớp giữa (G6) cũng chưa tách: SPIR-V dùng chung bộ kiểm của WGSL.
 
 ## Bộ nhớ workgroup và `gpu_barrier()`
 
@@ -162,7 +183,7 @@ Linux x86-64 mà Vulkan thấy GPU (cần thêm `bash`, `cc`):
 ~/rux-gpu/bin/python rux/gpu/real_gpu.py
 ```
 
-Script build lại toolchain, chạy `rux/check_gpu.sh --need-wgsl --need-host` và in adapter mà cầu nối C dùng.
+Script build lại toolchain, chạy `rux/check_gpu.sh --need-wgsl --need-host` và in adapter mà cầu nối C dùng. Có `libvulkan-dev` thì nó kiểm cả `--gpu=vulkan` (và `spirv-val` nếu máy có `spirv-tools`); `--bench` đo cả hai host.
 
 Đo tốc độ (gate chung 2 của `gpu-backends.md`):
 
@@ -204,7 +225,7 @@ Zig oracle (`rux/oracle/zig`) nhận `region` kiểu `f32` nhưng chưa biết c
 
 ## Test
 
-`sh rux/check_gpu.sh` (sau `rux/bootstrap.sh`): các kernel phải bị từ chối, các chương trình chạy trên bộ giả lập, và WGSL của chúng chạy trên một adapter rồi so với bộ giả lập (`rux/gpu/wgsl_check.py`, cần gói Python `wgpu`), ở ba thứ tự chạy, offset của `gpu struct` so với naga (`rux/gpu/layout_check.py`), và chính các chương trình đó build với `--gpu=wgpu` cho cùng mã thoát và kết quả như bộ giả lập (`--need-host` bắt buộc phần này). Không có GPU thì dùng lavapipe (`mesa-vulkan-drivers`). Đã đo ngày 2026-12-28 trên lavapipe: WGSL của 3 chương trình, 2412 giá trị, khớp cả; 8 chương trình chạy qua host cho kết quả như bộ giả lập. `tests/gpu/sum.rux` cộng 0 đến 1.000.000 phần tử quanh các mốc khối. Chưa chạy trên GPU thật, nơi phép `f32` có thể lệch vài ULP, và NaN, vô cực, số rất nhỏ có thể khác.
+`sh rux/check_gpu.sh` (sau `rux/bootstrap.sh`): các kernel phải bị từ chối, các chương trình chạy trên bộ giả lập, và WGSL của chúng chạy trên một adapter rồi so với bộ giả lập (`rux/gpu/wgsl_check.py`, cần gói Python `wgpu`), ở ba thứ tự chạy, offset của `gpu struct` so với naga (`rux/gpu/layout_check.py`), và chính các chương trình đó build với `--gpu=wgpu` cho cùng mã thoát và kết quả như bộ giả lập (`--need-host` bắt buộc phần này), và phần SPIR-V: module qua `spirv-val`, chương trình build với `--gpu=vulkan` cho cùng kết quả (`--need-vulkan` bắt buộc phần này). Ngày 2026-12-28 trên lavapipe: 11 module qua `spirv-val`, 14 chương trình chạy trên `--gpu=vulkan` như bộ giả lập; chạy thêm với lớp kiểm `VK_LAYER_KHRONOS_validation` (có kiểm đồng bộ) không báo lỗi nào. Không có GPU thì dùng lavapipe (`mesa-vulkan-drivers`). Đã đo ngày 2026-12-28 trên lavapipe: WGSL của 3 chương trình, 2412 giá trị, khớp cả; 8 chương trình chạy qua host cho kết quả như bộ giả lập. `tests/gpu/sum.rux` cộng 0 đến 1.000.000 phần tử quanh các mốc khối. Chưa chạy trên GPU thật, nơi phép `f32` có thể lệch vài ULP, và NaN, vô cực, số rất nhỏ có thể khác.
 
 ## Việc còn lại
 
@@ -212,4 +233,4 @@ Zig oracle (`rux/oracle/zig`) nhận `region` kiểu `f32` nhưng chưa biết c
 2. Struct: field `u32`, `vec`/`mat`, array struct lồng trong struct; gộp `gpu struct` vào `struct` khi Rux có field `f32`.
 3. Phép ghi một ô cho mỗi nhóm; `C` là biến đếm trong chỉ số workgroup.
 4. Sau khi N7 và N5 vào `develop`: đổi sang `arena`, lane `f32` thật, `try`.
-5. G6 trở đi: lớp giữa và các backend SPIR-V, PTX, MSL, StableHLO, AMDGCN.
+5. G6 trở đi: lớp giữa, rồi các backend PTX, MSL, StableHLO, AMDGCN; phần riêng của SPIR-V (`f64`, `i64`, nhóm con, ma trận, `bf16`).
