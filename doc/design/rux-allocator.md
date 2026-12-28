@@ -136,6 +136,7 @@ Số quyết định cũ được giữ. Bốn quyết định cũ đã bị tha
   - Ví dụ hệ quả: `requires i <= 63` với khối 64 byte được chấp nhận; đổi thành `i <= 64` thì nhân từ chối.
 - **D-A13. Hết chỗ là một kết quả bình thường: hàm trả -1 và không đổi gì.** Hàm không tự dồn kho.
   - Lý do: kho đầy hay không phụ thuộc dữ liệu. Tự dồn sẽ trái yêu cầu của người dùng. Lựa chọn khác: dừng chương trình. Khi đó một tệp quá lớn làm mất cả phần đã xử lý. Ví dụ hệ quả: `push` trả -1 thì chương trình có thể gọi `compact(pool)` rồi thử lại.
+  - Đề xuất thay đổi (2026-12-28, chưa làm, `error-handling.md` mục 12, giai đoạn Q9): `push`, `copy`, `reserve` trả `SysResult`, `Ok(độ dài mới)` hoặc `Err(ENOMEM)` thay cho -1, nên bên gọi buộc phải xem kết quả (R1, R7') và viết được `let n = try arena::push(pool, name, c)`. Trạng thái của kho khi `Err` vẫn như D-A13: không đổi gì, không tự dồn. Kèm dạng `push_fit` có `requires` về chỗ trống, không trả lỗi, cho chỗ nào chương trình chứng minh được là đủ chỗ.
 - **D-A14. Kho thuộc về một luồng.** `worker` và `coro` không được chạm tới kho hay thẻ, kể cả qua hàm khác.
   - Lý do: hôm nay `worker` gọi hàm đọc kho vẫn dịch được rồi dừng với mã 71. Mảng thường thì bị từ chối khi biên dịch, và kho phải giống như vậy. Lựa chọn khác: thao tác nguyên tử như `ArenaAllocator` của Zig. Cách đó không ngăn hai luồng cùng ghi một chuỗi. Ví dụ hệ quả: muốn đưa một tên cho `worker` thì chép các byte qua một kênh.
 - **D-A15. Thư viện `--shared` chỉ trả số và dữ liệu đã chép.** Không trả thẻ, không nhận bộ đệm ghi được của người gọi.
