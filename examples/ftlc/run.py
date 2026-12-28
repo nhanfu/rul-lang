@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Builds each Rux port and its C++ original, checks that they print the same text, and times them.
 
-usage: run.py FTLC_CHECKOUT [--ftlc=PATH] [--reps=N] [--rux-build=DIR] [--only=a,b] [--extra=NAME=DIR ...]
+usage: run.py FTLC_CHECKOUT [--ftlc=PATH] [--reps=N] [--rux-build=DIR] [--only=a,b] [--ceiling] [--extra=NAME=DIR ...]
 
 Build the Rux toolchain first (sh rux/bootstrap.sh). The C++ side needs g++ 14 or later (ftlc's headers
 ask for it). --ftlc adds the ftlc compiler as a C++ column. --extra adds a column for another Rux
 toolchain (a rux/build directory), so a change to the backend can be compared with the current one.
+--ceiling adds two columns for the .rul of the Rux program translated to C (tools/perf/rul2c.py) and built
+with clang -O2: "IR->C" as it is, and "IR->C+b" with the builtins that Rux lacks put in by
+tools/perf/builtins_sim.py. They show what an optimising backend, and then the language, would give.
 """
-import os, statistics, subprocess, sys, time
+import os, re, statistics, subprocess, sys, time
 
 here = os.path.dirname(os.path.abspath(__file__))
 repo = os.path.dirname(os.path.dirname(here))
@@ -16,7 +19,8 @@ MODS = ["intarith", "sha256", "hasher", "scan", "liveness"]
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    opts = dict(a[2:].split("=", 1) for a in sys.argv[1:] if a.startswith("--") and not a.startswith("--extra="))
+    opts = dict(a[2:].split("=", 1) for a in sys.argv[1:] if a.startswith("--") and "=" in a and not a.startswith("--extra="))
+    ceiling = "--ceiling" in sys.argv
     extra = [a[len("--extra="):].split("=", 1) for a in sys.argv[1:] if a.startswith("--extra=")]
     if not args:
         sys.exit(__doc__)
@@ -34,17 +38,28 @@ def main():
         main_cpp = os.path.join(d, "cpp", "harness.cpp" if m == "intarith" else "main.cpp")
         inc = ["-I", os.path.join(d, "cpp", "shim")] if m == "intarith" else []
         inc += ["-I", ftlc_src]
-        builds = [("g++ -O2", [cxx, "-std=c++23", "-O2", "-w"] + inc + [main_cpp])]
+        builds = [("g++ -O2", [cxx, "-std=c++23", "-O2", "-w"] + inc + [main_cpp]),
+                  ("g++ -O3", [cxx, "-std=c++23", "-O3", "-w"] + inc + [main_cpp])]
         if "ftlc" in opts:
             builds.append(("ftlc", [opts["ftlc"], "-std=c++23", "-O3", "-w"] + inc + [main_cpp]))
         src = os.path.join(d, m + ".rux")
         builds.append(("rux", [os.path.join(build, "rulc"), "--dev", src]))
         for name, dirname in extra:
             builds.append((name, [os.path.join(os.path.abspath(dirname), "rulc"), "--dev", src]))
+        if ceiling:
+            perf = os.path.join(repo, "tools", "perf")
+            with open(src) as f:
+                rul = subprocess.run([os.path.join(build, "rux"), m], stdin=f, capture_output=True, text=True, check=True).stdout
+            c = subprocess.run([sys.executable, os.path.join(perf, "rul2c.py")], input=rul, capture_output=True, text=True, check=True).stdout
+            sim = subprocess.run([sys.executable, os.path.join(perf, "builtins_sim.py"), m], input=c, capture_output=True, text=True, check=True).stdout
+            for name, text, tag in (("IR->C", c, "ir"), ("IR->C+b", sim, "sim")):
+                path = os.path.join(out, f"{m}.{tag}.c")
+                open(path, "w").write(text)
+                builds.append((name, ["clang", "-O2", "-fwrapv", "-w", path]))
         times, outputs = {}, {}
         for name, cmd in builds:
-            exe = os.path.join(out, m + "." + name.replace(" ", "").replace("+", "x"))
-            cmd = cmd + (["-o", exe] if name in ("g++ -O2", "ftlc") else [exe])
+            exe = os.path.join(out, m + "." + re.sub(r"[^A-Za-z0-9]", "_", name))
+            cmd = cmd + ([exe] if cmd[0].endswith("rulc") else ["-o", exe])
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode != 0:
                 print(f"{m}: {name} does not build:\n{r.stdout}{r.stderr}"[:2000], file=sys.stderr)

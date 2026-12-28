@@ -1,0 +1,149 @@
+# Plan: Rux chạy ngang C/C++ trên cùng một thuật toán
+
+Trạng thái: ĐỀ XUẤT (2026-12-28), chờ chủ dự án quyết các mục ở mục 7. Viết trên nhánh `claude/perf-ftlc`, tách từ `develop` tại `f67491b4`. Bổ sung cho `compiler-perf-safety.md` (N3): mục 3 của nó (đo) có một phần ở đây, mục 5 (làm nhanh) được thay bằng mục 5 dưới đây nếu chủ dự án đồng ý.
+
+## 1. Cách đo
+
+Năm module lấy từ [rysana-os/ftlc](https://github.com/rysana-os/ftlc) 0.5.0 (commit `cc98f0d`), viết lại bằng Rux trong `examples/ftlc/`. Bản C++ dùng thẳng header của FTLC (riêng `liveness` chép vòng lặp fixpoint ra mảng phẳng vì bản gốc nhận kiểu IR của FTLC). Mỗi cặp in ra cùng một giá trị băm; khác nhau là `run.py` dừng.
+
+| Module | FTLC | Kiểm việc gì |
+|---|---|---|
+| `intarith` | `src/front/intarith.h` | số học có cờ tràn, chia không dấu |
+| `sha256` | `src/support/sha256.h` | phép bit 32 bit, mảng nhỏ, gọi hàm nhỏ |
+| `hasher` | `src/support/hash.h` | nhân 64 x 64 ra 128 bit, đọc 8 byte |
+| `scan` | `src/support/scan.h` | quét byte bằng SSE2 |
+| `liveness` | `src/backend/liveness.h` | bitset, worklist trên đồ thị |
+
+Máy đo: container Linux x86_64, 4 CPU Xeon 2,1 GHz, GCC 14.2, Clang 18.1, FTLC build từ source bằng GCC 14. Đây là máy ảo dùng chung: số dao động cỡ 10%, chỉ nên đọc tỉ lệ.
+
+```sh
+sh rux/bootstrap.sh
+python3 examples/ftlc/run.py FTLC_CHECKOUT --ftlc=PATH_TO_FTLC --ceiling --extra=develop=DIR_RUX_BUILD_CUA_DEVELOP
+```
+
+Cột Rux dựng bằng `rulc --dev` (bỏ bước chứng minh; mã sinh ra vẫn giữ mọi kiểm tra lúc chạy).
+
+## 2. Kết quả
+
+Thời gian chạy, trung vị 5 lần.
+
+| Module | g++ -O2 | g++ -O3 | ftlc -O3 | Rux (develop) | Rux (bản thử) | IR→C | IR→C+b |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| intarith | 27 ms | 22 ms | 33 ms | 126 ms | 106 ms | 31 ms | 22 ms |
+| sha256 | 690 ms | 306 ms | 332 ms | 6719 ms | 5590 ms | 413 ms | 412 ms |
+| hasher | 80 ms | 78 ms | 66 ms | 617 ms | 500 ms | 115 ms | 80 ms |
+| scan | 74 ms | 75 ms | 65 ms | 1372 ms | 1074 ms | 263 ms | 79 ms |
+| liveness | 32 ms | 29 ms | 31 ms | 163 ms | 141 ms | 38 ms | 40 ms |
+
+- **Rux (bản thử):** `develop` cộng cấp phát thanh ghi trong `x64` (mục 4).
+- **IR→C:** file `.rul` mà `rux` sinh ra, dịch từng node sang C (`tools/perf/rul2c.py`), giữ kiểm tra biên, trần vòng lặp, kiểm tra chia, rồi dịch bằng `clang -O2`. Nó trả lời: nếu backend tốt thì chương trình Rux này chạy bao nhiêu.
+- **IR→C+b:** như trên, thêm những builtin mà Rux chưa có (`tools/perf/builtins_sim.py`): chia không dấu và nhân có cờ tràn cho `intarith`, nửa cao phép nhân và đọc 8 byte cho `hasher`, quét SSE2 cho `scan`.
+
+So với bản C++ tốt nhất của mỗi dòng, `develop` chậm hơn 5,6 đến 22 lần. Số lệnh máy thực thi (callgrind) nhiều hơn g++ -O2: 16 lần (`intarith`), 9 lần (`liveness`), 24 lần (`hasher`).
+
+## 3. Nguyên nhân
+
+Xếp theo mức ảnh hưởng.
+
+### 3.1 Backend `x64` không tối ưu (phần lớn khoảng cách)
+
+Cùng IR, cùng kiểm tra lúc chạy, chỉ đổi backend: nhanh hơn 4 đến 16 lần (cột `develop` so với `IR→C`). Trong mã máy:
+
+- Mỗi node `.rl` có một ô stack; nạp vào `rax`, `rcx`, tính, ghi lại. Vòng cộng `s = s + a[i]` mất 3,2 ns mỗi phần tử ở `develop` và 2,0 ns ở bản thử, so với 0,33 ns của C.
+- So sánh rồi nhảy thành `cmp, setl, movzx, ghi, đọc, xor, ghi, đọc, test, je, jmp`.
+- Hằng số nạp bằng `movabs` 10 byte rồi ghi ra stack.
+- Đọc biến `var` là một node `LocalGet`, tức thêm một lần chép.
+- Không inline, không gộp biểu thức chung, không đưa phép tính bất biến ra khỏi vòng lặp.
+
+### 3.2 Gọi hàm đắt và không có inline
+
+`rotr` trong `sha256` có 5 phép tính nhưng chạy khoảng 45 lệnh máy: prologue tăng và so `RT_DEPTH`, cộng và so `RT_UNITS` (bốn lần đọc-ghi bộ nhớ nối tiếp), hai guard stack, chép tham số. Một vòng lặp chỉ gọi hàm cộng hai số tốn 5,6 ns mỗi vòng, C không inline tốn 1,2 ns. Bằng chứng: chặn inline ở bản IR→C làm `sha256` chậm gấp đôi (779 ms lên 1612 ms, gcc -O2); tự inline bằng tay trong `.rux` giảm 6719 ms còn 4775 ms ngay trên `develop`.
+
+### 3.3 Thiếu phép toán trong ngôn ngữ
+
+| Thiếu | Hậu quả đo được |
+|---|---|
+| `u64`, chia và chia lấy dư không dấu | `intarith` phải chia từng bit, 64 vòng cho một phép chia |
+| nửa cao của phép nhân, đọc 4 hay 8 byte, `bswap` | `hasher`: IR→C 115 ms, thêm builtin còn 80 ms (bằng C++) |
+| vector hoặc builtin quét byte | `scan`: IR→C 263 ms, thêm SSE2 còn 79 ms (bằng C++) |
+| cộng, trừ, nhân có cờ tràn | code port dài gấp 6 lần, phải chia ngược để kiểm tràn |
+| mảng cục bộ, struct làm giá trị trả về | `sha256` phải để `w[64]`, `v[8]` trong region, có kiểm tra biên |
+| `&&`, `\|\|` ngắn mạch | cả hai vế luôn chạy; lỗi dễ mắc: `j < end && f(j + 1)` vẫn gọi `f` khi `j == end` (chính tôi mắc khi viết bản thử) |
+| xoay bit | chưa đo riêng; `rotr` viết bằng hai phép dịch và một phép hoặc |
+
+### 3.4 Kiểm tra lúc chạy (nhỏ, trừ vài trường hợp)
+
+Với backend tốt, kiểm tra biên, trần vòng lặp và kiểm tra chia tốn 0 đến khoảng 17% ở `intarith`, `hasher`, `scan`, `liveness`. Ở `sha256` bản viết tay, bỏ hết kiểm tra giảm 487 ms còn 377 ms (gcc -O3), vì kiểm tra chặn việc gộp 4 lần đọc byte thành một. `@bound(N)` ở backend hiện tại thêm khoảng 0,4 ns mỗi vòng (371 lên 446 ms cho 200 triệu vòng).
+
+Kiểm tra biên hiện luôn được sinh ra, kể cả khi kernel đã chứng minh chỉ số trong biên. Bốn trong năm bản port (`sha256`, `hasher`, `scan`, `liveness`) không qua được `rulc` mặc định nếu không thêm guard hay invariant.
+
+## 4. Thử nghiệm đã làm trong core
+
+Commit `x64: prototype register allocation and store-to-load forwarding` trên nhánh này:
+
+- `rux/x6/ra.rux`: mỗi hàm, 8 ô được dùng nhiều nhất (trọng số theo độ sâu vòng lặp) nằm trong `rbx`, `r8..r14`.
+- Giá trị chỉ có một người dùng là node ngay sau thì không ghi ra stack; hằng số làm toán hạng thứ hai thành immediate.
+- Hàm có node ngoài phần scalar và region (syscall, channel, ...) giữ mã cũ.
+
+Kết quả: nhanh hơn 13 đến 22% trên năm module; vòng lặp đơn giản nhanh hơn 1,5 đến 1,8 lần (579 còn 371 ms). `rul test rux/tests/rux` 758/0; `check_x64` (fixpoint và 291 chương trình cho cùng kết quả), `check_vfy`, `check_asm`, `check_cli`, `check_jumps`, `check_depth`, `check_modules` đều qua. Chưa chạy các gate còn lại trong `rux-guide.md` và chưa làm mới seed.
+
+Kết luận từ thử nghiệm: vá thêm vào backend một lượt sẽ không tới đích. Chi phí còn lại nằm ở lời gọi hàm, bản chép `LocalGet`, giá trị tạm sống qua nhiều node, so sánh rồi nhảy. Muốn xử lý chúng cần một IR có phân tích dòng dữ liệu. Vì vậy tôi đề xuất **không merge bản thử** như một bước riêng, trừ khi chủ dự án muốn có ngay mức tăng 13 đến 22% trước khi làm B2.
+
+## 5. Plan
+
+Đích đề xuất: mỗi module trong bộ đo chạy không quá 1,2 lần bản C++ tốt nhất (g++ -O3 hoặc ftlc). Đây là đích để đo, chưa phải cam kết: `ftlc` và GCC có vectorizer và nhiều pass mà Rux chưa có, riêng `sha256` IR→C vẫn còn 1,35 lần.
+
+### Giai đoạn A: giữ bộ đo
+
+| Bước | Việc | Gate |
+|---|---|---|
+| A1 | Đưa `examples/ftlc/run.py` vào CI, ghi bảng vào `doc/design/perf-baseline.md` | hai lần chạy chênh dưới 10% |
+| A2 | Thêm module: lexer (`front/lexer_raw.cpp`), bảng băm (`support/containers.h`), cấp phát thanh ghi (`backend/regalloc.cpp`) | cùng đầu ra với bản C++ |
+| A3 | Mỗi bước B, C ghi số trước và sau | bước không làm số tốt hơn thì không merge |
+
+### Giai đoạn B: backend
+
+| Bước | Việc | Vì sao, mức trông đợi | Gate |
+|---|---|---|---|
+| B1 (tùy chọn, quyết D1) | `rul build --release`: `.rl` đã verify sang C rồi `clang -O2`. `rul2c.py` là bản nháp; bản thật viết bằng Rux, phủ đủ opcode, giữ đúng mã trap | có ngay cột IR→C: còn 1,3 đến 4 lần bản C++ tốt nhất | cùng stdout và exit code với `x64` trên corpus của `check_x64` |
+| B2 | Kế toán lời gọi: đồ thị gọi không có chu trình thì độ sâu và frame units tính lúc dịch, bỏ kiểm lúc chạy | prologue còn vài lệnh | `check_depth` |
+| B3 | Middle-end mới giữa `.rl` và mã máy: dựng SSA (biến `var` thành giá trị), inline hàm nhỏ, gộp và truyền hằng, truyền bản chép | `sha256` khoảng 2 lần từ inline | fixpoint, `check_x64`, fuzz so Tier 0 với native |
+| B4 | Cấp phát thanh ghi linear scan theo khoảng sống trên SSA, thay `ra.rux` | phần lớn khoảng cách 3.1 | như B3 |
+| B5 | Chọn lệnh: so sánh gộp với nhảy, immediate, toán hạng bộ nhớ, `lea` | vòng lặp ngắn | như B3 |
+| B6 | GVN, đưa phép bất biến ra khỏi vòng, bỏ kiểm tra biên khi khoảng giá trị hoặc nghĩa vụ đã chứng minh cho phép; `@bound` đếm trong thanh ghi hoặc bỏ khi đã chứng minh | `sha256` khoảng 20% | mỗi kiểm tra bị bỏ phải truy được về một chứng minh; fuzz |
+
+B2 đến B6 nhắm tới mức của cột IR→C trừ đi khoảng cách giữa một backend nhỏ và clang. Tôi ước đoán (chưa đo) mức thực tế là 1,3 đến 2 lần clang.
+
+### Giai đoạn C: ngôn ngữ
+
+`.rl` v1 đóng băng, nên mỗi mục cần quyết: opcode mới ở bản phụ, hoặc builtin của `rux` hạ thành chuỗi node cũ mà backend nhận ra (quyết D3).
+
+| Bước | Thêm | Đóng khoảng cách ở |
+|---|---|---|
+| C1 | `/u`, `%u`, `mulhi_u`, `rotl`, `rotr`, `bswap`, `popcnt`, `ctz` | `intarith`, `hasher`, `sha256` |
+| C2 | `load_le32`, `load_le64`, `load_be32` và `store` tương ứng trên region `u8`, một lần kiểm biên | `hasher`, `sha256` |
+| C3 | `add_ovf`, `sub_ovf`, `mul_ovf` | `intarith` |
+| C4 | `find_byte`, `count_byte` (SSE2/AVX2/NEON), sau đó kiểu vector `u8x16`, `i64x4` dùng lại mã AVX2 của arena | `scan` |
+| C5 | mảng cục bộ cố định (ở trên stack, có chứng minh biên), struct trả về, quá 4 tham số | `sha256`, độ dài code port |
+| C6 | `&&`, `\|\|` ngắn mạch (đổi nghĩa: phải rà code cũ) hoặc thêm `and`, `or` | mọi chương trình |
+
+### Giai đoạn D: khi số đo đòi
+
+Tự vector hóa vòng lặp đơn giản; chuyển các pass sang `aarch64` và `wasm`.
+
+## 6. Thứ tự
+
+1. A1.
+2. B1 nếu D1 đồng ý: kết quả sớm nhất, và là máy so sánh cho B3 đến B6.
+3. C1 đến C3: nhỏ, độc lập với backend mới.
+4. B2, B3, B4, B5, B6.
+5. C4, C5, C6.
+
+## 7. Quyết định cho chủ dự án
+
+| Nr | Câu hỏi | Lựa chọn | Đề xuất |
+|---|---|---|---|
+| D1 | Có backend release qua C/clang không (trái nguyên tắc không LLVM) | (a) có, chỉ cho `--release`; (b) không, chỉ backend riêng | (a): đường ngắn nhất tới ngang C |
+| D2 | Đích | 1,2 lần bản C++ tốt nhất, hoặc số khác | 1,2 lần với D1 (a); 2 lần nếu D1 (b) |
+| D3 | Phép toán mới | (a) opcode mới ở `.rl` v1.x; (b) builtin hạ thành node cũ | (a) cho `load_le64`, `mulhi_u`, vector; (b) cho `rotl`, `popcnt` nếu backend nhận ra được |
+| D4 | Bản thử cấp phát thanh ghi | (a) merge sau khi chạy đủ gate và làm mới seed; (b) bỏ, chờ B4 | (b) nếu làm B ngay |
