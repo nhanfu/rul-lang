@@ -318,6 +318,8 @@ pub const Lower = struct {
     /// a coroutine handle passed to io_async goes as its site value; the coro fn of the last io_coroutine
     co_move: bool = false,
     co_fn: ?usize = null,
+    /// the workers that receive a coroutine handle (io_async with a handle argument)
+    hworkers: std.ArrayList(usize) = .empty,
     traits: std.ArrayList(Trait) = .empty,
     dsw: std.ArrayList(i64) = .empty,
     dso: std.AutoHashMapUnmanaged(i64, usize) = .empty,
@@ -663,6 +665,8 @@ pub const Lower = struct {
                         };
                         const i = oi orelse return self.failD(pr.op_pos, "not an operation of this trait:", pr.op);
                         if (tr.impl[a][i] != null) return self.failD(pr.op_pos, "a second impl of the same trait or operation:", pr.op);
+                        for (self.file.items) |*o| if (o.data == .fn_ and std.mem.eql(u8, o.data.fn_.name, pr.func) and o.data.fn_.sr)
+                            return self.failD(pr.func_pos, "a function with the result SysResult can only be called:", pr.func);
                         tr.impl[a][i] = pr.func;
                     }
                     for (tr.ops, 0..) |op, i| if (tr.impl[a][i] == null) return self.failD(op.name_pos, "the impl gives no function for the operation:", op.name);
@@ -1335,6 +1339,7 @@ pub const Lower = struct {
         if (std.mem.indexOfScalar(u8, base, '.')) |d| if (self.lookup(base[0..d])) |b| if (b.rec_rg != null) return self.fieldLoad(try self.recElemAddr(b, base, bpos, idx), dest);
         if (self.findRegion(base)) |r| {
             try self.checkOwned(e.pos, base);
+            try self.fixedIdx(r, idx);
             const i = try self.expr(idx, .none);
             if (i.ty != .i64) return self.fail(idx.pos, "an index must be i64");
             const ty = fromAst(r.ty);
@@ -1847,7 +1852,7 @@ pub const Lower = struct {
                     b = v.text;
                 }
             }
-            return try self.node(dest, .i64, "{s} i64x1 a={d} b={s}", .{ co.op, ch.idx, b });
+            return try self.node(dest, .i64, "{s} i64x1 a={d} b={s}", .{ co.op, if (eq(u8, name, "recv_val")) 0 else ch.idx, b });
         }
         if (eq(u8, name, "spawn")) {
             try self.needTask(e, name, true);
@@ -1984,9 +1989,10 @@ pub const Lower = struct {
         if (args.len != x.params.len) return self.failD(e.pos, "wrong number of arguments for", x.name);
         if (self.cur_kind == .worker and !x.worker_safe) try self.softD(e.pos, "a worker function may call only `worker_safe` extern functions:", x.name);
         self.cap_need |= Cap.FFI;
-        const Buf3 = struct { ri: usize, kind: []const u8, off: []const u8, len: []const u8, pos: Pos, is_mut: bool };
+        const Buf3 = struct { ri: usize, kind: []const u8, off: []const u8, len: []const u8, pos: Pos, is_mut: bool, off_op: Op, len_op: Op };
         var bufs: std.ArrayList(Buf3) = .empty;
         var vals: std.ArrayList([]const u8) = .empty;
+        var val_ops: std.ArrayList(?Op) = .empty;
         var arg_texts: std.ArrayList(?usize) = .empty;
         for (args, 0..) |a, i| {
             const pk = x.params[i];
@@ -1996,19 +2002,28 @@ pub const Lower = struct {
                 const ca = a.data.call.args;
                 const ri = try self.regionAny(ca[0]);
                 try self.checkOwned(ca[0].pos, self.regions.items[ri].name);
-                const off = try self.matArg(ca[1]);
-                const len = try self.matArg(ca[2]);
+                // the offset and the length are materialized after every argument is lowered (a call may write the region)
+                const off = try self.expr(ca[1], .none);
+                const len = try self.expr(ca[2], .none);
                 try arg_texts.append(self.alloc, bufs.items.len);
-                try bufs.append(self.alloc, .{ .ri = ri, .kind = bufKind(pk).?, .off = off.text, .len = len.text, .pos = a.pos, .is_mut = std.mem.eql(u8, pk, "mut") });
+                try bufs.append(self.alloc, .{ .ri = ri, .kind = bufKind(pk).?, .off = "", .len = "", .pos = a.pos, .is_mut = std.mem.eql(u8, pk, "mut"), .off_op = off, .len_op = len });
                 try vals.append(self.alloc, "");
+                try val_ops.append(self.alloc, null);
             } else {
                 const v = try self.expr(a, .none);
                 const want: T = if (std.mem.eql(u8, pk, "f64")) .f64 else .i64;
                 if (v.ty != want) return self.fail(a.pos, "the argument has the wrong type");
-                const m = if (want == .f64) v else try self.mat(v);
                 try arg_texts.append(self.alloc, null);
-                try vals.append(self.alloc, m.text);
+                try vals.append(self.alloc, v.text);
+                try val_ops.append(self.alloc, if (want == .f64) null else v);
             }
+        }
+        for (arg_texts.items, 0..) |bi, i| {
+            if (bi) |k| {
+                const b = &bufs.items[k];
+                b.off = (try self.mat(b.off_op)).text;
+                b.len = (try self.mat(b.len_op)).text;
+            } else if (val_ops.items[i]) |v| vals.items[i] = (try self.mat(v)).text;
         }
         for (bufs.items) |b| {
             if (!b.is_mut) continue;
@@ -2501,7 +2516,14 @@ pub const Lower = struct {
         _ = base_frames;
     }
 
+    fn fixedIdx(self: *Lower, r: Region, idx: *const ast.Expr) Error!void {
+        if (!r.fixed) return;
+        const v = literalValue(idx) orelse return;
+        if (v < 0 or v >= r.hi) return self.fail(idx.pos, try self.fmt("index {d} is past the end of the array `{s}` (length {d})", .{ v, origName(r.name), r.hi }));
+    }
+
     fn fixedOp(self: *Lower, at: Pos, r: Region, name: []const u8) Error!void {
+        if (r.fcomp != null) try self.softD(at, "a region of records with an f64 array field takes no new, grow, free, move, drop, lease, send or receive:", name);
         if (r.fixed) try self.softD(at, "a fixed array cannot be grown, freed, moved, dropped or leased", name);
     }
 
@@ -2563,6 +2585,9 @@ pub const Lower = struct {
             try self.callStmt(ie, ie.data.call.name, ie.data.call.args);
             return;
         }
+        if (want) |w| if (w == .u8 or w.sizedInt()) {
+            _ = try self.sizedLiteral(ie, fromAst(w), npos, name);
+        };
         const x = try self.expr(ie, .{ .label = name });
         if (x.ty == .void) return self.fail(ie.pos, "this expression has no value");
         try self.declCheck(want, x.ty, name, npos);
@@ -2659,6 +2684,7 @@ pub const Lower = struct {
                 const r = self.findRegion(ix.base) orelse return self.fail(lhs.pos, "only a region can be indexed");
                 try self.checkOwned(lhs.pos, ix.base);
                 if (self.isLeased(self.regionIndex(ix.base).?)) try self.softD(lhs.pos, "write to a leased region:", ix.base);
+                try self.fixedIdx(r, ix.idx);
                 const i = try self.expr(ix.idx, .none);
                 if (i.ty != .i64) return self.fail(ix.idx.pos, "an index must be i64");
                 var lab: usize = 0;
@@ -3158,6 +3184,12 @@ pub const Lower = struct {
         }
         if (f.sub != null) return self.failD(ix.field_pos, "a struct field is read or written one scalar field at a time:", ix.field.?);
         if ((f.arr != null) != (ix.elem != null)) return self.failD(ix.field_pos, "an array field is read or written one element at a time, `f[i]`:", ix.field.?);
+        if (f.arr != null and self.ctr > 0) try self.softD(ix.field_pos, "an element of this array field is not read in a contract:", ix.field.?);
+        if (f.arr != null and std.mem.eql(u8, f.ty, "f64")) {
+            const d = self.f.?.decl;
+            if (d.pure or d.kind != .plain and d.kind != .entry or d.effects != null or d.effects_none)
+                try self.softD(e.pos, "an f64 array field of a region is used only by ordinary functions without an `effects` clause:", ix.base);
+        }
         const i = try self.expr(ix.idx, .none);
         if (i.ty != .i64) return self.fail(ix.idx.pos, "an index must be i64");
         const isf = f.arr != null and std.mem.eql(u8, f.ty, "f64");
@@ -3738,6 +3770,7 @@ pub const Lower = struct {
             self.io_fn = fi.idx;
             const coro = self.coroArg(args[2..]);
             if (coro) try self.coroIoOk(args[0], e.pos, name);
+            if (coro) try self.hworkers.append(self.alloc, fi.idx);
             self.co_move = true;
             var o = try self.ioTask(e, name, io, fi, args[2..], async_, dest, coro);
             self.co_move = false;
@@ -4039,6 +4072,7 @@ pub const Lower = struct {
         for (self.pools.items) |*pl| {
             pl.targ = self.gnTarg(pl.arg) orelse return self.failD(pl.arg_pos, "unknown type", pl.arg);
             if (pl.targ >= 18) return self.failD(pl.arg_pos, "an enum is not an element type of a generic struct yet:", pl.arg);
+            if (pl.targ >= 2 and self.gnHasArr(self.rec_order.items[@intCast(pl.targ - 2)])) return self.failD(pl.arg_pos, "a record with an array field is not a type argument:", pl.arg);
             pl.word = w;
             w += gsWords(self.gstructs.items[pl.g], self.gnSize(pl.targ));
         }
@@ -6528,6 +6562,27 @@ pub const Lower = struct {
                 try hdr_list.append(self.alloc, .{ .fi = cf, .copy = c });
             };
         }
+        // the workers (not those that receive a coroutine handle) and the plain functions they reach
+        const spawned = try self.alloc.alloc(bool, self.fns.items.len);
+        @memset(spawned, false);
+        for (self.fns.items, 0..) |fi, i| if (fi.decl.kind == .worker and std.mem.indexOfScalar(usize, self.hworkers.items, i) == null) {
+            spawned[i] = true;
+        };
+        var more = true;
+        while (more) {
+            more = false;
+            for (self.fns.items, 0..) |fi, i| if (spawned[i]) {
+                var names: std.ArrayList([]const u8) = .empty;
+                try callNamesIn(fi.decl.body, &names, self.alloc);
+                for (names.items) |n| {
+                    const c = self.fn_index.get(n) orelse continue;
+                    const k = self.fns.items[c].decl.kind;
+                    if (spawned[c] or (k != .plain and k != .entry)) continue;
+                    spawned[c] = true;
+                    more = true;
+                }
+            };
+        }
         for (hdr_list.items) |hl| {
             const fi = hl.fi;
             if (self.pipeline) break;
@@ -6543,7 +6598,10 @@ pub const Lower = struct {
             for (fi.decl.attrs) |at| if (std.mem.eql(u8, at.name, "depth")) {
                 try out.print("proof auto rule=depth_bound target={s} lo=0 hi={s} witness=0\n", .{ fi.full, at.args[0] });
             };
-            if (fi.imported) continue;
+            if (fi.imported) {
+                if (fi.decl.effects) |effs| for (effs) |ef| try out.print("func_region_effect func={s} {s}={s} pre={s} post={s}\n", .{ fi.full, ef.kw, ef.slots, ef.pre, ef.post });
+                continue;
+            }
             const d = fi.decl;
             if (hl.copy) |c| {
                 if (c.mask == 0) {
@@ -6563,8 +6621,12 @@ pub const Lower = struct {
             } else {
                 var sl: std.ArrayList(u8) = .empty;
                 var cnt: usize = 0;
+                const hw = std.mem.indexOfScalar(usize, self.hworkers.items, fi.idx) != null;
+                const sp = spawned[fi.idx];
                 for (self.regions.items) |r| {
-                    if ((d.kind == .worker or d.kind == .coro) and !workerOk(r)) continue;
+                    if (hw and !r.coro_gen) continue;
+                    if (!hw and sp and !(r.io == .plain and std.mem.eql(u8, r.lo_text, "0"))) continue;
+                    if (d.kind == .coro and !workerOk(r)) continue;
                     if (cnt > 0) try sl.append(self.alloc, ',');
                     try sl.print(self.alloc, "{d}", .{r.slot});
                     cnt += 1;

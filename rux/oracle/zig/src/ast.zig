@@ -180,6 +180,8 @@ pub const Fn = struct {
     /// the unit of the function: 0 the program, else a module (its functions are lowered only when they are called)
     unit: usize = 0,
     /// a function of a module that the program never reaches: checked, not written out
+    /// the names of the module functions that this body spells as local names (they count as reached, as in rux)
+    spelled: []const []const u8 = &.{},
     dead: bool = false,
     /// the struct that the function returns (its IR result is void: the value is in a region)
     ret_rec: ?[]const u8 = null,

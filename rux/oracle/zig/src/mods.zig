@@ -50,6 +50,8 @@ pub const Linker = struct {
     order: std.ArrayList(usize) = .empty,
     /// the name of the data block that holds segment 0, where the data blocks of the modules go (D-N35)
     seg0: []const u8 = "",
+    /// the module functions that the body being rewritten spells as local names
+    spelled: std.ArrayList([]const u8) = .empty,
 
     fn fmt(self: *Linker, comptime f: []const u8, args: anytype) ![]const u8 {
         return std.fmt.allocPrint(self.alloc, f, args);
@@ -231,7 +233,10 @@ pub const Linker = struct {
             if (u.imports.get(first)) |t| if (self.units.items[t].names.get(s)) |x| return x.q;
             return s;
         }
-        if (sc.has(s)) return s;
+        if (sc.has(s)) {
+            if (u.names.get(s)) |x| if (x.kind == .fn_) try self.spelled.append(self.alloc, x.q);
+            return s;
+        }
         if (u.names.get(s)) |x| return x.q;
         // `R.f`: a field path of a region of a generic struct
         if (std.mem.indexOfScalar(u8, s, '.')) |d| if (!sc.has(s[0..d])) if (u.names.get(s[0..d])) |x| if (x.kind == .region)
@@ -367,7 +372,9 @@ pub const Linker = struct {
                     try sc.names.append(self.alloc, "result");
                     for (f.ensures) |c| try self.expr(u, &sc, c);
                     _ = sc.names.pop();
+                    self.spelled = .empty;
                     try self.block(u, &sc, f.body);
+                    f.spelled = self.spelled.items;
                 },
                 .enum_ => |*en| en.name = u.names.get(en.name).?.q,
                 .struct_ => |*st| st.rec_name = try self.fmt("m{d}_{s}", .{ u.num, st.name }),
@@ -658,6 +665,7 @@ pub fn prune(alloc: std.mem.Allocator, f: ast.File) Error!ast.File {
         for (fun.requires) |c| try callsIn(c, &names, alloc);
         for (fun.ensures) |c| try callsIn(c, &names, alloc);
         try callsInBlock(fun.body, &names, alloc);
+        try names.appendSlice(alloc, fun.spelled);
         for (names.items) |n| if (index.get(n)) |j| if (!live[j]) {
             live[j] = true;
             try work.append(alloc, j);
