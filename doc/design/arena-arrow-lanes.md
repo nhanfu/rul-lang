@@ -60,7 +60,7 @@ Phép vector trên `arena` cột trong `kernel fn` cho các kiểu: `i8`, `i16`,
 
 | Bước | Việc | Gate | Agent |
 |---|---|---|---|
-| V0 | Tài liệu thiết kế ISA `minor = 2`: bảng mã, ngữ nghĩa từng phép trên từng kiểu (tràn, chia, NaN, làm tròn), cập nhật `rul_spec_v1.md` và thẻ ISA | chủ dự án duyệt (đổi ISA) | 1 |
+| V0 | Tài liệu thiết kế ISA `minor = 2`: bảng mã, ngữ nghĩa từng phép trên từng kiểu (tràn, chia, NaN, làm tròn), cập nhật `rul_spec_v1.md` và thẻ ISA; cùng lần đó: kiểu số của bộ tăng tốc và phép ma trận (`gpu.md` mục 10, 11) | chủ dự án duyệt (đổi ISA) | 1 |
 | V1 | Tier 0 (bộ thông dịch tham chiếu), verifier, front end (`kernel fn` với lane mới), luật chứng minh tràn; kiểu đầu tiên: `i64x8`, `i32x16`, `f32x16` | mỗi phép một test, kết quả Tier 0 khớp bản C viết tay; chương trình cũ cho cùng byte | 1 (hàng đợi front end, rồi `vfy`) |
 | V2 | x64 cho các kiểu của V1 | Tier 0 và native cho cùng kết quả trên chương trình sinh ngẫu nhiên (fuzz giữa backend) | 1 (hàng đợi backend, sau N3 C2) |
 | V3 | aarch64 và wasm SIMD128 cho các kiểu của V1 | như V2 | 2 song song, mỗi backend một agent |

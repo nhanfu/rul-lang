@@ -40,7 +40,7 @@ One row can have two status words when its parts differ; the row then names the 
 | N5. Allocation errors as values, and `try` as in Zig (error propagation, no exceptions) | `doc/design/error-handling.md`, section 12 (phase Q9); `rux-allocator.md` D-A13 | PLANNED (2026-12-28). Found: `bytes::push` drops a byte without a word when the buffer is full; 24 of 56 `arena::push`/`copy` calls drop the result | decisions E10 to E15; then Q9a (`try`), Q9b (arena) |
 | N6. Move parts of the Linux kernel to Rux one function at a time, the rux-anything way (not a rewrite) | `doc/design/linux-migrate.md` | PLANNED (2026-12-28), future plan only | after N2 and N4; L0 (choose a kernel version and check the candidates) can come at any time; decisions D-L1 to D-L6 |
 | N7. One memory concept named `arena` (the keyword `region` and the v0.4 ISA arena become one), a column store `ArrowIPC` after Apache Arrow, vector lanes for every number type | `doc/design/arena-arrow-lanes.md` | PLANNED (2026-12-28), decided by the owner: rename everything to `arena`, add `ArrowIPC`, add lanes. `region` appears 24,438 times in 1,786 `.rux` files | the rename (R1 to R4) right after the waiting branches merge, alone; decisions D-R1 to D-R4, D-V1 to D-V4, D-A1, D-A2 |
-| N8. GPU and other accelerators | `doc/design/gpu.md` (the plan lives there; this row only points to it) | PLANNED (2026-12-28). Placement in the `arena` declaration (`on gpu`, `on workgroup`), explicit copies, WGSL through wgpu first, a CPU simulator first; then a backend per accelerator on one shared middle layer: SPIR-V (Vulkan), PTX (CUDA), MSL (Metal), StableHLO (TPU), AMDGCN (gpu.md section 9); accelerator number types `bf16`, `fp8`, `i4`, `tf32` mode and mixed-precision `mma` (gpu.md section 10) | after N7 V1 (`f32`) and N5 Q9a (`try`); decisions D-G1 to D-G7 |
+| N8. GPU and other accelerators | `doc/design/gpu.md` (the plan lives there; this row only points to it) | PLANNED (2026-12-28). Placement in the `arena` declaration (`on gpu`, `on workgroup`), explicit copies, WGSL through wgpu first, a CPU simulator first; then a backend per accelerator on one shared middle layer: SPIR-V (Vulkan), PTX (CUDA), MSL (Metal), StableHLO (TPU), AMDGCN (gpu.md section 9); accelerator number types `bf16`, `fp8`, `i4`, `tf32` mode and mixed-precision `mma` (gpu.md section 10); matrix opcodes in the `.rl` ISA, tile level and array level, profile `minor = 2` (gpu.md section 11) | after N7 V1 (`f32`) and N5 Q9a (`try`); decisions D-G1 to D-G7 |
 
 ## 1.4 Order of the open work
 
@@ -287,7 +287,7 @@ Existing items keep their place: the decision on code 78 and `@bound` (crash-pro
 | D-O6 | which C/C++ libraries after sqlite | xxHash and BLAKE3 first, then zstd, simdjson, libpng and libjpeg-turbo, GEMM, FFT, RE2, ggml (needs the GPU backends) | rewrite-oss.md, 5 and 6 |
 | D-L1 to D-L6 | first kernel piece, module or static link, kernel version, licence of ported code, upstream, atomics and interrupts | CRC; a `.ko` module first; one LTS version pinned; GPL-2.0 for ported code in a separate repository; experiment only, no upstream for now; design atomics and interrupts only when a piece needs them | linux-migrate.md, 7 |
 | D-R1 to D-R4, D-V1 to D-V4, D-A1, D-A2 | name of the string library; when `region` becomes an error; opcode names in `.rul`; the old v0.4 arena opcodes; vector width; integer overflow on narrow lanes; first lane types; `f16`; scope and name of `ArrowIPC` | `TextPool<T>`; right after the rename; `Arena*` names, same opcode numbers; keep reading old images; fixed 64-byte vectors; proved no overflow plus explicit `wrapping_`/`sat_` operations; `i64`, `i32`, `f32` first; `f16` as storage first; version 1 as in the document, module `arrow` | arena-arrow-lanes.md, 6 |
-| D-G1 to D-G10 | GPU: where memory lives, copies, sums on the GPU, first host, the owner's GPU, CUDA, keywords | `on gpu` in the `arena` declaration; explicit copies; sums by workgroup tree within a tolerance, the CPU order on request; wgpu-native on Linux first; tell which GPU the machine has; backends after WGSL in the order SPIR-V, PTX, MSL, StableHLO, AMDGCN; the owner's hardware first, each cloud rental (NVIDIA, TPU) approved by the owner; `on gpu`, `on workgroup`, `gpu kernel fn`; add `bf16`, `fp8`, `i4` storage, `tf32` mode and mixed-precision `mma`, lossy conversions always explicit | gpu.md, 11 |
+| D-G1 to D-G12 | GPU: where memory lives, copies, sums on the GPU, first host, the owner's GPU, CUDA, keywords | `on gpu` in the `arena` declaration; explicit copies; sums by workgroup tree within a tolerance, the CPU order on request; wgpu-native on Linux first; tell which GPU the machine has; backends after WGSL in the order SPIR-V, PTX, MSL, StableHLO, AMDGCN; the owner's hardware first, each cloud rental (NVIDIA, TPU) approved by the owner; `on gpu`, `on workgroup`, `gpu kernel fn`; add `bf16`, `fp8`, `i4` storage, `tf32` mode and mixed-precision `mma`, lossy conversions always explicit; a small set of matrix opcodes (tile and array levels), not a BLAS in the ISA, with a fixed list of tile shapes | gpu.md, 12 |
 
 ## 9. Roadmap: what runs in sequence, what runs in parallel, and where to use several agents (2026-12-28)
 
@@ -346,7 +346,7 @@ flowchart TD
     S0["N2 B0: read rust-anything, skill skeleton"]
     T1["X1 Gen and X3 Io.sim<br/>x2 agents: driver, stdlib"]:::multi
     L0["N6 L0: pick a kernel, check candidates, read only"]
-    V0["N7 V0: ISA design for new lanes, minor = 2"]
+    V0["N7 V0: ISA design, minor = 2: lanes, accelerator types, matrix opcodes"]
     AR["N7 A1, A2: ArrowIPC layout and IPC read and write<br/>x2 agents"]:::multi
     ED["Editor E3 to E7"]
   end
@@ -431,7 +431,7 @@ flowchart TD
     V4["N7 V4: u8, i8, 16-bit, u32, u64, f16 lanes<br/>front end queue, then x2 backend agents"]:::multi
   end
   subgraph lane_n8["N8 GPU later"]
-    G1b["N8 G1b: on gpu, gpu kernel fn<br/>front end queue"]:::queue --> G2["N8 G2: WGSL backend, wgpu-native host"] --> G24["N8 G2w web host, G4 workgroup and barriers<br/>x2 agents"]:::multi --> G6["N8 G6: shared middle layer, kernel and array levels<br/>1 agent"] --> G12["N8 G12: bf16, fp8, i4, tf32, mixed-precision mma<br/>front end queue, then one agent per backend"]:::queue --> G7["N8 G7 to G11: SPIR-V, PTX, MSL, StableHLO, AMDGCN<br/>one agent per backend"]:::multi
+    G1b["N8 G1b: on gpu, gpu kernel fn<br/>front end queue"]:::queue --> G2["N8 G2: WGSL backend, wgpu-native host"] --> G24["N8 G2w web host, G4 workgroup and barriers<br/>x2 agents"]:::multi --> G6["N8 G6: shared middle layer, kernel and array levels<br/>1 agent"] --> G12["N8 G12: bf16, fp8, i4, tf32, mixed-precision mma<br/>front end queue, then one agent per backend"]:::queue --> G13["N8 G13: matrix opcodes, tile and array levels<br/>Tier 0, vfy, front end"]:::queue --> G7["N8 G7 to G11: SPIR-V, PTX, MSL, StableHLO, AMDGCN<br/>one agent per backend"]:::multi
   end
   G7 --> END
   J2 --> A4
@@ -462,6 +462,7 @@ flowchart TD
 | N8 G2w web host, G4 workgroup and barriers | parallel | 2 | web host (shares N1 W4), barrier rules (proof) | G2 | G4 is in the proof kernel queue |
 | N8 G6 shared middle layer of the accelerator backends | sequential | 1 | | G2 and a second backend in view | changes to `rux/gpu/ir/` go through this agent |
 | N8 G12 accelerator number types and mixed-precision `mma` | front end queue (ISA profile `minor = 2`, Tier 0 reference), then backends | 1, then one per backend | | G6; N7 V1 | other front end items |
+| N8 G13 matrix opcodes (tile and array levels) | ISA queue and front end queue | 1 | | V0 (same ISA change), G12 | other front end items; CPU lowering then goes to the x64 and aarch64 backend queues, GPU lowering into each of G7 to G11 |
 | N8 G7 to G11 SPIR-V, PTX, MSL, StableHLO, AMDGCN | parallel | one per backend | one folder per backend (`rux/gpu/<backend>/`) | G6; lanes `bf16` (N7 V4); hardware or cloud for real runs (owner approves rentals) | none between backends; middle layer through G6's owner |
 | N4 libraries (section 5 of rewrite-oss.md) | parallel inside | several per library | one hot function per agent, one repository per library | O2 scripts; N7 lanes; ggml needs N8 backends | speed runs (lock) |
 | Zig oracle port (running) | parallel with everything (adds `rux/oracle/` only) | 1 | | | none; after its merge every language change updates the oracle in the same step |
