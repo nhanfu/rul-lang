@@ -26,14 +26,15 @@ def f64val(b):
 
 rng = random.Random(141)
 VALS = [0.0, -0.0, 1.0, -1.0, 2.0, -3.5, 1e-300, 1e300, float("inf"), float("-inf"), float("nan"), 5.0, 3.0, 7.0]
+VALS += [710.0, 800.0, 1200.0, 1454.0, -800.0, -1000.0, 709.7, 0.5, 250.0]
 VALS += [rng.uniform(-10, 10) for _ in range(20)] + [math.exp(rng.uniform(-20, 20)) * rng.choice((1, -1)) for _ in range(20)]
 QUADS = [tuple(rng.choice(VALS) for _ in range(4)) for _ in range(160)]
 QUADS += [(a, b, 3.0, -2.0) for a in VALS[:12] for b in VALS[:12]]
 QUADS = [tuple(f64bits(v) for v in q) for q in QUADS]
 
 # (zig expression on a and b, the Rux name, binary?) ; complex results have a _re and _im function, scalars one
-COMPLEX_BIN = [("a.add(b)", "add"), ("a.sub(b)", "sub"), ("a.mul(b)", "mul"), ("a.div(b)", "div")]
-COMPLEX_UN = [("a.conjugate()", "conjugate"), ("a.neg()", "neg"), ("a.mulbyi()", "mulbyi"), ("a.reciprocal()", "reciprocal"),
+COMPLEX_BIN = [("a.add(b)", "add"), ("a.sub(b)", "sub"), ("a.mul(b)", "mul"), ("a.div(b)", "div"), ("cmath.pow(a, b)", "pow")]
+COMPLEX_UN = [("cmath.exp(a)", "exp"), ("cmath.sinh(a)", "sinh"), ("cmath.cosh(a)", "cosh"), ("cmath.tanh(a)", "tanh"), ("cmath.sin(a)", "sin"), ("cmath.cos(a)", "cos"), ("cmath.tan(a)", "tan"), ("a.conjugate()", "conjugate"), ("a.neg()", "neg"), ("a.mulbyi()", "mulbyi"), ("a.reciprocal()", "reciprocal"),
               ("cmath.proj(a)", "proj"), ("cmath.conj(a)", "conj"), ("cmath.log(a)", "log")]
 SCALAR_UN = [("a.magnitude()", "magnitude", "magnitude"), ("a.squaredMagnitude()", "squared_magnitude", "squaredMagnitude"),
              ("cmath.abs(a)", "abs", "abs"), ("cmath.arg(a)", "arg", "arg")]
