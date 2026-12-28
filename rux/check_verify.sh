@@ -21,6 +21,10 @@ run() { # name exit-code first-word: the program is in $W/p/main.rux
   head=$(head -n 1 "$W/out")
   if [ "$code" = "$2" ] && [ "${head%% *}" = "$3" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1"; fi
   echo "  $1: $head (exit $code)"
+  # a model that checks liveness says so after its first line
+  if [ "$1" = cancel ]; then
+    if grep -q '^LIVE PROVED' "$W/out"; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: liveness"; fi
+  fi
 }
 project "$W/p"
 for m in chan_futex cancel; do
@@ -66,5 +70,54 @@ count 100 'if x < 5 {
       let n = verify::emit(0)
     }'
 run "deadlock" 2 VIOLATED
+# liveness (V2): a counter 0 -> 1 -> 2 by action 0, and a bit that action 1 flips for ever. From the start, the
+# counter reaches 2 only when action 0 is fair.
+live() { # fair-mask
+  cat > "$W/p/main.rux" <<EOM
+cap STDIO
+
+use verify
+
+entry fn main() -> i64 {
+  verify::start(2, 100)
+  verify::set(0, 0)
+  verify::set(1, 0)
+  verify::init()
+  verify::fair($1)
+  while verify::take() == 1 @bound(100) {
+    let x = verify::get(0)
+    var bits = 0
+    if x == 0 {
+      bits = 1
+    }
+    if x == 2 {
+      bits = 2
+    }
+    verify::label(bits)
+    if x < 2 {
+      verify::begin()
+      verify::set(0, x + 1)
+      let a = verify::emit(0)
+    }
+    verify::begin()
+    verify::set(1, 1 - verify::get(1))
+    let b = verify::emit(1)
+    verify::close(0)
+  }
+  let r = verify::report()
+  sys_exit(verify::live())
+  return 0
+}
+EOM
+  if ! (cd "$W/p" && "$B/rulc" main.rux "$W/m") > /dev/null 2> "$W/err"; then
+    echo "FAIL live: not built: $(head -n 3 "$W/err")"; fail=$((fail+1)); return
+  fi
+  timeout 120 "$W/m" > "$W/out"; code=$?
+  if [ "$code" = "$2" ] && grep -q "$3" "$W/out"; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL live fair=$1"; fi
+  echo "  liveness, fair $1: $(grep LIVE "$W/out") (exit $code)"
+}
+live 1 0 "LIVE PROVED"
+live 0 2 "VIOLATED LIVE"
+live 2 2 "VIOLATED LIVE"
 echo "verify: pass=$pass fail=$fail"
 [ $fail -eq 0 ]

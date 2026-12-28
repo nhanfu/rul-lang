@@ -13,6 +13,13 @@ most 262144 states.
 
 The first line is the answer, the number of states and the number of transitions.
 
+## Liveness
+
+`verify::label` marks the states where P and Q hold, `verify::fair` names the weakly fair actions, and after a `PROVED`
+report `verify::live()` checks "after P, eventually Q": it looks, with Tarjan's components, for a fair loop that is
+reached from P and never meets Q. It keeps at most 1048576 transitions; with more the answer is `BOUNDED`. `models/cancel.rux`
+checks that a started cancel is followed by the join.
+
 ## Models of the runtime
 
 | Model | Protocol | Result |
@@ -32,4 +39,4 @@ the thread out of `nwait` when it wakes and the progress word has not moved.
 
 ## Not done
 
-Liveness and fairness (V2), symmetry reduction, linearizability, replaying the real runtime against a model.
+Strong fairness, liveness of the channel model, symmetry reduction, linearizability, replaying the real runtime against a model.
