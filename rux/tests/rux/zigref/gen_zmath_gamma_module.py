@@ -1,7 +1,33 @@
 # Writes rux/zmath_gamma.rux from the Zig 0.14 gamma.zig constants (the series is unrolled in the same operation order).
-# Run after changing the constants: python3 rux/tests/rux/zigref/gen_zmath_gamma_module.py (reads the JSON from scratch; see the comment in the Rux module).
-import json
-K=json.load(open('/tmp/claude-1000/s/215139395683/scratchpad/sn/gamma_consts.json'))
+# Reads the constants from /usr/lib/zig0.14/lib/std/math/gamma.zig. Run: python3 rux/tests/rux/zigref/gen_zmath_gamma_module.py
+import struct
+from pathlib import Path
+
+ZIG = Path("/usr/lib/zig0.14/lib/std/math/gamma.zig")
+OUT = Path(__file__).resolve().parents[3] / "zmath_gamma.rux"
+
+
+def h(v):
+    return "0x%016X" % struct.unpack("<Q", struct.pack("<d", v))[0]
+
+
+def consts():
+    src = ZIG.read_text()
+
+    def arr(name):
+        i = src.index(name)
+        j = src.index("};", i)
+        body = src[src.index("{", i) + 1:j]
+        return [l.split("//")[0].strip().rstrip(",") for l in body.split("\n") if l.split("//")[0].strip().rstrip(",")]
+
+    num = [h(float(x)) for x in arr("const numerator")]
+    den = [h(float(x)) for x in arr("const denominator")]
+    tab = [h(float("inf")) if "inf" in x else h(float(x)) for x in arr("const integer_result_table")]
+    lanczos = 6.024680040776729583740234375
+    return {"NUM": num, "DEN": den, "TAB": tab, "LANC": h(lanczos), "LMH": h(lanczos - 0.5), "PI": h(3.141592653589793)}
+
+
+K = consts()
 N=K['NUM']; D=K['DEN']; T=K['TAB']
 def horner():  # a < 8: num = num*a + N[i] from the top index
     L=[f"  num = {N[12]}", f"  den = {D[12]}"]
@@ -124,5 +150,5 @@ def tree_fn():
 text=head+"\n".join(tree_fn())+"\n"+"\n".join(series)+sinpi
 for k,v in {'@PI@':K['PI'],'@LANC@':K['LANC'],'@LMH@':K['LMH']}.items():
     text=text.replace(k,v)
-open('rux/zmath_gamma.rux','w').write(text)
+OUT.write_text(text)
 print('lines', text.count('\n'))
