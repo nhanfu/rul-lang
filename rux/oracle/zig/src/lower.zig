@@ -160,7 +160,7 @@ pub const PoolRef = struct { g: usize, targ: i64, base: Op, region: bool };
 
 /// a call of a generic function with its type argument (D-D24): `who` is the caller (a generic one, when the type
 /// argument is its own T), -1 a call with a record, -2 a call with u8, -3 a mark: the callee makes T from an i64
-pub const GnEdge = struct { who: i64, callee: usize, pos: Pos };
+pub const GnEdge = struct { who: i64, callee: usize, pos: Pos, name: []const u8 = "", file: []const u8 = "" };
 
 pub const FnInfo = struct {
     name: []const u8,
@@ -298,6 +298,8 @@ pub const Lower = struct {
     /// the descriptor parameter of the function being lowered, and the type argument of the last generic call
     f_desc: []const u8 = "",
     gn_ta: i64 = -1,
+    /// the name of the generic call being lowered, as written
+    gn_name: []const u8 = "",
 
     regions: std.ArrayList(Region) = .empty,
     region_lines: std.ArrayList([]const u8) = .empty,
@@ -2032,6 +2034,18 @@ pub const Lower = struct {
         return self.node(dest, ty, "End {s}{s}", .{ lane, bv.text });
     }
 
+    /// the text of the token of an argument, as the program wrote it
+    fn argText(e: *const ast.Expr) []const u8 {
+        return switch (e.data) {
+            .int, .float => |t| t,
+            .name => |t| origName(t),
+            .call => written(e),
+            .binary => |b| b.op,
+            .index => |ix| origName(ix.base),
+            else => "",
+        };
+    }
+
     fn exprText(e: *const ast.Expr) []const u8 {
         return switch (e.data) {
             .int, .float, .name => |t| t,
@@ -2093,8 +2107,9 @@ pub const Lower = struct {
                 continue;
             }
             if (i < dps.len and dps[i].gs != null) {
-                const pr = (if (a.data == .name) self.poolRef(a.data.name) else null) orelse return self.failD(a.pos, "this argument is not a region of the generic struct that the function takes:", exprText(a));
-                if (!std.mem.eql(u8, self.gstructs.items[pr.g].name, dps[i].gs.?) or (self.gnTarg(dps[i].gs_arg) orelse -1) != pr.targ) try self.softD(e.pos, "an argument has the wrong type in a call to", fi.name);
+                const pr = (if (a.data == .name) self.poolRef(a.data.name) else null) orelse return self.failD(a.pos, "this argument is not a region of the generic struct that the function takes:", argText(a));
+                if (pr.g != (self.gsIndex(dps[i].gs.?) orelse pr.g)) return self.failD(a.pos, "this argument is not a region of the generic struct that the function takes:", argText(a));
+                if ((self.gnTarg(dps[i].gs_arg) orelse -1) != pr.targ) try self.softD(a.pos, "an argument has the wrong type in a call to", argText(a));
                 if (na > 0) try txt.appendSlice(self.alloc, ", ");
                 na += 1;
                 try txt.appendSlice(self.alloc, pr.base.text);
@@ -2102,7 +2117,14 @@ pub const Lower = struct {
             }
             if (a.data == .name and self.findRegion(a.data.name) != null and self.lookup(a.data.name) == null) return self.fail(a.pos, "a region cannot be passed to a function");
             const x = try self.expr(a, .none);
-            if (i < dps.len and x.ty != fromAst(dps[i].ty)) return self.failD(e.pos, "an argument has the wrong type in a call to", fi.name);
+            if (i < dps.len and x.ty != fromAst(dps[i].ty)) {
+                var gsig = false;
+                for (dps) |dp| if (dp.gs != null) {
+                    gsig = true;
+                };
+                if (gsig) return self.failD(a.pos, "an argument has the wrong type in a call to", argText(a));
+                return self.failD(e.pos, "an argument has the wrong type in a call to", written(e));
+            }
             if (na > 0) try txt.appendSlice(self.alloc, ", ");
             na += 1;
             try txt.appendSlice(self.alloc, x.text);
@@ -3608,7 +3630,7 @@ pub const Lower = struct {
         if (i.ty != .i64) return self.fail(idx.pos, "an index must be i64");
         if (i.lit) |v| {
             if (v >= 0 and v < len) return i;
-            if (idx.data == .int) return self.fail(idx.pos, try self.fmt("index {d} is past the end of the array `{s}` (length {d})", .{ v, what, len }));
+            if (idx.data == .int) return self.fail(idx.pos, try self.fmt("index {d} is past the end of the array `{s}` (length {d})", .{ v, origName(what), len }));
         }
         if (!self.opts.proved) {
             const c = try self.node(.none, .bool, "CmpLtU {s} {d}", .{ i.text, len });
@@ -3687,7 +3709,7 @@ pub const Lower = struct {
     fn gsRead(self: *Lower, pr: PoolRef, path: []const u8, pos: Pos, idx: ?*const ast.Expr, fld: ?[]const u8, fpos: Pos, dest: Dest) Error!Op {
         const d = std.mem.indexOfScalar(u8, path, '.').?;
         const fname = path[d + 1 ..];
-        const f = self.gsField(pr.g, fname) orelse return self.failD(pos, "no such field in the generic struct:", path);
+        const f = self.gsField(pr.g, fname) orelse return self.failD(pos, "no such field in the generic struct:", origName(path));
         const slot = self.gsSlot();
         if (idx == null) {
             if (f.kind == 1 or f.kind == 2) return self.failD(pos, "this field is an array, index it:", path);
@@ -3769,7 +3791,7 @@ pub const Lower = struct {
     fn gsWrite(self: *Lower, pr: PoolRef, path: []const u8, pos: Pos, idx: ?*const ast.Expr, fld: ?[]const u8, fpos: Pos, compound: bool, bop: []const u8, lhs: *const ast.Expr, rhs: *const ast.Expr, op_pos: Pos) Error!void {
         const d = std.mem.indexOfScalar(u8, path, '.').?;
         const fname = path[d + 1 ..];
-        const f = self.gsField(pr.g, fname) orelse return self.failD(pos, "no such field in the generic struct:", path);
+        const f = self.gsField(pr.g, fname) orelse return self.failD(pos, "no such field in the generic struct:", origName(path));
         const slot = self.gsSlot();
         if (f.kind == 2) {
             if (idx == null) return self.failD(pos, "this field is an array, index it:", path);
@@ -4010,7 +4032,10 @@ pub const Lower = struct {
                 more = true;
             };
         }
-        for (self.gn_edges.items) |ed| if (ed.who == -1 and self.gn_v[ed.callee]) return self.failD(ed.pos, "this function reads or writes values of its type parameter, so it takes i64 or u8, not a record:", self.fns.items[ed.callee].name);
+        for (self.gn_edges.items) |ed| if (ed.who == -1 and self.gn_v[ed.callee]) {
+            self.diag.* = .{ .line = ed.pos.line, .col = ed.pos.col, .msg = "this function reads or writes values of its type parameter, so it takes i64 or u8, not a record:", .detail = ed.name, .file = ed.file };
+            return error.Syntax;
+        };
     }
 
     fn gnMarked(self: *Lower, who: i64, callee: usize) bool {
@@ -4020,7 +4045,7 @@ pub const Lower = struct {
 
     fn gnMark(self: *Lower, who: i64, callee: usize, at: Pos) Error!void {
         if (self.gnMarked(who, callee)) return;
-        try self.gn_edges.append(self.alloc, .{ .who = who, .callee = callee, .pos = at });
+        try self.gn_edges.append(self.alloc, .{ .who = who, .callee = callee, .pos = at, .name = self.gn_name, .file = self.curFile() });
     }
 
     /// D-D28: `T(x)` of a value that may not fit in a byte, in a function that a call with u8 reaches
@@ -4037,7 +4062,10 @@ pub const Lower = struct {
                 }
             }
         }
-        for (self.gn_edges.items) |ed| if (ed.who == -2 and self.gnMarked(-3, ed.callee)) return self.failD(ed.pos, "`T(x)` keeps only the low 8 bits when T = u8, write `truncate_t(x)` to ask for that:", self.fns.items[ed.callee].name);
+        for (self.gn_edges.items) |ed| if (ed.who == -2 and self.gnMarked(-3, ed.callee)) {
+            self.diag.* = .{ .line = ed.pos.line, .col = ed.pos.col, .msg = "`T(x)` keeps only the low 8 bits when T = u8, write `truncate_t(x)` to ask for that:", .detail = ed.name, .file = ed.file };
+            return error.Syntax;
+        };
     }
 
     /// the descriptor of a type argument: the offset of its descriptor, or the descriptor parameter for T
@@ -4090,7 +4118,9 @@ pub const Lower = struct {
     /// a u8 argument widened and a u8 result cast back
     fn genCall(self: *Lower, e: *const ast.Expr, fi: *const FnInfo, args: []*ast.Expr, dest: Dest) Error!Op {
         const d = fi.decl;
-        if (args.len != d.params.len) return self.failD(e.pos, "wrong number of arguments for", fi.name);
+        const wn = written(e);
+        self.gn_name = wn;
+        if (args.len != d.params.len) return self.failD(e.pos, "wrong number of arguments for", wn);
         try self.calls.append(self.alloc, .{ self.f.?.idx, fi.idx });
         var ops: std.ArrayList(Op) = .empty;
         var prs: std.ArrayList(?PoolRef) = .empty;
@@ -4107,18 +4137,18 @@ pub const Lower = struct {
         for (d.params, 0..) |p, i| {
             const g = ops.items[i].ty;
             if (p.gs) |gn| {
-                const pr = prs.items[i] orelse return self.failD(args[i].pos, "this argument is not a region of the generic struct that the function takes:", exprText(args[i]));
-                if (!std.mem.eql(u8, self.gstructs.items[pr.g].name, gn)) return self.failD(args[i].pos, "this argument is not a region of the generic struct that the function takes:", exprText(args[i]));
+                const pr = prs.items[i] orelse return self.failD(args[i].pos, "this argument is not a region of the generic struct that the function takes:", argText(args[i]));
+                if (!std.mem.eql(u8, self.gstructs.items[pr.g].name, self.gstructs.items[self.gsIndex(gn) orelse pr.g].name)) return self.failD(args[i].pos, "this argument is not a region of the generic struct that the function takes:", argText(args[i]));
                 if (std.mem.eql(u8, p.gs_arg, d.tparam.?)) {
-                    if (targ >= 0 and targ != pr.targ) return self.failD(args[i].pos, "the arguments give two different types for the type parameter:", exprText(args[i]));
+                    if (targ >= 0 and targ != pr.targ) return self.failD(args[i].pos, "the arguments give two different types for the type parameter:", argText(args[i]));
                     targ = pr.targ;
                 } else {
                     const want = self.gnTarg(p.gs_arg) orelse -1;
-                    if (want != pr.targ) try self.softD(e.pos, "an argument has the wrong type in a call to", fi.name);
+                    if (want != pr.targ) try self.softD(args[i].pos, "an argument has the wrong type in a call to", argText(args[i]));
                 }
                 continue;
             }
-            if (prs.items[i] != null) return self.failD(args[i].pos, "a value of a type parameter is i64 or u8:", exprText(args[i]));
+            if (prs.items[i] != null) return self.failD(args[i].pos, "a value of a type parameter is i64 or u8:", argText(args[i]));
             if (p.ty == .t) {
                 var got: i64 = undefined;
                 if (g == .t) {
@@ -4128,23 +4158,23 @@ pub const Lower = struct {
                 } else if (g == .u8) {
                     ops.items[i] = try self.node(.none, .i64, "Cast {s}", .{ops.items[i].text});
                     got = 1;
-                } else return self.failD(args[i].pos, "a value of a type parameter is i64 or u8:", exprText(args[i]));
-                if (targ >= 0 and targ != got) return self.failD(args[i].pos, "the arguments give two different types for the type parameter:", tyName(toAst(g) orelse .i64));
+                } else return self.failD(args[i].pos, "a value of a type parameter is i64 or u8:", argText(args[i]));
+                if (targ >= 0 and targ != got) return self.failD(args[i].pos, "the arguments give two different types for the type parameter:", argText(args[i]));
                 targ = got;
-            } else if (g != fromAst(p.ty)) try self.softD(e.pos, "an argument has the wrong type in a call to", fi.name);
+            } else if (g != fromAst(p.ty)) try self.softD(args[i].pos, "an argument has the wrong type in a call to", argText(args[i]));
         }
         if (d.tbound) |b| {
             const k = self.traitIndex(b).?;
             if (targ == 63) {
                 const cb = self.f.?.decl.tbound;
-                if (cb == null or !std.mem.eql(u8, cb.?, b)) return self.failD(e.pos, "the type parameter of the caller has no such bound, it is needed by:", fi.name);
-            } else if (!(targ < 2 and self.traits.items[k].impl_pos[@intCast(targ)] != null)) return self.failD(e.pos, "the type of this call has no impl of a trait that bounds the type parameter of:", fi.name);
+                if (cb == null or !std.mem.eql(u8, cb.?, b)) return self.failD(e.pos, "the type parameter of the caller has no such bound, it is needed by:", wn);
+            } else if (!(targ < 2 and self.traits.items[k].impl_pos[@intCast(targ)] != null)) return self.failD(e.pos, "the type of this call has no impl of a trait that bounds the type parameter of:", wn);
         }
         if (targ == 63) {
-            try self.gn_edges.append(self.alloc, .{ .who = @intCast(self.f.?.idx), .callee = fi.idx, .pos = e.pos });
+            try self.gn_edges.append(self.alloc, .{ .who = @intCast(self.f.?.idx), .callee = fi.idx, .pos = e.pos, .name = wn, .file = self.curFile() });
         } else if (targ == 1) {
             try self.gnMark(-2, fi.idx, e.pos);
-        } else if (targ >= 2) try self.gn_edges.append(self.alloc, .{ .who = -1, .callee = fi.idx, .pos = e.pos });
+        } else if (targ >= 2) try self.gn_edges.append(self.alloc, .{ .who = -1, .callee = fi.idx, .pos = e.pos, .name = wn, .file = self.curFile() });
         try ops.append(self.alloc, try self.gnDesc(targ));
         var txt: std.ArrayList(u8) = .empty;
         for (ops.items, 0..) |o, i| {
