@@ -133,7 +133,7 @@ fn simpleText(e: *const ast.Expr) []const u8 {
     };
 }
 
-pub const Chan = struct { name: []const u8, idx: usize, cap: []const u8, region_ty: ?ast.Ty, max: []const u8, pos: Pos = .{ .line = 0, .col = 0 }, open: bool = false, sent: bool = false, recvd: bool = false };
+pub const Chan = struct { name: []const u8, idx: usize, cap: []const u8, region_ty: ?ast.Ty, max: []const u8, pos: Pos = .{ .line = 0, .col = 0 }, open: bool = false, sent: bool = false, recvd: bool = false, worker: ?usize = null, used: bool = false };
 pub const Extern = struct { name: []const u8, idx: usize, lib: []const u8, params: []const []const u8, ret: ast.Ty, worker_safe: bool };
 
 pub const FnTable = struct { name: []const u8, idx: usize, members: []const []const u8, pos: []Pos, ids: []usize };
@@ -246,6 +246,10 @@ pub const Lower = struct {
     warn_line: ?[]const u8 = null,
     /// a future may be read here (the argument of io_await, io_cancel or io_status)
     fut_ok: bool = false,
+    /// the io_protect depth of the worker being lowered, and the last io_protect or io_unprotect
+    prot: usize = 0,
+    prot_pos: Pos = .{ .line = 0, .col = 0 },
+    prot_name: []const u8 = "",
     /// the worker of the last io_async or io_concurrent (its future remembers it)
     io_fn: ?usize = null,
     /// the kind of the Io of the last io_blocking/io_threaded/io_evented (1, 7, 12 as rux numbers them)
@@ -606,6 +610,7 @@ pub const Lower = struct {
     // ---------------------------------------------------------------- function state
 
     fn resetFn(self: *Lower) void {
+        self.prot = 0;
         self.f_moved = 0;
         self.f_rmv = 0;
         self.f_unreach = false;
@@ -1695,6 +1700,7 @@ pub const Lower = struct {
             const fi = self.fn_index.get(args[0].data.name) orelse return self.failD(args[0].pos, "unknown function", args[0].data.name);
             const f = &self.fns.items[fi];
             if (f.decl.kind != .worker) try self.softD(args[0].pos, "spawn needs a `worker fn`:", f.name);
+            if (self.hiddenSlot(fi) != null) try self.softD(args[0].pos, "a worker that reads cancellation can be started only by io_async or io_concurrent:", args[0].data.name);
             var b: []const u8 = "none";
             if (args.len == 2) b = (try self.matArg(args[1])).text;
             return try self.node(dest, .i64, "TaskSpawn i64x1 a={d} b={s} c=none", .{ f.id, b });
@@ -2185,9 +2191,11 @@ pub const Lower = struct {
 
     fn lowerBlock(self: *Lower, list: []const ast.Stmt) Error!void {
         const mark = self.f_next_slot;
+        const pr0 = self.prot;
         try self.pushScope();
         for (list) |*s| try self.stmt(s);
         if (!self.f_unreach) try self.recHeal();
+        if (self.prot != pr0) try self.softD(self.prot_pos, "io_protect and io_unprotect must pair within one block:", self.prot_name);
         try self.srCheck(self.f_scopes.items.len - 1, "a SysResult is neither matched nor returned before its scope ends:");
         try self.futCheck(self.f_scopes.items.len - 1, false);
         self.popScope(mark);
@@ -2682,6 +2690,7 @@ pub const Lower = struct {
         if (self.leased.items.len > 0) try self.softD(s.pos, "cannot leave a lease block with", "return");
         const rt = fromAst(f.ret);
         const kw: []const u8 = if (is_last) "End" else "Return";
+        if (self.prot > 0) try self.softD(self.prot_pos, "io_protect is not ended before this return:", self.prot_name);
         if (self.anyNotOwned() and f.decl.effects == null and !f.decl.effects_none) try self.soft(s.pos, "a region is dropped or moved when the function returns");
         defer self.f_unreach = true;
         if (f.decl.ret_rec != null) {
@@ -2783,6 +2792,7 @@ pub const Lower = struct {
         if (!ended) {
             try self.srCheckAll("a SysResult is neither matched nor returned before its scope ends:");
             for (0..self.f_scopes.items.len) |i| try self.futCheck(i, false);
+            if (self.prot > 0) try self.softD(self.prot_pos, "io_protect is not ended before the end of the worker fn:", self.prot_name);
             if (self.diverges(d.body)) {
                 if (d.ret != .void and (d.ret == .i64 or d.ret.sizedInt())) {
                     try self.emitLine("End {s} 0", .{std.mem.trimEnd(u8, laneOpt(fromAst(d.ret)), " ")});
@@ -3101,6 +3111,11 @@ pub const Lower = struct {
             if (dest != .label) try self.softD(e.pos, "a future must be bound by let:", name);
             if (args.len > 3) try self.softD(e.pos, "io_async and io_concurrent take at most one argument in v1:", name);
             try self.ioNoRegion(args[2..]);
+            if (self.hiddenSlot(fi.idx)) |hs| {
+                if (self.chans.items[hs].used) try self.softD(args[1].pos, "a worker fn that reads cancellation can be the function of one io_async or io_concurrent only:", args[1].data.name);
+                self.chans.items[hs].used = true;
+                try self.emitLine("_ = ChanTryRecv i64x1 a={d} b=0", .{hs});
+            }
             self.io_fn = fi.idx;
             var o = try self.ioTask(e, name, io, fi, args[2..], async_, dest);
             o.ty = if (async_) .future else .cfuture;
@@ -3137,6 +3152,10 @@ pub const Lower = struct {
                 const z = try self.node(.none, .i64, "ConstI64 0", .{});
                 try self.emitLine("Else {s}", .{z.text});
             } else try self.emitLine("Else {s}", .{f.text});
+            if (eq(u8, name, "io_cancel")) if (b.fut.?.worker) |w| if (self.hiddenSlot(w)) |cs| {
+                const one = try self.node(.none, .i64, "ConstI64 1", .{});
+                try self.emitLine("_ = ChanTrySend i64x1 a={d} b={s}", .{ cs, one.text });
+            };
             const j = try self.node(.none, .i64, "TaskJoin i64x1 a={s} b=0", .{f.text});
             return try self.node(dest, .i64, "End {s}", .{j.text});
         }
@@ -3194,6 +3213,52 @@ pub const Lower = struct {
             _ = try self.concCall(e, "recv", args[1..2], .none);
             return try self.concCall(e, "recv_val", args[1..2], dest);
         }
+        if (eq(u8, name, "io_cancelled") or eq(u8, name, "io_recancel") or eq(u8, name, "io_protect") or eq(u8, name, "io_unprotect")) {
+            if (args.len != 0) {
+                try self.softD(e.pos, "wrong number of arguments for", name);
+                return self.ioBad();
+            }
+            const cf = self.f.?;
+            if (cf.decl.kind != .worker) {
+                try self.softD(e.pos, "a cancellation builtin is valid only in a worker fn:", name);
+                return self.ioBad();
+            }
+            if (eq(u8, name, "io_protect")) {
+                self.prot += 1;
+                self.prot_pos = e.pos;
+                self.prot_name = name;
+                return try self.node(dest, .i64, "ConstI64 0", .{});
+            }
+            if (eq(u8, name, "io_unprotect")) {
+                if (self.prot == 0) {
+                    try self.softD(e.pos, "io_unprotect without a matching io_protect:", name);
+                    return self.ioBad();
+                }
+                self.prot -= 1;
+                self.prot_pos = e.pos;
+                self.prot_name = name;
+                return try self.node(dest, .i64, "ConstI64 0", .{});
+            }
+            const ch = self.hiddenSlot(cf.idx) orelse {
+                try self.softD(e.pos, "a cancellation builtin is valid only in a worker fn:", name);
+                return self.ioBad();
+            };
+            try self.needTask(e, name, false);
+            if (eq(u8, name, "io_recancel")) {
+                const one = try self.node(.none, .i64, "ConstI64 1", .{});
+                try self.emitLine("_ = ChanTrySend i64x1 a={d} b={s}", .{ ch, one.text });
+                return try self.node(dest, .i64, "ConstI64 0", .{});
+            }
+            if (self.prot > 0) return try self.node(dest, .i64, "ConstI64 0", .{});
+            const t = try self.node(.none, .i64, "ChanTryRecv i64x1 a={d} b=0", .{ch});
+            const o = try self.node(.none, .i64, "ConstI64 1", .{});
+            const c = try self.node(.none, .bool, "CmpEq {s} {s}", .{ t.text, o.text });
+            try self.ioIfHead(c);
+            const one = try self.node(.none, .i64, "ConstI64 1", .{});
+            try self.emitLine("Else {s}", .{one.text});
+            const z = try self.node(.none, .i64, "ConstI64 0", .{});
+            return try self.node(dest, .i64, "End {s}", .{z.text});
+        }
         if (eq(u8, name, "io_group")) {
             if (args.len != 1) {
                 try self.softD(e.pos, "io_group takes one argument, the io:", name);
@@ -3220,6 +3285,7 @@ pub const Lower = struct {
                 return self.ioBad();
             }
             const fi = try self.ioWorker(args[2], true) orelse return self.ioBad();
+            if (self.hiddenSlot(fi.idx) != null) try self.softD(args[2].pos, "a worker that reads cancellation cannot be started by group_async:", args[2].data.name);
             try self.ioNoRegion(args[3..]);
             if (g.fut.?.tasks.items.len >= 8) {
                 try self.softD(e.pos, "a group takes at most 8 tasks in v1:", name);
@@ -3251,6 +3317,40 @@ pub const Lower = struct {
             return try self.node(dest, .i64, "ConstI64 0", .{});
         }
         return null;
+    }
+
+    /// the hidden cancel channel of worker f (D-L5), if its body reads cancellation
+    fn hiddenSlot(self: *Lower, f: usize) ?usize {
+        for (self.chans.items, 0..) |c, i| if (c.worker != null and c.worker.? == f) return i;
+        return null;
+    }
+
+    fn hasCancel(e: *const ast.Expr) bool {
+        var calls: std.ArrayList(*const ast.Expr) = .empty;
+        callsIn(e, &calls, std.heap.page_allocator) catch return false;
+        defer calls.deinit(std.heap.page_allocator);
+        for (calls.items) |c| {
+            const n = c.data.call.name;
+            if (std.mem.eql(u8, n, "io_cancelled") or std.mem.eql(u8, n, "io_recancel") or std.mem.eql(u8, n, "io_protect") or std.mem.eql(u8, n, "io_unprotect")) return true;
+        }
+        return false;
+    }
+
+    const CancelCtx = struct { found: *bool };
+    fn cancelExpr(ctx: CancelCtx, e: *const ast.Expr) Error!void {
+        if (hasCancel(e)) ctx.found.* = true;
+    }
+
+    /// a worker fn whose body names a cancellation builtin gets a hidden cancel channel (cap 1)
+    fn cancelSetup(self: *Lower) Error!void {
+        for (self.fns.items, 0..) |fi, f| {
+            if (fi.imported or fi.decl.kind != .worker) continue;
+            var found = false;
+            try eachExpr(fi.decl.body, CancelCtx{ .found = &found }, cancelExpr);
+            if (!found) continue;
+            if (self.chans.items.len >= 16) return self.fail(fi.decl.name_pos, "too many channels (16 at most)");
+            try self.chans.append(self.alloc, .{ .name = "", .idx = self.chans.items.len, .cap = "1", .region_ty = null, .max = "", .worker = f, .open = true });
+        }
     }
 
     /// a scalar channel named by x
@@ -4625,6 +4725,7 @@ pub const Lower = struct {
         try self.rpMarks();
         try self.recSetup();
         try self.rpScanAll();
+        try self.cancelSetup();
         for (self.chans.items) |_| _ = self.newProofLabel();
         for (self.regions.items) |r| {
             const lab = self.newProofLabel();
