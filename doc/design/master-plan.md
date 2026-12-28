@@ -33,6 +33,11 @@ One row can have two status words when its parts differ; the row then names the 
 | Cost of data-dependent exits (T6) | `doc/design/cost-coverage.md`, "Lower bounds and sorting", item T6; section 1.1 of this document | NOT STARTED; its own item (decided by the user) | write its plan document |
 | Crash-proof plan: prove the absence of the crashes that the program controls (division by zero, index, region size, call depth), and report the others (I/O, OS memory, power loss) with a clear exit code | `doc/design/crash-proof-plan.md` | IN PROGRESS: P0 done (`rux/tests/crash`, built through `rulc`); P1 done for code 72, `!=` guards and requires, code 74 and code 73 (`i64_sat`) (rux-proof.md D-P103 to D-P106); P3 done for Linux x86_64 executables (a stderr line for every trap); P3b Q1 (R7', errno names) and Q2 (`res_read`, `res_write`, `res_close`, `res_stat`, `res_fstat`) done (error-handling.md section 11) | decide 78 and `@bound` (a wrong bound still traps 70), P2 (`mem <N>`); then P3 for the other backends, P3b Q3 and on, P4 table |
 | Memory allocator, the other plan | `doc/design/rux-allocator.md`, in the version on branch rux-allocator-zig017 (1 commit, aea395d3) | DECIDED by the user (U4, option b): kept unmerged as a reference. The `rux-allocator.md` of develop is a different plan: its phases 1 and 2 are DONE (3d84559e, fc2733ec), its phase 3 is not | take what is useful when phase 3 is planned, then drop the branch |
+| N1. Intro site for Rux (GitHub Pages), with the wasm backend fixes it needs | `doc/design/rux-site.md` | PLANNED (2026-12-28). Found: the wasm backend refuses the image of `rux.rux` (SysStat, 0x76) and writes an invalid module for `asm.rux` and `vfy.rux` (wrong code section size) | decisions D-S1, D-S2; then W1, W4, P1 (section 8) |
+| N2. Skill `rux-anything`: port a codebase to Rux piece by piece, with a gate at each step | `doc/design/rux-anything.md` | PLANNED (2026-12-28) | decisions D-A1, D-A2 (buffer parameters for `@c_export`); then B1 |
+| N3. Compiler: speed, quality of generated code, no-crash proof of the compiler itself | `doc/design/compiler-perf-safety.md` | PLANNED (2026-12-28). Measured: front end 24.6 s on `rux.rux` (asm 0.55, vfy 0.22, x64 0.77); `x64` has no register allocation; `rulc` without `--allow-unverified` refuses `asm.rux` and `vfy.rux` | decision D-C1; then A1 to A6 and B1, B2 |
+| N4. Rewrite open-source projects (pilot zlib, then sqlite) with rux-anything, several agents on the owner's Linux machine | `doc/design/rewrite-oss.md` | PLANNED (2026-12-28). No agent started | after N2 B2 and N3 C2; decisions D-O1 to D-O5 |
+| N5. Allocation errors as values, and `try` as in Zig (error propagation, no exceptions) | `doc/design/error-handling.md`, section 12 (phase Q9); `rux-allocator.md` D-A13 | PLANNED (2026-12-28). Found: `bytes::push` drops a byte without a word when the buffer is full; 24 of 56 `arena::push`/`copy` calls drop the result | decisions E10 to E15; then Q9a (`try`), Q9b (arena) |
 
 ## 1.4 Order of the open work
 
@@ -227,7 +232,7 @@ Items in the other documents are not repeated here; this file only points to the
 After the fix report of the master plan review:
 
 - The existing packages (`packages/http`, `tls`, `sqlite`, `ws_frame`) stay as linked units. Conversion waits for the phase 2 and 3 design (package-config.md, section 0). Recommended by the assistant and accepted.
-- The growth of `rux/rux.rux` from the package phase 1 (about 1,225 lines, now 36,137) is accepted for now. A refactor plan for the compiler is to be made later, and run last, after the other work in this document.
+- The growth of `rux/rux.rux` from the package phase 1 (about 1,225 lines, now 36,137) is accepted for now. A refactor plan for the compiler is to be made later, and run last, after the other work in this document. The plan now exists (2026-12-28, item N3, `compiler-perf-safety.md`); its decision D-C1 asks whether its measuring and proof parts may come first.
 
 ## 7. Open issues from the code review of 9e8c2df8
 
@@ -246,3 +251,30 @@ The findings as reported:
 - C3 (nit): a path that is a symbolic link may point outside the project (`package-config.md` states this as a known limit).
 - C4 (nit): a dangling `rux.toml` symbolic link is treated as no manifest; the spec says a manifest is never ignored silently.
 - C5 (nit): the editor words file does not check the table of capability words (`K_PK_CAPS` and the other `K_PK` tables) against the capability group.
+
+## 8. New items N1 to N5 (2026-12-28)
+
+Asked by the owner on 2026-12-28. Planning only: each item has its own document; nothing is built. Measured on `develop` at `2b9af35` in a Linux container (4 CPUs, node 22, no `perf`).
+
+### 8.1 Suggested order
+
+1. **N3 A (measure) and N3 B1, B2 (count the unproved obligations of every compiler tool).** They change no generated code, and N1, N2 and N4 all need their numbers. This moves part of the "compiler refactor" that section 6 put last; decision D-C1.
+2. **N5 Q9a and Q9b (`try`, arena results).** Small and local to `rux` and `stdlib/rux/arena.rux`; it finishes E9 and the gap of D-A13 (a full arena that nobody checks). Q9c (`bytes`, 804 calls) after Q9b, with `rul rewrite`.
+3. **N1 W1, W2, W4 (wasm: large modules, SysStat, browser host), then N1 P1 (site skeleton with demos built ahead of time).** Publishing (N1 P4) waits for the owner's yes, as every public post does.
+4. **N2 B1, then B2 (buffer parameters for `@c_export`, a language change), then B3 (pilot on zlib).**
+5. **N3 C1 (front end hot spots), C2 (register allocation in `x64`).**
+6. **N4 O1 to O5 (zlib pilot with one agent, then sqlite with several agents).** After N3 C2, because before it the numbers mostly show the missing register allocation.
+
+Existing items keep their place: the decision on code 78 and `@bound` (crash-proof plan), P2 (`mem <N>`), the package phases 2 and 3. N5 does not depend on them. N3 B3 overlaps with crash-proof P4 (the table of what is proved) and should be done together.
+
+### 8.2 Decisions for the owner
+
+| Nr | Question | Recommendation | Document |
+|---|---|---|---|
+| D-C1 | Do the measuring (N3 A) and the compiler's own proof (N3 B) now, before the rest of the refactor? | yes; the speed work (N3 C) after the items now open | compiler-perf-safety.md, 7 |
+| D-S1 | Where the site lives | GitHub Pages of `nhanfu/rul-lang` first; `rul-lang.org` keeps the old Rul page until the new one is ready | rux-site.md, 6 |
+| D-S2 | Playground in the browser | first version: demos built ahead of time (as blood-lang.org); compile in the browser after W7 | rux-site.md, 6 |
+| D-A1, D-A2 | First source language of rux-anything; buffer parameters for `@c_export` | C; yes, add buffer parameters (sqlite cannot be ported one function at a time without them) | rux-anything.md, 6 |
+| E10 to E15 | `try` syntax, error codes or error sets, one result type, `errdefer`, proved-fit forms, `try` in `main` | `try f(..)`; negative codes, the possible errors stated as an `ensures`; reuse `SysResult`; no `errdefer` yet (a live linear value at a `try` is refused); add `push_fit` forms; no `try` in `main` | error-handling.md, 12.4 |
+| D-C2 to D-C5 | golden bytes of `x64` change with register allocation; threshold for "optimized"; machine for numbers; an input too large for the compiler | accept, gates compare behaviour plus fuzz between Tier 0 and native; 1.5x C at the median, 2x per opcode; the owner's Linux machine; an error and exit 1 | compiler-perf-safety.md, 7 |
+| D-O1 to D-O5 | pilot, machine and agent count, scope in sqlite, timing, where ported code lives | zlib; half the cores for agents and 2 for measuring; hot units first; after N3 C2; a separate repository per target project | rewrite-oss.md, 5 |
