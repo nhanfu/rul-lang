@@ -15,7 +15,7 @@ TABLE = os.environ.get("TABLE", os.path.join(ROOT, "doc", "design", "math-librar
 LEAN = os.path.join(os.environ.get("LEAN_PROOF", os.path.join(ROOT, "tools", "lean")), "RulSem", "Math.lean")
 JOBS = int(os.environ.get("JOBS", os.cpu_count() or 1))
 TOP = 2 ** 63 - 1
-EXPECTED = {"small": None, "powers": None, "range": [1000001, 19, 0], "caller": [9, 5, 1024]}
+EXPECTED = {"small": None, "powers": None, "range": [1000001, 19, 0], "caller": [9, 5, 1024], "laws": [5, 3, 7, 5, 1024]}
 
 
 def small():

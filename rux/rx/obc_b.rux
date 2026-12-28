@@ -262,6 +262,11 @@ fn ob_emit(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: reg
         return 0
       }
     }
+    if r_ob[G_HK] == 0 && kind != 6 {
+      if dj_try(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, kind, at, goal, p1) == 1 {
+        return 0
+      }
+    }
     nh = ob2::ob_select(r_globals, r_ob, goal, h0)
     if r_ob[G_PTM] == 1 {
       r_ob[G_PTF] = 1
@@ -551,4 +556,224 @@ fn ob_ens_ne(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: r
     ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, m)
   }
   return 0
+}
+
+# ---------------------------------------------------------------- O1: the disjunctions of the ensures of a call
+# An ensures `A || B` of a callee gives no linear fact, so it is kept beside the facts (OB_DJ), and an obligation that the facts
+# do not show is written once per case: the goal with the rows of A, and the goal with the rows of B. Both together are the
+# goal under `A || B`, as ob_ens_or and the paths of an `if` (D-P100) are written; the kernel checks each of them.
+# A record holds only while its anchor is in scope: a fact of the same call about the call's own result. That symbol is new at
+# each call, so the fact is gone wherever the call may not have run (after a branch or a loop), and the record with it.
+# A call whose other ensures say nothing about the result has no anchor and gives no record.
+fn dj_side(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, e: i64, at: i64) -> i64 {
+  let mark = r_globals[defs::G_OBNF]
+  r_globals[defs::G_OBTAG] = 6
+  ob_cond_math(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e)
+  let nf = r_globals[defs::G_OBNF]
+  var n = 0
+  var q = mark
+  loop {
+    break if !(q < nf) || n == 2
+    # a row that is left out makes the case weaker, never wrong
+    let row = ob4::ob_subst_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, r_ob[defs::OB_FACT + q])
+    if hv::ob_wide(r_ob, row) == 0 && ob2::ob_has_ph(r_ob, row) == 0 {
+      r_ob[at + 1 + n] = row
+      n = n + 1
+    }
+    q = q + 1
+  }
+  r_ob[at] = n
+  r_globals[defs::G_OBNF] = mark
+  return n
+}
+
+# dj_note(e, anchor): the records of the disjunctions among the conjuncts of the clause e
+fn dj_note(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, e: i64, anchor: i64) -> i64 {
+  if r_ast[(e << 3) + defs::A_KIND] != defs::E_BIN {
+    return 0
+  }
+  let op = r_toks[(r_ast[(e << 3) + defs::A_TOK] << 2) + defs::TK_KIND]
+  let a = r_ast[(e << 3) + defs::A_A]
+  let b = r_ast[(e << 3) + defs::A_B]
+  if op == defs::T_ANDAND {
+    dj_note(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, anchor)
+    return dj_note(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b, anchor)
+  }
+  let n = r_ob[defs::G_DJN]
+  if op != defs::T_OROR || !(n < defs::DJ_MAX) {
+    return 0
+  }
+  let d = defs::OB_DJ + defs::DJ_W * n
+  r_ob[d] = anchor
+  if dj_side(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, d + 1) == 0 {
+    return 0
+  }
+  if dj_side(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b, d + 4) == 0 {
+    return 0
+  }
+  r_ob[d + 7] = r_ob[defs::OB_LIN + r_globals[defs::G_OBRR] * 32 + 2]
+  r_ob[defs::G_DJN] = n + 1
+  return 0
+}
+
+# dj_call(f, res, nf0): the records of a call of f with the result res; the facts of its ensures start at nf0
+fn dj_call(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, f: i64, res: i64, nf0: i64) -> i64 {
+  let sym = r_ob[defs::OB_LIN + res * 32 + 2]
+  var anchor = -1
+  var q = nf0
+  loop {
+    break if !(q < r_globals[defs::G_OBNF]) || 0 <= anchor
+    if r_ob[defs::OB_FTAG + q] == 6 && ob2::ob_row_has_sym(r_ob, r_ob[defs::OB_FACT + q], sym) == 1 {
+      anchor = r_ob[defs::OB_FACT + q]
+    }
+    q = q + 1
+  }
+  if anchor < 0 {
+    return 0
+  }
+  let un = r_globals[G_OBUNM]
+  var c = r_ob[defs::OB_ENS + f]
+  loop {
+    break if c == 0
+    let ce = r_ast[(c << 3) + defs::A_A]
+    if ob5::ob_ens_names(r_src, r_globals, r_toks, r_ast, r_funs, r_ob, ce, f) == 1 {
+      dj_note(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ce, anchor)
+    }
+    c = r_ast[(c << 3) + defs::A_NEXT]
+  }
+  r_globals[G_OBUNM] = un
+  return 0
+}
+
+# dj_next(goal, i): the last record before i that is in scope and whose result is related to the goal by the facts, or -1
+fn dj_next(r_globals: region i64, r_ob: region i64, goal: i64, i: i64) -> i64 {
+  let nf = r_globals[defs::G_OBNF]
+  let ep = r_globals[defs::G_OBEPOCH] + 1
+  r_globals[defs::G_OBEPOCH] = ep
+  ob2::ob_mark_row(r_ob, goal, ep)
+  var pass = 0
+  loop {
+    break if !(pass < 3)
+    var f = 0
+    loop {
+      break if !(f < nf)
+      if ob2::ob_row_marked(r_ob, r_ob[defs::OB_FACT + f], ep) == 1 {
+        ob2::ob_mark_row(r_ob, r_ob[defs::OB_FACT + f], ep)
+      }
+      f = f + 1
+    }
+    pass = pass + 1
+  }
+  var k = i - 1
+  loop {
+    break if k < 0
+    let d = defs::OB_DJ + defs::DJ_W * k
+    if r_ob[defs::OB_MARK + r_ob[d + 7]] == ep {
+      var f = 0
+      loop {
+        break if !(f < nf)
+        if ob1::ob_lin_same(r_ob, r_ob[defs::OB_FACT + f], r_ob[d]) == 1 {
+          return k
+        }
+        f = f + 1
+      }
+    }
+    k = k - 1
+  }
+  return -1
+}
+
+# dj_case(k, s): the rows of the left (s = 0) or right (s = 1) side of the record k are facts from here on
+fn dj_case(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, k: i64, s: i64) -> i64 {
+  let at = defs::OB_DJ + defs::DJ_W * k + 1 + 3 * s
+  let sg = r_globals[defs::G_OBTAG]
+  r_globals[defs::G_OBTAG] = 6
+  var i = 0
+  loop {
+    break if !(i < r_ob[at])
+    ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[at + 1 + i])
+    i = i + 1
+  }
+  r_globals[defs::G_OBTAG] = sg
+  return 0
+}
+
+# dj_go(goal, i, left, write): the goal holds in every case of at most `left` records before i (1), or that is not shown (0).
+# With write = 1 each case is written as an obligation; that walk takes the same cases as the walk before it with write = 0.
+fn dj_go(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, goal: i64, i: i64, left: i64, write: i64) -> i64 {
+  if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, goal) == 1 {
+    if write == 1 {
+      ob4::ob_setp(r_ob, r_ob[defs::G_DJA + 3], r_ob[defs::G_DJA + 4])
+      ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ob[defs::G_DJA], r_ob[defs::G_DJA + 1], goal, r_ob[defs::G_DJA + 2])
+    }
+    return 1
+  }
+  if left == 0 {
+    return 0
+  }
+  let k = dj_next(r_globals, r_ob, goal, i)
+  if k < 0 {
+    return 0
+  }
+  let nf = r_globals[defs::G_OBNF]
+  var s = 0
+  var ok = 1
+  loop {
+    break if s == 2 || ok == 0
+    dj_case(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, k, s)
+    ok = dj_go(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, goal, k, left - 1, write)
+    r_globals[defs::G_OBNF] = nf
+    s = s + 1
+  }
+  return ok
+}
+
+# dj_ask(goal): 1 when the goal holds in every case; nothing is written (G_DJX = 2 while it looks)
+fn dj_ask(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, goal: i64) -> i64 {
+  let sv = r_ob[defs::G_DJX]
+  r_ob[defs::G_DJX] = 2
+  let ok = dj_go(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, goal, r_ob[defs::G_DJN], 4, 0)
+  r_ob[defs::G_DJX] = sv
+  return ok
+}
+
+# dj_try(kind, at, goal, p1): the obligation of ob_emit, once per case of the disjunctions in scope; 0 when they do not show it
+# and nothing is written
+fn dj_try(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
+  if r_ob[defs::G_DJN] == 0 || r_ob[defs::G_DJX] == 1 || ob2::ob_has_ph(r_ob, goal) == 1 {
+    return 0
+  }
+  let p2 = r_ob[defs::OB_TMP + 220]
+  let p3 = r_ob[defs::OB_TMP + 221]
+  if dj_ask(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, goal) == 0 {
+    ob4::ob_setp(r_ob, p2, p3)
+    return 0
+  }
+  r_ob[defs::G_DJA] = kind
+  r_ob[defs::G_DJA + 1] = at
+  r_ob[defs::G_DJA + 2] = p1
+  r_ob[defs::G_DJA + 3] = p2
+  r_ob[defs::G_DJA + 4] = p3
+  let sel = r_globals[defs::G_OBSELP]
+  r_globals[defs::G_OBSELP] = 1
+  r_ob[defs::G_DJX] = 1
+  dj_go(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, goal, r_ob[defs::G_DJN], 4, 1)
+  r_ob[defs::G_DJX] = 0
+  r_globals[defs::G_OBSELP] = sel
+  return 1
+}
+
+# dj_fits(row): ob_fits, and the two bounds in every case when the facts alone do not show them (ob_bound_emit writes them so)
+fn dj_fits(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, row: i64) -> i64 {
+  if ob2::ob_fits(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, row) == 1 {
+    return 1
+  }
+  if r_ob[defs::G_DJN] == 0 || r_ob[defs::OB_LIN + row * 32] == 0 || ob2::ob_has_ph(r_ob, row) == 1 {
+    return 0
+  }
+  let top = ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 16777216)
+  if dj_ask(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, top, row, -1)) == 0 {
+    return 0
+  }
+  return dj_ask(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, top, row, 1))
 }

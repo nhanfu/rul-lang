@@ -115,20 +115,48 @@ The proof kernel accepts the whole module: every `ensures` holds for every argum
   only up to 24, so the contract could not say what the result is. Consequence example: `pow2(62)` costs 61 rounds.
 - D-ML6. The bodies hold guards for cases that do not occur (`stop`). Reason: the kernel cannot bound 2 to the power k by a number above 2^24, so it needs the fact as a guard.
   Exit code 63 is the code of a broken contract. Consequence example: a wrong change of `pow2` that passes the limit stops the program and gives no wrong number.
-- D-ML7. The inner loop `while k < 1 invariant p == power(k + 1)` never runs. It states a fact in the middle of the body: an invariant is proved at the entry and known after it.
-  `q` is a second copy of `p`. Reason: the search for a certificate of the doubling rule takes a factor 2 only with at most 9 facts in scope, and a factor 1 with at most 13.
-  Other choice: a change of the generator, which was not allowed here.
+- D-ML7. The loops double with `p = p + p` and hold one copy of the power. Until O1 (2026-12-28) a second copy `q` and an inner loop that never ran were needed, because the
+  search for a certificate of the doubling rule took a factor 2 only with at most 9 facts in scope. Consequence example: the invariant of `pow2` is
+  `i < p && p == power(i) && 1 <= i`.
 - D-ML8. Tables use `and`, `or` and `=>`, because `|` ends a cell. Consequence example: `min_only` in the table and `min_only` in Lean look different, and `table.py` translates.
 
 ## Needs of the proof tools, found here
 
-Nothing was changed for them.
+State after item O1 of `chore-plan.md` (2026-12-28). The proof kernel `rux/proof/oblig.rux` is unchanged: every rule is one it had.
 
-1. The generator should take small factors for rule R9 with more than 9 facts. Then the second copy and the inner loop of D-ML7 can go.
-2. `power(k)` in an `ensures`, with k a parameter, is an unknown value at the call. So a caller of `pow2(k)` knows `k < result` and not `result == power(k)`. `power(result)`
-   passes, so callers of `ilog2` know all four laws.
-3. A disjunction gives a caller no fact. So a caller of `min(a, b)` knows `result <= a` and `result <= b`, and cannot prove `0 <= result` from `0 <= a` and `0 <= b`.
-4. The laws with `no` in the column Contract are not usable in a proof of a Rux program. That is the separate step of the hidden functions.
+1. DONE. The generator should take small factors for rule R9 with more than 9 facts. `ob_cert9` now asks the simplex of D-P21 when the search over small factors finds nothing,
+   for up to 13 facts; the kernel repeats the sum with the coefficients. Tests: `ok_r9_many`, `bad_r9_many`, `accept/r9_many`, `mutants/r9_many_*` in `rux/tests/proof`.
+2. DONE. `power(k)` in an `ensures`, with k a parameter, was an unknown value at the call. Now the argument of the call is put in first, as for a region index (D-P54), so a caller
+   of `pow2(k)` knows `result == power(k)`; the same holds for a goal of a `requires`. A callee that assigns `k` still gives no fact. Tests: `ok_ens_spec`, `bad_ens_spec`,
+   `bad_ens_spec_late`, `bad_ens_spec_old`, `bad_req_spec`; `above` in `rux/math/tests/caller.rux`.
+3. DONE for the ensures of a call. `result == a || b < a` is not one linear fact, so the generator keeps it beside the facts (`dj_note` and `dj_try` in `rux/rx/obc_b.rux`). A goal
+   that the facts do not show is written once with the rows of the left side and once with the rows of the right side. Both together are the goal under the disjunction, the same
+   form as `ob_ens_or` and the paths of an `if` (D-P100). So from `0 <= a` and `0 <= b` a caller of `min(a, b)` proves `0 <= result`. Limits: at most 4 disjunctions for one goal
+   and 2 comparisons on each side; the callee needs one more ensures about `result`, such as `result <= a`, because the disjunction is dropped when that fact goes out of scope;
+   a goal that needs rule R9 in one of the cases, and an index under `# proof_index`, do not use it; a `||` in the function's own `requires`, in an invariant or in a guard
+   still gives no fact. In the list of assumptions that the kernel prints, the rows of a case stand as `assume ens` lines without the word "case".
+   Tests: `ok_ens_or`, `bad_ens_or`, `bad_ens_or_scope`, `bad_ens_or_old`; the generator mutants `op-orcase` (one case left out) and `op-orscope` (scope not checked) in
+   `rux/check_proof.sh`; `rux/math/tests/laws.rux`.
+4. PARTLY, the rest is open. The laws with `no` in the column Contract speak about a second number or a second call. Measured on 2026-12-28:
+
+   | Laws | A program that calls the library | A program without the library that names `math::min`, `math::ilog2`, `math::pow2` in its contracts |
+   |---|---|---|
+   | `min_greatest`, `min_only` (with `r <= a`, `r <= b`, `a <= r`), `max_least`, `max_from_min` | proved from the ensures (need 3), `rux/math/tests/laws.rux` | `min_greatest` tried: proved |
+   | `pow2_succ` | proved for k <= 20 with a guard (need 2), `laws.rux` | not tried |
+   | `le_ilog2` | not provable | proved |
+   | `pow2_mono`, `ilog2_le`, `ilog2_mono`, `ilog2_pow2` | not provable | refused: the generator finds no certificate |
+   | `pow2_fits`, `ilog2_half`, `ilog2_only`, `max_only` | not tried | not tried |
+
+   The hidden functions (B.1 of `crosskernel-and-cost.md`) have the names of this library, so a program with `use math.math` cannot name them: "a contract or a pure fn may call only a
+   pure fn, not `math::min`". A choice of the owner is needed before the library can say `ensures result == math::min(a, b)`:
+
+   - (a) the module gets another name, for example `imath`. Tried on a copy outside the repository: the kernel accepts `result == math::min(a, b)`, `result == math::max(a, b)` and
+     `result == math::pow2(k)` in the library, and callers can use them. `result == math::ilog2(n)` was refused. Recommended;
+   - (b) in a contract `math::min` means the hidden function even when a program function has this name. This changes a rule of B.1, and a function with this name and another
+     meaning would then be misread;
+   - (c) nothing changes.
+
+   The laws about growth need a new producer in the generator (an induction over k), or new laws of the kernel (B.2.2), which is a change of the trusted part.
 
 ## The gate
 
@@ -138,6 +166,6 @@ Nothing was changed for them.
 |---|---|
 | table | names, parameters, `requires`, `ensures`, `spec fn power` and all Lean statements are those of the tables, with nothing more and nothing less |
 | lean | the build, each theorem against the statement written from the table, no open proof, only the axioms `propext`, `Classical.choice` and `Quot.sound` |
-| tests | 4 programs with results compared to Python; 4 programs refused, and exit code 63 without the kernel; 34 wrong bodies or contracts refused by the kernel (`mutants.txt`); 16 changes of the table, the library or the Lean file noticed by the part table (`drift.txt`) |
+| tests | 5 programs with results compared to Python; 4 programs refused, and exit code 63 without the kernel; 34 wrong bodies or contracts refused by the kernel (`mutants.txt`); 16 changes of the table, the library or the Lean file noticed by the part table (`drift.txt`) |
 
 Seen red: before the library existed (all parts), and with `min(a, b) < a` in the row `min_le_left` (all parts).

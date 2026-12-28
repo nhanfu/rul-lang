@@ -111,7 +111,7 @@ Thử ngày 2026-12-28 với module `use m.x` (`rux-modules.md` mục 5):
 
 | Mã | Việc | Nguồn |
 |---|---|---|
-| O1 | Bốn nhu cầu của bộ chứng minh do thư viện toán nêu (luật R9 nhiều sự kiện, `power(k)` trong `ensures`, tuyển không cho sự kiện, luật không dùng được qua contract) | `math-library.md`, "Needs of the proof tools" |
+| O1 | Bốn nhu cầu của bộ chứng minh do thư viện toán nêu (luật R9 nhiều sự kiện, `power(k)` trong `ensures`, tuyển không cho sự kiện, luật không dùng được qua contract). **XONG 3/4** (2026-12-28), kernel không đổi: R9 nhận hệ số trên 1 với tới 13 sự kiện (thư viện bỏ bản sao `q` và vòng lặp thừa); `power(k)` trong contract của hàm được gọi giữ giá trị tại đối số; tuyển trong `ensures` của hàm được gọi được chứng minh theo từng nhánh. Nhu cầu 4 xong một phần (`rux/math/tests/laws.rux`): cần chủ dự án chọn tên module, vì `math::min` của thư viện trùng tên với hàm ẩn; các luật tăng của `pow2`, `ilog2` còn mở | `math-library.md`, "Needs of the proof tools" |
 | O2 | Gate `ok_ledger_n` (spec tính tổng trên region với chỉ số symbolic) vẫn OPEN; `rux/tests/proof` không có chương trình ledger. Cần biết còn muốn làm không (D-CH7) | `rux-proof.md` mục 26 đến 35 |
 
 ### 7.3 Tài liệu ghi trạng thái cũ (một agent, chỉ tài liệu)
