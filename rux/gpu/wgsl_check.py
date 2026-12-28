@@ -30,9 +30,10 @@ def layout(wgsl):
             # // region NAME slot S ro|rw max M
             regions[w[2]] = {"slot": int(w[4]), "ro": w[5] == "ro", "max": int(w[7])}
         elif line.startswith("// kernel "):
-            # // kernel NAME binding B params count:u32 a:i32 len:ARRAY
-            params = [p.split(":") for p in w[6:]]
-            kernels[w[2]] = {"binding": int(w[4]), "params": params}
+            # // kernel NAME binding B params count:u32 a:i32 len:ARRAY use:ARRAY
+            params = [p.split(":") for p in w[6:] if not p.startswith("use:")]
+            uses = [p[4:] for p in w[6:] if p.startswith("use:")]
+            kernels[w[2]] = {"binding": int(w[4]), "params": params, "uses": uses}
     return regions, kernels
 
 
@@ -58,7 +59,7 @@ def tolerance(value):
     return 1 + abs(value) * 4 * 2.0 ** -23
 
 
-def run(device, module, wgsl, regions, kernel, block, name):
+def run(device, module, regions, kernel, block, name):
     words = [block["count"]]
     ints = iter(block["params"])
     fmt = "<I"
@@ -92,9 +93,8 @@ def run(device, module, wgsl, regions, kernel, block, name):
     compute = encoder.begin_compute_pass()
     compute.set_pipeline(pipeline)
     # the automatic layout holds only the bindings that this entry point uses
-    body = wgsl.split("fn k_%s(" % name, 1)[1].split("\n}\n", 1)[0]
-    entries = [{"binding": info["slot"], "resource": {"buffer": buffers[region]}}
-               for region, info in regions.items() if "u_%s[" % region in body]
+    entries = [{"binding": regions[region]["slot"], "resource": {"buffer": buffers[region]}}
+               for region in kernel["uses"]]
     compute.set_bind_group(0, device.create_bind_group(layout=pipeline.get_bind_group_layout(0), entries=entries))
     compute.set_bind_group(1, device.create_bind_group(
         layout=pipeline.get_bind_group_layout(1),
@@ -117,7 +117,7 @@ def main():
     values = exact = 0
     for block in runs:
         name = block["kernel"]
-        buffers = run(device, module, wgsl, regions, kernels[name], block, name)
+        buffers = run(device, module, regions, kernels[name], block, name)
         if not block["out"]:
             sys.exit("no `out` line for kernel " + name)
         for region, want in block["out"].items():

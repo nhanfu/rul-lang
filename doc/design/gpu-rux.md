@@ -2,7 +2,7 @@
 
 Trạng thái: BUILT trên nhánh `claude/gpu-wgsl` (2026-12-28), chưa merge. Kế hoạch đầy đủ: `gpu.md`.
 
-Làm được: cú pháp `gpu kernel`, luật kernel (bản 1, chỉ "map"), bộ giả lập trên CPU, sinh WGSL. Chưa làm: host wgpu-native qua FFI, nên chương trình Rux chưa tự chạy được trên GPU.
+Làm được: cú pháp `gpu kernel`, luật kernel (bản 1, chỉ "map"), bộ giả lập trên CPU, sinh WGSL, và host wgpu-native qua một thư viện C cầu nối (`--gpu=wgpu`). Đã chạy trên Linux x64 với Vulkan phần mềm (lavapipe), chưa chạy trên GPU thật.
 
 ## Cách viết
 
@@ -28,19 +28,39 @@ Trong code CPU:
 | `gpu_run(g, scale, count, args..)` | `SysResult`, `Ok` là `count`; `-9` sai handle, `-22` `count` ngoài `0..16776960` hoặc tham số `i64` ngoài `i32` |
 | `gpu_close(g)` | `i64` |
 
-Build: `rux/build/rulc --wgsl=prog.wgsl prog.rux prog`. `prog` chạy trên bộ giả lập; `prog.wgsl` chỉ được ghi khi chương trình đã chứng minh xong.
+Build: `rux/build/rulc --wgsl=prog.wgsl prog.rux prog`. `prog` chạy trên bộ giả lập; `prog.wgsl` chỉ được ghi khi chương trình đã chứng minh xong. Chạy trên GPU: xem "Host".
 
 ## Luật của kernel
 
 Kiểm lúc compile (`rux/rx/wgsl.rux`), theo danh sách cho phép: cái gì không có ở đây thì bị từ chối.
 
 - Câu lệnh: `let`, `var`, `if`/`else`, `while`, `break`, `return`, gán. Không gọi hàm (chỉ `gpu_id`, `len`, `f32`, `f64` bên trong `f32`).
-- Chỉ chạm array `on gpu`. Code CPU không đọc ghi được array `on gpu` (chỉ `len`, `grow`, `new`, `free`, và chép).
+- Chỉ chạm array `on gpu`. Code CPU không đọc ghi được array `on gpu` (chỉ `len`, `grow`, và chép; `new` và `free` bị từ chối vì không xoá được buffer trên adapter).
 - Chỉ số trong khoảng được chứng minh như mọi code Rux. Vì vậy phải so với `len(..)`, `i < n` là chưa đủ.
 - Không đua: array mà kernel ghi thì mọi lần đọc ghi phải ở `gpu_id()`, hoặc `K * gpu_id() + C` với `0 <= C < K`, một `K` cho mỗi array.
 - `i64` phải chứng minh được nằm trong 32 bit (WGSL không có `i64`).
 - Vòng lặp: `var j = 0` rồi ngay `while j < N @bound(B)`, một `j += S` trực tiếp trong thân; số vòng tính được lúc compile không quá `B`.
 - Tối đa 3 tham số (`i64`, `f32`) và 8 array mỗi kernel.
+
+## Host
+
+```
+sh rux/gpu/host/build.sh WGPU_DIR                       # ra rux/build/gpu/librux_gpu.so
+rux/build/rulc --gpu=wgpu prog.rux prog
+LD_LIBRARY_PATH=rux/build/gpu RUX_GPU_INFO=1 ./prog     # RUX_GPU_INFO: in tên adapter
+```
+
+`WGPU_DIR` là bản phát hành wgpu-native đã giải nén, hoặc thư mục `resources` của gói Python `wgpu`. Chỉ nhận chương trình đã chứng minh xong.
+
+FFI của Rux chỉ truyền `i64`, `f64` và buffer đơn giản, nên cầu nối (`rux/gpu/host/rux_gpu.c`) chỉ nhận và trả số. Compiler nhúng WGSL vào chương trình; `gpu_open` gửi nó sang từng byte, `gpu_upload` và `gpu_download` chép từng phần tử, `gpu_run` gửi tham số và độ dài rồi chạy một lần dispatch và đợi nó xong. Dòng `// region` và `// kernel` trong WGSL cho cầu nối biết buffer và entry point.
+
+Khác với bộ giả lập:
+
+- `gpu_open` trả `-19` khi không có adapter, `-24` khi đang mở một thiết bị (dữ liệu của array `on gpu` thuộc về chương trình, nên mỗi lúc một thiết bị). Bộ giả lập luôn trả handle 1.
+- Sau `gpu_close`, lời gọi dùng handle đó trả `-9`. Bộ giả lập vẫn nhận.
+- Lỗi từ thiết bị trả `-5`, thông báo của wgpu in ra stderr.
+
+Chép từng phần tử qua FFI đơn giản nhưng chậm với mảng lớn; chưa đo trên GPU thật.
 
 ## Khác với kế hoạch, và lý do
 
@@ -58,11 +78,11 @@ Zig oracle (`rux/oracle/zig`) nhận `region` kiểu `f32` nhưng chưa biết c
 
 ## Test
 
-`sh rux/check_gpu.sh` (sau `rux/bootstrap.sh`): các kernel phải bị từ chối, các chương trình chạy trên bộ giả lập, và WGSL của chúng chạy trên một adapter rồi so với bộ giả lập (`rux/gpu/wgsl_check.py`, cần gói Python `wgpu`). Không có GPU thì dùng lavapipe (`mesa-vulkan-drivers`). Đã đo ngày 2026-12-28 trên lavapipe: 3 chương trình, 2412 giá trị, khớp cả. Chưa chạy trên GPU thật, nơi phép `f32` có thể lệch vài ULP, và NaN, vô cực, số rất nhỏ có thể khác.
+`sh rux/check_gpu.sh` (sau `rux/bootstrap.sh`): các kernel phải bị từ chối, các chương trình chạy trên bộ giả lập, và WGSL của chúng chạy trên một adapter rồi so với bộ giả lập (`rux/gpu/wgsl_check.py`, cần gói Python `wgpu`), và chính các chương trình đó build với `--gpu=wgpu` cho cùng mã thoát và kết quả như bộ giả lập (`--need-host` bắt buộc phần này). Không có GPU thì dùng lavapipe (`mesa-vulkan-drivers`). Đã đo ngày 2026-12-28 trên lavapipe: WGSL của 3 chương trình, 2412 giá trị, khớp cả; 6 chương trình chạy qua host cho kết quả như bộ giả lập. Chưa chạy trên GPU thật, nơi phép `f32` có thể lệch vài ULP, và NaN, vô cực, số rất nhỏ có thể khác.
 
 ## Việc còn lại
 
-1. Host wgpu-native (G2): API `webgpu.h` cần struct chứa con trỏ và callback, FFI của Rux chưa dựng được. Cần một thư viện C nhỏ làm cầu nối, hoặc mở rộng FFI.
+1. Host: thử trên GPU thật, Windows, macOS và aarch64 (chưa thử); chép cả khối thay vì từng phần tử.
 2. G0: layout `struct` chung cho CPU và WGSL. Hiện chỉ có khối tham số gồm các số 4 byte.
 3. Rút gọn (tổng, min, max), `on workgroup` và `gpu_barrier` (G4), cờ tất định của D-G3.
 4. Sau khi N7 và N5 vào `develop`: đổi sang `arena`, lane `f32` thật, `try`.

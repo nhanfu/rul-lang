@@ -1,0 +1,72 @@
+# Edge cases: a kernel that uses no array, one that reads len() of an array it does not use, count 0, 1500000 invocations.
+# The host of `--gpu=wgpu` has one device at a time (a second gpu_open is -24); the simulator accepts a second one.
+cap auto
+
+region xs: f32 on gpu slot 0 min 0 max 2000000
+region ys: f32 on gpu slot 1 min 0 max 64
+region host: f32 slot 2 min 0 max 2000000
+
+gpu kernel fn nothing() {
+  let i = gpu_id()
+}
+
+gpu kernel fn onlylen(k: i64) {
+  let i = gpu_id()
+  if i < len(ys) && i < len(xs) && i < k { ys[i] = f32(1.0) }
+}
+
+gpu kernel fn big() {
+  let i = gpu_id()
+  if i < len(xs) { xs[i] = f32(f64(i % 1000)) + f32(0.5) }
+}
+
+entry fn main() -> i64 {
+  var g = 0
+  let o = gpu_open()
+  switch o {
+    SysResult.Ok(h) => { g = h }
+    SysResult.Err(e0) => { sys_exit(1) }
+  }
+  var bad = 0
+  let o2 = gpu_open()
+  switch o2 {
+    SysResult.Ok(h2) => { if h2 != g { bad += 1 } }
+    SysResult.Err(e) => { if e != -24 { bad += 2 } }
+  }
+  let a = gpu_run(g, nothing, 100)
+  switch a {
+    SysResult.Ok(v) => { }
+    SysResult.Err(e) => { sys_exit(3) }
+  }
+  let b = gpu_run(g, onlylen, 10, 5)
+  switch b {
+    SysResult.Ok(v) => { }
+    SysResult.Err(e) => { sys_exit(4) }
+  }
+  let z = gpu_run(g, big, 0)
+  switch z {
+    SysResult.Ok(v) => { }
+    SysResult.Err(e) => { sys_exit(5) }
+  }
+  let d0 = gpu_download(g, host, xs)
+  switch d0 {
+    SysResult.Ok(v) => { if v != 0 { sys_exit(6) } }
+    SysResult.Err(e) => { sys_exit(7) }
+  }
+  if len(xs) + 1500000 <= 2000000 { grow(xs, 1500000) }
+  let r = gpu_run(g, big, len(xs))
+  switch r {
+    SysResult.Ok(v) => { }
+    SysResult.Err(e) => { sys_exit(8) }
+  }
+  let d = gpu_download(g, host, xs)
+  switch d {
+    SysResult.Ok(v) => { if v != 1500000 { sys_exit(9) } }
+    SysResult.Err(e) => { sys_exit(10) }
+  }
+  if len(host) != 1500000 { sys_exit(11) }
+  if 1499999 < len(host) && host[1499999] != f32(999.5) { sys_exit(12) }
+  gpu_close(g)
+  sys_exit(bad)
+  return 0
+}
