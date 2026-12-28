@@ -1,6 +1,6 @@
 # Plan: Rux chạy ngang C/C++ trên cùng một thuật toán
 
-Trạng thái: ĐỀ XUẤT (2026-12-28), chờ chủ dự án quyết các mục ở mục 7. Viết trên nhánh `claude/perf-ftlc`, tách từ `develop` tại `f67491b4`. Bổ sung cho `compiler-perf-safety.md` (N3): mục 3 của nó (đo) có một phần ở đây, mục 5 (làm nhanh) được thay bằng mục 5 dưới đây nếu chủ dự án đồng ý.
+Trạng thái (2026-12-28): chủ dự án chọn làm backend riêng trước; backend tối ưu đã viết và đo (mục 8), chưa merge. Mục 1 đến 7 là plan viết trước đó. Viết trên nhánh `claude/perf-ftlc`, tách từ `develop` tại `f67491b4`. Bổ sung cho `compiler-perf-safety.md` (N3): mục 3 của nó (đo) có một phần ở đây, mục 5 (làm nhanh) được thay bằng mục 5 dưới đây nếu chủ dự án đồng ý.
 
 ## 1. Cách đo
 
@@ -147,3 +147,39 @@ Tự vector hóa vòng lặp đơn giản; chuyển các pass sang `aarch64` và
 | D2 | Đích | 1,2 lần bản C++ tốt nhất, hoặc số khác | 1,2 lần với D1 (a); 2 lần nếu D1 (b) |
 | D3 | Phép toán mới | (a) opcode mới ở `.rl` v1.x; (b) builtin hạ thành node cũ | (a) cho `load_le64`, `mulhi_u`, vector; (b) cho `rotl`, `popcnt` nếu backend nhận ra được |
 | D4 | Bản thử cấp phát thanh ghi | (a) merge sau khi chạy đủ gate và làm mới seed; (b) bỏ, chờ B4 | (b) nếu làm B ngay |
+
+## 8. Đã làm: backend tối ưu riêng
+
+Bản thử ở mục 4 đã được thay bằng một backend đi qua IR trong `rux/x6/`:
+
+| File | Việc | Bước trong plan |
+|---|---|---|
+| `oanal.rux` | chọn hàm nào tối ưu được; tính tĩnh độ sâu gọi và frame units, chỉ giữ kiểm tra lúc chạy khi cần; chọn hàm để inline | B2, B3 |
+| `olow.rux` | đổi node `.rl` sang lệnh trên thanh ghi ảo, inline hàm tới 80 node | B3 |
+| `oopt.rux` | gộp và truyền hằng, truyền bản chép, bỏ lệnh chết, gộp so sánh với nhảy, immediate | B3, B5 |
+| `ora.rux` | tính khoảng sống, cấp phát linear scan trên 10 thanh ghi | B4 |
+| `oemit.rux` | sinh mã máy; trap đặt ngoài đường chạy chính | B5 |
+
+Node không có lệnh riêng (syscall, f64, lát cắt, grow, ...) vẫn do bộ sinh mã cũ viết, sau khi cất thanh ghi ra stack. Chương trình có channel, task, FFI hoặc vector, file PE của Windows và shared library vẫn dùng toàn bộ bộ sinh mã cũ. `aarch64` chưa đổi.
+
+Số đo (cùng máy, trung vị 9 lần):
+
+| Module | g++ -O2 | g++ -O3 | ftlc -O3 | Rux mới | Rux (develop) | IR→C | IR→C+b | Nhanh hơn develop |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| intarith | 21 ms | 21 ms | 30 ms | 52 ms | 125 ms | 32 ms | 22 ms | 2,4 lần |
+| sha256 | 678 ms | 301 ms | 337 ms | 1199 ms | 6708 ms | 409 ms | 407 ms | 5,6 lần |
+| hasher | 79 ms | 80 ms | 68 ms | 150 ms | 614 ms | 117 ms | 81 ms | 4,1 lần |
+| scan | 75 ms | 77 ms | 66 ms | 360 ms | 1378 ms | 264 ms | 80 ms | 3,8 lần |
+| liveness | 32 ms | 30 ms | 31 ms | 53 ms | 165 ms | 40 ms | 39 ms | 3,1 lần |
+
+Đã kiểm: `bootstrap.sh` (stage 2 == stage 3), `rul test rux/tests/rux` 758/0, 23 gate (`check_x64`, `vfy`, `asm`, `cli`, `jumps`, `depth`, `modules`, `docs`, `lines`, `rux_comments`, `rux_coverage`, `summary`, `rul_test`, `test_drop`, `verify`, `rewrite`, `dev`, `unverified`, `rlerr`, `run_cache`, `sort`, `join`, `reader`), và 3000 chương trình ngẫu nhiên của `tools/perf/fuzz_x64.py` cho cùng stdout và exit code với backend cũ. Gộp thử với `claude/gpu-wgsl`: không xung đột, 759/0. Chưa chạy gate `aarch64`, `windows`, `proof`, `tier0`, `arena`, `zig`, `bench`; chưa làm mới seed.
+
+Lỗi gặp khi viết, đều đã sửa: `&&` không ngắn mạch làm chỉ số âm (trap 71); gộp hằng dùng phép dịch logic cho phép dịch số học (ba test số nguyên có cỡ bắt được).
+
+Còn lại so với đích "không thua ftlc": còn 1,7 đến 5,4 lần.
+
+- `sha256` (3,6 lần ftlc): cần bỏ kiểm tra biên đã chứng minh, mở vòng lặp ngắn, đưa phần tử region vào thanh ghi (B6), và đọc 4 byte một lần (C2).
+- `scan` (5,4 lần): mã vô hướng khó qua mức IR→C (264 ms); cần `find_byte`, `count_byte` hoặc kiểu vector (C4).
+- `hasher` (2,2 lần): cần `mulhi_u`, `load_le64` (C1, C2).
+- `intarith` (1,7 lần), `liveness` (1,7 lần): B6, và `/u`, `%u` cho `intarith` (C1).
+
