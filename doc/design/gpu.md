@@ -23,119 +23,27 @@ Bổ sung cùng ngày, theo chủ dự án: có đủ các loại backend cho t�
 ## Cách đọc màu
 
 Cùng một bảng màu với `master-plan.md`:
+
+![Chú thích](../assets/plan/legend-vi.svg)
+
 - vàng: một agent, làm tuần tự (thường vì đi qua hàng đợi front end hay một thư mục chung);
 - xanh lá: tách được cho nhiều agent làm song song (số agent ghi trong ô);
 - xám: việc của chủ dự án (duyệt, thuê máy, đăng);
 - đỏ: một agent, dừng mọi việc khác.
 
+Hai biểu đồ dưới là file SVG trong `doc/assets/plan/`, vẽ bằng `tools/docs/plan_svg.py`; sửa dữ liệu ở đó rồi chạy `python3 -I tools/docs/plan_svg.py`.
+
 ## Milestone
 
-Không ghi ngày: mỗi mốc đến sau mốc trước. Trong mỗi mốc là các việc của nó, tô màu theo cách làm.
+Không ghi ngày: mỗi mốc đến sau mốc trước. Trong mỗi mốc là các việc của nó.
 
-```mermaid
-flowchart TB
-  classDef one fill:#fde68a,stroke:#b45309,color:#111
-  classDef multi fill:#bbf7d0,stroke:#15803d,color:#111
-  classDef owner fill:#e5e7eb,stroke:#6b7280,color:#111
-  classDef alone fill:#fecaca,stroke:#b91c1c,color:#111
-
-  subgraph LEG["Chú thích"]
-    direction LR
-    l1["1 agent, tuần tự"]:::one
-    l2["nhiều agent song song"]:::multi
-    l3["chủ dự án"]:::owner
-    l4["1 agent, dừng việc khác"]:::alone
-  end
-
-  subgraph GM0["G-M0 Điều kiện"]
-    direction LR
-    a0["đổi tên arena (N7)"]:::alone
-    b0["lane f32 (N7 V1), try (N5)"]:::one
-  end
-  subgraph GM1["G-M1 Chạy trên bộ giả lập"]
-    direction LR
-    a1["G0 layout chung, G1 capability Gpu và bộ giả lập<br/>2 agent"]:::multi
-    b1["G1b cú pháp on gpu"]:::one
-  end
-  subgraph GM2["G-M2 GPU thật đầu tiên"]
-    direction LR
-    a2["G2 WGSL, host wgpu-native"]:::one
-    b2["G2w WebGPU trên web"]:::one
-    c2["máy có GPU để chạy gate"]:::owner
-  end
-  subgraph GM3["G-M3 Bộ nhớ workgroup và rào"]
-    direction LR
-    a3["G4 luật rào và ghi không chồng"]:::one
-  end
-  subgraph GM4["G-M4 Lớp giữa dùng chung"]
-    direction LR
-    a4["G6 tầng kernel và tầng mảng"]:::one
-  end
-  subgraph GM5["G-M5 Kiểu số và phép ma trận"]
-    direction LR
-    a5["G12 bf16, fp8, i4, tf32"]:::one
-    b5["G13 opcode ma trận"]:::one
-  end
-  subgraph GM6["G-M6 Đủ các backend"]
-    direction LR
-    a6["G7 to G11 SPIR-V, PTX, MSL, StableHLO, AMDGCN<br/>1 agent mỗi backend"]:::multi
-    b6["thuê GPU, TPU trên cloud"]:::owner
-  end
-  subgraph GM7["G-M7 Kernel trình diễn"]
-    direction LR
-    a7["GEMM, FlashAttention, Marlin, ggml<br/>1 agent mỗi kernel"]:::multi
-  end
-  LEG ~~~ GM0
-  GM0 --> GM1 --> GM2 --> GM3 --> GM4 --> GM5 --> GM6 --> GM7
-  style LEG fill:#ffffff,stroke:#94a3b8,color:#111
-  style GM0 fill:#ffffff,stroke:#94a3b8,color:#111
-  style GM1 fill:#ffffff,stroke:#94a3b8,color:#111
-  style GM2 fill:#ffffff,stroke:#94a3b8,color:#111
-  style GM3 fill:#ffffff,stroke:#94a3b8,color:#111
-  style GM4 fill:#ffffff,stroke:#94a3b8,color:#111
-  style GM5 fill:#ffffff,stroke:#94a3b8,color:#111
-  style GM6 fill:#ffffff,stroke:#94a3b8,color:#111
-  style GM7 fill:#ffffff,stroke:#94a3b8,color:#111
-```
+![Milestone G-M0 đến G-M7](../assets/plan/gpu-milestones.svg)
 
 ## Activity
 
-Các làn dưới một điểm tách chạy cùng lúc; điểm gộp chờ tất cả. Màu như ở trên.
+Các làn dưới một thanh đen (tách) chạy cùng lúc; thanh đen kế tiếp (gộp) chờ tất cả. Màu như ở trên.
 
-```mermaid
-flowchart TD
-  classDef fork fill:#111,stroke:#111,color:#fff
-  classDef one fill:#fde68a,stroke:#b45309,color:#111
-  classDef multi fill:#bbf7d0,stroke:#15803d,color:#111
-  classDef alone fill:#fecaca,stroke:#b91c1c,color:#111
-  PRE["Điều kiện: N7 đổi tên arena, lane f32, try"]:::alone --> F1
-  F1(["tách"]):::fork
-  F1 --> G0["G0 layout struct chung"]:::multi
-  F1 --> G1["G1 capability Gpu, bộ giả lập trên CPU"]:::multi
-  G0 --> J1
-  G1 --> J1
-  J1(["gộp"]):::fork --> G1b["G1b cú pháp on gpu, gpu kernel fn"]:::one --> G2["G2 backend WGSL, host wgpu-native"]:::one --> F2
-  F2(["tách"]):::fork
-  F2 --> G2w["G2w host WebGPU, demo trên trang N1"]:::multi
-  F2 --> G4["G4 bộ nhớ workgroup, rào, luật chứng minh"]:::multi
-  F2 --> G6["G6 lớp giữa dùng chung"]:::multi
-  G2w --> J2
-  G4 --> J2
-  G6 --> J2
-  J2(["gộp"]):::fork --> G12["G12 kiểu số bf16, fp8, i4, tf32"]:::one --> G13["G13 phép ma trận trong ISA"]:::one --> F3
-  F3(["tách: 1 agent mỗi backend"]):::fork
-  F3 --> G7["G7 SPIR-V"]:::multi
-  F3 --> G8["G8 PTX"]:::multi
-  F3 --> G9["G9 MSL"]:::multi
-  F3 --> G10["G10 StableHLO cho TPU"]:::multi
-  F3 --> G11["G11 AMDGCN, tuỳ chọn"]:::multi
-  G7 --> J3
-  G8 --> J3
-  G9 --> J3
-  G10 --> J3
-  G11 --> J3
-  J3(["gộp"]):::fork --> SH["Kernel trình diễn: GEMM, FlashAttention, Marlin, ggml<br/>1 agent mỗi kernel"]:::multi
-```
+![Activity GPU](../assets/plan/gpu-activity.svg)
 
 ## 0. Trả lời ngắn
 
