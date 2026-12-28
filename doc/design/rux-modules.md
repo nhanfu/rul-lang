@@ -85,7 +85,7 @@ Each decision has its reason, the other choice, and one consequence example.
   sends the reader to the wrong place; reading it would keep two formats alive. The `.rux` file is looked for in all directories first. Consequence example:
   with only `mods/old_ext.rxi`, `use mods.old_ext` gives ``a module is a `.rux` file, rename the `.rxi` file of this module to `.rux`: `mods.old_ext` ``; with a
   `mods/old_ext.rux` in a later `--lib` directory that file is taken and the `.rxi` file is ignored. The test needs one `.rxi` file, `tests/rux/mods/old_ext.rxi`, the only one left.
-- D-N18. `rulc` also looks in the root of its own tree, after `stdlib` and `rux/rux`; `check_rux.sh` does the same. A file directly in `stdlib` is then
+- D-N18. `rulc` also looks in the root of its own tree, after `stdlib` and `rux/rux`; `rul test` does the same (as `check_rux.sh` did before `rux-test.md`). A file directly in `stdlib` is then
   `use stdlib.NAME`. Reason: a module name has two parts (D-N1), and a one-part `use NAME` is a proof certificate. Other choices: move the file to a
   directory below `stdlib`, or make `use json_tape` a module when no certificate has that name, which gives one line two meanings. Consequence example:
   `use stdlib.json_tape as json` loads `stdlib/json_tape.rux`; `use stdlib.base64` finds a file too and is refused with `a module holds only ...`, as that file still
@@ -213,7 +213,7 @@ reason, the other choice where there was one, and one consequence example.
   accepts the modules alone (319, 117 and 102 facts), and a program with `data` texts is outside the proof. Consequence example: a wrong index into the
   cache stops the compilation; an index into the messages is checked when the program runs.
 - D-E15. The tests are a script of their own, `rux/check_employee.sh`. Reason: each one runs the program several times on one file and looks at the file after it;
-  `check_rux.sh` runs a program once and compares its output. Consequence example: `app_paged_find` makes 20 employees and asks for number 9 and number 20.
+  a case of `rul test` (`rux-test.md`, section 6) runs a program once and compares its output. Consequence example: `app_paged_find` makes 20 employees and asks for number 9 and number 20.
 
 Tests: `app_add_list` and `app_paged_find` (red before: the program did not exist), `app_new_file` and `app_long_object` (red with the first version: mode 644; an update made an object
 too long to read), `app_pages` (0, 1, 7, 8, 9, 16 and 17 employees), `app_update`, `app_remove`, `app_other_fields`, `app_refused_change`, `app_bad_file`, `app_busy`, `app_large_file`.

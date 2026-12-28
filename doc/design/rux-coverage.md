@@ -1,6 +1,6 @@
 # Rux coverage: every opcode, directive and proof rule
 
-Checked by `rux/check_rux_coverage.sh`: every opcode of `rux/asm/opcodes.txt` has exactly one row; the Test column names a program in `rux/tests/rux` (`NAME`, whose lowered `NAME.rul` must contain the opcode) or a corpus file (`corpus:PATH`, which must contain it and survive the rul2rux round trip). A row with `unreachable` in the Test column must give the reason in the Rux form column.
+Checked by `rux/check_rux_coverage.sh`: every opcode of `rux/asm/opcodes.txt` has exactly one row; the Test column names a program in `rux/tests/rux` (`NAME`, whose lowered Rul must contain the opcode: the `rul` section of the `# case` block of `NAME.rux`, `rux-test.md` section 6, or `NAME.hand.rul`) or a corpus file (`corpus:PATH`, which must contain it and survive the rul2rux round trip). A row with `unreachable` in the Test column must give the reason in the Rux form column.
 
 ## Opcodes
 

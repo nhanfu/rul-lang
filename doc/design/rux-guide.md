@@ -70,13 +70,14 @@ rux/build/rulc x.rux out            # rux, asm, vfy, x64
 Full check:
 
 ```sh
-sh rux/bootstrap.sh && sh rux/check_rux.sh && sh rux/check_rux_coverage.sh \
+sh rux/bootstrap.sh && rux/build/rul test rux/tests/rux && sh rux/check_rul_test.sh && sh rux/check_test_drop.sh \
+ && sh rux/check_rux_coverage.sh \
  && sh rux/check_asm.sh rux/tests/asm/*.rul && sh rux/check_cli.sh && sh rux/check_cli_rux.sh \
  && sh rux/check_vfy.sh && sh rux/check_x64.sh && sh rux/check_aarch64.sh && sh rux/tier0/check_tier0.sh \
  && sh rux/tier0/check_tier0_f64.sh && sh rux/tools/check_tools.sh && sh rux/check_bench.sh && sh rux/check_rux_comments.sh
 ```
 
-Test programs are in `rux/tests/rux`. Each one ends with a `# case` block that holds what the compiler must give for it (a refusal and its message, the Rul text, the hash of the `.rl` bytes, the output and exit code of the program, and so on; `rux-test.md`, section 6). `rul test rux/tests/rux` runs them (`check_rux.sh` does the same until step S7 of that plan), and `rul test --bless FILE` writes the expected texts of a case again from the compiler. A `test "NAME" { .. }` block in any `.rux` file is a test of its own that `rul test` runs (`rux-test.md`, sections 3 to 5). Modules (`use DIRECTORY.FILE`) are in `rux-modules.md`; `check_modules.sh` checks each library module alone.
+Test programs are in `rux/tests/rux`. Each one ends with a `# case` block that holds what the compiler must give for it (a refusal and its message, the Rul text, the hash of the `.rl` bytes, the output and exit code of the program, and so on; `rux-test.md`, section 6). `rul test rux/tests/rux` runs them (`check_rux.sh`, kept until step S7 of that plan, only calls it), and `rul test --bless FILE` writes the expected texts of a case again from the compiler. A `test "NAME" { .. }` block in any `.rux` file is a test of its own that `rul test` runs (`rux-test.md`, sections 3 to 5). Modules (`use DIRECTORY.FILE`) are in `rux-modules.md`; `check_modules.sh` checks each library module alone.
 
 To list the messages again: `grep -E '^\s*K_S[0-9]+ = "' rux/rux.rux` (the data groups of the compiler).
 
