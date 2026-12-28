@@ -2713,3 +2713,41 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   program (rules R3, R9, R11, R5) and uses it. No rule and no law is added to a checker. The general steps are written once per file and once per logarithm.
   This runs only where the program was refused before. Tests: `tools/cost/log/`. Only refused programs change their message: `log/open_search` (`requires 0 <= n`) is refused because the
   bound of the iterations may be below 0, no longer because of the iterations: inside the loop n is at least 1, so that part is now shown.
+
+## Crash-proof plan P1: divisors, `!=` facts and region lengths (2026-12-27)
+
+`doc/design/crash-proof-plan.md`, P1. Tests: `rux/tests/crash` (built through `rulc`, as a user builds; `run.sh`).
+
+- D-P103 (trap 72). An integer `/` or `%` has an obligation that its divisor is not 0, proved on one side as for a `requires b != 0` (D-P81): b >= 1, else
+  b <= -1 (kind 24, `the divisor of this division or remainder may be zero`). On the side b <= -1 the least i64 divided by -1 also stops the program with 72, so that side
+  needs b <= -2 or a >= -16777216, the bound of the proof slice (kind 25). A float and a vector of the pipeline are not checked: they do not trap. A constant divisor
+  other than 0 and -1 writes nothing. Other choice: leave division to the run-time check. It stops the program with 72, which the plan counts as a crash of class A.
+- D-P104. A guard or a `requires` `d != 0` whose sign is not known gave no fact (D-P81). It now gives d * d >= 1, which holds when d != 0, so every reader of the
+  fact stack may use it as it is (it is a fact like the others, with tag 1 or 3). When a divisor, or a `requires x != 0` at a call, cannot be shown on one side, the
+  generator looks for that fact and writes the goal twice: once with the fact x >= 1 and once with x <= -1. The split itself is the generator's step: the kernel checks
+  each side, not that the two sides cover x != 0. This is the trust of every fact of a guard: the kernel checks the obligations it gets from their hyps. An invariant
+  `!=` gives no such fact, because that part of an invariant is not proved yet (after D-P99). Rows of the fact (x * x) that do not fit give no fact.
+- D-P105 (trap 74). `new(r, n)` has the obligations min <= n and n <= max of r, and `grow(r, n)` 0 <= n and len(r) + n <= max (kinds 26, 27), the checks of
+  RegionNew and RegionGrow in `rux/x6/gen.rux`. At the start of the entry function every region holds min elements (the program has just started), so its length
+  is that constant and `grow` at the start of `main` is shown. A worker starts with fresh regions too, but it may also be called as a plain function, so it
+  gets no such fact.
+- Programs that change: over the 2623 `.rux` files of the repository (each built as `rulc` builds it, with the program's modules), 42 that the kernel accepted
+  are refused now. All are trap or refuse tests (`tests/attack`, `tests/attack_div`) or the new `tests/crash` cases, except `tests/rux/task_block_read` and
+  `tests/attack_div/ok_thrspawnloop_02_churn` (a worker grows its region; neither is a proved test). Code that the proof could not see through was given the
+  guard or the contract that it meant, with the same output:
+  - `stdlib/zig`: `u64::div` and `big::div` (`return` after `panic`, which the generator takes as a call that returns), `width` of `ArrayList` and `Deque`
+    (`ensures result >= 1`), the `grow` of `store.rux` (a guard that always holds), `bytes::push_int` (counts down from 10^18 and skips the leading zeros,
+    in place of `div * 10`, which the proof cannot bound), `duration.rux` (`unit` ensures `1 <= result`; `tail` tests `1000 <= unit`, the same as
+    `1 < unit` for its powers of 1000).
+  - `rux/vf/ctl.rux` (`smul` tests `a == 0` in the condition, not through a `bool` variable), `examples/employee/staff/out.rux` (`number`, as `push_int`).
+  - Tests: `rux/tests/rux` `sz_small`, `sz_u64`, `rp_grow` (a real overflow of max on a second call), `std_edge_pq_ties`, `std_edge_pdq_ties`,
+    `std_edge_sort_pdq_ties`, `std_big_int` (a `requires` on the divisor), `rux/tests/proof/ok_len` (its `grow(out, 1)` passed max 1024 for an input of
+    1024 bytes). The `.out` of seven `tests/proof/ok_*` programs count the new obligations, and `bad_div_zero.err`, `bad_div_quot.err` start with the divisor.
+- D-P106 (trap 73). The proof has no facts on f64 values, so `i64(x)` of an f64 cannot be shown in range: the lowering marks the call (A_E = CV_F2I) and the
+  generator writes an obligation that cannot hold (kind 28), whose help names `i64_sat(x)`. `i64_sat(x)` is a new builtin that does not trap: NaN gives 0, x <
+  -2^63 the least i64, x >= 2^63 the greatest, any other x its value truncated toward zero. It lowers to compares and `If`s around the same `Cast`, with the result
+  in a hidden local; the Cast runs only for -2^63 <= x < 2^63, so the ISA and the backends are unchanged. The f64 compares are false on NaN, which every backend
+  keeps. `--dev` keeps `i64(x)` with its run-time check (trap 73). `u8(x)` and the sized integers already refused an f64 operand. Not covered: `op_Cast` in raw
+  `op_` code. Over the repository, 9 programs that the kernel accepted are refused now: the new crash case and 8 that convert an f64; those now call `i64_sat`
+  (`tests/rux/f32_arith`, `rec_arr_local`, `rec_arr_types`, `std_complex`, `std_edge_complex_limits`, `std_random`, `port_check/f64_extern/let_local`, `param`,
+  and `stdlib/zig/complex.rux`, whose square root converts its scaled value), with the same output.

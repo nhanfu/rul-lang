@@ -40,7 +40,7 @@ Checked by `rux/check_rux_coverage.sh`: every opcode of `rux/asm/opcodes.txt` ha
 | MaskOr | logical or of two bool values (two pipes); column masks with one pipe | cmp |
 | Fma | `fma(a, b, c)` | float_builtins |
 | MaskNot | `!a` | cmp |
-| Cast | `i64(x)`, `u8(x)`, `f64(x)` | arith |
+| Cast | `i64(x)`, `u8(x)`, `f64(x)`; `i64_sat(x)` of an f64 (compares and `If`s around a Cast that cannot trap) | arith |
 | BitAnd | `a & b` | brif |
 | BitOr | `a` pipe `b` | sys_auto |
 | BitXor | `a ^ b` | arith |

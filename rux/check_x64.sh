@@ -42,6 +42,8 @@ while read -r rel k want rest; do
   chmod +x "$T/p/p"
   set -- $rest
   (cd "$T" && timeout 20 "$T/p/p" "$@" < "$G/stdin.txt" > "$T/o" 2> "$T/e"); got=$?
+  # X64_UPDATE_STDERR=1: a run with the golden exit code and stdout takes its stderr as the new golden (the trap messages, crash-proof plan P3)
+  if [ "${X64_UPDATE_STDERR:-}" = 1 ] && [ "$got" = "$want" ] && cmp -s "$T/o" "$G/out/$stem/$k.stdout"; then cp "$T/e" "$G/out/$stem/$k.stderr"; fi
   if [ "$got" = "$want" ] && cmp -s "$T/o" "$G/out/$stem/$k.stdout" && cmp -s "$T/e" "$G/out/$stem/$k.stderr"; then
     same=$((same+1))
   else

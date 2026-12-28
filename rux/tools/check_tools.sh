@@ -19,7 +19,8 @@ W=${KEEP_LOG:-$(mktemp -d)}; mkdir -p "$W"
 # name is the image golden/asm/<name> (a Rust-built .rl, same name in the golden tree).
 corpus() {
   (cd "$S/golden/asm" && find . -name '*.rl' | sed 's|^\./||' | sort)
-  (cd "$S/tests/wp-tools" && find . -name '*.rl' | sed 's|^\./|wp-tools/|' | sort)
+  # rux/tests/wp-tools went with the removed debugging tools (f2ee4b36); its images count when the folder is there
+  [ ! -d "$S/tests/wp-tools" ] || (cd "$S/tests/wp-tools" && find . -name '*.rl' | sed 's|^\./|wp-tools/|' | sort)
 }
 image() { # name -> path of the .rl image
   case $1 in

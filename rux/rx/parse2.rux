@@ -77,8 +77,8 @@ K_SR_NAME = "this name belongs to the language:"
 K_SR_TWICE = "a SysResult was already matched or returned:"
 K_SR_BLOCK = "a SysResult must be matched or returned in the block that bound it:"
 K_SR_NOT = "a switch with the arms of a SysResult needs a SysResult:"
-K_SR_FALL = "the Err arm must end in sys_exit, in a call of a noreturn function or in `return SysResult.Err(..)`:"
-K_SR_PATH = "this leaves the Err arm without an exit and without `return SysResult.Err(..)`:"
+K_SR_FALL = "the Err arm must look at its error (in a condition, as an argument of a call or in a return) or end in sys_exit, in a call of a noreturn function or in `return SysResult.Err(..)`:"
+K_SR_PATH = "this leaves the Err arm before it looks at its error, without an exit and without `return SysResult.Err(..)`:"
 K_SR_RET = "a function with the result SysResult returns `SysResult.Ok(..)`, `SysResult.Err(..)` or a SysResult:"
 K_SR_CTOR = "`SysResult.Ok(..)` and `SysResult.Err(..)` are only returned, by a function with the result SysResult:"
 K_SR_W1 = "the value of `SysResult.Ok` may be negative"
@@ -348,7 +348,7 @@ fn parse_switch(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals
 }
 
 fn sr_name(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64) -> i64 {
-  if base::tkeq(r_src, r_toks, t, "K_SR_WORD.off", "K_SR_WORD.len") == 1 || base::tkeq(r_src, r_toks, t, "K_SR_OPEN.off", "K_SR_OPEN.len") == 1 {
+  if base::tkeq(r_src, r_toks, t, "K_SR_WORD.off", "K_SR_WORD.len") == 1 || gen3::sr_builtin(r_src, r_toks, t) == 1 {
     base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_SR_NAME.off", "K_SR_NAME.len")
   }
   return 0
@@ -430,103 +430,170 @@ fn sr_sign(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: reg
   return 0
 }
 
-fn sr_ends(r_ast: region i64, first: i64) -> i64 {
-  var s = first
-  var last = 0
-  loop {
-    break if s == 0
-    last = s
-    s = r_ast[(s << 3) + defs::A_NEXT]
+# R7' (error-handling.md 2.3.1, decided 2026-12-27): the Err arm may go on after an error, but only after it looked at the
+# error. sr_walk follows every path of the arm with one more bit, "e was read on this path"; a status is -1 (the path ends:
+# sys_exit, a noreturn call, a return), 0 (it may go on and e was not read) or 1 (it goes on, e read). A read of e: e in a
+# condition (if, while, switch, break if, continue if), e as an argument of a call, e in the value of a return. `let x = e`
+# alone is a copy, not a read (decision E3'b). An OB_SRL entry is a loop inside the arm: its label token in the low 40 bits,
+# above them 1 + the status of the paths that leave the loop.
+fn sr_lab(v: i64) -> i64 {
+  return v & 1099511627775
+}
+
+# sr_comb(a, b): the status of two paths that meet
+fn sr_comb(a: i64, b: i64) -> i64 {
+  if a < 0 {
+    return b
   }
-  if last == 0 {
+  if b < 0 {
+    return a
+  }
+  if a < b {
+    return a
+  }
+  return b
+}
+
+# sr_rd(x, nt, any): 1 when the expression x names the error (token nt): anywhere (any = 1: a condition, a return) or only
+# inside the arguments of a call (any = 0)
+fn sr_rd(r_src: region u8, r_toks: region i64, r_ast: region i64, x: i64, nt: i64, any: i64) -> i64 {
+  if x == 0 {
     return 0
   }
-  let k = r_ast[(last << 3) + defs::A_KIND]
-  let b = r_ast[(last << 3) + defs::A_B]
-  let c = r_ast[(last << 3) + defs::A_C]
-  if k == defs::S_RET {
-    return 1
+  let k = r_ast[(x << 3) + defs::A_KIND]
+  if k == defs::E_IDENT {
+    return i64(any == 1 && base::tkeqt(r_src, r_toks, r_ast[(x << 3) + defs::A_TOK], nt) == 1)
   }
-  if k == defs::S_EXPR {
-    return i64(b == 1)
+  if k == defs::E_BIN || k == defs::E_INDEX {
+    return sr_rd(r_src, r_toks, r_ast, r_ast[(x << 3) + defs::A_A], nt, any) | sr_rd(r_src, r_toks, r_ast, r_ast[(x << 3) + defs::A_B], nt, any)
   }
-  if k == defs::S_LEASE {
-    return sr_ends(r_ast, b)
+  if k == defs::E_UN {
+    return sr_rd(r_src, r_toks, r_ast, r_ast[(x << 3) + defs::A_A], nt, any)
   }
-  if k == defs::S_IF {
-    return sr_ends(r_ast, b) & sr_ends(r_ast, c)
-  }
-  if k == defs::S_SWITCH {
-    var all = sr_ends(r_ast, c)
-    var a = b
+  if k == defs::E_CALL {
+    var a = r_ast[(x << 3) + defs::A_A]
     loop {
       break if a == 0
-      all = all & sr_ends(r_ast, r_ast[(a << 3) + defs::A_B])
+      if sr_rd(r_src, r_toks, r_ast, a, nt, 1) == 1 {
+        return 1
+      }
       a = r_ast[(a << 3) + defs::A_NEXT]
     }
-    return all
   }
   return 0
 }
 
-fn sr_jump(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, s: i64) -> i64 {
+# sr_target(s): the OB_SRL index of the loop inside the arm that the break or continue s jumps to, -1 when it leaves the arm
+fn sr_target(r_src: region u8, r_toks: region i64, r_ast: region i64, r_ob: region i64, s: i64) -> i64 {
   let lab = r_ast[(s << 3) + defs::A_A]
   var i = r_ob[G_SRN]
-  if lab == 0 && 0 < i {
-    return 0
+  if lab == 0 {
+    return i - 1
   }
   loop {
     break if i == 0
     i = i - 1
-    let l = r_ob[OB_SRL + i]
+    let l = sr_lab(r_ob[OB_SRL + i])
     if 0 < l {
       if base::tkeqt(r_src, r_toks, l, lab) == 1 {
-        return 0
+        return i
       }
     }
   }
-  return base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_TOK], "K_SR_PATH.off", "K_SR_PATH.len")
+  return -1
 }
 
-fn sr_paths(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, first: i64) -> i64 {
+# sr_walk(first, rd, nt): the status after the statements from first on, entered with status rd (0 or 1); refuses a path that
+# leaves the arm (a return that is not `return SysResult.Err(..)`, a break or continue out of the arm) before e was read
+fn sr_walk(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, first: i64, rd: i64, nt: i64) -> i64 {
+  var r = rd
   var s = first
   loop {
     break if s == 0
     let k = r_ast[(s << 3) + defs::A_KIND]
+    let a = r_ast[(s << 3) + defs::A_A]
     let b = r_ast[(s << 3) + defs::A_B]
-    if k == defs::S_RET && r_ast[(s << 3) + defs::A_E] != defs::SR_ERR {
-      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_TOK], "K_SR_PATH.off", "K_SR_PATH.len")
+    if k == defs::S_RET {
+      if r_ast[(s << 3) + defs::A_E] != defs::SR_ERR && r == 0 && sr_rd(r_src, r_toks, r_ast, a, nt, 1) == 0 {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_TOK], "K_SR_PATH.off", "K_SR_PATH.len")
+      }
+      return -1
     }
-    if k == defs::S_BREAK || k == defs::S_CONT {
-      sr_jump(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s)
+    if k == defs::S_EXPR && b == 1 {
+      return -1
     }
     if k == defs::S_IF || k == defs::S_SWITCH {
-      sr_paths(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_C])
-    }
-    if k == defs::S_IF || k == defs::S_SWITCH || k == defs::S_ARM || k == defs::S_LEASE {
-      sr_paths(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, b)
-    }
-    if k == defs::S_WHILE || k == defs::S_LOOP {
+      let r1 = r | sr_rd(r_src, r_toks, r_ast, a, nt, 1)
+      var st = sr_walk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_C], r1, nt)
+      if k == defs::S_IF {
+        st = sr_comb(st, sr_walk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, b, r1, nt))
+      } else {
+        var arm = b
+        loop {
+          break if arm == 0
+          st = sr_comb(st, sr_walk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(arm << 3) + defs::A_B], r1, nt))
+          arm = r_ast[(arm << 3) + defs::A_NEXT]
+        }
+      }
+      if st < 0 {
+        return -1
+      }
+      r = st
+    } else if k == defs::S_ARM || k == defs::S_LEASE {
+      r = sr_walk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, b, r, nt)
+      if r < 0 {
+        return -1
+      }
+    } else if k == defs::S_WHILE || k == defs::S_LOOP {
+      var r1 = r
+      var ex = -1
+      if k == defs::S_WHILE {
+        r1 = r | sr_rd(r_src, r_toks, r_ast, a, nt, 1)
+        ex = r1
+      }
       let n = r_ob[G_SRN]
       if n == OB_SRL_MAX {
         base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_TOK], "K_MOD_MANY.off", "K_MOD_MANY.len")
       }
-      r_ob[OB_SRL + n] = r_ast[(s << 3) + defs::A_D]
+      r_ob[OB_SRL + n] = r_ast[(s << 3) + defs::A_D] + ((ex + 1) << 40)
       r_ob[G_SRN] = n + 1
-      sr_paths(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, b)
+      sr_walk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, b, r1, nt)
       r_ob[G_SRN] = n
+      r = (r_ob[OB_SRL + n] >> 40) - 1
+      if r < 0 {
+        return -1
+      }
+    } else if k == defs::S_BREAK || k == defs::S_CONT {
+      let rc = r | sr_rd(r_src, r_toks, r_ast, b, nt, 1)
+      let tg = sr_target(r_src, r_toks, r_ast, r_ob, s)
+      if tg < 0 {
+        if rc == 0 {
+          base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_TOK], "K_SR_PATH.off", "K_SR_PATH.len")
+        }
+      } else if k == defs::S_BREAK {
+        let v = r_ob[OB_SRL + tg]
+        r_ob[OB_SRL + tg] = sr_lab(v) + ((sr_comb((v >> 40) - 1, rc) + 1) << 40)
+      }
+      if b == 0 {
+        return -1
+      }
+      r = rc
+    } else {
+      r = r | sr_rd(r_src, r_toks, r_ast, a, nt, 0) | sr_rd(r_src, r_toks, r_ast, b, nt, 0)
     }
     s = r_ast[(s << 3) + defs::A_NEXT]
   }
-  return 0
+  return r
 }
 
+# sr_err_arm(s): R7' on the Err arm of the switch s (its body starts with `let e = r`, then the statements of the arm)
 fn sr_err_arm(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, s: i64) -> i64 {
   let at = r_ast[(s << 3) + defs::A_D]
   let b = r_ast[(s << 3) + defs::A_B]
+  let nt = r_ast[(b << 3) + defs::A_TOK]
+  let body = r_ast[(b << 3) + defs::A_NEXT]
   r_ob[G_SRN] = 0
-  sr_paths(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, b)
-  if sr_ends(r_ast, b) == 0 {
+  if body == 0 || sr_walk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, body, 0, nt) == 0 {
     base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, at, "K_SR_FALL.off", "K_SR_FALL.len")
   }
   return 0

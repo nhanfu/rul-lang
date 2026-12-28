@@ -1,12 +1,14 @@
 # ---------------------------------------------------------------- the reproducer (load_and_triage_reproducer)
 # The port has no assembler, loader or decompiler of its own: it runs the Rul driver `rul` that
 # sits next to this program (the directory of /proc/self/exe), without a shell, as it runs git:
-#   rul_source: T/s.rul holds the text; `rul inspect T/s.rul` prints `Hash=0x<16 hex>` when the
-#     text assembles (compute_graph_hash); when it does not, there is no graph hash.
-#   rl_path: `rul decompile PATH` gives program_to_rul (its size is checked against 32768 bytes)
-#     and `rul inspect PATH` the graph hash. When the load fails, `Error: format error: M` is a
-#     malformed image (its RUL-E code comes from `rul check --json PATH`); any other error text
-#     is a load failure.
+#   rul_source: the sibling assembler `asm` takes the text on stdin; when it assembles, the graph
+#     hash and the link_meta / export_meta byte counts are read from the header of the image
+#     (img_meta); when it does not, there is no graph hash.
+#   rl_path: `rul decompile PATH` gives program_to_rul (its size is checked against 32768 bytes),
+#     and the graph hash and byte counts come from the header of the file (rl_head). When the load
+#     fails, `Error: format error: M` is a malformed image (its RUL-E code comes from `rul check
+#     --json PATH`); any other error text is a load failure.
+#   (These used `rul inspect` until it was removed in f2ee4b36; the header holds what it printed.)
 # Words: 2368/2369 the driver path (heap), 2371/2372 the driver's stderr line.
 # For rul-lang/rul with a category that needs a verified program the program is verified too
 # (39_triage.rux).
@@ -106,41 +108,63 @@ fn rl::find_c(off: i64, len: i64, ko: i64, kl: i64) -> i64 {
   return r + 0
 }
 
-# get_hash(): `Hash=0x<16 hex>` in the driver's stdout into words 2363 (1 when found) and 2364
-fn rl::get_hash() -> i64 {
+# le(p, n): the little-endian number of the n bytes at heap p
+fn rl::le(p: i64, n: i64) -> i64 {
   var v = 0
-  var k = 0
-  var d = 0
-  let st = gl[2222]
-  if !(st == 0) {
-    return 0
+  var k = n - 1
+  while 0 < k + 1 {
+    v = (v << 8) | i64(heap[p + k])
+    k = k - 1
   }
-  let oo = gl[2223]
-  let ol = gl[2224]
-  let at = rl::find_c(oo, ol, K_HASHEQ_OFF, K_HASHEQ_LEN)
-  if at < 0 {
+  return v + 0
+}
+
+# img_meta(off, len): words 2363/2364 = 1 and the graph hash of the .rl image in heap[off, off+len), and
+# 2398/2399 its link_meta / export_meta byte counts (header bytes 8, 44 and, for minor version 1, 52);
+# nothing when it is shorter than its 64-byte header
+fn rl::img_meta(off: i64, len: i64) -> i64 {
+  if len < 64 {
     return 0
-  }
-  let s0 = oo + at
-  let s = s0 + K_HASHEQ_LEN
-  let e0 = at + K_HASHEQ_LEN
-  let e = e0 + 16
-  if ol < e {
-    return 0
-  }
-  v = 0
-  k = 0
-  while k < 16 {
-    let bi = i64(heap[s + k])
-    d = bi - 48
-    if 96 < bi {
-      d = bi - 87
-    }
-    v = (v << 4) | d
-    k = k + 1
   }
   gl[2363] = 1
-  gl[2364] = v
+  gl[2364] = rl::le(off + 8, 8)
+  gl[2398] = rl::le(off + 44, 4)
+  gl[2399] = 0
+  let minor = i64(heap[off + 5])
+  if minor == 1 {
+    gl[2399] = rl::le(off + 52, 4)
+  }
+  return 0
+}
+
+# rl_head(off, len): img_meta of the first 64 bytes of the file named heap[off, off+len) (nothing when it
+# cannot be read)
+fn rl::rl_head(off: i64, len: i64) -> i64 {
+  var n = 0
+  var r = 0
+  gl[2221] = 0
+  rl::p_heap(off, len)
+  let pn = gl[2221]
+  rl::p_byte(0)
+  let fd = sys_open_at(-100, cmd, PATHO, pn, 0, 0)
+  if fd < 0 {
+    return 0
+  }
+  let st = gl[2]
+  let top = st + 64
+  if HEAP_CAP < top {
+    sys_close(fd)
+    return 0
+  }
+  loop {
+    let left = 64 - n
+    break if left < 1
+    r = sys_read(fd, heap, st + n, left)
+    break if r < 1
+    n = n + r
+  }
+  sys_close(fd)
+  rl::img_meta(st, n)
   return 0
 }
 
@@ -313,14 +337,21 @@ fn rl::repro() -> i64 {
     rl::app_const(K_SRUL_OFF, K_SRUL_LEN)
     let pe = gl[2]
     let psl = pe - ps
-    rl::drv_start(K_INSPECT_OFF, K_INSPECT_LEN)
+    rl::pr_begin(0, -1)
+    let ao = gl[2378]
+    let al = gl[2379]
+    rl::pr_prog_h(ao, al)
     let xo = gl[2361]
     let xl = gl[2362]
-    rl::pr_wfile(115, xo, xl)
-    rl::pr_arg(0, 0, ps, psl)
+    rl::pr_body(xo, xl)
     rl::pr_exec()
     rl::drv_check()
-    rl::get_hash()
+    let ast = gl[2222]
+    if ast == 0 {
+      let io = gl[2376]
+      let il = gl[2377]
+      rl::img_meta(io, il)
+    }
     if nd {
       let ist = gl[2222]
       if !(ist == 0) {
@@ -331,7 +362,6 @@ fn rl::repro() -> i64 {
         }
         return 1
       }
-      rl::hdr()
       let ur = rl::up_rul()
       return ur
     }
@@ -352,17 +382,12 @@ fn rl::repro() -> i64 {
   let oo = gl[2223]
   let ol = gl[2224]
   let sz = gl[2370]
-  rl::drv_start(K_INSPECT_OFF, K_INSPECT_LEN)
-  rl::drv_path(po, pl)
-  rl::pr_exec()
-  rl::drv_check()
-  rl::get_hash()
+  rl::rl_head(po, pl)
   let hh = gl[2363]
   if hh == 0 {
     rl::emit_unsupported(7)
   }
   if nd {
-    rl::hdr()
     let ur2 = rl::up_rl(oo, ol, sz)
     if ur2 == 1 {
       return 1

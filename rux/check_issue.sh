@@ -30,7 +30,10 @@ export PATH="$W/bin:$PATH" RUL_GH_STUB_DIR="$G/gh"
 unset RUL_GH_STUB
 same=0; diff=0; unsup=0
 if [ ! -x "$RULC" ]; then echo "check_issue: no $RULC (run rux/bootstrap.sh first)"; exit 2; fi
-if [ ! -f "$PORT" ] || ! "$RULC" "$PORT" "$W/port" >/dev/null 2>&1 || [ ! -x "$W/port" ]; then
+# built as rux/bootstrap.sh builds build/report_issue (--no-kernel): the port is not proved yet (313 obligations, mostly
+# indexes of heap and outbuf; doc/design/crash-proof-plan.md, P4), and since 2cdc5b06 rulc refuses an unproved program
+# that narrows to u8, so a plain rulc build no longer gives the binary that this check is about
+if [ ! -f "$PORT" ] || ! "$RULC" --no-kernel "$PORT" "$W/port" >/dev/null 2>&1 || [ ! -x "$W/port" ]; then
   echo "port does not build: $PORT"; exit 1
 fi
 # --file runs the Rul driver and assembler that sit next to the port (rul inspect, decompile, check; asm)

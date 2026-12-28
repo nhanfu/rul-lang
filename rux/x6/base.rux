@@ -13,6 +13,7 @@ const G_NPEND = 3
 const G_NFUNC = 11
 const G_UNITS = 22
 const G_STKSTUB = 68
+const G_TRAPSTUB = 72
 const G_SAVED = 71
 const RT_REGIONS = 64
 
@@ -22,6 +23,14 @@ K_ERR_SELF = ": task_self is not supported on x86-64"
 K_ERR_CPUS = ": cpu_count is not supported on x86-64"
 K_AT = " at node "
 K_STKMSG = "stack limit exceeded (call depth over 4096 or frame budget over 1048576)\x0a"
+K_TRAP70 = "trap 70: a loop bound, a requires or assert, or a depth bound does not hold\x0a"
+K_TRAP71 = "trap 71: index out of range\x0a"
+K_TRAP72 = "trap 72: integer division by zero, or the least i64 divided by -1\x0a"
+K_TRAP73 = "trap 73: float to integer conversion of NaN or of a value out of range\x0a"
+K_TRAP74 = "trap 74: a region would pass its max, or the system refused memory\x0a"
+K_TRAP75 = "trap 75: the program is blocked: no thread can go on\x0a"
+K_TRAP76 = "trap 76: function table index out of range\x0a"
+K_TRAP77 = "trap 77: no value to receive\x0a"
 K_ERR_SHAPE = "ERR unsupported program shape "
 K_HEX = "0123456789abcdef"
 }
@@ -376,10 +385,18 @@ fn trap(r_out: region u8, r_globals: region i64, r_12: region i64, code: i64) ->
       let tn2 = pos(r_globals) + 4
       e4(r_out, r_globals, r_globals[defs::G_SHTRAP] - tn2)
     } else {
+      # crash-proof-plan.md P3: every trap of a Linux executable goes through one stub, which says on stderr which trap it
+      # is, then ends the process with the code
+      if r_globals[G_TRAPSTUB] == 0 {
+        let skip = jmp(r_out, r_globals)
+        r_globals[G_TRAPSTUB] = pos(r_globals)
+        trap_stub(r_out, r_globals)
+        patch_here(r_out, r_globals, skip)
+      }
       e1(r_out, r_globals, "0xBF")
       e4(r_out, r_globals, code)
-      eh(r_out, r_globals, "0xB8E7000000", 5)
-      eh(r_out, r_globals, "0x0F05", 2)
+      let j = jmp(r_out, r_globals)
+      patch(r_out, j, r_globals[G_TRAPSTUB])
     }
   }
   return 0
@@ -809,29 +826,56 @@ fn depth_of(r_image: region u8, r_globals: region i64, fid: i64) -> i64 {
   return r
 }
 
+# stack_stub(): trap 78 (the stub of trap() writes its message in an executable)
 fn stack_stub(r_out: region u8, r_globals: region i64, r_12: region i64) -> i64 {
-  var text = 0
-  var i = 0
-  let says = (r_globals[defs::G_PE] != 1) && (r_globals[defs::G_SHARED] != 1)
-  if says {
-    eh(r_out, r_globals, "0xB801000000", 5)
-    eh(r_out, r_globals, "0xBF02000000", 5)
-    eh(r_out, r_globals, "0x488D35", 3)
-    text = pos(r_globals)
-    e4(r_out, r_globals, 0)
-    e1(r_out, r_globals, "0xBA")
-    e4(r_out, r_globals, "K_STKMSG.len")
-    eh(r_out, r_globals, "0x0F05", 2)
-  }
   trap(r_out, r_globals, r_12, 78)
-  if says {
-    patch(r_out, text, pos(r_globals))
-    loop {
-      break if i == "K_STKMSG.len"
-      e1(r_out, r_globals, i64(d0["K_STKMSG.off" + i]))
-      i = i + 1
-    }
+  return 0
+}
+
+# trap_case(code, off, len): when edi = code, write the message d0[off, off+len) to stderr and end the process with the code
+# (kept in r8d across the write)
+fn trap_case(r_out: region u8, r_globals: region i64, code: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  eh(r_out, r_globals, "0x81FF", 2)
+  e4(r_out, r_globals, code)
+  let next = jcc(r_out, r_globals, "0x85")
+  eh(r_out, r_globals, "0xB801000000", 5)
+  eh(r_out, r_globals, "0xBF02000000", 5)
+  eh(r_out, r_globals, "0x488D35", 3)
+  let text = pos(r_globals)
+  e4(r_out, r_globals, 0)
+  e1(r_out, r_globals, "0xBA")
+  e4(r_out, r_globals, len)
+  eh(r_out, r_globals, "0x0F05", 2)
+  eh(r_out, r_globals, "0x4489C7", 3)
+  eh(r_out, r_globals, "0xB8E7000000", 5)
+  eh(r_out, r_globals, "0x0F05", 2)
+  patch(r_out, text, pos(r_globals))
+  loop {
+    break if i == len
+    e1(r_out, r_globals, i64(d0[off + i]))
+    i = i + 1
   }
+  patch_here(r_out, r_globals, next)
+  return 0
+}
+
+# trap_stub(): the target of every trap of an executable, edi = the code: a message for the codes 70 to 78 (none for an
+# other code), then exit_group(code)
+fn trap_stub(r_out: region u8, r_globals: region i64) -> i64 {
+  eh(r_out, r_globals, "0x4189F8", 3)
+  trap_case(r_out, r_globals, 70, "K_TRAP70.off", "K_TRAP70.len")
+  trap_case(r_out, r_globals, 71, "K_TRAP71.off", "K_TRAP71.len")
+  trap_case(r_out, r_globals, 72, "K_TRAP72.off", "K_TRAP72.len")
+  trap_case(r_out, r_globals, 73, "K_TRAP73.off", "K_TRAP73.len")
+  trap_case(r_out, r_globals, 74, "K_TRAP74.off", "K_TRAP74.len")
+  trap_case(r_out, r_globals, 75, "K_TRAP75.off", "K_TRAP75.len")
+  trap_case(r_out, r_globals, 76, "K_TRAP76.off", "K_TRAP76.len")
+  trap_case(r_out, r_globals, 77, "K_TRAP77.off", "K_TRAP77.len")
+  trap_case(r_out, r_globals, 78, "K_STKMSG.off", "K_STKMSG.len")
+  eh(r_out, r_globals, "0x4489C7", 3)
+  eh(r_out, r_globals, "0xB8E7000000", 5)
+  eh(r_out, r_globals, "0x0F05", 2)
   return 0
 }
 
