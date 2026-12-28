@@ -221,6 +221,11 @@ loop bound or function table check. A mistake that the proof did not catch reads
 keeps the checks (trap 70, 71, 74, 76, 78), for comparing builds. Still checked: a failure of the system to give memory,
 channel errors, `data` reads and the C-ABI arguments of a `--shared` export.
 
+`rulc --report-all prog.rux` lists every obligation the proof refuses and every one the front end did not write, on stdout, grouped
+by file and by kind (trap code 71, 72 or 74, `requires`, or not written); it writes no program. It checks the whole program at once,
+not the modules side by side, so the list is the one that decides the proof. Its exit code is 0 only when nothing is refused or
+unwritten. `doc/design/crash-proof-plan.md` (P4) has the count for each compiler tool.
+
 ## Rux sources and the second seed
 
 `rux` (the Rux compiler, `rux < x.rux > x.rul`) is written in Rux itself: the source is `rux/rux.rux`. Most other tools are Rux sources too (`cli`, `vfy`, `asm`, `x64`, `aarch64`, `tier0`, `tools/graph`, `tools/link`); the Rul-only ones are listed in `doc/design/rux-progress.md`. `bootstrap.sh` builds in three stages. `rux` goes first in every stage, because each `<tool>.rux` is lowered with the `rux` of the same stage before the stage assembler sees it:
