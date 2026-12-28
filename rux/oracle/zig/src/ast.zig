@@ -111,7 +111,17 @@ pub const Expr = struct {
 
 pub const RecInit = struct { name: []const u8, pos: Pos, value: *Expr };
 
-pub const Param = struct { name: []const u8, ty: Ty, pos: Pos, rec: ?[]const u8 = null, rp: bool = false };
+pub const Param = struct {
+    name: []const u8,
+    ty: Ty,
+    pos: Pos,
+    rec: ?[]const u8 = null,
+    rp: bool = false,
+    /// `p: G<ARG>`: a region of a generic struct, passed as its first word (D-D27)
+    gs: ?[]const u8 = null,
+    gs_arg: []const u8 = "",
+    gs_arg_pos: Pos = .{ .line = 0, .col = 0 },
+};
 
 pub const Stmt = struct {
     pos: Pos,
@@ -200,14 +210,14 @@ pub const Item = struct {
         record: struct { name: []const u8, fields: []Param },
         enum_: struct { name: []const u8, members: []const []const u8 },
         data: struct { name: []const u8, entries: []DataEntry, raw: []const u8 },
-        region: struct { name: []const u8, name_pos: Pos = .{ .line = 0, .col = 0 }, ty: Ty, struct_ty: ?[]const u8 = null, slot: ?*Expr, lo: *Expr, hi: *Expr, io: RegionIo, exported: bool, imported: bool },
+        region: struct { name: []const u8, name_pos: Pos = .{ .line = 0, .col = 0 }, ty: Ty, struct_ty: ?[]const u8 = null, slot: ?*Expr, lo: *Expr, hi: *Expr, io: RegionIo, exported: bool, imported: bool, gs: ?[]const u8 = null, gs_arg: []const u8 = "", gs_arg_pos: Pos = .{ .line = 0, .col = 0 } },
         arena: struct { name: []const u8, len: *Expr, mut: bool, align_: ?*Expr, ver: ?*Expr },
         chan: struct { name: []const u8, slot: ?*Expr, cap: *Expr, region_ty: ?Ty, region_max: ?*Expr, exported: bool, imported: bool, name_pos: Pos = .{ .line = 0, .col = 0 } },
         extern_: struct { name_pos: Pos, lib: []const u8, name: []const u8, params: []const []const u8, ret: Ty, worker_safe: bool },
         fntable: struct { name: []const u8, members: []const []const u8, member_pos: []Pos },
         fn_: Fn,
         /// `struct NAME { field: TYPE, .. }`: a TYPE is i64, u8, bool, f64, `[ELEM; N]` or a struct
-        struct_: struct { name: []const u8, name_pos: Pos, fields: []StructField },
+        struct_: struct { name: []const u8, name_pos: Pos, fields: []StructField, tparam: ?[]const u8 = null, tparam_pos: Pos = .{ .line = 0, .col = 0 }, own: u8 = 0 },
         /// `use DIR.FILE [as NAME] [{ A, B }]`: a module (doc/design/module-state.md)
         use_: struct { path: []const u8, path_pos: Pos, alias: ?[]const u8, names: []const []const u8 },
         /// `trait NAME { fn OP(a: Self, ..) -> i64 [requires ..] [ensures ..] .. }`

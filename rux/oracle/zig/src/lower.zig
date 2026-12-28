@@ -145,6 +145,19 @@ pub const DataGroup = struct { name: []const u8, seg: usize, entries: []const as
 /// a trait (D-D25): its operations, and for each operation the functions of the impls for i64 and u8
 pub const Trait = struct { name: []const u8, ops: []ast.Fn, impl: [2][]?[]const u8, impl_pos: [2]?Pos = .{ null, null } };
 
+/// a field of a generic struct (parse_struct_field): kind 0 an i64, 1 an `[i64; N]`, 2 a `[T; N]`, 3 another type
+/// (its cells among the words), 4 a nested `G<T>`; off is the word (kinds 0, 1, 3) or the element of T (kind 2)
+pub const GField = struct { name: []const u8, kind: u8, len: i64, off: i64, ty: []const u8, w: i64 = 1 };
+
+/// a generic struct: its fields, the words that do not depend on T (w4) and the elements of T (w5)
+pub const GStruct = struct { name: []const u8, tparam: []const u8, fields: []GField, w4: i64 = 0, w5: i64 = 0, w6: i64 = 0, w7: i64 = 0, pos: Pos };
+
+/// a region of a generic struct (D-D27): its struct, its type argument and its first word in the shared region
+pub const Pool = struct { name: []const u8, g: usize, targ: i64, word: i64 = 0, pos: Pos, arg: []const u8, arg_pos: Pos };
+
+/// what a name of a pool is in an expression: its struct, its type argument and its first word
+pub const PoolRef = struct { g: usize, targ: i64, base: Op, region: bool };
+
 /// a call of a generic function with its type argument (D-D24): `who` is the caller (a generic one, when the type
 /// argument is its own T), -1 a call with a record, -2 a call with u8, -3 a mark: the callee makes T from an i64
 pub const GnEdge = struct { who: i64, callee: usize, pos: Pos };
@@ -201,6 +214,8 @@ const Binding = struct {
     rec_depth: usize = 0,
     /// a future, a concurrent future or a group (linear): the block depth of its let, and whether it was consumed
     fut: ?FutVar = null,
+    /// a parameter that is a region of a generic struct: its struct and its type argument
+    pool: ?[2]i64 = null,
 };
 
 const FutVar = struct { depth: u32, done: bool = false, pos: Pos, worker: ?usize = null, tasks: std.ArrayList(Op) = .empty };
@@ -269,6 +284,10 @@ pub const Lower = struct {
     /// of the type descriptor table, the word of the descriptor of each type argument (0 i64, 1 u8, 2 + k the struct k,
     /// 18 + k the enum k), the calls between generic functions and the functions that read or write values of T
     gn_use: bool = false,
+    gstructs: std.ArrayList(GStruct) = .empty,
+    pools: std.ArrayList(Pool) = .empty,
+    /// the region that holds every region of a generic struct (an index into regions)
+    gs_region: ?usize = null,
     traits: std.ArrayList(Trait) = .empty,
     dsw: std.ArrayList(i64) = .empty,
     dso: std.AutoHashMapUnmanaged(i64, usize) = .empty,
@@ -536,6 +555,13 @@ pub const Lower = struct {
                     try self.groups.append(self.alloc, .{ .name = d.name, .seg = self.groups.items.len, .entries = d.entries });
                 },
                 .region => |r| {
+                    if (r.gs) |gn| {
+                        const g = self.gsIndex(gn).?;
+                        for (self.pools.items) |o| if (std.mem.eql(u8, o.name, r.name)) return self.failD(r.name_pos, "this name is taken or cannot be declared here:", r.name);
+                        if (self.pools.items.len >= 16) return self.failD(r.name_pos, "too many generic declarations or uses:", r.name);
+                        try self.pools.append(self.alloc, .{ .name = r.name, .g = g, .targ = 0, .pos = r.name_pos, .arg = r.gs_arg, .arg_pos = r.gs_arg_pos });
+                        continue;
+                    }
                     const sx = r.slot.?;
                     const slot = try self.numOf(sx);
                     var lo = try self.numOf(r.lo);
@@ -573,6 +599,10 @@ pub const Lower = struct {
                 },
                 .use_ => {},
                 .struct_ => |st| {
+                    if (st.tparam != null) {
+                        try self.gsLayout(it);
+                        continue;
+                    }
                     _ = try self.layoutStruct(st.name);
                     try self.rec_order.append(self.alloc, st.name);
                 },
@@ -632,6 +662,7 @@ pub const Lower = struct {
             }
         }
         _ = &next_label;
+        try self.gnSetup();
         // the f64 region of each region of structs with f64 array fields, at the highest free slot
         const nreg = self.regions.items.len;
         for (0..nreg) |ri| {
@@ -879,6 +910,8 @@ pub const Lower = struct {
             return self.lit("0", 0);
         };
         if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.lookup(s[0..d])) |b| if (b.rec_rg != null) return self.recLoad(b, s, e.pos, dest);
+        if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.poolRef(s[0..d])) |pr| return self.gsRead(pr, s, e.pos, null, dest);
+        if (self.poolRef(s) != null) return self.failD(e.pos, "a region of a generic struct is only passed to a function, not bound to a name:", s);
         if (self.lookup(s)) |b| return b.op;
         if (self.f_rp != null and self.regionIndex(s) != null) return self.failD(e.pos, "this expression has no value", s);
         if (self.consts.get(s)) |v| return .{ .text = s, .ty = .i64, .lit = v };
@@ -1253,6 +1286,10 @@ pub const Lower = struct {
     fn indexExpr(self: *Lower, e: *const ast.Expr, base: []const u8, idx: *const ast.Expr, bound: ?u64, bpos: Pos, dest: Dest) Error!Op {
         if (e.data.index.field != null) return self.fieldLoad(try self.fieldAddr(e), dest);
         if (std.mem.indexOfScalar(u8, base, '.')) |d| if (self.lookup(base[0..d])) |b| if (b.rec_rg != null) return self.fieldLoad(try self.recElemAddr(b, base, bpos, idx), dest);
+        if (std.mem.indexOfScalar(u8, base, '.')) |d| if (self.poolRef(base[0..d])) |pr| {
+            if (bound != null) return self.failD(bpos, "an element of a generic struct takes no @bound:", base);
+            return self.gsRead(pr, base, bpos, idx, dest);
+        };
         if (self.findRegion(base)) |r| {
             try self.checkOwned(e.pos, base);
             const i = try self.expr(idx, .none);
@@ -1662,6 +1699,13 @@ pub const Lower = struct {
         if (ufi == null) {
             if (self.f) |cf| if (cf.decl.tparam) |tp| if (std.mem.eql(u8, name, tp) or std.mem.eql(u8, name, "truncate_t")) return self.tconv(e, name, args, dest);
             if (std.mem.eql(u8, name, "size_of")) return self.sizeOf(e, args, dest);
+            if (std.mem.eql(u8, name, "byte_at")) {
+                const at = try self.gsByteAt(e, args);
+                const w = try self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ self.gsSlot(), at.word.text });
+                const a = try self.node(.none, .i64, "ShrU {s} {s}", .{ w.text, at.sh.?.text });
+                const b = try self.node(.none, .i64, "BitAnd {s} {s}", .{ a.text, at.mk.?.text });
+                return self.node(dest, .u8, "Cast u8x1 {s}", .{b.text});
+            }
             if (self.traitOp(name)) |ko| return self.traitCall(e, ko, args, dest);
             if (truncTarget(name)) |to| return self.truncate(e, name, fromAst(to), args, dest);
             if (std.mem.eql(u8, name, "i64_sat")) return self.saturate(e, args, dest);
@@ -2046,6 +2090,14 @@ pub const Lower = struct {
             if (i < dps.len and dps[i].rec != null) {
                 const src = try self.recTake(a, self.structs.get(dps[i].rec.?).?, false);
                 try takes.append(self.alloc, .{ src, self.rv_of.get(@intFromPtr(&dps[i])).? });
+                continue;
+            }
+            if (i < dps.len and dps[i].gs != null) {
+                const pr = (if (a.data == .name) self.poolRef(a.data.name) else null) orelse return self.failD(a.pos, "this argument is not a region of the generic struct that the function takes:", exprText(a));
+                if (!std.mem.eql(u8, self.gstructs.items[pr.g].name, dps[i].gs.?) or (self.gnTarg(dps[i].gs_arg) orelse -1) != pr.targ) try self.softD(e.pos, "an argument has the wrong type in a call to", fi.name);
+                if (na > 0) try txt.appendSlice(self.alloc, ", ");
+                na += 1;
+                try txt.appendSlice(self.alloc, pr.base.text);
                 continue;
             }
             if (a.data == .name and self.findRegion(a.data.name) != null and self.lookup(a.data.name) == null) return self.fail(a.pos, "a region cannot be passed to a function");
@@ -2476,6 +2528,7 @@ pub const Lower = struct {
         switch (lhs.data) {
             .name => |n| {
                 if (std.mem.indexOfScalar(u8, n, '.')) |d| if (self.lookup(n[0..d])) |rb| if (rb.rec_rg != null) return self.recAssign(rb, n, lhs.pos, compound, bop, lhs, rhs, s.data.assign.op_pos);
+                if (std.mem.indexOfScalar(u8, n, '.')) |d| if (self.poolRef(n[0..d])) |pr| return self.gsWrite(pr, n, lhs.pos, null, compound, bop, lhs, rhs, s.data.assign.op_pos);
                 if (self.lookup(n)) |rb| if (rb.rec_rg != null) {
                     try self.softD(lhs.pos, "a record value cannot be assigned, bind it with a new `let`:", n);
                     return;
@@ -2499,6 +2552,7 @@ pub const Lower = struct {
                 }
             },
             .index => |ix| {
+                if (std.mem.indexOfScalar(u8, ix.base, '.')) |d| if (self.poolRef(ix.base[0..d])) |pr| return self.gsWrite(pr, ix.base, ix.base_pos, ix.idx, compound, bop, lhs, rhs, s.data.assign.op_pos);
                 if (std.mem.indexOfScalar(u8, ix.base, '.')) |d| if (self.lookup(ix.base[0..d])) |rb| if (rb.rec_rg != null) {
                     const at = try self.recElemAddr(rb, ix.base, ix.base_pos, ix.idx);
                     var v: Op = undefined;
@@ -2545,6 +2599,17 @@ pub const Lower = struct {
                 if (ix.bound != null) {
                     try self.emitLine("RegionStore {s} {d} {s} {s} proof={d}", .{ laneOf(r.ty), r.slot, i.text, v.text, self.proofPos(lab) });
                 } else try self.emitLine("RegionStore {s} {d} {s} {s}", .{ laneOf(r.ty), r.slot, i.text, v.text });
+            },
+            .call => |c| {
+                if (std.mem.eql(u8, c.name, "byte_at") and !self.fn_index.contains(c.name)) {
+                    if (compound) return self.failD(s.data.assign.op_pos, "an element of a generic struct is written with `=`:", bop);
+                    const at = try self.gsByteAt(lhs, c.args);
+                    var v = try self.expr(rhs, .none);
+                    if (v.ty != .u8) try self.soft(s.data.assign.op_pos, "the types of the variable and the value differ");
+                    v = try self.node(.none, .i64, "Cast {s}", .{v.text});
+                    return self.gsPut(at, v);
+                }
+                return self.fail(lhs.pos, "cannot assign to this expression");
             },
             else => return self.fail(lhs.pos, "cannot assign to this expression"),
         }
@@ -2638,7 +2703,7 @@ pub const Lower = struct {
         try self.f_frames.append(self.alloc, .{ .kind = .block, .id = self.f_next_loop_id });
         if (bound) |b| {
             const lab = self.newProofLabel();
-            const posn = lab + self.n_data + self.n_calltable + self.n_brtable;
+            const posn = self.proofPos(lab);
             try self.hdr_body.append(self.alloc, try self.fmt("proof {d} rule=loop_bound target=0 lo=0 hi={d} witness=0", .{ lab, b }));
             try self.emitLine("Loop proof={d}", .{posn});
         } else {
@@ -2843,7 +2908,13 @@ pub const Lower = struct {
                 try self.bind(.{ .name = p.name, .kind = .param, .op = .{ .text = "", .ty = .i64 }, .is_let = true, .rec_rg = self.rv_of.get(@intFromPtr(p)).? });
                 continue;
             }
-            try self.bind(.{ .name = p.name, .kind = .param, .op = .{ .text = try self.fmt("%{d}", .{pi}), .ty = fromAst(p.ty), .local = true }, .is_let = false });
+            var pool: ?[2]i64 = null;
+            if (p.gs) |gn| {
+                const g = self.gsIndex(gn) orelse return self.failD(p.pos, "unknown type", gn);
+                const ta: i64 = if (d.tparam != null and std.mem.eql(u8, p.gs_arg, d.tparam.?)) 63 else self.gnTarg(p.gs_arg) orelse return self.failD(p.gs_arg_pos, "unknown type", p.gs_arg);
+                pool = .{ @intCast(g), ta };
+            }
+            try self.bind(.{ .name = p.name, .kind = .param, .op = .{ .text = try self.fmt("%{d}", .{pi}), .ty = fromAst(p.ty), .local = true }, .is_let = false, .pool = pool });
             pi += 1;
         }
         if (d.tparam != null) {
@@ -3411,11 +3482,292 @@ pub const Lower = struct {
         var used = false;
         for (f.params) |p| {
             if (p.ty == .t) used = true;
+            if (p.gs != null and std.mem.eql(u8, p.gs_arg, f.tparam.?)) used = true;
             if (p.rec != null) return self.failD(f.name_pos, "a generic function takes no record value, pass its fields:", f.name);
         }
         if (!used) return self.failD(f.tparam_pos, "the type parameter must be in the type of a parameter, a call takes it from there:", f.tparam.?);
         if (f.params.len > 3) return self.failD(f.name_pos, "a generic function takes at most 3 parameters (the type descriptor is the fourth):", f.name);
         if (f.tbound) |b| if (self.traitIndex(b) == null) return self.failD(f.tparam_pos, "unknown trait:", b);
+    }
+
+    fn gsIndex(self: *Lower, name0: []const u8) ?usize {
+        const name = if (std.mem.lastIndexOf(u8, name0, "::")) |d| name0[d + 2 ..] else name0;
+        for (self.gstructs.items, 0..) |g, i| if (std.mem.eql(u8, g.name, name)) return i;
+        return null;
+    }
+
+    /// the fields of a generic struct (parse_struct_field, st_field)
+    fn gsLayout(self: *Lower, it: *const ast.Item) Error!void {
+        const st = it.data.struct_;
+        if (self.gstructs.items.len >= 8) return self.failD(st.name_pos, "too many generic declarations or uses:", st.name);
+        self.gn_use = true;
+        var g: GStruct = .{ .name = st.name, .tparam = st.tparam.?, .fields = &.{}, .pos = st.name_pos };
+        var fl: std.ArrayList(GField) = .empty;
+        for (st.fields) |f| {
+            const is_t = std.mem.eql(u8, f.ty, g.tparam);
+            var gf: GField = .{ .name = f.name, .kind = 0, .len = 1, .off = 0, .ty = f.ty };
+            if (is_t or (std.mem.eql(u8, f.ty, "i64") and (f.arr == null or true))) {
+                if (f.arr) |n| gf.len = @intCast(n);
+                if (is_t) {
+                    gf.kind = 2;
+                    gf.off = g.w5;
+                    g.w5 += gf.len;
+                } else {
+                    gf.kind = if (f.arr != null) 1 else 0;
+                    gf.off = g.w4;
+                    g.w4 += gf.len;
+                }
+            } else {
+                var w: i64 = 1;
+                if (f.arr) |n| {
+                    w = if (std.mem.eql(u8, f.ty, "f64")) @intCast(n) else @intCast((n + 7) >> 3);
+                    gf.len = @intCast(n);
+                } else if (self.structs.get(f.ty)) |lay| {
+                    w = @intCast(lay.cells);
+                } else if (!scalarName(f.ty)) return self.failD(f.ty_pos, "a field is i64, u8, bool, f64, an array of these or a struct, not:", f.ty);
+                gf.kind = 3;
+                gf.off = g.w4;
+                gf.w = w;
+                g.w4 += w;
+            }
+            try fl.append(self.alloc, gf);
+        }
+        g.fields = fl.items;
+        try self.gstructs.append(self.alloc, g);
+    }
+
+    /// the words of a region of a generic struct with elements of size size (st_words)
+    fn gsWords(g: GStruct, size: i64) i64 {
+        if (g.w6 == 0 and g.w7 == 0) return g.w4 + ((g.w5 * size + 7) >> 3);
+        return g.w4 + g.w6 + (((g.w5 + 7) >> 3) + g.w7) * size;
+    }
+
+    /// the place of each region of a generic struct in the shared region, and that region (gn_layout)
+    fn gsPools(self: *Lower) Error!void {
+        var w: i64 = 0;
+        for (self.pools.items) |*pl| {
+            pl.targ = self.gnTarg(pl.arg) orelse return self.failD(pl.arg_pos, "unknown type", pl.arg);
+            if (pl.targ >= 18) return self.failD(pl.arg_pos, "an enum is not an element type of a generic struct yet:", pl.arg);
+            pl.word = w;
+            w += gsWords(self.gstructs.items[pl.g], self.gnSize(pl.targ));
+        }
+        if (self.gstructs.items.len == 0) return;
+        if (w == 0) w = 1;
+        var sl: i64 = 63;
+        while (sl >= 0) : (sl -= 1) {
+            var used = false;
+            for (self.regions.items) |o| if (o.slot == sl) {
+                used = true;
+            };
+            if (!used) break;
+        }
+        const t = try self.fmt("{d}", .{w});
+        self.gs_region = self.regions.items.len;
+        try self.regions.append(self.alloc, .{ .name = "", .ty = .i64, .slot = sl, .lo = w, .hi = w, .lo_text = t, .hi_text = t, .io = .plain, .pos = self.gstructs.items[0].pos });
+    }
+
+    fn gsSlot(self: *Lower) i64 {
+        return self.regions.items[self.gs_region.?].slot;
+    }
+
+    /// a name of a region of a generic struct: a pool region or a parameter of the function
+    fn poolRef(self: *Lower, name: []const u8) ?PoolRef {
+        if (self.lookup(name)) |b| {
+            if (b.pool) |pt| return .{ .g = @intCast(pt[0]), .targ = pt[1], .base = b.op, .region = false };
+            return null;
+        }
+        for (self.pools.items) |pl| if (std.mem.eql(u8, pl.name, name)) return .{ .g = pl.g, .targ = pl.targ, .base = self.lit(self.fmt("{d}", .{pl.word}) catch "0", pl.word), .region = true };
+        return null;
+    }
+
+    fn gsField(self: *Lower, g: usize, name: []const u8) ?GField {
+        for (self.gstructs.items[g].fields) |f| if (std.mem.eql(u8, f.name, name)) return f;
+        return null;
+    }
+
+    /// gn_base(more): the first word of the pool plus more
+    fn gsBase(self: *Lower, pr: PoolRef, more: i64) Error!Op {
+        if (pr.region) {
+            const v = pr.base.lit.? + more;
+            return self.lit(try self.fmt("{d}", .{v}), v);
+        }
+        if (more == 0) return pr.base;
+        return self.node(.none, .i64, "Add {s} {d}", .{ pr.base.text, more });
+    }
+
+    /// the size of the type argument: a literal, or the word of the descriptor of T
+    fn gsSize(self: *Lower, targ: i64) Error!Op {
+        if (targ == 63) return self.gnLoad(0, .none);
+        const v = self.gnSize(targ);
+        return self.lit(try self.fmt("{d}", .{v}), v);
+    }
+
+    /// an index into an array of length len: checked unless it is a literal in range (E_PIDX)
+    fn gsIdx(self: *Lower, idx: *const ast.Expr, len: i64, what: []const u8) Error!Op {
+        const i = try self.expr(idx, .none);
+        if (i.ty != .i64) return self.fail(idx.pos, "an index must be i64");
+        if (i.lit) |v| {
+            if (v >= 0 and v < len) return i;
+            if (idx.data == .int) return self.fail(idx.pos, try self.fmt("index {d} is past the end of the array `{s}` (length {d})", .{ v, what, len }));
+        }
+        if (!self.opts.proved) {
+            const c = try self.node(.none, .bool, "CmpLtU {s} {d}", .{ i.text, len });
+            try self.ckTrap(c);
+        }
+        return i;
+    }
+
+    const GsAddr = struct { word: Op, sh: ?Op, mk: ?Op, ty: T };
+
+    /// the address of an element of a `[T; N]` field (gn_addr, gn_split): its word, and the shift and mask of its bytes
+    fn gsElem(self: *Lower, pr: PoolRef, f: GField, idx: *const ast.Expr, what: []const u8) Error!GsAddr {
+        const g = self.gstructs.items[pr.g];
+        const b = try self.gsBase(pr, g.w4);
+        var ad = try self.node(.none, .i64, "Mul {s} 8", .{b.text});
+        if (f.off > 0) {
+            const sz = try self.gsSize(pr.targ);
+            const m = try self.node(.none, .i64, "Mul {d} {s}", .{ f.off, sz.text });
+            ad = try self.node(.none, .i64, "Add {s} {s}", .{ ad.text, m.text });
+        }
+        const i = try self.gsIdx(idx, f.len, what);
+        const sz = try self.gsSize(pr.targ);
+        const m = try self.node(.none, .i64, "Mul {s} {s}", .{ i.text, sz.text });
+        ad = try self.node(.none, .i64, "Add {s} {s}", .{ ad.text, m.text });
+        if (pr.targ == 63) self.gn_v[self.f.?.idx] = true;
+        const ty: T = if (pr.targ == 63) .t else if (pr.targ == 1) .u8 else .i64;
+        const word = try self.node(.none, .i64, "ShrU {s} 3", .{ad.text});
+        if (pr.targ == 0) return .{ .word = word, .sh = null, .mk = null, .ty = ty };
+        const lo = try self.node(.none, .i64, "BitAnd {s} 7", .{ad.text});
+        const sh = try self.node(.none, .i64, "Shl {s} 3", .{lo.text});
+        const sz2 = try self.gsSize(pr.targ);
+        const mk = try self.gnMask(sz2);
+        return .{ .word = word, .sh = sh, .mk = mk, .ty = ty };
+    }
+
+    /// a read of a pool path: `p.f` or `p.f[i]` (gn_node, gp_use, gn_elem)
+    fn gsRead(self: *Lower, pr: PoolRef, path: []const u8, pos: Pos, idx: ?*const ast.Expr, dest: Dest) Error!Op {
+        const d = std.mem.indexOfScalar(u8, path, '.').?;
+        const fname = path[d + 1 ..];
+        const f = self.gsField(pr.g, fname) orelse return self.failD(pos, "no such field in the generic struct:", path);
+        const slot = self.gsSlot();
+        if (idx == null) {
+            if (f.kind == 1 or f.kind == 2) return self.failD(pos, "this field is an array, index it:", path);
+            const a = try self.gsBase(pr, f.off);
+            return self.node(dest, .i64, "RegionLoad i64x1 {d} {s}", .{ slot, a.text });
+        }
+        if (f.kind == 1) {
+            const b = try self.gsBase(pr, f.off);
+            const i = try self.gsIdx(idx.?, f.len, path);
+            const a = try self.node(.none, .i64, "Add {s} {s}", .{ b.text, i.text });
+            return self.node(dest, .i64, "RegionLoad i64x1 {d} {s}", .{ slot, a.text });
+        }
+        if (f.kind != 2) return self.failD(pos, "this field is not an array:", path);
+        const at = try self.gsElem(pr, f, idx.?, path);
+        if (at.sh == null) return self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ slot, at.word.text });
+        const w = try self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ slot, at.word.text });
+        const a = try self.node(.none, .i64, "ShrU {s} {s}", .{ w.text, at.sh.?.text });
+        if (at.ty == .u8) {
+            const b = try self.node(.none, .i64, "BitAnd {s} {s}", .{ a.text, at.mk.?.text });
+            return self.node(dest, .u8, "Cast u8x1 {s}", .{b.text});
+        }
+        return self.node(.none, at.ty, "BitAnd {s} {s}", .{ a.text, at.mk.?.text });
+    }
+
+    /// `byte_at(p.f[i], k)`: byte k of an element of a `[T; N]` field (D-D28, gn_byte)
+    fn gsByteAt(self: *Lower, e: *const ast.Expr, args: []*ast.Expr) Error!GsAddr {
+        const bad = "byte_at takes an element of a `[T; N]` field and a byte index:";
+        if (args.len != 2 or args[0].data != .index) return self.failD(e.pos, bad, "byte_at");
+        const ix = args[0].data.index;
+        if (ix.field != null or ix.bound != null) return self.failD(e.pos, bad, "byte_at");
+        const d = std.mem.indexOfScalar(u8, ix.base, '.') orelse return self.failD(e.pos, bad, "byte_at");
+        const pr = self.poolRef(ix.base[0..d]) orelse return self.failD(e.pos, bad, "byte_at");
+        const f = self.gsField(pr.g, ix.base[d + 1 ..]) orelse return self.failD(e.pos, bad, "byte_at");
+        if (f.kind != 2) return self.failD(e.pos, bad, "byte_at");
+        const g = self.gstructs.items[pr.g];
+        const b = try self.gsBase(pr, g.w4);
+        var ad = try self.node(.none, .i64, "Mul {s} 8", .{b.text});
+        if (f.off > 0) {
+            const sz = try self.gsSize(pr.targ);
+            const m = try self.node(.none, .i64, "Mul {d} {s}", .{ f.off, sz.text });
+            ad = try self.node(.none, .i64, "Add {s} {s}", .{ ad.text, m.text });
+        }
+        const i = try self.gsIdx(ix.idx, f.len, ix.base);
+        const sz = try self.gsSize(pr.targ);
+        const m = try self.node(.none, .i64, "Mul {s} {s}", .{ i.text, sz.text });
+        ad = try self.node(.none, .i64, "Add {s} {s}", .{ ad.text, m.text });
+        var j: Op = undefined;
+        if (pr.targ == 63) {
+            j = try self.expr(args[1], .none);
+            if (j.ty != .i64) return self.fail(args[1].pos, "an index must be i64");
+            if (!self.opts.proved) {
+                const n = try self.gnLoad(0, .none);
+                const c = try self.node(.none, .bool, "CmpLtU {s} {s}", .{ j.text, n.text });
+                try self.ckTrap(c);
+            }
+        } else j = try self.gsIdx(args[1], self.gnSize(pr.targ), "byte_at");
+        ad = try self.node(.none, .i64, "Add {s} {s}", .{ ad.text, j.text });
+        const word = try self.node(.none, .i64, "ShrU {s} 3", .{ad.text});
+        const lo = try self.node(.none, .i64, "BitAnd {s} 7", .{ad.text});
+        const sh = try self.node(.none, .i64, "Shl {s} 3", .{lo.text});
+        const mk = try self.gnMask(self.lit("1", 1));
+        return .{ .word = word, .sh = sh, .mk = mk, .ty = .u8 };
+    }
+
+    /// the store of a value of the bytes of an address (lower_pstore)
+    fn gsPut(self: *Lower, at: GsAddr, v: Op) Error!void {
+        const slot = self.gsSlot();
+        const w = try self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ slot, at.word.text });
+        const hole = try self.node(.none, .i64, "Shl {s} {s}", .{ at.mk.?.text, at.sh.?.text });
+        const inv = try self.node(.none, .i64, "BitXor {s} -1", .{hole.text});
+        const keep = try self.node(.none, .i64, "BitAnd {s} {s}", .{ w.text, inv.text });
+        const low = try self.node(.none, .i64, "BitAnd {s} {s}", .{ v.text, at.mk.?.text });
+        const put = try self.node(.none, .i64, "Shl {s} {s}", .{ low.text, at.sh.?.text });
+        const all = try self.node(.none, .i64, "BitOr {s} {s}", .{ keep.text, put.text });
+        try self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ slot, at.word.text, all.text });
+    }
+
+    /// a write of a pool path (lower_assign_index, lower_pstore)
+    fn gsWrite(self: *Lower, pr: PoolRef, path: []const u8, pos: Pos, idx: ?*const ast.Expr, compound: bool, bop: []const u8, lhs: *const ast.Expr, rhs: *const ast.Expr, op_pos: Pos) Error!void {
+        const d = std.mem.indexOfScalar(u8, path, '.').?;
+        const fname = path[d + 1 ..];
+        const f = self.gsField(pr.g, fname) orelse return self.failD(pos, "no such field in the generic struct:", path);
+        const slot = self.gsSlot();
+        if (f.kind == 2) {
+            if (idx == null) return self.failD(pos, "this field is an array, index it:", path);
+            if (compound) return self.failD(op_pos, "an element of a generic struct is written with `=`:", bop);
+            const at = try self.gsElem(pr, f, idx.?, path);
+            var v = try self.expr(rhs, .none);
+            if (v.ty != at.ty) try self.soft(op_pos, "the types of the variable and the value differ");
+            if (at.ty == .u8) v = try self.node(.none, .i64, "Cast {s}", .{v.text});
+            if (at.sh == null) return self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ slot, at.word.text, v.text });
+            const w = try self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ slot, at.word.text });
+            const hole = try self.node(.none, .i64, "Shl {s} {s}", .{ at.mk.?.text, at.sh.?.text });
+            const inv = try self.node(.none, .i64, "BitXor {s} -1", .{hole.text});
+            const keep = try self.node(.none, .i64, "BitAnd {s} {s}", .{ w.text, inv.text });
+            const low = try self.node(.none, .i64, "BitAnd {s} {s}", .{ v.text, at.mk.?.text });
+            const put = try self.node(.none, .i64, "Shl {s} {s}", .{ low.text, at.sh.?.text });
+            const all = try self.node(.none, .i64, "BitOr {s} {s}", .{ keep.text, put.text });
+            return self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ slot, at.word.text, all.text });
+        }
+        var a: Op = undefined;
+        if (f.kind == 1) {
+            if (idx == null) return self.failD(pos, "this field is an array, index it:", path);
+            const b = try self.gsBase(pr, f.off);
+            const i = try self.gsIdx(idx.?, f.len, path);
+            a = try self.node(.none, .i64, "Add {s} {s}", .{ b.text, i.text });
+        } else {
+            if (idx != null) return self.failD(pos, "this field is not an array:", path);
+            a = try self.gsBase(pr, f.off);
+        }
+        if (compound) {
+            const cur = try self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ slot, a.text });
+            const rv = try self.expr(rhs, .none);
+            const r = try self.binaryOp(lhs, bop, cur, rv, .none);
+            return self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ slot, a.text, r.text });
+        }
+        const v = try self.expr(rhs, .none);
+        if (v.ty != .i64) try self.soft(op_pos, "the types of the variable and the value differ");
+        return self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ slot, a.text, v.text });
     }
 
     /// the type argument named by a type: 0 i64, 1 u8, 2 + k a struct, 18 + k an enum, 63 the type parameter
@@ -3559,9 +3911,14 @@ pub const Lower = struct {
         if (!self.gn_use) return;
         try self.gnBuild();
         try self.data_lines.append(self.alloc, try self.gnHexLine());
+        try self.gsPools();
         for (self.fns.items, 0..) |fi, f| {
             const d = fi.decl;
-            if (d.tparam != null) {
+            var gsig = d.tparam != null;
+            for (d.params) |p| if (p.gs != null) {
+                gsig = true;
+            };
+            if (gsig) {
                 if (d.kind != .plain or d.exported or d.imported or d.effects != null or d.effects_none or d.pure or d.ret_rec != null)
                     return self.failD(d.name_pos, "a generic function or a function that takes a generic struct is an ordinary function without `effects`:", d.name);
             }
@@ -3684,7 +4041,8 @@ pub const Lower = struct {
         if (!std.mem.eql(u8, name, "truncate_t") and !self.u8Static(args[0])) try self.gnMark(-3, self.f.?.idx, e.pos);
         const sz = try self.gnLoad(0, .none);
         const m = try self.gnMask(sz);
-        var r = try self.node(dest, .t, "BitAnd {s} {s}", .{ x.text, m.text });
+        _ = dest;
+        var r = try self.node(.none, .t, "BitAnd {s} {s}", .{ x.text, m.text });
         r.ty = .t;
         return r;
     }
@@ -3696,10 +4054,32 @@ pub const Lower = struct {
         if (args.len != d.params.len) return self.failD(e.pos, "wrong number of arguments for", fi.name);
         try self.calls.append(self.alloc, .{ self.f.?.idx, fi.idx });
         var ops: std.ArrayList(Op) = .empty;
-        for (args) |a| try ops.append(self.alloc, try self.expr(a, .none));
+        var prs: std.ArrayList(?PoolRef) = .empty;
+        for (args) |a| {
+            if (a.data == .name) if (self.poolRef(a.data.name)) |pr| {
+                try ops.append(self.alloc, pr.base);
+                try prs.append(self.alloc, pr);
+                continue;
+            };
+            try ops.append(self.alloc, try self.expr(a, .none));
+            try prs.append(self.alloc, null);
+        }
         var targ: i64 = -1;
         for (d.params, 0..) |p, i| {
             const g = ops.items[i].ty;
+            if (p.gs) |gn| {
+                const pr = prs.items[i] orelse return self.failD(args[i].pos, "this argument is not a region of the generic struct that the function takes:", exprText(args[i]));
+                if (!std.mem.eql(u8, self.gstructs.items[pr.g].name, gn)) return self.failD(args[i].pos, "this argument is not a region of the generic struct that the function takes:", exprText(args[i]));
+                if (std.mem.eql(u8, p.gs_arg, d.tparam.?)) {
+                    if (targ >= 0 and targ != pr.targ) return self.failD(args[i].pos, "the arguments give two different types for the type parameter:", exprText(args[i]));
+                    targ = pr.targ;
+                } else {
+                    const want = self.gnTarg(p.gs_arg) orelse -1;
+                    if (want != pr.targ) try self.softD(e.pos, "an argument has the wrong type in a call to", fi.name);
+                }
+                continue;
+            }
+            if (prs.items[i] != null) return self.failD(args[i].pos, "a value of a type parameter is i64 or u8:", exprText(args[i]));
             if (p.ty == .t) {
                 var got: i64 = undefined;
                 if (g == .t) {
@@ -5156,7 +5536,6 @@ pub const Lower = struct {
 
     pub fn run(self: *Lower) Error![]const u8 {
         try self.collect();
-        try self.gnSetup();
         for (self.tables.items) |*t| {
             var ids: std.ArrayList(usize) = .empty;
             var first: ?usize = null;

@@ -226,6 +226,9 @@ pub const Linker = struct {
         }
         if (sc.has(s)) return s;
         if (u.names.get(s)) |x| return x.q;
+        // `R.f`: a field path of a region of a generic struct
+        if (std.mem.indexOfScalar(u8, s, '.')) |d| if (!sc.has(s[0..d])) if (u.names.get(s[0..d])) |x| if (x.kind == .region)
+            return self.fmt("{s}{s}", .{ x.q, s[d..] });
         if (u.imports.get(s)) |t| {
             if (self.units.items[t].names.get(s)) |x| return x.q;
         }

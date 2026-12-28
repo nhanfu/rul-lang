@@ -277,7 +277,16 @@ pub const Parser = struct {
             return .{ .pos = p, .data = .{ .const_ = .{ .name = name, .value = try self.parseExpr() } } };
         }
         if (std.mem.eql(u8, kw, "record") and self.peekKind(1) == .ident) return self.failTok(t, "`record` is not a word of Rux any more, write `struct NAME { .. }`:");
-        if (std.mem.eql(u8, kw, "struct") and self.peekKind(1) == .ident and self.peekKind(2) == .lbrace) return self.parseStruct(p);
+        if (std.mem.eql(u8, kw, "struct") and self.peekKind(1) == .ident and (self.peekKind(2) == .lbrace or self.peekKind(2) == .lt)) return self.parseStruct(p, 0);
+        if ((std.mem.eql(u8, kw, "opaque") or std.mem.eql(u8, kw, "unique")) and self.peekKind(1) == .ident) {
+            var own: u8 = 0;
+            while (self.isKw("opaque") or self.isKw("unique")) {
+                own |= if (self.isKw("opaque")) @as(u8, 1) else 2;
+                self.p += 1;
+            }
+            if (self.isKw("struct") and self.peekKind(1) == .ident) return self.parseStruct(p, own);
+            return self.failFound("expected a declaration: module, cap, const, region or fn; found");
+        }
         if (std.mem.eql(u8, kw, "record")) {
             self.p += 1;
             const name = try self.expectName();
@@ -380,6 +389,13 @@ pub const Parser = struct {
                 _ = try self.expect(.rbracket, "expected `]`");
                 const slot = try self.regionSlot();
                 return .{ .pos = p, .data = .{ .region = .{ .name = name, .name_pos = rnp, .ty = ty, .slot = slot, .lo = n, .hi = n, .io = .plain, .exported = exported, .imported = imported } } };
+            }
+            if (self.cur().kind == .ident and self.peekKind(1) == .lt) {
+                if (try self.tryGen()) |g| {
+                    if (self.isKw("slot") or self.isKw("len") or self.isKw("min")) return self.failHere("a region of a generic struct takes no `slot` and no length: the compiler places it");
+                    const z = try self.mk(rnp, .{ .int = "0" });
+                    return .{ .pos = p, .data = .{ .region = .{ .name = name, .name_pos = rnp, .ty = .i64, .slot = null, .lo = z, .hi = z, .io = .plain, .exported = exported, .imported = imported, .gs = g.name, .gs_arg = g.arg, .gs_arg_pos = g.arg_pos } } };
+                }
             }
             var sty: ?[]const u8 = null;
             var ty: ast.Ty = .i64;
@@ -571,10 +587,19 @@ pub const Parser = struct {
     }
 
     /// `struct NAME { a: TYPE, b: [ELEM; N] }`: the types are checked when the struct is laid out
-    fn parseStruct(self: *Parser, p: Pos) Error!ast.Item {
+    fn parseStruct(self: *Parser, p: Pos, own: u8) Error!ast.Item {
         self.p += 1;
         const np = self.pos();
         const name = try self.expectName();
+        var tparam: ?[]const u8 = null;
+        var tparam_pos = np;
+        if (self.eat(.lt)) {
+            tparam_pos = self.pos();
+            tparam = try self.expectName();
+            if (self.cur().kind == .colon) return self.failD(np, "the type parameter of a struct takes no bound:", name);
+            if (self.cur().kind != .gt) return self.failHere("expected `>` (one type parameter or one type argument)");
+            self.p += 1;
+        }
         _ = try self.expect(.lbrace, "expected `{`");
         var fields: std.ArrayList(ast.StructField) = .empty;
         while (self.cur().kind != .rbrace) {
@@ -587,7 +612,8 @@ pub const Parser = struct {
                 const et = self.cur();
                 if (et.kind != .ident) return self.failTok(et, "the elements of an array field are i64, u8, bool or f64, not");
                 const e = self.text(et);
-                if (!(std.mem.eql(u8, e, "i64") or std.mem.eql(u8, e, "u8") or std.mem.eql(u8, e, "bool") or std.mem.eql(u8, e, "f64")))
+                const is_t = tparam != null and std.mem.eql(u8, e, tparam.?);
+                if (!(is_t or std.mem.eql(u8, e, "i64") or std.mem.eql(u8, e, "u8") or std.mem.eql(u8, e, "bool") or std.mem.eql(u8, e, "f64")))
                     return self.failTok(et, "the elements of an array field are i64, u8, bool or f64, not");
                 self.p += 1;
                 f.ty = e;
@@ -596,7 +622,7 @@ pub const Parser = struct {
                 const lt = self.cur();
                 if (lt.kind != .int) return self.fail(lt, "expected the length of the array");
                 const n = parseIntLit(self.text(lt)) orelse 0;
-                if (n < 1 or n > 65536) return self.fail(lt, "an array field has 1 to 65536 elements");
+                if (n < 1 or n > 65536) return self.fail(lt, if (tparam != null) "an array of a generic struct has 1 to 65536 elements" else "an array field has 1 to 65536 elements");
                 self.p += 1;
                 f.arr = @intCast(n);
                 f.arr_pos = .{ .line = lt.line, .col = lt.col };
@@ -605,12 +631,45 @@ pub const Parser = struct {
                 const tt = try self.expect(.ident, "expected a name");
                 f.ty = self.text(tt);
                 f.ty_pos = .{ .line = tt.line, .col = tt.col };
+                if (tparam != null and std.mem.eql(u8, f.ty, tparam.?)) return self.failTok(tt, "a field of the type of the type parameter is an array, as in `[T; N]`, not:");
+                if (self.cur().kind == .lt) {
+                    // `G<ARG>`: a generic struct inside a struct
+                    self.p += 1;
+                    const at = try self.expect(.ident, "expected a name");
+                    if (self.cur().kind != .gt) return self.failHere("expected `>` (one type parameter or one type argument)");
+                    self.p += 1;
+                    f.ty = self.src[tt.start..self.toks[self.p - 1].end];
+                    _ = at;
+                }
             }
             try fields.append(self.alloc, f);
             _ = self.eat(.comma);
         }
         self.p += 1;
-        return .{ .pos = p, .data = .{ .struct_ = .{ .name = name, .name_pos = np, .fields = fields.items } } };
+        return .{ .pos = p, .data = .{ .struct_ = .{ .name = name, .name_pos = np, .fields = fields.items, .tparam = tparam, .tparam_pos = tparam_pos, .own = own } } };
+    }
+
+    /// a generic struct of the file: `struct NAME<`
+    fn isGenName(self: *Parser, n: []const u8) bool {
+        var i: usize = 0;
+        while (i + 2 < self.toks.len) : (i += 1) {
+            if (self.toks[i].kind == .ident and self.toks[i + 1].kind == .ident and self.toks[i + 2].kind == .lt and
+                std.mem.eql(u8, self.text(self.toks[i]), "struct") and std.mem.eql(u8, self.text(self.toks[i + 1]), n)) return true;
+        }
+        return false;
+    }
+
+    /// `G<ARG>` where G is a generic struct: the name, the argument and its position
+    fn tryGen(self: *Parser) Error!?struct { name: []const u8, arg: []const u8, arg_pos: Pos } {
+        if (self.cur().kind != .ident or self.peekKind(1) != .lt) return null;
+        if (!self.isGenName(self.curText()) and !(self.peekKind(2) == .ident and self.peekKind(3) == .gt and !self.isStructName(self.curText()))) return null;
+        const n = self.curText();
+        self.p += 2;
+        const ap = self.pos();
+        const a = try self.expectName();
+        if (self.cur().kind != .gt) return self.failHere("expected `>` (one type parameter or one type argument)");
+        self.p += 1;
+        return .{ .name = n, .arg = a, .arg_pos = ap };
     }
 
     /// `slot S` of a region; a region of a module has none (the compiler gives it a free slot)
@@ -761,6 +820,11 @@ pub const Parser = struct {
             const pp = self.pos();
             const pn = try self.expectName();
             _ = try self.expect(.colon, "expected `:`");
+            if (try self.tryGen()) |g| {
+                try params.append(self.alloc, .{ .name = pn, .ty = .i64, .pos = pp, .gs = g.name, .gs_arg = g.arg, .gs_arg_pos = g.arg_pos });
+                if (!self.eat(.comma)) break;
+                continue;
+            }
             if (self.tryRec()) |rn| {
                 try params.append(self.alloc, .{ .name = pn, .ty = .i64, .pos = pp, .rec = rn });
                 if (!self.eat(.comma)) break;
