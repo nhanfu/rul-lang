@@ -159,6 +159,7 @@ pub const Linker = struct {
                     try u.names.put(self.alloc, f.name, .{ .q = q, .kind = .fn_ });
                 },
                 .const_ => |c| try u.names.put(self.alloc, c.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, c.name }), .kind = .const_ }),
+                .trait_ => |tr| for (tr.ops) |op| try u.names.put(self.alloc, op.name, .{ .q = op.name, .kind = .fn_ }),
                 .region => |r| try u.names.put(self.alloc, r.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, r.name }), .kind = .region }),
                 .enum_ => |en| {
                     for (en.members) |m| {
@@ -372,6 +373,21 @@ pub const Linker = struct {
                     if (r.slot) |x| try self.expr(u, &empty, x);
                     try self.expr(u, &empty, r.lo);
                     if (r.hi != r.lo) try self.expr(u, &empty, r.hi);
+                },
+                .impl_ => |*im| {
+                    const ps = try self.alloc.alloc(ast.ImplPair, im.pairs.len);
+                    for (im.pairs, 0..) |pr, i| {
+                        ps[i] = pr;
+                        ps[i].func = try self.resolve(u, &empty, pr.func, pr.func_pos);
+                    }
+                    im.pairs = ps;
+                },
+                .trait_ => |*tr| for (tr.ops) |*op| {
+                    var sc: Scope = .{};
+                    for (op.params) |p| try sc.names.append(self.alloc, p.name);
+                    for (op.requires) |c| try self.expr(u, &sc, c);
+                    try sc.names.append(self.alloc, "result");
+                    for (op.ensures) |c| try self.expr(u, &sc, c);
                 },
                 .fntable => |*ft| {
                     const m = try self.alloc.alloc([]const u8, ft.members.len);
@@ -598,6 +614,13 @@ pub fn prune(alloc: std.mem.Allocator, f: ast.File) Error!ast.File {
             .fntable => |ft| for (ft.members) |m| if (index.get(m)) |j| if (!live[j]) {
                 live[j] = true;
                 try work.append(alloc, j);
+            },
+            .impl_ => |im| {
+                live[i] = true;
+                for (im.pairs) |pr| if (index.get(pr.func)) |j| if (!live[j]) {
+                    live[j] = true;
+                    try work.append(alloc, j);
+                };
             },
             else => live[i] = true,
         }
