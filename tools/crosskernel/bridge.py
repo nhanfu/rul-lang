@@ -5,9 +5,9 @@ import sys
 TOKEN = re.compile(r"""(?P<space>[ \t\r]+|\#[^\n]*)|(?P<line>\n)|(?P<text>"(?:[^"\\\n]|\\.)*")|(?P<number>[0-9][A-Za-z0-9_.]*)
     |(?P<name>[A-Za-z_][A-Za-z0-9_]*)|(?P<label>'[A-Za-z_][A-Za-z0-9_]*)|(?P<sign><<=|>>=|\.\.|::|->|=>|&&|\|\||==|!=|<=|>=|<<|>>|[-+*/%&|^]=|.)""", re.X)
 UNKNOWN_WORDS = {"lease", "spawn", "thread", "coro", "async", "await", "chan", "send", "recv", "struct", "enum", "impl", "trait", "extern",
-                 "kernel", "asm", "for", "match", "lemma", "arena", "task", "select", "defer", "pub", "type", "parallel", "forall", "move",
+                 "kernel", "asm", "for", "match", "lemma", "task", "select", "defer", "pub", "type", "parallel", "forall", "move",
                  "unsafe", "where", "nowrap", "proof", "switch", "record", "grad", "tensor", "join", "actor", "yield"}
-ITEM_WORDS = {"cap", "use", "region", "const", "spec", "fn", "entry"}
+ITEM_WORDS = {"cap", "use", "region", "arena", "const", "spec", "fn", "entry"}
 CLAUSES = ("requires", "ensures", "cost", "cost_min")
 CONVERSIONS = {"i64", "u8", "u16", "u32", "i8", "i16", "i32", "u64", "f64"}
 HARMLESS = re.compile(r"(sys_\w+|len|i64|u8|u16|u32|u64|i8|i16|i32|f64|old|trap|trap_if|assert|abs|size_of)\Z")
@@ -91,14 +91,16 @@ class Program:
         token = self.take()
         if token.text not in ITEM_WORDS:
             raise NotBridged("the item " + token.text)
-        if token.text in ("cap", "use", "region", "const"):
+        if token.text in ("cap", "use", "region", "arena", "const"):
             rest = self.rest_of_line(token.line)
+            if token.text == "arena" and len(rest) > 2 and rest[2].text == "len":
+                raise NotBridged("a columnar arena")
             if token.text == "use":
                 if len(rest) != 1:
                     raise NotBridged("a use of a module")
                 self.uses.append(rest[0].text)
             elif token.text != "cap":
-                (self.regions if token.text == "region" else self.constants).add(rest[0].text)
+                (self.regions if token.text in ("region", "arena") else self.constants).add(rest[0].text)
             return
         spec = token.text == "spec"
         if token.text != "fn":

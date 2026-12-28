@@ -10,11 +10,11 @@ bad() { echo "FAIL $1"; fail=$((fail+1)); }
 mkdir -p "$W/a" "$W/want/a"
 # a program and a module with calls that write a region parameter, one of them marked already, one that only reads
 cat > "$W/a/m.rux" <<'EOM'
-fn set(r: region i64) -> i64 {
+fn set(r: arena i64) -> i64 {
   r[0] = 1
   return 0
 }
-fn twice(r: region i64) -> i64 {
+fn twice(r: arena i64) -> i64 {
   # a comment with set(r) stays as it is
   return set(r)
 }
@@ -24,14 +24,14 @@ cap STDIO
 
 use a.m
 
-region v: i64 slot 0 len 4
-region w: i64 slot 1 len 4
+arena v: i64 slot 0 len 4
+arena w: i64 slot 1 len 4
 
-fn get(r: region i64) -> i64 {
+fn get(r: arena i64) -> i64 {
   return r[0]
 }
 
-fn copy(from: region i64, to: region i64) -> i64 {
+fn copy(from: arena i64, to: arena i64) -> i64 {
   to[0] = from[0]
   return 0
 }

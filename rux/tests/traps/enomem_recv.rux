@@ -1,0 +1,60 @@
+cap auto
+
+# C5: a receive of a region that needs memory which the system refuses (rux/check_traps.sh, `ulimit -v`). `move` gives `big` the
+# small buffer of `little`, so the receive into `big` asks the system for a new one. Exit 31 without a limit; with one the receive
+# gives Err(ENOMEM), the item stays in the channel and `other` receives it: exit 12 + 7. `recv` in the place of it traps 74.
+chan q: cap 1 kind arena u8 max 8388608
+
+arena item: u8 slot 0 min 0 max 4096
+arena little: u8 slot 1 min 0 max 16
+arena big: u8 slot 2 min 0 max 8388608
+arena other: u8 slot 3 min 0 max 8388608
+
+entry fn main() -> i64 {
+  var code = 0
+  new(item, 3)
+  item[2] = u8(7)
+  drop(big)
+  move(little, big)
+  drop(big)
+  drop(other)
+  let s = send(q, item)
+  let r = res_recv(q, big)
+  switch r {
+    SysResult.Ok(n) => {
+      if len(big) == 3 && n == 1 {
+        code = 31
+      }
+      drop(big)
+    }
+    SysResult.Err(e) => {
+      if e == ENOMEM {
+        # the small buffer is still there
+        new(big, 4)
+        if 3 < len(big) {
+          big[3] = u8(12)
+          code = i64(big[3])
+        }
+        drop(big)
+      }
+    }
+  }
+  if code == 12 {
+    let t = res_try_recv(q, other)
+    switch t {
+      SysResult.Ok(n) => {
+        if 2 < len(other) {
+          code = code + i64(other[2])
+        }
+        drop(other)
+      }
+      SysResult.Err(e) => { sys_exit(40 + i64(e == EAGAIN)) }
+    }
+  }
+  new(item, 0)
+  new(little, 0)
+  new(big, 0)
+  new(other, 0)
+  sys_exit(code)
+  return 0
+}

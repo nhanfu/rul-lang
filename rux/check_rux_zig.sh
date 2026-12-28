@@ -144,7 +144,7 @@ for n in $names; do
     sed "${l}s/@bound([0-9]*)/@bound(0)/" "$sf" > "$W/mut/zero.$l.rux"
     sed "${l}s/@bound([0-9]*)/@bound(1000001)/" "$sf" > "$W/mut/huge.$l.rux"
   done
-  rl=$(grep -n '^region ' "$sf" | head -n 1 | cut -d: -f1)
+  rl=$(grep -n '^arena [A-Za-z_][A-Za-z0-9_]*: [a-z0-9]* slot ' "$sf" | head -n 1 | cut -d: -f1)
   if [ -n "$rl" ]; then { sed "${rl}d" "$sf"; sed -n "${rl}p" "$sf"; } > "$W/mut/regmove.rux"; fi
   sed 's/owned->owned/owned->moved/' "$sf" > "$W/mut/eff1.rux"
   sed 's/effects(slot \([0-9]*\)/effects(slot 9\1/' "$sf" > "$W/mut/eff2.rux"
@@ -160,7 +160,7 @@ for n in $names; do
       (cd "$T" && "$Z" "$n.rux" $xa $mode $LIBS < "$m") > "$W/b.out" 2> "$W/b.err"; eb=$?
       if [ $ea = $eb ] && cmp -s "$W/a.out" "$W/b.out" && cmp -s "$W/a.err" "$W/b.err"; then
         msame=$((msame+1)); if [ $ea = 0 ]; then macc=$((macc+1)); else mrej=$((mrej+1)); fi
-      elif [ $ea = 71 ]; then mcrash=$((mcrash+1)); echo "KNOWN Z5 $n $(basename "$m") $mode (rux exits 71 with no message: a rux defect, rux-zig says: $(head -n 1 "$W/b.err"))"
+      elif [ $ea = 71 ]; then mcrash=$((mcrash+1)); echo "KNOWN Z5 $n $(basename "$m") $mode (rux exits 71 with no message, rux-zig says: $(head -n 1 "$W/b.err"))"
       else mdiff=$((mdiff+1)); echo "DIFF Z5 $n $(basename "$m") $mode (rux=$ea zig=$eb)"; mkdir -p "$B/rux_zig_div"; cp "$m" "$B/rux_zig_div/$n.$(basename "$m")$mode"; fi
     done
   done

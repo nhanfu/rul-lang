@@ -27,7 +27,7 @@ Today an editor shows both languages as plain text, and errors are read in a ter
 | 2 | Errors of `rulc` under the right word when a file is saved, with the `help` line of the proof kernel | E2 |
 | 3 | The signature and the contract of a function when the pointer is on its name | E3 |
 | 4 | Jump to the definition, also into a module named by `use` | E4 |
-| 5 | Completion of names, fields and `math::` functions | E5 |
+| 5 | Completion of names, fields and `imath::` functions | E5 |
 | 6 | Colors in Neovim, Helix and Zed, and the same language server there | E6 |
 | 7 | A formatter, only if the user asks for one | E7 |
 
@@ -151,7 +151,7 @@ Words that the grammar colors only in the place shown:
 
 | Words | Place | Source |
 |---|---|---|
-| `fn` `const` `region` `enum` `data` `fntable` `arena` `chan` `module` `cap` `use` `struct` `trait` `impl` `lemma` `extern` `entry` `export` `import` `default` | start of an item | `rx::parse_item` (6887) |
+| `fn` `const` `arena` `enum` `data` `fntable` `arena` `chan` `module` `cap` `use` `struct` `trait` `impl` `lemma` `extern` `entry` `export` `import` `default` | start of an item | `rx::parse_item` (6887) |
 | `pure` `spec` `kernel` `pipeline` `worker` `coro` | directly before `fn` | `rx::parse_item` |
 | `opaque` `unique` | before `struct` | `rx::ow_head` (33606) |
 | `own` | before a parameter name | `rx::ow_own` (33629) |
@@ -190,7 +190,7 @@ Built-in functions, by the constants that hold their names:
 | Channels, tasks, asynchronous work | `send` `recv` `try_send` `try_recv` `recv_val` `close` `bind_eventfd` `spawn` `join` `task_self` `cpu_count`, `io_*`, `group_*`, `queue_*`, `coro_resume` | `K_S188` to `K_S194`, `K_S211` to `K_S214`, `K_S580` to `K_S649` |
 | Columns | `col` `store_col` `sum` `max_of` `min_of` `select` `slice` `gather` `compact` `ring_enqueue` `assert_finite` | `K_S370` to `K_S380` |
 | Layout | `size_of` `byte_at` | `K_GN_SZOF`, `K_GN_BYAT` |
-| Contract only | `math::min` `math::max` `math::ilog2` `math::pow2` | `K_GH_MIN` to `K_GH_POW` (1708 to 1711) |
+| Contract only | `imath::min` `imath::max` `imath::ilog2` `imath::pow2` | `K_GH_MIN` to `K_GH_POW` (1708 to 1711) |
 | Named numbers | `O_RDONLY`, `CLOCK_MONOTONIC`, `STDERR` and others | first words of the table `K_S515` (1659) |
 
 An item of a file hides a built-in with the same name in that file (`doc/design/rux-modules.md`, D-N6). A grammar cannot see this; the language server can.
@@ -203,7 +203,7 @@ An item of a file hides a built-in with the same name in that file (`doc/design/
 | Module | `use zig.array_list as list { ArrayList }`, exactly two parts in the path | `rx::mod_adduse` (7470); `rux-modules.md` D-N1 |
 | Proof certificate | `use fib_bound`, one part, no dot | `rx::parse_usefile` (8498) |
 | Lemma in a header | `use NAME(E)` between `)` and `{` | `rx::parse_fn` |
-| Region | `region R: i64 slot 2 len 256`, or `min A max B`, or `region R: [i64; 4]` | `rx::parse_region` (6107), `rx::parse_array` (6301) |
+| Region | `arena R: i64 slot 2 len 256`, or `min A max B`, or `arena R: [i64; 4]` | `rx::parse_region` (6107), `rx::parse_array` (6301) |
 | Contracts | `requires E`, `ensures E`, one `cost E` | `rx::parse_contract` (6440), `rx::parse_fn` |
 | Loop | `while C @bound(N) iterations k <= E invariant E {`; the same after `loop` | `rx::parse_stmt` (4128) |
 | Loop label | `'outer: while ...`, then `break 'outer` or `continue 'outer if C` | `rx::parse_stmt` |
@@ -338,7 +338,7 @@ Scopes are the standard TextMate names, so existing color themes work. The suffi
 | Types | `storage.type.primitive` |
 | Capability names | `constant.language.capability` |
 | Named numbers such as `O_RDONLY` | `support.constant` |
-| Built-in functions, `math::*` | `support.function.builtin` |
+| Built-in functions, `imath::*` | `support.function.builtin` |
 | Name after `fn` | `entity.name.function` |
 | Name after `struct`, `enum`, `trait` | `entity.name.type` |
 | Path after `use` | `entity.name.namespace` |
@@ -354,7 +354,7 @@ Context rules for the words of 2.3, chosen for a grammar that sees one line at a
 
 - `cost`, `iterations`, `moves`: only when a blank and then a letter, digit, `_` or `(` follow. So `cost 4 * n + 2` is colored, and `cost = 1`, `cost: i64` and `f(cost)` are not.
 - `pure`, `spec`, `kernel`, `pipeline`, `worker`, `coro`: only before `fn`.
-- `slot`, `len`, `min`, `max`, `input`, `output`: only on a line that starts with `region`, and `len(` is the built-in function.
+- `slot`, `len`, `min`, `max`, `input`, `output`: only on a line that starts with `arena`, and `len(` is the built-in function.
 - `result`: only on a line that starts with `ensures`, or that begins inside an `ensures` clause.
 
 A wrong guess gives a wrong color and nothing else. Every known wrong guess goes into the corpus with the color it gets today, so it is visible.
@@ -422,7 +422,7 @@ The messages come in these forms. All but the last two were produced for this pl
 | Compiler error | ``m.rux:3:11: undefined name `xx` `` | error |
 | Compiler warning | ``v.rux:1:5: warning: the declared `cap` is wider than the program needs; ...`` | warning |
 | Proof error, 4 lines | see below | error |
-| Verifier error, line only | `v.rux:4: verify error: RegionIndexOutOfBounds { region r, index: 9, max_len: 8 }` | error |
+| Verifier error, line only | `v.rux:4: verify error: RegionIndexOutOfBounds { arena r, index: 9, max_len: 8 }` | error |
 | Refused module, before its proof errors | `rulc: the module mods/bad_proof.rux is refused by the proof kernel` | heading, not shown alone |
 | Rul error | `ERR line 2: unknown directive 'Foo'` | error |
 | No proof | `rulc: NOT VERIFIED: FILE: REASON` | error at line 1; at the place in REASON when it has one |
@@ -500,7 +500,7 @@ fn get(i: i64) -> i64
 ```
 
 - How: the index keeps, for each `fn`, the tokens from its first modifier to the `{`, and the block of comment lines directly above. Hover prints the source text unchanged.
-- Also for `const` (the expression), `region` (the declaration), `struct` and `enum` (the declaration), and `extern` (the line).
+- Also for `const` (the expression), `arena` (the declaration), `struct` and `enum` (the declaration), and `extern` (the line).
 - Built-in functions: the name and the group. A text that explains each one does not exist in the repository in a form a program can read, so there is none in E3.
 - Reuses: the token rules of `rx::lex`, checked against `rux --tokens`. No compiler mode prints signatures with positions; `--ast` has neither positions nor contracts.
 - Cost: to be measured. The target in the test of E3 is 100 ms.
@@ -535,8 +535,8 @@ Input: file, position and the text before it. Trigger characters: `.` and `:`. O
 | Text before the cursor | List |
 |---|---|
 | `q::` | the exported items of the module with qualifier `q`; the items of the file that start with `q::` |
-| `math::` in `requires`, `ensures`, `invariant`, `cost`, `iterations` | `min`, `max`, `ilog2`, `pow2` with their parameters |
-| `math::` in a body | only the items of a module with this qualifier, because a body cannot call the four ghost functions (`doc/design/cost-clauses.md`, section 1) |
+| `imath::` in `requires`, `ensures`, `invariant`, `cost`, `iterations` | `min`, `max`, `ilog2`, `pow2` with their parameters |
+| `imath::` in a body | only the items of a module with this qualifier, because a body cannot call the four ghost functions (`doc/design/cost-clauses.md`, section 1) |
 | `r[i].`, or `x.` with a known struct | the fields of the struct |
 | `NAME.` with an enum | its members |
 | `use D.` | the files `D/*.rux` of the search directories |
@@ -675,8 +675,8 @@ Cases of `diagnostics`:
 |---|---|
 | Entry condition | E4 |
 | Deliverable | the lists of 4.7 |
-| Red test first | `check_editor.sh completion`: `math::` in an `ensures` must offer exactly `ilog2`, `max`, `min`, `pow2`; the list is empty |
-| Acceptance | one row for each line of the table in 4.7, with names that must be there and names that must not, among them `math::` in a body and a private region after `q::`. The median answer on `rux/rux.rux` is under 100 ms |
+| Red test first | `check_editor.sh completion`: `imath::` in an `ensures` must offer exactly `ilog2`, `max`, `min`, `pow2`; the list is empty |
+| Acceptance | one row for each line of the table in 4.7, with names that must be there and names that must not, among them `imath::` in a body and a private region after `q::`. The median answer on `rux/rux.rux` is under 100 ms |
 | Gate | G, and the earlier parts |
 
 ### 6.8 E6: tree-sitter for Neovim, Helix and Zed

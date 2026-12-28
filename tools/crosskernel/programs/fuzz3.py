@@ -13,7 +13,7 @@ def proves(src):
 def one(seed):
     s=fuzz2.gen(seed)
     with tempfile.TemporaryDirectory() as d:
-        o=need(s,'region ob: u8 slot 0 len 1\nfn need(x: i64) -> i64 {\n  ob[0] = u8((x + 64) & 255)\n  sys_write(1, ob, 0, 1)\n  return x\n}')
+        o=need(s,'arena ob: u8 slot 0 len 1\nfn need(x: i64) -> i64 {\n  ob[0] = u8((x + 64) & 255)\n  sys_write(1, ob, 0, 1)\n  return x\n}')
         def sh(c,i): return subprocess.run(c,input=i,capture_output=True)
         a=sh([CLEAN+'/rux','o.rux'],o.encode()); b=sh([CLEAN+'/asm'],a.stdout); v=sh([CLEAN+'/vfy'],b.stdout); x=sh([CLEAN+'/x64'],v.stdout)
         if x.returncode or not x.stdout: return ('other',seed,(a.stderr+b.stderr+v.stderr+x.stderr).decode()[-200:])

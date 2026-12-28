@@ -187,10 +187,10 @@ class Gen:
 
     def program(self):
         r = self.r
-        text = ["cap STDIO | DIVERGE", "", "region outb: u8 slot 0 len 32", "region arr: i64 slot 1 len 16",
-                "region bytes: u8 slot 2 len 32", ""]
+        text = ["cap STDIO | DIVERGE", "", "arena outb: u8 slot 0 len 32", "arena arr: i64 slot 1 len 16",
+                "arena bytes: u8 slot 2 len 32", ""]
         if V12:
-            text.insert(-1, "region text: u8 slot 3 len 128")
+            text.insert(-1, "arena text: u8 slot 3 len 128")
         for i in range(r.randrange(2, 7)):
             text += self.func(i)
         text += ["fn show(x: i64) -> i64 {", "  var i = 0", "  while i < 16 @bound(16) {",

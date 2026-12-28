@@ -55,7 +55,7 @@ on the branch `claude/zig-oracle-port`, merged into develop only on the owner's 
 - `--no-check` on a refused program: rux skips the check (cfail) and goes on, sometimes with an operand that is
   not a number. The oracle copies that, also where it looks like a rux defect, so that the gate stays exact:
   - a refused value (a wrong `queue_put`, `io_select`, `io_cancelled` outside a worker, an index of a name that is
-    no region) is rux's literal operand 0, which rux writes as the text of token 0 of the program (`End cap`);
+    no region) is the number 0 (`End 0`; until chore plan B5 both wrote the text of token 0 of the program, `End cap`);
   - `io_await` on a group reads the group as a future and uses it up, so the `group_await` after it writes nothing.
 - Found on the way (a valid program, not covered by any test before): a `switch` on a union region covers only the
   tags of its arms (`lo..hi`, the scrutinee minus `lo`), as any switch in rux; the oracle had a table over all tags.
@@ -67,17 +67,25 @@ on the branch `claude/zig-oracle-port`, merged into develop only on the owner's 
   obligations of rulc, 2 hand-written, 0 accepted. Z3 proof lines: 754 of 754. Z4: 138 of 139 coverage rows (one row
   has only a corpus file).
 - Z5a source mutants: 2882 mutants, 5762 runs the same (3661 accepted, 2101 rejected by both), 0 different. Two runs
-  are known rux defects (`err_ffi_form` under `--no-check`: rux exits 71 with no message).
+  were a rux defect (`err_ffi_form` under `--no-check`: rux exited 71 with no message), fixed since: rux writes the form error there too.
 - Z5b proof-line mutants (3788 of 18443 accepted by vfy, listed in `rux/build/rux_zig_gaps.txt`):
 
-  | Rule | Mutation | Accepted | Reading |
+  | Rule | Mutation | Accepted | Why it is harmless (chore plan U1) |
   |---|---|---|---|
-  | loop_bound | hi up / hi down | 1365 / 1469 | to check whether the backend enforces the bound itself |
-  | region_decl | hi up / lo up / hi down | 792 / 78 / 68 | hi down is a candidate hole: a smaller region than the code uses |
-  | depth_bound | hi up / hi down | 3 / 3 | the depth is counted at run time |
-  | slice_bounds, gather_bounds | lo, hi, witness | 5 + 3 | pipelines: candidates |
-  | region_index_in_bounds | hi down | 1 | a stronger claim than needed; candidate |
-  | const_data_in_bounds | hi up | 1 | `data_bound`: 9 is still inside the 11 bytes, not a hole |
+  | loop_bound | hi up / hi down | 1365 / 1469 | `hi` is the fuel of the loop: x64, AArch64, wasm and tier0 count it down on each back edge and trap 70 at 0. vfy refuses hi 0, hi above 1000000 and a `BrTable` to a bounded loop. The step count of vfy uses the same `hi`, so it stays an upper bound |
+  | region_decl | hi up / lo up / hi down | 792 / 78 / 68 | the line makes the region: the buffer has `hi` elements, the length starts at `lo`, RegionNew and RegionGrow trap 74 outside it, and each access is compared with the length of that moment (trap 71). RegionMove and channels compare the `hi` of both sides in vfy, and the run-time max moves with the buffer |
+  | depth_bound | hi up / hi down | 3 / 3 | counted at run time (trap 70); the global limits of 4096 calls and of the frame budget stay. AArch64 and wasm refuse the rule |
+  | slice_bounds | lo, hi, witness | 5 | another window inside the column (vfy: lo <= hi <= length); the witness is read by nobody |
+  | gather_bounds | lo, hi | 3 | vfy keeps `hi` at most the length of the source, and the code checks each index against it (trap 71, also for NaN, a fraction, a negative); `lo` is read by nobody |
+  | region_index_in_bounds | hi down | 1 | still true: vfy asks index < hi <= min_len. No backend drops its check for it |
+  | const_data_in_bounds | hi up | 1 | still true: vfy asks index + size <= hi <= length of the segment |
 
-  None of these is confirmed as a hole yet; each candidate needs a program that the mutated proof lets through and
-  that then reads or writes outside its memory.
+  U1 result (2026-12-28): no hole in vfy. Evidence: 10634 accepted mutants (these and larger ones: hi to 1, 0, the
+  limit; lo to 0, hi) of 378 tests ran on x64 against the original: the same output, trap 70, 71 or 74, or the output that the
+  new line means (29 runs); no signal and no hang. Kept as tests: `rux/tests/x64/u1_*.rul`. A mutant of `slice_bounds`
+  changes which elements a program reads, so the line is part of the program, not only a claim about it.
+
+  The same comparison of wasm with x64 found three faults of the wasm backend, not of vfy, fixed with tests in
+  `rux/wasm/tests`: ConstDataLoad had no run-time check although vfy accepts it with no proof line
+  (`w6x_constdata_*`), `func_proof_base` was ignored, so a loop ran under the bound of another line
+  (`w3x_proof_window`), and the prefill of an input region asked for one byte more than the region holds (`w5x_input_max0`).

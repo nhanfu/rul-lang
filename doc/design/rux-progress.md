@@ -124,7 +124,7 @@ Housekeeping: `git status` showed no deleted tracked files (the earlier accident
 
 ## Item 2 (modules)
 
-link_app + link_lib (`import fn`/`export fn`) and link_reg_app + link_reg_lib (`import region`/`export region`) link with `rul link` and print Output_i64=6 and 8; default_attrs parses `default @fg @pol`. `rul2rux` makes interface text. Open: stdlib interface files (node DSL, item 11), dotted link names, `export chan` (item 6). See decision 25.
+link_app + link_lib (`import fn`/`export fn`) and link_reg_app + link_reg_lib (`import arena`/`export arena`) link with `rul link` and print Output_i64=6 and 8; default_attrs parses `default @fg @pol`. `rul2rux` makes interface text. Open: stdlib interface files (node DSL, item 11), dotted link names, `export chan` (item 6). See decision 25.
 
 ## Item 3 (floats, raw cli functions)
 
@@ -174,7 +174,7 @@ rul2rux corpus classes (files / round trip ok / skipped by asm / converted lines
 | stdlib | 16 | 16 | 0 | 138 | 22727 |
 | bench | 50 | 50 | 0 | 80 | 1450 |
 
-(`tests/` at the repository root holds no `.rul` files.) The stdlib libraries stay in `asm { }` because they use explicit `proof N` numbering with `proof_N` operands, dotted region names and `export region`; the conv, col and example programs are columnar `node` programs. Both need the node-attribute converter path that is not done (decision 34).
+(`tests/` at the repository root holds no `.rul` files.) The stdlib libraries stay in `asm { }` because they use explicit `proof N` numbering with `proof_N` operands, dotted region names and `export arena`; the conv, col and example programs are columnar `node` programs. Both need the node-attribute converter path that is not done (decision 34).
 
 ## Item 12 (final check at the end of item 11)
 

@@ -189,11 +189,11 @@ Còn lại so với đích "không thua ftlc": còn 1,7 đến 5,5 lần.
 |---|---|---|
 | `MulHiU` | `mul_high_u(a, b)` | 64 bit cao của tích không dấu |
 | `DivU`, `RemU` | `div_u(a, b)`, `rem_u(a, b)` | chia, dư không dấu; chia cho 0 thì trap 72 |
-| `LoadLE32`, `LoadLE64`, `LoadBE32` | `load_le32(r, i)`, `load_le64(r, i)`, `load_be32(r, i)` | đọc 4 hoặc 8 byte của region `u8` |
+| `LoadLE32`, `LoadLE64`, `LoadBE32` | `load_le32(r, i)`, `load_le64(r, i)`, `load_be32(r, i)` | đọc 4 hoặc 8 byte của arena `u8` |
 | `FindByte`, `CountByte` | `find_byte(r, from, to, c)`, `count_byte(r, from, to, c)` | tìm, đếm một byte; SSE2, 16 byte một bước |
 | `FindByte3` | `find_byte3(r, from, to, set)` | byte đầu tiên bằng một trong ba byte ở 24 bit thấp của `set` |
 
-Đọc hoặc quét ngoài region thì trap 71. Proof kernel từ chối chương trình khi không chứng minh được khoảng đọc nằm trong region hoặc số chia khác 0; `rulc --dev` để việc đó cho trap lúc chạy. Image dùng các lệnh này có minor version 2, image khác không đổi. Hàm do người dùng viết trùng tên vẫn được ưu tiên.
+Đọc hoặc quét ngoài arena thì trap 71. Proof kernel từ chối chương trình khi không chứng minh được khoảng đọc nằm trong arena hoặc số chia khác 0; `rulc --dev` để việc đó cho trap lúc chạy. Image dùng các lệnh này có minor version 2, image khác không đổi. Hàm do người dùng viết trùng tên vẫn được ưu tiên.
 
 Số đo (cùng máy, trung vị 7 lần, `examples/ftlc/run.py`; kết quả tính của mọi bản giống bản C++):
 
@@ -213,3 +213,5 @@ Giới hạn:
 - Bộ đếm cost của verifier tính một lần quét là một bước, dù thời gian chạy tăng theo độ dài. Cần sửa trước khi dựa vào cost cho chương trình không tin cậy.
 - `sha256` còn chậm nhất: cần bỏ kiểm tra biên đã chứng minh, mở vòng lặp ngắn và giữ phần tử region trong thanh ghi (B6).
 
+
+Ngày 29/12 nhánh đã gộp `develop` (19d59d8a, từ khóa `region` đổi thành `arena`). Ô globals của backend tối ưu dời sang 80..91 để không trùng ô mới của `develop`, và chương trình có `ChanRecvRes`, `ChanTryRecvRes` dùng bộ sinh mã cũ như các chương trình channel khác. Đo lại sau khi gộp: intarith 38 ms (ftlc 29), sha256 1161 (323), hasher 116 (66), scan 86 (64), liveness 52 (29).

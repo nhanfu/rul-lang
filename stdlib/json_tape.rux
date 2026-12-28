@@ -1,3 +1,4 @@
+use zig.panic as std
 const SRC_MAX_BYTES = 524288
 const OUT_MAX_BYTES = 524288
 const TAPE_MAX_WORDS = 524424
@@ -20,13 +21,19 @@ const RUN_POS = 0
 const RUN_DEPTH = 1
 const RUN_STATE = 2
 const RUN_NEXT = 3
+# the positions from here are of json_key (key_byte); json_out ends below it
+const KEY_BASE = 1048576
 const I64_LIMIT_DIV10 = -922337203685477580
 
-region json_src: [u8; 524288]
-region json_out: [u8; 524288]
-region json_tape: [i64; 524424]
-region json_stack: [i64; 256]
-region json_run: [i64; 4]
+arena json_src: [u8; 524288]
+arena json_out: [u8; 524288]
+arena json_tape: [i64; 524424]
+arena json_stack: [i64; 256]
+arena json_run: [i64; 4]
+# the key that `find` looks up, and the last string that `str_byte` decoded (json_cache: its node + 1, its length)
+arena json_key: [u8; 256]
+arena json_str: [u8; 4096]
+arena json_cache: [i64; 2]
 
 fn src_at(i: i64) -> i64 {
   if 0 <= i && i < 524288 {
@@ -187,7 +194,12 @@ fn string_step(i: i64, slen: i64) -> i64 {
 
 fn scan_string(sq: i64, slen: i64) -> i64 {
   var i = sq + 1
+  var rounds = 0
   while i < slen @bound(524288) {
+    if 524288 <= rounds {
+      std::panic()
+    }
+    rounds += 1
     if src_at(i) == 34 {
       return i
     }
@@ -202,7 +214,12 @@ fn scan_string(sq: i64, slen: i64) -> i64 {
 
 fn digits(from: i64, slen: i64) -> i64 {
   var p = from
+  var rounds = 0
   while p < slen && is_byte(p, 48, 57) == 1 @bound(524288) {
+    if 524288 <= rounds {
+      std::panic()
+    }
+    rounds += 1
     p += 1
   }
   if p == from {
@@ -260,6 +277,7 @@ fn tape_push(kind: i64, off: i64, n: i64) -> i64 {
 }
 
 fn init() -> i64 {
+  json_cache[0] = 0
   tape_put(HDR_COUNT, 0)
   tape_put(HDR_SRC_LEN, 0)
   tape_put(HDR_STATUS, 0)
@@ -345,7 +363,12 @@ fn read_string(pos: i64, slen: i64) -> i64 {
 fn read_word(pos: i64, slen: i64, word: i64) -> i64 {
   var i = 0
   var w = word
+  var rounds = 0
   while w != 0 @bound(8) {
+    if 8 <= rounds {
+      std::panic()
+    }
+    rounds += 1
     if pos + i >= slen || src_at(pos + i) != (w & 255) {
       return -1
     }
@@ -456,7 +479,12 @@ fn parse(slen: i64) -> i64 {
   go(0, 0)
   set_run(RUN_DEPTH, 0)
   var err = 0
+  var rounds = 0
   while err == 0 && run(RUN_POS) < slen @bound(1000000) {
+    if 1000000 <= rounds {
+      std::panic()
+    }
+    rounds += 1
     err = step(slen)
   }
   if err == 0 && run(RUN_STATE) != 7 {
@@ -589,11 +617,36 @@ fn utf8_byte(cp: i64, n: i64, q: i64) -> i64 {
   return 128 | (rest & 63)
 }
 
-fn str_eq_out(soff: i64, slen: i64, koff: i64, klen: i64) -> i64 {
+fn key_put(i: i64, c: i64) -> i64 {
+  if 0 <= i && i < 256 {
+    json_key[i] = u8(c & 255)
+    return 0
+  }
+  return -1
+}
+
+# a byte of the key to compare with: below KEY_BASE of json_out, from KEY_BASE of json_key
+fn key_byte(i: i64) -> i64 {
+  if i >= KEY_BASE {
+    let k = i - KEY_BASE
+    if 0 <= k && k < 256 {
+      return i64(json_key[k])
+    }
+    return -1
+  }
+  return out_at(i)
+}
+
+fn str_eq_key(soff: i64, slen: i64, koff: i64, klen: i64) -> i64 {
   let stop = soff + slen
   var i = soff
   var k = 0
+  var rounds = 0
   while i < stop @bound(524288) {
+    if 524288 <= rounds {
+      std::panic()
+    }
+    rounds += 1
     var c = src_at(i)
     var n = 1
     var next = i + 1
@@ -609,8 +662,11 @@ fn str_eq_out(soff: i64, slen: i64, koff: i64, klen: i64) -> i64 {
       return 0
     }
     var q = 0
+    if 4 < n {
+      std::panic()
+    }
     while q < n @bound(4) {
-      if out_at(koff + k + q) != utf8_byte(c, n, q) {
+      if key_byte(koff + k + q) != utf8_byte(c, n, q) {
         return 0
       }
       q += 1
@@ -624,20 +680,23 @@ fn str_eq_out(soff: i64, slen: i64, koff: i64, klen: i64) -> i64 {
   return 0
 }
 
-fn obj_find_key(obj_idx: i64, key_off: i64, key_len: i64) -> i64 {
+# the value of the member of the object obj_idx whose key is the key_len bytes at key_off (see key_byte), or -1
+fn obj_member(obj_idx: i64, key_off: i64, key_len: i64) -> i64 {
   if node_kind(obj_idx) != KIND_OBJECT {
-    return -1
-  }
-  if key_off < 0 || key_len < 0 || key_off > OUT_MAX_BYTES || key_len > OUT_MAX_BYTES - key_off {
     return -1
   }
   let stop = node_next(obj_idx)
   var i = obj_idx + 1
+  var rounds = 0
   while i < stop @bound(524288) {
+    if 524288 <= rounds {
+      std::panic()
+    }
+    rounds += 1
     if i + 1 >= stop {
       return -1
     }
-    if str_eq_out(node_off(i), node_len(i), key_off, key_len) == 1 {
+    if str_eq_key(node_off(i), node_len(i), key_off, key_len) == 1 {
       return i + 1
     }
     let j = node_next(i + 1)
@@ -647,6 +706,21 @@ fn obj_find_key(obj_idx: i64, key_off: i64, key_len: i64) -> i64 {
     i = j
   }
   return -1
+}
+
+fn obj_find_key(obj_idx: i64, key_off: i64, key_len: i64) -> i64 {
+  if key_off < 0 || key_len < 0 || key_off > OUT_MAX_BYTES || key_len > OUT_MAX_BYTES - key_off {
+    return -1
+  }
+  return obj_member(obj_idx, key_off, key_len)
+}
+
+# `obj_find_key` of the key_len bytes put with `key_put`: it leaves json_out alone
+fn find(obj_idx: i64, key_len: i64) -> i64 {
+  if key_len < 0 || key_len > 256 {
+    return -1
+  }
+  return obj_member(obj_idx, KEY_BASE, key_len)
 }
 
 fn arr_get(arr_idx: i64, nth: i64) -> i64 {
@@ -659,6 +733,9 @@ fn arr_get(arr_idx: i64, nth: i64) -> i64 {
   }
   var i = arr_idx + 1
   var k = 0
+  if 524288 < nth {
+    std::panic()
+  }
   while k < nth @bound(524288) {
     let j = node_next(i)
     if j < 0 {
@@ -691,7 +768,12 @@ fn read_i64(idx: i64) -> i64 {
     return 0
   }
   var acc = 0
+  var rounds = 0
   while pos < stop @bound(24) {
+    if 24 <= rounds {
+      std::panic()
+    }
+    rounds += 1
     let c = src_at(pos)
     if c < 48 || c > 57 {
       return 0
@@ -731,7 +813,12 @@ fn unescape_str(idx: i64, dst: i64) -> i64 {
   }
   var i = off
   var o = dst
+  var rounds = 0
   while i < stop @bound(524288) {
+    if 524288 <= rounds {
+      std::panic()
+    }
+    rounds += 1
     var c = src_at(i)
     var n = 1
     var next = i + 1
@@ -745,6 +832,9 @@ fn unescape_str(idx: i64, dst: i64) -> i64 {
       next = run(RUN_NEXT)
     }
     var q = 0
+    if 4 < n {
+      std::panic()
+    }
     while q < n @bound(4) {
       out_put(o + q, utf8_byte(c, n, q))
       q += 1
@@ -754,4 +844,191 @@ fn unescape_str(idx: i64, dst: i64) -> i64 {
   }
   tape_put(HDR_STATUS, 0)
   return o - dst
+}
+
+# What `@derive(Json)` (rux/rx/synth.rux) is built on: the checks and reads of one value, and writing into json_out.
+
+fn is_obj(idx: i64) -> bool {
+  return node_kind(idx) == KIND_OBJECT
+}
+
+fn is_i64(idx: i64) -> bool {
+  read_i64(idx)
+  return node_kind(idx) == KIND_NUMBER && last_status() == 0
+}
+
+fn is_u8(idx: i64) -> bool {
+  let v = read_i64(idx)
+  return node_kind(idx) == KIND_NUMBER && last_status() == 0 && 0 <= v && v <= 255
+}
+
+fn is_bool(idx: i64) -> bool {
+  let k = node_kind(idx)
+  return k == KIND_TRUE || k == KIND_FALSE
+}
+
+fn read_bool(idx: i64) -> bool {
+  return node_kind(idx) == KIND_TRUE
+}
+
+fn is_arr(idx: i64, count: i64) -> bool {
+  return node_kind(idx) == KIND_ARRAY && node_size(idx) == count
+}
+
+fn str_put(i: i64, c: i64) -> i64 {
+  if 0 <= i && i < 4096 {
+    json_str[i] = u8(c & 255)
+    return 0
+  }
+  return -1
+}
+
+# str_load(idx): the string node idx decoded into json_str and zeros after it; its length, or -1 when it is not a
+# string, holds a NUL or does not fit
+fn str_load(idx: i64) -> i64 {
+  json_cache[0] = 0
+  if node_kind(idx) != KIND_STRING {
+    return -1
+  }
+  let off = node_off(idx)
+  let stop = off + node_len(idx)
+  var i = off
+  var o = 0
+  var rounds = 0
+  while i < stop @bound(524288) invariant 0 <= o && o <= 4096 {
+    if 524288 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    var c = src_at(i)
+    var n = 1
+    var next = i + 1
+    if c == 92 {
+      c = escape(i, stop)
+      if c < 0 {
+        return -1
+      }
+      n = utf8_len(c)
+      next = run(RUN_NEXT)
+    }
+    if n < 0 || 4 < n {
+      std::panic()
+    }
+    if c == 0 || o + n > 4096 {
+      return -1
+    }
+    var q = 0
+    while q < n @bound(4) {
+      str_put(o + q, utf8_byte(c, n, q))
+      q += 1
+    }
+    o += n
+    i = next
+  }
+  var z = o
+  while z < 4096 @bound(4096) {
+    str_put(z, 0)
+    z += 1
+  }
+  json_cache[0] = idx + 1
+  json_cache[1] = o
+  return o
+}
+
+fn is_str(idx: i64, cap_: i64) -> bool {
+  let n = str_load(idx)
+  return 0 <= n && n <= cap_
+}
+
+# str_byte(idx, k): byte k of the string node idx, 0 after its end
+fn str_byte(idx: i64, k: i64) -> i64 {
+  if json_cache[0] != idx + 1 {
+    if str_load(idx) < 0 {
+      return 0
+    }
+  }
+  if 0 <= k && k < 4096 {
+    return i64(json_str[k])
+  }
+  return 0
+}
+
+# The writers take the position in json_out to write at and give the position after it, or -1 when the text does not
+# fit. A position of -1 stays -1, so a chain of writes needs one check at its end.
+
+fn put_byte(at: i64, c: i64) -> i64 {
+  if 0 <= at && at < OUT_MAX_BYTES {
+    out_put(at, c)
+    return at + 1
+  }
+  return -1
+}
+
+fn put_i64(at: i64, v: i64) -> i64 {
+  var p = at
+  var neg = v
+  if v < 0 {
+    p = put_byte(p, 45)
+  } else {
+    neg = 0 - v
+  }
+  # the digits of the negative number, so that the least i64 has no case of its own; an i64 has 19 digits, so the
+  # counts of the two loops never end them
+  var unit = 1
+  var rest = neg / 10
+  var k = 0
+  while rest != 0 && k < 20 @bound(20) {
+    k += 1
+    unit = unit * 10
+    rest = rest / 10
+  }
+  k = 0
+  while unit > 0 && k < 20 @bound(20) {
+    k += 1
+    p = put_byte(p, 48 - ((neg / unit) % 10))
+    unit = unit / 10
+  }
+  return p
+}
+
+fn put_bool(at: i64, v: bool) -> i64 {
+  var p = at
+  if v {
+    p = put_byte(p, 116)
+    p = put_byte(p, 114)
+    p = put_byte(p, 117)
+    return put_byte(p, 101)
+  }
+  p = put_byte(p, 102)
+  p = put_byte(p, 97)
+  p = put_byte(p, 108)
+  p = put_byte(p, 115)
+  return put_byte(p, 101)
+}
+
+fn hex_char(v: i64) -> i64 {
+  if v < 10 {
+    return 48 + v
+  }
+  return 87 + v
+}
+
+# put_text(at, c): one byte of the content of a string, escaped; a zero byte (the padding of a [u8; N]) writes nothing
+fn put_text(at: i64, c: i64) -> i64 {
+  if c == 0 {
+    return at
+  }
+  if c == 34 || c == 92 {
+    let q = put_byte(at, 92)
+    return put_byte(q, c)
+  }
+  if c < 32 {
+    var p = put_byte(at, 92)
+    p = put_byte(p, 117)
+    p = put_byte(p, 48)
+    p = put_byte(p, 48)
+    p = put_byte(p, hex_char(c >> 4))
+    return put_byte(p, hex_char(c & 15))
+  }
+  return put_byte(at, c)
 }

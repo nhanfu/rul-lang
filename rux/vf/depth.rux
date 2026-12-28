@@ -1,0 +1,199 @@
+# rux/vf/depth.rux: the stack budget of a program without CAP_DIVERGE. The back end stops a program with trap 78 when more than
+# STK_FRAMES calls are open or when their frames add up to more than STK_UNITS units (a frame is 72 units and one for each node of its function).
+# A program that may pass one of the two limits is refused here, so 78 is left for CAP_DIVERGE. The pass reads
+# the call nodes of the whole image, after each function is verified. Without CAP_DIVERGE a call goes to an earlier function or to
+# one with a `depth_bound`, so each circle of calls has a function f with a bound N, which holds at most N open frames
+# from its own on (trap 70, and proved for a .rux program, D-P110). If U is the largest frame on the circle and X the most units
+# of a chain that leaves it, f and all that it calls need at most max(N * U, (N - 1) * U + X) units.
+# Each function takes the regions of the program that it reads or writes as region parameters (doc/design/module-state.md
+# section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use vf.defs
+use vf.errs
+use vf.load
+use vf.out
+
+const STK_FRAMES = 4096
+const STK_UNITS = 1048576
+# what sweep does with a call from the function c to the function h
+const SW_FROM = 1
+const SW_TO = 2
+const SW_COST = 3
+# marks of FN_MARK: called from the function in question, calls it
+const MK_FROM = 1
+const MK_TO = 2
+# the function in question itself: it has the other two only when a circle leads back to it
+const MK_SEED = 4
+
+data d0 {
+K_DEEP = "the calls may open more than 4096 frames: lower a @depth(N) or declare DIVERGE"
+K_WIDE = "the frames of the calls may pass the budget of 1048576 units (a frame has 72 and one for each node): lower a @depth(N) or declare DIVERGE"
+}
+
+fn most(a: i64, b: i64) -> i64 {
+  if a < b {
+    return b
+  }
+  return a
+}
+
+# raise(f, field, v): field of f is at least v; 1 when that changes it
+fn raise(r_funcs: arena i64, f: i64, field: i64, v: i64) -> i64 {
+  if errs::fn_get(r_funcs, f, field) < v {
+    errs::fn_set(r_funcs, f, field, v)
+    return 1
+  }
+  return 0
+}
+
+# mark(f, bit): bit is set for f; 1 when it was not
+fn mark(r_funcs: arena i64, f: i64, bit: i64) -> i64 {
+  let m = errs::fn_get(r_funcs, f, defs::FN_MARK)
+  errs::fn_set(r_funcs, f, defs::FN_MARK, m | bit)
+  return i64((m & bit) == 0)
+}
+
+# frames(f), units(f): the most from the entry of f on, with what is known of its calls so far
+fn frames(r_funcs: arena i64, f: i64) -> i64 {
+  let bound = errs::fn_get(r_funcs, f, defs::FN_BOUND)
+  if 0 < bound && 0 < errs::fn_get(r_funcs, f, defs::FN_RING) {
+    return bound
+  }
+  return 1 + errs::fn_get(r_funcs, f, defs::FN_CALLD)
+}
+
+fn units(r_funcs: arena i64, f: i64) -> i64 {
+  let bound = errs::fn_get(r_funcs, f, defs::FN_BOUND)
+  let ring = errs::fn_get(r_funcs, f, defs::FN_RING)
+  if 0 < bound && 0 < ring {
+    let u = errs::fn_get(r_funcs, ring - 1, defs::FN_RINGU)
+    return most(bound * u, (bound - 1) * u + errs::fn_get(r_funcs, ring - 1, defs::FN_RINGX))
+  }
+  return errs::fn_get(r_funcs, f, defs::FN_OWN) + errs::fn_get(r_funcs, f, defs::FN_CALLU)
+}
+
+# edge(mode, c, h): one call from c to h; 1 when something new is known
+fn edge(r_funcs: arena i64, mode: i64, c: i64, h: i64) -> i64 {
+  if mode == SW_FROM {
+    if (errs::fn_get(r_funcs, c, defs::FN_MARK) & (MK_FROM | MK_SEED)) == 0 {
+      return 0
+    }
+    return mark(r_funcs, h, MK_FROM)
+  }
+  if mode == SW_TO {
+    if (errs::fn_get(r_funcs, h, defs::FN_MARK) & (MK_TO | MK_SEED)) == 0 {
+      return 0
+    }
+    return mark(r_funcs, c, MK_TO)
+  }
+  let u = units(r_funcs, h)
+  let ring = errs::fn_get(r_funcs, c, defs::FN_RING)
+  var new = raise(r_funcs, c, defs::FN_CALLD, frames(r_funcs, h)) | raise(r_funcs, c, defs::FN_CALLU, u)
+  if 0 < ring && errs::fn_get(r_funcs, h, defs::FN_RING) != ring {
+    new = new | raise(r_funcs, ring - 1, defs::FN_RINGX, u)
+  }
+  return new
+}
+
+# sweep(mode): edge(mode, ..) for each call of the image, again until nothing new is known
+fn sweep(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_cttab: arena i64, mode: i64) -> i64 {
+  loop {
+    var new = 0
+    var c = 0
+    var i = 0
+    loop {
+      break if !(i < r_globals[defs::G_NN])
+      let op = out::n_op(r_image, r_globals, i)
+      if op == opcode::FUNC {
+        c = load::n_ina(r_image, r_globals, i)
+      }
+      if op == opcode::CALL {
+        new = new | edge(r_funcs, mode, c, load::n_ina(r_image, r_globals, i))
+      }
+      if op == opcode::CALLINDIRECT {
+        let t = load::n_ina(r_image, r_globals, i) & 65535
+        let at = r_globals[defs::G_CDOFF] + load::ct_get(r_cttab, t, 2)
+        var k = 0
+        loop {
+          break if !(k < load::ct_get(r_cttab, t, 3))
+          new = new | edge(r_funcs, mode, c, out::u32(r_image, at + 4 * k))
+          k = k + 1
+        }
+      }
+      i = i + 1
+    }
+    break if new == 0
+  }
+  return 0
+}
+
+# rings(): FN_RING = 1 + the first function with a bound of its circle of calls, for each function on one; the circle's largest
+# frame is FN_RINGU of that function
+fn rings(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_cttab: arena i64) -> i64 {
+  let nf = r_globals[defs::G_NF]
+  var f = 0
+  loop {
+    break if !(f < nf)
+    if 0 < errs::fn_get(r_funcs, f, defs::FN_BOUND) && errs::fn_get(r_funcs, f, defs::FN_RING) == 0 {
+      var g = 0
+      loop {
+        break if !(g < nf)
+        errs::fn_set(r_funcs, g, defs::FN_MARK, 0)
+        g = g + 1
+      }
+      errs::fn_set(r_funcs, f, defs::FN_MARK, MK_SEED)
+      sweep(r_image, r_globals, r_funcs, r_cttab, SW_FROM)
+      sweep(r_image, r_globals, r_funcs, r_cttab, SW_TO)
+      g = 0
+      loop {
+        break if !(g < nf)
+        if (errs::fn_get(r_funcs, g, defs::FN_MARK) & (MK_FROM | MK_TO)) == (MK_FROM | MK_TO) {
+          errs::fn_set(r_funcs, g, defs::FN_RING, f + 1)
+          raise(r_funcs, f, defs::FN_RINGU, errs::fn_get(r_funcs, g, defs::FN_OWN))
+        }
+        g = g + 1
+      }
+    }
+    f = f + 1
+  }
+  return 0
+}
+
+# check(f): the function f, called with an empty stack, stays within the two limits
+fn check(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64, f: i64) -> i64 {
+  let at = errs::fn_get(r_funcs, f, defs::FN_START)
+  if STK_FRAMES < frames(r_funcs, f) {
+    errs::e_fsig(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, at, f, K_DEEP.off, K_DEEP.len)
+  }
+  if STK_UNITS < units(r_funcs, f) {
+    errs::e_fsig(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, at, f, K_WIDE.off, K_WIDE.len)
+  }
+  return 0
+}
+
+# budget(): the entry function of a program, or each exported function of a shared library, passes check. A module is not
+# checked by itself: its functions are part of the image of the program that uses it.
+fn budget(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs: arena i64, r_linkmeta: arena i64, r_cttab: arena i64, r_ffi0: arena i64) -> i64 {
+  let mode = r_globals[defs::G_MODE]
+  if r_globals[defs::G_HASFN] != 1 || mode == 1 || (r_globals[defs::G_CAP] & defs::CAP_DIVERGE) != 0 {
+    return 0
+  }
+  rings(r_image, r_globals, r_funcs, r_cttab)
+  sweep(r_image, r_globals, r_funcs, r_cttab, SW_COST)
+  if mode == 0 {
+    return check(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, r_globals[defs::G_LASTF] - 1)
+  }
+  # the export table: u16 count at 6, then from 12 on 18 bytes and a name for each export (summary_shared reads it too)
+  let table = r_globals[defs::G_FFOFF] + r_globals[defs::G_FFL]
+  let n = out::u16(r_image, table + 6)
+  var at = table + 12
+  var e = 0
+  loop {
+    break if !(e < n)
+    check(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, out::u16(r_image, at))
+    at = at + 18 + out::u16(r_image, at + 16)
+    e = e + 1
+  }
+  return 0
+}

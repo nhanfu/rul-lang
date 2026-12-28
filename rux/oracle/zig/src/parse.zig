@@ -12,6 +12,20 @@ fn isLabel(src: []const u8, t: Token) bool {
     return t.kind == .ident and src[t.start] == '\'';
 }
 
+/// the calls `sys_X` that also have a form `res_X`, which gives a SysResult (error-handling.md section 3.2)
+const res_calls = [_][]const u8{ "sys_argv", "sys_open_at", "sys_read", "sys_write", "sys_close", "sys_stat", "sys_fstat", "sys_socket", "sys_setsockopt", "sys_bind", "sys_listen", "sys_accept", "sys_getsockname", "sys_connect", "sys_sendto", "sys_recvfrom", "sys_epoll_create", "sys_epoll_ctl", "sys_epoll_wait", "sys_eventfd" };
+
+/// the channel and task calls `X` that also have a form `res_X` (error-handling.md, phase Q5)
+const res_chan = [_][]const u8{ "send", "try_send", "recv", "try_recv", "spawn" };
+
+/// `sys_X` (or the call `X`) for the name `res_X` of the language, else null
+pub fn resSys(name: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, name, "res_")) return null;
+    for (res_chan) |c| if (std.mem.eql(u8, c, name[4..])) return c;
+    for (res_calls) |c| if (std.mem.eql(u8, c[4..], name[4..])) return c;
+    return null;
+}
+
 pub const Parser = struct {
     alloc: std.mem.Allocator,
     src: []const u8,
@@ -36,8 +50,15 @@ pub const Parser = struct {
     unions: std.StringHashMapUnmanaged(void) = .empty,
     /// the refined types declared above: base type and condition (`self` the value)
     refined: std.StringHashMapUnmanaged(Refined) = .empty,
+    has_mem: bool = false,
     /// the check that follows `let x: NAME = e` (td_let)
     td_pending: ?ast.Stmt = null,
+    /// the refined types declared in this file (`refined` also holds those of the modules it uses)
+    own_refined: std.ArrayList(Named) = .empty,
+    /// the variables of the function being parsed that have a refined type or hide one, innermost last
+    td_vars: std.ArrayList(TdVar) = .empty,
+    /// the refined type of the `let` or `var` parsed last
+    decl_td: ?Refined = null,
 
     fn cur(self: *Parser) Token {
         return self.toks[self.p];
@@ -80,6 +101,12 @@ pub const Parser = struct {
         return self.fail(self.cur(), msg);
     }
 
+    /// a top-level declaration was expected here: `region` is no longer a keyword, so it gets a hint (N7 R5)
+    fn failDecl(self: *Parser) Error {
+        if (self.isKw("region")) return self.failFound("`region` is no longer a keyword: a region is declared with `arena` (`arena NAME: T slot S len N`), not");
+        return self.failFound("expected a declaration: module, cap, const, arena or fn; found");
+    }
+
     fn failFound(self: *Parser, msg: []const u8) Error {
         const t = self.cur();
         self.diag.* = .{ .line = t.line, .col = t.col, .msg = msg, .detail = self.text(t) };
@@ -103,6 +130,11 @@ pub const Parser = struct {
             return true;
         }
         return false;
+    }
+
+    /// `arena` starts a region (`arena NAME: T ...`) unless it is the columnar declaration `arena NAME: len N`
+    fn arenaIsRegion(self: *Parser) bool {
+        return self.isKw("arena") and !self.isKwAt(3, "len");
     }
 
     fn eat(self: *Parser, k: Kind) bool {
@@ -159,7 +191,7 @@ pub const Parser = struct {
             }
             try items.append(self.alloc, try self.parseItem());
         }
-        return .{ .items = items.items, .first_name = first, .sized = self.sized, .first = if (items.items.len > 0) items.items[0].pos else .{ .line = 1, .col = 1 }, .first_text = if (self.toks.len > 0 and self.toks[0].kind != .eof) self.text(self.toks[0]) else "0" };
+        return .{ .items = items.items, .first_name = first, .sized = self.sized, .first = if (items.items.len > 0) items.items[0].pos else .{ .line = 1, .col = 1 } };
     }
 
     fn parseTy(self: *Parser) Error!ast.Ty {
@@ -243,7 +275,28 @@ pub const Parser = struct {
         if (std.mem.eql(u8, name, "slot")) return self.fail(at, "`@slot(N)` is not Rux: locals get their slots in order");
     }
 
-    const Refined = struct { ty: ast.Ty, cond: *ast.Expr };
+    pub const Refined = struct { ty: ast.Ty, cond: *ast.Expr };
+    const TdVar = struct { name: []const u8, r: ?Refined };
+
+    fn tdVarFind(self: *Parser, name: []const u8) ?Refined {
+        var i = self.td_vars.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (std.mem.eql(u8, self.td_vars.items[i].name, name)) return self.td_vars.items[i].r;
+        }
+        return null;
+    }
+
+    /// the check of a variable of a refined type: `while 1 == 0 @bound(1) invariant E[x] {}` (td_let)
+    fn tdCheck(self: *Parser, r: Refined, name: []const u8, at: Pos) Error!ast.Stmt {
+        const one = try self.alloc.create(ast.Expr);
+        one.* = .{ .pos = at, .data = .{ .int = "1" } };
+        const zero = try self.alloc.create(ast.Expr);
+        zero.* = .{ .pos = at, .data = .{ .int = "0" } };
+        const c = try self.alloc.create(ast.Expr);
+        c.* = .{ .pos = at, .data = .{ .binary = .{ .op = "==", .a = one, .b = zero } } };
+        return .{ .pos = at, .data = .{ .while_ = .{ .cond = c, .bound = 1, .bound_pos = at, .label = null, .body = &.{}, .inv = try self.tdCopy(r.cond, name) } } };
+    }
 
     /// a copy of the condition e of a refined type with `self` replaced by the name to (td_copy)
     fn tdCopy(self: *Parser, e: *const ast.Expr, to: []const u8) Error!*ast.Expr {
@@ -270,13 +323,23 @@ pub const Parser = struct {
     fn parseItem(self: *Parser) Error!ast.Item {
         {
             const kw0 = self.curText();
-            const items = [_][]const u8{ "const", "region", "enum", "struct", "record", "chan", "arena", "data", "fntable", "trait", "linear", "type" };
+            const items = [_][]const u8{ "const", "arena", "enum", "struct", "record", "chan", "arena", "data", "fntable", "trait", "linear", "type" };
             for (items) |w| if (std.mem.eql(u8, kw0, w) and self.peekKind(1) == .ident) try self.langName(self.toks[self.p + 1]);
         }
         const t = self.cur();
         const p: Pos = .{ .line = t.line, .col = t.col };
-        if (t.kind != .ident) return self.fail(t, "expected a declaration: module, cap, const, region or fn");
+        if (t.kind != .ident) return self.fail(t, "expected a declaration: module, cap, const, arena or fn");
         const kw = self.text(t);
+        // `private fn` (chore plan M4): in a program the word has no effect
+        if (std.mem.eql(u8, kw, "private") and self.peekKind(1) == .ident) {
+            self.p += 1;
+            const task: usize = if (self.isKw("worker") or self.isKw("coro") or self.isKw("pure") or self.isKw("spec")) 1 else 0;
+            if (self.peekKind(task) != .ident or !std.mem.eql(u8, self.text(self.toks[self.p + task]), "fn"))
+                return self.fail(self.cur(), "expected fn, pure fn, spec fn, worker fn or coro fn after private");
+            var it = try self.parseItem();
+            if (it.data == .fn_) it.data.fn_.private = true;
+            return it;
+        }
         if (std.mem.eql(u8, kw, "declare")) return self.fail(t, "`declare` is not Rux: a function is declared by its definition");
         if (std.mem.eql(u8, kw, "asm")) return self.fail(t, "`asm { }` blocks are not Rux: write the function in Rux");
         if (std.mem.eql(u8, kw, "module")) {
@@ -295,6 +358,12 @@ pub const Parser = struct {
                 while (self.eat(.pipe)) try names.append(self.alloc, try self.expectNameFor("expected a capability name"));
             }
             return .{ .pos = p, .data = .{ .cap = .{ .text = self.src[c.start..self.toks[self.p - 1].end], .names = names.items } } };
+        }
+        if (std.mem.eql(u8, kw, "mem") and (self.peekKind(1) == .int or self.peekKind(1) == .ident)) {
+            if (self.has_mem) return self.fail(t, "the program has two budgets `mem`");
+            self.has_mem = true;
+            self.p += 1;
+            return .{ .pos = p, .data = .{ .mem = try self.numOrConst() } };
         }
         if (std.mem.eql(u8, kw, "default")) {
             self.p += 1;
@@ -316,6 +385,7 @@ pub const Parser = struct {
             if (!self.eatKw("where")) return self.failHere("expected `where` and the condition of the refined type");
             const c = try self.parseContract();
             try self.refined.put(self.alloc, name, .{ .ty = ty, .cond = c });
+            try self.own_refined.append(self.alloc, .{ .name = name, .r = .{ .ty = ty, .cond = c } });
             return .{ .pos = p, .data = .{ .type_ = name } };
         }
         if (std.mem.eql(u8, kw, "record") and self.peekKind(1) == .ident) return self.failTok(t, "`record` is not a word of Rux any more, write `struct NAME { .. }`:");
@@ -327,7 +397,7 @@ pub const Parser = struct {
                 self.p += 1;
             }
             if (self.isKw("struct") and self.peekKind(1) == .ident) return self.parseStruct(p, own);
-            return self.failFound("expected a declaration: module, cap, const, region or fn; found");
+            return self.failDecl();
         }
         if (std.mem.eql(u8, kw, "record")) {
             self.p += 1;
@@ -399,10 +469,10 @@ pub const Parser = struct {
             exported = std.mem.eql(u8, kw, "export");
             imported = !exported;
             self.p += 1;
-            if (!(self.isKw("fn") or self.isKw("region") or self.isKw("chan"))) {
+            if (!(self.isKw("fn") or self.arenaIsRegion() or self.isKw("chan"))) {
                 if (imported) return self.fail(self.cur(), "expected `fn` after `import`");
                 self.p -= 1;
-                return self.failFound("expected a declaration: module, cap, const, region or fn; found");
+                return self.failDecl();
             }
         }
         if (self.isKw("part") and self.peekKind(1) == .ident and std.mem.indexOfScalar(u8, self.text(self.toks[self.p + 1]), '.') != null) {
@@ -427,9 +497,11 @@ pub const Parser = struct {
                 self.p += 1;
             }
             var names: std.ArrayList([]const u8) = .empty;
+            var name_pos: std.ArrayList(Pos) = .empty;
             if (self.eat(.lbrace)) {
                 while (self.cur().kind != .rbrace) {
                     if (self.cur().kind != .ident) return self.failHere("expected a name");
+                    try name_pos.append(self.alloc, self.pos());
                     try names.append(self.alloc, self.curText());
                     self.p += 1;
                     if (self.eat(.comma)) continue;
@@ -437,9 +509,9 @@ pub const Parser = struct {
                 }
                 self.p += 1;
             }
-            return .{ .pos = p, .data = .{ .use_ = .{ .path = path, .path_pos = pp, .alias = alias, .names = names.items } } };
+            return .{ .pos = p, .data = .{ .use_ = .{ .path = path, .path_pos = pp, .alias = alias, .names = names.items, .name_pos = name_pos.items } } };
         }
-        if (self.isKw("region")) {
+        if (self.arenaIsRegion()) {
             self.p += 1;
             const rnp = self.pos();
             const name = try self.expectName();
@@ -458,7 +530,7 @@ pub const Parser = struct {
             }
             if (self.cur().kind == .ident and self.peekKind(1) == .lt) {
                 if (try self.tryGen()) |g| {
-                    if (self.isKw("slot") or self.isKw("len") or self.isKw("min")) return self.failHere("a region of a generic struct takes no `slot` and no length: the compiler places it");
+                    if (self.isKw("slot") or self.isKw("len") or self.isKw("min")) return self.failHere("an arena of a generic struct takes no `slot` and no length: the compiler places it");
                     const z = try self.mk(rnp, .{ .int = "0" });
                     return .{ .pos = p, .data = .{ .region = .{ .name = name, .name_pos = rnp, .ty = .i64, .slot = null, .lo = z, .hi = z, .io = .plain, .exported = exported, .imported = imported, .gs = g.name, .gs_arg = g.arg, .gs_arg_pos = g.arg_pos } } };
                 }
@@ -503,11 +575,11 @@ pub const Parser = struct {
             if (!self.eatKw("kind")) return self.failHere("expected `kind`");
             var rty: ?ast.Ty = null;
             var rmax: ?*ast.Expr = null;
-            if (self.eatKw("region")) {
+            if (self.eatKw("arena")) {
                 rty = try self.parseTy();
                 if (!self.eatKw("max")) return self.failHere("expected `max`");
                 rmax = try self.numOrConst();
-            } else if (!self.eatKw("i64")) return self.failHere("a channel carries i64 or `region T max N`");
+            } else if (!self.eatKw("i64")) return self.failHere("a channel carries i64 or `arena T max N`");
             return .{ .pos = p, .data = .{ .chan = .{ .name = name, .slot = slot, .cap = cap, .region_ty = rty, .region_max = rmax, .exported = exported, .imported = imported, .name_pos = cnp } } };
         }
         if (std.mem.eql(u8, kw, "arena")) {
@@ -607,8 +679,8 @@ pub const Parser = struct {
         }
         if (!imported and !exported and self.isKw("trait") and self.peekKind(1) == .ident) return self.parseTrait(p);
         if (!imported and !exported and self.isKw("impl") and self.peekKind(1) == .ident) return self.parseImpl(p);
-        if (imported or exported) return self.failFound("expected a declaration: module, cap, const, region or fn; found");
-        return self.failFound("expected a declaration: module, cap, const, region or fn; found");
+        if (imported or exported) return self.failDecl();
+        return self.failDecl();
     }
 
     fn parseTrait(self: *Parser, p: Pos) Error!ast.Item {
@@ -749,7 +821,7 @@ pub const Parser = struct {
     /// `slot S` of a region; a region of a module has none (the compiler gives it a free slot)
     fn regionSlot(self: *Parser) Error!?*ast.Expr {
         if (self.in_module) {
-            if (self.isKw("slot")) return self.failHere("a region of a module has no `slot`: the compiler gives it one that no other region has");
+            if (self.isKw("slot")) return self.failHere("an arena of a module has no `slot`: the compiler gives it one that no other arena has");
             return null;
         }
         if (!self.eatKw("slot")) return self.failHere("expected `slot`");
@@ -802,8 +874,7 @@ pub const Parser = struct {
     fn langName(self: *Parser, t: Token) Error!void {
         if (t.kind != .ident) return;
         const s = self.text(t);
-        const words = [_][]const u8{ "SysResult", "res_open_at", "res_read", "res_write", "res_close", "res_stat", "res_fstat" };
-        for (words) |w| if (std.mem.eql(u8, s, w)) return self.failTok(t, "this name belongs to the language:");
+        if (std.mem.eql(u8, s, "SysResult") or resSys(s) != null) return self.failTok(t, "this name belongs to the language:");
     }
 
     /// a struct type in a signature or a let: the name of a struct of the file (not a generic one)
@@ -824,7 +895,7 @@ pub const Parser = struct {
         };
         if (nm) |n| for (ps) |pa| if (pa.rp and std.mem.eql(u8, pa.name, n)) {
             const bp = if (e.data == .index) e.data.index.base_pos else e.pos;
-            self.diag.* = .{ .line = bp.line, .col = bp.col, .msg = "a contract cannot name a region parameter:", .detail = n };
+            self.diag.* = .{ .line = bp.line, .col = bp.col, .msg = "a contract cannot name an arena parameter:", .detail = n };
             return error.Syntax;
         };
         switch (e.data) {
@@ -917,6 +988,7 @@ pub const Parser = struct {
         var params: std.ArrayList(ast.Param) = .empty;
         var td_reqs: std.ArrayList(*ast.Expr) = .empty;
         var td_ens: ?*ast.Expr = null;
+        self.td_vars.clearRetainingCapacity();
         while (self.cur().kind != .rparen) {
             const own = self.isKw("own") and self.peekKind(1) == .ident and self.peekKind(2) == .colon;
             if (own) self.p += 1;
@@ -931,6 +1003,7 @@ pub const Parser = struct {
             if (own) return self.failD(pp, "`own` stands before a parameter whose type is a struct with a type argument:", pn);
             if (self.tdFind()) |r| {
                 try td_reqs.append(self.alloc, try self.tdCopy(r.cond, pn));
+                try self.td_vars.append(self.alloc, .{ .name = pn, .r = r });
                 try params.append(self.alloc, .{ .name = pn, .ty = r.ty, .pos = pp });
                 if (!self.eat(.comma)) break;
                 continue;
@@ -940,7 +1013,7 @@ pub const Parser = struct {
                 if (!self.eat(.comma)) break;
                 continue;
             }
-            if (self.isKw("region")) {
+            if (self.isKw("arena")) {
                 self.p += 1;
                 const rty = try self.parseTy();
                 try params.append(self.alloc, .{ .name = pn, .ty = rty, .pos = pp, .rp = true });
@@ -1042,8 +1115,8 @@ pub const Parser = struct {
                 depth = true;
             };
             if (kind != .plain or exported or imported or self.cur_pure or nrec > 0 or effects != null or effects_none or depth or nr or ret_rec != null)
-                return self.failTok(self.toks[np_tok], "a function with region parameters is a plain fn, not entry, export, extern, a worker, a coroutine, pure, spec, generic, with a record parameter, effects, @depth or never:");
-            if (nrp > 24) return self.failTok(self.toks[np_tok], "too many region parameters in a function (24), or copies of functions with them in a program (4096):");
+                return self.failTok(self.toks[np_tok], "a function with arena parameters is a plain fn, not entry, export, extern, a worker, a coroutine, pure, spec, generic, with a record parameter, effects, @depth or never:");
+            if (nrp > 24) return self.failTok(self.toks[np_tok], "too many arena parameters in a function (24), or copies of functions with them in a program (4096):");
             for (reqs.items) |c| try self.rpCtr(c, params.items);
             for (ens.items) |c| try self.rpCtr(c, params.items);
         }
@@ -1064,6 +1137,8 @@ pub const Parser = struct {
     fn parseBlock(self: *Parser) Error!Block {
         _ = try self.expect(.lbrace, "expected `{`");
         var list: std.ArrayList(ast.Stmt) = .empty;
+        const tdv = self.td_vars.items.len;
+        defer self.td_vars.shrinkRetainingCapacity(tdv);
         while (true) {
             while (self.eat(.semi)) {}
             const t = self.cur();
@@ -1072,10 +1147,21 @@ pub const Parser = struct {
                 return .{ .stmts = list.items, .end = .{ .line = t.line, .col = t.col } };
             }
             if (t.kind == .eof) return self.fail(t, "unexpected end of file, `}` missing");
-            try list.append(self.alloc, try self.parseStmt());
-            if (self.td_pending) |w| {
-                try list.append(self.alloc, w);
-                self.td_pending = null;
+            const st = try self.parseStmt();
+            try list.append(self.alloc, st);
+            switch (st.data) {
+                .let => |l| {
+                    try self.td_vars.append(self.alloc, .{ .name = l.name, .r = self.decl_td });
+                    if (self.decl_td) |r| try list.append(self.alloc, try self.tdCheck(r, l.name, l.name_pos));
+                },
+                .var_ => |v| {
+                    try self.td_vars.append(self.alloc, .{ .name = v.name, .r = self.decl_td });
+                    if (self.decl_td) |r| try list.append(self.alloc, try self.tdCheck(r, v.name, v.name_pos));
+                },
+                .assign => |a| if (a.lhs.data == .name) {
+                    if (self.tdVarFind(a.lhs.data.name)) |r| try list.append(self.alloc, try self.tdCheck(r, a.lhs.data.name, a.lhs.pos));
+                },
+                else => {},
             }
         }
     }
@@ -1102,18 +1188,10 @@ pub const Parser = struct {
                         ty = if (td) |r| r.ty else try self.parseTy();
                     }
                 }
-                if (td) |r| {
-                    // td_let: `while 1 == 0 @bound(1) invariant E[x] {}` follows the let
-                    const one = try self.alloc.create(ast.Expr);
-                    one.* = .{ .pos = np, .data = .{ .int = "1" } };
-                    const zero = try self.alloc.create(ast.Expr);
-                    zero.* = .{ .pos = np, .data = .{ .int = "0" } };
-                    const c = try self.alloc.create(ast.Expr);
-                    c.* = .{ .pos = np, .data = .{ .binary = .{ .op = "==", .a = one, .b = zero } } };
-                    self.td_pending = .{ .pos = np, .data = .{ .while_ = .{ .cond = c, .bound = 1, .bound_pos = np, .label = null, .body = &.{}, .inv = try self.tdCopy(r.cond, name) } } };
-                }
                 _ = try self.expect(.assign, "expected `=`");
-                return .{ .pos = p, .data = .{ .let = .{ .name = name, .init = try self.parseInit(), .name_pos = np, .ty = ty, .rec = rec, .rec_pos = rpos } } };
+                const value = try self.parseInit();
+                self.decl_td = td;
+                return .{ .pos = p, .data = .{ .let = .{ .name = name, .init = value, .name_pos = np, .ty = ty, .rec = rec, .rec_pos = rpos } } };
             }
             if (std.mem.eql(u8, kw, "var")) {
                 self.p += 1;
@@ -1122,12 +1200,19 @@ pub const Parser = struct {
                 if (self.cur().kind == .at) _ = try self.parseAttrs();
                 var ty: ?ast.Ty = null;
                 var vrec = false;
+                var td: ?Refined = null;
                 if (self.eat(.colon)) {
-                    if (self.tryRec() != null) vrec = true else ty = try self.parseTy();
+                    if (self.tryRec() != null) {
+                        vrec = true;
+                    } else {
+                        td = self.tdFind();
+                        ty = if (td) |r| r.ty else try self.parseTy();
+                    }
                 }
                 var init: ?*ast.Expr = null;
                 if (self.eat(.assign)) init = try self.parseInit();
                 if (vrec or (init != null and init.?.data == .rec_lit)) return self.failD(np, "a record value is declared with `let`, not `var`:", name);
+                self.decl_td = td;
                 return .{ .pos = p, .data = .{ .var_ = .{ .name = name, .init = init, .name_pos = np, .ty = ty } } };
             }
             if (std.mem.eql(u8, kw, "if")) return self.parseIf();
@@ -1178,7 +1263,7 @@ pub const Parser = struct {
             if (std.mem.eql(u8, kw, "lease")) {
                 self.p += 1;
                 const np = self.pos();
-                const nm = try self.expectNameFor("expected a region name in `lease`:");
+                const nm = try self.expectNameFor("expected an arena name in `lease`:");
                 const b = try self.parseBlock();
                 return .{ .pos = p, .data = .{ .lease = .{ .name = nm, .name_pos = np, .body = b.stmts } } };
             }
@@ -1444,6 +1529,11 @@ pub const Parser = struct {
                 if (self.cur().kind == .lparen) {
                     self.p += 1;
                     const args = try self.parseArgs();
+                    // `NAME::check(x)` of a refined type: its condition about x
+                    if (std.mem.endsWith(u8, s, "::check")) if (self.refined.get(s[0 .. s.len - "::check".len])) |r| {
+                        if (args.len != 1 or args[0].data != .name) return self.fail(t, "NAME::check takes one variable:");
+                        return self.tdCopy(r.cond, args[0].data.name);
+                    };
                     return self.mk(p, .{ .call = .{ .name = s, .args = args, .name_pos = p } });
                 }
                 if (self.cur().kind == .lbracket) {
@@ -1544,12 +1634,39 @@ fn parseIntLit(s: []const u8) ?i64 {
     return std.fmt.parseInt(i64, s, 0) catch null;
 }
 
+pub const RefinedTy = Parser.Refined;
+
+/// a refined type under its name
+pub const Named = struct { name: []const u8, r: Parser.Refined };
+
+/// parse a file that may name the refined types `ext` of the modules it uses; its own are put in `own`
+pub fn parseWith(alloc: std.mem.Allocator, src: []const u8, toks: []const Token, diag: *Diag, in_module: bool, ext: []const Named, own: ?*std.ArrayList(Named)) Error!ast.File {
+    var ps: Parser = .{ .alloc = alloc, .src = src, .toks = toks, .diag = diag, .in_module = in_module };
+    for (ext) |t| try ps.refined.put(alloc, t.name, t.r);
+    const file = try ps.parseFile();
+    if (own) |o| try o.appendSlice(alloc, ps.own_refined.items);
+    return file;
+}
+
+/// the condition of a refined type of a module as another module reads it: its constants are named `alias::NAME`
+pub fn qualified(alloc: std.mem.Allocator, e: *const ast.Expr, alias: []const u8) Error!*ast.Expr {
+    const n = try alloc.create(ast.Expr);
+    n.* = e.*;
+    switch (e.data) {
+        .name => |s| if (!std.mem.eql(u8, s, "self")) {
+            n.data = .{ .name = try std.fmt.allocPrint(alloc, "{s}::{s}", .{ alias, s }) };
+        },
+        .unary => |u| n.data = .{ .unary = .{ .op = u.op, .a = try qualified(alloc, u.a, alias) } },
+        .binary => |b| n.data = .{ .binary = .{ .op = b.op, .a = try qualified(alloc, b.a, alias), .b = try qualified(alloc, b.b, alias) } },
+        else => {},
+    }
+    return n;
+}
+
 pub fn parse(alloc: std.mem.Allocator, src: []const u8, toks: []const Token, diag: *Diag) Error!ast.File {
-    var ps: Parser = .{ .alloc = alloc, .src = src, .toks = toks, .diag = diag };
-    return ps.parseFile();
+    return parseWith(alloc, src, toks, diag, false, &.{}, null);
 }
 
 pub fn parseModule(alloc: std.mem.Allocator, src: []const u8, toks: []const Token, diag: *Diag) Error!ast.File {
-    var ps: Parser = .{ .alloc = alloc, .src = src, .toks = toks, .diag = diag, .in_module = true };
-    return ps.parseFile();
+    return parseWith(alloc, src, toks, diag, true, &.{}, null);
 }

@@ -1,6 +1,9 @@
 # M6: Windows x64 backend in Rul (PE32+, Win64 ABI, imports, .dll exports)
 
-Status: design only. Nothing here is implemented in `rux/`.
+Status (2026-12-28): implemented in `rux/x64.rux` and `rux/x6/pe.rux`, built with `TARGET_WIN = 1`. Programs with an arena input are not in its gate.
+Gate: `rux/check_windows.sh`; on x86_64 Linux it checks the structure of 12 images, and it runs them only on the target system.
+A second gate, `rux/check_windows_regions.sh`, covers regions.
+The text below is the design from before the work. The Rust files it names were removed on 2026-12-20 (`75f5cd54`).
 Source of truth: `src/aot_windows.rs` (2,697 lines), `src/aot_windows_rt.rs` (5,979 lines),
 and the shared x86-64 emitter in `src/aot.rs` (Windows paths behind `WinEmitGuard`, `:20845`).
 Every `file:line` below was checked by grep or read in the worktree at `f08dc08`.

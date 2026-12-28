@@ -1,0 +1,144 @@
+# Driver of packages/csv for check.py. stdin: cases, each one `LEN(4 bytes LE) DELIM(1) BYTES`.
+# For every case it writes the events (`F` field end, `R` row end, `E` error, bytes of fields as `b` + byte),
+# then `.`; then the fields of the text written again with the writer helpers, then 255.
+cap STDIO|DIVERGE
+
+use zig.panic as std
+use csv
+
+arena input: u8 slot 1 min 4194304 max 4194304
+arena out: u8 slot 2 min 8388608 max 8388608
+arena cell: u8 slot 3 min 65536 max 65536
+# 0 read position, 1 input length, 2 output length, 3 length of the current field
+arena st: i64 slot 4 len 8
+
+fn at(i: i64) -> i64 {
+  if i >= 0 && i < 4194304 {
+    return i64(input[i])
+  }
+  return 0
+}
+
+fn put(c: i64) -> i64 {
+  let n = st[2]
+  if n >= 0 && n < 8388608 {
+    out[n] = u8(c & 255)
+    st[2] = n + 1
+  }
+  return 0
+}
+
+# the field kept in cell, written back with the quoting of the writer helpers
+fn rewrite_field(delim: i64) -> i64 {
+  let n = st[3]
+  csv::w_start(delim)
+  var i = 0
+  while i < n && i < 65536 @bound(65536) {
+    csv::w_probe(i64(cell[i & 65535]))
+    i += 1
+  }
+  if csv::w_quoted() == 1 {
+    put(34)
+  }
+  i = 0
+  while i < n && i < 65536 @bound(65536) {
+    let c = i64(cell[i & 65535])
+    put(c)
+    if csv::w_byte(c) == 2 {
+      put(c)
+    }
+    i += 1
+  }
+  if csv::w_quoted() == 1 {
+    put(34)
+  }
+  return 0
+}
+
+fn event(e: i64, c: i64, delim: i64, pass: i64) -> i64 {
+  if pass == 0 {
+    if e == 1 {
+      put(98)
+      put(c)
+    }
+    if e == 2 {
+      put(70)
+    }
+    if e == 3 {
+      put(82)
+    }
+    if e == 4 {
+      put(69)
+    }
+    return 0
+  }
+  if e == 1 {
+    let n = st[3]
+    if n >= 0 && n < 65536 {
+      cell[n] = u8(c & 255)
+      st[3] = n + 1
+    }
+  }
+  if e == 2 || e == 3 {
+    rewrite_field(delim)
+    st[3] = 0
+    if e == 2 {
+      put(delim)
+    } else {
+      put(10)
+    }
+  }
+  return 0
+}
+
+fn run(from: i64, n: i64, delim: i64, pass: i64) -> i64 {
+  csv::start(delim)
+  st[3] = 0
+  var i = 0
+  var broken = 0
+  if 1000000 < n {
+    std::panic()
+  }
+  while i < n @bound(1000000) {
+    let c = at(from + i)
+    let e = csv::push(c)
+    if broken == 0 {
+      event(e, c, delim, pass)
+    }
+    if e == 4 {
+      broken = 1
+    }
+    i += 1
+  }
+  if broken == 0 {
+    event(csv::finish(), 0, delim, pass)
+  }
+  return 0
+}
+
+entry fn main() -> i64 {
+  var total = 0
+  loop {
+    break if total < 0 || total >= 4194304
+    let got = sys_read(0, input, total, 4194304 - total)
+    break if got <= 0
+    total += got
+  }
+  st[1] = total
+  var p = 0
+  loop {
+    break if p + 5 > total
+    let n = at(p) | (at(p + 1) << 8) | (at(p + 2) << 16) | (at(p + 3) << 24)
+    let delim = at(p + 4)
+    run(p + 5, n, delim, 0)
+    put(46)
+    run(p + 5, n, delim, 1)
+    put(255)
+    p += 5 + n
+  }
+  let m = st[2]
+  if m > 0 && m <= 8388608 {
+    sys_write(1, out, 0, m)
+  }
+  sys_exit(0)
+}

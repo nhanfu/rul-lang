@@ -10,8 +10,8 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 BUILD = os.path.join(ROOT, "rux", "build")
 RULC = os.path.join(BUILD, "rulc")
 CHECK = os.path.join(ROOT, "tools", "crosskernel", "check.py")
-GHOST = re.compile(r"math::(min|max|ilog2|pow2)\(")
-ERASED = re.compile(r"math::|^use |^\s+cost(_min)? |\biterations\b", re.M)
+GHOST = re.compile(r"imath::(min|max|ilog2|pow2)\(")
+ERASED = re.compile(r"imath::|^use |^\s+cost(_min)? |\biterations\b", re.M)
 UNPROVED = " needs a proved program"
 
 
