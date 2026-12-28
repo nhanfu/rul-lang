@@ -1,0 +1,148 @@
+# Rux port of FTLC src/support/hash.h (Ftl::Hasher, Ftl::hash128). The C++ uses a 64 x 64 -> 128 bit
+# multiply and 8 byte loads; Rux has neither, so mulhi is built from 32 bit halves and a word from 8 bytes.
+cap STDIO|DIVERGE
+
+region txt: u8 slot 0 len 1048576
+region st: i64 slot 1 len 4
+region buf: u8 slot 2 len 16
+region outb: u8 slot 3 len 64
+
+const N = 1048576
+const ROUNDS = 60
+const M32 = 4294967295
+const K0 = -6884282663029611473
+const K1 = -1800455987208640293
+const K2 = -8161530843051276573
+const K3 = 6384245875588680899
+const S_A = 0
+const S_B = 1
+const S_LEN = 2
+const S_FILL = 3
+
+fn mulhi(x: i64, y: i64) -> i64 effects(none) {
+  let xl = x & M32
+  let xh = x >> 32
+  let yl = y & M32
+  let yh = y >> 32
+  let ll = xl * yl
+  let lh = xl * yh
+  let hl = xh * yl
+  let mid = (ll >> 32) + (lh & M32) + (hl & M32)
+  return xh * yh + (lh >> 32) + (hl >> 32) + (mid >> 32)
+}
+
+fn mum(x: i64, y: i64) -> i64 effects(none) {
+  return (x * y) ^ mulhi(x, y)
+}
+
+fn word(src: region u8, at: i64) -> i64 {
+  return i64(src[at]) | (i64(src[at + 1]) << 8) | (i64(src[at + 2]) << 16) | (i64(src[at + 3]) << 24) | (i64(src[at + 4]) << 32) | (i64(src[at + 5]) << 40) | (i64(src[at + 6]) << 48) | (i64(src[at + 7]) << 56)
+}
+
+fn block(src: region u8, at: i64) -> i64 {
+  let x = word(src, at)
+  let y = word(src, at + 8)
+  let s = st[S_A] ^ x
+  let t = st[S_B] ^ y
+  st[S_A] = (s * t) + ((t << 23) | (t >> 41))
+  st[S_B] = mulhi(s, t) + ((s << 37) | (s >> 27))
+  return 0
+}
+
+fn add(at: i64, n: i64) -> i64 {
+  if n == 0 {
+    return 0
+  }
+  var p = at
+  var left = n
+  st[S_LEN] = st[S_LEN] + n
+  while 16 <= left {
+    block(txt, p)
+    p += 16
+    left -= 16
+  }
+  var i = 0
+  while i < left @bound(16) {
+    buf[i] = txt[p + i]
+    i += 1
+  }
+  st[S_FILL] = left
+  return 0
+}
+
+fn finish() -> i64 {
+  var i = st[S_FILL]
+  while i < 16 @bound(16) {
+    buf[i] = u8(0)
+    i += 1
+  }
+  let x = word(buf, 0)
+  let y = word(buf, 8)
+  let len = st[S_LEN]
+  let a = mum(st[S_A] ^ x ^ K2, y ^ len ^ K3)
+  let b = mum(st[S_B] ^ y ^ K0, x ^ (len << 1) ^ K1)
+  let lo = mum(a ^ K1, b ^ K2)
+  let hi = mum(b ^ K3, a ^ lo ^ K0)
+  return lo ^ ((hi << 1) | (hi >> 63))
+}
+
+fn hash128(at: i64, n: i64) -> i64 {
+  st[S_A] = 2611923443488327891
+  st[S_B] = 1376283091369227076
+  st[S_LEN] = 0
+  st[S_FILL] = 0
+  add(at, n)
+  return finish()
+}
+
+# xorshift64, the same generator as the C++ side.
+fn next(s: i64) -> i64 {
+  var x = s
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  return x
+}
+
+# Prints x & INT64_MAX as 20 decimal digits and a newline, as the C++ side does with %020llu.
+fn print_u(x: i64) -> i64 {
+  var m = x & 9223372036854775807
+  var i = 0
+  while i < 20 @bound(20) invariant 0 <= i && i <= 20 {
+    outb[19 - i] = u8(m % 10 + 48)
+    m = m / 10
+    i += 1
+  }
+  outb[20] = u8(10)
+  let w = sys_write(1, outb, 0, 21)
+  return 0
+}
+
+entry fn main() -> i64 {
+  var seed = 88172645463325252
+  var i = 0
+  while i < N {
+    seed = next(seed)
+    txt[i] = u8(seed & 255)
+    i += 1
+  }
+  var acc = 0
+  var r = 0
+  while r < ROUNDS {
+    var at = 0
+    var k = r
+    while at < N {
+      var n = 1 + (i64(txt[at]) + k) % 48
+      if N - at < n {
+        n = N - at
+      }
+      acc = (acc ^ hash128(at, n)) * 1099511628211
+      at += n
+      k += 1
+    }
+    r += 1
+  }
+  print_u(acc)
+  sys_exit(0)
+  return 0
+}

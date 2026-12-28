@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Builds each Rux port and its C++ original, checks that they print the same text, and times them.
+
+usage: run.py FTLC_CHECKOUT [--ftlc=PATH] [--reps=N] [--rux-build=DIR] [--only=a,b] [--extra=NAME=DIR ...]
+
+Build the Rux toolchain first (sh rux/bootstrap.sh). The C++ side needs g++ 14 or later (ftlc's headers
+ask for it). --ftlc adds the ftlc compiler as a C++ column. --extra adds a column for another Rux
+toolchain (a rux/build directory), so a change to the backend can be compared with the current one.
+"""
+import os, statistics, subprocess, sys, time
+
+here = os.path.dirname(os.path.abspath(__file__))
+repo = os.path.dirname(os.path.dirname(here))
+MODS = ["intarith", "sha256", "hasher", "scan", "liveness"]
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    opts = dict(a[2:].split("=", 1) for a in sys.argv[1:] if a.startswith("--") and not a.startswith("--extra="))
+    extra = [a[len("--extra="):].split("=", 1) for a in sys.argv[1:] if a.startswith("--extra=")]
+    if not args:
+        sys.exit(__doc__)
+    ftlc_src = os.path.join(os.path.abspath(args[0]), "src")
+    reps = int(opts.get("reps", 5))
+    out = opts.get("out", "/tmp/ftlc-bench")
+    os.makedirs(out, exist_ok=True)
+    build = os.path.abspath(opts.get("rux-build", os.path.join(repo, "rux", "build")))
+    cxx = os.environ.get("CXX", "g++-14")
+    mods = opts["only"].split(",") if "only" in opts else MODS
+    columns = None
+    rows = []
+    for m in mods:
+        d = os.path.join(here, m)
+        main_cpp = os.path.join(d, "cpp", "harness.cpp" if m == "intarith" else "main.cpp")
+        inc = ["-I", os.path.join(d, "cpp", "shim")] if m == "intarith" else []
+        inc += ["-I", ftlc_src]
+        builds = [("g++ -O2", [cxx, "-std=c++23", "-O2", "-w"] + inc + [main_cpp])]
+        if "ftlc" in opts:
+            builds.append(("ftlc", [opts["ftlc"], "-std=c++23", "-O3", "-w"] + inc + [main_cpp]))
+        src = os.path.join(d, m + ".rux")
+        builds.append(("rux", [os.path.join(build, "rulc"), "--dev", src]))
+        for name, dirname in extra:
+            builds.append((name, [os.path.join(os.path.abspath(dirname), "rulc"), "--dev", src]))
+        times, outputs = {}, {}
+        for name, cmd in builds:
+            exe = os.path.join(out, m + "." + name.replace(" ", "").replace("+", "x"))
+            cmd = cmd + (["-o", exe] if name in ("g++ -O2", "ftlc") else [exe])
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            if r.returncode != 0:
+                print(f"{m}: {name} does not build:\n{r.stdout}{r.stderr}"[:2000], file=sys.stderr)
+                continue
+            ts = []
+            for _ in range(reps):
+                t = time.perf_counter()
+                p = subprocess.run([exe], capture_output=True)
+                ts.append(time.perf_counter() - t)
+                if p.returncode != 0:
+                    sys.exit(f"{m}: {name} exits with {p.returncode}: {p.stderr[:300]}")
+            times[name], outputs[name] = statistics.median(ts), p.stdout
+        first = next(iter(outputs))
+        for name, o in outputs.items():
+            if o != outputs[first]:
+                sys.exit(f"{m}: {name} prints {o!r}, {first} prints {outputs[first]!r}")
+        columns = columns or list(times)
+        rows.append((m, times, outputs[first].decode().strip()))
+    print("| module | " + " | ".join(columns) + " | rux / g++ |")
+    print("|---|" + "---:|" * (len(columns) + 1))
+    for m, t, _ in rows:
+        cells = [f"{t[c] * 1000:.0f} ms" if c in t else "-" for c in columns]
+        print(f"| {m} | " + " | ".join(cells) + f" | {t['rux'] / t['g++ -O2']:.1f}x |")
+    print("outputs: " + ", ".join(f"{m}={o}" for m, _, o in rows))
+
+
+if __name__ == "__main__":
+    main()

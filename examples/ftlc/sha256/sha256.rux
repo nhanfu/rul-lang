@@ -1,0 +1,159 @@
+# Rux port of FTLC src/support/sha256.h (Ftl::sha256), a faithful translation: the block function keeps
+# w[64] and v[8] as arrays and shifts v in a loop, as the C++ does. Rux has no local arrays, so they are
+# regions, and no u32, so every word is an i64 masked to 32 bits.
+cap STDIO|DIVERGE
+
+region msg: u8 slot 0 len 16777216
+region tail: u8 slot 1 len 128
+region w: i64 slot 2 len 64
+region v: i64 slot 3 len 8
+region h: i64 slot 4 len 8
+region outb: u8 slot 5 len 64
+
+const MASK32 = 4294967295
+const N = 16777216
+const ROUNDS = 4
+
+data kt {
+  K = hex "428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5d807aa9812835b01243185be550c7dc372be5d7480deb1fe9bdc06a7c19bf174e49b69c1efbe47860fc19dc6240ca1cc2de92c6f4a7484aa5cb0a9dc76f988da983e5152a831c66db00327c8bf597fc7c6e00bf3d5a7914706ca63511429296727b70a852e1b21384d2c6dfc53380d13650a7354766a0abb81c2c92e92722c85a2bfe8a1a81a664bc24b8b70c76c51a3d192e819d6990624f40e3585106aa07019a4c1161e376c082748774c34b0bcb5391c0cb34ed8aa4a5b9cca4f682e6ff3748f82ee78a5636f84c878148cc7020890befffaa4506cebbef9a3f7c67178f2"
+}
+
+fn rotr(x: i64, n: i64) -> i64 effects(none) {
+  return ((x >> n) | (x << (32 - n))) & MASK32
+}
+
+fn k_word(i: i64) -> i64 effects(none) {
+  let p = i * 4
+  return (i64(kt[p]) << 24) | (i64(kt[p + 1]) << 16) | (i64(kt[p + 2]) << 8) | i64(kt[p + 3])
+}
+
+fn block(src: region u8, at: i64) -> i64 {
+  var i = 0
+  while i < 16 @bound(16) {
+    let p = at + i * 4
+    w[i] = (i64(src[p]) << 24) | (i64(src[p + 1]) << 16) | (i64(src[p + 2]) << 8) | i64(src[p + 3])
+    i += 1
+  }
+  while i < 64 @bound(48) {
+    let a15 = w[i - 15]
+    let a2 = w[i - 2]
+    let s0 = rotr(a15, 7) ^ rotr(a15, 18) ^ (a15 >> 3)
+    let s1 = rotr(a2, 17) ^ rotr(a2, 19) ^ (a2 >> 10)
+    w[i] = (w[i - 16] + w[i - 7] + s0 + s1) & MASK32
+    i += 1
+  }
+  var j = 0
+  while j < 8 @bound(8) {
+    v[j] = h[j]
+    j += 1
+  }
+  i = 0
+  while i < 64 @bound(64) {
+    let a = v[0]
+    let e = v[4]
+    let t = (v[7] + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & v[5]) ^ ((e ^ MASK32) & v[6])) + k_word(i) + w[i]) & MASK32
+    let m = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & v[1]) ^ (a & v[2]) ^ (v[1] & v[2]))) & MASK32
+    j = 7
+    while 0 < j @bound(8) {
+      v[j] = v[j - 1]
+      j -= 1
+    }
+    v[4] = (v[4] + t) & MASK32
+    v[0] = (t + m) & MASK32
+    i += 1
+  }
+  i = 0
+  while i < 8 @bound(8) {
+    h[i] = (h[i] + v[i]) & MASK32
+    i += 1
+  }
+  return 0
+}
+
+fn sha256(len: i64) -> i64 {
+  h[0] = 1779033703
+  h[1] = 3144134277
+  h[2] = 1013904242
+  h[3] = 2773480762
+  h[4] = 1359893119
+  h[5] = 2600822924
+  h[6] = 528734635
+  h[7] = 1541459225
+  var at = 0
+  while at + 64 <= len {
+    block(msg, at)
+    at += 64
+  }
+  var i = 0
+  while i < 128 @bound(128) {
+    tail[i] = u8(0)
+    i += 1
+  }
+  let rest = len - at
+  var end = 128
+  if rest < 56 {
+    end = 64
+  }
+  i = 0
+  while i < rest @bound(64) {
+    tail[i] = msg[at + i]
+    i += 1
+  }
+  tail[rest] = u8(128)
+  let bits = len * 8
+  i = 0
+  while i < 8 @bound(8) {
+    tail[end - 8 + i] = u8((bits >> (56 - 8 * i)) & 255)
+    i += 1
+  }
+  i = 0
+  while i < end {
+    block(tail, i)
+    i += 64
+  }
+  return 0
+}
+
+# xorshift64, the same generator as the C++ side.
+fn next(s: i64) -> i64 {
+  var x = s
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  return x
+}
+
+# Prints x & INT64_MAX as 20 decimal digits and a newline, as the C++ side does with %020llu.
+fn print_u(x: i64) -> i64 {
+  var m = x & 9223372036854775807
+  var i = 0
+  while i < 20 @bound(20) invariant 0 <= i && i <= 20 {
+    outb[19 - i] = u8(m % 10 + 48)
+    m = m / 10
+    i += 1
+  }
+  outb[20] = u8(10)
+  let w = sys_write(1, outb, 0, 21)
+  return 0
+}
+
+entry fn main() -> i64 {
+  var seed = 88172645463325252
+  var i = 0
+  while i < N {
+    seed = next(seed)
+    msg[i] = u8(seed & 255)
+    i += 1
+  }
+  var r = 0
+  var acc = 0
+  while r < ROUNDS {
+    sha256(N - r)
+    acc = acc ^ ((h[0] << 32) | h[1])
+    msg[r] = u8(h[7] & 255)
+    r += 1
+  }
+  print_u(acc)
+  sys_exit(0)
+  return 0
+}
