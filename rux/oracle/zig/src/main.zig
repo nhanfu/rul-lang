@@ -67,7 +67,9 @@ pub fn main(init: std.process.Init) !u8 {
         try w.interface.flush();
         return 0;
     }
-    var file = parse.parse(alloc, src, toks, &d) catch |e| switch (e) {
+    var pre: mods.Linker = .{ .alloc = alloc, .io = io, .diag = &d, .prog_name = name, .prog_dir = std.fs.path.dirname(name) orelse ".", .libs = libs.items };
+    const ext = try pre.refinedUses(src, toks, 0);
+    var file = parse.parseWith(alloc, src, toks, &d, false, ext, null) catch |e| switch (e) {
         error.Syntax => {
             report(io, name, d);
             return 1;
