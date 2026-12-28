@@ -293,6 +293,8 @@ A program without `cap DIVERGE` always ends. It has two ways to say where a repe
 
 With `cap DIVERGE` loops and recursion need no bound. The call stack still ends at 4096 frames or 1048576 frame units: exit code 78 and the line `stack limit exceeded (call depth over 4096 or frame budget over 1048576)` on stderr (a `--shared` library and the Windows target give the code without the line). Code 75 means a blocked program.
 
+`mem N` in the program is its memory budget: `rux` adds the longest length of every region, in bytes, those of the modules and of the compiler included, and refuses the program when the sum is above `N`. What it does not count is listed in `crash-proof-plan.md`, P2.
+
 `cap auto` adds `DIVERGE` for a loop without `@bound` and for a call cycle without `@depth`, including a cycle through a `fntable`.
 
 `@depth` is checked by the x64 backend and by the interpreter `tier0`. The aarch64 and wasm backends do not count calls, so they refuse a program with `@depth` and name it.

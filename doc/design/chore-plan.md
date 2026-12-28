@@ -33,7 +33,7 @@ Chủ dự án yêu cầu ngày 2026-12-28: gom các lỗi đang ghi nhận, ph�
 |---|---|---|---|
 | (B3) | 78 và `@bound` | **DONE**, xem B3 | front end, nhân |
 | (B1, B2, B6) | guard `!=` ngoài `requires`; worker; `panic()` | còn mở, xem mục 1 | front end |
-| C1 | P2: ngân sách bộ nhớ `mem <N>` | chưa có: `mem 1024` báo "expected a declaration". Cần D-CH2 | front end |
+| C1 | P2: ngân sách bộ nhớ `mem <N>` | chưa có: `mem 1024` báo "expected a declaration". Cần D-CH2. **DONE** (commit `C1`): `mem N` (byte), tổng `max` mọi region vượt `N` là lỗi compile; phần không tính ghi ở `crash-proof-plan.md` P2 | front end |
 | C2 | P3: dòng `trap NN:` trên backend khác | `a64`, `wasm`, `tier0` không có chuỗi thông báo trap. `--shared` và Windows: theo tài liệu là chưa đổi, chưa kiểm | backend |
 | C3 | P3: trap 74 do OS từ chối bộ nhớ | chưa thử được (cần cgroup hoặc máy ảo ít RAM). Không làm được thì ghi "chưa kiểm chứng" | độc lập |
 | C4 | P3b Q3, Q4: `res_socket`, `res_bind`, `res_connect`, ..., `res_sendto`, `res_epoll_*` | chưa có trong compiler. **DONE** (commit `C4`): 13 lệnh mạng `res_socket` .. `res_eventfd`. Tìm ra và sửa một lỗi của `vfy` (`G_PADDR` trùng ô kiểu của biến cục bộ 1) | front end |

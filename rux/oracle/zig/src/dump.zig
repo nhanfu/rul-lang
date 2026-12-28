@@ -141,6 +141,7 @@ pub fn dump(w: *W, file: ast.File) W.Error!void {
                 try w.writeAll("\n");
             },
             .default => try w.writeAll("fn default()\n"),
+            .mem => {},
             .const_ => |c| {
                 try w.print("const {s} ", .{c.name});
                 try expr(w, c.value);

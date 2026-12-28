@@ -192,7 +192,7 @@ pub const Linker = struct {
                     try u.aliases.put(self.alloc, try std.mem.replaceOwned(u8, self.alloc, us.path, ".", "::"), t);
                     for (us.names) |n| try u.imports.put(self.alloc, n, t);
                 },
-                .cap, .module => if (u.num != 0) return self.failAt(u.rel, it.pos, "a module holds only use DIRECTORY.FILE, part DIRECTORY.FILE, const, region, chan, data, extern, record, enum, struct, trait, impl, fn, worker fn and coro fn, not:", if (it.data == .cap) "cap" else "module"),
+                .cap, .module, .mem => if (u.num != 0) return self.failAt(u.rel, it.pos, "a module holds only use DIRECTORY.FILE, part DIRECTORY.FILE, const, region, chan, data, extern, record, enum, struct, trait, impl, fn, worker fn and coro fn, not:", if (it.data == .cap) "cap" else if (it.data == .mem) "mem" else "module"),
                 else => {},
             }
         }
@@ -483,6 +483,7 @@ pub const Linker = struct {
                         st.name = x.q;
                     };
                 },
+                .mem => |x| try self.expr(u, &empty, x),
                 .const_ => |*c| {
                     c.name = u.names.get(c.name).?.q;
                     try self.expr(u, &empty, c.value);

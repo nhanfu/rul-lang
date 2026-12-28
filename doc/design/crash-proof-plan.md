@@ -1,6 +1,6 @@
 # Kế hoạch: chứng minh không crash với các lỗi kiểm soát được
 
-Trạng thái: đang làm. Đã xong P0 (bộ thử `rux/tests/crash`), phần P1 cho mã 72, guard `!=` và mã 74 (mục 5; chi tiết D-P103 đến D-P105 trong `rux-proof.md`), P3 cho file chạy Linux x86_64, và P3b giai đoạn Q1 đến Q4 (`error-handling.md` mục 11). Ngày 2026-12-28 xong P1 cho 73 (`i64_sat`, D-P106). Còn lại: 78 và `@bound` (mục 6), P2, P3 cho các backend khác, P3b từ Q5, P4. Sửa ngày 2026-12-27 tại `db7227f5`: ghi quyết định về `requires` (mục 4.1), chia lỗi thành ba lớp (mục 1.1), đóng nghi vấn `mmap` lúc khởi động (mục 3), lỗi I/O chuyển sang `doc/design/error-handling.md`. Chỉ mục các việc đang mở: `doc/design/master-plan.md`. Rà lại ngày 2026-12-28 tại `1397150a`: các mục còn mở, chỗ đã cũ và cách chia việc ở `doc/design/chore-plan.md` mục 3. Đường dẫn theo bố cục hiện tại của `develop` (`rux/`, `doc/`). Tài liệu này tổng hợp các loại crash, cái Rux đã chặn lúc biên dịch, khoảng trống đã kiểm chứng, và các bước để thu hẹp khoảng trống đó.
+Trạng thái: đang làm. Đã xong P0 (bộ thử `rux/tests/crash`), phần P1 cho mã 72, guard `!=` và mã 74 (mục 5; chi tiết D-P103 đến D-P105 trong `rux-proof.md`), P3 cho file chạy Linux x86_64, và P3b giai đoạn Q1 đến Q4 (`error-handling.md` mục 11). Ngày 2026-12-28 xong P1 cho 73 (`i64_sat`, D-P106). Cùng ngày xong 70 và 78 (D-P109, D-P110) và P2 (`mem N`). Còn lại: P3 cho các backend khác, P3b từ Q5, P4. Sửa ngày 2026-12-27 tại `db7227f5`: ghi quyết định về `requires` (mục 4.1), chia lỗi thành ba lớp (mục 1.1), đóng nghi vấn `mmap` lúc khởi động (mục 3), lỗi I/O chuyển sang `doc/design/error-handling.md`. Chỉ mục các việc đang mở: `doc/design/master-plan.md`. Rà lại ngày 2026-12-28 tại `1397150a`: các mục còn mở, chỗ đã cũ và cách chia việc ở `doc/design/chore-plan.md` mục 3. Đường dẫn theo bố cục hiện tại của `develop` (`rux/`, `doc/`). Tài liệu này tổng hợp các loại crash, cái Rux đã chặn lúc biên dịch, khoảng trống đã kiểm chứng, và các bước để thu hẹp khoảng trống đó.
 
 ## 1. Các loại crash
 
@@ -111,7 +111,9 @@ Hệ quả:
 - 73 (xong, D-P106, Nhân chọn cách (b) ngày 2026-12-28): `i64(x)` từ `f64` thành lỗi compile, vì bộ sinh nghĩa vụ không có sự kiện nào về số float; thông báo chỉ sang builtin mới `i64_sat(x)`, không bao giờ trap: NaN cho 0, nhỏ hơn -2^63 cho i64 nhỏ nhất, từ 2^63 trở lên cho i64 lớn nhất, còn lại cắt phần lẻ về phía 0. `i64_sat` hạ xuống các phép so sánh và `If` quanh cùng phép `Cast`, nên ISA và các backend không đổi. `--dev` vẫn giữ `i64(x)` với kiểm tra lúc chạy. 8 chương trình đổi sang `i64_sat` (danh sách trong D-P106), kết quả không đổi. Chưa chặn: `op_Cast` trong code `op_` thô.
 
 **P2. Ngân sách bộ nhớ**
-- Thêm khai báo ngân sách cho chương trình, ví dụ `mem <N>`, và kiểm tra lúc biên dịch: tổng `max` của mọi region không vượt ngân sách.
+- **Xong ngày 2026-12-28** (D-CH2). `mem N` là một dòng của chương trình, `N` là số byte (số hoặc hằng). `rux` cộng độ dài lớn nhất (tính byte) của mọi region: của chương trình, của mọi module nó dùng (kể cả vùng nhớ của `zig.store`, 32 MiB) và region do compiler tự khai (bản ghi coroutine, ô nháp). Tổng lớn hơn `N` là lỗi compile, thông báo ghi tổng số byte. Không có dòng `mem` thì không kiểm tra gì. `mem` vẫn dùng được làm tên bình thường. Module không được có `mem`.
+- Ngân sách **không** tính: stack (64 MiB), ô nhớ runtime, `arena NAME: len N` của mã cột, region đang nằm trong channel, và bản region riêng của mỗi thread worker (thread bắt đầu với region rỗng, tự `new` được tới `max`). Ví dụ hậu quả: `mem 1024` với một region 1024 byte vẫn build được khi 4 worker cùng `new` region đó, tức là tới 5 KiB.
+- Test: `mem_exact`, `mem_name`, `err_mem_{over,const,coro,list,module,twice,unknown,word}`.
 - Giữ `MAX_REGION_BYTES` như giới hạn cứng.
 - Ngân sách không bảo đảm máy có đủ RAM. Nó chỉ giúp chương trình tự khai báo và kiểm tra được mức bộ nhớ tối đa của nó.
 
@@ -135,7 +137,7 @@ Hệ quả:
 - ~~Chữ ký `requires` cho phép chuyển trách nhiệm sang nơi gọi. Cần quyết định: có cho phép `requires` không chứng minh được lúc gọi hay không.~~ Đã quyết định ngày 2026-12-27: không cho phép, đó là lỗi compile (mục 4.1).
 - Còn mở: `--dev` có nên từ chối `requires` không chứng minh được không. Đề xuất: không, giữ kiểm tra lúc chạy và cảnh báo như hiện nay.
 - Còn mở: bắt `SIGTERM` để dừng sạch (lớp C, mục 1.2), và ghi bền bằng `fsync`. Chưa thiết kế.
-- Cú pháp `mem <N>` (P2) là thay đổi ngôn ngữ, cần người phụ trách thiết kế đồng ý.
+- ~~Cú pháp `mem <N>` (P2) là thay đổi ngôn ngữ, cần người phụ trách thiết kế đồng ý.~~ Đã đồng ý (D-CH2) và đã làm.
 - (Đã đóng, D-P109) 70, thấy ngày 2026-12-27: vòng lặp có `@bound(N)` sai vẫn build được và trap 70 lúc chạy (`while i < n @bound(3)` với `n` không biết). Chứng minh `@bound` cùng loại việc với 78 (giới hạn đệ quy), nên nên quyết cùng nhau.
 - Chưa biết cách kiểm chứng đường OS-refusal (P3) trên máy phát triển. Có thể phải dùng máy ảo hoặc CI.
 

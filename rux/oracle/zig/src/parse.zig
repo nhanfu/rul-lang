@@ -46,6 +46,7 @@ pub const Parser = struct {
     unions: std.StringHashMapUnmanaged(void) = .empty,
     /// the refined types declared above: base type and condition (`self` the value)
     refined: std.StringHashMapUnmanaged(Refined) = .empty,
+    has_mem: bool = false,
     /// the check that follows `let x: NAME = e` (td_let)
     td_pending: ?ast.Stmt = null,
 
@@ -320,6 +321,12 @@ pub const Parser = struct {
                 while (self.eat(.pipe)) try names.append(self.alloc, try self.expectNameFor("expected a capability name"));
             }
             return .{ .pos = p, .data = .{ .cap = .{ .text = self.src[c.start..self.toks[self.p - 1].end], .names = names.items } } };
+        }
+        if (std.mem.eql(u8, kw, "mem") and (self.peekKind(1) == .int or self.peekKind(1) == .ident)) {
+            if (self.has_mem) return self.fail(t, "the program has two budgets `mem`");
+            self.has_mem = true;
+            self.p += 1;
+            return .{ .pos = p, .data = .{ .mem = try self.numOrConst() } };
         }
         if (std.mem.eql(u8, kw, "default")) {
             self.p += 1;

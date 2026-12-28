@@ -25,6 +25,9 @@ const OB_CSQ = 9297624
 const OB_CSG = 9314136
 const OB_CMG = 10613962
 const G_CAPPOS = 72
+# the numbers of a budget `mem N`: up to 2^40, MEM_NONE for a value that is not known
+const MEM_TOP = 1099511627776
+const MEM_NONE = 0 - 2000000000000
 
 data d0 {
 K_S24 = "i64"
@@ -81,6 +84,11 @@ K_CM_ABOVE = "the loop may start above its bound, so its iterations may be below
 K_CM_OPEN = "the iterations of this loop have no lower bound over the parameters:"
 K_CM_OVER = "the loop may take more iterations than its @bound:"
 K_S575 = "default"
+K_MEM_1 = "the regions of the program may take "
+K_MEM_2 = " bytes, more than its budget `mem "
+K_MEM_3 = "`"
+K_MEM_NUM = "the budget `mem` is a number of bytes or a constant with a known value:"
+K_MEM_BOUND = "with a budget `mem` the bound of a region must have a known value:"
 K_GN_HEX = " types hex "
 }
 
@@ -752,6 +760,114 @@ fn put_region_proof(r_src: region u8, r_hdr: region u8, r_body: region u8, r_glo
   return 0
 }
 
+# const_num(e): the value of a constant expression, below -MEM_TOP when it is not known; every step stays within MEM_TOP
+fn const_num(r_src: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_consts: region i64, e: i64) -> i64 {
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  if k == defs::E_INT {
+    return mem_fit(base::tkint(r_src, r_toks, r_ast[(e << 3) + defs::A_TOK]))
+  }
+  if k == defs::E_IDENT {
+    return mem_tok(r_src, r_globals, r_toks, r_ast, r_consts, r_ast[(e << 3) + defs::A_TOK])
+  }
+  if k == defs::E_BIN {
+    let a = const_num(r_src, r_globals, r_toks, r_ast, r_consts, r_ast[(e << 3) + defs::A_A])
+    let b = const_num(r_src, r_globals, r_toks, r_ast, r_consts, r_ast[(e << 3) + defs::A_B])
+    let op = r_toks[(r_ast[(e << 3) + defs::A_TOK] << 2) + defs::TK_KIND]
+    if MEM_NONE < a && MEM_NONE < b {
+      if op == defs::T_PLUS {
+        return mem_fit(a + b)
+      }
+      if op == defs::T_MINUS {
+        return mem_fit(a - b)
+      }
+      if op == defs::T_STAR && 0 <= a && 0 <= b {
+        if b == 0 {
+          return 0
+        }
+        if a <= MEM_TOP / b {
+          return a * b
+        }
+      }
+    }
+  }
+  return MEM_NONE
+}
+
+fn mem_fit(v: i64) -> i64 {
+  if (0 - MEM_TOP) <= v && v <= MEM_TOP {
+    return v
+  }
+  return MEM_NONE
+}
+
+# mem_tok(t): the value of a bound of a region or of the budget: a number or a constant
+fn mem_tok(r_src: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_consts: region i64, t: i64) -> i64 {
+  if r_toks[(t << 2) + defs::TK_KIND] == defs::T_INT {
+    return mem_fit(base::tkint(r_src, r_toks, t))
+  }
+  let ci = size::find_const(r_src, r_globals, r_toks, r_consts, t)
+  if ci < 0 {
+    return MEM_NONE
+  }
+  return const_num(r_src, r_globals, r_toks, r_ast, r_consts, r_ast[(r_consts[(ci << 1) + 1] << 3) + defs::A_A])
+}
+
+# mem_fail(t, sum): the budget at token t is below the sum
+fn mem_fail(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64, sum: i64) -> i64 {
+  r_globals[defs::G_DST] = 2
+  r_globals[defs::G_ML] = 1024
+  base::putpos(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t)
+  base::putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_COLON)
+  base::putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_SP)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_MEM_1.off", "K_MEM_1.len")
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, sum)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_MEM_2.off", "K_MEM_2.len")
+  base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, t)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_MEM_3.off", "K_MEM_3.len")
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  sys_write(2, r_text, 1024, r_globals[defs::G_ML] - 1024)
+  sys_exit(1)
+  return 0
+}
+
+# mem_check(): with `mem N`, the longest lengths of all regions together, in bytes, are at most N (crash-proof-plan.md P2)
+fn mem_check(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  var n = r_globals[defs::G_IFIRST]
+  loop {
+    break if n == 0 || r_ast[(n << 3) + defs::A_KIND] == defs::D_MEM
+    n = r_ast[(n << 3) + defs::A_NEXT]
+  }
+  if n == 0 || r_globals[defs::G_NOCHECK] == 1 {
+    return 0
+  }
+  let t = r_ast[(n << 3) + defs::A_A]
+  let most = mem_tok(r_src, r_globals, r_toks, r_ast, r_consts, t)
+  if most < 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_MEM_NUM.off", "K_MEM_NUM.len")
+  }
+  var sum = 0
+  var i = 0
+  loop {
+    break if !(i < r_globals[defs::G_NREG])
+    let hi = r_regs[(i << 3) + defs::R_HI]
+    let v = mem_tok(r_src, r_globals, r_toks, r_ast, r_consts, hi)
+    if v < 0 {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, hi, "K_MEM_BOUND.off", "K_MEM_BOUND.len")
+    }
+    let ty = r_regs[(i << 3) + defs::R_TYPE]
+    var w = 8 - 7 * i64(ty == defs::Y_U8 || ty == defs::Y_BOOL)
+    if (r_regs[(i << 3) + defs::R_FLAGS] & defs::RG_UNION) != 0 {
+      w = w * parse2::enum_w(r_globals, r_regs[(i << 3) + defs::R_OWNER] - 1)
+    }
+    sum = sum + v * w
+    i = i + 1
+  }
+  if most < sum {
+    mem_fail(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, sum)
+  }
+  return 0
+}
+
 fn check_slots(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
   var i = 0
   var j = 0
@@ -860,6 +976,7 @@ fn lower_header(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals
     base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
     k = k + 1
   }
+  mem_check(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_path, r_mod)
   let np0 = nr + 1
   r_globals[defs::G_NPROOF] = np0 + r_globals[defs::G_NCHAN]
   n = r_globals[defs::G_IFIRST]

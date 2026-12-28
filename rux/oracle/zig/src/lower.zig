@@ -547,6 +547,29 @@ pub const Lower = struct {
         }
     }
 
+    /// `mem N` (crash-proof-plan.md P2): the longest lengths of all regions together, in bytes, are at most N
+    fn memCheck(self: *Lower) Error!void {
+        const e = for (self.file.items) |it| {
+            if (it.data == .mem) break it.data.mem;
+        } else return;
+        const most = self.memNum(e) orelse -1;
+        if (most < 0) return self.failD(e.pos, "the budget `mem` is a number of bytes or a constant with a known value:", origName(simpleText(e)));
+        var sum: i128 = 0;
+        for (self.regions.items) |r| {
+            if (r.hi < 0) return self.failD(r.pos, "with a budget `mem` the bound of a region must have a known value:", r.hi_text);
+            sum += @as(i128, r.hi) * @as(i128, if (r.ty == .u8 or r.ty == .bool) 1 else 8);
+        }
+        if (most < sum) return self.fail(e.pos, try self.fmt("the regions of the program may take {d} bytes, more than its budget `mem {s}`", .{ sum, origName(simpleText(e)) }));
+    }
+
+    fn memNum(self: *Lower, e: *const ast.Expr) ?i64 {
+        return switch (e.data) {
+            .int => |s| parseIntText(s),
+            .name => |s| self.consts.get(s),
+            else => null,
+        };
+    }
+
     fn numOf(self: *Lower, e: *const ast.Expr) Error!i64 {
         return (try self.constValue(e)) orelse self.fail(e.pos, "expected a number or a constant name");
     }
@@ -560,6 +583,7 @@ pub const Lower = struct {
         _ = &chan_count;
         for (self.file.items) |*it| {
             switch (it.data) {
+                .mem => {},
                 .module => |m| {
                     if (self.have_module) return self.fail(it.pos, "duplicate `module`");
                     self.have_module = true;
@@ -8246,6 +8270,10 @@ pub const Lower = struct {
             if ((self.cap_need & m) == 0) self.cap_need |= m & (~m +% 1);
         }
         if (!self.cap_auto and self.have_cap and (self.cap_mask & ~(self.cap_need | self.cap_union)) != 0) self.warning = self.cap_pos;
+        if (self.opts.check) {
+            self.f = null;
+            try self.memCheck();
+        }
         // header
         var out: Buf = .{ .alloc = self.alloc };
         if (self.cap_auto) {

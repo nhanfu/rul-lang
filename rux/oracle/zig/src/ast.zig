@@ -215,6 +215,8 @@ pub const Item = struct {
 
     pub const Data = union(enum) {
         module: []const u8,
+        /// `mem N`: the budget of the regions, in bytes
+        mem: *Expr,
         cap: struct { text: []const u8, names: []const []const u8 },
         default: []Attr,
         const_: struct { name: []const u8, value: *Expr },
