@@ -1,8 +1,10 @@
 # Chore plan: lỗi còn mở và việc dở dang
 
-Trạng thái: PLANNED (2026-12-28); mục đã làm ghi DONE ở dòng của nó. Viết và đo trên `develop` tại `1397150a` (Linux x86_64, `rux/bootstrap.sh`: stage 2 bằng stage 3, asm 405004, vfy 557034, x64 364714 byte). Chỉ mục: `doc/design/master-plan.md`.
+Trạng thái: đã chạy hàng đợi ngày 2026-12-28 trên nhánh `claude/chore` (mục đã làm ghi DONE ở dòng của nó). Viết và đo trên `develop` tại `1397150a` (Linux x86_64, `rux/bootstrap.sh`: stage 2 bằng stage 3, asm 405004, vfy 557034, x64 364714 byte). Chỉ mục: `doc/design/master-plan.md`.
 
 Chủ dự án yêu cầu ngày 2026-12-28: gom các lỗi đang ghi nhận, phần huỷ coroutine của Rux I/O v2, `ArrowIPC` thay cho allocator, phần module còn thiếu, các mục còn mở của crash-proof plan và các plan dang dở khác vào một kế hoạch, kèm cách chia việc cho agent.
+
+Quyết định của chủ dự án ngày 2026-12-28, sau khi đọc bản kế hoạch: bắt đầu làm ngay; bỏ phần CI vì chưa cần; `ArrowIPC` (mục 5) làm sau. Vì vậy D-CH1, D-CH2, D-CH3, D-CH6 và D-CH7 làm theo cột "Đề xuất" của mục 8.1; chủ dự án chưa trả lời riêng từng câu và vẫn đổi được.
 
 "Tái hiện" nghĩa là đã chạy trên `1397150a` và thấy đúng như mô tả (chương trình ở mục 9). "Theo tài liệu" nghĩa là chưa chạy lại.
 
@@ -41,14 +43,14 @@ Chủ dự án yêu cầu ngày 2026-12-28: gom các lỗi đang ghi nhận, ph�
 | C6 | P3b Q6: `sys_argv` | chờ quyết định | front end |
 | C7 | P4: bảng mã trap nào có nghĩa vụ lúc compile, mã nào chỉ kiểm lúc chạy; 75, 76, 77 ghi "chưa kiểm chứng" | chưa làm. Làm sau B1 đến B3 để bảng đúng | độc lập (tài liệu và test) |
 | C8 | Một worker cũng gọi được như hàm thường nên chưa có sự kiện độ dài region lúc bắt đầu | giới hạn của chứng minh, ghi ở mục 6. **DONE** (75c1fd1d, D-P111): worker chỉ được `spawn` có độ dài region bằng 0 lúc bắt đầu; worker còn được gọi cách khác thì không, dùng `new` | front end |
-| C9 | Quyết định để ngỏ: `--dev` có từ chối `requires` không chứng minh được không; bắt `SIGTERM`; ghi bền bằng `fsync` | chờ chủ dự án (D-CH3) | chủ dự án |
+| C9 | Theo đề xuất của D-CH3: `--dev` có từ chối `requires` không chứng minh được không; bắt `SIGTERM`; ghi bền bằng `fsync` | giữ `--dev` như nay; hai việc kia chờ khi có chương trình cần | |
 
 **C5: câu hỏi thiết kế** (chưa code gì). Hôm nay: `send` trả 0 hoặc -32 (channel đã đóng); `try_send` thêm -11 (đầy); `recv` trả 1 (có), 0 (đã đóng và hết); `try_recv` thêm -11 (rỗng); nhận region khi hệ thống từ chối bộ nhớ là trap 74 trong runtime.
 1. Tên và nghĩa của `Ok`: đề xuất thêm `res_send`, `res_try_send` (`Ok(0)`, `Err(EPIPE)`, `Err(EAGAIN)`) và `res_recv`, `res_try_recv` với `Ok(1)` là có giá trị, `Ok(0)` là đã đóng, giống `Ok(0)` của `res_read` ở cuối file. Cách khác: "đã đóng" là `Err(EPIPE)`; khi đó mọi vòng lặp nhận kết thúc ở nhánh `Err`.
 2. Nhận region khi thiếu bộ nhớ: đề xuất xin bộ nhớ **trước** khi lấy phần tử khỏi vòng đệm. Thất bại thì trả `Err(ENOMEM)`, phần tử còn nguyên trong channel và bên gửi không cần biết. Việc này sửa runtime (`rux/rt/sys.S`, hàng đợi backend), và `vfy` phải biết region của bên nhận vẫn ở trạng thái đã drop trên nhánh lỗi: hôm nay `recv` luôn đưa region về `owned`.
 3. `spawn` quá 64 task trả handle -11: có cần `res_spawn` không.
 
-Ba chỗ trong `crash-proof-plan.md` đã cũ: trap 72 nay có in dòng stderr (`K_TRAP72`, `rux/x6/base.rux`); dạng thô `op_Cast` nay bị từ chối ("raw node forms ... are not Rux"), nên khoảng trống của P1-73 đã đóng với mã Rux; dòng của trap 74 đã nói cả trường hợp hệ thống từ chối bộ nhớ.
+Ba chỗ trong `crash-proof-plan.md` đã cũ, đã sửa ngày 2026-12-28 (mục 7.3): trap 72 nay có in dòng stderr (`K_TRAP72`, `rux/x6/base.rux`); dạng thô `op_Cast` nay bị từ chối ("raw node forms ... are not Rux"), nên khoảng trống của P1-73 đã đóng với mã Rux; dòng của trap 74 đã nói cả trường hợp hệ thống từ chối bộ nhớ.
 
 `Q7` (kết quả mang payload khác `i64`) và `Q8` (dạng ngắn chuyển lỗi lên) chủ dự án đã quyết chưa làm; `Q9` là N5.
 
@@ -61,7 +63,9 @@ Ba chỗ trong `crash-proof-plan.md` đã cũ: trap 72 nay có in dòng stderr (
 
 Làm I2 cùng đợt với I1, một agent, vì cùng sửa bản ghi coroutine (`rux/rx/cs.rux`).
 
-## 5. `ArrowIPC` thay cho allocator
+## 5. `ArrowIPC` thay cho allocator (HOÃN)
+
+**HOÃN** (chủ dự án, 2026-12-28): A0 đến A5 chưa làm, giữ nguyên nội dung để làm sau. Trong lúc đó `Arena<T>` của thư viện, nay tên `StrPool<T>`, vẫn được giữ và dùng.
 
 Thiết kế ở `arena-arrow-lanes.md` mục 4. Chủ dự án quyết ngày 2026-12-28: `ArrowIPC` là kiểu generic (`Arrow<u8>`, `Arrow<Employee>`), thay `Arena<T>` để chứa nhiều chuỗi độ dài khác nhau, có thêm, xoá, sửa kiểu DuckDB nhưng đơn giản, chỉ trên bộ nhớ.
 
@@ -85,7 +89,7 @@ Thử ngày 2026-12-28 với module `use m.x` (`rux-modules.md` mục 5):
 
 | Mã | Trong module | Tình trạng |
 |---|---|---|
-| M1 | `worker fn` | bị từ chối: "a module holds only ..., not: `worker`". **DONE** (commit `M1..M4`, D-N47) |
+| M1 | `worker fn` | bị từ chối: "a module holds only ..., not: `worker`". **DONE** (75c6ecb8, df4a9f40, D-N47) |
 | M2 | `coro fn` | bị từ chối, như trên. **DONE** (cùng commit, D-N47) |
 | M3 | `chan` | bị từ chối, như trên. **DONE** (cùng commit): `chan` là riêng của module (D-N48) |
 | M4 | hàm private | chưa có cú pháp (`private fn` báo "expected a declaration"); mọi `fn` của module đều gọi được từ ngoài. Cần D-CH6. **DONE** (cùng commit): `private fn`, mặc định public (D-N49) |
@@ -94,15 +98,14 @@ Thử ngày 2026-12-28 với module `use m.x` (`rux-modules.md` mục 5):
 
 ## 7. Việc dở dang khác tìm thấy khi rà
 
-### 7.1 Gate, CI, nền tảng
+### 7.1 Gate
 
 | Mã | Việc | Bằng chứng |
 |---|---|---|
-| G1 | `rux/tools/check_tools.sh` không tham số thì dừng "unknown tool inspect": danh sách mặc định còn các công cụ đã xoá. `check_tools.sh decompile` đạt 220/220 | chạy ngày 2026-12-28 |
-| G2 | `check_opt`: 225 cùng byte, `vfy` từ chối 2 kết quả tối ưu (`rux/tests/wp-tier0/r05_bounds.rl`, `rux/wasm/tests/w2_oob.rl`). Cần xác định là lỗi của `opt` hay 2 ca này nên được tính là "từ chối đúng" | chạy ngày 2026-12-28; có từ `db7227f5` |
-| G3 | `check_rul50`: 492 cùng, 14 lệch vì 14 chương trình nay không build được (chỉ số hoặc khoảng chưa chứng minh): RUL50-16, 17, 19, 25, 26, 30, 32, 38, 39, 40, 43, 44, 45, 47. Sửa: thêm guard vào chương trình | chạy ngày 2026-12-28 |
-| G4 | `rux/tools/decompile/decompile.rux` build ra `NOT VERIFIED` (nhân từ chối một chỉ số). Đưa vào bảng nghĩa vụ chưa chứng minh của N3 B | chạy ngày 2026-12-28 |
-| P1 | CI không chạy trên `develop`: `selfhost.yml` chỉ chạy cho `selfhost`, `selfhost-*`, `ci.yml` chỉ cho `main`. Lần chạy `selfhost` gần nhất thấy được là 2026-12-19, nên aarch64, macOS, Windows chưa được kiểm trên code hiện tại | API GitHub Actions, 2026-12-28 |
+| G1 | `rux/tools/check_tools.sh` không tham số thì dừng "unknown tool inspect": danh sách mặc định còn các công cụ đã xoá. `check_tools.sh decompile` đạt 220/220. **XONG** (2026-12-28): mặc định nay là `decompile`, đạt 220/220 plain và compact | chạy ngày 2026-12-28 |
+| G2 | `check_opt`: 225 cùng byte, `vfy` từ chối 2 kết quả tối ưu (`rux/tests/wp-tier0/r05_bounds.rl`, `rux/wasm/tests/w2_oob.rl`). Cần xác định là lỗi của `opt` hay 2 ca này nên được tính là "từ chối đúng". **XONG** (2026-12-28): `opt` không sai. Hai ca này cố ý truy cập ngoài region; `vfy` từ chối cả ảnh đầu vào với cùng lỗi `RegionIndexOutOfBounds`. Gate đếm riêng 2 ca "refused-as-expected", chỉ khi đầu vào và đầu ra bị từ chối vì cùng một lỗi | chạy ngày 2026-12-28; có từ `db7227f5` |
+| G3 | `check_rul50`: 492 cùng, 14 lệch vì 14 chương trình nay không build được (chỉ số hoặc khoảng chưa chứng minh): RUL50-16, 17, 19, 25, 26, 30, 32, 38, 39, 40, 43, 44, 45, 47. Sửa: thêm guard vào chương trình. **XONG** (2026-12-28): cả 14 build được có chứng minh; 647 cùng, 83 guarded, 0 lệch. 83 ca đó bản gốc trap 71/74 (thiếu đầu vào hoặc tham số), nay chương trình thoát 2 vì `sys_exit` không trả được 71; danh sách ở `tools/bench/rul50/guarded.txt`, dùng chung với `check_x64` (3 ca) và `check_m8` (3 ca). Còn nhớ: RUL50-16 có `@bound(64)` nhưng nhận `n` tới 255 (trap 70), sẽ bị từ chối khi B3 xong | chạy ngày 2026-12-28 |
+| G4 | `rux/tools/decompile/decompile.rux` build ra `NOT VERIFIED` (nhân từ chối một chỉ số). **XONG** (2026-12-28): 41 chỗ chưa chứng minh nay đi qua hàm truy cập có kiểm tra (`at`, `put`, `putb`, `b8` trong `dc/base.rux`; ngoài khoảng thì thoát 4 thay vì trap 71), `rulc` nhận không cần `--allow-unverified`, 220/220 như cũ. Giới hạn mới: `--compact` nhận tối đa 800000 node (trước 1677721), vì guard với hằng số trên 2^24 không cho sự kiện | chạy ngày 2026-12-28 |
 
 ### 7.2 Chứng minh
 
@@ -113,10 +116,12 @@ Thử ngày 2026-12-28 với module `use m.x` (`rux-modules.md` mục 5):
 
 ### 7.3 Tài liệu ghi trạng thái cũ (một agent, chỉ tài liệu)
 
+**XONG** (2026-12-28): mọi dòng dưới đây đã đối chiếu với code rồi sửa. Phần "Thực tế" của `rux-semantics-l0.md` đúng một phần: `RulSem.lean` là L0 cho một tập con của Rux; ngữ nghĩa của Rul chưa có.
+
 | Tài liệu | Đang ghi | Thực tế |
 |---|---|---|
 | `doc/PLAN.md` | tự dựng mới xong Phase 1 đến 3 | Rust đã xoá, các backend đã có trong `rux/` |
-| `aarch64-linux.md`, `macos-aarch64.md`, `windows-x64.md` | "design only" | đã có backend và `check_aarch64.sh`, `check_macos.sh`, `check_windows.sh` (chưa chạy CI, xem P1) |
+| `aarch64-linux.md`, `macos-aarch64.md`, `windows-x64.md` | "design only" | đã có backend và `check_aarch64.sh`, `check_macos.sh`, `check_windows.sh` (trên Linux x86_64 chỉ kiểm cấu trúc file, chưa chạy trên máy đích) |
 | `zig-oracle-plan.md` | "not started" | đã xong và merge (753/753) |
 | `learn-from-blood.md` | `learn-from-blood-impl` chưa merge | đã merge vào `develop` |
 | `highlevel.md`, `rux-types.md` | chưa làm, đề xuất | đã làm |
@@ -134,18 +139,19 @@ Thử ngày 2026-12-28 với module `use m.x` (`rux-modules.md` mục 5):
 
 Luật chung theo `roadmap.md` mục 9.1 và 9.4: mỗi agent một worktree, một nhánh mỗi bước (`claude/chore-<mã>`), chủ dự án merge; file dùng chung đi theo hàng đợi, mỗi lúc một agent; mỗi thay đổi front end cập nhật `rux/oracle/zig` trong cùng bước; nhiều nhất khoảng một nửa số nhân CPU chạy cùng lúc.
 
-**Điều kiện đầu:** việc đổi tên `arena` (N7 R, "mọi việc khác dừng") đã merge. Trước đó chỉ làm việc đọc: phân loại U1, thiết kế A0.
+**Điều kiện đầu:** việc đổi tên `arena` (N7 R, "mọi việc khác dừng") đã merge. Trước đó chỉ làm việc đọc: phân loại U1.
 
 | Làn | Thứ tự việc | Agent | Màu |
 |---|---|---|---|
 | Hàng đợi front end | B1 → B2 → B5 → B6 → B3 (phần front end) → M1..M4 → I1, I2 → C4 → C1, C5, C6, C8 | 1, tuần tự | vàng |
 | Hàng đợi nhân chứng minh | B3 (phần nhân, sau D-CH1) → O1 → O2 nếu còn muốn | 1, tuần tự | vàng |
 | Hàng đợi backend | B7 → U2 → C2 | 1, tuần tự | vàng |
-| Thư viện | B4; A1 → A2 | 2 song song | xanh |
-| `ArrowIPC` còn lại | A3 (song song A2) → A4 → A5 | 1 đến 2 | xanh |
-| Gate, CI, tài liệu | G1 và G3; G2; P1; G4 cùng N3 B; mục 7.3; C3; C7 (sau B1..B3) | 4 song song | xanh |
+| Thư viện | B4 | 1 | xanh |
+| `ArrowIPC`: phần đầu (HOÃN) | A1 → A2 | 1 | xanh |
+| `ArrowIPC` còn lại (HOÃN) | A3 (song song A2) → A4 → A5 | 1 đến 2 | xanh |
+| Gate, tài liệu | G1, G3, G2, G4 và mục 7.3 (xong); C3; C7 (sau B1..B3) | 1 | xanh |
 | Phân loại U1 | mỗi nhóm luật một agent | 2 đến 3 song song | xanh |
-| Chủ dự án | D-CH1 đến D-CH7, merge | | xám |
+| Chủ dự án | D-CH4 và D-CH5 (khi làm lại mục 5), merge | | xám |
 
 **So với các mục mới của master plan (đề xuất):** B1, B2, B3 làm chương trình "đã chứng minh" vẫn dừng, nên đứng trước `try` (N5 Q9a) trong hàng đợi front end. Các việc còn lại của hàng đợi này xen giữa các mục N theo thứ tự ở trên. Các làn thư viện, gate, tài liệu chạy song song với đợt 1.
 
@@ -153,13 +159,13 @@ Luật chung theo `roadmap.md` mục 9.1 và 9.4: mỗi agent một worktree, m�
 
 | Nr | Câu hỏi | Đề xuất |
 |---|---|---|
-| D-CH1 | 78 và `@bound`: bắt buộc chứng minh, hay giữ kiểm lúc chạy | bắt buộc chứng minh `@bound` trước (cùng cơ chế `iterations`), rồi mới tới độ sâu đệ quy |
-| D-CH2 | Cú pháp ngân sách bộ nhớ | `mem <N>` như crash-proof plan |
-| D-CH3 | `--dev`, `SIGTERM`, `fsync` | giữ `--dev` như nay; `SIGTERM` và `fsync` để thành mục riêng khi có chương trình cần |
-| D-CH4 | `Arrow<Employee>` lấy cột theo trường bằng cách nào | compiler sinh một cột cho mỗi trường lúc biên dịch (không đọc bảng mô tả lúc chạy), để chỉ số vẫn chứng minh được |
-| D-CH5 | Khi nào xoá `Arena<T>`, và giữ luật cấm tham chiếu cũ sau `compact` không | xoá khi A4 đạt test tương đương; giữ luật |
-| D-CH6 | Cú pháp hàm private trong module | `private fn`, mặc định vẫn public để code cũ không đổi |
-| D-CH7 | Còn muốn gate ledger (O2) không | hoãn tới khi có chương trình thật cần |
+| D-CH1 | 78 và `@bound`: bắt buộc chứng minh, hay giữ kiểm lúc chạy | bắt buộc chứng minh `@bound` trước (cùng cơ chế `iterations`), rồi mới tới độ sâu đệ quy. **Theo đề xuất** (2026-12-28) |
+| D-CH2 | Cú pháp ngân sách bộ nhớ | `mem <N>` như crash-proof plan. **Theo đề xuất** (2026-12-28) |
+| D-CH3 | `--dev`, `SIGTERM`, `fsync` | giữ `--dev` như nay; `SIGTERM` và `fsync` để thành mục riêng khi có chương trình cần. **Theo đề xuất** (2026-12-28) |
+| D-CH4 | `Arrow<Employee>` lấy cột theo trường bằng cách nào | compiler sinh một cột cho mỗi trường lúc biên dịch (không đọc bảng mô tả lúc chạy), để chỉ số vẫn chứng minh được. (Hoãn cùng mục 5) |
+| D-CH5 | Khi nào xoá `Arena<T>`, và giữ luật cấm tham chiếu cũ sau `compact` không | xoá khi A4 đạt test tương đương; giữ luật. (Hoãn cùng mục 5) |
+| D-CH6 | Cú pháp hàm private trong module | `private fn`, mặc định vẫn public để code cũ không đổi. **Theo đề xuất** (2026-12-28) |
+| D-CH7 | Còn muốn gate ledger (O2) không | hoãn tới khi có chương trình thật cần. **Theo đề xuất** (2026-12-28) |
 
 ## 9. Chương trình tái hiện
 

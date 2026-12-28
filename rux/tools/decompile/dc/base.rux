@@ -31,8 +31,40 @@ data d0 {
   K_HEX = "0123456789abcdef"
 }
 
+# The four functions below are the checked accesses: an index outside the region (a malformed image) ends the program
+# with exit 4, so that the proof kernel accepts every index.
+
+# at(r, i): element i of a region of i64
+fn at(r: region i64, i: i64) -> i64 {
+  if i < 0 || i >= len(r) {
+    sys_exit(4)
+  }
+  return r[i]
+}
+
+# put(r, i, v): set element i of a region of i64
+fn put(r: region i64, i: i64, v: i64) -> i64 {
+  if i < 0 || i >= len(r) {
+    sys_exit(4)
+  }
+  r[i] = v
+  return 0
+}
+
+# putb(r, i, v): set byte i of a region to the low 8 bits of v
+fn putb(r: region u8, i: i64, v: i64) -> i64 {
+  if i < 0 || i >= len(r) {
+    sys_exit(4)
+  }
+  r[i] = truncate_u8(v)
+  return 0
+}
+
 # b8(off): the byte at `off`
 fn b8(r_in: region u8, o: i64) -> i64 {
+  if o < 0 || o >= len(r_in) {
+    sys_exit(4)
+  }
   return i64(r_in[o])
 }
 
@@ -57,6 +89,12 @@ fn flushfd(r_out: region u8, r_g: region i64, fd: i64) -> i64 {
   loop {
     break if !(o < p)
     let n = p - o
+    if o < 0 || n < 0 {
+      sys_exit(4)
+    }
+    if o > OUT_CAP || n > OUT_CAP - o {
+      sys_exit(4)
+    }
     let w = sys_write(fd, r_out, o, n)
     if w < 1 {
       sys_exit(3)
@@ -74,7 +112,7 @@ fn putc(r_out: region u8, r_g: region i64, c: i64) -> i64 {
     flushfd(r_out, r_g, 1)
     p = 0
   }
-  r_out[p] = truncate_u8(c)
+  putb(r_out, p, c)
   r_g[G_OUTL] = p + 1
   return 0
 }
@@ -189,7 +227,7 @@ fn bzero(r_big: region i64, a: i64) -> i64 {
   var i = 0
   loop {
     break if i == BL
-    r_big[a + i] = 0
+    put(r_big, a + i, 0)
     i = i + 1
   }
   return 0
@@ -199,9 +237,9 @@ fn bzero(r_big: region i64, a: i64) -> i64 {
 fn bset(r_big: region i64, a: i64, v: i64) -> i64 {
   bzero(r_big, a)
   let lo = v & 4294967295
-  r_big[a] = lo
+  put(r_big, a, lo)
   let hi = v >> 32
-  r_big[a + 1] = hi
+  put(r_big, a + 1, hi)
   return 0
 }
 
@@ -210,8 +248,8 @@ fn bcopy(r_big: region i64, d: i64, s: i64) -> i64 {
   var i = 0
   loop {
     break if i == BL
-    let v = r_big[s + i]
-    r_big[d + i] = v
+    let v = at(r_big, s + i)
+    put(r_big, d + i, v)
     i = i + 1
   }
   return 0
@@ -224,11 +262,11 @@ fn bmuls(r_big: region i64, a: i64, m: i64) -> i64 {
   loop {
     break if i == BL
     let ix = a + i
-    let v = r_big[ix]
+    let v = at(r_big, ix)
     let p = v * m
     let t = p + c
     let lo = t & 4294967295
-    r_big[ix] = lo
+    put(r_big, ix, lo)
     c = t >> 32
     i = i + 1
   }
@@ -249,17 +287,17 @@ fn bshl(r_big: region i64, a: i64, n: i64) -> i64 {
     hi = 0
     lo = 0
     if -1 < src {
-      hi = r_big[a + src]
+      hi = at(r_big, a + src)
     }
     let ls = src - 1
     if -1 < ls {
-      lo = r_big[a + ls]
+      lo = at(r_big, a + ls)
     }
     let h2 = hi << r
     let l2 = lo >> rs
     let orv = h2 | l2
     let nv = orv & 4294967295
-    r_big[a + i] = nv
+    put(r_big, a + i, nv)
     i = i - 1
   }
   return 0
@@ -290,12 +328,12 @@ fn badd(r_big: region i64, d: i64, a: i64, b: i64) -> i64 {
   var c = 0
   loop {
     break if i == BL
-    let av = r_big[a + i]
-    let bv = r_big[b + i]
+    let av = at(r_big, a + i)
+    let bv = at(r_big, b + i)
     let s0 = av + bv
     let s = s0 + c
     let lo = s & 4294967295
-    r_big[d + i] = lo
+    put(r_big, d + i, lo)
     c = s >> 32
     i = i + 1
   }
@@ -309,8 +347,8 @@ fn bsub(r_big: region i64, a: i64, b: i64) -> i64 {
   var dd = 0
   loop {
     break if i == BL
-    let av = r_big[a + i]
-    let bv = r_big[b + i]
+    let av = at(r_big, a + i)
+    let bv = at(r_big, b + i)
     let dv = av - bv
     dd = dv - c
     c = 0
@@ -318,7 +356,7 @@ fn bsub(r_big: region i64, a: i64, b: i64) -> i64 {
       dd = dd + 4294967296
       c = 1
     }
-    r_big[a + i] = dd
+    put(r_big, a + i, dd)
     i = i + 1
   }
   return 0
@@ -329,8 +367,8 @@ fn bcmp(r_big: region i64, a: i64, b: i64) -> i64 {
   var i = BL - 1
   loop {
     break if i < 0
-    let av = r_big[a + i]
-    let bv = r_big[b + i]
+    let av = at(r_big, a + i)
+    let bv = at(r_big, b + i)
     if bv < av {
       return 1
     }
@@ -384,7 +422,6 @@ fn dragon(r_g: region i64, r_big: region i64, r_dig: region u8, bits: i64) -> i6
   var down = 0
   var up = 0
   var i = 0
-  let c48 = u8(48)
   let c49 = u8(49)
   let ex0 = bits >> 52
   let ex = ex0 & 2047
@@ -482,8 +519,7 @@ fn dragon(r_g: region i64, r_big: region i64, r_dig: region u8, bits: i64) -> i6
       d = d + 1
     }
     let dch = d + 48
-    let dcb = truncate_u8(dch)
-    r_dig[n] = dcb
+    putb(r_dig, n, dch)
     n = n + 1
     down = blt(r_g, r_big, B_M, B_MI)
     badd(r_big, B_T, B_M, B_PL)
@@ -506,7 +542,7 @@ fn dragon(r_g: region i64, r_big: region i64, r_dig: region u8, bits: i64) -> i6
       i = n - 1
       loop {
         break if i < 0
-        let dv = i64(r_dig[i])
+        let dv = b8(r_dig, i)
         break if dv < 57
         i = i - 1
       }
@@ -515,20 +551,20 @@ fn dragon(r_g: region i64, r_big: region i64, r_dig: region u8, bits: i64) -> i6
         i = 1
         loop {
           break if !(i < n)
-          r_dig[i] = c48
+          putb(r_dig, i, 48)
           i = i + 1
         }
-        r_dig[n] = c48
+        putb(r_dig, n, 48)
         n = n + 1
         k = k + 1
       } else {
-        let ov = i64(r_dig[i])
+        let ov = b8(r_dig, i)
         let nv = ov + 1
-        r_dig[i] = truncate_u8(nv)
+        putb(r_dig, i, nv)
         i = i + 1
         loop {
           break if !(i < n)
-          r_dig[i] = c48
+          putb(r_dig, i, 48)
           i = i + 1
         }
       }
@@ -544,7 +580,7 @@ fn digits(r_out: region u8, r_g: region i64, r_dig: region u8, from: i64, to: i6
   var i = from + 0
   loop {
     break if !(i < to)
-    let v = i64(r_dig[i])
+    let v = b8(r_dig, i)
     putc(r_out, r_g, v)
     i = i + 1
   }

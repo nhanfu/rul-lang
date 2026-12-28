@@ -1,6 +1,8 @@
 # Rux compiler in Zig: a differential oracle (plan)
 
-Status: plan, not started. Nothing here is committed.
+Status (2026-12-28): done and merged into develop (`1397150a`). The oracle is `rux/oracle/zig`, its gate `rux/check_rux_zig.sh`:
+753 of 753 tests lower to the same bytes, and the source mutants give 0 differences. What it covers, what it leaves out and where it
+is less independent than rule 1 below asks: `rux/oracle/PORT.md`. The text below is the plan from before the work.
 
 ## 1. Baseline (checked 2026-12-27 on branch `rux`, commit 75f5cd54)
 

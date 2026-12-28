@@ -24,7 +24,7 @@ sh "$S/check_slots.sh" || exit 1
   || { echo "fixpoint: MISMATCH"; exit 1; }
 sh "$S/golden/mkarena.sh" "$T" || { echo "arena inputs failed"; exit 1; }
 rm -rf "$T/p" && mkdir "$T/p"
-same=0; diff=0; unsup=0
+same=0; diff=0; unsup=0; guard=0
 while read -r rel k want rest; do
   stem=${rel%.rul}; stem=${stem%.rux}
   rm -f "$T/p/p" "$T/p/p.rul"
@@ -48,9 +48,13 @@ while read -r rel k want rest; do
   if [ "${X64_UPDATE_STDERR:-}" = 1 ] && [ "$got" = "$want" ] && cmp -s "$T/o" "$G/out/$stem/$k.stdout"; then cp "$T/e" "$G/out/$stem/$k.stderr"; fi
   if [ "$got" = "$want" ] && cmp -s "$T/o" "$G/out/$stem/$k.stdout" && cmp -s "$T/e" "$G/out/$stem/$k.stderr"; then
     same=$((same+1))
+  # a listed case where a guard of the .rux replaced the trap of the original (tools/bench/rul50/guarded.txt)
+  elif [ "$got" = 2 ] && { [ "$want" = 71 ] || [ "$want" = 74 ]; } && [ ! -s "$T/o" ] && [ ! -s "$T/e" ] \
+      && grep -qx "x64 $(basename "$stem") $k" "$R/tools/bench/rul50/guarded.txt"; then
+    guard=$((guard+1))
   else
     diff=$((diff+1)); echo "DIFF $rel $k (exit $got, golden $want)"
   fi
 done < "$G/cases.txt"
-echo "programs: $same same, $diff different, $unsup unsupported"
+echo "programs: $same same, $guard guarded, $diff different, $unsup unsupported"
 [ $diff -eq 0 ]

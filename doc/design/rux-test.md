@@ -625,7 +625,7 @@ Cổng, tức là Full check mới của `rux-guide.md`:
 - `rul test rux/tests/rux`: 738 qua.
 - `check_rul_test`, `check_test_drop` (461 file, 0 đổi), `check_rux_coverage`, `check_asm` (15 giống), `check_cli` và `check_cli_rux` (115 giống, 15 không hỗ trợ), `check_vfy`, `check_x64` (291 giống), `check_aarch64` (phần chạy chờ CI), `check_tier0`, `check_tier0_f64` (20 giống), `check_bench` (83 giống, 11 không hỗ trợ), `check_lines`: đều qua.
 - Hai cái hỏng không do nhánh này: hai script đó và thư mục `rux/tools` giống hệt `develop` `91e6a0d`.
-  - `tools/check_tools.sh`: mặc định gọi `inspect`, `graph`, `trace`, `autotune`, nhưng các công cụ đó không còn trong `rux/tools`.
+  - `tools/check_tools.sh`: mặc định gọi `inspect`, `graph`, `trace`, `autotune`, nhưng các công cụ đó không còn trong `rux/tools`. Đã sửa ngày 2026-12-28 (chore plan G1): mặc định là `decompile`.
   - `check_rux_comments.sh`: cần lịch sử git sâu hơn bản clone này.
 
 ## 18. Đã làm: S7 (2026-12-28)

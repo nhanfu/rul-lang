@@ -1,6 +1,6 @@
 # Học gì từ Blood: kế hoạch cho Rux
 
-Trạng thái: đợt 1 đến 3 đã làm trên nhánh `learn-from-blood-impl` (chưa merge); xem mục 6.1. Phần còn lại là đề xuất. Viết ngày 2026-12-27 trên `develop` tại `91e6a0df`.
+Trạng thái: đợt 1 đến 3 đã làm và đã merge vào `develop` (2026-12-28, `5239cef4`); xem mục 6.1. Phần còn lại là đề xuất. Viết ngày 2026-12-27 trên `develop` tại `91e6a0df`.
 
 Nguồn: mã nguồn Blood ở `github.com/anomalyco/blood`, commit `c706b306` (2026-12-27, khớp bản v0.0.25), clone nông, chỉ đọc. Không chạy build, script hay installer nào của Blood, nên các con số về tốc độ (0.2 giây, kích thước wasm) là lời của README, chưa đo lại. Đường dẫn dạng `pkg/ui/...`, `compiler/...`, `std/...` là trong repo Blood; `doc/...`, `rux/...` là trong repo này.
 

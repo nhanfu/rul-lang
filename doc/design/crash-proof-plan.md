@@ -119,8 +119,8 @@ Hệ quả:
 
 **P3. Kiểm chứng đường lỗi lúc chạy** (xong cho file chạy Linux x86_64, 2026-12-27)
 - Mọi trap của một file chạy Linux x86_64 nhảy tới một đoạn mã chung (`trap_stub` trong `rux/x6/base.rux`), in một dòng `trap NN: ...` ra stderr rồi thoát với đúng mã đó. Mã 78 giữ nguyên câu cũ. Các đích khác (C2 của `chore-plan.md`, xong ngày 2026-12-28): Windows, aarch64 và wasm in cùng dòng; tier0 in thêm dòng đó sau thông báo của nó và vẫn thoát 1; các trap nằm trong runtime (`rux/rt/sys.S`: 71, 74, 75) trước đây im lặng, nay cũng in. Thư viện `--shared`: trap trong hàm export trả mã làm status và không in gì (stderr là của chương trình chủ); trap trong worker của thư viện in dòng rồi kết thúc process. Gate `rux/check_traps.sh`, chạy ảnh Windows và aarch64 trên Linux x86_64 bằng một bộ nạp và một bộ giả lập nhỏ; chưa chạy trên Windows, macOS, AArch64 thật. 55 golden stderr của `rux/golden/x64` được cập nhật (`X64_UPDATE_STDERR=1 sh rux/check_x64.sh` chỉ nhận stderr mới khi mã thoát và stdout giống golden). Bộ thử `rux/tests/crash` kiểm câu này ở dòng 3 của `.expect`.
-- ~~Xác minh `mmap` khởi động có kiểm tra kết quả.~~ Đã có (mục 3). Còn lại: in một dòng ra stderr cho trap 74 lúc khởi động để người dùng biết đó là lỗi bộ nhớ của máy, không phải lỗi chương trình.
-- Trap 72 hiện không in thông báo ra stderr, còn trap 78 có. Đề xuất in thông báo cho mọi trap, nhất quán với các mã khác.
+- ~~Xác minh `mmap` khởi động có kiểm tra kết quả.~~ Đã có (mục 3). Dòng của trap 74 cũng đã nói cả hai nguyên nhân: "a region would pass its max, or the system refused memory" (`K_TRAP74`, `rux/x6/base.rux`).
+- ~~Trap 72 không in thông báo ra stderr.~~ Đã có (`K_TRAP72`): "trap 72: integer division by zero, or the least i64 divided by -1".
 - ~~Tìm cách tạo áp lực bộ nhớ thật để kiểm chứng đường 74 do OS.~~ Xong với `ulimit -v` (mục 3).
 
 **P3b. Lỗi lớp B thành giá trị**

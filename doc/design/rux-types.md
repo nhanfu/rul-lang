@@ -1,7 +1,8 @@
-# Rux value types: records, tagged unions, fixed arrays (design, status: proposal)
+# Rux value types: records, tagged unions, fixed arrays (design, status: implemented)
 
-Status: proposal. No code changes in this document. Implementation starts after the user approves the
-decisions in section 5. This is a change to the core language, so it is gated like the I/O work.
+Status (2026-12-28): implemented. Phase 1 (tagged unions, fixed arrays) is recorded in section 11 of this document; records as
+values, and the generics that came after them, in `rux-data-types-plan.md` (phases 2 and 3). Sections 1 to 10 are the text from
+before the work, so section 1 does not describe the compiler of today.
 
 ## 1. Current state (verified on develop)
 
