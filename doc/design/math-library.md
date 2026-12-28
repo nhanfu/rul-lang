@@ -129,7 +129,14 @@ State after item O1 of `chore-plan.md` (2026-12-28). The proof kernel `rux/proof
 2. DONE. `power(k)` in an `ensures`, with k a parameter, was an unknown value at the call. Now the argument of the call is put in first, as for a region index (D-P54), so a caller
    of `pow2(k)` knows `result == power(k)`; the same holds for a goal of a `requires`. A callee that assigns `k` still gives no fact. Tests: `ok_ens_spec`, `bad_ens_spec`,
    `bad_ens_spec_late`, `bad_ens_spec_old`, `bad_req_spec`; `above` in `rux/math/tests/caller.rux`.
-3. A disjunction gives a caller no fact. So a caller of `min(a, b)` knows `result <= a` and `result <= b`, and cannot prove `0 <= result` from `0 <= a` and `0 <= b`.
+3. DONE for the ensures of a call. `result == a || b < a` is not one linear fact, so the generator keeps it beside the facts (`dj_note` and `dj_try` in `rux/rx/obc_b.rux`). A goal
+   that the facts do not show is written once with the rows of the left side and once with the rows of the right side. Both together are the goal under the disjunction, the same
+   form as `ob_ens_or` and the paths of an `if` (D-P100). So from `0 <= a` and `0 <= b` a caller of `min(a, b)` proves `0 <= result`. Limits: at most 4 disjunctions for one goal
+   and 2 comparisons on each side; the callee needs one more ensures about `result`, such as `result <= a`, because the disjunction is dropped when that fact goes out of scope;
+   a goal that needs rule R9 in one of the cases, and an index under `# proof_index`, do not use it; a `||` in the function's own `requires`, in an invariant or in a guard
+   still gives no fact. In the list of assumptions that the kernel prints, the rows of a case stand as `assume ens` lines without the word "case".
+   Tests: `ok_ens_or`, `bad_ens_or`, `bad_ens_or_scope`, `bad_ens_or_old`; the generator mutants `op-orcase` (one case left out) and `op-orscope` (scope not checked) in
+   `rux/check_proof.sh`; `rux/math/tests/laws.rux`.
 4. The laws with `no` in the column Contract are not usable in a proof of a Rux program. That is the separate step of the hidden functions.
 
 ## The gate
@@ -140,6 +147,6 @@ State after item O1 of `chore-plan.md` (2026-12-28). The proof kernel `rux/proof
 |---|---|
 | table | names, parameters, `requires`, `ensures`, `spec fn power` and all Lean statements are those of the tables, with nothing more and nothing less |
 | lean | the build, each theorem against the statement written from the table, no open proof, only the axioms `propext`, `Classical.choice` and `Quot.sound` |
-| tests | 4 programs with results compared to Python; 4 programs refused, and exit code 63 without the kernel; 34 wrong bodies or contracts refused by the kernel (`mutants.txt`); 16 changes of the table, the library or the Lean file noticed by the part table (`drift.txt`) |
+| tests | 5 programs with results compared to Python; 4 programs refused, and exit code 63 without the kernel; 34 wrong bodies or contracts refused by the kernel (`mutants.txt`); 16 changes of the table, the library or the Lean file noticed by the part table (`drift.txt`) |
 
 Seen red: before the library existed (all parts), and with `min(a, b) < a` in the row `min_le_left` (all parts).
