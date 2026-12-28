@@ -42,37 +42,40 @@ on the branch `claude/zig-oracle-port`, merged into develop only on the owner's 
 | 2026-12-28 | 702 | 51 | bound structs (D-D58 to D-D70), `own` and `moves` syntax, byte arrays of generic structs: the arena runs |
 | 2026-12-28 | 745 | 8 | `opaque`, `unique`, holders, and the ownership check of rx::ow_* (`own`, `moves`, worker reach) |
 | 2026-12-28 | 750 | 3 | bound struct values as parameters, results and moves; refined types |
+| 2026-12-28 | 753 | 0 | struct names qualified by unit (`m2_Point`), generic structs inside generic structs, f64 twin region and long value copies |
 
-## Left (2026-12-28, 750 of 753 lower byte-identical)
+## Left (2026-12-28, 753 of 753 lower byte-identical)
 
-- `mod_items`: two modules that declare a struct of the same name; struct names are not qualified by unit in the
-  oracle (rux writes `m2_Point` and `m3_Point`).
-- `struct_deep_generic`: a generic struct as a field of a generic struct (kind 4, words w6/w7), plain structs with
-  f64 arrays inside a generic struct.
-- `struct_value_arrays`: f64 arrays in a bound struct (the f64 twin of the shared region) and values of more than
-  32 cells (the copy and clear loops of av_run, whose counter is named after the first generic struct).
-- Z1 `--ast`: 335 tests differ. The rux dump prints its node tables as they are (a generic struct as `fn m1_Arena()`,
-  a struct literal as nested calls, the hidden `T: void` parameter, refined types as functions); the oracle's dump
-  prints its own AST. `--tokens` is the same on all tests.
-- Z2v: since rulc runs the obligation generator (rux --oblig) and the kernel, 28 verify-refuse cases are refused
-  there and their IR passes vfy. The oracle has no obligation generator; the gate counts these apart (OBLIG).
+- Z1 compares `--tokens` only (the owner's choice on 2026-12-28): the rux `--ast` dump prints its node tables as they
+  are (a generic struct as `fn m1_Arena()`, a struct literal as nested calls, the hidden `T: void` parameter,
+  refined types as functions), the oracle prints its own AST, so 335 tests differed there by design.
+- Z2v: since rulc runs the obligation generator (rux --oblig) and the kernel, 26 verify-refuse cases are refused
+  there and their IR passes vfy. The oracle has no obligation generator; the gate counts these apart (OBLIG). Two
+  `hand:` cases are skipped (their IR is written by hand, not by either compiler).
+- `--no-check` on a refused program: rux skips the check (cfail) and goes on, sometimes with an operand that is
+  not a number. The oracle copies that, also where it looks like a rux defect, so that the gate stays exact:
+  - a refused value (a wrong `queue_put`, `io_select`, `io_cancelled` outside a worker, an index of a name that is
+    no region) is rux's literal operand 0, which rux writes as the text of token 0 of the program (`End cap`);
+  - `io_await` on a group reads the group as a future and uses it up, so the `group_await` after it writes nothing.
+- Found on the way (a valid program, not covered by any test before): a `switch` on a union region covers only the
+  tags of its arms (`lo..hi`, the scrutinee minus `lo`), as any switch in rux; the oracle had a table over all tags.
 
-## The gate on 2026-12-28 (`rux/check_rux_zig.sh`, full run)
+## The gate on 2026-12-28 (`rux/check_rux_zig.sh`, full run): `rux-zig gate: ok`
 
-- Z0 unit tests pass. Z1 `--tokens` the same on every test; `--ast` differs on 335 (see above).
-- Z2 lowering: 750 of 753 the same. Z3 proof lines: 751 of 754. Z4: 138 of 139 coverage rows (one row has only a
-  corpus file).
-- Z5a source mutants: 2882 mutants, 5764 runs; 260 differed on the first run, 122 after the fixes of the same day.
-  The rest are mostly `--no-check` runs, where rux skips a check (cfailt) that the oracle still makes, and mutants of
-  the three tests above.
-- Z5b proof-line mutants (3755 of 18315 accepted by vfy, listed in `rux/build/rux_zig_gaps.txt`):
+- Z0 unit tests pass. Z1 `--tokens` the same on all 753 tests.
+- Z2 lowering: 753 of 753 the same, and the 21 `nocheck` cases. Z2v: 24 rejected by vfy, 26 refused by the
+  obligations of rulc, 2 hand-written, 0 accepted. Z3 proof lines: 754 of 754. Z4: 138 of 139 coverage rows (one row
+  has only a corpus file).
+- Z5a source mutants: 2882 mutants, 5762 runs the same (3661 accepted, 2101 rejected by both), 0 different. Two runs
+  are known rux defects (`err_ffi_form` under `--no-check`: rux exits 71 with no message).
+- Z5b proof-line mutants (3788 of 18443 accepted by vfy, listed in `rux/build/rux_zig_gaps.txt`):
 
   | Rule | Mutation | Accepted | Reading |
   |---|---|---|---|
-  | loop_bound | hi up / hi down | 1354 / 1458 | to check whether the backend enforces the bound itself |
-  | region_decl | hi up / lo up / hi down | 781 / 78 / 68 | hi down is a candidate hole: a smaller region than the code uses |
+  | loop_bound | hi up / hi down | 1365 / 1469 | to check whether the backend enforces the bound itself |
+  | region_decl | hi up / lo up / hi down | 792 / 78 / 68 | hi down is a candidate hole: a smaller region than the code uses |
   | depth_bound | hi up / hi down | 3 / 3 | the depth is counted at run time |
-  | slice_bounds, gather_bounds | lo, hi, witness | 4 + 3 | pipelines: candidates |
+  | slice_bounds, gather_bounds | lo, hi, witness | 5 + 3 | pipelines: candidates |
   | region_index_in_bounds | hi down | 1 | a stronger claim than needed; candidate |
   | const_data_in_bounds | hi up | 1 | `data_bound`: 9 is still inside the 11 bytes, not a hole |
 
