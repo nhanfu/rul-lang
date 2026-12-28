@@ -1,6 +1,6 @@
-# rux/x6/ora.rux: live ranges of the vregs of one function and a linear scan over ten registers.
+# rux/x6/ora.rux: live ranges of the vregs of one function and their registers, ten of them.
 # r_vi: 8 words per vreg (x6/ocom), then the vreg of each global id, the loop depth changes per
-# instruction, the heads of the start buckets and the next vreg of each bucket.
+# instruction, then the lists and busy sets of scan.
 # r_bb: the block of each instruction, then the first and last instruction of each block, then per block
 # the bit sets use, def, in and out over the global vregs (the ones seen in more than one block).
 use x6.defs
@@ -293,85 +293,167 @@ fn ranges(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_lab: arena 
   return 0
 }
 
-# give registers in the order of the starts; when none is free the lightest of the live ones loses its own
-fn scan(r_globals: arena i64, r_vi: arena i64, r_act: arena i64) -> i64 {
+# the register wanted for v: V_CONST names the vreg it copies or starts from, V_USES the one that copies it
+fn hints(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
+  var v = 0
+  while v < r_globals[ocom::G_NVR] {
+    r_vi[v * 8 + ocom::V_CONST] = -1
+    r_vi[v * 8 + ocom::V_USES] = -1
+    v = v + 1
+  }
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    let op = r_ir[i * 8]
+    if op == ocom::I_MOV || op == ocom::I_BIN || op == ocom::I_CAST {
+      let d = r_ir[i * 8 + 1]
+      let a = r_ir[i * 8 + 2]
+      if r_vi[d * 8 + ocom::V_CONST] == -1 {
+        r_vi[d * 8 + ocom::V_CONST] = a
+      }
+      if op == ocom::I_MOV {
+        r_vi[a * 8 + ocom::V_USES] = d
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# the bits from..to of word w of a bit set over positions
+fn span(w: i64, from: i64, to: i64) -> i64 effects(none) {
+  var m = -1
+  if w == (from >> 6) {
+    m = m << (from & 63)
+  }
+  if w == (to >> 6) {
+    m = m & (-1 >> (63 - (to & 63)))
+  }
+  return m
+}
+
+# take register k for v when nothing that has it is live inside v's range; the sets are at `busy`, w words each
+fn take(r_vi: arena i64, busy: i64, w: i64, k: i64, v: i64) -> i64 {
+  let from = r_vi[v * 8 + ocom::V_START]
+  let to = r_vi[v * 8 + ocom::V_END]
+  let at = busy + k * w
+  var j = from >> 6
+  while j <= (to >> 6) {
+    if (r_vi[at + j] & span(j, from, to)) != 0 {
+      return 0
+    }
+    j = j + 1
+  }
+  j = from >> 6
+  while j <= (to >> 6) {
+    r_vi[at + j] = r_vi[at + j] | span(j, from, to)
+    j = j + 1
+  }
+  r_vi[v * 8 + ocom::V_REG] = k
+  return 1
+}
+
+# the register of the vreg v names, or -1
+fn wanted(r_vi: arena i64, v: i64) -> i64 {
+  if v < 0 {
+    return -1
+  }
+  return r_vi[v * 8 + ocom::V_REG]
+}
+
+# Give registers in the order of use per length: a value of one expression first, then the loop variables by how
+# often they are read. A register takes every vreg whose range does not meet those it has; the lowest free one
+# is taken, so short values share few registers and leave the others free for long ranges.
+fn scan(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
   let n = r_globals[ocom::G_NIR]
   let nv = r_globals[ocom::G_NVR]
   let ng = r_globals[ocom::G_SAVE]
+  # list heads by priority, the next vreg of each list, the list of starts, the busy sets
   let head = nv * 8 + ng + n + 2
-  let next = head + n * 2 + 2
-  need(r_vi, next + nv + 1)
+  let next = head + 64
+  let starts = next + nv + 1
+  let chain = starts + n * 2 + 2
+  let busy = chain + nv + 1
+  let w = (n * 2 + 2) / 64 + 1
+  need(r_vi, busy + NREG * w)
+  hints(r_globals, r_ir, r_vi)
   var i = 0
-  while i < n * 2 + 2 {
+  while i < 64 {
     r_vi[head + i] = -1
+    i = i + 1
+  }
+  i = 0
+  while i < n * 2 + 2 {
+    r_vi[starts + i] = -1
+    i = i + 1
+  }
+  i = 0
+  while i < NREG * w {
+    r_vi[busy + i] = 0
     i = i + 1
   }
   var v = 0
   while v < nv {
     let s = r_vi[v * 8 + ocom::V_START]
     if s < FAR {
-      r_vi[next + v] = r_vi[head + s]
-      r_vi[head + s] = v
+      r_vi[chain + v] = r_vi[starts + s]
+      r_vi[starts + s] = v
     }
     v = v + 1
   }
-  need(r_act, NREG)
-  var k = 0
-  while k < NREG {
-    r_act[k] = -1
-    k = k + 1
+  # from the last start down, so that every priority list is in the order of the starts
+  var at = n * 2 + 1
+  while 0 <= at {
+    v = r_vi[starts + at]
+    while -1 < v {
+      var score = (r_vi[v * 8 + ocom::V_WEIGHT] << 10) / (r_vi[v * 8 + ocom::V_END] - r_vi[v * 8 + ocom::V_START] + 1)
+      var bits = 0
+      while 0 < score && bits < 63 {
+        score = score >> 1
+        bits = bits + 1
+      }
+      r_vi[next + v] = r_vi[head + bits]
+      r_vi[head + bits] = v
+      v = r_vi[chain + v]
+    }
+    at = at - 1
   }
   var mask = 0
-  var at = 0
-  while at < n * 2 + 2 {
-    v = r_vi[head + at]
+  var b = 63
+  while 0 <= b {
+    v = r_vi[head + b]
     while -1 < v {
-      var free = -1
-      var light = -1
-      var least = r_vi[v * 8 + ocom::V_WEIGHT]
-      k = 0
-      while k < NREG {
-        var a = r_act[k]
-        if -1 < a {
-          if r_vi[a * 8 + ocom::V_END] < at {
-            r_act[k] = -1
-            a = -1
-          }
+      var got = 0
+      let h1 = wanted(r_vi, r_vi[v * 8 + ocom::V_CONST])
+      if -1 < h1 {
+        got = take(r_vi, busy, w, h1, v)
+      }
+      if got == 0 {
+        let h2 = wanted(r_vi, r_vi[v * 8 + ocom::V_USES])
+        if -1 < h2 {
+          got = take(r_vi, busy, w, h2, v)
         }
-        if a == -1 {
-          if free == -1 {
-            free = k
-          }
-        } else {
-          if r_vi[a * 8 + ocom::V_WEIGHT] < least {
-            least = r_vi[a * 8 + ocom::V_WEIGHT]
-            light = k
-          }
-        }
+      }
+      var k = 0
+      while k < NREG && got == 0 {
+        got = take(r_vi, busy, w, k, v)
         k = k + 1
       }
-      if free == -1 && -1 < light {
-        r_vi[r_act[light] * 8 + ocom::V_REG] = -1
-        free = light
-      }
-      if -1 < free {
-        r_act[free] = v
-        r_vi[v * 8 + ocom::V_REG] = free
-        mask = mask | (1 << free)
+      if got == 1 {
+        mask = mask | (1 << r_vi[v * 8 + ocom::V_REG])
       }
       v = r_vi[next + v]
     }
-    at = at + 1
+    b = b - 1
   }
   r_globals[ocom::G_MASK] = mask
   return 0
 }
 
-fn allocate(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_lab: arena i64, r_vi: arena i64, r_bb: arena i64, r_act: arena i64) -> i64 {
+fn allocate(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_lab: arena i64, r_vi: arena i64, r_bb: arena i64) -> i64 {
   r_globals[ocom::G_NBB] = blocks(r_globals, r_ir, r_lab, r_bb)
   r_globals[ocom::G_SAVE] = globals(r_globals, r_ir, r_use, r_vi, r_bb)
   flow(r_globals, r_ir, r_use, r_lab, r_vi, r_bb)
   ranges(r_globals, r_ir, r_use, r_lab, r_vi, r_bb)
-  scan(r_globals, r_vi, r_act)
+  scan(r_globals, r_ir, r_vi)
   return 0
 }
