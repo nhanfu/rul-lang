@@ -107,7 +107,7 @@ Hệ quả:
 - Guard `!=` (xong, D-P104): guard hoặc `requires` `d != 0` không biết dấu giờ cho sự kiện d * d >= 1; số chia và `requires x != 0` ở nơi gọi dùng nó bằng cách chứng minh từng phía (x >= 1, rồi x <= -1). Việc tách hai phía do bộ sinh nghĩa vụ làm, kernel kiểm từng phía. `!=` trong `ensures` và `invariant` cũng có nghĩa vụ và cho sự kiện này (D-P107).
 - 74 (xong, D-P105): `new(r, n)` cần min <= n <= max, `grow(r, n)` cần 0 <= n và len + n <= max, đúng như mã máy của RegionNew và RegionGrow kiểm tra. Đầu hàm entry mọi region có đúng min phần tử nên `grow` ở đầu `main` chứng minh được.
 - Đã đo ảnh hưởng (mục 6): trên 2623 file `.rux`, 42 chương trình kernel từng nhận giờ bị từ chối; tất cả là ca thử trap/refuse hoặc ca mới của `rux/tests/crash`, trừ `tests/rux/task_block_read` (worker `grow` region của nó; không phải ca bắt buộc chứng minh). Vài chỗ trong `stdlib/zig` và test được thêm guard mà code vốn ngụ ý (danh sách trong D-P105).
-- 78: yêu cầu độ sâu đệ quy có `@bound`, tương tự vòng lặp. Đây là thay đổi lớn nhất, cần kiểm tra lại với `DepthBound` và `StaticCostSummary` đã có.
+- 70 và 78 (xong, D-P109, D-P110): `@bound(N)` và `@depth(N)` phải được chứng minh, không chứng minh được là lỗi compile. Vòng lặp không có `@bound` và đệ quy không có `@depth` cần `cap DIVERGE`; chỉ chúng còn có thể gặp 78.
 - 73 (xong, D-P106, Nhân chọn cách (b) ngày 2026-12-28): `i64(x)` từ `f64` thành lỗi compile, vì bộ sinh nghĩa vụ không có sự kiện nào về số float; thông báo chỉ sang builtin mới `i64_sat(x)`, không bao giờ trap: NaN cho 0, nhỏ hơn -2^63 cho i64 nhỏ nhất, từ 2^63 trở lên cho i64 lớn nhất, còn lại cắt phần lẻ về phía 0. `i64_sat` hạ xuống các phép so sánh và `If` quanh cùng phép `Cast`, nên ISA và các backend không đổi. `--dev` vẫn giữ `i64(x)` với kiểm tra lúc chạy. 8 chương trình đổi sang `i64_sat` (danh sách trong D-P106), kết quả không đổi. Chưa chặn: `op_Cast` trong code `op_` thô.
 
 **P2. Ngân sách bộ nhớ**
@@ -136,7 +136,7 @@ Hệ quả:
 - Còn mở: `--dev` có nên từ chối `requires` không chứng minh được không. Đề xuất: không, giữ kiểm tra lúc chạy và cảnh báo như hiện nay.
 - Còn mở: bắt `SIGTERM` để dừng sạch (lớp C, mục 1.2), và ghi bền bằng `fsync`. Chưa thiết kế.
 - Cú pháp `mem <N>` (P2) là thay đổi ngôn ngữ, cần người phụ trách thiết kế đồng ý.
-- Còn mở (70, thấy ngày 2026-12-27): vòng lặp có `@bound(N)` sai vẫn build được và trap 70 lúc chạy (`while i < n @bound(3)` với `n` không biết). Chứng minh `@bound` cùng loại việc với 78 (giới hạn đệ quy), nên nên quyết cùng nhau.
+- (Đã đóng, D-P109) 70, thấy ngày 2026-12-27: vòng lặp có `@bound(N)` sai vẫn build được và trap 70 lúc chạy (`while i < n @bound(3)` với `n` không biết). Chứng minh `@bound` cùng loại việc với 78 (giới hạn đệ quy), nên nên quyết cùng nhau.
 - Chưa biết cách kiểm chứng đường OS-refusal (P3) trên máy phát triển. Có thể phải dùng máy ảo hoặc CI.
 
 ## 7. Thứ tự đề xuất

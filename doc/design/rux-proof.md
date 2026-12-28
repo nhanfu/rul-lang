@@ -2762,3 +2762,18 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   `if x == 0 { std::panic() }` gave no fact after it. It is `noreturn` now. An empty `loop` without a `break` has no way out but its bound, so it may end a
   `noreturn` function (as `sys_exit` does) and ends a path for the generator: `loop @bound(1) { }` is the stop with trap 70 that needs no capability. Any
   other loop still does not count. Tests: `rux/tests/crash/s72_panic_guard`, `rux/tests/rux/nr_loop`, `err_nr_loop_body`.
+- D-P109 (chore plan B3, D-CH1). `@bound(N)` is proved. The generator (`rux/rx/lb.rux`, `obc_c.rux`) gives the loop a count K of the completed iterations and a measure m that
+  falls. The candidates are b - a for a test a < b or a <= b (also in a `break if` or an `if` that leaves, at the top of the body, negated), and v or -v for a variable that the top of
+  the body steps. At the first way back to the test it takes the first candidate for which both goals hold, and it writes them at every way back (kind 46): m now <= m at the head - RATE,
+  and K + 1 <= N, the second with the hyp m at the head <= m on entry - RATE * K. That hyp is the invariant that the first goal keeps (at the first test K = 0 and m is its value on entry);
+  as for the other loop invariants, the generator makes the induction and the kernel checks each step. RATE is the fall of the measure when one statement alone changes it by a constant,
+  else 1. After an `if` at the end of the body the goals are written once per path (D-P100). With `iterations K <= E` the goal E <= N is enough when it holds. No kernel rule is added.
+  Not proved: a bound below a logarithm that the clause gives (`iterations k <= ilog2(n)` with `@bound(20)`, n <= 64): the measure needs N >= 64 there, and a larger N costs nothing.
+  A `then` branch that leaves no longer makes the variables it sets unknown after the `if`.
+  Programs that change: the loops of `stdlib` (182), `examples/employee` (10) and the test programs whose limit was a field or a parameter without a limit got a `requires`, a guard before the
+  loop or a counter with `std::panic()` (the same exit code 70, now written in the program). A bound below an exact number of tries is a compile error now.
+- D-P110 (chore plan B3, D-CH1). `@depth(N)` is proved (`rux/rx/dp.rux`). The functions of the circle of calls through f get one measure over their parameters: an argument or the distance of
+  two. Its limits L and H are read from the `requires` and proved at the start of each function of the circle; at each call round the circle the measure moves by one or more, always the
+  same way (kind 47); and N >= H - L + 1 + the longest chain of calls below the circle, a function with `@depth(M)` counting M. A function that calls through a table counts all its members,
+  and a function with an unbounded recursion below it is refused. Recursion without `@depth` needs `cap DIVERGE`, as a loop without `@bound` (trap 78 is left for it).
+  Tests: `rux/tests/crash/c70_*`, `s70_*`.

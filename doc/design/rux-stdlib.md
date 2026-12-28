@@ -815,7 +815,7 @@ fn lt_u8(left: u8, right: u8) -> i64
 ## zig.panic
 
 ```
-fn panic() -> i64
+fn panic() -> noreturn
 ```
 
 ## zig.priority_dequeue

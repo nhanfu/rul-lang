@@ -286,10 +286,10 @@ raw      = op_Name(args) | un_Name(..) | st_Name(..) | nd_Name("lane", "k=v", ..
 
 ## Loops, recursion and `DIVERGE`
 
-A program without `cap DIVERGE` always ends. It has two ways to say where a repetition stops, and both are checked while it runs:
+A program without `cap DIVERGE` always ends. It has two ways to say where a repetition stops. `rulc` proves both (a number that it cannot show is a compile error), and both are also checked while the program runs, which matters for `--dev` and `--allow-unverified`:
 
-- `while c @bound(N)`: the loop exits with code 70 when it passes N iterations.
-- `fn f(..) @depth(N)`, N from 1 to 4096: from the entry of `f` at most N frames, `f` included, are on the call stack; one more exits with code 70. Every call cycle needs `@depth` on one of its functions. A chain of calls outside cycles that is already deeper than N is refused at compile time (only without `DIVERGE`). `@depth` does not cover recursion through a `fntable`, which needs `DIVERGE`.
+- `while c @bound(N)`, `loop @bound(N)`: the loop goes back to its test at most N times; once more exits with code 70. The proof takes a measure from the test of the loop, from a `break if` or a leaving `if` at the top of the body, or from a variable that the body steps, and shows that it falls at each way back. So the limit of the loop needs a number: a `requires n <= N`, a guard before the loop, or a counter of the tries that the loop tests. For another measure write `iterations K <= E` with an invariant (`cost-clauses.md`).
+- `fn f(..) @depth(N)`, N from 1 to 4096: from the entry of `f` at most N frames, `f` included, are on the call stack; one more exits with code 70. The proof needs a `requires` with both limits of an argument (or of the distance of two) that moves one way at each call round the circle. Every call cycle needs `@depth` on one of its functions. A chain of calls outside cycles that is already deeper than N is refused at compile time (only without `DIVERGE`). `@depth` does not cover recursion through a `fntable`, which needs `DIVERGE`.
 
 With `cap DIVERGE` loops and recursion need no bound. The call stack still ends at 4096 frames or 1048576 frame units: exit code 78 and the line `stack limit exceeded (call depth over 4096 or frame budget over 1048576)` on stderr (a `--shared` library and the Windows target give the code without the line). Code 75 means a blocked program.
 
@@ -297,7 +297,7 @@ With `cap DIVERGE` loops and recursion need no bound. The call stack still ends 
 
 `@depth` is checked by the x64 backend and by the interpreter `tier0`. The aarch64 and wasm backends do not count calls, so they refuse a program with `@depth` and name it.
 
-The proof of memory safety covers `loop`, `switch`, `break` and `continue` (`rux-proof.md`, section 51). For a loop without `@bound` it says nothing about the end of the loop; the accesses of every iteration are still proved.
+The proof of memory safety covers `loop`, `switch`, `break` and `continue` (`rux-proof.md`, section 51). For a loop without `@bound` it says nothing about the end of the loop (cap `DIVERGE` tells so); the accesses of every iteration are still proved.
 
 ## Proof forms added in the last round
 
