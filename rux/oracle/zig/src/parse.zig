@@ -34,6 +34,10 @@ pub const Parser = struct {
     enums: std.StringHashMapUnmanaged(void) = .empty,
     /// the enums with payloads (tagged unions): a region can hold them
     unions: std.StringHashMapUnmanaged(void) = .empty,
+    /// the refined types declared above: base type and condition (`self` the value)
+    refined: std.StringHashMapUnmanaged(Refined) = .empty,
+    /// the check that follows `let x: NAME = e` (td_let)
+    td_pending: ?ast.Stmt = null,
 
     fn cur(self: *Parser) Token {
         return self.toks[self.p];
@@ -239,6 +243,30 @@ pub const Parser = struct {
         if (std.mem.eql(u8, name, "slot")) return self.fail(at, "`@slot(N)` is not Rux: locals get their slots in order");
     }
 
+    const Refined = struct { ty: ast.Ty, cond: *ast.Expr };
+
+    /// a copy of the condition e of a refined type with `self` replaced by the name to (td_copy)
+    fn tdCopy(self: *Parser, e: *const ast.Expr, to: []const u8) Error!*ast.Expr {
+        const n = try self.alloc.create(ast.Expr);
+        n.* = e.*;
+        switch (e.data) {
+            .name => |s| if (std.mem.eql(u8, s, "self")) {
+                n.data = .{ .name = to };
+            },
+            .unary => |u| n.data = .{ .unary = .{ .op = u.op, .a = try self.tdCopy(u.a, to) } },
+            .binary => |b| n.data = .{ .binary = .{ .op = b.op, .a = try self.tdCopy(b.a, to), .b = try self.tdCopy(b.b, to) } },
+            else => {},
+        }
+        return n;
+    }
+
+    fn tdFind(self: *Parser) ?Refined {
+        if (self.cur().kind != .ident) return null;
+        const r = self.refined.get(self.curText()) orelse return null;
+        self.p += 1;
+        return r;
+    }
+
     fn parseItem(self: *Parser) Error!ast.Item {
         {
             const kw0 = self.curText();
@@ -277,6 +305,18 @@ pub const Parser = struct {
             const name = try self.expectName();
             _ = try self.expect(.assign, "expected `=`");
             return .{ .pos = p, .data = .{ .const_ = .{ .name = name, .value = try self.parseExpr() } } };
+        }
+        if (std.mem.eql(u8, kw, "type") and self.peekKind(1) == .ident) {
+            self.p += 1;
+            const nt = self.cur();
+            const name = try self.expectName();
+            if (self.refined.contains(name)) return self.fail(nt, "this refined type is declared twice");
+            _ = try self.expect(.assign, "a refined type is written `type NAME = T where E`");
+            const ty = try self.parseTy();
+            if (!self.eatKw("where")) return self.failHere("expected `where` and the condition of the refined type");
+            const c = try self.parseContract();
+            try self.refined.put(self.alloc, name, .{ .ty = ty, .cond = c });
+            return .{ .pos = p, .data = .{ .type_ = name } };
         }
         if (std.mem.eql(u8, kw, "record") and self.peekKind(1) == .ident) return self.failTok(t, "`record` is not a word of Rux any more, write `struct NAME { .. }`:");
         if (std.mem.eql(u8, kw, "struct") and self.peekKind(1) == .ident and (self.peekKind(2) == .lbrace or self.peekKind(2) == .lt)) return self.parseStruct(p, 0);
@@ -856,6 +896,8 @@ pub const Parser = struct {
         defer self.cur_tparam = saved_tp;
         _ = try self.expect(.lparen, "expected `(`");
         var params: std.ArrayList(ast.Param) = .empty;
+        var td_reqs: std.ArrayList(*ast.Expr) = .empty;
+        var td_ens: ?*ast.Expr = null;
         while (self.cur().kind != .rparen) {
             const own = self.isKw("own") and self.peekKind(1) == .ident and self.peekKind(2) == .colon;
             if (own) self.p += 1;
@@ -868,6 +910,12 @@ pub const Parser = struct {
                 continue;
             }
             if (own) return self.failD(pp, "`own` stands before a parameter whose type is a struct with a type argument:", pn);
+            if (self.tdFind()) |r| {
+                try td_reqs.append(self.alloc, try self.tdCopy(r.cond, pn));
+                try params.append(self.alloc, .{ .name = pn, .ty = r.ty, .pos = pp });
+                if (!self.eat(.comma)) break;
+                continue;
+            }
             if (self.tryRec()) |rn| {
                 try params.append(self.alloc, .{ .name = pn, .ty = .i64, .pos = pp, .rec = rn });
                 if (!self.eat(.comma)) break;
@@ -902,6 +950,9 @@ pub const Parser = struct {
                 self.p += 1;
                 sr = true;
                 ret = .i64;
+            } else if (self.tdFind()) |r| {
+                ret = r.ty;
+                td_ens = try self.tdCopy(r.cond, "result");
             } else {
                 const rt = self.cur();
                 ret = try self.parseTy();
@@ -913,6 +964,8 @@ pub const Parser = struct {
         var effects_none = false;
         var reqs: std.ArrayList(*ast.Expr) = .empty;
         var ens: std.ArrayList(*ast.Expr) = .empty;
+        try reqs.appendSlice(self.alloc, td_reqs.items);
+        if (td_ens) |x| try ens.append(self.alloc, x);
         var moves: std.ArrayList(ast.Moves) = .empty;
         while (self.isKw("requires") or self.isKw("ensures") or (self.isKw("moves") and self.peekKind(1) == .ident)) {
             if (self.isKw("moves")) {
@@ -1001,6 +1054,10 @@ pub const Parser = struct {
             }
             if (t.kind == .eof) return self.fail(t, "unexpected end of file, `}` missing");
             try list.append(self.alloc, try self.parseStmt());
+            if (self.td_pending) |w| {
+                try list.append(self.alloc, w);
+                self.td_pending = null;
+            }
         }
     }
 
@@ -1017,10 +1074,24 @@ pub const Parser = struct {
                 var ty: ?ast.Ty = null;
                 var rec: ?[]const u8 = null;
                 var rpos = np;
+                var td: ?Refined = null;
                 if (self.eat(.colon)) {
                     rpos = self.pos();
                     rec = self.tryRec();
-                    if (rec == null) ty = try self.parseTy();
+                    if (rec == null) {
+                        td = self.tdFind();
+                        ty = if (td) |r| r.ty else try self.parseTy();
+                    }
+                }
+                if (td) |r| {
+                    // td_let: `while 1 == 0 @bound(1) invariant E[x] {}` follows the let
+                    const one = try self.alloc.create(ast.Expr);
+                    one.* = .{ .pos = np, .data = .{ .int = "1" } };
+                    const zero = try self.alloc.create(ast.Expr);
+                    zero.* = .{ .pos = np, .data = .{ .int = "0" } };
+                    const c = try self.alloc.create(ast.Expr);
+                    c.* = .{ .pos = np, .data = .{ .binary = .{ .op = "==", .a = one, .b = zero } } };
+                    self.td_pending = .{ .pos = np, .data = .{ .while_ = .{ .cond = c, .bound = 1, .bound_pos = np, .label = null, .body = &.{}, .inv = try self.tdCopy(r.cond, name) } } };
                 }
                 _ = try self.expect(.assign, "expected `=`");
                 return .{ .pos = p, .data = .{ .let = .{ .name = name, .init = try self.parseInit(), .name_pos = np, .ty = ty, .rec = rec, .rec_pos = rpos } } };

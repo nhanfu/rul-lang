@@ -694,6 +694,7 @@ pub const Lower = struct {
                     try self.externs.append(self.alloc, .{ .name = x.name, .idx = self.externs.items.len, .lib = x.lib, .params = x.params, .ret = x.ret, .worker_safe = x.worker_safe });
                 },
                 .use_ => {},
+                .type_ => {},
                 .part_ => return self.failD(it.pos, "only a module has parts, a program or a package has none:", "part"),
                 .struct_ => |st| {
                     if (st.tparam != null) {
@@ -1483,6 +1484,7 @@ pub const Lower = struct {
                 try self.checkOwned(e.pos, r.name);
                 return r;
             }
+            if (self.poolRef(e.data.name) != null) return self.failD(e.pos, "a value of a type parameter is i64 or u8:", origName(e.data.name));
         }
         return self.fail(e.pos, "expected a region name in");
     }

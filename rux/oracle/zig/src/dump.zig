@@ -131,7 +131,7 @@ pub fn dump(w: *W, file: ast.File) W.Error!void {
     for (file.items) |it| {
         switch (it.data) {
             .module => |m| try w.print("module {s}\n", .{m}),
-            .use_, .part_ => {},
+            .use_, .part_, .type_ => {},
             .cap => |c| {
                 try w.writeAll("cap ");
                 for (c.names, 0..) |n, i| {
