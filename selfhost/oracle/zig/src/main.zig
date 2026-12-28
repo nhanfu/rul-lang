@@ -1,0 +1,91 @@
+const std = @import("std");
+const Io = std.Io;
+const lex = @import("lex.zig");
+const parse = @import("parse.zig");
+const dump = @import("dump.zig");
+const lower = @import("lower.zig");
+const ast = @import("ast.zig");
+
+pub const src_cap: usize = 64 * 1024 * 1024;
+
+fn readAll(alloc: std.mem.Allocator, io: Io) ![]u8 {
+    var buf: [65536]u8 = undefined;
+    var rd: Io.File.Reader = .init(.stdin(), io, &buf);
+    var list: std.ArrayList(u8) = .empty;
+    var chunk: [65536]u8 = undefined;
+    while (true) {
+        const n = try rd.interface.readSliceShort(&chunk);
+        if (n == 0) break;
+        if (list.items.len + n > src_cap) return error.TooLarge;
+        try list.appendSlice(alloc, chunk[0..n]);
+    }
+    return list.items;
+}
+
+fn report(io: Io, name: []const u8, d: lex.Diag) void {
+    _ = io;
+    if (d.detail.len > 0) {
+        std.debug.print("{s}:{d}:{d}: {s} `{s}`\n", .{ name, d.line, d.col, d.msg, d.detail });
+    } else {
+        std.debug.print("{s}:{d}:{d}: {s}\n", .{ name, d.line, d.col, d.msg });
+    }
+}
+
+pub fn main(init: std.process.Init) !u8 {
+    const io = init.io;
+    const alloc = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(alloc);
+    if (args.len < 2) {
+        std.debug.print("usage: rux-zig NAME [--tokens|--ast|--no-check|--target=any] < x.rux\n", .{});
+        return 1;
+    }
+    const name = args[1];
+    var mode: enum { lower, tokens, ast } = .lower;
+    var opts: lower.Options = .{};
+    for (args[2..]) |a| {
+        if (std.mem.eql(u8, a, "--tokens")) mode = .tokens else if (std.mem.eql(u8, a, "--ast")) mode = .ast else if (std.mem.eql(u8, a, "--no-check")) opts.check = false else if (std.mem.eql(u8, a, "--target=any")) opts.target_any = true;
+    }
+    const src = readAll(alloc, io) catch {
+        std.debug.print("{s}:1:1: program too large\n", .{name});
+        return 1;
+    };
+    var d: lex.Diag = .{};
+    const toks = lex.lex(alloc, src, &d) catch |e| switch (e) {
+        error.Syntax => {
+            report(io, name, d);
+            return 1;
+        },
+        else => return e,
+    };
+    var out_buf: [65536]u8 = undefined;
+    var w: Io.File.Writer = .init(.stdout(), io, &out_buf);
+    if (mode == .tokens) {
+        try lex.dump(&w.interface, src, toks);
+        try w.interface.flush();
+        return 0;
+    }
+    const file = parse.parse(alloc, src, toks, &d) catch |e| switch (e) {
+        error.Syntax => {
+            report(io, name, d);
+            return 1;
+        },
+        else => return e,
+    };
+    if (mode == .ast) {
+        try dump.dump(&w.interface, file);
+        try w.interface.flush();
+        return 0;
+    }
+    var warn: ?ast.Pos = null;
+    const out = lower.lower(alloc, file, name, opts, &d, &warn) catch |e| switch (e) {
+        error.Syntax => {
+            report(io, name, d);
+            return 1;
+        },
+        else => return e,
+    };
+    if (warn) |wp| std.debug.print("{s}:{d}:{d}: warning: the declared `cap` is wider than the program needs; `cap auto` computes the minimum\n", .{ name, wp.line, wp.col });
+    try w.interface.writeAll(out);
+    try w.interface.flush();
+    return 0;
+}

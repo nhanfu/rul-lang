@@ -1,0 +1,770 @@
+const std = @import("std");
+const lex = @import("lex.zig");
+const ast = @import("ast.zig");
+const Kind = lex.Kind;
+const Token = lex.Token;
+const Diag = lex.Diag;
+const Pos = ast.Pos;
+
+pub const Error = error{ Syntax, OutOfMemory };
+
+fn isLabel(src: []const u8, t: Token) bool {
+    return t.kind == .ident and src[t.start] == '\'';
+}
+
+pub const Parser = struct {
+    alloc: std.mem.Allocator,
+    src: []const u8,
+    toks: []const Token,
+    p: usize = 0,
+    diag: *Diag,
+    no_idx_bound: bool = false,
+    enums: std.StringHashMapUnmanaged(void) = .empty,
+
+    fn cur(self: *Parser) Token {
+        return self.toks[self.p];
+    }
+
+    fn peekKind(self: *Parser, n: usize) Kind {
+        const i = @min(self.p + n, self.toks.len - 1);
+        return self.toks[i].kind;
+    }
+
+    fn text(self: *Parser, t: Token) []const u8 {
+        return self.src[t.start..t.end];
+    }
+
+    fn curText(self: *Parser) []const u8 {
+        return self.text(self.cur());
+    }
+
+    fn pos(self: *Parser) Pos {
+        const t = self.cur();
+        return .{ .line = t.line, .col = t.col };
+    }
+
+    fn fail(self: *Parser, t: Token, msg: []const u8) Error {
+        self.diag.* = .{ .line = t.line, .col = t.col, .msg = msg };
+        return error.Syntax;
+    }
+
+    fn failHere(self: *Parser, msg: []const u8) Error {
+        return self.fail(self.cur(), msg);
+    }
+
+    fn failFound(self: *Parser, msg: []const u8) Error {
+        const t = self.cur();
+        self.diag.* = .{ .line = t.line, .col = t.col, .msg = msg, .detail = self.text(t) };
+        return error.Syntax;
+    }
+
+    fn isKw(self: *Parser, kw: []const u8) bool {
+        const t = self.cur();
+        return t.kind == .ident and std.mem.eql(u8, self.text(t), kw);
+    }
+
+    fn isKwAt(self: *Parser, n: usize, kw: []const u8) bool {
+        const i = @min(self.p + n, self.toks.len - 1);
+        const t = self.toks[i];
+        return t.kind == .ident and std.mem.eql(u8, self.text(t), kw);
+    }
+
+    fn eatKw(self: *Parser, kw: []const u8) bool {
+        if (self.isKw(kw)) {
+            self.p += 1;
+            return true;
+        }
+        return false;
+    }
+
+    fn eat(self: *Parser, k: Kind) bool {
+        if (self.cur().kind == k) {
+            self.p += 1;
+            return true;
+        }
+        return false;
+    }
+
+    fn expect(self: *Parser, k: Kind, msg: []const u8) Error!Token {
+        const t = self.cur();
+        if (t.kind != k) return self.fail(t, msg);
+        self.p += 1;
+        return t;
+    }
+
+    fn expectName(self: *Parser) Error![]const u8 {
+        const t = try self.expect(.ident, "expected a name");
+        return self.text(t);
+    }
+
+    fn parseInt(self: *Parser, t: Token) Error!u64 {
+        const s = self.text(t);
+        if (s.len > 2 and (s[1] == 'x' or s[1] == 'X')) return std.fmt.parseInt(u64, s[2..], 16) catch self.fail(t, "expected a number");
+        return std.fmt.parseInt(u64, s, 10) catch self.fail(t, "expected a number");
+    }
+
+    pub fn parseFile(self: *Parser) Error!ast.File {
+        var items: std.ArrayList(ast.Item) = .empty;
+        var first: []const u8 = "";
+        for (self.toks) |t| {
+            if (t.kind == .ident) {
+                first = self.text(t);
+                break;
+            }
+        }
+        while (self.cur().kind != .eof) {
+            try items.append(self.alloc, try self.parseItem());
+        }
+        return .{ .items = items.items, .first_name = first };
+    }
+
+    fn parseTy(self: *Parser) Error!ast.Ty {
+        const t = try self.expect(.ident, "expected a type");
+        const s = self.text(t);
+        if (std.mem.eql(u8, s, "i64")) return .i64;
+        if (std.mem.eql(u8, s, "u8")) return .u8;
+        if (std.mem.eql(u8, s, "f64")) return .f64;
+        if (std.mem.eql(u8, s, "bool")) return .bool;
+        return self.fail(t, "unknown type");
+    }
+
+    fn numOrConst(self: *Parser) Error!*ast.Expr {
+        const t = self.cur();
+        if (t.kind == .int or t.kind == .ident) {
+            self.p += 1;
+            return self.mk(.{ .line = t.line, .col = t.col }, if (t.kind == .int) .{ .int = self.text(t) } else .{ .name = self.text(t) });
+        }
+        return self.fail(t, "expected a number or a constant name");
+    }
+
+    fn mk(self: *Parser, p: Pos, d: ast.Expr.Data) Error!*ast.Expr {
+        const e = try self.alloc.create(ast.Expr);
+        e.* = .{ .pos = p, .data = d };
+        return e;
+    }
+
+    fn parseAttrs(self: *Parser) Error![]ast.Attr {
+        var list: std.ArrayList(ast.Attr) = .empty;
+        while (self.cur().kind == .at) {
+            const at = self.cur();
+            self.p += 1;
+            const nm = try self.expect(.ident, "expected a name");
+            const name = self.text(nm);
+            try self.leakAttr(name, nm);
+            var args: std.ArrayList([]const u8) = .empty;
+            if (self.eat(.lparen)) {
+                while (self.cur().kind != .rparen) {
+                    const t = self.cur();
+                    if (t.kind == .eof) return self.fail(t, "unterminated attribute");
+                    if (t.kind != .comma) try args.append(self.alloc, self.text(t));
+                    self.p += 1;
+                }
+                self.p += 1;
+            }
+            try list.append(self.alloc, .{ .name = name, .args = args.items, .pos = .{ .line = at.line, .col = at.col } });
+        }
+        return list.items;
+    }
+
+    fn leakAttr(self: *Parser, name: []const u8, at: Token) Error!void {
+        if (std.mem.eql(u8, name, "hdr") or std.mem.eql(u8, name, "label") or std.mem.eql(u8, name, "raw"))
+            return self.fail(at, "the `@hdr`, `@label` and `@raw` function headers are not Rux");
+        if (std.mem.eql(u8, name, "id")) return self.fail(at, "`@id(N)` is not Rux: functions are numbered in order");
+        if (std.mem.eql(u8, name, "slot")) return self.fail(at, "`@slot(N)` is not Rux: locals get their slots in order");
+    }
+
+    fn parseItem(self: *Parser) Error!ast.Item {
+        const t = self.cur();
+        const p: Pos = .{ .line = t.line, .col = t.col };
+        if (t.kind != .ident) return self.fail(t, "expected a declaration: module, cap, const, region or fn");
+        const kw = self.text(t);
+        if (std.mem.eql(u8, kw, "declare")) return self.fail(t, "`declare` is not Rux: a function is declared by its definition");
+        if (std.mem.eql(u8, kw, "asm")) return self.fail(t, "`asm { }` blocks are not Rux: write the function in Rux");
+        if (std.mem.eql(u8, kw, "module")) {
+            self.p += 1;
+            return .{ .pos = p, .data = .{ .module = try self.expectName() } };
+        }
+        if (std.mem.eql(u8, kw, "cap")) {
+            self.p += 1;
+            var names: std.ArrayList([]const u8) = .empty;
+            const c = self.cur();
+            if (c.kind == .int) {
+                self.p += 1;
+                try names.append(self.alloc, self.text(c));
+            } else {
+                try names.append(self.alloc, try self.expectNameFor("expected a capability name"));
+                while (self.eat(.pipe)) try names.append(self.alloc, try self.expectNameFor("expected a capability name"));
+            }
+            return .{ .pos = p, .data = .{ .cap = .{ .text = self.src[c.start..self.toks[self.p - 1].end], .names = names.items } } };
+        }
+        if (std.mem.eql(u8, kw, "default")) {
+            self.p += 1;
+            return .{ .pos = p, .data = .{ .default = try self.parseAttrs() } };
+        }
+        if (std.mem.eql(u8, kw, "const")) {
+            self.p += 1;
+            const name = try self.expectName();
+            _ = try self.expect(.assign, "expected `=`");
+            return .{ .pos = p, .data = .{ .const_ = .{ .name = name, .value = try self.parseExpr() } } };
+        }
+        if (std.mem.eql(u8, kw, "record")) {
+            self.p += 1;
+            const name = try self.expectName();
+            _ = try self.expect(.lbrace, "expected `{`");
+            var fields: std.ArrayList(ast.Param) = .empty;
+            while (self.cur().kind != .rbrace) {
+                const fp = self.pos();
+                const fname = try self.expectName();
+                _ = try self.expect(.colon, "expected `:`");
+                const ty = try self.parseTy();
+                try fields.append(self.alloc, .{ .name = fname, .ty = ty, .pos = fp });
+                _ = self.eat(.comma);
+            }
+            self.p += 1;
+            return .{ .pos = p, .data = .{ .record = .{ .name = name, .fields = fields.items } } };
+        }
+        if (std.mem.eql(u8, kw, "enum")) {
+            self.p += 1;
+            const name = try self.expectName();
+            try self.enums.put(self.alloc, name, {});
+            _ = try self.expect(.lbrace, "expected `{`");
+            var members: std.ArrayList([]const u8) = .empty;
+            while (self.cur().kind != .rbrace) {
+                try members.append(self.alloc, try self.expectName());
+                _ = self.eat(.comma);
+            }
+            self.p += 1;
+            return .{ .pos = p, .data = .{ .enum_ = .{ .name = name, .members = members.items } } };
+        }
+        if (std.mem.eql(u8, kw, "data")) {
+            self.p += 1;
+            const name = try self.expectName();
+            const open_tok = try self.expect(.lbrace, "expected `{`");
+            var entries: std.ArrayList(ast.DataEntry) = .empty;
+            while (self.cur().kind != .rbrace) {
+                const en = try self.expectName();
+                _ = try self.expect(.assign, "expected `=`");
+                var hex = false;
+                if (self.eatKw("hex")) hex = true;
+                const s = try self.expect(.string, "expected a string");
+                try entries.append(self.alloc, .{ .name = en, .text = self.text(s), .hex = hex });
+                _ = self.eat(.comma);
+            }
+            const close_tok = self.cur();
+            self.p += 1;
+            return .{ .pos = p, .data = .{ .data = .{ .name = name, .entries = entries.items, .raw = self.src[open_tok.start..close_tok.end] } } };
+        }
+        var exported = false;
+        var imported = false;
+        if (std.mem.eql(u8, kw, "export") or std.mem.eql(u8, kw, "import")) {
+            exported = std.mem.eql(u8, kw, "export");
+            imported = !exported;
+            self.p += 1;
+            if (!(self.isKw("fn") or self.isKw("region") or self.isKw("chan"))) {
+                if (imported) return self.fail(self.cur(), "expected `fn` after `import`");
+                self.p -= 1;
+                return self.failFound("expected a declaration: module, cap, const, region or fn; found");
+            }
+        }
+        if (self.isKw("region")) {
+            self.p += 1;
+            const name = try self.expectName();
+            _ = try self.expect(.colon, "expected `:`");
+            const ty = try self.parseTy();
+            if (!self.eatKw("slot")) return self.failHere("expected `slot`");
+            const slot = try self.numOrConst();
+            var lo: *ast.Expr = undefined;
+            var hi: *ast.Expr = undefined;
+            if (self.eatKw("len")) {
+                lo = try self.numOrConst();
+                hi = lo;
+            } else if (self.eatKw("min")) {
+                lo = try self.numOrConst();
+                if (!self.eatKw("max")) return self.failHere("expected `max`");
+                hi = try self.numOrConst();
+            } else return self.failHere("expected `len` or `min`");
+            var io: ast.RegionIo = .plain;
+            if (self.eatKw("input")) io = .input else if (self.eatKw("output")) io = .output;
+            return .{ .pos = p, .data = .{ .region = .{ .name = name, .ty = ty, .slot = slot, .lo = lo, .hi = hi, .io = io, .exported = exported, .imported = imported } } };
+        }
+        if (self.isKw("chan")) {
+            self.p += 1;
+            const name = try self.expectName();
+            _ = try self.expect(.colon, "expected `:`");
+            var slot: ?*ast.Expr = null;
+            if (self.eatKw("slot")) slot = try self.numOrConst();
+            if (!self.eatKw("cap")) return self.failHere("expected `cap`");
+            const cap = try self.numOrConst();
+            if (!self.eatKw("kind")) return self.failHere("expected `kind`");
+            var rty: ?ast.Ty = null;
+            var rmax: ?*ast.Expr = null;
+            if (self.eatKw("region")) {
+                rty = try self.parseTy();
+                if (!self.eatKw("max")) return self.failHere("expected `max`");
+                rmax = try self.numOrConst();
+            } else if (!self.eatKw("i64")) return self.failHere("a channel carries i64 or `region T max N`");
+            return .{ .pos = p, .data = .{ .chan = .{ .name = name, .slot = slot, .cap = cap, .region_ty = rty, .region_max = rmax, .exported = exported, .imported = imported } } };
+        }
+        if (std.mem.eql(u8, kw, "arena")) {
+            self.p += 1;
+            const name = try self.expectName();
+            _ = try self.expect(.colon, "expected `:`");
+            if (!self.eatKw("len")) return self.failHere("expected `len`");
+            const len = try self.numOrConst();
+            var mut = false;
+            var al: ?*ast.Expr = null;
+            var ver: ?*ast.Expr = null;
+            while (true) {
+                if (self.eatKw("mut")) mut = true else if (self.eatKw("align")) al = try self.numOrConst() else if (self.eatKw("ver")) ver = try self.numOrConst() else break;
+            }
+            return .{ .pos = p, .data = .{ .arena = .{ .name = name, .len = len, .mut = mut, .align_ = al, .ver = ver } } };
+        }
+        if (std.mem.eql(u8, kw, "extern")) {
+            self.p += 1;
+            const lib = try self.expect(.string, "expected the library name in quotes after `extern`");
+            if (!self.eatKw("fn")) return self.failHere("expected `fn` after the library name");
+            const name_pos = self.pos();
+            const name = try self.expectName();
+            _ = try self.expect(.lparen, "expected `(`");
+            var params: std.ArrayList([]const u8) = .empty;
+            while (self.cur().kind != .rparen) {
+                const t2 = self.cur();
+                const s = self.text(t2);
+                if (t2.kind != .ident or !(std.mem.eql(u8, s, "ro") or std.mem.eql(u8, s, "mut") or std.mem.eql(u8, s, "nul") or std.mem.eql(u8, s, "i64") or std.mem.eql(u8, s, "f64")))
+                    return self.fail(t2, "expected ro, mut, nul, i64 or f64");
+                self.p += 1;
+                try params.append(self.alloc, s);
+                if (!self.eat(.comma)) break;
+            }
+            _ = try self.expect(.rparen, "expected `)`");
+            var ret: ast.Ty = .void;
+            if (self.eat(.arrow)) {
+                if (self.eatKw("void")) ret = .void else ret = try self.parseTy();
+            }
+            const ws = self.eatKw("worker_safe");
+            const lt = self.text(lib);
+            return .{ .pos = p, .data = .{ .extern_ = .{ .name_pos = name_pos, .lib = lt[1 .. lt.len - 1], .name = name, .params = params.items, .ret = ret, .worker_safe = ws } } };
+        }
+        if (std.mem.eql(u8, kw, "fntable")) {
+            self.p += 1;
+            const name = try self.expectName();
+            _ = try self.expect(.assign, "expected `=`");
+            _ = try self.expect(.lbracket, "expected `[`");
+            var members: std.ArrayList([]const u8) = .empty;
+            var mpos: std.ArrayList(Pos) = .empty;
+            while (self.cur().kind != .rbracket) {
+                try mpos.append(self.alloc, self.pos());
+                try members.append(self.alloc, try self.expectName());
+                if (!self.eat(.comma)) break;
+            }
+            _ = try self.expect(.rbracket, "expected `]`");
+            return .{ .pos = p, .data = .{ .fntable = .{ .name = name, .members = members.items, .member_pos = mpos.items } } };
+        }
+        var kind: ast.FnKind = .plain;
+        if (self.isKw("worker")) {
+            kind = .worker;
+            self.p += 1;
+            if (!self.isKw("fn")) return self.failHere("expected `fn` after `worker`");
+        } else if (self.isKw("kernel")) {
+            kind = .kernel;
+            self.p += 1;
+            if (!self.isKw("fn")) return self.failHere("expected `fn` after `kernel`");
+        } else if (self.isKw("pipeline")) {
+            kind = .pipeline;
+            self.p += 1;
+            if (!self.isKw("fn")) return self.failHere("expected `fn` after `pipeline`");
+        } else if (self.isKw("entry")) {
+            kind = .entry;
+            self.p += 1;
+            if (!self.isKw("fn")) return self.failHere("expected `fn`");
+        }
+        if (self.isKw("fn")) {
+            self.p += 1;
+            return .{ .pos = p, .data = .{ .fn_ = try self.parseFn(p, kind, exported, imported) } };
+        }
+        if (imported or exported) return self.failFound("expected a declaration: module, cap, const, region or fn; found");
+        return self.failFound("expected a declaration: module, cap, const, region or fn; found");
+    }
+
+    fn expectNameFor(self: *Parser, msg: []const u8) Error![]const u8 {
+        const t = try self.expect(.ident, msg);
+        return self.text(t);
+    }
+
+    fn parseFn(self: *Parser, p: Pos, kind: ast.FnKind, exported: bool, imported: bool) Error!ast.Fn {
+        const np = self.pos();
+        const name = try self.expectName();
+        _ = try self.expect(.lparen, "expected `(`");
+        var params: std.ArrayList(ast.Param) = .empty;
+        while (self.cur().kind != .rparen) {
+            const pp = self.pos();
+            const pn = try self.expectName();
+            _ = try self.expect(.colon, "expected `:`");
+            const ty = try self.parseTy();
+            try params.append(self.alloc, .{ .name = pn, .ty = ty, .pos = pp });
+            if (!self.eat(.comma)) break;
+        }
+        _ = try self.expect(.rparen, "expected `)`");
+        var ret: ast.Ty = .void;
+        if (self.eat(.arrow)) ret = try self.parseTy();
+        var effects: ?[]ast.Effect = null;
+        var effects_none = false;
+        if (self.isKw("effects")) {
+            self.p += 1;
+            _ = try self.expect(.lparen, "expected `(`");
+            var list: std.ArrayList(ast.Effect) = .empty;
+            if (self.eatKw("none")) {
+                effects_none = true;
+            } else {
+                while (true) {
+                    const kw = self.curText();
+                    if (!(self.eatKw("slot") or self.eatKw("slots"))) return self.failHere("expected `slot`");
+                    var slots: std.ArrayList(u8) = .empty;
+                    while (self.cur().kind == .int) {
+                        if (slots.items.len > 0) try slots.append(self.alloc, ',');
+                        try slots.appendSlice(self.alloc, self.curText());
+                        self.p += 1;
+                        if (!self.eat(.comma)) break;
+                    }
+                    const pre = try self.expectName();
+                    _ = try self.expect(.arrow, "expected `->`");
+                    const post = try self.expectName();
+                    try list.append(self.alloc, .{ .kw = kw, .slots = slots.items, .pre = pre, .post = post });
+                    if (!self.eat(.comma)) break;
+                }
+                effects = list.items;
+            }
+            _ = try self.expect(.rparen, "expected `)`");
+        }
+        const attrs = try self.parseAttrs();
+        var body: []ast.Stmt = &.{};
+        var end_pos = self.pos();
+        if (!imported) {
+            const r = try self.parseBlock();
+            body = r.stmts;
+            end_pos = r.end;
+        }
+        return .{ .pos = p, .name = name, .name_pos = np, .kind = kind, .exported = exported, .imported = imported, .params = params.items, .ret = ret, .effects = effects, .effects_none = effects_none, .attrs = attrs, .body = body, .end_pos = end_pos };
+    }
+
+    const Block = struct { stmts: []ast.Stmt, end: Pos };
+
+    fn parseBlock(self: *Parser) Error!Block {
+        _ = try self.expect(.lbrace, "expected `{`");
+        var list: std.ArrayList(ast.Stmt) = .empty;
+        while (true) {
+            while (self.eat(.semi)) {}
+            const t = self.cur();
+            if (t.kind == .rbrace) {
+                self.p += 1;
+                return .{ .stmts = list.items, .end = .{ .line = t.line, .col = t.col } };
+            }
+            if (t.kind == .eof) return self.fail(t, "unexpected end of file, `}` missing");
+            try list.append(self.alloc, try self.parseStmt());
+        }
+    }
+
+    fn parseStmt(self: *Parser) Error!ast.Stmt {
+        const t = self.cur();
+        const p: Pos = .{ .line = t.line, .col = t.col };
+        if (t.kind == .ident) {
+            const kw = self.text(t);
+            if (std.mem.eql(u8, kw, "asm") and self.peekKind(1) == .lbrace) return self.fail(t, "`asm { }` blocks are not Rux: write the function in Rux");
+            if (std.mem.eql(u8, kw, "let")) {
+                self.p += 1;
+                const np = self.pos();
+                const name = try self.expectName();
+                _ = try self.expect(.assign, "expected `=`");
+                return .{ .pos = p, .data = .{ .let = .{ .name = name, .init = try self.parseExpr(), .name_pos = np } } };
+            }
+            if (std.mem.eql(u8, kw, "var")) {
+                self.p += 1;
+                const np = self.pos();
+                const name = try self.expectName();
+                if (self.cur().kind == .at) _ = try self.parseAttrs();
+                var init: ?*ast.Expr = null;
+                if (self.eat(.assign)) init = try self.parseExpr();
+                return .{ .pos = p, .data = .{ .var_ = .{ .name = name, .init = init, .name_pos = np } } };
+            }
+            if (std.mem.eql(u8, kw, "if")) return self.parseIf();
+            if (std.mem.eql(u8, kw, "while")) return self.parseLoop(null);
+            if (std.mem.eql(u8, kw, "loop")) return self.parseLoop(null);
+            if (isLabel(self.src, t) and self.peekKind(1) == .colon) {
+                const label = kw;
+                self.p += 2;
+                if (!(self.isKw("while") or self.isKw("loop"))) return self.failHere("a label must be followed by `while` or `loop`");
+                return self.parseLoop(label);
+            }
+            if (std.mem.eql(u8, kw, "break") or std.mem.eql(u8, kw, "continue")) {
+                self.p += 1;
+                var label: ?[]const u8 = null;
+                var lp = p;
+                if (self.cur().kind == .ident and isLabel(self.src, self.cur())) {
+                    label = self.curText();
+                    lp = self.pos();
+                    self.p += 1;
+                }
+                var cond: ?*ast.Expr = null;
+                if (self.isKw("if")) {
+                    self.p += 1;
+                    cond = try self.parseExpr();
+                }
+                if (std.mem.eql(u8, kw, "break")) return .{ .pos = p, .data = .{ .break_ = .{ .label = label, .label_pos = lp, .cond = cond } } };
+                return .{ .pos = p, .data = .{ .continue_ = .{ .label = label, .label_pos = lp, .cond = cond } } };
+            }
+            if (std.mem.eql(u8, kw, "return")) {
+                self.p += 1;
+                const n = self.cur().kind;
+                if (n == .rbrace or n == .semi or n == .eof) return .{ .pos = p, .data = .{ .ret = null } };
+                return .{ .pos = p, .data = .{ .ret = try self.parseExpr() } };
+            }
+            if (std.mem.eql(u8, kw, "switch")) return self.parseSwitch();
+            if (std.mem.eql(u8, kw, "lease")) {
+                self.p += 1;
+                const np = self.pos();
+                const nm = try self.expectNameFor("expected a region name in `lease`:");
+                const b = try self.parseBlock();
+                return .{ .pos = p, .data = .{ .lease = .{ .name = nm, .name_pos = np, .body = b.stmts } } };
+            }
+        }
+        const e = try self.parseExpr();
+        const k = self.cur().kind;
+        switch (k) {
+            .assign, .plus_eq, .minus_eq, .star_eq, .slash_eq, .percent_eq, .amp_eq, .pipe_eq, .caret_eq, .shl_eq, .shr_eq => {
+                const op = self.curText();
+                self.p += 1;
+                const rhs = try self.parseExpr();
+                return .{ .pos = p, .data = .{ .assign = .{ .op = op, .lhs = e, .rhs = rhs } } };
+            },
+            else => return .{ .pos = p, .data = .{ .expr = e } },
+        }
+    }
+
+    fn parseIf(self: *Parser) Error!ast.Stmt {
+        const p = self.pos();
+        self.p += 1;
+        const save = self.no_idx_bound;
+        self.no_idx_bound = false;
+        const cond = try self.parseExpr();
+        self.no_idx_bound = save;
+        const th = try self.parseBlock();
+        var els: ?[]ast.Stmt = null;
+        if (self.isKw("else")) {
+            self.p += 1;
+            if (self.isKw("if")) {
+                const one = try self.alloc.alloc(ast.Stmt, 1);
+                one[0] = try self.parseIf();
+                els = one;
+            } else els = (try self.parseBlock()).stmts;
+        }
+        return .{ .pos = p, .data = .{ .if_ = .{ .cond = cond, .then = th.stmts, .els = els } } };
+    }
+
+    fn parseBound(self: *Parser) Error!?struct { n: u64, pos: Pos } {
+        if (self.cur().kind == .at and self.peekKind(1) == .ident and std.mem.eql(u8, self.text(self.toks[self.p + 1]), "bound")) {
+            const bp = self.pos();
+            self.p += 2;
+            _ = try self.expect(.lparen, "expected `(`");
+            const nt = try self.expect(.int, "expected a number");
+            _ = try self.expect(.rparen, "expected `)`");
+            _ = bp;
+            return .{ .n = try self.parseInt(nt), .pos = Pos{ .line = nt.line, .col = nt.col } };
+        }
+        return null;
+    }
+
+    fn parseLoop(self: *Parser, label: ?[]const u8) Error!ast.Stmt {
+        const p = self.pos();
+        const is_while = self.isKw("while");
+        self.p += 1;
+        var cond: *ast.Expr = undefined;
+        if (is_while) {
+            const save = self.no_idx_bound;
+            self.no_idx_bound = true;
+            cond = try self.parseExpr();
+            self.no_idx_bound = save;
+        }
+        const bp = self.pos();
+        const b = try self.parseBound();
+        const body = (try self.parseBlock()).stmts;
+        if (is_while) return .{ .pos = p, .data = .{ .while_ = .{ .cond = cond, .bound = if (b) |x| x.n else null, .bound_pos = if (b) |x| x.pos else bp, .label = label, .body = body } } };
+        return .{ .pos = p, .data = .{ .loop = .{ .bound = if (b) |x| x.n else null, .bound_pos = if (b) |x| x.pos else bp, .label = label, .body = body } } };
+    }
+
+    fn parseSwitch(self: *Parser) Error!ast.Stmt {
+        const p = self.pos();
+        self.p += 1;
+        const v = try self.parseExpr();
+        _ = try self.expect(.lbrace, "expected `{`");
+        var arms: std.ArrayList(ast.Stmt.Arm) = .empty;
+        var els: ?[]ast.Stmt = null;
+        while (self.cur().kind != .rbrace) {
+            if (self.cur().kind == .eof) return self.failHere("unexpected end of file, `}` missing");
+            if (self.isKw("else")) {
+                self.p += 1;
+                _ = try self.expect(.fat_arrow, "expected `=>`");
+                els = (try self.parseBlock()).stmts;
+                continue;
+            }
+            const ap = self.pos();
+            const val = try self.parseExpr();
+            _ = try self.expect(.fat_arrow, "expected `=>`");
+            const body = (try self.parseBlock()).stmts;
+            try arms.append(self.alloc, .{ .pos = ap, .value = val, .body = body });
+        }
+        self.p += 1;
+        return .{ .pos = p, .data = .{ .switch_ = .{ .value = v, .arms = arms.items, .els = els } } };
+    }
+
+    pub fn parseExpr(self: *Parser) Error!*ast.Expr {
+        return self.parseBin(0);
+    }
+
+    fn binLevel(k: Kind) ?u8 {
+        return switch (k) {
+            .or_or => 0,
+            .and_and => 1,
+            .lt, .le, .gt, .ge, .eq, .ne, .lt_u, .gt_u => 2,
+            .pipe => 3,
+            .caret => 4,
+            .amp => 5,
+            .shl, .shr, .shr_s => 6,
+            .plus, .minus => 7,
+            .star, .slash, .percent => 8,
+            else => null,
+        };
+    }
+
+    fn parseBin(self: *Parser, min: u8) Error!*ast.Expr {
+        var lhs = try self.parseUnary();
+        while (true) {
+            const t = self.cur();
+            const lv = binLevel(t.kind) orelse break;
+            if (lv < min) break;
+            self.p += 1;
+            const rhs = try self.parseBin(lv + 1);
+            lhs = try self.mk(.{ .line = t.line, .col = t.col }, .{ .binary = .{ .op = self.text(t), .a = lhs, .b = rhs } });
+        }
+        return lhs;
+    }
+
+    fn parseUnary(self: *Parser) Error!*ast.Expr {
+        const t = self.cur();
+        if (t.kind == .minus or t.kind == .bang) {
+            self.p += 1;
+            const a = try self.parseUnary();
+            return self.mk(.{ .line = t.line, .col = t.col }, .{ .unary = .{ .op = self.src[t.start], .a = a } });
+        }
+        return self.parsePrimary();
+    }
+
+    fn parseArgs(self: *Parser) Error![]*ast.Expr {
+        var args: std.ArrayList(*ast.Expr) = .empty;
+        while (self.cur().kind != .rparen) {
+            try args.append(self.alloc, try self.parseExpr());
+            if (!self.eat(.comma)) break;
+        }
+        _ = try self.expect(.rparen, "expected `)`");
+        return args.items;
+    }
+
+    fn parsePrimary(self: *Parser) Error!*ast.Expr {
+        const t = self.cur();
+        const p: Pos = .{ .line = t.line, .col = t.col };
+        switch (t.kind) {
+            .int => {
+                self.p += 1;
+                return self.mk(p, .{ .int = self.text(t) });
+            },
+            .float => {
+                self.p += 1;
+                return self.mk(p, .{ .float = self.text(t) });
+            },
+            .string => {
+                self.p += 1;
+                return self.mk(p, .{ .str = self.text(t) });
+            },
+            .lparen => {
+                self.p += 1;
+                const e = try self.parseExpr();
+                _ = try self.expect(.rparen, "expected `)`");
+                return e;
+            },
+            .ident => {
+                const s = self.text(t);
+                if (std.mem.eql(u8, s, "if")) return self.parseValueIf();
+                if (std.mem.eql(u8, s, "call") and self.peekKind(1) == .ident and self.peekKind(2) == .lbracket) {
+                    self.p += 1;
+                    const table = try self.expectName();
+                    _ = try self.expect(.lbracket, "expected `[`");
+                    const idx = try self.parseExpr();
+                    _ = try self.expect(.rbracket, "expected `]`");
+                    _ = try self.expect(.lparen, "expected `(`");
+                    const args = try self.parseArgs();
+                    return self.mk(p, .{ .call_table = .{ .table = table, .idx = idx, .args = args } });
+                }
+                self.p += 1;
+                if (self.cur().kind == .lparen) {
+                    self.p += 1;
+                    const args = try self.parseArgs();
+                    return self.mk(p, .{ .call = .{ .name = s, .args = args, .name_pos = p } });
+                }
+                if (self.cur().kind == .lbracket) {
+                    self.p += 1;
+                    const idx = try self.parseExpr();
+                    _ = try self.expect(.rbracket, "expected `]`");
+                    var bound: ?u64 = null;
+                    var bpos = p;
+                    if (!self.no_idx_bound) {
+                        if (try self.parseBound()) |b| {
+                            bound = b.n;
+                            bpos = b.pos;
+                        }
+                    }
+                    return self.mk(p, .{ .index = .{ .base = s, .idx = idx, .bound = bound, .base_pos = p, .bound_pos = bpos } });
+                }
+                return self.mk(p, .{ .name = try self.enumName(s) });
+            },
+            else => return self.fail(t, "expected an expression"),
+        }
+    }
+
+    fn enumName(self: *Parser, s: []const u8) Error![]const u8 {
+        if (std.mem.indexOfScalar(u8, s, '.')) |d| {
+            if (self.enums.contains(s[0..d])) {
+                const out = try self.alloc.dupe(u8, s);
+                out[d] = '_';
+                return out;
+            }
+        }
+        return s;
+    }
+
+    fn parseValueIf(self: *Parser) Error!*ast.Expr {
+        const t = self.cur();
+        const p: Pos = .{ .line = t.line, .col = t.col };
+        self.p += 1;
+        const cond = try self.parseExpr();
+        if (!(self.cur().kind == .at and self.peekKind(1) == .ident and std.mem.eql(u8, self.text(self.toks[self.p + 1]), "sig")))
+            return self.failHere("expected `@sig(type)` after the condition of a value `if`");
+        self.p += 2;
+        _ = try self.expect(.lparen, "expected `(`");
+        const sp = self.pos();
+        const sig = try self.expectName();
+        _ = try self.expect(.rparen, "expected `)`");
+        _ = try self.expect(.lbrace, "expected `{`");
+        const a = try self.parseExpr();
+        _ = try self.expect(.rbrace, "expected `}`");
+        if (!self.eatKw("else")) return self.failHere("a value `if` needs `else`");
+        _ = try self.expect(.lbrace, "expected `{`");
+        const bp = self.pos();
+        const b = try self.parseExpr();
+        _ = try self.expect(.rbrace, "expected `}`");
+        return self.mk(p, .{ .value_if = .{ .cond = cond, .sig = sig, .sig_pos = sp, .a = a, .b = b, .b_pos = bp } });
+    }
+};
+
+pub fn parse(alloc: std.mem.Allocator, src: []const u8, toks: []const Token, diag: *Diag) Error!ast.File {
+    var ps: Parser = .{ .alloc = alloc, .src = src, .toks = toks, .diag = diag };
+    return ps.parseFile();
+}
