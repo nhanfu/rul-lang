@@ -129,6 +129,28 @@ fn to64(u: i64) -> i64 {{
 }}
 
 {''.join(table_fn())}
+# binary32 arithmetic on bits: each operation in binary64, rounded to binary32 (correct for + - * /)
+fn add32(a: i64, b: i64) -> i64 {{
+  return to32(softf64::fadd(to64(a), to64(b)))
+}}
+
+fn sub32(a: i64, b: i64) -> i64 {{
+  return to32(softf64::fsub(to64(a), to64(b)))
+}}
+
+fn mul32(a: i64, b: i64) -> i64 {{
+  return to32(softf64::fmul(to64(a), to64(b)))
+}}
+
+fn div32(a: i64, b: i64) -> i64 {{
+  return to32(softf64::fdiv(to64(a), to64(b)))
+}}
+
+# the binary32 bits of an integer (exact for |k| < 2^24)
+fn from_int32(k: i64) -> i64 {{
+  return to32(softf64::fcast(k))
+}}
+
 # -x for binary32 bits: the sign bit flipped
 fn negf(b: i64) -> i64 {{
   return (b ^ 0x80000000) & 0xFFFFFFFF
