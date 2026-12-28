@@ -281,3 +281,169 @@ Existing items keep their place: the decision on code 78 and `@bound` (crash-pro
 | D-C2 to D-C5 | golden bytes of `x64` change with register allocation; threshold for "optimized"; machine for numbers; an input too large for the compiler | accept, gates compare behaviour plus fuzz between Tier 0 and native; 1.5x C at the median, 2x per opcode; the owner's Linux machine; an error and exit 1 | compiler-perf-safety.md, 7 |
 | D-O1 to D-O5 | pilot, machine and agent count, scope in sqlite, timing, where ported code lives | zlib; half the cores for agents and 2 for measuring; hot units first; after N3 C2; a separate repository per target project | rewrite-oss.md, 5 |
 | D-L1 to D-L6 | first kernel piece, module or static link, kernel version, licence of ported code, upstream, atomics and interrupts | CRC; a `.ko` module first; one LTS version pinned; GPL-2.0 for ported code in a separate repository; experiment only, no upstream for now; design atomics and interrupts only when a piece needs them | linux-migrate.md, 7 |
+
+## 9. Roadmap: what runs in sequence, what runs in parallel, and where to use several agents (2026-12-28)
+
+Asked by the owner on 2026-12-28. It covers N1 to N6, the Zig oracle port that is running now (branch `claude/zig-oracle-port`, head `16cc660b`), and the items that were already open (code 78 and `@bound`, `mem <N>`, the test extensions X1 to X4, error phases Q3 to Q5, T6, the editor E3 to E7, the package phases 2 and 3). Nothing here starts before the owner has reviewed the plan and the waiting branches are merged.
+
+### 9.1 Why some work cannot run side by side
+
+Two agents can work at the same time only when they change different files, or when one of them only reads. In this repository a few places are shared by many items, so the items that touch them form a queue with one agent at a time:
+
+| Shared place | Files | Items that change it | Rule |
+|---|---|---|---|
+| Front end and language | `rux/rux.rux`, `rux/rx/*.rux` (parser, lowering, obligations `ob*.rux`) | N5 Q9a (`try`), code 78 and `@bound`, P2 `mem <N>`, X2 (`cap(...)` on functions), Q3 to Q5 (`res_*` calls), N2 B2 (buffer parameters), N3 C1 (front end speed), N6 L1 (freestanding mode) | **one agent at a time** (the front end queue); each change merges before the next starts |
+| Seed of the front end | `rux/seed-rux/` | any change that makes the compiler's own sources use new syntax (`try` in `rux/*.rux`, Q9b) | only the agent whose change needs it refreshes the seed, at the end of its step |
+| Zig oracle of the front end | `rux/oracle/zig/` (from the port, adds files only) | every language change above, once the oracle is merged | the language change and its oracle update are one step of the same agent |
+| x64 backend | `rux/x64.rux`, `rux/x6/*.rux` | N3 A2 (node map, small), N3 B3 for x64, N3 C2 (register allocation, large), N2 B2 (buffer ABI), N6 L1 (`.o` output, kernel rules) | **one agent at a time** (the backend queue); C2 is one agent, not split |
+| Proof kernel | `rux/proof/oblig.rux` (cap 4000 lines), `tools/lean` | T6, the proof part of 78 and `@bound`, N3 B4 (kernel capacity) | one agent at a time; trusted code |
+| Golden outputs | `rux/golden/*` | N3 C2 (x64 bytes change, D-C2), W1 to W6 | one owner per golden folder |
+| Measuring | the machine's CPU | N3 A, N4, N6, N1 benchmarks | correctness gates run side by side; speed runs one at a time under a lock (`rewrite-oss.md`, section 3) |
+
+Files that only one item touches can be worked on side by side: `rux/wasm/` (N1 W), `site/` (N1), `.agents/skills/rux-anything/` (N2), `tools/perf/` (N3 A), `stdlib/rux/arena.rux` and `stdlib/zig/` (N5 Q9b, Q9c), `tools/editors/` (E3 to E7), and the separate repositories of N4 and N6.
+
+### 9.2 Activity diagram
+
+Arrows are order. A fork (`⟨fork⟩`) means the lanes under it run at the same time; a join (`⟨join⟩`) waits for all of them. Orange boxes are the front end queue and the backend queue (one agent at a time); green boxes are split across several agents (the count is in the box); grey boxes are decisions or acts of the owner.
+
+```mermaid
+flowchart TD
+  classDef owner fill:#e5e7eb,stroke:#6b7280,color:#111
+  classDef queue fill:#fde68a,stroke:#b45309,color:#111
+  classDef multi fill:#bbf7d0,stroke:#15803d,color:#111
+  classDef fork fill:#111,stroke:#111,color:#fff
+
+  Z["Zig oracle port, running<br/>rux/oracle only"] --> R0
+  M["master-plan-issues and this plan<br/>waiting for review"] --> R0
+  R0["Owner reviews, merges, answers D-C1, E10-E15, D-S1"]:::owner --> F1
+
+  F1(["⟨fork⟩ wave 1"]):::fork
+
+  subgraph lane_fe["Front end queue: 1 agent at a time"]
+    FE1["N5 Q9a: try"]:::queue --> FE2["78 and @bound, P2 mem"]:::queue --> FE3["X2: cap on functions"]:::queue
+  end
+  subgraph lane_proof["Compiler proof"]
+    P1["N3 B1, B2: rulc --report-all, table"] --> P3["N3 B3: fix obligations<br/>x4 agents, one per tool"]:::multi --> P4["N3 B4: rux.rux, kernel capacity"]
+  end
+  subgraph lane_measure["Measuring"]
+    MA["N3 A1, A5, A6: timing, benchmarks, profile"] --> MB["N3 A2 to A4: node map, rul prof, per opcode<br/>backend queue, small"]:::queue
+  end
+  subgraph lane_wasm["Wasm and site"]
+    W1["N1 W1, W2, W3, W5: rux/wasm"] --> SP1["N1 P1: site skeleton, demos built ahead"]
+    W4["N1 W4: browser host"] --> SP1
+  end
+  subgraph lane_other["Independent"]
+    S0["N2 B0: read rust-anything, skill skeleton"]
+    T1["X1 Gen and X3 Io.sim<br/>x2 agents: driver, stdlib"]:::multi
+    L0["N6 L0: pick a kernel, check candidates, read only"]
+    ED["Editor E3 to E7"]
+  end
+
+  F1 --> FE1
+  F1 --> P1
+  F1 --> MA
+  F1 --> W1
+  F1 --> W4
+  F1 --> S0
+  F1 --> T1
+  F1 --> L0
+  F1 --> ED
+  FE3 --> J1
+  P4 --> J1
+  MB --> J1
+  SP1 --> J1
+  S0 --> J1
+  T1 --> J1
+  L0 --> J1
+  ED --> J1
+  J1(["⟨join⟩ then ⟨fork⟩ wave 2"]):::fork
+
+
+  subgraph lane_fe2["Front end queue"]
+    FE4["N3 C1: front end hot spots"]:::queue --> FE5["N2 B2: buffer parameters<br/>front end, then backend queue"]:::queue --> FE6["Q3 to Q5: res_ socket and channel calls"]:::queue
+  end
+  subgraph lane_be["Backend queue"]
+    C2["N3 C2: register allocation in x64<br/>1 agent, not split"]:::queue --> C4["N3 C4: aarch64 and wasm<br/>x2 agents, one per backend"]:::multi
+  end
+  subgraph lane_stdlib["Library"]
+    Q9b["N5 Q9b: arena returns SysResult"] --> Q9c["N5 Q9c: bytes and deque, by rul rewrite<br/>x3 agents, split by folder"]:::multi
+  end
+  subgraph lane_skill["Skill"]
+    B1["N2 B1: bridges, record, diff, gate"]
+  end
+  subgraph lane_site2["Site"]
+    W6["N1 W6 with X4: channels on wasm, deterministic scheduler"] --> SP3["N1 P2, P3: f64 demo, benchmarks"]
+    SP3 --> PUB["N1 P4: publish"]:::owner
+  end
+
+  J1 --> FE4
+  J1 --> C2
+  J1 --> Q9b
+  J1 --> B1
+  J1 --> W6
+  FE5 --> B3
+  B1 --> B3
+  C2 --> J2
+  C4 --> J2
+  FE6 --> J2
+  Q9c --> J2
+  B3["N2 B3 = N4 O1: zlib pilot, 1 agent"] --> J2
+  PUB --> J2
+  J2(["⟨join⟩ then ⟨fork⟩ wave 3"]):::fork
+
+
+  subgraph lane_n4["N4 sqlite"]
+    O2["O2: spawn and status scripts, lock for measuring<br/>test with x2 agents"]:::multi --> O3["O3: profile speedtest1, list units<br/>1 coordinating agent"] --> O4["O4: port units<br/>N agents, about half the cores, one unit each"]:::multi --> O5["O5: report"]
+  end
+  subgraph lane_n6["N6 Linux"]
+    L1["L1: freestanding, .o output, kernel rules<br/>front end and backend queues"]:::queue --> L2["L2: CRC"] --> L3["L3: xxhash, lz4, zlib<br/>x3 agents, one per library"]:::multi --> L4["L4: sort, bitmap"] --> L5["L5: review"]
+  end
+  J2 --> O2
+  J2 --> L1
+  O5 --> END(["Later: N3 C3 opt passes, C5 shared backend modules, T6, package phases 2 and 3, U0 and G of learn-from-blood"])
+  L5 --> END
+```
+
+### 9.3 Per item
+
+| Item | Sequential or parallel | Agents | Split by | Depends on | Conflicts with (do not run together) |
+|---|---|---|---|---|---|
+| Zig oracle port (running) | parallel with everything (adds `rux/oracle/` only) | 1 | | | none; after its merge every language change updates the oracle in the same step |
+| N3 A1, A5, A6 measuring tools and baseline | parallel | 1 | | merges done | speed runs of other items (lock) |
+| N3 A2 to A4 node map, `rul prof`, per opcode | backend queue (small change in `x64`) | 1 | | A1 | N3 C2, N3 B3 on x64, N6 L1 |
+| N3 B1, B2 report of unproved obligations | parallel | 1 | | merges done | edits to `rux/bootstrap.sh` (rulc) |
+| N3 B3 fix obligations per tool | parallel across tools | up to 4 | one agent per tool: asm, vfy, x64 (before C2), wasm, opt, tier0 and tier2, link and decompile, cli; `rux.rux` last, alone | B2 | the agent on x64 conflicts with C2 and A2; the agent on `rux.rux` conflicts with the front end queue |
+| N3 B4 kernel capacity for `rux.rux` | proof kernel queue | 1 | | B3 | T6, proof of 78 and `@bound` |
+| N3 C1 front end hot spots | front end queue | 1 | | A6 | every other front end item |
+| N3 C2 register allocation | backend queue | 1, not split (one design, golden bytes change at once) | | A2 to A4 | everything in `x64.rux`, `x6/` |
+| N3 C3, C4 | parallel after C2 | 2 | one per backend (aarch64, wasm) | C2 | N1 W items while C4 changes `rux/wasm/` |
+| N5 Q9a `try` | front end queue, first | 1 | | E10 to E15 answered | other front end items |
+| N5 Q9b arena | parallel with the backend lane | 1 | | Q9a | Q9c (same callers) |
+| N5 Q9c bytes, deque | parallel inside | 3 | by folder: `stdlib/zig`, `rux/tests/rux` first half, second half; the rewrite tool first by one agent | Q9b | each other only by folder; seed refresh by one agent at the end |
+| 78, `@bound`, P2 `mem <N>` | front end queue, plus proof kernel | 1 | | owner's decisions (crash-proof plan, section 6) | other front end items; T6 |
+| X1 Gen, X3 `Io.sim` | parallel | 2 | X1 in the driver (`rux/cl/rtest.rux`), X3 in `stdlib` | merges done | X3 needs Q2 (done) |
+| X2 `cap(...)` on functions | front end queue | 1 | | | other front end items |
+| X4 deterministic scheduler | with N1 W6 | 1 | | X1 | the runtime (`x6/rt.rux`) is in the backend queue |
+| Q3 to Q5 `res_` socket and channel calls | front end queue | 1 | | Q9a (so the new calls can use `try`) | other front end items |
+| N1 W1, W2, W3, W5 | parallel | 1 | | merges done | N3 C4 on wasm |
+| N1 W4 browser host | parallel | 1 | | | |
+| N1 P1 to P3 site | parallel | 1 | | W1, W4; P3 needs N3 A | |
+| N1 P4 publish | owner | | | owner's yes | |
+| N2 B0, B1 skill | parallel | 1 | | B1 needs N3 A | |
+| N2 B2 buffer parameters | front end queue, then backend queue | 1 | | D-A2 | front end and backend items |
+| N2 B3 = N4 O1 zlib pilot | sequential | 1 | | B1, B2 | speed runs (lock) |
+| N4 O2 to O5 sqlite | O4 parallel inside | 1 coordinator plus about half the cores | one unit per agent, one worktree per unit, coordinator merges | O1, N3 C2 | speed runs (lock); no agent edits the compiler, a missing feature becomes an issue |
+| N6 L0 | parallel, read only | 1 | | | |
+| N6 L1 | front end and backend queues | 1 | | N2 B2, N3 C2 | front end and backend items |
+| N6 L2 to L5 | L3 parallel inside | up to 3 | one library per agent | L1; L3 reuses N4 | speed runs (lock) |
+| T6 cost of data-dependent exits | proof kernel queue | 1 | | its plan document | B4, 78 proof |
+| Editor E3 to E7 | parallel | 1 | | | the front end queue only if a word list changes |
+| Package phases 2 and 3 | after the plan document `package-plan-2-3.md` | 1 | | owner's decisions (done) | front end queue for manifest checks in `rux/rx/pkg.rux` |
+
+### 9.4 How several agents work together
+
+- **One worktree per agent**, one branch per step (`claude/<item>-<step>`), created from the head of `develop` of that day. An agent never edits another agent's worktree.
+- **Owner of each file.** Before a wave starts, the coordinating agent writes the table of 9.1 for that wave: which agent owns the front end, the backend, the proof kernel, each golden folder. An agent that needs a change in a file it does not own writes a note to the owner instead of editing it.
+- **Merge order.** Queues merge in their order; other branches merge in any order, but each rebases onto the new `develop` and runs its gates again before the owner merges. The owner merges (no agent pushes to `develop`), as now.
+- **Gates.** Each branch runs the gates of section 3 that its files touch; the full list runs once on `develop` after each merge. Speed numbers come only from runs under the measuring lock.
+- **How many at once.** A bootstrap takes about 1 minute 40 seconds of one CPU (measured 2026-12-28, section N3), and the full gate list several times that. On a machine with C cores, about C / 2 agents at once leaves room for gates; 2 cores stay free when speed is being measured. The owner's machine decides (D-O2).
