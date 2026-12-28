@@ -52,7 +52,7 @@ files. An earlier note said these were libm functions with no source; that was w
 | `hypot` | done | bit-exact, on the exact fma |
 | `@mulAdd` (fma) | done | exact: 128-bit product, 127-bit frame with a sticky bit, one rounding through `softf64::fpack` |
 | `@round` | done | compiler_rt `round.zig` |
-| `@exp2` | open | compiler_rt `exp2.zig` has a 512-entry table. Reading it as written does not reproduce Zig's results (errors up to 7000 ulp in my reading, 1-2 ulp with a signed tail); a glibc `exp2` agrees with Zig to 1 ulp on 726 inputs. Not ported. |
+| `@exp2` | done | `zmath_exp2`, bit-exact on 758 inputs. The earlier mismatch came from a wrong reading of the table and of the low 32 bits of `x + redux` (the table is `exp2dt`, 512 values, with `z -= eps`) |
 | `gamma` | done | `zmath_gamma`, bit-exact on 676 inputs (`gamma.zig`, f64 case), calls `exp`, `pow`, `sin`, `cos` |
 | `float.zig` (`floatMin`, `floatEps`, ...) | used | constants written as bits where needed |
 | f32 versions | todo | `rux.zmath*` take only binary64 |
@@ -66,5 +66,4 @@ Done: `clamp`, `abs`, `sign`, `divTrunc`, `divFloor`, `divCeil`, `rem`, `mod`, `
 
 ## Open items
 
-1. `exp2`: the table reading above does not match Zig's runtime results; the cause is not found.
-2. f32 versions.
+1. f32 versions.
