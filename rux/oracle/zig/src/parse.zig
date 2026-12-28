@@ -161,6 +161,7 @@ pub const Parser = struct {
             if (e.t.sizedInt()) self.sized = true;
             return e.t;
         };
+        if (std.mem.eql(u8, s, "SysResult")) return self.failTok(t, "SysResult is only the result type of a function:");
         return self.failTok(t, "unknown type");
     }
 
@@ -222,6 +223,11 @@ pub const Parser = struct {
     }
 
     fn parseItem(self: *Parser) Error!ast.Item {
+        {
+            const kw0 = self.curText();
+            const items = [_][]const u8{ "const", "region", "enum", "struct", "record", "chan", "arena", "data", "fntable", "trait", "linear", "type" };
+            for (items) |w| if (std.mem.eql(u8, kw0, w) and self.peekKind(1) == .ident) try self.langName(self.toks[self.p + 1]);
+        }
         const t = self.cur();
         const p: Pos = .{ .line = t.line, .col = t.col };
         if (t.kind != .ident) return self.fail(t, "expected a declaration: module, cap, const, region or fn");
@@ -472,8 +478,10 @@ pub const Parser = struct {
         }
         if (self.isKw("fn")) {
             self.p += 1;
+            const name_tok = self.p;
             var f = try self.parseFn(p, kind, exported, imported);
             f.pure = pure;
+            if (pure and f.sr) return self.failTok(self.toks[name_tok], "only an ordinary function can have the result SysResult:");
             return .{ .pos = p, .data = .{ .fn_ = f } };
         }
         if (imported or exported) return self.failFound("expected a declaration: module, cap, const, region or fn; found");
@@ -503,9 +511,18 @@ pub const Parser = struct {
         return self.parseExpr();
     }
 
+    /// SysResult and the builtins that give one are names of the language
+    fn langName(self: *Parser, t: Token) Error!void {
+        if (t.kind != .ident) return;
+        const s = self.text(t);
+        const words = [_][]const u8{ "SysResult", "res_open_at", "res_read", "res_write", "res_close", "res_stat", "res_fstat" };
+        for (words) |w| if (std.mem.eql(u8, s, w)) return self.failTok(t, "this name belongs to the language:");
+    }
+
     fn parseFn(self: *Parser, p: Pos, kind: ast.FnKind, exported: bool, imported: bool) Error!ast.Fn {
         const np = self.pos();
         const np_tok = self.p;
+        try self.langName(self.cur());
         const name = try self.expectName();
         _ = try self.expect(.lparen, "expected `(`");
         var params: std.ArrayList(ast.Param) = .empty;
@@ -520,7 +537,14 @@ pub const Parser = struct {
         _ = try self.expect(.rparen, "expected `)`");
         var ret: ast.Ty = .void;
         const rpos = self.cur();
-        if (self.eat(.arrow)) ret = try self.parseTy();
+        var sr = false;
+        if (self.eat(.arrow)) {
+            if (self.isKw("SysResult")) {
+                self.p += 1;
+                sr = true;
+                ret = .i64;
+            } else ret = try self.parseTy();
+        }
         _ = rpos;
         var effects: ?[]ast.Effect = null;
         var effects_none = false;
@@ -533,6 +557,8 @@ pub const Parser = struct {
             if (is_req) try reqs.append(self.alloc, c) else try ens.append(self.alloc, c);
         }
         if (ens.items.len > 0 and ret == .void) return self.failTok(self.toks[np_tok], "ensures needs a function that returns a value:");
+        if (sr and (kind != .plain or exported or imported)) return self.failTok(self.toks[np_tok], "only an ordinary function can have the result SysResult:");
+        if (sr and ens.items.len > 0) return self.failTok(self.toks[np_tok], "a function with the result SysResult takes no ensures:");
         if (self.isKw("effects")) {
             self.p += 1;
             _ = try self.expect(.lparen, "expected `(`");
@@ -568,7 +594,7 @@ pub const Parser = struct {
             body = r.stmts;
             end_pos = r.end;
         }
-        return .{ .pos = p, .name = name, .name_pos = np, .kind = kind, .exported = exported, .imported = imported, .params = params.items, .ret = ret, .effects = effects, .effects_none = effects_none, .attrs = attrs, .body = body, .end_pos = end_pos, .requires = reqs.items, .ensures = ens.items };
+        return .{ .pos = p, .name = name, .name_pos = np, .kind = kind, .exported = exported, .imported = imported, .params = params.items, .ret = ret, .effects = effects, .effects_none = effects_none, .attrs = attrs, .body = body, .end_pos = end_pos, .requires = reqs.items, .ensures = ens.items, .sr = sr };
     }
 
     const Block = struct { stmts: []ast.Stmt, end: Pos };
@@ -644,7 +670,18 @@ pub const Parser = struct {
                 self.p += 1;
                 const n = self.cur().kind;
                 if (n == .rbrace or n == .semi or n == .eof) return .{ .pos = p, .data = .{ .ret = null } };
-                return .{ .pos = p, .data = .{ .ret = try self.parseExpr() } };
+                const re = try self.parseExpr();
+                if (re.data == .call) if (srMember(re.data.call.name)) |m| {
+                    // `return SysResult.Ok(x)`: the returned value is x, marked with its constructor
+                    if (re.data.call.args.len != 1) {
+                        self.diag.* = .{ .line = re.pos.line, .col = re.pos.col, .msg = "wrong number of arguments for", .detail = re.data.call.name };
+                        return error.Syntax;
+                    }
+                    const x = re.data.call.args[0];
+                    x.sr = m;
+                    return .{ .pos = p, .data = .{ .ret = x } };
+                };
+                return .{ .pos = p, .data = .{ .ret = re } };
             }
             if (std.mem.eql(u8, kw, "switch")) return self.parseSwitch();
             if (std.mem.eql(u8, kw, "lease")) {
@@ -726,6 +763,10 @@ pub const Parser = struct {
 
     fn parseSwitch(self: *Parser) Error!ast.Stmt {
         const p = self.pos();
+        const sw_tok = self.p;
+        var arm_toks: std.ArrayList(usize) = .empty;
+        var res = false;
+        var else_tok: ?usize = null;
         self.p += 1;
         const v = try self.parseExpr();
         _ = try self.expect(.lbrace, "expected `{`");
@@ -734,19 +775,82 @@ pub const Parser = struct {
         while (self.cur().kind != .rbrace) {
             if (self.cur().kind == .eof) return self.failHere("unexpected end of file, `}` missing");
             if (self.isKw("else")) {
+                else_tok = self.p;
                 self.p += 1;
                 _ = try self.expect(.fat_arrow, "expected `=>`");
                 els = (try self.parseBlock()).stmts;
                 continue;
             }
             const ap = self.pos();
+            try arm_toks.append(self.alloc, self.p);
             const val = try self.parseExpr();
             _ = try self.expect(.fat_arrow, "expected `=>`");
             const body = (try self.parseBlock()).stmts;
             try arms.append(self.alloc, .{ .pos = ap, .value = val, .body = body });
+            if (labelName(val)) |ln| if (srMember(ln) != null) {
+                res = true;
+            };
         }
         self.p += 1;
+        if (res) return self.srSwitch(p, sw_tok, v, arms.items, arm_toks.items, else_tok);
         return .{ .pos = p, .data = .{ .switch_ = .{ .value = v, .arms = arms.items, .els = els } } };
+    }
+
+    fn labelName(e: *const ast.Expr) ?[]const u8 {
+        return switch (e.data) {
+            .call => |c| c.name,
+            .name => |n| n,
+            else => null,
+        };
+    }
+
+    /// a switch over a SysResult is `if r < 0 { let e = r; ERR } else { let v = r; OK }` (error-handling.md 2.3)
+    fn srSwitch(self: *Parser, p: Pos, sw_tok: usize, scr: *ast.Expr, arms: []ast.Stmt.Arm, arm_toks: []usize, else_tok: ?usize) Error!ast.Stmt {
+        var good: ?usize = null;
+        var bad: ?usize = null;
+        for (arms, 0..) |a, i| {
+            const ln = labelName(a.value);
+            const m = if (ln) |x| srMember(x) else null;
+            const named = m != null and a.value.data == .call and a.value.data.call.args.len == 1 and a.value.data.call.args[0].data == .name;
+            if (!named) return self.failTok(self.toks[arm_toks[i]], "an arm of a switch over a SysResult is `SysResult.Ok(name)` or `SysResult.Err(name)`:");
+            if ((m.? == 1 and good != null) or (m.? == 2 and bad != null)) {
+                self.diag.* = .{ .line = a.value.pos.line, .col = a.value.pos.col, .msg = "this switch case appears twice; found", .detail = ln.? };
+                return error.Syntax;
+            }
+            if (m.? == 1) good = i else bad = i;
+        }
+        if (else_tok) |et| return self.failTok(self.toks[et], "a switch over a SysResult takes no else:");
+        if (good == null) return self.failTok(self.toks[sw_tok], "a switch over a SysResult has no arm `SysResult.Ok(name)`:");
+        if (bad == null) return self.failTok(self.toks[sw_tok], "a switch over a SysResult has no arm `SysResult.Err(name)`:");
+        const sname: []const u8 = switch (scr.data) {
+            .call => |c| {
+                self.diag.* = .{ .line = scr.pos.line, .col = scr.pos.col, .msg = "a SysResult must be bound by let or returned at once:", .detail = c.name };
+                return error.Syntax;
+            },
+            .name => |n| n,
+            else => {
+                self.diag.* = .{ .line = scr.pos.line, .col = scr.pos.col, .msg = "a switch with the arms of a SysResult needs a SysResult:", .detail = "" };
+                return error.Syntax;
+            },
+        };
+        const zero = try self.mk(scr.pos, .{ .int = "0" });
+        const r0 = try self.mk(scr.pos, .{ .name = sname });
+        r0.sr = 3;
+        const cond = try self.mk(p, .{ .binary = .{ .op = "<", .a = r0, .b = zero } });
+        cond.sr = 4;
+        const then = try self.srArm(arms[bad.?], sname, scr.pos);
+        const els = try self.srArm(arms[good.?], sname, scr.pos);
+        return .{ .pos = p, .data = .{ .if_ = .{ .cond = cond, .then = then, .els = els, .sr_arm = arms[bad.?].pos } } };
+    }
+
+    fn srArm(self: *Parser, a: ast.Stmt.Arm, sname: []const u8, at: Pos) Error![]ast.Stmt {
+        const nm = a.value.data.call.args[0];
+        const r = try self.mk(at, .{ .name = sname });
+        r.sr = 3;
+        var list: std.ArrayList(ast.Stmt) = .empty;
+        try list.append(self.alloc, .{ .pos = nm.pos, .data = .{ .let = .{ .name = nm.data.name, .init = r, .name_pos = nm.pos } } });
+        try list.appendSlice(self.alloc, a.body);
+        return list.items;
     }
 
     pub fn parseExpr(self: *Parser) Error!*ast.Expr {
@@ -913,6 +1017,13 @@ pub const Parser = struct {
         return self.mk(p, .{ .value_if = .{ .cond = cond, .sig = sig, .sig_pos = sp, .a = a, .b = b, .b_pos = bp } });
     }
 };
+
+/// 1 for SysResult.Ok, 2 for SysResult.Err
+pub fn srMember(s: []const u8) ?u8 {
+    if (std.mem.eql(u8, s, "SysResult.Ok")) return 1;
+    if (std.mem.eql(u8, s, "SysResult.Err")) return 2;
+    return null;
+}
 
 fn parseIntLit(s: []const u8) ?i64 {
     return std.fmt.parseInt(i64, s, 0) catch null;

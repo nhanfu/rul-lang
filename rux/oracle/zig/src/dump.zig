@@ -16,7 +16,7 @@ fn expr(w: *W, e: *const ast.Expr) W.Error!void {
             try w.writeAll(")");
         },
         .binary => |b| {
-            try w.print("({s} ", .{b.op});
+            try w.print("({s} ", .{if (e.sr == 4) "" else b.op});
             try expr(w, b.a);
             try w.writeAll(" ");
             try expr(w, b.b);

@@ -1,5 +1,6 @@
 const std = @import("std");
 const ast = @import("ast.zig");
+const parse = @import("parse.zig");
 const lex = @import("lex.zig");
 const Diag = lex.Diag;
 const Pos = ast.Pos;
@@ -70,6 +71,21 @@ const builtins = [_]Builtin{
     .{ .name = "STDIN", .val = 0 },
     .{ .name = "STDOUT", .val = 1 },
     .{ .name = "STDERR", .val = 2 },
+    .{ .name = "AT_SYMLINK_NOFOLLOW", .val = 256 },
+    .{ .name = "CLOCK_THREAD_CPUTIME_ID", .val = 3 },
+    .{ .name = "ENOENT", .val = -2 },
+    .{ .name = "EINTR", .val = -4 },
+    .{ .name = "EBADF", .val = -9 },
+    .{ .name = "EAGAIN", .val = -11 },
+    .{ .name = "ENOMEM", .val = -12 },
+    .{ .name = "EACCES", .val = -13 },
+    .{ .name = "EEXIST", .val = -17 },
+    .{ .name = "ENOSPC", .val = -28 },
+    .{ .name = "EPIPE", .val = -32 },
+    .{ .name = "EADDRINUSE", .val = -98 },
+    .{ .name = "ECONNRESET", .val = -104 },
+    .{ .name = "ETIMEDOUT", .val = -110 },
+    .{ .name = "ECONNREFUSED", .val = -111 },
 };
 
 pub const Region = struct {
@@ -136,11 +152,14 @@ pub const Op = struct {
 pub const Dest = union(enum) { none, discard, label: []const u8, local: []const u8 };
 
 const BindKind = enum { param, local, label, alias };
+/// a SysResult bound by let: the depth of its block, and whether a switch or a return took it
+const SrVar = struct { depth: u32, taken: bool = false, pos: Pos };
 const Binding = struct {
     name: []const u8,
     kind: BindKind,
     op: Op,
     is_let: bool,
+    sr: ?SrVar = null,
 };
 
 const FrameKind = enum { block, loop, iff };
@@ -227,8 +246,12 @@ pub const Lower = struct {
     ctr: u8 = 0,
     /// the returned operand, which `result` names in an ensures
     res: Op = .{ .text = "", .ty = .void },
+    /// the block depth (an if adds 1, a loop 2): a SysResult is matched at the depth where it was bound
+    depth: u32 = 0,
+    /// the call that a let or a return takes as a SysResult
+    sr_at: ?*const ast.Expr = null,
 
-    const LoopInfo = struct { label: ?[]const u8, id: u32, block_idx: usize, loop_idx: usize, depth_lease: usize };
+    const LoopInfo = struct { label: ?[]const u8, id: u32, block_idx: usize, loop_idx: usize, depth_lease: usize, depth: u32 = 0 };
 
     pub fn init(alloc: std.mem.Allocator, file: ast.File, name: []const u8, opts: Options, diag: *Diag) Lower {
         return .{ .alloc = alloc, .file = file, .name = name, .opts = opts, .diag = diag, .body = .{ .alloc = alloc }, .hdr_funcs = .{ .alloc = alloc }, .sized = file.sized };
@@ -484,6 +507,8 @@ pub const Lower = struct {
     // ---------------------------------------------------------------- function state
 
     fn resetFn(self: *Lower) void {
+        self.depth = 0;
+        self.sr_at = null;
         self.f_tmp = 0;
         self.f_labels = .empty;
         self.f_locals_used = .empty;
@@ -656,6 +681,11 @@ pub const Lower = struct {
             if (self.ctr == 2) return self.res;
             try self.softD(e.pos, "only an ensures clause may use", "result");
         }
+        if (self.lookup(s)) |b| if (b.sr != null) {
+            if (e.sr != 3) return self.failD(e.pos, "a SysResult can only be matched by a switch or returned:", s);
+            return b.op;
+        };
+        if (parse.srMember(s) != null) return self.failD(e.pos, "`SysResult.Ok(..)` and `SysResult.Err(..)` are only returned, by a function with the result SysResult:", s);
         if (self.lookup(s)) |b| return b.op;
         if (self.consts.get(s)) |v| return .{ .text = s, .ty = .i64, .lit = v };
         if (self.const_names.contains(s)) return .{ .text = s, .ty = .i64 };
@@ -685,7 +715,8 @@ pub const Lower = struct {
                 return .{ .text = s, .ty = .i64 };
             }
         }
-        if (self.fn_index.contains(s)) {
+        if (self.fn_index.get(s)) |fi| {
+            if (self.fns.items[fi].decl.sr) return self.failD(e.pos, "a function with the result SysResult can only be called:", s);
             try self.softD(e.pos, "function used as a value", s);
             return .{ .text = s, .ty = .i64 };
         }
@@ -1397,6 +1428,8 @@ pub const Lower = struct {
         _ = &std.mem.eql;
         if (std.mem.startsWith(u8, name, "op_") or std.mem.startsWith(u8, name, "nd_") or std.mem.startsWith(u8, name, "st_") or std.mem.startsWith(u8, name, "un_"))
             return self.fail(e.pos, "raw node forms (`op_`, `nd_`, `st_`, `un_` calls) are not Rux: use the operator or the statement `op_Add`");
+        if (parse.srMember(name) != null) return self.failD(e.pos, "`SysResult.Ok(..)` and `SysResult.Err(..)` are only returned, by a function with the result SysResult:", name);
+        if (self.srCall(e) and self.sr_at != e) return self.failD(e.pos, "a SysResult must be bound by let or returned at once:", written(e));
         if (convTarget(name)) |to| return self.convert(e, to, name, args, dest);
         const ufi = self.fn_index.get(name);
         if (ufi == null) {
@@ -1410,8 +1443,8 @@ pub const Lower = struct {
         }
         if (ufi) |fi| return self.userCall(e, &self.fns.items[fi], args, dest);
         for (self.externs.items) |x| if (std.mem.eql(u8, x.name, name)) return self.ffiCall(e, x, args, dest);
-        if (try self.builtinCall(e, name, args, dest)) |op| return op;
-        return self.failD(e.pos, "unknown function", name);
+        if (try self.builtinCall(e, srSys(name), args, dest)) |op| return op;
+        return self.failD(e.pos, "unknown function", written(e));
     }
 
     fn anyNotOwned(self: *Lower) bool {
@@ -1963,6 +1996,7 @@ pub const Lower = struct {
         const mark = self.f_next_slot;
         try self.pushScope();
         for (list) |*s| try self.stmt(s);
+        try self.srCheck(self.f_scopes.items.len - 1, "a SysResult is neither matched nor returned before its scope ends:");
         self.popScope(mark);
     }
 
@@ -1972,7 +2006,7 @@ pub const Lower = struct {
             .let => |l| try self.letStmt(l.name, l.init, l.ty, l.name_pos),
             .var_ => |v| try self.varStmt(s, v.name, v.init, v.ty),
             .assign => |a| try self.assignStmt(s, a.op, a.lhs, a.rhs),
-            .if_ => |i| try self.ifStmt(s.pos, i.cond, i.then, i.els),
+            .if_ => |i| try self.ifStmt(s.pos, i.cond, i.then, i.els, i.sr_arm),
             .while_ => |w| try self.whileStmt(s, w.cond, w.bound, w.label, w.body),
             .loop => |l| try self.loopStmt(s, l.bound, l.label, l.body),
             .break_ => |b| try self.jump(s, true, b.label, b.label_pos, b.cond),
@@ -1986,6 +2020,8 @@ pub const Lower = struct {
 
     fn switchStmt(self: *Lower, s: *const ast.Stmt, value: *const ast.Expr, arms: []const ast.Stmt.Arm, els: ?[]const ast.Stmt) Error!void {
         const v = try self.expr(value, .none);
+        self.depth += 1;
+        defer self.depth -= 1;
         if (v.ty != .i64) return self.failD(value.pos, "a switch needs an i64 value:", "switch");
         if (arms.len == 0) return self.failD(s.pos, "a switch needs at least one case:", "switch");
         var vals = try self.alloc.alloc(i64, arms.len);
@@ -2055,6 +2091,8 @@ pub const Lower = struct {
 
     fn leaseStmt(self: *Lower, s: *const ast.Stmt, name: []const u8, npos: Pos, body: []const ast.Stmt) Error!void {
         _ = s;
+        self.depth += 1;
+        defer self.depth -= 1;
         const ri = self.regionIndex(name) orelse return self.failD(npos, "expected a region name in `lease`:", name);
         try self.checkOwned(npos, name);
         if (self.isLeased(ri)) return self.failD(npos, "the region is already leased:", name);
@@ -2094,6 +2132,13 @@ pub const Lower = struct {
     }
 
     fn letStmt(self: *Lower, name: []const u8, ie: *const ast.Expr, want: ?ast.Ty, npos: Pos) Error!void {
+        if (!std.mem.eql(u8, name, "_") and self.srCall(ie)) {
+            self.sr_at = ie;
+            if (want != null) return self.failD(npos, "SysResult is only the result type of a function:", name);
+            const x = try self.expr(ie, .{ .label = name });
+            try self.bind(.{ .name = name, .kind = .label, .op = .{ .text = x.text, .ty = .i64, .lit = null, .lane = x.lane }, .is_let = true, .sr = .{ .depth = self.depth, .pos = npos } });
+            return;
+        }
         if (std.mem.eql(u8, name, "_")) {
             if (ie.data != .call) return self.fail(ie.pos, "this expression has no effect");
             try self.callStmt(ie, ie.data.call.name, ie.data.call.args);
@@ -2207,12 +2252,16 @@ pub const Lower = struct {
         };
     }
 
-    fn ifStmt(self: *Lower, pos: Pos, cond: *const ast.Expr, then: []const ast.Stmt, els: ?[]const ast.Stmt) Error!void {
+    fn ifStmt(self: *Lower, pos: Pos, cond: *const ast.Expr, then: []const ast.Stmt, els: ?[]const ast.Stmt, sr_arm: ?Pos) Error!void {
+        if (sr_arm != null) try self.srTake(cond.data.binary.a);
         const c = try self.condition(cond);
         try self.emitLine("If {s}", .{c.text});
         try self.f_frames.append(self.alloc, .{ .kind = .iff, .id = 0 });
         const entry = try self.alloc.dupe(u8, self.f_rstate);
+        self.depth += 1;
+        defer self.depth -= 1;
         try self.lowerBlock(then);
+        if (sr_arm) |at| try self.srErrArm(then, at);
         const s1 = try self.alloc.dupe(u8, self.f_rstate);
         var s2 = entry;
         if (els) |e| {
@@ -2266,11 +2315,13 @@ pub const Lower = struct {
         }
         const lidx = self.f_frames.items.len;
         try self.f_frames.append(self.alloc, .{ .kind = .loop, .id = self.f_next_loop_id });
-        try self.f_loops.append(self.alloc, .{ .label = label, .id = self.f_next_loop_id, .block_idx = bidx, .loop_idx = lidx, .depth_lease = 0 });
+        try self.f_loops.append(self.alloc, .{ .label = label, .id = self.f_next_loop_id, .block_idx = bidx, .loop_idx = lidx, .depth_lease = 0, .depth = self.depth });
         self.f_next_loop_id += 1;
+        self.depth += 2;
     }
 
     fn loopTail(self: *Lower) !void {
+        self.depth -= 2;
         try self.emitLine("Br 0", .{});
         try self.emitLine("End", .{});
         try self.emitLine("End", .{});
@@ -2336,6 +2387,8 @@ pub const Lower = struct {
                 return;
             }
         }
+        for (self.f_scopes.items) |sc| for (sc.items) |b| if (b.sr) |x| if (!x.taken and x.depth > target.depth)
+            return self.failD(x.pos, "a SysResult is neither matched nor returned before this jump:", b.name);
         if (self.leased.items.len > 0) {
             var idx: usize = 0;
             for (self.f_loops.items, 0..) |l, i| if (l.id == target.id) {
@@ -2360,9 +2413,19 @@ pub const Lower = struct {
         const kw: []const u8 = if (is_last) "End" else "Return";
         if (self.anyNotOwned() and f.decl.effects == null and !f.decl.effects_none) try self.soft(s.pos, "a region is dropped or moved when the function returns");
         if (r) |e| {
+            if (f.decl.sr) {
+                if (e.sr == 1 or e.sr == 2) {} else if (self.srCall(e)) {
+                    self.sr_at = e;
+                } else if (e.data == .name and self.lookup(e.data.name) != null and self.lookup(e.data.name).?.sr != null) {
+                    try self.srTake(e);
+                    @constCast(e).sr = 3;
+                } else return self.failD(s.pos, "a function with the result SysResult returns `SysResult.Ok(..)`, `SysResult.Err(..)` or a SysResult:", "return");
+            } else if (e.sr == 1 or e.sr == 2) return self.failD(s.pos, "`SysResult.Ok(..)` and `SysResult.Err(..)` are only returned, by a function with the result SysResult:", "return");
             const v = try self.expr(e, .none);
+            try self.srCheckAll("a SysResult is neither matched nor returned before this return:");
             if (rt == .void) try self.soft(s.pos, "the returned value does not have the return type of the function");
             if (v.ty != rt) try self.soft(e.pos, "the returned value does not have the return type of the function");
+            if (e.sr == 1 or e.sr == 2) try self.srSign(v, e.sr);
             // D-M16: each ensures is checked before the return; `result` is the returned operand
             if (f.decl.ensures.len > 0) {
                 self.res = v;
@@ -2370,6 +2433,7 @@ pub const Lower = struct {
             }
             try self.emitLine("{s} {s}{s}", .{ kw, laneOpt(rt), v.text });
         } else {
+            try self.srCheckAll("a SysResult is neither matched nor returned before this return:");
             if (rt != .void) try self.soft(s.pos, "the returned value does not have the return type of the function");
             try self.emitLine("{s}", .{kw});
         }
@@ -2427,11 +2491,183 @@ pub const Lower = struct {
             } else try self.stmt(s);
         }
         if (!ended) {
+            try self.srCheckAll("a SysResult is neither matched nor returned before its scope ends:");
             if (d.ret != .void) return self.fail(d.end_pos, "a function with a result must end with `return`");
             if (self.anyNotOwned() and d.effects == null and !d.effects_none) try self.soft(d.end_pos, "a region is dropped or moved when the function ends");
             try self.emitLine("End", .{});
         }
         try self.emitLine("", .{});
+    }
+
+    // ---------------------------------------------------------------- SysResult (error-handling.md)
+
+    /// the name of a call as the source writes it (a module's function has a qualified name after linking)
+    fn written(e: *const ast.Expr) []const u8 {
+        if (e.data == .call and e.data.call.written.len > 0) return e.data.call.written;
+        return if (e.data == .call) e.data.call.name else "";
+    }
+
+    fn srBuiltin(name: []const u8) bool {
+        const words = [_][]const u8{ "res_open_at", "res_read", "res_write", "res_close", "res_stat", "res_fstat" };
+        for (words) |w| if (std.mem.eql(u8, name, w)) return true;
+        return false;
+    }
+
+    /// res_X is sys_X that gives a SysResult
+    fn srSys(name: []const u8) []const u8 {
+        const pairs = [_][2][]const u8{ .{ "res_open_at", "sys_open_at" }, .{ "res_read", "sys_read" }, .{ "res_write", "sys_write" }, .{ "res_close", "sys_close" }, .{ "res_stat", "sys_stat" }, .{ "res_fstat", "sys_fstat" } };
+        for (pairs) |p| if (std.mem.eql(u8, name, p[0])) return p[1];
+        return name;
+    }
+
+    /// a call that gives a SysResult: a function with that result, or a res_ builtin
+    fn srCall(self: *Lower, e: *const ast.Expr) bool {
+        if (e.data != .call) return false;
+        const n = e.data.call.name;
+        if (self.fn_index.get(n)) |fi| return self.fns.items[fi].decl.sr;
+        return srBuiltin(n);
+    }
+
+    /// a switch or a return takes the SysResult named by e
+    fn srTake(self: *Lower, e: *const ast.Expr) Error!void {
+        const n = if (e.data == .name) e.data.name else "";
+        const b = self.lookup(n) orelse return self.failD(e.pos, "a switch with the arms of a SysResult needs a SysResult:", n);
+        if (b.sr == null) return self.failD(e.pos, "a switch with the arms of a SysResult needs a SysResult:", n);
+        if (b.sr.?.taken) return self.failD(e.pos, "a SysResult was already matched or returned:", n);
+        if (b.sr.?.depth != self.depth) return self.failD(e.pos, "a SysResult must be matched or returned in the block that bound it:", n);
+        b.sr.?.taken = true;
+    }
+
+    fn srCheck(self: *Lower, scope: usize, msg: []const u8) Error!void {
+        for (self.f_scopes.items[scope].items) |b| if (b.sr) |x| if (!x.taken) return self.failD(x.pos, msg, b.name);
+    }
+
+    fn srCheckAll(self: *Lower, msg: []const u8) Error!void {
+        for (0..self.f_scopes.items.len) |i| try self.srCheck(i, msg);
+    }
+
+    /// `return SysResult.Ok(v)` traps when v < 0, `SysResult.Err(v)` when 0 <= v
+    fn srSign(self: *Lower, v: Op, m: u8) Error!void {
+        const z = try self.node(.none, .i64, "ConstI64 0", .{});
+        const lt = try self.node(.none, .bool, "CmpLt {s} {s}", .{ v.text, z.text });
+        if (m == 2) return self.ckTrap(lt);
+        try self.emitLine("If {s}", .{lt.text});
+        try self.emitLine("_ = FailExit", .{});
+        try self.emitLine("End", .{});
+    }
+
+    fn srRd(e: ?*const ast.Expr, nt: []const u8, any: bool) bool {
+        const x = e orelse return false;
+        return switch (x.data) {
+            .name => |n| any and std.mem.eql(u8, n, nt),
+            .binary => |b| srRd(b.a, nt, any) or srRd(b.b, nt, any),
+            .index => |ix| srRd(ix.idx, nt, any),
+            .unary => |u| srRd(u.a, nt, any),
+            .call => |c| blk: {
+                for (c.args) |a| if (srRd(a, nt, true)) break :blk true;
+                break :blk false;
+            },
+            else => false,
+        };
+    }
+
+    const SrLoop = struct { label: ?[]const u8, ex: i8 };
+
+    fn srComb(a: i8, b: i8) i8 {
+        if (a < 0) return b;
+        if (b < 0) return a;
+        return @min(a, b);
+    }
+
+    fn rdi(b: bool) i8 {
+        return if (b) 1 else 0;
+    }
+
+    /// R7': the status after the statements of the Err arm: -1 the path ends, 0 it goes on and the error was not read,
+    /// 1 it goes on after a read; a path that leaves the arm before a read is refused
+    fn srWalk(self: *Lower, list: []const ast.Stmt, rd: i8, nt: []const u8, loops: *std.ArrayList(SrLoop)) Error!i8 {
+        var r = rd;
+        for (list) |s| switch (s.data) {
+            .ret => |v| {
+                const err = if (v) |x| x.sr == 2 else false;
+                if (!err and r == 0 and !srRd(v, nt, true)) return self.failD(s.pos, "this leaves the Err arm before it looks at its error, without an exit and without `return SysResult.Err(..)`:", "return");
+                return -1;
+            },
+            .expr => |e| {
+                if (e.data == .call and std.mem.eql(u8, e.data.call.name, "sys_exit")) return -1;
+                r |= rdi(srRd(e, nt, false));
+            },
+            .if_ => |i| {
+                const r1 = r | rdi(srRd(i.cond, nt, true));
+                var st = try self.srWalk(i.els orelse &.{}, r1, nt, loops);
+                st = srComb(st, try self.srWalk(i.then, r1, nt, loops));
+                if (st < 0) return -1;
+                r = st;
+            },
+            .switch_ => |sw| {
+                const r1 = r | rdi(srRd(sw.value, nt, true));
+                var st = try self.srWalk(sw.els orelse &.{}, r1, nt, loops);
+                for (sw.arms) |a| st = srComb(st, try self.srWalk(a.body, r1, nt, loops));
+                if (st < 0) return -1;
+                r = st;
+            },
+            .lease => |l| {
+                r = try self.srWalk(l.body, r, nt, loops);
+                if (r < 0) return -1;
+            },
+            .while_, .loop => {
+                var r1 = r;
+                var ex: i8 = -1;
+                var body: []const ast.Stmt = undefined;
+                var label: ?[]const u8 = null;
+                if (s.data == .while_) {
+                    r1 = r | rdi(srRd(s.data.while_.cond, nt, true));
+                    ex = r1;
+                    body = s.data.while_.body;
+                    label = s.data.while_.label;
+                } else {
+                    body = s.data.loop.body;
+                    label = s.data.loop.label;
+                }
+                try loops.append(self.alloc, .{ .label = label, .ex = ex });
+                _ = try self.srWalk(body, r1, nt, loops);
+                r = loops.pop().?.ex;
+                if (r < 0) return -1;
+            },
+            .break_, .continue_ => {
+                const b = if (s.data == .break_) .{ s.data.break_.label, s.data.break_.cond } else .{ s.data.continue_.label, s.data.continue_.cond };
+                const b_label: ?[]const u8 = b[0];
+                const b_cond: ?*ast.Expr = b[1];
+                const rc = r | rdi(srRd(b_cond, nt, true));
+                var tg: ?usize = null;
+                if (b_label) |lab| {
+                    var i = loops.items.len;
+                    while (i > 0) {
+                        i -= 1;
+                        if (loops.items[i].label) |l2| if (std.mem.eql(u8, l2, lab)) {
+                            tg = i;
+                            break;
+                        };
+                    }
+                } else if (loops.items.len > 0) tg = loops.items.len - 1;
+                if (tg) |t| {
+                    if (s.data == .break_) loops.items[t].ex = srComb(loops.items[t].ex, rc);
+                } else if (rc == 0) return self.failD(s.pos, "this leaves the Err arm before it looks at its error, without an exit and without `return SysResult.Err(..)`:", if (s.data == .break_) "break" else "continue");
+                if (b_cond == null) return -1;
+                r = rc;
+            },
+            .let => |l| r |= rdi(srRd(l.init, nt, false)),
+            .var_ => |v| r |= rdi(srRd(v.init, nt, false)),
+            .assign => |a| r |= rdi(srRd(a.lhs, nt, false) or srRd(a.rhs, nt, false)),
+        };
+        return r;
+    }
+
+    fn srErrArm(self: *Lower, then: []const ast.Stmt, at: Pos) Error!void {
+        const nt = then[0].data.let.name;
+        var loops: std.ArrayList(SrLoop) = .empty;
+        if (then.len == 1 or try self.srWalk(then[1..], 0, nt, &loops) == 0)
+            return self.failD(at, "the Err arm must look at its error (in a condition, as an argument of a call or in a return) or end in sys_exit, in a call of a noreturn function or in `return SysResult.Err(..)`:", "SysResult.Err");
     }
 
     // ---------------------------------------------------------------- contracts (D-M15, D-M16)
@@ -2711,6 +2947,7 @@ pub const Lower = struct {
             for (t.members, 0..) |m, i| {
                 const fi = self.fn_index.get(m) orelse return self.failD(t.pos[i], "unknown function", m);
                 const f = self.fns.items[fi];
+                if (f.decl.sr) return self.failD(t.pos[i], "a function with the result SysResult can only be called:", m);
                 if (f.params.len > 4) return self.failD(t.pos[i], "functions in a fntable take at most 4 parameters:", m);
                 if (first) |fst| {
                     const g = self.fns.items[fst];

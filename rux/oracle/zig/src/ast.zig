@@ -80,6 +80,9 @@ pub const Ty = enum {
 pub const Expr = struct {
     pos: Pos,
     data: Data,
+    /// SysResult marks (error-handling.md): 1 the value of `SysResult.Ok(..)` and 2 of `SysResult.Err(..)` in a return,
+    /// 3 a SysResult variable read by the test of a matched switch, 4 that test itself (the AST dump writes no operator)
+    sr: u8 = 0,
 
     pub const Data = union(enum) {
         int: []const u8,
@@ -88,7 +91,7 @@ pub const Expr = struct {
         name: []const u8,
         unary: struct { op: u8, a: *Expr },
         binary: struct { op: []const u8, a: *Expr, b: *Expr },
-        call: struct { name: []const u8, args: []*Expr, name_pos: Pos },
+        call: struct { name: []const u8, args: []*Expr, name_pos: Pos, written: []const u8 = "" },
         index: struct { base: []const u8, idx: *Expr, bound: ?u64, base_pos: Pos, bound_pos: Pos },
         call_table: struct { table: []const u8, idx: *Expr, args: []*Expr },
         value_if: struct { cond: *Expr, sig: []const u8, sig_pos: Pos, a: *Expr, b: *Expr, b_pos: Pos },
@@ -109,7 +112,7 @@ pub const Stmt = struct {
         let: struct { name: []const u8, init: *Expr, name_pos: Pos, ty: ?Ty = null },
         var_: struct { name: []const u8, init: ?*Expr, name_pos: Pos, ty: ?Ty = null },
         assign: struct { op: []const u8, lhs: *Expr, rhs: *Expr },
-        if_: struct { cond: *Expr, then: []Stmt, els: ?[]Stmt },
+        if_: struct { cond: *Expr, then: []Stmt, els: ?[]Stmt, sr_arm: ?Pos = null },
         while_: struct { cond: *Expr, bound: ?u64, bound_pos: Pos, label: ?[]const u8, body: []Stmt, inv: ?*Expr = null },
         loop: struct { bound: ?u64, bound_pos: Pos, label: ?[]const u8, body: []Stmt, inv: ?*Expr = null },
         break_: struct { label: ?[]const u8, label_pos: Pos, cond: ?*Expr },
@@ -145,6 +148,8 @@ pub const Fn = struct {
     requires: []*Expr = &.{},
     ensures: []*Expr = &.{},
     pure: bool = false,
+    /// the result is a SysResult (an i64 whose sign tells Ok from Err)
+    sr: bool = false,
     /// the file of the function, as the `# FILE:LINE` comments name it (empty: the program)
     file: []const u8 = "",
     /// the unit of the function: 0 the program, else a module (its functions are lowered only when they are called)

@@ -202,7 +202,9 @@ pub const Linker = struct {
                 try self.expr(u, sc, x.b);
             },
             .call => |*c| {
+                const before = c.name;
                 c.name = try self.resolve(u, sc, c.name, c.name_pos);
+                if (c.name.ptr != before.ptr) c.written = before;
                 for (c.args) |a| try self.expr(u, sc, a);
             },
             .index => |*ix| {
