@@ -2784,7 +2784,7 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   `new(r, n)` in place of `grow` needs no fact. Checked by a run: a thread sees `len(r) == 0` while main holds 5 elements. Tests: `rux/tests/crash/s74_worker_spawned`,
   `c74_worker_called`, `c74_worker_async`.
 - D-P112 (chore plan B2, found open by C7). The `requires` of a worker fn was no obligation where the worker is started, and the body used it as a fact: a program was built as proved and
-  its worker ran with an argument that breaks the contract, without the check of `--dev` (exit 63), so it could reach 71 or 72. `ob_start_reqs` (`rux/rx/obc.rux`) writes the obligations of a
+  its worker ran with an argument that breaks the contract, without the check of `--dev` (exit 63), so it could reach 71 or 72. `ob_start_reqs` (`rux/rx/obc_c.rux`) writes the obligations of a
   plain call at `spawn`, `io_async`, `io_concurrent` and `group_async`: any builtin with the name of a worker fn or a coro fn among its arguments, the values after the name being those of the
   function (a coro fn takes no contract today). The cells and the lengths are forgotten first, since the new thread has regions of its own. No program of the repository changes: none had a
   worker with a `requires`, except two of `tests/attack`, which is built without the proof. Tests: `rux/tests/crash/c63_worker_*`, `s63_worker_start`.
