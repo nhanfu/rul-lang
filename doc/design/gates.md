@@ -26,6 +26,7 @@ Gates for the files of section 2.2. They are needed for every phase of the split
 | check_rux_comments | the comment lines of the ported sources | passed, `errors2.out` and `tooling.out` |
 | check_vfy | vfy.rux | C.3 |
 | check_x64 | x64.rux | C.3 |
+| check_traps | the line `trap NN: ...` in the runtime, a library, the Windows and the AArch64 images; needs cc, as, python3 | 28 |
 | check_slots (also run by check_x64) | no two globals `G_*` of a program share a slot; two mutants | 13 |
 | check_cli | cli.rux | C.3 |
 | check_m7 | shared libraries | C.3 |

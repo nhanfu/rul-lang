@@ -317,7 +317,7 @@ Done in the x64 backend and runtime:
 - A successful scalar or region send, and `close`, call `rt_wake`, which writes 1 to each eventfd bound to the
   channel. `SysClose` of a bound eventfd removes its bindings (spec 0x8C: the bind is removed with the fd).
 - `SysEpollWait` returns the ready eventfd.
-- The blob (K_RTSYS) and the RTE_* offsets are regenerated with rt/mkblob.sh.
+- The blob (K_RTSYS) and the RTE_* offsets are written by rt/blob.py (it runs rt/mkblob.sh; `--check` compares).
 
 Tests (rux/tests/rux): chan_bind_evented and chan_bind_threaded (both exit 10: the epoll wait returns after the
 worker's send, with the same result under Io.evented and Io.threaded); chan_bind_unbound (no bind: the epoll wait

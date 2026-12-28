@@ -62,7 +62,9 @@ signatures and Rul function `f` has type `f + 6`.
 
 Memory: `[0, 16)` WASI scratch (iovec, nread, out pointers); `TBL = 16` is the VFD table, 8 bytes per VFD
 number `v` (`16 + 8 * v`, `3 <= v < 1024`), holding the WASI fd (0 when free); `TMP = 8208` holds 10 i64
-temporaries; `ERRTAB = 8336` the errno table; regions start at 8592. The argv pointers and strings are
+temporaries; `ERRTAB = 8336` the errno table; `TRAPIOV = 8592` eight iovecs and then the texts of the lines `trap NN: ...`; the
+regions start after them. The last function of the module is `trap(code)`: every trap calls it, it writes the line of
+the code to stderr with `fd_write` and then calls `proc_exit(code)`. The argv pointers and strings are
 placed past the end of memory with `memory.grow` at each SysArgv call.
 
 Known deviations: `path_open` has no mode argument, so files created by the program get the harness

@@ -23,7 +23,7 @@ Chủ dự án yêu cầu ngày 2026-12-28: gom các lỗi đang ghi nhận, ph�
 | Mã | Nội dung | Việc cần làm |
 |---|---|---|
 | U1 | `vfy` nhận 3788 trong 18443 dòng proof bị sửa sai (`rux/oracle/PORT.md`, Z5b; danh sách ở `rux/build/rux_zig_gaps.txt` sau khi chạy `check_rux_zig.sh`). Phần lớn là `loop_bound` (1365 tăng, 1469 giảm) và `region_decl` (938) | với mỗi nhóm ứng viên, viết một chương trình đi qua `vfy` nhờ proof sai rồi đọc hoặc ghi ngoài vùng. Có thì là lỗi, không thì ghi lý do. Chia theo luật, mỗi agent một nhóm |
-| U2 | `rt_wait` có thể thoát mã 75 nhầm khi futex tỉnh giả (`packages/verify/README.md`, mô hình `chan_futex`, đột biến 9) | đưa thread ra khỏi `nwait` khi tỉnh mà từ tiến độ chưa đổi; chạy `rux/check_verify.sh`. **DONE** (commit `chore U2`): tái hiện được trên runtime thật bằng gdb (thoát 75 thay vì 42). `rt_wait` nay ngủ lại khi từ tiến độ chưa đổi; mô hình có futex tỉnh giả, đột biến 9 là code cũ; `rux/tests/spurious` chạy trong `check_verify.sh` khi máy có gdb |
+| U2 | `rt_wait` có thể thoát mã 75 nhầm khi futex tỉnh giả (`packages/verify/README.md`, mô hình `chan_futex`, đột biến 9) | đưa thread ra khỏi `nwait` khi tỉnh mà từ tiến độ chưa đổi; chạy `rux/check_verify.sh`. **DONE** (`6568d9a8`): tái hiện được trên runtime thật bằng gdb (thoát 75 thay vì 42). `rt_wait` nay ngủ lại khi từ tiến độ chưa đổi; mô hình có futex tỉnh giả, đột biến 9 là code cũ; `rux/tests/spurious` chạy trong `check_verify.sh` khi máy có gdb |
 
 ## 3. Crash-proof plan: những mục còn mở
 
@@ -34,7 +34,7 @@ Chủ dự án yêu cầu ngày 2026-12-28: gom các lỗi đang ghi nhận, ph�
 | (B3) | 78 và `@bound` | còn mở, xem B3 | front end, nhân |
 | (B1, B2, B6) | guard `!=` ngoài `requires`; worker; `panic()` | còn mở, xem mục 1 | front end |
 | C1 | P2: ngân sách bộ nhớ `mem <N>` | chưa có: `mem 1024` báo "expected a declaration". Cần D-CH2 | front end |
-| C2 | P3: dòng `trap NN:` trên backend khác | `a64`, `wasm`, `tier0` không có chuỗi thông báo trap. `--shared` và Windows: theo tài liệu là chưa đổi, chưa kiểm | backend |
+| C2 | P3: dòng `trap NN:` trên backend khác | `a64`, `wasm`, `tier0` không có chuỗi thông báo trap. `--shared` và Windows: theo tài liệu là chưa đổi, chưa kiểm. **DONE** (commit `chore C2`): xem `crash-proof-plan.md` P3, gate `check_traps.sh`. Tìm thêm và sửa: khoảng sai của lời gọi hệ thống trong một worker chỉ dừng thread đó và chương trình treo; chương trình Windows không có region dùng ô đếm độ sâu chưa về 0 trên stack. Chưa chạy trên Windows, macOS, AArch64 thật | backend |
 | C3 | P3: trap 74 do OS từ chối bộ nhớ | chưa thử được (cần cgroup hoặc máy ảo ít RAM). Không làm được thì ghi "chưa kiểm chứng" | độc lập |
 | C4 | P3b Q3, Q4: `res_socket`, `res_bind`, `res_connect`, ..., `res_sendto`, `res_epoll_*` | chưa có trong compiler | front end |
 | C5 | P3b Q5: mã lỗi channel thành `Err`; nhận region qua channel còn trap 74 | chưa làm, phải thiết kế cùng `rux-io.md` trước | front end, backend |

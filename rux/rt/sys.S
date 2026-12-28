@@ -10,7 +10,7 @@
 # tag i32); tag low 4 bits = kind (1 file, 2 socket, 3 epoll, 4 eventfd), 0x10 can read,
 # 0x20 can write, 0 free, 0x80000000 being claimed.
 #
-# Rebuild the byte string with rux/rt/mkblob.sh after editing this file.
+# After editing this file run rux/rt/blob.py: it writes the byte string and the entry offsets into the backend.
 
         .intel_syntax noprefix
         .text
@@ -36,7 +36,7 @@ rt_desc:
         mov r8, [r9 + 8]
         ret
 
-# slice: r12 = offset, r13 = length, r8 = region length; exit 71 unless it fits
+# slice: r12 = offset, r13 = length, r8 = region length; trap 71 unless it fits
 rt_slice:
         test r12, r12
         js 1f
@@ -49,8 +49,34 @@ rt_slice:
         ja 1f
         ret
 1:      mov edi, 71
-        mov eax, 60
+
+# rt_die: edi = 71, 74 or 75: the line of that trap on stderr (the texts of K_TRAP71, K_TRAP74 and K_TRAP75 in
+# rux/x6/base.rux), then the whole process ends with the code
+rt_die:
+        lea rsi, [rip + .Ltrap71]
+        mov edx, .Ltrap74 - .Ltrap71
+        cmp edi, 71
+        je 2f
+        lea rsi, [rip + .Ltrap74]
+        mov edx, .Ltrap75 - .Ltrap74
+        cmp edi, 74
+        je 2f
+        lea rsi, [rip + .Ltrap75]
+        mov edx, .Ltrap_end - .Ltrap75
+2:      mov r12d, edi
+        mov edi, 2
+        mov eax, 1
         syscall
+        mov edi, r12d
+        mov eax, 231
+        syscall
+.Ltrap71:
+        .ascii "trap 71: index out of range\n"
+.Ltrap74:
+        .ascii "trap 74: a region would pass its max, or the system refused memory\n"
+.Ltrap75:
+        .ascii "trap 75: the program is blocked: no thread can go on\n"
+.Ltrap_end:
 
 # path: copy rbx[r12 .. r12+r13] to [r15+PATH] with a NUL; rax = 0, -2, -36 or -22
 rt_path:
@@ -1298,8 +1324,7 @@ rt_wait:
         ret
 .Ldead:
         mov edi, 75
-        mov eax, 231
-        syscall
+        jmp rt_die
 
 # rt_os_yield: lets another thread run (sched_yield). Only when the program has tasks.
 rt_os_yield:
@@ -1564,8 +1589,7 @@ rt_mmap:
 
 .Loom:
         mov edi, 74
-        mov eax, 231
-        syscall
+        jmp rt_die
 
 # rt_task_spawn: A0 = entry address of the worker, A1..A4 = its arguments (copied into the child block).
 # rax = handle (gen << 16 | slot), or -11 (EAGAIN) when all 64 slots are in use or the kernel refuses a thread.

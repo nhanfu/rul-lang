@@ -79,6 +79,8 @@ const K_ERR_F32 = 474
 const K_ERR_F32_LEN = 44
 const K_ERR_DEPTH = 518
 const K_ERR_DEPTH_LEN = 92
+const K_TRAPS = 610
+const K_TRAPS_LEN = 433
 
 data wdata {
   D_ERR_OP = "ERR unsupported opcode "
@@ -100,6 +102,14 @@ data wdata {
   D_ERRTAB = hex "00070d6263610b72094a107d0a676f682359217a110e1b712b54730416056a1528181f5a4824646665176913020825430c2a5c1c266b142783585f19064b820120475d5b221e1d03746e1a12010505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505"
   D_ERR_F32 = "ERR f32 is not supported by the wasm backend"
   D_ERR_DEPTH = "ERR @depth(N) is not supported by the wasm backend: it does not count the calls on the stack"
+  D_TRAP70 = "trap 70: a loop bound, a requires or assert, or a depth bound does not hold\x0a"
+  D_TRAP71 = "trap 71: index out of range\x0a"
+  D_TRAP72 = "trap 72: integer division by zero, or the least i64 divided by -1\x0a"
+  D_TRAP73 = "trap 73: float to integer conversion of NaN or of a value out of range\x0a"
+  D_TRAP74 = "trap 74: a region would pass its max, or the system refused memory\x0a"
+  D_TRAP75 = "trap 75: the program is blocked: no thread can go on\x0a"
+  D_TRAP76 = "trap 76: function table index out of range\x0a"
+  D_TRAP77 = "trap 77: no value to receive\x0a"
 }
 
 fn wg::mstr(p0: i64, p1: i64) -> i64 {
@@ -483,7 +493,7 @@ fn wg::sections() -> i64 {
   enc::emit(modbuf, glob, 3)
   l_sp = enc::lebslot(modbuf, glob)
   l_st = glob[defs::G_MODLEN]
-  enc::uleb(modbuf, glob, l_n)
+  enc::uleb(modbuf, glob, l_n + 1)
   l_i = 0
   loop {
     let more2 = (l_i < l_n)
@@ -493,6 +503,8 @@ fn wg::sections() -> i64 {
     enc::uleb(modbuf, glob, ti)
     l_i = (l_i + 1)
   }
+  # the trap function has the type of proc_exit
+  enc::uleb(modbuf, glob, 1)
   let fend = glob[defs::G_MODLEN]
   let fsz = (fend - l_st)
   enc::patch(modbuf, l_sp, fsz)
@@ -1083,6 +1095,50 @@ fn wg::translate() -> i64 {
   return 0
 }
 
+# the length of the line of a trap code, with its newline
+fn wg::trap_len(from: i64) -> i64 {
+  var i = from
+  loop {
+    break if i64(wdata[i]) == 10
+    i = i + 1
+  }
+  return i + 1 - from
+}
+
+fn wg::le4(v: i64) -> i64 {
+  enc::emit(modbuf, glob, v & 255)
+  enc::emit(modbuf, glob, (v >> 8) & 255)
+  enc::emit(modbuf, glob, 0)
+  enc::emit(modbuf, glob, 0)
+  return 0
+}
+
+# trapsec(): the data segment of the trap lines at TRAPIOV: eight iovecs (address, length), then the texts
+fn wg::trapsec() -> i64 {
+  enc::emit(modbuf, glob, 0)
+  enc::emit(modbuf, glob, 65)
+  enc::sleb(modbuf, glob, defs::TRAPIOV)
+  enc::emit(modbuf, glob, 11)
+  enc::uleb(modbuf, glob, defs::TRAPMSG - defs::TRAPIOV + K_TRAPS_LEN)
+  var i = 0
+  var from = K_TRAPS
+  loop {
+    break if i == 8
+    let n = wg::trap_len(from)
+    wg::le4(defs::TRAPMSG + from - K_TRAPS)
+    wg::le4(n)
+    from = from + n
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if i == K_TRAPS_LEN
+    enc::emit(modbuf, glob, i64(wdata[K_TRAPS + i]))
+    i = i + 1
+  }
+  return 0
+}
+
 fn wg::datasec() -> i64 {
   var l_i = 0
   var l_sp = 1
@@ -1092,7 +1148,7 @@ fn wg::datasec() -> i64 {
   l_sp = enc::lebslot(modbuf, glob)
   l_st = glob[defs::G_MODLEN]
   let dsn = glob[G_NSEG]
-  let dsc = (dsn + 1)
+  let dsc = (dsn + 2)
   enc::uleb(modbuf, glob, dsc)
   enc::emit(modbuf, glob, 0)
   enc::emit(modbuf, glob, 65)
@@ -1110,6 +1166,7 @@ fn wg::datasec() -> i64 {
     enc::emit(modbuf, glob, ci)
     l_i = (l_i + 1)
   }
+  wg::trapsec()
   l_i = 0
   loop {
     let sn = glob[G_NSEG]
@@ -1307,17 +1364,20 @@ entry fn wg::main() -> i64 {
   glob[G_NFUNC] = 0
   glob[defs::G_CTL] = 0
   glob[defs::G_ERRLEN] = 0
-  glob[G_MEMEND] = 8592
+  # the regions start after the trap lines, at a multiple of 8
+  glob[G_MEMEND] = (defs::TRAPMSG + K_TRAPS_LEN + 7) & -8
   wg::refuse_f32(nbase, nc)
   wg::scan()
+  glob[defs::G_TRAPFN] = glob[G_NFUNCS] + 8
   wg::sections()
   enc::emit(modbuf, glob, 10)
   let csp = enc::lebslot(modbuf, glob)
   glob[G_CSIZE] = csp
   let cst = glob[defs::G_MODLEN]
   let nf = glob[G_NFUNCS]
-  enc::uleb(modbuf, glob, nf)
+  enc::uleb(modbuf, glob, nf + 1)
   wg::translate()
+  rt::trap_func(modbuf, glob)
   let nf2 = glob[G_NFUNC]
   let same = (nf2 == nf)
   let diff = !same
