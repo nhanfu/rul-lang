@@ -193,7 +193,7 @@ Một kernel ghi `needs bf16` hay `needs fp8` (mục 9) mà backend không có t
 - **Đổi kiểu làm mất thông tin phải tường minh**, như quyết định D-P106 (`i64_sat`): `bf16(x)` làm tròn về số gần nhất, nếu hoà thì về số chẵn; `fp8e4m3_sat(x)` kẹp về ±448 vì kiểu này không có vô cực (không có dạng không `_sat`); `fp8e5m2(x)` cho vô cực khi tràn; `i8_sat`, `i4_sat` kẹp về khoảng. Không có phép đổi ngầm.
 - **Số thực hẹp không trap:** tràn cho vô cực hoặc giá trị kẹp, như trên; NaN đi qua như `f32`.
 - **Số nguyên hẹp:** cùng luật D-V2 của N7: phép thường phải chứng minh không tràn, hoặc dùng `wrapping_`/`sat_`.
-- **Cộng dồn `i32` của `mma` với `i8`:** mỗi tích nhỏ hơn 2^14, nên cộng K tích không tràn `i32` khi K dưới khoảng 131.000; kernel chứng minh từ `@bound` của vòng lặp theo K. Đây là chỗ Rux chứng minh được điều mà thư viện C chỉ giả định.
+- **Cộng dồn `i32` của `mma` với `i8`:** mỗi tích có trị tuyệt đối không quá 2^14 (−128 × −128), nên cộng K tích không tràn `i32` khi K dưới 131.072 (2^17); kernel chứng minh từ `@bound` của vòng lặp theo K. Đây là chỗ Rux chứng minh được điều mà thư viện C chỉ giả định.
 - **Thứ tự cộng:** cộng dồn trên đơn vị ma trận không có thứ tự cố định, nên gate so trong sai số (mục 6), không so từng bit.
 
 ### 10.5 Giả lập trên CPU để test
