@@ -1,7 +1,9 @@
 #!/bin/sh
 # rux/check_gpu.sh: the GPU gate (doc/design/gpu-rux.md). Run after rux/bootstrap.sh.
 #   G1  every rux/tests/gpu/err_*.rux is refused with the text of its `# expect-error:` line
-#   G2  every other program compiles (proved) and runs on the CPU simulator with exit status `# expect-exit:` (default 0)
+#   G2  every other program compiles (proved) and runs on the CPU simulator with exit status `# expect-exit:` (default 0),
+#       built with the options of its `# rulc-flags:` line. A program without one also runs with --gpu-order=reverse
+#       and --gpu-order=interleave, and must give the same exit status and output
 #   G3  a program that prints `run`, `in` and `out` lines: its WGSL runs on a GPU adapter and gives the same results
 #       (rux/gpu/wgsl_check.py; needs the Python package wgpu and a Vulkan, Metal or D3D12 adapter, lavapipe is one).
 #       A program with a `gpu struct` also has the offsets of every struct checked against the shader compiler's
@@ -39,6 +41,7 @@ pass=0
 fail=0
 wgsl=0
 layout=0
+ordered=0
 skipped=0
 onhost=0
 hostskipped=0
@@ -77,7 +80,9 @@ for f in "$S"/tests/gpu/*.rux; do
     *)
       wg=
       grep -q '^gpu kernel' "$f" && wg=--wgsl=$W/$n.wgsl
-      if ! "$B/rulc" ${wg:+"$wg"} "$f" "$W/$n" > "$W/$n.log" 2>&1; then
+      flags=$(sed -n 's/^# rulc-flags: //p' "$f")
+      # shellcheck disable=SC2086
+      if ! "$B/rulc" $flags ${wg:+"$wg"} "$f" "$W/$n" > "$W/$n.log" 2>&1; then
         bad "$n" "does not compile: $(head -n 3 "$W/$n.log")"
         continue
       fi
@@ -89,7 +94,24 @@ for f in "$S"/tests/gpu/*.rux; do
         continue
       fi
       pass=$((pass + 1))
-      if [ $host = 0 ]; then
+      if [ -z "$flags" ]; then
+        for o in reverse interleave; do
+          if ! "$B/rulc" --gpu-order=$o "$f" "$W/$n.$o" > "$W/$n.log" 2>&1; then
+            bad "$n" "does not compile with --gpu-order=$o: $(head -n 3 "$W/$n.log")"
+          else
+            "$W/$n.$o" > "$W/$n.$o.out"
+            ogot=$?
+            if [ "$ogot" != "$got" ] || ! cmp -s "$W/$n.out" "$W/$n.$o.out"; then
+              bad "$n" "another result with --gpu-order=$o (exit $ogot)"
+            else
+              ordered=$((ordered + 1))
+            fi
+          fi
+        done
+      fi
+      if [ -n "$flags" ]; then
+        continue  # the simulator options do not apply to the adapter
+      elif [ $host = 0 ]; then
         hostskipped=$((hostskipped + 1))
       elif ! "$B/rulc" --gpu=wgpu "$f" "$W/$n.host" > "$W/$n.log" 2>&1; then
         bad "$n" "does not compile with --gpu=wgpu: $(head -n 3 "$W/$n.log")"
@@ -125,7 +147,7 @@ for f in "$S"/tests/gpu/*.rux; do
       fi ;;
   esac
 done
-echo "gpu: pass=$pass wgsl=$wgsl layout=$layout wgsl_skipped=$skipped host=$onhost host_skipped=$hostskipped fail=$fail"
+echo "gpu: pass=$pass ordered=$ordered wgsl=$wgsl layout=$layout wgsl_skipped=$skipped host=$onhost host_skipped=$hostskipped fail=$fail"
 [ $need = 1 ] && [ $skipped != 0 ] && { echo "gpu: no adapter for the WGSL part"; exit 1; }
 [ $needhost = 1 ] && [ $hostskipped != 0 ] && { echo "gpu: no host library for the adapter part"; exit 1; }
 [ $fail = 0 ]

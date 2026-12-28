@@ -71,11 +71,13 @@ done
 for t in asm vfy x64 hdr rux; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
 cat > "$O/rulc" <<'SH'
 #!/bin/sh
-# rulc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--wgsl=FILE] [--gpu=wgpu] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
+# rulc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--wgsl=FILE] [--gpu=wgpu] [--gpu-order=..] [--gpu-fail=..] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
 # (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
 # --dev is for quick edit loops: no obligations and no kernel check, and a warning that the program is not proved.
 # --wgsl=FILE also writes the WGSL of the gpu kernels of a .rux program, only when the program is proved.
+# --gpu-order=reverse|interleave runs the simulator's invocations in another order; --gpu-fail=noadapter|lost@N|oom@N
+# makes gpu_open fail, or the Nth GPU operation (and, for lost, every later one), to test the Err branches.
 # --gpu=wgpu builds gpu_open and the other calls against librux_gpu.so (rux/gpu/host) instead of the CPU simulator;
 # the program must be proved, and it needs that library at run time (LD_LIBRARY_PATH).
 # For a .rux file a verifier error `node #N` is reported as `prog.rux:LINE: ...`, using the `# prog.rux:LINE`
@@ -93,15 +95,16 @@ DEV=
 AU=
 WG=
 GPU=
+SIM=
 L=
 NL='
 '
-rux() { (IFS=$NL; set -f; exec "$D/rux" "$@" $GPU $L "--lib=$D/../../stdlib" "--lib=$D/../rux" "--lib=$D/../.."); }
+rux() { (IFS=$NL; set -f; exec "$D/rux" "$@" $GPU $SIM $L "--lib=$D/../../stdlib" "--lib=$D/../rux" "--lib=$D/../.."); }
 sum() { sha256sum | cut -c1-64; }
 key() {
   rux "$1" $MK --units "--lib=$2" < "$3" > "$P.d" 2> /dev/null || return 1
   ! grep -q '^package ' "$P.d" || return 1
-  { printf '%s\n' "$RH" "$D" "$L" "$1" "$2" "$GPU"; cat "$P.d"
+  { printf '%s\n' "$RH" "$D" "$L" "$1" "$2" "$GPU" "$SIM"; cat "$P.d"
     { printf '%s\n' "$3"; sed 's/^[^ ]* //' "$P.d"; } | tr '\n' '\0' | xargs -0 sha256sum || echo failed; } > "$P.k"
   ! grep -qx failed "$P.k" || return 1
   sum < "$P.k"
@@ -176,6 +179,8 @@ while :; do
     --allow-unverified) AU=1; shift ;;
     --wgsl=*) WG=${1#--wgsl=}; shift ;;
     --gpu=wgpu) GPU=$1; shift ;;
+    --gpu-order=reverse|--gpu-order=interleave|--gpu-fail=noadapter|--gpu-fail=lost@[1-9]*|--gpu-fail=oom@[1-9]*) SIM="$SIM${SIM:+$NL}$1"; shift ;;
+    --gpu-order=*|--gpu-fail=*) echo "rulc: unknown $1 (--gpu-order=reverse|interleave, --gpu-fail=noadapter|lost@N|oom@N)" >&2; exit 1 ;;
     --lib=*) L="$L$NL$1"; shift ;;
     *) break ;;
   esac
@@ -296,6 +301,10 @@ if [ -n "$NV" ]; then
     exit 1
   fi
   echo "rulc: warning: NOT VERIFIED: $1: $NV" >&2
+fi
+if [ -n "$GPU" ] && [ -n "$SIM" ]; then
+  echo "rulc: --gpu-order and --gpu-fail are for the CPU simulator, not --gpu=wgpu" >&2
+  exit 1
 fi
 if [ -n "$WG$GPU" ] && [ -z "$PR" ]; then
   echo "rulc: --wgsl and --gpu need a proved .rux program: the GPU does not check an index" >&2

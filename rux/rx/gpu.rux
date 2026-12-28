@@ -111,7 +111,29 @@ K_F_DCHK = " < 0 - 2147483648 || 2147483647 < "
 K_F_DEINVAL = " { return SysResult.Err(-22) } "
 K_F_DRUN2 = "var __gpu_c = 0 while __gpu_c < __gpu_n @bound(16384) invariant 0 <= __gpu_c { var __gpu_k = __gpu_c while __gpu_k < __gpu_n && __gpu_k < __gpu_c + 1024 @bound(1024) invariant 0 <= __gpu_k { "
 K_F_DRUN3 = "__gpu_k) __gpu_k += 1 } __gpu_c += 1024 } return SysResult.Ok(__gpu_n) }"
-K_F_DC1 = "(__gpu_h: i64) -> SysResult { if __gpu_h != 1 { return SysResult.Err(-9) } let __gpu_n = len("
+K_F_DC1 = "(__gpu_h: i64) -> SysResult { if __gpu_h != 1 { return SysResult.Err(-9) } "
+K_F_DC1N = "let __gpu_n = len("
+# --gpu-fail: every GPU operation of the simulator counts itself and may return the errno
+K_X_CHECK = "let __gpu_f = __gpu_fault() if __gpu_f < 0 { return SysResult.Err(__gpu_f) } "
+K_X_REG = "region __gpu_ops: i64 slot "
+K_X_HEAD = " len 1 fn __gpu_fault() -> i64 { if 0 < len(__gpu_ops) { if __gpu_ops[0] < 1000000000 { __gpu_ops[0] = __gpu_ops[0] + 1 } if "
+K_X_LE = " <= __gpu_ops[0] { return -5 } "
+K_X_EQ = " == __gpu_ops[0] { return -12 } "
+K_X_END = "} return 0 }"
+K_X_NOADAPTER = "fn __gpu_open() -> SysResult { return SysResult.Err(-19) } fn __gpu_close(__gpu_h: i64) -> i64 { return 0 } fn __gpu_count(__gpu_h: i64, __gpu_n: i64) -> i64 { if __gpu_h != 1 { return -9 } if __gpu_n < 0 { return -22 } return __gpu_n }"
+# --gpu-order: the invocations of the simulator in another order; the results of a proved kernel do not change
+K_X_STRIDE = "var __gpu_s = 7919 if __gpu_n % 7919 == 0 { __gpu_s = 104729 } "
+K_X_REV = "__gpu_n - 1 - __gpu_k) __gpu_k += 1 } __gpu_c += 1024 } return SysResult.Ok(__gpu_n) }"
+K_X_IPRE = "let __gpu_i = (__gpu_k * __gpu_s) % __gpu_n if 0 <= __gpu_i && __gpu_i < __gpu_n { "
+K_X_ILV = "__gpu_i) } __gpu_k += 1 } __gpu_c += 1024 } return SysResult.Ok(__gpu_n) }"
+K_X_GREV = "__gpu_n / 256 - 1 - __gpu_c) __gpu_c += 1 } return SysResult.Ok(__gpu_n) }"
+K_X_GIPRE = "let __gpu_i = (__gpu_c * __gpu_s) % (__gpu_n / 256) if 0 <= __gpu_i && __gpu_i < __gpu_n / 256 && __gpu_i < 65535 { "
+K_X_GILV = "__gpu_i) } __gpu_c += 1 } return SysResult.Ok(__gpu_n) }"
+K_X_GSTRIDE = "var __gpu_s = 7919 if (__gpu_n / 256) % 7919 == 0 { __gpu_s = 104729 } "
+K_X_LREV = " { let __gpu_lid = 255 - __gpu_l"
+K_X_LILV = " { let __gpu_lid = (13 + 97 * __gpu_l"
+K_X_LILV2 = ") % 256"
+K_X_IDL = " let __gpu_id = __gpu_g * 256 + __gpu_lid"
 K_F_DC2 = ") if "
 K_F_DC3 = " < __gpu_n { return SysResult.Err(-12) } "
 K_F_DG1 = "if len("
@@ -784,6 +806,14 @@ fn wgsl_data(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: r
   return 0
 }
 
+# fault(): in the open piece of text, the check of an injected failure, on the simulator only
+fn fault(r_src: region u8, r_ob: region i64) -> i64 {
+  if 0 < r_ob[gpud::FAIL_AT] && r_ob[gpud::HOST] != 1 {
+    s(r_src, r_ob, "K_X_CHECK.off", "K_X_CHECK.len")
+  }
+  return 0
+}
+
 # head(k): `fn __gpu_run_K(__gpu_a0: T, .., __gpu_n: i64) -> SysResult { the checks of the count and of the i64
 # parameters`, in the open piece of text
 fn run_head(r_src: region u8, r_toks: region i64, r_ob: region i64, k: i64) -> i64 {
@@ -808,6 +838,7 @@ fn run_head(r_src: region u8, r_toks: region i64, r_ob: region i64, k: i64) -> i
     i = i + 1
   }
   s(r_src, r_ob, "K_F_DRUN1.off", "K_F_DRUN1.len")
+  fault(r_src, r_ob)
   if r_ob[gpud::KGRP + k] == 1 {
     s(r_src, r_ob, "K_N_DGRP.off", "K_N_DGRP.len")
   }
@@ -968,6 +999,8 @@ fn sum_fn(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: regi
     s(r_src, r_ob, "K_H_C1.off", "K_H_C1.len")
   } else {
     s(r_src, r_ob, "K_F_DC1.off", "K_F_DC1.len")
+    fault(r_src, r_ob)
+    s(r_src, r_ob, "K_F_DC1N.off", "K_F_DC1N.len")
   }
   tx(r_src, r_toks, r_ob, src)
   let op = r_ob[gpud::PAIRS + 4 * p]
@@ -1057,7 +1090,25 @@ fn wrappers(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: re
   if r_ob[gpud::HOST] == 1 {
     return host_wrappers(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln)
   }
-  syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_DOPEN.off", "K_F_DOPEN.len", ln)
+  if r_ob[gpud::FAIL_CODE] == -19 {
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_X_NOADAPTER.off", "K_X_NOADAPTER.len", ln)
+  } else {
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_DOPEN.off", "K_F_DOPEN.len", ln)
+  }
+  if 0 < r_ob[gpud::FAIL_AT] {
+    open(r_src, r_ob, r_mod)
+    s(r_src, r_ob, "K_X_REG.off", "K_X_REG.len")
+    num(r_src, r_ob, r_ob[gpud::FSLOT])
+    s(r_src, r_ob, "K_X_HEAD.off", "K_X_HEAD.len")
+    num(r_src, r_ob, r_ob[gpud::FAIL_AT])
+    if r_ob[gpud::FAIL_CODE] == -5 {
+      s(r_src, r_ob, "K_X_LE.off", "K_X_LE.len")
+    } else {
+      s(r_src, r_ob, "K_X_EQ.off", "K_X_EQ.len")
+    }
+    s(r_src, r_ob, "K_X_END.off", "K_X_END.len")
+    shut(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln)
+  }
   var k = 0
   loop {
     break if !(k < r_ob[gpud::NKERN])
@@ -1066,10 +1117,23 @@ fn wrappers(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: re
       open(r_src, r_ob, r_mod)
       run_head(r_src, r_toks, r_ob, k)
       let grp = r_ob[gpud::KGRP + k]
+      let order = r_ob[gpud::ORDER]
       if grp == 1 {
+        if order == 2 {
+          s(r_src, r_ob, "K_X_GSTRIDE.off", "K_X_GSTRIDE.len")
+        }
         s(r_src, r_ob, "K_N_RUN1.off", "K_N_RUN1.len")
+        if order == 2 {
+          s(r_src, r_ob, "K_X_GIPRE.off", "K_X_GIPRE.len")
+        }
       } else {
+        if order == 2 {
+          s(r_src, r_ob, "K_X_STRIDE.off", "K_X_STRIDE.len")
+        }
         s(r_src, r_ob, "K_F_DRUN2.off", "K_F_DRUN2.len")
+        if order == 2 {
+          s(r_src, r_ob, "K_X_IPRE.off", "K_X_IPRE.len")
+        }
       }
       tx(r_src, r_toks, r_ob, r_ob[at])
       s(r_src, r_ob, "K_F_LP.off", "K_F_LP.len")
@@ -1082,7 +1146,17 @@ fn wrappers(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: re
         i = i + 1
       }
       if grp == 1 {
-        s(r_src, r_ob, "K_N_RUN3.off", "K_N_RUN3.len")
+        if order == 1 {
+          s(r_src, r_ob, "K_X_GREV.off", "K_X_GREV.len")
+        } else if order == 2 {
+          s(r_src, r_ob, "K_X_GILV.off", "K_X_GILV.len")
+        } else {
+          s(r_src, r_ob, "K_N_RUN3.off", "K_N_RUN3.len")
+        }
+      } else if order == 1 {
+        s(r_src, r_ob, "K_X_REV.off", "K_X_REV.len")
+      } else if order == 2 {
+        s(r_src, r_ob, "K_X_ILV.off", "K_X_ILV.len")
       } else {
         s(r_src, r_ob, "K_F_DRUN3.off", "K_F_DRUN3.len")
       }
@@ -1112,6 +1186,8 @@ fn wrappers(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: re
     s(r_src, r_ob, "K_F_SCOPY.off", "K_F_SCOPY.len")
     num(r_src, r_ob, p)
     s(r_src, r_ob, "K_F_DC1.off", "K_F_DC1.len")
+    fault(r_src, r_ob)
+    s(r_src, r_ob, "K_F_DC1N.off", "K_F_DC1N.len")
     tx(r_src, r_toks, r_ob, src)
     s(r_src, r_ob, "K_F_DC2.off", "K_F_DC2.len")
     num(r_src, r_ob, r_ob[dr + 3])
@@ -1222,10 +1298,22 @@ fn loop_edge(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: r
     num(r_src, r_ob, g)
     s(r_src, r_ob, "K_N_BOUND.off", "K_N_BOUND.len")
     num(r_src, r_ob, g)
-    s(r_src, r_ob, "K_N_LID.off", "K_N_LID.len")
-    num(r_src, r_ob, g)
-    s(r_src, r_ob, "K_N_ID.off", "K_N_ID.len")
-    num(r_src, r_ob, g)
+    let order = r_ob[gpud::ORDER]
+    if order == 1 {
+      s(r_src, r_ob, "K_X_LREV.off", "K_X_LREV.len")
+      num(r_src, r_ob, g)
+      s(r_src, r_ob, "K_X_IDL.off", "K_X_IDL.len")
+    } else if order == 2 {
+      s(r_src, r_ob, "K_X_LILV.off", "K_X_LILV.len")
+      num(r_src, r_ob, g)
+      s(r_src, r_ob, "K_X_LILV2.off", "K_X_LILV2.len")
+      s(r_src, r_ob, "K_X_IDL.off", "K_X_IDL.len")
+    } else {
+      s(r_src, r_ob, "K_N_LID.off", "K_N_LID.len")
+      num(r_src, r_ob, g)
+      s(r_src, r_ob, "K_N_ID.off", "K_N_ID.len")
+      num(r_src, r_ob, g)
+    }
     add(r_src, r_ob, 32)
   } else {
     s(r_src, r_ob, "K_N_L.off", "K_N_L.len")
@@ -1551,6 +1639,7 @@ fn scopy(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: regio
     s(r_src, r_ob, "K_T_HHEAD.off", "K_T_HHEAD.len")
   } else {
     s(r_src, r_ob, "K_T_SHEAD.off", "K_T_SHEAD.len")
+    fault(r_src, r_ob)
   }
   if r_ob[gpud::REGS + 8 * d + 3] < count {
     s(r_src, r_ob, "K_T_E12.off", "K_T_E12.len")
@@ -1899,6 +1988,13 @@ fn wg_slots(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: re
       r_ob[gpud::RSLOT2 + i] = next
     }
     i = i + 1
+  }
+  if 0 < r_ob[gpud::FAIL_AT] {
+    next = free_slot(r_ob, next - 1)
+    if next < 0 {
+      failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ob[gpud::KERN], "K_G_SLOTS.off", "K_G_SLOTS.len")
+    }
+    r_ob[gpud::FSLOT] = next
   }
   return 0
 }

@@ -133,6 +133,11 @@ Kiểm chứng: chỉ số phần tử chứng minh trên vị trí từ, nên `
 
 `rux/gpu/layout_check.py` kiểm mọi offset với trình biên dịch shader của wgpu (naga): `--wgsl` ghi `// size` và `// leaf` cho từng struct, script đọc và ghi qua chính struct đó rồi so vị trí từ. Đã đo: `tests/gpu/struct.rux` và `layout.rux` khớp giữa bộ giả lập, host (lavapipe) và một bản tính bằng Python. Chưa thử Tint và GPU thật.
 
+## Bộ giả lập: thứ tự chạy và lỗi thiết bị
+
+- `rulc --gpu-order=reverse|interleave prog.rux prog`: bộ giả lập chạy các lần chạy (và các nhóm) theo thứ tự ngược hoặc xen kẽ (bước 7919, trong nhóm bước 97). Kernel đã chứng minh phải cho cùng kết quả; `check_gpu.sh` chạy mọi chương trình test ở cả ba thứ tự và so từng byte. Đây là lưới bắt lỗi chia sẻ mà chứng minh bỏ sót (`gpu-proof.md` mục 7).
+- `--gpu-fail=noadapter`: `gpu_open` trả `-19`. `--gpu-fail=lost@N`: thao tác GPU thứ N (đếm `upload`, `download`, `run`, `sum`, `min`, `max`) và mọi thao tác sau trả `-5`. `--gpu-fail=oom@N`: riêng thao tác thứ N trả `-12`. Thao tác lỗi không ghi gì. Dùng để test nhánh `Err`; không dùng được với `--gpu=wgpu`.
+
 ## Chạy trên GPU thật
 
 `rux/gpu/real_gpu.py` chạy các phép kiểm GPU trên máy có GPU và ghi `real-gpu-report.txt` (tên adapter, driver, hệ điều hành, commit, từng phép đạt hay lỗi). Script không cài gì. Nó từ chối adapter phần mềm, trừ khi có `--allow-software`.
@@ -183,7 +188,7 @@ Zig oracle (`rux/oracle/zig`) nhận `region` kiểu `f32` nhưng chưa biết c
 
 ## Test
 
-`sh rux/check_gpu.sh` (sau `rux/bootstrap.sh`): các kernel phải bị từ chối, các chương trình chạy trên bộ giả lập, và WGSL của chúng chạy trên một adapter rồi so với bộ giả lập (`rux/gpu/wgsl_check.py`, cần gói Python `wgpu`), offset của `gpu struct` so với naga (`rux/gpu/layout_check.py`), và chính các chương trình đó build với `--gpu=wgpu` cho cùng mã thoát và kết quả như bộ giả lập (`--need-host` bắt buộc phần này). Không có GPU thì dùng lavapipe (`mesa-vulkan-drivers`). Đã đo ngày 2026-12-28 trên lavapipe: WGSL của 3 chương trình, 2412 giá trị, khớp cả; 8 chương trình chạy qua host cho kết quả như bộ giả lập. `tests/gpu/sum.rux` cộng 0 đến 1.000.000 phần tử quanh các mốc khối. Chưa chạy trên GPU thật, nơi phép `f32` có thể lệch vài ULP, và NaN, vô cực, số rất nhỏ có thể khác.
+`sh rux/check_gpu.sh` (sau `rux/bootstrap.sh`): các kernel phải bị từ chối, các chương trình chạy trên bộ giả lập, và WGSL của chúng chạy trên một adapter rồi so với bộ giả lập (`rux/gpu/wgsl_check.py`, cần gói Python `wgpu`), ở ba thứ tự chạy, offset của `gpu struct` so với naga (`rux/gpu/layout_check.py`), và chính các chương trình đó build với `--gpu=wgpu` cho cùng mã thoát và kết quả như bộ giả lập (`--need-host` bắt buộc phần này). Không có GPU thì dùng lavapipe (`mesa-vulkan-drivers`). Đã đo ngày 2026-12-28 trên lavapipe: WGSL của 3 chương trình, 2412 giá trị, khớp cả; 8 chương trình chạy qua host cho kết quả như bộ giả lập. `tests/gpu/sum.rux` cộng 0 đến 1.000.000 phần tử quanh các mốc khối. Chưa chạy trên GPU thật, nơi phép `f32` có thể lệch vài ULP, và NaN, vô cực, số rất nhỏ có thể khác.
 
 ## Việc còn lại
 
