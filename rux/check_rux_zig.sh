@@ -160,7 +160,7 @@ for n in $names; do
       (cd "$T" && "$Z" "$n.rux" $xa $mode $LIBS < "$m") > "$W/b.out" 2> "$W/b.err"; eb=$?
       if [ $ea = $eb ] && cmp -s "$W/a.out" "$W/b.out" && cmp -s "$W/a.err" "$W/b.err"; then
         msame=$((msame+1)); if [ $ea = 0 ]; then macc=$((macc+1)); else mrej=$((mrej+1)); fi
-      elif [ $ea = 71 ]; then mcrash=$((mcrash+1)); echo "KNOWN Z5 $n $(basename "$m") $mode (rux exits 71 with no message: a rux defect, rux-zig says: $(head -n 1 "$W/b.err"))"
+      elif [ $ea = 71 ]; then mcrash=$((mcrash+1)); echo "KNOWN Z5 $n $(basename "$m") $mode (rux exits 71 with no message, rux-zig says: $(head -n 1 "$W/b.err"))"
       else mdiff=$((mdiff+1)); echo "DIFF Z5 $n $(basename "$m") $mode (rux=$ea zig=$eb)"; mkdir -p "$B/rux_zig_div"; cp "$m" "$B/rux_zig_div/$n.$(basename "$m")$mode"; fi
     done
   done

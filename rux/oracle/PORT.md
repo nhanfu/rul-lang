@@ -67,7 +67,7 @@ on the branch `claude/zig-oracle-port`, merged into develop only on the owner's 
   obligations of rulc, 2 hand-written, 0 accepted. Z3 proof lines: 754 of 754. Z4: 138 of 139 coverage rows (one row
   has only a corpus file).
 - Z5a source mutants: 2882 mutants, 5762 runs the same (3661 accepted, 2101 rejected by both), 0 different. Two runs
-  are known rux defects (`err_ffi_form` under `--no-check`: rux exits 71 with no message).
+  were a rux defect (`err_ffi_form` under `--no-check`: rux exited 71 with no message), fixed since: rux writes the form error there too.
 - Z5b proof-line mutants (3788 of 18443 accepted by vfy, listed in `rux/build/rux_zig_gaps.txt`):
 
   | Rule | Mutation | Accepted | Why it is harmless (chore plan U1) |
