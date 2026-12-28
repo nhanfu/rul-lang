@@ -6480,6 +6480,57 @@ pub const Lower = struct {
     }
 
     /// the expressions of a block, in source order, each given to f
+    /// rux reads `R[i].f` while it parses the function, when only the regions above it are known: a region of the
+    /// program declared below its use is refused at the `.` before any function is lowered
+    fn belowPass(self: *Lower) Error!void {
+        for (self.file.items) |*it| if (it.data == .fn_) {
+            const d = &it.data.fn_;
+            if (d.file.len != 0) continue;
+            try eachExpr(d.body, self, belowIn);
+        };
+    }
+
+    fn belowIn(self: *Lower, e: *const ast.Expr) Error!void {
+        switch (e.data) {
+            .int, .float, .str, .name => {},
+            .unary => |x| try self.belowIn(x.a),
+            .binary => |x| {
+                try self.belowIn(x.a);
+                try self.belowIn(x.b);
+            },
+            .call => |c| for (c.args) |a| try self.belowIn(a),
+            .index => |ix| {
+                try self.belowIn(ix.idx);
+                if (ix.field != null and std.mem.indexOfScalar(u8, ix.base, '.') == null) {
+                    for (self.file.items) |*r| if (r.data == .region) {
+                        const rg = r.data.region;
+                        if (!std.mem.eql(u8, rg.name, ix.base)) continue;
+                        if (!std.mem.eql(u8, origName(rg.name), rg.name) and !std.mem.startsWith(u8, rg.name, "m0_")) continue;
+                        const fp = ix.field_pos;
+                        if (r.pos.line > fp.line or (r.pos.line == fp.line and r.pos.col > fp.col))
+                            return self.fail(.{ .line = fp.line, .col = fp.col - 1 }, "the element is not a record: the region does not hold records");
+                    };
+                }
+                if (ix.elem) |x| try self.belowIn(x);
+            },
+            .call_table => |c| {
+                try self.belowIn(c.idx);
+                for (c.args) |a| try self.belowIn(a);
+            },
+            .value_if => |v| {
+                try self.belowIn(v.cond);
+                try self.belowIn(v.a);
+                try self.belowIn(v.b);
+            },
+            .forall => |fa| {
+                try self.belowIn(fa.hi);
+                try self.belowIn(fa.body);
+            },
+            .rec_lit => |r| for (r.fields) |f| try self.belowIn(f.value),
+            .arr_lit => |a| for (a.elems) |x| try self.belowIn(x),
+        }
+    }
+
     fn eachExpr(list: []const ast.Stmt, ctx: anytype, f: fn (@TypeOf(ctx), *const ast.Expr) Error!void) Error!void {
         for (list) |*st| switch (st.data) {
             .let => |l| try f(ctx, l.init),
@@ -7960,6 +8011,7 @@ pub const Lower = struct {
 
     pub fn run(self: *Lower) Error![]const u8 {
         try self.collect();
+        try self.belowPass();
         for (self.tables.items) |*t| {
             var ids: std.ArrayList(usize) = .empty;
             var first: ?usize = null;
@@ -8062,7 +8114,10 @@ pub const Lower = struct {
             for (self.fns.items) |fi| if (fi.decl.exported or fi.imported) {
                 any_export = true;
             };
-            if (!any_export) try self.soft(.{ .line = 1, .col = 1 }, "the program has no `entry fn`");
+            if (!any_export) {
+                self.f = null;
+                try self.soft(self.file.first, "the program has no `entry fn`");
+            }
         }
         if (self.hasCycle()) self.cap_need |= Cap.DIVERGE;
         for (self.cap_flex.items) |m| {
