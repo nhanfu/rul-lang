@@ -41,54 +41,131 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 
 ## Milestones
 
-No calendar dates: each milestone comes after the one before it, and the line under it says what it unlocks.
+No calendar dates: each milestone comes after the one before it. Inside each milestone are its items, coloured by how they can be worked on:
+- yellow: one agent, in sequence (usually because it goes through the front end queue or a shared folder);
+- green: can be split across several agents working in parallel (the count is in the box);
+- grey: the owner's part (review, merge, rent hardware, publish);
+- red: one agent, and every other piece of work stops meanwhile.
+
+The same colours are used in `gpu.md`.
 
 ```mermaid
-flowchart LR
-  classDef ms fill:#dbeafe,stroke:#1d4ed8,color:#111
-  M0(["M0 Review and merges<br/>this plan, Zig oracle port"]):::ms
-  M1(["M1 One name: arena<br/>N7 rename"]):::ms
-  M2(["M2 Compiler measured and proved, try<br/>N3 A, B; N5"]):::ms
-  M3(["M3 Site and rux-anything v0<br/>N1; N2 B1"]):::ms
-  M4(["M4 Fast code<br/>register allocation, lanes i64 i32 f32, buffer parameters"]):::ms
-  M5(["M5 First GPU results, ArrowIPC<br/>N8 G0 to G2; N7 A"]):::ms
-  M6(["M6 Speed shown on real code<br/>zlib, sqlite, libraries; Linux CRC"]):::ms
-  M7(["M7 Every accelerator<br/>SPIR-V, PTX, MSL, TPU; matrix opcodes"]):::ms
+flowchart TB
+  classDef one fill:#fde68a,stroke:#b45309,color:#111
+  classDef multi fill:#bbf7d0,stroke:#15803d,color:#111
+  classDef owner fill:#e5e7eb,stroke:#6b7280,color:#111
+  classDef alone fill:#fecaca,stroke:#b91c1c,color:#111
+
+  subgraph LEG["Legend"]
+    direction LR
+    l1["1 agent, in sequence"]:::one
+    l2["several agents in parallel"]:::multi
+    l3["owner"]:::owner
+    l4["1 agent, everything else stops"]:::alone
+  end
+
+  subgraph M0["M0 Review and merges"]
+    direction LR
+    a0["review this plan, merge waiting branches"]:::owner
+    b0["Zig oracle port"]:::one
+  end
+  subgraph M1["M1 One name: arena"]
+    direction LR
+    a1["N7 rename R1 to R4"]:::alone
+  end
+  subgraph M2["M2 Compiler measured and proved, try"]
+    direction LR
+    a2["N5 try, then 78 and @bound, mem<br/>front end queue"]:::one
+    b2["N3 B3 proof of each compiler tool<br/>up to 4 agents"]:::multi
+    c2["N3 A measuring"]:::one
+    d2["N5 Q9c library results<br/>3 agents"]:::multi
+  end
+  subgraph M3["M3 Site and rux-anything v0"]
+    direction LR
+    a3["N1 wasm fixes and browser host<br/>2 agents"]:::multi
+    b3["N2 skill, bridges"]:::one
+    c3["N7 ArrowIPC<br/>2 agents"]:::multi
+    d3["publish the site"]:::owner
+  end
+  subgraph M4["M4 Fast code"]
+    direction LR
+    a4["N3 C2 register allocation in x64"]:::one
+    b4["N7 lanes i64, i32, f32 in x64"]:::one
+    c4["aarch64 and wasm: registers and lanes<br/>2 agents"]:::multi
+    d4["N2 buffer parameters"]:::one
+  end
+  subgraph M5["M5 First GPU results, ArrowIPC compute"]
+    direction LR
+    a5["N8 layout and simulator<br/>2 agents"]:::multi
+    b5["N8 WGSL backend"]:::one
+    c5["N7 ArrowIPC on lanes"]:::one
+  end
+  subgraph M6["M6 Speed shown on real code"]
+    direction LR
+    a6["N4 zlib pilot"]:::one
+    b6["N4 sqlite units<br/>about half the cores"]:::multi
+    c6["N4 C/C++ libraries<br/>several agents each"]:::multi
+    d6["N6 CRC, then xxhash, lz4, zlib<br/>3 agents"]:::multi
+  end
+  subgraph M7["M7 Every accelerator"]
+    direction LR
+    a7["N8 number types and matrix opcodes<br/>front end queue"]:::one
+    b7["N8 SPIR-V, PTX, MSL, StableHLO, AMDGCN<br/>1 agent per backend"]:::multi
+    c7["rent GPUs and TPUs"]:::owner
+    d7["showcase kernels<br/>1 agent per kernel"]:::multi
+  end
+  LEG ~~~ M0
   M0 --> M1 --> M2 --> M3 --> M4 --> M5 --> M6 --> M7
+  style LEG fill:#ffffff,stroke:#94a3b8,color:#111
+  style M0 fill:#ffffff,stroke:#94a3b8,color:#111
+  style M1 fill:#ffffff,stroke:#94a3b8,color:#111
+  style M2 fill:#ffffff,stroke:#94a3b8,color:#111
+  style M3 fill:#ffffff,stroke:#94a3b8,color:#111
+  style M4 fill:#ffffff,stroke:#94a3b8,color:#111
+  style M5 fill:#ffffff,stroke:#94a3b8,color:#111
+  style M6 fill:#ffffff,stroke:#94a3b8,color:#111
+  style M7 fill:#ffffff,stroke:#94a3b8,color:#111
 ```
 
 ## Activity (big items only)
 
-Lanes under a fork run at the same time; a join waits for all of them. The detailed diagram, with the queues and agent counts, is in `roadmap.md`.
+Lanes under a fork run at the same time; a join waits for all of them. Colours as above. The detailed diagram, with the queues and agent counts, is in `roadmap.md`.
 
 ```mermaid
 flowchart TD
   classDef fork fill:#111,stroke:#111,color:#fff
-  classDef alone fill:#fde68a,stroke:#b45309,color:#111
-  ZO["Zig oracle port, running"] --> REV
-  REV["Owner reviews and merges"] --> REN["N7 rename to arena<br/>alone, stops other work"]:::alone --> F1
+  classDef one fill:#fde68a,stroke:#b45309,color:#111
+  classDef multi fill:#bbf7d0,stroke:#15803d,color:#111
+  classDef owner fill:#e5e7eb,stroke:#6b7280,color:#111
+  classDef alone fill:#fecaca,stroke:#b91c1c,color:#111
+  ZO["Zig oracle port, running"]:::one --> REV
+  REV["Owner reviews and merges"]:::owner --> REN["N7 rename to arena"]:::alone --> F1
   F1(["fork"]):::fork
-  F1 --> W1a["N5 try and N3 compiler proof<br/>front end queue"]
-  F1 --> W1b["N3 measuring"]
-  F1 --> W1c["N1 wasm fixes and site"]
-  F1 --> W1d["N2 rux-anything skill"]
-  F1 --> W1e["N7 ArrowIPC and ISA design"]
+  F1 --> W1a["N5 try, 78, mem<br/>front end queue"]:::one
+  F1 --> W1f["N3 compiler proof<br/>up to 4 agents"]:::multi
+  F1 --> W1b["N3 measuring"]:::one
+  F1 --> W1c["N1 wasm fixes and site<br/>2 agents"]:::multi
+  F1 --> W1d["N2 rux-anything skill"]:::one
+  F1 --> W1e["N7 ArrowIPC, ISA design<br/>3 agents"]:::multi
   W1a --> J1
+  W1f --> J1
   W1b --> J1
   W1c --> J1
   W1d --> J1
   W1e --> J1
   J1(["join, fork"]):::fork
-  J1 --> W2a["N3 register allocation, N7 lanes"]
-  J1 --> W2b["N2 buffer parameters, zlib pilot"]
-  J1 --> W2c["N8 GPU groundwork and WGSL"]
+  J1 --> W2a["N3 register allocation, N7 lanes<br/>x64 one agent, then 2 for aarch64 and wasm"]:::one
+  J1 --> W2b["N2 buffer parameters, zlib pilot"]:::one
+  J1 --> W2c["N8 GPU groundwork and WGSL<br/>2 agents, then 1"]:::multi
+  J1 --> W2d["N5 library results<br/>3 agents"]:::multi
   W2a --> J2
   W2b --> J2
   W2c --> J2
+  W2d --> J2
   J2(["join, fork"]):::fork
-  J2 --> W3a["N4 sqlite and C/C++ libraries<br/>several agents"]
-  J2 --> W3b["N6 Linux functions"]
-  J2 --> W3c["N8 accelerator backends, number types, matrix opcodes"]
+  J2 --> W3a["N4 sqlite and C/C++ libraries<br/>many agents"]:::multi
+  J2 --> W3b["N6 Linux functions<br/>up to 3 agents"]:::multi
+  J2 --> W3c["N8 accelerator backends, types, matrix opcodes<br/>1 agent per backend"]:::multi
 ```
 
 ## Order
