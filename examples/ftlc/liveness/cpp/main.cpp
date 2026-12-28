@@ -1,3 +1,4 @@
+// Contains code copied from FTLC (https://github.com/rysana-os/ftlc), MIT License, Copyright (c) 2026 Rysana, Inc.
 // The fixpoint loop of FTLC src/backend/liveness.h (solve_liveness), copied onto flat arrays: FTLC's version
 // takes its own IR types. Same graph and bit sets as ../liveness.rux.
 #include <cstdio>
