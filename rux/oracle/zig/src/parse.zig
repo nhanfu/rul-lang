@@ -624,6 +624,7 @@ pub const Parser = struct {
         self.p += 1;
         const np = self.pos();
         const name = try self.expectName();
+        if (own & 3 != 0 and self.cur().kind != .lt) return self.failD(np, "`opaque` and `unique` stand before a struct with a type parameter:", name);
         var tparam: ?[]const u8 = null;
         var tparam_pos = np;
         if (self.eat(.lt)) {

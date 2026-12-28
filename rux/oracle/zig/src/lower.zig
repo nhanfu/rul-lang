@@ -159,7 +159,7 @@ pub const Trait = struct { name: []const u8, ops: []ast.Fn, impl: [2][]?[]const 
 pub const GField = struct { name: []const u8, kind: u8, len: i64, off: i64, ty: []const u8, w: i64 = 1, arr: bool = false };
 
 /// a generic struct: its fields, the words that do not depend on T (w4) and the elements of T (w5)
-pub const GStruct = struct { name: []const u8, tparam: []const u8, fields: []GField, w4: i64 = 0, w5: i64 = 0, w6: i64 = 0, w7: i64 = 0, pos: Pos };
+pub const GStruct = struct { name: []const u8, tparam: []const u8, fields: []GField, w4: i64 = 0, w5: i64 = 0, w6: i64 = 0, w7: i64 = 0, pos: Pos, own: u8 = 0, unit: usize = 0 };
 
 /// a region of a generic struct (D-D27): its struct, its type argument and its first word in the shared region;
 /// or a region of bound structs (bs, D-D66): n structs of bs in the shared region
@@ -1016,6 +1016,8 @@ pub const Lower = struct {
             try self.useBuiltin(i);
             return .{ .text = s, .ty = .i64, .lit = builtins[i].val };
         }
+        if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.lookup(s[0..d]) == null and self.isBound(s[0..d]))
+            return self.failD(e.pos, "a struct that holds a struct with a type parameter has no byte offsets:", s);
         if (std.mem.indexOfScalar(u8, s, '.')) |d| {
             const pre = s[0..d];
             const post = s[d + 1 ..];
@@ -2779,6 +2781,7 @@ pub const Lower = struct {
         if (want) |w| if (w == .u8 or w.sizedInt()) {
             _ = try self.sizedLiteral(ie, fromAst(w), npos, name);
         };
+        if (ie.data == .name) if (try self.poolArg(ie)) |_| return self.failD(npos, "a region of a generic struct is only passed to a function, not bound to a name:", name);
         const x = try self.expr(ie, .{ .label = name });
         if (x.ty == .void) return self.fail(ie.pos, "this expression has no value");
         try self.declCheck(want, x.ty, name, npos);
@@ -2862,7 +2865,7 @@ pub const Lower = struct {
                     try self.fieldStore(at, v);
                     return;
                 };
-                if (self.boundPool(ix.base) != null) return self.bWrite((try self.bRegionAt(lhs)).?, ix.elem, origName(ix.base), lhs.pos, compound, bop, lhs, rhs, s.data.assign.op_pos);
+                if (self.boundPool(ix.base) != null) return self.bWrite((try self.bRegionAt(lhs)).?, ix.elem, origName(ix.base), ix.field_pos, compound, bop, lhs, rhs, s.data.assign.op_pos);
                 if (try self.bvAt(ix.base, ix.base_pos)) |b| return self.bWrite(b, ix.idx, ix.base, ix.base_pos, compound, bop, lhs, rhs, s.data.assign.op_pos);
                 if (ix.field != null) {
                     const at = try self.fieldAddr(lhs);
@@ -4234,7 +4237,7 @@ pub const Lower = struct {
         const st = it.data.struct_;
         if (self.gstructs.items.len >= 8) return self.failD(st.name_pos, "too many generic declarations or uses:", st.name);
         self.gn_use = true;
-        var g: GStruct = .{ .name = st.name, .tparam = st.tparam.?, .fields = &.{}, .pos = st.name_pos };
+        var g: GStruct = .{ .name = st.name, .tparam = st.tparam.?, .fields = &.{}, .pos = st.name_pos, .own = st.own, .unit = st.unit };
         var fl: std.ArrayList(GField) = .empty;
         for (st.fields) |f| {
             const is_t = std.mem.eql(u8, f.ty, g.tparam);
@@ -4278,6 +4281,11 @@ pub const Lower = struct {
 
     /// the place of each region of a generic struct in the shared region, and that region (gn_layout)
     fn gsPools(self: *Lower) Error!void {
+        // a `unique` struct is a region by itself (D-A4)
+        for (self.file.items) |*it| if (it.data == .struct_) for (it.data.struct_.fields) |f| if (std.mem.indexOfScalar(u8, f.ty, '<')) |lt| {
+            if (self.gsIndex(f.ty[0..lt])) |g| if (self.gstructs.items[g].own & 2 != 0) return self.failD(f.ty_pos, "a `unique` struct is a region by itself, not a field of another struct:", f.ty[0..lt]);
+        };
+        for (self.fns.items) |fi| if (!fi.imported) try self.opqLits(fi.decl.unit, fi.decl.body);
         var w: i64 = 0;
         for (self.pools.items) |*pl| {
             if (pl.bs) |bn| {
@@ -4288,6 +4296,10 @@ pub const Lower = struct {
             pl.targ = self.gnTarg(pl.arg) orelse return self.failD(pl.arg_pos, "unknown type", pl.arg);
             if (pl.targ >= 18) return self.failD(pl.arg_pos, "an enum is not an element type of a generic struct yet:", pl.arg);
             if (pl.targ >= 2 and self.gnHasArr(self.rec_order.items[@intCast(pl.targ - 2)])) return self.failD(pl.arg_pos, "a record with an array field is not a type argument:", pl.arg);
+            if (self.gstructs.items[pl.g].own & 2 != 0) for (self.pools.items) |o| {
+                if (std.mem.eql(u8, o.name, pl.name)) break;
+                if (o.bs == null and o.g == pl.g and o.targ == pl.targ) return self.failD(pl.pos, "a `unique` struct has one region for each type argument, this is a second one:", origName(pl.name));
+            };
             pl.word = w;
             w += gsWords(self.gstructs.items[pl.g], self.gnSize(pl.targ));
         }
@@ -4331,15 +4343,16 @@ pub const Lower = struct {
             var seen: std.ArrayList(RecSeen) = .empty;
             for (d.params) |*p| if (p.rec) |rn| {
                 try seen.append(self.alloc, .{ .name = p.name, .rec = rn });
-                if (self.isBound(rn)) try self.bvNew(@intFromPtr(p), rn, p.pos, w);
+                if (self.isBound(rn)) try self.bvNew(@intFromPtr(p), rn, p.pos, p.name, w);
             };
-            if (d.ret_rec) |rn| if (self.isBound(rn)) try self.bvNew(@intFromPtr(d), rn, d.name_pos, w);
+            if (d.ret_rec) |rn| if (self.isBound(rn)) try self.bvNew(@intFromPtr(d), rn, d.name_pos, d.name, w);
             try self.bvBlock(d.body, &seen, w);
         }
     }
 
-    fn bvNew(self: *Lower, key: usize, name: []const u8, at: Pos, w: *i64) Error!void {
+    fn bvNew(self: *Lower, key: usize, name: []const u8, at: Pos, what: []const u8, w: *i64) Error!void {
         const lay = try self.blayout(name, at);
+        if (self.holdsOpaque(lay)) return self.failD(at, "a struct that holds an `opaque` struct stays in a region, it is not a variable, a parameter or a result:", origName(what));
         try self.bvals.put(self.alloc, key, .{ .word = w.*, .name = name, .pos = at });
         w.* += lay.words;
     }
@@ -4349,7 +4362,7 @@ pub const Lower = struct {
             .let => |l| {
                 if (self.letRec(l, seen.items)) |rn| {
                     try seen.append(self.alloc, .{ .name = l.name, .rec = rn });
-                    if (self.isBound(rn)) try self.bvNew(@intFromPtr(st), rn, l.name_pos, w);
+                    if (self.isBound(rn)) try self.bvNew(@intFromPtr(st), rn, l.name_pos, l.name, w);
                 }
             },
             .if_ => |x| {
@@ -4379,6 +4392,54 @@ pub const Lower = struct {
             else => return self.failD(ie.pos, "expected a record value (a literal `NAME { f: e, .. }`, the name of a record value or a call that returns one):", exprText(ie)),
         }
         try self.bind(.{ .name = name, .kind = .label, .op = .{ .text = "", .ty = .i64 }, .is_let = true, .bv = bv });
+    }
+
+    /// a literal of an `opaque` struct outside its module (D-A5), before any other check of the values (parse1)
+    fn opqLits(self: *Lower, unit: usize, list: []const ast.Stmt) Error!void {
+        for (list) |*st| switch (st.data) {
+            .let => |l| try self.opqLit(unit, l.init),
+            .ret => |r| if (r) |x| try self.opqLit(unit, x),
+            .if_ => |x| {
+                try self.opqLits(unit, x.then);
+                if (x.els) |e| try self.opqLits(unit, e);
+            },
+            .while_ => |x| try self.opqLits(unit, x.body),
+            .loop => |x| try self.opqLits(unit, x.body),
+            .switch_ => |x| {
+                for (x.arms) |a| try self.opqLits(unit, a.body);
+                if (x.els) |e| try self.opqLits(unit, e);
+            },
+            .lease => |x| try self.opqLits(unit, x.body),
+            else => {},
+        };
+    }
+
+    fn opqLit(self: *Lower, unit: usize, x: *const ast.Expr) Error!void {
+        if (x.data != .rec_lit) return;
+        const rl = x.data.rec_lit;
+        if (std.mem.indexOfScalar(u8, rl.name, '<')) |lt| if (self.gsIndex(rl.name[0..lt])) |g| {
+            const gs = self.gstructs.items[g];
+            if (gs.own & 1 != 0 and gs.unit != unit) return self.failD(x.pos, "a value of an `opaque` struct is written only in the module that declares the struct:", gs.name);
+        };
+        for (rl.fields) |f| try self.opqLit(unit, f.value);
+    }
+
+    /// a bound struct holds an `opaque` struct at some depth
+    fn holdsOpaque(self: *Lower, lay: *BLayout) bool {
+        for (lay.fields) |f| switch (f.kind) {
+            .gen => if (self.gstructs.items[f.g].own & 1 != 0) return true,
+            .bound => if (self.holdsOpaque(f.sub.?)) return true,
+            else => {},
+        };
+        return false;
+    }
+
+    /// a field of an `opaque` struct is used only in its module (D-A5)
+    fn opaqueUse(self: *Lower, g: usize, at: Pos, text: []const u8) Error!void {
+        const gs = self.gstructs.items[g];
+        if (gs.own & 1 == 0) return;
+        const u = if (self.f) |fi| fi.decl.unit else 0;
+        if (u != gs.unit) return self.failD(at, "a field of an `opaque` struct is used only in the module that declares the struct:", text);
     }
 
     /// the cells of a value made empty (av_cells with no source)
@@ -4439,6 +4500,7 @@ pub const Lower = struct {
     fn bvGenFill(self: *Lower, x: *const ast.Expr, f: BField, word: i64) Error!void {
         const rl = x.data.rec_lit;
         const g = self.gstructs.items[f.g];
+        if (g.own & 1 != 0 and (if (self.f) |fi| fi.decl.unit else 0) != g.unit) return self.failD(x.pos, "a value of an `opaque` struct is written only in the module that declares the struct:", g.name);
         const slot = self.gsSlot();
         const sz = self.gnSize(f.targ);
         for (rl.fields, 0..) |fi, k| {
@@ -4457,6 +4519,11 @@ pub const Lower = struct {
                 },
                 else => {
                     if (v.data != .arr_lit) return self.failD(fi.pos, "this field takes an array literal, `[e; N]` or `[a, b, ..]`:", fi.name);
+                    const al = v.data.arr_lit;
+                    if (al.count) |c| if (al.elems.len == 1 and isZero(al.elems[0])) {
+                        if (c != gf.len) return self.fail(v.pos, "the array literal has another length than the field");
+                        continue;
+                    };
                     const by = 8 * (word + g.w4) + gf.off * sz;
                     const ty: []const u8 = if (f.targ == 1) "u8" else if (f.targ == 0) "i64" else return self.failD(fi.pos, "the oracle fills only an i64 or u8 array of a generic struct yet:", fi.name);
                     if (@mod(by, 8) != 0) return self.failD(fi.pos, "the oracle fills only an array that starts a word yet:", fi.name);
@@ -4577,6 +4644,7 @@ pub const Lower = struct {
                 .gen => {
                     pr.g = f.g;
                     pr.targ = f.targ;
+                    if (tail.len > 0) try self.opaqueUse(f.g, at, path);
                     return .{ .gen = .{ .pr = pr, .rest = tail } };
                 },
                 .rec => {
@@ -4686,7 +4754,7 @@ pub const Lower = struct {
                 try self.fieldStore(fa, v);
             },
             .gen => |g| {
-                if (g.rest.len == 0) return self.fail(op_pos, "a field that holds a struct is not assigned as a whole, assign its fields");
+                if (g.rest.len == 0) return self.fail(at, "a field that holds a struct is not assigned as a whole, assign its fields");
                 return self.gsWrite(g.pr, try self.fmt("x.{s}", .{g.rest}), at, elem, null, at, compound, bop, lhs, rhs, op_pos);
             },
         }
@@ -4797,6 +4865,7 @@ pub const Lower = struct {
 
     /// a read of a pool path: `p.f` or `p.f[i]` (gn_node, gp_use, gn_elem)
     fn gsRead(self: *Lower, pr: PoolRef, path: []const u8, pos: Pos, idx: ?*const ast.Expr, fld: ?[]const u8, fpos: Pos, dest: Dest) Error!Op {
+        if (path[0] != 'x' or path[1] != '.') try self.opaqueUse(pr.g, pos, origName(path));
         const d = std.mem.indexOfScalar(u8, path, '.').?;
         const fname = path[d + 1 ..];
         const f = self.gsField(pr.g, fname) orelse return self.failD(pos, "no such field in the generic struct:", origName(path));
@@ -4886,6 +4955,7 @@ pub const Lower = struct {
 
     /// a write of a pool path (lower_assign_index, lower_pstore)
     fn gsWrite(self: *Lower, pr: PoolRef, path: []const u8, pos: Pos, idx: ?*const ast.Expr, fld: ?[]const u8, fpos: Pos, compound: bool, bop: []const u8, lhs: *const ast.Expr, rhs: *const ast.Expr, op_pos: Pos) Error!void {
+        if (path[0] != 'x' or path[1] != '.') try self.opaqueUse(pr.g, pos, origName(path));
         const d = std.mem.indexOfScalar(u8, path, '.').?;
         const fname = path[d + 1 ..];
         const f = self.gsField(pr.g, fname) orelse return self.failD(pos, "no such field in the generic struct:", origName(path));

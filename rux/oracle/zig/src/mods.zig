@@ -431,7 +431,10 @@ pub const Linker = struct {
                     f.spelled = self.spelled.items;
                 },
                 .enum_ => |*en| en.name = u.names.get(en.name).?.q,
-                .struct_ => |*st| st.rec_name = try self.fmt("m{d}_{s}", .{ u.num, st.name }),
+                .struct_ => |*st| {
+                    st.rec_name = try self.fmt("m{d}_{s}", .{ u.num, st.name });
+                    st.unit = u.num;
+                },
                 .const_ => |*c| {
                     c.name = u.names.get(c.name).?.q;
                     try self.expr(u, &empty, c.value);

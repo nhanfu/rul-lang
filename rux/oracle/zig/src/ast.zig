@@ -226,7 +226,7 @@ pub const Item = struct {
         fntable: struct { name: []const u8, members: []const []const u8, member_pos: []Pos },
         fn_: Fn,
         /// `struct NAME { field: TYPE, .. }`: a TYPE is i64, u8, bool, f64, `[ELEM; N]` or a struct
-        struct_: struct { name: []const u8, name_pos: Pos, fields: []StructField, tparam: ?[]const u8 = null, tparam_pos: Pos = .{ .line = 0, .col = 0 }, own: u8 = 0, rec_name: []const u8 = "" },
+        struct_: struct { name: []const u8, name_pos: Pos, fields: []StructField, tparam: ?[]const u8 = null, tparam_pos: Pos = .{ .line = 0, .col = 0 }, own: u8 = 0, rec_name: []const u8 = "", unit: usize = 0 },
         /// `use DIR.FILE [as NAME] [{ A, B }]`: a module (doc/design/module-state.md)
         use_: struct { path: []const u8, path_pos: Pos, alias: ?[]const u8, names: []const []const u8 },
         /// `part DIR.FILE`: more text of the module, in another file (D-N42)
