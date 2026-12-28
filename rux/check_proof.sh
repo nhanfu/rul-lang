@@ -352,7 +352,7 @@ opm reqrest accept "bad_req_ne bad_req_or" '/^fn ob_call_reqs(/,/^}/ s/ob_req_re
 if [ -s "$W/opm.reqrest" ]; then bad "op-reqrest" "$(head -n 1 "$W/opm.reqrest")"; else ok; fi
 }
 j_opm_ensparam() {
-opm ensparam accept bad_ens_param '/^fn ob_ens_names(/,/^}/ s/return 1 - ob_cnt_touches(r_src, r_toks, r_ast, .*)$/return 1/' > "$W/opm.ensparam"
+opm ensparam accept "bad_ens_param bad_ens_spec_old" '/^fn ob_ens_names(/,/^}/ s/return 1 - ob_cnt_touches(r_src, r_toks, r_ast, .*)$/return 1/' > "$W/opm.ensparam"
 if [ -s "$W/opm.ensparam" ]; then bad "op-ensparam" "$(head -n 1 "$W/opm.ensparam")"; else ok; fi
 }
 j_opm_enscall() {

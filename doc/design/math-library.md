@@ -126,8 +126,9 @@ State after item O1 of `chore-plan.md` (2026-12-28). The proof kernel `rux/proof
 
 1. DONE. The generator should take small factors for rule R9 with more than 9 facts. `ob_cert9` now asks the simplex of D-P21 when the search over small factors finds nothing,
    for up to 13 facts; the kernel repeats the sum with the coefficients. Tests: `ok_r9_many`, `bad_r9_many`, `accept/r9_many`, `mutants/r9_many_*` in `rux/tests/proof`.
-2. `power(k)` in an `ensures`, with k a parameter, is an unknown value at the call. So a caller of `pow2(k)` knows `k < result` and not `result == power(k)`. `power(result)`
-   passes, so callers of `ilog2` know all four laws.
+2. DONE. `power(k)` in an `ensures`, with k a parameter, was an unknown value at the call. Now the argument of the call is put in first, as for a region index (D-P54), so a caller
+   of `pow2(k)` knows `result == power(k)`; the same holds for a goal of a `requires`. A callee that assigns `k` still gives no fact. Tests: `ok_ens_spec`, `bad_ens_spec`,
+   `bad_ens_spec_late`, `bad_ens_spec_old`, `bad_req_spec`; `above` in `rux/math/tests/caller.rux`.
 3. A disjunction gives a caller no fact. So a caller of `min(a, b)` knows `result <= a` and `result <= b`, and cannot prove `0 <= result` from `0 <= a` and `0 <= b`.
 4. The laws with `no` in the column Contract are not usable in a proof of a Rux program. That is the separate step of the hidden functions.
 
