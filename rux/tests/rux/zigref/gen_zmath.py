@@ -151,7 +151,12 @@ def run_zig(src):
         return subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.splitlines()
 
 
-def rux_tests(values):
+SECOND_PART = {"sqrt", "log1p", "expm1", "tanh", "atanh"}
+
+
+def rux_tests(values, second=False):
+    # the file rux/tests/rux/zmath.rux holds the groups outside SECOND_PART; zmath_math.rux holds those, to stay
+    # under the line limit of rux/check_lines.sh
     out = [
         "# rux/zmath.rux against Zig 0.14 std.math, on binary64 bit patterns. The expected values are the output of",
         "# zigref/zmath.zig, written by zigref/gen_zmath.py. Each group is one test block.",
@@ -161,6 +166,8 @@ def rux_tests(values):
     ]
     groups, order = {}, []
     for (group, rux_call, _), got in zip(CASES, values):
+        if (group in SECOND_PART) != second:
+            continue
         if group not in groups:
             groups[group] = []
             order.append(group)
@@ -180,6 +187,8 @@ def main():
     if len(values) != len(CASES):
         raise SystemExit(f"zig printed {len(values)} lines for {len(CASES)} cases")
     RUX_TEST.write_text(rux_tests(values))
+    (HERE.parent / "zmath_math.rux").write_text(rux_tests(values, second=True).replace(
+        "# rux/zmath.rux against", "# rux/zmath.rux (second part) against"))
     print(f"wrote {ZIG_FILE} and {RUX_TEST}: {len(CASES)} cases")
 
 

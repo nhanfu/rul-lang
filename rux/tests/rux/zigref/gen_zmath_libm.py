@@ -100,12 +100,28 @@ def main():
     for (group, call, _), got in zip(CASES, values):
         ref = rux_int(signed(int(got) & ((1 << 64) - 1)))
         groups.setdefault(group, []).append(f"  expect_eq({call.replace('REF', ref)})")
-    for name, body in groups.items():
-        out.append(f'test "zmath_libm {name}" {{')
-        out += body
-        out.append("}")
-        out.append("")
-    RUX_TEST.write_text("\n".join(out))
+    # one file per group of functions, to stay under the line limit of rux/check_lines.sh
+    parts = [
+        (RUX_TEST, ["exp"]),
+        (HERE.parent / "zmath_libm_log.rux", ["log"]),
+        (HERE.parent / "zmath_libm_log2.rux", ["log2", "log10"]),
+    ]
+    for path, names in parts:
+        head = [
+            f"# {path.parent.parts[-1]}/{path.name} against the run-time functions of Zig 0.14 (compiler_rt), on binary64",
+            "# bit patterns. The expected values are the output of zigref/zmath_libm.zig, written by",
+            "# zigref/gen_zmath_libm.py. Each group is one test block.",
+            "",
+            "use rux.zmath_libm as zm",
+            "",
+        ]
+        body = []
+        for name in names:
+            body.append(f'test "zmath_libm {name}" {{')
+            body += groups.get(name, [])
+            body.append("}")
+            body.append("")
+        path.write_text("\n".join(head + body))
     print(f"wrote {ZIG_FILE} and {RUX_TEST}: {len(CASES)} cases")
 
 
