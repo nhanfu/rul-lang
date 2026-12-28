@@ -1060,7 +1060,7 @@ pub const Lower = struct {
             if (self.co_rec != null) if (b.co_seg) |sg| if (sg != self.co_seg) try self.softD(e.pos, "a local of a type other than i64 is used after a suspend point:", s);
             return b.op;
         }
-        if (self.f_rp != null and self.regionIndex(s) != null) {
+        if (self.regionIndex(s) != null) {
             if (self.opts.check) return self.failD(e.pos, "this expression has no value", s);
             return .{ .text = s, .ty = .i64 };
         }
@@ -2280,8 +2280,10 @@ pub const Lower = struct {
         try self.calls.append(self.alloc, .{ self.f.?.idx, fi.idx });
         var full = fi.full;
         if (hasRp(fi.decl)) {
-            const regs = try self.rpTuple(fi.idx, args, true) orelse return self.lit("0", 0);
-            full = try self.copyName(self.rpCopyOf(fi.idx, regs, false) orelse return self.failD(e.pos, "unknown function", fi.name));
+            // under --no-check rux calls the function by its own name when a region argument is refused
+            if (try self.rpTuple(fi.idx, args, true)) |regs| {
+                full = try self.copyName(self.rpCopyOf(fi.idx, regs, false) orelse return self.failD(e.pos, "unknown function", fi.name));
+            } else if (self.opts.check) return self.lit("0", 0);
         }
         if (self.anyNotOwned()) try self.softD(e.pos, "call while a region is dropped or moved:", fi.name);
         var txt: std.ArrayList(u8) = .empty;
@@ -3603,6 +3605,12 @@ pub const Lower = struct {
         try self.emitLine("If proof={d} {s}", .{ self.proofPos(lab), c.text });
     }
 
+    /// an argument of a task: a region (refused by ioNoRegion, kept under --no-check) is rux's literal 0
+    fn taskArg(self: *Lower, x: *const ast.Expr) Error!Op {
+        if (x.data == .name and self.regionIndex(x.data.name) != null) return self.lit("0", 0);
+        return self.expr(x, .none);
+    }
+
     fn ioArgOp(self: *Lower, o: Op) Error!Op {
         if (o.text.len > 0 and (o.text[0] == '$' or o.text[0] == '%')) return o;
         return self.node(.none, .i64, "ConstI64 {s}", .{o.text});
@@ -3617,7 +3625,7 @@ pub const Lower = struct {
         if (async_) {
             var txt: std.ArrayList(u8) = .empty;
             for (rest, 0..) |x, i| {
-                const v = try self.expr(x, .none);
+                const v = try self.taskArg(x);
                 if (i > 0) try txt.appendSlice(self.alloc, ", ");
                 try txt.appendSlice(self.alloc, v.text);
             }
@@ -3635,8 +3643,8 @@ pub const Lower = struct {
         var b1: []const u8 = "none";
         if (rest.len != fi.params.len) try self.softD(e.pos, "wrong number of arguments for", name);
         if (rest.len == 1) {
-            const v = try self.expr(rest[0], .none);
-            b1 = (try self.mat(v)).text;
+            const x = rest[0];
+            b1 = if (x.data == .name and self.regionIndex(x.data.name) != null) "0" else (try self.mat(try self.expr(x, .none))).text;
         }
         const t = try self.node(.none, .i64, "TaskSpawn i64x1 a={d} b={s} c=none", .{ fi.id, b1 });
         return self.node(dest, .i64, "End {s}", .{t.text});
