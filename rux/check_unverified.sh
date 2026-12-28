@@ -76,7 +76,7 @@ data words {
   A = "ab\ncd\x41"
 }
 
-region out: u8 slot 0 len 16
+arena out: u8 slot 0 len 16
 
 entry fn main() -> i64 {
   var i = 0
@@ -110,7 +110,7 @@ data words {
   A = "abc"
 }
 
-region out: u8 slot 0 len 16
+arena out: u8 slot 0 len 16
 
 entry fn main() -> i64 {
   out[sys_argc()] = words[0]

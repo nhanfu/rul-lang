@@ -18,7 +18,7 @@ BOUNDS = ("cost", "cost_min")
 LOOP_WORDS = ("iterations", "invariant")
 STATEMENTS = ("let", "var", "if", "switch", "while", "loop", "break", "continue", "return")
 WORDS = set(HEAD_WORDS + LOOP_WORDS + STATEMENTS) | {
-    "else", "for", "match", "lease", "spawn", "join", "defer", "asm", "call", "fn", "struct", "record", "enum", "region", "const", "use",
+    "else", "for", "match", "lease", "spawn", "join", "defer", "asm", "call", "fn", "struct", "record", "enum", "region", "arena", "const", "use",
     "module", "unsafe", "nowrap", "move", "send", "recv", "yield", "await", "in", "as", "select", "task", "proof", "trap", "assert"}
 UNREAD = re.compile(r"'index'|'call', '(?!math::)")
 POWER_LIMIT, SAMPLES, FEWEST = 4000, 60, 8

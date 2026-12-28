@@ -69,7 +69,7 @@ def gen(seed):
     else:
         q=[n for n,x in enumerate(out) if x.endswith('{') and not x.strip().startswith('switch')]
         n=r.choice(q)+1; out=out[:n]+[' '*(len(out[n-1])-len(out[n-1].lstrip())+2)+use]+out[n:]
-    return ('cap DIVERGE | STDIO\nenum E2 { a, b }\nenum U { X(i64), Y(i64, i64), Z }\nregion u: U slot 20 len 4\n'+''.join(f'region z{n}: u8 slot {n+3} len 4\n' for n in range(1,lab[0]+1))+'fn id(x: i64) -> i64 {\n  return x\n}\nfn need(x: i64) -> i64\nrequires '+f'{lo} <= x && x <= {hi}'+'\n{\n  return x\n}\nfn f(c: i64) -> i64 {\n'
+    return ('cap DIVERGE | STDIO\nenum E2 { a, b }\nenum U { X(i64), Y(i64, i64), Z }\narena u: U slot 20 len 4\n'+''.join(f'arena z{n}: u8 slot {n+3} len 4\n' for n in range(1,lab[0]+1))+'fn id(x: i64) -> i64 {\n  return x\n}\nfn need(x: i64) -> i64\nrequires '+f'{lo} <= x && x <= {hi}'+'\n{\n  return x\n}\nfn f(c: i64) -> i64 {\n'
       +f'  var i = {r.choice(["0","0","3","c","20"])}\n  var k = {r.choice(["0","1","7"])}\n  u[0] = U.{r.choice(["X(c)","Y(c, 3)","Z","X(7)"])}\n  u[1] = U.{r.choice(["X(8)","Y(i, c)","Z"])}\n'+r.choice(['','  if c < 0 || 8 < c {\n    return 0\n  }\n'])+'\n'.join('  '+x for x in out)+'\n  return 0\n}\nentry fn main() -> i64 {\n  if sys_argc() < 2 {\n'+''.join(f'    f(id({q}))\n' for q in range(-1,10))+'    return 0\n  }\n  f(id(sys_argc() - 3))\n  return 0\n}\n')
 fuzz.gen=gen
 if __name__=='__main__':
