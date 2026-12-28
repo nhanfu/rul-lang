@@ -397,12 +397,18 @@ pub const Parser = struct {
         }
         if (self.isKw("chan")) {
             self.p += 1;
+            const cnp = self.pos();
             const name = try self.expectName();
             _ = try self.expect(.colon, "expected `:`");
             var slot: ?*ast.Expr = null;
             if (self.eatKw("slot")) slot = try self.numOrConst();
             if (!self.eatKw("cap")) return self.failHere("expected `cap`");
+            const capt = self.cur();
             const cap = try self.numOrConst();
+            if (cap.data == .int) {
+                const cv = std.fmt.parseInt(i64, cap.data.int, 0) catch 0;
+                if (cv < 1 or cv > 65536) return self.failTok(capt, "a channel capacity is 1 to 65536:");
+            }
             if (!self.eatKw("kind")) return self.failHere("expected `kind`");
             var rty: ?ast.Ty = null;
             var rmax: ?*ast.Expr = null;
@@ -411,7 +417,7 @@ pub const Parser = struct {
                 if (!self.eatKw("max")) return self.failHere("expected `max`");
                 rmax = try self.numOrConst();
             } else if (!self.eatKw("i64")) return self.failHere("a channel carries i64 or `region T max N`");
-            return .{ .pos = p, .data = .{ .chan = .{ .name = name, .slot = slot, .cap = cap, .region_ty = rty, .region_max = rmax, .exported = exported, .imported = imported } } };
+            return .{ .pos = p, .data = .{ .chan = .{ .name = name, .slot = slot, .cap = cap, .region_ty = rty, .region_max = rmax, .exported = exported, .imported = imported, .name_pos = cnp } } };
         }
         if (std.mem.eql(u8, kw, "arena")) {
             self.p += 1;
@@ -697,6 +703,7 @@ pub const Parser = struct {
                 continue;
             }
             const ty = try self.parseTy();
+            if (ty == .future or ty == .cfuture or ty == .group) return self.failD(pp, "a future cannot be a parameter:", pn);
             try params.append(self.alloc, .{ .name = pn, .ty = ty, .pos = pp });
             if (!self.eat(.comma)) break;
         }
@@ -717,7 +724,11 @@ pub const Parser = struct {
                 self.p += 1;
                 sr = true;
                 ret = .i64;
-            } else ret = try self.parseTy();
+            } else {
+                const rt = self.cur();
+                ret = try self.parseTy();
+                if (ret == .io or ret == .future or ret == .cfuture or ret == .group) return self.failTok(rt, "an Io or a future cannot be returned from a function:");
+            }
         }
         _ = rpos;
         var effects: ?[]ast.Effect = null;

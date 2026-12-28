@@ -133,7 +133,7 @@ fn simpleText(e: *const ast.Expr) []const u8 {
     };
 }
 
-pub const Chan = struct { name: []const u8, idx: usize, cap: []const u8, region_ty: ?ast.Ty, max: []const u8 };
+pub const Chan = struct { name: []const u8, idx: usize, cap: []const u8, region_ty: ?ast.Ty, max: []const u8, pos: Pos = .{ .line = 0, .col = 0 }, open: bool = false, sent: bool = false, recvd: bool = false };
 pub const Extern = struct { name: []const u8, idx: usize, lib: []const u8, params: []const []const u8, ret: ast.Ty, worker_safe: bool };
 
 pub const FnTable = struct { name: []const u8, idx: usize, members: []const []const u8, pos: []Pos, ids: []usize };
@@ -192,7 +192,11 @@ const Binding = struct {
     /// a struct value: its region, and the loop depth where it was bound
     rec_rg: ?usize = null,
     rec_depth: usize = 0,
+    /// a future, a concurrent future or a group (linear): the block depth of its let, and whether it was consumed
+    fut: ?FutVar = null,
 };
+
+const FutVar = struct { depth: u32, done: bool = false, pos: Pos, worker: ?usize = null, tasks: std.ArrayList(Op) = .empty };
 
 const FrameKind = enum { block, loop, iff };
 const Frame = struct { kind: FrameKind, id: u32 };
@@ -240,6 +244,12 @@ pub const Lower = struct {
     mut_warn_file: []const u8 = "",
     /// a warning line for stderr, after a successful lowering
     warn_line: ?[]const u8 = null,
+    /// a future may be read here (the argument of io_await, io_cancel or io_status)
+    fut_ok: bool = false,
+    /// the worker of the last io_async or io_concurrent (its future remembers it)
+    io_fn: ?usize = null,
+    /// the kind of the Io of the last io_blocking/io_threaded/io_evented (1, 7, 12 as rux numbers them)
+    io_kind: u8 = 0,
     f_rmv: u64 = 0,
     f_unreach: bool = false,
     enums: std.StringHashMapUnmanaged(void) = .empty,
@@ -528,7 +538,7 @@ pub const Lower = struct {
                 .chan => |c| {
                     if (self.chans.items.len >= 16) return self.fail(it.pos, "too many channels (16 at most)");
                     for (self.chans.items) |o| if (std.mem.eql(u8, o.name, c.name)) return self.fail(it.pos, "duplicate channel");
-                    try self.chans.append(self.alloc, .{ .name = c.name, .idx = self.chans.items.len, .cap = simpleText(c.cap), .region_ty = c.region_ty, .max = if (c.region_max) |m| simpleText(m) else "" });
+                    try self.chans.append(self.alloc, .{ .name = c.name, .idx = self.chans.items.len, .cap = simpleText(c.cap), .region_ty = c.region_ty, .max = if (c.region_max) |m| simpleText(m) else "", .pos = c.name_pos, .open = c.exported or c.imported });
                 },
                 .extern_ => |x| {
                     if (x.params.len > 6) try self.softD(x.name_pos, "an extern function takes at most 6 arguments", x.name);
@@ -794,6 +804,11 @@ pub const Lower = struct {
             return b.op;
         };
         if (parse.srMember(s) != null) return self.failD(e.pos, "`SysResult.Ok(..)` and `SysResult.Err(..)` are only returned, by a function with the result SysResult:", s);
+        if (self.lookup(s)) |b| if (b.fut) |fv| {
+            if (!self.fut_ok) try self.softD(e.pos, "a future can only be awaited, cancelled or checked:", s);
+            if (fv.done) try self.softD(e.pos, "a future was already awaited or cancelled:", s);
+            return b.op;
+        };
         if (self.lookup(s)) |b| if (b.rec_rg != null) {
             try self.softD(e.pos, "a record value is not a number, name one of its fields:", s);
             return self.lit("0", 0);
@@ -1582,6 +1597,7 @@ pub const Lower = struct {
         if (self.ctr > 0 or (self.f != null and self.f.?.decl.pure)) {
             if (ufi == null or !self.fns.items[ufi.?].decl.pure) try self.softD(e.pos, "a contract or a pure fn may call only a pure fn, not", name);
         }
+        if (ufi == null) if (try self.ioCall(e, name, args, dest)) |op| return op;
         if (ufi) |fi| return self.userCall(e, &self.fns.items[fi], args, dest);
         for (self.externs.items) |x| if (std.mem.eql(u8, x.name, name)) return self.ffiCall(e, x, args, dest);
         if (try self.builtinCall(e, srSys(name), args, dest)) |op| return op;
@@ -1640,6 +1656,10 @@ pub const Lower = struct {
         };
         for (chan_ops) |co| {
             if (!eq(u8, co.n, name)) continue;
+            if (args.len > 0 and args[0].data == .name) for (self.chans.items) |*c| if (eq(u8, c.name, args[0].data.name)) {
+                if (eq(u8, name, "send") or eq(u8, name, "try_send")) c.sent = true;
+                if (eq(u8, name, "recv") or eq(u8, name, "try_recv")) c.recvd = true;
+            };
             try self.needTask(e, name, co.diverge);
             const want: usize = if (co.has_val or eq(u8, name, "recv")) 2 else 1;
             const min: usize = if (eq(u8, name, "recv")) 1 else want;
@@ -1659,7 +1679,10 @@ pub const Lower = struct {
                     }
                     b = try self.fmt("{d}", .{r.slot});
                 } else {
-                    const v = try self.matArg(args[1]);
+                    const xv = try self.expr(args[1], .none);
+                    if (xv.ty == .io) try self.softD(args[1].pos, "an Io cannot be sent through a channel:", exprText(args[1]));
+                    if (xv.ty != .i64 and xv.ty != .io) return self.fail(args[1].pos, "the argument has the wrong type");
+                    const v = try self.mat(xv);
                     b = v.text;
                 }
             }
@@ -2166,6 +2189,7 @@ pub const Lower = struct {
         for (list) |*s| try self.stmt(s);
         if (!self.f_unreach) try self.recHeal();
         try self.srCheck(self.f_scopes.items.len - 1, "a SysResult is neither matched nor returned before its scope ends:");
+        try self.futCheck(self.f_scopes.items.len - 1, false);
         self.popScope(mark);
     }
 
@@ -2332,6 +2356,10 @@ pub const Lower = struct {
         const x = try self.expr(ie, .{ .label = name });
         if (x.ty == .void) return self.fail(ie.pos, "this expression has no value");
         try self.declCheck(want, x.ty, name, npos);
+        if (x.ty == .future or x.ty == .cfuture or x.ty == .group) {
+            try self.bind(.{ .name = name, .kind = .label, .op = .{ .text = x.text, .ty = x.ty, .lit = null }, .is_let = true, .fut = .{ .depth = self.depth, .pos = npos, .worker = self.io_fn } });
+            return;
+        }
         if (x.fresh) {
             try self.bind(.{ .name = name, .kind = .label, .op = .{ .text = x.text, .ty = x.ty, .lit = null, .lane = x.lane }, .is_let = true });
             return;
@@ -2627,6 +2655,8 @@ pub const Lower = struct {
         }
         for (self.f_scopes.items) |sc| for (sc.items) |b| if (b.sr) |x| if (!x.taken and x.depth > target.depth)
             return self.failD(x.pos, "a SysResult is neither matched nor returned before this jump:", b.name);
+        for (self.f_scopes.items) |sc| for (sc.items) |b| if (b.fut) |x| if (!x.done and x.depth > target.depth)
+            try self.softD(x.pos, "a future is neither awaited nor cancelled before this jump:", b.name);
         if (self.leased.items.len > 0) {
             var idx: usize = 0;
             for (self.f_loops.items, 0..) |l, i| if (l.id == target.id) {
@@ -2672,6 +2702,7 @@ pub const Lower = struct {
             } else if (e.sr == 1 or e.sr == 2) return self.failD(s.pos, "`SysResult.Ok(..)` and `SysResult.Err(..)` are only returned, by a function with the result SysResult:", "return");
             const v = try self.expr(e, .none);
             try self.srCheckAll("a SysResult is neither matched nor returned before this return:");
+            for (0..self.f_scopes.items.len) |i| try self.futCheck(i, true);
             if (rt == .void) try self.soft(s.pos, "the returned value does not have the return type of the function");
             if (v.ty != rt) try self.soft(e.pos, "the returned value does not have the return type of the function");
             if (e.sr == 1 or e.sr == 2) try self.srSign(v, e.sr);
@@ -2684,6 +2715,7 @@ pub const Lower = struct {
             try self.emitLine("{s} {s}{s}", .{ kw, laneOpt(rt), v.text });
         } else {
             try self.srCheckAll("a SysResult is neither matched nor returned before this return:");
+            for (0..self.f_scopes.items.len) |i| try self.futCheck(i, true);
             if (rt != .void) try self.soft(s.pos, "the returned value does not have the return type of the function");
             try self.recHeal();
             try self.emitLine("{s}", .{kw});
@@ -2750,6 +2782,7 @@ pub const Lower = struct {
         }
         if (!ended) {
             try self.srCheckAll("a SysResult is neither matched nor returned before its scope ends:");
+            for (0..self.f_scopes.items.len) |i| try self.futCheck(i, false);
             if (self.diverges(d.body)) {
                 if (d.ret != .void and (d.ret == .i64 or d.ret.sizedInt())) {
                     try self.emitLine("End {s} 0", .{std.mem.trimEnd(u8, laneOpt(fromAst(d.ret)), " ")});
@@ -2931,6 +2964,330 @@ pub const Lower = struct {
                 try self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ at.slot, at.addr.text, o.text });
             },
         }
+    }
+
+    // ---------------------------------------------------------------- the Io model (rux-io.md, rux-io-v2.md)
+
+    /// a future or group of the scope that is not consumed: at the end of its scope, or at a return
+    fn futCheck(self: *Lower, scope: usize, ret: bool) Error!void {
+        for (self.f_scopes.items[scope].items) |b| if (b.fut) |x| if (!x.done) {
+            if (b.op.ty == .group) {
+                try self.softD(x.pos, "a group is not awaited before its scope ends:", b.name);
+            } else if (ret) {
+                try self.softD(x.pos, "a future is neither awaited nor cancelled before this return:", b.name);
+            } else try self.softD(x.pos, "a future is neither awaited nor cancelled before its scope ends:", b.name);
+        };
+    }
+
+    fn ioBad(self: *Lower) Op {
+        return self.lit("0", 0);
+    }
+
+    /// `ConstI64 0; ConstI64 1; BitAnd io 1; CmpEq .. 0`: the Io is blocking (or evented)
+    fn ioCond(self: *Lower, io: Op) Error!Op {
+        const z = try self.node(.none, .i64, "ConstI64 0", .{});
+        const o = try self.node(.none, .i64, "ConstI64 1", .{});
+        const m = try self.node(.none, .i64, "BitAnd {s} {s}", .{ io.text, o.text });
+        return self.node(.none, .bool, "CmpEq {s} {s}", .{ m.text, z.text });
+    }
+
+    fn ioIfHead(self: *Lower, c: Op) Error!void {
+        const lab = self.newProofLabel();
+        try self.hdr_body.append(self.alloc, try self.fmt("proof {d} rule=block_sig target=0 lo=0 hi=0 witness=33", .{lab}));
+        try self.emitLine("If proof={d} {s}", .{ self.proofPos(lab), c.text });
+    }
+
+    fn ioArgOp(self: *Lower, o: Op) Error!Op {
+        if (o.text.len > 0 and (o.text[0] == '$' or o.text[0] == '%')) return o;
+        return self.node(.none, .i64, "ConstI64 {s}", .{o.text});
+    }
+
+    /// one task under the tag: the blocking arm calls f (io_async) or gives 0 (io_concurrent), the threaded arm spawns it
+    fn ioTask(self: *Lower, e: *const ast.Expr, name: []const u8, io: Op, fi: *const FnInfo, rest: []*ast.Expr, async_: bool, dest: Dest) Error!Op {
+        try self.needTask(e, name, true);
+        const c = try self.ioCond(io);
+        try self.ioIfHead(c);
+        var a: Op = undefined;
+        if (async_) {
+            var txt: std.ArrayList(u8) = .empty;
+            for (rest, 0..) |x, i| {
+                const v = try self.expr(x, .none);
+                if (i > 0) try txt.appendSlice(self.alloc, ", ");
+                try txt.appendSlice(self.alloc, v.text);
+            }
+            try self.calls.append(self.alloc, .{ self.f.?.idx, fi.idx });
+            const rt = fromAst(fi.ret);
+            const lane = std.mem.trimEnd(u8, laneOpt(rt), " ");
+            a = try self.node(.none, rt, "Call {s}{s}fg=15 {s}({s})", .{ lane, if (lane.len > 0) " " else "", fi.full, txt.items });
+        } else a = try self.node(.none, .i64, "ConstI64 0", .{});
+        try self.emitLine("Else {s}", .{a.text});
+        // the threaded arm: TaskSpawn of f with its argument
+        var b1: []const u8 = "none";
+        if (rest.len != fi.params.len) try self.softD(e.pos, "wrong number of arguments for", name);
+        if (rest.len == 1) {
+            const v = try self.expr(rest[0], .none);
+            b1 = (try self.mat(v)).text;
+        }
+        const t = try self.node(.none, .i64, "TaskSpawn i64x1 a={d} b={s} c=none", .{ fi.id, b1 });
+        return self.node(dest, .i64, "End {s}", .{t.text});
+    }
+
+    fn ioIo(self: *Lower, e: *const ast.Expr, name: []const u8, a: *const ast.Expr) Error!Op {
+        const io = try self.expr(a, .none);
+        if (io.ty != .io) try self.softD(e.pos, "expected an Io as the first argument of", name);
+        return io;
+    }
+
+    /// the worker named by x for io_async, io_concurrent and group_async
+    fn ioWorker(self: *Lower, x: *const ast.Expr, async_: bool) Error!?*const FnInfo {
+        const fx = self.fn_index.get(x.data.name) orelse {
+            try self.softD(x.pos, "unknown function", x.data.name);
+            return null;
+        };
+        const fi = &self.fns.items[fx];
+        if (hasRp(fi.decl)) return self.failD(x.pos, "a function with region parameters is only called by its name, not passed, spawned or started:", x.data.name);
+        if (fi.decl.kind != .worker) try self.softD(x.pos, if (async_) "io_async needs a `worker fn`:" else "io_concurrent needs a `worker fn`:", x.data.name);
+        if (fi.decl.ret != .i64 or fi.decl.sr) try self.softD(x.pos, "a function of io_async or io_concurrent must return i64:", x.data.name);
+        return fi;
+    }
+
+    fn ioNoRegion(self: *Lower, rest: []*ast.Expr) Error!void {
+        for (rest) |x| if (x.data == .name) if (self.regionIndex(x.data.name) != null)
+            try self.softD(x.pos, "a region cannot be passed to io_async or io_concurrent: send it through a channel:", origName(x.data.name));
+    }
+
+    /// the future named by x for io_await, io_cancel and io_status
+    fn ioFuture(self: *Lower, e: *const ast.Expr, name: []const u8, x: *const ast.Expr) Error!?*Binding {
+        if (x.data != .name) {
+            try self.softD(e.pos, "io_await, io_cancel and io_status need a future bound by let:", name);
+            return null;
+        }
+        const b = self.lookup(x.data.name) orelse {
+            try self.softD(x.pos, "undefined name", x.data.name);
+            return null;
+        };
+        if (b.fut == null or b.op.ty == .group) {
+            try self.softD(x.pos, "io_await, io_cancel and io_status need a future bound by let:", x.data.name);
+            return null;
+        }
+        if (b.fut.?.done) try self.softD(x.pos, "a future was already awaited or cancelled:", x.data.name);
+        return b;
+    }
+
+    fn ioCall(self: *Lower, e: *const ast.Expr, name: []const u8, args: []*ast.Expr, dest: Dest) Error!?Op {
+        const eq = std.mem.eql;
+        if (eq(u8, name, "io_blocking") or eq(u8, name, "io_threaded") or eq(u8, name, "io_evented")) {
+            if (args.len != 0) {
+                try self.softD(e.pos, "wrong number of arguments for", name);
+                return self.ioBad();
+            }
+            self.io_kind = if (name[3] == 'b') 1 else if (name[3] == 't') 7 else 12;
+            const v: u8 = if (name[3] == 'b') 0 else if (name[3] == 't') 1 else 2;
+            const o = try self.node(dest, .io, "ConstI64 {d}", .{v});
+            return o;
+        }
+        if (eq(u8, name, "io_async") or eq(u8, name, "io_concurrent")) {
+            const async_ = eq(u8, name, "io_async");
+            if (args.len < 2) {
+                try self.softD(e.pos, "wrong number of arguments for", name);
+                return self.ioBad();
+            }
+            const io = try self.ioIo(e, name, args[0]);
+            if (args[1].data != .name) {
+                try self.softD(e.pos, "expected a worker function name in", name);
+                return self.ioBad();
+            }
+            const fi = try self.ioWorker(args[1], async_) orelse return self.ioBad();
+            if (dest != .label) try self.softD(e.pos, "a future must be bound by let:", name);
+            if (args.len > 3) try self.softD(e.pos, "io_async and io_concurrent take at most one argument in v1:", name);
+            try self.ioNoRegion(args[2..]);
+            self.io_fn = fi.idx;
+            var o = try self.ioTask(e, name, io, fi, args[2..], async_, dest);
+            o.ty = if (async_) .future else .cfuture;
+            return o;
+        }
+        if (eq(u8, name, "io_await") or eq(u8, name, "io_cancel") or eq(u8, name, "io_status")) {
+            if (args.len != 2) {
+                try self.softD(e.pos, "wrong number of arguments for", name);
+                return self.ioBad();
+            }
+            const io = try self.ioIo(e, name, args[0]);
+            const b = try self.ioFuture(e, name, args[1]) orelse return self.ioBad();
+            const f = b.op;
+            const isc = f.ty == .cfuture;
+            if (eq(u8, name, "io_status")) {
+                if (!isc) try self.softD(args[1].pos, "io_status needs a concurrent future:", args[1].data.name);
+                const c = try self.ioCond(io);
+                try self.ioIfHead(c);
+                const one = try self.node(.none, .i64, "ConstI64 1", .{});
+                try self.emitLine("Else {s}", .{one.text});
+                const z = try self.node(.none, .i64, "ConstI64 0", .{});
+                return try self.node(dest, .i64, "End {s}", .{z.text});
+            }
+            if (b.fut.?.depth != self.depth) try self.softD(args[1].pos, "a future must be awaited in the scope that created it:", args[1].data.name);
+            b.fut.?.done = true;
+            try self.needTask(e, name, true);
+            const c = try self.ioCond(io);
+            try self.ioIfHead(c);
+            if (isc) {
+                if (eq(u8, name, "io_await")) {
+                    const t = try self.node(.none, .i64, "ConstI64 70", .{});
+                    try self.emitLine("_ = SysExit {s}", .{t.text});
+                }
+                const z = try self.node(.none, .i64, "ConstI64 0", .{});
+                try self.emitLine("Else {s}", .{z.text});
+            } else try self.emitLine("Else {s}", .{f.text});
+            const j = try self.node(.none, .i64, "TaskJoin i64x1 a={s} b=0", .{f.text});
+            return try self.node(dest, .i64, "End {s}", .{j.text});
+        }
+        if (eq(u8, name, "io_select")) {
+            if (args.len < 3 or args.len > 5) {
+                try self.softD(e.pos, "io_select takes an io and two to four scalar channels:", name);
+                return self.ioBad();
+            }
+            const io = try self.ioIo(e, name, args[0]);
+            var chs: [4]usize = undefined;
+            var bad = false;
+            for (args[1..], 0..) |x, i| {
+                if (try self.selectChan(x)) |c| chs[i] = c else bad = true;
+            }
+            if (bad) return self.ioBad();
+            try self.needTask(e, name, true);
+            const slot = self.f_next_slot;
+            self.f_next_slot += 1;
+            const alias = try self.uniqueLocal("io_select");
+            try self.emitLine("local %{s} = {d}", .{ alias, slot });
+            const m1 = try self.node(.none, .i64, "ConstI64 -1", .{});
+            try self.emitLine("%{s} = {s}", .{ alias, m1.text });
+            try self.emitLine("Block", .{});
+            try self.emitLine("Loop", .{});
+            for (args[1..], 0..) |_, i| {
+                const t = try self.node(.none, .i64, "ChanTryRecv i64x1 a={d} b=0", .{chs[i]});
+                const o = try self.node(.none, .i64, "ConstI64 1", .{});
+                const c = try self.node(.none, .bool, "CmpEq {s} {s}", .{ t.text, o.text });
+                try self.ioIfHead(c);
+                const ix = try self.node(.none, .i64, "ConstI64 {d}", .{i});
+                try self.emitLine("Else {s}", .{ix.text});
+                const n1 = try self.node(.none, .i64, "ConstI64 -1", .{});
+                const r = try self.node(.none, .i64, "End {s}", .{n1.text});
+                try self.emitLine("%{s} = {s}", .{ alias, r.text });
+                const n2 = try self.node(.none, .i64, "ConstI64 -1", .{});
+                const lt = try self.node(.none, .bool, "CmpLt {s} %{s}", .{ n2.text, alias });
+                try self.emitLine("BrIf {s} 1", .{lt.text});
+            }
+            const c = try self.ioCond(io);
+            try self.emitLine("BrIf {s} 1", .{c.text});
+            try self.emitLine("Br 0", .{});
+            try self.emitLine("End", .{});
+            try self.emitLine("End", .{});
+            return try self.node(dest, .i64, "Add %{s} 0", .{alias});
+        }
+        if (eq(u8, name, "queue_put") or eq(u8, name, "queue_get")) {
+            const put = eq(u8, name, "queue_put");
+            if (args.len != @as(usize, if (put) 3 else 2)) {
+                try self.softD(e.pos, "wrong number of arguments for", name);
+                return self.ioBad();
+            }
+            _ = try self.ioIo(e, name, args[0]);
+            _ = try self.selectChan(args[1]) orelse return self.ioBad();
+            if (put) return try self.concCall(e, "send", args[1..], dest);
+            _ = try self.concCall(e, "recv", args[1..2], .none);
+            return try self.concCall(e, "recv_val", args[1..2], dest);
+        }
+        if (eq(u8, name, "io_group")) {
+            if (args.len != 1) {
+                try self.softD(e.pos, "io_group takes one argument, the io:", name);
+                return self.ioBad();
+            }
+            if (dest != .label) try self.softD(e.pos, "a group must be bound by let:", name);
+            _ = try self.ioIo(e, name, args[0]);
+            return try self.node(dest, .group, "ConstI64 0", .{});
+        }
+        if (eq(u8, name, "group_async")) {
+            const msg = "group_async takes io, a group, a worker fn and at most one argument:";
+            if (args.len != 3 and args.len != 4) {
+                try self.softD(e.pos, msg, name);
+                return self.ioBad();
+            }
+            const io = try self.ioIo(e, name, args[0]);
+            if (args[1].data != .name) {
+                try self.softD(e.pos, msg, name);
+                return self.ioBad();
+            }
+            const g = try self.groupVar(args[1]) orelse return self.ioBad();
+            if (args[2].data != .name) {
+                try self.softD(e.pos, msg, name);
+                return self.ioBad();
+            }
+            const fi = try self.ioWorker(args[2], true) orelse return self.ioBad();
+            try self.ioNoRegion(args[3..]);
+            if (g.fut.?.tasks.items.len >= 8) {
+                try self.softD(e.pos, "a group takes at most 8 tasks in v1:", name);
+                return self.ioBad();
+            }
+            const t = try self.ioTask(e, name, io, fi, args[3..], true, .none);
+            try g.fut.?.tasks.append(self.alloc, t);
+            return try self.node(dest, .i64, "ConstI64 0", .{});
+        }
+        if (eq(u8, name, "group_await")) {
+            if (args.len != 2) {
+                try self.softD(e.pos, "group_await takes an io and a group:", name);
+                return self.ioBad();
+            }
+            const io = try self.ioIo(e, name, args[0]);
+            if (args[1].data != .name) {
+                try self.softD(e.pos, "group_await takes an io and a group:", name);
+                return self.ioBad();
+            }
+            const g = try self.groupVar(args[1]) orelse return self.ioBad();
+            g.fut.?.done = true;
+            for (g.fut.?.tasks.items) |t| {
+                const c = try self.ioCond(io);
+                try self.ioIfHead(c);
+                try self.emitLine("Else {s}", .{t.text});
+                const j = try self.node(.none, .i64, "TaskJoin i64x1 a={s} b=0", .{t.text});
+                _ = try self.node(.none, .i64, "End {s}", .{j.text});
+            }
+            return try self.node(dest, .i64, "ConstI64 0", .{});
+        }
+        return null;
+    }
+
+    /// a scalar channel named by x
+    fn selectChan(self: *Lower, x: *const ast.Expr) Error!?usize {
+        if (x.data != .name) {
+            try self.softD(x.pos, "io_select needs scalar channels bound by name:", exprText(x));
+            return null;
+        }
+        for (self.chans.items, 0..) |c, i| if (std.mem.eql(u8, c.name, x.data.name)) {
+            if (c.region_ty != null) {
+                try self.softD(x.pos, "io_select needs scalar channels bound by name:", x.data.name);
+                return null;
+            }
+            return i;
+        };
+        try self.softD(x.pos, "unknown channel", x.data.name);
+        return null;
+    }
+
+    fn groupVar(self: *Lower, x: *const ast.Expr) Error!?*Binding {
+        const b = self.lookup(x.data.name) orelse {
+            try self.softD(x.pos, "undefined name", x.data.name);
+            return null;
+        };
+        if (b.op.ty != .group) {
+            try self.softD(x.pos, "a group must be bound by let:", x.data.name);
+            return null;
+        }
+        if (b.fut.?.done) {
+            try self.softD(x.pos, "a group was already awaited:", x.data.name);
+            return null;
+        }
+        if (b.fut.?.depth != self.depth) {
+            try self.softD(x.pos, "a future must be awaited in the scope that created it:", x.data.name);
+            return null;
+        }
+        return b;
     }
 
     // ---------------------------------------------------------------- region parameters (D-N23 to D-N33)
@@ -4324,6 +4681,7 @@ pub const Lower = struct {
             }
             if (fi.decl.dead) try self.lowerDead(fi) else try self.lowerFn(fi);
         }
+        for (self.chans.items) |c| if (c.recvd and !c.sent and !c.open) try self.softD(c.pos, "a receive needs a send, and the program has none for the channel:", c.name);
         if (self.mut_warn_n > 0) self.warn_line = try self.fmt("{s}:{d}:{d}: warning: `{s}` is written by the called function: write `mut {s}`; such places in the program: {d}", .{ self.mut_warn_file, self.mut_warn_pos.line, self.mut_warn_pos.col, self.mut_warn_name, self.mut_warn_name, self.mut_warn_n });
         if (!has_entry and !self.pipeline and self.fns.items.len > 0) {
             var any_export = false;
