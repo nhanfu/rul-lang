@@ -9,7 +9,8 @@ from report import Report
 
 ROOT = Path(__file__).resolve().parents[3]
 report = Report("extension")
-electron = Path(os.environ.get("CODE_BINARY") or Path(shutil.which("code") or "/").resolve().parents[1] / "code")
+code = shutil.which("code")
+electron = Path(os.environ.get("CODE_BINARY") or (Path(code).resolve().parents[1] / "code" if code else "no-code-on-PATH"))
 if not report.check("VS Code and xvfb-run are installed", electron.is_file() and shutil.which("xvfb-run"), str(electron)):
     report.finish()
 with tempfile.TemporaryDirectory(prefix="rux-code-") as work:
