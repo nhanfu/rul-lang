@@ -278,10 +278,10 @@ pub const Parser = struct {
         }
         if (std.mem.eql(u8, kw, "record") and self.peekKind(1) == .ident) return self.failTok(t, "`record` is not a word of Rux any more, write `struct NAME { .. }`:");
         if (std.mem.eql(u8, kw, "struct") and self.peekKind(1) == .ident and (self.peekKind(2) == .lbrace or self.peekKind(2) == .lt)) return self.parseStruct(p, 0);
-        if ((std.mem.eql(u8, kw, "opaque") or std.mem.eql(u8, kw, "unique")) and self.peekKind(1) == .ident) {
+        if ((std.mem.eql(u8, kw, "opaque") or std.mem.eql(u8, kw, "unique") or std.mem.eql(u8, kw, "linear")) and self.peekKind(1) == .ident) {
             var own: u8 = 0;
-            while (self.isKw("opaque") or self.isKw("unique")) {
-                own |= if (self.isKw("opaque")) @as(u8, 1) else 2;
+            while (self.isKw("opaque") or self.isKw("unique") or self.isKw("linear")) {
+                own |= if (self.isKw("opaque")) @as(u8, 1) else if (self.isKw("unique")) @as(u8, 2) else 4;
                 self.p += 1;
             }
             if (self.isKw("struct") and self.peekKind(1) == .ident) return self.parseStruct(p, own);

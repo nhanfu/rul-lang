@@ -229,6 +229,9 @@ const Binding = struct {
 
 const FutVar = struct { depth: u32, done: bool = false, pos: Pos, worker: ?usize = null, tasks: std.ArrayList(Op) = .empty, coro: ?usize = null };
 
+const LnVal = struct { name: []const u8, pos: Pos, rec: []const u8 };
+const LnLoop = struct { label: ?[]const u8, n: usize, st: u64 };
+
 const FrameKind = enum { block, loop, iff };
 const Frame = struct { kind: FrameKind, id: u32 };
 
@@ -258,6 +261,9 @@ pub const Lower = struct {
     records: std.StringHashMapUnmanaged(void) = .empty,
     structs: std.StringHashMapUnmanaged(*Layout) = .empty,
     struct_items: std.StringHashMapUnmanaged(*const ast.Item) = .empty,
+    /// the linear values of the function being checked (learn-from-blood B), and its enclosing loops
+    ln_vals: std.ArrayList(LnVal) = .empty,
+    ln_loops: std.ArrayList(LnLoop) = .empty,
     struct_open: std.StringHashMapUnmanaged(void) = .empty,
     /// the region of each struct value: keyed by the address of its let, its parameter or its function
     rv_of: std.AutoHashMapUnmanaged(usize, usize) = .empty,
@@ -943,7 +949,7 @@ pub const Lower = struct {
             try self.softD(e.pos, "a record value is not a number, name one of its fields:", s);
             return self.lit("0", 0);
         };
-        if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.lookup(s[0..d])) |b| if (b.rec_rg != null) return self.recLoad(b, s, e.pos, dest);
+        if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.lookup(s[0..d])) |b| if (b.rec_rg != null) return self.recLoad(b, s, e.pos, if (dest == .label) .none else dest);
         if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.poolRef(s[0..d])) |pr| return self.gsRead(pr, s, e.pos, null, null, e.pos, dest);
         if (self.poolRef(s) != null) return self.failD(e.pos, "a region of a generic struct is only passed to a function, not bound to a name:", s);
         if (self.lookup(s)) |b| {
@@ -5169,6 +5175,7 @@ pub const Lower = struct {
                 if (self.rpw[f] != before) more = true;
             }
         }
+        try self.linearAll();
         for (self.fns.items, 0..) |fi, f| {
             if (fi.imported) continue;
             try eachExpr(fi.decl.body, MarkCtx{ .l = self, .f = f }, markExpr);
@@ -5177,6 +5184,261 @@ pub const Lower = struct {
             if (fi.imported) continue;
             try eachExpr(fi.decl.body, MarkCtx{ .l = self, .f = f }, leftExpr);
         }
+    }
+
+    // ---------------------------------------------------------------- linear values (learn-from-blood B)
+    // A value of a `linear struct` lives in a let or a parameter and is consumed exactly once on every path: passed on
+    // as `move x`, returned, or ended by `consume(x)`. It can be read (`x.f`) before that, never copied or stored.
+
+    fn isLinear(self: *Lower, name: ?[]const u8) bool {
+        const n = name orelse return false;
+        const it = self.struct_items.get(n) orelse return false;
+        return it.data.struct_.own & 4 != 0;
+    }
+
+    fn linearAll(self: *Lower) Error!void {
+        var any = false;
+        var it = self.struct_items.valueIterator();
+        while (it.next()) |x| if (x.*.data.struct_.own & 4 != 0) {
+            any = true;
+        };
+        if (!any) return;
+        const msg = "a linear struct cannot be stored in a region or a field:";
+        for (self.file.items) |*item| if (item.data == .region) if (self.isLinear(item.data.region.struct_ty)) return self.failD(item.data.region.name_pos, msg, item.data.region.name);
+        for (self.file.items) |*item| if (item.data == .struct_) for (item.data.struct_.fields) |f| if (f.arr == null and self.isLinear(f.ty)) return self.failD(f.pos, msg, f.name);
+        for (self.fns.items) |fi| {
+            if (fi.imported) continue;
+            self.ln_vals.clearRetainingCapacity();
+            self.ln_loops.clearRetainingCapacity();
+            for (fi.decl.params) |p| if (self.isLinear(p.rec)) try self.ln_vals.append(self.alloc, .{ .name = p.name, .pos = p.pos, .rec = p.rec.? });
+            var st: ?u64 = 0;
+            for (fi.decl.body) |*s| {
+                if (st == null) break;
+                st = try self.lnStm(s, st.?);
+            }
+            if (st) |x| try self.lnAllConsumed(0, x);
+        }
+    }
+
+    /// the live linear value that a name (or a field path `v.f`) names, the last declared first; 1 whole, 2 a field
+    fn lnFind(self: *Lower, s: []const u8) ?struct { v: usize, kind: u8 } {
+        var i = self.ln_vals.items.len;
+        while (i > 0) {
+            i -= 1;
+            const n = self.ln_vals.items[i].name;
+            if (std.mem.eql(u8, s, n)) return .{ .v = i, .kind = 1 };
+            if (s.len > n.len and std.mem.startsWith(u8, s, n) and s[n.len] == '.') return .{ .v = i, .kind = 2 };
+        }
+        return null;
+    }
+
+    fn lnErr(self: *Lower, v: usize, msg: []const u8) Error {
+        return self.failD(self.ln_vals.items[v].pos, msg, self.ln_vals.items[v].name);
+    }
+
+    /// the linear struct of the value of e: a literal, a call, or `move x`
+    fn lnType(self: *Lower, e: *const ast.Expr) ?[]const u8 {
+        var rk: ?[]const u8 = null;
+        switch (e.data) {
+            .rec_lit => |r| rk = r.name,
+            .call => |c| if (self.fn_index.get(c.name)) |g| {
+                rk = self.fns.items[g].decl.ret_rec;
+            },
+            .name => |n| if (e.mark != 0) if (self.lnFind(n)) |x| {
+                rk = self.ln_vals.items[x.v].rec;
+            },
+            else => {},
+        }
+        return if (self.isLinear(rk)) rk else null;
+    }
+
+    fn lnEx(self: *Lower, e: *const ast.Expr, st0: u64) Error!u64 {
+        var st = st0;
+        switch (e.data) {
+            .name => |n| {
+                const x = self.lnFind(n) orelse return st;
+                if ((st >> @intCast(x.v)) & 1 == 1) return self.failD(e.pos, "a linear value is used after it was moved:", n);
+                if (x.kind == 2) return st;
+                if (e.mark != 2) return self.failD(e.pos, "a linear value is passed on or copied only as `move x`:", n);
+                @constCast(e).mark = 4;
+                return st | (@as(u64, 1) << @intCast(x.v));
+            },
+            .unary => |u| return self.lnEx(u.a, st),
+            .binary => |b| {
+                st = try self.lnEx(b.a, st);
+                return self.lnEx(b.b, st);
+            },
+            .index => |ix| {
+                st = try self.lnEx(ix.idx, st);
+                if (ix.elem) |el| st = try self.lnEx(el, st);
+                return st;
+            },
+            .value_if => |v| {
+                st = try self.lnEx(v.cond, st);
+                const a = try self.lnEx(v.a, st);
+                const b = try self.lnEx(v.b, st);
+                return (try self.lnJoin(a, b)).?;
+            },
+            .call => |c| for (c.args) |a| {
+                st = try self.lnEx(a, st);
+            },
+            .rec_lit => |r| for (r.fields) |f| {
+                st = try self.lnEx(f.value, st);
+            },
+            .arr_lit => |a| for (a.elems) |x| {
+                st = try self.lnEx(x, st);
+            },
+            else => {},
+        }
+        return st;
+    }
+
+    /// two paths join: both must have consumed the same values (null: the path has left)
+    fn lnJoin(self: *Lower, a: ?u64, b: ?u64) Error!?u64 {
+        const x = a orelse return b;
+        const y = b orelse return a;
+        if (x == y) return x;
+        var v: usize = 0;
+        while ((x >> @intCast(v)) & 1 == (y >> @intCast(v)) & 1) v += 1;
+        return self.lnErr(v, "a linear value is consumed on one path only, consume it on every path or on none:");
+    }
+
+    fn lnAllConsumed(self: *Lower, from: usize, st: u64) Error!void {
+        var v = from;
+        while (v < self.ln_vals.items.len) : (v += 1) if ((st >> @intCast(v)) & 1 == 0) return self.lnErr(v, "a linear value is not consumed before it goes out of scope:");
+    }
+
+    fn lnOuterSame(self: *Lower, n: usize, entry: u64, now: u64) Error!void {
+        for (0..n) |v| if ((entry >> @intCast(v)) & 1 != (now >> @intCast(v)) & 1) return self.lnErr(v, "a linear value from outside the loop is consumed inside it:");
+    }
+
+    fn lnBlk(self: *Lower, list: []const ast.Stmt, st0: u64) Error!?u64 {
+        const base0 = self.ln_vals.items.len;
+        var st: ?u64 = st0;
+        for (list) |*s| {
+            if (st == null) break;
+            st = try self.lnStm(s, st.?);
+        }
+        if (st) |x| {
+            try self.lnAllConsumed(base0, x);
+            st = x & ((@as(u64, 1) << @intCast(base0)) - 1);
+        }
+        self.ln_vals.shrinkRetainingCapacity(base0);
+        return st;
+    }
+
+    fn lnLoop(self: *Lower, label: ?[]const u8, body: []const ast.Stmt, st: u64) Error!u64 {
+        const n = self.ln_vals.items.len;
+        try self.ln_loops.append(self.alloc, .{ .label = label, .n = n, .st = st });
+        const a = try self.lnBlk(body, st);
+        _ = self.ln_loops.pop();
+        if (a) |x| try self.lnOuterSame(n, st, x);
+        return st;
+    }
+
+    fn lnJump(self: *Lower, label: ?[]const u8, st: u64) Error!void {
+        if (self.ln_loops.items.len == 0) return;
+        var d = self.ln_loops.items.len - 1;
+        if (label) |lab| while (d > 0) : (d -= 1) {
+            if (self.ln_loops.items[d].label) |l| if (std.mem.eql(u8, l, lab)) break;
+        };
+        const lp = self.ln_loops.items[d];
+        try self.lnAllConsumed(lp.n, st);
+        try self.lnOuterSame(lp.n, lp.st, st);
+    }
+
+    fn lnJumpStm(self: *Lower, label: ?[]const u8, cond: ?*ast.Expr, st0: u64) Error!?u64 {
+        var st = st0;
+        if (cond) |c| st = try self.lnEx(c, st);
+        try self.lnJump(label, st);
+        return if (cond == null) null else st;
+    }
+
+    fn lnStm(self: *Lower, s: *const ast.Stmt, st0: u64) Error!?u64 {
+        var st = st0;
+        switch (s.data) {
+            .let => |l| {
+                var rk = self.lnType(l.init);
+                st = try self.lnEx(l.init, st);
+                if (rk == null and self.isLinear(l.rec)) rk = l.rec;
+                if (rk) |r| {
+                    const v = self.ln_vals.items.len;
+                    try self.ln_vals.append(self.alloc, .{ .name = l.name, .pos = l.name_pos, .rec = r });
+                    st &= (@as(u64, 1) << @intCast(v)) - 1;
+                }
+                return st;
+            },
+            .var_ => |x| {
+                if (x.init) |ie| {
+                    const rk = self.lnType(ie);
+                    st = try self.lnEx(ie, st);
+                    if (rk != null) return self.failD(x.name_pos, "a linear value is declared with `let`, not `var`:", x.name);
+                }
+                return st;
+            },
+            .assign => |a| {
+                st = try self.lnEx(a.rhs, st);
+                return try self.lnEx(a.lhs, st);
+            },
+            .expr => |e| {
+                if (e.data == .call and std.mem.eql(u8, e.data.call.name, "consume") and self.fn_index.get("consume") == null) return try self.lnConsume(s, e, st);
+                if (e.data == .call and self.lnType(e) != null) return self.failD(e.pos, "the result of this call is a linear value, so bind it with `let` and consume it:", e.data.call.name);
+                return try self.lnEx(e, st);
+            },
+            .ret => |r| {
+                if (r) |e| {
+                    if (e.data == .name and e.mark == 0) if (self.lnFind(e.data.name)) |x| if (x.kind == 1) {
+                        @constCast(e).mark = 2;
+                    };
+                    st = try self.lnEx(e, st);
+                }
+                try self.lnAllConsumed(0, st);
+                return null;
+            },
+            .if_ => |x| {
+                st = try self.lnEx(x.cond, st);
+                const a = try self.lnBlk(x.then, st);
+                const b = if (x.els) |e| try self.lnBlk(e, st) else st;
+                return try self.lnJoin(a, b);
+            },
+            .while_ => |w| {
+                st = try self.lnEx(w.cond, st);
+                if (w.inv) |iv| _ = try self.lnEx(iv, st);
+                return try self.lnLoop(w.label, w.body, st);
+            },
+            .loop => |w| {
+                if (w.inv) |iv| _ = try self.lnEx(iv, st);
+                return try self.lnLoop(w.label, w.body, st);
+            },
+            .break_ => |b| return try self.lnJumpStm(b.label, b.cond, st),
+            .continue_ => |b| return try self.lnJumpStm(b.label, b.cond, st),
+            .switch_ => |sw| {
+                st = try self.lnEx(sw.value, st);
+                var out: ?u64 = if (sw.els) |e| try self.lnBlk(e, st) else st;
+                for (sw.arms) |a| out = try self.lnJoin(out, try self.lnBlk(a.body, st));
+                return out;
+            },
+            .lease => |l| return try self.lnBlk(l.body, st),
+        }
+    }
+
+    /// `consume(x)` ends x and becomes `if 1 == 0 {}`, so no later pass sees it
+    fn lnConsume(self: *Lower, s: *const ast.Stmt, e: *const ast.Expr, st: u64) Error!u64 {
+        const c = e.data.call;
+        const home = "`consume` ends a linear value of a struct declared in the same file:";
+        if (c.args.len != 1 or c.args[0].data != .name) return self.failD(e.pos, home, "consume");
+        const a = c.args[0];
+        const x = self.lnFind(a.data.name) orelse return self.failD(a.pos, home, a.data.name);
+        if (x.kind != 1) return self.failD(a.pos, home, a.data.name);
+        if ((st >> @intCast(x.v)) & 1 == 1) return self.failD(a.pos, "a linear value is used after it was moved:", a.data.name);
+        const one = try self.alloc.create(ast.Expr);
+        one.* = .{ .pos = e.pos, .data = .{ .int = "1" } };
+        const zero = try self.alloc.create(ast.Expr);
+        zero.* = .{ .pos = e.pos, .data = .{ .int = "0" } };
+        const cond = try self.alloc.create(ast.Expr);
+        cond.* = .{ .pos = e.pos, .data = .{ .binary = .{ .op = "==", .a = one, .b = zero } } };
+        @constCast(s).data = .{ .if_ = .{ .cond = cond, .then = &.{}, .els = null } };
+        return st | (@as(u64, 1) << @intCast(x.v));
     }
 
     // ---------------------------------------------------------------- struct values (a region each)
