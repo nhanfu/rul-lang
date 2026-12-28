@@ -119,7 +119,7 @@ def program(name):
 
 
 TABLE = """cap STDIO
-region t: [i64; 8] slot 0
+arena t: [i64; 8] slot 0
 """
 MAIN = """entry fn main() -> i64 {
   return f(%s)
@@ -157,7 +157,7 @@ TRUSTED = [
      "cell o t 0 1*a ; cell n t 1 1*a ; store t 0 1 a 3", "stored"),
     ("store: a function the bridge does not list", TABLE + "fn f(a: i64) -> i64\n  requires 0 <= a && a < 8\n{\n  if a < 5 {\n    t[a] = 99\n  }\n"
      "  return t[t[a]]\n}\n" + MAIN % "0", "", {}),
-    ("rapp", "cap STDIO\nregion t: [i64; 8] slot 0\nregion q: [i64; 8] slot 1\nspec fn total(n: i64) -> i64 {\n  if n == 0 {\n    return 0\n  }\n"
+    ("rapp", "cap STDIO\narena t: [i64; 8] slot 0\narena q: [i64; 8] slot 1\nspec fn total(n: i64) -> i64 {\n  if n == 0 {\n    return 0\n  }\n"
      "  return total(n - 1) + t[n - 1]\n}\nfn f() -> i64\n  ensures result == total(1)\n{\n  return q[0]\n}\n" + MAIN % "",
      "rapp s q 0 1 ; cell c q 0 0", "summed"),
 ]

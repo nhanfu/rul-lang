@@ -161,7 +161,7 @@ pub const Linker = struct {
                         x.data.fn_.file = rel;
                     },
                     .const_, .struct_, .enum_, .trait_, .impl_ => {},
-                    .region => return self.failAt(rel, pi.pos, msg, "region"),
+                    .region => return self.failAt(rel, pi.pos, msg, "arena"),
                     .use_ => return self.failAt(rel, pi.pos, msg, "use"),
                     .part_ => return self.failAt(rel, pi.pos, msg, "part"),
                     .data => return self.failAt(rel, pi.pos, msg, "data"),

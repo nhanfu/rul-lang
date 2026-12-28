@@ -264,7 +264,7 @@ if ! "$D/vfy" $SH < "$T" > "$V" 2> "$E"; then
       # kinds below are written in Rux terms; any other kind is printed as the verifier writes it
       sed -E 's/verify error at node #[0-9]+: /verify error: /' "$E" > "$E.m"
       for s in $(sed -n 's/.*slot: \([0-9][0-9]*\).*/\1/p' "$E.m" | sort -u); do
-        r=$(sed -n "s/^region \([A-Za-z_][A-Za-z0-9_]*\): [a-z0-9]* slot $s\\b.*/\1/p" "$1" | head -n 1)
+        r=$(sed -n "s/^arena \([A-Za-z_][A-Za-z0-9_]*\): [a-z0-9]* slot $s\\b.*/\1/p" "$1" | head -n 1)
         [ -n "$r" ] && sed -i "s/slot: $s\\b/region $r/g" "$E.m"
       done
       sed -E -i 's/verify error: InvalidRefinementProof \{ proof_idx: [0-9]+, bound_hi: ([0-9]+), arena_len: ([0-9]+) \}$/verify error: the index bound proof is refused (bound \1 for a region of \2 elements); the index must stay below the region length/' "$E.m"

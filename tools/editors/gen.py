@@ -127,7 +127,7 @@ def whole(root, main, prefix=None):
     units = {file.stem for file in seen}
     out = [text]
     for _, t in texts:
-        t = re.sub(r"\br_\w+: region \w+(?:, |(?=\)))", "", t)
+        t = re.sub(r"\br_\w+: (?:region|arena) \w+(?:, |(?=\)))", "", t)
         t = re.sub(r"(?<![\w:])(?:%s)::(\w+)\(" % "|".join(sorted(units)), r"\1(", t)
         t = t.replace("defs::", "")
         t = re.sub(r"(?<![\w:])(%s)\(" % "|".join(sorted(names, key=len, reverse=True)), prefix + r"\1(", t)

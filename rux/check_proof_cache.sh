@@ -55,7 +55,7 @@ step "the callee breaks its contract" a/c.rux 'fn one() -> i64\n  ensures result
 step "the contract changes" a/c.rux 'fn one() -> i64\n  ensures result == 9\n{\n  return 9\n}\n'
 step "the index is in range again" a/c.rux 'fn one() -> i64\n  ensures result == 3\n{\n  return 3\n}\n'
 step "a comment only" a/c.rux '# a note\nfn one() -> i64\n  ensures result == 3\n{\n  return 3\n}\n'
-step "the program writes past its region" main.rux 'use a.b\nregion r: i64 slot 0 len 4\nentry fn main() -> i64 {\n  r[4] = b::f(2)\n  return 0\n}\n'
+step "the program writes past its arena" main.rux 'use a.b\nregion r: i64 slot 0 len 4\nentry fn main() -> i64 {\n  r[4] = b::f(2)\n  return 0\n}\n'
 step "back to the first program" main.rux 'use a.b\nregion r: i64 slot 0 len 4\nentry fn main() -> i64 {\n  r[0] = b::f(2)\n  return 0\n}\n'
 grep -q '^rc=0$' "$W/cold" && ok || bad "the last step does not build"
 

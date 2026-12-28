@@ -144,7 +144,7 @@ for n in $names; do
     sed "${l}s/@bound([0-9]*)/@bound(0)/" "$sf" > "$W/mut/zero.$l.rux"
     sed "${l}s/@bound([0-9]*)/@bound(1000001)/" "$sf" > "$W/mut/huge.$l.rux"
   done
-  rl=$(grep -n '^region ' "$sf" | head -n 1 | cut -d: -f1)
+  rl=$(grep -n '^arena [A-Za-z_][A-Za-z0-9_]*: [a-z0-9]* slot ' "$sf" | head -n 1 | cut -d: -f1)
   if [ -n "$rl" ]; then { sed "${rl}d" "$sf"; sed -n "${rl}p" "$sf"; } > "$W/mut/regmove.rux"; fi
   sed 's/owned->owned/owned->moved/' "$sf" > "$W/mut/eff1.rux"
   sed 's/effects(slot \([0-9]*\)/effects(slot 9\1/' "$sf" > "$W/mut/eff2.rux"

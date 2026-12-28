@@ -75,7 +75,7 @@ def gen(seed):
     block('  ',3,[],r.randint(2,4))
     if nac[0]==0 or r.random()<.5: access('  ')
     needs=[(0,7),(0,8),(-1,7),(1,7)]
-    s='cap DIVERGE | STDIO\nregion tab: i64 slot 0 len 8\nfn id(x: i64) -> i64 {\n  return x\n}\n'
+    s='cap DIVERGE | STDIO\narena tab: i64 slot 0 len 8\nfn id(x: i64) -> i64 {\n  return x\n}\n'
     for n,(a,b) in enumerate(needs): s+=f'fn need{n}(x: i64) -> i64\nrequires {a} <= x && x <= {b}\n{{\n  return x\n}}\n'
     s+='fn f(c: i64) -> i64 {\n  var i = 0\n  var k = 0\n  var m = 3\n'+'\n'.join(out)+'\n  return 0\n}\nentry fn main() -> i64 {\n  f(id(sys_argc() - 2))\n  return 0\n}\n'
     return s
