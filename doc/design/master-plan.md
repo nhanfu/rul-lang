@@ -40,6 +40,7 @@ One row can have two status words when its parts differ; the row then names the 
 | N5. Allocation errors as values, and `try` as in Zig (error propagation, no exceptions) | `doc/design/error-handling.md`, section 12 (phase Q9); `rux-allocator.md` D-A13 | PLANNED (2026-12-28). Found: `bytes::push` drops a byte without a word when the buffer is full; 24 of 56 `arena::push`/`copy` calls drop the result | decisions E10 to E15; then Q9a (`try`), Q9b (arena) |
 | N6. Move parts of the Linux kernel to Rux one function at a time, the rux-anything way (not a rewrite) | `doc/design/linux-migrate.md` | PLANNED (2026-12-28), future plan only | after N2 and N4; L0 (choose a kernel version and check the candidates) can come at any time; decisions D-L1 to D-L6 |
 | N7. One memory concept named `arena` (the keyword `region` and the v0.4 ISA arena become one), a column store `ArrowIPC` after Apache Arrow, vector lanes for every number type | `doc/design/arena-arrow-lanes.md` | PLANNED (2026-12-28), decided by the owner: rename everything to `arena`, add `ArrowIPC`, add lanes. `region` appears 24,438 times in 1,786 `.rux` files | the rename (R1 to R4) right after the waiting branches merge, alone; decisions D-R1 to D-R4, D-V1 to D-V4, D-A1, D-A2 |
+| N8. GPU compute | `doc/design/gpu.md` (the plan lives there; this row only points to it) | PLANNED (2026-12-28). Placement in the `arena` declaration (`on gpu`, `on workgroup`), explicit copies, WGSL through wgpu as the first backend, a CPU simulator first | after N7 V1 (`f32`) and N5 Q9a (`try`); decisions D-G1 to D-G7 |
 
 ## 1.4 Order of the open work
 
@@ -254,7 +255,7 @@ The findings as reported:
 - C4 (nit): a dangling `rux.toml` symbolic link is treated as no manifest; the spec says a manifest is never ignored silently.
 - C5 (nit): the editor words file does not check the table of capability words (`K_PK_CAPS` and the other `K_PK` tables) against the capability group.
 
-## 8. New items N1 to N7 (2026-12-28)
+## 8. New items N1 to N8 (2026-12-28)
 
 Asked by the owner on 2026-12-28. Planning only: each item has its own document; nothing is built. Measured on `develop` at `2b9af35` in a Linux container (4 CPUs, node 22, no `perf`).
 
@@ -284,6 +285,7 @@ Existing items keep their place: the decision on code 78 and `@bound` (crash-pro
 | D-O1 to D-O5 | pilot, machine and agent count, scope in sqlite, timing, where ported code lives | zlib; half the cores for agents and 2 for measuring; hot units first; after N3 C2; a separate repository per target project | rewrite-oss.md, 5 |
 | D-L1 to D-L6 | first kernel piece, module or static link, kernel version, licence of ported code, upstream, atomics and interrupts | CRC; a `.ko` module first; one LTS version pinned; GPL-2.0 for ported code in a separate repository; experiment only, no upstream for now; design atomics and interrupts only when a piece needs them | linux-migrate.md, 7 |
 | D-R1 to D-R4, D-V1 to D-V4, D-A1, D-A2 | name of the string library; when `region` becomes an error; opcode names in `.rul`; the old v0.4 arena opcodes; vector width; integer overflow on narrow lanes; first lane types; `f16`; scope and name of `ArrowIPC` | `TextPool<T>`; right after the rename; `Arena*` names, same opcode numbers; keep reading old images; fixed 64-byte vectors; proved no overflow plus explicit `wrapping_`/`sat_` operations; `i64`, `i32`, `f32` first; `f16` as storage first; version 1 as in the document, module `arrow` | arena-arrow-lanes.md, 6 |
+| D-G1 to D-G7 | GPU: where memory lives, copies, sums on the GPU, first host, the owner's GPU, CUDA, keywords | `on gpu` in the `arena` declaration; explicit copies; sums by workgroup tree within a tolerance, the CPU order on request; wgpu-native on Linux first; tell which GPU the machine has; CUDA only if numbers need it; `on gpu`, `on workgroup`, `gpu kernel fn` | gpu.md, 9 |
 
 ## 9. Roadmap: what runs in sequence, what runs in parallel, and where to use several agents (2026-12-28)
 
@@ -383,6 +385,9 @@ flowchart TD
   subgraph lane_skill["Skill"]
     B1["N2 B1: bridges, record, diff, gate"]
   end
+  subgraph lane_gpu["GPU, gpu.md"]
+    G01["N8 G0, G1: shared struct layout, Gpu capability, CPU simulator<br/>x2 agents"]:::multi
+  end
   subgraph lane_arrow["ArrowIPC"]
     A3["N7 A3: round trip with pyarrow, Arrow test files, fuzz"]
   end
@@ -397,6 +402,7 @@ flowchart TD
   J1 --> B1
   J1 --> W6
   J1 --> A3
+  J1 --> G01
   FE5 --> B3
   B1 --> B3
   C2 --> J2
@@ -406,6 +412,7 @@ flowchart TD
   B3["N2 B3 = N4 O1: zlib pilot, 1 agent"] --> J2
   PUB --> J2
   A3 --> J2
+  G01 --> J2
   J2(["⟨join⟩ then ⟨fork⟩ wave 3"]):::fork
 
 
@@ -421,8 +428,13 @@ flowchart TD
     A4["N7 A4: ArrowIPC compute on vector lanes"]
     V4["N7 V4: u8, i8, 16-bit, u32, u64, f16 lanes<br/>front end queue, then x2 backend agents"]:::multi
   end
+  subgraph lane_n8["N8 GPU later"]
+    G1b["N8 G1b: on gpu, gpu kernel fn<br/>front end queue"]:::queue --> G2["N8 G2: WGSL backend, wgpu-native host"] --> G24["N8 G2w web host, G4 workgroup and barriers<br/>x2 agents"]:::multi
+  end
+  G24 --> END
   J2 --> A4
   J2 --> V4
+  J2 --> G1b
   A4 --> END
   V4 --> END
   O5 --> END(["Later: N3 C3 opt passes, C5 shared backend modules, T6, package phases 2 and 3, U0 and G of learn-from-blood"])
@@ -442,6 +454,10 @@ flowchart TD
 | N7 A1, A2 ArrowIPC | parallel | 2 | A1 memory layout and compute, A2 Flatbuffers and IPC | R | |
 | N7 A3 gates with pyarrow | parallel | 1 | | A1, A2; pyarrow on the gate machine | |
 | N7 A4 compute on lanes | parallel | 1 | | A3, V2 | speed runs (lock) |
+| N8 G0, G1 struct layout, `Gpu` capability, simulator | parallel | 2 | G0 in `rux/gpu/abi`, G1 in the library and runtime | N7 R, N7 V1 (`f32`), N5 Q9a | |
+| N8 G1b `on gpu`, `gpu kernel fn` | front end queue | 1 | | G1 | other front end items |
+| N8 G2 WGSL backend, wgpu-native host | sequential | 1 | | G1, G1b; a GPU on the owner's machine (D-G5) | none (new folder `rux/gpu/`) |
+| N8 G2w web host, G4 workgroup and barriers | parallel | 2 | web host (shares N1 W4), barrier rules (proof) | G2 | G4 is in the proof kernel queue |
 | Zig oracle port (running) | parallel with everything (adds `rux/oracle/` only) | 1 | | | none; after its merge every language change updates the oracle in the same step |
 | N3 A1, A5, A6 measuring tools and baseline | parallel | 1 | | merges done | speed runs of other items (lock) |
 | N3 A2 to A4 node map, `rul prof`, per opcode | backend queue (small change in `x64`) | 1 | | A1 | N3 C2, N3 B3 on x64, N6 L1 |
