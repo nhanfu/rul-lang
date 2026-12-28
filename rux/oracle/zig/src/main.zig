@@ -42,8 +42,9 @@ pub fn main(init: std.process.Init) !u8 {
     const name = args[1];
     var mode: enum { lower, tokens, ast } = .lower;
     var opts: lower.Options = .{};
+    var libs: std.ArrayList([]const u8) = .empty;
     for (args[2..]) |a| {
-        if (std.mem.eql(u8, a, "--tokens")) mode = .tokens else if (std.mem.eql(u8, a, "--ast")) mode = .ast else if (std.mem.eql(u8, a, "--no-check")) opts.check = false else if (std.mem.eql(u8, a, "--target=any")) opts.target_any = true;
+        if (std.mem.eql(u8, a, "--tokens")) mode = .tokens else if (std.mem.eql(u8, a, "--ast")) mode = .ast else if (std.mem.eql(u8, a, "--no-check")) opts.check = false else if (std.mem.eql(u8, a, "--target=any")) opts.target_any = true else if (std.mem.startsWith(u8, a, "--lib=")) try libs.append(alloc, a[6..]);
     }
     const src = readAll(alloc, io) catch {
         std.debug.print("{s}:1:1: program too large\n", .{name});

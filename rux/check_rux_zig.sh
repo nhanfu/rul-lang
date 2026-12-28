@@ -2,7 +2,7 @@
 # rux/check_rux_zig.sh [--quick]: differential gate of the Zig oracle (rux/oracle/zig, binary rux-zig)
 # against the Rux compiler (rux/build/rux). It is not part of bootstrap.sh.
 #   Z1  --tokens and --ast dumps of every tests/rux program (a known rux dump defect is listed, not hidden)
-#   Z2  the lowered .rul text, stderr and exit status of every test (with its .args, .pre and, for .nocheck, --no-check)
+#   Z2  the lowered .rul text, stderr and exit status of every test (with its args key and, for a nocheck case, --no-check)
 #   Z3  the proof lines (proof, func_region_effect, br_table, call_table, chan, arena, ffi, c_export, proof=K) on the
 #       tests and on the programs of rux/oracle/tests (the numbering rule: data segments, call tables and branch
 #       tables before a proof shift the proof=K of later nodes)
@@ -25,13 +25,22 @@ fail=0
 echo "Z0 unit tests: pass (rux/oracle/zig/src/tests.zig), obligations in rux/oracle/obligations.md"
 [ -x "$Z" ] || { echo "FAIL $Z missing"; exit 1; }
 
-source_of() { # NAME -> prints the path of the source to feed (with .pre applied)
-  if [ -f "$T/$1.pre" ]; then cat "$S/rux/lib/$(cat "$T/$1.pre").rxi" "$T/$1.rux" > "$W/pre_$1.rux"; echo "$W/pre_$1.rux"; else echo "$T/$1.rux"; fi
+# The tests keep what they expect in a `# case` block at their end (doc/design/rux-test.md section 6): the key
+# `args: ...` and the flags `refuse`, `nocheck`, `verify-refuse` and `module` stand for the old files beside a test.
+source_of() { echo "$T/$1.rux"; }
+case_key() { # NAME KEY: the value of `# KEY: VALUE` in the case block of NAME (empty when it has none)
+  awk -v k="# $2: " '$0 == "# case" { c = 1; next } c && index($0, k) == 1 { print substr($0, length(k) + 1); exit }' "$T/$1.rux"
 }
+case_flag() { # NAME FLAG: true when the case block of NAME has the line `# FLAG`
+  awk -v k="# $2" '$0 == "# case" { c = 1; next } c && $0 == k { f = 1 } END { exit !f }' "$T/$1.rux"
+}
+# Both compilers run in the folder of the tests with the --lib options of `rul test` (rux/cl/rcase.rux), so that
+# `use DIRECTORY.FILE` finds the same modules: tests/rux, stdlib, rux/rux and the root of the repository.
+LIBS="--lib=$R/stdlib --lib=$S/rux --lib=$R"
 same_run() { # name file args... : run both, compare exit status, stdout and stderr
   nm=$1; sf=$2; shift 2
-  "$B/rux" "$nm.rux" "$@" < "$sf" > "$W/a.out" 2> "$W/a.err"; ea=$?
-  "$Z" "$nm.rux" "$@" < "$sf" > "$W/b.out" 2> "$W/b.err"; eb=$?
+  (cd "$T" && "$B/rux" "$nm.rux" "$@" $LIBS < "$sf") > "$W/a.out" 2> "$W/a.err"; ea=$?
+  (cd "$T" && "$Z" "$nm.rux" "$@" $LIBS < "$sf") > "$W/b.out" 2> "$W/b.err"; eb=$?
   [ $ea = $eb ] && cmp -s "$W/a.out" "$W/b.out" && cmp -s "$W/a.err" "$W/b.err"
 }
 names=$(cd "$T" && ls *.rux | sed 's/\.rux$//')
@@ -51,19 +60,20 @@ echo "Z1 tokens+ast: same=$same diff=$diff known_rux_defect=$known"; [ $diff -eq
 # ---- Z2
 same=0; diff=0; nc=0
 for n in $names; do
-  sf=$(source_of "$n"); xa=; [ -f "$T/$n.args" ] && xa=$(cat "$T/$n.args")
+  sf=$(source_of "$n"); xa=$(case_key "$n" args)
   if same_run "$n" "$sf" $xa; then same=$((same+1)); else echo "DIFF Z2 $n"; diff=$((diff+1)); fi
-  if [ -f "$T/$n.nocheck" ]; then
+  if case_flag "$n" nocheck; then
     if same_run "$n" "$sf" --no-check; then nc=$((nc+1)); else echo "DIFF Z2 $n --no-check"; diff=$((diff+1)); fi
   fi
 done
 echo "Z2 lowering: same=$same nocheck_same=$nc diff=$diff"; [ $diff -eq 0 ] || fail=1
 
-# ---- Z2v: the programs of the .verr tests, lowered by rux-zig, must still be rejected by asm | vfy
+# ---- Z2v: the programs of the verify-refuse cases, lowered by rux-zig, must still be rejected by asm | vfy
 vok=0; vbad=0
-for f in "$T"/*.verr; do
-  n=$(basename "$f" .verr); sf=$(source_of "$n"); xa=; [ -f "$T/$n.args" ] && xa=$(cat "$T/$n.args")
-  if "$Z" "$n.rux" $xa < "$sf" 2> /dev/null | "$B/asm" 2> /dev/null > "$W/v.rl" && ! "$B/vfy" < "$W/v.rl" > /dev/null 2> /dev/null; then vok=$((vok+1)); else echo "FAIL Z2v $n: vfy accepted or the pipeline broke"; vbad=$((vbad+1)); fi
+for n in $names; do
+  case_flag "$n" verify-refuse || continue
+  sf=$(source_of "$n"); xa=$(case_key "$n" args)
+  if (cd "$T" && "$Z" "$n.rux" $xa $LIBS < "$sf") 2> /dev/null | "$B/asm" 2> /dev/null > "$W/v.rl" && ! "$B/vfy" < "$W/v.rl" > /dev/null 2> /dev/null; then vok=$((vok+1)); else echo "FAIL Z2v $n: vfy accepted or the pipeline broke"; vbad=$((vbad+1)); fi
 done
 echo "Z2v verifier rejects: rejected=$vok accepted=$vbad"; [ $vbad -eq 0 ] || fail=1
 
@@ -73,9 +83,9 @@ same=0; diff=0
 for f in "$T"/*.rux "$S"/oracle/tests/*.rux; do
   [ -f "$f" ] || continue
   n=$(basename "$f" .rux)
-  case "$f" in "$T"/*) sf=$(source_of "$n"); xa=; [ -f "$T/$n.args" ] && xa=$(cat "$T/$n.args");; *) sf=$f; xa=--target=any;; esac
-  "$B/rux" "$n.rux" $xa < "$sf" > "$W/a.out" 2> /dev/null || true
-  "$Z" "$n.rux" $xa < "$sf" > "$W/b.out" 2> /dev/null || true
+  case "$f" in "$T"/*) sf=$(source_of "$n"); xa=$(case_key "$n" args);; *) sf=$f; xa=--target=any;; esac
+  (cd "$T" && "$B/rux" "$n.rux" $xa $LIBS < "$sf") > "$W/a.out" 2> /dev/null || true
+  (cd "$T" && "$Z" "$n.rux" $xa $LIBS < "$sf") > "$W/b.out" 2> /dev/null || true
   grep -E "$PROOFRE" "$W/a.out" > "$W/a.pf"; grep -E "$PROOFRE" "$W/b.out" > "$W/b.pf"
   if cmp -s "$W/a.pf" "$W/b.pf"; then same=$((same+1)); else echo "DIFF Z3 $n"; diff=$((diff+1)); fi
 done
@@ -99,8 +109,8 @@ while IFS= read -r line; do
     name=$(echo "$line" | awk -F'|' '{gsub(/^ +| +$/, "", $2); print $2}'); needle=$(echo "$line" | awk -F'|' '{gsub(/^ +| +$/, "", $3); gsub(/`/, "", $3); print $3}'); test=$(echo "$line" | awk -F'|' '{gsub(/^ +| +$/, "", $5); print $5}')
   fi
   case "$test" in corpus:*) skipped=$((skipped+1)); echo "UNCOVERED Z4 $section $name: test is a corpus Rul file ($test), it has no Rux source"; continue ;; esac
-  sf=$(source_of "$test"); xa=; [ -f "$T/$test.args" ] && xa=$(cat "$T/$test.args")
-  "$Z" "$test.rux" $xa < "$sf" > "$W/z.rul" 2> /dev/null
+  sf=$(source_of "$test"); xa=$(case_key "$test" args)
+  (cd "$T" && "$Z" "$test.rux" $xa $LIBS < "$sf") > "$W/z.rul" 2> /dev/null
   case "$name" in
     LocalGet|LocalSet) grep -q 'local %' "$W/z.rul" && ok=1 || ok=0 ;;
     *) if [ "$section" = op ]; then grep -Eq "(^|=|node)[[:space:]]*$name([[:space:]]|\$)" "$W/z.rul" && ok=1 || ok=0; else grep -Eq -- "$needle" "$W/z.rul" && ok=1 || ok=0; fi ;;
@@ -116,7 +126,7 @@ mkdir -p "$W/mut"
 mcrash=0; msame=0; mdiff=0; mrej=0; macc=0; k=0
 for n in $names; do
   case "$n" in err_leak_*) continue ;; esac
-  sf=$(source_of "$n"); xa=; [ -f "$T/$n.args" ] && xa=$(cat "$T/$n.args")
+  sf=$(source_of "$n"); xa=$(case_key "$n" args)
   rm -f "$W/mut"/*
   ln=$(grep -n '@bound(' "$sf" | cut -d: -f1)
   for l in $ln; do
@@ -137,8 +147,8 @@ for n in $names; do
     cmp -s "$m" "$sf" && continue
     k=$((k+1))
     for mode in "" --no-check; do
-      "$B/rux" "$n.rux" $xa $mode < "$m" > "$W/a.out" 2> "$W/a.err"; ea=$?
-      "$Z" "$n.rux" $xa $mode < "$m" > "$W/b.out" 2> "$W/b.err"; eb=$?
+      (cd "$T" && "$B/rux" "$n.rux" $xa $mode $LIBS < "$m") > "$W/a.out" 2> "$W/a.err"; ea=$?
+      (cd "$T" && "$Z" "$n.rux" $xa $mode $LIBS < "$m") > "$W/b.out" 2> "$W/b.err"; eb=$?
       if [ $ea = $eb ] && cmp -s "$W/a.out" "$W/b.out" && cmp -s "$W/a.err" "$W/b.err"; then
         msame=$((msame+1)); if [ $ea = 0 ]; then macc=$((macc+1)); else mrej=$((mrej+1)); fi
       elif [ $ea = 71 ]; then mcrash=$((mcrash+1)); echo "KNOWN Z5 $n $(basename "$m") $mode (rux exits 71 with no message: a rux defect, rux-zig says: $(head -n 1 "$W/b.err"))"
@@ -152,9 +162,9 @@ echo "Z5a source mutants: mutants=$k runs_same=$msame (accepted=$macc rejected=$
 : > "$B/rux_zig_gaps.txt"
 tot=0; asm_rej=0; vfy_rej=0; vfy_acc=0
 for n in $names; do
-  [ -f "$T/$n.err" ] && continue; [ -f "$T/$n.module" ] && continue
-  sf=$(source_of "$n"); xa=; [ -f "$T/$n.args" ] && xa=$(cat "$T/$n.args")
-  "$Z" "$n.rux" $xa < "$sf" > "$W/orig.rul" 2> /dev/null || continue
+  case_flag "$n" refuse && continue; case_flag "$n" module && continue
+  sf=$(source_of "$n"); xa=$(case_key "$n" args)
+  (cd "$T" && "$Z" "$n.rux" $xa $LIBS < "$sf") > "$W/orig.rul" 2> /dev/null || continue
   "$B/asm" < "$W/orig.rul" > "$W/orig.rl" 2> /dev/null || continue
   "$B/vfy" < "$W/orig.rl" > /dev/null 2> /dev/null || continue
   nl=$(wc -l < "$W/orig.rul")
