@@ -36,7 +36,7 @@ const Unit = struct {
     open: bool = false,
 };
 
-const NameKind = enum { fn_, const_, region, key, group, extern_ };
+const NameKind = enum { fn_, const_, region, key, group, extern_, type_ };
 const Name = struct { q: []const u8, kind: NameKind };
 
 pub const Linker = struct {
@@ -218,6 +218,8 @@ pub const Linker = struct {
                 .extern_ => |x| try u.names.put(self.alloc, x.name, .{ .q = x.name, .kind = .extern_ }),
                 .trait_ => |tr| for (tr.ops) |op| try u.names.put(self.alloc, op.name, .{ .q = op.name, .kind = .fn_ }),
                 .region => |r| try u.names.put(self.alloc, r.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, r.name }), .kind = .region }),
+                // a struct of a module has the name of its unit (rux writes `record m2_Point`); a generic one keeps its name
+                .struct_ => |st| if (u.num != 0 and st.tparam == null) try u.names.put(self.alloc, st.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, st.name }), .kind = .type_ }),
                 .enum_ => |en| {
                     for (en.members) |m| {
                         const n = try self.fmt("{s}_{s}", .{ en.name, m });
@@ -276,7 +278,9 @@ pub const Linker = struct {
             const q = s[0..d];
             const n = s[d + 2 ..];
             if (u.aliases.get(q)) |t| {
-                const x = self.units.items[t].names.get(n) orelse return self.failAt(u.rel, at, "the module has no item with this name:", s);
+                // `m::E.x`: a member of an enum of the module (the parser rewrites `E.x` only for its own enums)
+                const n2 = if (std.mem.indexOfScalar(u8, n, '.')) |dd| try self.fmt("{s}_{s}", .{ n[0..dd], n[dd + 1 ..] }) else n;
+                const x = self.units.items[t].names.get(n) orelse self.units.items[t].names.get(n2) orelse return self.failAt(u.rel, at, "the module has no item with this name:", s);
                 if (x.kind == .region) return self.failAt(u.rel, at, "a region belongs to its module, use a function of the module to reach:", s);
                 if (x.kind == .extern_) return self.failAt(u.rel, at, "the library functions of a module are private to it:", s);
                 return x.q;
@@ -300,6 +304,19 @@ pub const Linker = struct {
         }
         if (u.num != 0) if (self.units.items[0].names.get(s)) |x| if (x.kind == .fn_)
             return self.failAt(u.rel, at, "a module sees only its own names and those of the modules it uses, not this function of the program:", s);
+        return s;
+    }
+
+    /// the name of a type in unit u: a struct of a module by its qualified name; `G<A>` resolves A
+    fn typeName(self: *Linker, u: *Unit, s: []const u8) Error![]const u8 {
+        if (std.mem.indexOfScalar(u8, s, '<')) |lt| {
+            if (s[s.len - 1] != '>') return s;
+            const a = try self.typeName(u, s[lt + 1 .. s.len - 1]);
+            return self.fmt("{s}<{s}>", .{ s[0..lt], a });
+        }
+        if (u.names.get(s)) |x| if (x.kind == .type_) return x.q;
+        if (u.imports.get(s)) |t| if (self.units.items[t].names.get(s)) |x| if (x.kind == .type_) return x.q;
+        if (std.mem.lastIndexOf(u8, s, "::")) |d| if (u.aliases.get(s[0..d])) |t| if (self.units.items[t].names.get(s[d + 2 ..])) |x| if (x.kind == .type_) return x.q;
         return s;
     }
 
@@ -354,7 +371,10 @@ pub const Linker = struct {
                 try self.expr(u, sc, fa.body);
                 sc.names.shrinkRetainingCapacity(n);
             },
-            .rec_lit => |r| for (r.fields) |f| try self.expr(u, sc, f.value),
+            .rec_lit => |*r| {
+                r.name = try self.typeName(u, r.name);
+                for (r.fields) |f| try self.expr(u, sc, f.value);
+            },
             .arr_lit => |a| for (a.elems) |x| try self.expr(u, sc, x),
         }
     }
@@ -367,7 +387,8 @@ pub const Linker = struct {
 
     fn stmt(self: *Linker, u: *Unit, sc: *Scope, s: *ast.Stmt) Error!void {
         switch (s.data) {
-            .let => |l| {
+            .let => |*l| {
+                if (l.rec) |r| l.rec = try self.typeName(u, r);
                 try self.expr(u, sc, l.init);
                 try sc.names.append(self.alloc, l.name);
             },
@@ -416,9 +437,14 @@ pub const Linker = struct {
         var empty: Scope = .{};
         for (u.file.items) |*it| {
             switch (it.data) {
-                .fn_ => |*f| {
+.fn_ => |*f| {
                     f.name = u.names.get(f.name).?.q;
                     f.unit = u.num;
+                    for (f.params) |*p| {
+                        if (p.rec) |r| p.rec = try self.typeName(u, r);
+                        if (p.gs != null) p.gs_arg = try self.typeName(u, p.gs_arg);
+                    }
+                    if (f.ret_rec) |r| f.ret_rec = try self.typeName(u, r);
                     if (f.file.len == 0) f.file = if (u.num == 0) "" else u.rel;
                     var sc: Scope = .{};
                     for (f.params) |p| try sc.names.append(self.alloc, p.name);
@@ -434,6 +460,10 @@ pub const Linker = struct {
                 .struct_ => |*st| {
                     st.rec_name = try self.fmt("m{d}_{s}", .{ u.num, st.name });
                     st.unit = u.num;
+                    for (st.fields) |*f| f.ty = try self.typeName(u, f.ty);
+                    if (u.names.get(st.name)) |x| if (x.kind == .type_) {
+                        st.name = x.q;
+                    };
                 },
                 .const_ => |*c| {
                     c.name = u.names.get(c.name).?.q;
@@ -441,6 +471,8 @@ pub const Linker = struct {
                 },
                 .region => |*r| {
                     r.name = u.names.get(r.name).?.q;
+                    if (r.struct_ty) |t| r.struct_ty = try self.typeName(u, t);
+                    if (r.gs != null) r.gs_arg = try self.typeName(u, r.gs_arg);
                     if (r.slot) |x| try self.expr(u, &empty, x);
                     try self.expr(u, &empty, r.lo);
                     if (r.hi != r.lo) try self.expr(u, &empty, r.hi);

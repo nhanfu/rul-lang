@@ -1,7 +1,7 @@
 #!/bin/sh
 # rux/check_rux_zig.sh [--quick]: differential gate of the Zig oracle (rux/oracle/zig, binary rux-zig)
 # against the Rux compiler (rux/build/rux). It is not part of bootstrap.sh.
-#   Z1  --tokens and --ast dumps of every tests/rux program (a known rux dump defect is listed, not hidden)
+#   Z1  the --tokens dump of every tests/rux program (--ast is not compared: the two ASTs are built differently)
 #   Z2  the lowered .rul text, stderr and exit status of every test (with its args key and, for a nocheck case, --no-check)
 #   Z3  the proof lines (proof, func_region_effect, br_table, call_table, chan, arena, ffi, c_export, proof=K) on the
 #       tests and on the programs of rux/oracle/tests (the numbering rule: data segments, call tables and branch
@@ -49,7 +49,8 @@ names=$(cd "$T" && ls *.rux | sed 's/\.rux$//')
 same=0; diff=0; known=0
 for n in $names; do
   sf=$(source_of "$n")
-  for m in --tokens --ast; do
+  # --ast is not compared: rux prints its node tables as they are, the oracle its own AST (owner's choice, 2026-12-28)
+  for m in --tokens; do
     if same_run "$n" "$sf" $m; then same=$((same+1))
     elif [ "$m" = --ast ] && echo " $KNOWN_AST " | grep -q " $n "; then known=$((known+1)); echo "KNOWN Z1 $n $m (rux dump defect: stale parameter rows on a second fntable)"
     else echo "DIFF Z1 $n $m"; diff=$((diff+1)); fi

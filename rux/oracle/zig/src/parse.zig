@@ -756,8 +756,27 @@ pub const Parser = struct {
         return try self.numOrConst();
     }
 
+    /// a name with a capital first letter listed in `use M { .. }`: a struct of that module (rux knows the module's
+    /// items when it parses the file that uses it)
+    fn isUsedType(self: *Parser, n: []const u8) bool {
+        if (n.len == 0 or n[0] < 'A' or n[0] > 'Z') return false;
+        var i: usize = 0;
+        while (i < self.toks.len) : (i += 1) {
+            if (self.toks[i].kind != .ident or !std.mem.eql(u8, self.text(self.toks[i]), "use")) continue;
+            var j = i + 1;
+            while (j < self.toks.len and self.toks[j].line == self.toks[i].line and self.toks[j].kind != .lbrace) : (j += 1) {}
+            if (j >= self.toks.len or self.toks[j].kind != .lbrace) continue;
+            j += 1;
+            while (j < self.toks.len and self.toks[j].kind != .rbrace and self.toks[j].kind != .eof) : (j += 1) {
+                if (self.toks[j].kind == .ident and std.mem.eql(u8, self.text(self.toks[j]), n)) return true;
+            }
+        }
+        return false;
+    }
+
     /// a struct of the file (declared anywhere in it)
     fn isStructName(self: *Parser, n: []const u8) bool {
+        if (!(self.peekKind(1) == .lt and std.mem.eql(u8, self.curText(), n)) and !self.isGenName(n) and self.isUsedType(n)) return true;
         var i: usize = 0;
         while (i + 2 < self.toks.len) : (i += 1) {
             if (self.toks[i].kind == .ident and self.toks[i + 1].kind == .ident and (self.toks[i + 2].kind == .lbrace or self.toks[i + 2].kind == .lt) and
