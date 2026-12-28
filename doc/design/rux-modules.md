@@ -7,7 +7,7 @@ reads the file itself; no text is pasted into the program. This file records the
 use zig.store
 use zig.array_list as list { ArrayList }
 
-region xs: ArrayList<i64>
+arena xs: ArrayList<i64>
 
 entry fn main() -> i64 {
   list::append(xs, 5)
@@ -50,7 +50,7 @@ Each decision has its reason, the other choice, and one consequence example.
   63, 62 and 61. The limit of 64 regions counts all files. A slot can change when a module is added, so nothing may depend on its number.
 - D-N9. A module is loaded once, and its regions exist once. Reason: two copies would make two stores. Consequence example: if `count_a` and `count_b` both use
   `count`, they add to the same counter (`mod_shared`).
-- D-N10. A module holds only `use`, `const`, `region`, `enum`, `struct`, `trait`, `impl` and `fn` (with `pure` and `spec`). `cap`, `entry`, `export`,
+- D-N10. A module holds only `use`, `const`, `arena`, `enum`, `struct`, `trait`, `impl` and `fn` (with `pure` and `spec`). `cap`, `entry`, `export`,
   `extern`, `chan`, `data`, certificates and the rest are refused. Reason: capabilities and links are decisions of the program. Consequence example: a
   module that prints makes the program fail until the program declares `cap STDIO`.
   Since D-R3 (rux-refactor.md, section 9) this holds only when the program reaches the function that prints.
@@ -94,7 +94,7 @@ Each decision has its reason, the other choice, and one consequence example.
   `json::src_put(i, c)`, calls `json::parse(n)`, and reads strings with `json::out_at(i)`; a key to look for is written with `json::out_put(i, c)`. The names, the results
   and the error numbers of the other functions are the old ones. Outside the range `src_at` and `out_at` give -1. New is `json::stopped_at()`, the byte where the last `parse` stopped. Reason: D-N7 and D-N10 allow
   neither a public region nor `cap`, `export`, `data` and `slot`. Consequence example: `json.src[0] = u8(123)` becomes `json::src_put(0, 123)`; a program that linked the
-  old file with `import region json.src` must change to `use`.
+  old file with `import arena json.src` must change to `use`.
 - D-N20. The memory of the JSON module is fixed: 524288 bytes of text, 524288 bytes of output, 524424 words of nodes. Reason: the proof kernel accepts every index of a fixed array
   behind a guard, and the text limit is the one `parse` always had. The nodes cannot run out: a node takes at least two bytes
   of text (its own and a separator), except for at most 64 open brackets and the last node, so 262208 nodes are enough. Other choice: regions that grow, as before.
@@ -107,7 +107,7 @@ Each decision has its reason, the other choice, and one consequence example.
   names a package of `[dependencies]`, and nothing else. A proof certificate is then refused. Without a manifest D-N1 and D-N18 hold as written, and `use DIRECTORY.FILE` is a module in both cases.
   Reason: with a manifest, a name that is not listed must be an error, and a line with two meanings would hide it. Other choice: try the certificates when no dependency has the name. Consequence example:
   with a `rux.toml` that lists only `greet`, `use fib_bound` gives `` `[dependencies]` of the manifest has no package with this name: `fib_bound` `` (test `use_unknown/certificate`).
-- D-N23 to D-N31 (2026-12-27, accepted by the user): region parameters. A function takes a region of its caller as `NAME: region T`, and the front end makes one copy of the function for each set of regions it is called with. D-N7 holds: a module reaches only the regions it is given. The decisions are in `module-state.md`, section 9.
+- D-N23 to D-N31 (2026-12-27, accepted by the user): region parameters. A function takes a region of its caller as `NAME: arena T`, and the front end makes one copy of the function for each set of regions it is called with. D-N7 holds: a module reaches only the regions it is given. The decisions are in `module-state.md`, section 9.
 
 ## 2. How it works
 

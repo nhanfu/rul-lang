@@ -60,7 +60,7 @@ Không làm: không thêm try/catch, `?` hay ngoại lệ; không đổi certifi
 ```
 use zig.deque { Deque }
 
-region xs: Deque<i64>
+arena xs: Deque<i64>
 
 test "pop on an empty deque gives 0" {
   expect_eq(deque::pop_back(xs), 0)
@@ -308,7 +308,7 @@ Test của thư viện (`std_*`, `arena_*`, `mod_*` chạy) có thể chuyển v
 ### 8.1 Cú pháp
 
 ```
-# xs: region ArrayList<i64> của file test
+# xs: arena ArrayList<i64> của file test
 test "sort gives an ascending list with the same elements" @cases(500) (g: Gen) {
   let n = gen_int(g, 0, 64)
   var i = 0

@@ -15,7 +15,7 @@ the code; no Lean definition may be written for it before it is.
 2. L3: the x64 code performs the same region accesses as the source semantics.
 
 So the observable of a run is not only the result. It is the **trace**: the list of region accesses
-`(read|write, region, index, length at the access)`, the output bytes, and the end (`exit n` or `trap code`).
+`(read|write, arena, index, length at the access)`, the output bytes, and the end (`exit n` or `trap code`).
 Memory safety is the statement: every access in the trace has `0 <= index < length`.
 
 ## 2. Values and state (shared by Rux and Rul)
@@ -44,7 +44,7 @@ A trap ends the run. A trap is a defined outcome, not an error of the semantics.
 ## 4. Rux subset (abstract syntax)
 
 ```
-item    ::= const | region | fn | spec fn | lemma | entry fn
+item    ::= const | arena | fn | spec fn | lemma | entry fn
 fn      ::= fn name(params <= 4) -> type  requires* ensures*  block
 stmt    ::= let x = e | var x = e | x op= e | R[e] op= e | if e block else block
           | while e @bound(n)? invariant? block | return e | e
@@ -94,7 +94,7 @@ The relation between Rux and Rul is `lower`. L3 states it as: for every program 
 ## 7. Lean layout (not created)
 
 ```
-lean-proof/RulSem/Value.lean    i64, u8, region, trace, trap
+lean-proof/RulSem/Value.lean    i64, u8, arena, trace, trap
 lean-proof/RulSem/Rux.lean      syntax, step, Safe (every access of every run is in bounds)
 lean-proof/RulSem/Rul.lean      nodes, step
 lean-proof/RulSem/Cert.lean     the .oblig language and the checking function of each rule

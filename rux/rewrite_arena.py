@@ -6,6 +6,7 @@
 # exactly `region` changes; names that contain it (`r_region`, `region_named`), comments and strings do not.
 # --check changes nothing and exits 1 when a file would change. --list-arena prints the lines where `arena` is an
 # identifier already (they must be looked at before the rewrite: `arena` is the new keyword).
+import re
 import sys
 
 LETTERS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
@@ -55,6 +56,27 @@ def rewrite(text):
     return "".join(out), count
 
 
+KEEP = {  # constants whose literal is a keyword match or emitted .rul text: step 2 (the directive) changes them
+    ("rux/asm.rux", "K_CH_REGION"), ("rux/rx/dump.rux", "K_S151"), ("rux/tools/link/link.rux", "K_S18"),
+    ("rux/tools/link/lk/base.rux", "K_S18"), ("rux/asm.rux", "K_L121"), ("rux/asm.rux", "K_L96"), ("rux/asm.rux", "K_L99"),
+}
+CONST_LINE = re.compile(r'^(\s*)(K_\w+) = "(.*)"$')
+
+
+def messages(path, text):
+    """--messages: the word `region` in the message constants (K_* = "...") of a Rux source, except KEEP."""
+    out = []
+    count = 0
+    for line in text.split("\n"):
+        m = CONST_LINE.match(line)
+        if m and (path, m.group(2)) not in KEEP and re.search(r"\bregion\b", m.group(3)):
+            new = re.sub(r"\bregion\b", "arena", m.group(3))
+            count += len(re.findall(r"\bregion\b", m.group(3)))
+            line = '%s%s = "%s"' % (m.group(1), m.group(2), new)
+        out.append(line)
+    return "\n".join(out), count
+
+
 def arena_idents(text):
     found = []
     line = 1
@@ -68,6 +90,7 @@ def arena_idents(text):
 def main(argv):
     check = "--check" in argv
     listing = "--list-arena" in argv
+    msgs = "--messages" in argv
     files = [a for a in argv if not a.startswith("--")]
     rc = 0
     for f in files:
@@ -78,7 +101,10 @@ def main(argv):
             for ln in arena_idents(text):
                 print("%s:%d: arena is an identifier here" % (f, ln))
             continue
-        new, count = rewrite(text)
+        if msgs:
+            new, count = messages(f, text)
+        else:
+            new, count = rewrite(text)
         if count == 0:
             continue
         if check:

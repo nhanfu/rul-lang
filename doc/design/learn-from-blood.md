@@ -66,7 +66,7 @@ Phần hay: niche. `compiler/link/types.blood` gộp các khoảng thành một 
 - Front end: `type NAME = T where E`, với `E` dùng `self` và theo quy tắc của `requires` (thuần, không vòng lặp, dùng được hàm ghost như `imath::min`).
 - Mỗi chỗ một giá trị kiểu `T` thành `NAME` (gán, đối số, `return`, ghi vào region phần tử `NAME`) sinh một nghĩa vụ `E[self := giá trị]`. Mỗi chỗ đọc `NAME` thêm `E` làm giả thiết. Đây là cùng cơ chế với `requires`/`ensures`, nên kernel, certificate và Lean không đổi.
 - Cho dữ liệu từ ngoài: dùng guard `if E { ... }` trước khi gán (kernel lấy điều kiện của `if` làm giả thiết), hoặc một hàm `NAME::check(x) -> bool` sinh sẵn.
-- Region có phần tử `NAME`: `region months: Month len 12` cho kernel biết mọi phần tử thoả `E` (bất biến của region, kiểm ở mọi lần ghi).
+- Region có phần tử `NAME`: `arena months: Month len 12` cho kernel biết mọi phần tử thoả `E` (bất biến của region, kiểm ở mọi lần ghi).
 - Niche: để sau, vì Rux chưa có `Option` là giá trị cục bộ (U2 trong `rux-types.md`).
 
 **Đề xuất.** Làm sớm. Nó giảm số `requires` phải viết lặp lại (chỉ số tháng, cổng mạng, mã lỗi âm của `SysResult.Err`), và các điều kiện đó đi cùng dữ liệu qua region và module.

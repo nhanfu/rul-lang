@@ -151,7 +151,7 @@ Words that the grammar colors only in the place shown:
 
 | Words | Place | Source |
 |---|---|---|
-| `fn` `const` `region` `enum` `data` `fntable` `arena` `chan` `module` `cap` `use` `struct` `trait` `impl` `lemma` `extern` `entry` `export` `import` `default` | start of an item | `rx::parse_item` (6887) |
+| `fn` `const` `arena` `enum` `data` `fntable` `arena` `chan` `module` `cap` `use` `struct` `trait` `impl` `lemma` `extern` `entry` `export` `import` `default` | start of an item | `rx::parse_item` (6887) |
 | `pure` `spec` `kernel` `pipeline` `worker` `coro` | directly before `fn` | `rx::parse_item` |
 | `opaque` `unique` | before `struct` | `rx::ow_head` (33606) |
 | `own` | before a parameter name | `rx::ow_own` (33629) |
@@ -203,7 +203,7 @@ An item of a file hides a built-in with the same name in that file (`doc/design/
 | Module | `use zig.array_list as list { ArrayList }`, exactly two parts in the path | `rx::mod_adduse` (7470); `rux-modules.md` D-N1 |
 | Proof certificate | `use fib_bound`, one part, no dot | `rx::parse_usefile` (8498) |
 | Lemma in a header | `use NAME(E)` between `)` and `{` | `rx::parse_fn` |
-| Region | `region R: i64 slot 2 len 256`, or `min A max B`, or `region R: [i64; 4]` | `rx::parse_region` (6107), `rx::parse_array` (6301) |
+| Region | `arena R: i64 slot 2 len 256`, or `min A max B`, or `arena R: [i64; 4]` | `rx::parse_region` (6107), `rx::parse_array` (6301) |
 | Contracts | `requires E`, `ensures E`, one `cost E` | `rx::parse_contract` (6440), `rx::parse_fn` |
 | Loop | `while C @bound(N) iterations k <= E invariant E {`; the same after `loop` | `rx::parse_stmt` (4128) |
 | Loop label | `'outer: while ...`, then `break 'outer` or `continue 'outer if C` | `rx::parse_stmt` |
@@ -354,7 +354,7 @@ Context rules for the words of 2.3, chosen for a grammar that sees one line at a
 
 - `cost`, `iterations`, `moves`: only when a blank and then a letter, digit, `_` or `(` follow. So `cost 4 * n + 2` is colored, and `cost = 1`, `cost: i64` and `f(cost)` are not.
 - `pure`, `spec`, `kernel`, `pipeline`, `worker`, `coro`: only before `fn`.
-- `slot`, `len`, `min`, `max`, `input`, `output`: only on a line that starts with `region`, and `len(` is the built-in function.
+- `slot`, `len`, `min`, `max`, `input`, `output`: only on a line that starts with `arena`, and `len(` is the built-in function.
 - `result`: only on a line that starts with `ensures`, or that begins inside an `ensures` clause.
 
 A wrong guess gives a wrong color and nothing else. Every known wrong guess goes into the corpus with the color it gets today, so it is visible.
@@ -422,7 +422,7 @@ The messages come in these forms. All but the last two were produced for this pl
 | Compiler error | ``m.rux:3:11: undefined name `xx` `` | error |
 | Compiler warning | ``v.rux:1:5: warning: the declared `cap` is wider than the program needs; ...`` | warning |
 | Proof error, 4 lines | see below | error |
-| Verifier error, line only | `v.rux:4: verify error: RegionIndexOutOfBounds { region r, index: 9, max_len: 8 }` | error |
+| Verifier error, line only | `v.rux:4: verify error: RegionIndexOutOfBounds { arena r, index: 9, max_len: 8 }` | error |
 | Refused module, before its proof errors | `rulc: the module mods/bad_proof.rux is refused by the proof kernel` | heading, not shown alone |
 | Rul error | `ERR line 2: unknown directive 'Foo'` | error |
 | No proof | `rulc: NOT VERIFIED: FILE: REASON` | error at line 1; at the place in REASON when it has one |
@@ -500,7 +500,7 @@ fn get(i: i64) -> i64
 ```
 
 - How: the index keeps, for each `fn`, the tokens from its first modifier to the `{`, and the block of comment lines directly above. Hover prints the source text unchanged.
-- Also for `const` (the expression), `region` (the declaration), `struct` and `enum` (the declaration), and `extern` (the line).
+- Also for `const` (the expression), `arena` (the declaration), `struct` and `enum` (the declaration), and `extern` (the line).
 - Built-in functions: the name and the group. A text that explains each one does not exist in the repository in a form a program can read, so there is none in E3.
 - Reuses: the token rules of `rx::lex`, checked against `rux --tokens`. No compiler mode prints signatures with positions; `--ast` has neither positions nor contracts.
 - Cost: to be measured. The target in the test of E3 is 100 ms.
