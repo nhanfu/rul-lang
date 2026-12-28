@@ -115,16 +115,17 @@ The proof kernel accepts the whole module: every `ensures` holds for every argum
   only up to 24, so the contract could not say what the result is. Consequence example: `pow2(62)` costs 61 rounds.
 - D-ML6. The bodies hold guards for cases that do not occur (`stop`). Reason: the kernel cannot bound 2 to the power k by a number above 2^24, so it needs the fact as a guard.
   Exit code 63 is the code of a broken contract. Consequence example: a wrong change of `pow2` that passes the limit stops the program and gives no wrong number.
-- D-ML7. The inner loop `while k < 1 invariant p == power(k + 1)` never runs. It states a fact in the middle of the body: an invariant is proved at the entry and known after it.
-  `q` is a second copy of `p`. Reason: the search for a certificate of the doubling rule takes a factor 2 only with at most 9 facts in scope, and a factor 1 with at most 13.
-  Other choice: a change of the generator, which was not allowed here.
+- D-ML7. The loops double with `p = p + p` and hold one copy of the power. Until O1 (2026-12-28) a second copy `q` and an inner loop that never ran were needed, because the
+  search for a certificate of the doubling rule took a factor 2 only with at most 9 facts in scope. Consequence example: the invariant of `pow2` is
+  `i < p && p == power(i) && 1 <= i`.
 - D-ML8. Tables use `and`, `or` and `=>`, because `|` ends a cell. Consequence example: `min_only` in the table and `min_only` in Lean look different, and `table.py` translates.
 
 ## Needs of the proof tools, found here
 
-Nothing was changed for them.
+State after item O1 of `chore-plan.md` (2026-12-28). The proof kernel `rux/proof/oblig.rux` is unchanged: every rule is one it had.
 
-1. The generator should take small factors for rule R9 with more than 9 facts. Then the second copy and the inner loop of D-ML7 can go.
+1. DONE. The generator should take small factors for rule R9 with more than 9 facts. `ob_cert9` now asks the simplex of D-P21 when the search over small factors finds nothing,
+   for up to 13 facts; the kernel repeats the sum with the coefficients. Tests: `ok_r9_many`, `bad_r9_many`, `accept/r9_many`, `mutants/r9_many_*` in `rux/tests/proof`.
 2. `power(k)` in an `ensures`, with k a parameter, is an unknown value at the call. So a caller of `pow2(k)` knows `k < result` and not `result == power(k)`. `power(result)`
    passes, so callers of `ilog2` know all four laws.
 3. A disjunction gives a caller no fact. So a caller of `min(a, b)` knows `result <= a` and `result <= b`, and cannot prove `0 <= result` from `0 <= a` and `0 <= b`.
