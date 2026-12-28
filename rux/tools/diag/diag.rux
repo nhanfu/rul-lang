@@ -1,0 +1,412 @@
+# rux/tools/diag/diag.rux: turns what rulc wrote on stderr into one JSON object (learn-from-blood F3).
+#
+# diag FILE STATUS < stderr: STATUS is the exit status of rulc. The object is
+#   {"schema_version":1,"status":"ok"|"error","file":FILE,"diagnostics":[D, ..]}
+# and D is {"severity":"error"|"warning","file":F,"line":L,"column":C,"message":M,"detail":T,"fix":X}.
+# line and column are null when the message has none, detail and fix are null when there is none. A fix is
+#   {"kind":"insert","line":L,"column":C,"text":"mut "}     an edit that a tool can make
+#   {"kind":"hint","text":H}                                  what the proof kernel suggests
+# The text of the messages is that of the compiler. The exit status is STATUS.
+cap STDIO|DIVERGE
+
+region in_: u8 slot 0 min 1048576 max 1048576
+region out: u8 slot 1 min 8388608 max 8388608
+region arg: u8 slot 2 min 4096 max 4096
+# 0 input length, 1 output length, 2 diagnostics written, 3 length of FILE; the open diagnostic: 8 severity
+# (0 none, 1 error, 2 warning), 9,10 file span, 11 line, 12 column, 13,14 message, 15,16 detail, 17,18 help,
+# 19 exit status
+region st: i64 slot 3 len 32
+
+data words {
+  W_HEAD = "{\x22schema_version\x22:1,\x22status\x22:\x22"
+  W_OK = "ok"
+  W_ERROR = "error"
+  W_WARNING = "warning"
+  W_FILE = "\x22,\x22file\x22:"
+  W_DIAGS = ",\x22diagnostics\x22:["
+  W_SEV = "{\x22severity\x22:\x22"
+  W_DFILE = "\x22,\x22file\x22:"
+  W_LINE = ",\x22line\x22:"
+  W_COL = ",\x22column\x22:"
+  W_MSG = ",\x22message\x22:"
+  W_DETAIL = ",\x22detail\x22:"
+  W_FIX = ",\x22fix\x22:"
+  W_INSERT = "{\x22kind\x22:\x22insert\x22,\x22line\x22:"
+  W_TEXT_MUT = ",\x22text\x22:\x22mut \x22}"
+  W_HINT = "{\x22kind\x22:\x22hint\x22,\x22text\x22:"
+  W_NULL = "null"
+  W_END = "]}\x0a"
+  P_WARN = "warning: "
+  P_ERR = "error: "
+  P_ARROW = "  --> "
+  P_BAR = "   | "
+  P_HELP = "   = help: "
+  P_NV = "rulc: NOT VERIFIED: "
+  P_NOTHING = "rulc: nothing is written"
+  P_MUT = "write `mut "
+}
+
+fn at(i: i64) -> i64 {
+  if i >= 0 && i < 1048576 {
+    return i64(in_[i])
+  }
+  return 0
+}
+
+fn put(c: i64) -> i64 {
+  let n = st[1]
+  if n >= 0 && n < 8388608 {
+    out[n] = u8(c & 255)
+    st[1] = n + 1
+  }
+  return 0
+}
+
+fn word(off: i64, len: i64) -> i64 {
+  var i = 0
+  while i < len && i < 64 @bound(64) {
+    put(i64(words["W_HEAD.off" + off + i]))
+    i += 1
+  }
+  return 0
+}
+
+# 1 when the input at p starts with the text [off, off+len) of the data
+fn starts(p: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  var same = 1
+  while i < len && i < 64 @bound(64) {
+    if at(p + i) != i64(words["W_HEAD.off" + off + i]) {
+      same = 0
+    }
+    i += 1
+  }
+  return same
+}
+
+fn number(v: i64) -> i64 {
+  var d = 1000000000000
+  var seen = 0
+  while d > 0 @bound(16) {
+    let q = v / d % 10 & 15
+    if q != 0 || d == 1 || seen == 1 {
+      put(48 + q)
+      seen = 1
+    }
+    d = d / 10
+  }
+  return 0
+}
+
+fn number_or_null(v: i64) -> i64 {
+  if v <= 0 {
+    return word("W_NULL.off", "W_NULL.len")
+  }
+  return number(v)
+}
+
+fn hex(v: i64) -> i64 {
+  if v < 10 {
+    return put(48 + v)
+  }
+  return put(87 + v)
+}
+
+# one byte inside a JSON string
+fn escaped(c: i64) -> i64 {
+  if c == 34 || c == 92 {
+    put(92)
+    return put(c)
+  }
+  if c < 32 {
+    put(92)
+    put(117)
+    put(48)
+    put(48)
+    hex((c >> 4) & 15)
+    return hex(c & 15)
+  }
+  return put(c)
+}
+
+# a JSON string from the input span [from, to)
+fn text(from: i64, to: i64) -> i64 {
+  put(34)
+  var i = from
+  while i < to && i < 1048576 @bound(1000000) {
+    escaped(at(i))
+    i += 1
+  }
+  put(34)
+  return 0
+}
+
+fn file_arg() -> i64 {
+  put(34)
+  var i = 0
+  while i < st[3] && i < 4096 @bound(4096) {
+    escaped(i64(arg[i & 4095]))
+    i += 1
+  }
+  put(34)
+  return 0
+}
+
+# the first position of the byte c in [from, to), else to
+fn find(from: i64, to: i64, c: i64) -> i64 {
+  var i = from
+  var hit = -1
+  while i < to && i < 1048576 @bound(1000000) {
+    if hit < 0 && at(i) == c {
+      hit = i
+    }
+    i += 1
+  }
+  if hit < 0 {
+    return to
+  }
+  return hit
+}
+
+# the digits of [from, to), or -1 when the span is not a number
+fn value(from: i64, to: i64) -> i64 {
+  if from >= to || to - from > 9 {
+    return -1
+  }
+  var v = 0
+  var i = from
+  var ok = 1
+  while i < to && i < 1048576 @bound(10) {
+    let c = at(i)
+    if c < 48 || c > 57 {
+      ok = 0
+    } else {
+      v = v * 10 + (c - 48)
+    }
+    i += 1
+  }
+  if ok == 0 {
+    return -1
+  }
+  return v
+}
+
+# 1 when the warning of the open diagnostic asks for a `mut`
+fn wants_mut() -> i64 {
+  var i = st[13]
+  var hit = 0
+  while i < st[14] && i < 1048576 @bound(4096) {
+    if starts(i, "P_MUT.off", "P_MUT.len") == 1 {
+      hit = 1
+    }
+    i += 1
+  }
+  return hit
+}
+
+# writes the open diagnostic, if there is one
+fn flush() -> i64 {
+  let sev = st[8]
+  if sev == 0 {
+    return 0
+  }
+  if st[2] > 0 {
+    put(44)
+  }
+  st[2] = st[2] + 1
+  word("W_SEV.off", "W_SEV.len")
+  if sev == 1 {
+    word("W_ERROR.off", "W_ERROR.len")
+  } else {
+    word("W_WARNING.off", "W_WARNING.len")
+  }
+  word("W_DFILE.off", "W_DFILE.len")
+  if st[10] > st[9] {
+    text(st[9], st[10])
+  } else {
+    file_arg()
+  }
+  word("W_LINE.off", "W_LINE.len")
+  number_or_null(st[11])
+  word("W_COL.off", "W_COL.len")
+  number_or_null(st[12])
+  word("W_MSG.off", "W_MSG.len")
+  text(st[13], st[14])
+  word("W_DETAIL.off", "W_DETAIL.len")
+  if st[16] > st[15] {
+    text(st[15], st[16])
+  } else {
+    word("W_NULL.off", "W_NULL.len")
+  }
+  word("W_FIX.off", "W_FIX.len")
+  if sev == 2 && st[11] > 0 && st[12] > 0 && wants_mut() == 1 {
+    word("W_INSERT.off", "W_INSERT.len")
+    number(st[11])
+    word("W_COL.off", "W_COL.len")
+    number(st[12])
+    word("W_TEXT_MUT.off", "W_TEXT_MUT.len")
+  } else {
+    if st[18] > st[17] {
+      word("W_HINT.off", "W_HINT.len")
+      text(st[17], st[18])
+      put(125)
+    } else {
+      word("W_NULL.off", "W_NULL.len")
+    }
+  }
+  put(125)
+  st[8] = 0
+  return 0
+}
+
+fn open(sev: i64, from: i64, to: i64) -> i64 {
+  flush()
+  st[8] = sev
+  st[9] = 0
+  st[10] = 0
+  st[11] = 0
+  st[12] = 0
+  st[13] = from
+  st[14] = to
+  st[15] = 0
+  st[16] = 0
+  st[17] = 0
+  st[18] = 0
+  return 0
+}
+
+# FILE:LINE[:COL] at [from, to): sets the place of the open diagnostic; 1 when the span has that form
+fn place(from: i64, to: i64) -> i64 {
+  let a = find(from, to, 58)
+  if a >= to {
+    return 0
+  }
+  let b = find(a + 1, to, 58)
+  let line = value(a + 1, b)
+  if line < 0 {
+    return 0
+  }
+  st[9] = from
+  st[10] = a
+  st[11] = line
+  if b < to {
+    let col = value(b + 1, to)
+    if col > 0 {
+      st[12] = col
+    }
+  }
+  return 1
+}
+
+# a line `FILE:LINE:COL: message` or `FILE:LINE: message`; 1 when it is one
+fn located(from: i64, to: i64) -> i64 {
+  let a = find(from, to, 58)
+  let b = find(a + 1, to, 58)
+  if b >= to || value(a + 1, b) < 0 {
+    return 0
+  }
+  var c = find(b + 1, to, 58)
+  var end = b
+  if c < to && value(b + 1, c) >= 0 {
+    end = c
+  }
+  var msg = end + 1
+  if at(msg) == 32 {
+    msg += 1
+  }
+  var sev = 1
+  if starts(msg, "P_WARN.off", "P_WARN.len") == 1 {
+    sev = 2
+    msg += "P_WARN.len"
+  }
+  open(sev, msg, to)
+  place(from, end)
+  return 1
+}
+
+fn line(from: i64, to: i64) -> i64 {
+  if from >= to {
+    return 0
+  }
+  if starts(from, "P_ERR.off", "P_ERR.len") == 1 {
+    return open(1, from + "P_ERR.len", to)
+  }
+  if starts(from, "P_ARROW.off", "P_ARROW.len") == 1 {
+    if st[8] != 0 {
+      place(from + "P_ARROW.len", to)
+    }
+    return 0
+  }
+  if starts(from, "P_HELP.off", "P_HELP.len") == 1 {
+    st[17] = from + "P_HELP.len"
+    st[18] = to
+    return 0
+  }
+  if starts(from, "P_BAR.off", "P_BAR.len") == 1 {
+    st[15] = from + "P_BAR.len"
+    st[16] = to
+    return 0
+  }
+  if at(from) == 32 || starts(from, "P_NOTHING.off", "P_NOTHING.len") == 1 {
+    return 0
+  }
+  if starts(from, "P_NV.off", "P_NV.len") == 1 {
+    if st[2] == 0 && st[8] != 1 {
+      open(1, from + "P_NV.len", to)
+    }
+    return 0
+  }
+  if located(from, to) == 0 && st[19] != 0 {
+    open(1, from, to)
+  }
+  return 0
+}
+
+entry fn main() -> i64 {
+  let n = sys_argv(0, arg, 0, 4096)
+  st[3] = 0
+  if n > 0 && n <= 4096 {
+    st[3] = n
+  }
+  let m = sys_argv(1, arg, 4000, 8)
+  var status = 0
+  var i = 0
+  while i < m && i < 8 @bound(8) {
+    let c = i64(arg[(4000 + i) & 4095])
+    if c >= 48 && c <= 57 {
+      status = (status * 10 + (c - 48)) & 255
+    }
+    i += 1
+  }
+  st[19] = status
+  var total = 0
+  loop {
+    break if total < 0 || total >= 1048576
+    let got = sys_read(0, in_, total, 1048576 - total)
+    break if got <= 0
+    total += got
+  }
+  word("W_HEAD.off", "W_HEAD.len")
+  if status == 0 {
+    word("W_OK.off", "W_OK.len")
+  } else {
+    word("W_ERROR.off", "W_ERROR.len")
+  }
+  word("W_FILE.off", "W_FILE.len")
+  file_arg()
+  word("W_DIAGS.off", "W_DIAGS.len")
+  var from = 0
+  loop {
+    break if from >= total
+    let to = find(from, total, 10)
+    line(from, to)
+    from = to + 1
+  }
+  flush()
+  word("W_END.off", "W_END.len")
+  let len = st[1]
+  if len > 0 && len <= 8388608 {
+    sys_write(1, out, 0, len)
+  }
+  sys_exit(status)
+}
