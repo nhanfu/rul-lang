@@ -2971,7 +2971,7 @@ pub const Lower = struct {
                         const rv = try self.expr(rhs, .none);
                         v = try self.binaryOp(lhs, bop, cur, rv, .none);
                     } else v = try self.expr(rhs, .none);
-                    if (v.ty != fieldTy(at)) return self.fail(s.data.assign.op_pos, "the type of the element differs from the type of the array field");
+                    if (v.ty != fieldTy(at)) if (self.opts.check) return self.fail(s.data.assign.op_pos, "the type of the element differs from the type of the array field");
                     try self.fieldStore(at, v);
                     return;
                 };
@@ -3535,11 +3535,11 @@ pub const Lower = struct {
         }
         if (f.sub != null) return self.failD(ix.field_pos, "a struct field is read or written one scalar field at a time:", ix.field.?);
         if ((f.arr != null) != (ix.elem != null)) return self.failD(ix.field_pos, "an array field is read or written one element at a time, `f[i]`:", ix.field.?);
-        if (f.arr != null and self.ctr > 0) try self.softD(ix.field_pos, "an element of this array field is not read in a contract:", ix.field.?);
+        if (f.arr != null and self.ctr > 0) return self.failD(ix.field_pos, "an element of this array field is not read in a contract:", ix.field.?);
         if (f.arr != null and std.mem.eql(u8, f.ty, "f64")) {
             const d = self.f.?.decl;
             if (d.pure or d.kind != .plain and d.kind != .entry or d.effects != null or d.effects_none)
-                try self.softD(e.pos, "an f64 array field of a region is used only by ordinary functions without an `effects` clause:", ix.base);
+                return self.failD(e.pos, "an f64 array field of a region is used only by ordinary functions without an `effects` clause:", ix.base);
         }
         const i = try self.expr(ix.idx, .none);
         if (i.ty != .i64) return self.fail(ix.idx.pos, "an index must be i64");
