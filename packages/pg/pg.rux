@@ -1,0 +1,416 @@
+# pg: the PostgreSQL wire protocol, version 3: messages in and out, learn-from-blood L. It opens no socket and
+# holds no capability: the program moves the bytes.
+#
+# Out (to the server):
+#   pg::out_start(81)                  # the message type ('Q'); 0 for the startup message, which has none
+#   pg::out_byte(c), pg::out_i16(v), pg::out_i32(v)     # the body
+#   pg::out_end()                      # writes the length; the size of all messages in the buffer, 0 on overflow
+#   pg::out_len(), pg::out_at(i)       # the bytes to send; pg::out_clear() once they are sent
+#
+# In (from the server):
+#   pg::in_reset()                     # once per connection
+#   t = pg::in_byte(c)                 # 0: more bytes are needed; -1: this is not a message the package takes;
+#                                      # else the type byte of the message that just ended
+#   then, until the next in_byte: pg::body_len(), body_at(i), i16_at(off), i32_at(off), str_len(off), and by type
+#     'R' pg::auth_code()              'Z' pg::ready_status()
+#     'T' pg::columns(), name_off(i), type_oid(i), type_size(i), format_code(i)
+#     'D' pg::cells(), cell_off(i), cell_len(i)   (-1: NULL)
+#     'E', 'N' pg::error_off(77)       # where the text of a field starts ('M' message, 'C' code), -1: not there
+#
+# A body is at most 1048576 bytes and has at most 1664 columns (the limit of the server); a longer or malformed
+# message gives -1, and so does every later byte until in_reset().
+
+const MAXOUT = 65536
+const MAXIN = 1048576
+const MAXCOL = 1664
+
+const ROWDESC = 84
+const DATAROW = 68
+const ERRORRESP = 69
+const NOTICE = 78
+const AUTH = 82
+const READY = 90
+
+region outb: [u8; 65536]
+region inb: [u8; 1048576]
+# 0 bytes in the out buffer, 1 start of the open message's length, 2 overflow; 8 state of the input (0 type,
+# 1 length, 2 body, 3 broken), 9 type, 10 length bytes read, 11 body length, 12 body bytes read,
+# 13 columns, 14 cells
+region st: [i64; 16]
+# 4 words per column: name offset, type oid, type size, format
+region cols: [i64; 6656]
+# 2 words per cell: offset, length
+region cel: [i64; 3328]
+
+export fn out_clear() -> i64 {
+  st[0] = 0
+  st[2] = 0
+  return 0
+}
+
+export fn out_byte(c: i64) -> i64 {
+  let n = st[0]
+  if n < 0 || n >= MAXOUT {
+    st[2] = 1
+    return 0
+  }
+  outb[n] = u8(c & 255)
+  st[0] = n + 1
+  return 0
+}
+
+export fn out_i16(v: i64) -> i64 {
+  out_byte(v >> 8)
+  return out_byte(v)
+}
+
+export fn out_i32(v: i64) -> i64 {
+  out_byte(v >> 24)
+  out_byte(v >> 16)
+  out_byte(v >> 8)
+  return out_byte(v)
+}
+
+export fn out_start(kind: i64) -> i64 {
+  if kind != 0 {
+    out_byte(kind)
+  }
+  st[1] = st[0]
+  return out_i32(0)
+}
+
+export fn out_end() -> i64 {
+  let at = st[1]
+  let n = st[0]
+  if st[2] != 0 || at < 0 || at > MAXOUT - 4 {
+    return 0
+  }
+  let len = n - at
+  outb[at] = u8((len >> 24) & 255)
+  outb[at + 1] = u8((len >> 16) & 255)
+  outb[at + 2] = u8((len >> 8) & 255)
+  outb[at + 3] = u8(len & 255)
+  return n
+}
+
+export fn out_len() -> i64 {
+  if st[2] != 0 {
+    return 0
+  }
+  return st[0]
+}
+
+export fn out_at(i: i64) -> i64 {
+  return i64(outb[i & 65535])
+}
+
+# ---------------------------------------------------------------- the body of a message
+
+export fn body_len() -> i64 {
+  return st[11]
+}
+
+# byte i of the body, 0 outside it
+export fn body_at(i: i64) -> i64 {
+  if i < 0 || i >= st[11] || i >= MAXIN {
+    return 0
+  }
+  return i64(inb[i])
+}
+
+export fn i16_at(off: i64) -> i64 {
+  let v = (body_at(off) << 8) | body_at(off + 1)
+  if v >= 32768 {
+    return v - 65536
+  }
+  return v
+}
+
+export fn i32_at(off: i64) -> i64 {
+  let v = (body_at(off) << 24) | (body_at(off + 1) << 16) | (body_at(off + 2) << 8) | body_at(off + 3)
+  if v >= 2147483648 {
+    return v - 4294967296
+  }
+  return v
+}
+
+# the length of the text at off up to its 0 byte, -1 when the body ends first
+export fn str_len(off: i64) -> i64 {
+  if off < 0 {
+    return -1
+  }
+  var i = off
+  var k = 0
+  var found = -1
+  while k < 32 @bound(32) {
+    if found < 0 && i < st[11] {
+      var j = 0
+      while j < 32768 @bound(32768) {
+        if found < 0 && i < st[11] {
+          if body_at(i) == 0 {
+            found = i - off
+          }
+          i += 1
+        }
+        j += 1
+      }
+    }
+    k += 1
+  }
+  return found
+}
+
+fn read_columns() -> i64 {
+  let len = st[11]
+  let n = i16_at(0)
+  if len < 2 || n < 0 || n > MAXCOL {
+    return 0
+  }
+  var at = 2
+  var i = 0
+  var ok = 1
+  while i < n && i < 1664 @bound(1664) {
+    if ok == 1 {
+      let l = str_len(at)
+      if l < 0 {
+        ok = 0
+      } else {
+        let f = at + l + 1
+        if f + 18 > len {
+          ok = 0
+        } else {
+          let c = (i & 2047) * 4
+          if c < 6653 {
+            cols[c] = at
+            cols[c + 1] = i32_at(f + 6) & 4294967295
+            cols[c + 2] = i16_at(f + 10)
+            cols[c + 3] = i16_at(f + 16)
+          }
+          at = f + 18
+        }
+      }
+    }
+    i += 1
+  }
+  if at != len {
+    ok = 0
+  }
+  st[13] = n
+  return ok
+}
+
+fn read_cells() -> i64 {
+  let len = st[11]
+  let n = i16_at(0)
+  if len < 2 || n < 0 || n > MAXCOL {
+    return 0
+  }
+  var at = 2
+  var i = 0
+  var ok = 1
+  while i < n && i < 1664 @bound(1664) {
+    if ok == 1 {
+      if at + 4 > len {
+        ok = 0
+      } else {
+        let l = i32_at(at)
+        at += 4
+        if l < -1 || l > len - at {
+          ok = 0
+        } else {
+          let c = (i & 2047) * 2
+          if c < 3327 {
+            cel[c] = at
+            cel[c + 1] = l
+          }
+          if l > 0 {
+            at += l
+          }
+        }
+      }
+    }
+    i += 1
+  }
+  if at != len {
+    ok = 0
+  }
+  st[14] = n
+  return ok
+}
+
+# ---------------------------------------------------------------- input
+
+export fn in_reset() -> i64 {
+  st[8] = 0
+  st[11] = 0
+  st[13] = 0
+  st[14] = 0
+  return 0
+}
+
+fn finished() -> i64 {
+  st[8] = 0
+  let t = st[9]
+  var ok = 1
+  if t == ROWDESC {
+    ok = read_columns()
+  }
+  if t == DATAROW {
+    ok = read_cells()
+  }
+  if t == AUTH && st[11] < 4 {
+    ok = 0
+  }
+  if t == READY && st[11] != 1 {
+    ok = 0
+  }
+  if ok == 0 {
+    st[8] = 3
+    return -1
+  }
+  return t
+}
+
+export fn in_byte(c: i64) -> i64 {
+  let mode = st[8]
+  let b = c & 255
+  if mode == 0 {
+    st[8] = 1
+    st[9] = b
+    st[10] = 0
+    st[11] = 0
+    st[12] = 0
+    st[13] = 0
+    st[14] = 0
+    if b == 0 {
+      st[8] = 3
+      return -1
+    }
+    return 0
+  }
+  if mode == 1 {
+    let len = (st[11] << 8) | b
+    st[11] = len
+    st[10] = st[10] + 1
+    if st[10] < 4 {
+      return 0
+    }
+    let body = len - 4
+    if body < 0 || body > MAXIN {
+      st[8] = 3
+      st[11] = 0
+      return -1
+    }
+    st[11] = body
+    st[8] = 2
+    if body == 0 {
+      return finished()
+    }
+    return 0
+  }
+  if mode == 2 {
+    let n = st[12]
+    if n >= 0 && n < MAXIN {
+      inb[n] = u8(b)
+    }
+    st[12] = n + 1
+    if st[12] >= st[11] {
+      return finished()
+    }
+    return 0
+  }
+  return -1
+}
+
+# ---------------------------------------------------------------- by type
+
+export fn auth_code() -> i64 {
+  if st[9] != AUTH {
+    return -1
+  }
+  return i32_at(0)
+}
+
+export fn ready_status() -> i64 {
+  if st[9] != READY {
+    return -1
+  }
+  return body_at(0)
+}
+
+export fn columns() -> i64 {
+  if st[9] != ROWDESC {
+    return 0
+  }
+  return st[13]
+}
+
+fn col_word(i: i64, w: i64) -> i64 {
+  if i < 0 || i >= columns() || i >= MAXCOL {
+    return -1
+  }
+  return cols[(i * 4 + w) & 8191 & 6655]
+}
+
+export fn name_off(i: i64) -> i64 {
+  return col_word(i, 0)
+}
+
+export fn type_oid(i: i64) -> i64 {
+  return col_word(i, 1)
+}
+
+export fn type_size(i: i64) -> i64 {
+  return col_word(i, 2)
+}
+
+export fn format_code(i: i64) -> i64 {
+  return col_word(i, 3)
+}
+
+export fn cells() -> i64 {
+  if st[9] != DATAROW {
+    return 0
+  }
+  return st[14]
+}
+
+export fn cell_off(i: i64) -> i64 {
+  if i < 0 || i >= cells() || i >= MAXCOL {
+    return -1
+  }
+  return cel[(i * 2) & 4095 & 3327]
+}
+
+export fn cell_len(i: i64) -> i64 {
+  if i < 0 || i >= cells() || i >= MAXCOL {
+    return -1
+  }
+  return cel[(i * 2 + 1) & 4095 & 3327]
+}
+
+export fn error_off(code: i64) -> i64 {
+  let t = st[9]
+  if t != ERRORRESP && t != NOTICE {
+    return -1
+  }
+  var at = 0
+  var i = 0
+  var found = -1
+  while i < 64 @bound(64) {
+    if found < 0 && at < st[11] {
+      let k = body_at(at)
+      let l = str_len(at + 1)
+      if k == 0 || l < 0 {
+        at = st[11]
+      } else {
+        if k == code {
+          found = at + 1
+        }
+        at += l + 2
+      }
+    }
+    i += 1
+  }
+  return found
+}
