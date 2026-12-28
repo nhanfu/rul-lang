@@ -2284,6 +2284,8 @@ pub const Lower = struct {
             tbl = t;
         };
         const t = tbl orelse return self.failD(e.pos, "unknown fntable", table);
+        // vfy takes a call through a table with a function that is not earlier than this one as a call round a circle (rec.ft_edges)
+        if (self.f) |cf| for (t.ids) |id| if (self.fns.items[id].id >= cf.id) self.need(Cap.DIVERGE);
         const sigf = self.fns.items[t.ids[0]];
         if (args.len != sigf.params.len) return self.failD(e.pos, "wrong number of arguments for", table);
         const iv = try self.expr(idx, .none);

@@ -175,7 +175,6 @@ Không thể chứng minh tĩnh: OS từ chối bộ nhớ, bị kill, mất đi
 
 Việc còn mở theo bảng, xếp theo ích lợi:
 - 71 của `data`: ghi nghĩa vụ `0 <= i < len(data)`; độ dài là hằng.
-- 76: nghĩa vụ `0 <= i < số hàm của bảng`, và `requires` của từng hàm trong bảng.
 - 77: sự kiện "`recv` vừa trả 1" còn đúng tại `recv_val`. 75 cần mô hình cả chương trình (`packages/verify`), chưa thiết kế.
 
 ## 6. Rủi ro và câu hỏi mở

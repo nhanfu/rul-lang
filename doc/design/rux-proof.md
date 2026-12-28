@@ -2795,3 +2795,9 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   shared library) must stay within 4096 frames and 1048576 units, else the build is refused, with `--dev` too. For a self-recursion the limit is exact: for the function of `c78_frame_units` the largest
   N that builds is the largest N that runs (1959). For a circle of a small and a large function it is not, as each frame counts as the large one. No program of the repository changes.
   With `DIVERGE` nothing is checked here and the run-time check stays. Tests: `rux/tests/crash/c78_*`, `s78_*`.
+- D-P114 (crash-proof plan P4, code 76). `call T[i](args)` had no obligations: the generator refused every program with such a call, also one with a correct guard, so only
+  `--allow-unverified` built it. It was a gap, not a decision. Now (`ob_ccall`, `rux/rx/obc_c.rux`) the index has the two obligations of a region index (kind 1, the length is the number of functions of the
+  table), and since any function of the table may run, the call has what a plain call has for each of them: every `requires`, and the fall of the measure on a circle with `@depth` (D-P110). The
+  cells and the lengths are forgotten as at any call, also when the call stands in a loop. The value is unknown: an `ensures` of the functions gives no fact. No kernel rule is added.
+  A function with `cost` still refuses the call. A circle through a table needs `cap DIVERGE` even with `@depth`, since vfy takes a table with a later function as unbounded; `cap auto` now adds it
+  for that circle too (`ft_edges`, and the oracle). Tests: `rux/tests/crash/c76_*`, `s76_guarded`, `c63_table_requires`, `c71_table_*`, `c70_depth_table`, `s70_depth_table`.

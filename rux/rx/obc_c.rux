@@ -356,3 +356,91 @@ fn launch_reqs(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: ar
   ob_call_reqs(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, f, r_ast[(e << 3) + defs::A_TOK])
   return 0
 }
+
+# ob_ccall(e, mode, emit): `call T[i](args)` (D-P114). With emit = 1: 0 <= i and i < the number of functions of T (trap 76), as for
+# the index of a region, and at every function of T what ob_call writes for a plain call: any of them may run, so the arguments must meet the
+# `requires` of all. The value is unknown: an `ensures` gives no fact, since the functions may differ.
+fn ob_ccall(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, e: i64, mode: i64, emit: i64) -> i64 {
+  let t = r_ast[(e << 3) + defs::A_TOK]
+  let ft = rec::ft_find(r_src, r_globals, r_toks, t)
+  if ft < 0 || r_globals[defs::G_OBMATH] == 1 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_OB_E2.off", "K_OB_E2.len")
+  }
+  let ix = r_ast[(e << 3) + defs::A_B]
+  let idx = ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ix, mode, emit)
+  # the arguments are kept in OB_ARGS, as in ob_call: one of them may hold a call
+  let ab = r_globals[G_OBASP]
+  var na = 0
+  var x = r_ast[(e << 3) + defs::A_A]
+  loop {
+    break if x == 0
+    if 4 <= na {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_OB_E5.off", "K_OB_E5.len")
+    }
+    r_globals[G_OBASP] = ab + 3 * na
+    let v = ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, x, mode, emit)
+    if !(ab + 3 * na + 3 <= OB_ARGS_MAX) {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_OB_E7.off", "K_OB_E7.len")
+    }
+    r_ob[OB_ARGS + ab + 3 * na] = v
+    na = na + 1
+    x = r_ast[(x << 3) + defs::A_NEXT]
+  }
+  r_globals[G_OBASP] = ab
+  let n = r_globals[(ft * 4) + defs::FT_TAB + 2]
+  if emit == 1 {
+    let at = r_ast[(ix << 3) + defs::A_TOK]
+    var nm = 0
+    if r_ast[(ix << 3) + defs::A_KIND] == defs::E_IDENT {
+      nm = at + 0
+    }
+    let up = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n - 1), idx, -1)
+    ob4::ob_setp(r_ob, t, n)
+    ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 1, at, idx, nm)
+    ob4::ob_setp(r_ob, t, n)
+    ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 1, at, up, nm)
+    # the requires are of the state before the call, so all of them come before the forgetting of the cells
+    ob_members(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ft, t, ab, 0)
+  }
+  ob4::ob_cell_clear(r_globals, r_ob)
+  if (r_globals[defs::G_OBLF] & 1) != 0 {
+    ob5::ob_lv_reset(r_globals, r_ob)
+  }
+  if emit == 1 {
+    ob_members(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ft, t, ab, 1)
+  }
+  return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+}
+
+# ob_members(ft, t, ab, after): the obligations of a call of each function of the table ft, with the arguments kept from ab on:
+# the ones before the call (after = 0), or the ranges of the parameters (after = 1), in the order of ob_call
+fn ob_members(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, ft: i64, t: i64, ab: i64, after: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_globals[(ft * 4) + defs::FT_TAB + 2])
+    let f = gen3::ft_member(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, ft, i)
+    if f < 0 {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_OB_E2.off", "K_OB_E2.len")
+    }
+    # emit_fntable and lower_ccall refuse a table of different numbers of parameters, and another number of arguments
+    let na = r_funs[(f << 4) + defs::FN_NPARAM]
+    var j = 0
+    loop {
+      break if j == 4
+      r_ob[defs::OB_TMP + 200 + j] = -1
+      if j < na {
+        r_ob[defs::OB_TMP + 200 + j] = r_ob[OB_ARGS + ab + 3 * j]
+      }
+      j = j + 1
+    }
+    if after == 1 {
+      ob_call_fin(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, f, t)
+    } else {
+      ob_gen_call(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, f, t)
+      ob_call_reqs(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, f, t)
+      dp_call(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, f, t)
+    }
+    i = i + 1
+  }
+  return 0
+}
