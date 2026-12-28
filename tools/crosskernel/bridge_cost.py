@@ -12,7 +12,7 @@ LEVELS = [("||",), ("&&",), ("<", "<=", ">", ">=", "==", "!="), ("|",), ("^",), 
 LEVEL = {sign: level for level, signs in enumerate(LEVELS) for sign in signs}
 ARITHMETIC = LEVEL["|"]
 FREE = re.compile(r"(len|truncate_\w+|%s)\Z" % "|".join(sorted(CONVERSIONS)))
-GHOST = {"math::min": 2, "math::max": 2, "math::ilog2": 1, "math::pow2": 1}
+GHOST = {"imath::min": 2, "imath::max": 2, "imath::ilog2": 1, "imath::pow2": 1}
 HEAD_WORDS = ("requires", "ensures", "cost", "cost_min")
 BOUNDS = ("cost", "cost_min")
 LOOP_WORDS = ("iterations", "invariant")
@@ -20,7 +20,7 @@ STATEMENTS = ("let", "var", "if", "switch", "while", "loop", "break", "continue"
 WORDS = set(HEAD_WORDS + LOOP_WORDS + STATEMENTS) | {
     "else", "for", "match", "lease", "spawn", "join", "defer", "asm", "call", "fn", "struct", "record", "enum", "region", "arena", "const", "use",
     "module", "unsafe", "nowrap", "move", "send", "recv", "yield", "await", "in", "as", "select", "task", "proof", "trap", "assert"}
-UNREAD = re.compile(r"'index'|'call', '(?!math::)")
+UNREAD = re.compile(r"'index'|'call', '(?!imath::)")
 POWER_LIMIT, SAMPLES, FEWEST = 4000, 60, 8
 
 
@@ -476,11 +476,11 @@ SIGNS = {"+": lambda a, b: a + b, "-": lambda a, b: a - b, "*": lambda a, b: a *
 def ghost(name, values):
     if len(values) != GHOST[name]:
         raise Unknown(name)
-    if name in ("math::min", "math::max"):
-        return min(values) if name == "math::min" else max(values)
-    if values[0] < (name == "math::ilog2") or name == "math::pow2" and values[0] > POWER_LIMIT:
+    if name in ("imath::min", "imath::max"):
+        return min(values) if name == "imath::min" else max(values)
+    if values[0] < (name == "imath::ilog2") or name == "imath::pow2" and values[0] > POWER_LIMIT:
         raise Unusable
-    return values[0].bit_length() - 1 if name == "math::ilog2" else 1 << values[0]
+    return values[0].bit_length() - 1 if name == "imath::ilog2" else 1 << values[0]
 
 
 def evaluated(value, find):
@@ -532,7 +532,7 @@ class Point:
             return self.meaning(left, closed) * self.meaning(right, closed)
         if name in file.ghosts:
             kind, forms = file.ghosts[name]
-            return ghost("math::" + kind, [self.written(form, closed) for form in forms])
+            return ghost("imath::" + kind, [self.written(form, closed) for form in forms])
         if name in file.apps:
             function, argument = file.apps[name]
             return self.recurrence(function, self.written(argument, closed))

@@ -8,7 +8,7 @@ A trap (bounds, division by zero, a loop past its bound) is a bug that the compi
 ```rux
 cap STDIO|FS_READ
 
-region path: u8 slot 0 len 8
+arena path: u8 slot 0 len 8
 
 entry fn main() -> i64 {
   path[0] = u8(47)

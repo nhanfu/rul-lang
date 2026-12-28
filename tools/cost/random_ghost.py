@@ -19,10 +19,10 @@ def number(rng, depth):
     if pick < 0.55:
         return "%s %s %s" % (number(rng, 0), rng.choice("+-"), number(rng, 0))
     if pick < 0.8:
-        return "math::%s(%s, %s)" % (rng.choice(["min", "max"]), number(rng, depth - 1), number(rng, depth - 1))
+        return "imath::%s(%s, %s)" % (rng.choice(["min", "max"]), number(rng, depth - 1), number(rng, depth - 1))
     if pick < 0.92:
-        return "math::ilog2(%s)" % number(rng, depth - 1)
-    return "math::pow2(math::ilog2(%s)%s)" % (rng.choice("ab"), rng.choice(["", " + 1"]))
+        return "imath::ilog2(%s)" % number(rng, depth - 1)
+    return "imath::pow2(imath::ilog2(%s)%s)" % (rng.choice("ab"), rng.choice(["", " + 1"]))
 
 
 def clause(rng):
@@ -42,7 +42,7 @@ def power(k):
 
 
 def holds(text, a, b, result):
-    text = text.replace("math::", "").replace("&&", "and").replace("||", "or")
+    text = text.replace("imath::", "").replace("&&", "and").replace("||", "or")
     try:
         return bool(eval(text, {"min": min, "max": max, "ilog2": log2, "pow2": power, "a": a, "b": b, "result": result}))
     except ArithmeticError:
@@ -59,13 +59,13 @@ BODIES = [
 
 def one(seed):
     rng = random.Random(seed)
-    needs = rng.choice(["0 <= a && 0 <= b", "1 <= a && 1 <= b", "a <= b && 0 <= a", "a < b", "1 <= a && a <= math::min(b, 9)", "math::max(a, b) <= 5"])
+    needs = rng.choice(["0 <= a && 0 <= b", "1 <= a && 1 <= b", "a <= b && 0 <= a", "a < b", "1 <= a && a <= imath::min(b, 9)", "imath::max(a, b) <= 5"])
     body, value = rng.choice(BODIES)
     claim = clause(rng)
     if rng.random() < 0.3:
         claim += " || " + clause(rng)
-    if "math::" not in claim:
-        claim += " || math::min(a, b) < math::min(b, a)"
+    if "imath::" not in claim:
+        claim += " || imath::min(a, b) < imath::min(b, a)"
     text = "cap auto\n\nfn f(a: i64, b: i64) -> i64\n  requires 0 - 1000 <= a && a <= 1000\n  requires 0 - 1000 <= b && b <= 1000\n  requires %s\n  ensures %s\n{\n%s}\n\nentry fn main() -> i64 {\n  return 0\n}\n" % (needs, claim, body)
     made = subprocess.run([RUX, "f.rux", "--oblig"], input=text.encode(), capture_output=True)
     if made.returncode != 0:

@@ -12,7 +12,7 @@ trap 'rm -rf "$W"' EXIT
 pass=0; fail=0
 slots() { # slots NAME REGION MAIN DIR...: MAIN is the file that declares REGION, DIR the directories of its modules
   name=$1; reg=$2; main=$3; shift 3
-  size=$(sed -nE "s/^region $reg: i64 .*(max|len) ([0-9]+).*/\\2/p" "$main")
+  size=$(sed -nE "s/^arena $reg: i64 .*(max|len) ([0-9]+).*/\\2/p" "$main")
   [ -n "$size" ] || { echo "FAIL $name: no region $reg in $main"; return 1; }
   find "$main" "$@" -name '*.rux' > "$W/files"
   xargs grep -ohE "\\b$reg(\\[|, )([a-z0-9_]+::)?G_[A-Z0-9_]+" < "$W/files" | sed -E "s/.*[^A-Z0-9_]//" | sort -u > "$W/used"

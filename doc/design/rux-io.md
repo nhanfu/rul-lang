@@ -298,6 +298,8 @@ Not done (the P4 gate is NOT met):
   received (the channel was empty or closed)` to stderr and exits with status 77 (the `rul run --tier0`
   interpreter exits with status 2). `recv` and `try_recv` still return their status: 1 got, 0 closed, -11 empty.
   A spawned worker starts with no received value.
+  Since 2026-12-28 `res_send`, `res_try_send`, `res_recv`, `res_try_recv` and `res_spawn` give the same codes as a
+  `SysResult`, and `res_recv` of a region gives `Err(ENOMEM)` where `recv` traps 74 (`error-handling.md`, section 3.3).
 - L24. A program that receives from a channel (`recv`, `try_recv`, `queue_get`) and has no `send`, `try_send` or
   `queue_put` for it is refused. Not checked for an `export chan` or `import chan`, or in a module compiled alone
   (`--module`). `io_select` is not a receive for this rule.

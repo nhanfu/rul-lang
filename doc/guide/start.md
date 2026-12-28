@@ -6,7 +6,7 @@ A program declares its capabilities, its memory (regions) and `entry fn main`. B
 ```rux
 cap STDIO
 
-region msg: u8 slot 0 len 8
+arena msg: u8 slot 0 len 8
 
 entry fn main() -> i64 {
   msg[0] = u8(72)

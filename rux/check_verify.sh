@@ -57,7 +57,10 @@ entry fn main() -> i64 {
   verify::start(1, $1)
   verify::set(0, 0)
   verify::init()
-  while verify::take() == 1 @bound(1000) {
+  var rounds = 0
+  while rounds < 1000 @bound(1000) {
+    break if verify::take() == 0
+    rounds += 1
     let x = verify::get(0)
     verify::begin()
     verify::set(0, x + 1)
@@ -94,7 +97,10 @@ entry fn main() -> i64 {
   verify::set(1, 0)
   verify::init()
   verify::fair($1)
-  while verify::take() == 1 @bound(100) {
+  var rounds = 0
+  while rounds < 100 @bound(100) {
+    break if verify::take() == 0
+    rounds += 1
     let x = verify::get(0)
     var bits = 0
     if x == 0 {

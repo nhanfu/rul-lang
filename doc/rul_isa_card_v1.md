@@ -212,6 +212,7 @@ All kernel FDs `>= 3` are isolated inside a program-owned 1,024-entry atomic Vir
 - `ChanTrySend` (`0x86`): `ChanTrySend i64x1 a=<chan_slot> b=<$val_i64|src_region_slot>` (`0=ok`, `-11=EAGAIN`, `-32=EPIPE`; non-blocking).
 - `ChanRecv` (`0x87`): `ChanRecv i64x1 a=<chan_slot> b=<0|dst_region_slot>` (`1=got`, `0=closed`; scalar reads value via `ChanRecvVal`; region requires `dst_region_slot` in `Moved` state via `RegionDrop`, transitioning `Moved -> Owned`).
 - `ChanTryRecv` (`0x88`): `ChanTryRecv i64x1 a=<chan_slot> b=<0|dst_region_slot>` (`1=got`, `0=closed`, `-11=EAGAIN`).
+- `ChanRecvRes` (`0x94`), `ChanTryRecvRes` (`0x95`, both post-`v1.0`): `ChanRecvRes i64x1 a=<chan_slot> b=<dst_region_slot>`, only for a region channel: as `ChanRecv` and `ChanTryRecv`, but when the system refuses the memory for the region the result is `-12` (`ENOMEM`) and not trap 74. The item then stays in the channel; the region is `Owned` and empty.
 - `ChanRecvVal` (`0x89`): `ChanRecvVal i64x1 a=0 b=0` — Reads thread-private last received `I64` scalar payload.
 - `ChanClose` (`0x8A`): `ChanClose i64x1 a=<chan_slot> b=0` — Idempotently closes channel and wakes waiters.
 - `ChanBindEventfd` (`0x8C`): `ChanBindEventfd i64x1 a=<chan_slot> b=$evfd` (requires `cap TASK|NET`; binds `SysEventfd` VFD so `ChanSend`/`ChanTrySend`/`ChanClose` wakes `SysEpollWait`; `-1` unbinds).

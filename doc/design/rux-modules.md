@@ -39,7 +39,7 @@ Each decision has its reason, the other choice, and one consequence example.
   the program; it is an error. A region of the program may now be called `p` although the library has parameters `p`; with pasted text this was refused.
 - D-N6. An item of a file hides a built-in of the same name in that file only. Reason: `ring::len` and `table::drop` are natural names. Consequence example: in
   `ring_buffer.rux`, `len(p)` is the function of the module, and the length of a region cannot be read there with `len`.
-  `SysResult` and the calls `res_open_at`, `res_read`, .., `res_eventfd` are an exception: no file can declare them (`error-handling.md`, section 2.4).
+  `SysResult` and the calls `res_open_at`, `res_read`, .., `res_eventfd`, `res_send`, .., `res_spawn`, `res_argv` are an exception: no file can declare them (`error-handling.md`, section 2.4).
 - D-N7. A module exports `const`, `enum`, `struct`, `trait` (with its operations) and `fn`. A region is private. An `impl` has no name; it holds for the
   whole program when its module is loaded. Reason: with private regions, only the functions of a module can break its data; an impl belongs to a type and
   not to a file. Consequence example: `store::store_mem[0]` is refused, `store::room(5)` works; `use zig.ord_asc` and `use zig.ord_desc` together are

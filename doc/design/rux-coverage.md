@@ -103,6 +103,8 @@ Checked by `rux/check_rux_coverage.sh`: every opcode of `rux/asm/opcodes.txt` ha
 | ChanRecv | `recv(ch)` | chan_region |
 | ChanTryRecv | `try_recv(ch)` | chan_try |
 | ChanRecvVal | `recv_val(ch)` | chan_try |
+| ChanRecvRes | `res_recv(ch, region)` | res_chan_region |
+| ChanTryRecvRes | `res_try_recv(ch, region)` | res_chan_region |
 | ChanClose | `close(ch)` | chan_try |
 | SysEventfd | `sys_eventfd(init, flags)` | chan_eventfd |
 | ChanBindEventfd | `bind_eventfd(ch, fd)` | chan_eventfd |

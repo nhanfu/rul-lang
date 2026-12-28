@@ -137,9 +137,9 @@ State after item O1 of `chore-plan.md` (2026-12-28). The proof kernel `rux/proof
    still gives no fact. In the list of assumptions that the kernel prints, the rows of a case stand as `assume ens` lines without the word "case".
    Tests: `ok_ens_or`, `bad_ens_or`, `bad_ens_or_scope`, `bad_ens_or_old`; the generator mutants `op-orcase` (one case left out) and `op-orscope` (scope not checked) in
    `rux/check_proof.sh`; `rux/math/tests/laws.rux`.
-4. PARTLY, the rest is open. The laws with `no` in the column Contract speak about a second number or a second call. Measured on 2026-12-28:
+4. PARTLY (the names are separate now), the rest is open. The laws with `no` in the column Contract speak about a second number or a second call. Measured on 2026-12-28:
 
-   | Laws | A program that calls the library | A program without the library that names `math::min`, `math::ilog2`, `math::pow2` in its contracts |
+   | Laws | A program that calls the library | A program without the library that names `imath::min`, `imath::ilog2`, `imath::pow2` in its contracts |
    |---|---|---|
    | `min_greatest`, `min_only` (with `r <= a`, `r <= b`, `a <= r`), `max_least`, `max_from_min` | proved from the ensures (need 3), `rux/math/tests/laws.rux` | `min_greatest` tried: proved |
    | `pow2_succ` | proved for k <= 20 with a guard (need 2), `laws.rux` | not tried |
@@ -147,14 +147,13 @@ State after item O1 of `chore-plan.md` (2026-12-28). The proof kernel `rux/proof
    | `pow2_mono`, `ilog2_le`, `ilog2_mono`, `ilog2_pow2` | not provable | refused: the generator finds no certificate |
    | `pow2_fits`, `ilog2_half`, `ilog2_only`, `max_only` | not tried | not tried |
 
-   The hidden functions (B.1 of `crosskernel-and-cost.md`) have the names of this library, so a program with `use math.math` cannot name them: "a contract or a pure fn may call only a
-   pure fn, not `math::min`". A choice of the owner is needed before the library can say `ensures result == math::min(a, b)`:
-
-   - (a) the module gets another name, for example `imath`. Tried on a copy outside the repository: the kernel accepts `result == math::min(a, b)`, `result == math::max(a, b)` and
-     `result == math::pow2(k)` in the library, and callers can use them. `result == math::ilog2(n)` was refused. Recommended;
-   - (b) in a contract `math::min` means the hidden function even when a program function has this name. This changes a rule of B.1, and a function with this name and another
-     meaning would then be misread;
-   - (c) nothing changes.
+   The hidden functions of the proofs (B.1 of `crosskernel-and-cost.md`) had the names of this library, so a program with `use math.math` could not name them in a contract. DONE on
+   2026-12-28 (option (a) of the three that stood here: the two sides get different names): the hidden side is `imath::min`, `imath::max`, `imath::ilog2`, `imath::pow2` in
+   `requires`, `ensures`, `invariant`, `cost` and `iterations`; this library keeps `math::`, so no program that calls it changes. A contract that used the hidden names must be
+   rewritten with `imath::`; the old name gives "a contract or a pure fn may call only a pure fn, not `math::min`". Nothing in the certificate, the kernel or Lean changed. Measured
+   with `rux/math/tests/contract.rux`: a function that returns `math::min(a, b)` or `math::max(a, b)` proves `ensures result == imath::min(a, b)` or `imath::max(a, b)`. Not proved:
+   a nested term such as `result <= imath::min(imath::max(x, 0), n)`; the library's own contracts do not name the hidden functions, because the tables of this file and the Lean
+   statements are compared with them word for word.
 
    The laws about growth need a new producer in the generator (an induction over k), or new laws of the kernel (B.2.2), which is a change of the trusted part.
 
@@ -166,6 +165,6 @@ State after item O1 of `chore-plan.md` (2026-12-28). The proof kernel `rux/proof
 |---|---|
 | table | names, parameters, `requires`, `ensures`, `spec fn power` and all Lean statements are those of the tables, with nothing more and nothing less |
 | lean | the build, each theorem against the statement written from the table, no open proof, only the axioms `propext`, `Classical.choice` and `Quot.sound` |
-| tests | 5 programs with results compared to Python; 4 programs refused, and exit code 63 without the kernel; 34 wrong bodies or contracts refused by the kernel (`mutants.txt`); 16 changes of the table, the library or the Lean file noticed by the part table (`drift.txt`) |
+| tests | 6 programs with results compared to Python; 4 programs refused, and exit code 63 without the kernel; 34 wrong bodies or contracts refused by the kernel (`mutants.txt`); 16 changes of the table, the library or the Lean file noticed by the part table (`drift.txt`) |
 
 Seen red: before the library existed (all parts), and with `min(a, b) < a` in the row `min_le_left` (all parts).

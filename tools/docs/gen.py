@@ -88,15 +88,15 @@ def guide(root):
     for name in CARDS:
         lines.append("K_GN_%s = %s" % (name, literal(name)))
         lines.append("K_GT_%s = %s" % (name, literal((root / "doc" / "guide" / (name + ".md")).read_text())))
-    signature = ("r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, r_cmd: region u8, "
-                 "r_file: region u8, r_path: region u8, r_drvdir: region u8, r_scratch: region u8, r_wbytes: region u8, "
-                 "r_digits: region u8, r_benchstr: region u8")
+    signature = ("r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, "
+                 "r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, "
+                 "r_digits: arena u8, r_benchstr: arena u8")
     done = "out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, %d)"
     lines += [
         "}",
         "",
         "# card(i): print the card that argument i names; 0 when there is none",
-        "fn card(r_args: region u8, r_out: region u8, r_globals: region i64, r_argtab: region i64, i: i64) -> i64 {",
+        "fn card(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, i: i64) -> i64 {",
     ]
     for name in CARDS:
         lines += [

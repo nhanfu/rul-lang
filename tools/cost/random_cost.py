@@ -35,7 +35,7 @@ def times(count, value):
 def larger(left, right):
     if isinstance(left, int) and isinstance(right, int):
         return max(left, right)
-    return "math::max(%s, %s)" % (left, right)
+    return "imath::max(%s, %s)" % (left, right)
 
 
 class Maker:

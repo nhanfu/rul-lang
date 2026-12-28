@@ -413,11 +413,11 @@ def quotient(left, right):
 
 
 def ghost(name, given):
-    if name == "math::min":
+    if name == "imath::min":
         return min(given)
-    if name == "math::max":
+    if name == "imath::max":
         return max(given)
-    if name == "math::ilog2":
+    if name == "imath::ilog2":
         if given[0] < 1:
             raise Meaningless(name)
         return given[0].bit_length() - 1
@@ -510,7 +510,7 @@ class Machine:
             return int(values[0])
         routine = self.program.routines.get(name)
         if routine is None:
-            if self.exact and name in ("math::min", "math::max", "math::ilog2", "math::pow2"):
+            if self.exact and name in ("imath::min", "imath::max", "imath::ilog2", "imath::pow2"):
                 return ghost(name, values)
             raise Unsupported("a call to " + name)
         if not self.exact and not self.met(routine, values):

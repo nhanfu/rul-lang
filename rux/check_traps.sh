@@ -1,7 +1,8 @@
 #!/bin/sh
 # rux/check_traps.sh: a trap says on stderr which one it is, `trap NN: ...`, on every target (crash-proof-plan.md P3).
 #   runtime   traps inside the runtime routines of rux/rt/sys.S (71, 75), in main and in a worker
-#   memory    the system refuses the memory of the start: `ulimit -v` too small for the stack, the first or the second region
+#   memory    the system refuses the memory of the start: `ulimit -v` too small for the stack, the first or the second region;
+#             and of a receive: `res_recv` gives Err(ENOMEM)
 #   shared    a worker of a library that traps ends the process with the line; a trap in an export stays a status, silent
 #   windows   the PE images of the Windows backend, run by tests/traps/peload.c (not Windows; check_windows.sh is for that)
 #   aarch64   the ELF images of the AArch64 backend, run by tests/traps/a64emu.py (not an AArch64 machine)
@@ -34,6 +35,14 @@ if "$B/rulc" "$D/t74_memory.rux" "$W/exe" 2> "$W/e"; then
     if [ $got = 74 ] && [ "$(cat "$W/e")" = "$(line 74)" ]; then ok; else bad "t74_memory, $v KiB: exit $got: $(head -n 1 "$W/e")"; fi
   done
 else bad "t74_memory: not built: $(head -n 1 "$W/e")"; fi
+# a receive of a region that needs 8 MiB more: Err(ENOMEM), and the item is still in the channel (19); without a limit 31
+if "$B/rulc" "$D/enomem_recv.rux" "$W/exe" 2> "$W/e"; then
+  for v in unlimited 92000 96000; do
+    want=19; [ $v = unlimited ] && want=31
+    (ulimit -v $v; exec "$W/exe") 2> "$W/e"; got=$?
+    if [ $got = $want ] && [ ! -s "$W/e" ]; then ok; else bad "enomem_recv, $v KiB: exit $got: $(head -n 1 "$W/e")"; fi
+  done
+else bad "enomem_recv: not built: $(head -n 1 "$W/e")"; fi
 
 if cc -O0 -o "$W/harness" "$S/tests/shared/harness.c" -ldl && "$B/rulc" --shared --allow-unverified "$S/tests/shared/task_join.rux" "$W/t.so" 2> /dev/null; then
   printf 'rul_direct 9\n' | timeout 10 "$W/harness" "$W/t.so" > "$W/o" 2> "$W/e"; got=$?

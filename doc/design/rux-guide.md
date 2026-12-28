@@ -45,8 +45,8 @@ the name of a node: each is an error that says what to write instead.
 
 ## An error that must be handled
 
-`res_open_at` takes the arguments of `sys_open_at` and gives a `SysResult`. It has to be matched once, and the `Err` arm has to exit or
-return the error:
+`res_open_at` takes the arguments of `sys_open_at` and gives a `SysResult`. It has to be matched once, and the `Err` arm has to exit,
+return the error or read it:
 
 ```
 let r = res_open_at(AT_FDCWD, path, 0, n, O_RDONLY, 0)
@@ -57,7 +57,7 @@ switch r {
 ```
 
 A function gives a `SysResult` with `fn f() -> SysResult` and `return SysResult.Ok(n)`, `return SysResult.Err(e)` or `return r`. The rules are
-in `error-handling.md`, section 2.3. The other file and network calls have a `res_` form too. `sys_open_at` stays for code that goes on after an error.
+in `error-handling.md`, section 2.3. The other file, network, channel and task calls have a `res_` form too.
 
 ## Build and check
 

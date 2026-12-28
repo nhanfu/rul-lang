@@ -27,7 +27,7 @@ Today an editor shows both languages as plain text, and errors are read in a ter
 | 2 | Errors of `rulc` under the right word when a file is saved, with the `help` line of the proof kernel | E2 |
 | 3 | The signature and the contract of a function when the pointer is on its name | E3 |
 | 4 | Jump to the definition, also into a module named by `use` | E4 |
-| 5 | Completion of names, fields and `math::` functions | E5 |
+| 5 | Completion of names, fields and `imath::` functions | E5 |
 | 6 | Colors in Neovim, Helix and Zed, and the same language server there | E6 |
 | 7 | A formatter, only if the user asks for one | E7 |
 
@@ -190,7 +190,7 @@ Built-in functions, by the constants that hold their names:
 | Channels, tasks, asynchronous work | `send` `recv` `try_send` `try_recv` `recv_val` `close` `bind_eventfd` `spawn` `join` `task_self` `cpu_count`, `io_*`, `group_*`, `queue_*`, `coro_resume` | `K_S188` to `K_S194`, `K_S211` to `K_S214`, `K_S580` to `K_S649` |
 | Columns | `col` `store_col` `sum` `max_of` `min_of` `select` `slice` `gather` `compact` `ring_enqueue` `assert_finite` | `K_S370` to `K_S380` |
 | Layout | `size_of` `byte_at` | `K_GN_SZOF`, `K_GN_BYAT` |
-| Contract only | `math::min` `math::max` `math::ilog2` `math::pow2` | `K_GH_MIN` to `K_GH_POW` (1708 to 1711) |
+| Contract only | `imath::min` `imath::max` `imath::ilog2` `imath::pow2` | `K_GH_MIN` to `K_GH_POW` (1708 to 1711) |
 | Named numbers | `O_RDONLY`, `CLOCK_MONOTONIC`, `STDERR` and others | first words of the table `K_S515` (1659) |
 
 An item of a file hides a built-in with the same name in that file (`doc/design/rux-modules.md`, D-N6). A grammar cannot see this; the language server can.
@@ -338,7 +338,7 @@ Scopes are the standard TextMate names, so existing color themes work. The suffi
 | Types | `storage.type.primitive` |
 | Capability names | `constant.language.capability` |
 | Named numbers such as `O_RDONLY` | `support.constant` |
-| Built-in functions, `math::*` | `support.function.builtin` |
+| Built-in functions, `imath::*` | `support.function.builtin` |
 | Name after `fn` | `entity.name.function` |
 | Name after `struct`, `enum`, `trait` | `entity.name.type` |
 | Path after `use` | `entity.name.namespace` |
@@ -535,8 +535,8 @@ Input: file, position and the text before it. Trigger characters: `.` and `:`. O
 | Text before the cursor | List |
 |---|---|
 | `q::` | the exported items of the module with qualifier `q`; the items of the file that start with `q::` |
-| `math::` in `requires`, `ensures`, `invariant`, `cost`, `iterations` | `min`, `max`, `ilog2`, `pow2` with their parameters |
-| `math::` in a body | only the items of a module with this qualifier, because a body cannot call the four ghost functions (`doc/design/cost-clauses.md`, section 1) |
+| `imath::` in `requires`, `ensures`, `invariant`, `cost`, `iterations` | `min`, `max`, `ilog2`, `pow2` with their parameters |
+| `imath::` in a body | only the items of a module with this qualifier, because a body cannot call the four ghost functions (`doc/design/cost-clauses.md`, section 1) |
 | `r[i].`, or `x.` with a known struct | the fields of the struct |
 | `NAME.` with an enum | its members |
 | `use D.` | the files `D/*.rux` of the search directories |
@@ -675,8 +675,8 @@ Cases of `diagnostics`:
 |---|---|
 | Entry condition | E4 |
 | Deliverable | the lists of 4.7 |
-| Red test first | `check_editor.sh completion`: `math::` in an `ensures` must offer exactly `ilog2`, `max`, `min`, `pow2`; the list is empty |
-| Acceptance | one row for each line of the table in 4.7, with names that must be there and names that must not, among them `math::` in a body and a private region after `q::`. The median answer on `rux/rux.rux` is under 100 ms |
+| Red test first | `check_editor.sh completion`: `imath::` in an `ensures` must offer exactly `ilog2`, `max`, `min`, `pow2`; the list is empty |
+| Acceptance | one row for each line of the table in 4.7, with names that must be there and names that must not, among them `imath::` in a body and a private region after `q::`. The median answer on `rux/rux.rux` is under 100 ms |
 | Gate | G, and the earlier parts |
 
 ### 6.8 E6: tree-sitter for Neovim, Helix and Zed
