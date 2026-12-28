@@ -6,7 +6,7 @@
 #       (rux/gpu/wgsl_check.py; needs the Python package wgpu and a Vulkan, Metal or D3D12 adapter, lavapipe is one).
 #       Without them G3 is SKIPPED, unless --need-wgsl is given.
 #   G4  every program of G2, built with `--gpu=wgpu`, has the same exit status and output on the adapter as on the
-#       simulator (an f32 within 4 ulp). The host library is built from rux/gpu/host against wgpu-native, taken from
+#       simulator (an f32 within 4 ulp; on a `sum` or `dot` line within 64 ulp, since a driver may reorder a sum). The host library is built from rux/gpu/host against wgpu-native, taken from
 #       $WGPU_NATIVE_DIR or else from the Python package wgpu. Without them G4 is SKIPPED, unless --need-host is given.
 S=$(cd "$(dirname "$0")" && pwd)
 B=$S/build
@@ -40,7 +40,7 @@ wgsl=0
 skipped=0
 onhost=0
 hostskipped=0
-# same FILE FILE: the same words, a number within 1 plus 4 ulp of an f32
+# same FILE FILE: the same words, a number within 1 plus 4 ulp of an f32 (64 ulp on a `sum` or `dot` line)
 same() {
   awk '
     NR == FNR { line[FNR] = $0; n = FNR; next }
@@ -53,7 +53,7 @@ same() {
         if ($i !~ /^-?[0-9]+$/ || a[i] !~ /^-?[0-9]+$/) { bad = 1; exit }
         d = $i - a[i]; if (d < 0) d = -d
         v = a[i]; if (v < 0) v = -v
-        if (d > 1 + v / 2097152) { bad = 1; exit }
+        if (d > 1 + v / (($1 == "sum" || $1 == "dot") ? 131072 : 2097152)) { bad = 1; exit }
       }
     }
     END { exit (bad || m != n) }
@@ -73,7 +73,9 @@ for f in "$S"/tests/gpu/*.rux; do
         pass=$((pass + 1))
       fi ;;
     *)
-      if ! "$B/rulc" "--wgsl=$W/$n.wgsl" "$f" "$W/$n" > "$W/$n.log" 2>&1; then
+      wg=
+      grep -q '^gpu kernel' "$f" && wg=--wgsl=$W/$n.wgsl
+      if ! "$B/rulc" ${wg:+"$wg"} "$f" "$W/$n" > "$W/$n.log" 2>&1; then
         bad "$n" "does not compile: $(head -n 3 "$W/$n.log")"
         continue
       fi

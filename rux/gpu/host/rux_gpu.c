@@ -59,6 +59,8 @@ typedef struct {
     Kernel kernels[MAX_KERNELS];
     int nkernels;
     uint32_t args[MAX_ARGS];
+    WGPUComputePipeline sum; /* made at the first rux_gpu_sum */
+    float total;             /* its last result */
 } Ctx;
 
 static Ctx contexts[MAX_CTX];
@@ -131,6 +133,8 @@ static void release(Ctx *c) {
     for (int i = 0; i < c->nkernels; i++)
         if (c->kernels[i].pipeline)
             wgpuComputePipelineRelease(c->kernels[i].pipeline);
+    if (c->sum)
+        wgpuComputePipelineRelease(c->sum);
     if (c->queue)
         wgpuQueueRelease(c->queue);
     if (c->device)
@@ -384,21 +388,17 @@ int64_t rux_gpu_write(int64_t slot, int64_t n) {
     return cur->broken ? -EIO : 0;
 }
 
-/* the first n elements of the buffer -> the stage */
-int64_t rux_gpu_read(int64_t slot, int64_t n) {
-    Region *r = by_slot(slot);
-    if (!r || !cur->built || n < 0 || (uint64_t)n > r->max)
-        return -EINVAL;
-    if (!n)
-        return cur->broken ? -EIO : 0;
+/* copy `size` bytes of `from` into dst: the copy goes at the end of `enc`, which is submitted and released here */
+static int64_t fetch(WGPUCommandEncoder enc, WGPUBuffer from, uint64_t size, void *dst) {
     WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
     bd.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst;
-    bd.size = (uint64_t)n * 4;
+    bd.size = size;
     WGPUBuffer back = wgpuDeviceCreateBuffer(cur->device, &bd);
-    if (!back)
+    if (!back) {
+        wgpuCommandEncoderRelease(enc);
         return -ENOMEM;
-    WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(cur->device, NULL);
-    wgpuCommandEncoderCopyBufferToBuffer(enc, r->buf, 0, back, 0, (uint64_t)n * 4);
+    }
+    wgpuCommandEncoderCopyBufferToBuffer(enc, from, 0, back, 0, size);
     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, NULL);
     wgpuQueueSubmit(cur->queue, 1, &cmd);
     wgpuCommandBufferRelease(cmd);
@@ -409,20 +409,142 @@ int64_t rux_gpu_read(int64_t slot, int64_t n) {
     mi.mode = WGPUCallbackMode_AllowProcessEvents;
     mi.callback = on_map;
     mi.userdata1 = &wait;
-    wgpuBufferMapAsync(back, WGPUMapMode_Read, 0, (size_t)n * 4, mi);
+    wgpuBufferMapAsync(back, WGPUMapMode_Read, 0, (size_t)size, mi);
     while (!wait.done)
         wgpuDevicePoll(cur->device, 1, NULL);
     int64_t result = -EIO;
     if (wait.result) {
-        const void *data = wgpuBufferGetConstMappedRange(back, 0, (size_t)n * 4);
+        const void *data = wgpuBufferGetConstMappedRange(back, 0, (size_t)size);
         if (data) {
-            memcpy(r->stage, data, (size_t)n * 4);
+            memcpy(dst, data, (size_t)size);
             result = cur->broken ? -EIO : 0;
         }
         wgpuBufferUnmap(back);
     }
     wgpuBufferRelease(back);
     return result;
+}
+
+/* the first n elements of the buffer -> the stage */
+int64_t rux_gpu_read(int64_t slot, int64_t n) {
+    Region *r = by_slot(slot);
+    if (!r || !cur->built || n < 0 || (uint64_t)n > r->max)
+        return -EINVAL;
+    if (!n)
+        return cur->broken ? -EIO : 0;
+    return fetch(wgpuDeviceCreateCommandEncoder(cur->device, NULL), r->buf, (uint64_t)n * 4, r->stage);
+}
+
+/* ---------------------------------------------------------------- the sum */
+
+/* One pass: dst[i] is the sum of src[64 i .. 64 i + 63], added in that order from 0. Passes repeat until one value is
+ * left. The CPU simulator (rux/rx/gpu.rux) adds in the same order. */
+#define SUM_BLOCK 64
+#define SUM_PASSES 8 /* 64^8 elements, more than a buffer holds */
+
+static const char SUM_WGSL[] =
+    "@group(0) @binding(0) var<storage, read> src: array<f32>;\n"
+    "@group(0) @binding(1) var<storage, read_write> dst: array<f32>;\n"
+    "@group(0) @binding(2) var<uniform> count: vec4<u32>;\n"
+    "@compute @workgroup_size(64)\n"
+    "fn sum(@builtin(global_invocation_id) id: vec3<u32>) {\n"
+    "  let first = id.x * 64u;\n"
+    "  if (first >= count.x) { return; }\n"
+    "  let last = min(first + 64u, count.x);\n"
+    "  var s = 0.0;\n"
+    "  for (var k = first; k < last; k++) { s = s + src[k]; }\n"
+    "  dst[id.x] = s;\n"
+    "}\n";
+
+static int64_t sum_pipeline(void) {
+    if (cur->sum)
+        return 0;
+    WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
+    wgsl.code = sv(SUM_WGSL);
+    WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    md.nextInChain = &wgsl.chain;
+    WGPUShaderModule module = wgpuDeviceCreateShaderModule(cur->device, &md);
+    if (!module || cur->broken)
+        return -EIO;
+    WGPUComputePipelineDescriptor pd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    pd.compute.module = module;
+    pd.compute.entryPoint = sv("sum");
+    cur->sum = wgpuDeviceCreateComputePipeline(cur->device, &pd);
+    wgpuShaderModuleRelease(module);
+    return !cur->sum || cur->broken ? -EIO : 0;
+}
+
+/* the sum of the first n elements of the buffer; rux_gpu_total gives it */
+int64_t rux_gpu_sum(int64_t slot, int64_t n) {
+    Region *r = by_slot(slot);
+    if (!r || !cur->built || n < 0 || (uint64_t)n > r->max)
+        return -EINVAL;
+    cur->total = 0;
+    if (cur->broken)
+        return -EIO;
+    if (!n)
+        return 0;
+    int64_t err = sum_pipeline();
+    if (err)
+        return err;
+
+    WGPUBuffer temps[SUM_PASSES], counts[SUM_PASSES];
+    WGPUBindGroup groups[SUM_PASSES];
+    int passes = 0;
+    WGPUBindGroupLayout layout = wgpuComputePipelineGetBindGroupLayout(cur->sum, 0);
+    WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(cur->device, NULL);
+    WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, NULL);
+    wgpuComputePassEncoderSetPipeline(pass, cur->sum);
+    WGPUBuffer from = r->buf;
+    uint64_t have = (uint64_t)n;
+    do {
+        uint64_t next = (have + SUM_BLOCK - 1) / SUM_BLOCK;
+        WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
+        bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc;
+        bd.size = next * 4;
+        temps[passes] = wgpuDeviceCreateBuffer(cur->device, &bd);
+        bd.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
+        bd.size = 16;
+        counts[passes] = wgpuDeviceCreateBuffer(cur->device, &bd);
+        uint32_t block[4] = {(uint32_t)have, 0, 0, 0};
+        wgpuQueueWriteBuffer(cur->queue, counts[passes], 0, block, sizeof block);
+
+        WGPUBindGroupEntry e[3];
+        WGPUBuffer bound[3] = {from, temps[passes], counts[passes]};
+        uint64_t sizes[3] = {have * 4, next * 4, 16};
+        for (int i = 0; i < 3; i++) {
+            WGPUBindGroupEntry one = WGPU_BIND_GROUP_ENTRY_INIT;
+            one.binding = (uint32_t)i;
+            one.buffer = bound[i];
+            one.size = sizes[i];
+            e[i] = one;
+        }
+        WGPUBindGroupDescriptor gd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        gd.layout = layout;
+        gd.entryCount = 3;
+        gd.entries = e;
+        groups[passes] = wgpuDeviceCreateBindGroup(cur->device, &gd);
+        wgpuComputePassEncoderSetBindGroup(pass, 0, groups[passes], 0, NULL);
+        wgpuComputePassEncoderDispatchWorkgroups(pass, (uint32_t)((next + SUM_BLOCK - 1) / SUM_BLOCK), 1, 1);
+
+        from = temps[passes];
+        have = next;
+        passes++;
+    } while (have > 1 && passes < SUM_PASSES);
+    wgpuComputePassEncoderEnd(pass);
+    wgpuComputePassEncoderRelease(pass);
+    err = fetch(enc, from, 4, &cur->total);
+    for (int i = 0; i < passes; i++) {
+        wgpuBindGroupRelease(groups[i]);
+        wgpuBufferRelease(temps[i]);
+        wgpuBufferRelease(counts[i]);
+    }
+    wgpuBindGroupLayoutRelease(layout);
+    return err;
+}
+
+double rux_gpu_total(void) {
+    return cur ? cur->total : 0;
 }
 
 /* ---------------------------------------------------------------- run */

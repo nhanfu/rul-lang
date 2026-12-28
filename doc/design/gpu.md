@@ -1,6 +1,6 @@
 # Kế hoạch: tính toán trên GPU cho Rux
 
-Trạng thái: IN PROGRESS (2026-12-28). Mục N8 của `doc/design/master-plan.md`; master plan chỉ trỏ tới tài liệu này. Phần đầu (cú pháp, bộ giả lập, sinh WGSL) đã làm trên nhánh `claude/gpu-wgsl`: xem `gpu-rux.md`. Viết trên `develop` tại `2b9af35`, dùng tên `arena` của N7 (`arena-arrow-lanes.md`).
+Trạng thái: IN PROGRESS (2026-12-28). Mục N8 của `doc/design/master-plan.md`; master plan chỉ trỏ tới tài liệu này. Phần đầu (cú pháp, bộ giả lập, sinh WGSL, host wgpu-native qua cầu nối C, `gpu_sum`) đã làm trên nhánh `claude/gpu-wgsl`: xem `gpu-rux.md`. Viết trên `develop` tại `2b9af35`, dùng tên `arena` của N7 (`arena-arrow-lanes.md`).
 
 Nguồn: `learn-from-blood.md` mục G (G0 đến G3), thẻ ISA (`doc/rul_isa_card_v1.md`: gợi ý lịch `pol=gpu` (`GpuDispatch`) và bit `CAP_GPU_DISPATCH` đã để dành, chưa backend nào dùng).
 
