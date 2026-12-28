@@ -39,6 +39,58 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | N7. One memory concept `arena`, `ArrowIPC`, vector lanes | `arena-arrow-lanes.md` | PLANNED; decided by the owner | rename (R1 to R4) first after the merges; D-R, D-V, D-AW |
 | N8. GPU, TPU and other accelerators, number types, matrix opcodes | `gpu.md` | PLANNED | after N7 V1 and N5 Q9a; D-G1 to D-G12 |
 
+## Milestones
+
+No calendar dates: each milestone comes after the one before it, and the line under it says what it unlocks.
+
+```mermaid
+flowchart LR
+  classDef ms fill:#dbeafe,stroke:#1d4ed8,color:#111
+  M0(["M0 Review and merges<br/>this plan, Zig oracle port"]):::ms
+  M1(["M1 One name: arena<br/>N7 rename"]):::ms
+  M2(["M2 Compiler measured and proved, try<br/>N3 A, B; N5"]):::ms
+  M3(["M3 Site and rux-anything v0<br/>N1; N2 B1"]):::ms
+  M4(["M4 Fast code<br/>register allocation, lanes i64 i32 f32, buffer parameters"]):::ms
+  M5(["M5 First GPU results, ArrowIPC<br/>N8 G0 to G2; N7 A"]):::ms
+  M6(["M6 Speed shown on real code<br/>zlib, sqlite, libraries; Linux CRC"]):::ms
+  M7(["M7 Every accelerator<br/>SPIR-V, PTX, MSL, TPU; matrix opcodes"]):::ms
+  M0 --> M1 --> M2 --> M3 --> M4 --> M5 --> M6 --> M7
+```
+
+## Activity (big items only)
+
+Lanes under a fork run at the same time; a join waits for all of them. The detailed diagram, with the queues and agent counts, is in `roadmap.md`.
+
+```mermaid
+flowchart TD
+  classDef fork fill:#111,stroke:#111,color:#fff
+  classDef alone fill:#fde68a,stroke:#b45309,color:#111
+  ZO["Zig oracle port, running"] --> REV
+  REV["Owner reviews and merges"] --> REN["N7 rename to arena<br/>alone, stops other work"]:::alone --> F1
+  F1(["fork"]):::fork
+  F1 --> W1a["N5 try and N3 compiler proof<br/>front end queue"]
+  F1 --> W1b["N3 measuring"]
+  F1 --> W1c["N1 wasm fixes and site"]
+  F1 --> W1d["N2 rux-anything skill"]
+  F1 --> W1e["N7 ArrowIPC and ISA design"]
+  W1a --> J1
+  W1b --> J1
+  W1c --> J1
+  W1d --> J1
+  W1e --> J1
+  J1(["join, fork"]):::fork
+  J1 --> W2a["N3 register allocation, N7 lanes"]
+  J1 --> W2b["N2 buffer parameters, zlib pilot"]
+  J1 --> W2c["N8 GPU groundwork and WGSL"]
+  W2a --> J2
+  W2b --> J2
+  W2c --> J2
+  J2(["join, fork"]):::fork
+  J2 --> W3a["N4 sqlite and C/C++ libraries<br/>several agents"]
+  J2 --> W3b["N6 Linux functions"]
+  J2 --> W3c["N8 accelerator backends, number types, matrix opcodes"]
+```
+
 ## Order
 
 In short (detail and diagram in `roadmap.md`): first the owner reviews and the waiting branches merge; then the rename of N7 runs alone; then wave 1 (front end queue starting with `try`, the compiler's own proof, measuring, wasm and site, skill, test extensions, ISA design of lanes, `ArrowIPC`), wave 2 (front end speed, buffer parameters, register allocation, library results, channels on wasm, GPU groundwork), wave 3 (sqlite and libraries with several agents, Linux functions, more lanes, accelerator backends).
