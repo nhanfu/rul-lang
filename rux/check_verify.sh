@@ -23,6 +23,15 @@ run() { # name exit-code first-word: the program is in $W/p/main.rux
   if [ "$code" = "$2" ] && [ "${head%% *}" = "$3" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1"; fi
   echo "  $1: $head (exit $code)"
 }
+# the real rt_wait (rux/rt/sys.S): two threads sleep in it and wake without a wake while a third one still works
+if ! command -v gdb > /dev/null 2>&1 || [ "$(uname -m)" != x86_64 ]; then echo "  runtime, wake without a wake: SKIP (needs gdb on x86_64)"
+elif ! (cd "$R/rux/tests/spurious" && "$B/rulc" slow_send.rux "$W/slow") > /dev/null 2> "$W/err"; then
+  echo "FAIL runtime: not built: $(head -n 3 "$W/err")"; fail=$((fail+1))
+else
+  got=$(timeout 120 gdb -q -nx -batch -x "$R/rux/tests/spurious/wake.gdb" "$W/slow" 2> /dev/null | grep -E '^(woken|exit) ' | tr '\n' ' ')
+  if [ "$got" = "woken 2 exit 42 " ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL runtime"; fi
+  echo "  runtime, wake without a wake: $got"
+fi
 project "$W/p"
 for m in chan_futex cancel; do
   last=$(grep -c '^#   [0-9] ' "$V/models/$m.rux")
@@ -67,14 +76,5 @@ count 100 'if x < 5 {
       let n = verify::emit(0)
     }'
 run "deadlock" 2 VIOLATED
-# the real rt_wait (rux/rt/sys.S): two threads sleep in it and wake without a wake while a third one still works
-if ! command -v gdb > /dev/null 2>&1 || [ "$(uname -m)" != x86_64 ]; then echo "  runtime, wake without a wake: SKIP (needs gdb on x86_64)"
-elif ! (cd "$R/rux/tests/spurious" && "$B/rulc" slow_send.rux "$W/slow") > /dev/null 2> "$W/err"; then
-  echo "FAIL runtime: not built: $(head -n 3 "$W/err")"; fail=$((fail+1))
-else
-  got=$(timeout 120 gdb -q -nx -batch -x "$R/rux/tests/spurious/wake.gdb" "$W/slow" 2> /dev/null | grep -E '^(woken|exit) ' | tr '\n' ' ')
-  if [ "$got" = "woken 2 exit 42 " ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL runtime"; fi
-  echo "  runtime, wake without a wake: $got"
-fi
 echo "verify: pass=$pass fail=$fail"
 [ $fail -eq 0 ]
