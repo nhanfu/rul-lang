@@ -1,0 +1,97 @@
+const std = @import("std");
+
+pub const Pos = struct { line: u32, col: u32 };
+
+pub const Ty = enum { i64, u8, f64, bool, void };
+
+pub const Expr = struct {
+    pos: Pos,
+    data: Data,
+
+    pub const Data = union(enum) {
+        int: []const u8,
+        float: []const u8,
+        str: []const u8,
+        name: []const u8,
+        unary: struct { op: u8, a: *Expr },
+        binary: struct { op: []const u8, a: *Expr, b: *Expr },
+        call: struct { name: []const u8, args: []*Expr, name_pos: Pos },
+        index: struct { base: []const u8, idx: *Expr, bound: ?u64, base_pos: Pos, bound_pos: Pos },
+        call_table: struct { table: []const u8, idx: *Expr, args: []*Expr },
+        value_if: struct { cond: *Expr, sig: []const u8, sig_pos: Pos, a: *Expr, b: *Expr, b_pos: Pos },
+    };
+};
+
+pub const Param = struct { name: []const u8, ty: Ty, pos: Pos };
+
+pub const Stmt = struct {
+    pos: Pos,
+    data: Data,
+
+    pub const Arm = struct { pos: Pos, value: *Expr, body: []Stmt };
+
+    pub const Data = union(enum) {
+        let: struct { name: []const u8, init: *Expr, name_pos: Pos },
+        var_: struct { name: []const u8, init: ?*Expr, name_pos: Pos },
+        assign: struct { op: []const u8, lhs: *Expr, rhs: *Expr },
+        if_: struct { cond: *Expr, then: []Stmt, els: ?[]Stmt },
+        while_: struct { cond: *Expr, bound: ?u64, bound_pos: Pos, label: ?[]const u8, body: []Stmt },
+        loop: struct { bound: ?u64, bound_pos: Pos, label: ?[]const u8, body: []Stmt },
+        break_: struct { label: ?[]const u8, label_pos: Pos, cond: ?*Expr },
+        continue_: struct { label: ?[]const u8, label_pos: Pos, cond: ?*Expr },
+        ret: ?*Expr,
+        expr: *Expr,
+        switch_: struct { value: *Expr, arms: []Arm, els: ?[]Stmt },
+        lease: struct { name: []const u8, name_pos: Pos, body: []Stmt },
+    };
+};
+
+pub const Effect = struct { kw: []const u8, slots: []const u8, pre: []const u8, post: []const u8 };
+
+pub const FnKind = enum { plain, entry, worker, kernel, pipeline };
+
+pub const Attr = struct { name: []const u8, args: []const []const u8, pos: Pos };
+
+pub const Fn = struct {
+    pos: Pos,
+    name: []const u8,
+    name_pos: Pos,
+    kind: FnKind,
+    exported: bool,
+    imported: bool,
+    params: []Param,
+    ret: Ty,
+    effects: ?[]Effect,
+    effects_none: bool,
+    attrs: []Attr,
+    body: []Stmt,
+    end_pos: Pos,
+};
+
+pub const DataEntry = struct { name: []const u8, text: []const u8, hex: bool };
+
+
+pub const RegionIo = enum { plain, input, output };
+
+pub const Item = struct {
+    pos: Pos,
+    data: Data,
+
+    pub const Data = union(enum) {
+        module: []const u8,
+        cap: struct { text: []const u8, names: []const []const u8 },
+        default: []Attr,
+        const_: struct { name: []const u8, value: *Expr },
+        record: struct { name: []const u8, fields: []Param },
+        enum_: struct { name: []const u8, members: []const []const u8 },
+        data: struct { name: []const u8, entries: []DataEntry, raw: []const u8 },
+        region: struct { name: []const u8, ty: Ty, slot: *Expr, lo: *Expr, hi: *Expr, io: RegionIo, exported: bool, imported: bool },
+        arena: struct { name: []const u8, len: *Expr, mut: bool, align_: ?*Expr, ver: ?*Expr },
+        chan: struct { name: []const u8, slot: ?*Expr, cap: *Expr, region_ty: ?Ty, region_max: ?*Expr, exported: bool, imported: bool },
+        extern_: struct { name_pos: Pos, lib: []const u8, name: []const u8, params: []const []const u8, ret: Ty, worker_safe: bool },
+        fntable: struct { name: []const u8, members: []const []const u8, member_pos: []Pos },
+        fn_: Fn,
+    };
+};
+
+pub const File = struct { items: []Item, first_name: []const u8 };

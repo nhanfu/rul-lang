@@ -1,0 +1,2243 @@
+const std = @import("std");
+const ast = @import("ast.zig");
+const lex = @import("lex.zig");
+const Diag = lex.Diag;
+const Pos = ast.Pos;
+
+pub const Error = error{ Syntax, OutOfMemory };
+
+pub const Options = struct { check: bool = true, target_any: bool = false };
+
+pub const T = enum { i64, u8, f64, bool, void, col, mask };
+
+fn fromAst(t: ast.Ty) T {
+    return switch (t) {
+        .i64 => .i64,
+        .u8 => .u8,
+        .f64 => .f64,
+        .bool => .bool,
+        .void => .void,
+    };
+}
+
+pub const Cap = struct {
+    pub const NONE: u32 = 0;
+    pub const NET_RING: u32 = 0x1;
+    pub const DIVERGE: u32 = 0x8;
+    pub const FS_READ: u32 = 0x10;
+    pub const FS_WRITE: u32 = 0x20;
+    pub const NET: u32 = 0x40;
+    pub const CLOCK: u32 = 0x80;
+    pub const STDIO: u32 = 0x100;
+    pub const TASK: u32 = 0x200;
+    pub const FFI: u32 = 0x400;
+};
+
+fn capBit(name: []const u8) ?u32 {
+    const tbl = [_]struct { n: []const u8, v: u32 }{
+        .{ .n = "NONE", .v = Cap.NONE },
+        .{ .n = "NET_RING", .v = Cap.NET_RING },
+        .{ .n = "DIVERGE", .v = Cap.DIVERGE },
+        .{ .n = "FS_READ", .v = Cap.FS_READ },
+        .{ .n = "FS_WRITE", .v = Cap.FS_WRITE },
+        .{ .n = "NET", .v = Cap.NET },
+        .{ .n = "CLOCK", .v = Cap.CLOCK },
+        .{ .n = "STDIO", .v = Cap.STDIO },
+        .{ .n = "TASK", .v = Cap.TASK },
+        .{ .n = "FFI", .v = Cap.FFI },
+    };
+    for (tbl) |e| if (std.mem.eql(u8, e.n, name)) return e.v;
+    return null;
+}
+
+const Builtin = struct { name: []const u8, val: i64 };
+const builtins = [_]Builtin{
+    .{ .name = "CLOCK_REALTIME", .val = 0 },
+    .{ .name = "CLOCK_MONOTONIC", .val = 1 },
+    .{ .name = "CLOCK_PROCESS_CPUTIME_ID", .val = 2 },
+    .{ .name = "AT_FDCWD", .val = -100 },
+    .{ .name = "O_RDONLY", .val = 0 },
+    .{ .name = "O_WRONLY", .val = 1 },
+    .{ .name = "O_RDWR", .val = 2 },
+    .{ .name = "O_CREAT", .val = 64 },
+    .{ .name = "O_EXCL", .val = 128 },
+    .{ .name = "O_TRUNC", .val = 512 },
+    .{ .name = "O_APPEND", .val = 1024 },
+    .{ .name = "O_DIRECTORY", .val = 65536 },
+    .{ .name = "STDIN", .val = 0 },
+    .{ .name = "STDOUT", .val = 1 },
+    .{ .name = "STDERR", .val = 2 },
+};
+
+pub const Region = struct {
+    name: []const u8,
+    ty: ast.Ty,
+    slot: i64,
+    lo: i64,
+    hi: i64,
+    lo_text: []const u8,
+    hi_text: []const u8,
+    io: ast.RegionIo,
+    pos: Pos,
+    exported: bool = false,
+    imported: bool = false,
+};
+
+fn simpleText(e: *const ast.Expr) []const u8 {
+    return switch (e.data) {
+        .int, .name => |t| t,
+        else => "",
+    };
+}
+
+pub const Chan = struct { name: []const u8, idx: usize, cap: []const u8, region_ty: ?ast.Ty, max: []const u8 };
+pub const Extern = struct { name: []const u8, idx: usize, lib: []const u8, params: []const []const u8, ret: ast.Ty, worker_safe: bool };
+
+pub const FnTable = struct { name: []const u8, idx: usize, members: []const []const u8, pos: []Pos, ids: []usize };
+
+pub const Arena = struct { name: []const u8, idx: usize, len: []const u8, mut: bool, align_: []const u8, ver: i64, cur_ver: i64, ver_decl: bool };
+
+pub const DataGroup = struct { name: []const u8, seg: usize, entries: []const ast.DataEntry };
+
+pub const FnInfo = struct {
+    name: []const u8,
+    full: []const u8,
+    id: usize,
+    decl: *const ast.Fn,
+    params: []const ast.Param,
+    ret: ast.Ty,
+    imported: bool,
+};
+
+pub const Buf = struct {
+    list: std.ArrayList(u8) = .empty,
+    alloc: std.mem.Allocator,
+
+    pub fn print(self: *Buf, comptime fmt: []const u8, args: anytype) !void {
+        try self.list.print(self.alloc, fmt, args);
+    }
+    pub fn str(self: *Buf, s: []const u8) !void {
+        try self.list.appendSlice(self.alloc, s);
+    }
+};
+
+pub const Op = struct {
+    text: []const u8,
+    ty: T,
+    fresh: bool = false,
+    lit: ?i64 = null,
+    local: bool = false,
+    lane: []const u8 = "",
+};
+
+pub const Dest = union(enum) { none, discard, label: []const u8, local: []const u8 };
+
+const BindKind = enum { param, local, label, alias };
+const Binding = struct {
+    name: []const u8,
+    kind: BindKind,
+    op: Op,
+    is_let: bool,
+};
+
+const FrameKind = enum { block, loop, iff };
+const Frame = struct { kind: FrameKind, id: u32 };
+
+const HdrKind = enum { other, pref };
+const HdrLine = struct { text: []const u8, counts: bool };
+
+pub const Lower = struct {
+    alloc: std.mem.Allocator,
+    file: ast.File,
+    name: []const u8,
+    opts: Options,
+    diag: *Diag,
+
+    module: []const u8 = "",
+    have_module: bool = false,
+    cap_auto: bool = false,
+    cap_text: []const u8 = "",
+    cap_mask: u32 = 0,
+    have_cap: bool = false,
+    cap_pos: Pos = .{ .line = 1, .col = 1 },
+    cap_need: u32 = 0,
+
+    consts: std.StringHashMapUnmanaged(i64) = .empty,
+    const_names: std.StringHashMapUnmanaged(void) = .empty,
+    const_lines: std.ArrayList([]const u8) = .empty,
+    used_builtins: std.ArrayList(usize) = .empty,
+    records: std.StringHashMapUnmanaged(void) = .empty,
+    enums: std.StringHashMapUnmanaged(void) = .empty,
+    calls: std.ArrayList([2]usize) = .empty,
+
+    regions: std.ArrayList(Region) = .empty,
+    region_lines: std.ArrayList([]const u8) = .empty,
+    data_lines: std.ArrayList([]const u8) = .empty,
+    groups: std.ArrayList(DataGroup) = .empty,
+    chans: std.ArrayList(Chan) = .empty,
+    arenas: std.ArrayList(Arena) = .empty,
+    fg: i64 = 1,
+    pol: []const u8 = "simd",
+    pipeline: bool = false,
+    node_count: usize = 0,
+    len_cache: std.StringHashMapUnmanaged([]const u8) = .empty,
+    last_mask_lane: []const u8 = "maskx8",
+    tables: std.ArrayList(FnTable) = .empty,
+    n_brtable_idx: usize = 0,
+    externs: std.ArrayList(Extern) = .empty,
+    leased: std.ArrayList(usize) = .empty,
+    cap_flex: std.ArrayList(u32) = .empty,
+    warning: ?Pos = null,
+    skipped_jumps: usize = 0,
+    cap_union: u32 = 0,
+    fns: std.ArrayList(FnInfo) = .empty,
+    fn_index: std.StringHashMapUnmanaged(usize) = .empty,
+
+    label_counter: usize = 1,
+    last_comment: u32 = 0,
+    n_data: usize = 0,
+    n_calltable: usize = 0,
+    n_brtable: usize = 0,
+    hdr_body: std.ArrayList([]const u8) = .empty,
+
+    body: Buf,
+    hdr_funcs: Buf,
+
+    // per-function state
+    f_tmp: usize = 0,
+    f_labels: std.StringHashMapUnmanaged(void) = .empty,
+    f_locals_used: std.StringHashMapUnmanaged(void) = .empty,
+    f_scopes: std.ArrayList(std.ArrayList(Binding)) = .empty,
+    f_next_slot: usize = 0,
+    f_frames: std.ArrayList(Frame) = .empty,
+    f_next_loop_id: u32 = 0,
+    f_loops: std.ArrayList(LoopInfo) = .empty,
+    f: ?*const FnInfo = null,
+    f_has_loop_nobound: bool = false,
+    f_rstate: []u8 = &.{},
+    cur_kind: ast.FnKind = .plain,
+    lease_loops: usize = 0,
+
+    const LoopInfo = struct { label: ?[]const u8, id: u32, block_idx: usize, loop_idx: usize, depth_lease: usize };
+
+    pub fn init(alloc: std.mem.Allocator, file: ast.File, name: []const u8, opts: Options, diag: *Diag) Lower {
+        return .{ .alloc = alloc, .file = file, .name = name, .opts = opts, .diag = diag, .body = .{ .alloc = alloc }, .hdr_funcs = .{ .alloc = alloc } };
+    }
+
+    fn fail(self: *Lower, p: Pos, msg: []const u8) Error {
+        self.diag.* = .{ .line = p.line, .col = p.col, .msg = msg };
+        return error.Syntax;
+    }
+
+    fn failD(self: *Lower, p: Pos, msg: []const u8, detail: []const u8) Error {
+        self.diag.* = .{ .line = p.line, .col = p.col, .msg = msg, .detail = detail };
+        return error.Syntax;
+    }
+
+    fn softBound(self: *Lower, p: Pos, b: u64) Error!void {
+        const d = try self.fmt("{d}", .{b});
+        try self.softD(p, "the loop bound is above 1000000, the most vfy accepts:", d);
+    }
+
+    fn soft(self: *Lower, p: Pos, msg: []const u8) Error!void {
+        if (self.opts.check) return self.fail(p, msg);
+    }
+
+    fn softD(self: *Lower, p: Pos, msg: []const u8, detail: []const u8) Error!void {
+        if (self.opts.check) return self.failD(p, msg, detail);
+    }
+
+    fn fmt(self: *Lower, comptime f: []const u8, args: anytype) ![]const u8 {
+        return std.fmt.allocPrint(self.alloc, f, args);
+    }
+
+    // ---------------------------------------------------------------- constants
+
+    fn constExprText(self: *Lower, e: *const ast.Expr) Error![]const u8 {
+        switch (e.data) {
+            .int, .float => |s| return s,
+            .name => |s| {
+                _ = try self.constValue(e);
+                return s;
+            },
+            .unary => |u| {
+                if (u.op != '-') return self.fail(e.pos, "this is not a constant expression");
+                const inner = try self.constExprText(u.a);
+                return self.fmt("-{s}", .{inner});
+            },
+            .binary => |b| {
+                if (!(std.mem.eql(u8, b.op, "+") or std.mem.eql(u8, b.op, "-") or std.mem.eql(u8, b.op, "*")))
+                    return self.fail(e.pos, "a constant expression allows only `+`, `-` and `*`");
+                const l = try self.constExprText(b.a);
+                const r = try self.constExprText(b.b);
+                return self.fmt("({s}{s}{s})", .{ l, b.op, r });
+            },
+            else => return self.fail(e.pos, "this is not a constant expression"),
+        }
+    }
+
+    fn parseIntText(s: []const u8) ?i64 {
+        if (s.len > 2 and (s[1] == 'x' or s[1] == 'X')) {
+            const v = std.fmt.parseInt(u64, s[2..], 16) catch return null;
+            return @bitCast(v);
+        }
+        const v = std.fmt.parseInt(u64, s, 10) catch return null;
+        return @bitCast(v);
+    }
+
+    fn builtinIndex(name: []const u8) ?usize {
+        for (builtins, 0..) |b, i| if (std.mem.eql(u8, b.name, name)) return i;
+        return null;
+    }
+
+    fn useBuiltin(self: *Lower, i: usize) !void {
+        for (self.used_builtins.items) |u| if (u == i) return;
+        try self.used_builtins.append(self.alloc, i);
+    }
+
+    fn constValue(self: *Lower, e: *const ast.Expr) Error!?i64 {
+        switch (e.data) {
+            .int => |s| return parseIntText(s) orelse self.fail(e.pos, "expected a number"),
+            .name => |s| {
+                if (self.consts.get(s)) |v| return v;
+                if (builtinIndex(s)) |i| {
+                    try self.useBuiltin(i);
+                    return builtins[i].val;
+                }
+                if (self.const_names.contains(s)) return null;
+                if (std.mem.indexOfScalar(u8, s, '.')) |d| {
+                    if (self.records.contains(s[0..d])) return null;
+                }
+                return self.failD(e.pos, "undefined name", s);
+            },
+            .unary => |u| {
+                const v = (try self.constValue(u.a)) orelse return null;
+                return -%v;
+            },
+            .binary => |b| {
+                const l = (try self.constValue(b.a)) orelse return null;
+                const r = (try self.constValue(b.b)) orelse return null;
+                if (std.mem.eql(u8, b.op, "+")) return l +% r;
+                if (std.mem.eql(u8, b.op, "-")) return l -% r;
+                return l *% r;
+            },
+            else => return null,
+        }
+    }
+
+    fn numOf(self: *Lower, e: *const ast.Expr) Error!i64 {
+        return (try self.constValue(e)) orelse self.fail(e.pos, "expected a number or a constant name");
+    }
+
+    // ---------------------------------------------------------------- declarations
+
+    fn collect(self: *Lower) Error!void {
+        var next_label: usize = 1;
+        var chan_count: usize = 0;
+        _ = &chan_count;
+        for (self.file.items) |*it| {
+            switch (it.data) {
+                .module => |m| {
+                    if (self.have_module) return self.fail(it.pos, "duplicate `module`");
+                    self.have_module = true;
+                    self.module = m;
+                },
+                .cap => |c| {
+                    if (self.have_cap) return self.fail(it.pos, "duplicate `cap`");
+                    self.have_cap = true;
+                    self.cap_pos = .{ .line = it.pos.line, .col = it.pos.col + 4 };
+                    if (c.names.len == 1 and std.mem.eql(u8, c.names[0], "auto")) {
+                        self.cap_auto = true;
+                    } else {
+                        var m: u32 = 0;
+                        var text: std.ArrayList(u8) = .empty;
+                        for (c.names, 0..) |n, i| {
+                            if (n.len > 0 and n[0] >= '0' and n[0] <= '9') {
+                                m |= @intCast(parseIntText(n) orelse 0);
+                            } else {
+                                m |= capBit(n) orelse return self.failD(it.pos, "unknown capability", n);
+                            }
+                            if (i > 0) try text.append(self.alloc, '|');
+                            try text.appendSlice(self.alloc, n);
+                        }
+                        self.cap_mask = m;
+                        self.cap_text = text.items;
+                    }
+                },
+                .default => |dattrs| {
+                    for (dattrs) |at| {
+                        if (std.mem.eql(u8, at.name, "fg") and at.args.len > 0) self.fg = parseIntText(at.args[0]) orelse 1;
+                        if (std.mem.eql(u8, at.name, "pol") and at.args.len > 0) self.pol = at.args[0];
+                    }
+                },
+                .const_ => |c| {
+                    if (self.const_names.contains(c.name) or builtinIndex(c.name) != null) return self.fail(it.pos, "duplicate constant");
+                    const text = try self.constExprText(c.value);
+                    const v = try self.constValue(c.value);
+                    try self.const_names.put(self.alloc, c.name, {});
+                    if (v) |x| try self.consts.put(self.alloc, c.name, x);
+                    try self.const_lines.append(self.alloc, try self.fmt("const {s} = {s}", .{ c.name, text }));
+                },
+                .record => |r| {
+                    var b: Buf = .{ .alloc = self.alloc };
+                    try b.print("record {s} {{ ", .{r.name});
+                    for (r.fields, 0..) |f, i| {
+                        if (i > 0) try b.str(", ");
+                        try b.print("{s}: {s}", .{ f.name, tyName(f.ty) });
+                    }
+                    try b.str(" }");
+                    try self.records.put(self.alloc, r.name, {});
+                    try self.const_lines.append(self.alloc, b.list.items);
+                },
+                .enum_ => |en| {
+                    try self.enums.put(self.alloc, en.name, {});
+                    for (en.members, 0..) |m, i| {
+                        const nm = try self.fmt("{s}_{s}", .{ en.name, m });
+                        try self.const_names.put(self.alloc, nm, {});
+                        try self.consts.put(self.alloc, nm, @intCast(i));
+                        try self.const_lines.append(self.alloc, try self.fmt("const {s} = {d}", .{ nm, i }));
+                    }
+                    const nm = try self.fmt("{s}_COUNT", .{en.name});
+                    try self.const_names.put(self.alloc, nm, {});
+                    try self.consts.put(self.alloc, nm, @intCast(en.members.len));
+                    try self.const_lines.append(self.alloc, try self.fmt("const {s} = {d}", .{ nm, en.members.len }));
+                },
+                .data => |d| {
+                    try self.data_lines.append(self.alloc, try self.fmt("data seg {d} {s}", .{ self.groups.items.len, d.raw }));
+                    try self.groups.append(self.alloc, .{ .name = d.name, .seg = self.groups.items.len, .entries = d.entries });
+                },
+                .region => |r| {
+                    const slot = try self.numOf(r.slot);
+                    const lo = try self.numOf(r.lo);
+                    const hi = try self.numOf(r.hi);
+                    if (slot < 0 or slot > 63) return self.fail(r.slot.pos, "a region slot must be in 0..63");
+                    for (self.regions.items) |o| {
+                        if (std.mem.eql(u8, o.name, r.name)) return self.fail(it.pos, "duplicate region");
+                        if (o.slot == slot) return self.fail(r.slot.pos, "this region slot is already used");
+                    }
+                    if (self.regions.items.len >= 64) return self.fail(it.pos, "too many regions (64 at most)");
+                    try self.regions.append(self.alloc, .{ .name = r.name, .ty = r.ty, .slot = slot, .lo = lo, .hi = hi, .lo_text = simpleText(r.lo), .hi_text = simpleText(r.hi), .io = r.io, .pos = it.pos, .exported = r.exported, .imported = r.imported });
+                },
+                .chan => |c| {
+                    if (self.chans.items.len >= 16) return self.fail(it.pos, "too many channels (16 at most)");
+                    for (self.chans.items) |o| if (std.mem.eql(u8, o.name, c.name)) return self.fail(it.pos, "duplicate channel");
+                    try self.chans.append(self.alloc, .{ .name = c.name, .idx = self.chans.items.len, .cap = simpleText(c.cap), .region_ty = c.region_ty, .max = if (c.region_max) |m| simpleText(m) else "" });
+                },
+                .extern_ => |x| {
+                    if (x.params.len > 6) try self.softD(x.name_pos, "an extern function takes at most 6 arguments", x.name);
+                    if (x.ret != .i64 and x.ret != .f64 and x.ret != .void) try self.softD(x.name_pos, "an extern function returns i64, f64 or void", x.name);
+                    try self.externs.append(self.alloc, .{ .name = x.name, .idx = self.externs.items.len, .lib = x.lib, .params = x.params, .ret = x.ret, .worker_safe = x.worker_safe });
+                },
+                .fntable => |ft| {
+                    if (self.tables.items.len >= 8) return self.fail(it.pos, "too many fntables (8 at most)");
+                    try self.tables.append(self.alloc, .{ .name = ft.name, .idx = self.tables.items.len, .members = ft.members, .pos = ft.member_pos, .ids = &.{} });
+                },
+                .arena => |a| {
+                    for (self.arenas.items) |o| if (std.mem.eql(u8, o.name, a.name)) return self.fail(it.pos, "duplicate region");
+                    const v: i64 = if (a.ver) |x| try self.numOf(x) else 1;
+                    try self.arenas.append(self.alloc, .{ .name = a.name, .idx = self.arenas.items.len, .len = simpleText(a.len), .mut = a.mut, .align_ = if (a.align_) |x| simpleText(x) else "", .ver = v, .cur_ver = v, .ver_decl = a.ver != null });
+                },
+                .fn_ => |*f| {
+                    const full = if (self.have_module and std.mem.indexOf(u8, f.name, "::") == null)
+                        try self.fmt("{s}::{s}", .{ self.module, f.name })
+                    else
+                        f.name;
+                    if (self.fn_index.contains(f.name)) return self.fail(f.name_pos, "duplicate function");
+                    try self.fn_index.put(self.alloc, f.name, self.fns.items.len);
+                    try self.fns.append(self.alloc, .{ .name = f.name, .full = full, .id = self.fns.items.len, .decl = f, .params = f.params, .ret = f.ret, .imported = f.imported });
+                },
+            }
+        }
+        _ = &next_label;
+    }
+
+    pub fn tyName(t: ast.Ty) []const u8 {
+        return switch (t) {
+            .i64 => "i64",
+            .u8 => "u8",
+            .f64 => "f64",
+            .bool => "bool",
+            .void => "void",
+        };
+    }
+
+    fn laneOf(t: ast.Ty) []const u8 {
+        return switch (t) {
+            .i64 => "i64x1",
+            .u8 => "u8x1",
+            .f64 => "f64x1",
+            .bool => "maskx1",
+            else => "i64x1",
+        };
+    }
+
+    // ---------------------------------------------------------------- function state
+
+    fn resetFn(self: *Lower) void {
+        self.f_tmp = 0;
+        self.f_labels = .empty;
+        self.f_locals_used = .empty;
+        self.f_scopes = .empty;
+        self.f_next_slot = 0;
+        self.f_frames = .empty;
+        self.f_loops = .empty;
+        self.f_next_loop_id = 0;
+        self.f_rstate = &.{};
+        self.leased = .empty;
+        self.lease_loops = 0;
+    }
+
+    fn isReservedTemp(name: []const u8) bool {
+        if (name.len < 2 or name[0] != 't') return false;
+        for (name[1..]) |c| if (c < '0' or c > '9') return false;
+        return true;
+    }
+
+    fn uniqueLabel(self: *Lower, name: []const u8) ![]const u8 {
+        if (!isReservedTemp(name) and !self.f_labels.contains(name)) {
+            try self.f_labels.put(self.alloc, name, {});
+            return name;
+        }
+        var k: usize = 2;
+        while (true) : (k += 1) {
+            const cand = try self.fmt("{s}__{d}", .{ name, k });
+            if (!self.f_labels.contains(cand)) {
+                try self.f_labels.put(self.alloc, cand, {});
+                return cand;
+            }
+        }
+    }
+
+    fn uniqueLocal(self: *Lower, name: []const u8) ![]const u8 {
+        if (!self.f_locals_used.contains(name)) {
+            try self.f_locals_used.put(self.alloc, name, {});
+            return name;
+        }
+        var k: usize = 2;
+        while (true) : (k += 1) {
+            const cand = try self.fmt("{s}__{d}", .{ name, k });
+            if (!self.f_locals_used.contains(cand)) {
+                try self.f_locals_used.put(self.alloc, cand, {});
+                return cand;
+            }
+        }
+    }
+
+    fn pushScope(self: *Lower) !void {
+        try self.f_scopes.append(self.alloc, .empty);
+    }
+
+    const ScopeMark = struct { slot: usize };
+
+    fn popScope(self: *Lower, mark: usize) void {
+        _ = self.f_scopes.pop();
+        self.f_next_slot = mark;
+    }
+
+    fn lookup(self: *Lower, name: []const u8) ?*Binding {
+        var i = self.f_scopes.items.len;
+        while (i > 0) {
+            i -= 1;
+            var j = self.f_scopes.items[i].items.len;
+            while (j > 0) {
+                j -= 1;
+                const b = &self.f_scopes.items[i].items[j];
+                if (std.mem.eql(u8, b.name, name)) return b;
+            }
+        }
+        return null;
+    }
+
+    fn bind(self: *Lower, b: Binding) !void {
+        try self.f_scopes.items[self.f_scopes.items.len - 1].append(self.alloc, b);
+    }
+
+    // ---------------------------------------------------------------- emission
+
+    fn emitLine(self: *Lower, comptime f: []const u8, args: anytype) !void {
+        try self.body.print(f ++ "\n", args);
+    }
+
+    fn comment(self: *Lower, p: Pos) !void {
+        if (self.last_comment == p.line) return;
+        self.last_comment = p.line;
+        try self.emitLine("# {s}:{d}", .{ self.name, p.line });
+    }
+
+    fn newTemp(self: *Lower) ![]const u8 {
+        self.f_tmp += 1;
+        const nm = try self.fmt("t{d}", .{self.f_tmp});
+        try self.f_labels.put(self.alloc, nm, {});
+        return nm;
+    }
+
+    fn node(self: *Lower, dest: Dest, ty: T, comptime f: []const u8, args: anytype) !Op {
+        const rhs = try self.fmt(f, args);
+        self.node_count += 1;
+        switch (dest) {
+            .discard => {
+                try self.emitLine("_ = {s}", .{rhs});
+                return .{ .text = "", .ty = .void };
+            },
+            .none => {
+                const nm = try self.newTemp();
+                try self.emitLine("${s} = {s}", .{ nm, rhs });
+                return .{ .text = try self.fmt("${s}", .{nm}), .ty = ty };
+            },
+            .label => |l| {
+                const nm = try self.uniqueLabel(l);
+                try self.emitLine("${s} = {s}", .{ nm, rhs });
+                return .{ .text = try self.fmt("${s}", .{nm}), .ty = ty, .fresh = true };
+            },
+            .local => |l| {
+                try self.emitLine("%{s} = {s}", .{ l, rhs });
+                return .{ .text = try self.fmt("%{s}", .{l}), .ty = ty, .fresh = true };
+            },
+        }
+    }
+
+    fn nodeNoResult(self: *Lower, comptime f: []const u8, args: anytype) !void {
+        try self.emitLine(f, args);
+    }
+
+    fn discard(self: *Lower, comptime f: []const u8, args: anytype) !void {
+        try self.emitLine("_ = " ++ f, args);
+    }
+
+    // ---------------------------------------------------------------- expressions
+
+    fn lit(self: *Lower, text: []const u8, v: ?i64) Op {
+        _ = self;
+        return .{ .text = text, .ty = .i64, .lit = v };
+    }
+
+    fn need(self: *Lower, bit: u32) void {
+        self.cap_need |= bit;
+    }
+
+    pub fn expr(self: *Lower, e: *const ast.Expr, dest: Dest) Error!Op {
+        switch (e.data) {
+            .int => |s| {
+                _ = parseIntText(s) orelse return self.fail(e.pos, "expected a number");
+                return self.lit(s, parseIntText(s));
+            },
+            .float => |s| return self.node(dest, .f64, "ConstF64 {s}", .{s}),
+            .str => return self.fail(e.pos, "expected an expression"),
+            .name => |s| return self.nameExpr(e, s, dest),
+            .unary => |u| return self.unaryExpr(e, u.op, u.a, dest),
+            .binary => |b| return self.binaryExpr(e, b.op, b.a, b.b, dest),
+            .call => |c| return self.callExpr(e, c.name, c.args, dest),
+            .index => |ix| return self.indexExpr(e, ix.base, ix.idx, ix.bound, ix.bound_pos, dest),
+            .call_table => |c| return self.callTable(e, c.table, c.idx, c.args, dest),
+            .value_if => |v| return self.valueIf(e, v.cond, v.sig, v.sig_pos, v.a, v.b, dest),
+        }
+    }
+
+    fn nameExpr(self: *Lower, e: *const ast.Expr, s: []const u8, dest: Dest) Error!Op {
+        _ = dest;
+        if (self.lookup(s)) |b| return b.op;
+        if (self.consts.get(s)) |v| return .{ .text = s, .ty = .i64, .lit = v };
+        if (self.const_names.contains(s)) return .{ .text = s, .ty = .i64 };
+        if (builtinIndex(s)) |i| {
+            try self.useBuiltin(i);
+            return .{ .text = s, .ty = .i64, .lit = builtins[i].val };
+        }
+        if (std.mem.indexOfScalar(u8, s, '.')) |d| {
+            const pre = s[0..d];
+            const post = s[d + 1 ..];
+            if (self.records.contains(pre)) return .{ .text = s, .ty = .i64 };
+            for (self.groups.items) |g| {
+                for (g.entries) |en| {
+                    if (std.mem.eql(u8, en.name, pre) and (std.mem.eql(u8, post, "off") or std.mem.eql(u8, post, "len"))) return .{ .text = s, .ty = .i64 };
+                }
+            }
+            if (std.mem.indexOfScalar(u8, pre, '_') == null) {
+                // enum member written State.x with unknown member
+            }
+        }
+        if (std.mem.indexOfScalar(u8, s, '_')) |_| {
+            // possibly an unknown enum member (parser rewrote `E.m` to `E_m`)
+        }
+        if (std.mem.indexOfScalar(u8, s, '_')) |u| {
+            if (self.enums.contains(s[0..u])) {
+                try self.softD(e.pos, "unknown enum member", s);
+                return .{ .text = s, .ty = .i64 };
+            }
+        }
+        if (self.fn_index.contains(s)) {
+            try self.softD(e.pos, "function used as a value", s);
+            return .{ .text = s, .ty = .i64 };
+        }
+        try self.softD(e.pos, "undefined name", s);
+        return .{ .text = s, .ty = .i64 };
+    }
+
+    fn isNum(t: T) bool {
+        return t == .i64 or t == .f64;
+    }
+
+    fn unaryExpr(self: *Lower, e: *const ast.Expr, op: u8, a: *const ast.Expr, dest: Dest) Error!Op {
+        if (op == '-') {
+            if (a.data == .int) {
+                const s = a.data.int;
+                const v = parseIntText(s) orelse return self.fail(a.pos, "expected a number");
+                const txt = try self.fmt("-{s}", .{s});
+                return self.lit(txt, -%v);
+            }
+            const x = try self.expr(a, .none);
+            if (x.ty == .f64) {
+                const z = try self.node(.none, .f64, "ConstF64 0.0", .{});
+                return self.node(dest, .f64, "Sub f64x1 {s} {s}", .{ z.text, x.text });
+            }
+            if (x.ty != .i64) return self.fail(e.pos, "`-` needs an i64 or f64 operand");
+            return self.node(dest, .i64, "Sub 0 {s}", .{x.text});
+        }
+        const x = try self.expr(a, .none);
+        if (x.ty != .bool) return self.fail(e.pos, "`!` needs a bool operand");
+        return self.node(dest, .bool, "MaskNot {s}", .{x.text});
+    }
+
+    fn binaryExpr(self: *Lower, e: *const ast.Expr, op: []const u8, ae: *const ast.Expr, be: *const ast.Expr, dest: Dest) Error!Op {
+        const a = try self.expr(ae, .none);
+        const b = try self.expr(be, .none);
+        const eq = std.mem.eql;
+        if (self.colMode(a.ty, b.ty, op)) return self.colBinary(e, op, a, b, dest);
+        if (eq(u8, op, "&&") or eq(u8, op, "||")) {
+            if (a.ty != .bool or b.ty != .bool) return self.fail(e.pos, "`&&` and `||` need bool operands");
+            return self.node(dest, .bool, "{s} {s} {s}", .{ if (eq(u8, op, "&&")) "MaskAnd" else "MaskOr", a.text, b.text });
+        }
+        if (a.ty != b.ty) try self.soft(e.pos, "the operands have different types");
+        const is_cmp = eq(u8, op, "<") or eq(u8, op, ">") or eq(u8, op, "<=") or eq(u8, op, ">=") or eq(u8, op, "==") or eq(u8, op, "!=");
+        if (is_cmp) {
+            if (!(a.ty == .i64 or a.ty == .u8 or a.ty == .f64)) return self.fail(e.pos, "comparison needs i64, u8 or f64 operands");
+            if (eq(u8, op, "<")) return self.node(dest, .bool, "CmpLt {s} {s}", .{ a.text, b.text });
+            if (eq(u8, op, ">")) return self.node(dest, .bool, "CmpLt {s} {s}", .{ b.text, a.text });
+            if (eq(u8, op, "==")) return self.node(dest, .bool, "CmpEq {s} {s}", .{ a.text, b.text });
+            const inner = if (eq(u8, op, "<=")) try self.node(.none, .bool, "CmpLt {s} {s}", .{ b.text, a.text }) else if (eq(u8, op, ">=")) try self.node(.none, .bool, "CmpLt {s} {s}", .{ a.text, b.text }) else try self.node(.none, .bool, "CmpEq {s} {s}", .{ a.text, b.text });
+            return self.node(dest, .bool, "MaskNot {s}", .{inner.text});
+        }
+        if (eq(u8, op, "<u") or eq(u8, op, ">u")) {
+            if (a.ty != .i64) return self.fail(e.pos, "unsigned comparison needs i64 operands");
+            if (eq(u8, op, "<u")) return self.node(dest, .bool, "CmpLtU {s} {s}", .{ a.text, b.text });
+            return self.node(dest, .bool, "CmpLtU {s} {s}", .{ b.text, a.text });
+        }
+        const arith = eq(u8, op, "+") or eq(u8, op, "-") or eq(u8, op, "*") or eq(u8, op, "/");
+        if (arith) {
+            if (!isNum(a.ty)) return self.fail(e.pos, "arithmetic needs i64 or f64 operands");
+            const nm = if (eq(u8, op, "+")) "Add" else if (eq(u8, op, "-")) "Sub" else if (eq(u8, op, "*")) "Mul" else "Div";
+            if (a.ty == .f64) return self.node(dest, .f64, "{s} f64x1 {s} {s}", .{ nm, a.text, b.text });
+            return self.node(dest, .i64, "{s} {s} {s}", .{ nm, a.text, b.text });
+        }
+        if (a.ty != .i64) return self.fail(e.pos, "this operator needs i64 operands");
+        const nm: []const u8 = if (eq(u8, op, "%")) "Rem" else if (eq(u8, op, "&")) "BitAnd" else if (eq(u8, op, "|")) "BitOr" else if (eq(u8, op, "^")) "BitXor" else if (eq(u8, op, "<<")) "Shl" else if (eq(u8, op, ">>")) "ShrU" else "ShrS";
+        return self.node(dest, .i64, "{s} {s} {s}", .{ nm, a.text, b.text });
+    }
+
+    fn colMode(self: *Lower, at: T, bt: T, op: []const u8) bool {
+        const in_col = self.cur_kind == .pipeline or self.cur_kind == .kernel;
+        if (!in_col) return false;
+        if (at == .col or bt == .col or at == .mask or bt == .mask) return true;
+        if (at == .f64 and bt == .f64) {
+            const arith = std.mem.eql(u8, op, "+") or std.mem.eql(u8, op, "-") or std.mem.eql(u8, op, "*") or std.mem.eql(u8, op, "/");
+            return arith;
+        }
+        return false;
+    }
+
+    fn attrs(self: *Lower) ![]const u8 {
+        return self.fmt("fg={d} pol={s}", .{ self.fg, self.pol });
+    }
+
+    fn colBinary(self: *Lower, e: *const ast.Expr, op: []const u8, a: Op, b: Op, dest: Dest) Error!Op {
+        const eq = std.mem.eql;
+        const at = try self.attrs();
+        if (a.ty == .mask or b.ty == .mask) {
+            if (a.ty != b.ty or !(eq(u8, op, "&") or eq(u8, op, "|"))) return self.fail(e.pos, "this operator is not defined for these column operands");
+            const nm: []const u8 = if (eq(u8, op, "&")) "MaskAnd" else "MaskOr";
+            var r = try self.node(dest, .mask, "{s} {s} {s} a={s} b={s}", .{ nm, a.lane, at, a.text, b.text });
+            r.lane = a.lane;
+            return r;
+        }
+        const colop = a.ty == .col or b.ty == .col;
+        if (!(a.ty == .col or a.ty == .f64) or !(b.ty == .col or b.ty == .f64)) return self.fail(e.pos, "this operator is not defined for these column operands");
+        const lane: []const u8 = if (colop) "f64x8" else "f64x1";
+        const cmp: ?[]const u8 = if (eq(u8, op, "<")) "CmpLt" else if (eq(u8, op, ">")) "CmpGt" else if (eq(u8, op, "==")) "CmpEq" else null;
+        if (cmp) |cn| {
+            if (!colop) return self.fail(e.pos, "this operator is not defined for these column operands");
+            var r = try self.node(dest, .mask, "{s} maskx8 {s} a={s} b={s}", .{ cn, at, a.text, b.text });
+            r.lane = "maskx8";
+            return r;
+        }
+        const arith = eq(u8, op, "+") or eq(u8, op, "-") or eq(u8, op, "*") or eq(u8, op, "/");
+        if (!arith) return self.fail(e.pos, "this operator is not defined for these column operands");
+        const nm = if (eq(u8, op, "+")) "Add" else if (eq(u8, op, "-")) "Sub" else if (eq(u8, op, "*")) "Mul" else "Div";
+        return self.node(dest, if (colop) .col else .f64, "{s} {s} {s} a={s} b={s}", .{ nm, lane, at, a.text, b.text });
+    }
+
+    fn arenaByName(self: *Lower, e: *const ast.Expr) Error!*Arena {
+        if (e.data == .name) for (self.arenas.items) |*a| if (std.mem.eql(u8, a.name, e.data.name)) return a;
+        return self.failD(e.pos, "unknown arena", if (e.data == .name) e.data.name else "");
+    }
+
+    fn lenNode(self: *Lower, a: *const ast.Expr) Error![]const u8 {
+        const key: []const u8 = switch (a.data) {
+            .name => |n| n,
+            .int => |n| n,
+            else => "",
+        };
+        if (key.len > 0) if (self.len_cache.get(key)) |t| return t;
+        const x = try self.expr(a, .none);
+        if (x.ty != .i64) return self.fail(a.pos, "the argument has the wrong type");
+        const m = try self.mat(x);
+        if (key.len > 0) try self.len_cache.put(self.alloc, key, m.text);
+        return m.text;
+    }
+
+    fn colArg(self: *Lower, a: *const ast.Expr, want: T) Error!Op {
+        const x = try self.expr(a, .none);
+        if (x.ty != want) return self.fail(a.pos, "the argument has the wrong type");
+        return x;
+    }
+
+    fn colCall(self: *Lower, e: *const ast.Expr, name: []const u8, args: []*ast.Expr, dest: Dest) Error!?Op {
+        const eq = std.mem.eql;
+        const at = try self.attrs();
+        if (self.cur_kind == .pipeline) {
+            if (eq(u8, name, "col")) {
+                if (args.len < 1 or args.len > 2) return self.failD(e.pos, "wrong number of arguments for", name);
+                const ar = try self.arenaByName(args[0]);
+                const ver: i64 = if (args.len == 2) try self.numOf(args[1]) else ar.cur_ver;
+                return try self.node(dest, .col, "ArenaInput f64x8 {s} tok=read({d},{d}) a={d} b=0", .{ at, ar.idx, ver, ar.idx });
+            }
+            if (eq(u8, name, "store_col")) {
+                if (args.len != 2) return self.failD(e.pos, "wrong number of arguments for", name);
+                const ar = try self.arenaByName(args[0]);
+                const v = try self.colArg(args[1], .col);
+                const r = try self.node(dest, .col, "ArenaMutate f64x8 {s} tok=consume({d},{d}) a={d} b={s}", .{ at, ar.idx, ar.cur_ver, ar.idx, v.text });
+                ar.cur_ver += 1;
+                return r;
+            }
+            const red = [_]struct { n: []const u8, op: []const u8 }{ .{ .n = "sum", .op = "ReduceSum" }, .{ .n = "max_of", .op = "ReduceMax" }, .{ .n = "min_of", .op = "ReduceMin" } };
+            for (red) |rd| {
+                if (!eq(u8, rd.n, name)) continue;
+                if (args.len != 1) return self.failD(e.pos, "wrong number of arguments for", name);
+                const v = try self.colArg(args[0], .col);
+                return try self.node(dest, .f64, "{s} f64x1 {s} a={s} b=0", .{ rd.op, at, v.text });
+            }
+            if (eq(u8, name, "select") or eq(u8, name, "compact")) {
+                if (args.len != 2) return self.failD(e.pos, "wrong number of arguments for", name);
+                const m = try self.colArg(args[0], .mask);
+                const v = try self.colArg(args[1], .col);
+                const op: []const u8 = if (eq(u8, name, "select")) "SelectZero" else "FilterCompact";
+                return try self.node(dest, .col, "{s} f64x8 {s} a={s} b={s}", .{ op, at, m.text, v.text });
+            }
+            if (eq(u8, name, "assert_finite") or eq(u8, name, "ring_enqueue")) {
+                if (args.len != 1) return self.failD(e.pos, "wrong number of arguments for", name);
+                const v = try self.colArg(args[0], .f64);
+                if (eq(u8, name, "ring_enqueue")) {
+                    self.cap_need |= Cap.NET_RING;
+                    return try self.node(dest, .f64, "RingEnqueue f64x1 {s} a={s} b=0", .{ at, v.text });
+                }
+                return try self.node(dest, .f64, "AssertContract f64x1 {s} a={s} b=0", .{ at, v.text });
+            }
+            if (eq(u8, name, "slice")) {
+                if (args.len != 3) return self.failD(e.pos, "wrong number of arguments for", name);
+                const ar = try self.arenaByName(args[0]);
+                const lo = try self.numOf(args[1]);
+                const hi = try self.numOf(args[2]);
+                const inp = try self.node(.none, .col, "ArenaInput f64x8 {s} tok=read({d},{d}) a={d} b=0", .{ at, ar.idx, ar.cur_ver, ar.idx });
+                const lab = self.newProofLabel();
+                try self.hdr_body.append(self.alloc, try self.fmt("proof {d} rule=slice_bounds target={d} lo={d} hi={d} witness=0", .{ lab, ar.idx, lo, hi }));
+                return try self.node(dest, .col, "ArenaSlice f64x8 {s} proof={d} a={s} b=0", .{ at, self.proofPos(lab), inp.text });
+            }
+            if (eq(u8, name, "gather")) {
+                if (args.len != 4) return self.failD(e.pos, "wrong number of arguments for", name);
+                const sl = try self.colArg(args[0], .col);
+                const idx = try self.colArg(args[1], .col);
+                const lo = try self.numOf(args[2]);
+                const hi = try self.numOf(args[3]);
+                const lab = self.newProofLabel();
+                try self.hdr_body.append(self.alloc, try self.fmt("proof {d} rule=gather_bounds target=0 lo={d} hi={d} witness={d}", .{ lab, lo, hi, self.node_count - 1 }));
+                return try self.node(dest, .col, "Gather f64x8 {s} proof={d} a={s} b={s}", .{ at, self.proofPos(lab), sl.text, idx.text });
+            }
+        }
+        if (self.cur_kind == .kernel) {
+            const lanes = [_]struct { n: []const u8, lane: []const u8 }{ .{ .n = "col", .lane = "maskx8" }, .{ .n = "col4", .lane = "maskx4" }, .{ .n = "col1", .lane = "maskx1" } };
+            for (lanes) |ln| {
+                if (!eq(u8, ln.n, name)) continue;
+                if (args.len != 2) return self.failD(e.pos, "wrong number of arguments for", name);
+                const ri = try self.regionAny(args[0]);
+                const r = self.regions.items[ri];
+                const len = try self.lenNode(args[1]);
+                if (r.ty == .bool) {
+                    self.last_mask_lane = ln.lane;
+                    var res = try self.node(dest, .mask, "RegionColumn {s} {s} proof=0 tok=pure a={d} b={s}", .{ ln.lane, at, r.slot, len });
+                    res.lane = ln.lane;
+                    return res;
+                }
+                if (!eq(u8, name, "col")) return self.fail(e.pos, "the argument has the wrong type");
+                return try self.node(dest, .col, "RegionColumn f64x8 {s} proof=0 tok=pure a={d} b={s}", .{ at, r.slot, len });
+            }
+            if (eq(u8, name, "store_col")) {
+                if (args.len != 3) return self.failD(e.pos, "wrong number of arguments for", name);
+                const ri = try self.regionAny(args[0]);
+                const r = self.regions.items[ri];
+                const len = try self.lenNode(args[1]);
+                const v = try self.expr(args[2], .none);
+                const lane: []const u8 = if (r.ty == .bool) self.last_mask_lane else "f64x8";
+                return try self.node(.none, .void, "RegionColumnStore {s} {s} proof=0 tok=pure a={d} b={s} c={s}", .{ lane, at, r.slot, len, v.text });
+            }
+        }
+        const fl = [_]struct { n: []const u8, op: []const u8, argc: usize }{
+            .{ .n = "sqrt", .op = "Sqrt", .argc = 1 },
+            .{ .n = "floor", .op = "Floor", .argc = 1 },
+            .{ .n = "ceil", .op = "Ceil", .argc = 1 },
+            .{ .n = "abs", .op = "Abs", .argc = 1 },
+            .{ .n = "ln", .op = "Ln", .argc = 1 },
+            .{ .n = "exp", .op = "Exp", .argc = 1 },
+            .{ .n = "min", .op = "Min", .argc = 2 },
+            .{ .n = "max", .op = "Max", .argc = 2 },
+            .{ .n = "fma", .op = "Fma", .argc = 3 },
+        };
+        for (fl) |f| {
+            if (!eq(u8, f.n, name)) continue;
+            if (args.len != f.argc) return self.failD(e.pos, "wrong number of arguments for", name);
+            var ops: [3]Op = undefined;
+            var anycol = false;
+            for (args, 0..) |a, i| {
+                ops[i] = try self.expr(a, .none);
+                if (ops[i].ty == .col) anycol = true else if (ops[i].ty != .f64) return self.failD(e.pos, "this function takes f64 arguments:", name);
+            }
+            const lane: []const u8 = if (anycol) "f64x8" else "f64x1";
+            const rt: T = if (anycol) .col else .f64;
+            if (f.argc == 1) return try self.node(dest, rt, "{s} {s} {s} a={s} b=0", .{ f.op, lane, at, ops[0].text });
+            if (f.argc == 2) return try self.node(dest, rt, "{s} {s} {s} a={s} b={s}", .{ f.op, lane, at, ops[0].text, ops[1].text });
+            return try self.node(dest, rt, "{s} {s} {s} a={s} b={s} c={s}", .{ f.op, lane, at, ops[0].text, ops[1].text, ops[2].text });
+        }
+        return null;
+    }
+
+    fn findRegion(self: *Lower, name: []const u8) ?Region {
+        for (self.regions.items) |r| if (std.mem.eql(u8, r.name, name)) return r;
+        return null;
+    }
+
+    fn findGroup(self: *Lower, name: []const u8) ?DataGroup {
+        for (self.groups.items) |g| if (std.mem.eql(u8, g.name, name)) return g;
+        return null;
+    }
+
+    fn indexExpr(self: *Lower, e: *const ast.Expr, base: []const u8, idx: *const ast.Expr, bound: ?u64, bpos: Pos, dest: Dest) Error!Op {
+        if (self.findRegion(base)) |r| {
+            try self.checkOwned(e.pos, base);
+            const i = try self.expr(idx, .none);
+            if (i.ty != .i64) return self.fail(idx.pos, "an index must be i64");
+            const ty = fromAst(r.ty);
+            if (bound) |bn| {
+                if (bn > 1000000) try self.softBound(bpos, bn);
+                const lab = self.newProofLabel();
+                try self.hdr_body.append(self.alloc, try self.fmt("proof {d} rule=region_index_in_bounds target={d} lo=0 hi={d} witness=0", .{ lab, r.slot, bn }));
+                return self.node(dest, ty, "RegionLoad {s} {d} {s} proof={d}", .{ laneOf(r.ty), r.slot, i.text, self.proofPos(lab) });
+            }
+            return self.node(dest, ty, "RegionLoad {s} {d} {s}", .{ laneOf(r.ty), r.slot, i.text });
+        }
+        if (self.findGroup(base)) |g| {
+            const i = try self.expr(idx, .none);
+            if (i.ty != .i64) return self.fail(idx.pos, "an index must be i64");
+            if (bound) |bn| {
+                if (bn > 1000000) try self.softBound(bpos, bn);
+                const lab = self.newProofLabel();
+                try self.hdr_body.append(self.alloc, try self.fmt("proof {d} rule=const_data_in_bounds target={d} lo=0 hi={d} witness=0", .{ lab, g.seg, bn }));
+                return self.node(dest, .u8, "ConstDataLoad u8x1 {d} {s} proof={d}", .{ g.seg, i.text, self.proofPos(lab) });
+            }
+            return self.node(dest, .u8, "ConstDataLoad u8x1 {d} {s}", .{ g.seg, i.text });
+        }
+        return self.failD(idx.pos, "only a region can be indexed", base);
+    }
+
+    fn regionIndex(self: *Lower, name: []const u8) ?usize {
+        for (self.regions.items, 0..) |r, i| if (std.mem.eql(u8, r.name, name)) return i;
+        return null;
+    }
+
+    fn workerOk(r: Region) bool {
+        return r.io == .plain and std.mem.eql(u8, r.lo_text, "0");
+    }
+
+    fn checkOwned(self: *Lower, pos: Pos, name: []const u8) Error!void {
+        const ri = self.regionIndex(name) orelse return;
+        if (self.cur_kind == .worker and !workerOk(self.regions.items[ri])) try self.softD(pos, "a worker function must not touch an input/output region or one with a minimum length:", name);
+        if (self.f_rstate.len > ri and self.f_rstate[ri] != 0) try self.softD(pos, "use of a region that was dropped or moved:", name);
+    }
+
+    fn regionArg(self: *Lower, e: *const ast.Expr) Error!Region {
+        if (e.data == .name) {
+            if (self.findRegion(e.data.name)) |r| {
+                try self.checkOwned(e.pos, r.name);
+                return r;
+            }
+        }
+        return self.fail(e.pos, "expected a region name in");
+    }
+
+    fn regionAny(self: *Lower, e: *const ast.Expr) Error!usize {
+        if (e.data == .name) {
+            if (self.regionIndex(e.data.name)) |i| return i;
+        }
+        return self.fail(e.pos, "expected a region name in");
+    }
+
+    fn convert(self: *Lower, e: *const ast.Expr, to: ast.Ty, args: []*ast.Expr, dest: Dest) Error!Op {
+        if (args.len != 1) return self.fail(e.pos, "conversion takes exactly one argument");
+        const x = try self.expr(args[0], .none);
+        switch (to) {
+            .i64 => {
+                if (x.ty == .i64) return x;
+                if (x.ty == .u8 or x.ty == .f64 or x.ty == .bool) return self.node(dest, .i64, "Cast {s}", .{x.text});
+                return self.fail(e.pos, "a bool converts only to i64");
+            },
+            .u8 => {
+                if (x.ty == .u8) return x;
+                if (x.ty == .i64 or x.ty == .f64) return self.node(dest, .u8, "Cast u8x1 {s}", .{x.text});
+                return self.fail(e.pos, "a bool converts only to i64");
+            },
+            .f64 => {
+                if (x.ty == .f64) return x;
+                if (x.ty == .i64 or x.ty == .u8) return self.node(dest, .f64, "Cast f64x1 {s}", .{x.text});
+                return self.fail(e.pos, "a bool converts only to i64");
+            },
+            else => return self.fail(e.pos, "unknown type"),
+        }
+    }
+
+    fn callExpr(self: *Lower, e: *const ast.Expr, name: []const u8, args: []*ast.Expr, dest: Dest) Error!Op {
+        const eq = std.mem.eql;
+        if (std.mem.startsWith(u8, name, "op_") or std.mem.startsWith(u8, name, "nd_") or std.mem.startsWith(u8, name, "st_") or std.mem.startsWith(u8, name, "un_"))
+            return self.fail(e.pos, "raw node forms (`op_`, `nd_`, `st_`, `un_` calls) are not Rux: use the operator or the statement `op_Add`");
+        if (eq(u8, name, "i64")) return self.convert(e, .i64, args, dest);
+        if (eq(u8, name, "u8")) return self.convert(e, .u8, args, dest);
+        if (eq(u8, name, "f64")) return self.convert(e, .f64, args, dest);
+        if (self.fn_index.get(name)) |fi| return self.userCall(e, &self.fns.items[fi], args, dest);
+        for (self.externs.items) |x| if (std.mem.eql(u8, x.name, name)) return self.ffiCall(e, x, args, dest);
+        if (try self.builtinCall(e, name, args, dest)) |op| return op;
+        return self.failD(e.pos, "unknown function", name);
+    }
+
+    fn anyNotOwned(self: *Lower) bool {
+        for (self.f_rstate) |st| if (st != 0) return true;
+        return false;
+    }
+
+
+    fn mat(self: *Lower, o: Op) Error!Op {
+        if (o.text.len > 0 and o.text[0] == '$') return o;
+        if (o.local) return self.node(.none, .i64, "Add {s} 0", .{o.text});
+        return self.node(.none, .i64, "ConstI64 {s}", .{o.text});
+    }
+
+    fn callArgOp(self: *Lower, o: Op) Error!Op {
+        if (o.text.len > 0 and (o.text[0] == '$' or o.text[0] == '%')) return o;
+        return self.node(.none, .i64, "ConstI64 {s}", .{o.text});
+    }
+
+    fn matArg(self: *Lower, a: *const ast.Expr) Error!Op {
+        const x = try self.expr(a, .none);
+        if (x.ty != .i64) return self.fail(a.pos, "the argument has the wrong type");
+        return self.mat(x);
+    }
+
+    fn chanByName(self: *Lower, e: *const ast.Expr) Error!Chan {
+        if (e.data == .name) {
+            for (self.chans.items) |c| if (std.mem.eql(u8, c.name, e.data.name)) return c;
+            return self.failD(e.pos, "unknown channel", e.data.name);
+        }
+        return self.fail(e.pos, "expected a channel name in");
+    }
+
+    fn needTask(self: *Lower, e: *const ast.Expr, name: []const u8, diverge: bool) Error!void {
+        self.cap_need |= Cap.TASK;
+        if (diverge) self.cap_need |= Cap.DIVERGE;
+        if (self.cap_auto) return;
+        if ((self.cap_mask & Cap.TASK) == 0 and self.opts.check) return self.failD(e.pos, "missing capability for", name);
+        if (diverge and (self.cap_mask & Cap.DIVERGE) == 0 and self.opts.check) return self.failD(e.pos, "missing capability DIVERGE for", name);
+    }
+
+    fn concCall(self: *Lower, e: *const ast.Expr, name: []const u8, args: []*ast.Expr, dest: Dest) Error!?Op {
+        const eq = std.mem.eql;
+        const chan_ops = [_]struct { n: []const u8, op: []const u8, diverge: bool, has_val: bool }{
+            .{ .n = "send", .op = "ChanSend", .diverge = true, .has_val = true },
+            .{ .n = "try_send", .op = "ChanTrySend", .diverge = false, .has_val = true },
+            .{ .n = "recv", .op = "ChanRecv", .diverge = true, .has_val = false },
+            .{ .n = "try_recv", .op = "ChanTryRecv", .diverge = false, .has_val = false },
+            .{ .n = "recv_val", .op = "ChanRecvVal", .diverge = false, .has_val = false },
+            .{ .n = "close", .op = "ChanClose", .diverge = false, .has_val = false },
+            .{ .n = "bind_eventfd", .op = "ChanBindEventfd", .diverge = false, .has_val = true },
+        };
+        for (chan_ops) |co| {
+            if (!eq(u8, co.n, name)) continue;
+            try self.needTask(e, name, co.diverge);
+            const want: usize = if (co.has_val or eq(u8, name, "recv")) 2 else 1;
+            const min: usize = if (eq(u8, name, "recv")) 1 else want;
+            if (args.len < min or args.len > want) return self.failD(e.pos, "wrong number of arguments for", name);
+            const ch = try self.chanByName(args[0]);
+            var b: []const u8 = "0";
+            if (args.len == 2) {
+                if (ch.region_ty != null) {
+                    const ri = try self.regionAny(args[1]);
+                    const r = self.regions.items[ri];
+                    if (eq(u8, name, "send")) {
+                        try self.checkOwned(args[1].pos, r.name);
+                        self.f_rstate[ri] = 2;
+                    } else if (eq(u8, name, "recv")) {
+                        self.f_rstate[ri] = 0;
+                    }
+                    b = try self.fmt("{d}", .{r.slot});
+                } else {
+                    const v = try self.matArg(args[1]);
+                    b = v.text;
+                }
+            }
+            return try self.node(dest, .i64, "{s} i64x1 a={d} b={s}", .{ co.op, ch.idx, b });
+        }
+        if (eq(u8, name, "spawn")) {
+            try self.needTask(e, name, true);
+            if (args.len < 1 or args.len > 2) return self.failD(e.pos, "wrong number of arguments for", name);
+            if (args[0].data != .name) return self.fail(args[0].pos, "expected a worker function name in");
+            const fi = self.fn_index.get(args[0].data.name) orelse return self.failD(args[0].pos, "unknown function", args[0].data.name);
+            const f = &self.fns.items[fi];
+            if (f.decl.kind != .worker) try self.softD(args[0].pos, "spawn needs a `worker fn`:", f.name);
+            var b: []const u8 = "none";
+            if (args.len == 2) b = (try self.matArg(args[1])).text;
+            return try self.node(dest, .i64, "TaskSpawn i64x1 a={d} b={s} c=none", .{ f.id, b });
+        }
+        if (eq(u8, name, "join")) {
+            try self.needTask(e, name, true);
+            if (args.len != 1) return self.failD(e.pos, "wrong number of arguments for", name);
+            const h = try self.matArg(args[0]);
+            return try self.node(dest, .i64, "TaskJoin i64x1 a={s} b=0", .{h.text});
+        }
+        if (eq(u8, name, "task_self")) {
+            try self.needTask(e, name, false);
+            return try self.node(dest, .i64, "TaskSelf i64x1 a=0 b=0", .{});
+        }
+        if (eq(u8, name, "cpu_count")) {
+            try self.needTask(e, name, false);
+            return try self.node(dest, .i64, "SysCpuCount i64x1 a=0 b=0", .{});
+        }
+        return null;
+    }
+
+    fn nodePrefixed(self: *Lower, dest: Dest, comptime f: []const u8, args: anytype) Error!Op {
+        const rhs = try self.fmt(f, args);
+        var nm: []const u8 = undefined;
+        switch (dest) {
+            .label => |l| nm = try self.uniqueLabel(l),
+            .local => |l| {
+                try self.emitLine("node ${s} = {s}", .{ "tmp__", rhs });
+                _ = l;
+                return .{ .text = "", .ty = .i64 };
+            },
+            else => nm = try self.newTemp(),
+        }
+        try self.emitLine("node ${s} = {s}", .{ nm, rhs });
+        return .{ .text = try self.fmt("${s}", .{nm}), .ty = .i64, .fresh = dest == .label };
+    }
+
+    fn netCall(self: *Lower, e: *const ast.Expr, name: []const u8, args: []*ast.Expr, dest: Dest) Error!?Op {
+        const eq = std.mem.eql;
+        const table = [_]struct { n: []const u8, op: []const u8, shape: []const u8 }{
+            .{ .n = "sys_socket", .op = "SysSocket", .shape = "vvv" },
+            .{ .n = "sys_setsockopt", .op = "SysSetsockopt", .shape = "vvv" },
+            .{ .n = "sys_bind", .op = "SysBind", .shape = "vrvv" },
+            .{ .n = "sys_listen", .op = "SysListen", .shape = "vv" },
+            .{ .n = "sys_accept", .op = "SysAccept", .shape = "vrvv" },
+            .{ .n = "sys_getsockname", .op = "SysGetsockname", .shape = "vrvv" },
+            .{ .n = "sys_connect", .op = "SysConnect", .shape = "vrvv" },
+            .{ .n = "sys_epoll_create", .op = "SysEpollCreate", .shape = "v" },
+            .{ .n = "sys_eventfd", .op = "SysEventfd", .shape = "vv" },
+        };
+        for (table) |t| {
+            if (!eq(u8, t.n, name)) continue;
+            if (args.len != t.shape.len) return self.failD(e.pos, "wrong number of arguments for", name);
+            try self.checkCap(e, name, Cap.NET, null);
+            var keys: std.ArrayList(u8) = .empty;
+            var k: u8 = 'a';
+            for (args, 0..) |a, i| {
+                var piece: []const u8 = undefined;
+                if (t.shape[i] == 'r') {
+                    const r = try self.regionArg(a);
+                    piece = try self.fmt("{d}", .{r.slot});
+                } else piece = (try self.matArg(a)).text;
+                try keys.print(self.alloc, " {c}={s}", .{ k, piece });
+                k += 1;
+            }
+            if (eq(u8, name, "sys_epoll_create")) try keys.appendSlice(self.alloc, " b=0");
+            return try self.nodePrefixed(dest, "{s} i64x1{s}", .{ t.op, keys.items });
+        }
+        if (eq(u8, name, "sys_sendto") or eq(u8, name, "sys_recvfrom")) {
+            if (args.len != 4 and args.len != 7) return self.failD(e.pos, "wrong number of arguments for", name);
+            try self.checkCap(e, name, Cap.NET, null);
+            const fd = try self.matArg(args[0]);
+            const r = try self.regionArg(args[1]);
+            const off = try self.matArg(args[2]);
+            const len = try self.matArg(args[3]);
+            if (args.len == 7) {
+                const r2 = try self.regionArg(args[4]);
+                const o2 = try self.matArg(args[5]);
+                const l2 = try self.matArg(args[6]);
+                _ = try self.nodePrefixed(.none, "CallArg i64x1 a={d} b={s} c={s}", .{ r2.slot, o2.text, l2.text });
+            } else {
+                _ = try self.nodePrefixed(.none, "CallArg i64x1 a=none b=none c=none", .{});
+            }
+            const op: []const u8 = if (eq(u8, name, "sys_sendto")) "SysSendTo" else "SysRecvFrom";
+            return try self.nodePrefixed(dest, "{s} i64x1 a={s} b={d} c={s} d={s}", .{ op, fd.text, r.slot, off.text, len.text });
+        }
+        if (eq(u8, name, "sys_epoll_ctl")) {
+            if (args.len != 5) return self.failD(e.pos, "wrong number of arguments for", name);
+            try self.checkCap(e, name, Cap.NET, null);
+            const ep = try self.matArg(args[0]);
+            const op = try self.matArg(args[1]);
+            const fd = try self.matArg(args[2]);
+            const ev = try self.matArg(args[3]);
+            const data = try self.matArg(args[4]);
+            _ = try self.nodePrefixed(.none, "CallArg i64x1 a={s} b={s}", .{ ev.text, data.text });
+            return try self.nodePrefixed(dest, "SysEpollCtl i64x1 a={s} b={s} c={s}", .{ ep.text, op.text, fd.text });
+        }
+        if (eq(u8, name, "sys_epoll_wait")) {
+            if (args.len != 5) return self.failD(e.pos, "wrong number of arguments for", name);
+            try self.checkCap(e, name, Cap.NET, null);
+            const ep = try self.matArg(args[0]);
+            const r = try self.regionArg(args[1]);
+            const off = try self.matArg(args[2]);
+            const mx = try self.matArg(args[3]);
+            const to = try self.matArg(args[4]);
+            _ = try self.nodePrefixed(.none, "CallArg i64x1 a={s} b={s}", .{ mx.text, to.text });
+            return try self.nodePrefixed(dest, "SysEpollWait i64x1 a={s} b={d} c={s}", .{ ep.text, r.slot, off.text });
+        }
+        return null;
+    }
+
+    fn bufKind(name: []const u8) ?[]const u8 {
+        if (std.mem.eql(u8, name, "ro")) return "ptr_ro";
+        if (std.mem.eql(u8, name, "mut")) return "ptr_mut";
+        if (std.mem.eql(u8, name, "nul")) return "ptr_nul";
+        return null;
+    }
+
+    fn isLeased(self: *Lower, ri: usize) bool {
+        for (self.leased.items) |l| if (l == ri) return true;
+        return false;
+    }
+
+    fn ffiCall(self: *Lower, e: *const ast.Expr, x: Extern, args: []*ast.Expr, dest: Dest) Error!Op {
+        if (args.len != x.params.len) return self.failD(e.pos, "wrong number of arguments for", x.name);
+        if (self.cur_kind == .worker and !x.worker_safe) try self.softD(e.pos, "a worker function may call only `worker_safe` extern functions:", x.name);
+        self.cap_need |= Cap.FFI;
+        const Buf3 = struct { ri: usize, kind: []const u8, off: []const u8, len: []const u8, pos: Pos, is_mut: bool };
+        var bufs: std.ArrayList(Buf3) = .empty;
+        var vals: std.ArrayList([]const u8) = .empty;
+        var arg_texts: std.ArrayList(?usize) = .empty;
+        for (args, 0..) |a, i| {
+            const pk = x.params[i];
+            if (std.mem.eql(u8, pk, "ro") or std.mem.eql(u8, pk, "mut") or std.mem.eql(u8, pk, "nul")) {
+                if (a.data != .call or !std.mem.eql(u8, a.data.call.name, pk) or a.data.call.args.len != 3)
+                    return self.failD(e.pos, "expected ro(...), mut(...) or nul(...) for this argument of", x.name);
+                const ca = a.data.call.args;
+                const ri = try self.regionAny(ca[0]);
+                try self.checkOwned(ca[0].pos, self.regions.items[ri].name);
+                const off = try self.matArg(ca[1]);
+                const len = try self.matArg(ca[2]);
+                try arg_texts.append(self.alloc, bufs.items.len);
+                try bufs.append(self.alloc, .{ .ri = ri, .kind = bufKind(pk).?, .off = off.text, .len = len.text, .pos = a.pos, .is_mut = std.mem.eql(u8, pk, "mut") });
+                try vals.append(self.alloc, "");
+            } else {
+                const v = try self.expr(a, .none);
+                const want: T = if (std.mem.eql(u8, pk, "f64")) .f64 else .i64;
+                if (v.ty != want) return self.fail(a.pos, "the argument has the wrong type");
+                const m = if (want == .f64) v else try self.mat(v);
+                try arg_texts.append(self.alloc, null);
+                try vals.append(self.alloc, m.text);
+            }
+        }
+        for (bufs.items) |b| {
+            if (!b.is_mut) continue;
+            for (bufs.items) |o| {
+                if (!o.is_mut and o.ri == b.ri) try self.softD(b.pos, "a mut buffer must not overlap a leased or ro region:", "mut");
+            }
+            if (self.isLeased(b.ri)) try self.softD(b.pos, "a mut buffer must not overlap a leased or ro region:", "mut");
+        }
+        var made: std.ArrayList(usize) = .empty;
+        for (bufs.items) |b| {
+            if (b.is_mut) continue;
+            if (self.isLeased(b.ri)) continue;
+            var dup = false;
+            for (made.items) |m| if (m == b.ri) {
+                dup = true;
+            };
+            if (dup) continue;
+            const r = self.regions.items[b.ri];
+            _ = try self.node(.none, .i64, "RegionLease {s} a={d} b=0", .{ laneOf(r.ty), r.slot });
+            try made.append(self.alloc, b.ri);
+        }
+        var final: std.ArrayList([]const u8) = .empty;
+        for (arg_texts.items, 0..) |bi, i| {
+            if (bi) |k| {
+                const b = bufs.items[k];
+                const op = try self.node(.none, .i64, "FfiBuf i64x1 a={d} b={s} c={s} d={s}", .{ self.regions.items[b.ri].slot, b.kind, b.off, b.len });
+                try final.append(self.alloc, op.text);
+            } else try final.append(self.alloc, vals.items[i]);
+        }
+        const none: []const u8 = "none";
+        if (final.items.len > 3) {
+            const a4 = final.items[3];
+            const a5 = if (final.items.len > 4) final.items[4] else none;
+            const a6 = if (final.items.len > 5) final.items[5] else none;
+            _ = try self.node(.none, .i64, "CallArg i64x1 proof=1 a={s} b={s} c={s}", .{ a4, a5, a6 });
+        }
+        const b1 = if (final.items.len > 0) final.items[0] else none;
+        const c1 = if (final.items.len > 1) final.items[1] else none;
+        const d1 = if (final.items.len > 2) final.items[2] else none;
+        const lane: []const u8 = if (x.ret == .f64) "f64x1" else "i64x1";
+        const rt: T = if (x.ret == .void) .void else fromAst(x.ret);
+        const res = try self.node(dest, rt, "FfiCall {s} a={d} b={s} c={s} d={s}", .{ lane, x.idx, b1, c1, d1 });
+        for (made.items) |ri| {
+            const r = self.regions.items[ri];
+            try self.emitLine("_ = RegionEndLease {s} a={d} b=0", .{ laneOf(r.ty), r.slot });
+        }
+        return res;
+    }
+
+    fn valueIf(self: *Lower, e: *const ast.Expr, cond: *const ast.Expr, sig: []const u8, sig_pos: Pos, a: *const ast.Expr, b: *const ast.Expr, dest: Dest) Error!Op {
+        _ = e;
+        const ty: T = if (std.mem.eql(u8, sig, "i64")) .i64 else if (std.mem.eql(u8, sig, "f64")) .f64 else return self.fail(sig_pos, "@sig needs i64 or f64");
+        const c = try self.condition(cond);
+        const lab = self.newProofLabel();
+        try self.hdr_body.append(self.alloc, try self.fmt("proof {d} rule=block_sig target=0 lo=0 hi=0 witness={d}", .{ lab, @as(u32, if (ty == .i64) 33 else 17) }));
+        try self.emitLine("If proof={d} {s}", .{ self.proofPos(lab), c.text });
+        const av = try self.expr(a, .none);
+        if (av.ty != ty) try self.softD(a.pos, "an arm of a value `if` does not have the @sig type", exprText(a));
+        try self.emitLine("Else {s}", .{av.text});
+        const bv = try self.expr(b, .none);
+        if (bv.ty != ty) try self.softD(b.pos, "an arm of a value `if` does not have the @sig type", exprText(b));
+        const lane: []const u8 = if (bv.ty == .f64) "f64x1 " else "";
+        return self.node(dest, ty, "End {s}{s}", .{ lane, bv.text });
+    }
+
+    fn exprText(e: *const ast.Expr) []const u8 {
+        return switch (e.data) {
+            .int, .float, .name => |t| t,
+            else => "",
+        };
+    }
+
+    fn callTable(self: *Lower, e: *const ast.Expr, table: []const u8, idx: *const ast.Expr, args: []*ast.Expr, dest: Dest) Error!Op {
+        var tbl: ?FnTable = null;
+        for (self.tables.items) |t| if (std.mem.eql(u8, t.name, table)) {
+            tbl = t;
+        };
+        const t = tbl orelse return self.failD(e.pos, "unknown fntable", table);
+        const sigf = self.fns.items[t.ids[0]];
+        if (args.len != sigf.params.len) return self.failD(e.pos, "wrong number of arguments for", table);
+        const iv = try self.expr(idx, .none);
+        if (iv.ty != .i64) return self.fail(idx.pos, "the index of a call through a fntable must be i64:");
+        var vals: [5]Op = undefined;
+        for (args, 0..) |a, i| {
+            const x = try self.expr(a, .none);
+            if (x.ty != fromAst(sigf.params[i].ty)) return self.fail(a.pos, "the argument has the wrong type");
+            vals[i + 1] = x;
+        }
+        vals[0] = iv;
+        var ops: [5][]const u8 = undefined;
+        for (0..args.len + 1) |i| ops[i] = (try self.callArgOp(vals[i])).text;
+        const none: []const u8 = "none";
+        if (args.len > 2) {
+            const b4 = if (args.len > 3) ops[4] else none;
+            _ = try self.node(.none, .i64, "CallArg i64x1 a={s} b={s}", .{ ops[3], b4 });
+        }
+        const b1 = if (args.len > 0) ops[1] else none;
+        const c1 = if (args.len > 1) ops[2] else none;
+        const rt = fromAst(sigf.ret);
+        return self.node(dest, if (rt == .void) .void else rt, "CallIndirect table={d} idx={s} b={s} c={s}", .{ t.idx, ops[0], b1, c1 });
+    }
+
+    fn userCall(self: *Lower, e: *const ast.Expr, fi: *const FnInfo, args: []*ast.Expr, dest: Dest) Error!Op {
+        if (args.len != fi.params.len) try self.softD(e.pos, "wrong number of arguments for", fi.name);
+        try self.calls.append(self.alloc, .{ self.f.?.id, fi.id });
+        if (self.anyNotOwned()) try self.softD(e.pos, "call while a region is dropped or moved:", fi.name);
+        var txt: std.ArrayList(u8) = .empty;
+        for (args, 0..) |a, i| {
+            if (a.data == .name and self.findRegion(a.data.name) != null and self.lookup(a.data.name) == null) return self.fail(a.pos, "a region cannot be passed to a function");
+            const x = try self.expr(a, .none);
+            if (i < fi.params.len and x.ty != fromAst(fi.params[i].ty)) return self.failD(e.pos, "an argument has the wrong type in a call to", fi.name);
+            if (i > 0) try txt.appendSlice(self.alloc, ", ");
+            try txt.appendSlice(self.alloc, x.text);
+        }
+        const rt = fromAst(fi.ret);
+        if (rt == .f64) return self.node(dest, .f64, "Call f64x1 {s}({s})", .{ fi.full, txt.items });
+        return self.node(dest, if (rt == .void) .void else rt, "Call {s}({s})", .{ fi.full, txt.items });
+    }
+
+    const SysShape = struct { name: []const u8, op: []const u8, shape: []const u8, mask: u32 };
+    const sys_table = [_]SysShape{
+        .{ .name = "sys_argc", .op = "SysArgc", .shape = "", .mask = 256 },
+        .{ .name = "sys_argv", .op = "SysArgv", .shape = "vrvv", .mask = 256 },
+        .{ .name = "sys_read", .op = "SysRead", .shape = "vrvv", .mask = 336 },
+        .{ .name = "sys_write", .op = "SysWrite", .shape = "vrvv", .mask = 352 },
+        .{ .name = "sys_close", .op = "SysClose", .shape = "v", .mask = 112 },
+        .{ .name = "sys_exit", .op = "SysExit", .shape = "v", .mask = 256 },
+        .{ .name = "sys_clock", .op = "SysClockGettime", .shape = "v", .mask = 128 },
+    };
+
+    fn capFor(self: *Lower, mask: u32, fd: ?i64) u32 {
+        _ = self;
+        if (fd) |f| {
+            if (f >= 0 and f <= 2 and (mask & Cap.STDIO) != 0) return Cap.STDIO;
+        }
+        if (fd == null and (mask & Cap.STDIO) != 0 and (mask & ~Cap.STDIO) == 0) return Cap.STDIO;
+        const low = mask & (~mask +% 1);
+        return low;
+    }
+
+    fn checkCap(self: *Lower, e: *const ast.Expr, name: []const u8, mask: u32, fd: ?i64) Error!void {
+        {
+            self.cap_union |= mask;
+            const single = (mask & (mask - 1)) == 0;
+            const stdio_fd = fd != null and fd.? >= 0 and fd.? <= 2 and (mask & Cap.STDIO) != 0;
+            if (single or stdio_fd or mask == Cap.STDIO) {
+                self.cap_need |= if (stdio_fd) Cap.STDIO else mask;
+            } else try self.cap_flex.append(self.alloc, mask);
+            if (self.cap_auto) return;
+        }
+        if ((self.cap_mask & mask) == 0 and self.opts.check) return self.failD(e.pos, "missing capability for", name);
+    }
+
+    fn builtinCall(self: *Lower, e: *const ast.Expr, name: []const u8, args: []*ast.Expr, dest: Dest) Error!?Op {
+        const eq = std.mem.eql;
+        for (sys_table) |s| {
+            if (!eq(u8, s.name, name)) continue;
+            if (args.len != s.shape.len) return self.failD(e.pos, "wrong number of arguments for", name);
+            var fd: ?i64 = null;
+            if (eq(u8, name, "sys_read") or eq(u8, name, "sys_write") or eq(u8, name, "sys_close")) {
+                if (args[0].data == .int) fd = parseIntText(args[0].data.int);
+            }
+            try self.checkCap(e, name, s.mask, fd);
+            var txt: std.ArrayList(u8) = .empty;
+            for (args, 0..) |a, i| {
+                var piece: []const u8 = undefined;
+                if (s.shape[i] == 'r') {
+                    const r = try self.regionArg(a);
+                    piece = try self.fmt("{d}", .{r.slot});
+                } else {
+                    const x = try self.expr(a, .none);
+                    if (x.ty != .i64) return self.fail(a.pos, "the argument has the wrong type");
+                    piece = x.text;
+                }
+                try txt.append(self.alloc, ' ');
+                try txt.appendSlice(self.alloc, piece);
+            }
+            const op = s.op;
+            if (eq(u8, name, "sys_exit")) return try self.node(dest, .void, "{s}{s}", .{ op, txt.items });
+            return try self.node(dest, .i64, "{s}{s}", .{ op, txt.items });
+        }
+        if (eq(u8, name, "sys_open_at") or eq(u8, name, "sys_stat") or eq(u8, name, "sys_fstat")) {
+            const is_open = eq(u8, name, "sys_open_at");
+            const is_stat = eq(u8, name, "sys_stat");
+            const want: usize = if (is_open) 6 else if (is_stat) 7 else 3;
+            if (args.len != want) return self.failD(e.pos, "wrong number of arguments for", name);
+            try self.checkCap(e, name, if (is_open) 48 else 16, null);
+            var vals: [8]Op = undefined;
+            var rslot: [2]i64 = .{ 0, 0 };
+            var ri: usize = 0;
+            const shape: []const u8 = if (is_open) "vrvvvv" else if (is_stat) "vrvvvrv" else "vrv";
+            for (args, 0..) |a, i| {
+                if (shape[i] == 'r') {
+                    const r = try self.regionArg(a);
+                    rslot[ri] = r.slot;
+                    ri += 1;
+                } else {
+                    const x = try self.expr(a, .none);
+                    if (x.ty != .i64) return self.fail(a.pos, "the argument has the wrong type");
+                    vals[i] = x;
+                }
+            }
+            if (is_open) {
+                const a0 = try self.mat(vals[0]);
+                var ops: [4][]const u8 = undefined;
+                const idxs = [4]usize{ 2, 3, 4, 5 };
+                for (idxs, 0..) |ix, k| ops[k] = (try self.callArgOp(vals[ix])).text;
+                _ = try self.node(.none, .i64, "CallArg {s} {s} {s} {s}", .{ ops[0], ops[1], ops[2], ops[3] });
+                return try self.node(dest, .i64, "SysOpenAt a={s} b={d}", .{ a0.text, rslot[0] });
+            }
+            if (is_stat) {
+                const a0 = try self.mat(vals[0]);
+                const d0 = try self.mat(vals[6]);
+                var ops: [3][]const u8 = undefined;
+                const idxs = [3]usize{ 2, 3, 4 };
+                for (idxs, 0..) |ix, k| ops[k] = (try self.callArgOp(vals[ix])).text;
+                _ = try self.node(.none, .i64, "CallArg {s} {s} {s}", .{ ops[0], ops[1], ops[2] });
+                return try self.node(dest, .i64, "SysStat a={s} b={d} c={d} d={s}", .{ a0.text, rslot[0], rslot[1], d0.text });
+            }
+            const a0 = try self.mat(vals[0]);
+            const d0 = try self.mat(vals[2]);
+            return try self.node(dest, .i64, "SysStat a={s} b=none c={d} d={s}", .{ a0.text, rslot[0], d0.text });
+        }
+        if (eq(u8, name, "len")) {
+            if (args.len != 1) return self.failD(e.pos, "wrong number of arguments for", name);
+            if (args[0].data == .name) {
+                if (self.findGroup(args[0].data.name)) |g| return try self.node(dest, .i64, "ConstDataLen {d}", .{g.seg});
+            }
+            const r = try self.regionArg(args[0]);
+            return try self.node(dest, .i64, "RegionLen {d}", .{r.slot});
+        }
+        if (eq(u8, name, "grow")) {
+            if (args.len != 2) return self.failD(e.pos, "wrong number of arguments for", name);
+            const r = try self.regionArg(args[0]);
+            const n = try self.expr(args[1], .none);
+            return try self.node(dest, .i64, "RegionGrow {d} {s}", .{ r.slot, n.text });
+        }
+        if (eq(u8, name, "free")) {
+            if (args.len != 1) return self.failD(e.pos, "wrong number of arguments for", name);
+            const r = try self.regionArg(args[0]);
+            return try self.node(dest, .void, "RegionFree {d}", .{r.slot});
+        }
+        if (eq(u8, name, "drop")) {
+            if (args.len != 1) return self.failD(e.pos, "wrong number of arguments for", name);
+            const ri = try self.regionAny(args[0]);
+            const r = self.regions.items[ri];
+            if (!std.mem.eql(u8, r.lo_text, "0")) try self.softD(e.pos, "drop needs a region with `min 0`:", "drop");
+            try self.checkOwned(args[0].pos, r.name);
+            try self.emitLine("RegionDrop {s} {d}", .{ laneOf(r.ty), r.slot });
+            self.f_rstate[ri] = 1;
+            return Op{ .text = "", .ty = .void };
+        }
+        if (eq(u8, name, "new")) {
+            if (args.len != 2) return self.failD(e.pos, "wrong number of arguments for", name);
+            const ri = try self.regionAny(args[0]);
+            const r = self.regions.items[ri];
+            const n = try self.expr(args[1], .none);
+            if (n.ty != .i64) return self.fail(args[1].pos, "the argument has the wrong type");
+            try self.emitLine("RegionNew {s} {d} {s}", .{ laneOf(r.ty), r.slot, n.text });
+            self.f_rstate[ri] = 0;
+            return Op{ .text = "", .ty = .void };
+        }
+        if (eq(u8, name, "move")) {
+            if (args.len != 2) return self.failD(e.pos, "wrong number of arguments for", name);
+            const si = try self.regionAny(args[0]);
+            const di = try self.regionAny(args[1]);
+            const sr = self.regions.items[si];
+            const dr = self.regions.items[di];
+            if (self.f_rstate[si] != 0) try self.softD(e.pos, "use of a region that was dropped or moved:", "move");
+            if (sr.ty != dr.ty) return self.failD(e.pos, "move between regions of different element types:", "move");
+            if (self.f_rstate[di] == 0) try self.softD(e.pos, "the target of move is still owned:", "move");
+            try self.emitLine("RegionMove {s} {d} {d}", .{ laneOf(sr.ty), sr.slot, dr.slot });
+            self.f_rstate[si] = 2;
+            self.f_rstate[di] = 0;
+            return Op{ .text = "", .ty = .void };
+        }
+        if (self.cur_kind == .pipeline or self.cur_kind == .kernel) {
+            if (try self.colCall(e, name, args, dest)) |op| return op;
+        }
+        if (try self.concCall(e, name, args, dest)) |op| return op;
+        if (try self.netCall(e, name, args, dest)) |op| return op;
+        const fl = [_]struct { n: []const u8, op: []const u8, argc: usize }{
+            .{ .n = "sqrt", .op = "Sqrt", .argc = 1 },
+            .{ .n = "floor", .op = "Floor", .argc = 1 },
+            .{ .n = "ceil", .op = "Ceil", .argc = 1 },
+            .{ .n = "abs", .op = "Abs", .argc = 1 },
+            .{ .n = "ln", .op = "Ln", .argc = 1 },
+            .{ .n = "exp", .op = "Exp", .argc = 1 },
+            .{ .n = "min", .op = "Min", .argc = 2 },
+            .{ .n = "max", .op = "Max", .argc = 2 },
+            .{ .n = "fma", .op = "Fma", .argc = 3 },
+        };
+        for (fl) |f| {
+            if (!eq(u8, f.n, name)) continue;
+            if (!self.opts.target_any and self.cur_kind != .kernel and self.cur_kind != .pipeline)
+                try self.softD(e.pos, "the x64 backend does not support this float builtin (use --target=any to lower it anyway):", name);
+            if (args.len != f.argc) return self.failD(e.pos, "wrong number of arguments for", name);
+            var txt: std.ArrayList(u8) = .empty;
+            for (args) |a| {
+                const x = try self.expr(a, .none);
+                if (x.ty != .f64) return self.failD(e.pos, "this function takes f64 arguments:", name);
+                try txt.append(self.alloc, ' ');
+                try txt.appendSlice(self.alloc, x.text);
+            }
+            return try self.node(dest, .f64, "{s} f64x1{s}", .{ f.op, txt.items });
+        }
+        return null;
+    }
+
+    // ---------------------------------------------------------------- statements
+
+    fn lowerBlock(self: *Lower, list: []const ast.Stmt) Error!void {
+        const mark = self.f_next_slot;
+        try self.pushScope();
+        for (list) |*s| try self.stmt(s);
+        self.popScope(mark);
+    }
+
+    fn stmt(self: *Lower, s: *const ast.Stmt) Error!void {
+        try self.comment(s.pos);
+        switch (s.data) {
+            .let => |l| try self.letStmt(l.name, l.init),
+            .var_ => |v| try self.varStmt(s, v.name, v.init),
+            .assign => |a| try self.assignStmt(s, a.op, a.lhs, a.rhs),
+            .if_ => |i| try self.ifStmt(s.pos, i.cond, i.then, i.els),
+            .while_ => |w| try self.whileStmt(s, w.cond, w.bound, w.label, w.body),
+            .loop => |l| try self.loopStmt(s, l.bound, l.label, l.body),
+            .break_ => |b| try self.jump(s, true, b.label, b.label_pos, b.cond),
+            .continue_ => |b| try self.jump(s, false, b.label, b.label_pos, b.cond),
+            .ret => |r| try self.retStmt(s, r, false),
+            .expr => |e| try self.exprStmt(e),
+            .switch_ => |sw| try self.switchStmt(s, sw.value, sw.arms, sw.els),
+            .lease => |l| try self.leaseStmt(s, l.name, l.name_pos, l.body),
+        }
+    }
+
+    fn switchStmt(self: *Lower, s: *const ast.Stmt, value: *const ast.Expr, arms: []const ast.Stmt.Arm, els: ?[]const ast.Stmt) Error!void {
+        const v = try self.expr(value, .none);
+        if (v.ty != .i64) return self.failD(value.pos, "a switch needs an i64 value:", "switch");
+        if (arms.len == 0) return self.failD(s.pos, "a switch needs at least one case:", "switch");
+        var vals = try self.alloc.alloc(i64, arms.len);
+        var lo: i64 = std.math.maxInt(i64);
+        var hi: i64 = -1;
+        for (arms, 0..) |a, i| {
+            const cv = (try self.constValue(a.value)) orelse return self.failD(a.pos, "a switch case must be a non-negative integer or an enum member; found", "case");
+            if (cv < 0) return self.failD(a.pos, "a switch case must be a non-negative integer or an enum member; found", try self.fmt("{d}", .{cv}));
+            for (vals[0..i]) |o| if (o == cv) try self.softD(a.pos, "this switch case appears twice; found", try self.fmt("{d}", .{cv}));
+            vals[i] = cv;
+            lo = @min(lo, cv);
+            hi = @max(hi, cv);
+        }
+        if (hi - lo > 255) try self.softD(s.pos, "the cases of this switch are too far apart (at most 256 values from the lowest to the highest case):", "switch");
+        const k = arms.len;
+        const base_frames = self.f_frames.items.len;
+        var i: usize = 0;
+        while (i < k + 2) : (i += 1) {
+            try self.emitLine("Block", .{});
+            try self.f_frames.append(self.alloc, .{ .kind = .block, .id = 0 });
+        }
+        var sel = v;
+        if (lo != 0) {
+            const c = try self.node(.none, .i64, "ConstI64 {d}", .{lo});
+            sel = try self.node(.none, .i64, "Sub {s} {s}", .{ v.text, c.text });
+        }
+        const tidx = self.n_brtable_idx;
+        self.n_brtable_idx += 1;
+        var line: std.ArrayList(u8) = .empty;
+        try line.print(self.alloc, "br_table {d} default={d} targets=", .{ tidx, k });
+        var c: i64 = lo;
+        while (c <= hi) : (c += 1) {
+            var tgt: usize = k;
+            for (vals, 0..) |cv, ai| if (cv == c) {
+                tgt = ai;
+            };
+            if (c > lo) try line.append(self.alloc, ',');
+            try line.print(self.alloc, "{d}", .{tgt});
+        }
+        try self.hdr_body.append(self.alloc, line.items);
+        self.n_brtable += 1;
+        try self.emitLine("_ = BrTable {s} {d}", .{ sel.text, tidx });
+        try self.emitLine("End", .{});
+        _ = self.f_frames.pop();
+        const entry = try self.alloc.dupe(u8, self.f_rstate);
+        var states: std.ArrayList([]u8) = .empty;
+        var ai: usize = 0;
+        while (ai <= k) : (ai += 1) {
+            @memcpy(self.f_rstate, entry);
+            const body: []const ast.Stmt = if (ai < k) arms[ai].body else (els orelse &.{});
+            try self.lowerBlock(body);
+            if (!blockDiverges(body)) {
+                try states.append(self.alloc, try self.alloc.dupe(u8, self.f_rstate));
+            }
+            if (ai < k and !blockDiverges(body)) {
+                try self.emitLine("Br {d}", .{k - ai});
+            }
+            try self.emitLine("End", .{});
+            _ = self.f_frames.pop();
+        }
+        if (states.items.len > 0) {
+            for (states.items[1..]) |st| if (!std.mem.eql(u8, st, states.items[0])) try self.soft(s.pos, "the arms of this switch leave regions in different states (dropped or moved)");
+            @memcpy(self.f_rstate, states.items[0]);
+        }
+        _ = base_frames;
+    }
+
+    fn leaseStmt(self: *Lower, s: *const ast.Stmt, name: []const u8, npos: Pos, body: []const ast.Stmt) Error!void {
+        _ = s;
+        const ri = self.regionIndex(name) orelse return self.failD(npos, "expected a region name in `lease`:", name);
+        try self.checkOwned(npos, name);
+        if (self.isLeased(ri)) return self.failD(npos, "the region is already leased:", name);
+        const r = self.regions.items[ri];
+        _ = try self.node(.none, .i64, "RegionLease {s} a={d} b=0", .{ laneOf(r.ty), r.slot });
+        try self.leased.append(self.alloc, ri);
+        const skipped0 = self.skipped_jumps;
+        const loops_at = self.f_loops.items.len;
+        const saved = self.lease_loops;
+        self.lease_loops = loops_at;
+        try self.lowerBlock(body);
+        self.lease_loops = saved;
+        _ = self.leased.pop();
+        if (!blockDiverges(body) or self.skipped_jumps != skipped0) try self.emitLine("_ = RegionEndLease {s} a={d} b=0", .{ laneOf(r.ty), r.slot });
+    }
+
+    fn exprStmt(self: *Lower, e: *const ast.Expr) Error!void {
+        switch (e.data) {
+            .call => |c| {
+                const op = try self.callStmt(e, c.name, c.args);
+                _ = op;
+            },
+            else => return self.fail(e.pos, "this expression statement has no effect"),
+        }
+    }
+
+    fn callStmt(self: *Lower, e: *const ast.Expr, name: []const u8, args: []*ast.Expr) Error!void {
+        const dd: Dest = if (self.cur_kind == .kernel and std.mem.eql(u8, name, "store_col")) .none else .discard;
+        _ = try self.callExpr(e, name, args, dd);
+    }
+
+    fn letStmt(self: *Lower, name: []const u8, ie: *const ast.Expr) Error!void {
+        if (std.mem.eql(u8, name, "_")) {
+            if (ie.data != .call) return self.fail(ie.pos, "this expression has no effect");
+            try self.callStmt(ie, ie.data.call.name, ie.data.call.args);
+            return;
+        }
+        const x = try self.expr(ie, .{ .label = name });
+        if (x.ty == .void) return self.fail(ie.pos, "this expression has no value");
+        if (x.fresh) {
+            try self.bind(.{ .name = name, .kind = .label, .op = .{ .text = x.text, .ty = x.ty, .lit = null, .lane = x.lane }, .is_let = true });
+            return;
+        }
+        if (x.local) {
+            const copy = try self.node(.{ .label = name }, x.ty, "Add {s} 0", .{x.text});
+            try self.bind(.{ .name = name, .kind = .label, .op = copy, .is_let = true });
+            return;
+        }
+        try self.bind(.{ .name = name, .kind = .alias, .op = x, .is_let = true });
+    }
+
+    fn varStmt(self: *Lower, s: *const ast.Stmt, name: []const u8, ini: ?*const ast.Expr) Error!void {
+        if (self.f_next_slot >= 64) try self.soft(s.data.var_.name_pos, "too many local variables in scope (64 at most)");
+        const slot = self.f_next_slot;
+        self.f_next_slot += 1;
+        const alias = try self.uniqueLocal(name);
+        var ty: T = .i64;
+        if (ini) |ie| {
+            try self.emitLine("local %{s} = {d}", .{ alias, slot });
+            const x = try self.expr(ie, .{ .local = alias });
+            if (x.ty == .void) return self.fail(ie.pos, "this expression has no value");
+            if (x.ty == .bool) return self.fail(ie.pos, "only an i64 variable can be copied by `let`");
+            ty = x.ty;
+            if (!x.fresh) try self.emitLine("%{s} = {s}", .{ alias, x.text });
+        } else {
+            try self.emitLine("local %{s} = {d}", .{ alias, slot });
+        }
+        try self.bind(.{ .name = name, .kind = .local, .op = .{ .text = try self.fmt("%{s}", .{alias}), .ty = ty, .local = true }, .is_let = false });
+    }
+
+    fn assignStmt(self: *Lower, s: *const ast.Stmt, opx: []const u8, lhs: *const ast.Expr, rhs: *const ast.Expr) Error!void {
+        _ = s;
+        const compound = opx.len > 1;
+        const bop = if (compound) opx[0 .. opx.len - 1] else "";
+        switch (lhs.data) {
+            .name => |n| {
+                const b = self.lookup(n) orelse return self.failD(lhs.pos, "undefined variable", n);
+                if (b.is_let or b.kind == .alias or b.kind == .label) {
+                    try self.softD(lhs.pos, "cannot assign to a `let` binding", n);
+                    _ = try self.expr(rhs, .none);
+                    return;
+                }
+                const target = b.op;
+                const alias = target.text[1..];
+                if (compound) {
+                    const rv = try self.expr(rhs, .none);
+                    const cur = Op{ .text = target.text, .ty = target.ty, .local = true };
+                    _ = try self.binaryOp(lhs, bop, cur, rv, .{ .local = alias });
+                } else {
+                    const x = try self.expr(rhs, .{ .local = alias });
+                    if (x.ty != target.ty) try self.soft(rhs.pos, "the types of the variable and the value differ");
+                    if (!x.fresh) try self.emitLine("{s} = {s}", .{ target.text, x.text });
+                }
+            },
+            .index => |ix| {
+                const r = self.findRegion(ix.base) orelse return self.failD(lhs.pos, "only a region can be indexed", ix.base);
+                try self.checkOwned(lhs.pos, ix.base);
+                if (self.isLeased(self.regionIndex(ix.base).?)) try self.softD(lhs.pos, "write to a leased region:", ix.base);
+                const i = try self.expr(ix.idx, .none);
+                if (i.ty != .i64) return self.fail(ix.idx.pos, "an index must be i64");
+                var lab: usize = 0;
+                if (ix.bound) |bn| {
+                    if (bn > 1000000) try self.softBound(ix.bound_pos, bn);
+                    lab = self.newProofLabel();
+                    try self.hdr_body.append(self.alloc, try self.fmt("proof {d} rule=region_index_in_bounds target={d} lo=0 hi={d} witness=0", .{ lab, r.slot, bn }));
+                }
+                var v: Op = undefined;
+                if (compound) {
+                    const cur = try self.node(.none, fromAst(r.ty), "RegionLoad {s} {d} {s}", .{ laneOf(r.ty), r.slot, i.text });
+                    const rv = try self.expr(rhs, .none);
+                    v = try self.binaryOp(lhs, bop, cur, rv, .none);
+                } else {
+                    v = try self.expr(rhs, .none);
+                }
+                if (v.ty != fromAst(r.ty)) return self.fail(rhs.pos, "the type of the value differs from the region element type");
+                if (ix.bound != null) {
+                    try self.emitLine("RegionStore {s} {d} {s} {s} proof={d}", .{ laneOf(r.ty), r.slot, i.text, v.text, self.proofPos(lab) });
+                } else try self.emitLine("RegionStore {s} {d} {s} {s}", .{ laneOf(r.ty), r.slot, i.text, v.text });
+            },
+            else => return self.fail(lhs.pos, "cannot assign to this expression"),
+        }
+    }
+
+    fn binaryOp(self: *Lower, at: *const ast.Expr, op: []const u8, a: Op, b: Op, dest: Dest) Error!Op {
+        const eq = std.mem.eql;
+        if (a.ty != b.ty) try self.soft(at.pos, "the operands have different types");
+        const arith = eq(u8, op, "+") or eq(u8, op, "-") or eq(u8, op, "*") or eq(u8, op, "/");
+        if (arith) {
+            if (!isNum(a.ty)) return self.fail(at.pos, "arithmetic needs i64 or f64 operands");
+            const nm = if (eq(u8, op, "+")) "Add" else if (eq(u8, op, "-")) "Sub" else if (eq(u8, op, "*")) "Mul" else "Div";
+            if (a.ty == .f64) return self.node(dest, .f64, "{s} f64x1 {s} {s}", .{ nm, a.text, b.text });
+            return self.node(dest, .i64, "{s} {s} {s}", .{ nm, a.text, b.text });
+        }
+        if (a.ty != .i64) return self.fail(at.pos, "this operator needs i64 operands");
+        const nm: []const u8 = if (eq(u8, op, "%")) "Rem" else if (eq(u8, op, "&")) "BitAnd" else if (eq(u8, op, "|")) "BitOr" else if (eq(u8, op, "^")) "BitXor" else if (eq(u8, op, "<<")) "Shl" else if (eq(u8, op, ">>")) "ShrU" else "ShrS";
+        return self.node(dest, .i64, "{s} {s} {s}", .{ nm, a.text, b.text });
+    }
+
+    fn condition(self: *Lower, e: *const ast.Expr) Error!Op {
+        const c = try self.expr(e, .none);
+        if (c.ty != .bool) return self.fail(e.pos, "a condition must be a bool");
+        return c;
+    }
+
+    fn blockDiverges(list: []const ast.Stmt) bool {
+        if (list.len == 0) return false;
+        return switch (list[list.len - 1].data) {
+            .ret => true,
+            .break_ => |b| b.cond == null,
+            .continue_ => |b| b.cond == null,
+            else => false,
+        };
+    }
+
+    fn ifStmt(self: *Lower, pos: Pos, cond: *const ast.Expr, then: []const ast.Stmt, els: ?[]const ast.Stmt) Error!void {
+        const c = try self.condition(cond);
+        try self.emitLine("If {s}", .{c.text});
+        try self.f_frames.append(self.alloc, .{ .kind = .iff, .id = 0 });
+        const entry = try self.alloc.dupe(u8, self.f_rstate);
+        try self.lowerBlock(then);
+        const s1 = try self.alloc.dupe(u8, self.f_rstate);
+        var s2 = entry;
+        if (els) |e| {
+            @memcpy(self.f_rstate, entry);
+            try self.emitLine("Else", .{});
+            try self.lowerBlock(e);
+            s2 = try self.alloc.dupe(u8, self.f_rstate);
+        }
+        _ = self.f_frames.pop();
+        try self.emitLine("End", .{});
+        const d1 = blockDiverges(then);
+        const d2 = if (els) |e| blockDiverges(e) else false;
+        if (d1 and !d2) {
+            @memcpy(self.f_rstate, s2);
+        } else if (d2 and !d1) {
+            @memcpy(self.f_rstate, s1);
+        } else if (!std.mem.eql(u8, s1, s2)) {
+            try self.soft(pos, "the branches of this if leave regions in different states (dropped or moved)");
+        } else @memcpy(self.f_rstate, s1);
+    }
+
+    fn proofPos(self: *Lower, lab: usize) usize {
+        return lab + self.n_data + self.n_calltable + self.n_brtable;
+    }
+
+    fn newProofLabel(self: *Lower) usize {
+        const l = self.label_counter;
+        self.label_counter += 1;
+        return l;
+    }
+
+    fn loopHead(self: *Lower, s: *const ast.Stmt, bound: ?u64, bound_pos: Pos, label: ?[]const u8) Error!void {
+        _ = bound_pos;
+        const bp: Pos = switch (s.data) {
+            .while_ => |w| w.bound_pos,
+            .loop => |l| l.bound_pos,
+            else => s.pos,
+        };
+        if (bound) |b| if (b > 1000000) try self.softBound(bp, b);
+        try self.emitLine("Block", .{});
+        const bidx = self.f_frames.items.len;
+        try self.f_frames.append(self.alloc, .{ .kind = .block, .id = self.f_next_loop_id });
+        if (bound) |b| {
+            const lab = self.newProofLabel();
+            const posn = lab + self.n_data + self.n_calltable + self.n_brtable;
+            try self.hdr_body.append(self.alloc, try self.fmt("proof {d} rule=loop_bound target=0 lo=0 hi={d} witness=0", .{ lab, b }));
+            try self.emitLine("Loop proof={d}", .{posn});
+        } else {
+            self.f_has_loop_nobound = true;
+            try self.emitLine("Loop", .{});
+        }
+        const lidx = self.f_frames.items.len;
+        try self.f_frames.append(self.alloc, .{ .kind = .loop, .id = self.f_next_loop_id });
+        try self.f_loops.append(self.alloc, .{ .label = label, .id = self.f_next_loop_id, .block_idx = bidx, .loop_idx = lidx, .depth_lease = 0 });
+        self.f_next_loop_id += 1;
+    }
+
+    fn loopTail(self: *Lower) !void {
+        try self.emitLine("Br 0", .{});
+        try self.emitLine("End", .{});
+        try self.emitLine("End", .{});
+        _ = self.f_frames.pop();
+        _ = self.f_frames.pop();
+        _ = self.f_loops.pop();
+    }
+
+    fn checkBound(self: *Lower, s: *const ast.Stmt, bound: ?u64) Error!void {
+        if (bound == null) {
+            self.cap_need |= Cap.DIVERGE;
+            if (self.cap_auto) {
+            } else if ((self.cap_mask & Cap.DIVERGE) == 0 and self.opts.check) return self.fail(s.pos, "a loop needs `@bound(N)` or `cap DIVERGE`");
+        }
+    }
+
+    fn whileStmt(self: *Lower, s: *const ast.Stmt, cond: *const ast.Expr, bound: ?u64, label: ?[]const u8, body: []const ast.Stmt) Error!void {
+        try self.checkBound(s, bound);
+        try self.loopHead(s, bound, s.pos, label);
+        const c = try self.condition(cond);
+        const stop = try self.node(.none, .bool, "MaskNot {s}", .{c.text});
+        try self.emitLine("BrIf {s} 1", .{stop.text});
+        const entry = try self.alloc.dupe(u8, self.f_rstate);
+        try self.lowerBlock(body);
+        if (!std.mem.eql(u8, entry, self.f_rstate)) try self.soft(s.pos, "this loop changes the dropped or moved regions on each pass");
+        try self.loopTail();
+    }
+
+    fn loopStmt(self: *Lower, s: *const ast.Stmt, bound: ?u64, label: ?[]const u8, body: []const ast.Stmt) Error!void {
+        try self.checkBound(s, bound);
+        try self.loopHead(s, bound, s.pos, label);
+        const entry = try self.alloc.dupe(u8, self.f_rstate);
+        try self.lowerBlock(body);
+        if (!std.mem.eql(u8, entry, self.f_rstate)) try self.soft(s.pos, "this loop changes the dropped or moved regions on each pass");
+        try self.loopTail();
+    }
+
+    fn jump(self: *Lower, s: *const ast.Stmt, is_break: bool, label: ?[]const u8, label_pos: Pos, cond: ?*const ast.Expr) Error!void {
+        if (self.f_loops.items.len == 0) {
+            try self.softD(s.pos, "this is not inside a loop:", if (is_break) "break" else "continue");
+            self.skipped_jumps += 1;
+            return;
+        }
+        var target: LoopInfo = self.f_loops.items[self.f_loops.items.len - 1];
+        if (label) |l| {
+            var found = false;
+            var i = self.f_loops.items.len;
+            while (i > 0) {
+                i -= 1;
+                if (self.f_loops.items[i].label) |ll| {
+                    if (std.mem.eql(u8, ll, l)) {
+                        target = self.f_loops.items[i];
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (!found) {
+                try self.softD(label_pos, "no enclosing loop has the label", l);
+                self.skipped_jumps += 1;
+                return;
+            }
+        }
+        if (self.leased.items.len > 0) {
+            var idx: usize = 0;
+            for (self.f_loops.items, 0..) |l, i| if (l.id == target.id) {
+                idx = i;
+            };
+            if (idx < self.lease_loops) try self.softD(s.pos, "cannot leave a lease block with", if (is_break) "break" else "continue");
+        }
+        const top = self.f_frames.items.len - 1;
+        const depth = top - (if (is_break) target.block_idx else target.loop_idx);
+        if (cond) |c| {
+            const cv = try self.condition(c);
+            try self.emitLine("BrIf {s} {d}", .{ cv.text, depth });
+        } else {
+            try self.emitLine("Br {d}", .{depth});
+        }
+    }
+
+    fn retStmt(self: *Lower, s: *const ast.Stmt, r: ?*const ast.Expr, is_last: bool) Error!void {
+        const f = self.f.?;
+        if (self.leased.items.len > 0) try self.softD(s.pos, "cannot leave a lease block with", "return");
+        const rt = fromAst(f.ret);
+        const kw: []const u8 = if (is_last) "End" else "Return";
+        if (self.anyNotOwned() and f.decl.effects == null and !f.decl.effects_none) try self.soft(s.pos, "a region is dropped or moved when the function returns");
+        if (r) |e| {
+            const v = try self.expr(e, .none);
+            if (rt == .void) try self.soft(s.pos, "the returned value does not have the return type of the function");
+            if (v.ty != rt) try self.soft(e.pos, "the returned value does not have the return type of the function");
+            if (rt == .f64) try self.emitLine("{s} f64x1 {s}", .{ kw, v.text }) else try self.emitLine("{s} {s}", .{ kw, v.text });
+        } else {
+            if (rt != .void) try self.soft(s.pos, "the returned value does not have the return type of the function");
+            try self.emitLine("{s}", .{kw});
+        }
+    }
+
+    // ---------------------------------------------------------------- functions
+
+    fn lowerFn(self: *Lower, fi: *const FnInfo) Error!void {
+        const d = fi.decl;
+        self.resetFn();
+        self.f = fi;
+        self.cur_kind = d.kind;
+        self.f_rstate = try self.alloc.alloc(u8, self.regions.items.len);
+        @memset(self.f_rstate, 0);
+        self.f_has_loop_nobound = false;
+        try self.comment(d.pos);
+        self.len_cache = .empty;
+        if (d.kind == .pipeline) {
+            self.pipeline = true;
+            try self.pushScope();
+            for (d.attrs) |at| {
+                if (std.mem.eql(u8, at.name, "fg") and at.args.len > 0) self.fg = parseIntText(at.args[0]) orelse 1;
+                if (std.mem.eql(u8, at.name, "pol") and at.args.len > 0) self.pol = at.args[0];
+            }
+            for (d.body) |*st| {
+                if (st.data == .ret) {
+                    try self.comment(st.pos);
+                    const v = try self.expr(st.data.ret.?, .none);
+                    try self.emitLine("output {s}", .{v.text});
+                } else try self.stmt(st);
+            }
+            return;
+        }
+        const lane: []const u8 = if (d.ret == .f64) "f64x1 " else "";
+        if (d.kind == .entry) {
+            try self.emitLine("$entry__ = Func {s}{s}", .{ lane, fi.full });
+        } else {
+            try self.emitLine("Func {s}{s}", .{ lane, fi.full });
+        }
+        try self.pushScope();
+        for (d.params, 0..) |p, i| {
+            try self.bind(.{ .name = p.name, .kind = .param, .op = .{ .text = try self.fmt("%{d}", .{i}), .ty = fromAst(p.ty), .local = true }, .is_let = false });
+        }
+        self.f_next_slot = d.params.len;
+        const n = d.body.len;
+        var ended = false;
+        for (d.body, 0..) |*s, i| {
+            if (i + 1 == n and s.data == .ret) {
+                try self.comment(s.pos);
+                try self.retStmt(s, s.data.ret, true);
+                ended = true;
+            } else try self.stmt(s);
+        }
+        if (!ended) {
+            if (d.ret != .void) return self.fail(d.end_pos, "a function with a result must end with `return`");
+            if (self.anyNotOwned() and d.effects == null and !d.effects_none) try self.soft(d.end_pos, "a region is dropped or moved when the function ends");
+            try self.emitLine("End", .{});
+        }
+        try self.emitLine("", .{});
+    }
+
+    fn hasCycle(self: *Lower) bool {
+        const n = self.fns.items.len;
+        const color = self.alloc.alloc(u8, n) catch return true;
+        @memset(color, 0);
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            if (color[i] == 0 and self.dfs(i, color)) return true;
+        }
+        return false;
+    }
+
+    fn dfs(self: *Lower, u: usize, color: []u8) bool {
+        color[u] = 1;
+        for (self.calls.items) |e| {
+            if (e[0] != u) continue;
+            if (color[e[1]] == 1) return true;
+            if (color[e[1]] == 0 and self.dfs(e[1], color)) return true;
+        }
+        color[u] = 2;
+        return false;
+    }
+
+    // ---------------------------------------------------------------- assembly
+
+    pub fn run(self: *Lower) Error![]const u8 {
+        try self.collect();
+        for (self.tables.items) |*t| {
+            var ids: std.ArrayList(usize) = .empty;
+            var first: ?usize = null;
+            for (t.members, 0..) |m, i| {
+                const fi = self.fn_index.get(m) orelse return self.failD(t.pos[i], "unknown function", m);
+                const f = self.fns.items[fi];
+                if (f.params.len > 4) return self.failD(t.pos[i], "functions in a fntable take at most 4 parameters:", m);
+                if (first) |fst| {
+                    const g = self.fns.items[fst];
+                    var same = g.params.len == f.params.len and g.ret == f.ret;
+                    if (same) for (g.params, 0..) |pp, k| {
+                        if (pp.ty != f.params[k].ty) same = false;
+                    };
+                    if (!same) try self.softD(t.pos[i], "a fntable needs functions with one signature:", m);
+                } else first = fi;
+                try ids.append(self.alloc, fi);
+            }
+            t.ids = ids.items;
+            self.n_calltable += 1;
+        }
+        var has_entry = false;
+        var entry_name: []const u8 = "";
+        for (self.fns.items) |fi| {
+            if (fi.decl.kind == .entry) {
+                if (has_entry) return self.fail(fi.decl.pos, "more than one `entry fn`");
+                has_entry = true;
+                entry_name = fi.full;
+                if (fi.params.len != 0) return self.fail(fi.decl.pos, "the `entry fn` takes no parameters");
+            }
+            if (fi.params.len > 4) try self.soft(fi.decl.name_pos, "a function takes at most 4 parameters");
+        }
+        for (self.chans.items) |_| _ = self.newProofLabel();
+        for (self.regions.items) |r| {
+            const lab = self.newProofLabel();
+            const wit: []const u8 = switch (r.ty) {
+                .u8 => "u8",
+                .i64 => "i64",
+                .f64 => "f64",
+                .bool => "mask",
+                .void => "void",
+            };
+            const io: []const u8 = switch (r.io) {
+                .plain => "plain",
+                .input => "input",
+                .output => "output",
+            };
+            try self.region_lines.append(self.alloc, try self.fmt("proof {d} rule=region_decl target={d} lo={s} hi={s} witness={s}:{s}", .{ lab, r.slot, r.lo_text, r.hi_text, wit, io }));
+        }
+        for (self.file.items) |*it| {
+            if (it.data == .data) {
+                self.n_data += 1;
+            }
+        }
+        for (self.fns.items) |*fi| {
+            if (fi.imported) continue;
+            try self.lowerFn(fi);
+        }
+        if (!has_entry and !self.pipeline) {
+            var any_export = false;
+            for (self.fns.items) |fi| if (fi.decl.exported or fi.imported) {
+                any_export = true;
+            };
+            if (!any_export) try self.soft(.{ .line = 1, .col = 1 }, "the program has no `entry fn`");
+        }
+        if (self.hasCycle()) self.cap_need |= Cap.DIVERGE;
+        for (self.cap_flex.items) |m| {
+            if ((self.cap_need & m) == 0) self.cap_need |= m & (~m +% 1);
+        }
+        if (!self.cap_auto and self.have_cap and (self.cap_mask & ~(self.cap_need | self.cap_union)) != 0) self.warning = self.cap_pos;
+        // header
+        var out: Buf = .{ .alloc = self.alloc };
+        if (self.cap_auto) {
+            try out.print("cap 0x{x:0>8}\n", .{self.cap_need});
+        } else {
+            try out.print("cap {s}\n", .{self.cap_text});
+        }
+        for (self.used_builtins.items) |i| try out.print("const {s} = {d}\n", .{ builtins[i].name, builtins[i].val });
+        for (self.const_lines.items) |l| try out.print("{s}\n", .{l});
+        for (self.chans.items) |c| {
+            if (c.region_ty) |t| {
+                try out.print("chan {d} cap={s} kind=region:{s} max={s}\n", .{ c.idx, c.cap, tyName(t), c.max });
+            } else try out.print("chan {d} cap={s} kind=i64\n", .{ c.idx, c.cap });
+        }
+        for (self.regions.items) |r| {
+            if (r.imported) try out.print("import region {s} {d}\n", .{ r.name, r.slot });
+            if (r.exported) try out.print("export region {s} {d}\n", .{ r.name, r.slot });
+        }
+        for (self.region_lines.items) |l| try out.print("{s}\n", .{l});
+        for (self.data_lines.items) |l| try out.print("{s}\n", .{l});
+        for (self.arenas.items) |a| {
+            try out.print("arena {d} len={s} lane=f64x8", .{ a.idx, a.len });
+            if (a.align_.len > 0) try out.print(" align={s}", .{a.align_});
+            if (a.mut) try out.str(" mut=true");
+            if (a.ver_decl) try out.print(" ver={d}", .{a.ver});
+            try out.str("\n");
+        }
+        for (self.tables.items) |t| {
+            try out.print("call_table {d} funcs=", .{t.idx});
+            for (t.ids, 0..) |id, i| {
+                if (i > 0) try out.str(",");
+                try out.print("{d}", .{self.fns.items[id].id});
+            }
+            try out.str("\n");
+        }
+        for (self.hdr_body.items) |l| try out.print("{s}\n", .{l});
+        for (self.externs.items) |x| {
+            var ps: std.ArrayList(u8) = .empty;
+            for (x.params, 0..) |pk, i| {
+                if (i > 0) try ps.append(self.alloc, ',');
+                try ps.appendSlice(self.alloc, bufKind(pk) orelse pk);
+            }
+            const params: []const u8 = if (x.params.len == 0) "none" else ps.items;
+            try out.print("ffi {d} lib=\"{s}\" sym=\"{s}\" params={s} ret={s}{s}\n", .{ x.idx, x.lib, x.name, params, tyName(x.ret), if (x.worker_safe) " worker_safe=true" else "" });
+        }
+        var cx: usize = 0;
+        for (self.fns.items) |fi| {
+            for (fi.decl.attrs) |at| {
+                if (!std.mem.eql(u8, at.name, "c_export")) continue;
+                if (at.args.len == 0) return self.fail(at.pos, "expected a string");
+                const sym = std.mem.trim(u8, at.args[0], "\"");
+                var ps: std.ArrayList(u8) = .empty;
+                if (at.args.len > 1) {
+                    try ps.appendSlice(self.alloc, std.mem.trim(u8, at.args[1], "\""));
+                } else if (fi.params.len == 0) {
+                    try ps.appendSlice(self.alloc, "void");
+                } else for (fi.params, 0..) |p, i| {
+                    if (i > 0) try ps.append(self.alloc, ',');
+                    try ps.appendSlice(self.alloc, tyName(p.ty));
+                }
+                const ret = if (at.args.len > 2) std.mem.trim(u8, at.args[2], "\"") else if (fi.ret == .void) "void" else tyName(fi.ret);
+                try out.print("c_export {d} func={d} sym=\"{s}\" params={s} ret={s}\n", .{ cx, fi.id, sym, ps.items, ret });
+                cx += 1;
+            }
+        }
+        try out.str(self.hdr_funcs.list.items);
+        for (self.fns.items) |fi| {
+            if (self.pipeline) break;
+            try out.print("{s} func {s} {d}\n", .{ if (fi.imported) "import" else "export", fi.full, fi.id });
+            var ps: std.ArrayList(u8) = .empty;
+            for (fi.params, 0..) |p, i| {
+                if (i > 0) try ps.append(self.alloc, ',');
+                try ps.appendSlice(self.alloc, if (p.ty == .bool) "mask" else tyName(p.ty));
+            }
+            const hi: []const u8 = if (fi.params.len == 0) "0" else ps.items;
+            try out.print("proof auto rule=func_sig target={s} lo={d} hi={s} witness={s}\n", .{ fi.full, fi.params.len, hi, if (fi.ret == .void) "void" else tyName(fi.ret) });
+            if (fi.imported) continue;
+            const d = fi.decl;
+            if (d.effects_none) {
+                try out.print("func_region_effect func={s} slot=none pre=owned post=owned\n", .{fi.full});
+            } else if (d.effects) |effs| {
+                for (effs) |ef| try out.print("func_region_effect func={s} {s}={s} pre={s} post={s}\n", .{ fi.full, ef.kw, ef.slots, ef.pre, ef.post });
+            } else {
+                var sl: std.ArrayList(u8) = .empty;
+                var cnt: usize = 0;
+                for (self.regions.items) |r| {
+                    if (d.kind == .worker and !workerOk(r)) continue;
+                    if (cnt > 0) try sl.append(self.alloc, ',');
+                    try sl.print(self.alloc, "{d}", .{r.slot});
+                    cnt += 1;
+                }
+                if (cnt == 0) {
+                    try out.print("func_region_effect func={s} slot=none pre=owned post=owned\n", .{fi.full});
+                } else {
+                    try out.print("func_region_effect func={s} slots={s} pre=owned post=owned\n", .{ fi.full, sl.items });
+                }
+            }
+        }
+        try out.str(self.body.list.items);
+        if (has_entry and !self.pipeline) try out.str("output $entry__\n");
+        return out.list.items;
+    }
+};
+
+pub fn lower(alloc: std.mem.Allocator, file: ast.File, name: []const u8, opts: Options, diag: *Diag, warn: *?Pos) Error![]const u8 {
+    var l = Lower.init(alloc, file, name, opts, diag);
+    const out = try l.run();
+    warn.* = l.warning;
+    return out;
+}
