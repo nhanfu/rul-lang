@@ -5,6 +5,7 @@ const parse = @import("parse.zig");
 const dump = @import("dump.zig");
 const lower = @import("lower.zig");
 const mods = @import("mods.zig");
+const synth = @import("synth.zig");
 const ast = @import("ast.zig");
 
 pub const src_cap: usize = 64 * 1024 * 1024;
@@ -67,9 +68,16 @@ pub fn main(init: std.process.Init) !u8 {
         try w.interface.flush();
         return 0;
     }
+    const made = synth.apply(alloc, src, toks, &d) catch |e| switch (e) {
+        error.Syntax => {
+            report(io, name, d);
+            return 1;
+        },
+        else => return e,
+    };
     var pre: mods.Linker = .{ .alloc = alloc, .io = io, .diag = &d, .prog_name = name, .prog_dir = std.fs.path.dirname(name) orelse ".", .libs = libs.items };
     const ext = try pre.refinedUses(src, toks, 0);
-    var file = parse.parseWith(alloc, src, toks, &d, false, ext, null) catch |e| switch (e) {
+    var file = parse.parseWith(alloc, made.src, made.toks, &d, false, ext, null) catch |e| switch (e) {
         error.Syntax => {
             report(io, name, d);
             return 1;
@@ -101,6 +109,11 @@ pub fn main(init: std.process.Init) !u8 {
         },
         else => return e,
     };
+    // a typed hole is refused after all other checks
+    if (made.hole) |h| {
+        report(io, name, .{ .line = h.line, .col = h.col, .msg = "this hole is not filled:", .detail = h.note });
+        return 1;
+    }
     if (warn_line) |wl| std.debug.print("{s}\n", .{wl});
     if (warn) |wp| std.debug.print("{s}:{d}:{d}: warning: the declared `cap` is wider than the program needs; `cap auto` computes the minimum\n", .{ name, wp.line, wp.col });
     try w.interface.writeAll(out);

@@ -7,6 +7,8 @@ The proof kernel checks every contract when the program is built; nothing is che
 - `type Month = i64 where self >= 1 && self <= 12`: a parameter, result or `let` of this type carries the condition.
 - Data from outside is checked with an `if` before the call; inside the `if` the condition is known.
 - `cost E` bounds the number of steps of a function.
+- `?name: i64` (or `u8`, `bool`, `f64`) is a typed hole: the build is refused, the message names what is in scope, and
+  the refusals of the kernel before it say what the value must satisfy.
 
 ```rux
 cap STDIO

@@ -13,6 +13,7 @@
 const std = @import("std");
 const Io = std.Io;
 const lex = @import("lex.zig");
+const synth = @import("synth.zig");
 const parse = @import("parse.zig");
 const ast = @import("ast.zig");
 const Diag = lex.Diag;
@@ -126,7 +127,11 @@ pub const Linker = struct {
             };
             const ext = try self.refinedUses(msrc, mtoks, depth + 1);
             var own: std.ArrayList(parse.Named) = .empty;
-            _ = parse.parseWith(self.alloc, msrc, mtoks, &d, true, ext, &own) catch |e| switch (e) {
+            const made = synth.apply(self.alloc, msrc, mtoks, &d) catch |e| switch (e) {
+                error.Syntax => continue,
+                else => return error.OutOfMemory,
+            };
+            _ = parse.parseWith(self.alloc, made.src, made.toks, &d, true, ext, &own) catch |e| switch (e) {
                 error.Syntax => continue,
                 else => return error.OutOfMemory,
             };
@@ -164,7 +169,11 @@ pub const Linker = struct {
             else => return error.OutOfMemory,
         };
         const ext = try self.refinedUses(src, toks, 0);
-        const file = parse.parseWith(self.alloc, src, toks, &d, true, ext, null) catch |e| switch (e) {
+        const made = synth.apply(self.alloc, src, toks, &d) catch |e| switch (e) {
+            error.Syntax => return self.failAt(rel, .{ .line = d.line, .col = d.col }, d.msg, d.detail),
+            else => return error.OutOfMemory,
+        };
+        const file = parse.parseWith(self.alloc, made.src, made.toks, &d, true, ext, null) catch |e| switch (e) {
             error.Syntax => return self.failAt(rel, .{ .line = d.line, .col = d.col }, d.msg, d.detail),
             else => return error.OutOfMemory,
         };

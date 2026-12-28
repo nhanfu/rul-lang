@@ -158,6 +158,12 @@ unit() {
   I=$((I + 1)); MK=--module; W=module
   case $m in package) MK=--package; W=package; m=${f%% *}; f=${f#* } ;; esac
 }
+# after a refusal by the kernel: a program with a typed hole `?NAME: T` also names the hole, since the refusal is
+# about what the hole must satisfy
+holes() {
+  grep -q '?' "$1" || return 0
+  rux "$1" < "$1" > /dev/null 2> "$E" || grep 'this hole is not filled' "$E" >&2 || :
+}
 merged() {
   [ -z "$MF" ] || return 0
   U=$(sed -n 's/^use \([A-Za-z_][A-Za-z0-9_]*\)$/\1/p' "$1")
@@ -217,7 +223,7 @@ case $1 in
       wait
       if [ "$(cat "$O.s")" = proved ]; then
         if ! merged "$1"; then cat "$E" >&2; exit 1; fi
-        if ! kernel "$O" "$E"; then cat "$E" >&2; exit 1; fi
+        if ! kernel "$O" "$E"; then cat "$E" >&2; holes "$1"; exit 1; fi
         PR=--proved
       elif [ "$(head -n 1 "$1")" = "# proof_index" ]; then
         if ! generate --oblig-jumps "$1" "$O" "$O.g"; then cat "$O.g" >&2; exit 1; fi

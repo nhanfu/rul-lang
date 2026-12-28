@@ -20,3 +20,8 @@ caps = []
 ```
 
 Packages of this repository: `packages/decimal`, `csv`, `regex`, `pg`, `ui`, `verify`; each has a README.
+
+`@derive(Json)` before a `struct`, with `use stdlib.json_tape as json`, gives `NAME::check_json(node)`,
+`NAME::from_json(node)` and `NAME::to_json(v, at)`. Parse with `json::parse`, and check before you read: `from_json`
+of a node that does not pass gives zeros. Fields are `i64`, `u8`, `[i64; N]`, `[bool; N]`, `[u8; N]` (a string) and
+structs.

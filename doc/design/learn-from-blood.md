@@ -326,11 +326,12 @@ Những thứ đọc được ở Blood mà thuộc phạm vi của thread test.
 | C | `rulc` cache theo nội dung: kernel chấp nhận (theo mã băm của kernel và nghĩa vụ), nghĩa vụ cả chương trình (theo mã băm mọi file nguồn); `rux/check_proof_cache.sh` | cache theo chữ ký từng hàm |
 | D | U0: `packages/ui` trên terminal, `examples/checklist`, `cost` của một khung được chứng minh. U1: cùng app chạy trong trình duyệt (`examples/checklist/web`: wasm, host JS, canvas); `rux/check_ui.sh` | ABI khung hình riêng (quad, text run, header C) chờ struct ABI của G0; canvas và worker chưa được thử trên trình duyệt thật; U2 (native), U3 (theme, trợ năng, `kit`) |
 | E | `packages/verify` (V0), liveness (V2), hai mô hình V1 trong `packages/verify/models`; `rux/check_verify.sh`. Một phát hiện ở runtime: futex tỉnh giả có thể làm thoát 75 sai (xem README) | |
-| F | F1: `doc/design/rux-diagnostics.md`, `rux-stdlib.md` được sinh, `rux/check_docs.sh`. F2: `rul guide TOPIC`. F3: `rul check [--json] x.rux`, `schema_version`, trường `fix` | F4 (lỗ có kiểu) |
+| F | F1: `doc/design/rux-diagnostics.md`, `rux-stdlib.md` được sinh, `rux/check_docs.sh`. F2: `rul guide TOPIC`. F3: `rul check [--json] x.rux`, `schema_version`, trường `fix`. F4: lỗ có kiểu `?NAME: T` (i64, u8, bool, f64): chương trình bị từ chối, thông báo kèm tên đang dùng được và các điều kiện kernel không chứng minh được | thử tên cục bộ để gợi ý (như `blood-suggest`) |
 | G | | do phiên "rux cleanup" giữ (`gpu.md`, N8), không làm ở đây |
 | H | | `race`, `all`, `with_timeout`: cần builtin nhận tên hàm (như `io_async`) và đồng hồ hẹn giờ, chưa có |
 | I | | chờ `rux-test.md` mục 9 (`cap(...)` theo hàm, `Io.sim`), chưa làm |
-| J, K | | `@derive` chưa làm; hot reload để sau M7 |
+| J | `@derive(Json)` trên `struct`: `NAME::check_json`, `from_json`, `to_json` qua `stdlib/json_tape.rux`; mã sinh ra là Rux thường, qua kernel; `rux/check_derive.sh` | `@derive(Args)`; trường `bool`, `f64` đơn lẻ (giá trị record chưa đọc được); dùng struct có derive của module khác làm trường |
+| K | | hot reload, để sau M7 |
 | L | `packages/decimal`, `csv`, `regex`, `pg` (chỉ thông điệp giao thức, chưa có SCRAM/MD5); `rux/check_libs.sh` | bsqlite, parquet, arrow |
 | M | `rul rewrite [--check] FILE...` (`rux/check_rewrite.sh`); `rux/check_ratchet.sh`: giới hạn byte trong `tools/docs/budget.tsv` chỉ được giảm | lint có tầng (thuộc tools track); part của module (D-N42) |
 
@@ -349,6 +350,8 @@ Chưa có câu trả lời, nên dùng mặc định (đổi được):
 3. UI: terminal trước, rồi web (wasm, host JS, canvas), native sau cùng. Khung hình đi qua ranh giới dưới dạng byte của terminal cho tới khi có struct ABI.
 4. GPU/`f32`: không làm ở đây (mục G).
 5. Mục A: từ khoá `where`; điều kiện không được gọi hàm (kể cả ghost).
+6. Mục J: `[u8; N]` là chuỗi (tối đa N byte, không có NUL); khoá thừa được bỏ qua, khoá thiếu bị từ chối; đọc dữ liệu từ ngoài thì gọi `check_json` trước `from_json`.
+7. Mục F4: cú pháp `?NAME: T`; không build ra chương trình khi còn lỗ.
 
 ## 8. Chưa đọc hoặc chưa kiểm chứng
 
