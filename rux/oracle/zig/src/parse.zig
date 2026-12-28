@@ -856,14 +856,17 @@ pub const Parser = struct {
         _ = try self.expect(.lparen, "expected `(`");
         var params: std.ArrayList(ast.Param) = .empty;
         while (self.cur().kind != .rparen) {
+            const own = self.isKw("own") and self.peekKind(1) == .ident and self.peekKind(2) == .colon;
+            if (own) self.p += 1;
             const pp = self.pos();
             const pn = try self.expectName();
             _ = try self.expect(.colon, "expected `:`");
             if (try self.tryGen()) |g| {
-                try params.append(self.alloc, .{ .name = pn, .ty = .i64, .pos = pp, .gs = g.name, .gs_arg = g.arg, .gs_arg_pos = g.arg_pos });
+                try params.append(self.alloc, .{ .name = pn, .ty = .i64, .pos = pp, .gs = g.name, .gs_arg = g.arg, .gs_arg_pos = g.arg_pos, .own = own });
                 if (!self.eat(.comma)) break;
                 continue;
             }
+            if (own) return self.failD(pp, "`own` stands before a parameter whose type is a struct with a type argument:", pn);
             if (self.tryRec()) |rn| {
                 try params.append(self.alloc, .{ .name = pn, .ty = .i64, .pos = pp, .rec = rn });
                 if (!self.eat(.comma)) break;
@@ -909,7 +912,14 @@ pub const Parser = struct {
         var effects_none = false;
         var reqs: std.ArrayList(*ast.Expr) = .empty;
         var ens: std.ArrayList(*ast.Expr) = .empty;
-        while (self.isKw("requires") or self.isKw("ensures")) {
+        var moves: std.ArrayList(ast.Moves) = .empty;
+        while (self.isKw("requires") or self.isKw("ensures") or (self.isKw("moves") and self.peekKind(1) == .ident)) {
+            if (self.isKw("moves")) {
+                self.p += 1;
+                const mp = self.pos();
+                try moves.append(self.alloc, .{ .name = try self.expectName(), .pos = mp });
+                continue;
+            }
             const is_req = self.isKw("requires");
             self.p += 1;
             const c = try self.parseContract();
@@ -973,7 +983,7 @@ pub const Parser = struct {
             body = r.stmts;
             end_pos = r.end;
         }
-        return .{ .pos = p, .name = name, .name_pos = np, .kind = kind, .exported = exported, .imported = imported, .params = params.items, .ret = ret, .effects = effects, .effects_none = effects_none, .attrs = attrs, .body = body, .end_pos = end_pos, .requires = reqs.items, .ensures = ens.items, .sr = sr, .nr = nr, .ret_rec = ret_rec, .tparam = tparam, .tparam_pos = tparam_pos, .tbound = tbound };
+        return .{ .pos = p, .name = name, .name_pos = np, .kind = kind, .exported = exported, .imported = imported, .params = params.items, .ret = ret, .effects = effects, .effects_none = effects_none, .attrs = attrs, .body = body, .end_pos = end_pos, .requires = reqs.items, .ensures = ens.items, .sr = sr, .nr = nr, .ret_rec = ret_rec, .tparam = tparam, .tparam_pos = tparam_pos, .tbound = tbound, .moves = moves.items };
     }
 
     const Block = struct { stmts: []ast.Stmt, end: Pos };

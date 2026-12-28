@@ -121,7 +121,12 @@ pub const Param = struct {
     gs: ?[]const u8 = null,
     gs_arg: []const u8 = "",
     gs_arg_pos: Pos = .{ .line = 0, .col = 0 },
+    /// `own p: G<ARG>`: the function takes the holder away (D-A7)
+    own: bool = false,
 };
+
+/// `moves T` of a function (D-A20)
+pub const Moves = struct { name: []const u8, pos: Pos };
 
 pub const Stmt = struct {
     pos: Pos,
@@ -182,6 +187,8 @@ pub const Fn = struct {
     /// a function of a module that the program never reaches: checked, not written out
     /// the names of the module functions that this body spells as local names (they count as reached, as in rux)
     spelled: []const []const u8 = &.{},
+    /// `moves T` clauses (D-A20)
+    moves: []const Moves = &.{},
     dead: bool = false,
     /// the struct that the function returns (its IR result is void: the value is in a region)
     ret_rec: ?[]const u8 = null,

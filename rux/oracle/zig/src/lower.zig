@@ -156,7 +156,7 @@ pub const Trait = struct { name: []const u8, ops: []ast.Fn, impl: [2][]?[]const 
 
 /// a field of a generic struct (parse_struct_field): kind 0 an i64, 1 an `[i64; N]`, 2 a `[T; N]`, 3 another type
 /// (its cells among the words), 4 a nested `G<T>`; off is the word (kinds 0, 1, 3) or the element of T (kind 2)
-pub const GField = struct { name: []const u8, kind: u8, len: i64, off: i64, ty: []const u8, w: i64 = 1 };
+pub const GField = struct { name: []const u8, kind: u8, len: i64, off: i64, ty: []const u8, w: i64 = 1, arr: bool = false };
 
 /// a generic struct: its fields, the words that do not depend on T (w4) and the elements of T (w5)
 pub const GStruct = struct { name: []const u8, tparam: []const u8, fields: []GField, w4: i64 = 0, w5: i64 = 0, w6: i64 = 0, w7: i64 = 0, pos: Pos };
@@ -4255,6 +4255,7 @@ pub const Lower = struct {
                 if (f.arr) |n| {
                     w = if (std.mem.eql(u8, f.ty, "f64")) @intCast(n) else @intCast((n + 7) >> 3);
                     gf.len = @intCast(n);
+                    gf.arr = true;
                 } else if (self.structs.get(f.ty)) |lay| {
                     w = @intCast(lay.cells);
                 } else if (!scalarName(f.ty)) return self.failD(f.ty_pos, "a field is i64, u8, bool, f64, an array of these or a struct, not:", f.ty);
@@ -4811,6 +4812,13 @@ pub const Lower = struct {
             const a = try self.node(.none, .i64, "Add {s} {s}", .{ b.text, i.text });
             return self.node(dest, .i64, "RegionLoad i64x1 {d} {s}", .{ slot, a.text });
         }
+        if (f.kind == 3 and f.arr and !std.mem.eql(u8, f.ty, "f64")) {
+            const at = try self.gsByteAddr(pr, f, idx.?, path);
+            const w = try self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ slot, at[0].text });
+            const sh = try self.node(.none, .i64, "ShrU {s} {s}", .{ w.text, at[1].text });
+            const b = try self.node(.none, .i64, "BitAnd {s} 255", .{sh.text});
+            return self.node(dest, if (std.mem.eql(u8, f.ty, "bool")) .bool else .u8, "Cast u8x1 {s}", .{b.text});
+        }
         if (f.kind != 2) return self.failD(pos, "this field is not an array:", path);
         const at = try self.gsElem(pr, f, idx.?, path, fld, fpos);
         if (at.sh == null) return self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ slot, at.word.text });
@@ -4899,6 +4907,28 @@ pub const Lower = struct {
             const all = try self.node(.none, .i64, "BitOr {s} {s}", .{ keep.text, put.text });
             return self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ slot, at.word.text, all.text });
         }
+        if (f.kind == 3 and f.arr and !std.mem.eql(u8, f.ty, "f64")) {
+            if (idx == null) return self.failD(pos, "this field is an array, index it:", path);
+            const at = try self.gsByteAddr(pr, f, idx.?, path);
+            var v: Op = undefined;
+            if (compound) {
+                const w0 = try self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ slot, at[0].text });
+                const s0 = try self.node(.none, .i64, "ShrU {s} {s}", .{ w0.text, at[1].text });
+                const b0 = try self.node(.none, .i64, "BitAnd {s} 255", .{s0.text});
+                const cur = try self.node(.none, .u8, "Cast u8x1 {s}", .{b0.text});
+                const rv = try self.expr(rhs, .none);
+                v = try self.binaryOp(lhs, bop, cur, rv, .none);
+            } else v = try self.expr(rhs, .none);
+            const c = try self.node(.none, .i64, "Cast {s}", .{v.text});
+            const low = try self.node(.none, .i64, "BitAnd {s} 255", .{c.text});
+            const w = try self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ slot, at[0].text });
+            const hole = try self.node(.none, .i64, "Shl 255 {s}", .{at[1].text});
+            const inv = try self.node(.none, .i64, "BitXor {s} -1", .{hole.text});
+            const keep = try self.node(.none, .i64, "BitAnd {s} {s}", .{ w.text, inv.text });
+            const put = try self.node(.none, .i64, "Shl {s} {s}", .{ low.text, at[1].text });
+            const all = try self.node(.none, .i64, "BitOr {s} {s}", .{ keep.text, put.text });
+            return self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ slot, at[0].text, all.text });
+        }
         var a: Op = undefined;
         if (f.kind == 1) {
             if (idx == null) return self.failD(pos, "this field is an array, index it:", path);
@@ -4918,6 +4948,17 @@ pub const Lower = struct {
         const v = try self.expr(rhs, .none);
         if (v.ty != .i64) try self.soft(op_pos, "the types of the variable and the value differ");
         return self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ slot, a.text, v.text });
+    }
+
+    /// the word and the shift of a byte of a `[u8; N]` field of a generic struct
+    fn gsByteAddr(self: *Lower, pr: PoolRef, f: GField, idx: *const ast.Expr, what: []const u8) Error![2]Op {
+        const b = try self.gsBase(pr, f.off);
+        const i = try self.gsIdx(idx, f.len, what);
+        const lo = try self.node(.none, .i64, "BitAnd {s} 7", .{i.text});
+        const sh = try self.node(.none, .i64, "Shl {s} 3", .{lo.text});
+        const q = try self.node(.none, .i64, "ShrU {s} 3", .{i.text});
+        const a = try self.node(.none, .i64, "Add {s} {s}", .{ b.text, q.text });
+        return .{ a, sh };
     }
 
     /// the type argument named by a type: 0 i64, 1 u8, 2 + k a struct, 18 + k an enum, 63 the type parameter
