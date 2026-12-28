@@ -36,7 +36,7 @@ const Unit = struct {
     open: bool = false,
 };
 
-const NameKind = enum { fn_, const_, region, key, group };
+const NameKind = enum { fn_, const_, region, key, group, extern_ };
 const Name = struct { q: []const u8, kind: NameKind };
 
 pub const Linker = struct {
@@ -159,6 +159,7 @@ pub const Linker = struct {
                     try u.names.put(self.alloc, f.name, .{ .q = q, .kind = .fn_ });
                 },
                 .const_ => |c| try u.names.put(self.alloc, c.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, c.name }), .kind = .const_ }),
+                .extern_ => |x| try u.names.put(self.alloc, x.name, .{ .q = x.name, .kind = .extern_ }),
                 .trait_ => |tr| for (tr.ops) |op| try u.names.put(self.alloc, op.name, .{ .q = op.name, .kind = .fn_ }),
                 .region => |r| try u.names.put(self.alloc, r.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, r.name }), .kind = .region }),
                 .enum_ => |en| {
@@ -221,6 +222,7 @@ pub const Linker = struct {
             if (u.aliases.get(q)) |t| {
                 const x = self.units.items[t].names.get(n) orelse return self.failAt(u.rel, at, "the module has no item with this name:", s);
                 if (x.kind == .region) return self.failAt(u.rel, at, "a region belongs to its module, use a function of the module to reach:", s);
+                if (x.kind == .extern_) return self.failAt(u.rel, at, "the library functions of a module are private to it:", s);
                 return x.q;
             }
             // a function declared with a namespace (`fn ns::f`), in this file or in a namespace listed in `{ }`
@@ -458,6 +460,22 @@ pub const Linker = struct {
         return out;
     }
 
+    /// one library function, one shape (D-N40): a second extern of the same name joins the first when it matches
+    fn sameExtern(self: *Linker, have: []const ast.Item, it: ast.Item, rel: []const u8) Error!bool {
+        if (it.data != .extern_) return false;
+        const x = it.data.extern_;
+        for (have) |o| if (o.data == .extern_ and std.mem.eql(u8, o.data.extern_.name, x.name)) {
+            const y = o.data.extern_;
+            var same = std.mem.eql(u8, y.lib, x.lib) and y.ret == x.ret and y.params.len == x.params.len;
+            if (same) for (x.params, 0..) |pp, i| {
+                if (!std.mem.eql(u8, pp, y.params[i])) same = false;
+            };
+            if (!same) return self.failAt(rel, x.name_pos, "another file declares this library function with other parameters or another result:", x.name);
+            return true;
+        };
+        return false;
+    }
+
     /// the program and its modules as one file
     pub fn link(self: *Linker, prog: ast.File) Error!ast.File {
         const prog_unit = try self.alloc.create(Unit);
@@ -488,7 +506,10 @@ pub const Linker = struct {
         for (self.order.items) |i| {
             const u = self.units.items[i];
             sized = sized or u.file.sized;
-            for (u.file.items) |it| if (it.data != .use_ and it.data != .data) try items.append(self.alloc, it);
+            for (u.file.items) |it| if (it.data != .use_ and it.data != .data) {
+                if (try self.sameExtern(items.items, it, u.rel)) continue;
+                try items.append(self.alloc, it);
+            };
         }
         var prog_has = false;
         for (prog.items) |it| if (it.data == .data) {
@@ -500,6 +521,7 @@ pub const Linker = struct {
         }
         for (prog.items) |it| {
             if (it.data == .use_) continue;
+            if (try self.sameExtern(items.items, it, self.prog_name)) continue;
             if (it.data == .data and !seg0_done and mdata.items.len > 0) {
                 try items.append(self.alloc, try self.mergeData(it, mdata.items));
                 seg0_done = true;

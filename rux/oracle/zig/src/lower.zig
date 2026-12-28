@@ -127,6 +127,8 @@ pub const Region = struct {
     /// the record of a coro fn (its fn index): state, result, epoll fd, fd, then its parameters and top-level lets
     coro_of: ?usize = null,
     coro_gen: bool = false,
+    /// `[T; N]`: a fixed array, never grown, freed, moved, dropped or leased
+    fixed: bool = false,
 };
 
 fn simpleText(e: *const ast.Expr) []const u8 {
@@ -339,6 +341,8 @@ pub const Lower = struct {
     n_brtable_idx: usize = 0,
     externs: std.ArrayList(Extern) = .empty,
     leased: std.ArrayList(usize) = .empty,
+    /// for each open lease: the number of enclosing loops when it opened
+    lease_at: std.ArrayList(usize) = .empty,
     cap_flex: std.ArrayList(u32) = .empty,
     warning: ?Pos = null,
     skipped_jumps: usize = 0,
@@ -609,7 +613,8 @@ pub const Lower = struct {
                         if (o.slot == slot) return self.fail(sx.pos, "this region slot is already used");
                     }
                     if (self.regions.items.len >= 64) return self.fail(it.pos, "too many regions (64 at most)");
-                    try self.regions.append(self.alloc, .{ .name = r.name, .ty = r.ty, .rec = rec, .slot = slot, .lo = lo, .hi = hi, .lo_text = lo_text, .hi_text = hi_text, .io = r.io, .pos = it.pos, .exported = r.exported, .imported = r.imported });
+                    try self.regions.append(self.alloc, .{ .name = r.name, .ty = r.ty, .rec = rec, .slot = slot, .lo = lo, .hi = hi, .lo_text = lo_text, .hi_text = hi_text, .io = r.io, .pos = it.pos, .exported = r.exported, .imported = r.imported, .fixed = r.fixed });
+                    if (r.ty.ext()) try self.softD(r.name_pos, "a region or channel element cannot be a sized integer or f32:", r.name);
                 },
                 .chan => |c| {
                     if (self.chans.items.len >= 16) return self.fail(it.pos, "too many channels (16 at most)");
@@ -741,6 +746,7 @@ pub const Lower = struct {
         self.f_next_loop_id = 0;
         self.f_rstate = &.{};
         self.leased = .empty;
+        self.lease_at = .empty;
         self.lease_loops = 0;
     }
 
@@ -1810,8 +1816,8 @@ pub const Lower = struct {
                 if (eq(u8, name, "recv") or eq(u8, name, "try_recv")) c.recvd = true;
             };
             try self.needTask(e, name, co.diverge);
-            const want: usize = if (co.has_val or eq(u8, name, "recv")) 2 else 1;
-            const min: usize = if (eq(u8, name, "recv")) 1 else want;
+            const want: usize = if (co.has_val or eq(u8, name, "recv") or eq(u8, name, "try_recv")) 2 else 1;
+            const min: usize = if (eq(u8, name, "recv") or eq(u8, name, "try_recv")) 1 else want;
             if (args.len < min or args.len > want) return self.failD(e.pos, "wrong number of arguments for", name);
             const ch = try self.chanByName(args[0]);
             var b: []const u8 = "0";
@@ -2285,6 +2291,7 @@ pub const Lower = struct {
         if (eq(u8, name, "grow")) {
             if (args.len != 2) return self.failD(e.pos, "wrong number of arguments for", name);
             const r = try self.regionArg(args[0]);
+            try self.fixedOp(e.pos, r, name);
             const n = try self.expr(args[1], .none);
             return try self.node(dest, .i64, "RegionGrow {d} {s}", .{ r.slot, n.text });
         }
@@ -2292,6 +2299,7 @@ pub const Lower = struct {
             if (args.len != 1) return self.failD(e.pos, "wrong number of arguments for", name);
             try self.rpOwn(args[0]);
             const r = try self.regionArg(args[0]);
+            try self.fixedOp(e.pos, r, name);
             return try self.node(dest, .void, "RegionFree {d}", .{r.slot});
         }
         if (eq(u8, name, "drop")) {
@@ -2299,6 +2307,7 @@ pub const Lower = struct {
             try self.rpOwn(args[0]);
             const ri = try self.regionAny(args[0]);
             const r = self.regions.items[ri];
+            try self.fixedOp(e.pos, r, name);
             if (!std.mem.eql(u8, r.lo_text, "0")) try self.softD(e.pos, "drop needs a region with `min 0`:", "drop");
             try self.checkOwned(args[0].pos, r.name);
             try self.emitLine("RegionDrop {s} {d}", .{ laneOf(r.ty), r.slot });
@@ -2310,6 +2319,7 @@ pub const Lower = struct {
             try self.rpOwn(args[0]);
             const ri = try self.regionAny(args[0]);
             const r = self.regions.items[ri];
+            try self.fixedOp(e.pos, r, name);
             const n = try self.expr(args[1], .none);
             if (n.ty != .i64) return self.fail(args[1].pos, "the argument has the wrong type");
             try self.emitLine("RegionNew {s} {d} {s}", .{ laneOf(r.ty), r.slot, n.text });
@@ -2324,6 +2334,8 @@ pub const Lower = struct {
             const di = try self.regionAny(args[1]);
             const sr = self.regions.items[si];
             const dr = self.regions.items[di];
+            try self.fixedOp(e.pos, sr, name);
+            try self.fixedOp(e.pos, dr, name);
             if (self.f_rstate[si] != 0) try self.softD(e.pos, "use of a region that was dropped or moved:", "move");
             if (sr.ty != dr.ty) return self.failD(e.pos, "move between regions of different element types:", "move");
             if (self.f_rstate[di] == 0) try self.softD(e.pos, "the target of move is still owned:", "move");
@@ -2483,18 +2495,24 @@ pub const Lower = struct {
         _ = base_frames;
     }
 
+    fn fixedOp(self: *Lower, at: Pos, r: Region, name: []const u8) Error!void {
+        if (r.fixed) try self.softD(at, "a fixed array cannot be grown, freed, moved, dropped or leased", name);
+    }
+
     fn leaseStmt(self: *Lower, s: *const ast.Stmt, name: []const u8, npos: Pos, body: []const ast.Stmt) Error!void {
-        _ = s;
         self.depth += 1;
         defer self.depth -= 1;
         const ri = self.regionIndex(name) orelse return self.failD(npos, "expected a region name in `lease`:", name);
         try self.checkOwned(npos, name);
         if (self.isLeased(ri)) return self.failD(npos, "the region is already leased:", name);
         const r = self.regions.items[ri];
+        try self.fixedOp(s.pos, r, "lease");
         _ = try self.node(.none, .i64, "RegionLease {s} a={d} b=0", .{ laneOf(r.ty), r.slot });
         try self.leased.append(self.alloc, ri);
         const skipped0 = self.skipped_jumps;
         const loops_at = self.f_loops.items.len;
+        try self.lease_at.append(self.alloc, loops_at);
+        defer _ = self.lease_at.pop();
         const saved = self.lease_loops;
         self.lease_loops = loops_at;
         try self.lowerBlock(body);
@@ -2856,30 +2874,50 @@ pub const Lower = struct {
             return self.failD(x.pos, "a SysResult is neither matched nor returned before this jump:", b.name);
         for (self.f_scopes.items) |sc| for (sc.items) |b| if (b.fut) |x| if (!x.done and x.depth > target.depth)
             try self.softD(x.pos, "a future is neither awaited nor cancelled before this jump:", b.name);
+        // a jump out of lease blocks ends their leases first (innermost first)
+        var out_from: usize = self.leased.items.len;
         if (self.leased.items.len > 0) {
             var idx: usize = 0;
             for (self.f_loops.items, 0..) |l, i| if (l.id == target.id) {
                 idx = i;
             };
-            if (idx < self.lease_loops) try self.softD(s.pos, "cannot leave a lease block with", if (is_break) "break" else "continue");
+            while (out_from > 0 and self.lease_at.items[out_from - 1] > idx) out_from -= 1;
+            if (out_from < self.leased.items.len and (self.cur_kind == .kernel or self.cur_kind == .coro))
+                try self.softD(s.pos, "cannot leave a lease block with", if (is_break) "break" else "continue");
         }
         const top = self.f_frames.items.len - 1;
         const depth = top - (if (is_break) target.block_idx else target.loop_idx);
         if (cond) |c| {
             const cv = try self.condition(c);
             try self.recHeal();
-            try self.emitLine("BrIf {s} {d}", .{ cv.text, depth });
+            if (out_from < self.leased.items.len) {
+                try self.emitLine("If {s}", .{cv.text});
+                try self.endLeases(out_from);
+                try self.emitLine("Br {d}", .{depth + 1});
+                try self.emitLine("End", .{});
+            } else try self.emitLine("BrIf {s} {d}", .{ cv.text, depth });
         } else {
             try self.recHeal();
+            try self.endLeases(out_from);
             try self.emitLine("Br {d}", .{depth});
             self.f_unreach = true;
+        }
+    }
+
+    /// `RegionEndLease` for the open leases from index `from` on, innermost first
+    fn endLeases(self: *Lower, from: usize) Error!void {
+        var i = self.leased.items.len;
+        while (i > from) {
+            i -= 1;
+            const r = self.regions.items[self.leased.items[i]];
+            try self.emitLine("_ = RegionEndLease {s} a={d} b=0", .{ laneOf(r.ty), r.slot });
         }
     }
 
     fn retStmt(self: *Lower, s: *const ast.Stmt, r: ?*const ast.Expr, is_last: bool) Error!void {
         if (self.co_rec != null) return self.coroRet(s, r);
         const f = self.f.?;
-        if (self.leased.items.len > 0) try self.softD(s.pos, "cannot leave a lease block with", "return");
+        if (self.leased.items.len > 0 and self.cur_kind == .kernel) try self.softD(s.pos, "cannot leave a lease block with", "return");
         const rt = fromAst(f.ret);
         const kw: []const u8 = if (is_last) "End" else "Return";
         if (self.prot > 0) try self.softD(self.prot_pos, "io_protect is not ended before this return:", self.prot_name);
@@ -2889,6 +2927,7 @@ pub const Lower = struct {
             const e = r orelse return self.fail(s.pos, "expected a record value (a literal `NAME { f: e, .. }`, the name of a record value or a call that returns one):");
             try self.recInto(self.rv_of.get(@intFromPtr(f.decl)).?, e, true);
             try self.recHeal();
+            try self.endLeases(0);
             try self.emitLine("{s}", .{kw});
             return;
         }
@@ -2913,12 +2952,14 @@ pub const Lower = struct {
                 for (f.decl.ensures) |c| try self.ckClause(c, 2);
             }
             try self.recHeal();
+            try self.endLeases(0);
             try self.emitLine("{s} {s}{s}", .{ kw, laneOpt(rt), v.text });
         } else {
             try self.srCheckAll("a SysResult is neither matched nor returned before this return:");
             for (0..self.f_scopes.items.len) |i| try self.futCheck(i, true);
             if (rt != .void) try self.soft(s.pos, "the returned value does not have the return type of the function");
             try self.recHeal();
+            try self.endLeases(0);
             try self.emitLine("{s}", .{kw});
         }
     }

@@ -388,7 +388,7 @@ pub const Parser = struct {
                 const n = try self.numOrConst();
                 _ = try self.expect(.rbracket, "expected `]`");
                 const slot = try self.regionSlot();
-                return .{ .pos = p, .data = .{ .region = .{ .name = name, .name_pos = rnp, .ty = ty, .slot = slot, .lo = n, .hi = n, .io = .plain, .exported = exported, .imported = imported } } };
+                return .{ .pos = p, .data = .{ .region = .{ .name = name, .name_pos = rnp, .ty = ty, .slot = slot, .lo = n, .hi = n, .io = .plain, .exported = exported, .imported = imported, .fixed = true } } };
             }
             if (self.cur().kind == .ident and self.peekKind(1) == .lt) {
                 if (try self.tryGen()) |g| {
