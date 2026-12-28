@@ -35,7 +35,7 @@ Chủ dự án yêu cầu ngày 2026-12-28: gom các lỗi đang ghi nhận, ph�
 | (B1, B2, B6) | guard `!=` ngoài `requires`; worker; `panic()` | còn mở, xem mục 1 | front end |
 | C1 | P2: ngân sách bộ nhớ `mem <N>` | chưa có: `mem 1024` báo "expected a declaration". Cần D-CH2 | front end |
 | C2 | P3: dòng `trap NN:` trên backend khác | `a64`, `wasm`, `tier0` không có chuỗi thông báo trap. `--shared` và Windows: theo tài liệu là chưa đổi, chưa kiểm. **DONE** (`524ff683`): xem `crash-proof-plan.md` P3, gate `check_traps.sh`. Tìm thêm và sửa: khoảng sai của lời gọi hệ thống trong một worker chỉ dừng thread đó và chương trình treo; chương trình Windows không có region dùng ô đếm độ sâu chưa về 0 trên stack. Chưa chạy trên Windows, macOS, AArch64 thật | backend |
-| C3 | P3: trap 74 do OS từ chối bộ nhớ | **DONE** (commit `C3`): `ulimit -v` làm OS từ chối `mmap`, chương trình thoát 74 và in dòng của nó; ca nằm trong `check_traps.sh`. Kernel giết process khi hết RAM thật: chưa kiểm chứng | độc lập |
+| C3 | P3: trap 74 do OS từ chối bộ nhớ | **DONE** (`a2d200c7`): `ulimit -v` làm OS từ chối `mmap`, chương trình thoát 74 và in dòng của nó; ca nằm trong `check_traps.sh`. Kernel giết process khi hết RAM thật: chưa kiểm chứng | độc lập |
 | C4 | P3b Q3, Q4: `res_socket`, `res_bind`, `res_connect`, ..., `res_sendto`, `res_epoll_*` | chưa có trong compiler | front end |
 | C5 | P3b Q5: mã lỗi channel thành `Err`; nhận region qua channel còn trap 74 | chưa làm, phải thiết kế cùng `rux-io.md` trước | front end, backend |
 | C6 | P3b Q6: `sys_argv` | chờ quyết định | front end |
