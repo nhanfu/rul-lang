@@ -119,7 +119,8 @@ The `proof` and `func_region_effect` lines disappear: the compiler derives them 
 are 64-bit values whose range is a proof obligation (`usize` is `u64`, `isize` is `i64`). `f32` is an `f64` rounded
 to single precision after every operation (x86_64 only); it converts only from and to `f64`.
 `fn f() -> noreturn` never returns: its body ends in `sys_exit` or a `noreturn` call (or an `if`/`else` of them),
-it has no value, and a branch that ends in such a call ends the path. A loop does not count. Narrowing and widening are
+it has no value, and a branch that ends in such a call ends the path. The only loop that counts is an empty one:
+`loop @bound(1) { }` has no way out, its bound stops the program (trap 70). Narrowing and widening are
 explicit calls: `u8(x)`, `i64(x)`, `f64(x)`. `bool` and `i64` never convert implicitly; the
 compiler inserts the `Cast` that `.rul` needs only when the source writes `i64(b)`.
 `T(x)` into a narrower type, `u8` included, is refused unless the value is proved to fit; `rulc` checks it, the plain

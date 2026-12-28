@@ -131,7 +131,7 @@ Hệ quả:
 
 ## 6. Rủi ro và câu hỏi mở
 
-- ~~Thay đổi P1 có thể làm nhiều chương trình hiện có bị từ chối.~~ Đã đo cho 72, `!=` và 74 (mục 5, P1). Còn một hạn chế: `std::panic()` của `stdlib/zig` được bộ sinh nghĩa vụ coi là lời gọi có trở về, nên `if x == 0 { panic() }` không cho sự kiện `x != 0` sau nó; chỗ đó phải viết thêm `return`. Một worker bắt đầu với region mới nhưng cũng có thể được gọi như hàm thường, nên chưa có sự kiện độ dài lúc bắt đầu.
+- ~~Thay đổi P1 có thể làm nhiều chương trình hiện có bị từ chối.~~ Đã đo cho 72, `!=` và 74 (mục 5, P1). ~~Còn một hạn chế: `std::panic()` của `stdlib/zig` được bộ sinh nghĩa vụ coi là lời gọi có trở về~~ (xong, D-P108: `panic` là `noreturn`, thân là vòng lặp rỗng `loop @bound(1) { }`). Một worker bắt đầu với region mới nhưng cũng có thể được gọi như hàm thường, nên chưa có sự kiện độ dài lúc bắt đầu.
 - ~~Chữ ký `requires` cho phép chuyển trách nhiệm sang nơi gọi. Cần quyết định: có cho phép `requires` không chứng minh được lúc gọi hay không.~~ Đã quyết định ngày 2026-12-27: không cho phép, đó là lỗi compile (mục 4.1).
 - Còn mở: `--dev` có nên từ chối `requires` không chứng minh được không. Đề xuất: không, giữ kiểm tra lúc chạy và cảnh báo như hiện nay.
 - Còn mở: bắt `SIGTERM` để dừng sạch (lớp C, mục 1.2), và ghi bền bằng `fsync`. Chưa thiết kế.

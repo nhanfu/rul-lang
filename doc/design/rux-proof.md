@@ -2758,3 +2758,7 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   (D-P100). A part of another form is refused ("the proof slice cannot show this contract"). A `!=` of an invariant now gives the fact of D-P104 in the loop and
   after it, and a `!=` of an ensures gives it to the caller. A disjunct of an `ensures A || B` with a `!=` is refused, no longer read without it.
   Tests: `rux/tests/crash/c63_*`, `s63_*`.
+- D-P108 (chore plan B6). `std::panic()` was a function with a result whose loop passes its bound, so the generator took it as a call that returns, and
+  `if x == 0 { std::panic() }` gave no fact after it. It is `noreturn` now. An empty `loop` without a `break` has no way out but its bound, so it may end a
+  `noreturn` function (as `sys_exit` does) and ends a path for the generator: `loop @bound(1) { }` is the stop with trap 70 that needs no capability. Any
+  other loop still does not count. Tests: `rux/tests/crash/s72_panic_guard`, `rux/tests/rux/nr_loop`, `err_nr_loop_body`.

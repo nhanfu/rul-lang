@@ -3397,7 +3397,7 @@ pub const Lower = struct {
                     try self.emitLine("", .{});
                     return;
                 }
-            } else if (d.nr) try self.softD(d.name_pos, "a noreturn function must end in sys_exit or a call of a noreturn function:", d.name);
+            } else if (d.nr) try self.softD(d.name_pos, "a noreturn function must end in sys_exit, a call of a noreturn function or an empty loop:", d.name);
             if (d.ret != .void or d.ret_rec != null) {
                 if (self.opts.check) return self.fail(d.end_pos, "a function with a result must end with `return`");
                 try self.emitLine("End 0", .{});
@@ -7637,6 +7637,8 @@ pub const Lower = struct {
         return switch (list[list.len - 1].data) {
             .expr => |e| self.divergingCall(e),
             .if_ => |i| if (i.els) |e| self.diverges(i.then) and self.diverges(e) else false,
+            // an empty loop has no way out but its bound (trap 70)
+            .loop => |l| l.body.len == 0,
             else => false,
         };
     }
