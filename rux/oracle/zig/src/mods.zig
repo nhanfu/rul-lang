@@ -267,8 +267,15 @@ pub const Linker = struct {
             other = true;
         };
         if (!other) return null;
-        if (u.num == 0) return self.failAt(u.rel, at, "this key belongs to the `data` block of a module, which only that module reads:", s);
-        return self.failAt(u.rel, at, "a module names only the keys of its own `data` blocks:", s);
+        // rux refuses it where it writes the operand (put_op, md_verb), after the checks of the call that takes it:
+        // a mark that the lowering turns into the error, or (--no-check) into the key of the module
+        var q: []const u8 = k;
+        for (self.units.items) |o| if (o != u) if (o.names.get(k)) |x| if (x.kind == .key) {
+            q = x.q;
+        };
+        const out = try self.fmt("{s}{s}", .{ q, t[t.len - 4 ..] });
+        const res = if (quoted) try self.fmt("\"{s}\"", .{out}) else out;
+        return try self.fmt("\x01{d}:{d}:{d}\x02{s}\x03{s}\x04", .{ at.line, at.col, @as(u8, if (u.num == 0) 0 else 1), s, res });
     }
 
     fn resolve(self: *Linker, u: *Unit, sc: *const Scope, s: []const u8, at: Pos) Error![]const u8 {

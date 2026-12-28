@@ -896,7 +896,25 @@ pub const Lower = struct {
     // ---------------------------------------------------------------- emission
 
     fn emitLine(self: *Lower, comptime f: []const u8, args: anytype) !void {
-        try self.body.print(f ++ "\n", args);
+        const line = try self.fmt(f, args);
+        try self.body.print("{s}\n", .{try self.keyMarks(line)});
+    }
+
+    /// a data key of a module named where it may not be (marked by the linker): refused when the line is written
+    fn keyMarks(self: *Lower, line: []const u8) Error![]const u8 {
+        const a = std.mem.indexOfScalar(u8, line, 1) orelse return line;
+        const b = std.mem.indexOfScalarPos(u8, line, a, 2).?;
+        const c = std.mem.indexOfScalarPos(u8, line, b, 3).?;
+        const d = std.mem.indexOfScalarPos(u8, line, c, 4).?;
+        var it = std.mem.splitScalar(u8, line[a + 1 .. b], ':');
+        const ln = std.fmt.parseInt(u32, it.next().?, 10) catch 0;
+        const col = std.fmt.parseInt(u32, it.next().?, 10) catch 0;
+        const kind = it.next().?;
+        if (self.opts.check) {
+            const msg = if (kind[0] == '0') "this key belongs to the `data` block of a module, which only that module reads:" else "a module names only the keys of its own `data` blocks:";
+            return self.failD(.{ .line = ln, .col = col }, msg, line[b + 1 .. c]);
+        }
+        return self.keyMarks(try self.fmt("{s}{s}{s}", .{ line[0..a], line[c + 1 .. d], line[d + 1 ..] }));
     }
 
     fn comment(self: *Lower, p: Pos) !void {
@@ -966,6 +984,14 @@ pub const Lower = struct {
             },
             .float => |s| return self.node(dest, .f64, "ConstF64 {s}", .{s}),
             .str => |t| {
+                // a key of a module that this unit may not name: the mark stays in the operand (keyMarks)
+                if (t.len > 0 and t[0] == 1) {
+                    const c = std.mem.indexOfScalar(u8, t, 3).?;
+                    const d = std.mem.indexOfScalar(u8, t, 4).?;
+                    const res = t[c + 1 .. d];
+                    const inner = if (res.len >= 2 and res[0] == '"') res[1 .. res.len - 1] else res;
+                    return .{ .text = try self.fmt("{s}{s}\x04", .{ t[0 .. c + 1], inner }), .ty = .i64 };
+                }
                 // the string form of a key or a constant: "KEY.off", "KEY.len", "NAME"
                 if (t.len >= 2 and t[0] == '"') {
                     const inner = t[1 .. t.len - 1];
@@ -3421,7 +3447,7 @@ pub const Lower = struct {
     /// the address of `r[i].path` or `r[i].path[j]` in the region of structs r
     /// `R[i].f` is read as a path into a region of structs only when R was declared above (the parser decides)
     fn declaredAbove(self: *Lower, name: []const u8, decl: Pos, fpos: Pos) Error!void {
-        if (!std.mem.eql(u8, origName(name), name)) return;
+        if (!std.mem.eql(u8, origName(name), name) and !std.mem.startsWith(u8, name, "m0_")) return;
         const fi = self.f orelse return;
         if (fi.decl.file.len != 0) return;
         if (decl.line > fpos.line or (decl.line == fpos.line and decl.col > fpos.col))
