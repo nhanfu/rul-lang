@@ -20,7 +20,7 @@
 #   check_rul50.sh --record         rewrites tools/bench/rul50/extra_oracle.txt from the .rul files.
 #   check_rul50.sh [RUL50-NN ...]   only the named stems.
 # Usage: tools/bench/rul50/check_rul50.sh   (needs rux/build from rux/bootstrap.sh; no Rust)
-# tools/bench/rul50/guarded.txt lists the cases where the original traps (71, 74) and the .rux tests its input
+# tools/bench/rul50/guarded.txt lists the cases where the original traps (71, 74, 76) and the .rux tests its input
 # and exits with 2 instead; they are counted apart, as guarded.
 # Prints: cases: N same, G guarded, M different, K unsupported. Exit 1 when any case differs.
 set -u
@@ -37,7 +37,7 @@ record=0
 if [ "${1:-}" = --record ]; then record=1; shift; : > "$T/rec"; fi
 same=0; diff=0; unsup=0; guard=0
 guarded() { # key exit oracle-exit: a listed case where a guard replaced the trap of the original
-  [ "$2" = 2 ] && { [ "$3" = 71 ] || [ "$3" = 74 ]; } && [ ! -s "$T/o" ] && [ ! -s "$T/e" ] \
+  [ "$2" = 2 ] && { [ "$3" = 71 ] || [ "$3" = 74 ] || [ "$3" = 76 ]; } && [ ! -s "$T/o" ] && [ ! -s "$T/e" ] \
     && grep -qx "rul50 $stem $1" "$R/tools/bench/rul50/guarded.txt"
 }
 run() { # binary stdin-file args... -> sets GOT (exit code); stdout is in $T/o

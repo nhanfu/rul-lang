@@ -43,6 +43,10 @@ with an unproved index, range or allocation, so 14 programs (16, 17, 19, 25, 26,
 Where the original stops with trap 71 or 74, twelve of them now end with `sys_exit(2)`; those cases are listed in
 `tools/bench/rul50/guarded.txt`. Every other case has the same output and exit code as before.
 
+Later the same day (`@bound` and the index of a function table are proved, D-P109 and D-P114): `cases: 635 same, 95 guarded, 0
+different, 0 unsupported`. RUL50-23 tests its input too: 2 cases of trap 71 and 10 cases of trap 76 (index outside the function
+table) end with `sys_exit(2)`. RUL50-16 tests `n` before the loop and stops with trap 70, as before; RUL50-25 only got a loop test.
+
 ### Why the extra cases
 
 - The golden stdin is 19 bytes. The programs with a 16-byte input region (16, 17, 18, ...) stop at the region
