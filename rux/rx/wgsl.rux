@@ -30,10 +30,22 @@ K_W_F64 = "f64"
 K_W_I64 = "i64"
 K_W_BOOL = "bool"
 K_W_BOUND = "bound"
+K_W_BARRIER = "gpu_barrier"
+K_W_LID = "gpu_local_id"
+K_W_REGION = "region"
+K_W_ON = "on"
+K_W_WORKGROUP = "workgroup"
+K_W_MAXW = "max"
+K_E_GRET = "a gpu kernel with gpu_barrier(), gpu_local_id() or a workgroup array has no `return`:"
+K_E_BARRIER = "gpu_barrier() stands alone at the top level of a kernel body, or of a loop `while j < N` there:"
+K_E_GBREAK = "`break` in a kernel that runs whole workgroups leaves only a loop without gpu_barrier(), in the same run of statements:"
+K_E_BLOOP = "a loop with gpu_barrier() is `var j = 0` then `while j < N @bound(B)`, with 0 and N literal:"
+K_E_WGDECL = "a workgroup array is declared at the top level of a kernel body as `region NAME: f32 on workgroup max N`, with N from 1, and at most 4096 elements for the kernel:"
+K_E_WRACE = "two invocations of a workgroup could use the same element between two gpu_barrier(): an array written there is used only at gpu_local_id(), or K * gpu_local_id() + C with 0 <= C < K and one K:"
 K_E_STMT = "a gpu kernel holds only let, var, if, while, break, return and assignments:"
 K_E_EXPR = "this expression is not allowed in a gpu kernel:"
 K_E_CALL = "a gpu kernel cannot call functions:"
-K_E_NAME = "this name is not a parameter or a local of the kernel, or an array on gpu:"
+K_E_NAME = "this name is not a parameter or a local of the kernel, or an array on gpu (a let or var ends at gpu_barrier()):"
 K_E_SHADOW = "a name is bound once in a gpu kernel and is not the name of an array:"
 K_E_I32 = "cannot show that this i64 value fits in 32 bits (WGSL has no i64)"
 K_E_TYPE = "the operand types do not fit this operator in a gpu kernel"
@@ -51,6 +63,14 @@ K_E_RET = "`return` in a gpu kernel is the last statement of a block and returns
 K_E_SYNTAX = "a gpu kernel: unexpected token"
 K_E_BINDINGS = "a gpu kernel uses more than 8 arrays, the WebGPU limit per stage"
 K_W_KFN = "@compute @workgroup_size(256)\x0afn k_"
+K_W_LSIG = "(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {\x0a  let gpu_count_ = p_"
+K_W_LRET = ".count;\x0a  let gpu_id_ = i32(gid.x);\x0a  let gpu_lid_ = i32(lid.x);\x0a"
+K_W_LIDN = "gpu_lid_"
+K_W_WB = "workgroupBarrier();\x0a"
+K_W_WGVAR = "var<workgroup> w_"
+K_W_WARR = ": array<f32, "
+K_W_WEND = ">;\x0a"
+K_W_W = "w_"
 K_W_KSIG = "(@builtin(global_invocation_id) gid: vec3<u32>) {\x0a  if (gid.x >= p_"
 K_W_KRET = ".count) {\x0a    return;\x0a  }\x0a  let gpu_id_ = i32(gid.x);\x0a"
 K_W_U = "u_"
@@ -319,6 +339,9 @@ fn max2(a: i64, b: i64) -> i64 {
 
 # index(r): after the name of region r, `[ EXPR ]`; the node of the index, which must be an i64
 fn index(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64, r: i64) -> i64 {
+  # set by a store for its own index only
+  let isw = r_ob[gpud::STORE]
+  r_ob[gpud::STORE] = 0
   need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LBRACK)
   let ix = expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 1)
   need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RBRACK)
@@ -328,6 +351,10 @@ fn index(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: regio
   let at = gpud::REGS + 8 * r
   if (r_ob[at + 1] & gpud::F_GPU) == 0 {
     diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_E_NAME.off", "K_E_NAME.len")
+  }
+  if (r_ob[at + 1] & gpud::F_WG) != 0 {
+    access(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r, isw, lstride(r_ob, ix))
+    return ix
   }
   r_ob[at + 6] = r_ob[at + 6] | gpud::U_ANY
   if (r_ob[at + 6] & gpud::U_WRITE) != 0 {
@@ -454,6 +481,12 @@ fn call(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region
     let n = node(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gpud::N_LEN * 16 + gpud::T_I, a, 0, 0)
     r_ob[gpud::NODES + 8 * n + 7] = r
     range(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n, 0, r_ob[at + 3])
+    return n
+  }
+  if base::tkeq(r_src, r_toks, t, "K_W_LID.off", "K_W_LID.len") == 1 {
+    need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RPAREN)
+    let n = node(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gpud::N_LID * 16 + gpud::T_I, t, 0, 0)
+    range(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n, 0, gpud::GROUP - 1)
     return n
   }
   let is32 = base::tkeq(r_src, r_toks, t, "K_W_F32.off", "K_W_F32.len")
@@ -620,7 +653,17 @@ fn emit(r_src: region u8, r_toks: region i64, r_ob: region i64, n: i64) -> i64 {
     ws(r_ob, "K_W_GID.off", "K_W_GID.len")
     return 0
   }
+  if k == gpud::N_LID {
+    ws(r_ob, "K_W_LIDN.off", "K_W_LIDN.len")
+    return 0
+  }
   if k == gpud::N_LEN {
+    let r = r_ob[gpud::NODES + 8 * n + 7]
+    if (r_ob[gpud::REGS + 8 * r + 1] & gpud::F_WG) != 0 {
+      wn(r_ob, r_ob[gpud::REGS + 8 * r + 3])
+      ws(r_ob, "K_W_ISUF.off", "K_W_ISUF.len")
+      return 0
+    }
     ws(r_ob, "K_W_PNAME.off", "K_W_PNAME.len")
     wt(r_src, r_toks, r_ob, r_ob[gpud::KERN + 16 * r_ob[gpud::PEND]])
     ws(r_ob, "K_W_DOT.off", "K_W_DOT.len")
@@ -629,8 +672,7 @@ fn emit(r_src: region u8, r_toks: region i64, r_ob: region i64, n: i64) -> i64 {
     return 0
   }
   if k == gpud::N_LOAD {
-    ws(r_ob, "K_W_U.off", "K_W_U.len")
-    wt(r_src, r_toks, r_ob, t)
+    rname(r_src, r_toks, r_ob, r_ob[gpud::NODES + 8 * n + 7], t)
     w(r_ob, 91)
     emit(r_src, r_toks, r_ob, na(r_ob, n))
     w(r_ob, 93)
@@ -757,6 +799,354 @@ fn counter(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: reg
   return 0
 }
 
+# ---------------------------------------------------------------- workgroup memory and gpu_barrier()
+
+# grouped(bs, be): 1 when the body tokens use gpu_barrier(), gpu_local_id() or declare a workgroup array
+fn grouped(r_src: region u8, r_toks: region i64, bs: i64, be: i64) -> i64 {
+  var t = bs
+  loop {
+    break if !(t < be)
+    if is_word(r_src, r_toks, t, "K_W_BARRIER.off", "K_W_BARRIER.len") == 1 || is_word(r_src, r_toks, t, "K_W_LID.off", "K_W_LID.len") == 1 || is_word(r_src, r_toks, t, "K_W_WORKGROUP.off", "K_W_WORKGROUP.len") == 1 {
+      return 1
+    }
+    t = t + 1
+  }
+  return 0
+}
+
+# has_barrier(w): 1 when the block of the loop at token w holds gpu_barrier
+fn has_barrier(r_src: region u8, r_toks: region i64, w: i64) -> i64 {
+  var b = w
+  loop {
+    break if tk(r_toks, b) == defs::T_LBRACE || tk(r_toks, b) == defs::T_EOF
+    b = b + 1
+  }
+  let e = close(r_toks, b, defs::T_LBRACE, defs::T_RBRACE)
+  var i = b
+  loop {
+    break if !(i < e)
+    if is_word(r_src, r_toks, i, "K_W_BARRIER.off", "K_W_BARRIER.len") == 1 {
+      return 1
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# skel_var(t): 1 when the `var` at t starts the counter of a loop with a barrier
+fn skel_var(r_src: region u8, r_toks: region i64, t: i64) -> i64 {
+  var u = t + 2
+  loop {
+    break if tk(r_toks, u) == defs::T_LBRACE || tk(r_toks, u) == defs::T_RBRACE || tk(r_toks, u) == defs::T_EOF
+    if is_word(r_src, r_toks, u, "K_W_WHILE.off", "K_W_WHILE.len") == 1 {
+      if tk(r_toks, u + 1) != defs::T_IDENT || base::tkeqt(r_src, r_toks, u + 1, t + 1) == 0 {
+        return 0
+      }
+      return has_barrier(r_src, r_toks, u)
+    }
+    break if is_word(r_src, r_toks, u, "K_W_LET.off", "K_W_LET.len") == 1 || is_word(r_src, r_toks, u, "K_W_VAR.off", "K_W_VAR.len") == 1 || is_word(r_src, r_toks, u, "K_W_IF.off", "K_W_IF.len") == 1
+    u = u + 1
+  }
+  return 0
+}
+
+# skel(t, lc): what the statement at t is, in a kernel that runs whole workgroups: 0 an ordinary statement, run by each
+# invocation between two barriers; else a part that all invocations run together: 1 gpu_barrier(), 2 a workgroup array,
+# 3 the counter of a loop with a barrier, 4 that loop, 5 the step of its counter
+fn skel(r_src: region u8, r_toks: region i64, r_ob: region i64, t: i64, lc: i64) -> i64 {
+  if is_word(r_src, r_toks, t, "K_W_BARRIER.off", "K_W_BARRIER.len") == 1 {
+    return 1
+  }
+  if is_word(r_src, r_toks, t, "K_W_REGION.off", "K_W_REGION.len") == 1 {
+    return 2
+  }
+  if is_word(r_src, r_toks, t, "K_W_WHILE.off", "K_W_WHILE.len") == 1 && has_barrier(r_src, r_toks, t) == 1 {
+    return 4
+  }
+  if is_word(r_src, r_toks, t, "K_W_VAR.off", "K_W_VAR.len") == 1 && skel_var(r_src, r_toks, t) == 1 {
+    return 3
+  }
+  if 0 <= lc && tk(r_toks, t) == defs::T_IDENT && tk(r_toks, t + 1) == defs::T_PLUSEQ && base::tkeqt(r_src, r_toks, t, r_ob[gpud::SYMS + 8 * lc]) == 1 {
+    return 5
+  }
+  return 0
+}
+
+# seg_new(): a new segment of its own
+fn seg_new(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64) -> i64 {
+  let n = r_ob[gpud::NPAR]
+  if !(n < gpud::PAR_MAX) {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_BIG.off", "K_E_BIG.len")
+  }
+  r_ob[gpud::PAR + n] = n
+  r_ob[gpud::NPAR] = n + 1
+  return n
+}
+
+fn seg_find(r_ob: region i64, a: i64) -> i64 {
+  var x = a
+  loop {
+    break if r_ob[gpud::PAR + x] == x
+    x = r_ob[gpud::PAR + x]
+  }
+  return x
+}
+
+# wg_decl(): `region NAME: f32 on workgroup max N` or `len N`, at the top level of the body
+fn wg_decl(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  let t = adv(r_ob)
+  let name = adv(r_ob)
+  if tk(r_toks, name) != defs::T_IDENT || tk(r_toks, name + 1) != defs::T_COLON || is_word(r_src, r_toks, name + 2, "K_W_F32.off", "K_W_F32.len") == 0 || is_word(r_src, r_toks, name + 3, "K_W_ON.off", "K_W_ON.len") == 0 || is_word(r_src, r_toks, name + 4, "K_W_WORKGROUP.off", "K_W_WORKGROUP.len") == 0 || tk(r_toks, name + 6) != defs::T_INT {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_WGDECL.off", "K_E_WGDECL.len")
+  }
+  if is_word(r_src, r_toks, name + 5, "K_W_MAXW.off", "K_W_MAXW.len") == 0 && is_word(r_src, r_toks, name + 5, "K_W_LEN.off", "K_W_LEN.len") == 0 {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_WGDECL.off", "K_E_WGDECL.len")
+  }
+  if 0 <= find_reg(r_src, r_toks, r_ob, name) || 0 <= find_sym(r_src, r_toks, r_ob, name) {
+    diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, "K_E_SHADOW.off", "K_E_SHADOW.len")
+  }
+  let size = base::tkint(r_src, r_toks, name + 6)
+  let k = r_ob[gpud::PEND]
+  var total = size
+  var i = 0
+  loop {
+    break if !(i < r_ob[gpud::NWG])
+    if r_ob[gpud::WG + 8 * i] == k {
+      total = total + r_ob[gpud::WG + 8 * i + 2]
+    }
+    i = i + 1
+  }
+  let n = r_ob[gpud::NREG]
+  let w = r_ob[gpud::NWG]
+  if size < 1 || gpud::WG_ELEMS < size || gpud::WG_ELEMS < total || !(n < gpud::REG_MAX) || !(w < gpud::WG_MAX) {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_WGDECL.off", "K_E_WGDECL.len")
+  }
+  let at = gpud::REGS + 8 * n
+  r_ob[at] = name
+  r_ob[at + 1] = gpud::F_WG | gpud::F_GPU | gpud::F_F32 | gpud::F_LIT
+  r_ob[at + 2] = size
+  r_ob[at + 3] = size
+  r_ob[at + 4] = -1
+  r_ob[at + 5] = 0
+  r_ob[at + 6] = 0
+  r_ob[at + 7] = 0
+  r_ob[gpud::NREG] = n + 1
+  let g = gpud::WG + 8 * w
+  r_ob[g] = k
+  r_ob[g + 1] = name
+  r_ob[g + 2] = size
+  r_ob[g + 3] = t
+  r_ob[g + 4] = name + 7
+  r_ob[g + 5] = 0
+  r_ob[gpud::NWG] = w + 1
+  r_ob[gpud::CUR] = name + 7
+  return 0
+}
+
+# access(r, write, stride, t): note an access to workgroup array r in the current segment
+fn access(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, r: i64, write: i64, k: i64) -> i64 {
+  let n = r_ob[gpud::NACC]
+  let t = r_ob[gpud::CUR] - 1
+  if !(n < gpud::ACC_MAX) {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_BIG.off", "K_E_BIG.len")
+  }
+  let at = gpud::ACC + 5 * n
+  r_ob[at] = r
+  r_ob[at + 1] = r_ob[gpud::CSEG]
+  r_ob[at + 2] = write
+  r_ob[at + 3] = k
+  r_ob[at + 4] = t
+  r_ob[gpud::NACC] = n + 1
+  return 0
+}
+
+# own_lid(n): 1 when node n is the index in the workgroup itself
+fn own_lid(r_ob: region i64, n: i64) -> i64 {
+  if nk(r_ob, n) == gpud::N_LID {
+    return 1
+  }
+  if nk(r_ob, n) == gpud::N_NAME {
+    return i64((r_ob[gpud::SYMS + 8 * na(r_ob, n) + 4] & gpud::S_LALIAS) != 0)
+  }
+  return 0
+}
+
+fn lscaled(r_ob: region i64, n: i64) -> i64 {
+  if nk(r_ob, n) != gpud::N_BIN || na(r_ob, n) < 0 {
+    return 0
+  }
+  if r_ob[gpud::NODES + 8 * n + 7] != defs::T_STAR {
+    return 0
+  }
+  let a = na(r_ob, n)
+  let b = nb(r_ob, n)
+  if nk(r_ob, a) == gpud::N_INT && own_lid(r_ob, b) == 1 {
+    return max2(nlo(r_ob, a), 0)
+  }
+  if nk(r_ob, b) == gpud::N_INT && own_lid(r_ob, a) == 1 {
+    return max2(nlo(r_ob, b), 0)
+  }
+  return 0
+}
+
+# lstride(n): K when the index n is `lid`, `K * lid` or `K * lid + C` with 0 <= C < K, else 0
+fn lstride(r_ob: region i64, n: i64) -> i64 {
+  if own_lid(r_ob, n) == 1 {
+    return 1
+  }
+  let k = lscaled(r_ob, n)
+  if 0 < k {
+    return k
+  }
+  if nk(r_ob, n) != gpud::N_BIN || r_ob[gpud::NODES + 8 * n + 7] != defs::T_PLUS {
+    return 0
+  }
+  let m = lscaled(r_ob, na(r_ob, n))
+  let c = nb(r_ob, n)
+  if 0 < m && nk(r_ob, c) == gpud::N_INT && 0 <= nlo(r_ob, c) && nlo(r_ob, c) < m {
+    return m
+  }
+  return 0
+}
+
+# races(): between two barriers, a workgroup array that is written is used only at K * lid + C, with one K
+fn races(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_ob[gpud::NACC])
+    let a = gpud::ACC + 5 * i
+    if r_ob[a + 2] == 1 {
+      let cls = seg_find(r_ob, r_ob[a + 1])
+      var j = 0
+      loop {
+        break if !(j < r_ob[gpud::NACC])
+        let b = gpud::ACC + 5 * j
+        if r_ob[b] == r_ob[a] && seg_find(r_ob, r_ob[b + 1]) == cls && (r_ob[a + 3] == 0 || r_ob[b + 3] != r_ob[a + 3]) {
+          var t = r_ob[b + 4]
+          if r_ob[a + 3] == 0 {
+            t = r_ob[a + 4]
+          }
+          diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_E_WRACE.off", "K_E_WRACE.len")
+        }
+        j = j + 1
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# seg_close(start, end): the statements start .. end - 1 ran between barriers
+fn seg_close(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, start: i64, depth: i64) -> i64 {
+  let n = r_ob[gpud::NSEGS]
+  if !(n < gpud::SEG_MAX) {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, start, "K_E_BIG.off", "K_E_BIG.len")
+  }
+  r_ob[gpud::SEGS + 3 * n] = r_ob[gpud::PEND]
+  r_ob[gpud::SEGS + 3 * n + 1] = start
+  r_ob[gpud::SEGS + 3 * n + 2] = r_ob[gpud::CUR]
+  r_ob[gpud::NSEGS] = n + 1
+  ind(r_ob, depth)
+  ws(r_ob, "K_W_CLOSE.off", "K_W_CLOSE.len")
+  return 0
+}
+
+# gstmt(sk): a part that all invocations of the workgroup run together (see skel)
+fn gstmt(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, depth: i64, lc: i64, sk: i64) -> i64 {
+  let t = r_ob[gpud::CUR]
+  if sk == 1 {
+    if tk(r_toks, t + 1) != defs::T_LPAREN || tk(r_toks, t + 2) != defs::T_RPAREN {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_BARRIER.off", "K_E_BARRIER.len")
+    }
+    r_ob[gpud::CUR] = t + 3
+    ind(r_ob, depth)
+    ws(r_ob, "K_W_WB.off", "K_W_WB.len")
+    r_ob[gpud::CSEG] = seg_new(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t)
+    return 0
+  }
+  if sk == 2 {
+    if 0 <= lc {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_WGDECL.off", "K_E_WGDECL.len")
+    }
+    return wg_decl(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  }
+  if sk == 3 {
+    return stmt_let(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth, 1)
+  }
+  if sk == 4 {
+    # `var j = 0` then `while j < N @bound(B)`: every invocation takes the same trips
+    # the name of the `var` right before, past an optional `: TYPE`
+    var v = t - 3
+    if tk(r_toks, v - 1) == defs::T_COLON {
+      v = v - 2
+    }
+    if tk(r_toks, t - 1) != defs::T_INT || tk(r_toks, t - 2) != defs::T_ASSIGN || is_word(r_src, r_toks, v - 1, "K_W_VAR.off", "K_W_VAR.len") == 0 || tk(r_toks, t + 1) != defs::T_IDENT || base::tkeqt(r_src, r_toks, t + 1, v) == 0 || tk(r_toks, t + 2) != defs::T_LT || tk(r_toks, t + 3) != defs::T_INT || tk(r_toks, t + 4) != defs::T_AT {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_BLOOP.off", "K_E_BLOOP.len")
+    }
+    let a = r_ob[gpud::CSEG]
+    ind(r_ob, depth)
+    r_ob[gpud::SKEL] = 1
+    stmt_while(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth)
+    # the end of the body runs on into its start, and into what follows the loop
+    r_ob[gpud::PAR + seg_find(r_ob, r_ob[gpud::CSEG])] = seg_find(r_ob, a)
+    return 0
+  }
+  return stmt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth, lc, depth)
+}
+
+# gblock(depth, loop counter): a block of a kernel that runs whole workgroups; each run of ordinary statements is a
+# block of its own, so their names end at the next barrier or barrier loop
+fn gblock(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, depth: i64, lc: i64) -> i64 {
+  need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LBRACE)
+  let mark = r_ob[gpud::NSYM]
+  var segmark = mark
+  var open = 0
+  var start = 0
+  loop {
+    break if cur(r_toks, r_ob) == defs::T_RBRACE || cur(r_toks, r_ob) == defs::T_EOF
+    r_ob[gpud::NNODE] = 0
+    let t = r_ob[gpud::CUR]
+    let sk = skel(r_src, r_toks, r_ob, t, lc)
+    if sk == 0 {
+      if open == 0 {
+        ind(r_ob, depth)
+        ws(r_ob, "K_W_BOPEN.off", "K_W_BOPEN.len")
+        segmark = r_ob[gpud::NSYM]
+        start = t
+        open = 1
+      }
+      stmt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth + 1, -1, -1)
+    } else {
+      if open == 1 {
+        seg_close(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, start, depth)
+        r_ob[gpud::NSYM] = segmark
+        open = 0
+      }
+      gstmt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth, lc, sk)
+    }
+  }
+  if open == 1 {
+    seg_close(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, start, depth)
+    r_ob[gpud::NSYM] = segmark
+  }
+  r_ob[gpud::NSYM] = mark
+  need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RBRACE)
+  return 0
+}
+
+# rname(r, t): the WGSL name of the array r, named by token t
+fn rname(r_src: region u8, r_toks: region i64, r_ob: region i64, r: i64, t: i64) -> i64 {
+  if (r_ob[gpud::REGS + 8 * r + 1] & gpud::F_WG) != 0 {
+    ws(r_ob, "K_W_W.off", "K_W_W.len")
+    wn(r_ob, r_ob[gpud::PEND])
+    w(r_ob, 95)
+  } else {
+    ws(r_ob, "K_W_U.off", "K_W_U.len")
+  }
+  wt(r_src, r_toks, r_ob, t)
+  return 0
+}
+
 # ---------------------------------------------------------------- statements
 
 # block(depth, loop counter, loop depth): `{ STATEMENT .. }`, written without the braces
@@ -797,6 +1187,8 @@ fn stmt_let(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: re
     fl = gpud::S_VAR
   } else if own_id(r_ob, e) == 1 {
     fl = gpud::S_ALIAS
+  } else if own_lid(r_ob, e) == 1 {
+    fl = gpud::S_LALIAS
   }
   ind(r_ob, depth)
   if isvar == 1 {
@@ -893,7 +1285,12 @@ fn stmt_while(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: 
   ws(r_ob, "K_W_SWHILE.off", "K_W_SWHILE.len")
   emit(r_src, r_toks, r_ob, c)
   ws(r_ob, "K_W_SOPEN.off", "K_W_SOPEN.len")
-  block(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth + 1, s, depth + 1)
+  if r_ob[gpud::SKEL] == 1 {
+    r_ob[gpud::SKEL] = 0
+    gblock(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth + 1, s)
+  } else {
+    block(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth + 1, s, depth + 1)
+  }
   ind(r_ob, depth)
   ws(r_ob, "K_W_CLOSE.off", "K_W_CLOSE.len")
   return 0
@@ -910,6 +1307,7 @@ fn stmt_store(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: 
     if (r_ob[gpud::REGS + 8 * r + 1] & gpud::F_RO) != 0 {
       diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, "K_E_RO.off", "K_E_RO.len")
     }
+    r_ob[gpud::STORE] = 1
     ix = index(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, r)
   } else {
     s = find_sym(r_src, r_toks, r_ob, name)
@@ -947,8 +1345,12 @@ fn stmt_store(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: 
     }
   }
   ind(r_ob, depth)
-  ws(r_ob, "K_W_U.off", "K_W_U.len")
-  wt(r_src, r_toks, r_ob, name)
+  if 0 <= ix {
+    rname(r_src, r_toks, r_ob, r, name)
+  } else {
+    ws(r_ob, "K_W_U.off", "K_W_U.len")
+    wt(r_src, r_toks, r_ob, name)
+  }
   if 0 <= ix {
     w(r_ob, 91)
     emit(r_src, r_toks, r_ob, ix)
@@ -985,7 +1387,16 @@ fn stmt(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region
     ind(r_ob, depth)
     return stmt_while(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth)
   }
+  if base::tkeq(r_src, r_toks, t, "K_W_BARRIER.off", "K_W_BARRIER.len") == 1 {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_BARRIER.off", "K_E_BARRIER.len")
+  }
+  if base::tkeq(r_src, r_toks, t, "K_W_REGION.off", "K_W_REGION.len") == 1 {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_WGDECL.off", "K_E_WGDECL.len")
+  }
   if base::tkeq(r_src, r_toks, t, "K_W_RETURN.off", "K_W_RETURN.len") == 1 {
+    if r_ob[gpud::GRP] == 1 {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_GRET.off", "K_E_GRET.len")
+    }
     adv(r_ob)
     if cur(r_toks, r_ob) != defs::T_RBRACE {
       die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_RET.off", "K_E_RET.len")
@@ -997,6 +1408,9 @@ fn stmt(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region
   if base::tkeq(r_src, r_toks, t, "K_W_BREAK.off", "K_W_BREAK.len") == 1 {
     adv(r_ob)
     if lc < 0 {
+      if r_ob[gpud::GRP] == 1 {
+        die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_GBREAK.off", "K_E_GBREAK.len")
+      }
       die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_STMT.off", "K_E_STMT.len")
     }
     ind(r_ob, depth)
@@ -1043,11 +1457,27 @@ fn kernel(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: regi
   r_ob[gpud::NSYM] = 0
   r_ob[gpud::NNODE] = 0
   written(r_src, r_toks, r_ob, bs, be)
+  let grp = grouped(r_src, r_toks, bs, be)
+  r_ob[gpud::KGRP + k] = grp
+  r_ob[gpud::GRP] = grp
+  r_ob[gpud::STORE] = 0
+  r_ob[gpud::SKEL] = 0
+  r_ob[gpud::NACC] = 0
+  r_ob[gpud::NPAR] = 0
+  r_ob[gpud::CSEG] = seg_new(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, name)
+  let nreg = r_ob[gpud::NREG]
   ws(r_ob, "K_W_KFN.off", "K_W_KFN.len")
   wt(r_src, r_toks, r_ob, name)
-  ws(r_ob, "K_W_KSIG.off", "K_W_KSIG.len")
-  wt(r_src, r_toks, r_ob, name)
-  ws(r_ob, "K_W_KRET.off", "K_W_KRET.len")
+  if grp == 1 {
+    # no early return: gpu_run takes whole workgroups, and every invocation reaches each barrier
+    ws(r_ob, "K_W_LSIG.off", "K_W_LSIG.len")
+    wt(r_src, r_toks, r_ob, name)
+    ws(r_ob, "K_W_LRET.off", "K_W_LRET.len")
+  } else {
+    ws(r_ob, "K_W_KSIG.off", "K_W_KSIG.len")
+    wt(r_src, r_toks, r_ob, name)
+    ws(r_ob, "K_W_KRET.off", "K_W_KRET.len")
+  }
   var i = 0
   loop {
     break if !(i < np)
@@ -1068,8 +1498,30 @@ fn kernel(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: regi
     i = i + 1
   }
   r_ob[gpud::CUR] = bs - 1
-  block(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 1, -1, -1)
+  if grp == 1 {
+    gblock(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 1, -1)
+    races(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  } else {
+    block(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 1, -1, -1)
+  }
   ws(r_ob, "K_W_CLOSE.off", "K_W_CLOSE.len")
+  # the workgroup arrays of this kernel, which leave the region table again
+  i = 0
+  loop {
+    break if !(i < r_ob[gpud::NWG])
+    let g = gpud::WG + 8 * i
+    if r_ob[g] == k {
+      ws(r_ob, "K_W_WGVAR.off", "K_W_WGVAR.len")
+      wn(r_ob, k)
+      w(r_ob, 95)
+      wt(r_src, r_toks, r_ob, r_ob[g + 1])
+      ws(r_ob, "K_W_WARR.off", "K_W_WARR.len")
+      wn(r_ob, r_ob[g + 2])
+      ws(r_ob, "K_W_WEND.off", "K_W_WEND.len")
+    }
+    i = i + 1
+  }
+  r_ob[gpud::NREG] = nreg
   # the parameter block: count, the parameters, then the lengths the body reads
   ws(r_ob, "K_W_STRUCT.off", "K_W_STRUCT.len")
   wt(r_src, r_toks, r_ob, name)

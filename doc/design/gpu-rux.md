@@ -2,7 +2,7 @@
 
 Trạng thái: BUILT trên nhánh `claude/gpu-wgsl` (2026-12-28), chưa merge. Kế hoạch đầy đủ: `gpu.md`.
 
-Làm được: cú pháp `gpu kernel`, luật kernel (bản 1, chỉ "map"), phép tổng `gpu_sum`, bộ giả lập trên CPU, sinh WGSL, và host wgpu-native qua một thư viện C cầu nối (`--gpu=wgpu`). Đã chạy trên Linux x64 với Vulkan phần mềm (lavapipe), chưa chạy trên GPU thật.
+Làm được: cú pháp `gpu kernel`, luật kernel (bản 1, chỉ "map"), phép tổng `gpu_sum`, bộ nhớ workgroup và `gpu_barrier()` (G4), bộ giả lập trên CPU, sinh WGSL, và host wgpu-native qua một thư viện C cầu nối (`--gpu=wgpu`). Đã chạy trên Linux x64 với Vulkan phần mềm (lavapipe), chưa chạy trên GPU thật.
 
 ## Cách viết
 
@@ -41,13 +41,13 @@ Build: `rux/build/rulc --wgsl=prog.wgsl prog.rux prog`. `prog` chạy trên bộ
 
 Kiểm lúc compile (`rux/rx/wgsl.rux`), theo danh sách cho phép: cái gì không có ở đây thì bị từ chối.
 
-- Câu lệnh: `let`, `var`, `if`/`else`, `while`, `break`, `return`, gán. Không gọi hàm (chỉ `gpu_id`, `len`, `f32`, `f64` bên trong `f32`).
+- Câu lệnh: `let`, `var`, `if`/`else`, `while`, `break`, `return`, gán. Không gọi hàm (chỉ `gpu_id`, `gpu_local_id`, `len`, `f32`, `f64` bên trong `f32`, và `gpu_barrier()` theo luật ở dưới).
 - Chỉ chạm array `on gpu`. Code CPU không đọc ghi được array `on gpu` (chỉ `len`, `grow`, và chép; `new` và `free` bị từ chối vì không xoá được buffer trên adapter).
 - Chỉ số trong khoảng được chứng minh như mọi code Rux. Vì vậy phải so với `len(..)`, `i < n` là chưa đủ.
 - Không đua: array mà kernel ghi thì mọi lần đọc ghi phải ở `gpu_id()`, hoặc `K * gpu_id() + C` với `0 <= C < K`, một `K` cho mỗi array.
 - `i64` phải chứng minh được nằm trong 32 bit (WGSL không có `i64`).
 - Vòng lặp: `var j = 0` rồi ngay `while j < N @bound(B)`, một `j += S` trực tiếp trong thân; số vòng tính được lúc compile không quá `B`.
-- Tối đa 3 tham số (`i64`, `f32`) và 8 array mỗi kernel.
+- Tối đa 3 tham số (`i64`, `f32`) và 8 array `on gpu` mỗi kernel.
 
 ## Host
 
@@ -68,6 +68,34 @@ Khác với bộ giả lập:
 - Lỗi từ thiết bị trả `-5`, thông báo của wgpu in ra stderr.
 
 Chép từng phần tử qua FFI đơn giản nhưng chậm với mảng lớn; chưa đo trên GPU thật.
+
+## Bộ nhớ workgroup và `gpu_barrier()`
+
+```
+gpu kernel fn blur(w: f32) {
+  region t: f32 on workgroup max 256          # một bản cho mỗi nhóm 256 lần chạy, bắt đầu bằng 0
+  let i = gpu_local_id()                      # 0..255
+  if gpu_id() < len(xs) { t[i] = xs[gpu_id()] }
+  gpu_barrier()                               # cả nhóm tới đây rồi mới đi tiếp
+  let i = gpu_local_id()                      # let, var kết thúc ở rào
+  var s = t[i]
+  if 0 < i { s += t[i - 1] * w }
+  if i + 1 < len(t) { s += t[i + 1] * w }
+  if gpu_id() < len(out) { out[gpu_id()] = s }
+}
+```
+
+Kernel dùng `gpu_barrier()`, `gpu_local_id()` hoặc array `on workgroup` chạy theo nhóm đủ 256: `gpu_run` trả `-22` nếu `count` không chia hết cho 256. Luật, kiểm lúc compile (theo `gpu-proof.md` mục 4, bản 2):
+
+- Array `on workgroup` khai báo ở mức ngoài cùng của thân kernel, `max N` hoặc `len N`, tổng mỗi kernel tối đa 4096 phần tử (16 KiB).
+- `gpu_barrier()` chỉ ở mức ngoài cùng, hoặc trong vòng lặp `var j = 0` / `while j < N` (0 và N là số viết sẵn) ở mức đó. Không ở trong `if`. Kernel loại này không có `return`, và `break` không rời được vòng lặp có rào.
+- Giữa hai rào, array workgroup nào được ghi thì mọi lần đọc ghi nó phải ở `gpu_local_id()` hoặc `K * gpu_local_id() + C` với `0 <= C < K` (C viết sẵn, một K). Cuối thân vòng lặp nối với đầu vòng sau và với đoạn sau vòng lặp.
+- `let`, `var` không sống qua rào; giá trị cần giữ để trong array workgroup.
+- Array `on gpu` vẫn theo luật bản 1 trên cả lần dispatch. Vì vậy chưa ghi được "một ô cho mỗi nhóm" (ví dụ tổng theo nhóm).
+
+WGSL: `var<workgroup>` và `workgroupBarrier()`, mỗi đoạn giữa hai rào là một khối `{}`. Bộ giả lập chạy lần lượt từng nhóm; mỗi đoạn là một vòng lặp qua 256 lần chạy.
+
+Đã đo trên lavapipe: `tests/gpu/workgroup.rux` (sắp xếp từng khối 256 bằng rào trong vòng lặp, stencil, tile bước 2) cho 3072 giá trị khớp giữa bộ giả lập, WGSL và host. naga của wgpu nhận WGSL; chưa thử với trình kiểm của trình duyệt (Tint), vốn kiểm luồng đồng nhất chặt hơn.
 
 ## Khác với kế hoạch, và lý do
 
@@ -91,6 +119,6 @@ Zig oracle (`rux/oracle/zig`) nhận `region` kiểu `f32` nhưng chưa biết c
 
 1. Host: thử trên GPU thật, Windows, macOS và aarch64 (chưa thử); chép cả khối thay vì từng phần tử.
 2. G0: layout `struct` chung cho CPU và WGSL. Hiện chỉ có khối tham số gồm các số 4 byte.
-3. Rút gọn min, max; `on workgroup` và `gpu_barrier` (G4).
+3. Rút gọn min, max; phép ghi một ô cho mỗi nhóm; `C` là biến đếm trong chỉ số workgroup.
 4. Sau khi N7 và N5 vào `develop`: đổi sang `arena`, lane `f32` thật, `try`.
 5. G6 trở đi: lớp giữa và các backend SPIR-V, PTX, MSL, StableHLO, AMDGCN.

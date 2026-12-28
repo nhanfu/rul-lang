@@ -40,6 +40,9 @@ K_F_GROW = "grow"
 K_F_MUT = "mut"
 K_F_RETURN = "return"
 K_F_GID = "gpu_id"
+K_F_GBAR = "gpu_barrier"
+K_F_GLID = "gpu_local_id"
+K_F_WORKGROUP = "workgroup"
 K_F_GOPEN = "gpu_open"
 K_F_GCLOSE = "gpu_close"
 K_F_GRUN = "gpu_run"
@@ -95,7 +98,37 @@ K_G_KSYN = "a kernel is written `gpu kernel fn NAME(PARAM: i64 or f32, ..) { .. 
 K_G_PARAMS = "a gpu kernel takes at most 3 parameters:"
 K_G_CPU = "CPU code cannot touch a region on gpu (only len and grow), copy it with gpu_upload or gpu_download:"
 K_G_KNAME = "a gpu kernel runs only through gpu_run(g, NAME, count, ..):"
-K_G_ID = "gpu_id() is only for the body of a gpu kernel"
+K_G_ID = "gpu_id(), gpu_local_id() and gpu_barrier() are only for the body of a gpu kernel"
+K_G_WGTOP = "a workgroup array is declared inside the body of a gpu kernel:"
+K_G_SLOTS = "no region slot from 0 to 63 is left for the simulator's copy of a workgroup array:"
+# a kernel that runs whole workgroups, on the simulator
+K_N_DGRP = "if __gpu_n % 256 != 0 { return SysResult.Err(-22) } "
+K_N_RUN1 = "var __gpu_c = 0 while __gpu_c < 65535 @bound(65535) invariant 0 <= __gpu_c { if __gpu_n / 256 <= __gpu_c { break } "
+K_N_RUN3 = "__gpu_c) __gpu_c += 1 } return SysResult.Ok(__gpu_n) }"
+K_N_GPARAM = "__gpu_g: i64"
+K_N_GSIG = "-> i64 requires 0 <= __gpu_g && __gpu_g < 65535"
+K_N_REGION = "region "
+K_N_WG = "__gpu_wg_"
+K_N_F32 = ": f32 slot "
+K_N_LENW = " len "
+K_N_ZVAR = "var __gpu_z"
+K_N_ZWHILE = " = 0 while __gpu_z"
+K_N_LT = " < "
+K_N_ZBOUND = " @bound("
+K_N_ZINV = ") invariant 0 <= __gpu_z"
+K_N_ZIF = " { if __gpu_z"
+K_N_ZLEN = " < len("
+K_N_ZSET = ") { "
+K_N_ZIDX = "[__gpu_z"
+K_N_ZEND = "] = f32(0.0) } __gpu_z"
+K_N_STEP = " += 1 } "
+K_N_VAR = "var __gpu_l"
+K_N_L = "__gpu_l"
+K_N_WHILE = " = 0 while __gpu_l"
+K_N_BOUND = " < 256 @bound(256) invariant 0 <= __gpu_l"
+K_N_LID = " { let __gpu_lid = __gpu_l"
+K_N_ID = " let __gpu_id = __gpu_g * 256 + __gpu_l"
+K_N_SLID = "__gpu_lid"
 K_G_RESERVED = "a program with GPU code cannot use names that start with __gpu:"
 K_G_RUN = "gpu_run is written `gpu_run(g, KERNEL, count, ARG, ..)` with one ARG for each parameter of the kernel"
 K_G_COPY = "gpu_upload(g, D, S) copies the CPU region S to the gpu region D, gpu_download(g, D, S) the gpu region S to the CPU region D, and gpu_sum(g, D, S) puts the sum of the gpu region S into D[0] of the CPU region D; all f32 with literal sizes, D of gpu_sum with max 1 or more"
@@ -199,7 +232,7 @@ fn any(r_src: region u8, r_toks: region i64, t0: i64, te: i64) -> i64 {
     if kernel_at(r_src, r_toks, t) == 1 {
       return 1
     }
-    if decl_at(r_src, r_toks, t) == 1 && is_w(r_src, r_toks, t + 4, "K_F_ON.off", "K_F_ON.len") == 1 && is_w(r_src, r_toks, t + 5, "K_F_GPU.off", "K_F_GPU.len") == 1 {
+    if decl_at(r_src, r_toks, t) == 1 && is_w(r_src, r_toks, t + 4, "K_F_ON.off", "K_F_ON.len") == 1 && (is_w(r_src, r_toks, t + 5, "K_F_GPU.off", "K_F_GPU.len") == 1 || is_w(r_src, r_toks, t + 5, "K_F_WORKGROUP.off", "K_F_WORKGROUP.len") == 1) {
       return 1
     }
     t = t + 1
@@ -224,6 +257,9 @@ fn decl(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region
     fl = gpud::F_F32
   }
   j = j + 1
+  if is_w(r_src, r_toks, j, "K_F_ON.off", "K_F_ON.len") == 1 && is_w(r_src, r_toks, j + 1, "K_F_WORKGROUP.off", "K_F_WORKGROUP.len") == 1 {
+    failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, "K_G_WGTOP.off", "K_G_WGTOP.len")
+  }
   if is_w(r_src, r_toks, j, "K_F_ON.off", "K_F_ON.len") == 1 && is_w(r_src, r_toks, j + 1, "K_F_GPU.off", "K_F_GPU.len") == 1 {
     fl = fl | gpud::F_GPU
     j = j + 2
@@ -479,7 +515,7 @@ fn check(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: regio
       if reserved(r_src, r_toks, t) == 1 {
         failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_G_RESERVED.off", "K_G_RESERVED.len")
       }
-      if is_w(r_src, r_toks, t, "K_F_GID.off", "K_F_GID.len") == 1 {
+      if is_w(r_src, r_toks, t, "K_F_GID.off", "K_F_GID.len") == 1 || is_w(r_src, r_toks, t, "K_F_GLID.off", "K_F_GLID.len") == 1 || is_w(r_src, r_toks, t, "K_F_GBAR.off", "K_F_GBAR.len") == 1 {
         fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_G_ID.off", "K_G_ID.len")
       }
       if is_w(r_src, r_toks, t, "K_F_GUP.off", "K_F_GUP.len") == 1 {
@@ -665,6 +701,9 @@ fn run_head(r_src: region u8, r_toks: region i64, r_ob: region i64, k: i64) -> i
     i = i + 1
   }
   s(r_src, r_ob, "K_F_DRUN1.off", "K_F_DRUN1.len")
+  if r_ob[gpud::KGRP + k] == 1 {
+    s(r_src, r_ob, "K_N_DGRP.off", "K_N_DGRP.len")
+  }
   i = 0
   loop {
     break if !(i < np)
@@ -892,7 +931,12 @@ fn wrappers(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: re
     if r_ob[at + 12] == 1 {
       open(r_src, r_ob, r_mod)
       run_head(r_src, r_toks, r_ob, k)
-      s(r_src, r_ob, "K_F_DRUN2.off", "K_F_DRUN2.len")
+      let grp = r_ob[gpud::KGRP + k]
+      if grp == 1 {
+        s(r_src, r_ob, "K_N_RUN1.off", "K_N_RUN1.len")
+      } else {
+        s(r_src, r_ob, "K_F_DRUN2.off", "K_F_DRUN2.len")
+      }
       tx(r_src, r_toks, r_ob, r_ob[at])
       s(r_src, r_ob, "K_F_LP.off", "K_F_LP.len")
       var i = 0
@@ -903,7 +947,11 @@ fn wrappers(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: re
         s(r_src, r_ob, "K_F_DCOM.off", "K_F_DCOM.len")
         i = i + 1
       }
-      s(r_src, r_ob, "K_F_DRUN3.off", "K_F_DRUN3.len")
+      if grp == 1 {
+        s(r_src, r_ob, "K_N_RUN3.off", "K_N_RUN3.len")
+      } else {
+        s(r_src, r_ob, "K_F_DRUN3.off", "K_F_DRUN3.len")
+      }
       shut(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln)
     }
     k = k + 1
@@ -983,6 +1031,173 @@ fn remap(r_ob: region i64, o: i64) -> i64 {
     r_ob[at + 13] = r_ob[at + 13] + o
     k = k + 1
   }
+  i = 0
+  loop {
+    break if !(i < r_ob[gpud::NWG])
+    r_ob[gpud::WG + 8 * i + 1] = r_ob[gpud::WG + 8 * i + 1] + o
+    r_ob[gpud::WG + 8 * i + 3] = r_ob[gpud::WG + 8 * i + 3] + o
+    r_ob[gpud::WG + 8 * i + 4] = r_ob[gpud::WG + 8 * i + 4] + o
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < r_ob[gpud::NSEGS])
+    r_ob[gpud::SEGS + 3 * i + 1] = r_ob[gpud::SEGS + 3 * i + 1] + o
+    r_ob[gpud::SEGS + 3 * i + 2] = r_ob[gpud::SEGS + 3 * i + 2] + o
+    i = i + 1
+  }
+  return 0
+}
+
+# wg_name(k, w): the region of the simulator for workgroup array w of kernel k, in the open piece of text
+fn wg_name(r_src: region u8, r_toks: region i64, r_ob: region i64, w: i64) -> i64 {
+  s(r_src, r_ob, "K_N_WG.off", "K_N_WG.len")
+  num(r_src, r_ob, r_ob[gpud::WG + 8 * w])
+  s(r_src, r_ob, "K_F_US.off", "K_F_US.len")
+  tx(r_src, r_toks, r_ob, r_ob[gpud::WG + 8 * w + 1])
+  add(r_src, r_ob, 32)
+  return 0
+}
+
+# wg_of(k, t): the workgroup array of kernel k that token t names, -1 when none
+fn wg_of(r_src: region u8, r_toks: region i64, r_ob: region i64, t: i64) -> i64 {
+  var w = 0
+  loop {
+    break if !(w < r_ob[gpud::NWG])
+    if base::tkeqt(r_src, r_toks, t, r_ob[gpud::WG + 8 * w + 1]) == 1 {
+      return w
+    }
+    w = w + 1
+  }
+  return -1
+}
+
+# loop_edge(g, head): the start or the end of the loop over the invocations for segment g
+fn loop_edge(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, g: i64, head: i64, ln: i64) -> i64 {
+  open(r_src, r_ob, r_mod)
+  if head == 1 {
+    s(r_src, r_ob, "K_N_VAR.off", "K_N_VAR.len")
+    num(r_src, r_ob, g)
+    s(r_src, r_ob, "K_N_WHILE.off", "K_N_WHILE.len")
+    num(r_src, r_ob, g)
+    s(r_src, r_ob, "K_N_BOUND.off", "K_N_BOUND.len")
+    num(r_src, r_ob, g)
+    s(r_src, r_ob, "K_N_LID.off", "K_N_LID.len")
+    num(r_src, r_ob, g)
+    s(r_src, r_ob, "K_N_ID.off", "K_N_ID.len")
+    num(r_src, r_ob, g)
+    add(r_src, r_ob, 32)
+  } else {
+    s(r_src, r_ob, "K_N_L.off", "K_N_L.len")
+    num(r_src, r_ob, g)
+    s(r_src, r_ob, "K_N_STEP.off", "K_N_STEP.len")
+  }
+  shut(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln)
+  return 0
+}
+
+# group_body(k): the body of a kernel that runs whole workgroups: each segment in a loop over the 256 invocations, the
+# rest (barriers dropped, the loops with barriers) once for the workgroup
+fn group_body(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, k: i64) -> i64 {
+  let at = gpud::KERN + 16 * k
+  let bs = r_ob[at + 10]
+  let be = r_ob[at + 11]
+  # a workgroup starts with its arrays at zero
+  var w = 0
+  loop {
+    break if !(w < r_ob[gpud::NWG])
+    if r_ob[gpud::WG + 8 * w] == k {
+      open(r_src, r_ob, r_mod)
+      s(r_src, r_ob, "K_N_ZVAR.off", "K_N_ZVAR.len")
+      num(r_src, r_ob, w)
+      s(r_src, r_ob, "K_N_ZWHILE.off", "K_N_ZWHILE.len")
+      num(r_src, r_ob, w)
+      s(r_src, r_ob, "K_N_LT.off", "K_N_LT.len")
+      num(r_src, r_ob, r_ob[gpud::WG + 8 * w + 2])
+      s(r_src, r_ob, "K_N_ZBOUND.off", "K_N_ZBOUND.len")
+      num(r_src, r_ob, r_ob[gpud::WG + 8 * w + 2])
+      s(r_src, r_ob, "K_N_ZINV.off", "K_N_ZINV.len")
+      num(r_src, r_ob, w)
+      s(r_src, r_ob, "K_N_ZIF.off", "K_N_ZIF.len")
+      num(r_src, r_ob, w)
+      s(r_src, r_ob, "K_N_ZLEN.off", "K_N_ZLEN.len")
+      wg_name(r_src, r_toks, r_ob, w)
+      s(r_src, r_ob, "K_N_ZSET.off", "K_N_ZSET.len")
+      wg_name(r_src, r_toks, r_ob, w)
+      s(r_src, r_ob, "K_N_ZIDX.off", "K_N_ZIDX.len")
+      num(r_src, r_ob, w)
+      s(r_src, r_ob, "K_N_ZEND.off", "K_N_ZEND.len")
+      num(r_src, r_ob, w)
+      s(r_src, r_ob, "K_N_STEP.off", "K_N_STEP.len")
+      shut(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, tst::line(r_toks, bs))
+    }
+    w = w + 1
+  }
+  var j = bs
+  loop {
+    let ln = tst::line(r_toks, j)
+    var g = 0
+    loop {
+      break if !(g < r_ob[gpud::NSEGS])
+      if r_ob[gpud::SEGS + 3 * g] == k && r_ob[gpud::SEGS + 3 * g + 2] == j {
+        loop_edge(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, g, 0, ln)
+      }
+      g = g + 1
+    }
+    break if !(j < be)
+    g = 0
+    loop {
+      break if !(g < r_ob[gpud::NSEGS])
+      if r_ob[gpud::SEGS + 3 * g] == k && r_ob[gpud::SEGS + 3 * g + 1] == j {
+        loop_edge(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, g, 1, ln)
+      }
+      g = g + 1
+    }
+    var decl = -1
+    w = 0
+    loop {
+      break if !(w < r_ob[gpud::NWG])
+      if r_ob[gpud::WG + 8 * w] == k && r_ob[gpud::WG + 8 * w + 3] == j {
+        decl = w
+      }
+      w = w + 1
+    }
+    var u = -1
+    if wgsl::tk(r_toks, j) == defs::T_IDENT {
+      u = wg_of(r_src, r_toks, r_ob, j)
+      # the name is of this kernel's array, not another one's
+      if 0 <= u && r_ob[gpud::WG + 8 * u] != k {
+        u = -1
+        var v = 0
+        loop {
+          break if !(v < r_ob[gpud::NWG])
+          if r_ob[gpud::WG + 8 * v] == k && base::tkeqt(r_src, r_toks, j, r_ob[gpud::WG + 8 * v + 1]) == 1 {
+            u = v
+          }
+          v = v + 1
+        }
+      }
+    }
+    if 0 <= decl {
+      j = r_ob[gpud::WG + 8 * decl + 4]
+    } else if is_w(r_src, r_toks, j, "K_F_GBAR.off", "K_F_GBAR.len") == 1 {
+      j = j + 3
+    } else if is_w(r_src, r_toks, j, "K_F_GID.off", "K_F_GID.len") == 1 {
+      syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_SGID.off", "K_F_SGID.len", ln)
+      j = j + 3
+    } else if is_w(r_src, r_toks, j, "K_F_GLID.off", "K_F_GLID.len") == 1 {
+      syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_N_SLID.off", "K_N_SLID.len", ln)
+      j = j + 3
+    } else if 0 <= u {
+      open(r_src, r_ob, r_mod)
+      wg_name(r_src, r_toks, r_ob, u)
+      shut(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln)
+      j = j + 1
+    } else {
+      tst::put(r_globals, r_toks, j)
+      j = j + 1
+    }
+  }
   return 0
 }
 
@@ -1003,12 +1218,41 @@ fn kern(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region
     break if wgsl::tk(r_toks, rp) == defs::T_RPAREN
     rp = rp + 1
   }
+  let grp = r_ob[gpud::KGRP + k]
+  var w = 0
+  loop {
+    break if !(w < r_ob[gpud::NWG])
+    if r_ob[gpud::WG + 8 * w] == k {
+      open(r_src, r_ob, r_mod)
+      s(r_src, r_ob, "K_N_REGION.off", "K_N_REGION.len")
+      wg_name(r_src, r_toks, r_ob, w)
+      s(r_src, r_ob, "K_N_F32.off", "K_N_F32.len")
+      num(r_src, r_ob, r_ob[gpud::WG + 8 * w + 5])
+      s(r_src, r_ob, "K_N_LENW.off", "K_N_LENW.len")
+      num(r_src, r_ob, r_ob[gpud::WG + 8 * w + 2])
+      add(r_src, r_ob, 32)
+      shut(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln)
+    }
+    w = w + 1
+  }
   put_range(r_globals, r_toks, name - 1, rp)
   if 0 < np && wgsl::tk(r_toks, rp - 1) != defs::T_COMMA {
     syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_SCOMMA.off", "K_F_SCOMMA.len", ln)
   }
-  syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_SGIDPARAM.off", "K_F_SGIDPARAM.len", ln)
+  if grp == 1 {
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_N_GPARAM.off", "K_N_GPARAM.len", ln)
+  } else {
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_SGIDPARAM.off", "K_F_SGIDPARAM.len", ln)
+  }
   tst::put(r_globals, r_toks, rp)
+  if grp == 1 {
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_N_GSIG.off", "K_N_GSIG.len", ln)
+    tst::put(r_globals, r_toks, bs - 1)
+    group_body(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, k)
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_SRET.off", "K_F_SRET.len", tst::line(r_toks, be))
+    tst::put(r_globals, r_toks, be)
+    return 0
+  }
   syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_SSIG.off", "K_F_SSIG.len", ln)
   tst::put(r_globals, r_toks, bs - 1)
   var j = bs
@@ -1165,6 +1409,35 @@ fn rewrite(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: reg
   return 0
 }
 
+# wg_slots(): a region slot that no region of the program file has, for each workgroup array
+fn wg_slots(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  var next = 63
+  var w = 0
+  loop {
+    break if !(w < r_ob[gpud::NWG])
+    loop {
+      var used = 0
+      var i = 0
+      loop {
+        break if !(i < r_ob[gpud::NREG])
+        if r_ob[gpud::REGS + 8 * i + 4] == next {
+          used = 1
+        }
+        i = i + 1
+      }
+      break if used == 0 || next < 0
+      next = next - 1
+    }
+    if next < 0 {
+      failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ob[gpud::WG + 8 * w + 1], "K_G_SLOTS.off", "K_G_SLOTS.len")
+    }
+    r_ob[gpud::WG + 8 * w + 5] = next
+    next = next - 1
+    w = w + 1
+  }
+  return 0
+}
+
 # pass(t0): the pass over the tokens t0 .. G_NT - 1 of the program file
 fn pass(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t0: i64) -> i64 {
   let te = r_globals[defs::G_NT] - 1
@@ -1176,6 +1449,8 @@ fn pass(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region
   r_ob[gpud::NKERN] = 0
   r_ob[gpud::NPAIR] = 0
   r_ob[gpud::WLEN] = 0
+  r_ob[gpud::NWG] = 0
+  r_ob[gpud::NSEGS] = 0
   var d = 0
   var t = t0
   loop {
@@ -1204,6 +1479,7 @@ fn pass(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region
     i = i + 1
   }
   wgsl::bindings(r_src, r_toks, r_ob)
+  wg_slots(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
   rewrite(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t0, te)
   return 0
 }
