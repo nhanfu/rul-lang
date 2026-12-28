@@ -1,0 +1,307 @@
+# The benchmark of rux/gpu/real_gpu.py --bench (doc/design/gpu-backends.md, the gate every backend shares): the same
+# work as a plain loop on the CPU and as a kernel on the GPU, with the copies timed apart. Built with --gpu=wgpu; the
+# results of the two sides are compared. Each line is `bench NAME N CPU UPLOAD RUN DOWNLOAD`, the best of 3, in ns:
+#   saxpy  y = 2 x + y: one multiply and add per element
+#   poly   64 multiplies and adds per element
+#   sum    the sum of x (gpu_sum; its upload and download are 0, the data is already there)
+cap auto
+
+region xs: f32 on gpu readonly slot 0 min 0 max 1000000
+region ys: f32 on gpu slot 1 min 0 max 1000000
+region hx: f32 slot 2 min 0 max 1000000
+region hy: f32 slot 3 min 0 max 1000000
+region cpu: f32 slot 4 min 0 max 1000000
+region back: f32 slot 5 min 0 max 1000000
+region total: f32 slot 6 len 1
+region best: i64 slot 7 len 4
+
+const CLOCK_MONOTONIC = 1
+
+gpu kernel fn saxpy() {
+  let i = gpu_id()
+  if i < len(xs) && i < len(ys) {
+    ys[i] = f32(2.0) * xs[i] + ys[i]
+  }
+}
+
+gpu kernel fn poly() {
+  let i = gpu_id()
+  if i < len(xs) && i < len(ys) {
+    let x = xs[i]
+    var v = x
+    var j = 0
+    while j < 64 @bound(64) {
+      v = v * f32(0.5) + x
+      j += 1
+    }
+    ys[i] = v
+  }
+}
+
+region txt: u8 slot 20 len 262144
+region pos: i64 slot 21 len 1
+
+fn put(c: i64) -> i64 {
+  let n = pos[0]
+  if 0 <= n && n < len(txt) {
+    txt[n] = truncate_u8(c)
+    pos[0] = n + 1
+  }
+  return 0
+}
+
+fn num(v: i64) -> i64 {
+  put(32)
+  var x = v
+  if x < 0 {
+    put(45)
+    x = 0 - x
+  }
+  if x < 0 { return 0 }
+  var d = 1
+  var k = 0
+  while k < 19 @bound(19) {
+    if 0 < d && d <= x / 10 { d = d * 10 }
+    k += 1
+  }
+  var j = 0
+  while j < 19 @bound(19) {
+    if 0 < d {
+      let q = x / d % 10
+      if 0 <= q && q <= 9 { put(48 + q) }
+      d = d / 10
+    }
+    j += 1
+  }
+  return 0
+}
+
+fn word(a: i64, b: i64, c: i64) -> i64 {
+  put(a)
+  put(b)
+  if 0 <= c { put(c) }
+  return 0
+}
+
+fn flush() -> i64 {
+  let n = pos[0]
+  if 0 <= n && n <= len(txt) {
+    sys_write(1, txt, 0, n)
+  }
+  pos[0] = 0
+  return 0
+}
+
+fn keep(k: i64, t: i64) -> i64 {
+  if 0 <= k && k < len(best) {
+    if t < best[k] { best[k] = t }
+  }
+  return 0
+}
+
+fn reset() -> i64 {
+  var k = 0
+  while k < 4 @bound(4) invariant 0 <= k {
+    if k < len(best) { best[k] = 9000000000000000000 }
+    k += 1
+  }
+  return 0
+}
+
+fn now() -> i64 {
+  return sys_clock(CLOCK_MONOTONIC)
+}
+
+fn report(a: i64, b: i64, c: i64, n: i64) -> i64 {
+  put(98)
+  put(101)
+  put(110)
+  put(99)
+  put(104)
+  put(32)
+  put(a)
+  put(b)
+  if 0 <= c { put(c) }
+  num(n)
+  var k = 0
+  while k < 4 @bound(4) invariant 0 <= k {
+    if k < len(best) { num(best[k]) }
+    k += 1
+  }
+  put(10)
+  flush()
+  return 0
+}
+
+fn grow_to(n: i64) -> i64 requires 0 <= n && n <= 1000000 {
+  let a = len(hx)
+  if a < n && a + (n - a) <= 1000000 { grow(hx, n - a) }
+  let b = len(hy)
+  if b < n && b + (n - b) <= 1000000 { grow(hy, n - b) }
+  let c = len(cpu)
+  if c < n && c + (n - c) <= 1000000 { grow(cpu, n - c) }
+  var k = 0
+  while k < n @bound(1000000) invariant 0 <= k {
+    if k < len(hx) { hx[k] = f32(f64(k % 1000)) * f32(0.001) }
+    if k < len(hy) { hy[k] = f32(f64(k % 77)) * f32(0.01) }
+    k += 1
+  }
+  return 0
+}
+
+fn cpu_saxpy(n: i64) -> i64 requires 0 <= n && n <= 1000000 {
+  var k = 0
+  while k < n @bound(1000000) invariant 0 <= k {
+    if k < len(hx) && k < len(hy) && k < len(cpu) { cpu[k] = f32(2.0) * hx[k] + hy[k] }
+    k += 1
+  }
+  return 0
+}
+
+fn cpu_poly(n: i64) -> i64 requires 0 <= n && n <= 1000000 {
+  var k = 0
+  while k < n @bound(1000000) invariant 0 <= k {
+    if k < len(hx) && k < len(cpu) {
+      let x = hx[k]
+      var v = x
+      var j = 0
+      while j < 64 @bound(64) {
+        v = v * f32(0.5) + x
+        j += 1
+      }
+      cpu[k] = v
+    }
+    k += 1
+  }
+  return 0
+}
+
+fn cpu_sum(n: i64) -> f32 requires 0 <= n && n <= 1000000 {
+  var s = f32(0.0)
+  var k = 0
+  while k < n @bound(1000000) invariant 0 <= k {
+    if k < len(hx) { s = s + hx[k] }
+    k += 1
+  }
+  return s
+}
+
+# near(a, b): 1 when two f32 results agree as far as another order of additions or a fused multiply add allows
+fn near(a: f32, b: f32) -> i64 {
+  let d = f64(a) - f64(b)
+  var m = f64(b)
+  if m < 0.0 { m = m * -1.0 }
+  if d * d <= (m * 0.001 + 0.000001) * (m * 0.001 + 0.000001) { return 1 }
+  return 0
+}
+
+# check(n): back holds the CPU results in cpu
+fn check(n: i64) -> i64 requires 0 <= n && n <= 1000000 {
+  var k = 0
+  while k < n @bound(1000000) invariant 0 <= k {
+    if k < len(back) && k < len(cpu) {
+      if near(back[k], cpu[k]) == 0 { sys_exit(9) }
+    }
+    k += 1
+  }
+  return 0
+}
+
+fn run(g: i64, heavy: i64, n: i64) -> SysResult {
+  if heavy == 1 { return gpu_run(g, poly, n) }
+  return gpu_run(g, saxpy, n)
+}
+
+# map(g, poly, n): time one kernel against its CPU loop, 3 times
+fn map(g: i64, heavy: i64, n: i64) -> i64 requires 0 <= n && n <= 1000000 {
+  reset()
+  var r = 0
+  while r < 3 @bound(3) invariant 0 <= r {
+    let t0 = now()
+    if heavy == 1 { cpu_poly(n) } else { cpu_saxpy(n) }
+    keep(0, now() - t0)
+    let t1 = now()
+    let a = gpu_upload(g, xs, hx)
+    switch a {
+      SysResult.Ok(v1) => { }
+      SysResult.Err(e1) => { sys_exit(3) }
+    }
+    let b = gpu_upload(g, ys, hy)
+    switch b {
+      SysResult.Ok(v2) => { }
+      SysResult.Err(e2) => { sys_exit(4) }
+    }
+    keep(1, now() - t1)
+    let t2 = now()
+    let res = run(g, heavy, n)
+    switch res {
+      SysResult.Ok(v3) => { }
+      SysResult.Err(e3) => { sys_exit(5) }
+    }
+    keep(2, now() - t2)
+    let t3 = now()
+    let d = gpu_download(g, back, ys)
+    switch d {
+      SysResult.Ok(v4) => { }
+      SysResult.Err(e4) => { sys_exit(6) }
+    }
+    keep(3, now() - t3)
+    check(n)
+    r += 1
+  }
+  return 0
+}
+
+fn sum(g: i64, n: i64) -> i64 requires 0 <= n && n <= 1000000 {
+  reset()
+  var r = 0
+  while r < 3 @bound(3) invariant 0 <= r {
+    let t0 = now()
+    let want = cpu_sum(n)
+    keep(0, now() - t0)
+    let t2 = now()
+    let a = gpu_sum(g, total, xs)
+    switch a {
+      SysResult.Ok(v1) => { }
+      SysResult.Err(e1) => { sys_exit(7) }
+    }
+    keep(2, now() - t2)
+    if near(total[0], want) == 0 { sys_exit(8) }
+    r += 1
+  }
+  if 1 < len(best) { best[1] = 0 }
+  if 3 < len(best) { best[3] = 0 }
+  return 0
+}
+
+fn size(g: i64, n: i64) -> i64 requires 0 <= n && n <= 1000000 {
+  grow_to(n)
+  map(g, 0, n)
+  report(115, 120, -1, n)
+  map(g, 1, n)
+  report(112, 111, 108, n)
+  sum(g, n)
+  report(115, 117, 109, n)
+  return 0
+}
+
+entry fn main() -> i64 {
+  var g = 0
+  let o = gpu_open()
+  switch o {
+    SysResult.Ok(h) => { g = h }
+    SysResult.Err(e0) => { sys_exit(2) }
+  }
+  grow_to(1000)
+  # the first run makes the pipelines; it is not timed
+  map(g, 0, 1000)
+  map(g, 1, 1000)
+  sum(g, 1000)
+  size(g, 1000)
+  size(g, 10000)
+  size(g, 100000)
+  size(g, 1000000)
+  gpu_close(g)
+  sys_exit(0)
+  return 0
+}

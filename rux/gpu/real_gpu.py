@@ -8,6 +8,8 @@
                                                outputs and the check scripts to DIR
   python real_gpu.py --check DIR               Windows, macOS or Linux: run DIR on this GPU (the WGSL and
                                                the struct offsets; not the C bridge and not gpu_sum)
+  python3 rux/gpu/real_gpu.py --bench          Linux: time rux/gpu/bench.rux, the same work on the CPU and on
+                                               the GPU with the copies, into gpu-bench-report.txt
 
 The interpreter that runs it needs the Python package wgpu, in a virtual environment:
     python3 -m venv ~/rux-gpu && ~/rux-gpu/bin/pip install wgpu           (Linux, macOS)
@@ -27,11 +29,13 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 REPORT = "real-gpu-report.txt"
+BENCH_REPORT = "gpu-bench-report.txt"
 CHECKERS = ("wgsl_check.py", "layout_check.py", "real_gpu.py")
 
 
 class Report:
-    def __init__(self):
+    def __init__(self, name=REPORT):
+        self.name = name
         self.lines = []
 
     def say(self, text):
@@ -44,9 +48,9 @@ class Report:
         self.lines.append(text)
 
     def save(self):
-        with open(REPORT, "w", encoding="utf-8") as f:
+        with open(self.name, "w", encoding="utf-8") as f:
             f.write("\n".join(self.lines) + "\n")
-        print("report written to " + REPORT)
+        print("report written to " + self.name)
 
 
 def stop(message):
@@ -116,13 +120,12 @@ def full(report):
     ok = done.returncode == 0
     # which adapter the C bridge takes: it prints it when RUX_GPU_INFO is set
     with tempfile.TemporaryDirectory() as work:
-        import wgpu
-
-        lib = os.path.join(work, "lib")
+        lib, run = host_library(work)
         program = os.path.join(work, "map_scale")
-        steps = (["sh", os.path.join(HERE, "host", "build.sh"),
-                  os.path.join(os.path.dirname(wgpu.__file__), "resources"), lib],
-                 [os.path.join(REPO, "rux", "build", "rulc"), "--gpu=wgpu",
+        if run.returncode != 0:
+            report.say("C bridge: FAIL\n" + run.stdout[-2000:])
+            return False
+        steps = ([os.path.join(REPO, "rux", "build", "rulc"), "--gpu=wgpu",
                   os.path.join(REPO, "rux", "tests", "gpu", "map_scale.rux"), program],
                  [program])
         for step in steps:
@@ -134,6 +137,56 @@ def full(report):
             if line.startswith("rux_gpu:"):
                 report.say("C bridge: " + line[len("rux_gpu: "):])
     return ok
+
+
+def host_library(work):
+    """librux_gpu.so built against the wgpu-native of the Python package, in work/lib."""
+    import wgpu
+
+    lib = os.path.join(work, "lib")
+    done = command(["sh", os.path.join(HERE, "host", "build.sh"),
+                    os.path.join(os.path.dirname(wgpu.__file__), "resources"), lib])
+    return lib, done
+
+
+NAMES = {"sx": "y = 2x + y", "pol": "64 steps per element", "sum": "sum"}
+
+
+def bench(report):
+    """The same work on the CPU and on the GPU, from rux/gpu/bench.rux."""
+    build(report)
+    with tempfile.TemporaryDirectory() as work:
+        lib, done = host_library(work)
+        program = os.path.join(work, "bench")
+        if done.returncode == 0:
+            done = command([os.path.join(REPO, "rux", "build", "rulc"), "--gpu=wgpu",
+                            os.path.join(HERE, "bench.rux"), program])
+        if done.returncode == 0:
+            print("timing (about a minute)...", flush=True)
+            done = command([program], env=dict(os.environ, LD_LIBRARY_PATH=lib))
+        if done.returncode != 0:
+            report.say("FAIL (exit %d):\n%s" % (done.returncode, done.stdout[-3000:]))
+            return False
+    report.say("best of 3, milliseconds. The CPU loop is Rux's own x64 code (one thread, no vector")
+    report.say("instructions, no register allocation), so a C compiler would give a faster CPU side.")
+    report.say("%-22s %9s %10s %10s %10s %10s %10s" % ("work", "elements", "CPU", "upload", "run",
+                                                       "download", "CPU/GPU"))
+    wins = {}
+    for line in done.stdout.splitlines():
+        w = line.split()
+        if len(w) != 7 or w[0] != "bench":
+            continue
+        name, n, cpu, up, run, down = w[1], int(w[2]), *(int(x) / 1e6 for x in w[3:])
+        gpu = up + run + down
+        ratio = cpu / gpu if gpu else 0.0
+        report.say("%-22s %9d %10.3f %10.3f %10.3f %10.3f %9.2fx" % (NAMES.get(name, name), n, cpu, up,
+                                                                     run, down, ratio))
+        if ratio > 1.0:
+            wins.setdefault(name, n)
+    for name, label in NAMES.items():
+        where = "from %d elements" % wins[name] if name in wins else "at none of these sizes"
+        report.say("%s: the GPU is faster %s" % (label, where))
+    return True
 
 
 def bundle(report, out):
@@ -212,9 +265,10 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--bundle", metavar="DIR")
     mode.add_argument("--check", metavar="DIR")
+    mode.add_argument("--bench", action="store_true")
     parser.add_argument("--allow-software", action="store_true")
     options = parser.parse_args()
-    report = Report()
+    report = Report(BENCH_REPORT if options.bench else REPORT)
     if options.bundle:
         # only the compiler and the simulator run here: no adapter is needed
         linux_tools()
@@ -226,7 +280,7 @@ def main():
         ok = check(report, os.path.abspath(options.check))
     else:
         commit(report)
-        ok = full(report)
+        ok = bench(report) if options.bench else full(report)
     report.say("result: %s" % ("PASS" if ok else "FAIL"))
     report.save()
     sys.exit(0 if ok else 1)

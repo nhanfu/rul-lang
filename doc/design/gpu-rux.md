@@ -162,6 +162,14 @@ Linux x86-64 mà Vulkan thấy GPU (cần thêm `bash`, `cc`):
 
 Script build lại toolchain, chạy `rux/check_gpu.sh --need-wgsl --need-host` và in adapter mà cầu nối C dùng.
 
+Đo tốc độ (gate chung 2 của `gpu-backends.md`):
+
+```
+~/rux-gpu/bin/python rux/gpu/real_gpu.py --bench
+```
+
+`rux/gpu/bench.rux` làm cùng một việc bằng vòng lặp CPU và bằng kernel: `y = 2x + y`, 64 phép cho mỗi phần tử, và tổng, với 1.000 đến 1.000.000 phần tử, đo riêng upload, chạy, download (tốt nhất trong 3 lần), rồi nói từ cỡ nào GPU thắng. Vòng lặp CPU là mã x64 của Rux (một luồng, không SIMD, chưa cấp thanh ghi), nên so với C thì phía CPU chậm hơn nhiều. Trên lavapipe (GPU giả bằng CPU) không nói lên gì về GPU thật.
+
 Windows hoặc macOS: compiler Rux chỉ ra chương trình Linux x86-64, nên tạo gói trên Linux hoặc WSL rồi chạy gói trên máy có GPU:
 
 ```
