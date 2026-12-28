@@ -27,13 +27,16 @@ Trong code CPU:
 | `gpu_upload(g, ys, host)`, `gpu_download(g, host, xs)` | `SysResult`, `Ok` là số phần tử đã chép; `-9` sai handle, `-12` nguồn dài hơn `max` của đích |
 | `gpu_run(g, scale, count, args..)` | `SysResult`, `Ok` là `count`; `-9` sai handle, `-22` `count` ngoài `0..16776960` hoặc tham số `i64` ngoài `i32` |
 | `gpu_sum(g, out, xs)` | `SysResult`, `Ok` là số phần tử đã cộng; tổng của array `on gpu` `xs` ghi vào `out[0]` (array CPU); `-9` sai handle |
+| `gpu_min(g, out, xs)`, `gpu_max(g, out, xs)` | như `gpu_sum`, ghi giá trị nhỏ nhất, lớn nhất vào `out[0]`; `-22` khi `xs` rỗng |
 | `gpu_close(g)` | `i64` |
 
 ## Phép tổng
 
 `gpu_sum` cộng theo một cây cố định: mỗi khối 64 phần tử cộng lần lượt từ 0, rồi các tổng đó lại cộng theo khối 64, đến khi còn một số. Trên adapter mỗi tầng là một lần dispatch (shader viết sẵn trong `rux_gpu.c`, không cần `on workgroup` hay `gpu_barrier`); bộ giả lập cộng đúng thứ tự đó bằng `f32`. Array rỗng cho 0. Tích vô hướng: một kernel nhân từng phần tử rồi `gpu_sum`.
 
-Về D-G3: đây là cây (cách b trong `gpu.md`), thứ tự ghi cố định. WGSL cho phép driver sắp xếp lại phép cộng, nên chỉ trên lavapipe là đã đo thấy khớp từng bit với bộ giả lập; GPU khác có thể lệch vài ULP. Kết quả không trùng `ReduceSum` `f64` của CPU. Chưa làm: min, max.
+Về D-G3: đây là cây (cách b trong `gpu.md`), thứ tự ghi cố định. WGSL cho phép driver sắp xếp lại phép cộng, nên chỉ trên lavapipe là đã đo thấy khớp từng bit với bộ giả lập; GPU khác có thể lệch vài ULP. Kết quả không trùng `ReduceSum` `f64` của CPU.
+
+`gpu_min` và `gpu_max` dùng cùng cây, giữ giá trị gặp trước khi hai giá trị bằng nhau. Với số hữu hạn kết quả giống nhau từng bit trên mọi máy; với NaN thì WGSL không bảo đảm gì, nên kết quả không xác định.
 
 Build: `rux/build/rulc --wgsl=prog.wgsl prog.rux prog`. `prog` chạy trên bộ giả lập; `prog.wgsl` chỉ được ghi khi chương trình đã chứng minh xong. Chạy trên GPU: xem "Host".
 
@@ -186,6 +189,6 @@ Zig oracle (`rux/oracle/zig`) nhận `region` kiểu `f32` nhưng chưa biết c
 
 1. Host: chạy `rux/gpu/real_gpu.py` trên GPU thật (chưa có kết quả nào); host C trên Windows, macOS và aarch64 (chưa có); chép cả khối thay vì từng phần tử.
 2. Struct: field `u32`, `vec`/`mat`, array struct lồng trong struct; gộp `gpu struct` vào `struct` khi Rux có field `f32`.
-3. Rút gọn min, max; phép ghi một ô cho mỗi nhóm; `C` là biến đếm trong chỉ số workgroup.
+3. Phép ghi một ô cho mỗi nhóm; `C` là biến đếm trong chỉ số workgroup.
 4. Sau khi N7 và N5 vào `develop`: đổi sang `arena`, lane `f32` thật, `try`.
 5. G6 trở đi: lớp giữa và các backend SPIR-V, PTX, MSL, StableHLO, AMDGCN.

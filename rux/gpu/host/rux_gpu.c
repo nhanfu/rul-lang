@@ -60,8 +60,8 @@ typedef struct {
     Kernel kernels[MAX_KERNELS];
     int nkernels;
     uint32_t args[MAX_ARGS];
-    WGPUComputePipeline sum; /* made at the first rux_gpu_sum */
-    float total;             /* its last result */
+    WGPUComputePipeline reduce[3]; /* sum, min, max, each made at its first use */
+    float total;                   /* the last result */
 } Ctx;
 
 static Ctx contexts[MAX_CTX];
@@ -134,8 +134,9 @@ static void release(Ctx *c) {
     for (int i = 0; i < c->nkernels; i++)
         if (c->kernels[i].pipeline)
             wgpuComputePipelineRelease(c->kernels[i].pipeline);
-    if (c->sum)
-        wgpuComputePipelineRelease(c->sum);
+    for (int i = 0; i < 3; i++)
+        if (c->reduce[i])
+            wgpuComputePipelineRelease(c->reduce[i]);
     if (c->queue)
         wgpuQueueRelease(c->queue);
     if (c->device)
@@ -459,32 +460,38 @@ int64_t rux_gpu_read(int64_t slot, int64_t n) {
     return fetch(wgpuDeviceCreateCommandEncoder(cur->device, NULL), r->buf, (uint64_t)n * 4, r->stage);
 }
 
-/* ---------------------------------------------------------------- the sum */
+/* ---------------------------------------------------------------- the reductions */
 
-/* One pass: dst[i] is the sum of src[64 i .. 64 i + 63], added in that order from 0. Passes repeat until one value is
- * left. The CPU simulator (rux/rx/gpu.rux) adds in the same order. */
+/* One pass: dst[i] is the sum, the smallest or the largest of src[64 i .. 64 i + 63], taken in that order; the sum
+ * adds from 0, min and max keep the first of equal values. Passes repeat until one value is left. The CPU simulator
+ * (rux/rx/gpu.rux) gives the same values. */
 #define SUM_BLOCK 64
 #define SUM_PASSES 8 /* 64^8 elements, more than a buffer holds */
 
-static const char SUM_WGSL[] =
-    "@group(0) @binding(0) var<storage, read> src: array<f32>;\n"
-    "@group(0) @binding(1) var<storage, read_write> dst: array<f32>;\n"
-    "@group(0) @binding(2) var<uniform> count: vec4<u32>;\n"
-    "@compute @workgroup_size(64)\n"
-    "fn sum(@builtin(global_invocation_id) id: vec3<u32>) {\n"
-    "  let first = id.x * 64u;\n"
-    "  if (first >= count.x) { return; }\n"
-    "  let last = min(first + 64u, count.x);\n"
-    "  var s = 0.0;\n"
-    "  for (var k = first; k < last; k++) { s = s + src[k]; }\n"
-    "  dst[id.x] = s;\n"
-    "}\n";
+#define REDUCE_WGSL(FIRST, STEP)                                                                                       \
+    "@group(0) @binding(0) var<storage, read> src: array<f32>;\n"                                                     \
+    "@group(0) @binding(1) var<storage, read_write> dst: array<f32>;\n"                                               \
+    "@group(0) @binding(2) var<uniform> count: vec4<u32>;\n"                                                          \
+    "@compute @workgroup_size(64)\n"                                                                                  \
+    "fn reduce(@builtin(global_invocation_id) id: vec3<u32>) {\n"                                                     \
+    "  let first = id.x * 64u;\n"                                                                                     \
+    "  if (first >= count.x) { return; }\n"                                                                           \
+    "  let last = min(first + 64u, count.x);\n" FIRST                                                                 \
+    "  for (var k = first; k < last; k++) { " STEP " }\n"                                                             \
+    "  dst[id.x] = s;\n"                                                                                              \
+    "}\n"
 
-static int64_t sum_pipeline(void) {
-    if (cur->sum)
+static const char *const REDUCTIONS[3] = {
+    REDUCE_WGSL("  var s = 0.0;\n", "s = s + src[k];"),
+    REDUCE_WGSL("  var s = src[first];\n", "if (src[k] < s) { s = src[k]; }"),
+    REDUCE_WGSL("  var s = src[first];\n", "if (src[k] > s) { s = src[k]; }"),
+};
+
+static int64_t reduce_pipeline(int op) {
+    if (cur->reduce[op])
         return 0;
     WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
-    wgsl.code = sv(SUM_WGSL);
+    wgsl.code = sv(REDUCTIONS[op]);
     WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     md.nextInChain = &wgsl.chain;
     WGPUShaderModule module = wgpuDeviceCreateShaderModule(cur->device, &md);
@@ -492,14 +499,14 @@ static int64_t sum_pipeline(void) {
         return -EIO;
     WGPUComputePipelineDescriptor pd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
     pd.compute.module = module;
-    pd.compute.entryPoint = sv("sum");
-    cur->sum = wgpuDeviceCreateComputePipeline(cur->device, &pd);
+    pd.compute.entryPoint = sv("reduce");
+    cur->reduce[op] = wgpuDeviceCreateComputePipeline(cur->device, &pd);
     wgpuShaderModuleRelease(module);
-    return !cur->sum || cur->broken ? -EIO : 0;
+    return !cur->reduce[op] || cur->broken ? -EIO : 0;
 }
 
-/* the sum of the first n elements of the buffer; rux_gpu_total gives it */
-int64_t rux_gpu_sum(int64_t slot, int64_t n) {
+/* the reduction of the first n elements of the buffer; rux_gpu_total gives it */
+static int64_t reduce(int op, int64_t slot, int64_t n) {
     Region *r = by_slot(slot);
     if (!r || !cur->built || n < 0 || (uint64_t)n > r->max)
         return -EINVAL;
@@ -508,17 +515,17 @@ int64_t rux_gpu_sum(int64_t slot, int64_t n) {
         return -EIO;
     if (!n)
         return 0;
-    int64_t err = sum_pipeline();
+    int64_t err = reduce_pipeline(op);
     if (err)
         return err;
 
     WGPUBuffer temps[SUM_PASSES], counts[SUM_PASSES];
     WGPUBindGroup groups[SUM_PASSES];
     int passes = 0;
-    WGPUBindGroupLayout layout = wgpuComputePipelineGetBindGroupLayout(cur->sum, 0);
+    WGPUBindGroupLayout layout = wgpuComputePipelineGetBindGroupLayout(cur->reduce[op], 0);
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(cur->device, NULL);
     WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, NULL);
-    wgpuComputePassEncoderSetPipeline(pass, cur->sum);
+    wgpuComputePassEncoderSetPipeline(pass, cur->reduce[op]);
     WGPUBuffer from = r->buf;
     uint64_t have = (uint64_t)n;
     do {
@@ -565,6 +572,18 @@ int64_t rux_gpu_sum(int64_t slot, int64_t n) {
     }
     wgpuBindGroupLayoutRelease(layout);
     return err;
+}
+
+int64_t rux_gpu_sum(int64_t slot, int64_t n) {
+    return reduce(0, slot, n);
+}
+
+int64_t rux_gpu_min(int64_t slot, int64_t n) {
+    return reduce(1, slot, n);
+}
+
+int64_t rux_gpu_max(int64_t slot, int64_t n) {
+    return reduce(2, slot, n);
 }
 
 double rux_gpu_total(void) {

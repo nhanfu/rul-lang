@@ -11,6 +11,7 @@
 #       gpu_run(g, K, n, A)                 ->  __gpu_run_K(A, __gpu_count(g, n)): a loop that calls K once per invocation
 #       gpu_upload(g, D, S), gpu_download   ->  __gpu_copy_D_S(g): a copy loop
 #       gpu_sum(g, D, S)                    ->  __gpu_copy_N(g): the sum of S into D[0], in a fixed order of additions
+#       gpu_min(g, D, S), gpu_max(g, D, S)  ->  __gpu_copy_N(g): the smallest or largest value of S into D[0]
 #       gpu_open(), gpu_close(g)            ->  __gpu_open(), __gpu_close(g)
 # The names that the added code makes start with `__gpu`, which a program with GPU code may not use.
 
@@ -83,6 +84,8 @@ K_F_GRUN = "gpu_run"
 K_F_GUP = "gpu_upload"
 K_F_GDOWN = "gpu_download"
 K_F_GSUM = "gpu_sum"
+K_F_GMIN = "gpu_min"
+K_F_GMAX = "gpu_max"
 K_F_RESERVED = "__gpu"
 K_F_SGID = "__gpu_id"
 K_F_SGIDPARAM = "__gpu_id: i64"
@@ -165,7 +168,7 @@ K_N_ID = " let __gpu_id = __gpu_g * 256 + __gpu_l"
 K_N_SLID = "__gpu_lid"
 K_G_RESERVED = "a program with GPU code cannot use names that start with __gpu:"
 K_G_RUN = "gpu_run is written `gpu_run(g, KERNEL, count, ARG, ..)` with one ARG for each parameter of the kernel"
-K_G_COPY = "gpu_upload(g, D, S) copies the CPU region S to the gpu region D, gpu_download(g, D, S) the gpu region S to the CPU region D, and gpu_sum(g, D, S) puts the sum of the gpu region S into D[0] of the CPU region D; all f32 with literal sizes, D of gpu_sum with max 1 or more"
+K_G_COPY = "gpu_upload(g, D, S) copies the CPU region S to the gpu region D, gpu_download(g, D, S) the gpu region S to the CPU region D, and gpu_sum, gpu_min or gpu_max(g, D, S) puts the sum, smallest or largest value of the gpu region S into D[0] of the CPU region D; all f32 with literal sizes, D with max 1 or more"
 K_G_PAIR_MAX = "too many gpu_upload and gpu_download pairs"
 K_G_BIG = "the text added for the GPU does not fit"
 K_G_NONE = "--wgsl: the program has no gpu kernel"
@@ -199,11 +202,21 @@ K_H_GET = "[__gpu_k] = f32(rux_gpu_get("
 K_H_GET2 = ", __gpu_k)) } __gpu_k += 1 } __gpu_c += 1024 } return SysResult.Ok(__gpu_n) }"
 K_H_BRACE = ") { "
 K_H_DECL5 = "extern \x22librux_gpu.so\x22 fn rux_gpu_puti(i64, i64, i64) -> i64 extern \x22librux_gpu.so\x22 fn rux_gpu_geti(i64, i64) -> i64 "
-K_H_DECL4 = "extern \x22librux_gpu.so\x22 fn rux_gpu_sum(i64, i64) -> i64 extern \x22librux_gpu.so\x22 fn rux_gpu_total() -> f64 "
+K_H_DECL4 = "extern \x22librux_gpu.so\x22 fn rux_gpu_min(i64, i64) -> i64 extern \x22librux_gpu.so\x22 fn rux_gpu_max(i64, i64) -> i64 extern \x22librux_gpu.so\x22 fn rux_gpu_sum(i64, i64) -> i64 extern \x22librux_gpu.so\x22 fn rux_gpu_total() -> f64 "
 # gpu_sum on the simulator: blocks of 64, then blocks of 64 of those sums, as the passes of rux_gpu_sum add them
 K_S_1 = ") var __gpu_0 = f32(0.0) var __gpu_1 = f32(0.0) var __gpu_2 = f32(0.0) var __gpu_3 = f32(0.0) var __gpu_c = 0 while __gpu_c < __gpu_n @bound(16384) invariant 0 <= __gpu_c { var __gpu_k = __gpu_c while __gpu_k < __gpu_n && __gpu_k < __gpu_c + 1024 @bound(1024) invariant 0 <= __gpu_k { if __gpu_k < len("
 K_S_2 = ") { __gpu_0 = f32(__gpu_0 + "
 K_S_3 = "[__gpu_k]) } __gpu_k += 1 if __gpu_k % 64 == 0 { __gpu_1 = f32(__gpu_1 + __gpu_0) __gpu_0 = f32(0.0) if __gpu_k % 4096 == 0 { __gpu_2 = f32(__gpu_2 + __gpu_1) __gpu_1 = f32(0.0) if __gpu_k % 262144 == 0 { __gpu_3 = f32(__gpu_3 + __gpu_2) __gpu_2 = f32(0.0) } } } } __gpu_c += 1024 } if __gpu_n % 64 != 0 { __gpu_1 = f32(__gpu_1 + __gpu_0) } if __gpu_n % 4096 != 0 { __gpu_2 = f32(__gpu_2 + __gpu_1) } if __gpu_n % 262144 != 0 { __gpu_3 = f32(__gpu_3 + __gpu_2) } "
+# gpu_min and gpu_max on the simulator: one pass that keeps the first of equal values, as the passes on the adapter do
+K_M_1 = ") if __gpu_n < 1 { return SysResult.Err(-22) } var __gpu_3 = f32(0.0) if 0 < len("
+K_M_2 = ") { __gpu_3 = "
+K_M_3 = "[0] } var __gpu_c = 0 while __gpu_c < __gpu_n @bound(16384) invariant 0 <= __gpu_c { var __gpu_k = __gpu_c while __gpu_k < __gpu_n && __gpu_k < __gpu_c + 1024 @bound(1024) invariant 0 <= __gpu_k { if __gpu_k < len("
+K_M_4 = ") { if "
+K_M_LT = "[__gpu_k] < __gpu_3 { __gpu_3 = "
+K_M_GT = "[__gpu_k] > __gpu_3 { __gpu_3 = "
+K_M_5 = "[__gpu_k] } } __gpu_k += 1 } __gpu_c += 1024 } "
+K_M_HMIN = ") if __gpu_n < 1 { return SysResult.Err(-22) } let __gpu_r = rux_gpu_min("
+K_M_HMAX = ") if __gpu_n < 1 { return SysResult.Err(-22) } let __gpu_r = rux_gpu_max("
 K_S_G1 = "if len("
 K_S_G2 = ") < 1 { grow("
 K_S_G3 = ", 1) } "
@@ -493,7 +506,21 @@ fn alloc_word(r_src: region u8, r_toks: region i64, t: i64) -> i64 {
   return i64(is_w(r_src, r_toks, t, "K_F_LEN.off", "K_F_LEN.len") == 1 || is_w(r_src, r_toks, t, "K_F_GROW.off", "K_F_GROW.len") == 1)
 }
 
-# copy_call(t): check `gpu_upload(g, D, S)`, `gpu_download(g, D, S)` or `gpu_sum(g, D, S)` at t (up 1, 0, 2); the token
+# reduction(t): the direction of the reduction named at t: 2 gpu_sum, 3 gpu_min, 4 gpu_max, 0 when none
+fn reduction(r_src: region u8, r_toks: region i64, t: i64) -> i64 {
+  if is_w(r_src, r_toks, t, "K_F_GSUM.off", "K_F_GSUM.len") == 1 {
+    return 2
+  }
+  if is_w(r_src, r_toks, t, "K_F_GMIN.off", "K_F_GMIN.len") == 1 {
+    return 3
+  }
+  if is_w(r_src, r_toks, t, "K_F_GMAX.off", "K_F_GMAX.len") == 1 {
+    return 4
+  }
+  return 0
+}
+
+# copy_call(t): check `gpu_upload(g, D, S)`, `gpu_download(g, D, S)` or a reduction(g, D, S) at t (up 1, 0, 2 to 4); the token
 # after the handle argument
 fn copy_call(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64, up: i64) -> i64 {
   let h = t + 2
@@ -516,14 +543,14 @@ fn copy_call(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: r
   }
   let both = fd & fs
   var same = i64((both & gpud::F_F32) != 0)
-  # between two arrays of one gpu struct, not for gpu_sum
-  if (both & gpud::F_STRUCT) != 0 && up != 2 && r_ob[gpud::RSTRUCT + d] == r_ob[gpud::RSTRUCT + s] {
+  # between two arrays of one gpu struct, not for a reduction
+  if (both & gpud::F_STRUCT) != 0 && up < 2 && r_ob[gpud::RSTRUCT + d] == r_ob[gpud::RSTRUCT + s] {
     same = 1
   }
   if (gpu & gpud::F_GPU) == 0 || (cpu & gpud::F_GPU) != 0 || same == 0 || (both & gpud::F_LIT) == 0 {
     fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_G_COPY.off", "K_G_COPY.len")
   }
-  if up == 2 && r_ob[gpud::REGS + 8 * d + 3] < 1 {
+  if 2 <= up && r_ob[gpud::REGS + 8 * d + 3] < 1 {
     fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_G_COPY.off", "K_G_COPY.len")
   }
   pair(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, up, d, s)
@@ -605,11 +632,8 @@ fn check(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: regio
           t = t + 1
         }
         t = c + 5
-      } else if is_w(r_src, r_toks, t, "K_F_GDOWN.off", "K_F_GDOWN.len") == 1 || is_w(r_src, r_toks, t, "K_F_GSUM.off", "K_F_GSUM.len") == 1 {
-        var dir = 0
-        if is_w(r_src, r_toks, t, "K_F_GSUM.off", "K_F_GSUM.len") == 1 {
-          dir = 2
-        }
+      } else if is_w(r_src, r_toks, t, "K_F_GDOWN.off", "K_F_GDOWN.len") == 1 || 0 < reduction(r_src, r_toks, t) {
+        let dir = reduction(r_src, r_toks, t)
         let c = copy_call(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, dir)
         t = t + 2
         loop {
@@ -929,7 +953,7 @@ fn grow_one(r_src: region u8, r_toks: region i64, r_ob: region i64, dr: i64) -> 
   return 0
 }
 
-# sum_fn(p): `gpu_sum` of pair p: on the adapter when h is 1, else the same order of additions on the CPU
+# sum_fn(p): the reduction of pair p: on the adapter when h is 1, else the same values on the CPU
 fn sum_fn(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, p: i64, ln: i64) -> i64 {
   let dr = gpud::REGS + 8 * r_ob[gpud::PAIRS + 4 * p + 1]
   let sr = gpud::REGS + 8 * r_ob[gpud::PAIRS + 4 * p + 2]
@@ -946,10 +970,33 @@ fn sum_fn(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: regi
     s(r_src, r_ob, "K_F_DC1.off", "K_F_DC1.len")
   }
   tx(r_src, r_toks, r_ob, src)
+  let op = r_ob[gpud::PAIRS + 4 * p]
   if host {
-    s(r_src, r_ob, "K_S_HSUM.off", "K_S_HSUM.len")
+    if op == 2 {
+      s(r_src, r_ob, "K_S_HSUM.off", "K_S_HSUM.len")
+    } else if op == 3 {
+      s(r_src, r_ob, "K_M_HMIN.off", "K_M_HMIN.len")
+    } else {
+      s(r_src, r_ob, "K_M_HMAX.off", "K_M_HMAX.len")
+    }
     num(r_src, r_ob, r_ob[sr + 4])
     s(r_src, r_ob, "K_S_HCHK.off", "K_S_HCHK.len")
+  } else if op != 2 {
+    s(r_src, r_ob, "K_M_1.off", "K_M_1.len")
+    tx(r_src, r_toks, r_ob, src)
+    s(r_src, r_ob, "K_M_2.off", "K_M_2.len")
+    tx(r_src, r_toks, r_ob, src)
+    s(r_src, r_ob, "K_M_3.off", "K_M_3.len")
+    tx(r_src, r_toks, r_ob, src)
+    s(r_src, r_ob, "K_M_4.off", "K_M_4.len")
+    tx(r_src, r_toks, r_ob, src)
+    if op == 3 {
+      s(r_src, r_ob, "K_M_LT.off", "K_M_LT.len")
+    } else {
+      s(r_src, r_ob, "K_M_GT.off", "K_M_GT.len")
+    }
+    tx(r_src, r_toks, r_ob, src)
+    s(r_src, r_ob, "K_M_5.off", "K_M_5.len")
   } else {
     s(r_src, r_ob, "K_S_1.off", "K_S_1.len")
     tx(r_src, r_toks, r_ob, src)
@@ -992,7 +1039,7 @@ fn host_wrappers(r_src: region u8, r_hdr: region u8, r_body: region u8, r_global
   var p = 0
   loop {
     break if !(p < r_ob[gpud::NPAIR])
-    if r_ob[gpud::PAIRS + 4 * p] == 2 {
+    if 2 <= r_ob[gpud::PAIRS + 4 * p] {
       sum_fn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p, ln)
     } else if (r_ob[gpud::REGS + 8 * r_ob[gpud::PAIRS + 4 * p + 1] + 1] & gpud::F_STRUCT) != 0 {
       scopy(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p, ln)
@@ -1046,7 +1093,7 @@ fn wrappers(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: re
   var p = 0
   loop {
     break if !(p < r_ob[gpud::NPAIR])
-    if r_ob[gpud::PAIRS + 4 * p] == 2 {
+    if 2 <= r_ob[gpud::PAIRS + 4 * p] {
       sum_fn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p, ln)
       p = p + 1
       continue
@@ -1704,12 +1751,9 @@ fn call(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region
     tst::put(r_globals, r_toks, e)
     return e + 1
   }
-  var up = 0
+  var up = reduction(r_src, r_toks, j)
   if is_w(r_src, r_toks, j, "K_F_GUP.off", "K_F_GUP.len") == 1 {
     up = 1
-  }
-  if is_w(r_src, r_toks, j, "K_F_GSUM.off", "K_F_GSUM.len") == 1 {
-    up = 2
   }
   let h = j + 2
   let c1 = arg_end(r_toks, h)
@@ -1730,7 +1774,7 @@ fn gpu_call(r_src: region u8, r_toks: region i64, t: i64) -> i64 {
   if wgsl::tk(r_toks, t + 1) != defs::T_LPAREN {
     return 0
   }
-  return i64(is_w(r_src, r_toks, t, "K_F_GOPEN.off", "K_F_GOPEN.len") == 1 || is_w(r_src, r_toks, t, "K_F_GCLOSE.off", "K_F_GCLOSE.len") == 1 || is_w(r_src, r_toks, t, "K_F_GRUN.off", "K_F_GRUN.len") == 1 || is_w(r_src, r_toks, t, "K_F_GUP.off", "K_F_GUP.len") == 1 || is_w(r_src, r_toks, t, "K_F_GDOWN.off", "K_F_GDOWN.len") == 1 || is_w(r_src, r_toks, t, "K_F_GSUM.off", "K_F_GSUM.len") == 1)
+  return i64(is_w(r_src, r_toks, t, "K_F_GOPEN.off", "K_F_GOPEN.len") == 1 || is_w(r_src, r_toks, t, "K_F_GCLOSE.off", "K_F_GCLOSE.len") == 1 || is_w(r_src, r_toks, t, "K_F_GRUN.off", "K_F_GRUN.len") == 1 || is_w(r_src, r_toks, t, "K_F_GUP.off", "K_F_GUP.len") == 1 || is_w(r_src, r_toks, t, "K_F_GDOWN.off", "K_F_GDOWN.len") == 1 || 0 < reduction(r_src, r_toks, t))
 }
 
 # rewrite(t0, te): the tokens t0 .. te written again from t0 on
