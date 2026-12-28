@@ -484,6 +484,8 @@ Asked by the owner on 2026-12-28: handle errors as Zig does, for example `try` o
 
 ### 12.1 State today (read on `develop` 2b9af35)
 
+Name change planned by N7 (`arena-arrow-lanes.md`, decided 2026-12-28): the keyword `region` becomes `arena`, and the string library `Arena<T>` of `stdlib/rux/arena.rux` is renamed (proposed `TextPool<T>`). In this section `arena::push` and "the arena" mean that string library; after the rename they read `textpool::push`. The rename comes before Q9a in the roadmap (`master-plan.md` section 9).
+
 | Where memory can run out | What happens today | Class (`crash-proof-plan.md` 1.1) |
 |---|---|---|
 | `new(r, n)`, `grow(r, n)` on a region | proved at compile time against the region's `max` (D-P105); not proved is a compile error | A, closed |

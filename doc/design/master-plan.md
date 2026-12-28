@@ -39,6 +39,7 @@ One row can have two status words when its parts differ; the row then names the 
 | N4. Rewrite open-source projects (pilot zlib, then sqlite) with rux-anything, several agents on the owner's Linux machine | `doc/design/rewrite-oss.md` | PLANNED (2026-12-28). No agent started | after N2 B2 and N3 C2; decisions D-O1 to D-O5 |
 | N5. Allocation errors as values, and `try` as in Zig (error propagation, no exceptions) | `doc/design/error-handling.md`, section 12 (phase Q9); `rux-allocator.md` D-A13 | PLANNED (2026-12-28). Found: `bytes::push` drops a byte without a word when the buffer is full; 24 of 56 `arena::push`/`copy` calls drop the result | decisions E10 to E15; then Q9a (`try`), Q9b (arena) |
 | N6. Move parts of the Linux kernel to Rux one function at a time, the rux-anything way (not a rewrite) | `doc/design/linux-migrate.md` | PLANNED (2026-12-28), future plan only | after N2 and N4; L0 (choose a kernel version and check the candidates) can come at any time; decisions D-L1 to D-L6 |
+| N7. One memory concept named `arena` (the keyword `region` and the v0.4 ISA arena become one), a column store `ArrowIPC` after Apache Arrow, vector lanes for every number type | `doc/design/arena-arrow-lanes.md` | PLANNED (2026-12-28), decided by the owner: rename everything to `arena`, add `ArrowIPC`, add lanes. `region` appears 24,438 times in 1,786 `.rux` files | the rename (R1 to R4) right after the waiting branches merge, alone; decisions D-R1 to D-R4, D-V1 to D-V4, D-A1, D-A2 |
 
 ## 1.4 Order of the open work
 
@@ -253,12 +254,13 @@ The findings as reported:
 - C4 (nit): a dangling `rux.toml` symbolic link is treated as no manifest; the spec says a manifest is never ignored silently.
 - C5 (nit): the editor words file does not check the table of capability words (`K_PK_CAPS` and the other `K_PK` tables) against the capability group.
 
-## 8. New items N1 to N6 (2026-12-28)
+## 8. New items N1 to N7 (2026-12-28)
 
 Asked by the owner on 2026-12-28. Planning only: each item has its own document; nothing is built. Measured on `develop` at `2b9af35` in a Linux container (4 CPUs, node 22, no `perf`).
 
 ### 8.1 Suggested order
 
+0. **N7 R1 to R4 (rename `region` to `arena`, the string library to `TextPool`).** One agent, alone, right after the waiting branches merge: it touches almost every file, so every later branch starts from the new names.
 1. **N3 A (measure) and N3 B1, B2 (count the unproved obligations of every compiler tool).** They change no generated code, and N1, N2 and N4 all need their numbers. This moves part of the "compiler refactor" that section 6 put last; decision D-C1.
 2. **N5 Q9a and Q9b (`try`, arena results).** Small and local to `rux` and `stdlib/rux/arena.rux`; it finishes E9 and the gap of D-A13 (a full arena that nobody checks). Q9c (`bytes`, 804 calls) after Q9b, with `rul rewrite`.
 3. **N1 W1, W2, W4 (wasm: large modules, SysStat, browser host), then N1 P1 (site skeleton with demos built ahead of time).** Publishing (N1 P4) waits for the owner's yes, as every public post does.
@@ -281,6 +283,7 @@ Existing items keep their place: the decision on code 78 and `@bound` (crash-pro
 | D-C2 to D-C5 | golden bytes of `x64` change with register allocation; threshold for "optimized"; machine for numbers; an input too large for the compiler | accept, gates compare behaviour plus fuzz between Tier 0 and native; 1.5x C at the median, 2x per opcode; the owner's Linux machine; an error and exit 1 | compiler-perf-safety.md, 7 |
 | D-O1 to D-O5 | pilot, machine and agent count, scope in sqlite, timing, where ported code lives | zlib; half the cores for agents and 2 for measuring; hot units first; after N3 C2; a separate repository per target project | rewrite-oss.md, 5 |
 | D-L1 to D-L6 | first kernel piece, module or static link, kernel version, licence of ported code, upstream, atomics and interrupts | CRC; a `.ko` module first; one LTS version pinned; GPL-2.0 for ported code in a separate repository; experiment only, no upstream for now; design atomics and interrupts only when a piece needs them | linux-migrate.md, 7 |
+| D-R1 to D-R4, D-V1 to D-V4, D-A1, D-A2 | name of the string library; when `region` becomes an error; opcode names in `.rul`; the old v0.4 arena opcodes; vector width; integer overflow on narrow lanes; first lane types; `f16`; scope and name of `ArrowIPC` | `TextPool<T>`; right after the rename; `Arena*` names, same opcode numbers; keep reading old images; fixed 64-byte vectors; proved no overflow plus explicit `wrapping_`/`sat_` operations; `i64`, `i32`, `f32` first; `f16` as storage first; version 1 as in the document, module `arrow` | arena-arrow-lanes.md, 6 |
 
 ## 9. Roadmap: what runs in sequence, what runs in parallel, and where to use several agents (2026-12-28)
 
@@ -292,15 +295,17 @@ Two agents can work at the same time only when they change different files, or w
 
 | Shared place | Files | Items that change it | Rule |
 |---|---|---|---|
-| Front end and language | `rux/rux.rux`, `rux/rx/*.rux` (parser, lowering, obligations `ob*.rux`) | N5 Q9a (`try`), code 78 and `@bound`, P2 `mem <N>`, X2 (`cap(...)` on functions), Q3 to Q5 (`res_*` calls), N2 B2 (buffer parameters), N3 C1 (front end speed), N6 L1 (freestanding mode) | **one agent at a time** (the front end queue); each change merges before the next starts |
+| Everything (rename) | almost every file: `.rux`, `.rul`, `.md`, `rux/oracle/zig`, `tools/editors`, golden | N7 R1 to R4 | **stop the world**: one agent, no other branch open while it merges; a branch still open afterwards runs `rul rewrite --arena` before it rebases |
+| ISA and verifier | `doc/rul_spec_v1.md`, `doc/rul_isa_card_v1.md`, `rux/vfy.rux`, `rux/vf/`, `rux/tier0/` | N7 V0, V1 (new lanes, profile `minor = 2`) | one agent at a time; after V1 each backend adds the lanes on its own |
+| Front end and language | `rux/rux.rux`, `rux/rx/*.rux` (parser, lowering, obligations `ob*.rux`) | N7 V1 (lane types in `kernel fn`), N5 Q9a (`try`), code 78 and `@bound`, P2 `mem <N>`, X2 (`cap(...)` on functions), Q3 to Q5 (`res_*` calls), N2 B2 (buffer parameters), N3 C1 (front end speed), N6 L1 (freestanding mode) | **one agent at a time** (the front end queue); each change merges before the next starts |
 | Seed of the front end | `rux/seed-rux/` | any change that makes the compiler's own sources use new syntax (`try` in `rux/*.rux`, Q9b) | only the agent whose change needs it refreshes the seed, at the end of its step |
 | Zig oracle of the front end | `rux/oracle/zig/` (from the port, adds files only) | every language change above, once the oracle is merged | the language change and its oracle update are one step of the same agent |
-| x64 backend | `rux/x64.rux`, `rux/x6/*.rux` | N3 A2 (node map, small), N3 B3 for x64, N3 C2 (register allocation, large), N2 B2 (buffer ABI), N6 L1 (`.o` output, kernel rules) | **one agent at a time** (the backend queue); C2 is one agent, not split |
+| x64 backend | `rux/x64.rux`, `rux/x6/*.rux` | N3 A2 (node map, small), N3 B3 for x64, N3 C2 (register allocation, large), N7 V2 (new lanes, after C2), N2 B2 (buffer ABI), N6 L1 (`.o` output, kernel rules) | **one agent at a time** (the backend queue); C2 is one agent, not split |
 | Proof kernel | `rux/proof/oblig.rux` (cap 4000 lines), `tools/lean` | T6, the proof part of 78 and `@bound`, N3 B4 (kernel capacity) | one agent at a time; trusted code |
 | Golden outputs | `rux/golden/*` | N3 C2 (x64 bytes change, D-C2), W1 to W6 | one owner per golden folder |
 | Measuring | the machine's CPU | N3 A, N4, N6, N1 benchmarks | correctness gates run side by side; speed runs one at a time under a lock (`rewrite-oss.md`, section 3) |
 
-Files that only one item touches can be worked on side by side: `rux/wasm/` (N1 W), `site/` (N1), `.agents/skills/rux-anything/` (N2), `tools/perf/` (N3 A), `stdlib/rux/arena.rux` and `stdlib/zig/` (N5 Q9b, Q9c), `tools/editors/` (E3 to E7), and the separate repositories of N4 and N6.
+Files that only one item touches can be worked on side by side: `rux/wasm/` (N1 W), `site/` (N1), `.agents/skills/rux-anything/` (N2), `tools/perf/` (N3 A), `stdlib/rux/arena.rux` and `stdlib/zig/` (N5 Q9b, Q9c), `tools/editors/` (E3 to E7), `stdlib/arrow/` (N7 A1, A2, after the rename), and the separate repositories of N4 and N6.
 
 ### 9.2 Activity diagram
 
@@ -315,7 +320,8 @@ flowchart TD
 
   Z["Zig oracle port, running<br/>rux/oracle only"] --> R0
   M["master-plan-issues and this plan<br/>waiting for review"] --> R0
-  R0["Owner reviews, merges, answers D-C1, E10-E15, D-S1"]:::owner --> F1
+  R0["Owner reviews, merges, answers D-C1, E10-E15, D-S1, D-R1"]:::owner --> REN
+  REN["N7 R1 to R4: region becomes arena, the string library Arena of T becomes TextPool<br/>1 agent, stop the world"]:::queue --> F1
 
   F1(["⟨fork⟩ wave 1"]):::fork
 
@@ -336,6 +342,8 @@ flowchart TD
     S0["N2 B0: read rust-anything, skill skeleton"]
     T1["X1 Gen and X3 Io.sim<br/>x2 agents: driver, stdlib"]:::multi
     L0["N6 L0: pick a kernel, check candidates, read only"]
+    V0["N7 V0: ISA design for new lanes, minor = 2"]
+    AR["N7 A1, A2: ArrowIPC layout and IPC read and write<br/>x2 agents"]:::multi
     ED["Editor E3 to E7"]
   end
 
@@ -348,6 +356,8 @@ flowchart TD
   F1 --> T1
   F1 --> L0
   F1 --> ED
+  F1 --> V0
+  F1 --> AR
   FE3 --> J1
   P4 --> J1
   MB --> J1
@@ -356,20 +366,25 @@ flowchart TD
   T1 --> J1
   L0 --> J1
   ED --> J1
+  V0 --> J1
+  AR --> J1
   J1(["⟨join⟩ then ⟨fork⟩ wave 2"]):::fork
 
 
   subgraph lane_fe2["Front end queue"]
-    FE4["N3 C1: front end hot spots"]:::queue --> FE5["N2 B2: buffer parameters<br/>front end, then backend queue"]:::queue --> FE6["Q3 to Q5: res_ socket and channel calls"]:::queue
+    FE4["N3 C1: front end hot spots"]:::queue --> V1["N7 V1: lanes i64, i32, f32 in Tier 0, vfy, front end"]:::queue --> FE5["N2 B2: buffer parameters<br/>front end, then backend queue"]:::queue --> FE6["Q3 to Q5: res_ socket and channel calls"]:::queue
   end
   subgraph lane_be["Backend queue"]
-    C2["N3 C2: register allocation in x64<br/>1 agent, not split"]:::queue --> C4["N3 C4: aarch64 and wasm<br/>x2 agents, one per backend"]:::multi
+    C2["N3 C2: register allocation in x64<br/>1 agent, not split"]:::queue --> V2["N7 V2: new lanes in x64"]:::queue --> C4["N3 C4 with N7 V3: aarch64 and wasm, registers and lanes<br/>x2 agents, one per backend"]:::multi
   end
   subgraph lane_stdlib["Library"]
-    Q9b["N5 Q9b: arena returns SysResult"] --> Q9c["N5 Q9c: bytes and deque, by rul rewrite<br/>x3 agents, split by folder"]:::multi
+    Q9b["N5 Q9b: TextPool returns SysResult"] --> Q9c["N5 Q9c: bytes and deque, by rul rewrite<br/>x3 agents, split by folder"]:::multi
   end
   subgraph lane_skill["Skill"]
     B1["N2 B1: bridges, record, diff, gate"]
+  end
+  subgraph lane_arrow["ArrowIPC"]
+    A3["N7 A3: round trip with pyarrow, Arrow test files, fuzz"]
   end
   subgraph lane_site2["Site"]
     W6["N1 W6 with X4: channels on wasm, deterministic scheduler"] --> SP3["N1 P2, P3: f64 demo, benchmarks"]
@@ -381,6 +396,7 @@ flowchart TD
   J1 --> Q9b
   J1 --> B1
   J1 --> W6
+  J1 --> A3
   FE5 --> B3
   B1 --> B3
   C2 --> J2
@@ -389,6 +405,7 @@ flowchart TD
   Q9c --> J2
   B3["N2 B3 = N4 O1: zlib pilot, 1 agent"] --> J2
   PUB --> J2
+  A3 --> J2
   J2(["⟨join⟩ then ⟨fork⟩ wave 3"]):::fork
 
 
@@ -400,6 +417,14 @@ flowchart TD
   end
   J2 --> O2
   J2 --> L1
+  subgraph lane_n7["N7 later"]
+    A4["N7 A4: ArrowIPC compute on vector lanes"]
+    V4["N7 V4: u8, i8, 16-bit, u32, u64, f16 lanes<br/>front end queue, then x2 backend agents"]:::multi
+  end
+  J2 --> A4
+  J2 --> V4
+  A4 --> END
+  V4 --> END
   O5 --> END(["Later: N3 C3 opt passes, C5 shared backend modules, T6, package phases 2 and 3, U0 and G of learn-from-blood"])
   L5 --> END
 ```
@@ -408,6 +433,15 @@ flowchart TD
 
 | Item | Sequential or parallel | Agents | Split by | Depends on | Conflicts with (do not run together) |
 |---|---|---|---|---|---|
+| N7 R1 to R4 rename to `arena`, `TextPool` | stop the world, first after the merges | 1 | | waiting branches merged; D-R1 | everything |
+| N7 V0 ISA design of lanes | parallel (document) | 1 | | | |
+| N7 V1 lanes in Tier 0, vfy, front end | front end queue and ISA queue | 1 | | V0 approved; N3 C1 | other front end items |
+| N7 V2 lanes in x64 | backend queue, after N3 C2 | 1 | | V1, C2 | everything in `x64.rux`, `x6/` |
+| N7 V3 lanes in aarch64, wasm | parallel, joined with N3 C4 | 2 | one per backend (each agent does C4 and V3 for its backend) | V1, C2 | N1 W items while the wasm agent works |
+| N7 V4 other lane types | front end queue, then backends in parallel | 1, then 2 | as V1 to V3 | V3 | as V1 to V3 |
+| N7 A1, A2 ArrowIPC | parallel | 2 | A1 memory layout and compute, A2 Flatbuffers and IPC | R | |
+| N7 A3 gates with pyarrow | parallel | 1 | | A1, A2; pyarrow on the gate machine | |
+| N7 A4 compute on lanes | parallel | 1 | | A3, V2 | speed runs (lock) |
 | Zig oracle port (running) | parallel with everything (adds `rux/oracle/` only) | 1 | | | none; after its merge every language change updates the oracle in the same step |
 | N3 A1, A5, A6 measuring tools and baseline | parallel | 1 | | merges done | speed runs of other items (lock) |
 | N3 A2 to A4 node map, `rul prof`, per opcode | backend queue (small change in `x64`) | 1 | | A1 | N3 C2, N3 B3 on x64, N6 L1 |
