@@ -1,6 +1,7 @@
 #!/bin/sh
 # rux/check_traps.sh: a trap says on stderr which one it is, `trap NN: ...`, on every target (crash-proof-plan.md P3).
 #   runtime   traps inside the runtime routines of rux/rt/sys.S (71, 75), in main and in a worker
+#   memory    the system refuses the memory of the start: `ulimit -v` too small for the stack, the first or the second region
 #   shared    a worker of a library that traps ends the process with the line; a trap in an export stays a status, silent
 #   windows   the PE images of the Windows backend, run by tests/traps/peload.c (not Windows; check_windows.sh is for that)
 #   aarch64   the ELF images of the AArch64 backend, run by tests/traps/a64emu.py (not an AArch64 machine)
@@ -23,6 +24,16 @@ for t in t75_deadlock t71_read_range t71_task_range; do
   timeout 10 "$W/exe" < /dev/null > "$W/o" 2> "$W/e"; got=$?
   if [ $got = "$c" ] && [ "$(cat "$W/e")" = "$(line "$c")" ]; then ok; else bad "$t: exit $got: $(head -n 1 "$W/e")"; fi
 done
+
+# 64 MiB of stack and two regions of 8 MiB, limits in KiB; without a limit the program ends with 7
+if "$B/rulc" "$D/t74_memory.rux" "$W/exe" 2> "$W/e"; then
+  "$W/exe" 2> "$W/e"; got=$?
+  if [ $got = 7 ] && [ ! -s "$W/e" ]; then ok; else bad "t74_memory without a limit: exit $got"; fi
+  for v in 60000 70000 78000; do
+    (ulimit -v $v; exec "$W/exe") 2> "$W/e"; got=$?
+    if [ $got = 74 ] && [ "$(cat "$W/e")" = "$(line 74)" ]; then ok; else bad "t74_memory, $v KiB: exit $got: $(head -n 1 "$W/e")"; fi
+  done
+else bad "t74_memory: not built: $(head -n 1 "$W/e")"; fi
 
 if cc -O0 -o "$W/harness" "$S/tests/shared/harness.c" -ldl && "$B/rulc" --shared --allow-unverified "$S/tests/shared/task_join.rux" "$W/t.so" 2> /dev/null; then
   printf 'rul_direct 9\n' | timeout 10 "$W/harness" "$W/t.so" > "$W/o" 2> "$W/e"; got=$?

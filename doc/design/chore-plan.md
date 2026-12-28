@@ -1,6 +1,6 @@
 # Chore plan: lỗi còn mở và việc dở dang
 
-Trạng thái: PLANNED (2026-12-28). Chưa sửa code nào. Viết và đo trên `develop` tại `1397150a` (Linux x86_64, `rux/bootstrap.sh`: stage 2 bằng stage 3, asm 405004, vfy 557034, x64 364714 byte). Chỉ mục: `doc/design/master-plan.md`.
+Trạng thái: PLANNED (2026-12-28); mục đã làm ghi DONE ở dòng của nó. Viết và đo trên `develop` tại `1397150a` (Linux x86_64, `rux/bootstrap.sh`: stage 2 bằng stage 3, asm 405004, vfy 557034, x64 364714 byte). Chỉ mục: `doc/design/master-plan.md`.
 
 Chủ dự án yêu cầu ngày 2026-12-28: gom các lỗi đang ghi nhận, phần huỷ coroutine của Rux I/O v2, `ArrowIPC` thay cho allocator, phần module còn thiếu, các mục còn mở của crash-proof plan và các plan dang dở khác vào một kế hoạch, kèm cách chia việc cho agent.
 
@@ -34,8 +34,8 @@ Chủ dự án yêu cầu ngày 2026-12-28: gom các lỗi đang ghi nhận, ph�
 | (B3) | 78 và `@bound` | còn mở, xem B3 | front end, nhân |
 | (B1, B2, B6) | guard `!=` ngoài `requires`; worker; `panic()` | còn mở, xem mục 1 | front end |
 | C1 | P2: ngân sách bộ nhớ `mem <N>` | chưa có: `mem 1024` báo "expected a declaration". Cần D-CH2 | front end |
-| C2 | P3: dòng `trap NN:` trên backend khác | `a64`, `wasm`, `tier0` không có chuỗi thông báo trap. `--shared` và Windows: theo tài liệu là chưa đổi, chưa kiểm. **DONE** (commit `chore C2`): xem `crash-proof-plan.md` P3, gate `check_traps.sh`. Tìm thêm và sửa: khoảng sai của lời gọi hệ thống trong một worker chỉ dừng thread đó và chương trình treo; chương trình Windows không có region dùng ô đếm độ sâu chưa về 0 trên stack. Chưa chạy trên Windows, macOS, AArch64 thật | backend |
-| C3 | P3: trap 74 do OS từ chối bộ nhớ | chưa thử được (cần cgroup hoặc máy ảo ít RAM). Không làm được thì ghi "chưa kiểm chứng" | độc lập |
+| C2 | P3: dòng `trap NN:` trên backend khác | `a64`, `wasm`, `tier0` không có chuỗi thông báo trap. `--shared` và Windows: theo tài liệu là chưa đổi, chưa kiểm. **DONE** (`524ff683`): xem `crash-proof-plan.md` P3, gate `check_traps.sh`. Tìm thêm và sửa: khoảng sai của lời gọi hệ thống trong một worker chỉ dừng thread đó và chương trình treo; chương trình Windows không có region dùng ô đếm độ sâu chưa về 0 trên stack. Chưa chạy trên Windows, macOS, AArch64 thật | backend |
+| C3 | P3: trap 74 do OS từ chối bộ nhớ | **DONE** (commit `C3`): `ulimit -v` làm OS từ chối `mmap`, chương trình thoát 74 và in dòng của nó; ca nằm trong `check_traps.sh`. Kernel giết process khi hết RAM thật: chưa kiểm chứng | độc lập |
 | C4 | P3b Q3, Q4: `res_socket`, `res_bind`, `res_connect`, ..., `res_sendto`, `res_epoll_*` | chưa có trong compiler | front end |
 | C5 | P3b Q5: mã lỗi channel thành `Err`; nhận region qua channel còn trap 74 | chưa làm, phải thiết kế cùng `rux-io.md` trước | front end, backend |
 | C6 | P3b Q6: `sys_argv` | chờ quyết định | front end |
