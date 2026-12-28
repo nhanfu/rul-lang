@@ -1,6 +1,6 @@
 # Thiết kế: test trong source cho Rux (kiểu Zig), và bỏ test golden file
 
-Trạng thái: chủ dự án đồng ý cả 16 đề xuất của mục 13 ngày 2026-12-27. S1 đến S6 đã làm (mục 14 đến 17); S7 và X1 đến X4 chưa làm. Phần dưới là thiết kế như đã duyệt. Viết ngày 2026-12-27 tại `develop` `91e6a0df`. Chủ dự án yêu cầu: có khối `test` trong source như Zig, rồi refactor và xoá hẳn cách test cũ (`rux/check_rux.sh` và các file đi kèm trong `rux/tests/rux`). Các quyết định còn mở ở mục 13, mỗi cái có đề xuất.
+Trạng thái: chủ dự án đồng ý cả 16 đề xuất của mục 13 ngày 2026-12-27. S1 đến S7 đã làm (mục 14 đến 18): cách test cũ đã bị xoá; X1 đến X4 chưa làm. Phần dưới là thiết kế như đã duyệt. Viết ngày 2026-12-27 tại `develop` `91e6a0df`. Chủ dự án yêu cầu: có khối `test` trong source như Zig, rồi refactor và xoá hẳn cách test cũ (`rux/check_rux.sh` và các file đi kèm trong `rux/tests/rux`). Các quyết định còn mở ở mục 13, mỗi cái có đề xuất.
 
 Bổ sung cùng ngày, theo yêu cầu của chủ dự án: ba ý lấy từ ngôn ngữ Blood, viết lại theo những gì Rux đã có: test theo tính chất có tự thu nhỏ (mục 8), effect khai báo theo hàm và thay được khi test (mục 9), chạy song song tất định khi test (mục 10).
 
@@ -628,4 +628,27 @@ Cổng, tức là Full check mới của `rux-guide.md`:
   - `tools/check_tools.sh`: mặc định gọi `inspect`, `graph`, `trace`, `autotune`, nhưng các công cụ đó không còn trong `rux/tools`.
   - `check_rux_comments.sh`: cần lịch sử git sâu hơn bản clone này.
 
-Còn lại theo mục 11: S7 (xoá `check_rux.sh`, `convert_cases.py`, `convert_exit.py`, `check_case_kinds.sh`, và mọi chỗ còn nói tới chúng), và X1 đến X4.
+## 18. Đã làm: S7 (2026-12-28)
+
+Làm trên `develop` `88ccab5f`, đã có S1 đến S6 và các nhánh khác. Đã xoá:
+
+- `rux/check_rux.sh`
+- `rux/check_case_kinds.sh`: cổng "sửa một byte kỳ vọng thì case phải sai" của S3, kết quả ở mục 14
+- `rux/tests/convert_cases.py`
+- `rux/tests/convert_exit.py`
+
+Không có `MIGRATION.tsv`: bước S0 được gộp vào script chuyển của S4.
+
+`rux/tests/rux/zigref/gen.sh` không còn ghi file `.out` hay `.link`. Nó ghi kết quả của Zig vào phần `stdout` của khối `# case` (qua `rux/tests/case_set.sh`, mới), hay vào khoá `link-output` khi case có `link`. Như mục 6.3 đã định. Script này cần Zig 0.14 nên chưa chạy được ở đây. `case_set.sh` thì được thử: ghi lại đúng phần đã đọc bằng `case_part.sh` cho ra file y hệt.
+
+Cổng:
+
+- `find rux/tests/rux -type f` không còn file nào có đuôi của mục 6.2, trừ 12 file `.hand.rul`. Các file khác ngoài `.rux` là nguồn: `mods/old_ext.rxi` (test của D-N17), `zigref/*.zig` và `zigref/gen.sh`.
+- Không script, CI hay tài liệu hướng dẫn nào còn gọi `check_rux.sh` hay các script đã xoá. Nhánh `claude/zig-oracle-port` cũng không gọi chúng. Nhưng `check_rux_zig.sh` của nhánh đó còn đọc `.args`, `.pre` và `.nocheck` bên cạnh test, trong khi các file này đã thành khoá `args` và `nocheck` của khối `# case` từ S4.
+- Full check của `rux-guide.md`:
+  - Bootstrap: stage 2 bằng stage 3.
+  - `rul test rux/tests/rux` qua 758, không ít hơn 731.
+  - Đều qua: `check_rul_test`, `check_test_drop` (474 file, 0 đổi), `check_rux_coverage`, `check_asm`, `check_cli`, `check_cli_rux`, `check_vfy`, `check_x64`, `check_aarch64` (phần chạy chờ CI), `check_tier0`, `check_tier0_f64`, `check_bench`, `check_rux_comments`, `check_lines`.
+  - Chỉ `tools/check_tools.sh` hỏng, như trên `develop` (mục 17).
+
+Còn lại theo mục 11: X1 đến X4 (test theo tính chất, `cap(...)` theo hàm và `Io.sim`, lịch chạy tất định), mỗi cái một bước riêng.
