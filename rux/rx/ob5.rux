@@ -635,7 +635,8 @@ fn ob_resize_name(r_src: region u8, r_toks: region i64, t: i64) -> i64 {
 }
 
 # ob_len_start() (crash-proof plan P1): at the start of the entry function every region holds min elements (the program has
-# just started), so the length of each region whose length varies is that constant (`grow` at the start of main is proved)
+# just started), so the length of each region whose length varies is that constant (`grow` at the start of main is proved).
+# The same holds in a new thread (ob_only_spawned): vfy lets it use only regions with min 0, and they are empty
 fn ob_len_start(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64) -> i64 {
   var ri = 0
   loop {
@@ -648,6 +649,46 @@ fn ob_len_start(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals
     ri = ri + 1
   }
   return 0
+}
+
+# ob_only_spawned(f): 1 when f is a worker fn that only `spawn` names in the program: it always starts in a new thread, whose regions
+# are empty (chore plan C8). A plain call, `io_async` or a group
+# (under Io.blocking a call in the same thread; only the Linux x86_64 backend empties the regions for it), a table or an export: 0.
+fn ob_only_spawned(r_src: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, f: i64) -> i64 {
+  if r_funs[(f << 4) + defs::FN_WORK] != 1 || r_funs[(f << 4) + defs::FN_FLAGS] != 0 {
+    return 0
+  }
+  var n = r_globals[defs::G_IFIRST]
+  loop {
+    break if n == 0
+    if r_ast[(n << 3) + defs::A_KIND] == defs::D_FNTAB {
+      return 0
+    }
+    n = r_ast[(n << 3) + defs::A_NEXT]
+  }
+  var named = 0
+  var spawns = 0
+  n = 1
+  loop {
+    break if !(n < r_globals[defs::G_NN])
+    let k = r_ast[(n << 3) + defs::A_KIND]
+    if k == defs::E_CALL || k == defs::E_IDENT {
+      let t = r_ast[(n << 3) + defs::A_TOK]
+      if gen1::find_fn(r_src, r_globals, r_toks, r_funs, t) == f {
+        named = named + 1
+      }
+      if k == defs::E_CALL && base::tkeq(r_src, r_toks, t, "K_S211.off", "K_S211.len") == 1 {
+        let a = r_ast[(n << 3) + defs::A_A]
+        if a != 0 {
+          if r_ast[(a << 3) + defs::A_KIND] == defs::E_IDENT && gen1::find_fn(r_src, r_globals, r_toks, r_funs, r_ast[(a << 3) + defs::A_TOK]) == f {
+            spawns = spawns + 1
+          }
+        }
+      }
+    }
+    n = n + 1
+  }
+  return i64(0 < spawns && named == spawns)
 }
 
 # ob_len_kind(t): 1 for `new`, 2 for `grow`, else 0

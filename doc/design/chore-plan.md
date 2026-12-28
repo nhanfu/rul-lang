@@ -37,11 +37,16 @@ Chủ dự án yêu cầu ngày 2026-12-28: gom các lỗi đang ghi nhận, ph�
 | C2 | P3: dòng `trap NN:` trên backend khác | `a64`, `wasm`, `tier0` không có chuỗi thông báo trap. `--shared` và Windows: theo tài liệu là chưa đổi, chưa kiểm | backend |
 | C3 | P3: trap 74 do OS từ chối bộ nhớ | chưa thử được (cần cgroup hoặc máy ảo ít RAM). Không làm được thì ghi "chưa kiểm chứng" | độc lập |
 | C4 | P3b Q3, Q4: `res_socket`, `res_bind`, `res_connect`, ..., `res_sendto`, `res_epoll_*` | chưa có trong compiler. **DONE** (commit `C4`): 13 lệnh mạng `res_socket` .. `res_eventfd`. Tìm ra và sửa một lỗi của `vfy` (`G_PADDR` trùng ô kiểu của biến cục bộ 1) | front end |
-| C5 | P3b Q5: mã lỗi channel thành `Err`; nhận region qua channel còn trap 74 | chưa làm, phải thiết kế cùng `rux-io.md` trước | front end, backend |
+| C5 | P3b Q5: mã lỗi channel thành `Err`; nhận region qua channel còn trap 74 | chưa làm, phải thiết kế cùng `rux-io.md` trước. **CHƯA LÀM** (2026-12-28): cần chủ dự án quyết, xem "C5: câu hỏi thiết kế" dưới bảng | front end, backend |
 | C6 | P3b Q6: `sys_argv` | chờ quyết định | front end |
 | C7 | P4: bảng mã trap nào có nghĩa vụ lúc compile, mã nào chỉ kiểm lúc chạy; 75, 76, 77 ghi "chưa kiểm chứng" | chưa làm. Làm sau B1 đến B3 để bảng đúng | độc lập (tài liệu và test) |
-| C8 | Một worker cũng gọi được như hàm thường nên chưa có sự kiện độ dài region lúc bắt đầu | giới hạn của chứng minh, ghi ở mục 6 | front end |
+| C8 | Một worker cũng gọi được như hàm thường nên chưa có sự kiện độ dài region lúc bắt đầu | giới hạn của chứng minh, ghi ở mục 6. **DONE** (commit `C8`, D-P111): worker chỉ được `spawn` có độ dài region bằng 0 lúc bắt đầu; worker còn được gọi cách khác thì không, dùng `new` | front end |
 | C9 | Quyết định để ngỏ: `--dev` có từ chối `requires` không chứng minh được không; bắt `SIGTERM`; ghi bền bằng `fsync` | chờ chủ dự án (D-CH3) | chủ dự án |
+
+**C5: câu hỏi thiết kế** (chưa code gì). Hôm nay: `send` trả 0 hoặc -32 (channel đã đóng); `try_send` thêm -11 (đầy); `recv` trả 1 (có), 0 (đã đóng và hết); `try_recv` thêm -11 (rỗng); nhận region khi hệ thống từ chối bộ nhớ là trap 74 trong runtime.
+1. Tên và nghĩa của `Ok`: đề xuất thêm `res_send`, `res_try_send` (`Ok(0)`, `Err(EPIPE)`, `Err(EAGAIN)`) và `res_recv`, `res_try_recv` với `Ok(1)` là có giá trị, `Ok(0)` là đã đóng, giống `Ok(0)` của `res_read` ở cuối file. Cách khác: "đã đóng" là `Err(EPIPE)`; khi đó mọi vòng lặp nhận kết thúc ở nhánh `Err`.
+2. Nhận region khi thiếu bộ nhớ: đề xuất xin bộ nhớ **trước** khi lấy phần tử khỏi vòng đệm. Thất bại thì trả `Err(ENOMEM)`, phần tử còn nguyên trong channel và bên gửi không cần biết. Việc này sửa runtime (`rux/rt/sys.S`, hàng đợi backend), và `vfy` phải biết region của bên nhận vẫn ở trạng thái đã drop trên nhánh lỗi: hôm nay `recv` luôn đưa region về `owned`.
+3. `spawn` quá 64 task trả handle -11: có cần `res_spawn` không.
 
 Ba chỗ trong `crash-proof-plan.md` đã cũ: trap 72 nay có in dòng stderr (`K_TRAP72`, `rux/x6/base.rux`); dạng thô `op_Cast` nay bị từ chối ("raw node forms ... are not Rux"), nên khoảng trống của P1-73 đã đóng với mã Rux; dòng của trap 74 đã nói cả trường hợp hệ thống từ chối bộ nhớ.
 

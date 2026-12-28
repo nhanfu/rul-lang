@@ -2730,7 +2730,7 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
 - D-P105 (trap 74). `new(r, n)` has the obligations min <= n and n <= max of r, and `grow(r, n)` 0 <= n and len(r) + n <= max (kinds 26, 27), the checks of
   RegionNew and RegionGrow in `rux/x6/gen.rux`. At the start of the entry function every region holds min elements (the program has just started), so its length
   is that constant and `grow` at the start of `main` is shown. A worker starts with fresh regions too, but it may also be called as a plain function, so it
-  gets no such fact.
+  gets no such fact (since D-P111 it does when only `spawn` starts it).
 - Programs that change: over the 2623 `.rux` files of the repository (each built as `rulc` builds it, with the program's modules), 42 that the kernel accepted
   are refused now. All are trap or refuse tests (`tests/attack`, `tests/attack_div`) or the new `tests/crash` cases, except `tests/rux/task_block_read` and
   `tests/attack_div/ok_thrspawnloop_02_churn` (a worker grows its region; neither is a proved test). Code that the proof could not see through was given the
@@ -2777,3 +2777,9 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   same way (kind 47); and N >= H - L + 1 + the longest chain of calls below the circle, a function with `@depth(M)` counting M. A function that calls through a table counts all its members,
   and a function with an unbounded recursion below it is refused. Recursion without `@depth` needs `cap DIVERGE`, as a loop without `@bound` (trap 78 is left for it).
   Tests: `rux/tests/crash/c70_*`, `s70_*`.
+- D-P111 (chore plan C8). A worker fn that only `spawn` names starts with empty regions: it always runs in a new thread, and vfy lets it use only regions with min 0. So the length of each
+  region is 0 at its start, as it is min for the entry function (D-P105), and `grow(r, n)` with n <= max is shown there. The condition is on the whole program (`ob_only_spawned` in `rux/rx/ob5.rux`): one
+  plain call, `io_async`, `io_concurrent` or `group_async`, or any `fntable` in the program, and the worker gets no fact. (The three `io` forms call the worker in the same thread under
+  `Io.blocking`. That call gets empty regions on Linux x86_64 only, `rux-io.md` "Inline tasks do not share regions", so the fact would be false on Windows.) There
+  `new(r, n)` in place of `grow` needs no fact. Checked by a run: a thread sees `len(r) == 0` while main holds 5 elements. Tests: `rux/tests/crash/s74_worker_spawned`,
+  `c74_worker_called`, `c74_worker_async`.
