@@ -34,7 +34,7 @@ QUADS = [tuple(f64bits(v) for v in q) for q in QUADS]
 
 # (zig expression on a and b, the Rux name, binary?) ; complex results have a _re and _im function, scalars one
 COMPLEX_BIN = [("a.add(b)", "add"), ("a.sub(b)", "sub"), ("a.mul(b)", "mul"), ("a.div(b)", "div"), ("cmath.pow(a, b)", "pow")]
-COMPLEX_UN = [("cmath.exp(a)", "exp"), ("cmath.sinh(a)", "sinh"), ("cmath.cosh(a)", "cosh"), ("cmath.tanh(a)", "tanh"), ("cmath.sin(a)", "sin"), ("cmath.cos(a)", "cos"), ("cmath.tan(a)", "tan"), ("a.conjugate()", "conjugate"), ("a.neg()", "neg"), ("a.mulbyi()", "mulbyi"), ("a.reciprocal()", "reciprocal"),
+COMPLEX_UN = [("cmath.exp(a)", "exp"), ("cmath.sinh(a)", "sinh"), ("cmath.cosh(a)", "cosh"), ("cmath.tanh(a)", "tanh"), ("cmath.sin(a)", "sin"), ("cmath.cos(a)", "cos"), ("cmath.tan(a)", "tan"), ("cmath.sqrt(a)", "sqrt"), ("cmath.asin(a)", "asin"), ("cmath.acos(a)", "acos"), ("cmath.acosh(a)", "acosh"), ("cmath.asinh(a)", "asinh"), ("cmath.atan(a)", "atan"), ("cmath.atanh(a)", "atanh"), ("a.conjugate()", "conjugate"), ("a.neg()", "neg"), ("a.mulbyi()", "mulbyi"), ("a.reciprocal()", "reciprocal"),
               ("cmath.proj(a)", "proj"), ("cmath.conj(a)", "conj"), ("cmath.log(a)", "log")]
 SCALAR_UN = [("a.magnitude()", "magnitude", "magnitude"), ("a.squaredMagnitude()", "squared_magnitude", "squaredMagnitude"),
              ("cmath.abs(a)", "abs", "abs"), ("cmath.arg(a)", "arg", "arg")]
