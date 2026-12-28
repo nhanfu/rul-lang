@@ -1,6 +1,6 @@
 # Thiết kế: test trong source cho Rux (kiểu Zig), và bỏ test golden file
 
-Trạng thái: chủ dự án đồng ý cả 16 đề xuất của mục 13 ngày 2026-12-27. S1 đến S4 đã làm (mục 14 và 15); S5 đến S7 và X1 đến X4 chưa làm. Phần dưới là thiết kế như đã duyệt. Viết ngày 2026-12-27 tại `develop` `91e6a0df`. Chủ dự án yêu cầu: có khối `test` trong source như Zig, rồi refactor và xoá hẳn cách test cũ (`rux/check_rux.sh` và các file đi kèm trong `rux/tests/rux`). Các quyết định còn mở ở mục 13, mỗi cái có đề xuất.
+Trạng thái: chủ dự án đồng ý cả 16 đề xuất của mục 13 ngày 2026-12-27. S1 đến S5 đã làm (mục 14 đến 16); S6, S7 và X1 đến X4 chưa làm. Phần dưới là thiết kế như đã duyệt. Viết ngày 2026-12-27 tại `develop` `91e6a0df`. Chủ dự án yêu cầu: có khối `test` trong source như Zig, rồi refactor và xoá hẳn cách test cũ (`rux/check_rux.sh` và các file đi kèm trong `rux/tests/rux`). Các quyết định còn mở ở mục 13, mỗi cái có đề xuất.
 
 Bổ sung cùng ngày, theo yêu cầu của chủ dự án: ba ý lấy từ ngôn ngữ Blood, viết lại theo những gì Rux đã có: test theo tính chất có tự thu nhỏ (mục 8), effect khai báo theo hàm và thay được khi test (mục 9), chạy song song tất định khi test (mục 10).
 
@@ -292,7 +292,7 @@ Một file có thể vừa là case vừa có khối `test` (ví dụ một chư
 |---|---|---|
 | 323 bị `rux` từ chối | case `refuse` | |
 | 52 bị verifier từ chối | case `verify-refuse` | |
-| 180 chỉ so mã thoát | khối `test` (bước S5) | dạng `sys_exit(run())` thành `test "NAME" { expect_eq(run(), 42) }`; rồi từng `return 3` trong `run` có thể tách thành `expect` riêng để báo đúng bước sai |
+| 180 chỉ so mã thoát | khối `test` (bước S5); 140 cái vẫn là case, xem mục 16 | dạng `sys_exit(run())` thành `test "NAME" { expect_eq(run(), 42) }`; rồi từng `return 3` trong `run` có thể tách thành `expect` riêng để báo đúng bước sai |
 | 132 so stdout | case với phần `stdout` | 100 cái là đối chiếu với Zig qua `lib.trace`; chuyển chúng thành `expect` là quyết định T7 |
 | 44 chỉ so đầu ra compiler | case với `rul`, `rl-sha256`, `hand`, `gold`, `conv`, `module`, `link` | |
 | 167 `.proved` | `@proved` trên khối `test`, hoặc khoá `proved` của case | |
@@ -549,3 +549,55 @@ Ba đột biến cuối không bị test nào bắt, ở cả hai hệ: đó là
 Đổi theo: `check_rux.sh` giờ chạy `rul test` trên các case và chỉ in chỗ hỏng, để các script và tài liệu đang gọi nó vẫn dùng được tới S7. `rux/tests/case_part.sh FILE SECTION` in một phần của khối, cho `check_arena.sh` (thông báo mong đợi) và `check_rux_coverage.sh` (đoạn Rul của test). `check_test_drop.sh` đọc khoá `args` trong khối. `check_case_kinds.sh` chọn mỗi tổ hợp khoá và phần một test (32 tổ hợp), tất cả qua. Hướng dẫn `rux-guide.md` nói cách test mới.
 
 Còn lại theo mục 11: S5 (các test chỉ so mã thoát thành khối `test`), S6 (các tài liệu còn nhắc file đi kèm), S7 (xoá `check_rux.sh`, `convert_cases.py`, `check_case_kinds.sh`), và X1 đến X4.
+
+## 16. Đã làm: S5 (2026-12-28)
+
+180 test chỉ so mã thoát (khoá `exit` và phần `stdout` rỗng). 40 cái có thêm một khối `test`, 140 cái vẫn là case với khoá `exit`.
+
+Khác với thiết kế ở mục 7: `entry fn main` của các file này được giữ, không bị thay bằng khối `test`. Lý do:
+
+- 90 trong số đó là chương trình trong `tools/crosskernel/agreement.txt`: `rux --oblig` chạy trên chúng và hai kernel phải cùng nhận. Không có `entry fn` thì `rux` từ chối file ("the program has no `entry fn`"), nên bộ đối chiếu proof sẽ mất 90 chương trình.
+- `check_arena.sh` (`own_flow`), `check_proof.sh` (`gen_desc_mutant`) và `check_depth.sh` (`depth_over`) dùng chúng như chương trình.
+- 75 cái có phần `rul`, tức là ghim đầu ra của cả chương trình, kể cả `main`.
+
+Nên script `rux/tests/convert_exit.py` (xoá ở S7) làm thế này:
+
+- `main` là `sys_exit(E) return K` và mã không phải trap (63, 70 đến 78): thêm `test "NAME" { expect_eq(E, MÃ) }` (có `@proved` khi case có `proved`). Case mất `exit`, `proved` và `stdout`, và bị bỏ khi không còn gì. 35 file chỉ có mã thoát và 5 file có phần `rul`.
+- Còn lại giữ nguyên là case:
+  - 33 cái có mã thoát là trap hay vi phạm hợp đồng: `@exit(70)` không nói gì hơn `exit: 70`.
+  - 103 cái có `main` nhiều câu (phần lớn là test `io_*`, `coro_*`, `chan_*`): một test chỉ lặp lại thân `main`.
+  - 2 cái có phần `absent`.
+  - 2 cái đọc tham số (`gen_tconv`): trong một test, `sys_argv(0)` là số thứ tự của test.
+
+Thiết kế cho phép tách từng `return 3` trong `run()` thành `expect` riêng. Đó là việc tay, chưa làm.
+
+Bốn lỗi bị lộ khi chuyển, đều đã sửa. Mỗi lỗi có test đỏ trên compiler trước S5 và xanh sau:
+
+| Lỗi | Sửa | Test |
+|---|---|---|
+| có sẵn trước S5: trong chương trình có module, offset của một trường (`P.name`) thành `m0_P_name`, tên mà `asm` không biết. Mọi file có `test` đều được build với một module (`lib.ruxtest`) | `base::mod_flat` giữ dấu chấm cho tên struct (`m0_P.name`), như khi không có module | `test_field_offset`, `rec_arr_offset` |
+| một test không có chữ ký, nên gọi một hàm có `moves` thì bị báo thiếu `moves` | `own.rux` suy ra `moves` của test và của `main` cũ (`__rux_main0`) như của entry (`tst::test_fn`) | `test_runner_names`, 7 file `arena_*` và `moves_flow` |
+| `main` do `--test` thêm vào dùng biến `r` và `k`, trùng với region `r` của file | các tên do `--test` tạo đều bắt đầu bằng `__rux_` | `std_panic_result`, `test_runner_names` |
+| test đọc tham số thấy số thứ tự của test | không sửa: ghi vào mục này, file đó vẫn là case | `gen_tconv` |
+
+Cổng:
+
+- `rul test rux/tests/rux` qua 738 trên 738: 731 file trước đó, 2 file test mới, và 5 file vừa có case vừa có test được đếm hai lần.
+- Bootstrap: stage 2 bằng stage 3.
+- Các script sau đều qua: `check_test_drop` (461 file, không file nào đổi), `check_rul_test`, `check_case_kinds` (32 tổ hợp), `check_rux_coverage`, `check_depth`, `check_rulc_src`, `check_modules`, `check_lines`, `check_cli_rux` (115 giống, 15 không hỗ trợ như trước), `check_arena` (phần tắt luật: 39 trên 39). Phần Lean của `check_arena` hỏng như trước S5.
+- Số mã thoát được so không giảm: 40 cái thành `expect_eq`, 140 cái vẫn so bằng `exit`.
+- Đột biến: xem bảng dưới. Bộ test trước S5 là `rux/tests/rux` ở commit S4. Bộ test sau S5 là bộ hiện tại. Cả hai chạy với cùng một compiler bị sửa.
+
+| Chỗ sửa | Bộ trước S5 hỏng | Bộ sau S5 hỏng |
+|---|---|---|
+| `Add` lowering thành `Sub` (`low2`, `size`) | 279 | 285 |
+| `Add ` lowering thành `Sub ` (`low`, `gen2`) | 25 | 25 |
+| `Mul` lowering thành `Add` (`low2`, `size`) | 167 | 198 |
+| `CmpLt` thành `CmpLe` (`gen1`, `gen3`, `low2`) | 252 | 267 |
+| thông báo của proof "the value may not fit" | 15 | 15 |
+| `base::mod_flat` như trước S5 (`m0_P_name`) | 0 | 2 |
+| `tst::test_fn` luôn trả 0 (`moves` của test không được suy ra) | 0 | 8 |
+
+Với mọi đột biến, mọi file mà bộ trước S5 bắt thì bộ sau S5 cũng bắt. Bộ sau bắt thêm vì một file có `test` được build cùng `lib.ruxtest`, và runner đó cũng bị đột biến làm hỏng (ví dụ `Mul` thành `Add` làm `which()` đọc sai số thứ tự của test).
+
+Còn lại theo mục 11: S6 (các tài liệu và script còn nhắc `check_rux.sh` và file đi kèm), S7 (xoá `check_rux.sh`, `convert_cases.py`, `convert_exit.py`, `check_case_kinds.sh`), và X1 đến X4.
