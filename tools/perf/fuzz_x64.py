@@ -121,8 +121,10 @@ class Gen:
         pad = "  " * indent
         env = st["env"]
         calls = st["calls"] if st["loop_depth"] == 0 else st["cheap"]
-        k = r.randrange(12)
+        k = r.randrange(14)
         e = lambda d=3: self.expr(env, d, calls)
+        if k >= 12:
+            return self.loop(st, pad, e)
         if k < 4 and st["vars"]:
             op = r.choice(["=", "=", "+=", "-="])
             return [f"{pad}{r.choice(st['vars'])} {op} {e()}"]
@@ -161,6 +163,62 @@ class Gen:
             return [f"{pad}{r.choice(st['vars'])} = {e(4)}"]
         return [f"{pad}arr[0] = {e()}"]
 
+    def cell(self):
+        return f"cel[{self.r.randrange(8)}]"
+
+    def shift(self, st, pad):
+        """A loop of a few trips whose counter indexes cel: what x6/oloop unrolls."""
+        r = self.r
+        j = f"i{st['counters']}"
+        st["counters"] += 1
+        st["decls"].append(j)
+        kind = r.randrange(3)
+        if kind == 0:
+            top = 8 if r.random() < 0.02 else r.randrange(0, 8)
+            low = r.randrange(0, 3)
+            return [f"{pad}{j} = {top}", f"{pad}while {low} < {j} @bound(8) {{", f"{pad}  cel[{j}] = cel[{j} - 1]",
+                    f"{pad}  {j} -= 1", f"{pad}}}"]
+        start, end, step = r.randrange(0, 4), r.randrange(0, 20), r.randrange(1, 4)
+        test = f"{j} {r.choice(['<', '<='])} {end}" if kind == 1 else f"{end} >= {j}"
+        bound = 2 if r.random() < 0.02 else 64
+        out = [f"{pad}{j} = {start}", f"{pad}while {test} @bound({bound}) {{",
+               f"{pad}  cel[{j} & 7] = cel[({j} + {r.randrange(8)}) & 7] {r.choice(['+', '^', '-'])} {j}"]
+        if st["vars"] and r.random() < 0.6:
+            v = r.choice(st["vars"])
+            out += [f"{pad}  {v} = {v} * 3 + {self.cell()} + {j}"]
+        return out + [f"{pad}  {j} += {step}", f"{pad}}}", f"{pad}cel[{r.randrange(8)}] += {j}"]
+
+    def loop(self, st, pad, e):
+        """A counted loop over elements of cel at constant indexes: what x6/oloop keeps in registers."""
+        r = self.r
+        if r.random() < 0.35 or st["loop_depth"] > 0:
+            return self.shift(st, pad)
+        i = f"i{st['counters']}"
+        st["counters"] += 1
+        st["decls"].append(i)
+        n = r.randrange(0, 40)
+        out = [f"{pad}{i} = 0", f"{pad}while {i} < {n} @bound(64) {{"]
+        inner = pad + "  "
+        for _ in range(r.randrange(1, 6)):
+            k = r.randrange(6)
+            if k == 0:
+                out += [f"{inner}{self.cell()} = {self.cell()} {r.choice(['+', '^', '-', '*'])} {self.cell()}"]
+            elif k == 1:
+                out += [f"{inner}{self.cell()} += {e(2)}"]
+            elif k == 2:
+                st["loop_depth"] += 1
+                out += self.shift(st, inner)
+                st["loop_depth"] -= 1
+            elif k == 3 and st["vars"]:
+                out += [f"{inner}{r.choice(st['vars'])} += {self.cell()} + {i}"]
+            elif k == 4:
+                out += [f"{inner}arr[({i}) & 15] = {self.cell()}"]
+            elif k == 5 and r.random() < 0.3:
+                out += [f"{inner}{self.cell()} = cel[({e(1)}) & 7]"]
+            else:
+                out += [f"{inner}{self.cell()} = {self.const()}"]
+        return out + [f"{inner}{i} += 1", f"{pad}}}"]
+
     def func(self, index):
         r = self.r
         n = r.randrange(1, 5)
@@ -191,7 +249,7 @@ class Gen:
     def program(self):
         r = self.r
         text = ["cap STDIO | DIVERGE", "", "arena outb: u8 slot 0 len 32", "arena arr: i64 slot 1 len 16",
-                "arena bytes: u8 slot 2 len 32", ""]
+                "arena bytes: u8 slot 2 len 32", "arena cel: i64 slot 4 len 8", ""]
         if V12:
             text.insert(-1, "arena text: u8 slot 3 len 128")
         for i in range(r.randrange(2, 7)):
@@ -208,7 +266,8 @@ class Gen:
                 text.append(f"  h = h * 1000003 + {name}({', '.join(self.const() for _ in range(n))})")
                 text.append("  show(h)")
         text += ["  var k = 0", "  while k < 16 @bound(16) {", "    h = h * 31 + arr[k] + i64(bytes[k]) + i64(bytes[k + 16])",
-                 "    k += 1", "  }", "  show(h)", "  return h & 63", "}", ""]
+                 "    k += 1", "  }", "  show(h)", "  k = 0", "  while k < 8 @bound(8) {", "    show(cel[k])",
+                 "    k += 1", "  }", "  return h & 63", "}", ""]
         return "\n".join(text)
 
 
