@@ -92,7 +92,7 @@ pub const Expr = struct {
         unary: struct { op: u8, a: *Expr },
         binary: struct { op: []const u8, a: *Expr, b: *Expr },
         call: struct { name: []const u8, args: []*Expr, name_pos: Pos, written: []const u8 = "" },
-        index: struct { base: []const u8, idx: *Expr, bound: ?u64, base_pos: Pos, bound_pos: Pos },
+        index: struct { base: []const u8, idx: *Expr, bound: ?u64, base_pos: Pos, bound_pos: Pos, field: ?[]const u8 = null, field_pos: Pos = .{ .line = 0, .col = 0 }, elem: ?*Expr = null },
         call_table: struct { table: []const u8, idx: *Expr, args: []*Expr },
         value_if: struct { cond: *Expr, sig: []const u8, sig_pos: Pos, a: *Expr, b: *Expr, b_pos: Pos },
         /// `forall i in 0..N: body`, only in a contract
@@ -123,6 +123,8 @@ pub const Stmt = struct {
         lease: struct { name: []const u8, name_pos: Pos, body: []Stmt },
     };
 };
+
+pub const StructField = struct { name: []const u8, pos: Pos, ty: []const u8, ty_pos: Pos, arr: ?u64 = null, arr_pos: Pos = .{ .line = 0, .col = 0 } };
 
 pub const Effect = struct { kw: []const u8, slots: []const u8, pre: []const u8, post: []const u8 };
 
@@ -177,12 +179,14 @@ pub const Item = struct {
         record: struct { name: []const u8, fields: []Param },
         enum_: struct { name: []const u8, members: []const []const u8 },
         data: struct { name: []const u8, entries: []DataEntry, raw: []const u8 },
-        region: struct { name: []const u8, ty: Ty, slot: ?*Expr, lo: *Expr, hi: *Expr, io: RegionIo, exported: bool, imported: bool },
+        region: struct { name: []const u8, name_pos: Pos = .{ .line = 0, .col = 0 }, ty: Ty, struct_ty: ?[]const u8 = null, slot: ?*Expr, lo: *Expr, hi: *Expr, io: RegionIo, exported: bool, imported: bool },
         arena: struct { name: []const u8, len: *Expr, mut: bool, align_: ?*Expr, ver: ?*Expr },
         chan: struct { name: []const u8, slot: ?*Expr, cap: *Expr, region_ty: ?Ty, region_max: ?*Expr, exported: bool, imported: bool },
         extern_: struct { name_pos: Pos, lib: []const u8, name: []const u8, params: []const []const u8, ret: Ty, worker_safe: bool },
         fntable: struct { name: []const u8, members: []const []const u8, member_pos: []Pos },
         fn_: Fn,
+        /// `struct NAME { field: TYPE, .. }`: a TYPE is i64, u8, bool, f64, `[ELEM; N]` or a struct
+        struct_: struct { name: []const u8, name_pos: Pos, fields: []StructField },
         /// `use DIR.FILE [as NAME] [{ A, B }]`: a module (doc/design/module-state.md)
         use_: struct { path: []const u8, path_pos: Pos, alias: ?[]const u8, names: []const []const u8 },
     };

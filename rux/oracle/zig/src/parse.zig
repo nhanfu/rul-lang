@@ -263,6 +263,8 @@ pub const Parser = struct {
             _ = try self.expect(.assign, "expected `=`");
             return .{ .pos = p, .data = .{ .const_ = .{ .name = name, .value = try self.parseExpr() } } };
         }
+        if (std.mem.eql(u8, kw, "record") and self.peekKind(1) == .ident) return self.failTok(t, "`record` is not a word of Rux any more, write `struct NAME { .. }`:");
+        if (std.mem.eql(u8, kw, "struct") and self.peekKind(1) == .ident and self.peekKind(2) == .lbrace) return self.parseStruct(p);
         if (std.mem.eql(u8, kw, "record")) {
             self.p += 1;
             const name = try self.expectName();
@@ -351,6 +353,7 @@ pub const Parser = struct {
         }
         if (self.isKw("region")) {
             self.p += 1;
+            const rnp = self.pos();
             const name = try self.expectName();
             _ = try self.expect(.colon, "expected `:`");
             if (self.cur().kind == .lbracket) {
@@ -363,9 +366,14 @@ pub const Parser = struct {
                 const n = try self.numOrConst();
                 _ = try self.expect(.rbracket, "expected `]`");
                 const slot = try self.regionSlot();
-                return .{ .pos = p, .data = .{ .region = .{ .name = name, .ty = ty, .slot = slot, .lo = n, .hi = n, .io = .plain, .exported = exported, .imported = imported } } };
+                return .{ .pos = p, .data = .{ .region = .{ .name = name, .name_pos = rnp, .ty = ty, .slot = slot, .lo = n, .hi = n, .io = .plain, .exported = exported, .imported = imported } } };
             }
-            const ty = try self.parseTy();
+            var sty: ?[]const u8 = null;
+            var ty: ast.Ty = .i64;
+            if (self.cur().kind == .ident and self.isStructName(self.curText())) {
+                sty = self.curText();
+                self.p += 1;
+            } else ty = try self.parseTy();
             const slot = try self.regionSlot();
             var lo: *ast.Expr = undefined;
             var hi: *ast.Expr = undefined;
@@ -379,7 +387,7 @@ pub const Parser = struct {
             } else return self.failHere("expected `len` or `min`");
             var io: ast.RegionIo = .plain;
             if (self.eatKw("input")) io = .input else if (self.eatKw("output")) io = .output;
-            return .{ .pos = p, .data = .{ .region = .{ .name = name, .ty = ty, .slot = slot, .lo = lo, .hi = hi, .io = io, .exported = exported, .imported = imported } } };
+            return .{ .pos = p, .data = .{ .region = .{ .name = name, .name_pos = rnp, .ty = ty, .struct_ty = sty, .slot = slot, .lo = lo, .hi = hi, .io = io, .exported = exported, .imported = imported } } };
         }
         if (self.isKw("chan")) {
             self.p += 1;
@@ -491,6 +499,49 @@ pub const Parser = struct {
         return self.failFound("expected a declaration: module, cap, const, region or fn; found");
     }
 
+    /// `struct NAME { a: TYPE, b: [ELEM; N] }`: the types are checked when the struct is laid out
+    fn parseStruct(self: *Parser, p: Pos) Error!ast.Item {
+        self.p += 1;
+        const np = self.pos();
+        const name = try self.expectName();
+        _ = try self.expect(.lbrace, "expected `{`");
+        var fields: std.ArrayList(ast.StructField) = .empty;
+        while (self.cur().kind != .rbrace) {
+            const ft = self.cur();
+            const fname = try self.expectName();
+            for (fields.items) |f| if (std.mem.eql(u8, f.name, fname)) return self.failTok(ft, "duplicate record field");
+            _ = try self.expect(.colon, "expected `:`");
+            var f: ast.StructField = .{ .name = fname, .pos = .{ .line = ft.line, .col = ft.col }, .ty = "", .ty_pos = self.pos() };
+            if (self.eat(.lbracket)) {
+                const et = self.cur();
+                if (et.kind != .ident) return self.failTok(et, "the elements of an array field are i64, u8, bool or f64, not");
+                const e = self.text(et);
+                if (!(std.mem.eql(u8, e, "i64") or std.mem.eql(u8, e, "u8") or std.mem.eql(u8, e, "bool") or std.mem.eql(u8, e, "f64")))
+                    return self.failTok(et, "the elements of an array field are i64, u8, bool or f64, not");
+                self.p += 1;
+                f.ty = e;
+                f.ty_pos = .{ .line = et.line, .col = et.col };
+                _ = try self.expect(.semi, "expected `;`");
+                const lt = self.cur();
+                if (lt.kind != .int) return self.fail(lt, "expected the length of the array");
+                const n = parseIntLit(self.text(lt)) orelse 0;
+                if (n < 1 or n > 65536) return self.fail(lt, "an array field has 1 to 65536 elements");
+                self.p += 1;
+                f.arr = @intCast(n);
+                f.arr_pos = .{ .line = lt.line, .col = lt.col };
+                _ = try self.expect(.rbracket, "expected `]`");
+            } else {
+                const tt = try self.expect(.ident, "expected a name");
+                f.ty = self.text(tt);
+                f.ty_pos = .{ .line = tt.line, .col = tt.col };
+            }
+            try fields.append(self.alloc, f);
+            _ = self.eat(.comma);
+        }
+        self.p += 1;
+        return .{ .pos = p, .data = .{ .struct_ = .{ .name = name, .name_pos = np, .fields = fields.items } } };
+    }
+
     /// `slot S` of a region; a region of a module has none (the compiler gives it a free slot)
     fn regionSlot(self: *Parser) Error!?*ast.Expr {
         if (self.in_module) {
@@ -499,6 +550,16 @@ pub const Parser = struct {
         }
         if (!self.eatKw("slot")) return self.failHere("expected `slot`");
         return try self.numOrConst();
+    }
+
+    /// a struct of the file (declared anywhere in it)
+    fn isStructName(self: *Parser, n: []const u8) bool {
+        var i: usize = 0;
+        while (i + 2 < self.toks.len) : (i += 1) {
+            if (self.toks[i].kind == .ident and self.toks[i + 1].kind == .ident and (self.toks[i + 2].kind == .lbrace or self.toks[i + 2].kind == .lt) and
+                std.mem.eql(u8, self.text(self.toks[i]), "struct") and std.mem.eql(u8, self.text(self.toks[i + 1]), n)) return true;
+        }
+        return false;
     }
 
     fn expectNameFor(self: *Parser, msg: []const u8) Error![]const u8 {
@@ -971,7 +1032,23 @@ pub const Parser = struct {
                             bpos = b.pos;
                         }
                     }
-                    return self.mk(p, .{ .index = .{ .base = s, .idx = idx, .bound = bound, .base_pos = p, .bound_pos = bpos } });
+                    var field: ?[]const u8 = null;
+                    var fpos: Pos = p;
+                    var elem: ?*ast.Expr = null;
+                    if (self.cur().kind == .dot and self.peekKind(1) == .ident) {
+                        // `r[i].field`, `r[i].a.b`, `r[i].arr[j]`: a field of a region of structs
+                        self.p += 1;
+                        const ft = self.cur();
+                        fpos = .{ .line = ft.line, .col = ft.col };
+                        field = self.text(ft);
+                        self.p += 1;
+                        if (self.cur().kind == .lbracket) {
+                            self.p += 1;
+                            elem = try self.parseExpr();
+                            _ = try self.expect(.rbracket, "expected `]`");
+                        }
+                    }
+                    return self.mk(p, .{ .index = .{ .base = s, .idx = idx, .bound = bound, .base_pos = p, .bound_pos = bpos, .field = field, .field_pos = fpos, .elem = elem } });
                 }
                 return self.mk(p, .{ .name = try self.enumName(s) });
             },

@@ -88,9 +88,31 @@ const builtins = [_]Builtin{
     .{ .name = "ECONNREFUSED", .val = -111 },
 };
 
+/// a field of a struct as it is laid out in cells (i64 words): a scalar takes one cell, an array of i64 one cell per
+/// element, an array of u8 or bool 8 elements per cell, an array of f64 none (its elements are in the f64 region
+/// that goes with the region of structs), a struct its cells
+pub const SField = struct {
+    name: []const u8,
+    ty: []const u8,
+    arr: ?u64,
+    sub: ?*Layout,
+    cell: u64,
+    fcell: u64,
+};
+
+pub const Layout = struct {
+    name: []const u8,
+    fields: []SField,
+    cells: u64,
+    fwords: u64,
+};
+
 pub const Region = struct {
     name: []const u8,
     ty: ast.Ty,
+    rec: ?*Layout = null,
+    /// the index of the f64 region of a region of structs with f64 array fields
+    fcomp: ?usize = null,
     slot: i64,
     lo: i64,
     hi: i64,
@@ -189,6 +211,9 @@ pub const Lower = struct {
     const_lines: std.ArrayList([]const u8) = .empty,
     used_builtins: std.ArrayList(usize) = .empty,
     records: std.StringHashMapUnmanaged(void) = .empty,
+    structs: std.StringHashMapUnmanaged(*Layout) = .empty,
+    struct_items: std.StringHashMapUnmanaged(*const ast.Item) = .empty,
+    struct_open: std.StringHashMapUnmanaged(void) = .empty,
     enums: std.StringHashMapUnmanaged(void) = .empty,
     calls: std.ArrayList([2]usize) = .empty,
 
@@ -371,6 +396,7 @@ pub const Lower = struct {
     // ---------------------------------------------------------------- declarations
 
     fn collect(self: *Lower) Error!void {
+        for (self.file.items) |*it| if (it.data == .struct_) try self.struct_items.put(self.alloc, it.data.struct_.name, it);
         var next_label: usize = 1;
         var chan_count: usize = 0;
         _ = &chan_count;
@@ -448,15 +474,28 @@ pub const Lower = struct {
                 .region => |r| {
                     const sx = r.slot.?;
                     const slot = try self.numOf(sx);
-                    const lo = try self.numOf(r.lo);
-                    const hi = try self.numOf(r.hi);
+                    var lo = try self.numOf(r.lo);
+                    var hi = try self.numOf(r.hi);
+                    var rec: ?*Layout = null;
+                    var lo_text = simpleText(r.lo);
+                    var hi_text = simpleText(r.hi);
+                    if (r.struct_ty) |sn| {
+                        // a region of structs is an i64 region of their cells
+                        const lay = try self.layoutStruct(sn);
+                        rec = lay;
+                        lo *= @intCast(lay.cells);
+                        hi *= @intCast(lay.cells);
+                        lo_text = try self.fmt("{d}", .{lo});
+                        hi_text = try self.fmt("{d}", .{hi});
+                        if (lay.fwords > 0 and r.lo != r.hi) return self.failD(r.name_pos, "a record with an f64 array field needs a region of fixed length (`len N`):", r.name);
+                    }
                     if (slot < 0 or slot > 63) return self.fail(sx.pos, "a region slot must be in 0..63");
                     for (self.regions.items) |o| {
                         if (std.mem.eql(u8, o.name, r.name)) return self.fail(it.pos, "duplicate region");
                         if (o.slot == slot) return self.fail(sx.pos, "this region slot is already used");
                     }
                     if (self.regions.items.len >= 64) return self.fail(it.pos, "too many regions (64 at most)");
-                    try self.regions.append(self.alloc, .{ .name = r.name, .ty = r.ty, .slot = slot, .lo = lo, .hi = hi, .lo_text = simpleText(r.lo), .hi_text = simpleText(r.hi), .io = r.io, .pos = it.pos, .exported = r.exported, .imported = r.imported });
+                    try self.regions.append(self.alloc, .{ .name = r.name, .ty = r.ty, .rec = rec, .slot = slot, .lo = lo, .hi = hi, .lo_text = lo_text, .hi_text = hi_text, .io = r.io, .pos = it.pos, .exported = r.exported, .imported = r.imported });
                 },
                 .chan => |c| {
                     if (self.chans.items.len >= 16) return self.fail(it.pos, "too many channels (16 at most)");
@@ -469,6 +508,7 @@ pub const Lower = struct {
                     try self.externs.append(self.alloc, .{ .name = x.name, .idx = self.externs.items.len, .lib = x.lib, .params = x.params, .ret = x.ret, .worker_safe = x.worker_safe });
                 },
                 .use_ => {},
+                .struct_ => |st| _ = try self.layoutStruct(st.name),
                 .fntable => |ft| {
                     if (self.tables.items.len >= 8) return self.fail(it.pos, "too many fntables (8 at most)");
                     try self.tables.append(self.alloc, .{ .name = ft.name, .idx = self.tables.items.len, .members = ft.members, .pos = ft.member_pos, .ids = &.{} });
@@ -490,6 +530,25 @@ pub const Lower = struct {
             }
         }
         _ = &next_label;
+        // the f64 region of each region of structs with f64 array fields, at the highest free slot
+        const nreg = self.regions.items.len;
+        for (0..nreg) |ri| {
+            const r = self.regions.items[ri];
+            const lay = r.rec orelse continue;
+            if (lay.fwords == 0) continue;
+            var sl: i64 = 63;
+            while (sl >= 0) : (sl -= 1) {
+                var used = false;
+                for (self.regions.items) |o| if (o.slot == sl) {
+                    used = true;
+                };
+                if (!used) break;
+            }
+            const n = @divTrunc(r.lo, @as(i64, @intCast(lay.cells))) * @as(i64, @intCast(lay.fwords));
+            const t = try self.fmt("{d}", .{n});
+            self.regions.items[ri].fcomp = self.regions.items.len;
+            try self.regions.append(self.alloc, .{ .name = "", .ty = .f64, .slot = sl, .lo = n, .hi = n, .lo_text = t, .hi_text = t, .io = .plain, .pos = r.pos });
+        }
     }
 
     pub fn tyName(t: ast.Ty) []const u8 {
@@ -1057,6 +1116,7 @@ pub const Lower = struct {
     }
 
     fn indexExpr(self: *Lower, e: *const ast.Expr, base: []const u8, idx: *const ast.Expr, bound: ?u64, bpos: Pos, dest: Dest) Error!Op {
+        if (e.data.index.field != null) return self.fieldLoad(try self.fieldAddr(e), dest);
         if (self.findRegion(base)) |r| {
             try self.checkOwned(e.pos, base);
             const i = try self.expr(idx, .none);
@@ -2208,6 +2268,17 @@ pub const Lower = struct {
                 }
             },
             .index => |ix| {
+                if (ix.field != null) {
+                    const at = try self.fieldAddr(lhs);
+                    var v: Op = undefined;
+                    if (compound) {
+                        const cur = try self.fieldLoad(at, .none);
+                        const rv = try self.expr(rhs, .none);
+                        v = try self.binaryOp(lhs, bop, cur, rv, .none);
+                    } else v = try self.expr(rhs, .none);
+                    try self.fieldStore(at, v);
+                    return;
+                }
                 const r = self.findRegion(ix.base) orelse return self.fail(lhs.pos, "only a region can be indexed");
                 try self.checkOwned(lhs.pos, ix.base);
                 if (self.isLeased(self.regionIndex(ix.base).?)) try self.softD(lhs.pos, "write to a leased region:", ix.base);
@@ -2508,6 +2579,174 @@ pub const Lower = struct {
             try self.emitLine("End", .{});
         }
         try self.emitLine("", .{});
+    }
+
+    // ---------------------------------------------------------------- structs
+
+    fn scalarName(t: []const u8) bool {
+        return std.mem.eql(u8, t, "i64") or std.mem.eql(u8, t, "u8") or std.mem.eql(u8, t, "bool") or std.mem.eql(u8, t, "f64");
+    }
+
+    /// the layout of a struct; a struct that a field names is laid out first (its record line comes first)
+    fn layoutStruct(self: *Lower, name: []const u8) Error!*Layout {
+        if (self.structs.get(name)) |l| return l;
+        const it = self.struct_items.get(name).?;
+        const st = it.data.struct_;
+        try self.struct_open.put(self.alloc, name, {});
+        for (st.fields) |f| {
+            if (f.arr != null or !self.struct_items.contains(f.ty)) continue;
+            if (self.struct_open.contains(f.ty)) return self.failD(f.ty_pos, "a struct cannot contain itself, directly or through another struct:", f.ty);
+            _ = try self.layoutStruct(f.ty);
+        }
+        var fields: std.ArrayList(SField) = .empty;
+        var cells: u64 = 0;
+        var fw: u64 = 0;
+        var hasarr = false;
+        var line: Buf = .{ .alloc = self.alloc };
+        try line.print("record {s} {{ ", .{name});
+        var first = true;
+        for (st.fields) |f| {
+            var sf: SField = .{ .name = f.name, .ty = f.ty, .arr = f.arr, .sub = null, .cell = cells, .fcell = fw };
+            if (f.arr) |n| {
+                hasarr = true;
+                if (std.mem.eql(u8, f.ty, "f64")) fw += n else if (std.mem.eql(u8, f.ty, "i64")) cells += n else cells += (n + 7) >> 3;
+                if (!first) try line.str(", ");
+                try line.print("{s}: {s}*{d}", .{ f.name, f.ty, n });
+                first = false;
+            } else if (self.structs.get(f.ty)) |sub| {
+                sf.sub = sub;
+                if (sub.fwords > 0) hasarr = true;
+                for (sub.fields) |x| try self.flatLine(&line, &first, f.name, x);
+                cells += sub.cells;
+                fw += sub.fwords;
+            } else if (scalarName(f.ty)) {
+                cells += 1;
+                if (!first) try line.str(", ");
+                try line.print("{s}: {s}", .{ f.name, f.ty });
+                first = false;
+            } else return self.failD(f.ty_pos, "a field is i64, u8, bool, f64, an array of these or a struct, not:", f.ty);
+            try fields.append(self.alloc, sf);
+        }
+        if (cells == 0 and hasarr) cells = 1;
+        try line.str(" }");
+        const lay = try self.alloc.create(Layout);
+        lay.* = .{ .name = name, .fields = fields.items, .cells = cells, .fwords = fw };
+        try self.structs.put(self.alloc, name, lay);
+        _ = self.struct_open.remove(name);
+        try self.records.put(self.alloc, name, {});
+        try self.const_lines.append(self.alloc, line.list.items);
+        return lay;
+    }
+
+    /// a nested field in the record line: its name joined to the names of the fields around it with `_`
+    fn flatLine(self: *Lower, line: *Buf, first: *bool, prefix: []const u8, f: SField) Error!void {
+        const n = try self.fmt("{s}_{s}", .{ prefix, f.name });
+        if (f.sub) |sub| {
+            for (sub.fields) |x| try self.flatLine(line, first, n, x);
+            return;
+        }
+        if (!first.*) try line.str(", ");
+        first.* = false;
+        if (f.arr) |k| try line.print("{s}: {s}*{d}", .{ n, f.ty, k }) else try line.print("{s}: {s}", .{ n, f.ty });
+    }
+
+    const FieldKind = enum { scalar, i64s, f64s, bytes };
+    const FieldAt = struct { slot: i64, kind: FieldKind, ty: []const u8, addr: Op, shift: []const u8 = "" };
+
+    /// the address of `r[i].path` or `r[i].path[j]` in the region of structs r
+    fn fieldAddr(self: *Lower, e: *const ast.Expr) Error!FieldAt {
+        const ix = e.data.index;
+        const r = self.findRegion(ix.base) orelse return self.fail(e.pos, "only a region can be indexed");
+        const lay = r.rec orelse return self.failD(ix.field_pos, "no such field in the record:", ix.field.?);
+        try self.checkOwned(e.pos, ix.base);
+        var cur = lay;
+        var off: u64 = 0;
+        var foff: u64 = 0;
+        var rest = ix.field.?;
+        var f: SField = undefined;
+        while (true) {
+            const d = std.mem.indexOfScalar(u8, rest, '.');
+            const part = if (d) |x| rest[0..x] else rest;
+            var found: ?SField = null;
+            for (cur.fields) |x| if (std.mem.eql(u8, x.name, part)) {
+                found = x;
+            };
+            f = found orelse return self.failD(ix.field_pos, "no such field in the record:", part);
+            off += f.cell;
+            foff += f.fcell;
+            if (d) |x| {
+                cur = f.sub orelse return self.failD(ix.field_pos, "no such field in the record:", rest[x + 1 ..]);
+                rest = rest[x + 1 ..];
+            } else break;
+        }
+        if (f.sub != null) return self.failD(ix.field_pos, "a struct field is read or written one scalar field at a time:", ix.field.?);
+        if ((f.arr != null) != (ix.elem != null)) return self.failD(ix.field_pos, "an array field is read or written one element at a time, `f[i]`:", ix.field.?);
+        const i = try self.expr(ix.idx, .none);
+        if (i.ty != .i64) return self.fail(ix.idx.pos, "an index must be i64");
+        const isf = f.arr != null and std.mem.eql(u8, f.ty, "f64");
+        const stride = if (isf) lay.fwords else lay.cells;
+        const slot = if (isf) self.regions.items[r.fcomp.?].slot else r.slot;
+        const m = try self.node(.none, .i64, "Mul {s} {d}", .{ i.text, stride });
+        const a = try self.node(.none, .i64, "Add {s} {d}", .{ m.text, if (isf) foff else off });
+        const n = f.arr orelse return .{ .slot = slot, .kind = .scalar, .ty = f.ty, .addr = a };
+        const ej = ix.elem.?;
+        const j = try self.expr(ej, .none);
+        if (j.ty != .i64) return self.fail(ej.pos, "an index must be i64");
+        const bytes = std.mem.eql(u8, f.ty, "u8") or std.mem.eql(u8, f.ty, "bool");
+        if (j.lit) |jv| {
+            if (jv < 0 or jv >= @as(i64, @intCast(n))) return self.fail(ej.pos, try self.fmt("index {d} is past the end of the array `{s}` (length {d})", .{ jv, f.name, n }));
+            if (bytes) {
+                const ad = try self.node(.none, .i64, "Add {s} {d}", .{ a.text, jv >> 3 });
+                return .{ .slot = slot, .kind = .bytes, .ty = f.ty, .addr = ad, .shift = try self.fmt("{d}", .{(jv & 7) * 8}) };
+            }
+        } else {
+            const c = try self.node(.none, .bool, "CmpLtU {s} {d}", .{ j.text, n });
+            const nc = try self.node(.none, .bool, "MaskNot {s}", .{c.text});
+            try self.emitLine("If {s}", .{nc.text});
+            try self.emitLine("_ = FailExit", .{});
+            try self.emitLine("End", .{});
+            if (bytes) {
+                const lo = try self.node(.none, .i64, "BitAnd {s} 7", .{j.text});
+                const sh = try self.node(.none, .i64, "Shl {s} 3", .{lo.text});
+                const w = try self.node(.none, .i64, "ShrU {s} 3", .{j.text});
+                const ad = try self.node(.none, .i64, "Add {s} {s}", .{ a.text, w.text });
+                return .{ .slot = slot, .kind = .bytes, .ty = f.ty, .addr = ad, .shift = sh.text };
+            }
+        }
+        const ad = try self.node(.none, .i64, "Add {s} {s}", .{ a.text, j.text });
+        return .{ .slot = slot, .kind = if (isf) .f64s else .i64s, .ty = f.ty, .addr = ad };
+    }
+
+    fn fieldLoad(self: *Lower, at: FieldAt, dest: Dest) Error!Op {
+        switch (at.kind) {
+            .scalar, .i64s => return self.node(dest, .i64, "RegionLoad i64x1 {d} {s}", .{ at.slot, at.addr.text }),
+            .f64s => return self.node(dest, .f64, "RegionLoad f64x1 {d} {s}", .{ at.slot, at.addr.text }),
+            .bytes => {
+                const w = try self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ at.slot, at.addr.text });
+                const x = try self.node(.none, .i64, "ShrU {s} {s}", .{ w.text, at.shift });
+                const y = try self.node(.none, .i64, "BitAnd {s} 255", .{x.text});
+                if (std.mem.eql(u8, at.ty, "u8")) return self.node(dest, .u8, "Cast u8x1 {s}", .{y.text});
+                return self.node(dest, .bool, "CmpLt 0 {s}", .{y.text});
+            },
+        }
+    }
+
+    fn fieldStore(self: *Lower, at: FieldAt, v: Op) Error!void {
+        switch (at.kind) {
+            .scalar, .i64s => try self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ at.slot, at.addr.text, v.text }),
+            .f64s => try self.emitLine("RegionStore f64x1 {d} {s} {s}", .{ at.slot, at.addr.text, v.text }),
+            .bytes => {
+                const c = try self.node(.none, .i64, "Cast {s}", .{v.text});
+                const d = try self.node(.none, .i64, "BitAnd {s} 255", .{c.text});
+                const w = try self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ at.slot, at.addr.text });
+                const m = try self.node(.none, .i64, "Shl 255 {s}", .{at.shift});
+                const nm = try self.node(.none, .i64, "BitXor {s} -1", .{m.text});
+                const k = try self.node(.none, .i64, "BitAnd {s} {s}", .{ w.text, nm.text });
+                const sh = try self.node(.none, .i64, "Shl {s} {s}", .{ d.text, at.shift });
+                const o = try self.node(.none, .i64, "BitOr {s} {s}", .{ k.text, sh.text });
+                try self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ at.slot, at.addr.text, o.text });
+            },
+        }
     }
 
     // ---------------------------------------------------------------- SysResult (error-handling.md)
@@ -3029,7 +3268,7 @@ pub const Lower = struct {
             const fi = &self.fns.items[i];
             if (fi.decl.dead) try self.lowerDead(fi) else try self.lowerFn(fi);
         }
-        if (!has_entry and !self.pipeline) {
+        if (!has_entry and !self.pipeline and self.fns.items.len > 0) {
             var any_export = false;
             for (self.fns.items) |fi| if (fi.decl.exported or fi.imported) {
                 any_export = true;

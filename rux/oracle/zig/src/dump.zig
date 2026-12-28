@@ -161,6 +161,7 @@ pub fn dump(w: *W, file: ast.File) W.Error!void {
                 }
                 try w.writeAll("\n");
             },
+            .struct_ => |r| try w.print("record {s}\n", .{r.name}),
             .arena => |r| try w.print("fn {s}()\n", .{r.name}),
             .chan => |r| try w.print("fn {s}()\n", .{r.name}),
             .extern_ => |r| try w.print("fn {s}()\n", .{r.name}),
