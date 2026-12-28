@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Differential test of two Rux x86_64 toolchains on random programs.
+
+usage: fuzz_x64.py OLD_BUILD_DIR NEW_BUILD_DIR [first_seed [count]]
+
+Each program is compiled with `rulc --dev` of both rux/build directories and run; standard output and the
+exit code must be the same (a trap is an exit code, so traps must match too). A failing program is kept as
+fuzz-SEED.rux in the current directory.
+"""
+import os, random, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+BIG = [0, 1, 2, 3, 5, 7, 8, 63, 64, 127, 128, 255, 256, 1000, 65535, 2147483647, 2147483648, 4294967295,
+       4294967296, 9223372036854775807, -1, -2, -128, -129, -2147483648, -2147483649, -9223372036854775807]
+
+
+class Gen:
+    def __init__(self, seed):
+        self.r = random.Random(seed)
+        self.funcs = []  # (name, nparams, cost)
+        self.seed = seed
+
+    def const(self):
+        if self.r.random() < 0.6:
+            return str(self.r.randrange(0, 70))
+        v = self.r.choice(BIG)
+        return str(v) if v >= 0 else f"(0 - {-v})"
+
+    def expr(self, env, depth, calls):
+        r = self.r
+        if depth <= 0 or r.random() < 0.25:
+            if env and r.random() < 0.75:
+                return r.choice(env)
+            return self.const()
+        k = r.randrange(17)
+        e = lambda: self.expr(env, depth - 1, calls)
+        # operations on constants only, which a backend may compute itself
+        if k == 14:
+            return f"({self.const()} {r.choice(['+', '-', '*', '&', '|', '^'])} {self.const()})"
+        if k == 15:
+            return f"({self.const()} {r.choice(['<<', '>>'])} {r.randrange(0, 64)})"
+        if k == 16:
+            what = r.choice(["arr[{}]".format(r.randrange(16)), "i64(bytes[{}])".format(r.randrange(32))])
+            return f"({what} + {r.choice([4294967295, 1, 8, 4096])} * {e()} & 4294967295)"
+        if k < 4:
+            return f"({e()} {r.choice(['+', '-', '*', '&', '|', '^'])} {e()})"
+        if k == 4:
+            amount = str(r.randrange(0, 64)) if r.random() < 0.5 else f"({e()} & 63)"
+            return f"({e()} {r.choice(['<<', '>>'])} {amount})"
+        if k == 5:
+            if r.random() < 0.95:
+                return f"({e()} {r.choice(['/', '%'])} (({e()} & 1023) + 1))"
+            return f"({e()} {r.choice(['/', '%'])} {e()})"
+        if k == 6:
+            return f"i64({self.cond(env, depth - 1, calls)})"
+        if k == 7:
+            return f"i64(u8({e()} & 255) {r.choice(['<', '==', '>='])} u8({e()} & 255))"
+        if k == 8:
+            return f"arr[({e()}) & 15]"
+        if k == 9:
+            return f"i64(bytes[({e()}) & 31])"
+        if k == 10 and calls:
+            name, n, cost = r.choice(calls)
+            return f"{name}({', '.join(self.expr(env, depth - 2, []) for _ in range(n))})"
+        if k == 11:
+            return f"i64(u8({e()} & 255))"
+        if k == 12:
+            return f"(0 - {e()})"
+        return f"({e()} {r.choice(['+', '^'])} {self.const()})"
+
+    def cond(self, env, depth, calls):
+        r = self.r
+        k = r.randrange(9)
+        e = lambda: self.expr(env, depth - 1, calls)
+        if k < 6 or depth <= 0:
+            return f"({e()} {r.choice(['<', '<=', '>', '>=', '==', '!='])} {e()})"
+        if k == 6:
+            return f"(!{self.cond(env, depth - 1, calls)})"
+        return f"({self.cond(env, depth - 1, calls)} {r.choice(['&&', '||'])} {self.cond(env, depth - 1, calls)})"
+
+    def block(self, st, depth, indent, in_loop):
+        out = []
+        for _ in range(self.r.randrange(1, 5)):
+            out += self.stmt(st, depth, indent, in_loop)
+        return out
+
+    def stmt(self, st, depth, indent, in_loop):
+        r = self.r
+        pad = "  " * indent
+        env = st["env"]
+        calls = st["calls"] if st["loop_depth"] == 0 else st["cheap"]
+        k = r.randrange(12)
+        e = lambda d=3: self.expr(env, d, calls)
+        if k < 4 and st["vars"]:
+            op = r.choice(["=", "=", "+=", "-="])
+            return [f"{pad}{r.choice(st['vars'])} {op} {e()}"]
+        if k == 4:
+            at = str(r.randrange(16)) if r.random() < 0.3 else f"({e(2)}) & 15"
+            return [f"{pad}arr[{at}] = {e()}"]
+        if k == 5:
+            return [f"{pad}bytes[({e(2)}) & 31] = u8({e()} & 255)"]
+        if k in (6, 7) and depth > 0:
+            out = [f"{pad}if {self.cond(env, 2, calls)} {{"]
+            out += self.block(st, depth - 1, indent + 1, in_loop)
+            if r.random() < 0.4:
+                out += [f"{pad}}} else {{"]
+                out += self.block(st, depth - 1, indent + 1, in_loop)
+            out += [f"{pad}}}"]
+            return out
+        if k == 8 and depth > 0 and st["loop_depth"] < 2:
+            i = f"i{st['counters']}"
+            st["counters"] += 1
+            n = r.randrange(1, 12)
+            st["decls"].append(i)
+            out = [f"{pad}{i} = 0", f"{pad}while {i} < {n} @bound(16) {{", f"{pad}  {i} += 1"]
+            st["loop_depth"] += 1
+            env.append(i)
+            out += self.block(st, depth - 1, indent + 1, True)
+            env.pop()
+            st["loop_depth"] -= 1
+            out += [f"{pad}}}"]
+            return out
+        if k == 9 and in_loop:
+            word = r.choice(["break", "continue"])
+            return [f"{pad}if {self.cond(env, 2, calls)} {{", f"{pad}  {word}", f"{pad}}}"]
+        if k == 10 and r.random() < 0.4:
+            return [f"{pad}if {self.cond(env, 2, calls)} {{", f"{pad}  return {e()}", f"{pad}}}"]
+        if st["vars"]:
+            return [f"{pad}{r.choice(st['vars'])} = {e(4)}"]
+        return [f"{pad}arr[0] = {e()}"]
+
+    def func(self, index):
+        r = self.r
+        n = r.randrange(1, 5)
+        name = f"f{index}"
+        params = [f"p{j}" for j in range(n)]
+        small = r.random() < 0.4
+        nvars = r.randrange(0, 3) if small else r.randrange(2, 24)
+        env = list(params)
+        lines = []
+        calls = list(self.funcs)
+        cheap = [f for f in calls if f[2] == 0]
+        st = {"env": env, "vars": [], "decls": [], "counters": 0, "loop_depth": 0, "calls": calls, "cheap": cheap}
+        for j in range(nvars):
+            lines.append(f"  var v{j} = {self.expr(env, 2, cheap)}")
+            env.append(f"v{j}")
+            st["vars"].append(f"v{j}")
+        body = []
+        for _ in range(r.randrange(0, 2) if small else r.randrange(2, 9)):
+            body += self.stmt(st, 0 if small else 3, 1, False)
+        total = " ^ ".join(env) if not small else self.expr(env, 3, cheap)
+        head = [f"fn {name}({', '.join(p + ': i64' for p in params)}) -> i64 {{"]
+        head += [f"  var {c} = 0" for c in st["decls"]]
+        text = head + lines + body + [f"  return {total}", "}", ""]
+        looping = st["counters"] > 0 or any(f"{f[0]}(" in "\n".join(text[1:]) for f in calls)
+        self.funcs.append((name, n, 1 if looping else 0))
+        return text
+
+    def program(self):
+        r = self.r
+        text = ["cap STDIO | DIVERGE", "", "region outb: u8 slot 0 len 32", "region arr: i64 slot 1 len 16",
+                "region bytes: u8 slot 2 len 32", ""]
+        for i in range(r.randrange(2, 7)):
+            text += self.func(i)
+        text += ["fn show(x: i64) -> i64 {", "  var i = 0", "  while i < 16 @bound(16) {",
+                 "    let d = (x >> ((15 - i) * 4)) & 15", "    var c = d + 48", "    if d > 9 {", "      c = d + 87", "    }",
+                 "    outb[i] = u8(c)", "    i += 1", "  }", "  outb[16] = u8(10)", "  sys_write(1, outb, 0, 17)", "  return 0", "}", ""]
+        text += ["entry fn main() -> i64 {", "  var h = 0"]
+        for name, n, _ in self.funcs:
+            for _ in range(2):
+                text.append(f"  h = h * 1000003 + {name}({', '.join(self.const() for _ in range(n))})")
+                text.append("  show(h)")
+        text += ["  var k = 0", "  while k < 16 @bound(16) {", "    h = h * 31 + arr[k] + i64(bytes[k]) + i64(bytes[k + 16])",
+                 "    k += 1", "  }", "  show(h)", "  return h & 63", "}", ""]
+        return "\n".join(text)
+
+
+def run(build, src, out):
+    c = subprocess.run([os.path.join(build, "rulc"), "--dev", src, out], capture_output=True, text=True, timeout=120)
+    if c.returncode != 0:
+        return ("compile", c.returncode, (c.stderr + c.stdout)[-600:])
+    try:
+        p = subprocess.run([out], capture_output=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return ("timeout",)
+    return ("run", p.returncode, p.stdout)
+
+
+def one(args):
+    old, new, seed, tmp = args
+    src = os.path.join(tmp, f"fuzz-{seed}.rux")
+    text = Gen(seed).program()
+    open(src, "w").write(text)
+    a = run(old, src, os.path.join(tmp, f"old-{seed}"))
+    b = run(new, src, os.path.join(tmp, f"new-{seed}"))
+    for f in (f"old-{seed}", f"new-{seed}"):
+        if os.path.exists(os.path.join(tmp, f)):
+            os.remove(os.path.join(tmp, f))
+    if a[0] == "compile" and b[0] == "compile":
+        return (seed, "rejected", a[2])
+    if a != b and a[0] != "timeout":
+        open(f"fuzz-{seed}.rux", "w").write(text)
+        return (seed, "DIFF", f"old={str(a)[:600]}\nnew={str(b)[:600]}")
+    return (seed, "trap" if a[0] == "run" and a[1] in range(64, 100) else "ok", "")
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    old, new = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+    first = int(sys.argv[3]) if len(sys.argv) > 3 else 1
+    count = int(sys.argv[4]) if len(sys.argv) > 4 else 200
+    tally = {}
+    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(os.cpu_count()) as pool:
+        for seed, status, info in pool.map(one, [(old, new, s, tmp) for s in range(first, first + count)]):
+            tally[status] = tally.get(status, 0) + 1
+            if status == "DIFF" and tally[status] <= 5:
+                print(f"seed {seed}: {info}")
+            if status == "rejected" and tally[status] <= 2:
+                print(f"seed {seed} rejected by both: {info}")
+    print(tally)
+    sys.exit(1 if tally.get("DIFF") else 0)
+
+
+if __name__ == "__main__":
+    main()

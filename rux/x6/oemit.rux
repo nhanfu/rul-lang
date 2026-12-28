@@ -148,6 +148,44 @@ fn zext_al(r_out: region u8, r_globals: region i64) -> i64 {
   return 0
 }
 
+# jcc to the trap of `code`, which is written after the function
+fn later(r_out: region u8, r_globals: region i64, r_bb: region i64, cc: i64, code: i64) -> i64 {
+  let n = r_globals[ocom::G_NBB]
+  if len(r_bb) < n * 2 + 2 {
+    grow(r_bb, n * 2 + 2 - len(r_bb))
+  }
+  if cc < 0 {
+    r_bb[n * 2] = base::jmp(r_out, r_globals)
+  } else {
+    r_bb[n * 2] = base::jcc(r_out, r_globals, cc)
+  }
+  r_bb[n * 2 + 1] = code
+  r_globals[ocom::G_NBB] = n + 1
+  return 0
+}
+
+# one trap per code, and the jumps to it
+fn traps(r_out: region u8, r_globals: region i64, r_bb: region i64, r_12: region i64) -> i64 {
+  var k = 0
+  while k < r_globals[ocom::G_NBB] {
+    let code = r_bb[k * 2 + 1]
+    if -1 < code {
+      let here = base::pos(r_globals)
+      base::trap(r_out, r_globals, r_12, code)
+      var j = k
+      while j < r_globals[ocom::G_NBB] {
+        if r_bb[j * 2 + 1] == code {
+          base::patch(r_out, r_bb[j * 2], here)
+          r_bb[j * 2 + 1] = -1
+        }
+        j = j + 1
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
 # rax or the register of d, for a result computed in place
 fn target(r_vi: region i64, d: i64) -> i64 {
   let h = reg(r_vi, d)
@@ -159,13 +197,34 @@ fn target(r_vi: region i64, d: i64) -> i64 {
 
 fn bin(r_out: region u8, r_globals: region i64, r_ir: region i64, r_vi: region i64, i: i64) -> i64 {
   let d = r_ir[i * 8 + 1]
-  let a = r_ir[i * 8 + 2]
-  let b = r_ir[i * 8 + 3]
+  var a = r_ir[i * 8 + 2]
+  var b = r_ir[i * 8 + 3]
   let kind = r_ir[i * 8 + 4]
   let flags = r_ir[i * 8 + 5]
   let imm = i64((flags & ocom::F_IMM) != 0)
   let narrow = i64((flags & ocom::F_U8) != 0)
   var t = target(r_vi, d)
+  # d += b rather than rax = b + d
+  if imm == 0 && (kind == ocom::B_ADD || kind == ocom::B_AND || kind == ocom::B_OR || kind == ocom::B_XOR || kind == ocom::B_MUL) {
+    if reg(r_vi, b) == t {
+      b = a
+      a = r_ir[i * 8 + 3]
+    }
+  }
+  if imm == 1 && kind == ocom::B_AND && b == 0xFFFFFFFF {
+    var h = reg(r_vi, a)
+    if h < 0 {
+      load(r_out, r_globals, r_vi, RAX, a)
+      h = RAX
+    }
+    if (t >> 3) + (h >> 3) != 0 {
+      rex(r_out, r_globals, 0, t, 0, h)
+    }
+    base::e1(r_out, r_globals, 0x8B)
+    base::e1(r_out, r_globals, 0xC0 | ((t & 7) << 3) | (h & 7))
+    store(r_out, r_globals, r_vi, d, t)
+    return 0
+  }
   if imm == 0 && t != RAX {
     if reg(r_vi, b) == t {
       t = RAX
@@ -188,8 +247,11 @@ fn bin(r_out: region u8, r_globals: region i64, r_ir: region i64, r_vi: region i
     }
     if imm == 0 {
       load(r_out, r_globals, r_vi, RCX, b)
-      base::eh(r_out, r_globals, 0x83E1, 2)
-      base::e1(r_out, r_globals, mask)
+      # a 64 bit shift takes the low 6 bits of cl by itself
+      if narrow == 1 {
+        base::eh(r_out, r_globals, 0x83E1, 2)
+        base::e1(r_out, r_globals, mask)
+      }
     }
     load(r_out, r_globals, r_vi, t, a)
     if narrow == 1 && kind == ocom::B_SAR {
@@ -246,16 +308,16 @@ fn bin(r_out: region u8, r_globals: region i64, r_ir: region i64, r_vi: region i
   return 0
 }
 
-fn divide(r_out: region u8, r_globals: region i64, r_ir: region i64, r_vi: region i64, r_12: region i64, i: i64) -> i64 {
+fn divide(r_out: region u8, r_globals: region i64, r_ir: region i64, r_vi: region i64, r_bb: region i64, i: i64) -> i64 {
   load(r_out, r_globals, r_vi, RAX, r_ir[i * 8 + 2])
   load(r_out, r_globals, r_vi, RCX, r_ir[i * 8 + 3])
   base::eh(r_out, r_globals, 0x4885C9, 3)
-  base::trap_if(r_out, r_globals, r_12, 0x84, 72)
+  later(r_out, r_globals, r_bb, 0x84, 72)
   base::eh(r_out, r_globals, 0x4883F9FF, 4)
   let skip = base::jcc(r_out, r_globals, 0x85)
   base::movi(r_out, r_globals, RDX, -9223372036854775808)
   base::eh(r_out, r_globals, 0x4839D0, 3)
-  base::trap_if(r_out, r_globals, r_12, 0x84, 72)
+  later(r_out, r_globals, r_bb, 0x84, 72)
   base::patch_here(r_out, r_globals, skip)
   base::eh(r_out, r_globals, 0x4899, 2)
   base::eh(r_out, r_globals, 0x48F7F9, 3)
@@ -306,8 +368,13 @@ fn value(r_out: region u8, r_globals: region i64, r_ir: region i64, r_vi: region
     base::e1(r_out, r_globals, 0x0F)
     base::e1(r_out, r_globals, r_ir[i * 8 + 5] >> 8)
     base::e1(r_out, r_globals, 0xC0)
-    zext_al(r_out, r_globals)
-    store(r_out, r_globals, r_vi, d, RAX)
+    let t = target(r_vi, d)
+    if (t >> 3) != 0 {
+      base::e1(r_out, r_globals, 0x44)
+    }
+    base::eh(r_out, r_globals, 0x0FB6, 2)
+    base::e1(r_out, r_globals, 0xC0 | ((t & 7) << 3))
+    store(r_out, r_globals, r_vi, d, t)
   }
   if op == ocom::I_NOT {
     let t = target(r_vi, d)
@@ -351,7 +418,14 @@ fn sib(r_out: region u8, r_globals: region i64, r: i64, ix: i64, scale: i64) -> 
   return 0
 }
 
-fn memory(r_out: region u8, r_globals: region i64, r_ir: region i64, r_vi: region i64, r_regdecl: region i64, r_12: region i64, i: i64) -> i64 {
+# [rcx + at] with the register r
+fn disp(r_out: region u8, r_globals: region i64, r: i64, at: i64) -> i64 {
+  base::e1(r_out, r_globals, 0x81 | ((r & 7) << 3))
+  base::e4(r_out, r_globals, at)
+  return 0
+}
+
+fn memory(r_out: region u8, r_globals: region i64, r_ir: region i64, r_vi: region i64, r_regdecl: region i64, r_bb: region i64, i: i64) -> i64 {
   let op = r_ir[i * 8]
   let d = r_ir[i * 8 + 1]
   let slot = r_ir[i * 8 + 4]
@@ -374,49 +448,65 @@ fn memory(r_out: region u8, r_globals: region i64, r_ir: region i64, r_vi: regio
       }
     }
   }
-  let ix = index(r_out, r_globals, r_vi, r_ir[i * 8 + 2])
-  rm_r15(r_out, r_globals, 0x3B, ix, base::rdisp(slot, 1))
-  base::trap_if(r_out, r_globals, r_12, 0x83, 71)
-  rm_r15(r_out, r_globals, 0x8B, RCX, base::rdisp(slot, 0))
   let wide = i64(base::res(r_regdecl, slot) == 8)
+  let fixed = i64((r_ir[i * 8 + 5] & ocom::F_AIMM) != 0)
+  let at = r_ir[i * 8 + 2]
+  var ix = 0
+  if fixed == 1 {
+    # cmp [len], at: trap when len <= at
+    rm_r15(r_out, r_globals, 0x81, 7, base::rdisp(slot, 1))
+    base::e4(r_out, r_globals, at)
+    later(r_out, r_globals, r_bb, 0x86, 71)
+  } else {
+    ix = index(r_out, r_globals, r_vi, at)
+    rm_r15(r_out, r_globals, 0x3B, ix, base::rdisp(slot, 1))
+    later(r_out, r_globals, r_bb, 0x83, 71)
+  }
+  rm_r15(r_out, r_globals, 0x8B, RCX, base::rdisp(slot, 0))
   if op == ocom::I_RLOAD {
     let t = target(r_vi, d)
     if wide == 1 {
       rex(r_out, r_globals, 1, t, ix, RCX)
       base::e1(r_out, r_globals, 0x8B)
-      sib(r_out, r_globals, t, ix, 3)
     } else {
       rex(r_out, r_globals, 0, t, ix, RCX)
       base::eh(r_out, r_globals, 0x0FB6, 2)
-      sib(r_out, r_globals, t, ix, 0)
+    }
+    if fixed == 1 {
+      disp(r_out, r_globals, t, at << (wide * 3))
+    } else {
+      sib(r_out, r_globals, t, ix, wide * 3)
     }
     store(r_out, r_globals, r_vi, d, t)
   } else {
     if wide == 1 {
       rex(r_out, r_globals, 1, val, ix, RCX)
       base::e1(r_out, r_globals, 0x89)
-      sib(r_out, r_globals, val, ix, 3)
     } else {
       rex(r_out, r_globals, 0, val, ix, RCX)
       base::e1(r_out, r_globals, 0x88)
-      sib(r_out, r_globals, val, ix, 0)
+    }
+    if fixed == 1 {
+      disp(r_out, r_globals, val, at << (wide * 3))
+    } else {
+      sib(r_out, r_globals, val, ix, wide * 3)
     }
   }
   return 0
 }
 
-fn cdata(r_image: region u8, r_out: region u8, r_globals: region i64, r_ir: region i64, r_vi: region i64, r_12: region i64, i: i64) -> i64 {
+fn cdata(r_image: region u8, r_out: region u8, r_globals: region i64, r_ir: region i64, r_vi: region i64, r_bb: region i64, i: i64) -> i64 {
   let seg = r_ir[i * 8 + 4]
   let es = r_ir[i * 8 + 5] >> 8
   let off = base::seg(r_image, r_globals, seg, 2)
   let len = base::seg(r_image, r_globals, seg, 3)
   load(r_out, r_globals, r_vi, RAX, r_ir[i * 8 + 2])
   if len < es {
-    base::trap(r_out, r_globals, r_12, 71)
+    later(r_out, r_globals, r_bb, -1, 71)
   } else {
     base::eh(r_out, r_globals, 0x483D, 2)
     base::e4(r_out, r_globals, len - es)
-    base::trap_if(r_out, r_globals, r_12, 0x87, 71)
+    later(r_out, r_globals, r_bb, 0x87, 71)
   }
   rm_r15(r_out, r_globals, 0x8B, RCX, defs::RT_CDBASE)
   base::eh(r_out, r_globals, 0x4881C1, 3)
@@ -633,7 +723,7 @@ fn reset_labels(r_globals: region i64, r_lab: region i64) -> i64 {
 }
 
 # the jumps, the loop fuel and the return
-fn control(r_out: region u8, r_globals: region i64, r_ir: region i64, r_vi: region i64, r_lab: region i64, r_fix: region i64, r_12: region i64, i: i64) -> i64 {
+fn control(r_out: region u8, r_globals: region i64, r_ir: region i64, r_vi: region i64, r_lab: region i64, r_fix: region i64, r_bb: region i64, i: i64) -> i64 {
   let op = r_ir[i * 8]
   let a = r_ir[i * 8 + 2]
   let c = r_ir[i * 8 + 4]
@@ -662,19 +752,15 @@ fn control(r_out: region u8, r_globals: region i64, r_ir: region i64, r_vi: regi
     jump(r_out, r_globals, r_lab, r_fix, r_ir[i * 8 + 5] >> 8, c)
   }
   if op == ocom::I_FUEL {
+    # sub 1 borrows exactly when the fuel was 0
     let h = reg(r_vi, a)
     if -1 < h {
-      alui(r_out, r_globals, 7, h, 0)
+      alui(r_out, r_globals, 5, h, 1)
     } else {
-      rm_rbp(r_out, r_globals, 0x83, 7, home(a))
-      base::e1(r_out, r_globals, 0)
+      rm_rbp(r_out, r_globals, 0x83, 5, home(a))
+      base::e1(r_out, r_globals, 1)
     }
-    base::trap_if(r_out, r_globals, r_12, 0x84, 70)
-    if -1 < h {
-      rr(r_out, r_globals, 0xFF, 1, h)
-    } else {
-      rm_rbp(r_out, r_globals, 0xFF, 1, home(a))
-    }
+    later(r_out, r_globals, r_bb, 0x82, 70)
   }
   if op == ocom::I_RET {
     if -1 < a {
@@ -706,7 +792,7 @@ fn call(r_out: region u8, r_globals: region i64, r_patches: region i64, r_ir: re
 }
 
 # the machine code of function `fid`
-fn func(r_image: region u8, r_out: region u8, r_globals: region i64, r_funcs: region i64, r_patches: region i64, r_ctl: region i64, r_fwd: region i64, r_regdecl: region i64, r_err: region u8, r_10: region i64, r_11: region i64, r_12: region i64, r_ir: region i64, r_vi: region i64, r_lab: region i64, r_fix: region i64, r_fi: region i64, fid: i64) -> i64 {
+fn func(r_image: region u8, r_out: region u8, r_globals: region i64, r_funcs: region i64, r_patches: region i64, r_ctl: region i64, r_fwd: region i64, r_regdecl: region i64, r_err: region u8, r_10: region i64, r_11: region i64, r_12: region i64, r_ir: region i64, r_vi: region i64, r_lab: region i64, r_fix: region i64, r_fi: region i64, r_bb: region i64, fid: i64) -> i64 {
   let f = base::ft(r_funcs, fid, 0)
   r_globals[defs::G_FSTART] = f
   r_globals[defs::G_PCA] = -1
@@ -715,6 +801,7 @@ fn func(r_image: region u8, r_out: region u8, r_globals: region i64, r_funcs: re
   r_globals[defs::G_BOUND] = base::depth_of(r_image, r_globals, fid)
   base::ft_set(r_funcs, fid, 2, base::pos(r_globals))
   reset_labels(r_globals, r_lab)
+  r_globals[ocom::G_NBB] = 0
   # an instruction left to the old generator, or a call into its code, may write any register
   var i = 0
   while i < r_globals[ocom::G_NIR] {
@@ -739,13 +826,13 @@ fn func(r_image: region u8, r_out: region u8, r_globals: region i64, r_funcs: re
       bin(r_out, r_globals, r_ir, r_vi, i)
     }
     if op == ocom::I_DIV {
-      divide(r_out, r_globals, r_ir, r_vi, r_12, i)
+      divide(r_out, r_globals, r_ir, r_vi, r_bb, i)
     }
     if op == ocom::I_RLOAD || op == ocom::I_RSTORE || op == ocom::I_RLEN {
-      memory(r_out, r_globals, r_ir, r_vi, r_regdecl, r_12, i)
+      memory(r_out, r_globals, r_ir, r_vi, r_regdecl, r_bb, i)
     }
     if op == ocom::I_CDLOAD {
-      cdata(r_image, r_out, r_globals, r_ir, r_vi, r_12, i)
+      cdata(r_image, r_out, r_globals, r_ir, r_vi, r_bb, i)
     }
     if op == ocom::I_CALL {
       call(r_out, r_globals, r_patches, r_ir, r_vi, r_fi, i)
@@ -757,9 +844,10 @@ fn func(r_image: region u8, r_out: region u8, r_globals: region i64, r_funcs: re
       reload(r_out, r_globals, r_vi, i, ALL_REGS, r_ir[i * 8 + 1])
     }
     if ocom::I_LABEL <= op {
-      control(r_out, r_globals, r_ir, r_vi, r_lab, r_fix, r_12, i)
+      control(r_out, r_globals, r_ir, r_vi, r_lab, r_fix, r_bb, i)
     }
     i = i + 1
   }
+  traps(r_out, r_globals, r_bb, r_12)
   return 0
 }

@@ -64,9 +64,197 @@ fn mirror(cc: i64) -> i64 effects(none) {
   return cc
 }
 
+# the value of I_BIN kind `kind` on two constants, as the machine computes it
+fn fold_bin(kind: i64, x: i64, y: i64) -> i64 effects(none) {
+  if kind == ocom::B_ADD {
+    return x + y
+  }
+  if kind == ocom::B_SUB {
+    return x - y
+  }
+  if kind == ocom::B_AND {
+    return x & y
+  }
+  if kind == ocom::B_OR {
+    return x | y
+  }
+  if kind == ocom::B_XOR {
+    return x ^ y
+  }
+  if kind == ocom::B_MUL {
+    return x * y
+  }
+  let n = y & 63
+  if kind == ocom::B_SHL {
+    return x << n
+  }
+  # `>>` is the logical shift
+  if kind == ocom::B_SAR && x < 0 {
+    return ((x ^ -1) >> n) ^ -1
+  }
+  return x >> n
+}
+
+fn fold_cmp(cc: i64, x: i64, y: i64) -> i64 effects(none) {
+  if cc == 0x9F {
+    return i64(y < x)
+  }
+  if cc == 0x9C {
+    return i64(x < y)
+  }
+  if cc == 0x94 {
+    return i64(x == y)
+  }
+  # unsigned: flip the sign bits and compare
+  let low = -9223372036854775807 - 1
+  return i64((x ^ low) < (y ^ low))
+}
+
+# turn instruction i into `d = c`
+fn set_const(r_ir: region i64, i: i64, c: i64) -> i64 {
+  r_ir[i * 8] = ocom::I_CONST
+  r_ir[i * 8 + 2] = -1
+  r_ir[i * 8 + 3] = -1
+  r_ir[i * 8 + 4] = c
+  r_ir[i * 8 + 5] = 0
+  return 0
+}
+
+fn known(r_vi: region i64, v: i64) -> i64 {
+  return i64(r_vi[v * 8 + ocom::V_FLAG] == 1)
+}
+
+fn value_of(r_vi: region i64, v: i64) -> i64 {
+  return r_vi[v * 8 + ocom::V_CONST]
+}
+
+# compute instruction i now when its operands are constants
+fn fold(r_ir: region i64, r_vi: region i64, i: i64) -> i64 {
+  let op = r_ir[i * 8]
+  let a = r_ir[i * 8 + 2]
+  let b = r_ir[i * 8 + 3]
+  let c = r_ir[i * 8 + 4]
+  let flags = r_ir[i * 8 + 5]
+  let narrow = i64((flags & ocom::F_U8) != 0)
+  if op == ocom::I_MOV {
+    if known(r_vi, a) == 1 {
+      set_const(r_ir, i, value_of(r_vi, a))
+    }
+  }
+  if op == ocom::I_NOT {
+    if known(r_vi, a) == 1 {
+      set_const(r_ir, i, value_of(r_vi, a) ^ 1)
+    }
+  }
+  if op == ocom::I_CAST {
+    if known(r_vi, a) == 1 {
+      var v = value_of(r_vi, a)
+      if c == ocom::C_ZEXT8 {
+        v = v & 255
+      }
+      if c == ocom::C_BOOL {
+        v = i64(v != 0)
+      }
+      set_const(r_ir, i, v)
+    }
+  }
+  if op == ocom::I_BIN || op == ocom::I_CMP {
+    if known(r_vi, a) == 1 {
+      if known(r_vi, b) == 1 {
+        var v = 0
+        if op == ocom::I_CMP {
+          v = fold_cmp(flags >> 8, value_of(r_vi, a), value_of(r_vi, b))
+        } else {
+          v = fold_bin(c, value_of(r_vi, a), value_of(r_vi, b))
+          if narrow == 1 {
+            v = v & 255
+          }
+        }
+        set_const(r_ir, i, v)
+      }
+    }
+  }
+  return 0
+}
+
+# the power of two c is, or -1
+fn log2(c: i64) -> i64 effects(none) {
+  var k = 0
+  while k < 62 {
+    if c == (1 << k) {
+      return k
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+# put constants into the operand fields
+fn immediates(r_ir: region i64, r_vi: region i64, i: i64) -> i64 {
+  let op = r_ir[i * 8]
+  let a = r_ir[i * 8 + 2]
+  let b = r_ir[i * 8 + 3]
+  let flags = r_ir[i * 8 + 5]
+  if op == ocom::I_RLOAD || op == ocom::I_RSTORE {
+    # nested: both sides of && are evaluated, and another op may have no a
+    if known(r_vi, a) == 1 {
+      let at = value_of(r_vi, a)
+      if 0 <= at && at < 0x1000000 {
+        r_ir[i * 8 + 2] = at
+        r_ir[i * 8 + 5] = flags | ocom::F_AIMM
+      }
+    }
+  }
+  if op != ocom::I_BIN && op != ocom::I_CMP && op != ocom::I_RSTORE {
+    return 0
+  }
+  var left = r_ir[i * 8 + 2]
+  var right = b
+  var cf = r_ir[i * 8 + 5]
+  let kind = r_ir[i * 8 + 4]
+  if op != ocom::I_RSTORE {
+    if known(r_vi, right) == 0 && known(r_vi, left) == 1 {
+      if op == ocom::I_BIN && (kind == ocom::B_ADD || kind == ocom::B_AND || kind == ocom::B_OR || kind == ocom::B_XOR || kind == ocom::B_MUL) {
+        left = b
+        right = a
+      }
+      if op == ocom::I_CMP {
+        left = b
+        right = a
+        cf = (cf & 255) | (mirror(cf >> 8) << 8)
+      }
+    }
+  }
+  if known(r_vi, right) == 0 {
+    return 0
+  }
+  var v = value_of(r_vi, right)
+  # and with 32 ones is a 32 bit move
+  var fits = small(r_vi, right)
+  if op == ocom::I_BIN && kind == ocom::B_AND && v == 0xFFFFFFFF {
+    fits = 1
+  }
+  if fits == 0 {
+    return 0
+  }
+  if op == ocom::I_BIN && kind == ocom::B_MUL {
+    let k = log2(v)
+    if -1 < k {
+      r_ir[i * 8 + 4] = ocom::B_SHL
+      v = k
+    }
+  }
+  r_ir[i * 8 + 2] = left
+  r_ir[i * 8 + 3] = v
+  r_ir[i * 8 + 5] = cf | ocom::F_IMM
+  return 0
+}
+
+# constants in program order, so a value computed from constants is one for the instructions after it
 fn constants(r_globals: region i64, r_ir: region i64, r_vi: region i64) -> i64 {
   var i = 0
   while i < r_globals[ocom::G_NIR] {
+    fold(r_ir, r_vi, i)
     if r_ir[i * 8] == ocom::I_CONST {
       let d = r_ir[i * 8 + 1]
       if r_vi[d * 8 + ocom::V_DEFS] == 1 {
@@ -78,38 +266,8 @@ fn constants(r_globals: region i64, r_ir: region i64, r_vi: region i64) -> i64 {
   }
   i = 0
   while i < r_globals[ocom::G_NIR] {
-    let op = r_ir[i * 8]
-    let a = r_ir[i * 8 + 2]
-    let b = r_ir[i * 8 + 3]
-    let flags = r_ir[i * 8 + 5]
-    if (flags & ocom::F_IMM) == 0 && (op == ocom::I_BIN || op == ocom::I_CMP || op == ocom::I_RSTORE) {
-      var left = a
-      var right = b
-      var cf = flags
-      if small(r_vi, right) == 0 && small(r_vi, left) == 1 {
-        let kind = r_ir[i * 8 + 4]
-        if op == ocom::I_BIN && (kind == ocom::B_ADD || kind == ocom::B_AND || kind == ocom::B_OR || kind == ocom::B_XOR || kind == ocom::B_MUL) {
-          left = b
-          right = a
-        }
-        if op == ocom::I_CMP {
-          left = b
-          right = a
-          cf = (flags & 255) | (mirror(flags >> 8) << 8)
-        }
-      }
-      if small(r_vi, right) == 1 {
-        r_ir[i * 8 + 2] = left
-        r_ir[i * 8 + 3] = r_vi[right * 8 + ocom::V_CONST]
-        r_ir[i * 8 + 5] = cf | ocom::F_IMM
-      }
-    }
-    if op == ocom::I_MOV {
-      if r_vi[a * 8 + ocom::V_FLAG] == 1 {
-        r_ir[i * 8] = ocom::I_CONST
-        r_ir[i * 8 + 2] = -1
-        r_ir[i * 8 + 4] = r_vi[a * 8 + ocom::V_CONST]
-      }
+    if (r_ir[i * 8 + 5] & ocom::F_IMM) == 0 {
+      immediates(r_ir, r_vi, i)
     }
     i = i + 1
   }
