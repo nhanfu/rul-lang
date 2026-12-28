@@ -149,7 +149,7 @@ pub const StructField = struct { name: []const u8, pos: Pos, ty: []const u8, ty_
 
 pub const Effect = struct { kw: []const u8, slots: []const u8, pre: []const u8, post: []const u8 };
 
-pub const FnKind = enum { plain, entry, worker, kernel, pipeline };
+pub const FnKind = enum { plain, entry, worker, kernel, pipeline, coro };
 
 pub const Attr = struct { name: []const u8, args: []const []const u8, pos: Pos };
 

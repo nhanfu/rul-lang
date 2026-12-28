@@ -516,6 +516,10 @@ pub const Parser = struct {
             kind = .pipeline;
             self.p += 1;
             if (!self.isKw("fn")) return self.failHere("expected `fn` after `pipeline`");
+        } else if (self.isKw("coro")) {
+            kind = .coro;
+            self.p += 1;
+            if (!self.isKw("fn")) return self.failHere("expected `fn` after `coro`");
         } else if (self.isKw("entry")) {
             kind = .entry;
             self.p += 1;
@@ -528,6 +532,7 @@ pub const Parser = struct {
             defer self.cur_pure = false;
             var f = try self.parseFn(p, kind, exported, imported);
             f.pure = pure;
+            if (kind == .coro and f.ret != .i64) return self.failD(f.name_pos, "a coro fn must return i64:", f.name);
             if (pure and f.nr) return self.failTok(self.toks[name_tok], "only an ordinary function can be noreturn:");
             if (pure and f.sr) return self.failTok(self.toks[name_tok], "only an ordinary function can have the result SysResult:");
             return .{ .pos = p, .data = .{ .fn_ = f } };

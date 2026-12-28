@@ -9,7 +9,7 @@ pub const Error = error{ Syntax, OutOfMemory };
 
 pub const Options = struct { check: bool = true, target_any: bool = false, proved: bool = false };
 
-pub const T = enum { i64, u8, f64, bool, void, col, mask, i8, i16, i32, u16, u32, u64, f32, io, future, cfuture, group, t };
+pub const T = enum { i64, u8, f64, bool, void, col, mask, i8, i16, i32, u16, u32, u64, f32, io, future, cfuture, group, t, coro };
 
 fn fromAst(t: ast.Ty) T {
     return switch (t) {
@@ -19,7 +19,7 @@ fn fromAst(t: ast.Ty) T {
 
 fn toAst(t: T) ?ast.Ty {
     return switch (t) {
-        .col, .mask => null,
+        .col, .mask, .coro => null,
         inline else => |x| @field(ast.Ty, @tagName(x)),
     };
 }
@@ -124,6 +124,9 @@ pub const Region = struct {
     pos: Pos,
     exported: bool = false,
     imported: bool = false,
+    /// the record of a coro fn (its fn index): state, result, epoll fd, fd, then its parameters and top-level lets
+    coro_of: ?usize = null,
+    coro_gen: bool = false,
 };
 
 fn simpleText(e: *const ast.Expr) []const u8 {
@@ -216,9 +219,13 @@ const Binding = struct {
     fut: ?FutVar = null,
     /// a parameter that is a region of a generic struct: its struct and its type argument
     pool: ?[2]i64 = null,
+    /// a top-level local of a coro fn: the segment whose guard loaded its value
+    co_seg: ?u32 = null,
+    /// an Io: 1 blocking, 7 threaded, 12 evented
+    io_kind: u8 = 0,
 };
 
-const FutVar = struct { depth: u32, done: bool = false, pos: Pos, worker: ?usize = null, tasks: std.ArrayList(Op) = .empty };
+const FutVar = struct { depth: u32, done: bool = false, pos: Pos, worker: ?usize = null, tasks: std.ArrayList(Op) = .empty, coro: ?usize = null };
 
 const FrameKind = enum { block, loop, iff };
 const Frame = struct { kind: FrameKind, id: u32 };
@@ -288,6 +295,21 @@ pub const Lower = struct {
     pools: std.ArrayList(Pool) = .empty,
     /// the region that holds every region of a generic struct (an index into regions)
     gs_region: ?usize = null,
+    /// coroutines (rux-io-v2): the regions of the close result, the resume result, the read buffer and the epoll output
+    co_res: usize = 0,
+    co_rr: usize = 0,
+    co_u8: usize = 0,
+    co_out: usize = 0,
+    co_any: bool = false,
+    /// the coro fn being lowered: its record region, the segment, the state index operand, its locals in record order
+    co_rec: ?usize = null,
+    co_seg: u32 = 0,
+    co_zi: []const u8 = "",
+    co_vars: std.ArrayList([]const u8) = .empty,
+    co_ret: bool = false,
+    /// a coroutine handle passed to io_async goes as its site value; the coro fn of the last io_coroutine
+    co_move: bool = false,
+    co_fn: ?usize = null,
     traits: std.ArrayList(Trait) = .empty,
     dsw: std.ArrayList(i64) = .empty,
     dso: std.AutoHashMapUnmanaged(i64, usize) = .empty,
@@ -903,6 +925,10 @@ pub const Lower = struct {
         };
         if (parse.srMember(s) != null) return self.failD(e.pos, "`SysResult.Ok(..)` and `SysResult.Err(..)` are only returned, by a function with the result SysResult:", s);
         if (self.lookup(s)) |b| if (b.fut) |fv| {
+            if (b.op.ty == .coro and self.co_move) {
+                if (fv.done) try self.softD(e.pos, "a future was already awaited or cancelled:", s);
+                return .{ .text = b.op.text, .ty = .i64 };
+            }
             if (!self.fut_ok) try self.softD(e.pos, "a future can only be awaited, cancelled or checked:", s);
             if (fv.done) try self.softD(e.pos, "a future was already awaited or cancelled:", s);
             return b.op;
@@ -914,7 +940,10 @@ pub const Lower = struct {
         if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.lookup(s[0..d])) |b| if (b.rec_rg != null) return self.recLoad(b, s, e.pos, dest);
         if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.poolRef(s[0..d])) |pr| return self.gsRead(pr, s, e.pos, null, null, e.pos, dest);
         if (self.poolRef(s) != null) return self.failD(e.pos, "a region of a generic struct is only passed to a function, not bound to a name:", s);
-        if (self.lookup(s)) |b| return b.op;
+        if (self.lookup(s)) |b| {
+            if (self.co_rec != null) if (b.co_seg) |sg| if (sg != self.co_seg) try self.softD(e.pos, "a local of a type other than i64 is used after a suspend point:", s);
+            return b.op;
+        }
         if (self.f_rp != null and self.regionIndex(s) != null) return self.failD(e.pos, "this expression has no value", s);
         if (self.consts.get(s)) |v| return .{ .text = s, .ty = .i64, .lit = v };
         if (self.const_names.contains(s)) return .{ .text = s, .ty = .i64 };
@@ -1332,7 +1361,7 @@ pub const Lower = struct {
     }
 
     fn workerOk(r: Region) bool {
-        return r.io == .plain and std.mem.eql(u8, r.lo_text, "0");
+        return r.io == .plain and (std.mem.eql(u8, r.lo_text, "0") or r.coro_gen);
     }
 
     fn checkOwned(self: *Lower, pos: Pos, name: []const u8) Error!void {
@@ -2086,6 +2115,10 @@ pub const Lower = struct {
 
     fn userCall(self: *Lower, e: *const ast.Expr, fi: *const FnInfo, args: []*ast.Expr, dest: Dest) Error!Op {
         if (fi.decl.tparam != null) return self.genCall(e, fi, args, dest);
+        if (fi.decl.kind == .coro) {
+            try self.softD(e.pos, "a coro fn is started only by io_coroutine:", fi.name);
+            return self.lit("0", 0);
+        }
         if (fi.decl.nr and self.stmt_call != e) try self.softD(e.pos, "a noreturn function has no value:", written(e));
         const dps = fi.decl.params;
         if (args.len != dps.len) try self.softD(e.pos, "wrong number of arguments for", fi.name);
@@ -2195,6 +2228,7 @@ pub const Lower = struct {
                 try txt.appendSlice(self.alloc, piece);
             }
             const op = s.op;
+            if (eq(u8, name, "sys_close") and self.co_any) return try self.coroClose(txt.items);
             if (eq(u8, name, "sys_exit")) return try self.node(dest, .void, "{s}{s}", .{ op, txt.items });
             return try self.node(dest, .i64, "{s}{s}", .{ op, txt.items });
         }
@@ -2508,12 +2542,12 @@ pub const Lower = struct {
         const x = try self.expr(ie, .{ .label = name });
         if (x.ty == .void) return self.fail(ie.pos, "this expression has no value");
         try self.declCheck(want, x.ty, name, npos);
-        if (x.ty == .future or x.ty == .cfuture or x.ty == .group) {
-            try self.bind(.{ .name = name, .kind = .label, .op = .{ .text = x.text, .ty = x.ty, .lit = null }, .is_let = true, .fut = .{ .depth = self.depth, .pos = npos, .worker = self.io_fn } });
+        if (x.ty == .future or x.ty == .cfuture or x.ty == .group or x.ty == .coro) {
+            try self.bind(.{ .name = name, .kind = .label, .op = .{ .text = x.text, .ty = x.ty, .lit = null }, .is_let = true, .fut = .{ .depth = self.depth, .pos = npos, .worker = self.io_fn, .coro = if (x.ty == .coro) self.co_fn else null } });
             return;
         }
         if (x.fresh) {
-            try self.bind(.{ .name = name, .kind = .label, .op = .{ .text = x.text, .ty = x.ty, .lit = null, .lane = x.lane }, .is_let = true });
+            try self.bind(.{ .name = name, .kind = .label, .op = .{ .text = x.text, .ty = x.ty, .lit = null, .lane = x.lane }, .is_let = true, .io_kind = if (x.ty == .io) self.io_kind else 0 });
             return;
         }
         if (x.local) {
@@ -2843,6 +2877,7 @@ pub const Lower = struct {
     }
 
     fn retStmt(self: *Lower, s: *const ast.Stmt, r: ?*const ast.Expr, is_last: bool) Error!void {
+        if (self.co_rec != null) return self.coroRet(s, r);
         const f = self.f.?;
         if (self.leased.items.len > 0) try self.softD(s.pos, "cannot leave a lease block with", "return");
         const rt = fromAst(f.ret);
@@ -2900,6 +2935,7 @@ pub const Lower = struct {
         self.f_has_loop_nobound = false;
         try self.comment(d.pos);
         self.len_cache = .empty;
+        if (d.kind == .coro) return self.lowerCoroFn(fi);
         if (d.kind == .pipeline) {
             self.pipeline = true;
             try self.pushScope();
@@ -3180,7 +3216,7 @@ pub const Lower = struct {
     }
 
     /// one task under the tag: the blocking arm calls f (io_async) or gives 0 (io_concurrent), the threaded arm spawns it
-    fn ioTask(self: *Lower, e: *const ast.Expr, name: []const u8, io: Op, fi: *const FnInfo, rest: []*ast.Expr, async_: bool, dest: Dest) Error!Op {
+    fn ioTask(self: *Lower, e: *const ast.Expr, name: []const u8, io: Op, fi: *const FnInfo, rest: []*ast.Expr, async_: bool, dest: Dest, coro: bool) Error!Op {
         try self.needTask(e, name, true);
         const c = try self.ioCond(io);
         try self.ioIfHead(c);
@@ -3195,10 +3231,14 @@ pub const Lower = struct {
             try self.calls.append(self.alloc, .{ self.f.?.idx, fi.idx });
             const rt = fromAst(fi.ret);
             const lane = std.mem.trimEnd(u8, laneOpt(rt), " ");
-            a = try self.node(.none, rt, "Call {s}{s}fg=15 {s}({s})", .{ lane, if (lane.len > 0) " " else "", fi.full, txt.items });
+            a = try self.node(.none, rt, "Call {s}{s}{s}{s}({s})", .{ lane, if (lane.len > 0) " " else "", if (coro) "" else "fg=15 ", fi.full, txt.items });
         } else a = try self.node(.none, .i64, "ConstI64 0", .{});
         try self.emitLine("Else {s}", .{a.text});
-        // the threaded arm: TaskSpawn of f with its argument
+        // the threaded arm: TaskSpawn of f with its argument (a coroutine handle stays on its thread: no spawn)
+        if (coro) {
+            const z = try self.node(.none, .i64, "ConstI64 0", .{});
+            return self.node(dest, .i64, "End {s}", .{z.text});
+        }
         var b1: []const u8 = "none";
         if (rest.len != fi.params.len) try self.softD(e.pos, "wrong number of arguments for", name);
         if (rest.len == 1) {
@@ -3251,6 +3291,371 @@ pub const Lower = struct {
         return b;
     }
 
+    // ---------------------------------------------------------------- coroutines (rux-io-v2)
+
+    const CO_P0: i64 = 4;
+    const CO_DONE: i64 = 4095;
+
+    /// the regions of the coroutines, at the highest free slots: the close result, the resume result, an 8-byte read
+    /// buffer, the epoll output, then one record per coro fn; a coro fn then takes no parameters (they are in its record)
+    fn coroSetup(self: *Lower) Error!void {
+        var first: ?usize = null;
+        for (self.fns.items, 0..) |fi, i| if (fi.decl.kind == .coro) {
+            first = i;
+            break;
+        };
+        const f0 = first orelse return;
+        const at = self.fns.items[f0].decl;
+        self.co_any = true;
+        self.co_res = try self.coroRegion(.i64, 1, at);
+        self.co_rr = try self.coroRegion(.i64, 1, at);
+        self.co_u8 = try self.coroRegion(.u8, 8, at);
+        self.co_out = try self.coroRegion(.i64, 16, at);
+        for (self.fns.items, 0..) |*fi, i| if (fi.decl.kind == .coro) {
+            var nl: i64 = 0;
+            for (fi.decl.body) |st| if (st.data == .let) {
+                nl += 1;
+            };
+            const g = try self.coroRegion(.i64, CO_P0 + @as(i64, @intCast(fi.decl.params.len)) + nl, fi.decl);
+            self.regions.items[g].coro_of = i;
+            fi.params = &.{};
+        };
+    }
+
+    fn coroRegion(self: *Lower, ty: ast.Ty, n: i64, d: *const ast.Fn) Error!usize {
+        var sl: i64 = 63;
+        while (sl >= 0) : (sl -= 1) {
+            var used = false;
+            for (self.regions.items) |o| if (o.slot == sl) {
+                used = true;
+            };
+            if (!used) break;
+        }
+        if (sl < 0) return self.failD(d.name_pos, "no region slot is free for the coroutines:", d.name);
+        const t = try self.fmt("{d}", .{n});
+        try self.regions.append(self.alloc, .{ .name = "", .ty = ty, .slot = sl, .lo = n, .hi = n, .lo_text = t, .hi_text = t, .io = .plain, .pos = d.name_pos, .coro_gen = true });
+        return self.regions.items.len - 1;
+    }
+
+    fn coroRec(self: *Lower, f: usize) usize {
+        for (self.regions.items, 0..) |r, i| if (r.coro_of != null and r.coro_of.? == f) return i;
+        return 0;
+    }
+
+    fn coSlot(self: *Lower, r: usize) i64 {
+        return self.regions.items[r].slot;
+    }
+
+    fn coLoad(self: *Lower, r: usize, ix: Op) Error!Op {
+        return self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ self.coSlot(r), ix.text });
+    }
+
+    fn coConst(self: *Lower, v: i64) Error!Op {
+        return self.node(.none, .i64, "ConstI64 {d}", .{v});
+    }
+
+    /// word w of record r: `ConstI64 w; RegionLoad`
+    fn coWord(self: *Lower, r: usize, w: i64) Error!Op {
+        return self.coLoad(r, try self.coConst(w));
+    }
+
+    /// word w of record r := v
+    fn coStore(self: *Lower, r: usize, w: i64, v: Op) Error!void {
+        const ix = try self.coConst(w);
+        try self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ self.coSlot(r), ix.text, v.text });
+    }
+
+    /// word w of record r := the constant v (the index first)
+    fn coStoreK(self: *Lower, r: usize, w: i64, v: i64) Error!void {
+        const ix = try self.coConst(w);
+        const c = try self.coConst(v);
+        try self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ self.coSlot(r), ix.text, c.text });
+    }
+
+    fn coroIoOk(self: *Lower, a: *const ast.Expr, at: Pos, name: []const u8) Error!void {
+        var ok = false;
+        if (a.data == .name) if (self.lookup(a.data.name)) |b| if (b.is_let and b.op.ty == .io and b.io_kind == 12) {
+            ok = true;
+        };
+        if (!ok) try self.softD(at, "io_coroutine runs only on Io.evented:", name);
+    }
+
+    fn coroArg(self: *Lower, rest: []*ast.Expr) bool {
+        for (rest) |x| if (x.data == .name) if (self.lookup(x.data.name)) |b| if (b.op.ty == .coro) return true;
+        return false;
+    }
+
+    /// one step of coro fn f: `Call f()` gives 0 (done), 1 (suspended) or 5 (already done)
+    fn coroCall(self: *Lower, f: usize) Error!Op {
+        try self.calls.append(self.alloc, .{ self.f.?.idx, f });
+        return self.node(.none, .i64, "Call {s}()", .{self.fns.items[f].full});
+    }
+
+    fn coroEpoll(self: *Lower, ep: Op, tmo: i64) Error!Op {
+        self.cap_need |= Cap.NET;
+        const mx = try self.coConst(1);
+        const tm = try self.coConst(tmo);
+        const z = try self.coConst(0);
+        _ = try self.nodePrefixed(.none, "CallArg i64x1 a={s} b={s}", .{ mx.text, tm.text });
+        return self.nodePrefixed(.none, "SysEpollWait i64x1 a={s} b={d} c={s}", .{ ep.text, self.coSlot(self.co_out), z.text });
+    }
+
+    /// io_coroutine(io, f, args..): the arguments go to the record of f, its state to 0, then f runs to its first suspend
+    fn coroStart(self: *Lower, e: *const ast.Expr, name: []const u8, args: []*ast.Expr) Error!Op {
+        if (args.len < 2) {
+            try self.softD(e.pos, "io_coroutine takes an io, a coro fn and its arguments:", name);
+            return self.ioBad();
+        }
+        try self.coroIoOk(args[0], e.pos, name);
+        var fx: ?usize = null;
+        if (args[1].data == .name) fx = self.fn_index.get(args[1].data.name);
+        const ok = if (fx) |i| self.fns.items[i].decl.kind == .coro and args.len == 2 + self.fns.items[i].decl.params.len else false;
+        if (!ok) {
+            try self.softD(e.pos, "io_coroutine takes an io, a coro fn and its arguments:", name);
+            return self.ioBad();
+        }
+        const f = fx.?;
+        for (self.f_scopes.items) |sc| for (sc.items) |b| if (b.fut) |fv| if (fv.coro != null and fv.coro.? == f and !fv.done)
+            try self.softD(e.pos, "a coroutine is started while another one of the same coro fn is not awaited:", name);
+        const rg = self.coroRec(f);
+        for (args[2..], 0..) |x, j| {
+            const v = try self.expr(x, .none);
+            if (v.ty != .i64) try self.softD(e.pos, "a coro fn takes i64 parameters only:", name);
+            try self.coStore(rg, CO_P0 + @as(i64, @intCast(j)), v);
+        }
+        try self.coStoreK(rg, 0, 0);
+        _ = try self.coroCall(f);
+        self.co_fn = f;
+        return self.node(.none, .coro, "ConstI64 {d}", .{self.fns.items[f].id + 1});
+    }
+
+    /// a loop that steps coro fn f until it is done, waiting on its epoll descriptor while it is suspended
+    fn coroLoop(self: *Lower, e: *const ast.Expr, f: usize) Error!void {
+        const rg = self.coroRec(f);
+        self.cap_need |= Cap.NET;
+        try self.emitLine("Block", .{});
+        self.cap_need |= Cap.DIVERGE;
+        if ((self.cap_mask & Cap.DIVERGE) == 0 and self.opts.check and !self.cap_auto) return self.fail(e.pos, "a loop needs `@bound(N)` or `cap DIVERGE`");
+        try self.emitLine("Loop", .{});
+        const st = try self.coroCall(f);
+        const one = try self.coConst(1);
+        const p = try self.node(.none, .bool, "CmpEq {s} {s}", .{ st.text, one.text });
+        const m = try self.node(.none, .bool, "MaskNot a={s} b=0", .{p.text});
+        try self.emitLine("BrIf {s} 1", .{m.text});
+        const ep = try self.coWord(rg, 2);
+        _ = try self.coroEpoll(ep, -1);
+        try self.emitLine("Br 0", .{});
+        try self.emitLine("End", .{});
+        try self.emitLine("End", .{});
+    }
+
+    fn coroAwait(self: *Lower, e: *const ast.Expr, name: []const u8, args: []*ast.Expr, b: *Binding) Error!Op {
+        const f = b.fut.?.coro orelse return self.ioBad();
+        if (std.mem.eql(u8, name, "io_status")) {
+            try self.coroIoOk(args[0], e.pos, name);
+            return self.coroCall(f);
+        }
+        if (b.fut.?.depth != self.depth) try self.softD(args[1].pos, "a future must be awaited in the scope that created it:", args[1].data.name);
+        b.fut.?.done = true;
+        try self.coroIoOk(args[0], e.pos, name);
+        try self.coroLoop(e, f);
+        return self.coWord(self.coroRec(f), 1);
+    }
+
+    /// coro_resume(h) in a worker: the coroutine of site h runs to its end; its result goes through the resume cell
+    fn coroResume(self: *Lower, e: *const ast.Expr, name: []const u8, args: []*ast.Expr) Error!Op {
+        if (self.cur_kind != .worker) try self.softD(e.pos, "coro_resume is valid only in a worker fn:", name);
+        if (args.len != 1) {
+            try self.softD(e.pos, "coro_resume takes one handle, an i64 value:", name);
+            return self.ioBad();
+        }
+        const h = try self.expr(args[0], .none);
+        if (h.ty != .i64) try self.softD(e.pos, "coro_resume takes one handle, an i64 value:", name);
+        try self.coStore(self.co_rr, 0, try self.coConst(0));
+        for (self.fns.items, 0..) |fi, f| if (fi.decl.kind == .coro) {
+            const c = try self.coConst(@intCast(fi.id + 1));
+            const m = try self.node(.none, .bool, "CmpEq {s} {s}", .{ h.text, c.text });
+            try self.emitLine("If {s}", .{m.text});
+            try self.coroLoop(e, f);
+            const v = try self.coWord(self.coroRec(f), 1);
+            try self.coStore(self.co_rr, 0, v);
+            try self.emitLine("End", .{});
+        };
+        return self.coWord(self.co_rr, 0);
+    }
+
+    /// sys_close(fd) with coroutines: a coroutine suspended on fd keeps it open (the result is then -16)
+    fn coroClose(self: *Lower, txt: []const u8) Error!Op {
+        const fd = std.mem.trim(u8, txt, " ");
+        try self.coStore(self.co_res, 0, try self.coConst(0));
+        for (self.fns.items, 0..) |fi, f| if (fi.decl.kind == .coro) {
+            const rg = self.coroRec(f);
+            const st = try self.coWord(rg, 0);
+            const z = try self.coConst(0);
+            const m1 = try self.node(.none, .bool, "CmpLt {s} {s}", .{ z.text, st.text });
+            try self.emitLine("If {s}", .{m1.text});
+            const c = try self.coConst(CO_DONE);
+            const m2 = try self.node(.none, .bool, "CmpLt {s} {s}", .{ st.text, c.text });
+            try self.emitLine("If {s}", .{m2.text});
+            const cf = try self.coWord(rg, 3);
+            const m3 = try self.node(.none, .bool, "CmpEq {s} {s}", .{ cf.text, fd });
+            try self.emitLine("If {s}", .{m3.text});
+            try self.coStore(self.co_res, 0, try self.coConst(-16));
+            try self.emitLine("End", .{});
+            try self.emitLine("End", .{});
+            try self.emitLine("End", .{});
+        };
+        const r = try self.coWord(self.co_res, 0);
+        const z = try self.coConst(0);
+        const m = try self.node(.none, .bool, "CmpEq {s} {s}", .{ r.text, z.text });
+        try self.emitLine("If {s}", .{m.text});
+        const cl = try self.node(.none, .i64, "SysClose {s}", .{fd});
+        try self.coStore(self.co_res, 0, cl);
+        try self.emitLine("End", .{});
+        return self.coWord(self.co_res, 0);
+    }
+
+    /// a coro fn: one guarded segment between suspend points; each segment reloads the i64 locals from the record
+    fn lowerCoroFn(self: *Lower, fi: *const FnInfo) Error!void {
+        const d = fi.decl;
+        self.co_rec = self.coroRec(fi.idx);
+        defer self.co_rec = null;
+        const rg = self.co_rec.?;
+        self.co_seg = 0;
+        self.co_ret = false;
+        self.co_vars = .empty;
+        try self.emitLine("Func {s}", .{fi.full});
+        try self.pushScope();
+        for (d.params) |*p| {
+            if (p.ty != .i64 or p.rec != null) try self.softD(p.pos, "a coro fn takes i64 parameters only:", p.name);
+            try self.bind(.{ .name = p.name, .kind = .label, .op = .{ .text = "0", .ty = .i64 }, .is_let = true, .co_seg = 0 });
+            try self.co_vars.append(self.alloc, p.name);
+        }
+        const zi = try self.coConst(0);
+        self.co_zi = zi.text;
+        const st = try self.coLoad(rg, zi);
+        const dn = try self.coConst(CO_DONE);
+        const c = try self.node(.none, .bool, "CmpEq {s} {s}", .{ st.text, dn.text });
+        try self.emitLine("If {s}", .{c.text});
+        const five = try self.coConst(5);
+        try self.emitLine("Return {s}", .{five.text});
+        try self.emitLine("End", .{});
+        try self.coroGuard(0);
+        for (d.body) |*s| {
+            if (coroSuspok(s)) {
+                try self.emitLine("End", .{});
+                try self.coroGuard(self.co_seg + 1);
+                try self.coroSuspend(s);
+            } else try self.stmt(s);
+            if (s.data == .let) try self.coroSave(s.data.let.name);
+        }
+        try self.emitLine("End", .{});
+        const z = try self.coConst(0);
+        try self.emitLine("End {s}", .{z.text});
+        if (!self.co_ret) return self.fail(d.pos, "a function with a result must end with `return`");
+        for (0..self.f_scopes.items.len) |i| try self.futCheck(i, false);
+        try self.emitLine("", .{});
+    }
+
+    fn coroSuspok(s: *const ast.Stmt) bool {
+        if (s.data != .let) return false;
+        const x = s.data.let.init;
+        return x.data == .call and std.mem.eql(u8, x.data.call.name, "io_await_fd");
+    }
+
+    /// `If state < seg + 1`: the segment runs unless the coroutine is already past it; its locals come from the record
+    fn coroGuard(self: *Lower, seg: u32) Error!void {
+        const rg = self.co_rec.?;
+        self.co_seg = seg;
+        const c = try self.coConst(@intCast(seg + 1));
+        const st = try self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ self.coSlot(rg), self.co_zi });
+        const m = try self.node(.none, .bool, "CmpLt {s} {s}", .{ st.text, c.text });
+        try self.emitLine("If {s}", .{m.text});
+        for (self.co_vars.items, 0..) |nm, k| {
+            const b = self.lookup(nm) orelse continue;
+            if (b.op.ty != .i64) continue;
+            const v = try self.coWord(rg, CO_P0 + @as(i64, @intCast(k)));
+            b.op = v;
+            b.kind = .label;
+            b.co_seg = seg;
+        }
+    }
+
+    /// `let v = io_await_fd(ep, fd)`: wait without blocking; when nothing is ready, save the state and return 1
+    fn coroSuspend(self: *Lower, s: *const ast.Stmt) Error!void {
+        const rg = self.co_rec.?;
+        const l = s.data.let;
+        const args = l.init.data.call.args;
+        try self.comment(s.pos);
+        self.cap_need |= Cap.NET;
+        if (args.len != 2) {
+            try self.softD(l.init.pos, "io_await_fd takes an epoll descriptor and a descriptor:", "io_await_fd");
+            return;
+        }
+        const ep = try self.expr(args[0], .none);
+        const fd = try self.expr(args[1], .none);
+        const n = try self.coroEpoll(ep, 0);
+        const z = try self.coConst(0);
+        const p = try self.node(.none, .bool, "CmpEq {s} {s}", .{ n.text, z.text });
+        try self.emitLine("If {s}", .{p.text});
+        try self.coStoreK(rg, 0, @intCast(self.co_seg));
+        try self.coStore(rg, 2, ep);
+        try self.coStore(rg, 3, fd);
+        const one = try self.coConst(1);
+        try self.emitLine("Return {s}", .{one.text});
+        try self.emitLine("End", .{});
+        _ = try self.node(.none, .i64, "SysRead {s} {d} 0 8", .{ fd.text, self.coSlot(self.co_u8) });
+        var acc: Op = undefined;
+        for (0..8) |j| {
+            const ij = try self.coConst(@intCast(j));
+            const bt = try self.node(.none, .u8, "RegionLoad u8x1 {d} {s}", .{ self.coSlot(self.co_u8), ij.text });
+            const cv = try self.node(.none, .i64, "Cast i64x1 a={s} b=0", .{bt.text});
+            if (j == 0) {
+                acc = cv;
+                continue;
+            }
+            const sh = try self.coConst(@intCast(8 * j));
+            const h = try self.node(.none, .i64, "Shl {s} {s}", .{ cv.text, sh.text });
+            _ = try self.coConst(0);
+            acc = try self.node(.none, .i64, "BitOr {s} {s}", .{ acc.text, h.text });
+        }
+        try self.bind(.{ .name = l.name, .kind = .label, .op = acc, .is_let = true, .co_seg = self.co_seg });
+        try self.co_vars.append(self.alloc, l.name);
+    }
+
+    /// after a top-level let: an i64 local goes to its word of the record
+    fn coroSave(self: *Lower, name: []const u8) Error!void {
+        const b = self.lookup(name) orelse return;
+        var k: usize = 0;
+        var found = false;
+        for (self.co_vars.items, 0..) |nm, i| if (std.mem.eql(u8, nm, name)) {
+            k = i;
+            found = true;
+        };
+        if (!found) {
+            b.co_seg = self.co_seg;
+            k = self.co_vars.items.len;
+            try self.co_vars.append(self.alloc, name);
+        }
+        if (b.op.ty != .i64) return;
+        try self.coStore(self.co_rec.?, CO_P0 + @as(i64, @intCast(k)), b.op);
+    }
+
+    /// return in a coro fn: the result to word 1, the state to done, and `Return 0`
+    fn coroRet(self: *Lower, s: *const ast.Stmt, r: ?*const ast.Expr) Error!void {
+        defer self.f_unreach = true;
+        if (self.leased.items.len > 0) try self.softD(s.pos, "cannot leave a lease block with", "return");
+        const e = r orelse return self.softD(s.pos, "a coro fn returns an i64 value:", "return");
+        const v = try self.expr(e, .none);
+        if (v.ty != .i64) try self.softD(s.pos, "a coro fn returns an i64 value:", "return");
+        for (0..self.f_scopes.items.len) |i| try self.futCheck(i, true);
+        try self.coStore(self.co_rec.?, 1, v);
+        try self.coStoreK(self.co_rec.?, 0, CO_DONE);
+        const z = try self.coConst(0);
+        try self.emitLine("Return {s}", .{z.text});
+        self.co_ret = true;
+    }
+
     fn ioCall(self: *Lower, e: *const ast.Expr, name: []const u8, args: []*ast.Expr, dest: Dest) Error!?Op {
         const eq = std.mem.eql;
         if (eq(u8, name, "io_blocking") or eq(u8, name, "io_threaded") or eq(u8, name, "io_evented")) {
@@ -3284,7 +3689,14 @@ pub const Lower = struct {
                 try self.emitLine("_ = ChanTryRecv i64x1 a={d} b=0", .{hs});
             }
             self.io_fn = fi.idx;
-            var o = try self.ioTask(e, name, io, fi, args[2..], async_, dest);
+            const coro = self.coroArg(args[2..]);
+            if (coro) try self.coroIoOk(args[0], e.pos, name);
+            self.co_move = true;
+            var o = try self.ioTask(e, name, io, fi, args[2..], async_, dest, coro);
+            self.co_move = false;
+            for (args[2..]) |x| if (x.data == .name) if (self.lookup(x.data.name)) |b| if (b.op.ty == .coro) {
+                b.fut.?.done = true;
+            };
             o.ty = if (async_) .future else .cfuture;
             return o;
         }
@@ -3295,6 +3707,7 @@ pub const Lower = struct {
             }
             const io = try self.ioIo(e, name, args[0]);
             const b = try self.ioFuture(e, name, args[1]) orelse return self.ioBad();
+            if (b.op.ty == .coro and !eq(u8, name, "io_cancel")) return try self.coroAwait(e, name, args, b);
             const f = b.op;
             const isc = f.ty == .cfuture;
             if (eq(u8, name, "io_status")) {
@@ -3326,6 +3739,15 @@ pub const Lower = struct {
             const j = try self.node(.none, .i64, "TaskJoin i64x1 a={s} b=0", .{f.text});
             return try self.node(dest, .i64, "End {s}", .{j.text});
         }
+        if (eq(u8, name, "io_coroutine")) return try self.coroStart(e, name, args);
+        if (eq(u8, name, "io_await_fd")) {
+            if (self.cur_kind != .coro) try self.softD(e.pos, "io_await_fd is valid only in a coro fn:", name);
+            if (self.leased.items.len > 0) try self.softD(e.pos, "a lease is live across a suspend point:", name);
+            try self.softD(e.pos, "io_await_fd must be the value of a top-level let in a coro fn:", name);
+            if (args.len != 2) try self.softD(e.pos, "io_await_fd takes an epoll descriptor and a descriptor:", name);
+            return try self.node(.none, .i64, "ConstI64 0", .{});
+        }
+        if (eq(u8, name, "coro_resume")) return try self.coroResume(e, name, args);
         if (eq(u8, name, "io_select")) {
             if (args.len < 3 or args.len > 5) {
                 try self.softD(e.pos, "io_select takes an io and two to four scalar channels:", name);
@@ -3458,7 +3880,7 @@ pub const Lower = struct {
                 try self.softD(e.pos, "a group takes at most 8 tasks in v1:", name);
                 return self.ioBad();
             }
-            const t = try self.ioTask(e, name, io, fi, args[3..], true, .none);
+            const t = try self.ioTask(e, name, io, fi, args[3..], true, .none, false);
             try g.fut.?.tasks.append(self.alloc, t);
             return try self.node(dest, .i64, "ConstI64 0", .{});
         }
@@ -5648,6 +6070,7 @@ pub const Lower = struct {
         }
         try self.rpMarks();
         try self.recSetup();
+        try self.coroSetup();
         try self.rpScanAll();
         try self.cancelSetup();
         for (self.chans.items) |_| _ = self.newProofLabel();
@@ -5838,7 +6261,7 @@ pub const Lower = struct {
                 var sl: std.ArrayList(u8) = .empty;
                 var cnt: usize = 0;
                 for (self.regions.items) |r| {
-                    if (d.kind == .worker and !workerOk(r)) continue;
+                    if ((d.kind == .worker or d.kind == .coro) and !workerOk(r)) continue;
                     if (cnt > 0) try sl.append(self.alloc, ',');
                     try sl.print(self.alloc, "{d}", .{r.slot});
                     cnt += 1;
