@@ -76,7 +76,7 @@ sh rux/bootstrap.sh && sh rux/check_rux.sh && sh rux/check_rux_coverage.sh \
  && sh rux/tier0/check_tier0_f64.sh && sh rux/tools/check_tools.sh && sh rux/check_bench.sh && sh rux/check_rux_comments.sh
 ```
 
-`check_rux.sh --bless NAME` rewrites the `.rul` and `.rl` goldens of a test; the markers of a test are `.ast .rul .rl .hand .err .nocheck .verr .out .in .code .skip .gold .conv .module .link .args .runargs` (see the head of the script). Test programs are in `rux/tests/rux`. Modules (`use DIRECTORY.FILE`) are in `rux-modules.md`; `check_modules.sh` checks each library module alone.
+Test programs are in `rux/tests/rux`. Each one ends with a `# case` block that holds what the compiler must give for it (a refusal and its message, the Rul text, the hash of the `.rl` bytes, the output and exit code of the program, and so on; `rux-test.md`, section 6). `rul test rux/tests/rux` runs them (`check_rux.sh` does the same until step S7 of that plan), and `rul test --bless FILE` writes the expected texts of a case again from the compiler. A `test "NAME" { .. }` block in any `.rux` file is a test of its own that `rul test` runs (`rux-test.md`, sections 3 to 5). Modules (`use DIRECTORY.FILE`) are in `rux-modules.md`; `check_modules.sh` checks each library module alone.
 
 To list the messages again: `grep -E '^\s*K_S[0-9]+ = "' rux/rux.rux` (the data groups of the compiler).
 

@@ -28,10 +28,12 @@ off() {
   "$W/$1.bin" own_flow.rux "--lib=$R/stdlib" < own_flow.rux > /dev/null 2>&1 || { echo "missed $1: the compiler without the rule does not work"; return; }
   while read -r rule test; do
     [ "$rule" = "$1" ] || continue
-    "$S/build/rux" "$test.rux" "--lib=$LIB" "--lib=$R/stdlib" < "$test.rux" 2>&1 > /dev/null | cmp -s - "$test.err" || echo "missed $1: $test does not pass with the rule on"
+    # the expected message is the stderr section of the `# case` block of the test (doc/design/rux-test.md, section 6)
+    sh "$S/tests/case_part.sh" "$test.rux" stderr > "$W/$1.want"
+    "$S/build/rux" "$test.rux" "--lib=$LIB" "--lib=$R/stdlib" < "$test.rux" 2>&1 > /dev/null | cmp -s - "$W/$1.want" || echo "missed $1: $test does not pass with the rule on"
     timeout 20 "$W/$1.bin" "$test.rux" "--lib=$LIB" "--lib=$R/stdlib" < "$test.rux" > /dev/null 2> "$W/$1.out"
     code=$?
-    if cmp -s "$W/$1.out" "$test.err"; then echo "missed $1: $test still passes with the rule off"
+    if cmp -s "$W/$1.out" "$W/$1.want"; then echo "missed $1: $test still passes with the rule off"
     elif [ $code -gt 1 ]; then echo "missed $1: the compiler without the rule stops with $code on $test"
     else echo "caught $1 $test: exit $code $(head -n 1 "$W/$1.out")"; fi
   done < "$T/rules.txt"

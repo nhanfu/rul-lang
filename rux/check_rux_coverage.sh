@@ -1,6 +1,6 @@
 #!/bin/sh
 # rux/check_rux_coverage.sh: doc/design/rux-coverage.md must name every opcode of asm/opcodes.txt, and every row must name a test
-# that really contains the construct. A test is NAME (rux/tests/rux/NAME.rul) or corpus:PATH (a Rul program of the corpus, documented without a Rux form).
+# that really contains the construct. A test is NAME (the rul section of rux/tests/rux/NAME.rux, or NAME.hand.rul) or corpus:PATH (a Rul program of the corpus, documented without a Rux form).
 R=$(cd "$(dirname "$0")/.." && pwd)
 S=$R/rux
 DOC=$S/../doc/design/rux-coverage.md
@@ -16,10 +16,16 @@ awk -F'|' '/^## Directives/ { exit } /^\| [A-Za-z0-9]+ \| .* \| .* \|$/ && NF ==
 done | sed 's/^/ /' | tee "${TMPDIR:-$S/build}/cov_rows.$$" > /dev/null
 [ -s "${TMPDIR:-$S/build}/cov_rows.$$" ] && { cat "${TMPDIR:-$S/build}/cov_rows.$$"; bad=$((bad+1)); }
 rm -f "${TMPDIR:-$S/build}/cov_rows.$$"
+CW=$(mktemp -d)
+trap 'rm -rf "$CW"' EXIT
+# file_of(TEST): the Rul text of a test: the rul section of its `# case` block (doc/design/rux-test.md, section 6), or its
+# hand-written source NAME.hand.rul
 file_of() {
   case "$1" in
     corpus:*) echo "${1#corpus:}" ;;
-    *) echo "rux/tests/rux/$1.rul" ;;
+    *) if [ -f "rux/tests/rux/$1.hand.rul" ]; then echo "rux/tests/rux/$1.hand.rul"
+       elif sh rux/tests/case_part.sh "rux/tests/rux/$1.rux" rul > "$CW/$1.rul" 2> /dev/null; then echo "$CW/$1.rul"
+       else echo "rux/tests/rux/$1.rul"; fi ;;
   esac
 }
 nof=$(awk '/^## Documented without a Rux form/ { f = 1; next } /^## / { f = 0 } f && /^\| / && !/^\| Row/ && !/^\|---/ { split($0, a, "|"); gsub(/^ +| +$/, "", a[2]); print a[2] }' "$DOC")
