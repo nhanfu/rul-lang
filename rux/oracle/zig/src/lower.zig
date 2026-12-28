@@ -2776,7 +2776,7 @@ pub const Lower = struct {
     fn fixedIdx(self: *Lower, r: Region, idx: *const ast.Expr) Error!void {
         if (!r.fixed) return;
         const v = literalValue(idx) orelse return;
-        if (v < 0 or v >= r.hi) return self.fail(idx.pos, try self.fmt("index {d} is past the end of the array `{s}` (length {d})", .{ v, origName(r.name), r.hi }));
+        if (v < 0 or v >= r.hi) if (self.opts.check) return self.fail(idx.pos, try self.fmt("index {d} is past the end of the array `{s}` (length {d})", .{ v, origName(r.name), r.hi }));
     }
 
     fn fixedOp(self: *Lower, at: Pos, r: Region, name: []const u8) Error!void {
@@ -3501,7 +3501,10 @@ pub const Lower = struct {
         if (j.ty != .i64) return self.fail(ej.pos, "an index must be i64");
         const bytes = std.mem.eql(u8, f.ty, "u8") or std.mem.eql(u8, f.ty, "bool");
         if (j.lit) |jv| {
-            if (jv < 0 or jv >= @as(i64, @intCast(n))) return self.fail(ej.pos, try self.fmt("index {d} is past the end of the array `{s}` (length {d})", .{ jv, f.name, n }));
+            if (jv < 0 or jv >= @as(i64, @intCast(n))) {
+                if (self.opts.check) return self.fail(ej.pos, try self.fmt("index {d} is past the end of the array `{s}` (length {d})", .{ jv, f.name, n }));
+                try self.oobCheck(j.text, n);
+            }
             if (bytes) {
                 const ad = try self.node(.none, .i64, "Add {s} {d}", .{ a.text, jv >> 3 });
                 return .{ .slot = slot, .kind = .bytes, .ty = f.ty, .addr = ad, .shift = try self.fmt("{d}", .{(jv & 7) * 8}) };
@@ -4903,7 +4906,7 @@ pub const Lower = struct {
         const i = try self.expr(idx, .none);
         if (i.ty != .i64) return self.fail(idx.pos, "an index must be i64");
         if (i.lit) |v| {
-            if (v < 0 or v >= pl.n) return self.fail(idx.pos, try self.fmt("index {d} is past the end of the array `{s}` (length {d})", .{ v, origName(pl.name), pl.n }));
+            if (v < 0 or v >= pl.n) if (self.opts.check) return self.fail(idx.pos, try self.fmt("index {d} is past the end of the array `{s}` (length {d})", .{ v, origName(pl.name), pl.n }));
         } else if (!self.opts.proved) {
             const c = try self.node(.none, .bool, "CmpLtU {s} {d}", .{ i.text, pl.n });
             try self.ckTrap(c);
@@ -5091,10 +5094,10 @@ pub const Lower = struct {
     fn gsIdx(self: *Lower, idx: *const ast.Expr, len: i64, what: []const u8) Error!Op {
         const i = try self.expr(idx, .none);
         if (i.ty != .i64) return self.fail(idx.pos, "an index must be i64");
-        if (i.lit) |v| {
+        if (i.lit) |v| if (idx.data == .int) {
             if (v >= 0 and v < len) return i;
-            if (idx.data == .int) return self.fail(idx.pos, try self.fmt("index {d} is past the end of the array `{s}` (length {d})", .{ v, origName(what), len }));
-        }
+            if (self.opts.check) return self.fail(idx.pos, try self.fmt("index {d} is past the end of the array `{s}` (length {d})", .{ v, origName(what), len }));
+        };
         if (!self.opts.proved) {
             const c = try self.node(.none, .bool, "CmpLtU {s} {d}", .{ i.text, len });
             try self.ckTrap(c);
@@ -7405,6 +7408,15 @@ pub const Lower = struct {
         return self.elemAt(.{ .text = try self.fmt("{d}", .{base}), .ty = .i64, .lit = @intCast(base) }, pa.f, slot, ej);
     }
 
+    /// under --no-check rux keeps the bounds check of an index past the end, as for a computed index
+    fn oobCheck(self: *Lower, j: []const u8, n: anytype) Error!void {
+        const c = try self.node(.none, .bool, "CmpLtU {s} {d}", .{ j, n });
+        const nc = try self.node(.none, .bool, "MaskNot {s}", .{c.text});
+        try self.emitLine("If {s}", .{nc.text});
+        try self.emitLine("_ = FailExit", .{});
+        try self.emitLine("End", .{});
+    }
+
     /// the element j of the array field f whose first cell is at a
     fn elemAt(self: *Lower, a: Op, f: SField, slot: i64, ej: *const ast.Expr) Error!FieldAt {
         const n = f.arr.?;
@@ -7413,7 +7425,10 @@ pub const Lower = struct {
         if (j.ty != .i64) return self.fail(ej.pos, "an index must be i64");
         const bytes = std.mem.eql(u8, f.ty, "u8") or std.mem.eql(u8, f.ty, "bool");
         if (j.lit) |jv| {
-            if (jv < 0 or jv >= @as(i64, @intCast(n))) return self.fail(ej.pos, try self.fmt("index {d} is past the end of the array `{s}` (length {d})", .{ jv, f.name, n }));
+            if (jv < 0 or jv >= @as(i64, @intCast(n))) {
+                if (self.opts.check) return self.fail(ej.pos, try self.fmt("index {d} is past the end of the array `{s}` (length {d})", .{ jv, f.name, n }));
+                try self.oobCheck(j.text, n);
+            }
             if (bytes) {
                 const ad = try self.node(.none, .i64, "Add {s} {d}", .{ a.text, jv >> 3 });
                 return .{ .slot = slot, .kind = .bytes, .ty = f.ty, .addr = ad, .shift = try self.fmt("{d}", .{(jv & 7) * 8}) };
