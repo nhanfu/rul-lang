@@ -266,7 +266,7 @@ closed: adding a rule is a decision here.
   removed (mutation checked for loop head, call, and both branch boundaries).
 - D-M13. Fixed-array length used the token index (found by test `bad_len_token`, fixed in this step). `parse_array`
   keeps the token of the length `N`, not its value, and `ob_index` used that token index as the length. For
-  `region tab: [i64; 4]` the token index of `4` is 8, so `tab[k]` under `requires k < 8` was accepted: an out-of-range
+  `arena tab: [i64; 4]` the token index of `4` is 8, so `tab[k]` under `requires k < 8` was accepted: an out-of-range
   access proved. The existing test `bad_index_guard` passed only because its length 8 equalled that token index.
   Fix: `ob_len` reads the value of the token (`tkint`) and refuses (K_OB_E8) when the token is not an integer or
   the two bounds differ. How to apply: a value taken from a token is always read with `tkint`; the test names the

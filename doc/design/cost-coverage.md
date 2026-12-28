@@ -199,7 +199,7 @@ No function with a loop is chosen. The loops of the application (`text`, `write`
 |---|---|---|
 | 1 | The application builds as proved with the five clauses, and its bytes are those without them | done in a copy: yes |
 | 2 | The Rux kernel, `check.py` and the Lean checker accept the certificate | done for the first two on a one-file copy: `proved 126` |
-| 3 | `interpret.py` runs each function with random arguments that meet `requires`; no run takes more steps than the clause | does not work: it does not read `region x: [u8; N]`, has no contents for this region, and does not read `use` |
+| 3 | `interpret.py` runs each function with random arguments that meet `requires`; no run takes more steps than the clause | does not work: it does not read `arena x: [u8; N]`, has no contents for this region, and does not read `use` |
 | 4 | `bridge_cost.py` matches the five blocks with the source | four are `ok`; `put` is `not bridged: argument 2 of a call to add cannot be evaluated` |
 
 So two tool changes come first: the interpreter reads the regions of this file, and the bridge accepts an argument such as `hex(c / 16)` or `c & 15` when the clause of the callee does not use that

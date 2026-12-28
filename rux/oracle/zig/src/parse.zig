@@ -80,6 +80,12 @@ pub const Parser = struct {
         return self.fail(self.cur(), msg);
     }
 
+    /// a top-level declaration was expected here: `region` is no longer a keyword, so it gets a hint (N7 R5)
+    fn failDecl(self: *Parser) Error {
+        if (self.isKw("region")) return self.failFound("`region` is no longer a keyword: a region is declared with `arena` (`arena NAME: T slot S len N`), not");
+        return self.failFound("expected a declaration: module, cap, const, arena or fn; found");
+    }
+
     fn failFound(self: *Parser, msg: []const u8) Error {
         const t = self.cur();
         self.diag.* = .{ .line = t.line, .col = t.col, .msg = msg, .detail = self.text(t) };
@@ -275,12 +281,12 @@ pub const Parser = struct {
     fn parseItem(self: *Parser) Error!ast.Item {
         {
             const kw0 = self.curText();
-            const items = [_][]const u8{ "const", "region", "enum", "struct", "record", "chan", "arena", "data", "fntable", "trait", "linear", "type" };
+            const items = [_][]const u8{ "const", "arena", "enum", "struct", "record", "chan", "arena", "data", "fntable", "trait", "linear", "type" };
             for (items) |w| if (std.mem.eql(u8, kw0, w) and self.peekKind(1) == .ident) try self.langName(self.toks[self.p + 1]);
         }
         const t = self.cur();
         const p: Pos = .{ .line = t.line, .col = t.col };
-        if (t.kind != .ident) return self.fail(t, "expected a declaration: module, cap, const, region or fn");
+        if (t.kind != .ident) return self.fail(t, "expected a declaration: module, cap, const, arena or fn");
         const kw = self.text(t);
         if (std.mem.eql(u8, kw, "declare")) return self.fail(t, "`declare` is not Rux: a function is declared by its definition");
         if (std.mem.eql(u8, kw, "asm")) return self.fail(t, "`asm { }` blocks are not Rux: write the function in Rux");
@@ -332,7 +338,7 @@ pub const Parser = struct {
                 self.p += 1;
             }
             if (self.isKw("struct") and self.peekKind(1) == .ident) return self.parseStruct(p, own);
-            return self.failFound("expected a declaration: module, cap, const, region or fn; found");
+            return self.failDecl();
         }
         if (std.mem.eql(u8, kw, "record")) {
             self.p += 1;
@@ -404,10 +410,10 @@ pub const Parser = struct {
             exported = std.mem.eql(u8, kw, "export");
             imported = !exported;
             self.p += 1;
-            if (!(self.isKw("fn") or self.isKw("region") or self.arenaIsRegion() or self.isKw("chan"))) {
+            if (!(self.isKw("fn") or self.arenaIsRegion() or self.isKw("chan"))) {
                 if (imported) return self.fail(self.cur(), "expected `fn` after `import`");
                 self.p -= 1;
-                return self.failFound("expected a declaration: module, cap, const, region or fn; found");
+                return self.failDecl();
             }
         }
         if (self.isKw("part") and self.peekKind(1) == .ident and std.mem.indexOfScalar(u8, self.text(self.toks[self.p + 1]), '.') != null) {
@@ -444,7 +450,7 @@ pub const Parser = struct {
             }
             return .{ .pos = p, .data = .{ .use_ = .{ .path = path, .path_pos = pp, .alias = alias, .names = names.items } } };
         }
-        if (self.isKw("region") or self.arenaIsRegion()) {
+        if (self.arenaIsRegion()) {
             self.p += 1;
             const rnp = self.pos();
             const name = try self.expectName();
@@ -463,7 +469,7 @@ pub const Parser = struct {
             }
             if (self.cur().kind == .ident and self.peekKind(1) == .lt) {
                 if (try self.tryGen()) |g| {
-                    if (self.isKw("slot") or self.isKw("len") or self.isKw("min")) return self.failHere("a region of a generic struct takes no `slot` and no length: the compiler places it");
+                    if (self.isKw("slot") or self.isKw("len") or self.isKw("min")) return self.failHere("an arena of a generic struct takes no `slot` and no length: the compiler places it");
                     const z = try self.mk(rnp, .{ .int = "0" });
                     return .{ .pos = p, .data = .{ .region = .{ .name = name, .name_pos = rnp, .ty = .i64, .slot = null, .lo = z, .hi = z, .io = .plain, .exported = exported, .imported = imported, .gs = g.name, .gs_arg = g.arg, .gs_arg_pos = g.arg_pos } } };
                 }
@@ -508,11 +514,11 @@ pub const Parser = struct {
             if (!self.eatKw("kind")) return self.failHere("expected `kind`");
             var rty: ?ast.Ty = null;
             var rmax: ?*ast.Expr = null;
-            if (self.eatKw("region") or self.eatKw("arena")) {
+            if (self.eatKw("arena")) {
                 rty = try self.parseTy();
                 if (!self.eatKw("max")) return self.failHere("expected `max`");
                 rmax = try self.numOrConst();
-            } else if (!self.eatKw("i64")) return self.failHere("a channel carries i64 or `region T max N`");
+            } else if (!self.eatKw("i64")) return self.failHere("a channel carries i64 or `arena T max N`");
             return .{ .pos = p, .data = .{ .chan = .{ .name = name, .slot = slot, .cap = cap, .region_ty = rty, .region_max = rmax, .exported = exported, .imported = imported, .name_pos = cnp } } };
         }
         if (std.mem.eql(u8, kw, "arena")) {
@@ -612,8 +618,8 @@ pub const Parser = struct {
         }
         if (!imported and !exported and self.isKw("trait") and self.peekKind(1) == .ident) return self.parseTrait(p);
         if (!imported and !exported and self.isKw("impl") and self.peekKind(1) == .ident) return self.parseImpl(p);
-        if (imported or exported) return self.failFound("expected a declaration: module, cap, const, region or fn; found");
-        return self.failFound("expected a declaration: module, cap, const, region or fn; found");
+        if (imported or exported) return self.failDecl();
+        return self.failDecl();
     }
 
     fn parseTrait(self: *Parser, p: Pos) Error!ast.Item {
@@ -754,7 +760,7 @@ pub const Parser = struct {
     /// `slot S` of a region; a region of a module has none (the compiler gives it a free slot)
     fn regionSlot(self: *Parser) Error!?*ast.Expr {
         if (self.in_module) {
-            if (self.isKw("slot")) return self.failHere("a region of a module has no `slot`: the compiler gives it one that no other region has");
+            if (self.isKw("slot")) return self.failHere("an arena of a module has no `slot`: the compiler gives it one that no other arena has");
             return null;
         }
         if (!self.eatKw("slot")) return self.failHere("expected `slot`");
@@ -829,7 +835,7 @@ pub const Parser = struct {
         };
         if (nm) |n| for (ps) |pa| if (pa.rp and std.mem.eql(u8, pa.name, n)) {
             const bp = if (e.data == .index) e.data.index.base_pos else e.pos;
-            self.diag.* = .{ .line = bp.line, .col = bp.col, .msg = "a contract cannot name a region parameter:", .detail = n };
+            self.diag.* = .{ .line = bp.line, .col = bp.col, .msg = "a contract cannot name an arena parameter:", .detail = n };
             return error.Syntax;
         };
         switch (e.data) {
@@ -945,7 +951,7 @@ pub const Parser = struct {
                 if (!self.eat(.comma)) break;
                 continue;
             }
-            if (self.isKw("region") or self.isKw("arena")) {
+            if (self.isKw("arena")) {
                 self.p += 1;
                 const rty = try self.parseTy();
                 try params.append(self.alloc, .{ .name = pn, .ty = rty, .pos = pp, .rp = true });
@@ -1047,8 +1053,8 @@ pub const Parser = struct {
                 depth = true;
             };
             if (kind != .plain or exported or imported or self.cur_pure or nrec > 0 or effects != null or effects_none or depth or nr or ret_rec != null)
-                return self.failTok(self.toks[np_tok], "a function with region parameters is a plain fn, not entry, export, extern, a worker, a coroutine, pure, spec, generic, with a record parameter, effects, @depth or never:");
-            if (nrp > 24) return self.failTok(self.toks[np_tok], "too many region parameters in a function (24), or copies of functions with them in a program (4096):");
+                return self.failTok(self.toks[np_tok], "a function with arena parameters is a plain fn, not entry, export, extern, a worker, a coroutine, pure, spec, generic, with a record parameter, effects, @depth or never:");
+            if (nrp > 24) return self.failTok(self.toks[np_tok], "too many arena parameters in a function (24), or copies of functions with them in a program (4096):");
             for (reqs.items) |c| try self.rpCtr(c, params.items);
             for (ens.items) |c| try self.rpCtr(c, params.items);
         }
@@ -1183,7 +1189,7 @@ pub const Parser = struct {
             if (std.mem.eql(u8, kw, "lease")) {
                 self.p += 1;
                 const np = self.pos();
-                const nm = try self.expectNameFor("expected a region name in `lease`:");
+                const nm = try self.expectNameFor("expected an arena name in `lease`:");
                 const b = try self.parseBlock();
                 return .{ .pos = p, .data = .{ .lease = .{ .name = nm, .name_pos = np, .body = b.stmts } } };
             }

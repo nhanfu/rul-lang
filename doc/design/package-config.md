@@ -8,13 +8,13 @@ Format: TOML (decided by the user). Model: `package.json` of Node.js for names, 
 
 Today there are two mechanisms, and neither fits a package:
 - A module (`use`, `rux-modules.md`): may not hold `cap`, `extern`, `export`, `data` (D-N10). It takes the capabilities of the program.
-- A linked unit (`packages/http`, `tls`, `sqlite`, `ws_frame`; `rul link`, `import fn`): has its own `cap` and fixed `region` slots. It is linked by hand, outside the manifest, and nothing checks its capabilities against a grant.
+- A linked unit (`packages/http`, `tls`, `sqlite`, `ws_frame`; `rul link`, `import fn`): has its own `cap` and fixed `arena` slots. It is linked by hand, outside the manifest, and nothing checks its capabilities against a grant.
 
 Decision: **a package is a folder with its own manifest `package.toml`, built as one unit, with a declared interface.** Its interface is:
 - `export` functions and `const`/`struct`/`enum` types (the same kinds a module exports, D-N7);
 - its `cap` set, computed from its code and checked against the grant in the program's manifest;
 - its `extern` declarations, with the library names and symbols. The functions declared there are private to the package (phase 1);
-- its regions, always private, as in D-N7. `export region` and `data` are refused (phase 1).
+- its regions, always private, as in D-N7. `export arena` and `data` are refused (phase 1).
 
 Files: the main file of the package NAME is `PATH/NAME.rux` (phase 1). It may use modules with `use DIRECTORY.FILE`. It may not use another package (phase 1).
 
@@ -37,7 +37,7 @@ Phases:
 2. A package is built to an artifact (object plus metadata: caps, externs, symbols, hashes). The artifact is what the manifest names and what the launcher loads.
 3. A package with `isolation = "process"` runs as its own process, with the shim generated from its `extern` list. Rux packages without FFI start in process mode only when a need is shown.
 
-`packages/http`, `tls`, `sqlite` and `ws_frame` are NOT converted in phase 1 (decided by the user). They stay linked units. The reason: they use `data`, `export region` and `import`, which packages refuse; a later conversion needs the phase 2 and 3 design first (counts with grep at bbc0a2e3: 21 `export region` in http, 4 in tls, 10 in sqlite, 4 in ws_frame).
+`packages/http`, `tls`, `sqlite` and `ws_frame` are NOT converted in phase 1 (decided by the user). They stay linked units. The reason: they use `data`, `export arena` and `import`, which packages refuse; a later conversion needs the phase 2 and 3 design first (counts with grep at bbc0a2e3: 21 `export arena` in http, 4 in tls, 10 in sqlite, 4 in ws_frame).
 
 ### 0.1 What phase 1 built
 
@@ -62,7 +62,7 @@ exports = ["hello"]
 ```
 
 - `caps` and `exports` are required, `externs` and `ffi.allow` are empty when missing. `name` equals the name of the dependency. `path` is relative to the folder of `rux.toml`, without `..` and not absolute.
-- `NAME.rux` holds what a module holds, and `cap`, `export fn` and `extern`. The other kinds (`entry`, `data`, `import`, `export region`, ...) are refused. Regions are private and get their slot from the compiler (D-N8).
+- `NAME.rux` holds what a module holds, and `cap`, `export fn` and `extern`. The other kinds (`entry`, `data`, `import`, `export arena`, ...) are refused. Regions are private and get their slot from the compiler (D-N8).
 - `use NAME [as A] [{ ITEM }]` in the program. Only `export fn` functions, constants, types and traits can be reached. A package cannot use another package, and a module cannot use one. A package can use modules, found as in D-N2.
 - With a manifest every one-part `use` names a package, so `use fib_bound` (a proof certificate) is an error there.
 - Two files may declare the same function of the same library, with the same parameters; it is then one import.
@@ -95,7 +95,7 @@ What these checks do NOT guarantee:
 
 ### 0.2 Open
 
-- The user's question: are `packages/http`, `tls`, `sqlite` and `ws_frame` to become packages? They hold `data`, `export region` and `import`, which a package refuses today, so this needs a decision about those kinds too.
+- The user's question: are `packages/http`, `tls`, `sqlite` and `ws_frame` to become packages? They hold `data`, `export arena` and `import`, which a package refuses today, so this needs a decision about those kinds too.
 - Phase 2: the artifact with metadata and hashes, a lock file, the registry, precompiled binaries.
 - Phase 3: `isolation = "process"`, the launcher, the system call filter; only then `fs.*`, `net.allow` and `[runtime]` are enforced.
 - Packages that use packages: whose grant holds then (a package must not borrow a capability by calling another package).
@@ -231,7 +231,7 @@ Questions 1 to 6 were decided by the user on 2026-12-27, each as recommended (ma
 9. DECIDED by the user, answer (a): the name of the program manifest is `rux.toml`. Options: (a) `rux.toml`, which phase 1 reads; (b) `rul.toml`, which `rul new` already writes for Rul projects with a `[project]` table and other keys.
    Recommendation: (a), so that one name does not stand for two formats. Confirm it with the report of phase 1.
 
-Decided by the user since the first draft: the existing packages are not converted for now (section 0). Recommended by the assistant and accepted by the user with it: keep them as linked units. They use `data`, `export region` and `import`, which packages refuse; converting them needs the phase 2 and 3 design first.
+Decided by the user since the first draft: the existing packages are not converted for now (section 0). Recommended by the assistant and accepted by the user with it: keep them as linked units. They use `data`, `export arena` and `import`, which packages refuse; converting them needs the phase 2 and 3 design first.
 
 ## 6. Open points of the earlier review
 

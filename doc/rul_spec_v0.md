@@ -268,7 +268,7 @@ When non-empty, Section 5b encodes module exports and imports for separate verif
 | `6..8` | `entry_count` | `u16` | Number of `LinkSymbol` records (`<= 4096`) |
 | `8..` | `entries` | `[LinkSymbol]` | Packed `(direction: u8 [0=Export, 1=Import], kind: u8 [0=Func, 1=Region, 2=Chan], local_id: u16, name_len: u16 [1..=128], name_ascii: [u8; name_len])` with charset `[A-Za-z0-9_.:/-]+` |
 
-In `.rul`, these correspond losslessly to `export func <name> <fid>`, `import func <name> <fid>`, `export region <name> <slot>`, `import region <name> <slot>`, `export chan <name> <slot>`, and `import chan <name> <slot>`.
+In `.rul`, these correspond losslessly to `export func <name> <fid>`, `import func <name> <fid>`, `export arena <name> <slot>`, `import arena <name> <slot>`, `export chan <name> <slot>`, and `import chan <name> <slot>`.
 
 ### 2.7. Section 5c (`ffi_meta`) Foreign-Function Import Table (`RLFF` v1)
 

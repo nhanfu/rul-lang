@@ -165,11 +165,11 @@ it shares the regions `r_got` and `r_out` with the rest of the file and reads co
 | Arrangement | Result |
 |---|---|
 | the module uses the program's regions | `undefined name `r_got`` |
-| the module has its own `data` block | `a module holds only use DIRECTORY.FILE, const, region, ..., not: `data`` |
-| the module declares the regions it needs and reads the program's `data` block `d0` | `only a region can be indexed` |
+| the module has its own `data` block | `a module holds only use DIRECTORY.FILE, const, arena, ..., not: `data`` |
+| the module declares the regions it needs and reads the program's `data` block `d0` | `only a arena can be indexed` |
 | the same, with the reads of `d0` replaced by zero, the program keeps its own declarations | the string constant of a `data` item is unknown in the module (`unknown node symbol or immediate 'm1_K_SHA_K_off'`) |
 | the same, the program's declarations of the two regions removed | `undefined name `r_out`` in the program: the regions of a module are private |
-| a region as a parameter of a function (`u8[]`, `region u8`, `[]u8`, `*u8` were tried) | `expected `slot``: there is no such parameter |
+| a region as a parameter of a function (`u8[]`, `arena u8`, `[]u8`, `*u8` were tried) | `expected `slot``: there is no such parameter |
 
 This follows from D-N5, D-N7, D-N8 and D-N10 of rux-modules.md. All twelve files of section 2.2 have regions and a `data` block shared by their functions, so phases 1 to 12 were not started.
 A split of functions without shared state works, but the plan does not count it as a test. One other way exists and was not taken, because it is not a split: move the state into one module

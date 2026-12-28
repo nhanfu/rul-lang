@@ -67,7 +67,7 @@ test "lexer: a string may not contain a newline" {
 }
 
 test "parser: a non-identifier at declaration level has no found token" {
-    try expectFails("cap NONE\n5\n", .{}, 2, 1, "expected a declaration: module, cap, const, region or fn");
+    try expectFails("cap NONE\n5\n", .{}, 2, 1, "expected a declaration: module, cap, const, arena or fn");
 }
 
 test "parser: import needs fn after it" {
@@ -103,7 +103,7 @@ test "proof numbering: the index proof is numbered before the stored value" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const src =
-        "cap NONE\n\ndata msgs { A = \"ab\" }\nregion buf: u8 slot 0 len 16\n\nentry fn main() -> i64 {\n  var i = 0\n  buf[i & 7] @bound(8) = u8(msgs[i & 1] @bound(2))\n  return 0\n}\n";
+        "cap NONE\n\ndata msgs { A = \"ab\" }\narena buf: u8 slot 0 len 16\n\nentry fn main() -> i64 {\n  var i = 0\n  buf[i & 7] @bound(8) = u8(msgs[i & 1] @bound(2))\n  return 0\n}\n";
     const out = try lowered(arena_state.allocator(), src);
     try expectLine(out, "proof 2 rule=region_index_in_bounds target=0 lo=0 hi=8 witness=0");
     try expectLine(out, "proof 3 rule=const_data_in_bounds target=0 lo=0 hi=2 witness=0");
@@ -124,13 +124,13 @@ test "diagnostics: a function used as a value" {
     try expectFails(src, .{}, 3, 33, "function used as a value");
 }
 
-test "diagnostics: a region cannot be passed to a function" {
-    const src = "cap NONE\nregion a: u8 slot 0 min 0 max 4\nfn f(x: i64) -> i64 { return x }\nentry fn main() -> i64 { return f(a) }\n";
-    try expectFails(src, .{}, 4, 35, "a region cannot be passed to a function");
+test "diagnostics: an arena cannot be passed to a function" {
+    const src = "cap NONE\narena a: u8 slot 0 min 0 max 4\nfn f(x: i64) -> i64 { return x }\nentry fn main() -> i64 { return f(a) }\n";
+    try expectFails(src, .{}, 4, 35, "an arena cannot be passed to a function");
 }
 
 test "diagnostics: move reports at the statement with the callee name" {
-    const src = "cap NONE\n\nregion a: u8 slot 0 min 0 max 4\nregion b: u8 slot 1 min 0 max 4\n\nentry fn main() -> i64 {\n  move(b, a)\n  return 0\n}\n";
+    const src = "cap NONE\n\narena a: u8 slot 0 min 0 max 4\narena b: u8 slot 1 min 0 max 4\n\nentry fn main() -> i64 {\n  move(b, a)\n  return 0\n}\n";
     try expectFails(src, .{}, 7, 3, "the target of move is still owned:");
 }
 
@@ -154,11 +154,11 @@ test "pipeline: arena versions advance after a store and no function table is em
     try std.testing.expect(std.mem.indexOf(u8, out, "Func") == null);
 }
 
-test "kernel: a bool region column carries the lane of the accessor" {
+test "kernel: a bool arena column carries the lane of the accessor" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const src =
-        "cap STDIO\n\nregion src: bool slot 0 min 0 max 64\nregion dst: bool slot 1 min 0 max 64\n\nkernel fn copy(n: i64) -> f64 {\n  let m = col1(src, n)\n  store_col(dst, n, m)\n  return 0.0\n}\n\nentry fn main() -> i64 {\n  return 0\n}\n";
+        "cap STDIO\n\narena src: bool slot 0 min 0 max 64\narena dst: bool slot 1 min 0 max 64\n\nkernel fn copy(n: i64) -> f64 {\n  let m = col1(src, n)\n  store_col(dst, n, m)\n  return 0.0\n}\n\nentry fn main() -> i64 {\n  return 0\n}\n";
     const out = try lowered(arena_state.allocator(), src);
     try expectLine(out, "$m = RegionColumn maskx1 fg=1 pol=simd proof=0 tok=pure a=0 b=$t1");
 }

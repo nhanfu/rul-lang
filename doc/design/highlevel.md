@@ -82,8 +82,8 @@ After:
 ```
 module vf
 
-region msg:     u8  slot 1 max 65536
-region globals: i64 slot 2 len 256
+arena msg:     u8  slot 1 max 65536
+arena globals: i64 slot 2 len 256
 data   strings: u8  seg 0
 
 export fn putc(c: i64) -> i64 {
@@ -171,7 +171,7 @@ never writes it.
 
 ### Declarations
 - `const NAME = expr` (compile-time integer; same as `.rul`).
-- `region name: ty slot N max M` / `len L` emits the `proof ... rule=region_decl`.
+- `arena name: ty slot N max M` / `len L` emits the `proof ... rule=region_decl`.
 - `data name: ty seg N` for constant data segments.
 - `struct Frame { kind, hdr, res }` makes `F_KIND = 0, F_HDR = 1, ...` and `F_SIZE = 3` from
   field order. This replaces the hand-numbered `F_*` / `FN_*` / `G_*` constant blocks.
@@ -180,7 +180,7 @@ never writes it.
 
 ### Proofs
 Derived, not written:
-- `region_decl`: from `region` declarations.
+- `region_decl`: from `arena` declarations.
 - `func_sig`: from the signature.
 - `func_region_effect`: default is today's behavior (all declared slots, `pre=owned post=owned`).
   Narrowing is an optional annotation `fn f() effects(msg, globals)`. Narrowing is a separate
@@ -197,7 +197,7 @@ superseded by `highlevel-coverage.md` (phases C0 to C10).
 - **P1** `rux.rul`: lexer, parser, lowering for `let/var/if/while/loop/break/continue/return/fn/call`,
   scalar ops. Tests in `rux/tests/rux/`: one tiny `.rux` per feature with expected `.rul` and
   `.rl`, red before green. Gate `check_rux.sh`, same style as `check_asm.sh`.
-- **P2** `region`, `data`, `const`, `struct`, `grow`, `asm { }`.
+- **P2** `arena`, `data`, `const`, `struct`, `grow`, `asm { }`.
 - **P3** derived proofs and `switch`.
 - **P4** port `cli.rul` (smallest), then `asm.rul`, `vfy.rul`, `x64.rul`, in function-group PRs.
   Each PR: byte-identical `.rl`, or unchanged goldens with the list of differences.
@@ -219,7 +219,7 @@ superseded by `highlevel-coverage.md` (phases C0 to C10).
 2. `Cast $c` without a type, as in `vfy.rul:1517`: which source and destination types?
 3. Whether `End 0` for a void-like function and `Return 0` are the same node pattern.
 4. Resolved in `highlevel-coverage.md`: `>>` unsigned, `>>s` signed, `<u` unsigned compare.
-5. Should `region` slot numbers stay explicit (`slot 2`), or be assigned by order like export ids?
+5. Should `arena` slot numbers stay explicit (`slot 2`), or be assigned by order like export ids?
    Explicit is safer for parity; order-assigned reads better.
 
 
@@ -244,11 +244,11 @@ Everything above is the original design. This section is what `rux/rux.rux` impl
 file     = item*
 item     = module NAME | cap (NAME ("|" NAME)* | auto | NUM) | default attr* | const NAME = expr
          | struct NAME { f: ty, f: [ty; N], .. } | enum NAME { a, b(i64, ..), .. } | data NAME { K = "text" | hex "..", .. }
-         | region NAME: ty slot N (len L | min A max B) [input|output] | export region .. | import region ..
-         | region NAME: ENUM slot N len L          (a union region: N elements, see rux-types.md section 11)
-         | region NAME: [ty; N] slot S              (a fixed array: no grow, free, move, drop, lease)
+         | arena NAME: ty slot N (len L | min A max B) [input|output] | export arena .. | import arena ..
+         | arena NAME: ENUM slot N len L          (a union arena: N elements, see rux-types.md section 11)
+         | arena NAME: [ty; N] slot S              (a fixed array: no grow, free, move, drop, lease)
          | arena NAME: len N [mut] [align A] [ver V]
-         | chan NAME: slot N cap C kind (i64 | region T max N)
+         | chan NAME: slot N cap C kind (i64 | arena T max N)
          | extern "lib" fn NAME(ro|mut|i64, ..) -> ty [worker_safe]
          | fntable NAME = [f, g, ..]
          | [export|import] [worker|kernel|pipeline|entry] fn NAME(p: ty, ..) -> ty [effects(..)] attr* block

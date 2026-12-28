@@ -150,7 +150,7 @@ pub fn dump(w: *W, file: ast.File) W.Error!void {
             .enum_ => |r| try w.print("enum {s}\n", .{r.name}),
             .data => |r| try w.print("data {s}\n", .{r.name}),
             .region => |r| {
-                try w.print("region {s} {s} slot ", .{ r.name, tyName(r.ty) });
+                try w.print("arena {s} {s} slot ", .{ r.name, tyName(r.ty) });
                 if (r.slot) |sl| try expr(w, sl) else try w.writeAll("-1");
                 try w.writeAll(" lo ");
                 try expr(w, r.lo);

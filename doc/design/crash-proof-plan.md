@@ -9,7 +9,7 @@ Trap do runtime (mã đóng băng trong `doc/rul_spec_v1.md`, mục "ISA trap ex
 | Mã | Nguyên nhân | Chặn lúc biên dịch hiện nay? |
 |---|---|---|
 | 70 | Vòng lặp vượt `@bound`; `AssertContract` (`requires`/assert) sai lúc chạy; vượt `DepthBound` | Có: vòng lặp không có `@bound` bị từ chối. `requires` không chứng minh được lúc gọi bị từ chối (mục 4.1); chỉ `--dev` mới để nó thành kiểm tra lúc chạy |
-| 71 | Chỉ số ngoài `region`, `ConstData`, `Gather`, `FfiBuf` | Có một phần: chỉ số không chứng minh được là trong khoảng bị từ chối |
+| 71 | Chỉ số ngoài `arena`, `ConstData`, `Gather`, `FfiBuf` | Có một phần: chỉ số không chứng minh được là trong khoảng bị từ chối |
 | 72 | Chia hoặc lấy dư cho 0; số nhỏ nhất của i64 chia cho -1 | **Có** (D-P103): số chia phải được chứng minh >= 1 hoặc <= -1; phía âm còn cần số chia <= -2 hoặc số bị chia >= -16777216. Trước đó `ratio(10, 0)` biên dịch và trả 72 lúc chạy |
 | 73 | Ép float sang int khi NaN hoặc ngoài khoảng | Chặn lúc biên dịch: `i64(x)` từ `f64` là lỗi compile, dùng `i64_sat(x)` (D-P106) |
 | 74 | Cấp phát hoặc tăng region vượt giới hạn; `mmap` của OS bị từ chối | **Có** cho phần của chương trình (D-P105): `new(r, n)` cần min <= n <= max, `grow(r, n)` cần 0 <= n và len + n <= max; `max` > 256 MiB bị từ chối. `mmap` của region chỉ xảy ra lúc khởi động (mục 3, lớp C) |
@@ -50,8 +50,8 @@ Chạy `rux/build/rulc` trên các chương trình thử (thư mục `scratchpad
 - `tab[k]` với `tab` dài 8 và `k` không chứng minh được trong khoảng: **bị từ chối**, có gợi ý `if k < 8` hoặc `requires`.
 - Gọi `ratio(10, 0)` khi `ratio` có `requires b != 0`: **bị từ chối**, không chứng minh được đối số.
 - `a / b` với `b` không ràng buộc, gọi `ratio(10, 0)` không có `requires`: **biên dịch được**, trả 72 lúc chạy.
-- `region big: u8 ... max 2000000000` (2 GB): **bị từ chối**, `region max_len bytes exceeds MAX_REGION_BYTES (256 MiB)`.
-- `region small: u8 ... max 1024` và `new(small, 2048)`: **biên dịch được**, trả 74 lúc chạy. Đây là khoảng trống rõ nhất.
+- `arena big: u8 ... max 2000000000` (2 GB): **bị từ chối**, `arena max_len bytes exceeds MAX_REGION_BYTES (256 MiB)`.
+- `arena small: u8 ... max 1024` và `new(small, 2048)`: **biên dịch được**, trả 74 lúc chạy. Đây là khoảng trống rõ nhất.
 
 Chạy lại ngày 2026-12-27 với `rux/build` dựng từ seed tại `db7227f5` (`rux/bootstrap.sh`, stage 2 bằng stage 3). Đối số lấy từ `sys_argc()`, tức là không biết lúc biên dịch:
 

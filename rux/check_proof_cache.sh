@@ -36,7 +36,7 @@ echo "programs: $same of $total the same cold and warm"
 mkdir -p "$W/p/a"
 printf 'fn one() -> i64 {\n  return 1\n}\n' > "$W/p/a/c.rux"
 printf 'use a.c\nfn f(x: i64) -> i64 {\n  return c::one()\n}\n' > "$W/p/a/b.rux"
-printf 'use a.b\nregion r: i64 slot 0 len 4\nentry fn main() -> i64 {\n  r[0] = b::f(2)\n  return 0\n}\n' > "$W/p/main.rux"
+printf 'use a.b\narena r: i64 slot 0 len 4\nentry fn main() -> i64 {\n  r[0] = b::f(2)\n  return 0\n}\n' > "$W/p/main.rux"
 # each step is one edit: file, then the new text; the builds with the kept cache and with an empty one must agree
 step() { # name file text
   printf "$3" > "$W/p/$2"
@@ -50,13 +50,13 @@ step() { # name file text
 step "first build" a/c.rux 'fn one() -> i64 {\n  return 1\n}\n'
 step "body of a callee" a/c.rux 'fn one() -> i64 {\n  return 2\n}\n'
 step "callee gets a contract" a/c.rux 'fn one() -> i64\n  ensures result == 2\n{\n  return 2\n}\n'
-step "caller uses the contract as an index" a/b.rux 'use a.c\nregion t: i64 len 4\nfn f(x: i64) -> i64 {\n  return t[c::one()]\n}\n'
+step "caller uses the contract as an index" a/b.rux 'use a.c\narena t: i64 len 4\nfn f(x: i64) -> i64 {\n  return t[c::one()]\n}\n'
 step "the callee breaks its contract" a/c.rux 'fn one() -> i64\n  ensures result == 2\n{\n  return 9\n}\n'
 step "the contract changes" a/c.rux 'fn one() -> i64\n  ensures result == 9\n{\n  return 9\n}\n'
 step "the index is in range again" a/c.rux 'fn one() -> i64\n  ensures result == 3\n{\n  return 3\n}\n'
 step "a comment only" a/c.rux '# a note\nfn one() -> i64\n  ensures result == 3\n{\n  return 3\n}\n'
-step "the program writes past its arena" main.rux 'use a.b\nregion r: i64 slot 0 len 4\nentry fn main() -> i64 {\n  r[4] = b::f(2)\n  return 0\n}\n'
-step "back to the first program" main.rux 'use a.b\nregion r: i64 slot 0 len 4\nentry fn main() -> i64 {\n  r[0] = b::f(2)\n  return 0\n}\n'
+step "the program writes past its arena" main.rux 'use a.b\narena r: i64 slot 0 len 4\nentry fn main() -> i64 {\n  r[4] = b::f(2)\n  return 0\n}\n'
+step "back to the first program" main.rux 'use a.b\narena r: i64 slot 0 len 4\nentry fn main() -> i64 {\n  r[0] = b::f(2)\n  return 0\n}\n'
 grep -q '^rc=0$' "$W/cold" && ok || bad "the last step does not build"
 
 # a program with packages: not cached (package.toml is not part of the key), and the same answer cold and warm

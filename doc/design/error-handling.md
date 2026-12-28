@@ -63,7 +63,7 @@ in the sense of this plan, and the name is taken (decision E1).
 ### 1.4 What enums with data can do today
 
 - `enum NAME { m, m(i64, ..) }`; payloads are `i64` only (`rux-types.md` U1).
-- A value of such an enum exists only as an element of a region `region R: NAME slot S len N` (U2). It cannot be a local, a parameter or a result. `fn f() -> Res` is refused
+- A value of such an enum exists only as an element of a region `arena R: NAME slot S len N` (U2). It cannot be a local, a parameter or a result. `fn f() -> Res` is refused
   with `unknown type` (probe).
 - Payload names are readable only inside their arm.
 - A `switch` without `else` that misses a member: `rux` itself accepts it; the proof refuses it (`the cases leave a gap and there is no else`), and `rulc --allow-unverified`
@@ -261,7 +261,7 @@ Decided while building, all on the strict side:
   implement a trait.
 - Such a function takes no `ensures`. It may have `requires`.
 - A function that ends with the `switch` still needs a `return` after it, as after an `if` whose two branches return.
-- No file, program or module, can declare an item (`fn`, `enum`, `struct`, `trait`, `const`, `region` and the others) with the name `SysResult` or `res_open_at`.
+- No file, program or module, can declare an item (`fn`, `enum`, `struct`, `trait`, `const`, `arena` and the others) with the name `SysResult` or `res_open_at`.
   This is an exception to D-N6 of `rux-modules.md`. A name with a prefix, such as `io::res_open_at`, is another name and is allowed. No file in the tree declared one.
 - The rules R1 to R7 hold across files: a module can have a function with the result `SysResult`, and the program that calls it has to match the result.
 

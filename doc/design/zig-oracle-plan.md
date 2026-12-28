@@ -87,7 +87,7 @@ proof rules and the most code in `rux.rux`. Order: `chan`, `fntable`/`switch`, `
 `kernel`. Exit: `check_rux_coverage.sh` rows answered by the Zig side too.
 
 **Z5. Negative and mutation tests (the proof part of the check).**
-- Mutate each `.rux` test: drop a `@bound(N)`, change `N`, move a `region` declaration, change an
+- Mutate each `.rux` test: drop a `@bound(N)`, change `N`, move a `arena` declaration, change an
   `effects(...)` group. For each mutant, `rux` and `rux-zig` must agree on accept or reject and on the
   error text.
 - For each accepted output, mutate its proof lines (`hi`, `target`, `witness`, `rule`) and run `vfy`.

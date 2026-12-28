@@ -192,7 +192,7 @@ pub const Linker = struct {
                     try u.aliases.put(self.alloc, try std.mem.replaceOwned(u8, self.alloc, us.path, ".", "::"), t);
                     for (us.names) |n| try u.imports.put(self.alloc, n, t);
                 },
-                .cap, .module => if (u.num != 0) return self.failAt(u.rel, it.pos, "a module holds only use DIRECTORY.FILE, part DIRECTORY.FILE, const, region, data, extern, record, enum, struct, trait, impl and fn, not:", if (it.data == .cap) "cap" else "module"),
+                .cap, .module => if (u.num != 0) return self.failAt(u.rel, it.pos, "a module holds only use DIRECTORY.FILE, part DIRECTORY.FILE, const, arena, data, extern, record, enum, struct, trait, impl and fn, not:", if (it.data == .cap) "cap" else "module"),
                 else => {},
             }
         }
@@ -283,7 +283,7 @@ pub const Linker = struct {
                 // `m::E.x`: a member of an enum of the module (the parser rewrites `E.x` only for its own enums)
                 const n2 = if (std.mem.indexOfScalar(u8, n, '.')) |dd| try self.fmt("{s}_{s}", .{ n[0..dd], n[dd + 1 ..] }) else n;
                 const x = self.units.items[t].names.get(n) orelse self.units.items[t].names.get(n2) orelse return self.failAt(u.rel, at, "the module has no item with this name:", s);
-                if (x.kind == .region) return self.failAt(u.rel, at, "a region belongs to its module, use a function of the module to reach:", s);
+                if (x.kind == .region) return self.failAt(u.rel, at, "an arena belongs to its module, use a function of the module to reach:", s);
                 if (x.kind == .extern_) return self.failAt(u.rel, at, "the library functions of a module are private to it:", s);
                 return x.q;
             }

@@ -24,8 +24,8 @@ End 0
 the form of a Rux program (named regions, operators), which lowers to the Rul nodes:
 
 ```
-region msg:     u8  slot 1 min 0 max 65536
-region globals: i64 slot 2 len 256
+arena msg:     u8  slot 1 min 0 max 65536
+arena globals: i64 slot 2 len 256
 
 fn putc(c: i64) -> i64 {
   let n = globals[G_ERRL]

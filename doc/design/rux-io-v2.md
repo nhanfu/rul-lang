@@ -110,7 +110,7 @@ is known at compile time, as the region declarations of `rux/tests/rux/evented_f
 Lowered form (illustrative pseudo-code, not Rux or Rul syntax):
 
 ```
-record R (region, owned by handle H):
+record R (arena, owned by handle H):
     state: i64 (0 start, 1 at point 1, 2 at point 2, 4 done)
     ep, ev: i64          // arguments, copied in at start
     a: i64               // live across point 2, so saved

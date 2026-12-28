@@ -640,9 +640,9 @@ pub const Lower = struct {
                         continue;
                     }
                     if (r.struct_ty) |sn| if (self.isBound(sn)) {
-                        if (r.slot != null) return self.fail(r.slot_pos, "a region of structs that hold a struct with a type parameter is declared `region R: NAME len N`, N at least 1, without `slot`: the compiler places it");
+                        if (r.slot != null) return self.fail(r.slot_pos, "an arena of structs that hold a struct with a type parameter is declared `arena R: NAME len N`, N at least 1, without `slot`: the compiler places it");
                         const n = try self.numOf(r.hi);
-                        if (n < 1 or r.lo != r.hi) return self.fail(r.slot_pos, "a region of structs that hold a struct with a type parameter is declared `region R: NAME len N`, N at least 1, without `slot`: the compiler places it");
+                        if (n < 1 or r.lo != r.hi) return self.fail(r.slot_pos, "an arena of structs that hold a struct with a type parameter is declared `arena R: NAME len N`, N at least 1, without `slot`: the compiler places it");
                         for (self.pools.items) |o| if (std.mem.eql(u8, o.name, r.name)) return self.failD(r.name_pos, "this name is taken or cannot be declared here:", r.name);
                         try self.pools.append(self.alloc, .{ .name = r.name, .g = 0, .targ = 0, .pos = r.name_pos, .arg = "", .arg_pos = r.name_pos, .bs = sn, .n = n });
                         continue;
@@ -677,16 +677,16 @@ pub const Lower = struct {
                         hi *= @intCast(lay.cells);
                         lo_text = try self.fmt("{d}", .{lo});
                         hi_text = try self.fmt("{d}", .{hi});
-                        if (lay.fwords > 0 and r.lo != r.hi) return self.failD(r.name_pos, "a record with an f64 array field needs a region of fixed length (`len N`):", r.name);
+                        if (lay.fwords > 0 and r.lo != r.hi) return self.failD(r.name_pos, "a record with an f64 array field needs an arena of fixed length (`len N`):", r.name);
                     }
-                    if (slot < 0 or slot > 63) return self.fail(sx.pos, "a region slot must be in 0..63");
+                    if (slot < 0 or slot > 63) return self.fail(sx.pos, "an arena slot must be in 0..63");
                     for (self.regions.items) |o| {
-                        if (std.mem.eql(u8, o.name, r.name)) return self.fail(it.pos, "duplicate region");
-                        if (o.slot == slot) return self.fail(sx.pos, "this region slot is already used");
+                        if (std.mem.eql(u8, o.name, r.name)) return self.fail(it.pos, "duplicate arena");
+                        if (o.slot == slot) return self.fail(sx.pos, "this arena slot is already used");
                     }
                     if (self.regions.items.len >= 64) return self.fail(it.pos, "too many regions (64 at most)");
                     try self.regions.append(self.alloc, .{ .name = r.name, .ty = r.ty, .rec = rec, .slot = slot, .lo = lo, .hi = hi, .lo_text = lo_text, .hi_text = hi_text, .io = r.io, .pos = it.pos, .exported = r.exported, .imported = r.imported, .fixed = r.fixed, .uni = uni, .ustride = ustride, .ulen = ulen });
-                    if (r.ty.ext()) return self.failD(r.name_pos, "a region or channel element cannot be a sized integer or f32:", r.name);
+                    if (r.ty.ext()) return self.failD(r.name_pos, "an arena or channel element cannot be a sized integer or f32:", r.name);
                 },
                 .chan => |c| {
                     if (self.chans.items.len >= 16) return self.fail(it.pos, "too many channels (16 at most)");
@@ -742,7 +742,7 @@ pub const Lower = struct {
                     try self.tables.append(self.alloc, .{ .name = ft.name, .idx = self.tables.items.len, .members = ft.members, .pos = ft.member_pos, .ids = &.{} });
                 },
                 .arena => |a| {
-                    for (self.arenas.items) |o| if (std.mem.eql(u8, o.name, a.name)) return self.fail(it.pos, "duplicate region");
+                    for (self.arenas.items) |o| if (std.mem.eql(u8, o.name, a.name)) return self.fail(it.pos, "duplicate arena");
                     const v: i64 = if (a.ver) |x| try self.numOf(x) else 1;
                     try self.arenas.append(self.alloc, .{ .name = a.name, .idx = self.arenas.items.len, .len = simpleText(a.len), .mut = a.mut, .align_ = if (a.align_) |x| simpleText(x) else "", .ver = v, .cur_ver = v, .ver_decl = a.ver != null });
                 },
@@ -1055,7 +1055,7 @@ pub const Lower = struct {
         if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.lookup(s[0..d])) |b| if (b.rec_rg != null) return self.recLoad(b, s, e.pos, if (dest == .label) .none else dest);
         if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.poolRef(s[0..d])) |pr| return self.gsRead(pr, s, e.pos, null, null, e.pos, dest);
         if (try self.bvAt(s, e.pos)) |b| return self.bRead(b, null, s, e.pos, if (dest == .label) .none else dest);
-        if (self.poolRef(s) != null) return self.failD(e.pos, "a region of a generic struct is only passed to a function, not bound to a name:", s);
+        if (self.poolRef(s) != null) return self.failD(e.pos, "an arena of a generic struct is only passed to a function, not bound to a name:", s);
         if (self.lookup(s)) |b| {
             if (self.co_rec != null) if (b.co_seg) |sg| if (sg != self.co_seg) try self.softD(e.pos, "a local of a type other than i64 is used after a suspend point:", s);
             return b.op;
@@ -1095,7 +1095,7 @@ pub const Lower = struct {
             }
         }
         if (self.fn_index.get(s)) |fi| {
-            if (hasRp(self.fns.items[fi].decl)) return self.failD(e.pos, "a function with region parameters is only called by its name, not passed, spawned or started:", s);
+            if (hasRp(self.fns.items[fi].decl)) return self.failD(e.pos, "a function with arena parameters is only called by its name, not passed, spawned or started:", s);
             if (self.fns.items[fi].decl.sr) return self.failD(e.pos, "a function with the result SysResult can only be called:", s);
             try self.softD(e.pos, "function used as a value", s);
             return .{ .text = s, .ty = .i64 };
@@ -1442,14 +1442,14 @@ pub const Lower = struct {
         };
         if (self.boundPool(base) != null) return self.bRead((try self.bRegionAt(e)).?, e.data.index.elem, origName(base), e.pos, dest);
         if (try self.bvAt(base, bpos)) |b| {
-            if (e.data.index.field != null) return self.failD(bpos, "the element is not a record: the region does not hold records", base);
+            if (e.data.index.field != null) return self.failD(bpos, "the element is not a record: the arena does not hold records", base);
             return self.bRead(b, idx, base, bpos, dest);
         }
         if (e.data.index.field != null) return self.fieldLoad(try self.fieldAddr(e), dest);
         if (std.mem.indexOfScalar(u8, base, '.')) |d| if (self.lookup(base[0..d])) |b| if (b.rec_rg != null) return self.fieldLoad(try self.recElemAddr(b, base, bpos, idx), dest);
         if (self.findRegion(base)) |r| {
             if (r.uni != null) {
-                try self.softD(e.pos, "a union region is used only in `switch R[i]` and in `R[i] = NAME.m(..)`, not here:", origName(base));
+                try self.softD(e.pos, "a union arena is used only in `switch R[i]` and in `R[i] = NAME.m(..)`, not here:", origName(base));
                 return self.lit("0", 0);
             }
             try self.checkOwned(e.pos, base);
@@ -1477,7 +1477,7 @@ pub const Lower = struct {
             return self.node(dest, .u8, "ConstDataLoad u8x1 {d} {s}", .{ g.seg, i.text });
         }
         if (!self.opts.check) return self.noValue();
-        return self.fail(e.pos, "only a region can be indexed");
+        return self.fail(e.pos, "only an arena can be indexed");
     }
 
     fn regionIndex(self: *Lower, name: []const u8) ?usize {
@@ -1498,8 +1498,8 @@ pub const Lower = struct {
 
     fn checkOwned(self: *Lower, pos: Pos, name: []const u8) Error!void {
         const ri = self.regionIndex(name) orelse return;
-        if (self.cur_kind == .worker and !workerOk(self.regions.items[ri])) try self.softD(pos, "a worker function must not touch an input/output region or one with a minimum length:", origName(name));
-        if (self.f_rstate.len > ri and self.f_rstate[ri] != 0) try self.softD(pos, "use of a region that was dropped or moved:", origName(name));
+        if (self.cur_kind == .worker and !workerOk(self.regions.items[ri])) try self.softD(pos, "a worker function must not touch an input/output arena or one with a minimum length:", origName(name));
+        if (self.f_rstate.len > ri and self.f_rstate[ri] != 0) try self.softD(pos, "use of an arena that was dropped or moved:", origName(name));
     }
 
     /// the name as the program wrote it: a region or constant of a program with modules is written m0_NAME
@@ -1516,7 +1516,7 @@ pub const Lower = struct {
         const c = self.f_rp orelse return;
         if (a.data != .name) return;
         if (rpIndex(self.fns.items[c.tmpl].decl, a.data.name) != null)
-            try self.softD(a.pos, "a region parameter belongs to the caller: the function it is given to does not drop, new, move, free, send or receive it:", a.data.name);
+            try self.softD(a.pos, "an arena parameter belongs to the caller: the function it is given to does not drop, new, move, free, send or receive it:", a.data.name);
     }
 
     fn regionArg(self: *Lower, e: *const ast.Expr) Error!Region {
@@ -1527,14 +1527,14 @@ pub const Lower = struct {
             }
             if (self.poolRef(e.data.name) != null) return self.failD(e.pos, "a value of a type parameter is i64 or u8:", origName(e.data.name));
         }
-        return self.fail(e.pos, "expected a region name in");
+        return self.fail(e.pos, "expected an arena name in");
     }
 
     fn regionAny(self: *Lower, e: *const ast.Expr) Error!usize {
         if (e.data == .name) {
             if (self.regionIndex(e.data.name)) |i| return i;
         }
-        return self.fail(e.pos, "expected a region name in");
+        return self.fail(e.pos, "expected an arena name in");
     }
 
     // ---------------------------------------------------------------- conversions and sized integers
@@ -2160,9 +2160,9 @@ pub const Lower = struct {
         for (bufs.items) |b| {
             if (!b.is_mut) continue;
             for (bufs.items) |o| {
-                if (!o.is_mut and o.ri == b.ri) try self.softD(b.pos, "a mut buffer must not overlap a leased or ro region:", "mut");
+                if (!o.is_mut and o.ri == b.ri) try self.softD(b.pos, "a mut buffer must not overlap a leased or ro arena:", "mut");
             }
-            if (self.isLeased(b.ri)) try self.softD(b.pos, "a mut buffer must not overlap a leased or ro region:", "mut");
+            if (self.isLeased(b.ri)) try self.softD(b.pos, "a mut buffer must not overlap a leased or ro arena:", "mut");
         }
         var made: std.ArrayList(usize) = .empty;
         for (bufs.items) |b| {
@@ -2289,7 +2289,7 @@ pub const Lower = struct {
                 full = try self.copyName(self.rpCopyOf(fi.idx, regs, false) orelse return self.failD(e.pos, "unknown function", fi.name));
             } else if (self.opts.check) return self.lit("0", 0);
         }
-        if (self.anyNotOwned()) try self.softD(e.pos, "call while a region is dropped or moved:", fi.name);
+        if (self.anyNotOwned()) try self.softD(e.pos, "call while an arena is dropped or moved:", fi.name);
         var txt: std.ArrayList(u8) = .empty;
         var takes: std.ArrayList([2]usize) = .empty;
         var btakes: std.ArrayList([2]BVal) = .empty;
@@ -2306,8 +2306,8 @@ pub const Lower = struct {
                 continue;
             }
             if (i < dps.len and dps[i].gs != null) {
-                const pr = (try self.poolArg(a)) orelse return self.failD(a.pos, "this argument is not a region of the generic struct that the function takes:", argText(a));
-                if (pr.g != (self.gsIndex(dps[i].gs.?) orelse pr.g)) return self.failD(a.pos, "this argument is not a region of the generic struct that the function takes:", argText(a));
+                const pr = (try self.poolArg(a)) orelse return self.failD(a.pos, "this argument is not an arena of the generic struct that the function takes:", argText(a));
+                if (pr.g != (self.gsIndex(dps[i].gs.?) orelse pr.g)) return self.failD(a.pos, "this argument is not an arena of the generic struct that the function takes:", argText(a));
                 if ((self.gnTarg(dps[i].gs_arg) orelse -1) != pr.targ) try self.softD(a.pos, "an argument has the wrong type in a call to", argText(a));
                 if (na > 0) try txt.appendSlice(self.alloc, ", ");
                 na += 1;
@@ -2315,7 +2315,7 @@ pub const Lower = struct {
                 continue;
             }
             if (a.data == .name and self.findRegion(a.data.name) != null and self.lookup(a.data.name) == null) {
-                if (self.opts.check) return self.fail(a.pos, "a region cannot be passed to a function");
+                if (self.opts.check) return self.fail(a.pos, "an arena cannot be passed to a function");
                 if (na > 0) try txt.appendSlice(self.alloc, ", ");
                 na += 1;
                 try txt.appendSlice(self.alloc, "0");
@@ -2476,7 +2476,7 @@ pub const Lower = struct {
             const ri = try self.regionAny(args[0]);
             const r = self.regions.items[ri];
             try self.fixedOp(e.pos, r, name);
-            if (!std.mem.eql(u8, r.lo_text, "0")) try self.softD(e.pos, "drop needs a region with `min 0`:", "drop");
+            if (!std.mem.eql(u8, r.lo_text, "0")) try self.softD(e.pos, "drop needs an arena with `min 0`:", "drop");
             try self.checkOwned(args[0].pos, r.name);
             try self.emitLine("RegionDrop {s} {d}", .{ laneOf(r.ty), r.slot });
             self.f_rstate[ri] = 1;
@@ -2504,7 +2504,7 @@ pub const Lower = struct {
             const dr = self.regions.items[di];
             try self.fixedOp(e.pos, sr, name);
             try self.fixedOp(e.pos, dr, name);
-            if (self.f_rstate[si] != 0) try self.softD(e.pos, "use of a region that was dropped or moved:", "move");
+            if (self.f_rstate[si] != 0) try self.softD(e.pos, "use of an arena that was dropped or moved:", "move");
             if (sr.ty != dr.ty) return self.failD(e.pos, "move between regions of different element types:", "move");
             if (self.f_rstate[di] == 0) try self.softD(e.pos, "the target of move is still owned:", "move");
             try self.emitLine("RegionMove {s} {d} {d}", .{ laneOf(sr.ty), sr.slot, dr.slot });
@@ -2629,9 +2629,9 @@ pub const Lower = struct {
     /// `R[i] = E.m(a, ..)`: the tag, then the payload words
     fn unionStore(self: *Lower, r: Region, idx: *const ast.Expr, rhs: *const ast.Expr) Error!void {
         try self.checkOwned(rhs.pos, r.name);
-        const um = self.unionMember(rhs) orelse return self.failD(rhs.pos, "a union region is used only in `switch R[i]` and in `R[i] = NAME.m(..)`, not here:", origName(r.name));
+        const um = self.unionMember(rhs) orelse return self.failD(rhs.pos, "a union arena is used only in `switch R[i]` and in `R[i] = NAME.m(..)`, not here:", origName(r.name));
         const m = um.m orelse return self.failD(rhs.pos, "unknown enum member", um.full);
-        if (!std.mem.eql(u8, um.en, r.uni.?)) return self.failD(rhs.pos, "a union value is a member of the region's enum:", um.full);
+        if (!std.mem.eql(u8, um.en, r.uni.?)) return self.failD(rhs.pos, "a union value is a member of the arena's enum:", um.full);
         const n = self.unionArity(um.en, m.idx);
         if (m.args.len != n) {
             if (self.opts.check) return self.failD(rhs.pos, "a union value has one expression per payload value of its member", um.full);
@@ -2643,7 +2643,7 @@ pub const Lower = struct {
         for (m.args, 0..) |a, k| {
             const ad = try self.node(.none, .i64, "Add {s} {d}", .{ b.text, k + 1 });
             const v = try self.expr(a, .none);
-            if (v.ty != .i64) if (self.opts.check) return self.fail(a.pos, "the type of the value differs from the region element type");
+            if (v.ty != .i64) if (self.opts.check) return self.fail(a.pos, "the type of the value differs from the arena element type");
             try self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ r.slot, ad.text, v.text });
         }
     }
@@ -2825,17 +2825,17 @@ pub const Lower = struct {
     }
 
     fn fixedOp(self: *Lower, at: Pos, r: Region, name: []const u8) Error!void {
-        if (r.uni != null) try self.softD(at, "a union region takes no region operation", name);
-        if (r.fcomp != null) try self.softD(at, "a region of records with an f64 array field takes no new, grow, free, move, drop, lease, send or receive:", name);
+        if (r.uni != null) try self.softD(at, "a union arena takes no arena operation", name);
+        if (r.fcomp != null) try self.softD(at, "an arena of records with an f64 array field takes no new, grow, free, move, drop, lease, send or receive:", name);
         if (r.fixed) try self.softD(at, "a fixed array cannot be grown, freed, moved, dropped or leased", name);
     }
 
     fn leaseStmt(self: *Lower, s: *const ast.Stmt, name: []const u8, npos: Pos, body: []const ast.Stmt) Error!void {
         self.depth += 1;
         defer self.depth -= 1;
-        const ri = self.regionIndex(name) orelse return self.failD(npos, "expected a region name in `lease`:", name);
+        const ri = self.regionIndex(name) orelse return self.failD(npos, "expected an arena name in `lease`:", name);
         try self.checkOwned(npos, name);
-        if (self.isLeased(ri)) return self.failD(npos, "the region is already leased:", name);
+        if (self.isLeased(ri)) return self.failD(npos, "the arena is already leased:", name);
         const r = self.regions.items[ri];
         try self.fixedOp(s.pos, r, "lease");
         _ = try self.node(.none, .i64, "RegionLease {s} a={d} b=0", .{ laneOf(r.ty), r.slot });
@@ -2891,7 +2891,7 @@ pub const Lower = struct {
         if (want) |w| if (w == .u8 or w.sizedInt()) {
             _ = try self.sizedLiteral(ie, fromAst(w), npos, name);
         };
-        if (ie.data == .name) if (try self.poolArg(ie)) |_| return self.failD(npos, "a region of a generic struct is only passed to a function, not bound to a name:", name);
+        if (ie.data == .name) if (try self.poolArg(ie)) |_| return self.failD(npos, "an arena of a generic struct is only passed to a function, not bound to a name:", name);
         const x = try self.expr(ie, .{ .label = name });
         if (x.ty == .void) return self.fail(ie.pos, "this expression has no value");
         try self.declCheck(want, x.ty, name, npos);
@@ -2990,11 +2990,11 @@ pub const Lower = struct {
                 }
                 const r = self.findRegion(ix.base) orelse {
                     if (!self.opts.check) return;
-                    return self.fail(lhs.pos, "only a region can be indexed");
+                    return self.fail(lhs.pos, "only an arena can be indexed");
                 };
                 if (r.uni != null and !compound) return self.unionStore(r, ix.idx, rhs);
                 try self.checkOwned(lhs.pos, ix.base);
-                if (self.isLeased(self.regionIndex(ix.base).?)) try self.softD(lhs.pos, "write to a leased region:", ix.base);
+                if (self.isLeased(self.regionIndex(ix.base).?)) try self.softD(lhs.pos, "write to a leased arena:", ix.base);
                 try self.fixedIdx(r, ix.idx);
                 const i = try self.expr(ix.idx, .none);
                 if (i.ty != .i64) return self.fail(ix.idx.pos, "an index must be i64");
@@ -3012,7 +3012,7 @@ pub const Lower = struct {
                 } else {
                     v = try self.expr(rhs, .none);
                 }
-                if (v.ty != fromAst(r.ty)) if (self.opts.check) return self.fail(rhs.pos, "the type of the value differs from the region element type");
+                if (v.ty != fromAst(r.ty)) if (self.opts.check) return self.fail(rhs.pos, "the type of the value differs from the arena element type");
                 if (ix.bound != null) {
                     try self.emitLine("RegionStore {s} {d} {s} {s} proof={d}", .{ laneOf(r.ty), r.slot, i.text, v.text, self.proofPos(lab) });
                 } else try self.emitLine("RegionStore {s} {d} {s} {s}", .{ laneOf(r.ty), r.slot, i.text, v.text });
@@ -3264,7 +3264,7 @@ pub const Lower = struct {
         const rt = fromAst(f.ret);
         const kw: []const u8 = if (is_last) "End" else "Return";
         if (self.prot > 0) try self.softD(self.prot_pos, "io_protect is not ended before this return:", self.prot_name);
-        if (self.anyNotOwned() and f.decl.effects == null and !f.decl.effects_none) try self.soft(s.pos, "a region is dropped or moved when the function returns");
+        if (self.anyNotOwned() and f.decl.effects == null and !f.decl.effects_none) try self.soft(s.pos, "an arena is dropped or moved when the function returns");
         defer self.f_unreach = true;
         if (f.decl.ret_rec != null) if (self.bvals.get(@intFromPtr(f.decl))) |rbv| {
             const e = r orelse return self.fail(s.pos, "expected a record value (a literal `NAME { f: e, .. }`, the name of a record value or a call that returns one):");
@@ -3404,7 +3404,7 @@ pub const Lower = struct {
                 try self.emitLine("", .{});
                 return;
             }
-            if (self.anyNotOwned() and d.effects == null and !d.effects_none) try self.soft(d.end_pos, "a region is dropped or moved when the function ends");
+            if (self.anyNotOwned() and d.effects == null and !d.effects_none) try self.soft(d.end_pos, "an arena is dropped or moved when the function ends");
             if (!self.f_unreach) try self.recHeal();
             try self.emitLine("End", .{});
         }
@@ -3504,12 +3504,12 @@ pub const Lower = struct {
         const fi = self.f orelse return;
         if (fi.decl.file.len != 0) return;
         if (decl.line > fpos.line or (decl.line == fpos.line and decl.col > fpos.col))
-            return self.fail(.{ .line = fpos.line, .col = fpos.col - 1 }, "the element is not a record: the region does not hold records");
+            return self.fail(.{ .line = fpos.line, .col = fpos.col - 1 }, "the element is not a record: the arena does not hold records");
     }
 
     fn fieldAddr(self: *Lower, e: *const ast.Expr) Error!FieldAt {
         const ix = e.data.index;
-        const r = self.findRegion(ix.base) orelse return self.fail(e.pos, "only a region can be indexed");
+        const r = self.findRegion(ix.base) orelse return self.fail(e.pos, "only an arena can be indexed");
         if (r.rec != null) try self.declaredAbove(r.name, r.pos, ix.field_pos);
         const lay = r.rec orelse return self.failD(ix.field_pos, "no such field in the record:", ix.field.?);
         try self.checkOwned(e.pos, ix.base);
@@ -3539,7 +3539,7 @@ pub const Lower = struct {
         if (f.arr != null and std.mem.eql(u8, f.ty, "f64")) {
             const d = self.f.?.decl;
             if (d.pure or d.kind != .plain and d.kind != .entry or d.effects != null or d.effects_none)
-                return self.failD(e.pos, "an f64 array field of a region is used only by ordinary functions without an `effects` clause:", ix.base);
+                return self.failD(e.pos, "an f64 array field of an arena is used only by ordinary functions without an `effects` clause:", ix.base);
         }
         const i = try self.expr(ix.idx, .none);
         if (i.ty != .i64) return self.fail(ix.idx.pos, "an index must be i64");
@@ -3701,7 +3701,7 @@ pub const Lower = struct {
             return null;
         };
         const fi = &self.fns.items[fx];
-        if (hasRp(fi.decl)) return self.failD(x.pos, "a function with region parameters is only called by its name, not passed, spawned or started:", x.data.name);
+        if (hasRp(fi.decl)) return self.failD(x.pos, "a function with arena parameters is only called by its name, not passed, spawned or started:", x.data.name);
         if (fi.decl.kind != .worker) try self.softD(x.pos, if (async_) "io_async needs a `worker fn`:" else "io_concurrent needs a `worker fn`:", x.data.name);
         if (fi.decl.ret != .i64 or fi.decl.sr) try self.softD(x.pos, "a function of io_async or io_concurrent must return i64:", x.data.name);
         return fi;
@@ -3709,7 +3709,7 @@ pub const Lower = struct {
 
     fn ioNoRegion(self: *Lower, rest: []*ast.Expr) Error!void {
         for (rest) |x| if (x.data == .name) if (self.regionIndex(x.data.name) != null)
-            try self.softD(x.pos, "a region cannot be passed to io_async or io_concurrent: send it through a channel:", origName(x.data.name));
+            try self.softD(x.pos, "an arena cannot be passed to io_async or io_concurrent: send it through a channel:", origName(x.data.name));
     }
 
     /// the future named by x for io_await, io_cancel and io_status
@@ -3776,7 +3776,7 @@ pub const Lower = struct {
             };
             if (!used) break;
         }
-        if (sl < 0) return self.failD(d.name_pos, "no region slot is free for the coroutines:", d.name);
+        if (sl < 0) return self.failD(d.name_pos, "no arena slot is free for the coroutines:", d.name);
         const t = try self.fmt("{d}", .{n});
         try self.regions.append(self.alloc, .{ .name = "", .ty = ty, .slot = sl, .lo = n, .hi = n, .lo_text = t, .hi_text = t, .io = .plain, .pos = d.name_pos, .coro_gen = true });
         return self.regions.items.len - 1;
@@ -4500,7 +4500,7 @@ pub const Lower = struct {
     fn gsPools(self: *Lower) Error!void {
         // a `unique` struct is a region by itself (D-A4)
         for (self.file.items) |*it| if (it.data == .struct_) for (it.data.struct_.fields) |f| if (std.mem.indexOfScalar(u8, f.ty, '<')) |lt| {
-            if (self.gsIndex(f.ty[0..lt])) |g| if (self.gstructs.items[g].own & 2 != 0) return self.failD(f.ty_pos, "a `unique` struct is a region by itself, not a field of another struct:", f.ty[0..lt]);
+            if (self.gsIndex(f.ty[0..lt])) |g| if (self.gstructs.items[g].own & 2 != 0) return self.failD(f.ty_pos, "a `unique` struct is an arena by itself, not a field of another struct:", f.ty[0..lt]);
         };
         for (self.fns.items) |fi| if (!fi.imported) try self.opqLits(fi.decl.unit, fi.decl.body);
         var w: i64 = 0;
@@ -4515,7 +4515,7 @@ pub const Lower = struct {
             if (pl.targ >= 2 and self.gnHasArr(self.rec_order.items[@intCast(pl.targ - 2)])) return self.failD(pl.arg_pos, "a record with an array field is not a type argument:", pl.arg);
             if (self.gstructs.items[pl.g].own & 2 != 0) for (self.pools.items) |o| {
                 if (std.mem.eql(u8, o.name, pl.name)) break;
-                if (o.bs == null and o.g == pl.g and o.targ == pl.targ) return self.failD(pl.pos, "a `unique` struct has one region for each type argument, this is a second one:", origName(pl.name));
+                if (o.bs == null and o.g == pl.g and o.targ == pl.targ) return self.failD(pl.pos, "a `unique` struct has one arena for each type argument, this is a second one:", origName(pl.name));
             };
             pl.word = w;
             w += gsWords(self.gstructs.items[pl.g], self.gnSize(pl.targ));
@@ -4608,7 +4608,7 @@ pub const Lower = struct {
 
     fn bvNew(self: *Lower, key: usize, name: []const u8, at: Pos, what: []const u8, w: *i64) Error!void {
         const lay = try self.blayout(name, at);
-        if (self.holdsOpaque(lay)) return self.failD(at, "a struct that holds an `opaque` struct stays in a region, it is not a variable, a parameter or a result:", origName(what));
+        if (self.holdsOpaque(lay)) return self.failD(at, "a struct that holds an `opaque` struct stays in an arena, it is not a variable, a parameter or a result:", origName(what));
         try self.bvals.put(self.alloc, key, .{ .word = w.*, .name = name, .pos = at });
         w.* += lay.words;
     }
@@ -5089,7 +5089,7 @@ pub const Lower = struct {
                 return self.fieldLoad(try self.elemAt(a.addr, a.f, sl, ej), dest);
             },
             .gen => |g| {
-                if (g.rest.len == 0) return self.failD(at, "a region of a generic struct is only passed to a function, not bound to a name:", text);
+                if (g.rest.len == 0) return self.failD(at, "an arena of a generic struct is only passed to a function, not bound to a name:", text);
                 return self.gsRead(g.pr, try self.fmt("x.{s}", .{g.rest}), at, elem, null, at, dest);
             },
         }
@@ -5178,7 +5178,7 @@ pub const Lower = struct {
         var vt = pr.targ;
         var roff: i64 = 0;
         if (pr.targ < 2 or pr.targ == 63) {
-            if (fld != null) return self.fail(fpos, "the element is not a record: the region does not hold records");
+            if (fld != null) return self.fail(fpos, "the element is not a record: the arena does not hold records");
         } else {
             const fl = fld orelse return self.failD(fpos, "the element is a record, name one of its fields:", what);
             const r = try self.gnRfield(pr.targ - 2, fl, fpos);
@@ -5604,13 +5604,13 @@ pub const Lower = struct {
     const MV_SH: u6 = 30;
     const OwTy = union(enum) { none, gen: struct { g: usize, targ: i64 }, bound: []const u8 };
     const K_OW_USED = "use of an `own` parameter after it was given away:";
-    const K_OW_LENT = "an `own` parameter takes a place in a region or an `own` parameter, not one that is only borrowed:";
+    const K_OW_LENT = "an `own` parameter takes a place in an arena or an `own` parameter, not one that is only borrowed:";
     const K_OW_TWICE = "a parameter is passed twice in one call that has an `own` parameter:";
     const K_OW_SET = "a parameter that names an `opaque` struct or is `own` is not assigned:";
-    const K_OW_MOVED = "use of a borrowed parameter after a call that moves the data of its pool, take it from its region again:";
+    const K_OW_MOVED = "use of a borrowed parameter after a call that moves the data of its pool, take it from its arena again:";
     const K_OW_ARG = "this call moves the data of a pool, so it is not an argument of a call that borrows from the pool:";
     const K_OW_MISS = "a function that calls a function with `moves` has the same `moves` in its own signature, it is missing for:";
-    const K_OW_WORK = "a `worker`, `coro` or `kernel` function cannot reach a region that holds an `opaque` struct:";
+    const K_OW_WORK = "a `worker`, `coro` or `kernel` function cannot reach an arena that holds an `opaque` struct:";
 
     fn owTarg(self: *Lower, arg: []const u8, f: *const ast.Fn) ?i64 {
         if (f.tparam) |tp| if (std.mem.eql(u8, tp, arg)) return 63;
@@ -6292,8 +6292,8 @@ pub const Lower = struct {
         for (d.params, 0..) |p, i| {
             const g = ops.items[i].ty;
             if (p.gs) |gn| {
-                const pr = prs.items[i] orelse return self.failD(args[i].pos, "this argument is not a region of the generic struct that the function takes:", argText(args[i]));
-                if (!std.mem.eql(u8, self.gstructs.items[pr.g].name, self.gstructs.items[self.gsIndex(gn) orelse pr.g].name)) return self.failD(args[i].pos, "this argument is not a region of the generic struct that the function takes:", argText(args[i]));
+                const pr = prs.items[i] orelse return self.failD(args[i].pos, "this argument is not an arena of the generic struct that the function takes:", argText(args[i]));
+                if (!std.mem.eql(u8, self.gstructs.items[pr.g].name, self.gstructs.items[self.gsIndex(gn) orelse pr.g].name)) return self.failD(args[i].pos, "this argument is not an arena of the generic struct that the function takes:", argText(args[i]));
                 if (std.mem.eql(u8, p.gs_arg, d.tparam.?)) {
                     if (targ >= 0 and targ != pr.targ) return self.failD(args[i].pos, "the arguments give two different types for the type parameter:", argText(args[i]));
                     targ = pr.targ;
@@ -6482,16 +6482,16 @@ pub const Lower = struct {
             const nm: ?[]const u8 = if (a.data == .name) a.data.name else null;
             const ri = if (nm) |n| self.regionIndex(n) else null;
             if (ri == null) {
-                if (loud) try self.softD(a.pos, "this parameter takes a region, give the name of a region here:", exprText(a));
+                if (loud) try self.softD(a.pos, "this parameter takes an arena, give the name of an arena here:", exprText(a));
                 return null;
             }
             const r = self.regions.items[ri.?];
             if (r.rec != null or r.value) {
-                if (loud) try self.softD(a.pos, "this region cannot be a region parameter, it is a region of records, of a struct or a union:", origName(nm.?));
+                if (loud) try self.softD(a.pos, "this arena cannot be an arena parameter, it is an arena of records, of a struct or a union:", origName(nm.?));
                 return null;
             }
             if (r.ty != p.ty) {
-                if (loud) try self.softD(a.pos, "the region has another element type than this region parameter:", origName(nm.?));
+                if (loud) try self.softD(a.pos, "the arena has another element type than this arena parameter:", origName(nm.?));
                 return null;
             }
             if (loud) try self.checkOwned(a.pos, nm.?);
@@ -6576,7 +6576,7 @@ pub const Lower = struct {
                         if (!std.mem.eql(u8, origName(rg.name), rg.name) and !std.mem.startsWith(u8, rg.name, "m0_")) continue;
                         const fp = ix.field_pos;
                         if (r.pos.line > fp.line or (r.pos.line == fp.line and r.pos.col > fp.col))
-                            return self.fail(.{ .line = fp.line, .col = fp.col - 1 }, "the element is not a record: the region does not hold records");
+                            return self.fail(.{ .line = fp.line, .col = fp.col - 1 }, "the element is not a record: the arena does not hold records");
                     };
                 }
                 if (ix.elem) |x| try self.belowIn(x);
@@ -6691,7 +6691,7 @@ pub const Lower = struct {
         }
         var s: usize = 0;
         while (s < self.rp_copies.items.len) : (s += 1) {
-            if (self.rp_copies.items.len > 4096) return self.fail(self.fns.items[self.rp_copies.items[s].tmpl].decl.name_pos, "too many region parameters in a function (24), or copies of functions with them in a program (4096):");
+            if (self.rp_copies.items.len > 4096) return self.fail(self.fns.items[self.rp_copies.items[s].tmpl].decl.name_pos, "too many arena parameters in a function (24), or copies of functions with them in a program (4096):");
             try self.rpScan(self.rp_copies.items[s].tmpl, s);
         }
         // D-N32: the effect of a copy: the regions its body names, and the effects of the functions it calls
@@ -6852,7 +6852,7 @@ pub const Lower = struct {
                 const j = rpAt(gd, pos) orelse continue;
                 if (a.data != .name) continue;
                 const w = (self.rpw[g] >> @intCast(j)) & 1 == 1;
-                if (a.mark == 1 and !w) return self.failD(a.pos, "the function does not write this region, so `mut` does not belong here:", a.data.name);
+                if (a.mark == 1 and !w) return self.failD(a.pos, "the function does not write this arena, so `mut` does not belong here:", a.data.name);
                 if (a.mark == 1) @constCast(a).mark = 3;
                 if (a.mark == 0 and w) {
                     if (self.mut_warn_n == 0) {
@@ -6872,7 +6872,7 @@ pub const Lower = struct {
         var names: std.ArrayList(*const ast.Expr) = .empty;
         try markedIn(e, &names, self.alloc);
         for (names.items) |n| {
-            if (n.mark == 1) return self.failD(n.pos, "`mut` stands before a region argument that the function writes, nowhere else:", n.data.name);
+            if (n.mark == 1) return self.failD(n.pos, "`mut` stands before an arena argument that the function writes, nowhere else:", n.data.name);
             if (n.mark == 2) return self.failD(n.pos, "`move` passes a linear value on, and this is not one:", n.data.name);
         }
     }
@@ -6940,7 +6940,7 @@ pub const Lower = struct {
             any = true;
         };
         if (!any) return;
-        const msg = "a linear struct cannot be stored in a region or a field:";
+        const msg = "a linear struct cannot be stored in an arena or a field:";
         for (self.file.items) |*item| if (item.data == .region) if (self.isLinear(item.data.region.struct_ty)) return self.failD(item.data.region.name_pos, msg, item.data.region.name);
         for (self.file.items) |*item| if (item.data == .struct_) for (item.data.struct_.fields) |f| if (f.arr == null and self.isLinear(f.ty)) return self.failD(f.pos, msg, f.name);
         for (self.fns.items) |fi| {
@@ -8216,12 +8216,12 @@ pub const Lower = struct {
         for (self.const_lines.items) |l| try out.print("{s}\n", .{l});
         for (self.chans.items) |c| {
             if (c.region_ty) |t| {
-                try out.print("chan {d} cap={s} kind=region:{s} max={s}\n", .{ c.idx, c.cap, tyName(t), c.max });
+                try out.print("chan {d} cap={s} kind=arena:{s} max={s}\n", .{ c.idx, c.cap, tyName(t), c.max });
             } else try out.print("chan {d} cap={s} kind=i64\n", .{ c.idx, c.cap });
         }
         for (self.regions.items) |r| {
-            if (r.imported) try out.print("import region {s} {d}\n", .{ r.name, r.slot });
-            if (r.exported) try out.print("export region {s} {d}\n", .{ r.name, r.slot });
+            if (r.imported) try out.print("import arena {s} {d}\n", .{ r.name, r.slot });
+            if (r.exported) try out.print("export arena {s} {d}\n", .{ r.name, r.slot });
         }
         for (self.region_lines.items) |l| try out.print("{s}\n", .{l});
         for (self.data_lines.items) |l| try out.print("{s}\n", .{l});
