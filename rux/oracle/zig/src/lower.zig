@@ -248,6 +248,8 @@ pub const Lower = struct {
     res: Op = .{ .text = "", .ty = .void },
     /// the block depth (an if adds 1, a loop 2): a SysResult is matched at the depth where it was bound
     depth: u32 = 0,
+    /// the call of the expression statement being lowered (a noreturn call has no value elsewhere)
+    stmt_call: ?*const ast.Expr = null,
     /// the call that a let or a return takes as a SysResult
     sr_at: ?*const ast.Expr = null,
 
@@ -1785,6 +1787,7 @@ pub const Lower = struct {
     }
 
     fn userCall(self: *Lower, e: *const ast.Expr, fi: *const FnInfo, args: []*ast.Expr, dest: Dest) Error!Op {
+        if (fi.decl.nr and self.stmt_call != e) try self.softD(e.pos, "a noreturn function has no value:", written(e));
         if (args.len != fi.params.len) try self.softD(e.pos, "wrong number of arguments for", fi.name);
         try self.calls.append(self.alloc, .{ self.f.?.id, fi.id });
         if (self.anyNotOwned()) try self.softD(e.pos, "call while a region is dropped or moved:", fi.name);
@@ -2120,6 +2123,7 @@ pub const Lower = struct {
     }
 
     fn callStmt(self: *Lower, e: *const ast.Expr, name: []const u8, args: []*ast.Expr) Error!void {
+        self.stmt_call = e;
         const dd: Dest = if (self.cur_kind == .kernel and std.mem.eql(u8, name, "store_col")) .none else .discard;
         _ = try self.callExpr(e, name, args, dd);
     }
@@ -2492,6 +2496,13 @@ pub const Lower = struct {
         }
         if (!ended) {
             try self.srCheckAll("a SysResult is neither matched nor returned before its scope ends:");
+            if (self.diverges(d.body)) {
+                if (d.ret != .void and (d.ret == .i64 or d.ret.sizedInt())) {
+                    try self.emitLine("End {s} 0", .{std.mem.trimEnd(u8, laneOpt(fromAst(d.ret)), " ")});
+                    try self.emitLine("", .{});
+                    return;
+                }
+            } else if (d.nr) try self.softD(d.name_pos, "a noreturn function must end in sys_exit or a call of a noreturn function:", d.name);
             if (d.ret != .void) return self.fail(d.end_pos, "a function with a result must end with `return`");
             if (self.anyNotOwned() and d.effects == null and !d.effects_none) try self.soft(d.end_pos, "a region is dropped or moved when the function ends");
             try self.emitLine("End", .{});
@@ -2505,6 +2516,24 @@ pub const Lower = struct {
     fn written(e: *const ast.Expr) []const u8 {
         if (e.data == .call and e.data.call.written.len > 0) return e.data.call.written;
         return if (e.data == .call) e.data.call.name else "";
+    }
+
+    /// a statement that never ends: sys_exit or a call of a noreturn function
+    fn divergingCall(self: *Lower, e: *const ast.Expr) bool {
+        if (e.data != .call) return false;
+        const n = e.data.call.name;
+        if (self.fn_index.get(n)) |fi| return self.fns.items[fi].decl.nr;
+        return std.mem.eql(u8, n, "sys_exit");
+    }
+
+    /// the statements end in a diverging call, or in an if whose two branches do
+    fn diverges(self: *Lower, list: []const ast.Stmt) bool {
+        if (list.len == 0) return false;
+        return switch (list[list.len - 1].data) {
+            .expr => |e| self.divergingCall(e),
+            .if_ => |i| if (i.els) |e| self.diverges(i.then) and self.diverges(e) else false,
+            else => false,
+        };
     }
 
     fn srBuiltin(name: []const u8) bool {
@@ -2594,7 +2623,7 @@ pub const Lower = struct {
                 return -1;
             },
             .expr => |e| {
-                if (e.data == .call and std.mem.eql(u8, e.data.call.name, "sys_exit")) return -1;
+                if (self.divergingCall(e)) return -1;
                 r |= rdi(srRd(e, nt, false));
             },
             .if_ => |i| {

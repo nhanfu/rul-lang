@@ -21,6 +21,8 @@ pub const Parser = struct {
     no_idx_bound: bool = false,
     /// the file is a module: a region has no `slot` (the compiler gives it one)
     in_module: bool = false,
+    /// the function being parsed is noreturn
+    cur_nr: bool = false,
     /// a sized integer type was named somewhere (the output then says that the program must be proved)
     sized: bool = false,
     enums: std.StringHashMapUnmanaged(void) = .empty,
@@ -481,6 +483,7 @@ pub const Parser = struct {
             const name_tok = self.p;
             var f = try self.parseFn(p, kind, exported, imported);
             f.pure = pure;
+            if (pure and f.nr) return self.failTok(self.toks[name_tok], "only an ordinary function can be noreturn:");
             if (pure and f.sr) return self.failTok(self.toks[name_tok], "only an ordinary function can have the result SysResult:");
             return .{ .pos = p, .data = .{ .fn_ = f } };
         }
@@ -538,8 +541,13 @@ pub const Parser = struct {
         var ret: ast.Ty = .void;
         const rpos = self.cur();
         var sr = false;
+        var nr = false;
         if (self.eat(.arrow)) {
-            if (self.isKw("SysResult")) {
+            if (self.isKw("noreturn")) {
+                self.p += 1;
+                nr = true;
+                ret = .i64;
+            } else if (self.isKw("SysResult")) {
                 self.p += 1;
                 sr = true;
                 ret = .i64;
@@ -557,6 +565,7 @@ pub const Parser = struct {
             if (is_req) try reqs.append(self.alloc, c) else try ens.append(self.alloc, c);
         }
         if (ens.items.len > 0 and ret == .void) return self.failTok(self.toks[np_tok], "ensures needs a function that returns a value:");
+        if (nr and (kind == .worker or kind == .kernel or kind == .pipeline)) return self.failTok(self.toks[np_tok], "only an ordinary function can be noreturn:");
         if (sr and (kind != .plain or exported or imported)) return self.failTok(self.toks[np_tok], "only an ordinary function can have the result SysResult:");
         if (sr and ens.items.len > 0) return self.failTok(self.toks[np_tok], "a function with the result SysResult takes no ensures:");
         if (self.isKw("effects")) {
@@ -590,11 +599,13 @@ pub const Parser = struct {
         var body: []ast.Stmt = &.{};
         var end_pos = self.pos();
         if (!imported) {
+            self.cur_nr = nr;
+            defer self.cur_nr = false;
             const r = try self.parseBlock();
             body = r.stmts;
             end_pos = r.end;
         }
-        return .{ .pos = p, .name = name, .name_pos = np, .kind = kind, .exported = exported, .imported = imported, .params = params.items, .ret = ret, .effects = effects, .effects_none = effects_none, .attrs = attrs, .body = body, .end_pos = end_pos, .requires = reqs.items, .ensures = ens.items, .sr = sr };
+        return .{ .pos = p, .name = name, .name_pos = np, .kind = kind, .exported = exported, .imported = imported, .params = params.items, .ret = ret, .effects = effects, .effects_none = effects_none, .attrs = attrs, .body = body, .end_pos = end_pos, .requires = reqs.items, .ensures = ens.items, .sr = sr, .nr = nr };
     }
 
     const Block = struct { stmts: []ast.Stmt, end: Pos };
@@ -667,6 +678,7 @@ pub const Parser = struct {
                 return .{ .pos = p, .data = .{ .continue_ = .{ .label = label, .label_pos = lp, .cond = cond } } };
             }
             if (std.mem.eql(u8, kw, "return")) {
+                if (self.cur_nr) return self.failTok(self.cur(), "a noreturn function cannot return:");
                 self.p += 1;
                 const n = self.cur().kind;
                 if (n == .rbrace or n == .semi or n == .eof) return .{ .pos = p, .data = .{ .ret = null } };

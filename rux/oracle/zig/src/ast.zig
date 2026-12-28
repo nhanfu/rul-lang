@@ -150,6 +150,8 @@ pub const Fn = struct {
     pure: bool = false,
     /// the result is a SysResult (an i64 whose sign tells Ok from Err)
     sr: bool = false,
+    /// `-> noreturn`: the function never returns (its calls end the paths that reach them)
+    nr: bool = false,
     /// the file of the function, as the `# FILE:LINE` comments name it (empty: the program)
     file: []const u8 = "",
     /// the unit of the function: 0 the program, else a module (its functions are lowered only when they are called)
