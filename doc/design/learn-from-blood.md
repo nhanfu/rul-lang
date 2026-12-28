@@ -330,7 +330,7 @@ Những thứ đọc được ở Blood mà thuộc phạm vi của thread test.
 
 **C khác đề xuất.** Cache theo chữ ký từng hàm chưa an toàn: bộ sinh nghĩa vụ đọc thân hàm được gọi (`ob_ens_names`, `ob_len_flags`) và đánh số toàn cục, nên chỉ so chữ ký sẽ nhận lại chứng minh đã cũ. Muốn làm thì trước hết nơi gọi chỉ được dựa vào chữ ký. Trên chính `rux.rux`, `rulc` báo `NOT VERIFIED` (hết chỗ của lát chứng minh, có từ trước) nên cache không áp dụng.
 
-Lỗ có sẵn, chưa vá: sinh `worker fn` không chứng minh `requires` của nó (chỉ kiểm lúc chạy).
+Lỗ có sẵn, đã vá ngày 2026-12-28 (D-P112): sinh `worker fn` không chứng minh `requires` của nó.
 
 ## 7. Quyết định
 
