@@ -1,0 +1,247 @@
+# rux/rx/lb.rux: the bound of a loop, its records and the measures that may show it (chore plan B3; the goals are in
+# rux/rx/obc_c.rux). Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rx.defs
+use rx.base
+use rx.cm
+use rx.cs
+use rx.gen1
+use rx.gen2
+use rx.hv
+use rx.ob1
+use rx.ob2
+use rx.ob4
+use rx.ob5
+use rx.ob8
+use rx.obc
+use rx.size
+
+data d0 {
+K_LEN = "len"
+}
+
+# lb_plain(e): 1 when e is made of numbers, constants, variables in scope, + - * and len(R): its value can be taken at any
+# place of the loop and nothing in it runs
+fn lb_plain(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, e: i64) -> i64 {
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  let t = r_ast[(e << 3) + defs::A_TOK]
+  if k == defs::E_INT {
+    return 1
+  }
+  if k == defs::E_IDENT {
+    return i64(0 <= ob5::ob_var_find(r_src, r_globals, r_toks, r_ob, t) || 0 <= size::find_const(r_src, r_globals, r_toks, r_consts, t))
+  }
+  if k == defs::E_BIN {
+    let op = r_toks[(t << 2) + defs::TK_KIND]
+    if op != defs::T_PLUS && op != defs::T_MINUS && op != defs::T_STAR {
+      return 0
+    }
+    return lb_plain(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_A]) & lb_plain(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_B])
+  }
+  if k == defs::E_CALL {
+    if gen1::find_fn(r_src, r_globals, r_toks, r_funs, t) < 0 && base::tkeq(r_src, r_toks, t, "K_LEN.off", "K_LEN.len") == 1 {
+      return i64(0 <= ob5::ob_reg_arg(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_A]))
+    }
+  }
+  return 0
+}
+
+# lb_sets(first, tok): how many statements of the block set the variable tok
+fn lb_sets(r_src: region u8, r_toks: region i64, r_ast: region i64, first: i64, tok: i64) -> i64 {
+  var s = first
+  var n = 0
+  loop {
+    break if s == 0
+    let k = r_ast[(s << 3) + defs::A_KIND]
+    if k == defs::S_IF || k == defs::S_SWITCH {
+      n = n + lb_sets(r_src, r_toks, r_ast, r_ast[(s << 3) + defs::A_B], tok) + lb_sets(r_src, r_toks, r_ast, r_ast[(s << 3) + defs::A_C], tok)
+    } else if k == defs::S_WHILE || k == defs::S_LOOP || k == defs::S_ARM || k == defs::S_LEASE {
+      n = n + lb_sets(r_src, r_toks, r_ast, r_ast[(s << 3) + defs::A_B], tok)
+    } else {
+      n = n + ob5::ob_cnt_touch1(r_src, r_toks, r_ast, s, tok)
+    }
+    s = r_ast[(s << 3) + defs::A_NEXT]
+  }
+  return n
+}
+
+# lb_moves(e, body): how many statements of the body set a variable of e
+fn lb_moves(r_src: region u8, r_toks: region i64, r_ast: region i64, e: i64, body: i64) -> i64 {
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  if k == defs::E_IDENT {
+    return lb_sets(r_src, r_toks, r_ast, body, r_ast[(e << 3) + defs::A_TOK])
+  }
+  if k == defs::E_BIN {
+    return lb_moves(r_src, r_toks, r_ast, r_ast[(e << 3) + defs::A_A], body) + lb_moves(r_src, r_toks, r_ast, r_ast[(e << 3) + defs::A_B], body)
+  }
+  return 0
+}
+
+# lb_put(w, body): one more candidate, with its value on entry. The rate of a measure that one statement alone changes is read at
+# the first way back (0 here); any other has the rate 1
+fn lb_put(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, w: i64, body: i64) -> i64 {
+  let n = r_ob[defs::G_LBN]
+  if !(n < defs::LBC_MAX) {
+    return 0
+  }
+  let m = obc::lb_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, w)
+  if m < 0 {
+    return 0
+  }
+  let c = defs::OB_LBC + n
+  r_ob[c] = w
+  r_ob[c + 1] = m
+  r_ob[c + 2] = -1
+  r_ob[c + 3] = i64(lb_moves(r_src, r_toks, r_ast, w >> 2, body) != 1)
+  r_ob[defs::G_LBN] = n + 4
+  return 0
+}
+
+# lb_cmp(c, neg, body): the candidates of the condition c that holds in an iteration (of !c when neg = 1)
+fn lb_cmp(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, c: i64, neg: i64, body: i64) -> i64 {
+  let k = r_ast[(c << 3) + defs::A_KIND]
+  let op = r_toks[(r_ast[(c << 3) + defs::A_TOK] << 2) + defs::TK_KIND]
+  let a = r_ast[(c << 3) + defs::A_A]
+  let b = r_ast[(c << 3) + defs::A_B]
+  if k == defs::E_UN && op == defs::T_BANG {
+    return lb_cmp(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, 1 - neg, body)
+  }
+  if k != defs::E_BIN {
+    return 0
+  }
+  if (op == defs::T_ANDAND && neg == 0) || (op == defs::T_OROR && neg == 1) {
+    lb_cmp(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, neg, body)
+    return lb_cmp(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b, neg, body)
+  }
+  let lt = op == defs::T_LT || op == defs::T_LE
+  let gt = op == defs::T_GT || op == defs::T_GE
+  let ne = (op == defs::T_NE && neg == 0) || (op == defs::T_EQ && neg == 1)
+  if !(lt || gt || ne) || base::is_fp(r_ast[(c << 3) + defs::A_E]) == 1 {
+    return 0
+  }
+  if lb_plain(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_path, r_mod, a) == 0 || lb_plain(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_path, r_mod, b) == 0 {
+    return 0
+  }
+  if ne || (lt && neg == 0) || (gt && neg == 1) {
+    lb_put(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 4 * c, body)
+  }
+  if ne || (gt && neg == 0) || (lt && neg == 1) {
+    lb_put(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 4 * c + 1, body)
+  }
+  return 0
+}
+
+# lb_steps(body): the candidates of the variables that the top of the body steps up or down
+fn lb_steps(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, body: i64) -> i64 {
+  var s = body
+  loop {
+    break if s == 0
+    if r_ast[(s << 3) + defs::A_KIND] == defs::S_ASSIGN {
+      let lhs = r_ast[(s << 3) + defs::A_A]
+      let op = r_toks[(r_ast[(s << 3) + defs::A_TOK] << 2) + defs::TK_KIND]
+      if r_ast[(lhs << 3) + defs::A_KIND] == defs::E_IDENT {
+        var up = gen2::assign_op(op) == defs::T_PLUS
+        var down = gen2::assign_op(op) == defs::T_MINUS
+        if op == defs::T_ASSIGN {
+          let e = r_ast[(s << 3) + defs::A_B]
+          if r_ast[(e << 3) + defs::A_KIND] == defs::E_BIN {
+            let eo = r_toks[(r_ast[(e << 3) + defs::A_TOK] << 2) + defs::TK_KIND]
+            up = eo == defs::T_PLUS
+            down = eo == defs::T_MINUS
+          }
+        }
+        if (up || down) && lb_plain(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_path, r_mod, lhs) == 1 {
+          lb_put(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 4 * lhs + 2 + i64(down), body)
+        }
+      }
+    }
+    s = r_ast[(s << 3) + defs::A_NEXT]
+  }
+  return 0
+}
+
+# lb_enter(s): the record of the loop s, before its variables are forgotten: the bound and the candidates with their values
+# on entry. The record of a loop is the one of its place in the nest (OB_LFR).
+fn lb_enter(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, s: i64) -> i64 {
+  let b = defs::OB_LB + defs::LB_W * r_ob[defs::G_OBLFN]
+  let bd = r_ast[(s << 3) + defs::A_C]
+  let cond = r_ast[(s << 3) + defs::A_A]
+  let body = r_ast[(s << 3) + defs::A_B]
+  let loops = r_ast[(s << 3) + defs::A_KIND] == defs::S_LOOP
+  r_ob[b + defs::LB_N] = -1
+  r_ob[b + defs::LB_PICK] = 0
+  r_ob[b + defs::LB_AT] = r_ast[(s << 3) + defs::A_TOK]
+  r_ob[b + defs::LB_FIRST] = defs::OB_LBC + r_ob[defs::G_LBN]
+  r_ob[b + defs::LB_END] = r_ob[b + defs::LB_FIRST]
+  # no bound; or the check of `let x: T` (refine::td_let: a while with the test 1 == 0 and no body), which never goes round
+  if bd == 0 || body == 0 && !loops {
+    return b
+  }
+  let n = size::ob_cval(r_src, r_globals, r_toks, r_ast, r_consts, bd - 1)
+  if n < 0 || 16777216 < n {
+    return b
+  }
+  r_ob[b + defs::LB_N] = n
+  if !loops {
+    lb_cmp(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, cond, 0, body)
+  }
+  var q = body
+  loop {
+    break if q == 0
+    if r_ast[(q << 3) + defs::A_KIND] == defs::S_BREAK && r_ast[(q << 3) + defs::A_B] != 0 {
+      lb_cmp(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(q << 3) + defs::A_B], 1, body)
+    }
+    if r_ast[(q << 3) + defs::A_KIND] == defs::S_IF && r_ast[(q << 3) + defs::A_C] == 0 {
+      if ob8::ob_ends_ret(r_ast, r_ast[(q << 3) + defs::A_B]) != 0 {
+        lb_cmp(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(q << 3) + defs::A_A], 1, body)
+      }
+    }
+    q = r_ast[(q << 3) + defs::A_NEXT]
+  }
+  lb_steps(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, body)
+  r_ob[b + defs::LB_END] = defs::OB_LBC + r_ob[defs::G_LBN]
+  return b
+}
+
+# lb_head(b): the count and the candidates at the head of an iteration (its variables have no facts but the invariant)
+fn lb_head(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, b: i64) -> i64 {
+  if r_ob[b + defs::LB_N] < 0 {
+    return 0
+  }
+  r_ob[b + defs::LB_K] = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob2::ob_sym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, 1, r_ob[b + defs::LB_AT], hv::ob_nextver(r_globals)))
+  var c = r_ob[b + defs::LB_FIRST]
+  loop {
+    break if c == r_ob[b + defs::LB_END]
+    r_ob[c + 2] = obc::lb_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ob[c])
+    if r_ob[c + 2] < 0 {
+      r_ob[c + 2] = r_ob[c + 1]
+    }
+    c = c + 4
+  }
+  return 0
+}
+
+# lb_facts(b, it): the facts at the start of the body are all there; with a clause `iterations K <= E` (it, cs::it_body
+# proves K + 1 <= E) the bound needs only E <= N, when that can be shown
+fn lb_facts(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, b: i64, it: i64) -> i64 {
+  r_ob[b + defs::LB_H1] = r_globals[defs::G_OBNF]
+  if r_ob[b + defs::LB_N] < 0 || it == 0 {
+    return 0
+  }
+  let room = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[b + defs::LB_N]), r_ob[it + 3], -1)
+  if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, room) == 0 {
+    # E <= N is not shown: the measures of the loop are tried
+    return 0
+  }
+  ob4::ob_setp(r_ob, 0, r_ob[b + defs::LB_N])
+  obc::ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 46, r_ob[b + defs::LB_AT], room, r_ob[b + defs::LB_AT])
+  r_ob[b + defs::LB_N] = -1
+  return 0
+}
+
+# lb_leave(b): the candidates of the loop are taken away
+fn lb_leave(r_ob: region i64, b: i64) -> i64 {
+  r_ob[defs::G_LBN] = r_ob[b + defs::LB_FIRST] - defs::OB_LBC
+  return 0
+}

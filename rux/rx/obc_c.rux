@@ -1,0 +1,201 @@
+# rux/rx/obc_c.rux: a part of rux/rx/obc.rux (doc/design/module-state.md section 13, D-N42): the bound of a loop is
+# proved (chore plan B3, D-P109). A loop with `@bound(N)` stops with trap 70 when it goes back to its test more than N
+# times. The generator gives it a count K of the iterations completed (a symbol, K = 0 at the first test) and a measure m
+# that falls: at each way back to the test it shows
+#   m now <= m at the head of this iteration - RATE      (so m at the head <= m on entry - RATE * K, the hyp of the next goal)
+#   K + 1 <= N
+# m comes from the test of the loop (`i < n`: n - i), from a `break if` or an `if` that leaves at the top of the body, or
+# from a variable that the body steps (rx/lb.rux gathers them). With a clause `iterations K <= E` the count is proved
+# there, and E <= N is enough.
+
+# lb_row(w): the row of the candidate w (4 * node + form) in the state at hand; -1: none. Forms of a comparison node a op b:
+# 0: b - a, 1: a - b; of a name: 2: -v, 3: v
+fn lb_row(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, w: i64) -> i64 {
+  let n = w >> 2
+  let form = w & 3
+  let nf = r_globals[defs::G_OBNF]
+  let sm = r_globals[defs::G_OBMATH]
+  r_globals[defs::G_OBMATH] = 1
+  var r = -1
+  if form < 2 {
+    let a = ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(n << 3) + defs::A_A], 0, 0)
+    let b = ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(n << 3) + defs::A_B], 0, 0)
+    if 0 <= a && 0 <= b {
+      if form == 0 {
+        r = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, b, a, -1)
+      } else {
+        r = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, b, -1)
+      }
+    }
+  } else {
+    let v = ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, n, 0, 0)
+    if 0 <= v {
+      r = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0), v, 2 * form - 5)
+    }
+  }
+  r_globals[defs::G_OBMATH] = sm
+  r_globals[defs::G_OBNF] = nf
+  if 0 <= r {
+    if hv::ob_wide(r_ob, r) == 1 {
+      return -1
+    }
+  }
+  return r
+}
+
+# lb_defs(row): the definitions of the variables of row again as facts (they may be older than the window of 64 facts)
+fn lb_defs(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, row: i64) -> i64 {
+  let b = defs::OB_LIN + row * 32
+  var k = 0
+  loop {
+    break if !(k < r_ob[b])
+    let sym = r_ob[b + 2 + 2 * k]
+    let d = r_ob[defs::OB_DEF + sym]
+    if 0 <= d {
+      r_globals[defs::G_OBTAG] = 4
+      ob4::ob_fact_eq(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, sym), d)
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# lb_again(from, to, row): the facts from..to that share a symbol with row, again, when they are older than the window
+fn lb_again(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, from: i64, to: i64, row: i64) -> i64 {
+  let ep = hv::ob_nextver(r_globals)
+  ob2::ob_mark_row(r_ob, row, ep)
+  var pass = 0
+  var n = 0
+  let top = r_globals[defs::G_OBNF]
+  if top <= 48 {
+    return 0
+  }
+  loop {
+    break if pass == 2
+    var i = to - 1
+    loop {
+      break if i < from || n == 12
+      if ob2::ob_row_marked(r_ob, r_ob[defs::OB_FACT + i], ep) == 1 {
+        ob2::ob_mark_row(r_ob, r_ob[defs::OB_FACT + i], ep)
+        if pass == 1 {
+          r_globals[defs::G_OBTAG] = r_ob[defs::OB_FTAG + i]
+          ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_FACT + i])
+          n = n + 1
+        }
+      }
+      i = i - 1
+    }
+    pass = pass + 1
+  }
+  return 0
+}
+
+# lb_goals(b, c, t, emit): the two goals of the candidate c (its place in OB_LBC) at a way back to the test of the loop of the
+# record b; emit = 0: 1 when both are shown; emit = 1: they are written
+fn lb_goals(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, b: i64, c: i64, t: i64, emit: i64) -> i64 {
+  let nf = r_globals[defs::G_OBNF]
+  let sg = r_globals[defs::G_OBTAG]
+  let entry = r_ob[c + 1]
+  let head = r_ob[c + 2]
+  let now = lb_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ob[c])
+  if now < 0 {
+    return 0
+  }
+  if r_ob[c + 3] == 0 {
+    # the rate: the fall of the measure in this iteration when it is a constant, else 1
+    var by = 1
+    let e = ob2::ob_expand(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, now, 6)
+    if 0 <= e {
+      let d = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, head, e, -1)
+      if 0 <= d {
+        if r_ob[defs::OB_LIN + d * 32] == 0 && 1 < r_ob[defs::OB_LIN + d * 32 + 1] && r_ob[defs::OB_LIN + d * 32 + 1] < 65536 {
+          by = r_ob[defs::OB_LIN + d * 32 + 1]
+        }
+      }
+    }
+    r_ob[c + 3] = by
+  }
+  let by = r_ob[c + 3]
+  let k = r_ob[b + defs::LB_K]
+  let used = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, entry, head, -1), k, 0 - by)
+  let fall = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, head, now, -1), ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, by), -1)
+  if used < 0 || fall < 0 {
+    return 0
+  }
+  let room = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[b + defs::LB_N] - 1), k, -1)
+  # old facts are pushed again only when they left the window: at most 13 facts are used for one goal, the latest first
+  let far = i64(48 < nf)
+  if far == 1 {
+    lb_again(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, r_ob[b + defs::LB_H1], fall)
+    lb_defs(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, now)
+  }
+  var ok = 1
+  if emit == 0 {
+    ok = ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, fall)
+  } else {
+    ob4::ob_setp(r_ob, 0, r_ob[b + defs::LB_N])
+    ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 46, t, fall, t)
+  }
+  r_globals[defs::G_OBNF] = nf
+  if far == 1 {
+    lb_again(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, r_ob[b + defs::LB_H1], used)
+    lb_defs(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, entry)
+  }
+  r_globals[defs::G_OBTAG] = 2
+  ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, used)
+  if emit == 1 {
+    ob4::ob_setp(r_ob, 0, r_ob[b + defs::LB_N])
+    ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 46, t, room, t)
+  } else if ok == 1 {
+    ok = ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, room)
+  }
+  r_globals[defs::G_OBNF] = nf
+  r_globals[defs::G_OBTAG] = sg
+  return ok
+}
+
+# lb_paths(c, t, emit): lb_goals on each path of the last `if` of the body (D-P100); 0 when the paths are not kept
+fn lb_paths(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, c: i64, t: i64, emit: i64) -> i64 {
+  if r_ob[G_PTM] == 1 {
+    return 0
+  }
+  r_ob[defs::LB_PC] = c
+  r_ob[defs::LB_PE] = emit
+  r_ob[defs::G_PTI] = -1
+  let ok = pt_try(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, t)
+  r_ob[defs::G_PTI] = 0
+  return ok
+}
+
+# lb_back(b, t, ends): the bound at a way back to the test of the loop of the record b (ends = 1: the end of the body). The first
+# way back chooses the candidate; when none shows the bound, a goal that does not hold is written and the kernel refuses it.
+fn lb_back(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_text: region u8, r_ob: region i64, r_nm: region u8, r_path: region u8, r_mod: region i64, b: i64, t: i64, ends: i64) -> i64 {
+  if r_ob[b + defs::LB_N] < 0 {
+    return 0
+  }
+  var c = r_ob[b + defs::LB_FIRST]
+  var end = r_ob[b + defs::LB_END]
+  if r_ob[b + defs::LB_PICK] != 0 {
+    c = r_ob[b + defs::LB_PICK]
+    end = c + 4
+  }
+  loop {
+    break if !(c < end)
+    if lb_goals(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b, c, t, 0) == 1 {
+      r_ob[b + defs::LB_PICK] = c
+      return lb_goals(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b, c, t, 1)
+    }
+    if ends == 1 {
+      if lb_paths(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, c, t, 0) == 1 {
+        r_ob[b + defs::LB_PICK] = c
+        return lb_paths(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, c, t, 1)
+      }
+    }
+    c = c + 4
+  }
+  let room = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[b + defs::LB_N] - 1), r_ob[b + defs::LB_K], -1)
+  ob4::ob_setp(r_ob, 0, r_ob[b + defs::LB_N])
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 46, r_ob[b + defs::LB_AT], room, t)
+  r_ob[b + defs::LB_N] = -1
+  return 0
+}
