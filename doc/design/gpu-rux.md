@@ -30,6 +30,8 @@ Trong code CPU:
 | `gpu_min(g, out, xs)`, `gpu_max(g, out, xs)` | như `gpu_sum`, ghi giá trị nhỏ nhất, lớn nhất vào `out[0]`; `-22` khi `xs` rỗng |
 | `gpu_close(g)` | `i64` |
 
+Chương trình dùng GPU khai báo quyền `GPU_DISPATCH` (`cap GPU_DISPATCH | STDIO`) hoặc `cap auto`, cả khi chạy trên bộ giả lập; `cap auto` tự thêm bit này.
+
 ## Phép tổng
 
 `gpu_sum` cộng theo một cây cố định: mỗi khối 64 phần tử cộng lần lượt từ 0, rồi các tổng đó lại cộng theo khối 64, đến khi còn một số. Trên adapter mỗi tầng là một lần dispatch (shader viết sẵn trong `rux_gpu.c`, không cần `on workgroup` hay `gpu_barrier`); bộ giả lập cộng đúng thứ tự đó bằng `f32`. Array rỗng cho 0. Tích vô hướng: một kernel nhân từng phần tử rồi `gpu_sum`.
