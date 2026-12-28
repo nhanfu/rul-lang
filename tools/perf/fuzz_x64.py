@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Differential test of two Rux x86_64 toolchains on random programs.
 
-usage: fuzz_x64.py OLD_BUILD_DIR NEW_BUILD_DIR [first_seed [count]]
+usage: fuzz_x64.py OLD_BUILD_DIR NEW_BUILD_DIR [first_seed [count]] [--v12]
+
+--v12 adds the builtins of .rl v1.2 (mul_high_u, div_u, load_le64, find_byte, ...); both builds need them.
 
 Each program is compiled with `rulc --dev` of both rux/build directories and run; standard output and the
 exit code must be the same (a trap is an exit code, so traps must match too). A failing program is kept as
@@ -12,6 +14,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 BIG = [0, 1, 2, 3, 5, 7, 8, 63, 64, 127, 128, 255, 256, 1000, 65535, 2147483647, 2147483648, 4294967295,
        4294967296, 9223372036854775807, -1, -2, -128, -129, -2147483648, -2147483649, -9223372036854775807]
+
+
+V12 = False
 
 
 class Gen:
@@ -32,8 +37,10 @@ class Gen:
             if env and r.random() < 0.75:
                 return r.choice(env)
             return self.const()
-        k = r.randrange(17)
+        k = r.randrange(24 if V12 else 17)
         e = lambda: self.expr(env, depth - 1, calls)
+        if k >= 17:
+            return self.v12(k, e)
         # operations on constants only, which a backend may compute itself
         if k == 14:
             return f"({self.const()} {r.choice(['+', '-', '*', '&', '|', '^'])} {self.const()})"
@@ -67,6 +74,28 @@ class Gen:
         if k == 12:
             return f"(0 - {e()})"
         return f"({e()} {r.choice(['+', '^'])} {self.const()})"
+
+    def v12(self, k, e):
+        r = self.r
+        if k == 17:
+            return f"mul_high_u({e()}, {e()})"
+        if k == 18:
+            by = f"(({e()} & 1023) + 1)" if r.random() < 0.9 else e()
+            return f"{r.choice(['div_u', 'rem_u'])}({e()}, {by})"
+        if k == 19:
+            at = str(r.randrange(0, 121)) if r.random() < 0.4 else f"(({e()}) & 120)"
+            return f"{r.choice(['load_le32', 'load_le64', 'load_be32'])}(text, {at})"
+        if k == 20 and r.random() < 0.05:
+            # may trap
+            return f"load_le64(text, ({e()}) & 127)"
+        # a scan of [lo, hi): lo <= 63 <= hi <= 128
+        lo = str(r.randrange(0, 64)) if r.random() < 0.4 else f"(({e()}) & 63)"
+        hi = str(r.randrange(63, 129)) if r.random() < 0.4 else f"((({e()}) & 63) + 64)"
+        byte = str(r.randrange(0, 8)) if r.random() < 0.7 else e()
+        if r.random() < 0.3:
+            byte = f"({r.randrange(0, 8)} | ({e()} << 8) | ({r.randrange(0, 8)} << 16))"
+            return f"find_byte3(text, {lo}, {hi}, {byte})"
+        return f"{r.choice(['find_byte', 'count_byte'])}(text, {lo}, {hi}, {byte})"
 
     def cond(self, env, depth, calls):
         r = self.r
@@ -160,12 +189,17 @@ class Gen:
         r = self.r
         text = ["cap STDIO | DIVERGE", "", "region outb: u8 slot 0 len 32", "region arr: i64 slot 1 len 16",
                 "region bytes: u8 slot 2 len 32", ""]
+        if V12:
+            text.insert(-1, "region text: u8 slot 3 len 128")
         for i in range(r.randrange(2, 7)):
             text += self.func(i)
         text += ["fn show(x: i64) -> i64 {", "  var i = 0", "  while i < 16 @bound(16) {",
                  "    let d = (x >> ((15 - i) * 4)) & 15", "    var c = d + 48", "    if d > 9 {", "      c = d + 87", "    }",
                  "    outb[i] = u8(c)", "    i += 1", "  }", "  outb[16] = u8(10)", "  sys_write(1, outb, 0, 17)", "  return 0", "}", ""]
         text += ["entry fn main() -> i64 {", "  var h = 0"]
+        if V12:
+            mul = r.randrange(1, 9)
+            text += ["  var t = 0", "  while t < 128 @bound(128) {", f"    text[t] = u8(((t * {mul}) >> 1) & 7)", "    t += 1", "  }"]
         for name, n, _ in self.funcs:
             for _ in range(2):
                 text.append(f"  h = h * 1000003 + {name}({', '.join(self.const() for _ in range(n))})")
@@ -205,6 +239,10 @@ def one(args):
 
 
 def main():
+    global V12
+    if "--v12" in sys.argv:
+        V12 = True
+        sys.argv.remove("--v12")
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     old, new = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])

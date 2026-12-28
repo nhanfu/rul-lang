@@ -169,6 +169,7 @@ Byte:  8..11 (32-bit)                       12..15 (32-bit)
    - `0x2F` `Rem`: Checked scalar `I64`/`U8` remainder (traps with exit `72`).
    - `0x38` `ShrS`: Scalar `I64` arithmetic shift right (`& 63`).
    - `0x39` `CmpLtU`: Scalar `I64` unsigned less-than comparison (`(a as u64) < (b as u64)`).
+   - `v1.2` (an image that uses one of these has minor version `2`; `x86_64` only, the other backends refuse them): `0x3B` `MulHiU` (high 64 bits of the unsigned 128-bit product); `0x3C` `DivU` and `0x3D` `RemU` (unsigned, exit `72` on a zero divisor); `0x3E` `LoadLE32`, `0x3F` `LoadLE64`, `0x41` `LoadBE32` (read 4 or 8 bytes of a `u8` region, `0 <= i <= len - width`, else exit `71`); `0x42` `FindByte`, `0x43` `CountByte`, `0x44` `FindByte3` (scan `[from, to)` of a `u8` region, `0 <= from <= to <= len`, else exit `71`; the find forms give the first index or `to`).
 
 3. **Hardware I/O & Contract (`0x30`, `0x40` — 2 opcodes)**:
    - `0x30` `RingEnqueue`: Enqueue output to hardware ring buffer (requires `CAP_NET_RING = 0x01`).

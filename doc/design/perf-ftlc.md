@@ -183,3 +183,33 @@ Còn lại so với đích "không thua ftlc": còn 1,7 đến 5,5 lần.
 - `hasher` (2,2 lần): cần `mulhi_u`, `load_le64` (C1, C2).
 - `intarith` (1,7 lần), `liveness` (1,7 lần): B6, và `/u`, `%u` cho `intarith` (C1).
 
+## 9. Đã làm: chín lệnh mới (`.rl` 1.2)
+
+| Lệnh | Trong Rux | Ý nghĩa |
+|---|---|---|
+| `MulHiU` | `mul_high_u(a, b)` | 64 bit cao của tích không dấu |
+| `DivU`, `RemU` | `div_u(a, b)`, `rem_u(a, b)` | chia, dư không dấu; chia cho 0 thì trap 72 |
+| `LoadLE32`, `LoadLE64`, `LoadBE32` | `load_le32(r, i)`, `load_le64(r, i)`, `load_be32(r, i)` | đọc 4 hoặc 8 byte của region `u8` |
+| `FindByte`, `CountByte` | `find_byte(r, from, to, c)`, `count_byte(r, from, to, c)` | tìm, đếm một byte; SSE2, 16 byte một bước |
+| `FindByte3` | `find_byte3(r, from, to, set)` | byte đầu tiên bằng một trong ba byte ở 24 bit thấp của `set` |
+
+Đọc hoặc quét ngoài region thì trap 71. Proof kernel từ chối chương trình khi không chứng minh được khoảng đọc nằm trong region hoặc số chia khác 0; `rulc --dev` để việc đó cho trap lúc chạy. Image dùng các lệnh này có minor version 2, image khác không đổi. Hàm do người dùng viết trùng tên vẫn được ưu tiên.
+
+Số đo (cùng máy, trung vị 7 lần, `examples/ftlc/run.py`; kết quả tính của mọi bản giống bản C++):
+
+| Module | g++ -O2 | g++ -O3 | ftlc | Rux (mục 8) | Rux (lệnh mới) | so với ftlc |
+|---|---:|---:|---:|---:|---:|---:|
+| intarith | 21 ms | 21 ms | 30 ms | 52 ms | 38 ms | 1,3 lần |
+| sha256 | 674 ms | 303 ms | 337 ms | 1199 ms | 1195 ms | 3,5 lần |
+| hasher | 76 ms | 75 ms | 65 ms | 150 ms | 116 ms | 1,8 lần |
+| scan | 76 ms | 75 ms | 67 ms | 360 ms | 86 ms | 1,3 lần |
+| liveness | 32 ms | 30 ms | 31 ms | 53 ms | 53 ms | 1,7 lần |
+
+Phần lớn cải thiện của `scan` đến từ `find_byte3`, cùng loại hàm tìm ba byte bằng SIMD mà bản của ftlc dùng: bản thử với ba lượt `find_byte` nối nhau chỉ xuống được 174 ms.
+
+Giới hạn:
+
+- Chỉ x86_64. `aarch64`, `tier0`, `wasm` và decompile từ chối các lệnh này.
+- Bộ đếm cost của verifier tính một lần quét là một bước, dù thời gian chạy tăng theo độ dài. Cần sửa trước khi dựa vào cost cho chương trình không tin cậy.
+- `sha256` còn chậm nhất: cần bỏ kiểm tra biên đã chứng minh, mở vòng lặp ngắn và giữ phần tử region trong thanh ghi (B6).
+

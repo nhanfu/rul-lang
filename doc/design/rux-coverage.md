@@ -113,6 +113,15 @@ Checked by `rux/check_rux_coverage.sh`: every opcode of `rux/asm/opcodes.txt` ha
 | FfiBuf | `ro(r, off, len)`, `mut(r, off, len)` in an extern call | ffi_sha |
 | FfiCall | `extern "lib" fn NAME(...)` call | ffi_worker_safe |
 | FailExit | a failed `requires`, `ensures` or `invariant` (no source form of its own) | contract_nocap_fail |
+| MulHiU | `mul_high_u(a, b)` | v12_wide |
+| DivU | `div_u(a, b)` | v12_wide |
+| RemU | `rem_u(a, b)` | v12_wide |
+| LoadLE32 | `load_le32(r, i)` | v12_wide |
+| LoadLE64 | `load_le64(r, i)` | v12_wide |
+| LoadBE32 | `load_be32(r, i)` | v12_wide |
+| FindByte | `find_byte(r, from, to, byte)` | v12_scan |
+| CountByte | `count_byte(r, from, to, byte)` | v12_scan |
+| FindByte3 | `find_byte3(r, from, to, set)`, the three bytes in the low 24 bits of `set` | v12_scan |
 
 ## Directives
 
