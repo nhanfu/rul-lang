@@ -2775,8 +2775,8 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
 - D-P110 (chore plan B3, D-CH1). `@depth(N)` is proved (`rux/rx/dp.rux`). The functions of the circle of calls through f get one measure over their parameters: an argument or the distance of
   two. Its limits L and H are read from the `requires` and proved at the start of each function of the circle; at each call round the circle the measure moves by one or more, always the
   same way (kind 47); and N >= H - L + 1 + the longest chain of calls below the circle, a function with `@depth(M)` counting M. A function that calls through a table counts all its members,
-  and a function with an unbounded recursion below it is refused. Recursion without `@depth` needs `cap DIVERGE`, as a loop without `@bound` (trap 78 is left for it,
-  and, found by C7, for `@depth` too: the frames above the circle and the size of the frames are not counted, `rux/tests/crash/o78_*`).
+  and a function with an unbounded recursion below it is refused. Recursion without `@depth` needs `cap DIVERGE`, as a loop without `@bound` (trap 78 is left for it;
+  the frames above the circle and the size of the frames are not counted here but by vfy, D-P113).
   Tests: `rux/tests/crash/c70_*`, `s70_*`.
 - D-P111 (chore plan C8). A worker fn that only `spawn` names starts with empty regions: it always runs in a new thread, and vfy lets it use only regions with min 0. So the length of each
   region is 0 at its start, as it is min for the entry function (D-P105), and `grow(r, n)` with n <= max is shown there. The condition is on the whole program (`ob_only_spawned` in `rux/rx/ob5.rux`): one
@@ -2789,3 +2789,9 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   plain call at `spawn`, `io_async`, `io_concurrent` and `group_async`: any builtin with the name of a worker fn or a coro fn among its arguments, the values after the name being those of the
   function (a coro fn takes no contract today). The cells and the lengths are forgotten first, since the new thread has regions of its own. No program of the repository changes: none had a
   worker with a `requires`, except two of `tests/attack`, which is built without the proof. Tests: `rux/tests/crash/c63_worker_*`, `s63_worker_start`.
+- D-P113 (crash-proof plan P4, code 78). A program without `DIVERGE` cannot stop with trap 78 any more. `vfy` (`rux/vf/depth.rux`) reads every call of the image, also those through a
+  table, and gives each function the most frames and the most frame units from its entry on (72 and one for each node, as the back end counts them at run time). On a circle of calls a function
+  with `@depth(N)` counts N frames and max(N * U, (N - 1) * U + X) units: U is the largest frame of the circle, X the most units of a chain that leaves it. The entry function (each export of a
+  shared library) must stay within 4096 frames and 1048576 units, else the build is refused, with `--dev` too. For a self-recursion the limit is exact: for the function of `c78_frame_units` the largest
+  N that builds is the largest N that runs (1959). For a circle of a small and a large function it is not, as each frame counts as the large one. No program of the repository changes.
+  With `DIVERGE` nothing is checked here and the run-time check stays. Tests: `rux/tests/crash/c78_*`, `s78_*`.

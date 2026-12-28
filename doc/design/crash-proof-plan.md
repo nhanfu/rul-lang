@@ -110,7 +110,7 @@ Hệ quả:
 - Guard `!=` (xong, D-P104): guard hoặc `requires` `d != 0` không biết dấu giờ cho sự kiện d * d >= 1; số chia và `requires x != 0` ở nơi gọi dùng nó bằng cách chứng minh từng phía (x >= 1, rồi x <= -1). Việc tách hai phía do bộ sinh nghĩa vụ làm, kernel kiểm từng phía. `!=` trong `ensures` và `invariant` cũng có nghĩa vụ và cho sự kiện này (D-P107).
 - 74 (xong, D-P105): `new(r, n)` cần min <= n <= max, `grow(r, n)` cần 0 <= n và len + n <= max, đúng như mã máy của RegionNew và RegionGrow kiểm tra. Đầu hàm entry mọi region có đúng min phần tử nên `grow` ở đầu `main` chứng minh được.
 - Đã đo ảnh hưởng (mục 6): trên 2623 file `.rux`, 42 chương trình kernel từng nhận giờ bị từ chối; tất cả là ca thử trap/refuse hoặc ca mới của `rux/tests/crash`, trừ `tests/rux/task_block_read` (worker `grow` region của nó; không phải ca bắt buộc chứng minh). Vài chỗ trong `stdlib/zig` và test được thêm guard mà code vốn ngụ ý (danh sách trong D-P105).
-- 70 và 78 (xong, D-P109, D-P110): `@bound(N)` và `@depth(N)` phải được chứng minh, không chứng minh được là lỗi compile. Vòng lặp không có `@bound` và đệ quy không có `@depth` cần `cap DIVERGE`. ~~Chỉ chúng còn có thể gặp 78~~: sai, xem dòng 78 của bảng P4 (`@depth` gần 4096, hoặc khung hàm lớn, vẫn tới 78 mà không có `DIVERGE`).
+- 70 và 78 (xong, D-P109, D-P110): `@bound(N)` và `@depth(N)` phải được chứng minh, không chứng minh được là lỗi compile. Vòng lặp không có `@bound` và đệ quy không có `@depth` cần `cap DIVERGE`. Chỉ chương trình có `DIVERGE` còn có thể gặp 78: `@depth` gần 4096 hoặc khung hàm lớn mà không có `DIVERGE` là lỗi compile từ D-P113 (trước đó vẫn tới 78).
 - 73 (xong, D-P106, Nhân chọn cách (b) ngày 2026-12-28): `i64(x)` từ `f64` thành lỗi compile, vì bộ sinh nghĩa vụ không có sự kiện nào về số float; thông báo chỉ sang builtin mới `i64_sat(x)`, không bao giờ trap: NaN cho 0, nhỏ hơn -2^63 cho i64 nhỏ nhất, từ 2^63 trở lên cho i64 lớn nhất, còn lại cắt phần lẻ về phía 0. `i64_sat` hạ xuống các phép so sánh và `If` quanh cùng phép `Cast`, nên ISA và các backend không đổi. `--dev` vẫn giữ `i64(x)` với kiểm tra lúc chạy. 8 chương trình đổi sang `i64_sat` (danh sách trong D-P106), kết quả không đổi. Chưa chặn: `op_Cast` trong code `op_` thô.
 
 **P2. Ngân sách bộ nhớ**
@@ -153,11 +153,11 @@ Mỗi dòng đã đối chiếu với code và chạy bằng một chương trì
 | 74 | `new`, `grow` vượt min..max của region | **Đã chứng minh** (D-P105, D-P111) | `c74_new_param`, `c74_grow_param`, `s74_new_guard`, `s74_worker_spawned` |
 | 74 | Hệ thống từ chối bộ nhớ: lúc khởi động, region của một worker, nhận region qua channel | Chỉ lúc chạy: không chứng minh được (lớp C; nhận region qua channel là C5) | `rux/tests/traps/t74_memory.rux` (`check_traps.sh`, lúc khởi động) |
 | 75 | Mọi luồng đều chờ (`recv`, `send`, `join`) | **Chưa kiểm chứng**: không có nghĩa vụ, chỉ lúc chạy. `rux` chỉ từ chối `recv` trên channel mà cả chương trình không `send` | `o75_recv_empty`, `o75_send_full` |
-| 76 | `call bảng[i]` với `i` ngoài bảng | **Chưa kiểm chứng**: không có nghĩa vụ. Không tới được trong chương trình được nhận, nhưng chỉ vì mọi `call bảng[i]` đều bị từ chối, kể cả khi `i` có guard đúng; phải dùng `--allow-unverified`, khi đó chỉ kiểm lúc chạy | `c76_index`, `c76_guarded` |
+| 76 | `call bảng[i]` với `i` ngoài bảng | **Đã chứng minh** (D-P114): `0 <= i < số hàm của bảng`, như chỉ số region; đối số phải thỏa `requires` của mọi hàm trong bảng | `c76_index`, `c76_below`, `s76_guarded`, `c63_table_requires` |
 | 77 | `recv_val` khi chưa nhận được giá trị | **Chưa kiểm chứng**: không có nghĩa vụ, chỉ lúc chạy | `o77_no_recv` |
 | 78 | Đệ quy không có `@depth` | Chỉ lúc chạy, cần `DIVERGE` (`cap auto` tự thêm, không cảnh báo) | `o78_diverge` |
-| 78 | Tổng độ sâu > 4096 khung dù mỗi `@depth` đều đúng | Chỉ lúc chạy, **không cần `DIVERGE`**: `@depth(4096)` gọi từ `main` là 4097 khung | `o78_depth_chain` |
-| 78 | Tổng khung > 1048576 đơn vị (mỗi khung = số nút của hàm + 72) | Chỉ lúc chạy, **không cần `DIVERGE`**: `@depth(N)` chỉ đếm số khung | `o78_frame_units` |
+| 78 | Tổng độ sâu > 4096 khung dù mỗi `@depth` đều đúng | **Đã chứng minh** (D-P113): không có `DIVERGE` thì `vfy` từ chối chương trình có thể mở quá 4096 khung | `c78_depth_chain`, `s78_depth_full` |
+| 78 | Tổng khung > 1048576 đơn vị (mỗi khung = số nút của hàm + 72) | **Đã chứng minh** (D-P113): `vfy` tính cả kích thước khung, vòng đệ quy tính theo `@depth(N)` | `c78_frame_units`, `c78_wide_ring`, `s78_wide_leaf` |
 <!-- end trap-codes -->
 
 `rux/tests/crash/run.sh` (chạy không có đối số) kiểm bảng này: mỗi mã trap trong `rux/x6/base.rux` phải có dòng, mỗi ca được nêu phải tồn tại, mỗi ca `o*` phải có trong bảng. Khi một lỗ hổng được vá, ca `o*` của nó thành đỏ: đổi nó thành `c*` và sửa dòng.
@@ -174,7 +174,6 @@ Bảng chỉ đúng cho `rulc` mặc định. Các cách build khác:
 Không thể chứng minh tĩnh: OS từ chối bộ nhớ, bị kill, mất điện (mục 1.2); lỗi I/O là giá trị, không phải trap (P3b). Chưa thử bảng này trên Windows, macOS, AArch64, wasm.
 
 Việc còn mở theo bảng, xếp theo ích lợi:
-- 78 không cần `DIVERGE`: `vfy` đã tính độ sâu của cả chương trình (`cost_func`, `rux/vf/ctl.rux`) nhưng không so với 4096; số đơn vị khung của vòng đệ quy thì nó đặt bằng 1048576 chứ không tính. Cần cả hai phép so mới đóng được mã này.
 - 71 của `data`: ghi nghĩa vụ `0 <= i < len(data)`; độ dài là hằng.
 - 76: nghĩa vụ `0 <= i < số hàm của bảng`, và `requires` của từng hàm trong bảng.
 - 77: sự kiện "`recv` vừa trả 1" còn đúng tại `recv_val`. 75 cần mô hình cả chương trình (`packages/verify`), chưa thiết kế.

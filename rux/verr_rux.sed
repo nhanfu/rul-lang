@@ -12,6 +12,7 @@ s/^verify error: InvalidControlFlow\("(.*)"\)$/verify error: invalid control flo
 s/^verify error: InvalidExportMetadata \{ reason: "(.*)" \}$/verify error: export metadata: \1/
 s/^verify error: InvalidFfiUse\("(.*)"\)$/verify error: invalid FFI use: \1/
 s/^verify error: InvalidFuncProofBase \{ func_id: ([0-9]+), reason: "(.*)" \}$/verify error: function \1 proof base: \2/
+s/^verify error: InvalidFuncSig \{ func_id: ([0-9]+), reason: "(the (calls|frames of the calls) may .*)" \}$/verify error: function \1: \2/
 s/^verify error: InvalidFuncSig \{ func_id: ([0-9]+), reason: "(.*)" \}$/verify error: function \1 signature: \2/
 s/^verify error: InvalidLinkMetadata \{ reason: "(.*)" \}$/verify error: link metadata: \1/
 s/^verify error: InvalidOutputNode\(\w*\)$/verify error: the function output is not a value/
