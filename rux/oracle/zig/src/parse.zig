@@ -23,6 +23,7 @@ pub const Parser = struct {
     in_module: bool = false,
     /// the function being parsed is noreturn
     cur_nr: bool = false,
+    cur_pure: bool = false,
     /// a sized integer type was named somewhere (the output then says that the program must be proved)
     sized: bool = false,
     enums: std.StringHashMapUnmanaged(void) = .empty,
@@ -494,6 +495,8 @@ pub const Parser = struct {
         if (self.isKw("fn")) {
             self.p += 1;
             const name_tok = self.p;
+            self.cur_pure = pure;
+            defer self.cur_pure = false;
             var f = try self.parseFn(p, kind, exported, imported);
             f.pure = pure;
             if (pure and f.nr) return self.failTok(self.toks[name_tok], "only an ordinary function can be noreturn:");
@@ -597,6 +600,34 @@ pub const Parser = struct {
         return n;
     }
 
+    /// a contract names no region parameter (D-N29)
+    fn rpCtr(self: *Parser, e: *const ast.Expr, ps: []const ast.Param) Error!void {
+        const nm: ?[]const u8 = switch (e.data) {
+            .name => |n| n,
+            .index => |ix| ix.base,
+            else => null,
+        };
+        if (nm) |n| for (ps) |pa| if (pa.rp and std.mem.eql(u8, pa.name, n)) {
+            const bp = if (e.data == .index) e.data.index.base_pos else e.pos;
+            self.diag.* = .{ .line = bp.line, .col = bp.col, .msg = "a contract cannot name a region parameter:", .detail = n };
+            return error.Syntax;
+        };
+        switch (e.data) {
+            .unary => |u| try self.rpCtr(u.a, ps),
+            .binary => |b| {
+                try self.rpCtr(b.a, ps);
+                try self.rpCtr(b.b, ps);
+            },
+            .call => |c| for (c.args) |a| try self.rpCtr(a, ps),
+            .index => |ix| try self.rpCtr(ix.idx, ps),
+            .forall => |fa| {
+                try self.rpCtr(fa.hi, ps);
+                try self.rpCtr(fa.body, ps);
+            },
+            else => {},
+        }
+    }
+
     /// the value of a let, a return or a field: a struct literal or an expression
     fn parseInit(self: *Parser) Error!*ast.Expr {
         if (self.cur().kind == .ident and self.peekKind(1) == .lbrace and self.isStructName(self.curText())) return self.parseRecLit();
@@ -655,6 +686,13 @@ pub const Parser = struct {
             _ = try self.expect(.colon, "expected `:`");
             if (self.tryRec()) |rn| {
                 try params.append(self.alloc, .{ .name = pn, .ty = .i64, .pos = pp, .rec = rn });
+                if (!self.eat(.comma)) break;
+                continue;
+            }
+            if (self.isKw("region")) {
+                self.p += 1;
+                const rty = try self.parseTy();
+                try params.append(self.alloc, .{ .name = pn, .ty = rty, .pos = pp, .rp = true });
                 if (!self.eat(.comma)) break;
                 continue;
             }
@@ -724,6 +762,23 @@ pub const Parser = struct {
             _ = try self.expect(.rparen, "expected `)`");
         }
         const attrs = try self.parseAttrs();
+        var nrp: usize = 0;
+        var nrec: usize = 0;
+        for (params.items) |pa| {
+            if (pa.rp) nrp += 1;
+            if (pa.rec != null) nrec += 1;
+        }
+        if (nrp > 0) {
+            var depth = false;
+            for (attrs) |at| if (std.mem.eql(u8, at.name, "depth")) {
+                depth = true;
+            };
+            if (kind != .plain or exported or imported or self.cur_pure or nrec > 0 or effects != null or effects_none or depth or nr or ret_rec != null)
+                return self.failTok(self.toks[np_tok], "a function with region parameters is a plain fn, not entry, export, extern, a worker, a coroutine, pure, spec, generic, with a record parameter, effects, @depth or never:");
+            if (nrp > 24) return self.failTok(self.toks[np_tok], "too many region parameters in a function (24), or copies of functions with them in a program (4096):");
+            for (reqs.items) |c| try self.rpCtr(c, params.items);
+            for (ens.items) |c| try self.rpCtr(c, params.items);
+        }
         var body: []ast.Stmt = &.{};
         var end_pos = self.pos();
         if (!imported) {
@@ -1080,6 +1135,13 @@ pub const Parser = struct {
             },
             .ident => {
                 const s = self.text(t);
+                if ((std.mem.eql(u8, s, "mut") or std.mem.eql(u8, s, "move")) and self.peekKind(1) == .ident) {
+                    self.p += 1;
+                    const nm = try self.parsePrimary();
+                    if (nm.data != .name) return self.fail(t, "`mut` and `move` stand before a name");
+                    nm.mark = if (s[1] == 'u') 1 else 2;
+                    return nm;
+                }
                 if (self.no_idx_bound and std.mem.eql(u8, s, "forall") and self.peekKind(1) == .ident and std.mem.eql(u8, self.text(self.toks[self.p + 2]), "in")) return self.parseForall();
                 if (std.mem.eql(u8, s, "if")) return self.parseValueIf();
                 if (std.mem.eql(u8, s, "call") and self.peekKind(1) == .ident and self.peekKind(2) == .lbracket) {

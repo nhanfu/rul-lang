@@ -12,7 +12,8 @@ fn compile(arena: std.mem.Allocator, src: []const u8, opts: lower.Options) !Resu
     const toks = lex.lex(arena, src, &d) catch return .{ .ok = false, .text = d.msg, .line = d.line, .col = d.col };
     const file = parse.parse(arena, src, toks, &d) catch return .{ .ok = false, .text = d.msg, .line = d.line, .col = d.col };
     var warn: ?ast.Pos = null;
-    const out = lower.lower(arena, file, "t.rux", opts, &d, &warn) catch return .{ .ok = false, .text = d.msg, .line = d.line, .col = d.col };
+    var wl: ?[]const u8 = null;
+    const out = lower.lower(arena, file, "t.rux", opts, &d, &warn, &wl) catch return .{ .ok = false, .text = d.msg, .line = d.line, .col = d.col };
     return .{ .ok = true, .text = out };
 }
 

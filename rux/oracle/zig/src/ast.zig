@@ -83,6 +83,8 @@ pub const Expr = struct {
     /// SysResult marks (error-handling.md): 1 the value of `SysResult.Ok(..)` and 2 of `SysResult.Err(..)` in a return,
     /// 3 a SysResult variable read by the test of a matched switch, 4 that test itself (the AST dump writes no operator)
     sr: u8 = 0,
+    /// `mut NAME` (1) or `move NAME` (2) as an argument of a call; 3 once a check took the `mut`
+    mark: u8 = 0,
 
     pub const Data = union(enum) {
         int: []const u8,
@@ -106,7 +108,7 @@ pub const Expr = struct {
 
 pub const RecInit = struct { name: []const u8, pos: Pos, value: *Expr };
 
-pub const Param = struct { name: []const u8, ty: Ty, pos: Pos, rec: ?[]const u8 = null };
+pub const Param = struct { name: []const u8, ty: Ty, pos: Pos, rec: ?[]const u8 = null, rp: bool = false };
 
 pub const Stmt = struct {
     pos: Pos,

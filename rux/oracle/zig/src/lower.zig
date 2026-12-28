@@ -150,7 +150,12 @@ pub const FnInfo = struct {
     params: []const ast.Param,
     ret: ast.Ty,
     imported: bool,
+    /// the index of the function in the list of functions (a copy has the index of its function)
+    idx: usize = 0,
 };
+
+/// a copy of a function with region parameters for one tuple of regions (D-N26): `NAME/k`
+pub const RpCopy = struct { tmpl: usize, regs: []usize, k: usize, mask: u64 = 0, id: usize = 0 };
 
 pub const Buf = struct {
     list: std.ArrayList(u8) = .empty,
@@ -224,6 +229,17 @@ pub const Lower = struct {
     /// per function: the struct value regions moved away (bit = region index), the struct values moved, and
     /// whether the statement just lowered ends the path
     f_moved: u64 = 0,
+    rp_copies: std.ArrayList(RpCopy) = .empty,
+    /// the copy being lowered (its region parameters name its regions)
+    f_rp: ?*const RpCopy = null,
+    /// the region parameters that each function writes (bit i: its i-th region parameter)
+    rpw: []u64 = &.{},
+    mut_warn_n: usize = 0,
+    mut_warn_pos: Pos = .{ .line = 0, .col = 0 },
+    mut_warn_name: []const u8 = "",
+    mut_warn_file: []const u8 = "",
+    /// a warning line for stderr, after a successful lowering
+    warn_line: ?[]const u8 = null,
     f_rmv: u64 = 0,
     f_unreach: bool = false,
     enums: std.StringHashMapUnmanaged(void) = .empty,
@@ -537,7 +553,7 @@ pub const Lower = struct {
                         f.name;
                     if (self.fn_index.contains(f.name)) return self.fail(f.name_pos, "duplicate function");
                     try self.fn_index.put(self.alloc, f.name, self.fns.items.len);
-                    try self.fns.append(self.alloc, .{ .name = f.name, .full = full, .id = self.fns.items.len, .decl = f, .params = try self.plainParams(f.params), .ret = f.ret, .imported = f.imported });
+                    try self.fns.append(self.alloc, .{ .name = f.name, .full = full, .id = self.fns.items.len, .decl = f, .params = try self.plainParams(f.params), .ret = f.ret, .imported = f.imported, .idx = self.fns.items.len });
                 },
             }
         }
@@ -769,6 +785,7 @@ pub const Lower = struct {
         };
         if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.lookup(s[0..d])) |b| if (b.rec_rg != null) return self.recLoad(b, s, e.pos, dest);
         if (self.lookup(s)) |b| return b.op;
+        if (self.f_rp != null and self.regionIndex(s) != null) return self.failD(e.pos, "this expression has no value", s);
         if (self.consts.get(s)) |v| return .{ .text = s, .ty = .i64, .lit = v };
         if (self.const_names.contains(s)) return .{ .text = s, .ty = .i64 };
         if (builtinIndex(s)) |i| {
@@ -798,6 +815,7 @@ pub const Lower = struct {
             }
         }
         if (self.fn_index.get(s)) |fi| {
+            if (hasRp(self.fns.items[fi].decl)) return self.failD(e.pos, "a function with region parameters is only called by its name, not passed, spawned or started:", s);
             if (self.fns.items[fi].decl.sr) return self.failD(e.pos, "a function with the result SysResult can only be called:", s);
             try self.softD(e.pos, "function used as a value", s);
             return .{ .text = s, .ty = .i64 };
@@ -1127,7 +1145,7 @@ pub const Lower = struct {
     }
 
     fn findRegion(self: *Lower, name: []const u8) ?Region {
-        for (self.regions.items) |r| if (std.mem.eql(u8, r.name, name)) return r;
+        if (self.regionIndex(name)) |i| return self.regions.items[i];
         return null;
     }
 
@@ -1167,6 +1185,13 @@ pub const Lower = struct {
     }
 
     fn regionIndex(self: *Lower, name: []const u8) ?usize {
+        if (self.f_rp) |c| {
+            var j: usize = 0;
+            for (self.fns.items[c.tmpl].decl.params) |p| if (p.rp) {
+                if (std.mem.eql(u8, p.name, name)) return c.regs[j];
+                j += 1;
+            };
+        }
         for (self.regions.items, 0..) |r, i| if (std.mem.eql(u8, r.name, name)) return i;
         return null;
     }
@@ -1177,8 +1202,25 @@ pub const Lower = struct {
 
     fn checkOwned(self: *Lower, pos: Pos, name: []const u8) Error!void {
         const ri = self.regionIndex(name) orelse return;
-        if (self.cur_kind == .worker and !workerOk(self.regions.items[ri])) try self.softD(pos, "a worker function must not touch an input/output region or one with a minimum length:", name);
-        if (self.f_rstate.len > ri and self.f_rstate[ri] != 0) try self.softD(pos, "use of a region that was dropped or moved:", name);
+        if (self.cur_kind == .worker and !workerOk(self.regions.items[ri])) try self.softD(pos, "a worker function must not touch an input/output region or one with a minimum length:", origName(name));
+        if (self.f_rstate.len > ri and self.f_rstate[ri] != 0) try self.softD(pos, "use of a region that was dropped or moved:", origName(name));
+    }
+
+    /// the name as the program wrote it: a region or constant of a program with modules is written m0_NAME
+    fn origName(n: []const u8) []const u8 {
+        if (n.len < 3 or n[0] != 'm') return n;
+        var i: usize = 1;
+        while (i < n.len and n[i] >= '0' and n[i] <= '9') : (i += 1) {}
+        if (i == 1 or i >= n.len or n[i] != '_') return n;
+        return n[i + 1 ..];
+    }
+
+    /// a region parameter belongs to the caller: it is not dropped, made, moved, freed, sent or received (D-N33)
+    fn rpOwn(self: *Lower, a: *const ast.Expr) Error!void {
+        const c = self.f_rp orelse return;
+        if (a.data != .name) return;
+        if (rpIndex(self.fns.items[c.tmpl].decl, a.data.name) != null)
+            try self.softD(a.pos, "a region parameter belongs to the caller: the function it is given to does not drop, new, move, free, send or receive it:", a.data.name);
     }
 
     fn regionArg(self: *Lower, e: *const ast.Expr) Error!Region {
@@ -1591,6 +1633,7 @@ pub const Lower = struct {
             var b: []const u8 = "0";
             if (args.len == 2) {
                 if (ch.region_ty != null) {
+                    try self.rpOwn(args[1]);
                     const ri = try self.regionAny(args[1]);
                     const r = self.regions.items[ri];
                     if (eq(u8, name, "send")) {
@@ -1874,12 +1917,18 @@ pub const Lower = struct {
         if (fi.decl.nr and self.stmt_call != e) try self.softD(e.pos, "a noreturn function has no value:", written(e));
         const dps = fi.decl.params;
         if (args.len != dps.len) try self.softD(e.pos, "wrong number of arguments for", fi.name);
-        try self.calls.append(self.alloc, .{ self.f.?.id, fi.id });
+        try self.calls.append(self.alloc, .{ self.f.?.idx, fi.idx });
+        var full = fi.full;
+        if (hasRp(fi.decl)) {
+            const regs = try self.rpTuple(fi.idx, args, true) orelse return self.lit("0", 0);
+            full = try self.copyName(self.rpCopyOf(fi.idx, regs, false) orelse return self.failD(e.pos, "unknown function", fi.name));
+        }
         if (self.anyNotOwned()) try self.softD(e.pos, "call while a region is dropped or moved:", fi.name);
         var txt: std.ArrayList(u8) = .empty;
         var takes: std.ArrayList([2]usize) = .empty;
         var na: usize = 0;
         for (args, 0..) |a, i| {
+            if (i < dps.len and dps[i].rp) continue;
             if (i < dps.len and dps[i].rec != null) {
                 const src = try self.recTake(a, self.structs.get(dps[i].rec.?).?, false);
                 try takes.append(self.alloc, .{ src, self.rv_of.get(@intFromPtr(&dps[i])).? });
@@ -1896,7 +1945,7 @@ pub const Lower = struct {
         try self.recHeal();
         if (fi.decl.ret_rec != null and dest != .discard) return self.failD(e.pos, "expected a record value (a literal `NAME { f: e, .. }`, the name of a record value or a call that returns one):", fi.name);
         const rt = fromAst(fi.ret);
-        return self.node(dest, if (rt == .void) .void else rt, "Call {s}{s}({s})", .{ laneOpt(rt), fi.full, txt.items });
+        return self.node(dest, if (rt == .void) .void else rt, "Call {s}{s}({s})", .{ laneOpt(rt), full, txt.items });
     }
 
     const SysShape = struct { name: []const u8, op: []const u8, shape: []const u8, mask: u32 };
@@ -2019,11 +2068,13 @@ pub const Lower = struct {
         }
         if (eq(u8, name, "free")) {
             if (args.len != 1) return self.failD(e.pos, "wrong number of arguments for", name);
+            try self.rpOwn(args[0]);
             const r = try self.regionArg(args[0]);
             return try self.node(dest, .void, "RegionFree {d}", .{r.slot});
         }
         if (eq(u8, name, "drop")) {
             if (args.len != 1) return self.failD(e.pos, "wrong number of arguments for", name);
+            try self.rpOwn(args[0]);
             const ri = try self.regionAny(args[0]);
             const r = self.regions.items[ri];
             if (!std.mem.eql(u8, r.lo_text, "0")) try self.softD(e.pos, "drop needs a region with `min 0`:", "drop");
@@ -2034,6 +2085,7 @@ pub const Lower = struct {
         }
         if (eq(u8, name, "new")) {
             if (args.len != 2) return self.failD(e.pos, "wrong number of arguments for", name);
+            try self.rpOwn(args[0]);
             const ri = try self.regionAny(args[0]);
             const r = self.regions.items[ri];
             const n = try self.expr(args[1], .none);
@@ -2044,6 +2096,8 @@ pub const Lower = struct {
         }
         if (eq(u8, name, "move")) {
             if (args.len != 2) return self.failD(e.pos, "wrong number of arguments for", name);
+            try self.rpOwn(args[0]);
+            try self.rpOwn(args[1]);
             const si = try self.regionAny(args[0]);
             const di = try self.regionAny(args[1]);
             const sr = self.regions.items[si];
@@ -2658,6 +2712,7 @@ pub const Lower = struct {
         try self.pushScope();
         var pi: usize = 0;
         for (d.params) |*p| {
+            if (p.rp) continue;
             if (p.rec != null) {
                 try self.bind(.{ .name = p.name, .kind = .param, .op = .{ .text = "", .ty = .i64 }, .is_let = true, .rec_rg = self.rv_of.get(@intFromPtr(p)).? });
                 continue;
@@ -2863,11 +2918,422 @@ pub const Lower = struct {
         }
     }
 
+    // ---------------------------------------------------------------- region parameters (D-N23 to D-N33)
+
+    fn hasRp(d: *const ast.Fn) bool {
+        for (d.params) |p| if (p.rp) return true;
+        return false;
+    }
+
+    fn copyName(self: *Lower, c: *const RpCopy) Error![]const u8 {
+        return self.fmt("{s}/{d}", .{ self.fns.items[c.tmpl].full, c.k });
+    }
+
+    /// the regions given to the region parameters of g at a call; null when one is not a region (loud: refused)
+    fn rpTuple(self: *Lower, g: usize, args: []const *ast.Expr, loud: bool) Error!?[]usize {
+        const ps = self.fns.items[g].decl.params;
+        var out: std.ArrayList(usize) = .empty;
+        for (ps, 0..) |p, i| {
+            if (!p.rp) continue;
+            if (i >= args.len) return null;
+            const a = args[i];
+            const nm: ?[]const u8 = if (a.data == .name) a.data.name else null;
+            const ri = if (nm) |n| self.regionIndex(n) else null;
+            if (ri == null) {
+                if (loud) try self.softD(a.pos, "this parameter takes a region, give the name of a region here:", exprText(a));
+                return null;
+            }
+            const r = self.regions.items[ri.?];
+            if (r.rec != null or r.value) {
+                if (loud) try self.softD(a.pos, "this region cannot be a region parameter, it is a region of records, of a struct or a union:", origName(nm.?));
+                return null;
+            }
+            if (r.ty != p.ty) {
+                if (loud) try self.softD(a.pos, "the region has another element type than this region parameter:", origName(nm.?));
+                return null;
+            }
+            if (loud) try self.checkOwned(a.pos, nm.?);
+            try out.append(self.alloc, ri.?);
+        }
+        return out.items;
+    }
+
+    /// the copy of g for the regions regs, made when make is set and there is none
+    fn rpCopyOf(self: *Lower, g: usize, regs: []const usize, make: bool) ?*RpCopy {
+        var k: usize = 0;
+        for (self.rp_copies.items) |*c| if (c.tmpl == g) {
+            k += 1;
+            if (std.mem.eql(usize, c.regs, regs)) return c;
+        };
+        if (!make) return null;
+        const own = self.alloc.dupe(usize, regs) catch return null;
+        self.rp_copies.append(self.alloc, .{ .tmpl = g, .regs = own, .k = k + 1 }) catch return null;
+        return &self.rp_copies.items[self.rp_copies.items.len - 1];
+    }
+
+    fn callsIn(e: *const ast.Expr, out: *std.ArrayList(*const ast.Expr), alloc: std.mem.Allocator) Error!void {
+        switch (e.data) {
+            .int, .float, .str, .name => {},
+            .unary => |x| try callsIn(x.a, out, alloc),
+            .binary => |x| {
+                try callsIn(x.a, out, alloc);
+                try callsIn(x.b, out, alloc);
+            },
+            .call => |c| {
+                try out.append(alloc, e);
+                for (c.args) |a| try callsIn(a, out, alloc);
+            },
+            .index => |ix| {
+                try callsIn(ix.idx, out, alloc);
+                if (ix.elem) |x| try callsIn(x, out, alloc);
+            },
+            .call_table => |c| {
+                try callsIn(c.idx, out, alloc);
+                for (c.args) |a| try callsIn(a, out, alloc);
+            },
+            .value_if => |v| {
+                try callsIn(v.cond, out, alloc);
+                try callsIn(v.a, out, alloc);
+                try callsIn(v.b, out, alloc);
+            },
+            .forall => |fa| {
+                try callsIn(fa.hi, out, alloc);
+                try callsIn(fa.body, out, alloc);
+            },
+            .rec_lit => |r| for (r.fields) |f| try callsIn(f.value, out, alloc),
+            .arr_lit => |a| for (a.elems) |x| try callsIn(x, out, alloc),
+        }
+    }
+
+    /// the expressions of a block, in source order, each given to f
+    fn eachExpr(list: []const ast.Stmt, ctx: anytype, f: fn (@TypeOf(ctx), *const ast.Expr) Error!void) Error!void {
+        for (list) |*st| switch (st.data) {
+            .let => |l| try f(ctx, l.init),
+            .var_ => |v| if (v.init) |i| try f(ctx, i),
+            .assign => |a| {
+                try f(ctx, a.lhs);
+                try f(ctx, a.rhs);
+            },
+            .if_ => |x| {
+                try f(ctx, x.cond);
+                try eachExpr(x.then, ctx, f);
+                if (x.els) |e| try eachExpr(e, ctx, f);
+            },
+            .while_ => |x| {
+                if (x.inv) |i| try f(ctx, i);
+                try f(ctx, x.cond);
+                try eachExpr(x.body, ctx, f);
+            },
+            .loop => |x| {
+                if (x.inv) |i| try f(ctx, i);
+                try eachExpr(x.body, ctx, f);
+            },
+            .break_ => |b| if (b.cond) |c| try f(ctx, c),
+            .continue_ => |b| if (b.cond) |c| try f(ctx, c),
+            .ret => |r| if (r) |e| try f(ctx, e),
+            .expr => |e| try f(ctx, e),
+            .switch_ => |x| {
+                try f(ctx, x.value);
+                for (x.arms) |a| try eachExpr(a.body, ctx, f);
+                if (x.els) |e| try eachExpr(e, ctx, f);
+            },
+            .lease => |x| try eachExpr(x.body, ctx, f),
+        };
+    }
+
+    const CallCtx = struct { l: *Lower, out: *std.ArrayList(*const ast.Expr) };
+    fn addCalls(ctx: CallCtx, e: *const ast.Expr) Error!void {
+        try callsIn(e, ctx.out, ctx.l.alloc);
+    }
+
+    fn fnCalls(self: *Lower, d: *const ast.Fn) Error![]*const ast.Expr {
+        var out: std.ArrayList(*const ast.Expr) = .empty;
+        try eachExpr(d.body, CallCtx{ .l = self, .out = &out }, addCalls);
+        return out.items;
+    }
+
+    fn namesIn(e: *const ast.Expr, out: *std.ArrayList([]const u8), alloc: std.mem.Allocator) Error!void {
+        switch (e.data) {
+            .int, .float, .str => {},
+            .name => |n| try out.append(alloc, n),
+            .unary => |x| try namesIn(x.a, out, alloc),
+            .binary => |x| {
+                try namesIn(x.a, out, alloc);
+                try namesIn(x.b, out, alloc);
+            },
+            .call => |c| for (c.args) |a| try namesIn(a, out, alloc),
+            .index => |ix| {
+                try out.append(alloc, ix.base);
+                try namesIn(ix.idx, out, alloc);
+                if (ix.elem) |x| try namesIn(x, out, alloc);
+            },
+            .call_table => |c| {
+                try namesIn(c.idx, out, alloc);
+                for (c.args) |a| try namesIn(a, out, alloc);
+            },
+            .value_if => |v| {
+                try namesIn(v.cond, out, alloc);
+                try namesIn(v.a, out, alloc);
+                try namesIn(v.b, out, alloc);
+            },
+            .forall => |fa| {
+                try namesIn(fa.hi, out, alloc);
+                try namesIn(fa.body, out, alloc);
+            },
+            .rec_lit => |r| for (r.fields) |f| try namesIn(f.value, out, alloc),
+            .arr_lit => |a| for (a.elems) |x| try namesIn(x, out, alloc),
+        }
+    }
+
+    const NameCtx = struct { l: *Lower, out: *std.ArrayList([]const u8) };
+    fn addNames(ctx: NameCtx, e: *const ast.Expr) Error!void {
+        try namesIn(e, ctx.out, ctx.l.alloc);
+    }
+
+    /// the copies the program needs: the calls of the functions without region parameters, then those of each copy
+    fn rpScanAll(self: *Lower) Error!void {
+        for (self.fns.items, 0..) |fi, f| {
+            if (fi.imported or hasRp(fi.decl)) continue;
+            try self.rpScan(f, null);
+        }
+        var s: usize = 0;
+        while (s < self.rp_copies.items.len) : (s += 1) {
+            if (self.rp_copies.items.len > 4096) return self.fail(self.fns.items[self.rp_copies.items[s].tmpl].decl.name_pos, "too many region parameters in a function (24), or copies of functions with them in a program (4096):");
+            try self.rpScan(self.rp_copies.items[s].tmpl, s);
+        }
+        // D-N32: the effect of a copy: the regions its body names, and the effects of the functions it calls
+        var more = true;
+        while (more) {
+            more = false;
+            for (0..self.rp_copies.items.len) |ci| {
+                const m0 = self.rp_copies.items[ci].mask;
+                const m = m0 | try self.rpCallMask(ci);
+                if (m != m0) {
+                    self.rp_copies.items[ci].mask = m;
+                    more = true;
+                }
+            }
+        }
+    }
+
+    fn rpScan(self: *Lower, f: usize, copy: ?usize) Error!void {
+        const save = self.f_rp;
+        defer self.f_rp = save;
+        self.f_rp = if (copy) |c| &self.rp_copies.items[c] else null;
+        const d = self.fns.items[f].decl;
+        if (copy) |c| {
+            var names: std.ArrayList([]const u8) = .empty;
+            try eachExpr(d.body, NameCtx{ .l = self, .out = &names }, addNames);
+            var m: u64 = 0;
+            for (names.items) |n| if (self.regionIndex(n)) |ri| {
+                m |= @as(u64, 1) << @intCast(ri);
+            };
+            self.rp_copies.items[c].mask |= m;
+        }
+        for (try self.fnCalls(d)) |e| {
+            const g = self.fn_index.get(e.data.call.name) orelse continue;
+            if (!hasRp(self.fns.items[g].decl)) continue;
+            const regs = try self.rpTuple(g, e.data.call.args, false) orelse continue;
+            _ = self.rpCopyOf(g, regs, true);
+            if (copy) |c| self.f_rp = &self.rp_copies.items[c];
+        }
+    }
+
+    fn effMask(self: *Lower, g: usize) u64 {
+        const d = self.fns.items[g].decl;
+        if (d.effects_none) return 0;
+        var m: u64 = 0;
+        if (d.effects) |effs| {
+            for (effs) |ef| {
+                var it = std.mem.splitScalar(u8, ef.slots, ',');
+                while (it.next()) |sv| {
+                    const v = std.fmt.parseInt(i64, sv, 10) catch continue;
+                    for (self.regions.items, 0..) |r, j| if (r.slot == v) {
+                        m |= @as(u64, 1) << @intCast(j);
+                    };
+                }
+            }
+            return m;
+        }
+        for (0..self.regions.items.len) |j| m |= @as(u64, 1) << @intCast(j);
+        return m;
+    }
+
+    fn rpCallMask(self: *Lower, ci: usize) Error!u64 {
+        const save = self.f_rp;
+        defer self.f_rp = save;
+        self.f_rp = &self.rp_copies.items[ci];
+        const d = self.fns.items[self.rp_copies.items[ci].tmpl].decl;
+        var m: u64 = 0;
+        for (try self.fnCalls(d)) |e| {
+            const g = self.fn_index.get(e.data.call.name) orelse continue;
+            if (hasRp(self.fns.items[g].decl)) {
+                const regs = try self.rpTuple(g, e.data.call.args, false) orelse continue;
+                if (self.rpCopyOf(g, regs, false)) |c| m |= c.mask;
+            } else m |= self.effMask(g);
+        }
+        return m;
+    }
+
+    fn rpIndex(d: *const ast.Fn, name: []const u8) ?usize {
+        var j: usize = 0;
+        for (d.params) |p| if (p.rp) {
+            if (std.mem.eql(u8, p.name, name)) return j;
+            j += 1;
+        };
+        return null;
+    }
+
+    /// the index among the region parameters of g of the parameter at argument place pos
+    fn rpAt(d: *const ast.Fn, pos: usize) ?usize {
+        if (pos >= d.params.len or !d.params[pos].rp) return null;
+        var j: usize = 0;
+        for (d.params[0..pos]) |p| if (p.rp) {
+            j += 1;
+        };
+        return j;
+    }
+
+    fn rootName(e: *const ast.Expr) ?[]const u8 {
+        return switch (e.data) {
+            .name => |n| n,
+            .index => |ix| ix.base,
+            else => null,
+        };
+    }
+
+    const WriteCtx = struct { l: *Lower, f: usize };
+    fn writesExpr(ctx: WriteCtx, e: *const ast.Expr) Error!void {
+        const self = ctx.l;
+        const d = self.fns.items[ctx.f].decl;
+        var calls: std.ArrayList(*const ast.Expr) = .empty;
+        try callsIn(e, &calls, self.alloc);
+        for (calls.items) |ce| {
+            const c = ce.data.call;
+            const g = self.fn_index.get(c.name);
+            const ro = g == null and (std.mem.eql(u8, c.name, "len") or std.mem.eql(u8, c.name, "sys_write"));
+            for (c.args, 0..) |a, pos| {
+                if (a.data != .name) continue;
+                const i = rpIndex(d, a.data.name) orelse continue;
+                var w = false;
+                if (g) |gi| {
+                    if (rpAt(self.fns.items[gi].decl, pos)) |j| w = (self.rpw[gi] >> @intCast(j)) & 1 == 1;
+                } else w = !ro;
+                if (w) self.rpw[ctx.f] |= @as(u64, 1) << @intCast(i);
+            }
+        }
+    }
+
+    fn writesBlock(self: *Lower, f: usize, list: []const ast.Stmt) Error!void {
+        const d = self.fns.items[f].decl;
+        for (list) |*st| switch (st.data) {
+            .assign => |a| if (rootName(a.lhs)) |n| if (rpIndex(d, n)) |i| {
+                self.rpw[f] |= @as(u64, 1) << @intCast(i);
+            },
+            .if_ => |x| {
+                try self.writesBlock(f, x.then);
+                if (x.els) |e| try self.writesBlock(f, e);
+            },
+            .while_ => |x| try self.writesBlock(f, x.body),
+            .loop => |x| try self.writesBlock(f, x.body),
+            .switch_ => |x| {
+                for (x.arms) |a| try self.writesBlock(f, a.body);
+                if (x.els) |e| try self.writesBlock(f, e);
+            },
+            .lease => |x| try self.writesBlock(f, x.body),
+            else => {},
+        };
+    }
+
+    const MarkCtx = struct { l: *Lower, f: usize };
+    fn markExpr(ctx: MarkCtx, e: *const ast.Expr) Error!void {
+        const self = ctx.l;
+        var calls: std.ArrayList(*const ast.Expr) = .empty;
+        try callsIn(e, &calls, self.alloc);
+        for (calls.items) |ce| {
+            const c = ce.data.call;
+            const g = self.fn_index.get(c.name) orelse continue;
+            const gd = self.fns.items[g].decl;
+            if (!hasRp(gd)) continue;
+            for (c.args, 0..) |a, pos| {
+                const j = rpAt(gd, pos) orelse continue;
+                if (a.data != .name) continue;
+                const w = (self.rpw[g] >> @intCast(j)) & 1 == 1;
+                if (a.mark == 1 and !w) return self.failD(a.pos, "the function does not write this region, so `mut` does not belong here:", a.data.name);
+                if (a.mark == 1) @constCast(a).mark = 3;
+                if (a.mark == 0 and w) {
+                    if (self.mut_warn_n == 0) {
+                        self.mut_warn_pos = a.pos;
+                        self.mut_warn_name = origName(a.data.name);
+                        const file = self.fns.items[ctx.f].decl.file;
+                        self.mut_warn_file = if (file.len > 0) file else self.name;
+                    }
+                    self.mut_warn_n += 1;
+                }
+            }
+        }
+    }
+
+    fn leftExpr(ctx: MarkCtx, e: *const ast.Expr) Error!void {
+        const self = ctx.l;
+        var names: std.ArrayList(*const ast.Expr) = .empty;
+        try markedIn(e, &names, self.alloc);
+        for (names.items) |n| {
+            if (n.mark == 1) return self.failD(n.pos, "`mut` stands before a region argument that the function writes, nowhere else:", n.data.name);
+            if (n.mark == 2) return self.failD(n.pos, "`move` passes a linear value on, and this is not one:", n.data.name);
+        }
+    }
+
+    fn markedIn(e: *const ast.Expr, out: *std.ArrayList(*const ast.Expr), alloc: std.mem.Allocator) Error!void {
+        switch (e.data) {
+            .name => if (e.mark != 0) try out.append(alloc, e),
+            .unary => |x| try markedIn(x.a, out, alloc),
+            .binary => |x| {
+                try markedIn(x.a, out, alloc);
+                try markedIn(x.b, out, alloc);
+            },
+            .call => |c| for (c.args) |a| try markedIn(a, out, alloc),
+            .index => |ix| try markedIn(ix.idx, out, alloc),
+            .value_if => |v| {
+                try markedIn(v.cond, out, alloc);
+                try markedIn(v.a, out, alloc);
+                try markedIn(v.b, out, alloc);
+            },
+            else => {},
+        }
+    }
+
+    /// the region parameters each function writes (to a fixed point), then each `mut` at the calls (D-N42)
+    fn rpMarks(self: *Lower) Error!void {
+        const n = self.fns.items.len;
+        self.rpw = try self.alloc.alloc(u64, n);
+        @memset(self.rpw, 0);
+        var more = true;
+        while (more) {
+            more = false;
+            for (self.fns.items, 0..) |fi, f| {
+                if (fi.imported or !hasRp(fi.decl)) continue;
+                const before = self.rpw[f];
+                try self.writesBlock(f, fi.decl.body);
+                try eachExpr(fi.decl.body, WriteCtx{ .l = self, .f = f }, writesExpr);
+                if (self.rpw[f] != before) more = true;
+            }
+        }
+        for (self.fns.items, 0..) |fi, f| {
+            if (fi.imported) continue;
+            try eachExpr(fi.decl.body, MarkCtx{ .l = self, .f = f }, markExpr);
+        }
+        for (self.fns.items, 0..) |fi, f| {
+            if (fi.imported) continue;
+            try eachExpr(fi.decl.body, MarkCtx{ .l = self, .f = f }, leftExpr);
+        }
+    }
+
     // ---------------------------------------------------------------- struct values (a region each)
 
     fn plainParams(self: *Lower, ps: []const ast.Param) Error![]const ast.Param {
         var out: std.ArrayList(ast.Param) = .empty;
-        for (ps) |p| if (p.rec == null) try out.append(self.alloc, p);
+        for (ps) |p| if (p.rec == null and !p.rp) try out.append(self.alloc, p);
         return out.items;
     }
 
@@ -3784,7 +4250,9 @@ pub const Lower = struct {
             }
             if (fi.params.len > 4) try self.soft(fi.decl.name_pos, "a function takes at most 4 parameters");
         }
+        try self.rpMarks();
         try self.recSetup();
+        try self.rpScanAll();
         for (self.chans.items) |_| _ = self.newProofLabel();
         for (self.regions.items) |r| {
             const lab = self.newProofLabel();
@@ -3808,10 +4276,40 @@ pub const Lower = struct {
             }
         }
         const order = try self.orderFns();
+        // the ids: a function with region parameters has one for each copy, at its place; one never called has none
+        {
+            var next: usize = 0;
+            for (self.fns.items) |fi| if (fi.imported) {
+                next += 1;
+            };
+            for (order) |i| {
+                if (hasRp(self.fns.items[i].decl)) {
+                    for (self.rp_copies.items) |*c| if (c.tmpl == i) {
+                        c.id = next;
+                        next += 1;
+                    };
+                } else {
+                    self.fns.items[i].id = next;
+                    next += 1;
+                }
+            }
+        }
         for (order) |i| {
             const fi = &self.fns.items[i];
+            if (hasRp(fi.decl)) {
+                for (self.rp_copies.items) |*c| if (c.tmpl == i) {
+                    var cf = fi.*;
+                    cf.full = try self.copyName(c);
+                    cf.id = c.id;
+                    self.f_rp = c;
+                    defer self.f_rp = null;
+                    if (fi.decl.dead) try self.lowerDead(&cf) else try self.lowerFn(&cf);
+                };
+                continue;
+            }
             if (fi.decl.dead) try self.lowerDead(fi) else try self.lowerFn(fi);
         }
+        if (self.mut_warn_n > 0) self.warn_line = try self.fmt("{s}:{d}:{d}: warning: `{s}` is written by the called function: write `mut {s}`; such places in the program: {d}", .{ self.mut_warn_file, self.mut_warn_pos.line, self.mut_warn_pos.col, self.mut_warn_name, self.mut_warn_name, self.mut_warn_n });
         if (!has_entry and !self.pipeline and self.fns.items.len > 0) {
             var any_export = false;
             for (self.fns.items) |fi| if (fi.decl.exported or fi.imported) {
@@ -3891,7 +4389,21 @@ pub const Lower = struct {
             }
         }
         try out.str(self.hdr_funcs.list.items);
-        for (self.fns.items) |fi| {
+        var hdr_list: std.ArrayList(struct { fi: FnInfo, copy: ?*const RpCopy }) = .empty;
+        for (self.fns.items, 0..) |fi, i| {
+            if (!hasRp(fi.decl)) {
+                try hdr_list.append(self.alloc, .{ .fi = fi, .copy = null });
+                continue;
+            }
+            for (self.rp_copies.items) |*c| if (c.tmpl == i) {
+                var cf = fi;
+                cf.full = try self.copyName(c);
+                cf.id = c.id;
+                try hdr_list.append(self.alloc, .{ .fi = cf, .copy = c });
+            };
+        }
+        for (hdr_list.items) |hl| {
+            const fi = hl.fi;
             if (self.pipeline) break;
             if (fi.decl.dead) continue;
             try out.print("{s} func {s} {d}\n", .{ if (fi.imported) "import" else "export", fi.full, fi.id });
@@ -3907,7 +4419,18 @@ pub const Lower = struct {
             };
             if (fi.imported) continue;
             const d = fi.decl;
-            if (d.effects_none) {
+            if (hl.copy) |c| {
+                if (c.mask == 0) {
+                    try out.print("func_region_effect func={s} slot=none pre=owned post=owned\n", .{fi.full});
+                } else {
+                    var sl: std.ArrayList(u8) = .empty;
+                    for (self.regions.items, 0..) |r, j| if (c.mask & (@as(u64, 1) << @intCast(j)) != 0) {
+                        if (sl.items.len > 0) try sl.append(self.alloc, ',');
+                        try sl.print(self.alloc, "{d}", .{r.slot});
+                    };
+                    try out.print("func_region_effect func={s} slots={s} pre=owned post=owned\n", .{ fi.full, sl.items });
+                }
+            } else if (d.effects_none) {
                 try out.print("func_region_effect func={s} slot=none pre=owned post=owned\n", .{fi.full});
             } else if (d.effects) |effs| {
                 for (effs) |ef| try out.print("func_region_effect func={s} {s}={s} pre={s} post={s}\n", .{ fi.full, ef.kw, ef.slots, ef.pre, ef.post });
@@ -3933,9 +4456,10 @@ pub const Lower = struct {
     }
 };
 
-pub fn lower(alloc: std.mem.Allocator, file: ast.File, name: []const u8, opts: Options, diag: *Diag, warn: *?Pos) Error![]const u8 {
+pub fn lower(alloc: std.mem.Allocator, file: ast.File, name: []const u8, opts: Options, diag: *Diag, warn: *?Pos, warn_line: *?[]const u8) Error![]const u8 {
     var l = Lower.init(alloc, file, name, opts, diag);
     const out = try l.run();
     warn.* = l.warning;
+    warn_line.* = l.warn_line;
     return out;
 }

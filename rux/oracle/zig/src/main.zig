@@ -91,13 +91,15 @@ pub fn main(init: std.process.Init) !u8 {
     }
     file = try mods.prune(alloc, file);
     var warn: ?ast.Pos = null;
-    const out = lower.lower(alloc, file, name, opts, &d, &warn) catch |e| switch (e) {
+    var warn_line: ?[]const u8 = null;
+    const out = lower.lower(alloc, file, name, opts, &d, &warn, &warn_line) catch |e| switch (e) {
         error.Syntax => {
             report(io, name, d);
             return 1;
         },
         else => return e,
     };
+    if (warn_line) |wl| std.debug.print("{s}\n", .{wl});
     if (warn) |wp| std.debug.print("{s}:{d}:{d}: warning: the declared `cap` is wider than the program needs; `cap auto` computes the minimum\n", .{ name, wp.line, wp.col });
     try w.interface.writeAll(out);
     try w.interface.flush();
