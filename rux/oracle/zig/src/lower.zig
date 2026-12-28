@@ -129,6 +129,10 @@ pub const Region = struct {
     coro_gen: bool = false,
     /// `[T; N]`: a fixed array, never grown, freed, moved, dropped or leased
     fixed: bool = false,
+    /// a region of a tagged union (enum with payloads): its enum, words per element, elements
+    uni: ?[]const u8 = null,
+    ustride: i64 = 0,
+    ulen: i64 = 0,
 };
 
 fn simpleText(e: *const ast.Expr) []const u8 {
@@ -294,6 +298,8 @@ pub const Lower = struct {
     f_rmv: u64 = 0,
     f_unreach: bool = false,
     enums: std.StringHashMapUnmanaged(void) = .empty,
+    /// the tagged unions: enum name -> its declaration
+    unions: std.StringHashMapUnmanaged(*const ast.Item) = .empty,
     calls: std.ArrayList([2]usize) = .empty,
     /// generics (rux-data-types-plan.md D-D19 to D-D27): the program has a generic declaration, the traits, the words
     /// of the type descriptor table, the word of the descriptor of each type argument (0 i64, 1 u8, 2 + k the struct k,
@@ -575,6 +581,7 @@ pub const Lower = struct {
                 .enum_ => |en| {
                     try self.enum_order.append(self.alloc, it.*);
                     try self.enums.put(self.alloc, en.name, {});
+                    if (en.is_union) try self.unions.put(self.alloc, en.name, it);
                     for (en.members, 0..) |m, i| {
                         const nm = try self.fmt("{s}_{s}", .{ en.name, m });
                         try self.const_names.put(self.alloc, nm, {});
@@ -605,7 +612,22 @@ pub const Lower = struct {
                     var rec: ?*Layout = null;
                     var lo_text = simpleText(r.lo);
                     var hi_text = simpleText(r.hi);
-                    if (r.struct_ty) |sn| {
+                    var uni: ?[]const u8 = null;
+                    var ustride: i64 = 0;
+                    const ulen = hi;
+                    if (r.struct_ty) |sn| if (self.unions.get(sn)) |ui| {
+                        // a union region: a tag word and the largest payload for each element
+                        var mx: i64 = 0;
+                        for (ui.data.enum_.arity) |a| mx = @max(mx, a);
+                        ustride = mx + 1;
+                        uni = sn;
+                        lo *= ustride;
+                        hi *= ustride;
+                        lo_text = try self.fmt("{d}", .{lo});
+                        hi_text = try self.fmt("{d}", .{hi});
+                    };
+                    if (uni == null and r.struct_ty != null) {
+                        const sn = r.struct_ty.?;
                         // a region of structs is an i64 region of their cells
                         const lay = try self.layoutStruct(sn);
                         rec = lay;
@@ -621,7 +643,7 @@ pub const Lower = struct {
                         if (o.slot == slot) return self.fail(sx.pos, "this region slot is already used");
                     }
                     if (self.regions.items.len >= 64) return self.fail(it.pos, "too many regions (64 at most)");
-                    try self.regions.append(self.alloc, .{ .name = r.name, .ty = r.ty, .rec = rec, .slot = slot, .lo = lo, .hi = hi, .lo_text = lo_text, .hi_text = hi_text, .io = r.io, .pos = it.pos, .exported = r.exported, .imported = r.imported, .fixed = r.fixed });
+                    try self.regions.append(self.alloc, .{ .name = r.name, .ty = r.ty, .rec = rec, .slot = slot, .lo = lo, .hi = hi, .lo_text = lo_text, .hi_text = hi_text, .io = r.io, .pos = it.pos, .exported = r.exported, .imported = r.imported, .fixed = r.fixed, .uni = uni, .ustride = ustride, .ulen = ulen });
                     if (r.ty.ext()) try self.softD(r.name_pos, "a region or channel element cannot be a sized integer or f32:", r.name);
                 },
                 .chan => |c| {
@@ -1338,6 +1360,10 @@ pub const Lower = struct {
         if (e.data.index.field != null) return self.fieldLoad(try self.fieldAddr(e), dest);
         if (std.mem.indexOfScalar(u8, base, '.')) |d| if (self.lookup(base[0..d])) |b| if (b.rec_rg != null) return self.fieldLoad(try self.recElemAddr(b, base, bpos, idx), dest);
         if (self.findRegion(base)) |r| {
+            if (r.uni != null) {
+                try self.softD(e.pos, "a union region is used only in `switch R[i]` and in `R[i] = NAME.m(..)`, not here:", origName(base));
+                return self.lit("0", 0);
+            }
             try self.checkOwned(e.pos, base);
             try self.fixedIdx(r, idx);
             const i = try self.expr(idx, .none);
@@ -2433,7 +2459,138 @@ pub const Lower = struct {
         }
     }
 
+    // ---------------------------------------------------------------- tagged unions (enums with payloads)
+
+    const UMember = struct { idx: usize, name: []const u8, args: []*ast.Expr, has_args: bool };
+
+    /// the member that `E.m`, `E.m(..)`, `E_m` or `E_m(..)` names: of the union `want`, or of another enum
+    fn unionMember(self: *Lower, e: *const ast.Expr) ?struct { en: []const u8, m: ?UMember, full: []const u8 } {
+        var nm: []const u8 = undefined;
+        var args: []*ast.Expr = &.{};
+        var has = false;
+        switch (e.data) {
+            .name => |n| nm = n,
+            .call => |c| {
+                nm = c.name;
+                args = c.args;
+                has = true;
+            },
+            else => return null,
+        }
+        const d = std.mem.indexOfScalar(u8, nm, '.') orelse std.mem.indexOfScalar(u8, nm, '_') orelse return null;
+        const en = nm[0..d];
+        const mn = nm[d + 1 ..];
+        const full = self.fmt("{s}_{s}", .{ en, mn }) catch return null;
+        for (self.enum_order.items) |it| if (std.mem.eql(u8, it.data.enum_.name, en)) {
+            for (it.data.enum_.members, 0..) |m, i| if (std.mem.eql(u8, m, mn)) return .{ .en = en, .m = .{ .idx = i, .name = m, .args = args, .has_args = has }, .full = full };
+            return .{ .en = en, .m = null, .full = full };
+        };
+        return null;
+    }
+
+    fn unionArity(self: *Lower, en: []const u8, i: usize) usize {
+        const it = self.unions.get(en) orelse return 0;
+        return it.data.enum_.arity[i];
+    }
+
+    /// the first word of element i: an index past the end becomes -1 (`BitOr i (CmpLtU i len - 1)`), so it faults
+    fn unionBase(self: *Lower, r: Region, idx: *const ast.Expr) Error!Op {
+        const i = try self.expr(idx, .none);
+        if (i.ty != .i64) return self.fail(idx.pos, "an index must be i64");
+        const c = try self.node(.none, .bool, "CmpLtU {s} {d}", .{ i.text, r.ulen });
+        const t = try self.node(.none, .i64, "Cast {s}", .{c.text});
+        const m = try self.node(.none, .i64, "Sub {s} 1", .{t.text});
+        const o = try self.node(.none, .i64, "BitOr {s} {s}", .{ i.text, m.text });
+        return self.node(.none, .i64, "Mul {s} {d}", .{ o.text, r.ustride });
+    }
+
+    /// `R[i] = E.m(a, ..)`: the tag, then the payload words
+    fn unionStore(self: *Lower, r: Region, idx: *const ast.Expr, rhs: *const ast.Expr) Error!void {
+        try self.checkOwned(rhs.pos, r.name);
+        const um = self.unionMember(rhs) orelse return self.failD(rhs.pos, "a union region is used only in `switch R[i]` and in `R[i] = NAME.m(..)`, not here:", origName(r.name));
+        const m = um.m orelse return self.failD(rhs.pos, "unknown enum member", um.full);
+        if (!std.mem.eql(u8, um.en, r.uni.?)) return self.failD(rhs.pos, "a union value is a member of the region's enum:", um.full);
+        const n = self.unionArity(um.en, m.idx);
+        if (m.args.len != n) return self.failD(rhs.pos, "a union value has one expression per payload value of its member", um.full);
+        const b = try self.unionBase(r, idx);
+        try self.emitLine("RegionStore i64x1 {d} {s} {d}", .{ r.slot, b.text, m.idx });
+        for (m.args, 0..) |a, k| {
+            const ad = try self.node(.none, .i64, "Add {s} {d}", .{ b.text, k + 1 });
+            const v = try self.expr(a, .none);
+            if (v.ty != .i64) return self.fail(a.pos, "the type of the value differs from the region element type");
+            try self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ r.slot, ad.text, v.text });
+        }
+    }
+
+    /// `switch R[i] { E.m(a, b) => {..} }`: a br_table on the tag; an arm binds the payload words to its names
+    fn unionSwitch(self: *Lower, s: *const ast.Stmt, r: Region, idx: *const ast.Expr, arms: []const ast.Stmt.Arm, els: ?[]const ast.Stmt) Error!void {
+        try self.checkOwned(idx.pos, r.name);
+        const b = try self.unionBase(r, idx);
+        const tag = try self.node(.none, .i64, "RegionLoad i64x1 {d} {s}", .{ r.slot, b.text });
+        self.depth += 1;
+        defer self.depth -= 1;
+        const en = r.uni.?;
+        const count = self.unions.get(en).?.data.enum_.members.len;
+        const k = arms.len;
+        var mems = try self.alloc.alloc(UMember, k);
+        for (arms, 0..) |a, i| {
+            const um = self.unionMember(a.value) orelse return self.failD(a.pos, "an arm of a switch on a union must name a member of that union's enum", "case");
+            if (!std.mem.eql(u8, um.en, en)) return self.failD(a.pos, "an arm of a switch on a union must name a member of that union's enum", um.full);
+            const m = um.m orelse return self.failD(a.pos, "unknown enum member", um.full);
+            const n = self.unionArity(en, m.idx);
+            var names_ok = m.args.len == n;
+            for (m.args) |x| if (x.data != .name) {
+                names_ok = false;
+            };
+            if (!names_ok) return self.failD(a.pos, "a payload pattern needs one name per payload value of the member", um.full);
+            for (mems[0..i]) |o| if (o.idx == m.idx) try self.softD(a.pos, "this switch case appears twice; found", um.full);
+            mems[i] = m;
+        }
+        _ = s;
+        for (0..k + 2) |_| {
+            try self.emitLine("Block", .{});
+            try self.f_frames.append(self.alloc, .{ .kind = .block, .id = 0 });
+        }
+        const tidx = self.n_brtable_idx;
+        self.n_brtable_idx += 1;
+        var line: std.ArrayList(u8) = .empty;
+        try line.print(self.alloc, "br_table {d} default={d} targets=", .{ tidx, k });
+        for (0..count) |c| {
+            var tgt: usize = k;
+            for (mems, 0..) |m, ai| if (m.idx == c) {
+                tgt = ai;
+            };
+            if (c > 0) try line.append(self.alloc, ',');
+            try line.print(self.alloc, "{d}", .{tgt});
+        }
+        try self.hdr_body.append(self.alloc, line.items);
+        self.n_brtable += 1;
+        try self.emitLine("_ = BrTable {s} {d}", .{ tag.text, tidx });
+        try self.emitLine("End", .{});
+        _ = self.f_frames.pop();
+        var ai: usize = 0;
+        while (ai <= k) : (ai += 1) {
+            const body: []const ast.Stmt = if (ai < k) arms[ai].body else (els orelse &.{});
+            self.f_unreach = false;
+            const mark = self.f_next_slot;
+            try self.pushScope();
+            if (ai < k) for (mems[ai].args, 0..) |x, j| {
+                const ad = try self.node(.none, .i64, "Add {s} {d}", .{ b.text, j + 1 });
+                const v = try self.node(.{ .label = x.data.name }, .i64, "RegionLoad i64x1 {d} {s}", .{ r.slot, ad.text });
+                try self.bind(.{ .name = x.data.name, .kind = .label, .op = v, .is_let = true });
+            };
+            try self.lowerBlock(body);
+            self.popScope(mark);
+            if (ai < k and !blockDiverges(body)) try self.emitLine("Br {d}", .{k - ai});
+            try self.emitLine("End", .{});
+            _ = self.f_frames.pop();
+        }
+        self.f_unreach = false;
+    }
+
     fn switchStmt(self: *Lower, s: *const ast.Stmt, value: *const ast.Expr, arms: []const ast.Stmt.Arm, els: ?[]const ast.Stmt) Error!void {
+        if (value.data == .index and value.data.index.field == null) if (self.findRegion(value.data.index.base)) |r| if (r.uni != null)
+            return self.unionSwitch(s, r, value.data.index.idx, arms, els);
         const v = try self.expr(value, .none);
         try self.recHeal();
         const rm0 = self.f_rmv;
@@ -2523,6 +2680,7 @@ pub const Lower = struct {
     }
 
     fn fixedOp(self: *Lower, at: Pos, r: Region, name: []const u8) Error!void {
+        if (r.uni != null) try self.softD(at, "a union region takes no region operation", name);
         if (r.fcomp != null) try self.softD(at, "a region of records with an f64 array field takes no new, grow, free, move, drop, lease, send or receive:", name);
         if (r.fixed) try self.softD(at, "a fixed array cannot be grown, freed, moved, dropped or leased", name);
     }
@@ -2682,6 +2840,7 @@ pub const Lower = struct {
                     return;
                 }
                 const r = self.findRegion(ix.base) orelse return self.fail(lhs.pos, "only a region can be indexed");
+                if (r.uni != null and !compound) return self.unionStore(r, ix.idx, rhs);
                 try self.checkOwned(lhs.pos, ix.base);
                 if (self.isLeased(self.regionIndex(ix.base).?)) try self.softD(lhs.pos, "write to a leased region:", ix.base);
                 try self.fixedIdx(r, ix.idx);
@@ -4429,10 +4588,17 @@ pub const Lower = struct {
             const en = it.data.enum_;
             _ = try self.gnPush(2);
             _ = try self.gnPush(@intCast(en.members.len));
-            for (en.members) |_| _ = try self.gnPush(0);
+            // a tagged union: the payload count of each member; its size is the tag and the largest payload
+            var mx: i64 = 0;
+            for (en.members, 0..) |_, i| {
+                const a: i64 = if (en.arity.len > i) en.arity[i] else 0;
+                mx = @max(mx, a);
+                _ = try self.gnPush(a);
+            }
             const d = try self.gnHead(@intCast(18 + k), 2, @intCast(en.members.len));
-            self.dsw.items[d] = 8;
+            self.dsw.items[d] = 8 * (1 + mx);
             self.dsw.items[d + 1] = 8;
+            self.dsw.items[d + 4] = 8 * mx;
         }
     }
 

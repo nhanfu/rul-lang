@@ -32,6 +32,8 @@ pub const Parser = struct {
     /// a sized integer type was named somewhere (the output then says that the program must be proved)
     sized: bool = false,
     enums: std.StringHashMapUnmanaged(void) = .empty,
+    /// the enums with payloads (tagged unions): a region can hold them
+    unions: std.StringHashMapUnmanaged(void) = .empty,
 
     fn cur(self: *Parser) Token {
         return self.toks[self.p];
@@ -309,12 +311,29 @@ pub const Parser = struct {
             try self.enums.put(self.alloc, name, {});
             _ = try self.expect(.lbrace, "expected `{`");
             var members: std.ArrayList([]const u8) = .empty;
+            var arity: std.ArrayList(u8) = .empty;
+            var is_union = false;
             while (self.cur().kind != .rbrace) {
                 try members.append(self.alloc, try self.expectName());
+                var n: u8 = 0;
+                // `M(i64, ..)`: a member with a payload makes the enum a tagged union
+                if (self.eat(.lparen)) {
+                    is_union = true;
+                    while (self.cur().kind != .rparen) {
+                        const tt = self.cur();
+                        const ty = try self.parseTy();
+                        if (ty != .i64) return self.fail(tt, "a union payload must be i64");
+                        n += 1;
+                        if (!self.eat(.comma)) break;
+                    }
+                    _ = try self.expect(.rparen, "expected `)`");
+                }
+                try arity.append(self.alloc, n);
                 _ = self.eat(.comma);
             }
             self.p += 1;
-            return .{ .pos = p, .data = .{ .enum_ = .{ .name = name, .members = members.items } } };
+            if (is_union) try self.unions.put(self.alloc, name, {});
+            return .{ .pos = p, .data = .{ .enum_ = .{ .name = name, .members = members.items, .arity = arity.items, .is_union = is_union } } };
         }
         if (std.mem.eql(u8, kw, "data")) {
             self.p += 1;
@@ -399,7 +418,7 @@ pub const Parser = struct {
             }
             var sty: ?[]const u8 = null;
             var ty: ast.Ty = .i64;
-            if (self.cur().kind == .ident and self.isStructName(self.curText())) {
+            if (self.cur().kind == .ident and (self.isStructName(self.curText()) or self.unions.contains(self.curText()))) {
                 sty = self.curText();
                 self.p += 1;
             } else ty = try self.parseTy();
