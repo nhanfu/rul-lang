@@ -105,6 +105,11 @@ pub const Parser = struct {
         return false;
     }
 
+    /// `arena` starts a region (`arena NAME: T ...`) unless it is the columnar declaration `arena NAME: len N`
+    fn arenaIsRegion(self: *Parser) bool {
+        return self.isKw("arena") and !self.isKwAt(3, "len");
+    }
+
     fn eat(self: *Parser, k: Kind) bool {
         if (self.cur().kind == k) {
             self.p += 1;
@@ -399,7 +404,7 @@ pub const Parser = struct {
             exported = std.mem.eql(u8, kw, "export");
             imported = !exported;
             self.p += 1;
-            if (!(self.isKw("fn") or self.isKw("region") or self.isKw("chan"))) {
+            if (!(self.isKw("fn") or self.isKw("region") or self.arenaIsRegion() or self.isKw("chan"))) {
                 if (imported) return self.fail(self.cur(), "expected `fn` after `import`");
                 self.p -= 1;
                 return self.failFound("expected a declaration: module, cap, const, region or fn; found");
@@ -439,7 +444,7 @@ pub const Parser = struct {
             }
             return .{ .pos = p, .data = .{ .use_ = .{ .path = path, .path_pos = pp, .alias = alias, .names = names.items } } };
         }
-        if (self.isKw("region")) {
+        if (self.isKw("region") or self.arenaIsRegion()) {
             self.p += 1;
             const rnp = self.pos();
             const name = try self.expectName();
@@ -503,7 +508,7 @@ pub const Parser = struct {
             if (!self.eatKw("kind")) return self.failHere("expected `kind`");
             var rty: ?ast.Ty = null;
             var rmax: ?*ast.Expr = null;
-            if (self.eatKw("region")) {
+            if (self.eatKw("region") or self.eatKw("arena")) {
                 rty = try self.parseTy();
                 if (!self.eatKw("max")) return self.failHere("expected `max`");
                 rmax = try self.numOrConst();
@@ -940,7 +945,7 @@ pub const Parser = struct {
                 if (!self.eat(.comma)) break;
                 continue;
             }
-            if (self.isKw("region")) {
+            if (self.isKw("region") or self.isKw("arena")) {
                 self.p += 1;
                 const rty = try self.parseTy();
                 try params.append(self.alloc, .{ .name = pn, .ty = rty, .pos = pp, .rp = true });
