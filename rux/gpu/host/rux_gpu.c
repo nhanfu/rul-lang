@@ -6,7 +6,7 @@
  * the data element by element, and the parameters one at a time. The comment lines of the WGSL, written by
  * rux/rx/wgsl.rux, say which arrays and kernels it holds:
  *
- *   // region NAME slot S ro|rw max M
+ *   // region NAME slot S ro|rw|uniform max M     (M in 4-byte words)
  *   // kernel NAME binding K params count:u32 A:i32 B:f32 len:ARRAY use:ARRAY
  *
  * Errors are negative errno values. One thread at a time: the functions work on the context that rux_gpu_use
@@ -32,6 +32,7 @@ typedef struct {
     char name[MAX_NAME];
     uint32_t slot;
     uint64_t max;
+    int uniform; /* a uniform buffer, not a storage one */
     WGPUBuffer buf;
     float *stage; /* the host side of a copy, max elements */
     int32_t len;  /* the length the program gave for len(name) */
@@ -286,7 +287,10 @@ static int read_lines(int kernels) {
             if (!word(&p, r->name) || !word(&p, w) || !word(&p, w))
                 return 0;
             r->slot = (uint32_t)strtoul(w, NULL, 10);
-            if (!word(&p, w) || !word(&p, w) || !word(&p, w))
+            if (!word(&p, w))
+                return 0;
+            r->uniform = !strcmp(w, "uniform");
+            if (!word(&p, w) || !word(&p, w))
                 return 0;
             r->max = strtoull(w, NULL, 10);
             cur->nregions++;
@@ -327,7 +331,8 @@ int64_t rux_gpu_build(void) {
     for (int i = 0; i < cur->nregions; i++) {
         Region *r = &cur->regions[i];
         WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
-        bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc;
+        bd.usage = (r->uniform ? WGPUBufferUsage_Uniform : WGPUBufferUsage_Storage) | WGPUBufferUsage_CopyDst |
+                   WGPUBufferUsage_CopySrc;
         bd.size = (r->max ? r->max : 1) * 4; /* WebGPU zeroes a new buffer */
         r->buf = wgpuDeviceCreateBuffer(cur->device, &bd);
         r->stage = calloc(r->max ? r->max : 1, 4);
@@ -376,6 +381,25 @@ double rux_gpu_get(int64_t slot, int64_t i) {
     if (!r || i < 0 || (uint64_t)i >= r->max)
         return 0;
     return r->stage[i];
+}
+
+/* an i32 word of a gpu struct: its bits, in the same stage as the f32 words */
+int64_t rux_gpu_puti(int64_t slot, int64_t i, int64_t v) {
+    Region *r = by_slot(slot);
+    if (!r || i < 0 || (uint64_t)i >= r->max)
+        return -EINVAL;
+    int32_t x = (int32_t)v;
+    memcpy(&r->stage[i], &x, 4);
+    return 0;
+}
+
+int64_t rux_gpu_geti(int64_t slot, int64_t i) {
+    Region *r = by_slot(slot);
+    if (!r || i < 0 || (uint64_t)i >= r->max)
+        return 0;
+    int32_t x;
+    memcpy(&x, &r->stage[i], 4);
+    return x;
 }
 
 /* the first n elements of the stage -> the buffer */

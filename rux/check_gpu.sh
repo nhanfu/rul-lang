@@ -4,7 +4,8 @@
 #   G2  every other program compiles (proved) and runs on the CPU simulator with exit status `# expect-exit:` (default 0)
 #   G3  a program that prints `run`, `in` and `out` lines: its WGSL runs on a GPU adapter and gives the same results
 #       (rux/gpu/wgsl_check.py; needs the Python package wgpu and a Vulkan, Metal or D3D12 adapter, lavapipe is one).
-#       Without them G3 is SKIPPED, unless --need-wgsl is given.
+#       A program with a `gpu struct` also has the offsets of every struct checked against the shader compiler's
+#       (rux/gpu/layout_check.py). Without them G3 is SKIPPED, unless --need-wgsl is given.
 #   G4  every program of G2, built with `--gpu=wgpu`, has the same exit status and output on the adapter as on the
 #       simulator (an f32 within 4 ulp; on a `sum` or `dot` line within 64 ulp, since a driver may reorder a sum). The host library is built from rux/gpu/host against wgpu-native, taken from
 #       $WGPU_NATIVE_DIR or else from the Python package wgpu. Without them G4 is SKIPPED, unless --need-host is given.
@@ -37,6 +38,7 @@ fi
 pass=0
 fail=0
 wgsl=0
+layout=0
 skipped=0
 onhost=0
 hostskipped=0
@@ -102,6 +104,16 @@ for f in "$S"/tests/gpu/*.rux; do
           onhost=$((onhost + 1))
         fi
       fi
+      if [ -n "$wg" ] && grep -q '^// leaf ' "$W/$n.wgsl"; then
+        if [ $have = 0 ]; then
+          skipped=$((skipped + 1))
+        elif "$PY" -I "$S/gpu/layout_check.py" "$W/$n.wgsl" > "$W/$n.log" 2>&1; then
+          echo "  layout $n: $(tail -n 1 "$W/$n.log")"
+          layout=$((layout + 1))
+        else
+          bad "$n" "a struct offset differs: $(tail -n 5 "$W/$n.log")"
+        fi
+      fi
       grep -q '^run ' "$W/$n.out" || continue
       if [ $have = 0 ]; then
         skipped=$((skipped + 1))
@@ -113,7 +125,7 @@ for f in "$S"/tests/gpu/*.rux; do
       fi ;;
   esac
 done
-echo "gpu: pass=$pass wgsl=$wgsl wgsl_skipped=$skipped host=$onhost host_skipped=$hostskipped fail=$fail"
+echo "gpu: pass=$pass wgsl=$wgsl layout=$layout wgsl_skipped=$skipped host=$onhost host_skipped=$hostskipped fail=$fail"
 [ $need = 1 ] && [ $skipped != 0 ] && { echo "gpu: no adapter for the WGSL part"; exit 1; }
 [ $needhost = 1 ] && [ $hostskipped != 0 ] && { echo "gpu: no host library for the adapter part"; exit 1; }
 [ $fail = 0 ]

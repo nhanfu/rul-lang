@@ -2,7 +2,7 @@
 
 Trạng thái: BUILT trên nhánh `claude/gpu-wgsl` (2026-12-28), chưa merge. Kế hoạch đầy đủ: `gpu.md`.
 
-Làm được: cú pháp `gpu kernel`, luật kernel (bản 1, chỉ "map"), phép tổng `gpu_sum`, bộ nhớ workgroup và `gpu_barrier()` (G4), bộ giả lập trên CPU, sinh WGSL, và host wgpu-native qua một thư viện C cầu nối (`--gpu=wgpu`). Đã chạy trên Linux x64 với Vulkan phần mềm (lavapipe), chưa chạy trên GPU thật.
+Làm được: cú pháp `gpu kernel`, luật kernel (bản 1, chỉ "map"), phép tổng `gpu_sum`, bộ nhớ workgroup và `gpu_barrier()` (G4), struct chung cho CPU và GPU (`gpu struct`, G0), bộ giả lập trên CPU, sinh WGSL, và host wgpu-native qua một thư viện C cầu nối (`--gpu=wgpu`). Đã chạy trên Linux x64 với Vulkan phần mềm (lavapipe), chưa chạy trên GPU thật.
 
 ## Cách viết
 
@@ -97,12 +97,46 @@ WGSL: `var<workgroup>` và `workgroupBarrier()`, mỗi đoạn giữa hai rào l
 
 Đã đo trên lavapipe: `tests/gpu/workgroup.rux` (sắp xếp từng khối 256 bằng rào trong vòng lặp, stencil, tile bước 2) cho 3072 giá trị khớp giữa bộ giả lập, WGSL và host. naga của wgpu nhận WGSL; chưa thử với trình kiểm của trình duyệt (Tint), vốn kiểm luồng đồng nhất chặt hơn.
 
+## Struct
+
+```
+gpu struct Vec2 { x: f32, y: f32 }
+gpu struct Particle { pos: Vec2, vel: [f32; 2], kind: i32 }
+gpu struct Config { dt: f32, gravity: [f32; 2] }
+
+region ps: Particle on gpu slot 0 len 1000
+region cfg: Config on gpu uniform slot 1 len 1
+region host: Particle slot 2 len 1000
+
+# trong kernel và code CPU
+ps[i].pos.x += ps[i].vel[0] * cfg[0].dt
+ps[i].kind = ps[i].kind % 7 + 1
+
+# chép
+gpu_upload(g, ps, host)
+gpu_download(g, host, ps)
+```
+
+`struct` của Rux chưa có field `f32`, nên đây là một khai báo riêng, `gpu struct`. Field: `f32`, `i32`, `[f32; N]`, `[i32; N]` (N từ 1 đến 64), hoặc một `gpu struct` khai báo trước; tối đa 256 từ 4 byte, 16 struct, 128 field. Array struct có `len N` và `slot` 0 đến 63, `on gpu`, `on gpu readonly`, `on gpu uniform` (chỉ đọc, tối đa 65536 byte) hoặc trên CPU. Chỉ dùng được dạng `NAME[i].field`, `len(NAME)`, và trong `gpu_upload`/`gpu_download` giữa hai array cùng struct (không `gpu_sum`, không `grow`, không truyền cả array vào hàm).
+
+Layout tính bằng từ 4 byte (`rux/rx/gstruct.rux`):
+
+- `storage`: field nối liền nhau.
+- `uniform`: field đầu, array và struct lồng bắt đầu ở bội của 16 byte; mỗi phần tử array chiếm 16 byte (`vec4` trong WGSL); cỡ struct làm tròn lên 16 byte.
+
+Hai layout khác nhau được, nên `gpu_upload` và `gpu_download` chép từng giá trị theo field. CPU giữ array struct thành các từ: `f32` trong một region, `i32` trong một region `i64` (tốn thêm một slot). Ghi một `i64` không vừa 32 bit vào field `i32` trên CPU được phép, nhưng `gpu_upload` trả `-34` và không chép gì; `-12` khi đích ngắn hơn nguồn.
+
+Kiểm chứng: chỉ số phần tử chứng minh trên vị trí từ, nên `ps[len]` bị từ chối; chỉ số field array viết bằng số được gộp vào vị trí, chỉ số là biến phải chứng minh `< N`. Field `i32` trong kernel phải chứng minh vừa 32 bit, và không nhận `+=` (viết `x = x + 1`). Bộ chứng minh chỉ giữ được vài chục kết quả lời gọi trong một hàm, nên một hàm có rất nhiều chỉ số field array bằng biến có thể bị từ chối dù đúng.
+
+`rux/gpu/layout_check.py` kiểm mọi offset với trình biên dịch shader của wgpu (naga): `--wgsl` ghi `// size` và `// leaf` cho từng struct, script đọc và ghi qua chính struct đó rồi so vị trí từ. Đã đo: `tests/gpu/struct.rux` và `layout.rux` khớp giữa bộ giả lập, host (lavapipe) và một bản tính bằng Python. Chưa thử Tint và GPU thật.
+
 ## Khác với kế hoạch, và lý do
 
 | Kế hoạch | Hiện tại | Lý do |
 |---|---|---|
 | `arena` | `region` | đổi tên N7 chưa merge vào `develop` |
 | lane `f32` thật (N7 V1) | phần tử `region` kiểu `f32` nằm trong ô `f64` 8 byte, làm tròn trước mỗi lần ghi | V1 chưa làm; giá trị giống hệt `f32`, chỉ tốn bộ nhớ hơn; không cho `input`/`output` và `col`/`store_col` |
+| một khai báo `struct` của Rux (G0) | khai báo riêng `gpu struct` | `struct` của Rux chưa có field `f32`; đổi ngầm `f64` sang `f32` thì mất số |
 | `try` (N5 Q9a) | `switch` trên `SysResult` | `try` chưa làm |
 | handle `linear struct` | handle `i64` | `SysResult` chỉ mang `i64` |
 | `1048576` lần chạy tối đa tuỳ ý | tối đa 16.776.960 | 65535 workgroup của 256 |
@@ -113,12 +147,12 @@ Zig oracle (`rux/oracle/zig`) nhận `region` kiểu `f32` nhưng chưa biết c
 
 ## Test
 
-`sh rux/check_gpu.sh` (sau `rux/bootstrap.sh`): các kernel phải bị từ chối, các chương trình chạy trên bộ giả lập, và WGSL của chúng chạy trên một adapter rồi so với bộ giả lập (`rux/gpu/wgsl_check.py`, cần gói Python `wgpu`), và chính các chương trình đó build với `--gpu=wgpu` cho cùng mã thoát và kết quả như bộ giả lập (`--need-host` bắt buộc phần này). Không có GPU thì dùng lavapipe (`mesa-vulkan-drivers`). Đã đo ngày 2026-12-28 trên lavapipe: WGSL của 3 chương trình, 2412 giá trị, khớp cả; 8 chương trình chạy qua host cho kết quả như bộ giả lập. `tests/gpu/sum.rux` cộng 0 đến 1.000.000 phần tử quanh các mốc khối. Chưa chạy trên GPU thật, nơi phép `f32` có thể lệch vài ULP, và NaN, vô cực, số rất nhỏ có thể khác.
+`sh rux/check_gpu.sh` (sau `rux/bootstrap.sh`): các kernel phải bị từ chối, các chương trình chạy trên bộ giả lập, và WGSL của chúng chạy trên một adapter rồi so với bộ giả lập (`rux/gpu/wgsl_check.py`, cần gói Python `wgpu`), offset của `gpu struct` so với naga (`rux/gpu/layout_check.py`), và chính các chương trình đó build với `--gpu=wgpu` cho cùng mã thoát và kết quả như bộ giả lập (`--need-host` bắt buộc phần này). Không có GPU thì dùng lavapipe (`mesa-vulkan-drivers`). Đã đo ngày 2026-12-28 trên lavapipe: WGSL của 3 chương trình, 2412 giá trị, khớp cả; 8 chương trình chạy qua host cho kết quả như bộ giả lập. `tests/gpu/sum.rux` cộng 0 đến 1.000.000 phần tử quanh các mốc khối. Chưa chạy trên GPU thật, nơi phép `f32` có thể lệch vài ULP, và NaN, vô cực, số rất nhỏ có thể khác.
 
 ## Việc còn lại
 
 1. Host: thử trên GPU thật, Windows, macOS và aarch64 (chưa thử); chép cả khối thay vì từng phần tử.
-2. G0: layout `struct` chung cho CPU và WGSL. Hiện chỉ có khối tham số gồm các số 4 byte.
+2. Struct: field `u32`, `vec`/`mat`, array struct lồng trong struct; gộp `gpu struct` vào `struct` khi Rux có field `f32`.
 3. Rút gọn min, max; phép ghi một ô cho mỗi nhóm; `C` là biến đếm trong chỉ số workgroup.
 4. Sau khi N7 và N5 vào `develop`: đổi sang `arena`, lane `f32` thật, `try`.
 5. G6 trở đi: lớp giữa và các backend SPIR-V, PTX, MSL, StableHLO, AMDGCN.

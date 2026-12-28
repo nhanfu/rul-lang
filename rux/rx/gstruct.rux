@@ -1,0 +1,342 @@
+# rux/rx/gstruct.rux: `gpu struct`, its layout in 4-byte words for the two address spaces of WGSL, and the field
+# paths into it (doc/design/gpu-rux.md, "Struct").
+#
+# Space 0 (a storage array): every field aligns to 4 bytes, so the fields are packed. Space 1 (a uniform array): the
+# first member, arrays and nested structs align to 16 bytes, an array element takes 16 bytes, and a struct size is
+# rounded up to 16. rux/rx/wgsl.rux writes these as @align(16) and vec4 elements.
+
+use rx.defs
+use rx.base
+use rx.gpud
+
+data d0 {
+K_S_STRUCT = "struct"
+K_S_GPU = "gpu"
+K_S_F32 = "f32"
+K_S_I32 = "i32"
+K_S_DECL = "a gpu struct is `gpu struct NAME { field: T, .. }` where T is f32, i32, [f32; N], [i32; N] with N from 1 to 64, or a gpu struct declared before it; at most 256 words:"
+K_S_PATH = "this is not a field path of the gpu struct that ends at an f32 or i32:"
+}
+
+fn tk(r_toks: region i64, t: i64) -> i64 {
+  return r_toks[(t << 2) + defs::TK_KIND]
+}
+
+fn is_word(r_src: region u8, r_toks: region i64, t: i64, off: i64, len: i64) -> i64 {
+  if tk(r_toks, t) != defs::T_IDENT {
+    return 0
+  }
+  return base::tkeq(r_src, r_toks, t, off, len)
+}
+
+fn closing(r_toks: region i64, t: i64, open: i64, shut: i64) -> i64 {
+  var d = 0
+  var i = t
+  loop {
+    let k = tk(r_toks, i)
+    break if k == defs::T_EOF
+    if k == open {
+      d = d + 1
+    }
+    if k == shut {
+      d = d - 1
+      break if d == 0
+    }
+    i = i + 1
+  }
+  return i
+}
+
+# at(t): 1 when `gpu struct NAME {` starts at t
+fn at(r_src: region u8, r_toks: region i64, t: i64) -> i64 {
+  if is_word(r_src, r_toks, t, "K_S_GPU.off", "K_S_GPU.len") == 0 || is_word(r_src, r_toks, t + 1, "K_S_STRUCT.off", "K_S_STRUCT.len") == 0 {
+    return 0
+  }
+  return i64(tk(r_toks, t + 2) == defs::T_IDENT && tk(r_toks, t + 3) == defs::T_LBRACE)
+}
+
+# find(t): the gpu struct named by token t, -1 when none
+fn find(r_src: region u8, r_toks: region i64, r_ob: region i64, t: i64) -> i64 {
+  if tk(r_toks, t) != defs::T_IDENT {
+    return -1
+  }
+  var i = 0
+  loop {
+    break if !(i < r_ob[gpud::NSTRUCT])
+    if base::tkeqt(r_src, r_toks, t, r_ob[gpud::STRUCTS + 8 * i]) == 1 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn size(r_ob: region i64, s: i64, space: i64) -> i64 {
+  return r_ob[gpud::STRUCTS + 8 * s + 3 + space]
+}
+
+fn round4(v: i64) -> i64 {
+  return (v + 3) / 4 * 4
+}
+
+fn die(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64, off: i64, len: i64) -> i64 {
+  base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, off, len)
+  return 0
+}
+
+# decl(t): record the struct at `gpu` token t; the token after its `}`
+fn decl(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64) -> i64 {
+  let n = r_ob[gpud::NSTRUCT]
+  let name = t + 2
+  if !(n < gpud::STRUCT_MAX) || 0 <= find(r_src, r_toks, r_ob, name) {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, name, "K_S_DECL.off", "K_S_DECL.len")
+  }
+  let f0 = r_ob[gpud::NFIELD]
+  var j = t + 4
+  var end = 0
+  var uend = 0
+  loop {
+    break if tk(r_toks, j) == defs::T_RBRACE
+    let fi = r_ob[gpud::NFIELD]
+    if tk(r_toks, j) != defs::T_IDENT || tk(r_toks, j + 1) != defs::T_COLON || !(fi < gpud::FIELD_MAX) || 0 <= base::dot_at(r_src, r_toks[(j << 2) + defs::TK_START], r_toks[(j << 2) + defs::TK_END]) {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, j, "K_S_DECL.off", "K_S_DECL.len")
+    }
+    var i = f0
+    loop {
+      break if !(i < fi)
+      if base::tkeqt(r_src, r_toks, j, r_ob[gpud::FIELDS + 8 * i]) == 1 {
+        die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, j, "K_S_DECL.off", "K_S_DECL.len")
+      }
+      i = i + 1
+    }
+    var e = j + 2
+    var arr = 0
+    var next = j + 3
+    if tk(r_toks, e) == defs::T_LBRACK {
+      if tk(r_toks, e + 2) != defs::T_SEMI || tk(r_toks, e + 3) != defs::T_INT || tk(r_toks, e + 4) != defs::T_RBRACK {
+        die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, e, "K_S_DECL.off", "K_S_DECL.len")
+      }
+      arr = base::tkint(r_src, r_toks, e + 3)
+      if arr < 1 || 64 < arr {
+        die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, e + 3, "K_S_DECL.off", "K_S_DECL.len")
+      }
+      e = e + 1
+      next = j + 7
+    }
+    var kind = 0
+    var sub = -1
+    if is_word(r_src, r_toks, e, "K_S_F32.off", "K_S_F32.len") == 1 {
+      kind = gpud::FK_F32
+    } else if is_word(r_src, r_toks, e, "K_S_I32.off", "K_S_I32.len") == 1 {
+      kind = gpud::FK_I32
+    } else {
+      sub = find(r_src, r_toks, r_ob, e)
+      if sub < 0 || 0 < arr {
+        die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, e, "K_S_DECL.off", "K_S_DECL.len")
+      }
+      kind = gpud::FK_STRUCT
+    }
+    var sz = 1
+    var usz = 1
+    if 0 < arr {
+      sz = arr
+      usz = 4 * arr
+    } else if kind == gpud::FK_STRUCT {
+      sz = size(r_ob, sub, 0)
+      usz = size(r_ob, sub, 1)
+    }
+    var uoff = uend
+    if fi == f0 || 0 < arr || kind == gpud::FK_STRUCT {
+      uoff = round4(uend)
+    }
+    let at = gpud::FIELDS + 8 * fi
+    r_ob[at] = j
+    r_ob[at + 1] = kind
+    r_ob[at + 2] = sub
+    r_ob[at + 3] = arr
+    r_ob[at + 4] = end
+    r_ob[at + 5] = uoff
+    r_ob[gpud::NFIELD] = fi + 1
+    end = end + sz
+    uend = uoff + usz
+    if 256 < end {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, name, "K_S_DECL.off", "K_S_DECL.len")
+    }
+    j = next
+    if tk(r_toks, j) == defs::T_COMMA {
+      j = j + 1
+    }
+  }
+  if r_ob[gpud::NFIELD] == f0 {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, name, "K_S_DECL.off", "K_S_DECL.len")
+  }
+  let s = gpud::STRUCTS + 8 * n
+  r_ob[s] = name
+  r_ob[s + 1] = f0
+  r_ob[s + 2] = r_ob[gpud::NFIELD] - f0
+  r_ob[s + 3] = end
+  r_ob[s + 4] = round4(uend)
+  r_ob[s + 5] = t
+  r_ob[s + 6] = j + 1
+  r_ob[s + 7] = 0
+  r_ob[gpud::NSTRUCT] = n + 1
+  return j + 1
+}
+
+# field(s, from, to): the field of struct s named by the source bytes from .. to - 1, -1 when none
+fn field(r_src: region u8, r_toks: region i64, r_ob: region i64, s: i64, from: i64, to: i64) -> i64 {
+  var i = r_ob[gpud::STRUCTS + 8 * s + 1]
+  let e = i + r_ob[gpud::STRUCTS + 8 * s + 2]
+  loop {
+    break if !(i < e)
+    let t = r_ob[gpud::FIELDS + 8 * i]
+    let a = r_toks[(t << 2) + defs::TK_START]
+    if r_toks[(t << 2) + defs::TK_END] - a == to - from && base::bytes_eq(r_src, a, from, to - from) == 1 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+# path(s, p, space): the path `.a.b` or `.a.v[K]` at token p into struct s, up to an f32 or i32; the token after it.
+# PLEAF is the type of the end, POFF its word offset in the struct, PLEN the length of the array when it ends in `[K]`
+# (PK0 .. PK1 - 1 the tokens of K), PSEG the fields passed through.
+fn path(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, s: i64, p: i64, space: i64) -> i64 {
+  var cur = s
+  var j = p
+  var off = 0
+  r_ob[gpud::NPSEG] = 0
+  r_ob[gpud::PLEN] = 0
+  loop {
+    if tk(r_toks, j) != defs::T_DOT || tk(r_toks, j + 1) != defs::T_IDENT {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, j, "K_S_PATH.off", "K_S_PATH.len")
+    }
+    j = j + 1
+    # one token holds `a.b.c`
+    var a = r_toks[(j << 2) + defs::TK_START]
+    let end = r_toks[(j << 2) + defs::TK_END]
+    loop {
+      var b = a
+      loop {
+        break if !(b < end) || i64(r_src[b]) == 46
+        b = b + 1
+      }
+      let f = field(r_src, r_toks, r_ob, cur, a, b)
+      let n = r_ob[gpud::NPSEG]
+      if f < 0 || !(n < gpud::PSEG_MAX) {
+        die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, j, "K_S_PATH.off", "K_S_PATH.len")
+      }
+      r_ob[gpud::PSEG + n] = f
+      r_ob[gpud::NPSEG] = n + 1
+      let at = gpud::FIELDS + 8 * f
+      off = off + r_ob[at + 4 + space]
+      let kind = r_ob[at + 1]
+      if kind == gpud::FK_STRUCT {
+        cur = r_ob[at + 2]
+        break if !(b < end)
+      } else {
+        if b < end {
+          die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, j, "K_S_PATH.off", "K_S_PATH.len")
+        }
+        r_ob[gpud::PLEAF] = kind
+        r_ob[gpud::POFF] = off
+        if 0 < r_ob[at + 3] {
+          if tk(r_toks, j + 1) != defs::T_LBRACK {
+            die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, j, "K_S_PATH.off", "K_S_PATH.len")
+          }
+          let c = closing(r_toks, j + 1, defs::T_LBRACK, defs::T_RBRACK)
+          r_ob[gpud::PLEN] = r_ob[at + 3]
+          r_ob[gpud::PK0] = j + 2
+          r_ob[gpud::PK1] = c
+          return c + 1
+        }
+        return j + 1
+      }
+      a = b + 1
+    }
+    j = j + 1
+  }
+  return j
+}
+
+# leaves(s): the number of f32 and i32 values a struct holds
+fn leaves(r_ob: region i64, s: i64) -> i64 {
+  var i = r_ob[gpud::STRUCTS + 8 * s + 1]
+  let e = i + r_ob[gpud::STRUCTS + 8 * s + 2]
+  var n = 0
+  loop {
+    break if !(i < e)
+    let at = gpud::FIELDS + 8 * i
+    if r_ob[at + 1] == gpud::FK_STRUCT {
+      n = n + leaves(r_ob, r_ob[at + 2])
+    } else if 0 < r_ob[at + 3] {
+      n = n + r_ob[at + 3]
+    } else {
+      n = n + 1
+    }
+    i = i + 1
+  }
+  return n
+}
+
+# leaf(s, i): value number i of struct s: PLEAF, PSEG, the offsets LOFF0 and LOFF1 in the two spaces, and the element
+# LIX of its array (-1 when it is no array)
+fn leaf(r_ob: region i64, s: i64, i: i64) -> i64 {
+  var cur = s
+  var k = i
+  var o0 = 0
+  var o1 = 0
+  r_ob[gpud::NPSEG] = 0
+  var f = r_ob[gpud::STRUCTS + 8 * cur + 1]
+  loop {
+    break if !(f < r_ob[gpud::STRUCTS + 8 * cur + 1] + r_ob[gpud::STRUCTS + 8 * cur + 2])
+    let at = gpud::FIELDS + 8 * f
+    var c = 1
+    if r_ob[at + 1] == gpud::FK_STRUCT {
+      c = leaves(r_ob, r_ob[at + 2])
+    } else if 0 < r_ob[at + 3] {
+      c = r_ob[at + 3]
+    }
+    if k < c {
+      let n = r_ob[gpud::NPSEG]
+      r_ob[gpud::PSEG + n] = f
+      r_ob[gpud::NPSEG] = n + 1
+      o0 = o0 + r_ob[at + 4]
+      o1 = o1 + r_ob[at + 5]
+      if r_ob[at + 1] == gpud::FK_STRUCT {
+        cur = r_ob[at + 2]
+        f = r_ob[gpud::STRUCTS + 8 * cur + 1]
+      } else {
+        r_ob[gpud::PLEAF] = r_ob[at + 1]
+        r_ob[gpud::LIX] = -1
+        if 0 < r_ob[at + 3] {
+          r_ob[gpud::LIX] = k
+          o0 = o0 + k
+          o1 = o1 + 4 * k
+        }
+        r_ob[gpud::LOFF0] = o0
+        r_ob[gpud::LOFF1] = o1
+        return 0
+      }
+    } else {
+      k = k - c
+      f = f + 1
+    }
+  }
+  return 0
+}
+
+# has_int(s): 1 when the struct holds an i32
+fn has_int(r_ob: region i64, s: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < leaves(r_ob, s))
+    leaf(r_ob, s, i)
+    if r_ob[gpud::PLEAF] == gpud::FK_I32 {
+      return 1
+    }
+    i = i + 1
+  }
+  return 0
+}

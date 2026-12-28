@@ -39,7 +39,7 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | N4. Rewrite zlib, sqlite, then C/C++ libraries and GPU kernels | `rewrite-oss.md` | PLANNED; no agent started | after N2 B2 and N3 C2; D-O1 to D-O7 |
 | N6. Move Linux kernel functions to Rux one at a time | `linux-migrate.md` | PLANNED (future) | L0 any time; D-L1 to D-L6 |
 | N7. One memory concept `arena`, `ArrowIPC` (generic `Arrow<T>`, replaces `Arena<T>`), vector lanes | `arena-arrow-lanes.md` | RUNNING: rename R1, R2 on branch `claude/rename-arena`; the rest PLANNED | finish the rename (R3, R4); A0; D-R, D-V, D-AW |
-| N8. GPU, TPU and other accelerators, number types, matrix opcodes | `gpu.md`, `gpu-rux.md` | BUILT in part on `claude/gpu-wgsl`: kernel syntax, CPU simulator, WGSL, wgpu host through a C bridge, `gpu_sum`, workgroup memory and `gpu_barrier` | a run on a real GPU; after N7 V1 and N5 Q9a: real `f32` lanes, `try`; D-G3 to D-G12 |
+| N8. GPU, TPU and other accelerators, number types, matrix opcodes | `gpu.md`, `gpu-rux.md` | BUILT in part on `claude/gpu-wgsl`: kernel syntax, CPU simulator, WGSL, wgpu host through a C bridge, `gpu_sum`, workgroup memory and `gpu_barrier`, `gpu struct` with one layout for CPU and WGSL | a run on a real GPU; after N7 V1 and N5 Q9a: real `f32` lanes, `try`; D-G3 to D-G12 |
 
 ## Colours
 

@@ -1,0 +1,249 @@
+# Nested structs and arrays inside `gpu struct`: every value goes CPU -> uniform array -> kernel -> storage array ->
+# CPU, and through an array uploaded and downloaded as storage.
+cap auto
+
+gpu struct Inner { a: i32, v: [i32; 3], b: f32 }
+gpu struct Mid { x: f32, inner: Inner, y: [f32; 5], z: i32 }
+gpu struct Outer { m: Mid, t: f32, tail: Inner, last: [f32; 2] }
+
+region uni: Outer on gpu uniform slot 0 len 3
+region sto: Outer on gpu readonly slot 1 len 3
+region res: Outer on gpu slot 2 len 6
+region src: Outer slot 3 len 3
+region dst: Outer slot 4 len 6
+
+gpu kernel fn mix(n: i64) {
+  let i = gpu_id()
+  if i < 3 && i < n {
+    res[2 * i].m.x = uni[i].m.x
+    res[2 * i + 1].m.x = sto[i].m.x
+    res[2 * i].m.inner.a = uni[i].m.inner.a
+    res[2 * i + 1].m.inner.a = sto[i].m.inner.a
+    res[2 * i].m.inner.v[0] = uni[i].m.inner.v[0]
+    res[2 * i + 1].m.inner.v[0] = sto[i].m.inner.v[0]
+    res[2 * i].m.inner.v[1] = uni[i].m.inner.v[1]
+    res[2 * i + 1].m.inner.v[1] = sto[i].m.inner.v[1]
+    res[2 * i].m.inner.v[2] = uni[i].m.inner.v[2]
+    res[2 * i + 1].m.inner.v[2] = sto[i].m.inner.v[2]
+    res[2 * i].m.inner.b = uni[i].m.inner.b
+    res[2 * i + 1].m.inner.b = sto[i].m.inner.b
+    res[2 * i].m.y[0] = uni[i].m.y[0]
+    res[2 * i + 1].m.y[0] = sto[i].m.y[0]
+    res[2 * i].m.y[1] = uni[i].m.y[1]
+    res[2 * i + 1].m.y[1] = sto[i].m.y[1]
+    res[2 * i].m.y[2] = uni[i].m.y[2]
+    res[2 * i + 1].m.y[2] = sto[i].m.y[2]
+    res[2 * i].m.y[3] = uni[i].m.y[3]
+    res[2 * i + 1].m.y[3] = sto[i].m.y[3]
+    res[2 * i].m.y[4] = uni[i].m.y[4]
+    res[2 * i + 1].m.y[4] = sto[i].m.y[4]
+    res[2 * i].m.z = uni[i].m.z
+    res[2 * i + 1].m.z = sto[i].m.z
+    res[2 * i].t = uni[i].t
+    res[2 * i + 1].t = sto[i].t
+    res[2 * i].tail.a = uni[i].tail.a
+    res[2 * i + 1].tail.a = sto[i].tail.a
+    res[2 * i].tail.v[0] = uni[i].tail.v[0]
+    res[2 * i + 1].tail.v[0] = sto[i].tail.v[0]
+    res[2 * i].tail.v[1] = uni[i].tail.v[1]
+    res[2 * i + 1].tail.v[1] = sto[i].tail.v[1]
+    res[2 * i].tail.v[2] = uni[i].tail.v[2]
+    res[2 * i + 1].tail.v[2] = sto[i].tail.v[2]
+    res[2 * i].tail.b = uni[i].tail.b
+    res[2 * i + 1].tail.b = sto[i].tail.b
+    res[2 * i].last[0] = uni[i].last[0]
+    res[2 * i + 1].last[0] = sto[i].last[0]
+    res[2 * i].last[1] = uni[i].last[1]
+    res[2 * i + 1].last[1] = sto[i].last[1]
+  }
+}
+
+region txt: u8 slot 20 len 262144
+region pos: i64 slot 21 len 1
+
+fn put(c: i64) -> i64 {
+  let n = pos[0]
+  if 0 <= n && n < len(txt) {
+    txt[n] = truncate_u8(c)
+    pos[0] = n + 1
+  }
+  return 0
+}
+
+fn num(v: i64) -> i64 {
+  put(32)
+  var x = v
+  if x < 0 {
+    put(45)
+    x = 0 - x
+  }
+  if x < 0 { return 0 }
+  var d = 1
+  var k = 0
+  while k < 19 @bound(19) {
+    if 0 < d && d <= x / 10 { d = d * 10 }
+    k += 1
+  }
+  var j = 0
+  while j < 19 @bound(19) {
+    if 0 < d {
+      let q = x / d % 10
+      if 0 <= q && q <= 9 { put(48 + q) }
+      d = d / 10
+    }
+    j += 1
+  }
+  return 0
+}
+
+fn word(a: i64, b: i64, c: i64) -> i64 {
+  put(a)
+  put(b)
+  if 0 <= c { put(c) }
+  return 0
+}
+
+fn flush() -> i64 {
+  let n = pos[0]
+  if 0 <= n && n <= len(txt) {
+    sys_write(1, txt, 0, n)
+  }
+  pos[0] = 0
+  return 0
+}
+
+fn fx(v: f32) -> i64 {
+  return i64_sat(f64(v) * 65536.0)
+}
+
+# print(): one line per element of dst
+fn print() -> i64 {
+  var k = 0
+  while k < 6 @bound(6) invariant 0 <= k {
+    if k < len(dst) {
+      put(112)
+      num(fx(dst[k].m.x))
+      num(dst[k].m.inner.a)
+      num(dst[k].m.inner.v[0])
+      num(dst[k].m.inner.v[1])
+      num(dst[k].m.inner.v[2])
+      num(fx(dst[k].m.inner.b))
+      num(fx(dst[k].m.y[0]))
+      num(fx(dst[k].m.y[1]))
+      num(fx(dst[k].m.y[2]))
+      num(fx(dst[k].m.y[3]))
+      num(fx(dst[k].m.y[4]))
+      num(dst[k].m.z)
+      num(fx(dst[k].t))
+      num(dst[k].tail.a)
+      num(dst[k].tail.v[0])
+      num(dst[k].tail.v[1])
+      num(dst[k].tail.v[2])
+      num(fx(dst[k].tail.b))
+      num(fx(dst[k].last[0]))
+      num(fx(dst[k].last[1]))
+      put(10)
+    }
+    flush()
+    k += 1
+  }
+  return 0
+}
+
+fn fill() -> i64 {
+  src[0].m.x = f32(1.25)
+  src[0].m.inner.a = -2
+  src[0].m.inner.v[0] = 3
+  src[0].m.inner.v[1] = -4
+  src[0].m.inner.v[2] = 5
+  src[0].m.inner.b = f32(6.25)
+  src[0].m.y[0] = f32(7.25)
+  src[0].m.y[1] = f32(8.25)
+  src[0].m.y[2] = f32(9.25)
+  src[0].m.y[3] = f32(10.25)
+  src[0].m.y[4] = f32(11.25)
+  src[0].m.z = -12
+  src[0].t = f32(13.25)
+  src[0].tail.a = -14
+  src[0].tail.v[0] = 15
+  src[0].tail.v[1] = -16
+  src[0].tail.v[2] = 17
+  src[0].tail.b = f32(18.25)
+  src[0].last[0] = f32(19.25)
+  src[0].last[1] = f32(20.25)
+  src[1].m.x = f32(101.25)
+  src[1].m.inner.a = -102
+  src[1].m.inner.v[0] = 103
+  src[1].m.inner.v[1] = -104
+  src[1].m.inner.v[2] = 105
+  src[1].m.inner.b = f32(106.25)
+  src[1].m.y[0] = f32(107.25)
+  src[1].m.y[1] = f32(108.25)
+  src[1].m.y[2] = f32(109.25)
+  src[1].m.y[3] = f32(110.25)
+  src[1].m.y[4] = f32(111.25)
+  src[1].m.z = -112
+  src[1].t = f32(113.25)
+  src[1].tail.a = -114
+  src[1].tail.v[0] = 115
+  src[1].tail.v[1] = -116
+  src[1].tail.v[2] = 117
+  src[1].tail.b = f32(118.25)
+  src[1].last[0] = f32(119.25)
+  src[1].last[1] = f32(120.25)
+  src[2].m.x = f32(201.25)
+  src[2].m.inner.a = -202
+  src[2].m.inner.v[0] = 203
+  src[2].m.inner.v[1] = -204
+  src[2].m.inner.v[2] = 205
+  src[2].m.inner.b = f32(206.25)
+  src[2].m.y[0] = f32(207.25)
+  src[2].m.y[1] = f32(208.25)
+  src[2].m.y[2] = f32(209.25)
+  src[2].m.y[3] = f32(210.25)
+  src[2].m.y[4] = f32(211.25)
+  src[2].m.z = -212
+  src[2].t = f32(213.25)
+  src[2].tail.a = -214
+  src[2].tail.v[0] = 215
+  src[2].tail.v[1] = -216
+  src[2].tail.v[2] = 217
+  src[2].tail.b = f32(218.25)
+  src[2].last[0] = f32(219.25)
+  src[2].last[1] = f32(220.25)
+  return 0
+}
+
+entry fn main() -> i64 {
+  fill()
+  var g = 0
+  let o = gpu_open()
+  switch o {
+    SysResult.Ok(h) => { g = h }
+    SysResult.Err(e) => { sys_exit(2) }
+  }
+  let a = gpu_upload(g, uni, src)
+  switch a {
+    SysResult.Ok(v) => { if v != 3 { sys_exit(3) } }
+    SysResult.Err(e) => { sys_exit(4) }
+  }
+  let b = gpu_upload(g, sto, src)
+  switch b {
+    SysResult.Ok(v) => { }
+    SysResult.Err(e) => { sys_exit(5) }
+  }
+  let r = gpu_run(g, mix, 3, 3)
+  switch r {
+    SysResult.Ok(v) => { }
+    SysResult.Err(e) => { sys_exit(6) }
+  }
+  let d = gpu_download(g, dst, res)
+  switch d {
+    SysResult.Ok(v) => { if v != 6 { sys_exit(7) } }
+    SysResult.Err(e) => { sys_exit(8) }
+  }
+  gpu_close(g)
+  print()
+  sys_exit(0)
+  return 0
+}
